@@ -1242,7 +1242,7 @@ done
 
 # The variant rtpengine-26.3 builds RTPengine's Containerfile with its tag and
 # the commit that tag names, which the image's label must carry.
-pin=cc316a53f14519d5b2b3c48be1175b9464df034d
+pin=b21a9d5f7d9b85fec3a7f258c01a69d1bd82c588
 variant_run() { # ATTEMPT [LABELED COMMIT [FAKE_FAIL]]
   rc=0
   FAKE_ATTEMPT=$1 FAKE_FAIL=${3:-} FAKE_COMMIT=${2:-$pin} CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/bin:$PATH \
@@ -1252,10 +1252,10 @@ variant_run() { # ATTEMPT [LABELED COMMIT [FAKE_FAIL]]
 variant_run vone
 check "variant: exit 0" rc_is 0
 check "variant: tagged with its upstream tag" \
-  grep -qF '"image": "localhost/dra-voip/rtpengine-26.3:mr26.3.1.6"' "$out/rtpengine-26.3.json"
+  grep -qF '"image": "localhost/dra-voip/rtpengine-26.3:mr26.3.1.8"' "$out/rtpengine-26.3.json"
 check "variant: RTPengine's Containerfile" \
   grep -qF -- "-f $root/images/rtpengine/Containerfile $root/images/rtpengine" "$FAKE_STORE.build"
-check "variant: its tag" grep -qF -- '--build-arg RTPENGINE_VERSION=mr26.3.1.6' "$FAKE_STORE.build"
+check "variant: its tag" grep -qF -- '--build-arg RTPENGINE_VERSION=mr26.3.1.8' "$FAKE_STORE.build"
 check "variant: its commit" grep -qF -- "--build-arg RTPENGINE_COMMIT=$pin" "$FAKE_STORE.build"
 check "variant: build inputs checked" grep -qF "inputs vone in dravoip-verify-" "$out"/rtpengine-26.3.*.log
 check "variant: RTPengine's smoke test" grep -qF 'rtpengine --version' "$FAKE_STORE.smoke"

@@ -26,7 +26,7 @@
 # and in buildLog the name of the attempt's log in _output/images.
 # all is the G0 images. The Go images build from an export of HEAD with its
 # modules vendored, without a network, and are tagged with HEAD's commit.
-# rtpengine-26.3 is RTPengine mr26.3.1.6, built from images/rtpengine.
+# rtpengine-26.3 is RTPengine mr26.3.1.8, built from images/rtpengine.
 # CONTAINER_RUNTIME selects podman (default) or docker; CI runs both.
 
 set -o errexit -o nounset -o pipefail
@@ -35,10 +35,10 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 runtime=${CONTAINER_RUNTIME:-podman}
 out=$root/_output/images
 all=(pjsua rtpengine nft-helper sipp)
-declare -A tags=([pjsua]=2.18-9-g1ddb4e0f [rtpengine]=mr26.0.1.30 [rtpengine-26.3]=mr26.3.1.6 [nft-helper]=0.1 [sipp]=v3.8.1)
+declare -A tags=([pjsua]=2.18-9-g1ddb4e0f [rtpengine]=mr26.0.1.30 [rtpengine-26.3]=mr26.3.1.8 [nft-helper]=0.1 [sipp]=v3.8.1)
 # A variant is another upstream tag built from an image's Containerfile: the
 # image, and the commit its tag must name, which the build checks.
-declare -A variants=([rtpengine-26.3]="rtpengine cc316a53f14519d5b2b3c48be1175b9464df034d")
+declare -A variants=([rtpengine-26.3]="rtpengine b21a9d5f7d9b85fec3a7f258c01a69d1bd82c588")
 go_images=(dra-voip-node voip-controller voip-relay voip-kamailio-executor)
 limits=(--memory=16g --memory-swap=16g)
 
