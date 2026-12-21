@@ -25,30 +25,44 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
-// Route judges x04-route from the gate journals in dir: each relay that
-// claims.json names by its call journaled that call, whose Call-ID is in
-// ua/CALL-caller/steps.jsonl, and no other. An offer that a gate refused
-// is not in its journal, so a call sent to a wrong gate and refused there
-// does not show. A journal that is missing or damaged, or a steps.jsonl
-// that does not parse, voids it; only claims.json is needed to judge at
+// Route judges x04-route from the gate journals and guard records in
+// dir: each relay that claims.json names by its call journaled that call,
+// whose Call-ID is in ua/CALL-caller/steps.jsonl, and no other, and the
+// guard of each call placed held. An offer that a gate refused is not in
+// its journal, so a call sent to a wrong gate and refused there does not
+// show. A file that cannot be read or parsed voids it, but a caller with
+// no steps.jsonl placed no call; only claims.json is needed to judge at
 // all.
 func Route(dir string) (g1.Observation, error) {
 	var claims map[string]string
 	if err := g2.ReadJSON(dir, "claims.json", &claims); err != nil {
 		return g1.Observation{}, err
 	}
-	var fails, voids []string
+	var fails, voids, timedOut []string
 	for _, name := range slices.Sorted(maps.Keys(claims)) {
 		call, err := callID(dir, name)
 		if err != nil {
 			voids = append(voids, fmt.Sprintf("call %s: %v", name, err))
 			continue
+		}
+		// A guard file that cannot be read has no result.
+		g, _ := os.ReadFile(filepath.Join(dir, "guard-"+name+".txt"))
+		lines := strings.Split(strings.TrimSpace(string(g)), "\n")
+		switch last := lines[len(lines)-1]; {
+		case call == "" || last == "held":
+		case last == "timeout":
+			timedOut = append(timedOut, name)
+		default:
+			voids = append(voids, fmt.Sprintf("no guard result of call %s", name))
 		}
 		records, err := journal.Records(filepath.Join(dir, "journal-worker-a-"+claims[name]+".ng.journal"))
 		switch {
@@ -67,7 +81,70 @@ func Route(dir string) (g1.Observation, error) {
 			voids = append(voids, "relay "+name+": "+r)
 		}
 	}
-	return g1.NewObservation("x04-route", fails, voids), nil
+	f, v := guardTimeouts(dir, timedOut)
+	return g1.NewObservation("x04-route", append(fails, f...), append(voids, v...)), nil
+}
+
+// guardRows are the rows in which the driver waits for each call's guard.
+var guardRows = map[string]string{"a": "2", "b": "6", "c": "19"}
+
+// guardTimeouts judges the guards of calls that timed out: a fail, or a
+// void when the driver stalled in the guard's row, as then the cap says
+// nothing of the product. The driver's heartbeat is the only evidence of
+// a stall read; without it, or without the rows' times, each is void.
+func guardTimeouts(dir string, calls []string) (fails, voids []string) {
+	if len(calls) == 0 {
+		return nil, nil
+	}
+	steps, at, err := stepTimes(dir)
+	var stalls []lab.Window
+	if err == nil {
+		stalls, err = Stalls(filepath.Join(dir, "heartbeat.txt"), at[len(at)-1])
+	}
+	// The run's directory is no part of the reason.
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = fmt.Errorf("%s: %w", filepath.Base(pe.Path), pe.Err)
+	}
+	for _, c := range calls {
+		i := slices.Index(steps, "row "+guardRows[c])
+		switch {
+		case err != nil:
+			voids = append(voids, fmt.Sprintf("the timeout of call %s's guard is not judged: %v", c, err))
+			continue
+		case i < 0:
+			voids = append(voids, fmt.Sprintf("steps.txt has no row %s, the guard of call %s", guardRows[c], c))
+			continue
+		}
+		from, to := at[i], at[min(i+1, len(at)-1)]
+		if slices.ContainsFunc(stalls, func(w lab.Window) bool { return w.From.Before(to) && w.To.After(from) }) {
+			voids = append(voids, fmt.Sprintf("the guard of call %s timed out while the driver stalled", c))
+			continue
+		}
+		fails = append(fails, fmt.Sprintf("the guard of call %s did not hold within the cap", c))
+	}
+	return fails, voids
+}
+
+// stepTimes returns the steps of dir's steps.txt, a line "TIME STEP"
+// each, and their times.
+func stepTimes(dir string) (steps []string, at []time.Time, err error) {
+	b, err := os.ReadFile(filepath.Join(dir, "steps.txt"))
+	if err != nil {
+		return nil, nil, err
+	}
+	for l := range strings.Lines(string(b)) {
+		t, step, _ := strings.Cut(strings.TrimSpace(l), " ")
+		ts, err := time.Parse(time.RFC3339Nano, t)
+		if err != nil {
+			return nil, nil, fmt.Errorf("steps.txt: %w", err)
+		}
+		steps, at = append(steps, step), append(at, ts)
+	}
+	if len(at) == 0 {
+		return nil, nil, errors.New("steps.txt is empty")
+	}
+	return steps, at, nil
 }
 
 // callID returns the Call-ID of call name's INVITE, or "" when name

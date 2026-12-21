@@ -22,6 +22,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
 
 func TestJudgeX04(t *testing.T) {
@@ -64,6 +66,13 @@ func TestJudgeX04(t *testing.T) {
 	}
 	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 4 || obs[1].Result != "fail" || obs[3].Result != "void" {
 		t.Errorf("JudgeX04() with C's journal torn = %+v, %v; want x04-order fail, x04-route void", obs, err)
+	}
+	// So does a guard timeout with no heartbeat to judge it by.
+	dir = writeRun(t, record(cleaning, early, available, authorized), own("call-c"))
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "steps.txt"): stepsLog(rows(0, 20)...), filepath.Join(dir, "guard-c.txt"): "timeout\n",
+		filepath.Join(dir, "ua", "c-caller", "steps.jsonl"): `{"id": "invite", "callID": "call-c"}` + "\n"})
+	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 4 || obs[1].Result != "fail" || obs[3].Result != "void" {
+		t.Errorf("JudgeX04() with a guard timeout and no heartbeat = %+v, %v; want x04-order fail, x04-route void", obs, err)
 	}
 	dir = writeRun(t, record(cleaning, available, prepared, authorized), nil)
 	if err := os.WriteFile(filepath.Join(dir, "steps.txt"), []byte(stepsLog(rows(0, 19)...)), 0o644); err != nil {
