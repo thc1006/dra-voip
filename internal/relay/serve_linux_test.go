@@ -80,8 +80,20 @@ func serveGrace(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, 
 	t.Helper()
 	starts := useFakeRTPengine(t)
 	e.ClaimUID = claimUID
-	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, e, gate, j, c, epoch, grace, slog.New(slog.NewTextHandler(log, nil))) }()
+	done, ended := make(chan error, 1), make(chan struct{})
+	go func() {
+		done <- Serve(ctx, e, gate, j, c, epoch, grace, slog.New(slog.NewTextHandler(log, nil)))
+		close(ended)
+	}()
+	// ctx ends with the test, so Serve does too, and before the journal is
+	// closed: a test that fails early must not close it under Serve.
+	t.Cleanup(func() {
+		select {
+		case <-ended:
+		case <-time.After(90 * time.Second):
+			t.Error("Serve still runs 90 s after the test")
+		}
+	})
 	return starts, done
 }
 
