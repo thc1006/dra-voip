@@ -34,6 +34,15 @@ import (
 // CallN is a new call placed after block 2 became Available.
 var CallN = g0a.Call{Caller: "ua-c", Callee: "ua-d", Duration: 15 * time.Second}
 
+// callOf returns the call in dir, a call N: CallN, or in the lab, where
+// ua-a calls ua-b again after call A, the same call between A's UAs.
+func callOf(dir string) g0a.Call {
+	if _, err := os.Stat(filepath.Join(dir, CallN.Caller)); err != nil {
+		return g0a.Call{Caller: CallA.Caller, Callee: CallA.Callee, Duration: CallN.Duration}
+	}
+	return CallN
+}
+
 // Result is a run's verdict.
 type Result string
 
@@ -85,8 +94,9 @@ func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, j1, j3 []journal.Record
 		return fmt.Errorf("relay-3's RelayEpoch is on block %s and %q, want %s and Registrable", relay3.Spec.Block, relay3.Status.Node.Phase, block2.Name)
 	}
 	for _, dir := range calls {
-		caller, cerr := os.ReadFile(filepath.Join(dir, CallN.Caller, "out", "pjsua.log"))
-		callee, eerr := os.ReadFile(filepath.Join(dir, CallN.Callee, "out", "pjsua.log"))
+		c := callOf(dir)
+		caller, cerr := os.ReadFile(filepath.Join(dir, c.Caller, "out", "pjsua.log"))
+		callee, eerr := os.ReadFile(filepath.Join(dir, c.Callee, "out", "pjsua.log"))
 		if err := errors.Join(cerr, eerr); err != nil {
 			return err
 		}
@@ -101,8 +111,8 @@ func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, j1, j3 []journal.Record
 		case g2.OfferedUnsealed(j1, sides.CallID) != nil:
 			return fmt.Errorf("%s: neither relay-1's nor relay-3's journal has the offer of call %s", filepath.Base(dir), sides.CallID)
 		}
-		err = errors.Join(g2.InBlock(CallN.Caller, sides.Caller, b), g2.InBlock(CallN.Callee, sides.Callee, b),
-			g2.Heard(dir, topology.G0a(), CallN))
+		err = errors.Join(g2.InBlock(c.Caller, sides.Caller, b), g2.InBlock(c.Callee, sides.Callee, b),
+			g2.Heard(dir, topology.G0a(), c))
 		if err != nil || last {
 			return err
 		}
