@@ -61,14 +61,21 @@ func readLine(file string) (string, error) {
 // with bytes it missed is an error: what the backend received is then
 // unknown.
 func readBackend(dir string) ([]ngstream.Direction, error) {
-	segs, incomplete, err := capture.ReadTCP(filepath.Join(dir, "backend.pcap"))
-	if err == nil && incomplete {
-		err = errors.New("backend.pcap ends inside a record")
-	}
+	segs, err := readSegments(dir)
 	if err != nil {
 		return nil, err
 	}
 	return ngstream.Split(segs, ngstream.GateCookie)
+}
+
+// readSegments returns the TCP segments of backend.pcap in dir, and an
+// error when the capture ends inside a record.
+func readSegments(dir string) ([]capture.TCP, error) {
+	segs, incomplete, err := capture.ReadTCP(filepath.Join(dir, "backend.pcap"))
+	if err == nil && incomplete {
+		err = errors.New("backend.pcap ends inside a record")
+	}
+	return segs, err
 }
 
 // reply returns the first offer of call that the gate sent in backend
