@@ -72,7 +72,7 @@ var slug = regexp.MustCompile(`[^a-z0-9]+`)
 
 // Judge gives the one verdict of a run: stdout, smoke.txt, gates.json,
 // verdict.json and the exit status all come from it. It covers the smoke
-// checks and the lab's gates of one call, not a design 8.1 PASS.
+// checks and the lab's gates of one call, not an oracle PASS.
 func Judge(s Session, smoke []g0a.Check, cleanupErr, evidenceErr error) lab.FinalVerdict {
 	parts := map[string][]string{}
 	add := func(part string, why ...string) { parts[part] = append(parts[part], why...) }

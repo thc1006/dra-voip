@@ -34,7 +34,7 @@ import (
 const maxFlowGap = 100 * time.Millisecond
 
 // PortBlockChecks are the smoke checks of a port-block run, from its bridge
-// capture pcap and its injections; none of them is a judgment of 8.1.
+// capture pcap and its injections; none of them is an oracle judgment.
 // The block must have been observed and have dropped packets; no packet
 // the caller sent relay-1 after E_max may reach the callee, which only the
 // capture time on the bridge, before relay-1's netns, can tell for sure;

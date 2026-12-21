@@ -33,7 +33,7 @@ import (
 const (
 	// BlockID names the port block's injection and its rule.
 	BlockID = "block"
-	// InjectAfter is when the port block comes after the connect (11.1).
+	// InjectAfter is when the port block comes after the connect.
 	InjectAfter = 8 * time.Second
 	// PreBlockAfter is when T5's first rule comes after the connect.
 	PreBlockAfter = 3 * time.Second
@@ -50,7 +50,7 @@ type Timed struct {
 }
 
 // PortBlockRule drops, in relay-1's network namespace, the UDP that c's
-// caller sends to the relay's media ports, and counts it (11.1, M20).
+// caller sends to the relay's media ports, and counts it (M20).
 func PortBlockRule(t topology.Topology, c Call) (string, error) {
 	caller, _, err := c.check(t)
 	if err != nil {

@@ -204,7 +204,7 @@ func place(h heard, p oracle.Params) (playfile.Spec, []align.MarkerHit, []align.
 // peer's tone, peer. Without the recording or the BYE, or with a window
 // past the recording's end, nothing is measured and it is void, and so it
 // is when the recording's anchors show it may have stalled around the
-// injection, of kind (8.1).
+// injection, of kind.
 func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj judge.Interval, kind runjson.InjectionKind, dDir time.Duration, bye time.Time, peer int) []judge.Judgment {
 	evidence := h.evidence(d)
 	void := func(reasons ...string) []judge.Judgment {
@@ -264,7 +264,7 @@ func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, 
 }
 
 // negativeWhole judges the audio of direction d, which has no RTP, as
-// negative over its whole recording, which is not aligned (8.1); call is
+// negative over its whole recording, which is not aligned; call is
 // the connect to the BYE on the main time line.
 func negativeWhole(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, call judge.Interval, peer int) []judge.Judgment {
 	if len(h.wav) == 0 {
@@ -319,7 +319,7 @@ func unaffected(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj
 
 // preSpan is where the cells before the injection at inj of the run of
 // in end: in T2, at the start of the relay's pause, which by design
-// disturbs the media from then until the stop (11.1).
+// disturbs the media from then until the stop.
 func preSpan(in Input, inj judge.Interval) judge.Interval {
 	if in.Item.CaseID != "T2" {
 		return inj

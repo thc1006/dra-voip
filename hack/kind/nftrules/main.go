@@ -20,13 +20,13 @@ limitations under the License.
 // media-<device name> and the rule that counts the packets to its media
 // ports. Rerunning it keeps the counters' values.
 //
-// With -access, it prints instead the worker's access rules of design
-// 7.7 in chains input and output of the same table: only Kamailio at
-// KAMAILIO_IP may send to a block's gateIngress, and the counter
-// gate-<device name> counts what else is dropped; only the relays' user
-// may connect to a block's relayBackend, and only the relays' user may
-// send from it. The batch adds no table, so it fails where the table is
-// missing. With -remove, it prints the batch that takes them away.
+// With -access, it prints instead the worker's access rules in chains
+// input and output of the same table: only Kamailio at KAMAILIO_IP may
+// send to a block's gateIngress, and the counter gate-<device name>
+// counts what else is dropped; only the relays' user may connect to a
+// block's relayBackend, and only the relays' user may send from it. The
+// batch adds no table, so it fails where the table is missing. With
+// -remove, it prints the batch that takes them away.
 //
 // Usage: nftrules -node NODE [-access KAMAILIO_IP | -remove] <manifests.yaml
 package main
@@ -129,7 +129,7 @@ func rules(w io.Writer, r io.Reader, node string) error {
 	}
 	// Counters come before the rules that name them. Prerouting at raw - 1
 	// runs before conntrack, the routing decision and every chain at a
-	// standard priority, so a packet any of them drops is counted (design L755).
+	// standard priority, so a packet any of them drops is counted.
 	_, err = fmt.Fprintf(w, "add table inet %[1]s\n"+
 		"add chain inet %[1]s prerouting { type filter hook prerouting priority raw - 1; policy accept; }\n"+
 		"%[2]sflush chain inet %[1]s prerouting\n%[3]s", nftcount.Table, strings.Join(counters, ""), strings.Join(lines, ""))

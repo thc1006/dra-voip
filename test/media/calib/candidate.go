@@ -114,7 +114,7 @@ func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracl
 			stops = append(stops, v+" runs: none included measured the injection")
 		}
 	}
-	// G0b's relay is no container, so it has no FinishedAt (design 8.1).
+	// G0b's relay is no container, so it has no FinishedAt.
 	if _, ok := preCut["stop-relay"]; ok && len(finished) == 0 && !slices.Contains(b.Environments, "g0b") {
 		stops = append(stops, "stop-relay runs: none included measured FinishedAt")
 	}

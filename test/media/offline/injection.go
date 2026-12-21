@@ -84,7 +84,7 @@ func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, relay stri
 // past the block at the relay's in G0b, and whether the sender kept
 // sending to the relay from E_max to half a second before bye, c's BYE,
 // at the sender's. hs is the run's capture health. The delivery column
-// lacks 8.1's third end, the receiving VM's capture on any interface,
+// lacks a third end, the receiving VM's capture on any interface,
 // which G0b runs do not take.
 func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direction, l judge.Legs, relay string, s sights, b oracle.Batch, bye time.Time) []judge.Judgment {
 	var out []judge.Judgment
@@ -140,7 +140,7 @@ func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direc
 
 // wrongIP judges both directions of call c, with legs l, whose relay put
 // an address in the SDP that neither UA can reach, as negative over the
-// whole call, from the connect to the BYE (8.1): no RTP of c reaches
+// whole call, from the connect to the BYE: no RTP of c reaches
 // either UA at its capture point in s, and each sender's evidence, its
 // packets or the Error sending RTP lines in its out directory under dir,
 // covers the call. hs is the run's capture health.

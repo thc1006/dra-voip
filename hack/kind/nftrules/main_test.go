@@ -224,8 +224,8 @@ func TestRulesUseOnlyCoreExpressions(t *testing.T) {
 			t.Errorf("line outside table inet dravoip: %s", l)
 		}
 	}
-	// The checker passes design 7.7's rules and fails the ones that need
-	// a module.
+	// The checker passes the access rules and fails the ones that need a
+	// module.
 	for _, c := range []struct {
 		rule string
 		ok   bool

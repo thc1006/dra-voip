@@ -23,7 +23,7 @@ import "github.com/thc1006/dra-voip/test/media/rtp"
 // number and timestamp with the sender's packet up saw on its way to the
 // relay; it passed the injection point after up saw it and before the
 // earlier of recv and down, which sees the sender's packet past that
-// point, if any (8.1). It leaked if up saw it after inj.To, whenever it
+// point, if any. It leaked if up saw it after inj.To, whenever it
 // arrived, and passed before the injection if recv or down saw it before
 // inj.From. Otherwise, or unpaired, it is uncertain. The sender's packets
 // that reached up and no further are its evidence of sending, not leaks,

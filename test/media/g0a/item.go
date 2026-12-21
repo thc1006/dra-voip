@@ -35,7 +35,7 @@ import (
 )
 
 // SelfTests are the Kamailio configs of the oracle's self-tests that
-// differ from M01 in that alone (11.1).
+// differ from M01 in that alone.
 var SelfTests = map[string]kamailiocfg.Variant{
 	"1": {NoRelay: true},
 	"2": {AnswerOnly: true},

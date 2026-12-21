@@ -126,7 +126,7 @@ type VerdictPart struct {
 
 // FinalVerdict is lab/verdict.json, the one verdict of a G0b run: OK only
 // when every part holds. It covers the smoke checks and the lab gates of
-// one call, not a design 8.1 PASS.
+// one call, not an oracle PASS.
 type FinalVerdict struct {
 	Schema  int           `json:"schema"`
 	BuildID string        `json:"buildID"`

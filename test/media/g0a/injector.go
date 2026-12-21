@@ -203,7 +203,7 @@ func ParseMark(out []byte, side runjson.MarkerSide) (runjson.Marker, error) {
 
 // mark sends the marker for side from the injector, at host path bin, to
 // relay-1's discard port: for a call with no traffic of its own, markers
-// before and after it show the capture ran (8.1). One it could not send
+// before and after it show the capture ran. One it could not send
 // is a problem of the run, which goes on.
 func (r *runner) mark(ctx context.Context, bin string, side runjson.MarkerSide) error {
 	sum, _, err := HashFile(bin)

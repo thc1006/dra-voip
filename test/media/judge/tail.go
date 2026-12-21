@@ -152,7 +152,7 @@ func CheckDelay(r anchors.Result, p LastPacket, frameCount int64, m Media, c Clo
 }
 
 // Void returns why the timing of a direction is void: its tail is derived
-// while its own measured delay d exceeded the derived one (8.1).
+// while its own measured delay d exceeded the derived one.
 func (t Tail) Void(d Delay) []string {
 	if t.Derived && d.Exceeds {
 		return []string{DerivationTailBoundExceeded.Reason(fmt.Sprintf("a jitter buffer delay of at least %d frames (%g ms), over the derived %d (%g ms)",

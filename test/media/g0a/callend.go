@@ -112,7 +112,7 @@ func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, ended 
 
 // WaitConnect follows a capture as WaitCallEnd does until callee receives
 // the ACK for the 2xx of the first INVITE it was sent: the call connects
-// on the callee's side then (8.1). It returns the capture time of the ACK.
+// on the callee's side then. It returns the capture time of the ACK.
 func WaitConnect(ctx context.Context, pcap string, callee netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error) {
 	var at time.Time
 	var callID string
