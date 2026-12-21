@@ -65,6 +65,18 @@ func TestNewCall(t *testing.T) {
 	n1, n2 := filepath.Join(dir, "call-n1"), filepath.Join(dir, "call-n2")
 	record(t, n1, CallN)
 	record(t, n2, CallN)
+	// lab is call N2 as the lab places it, between ua-a and ua-b; lab2 has
+	// ua-c's and ua-d's tones in those directories.
+	lab, lab2 := filepath.Join(dir, "call-lab"), filepath.Join(dir, "call-lab2")
+	byA := g0a.Call{Caller: CallA.Caller, Callee: CallA.Callee, Duration: CallN.Duration}
+	for _, d := range []string{lab, lab2} {
+		for from, to := range map[string]string{CallN.Caller: CallA.Caller, CallN.Callee: CallA.Callee} {
+			if err := os.CopyFS(filepath.Join(d, to), os.DirFS(filepath.Join(n2, from))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	record(t, lab, byA)
 	offer := func(call string) []journal.Record {
 		return []journal.Record{{Kind: journal.Request, ID: "k", CallID: call}, {Kind: journal.Reply, ID: "k", CallID: call, Result: "ok"}}
 	}
@@ -90,6 +102,8 @@ func TestNewCall(t *testing.T) {
 		{name: "in no journal", calls: []string{n1}, relay3: relay3, want: "neither relay-1's nor relay-3's journal"},
 		{name: "relay-3 on another block", calls: []string{n2}, relay3: other, j3: offer("n2"), want: "on block b9"},
 		{name: "relay-3 not Registrable", calls: []string{n2}, relay3: pending, j3: offer("n2"), want: `"Starting", want b2 and Registrable`},
+		{name: "the lab's call between ua-a and ua-b", calls: []string{lab}, relay3: relay3, j3: offer("n2")},
+		{name: "ua-c's tone in ua-a's directory", calls: []string{lab2}, relay3: relay3, j3: offer("n2"), want: "does not hear"},
 	} {
 		err := NewCall(tc.calls, tc.relay3, tc.j1, tc.j3, block1, block2)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || errors.Is(err, ErrVoid) != tc.void {
