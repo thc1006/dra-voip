@@ -109,6 +109,12 @@ func TestM10(t *testing.T) {
 		{"hit at the cutoff", "INVALID", "not in that order", func(l *Late) { l.Hold[0].at = l.Closed.at }},
 		{"hold without the hit", "INVALID", "not in that order", func(l *Late) { l.Hold = l.Hold[1:] }},
 		{"drained first", "FAIL", "drained at", func(l *Late) { l.Drained = t0.Add(2550 * time.Millisecond) }},
+		{"drained first, refused twice", "FAIL", "drained at", func(l *Late) {
+			l.Drained = t0.Add(2550 * time.Millisecond)
+			again := l.Gate[3]
+			again.At = ms(2700)
+			l.Gate = slices.Insert(l.Gate, 4, again)
+		}},
 		{"no hit", "INVALID", "fault-hits.log has []", func(l *Late) { l.Hits = nil; forwarded(l) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -118,8 +124,8 @@ func TestM10(t *testing.T) {
 			if v != tc.verdict || tc.reason != "" && !strings.Contains(strings.Join(reasons, "\n"), tc.reason) {
 				t.Errorf("verdict %s %q, want %s with %q", v, reasons, tc.verdict, tc.reason)
 			}
-			if tc.name == "no hit" && len(reasons) != 1 {
-				t.Errorf("reasons %q, want the precondition's alone", reasons)
+			if (tc.name == "no hit" || tc.name == "drained first, refused twice") && len(reasons) != 1 {
+				t.Errorf("reasons %q, want one", reasons)
 			}
 		})
 	}
