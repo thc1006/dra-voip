@@ -35,8 +35,9 @@ import (
 func killed() Killed {
 	gate, rtp := netip.MustParseAddrPort("127.0.0.1:40000"), netip.MustParseAddrPort("127.0.0.1:2223")
 	return Killed{
-		Hits: []string{"gate/offer-admitted pause"},
-		Call: "x1",
+		Hits:  []string{"gate/offer-admitted pause"},
+		Point: "gate/offer-admitted",
+		Call:  "x1",
 		Segments: []capture.TCP{
 			{At: ms(10), Src: gate, Dst: rtp, Seq: 100, ACK: true, Payload: make([]byte, 10)},
 			{At: ms(11), Src: rtp, Dst: gate, Seq: 900, Ack: 110, ACK: true, Payload: make([]byte, 8)},
@@ -55,7 +56,7 @@ func killed() Killed {
 }
 
 func ng05(k Killed) []g1.Observation {
-	return []g1.Observation{precondition(k.Hits, "gate/offer-admitted pause"), NG05Held(k), NG05Written(k), NG05NoStale(k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept)}
+	return []g1.Observation{precondition(k.Hits, "gate/offer-admitted pause"), held("ng05-held", k), written("ng05-written", k), noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept)}
 }
 
 func TestNG05(t *testing.T) {
@@ -105,7 +106,7 @@ func TestNG05(t *testing.T) {
 func TestNG05WrittenOtherConnection(t *testing.T) {
 	k := killed()
 	k.Segments[3].Src = netip.MustParseAddrPort("127.0.0.1:40001")
-	if o := NG05Written(k); o.Result != "void" {
+	if o := written("ng05-written", k); o.Result != "void" {
 		t.Errorf("ng05-written %s, want void", o.Result)
 	}
 }

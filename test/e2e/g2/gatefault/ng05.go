@@ -31,12 +31,14 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
-// Killed is what an NG05 run left: the hits, X's Call-ID, the segments of
+// Killed is what an NG05 run left: the hits, the point that held X's
+// offer, X's Call-ID, the segments of
 // the gate's connection to RTPengine on Port, the hold helper's events,
 // R's journal, the "rtpengine started" lines in R's log, and what became
 // of R and its block.
 type Killed struct {
 	Hits        []string
+	Point       string
 	Call        string
 	Segments    []capture.TCP
 	SegmentsErr error
@@ -57,31 +59,31 @@ func at(hold []holdEvent, what string) (time.Time, bool) {
 	return hold[i].at, true
 }
 
-// NG05Held judges ng05-held: the helper killed RTPengine while X's offer
-// was held, and released the offer only once RTPengine was gone.
-func NG05Held(k Killed) g1.Observation {
+// held judges that the helper killed RTPengine while X's offer was held,
+// and released the offer only once RTPengine was gone.
+func held(kind string, k Killed) g1.Observation {
 	var voids []string
 	killed, ok1 := at(k.Hold, "killed")
 	gone, ok2 := at(k.Hold, "gone")
-	released, ok3 := at(k.Hold, "released "+fault.GateOfferAdmitted)
+	released, ok3 := at(k.Hold, "released "+k.Point)
 	switch {
 	case !ok1 || !ok3:
 		voids = append(voids, fmt.Sprintf("hold.log has killed %v and the release %v, want both", ok1, ok3))
 	case !ok2 || gone.Before(killed) || released.Before(gone):
 		voids = append(voids, "RTPengine was not seen gone between its kill and the release")
 	}
-	return g1.NewObservation("ng05-held", nil, voids)
+	return g1.NewObservation(kind, nil, voids)
 }
 
-// NG05Written judges ng05-written: after the release the gate wrote on its
-// connection from before the kill. A hold past the backend deadline makes
-// the gate fail before it writes, and then the run tests nothing.
-func NG05Written(k Killed) g1.Observation {
+// written judges that after the release the gate wrote on its connection
+// from before the kill. A hold past the backend deadline makes the gate
+// fail before it writes, and then the run tests nothing.
+func written(kind string, k Killed) g1.Observation {
 	killed, ok1 := at(k.Hold, "killed")
-	released, ok2 := at(k.Hold, "released "+fault.GateOfferAdmitted)
+	released, ok2 := at(k.Hold, "released "+k.Point)
 	if k.SegmentsErr != nil || !ok1 || !ok2 {
-		// ng05-held or ng05-no-stale-command says why.
-		return g1.NewObservation("ng05-written", nil, nil)
+		// held or noStale says why.
+		return g1.NewObservation(kind, nil, nil)
 	}
 	var conn uint16
 	for _, s := range k.Segments {
@@ -91,17 +93,17 @@ func NG05Written(k Killed) g1.Observation {
 		if s.At.Before(killed) {
 			conn = s.Src.Port()
 		} else if s.Src.Port() == conn && !s.At.Before(released) && len(s.Payload) > 0 {
-			return g1.NewObservation("ng05-written", nil, nil)
+			return g1.NewObservation(kind, nil, nil)
 		}
 	}
-	return g1.NewObservation("ng05-written", nil, []string{"the gate wrote nothing on its connection after the release"})
+	return g1.NewObservation(kind, nil, []string{"the gate wrote nothing on its connection after the release"})
 }
 
-// NG05NoStale judges ng05-no-stale-command, on RTPengine's side of the
-// connection: after the kill nothing connects to its port again, it
+// noStale judges, on RTPengine's side of the connection, that after the
+// kill nothing connects to its port again, it
 // sends nothing, it acknowledges none of the gate's bytes, and the gate
 // sends on no other connection.
-func NG05NoStale(k Killed) g1.Observation {
+func noStale(kind string, k Killed) g1.Observation {
 	var fails, voids []string
 	killed, ok := at(k.Hold, "killed")
 	switch {
@@ -135,7 +137,7 @@ func NG05NoStale(k Killed) g1.Observation {
 			fails = append(fails, fmt.Sprintf("RTPengine's side acknowledged the gate's bytes after the kill, at %s", s.At.Format(time.RFC3339Nano)))
 		}
 	}
-	return g1.NewObservation("ng05-no-stale-command", fails, voids)
+	return g1.NewObservation(kind, fails, voids)
 }
 
 // NG05Ended judges ng05-ended: the gate journaled no reply for X, and R
@@ -158,42 +160,52 @@ func NG05Ended(k Killed) g1.Observation {
 // is not judged: the gate's error or its 500 ms timer's reply, after which
 // Kamailio tries the next set.
 func NG05(dir string) ([]g1.Observation, error) {
-	var k Killed
-	var err error
-	if k.Hits, err = readHits(filepath.Join(dir, "fault-hits.log")); err != nil {
-		return nil, err
-	}
-	if k.Call, err = readLine(filepath.Join(dir, "x-call-id")); err != nil {
-		return nil, err
-	}
-	port, err := readLine(filepath.Join(dir, "backend-port"))
+	k, err := readKilled(dir, fault.GateOfferAdmitted)
 	if err != nil {
-		return nil, err
-	}
-	p, err := strconv.ParseUint(port, 10, 16)
-	if err != nil {
-		return nil, fmt.Errorf("backend-port: %w", err)
-	}
-	k.Port = uint16(p)
-	k.Segments, k.SegmentsErr = readSegments(dir)
-	if k.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
-		return nil, err
-	}
-	if k.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
-		return nil, err
-	}
-	relayLog, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
-	if err != nil {
-		return nil, err
-	}
-	k.Started = strings.Count(string(relayLog), `msg="rtpengine started"`)
-	if k.Kept, err = readKept(dir); err != nil {
 		return nil, err
 	}
 	obs, err := common(dir, k.Installed)
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{precondition(k.Hits, fault.GateOfferAdmitted+" pause"), NG05Held(k), NG05Written(k), NG05NoStale(k), NG05Ended(k),
-		quarantined("ng05-quarantined", k.Kept)}, obs...), nil
+	return append([]g1.Observation{precondition(k.Hits, k.Point+" pause"), held("ng05-held", k), written("ng05-written", k),
+		noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept)}, obs...), nil
+}
+
+// readKilled reads what a run left in dir whose helper killed RTPengine
+// while point held X's offer.
+func readKilled(dir, point string) (Killed, error) {
+	k := Killed{Point: point}
+	var err error
+	if k.Hits, err = readHits(filepath.Join(dir, "fault-hits.log")); err != nil {
+		return Killed{}, err
+	}
+	if k.Call, err = readLine(filepath.Join(dir, "x-call-id")); err != nil {
+		return Killed{}, err
+	}
+	port, err := readLine(filepath.Join(dir, "backend-port"))
+	if err != nil {
+		return Killed{}, err
+	}
+	p, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return Killed{}, fmt.Errorf("backend-port: %w", err)
+	}
+	k.Port = uint16(p)
+	k.Segments, k.SegmentsErr = readSegments(dir)
+	if k.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
+		return Killed{}, err
+	}
+	if k.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
+		return Killed{}, err
+	}
+	relayLog, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
+	if err != nil {
+		return Killed{}, err
+	}
+	k.Started = strings.Count(string(relayLog), `msg="rtpengine started"`)
+	if k.Kept, err = readKept(dir); err != nil {
+		return Killed{}, err
+	}
+	return k, nil
 }
