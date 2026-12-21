@@ -29,6 +29,7 @@ func TestFaultsJSON(t *testing.T) {
 			`{"point":"gate/offer-admitted","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-offer-admitted","count":1}]`},
 		{"M16", `[{"point":"gate/offer-reply-lost","action":"drop","count":1}]`},
 		{"M17", `[{"point":"gate/offer-before-exchange","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-offer-before-exchange","count":1}]`},
+		{"M17/before-child", `[{"point":"relay/before-child","action":"pause","file":"/var/lib/dra-voip/journal/release-relay-before-child","count":1}]`},
 		{"NG05", `[{"point":"gate/offer-admitted","action":"pause","file":"/var/lib/dra-voip/journal/release-gate-offer-admitted","count":1}]`},
 	} {
 		got, err := Faults(tc.caseID)
@@ -39,7 +40,7 @@ func TestFaultsJSON(t *testing.T) {
 	if got, err := Faults("M14"); err == nil {
 		t.Errorf("Faults(M14) = %s, want an error", got)
 	}
-	if keys := slices.Sorted(maps.Keys(faults)); !slices.Equal(keys, []string{"M10", "M11", "M16", "M17", "NG05"}) {
+	if keys := slices.Sorted(maps.Keys(faults)); !slices.Equal(keys, []string{"M10", "M11", "M16", "M17", "M17/before-child", "NG05"}) {
 		t.Errorf("cases %q", keys)
 	}
 }

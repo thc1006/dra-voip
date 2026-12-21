@@ -20,6 +20,9 @@ limitations under the License.
 // there and exits 1 unless the run is PASS.
 //
 // Usage: gatefault faults CASE | gatefault judge CASE DIR
+//
+// CASE is a case ID, or case/variant for a variant with its own faults
+// and judge: M17/before-child.
 package main
 
 import (

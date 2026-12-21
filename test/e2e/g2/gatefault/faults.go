@@ -55,9 +55,12 @@ var faults = map[string][]entry{
 	"M16":  {{Point: fault.GateOfferReplyLost, Action: "drop", Count: 1}},
 	"M17":  {pause(fault.GateOfferBeforeExchange, "")},
 	"NG05": {pause(fault.GateOfferAdmitted, "")},
+
+	"M17/before-child": {pause(fault.RelayBeforeChild, "")},
 }
 
-// Faults returns the faults.json that arms the relay for the case.
+// Faults returns the faults.json that arms the relay for the case, or for
+// a variant by case/variant.
 func Faults(caseID string) ([]byte, error) {
 	e, ok := faults[caseID]
 	if !ok {

@@ -37,8 +37,8 @@ func TestRun(t *testing.T) {
 		t.Errorf("faults M16 = %d, %q", code, out.String())
 	}
 	// A run that left nothing is INVALID, for M16, for NG10, which is
-	// judged from M16's run, and for M17's replaced variant.
-	for _, c := range []string{"M16", "NG10", "M17"} {
+	// judged from M16's run, and for M17's replaced and before-child variants.
+	for _, c := range []string{"M16", "NG10", "M17", "M17/before-child"} {
 		dir := t.TempDir()
 		out.Reset()
 		if code := run([]string{"judge", c, dir}, &out, &errOut); code != 1 || !strings.HasPrefix(out.String(), c+": INVALID") {
