@@ -43,6 +43,9 @@ spec:
             {{- if eq $protocol "2" }}
             - --relay-protocol=2
             {{- end }}
+            {{- with $.Values.relay.acceptRTPengineVersion }}
+            - {{ printf "--relay-accept-rtpengine-version=%s" . | quote }}
+            {{- end }}
             {{- /* helm upgrade --reuse-values from a release before relay.startDeadlineSeconds has no key. */}}
             - --relay-start-deadline={{ int (ternary $.Values.relay.startDeadlineSeconds 120 (hasKey $.Values.relay "startDeadlineSeconds")) }}s
             {{- /* helm upgrade --reuse-values from a release before relay.maxStarts has no key. */}}

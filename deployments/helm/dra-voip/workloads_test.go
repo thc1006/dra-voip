@@ -199,7 +199,7 @@ func TestControllerRelays(t *testing.T) {
 	install := []any{[]any{relayImage}, []any{"voip-relay", "install", bin}, []any{}, []any{}, []any{"init"}}
 	hashes := map[string]string{}
 	// The first case is a regression guard: G1's arguments and command.
-	for _, set := range []string{"", "relay.demoMedia=true", "relay.protocol=2", "relay.startDeadlineSeconds=0", "relay.startDeadlineSeconds=null", "relay.maxStarts=5", "relay.maxStarts=null"} {
+	for _, set := range []string{"", "relay.demoMedia=true", "relay.protocol=2", "relay.protocol=2,relay.acceptRTPengineVersion=12.5.1.31-1+deb13u1", "relay.startDeadlineSeconds=0", "relay.startDeadlineSeconds=null", "relay.maxStarts=5", "relay.maxStarts=null"} {
 		args := []string{"--set-json", `managedNamespaces=["relay-a","relay-b"]`, "--set", "relay.image=" + relayImage,
 			"--set", "relay.rtpengineImage=" + rtpengineImage, "--set", "relay.protocol=1"}
 		wantArgs := []string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=relay-a,relay-b", "--relay-image=" + relayImage,
@@ -212,6 +212,9 @@ func TestControllerRelays(t *testing.T) {
 		case "relay.protocol=2":
 			wantArgs = append(wantArgs, "--relay-protocol=2")
 			run = append(run, "--protocol=2", "--termination-grace-period=600")
+		case "relay.protocol=2,relay.acceptRTPengineVersion=12.5.1.31-1+deb13u1":
+			wantArgs = append(wantArgs, "--relay-protocol=2", "--relay-accept-rtpengine-version=12.5.1.31-1+deb13u1")
+			run = append(run, "--protocol=2", "--termination-grace-period=600", "--accept-rtpengine-version=12.5.1.31-1+deb13u1")
 		}
 		deadline, starts := "--relay-start-deadline=120s", "--relay-max-starts=3"
 		switch set {
@@ -253,7 +256,7 @@ func TestControllerRelays(t *testing.T) {
 		}
 	}
 	// Each relay command has rules of its own.
-	if def := hashes[""]; def == hashes["relay.demoMedia=true"] || def == hashes["relay.protocol=2"] {
+	if def := hashes[""]; def == hashes["relay.demoMedia=true"] || def == hashes["relay.protocol=2"] || def == hashes["relay.protocol=2,relay.acceptRTPengineVersion=12.5.1.31-1+deb13u1"] {
 		t.Errorf("--relay-rules %v: the same for relay commands that differ", hashes)
 	}
 }

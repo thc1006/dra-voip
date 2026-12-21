@@ -402,6 +402,20 @@ release's source tree.
    `witness.source` kamailio. `images.kamailio` and `images.postgres`, when the install
    left them at their defaults, take the new chart's.
 
+   A relay that runs RTPengine, with `relay.protocol` 2 or `relay.demoMedia`, first reads
+   `rtpengine --version`. It ends, and its termination message names the version, unless
+   the release is mr13.4.1.1 or later, the first with the whole fix for
+   [CVE-2025-53399](https://www.cve.org/CVERecord?id=CVE-2025-53399). Sipwise's backports
+   to older release lines, such as mr12.5.1.35, fix the heuristic learning mode. None of
+   those lines has the change that applies `strict-source` while RTPengine learns an
+   endpoint, and only the 12.5 line got the `recrypt` flag, from mr12.5.1.46 on. The
+   chart's Kamailio sends `strict-source` by default (`kamailio.strictSource`), and
+   `g2.cfg` with `WITH_SRTP` sends `recrypt`, so here a backport is a partial fix. To run
+   a build that you have checked for both changes, such as a distribution's patched
+   package, set `relay.acceptRTPengineVersion` to the first word its `rtpengine --version`
+   prints after `Version:`. The relays then accept that version as well as mr13.4.1.1 and
+   later.
+
    The DaemonSet moves on to the next node once the new Pod has been ready for 15
    seconds (`minReadySeconds`). A dra-voip-node that exits within that time stops the
    rollout at its node. One whose `/readyz` fails is marked not ready only 10 to 15

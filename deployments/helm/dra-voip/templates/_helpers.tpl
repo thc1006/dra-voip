@@ -135,6 +135,9 @@ literal whose values have two types.
 {{- $run = append $run "--protocol=2" -}}
 {{- $run = append $run "--termination-grace-period=600" -}}
 {{- end -}}
+{{- with $.Values.relay.acceptRTPengineVersion -}}
+{{- $run = append $run (printf "--accept-rtpengine-version=%s" .) -}}
+{{- end -}}
 {{- $entries = concat (list (dict "image" . "command" (list "voip-relay" "install" $bin) "init" true)
   (dict "image" $.Values.relay.rtpengineImage "command" $run "readinessProbe" (list $bin "probe"))) $entries -}}
 {{- end -}}
