@@ -357,6 +357,33 @@ func TestReplyDetailCapped(t *testing.T) {
 	}
 }
 
+func FuzzDecodeReply(f *testing.F) {
+	for _, s := range []string{
+		`{"v":1,"op":"AuthorizeStart","result":"OK","epoch":"` + testEpoch + `"}`,
+		`{"v":2,"op":"ReportDrainComplete","result":"Revoked","detail":"epoch retired"}`,
+		`{"v":1,"op":"","result":"BadRequest","detail":"` + strings.Repeat("<", 700) + `"}`,
+		`{"v":2,"result":"Unavailable","result":"OK"}`,
+		`{"v":1,"op":"` + strings.Repeat("<", 700) + `","result":"OK"}`,
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		r, err := DecodeReply(b)
+		// The node replies with a known op or none.
+		if err != nil || r.Op != "" && since[r.Op] == 0 {
+			return
+		}
+		// EncodeReply may cut Detail to fit MaxMessage, and nothing else.
+		e := EncodeReply(r)
+		got, err := DecodeReply(e[:len(e)-1])
+		cut := r
+		cut.Detail = got.Detail
+		if err != nil || got != cut || !strings.HasPrefix(r.Detail, got.Detail) {
+			t.Errorf("%q: re-decoded %+v, %v", e, got, err)
+		}
+	})
+}
+
 func FuzzDecodeRequest(f *testing.F) {
 	for _, s := range []string{
 		`{"v":1,"op":"AuthorizeStart"}`,
