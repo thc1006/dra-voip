@@ -135,10 +135,14 @@ f02_probes() {
   claim "$ns" "$1" >"$out/${1#f02-}-claim.json" || true
 }
 
-# f02_unprobe deletes relay-n and the probes, before the cut ends.
+# f02_unprobe deletes relay-n, its Pod and the probes, before the cut
+# ends. A deleted Relay leaves its Pod, which would take relay-a's block
+# once it is free, so this waits up to 60 s for that Pod to be gone.
 f02_unprobe() {
   "${kubectl[@]}" delete -n "$ns" relay relay-n --ignore-not-found --wait=false
-  "${kubectl[@]}" delete -n "$ns" pod f02-probe f02-probe2 --ignore-not-found --wait=false
+  "${kubectl[@]}" delete -n "$ns" pod relay-n f02-probe f02-probe2 --ignore-not-found --wait=false
+  local end=$((SECONDS + 60))
+  while "${kubectl[@]}" get -n "$ns" pod relay-n >/dev/null 2>&1 && ((SECONDS < end)); do sleep 2; done
 }
 
 # f02_step VARIANT makes the variant's API step inside the cut.
