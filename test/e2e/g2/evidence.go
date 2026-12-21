@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -30,9 +31,9 @@ import (
 )
 
 // rulesFiles are the files of a path run, as g2path.sh names them, that
-// the Rules ask every formal run to keep besides those its checks read:
-// the executor's log and events, each relay's log at the run's end, and
-// each worker's events and state.db.
+// a formal run keeps besides those its checks read: the executor's log
+// and events and each worker's events and state.db, as the Rules ask,
+// and each relay's log at the run's end.
 func rulesFiles() []pathFile {
 	ps := []pathFile{{"g2-executor-log", "component-log", "summary/kamailio-executor.log"},
 		{"g2-executor-events", "component-log", "summary/kamailio-executor-events.jsonl"}}
@@ -47,12 +48,12 @@ func rulesFiles() []pathFile {
 }
 
 // judgeEvidence judges j on the path run in dir: it holds when the run
-// has each of rulesFiles and voids naming those it lacks. It returns the
-// files it copied to call/g2; one that filed has copied already is
-// taken from there.
+// has each of rulesFiles, none of them unfit, and voids naming those it
+// lacks and why the others are unfit. It returns the files it copied to
+// call/g2; one that filed has copied already is taken from there.
 func judgeEvidence(j *runjson.Judgment, dir, call string, filed []runjson.File) ([]runjson.File, error) {
 	var files []runjson.File
-	var missing []string
+	var problems []string
 	for _, p := range rulesFiles() {
 		rel := runjson.RelPath(filepath.Join("g2", filepath.Base(p.path)))
 		if i := slices.IndexFunc(filed, func(f runjson.File) bool { return f.Path == rel }); i >= 0 {
@@ -61,8 +62,11 @@ func judgeEvidence(j *runjson.Judgment, dir, call string, filed []runjson.File) 
 		}
 		b, err := os.ReadFile(filepath.Join(dir, p.path))
 		if errors.Is(err, fs.ErrNotExist) {
-			missing = append(missing, p.path)
+			problems = append(problems, "no "+p.path)
 			continue
+		}
+		if why := unfit(dir, p, b); why != "" {
+			problems = append(problems, why)
 		}
 		var f runjson.File
 		if err == nil {
@@ -73,8 +77,28 @@ func judgeEvidence(j *runjson.Judgment, dir, call string, filed []runjson.File) 
 		}
 		files, j.Evidence = append(files, f), append(j.Evidence, f.ID)
 	}
-	if len(missing) > 0 {
-		j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-evidence", fmt.Errorf("the path run has no %s", strings.Join(missing, ", ")))}
+	if len(problems) > 0 {
+		j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-evidence", errors.New(strings.Join(problems, "; ")))}
 	}
 	return files, nil
+}
+
+// unfit says why b, file p of the path run in dir, does not serve: a
+// state.db or a relay's end log is empty after a failed copy, or a
+// state.db differs from the SHA-256 its VM read after the copy.
+func unfit(dir string, p pathFile, b []byte) string {
+	if len(b) == 0 && (p.kind == "state-db" || strings.HasSuffix(p.path, "-end.log")) {
+		return p.path + " is empty"
+	}
+	if p.kind != "state-db" {
+		return ""
+	}
+	sum, err := os.ReadFile(filepath.Join(dir, p.path+".sha256"))
+	if err != nil {
+		return "no " + p.path + ".sha256"
+	}
+	if strings.TrimSpace(string(sum)) != fmt.Sprintf("%x", sha256.Sum256(b)) {
+		return p.path + " differs from its .sha256"
+	}
+	return ""
 }
