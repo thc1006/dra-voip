@@ -128,7 +128,7 @@ disarm`
 
 // The hold helper needs relay-3's pod sandbox, keeps its stderr, whose
 // first line is its PID, and is stopped by the exit.
-func TestNG05Helper(t *testing.T) {
+func TestStartHelper(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +144,7 @@ func TestNG05Helper(t *testing.T) {
 			script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
 worker=w uid=u1 ns=voip-ns1
 node_sh() { if [[ $2 == crictl* ]]; then echo "$SANDBOX"; else echo "# pid 7 70" >&2; fi; }
-ng05_helper
+start_helper
 wait
 printf '%s\n' "${drv_exits[@]}"`
 			cmd := exec.Command("bash", "-c", script, "helper", repo, out)

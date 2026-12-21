@@ -122,8 +122,8 @@ kept() {
 # helper is the hold helper that runs on R's node.
 helper=$(<"$here/gatefault-hold.sh")
 
-# ng05_helper starts the hold helper for NG05 before X is placed.
-ng05_helper() {
+# start_helper [PORT] starts the hold helper before X is placed.
+start_helper() {
   local point='' file='' sandbox
   if [[ -s $out/faults.json ]]; then
     point=$(jq -r '.[0].point' "$out/faults.json") file=$(jq -r '.[0].file | sub(".*/"; "")' "$out/faults.json")
@@ -131,9 +131,23 @@ ng05_helper() {
   sandbox=$(node_sh "$worker" "crictl pods --name relay-3 --namespace $ns --state ready -q")
   [[ -n $sandbox ]] || fail "no ready pod sandbox of relay-3"
   bg node_sh "$worker" "$procs
-set -- /var/lib/dra-voip/journal/$uid $sandbox '$point' '$file'
+set -- /var/lib/dra-voip/journal/$uid $sandbox '$point' '$file' '${1:-}'
 $helper" >"$out/hold.log" 2>"$out/hold.stderr"
   at_exit "samples_stop $worker hold.stderr"
+}
+
+# squatter starts, before X, a holder of RTPengine's port that waits on
+# R's node for the helper's file gone, then runs workerdrv.sh's holder
+# script in listen mode with hold's log: starting it after the kill took
+# more than the helper's 1.5 s on a kind run.
+squatter() {
+  bg node_sh "$worker" 'd=/var/lib/dra-voip/journal/'"$uid"' end=$((SECONDS + 600))
+until [[ -e $d/gone ]]; do ((SECONDS < end)) || exit 0; sleep 0.01; done
+read -r st <"/proc/$$/stat"
+read -ra f <<<"${st##*) }"
+echo "# pid $$ ${f[19]}"
+exec perl -MSocket -e '"'$holder'"' listen '"$backend" >"$out/squatter.log"
+  at_exit "samples_stop $worker squatter.log"
 }
 
 # answered: RTPengine in R replied to X's offer.
@@ -184,7 +198,13 @@ if [[ -n $case_id && $arm != 0 ]]; then
     chmod 0600 \$d/faults.json.tmp && mv \$d/faults.json.tmp \$d/faults.json"
 fi
 
-[[ $case_id != NG05 ]] || ng05_helper
+case $case_id in
+NG05) start_helper ;;
+M17)
+  start_helper "$backend"
+  squatter
+  ;;
+esac
 
 step "call X until it lands on R"
 x=
@@ -217,6 +237,16 @@ NG05)
   fi
   kept
   ;;
+M17)
+  step "M17: RTPengine killed and its port taken while X's offer is held, R's end and the reuse check"
+  if [[ ! -s $out/faults.json ]]; then
+    await 30 "RTPengine's reply to X" answered
+    r_sh 'touch $d/kill'
+  fi
+  kept
+  samples_stop "$worker" squatter.log
+  r_sh 'cat $d/ss-backend-squat.txt' >"$out/ss-backend-squat.txt"
+  ;;
 esac
 
 step "what the run left"
@@ -224,7 +254,7 @@ capture_stop backend.pcap
 capture_stop gate.pcap
 capture_stop gate-live.txt
 disarm
-r_sh 'cat $d/fault-hits.log 2>/dev/null; rm -f $d/fault-hits.log $d/release-* $d/kill' >"$out/fault-hits.log"
+r_sh 'cat $d/fault-hits.log 2>/dev/null; rm -f $d/fault-hits.log $d/release-* $d/kill $d/gone $d/ss-backend-squat.txt' >"$out/fault-hits.log"
 r_sh 'cat $d/ng.journal' >"$out/ng.journal"
 kc get -n "$ns" pod relay-3 -o json >"$out/relay-pod.json"
 kc get blockquarantines -o json >"$out/quarantines.json"

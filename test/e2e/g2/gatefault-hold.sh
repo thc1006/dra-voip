@@ -16,20 +16,22 @@
 
 # The hold helper of gatefault.sh, which runs it on R's node after
 # workerdrv.sh's procs. ARGs are R's journal directory, its pod sandbox,
-# the point and the release file, both empty in a control run. It writes
-# hold.log's lines, the node's time in ns and the event. It waits for the
-# point's hit, or in a control run for the file kill in the directory,
-# then kills R's RTPengine, waits until its PID is gone from /proc and
-# releases the point; past 1.5 s from the hit it releases anyway and
-# writes a timeout. Its PID and start ticks go first to stderr, for the
-# driver's exit; it kills RTPengine only while its PID has the start
-# ticks procs listed.
+# the point and the release file, both empty in a control run, and
+# RTPengine's port if a squatter takes it. It writes hold.log's lines,
+# the node's time in ns and the event. It waits for the point's hit, or
+# in a control run for the file kill in the directory, then kills R's
+# RTPengine and waits until its PID is gone from /proc. With a squatter
+# it creates the file gone and waits until ss lists a process listening
+# on the port, keeping the listing. Then it releases the point; past
+# 1.5 s from the hit it releases anyway and writes a timeout. Its PID and
+# start ticks go first to stderr, for the driver's exit; it kills
+# RTPengine only while its PID has the start ticks procs listed.
 
 read -r st <"/proc/$$/stat"
 read -ra f <<<"${st##*) }"
 echo "# pid $$ ${f[19]}" >&2
 ev() { echo "$(date +%s%N) $*"; }
-d=$1 sandbox=$2 point=$3 file=$4 end=$((SECONDS + 300))
+d=$1 sandbox=$2 point=$3 file=$4 port=$5 end=$((SECONDS + 300))
 until if [[ -n $point ]]; then grep -qx "$point pause" "$d/fault-hits.log"; else [[ -e $d/kill ]]; fi 2>/dev/null; do
   ((SECONDS < end)) || {
     ev timeout hit
@@ -43,5 +45,11 @@ read -r pid ticks < <(procs "$sandbox" | awk '$3 == "rtpengine" {print $1, $2; e
 read -r st <"/proc/$pid/stat" && read -ra f <<<"${st##*) }" && [[ ${f[19]} == "$ticks" ]] && kill -9 "$pid" && ev killed "$pid"
 while [[ -e /proc/$pid ]] && (($(date +%s%N) - t0 < 1500000000)); do sleep 0.01; done
 if [[ -e /proc/$pid ]]; then ev timeout gone; else ev gone "$pid"; fi
+if [[ -n $port ]]; then
+  touch "$d/gone"
+  until ss -Htlnp "sport = :$port" >"$d/ss-backend-squat.txt" && grep -q 'pid=' "$d/ss-backend-squat.txt" ||
+    (($(date +%s%N) - t0 >= 1500000000)); do sleep 0.01; done
+  if grep -q 'pid=' "$d/ss-backend-squat.txt"; then ev listening; else ev timeout listening; fi
+fi
 # The gate may write before date returns: the release time comes first.
 if [[ -n $point ]]; then r=$(date +%s%N) && touch "$d/$file" && echo "$r released $point"; fi
