@@ -30,8 +30,9 @@
 # after its checks; a failed build removes it.
 # The record and the archive stay in a directory of the host's user,
 # $XDG_CACHE_HOME/dra-voip/kind-node/<version>, and OUTPUT_DIR gets hard
-# links to them, or copies on another filesystem. Builds of one host take
-# turns on that directory's lock to replace or link them.
+# links to them, or copies on another filesystem. In a CI job they stay
+# in $RUNNER_TEMP instead, which the runner empties after the job. Builds
+# of one host take turns on that directory's lock to replace or link them.
 # When the tag names an image already, OUTPUT_DIR gets the host's record
 # if it names that image and this script's inputs; else the script stops
 # before the build unless KIND_NODE_REBUILD=1, and a rebuild leaves that
@@ -161,7 +162,7 @@ main() {
     exit 1
   fi
   rt=$(command -v "$runtime")
-  host=${XDG_CACHE_HOME:-$HOME/.cache}/dra-voip/kind-node/$version
+  host=${RUNNER_TEMP:-${XDG_CACHE_HOME:-$HOME/.cache}}/dra-voip/kind-node/$version
   if [[ ${KIND_NODE_REBUILD:-} != 1 ]] && old=$("$rt" image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
     lock_host
     if jq -e --arg id "${old#sha256:}" --arg kind "$kind" --arg base "$base" --arg commit "$commit" \
