@@ -33,8 +33,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// deleted is a `pod` run on cut's: relay-a's Pod was deleted with no
-// grace period and its claim deleted at 12m, the heartbeat listed
+// deleted is a `pod` run on cut's: the driver deleted relay-a's Pod with
+// no grace period at 12m, its claim was deleted then too, the heartbeat listed
 // relay-a's voip-relay until 21m, and relay-a's Draining block went to
 // Quarantined at 22m for UnplannedEnd.
 func deleted(t *testing.T) Deleted {
@@ -46,6 +46,7 @@ func deleted(t *testing.T) Deleted {
 	gone.DeletionTimestamp = new(metav1.NewTime(t0.Add(12 * time.Minute)))
 	c.Pods = append(c.Pods[:1], got(12*time.Minute, forced))
 	c.Claims = append(c.Claims, got(12*time.Minute, gone))
+	c.Steps["variant-step"] = t0.Add(12 * time.Minute)
 	ended := v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{ClaimUID: "ca", Epoch: "e1"}, Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{EndReason: "UnplannedEnd"}}}
 	return Deleted{
 		Cut:         c,
@@ -61,11 +62,20 @@ func TestF03Precondition(t *testing.T) {
 		want   runjson.JudgmentResult
 	}{
 		{name: "deleted in the cut", change: func(*Deleted) {}, want: "holds"},
+		{name: "pod with the claim deleted after the release", change: func(d *Deleted) {
+			d.Claims[len(d.Claims)-1].Object.DeletionTimestamp = new(metav1.NewTime(t0.Add(21 * time.Minute)))
+		}, want: "holds"},
+		{name: "pod without the driver's mark", change: func(d *Deleted) { delete(d.Steps, "variant-step") }, want: "void"},
+		{name: "pod marked after the release", change: func(d *Deleted) { d.Steps["variant-step"] = t0.Add(21 * time.Minute) }, want: "void"},
 		{name: "claim deleted after the release", change: func(d *Deleted) {
+			d.Variant, d.Pods = "claim", d.Pods[:1]
 			d.Claims[len(d.Claims)-1].Object.DeletionTimestamp = new(metav1.NewTime(t0.Add(21 * time.Minute)))
 		}, want: "void"},
-		{name: "never deleted", change: func(d *Deleted) { d.Claims = d.Claims[:len(d.Claims)-1] }, want: "void"},
-		{name: "deleted with no deletionTimestamp", change: func(d *Deleted) {
+		{name: "claim never deleted", change: func(d *Deleted) {
+			d.Variant, d.Pods, d.Claims = "claim", d.Pods[:1], d.Claims[:len(d.Claims)-1]
+		}, want: "void"},
+		{name: "claim deleted with no deletionTimestamp", change: func(d *Deleted) {
+			d.Variant, d.Pods = "claim", d.Pods[:1]
 			last := &d.Claims[len(d.Claims)-1]
 			last.Type, last.Object.DeletionTimestamp = "DELETED", nil
 		}, want: "holds"},
@@ -162,11 +172,20 @@ func TestOwnerNotStopped(t *testing.T) {
 		{name: "published untainted before the end", change: func(d *Deleted) { d.Slices = append(d.Slices, published(13*time.Minute)) }, want: "fail"},
 		{name: "relay-a has not ended", change: func(d *Deleted) { d.Record = d.Record[:1] }, want: "void"},
 		{name: "claim deleted with no deletionTimestamp", change: func(d *Deleted) {
+			d.Variant = "claim"
 			last := &d.Claims[len(d.Claims)-1]
 			last.Type, last.Object.DeletionTimestamp = "DELETED", nil
 		}, want: "holds"},
+		{name: "another claim prepared before relay-a's claim was deleted", change: func(d *Deleted) {
+			d.Claims[len(d.Claims)-1].Object.DeletionTimestamp = new(metav1.NewTime(t0.Add(20 * time.Minute)))
+			d.Record = slices.Insert(d.Record, 1, event(t, 5, 15*time.Minute, "prepare-result", map[string]string{"claim": "cx", "cdiID": "dra.voip/block=b1"}))
+		}, want: "fail"},
+		{name: "pod without the driver's mark", change: func(d *Deleted) {
+			delete(d.Steps, "variant-step")
+			d.Record = slices.Insert(d.Record, 0, event(t, 5, time.Minute, "prepare-result", map[string]string{"claim": "cx", "cdiID": "dra.voip/block=b1"}))
+		}, want: "void"},
 		{name: "claim never seen deleted", change: func(d *Deleted) {
-			d.Claims = d.Claims[:len(d.Claims)-1]
+			d.Variant, d.Claims = "claim", d.Claims[:len(d.Claims)-1]
 			d.Record = slices.Insert(d.Record, 0, event(t, 5, time.Minute, "prepare-result", map[string]string{"claim": "cx", "cdiID": "dra.voip/block=b1"}))
 		}, want: "void"},
 		{name: "an allowed end while relay-a ran", change: func(d *Deleted) { d.Record[1] = move(2, 20*time.Minute, "Draining", "Quarantined") }, want: "fail"},

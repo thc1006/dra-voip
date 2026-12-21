@@ -51,12 +51,22 @@ func (c Cut) claimDeleted() time.Time {
 	return time.Time{}
 }
 
+// deleteAt returns when the variant's delete was made: in pod, when the
+// driver marked relay-a's forced delete; in claim, when relay-a's claim
+// was first seen deleted. It returns a zero time when neither was seen.
+func (c Cut) deleteAt() time.Time {
+	if c.Variant == "pod" {
+		return c.Steps["variant-step"]
+	}
+	return c.claimDeleted()
+}
+
 // F03Precondition judges f03-precondition: F02's run could be judged, as
 // held says, the API server accepted the variant's delete inside the
 // cut, and relay-a still ran after it.
 func F03Precondition(d Deleted) g1.Observation {
 	start, release, voids := d.held()
-	del := d.claimDeleted()
+	del := d.deleteAt()
 	node, _ := block(d.Claim)
 	if d.Variant != "pod" && d.Variant != "claim" {
 		voids = append(voids, fmt.Sprintf("unknown variant %q", d.Variant))
@@ -64,7 +74,7 @@ func F03Precondition(d Deleted) g1.Observation {
 		voids = append(voids, why)
 	}
 	if del.Before(start) || !del.Before(release) {
-		voids = append(voids, fmt.Sprintf("relay-a's claim was deleted at %s, not inside the cut", del))
+		voids = append(voids, fmt.Sprintf("the variant's delete was at %s, not inside the cut", del))
 	}
 	if _, after := d.alive(del); !after {
 		voids = append(voids, "the heartbeat listed no voip-relay of relay-a after the delete")
@@ -113,9 +123,9 @@ func (d Deleted) endReason(block, state string) string {
 // after the heartbeat last listed relay-a, and is Available only after
 // Cleaning and Cooling.
 func OwnerNotStopped(d Deleted) g1.Observation {
-	del := d.claimDeleted()
+	del := d.deleteAt()
 	if del.IsZero() {
-		return g1.NewObservation("f03-owner-not-stopped", nil, []string{"relay-a's claim was not seen deleted"})
+		return g1.NewObservation("f03-owner-not-stopped", nil, []string{"the variant's delete was not seen"})
 	}
 	var fails, voids []string
 	last, _ := d.alive(del)
@@ -156,7 +166,7 @@ func OwnerNotStopped(d Deleted) g1.Observation {
 		}
 	}
 	if end.IsZero() {
-		voids = append(voids, fmt.Sprintf("relay-a's claim deleted at %s, the record has no end of its relay", del))
+		voids = append(voids, fmt.Sprintf("the variant's delete was at %s, the record has no end of relay-a", del))
 	}
 	for _, s := range d.Slices {
 		for _, dv := range s.Object.Spec.Devices {
