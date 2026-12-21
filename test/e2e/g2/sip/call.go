@@ -18,6 +18,7 @@ package sip
 
 import (
 	"fmt"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -96,8 +98,10 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, first uint32, c call, vo
 
 // media returns why the UAs of r did not hear each other from from to
 // to, by the capture judgments of c and, in each direction, the arrival
-// gap, the transit, the payloads and the grid; and why one is void.
-func (r Run) media(c call, from, to time.Time) (fails, voids []string) {
+// gap, the relay's transit between the bridge capture's points, the
+// payloads and the grid; why one is void; and notes of each UA's own
+// transit, from its log to its peer's.
+func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 	for _, j := range c.Captured {
 		// Only M01 and M02 need RTCP; a scripted UA sends none.
 		if j.Kind == judge.RTCP {
@@ -111,15 +115,26 @@ func (r Run) media(c call, from, to time.Time) (fails, voids []string) {
 		}
 	}
 	outside := func(at time.Time) bool { return at.Before(from) || at.After(to) }
-	for _, d := range [][2]UA{{r.A, r.B}, {r.B, r.A}} {
-		s, h := d[0], d[1]
+	// The oracle's transit bounds were measured at one bridge capture too.
+	legs, _ := rtp.Group("bridge", slices.DeleteFunc(slices.Clone(r.Bridge), func(u capture.UDP) bool { return outside(u.At) }))
+	for _, d := range []struct {
+		s, h     UA
+		up, down netip.AddrPort
+	}{{r.A, r.B, c.Legs.RelayForCaller.RTP, c.Legs.Callee.RTP}, {r.B, r.A, c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP}} {
+		s, h := d.s, d.h
 		key := judge.DirKey(s.Name, c.Relay.Name, h.Name)
 		if err := ArrivalGap(h.In, from, to); err != nil {
 			fails = append(fails, key+": "+err.Error())
 		}
 		ms, ok := r.Batch.DDirMs[key]
-		if !ok {
+		bound := time.Duration(ms * float64(time.Millisecond))
+		switch tr := judge.DirTransit(key, legs, "bridge", d.up, "bridge", d.down); {
+		case !ok:
 			voids = append(voids, "the oracle has no transit bound for "+key)
+		case len(tr.Times) > 0 && tr.Max > bound:
+			fails = append(fails, fmt.Sprintf("%s: the relay took up to %v between the bridge capture's points, want at most %v", key, tr.Max, bound))
+		case len(tr.Times) == 0:
+			voids = append(voids, key+": the bridge capture shows no packet both sent to the relay and relayed")
 		}
 		// The other rules judge what arrived by what the sender logged.
 		if !slices.ContainsFunc(s.Out, func(p Packet) bool { return !outside(p.At) }) {
@@ -127,12 +142,11 @@ func (r Run) media(c call, from, to time.Time) (fails, voids []string) {
 			continue
 		}
 		in := slices.DeleteFunc(slices.Clone(h.In), func(p Packet) bool { return outside(p.At) })
-		var transit error
-		if ok {
-			transit = Transit(s.Out, in, time.Duration(ms*float64(time.Millisecond)), r.Clock)
+		if err := Transit(s.Out, in, bound, r.Clock); ok && err != nil {
+			notes = append(notes, key+": from the UA's log to its peer's, "+err.Error())
 		}
 		res, err := Heard{WAV: h.WAV, In: h.In, Out: s.Out, Play: s.Play}.Pass(from, to, r.Params, r.Batch)
-		for _, err := range []error{transit, Payloads(s.Out, in), err} {
+		for _, err := range []error{Payloads(s.Out, in), err} {
 			if err != nil {
 				fails = append(fails, key+": "+err.Error())
 			}
@@ -145,7 +159,7 @@ func (r Run) media(c call, from, to time.Time) (fails, voids []string) {
 			}
 		}
 	}
-	return fails, voids
+	return fails, voids, notes
 }
 
 // kept returns why the relay of c no longer has the Claim UID and epoch

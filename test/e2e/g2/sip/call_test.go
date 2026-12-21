@@ -18,6 +18,7 @@ package sip
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -79,6 +80,32 @@ func scripted(r *Run, t0 time.Time, n int) {
 	}
 }
 
+// bridged adds the RTP of r's UAs' logs to its bridge capture: each
+// packet sent to the relay as the sender logged it and relayed to the
+// receiver 1 ms later.
+func bridged(r *Run, l judge.Legs) {
+	r.Bridge = slices.Clone(r.Bridge)
+	for _, d := range []struct {
+		s                     UA
+		from, up, relay, down netip.AddrPort
+	}{{r.A, l.Caller.RTP, l.RelayForCaller.RTP, l.RelayForCallee.RTP, l.Callee.RTP}, {r.B, l.Callee.RTP, l.RelayForCallee.RTP, l.RelayForCaller.RTP, l.Caller.RTP}} {
+		for _, p := range d.s.Out {
+			b := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint16([]byte{0x80, 0}, p.Seq), p.TS), p.SSRC)
+			r.Bridge = append(r.Bridge, capture.UDP{At: p.At, Src: d.from, Dst: d.up, Payload: b},
+				capture.UDP{At: p.At.Add(time.Millisecond), Src: d.relay, Dst: d.down, Payload: b})
+		}
+	}
+}
+
+// relayLate moves the bridge capture's copy of ua-a's packet k relayed to
+// ua-b to d after ua-a sent it.
+func relayLate(r *Run, c *call, k int, d time.Duration) {
+	i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool {
+		return u.Dst == c.Legs.Callee.RTP && u.At.Equal(r.A.Out[k].At.Add(time.Millisecond))
+	})
+	r.Bridge[i].At = r.A.Out[k].At.Add(d)
+}
+
 func TestOpen(t *testing.T) {
 	r, c := m01Run(t)
 	if c.ID != "LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQ" || c.Relay.Name != "relay-1" || c.Keys["from-tag"] != "qcomynDy4VIVhBBRHUZunPjgcxO21G0K" ||
@@ -95,61 +122,80 @@ func TestMedia(t *testing.T) {
 	r, c := m01Run(t)
 	t0 := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name        string
-		edit        func(r *Run, c *call)
-		fails, void string
+		name               string
+		edit               func(r *Run, c *call)
+		fails, void, notes string
 	}{
-		{"both directions", func(*Run, *call) {}, "", ""},
-		{"a silent second", func(r *Run, _ *call) { clear(r.B.WAV[2*8000-480 : 3*8000-480]) }, "ua-a/relay-1/ua-b: acceptance-limit/p-percent", ""},
-		{"a late packet", func(r *Run, _ *call) { r.B.In[100].At = r.B.In[100].At.Add(14 * time.Millisecond) },
-			"ua-a/relay-1/ua-b: packet 103 of SSRC 7 took 19ms, want 0 to 17.776ms within 1ms", ""},
-		{"late before the window", func(r *Run, _ *call) { r.B.In[0].At = r.B.In[0].At.Add(30 * time.Millisecond) }, "", ""},
+		{"both directions", func(*Run, *call) {}, "", "", ""},
+		{"a silent second", func(r *Run, _ *call) { clear(r.B.WAV[2*8000-480 : 3*8000-480]) }, "ua-a/relay-1/ua-b: acceptance-limit/p-percent", "", ""},
+		{"a late relayed packet", func(r *Run, c *call) { relayLate(r, c, 100, 21*time.Millisecond) },
+			"ua-a/relay-1/ua-b: the relay took up to 21ms between the bridge capture's points, want at most 17.776ms", "", ""},
+		{"relayed at the bound", func(r *Run, c *call) { relayLate(r, c, 100, 17776*time.Microsecond) }, "", "", ""},
+		{"relayed late before the window", func(r *Run, c *call) { relayLate(r, c, 10, 21*time.Millisecond) }, "", "", ""},
+		{"nothing relayed to ua-a", func(r *Run, c *call) {
+			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Caller.RTP })
+		}, "", "ua-b/relay-1/ua-a: the bridge capture shows no packet both sent to the relay and relayed", ""},
+		{"a packet late at the UA", func(r *Run, _ *call) { r.B.In[100].At = r.B.In[100].At.Add(14 * time.Millisecond) },
+			"", "", "ua-a/relay-1/ua-b: from the UA's log to its peer's, packet 103 of SSRC 7 took 19ms, want 0 to 17.776ms within 1ms"},
+		{"late before the window", func(r *Run, _ *call) { r.B.In[0].At = r.B.In[0].At.Add(30 * time.Millisecond) }, "", "", ""},
 		{"a gap", func(r *Run, _ *call) { r.A.In = slices.Delete(r.A.In, 100, 120) },
-			"ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045", ""},
+			"ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045", "", ""},
 		{"a payload", func(r *Run, _ *call) { r.A.In[60].Sum = "x" },
-			"ua-b/relay-1/ua-a: packet 63 of SSRC 8 arrived with payload type 0 and payload x, sent with 0 and 63", ""},
+			"ua-b/relay-1/ua-a: packet 63 of SSRC 8 arrived with payload type 0 and payload x, sent with 0 and 63", "", ""},
 		{"another SSRC", func(r *Run, _ *call) {
 			for i := range r.B.In {
 				r.B.In[i].SSRC = 9
 			}
-		}, "ua-a/relay-1/ua-b: no packet received was sent; ua-a/relay-1/ua-b: packet 50 of SSRC 9, timestamp 8000, was never sent; " +
-			"ua-a/relay-1/ua-b: the first packet received is not one the peer sent", ""},
+		}, "ua-a/relay-1/ua-b: packet 50 of SSRC 9, timestamp 8000, was never sent; " +
+			"ua-a/relay-1/ua-b: the first packet received is not one the peer sent", "", "ua-a/relay-1/ua-b: from the UA's log to its peer's, no packet received was sent"},
 		{"crosstalk", func(r *Run, _ *call) {
 			for _, p := range slices.Clone(r.B.In) {
 				r.B.In = append(r.B.In, Packet{At: p.At.Add(10 * time.Millisecond), SSRC: 9, Seq: p.Seq, TS: p.TS, Sum: "c"})
 			}
 			slices.SortFunc(r.B.In, func(a, b Packet) int { return a.At.Compare(b.At) })
-		}, "ua-a/relay-1/ua-b: packet 50 of SSRC 9, timestamp 8000, was never sent", ""},
+		}, "ua-a/relay-1/ua-b: packet 50 of SSRC 9, timestamp 8000, was never sent", "", ""},
 		{"echo", func(r *Run, _ *call) {
 			r.B.In, r.B.WAV = r.A.In, r.A.WAV
-		}, "ua-a/relay-1/ua-b: no packet received was sent; ua-a/relay-1/ua-b: packet 50 of SSRC 8, timestamp 8000, was never sent; " +
-			"ua-a/relay-1/ua-b: the first packet received is not one the peer sent", ""},
-		{"the relay stops, then foreign media", func(r *Run, _ *call) {
+		}, "ua-a/relay-1/ua-b: packet 50 of SSRC 8, timestamp 8000, was never sent; " +
+			"ua-a/relay-1/ua-b: the first packet received is not one the peer sent", "", "ua-a/relay-1/ua-b: from the UA's log to its peer's, no packet received was sent"},
+		{"the relay stops, then foreign media", func(r *Run, c *call) {
+			stop := t0.Add(2 * time.Second)
 			for i, p := range r.B.In {
-				if p.At.After(t0.Add(2 * time.Second)) {
+				if p.At.After(stop) {
 					r.B.In[i].SSRC = 9
 				}
 			}
-		}, "ua-a/relay-1/ua-b: packet 100 of SSRC 9, timestamp 16000, was never sent", ""},
-		{"ua-a's log ends before the window", func(r *Run, _ *call) { r.A.Out = r.A.Out[:40] }, "", "ua-a/relay-1/ua-b: the sender logged no packet in the window"},
+			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(stop) })
+		}, "ua-a/relay-1/ua-b: packet 100 of SSRC 9, timestamp 16000, was never sent", "", ""},
+		{"ua-a's log ends before the window", func(r *Run, _ *call) { r.A.Out = r.A.Out[:40] },
+			"", "ua-a/relay-1/ua-b: the sender logged no packet in the window", ""},
 		{"nothing sent or received", func(r *Run, _ *call) { r.A.Out, r.B.In = nil, nil },
-			"ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000", "ua-a/relay-1/ua-b: the sender logged no packet in the window"},
+			"ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000", "ua-a/relay-1/ua-b: the sender logged no packet in the window", ""},
+		{"no log and a late relayed packet", func(r *Run, c *call) {
+			relayLate(r, c, 100, 21*time.Millisecond)
+			r.A.Out = nil
+		}, "ua-a/relay-1/ua-b: the relay took up to 21ms between the bridge capture's points, want at most 17.776ms",
+			"ua-a/relay-1/ua-b: the sender logged no packet in the window", ""},
 		{"one stray packet", func(r *Run, _ *call) {
 			r.B.In = []Packet{{At: t0.Add(1100 * time.Millisecond), SSRC: 9, Seq: 1, TS: 160, Sum: "1"}}
-		}, "ua-a/relay-1/ua-b: no packet for 3.9s from 04:00:01.100; ua-a/relay-1/ua-b: no packet received was sent; " +
-			"ua-a/relay-1/ua-b: packet 1 of SSRC 9, timestamp 160, was never sent; ua-a/relay-1/ua-b: the first packet received is not one the peer sent", ""},
-		{"the relay stops sending to ua-b", func(r *Run, _ *call) {
-			r.B.In = slices.DeleteFunc(r.B.In, func(p Packet) bool { return p.At.After(t0.Add(500 * time.Millisecond)) })
-		}, "ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000; ua-a/relay-1/ua-b: no packet received was sent", ""},
+		}, "ua-a/relay-1/ua-b: no packet for 3.9s from 04:00:01.100; ua-a/relay-1/ua-b: packet 1 of SSRC 9, timestamp 160, was never sent; " +
+			"ua-a/relay-1/ua-b: the first packet received is not one the peer sent", "", "ua-a/relay-1/ua-b: from the UA's log to its peer's, no packet received was sent"},
+		{"the relay stops sending to ua-b", func(r *Run, c *call) {
+			stop := t0.Add(500 * time.Millisecond)
+			r.B.In = slices.DeleteFunc(r.B.In, func(p Packet) bool { return p.At.After(stop) })
+			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(stop) })
+		}, "ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000",
+			"ua-a/relay-1/ua-b: the bridge capture shows no packet both sent to the relay and relayed",
+			"ua-a/relay-1/ua-b: from the UA's log to its peer's, no packet received was sent"},
 		{"no transit bound", func(r *Run, _ *call) {
 			r.Batch.DDirMs = maps.Clone(r.Batch.DDirMs)
 			delete(r.Batch.DDirMs, "ua-b/relay-1/ua-a")
-		}, "", "the oracle has no transit bound for ua-b/relay-1/ua-a"},
+		}, "", "the oracle has no transit bound for ua-b/relay-1/ua-a", ""},
 		{"a gap and no transit bound", func(r *Run, _ *call) {
 			r.Batch.DDirMs = maps.Clone(r.Batch.DDirMs)
 			delete(r.Batch.DDirMs, "ua-b/relay-1/ua-a")
 			r.A.In = slices.Delete(r.A.In, 100, 120)
-		}, "ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045", "the oracle has no transit bound for ua-b/relay-1/ua-a"},
+		}, "ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045", "the oracle has no transit bound for ua-b/relay-1/ua-a", ""},
 		{"crosstalk and no transit bound", func(r *Run, _ *call) {
 			r.Batch.DDirMs = maps.Clone(r.Batch.DDirMs)
 			delete(r.Batch.DDirMs, "ua-a/relay-1/ua-b")
@@ -157,39 +203,41 @@ func TestMedia(t *testing.T) {
 				r.B.In = append(r.B.In, Packet{At: p.At.Add(10 * time.Millisecond), SSRC: 9, Seq: p.Seq, TS: p.TS, Sum: "c"})
 			}
 			slices.SortFunc(r.B.In, func(a, b Packet) int { return a.At.Compare(b.At) })
-		}, "ua-a/relay-1/ua-b: packet 50 of SSRC 9, timestamp 8000, was never sent", "the oracle has no transit bound for ua-a/relay-1/ua-b"},
+		}, "ua-a/relay-1/ua-b: packet 50 of SSRC 9, timestamp 8000, was never sent", "the oracle has no transit bound for ua-a/relay-1/ua-b", ""},
 		{"a payload and no transit bound", func(r *Run, _ *call) {
 			r.Batch.DDirMs = maps.Clone(r.Batch.DDirMs)
 			delete(r.Batch.DDirMs, "ua-b/relay-1/ua-a")
 			r.A.In[60].Sum = "x"
 		}, "ua-b/relay-1/ua-a: packet 63 of SSRC 8 arrived with payload type 0 and payload x, sent with 0 and 63",
-			"the oracle has no transit bound for ua-b/relay-1/ua-a"},
+			"the oracle has no transit bound for ua-b/relay-1/ua-a", ""},
 		{"an empty oracle batch and a payload", func(r *Run, _ *call) {
 			r.Batch = oracle.Batch{}
 			r.A.In[60].Sum = "x"
 		}, "ua-b/relay-1/ua-a: packet 63 of SSRC 8 arrived with payload type 0 and payload x, sent with 0 and 63",
-			"the oracle has no transit bound for ua-a/relay-1/ua-b; the oracle has no transit bound for ua-b/relay-1/ua-a"},
+			"the oracle has no transit bound for ua-a/relay-1/ua-b; the oracle has no transit bound for ua-b/relay-1/ua-a", ""},
 		{"a capture judgment", func(_ *Run, c *call) {
 			c.Captured = slices.Clone(c.Captured)
 			c.Captured[2].Result, c.Captured[2].Reasons = judge.Fail, []string{"content/packets: a datagram from ua-a to ua-b"}
-		}, "content/packets: a datagram from ua-a to ua-b", ""},
+		}, "content/packets: a datagram from ua-a to ua-b", "", ""},
 		{"a void capture judgment", func(_ *Run, c *call) {
 			c.Captured = slices.Clone(c.Captured)
 			c.Captured[0].Result, c.Captured[0].Reasons = judge.Void, []string{"observation-requirement/sdp: no a=rtcp"}
-		}, "", "observation-requirement/sdp: no a=rtcp"},
+		}, "", "observation-requirement/sdp: no a=rtcp", ""},
 		{"a UA's SDP without a=rtcp", func(_ *Run, c *call) {
 			c.Captured = append(slices.Clone(c.Captured), judge.Judgment{Kind: judge.RTCP, Result: judge.Void,
 				Reasons: []string{"observation-requirement/rtcp-attr: the SDP of the leg relay to caller has no a=rtcp"}},
 				judge.Judgment{Kind: judge.RTCP, Result: judge.Fail, Reasons: []string{"content/rtcp: no RTCP"}})
-		}, "", ""},
+		}, "", "", ""},
 	} {
 		r, c := r, c // each case edits its own copies
 		r.Clock = time.Millisecond
 		scripted(&r, t0, 6)
+		bridged(&r, c.Legs)
 		tc.edit(&r, &c)
-		fails, voids := r.media(c, t0.Add(time.Second), t0.Add(5*time.Second))
-		if got, void := strings.Join(fails, "; "), strings.Join(voids, "; "); got != tc.fails || void != tc.void {
-			t.Errorf("%s: got %q, void %q; want %q, void %q", tc.name, got, void, tc.fails, tc.void)
+		fails, voids, notes := r.media(c, t0.Add(time.Second), t0.Add(5*time.Second))
+		got, void, note := strings.Join(fails, "; "), strings.Join(voids, "; "), strings.Join(notes, "; ")
+		if got != tc.fails || void != tc.void || note != tc.notes {
+			t.Errorf("%s: got %q, void %q, notes %q; want %q, void %q, notes %q", tc.name, got, void, note, tc.fails, tc.void, tc.notes)
 		}
 	}
 }

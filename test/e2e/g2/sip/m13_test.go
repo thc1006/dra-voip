@@ -257,6 +257,7 @@ func TestM13(t *testing.T) {
 	r.A.SIP, r.B.SIP = m13Logs(t)
 	t0, _, _ := established(r.A.SIP)
 	scripted(&r, t0, 31)
+	bridged(&r, c.Legs)
 	// m01 ran without gates, so its offer has no dra-* keys.
 	r.Epochs = []v1alpha1.RelayEpoch{{}}
 	// A delete to the other relay is not the call's.
@@ -280,6 +281,12 @@ func TestM13(t *testing.T) {
 	quiet := quietEdges(r, t0)
 	if obs, _ := M13(quiet, query); obs[2].Result != "holds" {
 		t.Errorf("quiet first and last seconds: got %s, m13-media %q; want m13-media holds", kinds(obs), obs[2].Reasons)
+	}
+	late := r
+	late.B.In = slices.Clone(r.B.In)
+	late.B.In[100].At = late.B.In[100].At.Add(20 * time.Millisecond)
+	if obs, notes := M13(late, query); obs[2].Result != "holds" || len(notes) != 1 || !strings.Contains(notes[0], "from the UA's log to its peer's") {
+		t.Errorf("a packet late at ua-b: got %s, notes %q; want m13-media holds and a note of the UA's transit", kinds(obs), notes)
 	}
 	quarantined := r
 	quarantined.Epochs = []v1alpha1.RelayEpoch{{Spec: v1alpha1.RelayEpochSpec{Block: "block-1"}}}

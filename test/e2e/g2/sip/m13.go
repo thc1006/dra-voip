@@ -253,12 +253,12 @@ func M13(r Run, query []byte) (obs []g1.Observation, notes []string) {
 	c.Captured = append(c.Captured,
 		judge.Transcoding(judge.Direction{CallID: c.ID, From: r.A.Name, To: r.B.Name}, groups, "bridge", c.Legs.RelayForCaller.RTP, c.Legs.Callee.RTP, q, "bridge", "query"),
 		judge.Transcoding(judge.Direction{CallID: c.ID, From: r.B.Name, To: r.A.Name}, groups, "bridge", c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP, q, "bridge", "query"))
-	media, mediaVoids := r.media(c, t0.Add(time.Second), t0.Add(m13Length-time.Second))
+	media, mediaVoids, mediaNotes := r.media(c, t0.Add(time.Second), t0.Add(m13Length-time.Second))
 	return []g1.Observation{
 		g1.NewObservation("m13-sip", m13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock), nil),
 		g1.NewObservation("m13-ng", ng, ngVoids),
 		g1.NewObservation("m13-media", media, mediaVoids),
 		g1.NewObservation("m13-query", queryFails, nil),
 		g1.NewObservation("m13-block", r.kept(c), nil),
-	}, append(notes, branches...)
+	}, slices.Concat(notes, branches, mediaNotes)
 }

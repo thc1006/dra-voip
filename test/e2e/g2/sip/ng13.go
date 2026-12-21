@@ -113,11 +113,12 @@ const ng13Length = 30 * time.Second
 
 // NG13 judges a run of NG13's variant refused: Kamailio refuses ua-a's
 // two re-INVITEs outside the profile with 488 before any NG request,
-// the call and its media stay, and no session timer appears.
-func NG13(r Run) []g1.Observation {
+// the call and its media stay, and no session timer appears. notes are
+// what the case records and does not judge.
+func NG13(r Run) (obs []g1.Observation, notes []string) {
 	t0, first, c, voids := r.setUp(ng13Length)
 	if len(voids) > 0 {
-		return []g1.Observation{g1.NewObservation("ng13-precondition", nil, voids)}
+		return []g1.Observation{g1.NewObservation("ng13-precondition", nil, voids)}, nil
 	}
 	cs := reinvites(r.A.SIP, first)
 	a, _ := r.Topology.UA(r.A.Name)
@@ -127,11 +128,11 @@ func NG13(r Run) []g1.Observation {
 		relays = append(relays, netip.AddrPortFrom(relay.IP, relay.NGPort))
 	}
 	ng, ngVoids := unsent(r.Bridge, kam, aSIP, relays, c.ID, cs)
-	media, mediaVoids := r.media(c, t0.Add(time.Second), t0.Add(ng13Length-time.Second))
+	media, mediaVoids, notes := r.media(c, t0.Add(time.Second), t0.Add(ng13Length-time.Second))
 	return []g1.Observation{
 		g1.NewObservation("ng13-sip", append(ng13SIP(r.A.SIP, r.B.SIP, cs), timerFree(r.Bridge, c.ID)...), nil),
 		g1.NewObservation("ng13-ng", ng, ngVoids),
 		g1.NewObservation("ng13-media", media, mediaVoids),
 		g1.NewObservation("ng13-block", r.kept(c), nil),
-	}
+	}, notes
 }
