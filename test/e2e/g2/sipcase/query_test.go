@@ -18,13 +18,17 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gopacket/gopacket"
@@ -117,5 +121,90 @@ func TestOffered(t *testing.T) {
 	}
 	if _, err := offered(filepath.Join(t.TempDir(), "none.pcap"), relay, "claim-1", "e1", "seen"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("no capture: error %v, want %v", err, fs.ErrNotExist)
+	}
+}
+
+func TestQueryRefusesUnseen(t *testing.T) {
+	ngquery := filepath.Join(t.TempDir(), "ngquery")
+	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", ngquery, "github.com/thc1006/dra-voip/test/media/cmd/ngquery").CombinedOutput(); err != nil {
+		t.Fatalf("go build ngquery: %v\n%s", err, out)
+	}
+	peer, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = peer.Close() }()
+	// The gate's part: each request in got, then a reply ok.
+	got := make(chan []byte, 10)
+	go func() {
+		b := make([]byte, 65536)
+		for {
+			n, from, err := peer.ReadFromUDPAddrPort(b)
+			if err != nil {
+				return
+			}
+			got <- bytes.Clone(b[:n])
+			cookie, _, _ := bytes.Cut(b[:n], []byte(" "))
+			_, _ = peer.WriteToUDPAddrPort(ngMsg(string(cookie), "result", "ok"), from)
+		}
+	}()
+	relay := peer.LocalAddr().(*net.UDPAddr).AddrPort()
+	dir := t.TempDir()
+	pcap := writeNG(t, dir, relay)
+	calls := []string{"other-relay", "never-offered", "seen"}
+	var sent []byte
+	for _, call := range calls {
+		var stderr strings.Builder
+		code := run(t.Context(), []string{"query", "-capture", pcap, "-relay", relay.String(), "-claim", "claim-1", "-epoch", "e1",
+			"-call", call, "-out", dir, ngquery}, &stderr)
+		var req []byte
+		select {
+		case req = <-got:
+			sent = req
+		default:
+		}
+		if want := call == "seen"; (code == 0) != want || (req != nil) != want {
+			t.Errorf("%s: exit %d, %q, sent %q; want a query sent %t", call, code, stderr.String(), req, want)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "queries", "queries.jsonl"))
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	if err != nil || len(lines) != len(calls) {
+		t.Fatalf("records %q (%v), want one for each of %q", b, err, calls)
+	}
+	for i, l := range lines {
+		var r queryRecord
+		if err := json.Unmarshal([]byte(l), &r); err != nil || r.CallID != calls[i] || r.Relay != relay.String() {
+			t.Fatalf("record %d %s (%v), want call %q", i, l, err, calls)
+		}
+		if calls[i] != "seen" {
+			if r.Refused == "" || r.RequestID != "" || r.Reply != nil {
+				t.Errorf("%s: record %s, want a refusal and no query", r.CallID, l)
+			}
+			continue
+		}
+		_, req := ngDict(sent)
+		want := map[string]any{"command": "query", "call-id": "seen", "from-tag": "tag-seen", "dra-proto": "2",
+			"dra-claim-uid": "claim-1", "dra-relay-epoch": "e1", "dra-request-id": r.RequestID}
+		if !maps.Equal(req, want) || r.RequestID == "" || string(r.Reply) != "d6:result2:oke" || r.Refused != "" {
+			t.Errorf("seen: sent %v and kept %s, want %v and the reply", req, l, want)
+		}
+	}
+}
+
+func TestQueryKeepsError(t *testing.T) {
+	relay := netip.MustParseAddrPort("10.89.0.11:25001")
+	dir := t.TempDir()
+	args := []string{"query", "-capture", writeNG(t, dir, relay), "-relay", relay.String(), "-claim", "claim-1", "-epoch", "e1",
+		"-call", "seen", "-out", dir, "false"}
+	var stderr strings.Builder
+	code := run(t.Context(), args, &stderr)
+	b, err := os.ReadFile(filepath.Join(dir, "queries", "queries.jsonl"))
+	var r queryRecord
+	if err == nil {
+		err = json.Unmarshal(b, &r)
+	}
+	if code != 1 || err != nil || r.Error == "" || r.RequestID == "" || r.Reply != nil {
+		t.Errorf("exit %d, %q, record %s (%v); want 1 and a record of the error", code, stderr.String(), b, err)
 	}
 }
