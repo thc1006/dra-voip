@@ -444,6 +444,9 @@ func TestG2ReinviteRefused(t *testing.T) {
 		{"port change", strings.Replace(offer, "m=audio 40000", "m=audio 40002", 1), u},
 		{"address change", strings.Replace(offer, "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.3", 1), u},
 		{"media address", strings.Replace(offer, "RTP/AVP 0\r\n", "RTP/AVP 0\r\nc=IN IP4 127.0.0.3\r\n", 1), u},
+		// An "m" before the m-line, here in s=, is no m-line.
+		{"media address after an s line with m", strings.Replace(strings.Replace(offer, "s=-", "s=media", 1),
+			"RTP/AVP 0\r\n", "RTP/AVP 0\r\nc=IN IP4 127.0.0.3\r\n", 1), u},
 		{"codec change", strings.Replace(offer, "RTP/AVP 0", "RTP/AVP 8", 1), u},
 	} {
 		c := k.dial("refused-"+strings.ReplaceAll(tc.name, " ", "-"), offer, tc.u)
@@ -498,6 +501,26 @@ func TestG2CodecChangeRefused(t *testing.T) {
 	back := strings.Replace(offer, "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.3", 1)
 	if raw, _ := c.send("INVITE", back); !bytes.HasPrefix(raw, []byte("SIP/2.0 488 Media Address Change\r\n")) {
 		t.Errorf("back from the hold at another address: got\n%s\nwant 488 Media Address Change", raw)
+	}
+	if len(b.got) != 0 {
+		t.Errorf("the relay got\n%s", <-b.got)
+	}
+}
+
+// A re-INVITE of the callee is checked against the media c= line of its
+// answer also when that line comes after 100 others.
+func TestG2ReinviteLongAnswer(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	c4 := "c=IN IP4 127.0.0.1\r\n"
+	u := newUA(t, "callee", strings.Replace(answerSDP, c4, "", 1)+strings.Repeat("a=x\r\n", 100)+c4)
+	c := k.dial("long-answer", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	u.send(k, c.fromCallee(strings.Replace(answerSDP, c4, "c=IN IP4 127.0.0.3\r\n", 1)))
+	if raw := u.next(t, "SIP/2.0"); !bytes.HasPrefix(raw, []byte("SIP/2.0 488 Media Address Change\r\n")) {
+		t.Errorf("callee's re-INVITE to a new address: got\n%s\nwant 488 Media Address Change", raw)
 	}
 	if len(b.got) != 0 {
 		t.Errorf("the relay got\n%s", <-b.got)
