@@ -28,6 +28,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"slices"
@@ -36,29 +37,33 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2/load"
 )
 
-func main() {
-	prefix := flag.String("prefix", "", "the Call-ID prefix of the load calls")
-	flag.Parse()
-	if *prefix == "" || flag.NArg() != 2 {
-		fmt.Fprintln(os.Stderr, "usage: offers -prefix PREFIX JOURNAL LOG")
-		os.Exit(2)
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+func run(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("offers", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	prefix := fs.String("prefix", "", "the Call-ID prefix of the load calls")
+	if fs.Parse(args) != nil || *prefix == "" || fs.NArg() != 2 {
+		_, _ = fmt.Fprintln(stderr, "usage: offers -prefix PREFIX JOURNAL LOG")
+		return 2
 	}
-	records, err := journal.Records(flag.Arg(0))
-	log, lerr := os.ReadFile(flag.Arg(1))
+	records, err := journal.Records(fs.Arg(0))
+	log, lerr := os.ReadFile(fs.Arg(1))
 	if err := errors.Join(err, lerr); err != nil {
-		fmt.Fprintf(os.Stderr, "offers: %v\n", err)
-		os.Exit(1)
+		_, _ = fmt.Fprintf(stderr, "offers: %v\n", err)
+		return 1
 	}
 	n, err := load.Offers(records, string(log), *prefix)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "offers: %v\n", err)
-		os.Exit(1)
+		_, _ = fmt.Fprintf(stderr, "offers: %v\n", err)
+		return 1
 	}
 	if len(n) == 0 {
-		return
+		return 0
 	}
 	seconds := slices.Sorted(maps.Keys(n))
 	for s := seconds[0]; s <= seconds[len(seconds)-1]; s++ {
-		fmt.Printf("%d %d\n", s, n[s])
+		_, _ = fmt.Fprintf(stdout, "%d %d\n", s, n[s])
 	}
+	return 0
 }
