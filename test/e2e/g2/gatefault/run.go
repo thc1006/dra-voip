@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -41,6 +42,19 @@ func readLine(file string) (string, error) {
 		return "", fmt.Errorf("%s is empty", file)
 	}
 	return line, nil
+}
+
+// readPort returns RTPengine's port, from dir's backend-port.
+func readPort(dir string) (uint16, error) {
+	port, err := readLine(filepath.Join(dir, "backend-port"))
+	if err != nil {
+		return 0, err
+	}
+	p, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return 0, fmt.Errorf("backend-port: %w", err)
+	}
+	return uint16(p), nil
 }
 
 // readBackend returns the NG messages of the gate's connection to
