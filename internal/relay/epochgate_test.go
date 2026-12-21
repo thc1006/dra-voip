@@ -306,9 +306,24 @@ func TestEpochGateRollbackPastDeadline(t *testing.T) {
 	release := make(chan struct{})
 	holdBackend(t, backend, testEpoch+"-2", release)
 	eg := testEpochGate(t, gateSide)
-	eg.deadline, eg.drain = testDeadline, time.Minute
-	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
-	ask(t, k, g, string(encodeNG("k1", testOffer)))
+	// The offer is served under testEpochGate's minute deadline: a first
+	// offer past its deadline would have the gate delete the call.
+	done := make(chan error, 1)
+	go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	if reply := ask(t, k, g, string(encodeNG("k1", testOffer))); reply != "k1 d6:result4:ponge" {
+		t.Fatalf("offer: reply %q", reply)
+	}
+	_ = g.Close()
+	if err := receive(t, done); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("first loop ended with %v, want %v", err, net.ErrClosed)
+	}
+	g, eg.deadline, eg.drain = udp(t), testDeadline, time.Minute
+	go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	t.Cleanup(func() {
+		_ = g.Close()
+		_ = gateSide.Close()
+		_ = receive(t, done)
+	})
 	rollback := string(encodeNG("k2", testRollback))
 	try := func() string {
 		t.Helper()
