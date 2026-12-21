@@ -1,0 +1,126 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/lab"
+)
+
+// newTriggers makes dir/triggers holding the files names.
+func newTriggers(t *testing.T, dir string, names ...string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, "triggers"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(dir, "triggers", n), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// tsvFields returns the file and VM of each line of dir/triggers.tsv and
+// checks that each has two times.
+func tsvFields(t *testing.T, dir string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "triggers.tsv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for l := range strings.Lines(string(b)) {
+		f := strings.Split(strings.TrimSuffix(l, "\n"), "\t")
+		if len(f) != 4 || !ordered(f[2], f[3]) {
+			t.Errorf("triggers.tsv line %q, want the file, the VM and two times in order", l)
+			continue
+		}
+		got = append(got, f[0]+" "+f[1])
+	}
+	return got
+}
+
+// ordered: a and b are times, b not before a.
+func ordered(a, b string) bool {
+	ta, err := time.Parse(time.RFC3339Nano, a)
+	tb, berr := time.Parse(time.RFC3339Nano, b)
+	return err == nil && berr == nil && !tb.Before(ta)
+}
+
+func TestLabMirrorTriggers(t *testing.T) {
+	var ran []string
+	s, e := fakeSSH(t, &ran, "")
+	dir := t.TempDir()
+	newTriggers(t, dir, "m13-reinvite-1", "m13-bye")
+	m := &labMirror{e: e, s: s, l: lab.G0b(), uas: []string{"ua-a", "ua-b", "ua-d", "ua-c"}, dir: dir, runID: "r1"}
+	if err := m.triggers(t.Context()); err != nil {
+		t.Fatalf("triggers() = %v", err)
+	}
+	newTriggers(t, dir, "m13-reinvite-2")
+	if err := m.triggers(t.Context()); err != nil {
+		t.Fatalf("triggers() again = %v", err)
+	}
+	touch := func(vm, name string) string {
+		return "dravoip@10.78.0." + vm + " 'touch' '--' '/var/lib/dravoip/runs/r1/triggers/" + name + "'"
+	}
+	want := []string{touch("21", "m13-bye"), touch("22", "m13-bye"), touch("21", "m13-reinvite-1"), touch("22", "m13-reinvite-1"),
+		touch("21", "m13-reinvite-2"), touch("22", "m13-reinvite-2")}
+	if !slices.Equal(ran, want) {
+		t.Errorf("triggers() ran %q, want %q", ran, want)
+	}
+	wantTSV := []string{"m13-bye ua-1", "m13-bye ua-2", "m13-reinvite-1 ua-1", "m13-reinvite-1 ua-2", "m13-reinvite-2 ua-1", "m13-reinvite-2 ua-2"}
+	if got := tsvFields(t, dir); !slices.Equal(got, wantTSV) {
+		t.Errorf("triggers.tsv holds %q, want %q", got, wantTSV)
+	}
+}
+
+func TestLabMirrorTriggerFails(t *testing.T) {
+	var ran []string
+	s, e := fakeSSH(t, &ran, "dravoip@10.78.0.22")
+	dir := t.TempDir()
+	newTriggers(t, dir, "m13-bye")
+	m := &labMirror{e: e, s: s, l: lab.G0b(), uas: []string{"ua-a", "ua-b", "ua-d", "ua-c"}, dir: dir, runID: "r1"}
+	for i := range 2 {
+		if err := m.triggers(t.Context()); err == nil || !strings.Contains(err.Error(), "trigger m13-bye on ua-2") {
+			t.Errorf("triggers() call %d = %v, want the failure on ua-2", i+1, err)
+		}
+	}
+	// Not sent: the second call touches both VMs again.
+	if len(ran) != 4 {
+		t.Errorf("triggers() ran %q, want ua-1 and ua-2 twice", ran)
+	}
+	if got, want := tsvFields(t, dir), []string{"m13-bye ua-1", "m13-bye ua-1"}; !slices.Equal(got, want) {
+		t.Errorf("triggers.tsv holds %q, want %q", got, want)
+	}
+}
+
+func TestLabMirrorRefusesName(t *testing.T) {
+	var ran []string
+	s, e := fakeSSH(t, &ran, "")
+	dir := t.TempDir()
+	newTriggers(t, dir, "a b")
+	m := &labMirror{e: e, s: s, l: lab.G0b(), uas: []string{"ua-a", "ua-b", "ua-d", "ua-c"}, dir: dir, runID: "r1"}
+	if err := m.triggers(t.Context()); err == nil || len(ran) != 0 {
+		t.Errorf("triggers() of %q = %v after %q, want an error and no ssh", "a b", err, ran)
+	}
+}
