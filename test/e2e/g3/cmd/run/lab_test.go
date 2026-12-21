@@ -327,18 +327,21 @@ esac
 // g3.sh record after a g2 install also writes the G2 path's record, from
 // Kamailio's container, the API and each worker that answers: here
 // cp and worker-a, whose Node has worker-c's address, and not worker-b.
-// It stops kubelet only after its last API read. A failed read or probe
-// fails the record after the other reads.
+// It stops kubelet only after its last API read. A failed read, probe,
+// journal read or state.db copy fails the record after the other reads.
 func TestLabRecordG2(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		restarts  int
 		fail      string // a kubectl call that fails
 		probeExit int    // after SIGTERM
+		sshFail   string // an ssh command that fails
 	}{
-		{"restarted", 1, "", 0},
-		{"failed read", 0, "get controlterms", 0},
-		{"failed probe", 0, "", 1},
+		{"restarted", 1, "", 0, ""},
+		{"failed read", 0, "get controlterms", 0, ""},
+		{"failed probe", 0, "", 1, ""},
+		{"failed journal read", 0, "", 0, "ng.journal"},
+		{"failed state.db copy", 0, "", 0, "cat /var/lib/dra-voip/state.db"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kubectl := "case \"$*\" in\n"
@@ -369,6 +372,10 @@ esac
 			state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
 			bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 			sum := fmt.Sprintf("%x", sha256.Sum256([]byte("db")))
+			sshFail := ""
+			if tc.sshFail != "" {
+				sshFail = "case \"$*\" in *\"" + tc.sshFail + "\") exit 1 ;; esac\n"
+			}
 			labfake.WriteFiles(t, map[string]string{
 				filepath.Join(state, "builds", "b1", "build.json"): "{}",
 				filepath.Join(stage, "chart", "files", "g2.cfg"):   "cfg\n",
@@ -381,6 +388,7 @@ esac
 				filepath.Join(bin, "sleep"): "#!/bin/bash\nfor _ in {1..100}; do (($(grep -c ^probe " + calls + ") < 2)) || break; /bin/sleep 0.05; done\n" +
 					"echo \"sleep $*\" >>" + calls + "\n",
 				filepath.Join(bin, "ssh"): "#!/bin/sh\necho \"ssh $*\" >>" + calls + "\ncase \"$*\" in *dravoip@10.78.0.1[12]\\ *) exit 255 ;; esac\n" +
+					sshFail +
 					"case \"$*\" in *ng.journal) echo \"journal $*\" ;; *\"cat /var/lib/dra-voip/state.db\") printf db ;;\n" +
 					"*\"sha256sum /var/lib/dra-voip/state.db\") echo \"" + sum + "  /var/lib/dra-voip/state.db\" ;; esac\ncat >/dev/null\n",
 			})
@@ -389,7 +397,7 @@ esac
 			cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "record", stage, out)
 			cmd.Env = append(os.Environ(), env...)
 			b, err := cmd.CombinedOutput()
-			if failed := tc.fail != "" || tc.probeExit != 0; (err != nil) != failed {
+			if failed := tc.fail != "" || tc.probeExit != 0 || tc.sshFail != ""; (err != nil) != failed {
 				t.Errorf("g3.sh record: %v, want an error %v\n%s", err, failed, b)
 			}
 			g2 := filepath.Join(out, "record", "g2")
@@ -404,6 +412,13 @@ esac
 			if tc.restarts > 0 {
 				want["logs/kamailio-previous.log"] = "previous\n"
 				want["controlterms.json"] = "terms\n"
+			}
+			switch tc.sshFail {
+			case "ng.journal":
+				delete(want, "journal-worker-a-u1.ng.journal")
+			case "cat /var/lib/dra-voip/state.db":
+				delete(want, "state-worker-a.db")
+				delete(want, "state-worker-a.db.sha256")
 			}
 			for f, w := range want {
 				got, err := os.ReadFile(filepath.Join(g2, f))
