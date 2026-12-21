@@ -1,0 +1,17 @@
+12:01:00.050           pjsua_core.c  RX 400 bytes msg:
+INVITE sip:ua-d@10.89.0.224 SIP/2.0
+Call-ID: n1
+CSeq: 1 INVITE
+From: <sip:ua-c@10.89.0.223>;tag=f
+To: <sip:ua-d@10.89.0.224>
+Content-Type: application/sdp
+Content-Length: 87
+
+v=0
+o=- 1 1 IN IP4 10.89.0.3
+s=-
+c=IN IP4 10.89.0.3
+t=0 0
+m=audio 1102 RTP/AVP 0
+
+--end msg--

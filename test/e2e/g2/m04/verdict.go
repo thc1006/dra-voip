@@ -1,0 +1,118 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package m04
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// CallN is a new call placed after block 2 became Available.
+var CallN = g0a.Call{Caller: "ua-c", Callee: "ua-d", Duration: 15 * time.Second}
+
+// Result is a run's verdict.
+type Result string
+
+// The results of docs/acceptance.md.
+const (
+	Pass    Result = "PASS"
+	Fail    Result = "FAIL"
+	Invalid Result = "INVALID"
+)
+
+// Check is one of the case's checks and what it found.
+type Check struct {
+	Name string
+	Err  error
+}
+
+// Verdict returns the result of a run and why: INVALID when pre, the
+// precondition, failed, FAIL when a check failed, INVALID when a check
+// was void and none failed, else PASS. A failure wins over a void.
+func Verdict(pre error, checks []Check) (Result, []string) {
+	if pre != nil {
+		return Invalid, []string{"m04-precondition: " + pre.Error()}
+	}
+	var fails, voids []string
+	for _, c := range checks {
+		switch {
+		case errors.Is(c.Err, ErrVoid):
+			voids = append(voids, c.Name+": "+c.Err.Error())
+		case c.Err != nil:
+			fails = append(fails, c.Name+": "+c.Err.Error())
+		}
+	}
+	switch {
+	case len(fails) > 0:
+		return Fail, fails
+	case len(voids) > 0:
+		return Invalid, voids
+	}
+	return Pass, nil
+}
+
+// NewCall returns an error unless relay-3, Registrable on block2, carried
+// the first of calls, the directories of the calls N in order, whose offer
+// its journal j3 has, both SDPs in block2 and both sides heard. A call
+// before it must be on block1, by j1, and pass the same there. No call on
+// block2 is ErrVoid.
+func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, j1, j3 []journal.Record, block1, block2 v1alpha1.BlockEntry) error {
+	if relay3.Spec.Block != block2.Name || relay3.Status.Node.Phase != "Registrable" {
+		return fmt.Errorf("relay-3's RelayEpoch is on block %s and %q, want %s and Registrable", relay3.Spec.Block, relay3.Status.Node.Phase, block2.Name)
+	}
+	for _, dir := range calls {
+		caller, cerr := os.ReadFile(filepath.Join(dir, CallN.Caller, "out", "pjsua.log"))
+		callee, eerr := os.ReadFile(filepath.Join(dir, CallN.Callee, "out", "pjsua.log"))
+		if err := errors.Join(cerr, eerr); err != nil {
+			return err
+		}
+		sides, err := g2.ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
+		if err != nil {
+			return fmt.Errorf("%s: %w", filepath.Base(dir), err)
+		}
+		b, last := block1, false
+		switch {
+		case g2.OfferedUnsealed(j3, sides.CallID) == nil:
+			b, last = block2, true
+		case g2.OfferedUnsealed(j1, sides.CallID) != nil:
+			return fmt.Errorf("%s: neither relay-1's nor relay-3's journal has the offer of call %s", filepath.Base(dir), sides.CallID)
+		}
+		err = errors.Join(g2.InBlock(CallN.Caller, sides.Caller, b), g2.InBlock(CallN.Callee, sides.Callee, b),
+			g2.Heard(dir, topology.G0a(), CallN))
+		if err != nil || last {
+			return err
+		}
+	}
+	return fmt.Errorf("none of %d new calls went to block 2: %w", len(calls), ErrVoid)
+}
+
+// Media returns an error unless both sides of call A, in dir, heard each
+// other throughout the addition at add, and block 1's counts rose at
+// 75 packets a second or more from Margin before add to 10 s after av.
+func Media(dir string, counts []g2.Count, add, av time.Time) error {
+	return errors.Join(g2.Steady(dir, topology.G0a(), CallA, add), g2.CountedIn(counts, add.Add(-Margin), av.Add(10*time.Second)))
+}

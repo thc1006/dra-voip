@@ -1,0 +1,163 @@
+{
+    "apiVersion": "v1",
+    "items": [
+        {
+            "apiVersion": "dra.voip/v1alpha1",
+            "kind": "EndpointOwnership",
+            "metadata": {
+                "annotations": {
+                    "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"dra.voip/v1alpha1\",\"kind\":\"EndpointOwnership\",\"metadata\":{\"annotations\":{},\"finalizers\":[\"dra.voip/endpoint-ownership\"],\"name\":\"demo.10.89.0.2\"},\"spec\":{\"blocks\":[{\"advertisedIP\":\"10.89.0.2\",\"authority\":\"dra\",\"gateIngress\":{\"bindIP\":\"10.89.0.2\",\"port\":17077,\"transport\":\"UDP\"},\"kamailioSetID\":326229,\"mediaFirst\":2506,\"mediaLast\":2581,\"name\":\"ep-902432758676033840c9ab3f\",\"relayBackend\":{\"bindIP\":\"127.0.0.1\",\"port\":27501,\"transport\":\"TCP\"}}],\"ipFamily\":\"IPv4\",\"localIP\":\"10.89.0.2\",\"owners\":[{\"at\":\"2026-12-20T19:26:31.668972068Z\",\"incarnation\":1,\"machineUUID\":\"5f23278f-00d9-45f0-a57c-d104955e6d15\",\"nodeName\":\"dravoip-g1-g2-m04-worker\",\"reason\":\"enroll\"}],\"realm\":\"demo\"}}\n"
+                },
+                "creationTimestamp": "2026-12-20T19:28:40Z",
+                "finalizers": [
+                    "dra.voip/endpoint-ownership"
+                ],
+                "generation": 1,
+                "name": "demo.10.89.0.2",
+                "resourceVersion": "1446",
+                "uid": "ff6bbd60-aba1-4ea5-926d-16be5d852541"
+            },
+            "spec": {
+                "blocks": [
+                    {
+                        "advertisedIP": "10.89.0.2",
+                        "authority": "dra",
+                        "gateIngress": {
+                            "bindIP": "10.89.0.2",
+                            "port": 17077,
+                            "transport": "UDP"
+                        },
+                        "kamailioSetID": 326229,
+                        "mediaFirst": 2506,
+                        "mediaLast": 2581,
+                        "name": "ep-902432758676033840c9ab3f",
+                        "relayBackend": {
+                            "bindIP": "127.0.0.1",
+                            "port": 27501,
+                            "transport": "TCP"
+                        },
+                        "retired": false
+                    }
+                ],
+                "conflictAck": 0,
+                "ipFamily": "IPv4",
+                "localIP": "10.89.0.2",
+                "owners": [
+                    {
+                        "at": "2026-12-20T19:26:31.668972068Z",
+                        "incarnation": 1,
+                        "machineUUID": "5f23278f-00d9-45f0-a57c-d104955e6d15",
+                        "nodeName": "dravoip-g1-g2-m04-worker",
+                        "reason": "enroll"
+                    }
+                ],
+                "realm": "demo",
+                "retired": false
+            },
+            "status": {
+                "bootNonce": "8d21dbb11f21d49bd0244bfbafed39d0",
+                "generation": 4,
+                "txnID": "2b2dfcaa2184b6b1231b5efb0a48bc4c",
+                "witness": {
+                    "closedSetIDs": [
+                        326229
+                    ],
+                    "kamailioToken": "M7MNVGXTCIT2MYXNCUYPGJBBUZ",
+                    "nonce": "0276fdb4436c07001fac6648225d6338",
+                    "readTime": "2026-12-20T19:28:43.36335259Z",
+                    "source": "kamailio",
+                    "unattributed": 0
+                },
+                "witnessRequest": {
+                    "nonce": "0276fdb4436c07001fac6648225d6338",
+                    "setIDs": [
+                        326229
+                    ]
+                },
+                "writeID": "00000000000000079a2e9ea71f7ae600",
+                "writerIncarnation": 1
+            }
+        },
+        {
+            "apiVersion": "dra.voip/v1alpha1",
+            "kind": "EndpointOwnership",
+            "metadata": {
+                "annotations": {
+                    "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"dra.voip/v1alpha1\",\"kind\":\"EndpointOwnership\",\"metadata\":{\"annotations\":{},\"finalizers\":[\"dra.voip/endpoint-ownership\"],\"name\":\"demo.10.89.0.3\"},\"spec\":{\"blocks\":[{\"advertisedIP\":\"10.89.0.3\",\"authority\":\"dra\",\"gateIngress\":{\"bindIP\":\"10.89.0.3\",\"port\":17209,\"transport\":\"UDP\"},\"kamailioSetID\":328787,\"mediaFirst\":1460,\"mediaLast\":1567,\"name\":\"ep-3c6b8d242a16ab08ae1e7a23\",\"relayBackend\":{\"bindIP\":\"127.0.0.1\",\"port\":27235,\"transport\":\"TCP\"}}],\"ipFamily\":\"IPv4\",\"localIP\":\"10.89.0.3\",\"owners\":[{\"at\":\"2026-12-20T19:26:31.668972068Z\",\"incarnation\":1,\"machineUUID\":\"527928cc-454c-48db-ae15-e74f6348e7f4\",\"nodeName\":\"dravoip-g1-g2-m04-worker2\",\"reason\":\"enroll\"}],\"realm\":\"demo\"}}\n"
+                },
+                "creationTimestamp": "2026-12-20T19:28:40Z",
+                "finalizers": [
+                    "dra.voip/endpoint-ownership"
+                ],
+                "generation": 1,
+                "name": "demo.10.89.0.3",
+                "resourceVersion": "1445",
+                "uid": "7870b2a4-73cc-43c3-8dc1-9a4004ff497a"
+            },
+            "spec": {
+                "blocks": [
+                    {
+                        "advertisedIP": "10.89.0.3",
+                        "authority": "dra",
+                        "gateIngress": {
+                            "bindIP": "10.89.0.3",
+                            "port": 17209,
+                            "transport": "UDP"
+                        },
+                        "kamailioSetID": 328787,
+                        "mediaFirst": 1460,
+                        "mediaLast": 1567,
+                        "name": "ep-3c6b8d242a16ab08ae1e7a23",
+                        "relayBackend": {
+                            "bindIP": "127.0.0.1",
+                            "port": 27235,
+                            "transport": "TCP"
+                        },
+                        "retired": false
+                    }
+                ],
+                "conflictAck": 0,
+                "ipFamily": "IPv4",
+                "localIP": "10.89.0.3",
+                "owners": [
+                    {
+                        "at": "2026-12-20T19:26:31.668972068Z",
+                        "incarnation": 1,
+                        "machineUUID": "527928cc-454c-48db-ae15-e74f6348e7f4",
+                        "nodeName": "dravoip-g1-g2-m04-worker2",
+                        "reason": "enroll"
+                    }
+                ],
+                "realm": "demo",
+                "retired": false
+            },
+            "status": {
+                "bootNonce": "9562545671a6201ede8af29fb1d2b24c",
+                "generation": 1,
+                "txnID": "aae20edd8f2831e9a4d34f3c62830681",
+                "witness": {
+                    "closedSetIDs": [
+                        328787
+                    ],
+                    "kamailioToken": "M7MNVGXTCIT2MYXNCUYPGJBBUZ",
+                    "nonce": "68a51666ae61a70ef952ab38d2737173",
+                    "readTime": "2026-12-20T19:28:40.944569255Z",
+                    "source": "kamailio",
+                    "unattributed": 0
+                },
+                "witnessRequest": {
+                    "nonce": "68a51666ae61a70ef952ab38d2737173",
+                    "setIDs": [
+                        328787
+                    ]
+                },
+                "writeID": "000000000000000440f9f6c268447459",
+                "writerIncarnation": 1
+            }
+        }
+    ],
+    "kind": "List",
+    "metadata": {
+        "resourceVersion": ""
+    }
+}
