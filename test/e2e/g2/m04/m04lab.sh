@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# m04lab.sh runs M04 of docs/cases/g2.md, main variant, on the lab host,
+# as m04.sh does on kind, and judges it with m04 judge.
+#
+#   m04lab.sh STAGE OUT
+#
+# The lab is handled as hack/lab/g2path.sh does: a revert, the lab lock,
+# the mark to revert, QUIET and the remote gate's jobs drained. One block
+# a worker, from DEMO_SEED or the current time; relay-1 alone, on
+# worker-a. ua-a on ua-1 calls ua-b on ua-2 for 150 s with the stage's
+# g0run; 20 s after relay-1 carries it, dra-voip-plan add-block adds a
+# block to relay-1's record, and once it is Available relay-3 takes it.
+# After call A, ua-a calls ua-b for 15 s, at most four times, until
+# relay-3 carries a call. OUT gets what m04 judge reads, verdict.txt and
+# run.json. STAGE is g2stage.sh's.
+# The times of OUT's samples are this host's and the events' the VMs'.
+# Exit status: 0 when the run passed, 1 when it did not, 2 for a usage
+# error, 75 when the lab is locked or remote jobs did not drain.
+
+# Commands for the VMs and for wait_for expand there, not here, and
+# wait_for calls the waits' functions.
+# shellcheck disable=SC2016,SC2317
+set -o errexit -o nounset -o pipefail
+
+(($# == 2)) || {
+  echo "usage: m04lab.sh STAGE OUT" >&2
+  exit 2
+}
+seed=${DEMO_SEED:-$(date +%s)}
+[[ $seed =~ ^[1-9][0-9]*$ ]] || {
+  echo "m04lab.sh: DEMO_SEED $seed is not a positive integer" >&2
+  exit 2
+}
+stage=$(realpath -e "$1") out=$2
+for b in m04 dra-voip-plan g0run nftrules; do
+  [[ -x $stage/bin/$b ]] || {
+    echo "m04lab.sh: $stage/bin/$b is missing" >&2
+    exit 2
+  }
+done
+mkdir -p "$out/summary"
+out=$(realpath -e "$out")
+exec 2> >(tee -a "$out/stderr.txt" >&2)
+# shellcheck source=hack/lab/lib.sh
+. "$stage/lib.sh"
+
+relay_log() { k logs -n "$1" "$2" -c relay >"$out/summary/relay-$2.log"; }
+carried() { relay_log "$1" "$2" && grep -q 'Confirmed peer address' "$out/summary/relay-$2.log"; }
+relay_epoch() { k get relayepochs -o json | jq -e --arg c "$1" 'first(.items[] | select(.spec.claimUID == $c))'; }
+# available BLOCK: dra-voip-node on worker-a added BLOCK as Available.
+available() {
+  k logs -n dra-voip-system "$(node_pod worker-a)" --all-containers | sed -n 's/^dravoip-event //p' |
+    jq -e -s --arg b "$1" 'any(.[]; .kind == "block-state" and .data.block == $b and .data.from == "" and .data.to == "Available")'
+}
+
+drained() {
+  local n=0
+  while [[ $(remote_jobs) != 0 ]]; do
+    ((n++ < 240)) || { log "remote jobs did not drain in 40 min"; exit 75; }
+    touch ~/dra-voip-remote/QUIET
+    sleep 10
+  done
+  log "remote jobs drained"
+}
+
+# records DIR writes the records and slices to OUT/DIR.
+records() {
+  mkdir -p "$out/$1"
+  k get endpointownerships -o json >"$out/$1/endpointownerships.json"
+  k get resourceslices -o json >"$out/$1/resourceslices.json"
+}
+
+# sample prints call A's items now as a line of samples.jsonl, as m04.sh's
+# sample does: a failed read prints none, an absent item is written as
+# absent or null.
+sample() {
+  local eps re sa claims dev sha
+  eps=$(k get relayepochs -o json) || return 1
+  re=$(jq -c --arg c "$uid" 'first(.items[] | select(.spec.claimUID == $c)) // null' <<<"$eps")
+  sa=$(k get setauthority "set-$set1" -o json --ignore-not-found) || return 1
+  claims=$(k get -n voip-ns1 resourceclaims -o json) || return 1
+  dev=$(jq -r --arg c "$uid" 'first(.items[] | select(.metadata.uid == $c)) | .status.allocation.devices.results[0].device // "absent"' <<<"$claims")
+  sha=$(on "$a" "f=/var/lib/dra-voip/claims/$uid/endpoint.json; sudo test -e \$f || { echo absent; exit 0; }; sudo sha256sum \$f") || return 1
+  jq -cn --argjson re "$re" --argjson sa "${sa:-null}" --arg dev "${dev:-absent}" --arg sha "${sha%% *}" '{at: now, device: $dev, endpointSHA: $sha,
+    claimUID: $re.spec.claimUID, epoch: $re.spec.epoch, phase: $re.status.node.phase,
+    setClaimUID: $sa.spec.claimUID, setEpoch: $sa.spec.epoch, setMember: $sa.spec.member}'
+}
+
+# evidence writes the logs and objects that explain the run to OUT, as
+# g2path.sh's does, and last worker-a's state.db.
+evidence() {
+  local pod node p c
+  collected=1
+  k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
+    -o jsonpath='{range .items[*]}{.metadata.name} {.spec.nodeName}{"\n"}{end}' |
+    while read -r pod node; do
+      k logs -n dra-voip-system "$pod" --all-containers >"$out/summary/node-$node.log"
+      sed -n 's/^dravoip-event //p' "$out/summary/node-$node.log" >"$out/summary/node-$node-events.jsonl"
+    done
+  for p in relay-1 relay-3; do relay_log voip-ns1 "$p" || true; done
+  for c in kamailio executor postgres; do
+    k logs -n kamailio deploy/kamailio -c "$c" >"$out/summary/kamailio-$c.log" || true
+  done
+  k logs -n dra-voip-system deploy/voip-controller >"$out/summary/voip-controller.log" || true
+  for c in setauthorities controlterms relayepochs relaydrains blockquarantines; do
+    k get "$c" -o json >"$out/$c.json"
+  done
+  k get pods -A -o wide >"$out/summary/pods.txt"
+  node_state "$a" worker-a || log "worker-a's state.db was not copied"
+}
+
+# finish stops the samplers and a call A still placed, removes QUIET if
+# this run set it, then keeps a run that stops early its logs.
+finish() {
+  [[ -z ${samplers[*]:-} ]] || kill "${samplers[@]}" 2>/dev/null || true
+  if [[ -n ${call_a:-} ]]; then
+    kill -- -"$call_a" 2>/dev/null || true
+    wait "$call_a" || true
+    while kill -0 -- -"$call_a" 2>/dev/null; do sleep 0.2; done
+  fi
+  [[ -z ${quiet:-} ]] || rm -f ~/dra-voip-remote/QUIET
+  [[ -n ${collected:-} ]] || evidence || true
+}
+
+labctl=$state/bin/current/labctl
+log "revert"
+"$labctl" revert -state "$state" >"$out/revert.txt" 2>&1 || {
+  grep -q 'the lab is locked' "$out/revert.txt" && { log "the lab is locked"; exit 75; }
+  log "revert failed"
+  exit 1
+}
+exec 9>>"$HOME/.dra-voip-lab.lock"
+flock -n 9 || { log "the lab is locked"; exit 75; }
+lock_fd=9
+printf 'pid %d\ncommand m04lab\nstate %s\n' $$ "$state" >"$HOME/.dra-voip-lab.lock"
+printf '{"schema": 1, "runID": "m04lab-%s", "reason": "m04lab.sh installs the chart", "at": "%s"}\n' \
+  "$seed" "$(date -u +%FT%TZ)" >"$build/needs-revert"
+samplers=()
+trap finish EXIT
+mkdir -p ~/dra-voip-remote
+[[ -e ~/dra-voip-remote/QUIET ]] || quiet=1
+touch ~/dra-voip-remote/QUIET
+log "QUIET set"
+drained
+
+blocks=1
+g2_images
+g2_manifests
+jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" \
+  '{case: "M04", variant: "main", purpose: "check", judge: "m04 judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
+# shellcheck disable=SC2153 # images.env sets NODE
+g2_chart "$NODE"
+g2_kamailio
+g2_blocks
+log "relay-1"
+g2_relay voip-ns1 relay-1 worker-a
+uid=${uids[relay-1]}
+block1=$(relay_epoch "$uid" | jq -r .spec.block)
+record=$(k get endpointownerships -o json | jq -r --arg b "$block1" '.items[] | select(any(.spec.blocks[]; .name == $b)) | .metadata.name')
+set1=$(k get endpointownership "$record" -o json | jq -r --arg b "$block1" '.spec.blocks[] | select(.name == $b) | .kamailioSetID')
+
+log "the samplers and call A"
+# k's request timeout would end the watch.
+kubectl --kubeconfig "$kc" get endpointownerships --watch --output-watch-events -o json |
+  jq -c --unbuffered '{at: now, event: .}' >"$out/eo-watch.jsonl" &
+samplers+=("$!")
+(while :; do sample >>"$out/samples.jsonl" || true; sleep 0.5; done) &
+samplers+=("$!")
+on "$a" "for _ in \$(seq 400); do echo \"\$(date +%s%N) \$(sudo nft list counter inet dravoip media-$block1 | grep -o 'packets [0-9]*')\"; sleep 1; done" \
+  >"$out/counts.txt" &
+samplers+=("$!")
+# Call A's g2_call and g0run get a process group of their own, which
+# finish stops.
+set -m
+g2_call call-a 150s </dev/null &
+call_a=$!
+set +m
+wait_for 180 'carried voip-ns1 relay-1' || { log "relay-1 carried no media of call A"; exit 1; }
+sleep 10
+records before
+relay_epoch "$uid" >"$out/before/relayepoch-1.json"
+claim voip-ns1 relay-1 >"$out/before/claim-1.json"
+sleep 10
+
+log "the added block"
+"$stage/bin/m04" plan "$out/before/endpointownerships.json" "$record" >"$out/plan-add.json"
+block2=$(jq -r '.records[0].blocks[-1].name' "$out/plan-add.json")
+date +%s%N >"$out/add-time.txt"
+"$stage/bin/dra-voip-plan" add-block -plan "$out/plan-add.json" -record "$record" -witness-source kamailio \
+  -kubeconfig "$kc" >"$out/add-block.txt" 2>&1 || { log "add-block failed; see $out/add-block.txt"; exit 1; }
+wait_for 60 'available "$block2"' || { log "block $block2 did not become Available"; exit 1; }
+k get endpointownership "$record" -o json >"$out/record-added.json"
+"$stage/bin/nftrules" -node worker-a <"$out/record-added.json" >"$out/nft-worker-a-added.batch"
+on "$a" 'sudo nft -c -f -' <"$out/nft-worker-a-added.batch"
+on "$a" 'sudo nft -f -' <"$out/nft-worker-a-added.batch"
+sleep 5
+records after
+
+log "relay-3"
+g2_relay voip-ns1 relay-3 worker-a
+uid3=${uids[relay-3]}
+
+log "the end of call A"
+wait "$call_a" || true
+call_a=
+[[ $(cat "$out/call-a.exit") == 0 ]] || log "call A: g0run exited $(cat "$out/call-a.exit")"
+kill "${samplers[@]}" 2>/dev/null || true
+samplers=()
+
+# ua-a and ua-b place the new calls: the lab's g0run lab m01 places no
+# other pair beside a call, so they come after call A.
+log "the new calls"
+for i in 1 2 3 4; do
+  g2_call "call-n$i" 15s
+  if carried voip-ns1 relay-3; then break; fi
+done
+relay_epoch "$uid3" >"$out/relayepoch-3.json"
+on "$a" "sudo cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng-relay-1.journal"
+on "$a" "sudo cat /var/lib/dra-voip/journal/$uid3/ng.journal" >"$out/ng-relay-3.journal"
+
+log "the verdict"
+evidence
+rc=0
+"$stage/bin/m04" judge "$out" >"$out/verdict.txt" || rc=$?
+jq --arg verdict "$(head -1 "$out/verdict.txt")" --arg callA "$(cat "$out/call-a.exit")" \
+  --arg g2cfg "$(sed -z 's/\n$//' "$stage/chart/files/g2.cfg" | sha256sum | cut -d' ' -f1)" \
+  '. + {g2cfgSHA256: $g2cfg, callAExit: ($callA | tonumber), verdict: $verdict}' "$out/run.json" >"$out/run.json.new"
+mv "$out/run.json.new" "$out/run.json"
+log "done: $(head -1 "$out/verdict.txt")"
+exit "$rc"
