@@ -21,14 +21,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
 // JudgeX04 judges the run of variant in dir, which x04lab.sh left as for
 // JudgeM12: x04-precondition, which decides alone when it does not hold,
-// x04-order on the handover that handover.json names, x04-records and
-// x04-route.
+// x04-order on the handover that handover.json names, x04-records,
+// x04-route and, in a variant with the node's restart, row 8,
+// x04-a-restart-identity and x04-b-control.
 func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	h, _, err := readHandover(dir)
 	if err != nil {
@@ -46,7 +48,19 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []g1.Observation{pre, Order(h), rec, route}, nil
+	obs := []g1.Observation{pre, Order(h), rec, route}
+	if steps, _ := Steps(variant); !slices.Contains(steps, "8") { // Records returned Steps' error
+		return obs, nil
+	}
+	a, err := RestartIdentity(dir)
+	if err != nil {
+		return nil, err
+	}
+	b, err := BControl(dir)
+	if err != nil {
+		return nil, err
+	}
+	return append(obs, a, b), nil
 }
 
 // readHandover reads the handover that dir's handover.json names, with
