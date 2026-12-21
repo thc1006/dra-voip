@@ -74,7 +74,7 @@ msg() {
 # ask FILE: sends FILE and waits up to 1 s for an answer in $tmp/answer.
 ask() {
   cat "$1" >&4
-  timeout 1 head -c 96 <&4 >"$tmp/answer" 2>/dev/null || true
+  timeout -k 5 1 head -c 96 <&4 >"$tmp/answer" 2>/dev/null || true
 }
 
 # field TYPE SKIP: the integer at byte SKIP of the answer, as od -t TYPE reads
@@ -365,7 +365,7 @@ steps() {
   msg "$tmp/q" 1 "$1" 0 96
   cat "$tmp/q" >&4
   for ((i = 0; i < 10; i++)); do
-    timeout 1 head -c 96 <&4 >"$tmp/answer" 2>/dev/null || true
+    timeout -k 5 1 head -c 96 <&4 >"$tmp/answer" 2>/dev/null || true
     if [[ $(field d8 16) == "$1" ]]; then
       field d8 48
       return
