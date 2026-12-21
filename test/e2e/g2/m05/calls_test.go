@@ -87,13 +87,16 @@ func TestM05Calls(t *testing.T) {
 	}
 	type summary struct {
 		IDs   []string
-		SIP   int
+		SIPAt []time.Duration
 		NGOfR []string
 		NGOf2 []string
 	}
 	sum := map[string]summary{}
 	for name, c := range got {
-		s := summary{IDs: c.ids, SIP: len(c.sip)}
+		s := summary{IDs: c.ids}
+		for _, p := range c.sip {
+			s.SIPAt = append(s.SIPAt, p.at.Sub(testStart))
+		}
 		for _, m := range c.ng["R"] {
 			s.NGOfR = append(s.NGOfR, m.Cookie)
 		}
@@ -103,9 +106,9 @@ func TestM05Calls(t *testing.T) {
 		sum[name] = s
 	}
 	want := map[string]summary{
-		"c1": {IDs: []string{"m05c1-a"}, SIP: 2, NGOfR: []string{"1_1"}},
-		"c3": {IDs: []string{"m05c3-a", "m05c3-b"}, SIP: 2, NGOfR: []string{"3_1"}, NGOf2: []string{"2_1"}},
-		"n1": {IDs: []string{"m05n1-a"}, SIP: 2, NGOf2: []string{"5_1"}},
+		"c1": {IDs: []string{"m05c1-a"}, SIPAt: []time.Duration{1 * time.Second, 4 * time.Second}, NGOfR: []string{"1_1"}},
+		"c3": {IDs: []string{"m05c3-a", "m05c3-b"}, SIPAt: []time.Duration{7 * time.Second, 9 * time.Second}, NGOfR: []string{"3_1"}, NGOf2: []string{"2_1"}},
+		"n1": {IDs: []string{"m05n1-a"}, SIPAt: []time.Duration{14 * time.Second, 16 * time.Second}, NGOf2: []string{"5_1"}},
 	}
 	if !reflect.DeepEqual(sum, want) {
 		t.Errorf("calls = %+v, want %+v", sum, want)
