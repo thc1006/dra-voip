@@ -60,7 +60,7 @@ func lab5aUDP(t *testing.T) []capture.UDP {
 
 func TestKamailioRequests(t *testing.T) {
 	udps := lab5aUDP(t)
-	reqs, err := kamailioRequests(udps, lab5aKamailio, lab5aGate, lab5aCall)
+	reqs, err := KamailioRequests(udps, lab5aKamailio, lab5aGate, lab5aCall)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,12 +74,12 @@ func TestKamailioRequests(t *testing.T) {
 	// Kamailio's retransmission keeps the cookie.
 	i := slices.IndexFunc(udps, func(u capture.UDP) bool { return u.Dst == lab5aGate })
 	again := append(slices.Clone(udps), udps[i])
-	if reqs, err := kamailioRequests(again, lab5aKamailio, lab5aGate, lab5aCall); err != nil || len(reqs) != 3 {
+	if reqs, err := KamailioRequests(again, lab5aKamailio, lab5aGate, lab5aCall); err != nil || len(reqs) != 3 {
 		t.Errorf("with a retransmission: %d requests, error %v; want 3", len(reqs), err)
 	}
 	other := udps[i]
 	other.Src, other.Payload = netip.MustParseAddrPort("10.77.0.21:40000"), append([]byte("q"), other.Payload...)
-	if reqs, err := kamailioRequests(append(again, other), lab5aKamailio, lab5aGate, lab5aCall); err != nil || len(reqs) != 3 {
+	if reqs, err := KamailioRequests(append(again, other), lab5aKamailio, lab5aGate, lab5aCall); err != nil || len(reqs) != 3 {
 		t.Errorf("with a request from another host: %d requests, error %v; want 3", len(reqs), err)
 	}
 	for _, tc := range []struct {
@@ -91,14 +91,14 @@ func TestKamailioRequests(t *testing.T) {
 		{"another gate", netip.MustParseAddrPort("10.77.0.12:16439"), lab5aCall, 0},
 		{"another call", lab5aGate, "c2", 0},
 	} {
-		if reqs, err := kamailioRequests(udps, lab5aKamailio, tc.gate, tc.call); err != nil || len(reqs) != tc.want {
+		if reqs, err := KamailioRequests(udps, lab5aKamailio, tc.gate, tc.call); err != nil || len(reqs) != tc.want {
 			t.Errorf("%s: %d requests, error %v; want %d", tc.name, len(reqs), err, tc.want)
 		}
 	}
 	for name, payload := range map[string][]byte{"cut short": []byte("0_1 d7:command5:offer"), "with bytes after it": append(slices.Clone(udps[i].Payload), 'x')} {
 		bad := udps[i]
 		bad.Payload = payload
-		if _, err := kamailioRequests([]capture.UDP{bad}, lab5aKamailio, lab5aGate, lab5aCall); err == nil {
+		if _, err := KamailioRequests([]capture.UDP{bad}, lab5aKamailio, lab5aGate, lab5aCall); err == nil {
 			t.Errorf("a request %s: no error", name)
 		}
 	}
@@ -138,7 +138,7 @@ func TestForwarded(t *testing.T) {
 		{"no delete from Kamailio", func(reqs, sent *[]ngstream.Message) { *reqs, *sent = (*reqs)[:2], (*sent)[:2] }, "holds holds void", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reqs, err := kamailioRequests(lab5aUDP(t), lab5aKamailio, lab5aGate, lab5aCall)
+			reqs, err := KamailioRequests(lab5aUDP(t), lab5aKamailio, lab5aGate, lab5aCall)
 			if err != nil {
 				t.Fatal(err)
 			}
