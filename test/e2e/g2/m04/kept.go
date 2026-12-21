@@ -168,10 +168,10 @@ func Unmoved(caller, callee []byte, ref time.Time) error {
 	return errors.Join(errs...)
 }
 
-// Gained returns an error unless the devices of after, worker-a's slices
-// after the addition, are those of before plus block2 alone, and block1's
-// device has the taints it had: a Serving block has one.
-func Gained(before, after []resourceapi.ResourceSlice, block1, block2 string) error {
+// Gained returns an error unless the devices of after, the slices after
+// the addition, are those of before plus block2 alone, and the devices of
+// kept have the taints they had: a Serving block has one.
+func Gained(before, after []resourceapi.ResourceSlice, block2 string, kept ...string) error {
 	was, now := devices(before), devices(after)
 	var errs []error
 	for name := range was {
@@ -183,8 +183,10 @@ func Gained(before, after []resourceapi.ResourceSlice, block1, block2 string) er
 	if !slices.Equal(added, []string{block2}) {
 		errs = append(errs, fmt.Errorf("the addition added devices %v, want %s alone", added, block2))
 	}
-	if b, a := was[block1].Taints, now[block1].Taints; !equality.Semantic.DeepEqual(b, a) {
-		errs = append(errs, fmt.Errorf("block 1's device %s had taints %v before the addition, %v after", block1, b, a))
+	for _, k := range kept {
+		if b, a := was[k].Taints, now[k].Taints; !equality.Semantic.DeepEqual(b, a) {
+			errs = append(errs, fmt.Errorf("device %s had taints %v before the addition, %v after", k, b, a))
+		}
 	}
 	return errors.Join(errs...)
 }

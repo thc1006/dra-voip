@@ -65,7 +65,7 @@ func Judge(dir string) (Result, []string) {
 	watch, werr := ReadWatch(file("eo-watch.jsonl"))
 	samples, serr := ReadSamples(file("samples.jsonl"))
 	counts, cerr := g2.ReadCounts(file("counts.txt"))
-	nodeLog := file(filepath.Join("summary", "node-"+r.Relay.Spec.Node+".log"))
+	holderLog := file(filepath.Join("summary", "node-"+r.Holder.Spec.Node+".log"))
 	callerA, calleeA := file("call-a/"+CallA.Caller+"/out/pjsua.log"), file("call-a/"+CallA.Callee+"/out/pjsua.log")
 	j3, jerr := journal.Records(filepath.Join(dir, "ng-relay-3.journal"))
 	block1, berr := g2.BlockOf(r.Inventory, r.Relay)
@@ -73,20 +73,35 @@ func Judge(dir string) (Result, []string) {
 	if err := errors.Join(err, werr, serr, cerr, jerr, berr); err != nil {
 		return Invalid, []string{"setup: " + err.Error()}
 	}
-	block2 := nextOf(after.Items, block1.Name)
+	// The target is the block whose record gets block 2: block 1, or
+	// relay-2's in WorkerB.
+	target, terr := g2.BlockOf(r.Inventory, r.Holder)
+	if terr != nil {
+		return Invalid, []string{"setup: " + terr.Error()}
+	}
+	block2 := nextOf(after.Items, target.Name)
 	av, ok := r.Available(block2.Name)
 	var available error
 	if !ok || block2.Name == "" {
-		available = fmt.Errorf("no block after %s in its record became Available after add-block", block1.Name)
+		available = fmt.Errorf("no block after %s in its record became Available after add-block", target.Name)
 	}
-	return Verdict(r.Precondition(av), []Check{
-		{"m04-witness", Witness(watch, block1.KamailioSetID, block2.KamailioSetID, r.Relay.Spec.ClaimUID, r.Relay.Spec.Epoch)},
-		{"m04-not-held", NotHeld(nodeLog, r.Add, av, block1.Name, block2.Name, block1.KamailioSetID, bqs.Items)},
-		{"m04-available", errors.Join(available, Gained(before.Items, now.Items, block1.Name, block2.Name))},
-		{"m04-new-call", NewCall(calls, relay3, r.Journal, j3, block1, block2)},
+	kept, served := []string{block1.Name}, []Served{{r.Journal, block1}}
+	if r.Variant == WorkerB {
+		kept, served = append(kept, target.Name), append(served, Served{r.HolderJournal, target})
+	}
+	checks := []Check{
+		{"m04-witness", Witness(watch, target.KamailioSetID, block2.KamailioSetID, r.Holder.Spec.ClaimUID, r.Holder.Spec.Epoch, r.Variant != WorkerB)},
+		{"m04-not-held", NotHeld(holderLog, r.Add, av, target.Name, block2.Name, target.KamailioSetID, bqs.Items)},
+		{"m04-available", errors.Join(available, Gained(before.Items, now.Items, block2.Name, kept...))},
+		{"m04-new-call", NewCall(calls, relay3, j3, block2, served...)},
 		{"m04-kept", errors.Join(Kept(samples, r.Add, av, block1.Name, r.Relay.Spec.ClaimUID), Unmoved(callerA, calleeA, r.Add))},
 		{"m04-media", Media(filepath.Join(dir, "call-a"), counts, r.Add, av)},
-	})
+	}
+	if r.Variant == WorkerB {
+		checks = append(checks, Check{"m04-other-record", errors.Join(Untouched(watch, recordOf(r.Inventory, block1.Name), block2.KamailioSetID),
+			Quarantined(bqs.Items, block1.Name))})
+	}
+	return Verdict(r.Precondition(av), checks)
 }
 
 // nextOf returns the block after block1 in its record of eos when it is
@@ -99,4 +114,14 @@ func nextOf(eos []v1alpha1.EndpointOwnership, block1 string) v1alpha1.BlockEntry
 		}
 	}
 	return next
+}
+
+// recordOf returns the name of the record in eos that holds block.
+func recordOf(eos []v1alpha1.EndpointOwnership, block string) string {
+	for _, eo := range eos {
+		if slices.ContainsFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == block }) {
+			return eo.Name
+		}
+	}
+	return ""
 }

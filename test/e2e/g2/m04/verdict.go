@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
@@ -84,12 +85,19 @@ func Verdict(pre error, checks []Check) (Result, []string) {
 	return Pass, nil
 }
 
+// Served is a block that a relay served before relay-3, with that relay's
+// gate journal.
+type Served struct {
+	Journal []journal.Record
+	Block   v1alpha1.BlockEntry
+}
+
 // NewCall returns an error unless relay-3, Registrable on block2, carried
 // the first of calls, the directories of the calls N in order, whose offer
 // its journal j3 has, both SDPs in block2 and both sides heard. A call
-// before it must be on block1, by j1, and pass the same there. No call on
-// block2 is ErrVoid.
-func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, j1, j3 []journal.Record, block1, block2 v1alpha1.BlockEntry) error {
+// before it must be on a served block, by its journal, and pass the same
+// there. No call on block2 is ErrVoid.
+func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, j3 []journal.Record, block2 v1alpha1.BlockEntry, served ...Served) error {
 	if relay3.Spec.Block != block2.Name || relay3.Status.Node.Phase != "Registrable" {
 		return fmt.Errorf("relay-3's RelayEpoch is on block %s and %q, want %s and Registrable", relay3.Spec.Block, relay3.Status.Node.Phase, block2.Name)
 	}
@@ -104,12 +112,13 @@ func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, j1, j3 []journal.Record
 		if err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(dir), err)
 		}
-		b, last := block1, false
-		switch {
-		case g2.OfferedUnsealed(j3, sides.CallID) == nil:
-			b, last = block2, true
-		case g2.OfferedUnsealed(j1, sides.CallID) != nil:
-			return fmt.Errorf("%s: neither relay-1's nor relay-3's journal has the offer of call %s", filepath.Base(dir), sides.CallID)
+		b, last := block2, true
+		if g2.OfferedUnsealed(j3, sides.CallID) != nil {
+			i := slices.IndexFunc(served, func(s Served) bool { return g2.OfferedUnsealed(s.Journal, sides.CallID) == nil })
+			if i < 0 {
+				return fmt.Errorf("%s: no relay's journal has the offer of call %s", filepath.Base(dir), sides.CallID)
+			}
+			b, last = served[i].Block, false
 		}
 		err = errors.Join(g2.InBlock(c.Caller, sides.Caller, b), g2.InBlock(c.Callee, sides.Callee, b),
 			g2.Heard(dir, topology.G0a(), c))

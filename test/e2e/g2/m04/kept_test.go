@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,7 @@ func TestGained(t *testing.T) {
 	before := []resourceapi.ResourceSlice{taint(slice("b1"), "Serving")}
 	for _, tc := range []struct {
 		name  string
+		kept  []string // b1 when nil
 		after []resourceapi.ResourceSlice
 		want  string // in the error; "" for none
 	}{
@@ -136,10 +138,20 @@ func TestGained(t *testing.T) {
 		{name: "two new devices", after: []resourceapi.ResourceSlice{taint(slice("b1", "b2", "b9"), "Serving")}, want: "added devices [b2 b9]"},
 		{name: "no new device", after: before, want: "added devices []"},
 		{name: "block 1 quarantined", after: []resourceapi.ResourceSlice{taint(slice("b1", "b2"), "Quarantined")},
-			want: "block 1's device b1 had taints"},
-		{name: "block 1's taint gone", after: []resourceapi.ResourceSlice{slice("b1", "b2")}, want: "block 1's device b1 had taints"},
+			want: "device b1 had taints"},
+		{name: "block 1's taint gone", after: []resourceapi.ResourceSlice{slice("b1", "b2")}, want: "device b1 had taints"},
+		{name: "a second kept device's taint gone", kept: []string{"b1", "w"}, after: []resourceapi.ResourceSlice{taint(slice("b1", "b2"), "Serving"), slice("w")},
+			want: "device w had taints"},
 	} {
-		if err := Gained(before, tc.after, "b1", "b2"); tc.want == "" && err != nil ||
+		kept := tc.kept
+		if kept == nil {
+			kept = []string{"b1"}
+		}
+		b := before
+		if len(kept) > 1 {
+			b = append(slices.Clone(before), taint(slice("w"), "Serving"))
+		}
+		if err := Gained(b, tc.after, "b2", kept...); tc.want == "" && err != nil ||
 			tc.want != "" && (err == nil || !strings.Contains(fmt.Sprint(err), tc.want)) {
 			t.Errorf("%s: Gained() = %v, want %q", tc.name, err, tc.want)
 		}

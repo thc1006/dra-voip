@@ -49,15 +49,27 @@ var ErrVoid = errors.New("void")
 // the media checks after the step.
 const Tail = 15 * time.Second
 
+// WorkerB is the variant that adds block 2 to worker-b's record, which
+// relay-2 holds, in variant.txt.
+const WorkerB = "worker-b"
+
 // Run is a run of M04 in Dir, as its driver leaves it.
 type Run struct {
 	Dir       string
+	Variant   string                       // variant.txt's; "main" without one
 	Inventory []v1alpha1.EndpointOwnership // before the addition
 	Relay     v1alpha1.RelayEpoch          // relay-1's, before the addition
 	Claim     resourceapi.ResourceClaim    // relay-1's
 	Journal   []journal.Record             // relay-1's gate journal
 	Events    []events.Event               // of dra-voip-node on relay-1's node
 	Add       time.Time                    // when add-block started
+	// The relay of the record that gets block 2, before the addition:
+	// relay-1, or relay-2 in WorkerB, with its claim, journal and node's
+	// events.
+	Holder        v1alpha1.RelayEpoch
+	HolderClaim   resourceapi.ResourceClaim
+	HolderJournal []journal.Record
+	HolderEvents  []events.Event
 }
 
 // Read reads the run in dir.
@@ -73,13 +85,26 @@ func Read(dir string) (Run, error) {
 	b, aerr := os.ReadFile(filepath.Join(dir, "add-time.txt"))
 	ns, nerr := strconv.ParseInt(string(bytes.TrimSpace(b)), 10, 64)
 	r.Add = time.Unix(0, ns).UTC()
-	return r, errors.Join(err, jerr, eerr, aerr, nerr)
+	r.Variant = "main"
+	if v, verr := os.ReadFile(filepath.Join(dir, "variant.txt")); verr == nil {
+		r.Variant = string(bytes.TrimSpace(v))
+	}
+	if r.Variant != WorkerB {
+		r.Holder, r.HolderClaim, r.HolderJournal, r.HolderEvents = r.Relay, r.Claim, r.Journal, r.Events
+		return r, errors.Join(err, jerr, eerr, aerr, nerr)
+	}
+	// Decoded into zero values: relay-1's share their pointers.
+	herr := errors.Join(g2.ReadJSON(dir, "before/relayepoch-2.json", &r.Holder), g2.ReadJSON(dir, "before/claim-2.json", &r.HolderClaim))
+	var j2err, e2err error
+	r.HolderJournal, j2err = journal.Records(filepath.Join(dir, "ng-relay-2.journal"))
+	r.HolderEvents, e2err = g2.NodeRecord(filepath.Join(dir, "summary", "node-"+r.Holder.Spec.Node+"-events.jsonl"))
+	return r, errors.Join(err, jerr, eerr, aerr, nerr, herr, j2err, e2err)
 }
 
-// Available returns when the node added block, new, as Available at or
-// after the addition started.
+// Available returns when the holder's node added block, new, as
+// Available at or after the addition started.
 func (r Run) Available(block string) (time.Time, bool) {
-	for _, e := range r.Events {
+	for _, e := range r.HolderEvents {
 		var d struct{ Block, From, To string }
 		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == block && d.From == "" && d.To == "Available" &&
 			e.Realtime >= r.Add.UnixNano() {
@@ -91,25 +116,45 @@ func (r Run) Available(block string) (time.Time, bool) {
 
 // Precondition returns why the run is void, or nil: relay-1 must hold
 // block 1, alone in its record, and carry call A, heard both ways, set up
-// before the addition and lasting until Tail after av.
+// before the addition and lasting until Tail after av. In WorkerB, relay-2
+// must also hold its block alone in its record and be Registrable.
 func (r Run) Precondition(av time.Time) error {
-	block, err := g2.BlockOf(r.Inventory, r.Relay)
+	err := r.precondition(av)
+	if r.Variant != WorkerB {
+		return err
+	}
+	return errors.Join(err, holds(r.Inventory, r.Holder, r.HolderClaim, "relay-2", "its block"))
+}
+
+// holds returns an error unless relay, named name, is Registrable on its
+// claim's one device, block, the only block in its record.
+func holds(inventory []v1alpha1.EndpointOwnership, relay v1alpha1.RelayEpoch, claim resourceapi.ResourceClaim, name, block string) error {
+	b, err := g2.BlockOf(inventory, relay)
 	if err != nil {
 		return err
 	}
 	var errs []error
-	if p := r.Relay.Status.Node.Phase; p != "Registrable" {
-		errs = append(errs, fmt.Errorf("relay-1's RelayEpoch is %q, want Registrable", p))
+	if p := relay.Status.Node.Phase; p != "Registrable" {
+		errs = append(errs, fmt.Errorf("%s's RelayEpoch is %q, want Registrable", name, p))
 	}
-	if a := r.Claim.Status.Allocation; a == nil || len(a.Devices.Results) != 1 || a.Devices.Results[0].Device != block.Name {
-		errs = append(errs, fmt.Errorf("relay-1's claim does not hold block 1's device %s alone", block.Name))
+	if a := claim.Status.Allocation; a == nil || len(a.Devices.Results) != 1 || a.Devices.Results[0].Device != b.Name {
+		errs = append(errs, fmt.Errorf("%s's claim does not hold %s's device %s alone", name, block, b.Name))
 	}
-	for _, eo := range r.Inventory {
-		has := slices.ContainsFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == block.Name })
+	for _, eo := range inventory {
+		has := slices.ContainsFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == b.Name })
 		if n := len(eo.Spec.Blocks); has && n != 1 {
-			errs = append(errs, fmt.Errorf("%s has %d blocks before the addition, want block 1 alone", eo.Name, n))
+			errs = append(errs, fmt.Errorf("%s has %d blocks before the addition, want %s alone", eo.Name, n, block))
 		}
 	}
+	return errors.Join(errs...)
+}
+
+func (r Run) precondition(av time.Time) error {
+	block, err := g2.BlockOf(r.Inventory, r.Relay)
+	if err != nil {
+		return err
+	}
+	errs := []error{holds(r.Inventory, r.Relay, r.Claim, "relay-1", "block 1")}
 	caller, cerr := os.ReadFile(filepath.Join(r.Dir, "call-a", CallA.Caller, "out", "pjsua.log"))
 	callee, eerr := os.ReadFile(filepath.Join(r.Dir, "call-a", CallA.Callee, "out", "pjsua.log"))
 	if err := errors.Join(cerr, eerr); err != nil {
