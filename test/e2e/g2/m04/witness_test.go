@@ -94,6 +94,25 @@ func TestWitness(t *testing.T) {
 			}
 		})
 	}
+	// other is another record's version at generation gen.
+	other := func(gen int64) Watched {
+		return Watched{addAt, v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: "demo.10.89.0.4"},
+			Status: v1alpha1.EndpointOwnershipStatus{Generation: gen}}}
+	}
+	for _, tc := range []struct {
+		name  string
+		watch []Watched
+		want  string // in the error; "" for none
+	}{
+		{name: "another record steps before the commit", watch: []Watched{other(7), version(4, request, old), other(8),
+			version(4, request, answer), other(9), version(5, request, answer)}},
+		{name: "only another record steps", watch: []Watched{other(7), version(4, request, old), version(4, request, answer), other(8)},
+			want: "no witness request named set 5002"},
+	} {
+		if err := Witness(tc.watch, 5001, 5002, "u1", "e1"); tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: Witness() = %v, want %q", tc.name, err, tc.want)
+		}
+	}
 	if err := Witness(nil, 5001, 5002, "u1", "e1"); !errors.Is(err, ErrVoid) {
 		t.Errorf("Witness of an empty watch = %v, want void", err)
 	}
@@ -118,6 +137,11 @@ func TestNotHeld(t *testing.T) {
 		{name: "another set", log: "2026/12/20 12:00:27 WARN periodic round failed err=\"the witness shows dialogs 1 on set 50011\"\n"},
 		{name: "before the addition", log: "2026/12/20 12:00:19 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n"},
 		{name: "block 2 quarantined", qs: q("b2"), want: "BlockQuarantine q1 names block b2"},
+		{name: "in the second of the addition", log: "2026/12/20 12:00:21 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n",
+			want: "dialogs held back the addition"},
+		{name: "at Available", log: "2026/12/20 12:00:31 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n",
+			want: "dialogs held back the addition"},
+		{name: "after Available", log: "2026/12/20 12:00:32 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n"},
 		{name: "after a long line", log: "dravoip-event {" + strings.Repeat("x", 70000) + "}\n" +
 			"2026/12/20 12:00:26 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n", want: "dialogs held back the addition"},
 	} {
