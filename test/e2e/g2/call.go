@@ -19,6 +19,7 @@ package g2
 import (
 	"fmt"
 	"net/netip"
+	"strconv"
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -58,4 +59,31 @@ func UAList(t topology.Topology) string {
 		fmt.Fprintf(&b, "1 %v 32 %d\n", u.IP, t.SIPPort)
 	}
 	return b.String()
+}
+
+// ExtraUAs is the lines of the chart's kamailio.uaList for UAs beside
+// those of t, such as a load generator: one for each of specs,
+// LAST_OCTET:PORT in t's subnet, at none of G0a's UA addresses and none
+// twice.
+func ExtraUAs(t topology.Topology, specs []string) (string, error) {
+	var b strings.Builder
+	seen := map[string]bool{}
+	for _, spec := range specs {
+		o, p, ok := strings.Cut(spec, ":")
+		octet, oerr := strconv.Atoi(o)
+		port, perr := strconv.Atoi(p)
+		switch {
+		case !ok || oerr != nil || perr != nil || octet < 1 || octet > 254 || port < 1 || port > 65535:
+			return "", fmt.Errorf("extra UA %q is not LAST_OCTET:PORT", spec)
+		case octet >= 221 && octet < 221+len(topology.G0a().UAs):
+			return "", fmt.Errorf("extra UA %q is at the address of a UA of G0a", spec)
+		case seen[o]:
+			return "", fmt.Errorf("extra UA %q repeats address .%s", spec, o)
+		}
+		seen[o] = true
+		a := t.Subnet.Addr().As4()
+		a[3] = byte(octet)
+		fmt.Fprintf(&b, "1 %v 32 %d\n", netip.AddrFrom4(a), port)
+	}
+	return b.String(), nil
 }

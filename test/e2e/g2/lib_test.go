@@ -51,7 +51,8 @@ func g2Up(t *testing.T, vars string, args ...string) string {
 	script := `source "$1/test/e2e/g2/lib.sh" "$3"
 # cluster_up sets subnet on kind.
 root=$2 runtime=true kubectl=(true) subnet=10.89.0.0/24
-for f in built step blocks wait_for path; do eval "$f() { :; }"; done
+for f in built step blocks wait_for; do eval "$f() { :; }"; done
+path() { echo "path $*" >>"$out/path-calls"; }
 for f in cluster_up manifests add_relay; do eval "$f() { echo \"$f \$* \${media_ports:+media_ports=\$media_ports}\" >>\"\$out/calls\"; }"; done
 claim() { echo '{}'; }
 install_chart() { printf '%s\n' "$@" >"$out/chart-args"; }
@@ -184,5 +185,19 @@ fresh_neighbors call-b1 223 224`
 	}
 	if err != nil || string(b) != want.String() {
 		t.Errorf("runtime calls = %q, %v; want %q", b, err, want.String())
+	}
+}
+
+// g2_up passes each word of g2_extra_uas to path ualist as -extra, and
+// none unless set.
+func TestG2UpExtraUAs(t *testing.T) {
+	for _, tc := range []struct{ vars, want string }{
+		{"", "path ualist -subnet 10.89.0.0/24 -kamailio  -uas 2\n"},
+		{`g2_extra_uas="225:5060 226:5070"`, "path ualist -subnet 10.89.0.0/24 -kamailio  -uas 2 -extra 225:5060 -extra 226:5070\n"},
+	} {
+		b, err := os.ReadFile(filepath.Join(g2Up(t, tc.vars), "path-calls"))
+		if err != nil || string(b) != tc.want {
+			t.Errorf("g2_up after %q called %q, %v; want %q", tc.vars, b, err, tc.want)
+		}
 	}
 }

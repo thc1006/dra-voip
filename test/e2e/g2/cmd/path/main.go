@@ -16,13 +16,13 @@ limitations under the License.
 
 // Command path is the Go side of the kind job's path case, which
 // test/e2e/g2/path.sh runs: ualist prints the chart's kamailio.uaList for
-// the case's UAs, or the first N of G0a's, call places the case's call, or
-// call A or B of the active-drain case, and leaves it in DIR, and judge
-// judges the run in DIR, of the path case, with -stopped of the path
-// case whose relay the run stopped in the call (M20's stop-relay), or with
-// -drain of the active-drain case, and exits 1 unless it passes. lab-ualist and
-// lab-call do the same for the case's call in the lab, where SSH is the
-// build's ssh directory.
+// the case's UAs, or the first N of G0a's, and the -extra ones, call
+// places the case's call, or call A or B of the active-drain case, and
+// leaves it in DIR, and judge judges the run in DIR, of the path case,
+// with -stopped of the path case whose relay the run stopped in the call
+// (M20's stop-relay), or with -drain of the active-drain case, and exits 1
+// unless it passes. lab-ualist and lab-call do the same for the case's
+// call in the lab, where SSH is the build's ssh directory.
 // judge -formal judges DIR/call, a formal G0b-format run, by the oracle
 // its run.json names and by the checks of the run but heard, which go
 // into its run.json with their files, copied to DIR/call/g2, and for an
@@ -32,7 +32,7 @@ limitations under the License.
 //
 // Usage:
 //
-//	path ualist -subnet CIDR -kamailio IP [-uas N]
+//	path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAST_OCTET:PORT]...
 //	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
 //	path lab-ualist
 //	path lab-call -ssh SSH -out DIR
@@ -63,7 +63,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N]
+const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAST_OCTET:PORT]...
        path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
        path lab-ualist
        path lab-call -ssh SSH -out DIR
@@ -117,6 +117,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	uas := fs.Int("uas", 2, "")
 	name := fs.String("call", "path", "")
 	d := fs.Duration("duration", 0, "")
+	var extra []string
+	fs.Func("extra", "", func(s string) error { extra = append(extra, s); return nil })
 	err := fs.Parse(args[1:])
 	c, ok := calls[*name]
 	// Without -duration the call lasts as long as its kind does.
@@ -125,20 +127,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			c.Duration = *d
 		}
 	})
-	if err != nil || !ok || fs.NArg() > 0 || args[0] == "call" && (*network == "" || *out == "") || c.Duration <= 0 {
+	if err != nil || !ok || fs.NArg() > 0 || args[0] == "call" && (*network == "" || *out == "" || len(extra) > 0) || c.Duration <= 0 {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	if err := place(ctx, args[0] == "call", *network, *subnet, *kamailio, *out, *uas, c, stdout); err != nil {
+	if err := place(ctx, args[0] == "call", *network, *subnet, *kamailio, *out, *uas, extra, c, stdout); err != nil {
 		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-// place prints the UA list of the first uas UAs, or with call places c
-// between them and leaves it in out.
-func place(ctx context.Context, call bool, network, subnet, kamailio, out string, uas int, c g0a.Call, stdout io.Writer) error {
+// place prints the UA list of the first uas UAs and the extra ones, or
+// with call places c between them and leaves it in out.
+func place(ctx context.Context, call bool, network, subnet, kamailio, out string, uas int, extra []string, c g0a.Call, stdout io.Writer) error {
 	p, err := netip.ParsePrefix(subnet)
 	k, kerr := netip.ParseAddr(kamailio)
 	if err := errors.Join(err, kerr); err != nil {
@@ -149,7 +151,11 @@ func place(ctx context.Context, call bool, network, subnet, kamailio, out string
 		return err
 	}
 	if !call {
-		_, err := io.WriteString(stdout, g2.UAList(t))
+		lines, err := g2.ExtraUAs(t, extra)
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(stdout, g2.UAList(t)+lines)
 		return err
 	}
 	rt, err := containers.New()
