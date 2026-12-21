@@ -1,8 +1,8 @@
 # dra-voip-node writes only its own node's dra.voip slices, by its token's
-# node name, each for that node alone, and no other driver's slice; the
-# API keeps a slice's driver and nodeName. The node's kubelet and the
-# garbage collector, after the Node goes, may delete them too. Requests of
-# other versions are converted to v1 first.
+# node name, each for that node alone and in the pool of that name, and no
+# other driver's slice; the API keeps a slice's driver and nodeName. The
+# node's kubelet and the garbage collector, after the Node goes, may
+# delete them too. Requests of other versions are converted to v1 first.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -35,6 +35,8 @@ spec:
         request.operation == 'DELETE' || (variables.isNode && has(object.spec.nodeName) &&
         variables.nodeName == [object.spec.nodeName])
       message: dra-voip-node writes the dra.voip ResourceSlices of its own node only
+    - expression: request.operation == 'DELETE' || object.spec.pool.name == object.spec.nodeName
+      message: a dra.voip ResourceSlice is in the pool named after its node
     # With nodeName set, the API itself refuses nodeSelector, allNodes and
     # perDeviceNodeSelection.
     - expression: request.operation == 'DELETE' || !has(object.spec.skipNodeOperations)
