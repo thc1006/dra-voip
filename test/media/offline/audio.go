@@ -114,7 +114,7 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 	cells := grid.Plan(n, grid.Span{From: w.From, To: w.To}, excludes(play, hits, placed), p.Grid)
 	levels := grid.Measure(h.wav, cells, p.Tone.Frequencies, p.Tone.Amplitude)
 	th := grid.Thresholds{CellDb: b.Detection.Cell.MidpointDb, SubDb: b.Detection.Subwindow.MidpointDb}
-	res := grid.Pass(grid.Span{From: w.From, To: w.To}, cells, levels, roles(p, peer), th,
+	res := grid.Pass(grid.Span{From: w.From, To: w.To}, cells, levels, Roles(p, peer), th,
 		grid.Coverage{MinCells: p.Counts.MinCells, CMin: p.Coverage.CMin, GMax: int64(p.Coverage.GMaxMs * 8)}, b.P)
 	m.Coverage = analysis.CoverageOf(res)
 	js := judge.Audio(d, d.To+"-wav", judge.CallInterval(time.Unix(0, connect), time.Unix(0, bye)), res, own, nil)
@@ -312,7 +312,7 @@ func unaffected(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj
 	cells := grid.Plan(n, span, ex, p.Grid)
 	levels := grid.Measure(h.wav, cells, p.Tone.Frequencies, p.Tone.Amplitude)
 	th := grid.Thresholds{CellDb: b.Detection.Cell.MidpointDb, SubDb: b.Detection.Subwindow.MidpointDb}
-	res := grid.Pass(span, cells, levels, roles(p, peer), th,
+	res := grid.Pass(span, cells, levels, Roles(p, peer), th,
 		grid.Coverage{MinCells: p.Counts.MinCells, CMin: p.Coverage.CMin, GMax: int64(p.Coverage.GMaxMs * 8)}, b.P)
 	return h.cite(judge.Unaffected(d, d.To+"-wav", res))
 }
@@ -353,13 +353,13 @@ func preCells(d judge.Direction, h heard, in Input, b oracle.Batch, inj judge.In
 	}
 	cells := grid.Plan(n, grid.Span{From: w.From, To: w.To}, ex, p.Grid)
 	levels := grid.Measure(h.wav, cells, p.Tone.Frequencies, p.Tone.Amplitude)
-	rules := judge.PreRules{Roles: roles(p, peer), P: b.P, N: p.Counts.N, Span: p.Coverage.PreInjectionSpanCells, GMax: int64(p.Coverage.GMaxMs * 8),
+	rules := judge.PreRules{Roles: Roles(p, peer), P: b.P, N: p.Counts.N, Span: p.Coverage.PreInjectionSpanCells, GMax: int64(p.Coverage.GMaxMs * 8),
 		Thresholds: grid.Thresholds{CellDb: b.Detection.Cell.MidpointDb, SubDb: b.Detection.Subwindow.MidpointDb}}
 	return h.cite(judge.PreInjection(d, d.To+"-wav", cells, levels, w.To, rules))
 }
 
-// roles are the tones PASS looks for: the peer's, and the others absent.
-func roles(p oracle.Params, peer int) grid.Roles {
+// Roles returns the tones PASS looks for: the peer's, and the others absent.
+func Roles(p oracle.Params, peer int) grid.Roles {
 	r := grid.Roles{Peer: peer}
 	for i := range p.Tone.Frequencies {
 		if i != peer {

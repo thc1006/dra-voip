@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/grid"
+	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 )
@@ -58,15 +59,9 @@ func (h Heard) Pass(from, to time.Time, p oracle.Params, b oracle.Batch) (grid.P
 		m := playfile.MarkerStart(h.Play, sec) - off
 		ex = append(ex, grid.Exclude{Span: grid.Span{From: m, To: m + playfile.MarkerSamples}})
 	}
-	r := grid.Roles{Peer: peer}
-	for i := range p.Tone.Frequencies {
-		if i != peer {
-			r.Absent = append(r.Absent, i)
-		}
-	}
 	cells := grid.Plan(int64(len(h.WAV)), w, ex, p.Grid)
 	l := grid.Measure(h.WAV, cells, p.Tone.Frequencies, p.Tone.Amplitude)
 	th := grid.Thresholds{CellDb: b.Detection.Cell.MidpointDb, SubDb: b.Detection.Subwindow.MidpointDb}
 	c := grid.Coverage{MinCells: p.Counts.MinCells, CMin: p.Coverage.CMin, GMax: int64(p.Coverage.GMaxMs * 8)}
-	return grid.Pass(w, cells, l, r, th, c, b.P), nil
+	return grid.Pass(w, cells, l, offline.Roles(p, peer), th, c, b.P), nil
 }
