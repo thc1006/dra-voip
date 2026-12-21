@@ -311,6 +311,25 @@ func TestKamailioStrictSourceOff(t *testing.T) {
 	}
 }
 
+// Each value of a g2.cfg define adds it to Kamailio's arguments.
+func TestKamailioDefines(t *testing.T) {
+	for value, define := range map[string]string{
+		"rollback": "WITH_ROLLBACK",
+	} {
+		if !strings.Contains(string(kamailio.G2), "def "+define+"\n") {
+			t.Errorf("g2.cfg has no %s", define)
+		}
+		var d appsv1.Deployment
+		get(t, mustRender(t, "--set", "kamailio."+value+"=true"), "Deployment", "kamailio", &d)
+		want := []string{"-f", "/cfg/g2.cfg", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE", "-A", define}
+		for _, c := range d.Spec.Template.Spec.Containers {
+			if c.Name == "kamailio" && !slices.Equal(c.Args, want) {
+				t.Errorf("kamailio.%s true: args %q, want %q", value, c.Args, want)
+			}
+		}
+	}
+}
+
 func TestKamailioValues(t *testing.T) {
 	for _, c := range []struct {
 		args []string
