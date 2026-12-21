@@ -24,7 +24,7 @@ import (
 	"io"
 	"net"
 	"os"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,15 +33,31 @@ import (
 	"github.com/gopacket/gopacket/pcapgo"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// backendFilter keeps the TCP of ports, the relays' backends on one VM.
-func backendFilter(ports []uint16) string {
+// relayFilter keeps the TCP of the backends of rs, the relays on one VM,
+// and with media also the UDP of their media ranges and gate ingress.
+func relayFilter(rs []topology.Relay, media bool) string {
 	var terms []string
-	for _, p := range ports {
-		terms = append(terms, "tcp port "+strconv.Itoa(int(p)))
+	for _, r := range rs {
+		terms = append(terms, fmt.Sprintf("tcp port %d", r.Backend))
+		if media {
+			terms = append(terms, fmt.Sprintf("udp portrange %d-%d", r.MediaMin, r.MediaMax), fmt.Sprintf("udp port %d", r.NGPort))
+		}
 	}
 	return strings.Join(terms, " or ")
+}
+
+// relayKeeps reports whether relayFilter(rs, media) keeps a packet to or
+// from port.
+func relayKeeps(rs []topology.Relay, media, tcp bool, port uint16) bool {
+	return slices.ContainsFunc(rs, func(r topology.Relay) bool {
+		if tcp {
+			return port == r.Backend
+		}
+		return media && (port == r.NGPort || port >= r.MediaMin && port <= r.MediaMax)
+	})
 }
 
 // filterSample is a packet on lo that a relay VM's capture keeps or not.
@@ -52,17 +68,33 @@ type filterSample struct {
 	src, dst uint16
 }
 
-// filterSamples are the gate's packets to and from each backend port,
-// which the capture keeps, UDP to that port, and TCP between two other
-// ports, as kubelet's health checks on lo, which it drops.
-func filterSamples(ports []uint16) []filterSample {
+// filterSamples are the gate's packets to and from each backend of rs,
+// UDP to that port, and TCP between two other ports, as kubelet's health
+// checks on lo. With media they add UDP to and from each media range's
+// ends and the gate's ingress, UDP just outside the range, and TCP to the
+// ingress. Each is to keep as relayKeeps says.
+func filterSamples(rs []topology.Relay, media bool) []filterSample {
 	var out []filterSample
-	for _, p := range ports {
-		out = append(out, filterSample{fmt.Sprintf("tcp 40000 to %d", p), true, true, 40000, p},
-			filterSample{fmt.Sprintf("tcp %d to 40000", p), true, true, p, 40000},
-			filterSample{fmt.Sprintf("udp 40000 to %d", p), false, false, 40000, p})
+	add := func(tcp bool, src, dst uint16) {
+		proto := map[bool]string{true: "tcp", false: "udp"}[tcp]
+		keep := relayKeeps(rs, media, tcp, src) || relayKeeps(rs, media, tcp, dst)
+		out = append(out, filterSample{fmt.Sprintf("%s %d to %d", proto, src, dst), keep, tcp, src, dst})
 	}
-	return append(out, filterSample{"tcp 40000 to 10248", false, true, 40000, 10248})
+	for _, r := range rs {
+		add(true, 40000, r.Backend)
+		add(true, r.Backend, 40000)
+		add(false, 40000, r.Backend)
+		if media {
+			add(false, 40000, r.MediaMin)
+			add(false, r.MediaMax, 40000)
+			add(false, 40000, r.NGPort)
+			add(false, 40000, r.MediaMin-1)
+			add(false, 40000, r.MediaMax+1)
+			add(true, 40000, r.NGPort)
+		}
+	}
+	add(true, 40000, 10248)
+	return out
 }
 
 // samplePCAP is a pcap of samples on lo, sample i at second i+1.
@@ -103,11 +135,11 @@ func samplePCAP(samples []filterSample) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// checkFilter runs the filter of ports with vm's tcpdump on samplePCAP
+// checkFilter runs relayFilter(rs, media) with vm's tcpdump on samplePCAP
 // and writes to file what it kept of each sample. It fails unless the
 // filter kept exactly the samples to keep.
-func checkFilter(ctx context.Context, d Deps, vm lab.VM, ports []uint16, file string) error {
-	filter, samples := backendFilter(ports), filterSamples(ports)
+func checkFilter(ctx context.Context, d Deps, vm lab.VM, rs []topology.Relay, media bool, file string) error {
+	filter, samples := relayFilter(rs, media), filterSamples(rs, media)
 	in, err := samplePCAP(samples)
 	if err != nil {
 		return err

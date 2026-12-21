@@ -19,10 +19,11 @@ package g0b
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -31,19 +32,30 @@ import (
 	"github.com/gopacket/gopacket/pcapgo"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// fakeFilter is tcpdump -r - -w - of filter, "tcp port N or ...", on in.
-// A broken filter keeps every packet with "all", or only the TCP to the
-// ports with "dst".
+// fakeFilter is tcpdump -r - -w - of filter, terms "tcp port N", "udp
+// port N" and "udp portrange A-B" joined by " or ", on in. A broken filter
+// keeps every packet with "all", or only those to the ports with "dst".
 func fakeFilter(t *testing.T, in []byte, filter, broken string) []byte {
-	var ports []int
-	for _, term := range strings.Split(filter, " or ") {
-		p, err := strconv.Atoi(strings.TrimPrefix(term, "tcp port "))
-		if err != nil {
-			t.Fatalf("filter %q", filter)
+	type term struct {
+		proto  string
+		lo, hi int
+	}
+	var terms []term
+	for _, s := range strings.Split(filter, " or ") {
+		var tm term
+		if n, _ := fmt.Sscanf(s, "%s portrange %d-%d", &tm.proto, &tm.lo, &tm.hi); n != 3 {
+			if n, _ := fmt.Sscanf(s, "%s port %d", &tm.proto, &tm.lo); n != 2 {
+				t.Fatalf("filter %q", filter)
+			}
+			tm.hi = tm.lo
 		}
-		ports = append(ports, p)
+		terms = append(terms, tm)
+	}
+	match := func(proto string, port int) bool {
+		return slices.ContainsFunc(terms, func(tm term) bool { return tm.proto == proto && port >= tm.lo && port <= tm.hi })
 	}
 	r, err := pcapgo.NewReader(bytes.NewReader(in))
 	if err != nil {
@@ -56,13 +68,20 @@ func fakeFilter(t *testing.T, in []byte, filter, broken string) []byte {
 	}
 	for {
 		data, ci, err := r.ReadPacketData()
-		if err != nil {
+		if errors.Is(err, io.EOF) {
 			break
 		}
-		tcp, ok := gopacket.NewPacket(data, layers.LinkTypeEthernet, gopacket.Default).Layer(layers.LayerTypeTCP).(*layers.TCP)
-		to := ok && slices.Contains(ports, int(tcp.DstPort))
-		from := ok && slices.Contains(ports, int(tcp.SrcPort)) && broken != "dst"
-		if broken == "all" || to || from {
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := gopacket.NewPacket(data, layers.LinkTypeEthernet, gopacket.Default)
+		proto, src, dst := "", 0, 0
+		if l, ok := p.Layer(layers.LayerTypeTCP).(*layers.TCP); ok {
+			proto, src, dst = "tcp", int(l.SrcPort), int(l.DstPort)
+		} else if l, ok := p.Layer(layers.LayerTypeUDP).(*layers.UDP); ok {
+			proto, src, dst = "udp", int(l.SrcPort), int(l.DstPort)
+		}
+		if broken == "all" || match(proto, dst) || match(proto, src) && broken != "dst" {
 			if err := w.WritePacket(ci, data); err != nil {
 				t.Fatal(err)
 			}
@@ -72,7 +91,8 @@ func fakeFilter(t *testing.T, in []byte, filter, broken string) []byte {
 }
 
 // The VM's tcpdump runs the filter on the labeled samples: it must keep
-// the gate's TCP to and from each backend port and nothing else.
+// the gate's TCP to and from each backend port and nothing else, and with
+// media also the UDP of each media range and gate ingress.
 func TestCheckFilter(t *testing.T) {
 	broken := ""
 	vms := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) {
@@ -86,23 +106,36 @@ func TestCheckFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The second range starts right after the first.
+	rs := []topology.Relay{{NGPort: 25001, MediaMin: 20000, MediaMax: 20003, Backend: 26450},
+		{NGPort: 25002, MediaMin: 20004, MediaMax: 20007, Backend: 26439}}
 	file := filepath.Join(t.TempDir(), "filter.txt")
-	if err := checkFilter(t.Context(), d, vm, []uint16{26450, 26439}, file); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := vms.argvs(), []string{vm.Mgmt.String() + ": tcpdump -r - -w - tcp port 26450 or tcp port 26439"}; !slices.Equal(got, want) {
-		t.Errorf("ran %q, want %q", got, want)
-	}
-	b, err := os.ReadFile(file)
-	if err != nil || strings.Count(string(b), "keep true, kept true") != 4 || strings.Count(string(b), "keep false, kept false") != 3 {
-		t.Errorf("filter check %q, %v", b, err)
+	for _, tc := range []struct {
+		media      bool
+		filter     string
+		keep, drop int
+	}{
+		{false, "tcp port 26450 or tcp port 26439", 4, 3},
+		{true, "tcp port 26450 or udp portrange 20000-20003 or udp port 25001 or tcp port 26439 or udp portrange 20004-20007 or udp port 25002", 12, 7},
+	} {
+		vms.calls = nil
+		if err := checkFilter(t.Context(), d, vm, rs, tc.media, file); err != nil {
+			t.Fatalf("media %v: %v", tc.media, err)
+		}
+		if got, want := vms.argvs(), []string{vm.Mgmt.String() + ": tcpdump -r - -w - " + tc.filter}; !slices.Equal(got, want) {
+			t.Errorf("media %v: ran %q, want %q", tc.media, got, want)
+		}
+		b, err := os.ReadFile(file)
+		if err != nil || strings.Count(string(b), "keep true, kept true") != tc.keep || strings.Count(string(b), "keep false, kept false") != tc.drop {
+			t.Errorf("media %v: filter check %q, %v; want %d kept and %d dropped", tc.media, b, err, tc.keep, tc.drop)
+		}
 	}
 	// A filter that keeps everything keeps what it should drop, and one
 	// that keeps one direction drops what it should keep.
 	for b, want := range map[string]string{"all": "udp 40000 to 26450, udp 40000 to 26439, tcp 40000 to 10248",
 		"dst": "tcp 26450 to 40000, tcp 26439 to 40000"} {
 		broken = b
-		if err := checkFilter(t.Context(), d, vm, []uint16{26450, 26439}, file); err == nil || !strings.Contains(err.Error(), "is wrong on "+want) {
+		if err := checkFilter(t.Context(), d, vm, rs, false, file); err == nil || !strings.Contains(err.Error(), "is wrong on "+want) {
 			t.Errorf("%s: checkFilter = %v, want %s named", b, err, want)
 		}
 	}
