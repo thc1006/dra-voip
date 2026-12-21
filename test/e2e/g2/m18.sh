@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: [M18_PART=worker|ng03|keys] test/e2e/g2/m18.sh OUT_DIR
+# Usage: [M18_PART=worker|ng03|keys|bridge] test/e2e/g2/m18.sh OUT_DIR
 #
 # M18's worker variant of docs/cases/g2.md, on kind or on the lab as
 # workerdrv.sh picks. The worker access rules of nftrules -access go
@@ -26,13 +26,18 @@
 # node, and the gate's journal after them. With M18_PART=keys, M18's keys
 # variant: no pings, connections or listener, but offers with wrong dra-*
 # keys to relay-1's gate, one with those of relay-s, a relay drained
-# before. OUT_DIR gets what M18, or NG03, in test/e2e/g2 reads.
+# before. With M18_PART=bridge, on the lab only, M18's bridge variant:
+# RTP from ua-1 to relay-1's gate, forged with Kamailio's source and then
+# from ua-1's own address, read at the lab host's bridge table and, when
+# the lab host has tcpdump, on worker-a's tap. OUT_DIR gets what M18, or
+# NG03, in test/e2e/g2 reads.
 
 set -o errexit -o nounset -o pipefail
 
 # shellcheck source=test/e2e/g2/workerdrv.sh
 source "$(dirname "${BASH_SOURCE[0]}")/workerdrv.sh"
 part=${M18_PART:-worker}
+[[ $part != bridge || -n ${STAGE:-} ]] || fail "M18's bridge variant needs the lab's bridge"
 
 # nftrules runs the stage's build on the lab, the source on kind.
 nftrules() {
@@ -135,7 +140,7 @@ fi
 uid=$(kc get -n voip-ns1 resourceclaim "$claim" -o json | jq -r .metadata.uid)
 epoch=$(epoch_of "$uid")
 
-if [[ $part != keys ]]; then
+if [[ $part == @(worker|ng03) ]]; then
   step "connections to relay-1's backend"
   node_sh "${workers[0]}" "$connect; connect $bport" >"$out/connect-root.txt"
   node_sh "${workers[0]}" "$connect; connect $bport 65534" >"$out/connect-nobody.txt"
@@ -197,6 +202,21 @@ if [[ $part == keys ]]; then
   send keys-requests.json
   echo "$unsent" >"$out/keys-unsent.txt"
   node_sh "${workers[0]}" "cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng.journal" || true
+fi
+
+# shellcheck disable=SC2024 # the listings and the capture are the runner's files
+if [[ $part == bridge ]]; then
+  step "forged and foreign RTP from ua-1 to relay-1's gate"
+  [[ -x $STAGE/bin/injector ]] || fail "no injector in the stage"
+  sudo -n nft -j list table bridge dravoip_lab >"$out/bridge-before.json"
+  if command -v tcpdump >/dev/null; then
+    bg sudo -n tcpdump -i lm-worker-a --immediate-mode -s 0 -U -w - >"$out/lm-worker-a.pcap" 2>"$out/tcpdump.err"
+    await 10 "tcpdump on lm-worker-a" grep -q "listening on" "$out/tcpdump.err"
+  fi
+  node_put ua-1 "$STAGE/bin/injector" /tmp/injector
+  node_sh ua-1 "/tmp/injector forge -from $listen -to $gate:$gport -ssrc 24301 -seq 0 -ts 0 -duration 200ms" >"$out/injector-forge.txt"
+  node_sh ua-1 "/tmp/injector foreign -from 10.77.0.21 -to $gate:$gport -duration 200ms" >"$out/injector-foreign.txt"
+  sudo -n nft -j list table bridge dravoip_lab >"$out/bridge-after.json"
 fi
 
 step "what the rules left"

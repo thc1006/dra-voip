@@ -190,6 +190,10 @@ kubectl=(kubectl --kubeconfig "$out/cluster/kubeconfig")
 g2_up() { echo "g2_up $*" >>"$T/calls"; }
 wait_for() { echo "wait_for $*" >>"$T/calls"; }
 finish() { echo "finish $?" >>"$T/calls"; }
+fail() {
+  echo "fail $*" >>"$T/calls"
+  exit 1
+}
 SH
 cat >"$T/root/hack/lab/lib.sh" <<'SH'
 a=10.0.0.11 b=10.0.0.12 kc=lab
@@ -209,6 +213,8 @@ on() {
   *"d7:command4:pinge\", 0"*) if [[ $s == *"' 10.77.0.10 "* ]]; then echo "c1 d6:result4:ponge"; else echo timeout; fi ;;
   *"connect() {"*) echo "$1 ${s##*; }" >>"$T/connects"; echo timeout ;;
   *"/tmp/ngsend -ng"*) echo '{"name": "offer"}' ;;
+  *"/tmp/injector forge"*) echo "$1 $s" >>"$T/injects"; printf 'sent 0 0 1\nsent 1 160 2\n' ;;
+  *"/tmp/injector foreign"*) echo "$1 $s" >>"$T/injects"; printf 'sent 0 0 3\n' ;;
   *"/var/lib/dra-voip/journal/"*) ;;
   *"ss -Huanp"*) echo 'UNCONN 0 0 10.77.0.10:5060 0.0.0.0:* users:(("kamailio",pid=5,fd=7))' ;;
   *"ip -o route get"*) echo "${s##* } via 10.77.0.1 dev eth1 src 10.77.0.10" ;;
@@ -857,6 +863,50 @@ jq -se 'def has($k; $v): any(.entries[]; . == [$k, $v]); def id: any(.entries[];
 grep -q "cat /var/lib/dra-voip/journal/uid-1/ng.journal" "$T/scripts" || fail "keys: the journal of uid-1 was not read"
 grep -qx "/tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/keys-requests.json -claim uid-1 -epoch e1" "$T/scripts" || fail "keys: ngsend: $(grep ngsend "$T/scripts")"
 [[ -z $(cat "$T/out/keys-unsent.txt") ]] || fail "keys: unsent $(cat "$T/out/keys-unsent.txt")"
+
+# M18's bridge variant: ua-1 forges RTP from Kamailio's address to
+# relay-1's gate and sends a control from its own, between two listings
+# of the lab host's bridge table and inside a capture of worker-a's tap;
+# no connection or ping. On kind it stops before the rules.
+cat >"$T/bin/sudo" <<'SH'
+#!/bin/bash
+echo "sudo $*" >>"$T/sudo"
+case $* in
+"-n nft -j list table bridge dravoip_lab")
+  # The spoof rule has counted one packet for each injection so far.
+  echo '{"nftables": [{"rule": {"comment": "dravoip:spoof-lm-ua-1", "expr": [{"counter": {"packets": '"$(cat "$T/injects" 2>/dev/null | wc -l)"'}}]}}]}' ;;
+"-n tcpdump "*)
+  echo $$ >"$T/tcpdump.pid"
+  echo "listening on lm-worker-a" >&2
+  exec sleep 300 ;;
+esac
+SH
+sed -i "1a T=$T" "$T/bin/sudo"
+printf '#!/bin/sh\n' >"$T/bin/tcpdump"
+printf '#!/bin/sh\n' >"$T/stage/bin/injector"
+chmod +x "$T/bin/sudo" "$T/bin/tcpdump" "$T/stage/bin/injector"
+rm -rf "$T/out" "$T/calls" "$T/scripts" "$T/sudo" "$T/injects" && mkdir "$T/out"
+env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" FAKE_RELAY2_NODE=worker-b M18_PART=bridge "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1 ||
+  fail "bridge: exit $?"
+for f in ping-control.txt ping-foreign.txt connect-root.txt connect-port-forward.txt listener.log keys-requests.json; do
+  [[ ! -e $T/out/$f ]] || fail "bridge: $f"
+done
+[[ $(cut -d ' ' -f 2- "$T/sudo") == $'-n nft -j list table bridge dravoip_lab\n-n tcpdump -i lm-worker-a --immediate-mode -s 0 -U -w -\n-n nft -j list table bridge dravoip_lab' ]] ||
+  fail "bridge: lab host commands: $(cat "$T/sudo")"
+jq -se '.[0].nftables[0].rule.expr[0].counter.packets == 0 and .[1].nftables[0].rule.expr[0].counter.packets == 2' \
+  "$T/out/bridge-before.json" "$T/out/bridge-after.json" >/dev/null || fail "bridge: listings not kept"
+grep -qx "put 10.78.0.21 $T/stage/bin/injector /tmp/injector" "$T/calls" || fail "bridge: injector not put on ua-1: $(grep put "$T/calls")"
+[[ $(cat "$T/injects") == $'10.78.0.21 /tmp/injector forge -from 10.77.0.10:5060 -to 10.77.0.11:25001 -ssrc 24301 -seq 0 -ts 0 -duration 200ms\n10.78.0.21 /tmp/injector foreign -from 10.77.0.21 -to 10.77.0.11:25001 -duration 200ms' ]] ||
+  fail "bridge: injections: $(cat "$T/injects")"
+[[ $(grep -c '^sent ' "$T/out/injector-forge.txt") == 2 && $(grep -c '^sent ' "$T/out/injector-foreign.txt") == 1 ]] || fail "bridge: injector output not kept"
+if kill -0 "$(cat "$T/tcpdump.pid")" 2>/dev/null; then
+  fail "bridge: the capture was left running"
+  kill "$(cat "$T/tcpdump.pid")"
+fi
+rm -rf "$T/out" "$T/calls" "$T/scripts" && mkdir "$T/out"
+if env T="$T" PATH="$T/bin:$PATH" STAGE= M18_PART=bridge "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1; then fail "bridge ran on kind"; fi
+[[ $(cat "$T/calls") == "fail M18's bridge variant needs the lab's bridge" ]] || fail "bridge on kind: $(cat "$T/calls")"
+rm -f "$T/bin/sudo" "$T/bin/tcpdump"
 
 if ((fails)); then exit 1; fi
 echo "workerdrv_test.sh: ok"
