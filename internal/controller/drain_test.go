@@ -578,6 +578,8 @@ func TestDrainEndCalls(t *testing.T) {
 		{name: "another request asked for more", set: out(5, 6, 2), asks: []int64{1}},
 		{name: "more, by a deposed leader", set: out(4, 6, 2), asks: []int64{1}, writes: []v1alpha1.SetAuthoritySpec{out(5, 7, 2)}},
 		{name: "written by a newer leader", set: out(6, 6, 0), asks: []int64{1}},
+		// A request that asks no end of calls writes no set.
+		{name: "none asked, set of a deposed leader", set: out(4, 6, 0), asks: []int64{0}},
 		{name: "a candidate", set: candidate, asks: []int64{1}},
 		{name: "the set of another epoch", set: epoch2, asks: []int64{1}},
 		{name: "the set of another claim", set: claim2, asks: []int64{1}},
