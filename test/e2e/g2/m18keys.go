@@ -97,20 +97,29 @@ func key(entries [][2]any, k string) any {
 // errorReason returns the error-reason of reply, an NG error reply
 // after its cookie, or "" if reply is not one.
 func errorReason(reply []byte) string {
-	_, rest, _ := bytes.Cut(reply, []byte(" "))
-	v, n, err := offline.DecodeBencode(rest, 0)
-	d, _ := v.(map[string]any)
-	if err != nil || n != len(rest) || d["result"] != "error" {
+	d := ngDict(reply)
+	if d["result"] != "error" {
 		return ""
 	}
 	r, _ := d["error-reason"].(string)
 	return r
 }
 
+// ngDict returns the dictionary of reply, an NG message after its
+// cookie, or nil if reply is not one.
+func ngDict(reply []byte) map[string]any {
+	_, rest, _ := bytes.Cut(reply, []byte(" "))
+	v, n, err := offline.DecodeBencode(rest, 0)
+	if d, ok := v.(map[string]any); ok && err == nil && n == len(rest) {
+		return d
+	}
+	return nil
+}
+
 // readKeys reads the offers of M18's keys variant, their replies and
 // relay-1's journal from dir.
 func readKeys(dir string) (Keys, error) {
-	k := Keys{Entries: map[string][][2]any{}, Replies: map[string][]byte{}}
+	k := Keys{Entries: map[string][][2]any{}}
 	text, err := readTexts(dir, "keys-unsent")
 	if err != nil {
 		return k, err
@@ -132,21 +141,32 @@ func readKeys(dir string) (Keys, error) {
 		}
 		k.Entries[r.Name] = r.Entries
 	}
-	f, err := os.Open(filepath.Join(dir, "ngsend.jsonl"))
-	if err != nil {
+	if k.Replies, err = readReplies(dir); err != nil {
 		return k, err
 	}
+	k.Records, err = journal.Records(filepath.Join(dir, "ng.journal"))
+	return k, err
+}
+
+// readReplies returns the reply to each request in ngsend.jsonl in dir,
+// by the request's name, nil if none came.
+func readReplies(dir string) (map[string][]byte, error) {
+	f, err := os.Open(filepath.Join(dir, "ngsend.jsonl"))
+	if err != nil {
+		return nil, err
+	}
 	defer func() { _ = f.Close() }()
-	for s := bufio.NewScanner(f); s.Scan(); {
+	replies := map[string][]byte{}
+	s := bufio.NewScanner(f)
+	for s.Scan() {
 		var r struct {
 			Name  string
 			Reply []byte
 		}
 		if err := json.Unmarshal(s.Bytes(), &r); err != nil {
-			return k, fmt.Errorf("ngsend.jsonl: %w", err)
+			return nil, fmt.Errorf("ngsend.jsonl: %w", err)
 		}
-		k.Replies[r.Name] = r.Reply
+		replies[r.Name] = r.Reply
 	}
-	k.Records, err = journal.Records(filepath.Join(dir, "ng.journal"))
-	return k, err
+	return replies, s.Err()
 }
