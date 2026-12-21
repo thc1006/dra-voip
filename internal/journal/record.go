@@ -122,7 +122,7 @@ func readRecord(b []byte) (Record, int, error) {
 		return r, 0, errRecord
 	}
 	n := int(binary.BigEndian.Uint32(b))
-	if n < header+5+32 || n > MaxRecord || n > len(b) || crc32.Checksum(b[8:n], castagnoli) != binary.BigEndian.Uint32(b[4:]) {
+	if n < header+5+32 || n > MaxRecord || (n+7)&^7 > len(b) || crc32.Checksum(b[8:n], castagnoli) != binary.BigEndian.Uint32(b[4:]) {
 		return r, 0, errRecord
 	}
 	r.Seq, r.Kind, r.Warning = binary.BigEndian.Uint64(b[8:]), Kind(b[16]), b[17] == 1
