@@ -66,16 +66,20 @@ func answered(c2 call, td time.Time, records []journal.Record, backend []ngstrea
 }
 
 // refusedN1 judges m05-n1: n1 left no record in R's journal records and
-// no message on R's backend connections dirs.
+// no message on R's backend connections dirs. It voids when n1 sent no
+// INVITE.
 func refusedN1(n1 call, records []journal.Record, dirs []ngstream.Direction) g1.Observation {
-	var fails []string
+	var fails, voids []string
+	if sent(n1, "INVITE", "").IsZero() {
+		voids = append(voids, "the bridge capture has no INVITE of n1")
+	}
 	if slices.ContainsFunc(records, func(r journal.Record) bool { return slices.Contains(n1.ids, r.CallID) }) {
 		fails = append(fails, fmt.Sprintf("R's journal has a record of n1, Call-IDs %q", n1.ids))
 	}
 	if m := backendOf(dirs, n1.ids); len(m) > 0 {
 		fails = append(fails, "R's connection to RTPengine carries n1 under cookie "+m[0].Cookie)
 	}
-	return g1.NewObservation("m05-n1", fails, nil)
+	return g1.NewObservation("m05-n1", fails, voids)
 }
 
 // dialog judges m05-c1-dialog: c1's offers, answers and delete after the

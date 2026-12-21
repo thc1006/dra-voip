@@ -115,8 +115,7 @@ func stall(kamailioLog []byte, gate netip.AddrPort) g1.Observation {
 }
 
 // placement judges m05-placement-precondition: R's journal has the
-// initial offer of c1, c2 and c5 with RTPengine's ok reply. c3's offer
-// reached R's gate when the hold hit.
+// initial offer of c1, c2 and c5 with RTPengine's ok reply.
 func placement(records []journal.Record, cs map[string]call) g1.Observation {
 	var voids []string
 	for _, name := range []string{"c1", "c2", "c5"} {

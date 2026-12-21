@@ -87,11 +87,12 @@ func TestM05C2Answer(t *testing.T) {
 }
 
 func TestM05N1(t *testing.T) {
-	n1 := call{ids: []string{"m05n1-a"}}
+	n1 := call{ids: []string{"m05n1-a"}, sip: []sipPacket{request(41, "INVITE", "m05n1-a")}}
 	records := []journal.Record{{Kind: journal.Request, ID: "r1", CallID: "m05c1-a"}}
 	dirs := []ngstream.Direction{{Messages: []ngstream.Message{{Cookie: "g-1", Value: map[string]any{"command": "list"}}}},
 		{Messages: []ngstream.Message{{Cookie: "g-1", Value: map[string]any{"result": "ok", "calls": []any{"m05c1-a"}}}}}}
 	want(t, "refused", "m05-n1", refusedN1(n1, records, dirs), "fail", "")
+	want(t, "no INVITE of n1", "m05-n1", refusedN1(call{}, records, dirs), "void", "no INVITE of n1")
 	journaled := append(slices.Clone(records), journal.Record{Kind: journal.Request, ID: "r2", CallID: "m05n1-a"})
 	want(t, "in R's journal", "m05-n1", refusedN1(n1, journaled, dirs), "fail", "R's journal has a record of n1")
 	listed := slices.Clone(dirs)
