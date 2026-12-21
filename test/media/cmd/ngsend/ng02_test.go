@@ -20,9 +20,10 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 const otherEpoch = "fedcba9876543210fedcba9876543210"
@@ -40,33 +41,40 @@ func template(t *testing.T) []byte {
 }
 
 func TestNG02Template(t *testing.T) {
-	reqs, err := readRequests(bytes.NewReader(template(t)))
+	out := template(t)
+	m := regexp.MustCompile(`"ng02-1-([0-9a-f]{8})"`).FindSubmatch(out)
+	if m == nil {
+		t.Fatalf("no nonce of 8 hex digits in request 1's call-id:\n%s", out)
+	}
+	nonce := string(m[1])
+	reqs, err := readRequests(bytes.NewReader(bytes.ReplaceAll(out, []byte("-"+nonce), []byte("-X"))))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	var nonce string
-	for i, r := range reqs {
-		names = append(names, r.name)
-		if r.at != time.Duration(i)*200*time.Millisecond {
-			t.Errorf("request %s at %v, want %v", r.name, r.at, time.Duration(i)*200*time.Millisecond)
-		}
-		var call string
-		for _, e := range r.entries {
-			if e.key == "call-id" && call == "" {
-				call = e.val.(string)
-			}
-		}
-		n := strings.TrimPrefix(call, "ng02-"+r.name+"-")
-		if nonce == "" {
-			nonce = n
-		}
-		if !strings.HasPrefix(call, "ng02-"+r.name+"-") || n != nonce || len(n) != 8 {
-			t.Errorf("request %s has call-id %q, want ng02-%s- and the nonce of the others", r.name, call, r.name)
-		}
+	// E is the gate's epoch, O the other relay's, X the nonce.
+	want := []string{
+		"1 0s command=offer call-id=ng02-1-X from-tag=ng02 dra-proto=2 dra-claim-uid=claim-r dra-relay-epoch=E",
+		"2 200ms command=offer call-id=ng02-2-X from-tag=ng02 dra-proto=2 dra-relay-epoch=E dra-request-id=ng02-2-X",
+		"3 400ms command=offer call-id=ng02-3-X from-tag=ng02 dra-proto=2 dra-claim-uid=claim-r dra-request-id=ng02-3-X",
+		"4 600ms command=offer call-id=ng02-4-X from-tag=ng02 dra-claim-uid=claim-r dra-relay-epoch=E dra-request-id=ng02-4-X",
+		"5 800ms command=offer call-id=ng02-5-X from-tag=ng02 dra-proto=2 dra-claim-uid=claim-r dra-relay-epoch=E dra-request-id=ng02-5-X dra-request-id=again",
+		"6 1s command=offer call-id=ng02-6-X from-tag=ng02 dra-proto=2 dra-claim-uid=claim-r dra-relay-epoch=E dra-request-id=ng02-6-X dra-relay-epoch=O",
+		"7 1.2s command=offer call-id=ng02-7-X from-tag=ng02 dra-proto=2 dra-claim-uid=claim-r dra-relay-epoch=E dra-request-id=ng02-7-X call-id=again",
+		"8 1.4s command=offer call-id=ng02-8-X from-tag=ng02 dra-proto=3 dra-claim-uid=claim-r dra-relay-epoch=E dra-request-id=ng02-8-X",
+		"9 1.6s command=offer call-id=ng02-9-X from-tag=ng02 dra-proto=2 dra-claim-uid=claim-r dra-relay-epoch=O dra-request-id=ng02-9-X",
+		"11 1.8s command=offer call-id=ng02-11-X from-tag=ng02 dra-proto=2 dra-claim-uid=claim-r2 dra-relay-epoch=O dra-request-id=ng02-11-X",
 	}
-	if got := fmt.Sprint(names); got != "[1 2 3 4 5 6 7 8 9 11]" {
-		t.Errorf("requests %s, want 1 to 9 and 11", got)
+	var got []string
+	mask := strings.NewReplacer(epoch, "E", otherEpoch, "O")
+	for _, r := range reqs {
+		s := r.name + " " + r.at.String()
+		for _, e := range r.entries {
+			s += fmt.Sprintf(" %s=%v", e.key, e.val)
+		}
+		got = append(got, mask.Replace(s))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("requests:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	if b := template(t); bytes.Contains(b, []byte(nonce)) {
 		t.Errorf("a second run reused the nonce %s", nonce)
