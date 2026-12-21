@@ -328,9 +328,9 @@ esac
 // Kamailio's container, the API and each worker that answers: here
 // cp and worker-a, whose Node has worker-c's address, and not worker-b.
 // It stops kubelet only after its last API read. A failed read, probe,
-// journal read or state.db copy fails the record after the other reads,
-// as does a RelayEpoch whose claim UID is not a UID, whose journal it
-// does not read.
+// journal read, state.db copy or Node address fails the record after the
+// other reads, as does a RelayEpoch whose claim UID is not a UID, whose
+// journal it does not read.
 func TestLabRecordG2(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -346,6 +346,7 @@ func TestLabRecordG2(t *testing.T) {
 		{"failed journal read", 0, "", 0, "ng.journal", false},
 		{"failed state.db copy", 0, "", 0, "cat /var/lib/dra-voip/state.db", false},
 		{"claim UID not a UID", 0, "", 0, "", true},
+		{"no address of cp", 0, "get node cp -o jsonpath", 0, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const uid = "0f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162"
@@ -381,6 +382,11 @@ esac
 			state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
 			bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 			sum := fmt.Sprintf("%x", sha256.Sum256([]byte("db")))
+			// sleep waits for the probes that start: cp's needs its address.
+			started := 2
+			if tc.fail == "get node cp -o jsonpath" {
+				started = 1
+			}
 			sshFail := ""
 			if tc.sshFail != "" {
 				sshFail = "case \"$*\" in *\"" + tc.sshFail + "\") exit 1 ;; esac\n"
@@ -389,12 +395,11 @@ esac
 				filepath.Join(state, "builds", "b1", "build.json"): "{}",
 				filepath.Join(stage, "chart", "files", "g2.cfg"):   "cfg\n",
 				// A probe that ends with its final line a little after
-				// SIGTERM, and without it after 5 s; sleep waits for both
-				// probes to start.
+				// SIGTERM, and without it after 5 s.
 				filepath.Join(stage, "bin", "probe"): "#!/bin/bash\ntrap '/bin/sleep 0.3; echo final >>\"$4\"; exit " + strconv.Itoa(tc.probeExit) +
 					"' TERM\necho host >\"$4\"\n" +
 					"echo \"probe $*\" >>" + calls + "\nfor _ in {1..100}; do /bin/sleep 0.05; done\nexit 1\n",
-				filepath.Join(bin, "sleep"): "#!/bin/bash\nfor _ in {1..100}; do (($(grep -c ^probe " + calls + ") < 2)) || break; /bin/sleep 0.05; done\n" +
+				filepath.Join(bin, "sleep"): "#!/bin/bash\nfor _ in {1..100}; do (($(grep -c ^probe " + calls + ") < " + strconv.Itoa(started) + ")) || break; /bin/sleep 0.05; done\n" +
 					"echo \"sleep $*\" >>" + calls + "\n",
 				filepath.Join(bin, "ssh"): "#!/bin/sh\necho \"ssh $*\" >>" + calls + "\ncase \"$*\" in *dravoip@10.78.0.1[12]\\ *) exit 255 ;; esac\n" +
 					sshFail +
@@ -429,13 +434,19 @@ esac
 				delete(want, "state-worker-a.db")
 				delete(want, "state-worker-a.db.sha256")
 			}
+			probes := []string{"probe 10.78.0.10 9500 2000 " + filepath.Join(g2, "clock", "probe-cp.txt"),
+				"probe 10.78.0.13 9500 2000 " + filepath.Join(g2, "clock", "probe-worker-a.txt")}
+			if tc.fail == "get node cp -o jsonpath" {
+				delete(want, "clock/probe-cp.txt")
+				probes = probes[1:]
+			}
 			for f, w := range want {
 				got, err := os.ReadFile(filepath.Join(g2, f))
 				if err != nil || !strings.HasPrefix(string(got), w) {
 					t.Errorf("record/g2/%s is %q (%v), want %q", f, got, err, w)
 				}
 			}
-			for _, f := range []string{"logs/kamailio-previous.log", "journal-worker-b-u2.ng.journal", "clock/probe-worker-b.txt", "state-worker-b.db"} {
+			for _, f := range []string{"logs/kamailio-previous.log", "journal-worker-b-u2.ng.journal", "clock/probe-cp.txt", "clock/probe-worker-b.txt", "state-worker-b.db"} {
 				if _, err := os.Stat(filepath.Join(g2, f)); want[f] == "" && err == nil {
 					t.Errorf("record/g2/%s is there", f)
 				}
@@ -447,8 +458,7 @@ esac
 			if strings.Contains(string(c), ";id") || strings.Contains(string(c), "id;") {
 				t.Errorf("g3.sh record read the journal of a claim UID with ;id:\n%s", c)
 			}
-			for _, p := range []string{"probe 10.78.0.10 9500 2000 " + filepath.Join(g2, "clock", "probe-cp.txt"),
-				"probe 10.78.0.13 9500 2000 " + filepath.Join(g2, "clock", "probe-worker-a.txt")} {
+			for _, p := range probes {
 				if !labfake.InOrder(string(c), []string{p, "sleep 10\n"}) {
 					t.Errorf("g3.sh record did not run %q before sleep 10:\n%s", p, c)
 				}

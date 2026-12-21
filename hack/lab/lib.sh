@@ -339,7 +339,7 @@ g2_call() {
 # OUT/skipped.txt names, and no journal of a claim UID that is not a UID.
 # A failed step does not stop the others; then it returns 1.
 g2_record() {
-  local skipped=$out/skipped.txt out=$1 rc=0 n c node uid w p pids=()
+  local skipped=$out/skipped.txt out=$1 rc=0 n c node uid w ip p pids=()
   local kam=(k exec -n kamailio deploy/kamailio -c kamailio --)
   mkdir -p "$out/kamailio" "$out/logs"
   "${kam[@]}" cat /cfg/g2.cfg >"$out/kamailio/g2.cfg" || rc=1
@@ -363,7 +363,8 @@ g2_record() {
   mkdir -p "$out/clock"
   for w in cp worker-a worker-b; do
     grep -q "^$w " "$skipped" 2>/dev/null && continue
-    "$stage/bin/probe" "$(node_ip "$w")" 9500 2000 "$out/clock/probe-$w.txt" 2>"$out/clock/probe-$w.stderr" &
+    ip=$(node_ip "$w") || { rc=1; continue; }
+    "$stage/bin/probe" "$ip" 9500 2000 "$out/clock/probe-$w.txt" 2>"$out/clock/probe-$w.stderr" &
     pids+=($!)
   done
   sleep 10
