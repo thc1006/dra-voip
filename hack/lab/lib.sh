@@ -111,8 +111,7 @@ record_cluster() {
       nodeImage: {notApplicable: "kubeadm on the lab VMs", labBuild: $buildID, labBuildSHA256: $buildSHA256}}' >"$out/cluster.json"
 }
 
-# node_ip prints the lab-mgmt address of node $1. After D13's transfer
-# Node worker-a is worker-c, so the Node, not its name, gives the VM.
+# node_ip prints Node $1's lab-mgmt address, worker-c's for worker-a after D13.
 node_ip() { k get node "$1" -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}'; }
 
 # node_pod prints the name of dra-voip-node's Pod on node $1.
@@ -209,8 +208,7 @@ candidate() {
 claim() { k get -n "$1" resourceclaim -o json "$(k get -n "$1" pod "$2" -o jsonpath='{.status.resourceClaimStatuses[0].resourceClaimName}')"; }
 slices_of() { k get resourceslices -o json | jq --arg n "$1" '[.items[] | select(.spec.nodeName == $n) | .spec.devices[]] | length'; }
 
-# g2cfg_sha256 prints the SHA-256 of g2.cfg file $1 as the chart's
-# Kamailio runs it: the chart's template drops the final newlines.
+# g2cfg_sha256 hashes g2.cfg file $1 without the final newlines the chart drops.
 g2cfg_sha256() { sed -z 's/\n*$//' "$1" | sha256sum | cut -d' ' -f1; }
 
 # g2_images loads STAGE's images on cp and both workers.
