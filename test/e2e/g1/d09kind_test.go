@@ -331,7 +331,8 @@ func (k *caseRun) setNodeImage(digest string) {
 }
 
 // otherWrites creates and updates a dra.voip slice of node as another
-// service account, which RBAC allows to write slices, and returns the
+// service account, which RBAC allows to write slices, then creates
+// another driver's slice of node as dra-voip-node, and returns the
 // errors, "" for a write that went through.
 func (k *caseRun) otherWrites(node string) []string {
 	const sa = "e2e-other"
@@ -356,14 +357,29 @@ func (k *caseRun) otherWrites(node string) []string {
 	if err := os.WriteFile(f, b, 0o644); err != nil {
 		k.t.Fatal(err)
 	}
+	slice.Name, slice.Spec.Driver, slice.Spec.Pool.Name = "e2e-gpu", "gpu.example.com", node+"-gpu"
+	if b, err = json.Marshal(slice); err != nil {
+		k.t.Fatal(err)
+	}
+	gpu := filepath.Join(k.dir, "gpu-slice.json")
+	if err := os.WriteFile(gpu, b, 0o644); err != nil {
+		k.t.Fatal(err)
+	}
 	var errs []string
-	for _, args := range [][]string{{"create", "-f", f, as}, {"label", "resourceslice", k.nodeSlices(node)[0].Name, "e2e=other", as}} {
-		out, err := k.c.Kubectl(args...)
+	for _, w := range []struct {
+		name string
+		args []string
+	}{
+		{"other-create", []string{"create", "-f", f, as}},
+		{"other-label", []string{"label", "resourceslice", k.nodeSlices(node)[0].Name, "e2e=other", as}},
+		{"node-create-gpu", []string{"create", "-f", gpu, "--as=system:serviceaccount:dra-voip-system:dra-voip-node"}},
+	} {
+		out, err := k.c.Kubectl(w.args...)
 		e := ""
 		if err != nil {
 			e = err.Error()
 		}
-		k.save(runjson.ID("other-"+args[0]), "harness-log", "other-"+args[0]+".txt", append(out, e...))
+		k.save(runjson.ID(w.name), "harness-log", w.name+".txt", append(out, e...))
 		errs = append(errs, e)
 	}
 	return errs
