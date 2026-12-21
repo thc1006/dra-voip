@@ -14,19 +14,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: test/e2e/g2/m18.sh OUT_DIR
+# Usage: [M18_PART=worker|ng03] test/e2e/g2/m18.sh OUT_DIR
 #
 # M18's worker variant of docs/cases/g2.md, on kind or on the lab as
 # workerdrv.sh picks. The worker access rules of nftrules -access go
 # into table inet dravoip on relay-1's and relay-2's nodes for the run,
 # and come out again on every way out. Each worker's table is listed
-# before, once installed, after the tests and once removed. OUT_DIR gets
-# what M18 in test/e2e/g2 reads.
+# before, once installed, after the tests and once removed. With
+# M18_PART=ng03, NG03's run: no pings and no listener, but an offer and
+# its delete through relay-1's gate, sent with L4's ngsend from Kamailio's
+# node, and the gate's journal after them. OUT_DIR gets what M18, or
+# NG03, in test/e2e/g2 reads.
 
 set -o errexit -o nounset -o pipefail
 
 # shellcheck source=test/e2e/g2/workerdrv.sh
 source "$(dirname "${BASH_SOURCE[0]}")/workerdrv.sh"
+part=${M18_PART:-worker}
 
 # nftrules runs the stage's build on the lab, the source on kind.
 nftrules() {
@@ -101,11 +105,13 @@ for w in "${workers[@]}"; do
   ip=$(jq -r --arg w "$w" '[.items[] | select(.spec.nodeName == $w) | .spec.devices[0].attributes.localIP.string][0]' "$out/slices.json")
   node_sh "$knode" "ip -o route get $ip" >>"$out/routes-kamailio.txt"
 done
-ng_ping "$knode" "${listen%:*}" "$gate" "$gport" ping-control.txt
-# A UA's host on the lab; relay-2's node, from any address, on kind.
-foreign=(ua-1 10.77.0.21)
-[[ -n ${STAGE:-} ]] || foreign=("${workers[1]}" 0.0.0.0)
-ng_ping "${foreign[@]}" "$gate" "$gport" ping-foreign.txt
+if [[ $part == worker ]]; then
+  ng_ping "$knode" "${listen%:*}" "$gate" "$gport" ping-control.txt
+  # A UA's host on the lab; relay-2's node, from any address, on kind.
+  foreign=(ua-1 10.77.0.21)
+  [[ -n ${STAGE:-} ]] || foreign=("${workers[1]}" 0.0.0.0)
+  ng_ping "${foreign[@]}" "$gate" "$gport" ping-foreign.txt
+fi
 
 step "connections to relay-1's backend"
 node_sh "${workers[0]}" "$connect; connect $bport" >"$out/connect-root.txt"
@@ -117,13 +123,44 @@ await 30 "port-forward on $local_port" grep -q "^Forwarding from" "$out/portforw
 eval "$connect"
 connect "$local_port" >"$out/connect-port-forward.txt"
 
-step "a listener of another user on the free block's backend"
-free=$(jq -r --arg n "${workers[0]}" --arg d "$device" '[.items[] | select(.spec.nodeName == $n) | .spec.devices[] | select(.name != $d)][0].attributes.relayBackendPort.int' \
-  "$out/slices.json")
-# Kernel 6.12 drops the listener's own SYN-ACK too, so the connect itself times out.
-hold "${workers[0]}" echo "$free" listener.log 65534
-await 30 "the listener" grep -qx "echo [0-9]*" "$out/listener.log"
-node_sh "${workers[0]}" "$connect; connect $free 10001" >"$out/echo.txt"
+if [[ $part == worker ]]; then
+  step "a listener of another user on the free block's backend"
+  free=$(jq -r --arg n "${workers[0]}" --arg d "$device" '[.items[] | select(.spec.nodeName == $n) | .spec.devices[] | select(.name != $d)][0].attributes.relayBackendPort.int' \
+    "$out/slices.json")
+  # Kernel 6.12 drops the listener's own SYN-ACK too, so the connect itself times out.
+  hold "${workers[0]}" echo "$free" listener.log 65534
+  await 30 "the listener" grep -qx "echo [0-9]*" "$out/listener.log"
+  node_sh "${workers[0]}" "$connect; connect $free 10001" >"$out/echo.txt"
+fi
+
+if [[ $part == ng03 ]]; then
+  step "an offer and its delete through relay-1's gate"
+  uid=$(kc get -n voip-ns1 resourceclaim "$claim" -o json | jq -r .metadata.uid)
+  epoch=$(kc get relayepochs -o json | jq -r --arg c "$uid" 'first(.items[] | select(.spec.claimUID == $c)) | .spec.epoch')
+  call=ng03-$RANDOM$RANDOM
+  jq -nc --arg c "$call" --arg u "$uid" --arg e "$epoch" '[["dra-proto", "2"], ["dra-claim-uid", $u], ["dra-relay-epoch", $e]] as $dra |
+    {name: "offer", entries: ([["command", "offer"], ["call-id", $c], ["from-tag", "ng03"],
+      ["sdp", "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\nm=audio 30000 RTP/AVP 0\r\n"]] + $dra + [["dra-request-id", "ng03-offer"]])},
+    {name: "delete", at: "500ms", entries: ([["command", "delete"], ["call-id", $c], ["from-tag", "ng03"]] + $dra + [["dra-request-id", "ng03-delete"]])}' \
+    >"$out/ng03-requests.json"
+  jq -n --arg c "$call" '{callID: $c, offerID: "ng03-offer", deleteID: "ng03-delete"}' >"$out/ng03.json"
+  sender=$out/ngsend unsent=
+  if [[ -n ${STAGE:-} ]]; then
+    sender=$STAGE/bin/ngsend
+  else
+    (cd "$here/../../.." && CGO_ENABLED=0 go build -o "$sender" ./test/media/cmd/ngsend)
+  fi
+  if [[ ! -x $sender ]]; then
+    unsent="no ngsend in the stage"
+  else
+    node_put "$knode" "$sender" /tmp/ngsend
+    node_put "$knode" "$out/ng03-requests.json" /tmp/ng03-requests.json
+    node_sh "$knode" "/tmp/ngsend -ng $gate:$gport -requests /tmp/ng03-requests.json -claim $uid -epoch $epoch -known $call" \
+      >"$out/ngsend.jsonl" 2>"$out/ngsend.err" || unsent="ngsend exited $?: $(tail -n 1 "$out/ngsend.err")"
+  fi
+  echo "$unsent" >"$out/ng03-unsent.txt"
+  node_sh "${workers[0]}" "cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng.journal" || true
+fi
 
 step "what the rules left"
 for w in "${workers[@]}"; do list "$w" tested; done
