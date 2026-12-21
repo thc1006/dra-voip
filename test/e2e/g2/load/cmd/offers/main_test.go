@@ -48,6 +48,10 @@ func TestRun(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "relay.log"), []byte(log), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// A log with call p-1's offer only.
+	if err := os.WriteFile(filepath.Join(dir, "other.log"), []byte(log[:strings.Index(log, "[102.5]")]), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		args         []string
 		code         int
@@ -56,7 +60,10 @@ func TestRun(t *testing.T) {
 		{args: []string{"-prefix", "p-", filepath.Join(dir, "ng.journal"), filepath.Join(dir, "relay.log")}, stdout: "100 1\n101 0\n102 1\n"},
 		{args: []string{"-prefix", "q-", filepath.Join(dir, "ng.journal"), filepath.Join(dir, "relay.log")}},
 		{args: []string{"-prefix", "p-", filepath.Join(dir, "none.journal"), filepath.Join(dir, "relay.log")}, code: 1, errs: "offers: "},
+		{args: []string{"-prefix", "p-", filepath.Join(dir, "ng.journal"), filepath.Join(dir, "none.log")}, code: 1, errs: "none.log: no such file"},
+		{args: []string{"-prefix", "p-", filepath.Join(dir, "ng.journal"), filepath.Join(dir, "other.log")}, code: 1, errs: "offers: the log has no offer of call p-2@a"},
 		{args: []string{filepath.Join(dir, "ng.journal"), filepath.Join(dir, "relay.log")}, code: 2, errs: "usage: offers"},
+		{args: []string{"-prefix", "p-", filepath.Join(dir, "ng.journal"), filepath.Join(dir, "relay.log"), "extra"}, code: 2, errs: "usage: offers"},
 	} {
 		var out, errOut bytes.Buffer
 		if code := run(tc.args, &out, &errOut); code != tc.code || out.String() != tc.stdout || !strings.Contains(errOut.String(), tc.errs) {
