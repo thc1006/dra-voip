@@ -454,8 +454,8 @@ type runPod struct {
 
 // runPods are the Pods whose images a run checks: G0b's Kamailio and
 // relays, or on the G2 path the chart's Kamailio Pod and the Pods of the
-// topology's relays, which must each have one; and a problem for each it
-// could not find.
+// topology's relays by Pod UID, whatever their names, which must each
+// have one; and a problem for each it could not find.
 func (o labOps) runPods(ctx context.Context) ([]runPod, []string) {
 	var pods []runPod
 	var bad []string
@@ -491,8 +491,8 @@ func (o labOps) runPods(ctx context.Context) ([]runPod, []string) {
 	for _, item := range list.Items {
 		var p struct {
 			Metadata struct {
-				Name, Namespace string
-				Labels          map[string]string
+				Name, Namespace, UID string
+				Labels               map[string]string
 			}
 			Spec struct{ NodeName string }
 		}
@@ -500,9 +500,9 @@ func (o labOps) runPods(ctx context.Context) ([]runPod, []string) {
 			return nil, []string{fmt.Sprintf("the chart's Pods: %v", err)}
 		}
 		m := p.Metadata
-		relay := slices.ContainsFunc(o.d.Topology.Relays, func(r topology.Relay) bool { return r.Name == m.Name })
-		if relay {
-			relays[m.Name] = true
+		i := slices.IndexFunc(o.d.Topology.Relays, func(r topology.Relay) bool { return r.PodUID == m.UID })
+		if i >= 0 {
+			relays[o.d.Topology.Relays[i].Name] = true
 		} else if m.Namespace != "kamailio" || m.Labels["app.kubernetes.io/name"] != "kamailio" {
 			continue
 		}

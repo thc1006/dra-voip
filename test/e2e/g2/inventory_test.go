@@ -74,15 +74,15 @@ func TestRelays(t *testing.T) {
 	eos := []v1alpha1.EndpointOwnership{{Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{b0}}},
 		{Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{b1}}}}
 	epoch := func(block string) v1alpha1.RelayEpoch {
-		return v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Block: block}}
+		return v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Block: block, PodUID: "pod-" + block}}
 	}
 	got, err := Relays(topology.G0b(), eos, []v1alpha1.RelayEpoch{epoch("b1"), epoch("b0")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []topology.Relay{
-		{Host: topology.Host{Name: "relay-2", IP: netip.MustParseAddr("10.77.0.12")}, SetID: 1101, NGPort: 16401, MediaMin: 1088, MediaMax: 1151},
-		{Host: topology.Host{Name: "relay-1", IP: netip.MustParseAddr("10.77.0.11")}, SetID: 1000, NGPort: 16400, MediaMin: 1024, MediaMax: 1087},
+		{Host: topology.Host{Name: "relay-2", IP: netip.MustParseAddr("10.77.0.12")}, SetID: 1101, NGPort: 16401, MediaMin: 1088, MediaMax: 1151, PodUID: "pod-b1"},
+		{Host: topology.Host{Name: "relay-1", IP: netip.MustParseAddr("10.77.0.11")}, SetID: 1000, NGPort: 16400, MediaMin: 1024, MediaMax: 1087, PodUID: "pod-b0"},
 	}
 	if !slices.Equal(got.Relays, want) || got.Kamailio != topology.G0b().Kamailio || len(got.UAs) != len(topology.G0b().UAs) {
 		t.Errorf("Relays() = %+v, want the UAs and Kamailio of G0b and relays %+v", got, want)
