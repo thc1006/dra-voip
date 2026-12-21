@@ -118,6 +118,11 @@ func TestM05Schedule(t *testing.T) {
 			cs["c3"] = c
 			return steps
 		}, "c3 did not land"},
+		{"c3 in its first try", func(steps []step, cs map[string]call) []step {
+			cs["c3"] = call{ids: []string{"m05c3-a"}, sip: []sipPacket{request(21, "INVITE", "m05c3-a")},
+				ng: map[string][]ngstream.Message{"R": {offer(21, "m05c3-a")}}}
+			return steps
+		}, ""},
 		{"c3 only deleted on R", func(steps []step, cs map[string]call) []step {
 			cs["c3"].ng["R"][0].Value["command"] = "delete"
 			return steps
