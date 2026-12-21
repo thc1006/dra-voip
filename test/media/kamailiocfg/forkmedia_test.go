@@ -58,8 +58,8 @@ func mediaAddr(t *testing.T, b []byte) *net.UDPAddr {
 	return addr
 }
 
-// rtp is an RTP packet of PCMU whose payload is mark.
-func rtp(mark byte) []byte {
+// pcmuPacket is an RTP packet of PCMU whose payload is mark.
+func pcmuPacket(mark byte) []byte {
 	return append([]byte{0x80, 0, 0, 1, 0, 0, 0, 160, 0, 0, 0, mark}, bytes.Repeat([]byte{mark}, 160)...)
 }
 
@@ -69,7 +69,7 @@ func flows(t *testing.T, from *net.UDPConn, to *net.UDPAddr, c *net.UDPConn, mar
 	t.Helper()
 	buf := make([]byte, 2048)
 	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); {
-		if _, err := from.WriteToUDP(rtp(mark), to); err != nil {
+		if _, err := from.WriteToUDP(pcmuPacket(mark), to); err != nil {
 			t.Fatal(err)
 		}
 		_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
@@ -119,7 +119,7 @@ func TestG2ForkMedia(t *testing.T) {
 		t.Fatalf("RTPengine got %d deletes and did not log %q", r.commands(t, "delete"), want)
 	}
 	// The first branch's packets go nowhere; the caller then gets the second's.
-	if _, err := media["first"].WriteToUDP(rtp('f'), mediaAddr(t, ring.b)); err != nil {
+	if _, err := media["first"].WriteToUDP(pcmuPacket('f'), mediaAddr(t, ring.b)); err != nil {
 		t.Fatal(err)
 	}
 	flows(t, media["second"], mediaAddr(t, inv.b), media["caller"], 's')
