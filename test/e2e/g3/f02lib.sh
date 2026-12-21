@@ -42,7 +42,9 @@ f02_watches() {
 }
 
 # f02_unwatch stops the watches; watch-whole says that all ran until now.
+# A second call, as from an exit trap, does nothing.
 f02_unwatch() {
+  ((${#watchers[@]})) || return 0
   local p whole=1
   for p in "${watchers[@]}"; do
     kill -0 "$p" 2>/dev/null || whole=
@@ -139,6 +141,16 @@ f02_probes() {
 f02_unprobe() {
   "${kubectl[@]}" delete -n "$ns" relay relay-n --ignore-not-found --wait=false
   "${kubectl[@]}" delete -n "$ns" pod f02-probe f02-probe2 --ignore-not-found --wait=false
+}
+
+# notready: cp sees worker-a not Ready.
+notready() {
+  "${kubectl[@]}" get node "$worker" -o json | jq -e '.status.conditions[] | select(.type == "Ready") | .status != "True"'
+}
+
+# evicted: relay-a's Pod has a deletionTimestamp.
+evicted() {
+  "${kubectl[@]}" get -n "$ns" pod relay-a -o json | jq -e '.metadata.deletionTimestamp != null'
 }
 
 # f02_step VARIANT makes the variant's API step inside the cut.

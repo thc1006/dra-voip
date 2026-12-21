@@ -73,14 +73,6 @@ heartbeat() {
   done >>"$out/serial-worker-a.log"
 }
 
-notready() {
-  "${kubectl[@]}" get node "$worker" -o json | jq -e '.status.conditions[] | select(.type == "Ready") | .status != "True"'
-}
-
-evicted() {
-  "${kubectl[@]}" get -n "$ns" pod relay-a -o json | jq -e '.metadata.deletionTimestamp != null'
-}
-
 f02_cut_host
 up 1
 blocks
