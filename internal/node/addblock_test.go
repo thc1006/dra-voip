@@ -126,6 +126,10 @@ func TestAddBlockWitnessDialog(t *testing.T) {
 			t.Errorf("BlockQuarantine of %s for %s from %s, want %s for WitnessDialog from Available", s.Block, s.Reason, s.BlockState, name)
 		}
 	}
+	stored := `"kind":"block-state","data":{"block":"` + name + `","from":"","to":"Quarantined"}`
+	if n := strings.Count(tn.log.String(), stored); n != 1 {
+		t.Errorf("%d block-state events to Quarantined, want 1", n)
+	}
 	if gen := tn.api.eo.Status.Generation; gen != 0 {
 		t.Errorf("record at generation %d, want no relaxation", gen)
 	}
@@ -140,6 +144,10 @@ func TestAddBlockWitnessDialog(t *testing.T) {
 	writes := len(tn.api.history)
 	if err := tn.AddBlocks(context.Background()); err != nil || len(tn.api.history) > writes+1 {
 		t.Errorf("second round: %v, %d status writes; want no new relaxation", err, len(tn.api.history)-writes)
+	}
+	// A block stored already is left as it is.
+	if err := tn.storeQuarantined(t.Context(), b, "WitnessDialog"); err != nil || len(tn.bqs.objs) != 1 || strings.Count(tn.log.String(), stored) != 1 {
+		t.Errorf("stored again: %v, %d BlockQuarantines, events %q; want no change", err, len(tn.bqs.objs), tn.log.String())
 	}
 }
 
