@@ -232,7 +232,7 @@ yet ([#2917](https://github.com/thc1006/dra-voip/issues/2917)), so an administra
 the request with `kubectl`, with `spec.requester` set to their own user name.
 
 The steps below end the relays by deleting their Pods, and have not been followed with a
-RelayDrain request. With `relay.protocol` 1, the default, a relay ends its calls at once, and
+RelayDrain request. With `relay.protocol` 1, a relay ends its calls at once, and
 without demo media voip-relay does not start RTPengine, so it carries none. A relay of
 protocol 2 drains on SIGTERM for up to 570 seconds, then ends the calls that are left.
 voip-controller never creates a relay name again, so the relays come back only under new
@@ -328,7 +328,10 @@ release's source tree.
    install and earlier upgrades set, and takes the new chart's defaults for the rest, so
    set each image the new release changes that the install set. Set `relay.image` and
    `relay.rtpengineImage` only when the install set them: with `relay.image` empty,
-   voip-controller creates no relay Pods. Set `images.executor` only with
+   voip-controller creates no relay Pods. `relay.image` needs `relay.protocol`, which has
+   no default: if the install left it at 1, the default of earlier charts, add
+   `--set relay.protocol=1`. With `--reuse-values` instead, an install without
+   `relay.image` keeps that 1 and needs `--set relay.protocol=null`. Set `images.executor` only with
    `witness.source` kamailio. `images.kamailio` and `images.postgres`, when the install
    left them at their defaults, take the new chart's.
 

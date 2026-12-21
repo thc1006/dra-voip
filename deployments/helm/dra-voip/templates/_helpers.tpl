@@ -25,10 +25,20 @@
 {{- $s -}}
 {{- end -}}
 
-{{/* The relays' protocol: relay.protocol, 1 or 2; 2 needs Kamailio's witness and no demo media. */}}
+{{/*
+The relays' protocol: relay.protocol, 1 or 2, which relay.image needs; 2
+needs Kamailio's witness and no demo media. Without relay.image
+voip-controller creates no relays, and relay.protocol stays empty.
+*/}}
 {{- define "dra-voip.relayProtocol" -}}
-{{- $p := toString .Values.relay.protocol -}}
-{{- if not (has $p (list "1" "2")) -}}
+{{- $p := ternary "" (toString .Values.relay.protocol) (kindIs "invalid" .Values.relay.protocol) -}}
+{{- if not .Values.relay.image -}}
+{{- if $p -}}
+{{- fail (printf "relay.protocol %s needs relay.image: without it voip-controller creates no relays" $p) -}}
+{{- end -}}
+{{- else if not $p -}}
+{{- fail "relay.image needs relay.protocol: 2 for relays that carry calls' media, or 1 for relays that carry none, or the demo's with relay.demoMedia" -}}
+{{- else if not (has $p (list "1" "2")) -}}
 {{- fail (printf "relay.protocol must be 1 or 2, not %q" $p) -}}
 {{- else if and (eq $p "2") .Values.relay.demoMedia -}}
 {{- fail "relay.protocol 2 sends ConfirmStart, which relay.demoMedia skips" -}}

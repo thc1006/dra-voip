@@ -1,3 +1,4 @@
+{{- $protocol := include "dra-voip.relayProtocol" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,7 +40,7 @@ spec:
             {{- if $.Values.relay.demoMedia }}
             - --relay-demo-media
             {{- end }}
-            {{- if eq (include "dra-voip.relayProtocol" $) "2" }}
+            {{- if eq $protocol "2" }}
             - --relay-protocol=2
             {{- end }}
             {{- /* helm upgrade --reuse-values from a release before relay.startDeadlineSeconds has no key. */}}

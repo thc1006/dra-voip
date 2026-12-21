@@ -367,7 +367,7 @@ install_chart() {
     --namespace dra-voip-system --create-namespace --wait --timeout 5m \
     --set "managedNamespaces={$ns,$ns2}" \
     --set "images.node=${digests[0]}" --set "images.controller=${digests[1]}" \
-    --set "relay.image=${digests[2]}" --set "relay.rtpengineImage=${digests[3]}" "$@"
+    --set "relay.image=${digests[2]}" --set "relay.rtpengineImage=${digests[3]}" --set relay.protocol=1 "$@"
   snapshot 1-chart "the chart installed"
 }
 

@@ -610,7 +610,7 @@ func TestLabInstall(t *testing.T) {
 		absent  []string
 	}{
 		{[]string{"hold-relay", "faults"}, "{}", []string{"managedNamespaces={voip-ns1,voip-ns2}",
-			"images.node=localhost/dra-voip/dra-voip-node@sha256:ff", "relay.image=localhost/dra-voip/voip-relay@sha256:rr", "relay.startDeadlineSeconds=0",
+			"images.node=localhost/dra-voip/dra-voip-node@sha256:ff", "relay.image=localhost/dra-voip/voip-relay@sha256:rr", "relay.protocol=1", "relay.startDeadlineSeconds=0",
 			"manifests -blocks 1 "}, []string{"witness.source=kamailio", "voip-relay-faults"}},
 		{[]string{"blocks=2"}, "{}, {}", []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "relay.image=localhost/dra-voip/voip-relay@sha256:rr",
 			"manifests -blocks 2 "}, nil},

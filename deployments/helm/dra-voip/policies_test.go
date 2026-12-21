@@ -56,7 +56,7 @@ func TestPoliciesBound(t *testing.T) {
 		"run-as-user.dra.voip":              {namespace},
 	}
 	objs := mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}", "--set", "relay.image="+relayImage,
-		"--set", "relay.rtpengineImage="+rtpengineImage)
+		"--set", "relay.rtpengineImage="+rtpengineImage, "--set", "relay.protocol=1")
 	got := map[string][]string{}
 	for _, o := range objs {
 		if o.kind != "ValidatingAdmissionPolicy" {
@@ -94,7 +94,7 @@ func TestPoliciesBound(t *testing.T) {
 // whose voip-controller creates the relays, lets no one else create them
 // or change their labels and annotations.
 func TestCreatorRuleNeedsRelayImage(t *testing.T) {
-	withImage := []string{"--set", "relay.image=" + relayImage, "--set", "relay.rtpengineImage=" + rtpengineImage}
+	withImage := []string{"--set", "relay.image=" + relayImage, "--set", "relay.rtpengineImage=" + rtpengineImage, "--set", "relay.protocol=1"}
 	for _, c := range []struct {
 		args []string
 		want int
