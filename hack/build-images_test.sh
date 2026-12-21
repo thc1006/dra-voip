@@ -27,7 +27,8 @@
 # with the commit, without a network or a layer cache, and refused with
 # uncommitted changes, a label of another commit, or a controller whose -h
 # does not list -witness-source; voip-kamailio-executor's must list
-# -control-term.
+# -control-term. pjsua's record must carry its main labels, and pjsua is
+# refused without either.
 # Checks that only a passing attempt replaces nft-helper.json and that one
 # failing before the tag leaves the tag where it was. The record must name
 # the image and the log of the attempt that wrote it, and a failed attempt
@@ -155,7 +156,8 @@ FAKE
 # The fake builds image FAKE_ATTEMPT, smoke-tests and inspects the image it
 # is given, keeps the tag in FAKE_STORE and exits non-zero in the step
 # FAKE_FAIL names. A label reads back as its own key, except the upstream.patch
-# and pjsua.main ones, which are unset, and sbom.sha256, the hash of the sbom.txt that cat
+# and pjsua.main ones, which are unset unless FAKE_FAIL is pjsua (then only
+# FAKE_UNSET is), and sbom.sha256, the hash of the sbom.txt that cat
 # prints: "sbom IMAGE", or something else when FAKE_FAIL is sbom; nosbom
 # unsets it. cat also says on stderr in which container it ran.
 mkdir "$tmp/bin"
@@ -313,7 +315,11 @@ case $1 in
     if [[ $ref == localhost/* ]]; then ref=$(<"$FAKE_STORE"); fi
     case $4 in
       '{{.Id}}') echo "${ref#sha256:}" ;;
-      *upstream.patch* | *pjsua.main*) echo '<no value>' ;;
+      *upstream.patch* | *pjsua.main*)
+        key=${4#*\"}
+        key=${key%%\"*}
+        if [[ $FAKE_FAIL == pjsua && $key != "${FAKE_UNSET:-}" ]]; then echo "$key"; else echo '<no value>'; fi
+        ;;
       *apt-snapshot.debian\"*)
         case $FAKE_FAIL in
           nolabel) echo '<no value>' ;;
@@ -1213,6 +1219,26 @@ check "go image, uncommitted change: exit 1" rc_is 1
 check "go image, uncommitted change: says so" says 'commit or stash the changes first'
 check "go image, uncommitted change: record kept" \
   grep -qF '"imageID": "goone"' "$tmp/go/_output/images/voip-relay.json"
+
+# pjsua requires the labels of its main, and its record carries them.
+copy "$tmp/pjsua"
+printf '#!/bin/sh\n' >"$tmp/pjsua/hack/build-inputs_test.sh"
+pjsua_run() { # ATTEMPT [UNSET LABEL]
+  rc=0
+  FAKE_ATTEMPT=$1 FAKE_FAIL=pjsua FAKE_UNSET=${2:-} CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/bin:$PATH \
+    "$tmp/pjsua/hack/build-images.sh" pjsua >"$tmp/out" 2>&1 || rc=$?
+  err=$(<"$tmp/out")
+}
+pjsua_run pjone
+check "pjsua: exit 0" rc_is 0
+check "pjsua: record names main" grep -qxF '  "main": "dra-voip.pjsua.main",' "$tmp/pjsua/_output/images/pjsua.json"
+check "pjsua: record names its hash" \
+  grep -qxF '  "mainSHA256": "dra-voip.pjsua.main.sha256",' "$tmp/pjsua/_output/images/pjsua.json"
+for key in pjsua.main pjsua.main.sha256; do
+  pjsua_run pjtwo "dra-voip.$key"
+  check "pjsua without $key: exit 1" rc_is 1
+  check "pjsua without $key: names it" says "label dra-voip.$key is empty"
+done
 
 # The variant rtpengine-26.3 builds RTPengine's Containerfile with its tag and
 # the commit that tag names, which the image's label must carry.
