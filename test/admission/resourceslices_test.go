@@ -68,6 +68,12 @@ func TestSliceWriters(t *testing.T) {
 	gpu["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}
 	denied(t, nodeA, http.MethodPut, objectPath(gpu), gpu, other)
 	denied(t, nodeA, http.MethodDelete, objectPath(gpu), nil, other)
+	// That driver's own plugin, also a node-bound ServiceAccount, may.
+	plugin := e.As("system:serviceaccount:gpu-system:gpu-plugin", []string{"system:serviceaccounts", "system:masters"},
+		map[string][]string{"authentication.kubernetes.io/node-name": {"worker-a"}})
+	allowed(t, plugin, http.MethodPut, objectPath(gpu), gpu)
+	allowed(t, plugin, http.MethodDelete, objectPath(gpu), nil)
+	allowed(t, plugin, http.MethodPost, list, slice("gpu", "gpu.example.com", "worker-a"))
 
 	labeled := getObject(t, e.Admin(), objectPath(a))
 	labeled["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}
