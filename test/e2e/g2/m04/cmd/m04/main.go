@@ -17,10 +17,11 @@ limitations under the License.
 // Command m04 is the Go side of M04's kind driver, test/e2e/g2/m04/m04.sh:
 // plan prints the plan that adds a block to record NAME of the
 // EndpointOwnership list in FILE, and judge prints the verdict of the run
-// in DIR and its reasons, and exits 1 unless it passes.
+// in DIR and its reasons, and exits 1 unless it passes; judge -load judges
+// a run of the load variant.
 //
 //	m04 plan FILE NAME
-//	m04 judge DIR
+//	m04 judge [-load] DIR
 package main
 
 import (
@@ -33,7 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2/m04"
 )
 
-const usage = "usage: m04 plan FILE NAME | m04 judge DIR"
+const usage = "usage: m04 plan FILE NAME | m04 judge [-load] DIR"
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
@@ -45,8 +46,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
-	case len(args) == 2 && args[0] == "judge":
-		result, reasons := m04.Judge(args[1])
+	case len(args) == 2 && args[0] == "judge" || len(args) == 3 && args[0] == "judge" && args[1] == "-load":
+		judge := m04.Judge
+		if len(args) == 3 {
+			judge = m04.JudgeLoad
+		}
+		result, reasons := judge(args[len(args)-1])
 		_, _ = fmt.Fprintln(stdout, result)
 		for _, r := range reasons {
 			_, _ = fmt.Fprintln(stdout, r)
