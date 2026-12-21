@@ -17,6 +17,8 @@ limitations under the License.
 package m05
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -97,4 +99,32 @@ func TestM05N1(t *testing.T) {
 	offered := []ngstream.Direction{{Messages: []ngstream.Message{{Cookie: "g-2", Value: map[string]any{"command": "offer", "call-id": "m05n1-a"}}}}}
 	want(t, "offered to R's RTPengine", "m05-n1", refusedN1(n1, records, offered), "fail", "carries n1 under cookie g-2")
 	want(t, "listed by R's RTPengine", "m05-n1", refusedN1(n1, records, listed), "fail", "carries n1 under cookie g-1")
+}
+
+func TestM05C1Dialog(t *testing.T) {
+	// c1's offer and answer before the cutoff at 40 s, then its hold,
+	// its resume and its delete.
+	commands := []string{"offer", "answer", "offer", "answer", "offer", "answer", "delete"}
+	at := []float64{1, 2, 45, 45.1, 50, 50.1, 80}
+	var c1 call
+	var records []journal.Record
+	var sent []ngstream.Message
+	c1.ng = map[string][]ngstream.Message{}
+	for i, command := range commands {
+		id := fmt.Sprintf("r%d", i)
+		v := map[string]any{"command": command, "call-id": "m05c1-a", "to-tag": fmt.Sprint(i)}
+		c1.ng["R"] = append(c1.ng["R"], ngstream.Message{At: sec(at[i]), Cookie: fmt.Sprintf("%d_1", i), Value: maps.Clone(v)})
+		c1.ng["R"][i].Value["dra-request-id"] = id
+		records = append(records, journal.Record{Kind: journal.Request, ID: id, CallID: "m05c1-a"}, journal.Record{Kind: journal.Reply, ID: id, CallID: "m05c1-a", Result: "ok"})
+		sent = append(sent, ngstream.Message{At: sec(at[i]), Cookie: "g-" + id, Value: v})
+	}
+	want(t, "held, resumed and ended on R", "m05-c1-dialog", dialog(c1, sec(40), records, sent), "fail", "")
+	for i, reason := range map[int]string{4: "the offer under cookie 4_1", 5: "the answer under cookie 5_1", 6: "the delete under cookie 6_1"} {
+		refused := slices.Clone(records)
+		refused[2*i+1].Result = "error"
+		want(t, reason+" refused", "m05-c1-dialog", dialog(c1, sec(40), refused, sent), "fail", reason)
+	}
+	withR2 := c1
+	withR2.ng = map[string][]ngstream.Message{"R": c1.ng["R"], "R2": c1.ng["R"][6:]}
+	want(t, "a delete to R2 too", "m05-c1-dialog", dialog(withR2, sec(40), records, sent), "fail", "Kamailio sent R2 c1's delete")
 }

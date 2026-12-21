@@ -77,3 +77,19 @@ func refusedN1(n1 call, records []journal.Record, dirs []ngstream.Direction) g1.
 	}
 	return g1.NewObservation("m05-n1", fails, nil)
 }
+
+// dialog judges m05-c1-dialog: c1's offers, answers and delete after the
+// cutoff td, those of its hold and resume and its end, reached R, as
+// reached says, and Kamailio sent R2 no request of c1.
+func dialog(c1 call, td time.Time, records []journal.Record, backend []ngstream.Message) g1.Observation {
+	var fails []string
+	for _, command := range []string{"offer", "answer", "delete"} {
+		if err := reached(c1, command, td, records, backend); err != nil {
+			fails = append(fails, "c1: "+err.Error())
+		}
+	}
+	for _, r := range c1.ng["R2"] {
+		fails = append(fails, fmt.Sprintf("Kamailio sent R2 c1's %v under cookie %s", r.Value["command"], r.Cookie))
+	}
+	return g1.NewObservation("m05-c1-dialog", fails, nil)
+}
