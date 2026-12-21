@@ -116,6 +116,9 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	if err != nil {
 		return fmt.Errorf("ConfirmStart: %w", err)
 	}
+	if err := fault.Point(fault.RelayBeforeChild); err != nil {
+		return err
+	}
 	rtp, err := startRTPengine(e)
 	if err != nil {
 		return err

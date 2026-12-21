@@ -169,3 +169,43 @@ func TestCloseLoggedAfterHeldOffer(t *testing.T) {
 		t.Errorf("waited %v from %v, want a start between %v and the release at %v", waited, start, began, released)
 	}
 }
+
+// A hold at relay/before-child comes after ConfirmStart's OK and keeps
+// RTPengine from starting until its release.
+func TestBeforeChildHold(t *testing.T) {
+	release := filepath.Join(t.TempDir(), "release")
+	dir := arm(t, `[{"point": "`+fault.RelayBeforeChild+`", "action": "pause", "file": "`+release+`", "count": 1}]`)
+	c, _, conn, r := authorized(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	starts, done := serve(t, ctx, c, demoEndpoint(t), io.Discard)
+	if line := answer(t, conn, r, authority.OK); line != confirmLine {
+		t.Fatalf("request %q, want %q", line, confirmLine)
+	}
+	waitHit(t, dir, 1)
+	if err := conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := r.ReadString('\n'); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("request %q, %v while held, want none", line, err)
+	}
+	if s := started(t, starts); len(s) != 0 {
+		t.Fatalf("RTPengine started while held: %q", s)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if line := answer(t, conn, r, authority.OK); line != readyLine {
+		t.Fatalf("request %q after the release, want %q", line, readyLine)
+	}
+	if s := started(t, starts); len(s) != 1 {
+		t.Errorf("RTPengine starts %q after the release, want one", s)
+	}
+	cancel()
+	if err := receive(t, done); err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+}

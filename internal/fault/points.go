@@ -86,6 +86,8 @@ const (
 	// Before the gate sends its own delete of a call whose first offer's
 	// outcome is unknown.
 	GateOwnDeleteHeld = "gate/own-delete-held"
+	// Once ConfirmStart's OK came, before the relay starts RTPengine.
+	RelayBeforeChild = "relay/before-child"
 )
 
 // ErrReorder tells the caller of StartRegisterEarly to register first.
@@ -144,4 +146,5 @@ var all = []string{
 	GateOfferReplyLost,
 	GateOfferReplyHeld,
 	GateOwnDeleteHeld,
+	RelayBeforeChild,
 }
