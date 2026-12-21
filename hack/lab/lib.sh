@@ -111,6 +111,10 @@ record_cluster() {
       nodeImage: {notApplicable: "kubeadm on the lab VMs", labBuild: $buildID, labBuildSHA256: $buildSHA256}}' >"$out/cluster.json"
 }
 
+# node_ip prints the lab-mgmt address of node $1. After D13's transfer
+# Node worker-a is worker-c, so the Node, not its name, gives the VM.
+node_ip() { k get node "$1" -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}'; }
+
 # node_pod prints the name of dra-voip-node's Pod on node $1.
 node_pod() { k get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" -o name; }
 
@@ -327,4 +331,36 @@ g2_call() {
   k get setauthorities -o json >"$out/$name-setauthorities.json"
   k get controlterms -o json >"$out/$name-controlterms.json"
   echo "$rc" >"$out/$name.exit"
+}
+
+# g2_record writes the record of the G2 path into $1, its log lines
+# too: Kamailio's g2.cfg, UA list, kamailio -c log and logs, the stage's
+# g2.cfg hash, the executor's log, the SetAuthorities, ControlTerms and
+# RelayEpochs, each epoch's NG journal and last each worker's state.db.
+# It reads no VM that OUT/skipped.txt names. A failed step does not stop
+# the others; then it returns 1.
+g2_record() {
+  local skipped=$out/skipped.txt out=$1 rc=0 n c node uid w
+  local kam=(k exec -n kamailio deploy/kamailio -c kamailio --)
+  mkdir -p "$out/kamailio" "$out/logs"
+  "${kam[@]}" cat /cfg/g2.cfg >"$out/kamailio/g2.cfg" || rc=1
+  "${kam[@]}" cat /etc/kamailio/dra-voip/ua.list >"$out/kamailio/ua.list" || rc=1
+  # Its log says whether Kamailio accepted the config.
+  "${kam[@]}" kamailio -c -f /cfg/g2.cfg >"$out/logs/kamailio-check.log" 2>&1 || true
+  g2cfg_sha256 "$stage/chart/files/g2.cfg" >"$out/stage-g2.cfg.sha256" || rc=1
+  k logs -n kamailio deploy/kamailio -c kamailio >"$out/logs/kamailio.log" || rc=1
+  n=$(k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json |
+    jq '[.items[].status.containerStatuses[]? | select(.name == "kamailio") | .restartCount] | add // 0') || rc=1
+  if ((${n:-0} > 0)); then k logs -n kamailio deploy/kamailio -c kamailio --previous >"$out/logs/kamailio-previous.log" || rc=1; fi
+  k logs -n kamailio deploy/kamailio -c executor >"$out/logs/executor.log" || rc=1
+  for c in setauthorities controlterms relayepochs; do k get "$c" -o json >"$out/$c.json" || rc=1; done
+  while read -r node uid; do
+    grep -q "^$node " "$skipped" 2>/dev/null && continue
+    on "$(node_ip "$node")" "sudo cat /var/lib/dra-voip/journal/$uid/ng.journal" </dev/null >"$out/journal-$node-$uid.ng.journal" || rc=1
+  done < <(jq -r '.items[].spec | "\(.node) \(.claimUID)"' "$out/relayepochs.json" 2>/dev/null)
+  for w in worker-a worker-b; do
+    grep -q "^$w " "$skipped" 2>/dev/null && continue
+    node_state "$(node_ip "$w")" "$w" || { log "$w's state.db was not copied"; rc=1; }
+  done
+  return "$rc"
 }

@@ -33,10 +33,12 @@
 # as g2path.sh does, from g2stage.sh's stage, with seed N's blocks and
 # sets, and with relays also g2path.sh's relay-1 and relay-2; blocks-on=worker-a puts
 # the blocks on worker-a only, and media-ports=N gives each N media ports.
+# install keeps its words in OUT/install.txt.
 # record writes what the run ran on to OUT/record: the
 # cluster, the Pods, and each worker's containerd CDI module and
 # dra-voip-node log, read from the VM at the Node's address; a node
-# whose VM does not answer is listed in skipped.txt and not read.
+# whose VM does not answer is listed in skipped.txt and not read. After
+# an install with g2 it also writes lib.sh's g2_record to OUT/record/g2.
 # preflight checks what a formal run needs of the host: STAGE matches
 # its SHA256SUMS, ~/dra-voip-remote/QUIET exists and no remote gate job
 # runs. Exit status 0, 2 for usage, 1 otherwise.
@@ -91,6 +93,7 @@ install() {
   [[ " $* " != *" hold-relay "* ]] || hold=1
   for opt in "$@"; do [[ $opt != blocks=* ]] || blocks=${opt#blocks=}; done
   log "install"
+  echo "$*" >"$out/install.txt"
   # shellcheck source=/dev/null
   . "$stage/images.env"
   # shellcheck disable=SC2153 # images.env sets NODE and NODE_FAULTS
@@ -136,18 +139,19 @@ install() {
 }
 
 record() {
-  local w ip
+  local w ip words
+  words=$(cat "$out/install.txt" 2>/dev/null) || true
   out=$out/record
   record_cluster
   k get pods -A -o json >"$out/pods.json"
   for w in worker-a worker-b; do
-    # record_cluster named a VM that does not answer. After D13's transfer
-    # Node worker-a is worker-c, so the Node gives the address.
+    # record_cluster named a VM that does not answer.
     if grep -q "^$w " "$out/skipped.txt" 2>/dev/null; then continue; fi
-    ip=$(k get node "$w" -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}')
+    ip=$(node_ip "$w")
     cdi_module "$ip" >"$out/containerd-$w.txt"
     node_log "$w" --all-containers >"$out/dra-voip-node-$w.log"
   done
+  [[ " $words " != *" g2 "* ]] || g2_record "$out/g2"
 }
 
 preflight() {

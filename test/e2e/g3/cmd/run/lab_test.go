@@ -304,6 +304,7 @@ esac
 			"\ncase \"$*\" in *dravoip@10.78.0.1[012]\\ *) exit 255 ;; esac\ncat >/dev/null\n",
 	})
 	out := t.TempDir()
+	labfake.WriteFiles(t, map[string]string{filepath.Join(out, "install.txt"): "hold-relay blocks=1\n"})
 	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "record", stage, out)
 	cmd.Env = append(os.Environ(), env...)
 	if b, err := cmd.CombinedOutput(); err != nil {
@@ -312,7 +313,7 @@ esac
 	if b, _ := os.ReadFile(filepath.Join(out, "record", "skipped.txt")); string(b) != "cp 10.78.0.10\nworker-b 10.78.0.12\n" {
 		t.Errorf("skipped.txt is %q, want cp and worker-b", b)
 	}
-	for f, want := range map[string]bool{"containerd-worker-a.txt": true, "containerd-worker-b.txt": false, "cluster.json": true} {
+	for f, want := range map[string]bool{"containerd-worker-a.txt": true, "containerd-worker-b.txt": false, "cluster.json": true, "g2": false} {
 		if _, err := os.Stat(filepath.Join(out, "record", f)); (err == nil) != want {
 			t.Errorf("record/%s: %v, want it there %v", f, err, want)
 		}
@@ -320,6 +321,100 @@ esac
 	b, _ := os.ReadFile(calls)
 	if n := strings.Count(string(b), "dravoip@10.78.0.13 -- sudo sh -s"); n != 2 {
 		t.Errorf("g3.sh record read worker-a's VM at 10.78.0.13 %d times, want 2 (settings and containerd):\n%s", n, b)
+	}
+}
+
+// g3.sh record after a g2 install also writes the G2 path's record, from
+// Kamailio's container, the API and each worker that answers: here
+// worker-a, whose Node has worker-c's address, and not worker-b. It
+// stops kubelet only after its last API read. A failed read fails the
+// record after the other reads.
+func TestLabRecordG2(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		restarts int
+		fail     string // a kubectl call that fails
+	}{
+		{"restarted", 1, ""},
+		{"failed read", 0, "get controlterms"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kubectl := "case \"$*\" in\n"
+			if tc.fail != "" {
+				kubectl += `*"` + tc.fail + `"*) exit 1 ;;` + "\n"
+			}
+			kubectl += `*"get node worker-a -o jsonpath"*) echo 10.78.0.13 ;;
+*"get node worker-b -o jsonpath"*) echo 10.78.0.12 ;;
+*"get nodes -o jsonpath"*) printf 'cp 10.78.0.10\nworker-a 10.78.0.13\nworker-b 10.78.0.12\n' ;;
+*kube-apiserver*) echo '{"items": [{"spec": {"containers": [{"command": ["kube-apiserver"]}]}}]}' ;;
+*"get node "*) echo '{"metadata": {"labels": {}}, "status": {}}' ;;
+*"-- cat /cfg/g2.cfg") echo cfg ;;
+*"-- cat /etc/kamailio/dra-voip/ua.list") echo ua ;;
+*"-- kamailio -c -f /cfg/g2.cfg") echo 'config file ok' >&2 ;;
+*"-c kamailio --previous") echo previous ;;
+*"-c kamailio") echo kamailio ;;
+*"-c executor") echo executor ;;
+*"get pods -n kamailio"*) echo '{"items": [{"status": {"containerStatuses": [{"name": "kamailio", "restartCount": ` + strconv.Itoa(tc.restarts) + `}]}}]}' ;;
+*"get relayepochs"*) echo '{"items": [{"spec": {"node": "worker-a", "claimUID": "u1"}}, {"spec": {"node": "worker-b", "claimUID": "u2"}}]}' ;;
+*"get setauthorities"*) echo sets ;;
+*"get controlterms"*) echo terms ;;
+*"-o name"*) echo pod/node ;;
+*) echo '{}' ;;
+esac
+`
+			env, calls := labfake.Lab(t, kubectl)
+			state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
+			bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
+			sum := fmt.Sprintf("%x", sha256.Sum256([]byte("db")))
+			labfake.WriteFiles(t, map[string]string{
+				filepath.Join(state, "builds", "b1", "build.json"): "{}",
+				filepath.Join(stage, "chart", "files", "g2.cfg"):   "cfg\n",
+				filepath.Join(bin, "ssh"): "#!/bin/sh\necho \"ssh $*\" >>" + calls + "\ncase \"$*\" in *dravoip@10.78.0.1[12]\\ *) exit 255 ;; esac\n" +
+					"case \"$*\" in *ng.journal) echo \"journal $*\" ;; *\"cat /var/lib/dra-voip/state.db\") printf db ;;\n" +
+					"*\"sha256sum /var/lib/dra-voip/state.db\") echo \"" + sum + "  /var/lib/dra-voip/state.db\" ;; esac\ncat >/dev/null\n",
+			})
+			out := t.TempDir()
+			labfake.WriteFiles(t, map[string]string{filepath.Join(out, "install.txt"): "g2 seed=7 blocks=1\n"})
+			cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "record", stage, out)
+			cmd.Env = append(os.Environ(), env...)
+			b, err := cmd.CombinedOutput()
+			if (err == nil) != (tc.fail == "") {
+				t.Errorf("g3.sh record: %v, want an error %v\n%s", err, tc.fail != "", b)
+			}
+			g2 := filepath.Join(out, "record", "g2")
+			want := map[string]string{
+				"kamailio/g2.cfg": "cfg\n", "kamailio/ua.list": "ua\n", "logs/kamailio-check.log": "config file ok\n",
+				"stage-g2.cfg.sha256": fmt.Sprintf("%x\n", sha256.Sum256([]byte("cfg"))), "logs/kamailio.log": "kamailio\n",
+				"logs/executor.log": "executor\n", "setauthorities.json": "sets\n", "relayepochs.json": "",
+				"journal-worker-a-u1.ng.journal": "journal -F none",
+				"state-worker-a.db":              "db", "state-worker-a.db.sha256": sum + "\n",
+			}
+			if tc.restarts > 0 {
+				want["logs/kamailio-previous.log"] = "previous\n"
+				want["controlterms.json"] = "terms\n"
+			}
+			for f, w := range want {
+				got, err := os.ReadFile(filepath.Join(g2, f))
+				if err != nil || !strings.HasPrefix(string(got), w) {
+					t.Errorf("record/g2/%s is %q (%v), want %q", f, got, err, w)
+				}
+			}
+			for _, f := range []string{"logs/kamailio-previous.log", "journal-worker-b-u2.ng.journal", "state-worker-b.db"} {
+				if _, err := os.Stat(filepath.Join(g2, f)); want[f] == "" && err == nil {
+					t.Errorf("record/g2/%s is there", f)
+				}
+			}
+			c, _ := os.ReadFile(calls)
+			if !strings.Contains(string(c), "dravoip@10.78.0.13 -- sudo cat /var/lib/dra-voip/journal/u1/ng.journal") {
+				t.Errorf("g3.sh record did not read u1's journal on worker-a's VM at 10.78.0.13:\n%s", c)
+			}
+			if n := strings.Count(string(c), "dravoip@10.78.0.12 "); n != 1 {
+				t.Errorf("g3.sh record reached worker-b's VM %d times, want once (its settings):\n%s", n, c)
+			}
+			if i, j := strings.LastIndex(string(c), "kubectl "), strings.Index(string(c), "systemctl stop kubelet"); j < i {
+				t.Errorf("g3.sh record stopped kubelet at byte %d, before its last kubectl call at %d:\n%s", j, i, c)
+			}
+		})
 	}
 }
 
@@ -557,10 +652,14 @@ esac
 			filepath.Join(bin, "ssh"):  "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + "\ncat >/dev/null\n" + ssh,
 			filepath.Join(bin, "helm"): "#!/bin/sh\necho \"helm $*\" >>" + calls + "\n",
 		})
-		cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), append([]string{"install", stage, t.TempDir()}, tc.opts...)...)
+		out := t.TempDir()
+		cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), append([]string{"install", stage, out}, tc.opts...)...)
 		cmd.Env = append(os.Environ(), env...)
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("g3.sh install %q: %v\n%s", tc.opts, err, b)
+		}
+		if b, _ := os.ReadFile(filepath.Join(out, "install.txt")); string(b) != strings.Join(tc.opts, " ")+"\n" {
+			t.Errorf("g3.sh install %q wrote install.txt %q", tc.opts, b)
 		}
 		b, _ := os.ReadFile(calls)
 		if !labfake.InOrder(string(b), tc.want) {
