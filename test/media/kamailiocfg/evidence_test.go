@@ -1299,7 +1299,7 @@ func TestG2ReclaimReleasesAnswers(t *testing.T) {
 		slices.Sort(got)
 		return got
 	}
-	want := []string{h + ":1:callee", h + ":2:callee", h + ":ks", h + ":t1", h + ":tc", "callset"}
+	want := []string{h + ":1:callee", h + ":1:ep-1:t1", h + ":2:callee", h + ":ks", h + ":tc", "callset"}
 	if got := keys(); !slices.Equal(got, want) {
 		t.Errorf("keys %q after the BYE, want %q", got, want)
 	}
@@ -1352,14 +1352,20 @@ func TestG2ReclaimKeepsMovedCall(t *testing.T) {
 }
 
 // wantAnswerState fails unless the answered call id still has its callset
-// and its ans keys tc 1 and t1: a missing tc reads to end-calls as a caller
-// told.
+// and its ans keys tc 1 and t1, the latter by its set and epoch: a missing tc
+// reads to end-calls as a caller told.
 func wantAnswerState(t *testing.T, k *g2, id string) {
 	t.Helper()
 	h := fmt.Sprintf("%x", md5.Sum([]byte(id)))
 	ans := k.dump("ans")
-	if _, ok := k.dump("callset")[h]; !ok || ans[h+":tc"] != "1" || ans[h+":t1"] == "" {
-		t.Errorf("%s: callset kept %t, tc %q, t1 %q; want callset, tc 1 and t1", id, ok, ans[h+":tc"], ans[h+":t1"])
+	cs, ok := k.dump("callset")[h]
+	f := strings.Split(cs, ":")
+	t1 := ""
+	if len(f) > 2 {
+		t1 = ans[h+":"+f[0]+":"+f[2]+":t1"]
+	}
+	if !ok || ans[h+":tc"] != "1" || t1 == "" {
+		t.Errorf("%s: callset %q kept %t, tc %q, t1 %q; want callset, tc 1 and t1", id, cs, ok, ans[h+":tc"], t1)
 	}
 }
 
@@ -1377,9 +1383,7 @@ func TestG2ReclaimKeepsReusedCallID(t *testing.T) {
 	c.send("BYE", "")
 	k.settled(id)
 	k.open(map[int]string{1: "1:1:claim-2:ep-2"})
-	// Another caller's INVITE, with its own branch and From tag, to a callee
-	// that answers under the same To tag: one under another is refused as a
-	// second tag while the earlier call's ans keys last.
+	// Another caller's INVITE, with its own branch and From tag.
 	if _, m := k.request("INVITE again", func(me string) string {
 		return strings.NewReplacer("branch=z9hG4bK-", "branch=z9hG4bK-again-", "tag=f-", "tag=g-").Replace(inviteRequest(me, id, "callee@"+u.addr, offer))
 	}); m.Status != 200 {
@@ -1395,6 +1399,31 @@ func TestG2ReclaimKeepsReusedCallID(t *testing.T) {
 		t.Fatalf("the delete of ep-1 for %s was not reclaimed", id)
 	}
 	wantAnswerState(t, k, id)
+}
+
+// A new call of a Call-ID whose earlier call's delete is not yet reclaimed
+// goes to another set, and its 2xx under another To tag reaches the caller.
+func TestG2CallIDReuseOtherSet(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1)+b.sock(2))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"})
+	const id = "reuse-other-set"
+	h := fmt.Sprintf("%x", md5.Sum([]byte(id)))
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial(id, offer, u)
+	first, _, _ := strings.Cut(k.dump("callset")[h], ":")
+	u.next(t, "ACK")
+	c.send("BYE", "")
+	k.settled(id)
+	other := newUA(t, "other", answerSDP)
+	if _, m := k.request("INVITE again", func(me string) string {
+		return strings.NewReplacer("branch=z9hG4bK-", "branch=z9hG4bK-again-", "tag=f-", "tag=g-").Replace(inviteRequest(me, id, "callee@"+other.addr, offer))
+	}); m.Status != 200 {
+		t.Fatalf("INVITE of the reused Call-ID answered under another To tag: final response %d, want 200", m.Status)
+	}
+	if set, _, _ := strings.Cut(k.dump("callset")[h], ":"); set == first {
+		t.Errorf("the new call is on set %s, the earlier call's", set)
+	}
 }
 
 // g2WithUsleep returns g2.cfg with cfgutils loaded, for a test's usleep.
