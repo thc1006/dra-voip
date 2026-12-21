@@ -221,7 +221,8 @@ g2_manifests() {
 }
 
 # g2_chart installs the chart with Kamailio, its executor, relays of
-# protocol 2 and dra-voip-node image $1, passing helm the rest.
+# protocol 2 and dra-voip-node image $1, passing helm the rest. The relays
+# run relay_image when it is set, else images.env's RELAY.
 g2_chart() {
   local ns
   g2_inventory -sets >"$out/sets.yaml"
@@ -233,7 +234,7 @@ g2_chart() {
     --set "images.controller=$(digest "$CONTROLLER" "$out/images-worker-a.txt")" \
     --set "images.executor=$(digest "$EXECUTOR" "$out/images-cp.txt")" \
     --set "images.postgres=$(digest "$POSTGRES" "$out/images-cp.txt")" \
-    --set "relay.image=$(digest "$RELAY" "$out/images-worker-a.txt")" \
+    --set "relay.image=$(digest "${relay_image:-$RELAY}" "$out/images-worker-a.txt")" \
     --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.30 "$out/images-worker-a.txt")" \
     --set kamailio.listen=10.77.0.10:5060 --set-file "kamailio.uaList=$out/ua.list" "${@:2}" >"$out/helm.txt"
 }
