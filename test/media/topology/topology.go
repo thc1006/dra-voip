@@ -36,6 +36,8 @@ type Relay struct {
 	SetID              int
 	NGPort             uint16
 	MediaMin, MediaMax uint16
+	// PodUID is the UID of the relay's Pod on the G2 path.
+	PodUID string `json:",omitempty"`
 }
 
 // InMedia reports whether a is one of r's media ports.

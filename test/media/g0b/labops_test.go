@@ -290,12 +290,18 @@ func TestLabOpsG2Images(t *testing.T) {
 	relay1 := pod("voip-ns1", "relay-1", "worker-a", "r1", [][2]string{{"install", relay}}, [][2]string{{"relay", relay}})
 	// Not the chart's: not checked.
 	dns := pod("kube-system", "coredns", "cp", "d1", nil, [][2]string{{"coredns", "registry.k8s.io/coredns@" + cfgOld}})
+	relay2 := strings.ReplaceAll(strings.ReplaceAll(relay1, "relay-1", "relay-2"), `"r1"`, `"r2"`)
+	// A relay is its RelayEpoch's Pod, whatever its name; a Pending relay
+	// has no epoch yet and is not checked.
+	relayA := strings.ReplaceAll(relay1, `"relay-1"`, `"relay-a"`)
+	pending := `{"metadata":{"name":"relay-1","namespace":"voip-ns2","uid":"p9"},"spec":{"containers":[{"name":"relay","image":"` + relay + `"}]},"status":{}}`
 	for _, tc := range []struct {
 		name, repo, kam string
 		pods            []string
 		want            []string
 	}{
-		{"stage's images", relay, cfgKam, []string{dns, kam, relay1, strings.ReplaceAll(strings.ReplaceAll(relay1, "relay-1", "relay-2"), `"r1"`, `"r2"`)}, nil},
+		{"stage's images", relay, cfgKam, []string{dns, kam, relay1, relay2}, nil},
+		{"relays by their epochs' Pods", relay, cfgKam, []string{kam, relayA, relay2, pending}, nil},
 		{"no relay-2", relay, cfgKam, []string{kam, relay1}, []string{"no Pod of relay relay-2"}},
 		{"another image", "localhost/dra-voip/voip-relay@" + cfgRelay, cfgKam, []string{kam, relay1}, []string{"relay-1/install runs image", "relay-1/relay runs image", "no Pod of relay relay-2"}},
 		{"Kamailio of another build", relay, cfgOld, []string{kam, relay1}, []string{"kamailio/kamailio runs config digest", "no Pod of relay relay-2"}},
@@ -313,7 +319,7 @@ func TestLabOpsG2Images(t *testing.T) {
 					uid = "r2"
 				}
 				c := map[string]string{"kamailio-0": "kamailio", "kamailio-1": "executor", "relay-1-0": "install", "relay-1-1": "relay",
-					"relay-2-0": "install", "relay-2-1": "relay"}[id]
+					"relay-2-0": "install", "relay-2-1": "relay", "relay-a-0": "install", "relay-a-1": "relay"}[id]
 				img := map[bool]string{true: tc.kam, false: cfgRelay}[id == "kamailio-0"]
 				return criJSON(id, uid, c, img), nil, true
 			case strings.HasPrefix(cmd, "sudo -n crictl inspecti -o json "+tc.kam):
@@ -325,6 +331,7 @@ func TestLabOpsG2Images(t *testing.T) {
 		}
 		d := testDeps(t, f)
 		d.G2, d.G2Images = true, []string{relay, exec}
+		d.Topology.Relays[0].PodUID, d.Topology.Relays[1].PodUID = "r1", "r2"
 		d.Build.Images = []lab.ImageRef{{Name: "kamailio", Ref: kamailiocfg.Image, ConfigDigest: cfgKam}}
 		var chart []string
 		for _, p := range (labOps{d}).checkImages(t.Context(), RunContext{RunID: testRunID, Dir: t.TempDir()}, m01) {
