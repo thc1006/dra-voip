@@ -234,7 +234,7 @@ func TestSocketModeAndOwner(t *testing.T) {
 // A connection accepted while Close runs is closed too, or Wait would
 // wait for its relay to hang up.
 func TestCloseWhileAccepting(t *testing.T) {
-	for i := range 50 {
+	for range 50 {
 		dir := t.TempDir()
 		s, err := Listen(dir, &fakeHandler{}, noChown)
 		if err != nil {
@@ -272,24 +272,13 @@ func TestCloseWhileAccepting(t *testing.T) {
 			})
 		}
 		<-dialed
-		done := make(chan struct{})
-		go func() {
-			_ = s.Close()
-			s.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Errorf("round %d: Wait still waiting after 5 s", i)
-		}
+		// No timer: under load Wait may be slow, and a Wait that hangs
+		// fails at the test timeout with every goroutine's stack.
+		_ = s.Close()
+		s.Wait()
 		close(stop)
 		wg.Wait()
 		_ = d.Close()
-		if t.Failed() {
-			<-done
-			return
-		}
 	}
 }
 
