@@ -1,0 +1,102 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package m04
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+
+	resourceapi "k8s.io/api/resource/v1"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/internal/plan"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+)
+
+// AddPlan returns the plan that gives record name of eos one block more,
+// g1.NextBlock's.
+func AddPlan(eos []v1alpha1.EndpointOwnership, name string) (plan.Output, error) {
+	i := slices.IndexFunc(eos, func(eo v1alpha1.EndpointOwnership) bool { return eo.Name == name })
+	if i < 0 || len(eos[i].Spec.Owners) == 0 {
+		return plan.Output{}, fmt.Errorf("no owned EndpointOwnership %s", name)
+	}
+	eo := eos[i]
+	next, err := g1.NextBlock(eo, eos)
+	return plan.Output{APIVersion: "plan.dra.voip/v1alpha1", Kind: "Plan", Records: []plan.OutputRecord{{Name: eo.Name,
+		NodeName: eo.Spec.Owners[len(eo.Spec.Owners)-1].NodeName, Realm: eo.Spec.Realm, LocalIP: eo.Spec.LocalIP,
+		IPFamily: eo.Spec.IPFamily, Blocks: append(slices.Clone(eo.Spec.Blocks), next)}}}, err
+}
+
+// Judge judges the run in dir: its precondition and every check, as
+// Verdict combines them. A file it cannot read makes the run INVALID.
+func Judge(dir string) (Result, []string) {
+	r, err := Read(dir)
+	var after v1alpha1.EndpointOwnershipList
+	var relay3 v1alpha1.RelayEpoch
+	var bqs v1alpha1.BlockQuarantineList
+	var before, now resourceapi.ResourceSliceList
+	err = errors.Join(err, g2.ReadJSON(dir, "after/endpointownerships.json", &after), g2.ReadJSON(dir, "relayepoch-3.json", &relay3),
+		g2.ReadJSON(dir, "blockquarantines.json", &bqs), g2.ReadJSON(dir, "before/resourceslices.json", &before),
+		g2.ReadJSON(dir, "after/resourceslices.json", &now))
+	file := func(name string) []byte {
+		b, ferr := os.ReadFile(filepath.Join(dir, name))
+		err = errors.Join(err, ferr)
+		return b
+	}
+	watch, werr := ReadWatch(file("eo-watch.jsonl"))
+	samples, serr := ReadSamples(file("samples.jsonl"))
+	counts, cerr := g2.ReadCounts(file("counts.txt"))
+	nodeLog := file(filepath.Join("summary", "node-"+r.Relay.Spec.Node+".log"))
+	callerA, calleeA := file("call-a/"+CallA.Caller+"/out/pjsua.log"), file("call-a/"+CallA.Callee+"/out/pjsua.log")
+	j3, jerr := journal.Records(filepath.Join(dir, "ng-relay-3.journal"))
+	block1, berr := g2.BlockOf(r.Inventory, r.Relay)
+	calls, _ := filepath.Glob(filepath.Join(dir, "call-n*"))
+	if err := errors.Join(err, werr, serr, cerr, jerr, berr); err != nil {
+		return Invalid, []string{"setup: " + err.Error()}
+	}
+	block2 := nextOf(after.Items, block1.Name)
+	av, ok := r.Available(block2.Name)
+	var available error
+	if !ok || block2.Name == "" {
+		available = fmt.Errorf("no block after %s in its record became Available after add-block", block1.Name)
+	}
+	return Verdict(r.Precondition(av), []Check{
+		{"m04-witness", Witness(watch, block1.KamailioSetID, block2.KamailioSetID, r.Relay.Spec.ClaimUID, r.Relay.Spec.Epoch)},
+		{"m04-not-held", NotHeld(nodeLog, r.Add, av, block1.Name, block2.Name, block1.KamailioSetID, bqs.Items)},
+		{"m04-available", errors.Join(available, Gained(before.Items, now.Items, block1.Name, block2.Name))},
+		{"m04-new-call", NewCall(calls, relay3, r.Journal, j3, block1, block2)},
+		{"m04-kept", errors.Join(Kept(samples, r.Add, av), Unmoved(callerA, calleeA, r.Add))},
+		{"m04-media", Media(filepath.Join(dir, "call-a"), counts, r.Add, av)},
+	})
+}
+
+// nextOf returns the block after block1 in its record of eos when it is
+// the record's last, or no block.
+func nextOf(eos []v1alpha1.EndpointOwnership, block1 string) v1alpha1.BlockEntry {
+	var next v1alpha1.BlockEntry
+	for _, eo := range eos {
+		if i := slices.IndexFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == block1 }); i >= 0 && len(eo.Spec.Blocks) == i+2 {
+			next = eo.Spec.Blocks[i+1]
+		}
+	}
+	return next
+}

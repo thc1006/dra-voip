@@ -1,0 +1,79 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Command m04 is the Go side of M04's kind driver, test/e2e/g2/m04/m04.sh:
+// plan prints the plan that adds a block to record NAME of the
+// EndpointOwnership list in FILE, and judge prints the verdict of the run
+// in DIR and its reasons, and exits 1 unless it passes.
+//
+//	m04 plan FILE NAME
+//	m04 judge DIR
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g2/m04"
+)
+
+const usage = "usage: m04 plan FILE NAME | m04 judge DIR"
+
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+func run(args []string, stdout, stderr io.Writer) int {
+	switch {
+	case len(args) == 3 && args[0] == "plan":
+		if err := printPlan(stdout, args[1], args[2]); err != nil {
+			_, _ = fmt.Fprintf(stderr, "m04: %v\n", err)
+			return 1
+		}
+		return 0
+	case len(args) == 2 && args[0] == "judge":
+		result, reasons := m04.Judge(args[1])
+		_, _ = fmt.Fprintln(stdout, result)
+		for _, r := range reasons {
+			_, _ = fmt.Fprintln(stdout, r)
+		}
+		if result != m04.Pass {
+			return 1
+		}
+		return 0
+	}
+	_, _ = fmt.Fprintln(stderr, usage)
+	return 2
+}
+
+// printPlan writes to w the plan that adds a block to record name of the
+// list in file.
+func printPlan(w io.Writer, file, name string) error {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	var eos v1alpha1.EndpointOwnershipList
+	if err := json.Unmarshal(b, &eos); err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	p, err := m04.AddPlan(eos.Items, name)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(w).Encode(p)
+}
