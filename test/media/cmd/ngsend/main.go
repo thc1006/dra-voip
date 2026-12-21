@@ -118,12 +118,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = fmt.Errorf("timeout %v", *timeout)
 	case f.NArg() > 0:
 		err = fmt.Errorf("unexpected %q", f.Args())
+	case *tmpl != "" && (*ng != "" || *file != "" || *replay != ""):
+		err = errors.New("-template with -ng, -requests or -replay")
 	case *tmpl != "":
 		var other ids.EpochID
 		if *tmpl != "ng02" || *otherClaim == "" {
 			err = fmt.Errorf("template %q with -other-claim %q", *tmpl, *otherClaim)
 		} else if ep, err = ids.ParseEpochID(*epoch); err == nil {
 			other, err = ids.ParseEpochID(*otherEpoch)
+		}
+		if err == nil && other == ep {
+			err = errors.New("-other-epoch is -epoch")
 		}
 		b := make([]byte, 4)
 		_, _ = rand.Read(b) // never fails
