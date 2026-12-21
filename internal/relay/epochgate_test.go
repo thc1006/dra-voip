@@ -1248,7 +1248,7 @@ func TestEpochGateAdmissionClosed(t *testing.T) {
 		t.Fatalf("first call: reply %q", reply)
 	}
 	receive(t, got)
-	if n := eg.closeAdmission(); n != 1 {
+	if n, _ := eg.closeAdmission(); n != 1 {
 		t.Errorf("closeAdmission() = %d, want the first cookie's 1", n)
 	}
 	second := withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")

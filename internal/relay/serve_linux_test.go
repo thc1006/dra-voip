@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -833,7 +834,8 @@ func TestDrainClosesAdmission(t *testing.T) {
 			if line != drainingLine {
 				t.Fatalf("request %q, %v; want ReportDraining", line, err)
 			}
-			if closed := `msg="admission closed" epoch=` + epoch + " sent=" + strconv.Itoa(sent) + " waited="; !strings.Contains(log.String(), closed) {
+			closed := regexp.MustCompile(`msg="admission closed" epoch=` + epoch + " sent=" + strconv.Itoa(sent) + ` waited=\S+ at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z\n`)
+			if !closed.MatchString(log.String()) {
 				t.Errorf("log without %q:\n%s", closed, log.String())
 			}
 			if reply := ask(t, k, g, string(encodeNG("k2", second))); reply != want {
