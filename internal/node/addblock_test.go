@@ -162,6 +162,34 @@ func TestAddBlockWitnessDialogCanceled(t *testing.T) {
 	}
 }
 
+// A BlockQuarantine that cannot be created once the new block is stored
+// Quarantined comes from a later sync, and the block is not relaxed
+// even when the next witness shows no dialog.
+func TestAddBlockWitnessDialogBQLater(t *testing.T) {
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	name := endpoint.DeviceName(b)
+	tn.api.eo.Spec = eo.Spec
+	tn.api.counts = []v1alpha1.WitnessCount{{SetID: eo.Spec.Blocks[1].KamailioSetID, ClaimUID: "claim-x", Epoch: ids.EpochID{9}.String(),
+		Dialogs: 1, Established: 1}}
+	tn.bqs.err = errors.New("etcdserver: request timed out")
+	if err := tn.AddBlocks(context.Background()); err == nil {
+		t.Fatal("AddBlocks added a block the witness shows a call on")
+	}
+	if got, ok := tn.stored(t, name); !ok || got.State != "Quarantined" || len(tn.bqs.objs) != 0 {
+		t.Fatalf("block %+v, stored %v, %d BlockQuarantines; want Quarantined without one yet", got, ok, len(tn.bqs.objs))
+	}
+	tn.bqs.err, tn.api.counts = nil, nil
+	gen := tn.api.eo.Status.Generation
+	if err := errors.Join(tn.SyncBlockQuarantines(context.Background()), tn.AddBlocks(context.Background())); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := tn.stored(t, name); got.State != "Quarantined" || len(tn.bqs.objs) != 1 || tn.api.eo.Status.Generation != gen {
+		t.Errorf("block %s, %d BlockQuarantines, generation %d; want Quarantined with 1 and no relaxation", got.State, len(tn.bqs.objs),
+			tn.api.eo.Status.Generation)
+	}
+}
+
 // localGen reads the local generation of tn's record.
 func (tn *testNode) localGen(t *testing.T) uint64 {
 	t.Helper()
