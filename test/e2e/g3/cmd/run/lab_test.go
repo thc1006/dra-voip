@@ -840,10 +840,11 @@ func TestLabDryRunD03(t *testing.T) {
 	}
 }
 
-// K05, NG08 and K06 run on the G2 path with g2path.sh's relays and two
-// blocks on each worker, as on kind, so K06's scratch-1 finds worker-b's
-// second block free; K06's override runs through k05.sh and its second
-// start through k06.sh.
+// L5's rows run on the G2 path with g2path.sh's relays and two blocks on
+// each worker, as on kind, so K06's and F06's scratch-1 finds worker-b's
+// second block free and M17 a free block on relay-1's node; M17 holds its
+// relay without a start deadline. Each variant runs its own driver and
+// setting.
 func TestLabDryRunL5Rows(t *testing.T) {
 	for id, tc := range map[string]struct {
 		install  string
