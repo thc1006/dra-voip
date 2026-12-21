@@ -52,6 +52,33 @@ func CheckTone(samples []int16, want, other float64, amplitude int) error {
 	return nil
 }
 
+// CheckToneStart looks at the first 3 s of a recording, 20 ms at a time,
+// for the peer's tone, want, against CheckTone's floor scaled to 20 ms.
+// At most 5 of the 150 stretches may fall under it. Media the relay sends
+// to an address it has not learned, such as the inside address of a UA
+// behind a NAT, leaves the start quiet. A smoke bound, as CheckTone's.
+func CheckToneStart(samples []int16, want float64, amplitude int) error {
+	const frame, frames, quietMax = sampleRate / 50, 150, 5
+	if len(samples) < frame*frames {
+		return fmt.Errorf("%d samples, less than 3 s", len(samples))
+	}
+	floor := float64(amplitude) * frame / 2 / 10
+	quiet := 0
+	x := make([]float64, frame)
+	for i := range frames {
+		for j, v := range samples[i*frame : (i+1)*frame] {
+			x[j] = float64(v)
+		}
+		if !(tone.Magnitude(x, want, sampleRate, tone.Rect) >= floor) {
+			quiet++
+		}
+	}
+	if quiet > quietMax {
+		return fmt.Errorf("%g Hz under the floor in %d of the first %d stretches of 20 ms", want, quiet, frames)
+	}
+	return nil
+}
+
 // withoutMarker returns the second s without the MarkerSamples that differ
 // most from the fit of want. The tone has whole cycles in a second, so the
 // span may wrap around, and the rest stays one stretch of tone.

@@ -32,7 +32,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/rtp"
+	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
 // natWait bounds the wait for the NAT's first datagram of a flow; a
@@ -136,7 +138,22 @@ func AnalyzeNAT(dir string, t topology.Topology, c Call, m nat.Mode) []Check {
 			checks[i].Err = errors.Join(checks[i].Err, fmt.Errorf("%d datagrams between %s and %s", direct, n.Outside, callee.IP))
 		}
 	}
+	checks = append(checks, toneStartCheck(dir, t, c))
 	return append(checks, read, mapping, returnCheck(behind, c, unmapped, inside))
+}
+
+// toneStartCheck checks the first 3 s of caller c's recording for the
+// callee's tone.
+func toneStartCheck(dir string, t topology.Topology, c Call) Check {
+	_, callee, err := c.check(t)
+	var s []int16
+	if err == nil {
+		_, s, err = wav.Read(filepath.Join(dir, c.Caller, "out/rec.wav"))
+	}
+	if err == nil {
+		err = CheckToneStart(s, tone.Frequencies[callee.Tone], ToneAmplitude)
+	}
+	return Check{Name: c.Caller + " tone start", Err: err}
 }
 
 // returnCheck checks the RTP that reached caller c inside the NAT, from
