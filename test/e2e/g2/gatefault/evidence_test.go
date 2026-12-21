@@ -56,8 +56,9 @@ func TestReadHold(t *testing.T) {
 func TestReadClosed(t *testing.T) {
 	const epoch = "4f0c2a9d1e7b3c5a8d6e2f1a0b9c8d7e"
 	log := `time=2026-12-18T10:00:00.1Z level=INFO msg="drain requested" epoch=` + epoch + `
-time=2026-12-18T10:00:00.2Z level=INFO msg="admission closed" epoch=ffff sent=9 waited=1ms
 time=2026-12-18T10:00:00.3Z level=INFO msg="admission closed" epoch=` + epoch + ` sent=3 waited=51.2ms
+time=2026-12-18T10:00:00.4Z level=INFO msg="admission closed" epoch=ffff sent=9 waited=1ms
+time=2026-12-18T10:00:00.5Z level=INFO msg="drain requested" epoch=ffff
 `
 	got, err := readClosed([]byte(log), epoch)
 	want := closed{requested: time.Date(2026, 12, 18, 10, 0, 0, 1e8, time.UTC), at: time.Date(2026, 12, 18, 10, 0, 0, 3e8, time.UTC),

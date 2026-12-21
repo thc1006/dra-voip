@@ -57,6 +57,9 @@ func TestM17(t *testing.T) {
 		{"no listening line", "INVALID", "no listening line", func(r *Replaced) { r.Squatter = "" }},
 		{"another pid listens", "INVALID", "pid 999", func(r *Replaced) { r.Listing = strings.ReplaceAll(r.Listing, "999", "998") }},
 		{"another port", "INVALID", "port 2223", func(r *Replaced) { r.Listing = strings.ReplaceAll(r.Listing, "2223", "2224") }},
+		{"connected, not listening", "INVALID", "no LISTEN line", func(r *Replaced) {
+			r.Listing = "ESTAB 0 0 127.0.0.1:2223 127.0.0.1:2299 users:((\"perl\",pid=999,fd=3))\n"
+		}},
 		{"helper timed out", "INVALID", "timed out", func(r *Replaced) { r.Hold[4].what = "timeout listening" }},
 		{"nothing written", "INVALID", "wrote nothing", func(r *Replaced) { r.Segments[3].Payload = nil }},
 		{"accepted", "FAIL", "got a connection", func(r *Replaced) {

@@ -107,6 +107,7 @@ func TestM10(t *testing.T) {
 		{"A's delete warned", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].Warning = true }},
 		{"refused before the release", "FAIL", "after the release", func(l *Late) { l.Gate[3].At = t0.Add(2400 * time.Millisecond) }},
 		{"hit at the cutoff", "INVALID", "not in that order", func(l *Late) { l.Hold[0].at = l.Closed.at }},
+		{"hold without the hit", "INVALID", "not in that order", func(l *Late) { l.Hold = l.Hold[1:] }},
 		{"drained first", "FAIL", "drained at", func(l *Late) { l.Drained = t0.Add(2550 * time.Millisecond) }},
 		{"no hit", "INVALID", "fault-hits.log has []", func(l *Late) { l.Hits = nil; forwarded(l) }},
 	} {
