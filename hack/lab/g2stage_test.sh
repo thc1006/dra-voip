@@ -31,6 +31,8 @@ fail() {
 C=$T/clone
 mkdir -p "$C/hack/lab" "$C/deployments/helm/dra-voip" "$T/bin"
 cp "$root/hack/lab/g2stage.sh" "$C/hack/lab/"
+mkdir -p "$C/test/e2e/g2"
+cp "$root/test/e2e/g2/gatefault-image.sh" "$C/test/e2e/g2/"
 for f in g2path lib d11; do echo "echo $f" >"$C/hack/lab/$f.sh"; done
 mkdir -p "$C/test/e2e/g1/cmd/observer"
 echo '[Unit]' >"$C/test/e2e/g1/cmd/observer/dra-voip-observer.service"
@@ -56,7 +58,8 @@ mkdir -p _output/lab/bin
 for b in g0run labctl probe resp; do echo "$b" >"_output/lab/bin/$b"; done
 SH
 # go build writes each package's path to its binary, in -o's directory or
-# file; go version prints the build tags.
+# file; go version prints the build tags, and for voip-relay the commit
+# that gatefault-image.sh wants.
 cat >"$T/bin/go" <<'SH'
 #!/bin/bash
 echo "go CGO_ENABLED=${CGO_ENABLED:-} $*" >>"$GO_LOG"
@@ -65,7 +68,9 @@ build)
   while [[ $1 != -o ]]; do shift; done
   o=$2
   for p in "${@:3}"; do if [[ $o == */ ]]; then echo "$p" >"$o/${p##*/}"; else echo "$p" >"$o"; fi; done ;;
-version) echo "build -tags=dravoip_faults" ;;
+version)
+  echo "build -tags=dravoip_faults"
+  [[ $3 != voip-relay ]] || printf '\tbuild\tvcs.revision=%s\n\tbuild\tvcs.modified=false\n' "$(git rev-parse HEAD)" ;;
 *) exit 1 ;;
 esac
 SH
@@ -114,6 +119,16 @@ grep -q '^go CGO_ENABLED=0 build -tags dravoip_faults -trimpath -o .* ./cmd/dra-
 [[ $(head -1 "$C/_output/g2stage-faults/Containerfile") == "FROM localhost/dra-voip/dra-voip-node:abc" ]] ||
   fail "the faults image is not on NODE: $(cat "$C/_output/g2stage-faults/Containerfile")"
 grep -q 'podman build .*-t localhost/dra-voip/dra-voip-node:faults' "$T/podman.log" || fail "no faults image: $(cat "$T/podman.log")"
+# The relay's fault build, as gatefault-image.sh makes it for the gate
+# fault cases on kind, with its binary and sbom.txt for their judge.
+relayf=localhost/dra-voip/voip-relay-faults:$(git -C "$C" rev-parse HEAD | cut -c1-12)
+grep -qx "RELAY_FAULTS=$relayf" "$S/images.env" || fail "images.env: $(cat "$S/images.env")"
+[[ $(cat "$S/images/voip-relay-faults.oci.tar" 2>/dev/null) == "$relayf" ]] || fail "no relay faults archive of $relayf"
+grep -q '^go CGO_ENABLED=0 build -tags dravoip_faults -trimpath -o .* ./cmd/voip-relay$' "$T/go.log" || fail "no relay fault build: $(cat "$T/go.log")"
+grep -q "podman build -q -t $relayf -f - .*" "$T/podman.log" || fail "no relay faults image: $(cat "$T/podman.log")"
+if ! { [[ $(cat "$S/relay-faults/voip-relay" 2>/dev/null) == ./cmd/voip-relay ]] && grep -q vcs.revision "$S/relay-faults/sbom.txt"; }; then
+  fail "the stage has not the relay fault build's voip-relay and sbom.txt"
+fi
 grep -q 'podman untag localhost/dra-voip/postgres:17.12-alpine' "$T/podman.log" || fail "the postgres tag stays: $(cat "$T/podman.log")"
 # SHA256SUMS lists every file but itself, and holds.
 (cd "$S" && sha256sum --quiet -c SHA256SUMS) || fail "SHA256SUMS does not hold"
