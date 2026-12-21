@@ -18,6 +18,7 @@ package gatefault
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -196,5 +197,43 @@ capture_stop c.txt`
 	if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 		t.Errorf("tcpdump %d runs after capture_stop", pid)
+	}
+}
+
+// A run that exits while the squatter still waits for the helper's gone
+// file stops it on the node.
+func TestSquatterStoppedOnExit(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+trap drv_exit EXIT
+node_sh() { bash -c "$2"; }
+worker=w uid=u1 backend=2223
+squatter
+for _ in {1..50}; do [[ -s $out/squatter.log ]] && break; sleep 0.1; done
+fail "an early way out"`
+	if b, err := exec.Command("bash", "-c", script, "squatter", repo, out).CombinedOutput(); err == nil || !strings.Contains(string(b), "an early way out") {
+		t.Fatalf("driver = %v, want the fail:\n%s", err, b)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "squatter.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	if _, err := fmt.Sscanf(string(b), "# pid %d", &pid); err != nil {
+		t.Fatalf("squatter.log %q: %v", b, err)
+	}
+	tick, deadline := time.NewTicker(10*time.Millisecond), time.After(5*time.Second)
+	defer tick.Stop()
+	for !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		select {
+		case <-deadline:
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("the squatter %d still waits after the driver exited", pid)
+		case <-tick.C:
+		}
 	}
 }
