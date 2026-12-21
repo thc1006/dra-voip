@@ -16,7 +16,8 @@
 
 # Usage: test/e2e/g3/b02_test.sh
 #
-# Checks the end of test/e2e/g3/b02.sh: expansion and last_look.
+# Checks the end of test/e2e/g3/b02.sh and b02kubevoip.sh: expansion
+# and last_look.
 # Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
@@ -64,6 +65,8 @@ driver() {
 }
 
 driver b02.sh '{"accepted": "a", "allocated": "b", "ready": "c"}' '{"accepted": "a", "allocated": "b"}'
+driver b02kubevoip.sh '{"accepted": "a", "allocated": "b", "serving": "c", "ready": "d"}' \
+  '{"accepted": "a", "allocated": "b", "ready": "d"}'
 
 if ((fails)); then
   echo "b02_test: $fails of $((fails + passes)) checks failed" >&2
