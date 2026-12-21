@@ -885,16 +885,18 @@ func TestRefuseStepNotStarted(t *testing.T) {
 	}
 }
 
-func TestRefusalAfterStop(t *testing.T) {
+// refusingCallee runs a callee whose refuse step holds a 488 for a
+// second, and sends it a call and a re-INVITE re. It returns the caller's
+// next and send, re, and the callee's out dir, stop and result.
+func refusingCallee(t *testing.T) (next func(func(Msg) bool) Msg, send func(Msg), re Msg, out string, stop context.CancelFunc, done chan error) {
 	a, sip, rtpB, out := UA{listen(t), io.Discard}, listen(t), listen(t), t.TempDir()
 	callee := Call{User: "ua-b", Proxy: a.Conn.LocalAddr().(*net.UDPAddr).AddrPort(), Play: playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 60},
 		Steps: []Step{{ID: "refuse", Action: "refuse", Code: 488, Delay: time.Second}}}
 	ctx, stop := context.WithCancel(t.Context())
-	done := make(chan error, 1)
+	done = make(chan error, 1)
 	go func() { done <- callee.run(ctx, sip, rtpB, out) }()
 	b := sip.LocalAddr().(*net.UDPAddr)
-	// next returns the next message that want takes.
-	next := func(want func(Msg) bool) Msg {
+	next = func(want func(Msg) bool) Msg {
 		t.Helper()
 		m, _, err := a.Recv(30*time.Second, want)
 		if err != nil {
@@ -902,7 +904,7 @@ func TestRefusalAfterStop(t *testing.T) {
 		}
 		return m
 	}
-	send := func(m Msg) {
+	send = func(m Msg) {
 		t.Helper()
 		if err := a.Send(m, b); err != nil {
 			t.Fatal(err)
@@ -913,12 +915,17 @@ func TestRefusalAfterStop(t *testing.T) {
 	send(inv)
 	d := uacDialog(inv, next(Is("INVITE", true)))
 	send(d.ack(1, "z9hG4bKa"))
-	re := d.request("INVITE", "z9hG4bKr")
+	re = d.request("INVITE", "z9hG4bKr")
 	re.Body = SDP("127.0.0.1")
 	send(re)
 	waitFor(t, "re-INVITE at the callee", func() bool {
 		return strings.Contains(strings.Join(fileLines(t, filepath.Join(out, "sip.log")), "\n"), "(2 INVITE)")
 	})
+	return next, send, re, out, stop, done
+}
+
+func TestRefusalAfterStop(t *testing.T) {
+	next, send, _, out, stop, done := refusingCallee(t)
 	stop()
 	// The callee's BYE waits for its answer while the refusal is held,
 	// and after it: Timer E sends the BYE again.
@@ -933,7 +940,39 @@ func TestRefusalAfterStop(t *testing.T) {
 	}
 }
 
+func TestCancelHeldRefusal(t *testing.T) {
+	next, send, re, out, stop, done := refusingCallee(t)
+	defer stop()
+	at := time.Now()
+	send(cancel(re))
+	if got := next(Is("CANCEL", true)); got.Start != "SIP/2.0 200 OK" {
+		t.Errorf("CANCEL answered %q, want 200", got.Start)
+	}
+	got := next(Is("INVITE", true))
+	if got.Start != "SIP/2.0 487 Request Terminated" {
+		t.Errorf("re-INVITE answered %q after its CANCEL, want 487", got.Start)
+	}
+	send(sameTxn(re, "ACK", got.Get("to")))
+	// A copy of the failed step's BYE, from after the held 488's time.
+	bye := next(func(m Msg) bool { return Is("BYE", false)(m) && time.Since(at) > 1200*time.Millisecond })
+	send(Reply(bye, "200 OK", "", "", ""))
+	err := <-done
+	if got := steps(t, out); err == nil || len(got) != 1 || got[0].Result != "canceled" {
+		t.Errorf("run = %v, steps %+v; want the refuse step canceled", err, got)
+	}
+	var answers []string
+	for _, l := range fileLines(t, filepath.Join(out, "sip.log")) {
+		if _, s, _ := strings.Cut(l, " send "); strings.HasSuffix(s, "(2 INVITE)") || s == " ()" {
+			answers = append(answers, s)
+		}
+	}
+	if !slices.Equal(answers, []string{"SIP/2.0 487 Request Terminated (2 INVITE)"}) {
+		t.Errorf("the callee sent %q to the re-INVITE, want only the 487", answers)
+	}
+}
+
 func TestAnswerStep(t *testing.T) {
+	const calleeT1 = 20 * time.Millisecond
 	// start runs a callee whose answer step waits for a file, and returns
 	// the caller's UA, the callee's address, its out dir, the file and its
 	// stop and result.
@@ -941,7 +980,7 @@ func TestAnswerStep(t *testing.T) {
 		a, sip, rtp, out := UA{listen(t), io.Discard}, listen(t), listen(t), t.TempDir()
 		file := filepath.Join(t.TempDir(), "answer")
 		callee := Call{User: "ua-b", Proxy: a.Conn.LocalAddr().(*net.UDPAddr).AddrPort(), Play: playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 60},
-			Steps: []Step{{ID: "answer", File: file, Timeout: 30 * time.Second, Action: "answer"}}}
+			Steps: []Step{{ID: "answer", File: file, Timeout: 30 * time.Second, Action: "answer"}}, t1: calleeT1}
 		ctx, stop := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- callee.run(ctx, sip, rtp, out) }()
@@ -978,6 +1017,23 @@ func TestAnswerStep(t *testing.T) {
 	if err := a.Send(d.ack(1, "z9hG4bKa"), b); err != nil {
 		t.Fatal(err)
 	}
+	// A CANCEL that crosses the 200 changes nothing; 64*T1 after the 200
+	// the transaction has ended.
+	var answers []string
+	waitFor(t, "a 481 to a CANCEL after the 200", func() bool {
+		if err := a.Send(cancel(inv), b); err != nil {
+			t.Fatal(err)
+		}
+		m, _, err := a.Recv(30*time.Second, Is("CANCEL", true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		answers = append(answers, m.Start)
+		return m.Start == "SIP/2.0 481 Call/Transaction Does Not Exist"
+	})
+	if answers[0] != "SIP/2.0 200 OK" || time.Since(at) < 64*calleeT1 {
+		t.Errorf("CANCELs after the 200 answered %q, the last %v after the file; want a 200 first, and a 481 only after %v", answers, time.Since(at), 64*calleeT1)
+	}
 	stop()
 	bye, _, err := a.Recv(30*time.Second, Is("BYE", false))
 	if err != nil {
@@ -996,6 +1052,30 @@ func TestAnswerStep(t *testing.T) {
 	stop()
 	if m, _, err := a.Recv(30*time.Second, Is("INVITE", true)); err != nil || m.Start != "SIP/2.0 480 Temporarily Unavailable" {
 		t.Errorf("after the stop: %q, %v; want a 480", m.Start, err)
+	}
+	if err, got := <-done, steps(t, out); err == nil || err.Error() != "0 of 1 steps met" || len(got) != 0 {
+		t.Errorf("run = %v, steps %+v; want 0 of 1 steps met, none begun", err, got)
+	}
+
+	// A CANCEL of the ringing INVITE gets a 200, and the INVITE a 487; one
+	// of another transaction gets a 481.
+	a, b, out, _, stop, done = start()
+	defer stop()
+	inv = invite(a, b)
+	for _, c := range []struct {
+		branch, want string
+	}{{"z9hG4bKx", "SIP/2.0 481 Call/Transaction Does Not Exist"}, {"z9hG4bKi", "SIP/2.0 200 OK"}} {
+		m := cancel(inv)
+		m.Hdrs = append(slices.DeleteFunc(m.Hdrs, func(h [2]string) bool { return h[0] == "via" }), [2]string{"via", "SIP/2.0/UDP " + a.Conn.LocalAddr().String() + ";branch=" + c.branch})
+		if err := a.Send(m, b); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, err := a.Recv(30*time.Second, Is("CANCEL", true)); err != nil || got.Start != c.want {
+			t.Errorf("CANCEL on branch %s answered %q, %v; want %q", c.branch, got.Start, err, c.want)
+		}
+	}
+	if m, _, err := a.Recv(30*time.Second, Is("INVITE", true)); err != nil || m.Start != "SIP/2.0 487 Request Terminated" {
+		t.Errorf("after the CANCEL: %q, %v; want a 487", m.Start, err)
 	}
 	if err, got := <-done, steps(t, out); err == nil || err.Error() != "0 of 1 steps met" || len(got) != 0 {
 		t.Errorf("run = %v, steps %+v; want 0 of 1 steps met, none begun", err, got)

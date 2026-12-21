@@ -49,7 +49,8 @@ gets in any case, with the 200 held until an answer step if the script
 starts with one. It stops when the call ends; on SIGTERM or SIGINT it
 ends the call with a BYE first, or with a CANCEL once its INVITE has a
 provisional response. An INVITE with none ends 32 s after it was sent.
-An INVITE it got whose 200 is still held gets a 480.
+An INVITE it got whose 200 is still held gets a 480, or a 487 when the
+caller cancels it.
 It writes sip.log, steps.jsonl, rtp-out.tsv, rtp-in.tsv and recv.wav into
 DIR, and exit-status last.
 Exit status: 0 when every step was met, 1 when one was not, 2 for a

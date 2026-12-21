@@ -104,7 +104,8 @@ type runner struct {
 // run runs c on the sockets sip and rtp until its call ends. When ctx ends
 // or a step fails, a BYE ends the call, or a CANCEL once our first INVITE
 // has a provisional response; with none, Timer B ends the INVITE. A first
-// INVITE whose 200 an answer step still holds gets a 480 instead. It
+// INVITE whose 200 an answer step still holds gets a 480 instead, or a
+// 487 when its caller cancels it. It
 // writes sip.log, rtp-out.tsv, rtp-in.tsv, recv.wav and steps.jsonl into
 // out, and fails when a step did.
 func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err error) {
@@ -312,6 +313,8 @@ func (r *runner) take(m Msg, from *net.UDPAddr) {
 		if r.server != nil {
 			r.server.take(m)
 		}
+	case "CANCEL":
+		r.canceled(m, from)
 	case "BYE":
 		if r.dlg == nil || m.Get("call-id") != r.dlg.callID {
 			return
@@ -478,6 +481,33 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 	r.answered(m.Body)
 	r.server.respond(ok, now)
 	_ = r.ua.Send(ok, from)
+}
+
+// canceled answers a CANCEL (RFC 3261 section 9.2). The 487 to an INVITE
+// whose answer a step holds ends that step, and r when it was the first.
+func (r *runner) canceled(m Msg, from *net.UDPAddr) {
+	var ok bool
+	var toCancel, toInvite Msg
+	if r.server != nil {
+		_, tag, _ := strings.Cut(r.dlg.local, ";tag=")
+		ok, toCancel, toInvite = r.server.cancel(m, tag, time.Now())
+	}
+	if !ok {
+		_ = r.ua.Send(Reply(m, "481 Call/Transaction Does Not Exist", "", "", ""), from)
+		return
+	}
+	_ = r.ua.Send(toCancel, from)
+	if toInvite.Start == "" {
+		return
+	}
+	if strings.HasPrefix(r.server.held.Start, "SIP/2.0 2") {
+		r.ending, r.done = true, true
+	}
+	r.server.held, r.refuse = Msg{}, time.Time{}
+	_ = r.ua.Send(toInvite, r.peer)
+	if r.running {
+		r.end("canceled", false)
+	}
 }
 
 // answered sets the media by the peer's SDP sdp, which pairs with our

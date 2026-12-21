@@ -50,6 +50,9 @@ func TestCancelGets487(t *testing.T) {
 	if ok, toCancel, toInvite := s.cancel(cancelMsg, "2", t0.Add(time.Second)); !ok || toCancel.Start != "SIP/2.0 200 OK" || toInvite.Start != "" {
 		t.Errorf("CANCEL after the 200: taken %v, answered %q, INVITE answered %q; want only the 200 to the CANCEL", ok, toCancel.Start, toInvite.Start)
 	}
+	if ok, _, _ := s.cancel(cancelMsg, "2", t0.Add(64*t1)); ok {
+		t.Error("a CANCEL 64*T1 after the 200 was taken")
+	}
 }
 
 func TestRefuseReinvite(t *testing.T) {

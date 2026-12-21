@@ -36,9 +36,10 @@ func refusal(req Msg, code int, tag string) (Msg, error) {
 
 // cancel answers the CANCEL c when it cancels s's INVITE (RFC 3261
 // section 9.2): a 200 to c, and when s has sent no final response yet, a
-// 487 to the INVITE, which s then sends again until its ACK.
+// 487 to the INVITE, which s then sends again until its ACK. s ends 64*T1
+// after its final response, as Timer L of RFC 6026 ends a 2xx's.
 func (s *serverTxn) cancel(c Msg, tag string, now time.Time) (ok bool, toCancel, toInvite Msg) {
-	if branch(c) != branch(s.req) || cseqMethod(c) != "CANCEL" {
+	if branch(c) != branch(s.req) || cseqMethod(c) != "CANCEL" || !s.end.IsZero() && !now.Before(s.end) {
 		return false, Msg{}, Msg{}
 	}
 	if s.end.IsZero() {
