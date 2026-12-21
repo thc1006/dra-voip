@@ -110,6 +110,8 @@ func TestM16(t *testing.T) {
 		{"reply not ok", "INVALID", "not ok", func(l *Lost) { l.Backend[1].Messages[0].Value["result"] = "error" }},
 		{"other cause", "INVALID", "not its backend deadline", func(l *Lost) { l.Journal[3].Result = "rtpengine exited: signal: killed" }},
 		{"gate did not end", "FAIL", "did not end", func(l *Lost) { l.Journal, l.Relay.State.Terminated = l.Journal[:3], nil }},
+		{"no termination record", "FAIL", "does not end in a termination record", func(l *Lost) { l.Journal = l.Journal[:3] }},
+		{"container not ended", "FAIL", "R's relay container did not end", func(l *Lost) { l.Relay.State.Terminated = nil }},
 		{"ended late", "FAIL", "more than 6s after", func(l *Lost) { l.Relay.State.Terminated.FinishedAt = metav1.NewTime(t0.Add(7 * time.Second)) }},
 		{"no unknown", "FAIL", "Unknown for x1: false", func(l *Lost) { l.Journal[1].Kind = journal.NotSent }},
 		{"reply journaled", "FAIL", "Reply for x1: true", func(l *Lost) { l.Journal[1].Kind = journal.Reply }},
@@ -118,6 +120,15 @@ func TestM16(t *testing.T) {
 			l.Journal = append(l.Journal, journal.Record{Seq: 5, Kind: journal.Request, CallID: "x2"})
 		}},
 		{"no quarantine", "FAIL", "no BlockQuarantine", func(l *Lost) { l.Quarantines = nil }},
+		{"quarantine on another node", "FAIL", "no BlockQuarantine", func(l *Lost) { l.Quarantines[0].Spec.Node = "worker-b" }},
+		{"other taint", "FAIL", "without its Quarantined taint", func(l *Lost) { l.Slices[0].Spec.Devices[0].Taints[0].Value = "Cooling" }},
+		{"untainted on another node", "PASS", "", func(l *Lost) {
+			other := "worker-b"
+			l.Slices = append(l.Slices, resourceapi.ResourceSlice{Spec: resourceapi.ResourceSliceSpec{NodeName: &other, Devices: []resourceapi.Device{{Name: "b1"}}}})
+		}},
+		{"b1 of another pool", "PASS", "", func(l *Lost) {
+			l.Claims[1].Status.Allocation.Devices.Results[0] = resourceapi.DeviceRequestAllocationResult{Pool: "worker-b", Device: "b1"}
+		}},
 		{"cleaned", "FAIL", "went to Cleaning", func(l *Lost) { l.Events = append(l.Events, state("Cleaning")) }},
 		{"untainted", "FAIL", "without its Quarantined taint", func(l *Lost) { l.Slices[0].Spec.Devices[0].Taints = nil }},
 		{"reused", "FAIL", "claim relay-4-claim got b1", func(l *Lost) { l.Claims[1].Status.Allocation.Devices.Results[0].Device = "b1" }},
