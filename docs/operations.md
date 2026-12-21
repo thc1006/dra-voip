@@ -202,13 +202,23 @@ block, and each quarantine costs a block for good. So a node's relays are draine
 the node is drained or rebooted, and its blocks are back in Cooling, Available or Retired
 first. A block that is cooling at the reboot starts cooling again in the new boot.
 
-The drain is designed as a RelayDrain request, which `dra-voip-plan drain -node <node>`
-is to create and voip-controller to carry out so that each call can end. Neither is on main
-yet ([#1898](https://github.com/thc1006/dra-voip/issues/1898)): the RelayDrain CRD and its
-admission policy are installed, but nothing acts on a request. Until then the way to end a
-relay is to delete its Pod, which ends its calls at once; outside the demo, voip-relay
-does not start RTPengine yet, so a relay carries no calls. voip-controller never creates a
-relay name again, so the relays come back only under new names.
+A RelayDrain request drains relays so that each call can end. voip-controller carries it
+out when it runs with `witness.source` kamailio and `relay.image` set. The request names
+one relay Pod by namespace, name and UID, or a node in `spec.target.node`, and then every
+relay on the node is drained, including relays that start there later. For each relay,
+voip-controller takes its set out of Kamailio's candidates, waits until the executor has
+applied that, and then asks the relay to drain within 14,734 seconds. The relay drains
+only with `relay.protocol` 2: a relay of protocol 1 is never registered with Kamailio, so
+voip-controller does not ask it to drain.
+The request's conditions show how far it got. `dra-voip-plan` has no `drain` subcommand
+yet ([#2917](https://github.com/thc1006/dra-voip/issues/2917)), so an administrator creates
+the request with `kubectl`, with `spec.requester` set to their own user name.
+
+The steps below end the relays by deleting their Pods, which ends their calls at once, and
+have not been followed with a RelayDrain request. With `relay.protocol` 1, the default,
+and without demo media, voip-relay does not start RTPengine, so a relay carries no calls.
+voip-controller never creates a relay name again, so the relays come back only under new
+names.
 
 1. Cordon the node, so that no new Pod is scheduled to it. *Followed on kind.*
 
@@ -228,7 +238,7 @@ relay name again, so the relays come back only under new names.
    kubectl delete pod -n <namespace> <pod>
    ```
 
-   With the RelayDrain request this step becomes `dra-voip-plan drain -node <node>`.
+   A RelayDrain request for the node, made before this step, would let each call end first.
 
 3. Wait until no relay Pod is left on the node and each of its blocks is Cooling,
    Available or Retired, as the blocks list above shows. A block goes from Cleaning to
@@ -249,15 +259,15 @@ relay name again, so the relays come back only under new names.
 
 5. After the maintenance, check that dra-voip-node runs on the node again, that every
    block is back to Available once cooled, and that the quarantines list has nothing new.
-   Then uncordon the node. *Followed on kind.*
+   If a RelayDrain request named the node, delete it before the uncordon: while it exists,
+   a relay that starts on the node is drained too. Deleting it does not cancel a drain that
+   began. Then uncordon the node. *Followed on kind without a request.*
 
    ```
    kubectl uncordon <node>
    ```
 
-6. Ask for the relays again under new names with `Relay` objects. With the
-   RelayDrain request, delete the request here; deleting it does not cancel the drain.
-   *Followed on kind.*
+6. Ask for the relays again under new names with `Relay` objects. *Followed on kind.*
 
 If the API server goes away halfway, the node keeps its relays and blocks as they are:
 dra-voip-node logs `periodic round failed` each round and quarantines nothing for the
