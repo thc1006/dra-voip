@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/proc"
 )
@@ -43,11 +44,12 @@ type Lock struct {
 }
 
 // AcquireLock binds the abstract socket name, then takes the flock on the
-// lock file at path, creating the file if needed. Either fails at once if
-// another node holds it. The socket excludes only nodes in the same network
+// lock file at path, creating the file if needed. Either fails if another
+// node holds it. The socket excludes only nodes in the same network
 // namespace, so the caller must run in the host's. Any process there may
-// bind the name: a holder that does not accept on it as this user is not
-// a node, and the flock alone decides.
+// bind the name: a holder that does not answer as this user is not a
+// node, and the flock alone decides. One whose queue stays full for
+// queueWait fails the start instead.
 func AcquireLock(name, path string) (*Lock, error) {
 	if !strings.HasPrefix(name, "@") {
 		return nil, fmt.Errorf("single-instance socket %q is not an abstract name", name)
@@ -57,15 +59,19 @@ func AcquireLock(name, path string) (*Lock, error) {
 	var pid, uid int
 	var perr error
 	if errors.Is(err, syscall.EADDRINUSE) {
-		pid, uid, perr = peer(name)
+		pid, uid, perr = peerWait(name)
 		// A node that closes its listener refuses the check, then frees the name.
 		if errors.Is(perr, syscall.ECONNREFUSED) {
 			if sock, err = net.ListenUnix("unix", addr); errors.Is(err, syscall.EADDRINUSE) {
-				pid, uid, perr = peer(name)
+				pid, uid, perr = peerWait(name)
 			}
 		}
 	}
 	switch {
+	// A queue that stays full may be a node's under a flood of connections:
+	// the flock alone would let a node on another lock file start too.
+	case errors.Is(err, syscall.EADDRINUSE) && errors.Is(perr, syscall.EAGAIN):
+		return nil, fmt.Errorf("another process holds %s and its queue stays full, holder unknown: %w", name, perr)
 	case errors.Is(err, syscall.EADDRINUSE):
 		if perr == nil && uid == euid() {
 			who := fmt.Sprintf("pid %d", pid)
@@ -97,6 +103,24 @@ func AcquireLock(name, path string) (*Lock, error) {
 		l.holding.Go(l.hold)
 	}
 	return l, nil
+}
+
+// queueWait and queueStep bound how long AcquireLock dials again a holder
+// whose queue is full.
+const (
+	queueWait = time.Second
+	queueStep = 50 * time.Millisecond
+)
+
+// peerWait is peer, dialed again every queueStep for up to queueWait
+// while the holder's queue is full.
+func peerWait(name string) (pid, uid int, err error) {
+	for deadline := time.Now().Add(queueWait); ; time.Sleep(queueStep) {
+		pid, uid, err = peer(name)
+		if !errors.Is(err, syscall.EAGAIN) || time.Now().After(deadline) {
+			return pid, uid, err
+		}
+	}
 }
 
 // peer connects to the socket bound to name and returns the PID and user
