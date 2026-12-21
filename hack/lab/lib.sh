@@ -205,6 +205,10 @@ candidate() {
 claim() { k get -n "$1" resourceclaim -o json "$(k get -n "$1" pod "$2" -o jsonpath='{.status.resourceClaimStatuses[0].resourceClaimName}')"; }
 slices_of() { k get resourceslices -o json | jq --arg n "$1" '[.items[] | select(.spec.nodeName == $n) | .spec.devices[]] | length'; }
 
+# g2cfg_sha256 prints the SHA-256 of g2.cfg file $1 as the chart's
+# Kamailio runs it: the chart's template drops the final newlines.
+g2cfg_sha256() { sed -z 's/\n*$//' "$1" | sha256sum | cut -d' ' -f1; }
+
 # g2_images loads STAGE's images on cp and both workers.
 g2_images() {
   local w

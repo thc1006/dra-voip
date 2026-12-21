@@ -240,7 +240,7 @@ judge=(judge)
 [[ -z $stopped ]] || judge=(judge -stopped)
 "$stage/bin/path" "${judge[@]}" "$out" >"$out/verdict.txt" || rc=$?
 jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg relay "$p" --arg uid "$uid" \
-  --arg g2cfg "$(sed -z 's/\n$//' "$stage/chart/files/g2.cfg" | sha256sum | cut -d' ' -f1)" --arg verdict "$(head -1 "$out/verdict.txt")" \
+  --arg g2cfg "$(g2cfg_sha256 "$stage/chart/files/g2.cfg")" --arg verdict "$(head -1 "$out/verdict.txt")" \
   --argjson callRC "$call_rc" --slurpfile re "$out/relayepoch.json" --slurpfile sa "$out/setauthorities-at-call.json" --slurpfile ct "$out/controlterms-at-call.json" \
   --arg judge "path ${judge[*]}" \
   '{case: "M01", purpose: "check", judge: $judge, seed: ($seed | tonumber), commit: $commit, g2cfgSHA256: $g2cfg,
