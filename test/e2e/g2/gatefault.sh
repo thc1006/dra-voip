@@ -65,12 +65,12 @@ capture_stop() {
 }
 
 # disarm releases every hold of faults.json, then removes it, so that no
-# hold outlives the driver. It runs once: the exit must not create the
-# release files again after the run removed them.
+# hold outlives the driver. Once it succeeded it does nothing: the exit
+# must not create the release files again after the run removed them.
 disarm() {
   [[ -s $out/faults.json && -z ${disarmed:-} ]] || return 0
+  r_sh 'for f in '"$(jq -r '.[].file // empty | sub(".*/"; "")' "$out/faults.json")"'; do touch "$d/$f"; done; rm -f "$d/faults.json"' || return
   disarmed=1
-  r_sh 'for f in '"$(jq -r '.[].file // empty | sub(".*/"; "")' "$out/faults.json")"'; do touch "$d/$f"; done; rm -f "$d/faults.json"'
 }
 
 # landed: an offer reached R's gate; X is its Call-ID. R carries no other
