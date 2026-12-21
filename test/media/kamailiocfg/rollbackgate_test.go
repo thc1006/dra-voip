@@ -39,9 +39,9 @@ import (
 // gateEpoch is the epoch of the gate between Kamailio and RTPengine.
 const gateEpoch = "4f0c2a9d1e7b3c5a8d6e2f1a0b9c8d7e"
 
-// startGate runs relay's epoch gate of claim-1 and gateEpoch for r, on a
-// UDP socket of 127.0.0.1 that it returns; closing the socket ends the gate.
-func startGate(t *testing.T, r *rtpengine) *net.UDPConn {
+// startGate runs relay's epoch gate of claim and gateEpoch for r, on a UDP
+// socket of 127.0.0.1 that it returns; closing the socket ends the gate.
+func startGate(t *testing.T, r *rtpengine, claim string) *net.UDPConn {
 	t.Helper()
 	var backend net.Conn
 	if !eventually(func() bool {
@@ -55,7 +55,7 @@ func startGate(t *testing.T, r *rtpengine) *net.UDPConn {
 	udp := loopbackUDP(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	go func() {
-		_ = relay.ServeEpochGate(udp, backend, "claim-1", gateEpoch, filepath.Join(t.TempDir(), "journal"), log)
+		_ = relay.ServeEpochGate(udp, backend, claim, gateEpoch, filepath.Join(t.TempDir(), "journal"), log)
 	}()
 	return udp
 }
@@ -109,7 +109,7 @@ func twoWay(a, b *net.UDPConn, fromA, fromB netip.AddrPort) bool {
 // next rejection's rollback gets no reply and counts as unknown.
 func TestG2RollbackThroughGate(t *testing.T) {
 	r := startRTPengine(t, g0a.RTPengine263Image)
-	gate := startGate(t, r)
+	gate := startGate(t, r, "claim-1")
 	k := startCfg(t, append([]byte("#!define WITH_ROLLBACK\n"), kamailio.G2...), uaList,
 		fmt.Sprintf("INSERT INTO rtpengine (setid, url) VALUES (1, 'udp:%s');\n", gate.LocalAddr()))
 	k.open(map[int]string{1: "1:1:claim-1:" + gateEpoch})

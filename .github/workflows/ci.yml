@@ -710,7 +710,8 @@ jobs:
       # TestLateInvite2xxAfterDelete and TestF05 need the images.
       - run: go test -tags g0a -skip '^(TestLateInvite2xxAfterDelete|TestF05)$' ./test/media/g0a/
 
-  # Runs the rollback's tests against RTPengine mr26.3.1.8, built here.
+  # Runs the rollback's tests against RTPengine mr26.3.1.8, and against
+  # mr26.0.1.30 for the set of TestG2RollbackMixedSets; both are built here.
   rollback:
     needs: changes
     if: needs.changes.outputs.rollback == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
@@ -728,8 +729,8 @@ jobs:
           cache: false
       - name: Download the Go modules
         run: hack/go-mod-download.sh
-      - name: Build the RTPengine 26.3 image
-        run: hack/build-images.sh rtpengine-26.3
+      - name: Build the RTPengine images
+        run: hack/build-images.sh rtpengine rtpengine-26.3
       # The test runs the images with --pull=never.
       - name: Pull the Kamailio and PostgreSQL images
         run: |
@@ -744,7 +745,7 @@ jobs:
       # Each test must report it passed: a renamed one would match nothing.
       - name: Run the rollback tests
         run: |
-          tests='TestEpochGateRollbackRTPengine263 TestEpochGateRollbackRTPengineGone TestEpochGateRollbackKeepsNoPorts TestG2RollbackWithoutGate TestG2RollbackThroughGate TestNG02Gate TestG2RollbackKeepsNoPorts TestG2RollbackSDES'
+          tests='TestEpochGateRollbackRTPengine263 TestEpochGateRollbackRTPengineGone TestEpochGateRollbackKeepsNoPorts TestG2RollbackWithoutGate TestG2RollbackThroughGate TestNG02Gate TestG2RollbackKeepsNoPorts TestG2RollbackSDES TestG2RollbackMixedSets'
           out=$(go test -tags 'g0a rtpengine263' -timeout 8m -v -run "^(${tests// /|})\$" \
             ./internal/relay/ ./test/media/kamailiocfg/ ./test/media/cmd/ngsend/ 2>&1) || { printf '%s\n' "$out"; exit 1; }
           printf '%s\n' "$out"

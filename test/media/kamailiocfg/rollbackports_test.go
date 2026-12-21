@@ -35,7 +35,7 @@ import (
 // a new port or address itself.
 func TestG2RollbackKeepsNoPorts(t *testing.T) {
 	r := startRTPengine(t, g0a.RTPengine263Image)
-	gate := startGate(t, r)
+	gate := startGate(t, r, "claim-1")
 	cfg := append([]byte("#!define WITH_ROLLBACK\n#!define WITH_CODEC_CHANGE\n"), kamailio.G2...)
 	k := startCfg(t, cfg, uaList, fmt.Sprintf("INSERT INTO rtpengine (setid, url) VALUES (1, 'udp:%s');\n", gate.LocalAddr()))
 	k.open(map[int]string{1: "1:1:claim-1:" + gateEpoch})
