@@ -52,6 +52,9 @@ type Run struct {
 	Bridge       []capture.UDP
 	BridgeStats  capture.Stats
 	BridgeStderr string
+	// OnRelay is what a capture on the relay's own interface saw, if the
+	// run has one.
+	OnRelay []capture.UDP
 	// Journals are the relays' journals by relay name. Epochs and
 	// Quarantines are the RelayEpochs and BlockQuarantines at the end.
 	Journals    map[string][]journal.Record
@@ -103,7 +106,8 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, first uint32, c call, vo
 // to, by the capture judgments of c and, in each direction, the arrival
 // gap, the relay's transit between the bridge capture's points, the
 // payloads and the grid; why one is void; and notes of each UA's own
-// transit, from its log to its peer's.
+// transit, from its log to its peer's, and of the relay's on its own
+// interface.
 func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 	for _, j := range c.Captured {
 		// Only M01 and M02 need RTCP; a scripted UA sends none.
@@ -130,6 +134,7 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 	outside := func(at time.Time) bool { return at.Before(from) || at.After(to) }
 	// The oracle's transit bounds were measured at one bridge capture too.
 	legs, _ := rtp.Group("bridge", slices.DeleteFunc(slices.Clone(r.Bridge), func(u capture.UDP) bool { return outside(u.At) }))
+	onRelay, _ := rtp.Group("relay", slices.DeleteFunc(slices.Clone(r.OnRelay), func(u capture.UDP) bool { return outside(u.At) }))
 	for _, d := range []struct {
 		s, h     UA
 		up, down netip.AddrPort
@@ -151,6 +156,9 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 			voids = append(voids, key+": "+lost)
 		case len(tr.Times) == 0:
 			voids = append(voids, key+": the bridge capture shows no packet both sent to the relay and relayed")
+		}
+		if tr := judge.DirTransit(key, onRelay, "relay", d.up, "relay", d.down); len(tr.Times) > 0 {
+			notes = append(notes, fmt.Sprintf("%s: on its own interface the relay took up to %v, over %d packets", key, tr.Max, len(tr.Times)))
 		}
 		// The other rules judge what arrived by what the sender logged.
 		if !slices.ContainsFunc(s.Out, func(p Packet) bool { return !outside(p.At) }) {

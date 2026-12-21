@@ -113,6 +113,20 @@ func relayLate(r *Run, c *call, k int, d time.Duration) {
 	r.Bridge[i].At = r.A.Out[k].At.Add(d)
 }
 
+// onRelay fills r's capture on the relay from its bridge capture: the
+// relay gets each packet 0.2 ms after the bridge, and sends it 0.3 ms
+// before.
+func onRelay(r *Run, c *call) {
+	for _, u := range r.Bridge {
+		if u.Dst == c.Legs.RelayForCaller.RTP || u.Dst == c.Legs.RelayForCallee.RTP {
+			u.At = u.At.Add(200 * time.Microsecond)
+		} else {
+			u.At = u.At.Add(-300 * time.Microsecond)
+		}
+		r.OnRelay = append(r.OnRelay, u)
+	}
+}
+
 func TestOpen(t *testing.T) {
 	r, c := m01Run(t)
 	if c.ID != "LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQ" || c.Relay.Name != "relay-1" || c.Keys["from-tag"] != "qcomynDy4VIVhBBRHUZunPjgcxO21G0K" ||
@@ -177,6 +191,14 @@ func TestMedia(t *testing.T) {
 			r.BridgeStderr = tcpdumpStderr(6046, 6047, 1)
 		}, "ua-a/relay-1/ua-b: the relay took up to 21ms between the bridge capture's points, want at most 17.776ms",
 			"ua-b/relay-1/ua-a: the bridge capture: tcpdump kernel drop count is 1", ""},
+		{"a capture on the relay", onRelay, "", "", "ua-a/relay-1/ua-b: on its own interface the relay took up to 500µs, over 200 packets; " +
+			"ua-b/relay-1/ua-a: on its own interface the relay took up to 500µs, over 200 packets"},
+		{"a capture on the relay and no log of ua-a", func(r *Run, c *call) {
+			onRelay(r, c)
+			r.A.Out = r.A.Out[:40]
+		}, "", "ua-a/relay-1/ua-b: the sender logged no packet in the window",
+			"ua-a/relay-1/ua-b: on its own interface the relay took up to 500µs, over 200 packets; " +
+				"ua-b/relay-1/ua-a: on its own interface the relay took up to 500µs, over 200 packets"},
 		{"nothing relayed to ua-a", func(r *Run, c *call) {
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Caller.RTP })
 		}, "", "ua-b/relay-1/ua-a: the bridge capture shows no packet both sent to the relay and relayed", ""},
