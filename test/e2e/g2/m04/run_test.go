@@ -92,6 +92,7 @@ func TestJudge(t *testing.T) {
 		result Result
 		reason string // what the first reason starts with
 		more   bool   // more reasons follow the first
+		b      bool   // on testdata/runb
 	}{
 		{name: "passes", change: func(*testing.T, string) {}, result: Pass},
 		{name: "A ends before the addition", change: func(t *testing.T, dir string) {
@@ -173,9 +174,58 @@ func TestJudge(t *testing.T) {
 		{name: "counts stop in the step", change: func(t *testing.T, dir string) {
 			edit(t, dir, "counts.txt", func(s string) string { return s[:strings.Index(s, "179779496")] })
 		}, result: Fail, reason: "m04-media: "},
+		{name: "marked worker-b", change: func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "variant.txt"), []byte(WorkerB+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, result: Invalid, reason: "setup: "},
+		{name: "worker-b passes", change: func(*testing.T, string) {}, result: Pass, b: true},
+		{name: "worker-b: relay-2 not Registrable", change: func(t *testing.T, dir string) {
+			edit(t, dir, "before/relayepoch-2.json", func(s string) string { return strings.Replace(s, `"Registrable"`, `"Starting"`, 1) })
+		}, result: Invalid, reason: "m04-precondition: ", b: true},
+		{name: "worker-b: relay-1's record asked about block 2's set", change: func(t *testing.T, dir string) {
+			edit(t, dir, "eo-watch.jsonl", func(s string) string {
+				i := strings.Index(s, `{"at":1797853722.272404`)
+				return s[:i] + strings.Replace(s[i:], `"setIDs":[443144]`, `"setIDs":[443144,448901]`, 1)
+			})
+		}, result: Fail, reason: "m04-other-record: ", b: true},
+		{name: "worker-b: block 1 quarantined", change: func(t *testing.T, dir string) {
+			edit(t, dir, "blockquarantines.json", func(string) string {
+				return `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-32b99a39c298d893a2af5411"}}]}`
+			})
+		}, result: Fail, reason: "m04-other-record: ", b: true},
+		{name: "worker-b: N1 by relay-2's journal", change: func(t *testing.T, dir string) {
+			for _, j := range []string{"ng-relay-1.journal", "ng-relay-2.journal"} {
+				if err := os.Remove(filepath.Join(dir, j)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			offers(t, filepath.Join(dir, "ng-relay-1.journal"), "I7NkfKRYpMPjao9tYLsvLgFrlKKNU5by")
+			offers(t, filepath.Join(dir, "ng-relay-2.journal"), "ABpQx8HeZt5.V6xQGOr4QM9Kh8sqsccd")
+		}, result: Fail, reason: "m04-new-call: ua-c got audio at 10.89.0.3 port 1604, not in block ep-6fe4d4fa148d4fa2b91af348", b: true},
+		{name: "worker-b: relay-2's block Draining", change: func(t *testing.T, dir string) {
+			edit(t, dir, "after/resourceslices.json", func(s string) string {
+				i := strings.Index(s, `"timeAdded": "2026-12-21T11:47:52Z"`)
+				return s[:i] + strings.Replace(s[i:], `"Serving"`, `"Draining"`, 1)
+			})
+		}, result: Fail, reason: "m04-available: ", b: true},
+		{name: "worker-b: held back on relay-2's set", change: func(t *testing.T, dir string) {
+			r, err := Read(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit(t, dir, "summary/node-dravoip-g1-g2-m04-worker2.log", func(s string) string {
+				return s + r.Add.Add(time.Second).Format("2006/01/02 15:04:05") +
+					` WARN periodic round failed err="the witness shows dialogs 1 on set 448900"` + "\n"
+			})
+		}, result: Fail, reason: "m04-not-held: ", b: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := fullRun(t)
+			run := fullRun
+			if tc.b {
+				run = runB
+			}
+			dir := run(t)
 			tc.change(t, dir)
 			result, reasons := Judge(dir)
 			if result != tc.result || tc.reason == "" && len(reasons) > 0 || tc.reason != "" && (len(reasons) > 1 != tc.more || !strings.HasPrefix(reasons[0], tc.reason)) {
