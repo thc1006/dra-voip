@@ -106,17 +106,32 @@ restart "" "$(event register b1 '{"attempt":1}'; event register-result b1 '{"att
 restart "" "$(event register-result b2 '{"attempt":1}')"
 ((rc == 1)) || fail "a new process registered in another boot: exit $rc"
 
-# The fake ssh logs each VM it reaches; state.db changes on every read.
+# The fake ssh logs each VM it reaches; state.db changes on every read
+# before read $T/same, then stays "same".
 cat >"$T/bin/ssh" <<'SH'
 #!/bin/bash
 host=${*: -3:1}
 echo "$host" >>"$T/ssh-hosts"
-echo "$host $(wc -l <"$T/ssh-hosts")"
+n=$(wc -l <"$T/ssh-hosts")
+if ((n >= $(cat "$T/same"))); then echo same; else echo "$host $n"; fi
 SH
 chmod +x "$T/bin/ssh"
-: >"$T/ssh-hosts"
-state_db 10.78.0.12 "$T/out/state" 2>"$T/err"
+# copies SAME runs state_db with state.db the same from read SAME on.
+copies() {
+  : >"$T/ssh-hosts"
+  : >"$T/out/steps.txt"
+  echo "$1" >"$T/same"
+  state_db 10.78.0.12 "$T/out/state" 2>"$T/err"
+}
+copies 9
 [[ $(sort -u "$T/ssh-hosts") == dravoip@10.78.0.12 ]] || fail "state_db read $(sort -u "$T/ssh-hosts" | tr '\n' ' ')"
-grep -q 'no two of five copies' "$T/out/steps.txt" || fail "state_db of a state.db that always changes: $(cat "$T/out/steps.txt" 2>/dev/null)"
+grep -q 'no two of five copies' "$T/out/steps.txt" || fail "state_db of a state.db that always changes: $(cat "$T/out/steps.txt")"
+for same in 1 2; do
+  copies "$same"
+  if grep -q 'no two of five copies' "$T/out/steps.txt" || [[ $(cat "$T/out/state.db") != same ]] ||
+    (($(wc -l <"$T/ssh-hosts") != same + 1)); then
+    fail "state_db of a state.db the same from read $same: $(wc -l <"$T/ssh-hosts") reads, state.db $(cat "$T/out/state.db"), $(cat "$T/out/steps.txt")"
+  fi
+done
 
 ((fails == 0)) && echo "lib_test.sh: ok"
