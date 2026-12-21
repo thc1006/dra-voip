@@ -84,9 +84,10 @@ push() {
   "${MAKE:-make}" lab-tools >&2
   # The scripts below run on the lab host, with their own arguments.
   # A failed push, even of the same commit, must not change the files
-  # current names, so each push copies into a new directory.
+  # current names, so each push copies into a new directory. A new lab
+  # host has no dra-voip-lab yet, nor the images directory of its guide.
   # shellcheck disable=SC2016
-  dest=$(rsh sh -c 'umask 077 && mktemp -d "$1.XXXXXX"' sh "dra-voip-lab/bin/$dest")
+  dest=$(rsh sh -c 'umask 077 && mkdir -p dra-voip-lab/bin dra-voip-lab/images && mktemp -d "$1.XXXXXX"' sh "dra-voip-lab/bin/$dest")
   dest=${dest##*/}
   local files=(labctl g0run probe resp nftclock pidwatch ngquery injector resetprobe archive-suite.sh)
   for f in "${files[@]}"; do

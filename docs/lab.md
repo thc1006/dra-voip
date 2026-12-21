@@ -178,13 +178,12 @@ Each VM installs them on its first boot with
 
 ### Lab tools
 
-`hack/lab/lab.sh push` makes a new directory for the lab tools with `mktemp -d` under
-`dra-voip-lab/bin`, which fails while `dra-voip-lab/bin` is missing, and labctl wants
-`dra-voip-lab` with mode 0700. On a clean lab host, make the directories first.
+`hack/lab/lab.sh push` makes `dra-voip-lab`, `dra-voip-lab/bin` and `dra-voip-lab/images`
+with mode 0700 when they are missing, as labctl wants, then a new directory for the lab
+tools with `mktemp -d` under `dra-voip-lab/bin`.
 *Not yet run from this guide*; `make lab-tools`, which `push` runs, was run as written.
 
 ```
-ssh <lab-host> install -d -m 0700 dra-voip-lab dra-voip-lab/bin dra-voip-lab/images
 LAB_HOST=<lab-host> hack/lab/lab.sh push
 ssh <lab-host> dra-voip-lab/bin/current/labctl version
 ```

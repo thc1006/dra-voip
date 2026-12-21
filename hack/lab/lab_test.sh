@@ -140,6 +140,14 @@ for f in labctl g0run probe resp; do
   cmp -s "$tmp/first/$f" "$REMOTE/dra-voip-lab/bin/current/$f" || fail "a failed second dirty push changed $f"
 done
 
+# A lab host whose home has no dra-voip-lab yet gets it, private.
+mkdir "$tmp/fresh"
+rc=0
+REMOTE=$tmp/fresh LAB_ALLOW_DIRTY=1 "$dir/lab.sh" push 2>"$tmp/err" || rc=$?
+mode=$(stat -c %a "$tmp"/fresh/dra-voip-lab{,/bin,/images} 2>/dev/null | tr '\n' ' ' || true)
+[[ $rc == 0 && $mode == "700 700 700 " && -e $tmp/fresh/dra-voip-lab/bin/current/labctl ]] ||
+  fail "push to an empty home: exit $rc, modes $mode, $(<"$tmp/err")"
+
 if ((fails)); then
   exit 1
 fi
