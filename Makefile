@@ -150,6 +150,7 @@ verify-hack: fetch-codegen
 	hack/fresh-tmp_test.sh
 	hack/go-mod-download_test.sh
 	hack/pull-image_test.sh
+	hack/kill-after_test.sh
 	hack/kind/build-node-image_test.sh
 	hack/kind/cluster_test.sh
 	hack/kind/config_test.sh
