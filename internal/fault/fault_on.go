@@ -207,6 +207,10 @@ func (e entry) valid() bool {
 	if e.Point == GateRequestRead && e.Command == "" {
 		return false
 	}
+	// A delay there holds the gate's lock: one call's rollback only.
+	if e.Point == GateRollbackReplyHeld && (e.Action != "delay" || e.Call == "") {
+		return false
+	}
 	switch e.Action {
 	case "kill", "corrupt":
 		return !file && !delay && !errno

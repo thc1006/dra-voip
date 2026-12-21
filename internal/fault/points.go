@@ -88,6 +88,9 @@ const (
 	GateOwnDeleteHeld = "gate/own-delete-held"
 	// Once ConfirmStart's OK came, before the relay starts RTPengine.
 	RelayBeforeChild = "relay/before-child"
+	// Once a rollback is sent to RTPengine, before the gate reads the
+	// reply. The gate's lock is held: only a delay, of one call's.
+	GateRollbackReplyHeld = "gate/rollback-reply-held"
 )
 
 // ErrReorder tells the caller of StartRegisterEarly to register first.
@@ -147,4 +150,5 @@ var all = []string{
 	GateOfferReplyHeld,
 	GateOwnDeleteHeld,
 	RelayBeforeChild,
+	GateRollbackReplyHeld,
 }

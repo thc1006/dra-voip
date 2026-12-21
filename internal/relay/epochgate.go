@@ -280,7 +280,15 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 		return err
 	}
 	sent := time.Now()
-	r, err := g.backend.exchange(cookie, msg)
+	var r any
+	if _, err = g.backend.conn.Write(msg); err == nil {
+		if cmd == "rollback" {
+			if ferr := fault.PointCall(fault.GateRollbackReplyHeld, cmd, call); ferr != nil {
+				return ferr
+			}
+		}
+		r, err = g.backend.reply(cookie)
+	}
 	if initial && err == nil {
 		if ferr := fault.PointCall(fault.GateOfferReplyHeld, cmd, call); ferr != nil {
 			return ferr

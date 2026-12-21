@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -581,5 +582,109 @@ func TestOwnDeleteHeldSealed(t *testing.T) {
 	eg.mu.Unlock()
 	if held != 0 || len(got) != 0 {
 		t.Errorf("after the release: %d held, backend got %d more; want none", held, len(got))
+	}
+}
+
+// A rollback's reply held at gate/rollback-reply-held inside the deadline
+// reaches Kamailio after the delay; past the deadline Kamailio gets none,
+// and asked again gets RTPengine's; past the drain the gate ends. Another
+// call's rollback is not held.
+func TestRollbackReplyHeld(t *testing.T) {
+	const delay = 3 * testDeadline
+	dir := arm(t, `[{"point": "`+fault.GateRollbackReplyHeld+`", "call": "c1", "action": "delay", "delay": "`+delay.String()+`", "count": 3}]`)
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	got := commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "rollback": "d11:rolled-backi1e6:result2:oke"})
+	eg := testEpochGate(t, gateSide)
+	wait := runGate(t, g, eg, nil)
+
+	rollback := func(cookie, call, id string) string {
+		return string(encodeNG(cookie, withKey(withKey(testRollback, "call-id", rollbackPrefix+call), "dra-request-id", id)))
+	}
+	ask(t, k, g, string(encodeNG("k1", testOffer)))
+	ask(t, k, g, string(encodeNG("k1", withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r3"))))
+	for _, c := range []struct {
+		call, id string
+		held     bool
+	}{{"c2", "r4", false}, {"c1", "r5", true}} {
+		start := time.Now()
+		if reply := ask(t, k, g, rollback("k2", c.call, c.id)); reply != "k2 d6:result2:oke" {
+			t.Errorf("%s's rollback: reply %q", c.call, reply)
+		}
+		if took := time.Since(start); took >= delay != c.held {
+			t.Errorf("%s's rollback answered in %v, held %v", c.call, took, c.held)
+		}
+	}
+	_ = g.Close()
+	if err := wait(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("first loop ended with %v, want %v", err, net.ErrClosed)
+	}
+	// Past the deadline: no reply, then RTPengine's for the same request.
+	g, eg.deadline, eg.drain = udp(t), testDeadline, time.Minute
+	wait = runGate(t, g, eg, nil)
+	late := rollback("k3", "c1", "r6")
+	if _, err := k.WriteTo([]byte(late), g.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.SetReadDeadline(time.Now().Add(delay + testDeadline)); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := k.Read(make([]byte, 2048)); n > 0 {
+		t.Errorf("rollback held past its deadline got a reply")
+	}
+	if reply := ask(t, k, g, late); reply != "k3 d6:result2:oke" {
+		t.Errorf("rollback asked again: reply %q, want RTPengine's", reply)
+	}
+	_ = g.Close()
+	if err := wait(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("second loop ended with %v, want %v", err, net.ErrClosed)
+	}
+	// Past the deadline and the drain: the gate ends, once RTPengine got
+	// the rollback.
+	for len(got) > 0 {
+		<-got
+	}
+	g, eg.drain = udp(t), testDeadline
+	wait = runGate(t, g, eg, nil)
+	if _, err := k.WriteTo([]byte(rollback("k4", "c1", "r7")), g.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	if err := wait(); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("gate ended with %v, want the backend deadline", err)
+	}
+	select {
+	case d := <-got:
+		if value(d, "command") != "rollback" || value(d, "call-id") != "c1" {
+			t.Errorf("RTPengine got %v, want c1's rollback", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("RTPengine got no rollback before the gate ended")
+	}
+	want := slices.Repeat([]string{fault.GateRollbackReplyHeld + " delay"}, 3)
+	if hits := hitLines(t, dir); !slices.Equal(hits, want) {
+		t.Errorf("hits %q, want %q", hits, want)
+	}
+}
+
+// A gate/rollback-reply-held that fails, here because it cannot log its
+// hit, ends the gate with that error.
+func TestRollbackReplyHeldError(t *testing.T) {
+	dir := arm(t, `[{"point": "`+fault.GateRollbackReplyHeld+`", "call": "c1", "action": "delay", "delay": "0s", "count": 1}]`)
+	if err := os.Mkdir(filepath.Join(dir, "fault-hits.log"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "rollback": "d11:rolled-backi1e6:result2:oke"})
+	eg := testEpochGate(t, gateSide)
+	wait := runGate(t, g, eg, nil)
+
+	ask(t, k, g, string(encodeNG("k1", testOffer)))
+	rollback := withKey(withKey(testRollback, "call-id", rollbackPrefix+"c1"), "dra-request-id", "r2")
+	if _, err := k.WriteTo(encodeNG("k2", rollback), g.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	if err := wait(); !errors.Is(err, syscall.EISDIR) {
+		t.Errorf("gate ended with %v, want %v", err, syscall.EISDIR)
 	}
 }
