@@ -18,6 +18,7 @@ package m04
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,6 +151,25 @@ func TestJudge(t *testing.T) {
 				eo.Spec.Blocks[0].MediaFirst, eo.Spec.Blocks[0].MediaLast = 1024, 1027
 			})
 		}, result: Invalid, reason: "m04-precondition: "},
+		{name: "A re-INVITEd to 10.89.0.99:9999", change: func(t *testing.T, dir string) {
+			sdp := "v=0\r\no=- 1 2 IN IP4 10.89.0.99\r\ns=-\r\nc=IN IP4 10.89.0.99\r\nt=0 0\r\nm=audio 9999 RTP/AVP 0\r\n"
+			edit(t, dir, "call-a/ua-a/out/pjsua.log", func(s string) string {
+				return s + fmt.Sprintf("19:30:00.000 %22s  TX 400 bytes msg:\nINVITE sip:ua-b@10.89.0.222 SIP/2.0\r\nCall-ID: %s\r\nCSeq: 99 INVITE\r\n"+
+					"From: <sip:ua-a@10.89.0.221>;tag=f\r\nTo: <sip:ua-b@10.89.0.222>;tag=t\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s\n--end msg--\n",
+					"pjsua_core.c", runA, len(sdp), sdp)
+			})
+		}, result: Fail, reason: "m04-kept: "},
+		{name: "no Available event", change: func(t *testing.T, dir string) {
+			edit(t, dir, "summary/node-dravoip-g1-g2-m04-worker-events.jsonl", func(s string) string {
+				var keep []string
+				for _, l := range strings.SplitAfter(s, "\n") {
+					if !strings.Contains(l, `"to":"Available"`) || !strings.Contains(l, runBlock2) {
+						keep = append(keep, l)
+					}
+				}
+				return strings.Join(keep, "")
+			})
+		}, result: Fail, reason: "m04-available: "},
 		{name: "counts stop in the step", change: func(t *testing.T, dir string) {
 			edit(t, dir, "counts.txt", func(s string) string { return s[:strings.Index(s, "179779496")] })
 		}, result: Fail, reason: "m04-media: "},
