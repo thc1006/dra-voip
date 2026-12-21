@@ -441,14 +441,16 @@ func blockRefusal(err string) bool {
 // reason voids it; a grant after the window is accepted.
 func DriverLayer(kind string, c Cut) g1.Observation {
 	start, _, voids := span(c.Injections)
+	cutVoids := len(voids)
 	end := c.freed(start)
 	var fails []string
-	n := 0
+	n, inWindow := 0, 0
 	for _, e := range c.Record {
 		var p prepareResult
 		if e.Kind != "prepare-result" || json.Unmarshal(e.Data, &p) != nil || p.Claim != string(c.Target.UID) || !within(time.Unix(0, e.Realtime), start, end) {
 			continue
 		}
+		inWindow++
 		switch {
 		case p.CDIID != "":
 			fails = append(fails, fmt.Sprintf("a Prepare of f02-target's claim gave %s in event %d", p.CDIID, e.Seq))
@@ -476,7 +478,39 @@ func DriverLayer(kind string, c Cut) g1.Observation {
 			}
 		}
 	}
+	if inWindow == 0 && len(fails) == 0 && cutVoids == 0 && slices.Contains([]string{"cut", "force-delete", "pod"}, c.Variant) {
+		if first, left := c.lateTarget(); first != 0 && left != 0 {
+			return g1.Observation{Kind: kind, Result: "holds", Reasons: []runjson.Reason{runjson.Reason(fmt.Sprintf("declared-limit/%s: "+
+				"not executed in this cluster variant: f02-target's first Prepare, event %d, came after relay-a's block left its holder in event %d", kind, first, left))}}
+		}
+	}
 	return g1.NewObservation(kind, fails, voids)
+}
+
+// lateTarget returns the seq of f02-target's first Prepare result if, in
+// the order of the node's record, it came after relay-a's block left
+// Starting, Serving or Draining for another state, and the seq of that
+// move; else zeros. kubelet sees f02-target only once the cut is
+// released, and it may first end relay-a, whose Pod is evicted or gone.
+func (c Cut) lateTarget() (first, left uint64) {
+	_, dev := block(c.Claim)
+	held := []string{"Starting", "Serving", "Draining"}
+	for _, e := range c.Record {
+		var d struct{ Block, From, To, Claim string }
+		if json.Unmarshal(e.Data, &d) != nil {
+			continue
+		}
+		switch {
+		case e.Kind == "block-state" && left == 0 && d.Block == dev && slices.Contains(held, d.From) && !slices.Contains(held, d.To):
+			left = e.Seq
+		case e.Kind == "prepare-result" && d.Claim == string(c.Target.UID):
+			if left == 0 {
+				return 0, 0
+			}
+			return e.Seq, left
+		}
+	}
+	return 0, 0
 }
 
 // heartbeats reads the lines "g3-heartbeat TIME voip-relay=PID,..." of

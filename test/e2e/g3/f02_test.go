@@ -258,10 +258,21 @@ func TestF02DriverLayer(t *testing.T) {
 	result := func(seq uint64, d time.Duration, key, value string) events.Event {
 		return event(t, seq, d, "prepare-result", map[string]string{"claim": "ct", key: value})
 	}
+	// late is a run of variant in which kubelet ended relay-a at the
+	// release, at 21m30s, before it sent f02-target's first Prepare.
+	late := func(variant string) func(*Cut) {
+		return func(c *Cut) {
+			c.Variant = variant
+			c.Record = []events.Event{c.Record[0],
+				event(t, 2, 21*time.Minute+30*time.Second, "block-state", map[string]string{"block": "b1", "from": "Starting", "to": "Cleaning"}),
+				result(3, 21*time.Minute+30*time.Second, "error", "BlockNotAvailable: block b1 is Cleaning")}
+		}
+	}
 	for _, tt := range []struct {
 		name   string
 		change func(*Cut)
 		want   runjson.JudgmentResult
+		note   string
 	}{
 		{name: "refused", change: func(*Cut) {}, want: "holds"},
 		{name: "refused as not available", change: func(c *Cut) {
@@ -279,12 +290,26 @@ func TestF02DriverLayer(t *testing.T) {
 		}, want: "holds"},
 		{name: "f02-target started in the window", change: func(c *Cut) { c.Pods = append(c.Pods, target(22*time.Minute)) }, want: "fail"},
 		{name: "f02-target started once freed", change: func(c *Cut) { c.Pods = append(c.Pods, target(27*time.Minute)) }, want: "holds"},
+		{name: "first Prepare after the release, cut", change: late("cut"), want: "holds", note: "not executed in this cluster variant"},
+		{name: "first Prepare after the release, force-delete", change: late("force-delete"), want: "holds", note: "not executed in this cluster variant"},
+		{name: "first Prepare after the release, pod", change: late("pod"), want: "holds", note: "not executed in this cluster variant"},
+		{name: "first Prepare after the release, node-deleted", change: late("node-deleted"), want: "void"},
+		{name: "first Prepare after the release, claim", change: late("claim"), want: "void"},
+		{name: "first Prepare after the release of a cut that counted nothing, pod", change: func(c *Cut) {
+			late("pod")(c)
+			c.Injections = append(drop("cut-worker-a", 0), drop("cut-worker-a-in", 3)...)
+		}, want: "void"},
+		{name: "a grant in the window, pod", change: func(c *Cut) {
+			late("pod")(c)
+			c.Record = slices.Insert(c.Record, 1, result(9, 21*time.Minute, "cdiID", "dra.voip/block=b1"))
+		}, want: "fail"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := cut(t)
 			tt.change(&c)
-			if got := DriverLayer("f02-driver-layer", c); got.Result != tt.want {
-				t.Errorf("DriverLayer() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			got := DriverLayer("f02-driver-layer", c)
+			if got.Result != tt.want || tt.note != "" && (len(got.Reasons) != 1 || !strings.Contains(string(got.Reasons[0]), tt.note)) {
+				t.Errorf("DriverLayer() = %s %q, want %s %q", got.Result, got.Reasons, tt.want, tt.note)
 			}
 		})
 	}
