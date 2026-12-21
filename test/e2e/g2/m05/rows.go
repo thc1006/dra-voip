@@ -1,0 +1,79 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package m05
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
+)
+
+// reached returns an error unless Kamailio sent R at least one request of
+// command for c after td, and R accepted each in its journal records and
+// forwarded it once to RTPengine, of the messages backend.
+func reached(c call, command string, td time.Time, records []journal.Record, backend []ngstream.Message) error {
+	var errs []error
+	n := 0
+	for _, r := range c.ng["R"] {
+		if r.Value["command"] != command || !r.At.After(td) {
+			continue
+		}
+		n++
+		id := r.Value["dra-request-id"]
+		if !slices.ContainsFunc(records, func(j journal.Record) bool {
+			return j.ID == id && j.Result == "ok" && !j.Warning
+		}) {
+			errs = append(errs, fmt.Errorf("no accepted reply to the %s under cookie %s in R's journal", command, r.Cookie))
+		}
+		if f := g2.Forwards(r, backend); len(f) != 1 {
+			errs = append(errs, fmt.Errorf("the %s under cookie %s reached R's RTPengine %d times, want once", command, r.Cookie, len(f)))
+		}
+	}
+	if n == 0 {
+		errs = append(errs, fmt.Errorf("no %s of Call-IDs %q from Kamailio to R after the cutoff", command, c.ids))
+	}
+	return errors.Join(errs...)
+}
+
+// answered judges m05-c2-answer: c2's answer after the cutoff td reached
+// R, as reached says.
+func answered(c2 call, td time.Time, records []journal.Record, backend []ngstream.Message) g1.Observation {
+	var fails []string
+	if err := reached(c2, "answer", td, records, backend); err != nil {
+		fails = append(fails, "c2: "+err.Error())
+	}
+	return g1.NewObservation("m05-c2-answer", fails, nil)
+}
+
+// refusedN1 judges m05-n1: n1 left no record in R's journal records and
+// no message on R's backend connections dirs.
+func refusedN1(n1 call, records []journal.Record, dirs []ngstream.Direction) g1.Observation {
+	var fails []string
+	if slices.ContainsFunc(records, func(r journal.Record) bool { return slices.Contains(n1.ids, r.CallID) }) {
+		fails = append(fails, fmt.Sprintf("R's journal has a record of n1, Call-IDs %q", n1.ids))
+	}
+	if m := backendOf(dirs, n1.ids); len(m) > 0 {
+		fails = append(fails, "R's connection to RTPengine carries n1 under cookie "+m[0].Cookie)
+	}
+	return g1.NewObservation("m05-n1", fails, nil)
+}

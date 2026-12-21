@@ -125,20 +125,12 @@ func forwarded(reqs, sent []ngstream.Message) (checks []ngCheck, notes []string)
 			if r.Value["command"] != cmd {
 				continue
 			}
-			want := map[string]any{}
-			for k, v := range r.Value {
-				if !strings.HasPrefix(k, "dra-") {
-					want[k] = v
-				}
+			copies := Forwards(r, sent)
+			for _, i := range copies {
+				matched[i] = true
 			}
-			n := 0
-			for i, m := range sent {
-				if reflect.DeepEqual(m.Value, want) {
-					n, matched[i] = n+1, true
-				}
-			}
-			if n != 1 {
-				errs = append(errs, fmt.Errorf("the %s from Kamailio under cookie %s reached RTPengine %d times, want once", cmd, r.Cookie, n))
+			if len(copies) != 1 {
+				errs = append(errs, fmt.Errorf("the %s from Kamailio under cookie %s reached RTPengine %d times, want once", cmd, r.Cookie, len(copies)))
 			}
 		}
 		c.err = errors.Join(errs...)
@@ -153,6 +145,24 @@ func forwarded(reqs, sent []ngstream.Message) (checks []ngCheck, notes []string)
 		}
 	}
 	return checks, notes
+}
+
+// Forwards returns the indexes of the messages of sent, what a gate sent
+// RTPengine, that are Kamailio's request r without its dra-* keys.
+func Forwards(r ngstream.Message, sent []ngstream.Message) []int {
+	want := map[string]any{}
+	for k, v := range r.Value {
+		if !strings.HasPrefix(k, "dra-") {
+			want[k] = v
+		}
+	}
+	var copies []int
+	for i, m := range sent {
+		if reflect.DeepEqual(m.Value, want) {
+			copies = append(copies, i)
+		}
+	}
+	return copies
 }
 
 // draKeys returns an error naming each message of dirs that has a dra-*
