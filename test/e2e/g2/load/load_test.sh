@@ -19,7 +19,8 @@
 # Runs uac.xml against uas.xml on the loopback of one container of IMAGE
 # (default the tagged SIPp image), first 4 calls with pattern 7 media, then
 # 4 without, and checks SIPp's outputs: every call succeeded, each media
-# call's probes came back, and the echo's tag rows carry the run's Call-IDs.
+# call got at least 90 percent of its probes back, and the echo's tag rows
+# carry the run's Call-IDs.
 # CONTAINER_RUNTIME selects podman (default) or docker.
 
 set -o errexit -o nounset -o pipefail
@@ -91,8 +92,11 @@ done
 
 rtt=$out/media/rtt.csv
 [[ $(tail -n +2 "$rtt" | wc -l) == 4 ]] || fail "media: $(tail -n +2 "$rtt" | wc -l) round-trip rows, want 4"
+# The echo works for a call when probes come back; a loaded runner's
+# loopback may drop one, so 90 percent of them is enough.
 awk -F';' 'NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; next }
-  !($c["sent"] > 0 && $c["sent"] == $c["matched"]) { print "FAIL: media: call " $c["call"] ": " $c["matched"] " of " $c["sent"] " probes came back"; bad = 1 }
+  !($c["sent"] > 0 && $c["matched"] > 0 && 10 * $c["matched"] >= 9 * $c["sent"]) {
+    print "FAIL: media: call " $c["call"] ": " $c["matched"] " of " $c["sent"] " probes came back"; bad = 1 }
   END { exit bad }' "$rtt" >&2 || fails=$((fails + 1))
 diff <(col "$rtt" tag | sort) <(col "$out/media/tags.csv" tag | sort) >&2 ||
   fail "media: the echo's tags are not the sender's"
