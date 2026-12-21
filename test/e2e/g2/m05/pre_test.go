@@ -151,6 +151,7 @@ func TestM05Schedule(t *testing.T) {
 			return steps
 		}, "step 4 acted"},
 		{"a step missing", func(steps []step, cs map[string]call) []step { return steps[:6] }, "6 steps"},
+		{"no step of c3's INVITE", func(steps []step, cs map[string]call) []step { return steps[:4] }, "4 steps"},
 	} {
 		steps, cs, td := scheduled()
 		if tc.change != nil {
@@ -164,6 +165,7 @@ func TestM05Stall(t *testing.T) {
 	// Kamailio's lines as in a kind run of M10 whose hold lasted 6.4 s.
 	const (
 		timeoutR  = ` 1(14) ERROR: rtpengine [rtpengine.c:4485]: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
+		deleteR   = ` 1(14) ERROR: rtpengine [rtpengine.c:4485]: send_rtpp_command(): timeout waiting reply for command "delete" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
 		timeoutR2 = ` 1(14) ERROR: rtpengine [rtpengine.c:4485]: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.12:16439>` + "\n"
 		other     = ` 1(14) ERROR: rtpengine [rtpengine.c:3872]: rtpp_function_call(): no available proxies` + "\n"
 	)
@@ -172,6 +174,7 @@ func TestM05Stall(t *testing.T) {
 	}{
 		{"no timeout", other, ""},
 		{"Kamailio gave up on R", other + timeoutR, "gave up on R"},
+		{"Kamailio gave up on R's delete", deleteR, "gave up on R"},
 		{"Kamailio gave up on R2", timeoutR2, ""},
 	} {
 		want(t, tc.name, "m05-stall-precondition", stall([]byte(tc.log), testGates["R"]), "void", tc.void)
@@ -189,5 +192,6 @@ func TestM05Placement(t *testing.T) {
 	refused := slices.Clone(records)
 	refused[3].Result = "error"
 	want(t, "c2 refused", "m05-placement-precondition", placement(refused, cs), "void", "of c2")
+	want(t, "c1 not offered", "m05-placement-precondition", placement(records[2:], cs), "void", "of c1")
 	want(t, "c5 not offered", "m05-placement-precondition", placement(records[:4], cs), "void", "of c5")
 }
