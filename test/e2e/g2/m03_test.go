@@ -17,14 +17,20 @@ limitations under the License.
 package g2
 
 import (
+	"cmp"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
@@ -211,5 +217,100 @@ func TestM03Sockets(t *testing.T) {
 		if o := tc.judge(s); string(o.Result) != tc.want {
 			t.Errorf("%s: %s is %s, want %s: %v", tc.name, o.Kind, o.Result, tc.want, o.Reasons)
 		}
+	}
+}
+
+// sharedDir writes s to a directory as M03 reads a run, with an ok
+// reply in each relay's journal unless unsent says why it was not sent.
+func sharedDir(t *testing.T, s Shared, unsent string) string {
+	t.Helper()
+	files := map[string]any{}
+	var epochs v1alpha1.RelayEpochList
+	offers := map[string]map[string]string{}
+	eo := v1alpha1.EndpointOwnership{Spec: v1alpha1.EndpointOwnershipSpec{LocalIP: s.Relays[0].LocalIP}}
+	for i, r := range s.Relays {
+		name := r.Pod.Name
+		r.Claim.UID = types.UID(fmt.Sprintf("uid-%d", i))
+		files[name+".json"], files["claim-"+name+".json"] = r.Pod, r.Claim
+		epochs.Items = append(epochs.Items, v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{ClaimUID: string(r.Claim.UID), Block: r.Block.Name}})
+		eo.Spec.Blocks = append(eo.Spec.Blocks, r.Block)
+		for when, ps := range map[string][]Process{"before": r.Before, "after": r.After} {
+			var b strings.Builder
+			for _, p := range ps {
+				fmt.Fprintf(&b, "100 %d %d %s\n", p.PID, p.Ticks, p.Comm)
+			}
+			files["procs-"+name+"-"+when+".txt"] = b.String() + "# at 100 rc 0\n"
+		}
+		files["cmdline-"+name] = strings.Join(r.Argv, "\x00") + "\x00"
+		offers[name] = map[string]string{"offerID": "m03-offer-" + name, "unsent": unsent}
+	}
+	files["relayepochs.json"], files["endpointownerships.json"] = epochs, v1alpha1.EndpointOwnershipList{Items: []v1alpha1.EndpointOwnership{eo}}
+	files["offers.json"] = offers
+	for name, sc := range s.Scans {
+		var b strings.Builder
+		for _, k := range sc.Sockets {
+			fmt.Fprintf(&b, "%s %s 0 0 %s %s", k.Netid, k.State, k.Local, k.Peer)
+			for _, p := range k.Holders {
+				fmt.Fprintf(&b, ` users:(("%s",pid=%d,fd=3))`, p.Comm, p.PID)
+			}
+			b.WriteString("\n")
+		}
+		files["sockets-"+name+".txt"] = fmt.Sprintf("%s# rc %d\n", b.String(), sc.RC)
+	}
+	dir := writeFiles(t, files)
+	for _, r := range s.Relays {
+		j, err := journal.Create(filepath.Join(dir, "ng-"+r.Pod.Name+".journal"), 1<<16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.Reserve(2); err != nil {
+			t.Fatal(err)
+		}
+		for _, rec := range []journal.Record{{Kind: journal.Request, ID: "m03-offer-" + r.Pod.Name}, {Kind: journal.Reply, ID: "m03-offer-" + r.Pod.Name, Result: "ok"}} {
+			if err := j.Append(rec); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := j.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		_ = j.Close()
+	}
+	return dir
+}
+
+func TestM03(t *testing.T) {
+	for _, tc := range []struct {
+		name, unsent string
+		want         map[string]string
+	}{
+		{"holds", "", map[string]string{}},
+		{"unsent", "no ngsend in the stage", map[string]string{"m03-scan": "void"}},
+	} {
+		obs, err := M03(sharedDir(t, sharedRun(), tc.unsent))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var kinds []string
+		for _, o := range obs {
+			kinds = append(kinds, o.Kind)
+			want := cmp.Or(tc.want[o.Kind], "holds")
+			if string(o.Result) != want {
+				t.Errorf("%s: %s is %s, want %s: %v", tc.name, o.Kind, o.Result, want, o.Reasons)
+			}
+		}
+		if want := []string{"m03-precondition", "m03-scan", "m03-config", "m03-disjoint", "m03-listeners"}; !slices.Equal(kinds, want) {
+			t.Errorf("%s: kinds %q, want %q", tc.name, kinds, want)
+		}
+	}
+}
+
+func TestM03NoExitStatus(t *testing.T) {
+	dir := sharedDir(t, sharedRun(), "")
+	if err := os.WriteFile(filepath.Join(dir, "sockets-idle.txt"), []byte("udp UNCONN 0 0 10.77.0.31:25003 0.0.0.0:*\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := M03(dir); err == nil || !strings.Contains(err.Error(), "no exit status") {
+		t.Errorf("M03 of a scan without its exit status: %v, want an error", err)
 	}
 }
