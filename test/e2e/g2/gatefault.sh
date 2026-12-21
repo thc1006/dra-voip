@@ -35,6 +35,12 @@
 # is held, R is drained as GATEFAULT_VARIANT says, sigterm by deleting
 # its Pod or planned by a RelayDrain, and the hold ends once R's
 # admission closed. The run ends with A and R's epoch.
+#
+# M11: R's Pod is deleted while its drain is held before it closes
+# admission; X's first offer is held after admission, and the helper
+# releases the drain, waits for drain requested and 50 ms, and releases
+# X. The run ends with R's epoch. Its control deletes the Pod after X
+# landed.
 
 # R's node expands $d and $f in what r_sh and node_sh send it.
 # shellcheck disable=SC2016
@@ -85,7 +91,7 @@ capture_stop() {
 # must not create the release files again after the run removed them.
 disarm() {
   [[ -s $out/faults.json && -z ${disarmed:-} ]] || return 0
-  r_sh 'for f in '"$(jq -r '.[].file // empty | sub(".*/"; "")' "$out/faults.json")"'; do touch "$d/$f"; done; rm -f "$d/faults.json"' || return
+  r_sh 'for f in '"$(jq -r '[.[].file // empty | sub(".*/"; "")] | join(" ")' "$out/faults.json")"'; do touch "$d/$f"; done; rm -f "$d/faults.json"' || return
   disarmed=1
 }
 
@@ -142,16 +148,17 @@ kept() {
 helper=$(<"$here/gatefault-hold.sh")
 
 # start_helper [PORT [MODE LOG]] starts the hold helper before X is
-# placed.
+# placed; with MODE race it holds faults.json's first two points.
 start_helper() {
-  local point='' file='' sandbox
+  local point='' file='' point2='' file2='' sandbox
   if [[ -s $out/faults.json ]]; then
     point=$(jq -r '.[0].point' "$out/faults.json") file=$(jq -r '.[0].file | sub(".*/"; "")' "$out/faults.json")
+    point2=$(jq -r '.[1].point // empty' "$out/faults.json") file2=$(jq -r '.[1].file // empty | sub(".*/"; "")' "$out/faults.json")
   fi
   sandbox=$(node_sh "$worker" "crictl pods --name relay-3 --namespace $ns --state ready -q")
   [[ -n $sandbox ]] || fail "no ready pod sandbox of relay-3"
   bg node_sh "$worker" "$procs
-set -- /var/lib/dra-voip/journal/$uid $sandbox '$point' '$file' '${1:-}' '${2:-}' '${3:-}'
+set -- /var/lib/dra-voip/journal/$uid $sandbox '$point' '$file' '${1:-}' '${2:-}' '${3:-}' '$point2' '$file2'
 $helper" >"$out/hold.log" 2>"$out/hold.stderr"
   at_exit "samples_stop $worker hold.stderr"
 }
@@ -199,6 +206,19 @@ m10_drain() {
     kc delete relaydrain path >/dev/null
     drain "$ns" relay-3 >/dev/null
   fi
+}
+
+# r_log prints the path of R's container log on its node.
+r_log() { echo "/var/log/pods/${ns}_relay-3_$(kc get -n "$ns" pod relay-3 -o jsonpath='{.metadata.uid}')/relay/0.log"; }
+
+# m11_drain keeps R's Pod and RTPengine's argv, then deletes the Pod.
+m11_drain() {
+  local sandbox
+  kc get -n "$ns" pod relay-3 -o json >"$out/relay-pod.json"
+  sandbox=$(node_sh "$worker" "crictl pods --name relay-3 --namespace $ns --state ready -q")
+  node_sh "$worker" "$procs
+p=\$(procs $sandbox | awk '\$3 == \"rtpengine\" {print \$1; exit}') && tr '\\0' ' ' </proc/\$p/cmdline" >"$out/rtpengine-argv"
+  kc delete -n "$ns" pod relay-3 --wait=false >/dev/null
 }
 
 # A test that sources this file gets the functions and no run.
@@ -251,7 +271,16 @@ fi
 case $case_id in
 M10)
   if [[ -s $out/faults.json ]]; then
-    start_helper "" drain "/var/log/pods/${ns}_relay-3_$(kc get -n "$ns" pod relay-3 -o jsonpath='{.metadata.uid}')/relay/0.log"
+    start_helper "" drain "$(r_log)"
+  else
+    : >"$out/hold.log"
+  fi
+  ;;
+M11)
+  if [[ -s $out/faults.json ]]; then
+    start_helper "" race "$(r_log)"
+    m11_drain
+    await 30 "the hold of R's drain" r_sh 'grep -qx "drain/before-close pause" $d/fault-hits.log'
   else
     : >"$out/hold.log"
   fi
@@ -277,15 +306,21 @@ done
 [[ -n $x ]] || fail "call X did not land on R in 8 tries"
 echo "$x" >"$out/x-call-id"
 if [[ -s $out/faults.json ]]; then
-  await 30 "the fault's hit" r_sh 'test -s $d/fault-hits.log'
+  await 30 "the fault's hit" r_sh "grep -q '$(jq -r '.[-1].point' "$out/faults.json")' \$d/fault-hits.log"
 fi
 [[ $case_id != M10 ]] || m10_drain
+# Kamailio stops offering a draining R, so M11's control drains it after X.
+[[ $case_id != M11 || -s $out/faults.json ]] || m11_drain
 wait "${placing[0]}" || true
 placing=()
 case $case_id in
 M10)
   step "M10: the end of call A and of R's epoch"
   wait "$placing_a" || true
+  await 300 "Ended RelayEpoch of relay-3" relay_ended "$uid"
+  ;;
+M11)
+  step "M11: the end of R's epoch"
   await 300 "Ended RelayEpoch of relay-3" relay_ended "$uid"
   ;;
 M16)
