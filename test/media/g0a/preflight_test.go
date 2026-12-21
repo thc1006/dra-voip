@@ -37,7 +37,7 @@ func cleanHost(t *testing.T) *fake {
 		on("ps --filter label=io.dravoip.tool=g0run", fixed("", nil)).
 		on("image exists", fixed("", nil)).
 		on("image inspect --format {{index .Config.Labels \"dra-voip.upstream.patch\"}} "+PjsuaImage, fixed("wav_writer.c: flush\n", nil)).
-		on("image inspect --format {{index .Config.Labels \"dra-voip.upstream.jb-patch\"}} "+PjsuaImage, fixed("pjsua_app_config.c: --jb-init\n", nil))
+		on("image inspect --format {{index .Config.Labels \"dra-voip.pjsua.main\"}} "+PjsuaImage, fixed("jbmain.c: --jb-init\n", nil))
 }
 
 func noRemovals(t *testing.T, f *fake) {
@@ -106,9 +106,9 @@ func TestMissingImage(t *testing.T) {
 		f := cleanHost(t).on("image inspect", fixed("\n", nil))
 		wantErr(t, checkClean(t, f), PjsuaImage, "flush patch", "hack/build-images.sh pjsua")
 	})
-	t.Run("pjsua without jitter buffer patch", func(t *testing.T) {
-		f := cleanHost(t).on("image inspect --format {{index .Config.Labels \"dra-voip.upstream.jb-patch\"}}", fixed("\n", nil))
-		wantErr(t, checkClean(t, f), PjsuaImage, "jitter buffer patch", "hack/build-images.sh pjsua")
+	t.Run("pjsua without jitter buffer options", func(t *testing.T) {
+		f := cleanHost(t).on("image inspect --format {{index .Config.Labels \"dra-voip.pjsua.main\"}}", fixed("\n", nil))
+		wantErr(t, checkClean(t, f), PjsuaImage, "jitter buffer options", "hack/build-images.sh pjsua")
 	})
 	t.Run("kamailio", func(t *testing.T) {
 		f := cleanHost(t).on("image exists "+kamailiocfg.Image, fixed("", exit(1)))

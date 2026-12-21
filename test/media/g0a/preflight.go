@@ -174,7 +174,7 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		// An older build without a label also predates its build-time checks.
 		for _, p := range []struct{ label, name string }{
 			{"dra-voip.upstream.patch", "flush patch"},
-			{"dra-voip.upstream.jb-patch", "jitter buffer patch"},
+			{"dra-voip.pjsua.main", "jitter buffer options"},
 		} {
 			v, err := rt.ImageLabel(ctx, img.ref, p.label)
 			if err != nil {
