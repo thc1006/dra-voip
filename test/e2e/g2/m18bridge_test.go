@@ -113,6 +113,13 @@ func TestBridgeSpoof(t *testing.T) {
 			t.Errorf("%s: reasons %q, want one", tc.name, o.Reasons)
 		}
 	}
+	// A reload voids the rule's counter, not the tap.
+	b := bridgeRun()
+	b.Reloaded, b.Spoofed = true, -3
+	b.Tap = append(b.Tap, forgedPacket())
+	if o := BridgeSpoof(b); o.Result != "fail" {
+		t.Errorf("reloaded, a forged packet on the tap: got %s %q, want fail", o.Result, o.Reasons)
+	}
 }
 
 // tapPCAP returns a capture on worker-a's tap of udps.
