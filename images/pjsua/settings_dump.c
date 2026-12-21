@@ -28,7 +28,6 @@ limitations under the License.
 int main(int argc, char *argv[])
 {
     static char buf[PJSUA_APP_SETTINGS_SIZE];
-    struct jb_args jb = JB_ARGS_NONE;
     pjsua_media_config *m = &app_config.media_cfg;
     pj_str_t uri;
     int len;
@@ -39,8 +38,9 @@ int main(int argc, char *argv[])
     if (pjsua_create() != PJ_SUCCESS)
         return 1;
     app_config.pool = pjsua_pool_create("settings_dump", 1000, 1000);
-    if (load_config(argc, argv, &uri) != PJ_SUCCESS || !jb_set(&jb, m))
+    if (load_config(argc, argv, &uri) != PJ_SUCCESS)
         return 1;
+    jb_config_init(&app_config);
     len = write_settings(&app_config, buf, sizeof(buf));
     if (len < 1)
         return 1;
