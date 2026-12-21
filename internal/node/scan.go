@@ -269,8 +269,9 @@ func holds(dir string, want map[string]uint64) ([]uint64, uint64, error) {
 	return held, ns.Ino, errors.Join(errs...)
 }
 
-// ended reports whether the process of /proc directory dir has ended.
-func ended(dir string) bool {
+// ended reports whether the process of /proc directory dir has ended. A
+// test sets it to end a process between the read of its fds and the check.
+var ended = func(dir string) bool {
 	_, err := os.Stat(dir)
 	return errors.Is(err, fs.ErrNotExist)
 }

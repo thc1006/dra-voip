@@ -205,6 +205,37 @@ func TestSocketOwnersUnreadable(t *testing.T) {
 	}
 }
 
+// A process that ends after the walk read its fds holds nothing, also
+// when one of its fds or its PID namespace could not be read.
+func TestSocketOwnersEndedMidWalk(t *testing.T) {
+	own := ownSocket(t)
+	root := testProcs(t)
+	real := ended
+	t.Cleanup(func() { ended = real })
+	ended = func(dir string) bool { return dir == root+"/1/" || real(dir) }
+	for _, c := range []struct {
+		name string
+		make func() error
+	}{
+		{"an fd not a link", func() error { return os.WriteFile(root+"/1/fd/3", nil, 0o600) }},
+		{"its socket held, no PID namespace", func() error { return os.Symlink(fmt.Sprintf("socket:[%d]", own), root+"/1/fd/3") }},
+	} {
+		if err := os.RemoveAll(root + "/1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(root+"/1/fd", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.make(); err != nil {
+			t.Fatal(err)
+		}
+		owners, err := socketOwners([]uint64{own})
+		if want := []owner{{os.Getpid(), selfPIDNS(t)}}; err != nil || !slices.Equal(owners[own], want) {
+			t.Errorf("%s: owners %v, %v; want %v and no error", c.name, owners[own], err, want)
+		}
+	}
+}
+
 // Two rounds of the periodic scan with testBlock in a state and the
 // sockets of the case on its ports: the relay's own, as RTPengine's on
 // media and relayBackend, stay; any other moves the block to Quarantined.
