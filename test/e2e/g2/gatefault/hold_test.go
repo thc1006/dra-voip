@@ -262,3 +262,49 @@ func TestHoldHelperDrain(t *testing.T) {
 		t.Error("the helper killed RTPengine in MODE drain")
 	}
 }
+
+// In MODE race the helper waits for both hits, releases the first, waits
+// for drain requested in R's log and 50 ms more, and releases the second.
+func TestHoldHelperRace(t *testing.T) {
+	d := t.TempDir()
+	log := filepath.Join(d, "0.log")
+	rtp, ticks := rtpengine(t, true)
+	r := hold(t, d, t.TempDir(), rtp.Process.Pid, ticks, "", "race", log, fault.GateRequestRead, "release-y")
+	hits, err := os.OpenFile(filepath.Join(d, "fault-hits.log"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(100*time.Millisecond, func() { _, _ = hits.WriteString(fault.GateRequestRead + " pause\n") })
+	tick, deadline := time.NewTicker(time.Millisecond), time.After(10*time.Second)
+	defer tick.Stop()
+	for released := false; !released; {
+		select {
+		case <-deadline:
+			t.Fatal("the first point was not released within 10s")
+		case <-tick.C:
+			if _, err := os.Stat(filepath.Join(d, "release-x")); err == nil {
+				released = true
+			}
+		}
+	}
+	// The drain is requested a little after its release, as R logs it.
+	time.AfterFunc(100*time.Millisecond, func() {
+		_ = os.WriteFile(log, []byte(`2026-12-21T06:30:27.599Z stdout F time=x level=INFO msg="drain requested" epoch=e`+"\n"), 0o600)
+	})
+	h := r.wait(t)
+	_ = hits.Close()
+	var got []string
+	for _, e := range h {
+		got = append(got, e.what)
+	}
+	want := []string{"hit " + fault.GateOfferAdmitted, "hit " + fault.GateRequestRead, "released " + fault.GateOfferAdmitted,
+		"drain requested", "wait 50ms", "released " + fault.GateRequestRead}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("hold.log %q, want %q", got, want)
+	}
+	hit, _ := at(h, "hit "+fault.GateRequestRead)
+	requested, _ := at(h, "drain requested")
+	if released, _ := at(h, "released "+fault.GateRequestRead); released.Sub(requested) < 50*time.Millisecond || released.Sub(hit) > 400*time.Millisecond {
+		t.Errorf("second release %v after drain requested and %v after its hit, want at least 50ms and at most 400ms", released.Sub(requested), released.Sub(hit))
+	}
+}

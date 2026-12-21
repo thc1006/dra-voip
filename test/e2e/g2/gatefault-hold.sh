@@ -17,10 +17,10 @@
 # The hold helper of gatefault.sh, which runs it on R's node after
 # workerdrv.sh's procs. ARGs are R's journal directory, its pod sandbox,
 # the point and the release file, both empty in a control run,
-# RTPengine's port if a squatter takes it, MODE and LOG. It writes
-# hold.log's lines, the node's time in ns and the event. It waits for the
-# point's hit, or
-# in a control run for the file kill in the directory, then kills R's
+# RTPengine's port if a squatter takes it, MODE, LOG, and with MODE race
+# a second point and its release file. It writes hold.log's lines, the
+# node's time in ns and the event. It waits for the point's hit, or in a
+# control run for the file kill in the directory, then kills R's
 # RTPengine and waits until its PID is gone from /proc. With a squatter
 # it creates the file gone and waits until ss lists a process listening
 # on the port, keeping the listing. Then it releases the point; past
@@ -29,7 +29,10 @@
 # RTPengine only while its PID has the start ticks procs listed. With
 # MODE drain it kills nothing: after the hit it waits up to 30 s for R's
 # container log, the file LOG, to show admission closed, which the
-# driver's drain brings, and then releases the point.
+# driver's drain brings, and then releases the point. With MODE race,
+# once the second point is hit too, it releases the first, waits for the
+# drain requested line in LOG, then 50 ms more, and releases the second;
+# past 300 ms from the second hit it releases anyway.
 
 read -r st <"/proc/$$/stat"
 read -ra f <<<"${st##*) }"
@@ -37,7 +40,7 @@ echo "# pid $$ ${f[19]}" >&2
 ev() { echo "$(date +%s%N) $*"; }
 # The gate may write before date returns: the release time comes first.
 release() { r=$(date +%s%N) && touch "$d/$1" && echo "$r released $2"; }
-d=$1 sandbox=$2 point=$3 file=$4 port=$5 mode=$6 log=$7 end=$((SECONDS + 300))
+d=$1 sandbox=$2 point=$3 file=$4 port=$5 mode=$6 log=$7 point2=${8:-} file2=${9:-} end=$((SECONDS + 300))
 until if [[ -n $point ]]; then grep -qx "$point pause" "$d/fault-hits.log"; else [[ -e $d/kill ]]; fi 2>/dev/null; do
   ((SECONDS < end)) || {
     ev timeout hit
@@ -47,6 +50,24 @@ until if [[ -n $point ]]; then grep -qx "$point pause" "$d/fault-hits.log"; else
 done
 t0=$(date +%s%N)
 [[ -z $point ]] || ev hit "$point"
+if [[ $mode == race ]]; then
+  until grep -qx "$point2 pause" "$d/fault-hits.log"; do
+    ((SECONDS < end)) || {
+      ev timeout hit
+      break
+    }
+    sleep 0.01
+  done
+  t1=$(date +%s%N)
+  ev hit "$point2"
+  release "$file" "$point"
+  until grep -q 'msg="drain requested"' "$log" 2>/dev/null || (($(date +%s%N) - t1 >= 300000000)); do sleep 0.01; done
+  if grep -q 'msg="drain requested"' "$log" 2>/dev/null; then ev drain requested; else ev timeout drain requested; fi
+  sleep 0.05
+  ev wait 50ms
+  release "$file2" "$point2"
+  exit 0
+fi
 if [[ $mode == drain ]]; then
   end=$((SECONDS + 30))
   until grep -q 'msg="admission closed"' "$log" 2>/dev/null; do

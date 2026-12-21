@@ -265,3 +265,25 @@ if landed; then echo "x=$x"; else echo none; fi`
 		})
 	}
 }
+
+// M11's faults.json holds two points: disarm releases both in one
+// command that R's node can run.
+func TestDisarmTwoPoints(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+r_sh() { bash -n -c "$1" && echo "$1" >>"$out/r_sh"; }
+gatefault() { (cd "$1" && go run ./test/e2e/g2/gatefault/cmd/gatefault "${@:2}"); }
+gatefault "$1" faults M11 >"$out/faults.json"
+disarm`
+	if b, err := exec.Command("bash", "-c", script, "disarm", repo, out).CombinedOutput(); err != nil {
+		t.Fatalf("disarm: %v\n%s", err, b)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "r_sh"))
+	if err != nil || !strings.Contains(string(b), "release-drain-before-close release-gate-offer-admitted;") {
+		t.Errorf("R's node got %q, %v; want both release files in one command", b, err)
+	}
+}
