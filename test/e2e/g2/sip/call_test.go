@@ -132,6 +132,20 @@ func TestMedia(t *testing.T) {
 			"ua-a/relay-1/ua-b: the relay took up to 21ms between the bridge capture's points, want at most 17.776ms", "", ""},
 		{"relayed at the bound", func(r *Run, c *call) { relayLate(r, c, 100, 17776*time.Microsecond) }, "", "", ""},
 		{"relayed late before the window", func(r *Run, c *call) { relayLate(r, c, 10, 21*time.Millisecond) }, "", "", ""},
+		{"a capture cut off", func(r *Run, _ *call) { r.BridgeStats.IncompleteTail = true }, "",
+			"ua-a/relay-1/ua-b: the bridge capture ends inside a record; ua-b/relay-1/ua-a: the bridge capture ends inside a record", ""},
+		{"frames cut short", func(r *Run, _ *call) { r.BridgeStats.Truncated = 1 }, "",
+			"ua-a/relay-1/ua-b: the bridge capture has 1 frames cut short; ua-b/relay-1/ua-a: the bridge capture has 1 frames cut short", ""},
+		{"a late relayed packet in a capture cut off", func(r *Run, c *call) {
+			relayLate(r, c, 100, 21*time.Millisecond)
+			r.BridgeStats.IncompleteTail = true
+		}, "ua-a/relay-1/ua-b: the relay took up to 21ms between the bridge capture's points, want at most 17.776ms",
+			"ua-b/relay-1/ua-a: the bridge capture ends inside a record", ""},
+		{"a late relayed packet and frames cut short", func(r *Run, c *call) {
+			relayLate(r, c, 100, 21*time.Millisecond)
+			r.BridgeStats.Truncated = 1
+		}, "ua-a/relay-1/ua-b: the relay took up to 21ms between the bridge capture's points, want at most 17.776ms",
+			"ua-b/relay-1/ua-a: the bridge capture has 1 frames cut short", ""},
 		{"nothing relayed to ua-a", func(r *Run, c *call) {
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Caller.RTP })
 		}, "", "ua-b/relay-1/ua-a: the bridge capture shows no packet both sent to the relay and relayed", ""},
