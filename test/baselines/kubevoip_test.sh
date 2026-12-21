@@ -22,7 +22,10 @@
 # are those of the fakes' downloads. Each fake logs its arguments to
 # $FAKE_LOG/<name> and to $FAKE_LOG/all. FAKE_FAIL=manifest and
 # FAKE_FAIL=chart change a download, FAKE_FAIL=address has KubeVoIP
-# advertise another address than its Service's, FAKE_FAIL=pods gives
+# advertise another address than its Service's, FAKE_FAIL=hostnetwork
+# runs the replica on its node's network at the address KubeVoIP
+# advertises, which its Service lacks, and FAKE_FAIL=hostnetwork-address
+# on another node's, FAKE_FAIL=pods gives
 # the replica two Pods and FAKE_FAIL=gone a second one being deleted,
 # FAKE_FAIL=tone has ua-b not hear ua-a and FAKE_FAIL=tone-a leaves out
 # ua-a's tone line. Each run fails ua-a's two rtp legs, as on kind;
@@ -104,11 +107,15 @@ exit 1'
 fake "$tmp/bin" git 'echo c1'
 fake "$tmp/bin" sleep ''
 fake "$tmp/bin" lsmod 'printf "Module Size Used\nnf_tables 1 0\n"'
-fake "$tmp/bin" kubectl 'ip=10.89.1.240
-[[ $FAKE_FAIL != address ]] || ip=10.89.1.241
-pod="{\"metadata\": {\"name\": \"relay-rtpengine-0-x\", \"uid\": \"u1\"}, \"spec\": {\"nodeName\": \"n2\",
+fake "$tmp/bin" kubectl 'ip=10.89.1.240 hn=false host=10.89.1.3
+case $FAKE_FAIL in
+  address) ip=10.89.1.241 ;;
+  hostnetwork) ip=10.89.1.241 hn=true host=10.89.1.240 ;;
+  hostnetwork-address) hn=true ;;
+esac
+pod="{\"metadata\": {\"name\": \"relay-rtpengine-0-x\", \"uid\": \"u1\"}, \"spec\": {\"nodeName\": \"n2\", \"hostNetwork\": $hn,
   \"containers\": [{\"name\": \"rtpengine\", \"image\": \"k:v1@sha256:d\", \"command\": [\"sh\", \"-ec\"], \"args\": [\"exec rtpengine\"]}]},
-  \"status\": {\"podIP\": \"10.244.1.5\"}}"
+  \"status\": {\"podIP\": \"10.244.1.5\", \"hostIP\": \"$host\"}}"
 case "$3 $6" in
   "get mediarelay") echo "{\"status\": {\"relays\": [{\"replica\": 1}, {\"replica\": 0, \"service\": \"relay-rtpengine-0\",
     \"externalAddress\": \"10.89.1.240\", \"media\": {\"start\": 20000, \"end\": 20255}}]}}" ;;
@@ -221,6 +228,14 @@ check "kubevoip stops when KubeVoIP advertises another address" test "$rc" -ne 0
 check "kubevoip says which address KubeVoIP advertises" grep -qF "advertises 10.89.1.240, not its Service's address" "$tmp/err"
 check "kubevoip makes no call to an address its Service lacks" test ! -e "$tmp/log/go"
 check "kubevoip deletes its cluster after a failure" logged cluster.sh "delete dravoip-g1-kubevoip"
+
+FAKE_FAIL=hostnetwork run
+check "kubevoip calls a replica on its node's network at its node's address" logged go "-relay 10.89.1.240 "
+check "kubevoip records the replica's node address" test "$(jq -c '[.pod.hostNetwork, .pod.hostIP]' "$tmp/out/kubevoip.json")" == '[true,"10.89.1.240"]'
+FAKE_FAIL=hostnetwork-address run
+check "kubevoip stops when a replica on its node's network advertises another address" grep -qF \
+  "advertises 10.89.1.240, not its node's address" "$tmp/err"
+check "kubevoip makes no call to an address the replica's node lacks" test ! -e "$tmp/log/go"
 
 FAKE_FAIL=pods run
 check "kubevoip stops when the replica has two Pods" test "$rc" -ne 0
