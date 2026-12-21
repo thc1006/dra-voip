@@ -22,6 +22,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -37,6 +38,17 @@ var watches = map[string]string{
 		`"ownerReferences":[{"kind":"Pod","name":"relay-3","uid":"p3"}]},"status":{"allocation":{}}}}`,
 }
 
+// kubevoipWatches are the watch files of a run that added replica 2 of
+// MediaRelay relay.
+var kubevoipWatches = map[string]string{
+	"mediarelays-watch.json": `2026-12-22T01:00:00.1Z {"type":"MODIFIED","object":{"metadata":{"name":"relay","uid":"m","resourceVersion":"1"},"spec":{"replicas":3}}}`,
+	"deployments-watch.json": `2026-12-22T01:00:15.2Z {"type":"ADDED","object":{"metadata":{"name":"relay-rtpengine-2","uid":"d2","resourceVersion":"2"}}}`,
+	"endpointslices-watch.json": `2026-12-22T01:00:17.4Z {"type":"MODIFIED","object":{"metadata":{"name":"e2","uid":"e2","resourceVersion":"4",` +
+		`"labels":{"kubernetes.io/service-name":"relay-rtpengine-2"}},"endpoints":[{"addresses":["10.244.1.9"],"conditions":{"ready":true}}]}}`,
+	"pods-watch.json": `2026-12-22T01:00:17.3Z {"type":"MODIFIED","object":{"metadata":{"name":"relay-rtpengine-2-x","uid":"p2","resourceVersion":"3",` +
+		`"labels":{"app.kubernetes.io/instance":"relay-2"}},"status":{"conditions":[{"type":"Ready","status":"True"}]}}}`,
+}
+
 // writeWatches returns a new directory with files.
 func writeWatches(t *testing.T, files map[string]string) string {
 	t.Helper()
@@ -50,7 +62,8 @@ func writeWatches(t *testing.T, files map[string]string) string {
 }
 
 func TestUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {t.TempDir()}, {t.TempDir(), "relay-3", "relay-4"}} {
+	for _, args := range [][]string{nil, {t.TempDir()}, {t.TempDir(), "relay-3", "relay-4"},
+		{"-kubevoip", "x", t.TempDir(), "relay"}, {"-kubevoip", "-1", t.TempDir(), "relay"}} {
 		if got := run(args, io.Discard, io.Discard); got != 2 {
 			t.Errorf("run(%q) = %d, want 2", args, got)
 		}
@@ -58,11 +71,18 @@ func TestUsage(t *testing.T) {
 }
 
 func TestMissingWatch(t *testing.T) {
-	for name := range watches {
-		files := maps.Clone(watches)
-		delete(files, name)
-		if got := run([]string{writeWatches(t, files), "relay-3"}, io.Discard, io.Discard); got != 1 {
-			t.Errorf("run() without %s = %d, want 1", name, got)
+	for _, tc := range []struct {
+		flags   []string
+		name    string
+		watches map[string]string
+	}{{nil, "relay-3", watches}, {[]string{"-kubevoip", "2"}, "relay", kubevoipWatches}} {
+		for file := range tc.watches {
+			files := maps.Clone(tc.watches)
+			delete(files, file)
+			args := append(slices.Clone(tc.flags), writeWatches(t, files), tc.name)
+			if got := run(args, io.Discard, io.Discard); got != 1 {
+				t.Errorf("run(%q) without %s = %d, want 1", args, file, got)
+			}
 		}
 	}
 }
@@ -87,5 +107,17 @@ func TestExpansion(t *testing.T) {
 				t.Errorf("run() wrote %s, want %s", out.String(), tc.want)
 			}
 		})
+	}
+}
+
+func TestKubeVoIPExpansion(t *testing.T) {
+	var out bytes.Buffer
+	if got := run([]string{"-kubevoip", "2", writeWatches(t, kubevoipWatches), "relay"}, &out, io.Discard); got != 0 {
+		t.Fatalf("run() = %d, want 0", got)
+	}
+	want := `{"accepted":"2026-12-22T01:00:00.1Z","allocated":"2026-12-22T01:00:15.2Z","serving":"2026-12-22T01:00:17.4Z",` +
+		`"ready":"2026-12-22T01:00:17.3Z"}` + "\n"
+	if out.String() != want {
+		t.Errorf("run() wrote %s, want %s", out.String(), want)
 	}
 }

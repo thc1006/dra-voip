@@ -16,12 +16,15 @@ limitations under the License.
 
 // Command expansion writes as JSON when the watches of a G3 run got each
 // step of adding Relay NAME (g3.Expansion), from the watch files in DIR.
+// With -kubevoip, NAME is a KubeVoIP MediaRelay and the step is adding
+// its replica REPLICA.
 //
-// Usage: expansion DIR NAME
+// Usage: expansion [-kubevoip REPLICA] DIR NAME
 package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -32,11 +35,22 @@ import (
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 2 {
-		_, _ = fmt.Fprintln(stderr, "usage: expansion DIR NAME")
+	fs := flag.NewFlagSet("expansion", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	replica := fs.Int("kubevoip", 0, "the KubeVoIP replica added")
+	err := fs.Parse(args)
+	kubevoip := false
+	fs.Visit(func(*flag.Flag) { kubevoip = true }) // -kubevoip is the only flag
+	if err != nil || fs.NArg() != 2 || kubevoip && *replica < 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: expansion [-kubevoip REPLICA] DIR NAME")
 		return 2
 	}
-	e, err := g3.ReadExpansion(args[0], args[1])
+	var e g3.Expansion
+	if kubevoip {
+		e, err = g3.ReadKubeVoIPExpansion(fs.Arg(0), fs.Arg(1), *replica)
+	} else {
+		e, err = g3.ReadExpansion(fs.Arg(0), fs.Arg(1))
+	}
 	if err == nil {
 		err = json.NewEncoder(stdout).Encode(e)
 	}
