@@ -43,6 +43,7 @@ import (
 
 const usage = `usage: ngsend -ng IP:PORT -requests FILE -claim UID -epoch EPOCH [-known CALL-ID,...] [-timeout 1s]
        ngsend -ng IP:PORT -replay PCAP -claim UID -epoch EPOCH [-timeout 1s]
+       ngsend -template ng02 -claim UID -epoch EPOCH -other-claim UID -other-epoch EPOCH
 
 ngsend sends, in order, the NG requests of FILE, each a JSON object
 {"name": N, "at": "200ms", "entries": [[KEY, VALUE], ...]}, a value a
@@ -64,7 +65,12 @@ refuse.
 With -replay, ngsend sends instead each datagram of the capture PCAP that
 carries the Claim UID and epoch, unchanged, in the order captured, one
 after the other. The guard passes them, as each went once to the gate of
-those keys.`
+those keys.
+
+With -template ng02, ngsend writes to stdout, as a requests file, the
+offers of the NG02 case that the gate of Claim UID and epoch refuses at its
+key check: without a key, with a key twice, dra-proto "3", or with the
+other relay's epoch or Claim UID and epoch.`
 
 // tries is how often a request is sent when no reply comes.
 const tries = 3
@@ -95,6 +101,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	claim := f.String("claim", "", "")
 	epoch := f.String("epoch", "", "")
 	known := f.String("known", "", "")
+	tmpl := f.String("template", "", "")
+	otherClaim := f.String("other-claim", "", "")
+	otherEpoch := f.String("other-epoch", "", "")
 	err := f.Parse(args)
 	var addr netip.AddrPort
 	var ep ids.EpochID
@@ -109,6 +118,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = fmt.Errorf("timeout %v", *timeout)
 	case f.NArg() > 0:
 		err = fmt.Errorf("unexpected %q", f.Args())
+	case *tmpl != "":
+		var other ids.EpochID
+		if *tmpl != "ng02" || *otherClaim == "" {
+			err = fmt.Errorf("template %q with -other-claim %q", *tmpl, *otherClaim)
+		} else if ep, err = ids.ParseEpochID(*epoch); err == nil {
+			other, err = ids.ParseEpochID(*otherEpoch)
+		}
+		b := make([]byte, 4)
+		_, _ = rand.Read(b) // never fails
+		reqs = ng02(*claim, ep.String(), [2]string{*otherClaim, other.String()}, hex.EncodeToString(b))
 	default:
 		if ep, err = ids.ParseEpochID(*epoch); err == nil {
 			addr, err = netip.ParseAddrPort(*ng)
@@ -130,7 +149,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	for _, r := range reqs {
 		err = errors.Join(err, g.check(r))
 	}
-	if err == nil {
+	if err == nil && *tmpl != "" {
+		err = writeRequests(stdout, reqs)
+	} else if err == nil {
 		err = send(ctx, addr, reqs, *timeout, time.Now(), stdout)
 	}
 	if err != nil {
