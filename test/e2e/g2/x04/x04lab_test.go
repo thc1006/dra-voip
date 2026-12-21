@@ -317,7 +317,11 @@ func compact(t *testing.T, b []byte) string {
 
 func TestX04Replay(t *testing.T) {
 	stubs := `sleep() { :; }
-node_sh() { echo "node_sh $1: $2" >>"$calls"; [[ $2 != *x04-ngsend* ]] || return "${FAKE_NGSEND:-0}"; }
+node_sh() {
+  echo "node_sh $1: $2" >>"$calls"
+  [[ $2 != *tcpdump* || -n ${FAKE_DEAF:-} ]] || echo "tcpdump: listening on any" >&2
+  [[ $2 != *x04-ngsend* ]] || return "${FAKE_NGSEND:-0}"
+}
 node_put() { echo "node_put $*" >>"$calls"; }
 samples_stop() { echo "samples_stop $*" >>"$calls"; }
 `
@@ -333,6 +337,9 @@ samples_stop() { echo "samples_stop $*" >>"$calls"; }
 				t.Errorf("replay: ok %t, replay.exit %q, calls\n%s\nwant in order %q and exit %q", ok, exit, calls, want, tc.exit)
 			}
 		})
+	}
+	if calls, _, ok := driver(t, stubs+"steps=(0 1 2 replay 20); row_1; row_2", "FAKE_DEAF=1", "X04_CAP=0"); ok || strings.Contains(calls, "x04 guard") {
+		t.Errorf("row 2 with tcpdump not listening: ok %t, calls\n%s\nwant a failure before the guard", ok, calls)
 	}
 	if calls, _, ok := driver(t, stubs+"steps=(0 1 2 20); row_1; row_2"); !ok || strings.Contains(calls, "tcpdump") {
 		t.Errorf("row 2 without the replay: ok %t, calls\n%s\nwant no capture", ok, calls)
