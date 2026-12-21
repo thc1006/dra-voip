@@ -27,6 +27,7 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/internal/relay"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
@@ -218,10 +219,11 @@ func SharedConfig(s Shared) g1.Observation {
 }
 
 // SharedSockets judges m03-disjoint: in no scan does a socket of one
-// relay belong to the other or sit on its ports, and m03-listeners:
-// each RTPengine listens only on its backend and its media ports.
+// relay belong to the other or sit on its ports, m03-listeners: each
+// RTPengine listens only on its backend and its media ports, and
+// m03-relay-listeners: each voip-relay only on its gate and ready.sock.
 func SharedSockets(s Shared) []g1.Observation {
-	var shared, listens []string
+	var shared, listens, relayListens []string
 	for _, name := range m03Scans {
 		for i, r := range s.Relays {
 			other := s.Relays[1-i]
@@ -232,6 +234,13 @@ func SharedSockets(s Shared) []g1.Observation {
 					listens = append(listens, fmt.Sprintf("scan %s: %s's rtpengine listens on %s %s", name, r.Pod.Name, k.Netid, k.Local))
 				}
 			}
+			gate := fmt.Sprintf("%s:%d", r.Block.GateIngress.BindIP, r.Block.GateIngress.Port)
+			for _, k := range r.held(s.Scans[name], "voip-relay") {
+				named := k.Netid == "udp" && k.Local == gate || k.Netid == "u_str" && k.Local == relay.ReadySocket
+				if k.listens() && !named {
+					relayListens = append(relayListens, fmt.Sprintf("scan %s: %s's voip-relay listens on %s %s", name, r.Pod.Name, k.Netid, k.Local))
+				}
+			}
 			for _, k := range r.held(s.Scans[name], "") {
 				if other.holds(k, "") || other.onPorts(k) {
 					shared = append(shared, fmt.Sprintf("scan %s: %s's socket %s %s to %s is %s's too", name, r.Pod.Name, k.Netid, k.Local, k.Peer, other.Pod.Name))
@@ -239,7 +248,8 @@ func SharedSockets(s Shared) []g1.Observation {
 			}
 		}
 	}
-	return []g1.Observation{g1.NewObservation("m03-disjoint", shared, nil), g1.NewObservation("m03-listeners", listens, nil)}
+	return []g1.Observation{g1.NewObservation("m03-disjoint", shared, nil), g1.NewObservation("m03-listeners", listens, nil),
+		g1.NewObservation("m03-relay-listeners", relayListens, nil)}
 }
 
 // M03 judges the run of M03 that its driver left in dir.

@@ -208,6 +208,28 @@ func TestM03Sockets(t *testing.T) {
 		{"media on any address", func(s *Shared) {
 			addSocket(s, "offers", `udp UNCONN 0 0 0.0.0.0:30001 0.0.0.0:* users:(("rtpengine",pid=11,fd=23))`)
 		}, sockets("m03-listeners"), "fail"},
+		{"relay listeners hold", func(*Shared) {}, sockets("m03-relay-listeners"), "holds"},
+		{"ready socket", func(s *Shared) {
+			addSocket(s, "idle", `u_str LISTEN 0 4096 /run/voip-relay/ready.sock 5501 * 0 users:(("voip-relay",pid=10,fd=6))`)
+		}, sockets("m03-relay-listeners"), "holds"},
+		{"relay's other unix listener", func(s *Shared) {
+			addSocket(s, "idle", `u_str LISTEN 0 4096 /run/voip-relay/debug.sock 5503 * 0 users:(("voip-relay",pid=20,fd=11))`)
+		}, sockets("m03-relay-listeners"), "fail"},
+		{"relay's tcp listener", func(s *Shared) {
+			addSocket(s, "offers", `tcp LISTEN 0 4096 127.0.0.1:6060 0.0.0.0:* users:(("voip-relay",pid=10,fd=12))`)
+		}, sockets("m03-relay-listeners"), "fail"},
+		{"relay's tcp listener on the gate's port", func(s *Shared) {
+			addSocket(s, "idle", `tcp LISTEN 0 4096 10.77.0.31:25003 0.0.0.0:* users:(("voip-relay",pid=10,fd=15))`)
+		}, sockets("m03-relay-listeners"), "fail"},
+		{"gate on any address", func(s *Shared) {
+			addSocket(s, "offers", `udp UNCONN 0 0 0.0.0.0:25003 0.0.0.0:* users:(("voip-relay",pid=10,fd=13))`)
+		}, sockets("m03-relay-listeners"), "fail"},
+		{"ready socket as a datagram socket", func(s *Shared) {
+			addSocket(s, "idle", `u_dgr UNCONN 0 0 /run/voip-relay/ready.sock 5506 * 0 users:(("voip-relay",pid=10,fd=17))`)
+		}, sockets("m03-relay-listeners"), "fail"},
+		{"relay's connection", func(s *Shared) {
+			addSocket(s, "idle", `u_str ESTAB 0 0 * 5504 * 5505 users:(("voip-relay",pid=10,fd=14))`)
+		}, sockets("m03-relay-listeners"), "holds"},
 		{"another process's listener", func(s *Shared) {
 			addSocket(s, "idle", `udp UNCONN 0 0 127.0.0.1:2223 0.0.0.0:* users:(("rtpengine",pid=99,fd=5))`)
 		}, sockets("m03-listeners"), "holds"},
@@ -299,7 +321,7 @@ func TestM03(t *testing.T) {
 				t.Errorf("%s: %s is %s, want %s: %v", tc.name, o.Kind, o.Result, want, o.Reasons)
 			}
 		}
-		if want := []string{"m03-precondition", "m03-scan", "m03-config", "m03-disjoint", "m03-listeners"}; !slices.Equal(kinds, want) {
+		if want := []string{"m03-precondition", "m03-scan", "m03-config", "m03-disjoint", "m03-listeners", "m03-relay-listeners"}; !slices.Equal(kinds, want) {
 			t.Errorf("%s: kinds %q, want %q", tc.name, kinds, want)
 		}
 	}
