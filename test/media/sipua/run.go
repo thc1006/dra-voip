@@ -101,10 +101,11 @@ type runner struct {
 	done    bool
 }
 
-// run runs c on the sockets sip and rtp until its call ends; a BYE, or a
-// CANCEL of an INVITE still waiting, ends the call when ctx ends or a step
-// fails. It writes sip.log, rtp-out.tsv, rtp-in.tsv, recv.wav and
-// steps.jsonl into out, and fails when a step did.
+// run runs c on the sockets sip and rtp until its call ends. When ctx ends
+// or a step fails, a BYE ends the call, or a CANCEL once our first INVITE
+// has a provisional response; with none, Timer B ends the INVITE. It
+// writes sip.log, rtp-out.tsv, rtp-in.tsv, recv.wav and steps.jsonl into
+// out, and fails when a step did.
 func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err error) {
 	var files []*os.File
 	defer func() {
