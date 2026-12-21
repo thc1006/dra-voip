@@ -55,6 +55,20 @@ func killed() Killed {
 	}
 }
 
+// pastHalf adds 2^31 to the gate's sequence numbers, as a random ISN does
+// in about half of the runs, and to what RTPengine's side acknowledges.
+// Its RST carries no ACK and keeps Ack 0.
+func pastHalf(k *Killed) {
+	for i, s := range k.Segments {
+		switch {
+		case s.Dst.Port() == k.Port:
+			k.Segments[i].Seq += 1 << 31
+		case s.ACK:
+			k.Segments[i].Ack += 1 << 31
+		}
+	}
+}
+
 func ng05(k Killed) []g1.Observation {
 	return []g1.Observation{precondition(k.Hits, "gate/offer-admitted pause"), held("ng05-held", k), written("ng05-written", k), noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept)}
 }
@@ -66,9 +80,15 @@ func TestNG05(t *testing.T) {
 	}{
 		{"killed", "PASS", "", func(*Killed) {}},
 		{"alive at the release", "INVALID", "not seen gone", func(k *Killed) { k.Hold[2].at = t0.Add(1300 * time.Millisecond) }},
+		{"gone before the kill", "INVALID", "not seen gone", func(k *Killed) { k.Hold[2].at = ms(900) }},
 		{"no kill", "INVALID", "killed false", func(k *Killed) { k.Hold = k.Hold[:1] }},
-		// The hold outlasted the backend deadline, so the gate failed before writing.
-		{"nothing written", "INVALID", "wrote nothing", func(k *Killed) { k.Segments[3].Payload, k.Segments[3].FIN = nil, true }},
+		{"no release", "INVALID", "the release false", func(k *Killed) { k.Hold = k.Hold[:3] }},
+		// The hold outlasted the backend deadline, so the gate closed before
+		// writing, and RTPengine's side acknowledged the FIN.
+		{"nothing written", "INVALID", "wrote nothing", func(k *Killed) {
+			k.Segments[3].Payload, k.Segments[3].FIN = nil, true
+			k.Segments[4].RST, k.Segments[4].ACK, k.Segments[4].Ack = false, true, 111
+		}},
 		{"written before the release", "INVALID", "wrote nothing", func(k *Killed) { k.Segments[3].At = t0.Add(1150 * time.Millisecond) }},
 		{"reconnected", "FAIL", "a SYN from", func(k *Killed) {
 			k.Segments = append(k.Segments, capture.TCP{At: t0.Add(1300 * time.Millisecond), Src: netip.MustParseAddrPort("127.0.0.1:40001"),
@@ -83,6 +103,7 @@ func TestNG05(t *testing.T) {
 			k.Segments, k.SegmentsErr = nil, errors.New("backend.pcap ends inside a record")
 		}},
 		{"acknowledged nothing new", "PASS", "", func(k *Killed) { k.Segments[4].ACK, k.Segments[4].Ack = true, 110 }},
+		{"gate sequence past 2^31", "PASS", "", pastHalf},
 		{"no RTPengine start in the log", "INVALID", "no rtpengine started line", func(k *Killed) { k.Started = 0 }},
 		{"no quarantine", "FAIL", "no BlockQuarantine", func(k *Killed) { k.Quarantines = nil }},
 		{"no hit", "INVALID", "fault-hits.log has []", func(k *Killed) { k.Hits, k.Started = nil, 2 }},
@@ -108,6 +129,21 @@ func TestNG05WrittenOtherConnection(t *testing.T) {
 	k.Segments[3].Src = netip.MustParseAddrPort("127.0.0.1:40001")
 	if o := written("ng05-written", k); o.Result != "void" {
 		t.Errorf("ng05-written %s, want void", o.Result)
+	}
+}
+
+// Without the kill in hold.log or without the capture, ng05-written holds
+// and leaves the verdict to ng05-held or ng05-no-stale-command.
+func TestNG05WrittenUnjudged(t *testing.T) {
+	for name, mod := range map[string]func(k *Killed){
+		"no kill":    func(k *Killed) { k.Hold = slices.Delete(k.Hold, 1, 2) },
+		"no capture": func(k *Killed) { k.Segments, k.SegmentsErr = nil, errors.New("no backend.pcap") },
+	} {
+		k := killed()
+		mod(&k)
+		if o := written("ng05-written", k); o.Result != "holds" {
+			t.Errorf("%s: ng05-written %s, want holds", name, o.Result)
+		}
 	}
 }
 
