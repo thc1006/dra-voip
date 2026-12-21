@@ -173,21 +173,6 @@ tainted() {
     .spec.devices[]; .name == $b and any(.taints[]?; .key == "dra.voip/state" and .value == "Quarantined"))'
 }
 
-# relay NAME asks for relay NAME on R's worker, as demo.sh's add_relay
-# does on kind only, and waits for voip-controller to create its Pod.
-relay() {
-  jq -n --arg ns "$ns" --arg name "$1" --arg node "$worker" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay",
-    metadata: {name: $name, namespace: $ns}, spec: {nodeNames: [$node]}}' | kc create -f - >/dev/null
-  await 60 "Pod $1 from voip-controller" kc get -n "$ns" pod "$1"
-}
-
-# waiting NAME: relay NAME's Pod has no node, and the scheduler found that
-# no worker can allocate its claim.
-waiting() {
-  kc get -n "$ns" pod "$1" -o json | jq -e '.spec.nodeName == null and any(.status.conditions[]?;
-    .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))'
-}
-
 # kept, as M16 has it and NG05 takes it, waits up to 120 s for R's end
 # and quarantine, a bound the judge fails, not the driver, and up to 30 s
 # more for the slice's taint. The watches start from there. The reuse
@@ -200,10 +185,10 @@ kept() {
   until tainted >/dev/null 2>&1 || ((SECONDS >= end)); do sleep 2; done
   watch_to slices-watch.json resourceslices
   watch_to claims-watch.json resourceclaims -A
-  relay relay-4
+  add_relay "$ns" relay-4 "$worker"
   kc wait -n "$ns" --for=condition=Ready pod/relay-4 --timeout=300s || fail "relay-4 is not Ready"
-  relay relay-5
-  await 60 "relay-5 that no block is allocated to" waiting relay-5
+  add_relay "$ns" relay-5 "$worker"
+  await 60 "relay-5 that no block is allocated to" unschedulable "$ns" relay-5
   relays+=("$ns relay-4" "$ns relay-5")
   sleep 180
   end_watches

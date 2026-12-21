@@ -17,10 +17,12 @@ limitations under the License.
 package gatefault
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -203,6 +205,51 @@ fail "an early way out"`
 	}
 	if _, err := os.Stat(filepath.Join(out, "gatefault-c.txt.pid")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the PID file on R's VM: %v, want it removed", err)
+	}
+}
+
+// The lab's add_relay asks for the relay on its node and keeps the Relay
+// in OUT_DIR/relays, as demo.sh's does on kind.
+func TestLabAddRelay(t *testing.T) {
+	out := t.TempDir()
+	script := `kubectl() {
+  case " $* " in
+  *" create "*) cat >"$out/created.json" ;;
+  *" get -n voip-ns1 relay relay-4 "*) echo '{"kind": "Relay"}' ;;
+  esac
+}
+add_relay voip-ns1 relay-4 worker-a`
+	if b, _, err := labRun(t, out, script); err != nil {
+		t.Fatalf("add_relay = %v:\n%s", err, b)
+	}
+	var r struct {
+		Metadata struct{ Name, Namespace string }
+		Spec     struct{ NodeNames []string }
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "created.json")); err != nil || json.Unmarshal(b, &r) != nil ||
+		r.Metadata.Name != "relay-4" || r.Metadata.Namespace != "voip-ns1" || !slices.Equal(r.Spec.NodeNames, []string{"worker-a"}) {
+		t.Errorf("created %q, %v; want Relay voip-ns1/relay-4 on worker-a", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "relays/relay-4.json")); err != nil || string(b) != "{\"kind\": \"Relay\"}\n" {
+		t.Errorf("relays/relay-4.json = %q, %v; want the Relay", b, err)
+	}
+}
+
+// The lab's unschedulable holds only for a Pod with no node that no
+// worker could allocate its claim, as demo.sh's does on kind.
+func TestLabUnschedulable(t *testing.T) {
+	for _, tc := range []struct {
+		pod  string
+		want bool
+	}{
+		{`{"spec": {}, "status": {"conditions": [{"type": "PodScheduled", "reason": "Unschedulable", "message": "2 cannot allocate all claims"}]}}`, true},
+		{`{"spec": {"nodeName": "worker-a"}, "status": {"conditions": [{"type": "PodScheduled", "reason": "Unschedulable", "message": "2 cannot allocate all claims"}]}}`, false},
+		{`{"spec": {}, "status": {"conditions": [{"type": "PodScheduled", "reason": "Unschedulable", "message": "3 Insufficient cpu"}]}}`, false},
+	} {
+		script := "kubectl() { [[ \" $* \" != *\" get -n voip-ns1 pod relay-5 -o json \"* ]] || echo \"$POD\"; }\nunschedulable voip-ns1 relay-5"
+		if b, _, err := labRun(t, t.TempDir(), script, "POD="+tc.pod); (err == nil) != tc.want {
+			t.Errorf("unschedulable of %s = %v, want it to hold: %v\n%s", tc.pod, err, tc.want, b)
+		}
 	}
 }
 
