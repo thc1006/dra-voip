@@ -17,7 +17,11 @@ limitations under the License.
 package m04
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +42,7 @@ func TestLoaded(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name   string
+		av     time.Time // av when not zero
 		change func(m map[int64]int)
 		want   string // in the error; "" for none
 	}{
@@ -45,10 +50,19 @@ func TestLoaded(t *testing.T) {
 		{name: "short in the step", change: func(m map[int64]int) { m[addAt.Unix()+2] = 29 }, want: "29 load calls in the second from 12:00:23.000"},
 		{name: "none in av's second", change: func(m map[int64]int) { delete(m, av.Unix()) }, want: "0 load calls"},
 		{name: "short outside the step", change: func(m map[int64]int) { m[addAt.Unix()-1], m[av.Unix()+1] = 3, 3 }},
+		{name: "short in add's second", change: func(m map[int64]int) { m[addAt.Unix()] = 29 }, want: "29 load calls in the second from 12:00:21.000"},
+		{name: "over the rate", change: func(m map[int64]int) { m[addAt.Unix()+1] = 31 }},
+		{name: "add and av in one second", av: addAt.Add(300 * time.Millisecond), change: func(m map[int64]int) { m[addAt.Unix()+1] = 0 }},
+		{name: "add and av in one second, short", av: addAt.Add(300 * time.Millisecond), change: func(m map[int64]int) { m[addAt.Unix()] = 0 },
+			want: "0 load calls in the second from 12:00:21.000"},
 	} {
 		m := full()
 		tc.change(m)
-		err := Loaded(m, addAt, av)
+		end := av
+		if !tc.av.IsZero() {
+			end = tc.av
+		}
+		err := Loaded(m, addAt, end)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || !errors.Is(err, ErrVoid)) {
 			t.Errorf("%s: Loaded() = %v, want %q and void", tc.name, err, tc.want)
 		}
@@ -75,6 +89,10 @@ func TestReadIn(t *testing.T) {
 			want: "witness request n2 appeared at 12:00:25.000, 6s before"},
 		{name: "no request of set 2", watch: []Watched{version(6*time.Second, 4, "n2", 5001), version(9*time.Second, 5, "n2", 5001)},
 			want: "no witness request named set 5002"},
+		{name: "first seen 5 s before av", watch: []Watched{version(5*time.Second, 4, "n2", 5001, 5002), version(9*time.Second, 5, "n2", 5001, 5002)}},
+		{name: "first seen 5.001 s before av", watch: []Watched{version(4999*time.Millisecond, 4, "n2", 5001, 5002), version(9*time.Second, 5, "n2", 5001, 5002)},
+			want: "5.001s before"},
+		{name: "no watch", want: "no witness request named set 5002"},
 	} {
 		if err := ReadIn(tc.watch, av, 5002); tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: ReadIn() = %v, want %q", tc.name, err, tc.want)
@@ -86,5 +104,140 @@ func TestJudgeLoadSetup(t *testing.T) {
 	result, reasons := JudgeLoad(passing(t))
 	if result != Invalid || len(reasons) != 1 || !strings.HasPrefix(reasons[0], "setup: ") {
 		t.Errorf("JudgeLoad of a run without the files after the addition = %s, %q; want INVALID for the setup", result, reasons)
+	}
+}
+
+// loadRun is fullRun with load calls: LoadRate a second, prefix L-, from
+// 2 s before the addition to 2 s after block 2's Available, but rate(s)
+// in second s when rate gives one, answered ok in relay-1's journal and
+// offered in its log.
+func loadRun(t *testing.T, rate func(s int64) (int, bool)) string {
+	t.Helper()
+	dir := fullRun(t)
+	r, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	av, ok := r.Available(runBlock2)
+	if !ok {
+		t.Fatal("no Available event of block 2 in testdata/run")
+	}
+	calls := []string{runA}
+	var log strings.Builder
+	for s := r.Add.Unix() - 2; s <= av.Unix()+2; s++ {
+		n, ok := rate(s)
+		if !ok {
+			n = LoadRate
+		}
+		for i := range n {
+			c := fmt.Sprintf("L-%d-%d@sipp", s, i)
+			calls = append(calls, c)
+			fmt.Fprintf(&log, "[%d.%03d] INFO: [%s]: [control] Received command 'offer' from 10.89.0.3:2223\n", s, 10*i, c)
+		}
+	}
+	if err := os.Remove(filepath.Join(dir, "ng-relay-1.journal")); err != nil {
+		t.Fatal(err)
+	}
+	offers(t, filepath.Join(dir, "ng-relay-1.journal"), calls...)
+	if err := os.MkdirAll(filepath.Join(dir, "load"), 0o755); err != nil ||
+		os.WriteFile(filepath.Join(dir, "load", "prefix.txt"), []byte("L-\n"), 0o644) != nil ||
+		os.WriteFile(filepath.Join(dir, "summary", "relay-relay-1.log"), []byte(log.String()), 0o644) != nil {
+		t.Fatal("cannot write the load evidence")
+	}
+	return dir
+}
+
+func TestJudgeLoad(t *testing.T) {
+	full := func(int64) (int, bool) { return 0, false }
+	// edit rewrites file name of dir with change.
+	edit := func(t *testing.T, dir, name string, change func(string) string) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || os.WriteFile(filepath.Join(dir, name), []byte(change(string(b))), 0o644) != nil {
+			t.Fatal(err)
+		}
+	}
+	addSecond := func(t *testing.T) int64 {
+		b, err := os.ReadFile("testdata/run/add-time.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ns int64
+		if _, err := fmt.Sscan(string(b), &ns); err != nil {
+			t.Fatal(err)
+		}
+		return time.Unix(0, ns).Unix()
+	}
+	for _, tc := range []struct {
+		name   string
+		rate   func(t *testing.T) func(int64) (int, bool)
+		change func(t *testing.T, dir string)
+		result Result
+		reason string // what one reason starts with
+	}{
+		{name: "passes", result: Pass},
+		{name: "a short second in the step", rate: func(t *testing.T) func(int64) (int, bool) {
+			add := addSecond(t)
+			return func(s int64) (int, bool) { return LoadRate - 1, s == add+1 }
+		}, result: Invalid, reason: "m04-load-rate: 29 load calls"},
+		{name: "a short second before the step", rate: func(t *testing.T) func(int64) (int, bool) {
+			add := addSecond(t)
+			return func(s int64) (int, bool) { return 3, s == add-1 }
+		}, result: Pass},
+		{name: "the request seen 10 s earlier", change: func(t *testing.T, dir string) {
+			edit(t, dir, "eo-watch.jsonl", func(s string) string {
+				var out strings.Builder
+				for l := range strings.Lines(s) {
+					var w struct {
+						At    float64         `json:"at"`
+						Event json.RawMessage `json:"event"`
+					}
+					if err := json.Unmarshal([]byte(l), &w); err != nil {
+						t.Fatal(err)
+					}
+					b, _ := json.Marshal(struct {
+						At    float64         `json:"at"`
+						Event json.RawMessage `json:"event"`
+					}{w.At - 10, w.Event})
+					out.Write(append(b, '\n'))
+				}
+				return out.String()
+			})
+		}, result: Fail, reason: "m04-read: witness request"},
+		{name: "the main variant fails", change: func(t *testing.T, dir string) {
+			edit(t, dir, "blockquarantines.json", func(string) string {
+				return `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-902432758676033840c9ab3f"}}]}`
+			})
+		}, result: Fail, reason: "m04: m04-not-held: "},
+		{name: "the main variant is void", change: func(t *testing.T, dir string) {
+			edit(t, dir, "samples.jsonl", func(s string) string { return s[:strings.Index(s, `{"at":179779496`)] })
+		}, result: Invalid, reason: "m04: m04-kept: the samples do not cover"},
+		{name: "A ends before the addition", change: func(t *testing.T, dir string) {
+			edit(t, dir, "add-time.txt", func(string) string { return "1797795200000000000\n" })
+		}, result: Invalid, reason: "m04-precondition: "},
+		{name: "no prefix", change: func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "load", "prefix.txt")); err != nil {
+				t.Fatal(err)
+			}
+		}, result: Invalid, reason: "setup: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rate := full
+			if tc.rate != nil {
+				rate = tc.rate(t)
+			}
+			dir := loadRun(t, rate)
+			if tc.change != nil {
+				tc.change(t, dir)
+			}
+			result, reasons := JudgeLoad(dir)
+			found := tc.reason == "" && len(reasons) == 0
+			for _, r := range reasons {
+				found = found || tc.reason != "" && strings.HasPrefix(r, tc.reason)
+			}
+			if result != tc.result || !found {
+				t.Errorf("JudgeLoad() = %s, %q; want %s with a reason starting %q", result, reasons, tc.result, tc.reason)
+			}
+		})
 	}
 }
