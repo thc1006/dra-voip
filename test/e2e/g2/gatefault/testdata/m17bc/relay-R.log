@@ -1,0 +1,13 @@
+time=2026-12-21T14:14:19.092Z level=INFO msg="holding an epoch" claim=6bf93252-d3e5-428b-be9d-2c049a39e222 device=ep-45576ed74e9996f55c5a222b epoch=184e15a46916c576cd38d58ec21a8544
+time=2026-12-21T14:14:28.760Z level=INFO msg="rtpengine started" pid=82
+[1797862468.789039] INFO: [core] compile-time OpenSSL library: OpenSSL 3.5.9 29 Sep 2026
+[1797862468.789048] INFO: [core] run-time OpenSSL library: OpenSSL 3.5.9 29 Sep 2026
+[1797862468.790324] INFO: [crypto] Generating new DTLS certificate
+[1797862468.791976] INFO: [core] Version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639 initialising
+[1797862468.794285] INFO: [core] Startup complete, version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639
+[1797862468.861921] INFO: [core] New TCP control ng connection from 127.0.0.1:50948
+[1797862468.862009] INFO: [control] Received command 'ping' from 127.0.0.1:50948
+[1797862468.862012] INFO: [control] Replying to 'ping' from 127.0.0.1:50948 (elapsed time 0.000001 sec)
+[1797862468.868273] INFO: [core] TCP control ng connection from 127.0.0.1:50948 is closing
+[1797862468.872680] INFO: [core] Version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639 shutting down
+voip-relay run: socket 127.0.0.1:26002 of relayBackend is not rtpengine's
