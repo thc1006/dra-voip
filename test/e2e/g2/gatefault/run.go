@@ -18,7 +18,6 @@ package gatefault
 
 import (
 	"debug/buildinfo"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -30,18 +29,6 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
-
-// readJSON decodes the file into v.
-func readJSON(file string, v any) error {
-	b, err := os.ReadFile(file)
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(b, v); err != nil {
-		return fmt.Errorf("%s: %w", file, err)
-	}
-	return nil
-}
 
 // readLine returns the first line of the file, which a driver wrote.
 func readLine(file string) (string, error) {

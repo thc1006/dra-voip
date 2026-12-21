@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
@@ -189,12 +190,12 @@ func M11(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	var pod corev1.Pod
-	if err := readJSON(filepath.Join(dir, "relay-pod.json"), &pod); err != nil {
+	if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
 		return nil, err
 	}
 	r.Node = pod.Spec.NodeName
 	var qs v1alpha1.BlockQuarantineList
-	if err := readJSON(filepath.Join(dir, "quarantines.json"), &qs); err != nil {
+	if err := g2.ReadJSON(dir, "quarantines.json", &qs); err != nil {
 		return nil, err
 	}
 	r.Quarantines = qs.Items

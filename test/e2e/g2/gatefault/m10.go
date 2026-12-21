@@ -30,6 +30,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/offline"
@@ -223,7 +224,7 @@ func M10(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	var pod corev1.Pod
-	if err := readJSON(filepath.Join(dir, "relay-pod.json"), &pod); err != nil {
+	if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
 		return nil, err
 	}
 	obs, err := common(dir, installed(pod))
