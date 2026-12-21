@@ -26,10 +26,11 @@
 # voip-kamailio-executor and the chart's PostgreSQL under the names
 # images.env lists, each Go image's build record, the fault build's
 # buildinfo, the relay fault build's voip-relay and sbom.txt in
-# relay-faults/, chart/, g2path.sh, lib.sh, d11.sh, commit, and bin/ with
-# manifests, nftrules, path, prepare, observer and its unit, ngsend, m04,
-# dra-voip-plan, and the lab tools of make lab-tools: g0run and the tools
-# it runs from its own directory. SHA256SUMS, written last, lists every other file. Go records the commit in a binary only in a clone whose .git is a
+# relay-faults/, chart/, g2path.sh, lib.sh, d11.sh, gatefault-hold.sh,
+# commit, and bin/ with manifests, nftrules, path, prepare, observer and
+# its unit, ngsend, m04, dra-voip-plan, gatefault, and the lab tools of
+# make lab-tools: g0run and the tools it runs from its own directory.
+# SHA256SUMS, written last, lists every other file. Go records the commit in a binary only in a clone whose .git is a
 # directory, which a formal run needs; -check also takes a git worktree.
 # Exit status: 0 when the stage is made, 1 when a step failed, 2 for a
 # usage error or a tree it does not take.
@@ -87,10 +88,10 @@ podman untag "$pgl" "$pgl"
 make lab-tools
 cp _output/lab/bin/* "$S/bin/"
 CGO_ENABLED=0 go build -trimpath -o "$S/bin/" ./hack/demo/manifests ./hack/kind/nftrules ./test/e2e/g2/cmd/path \
-  ./hack/demo/prepare ./test/e2e/g1/cmd/observer ./test/media/cmd/ngsend ./test/e2e/g2/m04/cmd/m04 ./cmd/dra-voip-plan
+  ./hack/demo/prepare ./test/e2e/g1/cmd/observer ./test/media/cmd/ngsend ./test/e2e/g2/m04/cmd/m04 ./cmd/dra-voip-plan ./test/e2e/g2/gatefault/cmd/gatefault
 cp test/e2e/g1/cmd/observer/dra-voip-observer.service "$S/bin/"
 cp -r deployments/helm/dra-voip "$S/chart"
-cp hack/lab/g2path.sh hack/lab/lib.sh hack/lab/d11.sh "$S/"
+cp hack/lab/g2path.sh hack/lab/lib.sh hack/lab/d11.sh test/e2e/g2/gatefault-hold.sh "$S/"
 git rev-parse HEAD >"$S/commit"
 sums=$(cd "$S" && find . -type f -printf '%P\0' | sort -z | xargs -0 sha256sum)
 echo "$sums" >"$S/SHA256SUMS"
