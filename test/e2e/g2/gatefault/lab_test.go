@@ -145,13 +145,14 @@ fail "an early way out"`
 	}
 }
 
-// M10 and M11 run on kind only.
+// M10, M11 and M17's before-child variant run on kind only.
 func TestLabCases(t *testing.T) {
-	for _, c := range []string{"M10", "M11", ""} {
-		b, _, err := labRun(t, t.TempDir(), "", "GATEFAULT_CASE="+c)
+	for _, env := range [][]string{{"GATEFAULT_CASE=M10"}, {"GATEFAULT_CASE=M11"}, {"GATEFAULT_CASE="},
+		{"GATEFAULT_CASE=M17", "GATEFAULT_VARIANT=before-child"}} {
+		b, _, err := labRun(t, t.TempDir(), "", env...)
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(b, "usage:") {
-			t.Errorf("case %q: %v, want exit 2 with the usage:\n%s", c, err, b)
+			t.Errorf("%q: %v, want exit 2 with the usage:\n%s", env, err, b)
 		}
 	}
 }

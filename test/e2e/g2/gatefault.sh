@@ -42,6 +42,14 @@
 # releases the drain, waits for drain requested and 50 ms, and releases
 # X. The run ends with R's epoch. Its control deletes the Pod after X
 # landed.
+#
+# M17 with GATEFAULT_VARIANT before-child, on kind only: faults.json goes
+# into R's journal directory as soon as Prepare made it, so R waits at
+# relay/before-child before it starts RTPengine. A socket that does not
+# listen then takes RTPengine's port, R is released and must end, and
+# the run goes on as M16's after X; no call X is placed. Its control
+# starts R unarmed, so the squatter's bind, after R is Ready, fails
+# beside RTPengine's listener.
 
 # R's node expands $d and $f in what r_sh and node_sh send it.
 # shellcheck disable=SC2016
@@ -59,6 +67,11 @@ if [[ $case_id == M10 ]]; then
   }
   # relay-2 joins after A; ua-c and ua-d place X beside A.
   g2_relays=1 drv_uas=4 x_call=(-uas 4 -call new) x_hosts=(223 224)
+fi
+# judged names the case, or M17's variant, to the gatefault command.
+judged=$case_id bc=''
+if [[ $case_id == M17 && ${GATEFAULT_VARIANT:-} == before-child ]]; then
+  judged=M17/before-child bc=1
 fi
 
 gatefault() { (cd "$root" && go run ./test/e2e/g2/gatefault/cmd/gatefault "$@"); }
@@ -101,6 +114,32 @@ disarm() {
   [[ -s $out/faults.json && -z ${disarmed:-} ]] || return 0
   r_sh 'for f in '"$(jq -r '[.[].file // empty | sub(".*/"; "")] | join(" ")' "$out/faults.json")"'; do touch "$d/$f"; done; rm -f "$d/faults.json"' || return
   disarmed=1
+}
+
+# leaks writes leaked-faults: each faults.json in a journal directory
+# of either worker that the run did not write.
+leaks() {
+  for w in "$worker" "$worker2"; do
+    node_sh "$w" 'for f in /var/lib/dra-voip/journal/*/faults.json; do [[ ! -e $f ]] || echo "'"$w"' $f"; done'
+  done >"$out/leaked-faults"
+}
+
+# arm_new writes OUT_DIR/faults.json into the first journal directory
+# that appears on R's node from now on, within 300 s, and prints its
+# name, the claim's UID.
+arm_new() {
+  node_sh "$worker" 'j=/var/lib/dra-voip/journal end=$((SECONDS + 300)) old=" $(cd $j && echo *) "
+until ((SECONDS >= end)); do
+  for n in $(cd $j && echo *); do
+    [[ -d $j/$n && $old != *" $n "* ]] || continue
+    f=$j/$n/faults.json
+    printf %s '"$(printf %q "$(<"$out/faults.json")")"' >$f.tmp && chown --reference=$j/$n $f.tmp && chmod 0600 $f.tmp && mv $f.tmp $f
+    echo $n
+    exit 0
+  done
+  sleep 0.01
+done
+exit 1'
 }
 
 # landed: an offer reached R's gate; X is its Call-ID, the first one
@@ -193,14 +232,15 @@ $helper" >"$out/hold.log" 2>"$out/hold.stderr"
 # R's node for the helper's file gone, then runs workerdrv.sh's holder
 # script in listen mode with hold's log: starting it after the kill took
 # more than the helper's 1.5 s on a kind run. Its PID line comes first,
-# so the exit stops it while it still waits.
+# so the exit stops it while it still waits. squatter MODE FILE runs the
+# holder in MODE once the helper wrote FILE.
 squatter() {
   bg node_sh "$worker" 'd=/var/lib/dra-voip/journal/'"$uid"' end=$((SECONDS + 600))
 read -r st <"/proc/$$/stat"
 read -ra f <<<"${st##*) }"
 echo "# pid $$ ${f[19]}"
-until [[ -e $d/gone ]]; do ((SECONDS < end)) || exit 0; sleep 0.01; done
-exec perl -MSocket -e '"'$holder'"' listen '"$backend" >"$out/squatter.log"
+until [[ -e $d/'"${2:-gone}"' ]]; do ((SECONDS < end)) || exit 0; sleep 0.01; done
+exec perl -MSocket -e '"'$holder'"' '"${1:-listen} $backend" >"$out/squatter.log"
   at_exit "samples_stop $worker squatter.log"
 }
 
@@ -285,10 +325,29 @@ kind_r() {
   uid1=$(claim "$ns" relay-1 | jq -r .metadata.uid)
   drain "$ns" relay-1
   await 180 "Ended RelayEpoch of relay-1" relay_ended "$uid1"
+  if [[ -n $bc && $arm != 0 ]]; then
+    held_r
+    return
+  fi
   add_relay "$ns" relay-3 "$worker"
   kc wait -n "$ns" --for=condition=Ready pod/relay-3 --timeout=300s || fail "relay-3 is not Ready"
   await 120 "candidate set of relay-3 in Kamailio" candidate "$(claim "$ns" relay-3 | jq -r .metadata.uid)"
   relays+=("$ns relay-3")
+}
+
+# held_r starts R armed for relay/before-child and waits for the hit.
+held_r() {
+  local arming
+  leaks
+  gatefault faults "$judged" >"$out/faults.json"
+  bg arm_new >"$out/armed-uid"
+  arming=$!
+  add_relay "$ns" relay-3 "$worker"
+  wait "$arming" || fail "no journal directory of R to arm"
+  uid=$(<"$out/armed-uid")
+  at_exit disarm
+  relays+=("$ns relay-3")
+  await 120 "R's hold before RTPengine" r_sh 'grep -qx "relay/before-child pause" $d/fault-hits.log'
 }
 
 # x_start I places try I of call X, writing OUT_DIR/x-I.
@@ -310,18 +369,16 @@ run_case() {
   echo "$backend" >"$out/backend-port"
 
   step "the leak check and the captures"
-  for w in "$worker" "$worker2"; do
-    node_sh "$w" 'for f in /var/lib/dra-voip/journal/*/faults.json; do [[ ! -e $f ]] || echo "'"$w"' $f"; done'
-  done >"$out/leaked-faults"
+  [[ -e $out/leaked-faults ]] || leaks
   capture backend.pcap lo -w - tcp port "$backend"
   capture gate.pcap any -w - udp port "$gate"
   capture gate-live.txt any -A udp port "$gate"
 
   [[ $case_id != M10 ]] || m10_a
 
-  if [[ -n $case_id && $arm != 0 ]]; then
+  if [[ -n $case_id && $arm != 0 && -z $bc ]]; then
     step "arming R for $case_id"
-    gatefault faults "$case_id" >"$out/faults.json"
+    gatefault faults "$judged" >"$out/faults.json"
     at_exit disarm
     r_sh "printf %s $(printf %q "$(<"$out/faults.json")") >\$d/faults.json.tmp && chown --reference=\$d \$d/faults.json.tmp &&
       chmod 0600 \$d/faults.json.tmp && mv \$d/faults.json.tmp \$d/faults.json"
@@ -346,31 +403,41 @@ run_case() {
     ;;
   NG05) start_helper ;;
   M17)
-    start_helper "$backend"
-    squatter
+    if [[ -n $bc ]]; then
+      # Nothing delays the helper's 1.5 s here: the squatter waits first.
+      squatter connected squat
+      await 10 "the squatter's start" grep -q '^# pid' "$out/squatter.log"
+      start_helper "$backend" squat
+    else
+      start_helper "$backend"
+      squatter
+    fi
     ;;
   esac
 
-  step "call X until it lands on R"
-  x=
-  for i in {1..8}; do
-    x_start "$i" >"$out/x-$i.log" 2>&1 &
-    placing=("$!")
-    until landed || ! kill -0 "${placing[0]}" 2>/dev/null; do sleep 0.2; done
-    landed && break
+  # before-child places no call: R never serves.
+  if [[ -z $bc ]]; then
+    step "call X until it lands on R"
+    x=
+    for i in {1..8}; do
+      x_start "$i" >"$out/x-$i.log" 2>&1 &
+      placing=("$!")
+      until landed || ! kill -0 "${placing[0]}" 2>/dev/null; do sleep 0.2; done
+      landed && break
+      wait "${placing[0]}" || true
+      placing=()
+    done
+    [[ -n $x ]] || fail "call X did not land on R in 8 tries"
+    echo "$x" >"$out/x-call-id"
+    if [[ -s $out/faults.json ]]; then
+      await 30 "the fault's hit" r_sh "grep -q '$(jq -r '.[-1].point' "$out/faults.json")' \$d/fault-hits.log"
+    fi
+    [[ $case_id != M10 ]] || m10_drain
+    # Kamailio stops offering a draining R, so M11's control drains it after X.
+    [[ $case_id != M11 || -s $out/faults.json ]] || m11_drain
     wait "${placing[0]}" || true
     placing=()
-  done
-  [[ -n $x ]] || fail "call X did not land on R in 8 tries"
-  echo "$x" >"$out/x-call-id"
-  if [[ -s $out/faults.json ]]; then
-    await 30 "the fault's hit" r_sh "grep -q '$(jq -r '.[-1].point' "$out/faults.json")' \$d/fault-hits.log"
   fi
-  [[ $case_id != M10 ]] || m10_drain
-  # Kamailio stops offering a draining R, so M11's control drains it after X.
-  [[ $case_id != M11 || -s $out/faults.json ]] || m11_drain
-  wait "${placing[0]}" || true
-  placing=()
   case $case_id in
   M10)
     step "M10: the end of call A and of R's epoch"
@@ -395,9 +462,9 @@ run_case() {
     kept
     ;;
   M17)
-    step "M17: RTPengine killed and its port taken while X's offer is held, R's end and the reuse check"
+    step "M17 ${GATEFAULT_VARIANT:-replaced}: R's end, its quarantine and the reuse check"
     if [[ ! -s $out/faults.json ]]; then
-      await 30 "RTPengine's reply to X" answered
+      [[ -n $bc ]] || await 30 "RTPengine's reply to X" answered
       r_sh 'touch $d/kill'
     fi
     kept
@@ -411,7 +478,7 @@ run_case() {
   capture_stop gate.pcap
   capture_stop gate-live.txt
   disarm
-  r_sh 'cat $d/fault-hits.log 2>/dev/null; rm -f $d/fault-hits.log $d/release-* $d/kill $d/gone $d/ss-backend-squat.txt' >"$out/fault-hits.log"
+  r_sh 'cat $d/fault-hits.log 2>/dev/null; rm -f $d/fault-hits.log $d/release-* $d/kill $d/gone $d/squat $d/ss-backend-squat.txt' >"$out/fault-hits.log"
   r_sh 'cat $d/ng.journal' >"$out/ng.journal"
   # M10's sigterm variant deleted R's Pod; m10_drain kept it.
   if kc get -n "$ns" pod "$r_pod" -o json >"$out/relay-pod-end.json"; then mv "$out/relay-pod-end.json" "$out/relay-pod.json"; fi
@@ -420,7 +487,7 @@ run_case() {
   node_log "$worker" >"$out/node.log"
   if [[ -n $case_id ]]; then
     # A control run must be INVALID.
-    gatefault judge "$case_id" "$out" | tee "$out/verdict.txt" || ((arm == 0))
+    gatefault judge "$judged" "$out" | tee "$out/verdict.txt" || ((arm == 0))
   fi
   step "done"
 }

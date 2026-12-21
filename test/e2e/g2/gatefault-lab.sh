@@ -30,7 +30,7 @@
 # shellcheck disable=SC2016
 set -o errexit -o nounset -o pipefail
 
-[[ -n ${STAGE:-} && ${GATEFAULT_CASE:-} == @(M16|NG05|M17) ]] || {
+[[ -n ${STAGE:-} && ${GATEFAULT_CASE:-} == @(M16|NG05|M17) && ${GATEFAULT_VARIANT:-} != before-child ]] || {
   echo "usage: STAGE=DIR GATEFAULT_CASE=M16|NG05|M17 [GATEFAULT_ARM=0] gatefault-lab.sh OUT_DIR" >&2
   exit 2
 }
