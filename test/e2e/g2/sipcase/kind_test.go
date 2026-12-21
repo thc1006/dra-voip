@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +122,26 @@ func TestKindPlacesBoth(t *testing.T) {
 		if err != nil || string(got) != want || serr != nil || st.Mode().Perm() != 0o755 {
 			t.Errorf("%s: ua-a's script %s (%v), want %s; ua-b's sipua %v (%v), want mode 0755", c.name, got, err, want, st, serr)
 		}
+	}
+}
+
+func TestSipuaArgs(t *testing.T) {
+	top, err := g2.CallTopology("dravoip-sipcase", netip.MustParsePrefix("10.89.0.0/24"), netip.MustParseAddr("10.89.0.4"), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ua, err := top.UA("ua-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/in/sipua", "-ua", "ua-b", "-addr", ua.IP.String() + ":5060", "-proxy", "10.89.0.4:5060", "-rtp", strconv.Itoa(int(ua.RTPPort)),
+		"-tone", strconv.Itoa(ua.Tone), "-out", "/out"}
+	if got := sipuaArgs(top, ua, false); !slices.Equal(got, want) {
+		t.Errorf("without a script: %q, want %q", got, want)
+	}
+	want = append(want, "-script", "/in/script.json")
+	if got := sipuaArgs(top, ua, true); !slices.Equal(got, want) {
+		t.Errorf("with a script: %q, want %q", got, want)
 	}
 }
 
