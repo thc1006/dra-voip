@@ -33,6 +33,7 @@ mkdir -p "$C/hack/lab" "$C/deployments/helm/dra-voip" "$T/bin"
 cp "$root/hack/lab/g2stage.sh" "$C/hack/lab/"
 mkdir -p "$C/test/e2e/g2"
 cp "$root/test/e2e/g2/gatefault-image.sh" "$C/test/e2e/g2/"
+echo hold >"$C/test/e2e/g2/gatefault-hold.sh"
 for f in g2path lib d11; do echo "echo $f" >"$C/hack/lab/$f.sh"; done
 mkdir -p "$C/test/e2e/g1/cmd/observer"
 echo '[Unit]' >"$C/test/e2e/g1/cmd/observer/dra-voip-observer.service"
@@ -108,6 +109,10 @@ done
 # M04's lab driver adds a block with dra-voip-plan and plans and judges with m04.
 [[ $(cat "$S/bin/m04") == ./test/e2e/g2/m04/cmd/m04 ]] || fail "bin/m04 is $(cat "$S/bin/m04")"
 [[ $(cat "$S/bin/dra-voip-plan") == ./cmd/dra-voip-plan ]] || fail "bin/dra-voip-plan is $(cat "$S/bin/dra-voip-plan")"
+# The gate fault cases' lab driver runs the hold helper on a worker and
+# arms and judges with gatefault.
+[[ $(cat "$S/gatefault-hold.sh" 2>/dev/null) == hold ]] || fail "the stage has no gatefault-hold.sh"
+[[ $(cat "$S/bin/gatefault" 2>/dev/null) == ./test/e2e/g2/gatefault/cmd/gatefault ]] || fail "bin/gatefault is $(cat "$S/bin/gatefault" 2>&1)"
 [[ $(cat "$S/commit") == $(git -C "$C" rev-parse HEAD) ]] || fail "commit $(cat "$S/commit")"
 if ! { grep -qx 'POSTGRES=localhost/dra-voip/postgres:17.12-alpine' "$S/images.env" && grep -qx 'RELAY=localhost/dra-voip/voip-relay:abc' "$S/images.env"; }; then fail "images.env: $(cat "$S/images.env")"; fi
 [[ $(cat "$S/images/postgres.oci.tar") == localhost/dra-voip/postgres:17.12-alpine ]] || fail "postgres archive of $(cat "$S/images/postgres.oci.tar")"
