@@ -204,6 +204,9 @@ func M18(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
+	if a.Connects, err = readConnects(dir); err != nil {
+		return nil, err
+	}
 	text, err := readTexts(dir, "ping-control", "ping-foreign", "echo")
 	if err != nil {
 		return nil, err
@@ -245,11 +248,10 @@ func readAccess(dir string) (Access, error) {
 			}
 		}
 	}
-	text, err := readTexts(dir, "connect-root", "connect-nobody", "connect-port-forward", "kamailio-sockets", "routes-kamailio")
+	text, err := readTexts(dir, "kamailio-sockets", "routes-kamailio")
 	if err != nil {
 		return a, err
 	}
-	a.Connects = map[string]string{"root": text["connect-root"], "nobody": text["connect-nobody"], "port-forward": text["connect-port-forward"]}
 	for l := range strings.Lines(text["kamailio-sockets"]) {
 		if f := strings.Fields(l); len(f) > 3 {
 			a.KamailioSockets = append(a.KamailioSockets, f[3])
@@ -278,6 +280,16 @@ func readAccess(dir string) (Access, error) {
 		a.Tables[w] = ts
 	}
 	return a, nil
+}
+
+// readConnects returns how each connection to relay-1's backend ended,
+// by who made it.
+func readConnects(dir string) (map[string]string, error) {
+	text, err := readTexts(dir, "connect-root", "connect-nobody", "connect-port-forward")
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"root": text["connect-root"], "nobody": text["connect-nobody"], "port-forward": text["connect-port-forward"]}, nil
 }
 
 // readTexts returns the trimmed text of NAME.txt in dir for each name.
