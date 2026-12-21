@@ -65,6 +65,10 @@ time=2026-12-18T10:00:00.3Z level=INFO msg="admission closed" epoch=` + epoch + 
 	if err != nil || !got.requested.Equal(want.requested) || !got.at.Equal(want.at) || got.sent != want.sent || got.waited != want.waited {
 		t.Errorf("readClosed = %+v, %v; want %+v", got, err, want)
 	}
+	exact := `time=2026-12-18T10:00:00.3Z level=INFO msg="admission closed" epoch=` + epoch + ` sent=3 waited=51.2ms at=2026-12-18T10:00:00.300412Z` + "\n"
+	if got, err := readClosed([]byte(exact), epoch); err != nil || !got.exact || !got.at.Equal(time.Date(2026, 12, 18, 10, 0, 0, 300412000, time.UTC)) {
+		t.Errorf("readClosed with at = %+v, %v; want the record's own time", got, err)
+	}
 	if got, err := readClosed([]byte("time=x level=INFO msg=drained epoch="+epoch+" seq=4\n"), epoch); err != nil || !got.at.IsZero() {
 		t.Errorf("readClosed without the lines = %+v, %v; want zero", got, err)
 	}

@@ -17,6 +17,7 @@ limitations under the License.
 package gatefault
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -153,6 +154,25 @@ func TestM10KindRun(t *testing.T) {
 		{"heard", func(dir string) { record(t, dir, "ua-a", "ua-b", 120); record(t, dir, "ua-b", "ua-a", 120) }, "m10-held holds"},
 		{"no recording of ua-b", func(dir string) { record(t, dir, "ua-a", "ua-b", 120) }, "m10-held void"},
 		{"short recording", func(dir string) { record(t, dir, "ua-a", "ua-b", 120); record(t, dir, "ua-b", "ua-a", 30) }, "m10-held void"},
+		{"exact close after the release", func(dir string) {
+			record(t, dir, "ua-a", "ua-b", 120)
+			record(t, dir, "ua-b", "ua-a", 120)
+			// The log's millisecond is in the hold; the record's own time,
+			// 24 µs after the release, is not.
+			name := filepath.Join(dir, "relay-R.log")
+			b, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line := []byte(" waited=1.35µs\n")
+			if !bytes.Contains(b, line) {
+				t.Fatal("relay-R.log has no admission closed line to change")
+			}
+			b = bytes.Replace(b, line, []byte(" waited=1.35µs at=2026-12-21T06:53:13.361500Z\n"), 1)
+			if err := os.WriteFile(name, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "m10-held void"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := kindRun(t, "m10")

@@ -78,6 +78,8 @@ func M11Held(r Raced) g1.Observation {
 		voids = append(voids, "drain requested is not between the release of the drain and that of X's offer")
 	case offer.Sub(hit) > maxHold:
 		voids = append(voids, fmt.Sprintf("X's offer was held %v, over %v", offer.Sub(hit), maxHold))
+	case r.Closed.at.IsZero():
+		voids = append(voids, "R's log has no admission closed")
 	}
 	if r.Closed.waited < minWait {
 		voids = append(voids, fmt.Sprintf("closing admission waited %v for the lock, under %v", r.Closed.waited, minWait))
@@ -115,11 +117,16 @@ var okCommands = []any{"offer", "answer", "delete", "query", "list", "ping"}
 // and no CLI listener. Without a whole gate.pcap, m11-held voids the run.
 func M11OnePoint(r Raced) g1.Observation {
 	var fails, voids []string
+	// Without the close, its cookie and time are unknown.
+	closed := !r.Closed.at.IsZero()
+	if !closed {
+		voids = append(voids, "R's log has no admission closed")
+	}
 	seen := map[any]bool{}
 	for _, d := range r.Backend {
 		for _, m := range d.Messages {
 			cmd, call := m.Value["command"], m.Value["call-id"]
-			if cmd == "offer" && !seen[call] && cookieNumber(m.Cookie) > r.Closed.sent {
+			if closed && cmd == "offer" && !seen[call] && cookieNumber(m.Cookie) > r.Closed.sent {
 				fails = append(fails, fmt.Sprintf("the first offer of %v went to RTPengine under cookie %s, after %d", call, m.Cookie, r.Closed.sent))
 			}
 			if cmd == "offer" {
@@ -133,13 +140,16 @@ func M11OnePoint(r Raced) g1.Observation {
 			}
 		}
 	}
-	// R's log has whole milliseconds, the capture microseconds. The drain
-	// request's time plus the lock's wait is a lower bound of the close.
-	if _, rep, ok := reply(r.Backend, r.X); ok {
+	// R's log has whole milliseconds, the capture microseconds, unless the
+	// close's record has its own time. Else the drain request's time plus
+	// the lock's wait is a lower bound of the close.
+	if _, rep, ok := reply(r.Backend, r.X); closed && ok {
 		switch {
-		case r.Closed.at.Before(rep.At.Truncate(time.Millisecond)):
+		case r.Closed.exact && r.Closed.at.Before(rep.At), !r.Closed.exact && r.Closed.at.Before(rep.At.Truncate(time.Millisecond)):
 			fails = append(fails, fmt.Sprintf("admission closed at %s, before RTPengine's reply to %s at %s",
 				r.Closed.at.Format(time.RFC3339Nano), r.X, rep.At.Format(time.RFC3339Nano)))
+		case r.Closed.exact && r.Closed.at.Equal(rep.At):
+			voids = append(voids, "admission closed in the microsecond of RTPengine's reply, order undecided")
 		case r.Closed.at.Before(rep.At) && r.Closed.requested.Add(r.Closed.waited).Before(rep.At):
 			voids = append(voids, "admission closed in the millisecond of RTPengine's reply, order undecided")
 		}
