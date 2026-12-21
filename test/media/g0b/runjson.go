@@ -439,7 +439,7 @@ func tapCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g
 // SIP: they hold c's INVITE and its 200 OK to or from Kamailio or the UA.
 // The tap of c's relay holds RTP both ways or not. Control traffic is the
 // RTP of a tap's UA, at the relay's tap each UA's RTP to it, and none
-// elsewhere (8.3); markers stand in for it. When the callee's wrapper
+// elsewhere; markers stand in for it. When the callee's wrapper
 // stopped it in pause, the relay's RTP to the callee counts too, as G0a's
 // T8 takes the caller's, and a tap silent in pause has no gap there. On
 // the G2 path the relays' taps say which carries the call and which stays
