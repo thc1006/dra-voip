@@ -83,17 +83,6 @@ ended() { kc get relayepochs -o json | jq -e --arg c "$1" 'any(.items[]; .spec.c
 
 ready() { kc get -n voip-ns1 pod "$1" -o json | jq -e 'any(.status.conditions[]?; .type == "Ready" and .status == "True")' >/dev/null; }
 
-# The node's shell function connect PORT [USER] connects as USER, or as
-# root, to 127.0.0.1:PORT, sends an NG ping and prints what came back:
-# "timeout" when the connection or the reply took over 3 s.
-# shellcheck disable=SC2016 # the node's shell expands it
-connect='connect() {
-  local as=() rc=0
-  [[ -z ${2:-} ]] || as=(setpriv --reuid "$2" --regid "$2" --clear-groups)
-  "${as[@]}" timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1 && echo c1 d7:command4:pinge >&3 && read -r -t 2 l <&3; echo \${l:-timeout}" || rc=$?
-  ((rc == 0)) || { ((rc == 124)) && echo timeout || echo "error $rc"; }
-}'
-
 # attr DEVICE NAME prints attribute NAME of DEVICE in slices.json.
 attr() { jq -r --arg d "$1" --arg a "$2" '[.items[].spec.devices[] | select(.name == $d)][0].attributes[$a] | .int // .string' "$out/slices.json"; }
 

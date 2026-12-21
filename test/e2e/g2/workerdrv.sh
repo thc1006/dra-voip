@@ -258,6 +258,28 @@ samples_stop() {
   node_sh "$1" "read -r st </proc/$pid/stat && f=(\${st##*) }) && [[ \${f[19]} == $ticks ]] && kill $pid" || true
 }
 
+# The node's shell function connect PORT [USER] connects as USER, or as
+# root, to 127.0.0.1:PORT, sends an NG ping and prints how it ended:
+# "connected" and the reply, if one came within 2 s; "refused";
+# "timeout" when the connection took over 3 s; or "error RC".
+# shellcheck disable=SC2016,SC2034 # the node's shell expands it; m18.sh uses it
+connect='connect() {
+  local as=() err got rc=0
+  [[ -z ${2:-} ]] || as=(setpriv --reuid "$2" --regid "$2" --clear-groups)
+  err=$(mktemp)
+  got=$("${as[@]}" timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1 || exit 7; echo connected; echo c1 d7:command4:pinge >&3; read -r -t 2 l <&3; [[ -z \$l ]] || echo \$l" 2>"$err") || rc=$?
+  if [[ $got == connected* ]]; then
+    paste -sd " " <<<"$got"
+  elif grep -q "Connection refused" "$err"; then
+    echo refused
+  elif ((rc == 124)); then
+    echo timeout
+  else
+    echo "error $rc"
+  fi
+  rm -f "$err"
+}'
+
 # ng_ping NODE SRC IP PORT FILE sends from NODE, with a UDP socket bound
 # to SRC, one NG ping to IP:PORT and keeps in FILE the reply, or
 # "timeout" when none came within 3 s.
