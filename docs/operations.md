@@ -214,9 +214,10 @@ The request's conditions show how far it got. `dra-voip-plan` has no `drain` sub
 yet ([#2917](https://github.com/thc1006/dra-voip/issues/2917)), so an administrator creates
 the request with `kubectl`, with `spec.requester` set to their own user name.
 
-The steps below end the relays by deleting their Pods, which ends their calls at once, and
-have not been followed with a RelayDrain request. With `relay.protocol` 1, the default,
-and without demo media, voip-relay does not start RTPengine, so a relay carries no calls.
+The steps below end the relays by deleting their Pods, and have not been followed with a
+RelayDrain request. With `relay.protocol` 1, the default, a relay ends its calls at once, and
+without demo media voip-relay does not start RTPengine, so it carries none. A relay of
+protocol 2 drains on SIGTERM for up to 570 seconds, then ends the calls that are left.
 voip-controller never creates a relay name again, so the relays come back only under new
 names.
 
@@ -238,7 +239,9 @@ names.
    kubectl delete pod -n <namespace> <pod>
    ```
 
-   A RelayDrain request for the node, made before this step, would let each call end first.
+   With `relay.protocol` 2, a RelayDrain request for the node lets each call end first:
+   before the delete, wait until the RelayEpoch of each relay on the node has
+   `status.node.phase` `DrainComplete` or `Ended`.
 
 3. Wait until no relay Pod is left on the node and each of its blocks is Cooling,
    Available or Retired, as the blocks list above shows. A block goes from Cleaning to
