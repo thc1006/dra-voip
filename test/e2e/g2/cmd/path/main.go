@@ -21,8 +21,8 @@ limitations under the License.
 // leaves it in DIR, and judge judges the run in DIR, of the path case,
 // with -stopped of the path case whose relay the run stopped in the call
 // (M20's stop-relay), or with -drain of the active-drain case, and exits 1
-// unless it passes. lab-ualist and lab-call do the same for the case's
-// call in the lab, where SSH is the build's ssh directory.
+// unless it passes. lab-ualist and lab-call do the same in the lab, where
+// SSH is the build's ssh directory.
 // judge -formal judges DIR/call, a formal G0b-format run, by the oracle
 // its run.json names and by the checks of the run but heard, which go
 // into its run.json with their files, copied to DIR/call/g2, and for an
@@ -35,7 +35,7 @@ limitations under the License.
 //	path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAST_OCTET:PORT]...
 //	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
 //	path lab-ualist
-//	path lab-call -ssh SSH -out DIR
+//	path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
 //	path judge [-drain|-stopped|-formal] DIR
 package main
 
@@ -51,6 +51,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/containers"
@@ -66,7 +67,7 @@ import (
 const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAST_OCTET:PORT]...
        path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
        path lab-ualist
-       path lab-call -ssh SSH -out DIR
+       path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
        path judge [-drain|-stopped|-formal] DIR`
 
 var calls = map[string]g0a.Call{"path": g2.PathCall, "active": g2.ActiveCall, "new": g2.NewCall}
@@ -120,14 +121,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var extra []string
 	fs.Func("extra", "", func(s string) error { extra = append(extra, s); return nil })
 	err := fs.Parse(args[1:])
-	c, ok := calls[*name]
-	// Without -duration the call lasts as long as its kind does.
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "duration" {
-			c.Duration = *d
-		}
-	})
-	if err != nil || !ok || fs.NArg() > 0 || args[0] == "call" && (*network == "" || *out == "" || len(extra) > 0) || c.Duration <= 0 {
+	c, ok := callOf(fs, *name, *d)
+	if err != nil || !ok || fs.NArg() > 0 || args[0] == "call" && (*network == "" || *out == "" || len(extra) > 0) {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
@@ -136,6 +131,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// callOf returns the call that -call name names, lasting d if -duration
+// was given and as long as its kind does otherwise, and whether it is one
+// with a length.
+func callOf(fs *flag.FlagSet, name string, d time.Duration) (g0a.Call, bool) {
+	c, ok := calls[name]
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "duration" {
+			c.Duration = d
+		}
+	})
+	return c, ok && c.Duration > 0
 }
 
 // place prints the UA list of the first uas UAs and the extra ones, or
@@ -169,21 +177,25 @@ func place(ctx context.Context, call bool, network, subnet, kamailio, out string
 	return g2.Place(ctx, rt, t, dir, c)
 }
 
-// labCall places the case's call between ua-a and ua-b of the lab's G0b
-// topology, through the Kamailio of the chart on cp.
+// labCall places the call that -call names, as call does, between the
+// UAs of the lab's G0b topology, through the Kamailio of the chart on cp.
 func labCall(ctx context.Context, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("lab-call", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	sshDir := fs.String("ssh", "", "")
 	out := fs.String("out", "", "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 || *sshDir == "" || *out == "" {
+	name := fs.String("call", "path", "")
+	d := fs.Duration("duration", 0, "")
+	err := fs.Parse(args)
+	c, ok := callOf(fs, *name, *d)
+	if err != nil || !ok || fs.NArg() > 0 || *sshDir == "" || *out == "" {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	dir, err := filepath.Abs(*out)
 	if err == nil {
 		s := lab.SSH{User: "dravoip", Key: filepath.Join(*sshDir, "id_ed25519"), KnownHosts: filepath.Join(*sshDir, "known_hosts")}
-		err = g2.PlaceLab(ctx, lab.LocalExec(), s, lab.G0b(), topology.G0b(), dir, g0a.NewRunID(), g2.PathCall)
+		err = placeLab(ctx, lab.LocalExec(), s, lab.G0b(), topology.G0b(), dir, g0a.NewRunID(), c)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
@@ -191,6 +203,9 @@ func labCall(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	return 0
 }
+
+// placeLab places a lab call; tests replace it.
+var placeLab = g2.PlaceLab
 
 // judgeFormal judges the formal run in dir/call, writes M02's, M21's and
 // NG01's runs of it if it is M01's, and prints its verdict; it exits 0
