@@ -478,7 +478,7 @@ func DriverLayer(kind string, c Cut) g1.Observation {
 			}
 		}
 	}
-	if inWindow == 0 && len(fails) == 0 && cutVoids == 0 && slices.Contains([]string{"cut", "force-delete", "pod"}, c.Variant) {
+	if inWindow == 0 && len(fails) == 0 && cutVoids == 0 && slices.Contains([]string{"cut", "force-delete", "pod", "node-deleted"}, c.Variant) {
 		if first, left := c.lateTarget(); first != 0 && left != 0 {
 			return g1.Observation{Kind: kind, Result: "holds", Reasons: []runjson.Reason{runjson.Reason(fmt.Sprintf("declared-limit/%s: "+
 				"not executed in this cluster variant: f02-target's first Prepare, event %d, came after relay-a's block left its holder in event %d", kind, first, left))}}

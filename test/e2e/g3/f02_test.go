@@ -293,7 +293,7 @@ func TestF02DriverLayer(t *testing.T) {
 		{name: "first Prepare after the release, cut", change: late("cut"), want: "holds", note: "not executed in this cluster variant"},
 		{name: "first Prepare after the release, force-delete", change: late("force-delete"), want: "holds", note: "not executed in this cluster variant"},
 		{name: "first Prepare after the release, pod", change: late("pod"), want: "holds", note: "not executed in this cluster variant"},
-		{name: "first Prepare after the release, node-deleted", change: late("node-deleted"), want: "void"},
+		{name: "first Prepare after the release, node-deleted", change: late("node-deleted"), want: "holds", note: "not executed in this cluster variant"},
 		{name: "first Prepare after the release, claim", change: late("claim"), want: "void"},
 		{name: "first Prepare after the release of a cut that counted nothing, pod", change: func(c *Cut) {
 			late("pod")(c)
