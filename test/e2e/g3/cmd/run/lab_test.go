@@ -853,7 +853,11 @@ func TestLabDryRunL5Rows(t *testing.T) {
 		"NG08": {"g2 relays blocks=2", [][2]string{{"run", "K05_SET=ng08 test/e2e/g2/k05.sh"}}},
 		"K06":  {"g2 relays blocks=2", [][2]string{{"override", "K05_SET=k06 test/e2e/g2/k05.sh"}, {"second-start", "test/e2e/g2/k06.sh"}}},
 		// M17 holds relay-m17 Pending: no start deadline.
-		"M17": {"g2 relays hold-relay blocks=2", [][2]string{{"listen", "M17_HOLD=listen test/e2e/g2/m17.sh"}, {"bound", "M17_HOLD=bound test/e2e/g2/m17.sh"}}},
+		"M17":  {"g2 relays hold-relay blocks=2", [][2]string{{"listen", "M17_HOLD=listen test/e2e/g2/m17.sh"}, {"bound", "M17_HOLD=bound test/e2e/g2/m17.sh"}}},
+		"F06":  {"g2 relays blocks=2", [][2]string{{"exec", "test/e2e/g2/f06.sh"}, {"second-start", "test/e2e/g2/k06.sh"}}},
+		"NG07": {"g2 relays blocks=2", [][2]string{{"run", "test/e2e/g2/ng07.sh"}}},
+		"M18":  {"g2 relays blocks=2", [][2]string{{"worker", "M18_PART=worker test/e2e/g2/m18.sh"}, {"keys", "M18_PART=keys test/e2e/g2/m18.sh"}}},
+		"NG03": {"g2 relays blocks=2", [][2]string{{"run", "M18_PART=ng03 test/e2e/g2/m18.sh"}}},
 	} {
 		ev, state := t.TempDir(), t.TempDir()
 		var out bytes.Buffer

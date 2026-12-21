@@ -106,7 +106,7 @@ func TestCases(t *testing.T) {
 // text says "As" one of them by theirs, from its variants' runs.
 func TestL5Judges(t *testing.T) {
 	for id, judge := range map[string]func(string) ([]g1.Observation, error){"K05": g2.K05, "K06": g2.K06, "NG08": g2.NG08,
-		"M17": g2.M17, "NG04": g2.NG04, "NG06": g2.NG06} {
+		"M17": g2.M17, "NG04": g2.NG04, "NG06": g2.NG06, "F06": g2.F06, "NG07": g2.NG07, "M18": g2.M18, "NG03": g2.NG03} {
 		if reflect.ValueOf(g3.Judges[id]).Pointer() != reflect.ValueOf(judge).Pointer() {
 			t.Errorf("g3.Judges[%q] is not g2.%s", id, id)
 		}
