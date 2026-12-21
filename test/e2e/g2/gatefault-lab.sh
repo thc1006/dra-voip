@@ -58,8 +58,8 @@ capture_kill() {
 
 x_start() {
   local call=()
-  [[ $case_id != M10 ]] || call=(-call new -duration 10s)
-  "$STAGE/bin/path" lab-call -ssh "$build/ssh" "${call[@]}" -out "$out/x-$1"
+  [[ $case_id != M10 ]] || call=(-call new)
+  "$STAGE/bin/path" lab-call -ssh "$build/ssh" "${call[@]}" -duration 10s -out "$out/x-$1"
 }
 
 a_start() {
