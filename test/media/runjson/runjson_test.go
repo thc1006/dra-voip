@@ -327,3 +327,67 @@ func TestPackagesOnlyImage(t *testing.T) {
 		t.Errorf("version 1: err = %v", err)
 	}
 }
+
+// FuzzDecode checks that a run Decode accepts encodes to a run.json that
+// encodes again to the same bytes and decodes to the same run, up to
+// empty slices and maps, which omitempty leaves out.
+func FuzzDecode(f *testing.F) {
+	all, err := filepath.Glob("testdata/*.json")
+	if err != nil || len(all) == 0 {
+		f.Fatalf("no fixtures: %v", err)
+	}
+	for _, path := range all {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(data)
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		r, err := Decode(bytes.NewReader(data))
+		if err != nil {
+			return
+		}
+		var once, twice bytes.Buffer
+		if err := r.Encode(&once); err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		back, err := Decode(bytes.NewReader(once.Bytes()))
+		if err != nil {
+			t.Fatalf("the encoded run does not decode: %v", err)
+		}
+		if err := back.Encode(&twice); err != nil || !bytes.Equal(twice.Bytes(), once.Bytes()) {
+			t.Errorf("encoded again: %v\n%s\nwant\n%s", err, twice.Bytes(), once.Bytes())
+		}
+		nilEmpty(reflect.ValueOf(&r))
+		nilEmpty(reflect.ValueOf(&back))
+		if !reflect.DeepEqual(back, r) {
+			t.Errorf("the encoded run decodes to another run:\n%s", once.Bytes())
+		}
+	})
+}
+
+// nilEmpty sets each empty slice and map that v reaches to nil.
+func nilEmpty(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			nilEmpty(v.Elem())
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			nilEmpty(v.Field(i))
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			nilEmpty(v.Index(i))
+		}
+		if v.Len() == 0 {
+			v.SetZero()
+		}
+	case reflect.Map:
+		if v.Len() == 0 {
+			v.SetZero()
+		}
+	}
+}
