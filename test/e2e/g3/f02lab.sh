@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: F02_VARIANT=cut|force-delete|out-of-service KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/f02lab.sh OUT_DIR 3<LAB_LOCK
+# Usage: F02_VARIANT=cut|force-delete|node-deleted|out-of-service KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/f02lab.sh OUT_DIR 3<LAB_LOCK
 #
 # F02 on the lab, as test/e2e/g3/f02.sh runs it on kind, on the chart
 # that hack/lab/g3.sh installed with one block on each worker. The
@@ -23,10 +23,11 @@
 # to be NotReady and 50 s more, makes the variant's API step (f02lib.sh's
 # f02_step), lists the scheduler layer's probes, in cut again once
 # relay-a's Pod is evicted, and makes f02-target with relay-a's
-# allocation. Over the run worker-a writes its relays' PIDs to its serial
-# console every 2 s. After the cut the run watches for F02_WINDOW
-# seconds, 180 by default. OUT_DIR gets what go run
-# ./test/e2e/g3/cmd/judge F02 OUT_DIR reads.
+# allocation; node-deleted makes it after the cut, once a restart of
+# kubelet over ssh has registered Node worker-a again. Over the run
+# worker-a writes its relays' PIDs to its serial console every 2 s. After
+# the cut the run watches for F02_WINDOW seconds, 180 by default. OUT_DIR
+# gets what go run ./test/e2e/g3/cmd/judge F02 OUT_DIR reads.
 
 set -o errexit -o nounset -o pipefail
 
@@ -39,8 +40,8 @@ out=$(realpath -e "$1") stage=${STAGE:?}
 variant=${F02_VARIANT:-cut} window=${F02_WINDOW:-180} cut_for=300
 case $variant in
 cut) cut_for=600 ;;
-force-delete | out-of-service) ;;
-*) echo "f02lab.sh: F02_VARIANT is $variant, not cut, force-delete or out-of-service" >&2 && exit 2 ;;
+force-delete | node-deleted | out-of-service) ;;
+*) echo "f02lab.sh: F02_VARIANT is $variant, not cut, force-delete, node-deleted or out-of-service" >&2 && exit 2 ;;
 esac
 ns=voip-ns1 worker=worker-a worker2=worker-b
 # Without k's request timeout, which would end the watches.
@@ -73,6 +74,13 @@ finish() {
   if [[ -n $cut ]]; then
     kill "$cut" 2>/dev/null || true
     wait "$cut" || true
+  fi
+  # A run that stopped before the restart below would leave Node worker-a
+  # deleted.
+  if [[ $variant == node-deleted ]] && ! k get node "$worker" >/dev/null 2>&1; then
+    local end=$((SECONDS + 120))
+    until on "$a" true || ((SECONDS >= end)); do sleep 2; done
+    on "$a" 'sudo systemctl restart kubelet' || true
   fi
   f02_restore
   on "$a" 'sudo systemctl stop g3-heartbeat; sudo systemctl stop g3-node-log' || true
@@ -113,10 +121,20 @@ if [[ $variant == cut ]]; then
   f02_probes f02-probe2
 fi
 f02_unprobe
-f02_target
+if [[ $variant != node-deleted ]]; then f02_target; fi
 wait "$cut" || fail "g0run faults: $(tail -1 "$out/faults.txt")"
 cut=
 mark release
+
+if [[ $variant == node-deleted ]]; then
+  # A running kubelet does not register a deleted Node again.
+  wait_for 120 "ssh to worker-a" on "$a" true
+  on "$a" 'sudo systemctl restart kubelet'
+  mark kubelet-restart
+  wait_for 120 "Node $worker back" k get node "$worker"
+  k get node "$worker" -o json >"$out/node-back.json"
+  f02_target
+fi
 
 step "the window"
 sleep "$window"
