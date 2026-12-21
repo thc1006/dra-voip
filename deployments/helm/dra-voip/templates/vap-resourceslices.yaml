@@ -1,8 +1,8 @@
 # dra-voip-node writes only its own node's dra.voip slices, by its token's
-# node name, each for that node alone; the API keeps a slice's driver and
-# nodeName. The node's kubelet and the garbage collector, after the Node
-# goes, may delete them too. Requests of other versions are converted to
-# v1 first.
+# node name, each for that node alone, and no other driver's slice; the
+# API keeps a slice's driver and nodeName. The node's kubelet and the
+# garbage collector, after the Node goes, may delete them too. Requests of
+# other versions are converted to v1 first.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -16,8 +16,10 @@ spec:
         operations: [CREATE, UPDATE, DELETE]
         resources: [resourceslices]
   matchConditions:
-    - name: dra-voip
-      expression: "(request.operation == 'DELETE' ? oldObject : object).spec.driver == 'dra.voip'"
+    - name: dra-voip-or-node
+      expression: >-
+        (request.operation == 'DELETE' ? oldObject : object).spec.driver == 'dra.voip' ||
+        {{ include "dra-voip.isNode" . }}
   variables:
     - name: nodeName
       expression: request.userInfo.extra[?'authentication.kubernetes.io/node-name'].orValue([])
@@ -27,6 +29,8 @@ spec:
     - name: oldNode
       expression: "request.operation == 'DELETE' ? oldObject.spec.?nodeName.orValue('') : ''"
   validations:
+    - expression: "(request.operation == 'DELETE' ? oldObject : object).spec.driver == 'dra.voip'"
+      message: dra-voip-node writes no ResourceSlice of another driver
     - expression: >-
         request.operation == 'DELETE' || (variables.isNode && has(object.spec.nodeName) &&
         variables.nodeName == [object.spec.nodeName])

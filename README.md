@@ -264,8 +264,8 @@ a control plane node, and gives voip-controller `--control-term`; it needs
 `kamailio.listen` and `kamailio.uaList`. The demo installs the chart with
 `witness.source=none`, whose witnesses cover no Kamailio dialogs.
 The chart installs only some of its admission policies yet. Its RBAC rules let
-dra-voip-node write the ResourceSlices of any node; the policies limit its
-`dra.voip` slices to those of its own node, but not the slices of other drivers.
+dra-voip-node write the ResourceSlices of any node; the policies limit it to
+the `dra.voip` slices of its own node.
 
 ## Running the media test
 

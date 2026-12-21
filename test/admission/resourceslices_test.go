@@ -57,8 +57,17 @@ func TestSliceWriters(t *testing.T) {
 	skip["spec"].(map[string]any)["skipNodeOperations"] = []any{"*"}
 	denied(t, nodeA, http.MethodPost, list, skip, "a dra.voip ResourceSlice has no skipNodeOperations")
 	allowed(t, nodeA, http.MethodPost, list, a)
-	// Another driver's slices are not covered.
+	// Another driver's slices are covered only for dra-voip-node, which
+	// writes none, not even of its own node.
+	const other = "dra-voip-node writes no ResourceSlice of another driver"
+	gpu := slice("gpu", "gpu.example.com", "worker-a")
+	denied(t, nodeA, http.MethodPost, list, gpu, other)
+	allowed(t, kubeadmAdmin(e), http.MethodPost, list, gpu)
 	allowed(t, kubeadmAdmin(e), http.MethodPost, list, slice("other", "gpu.example.com", ""))
+	gpu = getObject(t, e.Admin(), objectPath(gpu))
+	gpu["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}
+	denied(t, nodeA, http.MethodPut, objectPath(gpu), gpu, other)
+	denied(t, nodeA, http.MethodDelete, objectPath(gpu), nil, other)
 
 	labeled := getObject(t, e.Admin(), objectPath(a))
 	labeled["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}
