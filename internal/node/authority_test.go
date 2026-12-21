@@ -25,6 +25,8 @@ import (
 	"strings"
 	"testing"
 
+	resourceapi "k8s.io/api/resource/v1"
+
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -79,5 +81,36 @@ func TestOtherAuthorityRefused(t *testing.T) {
 	tn.Addresses = func() ([]netip.Addr, error) { return nil, nil }
 	if _, err := tn.prepareClaim(t, c); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), BlockOtherAuthority) {
 		t.Errorf("Prepare of %s with its localIP absent = %v, want %s", other, err, BlockOtherAuthority)
+	}
+}
+
+// The collision check covers blocks of both authorities: a held block of
+// the other authority on the same ports keeps this build's block from
+// being granted, and an Available one does not.
+func TestOverlapAcrossAuthorities(t *testing.T) {
+	for _, held := range []bool{true, false} {
+		tn := newTestNode(t)
+		own, other := addBlockOf(t, tn, endpoint.BuildAuthority, 2), addBlockOf(t, tn, otherAuthority, 2)
+		if held {
+			err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+				return tx.ChangeBlock(testRecord, other, func(b *state.BlockRecord) error {
+					b.State, b.ClaimUID = "Starting", testPod
+					return nil
+				})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		c := testClaim(testUID)
+		c.Status.Allocation.Devices.Results[0].Device = own
+		res, err := tn.PrepareResourceClaims(t.Context(), []*resourceapi.ResourceClaim{c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = res[c.UID].Err
+		if refused := errors.Is(err, reconcile.ErrRetry) && strings.Contains(err.Error(), "overlaps"); refused != held || !refused && err != nil {
+			t.Errorf("%s of %s held %v: Prepare of %s = %v, want refused %v", other, otherAuthority, held, own, err, held)
+		}
 	}
 }
