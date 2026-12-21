@@ -67,6 +67,23 @@ kubectl logs -n dra-voip-system $(kubectl get pods -n dra-voip-system -l app.kub
   --field-selector spec.nodeName=<node> -o name) | grep '^dravoip-event ' | grep '"kind":"block-state"'
 ```
 
+## The disk of the relay journals
+
+A relay's gate writes each request that can change RTPengine's state to its journal and
+syncs it with `fdatasync` before it sends the request to RTPengine. The journals are in
+`/var/lib/dra-voip/journal` on the relay's node. The gate must answer Kamailio within
+500 ms of reading a request, and the sync counts toward that time. Past it, Kamailio gets
+an error that says the outcome is unknown: it offers a new call to another relay set if
+one is left, and otherwise fails the call or the re-INVITE. That directory needs a disk
+whose `fdatasync` takes well under 500 ms, such as an SSD. A tmpfs will not do: when a
+drained relay ends, also after a reboot, dra-voip-node reads its journal, and without it
+the block goes to Quarantined.
+
+On the disk of one lab host, a virtual machine, 500 small writes, each synced, took 80 ms
+at the median and 1.6 s at the 99th percentile, and more than one in ten took over 500 ms.
+Another 500 right after took 6 ms at the median and 134 ms at the 99th percentile: the same
+disk can meet the deadline at one time and miss it at another.
+
 ## Retiring a block
 
 Retirement is the only way out of Quarantined: DRA VoIP never puts a Quarantined block
