@@ -251,8 +251,8 @@ func (d *Drainer) deadlineReached(ctx context.Context, rd *v1alpha1.RelayDrain, 
 	}
 	changed := set(condDeadlineReached, metav1.ConditionTrue, "DeadlinePassed", "%s", msg)
 	if changed && !again {
-		if err := d.Note(ctx, "DeadlineReached", msg); err != nil {
-			d.Log.Warn("event not recorded", "reason", "DeadlineReached", "err", err)
+		if err := d.Note(ctx, "DrainDeadlineReached", msg); err != nil {
+			d.Log.Warn("event not recorded", "reason", "DrainDeadlineReached", "err", err)
 		}
 	}
 	return changed

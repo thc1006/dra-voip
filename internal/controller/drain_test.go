@@ -737,7 +737,7 @@ func TestDrainDeadlineReached(t *testing.T) {
 		reqs.items[0].Spec.Force = true
 		reqs.items[0].Generation++
 		d.sync(t.Context(), 5)
-		want := []string{"DeadlineReached: RelayEpoch re-1 did not drain by " + deadline.Format(time.RFC3339)}
+		want := []string{"DrainDeadlineReached: RelayEpoch re-1 did not drain by " + deadline.Format(time.RFC3339)}
 		if !slices.Equal(*events, want) {
 			t.Errorf("Events %q, want %q", *events, want)
 		}
@@ -801,6 +801,36 @@ func TestDrainEndedReadsReport(t *testing.T) {
 	d.sync(t.Context(), 5)
 	if got := conditions(reqs); !strings.Contains(got, "CallsEnded=True Done") || !strings.Contains(got, "Completed=True PlannedEnd") {
 		t.Errorf("set read again: conditions %q, want Completed and CallsEnded", got)
+	}
+}
+
+// A node's request and a drain that no request asks for pass the
+// deadline without an Event: only a relay's request records one.
+func TestDrainDeadlineNoRequest(t *testing.T) {
+	past := v1alpha1.Drain{Requested: true, Deadline: "2026-01-01T00:00:00Z"}
+	node, nodeReqs, nodeEpochs, _ := nodeDrainer(false, "Draining", "Draining")
+	alone, aloneReqs, aloneEpochs, _ := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(5, 6)
+		s.Drained = true
+	})
+	aloneReqs.items = nil
+	for name, c := range map[string]struct {
+		d      *Drainer
+		epochs *fakeEpochs
+	}{"node request": {node, nodeEpochs}, "no request": {alone, aloneEpochs}} {
+		for i := range c.epochs.items {
+			c.epochs.items[i].Spec.Drain = past
+		}
+		events := notes(c.d)
+		for range 3 {
+			c.d.sync(t.Context(), 5)
+		}
+		if len(*events) != 0 {
+			t.Errorf("%s: Events %q, want none", name, *events)
+		}
+	}
+	if got := conditions(nodeReqs); strings.Contains(got, "DeadlineReached") {
+		t.Errorf("node request: conditions %q, want no DeadlineReached", got)
 	}
 }
 
