@@ -131,7 +131,7 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	if err != nil {
 		return err
 	}
-	// A node waiting for the lock may open state.db once it is released.
+	// The next node opens state.db only once it holds the lock.
 	defer func() {
 		_ = db.Close()
 		_ = n.Events.Record("unlock", map[string]string{"socket": cfg.Socket})
