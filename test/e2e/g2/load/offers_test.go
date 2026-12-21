@@ -42,7 +42,8 @@ func TestOffers(t *testing.T) {
 	line := func(at, call string) string {
 		return "[" + at + "] INFO: [" + call + "]: [control] Received command 'offer' from 127.0.0.1:35548\n"
 	}
-	log := line("100.9", "r-load-1@a") + line("101.0", "r-load-1@a") + line("100.5", "r-load-2@a") +
+	// An answer of call 4 in an earlier second must not count as its offer.
+	log := "[100.2] INFO: [r-load-4@a]: [control] Received command 'answer' from 127.0.0.1:35548\n" + line("100.9", "r-load-1@a") + line("101.0", "r-load-1@a") + line("100.5", "r-load-2@a") +
 		line("101.2", "pjsua-call") + line("101.3", "r-load-4@a/branch") +
 		"[101.4] NOTICE: [r-load-4@a]: [core] Creating new call\n"
 	got, err := Offers(records, log, "r-load-")
