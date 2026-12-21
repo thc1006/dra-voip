@@ -265,16 +265,19 @@ g2_blocks() {
   done
 }
 
-# g2_relay starts Relay $2 in namespace $1 on node $3 and waits for its
-# Pod and for its claim's set to be a candidate; a step that fails
-# returns non-zero. uids keeps the claims' UIDs by relay: a stopped
-# relay's claim is gone after the call.
+# g2_relay starts Relay $2 in namespace $1 on node $3, or on any node
+# when $3 is empty, and waits for its Pod; unless $4 is nowait, for a
+# relay that is to stay Pending, also for the Pod to be Ready and its
+# claim's set to be a candidate. A step that fails returns non-zero. uids
+# keeps the claims' UIDs by relay: a stopped relay's claim is gone after
+# the call.
 g2_relay() {
   local n=$1 p=$2 w=$3
   declare -gA uids
   jq -n --arg ns "$n" --arg name "$p" --arg node "$w" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay",
-    metadata: {name: $name, namespace: $ns}, spec: {nodeNames: [$node]}}' | k create -f - || return
+    metadata: {name: $name, namespace: $ns}, spec: (if $node == "" then {} else {nodeNames: [$node]} end)}' | k create -f - || return
   wait_for 60 'k get -n "$n" pod "$p"' || return
+  [[ ${4:-} != nowait ]] || return 0
   k wait -n "$n" --for=condition=Ready "pod/$p" --timeout=300s || return
   uids[$p]=$(claim "$n" "$p" | jq -r .metadata.uid) || return
   wait_for 120 'candidate "${uids[$p]}"'
