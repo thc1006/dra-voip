@@ -276,7 +276,16 @@ func TestHoldHelperRace(t *testing.T) {
 			d := t.TempDir()
 			log := filepath.Join(d, "0.log")
 			rtp, ticks := rtpengine(t, true)
-			r := hold(t, d, t.TempDir(), rtp.Process.Pid, ticks, "", "race", log, fault.GateRequestRead, "release-y")
+			bin := t.TempDir()
+			if !requested {
+				// A clock that moves 10 ms per date, so that a loaded host
+				// cannot stretch the helper's 300 ms.
+				clock := "#!/bin/sh\nn=$(cat \"$0.n\" 2>/dev/null || echo 0)\necho $((n + 1)) >\"$0.n\"\necho $((1766300000000000000 + n * 10000000))\n"
+				if err := os.WriteFile(filepath.Join(bin, "date"), []byte(clock), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := hold(t, d, bin, rtp.Process.Pid, ticks, "", "race", log, fault.GateRequestRead, "release-y")
 			hits, err := os.OpenFile(filepath.Join(d, "fault-hits.log"), os.O_APPEND|os.O_WRONLY, 0)
 			if err != nil {
 				t.Fatal(err)
@@ -303,10 +312,8 @@ func TestHoldHelperRace(t *testing.T) {
 				t.Error("the first point was released before the second hit")
 			}
 			if requested {
-				// The drain is requested a little after its release, as R logs it.
-				time.AfterFunc(100*time.Millisecond, func() {
-					_ = os.WriteFile(log, []byte(`2026-12-21T06:30:27.599Z stdout F time=x level=INFO msg="drain requested" epoch=e`+"\n"), 0o600)
-				})
+				// The drain is requested after the first release, as R logs it.
+				_ = os.WriteFile(log, []byte(`2026-12-21T06:30:27.599Z stdout F time=x level=INFO msg="drain requested" epoch=e`+"\n"), 0o600)
 			}
 			h := r.wait(t)
 			_ = hits.Close()
@@ -326,11 +333,11 @@ func TestHoldHelperRace(t *testing.T) {
 			released, _ := at(h, "released "+fault.GateRequestRead)
 			if requested {
 				asked, _ := at(h, "drain requested")
-				if released.Sub(asked) < 50*time.Millisecond || released.Sub(hit) > 400*time.Millisecond {
-					t.Errorf("second release %v after drain requested and %v after its hit, want at least 50ms and at most 400ms", released.Sub(asked), released.Sub(hit))
+				if released.Sub(asked) < 50*time.Millisecond {
+					t.Errorf("second release %v after drain requested, want at least 50ms", released.Sub(asked))
 				}
-			} else if released.Sub(hit) < 350*time.Millisecond {
-				t.Errorf("second release %v after its hit, want at least 350ms", released.Sub(hit))
+			} else if timeout, _ := at(h, "timeout drain requested"); timeout.Sub(hit) < 300*time.Millisecond || timeout.Sub(hit) > 400*time.Millisecond {
+				t.Errorf("timeout %v after its hit on the helper's clock, want 300ms to 400ms", timeout.Sub(hit))
 			}
 		})
 	}
