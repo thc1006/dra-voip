@@ -31,21 +31,30 @@ import (
 
 // runF02Lab runs f02lab.sh with extra in its environment on a fake lab
 // whose sleep returns at once and whose watches run until stopped, or end
-// at once with FAKE_WATCH_ENDS set. It returns the output directory, the
-// lab's calls and the driver's error.
+// at once with FAKE_WATCH_ENDS set. g0run's cut holds and is released.
+// The out-of-service taint evicts dra-voip-node, whose Pod the watch on
+// worker-a sees deleted, and worker-a keeps a copy of its log. It returns
+// the output directory, the lab's calls and the driver's error.
 func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
+	evicted := filepath.Join(t.TempDir(), "evicted")
 	kubectl := `case "$*" in
+*"taint node worker-a node.kubernetes.io/out-of-service=nodeshutdown:NoExecute") touch ` + evicted + ` ;;
+*"get pods -n dra-voip-system --field-selector spec.nodeName=worker-a --watch"*)
+  echo '{"type": "DELETED", "object": {"metadata": {"labels": {"app.kubernetes.io/name": "dra-voip-node"}}, "spec": {"nodeName": "worker-a"}, "status": {"conditions": [{"type": "DisruptionTarget", "status": "True", "reason": "DeletionByTaintManager"}]}}}'
+  [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 300 tail -f /dev/null ;;
 *"--watch"*) echo '{"type": "ADDED", "object": {}}'; [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 300 tail -f /dev/null ;;
 *"pod relay-b -o json") echo '{"metadata": {"namespace": "voip-ns1"}, "spec": {"containers": [{"name": "relay"}]}}' ;;
 *"create -f -") cat >/dev/null ;;
 *"-o jsonpath"*) echo c1 ;;
-*"resourceclaim -o json c1") echo '{"metadata": {"name": "c1"}, "status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}' ;;
+*"resourceclaim -o json c1") echo '{"metadata": {"name": "c1"}, "status": {"allocation": {"devices": {"results": [{"pool": "worker-a", "device": "b1"}]}}}}' ;;
 *"get resourceslices -o json") echo '{"items": [{"spec": {"devices": [{"name": "b1", "taints": [{"key": "k"}]}]}}]}' ;;
 *"node worker-a -o json") echo '{"status": {"conditions": [{"type": "Ready", "status": "Unknown"}]}}' ;;
 *"pod relay-a -o json") echo '{"metadata": {"deletionTimestamp": "2026-12-21T00:00:00Z"}}' ;;
-*"get pod -n dra-voip-system"*) echo pod/node-a ;;
-*"relay relay-n"* | logs*) ;;
+*"get pod -n dra-voip-system"*) [ -e ` + evicted + ` ] || echo pod/node-a ;;
+*"logs -n dra-voip-system pod/node-a --all-containers") echo "log of pod/node-a" ;;
+*" logs "*) exit 1 ;;
+*"relay relay-n"*) ;;
 *) echo '{}' ;;
 esac
 `
@@ -54,9 +63,19 @@ esac
 	stage := strings.TrimPrefix(env[2], "STAGE=")
 	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(bin, "sleep"): "#!/bin/sh\n",
-		filepath.Join(bin, "sudo"):  "#!/bin/sh\necho \"sudo $*\" >>" + calls + "\n",
+		filepath.Join(bin, "sudo"):  "#!/bin/sh\necho \"sudo $*\" >>" + calls + "\necho 'g3-heartbeat 2026-12-21T00:00:00Z voip-relay=1 rtpengine=2'\n",
+		filepath.Join(bin, "ssh"): "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + `
+cat >/dev/null
+case $1 in
+*"crictl ps -q"*) echo c0ffee ;;
+"sudo cat /tmp/g3-node.log") echo "copy on worker-a" ;;
+esac
+`,
 		filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + `
-mkdir -p "$5/injections" && echo '[]' >"$5/injections/faults.json"
+mkdir -p "$5/injections" && echo '[{"id": "cut-worker-a", "kind": "port-block", "observed": true, "eMax": "2026-12-21T00:10:00Z", "nftCounter": {"after": 1}},
+  {"id": "cut-worker-a-off", "kind": "unblock", "observed": true, "eMin": "2026-12-21T00:20:00Z"},
+  {"id": "cut-worker-a-in", "kind": "port-block", "observed": true, "eMax": "2026-12-21T00:10:00Z", "nftCounter": {"after": 1}},
+  {"id": "cut-worker-a-in-off", "kind": "unblock", "observed": true, "eMin": "2026-12-21T00:20:00Z"}]' >"$5/injections/faults.json"
 exit ${FAKE_G0RUN_RC:-0}
 `,
 	})
@@ -77,7 +96,8 @@ func TestF02LabCut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("f02lab.sh: %v\ncalls:\n%s", err, calls)
 	}
-	want := []string{"ssh sudo systemd-run --unit=g3-heartbeat", "ssh sudo systemctl kill --signal STOP kubelet", "ssh sudo systemctl kill --signal CONT kubelet",
+	want := []string{"ssh sudo systemd-run --unit=g3-heartbeat", "ssh sudo systemd-run --unit=g3-node-log --collect sh -c 'exec crictl logs -f c0ffee ",
+		"ssh sudo systemctl kill --signal STOP kubelet", "ssh sudo systemctl kill --signal CONT kubelet",
 		"get node worker-a -o json",
 		"voip-controller create -f -", "get -n voip-ns1 pod relay-a -o json", "voip-controller create -f -", "delete -n voip-ns1 relay relay-n",
 		"--as=system:serviceaccount:f02-binder:f02-binder", "ssh sudo journalctl -u kubelet", "ssh sudo systemctl stop g3-heartbeat",
@@ -99,6 +119,55 @@ func TestF02LabCut(t *testing.T) {
 	}
 }
 
+// In force-delete and out-of-service f02lab.sh cuts worker-a for 300 s,
+// makes the variant's API step inside the cut, and probes once. It keeps
+// dra-voip-node's log from its Pod, or from worker-a's copy once the
+// out-of-service taint evicted it; F02's driver layer then holds as a
+// declared limit.
+func TestF02LabVariants(t *testing.T) {
+	for _, tc := range []struct{ variant, step, nodeLog string }{
+		{variant: "force-delete", step: "delete -n voip-ns1 pod relay-a --grace-period=0 --force", nodeLog: "log of pod/node-a\n"},
+		{variant: "out-of-service", step: "taint node worker-a node.kubernetes.io/out-of-service=nodeshutdown:NoExecute", nodeLog: "copy on worker-a\n"},
+	} {
+		t.Run(tc.variant, func(t *testing.T) {
+			out, calls, err := runF02Lab(t, "F02_WINDOW=0", "F02_VARIANT="+tc.variant)
+			if err != nil {
+				t.Fatalf("f02lab.sh: %v\ncalls:\n%s", err, calls)
+			}
+			want := []string{"get node worker-a -o json", tc.step, "get -n voip-ns1 pod f02-probe -o json", "--as=system:serviceaccount:f02-binder:f02-binder"}
+			if !labfake.InOrder(calls, want) || strings.Contains(calls, "f02-probe2 -o json") {
+				t.Errorf("f02lab.sh's calls are not %q in order with one probe:\n%s", want, calls)
+			}
+			plan, err := os.ReadFile(filepath.Join(out, "plan.json"))
+			if err != nil || strings.Count(string(plan), `"off": "300s"`) != 2 {
+				t.Errorf("plan.json = %s, %v; want both ways of lg-worker-a cut for 300 s", plan, err)
+			}
+			if b, err := os.ReadFile(filepath.Join(out, "variant")); err != nil || string(b) != tc.variant+"\n" {
+				t.Errorf("variant = %q, %v; want %s", b, err, tc.variant)
+			}
+			if b, err := os.ReadFile(filepath.Join(out, "node-after.log")); err != nil || string(b) != tc.nodeLog {
+				t.Errorf("node-after.log = %q, %v; want %q", b, err, tc.nodeLog)
+			}
+			for _, f := range []string{"serial-worker-a.log", "node-pods-watch.json"} {
+				if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || len(b) == 0 {
+					t.Errorf("%s = %q, %v; want it written", f, b, err)
+				}
+			}
+			if _, err := F02(out); err != nil {
+				t.Errorf("F02() of f02lab.sh's run: %v", err)
+			}
+			if tc.variant != "out-of-service" {
+				return
+			}
+			c, err := readCut(out)
+			if got := DriverLayer("f02-driver-layer", c); err != nil || got.Result != "holds" || len(got.Reasons) != 1 ||
+				!strings.HasPrefix(string(got.Reasons[0]), "declared-limit/f02-driver-layer: dra-voip-node was evicted") {
+				t.Errorf("DriverLayer() of f02lab.sh's run = %+v, %v; want it to hold as dra-voip-node was evicted", got, err)
+			}
+		})
+	}
+}
+
 // A watch that ended early leaves no watch-whole, also after the exit
 // trap stops the watches a second time.
 func TestF02LabWatchEnded(t *testing.T) {
@@ -111,11 +180,20 @@ func TestF02LabWatchEnded(t *testing.T) {
 	}
 }
 
-// A cut that g0run did not finish fails the run, and kubelet goes on.
+// A cut that g0run did not finish fails the run, kubelet goes on and the
+// copy of dra-voip-node's log stops.
 func TestF02LabCutFailed(t *testing.T) {
 	_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_RC=1")
 	i := strings.LastIndex(calls, "g0run faults")
-	if err == nil || i < 0 || !strings.Contains(calls[i:], "ssh sudo systemctl kill --signal CONT kubelet") {
-		t.Errorf("f02lab.sh with g0run failing: error %v, calls\n%s\nwant an error and kubelet continued after g0run", err, calls)
+	want := []string{"ssh sudo systemctl kill --signal CONT kubelet", "sudo systemctl stop g3-node-log"}
+	if err == nil || i < 0 || !labfake.InOrder(calls[i:], want) {
+		t.Errorf("f02lab.sh with g0run failing: error %v, calls\n%s\nwant an error and %q in order after g0run", err, calls, want)
+	}
+}
+
+func TestF02LabUnknownVariant(t *testing.T) {
+	_, calls, err := runF02Lab(t, "F02_VARIANT=cut-off")
+	if err == nil || calls != "" {
+		t.Errorf("f02lab.sh with F02_VARIANT=cut-off: error %v, calls %q; want an error and no call", err, calls)
 	}
 }

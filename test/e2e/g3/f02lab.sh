@@ -14,17 +14,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/f02lab.sh OUT_DIR 3<LAB_LOCK
+# Usage: F02_VARIANT=cut|force-delete|out-of-service KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/f02lab.sh OUT_DIR 3<LAB_LOCK
 #
-# F02's cut variant on the lab, as test/e2e/g3/f02.sh runs it on kind, on
-# the chart that hack/lab/g3.sh installed with one block on each worker.
-# The stage's g0run drops worker-a's lab-mgmt traffic both ways for 600 s,
-# as one plan. Inside the cut the run waits for worker-a to be NotReady
-# and 50 s more, lists the scheduler layer's probes, again once relay-a's
-# Pod is evicted, and makes f02-target with relay-a's allocation. Over the
-# run worker-a writes its relays' PIDs to its serial console every 2 s.
-# After the cut the run watches for F02_WINDOW seconds, 180 by default.
-# OUT_DIR gets what go run ./test/e2e/g3/cmd/judge F02 OUT_DIR reads.
+# F02 on the lab, as test/e2e/g3/f02.sh runs it on kind, on the chart
+# that hack/lab/g3.sh installed with one block on each worker. The
+# stage's g0run drops worker-a's lab-mgmt traffic both ways for 600 s in
+# cut, else 300 s, as one plan. Inside the cut the run waits for worker-a
+# to be NotReady and 50 s more, makes the variant's API step (f02lib.sh's
+# f02_step), lists the scheduler layer's probes, in cut again once
+# relay-a's Pod is evicted, and makes f02-target with relay-a's
+# allocation. Over the run worker-a writes its relays' PIDs to its serial
+# console every 2 s. After the cut the run watches for F02_WINDOW
+# seconds, 180 by default. OUT_DIR gets what go run
+# ./test/e2e/g3/cmd/judge F02 OUT_DIR reads.
 
 set -o errexit -o nounset -o pipefail
 
@@ -34,7 +36,12 @@ out=$(realpath -e "$1") stage=${STAGE:?}
 . "$root/hack/lab/lib.sh"
 # shellcheck source=test/e2e/g3/f02lib.sh
 . "$root/test/e2e/g3/f02lib.sh"
-window=${F02_WINDOW:-180}
+variant=${F02_VARIANT:-cut} window=${F02_WINDOW:-180} cut_for=300
+case $variant in
+cut) cut_for=600 ;;
+force-delete | out-of-service) ;;
+*) echo "f02lab.sh: F02_VARIANT is $variant, not cut, force-delete or out-of-service" >&2 && exit 2 ;;
+esac
 ns=voip-ns1 worker=worker-a worker2=worker-b
 # Without k's request timeout, which would end the watches.
 kubectl=(kubectl --kubeconfig "$kc")
@@ -68,11 +75,11 @@ finish() {
     wait "$cut" || true
   fi
   f02_restore
-  on "$a" 'sudo systemctl stop g3-heartbeat' || true
+  on "$a" 'sudo systemctl stop g3-heartbeat; sudo systemctl stop g3-node-log' || true
 }
 trap finish EXIT
 
-echo cut >"$out/variant"
+echo "$variant" >"$out/variant"
 k apply -f "$root/test/e2e/g3/f02-binder.yaml"
 f02_watches
 on "$a" 'cat >/tmp/g3-heartbeat.sh' <<'EOF'
@@ -82,20 +89,29 @@ while :; do
 done
 EOF
 on "$a" 'sudo systemd-run --unit=g3-heartbeat sh /tmp/g3-heartbeat.sh'
+# The out-of-service taint evicts dra-voip-node from worker-a, and its log
+# goes with its Pod. The cut would end kubectl logs -f, so worker-a keeps
+# the copy.
+f02_timed "$out/node-pods-watch.json" pods -n dra-voip-system --field-selector "spec.nodeName=$worker"
+c=$(on "$a" 'sudo crictl ps -q --label io.kubernetes.pod.namespace=dra-voip-system --label io.kubernetes.container.name=node')
+[[ $c =~ ^[0-9a-f]+$ ]] || fail "not one dra-voip-node container on $worker: $c"
+on "$a" "sudo systemd-run --unit=g3-node-log --collect sh -c 'exec crictl logs -f $c >/tmp/g3-node.log 2>&1'"
 f02_relays
 
 step "the cut"
-jq -n '{steps: [{id: "cut-worker-a", kind: "port-block", match: "iifname \"lg-worker-a\"", on: "0s", off: "600s"},
-  {id: "cut-worker-a-in", kind: "port-block", match: "oifname \"lg-worker-a\"", on: "0s", off: "600s"}]}' >"$out/plan.json"
+jq -n --arg off "${cut_for}s" '{steps: [{id: "cut-worker-a", kind: "port-block", match: "iifname \"lg-worker-a\"", on: "0s", off: $off},
+  {id: "cut-worker-a-in", kind: "port-block", match: "oifname \"lg-worker-a\"", on: "0s", off: $off}]}' >"$out/plan.json"
 "$stage/bin/g0run" faults -plan "$out/plan.json" -out "$out" -state "$state" -lock-fd 3 >"$out/faults.txt" 2>&1 &
 cut=$!
 start=$(date +%s)
 wait_for 120 "worker-a NotReady" notready
 sleep 50
-f02_step cut
+f02_step "$variant"
 f02_probes f02-probe
-wait_for 420 "relay-a evicted" evicted
-f02_probes f02-probe2
+if [[ $variant == cut ]]; then
+  wait_for 420 "relay-a evicted" evicted
+  f02_probes f02-probe2
+fi
 f02_unprobe
 f02_target
 wait "$cut" || fail "g0run faults: $(tail -1 "$out/faults.txt")"
@@ -106,7 +122,11 @@ step "the window"
 sleep "$window"
 f02_unwatch
 f02_collect
-node_log worker-a --all-containers >"$out/node-after.log"
+if [[ -n $(node_pod "$worker") ]]; then
+  node_log "$worker" --all-containers >"$out/node-after.log"
+else
+  on "$a" 'sudo cat /tmp/g3-node.log' >"$out/node-after.log"
+fi
 on "$a" "sudo journalctl -u kubelet --no-pager --since @$start" >"$out/kubelet-worker-a.log" || true
 on "$a" 'sudo systemctl stop g3-heartbeat'
 # shellcheck disable=SC2024 # the copy is the run's, only the log needs root
