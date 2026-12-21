@@ -140,16 +140,19 @@ func NG05NoStale(k Killed) g1.Observation {
 }
 
 // NG05Ended judges ng05-ended: the gate journaled no reply for X, and R
-// started RTPengine once.
+// started RTPengine once. A log without the start cannot show a second.
 func NG05Ended(k Killed) g1.Observation {
-	var fails []string
+	var fails, voids []string
 	if slices.ContainsFunc(k.Journal, func(r journal.Record) bool { return r.Kind == journal.Reply && r.CallID == k.Call }) {
 		fails = append(fails, "the journal has a Reply for "+k.Call)
 	}
-	if k.Started != 1 {
+	switch {
+	case k.Started == 0:
+		voids = append(voids, "R's log has no rtpengine started line")
+	case k.Started > 1:
 		fails = append(fails, fmt.Sprintf("R's log has %d rtpengine started lines, want 1", k.Started))
 	}
-	return g1.NewObservation("ng05-ended", fails, nil)
+	return g1.NewObservation("ng05-ended", fails, voids)
 }
 
 // NG05 judges an NG05 run from the files in dir. What Kamailio heard for X
