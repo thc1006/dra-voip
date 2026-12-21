@@ -30,13 +30,21 @@
 # With M04_LOAD=1 it runs the load variant: block 1 has 3072 media ports,
 # and from the first records to 5 s after the new block is Available,
 # SIPp at .225 and .226 places 30 calls a second through Kamailio, which
-# judge -load judges.
+# judge -load judges. With M04_WORKERB=1 it runs the worker-b variant:
+# once relay-1 carries call A, relay-2 takes worker-b's block, and the
+# new block goes into worker-b's record, where relay-3 takes it; call A
+# lasts 200 s and the new calls get eight tries. M04_A_SECONDS sets call
+# A's length.
 
 set -o errexit -o nounset -o pipefail
 
 DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-m04}
 DEMO_SEED=${DEMO_SEED:-$(date +%s)}
 load=${M04_LOAD:-}
+workerb=${M04_WORKERB:-}
+[[ -z $load || -z $workerb ]] || { echo "m04.sh: M04_LOAD and M04_WORKERB exclude each other" >&2; exit 2; }
+a_seconds=${M04_A_SECONDS:-$([[ -n $workerb ]] && echo 200 || echo 150)}
+tries=$([[ -n $workerb ]] && echo 8 || echo 4)
 g2_blocks=1 g2_relays=1
 if [[ -n $load ]]; then g2_media_ports=3072 g2_extra_uas="225:5060 226:5060"; fi
 # shellcheck source=test/e2e/g2/lib.sh
@@ -101,42 +109,60 @@ watcher+=("$!")
   echo "$(date +%s%N) $(nft list counter inet dravoip "media-$1" | grep -o "packets [0-9]*")"; sleep 1; done' \
   counts "$block1" 400 >"$out/counts.txt" &
 watcher+=("$!")
-"$bin/g2-path" call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 4 -call active -duration 150s \
+"$bin/g2-path" call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 4 -call active -duration "${a_seconds}s" \
   -out "$out/call-a" >"$out/summary/call-a.log" 2>&1 &
 placing=("$!")
 wait_for 60 "relay-1's media of call A" carried "$n" "$p"
+# The target is the relay whose record gets the block: relay-1, or in the
+# worker-b variant relay-2, which holds worker-b's block.
+tn=$n tp=$p tuid=$uid tnode=$node tblock=$block1 trecord=$record
+if [[ -n $workerb ]]; then
+  add_relay "$ns2" relay-2 "$worker2"
+  "${kubectl[@]}" wait -n "$ns2" --for=condition=Ready pod/relay-2 --timeout=300s || fail "relay-2 is not Ready"
+  tn=$ns2 tp=relay-2 tuid=$(claim "$ns2" relay-2 | jq -r .metadata.uid)
+  wait_for 120 "candidate set of relay-2 in Kamailio" candidate "$tuid"
+  relays+=("$ns2 relay-2")
+  tnode=$(relay_epoch "$tuid" | jq -r .spec.node)
+  tblock=$(relay_epoch "$tuid" | jq -r .spec.block)
+  trecord=$("${kubectl[@]}" get endpointownerships -o json | jq -r --arg b "$tblock" '.items[] | select(any(.spec.blocks[]; .name == $b)) | .metadata.name')
+fi
+echo "${workerb:+worker-b}${load:+load}" | sed 's/^$/main/' >"$out/variant.txt"
 sleep 10
 records before
 if [[ -n $load ]]; then load_start "${subnet%.*}.225" "${subnet%.*}.226" "$DEMO_SEED-m04load-" 30; fi
 relay_epoch "$uid" >"$out/before/relayepoch-1.json"
 claim "$n" "$p" >"$out/before/claim-1.json"
+if [[ -n $workerb ]]; then
+  relay_epoch "$tuid" >"$out/before/relayepoch-2.json"
+  claim "$tn" "$tp" >"$out/before/claim-2.json"
+fi
 sleep 10
 
 step "the added block"
-"$bin/m04" plan "$out/before/endpointownerships.json" "$record" >"$out/plan-add.json"
+"$bin/m04" plan "$out/before/endpointownerships.json" "$trecord" >"$out/plan-add.json"
 block2=$(jq -r '.records[0].blocks[-1].name' "$out/plan-add.json")
 date +%s%N >"$out/add-time.txt"
-"$bin/dra-voip-plan" add-block -plan "$out/plan-add.json" -record "$record" -witness-source kamailio \
+"$bin/dra-voip-plan" add-block -plan "$out/plan-add.json" -record "$trecord" -witness-source kamailio \
   -kubeconfig "$out/cluster/kubeconfig" >"$out/add-block.txt" 2>&1 || fail "add-block failed; see $out/add-block.txt"
-wait_for 60 "Available block $block2" available "$node" "$block2"
-"${kubectl[@]}" get endpointownership "$record" -o json >"$out/record-added.json"
-"$root/hack/kind/nft.sh" "$node" "$out/record-added.json" >/dev/null
+wait_for 60 "Available block $block2" available "$tnode" "$block2"
+"${kubectl[@]}" get endpointownership "$trecord" -o json >"$out/record-added.json"
+"$root/hack/kind/nft.sh" "$tnode" "$out/record-added.json" >/dev/null
 sleep 5
 if [[ -n $load ]]; then load_stop; fi
 records after
 
 step "relay-3 and the new calls"
-add_relay "$n" relay-3 "$node"
-"${kubectl[@]}" wait -n "$n" --for=condition=Ready pod/relay-3 --timeout=300s || fail "relay-3 is not Ready"
-uid3=$(claim "$n" relay-3 | jq -r .metadata.uid)
+add_relay "$tn" relay-3 "$tnode"
+"${kubectl[@]}" wait -n "$tn" --for=condition=Ready pod/relay-3 --timeout=300s || fail "relay-3 is not Ready"
+uid3=$(claim "$tn" relay-3 | jq -r .metadata.uid)
 wait_for 120 "candidate set of relay-3 in Kamailio" candidate "$uid3"
-relays+=("$n relay-3")
+relays+=("$tn relay-3")
 # A failed call stays in its directory for the judge.
-for k in 1 2 3 4; do
+for k in $(seq "$tries"); do
   fresh_neighbors "call-n$k" 223 224
   "$bin/g2-path" call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 4 -call new -duration 15s \
     -out "$out/call-n$k" || echo "call-n$k: g2-path exited $?" >>"$out/summary/calls-n.txt"
-  if carried "$n" relay-3; then break; fi
+  if carried "$tn" relay-3; then break; fi
 done
 
 step "the end of call A"
@@ -146,10 +172,12 @@ kill "${watcher[@]}" 2>/dev/null || true
 watcher=()
 relay_epoch "$uid3" >"$out/relayepoch-3.json"
 "$runtime" exec "$node" cat "/var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng-relay-1.journal"
-"$runtime" exec "$node" cat "/var/lib/dra-voip/journal/$uid3/ng.journal" >"$out/ng-relay-3.journal"
+"$runtime" exec "$tnode" cat "/var/lib/dra-voip/journal/$uid3/ng.journal" >"$out/ng-relay-3.journal"
+if [[ -n $workerb ]]; then "$runtime" exec "$tnode" cat "/var/lib/dra-voip/journal/$tuid/ng.journal" >"$out/ng-relay-2.journal"; fi
 # carried saved the relays' logs earlier; evidence keeps a log it has.
 relay_log "$n" "$p"
-relay_log "$n" relay-3
+relay_log "$tn" relay-3
+if [[ -n $workerb ]]; then relay_log "$tn" "$tp"; fi
 evidence
 
 step "the verdict"
