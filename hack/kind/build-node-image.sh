@@ -28,8 +28,14 @@
 # TMPDIR, where it extracts the tarball and leaves it, is removed on exit.
 # kind builds under a temporary tag, and the image gets the tag above only
 # after its checks; a failed build removes it.
-# When the tag names an image already, the script stops before the build
-# unless KIND_NODE_REBUILD=1, and a rebuild leaves that image untagged.
+# The record and the archive stay in a directory of the host's user,
+# $XDG_CACHE_HOME/dra-voip/kind-node/<version>, and OUTPUT_DIR gets hard
+# links to them, or copies on another filesystem. Builds of one host take
+# turns on that directory's lock to replace or link them.
+# When the tag names an image already, OUTPUT_DIR gets the host's record
+# if it names that image and this script's inputs; else the script stops
+# before the build unless KIND_NODE_REBUILD=1, and a rebuild leaves that
+# image untagged.
 # A pull of the base gets 900 s. One that fails is tried again after 15 s,
 # then after twice the wait before, at most 5 minutes: seven tries over 13
 # minutes of waits. A registry
@@ -70,6 +76,25 @@ cleanup() {
     fi
   done <"$work/containers"
   rm -rf -- "$work"
+}
+
+# keep FROM TO puts the record in FROM, and its archive if it names one,
+# into TO: hard links, or copies when TO is on another filesystem.
+keep() {
+  local f a
+  [[ ! $1 -ef $2 ]] || return 0
+  a=$(jq -r '.archive // empty' "$1/node-image.json")
+  for f in node-image.json ${a:+"$a"}; do
+    ln -f "$1/$f" "$2/$f" 2>/dev/null || cp -f "$1/$f" "$2/$f"
+  done
+}
+
+# lock_host waits for the lock of the host's directory and holds it until
+# the script exits.
+lock_host() {
+  mkdir -p "$host"
+  exec 9>"$host/.lock"
+  flock 9
 }
 
 # limit CAP prints CAP, or the seconds left until KIND_NODE_DEADLINE if
@@ -124,7 +149,7 @@ main() {
     echo "usage: $0 OUTPUT_DIR" >&2
     exit 2
   fi
-  local kind tarball name digests path started t0 seconds check image_id digest base_id sum old try wait rc t
+  local kind tarball name digests path started t0 seconds check image_id digest base_id sum old try wait rc t host
   local kept=()
   if [[ $runtime != podman && $runtime != docker ]]; then
     echo "build-node-image.sh: CONTAINER_RUNTIME must be podman or docker, not $runtime" >&2
@@ -136,8 +161,16 @@ main() {
     exit 1
   fi
   rt=$(command -v "$runtime")
-  # Records of other worktrees name the image the tag has now.
+  host=${XDG_CACHE_HOME:-$HOME/.cache}/dra-voip/kind-node/$version
   if [[ ${KIND_NODE_REBUILD:-} != 1 ]] && old=$("$rt" image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
+    lock_host
+    if jq -e --arg id "${old#sha256:}" --arg kind "$kind" --arg base "$base" --arg commit "$commit" \
+      --arg sha256 "$sha256" --arg sha512 "$sha512" '.imageID == $id and .kind == $kind and .base == $base and
+        .commit == $commit and .sha256 == $sha256 and .sha512 == $sha512' "$host/node-image.json" >/dev/null 2>&1; then
+      mkdir -p "$1"
+      keep "$host" "$1"
+      exit 0
+    fi
     echo "build-node-image.sh: $image is image ${old#sha256:}; set KIND_NODE_IMAGE_RECORD" \
       "to a node-image.json with that imageID, or KIND_NODE_REBUILD=1 to build again" >&2
     exit 1
@@ -236,15 +269,17 @@ EOF
     digest=$("$rt" image inspect --format '{{.Digest}}' "$image")
     "$rt" save --format docker-archive --output "$work/$archive" "$image"
     sum=$(sha256sum "$work/$archive")
-    kept=(--arg digest "$digest" --arg archive "$archive" --arg archivePath "$out/$archive"
+    kept=(--arg digest "$digest" --arg archive "$archive" --arg archivePath "$host/$archive"
       --arg archiveSHA256 "${sum%% *}")
   fi
   jq -n --arg kind "$kind" --arg runtime "$runtime" --arg platform linux/amd64 --arg version "$version" \
     --arg commit "$commit" --arg url "$url" --arg sha256 "$sha256" --arg sha512 "$sha512" \
     --arg base "$base" --arg baseID "$base_id" --arg image "$image" --arg imageID "$image_id" \
     "${kept[@]}" --arg started "$started" --argjson seconds "$seconds" '$ARGS.named' >"$work/node-image.json"
-  if [[ $runtime == podman ]]; then mv "$work/$archive" "$out/"; fi
-  mv "$work/node-image.json" "$out/"
+  lock_host
+  if [[ $runtime == podman ]]; then mv "$work/$archive" "$host/"; fi
+  mv "$work/node-image.json" "$host/"
+  keep "$host" "$out"
   "$rt" rmi "$temp" >/dev/null
   temp=''
 }
