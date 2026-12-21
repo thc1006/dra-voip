@@ -25,7 +25,9 @@
 # with FAKE_PULL_ERROR, have the node image's tag only once they tag it or
 # with FAKE_TAGGED=1, the fake kind fails its first FAKE_BUILD_PULL_FAILS
 # builds as kind does when ctr cannot pull an image, with
-# FAKE_BUILD_PULL_ERROR, and sleep only logs its argument. Set VERBOSE=1 to
+# FAKE_BUILD_PULL_ERROR, and sleep only logs its argument. ln fails with
+# FAKE_LN_FAILS=1, mv of a record waits for FAKE_MV_HOLD.go with
+# FAKE_MV_HOLD set, and save puts FAKE_RUN in the archive. Set VERBOSE=1 to
 # print passing checks too.
 
 set -o errexit -o nounset -o pipefail
@@ -40,10 +42,13 @@ pinned() { (source "$script" && echo "${!1}"); }
 base=$(pinned base) image=$(pinned image) commit=$(pinned commit)
 tarball=kubernetes-server-linux-amd64.tar.gz archive=kind-node-v1.38.0.tar
 export FAKE_KIND=v0.33.0 FAKE_COMMIT=$commit FAKE_FAIL='' FAKE_SUMS='' FAKE_PULL_FAILS=0
-export FAKE_IMAGE=$image FAKE_TAGGED=''
+export FAKE_IMAGE=$image FAKE_TAGGED='' XDG_CACHE_HOME=$tmp/cache
+host=$tmp/cache/dra-voip/kind-node/v1.38.0
 export FAKE_PULL_ERROR='Requesting bearer token: invalid status code from registry 504 (Gateway Timeout)'
 export FAKE_REPO_DIGEST=docker.io/kindest/base@${base#*@}
 export FAKE_BUILD_PULL_FAILS=0 FAKE_BUILD_PULL_ERROR='429 Too Many Requests'
+FAKE_LN=$(command -v ln) FAKE_MV=$(command -v mv)
+export FAKE_LN FAKE_MV
 
 mkdir "$tmp/bin"
 cat >"$tmp/bin/uname" <<'EOF'
@@ -111,11 +116,27 @@ case $1 in
   save)
     [[ $FAKE_FAIL != save ]] || exit 1
     command -v docker >"$FAKE_LOG/save.docker" || true
-    echo "archive of ${*: -1}" >"${*: -2:1}"
+    echo "archive of ${*: -1}${FAKE_RUN:+ $FAKE_RUN}" >"${*: -2:1}"
     ;;
 esac
 EOF
 cp "$tmp/bin/podman" "$tmp/bin/docker"
+cat >"$tmp/bin/ln" <<'EOF'
+#!/usr/bin/env bash
+[[ -z ${FAKE_LN_FAILS:-} ]] || exit 1
+exec "$FAKE_LN" "$@"
+EOF
+cat >"$tmp/bin/mv" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n ${FAKE_MV_HOLD:-} && $1 == */node-image.json ]]; then
+  touch "$FAKE_MV_HOLD.held"
+  for ((i = 0; i < 100; i++)); do
+    [[ ! -e $FAKE_MV_HOLD.go ]] || break
+    sleep 0.1
+  done
+fi
+exec "$FAKE_MV" "$@"
+EOF
 chmod +x "$tmp"/bin/*
 
 # Sources the script and, with FAKE_SUMS set, pins the fake tarball's sums:
@@ -197,7 +218,8 @@ sum=$(sha256sum "$tmp/out/$archive") s512=$(sha512sum <<<tarball)
 check "record names the inputs and outputs" field \
   '[.archive, .archiveSHA256, .imageID, .digest, .base, .baseID, .sha512, .commit, (.seconds | type)] | join(" ")' \
   "$archive ${sum%% *} id-$image sha256:digest-$image $base id-$base ${s512%% *} $commit number"
-check "record has the archive's path" field .archivePath "$tmp/out/$archive"
+check "record has the archive's path" field .archivePath "$host/$archive"
+check "record and archive are the host's" test "$tmp/out/node-image.json" -ef "$host/node-image.json" -a "$tmp/out/$archive" -ef "$host/$archive"
 
 check "kind build has a time limit" grep -q '^timeout 1800 kind build' "$tmp/log/kind.parent"
 check "the download has a time limit" grep -q '^timeout 2700 curl ' "$tmp/log/curl.parent"
@@ -220,12 +242,79 @@ check "TERM during the build stops kind" not_alive "$(<"$tmp/log/kind.pid")"
 check "TERM during the build removes the build container" called podman "rm --force --volumes kind-build-1"
 check "TERM during the build removes its temp dirs" tmpdir_empty
 
+rm -rf "$tmp/cache"
 FAKE_SUMS=1 FAKE_TAGGED=1 run
 refused "existing tag" "$image is image id-$image; set KIND_NODE_IMAGE_RECORD"
 check "existing tag downloads nothing" test ! -e "$tmp/log/curl"
 FAKE_SUMS=1 FAKE_TAGGED=1 KIND_NODE_REBUILD=1 run
 check "rebuild with KIND_NODE_REBUILD=1 succeeds" test "$rc" -eq 0
 check "rebuild moves the tag" called podman "tag $(built) $image"
+FAKE_SUMS=1 FAKE_TAGGED=1 run
+check "existing tag with the host's record succeeds" test "$rc" -eq 0
+check "existing tag with the host's record downloads nothing" test ! -e "$tmp/log/curl"
+check "existing tag with the host's record links it" test "$tmp/out/node-image.json" -ef "$host/node-image.json" -a "$tmp/out/$archive" -ef "$host/$archive"
+cp "$host/node-image.json" "$tmp/record"
+for f in imageID kind base commit sha256 sha512; do
+  jq --arg f "$f" '.[$f] = "other"' "$tmp/record" >"$host/node-image.json"
+  FAKE_SUMS=1 FAKE_TAGGED=1 run
+  refused "existing tag with a host record of another $f" "$image is image id-$image; set KIND_NODE_IMAGE_RECORD"
+done
+cp "$tmp/record" "$host/node-image.json"
+FAKE_SUMS=1 FAKE_TAGGED=1 FAKE_LN_FAILS=1 run
+check "existing tag with the host's record copies it when ln fails" test "$rc" -eq 0 -a \
+  ! "$tmp/out/node-image.json" -ef "$host/node-image.json" -a ! "$tmp/out/$archive" -ef "$host/$archive"
+check "the copies are the host's record" cmp -s "$tmp/out/node-image.json" "$host/node-image.json"
+check "the copies are the host's archive" cmp -s "$tmp/out/$archive" "$host/$archive"
+
+# Two builds at once: the second waits for the lock that the first holds
+# while it moves its record, so the host keeps one build's pair.
+rm -rf "$tmp/cache"
+start() { # N [NAME=VALUE...]: starts build N in the background.
+  mkdir -p "$tmp/b$1/log" "$tmp/b$1/tmpdir"
+  env "${@:2}" SCRIPT="$script" FAKE_LOG="$tmp/b$1/log" TMPDIR="$tmp/b$1/tmpdir" PATH="$tmp/bin:$PATH" \
+    FAKE_SUMS=1 FAKE_RUN="$1" bash "$tmp/driver.sh" "$tmp/b$1/out" >/dev/null 2>&1 &
+}
+start 1 FAKE_MV_HOLD="$tmp/hold"
+first=$!
+for ((i = 0; i < 100; i++)); do
+  [[ ! -e $tmp/hold.held ]] || break
+  sleep 0.1
+done
+start 2
+second=$!
+sleep 1
+touch "$tmp/hold.go"
+rc=0
+wait "$first" || rc=$?
+wait "$second" || rc=$?
+check "two builds at once succeed" test "$rc" -eq 0
+check "two builds at once leave the host one build's record and archive" \
+  test "$(jq -r .archiveSHA256 "$host/node-image.json")" == "$(sha256sum <"$host/$archive" | cut -d' ' -f1)"
+check "the second of two builds at once links the host's pair" \
+  test "$tmp/b2/out/node-image.json" -ef "$host/node-image.json" -a "$tmp/b2/out/$archive" -ef "$host/$archive"
+# A run for an existing tag links the host's record only under its lock,
+# here held by another process: a run forked from this shell would hold it too.
+(
+  exec 8>"$host/.lock"
+  flock 8
+  touch "$tmp/held"
+  for ((i = 0; i < 100; i++)); do
+    [[ ! -e $tmp/release ]] || break
+    sleep 0.1
+  done
+) &
+holder=$!
+for ((i = 0; i < 100; i++)); do
+  [[ ! -e $tmp/held ]] || break
+  sleep 0.1
+done
+FAKE_SUMS=1 FAKE_TAGGED=1 run &
+linker=$!
+sleep 1
+check "existing tag waits for the host's lock" test ! -e "$tmp/out/node-image.json"
+touch "$tmp/release"
+wait "$holder" "$linker"
+check "existing tag links the host's record once the lock is free" test "$tmp/out/node-image.json" -ef "$host/node-image.json"
 
 FAKE_SUMS=1 FAKE_FAIL=build run
 refused "failed build" "kind build failed"
@@ -302,6 +391,9 @@ check "docker build records plain IDs" field '.imageID + " " + .baseID' "id-$ima
 check "docker build records only the image ID of the image" field \
   '[has("digest"), has("archive"), has("archivePath"), has("archiveSHA256")] | unique | tostring' '[false]'
 check "docker build removes its temp dirs" tmpdir_empty
+FAKE_SUMS=1 FAKE_TAGGED=1 CONTAINER_RUNTIME=docker run
+check "docker: existing tag with the host's record succeeds" test "$rc" -eq 0 -a ! -e "$tmp/log/curl"
+check "docker: existing tag with the host's record links it" test "$tmp/out/node-image.json" -ef "$host/node-image.json"
 FAKE_SUMS=1 CONTAINER_RUNTIME=crio run
 refused "other runtime" "CONTAINER_RUNTIME must be podman or docker"
 
