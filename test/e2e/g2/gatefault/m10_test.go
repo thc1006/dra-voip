@@ -188,3 +188,31 @@ func TestM10KindRun(t *testing.T) {
 		})
 	}
 }
+
+// The kind run's drained line, moved before X's refusal under another
+// epoch than R's, leaves m10-barrier holding.
+func TestM10KindRunOtherEpoch(t *testing.T) {
+	dir := kindRun(t, "m10")
+	record(t, dir, "ua-a", "ua-b", 120)
+	record(t, dir, "ua-b", "ua-a", 120)
+	name := filepath.Join(dir, "relay-R.log")
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := []byte("time=2026-12-21T06:55:31.726Z level=INFO msg=drained epoch=a5e34bc64d8e4e2f9a263691a88d329e seq=7\n")
+	if !bytes.Contains(b, line) {
+		t.Fatal("relay-R.log has no drained line to move")
+	}
+	b = bytes.Replace(b, line, []byte("time=2026-12-21T06:53:13Z level=INFO msg=drained epoch=0b2c0b2c0b2c0b2c0b2c0b2c0b2c0b2c seq=7\n"), 1)
+	if err := os.WriteFile(name, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	obs, err := M10(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(obs)[3]; got != "m10-barrier holds" {
+		t.Errorf("%s, want m10-barrier holds", got)
+	}
+}
