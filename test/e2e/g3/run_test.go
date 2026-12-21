@@ -457,7 +457,8 @@ func TestCaseOnLab(t *testing.T) {
 	kindVariants, labVariants := []Variant{{Name: "before-grant"}}, []Variant{{Name: "disk"}, {Name: "memory-after-cas"}}
 	same := Case{ID: "D12", Driver: "d12.sh", LabDriver: "d12lab.sh", Variants: kindVariants, HoldsRelay: true}
 	differs := Case{ID: "D14", Driver: "d14.sh", LabDriver: "d14lab.sh", Variants: kindVariants,
-		Lab: &Case{Variants: labVariants, HoldsRelay: true, Faults: true, RelayFaults: true, Blocks: 2, G2: true, Relays: true}}
+		Lab: &Case{Variants: labVariants, HoldsRelay: true, Faults: true, RelayFaults: true, Blocks: 2, G2: true, Relays: true,
+			BlocksOn: "worker-a", MediaPorts: 4}}
 	for _, tc := range []struct {
 		c                Case
 		want             []Variant
@@ -465,11 +466,15 @@ func TestCaseOnLab(t *testing.T) {
 		blocks           int
 	}{{same, kindVariants, true, false, false, 0}, {differs, labVariants, true, true, true, 2}} {
 		got := tc.c.OnLab()
+		on, ports := "", 0
+		if tc.g2 {
+			on, ports = "worker-a", 4
+		}
 		if got.Driver != tc.c.LabDriver || !slices.EqualFunc(got.Variants, tc.want, func(a, b Variant) bool { return a.Name == b.Name }) ||
 			got.HoldsRelay != tc.hold || got.Faults != tc.faults || got.RelayFaults != tc.faults || got.Blocks != tc.blocks || got.G2 != tc.g2 ||
-			got.Relays != tc.g2 || got.Lab != nil {
-			t.Errorf("%s on the lab: %+v, want driver %s, variants %+v, HoldsRelay %v, Faults and RelayFaults %v, Blocks %d, G2 and Relays %v",
-				tc.c.ID, got, tc.c.LabDriver, tc.want, tc.hold, tc.faults, tc.blocks, tc.g2)
+			got.Relays != tc.g2 || got.BlocksOn != on || got.MediaPorts != ports || got.Lab != nil {
+			t.Errorf("%s on the lab: %+v, want driver %s, variants %+v, HoldsRelay %v, Faults and RelayFaults %v, Blocks %d, G2 and Relays %v, BlocksOn %q, MediaPorts %d",
+				tc.c.ID, got, tc.c.LabDriver, tc.want, tc.hold, tc.faults, tc.blocks, tc.g2, on, ports)
 		}
 	}
 }

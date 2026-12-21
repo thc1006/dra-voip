@@ -452,6 +452,11 @@ func TestNewLabRun(t *testing.T) {
 		[]string{"g2", "relays", "faults", "relay-faults", "blocks=1"}; !slices.Equal(got, want) {
 		t.Errorf("a case on the G2 path with its relays installs with %q, want %q", got, want)
 	}
+	// g3.sh decides which worker it takes; the run passes the row's.
+	if got, want := newLabRun("/r", "/s", "/st", g3.Case{G2: true, Blocks: 2, BlocksOn: "worker-b", MediaPorts: 4}).install,
+		[]string{"g2", "blocks-on=worker-b", "media-ports=4", "blocks=2"}; !slices.Equal(got, want) {
+		t.Errorf("a case with its blocks on worker-b and 4 media ports installs with %q, want %q", got, want)
+	}
 }
 
 // With g2 the install takes the run's seed, and the run records that the

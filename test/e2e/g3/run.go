@@ -42,14 +42,17 @@ import (
 // says the same of voip-relay's. Blocks is the blocks of each worker that
 // the lab installs, one when 0. G2 says that the lab installs the G2 path
 // for the run's seed, and Relays that it also starts g2path.sh's relay-1
-// and relay-2. Lab, if set, holds the variants, HoldsRelay, Faults,
-// RelayFaults, Blocks, G2 and Relays of a case that differs on the lab.
+// and relay-2; on that path BlocksOn, if set, names the one worker with
+// blocks, and MediaPorts, if not 0, the media ports of each block. Lab,
+// if set, holds the lab's fields of a case that differs on the lab.
 type Case struct {
 	ID                                          string
 	Driver, LabDriver                           string
 	Variants                                    []Variant
 	HoldsRelay, Faults, RelayFaults, G2, Relays bool
 	Blocks                                      int
+	BlocksOn                                    string
+	MediaPorts                                  int
 	Lab                                         *Case
 }
 
@@ -58,6 +61,7 @@ func (c Case) OnLab() Case {
 	if c.Lab != nil {
 		c.Variants, c.HoldsRelay, c.Faults, c.Blocks = c.Lab.Variants, c.Lab.HoldsRelay, c.Lab.Faults, c.Lab.Blocks
 		c.RelayFaults, c.G2, c.Relays = c.Lab.RelayFaults, c.Lab.G2, c.Lab.Relays
+		c.BlocksOn, c.MediaPorts = c.Lab.BlocksOn, c.Lab.MediaPorts
 	}
 	c.Driver, c.Lab = c.LabDriver, nil
 	return c
