@@ -1,0 +1,1 @@
+rtpengine --config-file=none --foreground --log-stderr --table=-1 --interface=10.89.0.126!10.89.0.126 --port-min=20000 --port-max=20255 --listen-tcp-ng=127.0.0.1:26001 

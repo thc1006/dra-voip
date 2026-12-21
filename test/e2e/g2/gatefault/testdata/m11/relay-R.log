@@ -1,0 +1,134 @@
+time=2026-12-21T21:09:47.746Z level=INFO msg="holding an epoch" claim=a902f864-0a7b-4220-874f-99633beb7cf4 device=ep-f3884040f44b890bba8068b5 epoch=bc0c2b004f54d165efba1b0a330d58f4
+time=2026-12-21T21:09:47.754Z level=INFO msg="rtpengine started" pid=33
+[1797887387.843023] INFO: [core] compile-time OpenSSL library: OpenSSL 3.5.9 29 Sep 2026
+[1797887387.843190] INFO: [core] run-time OpenSSL library: OpenSSL 3.5.9 29 Sep 2026
+[1797887387.846863] INFO: [crypto] Generating new DTLS certificate
+[1797887387.853297] INFO: [core] Version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639 initialising
+[1797887387.855244] INFO: [core] New TCP control ng connection from 127.0.0.1:37960
+[1797887387.855561] INFO: [control] Received command 'ping' from 127.0.0.1:37960
+[1797887387.855763] INFO: [control] Replying to 'ping' from 127.0.0.1:37960 (elapsed time 0.000006 sec)
+[1797887387.859153] INFO: [core] Startup complete, version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639
+time=2026-12-21T21:10:07.228Z level=INFO msg=SIGTERM epoch=bc0c2b004f54d165efba1b0a330d58f4 reserve=9m30s
+time=2026-12-21T21:10:15.087Z level=INFO msg="drain requested" epoch=bc0c2b004f54d165efba1b0a330d58f4
+[1797887415.174968] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [control] Received command 'offer' from 127.0.0.1:37960
+[1797887415.175065] NOTICE: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] Creating new call
+[1797887415.176088] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [control] Replying to 'offer' from 127.0.0.1:37960 (elapsed time 0.001089 sec)
+time=2026-12-21T21:10:15.180Z level=INFO msg="admission closed" epoch=bc0c2b004f54d165efba1b0a330d58f4 sent=1 waited=92.942116ms at=2026-12-21T21:10:15.180651Z
+time=2026-12-21T21:10:15.187Z level=INFO msg=draining epoch=bc0c2b004f54d165efba1b0a330d58f4
+[1797887415.190333] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887415.190395] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000005 sec)
+[1797887415.193300] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [control] Received command 'answer' from 127.0.0.1:37960
+[1797887415.193565] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [control] Replying to 'answer' from 127.0.0.1:37960 (elapsed time 0.000241 sec)
+[1797887415.202974] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9/FNh0hsDTyQOlwgcKt86DEml4D9Lmh48w/1 port 20151]: [core] Confirmed peer address as 10.89.0.221:4001
+[1797887415.221789] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9/u0KbocLq.78muNLJ1YMlPTltBUJ3nVVY/1 port 20040]: [core] Confirmed peer address as 10.89.0.222:4000
+[1797887415.223688] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9/FNh0hsDTyQOlwgcKt86DEml4D9Lmh48w/1 port 20150]: [core] Confirmed peer address as 10.89.0.221:4000
+[1797887415.444087] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9/u0KbocLq.78muNLJ1YMlPTltBUJ3nVVY/1 port 20041]: [core] Confirmed peer address as 10.89.0.222:4001
+[1797887416.195339] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887416.195371] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887417.199147] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887417.199179] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887418.201067] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887418.201082] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000003 sec)
+[1797887419.205268] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887419.205297] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000003 sec)
+[1797887420.209791] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887420.209824] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000005 sec)
+[1797887421.214165] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887421.214195] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887422.218125] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887422.218154] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000005 sec)
+[1797887423.222134] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887423.222163] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887424.224083] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887424.224110] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000005 sec)
+[1797887425.228247] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887425.228276] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887425.489068] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [control] Received command 'delete' from 127.0.0.1:37960
+[1797887425.489109] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] Scheduling deletion of call branch 'FNh0hsDTyQOlwgcKt86DEml4D9Lmh48w' (via-branch '') in 30 seconds
+[1797887425.489118] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] Scheduling deletion of call branch 'u0KbocLq.78muNLJ1YMlPTltBUJ3nVVY' (via-branch '') in 30 seconds
+[1797887425.489408] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] Scheduling deletion of entire call in 30 seconds
+[1797887425.489418] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [control] Replying to 'delete' from 127.0.0.1:37960 (elapsed time 0.000324 sec)
+[1797887426.231929] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887426.231957] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000003 sec)
+[1797887427.234128] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887427.234158] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000005 sec)
+[1797887428.238469] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887428.238496] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887429.242376] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887429.242409] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887430.244778] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887430.244807] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887431.248954] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887431.248981] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887432.253266] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887432.253377] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000005 sec)
+[1797887433.258225] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887433.258254] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887434.262230] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887434.262306] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887435.264167] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887435.264195] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887436.266623] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887436.266639] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887437.270020] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887437.270038] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887438.274952] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887438.274984] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000005 sec)
+[1797887439.280412] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887439.280445] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000005 sec)
+[1797887440.281736] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887440.281764] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000003 sec)
+[1797887441.286285] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887441.286317] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887442.288138] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887442.288169] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887443.292170] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887443.292200] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000005 sec)
+[1797887444.296230] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887444.296255] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887445.298222] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887445.298246] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887446.302131] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887446.302159] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887447.306215] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887447.306243] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887448.308931] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887448.308961] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887449.314156] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887449.314184] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000005 sec)
+[1797887450.318210] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887450.318238] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887451.320107] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887451.320137] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887452.324328] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887452.324357] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887453.327133] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887453.327162] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887454.329115] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887454.329144] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887455.334196] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887455.334225] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000004 sec)
+[1797887455.860138] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] Final packet stats:
+[1797887455.860163] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] --- Tag 'FNh0hsDTyQOlwgcKt86DEml4D9Lmh48w', created 0:40 ago for branch ''
+[1797887455.860169] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] ---     subscribed to media with monologue tag 'u0KbocLq.78muNLJ1YMlPTltBUJ3nVVY' (index: 1)
+[1797887455.860175] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] ---     subscription for media with monologue tag 'u0KbocLq.78muNLJ1YMlPTltBUJ3nVVY' (index: 1)
+[1797887455.860184] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] ------ Media #1 (audio over RTP/AVP) using PCMU/8000
+[1797887455.860193] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] --------- Port     10.89.0.126:20150 <>     10.89.0.221:4000 , SSRC 37322c20, in 499 p, 85828 b, 0 e, 30 ts, out 500 p, 86000 b, 0 e
+[1797887455.860201] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] --------- Port     10.89.0.126:20151 <>     10.89.0.221:4001  (RTCP), SSRC 37322c20, in 6 p, 436 b, 0 e, 30 ts, out 6 p, 436 b, 0 e
+[1797887455.860206] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] --- SSRC 37322c20
+[1797887455.860210] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] ------ Average MOS 4.3, lowest MOS 4.3 (at 0:05), highest MOS 4.3 (at 0:05) lost:0
+[1797887455.860220] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] ------ respective (avg/min/max) jitter 0/0/0 ms, RTT-e2e 2.1/0.9/0.9 ms, RTT-dsct 0.7/0.2/0.2 ms, packet loss 0/0/0%
+[1797887455.860226] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] --- Tag 'u0KbocLq.78muNLJ1YMlPTltBUJ3nVVY', created 0:40 ago for branch ''
+[1797887455.860231] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] ---     subscribed to media with monologue tag 'FNh0hsDTyQOlwgcKt86DEml4D9Lmh48w' (index: 1)
+[1797887455.860236] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] ---     subscription for media with monologue tag 'FNh0hsDTyQOlwgcKt86DEml4D9Lmh48w' (index: 1)
+[1797887455.860242] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] ------ Media #1 (audio over RTP/AVP) using PCMU/8000
+[1797887455.860248] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] --------- Port     10.89.0.126:20040 <>     10.89.0.222:4000 , SSRC 132d71a5, in 500 p, 86000 b, 0 e, 30 ts, out 499 p, 85828 b, 0 e
+[1797887455.860255] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] --------- Port     10.89.0.126:20041 <>     10.89.0.222:4001  (RTCP), SSRC 132d71a5, in 6 p, 436 b, 0 e, 30 ts, out 6 p, 436 b, 0 e
+[1797887455.860260] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] --- SSRC 132d71a5
+[1797887455.860264] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] ------ Average MOS 4.3, lowest MOS 4.3 (at 0:05), highest MOS 4.3 (at 0:05) lost:0
+[1797887455.860271] INFO: [k8vlC1ZtvnWqi8wzSRSOUXXhYX8G-4H9]: [core] ------ respective (avg/min/max) jitter 0/1/1 ms, RTT-e2e 1.9/2.4/2.4 ms, RTT-dsct 1.2/2.2/2.2 ms, packet loss 0/0/0%
+[1797887456.335254] INFO: [control] Received command 'list' from 127.0.0.1:37960
+[1797887456.335283] INFO: [control] Replying to 'list' from 127.0.0.1:37960 (elapsed time 0.000003 sec)
+time=2026-12-21T21:10:56.339Z level=INFO msg=drained epoch=bc0c2b004f54d165efba1b0a330d58f4 seq=7
+[1797887456.339659] INFO: [core] TCP control ng connection from 127.0.0.1:37960 is closing
+[1797887456.347178] INFO: [core] Version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639 shutting down
