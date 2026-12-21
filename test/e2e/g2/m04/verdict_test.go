@@ -139,6 +139,23 @@ func fullRun(t *testing.T) string {
 	return dir
 }
 
+// runB is fullRun for testdata/runb, a kind run of WorkerB judged PASS.
+// There N1 went to relay-1 and N2 to relay-3, on block 2.
+func runB(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("testdata/runb")); err != nil {
+		t.Fatal(err)
+	}
+	offers(t, filepath.Join(dir, "ng-relay-1.journal"), "I7NkfKRYpMPjao9tYLsvLgFrlKKNU5by", "ABpQx8HeZt5.V6xQGOr4QM9Kh8sqsccd")
+	offers(t, filepath.Join(dir, "ng-relay-2.journal"))
+	offers(t, filepath.Join(dir, "ng-relay-3.journal"), "2d3Y4H-fsouMF35Zej64RzEINOLwC64W")
+	record(t, filepath.Join(dir, "call-a"), CallA)
+	record(t, filepath.Join(dir, "call-n1"), CallN)
+	record(t, filepath.Join(dir, "call-n2"), CallN)
+	return dir
+}
+
 func TestMedia(t *testing.T) {
 	dir := fullRun(t)
 	r, err := Read(dir)

@@ -1,0 +1,183 @@
+{
+    "apiVersion": "v1",
+    "items": [
+        {
+            "apiVersion": "dra.voip/v1alpha1",
+            "kind": "EndpointOwnership",
+            "metadata": {
+                "annotations": {
+                    "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"dra.voip/v1alpha1\",\"kind\":\"EndpointOwnership\",\"metadata\":{\"annotations\":{},\"finalizers\":[\"dra.voip/endpoint-ownership\"],\"name\":\"demo.10.89.0.2\"},\"spec\":{\"blocks\":[{\"advertisedIP\":\"10.89.0.2\",\"authority\":\"dra\",\"gateIngress\":{\"bindIP\":\"10.89.0.2\",\"port\":16432,\"transport\":\"UDP\"},\"kamailioSetID\":448900,\"mediaFirst\":1668,\"mediaLast\":2091,\"name\":\"ep-6fe4d4fa148d4fa2b91af348\",\"relayBackend\":{\"bindIP\":\"127.0.0.1\",\"port\":27368,\"transport\":\"TCP\"}}],\"ipFamily\":\"IPv4\",\"localIP\":\"10.89.0.2\",\"owners\":[{\"at\":\"2026-12-21T11:45:58.683343824Z\",\"incarnation\":1,\"machineUUID\":\"47db3f7a-da4a-4329-91ea-2ea41edc2dd5\",\"nodeName\":\"dravoip-g1-g2-m04-worker2\",\"reason\":\"enroll\"}],\"realm\":\"demo\"}}\n"
+                },
+                "creationTimestamp": "2026-12-21T11:47:26Z",
+                "finalizers": [
+                    "dra.voip/endpoint-ownership"
+                ],
+                "generation": 2,
+                "name": "demo.10.89.0.2",
+                "resourceVersion": "1431",
+                "uid": "9e030855-246e-4b61-87fd-38fc4dcd7ee7"
+            },
+            "spec": {
+                "blocks": [
+                    {
+                        "advertisedIP": "10.89.0.2",
+                        "authority": "dra",
+                        "gateIngress": {
+                            "bindIP": "10.89.0.2",
+                            "port": 16432,
+                            "transport": "UDP"
+                        },
+                        "kamailioSetID": 448900,
+                        "mediaFirst": 1668,
+                        "mediaLast": 2091,
+                        "name": "ep-6fe4d4fa148d4fa2b91af348",
+                        "relayBackend": {
+                            "bindIP": "127.0.0.1",
+                            "port": 27368,
+                            "transport": "TCP"
+                        },
+                        "retired": false
+                    },
+                    {
+                        "advertisedIP": "10.89.0.2",
+                        "authority": "dra",
+                        "gateIngress": {
+                            "bindIP": "10.89.0.2",
+                            "port": 16433,
+                            "transport": "UDP"
+                        },
+                        "kamailioSetID": 448901,
+                        "mediaFirst": 2092,
+                        "mediaLast": 2515,
+                        "name": "ep-b9bf250d156112deec8378ea",
+                        "relayBackend": {
+                            "bindIP": "127.0.0.1",
+                            "port": 27369,
+                            "transport": "TCP"
+                        },
+                        "retired": false
+                    }
+                ],
+                "conflictAck": 0,
+                "ipFamily": "IPv4",
+                "localIP": "10.89.0.2",
+                "owners": [
+                    {
+                        "at": "2026-12-21T11:45:58.683343824Z",
+                        "incarnation": 1,
+                        "machineUUID": "47db3f7a-da4a-4329-91ea-2ea41edc2dd5",
+                        "nodeName": "dravoip-g1-g2-m04-worker2",
+                        "reason": "enroll"
+                    }
+                ],
+                "realm": "demo",
+                "retired": false
+            },
+            "status": {
+                "bootNonce": "dfe016740e20bef1443187d217fbb73d",
+                "generation": 5,
+                "txnID": "234c7be316bb51475d12bfcb9a448083",
+                "witness": {
+                    "closedSetIDs": [
+                        448901
+                    ],
+                    "kamailioToken": "FJQ4TWKHAD2BLNRY7GMYXF7PRA",
+                    "nonce": "ea1c5a9f7b9305d28c772e2629cc3104",
+                    "readTime": "2026-12-21T11:48:27.085023196Z",
+                    "source": "kamailio",
+                    "unattributed": 0
+                },
+                "witnessRequest": {
+                    "nonce": "ea1c5a9f7b9305d28c772e2629cc3104",
+                    "setIDs": [
+                        448900,
+                        448901
+                    ]
+                },
+                "writeID": "000000000000000c16c172e178adf22f",
+                "writerIncarnation": 1
+            }
+        },
+        {
+            "apiVersion": "dra.voip/v1alpha1",
+            "kind": "EndpointOwnership",
+            "metadata": {
+                "annotations": {
+                    "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"dra.voip/v1alpha1\",\"kind\":\"EndpointOwnership\",\"metadata\":{\"annotations\":{},\"finalizers\":[\"dra.voip/endpoint-ownership\"],\"name\":\"demo.10.89.0.3\"},\"spec\":{\"blocks\":[{\"advertisedIP\":\"10.89.0.3\",\"authority\":\"dra\",\"gateIngress\":{\"bindIP\":\"10.89.0.3\",\"port\":17044,\"transport\":\"UDP\"},\"kamailioSetID\":443144,\"mediaFirst\":1598,\"mediaLast\":1869,\"name\":\"ep-32b99a39c298d893a2af5411\",\"relayBackend\":{\"bindIP\":\"127.0.0.1\",\"port\":27852,\"transport\":\"TCP\"}}],\"ipFamily\":\"IPv4\",\"localIP\":\"10.89.0.3\",\"owners\":[{\"at\":\"2026-12-21T11:45:58.683343824Z\",\"incarnation\":1,\"machineUUID\":\"df8b350b-0838-4d40-acb7-6bc6835f79ab\",\"nodeName\":\"dravoip-g1-g2-m04-worker\",\"reason\":\"enroll\"}],\"realm\":\"demo\"}}\n"
+                },
+                "creationTimestamp": "2026-12-21T11:47:26Z",
+                "finalizers": [
+                    "dra.voip/endpoint-ownership"
+                ],
+                "generation": 1,
+                "name": "demo.10.89.0.3",
+                "resourceVersion": "1432",
+                "uid": "bfed7c6e-a93a-46d4-aa3b-03dbd56c16d6"
+            },
+            "spec": {
+                "blocks": [
+                    {
+                        "advertisedIP": "10.89.0.3",
+                        "authority": "dra",
+                        "gateIngress": {
+                            "bindIP": "10.89.0.3",
+                            "port": 17044,
+                            "transport": "UDP"
+                        },
+                        "kamailioSetID": 443144,
+                        "mediaFirst": 1598,
+                        "mediaLast": 1869,
+                        "name": "ep-32b99a39c298d893a2af5411",
+                        "relayBackend": {
+                            "bindIP": "127.0.0.1",
+                            "port": 27852,
+                            "transport": "TCP"
+                        },
+                        "retired": false
+                    }
+                ],
+                "conflictAck": 0,
+                "ipFamily": "IPv4",
+                "localIP": "10.89.0.3",
+                "owners": [
+                    {
+                        "at": "2026-12-21T11:45:58.683343824Z",
+                        "incarnation": 1,
+                        "machineUUID": "df8b350b-0838-4d40-acb7-6bc6835f79ab",
+                        "nodeName": "dravoip-g1-g2-m04-worker",
+                        "reason": "enroll"
+                    }
+                ],
+                "realm": "demo",
+                "retired": false
+            },
+            "status": {
+                "bootNonce": "541d917d786900ae5b1fadca5008af17",
+                "generation": 4,
+                "txnID": "96cb12cf3b031898b7b8042edfe35722",
+                "witness": {
+                    "closedSetIDs": [
+                        443144
+                    ],
+                    "kamailioToken": "FJQ4TWKHAD2BLNRY7GMYXF7PRA",
+                    "nonce": "42723de617d8acaee042e96c7af88d2a",
+                    "readTime": "2026-12-21T11:47:28.434303799Z",
+                    "source": "kamailio",
+                    "unattributed": 0
+                },
+                "witnessRequest": {
+                    "nonce": "42723de617d8acaee042e96c7af88d2a",
+                    "setIDs": [
+                        443144
+                    ]
+                },
+                "writeID": "000000000000000b39977de41a5db082",
+                "writerIncarnation": 1
+            }
+        }
+    ],
+    "kind": "List",
+    "metadata": {
+        "resourceVersion": ""
+    }
+}
