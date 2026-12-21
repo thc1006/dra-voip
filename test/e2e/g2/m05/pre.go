@@ -17,11 +17,16 @@ limitations under the License.
 package m05
 
 import (
+	"bytes"
 	"fmt"
+	"net/netip"
+	"regexp"
 	"slices"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -93,4 +98,33 @@ func sent(c call, method, id string) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+// timeoutLine is what Kamailio logs when it gives up on a relay; g2.cfg
+// then leaves the relay out of its set for 60 s.
+var timeoutLine = regexp.MustCompile(`send_rtpp_command\(\): timeout waiting reply for command "[^"]*" from RTPEngine <udp:([^>]+)>`)
+
+// stall judges m05-stall-precondition: Kamailio's log has no timeout of
+// R's gate at gate, which the hold of c3 can cause.
+func stall(kamailioLog []byte, gate netip.AddrPort) g1.Observation {
+	var voids []string
+	for line := range bytes.Lines(kamailioLog) {
+		if m := timeoutLine.FindSubmatch(line); m != nil && string(m[1]) == gate.String() {
+			voids = append(voids, "Kamailio gave up on R: "+string(bytes.TrimSpace(line)))
+		}
+	}
+	return g1.NewObservation("m05-stall-precondition", nil, voids)
+}
+
+// placement judges m05-placement-precondition: R's journal records has
+// the initial offer of c1, c2 and c5 with RTPengine's ok reply. c3's
+// offer reached R's gate when the hold hit.
+func placement(records []journal.Record, cs map[string]call) g1.Observation {
+	var voids []string
+	for _, name := range []string{"c1", "c2", "c5"} {
+		if !slices.ContainsFunc(cs[name].ids, func(id string) bool { return g2.OfferedUnsealed(records, id) == nil }) {
+			voids = append(voids, fmt.Sprintf("R's journal has no accepted offer of %s, Call-IDs %q", name, cs[name].ids))
+		}
+	}
+	return g1.NewObservation("m05-placement-precondition", nil, voids)
 }

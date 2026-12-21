@@ -17,10 +17,12 @@ limitations under the License.
 package m05
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -156,4 +158,36 @@ func TestM05Schedule(t *testing.T) {
 		}
 		want(t, tc.name, "m05-schedule-precondition", schedule(steps, cs, td), "void", tc.void)
 	}
+}
+
+func TestM05Stall(t *testing.T) {
+	// Kamailio's lines as in a kind run of M10 whose hold lasted 6.4 s.
+	const (
+		timeoutR  = ` 1(14) ERROR: rtpengine [rtpengine.c:4485]: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
+		timeoutR2 = ` 1(14) ERROR: rtpengine [rtpengine.c:4485]: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.12:16439>` + "\n"
+		other     = ` 1(14) ERROR: rtpengine [rtpengine.c:3872]: rtpp_function_call(): no available proxies` + "\n"
+	)
+	for _, tc := range []struct {
+		name, log, void string
+	}{
+		{"no timeout", other, ""},
+		{"Kamailio gave up on R", other + timeoutR, "gave up on R"},
+		{"Kamailio gave up on R2", timeoutR2, ""},
+	} {
+		want(t, tc.name, "m05-stall-precondition", stall([]byte(tc.log), testGates["R"]), "void", tc.void)
+	}
+}
+
+func TestM05Placement(t *testing.T) {
+	cs := map[string]call{"c1": {ids: []string{"m05c1-a"}}, "c2": {ids: []string{"m05c2-a"}}, "c5": {ids: []string{"m05c5-a"}}}
+	var records []journal.Record
+	for i, id := range []string{"m05c1-a", "m05c2-a", "m05c5-a"} {
+		rid := string(rune('1' + i))
+		records = append(records, journal.Record{Kind: journal.Request, ID: rid, CallID: id}, journal.Record{Kind: journal.Reply, ID: rid, CallID: id, Result: "ok"})
+	}
+	want(t, "all offered", "m05-placement-precondition", placement(records, cs), "void", "")
+	refused := slices.Clone(records)
+	refused[3].Result = "error"
+	want(t, "c2 refused", "m05-placement-precondition", placement(refused, cs), "void", "of c2")
+	want(t, "c5 not offered", "m05-placement-precondition", placement(records[:4], cs), "void", "of c5")
 }
