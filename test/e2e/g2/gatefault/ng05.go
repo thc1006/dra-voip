@@ -192,7 +192,7 @@ func NG05(dir string) ([]g1.Observation, error) {
 	if k.Kept, err = readKept(dir); err != nil {
 		return nil, err
 	}
-	obs, err := common(dir, k.Relay)
+	obs, err := common(dir, k.Installed)
 	if err != nil {
 		return nil, err
 	}

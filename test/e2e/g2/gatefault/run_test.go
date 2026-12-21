@@ -70,7 +70,7 @@ func TestCommon(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	obs, err := common(dir, corev1.ContainerStatus{ImageID: "localhost/x@sha256:4c2c"})
+	obs, err := common(dir, "localhost/x@sha256:4c2c")
 	if err != nil || len(obs) != 2 {
 		t.Fatalf("common = %+v, %v", obs, err)
 	}
@@ -81,7 +81,21 @@ func TestCommon(t *testing.T) {
 	if obs[1].Kind != "gatefault-leak" || obs[1].Result != "void" || !strings.Contains(string(obs[1].Reasons[0]), "9f2e/faults.json") {
 		t.Errorf("leak observation %+v", obs[1])
 	}
-	if _, err := common(t.TempDir(), corev1.ContainerStatus{}); err == nil {
+	if _, err := common(t.TempDir(), ""); err == nil {
 		t.Error("common read an empty directory without an error")
+	}
+}
+
+// The relay container runs RTPengine's image; the install container
+// copied voip-relay from the faults image into it.
+func TestInstalled(t *testing.T) {
+	var p corev1.Pod
+	p.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: "install", ImageID: "localhost:43747/dra-voip/voip-relay-faults@sha256:2c86"}}
+	p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "relay", ImageID: "localhost:43747/dra-voip/rtpengine@sha256:f4ca"}}
+	if got := installed(p); got != "localhost:43747/dra-voip/voip-relay-faults@sha256:2c86" {
+		t.Errorf("installed = %q, want the install container's image", got)
+	}
+	if got := installed(corev1.Pod{}); got != "" {
+		t.Errorf("installed of a Pod without containers = %q, want empty", got)
 	}
 }
