@@ -92,7 +92,7 @@ func CallerInvite(ctx context.Context, pcap string, t topology.Topology, c Call,
 		return sipmsg.Message{}, err
 	}
 	callerSIP, kamSIP := netip.AddrPortFrom(caller.IP, t.SIPPort), netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
-	var inv *sipPacket
+	var inv *SIPPacket
 	err = follow(ctx, pcap, ended, 5*time.Second, func(udps []capture.UDP) bool {
 		inv = callerInvite(udps, callerSIP, kamSIP)
 		return inv != nil
