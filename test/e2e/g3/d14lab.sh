@@ -14,22 +14,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: D14_VARIANT=disk|memory-after-witness KUBECONFIG=FILE LAB_STATE=DIR test/e2e/g3/d14lab.sh OUT_DIR 3<LAB_LOCK
+# Usage: D14_VARIANT=disk|memory-after-witness|memory-after-base-read|memory-after-cas KUBECONFIG=FILE LAB_STATE=DIR test/e2e/g3/d14lab.sh OUT_DIR 3<LAB_LOCK
 #
 # D14 on the lab, as test/e2e/g3/d14.sh runs it on kind, on the chart that
 # hack/lab/g3.sh installed: while no block of worker-a is granted, labctl
 # takes snapshot d14 of worker-a's disk. relay-1 then gets a block of
 # worker-a and is Ready, and worker-a is reverted to d14, so that
-# dra-voip-node boots on a state from before the grant. In
-# memory-after-witness, with dra-voip-node's fault build and two blocks a
-# worker, relay-1's Prepare pauses at prepare/after-witness, the snapshot
-# keeps worker-a's memory, and relay-2 is Ready on worker-a too before the
-# revert; the paused Prepare goes on after the snapshot and again after
-# the revert. controller-node.txt lists the nodes of voip-controller's
-# Pods just before the snapshot. The run then waits
-# D14_SETTLE seconds, 20 by default, for the slices, and deletes the
-# snapshot. OUT_DIR gets what go run ./test/e2e/g3/cmd/judge D14 OUT_DIR
-# reads.
+# dra-voip-node boots on a state from before the grant. In the memory
+# variants, with dra-voip-node's fault build and two blocks a worker,
+# relay-1's Prepare pauses at the variant's point (prepare/after-witness,
+# after-base-read or after-cas), the snapshot keeps worker-a's memory,
+# and relay-2 is Ready on worker-a too before the revert; the paused
+# Prepare goes on after the snapshot and again after the revert.
+# controller-node.txt lists the nodes of voip-controller's Pods just
+# before the snapshot. The run then waits D14_SETTLE seconds, 20 by
+# default, for the slices, and deletes the snapshot. OUT_DIR gets what go
+# run ./test/e2e/g3/cmd/judge D14 OUT_DIR reads.
 
 # wait_for evaluates its commands.
 # shellcheck disable=SC2016
@@ -42,8 +42,8 @@ out=$(realpath -e "$1")
 variant=${D14_VARIANT:-} settle=${D14_SETTLE:-20}
 case $variant in
 disk) ;;
-memory-after-witness) point=prepare/after-witness ;;
-*) echo "d14lab.sh: D14_VARIANT is $variant, not disk or memory-after-witness" >&2 && exit 2 ;;
+memory-after-witness | memory-after-base-read | memory-after-cas) point=prepare/${variant#memory-} ;;
+*) echo "d14lab.sh: D14_VARIANT is $variant, not disk, memory-after-witness, memory-after-base-read or memory-after-cas" >&2 && exit 2 ;;
 esac
 ns=voip-ns1 release=/var/lib/dra-voip/d14-release
 

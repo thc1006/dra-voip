@@ -30,11 +30,12 @@ import (
 )
 
 // runD14Lab runs d14lab.sh with extra in its environment on a fake lab whose labctl
-// boots worker-a again at each step and whose slice watch runs for 30 s,
-// or ends at once with FAKE_WATCH_ENDS set. A second after it starts,
-// the watch calls kubectl slice-event, which the calls show; the slices
-// are tainted from their second read, and the quarantines after the
-// revert are there from their second read. voip-controller runs on
+// boots worker-a again at each step, whose fault hits name the point of
+// the faults.json written to worker-a, and whose slice watch runs for
+// 30 s, or ends at once with FAKE_WATCH_ENDS set. A second after it
+// starts, the watch calls kubectl slice-event, which the calls show; the
+// slices are tainted from their second read, and the quarantines after
+// the revert are there from their second read. voip-controller runs on
 // worker-b, or on FAKE_CONTROLLER_NODE. It returns the output
 // directory, the lab's calls and the driver's error.
 func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
@@ -72,7 +73,10 @@ esac
 	labfake.WriteFiles(t, map[string]string{filepath.Join(bin, "ssh"): `#!/bin/sh
 shift $(($# - 1))
 echo "ssh $1" >>` + calls + `
-case "$1" in *fault-hits.log*) echo "prepare/after-witness pause" ;; esac
+case "$1" in
+*"tee /var/lib/dra-voip/faults.json"*) cat >` + filepath.Join(fake, "faults.json") + `; exit ;;
+*fault-hits.log*) echo "$(jq -r '.[0].point' ` + filepath.Join(fake, "faults.json") + `) pause" ;;
+esac
 cat >/dev/null
 `, filepath.Join(state, "bin", "current", "labctl"): `#!/bin/sh
 echo "labctl $*" >>` + calls + `
@@ -151,13 +155,24 @@ func TestD14LabControllerOnWorker(t *testing.T) {
 	}
 }
 
-// The paused Prepare waits for the release file at its fault point.
+// The paused Prepare waits for the release file at the variant's fault
+// point.
 func TestD14LabFaults(t *testing.T) {
-	out, _, err := runD14Lab(t, "D14_VARIANT=memory-after-witness")
-	b, rerr := os.ReadFile(filepath.Join(out, "faults.json"))
-	want := `[{"point":"prepare/after-witness","action":"pause","count":1,"file":"/var/lib/dra-voip/d14-release"}]`
-	if err != nil || rerr != nil || strings.Join(strings.Fields(string(b)), "") != want {
-		t.Errorf("d14lab.sh memory-after-witness: %v, faults.json %s, %v; want %s", err, b, rerr, want)
+	for _, point := range []string{"after-witness", "after-base-read", "after-cas"} {
+		t.Run(point, func(t *testing.T) {
+			out, calls, err := runD14Lab(t, "D14_VARIANT=memory-"+point)
+			if err != nil {
+				t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
+			}
+			b, err := os.ReadFile(filepath.Join(out, "faults.json"))
+			want := `[{"point":"prepare/` + point + `","action":"pause","count":1,"file":"/var/lib/dra-voip/d14-release"}]`
+			if err != nil || strings.Join(strings.Fields(string(b)), "") != want {
+				t.Errorf("d14lab.sh memory-%s: faults.json %s, %v; want %s", point, b, err, want)
+			}
+			if obs, err := D14(out); err != nil || len(obs) != 5 {
+				t.Errorf("D14() of d14lab.sh's run = %d observations, %v; want 5, nil", len(obs), err)
+			}
+		})
 	}
 }
 
