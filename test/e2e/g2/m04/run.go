@@ -84,7 +84,7 @@ func Judge(dir string) (Result, []string) {
 		{"m04-not-held", NotHeld(nodeLog, r.Add, av, block1.Name, block2.Name, block1.KamailioSetID, bqs.Items)},
 		{"m04-available", errors.Join(available, Gained(before.Items, now.Items, block1.Name, block2.Name))},
 		{"m04-new-call", NewCall(calls, relay3, r.Journal, j3, block1, block2)},
-		{"m04-kept", errors.Join(Kept(samples, r.Add, av), Unmoved(callerA, calleeA, r.Add))},
+		{"m04-kept", errors.Join(Kept(samples, r.Add, av, block1.Name, r.Relay.Spec.ClaimUID), Unmoved(callerA, calleeA, r.Add))},
 		{"m04-media", Media(filepath.Join(dir, "call-a"), counts, r.Add, av)},
 	})
 }

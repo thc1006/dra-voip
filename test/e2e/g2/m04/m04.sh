@@ -44,15 +44,20 @@ source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 # shellcheck source=test/e2e/g2/load/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../load/lib.sh"
 
-# sample prints call A's items now as a line of samples.jsonl.
+# sample prints call A's items now as a line of samples.jsonl. A failed
+# read, an unreadable endpoint.json too, prints none; an item that is gone,
+# as a RelayEpoch, a device or an endpoint.json can be, is written as
+# absent or null, so that Kept fails on it.
 sample() {
-  local re sa dev sha
-  re=$(relay_epoch "$uid")
-  sa=$("${kubectl[@]}" get setauthority "set-$set1" -o json)
-  dev=$(claim "$n" "$p" | jq -r '.status.allocation.devices.results[0].device')
-  sha=$("$runtime" exec "$node" sha256sum "/var/lib/dra-voip/claims/$uid/endpoint.json" | cut -d' ' -f1)
-  [[ -n $dev && $dev != null && -n $sha ]] || return 1
-  jq -cn --argjson re "$re" --argjson sa "$sa" --arg dev "$dev" --arg sha "$sha" '{at: now, device: $dev, endpointSHA: $sha,
+  local eps re sa claims dev sha
+  eps=$("${kubectl[@]}" get relayepochs -o json) || return 1
+  re=$(jq -c --arg c "$uid" 'first(.items[] | select(.spec.claimUID == $c)) // null' <<<"$eps")
+  sa=$("${kubectl[@]}" get setauthority "set-$set1" -o json --ignore-not-found) || return 1
+  claims=$("${kubectl[@]}" get -n "$n" resourceclaims -o json) || return 1
+  dev=$(jq -r --arg c "$uid" 'first(.items[] | select(.metadata.uid == $c)) | .status.allocation.devices.results[0].device // "absent"' <<<"$claims")
+  # shellcheck disable=SC2016 # the node's shell expands it
+  sha=$("$runtime" exec "$node" sh -c '[ -e "$1" ] || { echo absent; exit 0; }; sha256sum "$1"' sha "/var/lib/dra-voip/claims/$uid/endpoint.json") || return 1
+  jq -cn --argjson re "$re" --argjson sa "${sa:-null}" --arg dev "${dev:-absent}" --arg sha "${sha%% *}" '{at: now, device: $dev, endpointSHA: $sha,
     claimUID: $re.spec.claimUID, epoch: $re.spec.epoch, phase: $re.status.node.phase,
     setClaimUID: $sa.spec.claimUID, setEpoch: $sa.spec.epoch, setMember: $sa.spec.member}'
 }
