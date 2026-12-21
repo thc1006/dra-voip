@@ -18,6 +18,7 @@ package relay
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"io"
@@ -1953,4 +1954,42 @@ func TestEpochGateTerminate(t *testing.T) {
 			t.Errorf("sealed %v: journal %+v, %v; want %+v alone", sealed, rs, err, want)
 		}
 	}
+}
+
+// FuzzCheck checks that a request the gate accepts goes on with the command
+// it was checked as, and with no key the gate does not send on.
+func FuzzCheck(f *testing.F) {
+	offer := withKey(withKey(testOffer, "flags", []any{"track-state", "recrypt"}), "SDES", []any{sdesOnly})
+	branchDel := withKey(withKey(testOffer, "command", "delete"), "via-branch", testBranch)
+	for _, d := range []dict{testOffer, offer, branchDel, testRollback, {{"command", "ping"}}} {
+		f.Add(encodeNG("1", d))
+	}
+	epoch, err := ids.ParseEpochID(testEpoch)
+	if err != nil {
+		f.Fatal(err)
+	}
+	g := &epochGate{claim: claimUID, epoch: epoch}
+	sent := slices.Concat(ngKeys, []string{"flags", "via-branch", "SDES"})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		_, v, err := readNG(bufio.NewReader(bytes.NewReader(b)))
+		if err != nil {
+			return
+		}
+		cmd, id, out, err := g.check(v)
+		if err != nil {
+			return
+		}
+		want := cmd
+		if cmd == branchDelete {
+			want = "delete"
+		}
+		if got := value(out, "command"); got != want || cmd != "ping" && id == "" {
+			t.Errorf("%q: checked as %q, request ID %q, sends command %q", b, cmd, id, got)
+		}
+		for _, e := range out {
+			if !slices.Contains(sent, e.key) {
+				t.Errorf("%q: sends key %q", b, e.key)
+			}
+		}
+	})
 }
