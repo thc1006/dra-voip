@@ -76,8 +76,9 @@ f02_cut_off() {
   local counts off
   counts=$("$runtime" exec "$worker" nft list table inet f02cut |
     sed -n 's/.* counter packets \([0-9]*\) .* comment "\([a-z0-9-]*\)".*/\2 \1/p')
-  "$runtime" exec "$worker" nft delete table inet f02cut || fail "table inet f02cut is still in $worker"
+  # Before the delete: kubelet can be back before the exec returns.
   off=$(date -u +%FT%T.%NZ)
+  "$runtime" exec "$worker" nft delete table inet f02cut || fail "table inet f02cut is still in $worker"
   mkdir -p "$out/injections"
   jq -R -s --arg on "$cut_on" --arg off "$off" 'split("\n") | map(select(. != "") | split(" ")) | group_by(.[0]) |
     [.[] | {id: .[0][0], kind: "port-block", observed: true, eMax: $on, nftCounter: {after: (map(.[1] | tonumber) | add)}},
