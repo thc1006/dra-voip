@@ -114,7 +114,15 @@ case $* in
   exec sleep 300 ;;
 *"get resourceclaims -A -o json"*)
   echo '{"items": [{"status": {"allocation": {"devices": {"results": [{"device": "b1"}'"${FAKE_ALL_TAKEN:+, {\"device\": \"b2\"\}}"']}}}}]}' ;;
-*"create -f -"*) cat >"$T/relay.json" ;;
+# Each object created as the administrator is kept by its kind and name.
+*"create -f -"*)
+  cat >"$T/create.json"
+  cp "$T/create.json" "$T/$(jq -r '.kind + "-" + .metadata.name' "$T/create.json").json"
+  echo "created $(jq -r '.kind + "/" + .metadata.name' "$T/create.json")" >>"$T/calls" ;;
+*"get -n voip-ns1 pod relay-s -o json"*)
+  echo '{"metadata": {"uid": "ps"}, "status": {"conditions": [{"type": "Ready", "status": "True"}], "resourceClaimStatuses": [{"resourceClaimName": "claim-s"}]}}' ;;
+*"get -n voip-ns1 resourceclaim claim-s -o json"*) echo '{"metadata": {"uid": "uid-s"}}' ;;
+*"auth whoami"*) echo admin ;;
 *"-o name"*) echo pod/node-x ;;
 *"logs -n dra-voip-system pod/node-x"*)
   # b1 was Quarantined once before the mark.
@@ -145,7 +153,12 @@ case $* in
   echo '{"spec": {"template": {"spec": {"containers": [{"name": "kamailio", "args": ["-f", "/cfg/g2.cfg", "-l", "udp:10.77.0.10:5060"]}]}}}}' ;;
 *"get endpointownerships -o json"*) echo '{"items": [{"kind": "EndpointOwnership", "metadata": {"name": "eo-1"}}]}' ;;
 *"get blockquarantines -o json"*) [[ -z ${FAKE_M18_FAIL:-} ]] || exit 1; echo '{"items": []}' ;;
-*"get relayepochs -o json"*) echo '{"items": [{"spec": {"claimUID": "uid-0", "epoch": "e0"}}, {"spec": {"claimUID": "uid-1", "epoch": "e1"}}]}' ;;
+# relay-s's epoch ends once its drain exists.
+*"get relayepochs -o json"*)
+  phase=Running
+  [[ ! -e $T/RelayDrain-m18-keys.json ]] || phase=Ended
+  echo '{"items": [{"spec": {"claimUID": "uid-0", "epoch": "e0"}}, {"spec": {"claimUID": "uid-1", "epoch": "e1"}},
+  {"spec": {"claimUID": "uid-s", "epoch": "es"}, "status": {"node": {"phase": "'"$phase"'"}}}]}' ;;
 *"apply -o json -f -"*) cat >"$T/namespace.json"; echo '{"kind": "Namespace"}' ;;
 # ng08-free is left from an earlier run.
 *"create -o json -f -"*) cat >/dev/null; echo 'Error from server (AlreadyExists): namespaces "ng08-free" already exists' >&2; exit 1 ;;
@@ -703,12 +716,12 @@ rm -f "$T/killed" "$T/kubelet-restarted" "$T/ctl-deleted" "$T/ctlreads" "$T/ctl-
 # M17: the free block's port held, listening or only bound, before the
 # Relay, and relay-m17 deleted before the holder stops.
 for mode in "" bound; do
-  rm -f "$T/m17-deleted" "$T/scripts" "$T/relay.json"
+  rm -f "$T/m17-deleted" "$T/scripts" "$T/Relay-relay-m17.json"
   drive "$T/root/test/e2e/g2/m17.sh" STAGE=stage M17_HOLD=$mode
   grep -qx "}' ${mode:-listen} 26003" "$T/scripts" || fail "m17 '$mode': no holder of port 26003: $(grep -A 1 perl "$T/scripts" | tail -n 2)"
   jq -e --arg m "${mode:-listen}" '.pid == 9 and .startTicks == 99 and .mode == $m and .port == 26003 and .block == "b2"' "$T/out/holder.json" >/dev/null ||
     fail "m17 '$mode': holder.json: $(cat "$T/out/holder.json")"
-  jq -e '.kind == "Relay" and .spec.nodeNames == ["worker-a"]' "$T/relay.json" >/dev/null || fail "m17 '$mode': Relay: $(cat "$T/relay.json")"
+  jq -e '.spec.nodeNames == ["worker-a"]' "$T/Relay-relay-m17.json" >/dev/null || fail "m17 '$mode': Relay: $(cat "$T/Relay-relay-m17.json")"
   [[ $(grep -x -e 'relay-m17 deleted' -e 'holder stopped' "$T/calls" | head -n 2 | tr '\n' ' ') == "relay-m17 deleted holder stopped " ]] ||
     fail "m17 '$mode': the holder stopped before relay-m17 was deleted: $(cat "$T/calls")"
   if [[ $(cat "$T/out/holder-alive.txt") != true ]] || grep -qx 'holder gone read' "$T/calls"; then
@@ -792,6 +805,33 @@ for sender in yes ""; do
     "$T/out/ng03-requests.json" >/dev/null || fail "ng03: requests: $(cat "$T/out/ng03-requests.json")"
   grep -q "cat /var/lib/dra-voip/journal/uid-1/ng.journal" "$T/scripts" || fail "ng03: the journal of uid-1 was not read"
 done
+
+# M18's keys variant: relay-s on relay-1's node, drained until its epoch
+# ended, then five offers with wrong keys to relay-1's gate, the last
+# with relay-s's, and no connection or ping.
+rm -rf "$T/out" "$T/calls" "$T/scripts" "$T/RelayDrain-m18-keys.json" && mkdir "$T/out"
+printf '#!/bin/sh\n' >"$T/stage/bin/ngsend" && chmod +x "$T/stage/bin/ngsend"
+env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" FAKE_RELAY2_NODE=worker-b M18_PART=keys "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1 ||
+  fail "keys: exit $?"
+for f in ping-control.txt connect-root.txt connect-port-forward.txt listener.log; do [[ ! -e $T/out/$f ]] || fail "keys: $f"; done
+jq -e '.spec.nodeNames == ["worker-a"]' "$T/Relay-relay-s.json" >/dev/null || fail "keys: relay-s: $(cat "$T/Relay-relay-s.json" 2>/dev/null)"
+jq -e '.spec.target.relay == {namespace: "voip-ns1", name: "relay-s", uid: "ps"} and .spec.requester == "admin"' "$T/RelayDrain-m18-keys.json" >/dev/null ||
+  fail "keys: drain: $(cat "$T/RelayDrain-m18-keys.json" 2>/dev/null)"
+jq -se 'map(.name) == ["missing", "repeated", "proto", "forged", "stale"] and all(.[]; .entries[0] == ["command", "offer"]) and
+  (.[0].entries | map(.[0]) | index("dra-request-id") == null) and (.[1].entries | map(select(.[0] == "dra-request-id")) | length == 2) and
+  (.[2].entries | any(. == ["dra-proto", "3"])) and (.[3].entries | any(. == ["dra-claim-uid", "00000000-0000-4000-8000-000000000000"])) and
+  (.[4].entries | any(. == ["dra-claim-uid", "uid-s"]) and any(. == ["dra-relay-epoch", "es"]))' "$T/out/keys-requests.json" >/dev/null ||
+  fail "keys: requests: $(cat "$T/out/keys-requests.json")"
+# Each offer breaks only its own key: the others are relay-1's.
+jq -se 'def has($k; $v): any(.entries[]; . == [$k, $v]); def id: any(.entries[]; .[0] == "dra-request-id");
+  (.[0] | has("dra-proto"; "2") and has("dra-claim-uid"; "uid-1") and has("dra-relay-epoch"; "e1")) and
+  (.[1] | has("dra-proto"; "2") and has("dra-claim-uid"; "uid-1") and has("dra-relay-epoch"; "e1")) and
+  (.[2] | has("dra-claim-uid"; "uid-1") and has("dra-relay-epoch"; "e1") and id) and
+  (.[3] | has("dra-proto"; "2") and has("dra-relay-epoch"; "e1") and id) and (.[4] | has("dra-proto"; "2") and id)' \
+  "$T/out/keys-requests.json" >/dev/null || fail "keys: an offer breaks more than its key: $(cat "$T/out/keys-requests.json")"
+grep -q "cat /var/lib/dra-voip/journal/uid-1/ng.journal" "$T/scripts" || fail "keys: the journal of uid-1 was not read"
+grep -qx "/tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/keys-requests.json -claim uid-1 -epoch e1" "$T/scripts" || fail "keys: ngsend: $(grep ngsend "$T/scripts")"
+[[ -z $(cat "$T/out/keys-unsent.txt") ]] || fail "keys: unsent $(cat "$T/out/keys-unsent.txt")"
 
 if ((fails)); then exit 1; fi
 echo "workerdrv_test.sh: ok"
