@@ -50,3 +50,93 @@ x04_lists() {
     sleep 1
   done
 }
+
+# cap is the limit in seconds of each wait, X04_CAP or 120.
+cap=${X04_CAP:-120}
+
+# seen FILTER [JQ_ARGS...]: the jq condition FILTER holds for the events
+# dra-voip-node on worker-a logged so far, a list in boottime order.
+seen() {
+  local f=$1
+  shift
+  sed -n 's/^dravoip-event //p' "$out"/node-worker-a-*.log | jq -s -e "$@" "sort_by(.boottime) | $f" >/dev/null
+}
+
+# node_stream keeps the log of dra-voip-node's Pod on worker-a in
+# node-worker-a-POD.log, as the log of a deleted Pod is gone.
+node_stream() {
+  local p
+  p=$(node_pod worker-a)
+  bg kc_watch logs -f -n dra-voip-system "$p" >"$out/node-worker-a-${p#pod/}.log"
+}
+
+# guard CALL CLAIM EPOCH waits until x04 guard holds for CLAIM and EPOCH,
+# at most cap seconds, and keeps in guard-CALL.txt its last reasons and
+# then held or timeout. A guard that timed out is the judges' to weigh.
+guard() {
+  local r=held
+  try_await "$cap" guard_holds "$@" || r=timeout
+  echo "$r" >>"$out/guard-$1.txt"
+}
+guard_holds() { kc get setauthorities -o json | "$STAGE/bin/x04" guard "$2" "$3" >"$out/guard-$1.txt"; }
+
+# ua_start NAME VM SCRIPT ARGS... starts sipua NAME on UA VM with sipua's
+# ARGS and, unless SCRIPT is empty, the steps in SCRIPT, whose files name
+# files in NAME's directory. ua_file NAME FILE writes such a file, and
+# ua_done NAME STEP holds once NAME's STEP ended with result ok. The
+# lab's helper that runs sipua on a UA VM is not there yet.
+ua_start() { fail "no helper runs sipua on $2 yet"; }
+ua_file() { fail "no helper runs sipua yet"; }
+ua_done() { fail "no helper runs sipua yet"; }
+
+# epoch_of UID prints the epoch of claim UID; device_of NS POD the block
+# of POD's claim; pending NS POD holds while POD waits for a block.
+epoch_of() { kc get relayepochs -o json | jq -er --arg c "$1" 'first(.items[] | select(.spec.claimUID == $c)) | .spec.epoch'; }
+device_of() { claim "$1" "$2" | jq -er '.status.allocation.devices.results[0].device'; }
+pending() {
+  kc get -n "$1" pod "$2" -o json | jq -e '.spec.nodeName == null and any(.status.conditions[]?;
+    .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))' >/dev/null
+}
+
+# Row 0: the watches, the node's log and the slices the precondition reads.
+row_0() {
+  x04_watch
+  node_stream
+  kc get resourceslices -o json >"$out/slices.json"
+}
+
+# Row 1: relay A in voip-ns1, which takes block 1.
+row_1() {
+  g2_relay voip-ns1 relay-a "" || fail "relay-a did not start"
+  a_claim=${uids[relay-a]}
+  a_epoch=$(epoch_of "$a_claim") || fail "relay-a has no RelayEpoch"
+  block1=$(device_of voip-ns1 relay-a) || fail "relay-a has no block"
+}
+
+# Row 2: call a from ua-a to ua-b through A; with rows 7 to 9 it holds,
+# resumes and ends on files hold, resume and bye-a, else it ends on bye-a.
+row_2() {
+  local s='[{"id": "invite", "action": "invite", "to": "sip:ua-b@10.77.0.22"},'
+  if [[ " ${steps[*]} " == *" 7 "* ]]; then
+    s+='{"id": "hold", "action": "reinvite", "dir": "inactive", "file": "hold", "timeout": "30m"},
+      {"id": "resume", "action": "reinvite", "dir": "sendrecv", "file": "resume", "timeout": "30m"},'
+  fi
+  s+='{"id": "bye", "action": "bye", "file": "bye-a", "timeout": "30m"}]'
+  guard a "$a_claim" "$a_epoch"
+  ua_start a-callee ua-2 "" -ua ua-b -addr 10.77.0.22:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 1
+  ua_start a-caller ua-1 "$s" -ua ua-a -addr 10.77.0.21:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 0
+  try_await "$cap" ua_done a-caller invite || fail "call a was not set up within $cap s"
+}
+
+# Row 3: relay B in voip-ns2, which takes block 2.
+row_3() {
+  g2_relay voip-ns2 relay-b "" || fail "relay-b did not start"
+  block2=$(device_of voip-ns2 relay-b) || fail "relay-b has no block"
+  [[ $block2 != "$block1" ]] || fail "relay-b took block 1, $block1"
+}
+
+# Row 4: relay C in voip-ns2 waits Pending for a block.
+row_4() {
+  g2_relay voip-ns2 relay-c "" nowait || fail "relay-c was not created"
+  try_await "$cap" pending voip-ns2 relay-c || fail "relay-c is not Pending for want of a block"
+}
