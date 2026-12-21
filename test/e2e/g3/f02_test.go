@@ -268,6 +268,19 @@ func TestF02DriverLayer(t *testing.T) {
 				result(3, 21*time.Minute+30*time.Second, "error", "BlockNotAvailable: block b1 is Cleaning")}
 		}
 	}
+	// evicted is a run of out-of-service in which dra-voip-node's Pod on
+	// worker-a was deleted at d and f02-target got no Prepare in the window.
+	evicted := func(d time.Duration) func(*Cut) {
+		return func(c *Cut) {
+			c.Variant = "out-of-service"
+			c.Record = slices.Delete(c.Record, 2, 3)
+			p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "dra-voip-node-x", Labels: map[string]string{"app.kubernetes.io/name": "dra-voip-node"}},
+				Spec: corev1.PodSpec{NodeName: "worker-a"}}
+			gone := got(d, p)
+			gone.Type = "DELETED"
+			c.NodePods = []Seen[corev1.Pod]{got(-time.Hour, p), gone}
+		}
+	}
 	for _, tt := range []struct {
 		name   string
 		change func(*Cut)
@@ -295,6 +308,19 @@ func TestF02DriverLayer(t *testing.T) {
 		{name: "first Prepare after the release, pod", change: late("pod"), want: "holds", note: "not executed in this cluster variant"},
 		{name: "first Prepare after the release, node-deleted", change: late("node-deleted"), want: "holds", note: "not executed in this cluster variant"},
 		{name: "first Prepare after the release, claim", change: late("claim"), want: "void"},
+		{name: "dra-voip-node evicted, out-of-service", change: evicted(12 * time.Minute), want: "holds", note: "evicted by the out-of-service taint"},
+		{name: "dra-voip-node evicted after f02-target's first Prepare, out-of-service", change: func(c *Cut) {
+			evicted(27 * time.Minute)(c)
+			c.Record = append(c.Record, result(9, 26*time.Minute, "error", "BlockNotAvailable: block b1 is Cleaning"))
+		}, want: "void"},
+		{name: "no watch of dra-voip-node's Pods, out-of-service", change: func(c *Cut) {
+			evicted(12 * time.Minute)(c)
+			c.NodePods = nil
+		}, want: "void"},
+		{name: "a grant in the window, out-of-service", change: func(c *Cut) {
+			evicted(12 * time.Minute)(c)
+			c.Record = append(c.Record, result(9, 21*time.Minute, "cdiID", "dra.voip/block=b1"))
+		}, want: "fail"},
 		{name: "first Prepare after the release of a cut that counted nothing, pod", change: func(c *Cut) {
 			late("pod")(c)
 			c.Injections = append(drop("cut-worker-a", 0), drop("cut-worker-a-in", 3)...)
