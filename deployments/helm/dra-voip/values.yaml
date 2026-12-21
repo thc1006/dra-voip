@@ -104,6 +104,11 @@ kamailio:
   # rollback: relay.rtpengineImage must be 26.3 for one to succeed. The
   # define also lowers the largest re-INVITE offer Kamailio takes by 5 bytes.
   rollback: false
+  # g2.cfg's WITH_FORK, for tests: an initial INVITE whose R-URI has an
+  # entry in the htable fork goes to that second user agent too. Nothing in
+  # the chart writes fork; a test writes it over RPC. The define also lowers
+  # the largest offer Kamailio takes by 63 bytes.
+  fork: false
   # The node of the Pod, on the host network: by default a control plane
   # node, as the design places Kamailio. With more than one, select the
   # node that holds the address of listen.
