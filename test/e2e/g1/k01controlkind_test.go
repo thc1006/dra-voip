@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
@@ -103,8 +102,14 @@ exit 1
 	if _, err := k.c.Kubectl("--as", k.allocationWriter(), "patch", "resourceclaim", "c"); err != nil {
 		t.Errorf("allocationWriter: the first patch failed: %v", err)
 	}
-	if errs := k.otherWrites("worker"); !slices.Equal(errs, []string{"", "", ""}) {
-		t.Errorf("otherWrites: %q, want no errors", errs)
+	writes := k.otherWrites("worker")
+	if len(writes) != 3 {
+		t.Errorf("otherWrites tried %d writes, want 3", len(writes))
+	}
+	for _, w := range writes {
+		if w.Err != "" {
+			t.Errorf("otherWrites: %q, want no errors", w.Err)
+		}
 	}
 }
 

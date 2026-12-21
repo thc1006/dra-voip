@@ -198,17 +198,19 @@ func TestWritesRefused(t *testing.T) {
 	const denied = `resourceslices.resource.k8s.io "x" is forbidden: ValidatingAdmissionPolicy 'resourceslices.dra.voip' with binding ` +
 		`'resourceslices.dra.voip' denied request: dra-voip-node writes the dra.voip ResourceSlices of its own node only`
 	const rbac = `resourceslices.resource.k8s.io is forbidden: User "system:serviceaccount:dra-voip-system:e2e-other" cannot create resource`
+	const driver = "writes no ResourceSlice of another driver"
 	for _, c := range []struct {
-		name string
-		errs []string
-		want runjson.JudgmentResult
+		name   string
+		writes []Write
+		want   runjson.JudgmentResult
 	}{
-		{"both denied", []string{denied, denied}, "holds"},
-		{"update went through", []string{denied, ""}, "fail"},
-		{"RBAC refused", []string{rbac, denied}, "void"},
+		{"both denied", []Write{{denied, ""}, {denied, "of its own node only"}}, "holds"},
+		{"update went through", []Write{{denied, ""}, {"", ""}}, "fail"},
+		{"denied by another rule", []Write{{denied, driver}}, "fail"},
+		{"RBAC refused", []Write{{rbac, ""}, {denied, ""}}, "void"},
 		{"none tried", nil, "void"},
 	} {
-		if got := WritesRefused(c.errs); got.Result != c.want {
+		if got := WritesRefused(c.writes); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
 	}
