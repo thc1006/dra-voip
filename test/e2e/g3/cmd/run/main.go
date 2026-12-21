@@ -71,7 +71,7 @@ var cases = []g3.Case{
 	{ID: "NG08", Driver: "test/e2e/g2/k05.sh", LabDriver: "test/e2e/g2/k05.sh", G2: true, Relays: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"K05_SET=ng08"}}}},
 	{ID: "T01", LabDriver: "test/e2e/g3/t01.sh", Variants: []g3.Variant{{Name: "relay-ready"}}, G2: true, Blocks: 2},
-	{ID: "X03", Driver: "test/e2e/g3/x03.sh", Variants: []g3.Variant{
+	{ID: "X03", Driver: "test/e2e/g3/x03.sh", LabDriver: "test/e2e/g3/x03lab.sh", G2: true, Variants: []g3.Variant{
 		{Name: "sigterm", Env: []string{"X03_VARIANT=sigterm"}},
 		{Name: "sigkill", Env: []string{"X03_VARIANT=sigkill"}},
 	}},
