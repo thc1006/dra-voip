@@ -590,6 +590,44 @@ func TestG2CancelCodecChange(t *testing.T) {
 	wantCodecRestore(t, b, c, "the CANCEL")
 }
 
+// A call whose codec changed keeps the PCMA exchange in the database: after
+// Kamailio restarts with WITH_CODEC_CHANGE, a rejected change back to PCMU
+// gets the restore of that exchange.
+func TestG2CodecChangeRestart(t *testing.T) {
+	k, b, u, c := codecCall(t, "codec-restart")
+	k.restart()
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u.re.Store(488)
+	if _, m := c.send("INVITE", offer); m.Status != 488 {
+		t.Fatalf("re-INVITE back to PCMU: final response %d, want the callee's 488", m.Status)
+	}
+	recv(t, b.got, "offer of the change back")
+	wantCodecRestore(t, b, c, "the restart")
+}
+
+// After Kamailio restarts without WITH_CODEC_CHANGE, a call whose codec
+// changed is held to the PCMA of its record: a re-INVITE back to PCMU gets
+// 488 and the relay nothing, and a hold in PCMA goes on.
+func TestG2CodecChangeRestartOff(t *testing.T) {
+	k, b, _, c := codecCall(t, "codec-restart-off")
+	k.restartWithout("WITH_CODEC_CHANGE")
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	if raw, _ := c.send("INVITE", offer); !bytes.HasPrefix(raw, []byte("SIP/2.0 488 Codec Change\r\n")) {
+		t.Errorf("re-INVITE back to PCMU: got\n%s\nwant 488 Codec Change", raw)
+	}
+	if len(b.got) != 0 {
+		t.Errorf("the relay got\n%s", <-b.got)
+	}
+	pcmaHold := toPCMA.Replace(hold)
+	if _, m := c.send("INVITE", pcmaHold); m.Status != 200 {
+		t.Fatalf("hold in PCMA: final response %d, want 200", m.Status)
+	}
+	c.ack()
+	if req := recv(t, b.got, "offer of the hold"); !bytes.Contains(req, []byte(sdpField(pcmaHold))) {
+		t.Errorf("the hold's offer has not the PCMA SDP:\n%s", req)
+	}
+}
+
 // A re-INVITE the callee rejects leaves its offer on the relay, so the relay
 // gets the call's last exchange again, offer then answer, between the same
 // tags and under request IDs of their own. The caller gets the rejection,
