@@ -41,16 +41,17 @@ type helperRun struct {
 }
 
 // hold runs the hold helper in d for a pause at gate/offer-admitted, with
-// bin first on its PATH and procs listing rtpengine as PID rp with start
-// ticks ticks, and hits the point.
-func hold(t *testing.T, d, bin string, rp int, ticks string) *helperRun {
+// bin first on its PATH, procs listing rtpengine as PID rp with start
+// ticks ticks and a squatter on port if it is not empty, and hits the
+// point.
+func hold(t *testing.T, d, bin string, rp int, ticks, port string) *helperRun {
 	t.Helper()
 	script, err := os.ReadFile(filepath.Join("..", "gatefault-hold.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("bash", "-c", "procs() { echo \"$RP $TICKS rtpengine\"; }\nset -- \"$D\" sb "+fault.GateOfferAdmitted+" release-x\n"+string(script))
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "D="+d, "RP="+strconv.Itoa(rp), "TICKS="+ticks)
+	cmd := exec.Command("bash", "-c", "procs() { echo \"$RP $TICKS rtpengine\"; }\nset -- \"$D\" sb "+fault.GateOfferAdmitted+" release-x \"$PORT\"\n"+string(script))
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "D="+d, "RP="+strconv.Itoa(rp), "TICKS="+ticks, "PORT="+port)
 	r := &helperRun{cmd: cmd}
 	cmd.Stdout, cmd.Stderr = &r.out, &r.errOut
 	if err := cmd.Start(); err != nil {
@@ -122,7 +123,7 @@ func (r *helperRun) wait(t *testing.T) []holdEvent {
 func TestHoldHelperKill(t *testing.T) {
 	d := t.TempDir()
 	rtp, ticks := rtpengine(t, true)
-	h := hold(t, d, t.TempDir(), rtp.Process.Pid, ticks).wait(t)
+	h := hold(t, d, t.TempDir(), rtp.Process.Pid, ticks, "").wait(t)
 	var got []string
 	for _, e := range h {
 		got = append(got, e.what)
@@ -140,7 +141,7 @@ func TestHoldHelperKill(t *testing.T) {
 func TestHoldHelperOtherTicks(t *testing.T) {
 	rtp, ticks := rtpengine(t, true)
 	n, _ := strconv.Atoi(ticks)
-	h := hold(t, t.TempDir(), t.TempDir(), rtp.Process.Pid, strconv.Itoa(n+1)).wait(t)
+	h := hold(t, t.TempDir(), t.TempDir(), rtp.Process.Pid, strconv.Itoa(n+1), "").wait(t)
 	if _, killed := at(h, "killed"); killed || errors.Is(syscall.Kill(rtp.Process.Pid, 0), syscall.ESRCH) {
 		t.Errorf("the helper killed PID %d of other start ticks: %v", rtp.Process.Pid, h)
 	}
@@ -153,7 +154,7 @@ func TestHoldHelperOtherTicks(t *testing.T) {
 // may delay it, but not to the 3 s of a doubled bound.
 func TestHoldHelperBound(t *testing.T) {
 	rtp, ticks := rtpengine(t, false)
-	h := hold(t, t.TempDir(), t.TempDir(), rtp.Process.Pid, ticks).wait(t)
+	h := hold(t, t.TempDir(), t.TempDir(), rtp.Process.Pid, ticks, "").wait(t)
 	hit, ok1 := at(h, "hit "+fault.GateOfferAdmitted)
 	timeout, ok2 := at(h, "timeout gone")
 	released, ok3 := at(h, "released "+fault.GateOfferAdmitted)
@@ -175,7 +176,7 @@ func TestHoldHelperRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	rtp, ticks := rtpengine(t, true)
-	r := hold(t, d, bin, rtp.Process.Pid, ticks)
+	r := hold(t, d, bin, rtp.Process.Pid, ticks, "")
 	var wrote time.Time
 	tick, deadline := time.NewTicker(time.Millisecond), time.After(10*time.Second)
 	defer tick.Stop()
@@ -193,5 +194,44 @@ func TestHoldHelperRelease(t *testing.T) {
 	released, ok := at(h, "released "+fault.GateOfferAdmitted)
 	if !ok || wrote.Before(released) {
 		t.Errorf("the gate wrote at %v, before the release hold.log has at %v (%v): %v", wrote.UnixNano(), released.UnixNano(), ok, h)
+	}
+}
+
+// With a squatter, the helper writes the gone file and releases once ss
+// lists a listener with its pid on the port; without the pid it waits out
+// its 1.5 s and releases anyway.
+func TestHoldHelperSquatter(t *testing.T) {
+	for _, tc := range []struct {
+		name, listing string
+		want          []string
+	}{
+		{"listening", `LISTEN 0 16 127.0.0.1:2223 0.0.0.0:* users:(("perl",pid=99,fd=3))`, []string{"listening"}},
+		{"no pid", "LISTEN 0 16 127.0.0.1:2223 0.0.0.0:*", []string{"timeout listening"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, bin := t.TempDir(), t.TempDir()
+			ss := "#!/bin/sh\n[ \"$*\" = '-Htlnp sport = :2223' ] && [ -e " + filepath.Join(d, "gone") + " ] && echo '" + tc.listing + "'\n"
+			if err := os.WriteFile(filepath.Join(bin, "ss"), []byte(ss), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			rtp, ticks := rtpengine(t, true)
+			h := hold(t, d, bin, rtp.Process.Pid, ticks, "2223").wait(t)
+			var got []string
+			for _, e := range h {
+				got = append(got, e.what)
+			}
+			pid := strconv.Itoa(rtp.Process.Pid)
+			want := append([]string{"hit " + fault.GateOfferAdmitted, "killed " + pid, "gone " + pid}, tc.want...)
+			if want = append(want, "released "+fault.GateOfferAdmitted); strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Errorf("hold.log %q, want %q", got, want)
+			}
+			hit, _ := at(h, "hit "+fault.GateOfferAdmitted)
+			if timeout, ok := at(h, "timeout listening"); ok && (timeout.Sub(hit) < 1400*time.Millisecond || timeout.Sub(hit) > 2900*time.Millisecond) {
+				t.Errorf("timeout listening %v after the hit, want 1.4s to 2.9s", timeout.Sub(hit))
+			}
+			if _, err := os.Stat(filepath.Join(d, "ss-backend-squat.txt")); err != nil {
+				t.Errorf("no ss listing kept: %v", err)
+			}
+		})
 	}
 }

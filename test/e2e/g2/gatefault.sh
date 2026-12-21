@@ -139,13 +139,14 @@ $helper" >"$out/hold.log" 2>"$out/hold.stderr"
 # squatter starts, before X, a holder of RTPengine's port that waits on
 # R's node for the helper's file gone, then runs workerdrv.sh's holder
 # script in listen mode with hold's log: starting it after the kill took
-# more than the helper's 1.5 s on a kind run.
+# more than the helper's 1.5 s on a kind run. Its PID line comes first,
+# so the exit stops it while it still waits.
 squatter() {
   bg node_sh "$worker" 'd=/var/lib/dra-voip/journal/'"$uid"' end=$((SECONDS + 600))
-until [[ -e $d/gone ]]; do ((SECONDS < end)) || exit 0; sleep 0.01; done
 read -r st <"/proc/$$/stat"
 read -ra f <<<"${st##*) }"
 echo "# pid $$ ${f[19]}"
+until [[ -e $d/gone ]]; do ((SECONDS < end)) || exit 0; sleep 0.01; done
 exec perl -MSocket -e '"'$holder'"' listen '"$backend" >"$out/squatter.log"
   at_exit "samples_stop $worker squatter.log"
 }
