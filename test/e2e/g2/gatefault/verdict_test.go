@@ -27,7 +27,7 @@ import (
 
 // NG09 is judged from M10's run and NG10 from M16's, by that case's judge.
 func TestJudges(t *testing.T) {
-	want := map[string]func(string) ([]g1.Observation, error){"M10": M10, "M11": M11, "M16": M16, "M17": M17, "NG05": NG05, "NG09": M10, "NG10": M16}
+	want := map[string]func(string) ([]g1.Observation, error){"M10": M10, "M11": M11, "M16": M16, "M17": M17, "M17/before-child": M17BeforeChild, "NG05": NG05, "NG09": M10, "NG10": M16}
 	if got := slices.Sorted(maps.Keys(Judges)); !slices.Equal(got, slices.Sorted(maps.Keys(want))) {
 		t.Fatalf("Judges has %v, want %v", got, slices.Sorted(maps.Keys(want)))
 	}
