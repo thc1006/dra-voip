@@ -33,15 +33,13 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// callNames are the calls of an M05 run. Each Call-ID starts with "m05",
-// the call's name and a dash.
+// callNames are the calls of an M05 run; Call-IDs start "m05<name>-".
 var callNames = []string{"c1", "c2", "c3", "c5", "n1"}
 
 // sipPacket is a SIP message of a capture.
 type sipPacket struct {
-	at       time.Time
-	src, dst netip.AddrPort
-	m        sipmsg.Message
+	at time.Time
+	m  sipmsg.Message
 }
 
 // call is what the bridge capture shows of one call: its Call-IDs, one
@@ -79,7 +77,7 @@ func calls(udps []capture.UDP, t topology.Topology, gates map[string]netip.AddrP
 		if !slices.Contains(c.ids, m.CallID) {
 			c.ids = append(c.ids, m.CallID)
 		}
-		c.sip = append(c.sip, sipPacket{u.At, u.Src, u.Dst, m})
+		c.sip = append(c.sip, sipPacket{u.At, m})
 		byName[callNames[i]] = c
 	}
 	if unparsed > 0 {

@@ -46,8 +46,7 @@ type step struct {
 	trigger, action time.Time
 }
 
-// scheduleSteps is how many steps the schedule has; c3's INVITE is the
-// action of the fifth.
+// scheduleSteps is the schedule's length; c3's INVITE is step 5's action.
 const scheduleSteps = 7
 
 // schedule judges m05-schedule-precondition: each step acted after its
@@ -100,8 +99,7 @@ func sent(c call, method, id string) time.Time {
 	return time.Time{}
 }
 
-// timeoutLine is what Kamailio logs when it gives up on a relay; g2.cfg
-// then leaves the relay out of its set for 60 s.
+// timeoutLine is what Kamailio logs as it disables a relay for 60 s (g2.cfg).
 var timeoutLine = regexp.MustCompile(`send_rtpp_command\(\): timeout waiting reply for command "[^"]*" from RTPEngine <udp:([^>]+)>`)
 
 // stall judges m05-stall-precondition: Kamailio's log has no timeout of
@@ -116,9 +114,9 @@ func stall(kamailioLog []byte, gate netip.AddrPort) g1.Observation {
 	return g1.NewObservation("m05-stall-precondition", nil, voids)
 }
 
-// placement judges m05-placement-precondition: R's journal records has
-// the initial offer of c1, c2 and c5 with RTPengine's ok reply. c3's
-// offer reached R's gate when the hold hit.
+// placement judges m05-placement-precondition: R's journal has the
+// initial offer of c1, c2 and c5 with RTPengine's ok reply. c3's offer
+// reached R's gate when the hold hit.
 func placement(records []journal.Record, cs map[string]call) g1.Observation {
 	var voids []string
 	for _, name := range []string{"c1", "c2", "c5"} {

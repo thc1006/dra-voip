@@ -29,9 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 )
 
-// rtpengineLine is a line of RTPengine in R's log: its time in seconds
-// since the epoch, with microseconds, the call it is about, if any, and
-// the rest.
+// rtpengineLine is an RTPengine log line: seconds, microseconds, call, rest.
 var rtpengineLine = regexp.MustCompile(`^\[(\d+)\.(\d{6})\] \w+: (?:\[([^\]]+)\]: )?(.*)$`)
 
 // dropped judges m05-c5-dropped: in R's log relayLog, RTPengine wrote c5's
