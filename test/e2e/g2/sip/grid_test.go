@@ -116,11 +116,12 @@ func TestGridOnRecording(t *testing.T) {
 	if got, err := six.Pass(t0.Add(60*time.Millisecond), t0.Add(5*time.Second), p, b); err != nil || got.Result != "pass" || got.Nominal != 49 {
 		t.Errorf("six packets lost: got %s %v over %d cells, error %v; want pass over 49", got.Result, got.Reasons, got.Nominal, err)
 	}
-	none, unsent, off := heard(t, t0), heard(t, t0), heard(t, t0)
+	none, unsent, off, stray := heard(t, t0), heard(t, t0), heard(t, t0), heard(t, t0)
 	none.In, unsent.Out, off.Play.Freq = nil, nil, 1000
-	for _, h := range []Heard{none, unsent, off} {
+	stray.In[0].TS += 80
+	for name, h := range map[string]Heard{"no packets received": none, "none sent": unsent, "a 1000 Hz play file": off, "a first packet not sent": stray} {
 		if _, err := h.Pass(t0.Add(time.Second), t0.Add(5*time.Second), p, b); err == nil {
-			t.Errorf("no packets received, none sent or a 1000 Hz play file: got no error")
+			t.Errorf("%s: got no error", name)
 		}
 	}
 }
