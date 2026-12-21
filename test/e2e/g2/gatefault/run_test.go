@@ -26,6 +26,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -118,4 +120,42 @@ func TestReadSegmentsCut(t *testing.T) {
 	if _, err := readBackend(dir); err == nil {
 		t.Error("readBackend read a cut capture without an error")
 	}
+}
+
+// kindRun copies testdata/name, the files a kind run of the driver left,
+// into a new directory, with the test binary in place of the faults
+// image's voip-relay, and returns the directory.
+func kindRun(t *testing.T, name string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(filepath.Join("testdata", name))); err != nil {
+		t.Fatal(err)
+	}
+	bin, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pod corev1.Pod
+	if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
+		t.Fatal(err)
+	}
+	_, digest, _ := strings.Cut(installed(pod), "@")
+	for name, b := range map[string][]byte{"image/voip-relay": bin, "image/sbom.txt": nil, "image/digest": []byte(digest + "\n"), "commit": []byte("c0ffee\n")} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// kinds returns each observation's kind and result.
+func kinds(obs []g1.Observation) []string {
+	var s []string
+	for _, o := range obs {
+		s = append(s, o.Kind+" "+string(o.Result))
+	}
+	return s
 }
