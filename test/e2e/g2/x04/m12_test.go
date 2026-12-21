@@ -46,6 +46,7 @@ func writeRun(t *testing.T, record []events.Event, ng []journal.Record) string {
 	}
 	for name, b := range map[string][]byte{
 		"node-worker-a-node-1.log": log.Bytes(),
+		"slices.json":              []byte(twoBlocks),
 		"handover.json":            []byte(`{"block": "b-1", "new": "c", "call": "call-c"}`),
 		"replies.jsonl":            []byte(`{"name": "replay-1", "sent": "MSBkN2NvbW1hbmQ0cGluZ2U=", "reply": "MSBkNnJlc3VsdDVlcnJvcmU="}` + "\n"),
 	} {
@@ -86,7 +87,7 @@ func TestJudgeM12(t *testing.T) {
 	}{
 		{"handed over", "holds", "", record(cleaning, available, prepared, authorized)},
 		{"prepared early", "void", "x04-order: fail", record(cleaning, ev{"p1", 40, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}}, available, authorized)},
-		{"not taken over", "void", "x04-order: the record has no Prepare", record(cleaning, available)},
+		{"not taken over", "void", "x04-order: void", record(cleaning, available)},
 		{"node restarted without a stop", "void", "process p1 wrote no stop event", record(cleaning, available,
 			ev{"p2", 60, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}},
 			ev{"p2", 70, "authorize-result", map[string]string{"claim": "c", "result": "OK"}})},
@@ -103,6 +104,17 @@ func TestJudgeM12(t *testing.T) {
 	}
 }
 
+func TestJudgeM12Topology(t *testing.T) {
+	dir := writeRun(t, nil, callC)
+	if err := os.WriteFile(filepath.Join(dir, "slices.json"), []byte(`{"items": [`+slice("dra.voip", "worker-a", "10.77.0.11", 4)+`]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	obs, err := JudgeM12(dir)
+	if err != nil || len(obs) != 3 || obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), "x04-precondition: void") {
+		t.Errorf("JudgeM12() with one block = %+v, %v; want m12-precondition void for x04-precondition", obs, err)
+	}
+}
+
 func TestJudgeM12BadFiles(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, content string
@@ -114,6 +126,8 @@ func TestJudgeM12BadFiles(t *testing.T) {
 		{"handover without block", "handover.json", `{"new": "c", "call": "call-c"}`},
 		{"handover without claim", "handover.json", `{"block": "b-1", "call": "call-c"}`},
 		{"handover without call", "handover.json", `{"block": "b-1", "new": "c"}`},
+		{"no slices", "slices.json", ""},
+		{"slices not JSON", "slices.json", "{"},
 		{"event not JSON", "node-worker-a-node-1.log", events.Prefix + "{\n"},
 		{"reply not JSON", "replies.jsonl", "{\n"},
 	} {

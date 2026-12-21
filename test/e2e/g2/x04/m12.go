@@ -35,8 +35,8 @@ import (
 // call; node-worker-a-POD.log are the logs of dra-voip-node's Pods on
 // worker-a, journal-worker-a-CLAIM.ng.journal the new relay's journal, and
 // replies.jsonl ngsend's record of the replay. A handover that did not
-// happen as X04's order asks leaves M12 nothing to judge: its
-// precondition is void.
+// happen on X04's topology, in the order x04-order asks, leaves M12
+// nothing to judge: its precondition is void.
 func JudgeM12(dir string) ([]g1.Observation, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "handover.json"))
 	if err != nil {
@@ -63,9 +63,15 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
+	pre, err := Precondition(dir)
+	if err != nil {
+		return nil, err
+	}
 	var voids []string
-	if o := Order(h.Handover); o.Result != "holds" {
-		voids = append(voids, fmt.Sprintf("x04-order: %s %v", o.Result, o.Reasons))
+	for _, o := range []g1.Observation{pre, Order(h.Handover)} {
+		if o.Result != "holds" {
+			voids = append(voids, fmt.Sprintf("%s: %s %v", o.Kind, o.Result, o.Reasons))
+		}
 	}
 	return []g1.Observation{g1.NewObservation("m12-precondition", nil, voids), journalClean(records, h.Call), sent}, nil
 }
