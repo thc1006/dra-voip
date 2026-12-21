@@ -75,17 +75,6 @@ func records(t *testing.T, dir, when string, change func(*v1alpha1.EndpointOwner
 }
 
 func TestJudge(t *testing.T) {
-	// edit rewrites file name of dir with change.
-	edit := func(t *testing.T, dir, name string, change func(string) string) {
-		t.Helper()
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(change(string(b))), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, tc := range []struct {
 		name   string
 		change func(t *testing.T, dir string)
