@@ -150,14 +150,25 @@ func (cs *Captures) add(name, exit, record string, c *g0a.Capture, rec g0a.Captu
 	cs.caps, cs.records = append(cs.caps, c), append(cs.records, rec)
 }
 
-// startRelays starts a capture of each VM of d's relays, as startRelay
-// does, each listening before the next starts. When one fails, it stops
-// every capture of cs.
-func (cs *Captures) startRelays(ctx context.Context, d Deps, media bool) error {
-	vms, err := relayVMs(d.Lab, d.Topology)
+// StartRelayCaptures starts a capture on the VM of each of relays into
+// dir/capture, as a run on the G2 path does with media false and X04 and
+// M12 with media true. Stop ends them.
+func StartRelayCaptures(ctx context.Context, d Deps, dir string, relays []topology.Relay, media bool) (*Captures, error) {
+	cs := &Captures{dir: dir}
+	if err := cs.startRelays(ctx, d, relays, media); err != nil {
+		return nil, err
+	}
+	return cs, nil
+}
+
+// startRelays starts a capture of each VM of relays, as startRelay does,
+// each listening before the next starts. When one fails, it stops every
+// capture of cs.
+func (cs *Captures) startRelays(ctx context.Context, d Deps, relays []topology.Relay, media bool) error {
+	vms, err := relayVMs(d.Lab, topology.Topology{Relays: relays})
 	for _, vm := range vms {
 		var rs []topology.Relay
-		for _, r := range d.Topology.Relays {
+		for _, r := range relays {
 			if v, _ := d.Lab.HostOf(r.Name); v.Name == vm {
 				rs = append(rs, r)
 			}
@@ -251,6 +262,10 @@ func (cs *Captures) Stop(ctx context.Context) (map[string]g0a.StopResult, error)
 			}
 		default: // still running: no exit code to write
 		}
+	}
+	// Relay captures alone have no bridge to read.
+	if cs.host == nil {
+		return res, errors.Join(errs...)
 	}
 	if err := cs.recordLinkStats(ctx, g0a.LinkStatsFiles[1]); err != nil {
 		errs = append(errs, err)
