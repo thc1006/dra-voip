@@ -33,7 +33,10 @@
 # once the second point is hit too, it releases the first, waits for the
 # drain requested line in LOG, then 50 ms more, and releases the second.
 # Without that line 300 ms after the second hit it logs a timeout and
-# still releases the second 50 ms later, so at 350 ms or later.
+# still releases the second 50 ms later, so at 350 ms or later. With MODE
+# squat it kills nothing either: it creates the file squat and waits, as
+# for a squatter, until ss lists a process's socket on the port that
+# does not listen.
 
 read -r st <"/proc/$$/stat"
 read -ra f <<<"${st##*) }"
@@ -79,6 +82,16 @@ if [[ $mode == drain ]]; then
     sleep 0.01
   done
   release "$file" "$point"
+  exit 0
+fi
+if [[ $mode == squat ]]; then
+  touch "$d/squat"
+  # A listener there is RTPengine's, not the squatter's.
+  squatting() { grep -v '^LISTEN' "$d/ss-backend-squat.txt" | grep -q 'pid='; }
+  until ss -Htanp "sport = :$port" >"$d/ss-backend-squat.txt" && squatting ||
+    (($(date +%s%N) - t0 >= 1500000000)); do sleep 0.01; done
+  if squatting; then ev squatting; else ev timeout squatting; fi
+  [[ -z $point ]] || release "$file" "$point"
   exit 0
 fi
 read -r pid ticks < <(procs "$sandbox" | awk '$3 == "rtpengine" {print $1, $2; exit}')
