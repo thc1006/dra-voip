@@ -18,6 +18,9 @@ package gatefault
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,7 +29,11 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
+	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
 // ng returns an NG datagram under cookie of the dictionary kv, key after value.
@@ -63,7 +70,7 @@ func late() Late {
 			{Messages: []ngstream.Message{{Cookie: "e-11", Value: map[string]any{"result": "ok", "calls": []any{}}}}}},
 		Journal: []journal.Record{{Seq: 5, Kind: journal.Request, ID: "r9", CallID: "a1"}, {Seq: 6, Kind: journal.Reply, ID: "r9", CallID: "a1", Result: "ok"},
 			{Seq: 7, Kind: journal.Seal}},
-		AVerdict: "PASS",
+		AHeard: nil,
 	}
 }
 
@@ -82,7 +89,7 @@ func TestM10(t *testing.T) {
 		{"refused late", "PASS", "", func(*Late) {}},
 		{"cutoff after the release", "INVALID", "not in that order", func(l *Late) { l.Closed.at = t0.Add(3 * time.Second) }},
 		{"offered after the cutoff", "INVALID", "no offer of x1 before", func(l *Late) { l.Gate[1].At, l.Gate[2].At = l.Gate[3].At, l.Gate[3].At }},
-		{"A not passed", "INVALID", `"INVALID", not PASS`, func(l *Late) { l.AVerdict = "INVALID" }},
+		{"A not heard", "INVALID", "call a1: ua-a does not hear ua-b", func(l *Late) { l.AHeard = errors.New("ua-a does not hear ua-b") }},
 		{"A not carried by R", "INVALID", "R did not carry A", func(l *Late) { l.Gate = l.Gate[1:] }},
 		{"gate.pcap unreadable", "INVALID", "captures: gate", func(l *Late) { l.Gate, l.GateErr = nil, errors.New("gate.pcap: cut") }},
 		{"forwarded", "FAIL", "carries x1 under cookie e-12", forwarded},
@@ -111,6 +118,52 @@ func TestM10(t *testing.T) {
 			}
 			if tc.name == "no hit" && len(reasons) != 1 {
 				t.Errorf("reasons %q, want the precondition's alone", reasons)
+			}
+		})
+	}
+}
+
+// record writes, as ua's recording of call A in dir, seconds of the tone
+// of UA of, as a kind run's UA leaves it.
+func record(t *testing.T, dir, ua, of string, seconds int) {
+	t.Helper()
+	u, err := topology.G0a().UA(of)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "call-a", ua, "out")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := wav.Write(filepath.Join(out, "rec.wav"), 8000, tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, seconds*8000)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A kind run of M10's sigterm variant that passed, in testdata/m10 with
+// call A's recordings written by the test: every observation holds but
+// gatefault-image, which the test binary voids. Without ua-b's recording,
+// or with one of 30 s of A's 120 s, m10-held voids.
+func TestM10KindRun(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mod  func(dir string)
+		held string
+	}{
+		{"heard", func(dir string) { record(t, dir, "ua-a", "ua-b", 120); record(t, dir, "ua-b", "ua-a", 120) }, "m10-held holds"},
+		{"no recording of ua-b", func(dir string) { record(t, dir, "ua-a", "ua-b", 120) }, "m10-held void"},
+		{"short recording", func(dir string) { record(t, dir, "ua-a", "ua-b", 120); record(t, dir, "ua-b", "ua-a", 30) }, "m10-held void"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := kindRun(t, "m10")
+			tc.mod(dir)
+			obs, err := M10(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"gatefault-precondition holds", tc.held, "m10-refused holds", "m10-barrier holds", "gatefault-image void", "gatefault-leak holds"}
+			if got := kinds(obs); !slices.Equal(got, want) {
+				t.Errorf("observations %q, want %q", got, want)
 			}
 		})
 	}
