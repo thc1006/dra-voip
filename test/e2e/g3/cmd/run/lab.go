@@ -65,6 +65,9 @@ func newLabRun(root, state, stage string, c g3.Case) *labRun {
 	if c.Faults {
 		l.install = append(l.install, "faults")
 	}
+	if c.RelayFaults {
+		l.install = append(l.install, "relay-faults")
+	}
 	l.install = append(l.install, fmt.Sprintf("blocks=%d", max(c.Blocks, 1)))
 	return l
 }
