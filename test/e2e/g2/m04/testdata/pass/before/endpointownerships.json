@@ -1,0 +1,11 @@
+{"items": [
+  {"metadata": {"name": "demo.10.89.0.3"}, "spec": {"realm": "demo", "localIP": "10.89.0.3", "ipFamily": "IPv4",
+    "owners": [{"machineUUID": "m1", "nodeName": "w1", "incarnation": 1, "reason": "enroll", "at": "2026-12-20T11:50:00Z"}],
+    "blocks": [{"name": "b1", "advertisedIP": "10.89.0.3", "mediaFirst": 1100, "mediaLast": 1355,
+      "gateIngress": {"transport": "UDP", "bindIP": "10.89.0.3", "port": 16400}, "relayBackend": {"transport": "TCP", "bindIP": "127.0.0.1", "port": 27001},
+      "kamailioSetID": 5001, "authority": "dra"}]}},
+  {"metadata": {"name": "demo.10.89.0.4"}, "spec": {"realm": "demo", "localIP": "10.89.0.4", "ipFamily": "IPv4",
+    "blocks": [{"name": "b3", "advertisedIP": "10.89.0.4", "mediaFirst": 2000, "mediaLast": 2255,
+      "gateIngress": {"transport": "UDP", "bindIP": "10.89.0.4", "port": 16500}, "relayBackend": {"transport": "TCP", "bindIP": "127.0.0.1", "port": 27101},
+      "kamailioSetID": 5003, "authority": "dra"}]}}
+]}

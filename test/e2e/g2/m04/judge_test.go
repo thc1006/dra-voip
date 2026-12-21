@@ -1,0 +1,140 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package m04
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+// passing copies testdata/pass to a new directory and adds what is too
+// large or binary to keep there: relay-1's journal with call A's offer
+// answered ok, and each UA's recording of the other's tone for the whole
+// call.
+func passing(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("testdata/pass")); err != nil {
+		t.Fatal(err)
+	}
+	offers(t, filepath.Join(dir, "ng-relay-1.journal"), "a1")
+	record(t, filepath.Join(dir, "call-a"), CallA)
+	return dir
+}
+
+// offers writes a gate journal at path with the offer of each of calls
+// answered ok.
+func offers(t *testing.T, path string, calls ...string) {
+	t.Helper()
+	j, err := journal.Create(path, 1<<16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range calls {
+		for _, r := range []journal.Record{{Kind: journal.Request, ID: c, CallID: c}, {Kind: journal.Reply, ID: c, CallID: c, Result: "ok"}} {
+			if err := j.Reserve(1); err != nil || j.Append(r) != nil {
+				t.Fatal("journal: cannot append", r)
+			}
+		}
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// record writes, for each UA of call c in dir, a recording of the
+// other's tone for the whole call.
+func record(t *testing.T, dir string, c g0a.Call) {
+	t.Helper()
+	for ua, of := range map[string]string{c.Caller: c.Callee, c.Callee: c.Caller} {
+		u, err := topology.G0a().UA(of)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := int(c.Duration.Seconds()) * 8000
+		rec := filepath.Join(dir, ua, "out", filepath.Base(g0a.RecFile))
+		if err := wav.Write(rec, 8000, tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPrecondition(t *testing.T) {
+	r, err := Read(passing(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	av, ok := r.Available("b2")
+	if want := r.Add.Add(10 * time.Second); !ok || !av.Equal(want) {
+		t.Fatalf("Available(b2) = %v, %v; want %v", av, ok, want)
+	}
+	if at, ok := r.Available("b9"); ok {
+		t.Errorf("Available(b9) = %v, want none", at)
+	}
+	early := r
+	early.Add = av.Add(time.Second)
+	if at, ok := early.Available("b2"); ok {
+		t.Errorf("Available(b2) of an event before add-block = %v, want none", at)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(r *Run, av *time.Time)
+		want   string // in the error; "" for none
+	}{
+		{name: "passes", change: func(*Run, *time.Time) {}},
+		{name: "A ends before the addition", change: func(r *Run, av *time.Time) {
+			r.Add = r.Add.Add(140 * time.Second)
+			*av = r.Add.Add(10 * time.Second)
+		}, want: "call A ended at 12:02:31.000"},
+		{name: "A ends too soon after block 2", change: func(_ *Run, av *time.Time) { *av = av.Add(130 * time.Second) },
+			want: "before 12:02:56.000"},
+		{name: "A set up after the addition", change: func(r *Run, _ *time.Time) { r.Add = r.Add.Add(-20 * time.Second) },
+			want: "call A was set up at 12:00:01.110, not before add-block at 12:00:01.000"},
+		{name: "A on another relay", change: func(r *Run, _ *time.Time) { r.Journal = r.Journal[:0] },
+			want: "the journal has no request of call a1"},
+		{name: "relay-1 on another block", change: func(r *Run, _ *time.Time) {
+			r.Claim.Status.Allocation.Devices.Results[0].Device = "b3"
+		}, want: "does not hold block 1's device b1"},
+		{name: "relay-1 not Registrable", change: func(r *Run, _ *time.Time) { r.Relay.Status.Node.Phase = "Draining" },
+			want: `relay-1's RelayEpoch is "Draining"`},
+		{name: "block 2 there before", change: func(r *Run, _ *time.Time) {
+			r.Inventory[0].Spec.Blocks = append(r.Inventory[0].Spec.Blocks, r.Inventory[1].Spec.Blocks[0])
+		}, want: "demo.10.89.0.3 has 2 blocks before the addition"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := Read(r.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := av
+			tc.change(&r, &at)
+			err = r.Precondition(at)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("Precondition() = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
