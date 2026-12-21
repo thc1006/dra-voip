@@ -67,10 +67,11 @@ func datagram(b []byte) (string, map[string]any, bool) {
 	return string(cookie), d, ok && err == nil && n == len(rest) && dict
 }
 
-// xOffer returns when X's first offer reached the gate and its cookie.
-func (l Late) xOffer() (time.Time, string, bool) {
-	for _, u := range l.Gate {
-		if c, d, ok := datagram(u.Payload); ok && d["command"] == "offer" && d["call-id"] == l.X {
+// firstOffer returns when call's first offer reached the gate, of the
+// datagrams in gate, and its cookie.
+func firstOffer(gate []capture.UDP, call string) (time.Time, string, bool) {
+	for _, u := range gate {
+		if c, d, ok := datagram(u.Payload); ok && d["command"] == "offer" && d["call-id"] == call {
 			return u.At, c, true
 		}
 	}
@@ -83,7 +84,7 @@ func M10Held(l Late) g1.Observation {
 	var voids []string
 	hit, ok1 := at(l.Hold, "hit "+fault.GateRequestRead)
 	released, ok2 := at(l.Hold, "released "+fault.GateRequestRead)
-	sent, _, ok3 := l.xOffer()
+	sent, _, ok3 := firstOffer(l.Gate, l.X)
 	switch {
 	case l.GateErr != nil || l.BackendErr != nil:
 		voids = append(voids, fmt.Sprintf("captures: gate %v, backend %v", l.GateErr, l.BackendErr))
@@ -92,10 +93,7 @@ func M10Held(l Late) g1.Observation {
 	case !ok3 || !sent.Before(l.Closed.at):
 		voids = append(voids, "gate.pcap has no offer of "+l.X+" before admission closed")
 	}
-	if !slices.ContainsFunc(l.Gate, func(u capture.UDP) bool {
-		_, d, ok := datagram(u.Payload)
-		return ok && d["command"] == "offer" && d["call-id"] == l.A
-	}) {
+	if _, _, ok := firstOffer(l.Gate, l.A); !ok {
 		voids = append(voids, "gate.pcap has no offer of "+l.A+": R did not carry A")
 	}
 	if l.AVerdict != "PASS" {
@@ -110,7 +108,7 @@ func M10Held(l Late) g1.Observation {
 func M10Refused(l Late) g1.Observation {
 	var fails []string
 	if l.GateErr == nil {
-		_, cookie, _ := l.xOffer()
+		_, cookie, _ := firstOffer(l.Gate, l.X)
 		released, _ := at(l.Hold, "released "+fault.GateRequestRead)
 		n := 0
 		for _, u := range l.Gate {
@@ -148,21 +146,10 @@ func M10Refused(l Late) g1.Observation {
 func M10Barrier(l Late) g1.Observation {
 	var fails []string
 	if l.GateErr == nil {
-		// The journal does not name commands: A's delete is the request ID of
-		// Kamailio's delete of A.
-		var ids []any
-		for _, u := range l.Gate {
-			if _, d, ok := datagram(u.Payload); ok && d["command"] == "delete" && d["call-id"] == l.A {
-				ids = append(ids, d["dra-request-id"])
-			}
-		}
-		deleted := slices.IndexFunc(l.Journal, func(r journal.Record) bool {
-			return r.Kind == journal.Reply && r.Result == "ok" && !r.Warning && slices.Contains(ids, any(r.ID))
-		})
-		if s := slices.IndexFunc(l.Journal, func(r journal.Record) bool { return r.Kind == journal.Seal }); s >= 0 && (deleted < 0 || s < deleted) {
+		if sealedEarly(l.Gate, l.Journal, l.A) {
 			fails = append(fails, "the journal is sealed before "+l.A+"'s accepted delete")
 		}
-		_, cookie, _ := l.xOffer()
+		_, cookie, _ := firstOffer(l.Gate, l.X)
 		for _, u := range l.Gate {
 			if c, d, ok := datagram(u.Payload); ok && c == cookie && d["error-reason"] == refused && !l.Drained.IsZero() && l.Drained.Before(u.At) {
 				fails = append(fails, fmt.Sprintf("the relay drained at %s, before refusing %s", l.Drained.Format(time.RFC3339Nano), l.X))
@@ -171,6 +158,23 @@ func M10Barrier(l Late) g1.Observation {
 		}
 	}
 	return g1.NewObservation("m10-barrier", fails, nil)
+}
+
+// sealedEarly reports whether journal j has a seal but not before it the
+// accepted reply to a delete of call that Kamailio sent through gate. The
+// journal does not name commands: the delete is found by its request ID.
+func sealedEarly(gate []capture.UDP, j []journal.Record, call string) bool {
+	var ids []any
+	for _, u := range gate {
+		if _, d, ok := datagram(u.Payload); ok && d["command"] == "delete" && d["call-id"] == call {
+			ids = append(ids, d["dra-request-id"])
+		}
+	}
+	deleted := slices.IndexFunc(j, func(r journal.Record) bool {
+		return r.Kind == journal.Reply && r.Result == "ok" && !r.Warning && slices.Contains(ids, any(r.ID))
+	})
+	s := slices.IndexFunc(j, func(r journal.Record) bool { return r.Kind == journal.Seal })
+	return s >= 0 && (deleted < 0 || s < deleted)
 }
 
 // M10 judges an M10 run, of either variant, and NG09 from the same run,

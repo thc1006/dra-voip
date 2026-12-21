@@ -32,7 +32,6 @@ import (
 // RTPengine's kernel resets.
 func killed() Killed {
 	gate, rtp := netip.MustParseAddrPort("127.0.0.1:40000"), netip.MustParseAddrPort("127.0.0.1:2223")
-	ms := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Millisecond) }
 	return Killed{
 		Hits: []string{"gate/offer-admitted pause"},
 		Call: "x1",
