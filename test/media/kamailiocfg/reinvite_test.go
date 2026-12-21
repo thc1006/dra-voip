@@ -27,6 +27,7 @@ import (
 	"net"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -500,44 +501,93 @@ func TestG2UpdateRefreshNat(t *testing.T) {
 	callee.next(t, "UPDATE ")
 }
 
-// With WITH_CODEC_CHANGE, a re-INVITE may change PCMU to PCMA: the relay
-// gets its offer and the record moves on. A later change back that the
-// callee rejects gets the restore of the PCMA exchange, so the relay keeps
-// the codec the call has.
-func TestG2ReinviteCodecChange(t *testing.T) {
+// toPCMA changes an SDP of PCMU to PCMA.
+var toPCMA = strings.NewReplacer("RTP/AVP 0", "RTP/AVP 8", "rtpmap:0 PCMU", "rtpmap:8 PCMA")
+
+// codecCall starts Kamailio with WITH_CODEC_CHANGE and makes call id to a
+// callee that answers each re-INVITE with 200 in PCMA. The caller's first
+// re-INVITE then changes PCMU to PCMA: the relay gets its offer and the
+// record moves on.
+func codecCall(t *testing.T, id string) (*g2, *ngBackend, *ua, *call) {
+	t.Helper()
 	b := newNGBackend(t, false)
 	k := startCfg(t, append([]byte("#!define WITH_CODEC_CHANGE\n"), kamailio.G2...), uaList, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	u := newUA(t, "callee", answerSDP)
 	u.re.Store(200)
-	c := k.dial("codec", offer, u)
+	u.reSDP.Store(new(toPCMA.Replace(answerSDP)))
+	c := k.dial(id, offer, u)
 	recv(t, b.got, "offer")
 	recv(t, b.got, "answer")
-	pcma := strings.Replace(strings.Replace(offer, "RTP/AVP 0", "RTP/AVP 8", 1), "rtpmap:0 PCMU", "rtpmap:8 PCMA", 1)
+	pcma := toPCMA.Replace(offer)
 	if _, m := c.send("INVITE", pcma); m.Status != 200 {
 		t.Fatalf("re-INVITE to PCMA: final response %d, want 200", m.Status)
 	}
 	c.ack()
-	h := fmt.Sprintf("%x", md5.Sum([]byte("codec")))
+	h := fmt.Sprintf("%x", md5.Sum([]byte(id)))
 	if req := recv(t, b.got, "offer of the change"); !bytes.Contains(req, []byte(h+"-2-c-ro")) || !bytes.Contains(req, []byte(sdpField(pcma))) {
 		t.Errorf("the change's offer has not its request ID or the PCMA SDP:\n%s", req)
 	}
 	recv(t, b.got, "answer of the change")
-	if vars := k.dlgVars("codec"); vars["xo"] != leg(2, "o", "c", "f-codec", "callee", pcma) {
+	if vars := k.dlgVars(id); vars["xo"] != leg(2, "o", "c", "f-"+id, "callee", pcma) {
 		t.Errorf("record after the change: %v, want version 2 with the PCMA offer", vars)
 	}
+	return k, b, u, c
+}
+
+// wantCodecRestore checks that the relay got the restore of call c's PCMA
+// exchange for c's last re-INVITE, which ended with what.
+func wantCodecRestore(t *testing.T, b *ngBackend, c *call, what string) {
+	t.Helper()
+	id := fmt.Sprintf("%x-%d-c-v2-", md5.Sum([]byte(c.id)), c.cseq)
+	for _, want := range []struct{ step, sdp string }{{"xo", toPCMA.Replace(offer)}, {"xa", toPCMA.Replace(answerSDP)}} {
+		if req := recv(t, b.got, "restore's "+want.step); !bytes.Contains(req, []byte(id+want.step)) || !bytes.Contains(req, []byte(sdpField(want.sdp))) {
+			t.Errorf("after %s, the restore's %s has not %s or the PCMA SDP:\n%s", what, want.step, id+want.step, req)
+		}
+	}
+}
+
+// With WITH_CODEC_CHANGE, a re-INVITE may change PCMU to PCMA. A later
+// change back that the callee rejects gets the restore of the PCMA
+// exchange, so the relay keeps the codec the call has.
+func TestG2ReinviteCodecChange(t *testing.T) {
+	_, b, u, c := codecCall(t, "codec")
 	for _, status := range []int{488, 491} {
 		u.re.Store(int32(status))
 		if _, m := c.send("INVITE", offer); m.Status != status {
 			t.Errorf("re-INVITE back to PCMU: final response %d, want the callee's %d", m.Status, status)
 		}
 		recv(t, b.got, "offer of the change back")
-		id := fmt.Sprintf("%s-%d-c-v2-xo", h, c.cseq)
-		if req := recv(t, b.got, "restore's offer"); !bytes.Contains(req, []byte(id)) || !bytes.Contains(req, []byte(sdpField(pcma))) {
-			t.Errorf("after %d, the restore's offer has not %s or the PCMA SDP:\n%s", status, id, req)
-		}
-		recv(t, b.got, "restore's answer")
+		wantCodecRestore(t, b, c, strconv.Itoa(status))
 	}
+}
+
+// A CANCEL of a change back to PCMU reaches the callee, whose 487 the
+// caller gets, and the relay gets the restore of the PCMA exchange, as
+// after a rejection (RFC 3261 14.1).
+func TestG2CancelCodecChange(t *testing.T) {
+	k, b, u, c := codecCall(t, "codec-cancel")
+	u.re.Store(0)
+	k.sent = func() {
+		var reply func(int)
+		select {
+		case reply = <-u.later:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the re-INVITE did not reach the callee")
+		}
+		// tm forwards a CANCEL only after a provisional reply.
+		reply(100)
+		// in ends the branch with the method; a CANCEL has the INVITE's.
+		c.post(strings.Replace(c.in("CANCEL", c.from.LocalAddr().String(), ""), "-CANCEL\r\n", "-INVITE\r\n", 1))
+		u.next(t, "CANCEL")
+		reply(487)
+	}
+	if _, m := c.send("INVITE", offer); m.Status != 487 {
+		t.Errorf("canceled re-INVITE: final response %d, want the callee's 487", m.Status)
+	}
+	k.sent = nil
+	recv(t, b.got, "offer of the change back")
+	wantCodecRestore(t, b, c, "the CANCEL")
 }
 
 // A re-INVITE the callee rejects leaves its offer on the relay, so the relay
