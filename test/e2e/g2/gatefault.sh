@@ -98,14 +98,17 @@ disarm() {
 # landed: an offer reached R's gate; X is its Call-ID, the first one
 # other than call A's. R carries no other call, and pings have no Call-ID.
 landed() {
-  local l n
+  local l n id
+  x=''
   grep -q '7:command5:offer' "$out/gate-live.txt" || return
   while read -r l; do
     n=${l#7:call-id} n=${n%%:*} l=${l#*:*:}
-    x=${l:0:n}
-    [[ -z $x || $x == "$a_call" ]] || return 0
+    id=${l:0:n}
+    [[ -z $id || $id == "$a_call" ]] || {
+      x=$id
+      return 0
+    }
   done < <(grep -o '7:call-id[0-9]*:[^ ]*' "$out/gate-live.txt")
-  x=''
   return 1
 }
 

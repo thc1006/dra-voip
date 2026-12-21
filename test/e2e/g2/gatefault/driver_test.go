@@ -302,8 +302,8 @@ func TestLanded(t *testing.T) {
 	for _, tc := range []struct{ name, live, a, want string }{
 		{"first offer", "d7:call-id5:xxxxx7:command5:offere\n", "", "x=xxxxx"},
 		{"after A", "d7:call-id5:aaaaa7:command5:offere\nd7:call-id5:aaaaa6:result2:oke\nd7:call-id5:xxxxx7:command5:offere\n", "aaaaa", "x=xxxxx"},
-		{"only A", "d7:call-id5:aaaaa7:command5:offere\n", "aaaaa", "none"},
-		{"no offer", "d7:command4:pinge\n", "", "none"},
+		{"only A", "d7:call-id5:aaaaa7:command5:offere\n", "aaaaa", "none x="},
+		{"no offer", "d7:command4:pinge\n", "", "none x="},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := t.TempDir()
@@ -311,8 +311,8 @@ func TestLanded(t *testing.T) {
 				t.Fatal(err)
 			}
 			script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
-a_call=$3
-if landed; then echo "x=$x"; else echo none; fi`
+a_call=$3 x=stale
+if landed; then echo "x=$x"; else echo "none x=$x"; fi`
 			b, err := exec.Command("bash", "-c", script, "landed", repo, out, tc.a).CombinedOutput()
 			if got := strings.TrimSpace(string(b)); err != nil || got != tc.want {
 				t.Errorf("landed printed %q, %v; want %q", got, err, tc.want)
