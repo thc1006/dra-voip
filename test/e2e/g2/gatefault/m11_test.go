@@ -1,0 +1,115 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gatefault
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
+)
+
+// raced returns an M11 run that passes: the drain held from 0, X's offer
+// held from 100 ms; the drain released at 150 ms, drain requested at 155
+// ms, the offer released 50 ms later and answered at 240 ms; admission
+// closed at 260 ms after waiting 105 ms; X deleted, then the seal.
+func raced() Raced {
+	return Raced{
+		Hits: []string{"drain/before-close pause", "gate/offer-admitted pause"},
+		X:    "x1",
+		Hold: []holdEvent{{ms(0), "hit drain/before-close"}, {ms(100), "hit gate/offer-admitted"}, {ms(150), "released drain/before-close"},
+			{ms(155), "drain requested"}, {ms(210), "wait 50ms"}, {ms(212), "released gate/offer-admitted"}},
+		Closed: closed{requested: ms(155), at: ms(260), sent: 7, waited: 105 * time.Millisecond},
+		Gate: []capture.UDP{{At: ms(90), Payload: ng("k3", "command", "offer", "call-id", "x1")}, {At: ms(250), Payload: ng("k3", "result", "ok")},
+			{At: ms(5000), Payload: ng("k4", "command", "delete", "call-id", "x1", "dra-request-id", "r5")}},
+		Backend: []ngstream.Direction{
+			{Messages: []ngstream.Message{{Cookie: "e-3", Value: map[string]any{"command": "offer", "call-id": "c0"}},
+				{At: ms(213), Cookie: "e-7", Value: map[string]any{"command": "offer", "call-id": "x1"}},
+				{Cookie: "e-8", Value: map[string]any{"command": "answer", "call-id": "c0"}}}},
+			{Messages: []ngstream.Message{{At: ms(240), Cookie: "e-7", Value: map[string]any{"result": "ok"}}}},
+		},
+		Journal: []journal.Record{{Seq: 9, Kind: journal.Reply, ID: "r5", CallID: "x1", Result: "ok"}, {Seq: 10, Kind: journal.Seal}},
+		Argv:    []string{"rtpengine", "--listen-ng=127.0.0.1:2223"},
+		Node:    "worker-a",
+		Block:   "b1",
+	}
+}
+
+func m11(r Raced) []g1.Observation {
+	return []g1.Observation{precondition(r.Hits, "drain/before-close pause", "gate/offer-admitted pause"), M11Held(r), M11OnePoint(r)}
+}
+
+func TestM11(t *testing.T) {
+	newOffer := func(call, cookie string) func(r *Raced) {
+		return func(r *Raced) {
+			r.Backend[0].Messages = append(r.Backend[0].Messages, ngstream.Message{Cookie: cookie, Value: map[string]any{"command": "offer", "call-id": call}})
+		}
+	}
+	for _, tc := range []struct {
+		name, verdict, reason string
+		mod                   func(r *Raced)
+	}{
+		{"forwarded before the close", "PASS", "", func(*Raced) {}},
+		{"waited 50ms", "PASS", "", func(r *Raced) { r.Closed.waited = 50 * time.Millisecond }},
+		{"waited 39ms", "INVALID", "under 40ms", func(r *Raced) { r.Closed.waited = 39 * time.Millisecond }},
+		{"drain requested early", "INVALID", "not between", func(r *Raced) { r.Closed.requested = ms(140) }},
+		{"drain requested late", "INVALID", "not between", func(r *Raced) { r.Closed.requested = ms(230) }},
+		{"held long", "INVALID", "over 400ms", func(r *Raced) { r.Hold[5].at = ms(600) }},
+		{"outcome unknown", "INVALID", "outcome unknown", func(r *Raced) {
+			r.Gate[1].Payload = ng("k3", "result", "error", "error-reason", "no NG reply within 500ms, outcome unknown")
+		}},
+		{"terminated", "INVALID", "termination record", func(r *Raced) { r.Journal = append(r.Journal, journal.Record{Seq: 11, Kind: journal.Terminated}) }},
+		{"quarantined", "INVALID", "b1 was quarantined", func(r *Raced) {
+			r.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: "worker-a", Block: "b1"}}}
+		}},
+		{"new call after the close", "FAIL", "first offer of c9 went to RTPengine under cookie e-9", newOffer("c9", "e-9")},
+		{"X after the close", "FAIL", "first offer of x1", func(r *Raced) { r.Closed.sent = 6 }},
+		{"closed before the reply", "FAIL", "before RTPengine's reply", func(r *Raced) { r.Closed.at = ms(230) }},
+		{"other command", "FAIL", "sent RTPengine start recording", func(r *Raced) { r.Backend[0].Messages[2].Value["command"] = "start recording" }},
+		{"load limit", "FAIL", "load limit", func(r *Raced) {
+			r.Backend[1].Messages[0].Value["error-reason"] = "Parallel session limit reached (load limit)"
+		}},
+		{"session limit", "FAIL", "--max-sessions=10", func(r *Raced) { r.Argv = append(r.Argv, "--max-sessions=10") }},
+		{"CLI listener", "FAIL", "--listen-cli=127.0.0.1:9900", func(r *Raced) { r.Argv = append(r.Argv, "--listen-cli=127.0.0.1:9900") }},
+		{"not sent", "INVALID", "not sent", func(r *Raced) {
+			r.Gate[1].Payload = ng("k3", "result", "error", "error-reason", "NG request not sent within 500ms")
+		}},
+		{"re-offer after the close", "PASS", "", newOffer("x1", "e-9")},
+		{"gate.pcap unreadable", "INVALID", "captures: gate", func(r *Raced) { r.Gate, r.GateErr = nil, errors.New("gate.pcap: cut") }},
+		{"sealed early", "FAIL", "sealed before x1", func(r *Raced) { r.Journal[0].Kind, r.Journal[1].Kind = journal.Seal, journal.Reply }},
+		{"no hit", "INVALID", "fault-hits.log has []", func(r *Raced) { r.Hits = nil; newOffer("c9", "e-9")(r) }},
+		{"hits out of order", "INVALID", "want [", func(r *Raced) { r.Hits[0], r.Hits[1] = r.Hits[1], r.Hits[0] }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := raced()
+			tc.mod(&r)
+			v, reasons := verdict(m11(r)...)
+			if v != tc.verdict || tc.reason != "" && !strings.Contains(strings.Join(reasons, "\n"), tc.reason) {
+				t.Errorf("verdict %s %q, want %s with %q", v, reasons, tc.verdict, tc.reason)
+			}
+			if tc.name == "no hit" && len(reasons) != 1 {
+				t.Errorf("reasons %q, want the precondition's alone", reasons)
+			}
+		})
+	}
+}
