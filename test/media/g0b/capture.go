@@ -29,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // CaptureIfaces are the lab host interfaces a run captures: the media
@@ -156,13 +157,13 @@ func (cs *Captures) add(name, exit, record string, c *g0a.Capture, rec g0a.Captu
 func (cs *Captures) startRelays(ctx context.Context, d Deps) error {
 	vms, err := relayVMs(d.Lab, d.Topology)
 	for _, vm := range vms {
-		var ports []uint16
+		var rs []topology.Relay
 		for _, r := range d.Topology.Relays {
 			if v, _ := d.Lab.HostOf(r.Name); v.Name == vm {
-				ports = append(ports, r.Backend)
+				rs = append(rs, r)
 			}
 		}
-		if err = cs.startRelay(ctx, d, vm, ports); err != nil {
+		if err = cs.startRelay(ctx, d, vm, rs); err != nil {
 			err = fmt.Errorf("capture on %s: %w", vm, err)
 			break
 		}
@@ -174,11 +175,11 @@ func (cs *Captures) startRelays(ctx context.Context, d Deps) error {
 	return nil
 }
 
-// startRelay starts the capture on lo of relay VM vm, of the backend
-// ports, once the VM's tcpdump has shown that the filter keeps their
-// packets and only theirs, and records the versions of its tcpdump and
+// startRelay starts the capture on lo of relay VM vm, of the backends of
+// rs, its relays, once the VM's tcpdump has shown that the filter keeps
+// their packets and only theirs, and records the versions of its tcpdump and
 // libpcap.
-func (cs *Captures) startRelay(ctx context.Context, d Deps, vm string, ports []uint16) error {
+func (cs *Captures) startRelay(ctx context.Context, d Deps, vm string, rs []topology.Relay) error {
 	v, err := d.Lab.VM(vm)
 	if err != nil {
 		return err
@@ -187,12 +188,12 @@ func (cs *Captures) startRelay(ctx context.Context, d Deps, vm string, ports []u
 	if err != nil {
 		return err
 	}
-	filter := backendFilter(ports)
+	filter := relayFilter(rs, false)
 	rec := g0a.CaptureRecord{Argv: relayTcpdump(filter), Filter: filter}
 	if rec.Tcpdump, rec.Libpcap, err = g0a.ParseTcpdumpVersion(out); err != nil {
 		return err
 	}
-	if err := checkFilter(ctx, d, v, ports, relayFilterFile(cs.dir, vm)); err != nil {
+	if err := checkFilter(ctx, d, v, rs, false, relayFilterFile(cs.dir, vm)); err != nil {
 		return err
 	}
 	pcap, stderr, exit, record := relayFiles(cs.dir, vm)
