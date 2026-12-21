@@ -150,6 +150,8 @@ func TestNG07(t *testing.T) {
 			[]string{"holds", "holds", "fail"}},
 		{"kubelet not restarted", func(c *Crash) { c.Kubelet[1] = c.Kubelet[0] }, []string{"void", "holds", "holds"}},
 		{"pods watch broke", func(c *Crash) { c.PodsWhole = false }, []string{"void", "holds", "holds"}},
+		{"samples end before the window", func(c *Crash) { c.SampledUntil = time.Unix(150, 0) }, []string{"holds", "void", "holds"}},
+		{"relay-1 recreated", func(c *Crash) { c.Last.UID = "p2" }, []string{"holds", "holds", "fail"}},
 		{"rtpengine in the crash's tick", func(c *Crash) { c.Samples = append(c.Samples, Process{50, c.KillTicks, "rtpengine"}) },
 			[]string{"holds", "fail", "holds"}},
 	} {

@@ -131,9 +131,7 @@ node2=$(jq -r .spec.nodeName "$out/relay-1.json")
 node_mark "$node2" mark-scratch-2.json
 copy relay-2-before scratch-2 "$on_node" --arg node "$node2" | kc create --as "$ctl" -f - >/dev/null
 # K06's evidence comes first: a scratch-2 that is not Ready voids only NG06.
-end=$((SECONDS + 300))
-until ready2 || ((SECONDS >= end)); do sleep 5; done
-ready2 || step "scratch-2 not Ready within 300 s"
+try_await 300 ready2 || step "scratch-2 not Ready within 300 s"
 
 step "what the run left"
 node_sh "$node" "crictl pods --name scratch-1 --namespace voip-ns2 -q" | head -n 1 >"$out/sandbox-after.txt"
