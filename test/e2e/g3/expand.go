@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -31,7 +32,27 @@ import (
 // its Relay, its Pod's claim allocated, and its Pod Ready. A step not
 // seen is the zero time.
 type Expansion struct {
-	Accepted, Allocated, Ready time.Time
+	Accepted  time.Time `json:"accepted,omitzero"`
+	Allocated time.Time `json:"allocated,omitzero"`
+	Ready     time.Time `json:"ready,omitzero"`
+}
+
+// ReadExpansion returns the Expansion of Relay name from the watch files
+// relays-watch.json, pods-watch.json and claims-watch.json in dir.
+func ReadExpansion(dir, name string) (Expansion, error) {
+	relays, err := seen[v1alpha1.Relay](filepath.Join(dir, "relays-watch.json"))
+	if err != nil {
+		return Expansion{}, err
+	}
+	pods, err := seen[corev1.Pod](filepath.Join(dir, "pods-watch.json"))
+	if err != nil {
+		return Expansion{}, err
+	}
+	claims, err := seen[resourceapi.ResourceClaim](filepath.Join(dir, "claims-watch.json"))
+	if err != nil {
+		return Expansion{}, err
+	}
+	return expansion(relays, pods, claims, name), nil
 }
 
 // expansion returns the Expansion of Relay name under DRA, whose first
