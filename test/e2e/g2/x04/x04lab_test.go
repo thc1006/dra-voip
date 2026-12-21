@@ -34,8 +34,10 @@ import (
 // lab; FAKE_FAIL fails the lists, FAKE_PLACED places relay-c, FAKE_WHY
 // says why it is not, FAKE_PHASE is the RelayEpochs' phase,
 // FAKE_POD_PHASE relay-a's Pod's, FAKE_NOT_CANDIDATE leaves relay-c's
-// set out, and FAKE_BOOT is the boot the node's second Pod registers in.
+// set out, FAKE_BOOT is the boot the node's second Pod registers in, and
+// FAKE_WATCH keeps the watches running.
 const fakeKubectl = `case "$*" in
+  *"--watch"*) [ -z "${FAKE_WATCH:-}" ] || exec sleep 60 ;;
   *"get resourceclaims,setauthorities -A -o json") [ -z "${FAKE_FAIL:-}" ] || exit 1; echo '{"items": []}' ;;
   *"get pod -n dra-voip-system"*"-o name") [ -e "$LAB_STATE/node-deleted" ] && echo pod/node-b || echo pod/node-a ;;
   *"get node worker-a -o jsonpath={.status.nodeInfo.bootID}") echo boot-1 ;;
@@ -270,7 +272,8 @@ func TestX04RowsHandover(t *testing.T) {
 		env        string
 	}{{"with call b", "row_6; ", true, ""}, {"without", "", false, ""}, {"C allocated late", "", false, "FAKE_C_LATE=1"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls, out, ok := driver(t, journalSh+"steps=(); row_1; row_3; "+tc.rows+"row_15; row_16; row_17; row_18; row_19; row_20", tc.env)
+			calls, out, ok := driver(t, journalSh+"watch_to watch-relayepochs.json relayepochs; steps=(); row_1; row_3; "+tc.rows+
+				"row_15; row_16; row_17; row_18; row_19; row_20", tc.env, "FAKE_WATCH=1")
 			handover, _ := os.ReadFile(filepath.Join(out, "handover.json"))
 			claims, _ := os.ReadFile(filepath.Join(out, "claims.json"))
 			want := []string{"wait -n voip-ns2 --for=condition=Ready pod/relay-c", `"name": "relay-b"`, "x04 guard u-relay-c ec",
@@ -288,9 +291,9 @@ func TestX04RowsHandover(t *testing.T) {
 				compact(t, claims) != wantClaims {
 				t.Errorf("rows 15 to 20: ok %t, handover.json %s, claims.json %s, calls\n%s\nwant in order %q, %s and %s", ok, handover, claims, calls, want, wantHandover, wantClaims)
 			}
-			for _, c := range []string{"b", "c"} {
-				if _, err := os.Stat(filepath.Join(out, "journal-worker-a-u-relay-"+c+".ng.journal")); err != nil {
-					t.Errorf("rows 15 to 20: %s's journal: %v", c, err)
+			for _, f := range []string{"journal-worker-a-u-relay-b.ng.journal", "journal-worker-a-u-relay-c.ng.journal", "watch-relayepochs.whole"} {
+				if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+					t.Errorf("rows 15 to 20: %v", err)
 				}
 			}
 		})
@@ -316,7 +319,7 @@ func compact(t *testing.T, b []byte) string {
 }
 
 func TestX04Replay(t *testing.T) {
-	stubs := `sleep() { :; }
+	stubs := `sleep() { echo "sleep $*" >>"$calls"; }
 node_sh() {
   echo "node_sh $1: $2" >>"$calls"
   [[ $2 != *tcpdump* || -n ${FAKE_DEAF:-} ]] || echo "tcpdump: listening on any" >&2
@@ -331,15 +334,17 @@ samples_stop() { echo "samples_stop $*" >>"$calls"; }
 			exit, _ := os.ReadFile(filepath.Join(out, "replay.exit"))
 			want := []string{"get endpointownerships -o json",
 				"exec tcpdump -i any -U -Z root -w /var/tmp/x04-ng.pcap udp and dst host 10.77.0.11 and dst port 2000\n",
-				"x04 guard u-relay-a ea", "ua_start a-caller", "samples_stop cp ng-capture.txt", "node_put cp ", "/bin/ngsend /var/tmp/x04-ngsend\n",
-				"node_sh cp: /var/tmp/x04-ngsend -ng 10.77.0.11:2000 -replay /var/tmp/x04-ng.pcap -claim u-relay-a -epoch ea\n"}
+				"x04 guard u-relay-a ea", "ua_start a-caller", "sleep 5\n", "samples_stop cp ng-capture.txt", "node_put cp ", "/bin/ngsend /var/tmp/x04-ngsend\n",
+				"node_sh cp: /var/tmp/x04-ngsend -ng 10.77.0.11:2000 -replay /var/tmp/x04-ng.pcap -claim u-relay-a -epoch ea\n", "sleep 10\n"}
 			if !ok || !labfake.InOrder(calls, want) || string(exit) != tc.exit {
 				t.Errorf("replay: ok %t, replay.exit %q, calls\n%s\nwant in order %q and exit %q", ok, exit, calls, want, tc.exit)
 			}
 		})
 	}
-	if calls, _, ok := driver(t, stubs+"steps=(0 1 2 replay 20); row_1; row_2", "FAKE_DEAF=1", "X04_CAP=0"); ok || strings.Contains(calls, "x04 guard") {
-		t.Errorf("row 2 with tcpdump not listening: ok %t, calls\n%s\nwant a failure before the guard", ok, calls)
+	// The exit stops the capture.
+	if calls, _, ok := driver(t, stubs+"steps=(0 1 2 replay 20); row_1; row_2", "FAKE_DEAF=1", "X04_CAP=0"); ok || strings.Contains(calls, "x04 guard") ||
+		!strings.Contains(calls, "samples_stop cp ng-capture.txt\n") {
+		t.Errorf("row 2 with tcpdump not listening: ok %t, calls\n%s\nwant a failure before the guard and the capture stopped", ok, calls)
 	}
 	if calls, _, ok := driver(t, stubs+"steps=(0 1 2 20); row_1; row_2"); !ok || strings.Contains(calls, "tcpdump") {
 		t.Errorf("row 2 without the replay: ok %t, calls\n%s\nwant no capture", ok, calls)
