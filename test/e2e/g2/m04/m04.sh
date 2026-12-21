@@ -27,14 +27,22 @@
 # of go run ./test/e2e/g2/m04/cmd/m04 judge OUT_DIR goes to verdict.txt.
 # DRAVOIP_DEMO_CLUSTER names the cluster, dravoip-g1-g2-m04 by default, and
 # DEMO_SEED is the seed of the inventory, the current time by default.
+# With M04_LOAD=1 it runs the load variant: block 1 has 3072 media ports,
+# and from the first records to 5 s after the new block is Available,
+# SIPp at .225 and .226 places 30 calls a second through Kamailio, which
+# judge -load judges.
 
 set -o errexit -o nounset -o pipefail
 
 DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-m04}
 DEMO_SEED=${DEMO_SEED:-$(date +%s)}
+load=${M04_LOAD:-}
 g2_blocks=1 g2_relays=1
+if [[ -n $load ]]; then g2_media_ports=3072 g2_extra_uas="225:5060 226:5060"; fi
 # shellcheck source=test/e2e/g2/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
+# shellcheck source=test/e2e/g2/load/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../load/lib.sh"
 
 # sample prints call A's items now as a line of samples.jsonl.
 sample() {
@@ -94,6 +102,7 @@ placing=("$!")
 wait_for 60 "relay-1's media of call A" carried "$n" "$p"
 sleep 10
 records before
+if [[ -n $load ]]; then load_start "${subnet%.*}.225" "${subnet%.*}.226" "$DEMO_SEED-m04load-" 30; fi
 relay_epoch "$uid" >"$out/before/relayepoch-1.json"
 claim "$n" "$p" >"$out/before/claim-1.json"
 sleep 10
@@ -108,6 +117,7 @@ wait_for 60 "Available block $block2" available "$node" "$block2"
 "${kubectl[@]}" get endpointownership "$record" -o json >"$out/record-added.json"
 "$root/hack/kind/nft.sh" "$node" "$out/record-added.json" >/dev/null
 sleep 5
+if [[ -n $load ]]; then load_stop; fi
 records after
 
 step "relay-3 and the new calls"
@@ -138,5 +148,5 @@ relay_log "$n" relay-3
 evidence
 
 step "the verdict"
-"$bin/m04" judge "$out" | tee "$out/verdict.txt"
+"$bin/m04" judge ${load:+-load} "$out" | tee "$out/verdict.txt"
 step "done"
