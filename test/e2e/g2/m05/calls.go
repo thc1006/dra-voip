@@ -100,3 +100,29 @@ func calls(udps []capture.UDP, t topology.Topology, gates map[string]netip.AddrP
 	}
 	return byName, nil
 }
+
+// backendOf returns the messages of dirs, a gate's connections to
+// RTPengine, that name one of the Call-IDs ids, as call-id or in a list
+// of calls, and the other messages under their cookies, such as
+// RTPengine's replies, in the order they were captured.
+func backendOf(dirs []ngstream.Direction, ids []string) []ngstream.Message {
+	cookies := map[string]bool{}
+	for _, d := range dirs {
+		for _, m := range d.Messages {
+			calls, _ := m.Value["calls"].([]any)
+			if slices.ContainsFunc(ids, func(id string) bool { return m.Value["call-id"] == id || slices.Contains(calls, any(id)) }) {
+				cookies[m.Cookie] = true
+			}
+		}
+	}
+	var out []ngstream.Message
+	for _, d := range dirs {
+		for _, m := range d.Messages {
+			if cookies[m.Cookie] {
+				out = append(out, m)
+			}
+		}
+	}
+	slices.SortStableFunc(out, func(a, b ngstream.Message) int { return a.At.Compare(b.At) })
+	return out
+}
