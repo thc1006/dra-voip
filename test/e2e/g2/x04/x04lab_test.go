@@ -20,12 +20,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
@@ -48,6 +54,8 @@ const fakeKubectl = `case "$*" in
   *"get setauthorities -o json") [ -n "${FAKE_NOT_CANDIDATE:-}" ] && echo '{"items": []}' ||
     echo '{"items": [{"spec": {"claimUID": "u-relay-c", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
   *"-o jsonpath={.metadata.uid}") echo pa ;;
+  *"pod relay-a -o jsonpath={.status.containerStatuses"*) echo containerd://ca ;;
+  *"pod relay-b -o jsonpath={.status.containerStatuses"*) echo containerd://cb ;;
   *"get endpointownerships -o json") echo '{"items": [{"spec": {"blocks": [{"name": "b-relay-b"},
     {"name": "b-relay-a", "gateIngress": {"bindIP": "10.77.0.11", "port": 2000}}]}}]}' ;;
   *"pod relay-a -o jsonpath={.status.phase}") echo "${FAKE_POD_PHASE:-Succeeded}" ;;
@@ -203,17 +211,173 @@ func nodeLog(states ...string) string {
 	return s + ` >"$out/node-worker-a-p.log"; `
 }
 
+// identSh stubs node_sh to log the last line of its script, which
+// calls relay_ident, and print it with before or after, as the node's
+// Pod was deleted or not. It fails unless the script starts with
+// relay_ident's definition, or when FAKE_NO_IDENT names the container.
+const identSh = `node_sh() {
+  local id=${2##*$'\n'}
+  echo "node_sh $1: $id" >>"$calls"
+  [[ $2 == "$(declare -f relay_ident)"* && $id != "relay_ident ${FAKE_NO_IDENT:-}" ]] || return 1
+  if [[ -e $LAB_STATE/node-deleted ]]; then echo "$id after"; else echo "$id before"; fi
+}
+`
+
 func TestX04RowsRestart(t *testing.T) {
-	calls, _, ok := driver(t, "row_7; row_8; row_9")
-	want := []string{"ua_file a-caller hold", "ua_done a-caller hold", "delete -n dra-voip-system pod/node-a",
-		"logs -n dra-voip-system pod/node-b\n", "ua_file a-caller resume", "ua_done a-caller resume"}
+	calls, out, ok := driver(t, identSh+"row_7; row_8; row_9")
+	want := []string{"ua_file a-caller hold", "ua_done a-caller hold", "node_sh worker-a: relay_ident ca\n", "node_sh worker-a: relay_ident cb\n",
+		"delete -n dra-voip-system pod/node-a", "logs -n dra-voip-system pod/node-b\n", "node_sh worker-a: relay_ident ca\n", "node_sh worker-a: relay_ident cb\n",
+		"ua_file a-caller resume", "ua_done a-caller resume"}
 	if !ok || !labfake.InOrder(calls, want) || !strings.Contains(calls, "logs -f -n dra-voip-system pod/node-b\n") {
 		t.Errorf("rows 7 to 9: ok %t, calls\n%s\nwant in order %q and the new Pod's log streamed", ok, calls, want)
+	}
+	for f, w := range map[string]string{"before-relay-a": "relay_ident ca before\n", "after-relay-a": "relay_ident ca after\n",
+		"before-relay-b": "relay_ident cb before\n", "after-relay-b": "relay_ident cb after\n"} {
+		if b, _ := os.ReadFile(filepath.Join(out, "identity-"+f+".txt")); string(b) != w {
+			t.Errorf("identity-%s.txt is %q, want %q", f, b, w)
+		}
+	}
+	_, out, ok = driver(t, identSh+"row_8", "FAKE_NO_IDENT=cb")
+	files, _ := filepath.Glob(filepath.Join(out, "identity-*"))
+	if !ok || len(files) != 2 || !strings.HasSuffix(files[0], "identity-after-relay-a.txt") || !strings.HasSuffix(files[1], "identity-before-relay-a.txt") {
+		t.Errorf("row 8 with B's identity unreadable: ok %t, files %q, want A's two files only", ok, files)
 	}
 	calls, _, ok = driver(t, "row_8; row_9", "FAKE_BOOT=boot-2", "X04_CAP=0")
 	if ok || strings.Contains(calls, "resume") {
 		t.Errorf("rows 8 and 9 with the node back in another boot: ok %t, calls\n%s\nwant a failure before the resume", ok, calls)
 	}
+}
+
+// TestX04Ident runs relay_ident on TestX04IdentRelay's process, with
+// crictl stubbed to print its PID, a PID no process has, 0, or to fail.
+func TestX04Ident(t *testing.T) {
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(sleep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtp := filepath.Join(t.TempDir(), "rtpengine")
+	if err := os.WriteFile(rtp, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Another UDP socket of the net namespace is not the relay's.
+	other, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	relay := exec.Command(os.Args[0], "-test.run=^TestX04IdentRelay$")
+	relay.Env = append(os.Environ(), "X04_IDENT_RTPENGINE="+rtp)
+	relay.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// The relay ends when this process closes its stdin.
+	if _, err := relay.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-relay.Process.Pid, syscall.SIGKILL)
+		_ = relay.Wait()
+	})
+	p := strconv.Itoa(relay.Process.Pid)
+	var child, sock string
+	found := func() bool {
+		var kids []string
+		files, _ := filepath.Glob("/proc/" + p + "/task/*/children")
+		for _, f := range files {
+			b, _ := os.ReadFile(f)
+			kids = append(kids, strings.Fields(string(b))...)
+		}
+		fds, _ := filepath.Glob("/proc/" + p + "/fd/*")
+		for _, fd := range fds {
+			if l, _ := os.Readlink(fd); strings.HasPrefix(l, "socket:[") {
+				sock = strings.Trim(l, "socket:[]")
+			}
+		}
+		for _, k := range kids {
+			if comm, _ := os.ReadFile("/proc/" + k + "/comm"); string(comm) == "rtpengine\n" {
+				child = k
+			}
+		}
+		return len(kids) == 2 && child != "" && sock != ""
+	}
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	end := time.After(5 * time.Second)
+	for !found() {
+		select {
+		case <-tick.C:
+		case <-end:
+			t.Fatalf("relay %s: rtpengine %q, socket %q after 5 s; want both and one more child", p, child, sock)
+		}
+	}
+	lead, _ := os.ReadFile("/proc/" + p + "/task/" + p + "/children")
+	if slices.Contains(strings.Fields(string(lead)), child) {
+		t.Fatalf("relay %s: rtpengine %s is a child of the main thread; want another thread", p, child)
+	}
+	ticks := func(p string) string {
+		b, _ := os.ReadFile("/proc/" + p + "/stat")
+		_, after, _ := bytes.Cut(b, []byte(") "))
+		return strings.Fields(string(after))[19]
+	}
+	lab, _ := labfake.Lab(t, "")
+	ident := func(id string) (string, error) {
+		cmd := exec.Command("bash", "-c", `. hack/lab/lib.sh
+crictl() { case $6 in gone) echo 999999999 ;; exited) echo 0 ;; fail) return 1 ;; *) echo "$0" ;; esac; }
+relay_ident "$1"`, p, id)
+		cmd.Dir = "../../../.."
+		cmd.Env = append(os.Environ(), lab...)
+		b, err := cmd.Output()
+		return string(b), err
+	}
+	want := fmt.Sprintf("relay %s %s\nrtpengine %s %s\ngate %s\n", p, ticks(p), child, ticks(child), sock)
+	for _, tc := range []struct{ id, want string }{{"c1", want}, {"gone", "relay exited\n"}, {"exited", "relay exited\n"}} {
+		if got, err := ident(tc.id); err != nil || got != tc.want {
+			t.Errorf("relay_ident %s: %q, %v, want %q", tc.id, got, err, tc.want)
+		}
+	}
+	if got, err := ident("fail"); err == nil {
+		t.Errorf("relay_ident with crictl failing: %q, want an error", got)
+	}
+}
+
+// TestX04IdentRelay is TestX04Ident's relay when X04_IDENT_RTPENGINE
+// names rtpengine: it holds a UDP socket and starts rtpengine from a
+// thread other than the main one, and sleep.
+func TestX04IdentRelay(t *testing.T) {
+	rtp := os.Getenv("X04_IDENT_RTPENGINE")
+	if rtp == "" {
+		t.Skip("TestX04Ident runs it")
+	}
+	gate, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gate.Close() }()
+	errs := make(chan error, 2)
+	start := func(name string) { errs <- exec.Command(name, "60").Start() }
+	// No other goroutine runs on this thread while it is locked.
+	runtime.LockOSThread()
+	self, err := os.Readlink("/proc/thread-self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pid := strconv.Itoa(os.Getpid()); self == pid+"/task/"+pid {
+		go start(rtp)
+	} else {
+		start(rtp)
+	}
+	start("sleep")
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
 }
 
 // journalSh stubs node_sh to log its call and print "journal SCRIPT",
