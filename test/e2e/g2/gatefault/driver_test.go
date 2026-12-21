@@ -294,6 +294,44 @@ fail "an early way out"`
 	}
 }
 
+// The exit stops only calls that are still the driver's children: bash
+// reaps a call that ended, and its PID may then be another process's.
+func TestCallsStopOnlyDriverChildren(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var others []string
+	for range 2 {
+		p := exec.Command("sleep", "60")
+		if err := p.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = p.Process.Kill()
+			_ = p.Wait()
+		})
+		others = append(others, strconv.Itoa(p.Process.Pid))
+	}
+	script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+trap 'drv_exit || echo "left ${#placing[@]} [$placing_a]"' EXIT
+placing_a=$3 placing=("$4")
+fail "an early way out"`
+	b, err := exec.Command("bash", "-c", script, "calls", repo, t.TempDir(), others[0], others[1]).CombinedOutput()
+	if err == nil || !strings.Contains(string(b), "an early way out") {
+		t.Fatalf("driver = %v, want the fail:\n%s", err, b)
+	}
+	if !strings.Contains(string(b), "left 0 []") {
+		t.Errorf("driver output %q, want placing and placing_a cleared", b)
+	}
+	for _, p := range others {
+		pid, _ := strconv.Atoi(p)
+		if exited(pid) {
+			t.Errorf("process %d, not the driver's, was stopped at the exit", pid)
+		}
+	}
+}
+
 // exited reports whether pid is gone or a zombie: a call killed after its
 // parent waits for pid 1 to reap it.
 func exited(pid int) bool {
