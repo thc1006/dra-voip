@@ -147,9 +147,9 @@ fresh_neighbors() {
 # UAs on Kamailio's address list and HELM_ARGs added to the chart's. Each
 # worker gets g2_blocks blocks, 2 unless set, g2_media_ports ports wide
 # when set (with DEMO_SEED); with g2_relays=1 only relay-1 starts, on
-# worker-a.
+# worker-a. g2_extra_uas, LAST_OCTET:PORT words, adds more UAs to the list.
 g2_up() {
-  local count=${g2_blocks:-2} media_ports=${g2_media_ports:-}
+  local count=${g2_blocks:-2} media_ports=${g2_media_ports:-} extra=() u
   tagged=() relays=() placing=()
   cluster_up "$count"
 
@@ -169,7 +169,8 @@ g2_up() {
   mapfile -t g2digests <"$out/digests-g2.txt"
 
   cp_ip=$("$runtime" inspect --format "{{(index .NetworkSettings.Networks \"$name\").IPAddress}}" "$name-control-plane")
-  path ualist -subnet "$subnet" -kamailio "$cp_ip" -uas "$1" >"$out/ua.list"
+  for u in ${g2_extra_uas:-}; do extra+=(-extra "$u"); done
+  path ualist -subnet "$subnet" -kamailio "$cp_ip" -uas "$1" "${extra[@]}" >"$out/ua.list"
   manifests "$count" -sets >"$out/sets.yaml"
   "${kubectl[@]}" create namespace kamailio
   install_chart --set witness.source=kamailio --set relay.protocol=2 --set "images.executor=${g2digests[0]}" \
