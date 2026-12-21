@@ -17,7 +17,7 @@
 # g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
 # the lab host, with the lab lock held by the caller:
 #
-#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N]] [hold-relay] [faults] [blocks=N]
+#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N]] [hold-relay] [faults] [relay-faults] [blocks=N]
 #   g3.sh record STAGE OUT
 #   g3.sh preflight STAGE
 #
@@ -27,9 +27,11 @@
 # to 8); hold-relay sets relay.startDeadlineSeconds=0 for a case that
 # keeps a relay bound and not started on purpose, and faults runs
 # images.env's NODE_FAULTS, the dravoip_faults build that d11.sh's stage
-# holds, as dra-voip-node. With g2 it installs the G2 path as g2path.sh
-# does, from g2stage.sh's stage, with seed N's blocks and sets, and with
-# relays also g2path.sh's relay-1 and relay-2; blocks-on=worker-a puts
+# holds, as dra-voip-node; relay-faults runs RELAY_FAULTS, the relay's
+# dravoip_faults build that g2stage.sh's stage holds, as the relays, and
+# stops at once when images.env has none. With g2 it installs the G2 path
+# as g2path.sh does, from g2stage.sh's stage, with seed N's blocks and
+# sets, and with relays also g2path.sh's relay-1 and relay-2; blocks-on=worker-a puts
 # the blocks on worker-a only, and media-ports=N gives each N media ports.
 # record writes what the run ran on to OUT/record: the
 # cluster, the Pods, and each worker's containerd CDI module and
@@ -44,7 +46,7 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N]] [hold-relay] [faults] [blocks=N]" \
+  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
     "| g3.sh record STAGE OUT | g3.sh preflight STAGE" >&2
   exit 2
 }
@@ -54,7 +56,7 @@ install)
   (($# >= 3)) || usage
   for opt in "${@:4}"; do
     case $opt in
-    g2 | relays | hold-relay | faults | blocks=[1-8]) ;;
+    g2 | relays | hold-relay | faults | relay-faults | blocks=[1-8]) ;;
     seed=*) seed=${opt#seed=} ;;
     blocks-on=worker-a) blocks_on=worker-a ;;
     media-ports=*) media_ports=${opt#media-ports=} ;;
@@ -94,6 +96,10 @@ install() {
   # shellcheck disable=SC2153 # images.env sets NODE and NODE_FAULTS
   node=$NODE
   [[ " $* " != *" faults "* ]] || node=$NODE_FAULTS
+  if [[ " $* " == *" relay-faults "* ]]; then
+    [[ -n ${RELAY_FAULTS:-} ]] || { echo "g3.sh: $stage/images.env has no RELAY_FAULTS" >&2; exit 1; }
+    relay_image=$RELAY_FAULTS
+  fi
   if [[ " $* " == *" g2 "* ]]; then
     g2_images
     g2_manifests
@@ -113,7 +119,7 @@ install() {
     --set witness.source=none --set 'managedNamespaces={voip-ns1,voip-ns2}' \
     --set "images.node=$(digest "$node" "$out/images-worker-a.txt")" \
     --set "images.controller=$(digest "$CONTROLLER" "$out/images-worker-a.txt")" \
-    --set "relay.image=$(digest "$RELAY" "$out/images-worker-a.txt")" \
+    --set "relay.image=$(digest "${relay_image:-$RELAY}" "$out/images-worker-a.txt")" \
     --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.30 "$out/images-worker-a.txt")" \
     ${hold:+--set relay.startDeadlineSeconds=0} >"$out/helm.txt"
   "$stage/bin/manifests" -blocks "$blocks" -node worker-a,worker-b -ip "$a,$b" \
