@@ -467,8 +467,9 @@ clone with no changes at the commit under test: the images, a dra-voip-node imag
 `dravoip_faults` build of the binary for the `register-early` variant, a voip-relay image
 with its `dravoip_faults` build for the gate fault cases, `RELAY_FAULTS` in `images.env`,
 whose binary and `sbom.txt` stay in `relay-faults/` for their judge, and the tools d11.sh
-runs. Go writes the commit into a binary only in a clone whose `.git` is a directory, so
-not in a `git worktree`, and a formal run needs it there. Copy the stage to the lab host.
+runs. A formal run takes a stage from a clone whose `.git` is a directory; `-check` also
+takes a `git worktree`, where Go writes the commit into a binary too. Copy the stage to the
+lab host.
 *d11.sh has not yet run from this stage.*
 
 ```
