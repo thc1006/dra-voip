@@ -20,18 +20,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
 // A labMirror gives the UAs uas of run runID on lab l the trigger files
 // that the driver creates in dir/triggers, as kind's UAs see them in their
-// /triggers.
+// /triggers, and gives the driver the UAs' steps.
 type labMirror struct {
 	e     lab.Exec
 	s     lab.SSH
@@ -82,6 +84,38 @@ func (m *labMirror) triggers(ctx context.Context) (err error) {
 			}
 		}
 		m.sent = append(m.sent, f.Name())
+	}
+	return nil
+}
+
+// steps copies each UA's steps.jsonl from its VM to dir/live/UA, whole and
+// by a rename, so that the driver reads the UAs' progress during the run
+// as it does on kind; a UA that has written none yet is skipped.
+func (m *labMirror) steps(ctx context.Context) error {
+	for _, ua := range m.uas {
+		vm, err := m.l.HostOf(ua)
+		if err != nil {
+			return err
+		}
+		remote := path.Join(g0b.RunsDir, m.runID, ua, "out/steps.jsonl")[1:]
+		b, err := fs.ReadFile(m.s.FS(ctx, m.e, vm.Mgmt), remote)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("reading %s's steps: %w", ua, err)
+		}
+		live := filepath.Join(m.dir, "live", ua)
+		err = os.MkdirAll(live, 0o755)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(live, "steps.jsonl.new"), b, 0o644)
+		}
+		if err == nil {
+			err = os.Rename(filepath.Join(live, "steps.jsonl.new"), filepath.Join(live, "steps.jsonl"))
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -17,6 +17,10 @@ limitations under the License.
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -122,5 +126,56 @@ func TestLabMirrorRefusesName(t *testing.T) {
 	m := &labMirror{e: e, s: s, l: lab.G0b(), uas: []string{"ua-a", "ua-b", "ua-d", "ua-c"}, dir: dir, runID: "r1"}
 	if err := m.triggers(t.Context()); err == nil || len(ran) != 0 {
 		t.Errorf("triggers() of %q = %v after %q, want an error and no ssh", "a b", err, ran)
+	}
+}
+
+func TestLabMirrorSteps(t *testing.T) {
+	s, _ := fakeSSH(t, new([]string), "")
+	files := map[string]string{"ua-a": `{"id": "call"}` + "\n"} // steps.jsonl on the VMs, by UA
+	fail := ""                                                  // the UA whose read fails with ssh's 255
+	e := func(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+		for _, ua := range []string{"ua-a", "ua-b"} {
+			if !strings.Contains(argv[len(argv)-1], "/var/lib/dravoip/runs/r1/"+ua+"/out/steps.jsonl") {
+				continue
+			}
+			if ua == fail {
+				return nil, nil, &lab.ExitError{Code: 255}
+			}
+			if b, ok := files[ua]; ok {
+				return []byte(b), nil, nil
+			}
+			return nil, nil, &lab.ExitError{Code: 3}
+		}
+		return nil, nil, fmt.Errorf("unexpected %q", argv)
+	}
+	dir := t.TempDir()
+	m := &labMirror{e: e, s: s, l: lab.G0b(), uas: []string{"ua-a", "ua-b"}, dir: dir, runID: "r1"}
+	live := func(ua string) string {
+		b, err := os.ReadFile(filepath.Join(dir, "live", ua, "steps.jsonl"))
+		if errors.Is(err, fs.ErrNotExist) {
+			return "none"
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if err := m.steps(t.Context()); err != nil {
+		t.Fatalf("steps() = %v", err)
+	}
+	if a, b := live("ua-a"), live("ua-b"); a != files["ua-a"] || b != "none" {
+		t.Errorf("steps() copied %q and %q, want ua-a's %q and none of ua-b", a, b, files["ua-a"])
+	}
+	files["ua-a"] += `{"id": "end"}` + "\n"
+	files["ua-b"] = `{"id": "answer"}` + "\n"
+	if err := m.steps(t.Context()); err != nil {
+		t.Fatalf("steps() again = %v", err)
+	}
+	if a, b := live("ua-a"), live("ua-b"); a != files["ua-a"] || b != files["ua-b"] {
+		t.Errorf("steps() again copied %q and %q, want %q and %q", a, b, files["ua-a"], files["ua-b"])
+	}
+	fail = "ua-b"
+	if err := m.steps(t.Context()); err == nil || !strings.Contains(err.Error(), "reading ua-b's steps") {
+		t.Errorf("steps() with ua-b's VM not answering = %v, want an error naming ua-b", err)
 	}
 }
