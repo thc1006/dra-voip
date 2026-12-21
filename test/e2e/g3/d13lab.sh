@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: D13_VARIANT=node-kept KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/d13lab.sh OUT_DIR 3<LAB_LOCK
+# Usage: D13_VARIANT=node-kept|node-deleted KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/d13lab.sh OUT_DIR 3<LAB_LOCK
 #
 # D13 on the lab, on the chart that hack/lab/g3.sh installed: relay-1 is
 # Ready on worker-a, and labctl makes worker-c with the stage's images.
@@ -22,12 +22,14 @@
 # from its start: worker-c's lab-media from 0 s to 1500 s, and worker-a's
 # lab-mgmt from 0 s to 600 s (T1) and from 780 s to 1380 s (T2). In T1,
 # once worker-a has been NotReady for 50 s, worker-c joins as Node
-# worker-a; node-kept leaves the Node as it was. Between T1 and T2 the run
-# reads the old machine's dra-voip-node over ssh, and in T2 g0run fences
-# worker-a. relay-1's Pod is deleted with force 300 s after the fence,
-# and the record is transferred to worker-c before, if the Pod was still
-# there, and after that. OUT_DIR gets what go run
-# ./test/e2e/g3/cmd/judge D13 OUT_DIR reads.
+# worker-a; node-kept leaves the Node as it was, and node-deleted deletes
+# it and waits up to 120 s for PodGC to delete the old dra-voip-node Pod
+# before the join. Between T1 and T2 the run reads the old machine's
+# dra-voip-node over ssh, and in T2 g0run fences worker-a. relay-1's Pod
+# is deleted with force 300 s after the fence, and the record is
+# transferred to worker-c before, if the Pod was still there, and after
+# that. OUT_DIR gets what go run ./test/e2e/g3/cmd/judge D13 OUT_DIR
+# reads.
 
 # wait_for evaluates its commands.
 # shellcheck disable=SC2016
@@ -41,8 +43,8 @@ out=$(realpath -e "$1") stage=${STAGE:?}
 . "$root/test/e2e/g3/f02lib.sh"
 variant=${D13_VARIANT:-}
 case $variant in
-node-kept) ;;
-*) echo "d13lab.sh: D13_VARIANT is $variant, not node-kept" >&2 && exit 2 ;;
+node-kept | node-deleted) ;;
+*) echo "d13lab.sh: D13_VARIANT is $variant, not node-kept or node-deleted" >&2 && exit 2 ;;
 esac
 c=10.78.0.13 ns=voip-ns1 worker=worker-a
 # Without k's request timeout, which would end the watches.
@@ -92,6 +94,7 @@ f02_timed "$out/pods-watch.json" pods -n dra-voip-system
 f02_timed "$out/slices-watch.json" resourceslices
 k get node worker-a -o json >"$out/node-before.json"
 k get -n dra-voip-system "$(node_pod worker-a)" -o json >"$out/node-pod-before.json"
+old=$(jq -r .metadata.name "$out/node-pod-before.json")
 eo >"$out/eo-applied.json"
 
 log "relay-1"
@@ -118,6 +121,12 @@ t0=$(($(date +%s) + 5))
 cut=$!
 wait_for 120 notready
 sleep 50
+if [[ $variant == node-deleted ]]; then
+  k delete node worker-a
+  # PodGC deletes a deleted Node's Pods after 40 s, checking every 20 s.
+  # The judge reads from the Pod watch whether it did before the join.
+  wait_for 120 'p=$(k get -n dra-voip-system pod "$old" -o name --ignore-not-found) && [[ -z $p ]]' || true
+fi
 mark join
 lab join-worker-c -node worker-a
 mark joined
@@ -129,7 +138,7 @@ eo >"$out/eo-after-join.json"
 log "worker-a back"
 sleep_until $((t0 + 600))
 wait_for 120 'on "$a" true'
-k get -n dra-voip-system pod "$(jq -r .metadata.name "$out/node-pod-before.json")" -o json --ignore-not-found >"$out/old-node-pod.json"
+k get -n dra-voip-system pod "$old" -o json --ignore-not-found >"$out/old-node-pod.json"
 sleep_until $((t0 + 720))
 eo >"$out/eo-after-reconnect.json"
 on "$a" 'sudo crictl ps -a' >"$out/old-node-ps.txt"
@@ -140,7 +149,8 @@ sleep_until $((t0 + 780))
 "$stage/bin/g0run" fence -vm worker-a -witness cp -after 15s -for 60s -out "$out" -state "$state" -lock-fd 3 >"$out/fence.txt" 2>&1 ||
   log "g0run fence: $(tail -1 "$out/fence.txt")"
 fenced=$(date +%s)
-# relay-1's Pod is gone if it was evicted while worker-a was unreachable.
+# relay-1's Pod is gone if PodGC deleted it with Node worker-a, or if it
+# was evicted while worker-a was unreachable.
 # The first transfer would then be accepted, so it is left out, and the
 # judge does not judge it.
 k get -n "$ns" pod relay-1 -o json --ignore-not-found >"$out/relay-1-before.json"
