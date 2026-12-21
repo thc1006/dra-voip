@@ -89,10 +89,10 @@ type ngCheck struct {
 	err, void error
 }
 
-// kamailioRequests returns the NG requests for call callID that Kamailio,
+// KamailioRequests returns the NG requests for call callID that Kamailio,
 // at kamailio, sent to the gate at gate in udps, once each: Kamailio
 // sends a request again under the same cookie.
-func kamailioRequests(udps []capture.UDP, kamailio netip.Addr, gate netip.AddrPort, callID string) ([]ngstream.Message, error) {
+func KamailioRequests(udps []capture.UDP, kamailio netip.Addr, gate netip.AddrPort, callID string) ([]ngstream.Message, error) {
 	var reqs []ngstream.Message
 	for _, u := range udps {
 		if u.Src.Addr() != kamailio || u.Dst != gate {
@@ -266,7 +266,7 @@ func ng01Checks(call string, r runjson.Run, eos []v1alpha1.EndpointOwnership) (c
 		var udps []capture.UDP
 		udps, _, unknown = capture.ReadUDP(filepath.Join(call, "capture", "bridge.pcap"))
 		if unknown == nil {
-			reqs, unknown = kamailioRequests(udps, t.Kamailio.IP, netip.MustParseAddrPort(pick), offer["call-id"])
+			reqs, unknown = KamailioRequests(udps, t.Kamailio.IP, netip.MustParseAddrPort(pick), offer["call-id"])
 		}
 	}
 	if unknown == nil {
