@@ -1,0 +1,180 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package m04
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+func TestVerdict(t *testing.T) {
+	failed := Check{"m04-kept", errors.New("endpoint.json changed")}
+	void := Check{"m04-new-call", fmt.Errorf("none of 4 new calls went to block 2: %w", ErrVoid)}
+	passed := Check{"m04-media", nil}
+	for _, tc := range []struct {
+		name    string
+		pre     error
+		checks  []Check
+		want    Result
+		reasons []string
+	}{
+		{name: "passes", checks: []Check{passed, {"m04-witness", nil}}, want: Pass},
+		{name: "precondition", pre: errors.New("call A ended"), checks: []Check{failed}, want: Invalid,
+			reasons: []string{"m04-precondition: call A ended"}},
+		{name: "void", checks: []Check{passed, void}, want: Invalid, reasons: []string{"m04-new-call: none of 4 new calls went to block 2: void"}},
+		{name: "a failure beats a void", checks: []Check{void, failed, passed}, want: Fail, reasons: []string{"m04-kept: endpoint.json changed"}},
+	} {
+		got, reasons := Verdict(tc.pre, tc.checks)
+		if got != tc.want || !slices.Equal(reasons, tc.reasons) {
+			t.Errorf("%s: Verdict() = %s, %q; want %s, %q", tc.name, got, reasons, tc.want, tc.reasons)
+		}
+	}
+}
+
+func TestNewCall(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("testdata/newcall")); err != nil {
+		t.Fatal(err)
+	}
+	n1, n2 := filepath.Join(dir, "call-n1"), filepath.Join(dir, "call-n2")
+	record(t, n1, CallN)
+	record(t, n2, CallN)
+	offer := func(call string) []journal.Record {
+		return []journal.Record{{Kind: journal.Request, ID: "k", CallID: call}, {Kind: journal.Reply, ID: "k", CallID: call, Result: "ok"}}
+	}
+	block1 := v1alpha1.BlockEntry{Name: "b1", AdvertisedIP: "10.89.0.3", MediaFirst: 1100, MediaLast: 1355}
+	block2 := v1alpha1.BlockEntry{Name: "b2", AdvertisedIP: "10.89.0.3", MediaFirst: 1400, MediaLast: 1655}
+	relay3 := v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Block: "b2"}, Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}
+	pending, other := relay3, relay3
+	pending.Status.Node.Phase = "Starting"
+	other.Spec.Block = "b9"
+	for _, tc := range []struct {
+		name   string
+		calls  []string
+		relay3 v1alpha1.RelayEpoch
+		j1, j3 []journal.Record
+		want   string // in the error; "" for none
+		void   bool
+	}{
+		{name: "second call on block 2", calls: []string{n1, n2}, relay3: relay3, j1: offer("n1"), j3: offer("n2")},
+		{name: "no call on block 2", calls: []string{n1}, relay3: relay3, j1: offer("n1"), want: "none of 1 new calls", void: true},
+		{name: "on block 2 by the journal, not by the SDP", calls: []string{n1}, relay3: relay3, j3: offer("n1"),
+			want: "not in block b2"},
+		{name: "a call on block 1 out of block 1", calls: []string{n2}, relay3: relay3, j1: offer("n2"), want: "not in block b1"},
+		{name: "in no journal", calls: []string{n1}, relay3: relay3, want: "neither relay-1's nor relay-3's journal"},
+		{name: "relay-3 on another block", calls: []string{n2}, relay3: other, j3: offer("n2"), want: "on block b9"},
+		{name: "relay-3 not Registrable", calls: []string{n2}, relay3: pending, j3: offer("n2"), want: `"Starting", want b2 and Registrable`},
+	} {
+		err := NewCall(tc.calls, tc.relay3, tc.j1, tc.j3, block1, block2)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || errors.Is(err, ErrVoid) != tc.void {
+			t.Errorf("%s: NewCall() = %v, want %q, void %v", tc.name, err, tc.want, tc.void)
+		}
+	}
+}
+
+// The run in testdata/run, a kind run judged PASS: the Call-IDs of call A
+// and of call N1, and block 2.
+const (
+	runA, runN1 = "WV-m9PpMV.aRi6AJvRFLKYTg4nRztAoh", "IjZl5tN7sVnsecAnBo2Ko9kkLH9-RsuB"
+	runBlock2   = "ep-07a36548a47372911d23e6c6"
+)
+
+// fullRun copies testdata/run to a new directory and adds what is too
+// large to keep there: the relays' journals with the offers of call A
+// and call N1 answered ok, and the calls' recordings.
+func fullRun(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("testdata/run")); err != nil {
+		t.Fatal(err)
+	}
+	offers(t, filepath.Join(dir, "ng-relay-1.journal"), runA)
+	offers(t, filepath.Join(dir, "ng-relay-3.journal"), runN1)
+	record(t, filepath.Join(dir, "call-a"), CallA)
+	record(t, filepath.Join(dir, "call-n1"), CallN)
+	return dir
+}
+
+func TestMedia(t *testing.T) {
+	dir := fullRun(t)
+	r, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	av, _ := r.Available(runBlock2)
+	b, err := os.ReadFile(filepath.Join(dir, "counts.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts, err := g2.ReadCounts(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// silent makes seconds 60 and 61 of what ua-b recorded silent.
+	silent := func(t *testing.T) {
+		rec := filepath.Join(dir, "call-a", CallA.Callee, "out", filepath.Base(g0a.RecFile))
+		info, s, err := wav.Read(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rate := int(info.SampleRate)
+		clear(s[60*rate : 62*rate])
+		if err := wav.Write(rec, info.SampleRate, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flat := slices.Clone(counts)
+	for i := range flat {
+		if c := flat[i]; c.At.After(r.Add) && c.At.Before(av) {
+			flat[i].Packets = flat[i-1].Packets
+		}
+	}
+	early := slices.DeleteFunc(slices.Clone(counts), func(c g2.Count) bool { return c.At.After(av.Add(5 * time.Second)) })
+	late := slices.DeleteFunc(slices.Clone(counts), func(c g2.Count) bool { return c.At.Before(r.Add) })
+	for _, tc := range []struct {
+		name   string
+		counts []g2.Count
+		before func(t *testing.T)
+		want   string // in the error; "" for none
+	}{
+		{name: "passes", counts: counts},
+		{name: "counts stop rising in the step", counts: flat, want: "packets a second"},
+		{name: "counts end before 10 s after Available", counts: early, want: "no counts"},
+		{name: "counts start after the addition", counts: late, want: "no counts"},
+		{name: "ua-b hears a gap", counts: counts, before: silent, want: "ua-b does not hear ua-a throughout"},
+	} {
+		if tc.before != nil {
+			tc.before(t)
+		}
+		if err := Media(filepath.Join(dir, "call-a"), tc.counts, r.Add, av); tc.want == "" && err != nil ||
+			tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: Media() = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}

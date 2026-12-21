@@ -1,0 +1,25 @@
+{
+  "apiVersion": "dra.voip/v1alpha1",
+  "kind": "RelayEpoch",
+  "metadata": {
+    "creationTimestamp": "2026-12-20T19:28:43Z",
+    "generation": 1,
+    "name": "re-e6151121218891a1a9d35e94e96d986a89ca6e6f",
+    "resourceVersion": "1394",
+    "uid": "588b8b1c-5479-44a0-8fd8-73d92f31882c"
+  },
+  "spec": {
+    "block": "ep-902432758676033840c9ab3f",
+    "claimUID": "26424636-344e-4ab0-a239-fc1f8c6aacfe",
+    "epoch": "b983f2272c889d807e8b99f14fa59c14",
+    "incarnation": 1,
+    "node": "dravoip-g1-g2-m04-worker",
+    "podUID": "b45342ed-af1d-475a-9887-47b45150f295",
+    "setID": 326229
+  },
+  "status": {
+    "node": {
+      "phase": "Registrable"
+    }
+  }
+}
