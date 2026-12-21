@@ -35,8 +35,8 @@ import (
 // phases are a RelayEpoch's phases in the order dra-voip-node writes them.
 var phases = []string{"Starting", "Serving", "Registrable", "Draining", "DrainComplete", "Quarantined", "Ended"}
 
-// drainedLine is what voip-relay logs once ReportDrainComplete is answered.
-var drainedLine = regexp.MustCompile(`^time=(\S+) level=INFO msg=drained epoch=(\S+) seq=(\d+)$`)
+// DrainedLine is what voip-relay logs once ReportDrainComplete is answered.
+var DrainedLine = regexp.MustCompile(`^time=(\S+) level=INFO msg=drained epoch=(\S+) seq=(\d+)$`)
 
 // Ordered returns an error unless re's relay ended its drain in order:
 // seal, the journal's seal of re's epoch, is in relayLog with the
@@ -48,7 +48,7 @@ func Ordered(re v1alpha1.RelayEpoch, seal journal.Record, relayLog []byte, recor
 	var errs []error
 	var reported time.Time
 	for line := range bytes.Lines(relayLog) {
-		m := drainedLine.FindSubmatch(bytes.TrimSpace(line))
+		m := DrainedLine.FindSubmatch(bytes.TrimSpace(line))
 		if m == nil || string(m[2]) != re.Spec.Epoch {
 			continue
 		}
