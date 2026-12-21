@@ -42,7 +42,7 @@ pinned() { (source "$script" && echo "${!1}"); }
 base=$(pinned base) image=$(pinned image) commit=$(pinned commit)
 tarball=kubernetes-server-linux-amd64.tar.gz archive=kind-node-v1.38.0.tar
 export FAKE_KIND=v0.33.0 FAKE_COMMIT=$commit FAKE_FAIL='' FAKE_SUMS='' FAKE_PULL_FAILS=0
-export FAKE_IMAGE=$image FAKE_TAGGED='' XDG_CACHE_HOME=$tmp/cache
+export FAKE_IMAGE=$image FAKE_TAGGED='' XDG_CACHE_HOME=$tmp/cache RUNNER_TEMP=''
 host=$tmp/cache/dra-voip/kind-node/v1.38.0
 export FAKE_PULL_ERROR='Requesting bearer token: invalid status code from registry 504 (Gateway Timeout)'
 export FAKE_REPO_DIGEST=docker.io/kindest/base@${base#*@}
@@ -315,6 +315,12 @@ check "existing tag waits for the host's lock" test ! -e "$tmp/out/node-image.js
 touch "$tmp/release"
 wait "$holder" "$linker"
 check "existing tag links the host's record once the lock is free" test "$tmp/out/node-image.json" -ef "$host/node-image.json"
+
+rm -rf "$tmp/cache"
+FAKE_SUMS=1 RUNNER_TEMP=$tmp/runner run
+check "CI build succeeds" test "$rc" -eq 0
+check "CI build keeps its record in RUNNER_TEMP" test "$tmp/out/node-image.json" -ef "$tmp/runner/dra-voip/kind-node/v1.38.0/node-image.json"
+check "CI build keeps nothing in XDG_CACHE_HOME" test ! -e "$tmp/cache"
 
 FAKE_SUMS=1 FAKE_FAIL=build run
 refused "failed build" "kind build failed"
