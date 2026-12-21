@@ -17,7 +17,8 @@
 # Usage: [GATEFAULT_CASE=CASE [GATEFAULT_ARM=0] [GATEFAULT_VARIANT=V]] test/e2e/g2/gatefault.sh OUT_DIR
 #
 # The gate fault cases of docs/cases/g2.md on the kind cluster of the
-# path case, with rootless podman. R, relay-3 on the first worker, runs a
+# path case, with rootless podman; gatefault-lab.sh runs its run_case on
+# the lab. R, relay-3 on the first worker, runs a
 # voip-relay faults image that gatefault-image.sh builds; relay-1 is
 # drained first, so R and relay-2 on the second worker are Kamailio's
 # candidates. The driver captures R's gate and RTPengine's port, writes
@@ -48,7 +49,7 @@ set -o errexit -o nounset -o pipefail
 
 # shellcheck source=test/e2e/g2/workerdrv.sh
 source "$(dirname "${BASH_SOURCE[0]}")/workerdrv.sh"
-case_id=${GATEFAULT_CASE:-} arm=${GATEFAULT_ARM:-1}
+case_id=${GATEFAULT_CASE:-} arm=${GATEFAULT_ARM:-1} r_pod=relay-3
 # X's call: path's -uas and -call, and the last bytes of its UAs' addresses.
 x_call=(-uas 2 -call path) x_hosts=(221 222) a_call='' placing_a=''
 if [[ $case_id == M10 ]]; then
@@ -74,16 +75,23 @@ capture() {
   # shellcheck disable=SC2016 # expanded by sh
   bg podman unshare sh -c 'echo $$ >"$1"; p=$2 i=$3; shift 3; exec nsenter -t "$p" -n tcpdump -i "$i" -l -U --immediate-mode -s 0 "$@"' _ \
     "$out/$1.pid" "$("$runtime" inspect --format '{{.State.Pid}}' "$worker")" "$2" "${@:3}" >"$out/$1" 2>"$out/$1.stderr"
-  at_exit "[[ ! -s '$out/$1.pid' ]] || kill -INT \$(<'$out/$1.pid') 2>/dev/null || true"
+  at_exit "capture_kill $1"
   await 10 "capture $1" grep -q "listening on" "$out/$1.stderr"
 }
 
-# capture_stop NAME stops capture NAME with SIGINT, which tcpdump
-# answers with its counts; podman unshare's own kill would be refused.
-capture_stop() {
+# capture_kill NAME sends capture NAME's tcpdump SIGINT, which it answers
+# with its counts, and forgets its PID; podman unshare's own kill would be
+# refused.
+capture_kill() {
+  [[ -s $out/$1.pid ]] || return 0
   kill -INT "$(<"$out/$1.pid")" 2>/dev/null || true
-  await 10 "the end of capture $1" grep -q "packets captured" "$out/$1.stderr"
   rm "$out/$1.pid"
+}
+
+# capture_stop NAME stops capture NAME and waits for its counts.
+capture_stop() {
+  capture_kill "$1"
+  await 10 "the end of capture $1" grep -q "packets captured" "$out/$1.stderr"
 }
 
 # disarm releases every hold of faults.json, then removes it, so that no
@@ -115,22 +123,37 @@ landed() {
 # quarantined: R's relay container ended and its block has a
 # BlockQuarantine.
 quarantined() {
-  kc get -n "$ns" pod relay-3 -o json | jq -e 'any(.status.containerStatuses[]?; .name == "relay" and .state.terminated)' &&
+  kc get -n "$ns" pod "$r_pod" -o json | jq -e 'any(.status.containerStatuses[]?; .name == "relay" and .state.terminated)' &&
     kc get blockquarantines -o json | jq -e --arg n "$worker" --arg b "$(<"$out/r-block")" \
       'any(.items[]; .spec.node == $n and .spec.block == $b)'
 }
 
-# tainted: the first worker's slice has R's block Quarantined.
+# tainted: R's worker's slice has R's block Quarantined.
 tainted() {
-  slice "$worker" | jq -e -s --arg b "$(<"$out/r-block")" 'any(.[].spec.devices[]; .name == $b and
-    any(.taints[]?; .key == "dra.voip/state" and .value == "Quarantined"))'
+  kc get resourceslices -o json | jq -e --arg n "$worker" --arg b "$(<"$out/r-block")" 'any(.items[] | select(.spec.nodeName == $n) |
+    .spec.devices[]; .name == $b and any(.taints[]?; .key == "dra.voip/state" and .value == "Quarantined"))'
+}
+
+# relay NAME asks for relay NAME on R's worker, as demo.sh's add_relay
+# does on kind only, and waits for voip-controller to create its Pod.
+relay() {
+  jq -n --arg ns "$ns" --arg name "$1" --arg node "$worker" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay",
+    metadata: {name: $name, namespace: $ns}, spec: {nodeNames: [$node]}}' | kc create -f - >/dev/null
+  await 60 "Pod $1 from voip-controller" kc get -n "$ns" pod "$1"
+}
+
+# waiting NAME: relay NAME's Pod has no node, and the scheduler found that
+# no worker can allocate its claim.
+waiting() {
+  kc get -n "$ns" pod "$1" -o json | jq -e '.spec.nodeName == null and any(.status.conditions[]?;
+    .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))'
 }
 
 # kept, as M16 has it and NG05 takes it, waits up to 120 s for R's end
 # and quarantine, a bound the judge fails, not the driver, and up to 30 s
 # more for the slice's taint. The watches start from there. The reuse
-# check then takes the first worker's other block with relay-4 and
-# leaves relay-5 waiting for 180 s.
+# check then takes R's worker's other block with relay-4 and leaves
+# relay-5 waiting for 180 s.
 kept() {
   local end=$((SECONDS + 120))
   until quarantined >/dev/null 2>&1 || ((SECONDS >= end)); do sleep 2; done
@@ -138,10 +161,10 @@ kept() {
   until tainted >/dev/null 2>&1 || ((SECONDS >= end)); do sleep 2; done
   watch_to slices-watch.json resourceslices
   watch_to claims-watch.json resourceclaims -A
-  add_relay "$ns" relay-4 "$worker"
+  relay relay-4
   kc wait -n "$ns" --for=condition=Ready pod/relay-4 --timeout=300s || fail "relay-4 is not Ready"
-  add_relay "$ns" relay-5 "$worker"
-  await 60 "relay-5 that no block is allocated to" unschedulable "$ns" relay-5
+  relay relay-5
+  await 60 "relay-5 that no block is allocated to" waiting relay-5
   relays+=("$ns relay-4" "$ns relay-5")
   sleep 180
   end_watches
@@ -158,8 +181,8 @@ start_helper() {
     point=$(jq -r '.[0].point' "$out/faults.json") file=$(jq -r '.[0].file | sub(".*/"; "")' "$out/faults.json")
     point2=$(jq -r '.[1].point // empty' "$out/faults.json") file2=$(jq -r '.[1].file // empty | sub(".*/"; "")' "$out/faults.json")
   fi
-  sandbox=$(node_sh "$worker" "crictl pods --name relay-3 --namespace $ns --state ready -q")
-  [[ -n $sandbox ]] || fail "no ready pod sandbox of relay-3"
+  sandbox=$(node_sh "$worker" "crictl pods --name $r_pod --namespace $ns --state ready -q")
+  [[ -n $sandbox ]] || fail "no ready pod sandbox of $r_pod"
   bg node_sh "$worker" "$procs
 set -- /var/lib/dra-voip/journal/$uid $sandbox '$point' '$file' '${1:-}' '${2:-}' '${3:-}' '$point2' '$file2'
 $helper" >"$out/hold.log" 2>"$out/hold.stderr"
@@ -228,7 +251,7 @@ m10_drain() {
 }
 
 # r_log prints the path of R's container log on its node.
-r_log() { echo "/var/log/pods/${ns}_relay-3_$(kc get -n "$ns" pod relay-3 -o jsonpath='{.metadata.uid}')/relay/0.log"; }
+r_log() { echo "/var/log/pods/${ns}_${r_pod}_$(kc get -n "$ns" pod "$r_pod" -o jsonpath='{.metadata.uid}')/relay/0.log"; }
 
 # m11_drain keeps R's Pod and RTPengine's argv, then deletes the Pod.
 m11_drain() {
@@ -240,151 +263,172 @@ p=\$(procs $sandbox | awk '\$3 == \"rtpengine\" {print \$1; exit}') && tr '\\0' 
   kc delete -n "$ns" pod relay-3 --wait=false >/dev/null
 }
 
+# kind_r builds the faults image, sets relay.image to it, drains relay-1
+# and starts R as relay-3 on the first worker.
+kind_r() {
+  local release faults ref uid1
+  step "the faults image"
+  release=$(jq -r .image "$root/_output/images/voip-relay.json")
+  faults=$("$here/gatefault-image.sh" "$release" "$out/image-build")
+  ref=$("$root/hack/kind/cluster.sh" load "$name" "$faults")
+  echo "${ref#*@}" >"$out/image/digest"
+  git -C "$root" rev-parse HEAD >"$out/commit"
+  "$helm" upgrade dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" \
+    --namespace dra-voip-system --reuse-values --wait --set "relay.image=$ref" >"$out/helm-faults.txt"
+  local c
+  c=$("$runtime" create "$faults")
+  "$runtime" cp "$c:/usr/local/bin/voip-relay" "$out/image/voip-relay"
+  "$runtime" cp "$c:/usr/share/dra-voip/build-inputs/sbom.txt" "$out/image/sbom.txt"
+  "$runtime" rm "$c" >/dev/null
+
+  step "R, after relay-1 drained"
+  uid1=$(claim "$ns" relay-1 | jq -r .metadata.uid)
+  drain "$ns" relay-1
+  await 180 "Ended RelayEpoch of relay-1" relay_ended "$uid1"
+  add_relay "$ns" relay-3 "$worker"
+  kc wait -n "$ns" --for=condition=Ready pod/relay-3 --timeout=300s || fail "relay-3 is not Ready"
+  await 120 "candidate set of relay-3 in Kamailio" candidate "$(claim "$ns" relay-3 | jq -r .metadata.uid)"
+  relays+=("$ns relay-3")
+}
+
+# x_start I places try I of call X, writing OUT_DIR/x-I.
+x_start() {
+  fresh_neighbors "x-$1" "${x_hosts[@]}"
+  path call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" "${x_call[@]}" -duration 10s -out "$out/x-$1"
+}
+
+# run_case runs the case on R, from its files to the verdict.
+run_case() {
+  claim_name=$(kc get -n "$ns" pod "$r_pod" -o jsonpath='{.status.resourceClaimStatuses[0].resourceClaimName}')
+  kc get -n "$ns" resourceclaim "$claim_name" -o json >"$out/r-claim.json"
+  uid=$(jq -r .metadata.uid "$out/r-claim.json")
+  bg kc_watch logs -f -n "$ns" "$r_pod" -c relay >"$out/relay-R.log"
+  jq -r '.status.allocation.devices.results[0].device' "$out/r-claim.json" >"$out/r-block"
+  kc get resourceslices -o json | jq --arg n "$worker" --arg d "$(<"$out/r-block")" \
+    'first(.items[] | select(.spec.nodeName == $n) | .spec.devices[] | select(.name == $d)) | .attributes' >"$out/r-attributes.json"
+  gate=$(jq .gateIngressPort.int "$out/r-attributes.json") backend=$(jq .relayBackendPort.int "$out/r-attributes.json")
+  echo "$backend" >"$out/backend-port"
+
+  step "the leak check and the captures"
+  for w in "$worker" "$worker2"; do
+    node_sh "$w" 'for f in /var/lib/dra-voip/journal/*/faults.json; do [[ ! -e $f ]] || echo "'"$w"' $f"; done'
+  done >"$out/leaked-faults"
+  capture backend.pcap lo -w - tcp port "$backend"
+  capture gate.pcap any -w - udp port "$gate"
+  capture gate-live.txt any -A udp port "$gate"
+
+  [[ $case_id != M10 ]] || m10_a
+
+  if [[ -n $case_id && $arm != 0 ]]; then
+    step "arming R for $case_id"
+    gatefault faults "$case_id" >"$out/faults.json"
+    at_exit disarm
+    r_sh "printf %s $(printf %q "$(<"$out/faults.json")") >\$d/faults.json.tmp && chown --reference=\$d \$d/faults.json.tmp &&
+      chmod 0600 \$d/faults.json.tmp && mv \$d/faults.json.tmp \$d/faults.json"
+  fi
+
+  case $case_id in
+  M10)
+    if [[ -s $out/faults.json ]]; then
+      start_helper "" drain "$(r_log)"
+    else
+      : >"$out/hold.log"
+    fi
+    ;;
+  M11)
+    if [[ -s $out/faults.json ]]; then
+      start_helper "" race "$(r_log)"
+      m11_drain
+      await 30 "the hold of R's drain" r_sh 'grep -qx "drain/before-close pause" $d/fault-hits.log'
+    else
+      : >"$out/hold.log"
+    fi
+    ;;
+  NG05) start_helper ;;
+  M17)
+    start_helper "$backend"
+    squatter
+    ;;
+  esac
+
+  step "call X until it lands on R"
+  x=
+  for i in {1..8}; do
+    x_start "$i" >"$out/x-$i.log" 2>&1 &
+    placing=("$!")
+    until landed || ! kill -0 "${placing[0]}" 2>/dev/null; do sleep 0.2; done
+    landed && break
+    wait "${placing[0]}" || true
+    placing=()
+  done
+  [[ -n $x ]] || fail "call X did not land on R in 8 tries"
+  echo "$x" >"$out/x-call-id"
+  if [[ -s $out/faults.json ]]; then
+    await 30 "the fault's hit" r_sh "grep -q '$(jq -r '.[-1].point' "$out/faults.json")' \$d/fault-hits.log"
+  fi
+  [[ $case_id != M10 ]] || m10_drain
+  # Kamailio stops offering a draining R, so M11's control drains it after X.
+  [[ $case_id != M11 || -s $out/faults.json ]] || m11_drain
+  wait "${placing[0]}" || true
+  placing=()
+  case $case_id in
+  M10)
+    step "M10: the end of call A and of R's epoch"
+    wait "$placing_a" || true
+    placing_a=''
+    await 300 "Ended RelayEpoch of relay-3" relay_ended "$uid"
+    ;;
+  M11)
+    step "M11: the end of R's epoch"
+    await 300 "Ended RelayEpoch of relay-3" relay_ended "$uid"
+    ;;
+  M16)
+    step "M16: R's end, its quarantine and the reuse check"
+    kept
+    ;;
+  NG05)
+    step "NG05: RTPengine killed while X's offer is held, R's end and the reuse check"
+    if [[ ! -s $out/faults.json ]]; then
+      await 30 "RTPengine's reply to X" answered
+      r_sh 'touch $d/kill'
+    fi
+    kept
+    ;;
+  M17)
+    step "M17: RTPengine killed and its port taken while X's offer is held, R's end and the reuse check"
+    if [[ ! -s $out/faults.json ]]; then
+      await 30 "RTPengine's reply to X" answered
+      r_sh 'touch $d/kill'
+    fi
+    kept
+    samples_stop "$worker" squatter.log
+    r_sh 'cat $d/ss-backend-squat.txt' >"$out/ss-backend-squat.txt"
+    ;;
+  esac
+
+  step "what the run left"
+  capture_stop backend.pcap
+  capture_stop gate.pcap
+  capture_stop gate-live.txt
+  disarm
+  r_sh 'cat $d/fault-hits.log 2>/dev/null; rm -f $d/fault-hits.log $d/release-* $d/kill $d/gone $d/ss-backend-squat.txt' >"$out/fault-hits.log"
+  r_sh 'cat $d/ng.journal' >"$out/ng.journal"
+  # M10's sigterm variant deleted R's Pod; m10_drain kept it.
+  if kc get -n "$ns" pod "$r_pod" -o json >"$out/relay-pod-end.json"; then mv "$out/relay-pod-end.json" "$out/relay-pod.json"; fi
+  sed -n '/msg="holding an epoch"/{s/.* epoch=\([0-9a-f]*\).*/\1/p;q}' "$out/relay-R.log" >"$out/r-epoch"
+  kc get blockquarantines -o json >"$out/quarantines.json"
+  node_log "$worker" >"$out/node.log"
+  if [[ -n $case_id ]]; then
+    # A control run must be INVALID.
+    gatefault judge "$case_id" "$out" | tee "$out/verdict.txt" || ((arm == 0))
+  fi
+  step "done"
+}
+
 # A test that sources this file gets the functions and no run.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
 drv_up
-step "the faults image"
-release=$(jq -r .image "$root/_output/images/voip-relay.json")
-faults=$("$here/gatefault-image.sh" "$release" "$out/image-build")
-ref=$("$root/hack/kind/cluster.sh" load "$name" "$faults")
 mkdir -p "$out/image"
-echo "${ref#*@}" >"$out/image/digest"
-git -C "$root" rev-parse HEAD >"$out/commit"
-"$helm" upgrade dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" \
-  --namespace dra-voip-system --reuse-values --wait --set "relay.image=$ref" >"$out/helm-faults.txt"
-
-step "R, after relay-1 drained"
-uid1=$(claim "$ns" relay-1 | jq -r .metadata.uid)
-drain "$ns" relay-1
-await 180 "Ended RelayEpoch of relay-1" relay_ended "$uid1"
-add_relay "$ns" relay-3 "$worker"
-kc wait -n "$ns" --for=condition=Ready pod/relay-3 --timeout=300s || fail "relay-3 is not Ready"
-uid=$(claim "$ns" relay-3 | jq -r .metadata.uid)
-await 120 "candidate set of relay-3 in Kamailio" candidate "$uid"
-relays+=("$ns relay-3")
-bg kc logs -f -n "$ns" relay-3 -c relay >"$out/relay-R.log"
-claim "$ns" relay-3 | jq -r '.status.allocation.devices.results[0].device' >"$out/r-block"
-slice "$worker" | jq -s --arg d "$(<"$out/r-block")" 'first(.[].spec.devices[] | select(.name == $d)) | .attributes' >"$out/r-attributes.json"
-gate=$(jq .gateIngressPort.int "$out/r-attributes.json") backend=$(jq .relayBackendPort.int "$out/r-attributes.json")
-echo "$backend" >"$out/backend-port"
-
-step "the leak check and the captures"
-for w in "$worker" "$worker2"; do
-  node_sh "$w" 'for f in /var/lib/dra-voip/journal/*/faults.json; do [[ ! -e $f ]] || echo "'"$w"' $f"; done'
-done >"$out/leaked-faults"
-capture backend.pcap lo -w - tcp port "$backend"
-capture gate.pcap any -w - udp port "$gate"
-capture gate-live.txt any -A udp port "$gate"
-
-[[ $case_id != M10 ]] || m10_a
-
-if [[ -n $case_id && $arm != 0 ]]; then
-  step "arming R for $case_id"
-  gatefault faults "$case_id" >"$out/faults.json"
-  at_exit disarm
-  r_sh "printf %s $(printf %q "$(<"$out/faults.json")") >\$d/faults.json.tmp && chown --reference=\$d \$d/faults.json.tmp &&
-    chmod 0600 \$d/faults.json.tmp && mv \$d/faults.json.tmp \$d/faults.json"
-fi
-
-case $case_id in
-M10)
-  if [[ -s $out/faults.json ]]; then
-    start_helper "" drain "$(r_log)"
-  else
-    : >"$out/hold.log"
-  fi
-  ;;
-M11)
-  if [[ -s $out/faults.json ]]; then
-    start_helper "" race "$(r_log)"
-    m11_drain
-    await 30 "the hold of R's drain" r_sh 'grep -qx "drain/before-close pause" $d/fault-hits.log'
-  else
-    : >"$out/hold.log"
-  fi
-  ;;
-NG05) start_helper ;;
-M17)
-  start_helper "$backend"
-  squatter
-  ;;
-esac
-
-step "call X until it lands on R"
-x=
-for i in {1..8}; do
-  fresh_neighbors "x-$i" "${x_hosts[@]}"
-  path call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" "${x_call[@]}" -duration 10s -out "$out/x-$i" >"$out/x-$i.log" 2>&1 &
-  placing=("$!")
-  until landed || ! kill -0 "${placing[0]}" 2>/dev/null; do sleep 0.2; done
-  landed && break
-  wait "${placing[0]}" || true
-  placing=()
-done
-[[ -n $x ]] || fail "call X did not land on R in 8 tries"
-echo "$x" >"$out/x-call-id"
-if [[ -s $out/faults.json ]]; then
-  await 30 "the fault's hit" r_sh "grep -q '$(jq -r '.[-1].point' "$out/faults.json")' \$d/fault-hits.log"
-fi
-[[ $case_id != M10 ]] || m10_drain
-# Kamailio stops offering a draining R, so M11's control drains it after X.
-[[ $case_id != M11 || -s $out/faults.json ]] || m11_drain
-wait "${placing[0]}" || true
-placing=()
-case $case_id in
-M10)
-  step "M10: the end of call A and of R's epoch"
-  wait "$placing_a" || true
-  placing_a=''
-  await 300 "Ended RelayEpoch of relay-3" relay_ended "$uid"
-  ;;
-M11)
-  step "M11: the end of R's epoch"
-  await 300 "Ended RelayEpoch of relay-3" relay_ended "$uid"
-  ;;
-M16)
-  step "M16: R's end, its quarantine and the reuse check"
-  kept
-  ;;
-NG05)
-  step "NG05: RTPengine killed while X's offer is held, R's end and the reuse check"
-  if [[ ! -s $out/faults.json ]]; then
-    await 30 "RTPengine's reply to X" answered
-    r_sh 'touch $d/kill'
-  fi
-  kept
-  ;;
-M17)
-  step "M17: RTPengine killed and its port taken while X's offer is held, R's end and the reuse check"
-  if [[ ! -s $out/faults.json ]]; then
-    await 30 "RTPengine's reply to X" answered
-    r_sh 'touch $d/kill'
-  fi
-  kept
-  samples_stop "$worker" squatter.log
-  r_sh 'cat $d/ss-backend-squat.txt' >"$out/ss-backend-squat.txt"
-  ;;
-esac
-
-step "what the run left"
-capture_stop backend.pcap
-capture_stop gate.pcap
-capture_stop gate-live.txt
-disarm
-r_sh 'cat $d/fault-hits.log 2>/dev/null; rm -f $d/fault-hits.log $d/release-* $d/kill $d/gone $d/ss-backend-squat.txt' >"$out/fault-hits.log"
-r_sh 'cat $d/ng.journal' >"$out/ng.journal"
-# M10's sigterm variant deleted R's Pod; m10_drain kept it.
-if kc get -n "$ns" pod relay-3 -o json >"$out/relay-pod-end.json"; then mv "$out/relay-pod-end.json" "$out/relay-pod.json"; fi
-sed -n '/msg="holding an epoch"/{s/.* epoch=\([0-9a-f]*\).*/\1/p;q}' "$out/relay-R.log" >"$out/r-epoch"
-kc get blockquarantines -o json >"$out/quarantines.json"
-node_log "$worker" >"$out/node.log"
-c=$("$runtime" create "$faults")
-"$runtime" cp "$c:/usr/local/bin/voip-relay" "$out/image/voip-relay"
-"$runtime" cp "$c:/usr/share/dra-voip/build-inputs/sbom.txt" "$out/image/sbom.txt"
-"$runtime" rm "$c" >/dev/null
-if [[ -n $case_id ]]; then
-  # A control run must be INVALID.
-  gatefault judge "$case_id" "$out" | tee "$out/verdict.txt" || ((arm == 0))
-fi
-step "done"
+kind_r
+run_case
