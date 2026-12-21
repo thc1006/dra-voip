@@ -1072,6 +1072,23 @@ func TestLabDryRunX03(t *testing.T) {
 	}
 }
 
+// D08 runs on the lab on the G2 path, one block on each worker, with its
+// lab driver.
+func TestLabDryRunD08(t *testing.T) {
+	ev, state := t.TempDir(), t.TempDir()
+	var out bytes.Buffer
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "-seed=7", "D08"}
+	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
+		t.Fatalf("run(%q) = %d, want 0", args, got)
+	}
+	dir := filepath.Join(ev, "D08", "node-pod-deleted")
+	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 blocks=1 seed=7\n", "test/e2e/g3/d08lab.sh " + dir + "\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+		}
+	}
+}
+
 // A case that differs on the lab runs its lab variants with its lab
 // install, and all of them unless named.
 func TestLabDryRunLabCase(t *testing.T) {
