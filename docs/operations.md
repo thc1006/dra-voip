@@ -1,11 +1,12 @@
 # Maintenance, retirement and transfer
 
-This guide is for the administrator of a cluster that runs DRA VoIP. It gives five
+This guide is for the administrator of a cluster that runs DRA VoIP. It gives six
 procedures: retiring a block, transferring an address to a new machine, maintenance of
-a node with relays, an upgrade or a rollback of the chart, and the upgrade from a release
-that reads `voip-relays`. Each step says what to check after it and how to go on when it
-fails, also when the API server goes away halfway. [ARCHITECTURE.md](../ARCHITECTURE.md)
-explains the records and the states of a block that the steps change.
+a node with relays, stopping dra-voip-node on a node, an upgrade or a rollback of the
+chart, and the upgrade from a release that reads `voip-relays`. Each step says what to
+check after it and how to go on when it fails, also when the API server goes away
+halfway. [ARCHITECTURE.md](../ARCHITECTURE.md) explains the records and the states of a
+block that the steps change.
 
 The steps use `kubectl`, `jq` and [dra-voip-plan](../cmd/dra-voip-plan), built with
 `go build -o _output/bin/ ./cmd/dra-voip-plan`. dra-voip-plan reaches the cluster with
@@ -295,6 +296,55 @@ lost API server. A block that cools stays in Cooling, since its return to Availa
 written to the record first. `kubectl` steps fail and are run again once the API server
 answers. Wait for it before the reboot of step 4: after a boot, dra-voip-node registers
 with the kubelet only once it has read the records, and retries each round until then.
+
+## Stopping dra-voip-node on a node
+
+The kubelet unprepares a relay's claim through dra-voip-node after the relay's Pod has
+stopped. While dra-voip-node is down, that waits: the Pod is not marked as terminated, and
+its block stays held until dra-voip-node runs again
+([`doc.go`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/dynamic-resource-allocation/kubeletplugin/doc.go)
+L39 to L51). So dra-voip-node stops last on a node. `kubectl drain --ignore-daemonsets`
+keeps this order by itself, since it leaves dra-voip-node running. An upgrade or a
+rollback of the chart stops dra-voip-node one node at a time by default while its new Pod
+starts; on kind, with `witness.source` none, it left the relays running, as the next
+section says. `helm uninstall`, or a `node.nodeSelector` that no longer selects a node,
+stops it for good. A new `node.nodeSelector` changes the DaemonSet's Pod template, so it
+also replaces dra-voip-node on each node it keeps, as an upgrade does.
+Before `helm uninstall`, or a `node.nodeSelector` that drops a node:
+
+1. End the relays of each node it leaves, as steps 1 to 3 of
+   [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) say.
+2. On each of those nodes, check that the kubelet holds no prepared claim of `dra.voip`.
+
+   ```
+   kubectl get --raw /api/v1/nodes/<node>/proxy/metrics |
+     grep '^dra_resource_claims_in_use{driver_name="dra.voip"}'
+   ```
+
+   The kubelet prints the metric `dra_resource_claims_in_use` for a driver only while it
+   has a prepared claim of that driver, never with a count of 0
+   ([`claiminfo.go`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/cm/dra/claiminfo.go)
+   L368 to L383 and L459 to L469). Go on once the command prints nothing. If a line
+   stays after the relay Pods are gone, wait a minute: while dra-voip-node runs, the
+   kubelet unprepares the claims of Pods that are gone every 60 seconds
+   (`defaultReconcilePeriod` in
+   [`manager.go`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/cm/dra/manager.go)).
+   The command needs `get` on `nodes/proxy`, and fails while the API server is away; run
+   it again once it answers.
+3. Run `helm uninstall`, or upgrade with the new `node.nodeSelector` as step 1 of the
+   next section does. Check that no dra-voip-node Pod is left on each of those nodes and,
+   30 seconds later, that the blocks list above shows nothing for it. If a RelayDrain
+   request named the node, delete it, then uncordon the node. If the API server goes
+   away, the command fails; run it again once the API server answers.
+   *Not yet run from this guide.*
+
+Once no dra-voip-node of a node is connected to the kubelet, the kubelet deletes the
+node's `dra.voip` ResourceSlices 30 seconds later (`defaultWipingDelay` in
+[`manager.go`](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/kubelet/cm/dra/manager.go)).
+From then on no relay can get one of the node's blocks, and the blocks' `dra.voip/state`
+taints are gone with the slices, until dra-voip-node runs again and publishes them. An
+upgrade keeps the slices only when the new Pod registers within those 30 seconds, which
+is one reason to pull its image first.
 
 ## Upgrading and rolling back the chart
 
