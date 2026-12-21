@@ -250,17 +250,28 @@ answered() { grep -qF "[$x]: [control] Replying to 'offer'" "$out/relay-R.log"; 
 # m10_a places call A on R while R is the only candidate, then adds
 # relay-2 on the second worker.
 m10_a() {
-  path call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 4 -call active -out "$out/call-a" >"$out/call-a.log" 2>&1 &
-  placing_a=$!
-  at_exit a_stop
-  await 60 "relay-3's media of call A" carried "$ns" relay-3
+  a_start
   landed || fail "no offer of call A at R's gate"
   a_call=$x x=''
   echo "$a_call" >"$out/a-call-id"
+  r2_add
+  relays+=("$ns2 relay-2")
+}
+
+# a_start places call A and waits until R carries its media.
+a_start() {
+  path call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 4 -call active -out "$out/call-a" >"$out/call-a.log" 2>&1 &
+  placing_a=$!
+  at_exit a_stop
+  await 60 "$r_pod's media of call A" carried "$ns" "$r_pod"
+}
+
+# r2_add adds relay-2 on the second worker and waits until it is a
+# candidate.
+r2_add() {
   add_relay "$ns2" relay-2 "$worker2"
   kc wait -n "$ns2" --for=condition=Ready pod/relay-2 --timeout=300s || fail "relay-2 is not Ready"
   await 120 "candidate set of relay-2 in Kamailio" candidate "$(claim "$ns2" relay-2 | jq -r .metadata.uid)"
-  relays+=("$ns2 relay-2")
 }
 
 # a_stop stops call A's path call unless the run waited for it: path
@@ -278,16 +289,21 @@ kill_tree() {
   kill "$1" 2>/dev/null || true
 }
 
-# m10_drain drains R as GATEFAULT_VARIANT says; relay-1's RelayDrain goes
-# first, since the drain function names each RelayDrain path.
+# m10_drain drains R as GATEFAULT_VARIANT says.
 m10_drain() {
-  kc get -n "$ns" pod relay-3 -o json >"$out/relay-pod.json"
+  kc get -n "$ns" pod "$r_pod" -o json >"$out/relay-pod.json"
   if [[ $GATEFAULT_VARIANT == sigterm ]]; then
-    kc delete -n "$ns" pod relay-3 --wait=false >/dev/null
+    kc delete -n "$ns" pod "$r_pod" --wait=false >/dev/null
   else
-    kc delete relaydrain path >/dev/null
-    drain "$ns" relay-3 >/dev/null
+    r_drain
   fi
+}
+
+# r_drain drains R by a RelayDrain. relay-1's goes first, since the drain
+# function names each RelayDrain path.
+r_drain() {
+  kc delete relaydrain path >/dev/null
+  drain "$ns" "$r_pod" >/dev/null
 }
 
 # r_log prints the path of R's container log on its node.
@@ -296,11 +312,11 @@ r_log() { echo "/var/log/pods/${ns}_${r_pod}_$(kc get -n "$ns" pod "$r_pod" -o j
 # m11_drain keeps R's Pod and RTPengine's argv, then deletes the Pod.
 m11_drain() {
   local sandbox
-  kc get -n "$ns" pod relay-3 -o json >"$out/relay-pod.json"
-  sandbox=$(node_sh "$worker" "crictl pods --name relay-3 --namespace $ns --state ready -q")
+  kc get -n "$ns" pod "$r_pod" -o json >"$out/relay-pod.json"
+  sandbox=$(node_sh "$worker" "crictl pods --name $r_pod --namespace $ns --state ready -q")
   node_sh "$worker" "$procs
 p=\$(procs $sandbox | awk '\$3 == \"rtpengine\" {print \$1; exit}') && tr '\\0' ' ' </proc/\$p/cmdline" >"$out/rtpengine-argv"
-  kc delete -n "$ns" pod relay-3 --wait=false >/dev/null
+  kc delete -n "$ns" pod "$r_pod" --wait=false >/dev/null
 }
 
 # kind_r builds the faults image, sets relay.image to it, drains relay-1
@@ -443,11 +459,11 @@ run_case() {
     step "M10: the end of call A and of R's epoch"
     wait "$placing_a" || true
     placing_a=''
-    await 300 "Ended RelayEpoch of relay-3" relay_ended "$uid"
+    await 300 "Ended RelayEpoch of $r_pod" relay_ended "$uid"
     ;;
   M11)
     step "M11: the end of R's epoch"
-    await 300 "Ended RelayEpoch of relay-3" relay_ended "$uid"
+    await 300 "Ended RelayEpoch of $r_pod" relay_ended "$uid"
     ;;
   M16)
     step "M16: R's end, its quarantine and the reuse check"
