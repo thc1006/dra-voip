@@ -81,8 +81,9 @@ else
       --field-selector "spec.nodeName=$1" -o name)" "${@:2}"
   }
   # The chart gets the driver's drv_chart values too.
+  # drv_uas UAs go on Kamailio's address list, 2 unless set.
   drv_up() {
-    g2_up 2 "${drv_chart[@]}"
+    g2_up "${drv_uas:-2}" "${drv_chart[@]}"
     # demo.sh's finish ends the run on kind and reads the status from $?,
     # which drv_exit returns; the if keeps set -e from stopping the trap.
     trap 'if drv_exit; then finish; else finish; fi' EXIT

@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: [GATEFAULT_CASE=CASE [GATEFAULT_ARM=0]] test/e2e/g2/gatefault.sh OUT_DIR
+# Usage: [GATEFAULT_CASE=CASE [GATEFAULT_ARM=0] [GATEFAULT_VARIANT=V]] test/e2e/g2/gatefault.sh OUT_DIR
 #
 # The gate fault cases of docs/cases/g2.md on the kind cluster of the
 # path case, with rootless podman. R, relay-3 on the first worker, runs a
@@ -29,6 +29,12 @@
 #
 # M16: after X, R must end and its block go to Quarantined; relay-4 then
 # takes the first worker's other block, and relay-5 must wait for one.
+#
+# M10: R starts as the only candidate and carries call A, 120 s from ua-a
+# to ua-b, before relay-2 joins; X goes from ua-c to ua-d. While X's offer
+# is held, R is drained as GATEFAULT_VARIANT says, sigterm by deleting
+# its Pod or planned by a RelayDrain, and the hold ends once R's
+# admission closed. The run ends with A and R's epoch.
 
 # R's node expands $d and $f in what r_sh and node_sh send it.
 # shellcheck disable=SC2016
@@ -37,6 +43,16 @@ set -o errexit -o nounset -o pipefail
 # shellcheck source=test/e2e/g2/workerdrv.sh
 source "$(dirname "${BASH_SOURCE[0]}")/workerdrv.sh"
 case_id=${GATEFAULT_CASE:-} arm=${GATEFAULT_ARM:-1}
+# X's call: path's -uas and -call, and the last bytes of its UAs' addresses.
+x_call=(-uas 2 -call path) x_hosts=(221 222) a_call=''
+if [[ $case_id == M10 ]]; then
+  [[ ${GATEFAULT_VARIANT:-} == @(sigterm|planned) ]] || {
+    echo "gatefault.sh: M10 needs GATEFAULT_VARIANT sigterm or planned" >&2
+    exit 2
+  }
+  # relay-2 joins after A; ua-c and ua-d place X beside A.
+  g2_relays=1 drv_uas=4 x_call=(-uas 4 -call new) x_hosts=(223 224)
+fi
 
 gatefault() { (cd "$root" && go run ./test/e2e/g2/gatefault/cmd/gatefault "$@"); }
 
@@ -73,15 +89,18 @@ disarm() {
   disarmed=1
 }
 
-# landed: an offer reached R's gate; X is its Call-ID. R carries no other
-# call, and pings have no Call-ID.
+# landed: an offer reached R's gate; X is its Call-ID, the first one
+# other than call A's. R carries no other call, and pings have no Call-ID.
 landed() {
   local l n
   grep -q '7:command5:offer' "$out/gate-live.txt" || return
-  l=$(grep -o -m 1 '7:call-id[0-9]*:.*' "$out/gate-live.txt") || return
-  n=${l#7:call-id} n=${n%%:*} l=${l#*:*:}
-  x=${l:0:n}
-  [[ -n $x ]]
+  while read -r l; do
+    n=${l#7:call-id} n=${n%%:*} l=${l#*:*:}
+    x=${l:0:n}
+    [[ -z $x || $x == "$a_call" ]] || return 0
+  done < <(grep -o '7:call-id[0-9]*:[^ ]*' "$out/gate-live.txt")
+  x=''
+  return 1
 }
 
 # quarantined: R's relay container ended and its block has a
@@ -122,7 +141,8 @@ kept() {
 # helper is the hold helper that runs on R's node.
 helper=$(<"$here/gatefault-hold.sh")
 
-# start_helper [PORT] starts the hold helper before X is placed.
+# start_helper [PORT [MODE LOG]] starts the hold helper before X is
+# placed.
 start_helper() {
   local point='' file='' sandbox
   if [[ -s $out/faults.json ]]; then
@@ -131,7 +151,7 @@ start_helper() {
   sandbox=$(node_sh "$worker" "crictl pods --name relay-3 --namespace $ns --state ready -q")
   [[ -n $sandbox ]] || fail "no ready pod sandbox of relay-3"
   bg node_sh "$worker" "$procs
-set -- /var/lib/dra-voip/journal/$uid $sandbox '$point' '$file' '${1:-}'
+set -- /var/lib/dra-voip/journal/$uid $sandbox '$point' '$file' '${1:-}' '${2:-}' '${3:-}'
 $helper" >"$out/hold.log" 2>"$out/hold.stderr"
   at_exit "samples_stop $worker hold.stderr"
 }
@@ -153,6 +173,33 @@ exec perl -MSocket -e '"'$holder'"' listen '"$backend" >"$out/squatter.log"
 
 # answered: RTPengine in R replied to X's offer.
 answered() { grep -qF "[$x]: [control] Replying to 'offer'" "$out/relay-R.log"; }
+
+# m10_a places call A on R while R is the only candidate, then adds
+# relay-2 on the second worker.
+m10_a() {
+  path call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 4 -call active -out "$out/call-a" >"$out/call-a.log" 2>&1 &
+  placing_a=$!
+  await 60 "relay-3's media of call A" carried "$ns" relay-3
+  landed || fail "no offer of call A at R's gate"
+  a_call=$x x=''
+  echo "$a_call" >"$out/a-call-id"
+  add_relay "$ns2" relay-2 "$worker2"
+  kc wait -n "$ns2" --for=condition=Ready pod/relay-2 --timeout=300s || fail "relay-2 is not Ready"
+  await 120 "candidate set of relay-2 in Kamailio" candidate "$(claim "$ns2" relay-2 | jq -r .metadata.uid)"
+  relays+=("$ns2 relay-2")
+}
+
+# m10_drain drains R as GATEFAULT_VARIANT says; relay-1's RelayDrain goes
+# first, since the drain function names each RelayDrain path.
+m10_drain() {
+  kc get -n "$ns" pod relay-3 -o json >"$out/relay-pod.json"
+  if [[ $GATEFAULT_VARIANT == sigterm ]]; then
+    kc delete -n "$ns" pod relay-3 --wait=false >/dev/null
+  else
+    kc delete relaydrain path >/dev/null
+    drain "$ns" relay-3 >/dev/null
+  fi
+}
 
 # A test that sources this file gets the functions and no run.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
@@ -191,6 +238,8 @@ capture backend.pcap lo -w - tcp port "$backend"
 capture gate.pcap any -w - udp port "$gate"
 capture gate-live.txt any -A udp port "$gate"
 
+[[ $case_id != M10 ]] || m10_a
+
 if [[ -n $case_id && $arm != 0 ]]; then
   step "arming R for $case_id"
   gatefault faults "$case_id" >"$out/faults.json"
@@ -200,6 +249,13 @@ if [[ -n $case_id && $arm != 0 ]]; then
 fi
 
 case $case_id in
+M10)
+  if [[ -s $out/faults.json ]]; then
+    start_helper "" drain "/var/log/pods/${ns}_relay-3_$(kc get -n "$ns" pod relay-3 -o jsonpath='{.metadata.uid}')/relay/0.log"
+  else
+    : >"$out/hold.log"
+  fi
+  ;;
 NG05) start_helper ;;
 M17)
   start_helper "$backend"
@@ -210,8 +266,8 @@ esac
 step "call X until it lands on R"
 x=
 for i in {1..8}; do
-  fresh_neighbors "x-$i" 221 222
-  path call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -duration 10s -out "$out/x-$i" >"$out/x-$i.log" 2>&1 &
+  fresh_neighbors "x-$i" "${x_hosts[@]}"
+  path call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" "${x_call[@]}" -duration 10s -out "$out/x-$i" >"$out/x-$i.log" 2>&1 &
   placing=("$!")
   until landed || ! kill -0 "${placing[0]}" 2>/dev/null; do sleep 0.2; done
   landed && break
@@ -223,9 +279,15 @@ echo "$x" >"$out/x-call-id"
 if [[ -s $out/faults.json ]]; then
   await 30 "the fault's hit" r_sh 'test -s $d/fault-hits.log'
 fi
+[[ $case_id != M10 ]] || m10_drain
 wait "${placing[0]}" || true
 placing=()
 case $case_id in
+M10)
+  step "M10: the end of call A and of R's epoch"
+  wait "$placing_a" || true
+  await 300 "Ended RelayEpoch of relay-3" relay_ended "$uid"
+  ;;
 M16)
   step "M16: R's end, its quarantine and the reuse check"
   kept
@@ -257,7 +319,9 @@ capture_stop gate-live.txt
 disarm
 r_sh 'cat $d/fault-hits.log 2>/dev/null; rm -f $d/fault-hits.log $d/release-* $d/kill $d/gone $d/ss-backend-squat.txt' >"$out/fault-hits.log"
 r_sh 'cat $d/ng.journal' >"$out/ng.journal"
-kc get -n "$ns" pod relay-3 -o json >"$out/relay-pod.json"
+# M10's sigterm variant deleted R's Pod; m10_drain kept it.
+if kc get -n "$ns" pod relay-3 -o json >"$out/relay-pod-end.json"; then mv "$out/relay-pod-end.json" "$out/relay-pod.json"; fi
+sed -n '/msg="holding an epoch"/{s/.* epoch=\([0-9a-f]*\).*/\1/p;q}' "$out/relay-R.log" >"$out/r-epoch"
 kc get blockquarantines -o json >"$out/quarantines.json"
 node_log "$worker" >"$out/node.log"
 c=$("$runtime" create "$faults")
