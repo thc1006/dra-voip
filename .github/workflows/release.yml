@@ -83,6 +83,13 @@ jobs:
           done
       - name: Build the images
         run: hack/build-images.sh dra-voip-node voip-controller voip-relay voip-kamailio-executor
+      # Before anything is pushed, as in the images job of ci.yml, and
+      # without the token that signs attestations.
+      - name: Scan the images
+        timeout-minutes: 15
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL hack/scan-images.sh dra-voip-node voip-controller voip-relay voip-kamailio-executor
       - name: Pack the state fixture
         run: |
           tar -C internal/state/testdata/state/HEAD --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \

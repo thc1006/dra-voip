@@ -1050,6 +1050,8 @@ func TestImageScriptPaths(t *testing.T) {
 		want []string
 	}{
 		{file: "hack/pull-image.sh", want: []string{"media", "rollback", "smoke"}},
+		{file: "hack/scan-images.sh", want: []string{"images", "image-names=dra-voip-node voip-controller voip-relay voip-kamailio-executor"}},
+		{file: ".trivyignore.yaml", want: []string{"images", "image-names=dra-voip-node voip-controller voip-relay voip-kamailio-executor"}},
 		{file: "hack/build-inputs_test.sh", want: []string{"images", "media", "rollback", "smoke"}},
 		{file: "test/media/cmd/nftclock/main.go", want: []string{"images", "image-names=nft-helper"}},
 		{file: "hack/nftclock_container_test.sh", want: []string{"images", "image-names=nft-helper"}},
@@ -1540,16 +1542,31 @@ func TestReleaseGoImages(t *testing.T) {
 	if !ok {
 		t.Fatal("release.yml: the images step does not run hack/build-images.sh")
 	}
+	scanned := regexp.MustCompile(`hack/scan-images\.sh (.*)$`).FindStringSubmatch(step(t, j, "Scan the images"))
+	if scanned == nil {
+		t.Fatal("release.yml: the scan step does not run hack/scan-images.sh")
+	}
 	var attested []string
-	for _, s := range j.Steps {
+	scan, push := -1, -1
+	for i, s := range j.Steps {
 		if n, ok := s.With["subject-name"].(string); ok {
 			attested = append(attested, path.Base(n))
 		}
+		switch s.Name {
+		case "Scan the images":
+			scan = i
+		case "Push the images":
+			push = i
+		}
+	}
+	if scan > push {
+		t.Errorf("release.yml: the scan step is step %d, after the push at step %d", scan, push)
 	}
 	lists := map[string][]string{
 		"release.yml binaries":  strings.Fields(loop[1]),
 		"release.yml images":    strings.Fields(built),
 		"release.yml attested":  attested,
+		"release.yml scanned":   strings.Fields(scanned[1]),
 		"push-images.sh pushes": strings.Fields(string(m[1])),
 	}
 	dirs, err := os.ReadDir("../../images")

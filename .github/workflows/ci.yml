@@ -148,6 +148,8 @@ jobs:
                 # also sets the Go of the clock probe test.
                 go.mod | go.sum) names=(nft-helper dra-voip-node voip-controller voip-relay voip-kamailio-executor) ;;
                 cmd/* | internal/* | pkg/*) names=(dra-voip-node voip-controller voip-relay voip-kamailio-executor) ;;
+                # The images job scans the Go images with them.
+                hack/scan-images.sh | .trivyignore.yaml) names=(dra-voip-node voip-controller voip-relay voip-kamailio-executor) ;;
                 images/* | hack/build-images.sh | hack/build-inputs_test.sh) images=true all_images=true ;;
               esac
               for name in "${names[@]}"; do
@@ -901,6 +903,26 @@ jobs:
             *" all "* | *" nft-helper "*) hack/build-images_container_test.sh ;;
             *) echo "nft-helper was not built" ;;
           esac
+      # The images a release pushes. A HIGH or CRITICAL vulnerability with a
+      # fixed version fails the job unless .trivyignore.yaml accepts it.
+      - name: Scan the Go images
+        timeout-minutes: 15
+        env:
+          IMAGE_NAMES: ${{ needs.changes.outputs.image-names }}
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          read -ra names <<<"$IMAGE_NAMES"
+          scan=()
+          for name in "${names[@]}"; do
+            case $name in
+              dra-voip-node | voip-controller | voip-relay | voip-kamailio-executor) scan+=("$name") ;;
+            esac
+          done
+          if ((${#scan[@]} == 0)); then
+            echo "no Go image was built"
+            exit 0
+          fi
+          hack/scan-images.sh "${scan[@]}"
       # Build inputs and image IDs, and the logs of the passing builds.
       # Also after a failed step, so the records of the images that passed stay.
       - name: Upload image records
