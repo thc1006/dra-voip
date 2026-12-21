@@ -25,10 +25,10 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
-// JudgeX04 judges the run of X04 in dir, which x04lab.sh left as for
+// JudgeX04 judges the run of variant in dir, which x04lab.sh left as for
 // JudgeM12: x04-precondition, which decides alone when it does not hold,
-// and x04-order on the handover that handover.json names.
-func JudgeX04(dir string) ([]g1.Observation, error) {
+// x04-order on the handover that handover.json names, and x04-records.
+func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	h, _, err := readHandover(dir)
 	if err != nil {
 		return nil, err
@@ -37,7 +37,11 @@ func JudgeX04(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []g1.Observation{pre, Order(h)}, nil
+	rec, err := Records(dir, variant)
+	if err != nil {
+		return nil, err
+	}
+	return []g1.Observation{pre, Order(h), rec}, nil
 }
 
 // readHandover reads the handover that dir's handover.json names, with

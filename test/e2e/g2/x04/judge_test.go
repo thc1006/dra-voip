@@ -43,25 +43,35 @@ func TestJudgeX04(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "slices.json"), []byte(tc.slices), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			obs, err := JudgeX04(dir)
-			if err != nil || len(obs) != 2 || obs[0].Kind != "x04-precondition" || string(obs[0].Result) != tc.pre ||
-				obs[1].Kind != "x04-order" || string(obs[1].Result) != tc.order {
-				t.Errorf("JudgeX04() = %+v, %v; want x04-precondition %s, x04-order %s", obs, err, tc.pre, tc.order)
+			// Every step recorded hides neither a void precondition nor a failed order.
+			if err := os.WriteFile(filepath.Join(dir, "steps.txt"), []byte(stepsLog(rows(0, 20)...)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			obs, err := JudgeX04(dir, "main")
+			if err != nil || len(obs) != 3 || obs[0].Kind != "x04-precondition" || string(obs[0].Result) != tc.pre ||
+				obs[1].Kind != "x04-order" || string(obs[1].Result) != tc.order || obs[2].Kind != "x04-records" || obs[2].Result != "holds" {
+				t.Errorf("JudgeX04() = %+v, %v; want x04-precondition %s, x04-order %s, x04-records holds", obs, err, tc.pre, tc.order)
 			}
 		})
 	}
 	dir := writeRun(t, record(cleaning, available, prepared, authorized), nil)
+	if err := os.WriteFile(filepath.Join(dir, "steps.txt"), []byte(stepsLog(rows(0, 19)...)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 3 || obs[2].Result != "void" {
+		t.Errorf("JudgeX04() without row 20 = %+v, %v; want x04-records void", obs, err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "handover.json"), []byte(`{"block": "b-1", "call": "call-c"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if obs, err := JudgeX04(dir); err == nil {
+	if obs, err := JudgeX04(dir, "main"); err == nil {
 		t.Errorf("JudgeX04() with no claim in handover.json = %+v, nil; want an error", obs)
 	}
 	dir = writeRun(t, nil, nil)
 	if err := os.Remove(filepath.Join(dir, "handover.json")); err != nil {
 		t.Fatal(err)
 	}
-	if obs, err := JudgeX04(dir); !errors.Is(err, fs.ErrNotExist) {
+	if obs, err := JudgeX04(dir, "main"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("JudgeX04() without handover.json = %+v, %v; want %v", obs, err, fs.ErrNotExist)
 	}
 }
