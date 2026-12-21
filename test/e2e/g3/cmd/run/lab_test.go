@@ -695,10 +695,15 @@ func TestLabDryRunD03(t *testing.T) {
 // second block free; K06's override runs through k05.sh and its second
 // start through k06.sh.
 func TestLabDryRunL5Rows(t *testing.T) {
-	for id, variants := range map[string][][2]string{
-		"K05":  {{"run", "test/e2e/g2/k05.sh"}},
-		"NG08": {{"run", "K05_SET=ng08 test/e2e/g2/k05.sh"}},
-		"K06":  {{"override", "K05_SET=k06 test/e2e/g2/k05.sh"}, {"second-start", "test/e2e/g2/k06.sh"}},
+	for id, tc := range map[string]struct {
+		install  string
+		variants [][2]string
+	}{
+		"K05":  {"g2 relays blocks=2", [][2]string{{"run", "test/e2e/g2/k05.sh"}}},
+		"NG08": {"g2 relays blocks=2", [][2]string{{"run", "K05_SET=ng08 test/e2e/g2/k05.sh"}}},
+		"K06":  {"g2 relays blocks=2", [][2]string{{"override", "K05_SET=k06 test/e2e/g2/k05.sh"}, {"second-start", "test/e2e/g2/k06.sh"}}},
+		// M17 holds relay-m17 Pending: no start deadline.
+		"M17": {"g2 relays hold-relay blocks=2", [][2]string{{"listen", "M17_HOLD=listen test/e2e/g2/m17.sh"}, {"bound", "M17_HOLD=bound test/e2e/g2/m17.sh"}}},
 	} {
 		ev, state := t.TempDir(), t.TempDir()
 		var out bytes.Buffer
@@ -706,9 +711,9 @@ func TestLabDryRunL5Rows(t *testing.T) {
 		if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
 			t.Fatalf("run(%q) = %d, want 0", args, got)
 		}
-		for _, v := range variants {
+		for _, v := range tc.variants {
 			dir := filepath.Join(ev, id, v[0])
-			for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 relays blocks=2 seed=7\n", "\n" + v[1] + " " + dir + "\n"} {
+			for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " " + tc.install + " seed=7\n", "\n" + v[1] + " " + dir + "\n"} {
 				if !strings.Contains(out.String(), want) {
 					t.Errorf("%s: dry run printed\n%s\nwithout %q", id, out.String(), want)
 				}

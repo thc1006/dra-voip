@@ -76,9 +76,10 @@ func TestCases(t *testing.T) {
 		if c.Driver == "" && c.LabDriver == "" {
 			t.Errorf("%s has no driver", c.ID)
 		}
-		// D12 judges the abort of its bound relay; D03 keeps relay-1 bound on purpose.
-		if c.HoldsRelay != (c.ID == "D03") {
-			t.Errorf("%s holds a relay: %v, want %v", c.ID, c.HoldsRelay, c.ID == "D03")
+		// D12 judges the abort of its bound relay; D03 keeps relay-1 bound
+		// and M17 relay-m17 Pending on purpose.
+		if holds := c.ID == "D03" || c.ID == "M17"; c.HoldsRelay != holds {
+			t.Errorf("%s holds a relay: %v, want %v", c.ID, c.HoldsRelay, holds)
 		}
 		forms := []g3.Case{c}
 		if c.Lab != nil {
@@ -101,11 +102,26 @@ func TestCases(t *testing.T) {
 	}
 }
 
-// The rows of L5's cases are judged by L5's judges.
+// The rows of L5's cases are judged by L5's judges, and the cases whose
+// text says "As" one of them by theirs, from its variants' runs.
 func TestL5Judges(t *testing.T) {
-	for id, judge := range map[string]func(string) ([]g1.Observation, error){"K05": g2.K05, "K06": g2.K06, "NG08": g2.NG08} {
+	for id, judge := range map[string]func(string) ([]g1.Observation, error){"K05": g2.K05, "K06": g2.K06, "NG08": g2.NG08,
+		"M17": g2.M17, "NG04": g2.NG04, "NG06": g2.NG06} {
 		if reflect.ValueOf(g3.Judges[id]).Pointer() != reflect.ValueOf(judge).Pointer() {
 			t.Errorf("g3.Judges[%q] is not g2.%s", id, id)
+		}
+	}
+	also := map[string][]string{}
+	for _, c := range cases {
+		for _, v := range c.Variants {
+			if len(v.Also) > 0 {
+				also[c.ID+" "+v.Name] = v.Also
+			}
+		}
+	}
+	for cv, want := range map[string][]string{"M17 listen": {"NG04"}, "M17 bound": {"NG04"}, "K06 second-start": {"NG06"}} {
+		if !slices.Equal(also[cv], want) {
+			t.Errorf("%s is judged for %q too, want %q", cv, also[cv], want)
 		}
 	}
 }

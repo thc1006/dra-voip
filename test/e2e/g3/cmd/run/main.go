@@ -66,8 +66,13 @@ var cases = []g3.Case{
 	{ID: "K05", Driver: "test/e2e/g2/k05.sh", LabDriver: "test/e2e/g2/k05.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{{Name: "run"}}},
 	{ID: "K06", Driver: "test/e2e/g2/k06.sh", LabDriver: "test/e2e/g2/k06.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{
 		{Name: "override", Driver: "test/e2e/g2/k05.sh", Env: []string{"K05_SET=k06"}},
-		{Name: "second-start"},
+		{Name: "second-start", Also: []string{"NG06"}},
 	}},
+	{ID: "M17", Driver: "test/e2e/g2/m17.sh", LabDriver: "test/e2e/g2/m17.sh", G2: true, Relays: true, HoldsRelay: true, Blocks: 2,
+		Variants: []g3.Variant{
+			{Name: "listen", Env: []string{"M17_HOLD=listen"}, Also: []string{"NG04"}},
+			{Name: "bound", Env: []string{"M17_HOLD=bound"}, Also: []string{"NG04"}},
+		}},
 	{ID: "NG08", Driver: "test/e2e/g2/k05.sh", LabDriver: "test/e2e/g2/k05.sh", G2: true, Relays: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"K05_SET=ng08"}}}},
 	{ID: "T01", LabDriver: "test/e2e/g3/t01.sh", Variants: []g3.Variant{{Name: "relay-ready"}}, G2: true, Blocks: 2},
