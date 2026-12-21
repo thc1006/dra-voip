@@ -31,12 +31,18 @@ import (
 	"github.com/thc1006/dra-voip/test/media/playfile"
 )
 
+// A packetConn sends UDP datagrams: a *net.UDPConn, or a test's slow one.
+type packetConn interface {
+	WriteToUDP(b []byte, addr *net.UDPAddr) (int, error)
+	LocalAddr() net.Addr
+}
+
 // A sender sends a UA's play file as PCMU, a 20 ms frame per packet, and
-// writes a line of rtp-out.tsv for each packet: the time sent, source,
-// destination, SSRC, sequence number, timestamp, payload type, marker bit
-// and the payload's SHA-256.
+// writes a line of rtp-out.tsv for each packet: the time its send began,
+// source, destination, SSRC, sequence number, timestamp, payload type,
+// marker bit and the payload's SHA-256.
 type sender struct {
-	conn   *net.UDPConn
+	conn   packetConn
 	frames [][]byte
 	ssrc   uint32
 	seq    uint16
@@ -45,7 +51,7 @@ type sender struct {
 	log    io.Writer
 }
 
-func newSender(conn *net.UDPConn, play playfile.Spec, log io.Writer) *sender {
+func newSender(conn packetConn, play playfile.Spec, log io.Writer) *sender {
 	pcmu := g711.Encode(nil, playfile.Build(play))
 	s := &sender{conn: conn, log: log}
 	for i := 0; i+inject.Samples <= len(pcmu); i += inject.Samples {
@@ -71,11 +77,13 @@ func (s *sender) send(ctx context.Context, to *net.UDPAddr, start time.Time) err
 		}
 		f := s.frames[s.next]
 		p := inject.Packet(k == 0, s.seq, s.ts, s.ssrc, f)
+		// Taken before the write, so that no receiver logs the packet earlier.
+		at := time.Now()
 		if _, err := s.conn.WriteToUDP(p, to); err != nil {
 			return err
 		}
 		sum := sha256.Sum256(f)
-		_, _ = fmt.Fprintf(s.log, "%s\t%s\t%s\t%d\t%d\t%d\t0\t%t\t%x\n", time.Now().UTC().Format(time.RFC3339Nano),
+		_, _ = fmt.Fprintf(s.log, "%s\t%s\t%s\t%d\t%d\t%d\t0\t%t\t%x\n", at.UTC().Format(time.RFC3339Nano),
 			s.conn.LocalAddr(), to, s.ssrc, s.seq, s.ts, k == 0, sum)
 		s.next, s.seq, s.ts = s.next+1, s.seq+1, s.ts+inject.Samples
 		t.Reset(time.Until(start.Add(time.Duration(k+1) * inject.PTime)))
