@@ -104,6 +104,7 @@ func TestExec(t *testing.T) {
 		{"out of Quarantined", func(e *Exec) { add(e, "block-state", `{"block":"b1","from":"Quarantined","to":"Cleaning"}`) }, "holds", "holds", "fail"},
 		{"another block leaves Quarantined", func(e *Exec) { add(e, "block-state", `{"block":"b0","from":"Quarantined","to":"Cleaning"}`) }, "holds", "holds", "holds"},
 		{"no BlockQuarantine", func(e *Exec) { e.Quarantines = nil }, "holds", "holds", "fail"},
+		{"a BlockQuarantine of another block", func(e *Exec) { e.Quarantines[0].Spec.Block = "b0" }, "holds", "holds", "fail"},
 	} {
 		e := execRun()
 		tc.change(&e)

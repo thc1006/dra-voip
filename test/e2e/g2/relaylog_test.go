@@ -141,6 +141,7 @@ func TestTombstonedTry(t *testing.T) {
 	}{
 		{"tried", try, "c1", true},
 		{"another call's", try, "c2", false},
+		{"after another call's request", append([]journal.Record{{Kind: journal.Request, ID: "x0", CallID: "c0"}}, try...), "c1", true},
 		{"a gone after the clear", append(slices.Clone(try), rec(journal.Gone, "q3")), "c1", true},
 		{"a gone before the clear", slices.Insert(slices.Clone(try), 5, rec(journal.Gone, "q3")), "c1", false},
 		{"the tombstone before the unknown outcome", []journal.Record{try[0], try[2], try[1], try[3], try[4], try[5]}, "c1", false},
