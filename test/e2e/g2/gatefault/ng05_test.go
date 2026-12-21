@@ -19,6 +19,7 @@ package gatefault
 import (
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,5 +107,19 @@ func TestNG05WrittenOtherConnection(t *testing.T) {
 	k.Segments[3].Src = netip.MustParseAddrPort("127.0.0.1:40001")
 	if o := NG05Written(k); o.Result != "void" {
 		t.Errorf("ng05-written %s, want void", o.Result)
+	}
+}
+
+// A kind run of NG05 that passed: every observation holds from its files,
+// but gatefault-image, which the test binary voids.
+func TestNG05KindRun(t *testing.T) {
+	obs, err := NG05(kindRun(t, "ng05"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"gatefault-precondition holds", "ng05-held holds", "ng05-written holds", "ng05-no-stale-command holds",
+		"ng05-ended holds", "ng05-quarantined holds", "gatefault-image void", "gatefault-leak holds"}
+	if got := kinds(obs); !slices.Equal(got, want) {
+		t.Errorf("observations %q, want %q", got, want)
 	}
 }

@@ -32,6 +32,8 @@ venv/
 !/test/media/g0b/testdata/m01-20261212T125517Z-5ade/**/*.wav
 # The SIP and NG datagrams of a lab call on the G2 path.
 !/test/media/g0b/testdata/g2-sip-ng.pcap
+# RTPengine's NG connection in kind runs of the gate fault drivers.
+!/test/e2e/g2/gatefault/testdata/*/backend.pcap
 
 # Local environment and editors
 .env
