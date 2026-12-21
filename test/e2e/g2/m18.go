@@ -17,8 +17,11 @@ limitations under the License.
 package g2
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -192,4 +195,121 @@ func BackendListener(a Access) g1.Observation {
 func (a Access) delta(name string) int64 {
 	t := a.Tables[a.Worker]
 	return int64(t[tested].Counters[name].Packets) - int64(t[installed].Counters[name].Packets)
+}
+
+// M18 judges the run of M18's worker variant in dir, which
+// test/e2e/g2/m18.sh drives.
+func M18(dir string) ([]g1.Observation, error) {
+	a, err := readAccess(dir)
+	if err != nil {
+		return nil, err
+	}
+	return []g1.Observation{AccessSetup(a), GateSource(a), BackendUID(a), BackendListener(a)}, nil
+}
+
+// readAccess reads what test/e2e/g2/m18.sh left in dir.
+func readAccess(dir string) (Access, error) {
+	var a Access
+	var block struct{ Device, Worker string }
+	var kamailio struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []struct {
+						Name string
+						Args []string
+					}
+				}
+			}
+		}
+	}
+	var quarantines v1alpha1.BlockQuarantineList
+	for name, v := range map[string]any{"relay-1-block.json": &block, "kamailio.json": &kamailio, "objects/blockquarantines.json": &quarantines} {
+		if err := ReadJSON(dir, name, v); err != nil {
+			return a, err
+		}
+	}
+	a.Worker, a.Gate, a.Quarantines = block.Worker, nftcount.GateCounter(block.Device), quarantines.Items
+	for _, c := range kamailio.Spec.Template.Spec.Containers {
+		for _, arg := range c.Args {
+			if listen, ok := strings.CutPrefix(arg, "udp:"); ok && c.Name == "kamailio" {
+				a.KamailioIP, _, _ = strings.Cut(listen, ":")
+			}
+		}
+	}
+	text := map[string]string{}
+	for _, name := range []string{"ping-control", "ping-foreign", "connect-root", "connect-nobody", "connect-port-forward", "echo",
+		"kamailio-sockets", "routes-kamailio"} {
+		b, err := os.ReadFile(filepath.Join(dir, name+".txt"))
+		if err != nil {
+			return a, err
+		}
+		text[name] = strings.TrimSpace(string(b))
+	}
+	a.Pings = map[string]string{"control": text["ping-control"], "foreign": text["ping-foreign"]}
+	a.Connects = map[string]string{"root": text["connect-root"], "nobody": text["connect-nobody"], "port-forward": text["connect-port-forward"]}
+	if text["echo"] != "timeout" {
+		a.Echo = text["echo"]
+	}
+	for l := range strings.Lines(text["kamailio-sockets"]) {
+		if f := strings.Fields(l); len(f) > 3 {
+			a.KamailioSockets = append(a.KamailioSockets, f[3])
+		}
+	}
+	a.RouteSources = map[string]string{}
+	for l := range strings.Lines(text["routes-kamailio"]) {
+		f := strings.Fields(l)
+		if i := slices.Index(f, "src"); i > 0 && i+1 < len(f) {
+			a.RouteSources[f[0]] = f[i+1]
+		}
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "nft-*-before.json"))
+	if err != nil {
+		return a, err
+	}
+	a.Tables = map[string][4]NftTable{}
+	for _, f := range files {
+		w := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "nft-"), "-before.json")
+		var ts [4]NftTable
+		for i, when := range []string{"before", "installed", "tested", "removed"} {
+			if ts[i], err = readNft(filepath.Join(dir, "nft-"+w+"-"+when+".json")); err != nil {
+				return a, err
+			}
+		}
+		a.Tables[w] = ts
+	}
+	return a, nil
+}
+
+// readNft reads table inet dravoip from the output of nft -j list table.
+func readNft(file string) (NftTable, error) {
+	t := NftTable{Counters: map[string]NftCounter{}}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return t, err
+	}
+	var listed struct {
+		Nftables []struct {
+			Table   *struct{ Handle uint64 }
+			Chain   *struct{ Name string }
+			Counter *struct {
+				Name            string
+				Handle, Packets uint64
+			}
+		}
+	}
+	if err := json.Unmarshal(b, &listed); err != nil {
+		return t, fmt.Errorf("%s: %w", filepath.Base(file), err)
+	}
+	for _, o := range listed.Nftables {
+		switch {
+		case o.Table != nil:
+			t.Handle = o.Table.Handle
+		case o.Chain != nil:
+			t.Chains = append(t.Chains, o.Chain.Name)
+		case o.Counter != nil:
+			t.Counters[o.Counter.Name] = NftCounter{o.Counter.Handle, o.Counter.Packets}
+		}
+	}
+	return t, nil
 }
