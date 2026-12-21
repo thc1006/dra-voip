@@ -17,7 +17,7 @@
 # g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
 # the lab host, with the lab lock held by the caller:
 #
-#   g3.sh install STAGE OUT [g2 seed=N [relays]] [hold-relay] [faults] [blocks=N]
+#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N]] [hold-relay] [faults] [blocks=N]
 #   g3.sh record STAGE OUT
 #   g3.sh preflight STAGE
 #
@@ -29,7 +29,8 @@
 # images.env's NODE_FAULTS, the dravoip_faults build that d11.sh's stage
 # holds, as dra-voip-node. With g2 it installs the G2 path as g2path.sh
 # does, from g2stage.sh's stage, with seed N's blocks and sets, and with
-# relays also g2path.sh's relay-1 and relay-2.
+# relays also g2path.sh's relay-1 and relay-2; blocks-on=worker-a puts
+# the blocks on worker-a only, and media-ports=N gives each N media ports.
 # record writes what the run ran on to OUT/record: the
 # cluster, the Pods, and each worker's containerd CDI module and
 # dra-voip-node log, read from the VM at the Node's address; a node
@@ -43,17 +44,31 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays]] [hold-relay] [faults] [blocks=N] | g3.sh record STAGE OUT | g3.sh preflight STAGE" >&2
+  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N]] [hold-relay] [faults] [blocks=N]" \
+    "| g3.sh record STAGE OUT | g3.sh preflight STAGE" >&2
   exit 2
 }
 (($# >= 2)) || usage
 case $1 in
 install)
   (($# >= 3)) || usage
-  for opt in "${@:4}"; do case $opt in g2 | relays | hold-relay | faults | blocks=[1-8]) ;; seed=*) seed=${opt#seed=} ;; *) usage ;; esac; done
+  for opt in "${@:4}"; do
+    case $opt in
+    g2 | relays | hold-relay | faults | blocks=[1-8]) ;;
+    seed=*) seed=${opt#seed=} ;;
+    blocks-on=worker-a) blocks_on=worker-a ;;
+    media-ports=*) media_ports=${opt#media-ports=} ;;
+    *) usage ;;
+    esac
+  done
   if [[ " $* " == *" g2 "* ]]; then
     [[ ${seed:-} =~ ^[1-9][0-9]*$ ]] || usage
-  elif [[ -n ${seed:-} || " $* " == *" relays "* ]]; then
+    # relays puts relay-2 on worker-b, which has no block with blocks-on.
+    [[ -z ${blocks_on:-} || " $* " != *" relays "* ]] || usage
+    m=${media_ports:-4}
+    [[ $m =~ ^[1-9][0-9]*$ ]] || usage
+    ((m % 4 == 0 && m <= 512)) || usage
+  elif [[ -n ${seed:-}${blocks_on:-}${media_ports:-} || " $* " == *" relays "* ]]; then
     usage
   fi
   ;;
