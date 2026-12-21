@@ -34,36 +34,17 @@ DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-load}
 DEMO_SEED=${DEMO_SEED:-$(date +%s)}
 rate=${LOAD_RATE:-30} seconds=${LOAD_SECONDS:-20}
 g2_relays=1 g2_media_ports=${LOAD_PORTS:-3072}
-sipp=localhost/dra-voip/sipp:v3.8.1
 # shellcheck source=test/e2e/g2/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
+# shellcheck source=test/e2e/g2/load/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-"$runtime" image inspect "$sipp" >/dev/null || fail "image $sipp is missing; run hack/build-images.sh sipp"
 g2_up 2
 
-# ua NAME IP ARG... runs SIPp with ARGs at IP, its output in
-# OUT_DIR/load/NAME.out; last_look stops it if the run stops.
-ua() {
-  "$runtime" run --rm --name "dravoip-genload-$1-$$" --network "$name" --ip "$2" --cpus 1 \
-    -v "$root/test/e2e/g2/load:/load:ro" -v "$out/load:/out" -w /out "$sipp" \
-    sipp -i "$2" -p 5060 -nostdin -trace_err -error_file "$1.err" "${@:3}" >"$out/load/$1.out" 2>&1 &
-  placing+=("$!")
-}
-
 step "the load"
-mkdir -m 0777 "$out/load"
-uac=${subnet%.*}.221 uas=${subnet%.*}.222
-ua uas "$uas" -sf /load/uas.xml
-ua uac "$uac" "$cp_ip:5060" -sf /load/uac.xml -key callee "$uas:5060" -set media 0 \
-  -cid_str "$DEMO_SEED-load-%u@%s" -r "$rate" -rp 1000 -d 2000 -trace_stat -stf stat.csv -fd 1
+load_start "${subnet%.*}.221" "${subnet%.*}.222" "$DEMO_SEED-load-" "$rate"
 sleep "$seconds"
-"$runtime" kill --signal USR1 "dravoip-genload-uac-$$"
-wait "${placing[1]}" && uacrc=0 || uacrc=$?
-# With the UAC done, the UAS has no call to wait for.
-"$runtime" kill --signal TERM "dravoip-genload-uas-$$"
-wait "${placing[0]}" && uasrc=0 || uasrc=$?
-placing=()
-echo "uac $uacrc uas $uasrc" >"$out/load/rc.txt"
+load_stop
 
 step "the offers"
 other_journals ""
