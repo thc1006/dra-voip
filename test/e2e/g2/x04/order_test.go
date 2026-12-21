@@ -69,6 +69,13 @@ func TestOrder(t *testing.T) {
 	for i := range rotated {
 		rotated[i].Seq += 40
 	}
+	// p1 lost its first 40 events and wrote no stop before p2; its own
+	// last event must not undo the loss.
+	headless := record(state("p1", 10, "b-1", "Cleaning"), state("p1", 50, "b-1", "Available"), prepare("p1", 60, "c"), authorize("p1", 70, "c", "OK"),
+		state("p1", 80, "b-2", "Cleaning"), state("p2", 90, "b-2", "Available"))
+	for i := range 5 {
+		headless[i].Seq += 40
+	}
 	earlyBoot := record(slices.Concat(before, []ev{prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), authorize("p2", 70, "c", "OK")})...)
 	earlyBoot[len(earlyBoot)-1].BootID = "b2"
 	for _, tc := range []struct {
@@ -93,6 +100,7 @@ func TestOrder(t *testing.T) {
 		{"boot change after an early Prepare", earlyBoot, "void"},
 		{"early Prepare lost", lose(record(slices.Concat(before, []ev{refused, prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK")})...), 7), "void"},
 		{"head lost", rotated, "void"},
+		{"head lost, no stop, a next process", headless, "void"},
 		{"lost twice", lose(lose(record(slices.Concat(before, []ev{refused, prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK"),
 			state("p2", 85, "b-1", "Cleaning"), state("p2", 87, "b-2", "Available"), state("p2", 90, "b-1", "Available")})...), 12), 7), "void"},
 		{"Available lost", lose(record(slices.Concat(before, []ev{refused, state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK"), state("p2", 85, "b-1", "Cleaning"), state("p2", 90, "b-1", "Available")})...), 7), "void"},
