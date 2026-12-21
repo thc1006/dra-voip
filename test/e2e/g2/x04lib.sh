@@ -17,7 +17,7 @@
 # The functions of X04's lab driver, x04lab.sh, which sources this file
 # after workerdrv.sh.
 
-# shellcheck disable=SC2154 # workerdrv.sh sets out
+# shellcheck disable=SC2154,SC2016 # workerdrv.sh sets out; jq's variables
 
 # x04_watch keeps in OUT_DIR a watch of each kind of object X04 judges,
 # watch-KIND.json, and lists the cluster about once a second (x04_list)
@@ -140,3 +140,63 @@ row_4() {
   g2_relay voip-ns2 relay-c "" nowait || fail "relay-c was not created"
   try_await "$cap" pending voip-ns2 relay-c || fail "relay-c is not Pending for want of a block"
 }
+
+# draining UID: the RelayEpoch of claim UID is Draining.
+draining() { kc get relayepochs -o json | jq -e --arg c "$1" 'any(.items[]; .spec.claimUID == $c and .status.node.phase == "Draining")' >/dev/null; }
+
+# relay_drain NS NAME UID drains relay NAME in NS, whose claim is UID,
+# through a RelayDrain, as an operator would, and waits until it is
+# Draining.
+relay_drain() {
+  local pod user
+  pod=$(kc get -n "$1" pod "$2" -o jsonpath='{.metadata.uid}') || fail "$2 has no Pod"
+  user=$(kc auth whoami -o jsonpath='{.status.userInfo.username}') || fail "no user to name in the RelayDrain"
+  jq -n --arg ns "$1" --arg name "$2" --arg uid "$pod" --arg user "$user" '{apiVersion: "dra.voip/v1alpha1", kind: "RelayDrain",
+    metadata: {name: "x04-\($name)"}, spec: {target: {relay: {namespace: $ns, name: $name, uid: $uid}}, requester: $user}}' |
+    kc create -f - || fail "the RelayDrain of $2 was not created"
+  try_await "$cap" draining "$3" || fail "$2 is not Draining within $cap s"
+}
+
+# Row 5: drain A.
+row_5() { relay_drain voip-ns1 relay-a "$a_claim"; }
+
+# Row 6: call b from ua-c to ua-d through B, until file bye-b.
+row_6() {
+  local e
+  e=$(epoch_of "${uids[relay-b]}") || fail "relay-b has no RelayEpoch"
+  guard b "${uids[relay-b]}" "$e"
+  ua_start b-callee ua-2 "" -ua ua-d -addr 10.77.0.24:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 3
+  ua_start b-caller ua-1 '[{"id": "invite", "action": "invite", "to": "sip:ua-d@10.77.0.24"},
+    {"id": "bye", "action": "bye", "file": "bye-b", "timeout": "30m"}]' -ua ua-c -addr 10.77.0.23:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 2
+  try_await "$cap" ua_done b-caller invite || fail "call b was not set up within $cap s"
+}
+
+# Row 10: ua-a ends call a.
+row_10() {
+  ua_file a-caller bye-a
+  try_await "$cap" ua_done a-caller bye || fail "call a did not end within $cap s"
+}
+
+# Row 11 does nothing yet: the driver takes no capture of call a's media.
+row_11() { :; }
+
+# Row 12: A's drain ends and block 1 goes to Cleaning.
+row_12() {
+  try_await "$cap" seen 'any(.[]; .kind == "block-state" and .data.block == $b and .data.to == "Cleaning")' --arg b "$block1" ||
+    fail "$block1 did not go to Cleaning within $cap s"
+}
+
+# Row 13: block 1 is Available again after its Cleaning.
+row_13() {
+  try_await "$cap" seen '[.[] | select(.kind == "block-state" and .data.block == $b) | .data.to] | index(["Cleaning"]) as $i |
+    $i != null and (.[$i:] | index(["Available"])) != null' --arg b "$block1" || fail "$block1 was not Available again within $cap s"
+}
+
+# Row 14: A's relay ended, so its Pod is deleted, which frees its claim.
+row_14() {
+  try_await "$cap" ended voip-ns1 relay-a || fail "relay-a did not end within $cap s"
+  kc delete -n voip-ns1 pod relay-a --wait=false || fail "relay-a's Pod was not deleted"
+  try_await "$cap" gone voip-ns1 relay-a || fail "relay-a's Pod is still there after $cap s"
+}
+ended() { [[ $(kc get -n "$1" pod "$2" -o jsonpath='{.status.phase}') == Succeeded ]]; }
+gone() { ! kc get -n "$1" pod "$2" -o name >/dev/null 2>&1; }

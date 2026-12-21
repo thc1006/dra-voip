@@ -17,6 +17,7 @@ limitations under the License.
 package x04
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,12 +29,20 @@ import (
 )
 
 // fakeKubectl answers the reads of the driver's functions on the fake
-// lab; FAKE_FAIL fails the lists, FAKE_PLACED places relay-c and FAKE_WHY
-// says why it is not.
+// lab; FAKE_FAIL fails the lists, FAKE_PLACED places relay-c, FAKE_WHY
+// says why it is not, FAKE_PHASE is relay-a's RelayEpoch phase and
+// FAKE_POD_PHASE its Pod's.
 const fakeKubectl = `case "$*" in
   *"get resourceclaims,setauthorities -A -o json") [ -z "${FAKE_FAIL:-}" ] || exit 1; echo '{"items": []}' ;;
   *"get pod -n dra-voip-system"*"-o name") echo pod/node-a ;;
-  *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "u-relay-a", "epoch": "ea"}}]}' ;;
+  *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "u-relay-b", "epoch": "eb"}},
+    {"spec": {"claimUID": "u-relay-a", "epoch": "ea"}, "status": {"node": {"phase": "'"${FAKE_PHASE:-Draining}"'"}}}]}' ;;
+  *"pod relay-a -o jsonpath={.metadata.uid}") echo pa ;;
+  *"pod relay-a -o jsonpath={.status.phase}") echo "${FAKE_POD_PHASE:-Succeeded}" ;;
+  *"auth whoami"*) echo admin ;;
+  *"create -f -") cat >>"$LAB_STATE/calls" ;;
+  *"delete -n voip-ns1 pod relay-a --wait=false") touch "$LAB_STATE/deleted" ;;
+  *"get -n voip-ns1 pod relay-a -o name") [ ! -e "$LAB_STATE/deleted" ] ;;
   *"get -n voip-ns2 pod relay-c -o json") [ -n "${FAKE_PLACED:-}" ] && echo '{"spec": {"nodeName": "worker-a"}}' ||
     echo "{\"spec\": {}, \"status\": {\"conditions\": [{\"type\": \"PodScheduled\", \"reason\": \"Unschedulable\",
       \"message\": \"0/3 nodes: ${FAKE_WHY:-cannot allocate all claims}\"}]}}" ;;
@@ -63,6 +72,7 @@ g2_relay() { echo "g2_relay $*" >>"$calls"; declare -gA uids; uids[$2]=u-$2; }
 claim() { echo "{\"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"${FAKE_DEVICE:-b-$2}\"}]}}}}"; }
 ua_start() { printf 'ua_start %s %s %s\nua_args %s\n' "$1" "$2" "$3" "${*:4}" >>"$calls"; }
 ua_done() { echo "ua_done $*" >>"$calls"; }
+ua_file() { echo "ua_file $*" >>"$calls"; }
 drv_up
 `+script, "x04", out)
 	cmd.Dir = "../../../.."
@@ -154,5 +164,49 @@ seen 'any(.[]; .kind == "block-state" and .data.block == $b and .data.to == "Cle
 ! seen 'any(.[]; .kind == "block-state" and .data.block == $b and .data.to == "Available")' --arg b b-1`)
 	if !ok {
 		t.Error("seen did not find block-state b-1 Cleaning, or found Available")
+	}
+}
+
+// nodeLog writes the node's log with block b-relay-a's states, one a line
+// in order.
+func nodeLog(states ...string) string {
+	s := `printf '%s\n'`
+	for i, st := range states {
+		s += fmt.Sprintf(` 'dravoip-event {"kind": "block-state", "boottime": %d, "data": {"block": "b-relay-a", "to": "%s"}}'`, i, st)
+	}
+	return s + ` >"$out/node-worker-a-p.log"; `
+}
+
+func TestX04RowsEnd(t *testing.T) {
+	calls, _, ok := driver(t, "steps=(); row_1; row_3; row_5; row_6; row_10; row_11; "+nodeLog("Available", "Cleaning", "Cooling", "Available")+
+		"row_12; row_13; row_14")
+	want := []string{"create -f -", `"uid": "pa"`, `"requester": "admin"`, "x04 guard u-relay-b eb", "ua_start b-callee ua-2 \n",
+		"ua_args -ua ua-d -addr 10.77.0.24:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 3\n", "ua_start b-caller ua-1 [",
+		"ua_args -ua ua-c -addr 10.77.0.23:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 2\n", "ua_done b-caller invite",
+		"ua_file a-caller bye-a", "ua_done a-caller bye", "delete -n voip-ns1 pod relay-a --wait=false", "get -n voip-ns1 pod relay-a -o name"}
+	if !ok || !labfake.InOrder(calls, want) {
+		t.Errorf("rows 5, 6 and 10 to 14: ok %t, calls\n%s\nwant in order %q", ok, calls, want)
+	}
+}
+
+func TestX04RowsEndFail(t *testing.T) {
+	for _, tc := range []struct{ name, script, env string }{
+		{"A not Draining", "row_1; row_5", "FAKE_PHASE=Serving"},
+		{"no Cleaning", "row_1; " + nodeLog("Available") + "row_12", ""},
+		{"Available only before Cleaning", "row_1; " + nodeLog("Available", "Cleaning", "Cooling") + "row_13", ""},
+		{"A not ended", "row_1; row_14", "FAKE_POD_PHASE=Running"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if calls, _, ok := driver(t, tc.script, tc.env, "X04_CAP=0"); ok || strings.Contains(calls, "delete") {
+				t.Errorf("%s succeeded or deleted a Pod, calls\n%s", tc.script, calls)
+			}
+		})
+	}
+	// The second Pod's log comes first in the glob, its events later.
+	_, _, ok := driver(t, `row_1; printf '%s\n' 'dravoip-event {"kind": "block-state", "boottime": 9, "data": {"block": "b-relay-a", "to": "Available"}}' >"$out/node-worker-a-a.log"
+printf '%s\n' 'dravoip-event {"kind": "block-state", "boottime": 5, "data": {"block": "b-relay-a", "to": "Cleaning"}}' >"$out/node-worker-a-b.log"
+row_13`, "X04_CAP=0")
+	if !ok {
+		t.Error("row 13 did not order two Pods' logs by boottime")
 	}
 }
