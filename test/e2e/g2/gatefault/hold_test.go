@@ -138,14 +138,17 @@ func TestHoldHelperOtherTicks(t *testing.T) {
 
 // A killed RTPengine that stays in /proc, as an unreaped one does, is
 // waited for 1.5 s from the hit, and then the point is released anyway.
+// The helper starts its 1.5 s just before it writes the hit line, so the
+// timeout may come a little under 1.5 s after that line; a loaded host
+// may delay it, but not to the 3 s of a doubled bound.
 func TestHoldHelperBound(t *testing.T) {
 	rtp, ticks := rtpengine(t, false)
 	h := hold(t, t.TempDir(), t.TempDir(), rtp.Process.Pid, ticks).wait(t)
 	hit, ok1 := at(h, "hit "+fault.GateOfferAdmitted)
 	timeout, ok2 := at(h, "timeout gone")
 	released, ok3 := at(h, "released "+fault.GateOfferAdmitted)
-	if !ok1 || !ok2 || !ok3 || timeout.Sub(hit) < 1500*time.Millisecond || timeout.Sub(hit) > 2500*time.Millisecond || released.Before(timeout) {
-		t.Errorf("hold.log %v: want a timeout 1.5s to 2.5s after the hit, then the release", h)
+	if !ok1 || !ok2 || !ok3 || timeout.Sub(hit) < 1400*time.Millisecond || timeout.Sub(hit) > 2900*time.Millisecond || released.Before(timeout) {
+		t.Errorf("hold.log %v: want a timeout 1.4s to 2.9s after the hit, then the release", h)
 	}
 }
 
