@@ -314,10 +314,11 @@ func TestKamailioStrictSourceOff(t *testing.T) {
 // Each value of a g2.cfg define adds it to Kamailio's arguments.
 func TestKamailioDefines(t *testing.T) {
 	for value, define := range map[string]string{
-		"rollback": "WITH_ROLLBACK",
-		"fork":     "WITH_FORK",
-		"natAlias": "WITH_NAT_ALIAS",
-		"srtp":     "WITH_SRTP",
+		"rollback":      "WITH_ROLLBACK",
+		"fork":          "WITH_FORK",
+		"natAlias":      "WITH_NAT_ALIAS",
+		"srtp":          "WITH_SRTP",
+		"updateRefresh": "WITH_UPDATE_REFRESH",
 	} {
 		if !strings.Contains(string(kamailio.G2), "def "+define+"\n") {
 			t.Errorf("g2.cfg has no %s", define)

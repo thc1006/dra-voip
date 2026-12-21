@@ -116,6 +116,9 @@ kamailio:
   # and the relay checks the authentication of every SRTP packet. The
   # define also lowers the largest offer Kamailio takes by 48 bytes.
   srtp: false
+  # g2.cfg's WITH_UPDATE_REFRESH: an UPDATE without a body, a session
+  # refresh, goes on. Without it, Kamailio answers 488 to every UPDATE.
+  updateRefresh: false
   # The node of the Pod, on the host network: by default a control plane
   # node, as the design places Kamailio. With more than one, select the
   # node that holds the address of listen.

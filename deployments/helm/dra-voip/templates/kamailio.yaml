@@ -186,6 +186,10 @@ spec:
             - -A
             - WITH_SRTP
             {{- end }}
+            {{- if .Values.kamailio.updateRefresh }}
+            - -A
+            - WITH_UPDATE_REFRESH
+            {{- end }}
           # g2.cfg's database URL has no host.
           env:
             - name: PGHOST
