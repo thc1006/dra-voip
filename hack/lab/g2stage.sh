@@ -27,9 +27,10 @@
 # images.env lists, each Go image's build record, the fault build's
 # buildinfo, the relay fault build's voip-relay and sbom.txt in
 # relay-faults/, chart/, g2path.sh, lib.sh, d11.sh, gatefault-hold.sh,
-# commit, and bin/ with manifests, nftrules, path, prepare, observer and
-# its unit, ngsend, m04, dra-voip-plan, gatefault, x04, sipua, and the lab
-# tools of make lab-tools: g0run and the tools it runs from its own directory.
+# m04lab.sh, commit, and bin/ with manifests, nftrules, path, prepare,
+# observer and its unit, ngsend, m04, dra-voip-plan, gatefault, x04,
+# sipua, and the lab tools of make lab-tools: g0run and the tools it runs
+# from its own directory.
 # SHA256SUMS, written last, lists every other file. A formal stage comes
 # from a clone whose .git is a directory; -check also takes a git
 # worktree, where Go records the commit in a binary too.
@@ -93,7 +94,7 @@ CGO_ENABLED=0 go build -trimpath -o "$S/bin/" ./hack/demo/manifests ./hack/kind/
   ./test/e2e/g2/x04/cmd/x04 ./test/media/cmd/sipua
 cp test/e2e/g1/cmd/observer/dra-voip-observer.service "$S/bin/"
 cp -r deployments/helm/dra-voip "$S/chart"
-cp hack/lab/g2path.sh hack/lab/lib.sh hack/lab/d11.sh test/e2e/g2/gatefault-hold.sh "$S/"
+cp hack/lab/g2path.sh hack/lab/lib.sh hack/lab/d11.sh test/e2e/g2/gatefault-hold.sh test/e2e/g2/m04/m04lab.sh "$S/"
 git rev-parse HEAD >"$S/commit"
 sums=$(cd "$S" && find . -type f -printf '%P\0' | sort -z | xargs -0 sha256sum)
 echo "$sums" >"$S/SHA256SUMS"
