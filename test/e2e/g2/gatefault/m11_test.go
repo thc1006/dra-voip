@@ -18,6 +18,7 @@ package gatefault
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +94,18 @@ func TestM11(t *testing.T) {
 			r.Backend[1].Messages[0].At = ms(240).Add(600 * time.Microsecond)
 			r.Closed.at, r.Closed.waited = ms(240), 50*time.Millisecond
 		}},
+		{"closed exactly before the reply, in its millisecond", "FAIL", "before RTPengine's reply", func(r *Raced) {
+			r.Backend[1].Messages[0].At = ms(240).Add(600 * time.Microsecond)
+			r.Closed.at, r.Closed.exact = ms(240).Add(300*time.Microsecond), true
+		}},
+		{"closed exactly at the reply", "INVALID", "microsecond of RTPengine's reply, order undecided", func(r *Raced) {
+			r.Backend[1].Messages[0].At = ms(240).Add(600 * time.Microsecond)
+			r.Closed.at, r.Closed.exact = r.Backend[1].Messages[0].At, true
+		}},
+		{"closed exactly after the reply, in its millisecond", "PASS", "", func(r *Raced) {
+			r.Backend[1].Messages[0].At = ms(240).Add(600 * time.Microsecond)
+			r.Closed.at, r.Closed.exact, r.Closed.waited = ms(240).Add(700*time.Microsecond), true, 50*time.Millisecond
+		}},
 		{"closed a millisecond before the reply", "FAIL", "before RTPengine's reply", func(r *Raced) {
 			r.Closed.at = ms(239)
 		}},
@@ -122,5 +135,16 @@ func TestM11(t *testing.T) {
 				t.Errorf("reasons %q, want the precondition's alone", reasons)
 			}
 		})
+	}
+}
+
+// Without R's admission closed line its cookie and time are unknown:
+// m11-held and m11-one-point void, and no offer fails on cookie 0.
+func TestM11NoClose(t *testing.T) {
+	r := raced()
+	r.Closed.at, r.Closed.sent = time.Time{}, 0
+	want := []string{"m11-held void", "m11-one-point void"}
+	if got := kinds([]g1.Observation{M11Held(r), M11OnePoint(r)}); !slices.Equal(got, want) {
+		t.Errorf("observations %q, want %q", got, want)
 	}
 }
