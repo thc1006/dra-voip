@@ -25,7 +25,10 @@
 # and places call X until its first offer reaches R's gate, at most 8
 # times; an armed run also waits for the fault's hit. Every way out
 # releases each hold and removes faults.json. OUT_DIR gets the files the
-# gatefault command judges.
+# gatefault command judges, and its verdict in verdict.txt.
+#
+# M16: after X, R must end and its block go to Quarantined; relay-4 then
+# takes the first worker's other block, and relay-5 must wait for one.
 
 # R's node expands $d and $f in what r_sh and node_sh send it.
 # shellcheck disable=SC2016
@@ -79,6 +82,40 @@ landed() {
   n=${l#7:call-id} n=${n%%:*} l=${l#*:*:}
   x=${l:0:n}
   [[ -n $x ]]
+}
+
+# quarantined: R's relay container ended and its block has a
+# BlockQuarantine.
+quarantined() {
+  kc get -n "$ns" pod relay-3 -o json | jq -e 'any(.status.containerStatuses[]?; .name == "relay" and .state.terminated)' &&
+    kc get blockquarantines -o json | jq -e --arg n "$worker" --arg b "$(<"$out/r-block")" \
+      'any(.items[]; .spec.node == $n and .spec.block == $b)'
+}
+
+# tainted: the first worker's slice has R's block Quarantined.
+tainted() {
+  slice "$worker" | jq -e -s --arg b "$(<"$out/r-block")" 'any(.[].spec.devices[]; .name == $b and
+    any(.taints[]?; .key == "dra.voip/state" and .value == "Quarantined"))'
+}
+
+# m16 waits up to 120 s for R's end and quarantine, a bound the judge
+# fails, not the driver, and up to 30 s more for the slice's taint. The
+# watches start from there. The reuse check then takes the first
+# worker's other block with relay-4 and leaves relay-5 waiting for 180 s.
+m16() {
+  local end=$((SECONDS + 120))
+  until quarantined >/dev/null 2>&1 || ((SECONDS >= end)); do sleep 2; done
+  end=$((SECONDS + 30))
+  until tainted >/dev/null 2>&1 || ((SECONDS >= end)); do sleep 2; done
+  watch_to slices-watch.json resourceslices
+  watch_to claims-watch.json resourceclaims -A
+  add_relay "$ns" relay-4 "$worker"
+  kc wait -n "$ns" --for=condition=Ready pod/relay-4 --timeout=300s || fail "relay-4 is not Ready"
+  add_relay "$ns" relay-5 "$worker"
+  await 60 "relay-5 that no block is allocated to" unschedulable "$ns" relay-5
+  relays+=("$ns relay-4" "$ns relay-5")
+  sleep 180
+  end_watches
 }
 
 # A test that sources this file gets the functions and no run.
@@ -144,6 +181,12 @@ if [[ -s $out/faults.json ]]; then
 fi
 wait "${placing[0]}" || true
 placing=()
+case $case_id in
+M16)
+  step "M16: R's end, its quarantine and the reuse check"
+  m16
+  ;;
+esac
 
 step "what the run left"
 capture_stop backend.pcap
@@ -159,4 +202,8 @@ c=$("$runtime" create "$faults")
 "$runtime" cp "$c:/usr/local/bin/voip-relay" "$out/image/voip-relay"
 "$runtime" cp "$c:/usr/share/dra-voip/build-inputs/sbom.txt" "$out/image/sbom.txt"
 "$runtime" rm "$c" >/dev/null
+if [[ -n $case_id ]]; then
+  # A control run must be INVALID.
+  gatefault judge "$case_id" "$out" | tee "$out/verdict.txt" || ((arm == 0))
+fi
 step "done"
