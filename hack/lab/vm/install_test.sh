@@ -283,7 +283,7 @@ check "ua: lists them under timeout" logged '^timeout -k 10 60 apt-get indextarg
 check "ua: updates before installing" before ' update ' ' install '
 check "ua: lists the sources before installing" before '^apt-get indextargets ' ' install '
 check "ua: holds the kernel" logged '^apt-mark hold linux-image-cloud-amd64 linux-image-6.12.118\+deb13-cloud-amd64$'
-check "ua: installs its packages" logged "^$apt install -y chrony tcpdump curl ca-certificates podman$"
+check "ua: installs its packages" logged "^$apt install -y chrony tcpdump curl ca-certificates podman nftables$"
 for c in apt-get apt-mark dpkg-query; do
   check "ua: every $c runs under timeout" timed $c
 done

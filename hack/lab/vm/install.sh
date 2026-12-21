@@ -185,8 +185,9 @@ install_packages() {
   step install-packages
   local pkgs=(chrony tcpdump curl ca-certificates)
   if [[ $1 == ua ]]; then pkgs+=(podman); else pkgs+=(gpg); fi
-  # nft loads dra-voip-node's table of media counters on each install.
-  if [[ $1 == worker ]]; then pkgs+=(nftables); fi
+  # nft loads dra-voip-node's table of media counters on each install, and
+  # on a UA the NAT of a call behind one.
+  if [[ $1 != control-plane ]]; then pkgs+=(nftables); fi
   apt_get install -y "${pkgs[@]}"
 }
 
