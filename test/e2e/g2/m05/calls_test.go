@@ -77,9 +77,10 @@ func TestM05Calls(t *testing.T) {
 		ngDatagram(13, "R", "4_1", "offer", "other"),
 	}
 	// A UA may send from a port other than Kamailio's.
-	n1 := sipDatagram(14, "INVITE", "m05n1-a", 0)
+	n1, n1OK := sipDatagram(14, "INVITE", "m05n1-a", 0), sipDatagram(16, "INVITE", "m05n1-a", 200)
 	n1.Src = netip.MustParseAddrPort("10.77.0.23:5080")
-	udps = append(udps, n1, ngDatagram(15, "R2", "5_1", "offer", "m05n1-a"))
+	n1OK.Dst = n1.Src
+	udps = append(udps, n1, ngDatagram(15, "R2", "5_1", "offer", "m05n1-a"), n1OK)
 	got, err := calls(udps, testTopology, testGates)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +105,7 @@ func TestM05Calls(t *testing.T) {
 	want := map[string]summary{
 		"c1": {IDs: []string{"m05c1-a"}, SIP: 2, NGOfR: []string{"1_1"}},
 		"c3": {IDs: []string{"m05c3-a", "m05c3-b"}, SIP: 2, NGOfR: []string{"3_1"}, NGOf2: []string{"2_1"}},
-		"n1": {IDs: []string{"m05n1-a"}, SIP: 1, NGOf2: []string{"5_1"}},
+		"n1": {IDs: []string{"m05n1-a"}, SIP: 2, NGOf2: []string{"5_1"}},
 	}
 	if !reflect.DeepEqual(sum, want) {
 		t.Errorf("calls = %+v, want %+v", sum, want)
