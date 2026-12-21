@@ -103,3 +103,98 @@ disarm`
 		t.Errorf("R's node got %q, %v; want one release", b, err)
 	}
 }
+
+// A disarm whose command failed is tried again by the exit.
+func TestDisarmRetried(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+r_sh() { echo "$1" >>"$out/r_sh"; [[ $(wc -l <"$out/r_sh") -gt 1 ]]; }
+echo '[{"point": "gate/offer-admitted", "action": "pause", "file": "/var/lib/dra-voip/journal/release-gate-offer-admitted", "count": 1}]' >"$out/faults.json"
+disarm || true
+disarm
+disarm`
+	if b, err := exec.Command("bash", "-c", script, "disarm", repo, out).CombinedOutput(); err != nil {
+		t.Fatalf("disarm: %v\n%s", err, b)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "r_sh"))
+	if err != nil || strings.Count(string(b), "release-gate-offer-admitted") != 2 {
+		t.Errorf("R's node got %q, %v; want the failed release and one more", b, err)
+	}
+}
+
+// The hold helper needs relay-3's pod sandbox, keeps its stderr, whose
+// first line is its PID, and is stopped by the exit.
+func TestNG05Helper(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, sandbox, want string
+	}{
+		{"no sandbox", "", "no ready pod sandbox of relay-3"},
+		{"sandbox", "sb1", "samples_stop w hold.stderr"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := t.TempDir()
+			script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+worker=w uid=u1 ns=voip-ns1
+node_sh() { if [[ $2 == crictl* ]]; then echo "$SANDBOX"; else echo "# pid 7 70" >&2; fi; }
+ng05_helper
+wait
+printf '%s\n' "${drv_exits[@]}"`
+			cmd := exec.Command("bash", "-c", script, "helper", repo, out)
+			cmd.Env = append(os.Environ(), "SANDBOX="+tc.sandbox)
+			b, _ := cmd.CombinedOutput()
+			if !strings.Contains(string(b), tc.want) {
+				t.Errorf("driver printed %q, want %q", b, tc.want)
+			}
+			if tc.sandbox == "" {
+				return
+			}
+			if e, err := os.ReadFile(filepath.Join(out, "hold.stderr")); err != nil || string(e) != "# pid 7 70\n" {
+				t.Errorf("hold.stderr = %q, %v; want the helper's PID line", e, err)
+			}
+		})
+	}
+}
+
+// capture_stop ends tcpdump and removes its PID file, so that the exit
+// does not signal a PID another process may have by then.
+func TestCaptureStop(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, out := t.TempDir(), t.TempDir()
+	for name, s := range stubs {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(s), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+worker=w runtime=echo
+capture c.txt lo -A udp
+cp "$out/c.txt.pid" "$out/tcpdump.pid"
+capture_stop c.txt`
+	cmd := exec.Command("bash", "-c", script, "capture", repo, out)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("driver: %v\n%s", err, b)
+	}
+	if _, err := os.Stat(filepath.Join(out, "c.txt.pid")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("c.txt.pid after capture_stop: %v, want it removed", err)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "tcpdump.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Errorf("tcpdump %d runs after capture_stop", pid)
+	}
+}

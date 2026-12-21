@@ -32,10 +32,12 @@ import (
 )
 
 // helperRun is a hold helper that runs: its stdout is hold.log, and its
-// stderr starts with its PID line.
+// stderr starts with its PID line, which must name ticks, its start
+// ticks.
 type helperRun struct {
 	cmd         *exec.Cmd
 	out, errOut bytes.Buffer
+	ticks       string
 }
 
 // hold runs the hold helper in d for a pause at gate/offer-admitted, with
@@ -54,6 +56,7 @@ func hold(t *testing.T, d, bin string, rp int, ticks string) *helperRun {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	r.ticks = startTicks(t, cmd.Process.Pid)
 	if err := os.WriteFile(filepath.Join(d, "fault-hits.log"), []byte(fault.GateOfferAdmitted+" pause\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -80,12 +83,19 @@ func rtpengine(t *testing.T, reaped bool) (*exec.Cmd, string) {
 	if reaped {
 		go waited()
 	}
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/stat")
+	return cmd, startTicks(t, cmd.Process.Pid)
+}
+
+// startTicks returns field 22 of /proc/pid/stat: when the process started,
+// in clock ticks after boot.
+func startTicks(t *testing.T, pid int) string {
+	t.Helper()
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, rest, _ := strings.Cut(string(b), ") ")
-	return cmd, strings.Fields(rest)[19]
+	return strings.Fields(rest)[19]
 }
 
 // wait waits for the helper and reads what it wrote to hold.log.
@@ -94,7 +104,7 @@ func (r *helperRun) wait(t *testing.T) []holdEvent {
 	if err := r.cmd.Wait(); err != nil {
 		t.Fatalf("helper: %v\n%s", err, r.errOut.String())
 	}
-	if pid := "# pid " + strconv.Itoa(r.cmd.Process.Pid) + " "; !strings.HasPrefix(r.errOut.String(), pid) {
+	if pid := "# pid " + strconv.Itoa(r.cmd.Process.Pid) + " " + r.ticks + "\n"; !strings.HasPrefix(r.errOut.String(), pid) {
 		t.Errorf("helper's stderr %q, want it to start with %q", r.errOut.String(), pid)
 	}
 	f := filepath.Join(t.TempDir(), "hold.log")
