@@ -54,13 +54,19 @@ func (h Heard) Pass(from, to time.Time, p oracle.Params, b oracle.Batch) (grid.P
 		return int64(h.Out[i].TS-h.Out[0].TS) - off
 	}
 	w := grid.Span{From: at(from), To: at(to)}
+	// Packets lost at either end of the recording are silence, as they
+	// are in between.
+	head := max(-w.From, 0)
+	off, w = off-head, grid.Span{From: w.From + head, To: w.To + head}
+	wav := slices.Concat(make([]int16, head), h.WAV)
+	wav = append(wav, make([]int16, max(w.To-int64(len(wav)), 0))...)
 	var ex []grid.Exclude
 	for sec := range h.Play.Seconds {
 		m := playfile.MarkerStart(h.Play, sec) - off
 		ex = append(ex, grid.Exclude{Span: grid.Span{From: m, To: m + playfile.MarkerSamples}})
 	}
-	cells := grid.Plan(int64(len(h.WAV)), w, ex, p.Grid)
-	l := grid.Measure(h.WAV, cells, p.Tone.Frequencies, p.Tone.Amplitude)
+	cells := grid.Plan(int64(len(wav)), w, ex, p.Grid)
+	l := grid.Measure(wav, cells, p.Tone.Frequencies, p.Tone.Amplitude)
 	th := grid.Thresholds{CellDb: b.Detection.Cell.MidpointDb, SubDb: b.Detection.Subwindow.MidpointDb}
 	c := grid.Coverage{MinCells: p.Counts.MinCells, CMin: p.Coverage.CMin, GMax: int64(p.Coverage.GMaxMs * 8)}
 	return grid.Pass(w, cells, l, offline.Roles(p, peer), th, c, b.P), nil
