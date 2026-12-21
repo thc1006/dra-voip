@@ -50,7 +50,7 @@ set -o errexit -o nounset -o pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/workerdrv.sh"
 case_id=${GATEFAULT_CASE:-} arm=${GATEFAULT_ARM:-1}
 # X's call: path's -uas and -call, and the last bytes of its UAs' addresses.
-x_call=(-uas 2 -call path) x_hosts=(221 222) a_call=''
+x_call=(-uas 2 -call path) x_hosts=(221 222) a_call='' placing_a=''
 if [[ $case_id == M10 ]]; then
   [[ ${GATEFAULT_VARIANT:-} == @(sigterm|planned) ]] || {
     echo "gatefault.sh: M10 needs GATEFAULT_VARIANT sigterm or planned" >&2
@@ -186,6 +186,7 @@ answered() { grep -qF "[$x]: [control] Replying to 'offer'" "$out/relay-R.log"; 
 m10_a() {
   path call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 4 -call active -out "$out/call-a" >"$out/call-a.log" 2>&1 &
   placing_a=$!
+  at_exit a_stop
   await 60 "relay-3's media of call A" carried "$ns" relay-3
   landed || fail "no offer of call A at R's gate"
   a_call=$x x=''
@@ -194,6 +195,21 @@ m10_a() {
   kc wait -n "$ns2" --for=condition=Ready pod/relay-2 --timeout=300s || fail "relay-2 is not Ready"
   await 120 "candidate set of relay-2 in Kamailio" candidate "$(claim "$ns2" relay-2 | jq -r .metadata.uid)"
   relays+=("$ns2 relay-2")
+}
+
+# a_stop stops call A's path call unless the run waited for it: path
+# runs go run in a subshell, so the call is a grandchild of placing_a.
+a_stop() {
+  [[ -n $placing_a ]] || return 0
+  kill_tree "$placing_a"
+  wait "$placing_a" 2>/dev/null || true
+}
+
+# kill_tree PID kills PID's descendants, deepest first, and then PID.
+kill_tree() {
+  local c
+  for c in $(pgrep -P "$1"); do kill_tree "$c"; done
+  kill "$1" 2>/dev/null || true
 }
 
 # m10_drain drains R as GATEFAULT_VARIANT says; relay-1's RelayDrain goes
@@ -317,6 +333,7 @@ case $case_id in
 M10)
   step "M10: the end of call A and of R's epoch"
   wait "$placing_a" || true
+  placing_a=''
   await 300 "Ended RelayEpoch of relay-3" relay_ended "$uid"
   ;;
 M11)

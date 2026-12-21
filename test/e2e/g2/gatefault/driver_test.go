@@ -238,6 +238,61 @@ fail "an early way out"`
 	}
 }
 
+// A run that fails after m10_a stops call A's path call on its way out.
+func TestCallAStoppedOnExit(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+trap drv_exit EXIT
+# Shaped as lib.sh's path: the call runs below a subshell, and here
+# below one more shell.
+path() { (cd / && sh -c 'sleep 600 & echo $! >"$1"; wait' _ "$out/a.pid"); }
+await() { :; }
+landed() { x=a1; }
+add_relay() { :; }
+kc() { :; }
+claim() { echo '{}'; }
+name=n subnet=s cp_ip=c ns=ns ns2=ns2 worker2=w2
+m10_a
+for _ in {1..50}; do [[ -s $out/a.pid ]] && break; sleep 0.1; done
+fail "an early way out"`
+	if b, err := exec.Command("bash", "-c", script, "calla", repo, out).CombinedOutput(); err == nil || !strings.Contains(string(b), "an early way out") {
+		t.Fatalf("driver = %v, want the fail:\n%s", err, b)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "a.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tick, deadline := time.NewTicker(10*time.Millisecond), time.After(5*time.Second)
+	defer tick.Stop()
+	for !exited(pid) {
+		select {
+		case <-deadline:
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("call A's path call %d still runs after the driver exited", pid)
+		case <-tick.C:
+		}
+	}
+}
+
+// exited reports whether pid is gone or a zombie: a call killed after its
+// parent waits for pid 1 to reap it.
+func exited(pid int) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	_, state, _ := strings.Cut(string(b), ") ")
+	return strings.HasPrefix(state, "Z")
+}
+
 // landed takes X's Call-ID from R's gate, skipping call A's.
 func TestLanded(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
