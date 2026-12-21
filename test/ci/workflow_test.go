@@ -801,7 +801,7 @@ func TestNoSudoOnOwnRunners(t *testing.T) {
 	// What the sudo steps made sure of is checked on every runner.
 	for _, c := range []struct{ job, step, want string }{
 		{"verify", "Check the tools verify-hack uses", "tcpdump"},
-		{"verify", "Check unprivileged user namespaces", "unshare --user --pid --fork --mount-proc --kill-child true"},
+		{"verify", "Check unprivileged user namespaces", "unshare --user --map-root-user --pid --net --fork --mount-proc --kill-child ip link set lo up"},
 		{"unit", "Check unprivileged user namespaces", "unshare --user --pid --fork --mount-proc --kill-child true"},
 		{"unit", "Check unprivileged user namespaces", "unshare --user --map-root-user --net true"},
 	} {

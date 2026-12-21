@@ -488,7 +488,7 @@ if [[ -z ${STAGE:-} ]]; then
   /bin/sleep 300 &
   echo "$!" >"$out/outside.pid"
   if [[ -n $FAKE_PIDNS ]]; then
-    nsenter -t "$(cat "$T/tree.pid")" -U -p --preserve-credentials /bin/sleep 300 &
+    nsenter -t "$(cat "$T/tree.pid")" -p --preserve-credentials /bin/sleep 300 &
     echo "$!" >"$out/nsenter.pid"
   fi
   samples worker-x sb1 300 samples.tsv
@@ -553,10 +553,10 @@ fi
 false
 SH
 chmod +x "$T/helpers.sh"
-# The relay container: a first process with two children, in a PID
-# namespace of its own where the host allows one; CI must.
-pidns=(unshare --user --pid --fork --mount-proc --kill-child)
-if ! "${pidns[@]}" true 2>/dev/null; then
+# The relay container: a first process with two children, in PID and
+# network namespaces of its own where the host allows them; CI must.
+pidns=(unshare --user --map-root-user --pid --net --fork --mount-proc --kill-child)
+if ! "${pidns[@]}" ip link set lo up 2>/dev/null; then
   [[ ${CI:-} != true ]] || fail "no PID namespace from ${pidns[*]}"
   echo "workerdrv_test.sh: no PID namespace, its members are not checked" >&2
   pidns=()
@@ -570,11 +570,18 @@ for _ in {1..50}; do
   sleep 0.1
 done
 echo "${first// /}" >"$T/tree.pid"
+# The helpers run in the first's network namespace: no other job on the
+# host holds their ports there.
+netns=()
+if ((${#pidns[@]})); then
+  netns=(nsenter -t "${first// /}" -U -n --preserve-credentials)
+  "${netns[@]}" ip link set lo up
+fi
 for mode in STAGE= STAGE=stage; do
   rm -rf "$T/out" "$T/calls" "$T/bg.pid" "$T/watch.pids"
   mkdir "$T/out"
   rc=0
-  env T="$T" PATH="$T/bin:$PATH" FAKE_PIDNS="${pidns[*]}" "$mode" "$T/helpers.sh" "$T/out" || rc=$?
+  env T="$T" PATH="$T/bin:$PATH" FAKE_PIDNS="${pidns[*]}" "$mode" "${netns[@]}" "$T/helpers.sh" "$T/out" || rc=$?
   ((rc == 1)) || fail "$mode helpers: exit $rc, want 1"
   [[ $(grep -x -e one -e two -e 'finish 1' "$T/calls" | tr '\n' ' ') == "two one $([[ $mode == STAGE= ]] && echo 'finish 1 ')" ]] ||
     fail "$mode exit commands: $(cat "$T/calls")"

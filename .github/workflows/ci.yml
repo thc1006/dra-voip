@@ -276,8 +276,9 @@ jobs:
           for t in python3 openssl timeout dpkg-deb tar sha256sum tcpdump; do
             command -v "$t" || { echo "::error::$t is not on PATH"; exit 1; }
           done
-      # workerdrv_test.sh runs a process tree in a PID namespace of its own,
-      # and with CI=true fails without one; see unit's steps of these names.
+      # workerdrv_test.sh runs a process tree in PID and network namespaces of
+      # its own, and with CI=true fails without them; see unit's steps of
+      # these names.
       - name: Allow unprivileged user namespaces
         if: runner.environment == 'github-hosted'
         run: |
@@ -287,7 +288,7 @@ jobs:
             echo "no AppArmor user namespace restriction on $(uname -r)"
           fi
       - name: Check unprivileged user namespaces
-        run: unshare --user --pid --fork --mount-proc --kill-child true
+        run: unshare --user --map-root-user --pid --net --fork --mount-proc --kill-child ip link set lo up
       - run: make verify
 
   # A separate job so it runs in parallel with verify; no path condition either.
