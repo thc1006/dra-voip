@@ -1,0 +1,184 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gatefault
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/fault"
+)
+
+// helperRun is a hold helper that runs: its stdout is hold.log, and its
+// stderr starts with its PID line.
+type helperRun struct {
+	cmd         *exec.Cmd
+	out, errOut bytes.Buffer
+}
+
+// hold runs the hold helper in d for a pause at gate/offer-admitted, with
+// bin first on its PATH and procs listing rtpengine as PID rp with start
+// ticks ticks, and hits the point.
+func hold(t *testing.T, d, bin string, rp int, ticks string) *helperRun {
+	t.Helper()
+	script, err := os.ReadFile(filepath.Join("..", "gatefault-hold.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "-c", "procs() { echo \"$RP $TICKS rtpengine\"; }\nset -- \"$D\" sb "+fault.GateOfferAdmitted+" release-x\n"+string(script))
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "D="+d, "RP="+strconv.Itoa(rp), "TICKS="+ticks)
+	r := &helperRun{cmd: cmd}
+	cmd.Stdout, cmd.Stderr = &r.out, &r.errOut
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, "fault-hits.log"), []byte(fault.GateOfferAdmitted+" pause\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// rtpengine starts a stand-in for RTPengine and returns it and its start
+// ticks; reaped says whether its exit is waited for at once.
+func rtpengine(t *testing.T, reaped bool) (*exec.Cmd, string) {
+	t.Helper()
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	waited := func() { _ = cmd.Wait(); close(done) }
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		if !reaped {
+			waited()
+		}
+		<-done
+	})
+	if reaped {
+		go waited()
+	}
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/stat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ := strings.Cut(string(b), ") ")
+	return cmd, strings.Fields(rest)[19]
+}
+
+// wait waits for the helper and reads what it wrote to hold.log.
+func (r *helperRun) wait(t *testing.T) []holdEvent {
+	t.Helper()
+	if err := r.cmd.Wait(); err != nil {
+		t.Fatalf("helper: %v\n%s", err, r.errOut.String())
+	}
+	if pid := "# pid " + strconv.Itoa(r.cmd.Process.Pid) + " "; !strings.HasPrefix(r.errOut.String(), pid) {
+		t.Errorf("helper's stderr %q, want it to start with %q", r.errOut.String(), pid)
+	}
+	f := filepath.Join(t.TempDir(), "hold.log")
+	if err := os.WriteFile(f, r.out.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := readHold(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// The helper kills RTPengine, sees it gone and releases the point.
+func TestHoldHelperKill(t *testing.T) {
+	d := t.TempDir()
+	rtp, ticks := rtpengine(t, true)
+	h := hold(t, d, t.TempDir(), rtp.Process.Pid, ticks).wait(t)
+	var got []string
+	for _, e := range h {
+		got = append(got, e.what)
+	}
+	pid := strconv.Itoa(rtp.Process.Pid)
+	if want := []string{"hit " + fault.GateOfferAdmitted, "killed " + pid, "gone " + pid, "released " + fault.GateOfferAdmitted}; strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("hold.log %q, want %q", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(d, "release-x")); err != nil {
+		t.Errorf("no release file: %v", err)
+	}
+}
+
+// A PID that another process took since procs listed it is not killed.
+func TestHoldHelperOtherTicks(t *testing.T) {
+	rtp, ticks := rtpengine(t, true)
+	n, _ := strconv.Atoi(ticks)
+	h := hold(t, t.TempDir(), t.TempDir(), rtp.Process.Pid, strconv.Itoa(n+1)).wait(t)
+	if _, killed := at(h, "killed"); killed || errors.Is(syscall.Kill(rtp.Process.Pid, 0), syscall.ESRCH) {
+		t.Errorf("the helper killed PID %d of other start ticks: %v", rtp.Process.Pid, h)
+	}
+}
+
+// A killed RTPengine that stays in /proc, as an unreaped one does, is
+// waited for 1.5 s from the hit, and then the point is released anyway.
+func TestHoldHelperBound(t *testing.T) {
+	rtp, ticks := rtpengine(t, false)
+	h := hold(t, t.TempDir(), t.TempDir(), rtp.Process.Pid, ticks).wait(t)
+	hit, ok1 := at(h, "hit "+fault.GateOfferAdmitted)
+	timeout, ok2 := at(h, "timeout gone")
+	released, ok3 := at(h, "released "+fault.GateOfferAdmitted)
+	if !ok1 || !ok2 || !ok3 || timeout.Sub(hit) < 1500*time.Millisecond || timeout.Sub(hit) > 2500*time.Millisecond || released.Before(timeout) {
+		t.Errorf("hold.log %v: want a timeout 1.5s to 2.5s after the hit, then the release", h)
+	}
+}
+
+// On a slow node, where date takes 50 ms, a gate that writes as soon as
+// the release file exists must not write before the release that
+// hold.log records.
+func TestHoldHelperRelease(t *testing.T) {
+	d, bin := t.TempDir(), t.TempDir()
+	date, err := exec.LookPath("date")
+	if err != nil {
+		t.Skip("no date:", err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "date"), []byte("#!/bin/sh\nsleep 0.05\nexec "+date+" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rtp, ticks := rtpengine(t, true)
+	r := hold(t, d, bin, rtp.Process.Pid, ticks)
+	var wrote time.Time
+	tick, deadline := time.NewTicker(time.Millisecond), time.After(10*time.Second)
+	defer tick.Stop()
+	for wrote.IsZero() {
+		select {
+		case <-deadline:
+			t.Fatal("no release file within 10s")
+		case <-tick.C:
+			if _, err := os.Stat(filepath.Join(d, "release-x")); err == nil {
+				wrote = time.Now()
+			}
+		}
+	}
+	h := r.wait(t)
+	released, ok := at(h, "released "+fault.GateOfferAdmitted)
+	if !ok || wrote.Before(released) {
+		t.Errorf("the gate wrote at %v, before the release hold.log has at %v (%v): %v", wrote.UnixNano(), released.UnixNano(), ok, h)
+	}
+}
