@@ -38,26 +38,26 @@ import (
 // kind or on the lab, and its variants. HoldsRelay says that a run keeps
 // a relay bound and not started on purpose, as StartDeadline checks, and
 // Faults that it runs dra-voip-node's dravoip_faults build, which a kind
-// driver builds itself and the lab installs from its stage. Blocks is the
-// blocks of each worker that the lab installs, one when 0. G2 says that
-// the lab installs the G2 path for the run's seed, and Relays that it
-// also starts g2path.sh's relay-1 and relay-2. Lab, if set, holds the
-// variants, HoldsRelay, Faults, Blocks, G2 and Relays of a case that
-// differs on the lab.
+// driver builds itself and the lab installs from its stage; RelayFaults
+// says the same of voip-relay's. Blocks is the blocks of each worker that
+// the lab installs, one when 0. G2 says that the lab installs the G2 path
+// for the run's seed, and Relays that it also starts g2path.sh's relay-1
+// and relay-2. Lab, if set, holds the variants, HoldsRelay, Faults,
+// RelayFaults, Blocks, G2 and Relays of a case that differs on the lab.
 type Case struct {
-	ID                             string
-	Driver, LabDriver              string
-	Variants                       []Variant
-	HoldsRelay, Faults, G2, Relays bool
-	Blocks                         int
-	Lab                            *Case
+	ID                                          string
+	Driver, LabDriver                           string
+	Variants                                    []Variant
+	HoldsRelay, Faults, RelayFaults, G2, Relays bool
+	Blocks                                      int
+	Lab                                         *Case
 }
 
 // OnLab is c as the lab runs it, with its lab driver.
 func (c Case) OnLab() Case {
 	if c.Lab != nil {
 		c.Variants, c.HoldsRelay, c.Faults, c.Blocks = c.Lab.Variants, c.Lab.HoldsRelay, c.Lab.Faults, c.Lab.Blocks
-		c.G2, c.Relays = c.Lab.G2, c.Lab.Relays
+		c.RelayFaults, c.G2, c.Relays = c.Lab.RelayFaults, c.Lab.G2, c.Lab.Relays
 	}
 	c.Driver, c.Lab = c.LabDriver, nil
 	return c

@@ -448,7 +448,8 @@ func TestNewLabRun(t *testing.T) {
 	if got := newLabRun("/r", "/s", "/st", g3.Case{Blocks: 2}).install; !slices.Equal(got, []string{"blocks=2"}) {
 		t.Errorf("a case of 2 blocks installs with %q, want blocks=2", got)
 	}
-	if got, want := newLabRun("/r", "/s", "/st", g3.Case{G2: true, Relays: true, Faults: true}).install, []string{"g2", "relays", "faults", "blocks=1"}; !slices.Equal(got, want) {
+	if got, want := newLabRun("/r", "/s", "/st", g3.Case{G2: true, Relays: true, Faults: true, RelayFaults: true}).install,
+		[]string{"g2", "relays", "faults", "relay-faults", "blocks=1"}; !slices.Equal(got, want) {
 		t.Errorf("a case on the G2 path with its relays installs with %q, want %q", got, want)
 	}
 }
