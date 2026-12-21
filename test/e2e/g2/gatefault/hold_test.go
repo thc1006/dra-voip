@@ -43,15 +43,15 @@ type helperRun struct {
 // hold runs the hold helper in d for a pause at gate/offer-admitted, with
 // bin first on its PATH, procs listing rtpengine as PID rp with start
 // ticks ticks and a squatter on port if it is not empty, and hits the
-// point.
-func hold(t *testing.T, d, bin string, rp int, ticks, port string) *helperRun {
+// point. more are the helper's further arguments: MODE, LOG and the rest.
+func hold(t *testing.T, d, bin string, rp int, ticks, port string, more ...string) *helperRun {
 	t.Helper()
 	script, err := os.ReadFile(filepath.Join("..", "gatefault-hold.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("bash", "-c", "procs() { echo \"$RP $TICKS rtpengine\"; }\nset -- \"$D\" sb "+fault.GateOfferAdmitted+" release-x \"$PORT\"\n"+string(script))
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "D="+d, "RP="+strconv.Itoa(rp), "TICKS="+ticks, "PORT="+port)
+	cmd := exec.Command("bash", "-c", "procs() { echo \"$RP $TICKS rtpengine\"; }\nset -- \"$D\" sb "+fault.GateOfferAdmitted+" release-x \"$PORT\" $MORE\n"+string(script))
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "D="+d, "RP="+strconv.Itoa(rp), "TICKS="+ticks, "PORT="+port, "MORE="+strings.Join(more, " "))
 	r := &helperRun{cmd: cmd}
 	cmd.Stdout, cmd.Stderr = &r.out, &r.errOut
 	if err := cmd.Start(); err != nil {
@@ -233,5 +233,32 @@ func TestHoldHelperSquatter(t *testing.T) {
 				t.Errorf("no ss listing kept: %v", err)
 			}
 		})
+	}
+}
+
+// In MODE drain the helper kills nothing and releases the point once R's
+// log shows admission closed, which the drain brings.
+func TestHoldHelperDrain(t *testing.T) {
+	d := t.TempDir()
+	log := filepath.Join(d, "0.log")
+	rtp, ticks := rtpengine(t, true)
+	r := hold(t, d, t.TempDir(), rtp.Process.Pid, ticks, "", "drain", log)
+	time.AfterFunc(200*time.Millisecond, func() {
+		_ = os.WriteFile(log, []byte(`2026-12-21T06:30:27.599Z stdout F time=x level=INFO msg="admission closed" epoch=e sent=2 waited=1µs`+"\n"), 0o600)
+	})
+	h := r.wait(t)
+	var got []string
+	for _, e := range h {
+		got = append(got, e.what)
+	}
+	if want := []string{"hit " + fault.GateOfferAdmitted, "released " + fault.GateOfferAdmitted}; strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("hold.log %q, want %q", got, want)
+	}
+	hit, _ := at(h, "hit "+fault.GateOfferAdmitted)
+	if released, _ := at(h, "released "+fault.GateOfferAdmitted); released.Sub(hit) < 150*time.Millisecond {
+		t.Errorf("released %v after the hit, before the log showed admission closed", released.Sub(hit))
+	}
+	if errors.Is(syscall.Kill(rtp.Process.Pid, 0), syscall.ESRCH) {
+		t.Error("the helper killed RTPengine in MODE drain")
 	}
 }

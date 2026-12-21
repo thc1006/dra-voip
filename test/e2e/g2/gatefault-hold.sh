@@ -16,22 +16,28 @@
 
 # The hold helper of gatefault.sh, which runs it on R's node after
 # workerdrv.sh's procs. ARGs are R's journal directory, its pod sandbox,
-# the point and the release file, both empty in a control run, and
-# RTPengine's port if a squatter takes it. It writes hold.log's lines,
-# the node's time in ns and the event. It waits for the point's hit, or
+# the point and the release file, both empty in a control run,
+# RTPengine's port if a squatter takes it, MODE and LOG. It writes
+# hold.log's lines, the node's time in ns and the event. It waits for the
+# point's hit, or
 # in a control run for the file kill in the directory, then kills R's
 # RTPengine and waits until its PID is gone from /proc. With a squatter
 # it creates the file gone and waits until ss lists a process listening
 # on the port, keeping the listing. Then it releases the point; past
 # 1.5 s from the hit it releases anyway and writes a timeout. Its PID and
 # start ticks go first to stderr, for the driver's exit; it kills
-# RTPengine only while its PID has the start ticks procs listed.
+# RTPengine only while its PID has the start ticks procs listed. With
+# MODE drain it kills nothing: after the hit it waits up to 30 s for R's
+# container log, the file LOG, to show admission closed, which the
+# driver's drain brings, and then releases the point.
 
 read -r st <"/proc/$$/stat"
 read -ra f <<<"${st##*) }"
 echo "# pid $$ ${f[19]}" >&2
 ev() { echo "$(date +%s%N) $*"; }
-d=$1 sandbox=$2 point=$3 file=$4 port=$5 end=$((SECONDS + 300))
+# The gate may write before date returns: the release time comes first.
+release() { r=$(date +%s%N) && touch "$d/$1" && echo "$r released $2"; }
+d=$1 sandbox=$2 point=$3 file=$4 port=$5 mode=$6 log=$7 end=$((SECONDS + 300))
 until if [[ -n $point ]]; then grep -qx "$point pause" "$d/fault-hits.log"; else [[ -e $d/kill ]]; fi 2>/dev/null; do
   ((SECONDS < end)) || {
     ev timeout hit
@@ -41,6 +47,18 @@ until if [[ -n $point ]]; then grep -qx "$point pause" "$d/fault-hits.log"; else
 done
 t0=$(date +%s%N)
 [[ -z $point ]] || ev hit "$point"
+if [[ $mode == drain ]]; then
+  end=$((SECONDS + 30))
+  until grep -q 'msg="admission closed"' "$log" 2>/dev/null; do
+    ((SECONDS < end)) || {
+      ev timeout closed
+      break
+    }
+    sleep 0.01
+  done
+  release "$file" "$point"
+  exit 0
+fi
 read -r pid ticks < <(procs "$sandbox" | awk '$3 == "rtpengine" {print $1, $2; exit}')
 read -r st <"/proc/$pid/stat" && read -ra f <<<"${st##*) }" && [[ ${f[19]} == "$ticks" ]] && kill -9 "$pid" && ev killed "$pid"
 while [[ -e /proc/$pid ]] && (($(date +%s%N) - t0 < 1500000000)); do sleep 0.01; done
@@ -51,5 +69,4 @@ if [[ -n $port ]]; then
     (($(date +%s%N) - t0 >= 1500000000)); do sleep 0.01; done
   if grep -q 'pid=' "$d/ss-backend-squat.txt"; then ev listening; else ev timeout listening; fi
 fi
-# The gate may write before date returns: the release time comes first.
-if [[ -n $point ]]; then r=$(date +%s%N) && touch "$d/$file" && echo "$r released $point"; fi
+[[ -z $point ]] || release "$file" "$point"
