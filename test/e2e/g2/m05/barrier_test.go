@@ -1,0 +1,60 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package m05
+
+import (
+	"strings"
+	"testing"
+)
+
+// Lines of R's log as in a kind run of M10, with c5's Call-ID: c5's
+// delete, its drop 30 s later, the gate's last list, the drain's end, and
+// RTPengine's shutdown after it; and drops of c1, and of c5 in or after
+// the list's microsecond, and a query.
+const (
+	c5Delete   = `[1797839151.310034] INFO: [m05c5-a]: [control] Received command 'delete' from 127.0.0.1:57944`
+	c5Stats    = `[1797839182.243880] INFO: [m05c5-a]: [core] Final packet stats:`
+	c5Tag      = `[1797839182.243896] INFO: [m05c5-a]: [core] --- Tag 'gsxT-8yBoF3tghLMBIC2VhjQzmIJ7RYA', created 2:31 ago for branch ''`
+	lastList   = `[1797839182.756367] INFO: [control] Received command 'list' from 127.0.0.1:57944`
+	drained    = `time=2026-12-21T07:46:22.758Z level=INFO msg=drained epoch=e1 seq=7`
+	shutdown   = `[1797839183.522979] INFO: [core] Version mr26.0.1.30 git-b72a11e868e8a462c84d1129c0b741b752465639 shutting down`
+	otherStats = `[1797839182.243880] INFO: [m05c1-a]: [core] Final packet stats:`
+	lateStats  = `[1797839182.756368] INFO: [m05c5-a]: [core] Final packet stats:`
+	sameStats  = `[1797839182.756367] INFO: [m05c5-a]: [core] Final packet stats:`
+	query      = `[1797839182.900000] INFO: [m05c1-a]: [control] Received command 'query' from 127.0.0.1:57944`
+)
+
+func TestM05C5Dropped(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		fail  string
+	}{
+		{"dropped before the last list", []string{c5Delete, c5Stats, c5Tag, lastList, drained, shutdown}, ""},
+		{"dropped after the last list", []string{c5Delete, lastList, lateStats, drained}, "not before the gate's last list"},
+		{"dropped in the last list's microsecond", []string{c5Delete, lastList, sameStats, drained}, "not before the gate's last list"},
+		{"dropped after the last list, before a query", []string{c5Delete, lastList, lateStats, query, drained}, "not before the gate's last list"},
+		{"not dropped", []string{c5Delete, lastList, drained}, "not before the gate's last list"},
+		{"another call dropped", []string{c5Delete, otherStats, lastList, drained}, "not before the gate's last list"},
+		{"RTPengine shut down first", []string{c5Delete, c5Stats, lastList, shutdown, drained}, "shut down before the drain ended"},
+		{"no drained line", []string{c5Delete, c5Stats, lastList}, "no drained line of epoch e1"},
+		{"a drained line of another epoch", []string{c5Delete, c5Stats, lastList, strings.Replace(drained, "e1", "e2", 1)}, "no drained line of epoch e1"},
+	} {
+		log := []byte(strings.Join(tc.lines, "\n") + "\n")
+		want(t, tc.name, "m05-c5-dropped", dropped(call{ids: []string{"m05c5-a"}}, log, "e1"), "fail", tc.fail)
+	}
+}

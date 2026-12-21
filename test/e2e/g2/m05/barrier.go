@@ -1,0 +1,78 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package m05
+
+import (
+	"bytes"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+)
+
+// rtpengineLine is a line of RTPengine in R's log: its time in seconds
+// since the epoch, with microseconds, the call it is about, if any, and
+// the rest.
+var rtpengineLine = regexp.MustCompile(`^\[(\d+)\.(\d{6})\] \w+: (?:\[([^\]]+)\]: )?(.*)$`)
+
+// dropped judges m05-c5-dropped: in R's log relayLog, RTPengine wrote c5's
+// final packet stats, which it does when it drops a call, before the
+// gate's last list ahead of R's drained line of epoch, and RTPengine did
+// not shut down before that line. The gate seals R's journal only after a
+// list in which RTPengine has no call.
+func dropped(c5 call, relayLog []byte, epoch string) g1.Observation {
+	var fails []string
+	var drained, statsAt, listAt time.Time
+	var down []string
+	for line := range bytes.Lines(relayLog) {
+		line = bytes.TrimSpace(line)
+		if m := g2.DrainedLine.FindSubmatch(line); m != nil && string(m[2]) == epoch {
+			drained, _ = time.Parse(time.RFC3339Nano, string(m[1]))
+			break
+		}
+		m := rtpengineLine.FindSubmatch(line)
+		if m == nil {
+			continue
+		}
+		sec, _ := strconv.ParseInt(string(m[1]), 10, 64)
+		us, _ := strconv.ParseInt(string(m[2]), 10, 64)
+		at := time.Unix(sec, us*1000)
+		switch rest := string(m[4]); {
+		case slices.Contains(c5.ids, string(m[3])) && rest == "[core] Final packet stats:":
+			statsAt = at
+		case strings.HasPrefix(rest, "[control] Received command 'list' "):
+			listAt = at
+		case strings.HasSuffix(rest, " shutting down"):
+			down = append(down, string(line))
+		}
+	}
+	switch {
+	case drained.IsZero():
+		fails = append(fails, "R's log has no drained line of epoch "+epoch)
+	case statsAt.IsZero() || !statsAt.Before(listAt):
+		fails = append(fails, fmt.Sprintf("RTPengine dropped c5 at %v, not before the gate's last list at %v", statsAt, listAt))
+	}
+	for _, l := range down {
+		fails = append(fails, "RTPengine shut down before the drain ended: "+l)
+	}
+	return g1.NewObservation("m05-c5-dropped", fails, nil)
+}
