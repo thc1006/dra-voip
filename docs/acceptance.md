@@ -97,7 +97,7 @@ describes.
 | [NG12](cases/g2.md#ng12) | G2 | Yes | lab | PENDING | | |
 | [NG13](cases/g2.md#ng13) | G2 | Yes | lab | PENDING | | |
 | [D03](cases/g3.md#d03) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#d03) | |
-| D08 | G3 | Yes | lab | PENDING | | |
+| [D08](cases/g3.md#d08) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#d08) | |
 | [D12](cases/g3.md#d12) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#d12) | |
 | D13 | G3 | Yes | lab | PENDING | | |
 | D14 | G3 | Yes | lab | PENDING | | |
@@ -110,7 +110,7 @@ describes.
 | B02 | G3 | No | lab | PENDING | | |
 | B03 | G3 | No | lab | PENDING | | |
 | X02 | G3 | No | lab | PENDING | | |
-| X03 | G3 | Yes | lab | PENDING | | |
+| [X03](cases/g3.md#x03) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#x03) | |
 | M09-P2 | G4 | No | lab and external hosts | PENDING | | |
 | M15-P2 | G4 | No | lab and external hosts | PENDING | | |
 | M19 | G4 | No | lab and external hosts | PENDING | | |
