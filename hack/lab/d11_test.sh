@@ -100,9 +100,9 @@ kill -KILL "$g"
 timeout -k 5 5 sh -c 'echo "{}" >"$1"' sh "$T/state/builds/b1/build.json" || true
 jq -e '.runID == "d11-starting"' "$T/state/builds/b1/needs-revert" >/dev/null ||
   { echo "FAIL: no needs-revert mark after a SIGKILL" >&2; fails=$((fails + 1)); }
-# A run past its first record, on fakes, reads each state.db from
-# worker-a: before the reset, after it, and relay-r's. It stops at C6's
-# apply.
+# Runs past their first record, on fakes, read each state.db from
+# worker-a: starting's before the reset, after it, relay-r's and C6's,
+# and boot-quiet's while the block cools and in the new boot.
 F=$T/fake
 mkdir -p "$F" "$T/s2/builds/b1" "$T/s2/bin/current" "$T/h2" "$T/stage2/bin"
 echo b1 >"$T/s2/current"
@@ -119,15 +119,21 @@ echo "ssh \$*" >>"$T/calls"
 case \$* in
 *boot_id) if [[ -e $T/reset ]]; then echo b2; else echo b1; fi ;;
 *state.db) echo db ;;
+*"nft list counter"*) echo 1 ;;
 esac
 cat >/dev/null
 SH
 cat >"$F/kubectl" <<SH
 #!/bin/bash
 case \$* in
-*"apply -f -") exit 1 ;;
+*"resourceclaim -n voip-ns1 claim -o json") echo '{"metadata": {"uid": "uid"}}' ;;
 *"create -f -") cat >/dev/null ;;
-*" logs "*) [[ ! -e $T/reset ]] || echo 'dravoip-event {"bootID":"b2","kind":"register"}' ;;
+*" logs "*)
+  echo 'dravoip-event {"bootID":"b1","kind":"block-state","data":{"block":"allocated","from":"Cleaning","to":"Cooling"}}'
+  echo 'dravoip-event {"bootID":"b1","kind":"unprepare-result","data":{"claim":"uid"}}'
+  [[ ! -e $T/reset ]] || printf '%s\n' 'dravoip-event {"bootID":"b2","kind":"register"}' \
+    'dravoip-event {"bootID":"b2","kind":"block-state","data":{"block":"allocated","from":"Cooling","to":"Available"}}' \
+    'dravoip-event {"bootID":"b2","kind":"prepare-result","data":{"claim":"uid"}}' ;;
 *"-o name") echo pod/node ;;
 *resourceClaimStatuses*) echo claim ;;
 *allocation*) echo allocated ;;
@@ -141,11 +147,15 @@ case \$* in
 esac
 SH
 chmod +x "$F"/* "$T/stage2/bin"/*
-rc=0
-HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH "$root/hack/lab/d11.sh" starting "$T/stage2" "$T/past" >"$T/out" 2>&1 </dev/null || rc=$?
-grep -q 'C6: ' "$T/past/steps.txt" || { echo "FAIL: the run stopped before C6: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
-for f in before/state after/state-relay-r after/state; do
-  [[ $(cat "$T/past/$f.db" 2>/dev/null) == db ]] || { echo "FAIL: no $f.db: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
+for v in starting boot-quiet; do
+  rm -f "$T/reset"
+  rc=0
+  HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH "$root/hack/lab/d11.sh" "$v" "$T/stage2" "$T/$v" >"$T/out" 2>&1 </dev/null || rc=$?
+  ((rc == 0)) || { echo "FAIL: $v: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
+done
+for f in starting/before/state starting/after/state-relay-r starting/after/state starting/after/state-c6 \
+  boot-quiet/cooling/state boot-quiet/after/state-boot; do
+  [[ $(cat "$T/$f.db" 2>/dev/null) == db ]] || { echo "FAIL: no $f.db" >&2; fails=$((fails + 1)); }
 done
 if grep 'state.db' "$T/calls" | grep -v -q 'dravoip@10.78.0.11 '; then
   echo "FAIL: a state.db read not on worker-a: $(grep 'state.db' "$T/calls" | grep -v 'dravoip@10.78.0.11 ')" >&2
