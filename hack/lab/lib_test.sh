@@ -14,8 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# lib_test.sh checks lib.sh's node_restart against a fake kubectl, and
-# state_db against a fake ssh.
+# lib_test.sh checks lib.sh's node_restart against a fake kubectl,
+# state_db against a fake ssh, and g2cfg_sha256.
 
 set -o errexit -o nounset -o pipefail
 
@@ -132,6 +132,12 @@ for same in 1 2; do
     (($(wc -l <"$T/ssh-hosts") != same + 1)); then
     fail "state_db of a state.db the same from read $same: $(wc -l <"$T/ssh-hosts") reads, state.db $(cat "$T/out/state.db"), $(cat "$T/out/steps.txt")"
   fi
+done
+
+# The chart's template drops every final newline of g2.cfg.
+for f in $'a\nb\n' $'a\nb' $'a\nb\n\n'; do
+  printf %s "$f" >"$T/g2.cfg"
+  [[ $(g2cfg_sha256 "$T/g2.cfg") == "$(printf 'a\nb' | sha256sum | cut -d' ' -f1)" ]] || fail "g2cfg_sha256 of ${f@Q}"
 done
 
 ((fails == 0)) && echo "lib_test.sh: ok"
