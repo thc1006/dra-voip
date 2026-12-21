@@ -31,7 +31,7 @@ ARG PJ_COMMIT=1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a
 # checks: a change to one of them or to the image's packages must update
 # them.
 ARG FLUSH_PATCH_SHA256=9551067d066e7a2d84ba3d2925ff810dcdf8c38d2ac0d3842cbd1d5065ea41d5
-ARG JBMAIN_SHA256=caaa6f49f5d29a0b05ef1baddfbc6db457a39ba8288007f717030038a44af1d9
+ARG JBMAIN_SHA256=e00588ef2766b6f80ef6a8db51a151ee4e40ba7e87b49dbf84eb3a3cde53458f
 ARG SBOM_SHA256=d868ba99b99de094083c220fc26b15a3b44917c10262ce6a5b2579fdc3bfe4f8
 
 FROM ${BASE} AS apt
@@ -131,7 +131,8 @@ RUN cp /src/config_site.h pjlib/include/pj/config_site.h \
 # decimal digits, over 10000 ms or over the maximum prefetch or the
 # buffer's size must make settings_dump and pjsua exit 1, as must a
 # discard algorithm other than 0 to 2 and a prefix of an option, which
-# pjsua would take for another one. G0a's arguments have no spaces, so
+# pjsua would take for another one; a bad value in a restart from pjsua's
+# CLI must make pjsua exit 1. G0a's arguments have no spaces, so
 # word splitting reads them, with globbing off for --dis-codec=*.
 ARG JBMAIN_SHA256
 COPY jbmain.c settings_dump.c g0a-callee-args.txt /src/
@@ -163,6 +164,8 @@ RUN set -eu; \
       rc=0; timeout 10 /usr/local/bin/pjsua --null-audio "$bad" </dev/null >/dev/null 2>&1 || rc=$?; \
       if [ "$rc" != 1 ]; then echo "pjsua exited $rc with $bad, want 1" >&2; exit 1; fi; \
     done; \
+    rc=0; printf 'restart --jb-init=x\n' | timeout 10 /usr/local/bin/pjsua --null-audio --use-cli --no-tcp --local-port=0 >/dev/null 2>&1 || rc=$?; \
+    if [ "$rc" != 1 ]; then echo "pjsua exited $rc after a CLI restart with --jb-init=x, want 1" >&2; exit 1; fi; \
     /usr/local/bin/pjsua --help > /src/help.txt; \
     for opt in jb-init jb-min-pre jb-max-pre jb-discard; do \
       grep -q -e "^  --$opt=N " /src/help.txt; \

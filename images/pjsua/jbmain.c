@@ -166,6 +166,7 @@ static void jb_config_init(pjsua_app_config *cfg)
 
 static pjsua_app_cfg_t app;
 static pj_bool_t running = PJ_TRUE;
+static int exit_status;
 
 static void on_started(pj_status_t status, const char *msg)
 {
@@ -180,8 +181,10 @@ static void on_stopped(pj_bool_t restart, int argc, char **argv)
         jb = (struct jb_args)JB_ARGS_NONE;
         app.argc = argc;
         app.argv = argv;
-        if (!jb_take_args(&app.argc, app.argv, &jb))
+        if (!jb_take_args(&app.argc, app.argv, &jb)) {
             running = PJ_FALSE;
+            exit_status = 1;
+        }
     }
 }
 
@@ -221,7 +224,7 @@ static int main_func(int argc, char *argv[])
         pjsua_app_destroy();
         pjsua_app_destroy();
     }
-    return 0;
+    return exit_status;
 }
 
 int main(int argc, char *argv[])
