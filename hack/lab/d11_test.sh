@@ -38,6 +38,8 @@ refused starting "$T/stage"
 refused starting "$T/stage" "$T/run" extra
 refused restarting "$T/stage" "$T/run"
 LAB_PURPOSE=robustness refused starting "$T/stage" "$T/run"
+DEMO_SEED=0 G0RUN_VARIANT=-case refused serving "$T/stage" "$T/run"
+DEMO_SEED=7 G0RUN_VARIANT='' refused serving "$T/stage" "$T/run"
 
 # labctl revert takes the lab lock, as the real one does; the state has
 # no build.json, so a run that gets the lock stops at its first record.
@@ -108,26 +110,59 @@ mkdir -p "$F" "$T/s2/builds/b1" "$T/s2/bin/current" "$T/h2" "$T/stage2/bin"
 echo b1 >"$T/s2/current"
 echo '{"commit": "c"}' >"$T/s2/builds/b1/build.json"
 cp "$T/state/bin/current/labctl" "$T/s2/bin/current/"
-printf 'NODE=n\nNODE_FAULTS=f\nCONTROLLER=c\nRELAY=r\n' >"$T/stage2/images.env"
-for f in scp helm sudo lsmod tc "$T/stage2/bin/manifests" "$T/stage2/bin/nftrules"; do printf '#!/bin/sh\n' >"$F/${f##*/}"; done
-mv "$F/manifests" "$F/nftrules" "$T/stage2/bin/"
+printf 'NODE=n\nNODE_FAULTS=f\nCONTROLLER=c\nRELAY=r\nEXECUTOR=e\nPOSTGRES=p\n' >"$T/stage2/images.env"
+echo c >"$T/stage2/commit"
+for f in scp helm sudo lsmod tc "$T/stage2/bin/manifests" "$T/stage2/bin/nftrules" "$T/stage2/bin/path"; do printf '#!/bin/sh\n' >"$F/${f##*/}"; done
+mv "$F/manifests" "$F/nftrules" "$F/path" "$T/stage2/bin/"
+printf '#!/bin/sh\necho "manifests $*" >>"%s"\n' "$T/calls" >"$T/stage2/bin/manifests"
+# Each g0run logs its words. With $T/hold, call 2's runs past the reset
+# until a second after the journal is read, and logs a stop under QUIET.
+cat >"$T/stage2/bin/g0run" <<SH
+#!/bin/bash
+echo "g0run \$*" >>"$T/calls"
+[[ \$* == *call-2* ]] || exit 0
+echo \$\$ >"$T/g0run.pid"
+trap '[[ ! -e $T/h2/dra-voip-remote/QUIET ]] || echo "g0run stopped under QUIET" >>"$T/calls"; exit 143' TERM
+: >"$T/call2"
+[[ -e $T/hold ]] || exit 0
+while [[ -e $T/hold ]]; do sleep 0.1; done
+until [[ -e $T/journal ]]; do sleep 0.1; done
+sleep 1
+SH
 printf '#!/bin/sh\necho []\n' >"$F/ip"
-printf '#!/bin/sh\ntouch "%s"\n' "$T/reset" >"$F/virsh"
+printf '#!/bin/sh\necho virsh >>"%s"; touch "%s"; rm -f "%s"\n' "$T/calls" "$T/reset" "$T/hold" >"$F/virsh"
 cat >"$F/ssh" <<SH
 #!/bin/bash
 echo "ssh \$*" >>"$T/calls"
 case \$* in
 *boot_id) if [[ -e $T/reset ]]; then echo b2; else echo b1; fi ;;
 *state.db) echo db ;;
-*"nft list counter"*) echo 1 ;;
+*"nft list counter"*)
+  if [[ ! -e $T/frozen ]]; then
+    echo >>"$T/packets"
+  elif [[ -e $T/call2 ]]; then
+    # Call 2's media reaches the counter at the second read since it started.
+    echo >>"$T/call2"
+    [[ \$(wc -l <"$T/call2") != 2 ]] || { echo >>"$T/packets"; echo media >>"$T/calls"; }
+  fi
+  wc -l <"$T/packets" ;;
+*journalctl*) touch "$T/journal" ;;
 esac
 cat >/dev/null
 SH
 cat >"$F/kubectl" <<SH
 #!/bin/bash
 case \$* in
+*"cat /cfg/g2.cfg") echo "record/g2, call 2 \$([[ -e $T/\$(cat "$T/run")/call-2.exit ]] && echo ended || echo running)" >>"$T/calls" ;;
 *"resourceclaim -n voip-ns1 claim -o json") echo '{"metadata": {"uid": "uid"}}' ;;
-*"create -f -") cat >/dev/null ;;
+*"resourceclaim -o json claim") echo '{"metadata": {"name": "claim", "uid": "uid"}, "status": {"allocation": {"devices": {"results": [{"device": "b0"}]}}}}' ;;
+*"create -f -")
+  grep -q relay-r || exit 0
+  echo "create relay-r" >>"$T/calls"
+  [[ ! -e $T/norelayr ]] ;;
+*"jsonpath={.status.addresses"*) echo 10.78.0.11 ;;
+*"controlterm kamailio-0 -o json") echo '{"spec": {"term": 1}, "status": {"fenceAck": {"term": 1}, "admission": "Open"}}' ;;
+*"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "uid", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
 *" logs "*)
   echo 'dravoip-event {"bootID":"b1","kind":"block-state","data":{"block":"allocated","from":"Cleaning","to":"Cooling"}}'
   echo 'dravoip-event {"bootID":"b1","kind":"unprepare-result","data":{"claim":"uid"}}'
@@ -139,7 +174,7 @@ case \$* in
 *allocation*) echo allocated ;;
 *metadata.uid*) echo uid ;;
 *Ready*) echo True ;;
-*resourceslices*) echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{}, {}]}}]}' ;;
+*resourceslices*) echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{}, {}]}}, {"spec": {"nodeName": "worker-b", "devices": [{}, {}]}}]}' ;;
 *kube-apiserver*) echo '{"items": [{"spec": {"containers": [{"command": ["kube-apiserver"]}]}}]}' ;;
 *"get nodes -o jsonpath"*) echo worker-a 10.78.0.11 ;;
 *"get node worker-a -o json") echo '{"metadata": {"labels": {}}, "status": {}}' ;;
@@ -161,5 +196,44 @@ if grep 'state.db' "$T/calls" | grep -v -q 'dravoip@10.78.0.11 '; then
   echo "FAIL: a state.db read not on worker-a: $(grep 'state.db' "$T/calls" | grep -v 'dravoip@10.78.0.11 ')" >&2
   fails=$((fails + 1))
 fi
+
+# serving: call 1, with G0RUN_VARIANT's words, runs to its end, and call 2
+# is in progress at the reset, which comes after relay-r's steps; both
+# hold the lab lock on fd 9. A run that stops stops call 2's g0run before
+# it removes QUIET. Only call 2 moves the counter.
+serving() {
+  rm -f "$T/reset" "$T/calls" "$T/g0run.pid" "$T/call2" "$T/journal"
+  echo "$1" >"$T/run"
+  touch "$T/frozen"
+  rc=0
+  HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH DEMO_SEED=7 G0RUN_VARIANT='-case M01 -purpose formal -oracle /o.json' \
+    timeout -k 5 120 "$root/hack/lab/d11.sh" serving "$T/stage2" "$T/$1" >"$T/out" 2>&1 </dev/null || rc=$?
+  rm "$T/frozen"
+}
+touch "$T/hold"
+serving serving
+((rc == 0)) || { echo "FAIL: serving: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
+grep -q '^manifests -seed 7 ' "$T/calls" || { echo "FAIL: serving: no manifests -seed 7" >&2; fails=$((fails + 1)); }
+w="-state $T/s2 -out $T/serving/call-%s -lock-fd 9 -g2 $T/serving -g2-mark d11-serving -duration %s"
+# shellcheck disable=SC2059 # w is the format
+for c in "variant -case M01 -purpose formal -oracle /o.json -seed 7 $(printf -- "$w" 1 20s)" "m01 $(printf -- "$w" 2 3m)"; do
+  grep -q -x -F "g0run lab $c" "$T/calls" || { echo "FAIL: serving: no g0run lab $c: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
+done
+order=$(grep -E -o '^(g0run lab variant|g0run lab m01|media|create relay-r|virsh|record/g2, call 2 ended)' "$T/calls" | tr '\n' '|')
+[[ $order == "g0run lab variant|g0run lab m01|media|create relay-r|virsh|record/g2, call 2 ended|" ]] || { echo "FAIL: serving: steps $order" >&2; fails=$((fails + 1)); }
+[[ $(cat "$T/serving/before/call-2.txt" 2>/dev/null) == running ]] || { echo "FAIL: serving: call 2 not in progress at the reset" >&2; fails=$((fails + 1)); }
+[[ -e $T/serving/record/g2/kamailio/g2.cfg ]] || { echo "FAIL: serving: no record/g2" >&2; fails=$((fails + 1)); }
+# A call 2 that ended before the reset is recorded so.
+serving ended
+((rc == 0)) || { echo "FAIL: serving ended: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
+[[ $(cat "$T/ended/before/call-2.txt" 2>/dev/null) == ended ]] || { echo "FAIL: serving: call 2 ended, not recorded so" >&2; fails=$((fails + 1)); }
+touch "$T/norelayr" "$T/hold"
+serving stopped
+p=$(cat "$T/g0run.pid" 2>/dev/null) || true
+if ((rc != 1)) || [[ -z $p ]] || kill -0 "$p" 2>/dev/null || ! grep -q 'g0run stopped under QUIET' "$T/calls"; then
+  echo "FAIL: serving stopped at relay-r: exit $rc, call 2's g0run ${p:-not started}, $(grep -c 'stopped under QUIET' "$T/calls") stops under QUIET, $(tail -3 "$T/out")" >&2
+  fails=$((fails + 1))
+fi
+rm -f "$T/norelayr" "$T/hold"
 
 ((fails == 0)) && echo "d11_test.sh: ok"

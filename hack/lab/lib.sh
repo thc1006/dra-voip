@@ -347,17 +347,18 @@ g2_relays() {
 # mark_id prints the run ID of the lab's mark to revert.
 mark_id() { jq -r .runID "$build/needs-revert"; }
 
-# g2_call places call $1, lab m01 for Go duration $2, over the G2 path
-# with the stage's g0run, under the run's mark and the lab lock on fd
-# lock_fd, 3 when unset. OUT keeps the objects that -g2 reads, copies of
-# them and the objects after the call named for it, and its exit status
-# in $1.exit.
+# g2_call places call $1, lab m01 for Go duration $2, or lab variant
+# with the words after $2, over the G2 path with the stage's g0run, under
+# the run's mark and the lab lock on fd lock_fd, 3 when unset. OUT keeps
+# the objects that -g2 reads, copies of them and the objects after the
+# call named for it, and its exit status in $1.exit.
 g2_call() {
-  local name=$1 rc=0 f
+  local name=$1 rc=0 f how=(m01)
+  (($# == 2)) || how=(variant "${@:3}")
   k get relayepochs -o json >"$out/relayepochs.json"
   k get endpointownerships -o json >"$out/endpointownerships.json"
   for f in relayepochs endpointownerships; do cp "$out/$f.json" "$out/$name-$f.json"; done
-  "$stage/bin/g0run" lab m01 -state "$state" -out "$out/$name" -lock-fd "${lock_fd:-3}" -g2 "$out" \
+  "$stage/bin/g0run" lab "${how[@]}" -state "$state" -out "$out/$name" -lock-fd "${lock_fd:-3}" -g2 "$out" \
     -g2-mark "$(mark_id)" -duration "$2" >"$out/$name.log" 2>&1 || rc=$?
   k get setauthorities -o json >"$out/$name-setauthorities.json"
   k get controlterms -o json >"$out/$name-controlterms.json"
