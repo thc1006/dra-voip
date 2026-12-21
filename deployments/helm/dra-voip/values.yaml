@@ -109,6 +109,9 @@ kamailio:
   # the chart writes fork; a test writes it over RPC. The define also lowers
   # the largest offer Kamailio takes by 63 bytes.
   fork: false
+  # g2.cfg's WITH_NAT_ALIAS: the Contact of a user agent behind a NAT gets
+  # an alias of the address it sent from, and in-dialog requests go there.
+  natAlias: false
   # The node of the Pod, on the host network: by default a control plane
   # node, as the design places Kamailio. With more than one, select the
   # node that holds the address of listen.
