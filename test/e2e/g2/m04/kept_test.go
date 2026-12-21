@@ -94,6 +94,8 @@ func TestKept(t *testing.T) {
 			}
 			return s
 		}, want: "call A had device b2 of claim u1, want b1 of u1"},
+		{name: "another device later", change: func(s []Sample) []Sample { s[20].Device = "b2"; return s },
+			want: "at 12:00:31.000 call A had device b2 of claim u1, want b1 of u1"},
 		{name: "another claim", change: func(s []Sample) []Sample {
 			for i := range s {
 				s[i].ClaimUID = "u2"
