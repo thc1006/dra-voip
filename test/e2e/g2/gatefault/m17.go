@@ -39,10 +39,10 @@ type Replaced struct {
 	Listing  string
 }
 
-// readSquatter reads the log of workerdrv.sh's hold in listen mode: a
-// "# pid" line, "listen PID" once it listens, and a line "accept TIME
+// readSquatter reads the log of workerdrv.sh's hold in mode: a "# pid"
+// line, "MODE PID" once its socket is ready, and a line "accept TIME
 // PEER BYTES" for each connection.
-func readSquatter(file string) (pid string, accepts []string, err error) {
+func readSquatter(file, mode string) (pid string, accepts []string, err error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return "", nil, err
@@ -51,8 +51,8 @@ func readSquatter(file string) (pid string, accepts []string, err error) {
 		l = strings.TrimSuffix(l, "\n")
 		switch {
 		case strings.HasPrefix(l, "# pid "):
-		case strings.HasPrefix(l, "listen ") && pid == "":
-			pid = strings.TrimPrefix(l, "listen ")
+		case strings.HasPrefix(l, mode+" ") && pid == "":
+			pid = strings.TrimPrefix(l, mode+" ")
 		case strings.HasPrefix(l, "accept "):
 			accepts = append(accepts, l)
 		default:
@@ -129,7 +129,7 @@ func M17(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	r := Replaced{Killed: k}
-	if r.Squatter, r.Accepts, err = readSquatter(filepath.Join(dir, "squatter.log")); err != nil {
+	if r.Squatter, r.Accepts, err = readSquatter(filepath.Join(dir, "squatter.log"), "listen"); err != nil {
 		return nil, err
 	}
 	listing, err := os.ReadFile(filepath.Join(dir, "ss-backend-squat.txt"))

@@ -88,12 +88,15 @@ func TestM17(t *testing.T) {
 
 // squatter.log as workerdrv.sh's hold writes it in listen mode.
 func TestReadSquatter(t *testing.T) {
-	pid, accepts, err := readSquatter(write(t, "squatter.log", "# pid 4170 912334\nlisten 4171\naccept 1797740502 127.0.0.1:40001 3\n"))
+	pid, accepts, err := readSquatter(write(t, "squatter.log", "# pid 4170 912334\nlisten 4171\naccept 1797740502 127.0.0.1:40001 3\n"), "listen")
 	if err != nil || pid != "4171" || !slices.Equal(accepts, []string{"accept 1797740502 127.0.0.1:40001 3"}) {
 		t.Errorf("readSquatter = %q, %q, %v; want 4171 and one accept", pid, accepts, err)
 	}
-	if _, _, err := readSquatter(write(t, "bound.log", "# pid 4170 912334\nbound 4171\n")); err == nil {
+	if _, _, err := readSquatter(write(t, "bound.log", "# pid 4170 912334\nbound 4171\n"), "listen"); err == nil {
 		t.Error("readSquatter read a bound holder's log")
+	}
+	if pid, _, err := readSquatter(write(t, "connected.log", "# pid 4170 912334\nconnected 4171\n"), "connected"); err != nil || pid != "4171" {
+		t.Errorf("readSquatter of a connected holder = %q, %v; want 4171", pid, err)
 	}
 }
 

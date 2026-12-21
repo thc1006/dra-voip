@@ -1,0 +1,145 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gatefault
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+)
+
+// squatted returns a run of M17's before-child variant that passes: a
+// socket of pid 999 on port 2223 from 40 ms after the hit, and the end of
+// R, of epoch e1, with the termination that names it.
+func squatted() Squatted {
+	return Squatted{
+		Hits:     []string{"relay/before-child pause"},
+		Hold:     []holdEvent{{t0, "hit relay/before-child"}, {ms(40), "squatting"}, {ms(41), "released relay/before-child"}},
+		Port:     2223,
+		Squatter: "999",
+		Listing:  "ESTAB 0 0 127.0.0.1:2223 127.0.0.1:2299 users:((\"perl\",pid=999,fd=3))\n",
+		Epoch:    "e1",
+		Journal:  []journal.Record{{Seq: 1, Kind: journal.Terminated, Result: "socket 127.0.0.1:2223 of relayBackend is not rtpengine's"}},
+		Kept:     lost().Kept,
+	}
+}
+
+func epochReady(epoch string) events.Event {
+	return events.Event{Seq: 8, Kind: "epoch-ready", Data: []byte(`{"block":"b1","epoch":"` + epoch + `"}`)}
+}
+
+func m17bc(s Squatted) []g1.Observation {
+	return []g1.Observation{precondition(s.Hits, "relay/before-child pause"), M17Squatted(s), M17Refused(s), quarantined("m17bc-quarantined", s.Kept)}
+}
+
+func TestM17BeforeChild(t *testing.T) {
+	for _, tc := range []struct {
+		name, verdict, reason string
+		mod                   func(s *Squatted)
+	}{
+		{"before-child", "PASS", "", func(*Squatted) {}},
+		{"squatting after the release", "INVALID", "in that order", func(s *Squatted) { s.Hold[1].at = ms(50) }},
+		{"no squatting line", "INVALID", "in that order", func(s *Squatted) { s.Hold = append(s.Hold[:1], s.Hold[2]) }},
+		{"no hit line", "INVALID", "in that order", func(s *Squatted) { s.Hold = s.Hold[1:] }},
+		{"no release line", "INVALID", "in that order", func(s *Squatted) { s.Hold = s.Hold[:2] }},
+		{"squatting before the hit", "INVALID", "in that order", func(s *Squatted) { s.Hold[0].at, s.Hold[1].at = ms(40), t0 }},
+		{"no connected line", "INVALID", "no connected line", func(s *Squatted) { s.Squatter = "" }},
+		{"the squatter listens", "INVALID", "does not listen", func(s *Squatted) {
+			s.Listing = strings.Replace(s.Listing, "ESTAB", "LISTEN", 1)
+		}},
+		{"another pid", "INVALID", "pid 999", func(s *Squatted) { s.Listing = strings.ReplaceAll(s.Listing, "999", "998") }},
+		{"another port", "INVALID", "port 2223", func(s *Squatted) { s.Listing = strings.Replace(s.Listing, "2223", "2224", 1) }},
+		{"helper timed out", "INVALID", "timed out", func(s *Squatted) { s.Hold[1].what = "timeout squatting" }},
+		{"another cause", "INVALID", "another cause", func(s *Squatted) { s.Journal[0].Result = "rtpengine exited: exit status 255" }},
+		{"served a call", "FAIL", "of kind", func(s *Squatted) {
+			s.Journal = append([]journal.Record{{Seq: 1, Kind: journal.Request, CallID: "x1"}}, s.Journal...)
+		}},
+		{"no termination", "FAIL", "no termination", func(s *Squatted) { s.Journal = nil }},
+		{"the node's scan first", "INVALID", "scan found the squatter first", func(s *Squatted) {
+			s.Journal, s.Quarantines[0].Spec.Reason = nil, "ForeignSocket"
+			s.Events = append(s.Events, epochReady("e2"))
+		}},
+		{"the node's scan on another block", "FAIL", "no termination", func(s *Squatted) {
+			s.Journal = nil
+			s.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: s.Node, Block: "b2", Reason: "ForeignSocket"}}}
+		}},
+		{"the node's scan on another node", "FAIL", "no termination", func(s *Squatted) {
+			s.Journal = nil
+			s.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: "worker-b", Block: s.Block, Reason: "ForeignSocket"}}}
+		}},
+		{"termination, then the node's scan", "PASS", "", func(s *Squatted) { s.Quarantines[0].Spec.Reason = "ForeignSocket" }},
+		{"ready to register", "FAIL", "e1 was ready to register", func(s *Squatted) { s.Events = append(s.Events, epochReady("e1")) }},
+		{"ready to register, then the node's scan", "FAIL", "no termination", func(s *Squatted) {
+			s.Journal, s.Quarantines[0].Spec.Reason = nil, "ForeignSocket"
+			s.Events = append(s.Events, epochReady("e1"))
+		}},
+		{"container running", "FAIL", "did not end", func(s *Squatted) { s.Relay.State.Terminated = nil }},
+		{"no quarantine", "FAIL", "no BlockQuarantine", func(s *Squatted) { s.Quarantines = nil }},
+		{"control: no hit", "INVALID", "fault-hits.log has []", func(s *Squatted) { s.Hits = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := squatted()
+			tc.mod(&s)
+			v, reasons := verdict(m17bc(s)...)
+			if v != tc.verdict || tc.reason != "" && !strings.Contains(strings.Join(reasons, "\n"), tc.reason) {
+				t.Errorf("verdict %s %q, want %s with %q", v, reasons, tc.verdict, tc.reason)
+			}
+		})
+	}
+}
+
+// A kind run of M17's before-child variant that passed: every observation
+// holds from its files, but gatefault-image, which the test binary voids.
+// With R's epoch ready in the node's record, m17bc-refused fails.
+func TestM17BeforeChildKindRun(t *testing.T) {
+	ready := `dravoip-event {"seq":200,"kind":"epoch-ready","data":{"block":"ep-45576ed74e9996f55c5a222b","epoch":"184e15a46916c576cd38d58ec21a8544"}}` + "\n"
+	for _, tc := range []struct {
+		name, nodeLog, refused string
+	}{
+		{"as run", "", "m17bc-refused holds"},
+		{"R's epoch ready", ready, "m17bc-refused fail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := kindRun(t, "m17bc")
+			f, err := os.OpenFile(filepath.Join(dir, "node.log"), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.WriteString(tc.nodeLog)
+			if err := errors.Join(err, f.Close()); err != nil {
+				t.Fatal(err)
+			}
+			obs, err := M17BeforeChild(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"gatefault-precondition holds", "m17bc-squatter holds", tc.refused, "m17bc-quarantined holds",
+				"gatefault-image void", "gatefault-leak holds"}
+			if got := kinds(obs); !slices.Equal(got, want) {
+				t.Errorf("observations %q, want %q", got, want)
+			}
+		})
+	}
+}

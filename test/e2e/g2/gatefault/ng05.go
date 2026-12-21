@@ -21,7 +21,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -183,15 +182,9 @@ func readKilled(dir, point string) (Killed, error) {
 	if k.Call, err = readLine(filepath.Join(dir, "x-call-id")); err != nil {
 		return Killed{}, err
 	}
-	port, err := readLine(filepath.Join(dir, "backend-port"))
-	if err != nil {
+	if k.Port, err = readPort(dir); err != nil {
 		return Killed{}, err
 	}
-	p, err := strconv.ParseUint(port, 10, 16)
-	if err != nil {
-		return Killed{}, fmt.Errorf("backend-port: %w", err)
-	}
-	k.Port = uint16(p)
 	k.Segments, k.SegmentsErr = readSegments(dir)
 	if k.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
 		return Killed{}, err

@@ -1,0 +1,149 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gatefault
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/fault"
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+)
+
+// Squatted is what a run of M17's before-child variant left: the hits,
+// hold.log, RTPengine's port, the PID of the socket that took the port
+// before RTPengine started and the ss listing of the port taken then,
+// R's epoch and journal, and what the reuse check kept.
+type Squatted struct {
+	Hits     []string
+	Hold     []holdEvent
+	Port     uint16
+	Squatter string
+	Listing  string
+	Epoch    string
+	Journal  []journal.Record
+	Kept
+}
+
+// M17Squatted judges m17bc-squatter: while relay/before-child held R, a
+// socket of the squatter that does not listen was on RTPengine's port.
+func M17Squatted(s Squatted) g1.Observation {
+	var voids []string
+	hit, ok1 := at(s.Hold, "hit "+fault.RelayBeforeChild)
+	squatting, ok2 := at(s.Hold, "squatting")
+	released, ok3 := at(s.Hold, "released "+fault.RelayBeforeChild)
+	local := fmt.Sprintf(" 127.0.0.1:%d ", s.Port)
+	switch {
+	case !ok1 || !ok2 || !ok3 || squatting.Before(hit) || released.Before(squatting):
+		voids = append(voids, "hold.log does not have the hit, squatting and the release in that order")
+	case s.Squatter == "":
+		voids = append(voids, "squatter.log has no connected line")
+	case !slices.ContainsFunc(strings.Split(s.Listing, "\n"), func(l string) bool {
+		return !strings.HasPrefix(l, "LISTEN") && strings.Contains(l, local) && strings.Contains(l, "pid="+s.Squatter+",")
+	}):
+		voids = append(voids, fmt.Sprintf("no line of port %d names the squatter's pid %s on a socket that does not listen", s.Port, s.Squatter))
+	}
+	if slices.ContainsFunc(s.Hold, func(e holdEvent) bool { return strings.HasPrefix(e.what, "timeout") }) {
+		voids = append(voids, "the hold helper timed out")
+	}
+	return g1.NewObservation("m17bc-squatter", nil, voids)
+}
+
+// M17Refused judges m17bc-refused: R's relay container ended, its epoch
+// was never ready to register, and its journal has only the termination,
+// whose cause is the squatter's socket. A termination for another cause
+// leaves the run void, and so does no termination when the node's socket
+// scan quarantined R's block first.
+func M17Refused(s Squatted) g1.Observation {
+	var fails, voids []string
+	want := fmt.Sprintf("socket 127.0.0.1:%d of relayBackend is not rtpengine's", s.Port)
+	for _, r := range s.Journal {
+		switch {
+		case r.Kind != journal.Terminated:
+			fails = append(fails, fmt.Sprintf("the journal has record %d of kind %v", r.Seq, r.Kind))
+		case r.Result != want:
+			voids = append(voids, fmt.Sprintf("R ended for another cause: %q", r.Result))
+		}
+	}
+	ready := slices.ContainsFunc(s.Events, func(e events.Event) bool {
+		var d struct{ Epoch string }
+		return e.Kind == "epoch-ready" && json.Unmarshal(e.Data, &d) == nil && d.Epoch == s.Epoch
+	})
+	if ready {
+		fails = append(fails, fmt.Sprintf("R's epoch %s was ready to register", s.Epoch))
+	}
+	scanned := slices.ContainsFunc(s.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
+		return q.Spec.Node == s.Node && q.Spec.Block == s.Block && q.Spec.Reason == "ForeignSocket"
+	})
+	switch {
+	case slices.ContainsFunc(s.Journal, func(r journal.Record) bool { return r.Kind == journal.Terminated }):
+	case scanned && !ready:
+		voids = append(voids, "the node's scan found the squatter first")
+	default:
+		fails = append(fails, "the journal has no termination")
+	}
+	if s.Relay.State.Terminated == nil {
+		fails = append(fails, "R's relay container did not end")
+	}
+	return g1.NewObservation("m17bc-refused", fails, voids)
+}
+
+// M17BeforeChild judges a run of M17's before-child variant from the
+// files in dir.
+func M17BeforeChild(dir string) ([]g1.Observation, error) {
+	var s Squatted
+	var err error
+	if s.Hits, err = readHits(filepath.Join(dir, "fault-hits.log")); err != nil {
+		return nil, err
+	}
+	if s.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
+		return nil, err
+	}
+	if s.Port, err = readPort(dir); err != nil {
+		return nil, err
+	}
+	if s.Squatter, _, err = readSquatter(filepath.Join(dir, "squatter.log"), "connected"); err != nil {
+		return nil, err
+	}
+	if s.Epoch, err = readLine(filepath.Join(dir, "r-epoch")); err != nil {
+		return nil, err
+	}
+	listing, err := os.ReadFile(filepath.Join(dir, "ss-backend-squat.txt"))
+	if err != nil {
+		return nil, err
+	}
+	s.Listing = string(listing)
+	if s.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
+		return nil, err
+	}
+	if s.Kept, err = readKept(dir); err != nil {
+		return nil, err
+	}
+	obs, err := common(dir, s.Installed)
+	if err != nil {
+		return nil, err
+	}
+	return append([]g1.Observation{precondition(s.Hits, fault.RelayBeforeChild+" pause"), M17Squatted(s), M17Refused(s),
+		quarantined("m17bc-quarantined", s.Kept)}, obs...), nil
+}
