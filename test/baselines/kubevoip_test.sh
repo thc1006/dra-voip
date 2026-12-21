@@ -243,6 +243,14 @@ check "kubevoip makes no call through one of two Pods" test ! -e "$tmp/log/go"
 FAKE_FAIL=gone run
 check "kubevoip calls through the live Pod beside one being deleted" logged go "-relay-image sha256:i1"
 
+# samehost.sh's HostNetwork mode installs KubeVoIP without MetalLB.
+rm -rf "$tmp/log" "$tmp/out"
+mkdir "$tmp/log"
+PATH=$tmp/bin:$PATH bash -c '. "$1" "$2" && helm=$3 && kubevoip' kubevoip "$r/test/baselines/kubevoip.sh" "$tmp/out" \
+  "$r/bin/v4.3.3/helm" >/dev/null 2>"$tmp/err" && rc=0 || rc=$?
+err=$(<"$tmp/err")
+check "kubevoip installs KubeVoIP without MetalLB" logged helm "install kubevoip $tmp/out/upstream/kubevoip-0.6.8.tgz"
+
 if ((fails)); then
   echo "kubevoip_test: $fails of $((fails + passes)) checks failed" >&2
   exit 1
