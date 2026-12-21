@@ -713,8 +713,8 @@ esac
 
 // d08Kubectl is the fake cluster of D08's lab driver: relay-a on block b1
 // of worker-a with claim u1, relay-b Pending in voip-ns2 until relay-a's
-// Pod is deleted, for want of a block from the second read on,
-// dra-voip-node's Pod on worker-a replaced by pod/new, which registers in
+// Pod is deleted, for want of a block from the second read on, and then
+// on b1 of worker-a with claim u2, dra-voip-node's Pod on worker-a replaced by pod/new, which registers in
 // boot b1, and worker-b's block, also named b1, free.
 const d08Kubectl = `count() { echo >>"$LAB_STATE/$1"; wc -l <"$LAB_STATE/$1"; }
 case "$*" in
@@ -728,7 +728,12 @@ case "$*" in
 *"get relayepochs -o json"*) echo '{"items": [{"metadata": {"name": "re-1"}, "spec": {"claimUID": "u1", "epoch": "e1"}}]}' ;;
 *"get resourceslices -o json"*) echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{"name": "b1", "taints": [{"key": "dra.voip/state", "value": "Serving"}]}]}},
   {"spec": {"nodeName": "worker-b", "devices": [{"name": "b1"}]}}]}' ;;
-*setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}},
+  {"spec": {"claimUID": "u2", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+*"delete -n voip-ns1 pod/relay-a"*) touch "$LAB_STATE/relay-a-gone" ;;
+*"pod relay-a --ignore-not-found -o name"*) [ -e "$LAB_STATE/relay-a-gone" ] || echo pod/relay-a ;;
+*"pod relay-b -o jsonpath={.spec.nodeName}"*) [ ! -e "$LAB_STATE/relay-a-gone" ] || echo worker-a ;;
+*"get endpointownerships,relayepochs,resourceslices -o json"*) echo '{"items": [{"kind": "EndpointOwnership", "status": {}}]}' ;;
 *"pod relay-b -o json"*)
   why="3 cannot allocate all claims"
   [ "$(count pending)" -gt 1 ] || why="3 Insufficient cpu"
@@ -793,7 +798,9 @@ func runD08(t *testing.T, env []string, out string) ([]byte, error) {
 
 // d08lab.sh lists relay-a, then relay-b Pending for want of a block, and
 // during relay-a's call replaces dra-voip-node's Pod on worker-a, waits for
-// the new one to be Ready, and reads relay-a's identity before and after.
+// the new one to be Ready, and reads relay-a's identity before and after;
+// then it deletes relay-a, and once relay-b runs on relay-a's block, calls
+// through it.
 func TestD08LabDriver(t *testing.T) {
 	env, calls, out := d08Lab(t, "")
 	if b, err := runD08(t, env, out); err != nil {
@@ -803,10 +810,12 @@ func TestD08LabDriver(t *testing.T) {
 	want := []string{`{"name":"relay-a","namespace":"voip-ns1"},"spec":{"nodeNames":["worker-a"]}}`, "wait -n voip-ns1 --for=condition=Ready pod/relay-a",
 		`{"name":"relay-b","namespace":"voip-ns2"},"spec":{"nodeNames":["worker-a"]}}`, "pod relay-b -o json\n", "pod relay-b -o json\n",
 		"logs -n voip-ns1 relay-a -c relay", "ssh dravoip@10.78.0.11 sudo sh -s cid", "delete -n dra-voip-system pod/old", "logs -n dra-voip-system pod/new",
-		"wait -n dra-voip-system --for=condition=Ready pod/new", "ssh dravoip@10.78.0.11 sudo sh -s cid"}
+		"wait -n dra-voip-system --for=condition=Ready pod/new", "ssh dravoip@10.78.0.11 sudo sh -s cid",
+		"delete -n voip-ns1 pod/relay-a", "-n voip-ns2 resourceclaim -o json claim", "pod relay-a --ignore-not-found -o name",
+		"wait -n voip-ns2 --for=condition=Ready pod/relay-b", "get endpointownerships,relayepochs,resourceslices -o json", "-out " + out + "/call-b "}
 	if !labfake.InOrder(string(b), want) || !strings.Contains(string(b), " -out "+out+"/call-a ") || !strings.Contains(string(b), " -duration 60s") ||
-		strings.Contains(string(b), "pod/relay-b") {
-		t.Errorf("d08lab.sh's steps are not %q in order with relay-a's call of 60 s and no wait for relay-b to be Ready:\n%s", want, b)
+		strings.Count(string(b), "pod/relay-b") != 1 {
+		t.Errorf("d08lab.sh's steps are not %q in order with relay-a's call of 60 s and one wait for relay-b to be Ready:\n%s", want, b)
 	}
 	before, _ := os.ReadFile(filepath.Join(out, "identity-before.txt"))
 	after, _ := os.ReadFile(filepath.Join(out, "identity-after.txt"))
@@ -817,8 +826,13 @@ func TestD08LabDriver(t *testing.T) {
 	if !labfake.InOrder(string(m), []string{"relay-b-pending\t", "identity-before\t", "node-delete\t", "node-ready\t", "identity-after\t"}) {
 		t.Errorf("marks.tsv is %q, want relay-b-pending, identity-before, node-delete, node-ready, identity-after", m)
 	}
-	if b, _ := os.ReadFile(filepath.Join(out, "call-a.exit")); string(b) != "0\n" {
-		t.Errorf("call-a.exit is %q, want g0run's 0", b)
+	for _, f := range []string{"call-a.exit", "call-b.exit"} {
+		if b, _ := os.ReadFile(filepath.Join(out, f)); string(b) != "0\n" {
+			t.Errorf("%s is %q, want g0run's 0", f, b)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(out, "summary", "4-relay-b.json")); !bytes.Contains(b, []byte("EndpointOwnership")) {
+		t.Errorf("summary/4-relay-b.json is %q, want the records once relay-b holds the block", b)
 	}
 }
 
@@ -840,6 +854,14 @@ func TestD08LabDriverStops(t *testing.T) {
 		{files: []string{"nogate"}, reason: "relay-a has not one gate", step: restart},
 		{files: []string{"changed"}, reason: "relay-a changed in the restart of dra-voip-node", step: restart},
 		{files: []string{"lost"}, reason: "packets of the call through relay-a were lost", step: restart},
+		{first: `*"pod relay-a --ignore-not-found -o name"*) echo pod/relay-a; exit 0 ;;`,
+			reason: "voip-controller created relay-a again", step: "relay-a's end"},
+		{first: `*"wait -n voip-ns2 --for=condition=Ready pod/relay-b"*) exit 1 ;;`, reason: "relay-b is not Ready", step: "relay-b takes the block"},
+		{first: `*"pod relay-b -o jsonpath={.spec.nodeName}"*) echo worker-b; exit 0 ;;`,
+			reason: "relay-b runs on worker-b with b1, not on worker-a with b1", step: "relay-b takes the block"},
+		{first: `*"-n voip-ns2 resourceclaim -o json claim"*) [ -e "$LAB_STATE/relay-a-gone" ] || { echo '{"metadata": {"uid": "u2"}, "status": {}}'; exit 0; }
+  echo '{"metadata": {"uid": "u2"}, "status": {"allocation": {"devices": {"results": [{"device": "b2"}]}}}}'; exit 0 ;;`,
+			reason: "relay-b runs on worker-a with b2, not on worker-a with b1", step: "relay-b takes the block"},
 	} {
 		first := ""
 		if tc.first != "" {
