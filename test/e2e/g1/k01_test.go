@@ -22,7 +22,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -32,6 +34,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -139,11 +142,14 @@ func (k *caseRun) relays(ns string) map[string]string {
 // dra.voip, without a taint.
 func (k *caseRun) published() bool {
 	var list resourceapi.ResourceSliceList
-	if k.get(&list, "resourceslices") != nil {
-		return false
-	}
+	return k.get(&list, "resourceslices") == nil && k.untainted(list.Items)
+}
+
+// untainted reports whether items give each worker one device of
+// dra.voip, without a taint.
+func (k *caseRun) untainted(items []resourceapi.ResourceSlice) bool {
 	n := map[string]int{}
-	for _, s := range list.Items {
+	for _, s := range items {
 		for _, d := range s.Spec.Devices {
 			if s.Spec.Driver == "dra.voip" && s.Spec.NodeName != nil && len(d.Taints) == 0 {
 				n[*s.Spec.NodeName]++
@@ -151,6 +157,84 @@ func (k *caseRun) published() bool {
 		}
 	}
 	return n[k.c.Workers[0]] == 1 && n[k.c.Workers[1]] == 1
+}
+
+// ready applies the EndpointOwnerships and returns how long after the
+// apply each worker published one device without a taint; ok is false
+// after 120 s. A watch started before the apply sees the publish, so the
+// run time of a poll's kubectl does not count.
+func (k *caseRun) ready() (took time.Duration, ok bool) {
+	cmd := exec.Command("kubectl", "--kubeconfig", filepath.Join(k.c.Dir, "kubeconfig"), "get", "--raw",
+		"/apis/resource.k8s.io/v1/resourceslices?watch=true&allowWatchBookmarks=true&sendInitialEvents=true&resourceVersionMatch=NotOlderThan")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		k.t.Fatal(err)
+	}
+	listed, at := make(chan struct{}), make(chan time.Time, 1)
+	defer func() {
+		_ = cmd.Process.Kill()
+		for range at {
+		}
+		_ = cmd.Wait()
+	}()
+	go func() {
+		defer close(at)
+		items := map[string]resourceapi.ResourceSlice{}
+		d := json.NewDecoder(out)
+		for {
+			var e struct {
+				Type   string
+				Object resourceapi.ResourceSlice
+			}
+			if d.Decode(&e) != nil {
+				return
+			}
+			switch e.Type {
+			case "BOOKMARK":
+				// The server marks the end of the slices it had, once.
+				if e.Object.Annotations[metav1.InitialEventsAnnotationKey] == "true" {
+					close(listed)
+				}
+			case "DELETED":
+				delete(items, e.Object.Name)
+			default:
+				items[e.Object.Name] = e.Object
+			}
+			if k.untainted(slices.Collect(maps.Values(items))) {
+				at <- time.Now()
+				return
+			}
+		}
+	}()
+	ended := func() {
+		_ = cmd.Wait()
+		k.t.Fatalf("the watch of ResourceSlices ended: %s", stderr.Bytes())
+	}
+	select {
+	case <-listed:
+	case <-at:
+		ended()
+	case <-time.After(30 * time.Second):
+		k.t.Fatal("the watch of ResourceSlices listed nothing in 30 s")
+	}
+	if _, err := k.c.Kubectl("apply", "-f", k.c.Manifests); err != nil {
+		k.t.Fatal(err)
+	}
+	start := time.Now()
+	select {
+	case t, sent := <-at:
+		if !sent {
+			ended()
+		}
+		return t.Sub(start), true
+	case <-time.After(120 * time.Second):
+		return 0, false
+	}
 }
 
 // inventory applies the EndpointOwnerships and waits up to 120 s until
@@ -164,14 +248,62 @@ func (k *caseRun) inventory() {
 	}
 }
 
+// TestReadyEndsAtPublish checks that K01's ready window ends when the
+// watch sees the publish, not when a slow poll returns. It needs no
+// cluster:
+//
+//	go test ./test/e2e/g1 -tags e2e -count=1 -run TestReadyEndsAtPublish
+func TestReadyEndsAtPublish(t *testing.T) {
+	dir := t.TempDir()
+	// The watch lists worker2's tainted device. The apply takes 3 s; 2 s
+	// later both workers publish a device without a taint, worker's in a
+	// slice that replaced another. A bookmark comes between. A poll takes
+	// 8 s.
+	kubectl := `#!/bin/sh
+cd "$(dirname "$0")"
+slice() { echo '{"type":"'$1'","object":{"metadata":{"name":"'$2'"},"spec":{"driver":"dra.voip","nodeName":"'${2%-b}'","devices":[{"name":"d"'$3'}]}}}'; }
+case "$*" in
+*" get --raw "*)
+	slice ADDED worker2 ',"taints":[{"key":"k","effect":"NoSchedule"}]'
+	sleep 0.5
+	touch listed
+	echo '{"type":"BOOKMARK","object":{"metadata":{"annotations":{"k8s.io/initial-events-end":"true"}}}}'
+	until [ -e applied ]; do sleep 0.05; done
+	echo '{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"9"}}}'
+	sleep 1
+	slice ADDED worker ''
+	slice ADDED worker-b ''
+	slice DELETED worker ''
+	sleep 1
+	slice MODIFIED worker2 ''
+	exec sleep 60 ;;
+*" apply "*) [ -e listed ] || touch early; sleep 3; touch applied ;;
+*" get "*) sleep 8; echo '{"items":[{"spec":{"driver":"dra.voip","nodeName":"worker","devices":[{"name":"d"}]}},{"spec":{"driver":"dra.voip","nodeName":"worker2","devices":[{"name":"d"}]}}]}' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(kubectl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	k := &caseRun{t: t, c: &kind.Cluster{Root: dir, Dir: dir, Workers: []string{"worker", "worker2"}, Manifests: "m.yaml"}}
+	begin := time.Now()
+	took, ok := k.ready()
+	if !ok || took < 1500*time.Millisecond || took > 4500*time.Millisecond {
+		t.Errorf("ready: %v, %v; want true and the publish about 2 s after the apply", took, ok)
+	}
+	if d := time.Since(begin); d > 20*time.Second {
+		t.Errorf("ready returned after %v; the watch must end with it", d)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "early")); err == nil {
+		t.Error("the apply ran before the watch listed the slices")
+	}
+}
+
 // steps runs K01 from the inventory on; relay-1 goes to first and
 // relay-2 to other, and branch frees or adds a block on first.
 func (k *caseRun) steps(first, other string, branch func(first string) []Observation) []Observation {
 	c := check{kind: "k01-ready"}
-	if _, err := k.c.Kubectl("apply", "-f", k.c.Manifests); err != nil {
-		k.t.Fatal(err)
-	}
-	took, ok := kind.WaitFor(120*time.Second, k.published)
+	took, ok := k.ready()
 	k.snapshot("1-inventory")
 	if !ok {
 		c.fail("the workers did not each publish one device without a taint in 120 s")
