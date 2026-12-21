@@ -274,6 +274,10 @@ func scanSockets(t *testing.T, unread bool) {
 		{"another PID namespace on media", "Starting", 1, nil, []sockdiag.Socket{udp("0.0.0.0:20255", rtpengine)},
 			[2]string{"Quarantined", "Quarantined"}},
 		{"no holder", "Starting", ns, nil, []sockdiag.Socket{udp("10.77.0.11:20000", nobody)}, [2]string{"Starting", "Quarantined"}},
+		// A relay found ended on a rewatch has no PID namespace, and
+		// WatchEpochs ends its epoch: the scan leaves its block alone.
+		{"a relay without a PID namespace", "Starting", 0, nil, []sockdiag.Socket{udp("10.77.0.11:20000", nobody),
+			udp("10.77.0.11:25001", own)}, [2]string{"Starting", "Starting"}},
 		{"the Pod's relay on gateIngress", "Prepared", 0, nil, []sockdiag.Socket{udp("10.77.0.11:25001", own)}, [2]string{"Prepared", "Prepared"}},
 		{"another Pod on gateIngress", "Prepared", 0, notPod, []sockdiag.Socket{udp("10.77.0.11:25001", own)},
 			[2]string{"Quarantined", "Quarantined"}},
