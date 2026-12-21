@@ -71,6 +71,12 @@ func (it *Item) ExtraClock() []string {
 	return nil
 }
 
+// relayMedia reports whether a run of it captures the relays' media and
+// gate ingress too: X04 and M12 judge what reaches a relay VM.
+func (it *Item) relayMedia() bool {
+	return it != nil && (it.CaseID == "X04" || it.CaseID == "M12")
+}
+
 // setup is how an item's run differs from M01's: its Kamailio config, a
 // tone mixed into the callee's play file, the environment of the callee's
 // wrapper, whether the callee records, whether its wrapper kills it, the

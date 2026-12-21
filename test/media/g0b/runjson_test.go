@@ -1378,8 +1378,8 @@ func TestRelayCaptures(t *testing.T) {
 		writeFile(t, stderr, "tcpdump: listening on lo, link-type EN10MB (Ethernet)\n1 packet captured\n0 packets dropped by kernel\n")
 		writeFile(t, exit, "0\n")
 		writeFile(t, record, fmt.Sprintf(`{"Start":%q,"SignalAt":%q,"End":%q,"Tcpdump":"4.99.5","Libpcap":"1.10.5","Argv":["sh","-c","tcpdump --immediate-mode"],`+
-			`"Filter":"tcp port 26450","LastWriteAt":%q}`, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano),
-			end.Add(-2*time.Millisecond).Format(time.RFC3339Nano)))
+			`"Filter":"tcp port 26450","Interface":%q,"LastWriteAt":%q}`, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano),
+			map[string]string{"worker-a": "lo", "worker-b": "any"}[vm], end.Add(-2*time.Millisecond).Format(time.RFC3339Nano)))
 	}
 	r := runjson.Run{Directions: []runjson.Direction{{CallID: "c1"}}}
 	if err := relayCaptures(&r, dir, lab.G0b(), g2Topology(), m01); err != nil {
@@ -1402,8 +1402,8 @@ func TestRelayCaptures(t *testing.T) {
 		got = append(got, fmt.Sprintf("%s %s ready %v", h.Capture, h.Expect, h.Ready.OK))
 	}
 	want := []string{`relay-worker-a worker-a host lo relay-worker-a-pcap relay-worker-a-stderr 4.99.5 1.10.5 true "tcp port 26450" 3d7a32f1 relay-worker-a-filter-validation 2ms before the end`,
-		`relay-worker-b worker-b host lo relay-worker-b-pcap relay-worker-b-stderr 4.99.5 1.10.5 true "tcp port 26450" 3d7a32f1 relay-worker-b-filter-validation none`,
-		"relay-worker-a ng-backend ready true", "relay-worker-b ng-backend ready false"}
+		`relay-worker-b worker-b host any relay-worker-b-pcap relay-worker-b-stderr 4.99.5 1.10.5 true "tcp port 26450" 3d7a32f1 relay-worker-b-filter-validation none`,
+		"relay-worker-a ng-backend ready true", "relay-worker-b relay-vm ready false"}
 	if !slices.Equal(got, want) {
 		t.Errorf("run.json\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -1437,7 +1437,7 @@ func TestRelayCaptures(t *testing.T) {
 	r = runjson.Run{Start: invite.Add(-time.Minute)}
 	err = relayCaptures(&r, dir, lab.G0b(), g2Topology(), m01)
 	if err != nil || len(r.Captures) != 2 || len(r.CaptureHealth) != 2 || slices.ContainsFunc(r.CaptureHealth, func(h runjson.CaptureHealth) bool {
-		return h.Ready.OK || !h.Ready.CallStartAt.Equal(r.Start) || h.Expect != "ng-backend"
+		return h.Ready.OK || !h.Ready.CallStartAt.Equal(r.Start) || h.Expect == ""
 	}) {
 		t.Errorf("no tap: %d captures, health %+v, %v; want two, not ready from the run's start", len(r.Captures), r.CaptureHealth, err)
 	}
