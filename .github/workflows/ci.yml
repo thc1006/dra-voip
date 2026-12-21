@@ -503,8 +503,9 @@ jobs:
         run: |
           unshare --user --pid --fork --mount-proc --kill-child true
           unshare --user --map-root-user --net true
-      # TestNATInNetns needs these modules, loads none and fails with CI=true
-      # when one is missing. A self-hosted runner must have them loaded.
+      # TestNATInNetns and TestUANatInNetns need these modules, load none and
+      # fail with CI=true when one is missing. A self-hosted runner must have
+      # them loaded.
       - name: Load the modules the NAT test needs
         if: runner.environment == 'github-hosted'
         run: |
