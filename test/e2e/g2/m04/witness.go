@@ -125,7 +125,7 @@ func NotHeld(nodeLog []byte, from, to time.Time, block1, block2 string, set1 int
 	// A line of the log, an event under load, can pass bufio.Scanner's limit.
 	for b := range bytes.Lines(nodeLog) {
 		l := strings.TrimSuffix(string(b), "\n")
-		if len(l) < 19 || !strings.Contains(l, "periodic round failed") {
+		if !strings.Contains(l, "periodic round failed") {
 			continue
 		}
 		// The log's times are whole seconds.
