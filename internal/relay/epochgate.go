@@ -157,12 +157,13 @@ func newEpochGate(claim string, epoch ids.EpochID, backend ngBackend, j *journal
 }
 
 // closeAdmission closes the gate's admission (design L531) and returns
-// the number of the last cookie before the close.
-func (g *epochGate) closeAdmission() int {
+// the number of the last cookie before the close and the time of the
+// close, read under the lock.
+func (g *epochGate) closeAdmission() (int, time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.closed = true
-	return g.sent
+	return g.sent, g.now()
 }
 
 // result is the reply to a request ID and the hash of its request.

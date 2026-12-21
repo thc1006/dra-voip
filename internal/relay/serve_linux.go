@@ -197,9 +197,7 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	}
 	log.Info("drain requested", "epoch", epoch)
 	// The report says that admission is closed (design L514).
-	start := time.Now()
-	sent := g.closeAdmission()
-	log.Info("admission closed", "epoch", epoch, "sent", sent, "waited", time.Since(start))
+	closeLogged(g, epoch, log)
 	// The list asks for more calls than the media range can hold, at two
 	// ports a call.
 	seal, answer, err := awaitSeal(sctx, c, g, epoch, (e.MediaLast-e.MediaFirst+1)/2+1, fail, log)
@@ -230,6 +228,15 @@ func withRecord(cause error, write func(error) error) error {
 		return errors.Join(cause, fmt.Errorf("termination record: %w", err))
 	}
 	return cause
+}
+
+// closeLogged closes g's admission and logs the close. The log's own time
+// has milliseconds; a judge orders the close against captured NG replies
+// by at, the close's time with microseconds.
+func closeLogged(g *epochGate, epoch string, log *slog.Logger) {
+	start := g.now()
+	sent, at := g.closeAdmission()
+	log.Info("admission closed", "epoch", epoch, "sent", sent, "waited", at.Sub(start), "at", at.UTC().Format("2006-01-02T15:04:05.000000Z07:00"))
 }
 
 // awaitSeal sends ReportDraining until its OK and checks g's barrier, every

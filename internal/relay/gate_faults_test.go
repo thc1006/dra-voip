@@ -464,7 +464,7 @@ func TestOwnDeleteHeld(t *testing.T) {
 			receive(t, got)
 			waitHit(t, dir, 3)
 			closed := make(chan int, 1)
-			go func() { closed <- eg.closeAdmission() }()
+			go func() { n, _ := eg.closeAdmission(); closed <- n }()
 			receive(t, closed)
 			if _, _, ok, err := eg.drained(129); ok || err != nil {
 				t.Fatalf("barrier with c1's tombstone open: %v, %v; want false", ok, err)

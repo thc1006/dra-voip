@@ -19,11 +19,15 @@ limitations under the License.
 package relay
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -112,5 +116,56 @@ func TestDrainPausedBeforeClose(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Errorf("Serve: %v", err)
+	}
+}
+
+// A close that waits for a held offer logs the time it closed, after the
+// release, and a wait that covers the hold.
+func TestCloseLoggedAfterHeldOffer(t *testing.T) {
+	release := filepath.Join(t.TempDir(), "release")
+	dir := arm(t, `[{"point": "`+fault.GateOfferAdmitted+`", "action": "pause", "file": "`+release+`", "count": 1}]`)
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	pipeBackend(t, backend, make(chan string, 4))
+	eg := testEpochGate(t, gateSide)
+	runGate(t, g, eg, nil)
+
+	if _, err := k.WriteTo(encodeNG("k1", testOffer), g.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	waitHit(t, dir, 1)
+	var buf bytes.Buffer
+	began := time.Now()
+	closed := make(chan struct{})
+	go func() {
+		closeLogged(eg, testEpoch, slog.New(slog.NewTextHandler(&buf, nil)))
+		close(closed)
+	}()
+	<-time.After(200 * time.Millisecond)
+	released := time.Now()
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, closed)
+
+	m := regexp.MustCompile(` waited=(\S+) at=(\S+)\n`).FindStringSubmatch(buf.String())
+	if m == nil {
+		t.Fatalf("log without waited and at:\n%s", buf.String())
+	}
+	waited, err := time.ParseDuration(m[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := time.Parse(time.RFC3339Nano, m[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// at has whole microseconds.
+	start := at.Add(-waited)
+	if at.Before(released.Truncate(time.Microsecond)) {
+		t.Errorf("at %v, before the release at %v", at, released)
+	}
+	if start.Before(began.Add(-time.Microsecond)) || start.After(released.Add(time.Microsecond)) {
+		t.Errorf("waited %v from %v, want a start between %v and the release at %v", waited, start, began, released)
 	}
 }
