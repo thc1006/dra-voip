@@ -56,12 +56,13 @@ func TestMachineSets(t *testing.T) {
 	if _, err := MachineSets(lab.G0b(), topology.G0b(), g0a.Call{Caller: "ua-a", Callee: "injector", Duration: 20 * time.Second}); err == nil {
 		t.Error("MachineSets took the injector, a lab host but no UA, as a UA")
 	}
-	// On the G2 path the relays' workers are clock VMs too, each once.
+	// On the G2 path the relays' workers and Kamailio's cp are clock VMs
+	// too, each once.
 	g2 := topology.G0b()
 	g2.G2 = true
 	for _, extra := range [][]string{nil, {"worker-a"}} {
 		s, err := MachineSets(lab.G0b(), g2, m01, extra...)
-		if want := []string{"ua-1", "ua-2", "worker-a", "worker-b"}; err != nil || !slices.Equal(s.Clock, want) {
+		if want := []string{"ua-1", "ua-2", "worker-a", "worker-b", "cp"}; err != nil || !slices.Equal(s.Clock, want) {
 			t.Errorf("G2 with extra %q: Clock %q, %v; want %q", extra, s.Clock, err, want)
 		}
 	}

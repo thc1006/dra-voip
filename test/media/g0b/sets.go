@@ -30,7 +30,7 @@ import (
 // run reads. Steal is the lab host, by its role, and each VM, whose steal
 // time every run samples. Clock is the VMs whose clocks the run converts
 // readings from: those of the caller and the callee, then any extra, then
-// on the G2 path the relays'.
+// on the G2 path the relays' and Kamailio's.
 type Sets struct {
 	Boot, Steal, Clock []string
 }
@@ -72,12 +72,17 @@ func MachineSets(l lab.Lab, t topology.Topology, c g0a.Call, extraClock ...strin
 	if !t.G2 {
 		return s, nil
 	}
-	// The relays' logs and journals are dated by their workers' clocks.
+	// The relays' logs and journals are dated by their workers' clocks,
+	// Kamailio's and the executor's logs by cp's.
 	vms, err := relayVMs(l, t)
 	if err != nil {
 		return Sets{}, err
 	}
-	for _, vm := range vms {
+	kam, err := l.HostOf("kamailio")
+	if err != nil {
+		return Sets{}, err
+	}
+	for _, vm := range append(vms, kam.Name) {
 		if !slices.Contains(s.Clock, vm) {
 			s.Clock = append(s.Clock, vm)
 		}
