@@ -22,7 +22,11 @@
 # from its start: worker-c's lab-media from 0 s to 1500 s, and worker-a's
 # lab-mgmt from 0 s to 600 s (T1) and from 780 s to 1380 s (T2). In T1,
 # once worker-a has been NotReady for 50 s, worker-c joins as Node
-# worker-a; node-kept leaves the Node as it was. OUT_DIR gets what go run
+# worker-a; node-kept leaves the Node as it was. Between T1 and T2 the run
+# reads the old machine's dra-voip-node over ssh, and in T2 g0run fences
+# worker-a. relay-1's Pod is deleted with force 300 s after the fence,
+# and the record is transferred to worker-c before, if the Pod was still
+# there, and after that. OUT_DIR gets what go run
 # ./test/e2e/g3/cmd/judge D13 OUT_DIR reads.
 
 # wait_for evaluates its commands.
@@ -47,6 +51,29 @@ kubectl=(kubectl --kubeconfig "$kc")
 lab() { "$state/bin/current/labctl" "$@" -state "$state" -lock-fd 3; }
 mark() { printf '%s\t%s\n' "$1" "$(date +%s.%N)" >>"$out/marks.tsv"; }
 eo() { k get endpointownerships -o json | jq -e 'first(.items[] | select(.spec.owners[-1].nodeName == "worker-a"))'; }
+# sleep_until EPOCH sleeps until the time EPOCH, if it is still ahead.
+sleep_until() {
+  local d=$(($1 - $(date +%s)))
+  if ((d > 0)); then sleep "$d"; fi
+}
+# node_logs IP prints the logs of every dra-voip-node container on the VM
+# at IP, and fails when it finds none.
+node_logs() {
+  local ids id
+  ids=$(on "$1" 'sudo crictl ps -a -q --label io.kubernetes.pod.namespace=dra-voip-system --label io.kubernetes.container.name=node')
+  if [[ -z $ids ]]; then
+    log "no dra-voip-node container on $1"
+    return 1
+  fi
+  for id in $ids; do
+    on "$1" "sudo crictl logs $id" 2>&1
+  done
+}
+transfer() {
+  "$stage/bin/dra-voip-plan" transfer -realm "$(jq -r .spec.realm "$out/eo-applied.json")" -ip "$(jq -r .spec.localIP "$out/eo-applied.json")" \
+    -node worker-a -machine-uuid "$(jq -r '.[0].uuid' "$out/worker-c.json")" -fencing-ref "$(sha256sum <"$out/fence.json" | cut -d' ' -f1)" \
+    -statement "worker-a was destroyed by the lab's fence" -kubeconfig "$kc"
+}
 conflicts() { eo | jq '.status.conflicts // [] | length'; }
 cut=
 # shellcheck disable=SC2329 # the trap calls it
@@ -98,6 +125,44 @@ k get node worker-a -o json >"$out/node-after-join.json"
 # What follows is judged, so a wait that ends without it does not stop the run.
 wait_for 120 '(($(conflicts) > $(jq ".status.conflicts // [] | length" "$out/eo-applied.json")))' || true
 eo >"$out/eo-after-join.json"
+
+log "worker-a back"
+sleep_until $((t0 + 600))
+wait_for 120 'on "$a" true'
+k get -n dra-voip-system pod "$(jq -r .metadata.name "$out/node-pod-before.json")" -o json --ignore-not-found >"$out/old-node-pod.json"
+sleep_until $((t0 + 720))
+eo >"$out/eo-after-reconnect.json"
+on "$a" 'sudo crictl ps -a' >"$out/old-node-ps.txt"
+node_logs "$a" >"$out/old-node-a.log"
+
+log "the fence"
+sleep_until $((t0 + 780))
+"$stage/bin/g0run" fence -vm worker-a -witness cp -after 15s -for 60s -out "$out" -state "$state" -lock-fd 3 >"$out/fence.txt" 2>&1 ||
+  log "g0run fence: $(tail -1 "$out/fence.txt")"
+fenced=$(date +%s)
+# relay-1's Pod is gone if it was evicted while worker-a was unreachable.
+# The first transfer would then be accepted, so it is left out, and the
+# judge does not judge it.
+k get -n "$ns" pod relay-1 -o json --ignore-not-found >"$out/relay-1-before.json"
+if [[ -s $out/relay-1-before.json ]]; then
+  transfer >"$out/transfer-before.txt" 2>&1 || true
+  sleep_until $((fenced + 300))
+  k delete -n "$ns" pod relay-1 --grace-period=0 --force --ignore-not-found
+  wait_for 60 '! k get -n "$ns" pod relay-1'
+else
+  : >"$out/transfer-before.txt"
+fi
+mark transfer-after
+transfer >"$out/transfer-after.txt" 2>&1 || true
+
 wait "$cut" || log "g0run faults: $(tail -1 "$out/faults.txt")"
 cut=
+# The quarantines' taints reach the slices within 10 s.
+sleep 20
+f02_unwatch
+k get blockquarantines -o json >"$out/bq-end.json"
+k get relayepochs -o json >"$out/relayepochs-end.json"
+k get -n "$ns" events -o json >"$out/events-end.json"
+eo >"$out/eo-end.json"
+node_logs "$c" >"$out/node-c.log"
 log "done"

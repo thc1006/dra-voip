@@ -17,6 +17,9 @@ limitations under the License.
 package g3
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,14 +32,28 @@ import (
 )
 
 // runD13Lab runs d13lab.sh with extra in its environment on a fake lab
-// whose sleep returns at once and whose record has one conflict, and a
-// second from its third read after worker-c joined, and returns its
-// output directory, the lab's calls and the driver's error.
+// whose sleep logs its seconds and returns at once, whose record has one
+// conflict, and a second from its third read after worker-c joined, and
+// whose transfer is refused until relay-1's Pod is deleted. Its watches
+// run until stopped, or end at once with FAKE_WATCH_ENDS; with
+// FAKE_RELAY_GONE relay-1's Pod is gone after the fence, and with
+// FAKE_RELAY_ERR its get fails then. FAKE_CRICTL_RC fails crictl's list
+// of dra-voip-node containers, and FAKE_CRICTL_EMPTY empties it on one
+// VM. FAKE_OLD_POD gone or err makes the old dra-voip-node Pod's get after
+// T1 find no Pod or fail. It returns the output directory, the lab's
+// calls and the driver's error.
 func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
-	joined := filepath.Join(t.TempDir(), "joined")
+	fake := t.TempDir()
+	joined, deleted, fenced := filepath.Join(fake, "joined"), filepath.Join(fake, "deleted"), filepath.Join(fake, "fenced")
+	gone := `[ -e ` + deleted + ` ] || { [ -n "${FAKE_RELAY_GONE:-}" ] && [ -e ` + fenced + ` ]; }`
 	kubectl := `case "$*" in
-*"--watch"*) echo '{"type": "ADDED", "object": {}}' ;;
+*"delete -n voip-ns1 pod relay-1"*) touch ` + deleted + ` ;;
+*"get -n voip-ns1 pod relay-1"*)
+  if [ -n "${FAKE_RELAY_ERR:-}" ] && [ -e ` + fenced + ` ]; then exit 1; fi
+  if ` + gone + `; then case "$*" in *--ignore-not-found) exit 0 ;; esac; exit 1; fi
+  echo '{}' ;;
+*"--watch"*) echo '{"type": "ADDED", "object": {}}'; [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 300 tail -f /dev/null ;;
 *"get endpointownerships"*)
   c='[{}]'
   if [ -e ` + joined + ` ]; then
@@ -46,6 +63,13 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
   echo "{\"items\": [{\"spec\": {\"owners\": [{\"nodeName\": \"worker-a\"}]}, \"status\": {\"conflicts\": $c}}]}" ;;
 *"get node worker-a -o json") echo '{"status": {"conditions": [{"type": "Ready", "status": "Unknown"}]}}' ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
+*"get -n dra-voip-system pod/node-a -o json") echo '{"metadata": {"name": "node-a"}}' ;;
+*"get -n dra-voip-system pod node-a -o json"*)
+  case ${FAKE_OLD_POD:-} in
+  err) exit 1 ;;
+  gone) case "$*" in *--ignore-not-found) exit 0 ;; esac; exit 1 ;;
+  esac
+  echo '{}' ;;
 *) echo '{}' ;;
 esac
 `
@@ -53,14 +77,34 @@ esac
 	bin := strings.TrimPrefix(strings.SplitN(env[0], string(os.PathListSeparator), 2)[0], "PATH=")
 	state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
 	labfake.WriteFiles(t, map[string]string{
-		filepath.Join(bin, "sleep"): "#!/bin/sh\n",
+		filepath.Join(bin, "sleep"): "#!/bin/sh\necho \"sleep $1\" >>" + calls + "\n",
+		filepath.Join(bin, "ssh"): `#!/bin/sh
+for x; do [ "$x" = -- ] && break; h=$x; done
+shift $(($# - 1))
+echo "ssh $h $1" >>` + calls + `
+cat >/dev/null
+case "$1" in
+*"crictl ps -a -q"*) [ -z "${FAKE_CRICTL_RC:-}" ] || exit "$FAKE_CRICTL_RC"; [ "$h" = "dravoip@${FAKE_CRICTL_EMPTY:-}" ] || echo c1 ;;
+*"crictl logs"*) echo "log of ${1##* }" ;;
+esac
+`,
 		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"labctl $*\" >>" + calls + `
 case $1 in
 create-worker-c) mkdir -p "$3/lab-build/b1" && echo '[{"uuid": "C"}]' >"$3/lab-build/b1/worker-c.json" ;;
 join-worker-c) touch ` + joined + ` ;;
 esac
 `,
-		filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\n",
+		filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + `
+for x; do [ "$p" = -out ] && o=$x; p=$x; done
+mkdir -p "$o/injections"
+case $1 in
+faults) echo '[]' >"$o/injections/faults.json" ;;
+fence) echo '{"stopped": "2026-12-21T00:13:30Z"}' >"$o/fence.json" && touch ` + fenced + ` ;;
+esac
+`,
+		filepath.Join(stage, "bin", "dra-voip-plan"): "#!/bin/sh\necho \"dra-voip-plan $*\" >>" + calls + `
+if ` + gone + `; then echo "transferred x"; else echo "x: Pods still use the claims of node worker-a: voip-ns1/relay-1" >&2; exit 1; fi
+`,
 	})
 	out := t.TempDir()
 	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "d13lab.sh"), out)
@@ -79,7 +123,7 @@ func TestD13LabJoin(t *testing.T) {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
 	}
 	want := []string{"create -f", "wait -n voip-ns1 --for=condition=Ready pod/relay-1", "labctl create-worker-c -evidence " + out + "/evidence",
-		"ssh sudo install -d", "get node worker-a -o json", "labctl join-worker-c -node worker-a -state", "-lock-fd 3", "get endpointownerships"}
+		"ssh dravoip@10.78.0.13 sudo install -d", "get node worker-a -o json", "labctl join-worker-c -node worker-a -state", "-lock-fd 3", "get endpointownerships"}
 	// g0run faults runs in the background, so its line may come after later ones.
 	faults := regexp.MustCompile(`(?m)^g0run faults -plan ` + regexp.QuoteMeta(out) + `/plan.json -out ` + regexp.QuoteMeta(out) + ` -start \S+ -state \S+ -lock-fd 3$`)
 	if !labfake.InOrder(calls, want) || strings.Count(calls, "g0run faults") != 1 || !faults.MatchString(calls) {
@@ -113,6 +157,112 @@ func TestD13LabJoin(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || len(b) == 0 {
 			t.Errorf("d13lab.sh left %s empty or missing: %v", f, err)
 		}
+	}
+}
+
+// After T1 d13lab.sh reads the old machine, fences it, transfers the
+// record before and after relay-1's Pod is deleted with force, and leaves
+// what the D13 judge reads.
+func TestD13LabFence(t *testing.T) {
+	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept")
+	if err != nil {
+		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	want := []string{"labctl join-worker-c", "ssh dravoip@10.78.0.11 true", "get -n dra-voip-system pod", "ssh dravoip@10.78.0.11 sudo crictl ps -a",
+		"ssh dravoip@10.78.0.11 sudo crictl ps -a -q", "ssh dravoip@10.78.0.11 sudo crictl logs c1",
+		"g0run fence -vm worker-a -witness cp -after 15s -for 60s -out " + out + " -state", "-lock-fd 3",
+		"get -n voip-ns1 pod relay-1 -o json", "dra-voip-plan transfer -realm", "-node worker-a -machine-uuid C -fencing-ref", "delete -n voip-ns1 pod relay-1 --grace-period=0 --force",
+		"dra-voip-plan transfer", "get blockquarantines", "ssh dravoip@10.78.0.13 sudo crictl ps -a -q"}
+	if !labfake.InOrder(calls, want) {
+		t.Errorf("d13lab.sh's calls are not %q in order:\n%s", want, calls)
+	}
+	// The old machine is read at 720 s, the fence waits for T2 at 780 s,
+	// and relay-1's delete for 300 s after the fence.
+	for _, re := range []string{`(?s)ssh dravoip@10.78.0.11 true\n.*sleep 7[0-2]\d\n.*ssh dravoip@10.78.0.11 sudo crictl ps -a\n`,
+		`(?s)sleep 7[6-8]\d\n.*g0run fence`, `(?s)g0run fence.*sleep (29\d|300)\n.*delete -n voip-ns1 pod relay-1`} {
+		if !regexp.MustCompile(re).MatchString(calls) {
+			t.Errorf("d13lab.sh's calls do not match %s:\n%s", re, calls)
+		}
+	}
+	m, err := marks(filepath.Join(out, "marks.tsv"))
+	if err != nil || m["transfer-after"].Before(m["joined"]) {
+		t.Errorf("marks.tsv = %v, %v; want transfer-after after joined", m, err)
+	}
+	if obs, err := D13(out); err != nil || len(obs) != 6 || obs[5].Result != "holds" {
+		t.Errorf("D13() of d13lab.sh's run = %v, %v; want 6 observations, d13-transfer holding", obs, err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "watch-whole")); err != nil {
+		t.Errorf("d13lab.sh with every watch running: %v; want watch-whole", err)
+	}
+}
+
+// A watch that ended early leaves no watch-whole, also after the exit
+// trap stops the watches a second time.
+func TestD13LabWatchEnded(t *testing.T) {
+	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_WATCH_ENDS=1")
+	if err != nil {
+		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	if _, err := os.Stat(filepath.Join(out, "watch-whole")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("d13lab.sh with every watch ended: stat watch-whole = %v, want it missing", err)
+	}
+}
+
+// With relay-1's Pod gone after the fence, d13lab.sh transfers only once,
+// and the D13 judge voids d13-transfer.
+func TestD13LabRelayGone(t *testing.T) {
+	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_RELAY_GONE=1")
+	if err != nil {
+		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	if n := strings.Count(calls, "dra-voip-plan transfer"); n != 1 || strings.Contains(calls, "delete -n voip-ns1 pod relay-1") {
+		t.Errorf("d13lab.sh made %d transfers; want one and no delete of relay-1:\n%s", n, calls)
+	}
+	obs, err := D13(out)
+	if err != nil || len(obs) != 6 || obs[5].Result != "void" || !strings.Contains(fmt.Sprint(obs[5].Reasons), "relay-1's Pod was gone") {
+		t.Errorf("D13() of d13lab.sh's run = %v, %v; want d13-transfer void as relay-1's Pod was gone", obs, err)
+	}
+}
+
+// d13lab.sh fails when it cannot tell whether relay-1's Pod is there
+// after the fence.
+func TestD13LabRelayUnread(t *testing.T) {
+	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_RELAY_ERR=1")
+	if err == nil || strings.Contains(calls, "dra-voip-plan transfer") {
+		t.Errorf("d13lab.sh with relay-1's get failing after the fence: error %v, calls\n%s\nwant an error and no transfer", err, calls)
+	}
+}
+
+// After T1 d13lab.sh keeps an empty old-node-pod.json only when the old
+// dra-voip-node Pod is gone, and fails when the get fails.
+func TestD13LabOldPod(t *testing.T) {
+	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_OLD_POD=gone")
+	if b, rerr := os.ReadFile(filepath.Join(out, "old-node-pod.json")); err != nil || rerr != nil || len(b) != 0 {
+		t.Errorf("d13lab.sh with the old Pod gone: error %v, old-node-pod.json %q, %v; want no error and an empty file\ncalls:\n%s", err, b, rerr, calls)
+	}
+	_, calls, err = runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_OLD_POD=err")
+	if err == nil || strings.Contains(calls, "g0run fence") {
+		t.Errorf("d13lab.sh with the old Pod's get failing: error %v, calls\n%s\nwant an error before the fence", err, calls)
+	}
+}
+
+// d13lab.sh fails when ssh gives no list of dra-voip-node containers, on
+// worker-a before the fence or on worker-c at the end.
+func TestD13LabNoNodeLogs(t *testing.T) {
+	for _, tc := range []struct {
+		name, env string
+		fenced    bool
+	}{
+		{name: "ssh failed", env: "FAKE_CRICTL_RC=255"},
+		{name: "no container on worker-a", env: "FAKE_CRICTL_EMPTY=10.78.0.11"},
+		{name: "no container on worker-c", env: "FAKE_CRICTL_EMPTY=10.78.0.13", fenced: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", tc.env)
+			if err == nil || strings.Contains(calls, "g0run fence") != tc.fenced {
+				t.Errorf("d13lab.sh with %s: error %v, calls\n%s\nwant an error, g0run fence called %t", tc.env, err, calls, tc.fenced)
+			}
+		})
 	}
 }
 
