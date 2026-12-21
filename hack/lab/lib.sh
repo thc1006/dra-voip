@@ -140,6 +140,19 @@ node_log() {
   k logs -n dra-voip-system "$(node_pod "$1")" "${@:2}"
 }
 
+# state_db copies the state.db of the VM at $1 to $2.db and $2-again.db,
+# one right after the other, until the two agree, at most five times: a
+# write of dra-voip-node during a copy makes them differ.
+state_db() {
+  on "$1" 'sudo cat /var/lib/dra-voip/state.db' >"$2-again.db"
+  for _ in 1 2 3 4; do
+    mv "$2-again.db" "$2.db"
+    on "$1" 'sudo cat /var/lib/dra-voip/state.db' >"$2-again.db"
+    cmp -s "$2.db" "$2-again.db" && return
+  done
+  log "${2#"$out/"}.db: no two of five copies in a row agree"
+}
+
 # node_state copies the state.db of the VM at $1 to OUT/state-$2.db, with
 # kubelet stopped first and then dra-voip-node, so that no restarted node
 # writes it; the revert that follows starts both again. It runs after a

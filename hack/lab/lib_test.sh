@@ -14,7 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# lib_test.sh checks lib.sh's node_restart against a fake kubectl.
+# lib_test.sh checks lib.sh's node_restart against a fake kubectl, and
+# state_db against a fake ssh.
 
 set -o errexit -o nounset -o pipefail
 
@@ -104,5 +105,18 @@ restart "" "$(event register b1 '{"attempt":1}'; event register-result b1 '{"att
 ((rc == 1)) || fail "a register without error and a register-result with one: exit $rc"
 restart "" "$(event register-result b2 '{"attempt":1}')"
 ((rc == 1)) || fail "a new process registered in another boot: exit $rc"
+
+# The fake ssh logs each VM it reaches; state.db changes on every read.
+cat >"$T/bin/ssh" <<'SH'
+#!/bin/bash
+host=${*: -3:1}
+echo "$host" >>"$T/ssh-hosts"
+echo "$host $(wc -l <"$T/ssh-hosts")"
+SH
+chmod +x "$T/bin/ssh"
+: >"$T/ssh-hosts"
+state_db 10.78.0.12 "$T/out/state" 2>"$T/err"
+[[ $(sort -u "$T/ssh-hosts") == dravoip@10.78.0.12 ]] || fail "state_db read $(sort -u "$T/ssh-hosts" | tr '\n' ' ')"
+grep -q 'no two of five copies' "$T/out/steps.txt" || fail "state_db of a state.db that always changes: $(cat "$T/out/steps.txt" 2>/dev/null)"
 
 ((fails == 0)) && echo "lib_test.sh: ok"
