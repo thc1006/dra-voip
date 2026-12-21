@@ -42,7 +42,10 @@ import (
 // formalOps is gatedOps of a formal run over the G2 path: its monitors
 // cover the run, and the UAs, chronyd and the steal samplers leave their
 // records.
-type formalOps struct{ gatedOps }
+type formalOps struct {
+	gatedOps
+	bridge bool // the bridge captured, but no call shows there either
+}
 
 func (o formalOps) startMonitors(_ context.Context, rc RunContext) (monitorSet, error) {
 	for _, m := range o.d.Lab.StealHosts() {
@@ -122,6 +125,13 @@ func (o formalOps) startCaptures(ctx context.Context, rc RunContext) (captureSet
 		writeFile(o.t, record, fmt.Sprintf(`{"Start":%q,"SignalAt":%q,"End":%q,"Tcpdump":"4.99.5","Libpcap":"1.10.5","Argv":["sh","-c","tcpdump --immediate-mode"],`+
 			`"Filter":"tcp port 26450","LastWriteAt":%q}`, at(time.Second), at(40*time.Second), at(41*time.Second), at(2*time.Second)))
 	}
+	if o.bridge {
+		pcap, stderr, exit, record := captureFiles(rc.Dir, lab.MediaBridge)
+		writeFile(o.t, pcap, string(emptyPCAP))
+		writeFile(o.t, stderr, "tcpdump: listening on "+lab.MediaBridge+", link-type EN10MB (Ethernet)\n0 packets captured\n0 packets dropped by kernel\n")
+		writeFile(o.t, exit, "0\n")
+		writeFile(o.t, record, fmt.Sprintf(`{"Start":%q,"End":%q,"Argv":["sudo","tcpdump","--immediate-mode"]}`, at(time.Second), at(41*time.Second)))
+	}
 	return o.gatedOps.startCaptures(ctx, rc)
 }
 
@@ -131,75 +141,90 @@ func lossOf() runjson.DirectionLoss {
 	return runjson.DirectionLoss{SenderToRelay: l, RelayToReceiver: l, EndToEnd: l}
 }
 
-// A fake formal run over the G2 path writes a run.json that Encode takes.
+// A fake formal run over the G2 path writes a run.json that Encode takes,
+// also when no call shows at the bridge either.
 func TestRunM01FormalG2RunJSON(t *testing.T) {
-	oldRules, oldLoaded := checkModules, checkLoaded
-	t.Cleanup(func() { checkModules, checkLoaded = oldRules, oldLoaded })
-	loaded := func(...string) (runjson.Reason, error) { return "", nil }
-	checkModules, checkLoaded = loaded, loaded
-	s, d, rc := evidenceRun(t)
-	d.G2, d.Topology.G2 = true, true
-	// The machines of the run, as g0run lab -g2 takes them.
-	sets, err := MachineSets(d.Lab, d.Topology, evidenceCall, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rc.Sets = sets
-	td := testDeps(t, newLabFake(t))
-	d.Sleep, d.Now, d.Mono = td.Sleep, td.Now, td.Mono
-	for i := range d.Build.Images[:2] {
-		d.Build.Images[i].Kind = "archive"
-	}
-	g := s.Gates
-	g.Host.Kernel.Release, g.Host.Clocksource = testRelease, "kvm-clock"
-	g.Host.Bridge = bridgenf.State{Bridges: map[string]bridgenf.Flags{lab.MediaBridge: {}, lab.MgmtBridge: {}}}
-	for _, vm := range rc.Sets.Clock {
-		f := g.VMs[vm]
-		// The fake probes start 9.8 s into the host's clock.
-		f.Convergence = clock.Convergence{From: time.Unix(1, 0), To: time.Unix(9, 0), Converged: true,
-			Last: clock.Tracking{RefID: "0A4E0001", Leap: "Normal", Skew: 1.5, SystemTime: 0.0002}}
-		g.VMs[vm] = f
-	}
-	o := formalOps{gatedOps{fakeOps: &fakeOps{t: t, t0: s.Start}, d: d, gates: g}}
-	var calls []string
-	fakeBridgeCalls(t, &calls)
-	bridge := recordBridgeCalls
-	recordBridgeCalls = func(r *runjson.Run, dir string, top topology.Topology, cs []g0a.Call, m []runjson.Marker, n *nat.NAT) error {
-		err := bridge(r, dir, top, cs, m, n)
-		for i := range r.Directions {
-			r.Directions[i].Loss = lossOf()
-		}
-		return err
-	}
-	nm := lab.Netem{DelayMs: 150, JitterMs: 70}
-	rc.Dir = filepath.Join(t.TempDir(), "run")
-	rc.Item = &Item{Item: baseline.Item{CaseID: "M01", Declared: "pass"}, Purpose: "formal", Series: 1, Attempt: 1,
-		PlanSHA256: strings.Repeat("a", 64), OracleSHA256: strings.Repeat("b", 64), Netem: &nm}
-	if _, err := runM01(t.Context(), o, d, rc, evidenceCall); err != nil {
-		t.Fatal(err)
-	}
-	// run.json exists only if Encode took it.
-	b, err := os.ReadFile(filepath.Join(rc.Dir, "run.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := runjson.Decode(bytes.NewReader(b))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSuffix(string(kamailio.G2), "\n"))))
-	// The relays' captures are recorded, each with health that is not
-	// ready: there is no call to judge them by.
-	var relays []string
-	for _, h := range r.CaptureHealth {
-		relays = append(relays, fmt.Sprintf("%s %s ready %v", h.Capture, h.Expect, h.Ready.OK))
-	}
-	if want := []string{"relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}; len(r.Captures) != 2 || !slices.Equal(relays, want) {
-		t.Errorf("run.json: %d captures, health %q; want the two relay captures and %q", len(r.Captures), relays, want)
-	}
-	if r.Purpose != "formal" || r.Environment != "lab" || len(r.NotStarted) > 0 || len(r.UAs) != 2 || r.Kamailio == nil ||
-		r.Kamailio.CfgSHA256 != runjson.SHA256(cfg) || r.Lab.NetemCalibration == "" || r.Verdict.Value != "INVALID" {
-		t.Errorf("run.json: %s %s, not started %q, %d UAs, kamailio %+v, netem %q, verdict %+v", r.Purpose, r.Environment,
-			r.NotStarted, len(r.UAs), r.Kamailio, r.Lab.NetemCalibration, r.Verdict)
+	for _, tc := range []struct {
+		name   string
+		bridge bool // an empty bridge capture, which RecordBridgeCalls judges
+		health []string
+	}{
+		{"no call at Kamailio's tap", false, []string{"relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
+		{"no call at the bridge", true, []string{"bridge  ready false", "relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldRules, oldLoaded := checkModules, checkLoaded
+			t.Cleanup(func() { checkModules, checkLoaded = oldRules, oldLoaded })
+			loaded := func(...string) (runjson.Reason, error) { return "", nil }
+			checkModules, checkLoaded = loaded, loaded
+			s, d, rc := evidenceRun(t)
+			d.G2, d.Topology.G2 = true, true
+			// The machines of the run, as g0run lab -g2 takes them.
+			sets, err := MachineSets(d.Lab, d.Topology, evidenceCall, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rc.Sets = sets
+			td := testDeps(t, newLabFake(t))
+			d.Sleep, d.Now, d.Mono = td.Sleep, td.Now, td.Mono
+			for i := range d.Build.Images[:2] {
+				d.Build.Images[i].Kind = "archive"
+			}
+			g := s.Gates
+			g.Host.Kernel.Release, g.Host.Clocksource = testRelease, "kvm-clock"
+			g.Host.Bridge = bridgenf.State{Bridges: map[string]bridgenf.Flags{lab.MediaBridge: {}, lab.MgmtBridge: {}}}
+			for _, vm := range rc.Sets.Clock {
+				f := g.VMs[vm]
+				// The fake probes start 9.8 s into the host's clock.
+				f.Convergence = clock.Convergence{From: time.Unix(1, 0), To: time.Unix(9, 0), Converged: true,
+					Last: clock.Tracking{RefID: "0A4E0001", Leap: "Normal", Skew: 1.5, SystemTime: 0.0002}}
+				g.VMs[vm] = f
+			}
+			o := formalOps{gatedOps: gatedOps{fakeOps: &fakeOps{t: t, t0: s.Start}, d: d, gates: g}, bridge: tc.bridge}
+			if !tc.bridge {
+				var calls []string
+				fakeBridgeCalls(t, &calls)
+				bridge := recordBridgeCalls
+				recordBridgeCalls = func(r *runjson.Run, dir string, top topology.Topology, cs []g0a.Call, m []runjson.Marker, n *nat.NAT) error {
+					err := bridge(r, dir, top, cs, m, n)
+					for i := range r.Directions {
+						r.Directions[i].Loss = lossOf()
+					}
+					return err
+				}
+			}
+			nm := lab.Netem{DelayMs: 150, JitterMs: 70}
+			rc.Dir = filepath.Join(t.TempDir(), "run")
+			rc.Item = &Item{Item: baseline.Item{CaseID: "M01", Declared: "pass"}, Purpose: "formal", Series: 1, Attempt: 1,
+				PlanSHA256: strings.Repeat("a", 64), OracleSHA256: strings.Repeat("b", 64), Netem: &nm}
+			if _, err := runM01(t.Context(), o, d, rc, evidenceCall); err != nil {
+				t.Fatal(err)
+			}
+			// run.json exists only if Encode took it; lab/verdict.json says why not.
+			b, err := os.ReadFile(filepath.Join(rc.Dir, "run.json"))
+			if err != nil {
+				v, _ := os.ReadFile(filepath.Join(rc.Dir, "lab", "verdict.json"))
+				t.Fatalf("%v; lab/verdict.json: %s", err, v)
+			}
+			r, err := runjson.Decode(bytes.NewReader(b))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSuffix(string(kamailio.G2), "\n"))))
+			// The relays' captures are recorded, each with health that is not
+			// ready: there is no call to judge them by.
+			var relays []string
+			for _, h := range r.CaptureHealth {
+				relays = append(relays, fmt.Sprintf("%s %s ready %v", h.Capture, h.Expect, h.Ready.OK))
+			}
+			if len(r.Captures) != len(tc.health) || !slices.Equal(relays, tc.health) {
+				t.Errorf("run.json: %d captures, health %q; want %q", len(r.Captures), relays, tc.health)
+			}
+			if r.Purpose != "formal" || r.Environment != "lab" || len(r.NotStarted) > 0 || len(r.UAs) != 2 || r.Kamailio == nil ||
+				r.Kamailio.CfgSHA256 != runjson.SHA256(cfg) || r.Lab.NetemCalibration == "" || r.Verdict.Value != "INVALID" {
+				t.Errorf("run.json: %s %s, not started %q, %d UAs, kamailio %+v, netem %q, verdict %+v", r.Purpose, r.Environment,
+					r.NotStarted, len(r.UAs), r.Kamailio, r.Lab.NetemCalibration, r.Verdict)
+			}
+		})
 	}
 }
