@@ -677,3 +677,27 @@ func TestSnaplenHeaderBoundaries(t *testing.T) {
 		})
 	}
 }
+
+// FuzzReadUDP checks that ReadUDP counts each datagram it returns, and each
+// reassembled one, in its stats.
+func FuzzReadUDP(f *testing.F) {
+	path := filepath.Join(f.TempDir(), "cap")
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, st, err := ReadUDP(path)
+		if err != nil {
+			return
+		}
+		reassembled := 0
+		for _, u := range got {
+			if u.Reassembled {
+				reassembled++
+			}
+		}
+		if st.UDP != len(got) || st.Reassembled != reassembled {
+			t.Errorf("%d datagrams, %d reassembled; stats %+v", len(got), reassembled, st)
+		}
+	})
+}
