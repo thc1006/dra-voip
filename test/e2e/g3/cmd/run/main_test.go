@@ -19,6 +19,7 @@ package main
 import (
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -119,9 +120,14 @@ func TestL5Judges(t *testing.T) {
 			}
 		}
 	}
-	for cv, want := range map[string][]string{"M17 listen": {"NG04"}, "M17 bound": {"NG04"}, "K06 second-start": {"NG06"}} {
-		if !slices.Equal(also[cv], want) {
-			t.Errorf("%s is judged for %q too, want %q", cv, also[cv], want)
+	if want := map[string][]string{"M17 listen": {"NG04"}, "M17 bound": {"NG04"}, "K06 second-start": {"NG06"}}; !maps.EqualFunc(also, want, slices.Equal) {
+		t.Errorf("variants judged for other cases too: %q, want %q", also, want)
+	}
+	// L5's drivers run on kind as on the lab.
+	for _, id := range []string{"K05", "K06", "NG08", "M17", "F06", "NG07", "M18", "NG03"} {
+		c := cases[slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == id })]
+		if c.Driver == "" || c.Driver != c.LabDriver {
+			t.Errorf("%s runs %q on kind and %q on the lab, want one driver", id, c.Driver, c.LabDriver)
 		}
 	}
 }
