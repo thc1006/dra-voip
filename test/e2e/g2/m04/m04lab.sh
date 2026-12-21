@@ -66,7 +66,6 @@ exec 2> >(tee -a "$out/stderr.txt" >&2)
 
 relay_log() { k logs -n "$1" "$2" -c relay >"$out/summary/relay-$2.log"; }
 carried() { relay_log "$1" "$2" && grep -q 'Confirmed peer address' "$out/summary/relay-$2.log"; }
-relay_epoch() { k get relayepochs -o json | jq -e --arg c "$1" 'first(.items[] | select(.spec.claimUID == $c))'; }
 # available BLOCK: dra-voip-node on worker-a added BLOCK as Available.
 available() {
   k logs -n dra-voip-system "$(node_pod worker-a)" --all-containers | sed -n 's/^dravoip-event //p' |
