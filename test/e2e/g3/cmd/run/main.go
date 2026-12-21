@@ -63,6 +63,10 @@ var cases = []g3.Case{
 	{ID: "D14", Driver: "test/e2e/g3/d14.sh", Variants: []g3.Variant{{Name: "before-grant"}}},
 	{ID: "F01", Driver: "test/e2e/g3/f01.sh", Variants: []g3.Variant{{Name: ""}}},
 	{ID: "F04", Driver: "test/e2e/g3/f04.sh", Variants: []g3.Variant{{Name: "cooling"}}},
+	{ID: "F06", Driver: "test/e2e/g2/f06.sh", LabDriver: "test/e2e/g2/f06.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{
+		{Name: "exec"},
+		{Name: "second-start", Driver: "test/e2e/g2/k06.sh"},
+	}},
 	{ID: "K05", Driver: "test/e2e/g2/k05.sh", LabDriver: "test/e2e/g2/k05.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{{Name: "run"}}},
 	{ID: "K06", Driver: "test/e2e/g2/k06.sh", LabDriver: "test/e2e/g2/k06.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{
 		{Name: "override", Driver: "test/e2e/g2/k05.sh", Env: []string{"K05_SET=k06"}},
@@ -73,6 +77,13 @@ var cases = []g3.Case{
 			{Name: "listen", Env: []string{"M17_HOLD=listen"}, Also: []string{"NG04"}},
 			{Name: "bound", Env: []string{"M17_HOLD=bound"}, Also: []string{"NG04"}},
 		}},
+	{ID: "M18", Driver: "test/e2e/g2/m18.sh", LabDriver: "test/e2e/g2/m18.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{
+		{Name: "worker", Env: []string{"M18_PART=worker"}},
+		{Name: "keys", Env: []string{"M18_PART=keys"}},
+	}},
+	{ID: "NG03", Driver: "test/e2e/g2/m18.sh", LabDriver: "test/e2e/g2/m18.sh", G2: true, Relays: true, Blocks: 2,
+		Variants: []g3.Variant{{Name: "run", Env: []string{"M18_PART=ng03"}}}},
+	{ID: "NG07", Driver: "test/e2e/g2/ng07.sh", LabDriver: "test/e2e/g2/ng07.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{{Name: "run"}}},
 	{ID: "NG08", Driver: "test/e2e/g2/k05.sh", LabDriver: "test/e2e/g2/k05.sh", G2: true, Relays: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"K05_SET=ng08"}}}},
 	{ID: "T01", LabDriver: "test/e2e/g3/t01.sh", Variants: []g3.Variant{{Name: "relay-ready"}}, G2: true, Blocks: 2},
