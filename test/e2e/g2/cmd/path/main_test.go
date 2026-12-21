@@ -18,14 +18,20 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // notStarted copies testdata/notstarted, a formal run that did not start,
@@ -86,6 +92,8 @@ func TestRun(t *testing.T) {
 		{name: "lab call without ssh", args: []string{"lab-call", "-out", "x"}, code: 2, stderr: "usage: path ualist"},
 		{name: "lab call without out", args: []string{"lab-call", "-ssh", "x"}, code: 2, stderr: "usage: path ualist"},
 		{name: "lab call without a key", args: []string{"lab-call", "-ssh", t.TempDir(), "-out", t.TempDir()}, code: 1, stderr: "path: "},
+		{name: "unknown lab call", args: []string{"lab-call", "-ssh", "s", "-out", "o", "-call", "c"}, code: 2, stderr: "usage: path ualist"},
+		{name: "lab call of no length", args: []string{"lab-call", "-ssh", "s", "-out", "o", "-duration", "0s"}, code: 2, stderr: "usage: path ualist"},
 		{name: "no command", code: 2, stderr: "usage: path ualist"},
 		{name: "judge without a directory", args: []string{"judge"}, code: 2, stderr: "usage: path ualist"},
 		{name: "judge -drain of an empty directory", args: []string{"judge", "-drain", t.TempDir()}, code: 1,
@@ -107,6 +115,41 @@ func TestRun(t *testing.T) {
 			got := stdout.String()
 			if code != tc.code || !strings.HasPrefix(got, tc.stdout) || (got == "") != (tc.stdout == "") || !strings.Contains(stderr.String(), tc.stderr) {
 				t.Errorf("run(%q) = %d, stdout %q, stderr %q; want %d, %q and %q", tc.args, code, stdout.String(), stderr.String(), tc.code, tc.stdout, tc.stderr)
+			}
+		})
+	}
+}
+
+// lab-call places the call that -call names in the absolute -out, as long
+// as -duration says or as its kind lasts.
+func TestLabCall(t *testing.T) {
+	var got g0a.Call
+	var dir string
+	placeLab = func(_ context.Context, _ lab.Exec, _ lab.SSH, _ lab.Lab, _ topology.Topology, d, _ string, c g0a.Call) error {
+		got, dir = c, d
+		return nil
+	}
+	t.Cleanup(func() { placeLab = g2.PlaceLab })
+	out, err := filepath.Abs("o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want g0a.Call
+	}{
+		{name: "path", want: g2.PathCall},
+		{name: "active", args: []string{"-call", "active"}, want: g2.ActiveCall},
+		{name: "new for 30 s", args: []string{"-call", "new", "-duration", "30s"},
+			want: g0a.Call{Caller: "ua-c", Callee: "ua-d", Duration: 30 * time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, dir = g0a.Call{}, ""
+			var stdout, stderr bytes.Buffer
+			args := append([]string{"lab-call", "-ssh", "s", "-out", "o"}, tc.args...)
+			if code := run(t.Context(), args, &stdout, &stderr); code != 0 || got != tc.want || dir != out {
+				t.Errorf("run(%q) = %d, stderr %q, placed %+v in %s; want 0, %+v in %s", args, code, stderr.String(), got, dir, tc.want, out)
 			}
 		})
 	}
