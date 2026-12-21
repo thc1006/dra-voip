@@ -1,0 +1,67 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package x04
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestJudgeX04(t *testing.T) {
+	cleaning := ev{"p1", 10, "block-state", map[string]string{"block": "b-1", "to": "Cleaning"}}
+	available := ev{"p1", 50, "block-state", map[string]string{"block": "b-1", "to": "Available"}}
+	prepared := ev{"p1", 60, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}}
+	early := ev{"p1", 40, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}}
+	authorized := ev{"p1", 70, "authorize-result", map[string]string{"claim": "c", "result": "OK"}}
+	for _, tc := range []struct {
+		name, slices, pre, order string
+		record                   []ev
+	}{
+		{"handed over", twoBlocks, "holds", "holds", []ev{cleaning, available, prepared, authorized}},
+		{"prepared early", twoBlocks, "holds", "fail", []ev{cleaning, early, available, authorized}},
+		{"one block", `{"items": [` + slice("dra.voip", "worker-a", "10.77.0.11", 4) + `]}`, "void", "holds", []ev{cleaning, available, prepared, authorized}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeRun(t, record(tc.record...), nil)
+			if err := os.WriteFile(filepath.Join(dir, "slices.json"), []byte(tc.slices), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			obs, err := JudgeX04(dir)
+			if err != nil || len(obs) != 2 || obs[0].Kind != "x04-precondition" || string(obs[0].Result) != tc.pre ||
+				obs[1].Kind != "x04-order" || string(obs[1].Result) != tc.order {
+				t.Errorf("JudgeX04() = %+v, %v; want x04-precondition %s, x04-order %s", obs, err, tc.pre, tc.order)
+			}
+		})
+	}
+	dir := writeRun(t, record(cleaning, available, prepared, authorized), nil)
+	if err := os.WriteFile(filepath.Join(dir, "handover.json"), []byte(`{"block": "b-1", "call": "call-c"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := JudgeX04(dir); err == nil {
+		t.Errorf("JudgeX04() with no claim in handover.json = %+v, nil; want an error", obs)
+	}
+	dir = writeRun(t, nil, nil)
+	if err := os.Remove(filepath.Join(dir, "handover.json")); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := JudgeX04(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("JudgeX04() without handover.json = %+v, %v; want %v", obs, err, fs.ErrNotExist)
+	}
+}
