@@ -73,8 +73,8 @@ A relay's gate writes each request that can change RTPengine's state to its jour
 syncs it with `fdatasync` before it sends the request to RTPengine. The journals are in
 `/var/lib/dra-voip/journal` on the relay's node. The gate must answer Kamailio within
 500 ms of reading a request, and the sync counts toward that time. Past it, Kamailio gets
-an error that says the outcome is unknown: it offers a new call to another relay set if
-one is left, and otherwise fails the call or the re-INVITE. That directory needs a disk
+an error: it offers a new call to another relay set if one is left, and otherwise fails the
+call or the re-INVITE. That directory needs a disk
 whose `fdatasync` takes well under 500 ms, such as an SSD. A tmpfs will not do: when a
 drained relay ends, also after a reboot, dra-voip-node reads its journal, and without it
 the block goes to Quarantined.
