@@ -85,6 +85,17 @@ func TestM11(t *testing.T) {
 		{"new call after the close", "FAIL", "first offer of c9 went to RTPengine under cookie e-9", newOffer("c9", "e-9")},
 		{"X after the close", "FAIL", "first offer of x1", func(r *Raced) { r.Closed.sent = 6 }},
 		{"closed before the reply", "FAIL", "before RTPengine's reply", func(r *Raced) { r.Closed.at = ms(230) }},
+		{"closed in the reply's millisecond", "PASS", "", func(r *Raced) {
+			r.Backend[1].Messages[0].At = ms(240).Add(600 * time.Microsecond)
+			r.Closed.at = ms(240)
+		}},
+		{"closed in the reply's millisecond, too early by the wait", "INVALID", "order undecided", func(r *Raced) {
+			r.Backend[1].Messages[0].At = ms(240).Add(600 * time.Microsecond)
+			r.Closed.at, r.Closed.waited = ms(240), 50*time.Millisecond
+		}},
+		{"closed a millisecond before the reply", "FAIL", "before RTPengine's reply", func(r *Raced) {
+			r.Closed.at = ms(239)
+		}},
 		{"other command", "FAIL", "sent RTPengine start recording", func(r *Raced) { r.Backend[0].Messages[2].Value["command"] = "start recording" }},
 		{"load limit", "FAIL", "load limit", func(r *Raced) {
 			r.Backend[1].Messages[0].Value["error-reason"] = "Parallel session limit reached (load limit)"

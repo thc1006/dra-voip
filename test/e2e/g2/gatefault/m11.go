@@ -114,7 +114,7 @@ var okCommands = []any{"offer", "answer", "delete", "query", "list", "ping"}
 // else could refuse X: no other command, no load limit, no session limit
 // and no CLI listener. Without a whole gate.pcap, m11-held voids the run.
 func M11OnePoint(r Raced) g1.Observation {
-	var fails []string
+	var fails, voids []string
 	seen := map[any]bool{}
 	for _, d := range r.Backend {
 		for _, m := range d.Messages {
@@ -133,9 +133,16 @@ func M11OnePoint(r Raced) g1.Observation {
 			}
 		}
 	}
-	if _, rep, ok := reply(r.Backend, r.X); ok && r.Closed.at.Before(rep.At) {
-		fails = append(fails, fmt.Sprintf("admission closed at %s, before RTPengine's reply to %s at %s",
-			r.Closed.at.Format(time.RFC3339Nano), r.X, rep.At.Format(time.RFC3339Nano)))
+	// R's log has whole milliseconds, the capture microseconds. The drain
+	// request's time plus the lock's wait is a lower bound of the close.
+	if _, rep, ok := reply(r.Backend, r.X); ok {
+		switch {
+		case r.Closed.at.Before(rep.At.Truncate(time.Millisecond)):
+			fails = append(fails, fmt.Sprintf("admission closed at %s, before RTPengine's reply to %s at %s",
+				r.Closed.at.Format(time.RFC3339Nano), r.X, rep.At.Format(time.RFC3339Nano)))
+		case r.Closed.at.Before(rep.At) && r.Closed.requested.Add(r.Closed.waited).Before(rep.At):
+			voids = append(voids, "admission closed in the millisecond of RTPengine's reply, order undecided")
+		}
 	}
 	for _, a := range r.Argv {
 		if strings.HasPrefix(a, "--max-sessions") || strings.HasPrefix(a, "--listen-cli") {
@@ -145,7 +152,7 @@ func M11OnePoint(r Raced) g1.Observation {
 	if r.GateErr == nil && sealedEarly(r.Gate, r.Journal, r.X) {
 		fails = append(fails, "the journal is sealed before "+r.X+"'s accepted delete")
 	}
-	return g1.NewObservation("m11-one-point", fails, nil)
+	return g1.NewObservation("m11-one-point", fails, voids)
 }
 
 // M11 judges an M11 run from the files in dir.
