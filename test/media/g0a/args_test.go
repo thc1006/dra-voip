@@ -148,7 +148,7 @@ func TestCallTones(t *testing.T) {
 }
 
 // TestImageCalleeArgs keeps the arguments the pjsua image's build checks
-// its jitter buffer patch with those of a G0a callee.
+// its jitter buffer options with those of a G0a callee.
 func TestImageCalleeArgs(t *testing.T) {
 	b, err := os.ReadFile("../../../images/pjsua/g0a-callee-args.txt")
 	if err != nil {
