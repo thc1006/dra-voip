@@ -58,22 +58,21 @@ func HostTcpdump(stateDir string) g0a.Tcpdump {
 	}}
 }
 
-// relayTcpdump is the capture of lo on a relay's VM, where the gate
-// reaches its relay's NG backend, with filter. The background reader
+// relayTcpdump is the capture of iface on a relay's VM with filter: lo,
+// where the gate reaches its relay's NG backend, or any. The background reader
 // keeps the ssh session's stdin as fd 3, since sh gives an asynchronous
 // list /dev/null, and sends tcpdump SIGINT when it ends; it holds neither
 // stdout nor stderr, so the session ends with tcpdump.
-func relayTcpdump(filter string) []string {
+func relayTcpdump(iface, filter string) []string {
 	return []string{"sudo", "-n", "--", "sh", "-c",
 		`exec 3<&0; (cat <&3 >/dev/null; kill -INT $$) >/dev/null 2>&1 & i=$1; shift; exec tcpdump -i "$i" --immediate-mode -s 0 -U -w - "$@"`,
-		"sh", "lo", filter}
+		"sh", iface, filter}
 }
 
-// vmTcpdump captures on a lab VM over ssh as relayTcpdump does. It ignores
-// the interface it is given: it captures lo.
+// vmTcpdump captures on a lab VM over ssh as relayTcpdump does.
 func vmTcpdump(s lab.SSH, host netip.Addr, filter string) g0a.Tcpdump {
-	return g0a.Tcpdump{Ready: g0a.ReadyStdin, Command: func(string) *exec.Cmd {
-		argv, err := s.Argv(host, relayTcpdump(filter))
+	return g0a.Tcpdump{Ready: g0a.ReadyStdin, Command: func(iface string) *exec.Cmd {
+		argv, err := s.Argv(host, relayTcpdump(iface, filter))
 		if err != nil {
 			cmd := exec.Command("ssh")
 			cmd.Err = err // Start fails with it
@@ -151,10 +150,10 @@ func (cs *Captures) add(name, exit, record string, c *g0a.Capture, rec g0a.Captu
 	cs.caps, cs.records = append(cs.caps, c), append(cs.records, rec)
 }
 
-// startRelays starts a capture on lo of each VM of d's relays, of their
-// backend ports, each listening before the next starts. When one fails, it
-// stops every capture of cs.
-func (cs *Captures) startRelays(ctx context.Context, d Deps) error {
+// startRelays starts a capture of each VM of d's relays, as startRelay
+// does, each listening before the next starts. When one fails, it stops
+// every capture of cs.
+func (cs *Captures) startRelays(ctx context.Context, d Deps, media bool) error {
 	vms, err := relayVMs(d.Lab, d.Topology)
 	for _, vm := range vms {
 		var rs []topology.Relay
@@ -163,7 +162,7 @@ func (cs *Captures) startRelays(ctx context.Context, d Deps) error {
 				rs = append(rs, r)
 			}
 		}
-		if err = cs.startRelay(ctx, d, vm, rs); err != nil {
+		if err = cs.startRelay(ctx, d, vm, rs, media); err != nil {
 			err = fmt.Errorf("capture on %s: %w", vm, err)
 			break
 		}
@@ -175,11 +174,11 @@ func (cs *Captures) startRelays(ctx context.Context, d Deps) error {
 	return nil
 }
 
-// startRelay starts the capture on lo of relay VM vm, of the backends of
-// rs, its relays, once the VM's tcpdump has shown that the filter keeps
-// their packets and only theirs, and records the versions of its tcpdump and
-// libpcap.
-func (cs *Captures) startRelay(ctx context.Context, d Deps, vm string, rs []topology.Relay) error {
+// startRelay starts the capture on relay VM vm of relayFilter(rs, media),
+// rs being its relays, on lo, or on any with media, once the VM's tcpdump
+// has shown that the filter keeps their packets and only theirs, and
+// records the versions of its tcpdump and libpcap.
+func (cs *Captures) startRelay(ctx context.Context, d Deps, vm string, rs []topology.Relay, media bool) error {
 	v, err := d.Lab.VM(vm)
 	if err != nil {
 		return err
@@ -188,16 +187,19 @@ func (cs *Captures) startRelay(ctx context.Context, d Deps, vm string, rs []topo
 	if err != nil {
 		return err
 	}
-	filter := relayFilter(rs, false)
-	rec := g0a.CaptureRecord{Argv: relayTcpdump(filter), Filter: filter}
+	filter, iface := relayFilter(rs, media), "lo"
+	if media {
+		iface = "any"
+	}
+	rec := g0a.CaptureRecord{Argv: relayTcpdump(iface, filter), Filter: filter, Interface: iface}
 	if rec.Tcpdump, rec.Libpcap, err = g0a.ParseTcpdumpVersion(out); err != nil {
 		return err
 	}
-	if err := checkFilter(ctx, d, v, rs, false, relayFilterFile(cs.dir, vm)); err != nil {
+	if err := checkFilter(ctx, d, v, rs, media, relayFilterFile(cs.dir, vm)); err != nil {
 		return err
 	}
 	pcap, stderr, exit, record := relayFiles(cs.dir, vm)
-	c, err := vmTcpdump(d.SSH, v.Mgmt, filter).StartFiles(ctx, "lo", pcap, stderr)
+	c, err := vmTcpdump(d.SSH, v.Mgmt, filter).StartFiles(ctx, iface, pcap, stderr)
 	if err != nil {
 		return err
 	}
