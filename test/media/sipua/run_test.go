@@ -933,6 +933,75 @@ func TestRefusalAfterStop(t *testing.T) {
 	}
 }
 
+func TestAnswerStep(t *testing.T) {
+	// start runs a callee whose answer step waits for a file, and returns
+	// the caller's UA, the callee's address, its out dir, the file and its
+	// stop and result.
+	start := func() (UA, *net.UDPAddr, string, string, context.CancelFunc, chan error) {
+		a, sip, rtp, out := UA{listen(t), io.Discard}, listen(t), listen(t), t.TempDir()
+		file := filepath.Join(t.TempDir(), "answer")
+		callee := Call{User: "ua-b", Proxy: a.Conn.LocalAddr().(*net.UDPAddr).AddrPort(), Play: playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 60},
+			Steps: []Step{{ID: "answer", File: file, Timeout: 30 * time.Second, Action: "answer"}}}
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- callee.run(ctx, sip, rtp, out) }()
+		return a, sip.LocalAddr().(*net.UDPAddr), out, file, stop, done
+	}
+	invite := func(a UA, b *net.UDPAddr) Msg {
+		t.Helper()
+		inv := firstInvite{user: "ua-a", addr: a.Conn.LocalAddr().(*net.UDPAddr).AddrPort(), to: "sip:ua-b@127.0.0.1", proxy: b.AddrPort(),
+			callID: "c1", tag: "1", branch: "z9hG4bKi", cseq: 1, sdp: SDP("127.0.0.1")}.msg()
+		if err := a.Send(inv, b); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := a.Recv(30*time.Second, func(m Msg) bool { return strings.HasPrefix(m.Start, "SIP/2.0 180 ") }); err != nil {
+			t.Fatalf("no 180: %v", err)
+		}
+		return inv
+	}
+
+	// The 200 waits for the file.
+	a, b, out, file, stop, done := start()
+	inv := invite(a, b)
+	if m, _, err := a.Recv(300*time.Millisecond, Is("INVITE", true)); err == nil {
+		t.Errorf("got %q before the answer step's file", m.Start)
+	}
+	at := time.Now()
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ok, _, err := a.Recv(30*time.Second, Is("INVITE", true))
+	if err != nil || ok.Start != "SIP/2.0 200 OK" || ok.Body == "" {
+		t.Fatalf("after the file: %q with SDP %q, %v; want a 200 with SDP", ok.Start, ok.Body, err)
+	}
+	d := uacDialog(inv, ok)
+	if err := a.Send(d.ack(1, "z9hG4bKa"), b); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	bye, _, err := a.Recv(30*time.Second, Is("BYE", false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Send(Reply(bye, "200 OK", "", "", ""), b); err != nil {
+		t.Fatal(err)
+	}
+	if err, got := <-done, steps(t, out); err != nil || len(got) != 1 || got[0].Result != "SIP/2.0 200 OK" || got[0].Start.Before(at) {
+		t.Errorf("run = %v, steps %+v; want the answer step met after %v", err, got, at)
+	}
+
+	// A stop before the file refuses the INVITE.
+	a, b, out, _, stop, done = start()
+	invite(a, b)
+	stop()
+	if m, _, err := a.Recv(30*time.Second, Is("INVITE", true)); err != nil || m.Start != "SIP/2.0 480 Temporarily Unavailable" {
+		t.Errorf("after the stop: %q, %v; want a 480", m.Start, err)
+	}
+	if err, got := <-done, steps(t, out); err == nil || err.Error() != "0 of 1 steps met" || len(got) != 0 {
+		t.Errorf("run = %v, steps %+v; want 0 of 1 steps met, none begun", err, got)
+	}
+}
+
 func TestOfferCodecAndVideo(t *testing.T) {
 	c := startCall(t, []Step{
 		{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},

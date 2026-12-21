@@ -28,11 +28,12 @@ import (
 // A Step is one action of a scripted UA. It starts when the step before it
 // has ended and, if File is set, once File exists, waiting up to Timeout.
 // Action is "invite" of the Request-URI To, with Call-ID CallID if set,
-// "reinvite" with the audio direction Dir, "bye", or "refuse", which
-// answers the next re-INVITE with Code after Delay. A reinvite with a Code
-// is met by a final response with that code instead of a 2xx. A reinvite
-// offers audio of payload type Payload, and video on port Video if set;
-// the UA sends PCMU in any case.
+// "reinvite" with the audio direction Dir, "bye", "refuse", which
+// answers the next re-INVITE with Code after Delay, or "answer", which
+// sends the 200 to the first INVITE, held after its 180 until then. A
+// reinvite with a Code is met by a final response with that code instead
+// of a 2xx. A reinvite offers audio of payload type Payload, and video on
+// port Video if set; the UA sends PCMU in any case.
 type Step struct {
 	ID      string
 	File    string
@@ -90,8 +91,8 @@ func check(steps []Step) error {
 		return fmt.Errorf("file %q with timeout %v", s.File, s.Timeout)
 	case (s.Action == "invite") != strings.HasPrefix(s.To, "sip:"):
 		return fmt.Errorf("action %q to %q", s.Action, s.To)
-	case s.Action == "invite" && len(steps) > 1:
-		return fmt.Errorf("invite after step 1")
+	case (s.Action == "invite" || s.Action == "answer") && len(steps) > 1:
+		return fmt.Errorf("%s after step 1", s.Action)
 	case s.CallID != "" && s.Action != "invite":
 		return fmt.Errorf("Call-ID %q of action %q", s.CallID, s.Action)
 	case s.Action == "reinvite" && !slices.Contains([]string{"sendrecv", "sendonly", "recvonly", "inactive"}, s.Dir):
@@ -108,7 +109,7 @@ func check(steps []Step) error {
 		return fmt.Errorf("payload type %d or video port %d of action %q", s.Payload, s.Video, s.Action)
 	case !slices.Contains([]int{0, 8}, s.Payload) || s.Video < 0 || s.Video > 65535:
 		return fmt.Errorf("payload type %d or video port %d", s.Payload, s.Video)
-	case !slices.Contains([]string{"invite", "reinvite", "bye", "refuse"}, s.Action):
+	case !slices.Contains([]string{"invite", "reinvite", "bye", "refuse", "answer"}, s.Action):
 		return fmt.Errorf("action %q", s.Action)
 	}
 	return nil

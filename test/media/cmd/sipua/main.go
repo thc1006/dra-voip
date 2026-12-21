@@ -45,9 +45,11 @@ play file of tone N of tone.Frequencies with NAME's markers, and records
 the RTP that comes. With a script it runs the script's steps, a JSON
 list of {"id", "action", "to", "callid", "dir", "code", "delay",
 "payload", "video", "file", "timeout"}; it answers the first INVITE it
-gets in any case. It stops when the call ends; on SIGTERM or SIGINT it
+gets in any case, with the 200 held until an answer step if the script
+starts with one. It stops when the call ends; on SIGTERM or SIGINT it
 ends the call with a BYE first, or with a CANCEL once its INVITE has a
 provisional response. An INVITE with none ends 32 s after it was sent.
+An INVITE it got whose 200 is still held gets a 480.
 It writes sip.log, steps.jsonl, rtp-out.tsv, rtp-in.tsv and recv.wav into
 DIR, and exit-status last.
 Exit status: 0 when every step was met, 1 when one was not, 2 for a

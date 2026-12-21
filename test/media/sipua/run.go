@@ -90,7 +90,7 @@ type runner struct {
 	peer    *net.UDPAddr
 	ack     Msg // the ACK of the last 2xx we got
 	media   *media
-	refuse  time.Time // when tick sends the held refusal
+	refuse  time.Time // when tick sends the held response, if set
 	steps   *json.Encoder
 	step    int
 	start   time.Time // of the step that runs
@@ -103,7 +103,8 @@ type runner struct {
 
 // run runs c on the sockets sip and rtp until its call ends. When ctx ends
 // or a step fails, a BYE ends the call, or a CANCEL once our first INVITE
-// has a provisional response; with none, Timer B ends the INVITE. It
+// has a provisional response; with none, Timer B ends the INVITE. A first
+// INVITE whose 200 an answer step still holds gets a 480 instead. It
 // writes sip.log, rtp-out.tsv, rtp-in.tsv, recv.wav and steps.jsonl into
 // out, and fails when a step did.
 func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err error) {
@@ -209,6 +210,9 @@ func (r *runner) begin() {
 			tag: rand.Text(), branch: newBranch(), cseq: 1, sdp: r.offer(s)}.msg())
 	case s.Action == "refuse":
 		// It waits for the next re-INVITE.
+	case s.Action == "answer":
+		// The first INVITE's 200, now or once it comes.
+		r.refuse = r.start
 	case r.dlg == nil:
 		r.end("no call", false)
 	case s.Action == "reinvite":
@@ -252,6 +256,11 @@ func (r *runner) hangUp() {
 		r.ending = true
 		r.cancelInvite()
 	case r.dlg == nil:
+		r.ending, r.done = true, true
+	case r.server != nil && strings.HasPrefix(r.server.held.Start, "SIP/2.0 2"):
+		// The first INVITE, still unanswered.
+		_, tag, _ := strings.Cut(r.dlg.local, ";tag=")
+		_ = r.ua.Send(Reply(r.server.req, "480 Temporarily Unavailable", tag, "", ""), r.peer)
 		r.ending, r.done = true, true
 	default:
 		r.ending = true
@@ -403,10 +412,11 @@ func (r *runner) resendAck(m Msg) {
 	_ = r.ua.Send(ack, r.proxy)
 }
 
-// invite answers an INVITE: the first with 180 and 200, a re-INVITE of
-// our call with 200, each with the answer to its offer in the direction
-// that pairs with the offer's, or with the refusal of the refuse step
-// that runs, and a copy with what we sent last.
+// invite answers an INVITE: the first with 180 and 200, which an answer
+// step holds until it starts, a re-INVITE of our call with 200, each with
+// the answer to its offer in the direction that pairs with the offer's,
+// or with the refusal of the refuse step that runs, and a copy with what
+// we sent last.
 func (r *runner) invite(m Msg, from *net.UDPAddr) {
 	if r.server != nil {
 		if ok, resend := r.server.take(m); ok {
@@ -459,9 +469,13 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 		dir = answerDir(offer.Audio.Dir)
 	}
 	sdp, _ := r.sdp.next(sdpMedia{"audio", r.media.port(), []int{0}, dir}) // PCMU has an rtpmap
+	ok := Reply(m, "200 OK", tag, r.contact(), sdp)
+	if tag != "" && len(r.Steps) > 0 && r.Steps[0].Action == "answer" {
+		r.server.held = ok
+		return
+	}
 	// A hold stops the media before its 200.
 	r.answered(m.Body)
-	ok := Reply(m, "200 OK", tag, r.contact(), sdp)
 	r.server.respond(ok, now)
 	_ = r.ua.Send(ok, from)
 }
@@ -478,7 +492,7 @@ func (r *runner) answered(sdp string) {
 }
 
 // tick sends our request or the last INVITE's final response again when
-// their timers say so, and a held refusal when its delay is over, and
+// their timers say so, and a held response when its time has come, and
 // fails the step whose request timed out.
 func (r *runner) tick(now time.Time) {
 	if r.client != nil {
@@ -499,8 +513,12 @@ func (r *runner) tick(now time.Time) {
 		if resend, _ := r.server.tick(now); resend {
 			_ = r.ua.Send(r.server.last, r.peer)
 		}
-		if r.server.held.Start != "" && !now.Before(r.refuse) {
+		if r.server.held.Start != "" && !r.refuse.IsZero() && !now.Before(r.refuse) {
+			r.refuse = time.Time{}
 			resp := r.server.release(now)
+			if strings.HasPrefix(resp.Start, "SIP/2.0 2") {
+				r.answered(r.server.req.Body)
+			}
 			_ = r.ua.Send(resp, r.peer)
 			// A stopped refuse step has ended already.
 			if r.running {
