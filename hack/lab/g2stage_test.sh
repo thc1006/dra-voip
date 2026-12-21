@@ -100,6 +100,9 @@ for f in images/dra-voip-node.oci.tar images/dra-voip-node-faults.oci.tar images
 done
 # The NG sender that L5's m18.sh runs on cp, built from the stage's commit.
 [[ $(cat "$S/bin/ngsend") == ./test/media/cmd/ngsend ]] || fail "bin/ngsend is $(cat "$S/bin/ngsend")"
+# M04's lab driver adds a block with dra-voip-plan and plans and judges with m04.
+[[ $(cat "$S/bin/m04") == ./test/e2e/g2/m04/cmd/m04 ]] || fail "bin/m04 is $(cat "$S/bin/m04")"
+[[ $(cat "$S/bin/dra-voip-plan") == ./cmd/dra-voip-plan ]] || fail "bin/dra-voip-plan is $(cat "$S/bin/dra-voip-plan")"
 [[ $(cat "$S/commit") == $(git -C "$C" rev-parse HEAD) ]] || fail "commit $(cat "$S/commit")"
 if ! { grep -qx 'POSTGRES=localhost/dra-voip/postgres:17.12-alpine' "$S/images.env" && grep -qx 'RELAY=localhost/dra-voip/voip-relay:abc' "$S/images.env"; }; then fail "images.env: $(cat "$S/images.env")"; fi
 [[ $(cat "$S/images/postgres.oci.tar") == localhost/dra-voip/postgres:17.12-alpine ]] || fail "postgres archive of $(cat "$S/images/postgres.oci.tar")"
