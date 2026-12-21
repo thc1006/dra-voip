@@ -75,11 +75,35 @@ func TestKept(t *testing.T) {
 			}
 			return s
 		}},
+		{name: "endpoint.json absent in every sample", change: func(s []Sample) []Sample {
+			for i := range s {
+				s[i].EndpointSHA = "absent"
+			}
+			return s
+		}, want: "at 12:00:16.000 call A lacked an item"},
+		{name: "set 1 gone in every sample", change: func(s []Sample) []Sample {
+			for i := range s {
+				s[i].SetClaimUID, s[i].SetEpoch, s[i].SetMember = "", "", ""
+			}
+			return s
+		}, want: "call A lacked an item"},
+		{name: "another device", change: func(s []Sample) []Sample {
+			for i := range s {
+				s[i].Device = "b2"
+			}
+			return s
+		}, want: "call A had device b2 of claim u1, want b1 of u1"},
+		{name: "another claim", change: func(s []Sample) []Sample {
+			for i := range s {
+				s[i].ClaimUID = "u2"
+			}
+			return s
+		}, want: "want b1 of u1"},
 		{name: "starts after the window", change: func(s []Sample) []Sample { return s[8:] }, want: "the samples do not cover", void: true},
 		{name: "no samples", change: func([]Sample) []Sample { return nil }, want: "the samples do not cover", void: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := Kept(tc.change(samples()), addAt, av)
+			err := Kept(tc.change(samples()), addAt, av, "b1", "u1")
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || errors.Is(err, ErrVoid) != tc.void {
 				t.Errorf("Kept() = %v, want %q, void %v", err, tc.want, tc.void)
 			}

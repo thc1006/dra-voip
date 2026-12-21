@@ -70,10 +70,11 @@ func ReadSamples(b []byte) ([]Sample, error) {
 }
 
 // Kept returns an error unless the samples from Margin before add to
-// Margin after av are all equal and relay-1 is Registrable in them. The
-// samples, with one before and one after that window, must cover it with
-// no gap over 2 s; otherwise the evidence is missing and the run void.
-func Kept(samples []Sample, add, av time.Time) error {
+// Margin after av are all equal, hold every item, name device and claim,
+// and have relay-1 Registrable. The samples, with one before and one after
+// that window, must cover it with no gap over 2 s; otherwise the evidence
+// is missing and the run void.
+func Kept(samples []Sample, add, av time.Time, device, claim string) error {
 	from, to := add.Add(-Margin), av.Add(Margin)
 	var near []Sample
 	for _, s := range samples {
@@ -96,7 +97,13 @@ func Kept(samples []Sample, add, av time.Time) error {
 			gaps = append(gaps, fmt.Errorf("no sample from %s to %s", clock(unix(near[i-1].At)), clock(unix(s.At))))
 		}
 	}
+	if d, c := in[0].Device, in[0].ClaimUID; d != device || c != claim {
+		errs = append(errs, fmt.Errorf("at %s call A had device %s of claim %s, want %s of %s", clock(unix(in[0].At)), d, c, device, claim))
+	}
 	for _, s := range in {
+		if absent(s) {
+			errs = append(errs, fmt.Errorf("at %s call A lacked an item: %+v", clock(unix(s.At)), s))
+		}
 		was, now := in[0], s
 		was.At, now.At = 0, 0
 		if now != was {
@@ -110,6 +117,16 @@ func Kept(samples []Sample, add, av time.Time) error {
 		return fmt.Errorf("%w: %w", errors.Join(gaps...), ErrVoid)
 	}
 	return errors.Join(errs...)
+}
+
+// absent reports whether s lacks an item, empty or written as absent.
+func absent(s Sample) bool {
+	for _, v := range []string{s.Device, s.EndpointSHA, s.ClaimUID, s.Epoch, s.Phase, s.SetClaimUID, s.SetEpoch, s.SetMember} {
+		if v == "" || v == "absent" {
+			return true
+		}
+	}
+	return false
 }
 
 // Unmoved returns an error unless the pjsua logs of call A, the caller's
