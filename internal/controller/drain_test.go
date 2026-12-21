@@ -720,6 +720,7 @@ func TestDrainDeadlineReached(t *testing.T) {
 			*s = registered(5, 6)
 			s.Drained = true
 		})
+		events := notes(d)
 		deadline := time.Now().Add(time.Hour).UTC()
 		epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: deadline.Format(time.RFC3339)}
 		for _, c := range []struct {
@@ -731,6 +732,14 @@ func TestDrainDeadlineReached(t *testing.T) {
 			if got := strings.Contains(conditions(reqs), "DeadlineReached=True DeadlinePassed"); got != c.want {
 				t.Errorf("%v on, the deadline at 1h: conditions %q, want DeadlineReached %t", c.at, conditions(reqs), c.want)
 			}
+		}
+		// A spec edit changes the condition's generation only.
+		reqs.items[0].Spec.Force = true
+		reqs.items[0].Generation++
+		d.sync(t.Context(), 5)
+		want := []string{"DeadlineReached: RelayEpoch re-1 did not drain by " + deadline.Format(time.RFC3339)}
+		if !slices.Equal(*events, want) {
+			t.Errorf("Events %q, want %q", *events, want)
 		}
 	})
 }
