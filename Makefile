@@ -16,6 +16,13 @@ SHELL := bash
 .SHELLFLAGS := -o errexit -o nounset -o pipefail -c
 
 GO ?= go
+# internal/node runs its tests one after the other. With -race and TMPDIR
+# on a hard disk its fdatasync calls take it to about 450 s (180 s on
+# tmpfs), near go test's 10 minute default on a slower host. 12 minutes
+# leave room above that, and a pass that starts about 6 minutes into the
+# unit job, as the second does, still times out before the job's cancel
+# at 20 minutes, which would lose go test's panic dump.
+test: export GOFLAGS := $(strip $(GOFLAGS) -timeout=12m)
 GOFMT ?= $(shell $(GO) env GOROOT)/bin/gofmt
 SHELLCHECK ?= hack/shellcheck.sh
 # Its release binary must be built with a Go at least as new as go.mod's,
