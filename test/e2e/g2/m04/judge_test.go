@@ -17,13 +17,16 @@ limitations under the License.
 package m04
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -99,6 +102,13 @@ func TestPrecondition(t *testing.T) {
 	if at, ok := early.Available("b2"); ok {
 		t.Errorf("Available(b2) of an event before add-block = %v, want none", at)
 	}
+	for _, d := range []string{`{"block":"b2","from":"","to":"Quarantined"}`, `{"block":"b2","from":"Cleaning","to":"Available"}`} {
+		other := r
+		other.HolderEvents = []events.Event{{Kind: "block-state", Realtime: av.UnixNano(), Data: json.RawMessage(d)}}
+		if at, ok := other.Available("b2"); ok {
+			t.Errorf("Available(b2) with only the event %s = %v, want none", d, at)
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(r *Run, av *time.Time)
@@ -123,6 +133,9 @@ func TestPrecondition(t *testing.T) {
 		{name: "block 2 there before", change: func(r *Run, _ *time.Time) {
 			r.Inventory[0].Spec.Blocks = append(r.Inventory[0].Spec.Blocks, r.Inventory[1].Spec.Blocks[0])
 		}, want: "demo.10.89.0.3 has 2 blocks before the addition"},
+		{name: "another record with 2 blocks", change: func(r *Run, _ *time.Time) {
+			r.Inventory[1].Spec.Blocks = append(r.Inventory[1].Spec.Blocks, v1alpha1.BlockEntry{Name: "b4"})
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, err := Read(r.Dir)
