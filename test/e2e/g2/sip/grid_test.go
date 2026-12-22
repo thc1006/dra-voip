@@ -106,6 +106,9 @@ func TestGridOnRecording(t *testing.T) {
 	if got, err := heard(t, t0).Pass(t0.Add(time.Second), t0.Add(time.Minute), p, b); err != nil || got.Nominal != 50 {
 		t.Errorf("to the end: got %d cells, error %v; want the 50 from 1 s to the recording's end", got.Nominal, err)
 	}
+	if got, err := head.Pass(t0.Add(time.Second), t0.Add(time.Minute), p, b); err != nil || got.Nominal != 50 {
+		t.Errorf("the first 1.7 s lost, to the end: got %d cells, error %v; want 50", got.Nominal, err)
+	}
 	if got, err := tail.Pass(t0.Add(time.Second), t0.Add(time.Minute), p, b); err != nil || got.Result != "fail" || got.Nominal != 50 {
 		t.Errorf("the last two seconds lost, to the end: got %s %v over %d cells, error %v; want fail over 50", got.Result, got.Reasons, got.Nominal, err)
 	}
