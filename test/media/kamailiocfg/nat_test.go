@@ -19,10 +19,7 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
-	"bytes"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -159,15 +156,7 @@ func TestG2NatAliasRestartOff(t *testing.T) {
 	// p stands for the caller's private address.
 	u, s, p := newUA(t, "callee", answerSDP), newUA(t, "", ""), newUA(t, "", "")
 	c, uri := natCaller(t, k, "nat-restart", s, u, "")
-	cfg := filepath.Join(k.spec.Mounts[0].Host, "g2.cfg")
-	old, err := os.ReadFile(cfg)
-	if err == nil {
-		err = os.WriteFile(cfg, bytes.TrimPrefix(old, []byte("#!define WITH_NAT_ALIAS\n")), 0o644)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	k.restart()
+	k.restartWithout("WITH_NAT_ALIAS")
 	u.send(k, strings.Replace(c.byeFromCallee(), "sip:caller@127.0.0.1:9", strings.Replace(uri, "192.0.2.10:5060", p.addr, 1), 1))
 	p.next(t, "BYE")
 	if len(s.got) != 0 {
