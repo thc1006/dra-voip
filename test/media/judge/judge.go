@@ -43,6 +43,8 @@ const (
 	CaptureCompleteness    Kind = "capture-completeness"
 	Clock                  Kind = "clock"
 	RTCP                   Kind = "rtcp"
+	// Fork is X01's branch that only rang.
+	Fork Kind = "fork"
 )
 
 // Kinds returns every kind.
@@ -51,7 +53,7 @@ func Kinds() []Kind {
 		Pass, NegativeArrival, NegativeDelivery, NegativeAudio,
 		InjectionPreconditions, RecordingLength, LogAnchor, WAVAnchors,
 		Timing, SDP, Packets, NoTranscoding, OwnFrequency, Crosstalk,
-		SenderEvidence, CaptureCompleteness, Clock, RTCP,
+		SenderEvidence, CaptureCompleteness, Clock, RTCP, Fork,
 	}
 }
 

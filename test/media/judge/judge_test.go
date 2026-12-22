@@ -28,7 +28,7 @@ func TestKinds(t *testing.T) {
 		"pass", "negative-arrival", "negative-delivery", "negative-audio",
 		"injection-preconditions", "recording-length", "log-anchor", "wav-anchors",
 		"timing", "sdp", "packets", "no-transcoding", "own-frequency", "crosstalk",
-		"sender-evidence", "capture-completeness", "clock", "rtcp",
+		"sender-evidence", "capture-completeness", "clock", "rtcp", "fork",
 	}
 	if got := judge.Kinds(); !slices.Equal(got, want) {
 		t.Errorf("Kinds() = %q, want %q", got, want)
@@ -37,7 +37,7 @@ func TestKinds(t *testing.T) {
 		judge.Pass, judge.NegativeArrival, judge.NegativeDelivery, judge.NegativeAudio,
 		judge.InjectionPreconditions, judge.RecordingLength, judge.LogAnchor, judge.WAVAnchors,
 		judge.Timing, judge.SDP, judge.Packets, judge.NoTranscoding, judge.OwnFrequency, judge.Crosstalk,
-		judge.SenderEvidence, judge.CaptureCompleteness, judge.Clock, judge.RTCP,
+		judge.SenderEvidence, judge.CaptureCompleteness, judge.Clock, judge.RTCP, judge.Fork,
 	}
 	if !slices.Equal(consts, want) {
 		t.Errorf("constants = %q, want %q", consts, want)
