@@ -466,7 +466,8 @@ func TestG2ReinviteRefused(t *testing.T) {
 }
 
 // With WITH_CODEC_CHANGE too, a re-INVITE that would take new relay ports
-// is refused before its offer, whatever its codec.
+// is refused before its offer, whatever its codec, also when it comes back
+// from a hold to 0.0.0.0 at another address.
 func TestG2CodecChangeRefused(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startCfg(t, append([]byte("#!define WITH_CODEC_CHANGE\n"), kamailio.G2...), uaList, b.sock(1))
@@ -486,6 +487,17 @@ func TestG2CodecChangeRefused(t *testing.T) {
 		if raw, _ := c.send("INVITE", tc.sdp); !bytes.HasPrefix(raw, []byte("SIP/2.0 488 "+tc.reason+"\r\n")) {
 			t.Errorf("%s: got\n%s\nwant 488 %s", tc.name, raw, tc.reason)
 		}
+	}
+	// The caller's address before a hold to 0.0.0.0 still counts after it.
+	if _, m := c.send("INVITE", strings.Replace(hold, "c=IN IP4 127.0.0.1", "c=IN IP4 0.0.0.0", 1)); m.Status != 200 {
+		t.Fatalf("hold to 0.0.0.0: final response %d, want 200", m.Status)
+	}
+	c.ack()
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	back := strings.Replace(offer, "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.3", 1)
+	if raw, _ := c.send("INVITE", back); !bytes.HasPrefix(raw, []byte("SIP/2.0 488 Media Address Change\r\n")) {
+		t.Errorf("back from the hold at another address: got\n%s\nwant 488 Media Address Change", raw)
 	}
 	if len(b.got) != 0 {
 		t.Errorf("the relay got\n%s", <-b.got)
