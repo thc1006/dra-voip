@@ -35,6 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -166,7 +167,7 @@ func TestJudgeFormal(t *testing.T) {
 		{"lab part failed", "", `{"parts": [{"name": "cleanup", "ok": false, "reasons": ["the lab did not revert"]}]}`, 0, drained, "INVALID", "cleanup part"},
 	} {
 		dir := formalDir(t, tc.src, tc.lab, tc.drops)
-		r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{tc.path}, files)
+		r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{tc.path}, files, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -206,7 +207,7 @@ func TestJudgeFormalStealWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, "run.json"), out.String())
-	r, err = JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{failed}, files)
+	r, err = JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{failed}, files, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,8 +223,44 @@ func TestJudgeFormalTwice(t *testing.T) {
 		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
 	dir := formalDir(t, "", "{}", 0)
 	for i := range 2 {
-		if _, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained}, files); err != nil {
+		if _, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained}, files, nil); err != nil {
 			t.Errorf("judgment %d: %v", i+1, err)
 		}
+	}
+}
+
+// A run of g2.cfg with path judgments is written only with its G2 record.
+func TestJudgeFormalG2(t *testing.T) {
+	dir := formalDir(t, "", "{}", 0)
+	b, err := os.ReadFile(filepath.Join(dir, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Files = append(r.Files, runjson.File{ID: "kamailio-cfg", Kind: "kamailio-cfg", Path: "kamailio/g2.cfg", SHA256: r.Files[0].SHA256, Bytes: r.Files[0].Bytes})
+	if err := g0a.WriteRunJSON(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	drained := runjson.Judgment{ID: "path-drained", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
+	var files []runjson.File
+	for _, id := range []runjson.ID{"g2-relayepoch", "g2-setauthorities", "g2-controlterms"} {
+		files = append(files, runjson.File{ID: id, Kind: "api-snapshot", Path: runjson.RelPath("g2/" + string(id) + ".json"),
+			SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2})
+	}
+	if _, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained}, files, nil); err == nil || !strings.Contains(err.Error(), "g2: is required") {
+		t.Errorf("JudgeFormal() without a G2 record = %v, want g2 required", err)
+	}
+	rec := &runjson.G2{WitnessSource: "kamailio",
+		ExecutorImage: runjson.PodImage{Ref: "localhost/dra-voip/voip-kamailio-executor:1", Digest: runjson.ImageID("sha256:" + strings.Repeat("7", 64))},
+		UAListSHA256:  r.Files[0].SHA256, GuardLines: map[string]int64{"G2-EVIDENCE-SOURCE": 0, "G2-SHARED-ADDRESS": 0, "G2-UNLISTED-DESTINATION": 0},
+		SetAuthority: "g2-setauthorities", ControlTerm: "g2-controlterms"}
+	if _, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained}, files, rec); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "run.json")); err != nil || !bytes.Contains(b, []byte(`"g2-controlterms"`)) {
+		t.Errorf("run.json has no G2 record: %v", err)
 	}
 }
