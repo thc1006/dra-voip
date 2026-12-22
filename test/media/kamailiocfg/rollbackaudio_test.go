@@ -114,7 +114,7 @@ func TestG2RollbackAudio(t *testing.T) {
 		return eventually(func() bool { return ab.n.Load() >= na && ba.n.Load() >= nb })
 	}
 	hold := strings.Replace(caller, "a=sendrecv", "a=sendonly", 1)
-	var open [][2]time.Time // of each re-INVITE, one ptime longer
+	var open [][2]time.Time // of each re-INVITE, to its final response
 	for _, status := range []int{488, 491} {
 		if !flowing() {
 			t.Errorf("media stopped before the re-INVITE the callee rejects with %d", status)
@@ -124,7 +124,7 @@ func TestG2RollbackAudio(t *testing.T) {
 		if _, m := c.send("INVITE", hold); m.Status != status {
 			t.Errorf("re-INVITE: final response %d, want the callee's %d", m.Status, status)
 		}
-		open = append(open, [2]time.Time{start, time.Now().Add(inject.PTime)})
+		open = append(open, [2]time.Time{start, time.Now()})
 	}
 	if !flowing() {
 		t.Error("media stopped after the rollbacks")
