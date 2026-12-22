@@ -537,7 +537,9 @@ func TestLabScriptUsage(t *testing.T) {
 		{"install", "/s", "/o", "g2"}, {"install", "/s", "/o", "g2", "seed=0"}, {"install", "/s", "/o", "seed=7"}, {"install", "/s", "/o", "relays"},
 		{"install", "/s", "/o", "blocks-on=worker-a"}, {"install", "/s", "/o", "media-ports=4"}, {"install", "/s", "/o", "g2", "seed=7", "blocks-on=worker-c"},
 		{"install", "/s", "/o", "g2", "seed=7", "media-ports=6"}, {"install", "/s", "/o", "g2", "seed=7", "relays", "blocks-on=worker-a"},
-		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"record", "/s", "/o", "x"}, {"remove", "/s", "/o"},
+		{"install", "/s", "/o", "g2", "seed=7", "media-ports=516"}, {"install", "/s", "/o", "hash-table-tout=300"},
+		{"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=0"}, {"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=3x"},
+		{"record", "/s", "/o", "x"}, {"remove", "/s", "/o"},
 		{"install", "/s"}, {"preflight", "/s", "/o"}} {
 		err := exec.Command(script, args...).Run()
 		if ee, ok := errors.AsType[*exec.ExitError](err); !ok || ee.ExitCode() != 2 {
@@ -713,7 +715,7 @@ func TestLabSetupVariantInstall(t *testing.T) {
 // dra-voip-node with faults, of voip-relay with relay-faults, and each
 // worker N blocks with blocks=N; with g2 it installs the G2 path of
 // g2path.sh for the seed, with blocks-on and media-ports only on worker-a
-// and of that width.
+// and of that width, and with hash-table-tout the chart's value.
 func TestLabInstall(t *testing.T) {
 	for _, tc := range []struct {
 		opts    []string
@@ -736,6 +738,7 @@ func TestLabInstall(t *testing.T) {
 		{[]string{"g2", "seed=7", "blocks=2", "blocks-on=worker-a", "media-ports=4"}, "{}, {}",
 			[]string{"manifests -seed 7 -blocks 2 -node worker-a -ip 10.77.0.11 -machine-uuid uuid-a -media-ports 4\n", "-media-ports 4 -sets",
 				"nftrules -node worker-a"}, []string{"nftrules -node worker-b"}},
+		{[]string{"g2", "seed=7", "hash-table-tout=300"}, "{}", []string{"--set relay.protocol=2", "--set kamailio.hashTableTout=300"}, nil},
 		{[]string{"g2", "seed=7", "relay-faults"}, "{}", []string{"images.node=localhost/dra-voip/dra-voip-node@sha256:aa",
 			"relay.image=localhost/dra-voip/voip-relay-faults@sha256:rf"}, nil},
 	} {
