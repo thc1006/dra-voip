@@ -49,6 +49,8 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	// The host's MemAvailable must not refuse the run first.
+	t.Setenv(g0a.MinAvailableVar, "0")
 	root, runRoot := t.TempDir(), fmt.Sprintf("/run/user/%d/dravoip-g0a-test", os.Getuid())
 	t.Setenv("DRAVOIP_PODMAN_RUNROOT", runRoot)
 	code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run"), "-podman-root", root)
