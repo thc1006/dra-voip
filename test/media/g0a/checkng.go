@@ -173,7 +173,7 @@ func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte
 	if err == nil {
 		relay, err = t.Relay(t.Sets[c.Caller])
 	}
-	var invite *sipPacket
+	var invite *SIPPacket
 	if err == nil {
 		callerSIP, kamSIP := netip.AddrPortFrom(caller.IP, t.SIPPort), netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
 		if invite = callerInvite(udps, callerSIP, kamSIP); invite == nil {

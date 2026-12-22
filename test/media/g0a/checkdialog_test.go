@@ -333,6 +333,14 @@ func TestCheckDialogCSeq(t *testing.T) {
 func TestCheckDialogOtherInvite(t *testing.T) {
 	more := slices.Concat(holdCall(), tx("a", "b", 2869, 14, 15, "sendrecv"))
 	wantFailed(t, checkDialog(more, holdOffers), "sip no other invite transaction", "CSeq 2869")
+	// The same re-INVITE of another call is not one.
+	other := tx("a", "b", 2869, 14, 15, "sendrecv")
+	for i := range other {
+		other[i].msg = bytes.Replace(other[i].msg, []byte("Call-ID: c1\r\n"), []byte("Call-ID: c2\r\n"), 1)
+	}
+	if f := checkDialog(slices.Concat(holdCall(), other), holdOffers); len(f) > 0 {
+		t.Errorf("with another call's re-INVITE: failed %v", f)
+	}
 	// Kamailio sends the caller an INVITE that ua-b never sent it.
 	s := slices.Insert(holdCall(), txSteps, tx("b", "a", 9, 1, 2, "sendrecv")[txInviteOn])
 	wantFailed(t, checkDialog(s, holdOffers), "sip no other invite transaction", "CSeq 9",

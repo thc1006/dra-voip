@@ -38,11 +38,18 @@ type Legs struct {
 	SDPs                                           judge.CallSDPs
 }
 
-type sipPacket struct {
+// A SIPPacket is a SIP message of a capture.
+type SIPPacket struct {
 	src, dst netip.AddrPort
 	at       time.Time
 	m        sipmsg.Message
 }
+
+// At returns the time p was captured.
+func (p SIPPacket) At() time.Time { return p.at }
+
+// Message returns p's message.
+func (p SIPPacket) Message() sipmsg.Message { return p.m }
 
 var sipCheckNames = []string{"sip caller user", "sip offer from caller", "sip offer to callee", "sip answer from callee",
 	"sip answer to caller", "sip bye answered", "sip no failure response", "sip no early body", "sip one invite transaction",
@@ -66,7 +73,7 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	callerSIP := netip.AddrPortFrom(caller.IP, t.SIPPort)
 	kamSIP := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
 	calleeSIP := netip.AddrPortFrom(callee.IP, t.SIPPort)
-	var invite *sipPacket
+	var invite *SIPPacket
 	if err == nil {
 		invite = callerInvite(udps, callerSIP, kamSIP)
 	}
@@ -80,9 +87,9 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		}
 		return legs, checks
 	}
-	call, unparsedErr := callMessages(udps, t.SIPPort, invite.m.CallID)
+	call, unparsedErr := CallMessages(udps, t.SIPPort, func(id string) bool { return id == invite.m.CallID })
 
-	var offer, calleeAnswer, answer, byeOK, failure, early *sipPacket
+	var offer, calleeAnswer, answer, byeOK, failure, early *SIPPacket
 	byes := map[uint32]bool{} // CSeq numbers of the caller's BYEs
 	// Both hops carry the INVITE's CSeq: a proxy does not change it (RFC
 	// 3261 table 2), while the Via branch differs between hops.
@@ -142,7 +149,7 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 
 // stray reports the first message of the call that does not go between kam
 // and one of uas.
-func stray(call []sipPacket, kam netip.AddrPort, uas ...netip.AddrPort) error {
+func stray(call []SIPPacket, kam netip.AddrPort, uas ...netip.AddrPort) error {
 	for _, p := range call {
 		if !slices.ContainsFunc(uas, func(ua netip.AddrPort) bool { return p.on(kam, ua) || p.on(ua, kam) }) {
 			return fmt.Errorf("CSeq %d %s from %s to %s is on no hop of the call", p.m.CSeqNum, p.m.CSeqMethod, p.src, p.dst)
@@ -154,7 +161,7 @@ func stray(call []sipPacket, kam netip.AddrPort, uas ...netip.AddrPort) error {
 // otherInvite reports a message of an INVITE transaction other than the
 // caller's INVITE and its copy to the callee. The direction matters: the
 // callee numbers its own requests (RFC 3261 section 12.2.1.1).
-func otherInvite(call []sipPacket, invite *sipPacket, callee netip.Addr) error {
+func otherInvite(call []SIPPacket, invite *SIPPacket, callee netip.Addr) error {
 	for _, p := range call {
 		m := p.m
 		ours := m.IsRequest && (p.src == invite.src || p.dst.Addr() == callee) ||
@@ -167,11 +174,12 @@ func otherInvite(call []sipPacket, invite *sipPacket, callee netip.Addr) error {
 	return nil
 }
 
-// callMessages returns the messages with Call-ID id among the datagrams to
-// or from port, and an error that counts those that did not parse,
-// keep-alives aside: any of them may be a message that must be absent.
-func callMessages(udps []capture.UDP, port uint16, id string) ([]sipPacket, error) {
-	var call []sipPacket
+// CallMessages returns the messages whose Call-ID match accepts among the
+// datagrams to or from port, and an error that counts those that did not
+// parse, keep-alives aside: any of them may be a message that must be
+// absent.
+func CallMessages(udps []capture.UDP, port uint16, match func(callID string) bool) ([]SIPPacket, error) {
+	var call []SIPPacket
 	unparsed := 0
 	for _, u := range udps {
 		if u.Src.Port() != port && u.Dst.Port() != port {
@@ -184,8 +192,8 @@ func callMessages(udps []capture.UDP, port uint16, id string) ([]sipPacket, erro
 			}
 			continue
 		}
-		if m.CallID == id {
-			call = append(call, sipPacket{u.Src, u.Dst, u.At, m})
+		if match(m.CallID) {
+			call = append(call, SIPPacket{u.Src, u.Dst, u.At, m})
 		}
 	}
 	if unparsed > 0 {
@@ -196,31 +204,31 @@ func callMessages(udps []capture.UDP, port uint16, id string) ([]sipPacket, erro
 
 // callerInvite returns the caller's first INVITE to Kamailio, whose Call-ID
 // names the call, or nil.
-func callerInvite(udps []capture.UDP, callerSIP, kamSIP netip.AddrPort) *sipPacket {
+func callerInvite(udps []capture.UDP, callerSIP, kamSIP netip.AddrPort) *SIPPacket {
 	for _, u := range udps {
 		if u.Src != callerSIP || u.Dst != kamSIP {
 			continue
 		}
 		if m, err := sipmsg.Parse(u.Payload); err == nil && m.IsRequest && m.Method == "INVITE" {
-			return &sipPacket{u.Src, u.Dst, u.At, m}
+			return &SIPPacket{u.Src, u.Dst, u.At, m}
 		}
 	}
 	return nil
 }
 
 // on reports whether p went from src to dst.
-func (p *sipPacket) on(src, dst netip.AddrPort) bool {
+func (p *SIPPacket) on(src, dst netip.AddrPort) bool {
 	return p.src == src && p.dst == dst
 }
 
-func present(p *sipPacket, msg string) error {
+func present(p *SIPPacket, msg string) error {
 	if p == nil {
 		return errors.New(msg)
 	}
 	return nil
 }
 
-func absent(p *sipPacket, format string) error {
+func absent(p *SIPPacket, format string) error {
 	if p != nil {
 		return fmt.Errorf(format, p.m.Status)
 	}
@@ -251,7 +259,7 @@ func sdpAddr(m sipmsg.Message) (netip.AddrPort, error) {
 
 // sdpMsg returns p's SDP and when it was captured; the SDP is empty
 // without p or a body that sdpAddr reads.
-func sdpMsg(p *sipPacket) judge.SDPMsg {
+func sdpMsg(p *SIPPacket) judge.SDPMsg {
 	if p == nil {
 		return judge.SDPMsg{}
 	}
@@ -263,7 +271,7 @@ func sdpMsg(p *sipPacket) judge.SDPMsg {
 }
 
 // sdpOf returns the RTP address in the SDP of p, the message what.
-func sdpOf(p *sipPacket, what string) (netip.AddrPort, error) {
+func sdpOf(p *SIPPacket, what string) (netip.AddrPort, error) {
 	if p == nil {
 		return netip.AddrPort{}, fmt.Errorf("no %s", what)
 	}
@@ -275,7 +283,7 @@ func sdpOf(p *sipPacket, what string) (netip.AddrPort, error) {
 }
 
 // ownSDP checks that p's SDP names ua's own address and RTP port.
-func ownSDP(p *sipPacket, ua topology.UA, what string) (netip.AddrPort, error) {
+func ownSDP(p *SIPPacket, ua topology.UA, what string) (netip.AddrPort, error) {
 	a, err := sdpOf(p, what)
 	if want := netip.AddrPortFrom(ua.IP, ua.RTPPort); err == nil && a != want {
 		err = fmt.Errorf("%s names %s, want %s's %s", what, a, ua.Name, want)
@@ -284,7 +292,7 @@ func ownSDP(p *sipPacket, ua topology.UA, what string) (netip.AddrPort, error) {
 }
 
 // viaRelay checks that p's SDP sends the media to the relay.
-func viaRelay(p *sipPacket, relay topology.Relay, what string) (netip.AddrPort, error) {
+func viaRelay(p *SIPPacket, relay topology.Relay, what string) (netip.AddrPort, error) {
 	a, err := sdpOf(p, what)
 	switch {
 	case err != nil:

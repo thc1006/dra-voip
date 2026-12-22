@@ -41,7 +41,7 @@ var answerDir = map[string]string{"sendrecv": "sendrecv", "sendonly": "recvonly"
 // From tag of the caller's INVITE and the To tag of the callee's answer),
 // and the last SDP each hop has carried.
 type dialog struct {
-	call                  []sipPacket
+	call                  []SIPPacket
 	caller, proxy, callee netip.AddrPort
 	callerTag, calleeTag  string
 	sdps                  map[[2]netip.AddrPort]lastSDP
@@ -90,7 +90,7 @@ func CheckDialog(udps []capture.UDP, caller, proxy, callee netip.AddrPort, offer
 		}
 		return checks
 	}
-	call, unparsedErr := callMessages(udps, proxy.Port(), invite.m.CallID)
+	call, unparsedErr := CallMessages(udps, proxy.Port(), func(id string) bool { return id == invite.m.CallID })
 	d := dialog{call: call, caller: caller, proxy: proxy, callee: callee, callerTag: invite.m.FromTag,
 		sdps: map[[2]netip.AddrPort]lastSDP{}}
 	if p := d.find(callee, proxy, invite.m.CSeqNum, "INVITE", false); p != nil {
@@ -157,7 +157,7 @@ func (d *dialog) check(tx inviteTx, o Offer, initial bool) error {
 	}
 	// get returns tx's message from src to dst, and an error unless it is
 	// there with the tags of tx's request.
-	get := func(src, dst netip.AddrPort, method string, request bool) (*sipPacket, error) {
+	get := func(src, dst netip.AddrPort, method string, request bool) (*SIPPacket, error) {
 		what, to := method, rTag
 		if !request {
 			what = "final response"
@@ -196,7 +196,7 @@ func (d *dialog) check(tx inviteTx, o Offer, initial bool) error {
 // sdp checks that p's SDP asks for direction dir. On its hop it repeats the
 // last SDP whole or takes the next version, also after a refused offer (RFC
 // 3264 section 8, RFC 6337 section 5.2.5).
-func (d *dialog) sdp(p *sipPacket, dir string) error {
+func (d *dialog) sdp(p *SIPPacket, dir string) error {
 	if p == nil {
 		return nil
 	}
@@ -225,7 +225,7 @@ func (d *dialog) sdp(p *sipPacket, dir string) error {
 
 // find returns the first request with CSeq n and method from src to dst,
 // or the first final response with them.
-func (d *dialog) find(src, dst netip.AddrPort, n uint32, method string, request bool) *sipPacket {
+func (d *dialog) find(src, dst netip.AddrPort, n uint32, method string, request bool) *SIPPacket {
 	for i := range d.call {
 		p := &d.call[i]
 		m := p.m

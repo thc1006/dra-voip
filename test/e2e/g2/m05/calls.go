@@ -19,8 +19,6 @@ limitations under the License.
 package m05
 
 import (
-	"errors"
-	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -28,6 +26,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -56,19 +55,13 @@ type call struct {
 // by relay. A SIP datagram that does not parse, or a datagram to a gate
 // that is not an NG request, is an error.
 func calls(udps []capture.UDP, t topology.Topology, gates map[string]netip.AddrPort) (map[string]call, error) {
+	msgs, err := g0a.CallMessages(udps, t.SIPPort, func(id string) bool { return strings.HasPrefix(id, "m05") })
+	if err != nil {
+		return nil, err
+	}
 	byName := map[string]call{}
-	unparsed := 0
-	for _, u := range udps {
-		if u.Src.Port() != t.SIPPort && u.Dst.Port() != t.SIPPort {
-			continue
-		}
-		m, err := sipmsg.Parse(u.Payload)
-		if err != nil {
-			if !errors.Is(err, sipmsg.ErrKeepAlive) {
-				unparsed++
-			}
-			continue
-		}
+	for _, p := range msgs {
+		m := p.Message()
 		i := slices.IndexFunc(callNames, func(n string) bool { return strings.HasPrefix(m.CallID, "m05"+n+"-") })
 		if i < 0 {
 			continue
@@ -77,11 +70,8 @@ func calls(udps []capture.UDP, t topology.Topology, gates map[string]netip.AddrP
 		if !slices.Contains(c.ids, m.CallID) {
 			c.ids = append(c.ids, m.CallID)
 		}
-		c.sip = append(c.sip, sipPacket{u.At, m})
+		c.sip = append(c.sip, sipPacket{p.At(), m})
 		byName[callNames[i]] = c
-	}
-	if unparsed > 0 {
-		return nil, fmt.Errorf("SIP datagrams that did not parse: %d", unparsed)
 	}
 	for name, c := range byName {
 		c.ng = map[string][]ngstream.Message{}
