@@ -65,6 +65,10 @@ func TestF03Precondition(t *testing.T) {
 			d.Claims[len(d.Claims)-1].Object.DeletionTimestamp = new(metav1.NewTime(t0.Add(21 * time.Minute)))
 		}, want: "void"},
 		{name: "never deleted", change: func(d *Deleted) { d.Claims = d.Claims[:len(d.Claims)-1] }, want: "void"},
+		{name: "deleted with no deletionTimestamp", change: func(d *Deleted) {
+			last := &d.Claims[len(d.Claims)-1]
+			last.Type, last.Object.DeletionTimestamp = "DELETED", nil
+		}, want: "holds"},
 		{name: "pod without the forced delete", change: func(d *Deleted) { d.Pods = d.Pods[:1] }, want: "void"},
 		{name: "claim needs no Pod delete", change: func(d *Deleted) { d.Variant, d.Pods = "claim", d.Pods[:1] }, want: "holds"},
 		{name: "an unknown variant", change: func(d *Deleted) { d.Variant = "cut" }, want: "void"},
@@ -157,6 +161,14 @@ func TestOwnerNotStopped(t *testing.T) {
 		}, want: "holds"},
 		{name: "published untainted before the end", change: func(d *Deleted) { d.Slices = append(d.Slices, published(13*time.Minute)) }, want: "fail"},
 		{name: "relay-a has not ended", change: func(d *Deleted) { d.Record = d.Record[:1] }, want: "void"},
+		{name: "claim deleted with no deletionTimestamp", change: func(d *Deleted) {
+			last := &d.Claims[len(d.Claims)-1]
+			last.Type, last.Object.DeletionTimestamp = "DELETED", nil
+		}, want: "holds"},
+		{name: "claim never seen deleted", change: func(d *Deleted) {
+			d.Claims = d.Claims[:len(d.Claims)-1]
+			d.Record = slices.Insert(d.Record, 0, event(t, 5, time.Minute, "prepare-result", map[string]string{"claim": "cx", "cdiID": "dra.voip/block=b1"}))
+		}, want: "void"},
 		{name: "an allowed end while relay-a ran", change: func(d *Deleted) { d.Record[1] = move(2, 20*time.Minute, "Draining", "Quarantined") }, want: "fail"},
 		{name: "the RelayEpoch gone", change: func(d *Deleted) {
 			end("Draining", "Cleaning", "PlannedEnd")(d)

@@ -35,12 +35,17 @@ type Deleted struct {
 	Quarantines []v1alpha1.BlockQuarantine
 }
 
-// claimDeleted returns when relay-a's claim was first seen deleted, or a
-// zero time.
+// claimDeleted returns when relay-a's claim was first seen deleted: its
+// deletionTimestamp, or, for a claim gone without one, when the watch got
+// its DELETED event. It returns a zero time when neither was seen.
 func (c Cut) claimDeleted() time.Time {
 	for _, cl := range c.Claims {
-		if cl.Object.UID == c.Claim.UID && cl.Object.DeletionTimestamp != nil {
+		switch {
+		case cl.Object.UID != c.Claim.UID:
+		case cl.Object.DeletionTimestamp != nil:
 			return cl.Object.DeletionTimestamp.UTC()
+		case cl.Type == "DELETED":
+			return cl.At
 		}
 	}
 	return time.Time{}
@@ -108,8 +113,11 @@ func (d Deleted) endReason(block, state string) string {
 // after the heartbeat last listed relay-a, and is Available only after
 // Cleaning and Cooling.
 func OwnerNotStopped(d Deleted) g1.Observation {
-	var fails, voids []string
 	del := d.claimDeleted()
+	if del.IsZero() {
+		return g1.NewObservation("f03-owner-not-stopped", nil, []string{"relay-a's claim was not seen deleted"})
+	}
+	var fails, voids []string
 	last, _ := d.alive(del)
 	_, dev := block(d.Claim)
 	var end time.Time
@@ -147,7 +155,7 @@ func OwnerNotStopped(d Deleted) g1.Observation {
 			}
 		}
 	}
-	if del.IsZero() || end.IsZero() {
+	if end.IsZero() {
 		voids = append(voids, fmt.Sprintf("relay-a's claim deleted at %s, the record has no end of its relay", del))
 	}
 	for _, s := range d.Slices {
