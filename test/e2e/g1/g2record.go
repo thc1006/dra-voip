@@ -29,15 +29,17 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // NoteG2 adds to r the record of the G2 path that lib.sh's g2_record
 // left in dir/record/g2, and the images that the Kamailio Pod in pods, an
-// API snapshot, ran. The record does not hold when it is missing, when
-// Kamailio's g2.cfg is not the stage's, or when it logs no G2-FORBIDDEN
-// line, without which the 403 replies cannot be counted.
-func (r *VariantRun) NoteG2(dir string, pods []byte) error {
+// API snapshot, ran; Kamailio's by the config ID in its record in images.
+// The record does not hold when it is missing, when Kamailio's g2.cfg is
+// not the stage's, or when it logs no G2-FORBIDDEN line, without which
+// the 403 replies cannot be counted.
+func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) error {
 	rec := filepath.Join(dir, "record", "g2")
 	cfg, err := os.ReadFile(filepath.Join(rec, "kamailio", "g2.cfg"))
 	if err != nil {
@@ -64,13 +66,20 @@ func (r *VariantRun) NoteG2(dir string, pods []byte) error {
 	if err != nil {
 		return err
 	}
-	_, kamailio := podImage(p, "kamailio")
+	kamailio, err := kamailioImage(p, images)
+	if err != nil {
+		return err
+	}
 	ref, executor := podImage(p, "executor")
-	if kamailio == "" || executor == "" {
-		return fmt.Errorf("pod %s has no image ID of container kamailio or executor", p.Name)
+	if executor == "" {
+		return fmt.Errorf("pod %s has no image ID of container executor", p.Name)
+	}
+	// kind gives an image ID without a repo.
+	if _, digest, ok := strings.Cut(executor, "@"); ok {
+		executor = digest
 	}
 	r.Kamailio = &runjson.Kamailio{Image: kamailio, CfgSHA256: runjson.SHA256(sum)}
-	r.G2 = &runjson.G2{WitnessSource: "kamailio", ExecutorImage: runjson.PodImage{Ref: ref, Digest: executor},
+	r.G2 = &runjson.G2{WitnessSource: "kamailio", ExecutorImage: runjson.PodImage{Ref: ref, Digest: runjson.ImageID(executor)},
 		UAListSHA256: runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(ua)))}
 	r.G2.GuardLines, r.G2.Replies403 = guardLines(rec, p)
 	return nil
@@ -122,19 +131,30 @@ func kamailioPod(snapshot []byte) (corev1.Pod, error) {
 	return pods[0], nil
 }
 
-// podImage returns the image of container c in p's spec and the digest of
-// the image it ran. kind loads images without a repo digest, and kubelet
-// then gives the image ID alone.
-func podImage(p corev1.Pod, c string) (string, runjson.ImageID) {
-	var ref, id string
+// kamailioImage returns the config ID of the image that p's kamailio
+// container ran, from the record in images of its spec image. kubelet
+// gives a pulled image's repo digest as its image ID, and the config ID
+// of one that kind loaded without a repo digest.
+func kamailioImage(p corev1.Pod, images []lab.ImageRef) (runjson.ImageID, error) {
+	ref, id := podImage(p, "kamailio")
+	i := slices.IndexFunc(images, func(im lab.ImageRef) bool { return im.Ref == ref })
+	if i < 0 {
+		return "", fmt.Errorf("the build has no record of Kamailio's image %s", ref)
+	}
+	if im := images[i]; id != im.ConfigDigest && !slices.Contains(im.RepoDigests, id) {
+		return "", fmt.Errorf("pod %s ran Kamailio's image %q, which the build's record of %s does not name", p.Name, id, ref)
+	}
+	return runjson.ImageID(images[i].ConfigDigest), nil
+}
+
+// podImage returns the image of container c in p's spec and the image ID
+// in its status.
+func podImage(p corev1.Pod, c string) (ref, id string) {
 	if i := slices.IndexFunc(p.Spec.Containers, func(s corev1.Container) bool { return s.Name == c }); i >= 0 {
 		ref = p.Spec.Containers[i].Image
 	}
 	if i := slices.IndexFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool { return s.Name == c }); i >= 0 {
 		id = p.Status.ContainerStatuses[i].ImageID
 	}
-	if _, digest, ok := strings.Cut(id, "@"); ok {
-		id = digest
-	}
-	return ref, runjson.ImageID(id)
+	return ref, id
 }

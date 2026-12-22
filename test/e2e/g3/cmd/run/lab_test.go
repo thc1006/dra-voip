@@ -330,8 +330,9 @@ func TestLabLookMissingRecord(t *testing.T) {
 	}
 }
 
-// After a G2 install, look reads record/g2 with g1's NoteG2; a g2.cfg
-// that is not the stage's voids the record, and the rest is still read.
+// After a G2 install, look reads record/g2 with g1's NoteG2 and the
+// build's image records; a g2.cfg that is not the stage's voids the
+// record, and the rest is still read.
 func TestLabLookG2(t *testing.T) {
 	g2, err := filepath.Abs(filepath.Join("..", "..", "..", "g1", "testdata", "g2record"))
 	if err != nil {
@@ -365,6 +366,10 @@ cp -R "` + g2 + `/record/g2" "$r/g2"
 			}
 			if got := r.Kamailio != nil && r.G2 != nil; got != (tc.want == "") {
 				t.Errorf("kamailio %+v, g2 %+v; want them only when the record holds", r.Kamailio, r.G2)
+			}
+			// The config ID in the build's record of the Kamailio it pulled.
+			if k := r.Kamailio; k != nil && k.Image != "sha256:2bf345ca641c467474ec150d7d7d6ee22490220b3c0ba453dce636f6bd58d436" {
+				t.Errorf("kamailio.image %s, want the config ID sha256:2bf345ca..", k.Image)
 			}
 		})
 	}
