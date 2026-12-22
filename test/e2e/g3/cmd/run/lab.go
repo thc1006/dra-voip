@@ -269,6 +269,9 @@ func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 		}
 		errs = append(errs, err)
 	}
+	if slices.Contains(l.install, "g2") {
+		errs = append(errs, r.NoteG2(dir, pods))
+	}
 	return errors.Join(errs...)
 }
 
