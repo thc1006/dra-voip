@@ -111,15 +111,21 @@ func (e *Executor) Run(ctx context.Context, records <-chan controller.Ownership,
 	}
 }
 
-// reconcile recovers, fences and reopens Kamailio, applies each set whose
-// status does not acknowledge its spec in this incarnation, enables
-// again the members that Kamailio disabled for a while, and carries the
-// ends of calls on. A step that fails
-// stops none of the others, but without the list of SetAuthorities no set
-// is applied or enabled again. It skips the sets Apply can only refuse:
-// all while the record is lost or behind, and before the first fence
-// those of more than the inventory's fields.
+// reconcile runs the steps, then says Unknown on the ControlTerm while
+// Kamailio's incarnation cannot be read.
 func (e *Executor) reconcile(ctx context.Context) error {
+	return errors.Join(e.steps(ctx), e.markUnknown(ctx))
+}
+
+// steps recover, fence and reopen Kamailio, apply each set whose status
+// does not acknowledge its spec in this incarnation, enable again the
+// members that Kamailio disabled for a while, and carry the ends of
+// calls on. A step that fails stops none of the others, but without the
+// list of SetAuthorities no set is applied or enabled again. They skip
+// the sets Apply can only refuse: all while the record is lost or
+// behind, and before the first fence those of more than the inventory's
+// fields.
+func (e *Executor) steps(ctx context.Context) error {
 	errs := []error{e.Recover(ctx), e.Fence(ctx), e.Reopen(ctx)}
 	r, err := e.Load()
 	l, lerr := e.kube.SetAuthorities.List(ctx, metav1.ListOptions{})

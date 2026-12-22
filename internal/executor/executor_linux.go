@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/state"
 )
@@ -44,6 +45,21 @@ type Executor struct {
 	// admission is the reason the ControlTerm's status last gave, and
 	// warned the reason of the last Warning Event.
 	admission, warned string
+	// readInc and readErr are the result of the last read of Kamailio's
+	// incarnation; ctlDown is when those reads began to fail and ctlTicks
+	// how many ticks failed since. unknownWhy is the reason of the last
+	// Unknown this executor wrote or found, and checked says whether it
+	// knows the ControlTerm's admission: not at its start, nor after a
+	// failed write of Unknown or its end. closed says whether a close left
+	// Closed or ClosedUnconfirmed there after the last answered read of a
+	// tick and the last setGate.
+	readInc    string
+	readErr    error
+	ctlDown    time.Time
+	ctlTicks   int
+	unknownWhy string
+	checked    bool
+	closed     bool
 	// loaded is the incarnation that reloaded the set database since it changed.
 	loaded  string
 	retries map[string]retry
