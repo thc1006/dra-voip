@@ -97,10 +97,10 @@ func Kept(samples []Sample, add, av time.Time, device, claim string) error {
 			gaps = append(gaps, fmt.Errorf("no sample from %s to %s", clock(unix(near[i-1].At)), clock(unix(s.At))))
 		}
 	}
-	if d, c := in[0].Device, in[0].ClaimUID; d != device || c != claim {
-		errs = append(errs, fmt.Errorf("at %s call A had device %s of claim %s, want %s of %s", clock(unix(in[0].At)), d, c, device, claim))
-	}
 	for _, s := range in {
+		if s.Device != device || s.ClaimUID != claim {
+			errs = append(errs, fmt.Errorf("at %s call A had device %s of claim %s, want %s of %s", clock(unix(s.At)), s.Device, s.ClaimUID, device, claim))
+		}
 		if absent(s) {
 			errs = append(errs, fmt.Errorf("at %s call A lacked an item: %+v", clock(unix(s.At)), s))
 		}
