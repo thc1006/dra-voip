@@ -493,7 +493,8 @@ from this guide.
 helm install dra-voip <stage>/chart --kubeconfig <kubeconfig> --namespace dra-voip-system --create-namespace \
   --wait --timeout 5m --set witness.source=none --set 'managedNamespaces={voip-ns1}' \
   --set images.node=<NODE>@<digest> --set images.controller=<CONTROLLER>@<digest> \
-  --set relay.image=<RELAY>@<digest> --set relay.rtpengineImage=localhost/dra-voip/rtpengine@<digest>
+  --set relay.image=<RELAY>@<digest> --set relay.rtpengineImage=localhost/dra-voip/rtpengine@<digest> \
+  --set relay.protocol=1
 ```
 
 Before the install it creates `/var/lib/dra-voip` on each worker for dra-voip-node's state

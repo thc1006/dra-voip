@@ -252,7 +252,7 @@ check "demo installs the chart by digest" logged helm \
 check "demo makes the second relay namespace" logged kubectl "create namespace voip-ns2"
 check "demo manages the namespaces its Pod Security exempts" logged helm "--set managedNamespaces={voip-ns1,voip-ns2}"
 check "demo has voip-controller create the relays with the demo's media" logged helm \
-  "--set relay.image=localhost/dra-voip/voip-relay:t@sha256:d --set relay.rtpengineImage=localhost/dra-voip/rtpengine:mr26.0.1.30@sha256:d --set relay.demoMedia=true"
+  "--set relay.image=localhost/dra-voip/voip-relay:t@sha256:d --set relay.rtpengineImage=localhost/dra-voip/rtpengine:mr26.0.1.30@sha256:d --set relay.protocol=1 --set relay.demoMedia=true"
 check "demo asks for relay-1 on the first worker" test "$(jq -c .spec "$tmp/out/relays/relay-1.json")" == '{"nodeNames":["dravoip-g1-demo-worker"]}'
 check "demo asks for relay-2 on any node" test "$(jq -c '[.metadata, .spec]' "$tmp/out/relays/relay-2.json")" == '[{"name":"relay-2","namespace":"voip-ns2"},{}]'
 add() { echo "create -f $tmp/out/relays/$2.json"; }

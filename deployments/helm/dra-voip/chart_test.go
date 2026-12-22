@@ -144,7 +144,8 @@ func TestServiceAccounts(t *testing.T) {
 }
 
 func TestInstallGuards(t *testing.T) {
-	relays := []string{"--set", "relay.image=" + relayImage, "--set", "relay.rtpengineImage=" + rtpengineImage}
+	images := []string{"--set", "relay.image=" + relayImage, "--set", "relay.rtpengineImage=" + rtpengineImage}
+	relays := slices.Concat(images, []string{"--set", "relay.protocol=1"})
 	for _, c := range []struct {
 		args []string
 		want string
@@ -158,9 +159,11 @@ func TestInstallGuards(t *testing.T) {
 		{[]string{"--set", "managedNamespaces={kamailio}"}, "kamailio.namespace: kamailio is the release's or a relay namespace"},
 		{[]string{"--set", "adminGroup=ops'"}, `adminGroup must be a group name without quotes or backslashes, not "ops'"`},
 		{[]string{"--set-json", "relayContainers=[]"}, "relayContainers: list what the relay Pods' containers may run, or set relay.image"},
-		{[]string{"--set", "relay.image=" + relayImage}, `relayContainers: image must be NAME@sha256:<64 hex>, not ""`},
+		{[]string{"--set", "relay.image=" + relayImage, "--set", "relay.protocol=1"}, `relayContainers: image must be NAME@sha256:<64 hex>, not ""`},
 		{[]string{"--set-json", `relayContainers=[{"image": "r:dev", "command": ["r"]}]`}, `relayContainers: image must be NAME@sha256:<64 hex>, not "r:dev"`},
 		{[]string{"--set-json", `relayContainers=[{"image": "` + nodeImage + `"}]`}, "relayContainers: " + nodeImage + " has no command"},
+		{images, "relay.image needs relay.protocol: 2 for relays that carry calls' media, or 1 for relays that carry none, or the demo's with relay.demoMedia"},
+		{[]string{"--set", "relay.protocol=2"}, "relay.protocol 2 needs relay.image: without it voip-controller creates no relays"},
 		{append(relays, "--set", "relay.protocol=3"), `relay.protocol must be 1 or 2, not "3"`},
 		{append(relays, "--set", "relay.protocol=2", "--set", "relay.demoMedia=true"), "relay.protocol 2 sends ConfirmStart, which relay.demoMedia skips"},
 		{append(relays, "--set", "relay.protocol=2", "--set", "witness.source=none"), "relay.protocol 2 needs witness.source kamailio"},

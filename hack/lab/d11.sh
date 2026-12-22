@@ -88,7 +88,7 @@ install() {
     --set "images.controller=$(digest "$CONTROLLER" "$out/images-worker-a.txt")" \
     --set "relay.image=$(digest "$RELAY" "$out/images-worker-a.txt")" \
     --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.30 "$out/images-worker-a.txt")" \
-    --set relay.startDeadlineSeconds=0 >"$out/helm.txt"
+    --set relay.protocol=1 --set relay.startDeadlineSeconds=0 >"$out/helm.txt"
   "$stage/bin/manifests" -blocks 2 -node worker-a,worker-b -ip "$a,$b" \
     -machine-uuid "$(k get node worker-a -o 'jsonpath={.status.nodeInfo.systemUUID}'),$(k get node worker-b -o 'jsonpath={.status.nodeInfo.systemUUID}')" >"$out/manifests.yaml"
   # Cleaning reads each block's media counter in table inet dravoip:

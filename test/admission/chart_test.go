@@ -58,7 +58,7 @@ func kubeadmAdmin(e *env) *client { return e.As("kubernetes-admin", []string{adm
 
 // withRelayImage are the values with which voip-controller creates the
 // relays, and so the only identity allowed to.
-var withRelayImage = []string{"--set", "relay.image=relay@sha256:" + strings.Repeat("1", 64),
+var withRelayImage = []string{"--set", "relay.image=relay@sha256:" + strings.Repeat("1", 64), "--set", "relay.protocol=1",
 	"--set", "relay.rtpengineImage=rtpengine@sha256:" + strings.Repeat("2", 64)}
 
 // ctlClient returns a client authenticated as voip-controller, the only

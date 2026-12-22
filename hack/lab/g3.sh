@@ -124,7 +124,7 @@ install() {
     --set "images.controller=$(digest "$CONTROLLER" "$out/images-worker-a.txt")" \
     --set "relay.image=$(digest "${relay_image:-$RELAY}" "$out/images-worker-a.txt")" \
     --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.30 "$out/images-worker-a.txt")" \
-    ${hold:+--set relay.startDeadlineSeconds=0} >"$out/helm.txt"
+    --set relay.protocol=1 ${hold:+--set relay.startDeadlineSeconds=0} >"$out/helm.txt"
   "$stage/bin/manifests" -blocks "$blocks" -node worker-a,worker-b -ip "$a,$b" \
     -machine-uuid "$(k get node worker-a -o 'jsonpath={.status.nodeInfo.systemUUID}'),$(k get node worker-b -o 'jsonpath={.status.nodeInfo.systemUUID}')" >"$out/manifests.yaml"
   for w in worker-a worker-b; do

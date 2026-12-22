@@ -273,7 +273,8 @@ func (c *Cluster) install(t *testing.T, seed uint64) {
 	if _, err := c.Helm("install", "dra-voip", "deployments/helm/dra-voip", "--create-namespace", "--wait", "--timeout", "5m",
 		"--set", "witness.source=none", "--set", "managedNamespaces={voip-ns1,voip-ns2}",
 		"--set", "images.node="+c.Images[0], "--set", "images.controller="+c.Images[1],
-		"--set", "relay.image="+c.Images[2], "--set", "relay.rtpengineImage="+c.Images[3], "--set", "relay.startDeadlineSeconds=0"); err != nil {
+		"--set", "relay.image="+c.Images[2], "--set", "relay.rtpengineImage="+c.Images[3], "--set", "relay.protocol=1",
+		"--set", "relay.startDeadlineSeconds=0"); err != nil {
 		t.Fatal(err)
 	}
 }
