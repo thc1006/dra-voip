@@ -187,10 +187,27 @@ row_7() {
 }
 
 # Row 8: dra-voip-node on worker-a restarts in the same boot; the new
-# Pod's log is kept as the old one's was.
+# Pod's log is kept as the old one's was, and A's and B's identity is
+# kept before and after.
 row_8() {
+  identity before
   node_restart worker-a "$cap" || fail "dra-voip-node on worker-a did not restart within $cap s"
   node_stream
+  identity after
+}
+
+# identity WHEN keeps what relay_ident prints on worker-a of relay A and
+# of relay B in identity-WHEN-relay-a.txt and identity-WHEN-relay-b.txt,
+# or no file when it cannot be read.
+identity() {
+  local r f id
+  for r in voip-ns1/relay-a voip-ns2/relay-b; do
+    f=$out/identity-$1-${r#*/}.txt
+    if ! id=$(kc get -n "${r%/*}" pod "${r#*/}" -o jsonpath='{.status.containerStatuses[?(@.name=="relay")].containerID}') ||
+      ! node_sh worker-a "$(declare -f relay_ident)"$'\n'"relay_ident ${id#containerd://}" >"$f"; then
+      rm -f "$f"
+    fi
+  done
 }
 
 # Row 9: ua-a resumes call a.
