@@ -36,6 +36,7 @@ source "$root/hack/demo/demo.sh"
 
 deploy=$root/deployments/baselines
 kv_ns=kubevoip
+kv_relay=$deploy/kubevoip/relay.yaml
 # KubeVoIP's release v0.6.8 is commit 6fc8ec239ed9b7b62e91687c699baf2ece430c61;
 # the sha256 is that of the chart's layer on ghcr.io.
 kv_chart=oci://ghcr.io/kubevoip/charts/kubevoip
@@ -81,13 +82,15 @@ metallb() {
   wait_for 120 "MetalLB's pool" "${kubectl[@]}" apply -f "$out/upstream/l2.yaml"
 }
 
-# kubevoip installs KubeVoIP's chart in its namespace and its relay.
+# kubevoip installs KubeVoIP's chart in its namespace and the relay of
+# kv_relay.
 kubevoip() {
+  mkdir -p "$out/upstream"
   "$helm" pull "$kv_chart" --version "$kv_version" --destination "$out/upstream"
   checked "$out/upstream/kubevoip-$kv_version.tgz" "$kv_sha256"
   "$helm" install kubevoip "$out/upstream/kubevoip-$kv_version.tgz" --kubeconfig "$out/cluster/kubeconfig" \
     --namespace "$kv_ns" --create-namespace --wait --timeout 5m -f "$deploy/kubevoip/values.yaml"
-  "${kubectl[@]}" apply -n "$kv_ns" -f "$deploy/kubevoip/relay.yaml"
+  "${kubectl[@]}" apply -n "$kv_ns" -f "$kv_relay"
   "${kubectl[@]}" wait -n "$kv_ns" --for=condition=Ready mediarelay/relay --timeout=300s
 }
 

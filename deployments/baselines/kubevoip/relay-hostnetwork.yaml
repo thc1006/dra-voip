@@ -1,0 +1,32 @@
+# KubeVoIP's relay for B03 in KubeVoIP's HostNetwork mode on kind:
+# RTPengine listens on its node and advertises the node's address.
+# KubeVoIP leaves placement and node addresses to the cluster's operator,
+# so test/baselines/samehost.sh puts WORKER, the first worker's address,
+# here and starts with one replica, placed there.
+apiVersion: kubevoip.com/v1alpha1
+kind: NetworkProfile
+metadata:
+  name: relay
+spec:
+  externalAddress:
+    source: Service
+---
+apiVersion: kubevoip.com/v1alpha1
+kind: MediaRelay
+metadata:
+  name: relay
+spec:
+  replicas: 1
+  image: ghcr.io/kubevoip/kubevoip-rtpengine:v0.5.0@sha256:24c144dab013d1a1c0b5ed663391a7d4b0042c5383bb833ad52ddd97f1897a8e
+  networkProfileRef:
+    name: relay
+  media:
+    start: 22000
+    end: 22007
+  network:
+    mode: HostNetwork
+    service:
+      type: ClusterIP
+    replicaOverrides:
+    - replica: 0
+      externalAddress: WORKER

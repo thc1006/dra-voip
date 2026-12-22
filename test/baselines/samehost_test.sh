@@ -16,8 +16,9 @@
 
 # Usage: test/baselines/samehost_test.sh
 #
-# Checks sockets of test/baselines/samehost.sh with fake podman and kubectl
-# on PATH: a KubeVoIP Pod runs on the first worker and none on the second.
+# Checks sockets, grow and placed of test/baselines/samehost.sh with fake
+# podman and kubectl on PATH: a KubeVoIP Pod runs on the first worker and
+# none on the second, and replica relay-1 has Pods on both.
 # Set VERBOSE=1 to print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
@@ -38,7 +39,12 @@ if [[ $3 == ss ]]; then echo "node socket of $2"; else echo "pod socket of ${*: 
 EOF
 cat >"$tmp/bin/kubectl" <<EOF
 #!/usr/bin/env bash
-[[ \$* != *spec.nodeName=$c-worker\ * ]] || echo "relay-rtpengine-0-x containerd://c0"
+echo "\$*" >>"\$FAKE_LOG.kubectl"
+case \$* in
+  *spec.nodeName=$c-worker\ *) echo "relay-rtpengine-0-x containerd://c0" ;;
+  *instance=relay-0\ *) echo '{"items": [{"spec": {"nodeName": "$c-worker"}}]}' ;;
+  *instance=relay-1\ *) echo '{"items": [{"spec": {"nodeName": "$c-worker"}}, {"spec": {"nodeName": "$c-worker2"}}]}' ;;
+esac
 EOF
 chmod +x "$tmp/bin/podman" "$tmp/bin/kubectl"
 
@@ -63,6 +69,27 @@ check "sockets lists the node's, then its KubeVoIP Pod's" test "$(cat "$tmp/out/
 check "sockets lists only the node's where no KubeVoIP Pod runs" test "$(cat "$tmp/out/sockets/$c-worker2-before.txt")" == \
   "$(printf '%s\n' "# node $c-worker2" "node socket of $c-worker2")"
 check "sockets reads the Pod's in its container's network namespace" grep -q "^exec $c-worker sh -c .*nsenter .* -n ss -uanpH.* sh c0$" "$tmp/podman.log"
+
+rc=0
+env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/podman.log" \
+  bash -c '. "$1" "$2" && grow 3 22023 a b a && placed relay-0 "$worker"' grow "$here/samehost.sh" "$tmp/out" >/dev/null 2>&1 || rc=$?
+check "grow and placed succeed" test "$rc" -eq 0
+check "grow gives replica i the i-th address" grep -qF '"replicas": 3, "media": {"end": 22023}, "network": {"replicaOverrides": '\
+'[{"replica":0,"externalAddress":"a"},{"replica":1,"externalAddress":"b"},{"replica":2,"externalAddress":"a"}]}' "$tmp/podman.log.kubectl"
+rc=0
+env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/podman.log" \
+  bash -c '. "$1" "$2" && placed relay-1 "$worker2"' placed "$here/samehost.sh" "$tmp/out" >/dev/null 2>&1 || rc=$?
+check "placed fails when a replica has Pods on two nodes" test "$rc" -ne 0
+
+# kubevoip is replaced by a stub that logs its call and stops the run.
+: >"$tmp/podman.log.kubectl"
+env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/podman.log" \
+  bash -c '. "$1" "$2" && ips=(a b) && kubevoip() { echo kubevoip >>"$FAKE_LOG.kubectl"; exit 0; } && hostnetwork' \
+  hostnetwork "$here/samehost.sh" "$tmp/out" >/dev/null 2>&1 || true
+privileged='pod-security.kubernetes.io/enforce=privileged pod-security.kubernetes.io/audit=privileged pod-security.kubernetes.io/warn=privileged'
+check "hostnetwork makes KubeVoIP's namespace privileged before the install" test \
+  "$(grep -E '(namespace|^kubevoip)' "$tmp/podman.log.kubectl" | sed 's/^.*--kubeconfig [^ ]* //')" == \
+  "$(printf '%s\n' "create namespace kubevoip" "label namespace kubevoip $privileged" kubevoip)"
 
 if ((fails)); then
   echo "samehost_test: $fails of $((fails + passes)) checks failed" >&2
