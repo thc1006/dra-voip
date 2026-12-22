@@ -349,7 +349,7 @@ func captureRecord(file string) (cr g0a.CaptureRecord, ok bool, err error) {
 
 // relayCaptures adds to r the capture on lo of each relay VM that the run
 // in dir captured, by the VM's tcpdump, and its health by call c on t,
-// timed as cp's tap saw it.
+// timed as cp's tap saw it; not ready when the tap shows no call.
 func relayCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g0a.Call) error {
 	kam, err := l.HostOf("kamailio")
 	if err != nil {
@@ -359,6 +359,11 @@ func relayCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c
 	udps, _, _ := capture.ReadUDP(pcap)
 	var p g0a.Point
 	p.Start, p.Connect, p.End, _ = g0a.CallTimes(udps, t, c)
+	// Without a call at the tap the call is taken to start with the run,
+	// before any capture listened, so no relay capture is ready.
+	if p.Start.IsZero() {
+		p.Start = r.Start
+	}
 	for _, vm := range l.Names() {
 		pcap, stderr, exit, record := relayFiles(dir, vm)
 		cr, ok, err := captureRecord(record)
@@ -382,9 +387,6 @@ func relayCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c
 			cp.LastPacketAt = &cr.LastWriteAt
 		}
 		r.Captures = append(r.Captures, *cp)
-		if p.Start.IsZero() {
-			continue
-		}
 		h := relayHealth(*cp, p)
 		r.CaptureHealth = append(r.CaptureHealth, h)
 		if !h.Whole() {
