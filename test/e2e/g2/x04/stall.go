@@ -20,6 +20,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -47,7 +48,7 @@ func Stalls(file string, end time.Time) ([]lab.Window, error) {
 	for n := 1; s.Scan(); n++ {
 		ns, err := strconv.ParseInt(s.Text(), 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("%s line %d: %w", file, n, err)
+			return nil, fmt.Errorf("%s line %d: %w", filepath.Base(file), n, err)
 		}
 		at := time.Unix(0, ns)
 		if !last.IsZero() && at.Sub(last) > stallGap {
@@ -59,7 +60,7 @@ func Stalls(file string, end time.Time) ([]lab.Window, error) {
 		return nil, err
 	}
 	if last.IsZero() {
-		return nil, fmt.Errorf("%s has no beat", file)
+		return nil, fmt.Errorf("%s has no beat", filepath.Base(file))
 	}
 	if end.Sub(last) > stallGap {
 		out = append(out, lab.Window{From: last, To: end})
