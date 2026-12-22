@@ -198,17 +198,23 @@ func (l *labRun) preflight(ctx context.Context, c g3.Case) error {
 }
 
 // look records what the run in dir ran on, from what hack/lab/g3.sh
-// record leaves in dir/record, also when ctx is canceled, and releases
-// the lab lock. A run that never held the lock has no lab of its own to
-// record: the lab may be another run's.
+// record leaves in dir/record, also when ctx is canceled or a step of
+// g3.sh failed, and releases the lab lock. A run that never held the
+// lock has no lab of its own to record: the lab may be another run's.
 func (l *labRun) look(ctx context.Context, r *g1.VariantRun, dir string) error {
 	defer l.unlock()
 	if l.lock == nil && l.dry == nil {
 		return errors.New("the run did not hold the lab lock")
 	}
-	if err := l.step(context.WithoutCancel(ctx), "hack/lab/g3.sh", "record", l.stage, dir); err != nil || l.dry != nil {
+	err := l.step(context.WithoutCancel(ctx), "hack/lab/g3.sh", "record", l.stage, dir)
+	if l.dry != nil {
 		return err
 	}
+	return errors.Join(err, l.readRecord(r, dir))
+}
+
+// readRecord records in r what hack/lab/g3.sh record left in dir/record.
+func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 	rec := filepath.Join(dir, "record")
 	if err := r.ReadCluster(rec); err != nil {
 		return err
