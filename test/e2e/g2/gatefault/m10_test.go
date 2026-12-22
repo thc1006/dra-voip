@@ -105,6 +105,13 @@ func TestM10(t *testing.T) {
 		{"sealed first", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].Kind, l.Journal[2].Kind = journal.Seal, journal.Reply }},
 		{"A's delete failed", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].Result = "error" }},
 		{"A's delete warned", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].Warning = true }},
+		// As in kind runs, A's offer has a request ID and its reply comes
+		// before the seal; only the delete's reply counts.
+		{"sealed after the offer's reply, before the delete's", "FAIL", "sealed before a1", func(l *Late) {
+			l.Gate[0].Payload = ng("k8", "command", "offer", "call-id", "a1", "dra-request-id", "r8")
+			l.Journal = []journal.Record{{Seq: 3, Kind: journal.Request, ID: "r8", CallID: "a1"}, {Seq: 4, Kind: journal.Reply, ID: "r8", CallID: "a1", Result: "ok"},
+				{Seq: 5, Kind: journal.Request, ID: "r9", CallID: "a1"}, {Seq: 6, Kind: journal.Seal}, {Seq: 7, Kind: journal.Reply, ID: "r9", CallID: "a1", Result: "ok"}}
+		}},
 		{"refused before the release", "FAIL", "after the release", func(l *Late) { l.Gate[3].At = t0.Add(2400 * time.Millisecond) }},
 		{"hit at the cutoff", "INVALID", "not in that order", func(l *Late) { l.Hold[0].at = l.Closed.at }},
 		{"drained first", "FAIL", "drained at", func(l *Late) { l.Drained = t0.Add(2550 * time.Millisecond) }},
@@ -141,38 +148,52 @@ func record(t *testing.T, dir, ua, of string, seconds int) {
 	}
 }
 
+// rewrite replaces the first from in file name with to.
+func rewrite(t *testing.T, name, from, to string) {
+	t.Helper()
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, []byte(from)) {
+		t.Fatalf("%s has no %q", name, from)
+	}
+	if err := os.WriteFile(name, bytes.Replace(b, []byte(from), []byte(to), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A kind run of M10's sigterm variant that passed, in testdata/m10 with
 // call A's recordings written by the test: every observation holds but
 // gatefault-image, which the test binary voids. Without ua-b's recording,
-// or with one of 30 s of A's 120 s, m10-held voids.
+// or with one of 30 s of A's 120 s, or without backend.pcap, m10-held
+// voids; a drain logged before X's refusal fails m10-barrier.
 func TestM10KindRun(t *testing.T) {
+	heard := func(dir string) { record(t, dir, "ua-a", "ua-b", 120); record(t, dir, "ua-b", "ua-a", 120) }
 	for _, tc := range []struct {
-		name string
-		mod  func(dir string)
-		held string
+		name          string
+		mod           func(dir string)
+		held, barrier string
 	}{
-		{"heard", func(dir string) { record(t, dir, "ua-a", "ua-b", 120); record(t, dir, "ua-b", "ua-a", 120) }, "m10-held holds"},
-		{"no recording of ua-b", func(dir string) { record(t, dir, "ua-a", "ua-b", 120) }, "m10-held void"},
-		{"short recording", func(dir string) { record(t, dir, "ua-a", "ua-b", 120); record(t, dir, "ua-b", "ua-a", 30) }, "m10-held void"},
+		{"heard", heard, "m10-held holds", "m10-barrier holds"},
+		{"no recording of ua-b", func(dir string) { record(t, dir, "ua-a", "ua-b", 120) }, "m10-held void", "m10-barrier holds"},
+		{"short recording", func(dir string) { record(t, dir, "ua-a", "ua-b", 120); record(t, dir, "ua-b", "ua-a", 30) }, "m10-held void", "m10-barrier holds"},
 		{"exact close after the release", func(dir string) {
-			record(t, dir, "ua-a", "ua-b", 120)
-			record(t, dir, "ua-b", "ua-a", 120)
+			heard(dir)
 			// The log's millisecond is in the hold; the record's own time,
 			// 24 µs after the release, is not.
-			name := filepath.Join(dir, "relay-R.log")
-			b, err := os.ReadFile(name)
-			if err != nil {
+			rewrite(t, filepath.Join(dir, "relay-R.log"), " waited=1.35µs\n", " waited=1.35µs at=2026-12-21T06:53:13.361500Z\n")
+		}, "m10-held void", "m10-barrier holds"},
+		{"no backend.pcap", func(dir string) {
+			heard(dir)
+			if err := os.Remove(filepath.Join(dir, "backend.pcap")); err != nil {
 				t.Fatal(err)
 			}
-			line := []byte(" waited=1.35µs\n")
-			if !bytes.Contains(b, line) {
-				t.Fatal("relay-R.log has no admission closed line to change")
-			}
-			b = bytes.Replace(b, line, []byte(" waited=1.35µs at=2026-12-21T06:53:13.361500Z\n"), 1)
-			if err := os.WriteFile(name, b, 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}, "m10-held void"},
+		}, "m10-held void", "m10-barrier holds"},
+		{"drained before the refusal", func(dir string) {
+			heard(dir)
+			rewrite(t, filepath.Join(dir, "relay-R.log"), "time=2026-12-21T06:55:31.726Z level=INFO msg=drained ", "time=2026-12-21T06:53:13.000Z level=INFO msg=drained ")
+		}, "m10-held holds", "m10-barrier fail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := kindRun(t, "m10")
@@ -181,7 +202,7 @@ func TestM10KindRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"gatefault-precondition holds", tc.held, "m10-refused holds", "m10-barrier holds", "gatefault-image void", "gatefault-leak holds"}
+			want := []string{"gatefault-precondition holds", tc.held, "m10-refused holds", tc.barrier, "gatefault-image void", "gatefault-leak holds"}
 			if got := kinds(obs); !slices.Equal(got, want) {
 				t.Errorf("observations %q, want %q", got, want)
 			}
