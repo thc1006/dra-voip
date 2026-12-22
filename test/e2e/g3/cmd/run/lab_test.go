@@ -296,10 +296,27 @@ func TestLabLookFailedRecord(t *testing.T) {
 		t.Error("look: no error, want g3.sh's")
 	}
 	if len(r.Cluster) == 0 {
-		t.Error("look kept no cluster")
+		t.Errorf("cluster %q, want record/cluster.json's", r.Cluster)
 	}
 	if !slices.ContainsFunc(r.Build.Images, func(im runjson.Image) bool { return im.Ref == "localhost/dra-voip/voip-controller@sha256:11" }) {
 		t.Errorf("images %+v, want voip-controller's", r.Build.Images)
+	}
+}
+
+// A record that g3.sh left without pods.json fails look, though g3.sh
+// record itself succeeded.
+func TestLabLookMissingRecord(t *testing.T) {
+	root, state, stage, dir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	labfake.WriteFiles(t, labBuild(t, state, stage))
+	labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(controllerPod) + "\nrm \"$r/pods.json\"\n"})
+	var r g1.VariantRun
+	t.Setenv("HOME", t.TempDir())
+	lock, err := labctl.Lock("g3run", state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&labRun{root: root, state: state, stage: stage, lock: lock}).look(t.Context(), &r, dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("look: %v, want %v", err, fs.ErrNotExist)
 	}
 }
 
@@ -361,7 +378,7 @@ func TestLabRecordG2(t *testing.T) {
 		fail      string // a kubectl call that fails
 		probeExit int    // after SIGTERM
 		sshFail   string // an ssh command that fails
-		badUID    bool   // two more RelayEpochs on worker-a have claim UIDs with ;id
+		badUID    bool   // three more RelayEpochs on worker-a have claim UIDs with ;id
 	}{
 		{"restarted", 1, "", 0, "", false},
 		{"failed read", 0, "get controlterms", 0, "", false},
@@ -376,6 +393,8 @@ func TestLabRecordG2(t *testing.T) {
 			epochs := `{"spec": {"node": "worker-a", "claimUID": "` + uid + `"}}, {"spec": {"node": "worker-b", "claimUID": "u2"}}`
 			if tc.badUID {
 				epochs += `, {"spec": {"node": "worker-a", "claimUID": "` + uid + `;id"}}, {"spec": {"node": "worker-a", "claimUID": "id;` + uid + `"}}`
+				// As long as a UID.
+				epochs += `, {"spec": {"node": "worker-a", "claimUID": "` + uid[:31] + `;id$("}}`
 			}
 			kubectl := "case \"$*\" in\n"
 			if tc.fail != "" {
