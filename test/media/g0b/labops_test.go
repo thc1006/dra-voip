@@ -228,6 +228,35 @@ func TestLabOpsPullsRecordedOutputs(t *testing.T) {
 	}
 }
 
+// A run of X01 pushes ua-d's play file to its VM and pulls its outputs.
+func TestLabOpsPushesFork(t *testing.T) {
+	f := newLabFake(t)
+	f.fs = newFSVMs(t)
+	o := labOps{testDeps(t, f)}
+	o.d.G2 = true
+	rc := RunContext{RunID: testRunID, Dir: prepared(t), Item: &Item{Item: baseline.Item{CaseID: "X01", Variant: "second"}}}
+	fc := g0a.Call{Caller: "ua-a", Callee: "ua-d", Duration: m01.Duration}
+	if err := g0a.LayOutUAs(rc.Dir, topology.G0b(), fc, 7, g0a.DefaultTone, "podman"); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.push(t.Context(), rc, m01); err != nil {
+		t.Fatal(err)
+	}
+	run := RunsDir + "/" + testRunID + "/ua-d/"
+	if _, err := os.Stat(f.fs.local("10.78.0.22", run+"in/tone.wav")); err != nil {
+		t.Errorf("ua-d's play file is not on ua-2: %v", err)
+	}
+	if err := os.WriteFile(f.fs.local("10.78.0.22", run+"out/stdout.log"), []byte("ringing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.pull(t.Context(), rc, m01); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "ua-d", "out", "stdout.log")); string(b) != "ringing\n" {
+		t.Errorf("ua-d's pulled stdout.log = %q, %v; want ringing", b, err)
+	}
+}
+
 func TestLabOpsG2Workload(t *testing.T) {
 	for _, admission := range []string{"Open", "Closed"} {
 		f := newLabFake(t)

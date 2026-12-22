@@ -174,6 +174,9 @@ func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	case it.CaseID == "crosstalk" && (it.Variant == "different-relay" || it.Variant == "same-relay"):
 		// Item.Topology routes same-relay's calls.
 		return setup{}, nil
+	case it.CaseID == "X01" && (it.Variant == "first" || it.Variant == "second"):
+		// fork adds the further branch's UA.
+		return setup{}, nil
 	case it.CaseID == "M20" && it.Variant == "wrong-advertised-ip":
 		// No RTP reaches the bridge: the marks show the capture ran.
 		return setup{advertise: g0a.WrongAdvertisedIP, marks: true, tool: "injector"}, nil
@@ -282,6 +285,25 @@ func uaNames(calls []g0a.Call) []string {
 	return names
 }
 
+// fork is the further branch of a run of it: X01's, to ua-d, which
+// answers in variant second. Other items have none.
+func (it *Item) fork() *g0a.Fork {
+	if it == nil || it.CaseID != "X01" {
+		return nil
+	}
+	return &g0a.Fork{To: "ua-d", ToAnswers: it.Variant == "second"}
+}
+
+// uas are the UAs of a run of it with call c: those of its calls and the
+// fork's.
+func (it *Item) uas(c g0a.Call) []string {
+	names := uaNames(it.calls(c))
+	if f := it.fork(); f != nil {
+		names = append(names, f.To)
+	}
+	return names
+}
+
 // callArgs returns pjsua's argv of each UA of the calls of a run of it
 // with call c on t, by name: setup su changes c's alone.
 func callArgs(t topology.Topology, it *Item, c g0a.Call, su setup) (map[string][]string, error) {
@@ -295,6 +317,13 @@ func callArgs(t topology.Topology, it *Item, c g0a.Call, su setup) (map[string][
 			return nil, err
 		}
 		args[call.Caller], args[call.Callee] = caller, callee
+	}
+	if f := it.fork(); f != nil {
+		callee, to, err := g0a.ForkArgs(t, c, *f)
+		if err != nil {
+			return nil, err
+		}
+		args[c.Callee], args[f.To] = append(callee, jbArgs...), append(to, jbArgs...)
 	}
 	return args, nil
 }

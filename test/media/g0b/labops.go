@@ -275,7 +275,7 @@ func (o labOps) kubectl(ctx context.Context, stdin []byte, args ...string) ([]by
 
 func (o labOps) push(ctx context.Context, rc RunContext, c g0a.Call) error {
 	if o.d.G2 {
-		_, err := PushUAInputs(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, rc.Item.calls(c)...)
+		_, err := pushUAs(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, rc.Item.uas(c))
 		return err
 	}
 	_, err := PushRunDir(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, rc.Item.calls(c)...)
@@ -826,6 +826,10 @@ func uaRuns(t topology.Topology, rc RunContext, c g0a.Call) ([]uaRun, error) {
 		callees = append(callees, uaRun{name: call.Callee, spec: UASpec(t, ee, rc.RunID, args[call.Callee]), stop: StopUA})
 		callers = append(callers, uaRun{name: call.Caller, spec: UASpec(t, er, rc.RunID, args[call.Caller]), stop: StopUA})
 	}
+	if f := rc.Item.fork(); f != nil {
+		to, _ := t.UA(f.To)
+		callees = append(callees, uaRun{name: f.To, spec: UASpec(t, to, rc.RunID, args[f.To]), stop: StopUA})
+	}
 	if len(callers) > 1 {
 		callers[1].after = time.Duration(rc.Item.Seed%501) * time.Millisecond
 	}
@@ -855,7 +859,7 @@ func startUA(ctx context.Context, rt *containers.Runtime, dir string, ua uaRun, 
 }
 
 func (o labOps) pull(ctx context.Context, rc RunContext, c g0a.Call) error {
-	_, err := PullOutputs(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, rc.Item.calls(c)...)
+	_, err := pullUAs(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, rc.Item.uas(c))
 	return err
 }
 
