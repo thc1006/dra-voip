@@ -17,7 +17,9 @@ limitations under the License.
 package g2
 
 import (
+	"encoding/json"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -27,7 +29,8 @@ import (
 )
 
 // throughRun returns an NG03 run that holds: the offer and the delete
-// of call k1 journaled with ok replies, and backend-relay counted them.
+// of call k1 answered ok to the sender and journaled with ok replies,
+// and backend-relay counted them.
 func throughRun() Through {
 	a := accessRun()
 	ts := a.Tables["worker-a"]
@@ -37,9 +40,10 @@ func throughRun() Through {
 	ts[installed].Counters["backend-relay"] = NftCounter{Handle: 10}
 	ts[tested].Counters["backend-relay"] = NftCounter{Handle: 10, Packets: 6}
 	a.Tables["worker-a"] = ts
-	return Through{Access: a, CallID: "k1", OfferID: "r1", DeleteID: "r2", Records: []journal.Record{
-		{Seq: 1, Kind: journal.Request, ID: "r1", CallID: "k1"}, {Seq: 2, Kind: journal.Reply, ID: "r1", CallID: "k1", Result: "ok"},
-		{Seq: 3, Kind: journal.Request, ID: "r2", CallID: "k1"}, {Seq: 4, Kind: journal.Reply, ID: "r2", CallID: "k1", Result: "ok"}}}
+	return Through{Access: a, CallID: "k1", OfferID: "r1", DeleteID: "r2",
+		Replies: map[string][]byte{"offer": []byte("c1 d6:result2:oke"), "delete": []byte("c2 d6:result2:oke")}, Records: []journal.Record{
+			{Seq: 1, Kind: journal.Request, ID: "r1", CallID: "k1"}, {Seq: 2, Kind: journal.Reply, ID: "r1", CallID: "k1", Result: "ok"},
+			{Seq: 3, Kind: journal.Request, ID: "r2", CallID: "k1"}, {Seq: 4, Kind: journal.Reply, ID: "r2", CallID: "k1", Result: "ok"}}}
 }
 
 func TestThroughGate(t *testing.T) {
@@ -51,6 +55,9 @@ func TestThroughGate(t *testing.T) {
 		{"as it should", func(*Through) {}, "holds"},
 		{"not sent", func(t *Through) { t.Unsent, t.Records = "no ngsend in the stage", nil }, "void"},
 		{"no journal", func(t *Through) { t.Records = nil }, "fail"},
+		{"no reply to the delete", func(t *Through) { t.Replies["delete"] = nil }, "fail"},
+		{"the offer refused", func(t *Through) { t.Replies["offer"] = []byte("c1 d12:error-reason7:refused6:result5:errore") }, "fail"},
+		{"an ok reply cut short", func(t *Through) { t.Replies["offer"] = []byte("c1 d6:result2:ok") }, "fail"},
 		{"delete not journaled", func(t *Through) { t.Records = t.Records[:2] }, "fail"},
 		{"delete refused", func(t *Through) { t.Records[3].Result = "error" }, "fail"},
 		{"reply of another request", func(t *Through) { t.Records[1].ID = "r9" }, "fail"},
@@ -78,6 +85,7 @@ func TestNG03(t *testing.T) {
 		{"as it should", func(*Through) {}, []runjson.JudgmentResult{"holds", "holds"}},
 		{"no ngsend in the stage", func(t *Through) { t.Unsent, t.Records = "no ngsend in the stage", nil }, []runjson.JudgmentResult{"holds", "void"}},
 		{"delete refused", func(t *Through) { t.Records[3].Result = "error" }, []runjson.JudgmentResult{"holds", "fail"}},
+		{"no reply to the sender's offer", func(t *Through) { t.Replies["offer"] = nil }, []runjson.JudgmentResult{"holds", "fail"}},
 		{"connected as nobody", func(t *Through) { t.Connects["nobody"] = "connected c1 d6:result4:ponge" }, []runjson.JudgmentResult{"fail", "holds"}},
 	} {
 		th := throughRun()
@@ -90,6 +98,14 @@ func TestNG03(t *testing.T) {
 		files["ng03-unsent.txt"] = th.Unsent + "\n"
 		dir := writeFiles(t, files)
 		if th.Unsent == "" {
+			var sent []byte
+			for _, n := range []string{"offer", "delete"} {
+				r, _ := json.Marshal(map[string]any{"name": n, "reply": th.Replies[n]})
+				sent = append(append(sent, r...), '\n')
+			}
+			if err := os.WriteFile(filepath.Join(dir, "ngsend.jsonl"), sent, 0o644); err != nil {
+				t.Fatal(err)
+			}
 			j, err := journal.Create(filepath.Join(dir, "ng.journal"), 1<<16)
 			if err != nil {
 				t.Fatal(err)

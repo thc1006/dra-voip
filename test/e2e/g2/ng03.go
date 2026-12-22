@@ -29,24 +29,31 @@ import (
 // Through is what NG03's run left beyond M18's worker rules: an offer
 // for call CallID with request ID OfferID and its delete with DeleteID,
 // sent to relay-1's gate from Kamailio's address with the access rules in
-// place, Unsent why the sender did not send both, if it did not, and
+// place, Unsent why the sender did not send both, if it did not,
+// Replies the sender's reply to each, by name ("offer", "delete"), and
 // Records the gate's journal after the delete.
 type Through struct {
 	Access
 	CallID, OfferID, DeleteID string
 	Unsent                    string
+	Replies                   map[string][]byte
 	Records                   []journal.Record
 }
 
-// ThroughGate judges ng03-through-gate: the gate journaled the offer and
-// the delete, each with RTPengine's ok reply, and the relays' user
-// reached RTPengine's backend, as backend-relay counted. A sender that
-// could not send voids it.
+// ThroughGate judges ng03-through-gate: the sender got an ok reply to
+// the offer and to the delete, the gate journaled each with RTPengine's
+// ok reply, and the relays' user reached RTPengine's backend, as
+// backend-relay counted. A sender that could not send voids it.
 func ThroughGate(t Through) g1.Observation {
 	if t.Unsent != "" {
 		return g1.NewObservation("ng03-through-gate", nil, []string{"the offer and the delete were not sent: " + t.Unsent})
 	}
 	var fails []string
+	for _, name := range []string{"offer", "delete"} {
+		if r := t.Replies[name]; ngDict(r)["result"] != "ok" {
+			fails = append(fails, fmt.Sprintf("the sender got %q to the %s, not an ok reply", r, name))
+		}
+	}
 	for _, id := range []string{t.OfferID, t.DeleteID} {
 		i := slices.IndexFunc(t.Records, func(r journal.Record) bool {
 			return r.Kind == journal.Request && r.ID == id && r.CallID == t.CallID
@@ -87,6 +94,9 @@ func NG03(dir string) ([]g1.Observation, error) {
 	}
 	// Nothing sent leaves no journal to read.
 	if t.Unsent = text["ng03-unsent"]; t.Unsent == "" {
+		if t.Replies, err = readReplies(dir); err != nil {
+			return nil, err
+		}
 		if t.Records, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
 			return nil, err
 		}
