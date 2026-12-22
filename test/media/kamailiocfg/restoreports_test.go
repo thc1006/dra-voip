@@ -104,10 +104,29 @@ func (r *rtpengine) log(t *testing.T) string {
 	return string(log)
 }
 
-// commands returns how many requests with command cmd r has logged.
+// commands returns how many requests with command cmd r has logged. It
+// sends r a list command from a port of its own and reads the log until
+// that command is in it, so that each command r answered before is
+// counted. RTPengine answers a cookie it has seen from its cache and logs
+// it only as a duplicate, so the cookie is new.
 func (r *rtpengine) commands(t *testing.T, cmd string) int {
 	t.Helper()
-	return strings.Count(r.log(t), "Received command '"+cmd+"'")
+	c, err := net.Dial("udp4", netip.AddrPortFrom(r.IP, r.NGPort).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	list := "Received command 'list' from " + c.LocalAddr().String()
+	req := fmt.Sprintf("%d d7:command4:liste", time.Now().UnixNano())
+	var log string
+	if !eventually(func() bool {
+		_, _ = c.Write([]byte(req))
+		log = r.log(t)
+		return strings.Contains(log, list)
+	}) {
+		t.Fatalf("RTPengine logged no %q:\n%s", list, log)
+	}
+	return strings.Count(log, "Received command '"+cmd+"'")
 }
 
 // A re-INVITE the callee rejects leaves the relay with the sockets of the
