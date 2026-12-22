@@ -209,7 +209,7 @@ func TestTimePattern(t *testing.T) {
 }
 
 // A plain string refuses each character of categories Cc, Cf, Zl and Zp;
-// Text takes line feeds and tabs.
+// Text, such as a relay's argv, takes line feeds and tabs.
 func TestControlCharacters(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
 		{"CR", func(r *Run) { r.Build.Tools.Tcpdump += "\r" }, "build.tools.tcpdump", "U+000D"},
@@ -223,6 +223,10 @@ func TestControlCharacters(t *testing.T) {
 		{"key", func(r *Run) { r.Kamailio.Modparams["tm.fr_timer\r"] = "1" }, "kamailio.modparams", "U+000D"},
 		{"stderr LF and tab", func(r *Run) { r.Captures[0].Stderr += "\tx\n" }, "", ""},
 		{"stderr CR", func(r *Run) { r.Captures[0].Stderr += "\r\n" }, "captures[0].stderr", "U+000D"},
+		{"relay argv LF and tab", func(r *Run) { r.Relays[0].Argv = append(r.Relays[0].Argv, "a\n\tb\n") }, "", ""},
+		{"relay argv CR", func(r *Run) { r.Relays[0].Argv = append(r.Relays[0].Argv, "a\r\n") }, "relays[0].argv[4]", "U+000D"},
+		{"relay argv right-to-left override", func(r *Run) { r.Relays[0].Argv[0] += "\u202e" }, "relays[0].argv[0]", "U+202E"},
+		{"UA argv LF", func(r *Run) { r.UAs[0].Argv = append(r.UAs[0].Argv, "a\n") }, "uas[0].argv[5]", "U+000A"},
 	})
 }
 

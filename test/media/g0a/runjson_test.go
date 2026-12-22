@@ -117,7 +117,7 @@ func TestRunJSONRelaysOutside(t *testing.T) {
 	var want []runjson.Process
 	for _, name := range []string{"relay-1", "relay-2"} {
 		outside = append(outside, Container{Name: name, Image: "sha256:" + fakeID(RTPengineImage), Argv: argv})
-		want = append(want, runjson.Process{Name: runjson.Name(name), Host: "g0a-host", Image: runjson.ImageID("sha256:" + fakeID(RTPengineImage)), Argv: argv})
+		want = append(want, runjson.Process{Name: runjson.Name(name), Host: "g0a-host", Image: runjson.ImageID("sha256:" + fakeID(RTPengineImage)), Argv: runjson.Texts(argv)})
 	}
 	r, dir := smokeRunIn(t, func(_ string, in *EvidenceInput) {
 		in.Session.Setup.Containers = s.Setup.Containers
@@ -138,17 +138,32 @@ func TestRunJSONRelaysOutside(t *testing.T) {
 
 // A relay outside whose image the run did not build is recorded with that
 // image's pinned reference, its repo digest and its tag as the version.
+// Its argv is KubeVoIP's: a script of several lines given to sh -ec.
 func TestRunJSONRelayImagePulled(t *testing.T) {
 	const ref = "ghcr.io/kubevoip/kubevoip-rtpengine:v0.5.0@sha256:24c144dab013d1a1c0b5ed663391a7d4b0042c5383bb833ad52ddd97f1897a8e"
 	id := "sha256:" + fakeID("kubevoip-rtpengine")
+	script := "test -n \"$advertised\"\nexec rtpengine --foreground \\\n\t--interface=\"$POD_IP!$advertised\" --listen-ng=0.0.0.0:2223\n"
 	r, dir := smokeRunIn(t, func(_ string, in *EvidenceInput) {
 		in.Session.Setup.Containers = slices.DeleteFunc(in.Session.Setup.Containers, func(c Container) bool { return c.Name == "dravoip-g0a-relay-1" })
 		in.Topology.RelaysOutside = true
-		in.RelaysOutside = []Container{{Name: "relay-1", Image: id, Argv: []string{"rtpengine"}}}
+		in.RelaysOutside = []Container{{Name: "relay-1", Image: id, Argv: []string{"sh", "-ec", script}}}
 		in.RelayImages = []Image{{Name: "kubevoip-rtpengine", Ref: ref, ID: id}}
 	})
 	if err := WriteRunJSON(dir, r); err != nil {
 		t.Fatalf("WriteRunJSON: %v", err)
+	}
+	f, err := os.Open(filepath.Join(dir, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	got, err := runjson.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(got.Relays, func(p runjson.Process) bool { return p.Name == "relay-1" })
+	if i < 0 || !reflect.DeepEqual(got.Relays[i].Argv, []runjson.Text{"sh", "-ec", runjson.Text(script)}) {
+		t.Errorf("relays %+v, want relay-1 with sh -ec and the script", got.Relays)
 	}
 	want := runjson.Image{Name: "kubevoip-rtpengine", Ref: ref, ID: runjson.ImageID(id),
 		RepoDigest: "ghcr.io/kubevoip/kubevoip-rtpengine@sha256:24c144dab013d1a1c0b5ed663391a7d4b0042c5383bb833ad52ddd97f1897a8e",

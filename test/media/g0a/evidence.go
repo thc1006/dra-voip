@@ -122,7 +122,7 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 		name := strings.TrimPrefix(c.Name, prefix)
 		if slices.ContainsFunc(in.Topology.Relays, func(r topology.Relay) bool { return r.Name == name }) {
 			r.Relays = append(r.Relays, runjson.Process{Name: runjson.Name(name), Host: runjson.Name(hostRole()),
-				Image: runjson.ImageID(c.Image), Argv: c.Argv})
+				Image: runjson.ImageID(c.Image), Argv: runjson.Texts(c.Argv)})
 		}
 	}
 	s := in.Session.Setup
