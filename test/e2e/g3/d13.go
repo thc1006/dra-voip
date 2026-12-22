@@ -175,7 +175,8 @@ func D13(dir string) ([]g1.Observation, error) {
 // AfterJoin and AfterReconnect are the record then, and RecordC and
 // RecordOld the event records of dra-voip-node on worker-c and on the old
 // machine, whose log is OldLog. Transfer is the output of the transfer
-// before and after relay-1's Pod went, and Applied, Quarantines and
+// before and after relay-1's Pod went, the first only if RelayBefore,
+// relay-1's Pod still there after the fence. Applied, Quarantines and
 // Slices are the record as applied, the BlockQuarantines at the end and
 // the versions of the slices a watch got, Whole when it ran throughout.
 type Rejoined struct {
@@ -192,6 +193,7 @@ type Rejoined struct {
 	AfterJoin, AfterReconnect v1alpha1.EndpointOwnership
 	RecordC, RecordOld        []events.Event
 	OldLog                    string
+	RelayBefore               bool
 	Transfer                  [2]string
 	Applied                   v1alpha1.EndpointOwnership
 	Quarantines               []v1alpha1.BlockQuarantine
@@ -317,6 +319,8 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 func Transferred(r Rejoined) g1.Observation {
 	var fails, voids []string
 	switch before := r.Transfer[0]; {
+	case !r.RelayBefore:
+		voids = append(voids, "relay-1's Pod was gone before the first transfer")
 	case strings.HasPrefix(before, "transferred "):
 		fails = append(fails, "the transfer was accepted while relay-1's Pod was there")
 	case !strings.Contains(before, "Pods still use the claims of node worker-a"):
@@ -417,6 +421,11 @@ func readRejoined(dir string) (Rejoined, error) {
 		return r, err
 	}
 	r.OldBack = len(bytes.TrimSpace(b)) > 0
+	// Empty too when relay-1's Pod was gone after the fence.
+	if b, err = os.ReadFile(filepath.Join(dir, "relay-1-before.json")); err != nil {
+		return r, err
+	}
+	r.RelayBefore = len(bytes.TrimSpace(b)) > 0
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	r.Whole = err == nil
 	if b, err = os.ReadFile(filepath.Join(dir, "node-c.log")); err != nil {

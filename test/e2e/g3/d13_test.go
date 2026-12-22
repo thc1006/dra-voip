@@ -295,6 +295,7 @@ func TestD13Transfer(t *testing.T) {
 	quarantined := []v1alpha1.BlockQuarantine{bq("q1", "worker-a", "b1", "TransferInit"), bq("q2", "worker-a", "b2", "TransferInit")}
 	for _, tt := range []struct {
 		name        string
+		gone        bool
 		transfer    [2]string
 		quarantines []v1alpha1.BlockQuarantine
 		slices      []Seen[resourceapi.ResourceSlice]
@@ -304,6 +305,7 @@ func TestD13Transfer(t *testing.T) {
 		{name: "no transfer-after step", transfer: [2]string{refused, accepted}, quarantines: quarantined, slices: []Seen[resourceapi.ResourceSlice]{published(21 * time.Minute)}, want: "void"},
 		{name: "refused for another reason", transfer: [2]string{"dra-voip-plan: no record voip.10.78.0.11\n", accepted}, quarantines: quarantined, want: "void"},
 		{name: "accepted before relay-1's Pod went", transfer: [2]string{accepted, accepted}, quarantines: quarantined, want: "fail"},
+		{name: "relay-1's Pod gone before the first transfer", gone: true, transfer: [2]string{accepted, accepted}, quarantines: quarantined, want: "void"},
 		{name: "refused after", transfer: [2]string{refused, "dra-voip-plan: the fencing ref is used\n"}, quarantines: quarantined, want: "fail"},
 		{name: "a block not quarantined", transfer: [2]string{refused, accepted}, quarantines: quarantined[:1], want: "fail"},
 		{name: "published untainted after", transfer: [2]string{refused, accepted}, quarantines: quarantined, slices: []Seen[resourceapi.ResourceSlice]{published(21 * time.Minute)}, want: "fail"},
@@ -317,7 +319,7 @@ func TestD13Transfer(t *testing.T) {
 				r.Steps["transfer-after"] = t0.Add(20 * time.Minute)
 			}
 			r.Applied.Spec.Blocks = []v1alpha1.BlockEntry{{Name: "b1"}, {Name: "b2"}}
-			r.Transfer, r.Quarantines, r.Slices = tt.transfer, tt.quarantines, tt.slices
+			r.Transfer, r.Quarantines, r.Slices, r.RelayBefore = tt.transfer, tt.quarantines, tt.slices, !tt.gone
 			if got := Transferred(r); got.Result != tt.want {
 				t.Errorf("Transferred() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}
@@ -393,7 +395,7 @@ func TestD13LabKinds(t *testing.T) {
 		edit(t, dir, name, string(b))
 	}
 	for name, s := range map[string]string{"variant": "node-kept\n", "transfer-before.txt": "x\n", "transfer-after.txt": "x\n",
-		"marks.tsv": "join\t1797588120\n", "old-node-pod.json": "{}\n", "watch-whole": "-", "node-c.log": "-\n", "old-node-1.log": "-\n",
+		"marks.tsv": "join\t1797588120\n", "old-node-pod.json": "{}\n", "relay-1-before.json": "{}\n", "watch-whole": "-", "node-c.log": "-\n", "old-node-1.log": "-\n",
 		"slices-watch.json": string(seenFile(t, []Seen[resourceapi.ResourceSlice]{published(time.Minute)})),
 		"nodes-watch.json":  string(seenFile(t, r.Nodes)), "pods-watch.json": string(seenFile(t, []Seen[corev1.Pod]{got(0, r.OldPod)}))} {
 		edit(t, dir, name, s)
