@@ -368,9 +368,9 @@ esac
 // Kamailio's container, the API and each worker that answers: here
 // cp and worker-a, whose Node has worker-c's address, and not worker-b.
 // It stops kubelet only after its last API read. A failed read, probe,
-// journal read, state.db copy or Node address fails the record after the
-// other reads, as does a RelayEpoch whose claim UID is not a UID, whose
-// journal it does not read.
+// journal read, state.db copy or Node address, or an empty address,
+// fails the record after the other reads, as does a RelayEpoch whose
+// claim UID is not a UID, whose journal it does not read.
 func TestLabRecordG2(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -379,14 +379,16 @@ func TestLabRecordG2(t *testing.T) {
 		probeExit int    // after SIGTERM
 		sshFail   string // an ssh command that fails
 		badUID    bool   // three more RelayEpochs on worker-a have claim UIDs with ;id
+		cpNoIP    bool   // cp's Node has no InternalIP
 	}{
-		{"restarted", 1, "", 0, "", false},
-		{"failed read", 0, "get controlterms", 0, "", false},
-		{"failed probe", 0, "", 1, "", false},
-		{"failed journal read", 0, "", 0, "ng.journal", false},
-		{"failed state.db copy", 0, "", 0, "cat /var/lib/dra-voip/state.db", false},
-		{"claim UID not a UID", 0, "", 0, "", true},
-		{"no address of cp", 0, "get node cp -o jsonpath", 0, "", false},
+		{"restarted", 1, "", 0, "", false, false},
+		{"failed read", 0, "get controlterms", 0, "", false, false},
+		{"failed probe", 0, "", 1, "", false, false},
+		{"failed journal read", 0, "", 0, "ng.journal", false, false},
+		{"failed state.db copy", 0, "", 0, "cat /var/lib/dra-voip/state.db", false, false},
+		{"claim UID not a UID", 0, "", 0, "", true, false},
+		{"no address of cp", 0, "get node cp -o jsonpath", 0, "", false, false},
+		{"empty address of cp", 0, "", 0, "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const uid = "0f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162"
@@ -399,6 +401,9 @@ func TestLabRecordG2(t *testing.T) {
 			kubectl := "case \"$*\" in\n"
 			if tc.fail != "" {
 				kubectl += `*"` + tc.fail + `"*) exit 1 ;;` + "\n"
+			}
+			if tc.cpNoIP {
+				kubectl += `*"get node cp -o jsonpath"*) ;;` + "\n"
 			}
 			kubectl += `*"get node cp -o jsonpath"*) echo 10.78.0.10 ;;
 *"get node worker-a -o jsonpath"*) echo 10.78.0.13 ;;
@@ -425,8 +430,9 @@ esac
 			bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 			sum := fmt.Sprintf("%x", sha256.Sum256([]byte("db")))
 			// sleep waits for the probes that start: cp's needs its address.
+			noCP := tc.fail == "get node cp -o jsonpath" || tc.cpNoIP
 			started := 2
-			if tc.fail == "get node cp -o jsonpath" {
+			if noCP {
 				started = 1
 			}
 			sshFail := ""
@@ -453,7 +459,7 @@ esac
 			cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "record", stage, out)
 			cmd.Env = append(os.Environ(), env...)
 			b, err := cmd.CombinedOutput()
-			if failed := tc.fail != "" || tc.probeExit != 0 || tc.sshFail != "" || tc.badUID; (err != nil) != failed {
+			if failed := tc.fail != "" || tc.probeExit != 0 || tc.sshFail != "" || tc.badUID || tc.cpNoIP; (err != nil) != failed {
 				t.Errorf("g3.sh record: %v, want an error %v\n%s", err, failed, b)
 			}
 			g2 := filepath.Join(out, "record", "g2")
@@ -478,7 +484,7 @@ esac
 			}
 			probes := []string{"probe 10.78.0.10 9500 2000 " + filepath.Join(g2, "clock", "probe-cp.txt"),
 				"probe 10.78.0.13 9500 2000 " + filepath.Join(g2, "clock", "probe-worker-a.txt")}
-			if tc.fail == "get node cp -o jsonpath" {
+			if noCP {
 				delete(want, "clock/probe-cp.txt")
 				probes = probes[1:]
 			}

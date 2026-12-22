@@ -112,7 +112,12 @@ record_cluster() {
 }
 
 # node_ip prints Node $1's lab-mgmt address, worker-c's for worker-a after D13.
-node_ip() { k get node "$1" -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}'; }
+node_ip() {
+  local ip
+  ip=$(k get node "$1" -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}') || return
+  [[ -n $ip ]] || { log "Node $1 has no InternalIP address"; return 1; }
+  echo "$ip"
+}
 
 # node_pod prints the name of dra-voip-node's Pod on node $1.
 node_pod() { k get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" -o name; }
