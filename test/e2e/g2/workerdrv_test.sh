@@ -516,9 +516,10 @@ if [[ -z ${STAGE:-} ]]; then
   echo "$! ${f[19]} sleep" >"$out/victim.txt"
   kill_listed worker-x victim.txt sleep kill.json
   cut -d ' ' -f 22 /proc/self/stat >"$out/later.txt"
-  # A holder that listens and one only bound, on ports likely free. Each
-  # waits up to 30 s: a gate under load has delayed perl's start past 10 s.
-  port=$((30000 + RANDOM % 20000))
+  # A holder that listens and one only bound, on ports below 32768, where
+  # Linux's ports for outgoing connections start by default. Each waits up
+  # to 30 s: a gate under load has delayed perl's start past 10 s.
+  port=$((20000 + RANDOM % 10000))
   hold worker-x listen "$port" hold-listen.log
   hold worker-x bound $((port + 1)) hold-bound.log
   for _ in {1..300}; do
