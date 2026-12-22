@@ -498,17 +498,23 @@ func DriverLayer(kind string, c Cut) g1.Observation {
 			return g1.Observation{Kind: kind, Result: "holds", Reasons: []runjson.Reason{runjson.Reason(fmt.Sprintf("declared-limit/%s: "+
 				"dra-voip-node was evicted by the out-of-service taint: its Pod was deleted at %s, before any Prepare of f02-target", kind, at))}}
 		}
-		voids = append(voids, "no deletion of dra-voip-node's Pod on worker-a before f02-target's first Prepare was seen")
+		voids = append(voids, "no deletion of dra-voip-node's Pod on worker-a by taint eviction before f02-target's first Prepare was seen")
 	}
 	return g1.NewObservation(kind, fails, voids)
 }
 
 // nodePodGone returns when the watch saw dra-voip-node's Pod on relay-a's
-// node deleted, if no Prepare of f02-target came before; else zero.
+// node deleted by taint eviction (DeletionByTaintManager), if no Prepare
+// of f02-target came before; else zero.
 func (c Cut) nodePodGone() time.Time {
 	node, _ := block(c.Claim)
 	for _, p := range c.NodePods {
 		if p.Type != "DELETED" || p.Object.Spec.NodeName != node || p.Object.Labels["app.kubernetes.io/name"] != "dra-voip-node" {
+			continue
+		}
+		if !slices.ContainsFunc(p.Object.Status.Conditions, func(pc corev1.PodCondition) bool {
+			return pc.Type == corev1.DisruptionTarget && pc.Reason == "DeletionByTaintManager"
+		}) {
 			continue
 		}
 		for _, e := range c.Record {
