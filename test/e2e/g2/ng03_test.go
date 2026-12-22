@@ -88,6 +88,9 @@ func TestNG03(t *testing.T) {
 		{"no reply to the sender's offer", func(t *Through) { t.Replies["offer"] = nil }, []runjson.JudgmentResult{"holds", "fail"}},
 		{"the offer's reply journaled first", func(t *Through) { t.Records[0], t.Records[1] = t.Records[1], t.Records[0] }, []runjson.JudgmentResult{"holds", "fail"}},
 		{"the delete journaled as a reply", func(t *Through) { t.Records[2].Kind, t.Records[2].Result = journal.Reply, "ok" }, []runjson.JudgmentResult{"holds", "fail"}},
+		{"one packet to the backend", func(t *Through) {
+			t.Tables["worker-a"][tested].Counters["backend-relay"] = NftCounter{Handle: 10, Packets: 1}
+		}, []runjson.JudgmentResult{"holds", "holds"}},
 		{"connected as nobody", func(t *Through) { t.Connects["nobody"] = "connected c1 d6:result4:ponge" }, []runjson.JudgmentResult{"fail", "holds"}},
 	} {
 		th := throughRun()
