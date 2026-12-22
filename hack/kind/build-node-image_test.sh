@@ -157,7 +157,7 @@ run() {
   mkdir "$tmp/log" "$tmp/tmpdir"
   rc=0
   SCRIPT=$script FAKE_LOG=$tmp/log TMPDIR=$tmp/tmpdir PATH=$tmp/bin:$PATH \
-    bash "$tmp/driver.sh" "$tmp/out" >/dev/null 2>"$tmp/err" || rc=$?
+    bash "$tmp/driver.sh" "${1:-$tmp/out}" >/dev/null 2>"$tmp/err" || rc=$?
   err=$(<"$tmp/err")
 }
 check() { # NAME COMMAND...
@@ -292,6 +292,8 @@ check "two builds at once leave the host one build's record and archive" \
   test "$(jq -r .archiveSHA256 "$host/node-image.json")" == "$(sha256sum <"$host/$archive" | cut -d' ' -f1)"
 check "the second of two builds at once links the host's pair" \
   test "$tmp/b2/out/node-image.json" -ef "$host/node-image.json" -a "$tmp/b2/out/$archive" -ef "$host/$archive"
+check "the first of two builds at once keeps one build's record and archive" \
+  test "$(jq -r .archiveSHA256 "$tmp/b1/out/node-image.json")" == "$(sha256sum <"$tmp/b1/out/$archive" | cut -d' ' -f1)"
 # A run for an existing tag links the host's record only under its lock,
 # here held by another process: a run forked from this shell would hold it too.
 (
@@ -321,6 +323,8 @@ FAKE_SUMS=1 RUNNER_TEMP=$tmp/runner run
 check "CI build succeeds" test "$rc" -eq 0
 check "CI build keeps its record in RUNNER_TEMP" test "$tmp/out/node-image.json" -ef "$tmp/runner/dra-voip/kind-node/v1.38.0/node-image.json"
 check "CI build keeps nothing in XDG_CACHE_HOME" test ! -e "$tmp/cache"
+FAKE_SUMS=1 run "$host"
+check "build into the host's directory succeeds" test "$rc" -eq 0
 
 FAKE_SUMS=1 FAKE_FAIL=build run
 refused "failed build" "kind build failed"
