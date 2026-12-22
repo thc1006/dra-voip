@@ -27,7 +27,8 @@
 # block to relay-1's record, and once it is Available relay-3 takes it.
 # After call A, ua-a calls ua-b for 15 s, at most four times, until
 # relay-3 carries a call. OUT gets what m04 judge reads, verdict.txt and
-# run.json. STAGE is g2stage.sh's.
+# run.json. STAGE is g2stage.sh's. A run that stops early waits
+# M04_STOP_SECONDS, 150 unless set, for call A to stop, then kills it.
 # The times of OUT's samples are this host's and the events' the VMs'.
 # Exit status: 0 when the run passed, 1 when it did not, 2 for a usage
 # error, 75 when the lab is locked or remote jobs did not drain.
@@ -41,9 +42,13 @@ set -o errexit -o nounset -o pipefail
   echo "usage: m04lab.sh STAGE OUT" >&2
   exit 2
 }
-seed=${DEMO_SEED:-$(date +%s)}
+seed=${DEMO_SEED:-$(date +%s)} stop=${M04_STOP_SECONDS:-150}
 [[ $seed =~ ^[1-9][0-9]*$ ]] || {
   echo "m04lab.sh: DEMO_SEED $seed is not a positive integer" >&2
+  exit 2
+}
+[[ $stop =~ ^[1-9][0-9]*$ ]] || {
+  echo "m04lab.sh: M04_STOP_SECONDS $stop is not a positive integer" >&2
   exit 2
 }
 stage=$(realpath -e "$1") out=$2
@@ -131,7 +136,15 @@ finish() {
   if [[ -n ${call_a:-} ]]; then
     kill -- -"$call_a" 2>/dev/null || true
     wait "$call_a" || true
-    while kill -0 -- -"$call_a" 2>/dev/null; do sleep 0.2; done
+    local end=$((SECONDS + stop))
+    while kill -0 -- -"$call_a" 2>/dev/null; do
+      ((SECONDS < end)) || {
+        log "call A did not stop in $stop s; killed"
+        kill -KILL -- -"$call_a" 2>/dev/null || true
+        break
+      }
+      sleep 0.2
+    done
   fi
   [[ -z ${quiet:-} ]] || rm -f ~/dra-voip-remote/QUIET
   [[ -n ${collected:-} ]] || evidence || true
