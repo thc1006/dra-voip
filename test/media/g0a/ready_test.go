@@ -52,9 +52,20 @@ func TestWaitLog(t *testing.T) {
 		for i := range 30 {
 			fmt.Fprintf(&log, "line %d\n", i)
 		}
-		f = newFake(t).on("logs dravoip-x", fixed(log.String(), nil))
+		// A container without a stream gets no podman logs after the wait.
+		var late []time.Duration
+		start := time.Now()
+		f = newFake(t).on("logs dravoip-x", func([]string) (string, string, error) {
+			if d := time.Since(start); d >= 500*time.Millisecond {
+				late = append(late, d)
+			}
+			return log.String(), "", nil
+		})
 		err := WaitLog(t.Context(), f.runtime(), "dravoip-x", "Startup complete", 500*time.Millisecond)
 		wantErr(t, err, "Startup complete", "line 10\n", "line 29")
+		if len(late) > 0 {
+			t.Errorf("podman logs at %v, after the 500ms wait", late)
+		}
 		if strings.Contains(err.Error(), "line 9\n") {
 			t.Errorf("error has more than the last 20 lines:\n%v", err)
 		}

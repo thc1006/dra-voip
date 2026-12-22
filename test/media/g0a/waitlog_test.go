@@ -26,10 +26,10 @@ import (
 	"github.com/thc1006/dra-voip/test/media/containers"
 )
 
-// WaitLog reads the stream of a container started with FollowLogs, so a
-// podman logs slower than the wait does not lose it the line (#3036).
-func TestWaitLogFollowed(t *testing.T) {
-	f := newFake(t).on("run -d", fixed("", nil)).on("rm -f dravoip-x", fixed("", nil)).hang("logs dravoip-x")
+// startFollowed starts dravoip-x on f with a log stream that prints
+// G2-READY and then nothing.
+func startFollowed(t *testing.T, f *fake) *containers.Runtime {
+	t.Helper()
 	rt, err := containers.New()
 	if err != nil {
 		t.Fatal(err)
@@ -41,13 +41,56 @@ func TestWaitLogFollowed(t *testing.T) {
 	if err := rt.Start(t.Context(), containers.Spec{Name: "dravoip-x", Image: "img", FollowLogs: true}); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := rt.Remove(context.Background(), "dravoip-x"); err != nil {
+			t.Error(err)
+		}
+	})
+	return rt
+}
+
+// WaitLog reads the stream of a container started with FollowLogs, so a
+// podman logs slower than the wait does not lose it the line (#3036).
+func TestWaitLogFollowed(t *testing.T) {
+	f := newFake(t).on("run -d", fixed("", nil)).on("rm -f dravoip-x", fixed("", nil)).hang("logs dravoip-x")
+	rt := startFollowed(t, f)
 	if err := WaitLog(t.Context(), rt, "dravoip-x", "G2-READY", 2*time.Second); err != nil {
 		t.Error(err)
-	}
-	if err := rt.Remove(t.Context(), "dravoip-x"); err != nil {
-		t.Fatal(err)
 	}
 	if calls := f.calls(); slices.Contains(calls, "logs dravoip-x") {
 		t.Errorf("calls %q, want no podman logs", calls)
 	}
+}
+
+// A line the stream lacks at the end of the wait is looked for in podman
+// logs.
+func TestWaitLogStreamShort(t *testing.T) {
+	f := newFake(t).on("run -d", fixed("", nil)).on("rm -f dravoip-x", fixed("", nil)).
+		on("logs dravoip-x", fixed("G2-READY\nG2-DROP\n", nil))
+	rt := startFollowed(t, f)
+	if err := WaitLog(t.Context(), rt, "dravoip-x", "G2-DROP", 500*time.Millisecond); err != nil {
+		t.Error(err)
+	}
+}
+
+// A line in neither the stream nor podman logs fails the wait, which shows
+// podman logs' last lines.
+func TestWaitLogTrueMiss(t *testing.T) {
+	f := newFake(t).on("run -d", fixed("", nil)).on("rm -f dravoip-x", fixed("", nil)).
+		on("logs dravoip-x", fixed("G2-READY\nFROM-PODMAN-LOGS\n", nil))
+	rt := startFollowed(t, f)
+	wantErr(t, WaitLog(t.Context(), rt, "dravoip-x", "G2-DROP", 500*time.Millisecond), "G2-DROP", "FROM-PODMAN-LOGS")
+}
+
+// A podman logs that hangs after the wait is cut short, and says so.
+func TestWaitLogLogsHang(t *testing.T) {
+	f := newFake(t).on("run -d", fixed("", nil)).on("rm -f dravoip-x", fixed("", nil)).hang("logs dravoip-x")
+	rt := startFollowed(t, f)
+	done, err := within(5*time.Second, func() error {
+		return WaitLog(t.Context(), rt, "dravoip-x", "G2-DROP", 500*time.Millisecond)
+	})
+	if !done {
+		t.Fatal("WaitLog of 500ms still waits after 5s")
+	}
+	wantErr(t, err, "G2-DROP", "podman logs")
 }
