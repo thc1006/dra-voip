@@ -157,7 +157,8 @@ func TestD14MissingFile(t *testing.T) {
 }
 
 // writeLab writes the files of a lab run of variant over writeD14's: relay-1
-// ran no container after the revert, and in a memory variant the paused
+// ran no container after the revert, voip-controller ran on worker-b and
+// not on worker-a of the snapshot, and in a memory variant the paused
 // Prepare hit its point, the memory snapshot was reverted, and relay-2 was
 // Ready before it.
 func writeLab(t *testing.T, variant string) string {
@@ -168,11 +169,12 @@ func writeLab(t *testing.T, variant string) string {
 	if err := os.WriteFile(filepath.Join(dir, "relay-1-crictl.txt"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	edit(t, dir, "controller-node.txt", "worker-b\n")
+	edit(t, dir, "snapshot.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"running"}`)
 	if variant == "disk" {
 		return dir
 	}
 	edit(t, dir, "fault-hits.log", memoryPoints[variant]+" pause\n")
-	edit(t, dir, "snapshot.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"running"}`)
 	edit(t, dir, "revert.json", `{"vm":"worker-a","name":"d14","op":"revert","state":"running"}`)
 	edit(t, dir, "relay-2.json", `{"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
 	edit(t, dir, "relay-1-claim.json", `{"metadata":{"uid":"c1"}}`)
@@ -187,26 +189,38 @@ func TestD14Variants(t *testing.T) {
 		edit    func(t *testing.T, dir string)
 		want    []runjson.JudgmentResult
 	}{
-		{name: "disk, relay-1 not killed", variant: "disk", want: []runjson.JudgmentResult{"holds", "holds", "holds"}},
+		{name: "disk, relay-1 not killed", variant: "disk", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
 		{name: "disk, relay-1 runs after the revert", variant: "disk", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "relay-1-crictl.txt", "3f2a\n")
-		}, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
-		{name: "memory", variant: "memory-after-cas", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
+		{name: "disk, controller on the snapshot's VM", variant: "disk", edit: func(t *testing.T, dir string) {
+			edit(t, dir, "controller-node.txt", "worker-a\n")
+		}, want: []runjson.JudgmentResult{"void"}},
+		{name: "memory", variant: "memory-after-cas", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}},
 		{name: "memory, copy with RelayEpochs", variant: "memory-after-witness", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "relayepochs-copy.json", `{"items":[{"metadata":{"name":"e1"}}]}`)
-		}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}},
 		{name: "memory, relay-2 not Ready", variant: "memory-after-cas", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "relay-2.json", `{"status":{"phase":"Pending"}}`)
-		}, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
 		{name: "memory, point not hit", variant: "memory-after-base-read", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "fault-hits.log", fault.PrepareAfterWitness+" pause\n")
-		}, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
 		{name: "memory, disk snapshot", variant: "memory-after-cas", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "snapshot.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"shutoff"}`)
-		}, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
 		{name: "memory, generation did not move on", variant: "memory-after-cas", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "eo-copy.json", `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3}}`)
-		}, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
+		// The driver stopped waiting for relay-1, before the files of the grant.
+		{name: "memory, controller on the snapshot's VM", variant: "memory-after-witness", edit: func(t *testing.T, dir string) {
+			edit(t, dir, "controller-node.txt", "worker-b\nworker-a\n")
+			edit(t, dir, "eo-granted.json", "")
+			edit(t, dir, "relay-2.json", "")
+		}, want: []runjson.JudgmentResult{"void"}},
+		{name: "memory, no controller recorded", variant: "memory-after-witness", edit: func(t *testing.T, dir string) {
+			edit(t, dir, "controller-node.txt", "\n")
+		}, want: []runjson.JudgmentResult{"void"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

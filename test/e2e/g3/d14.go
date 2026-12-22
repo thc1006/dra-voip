@@ -158,6 +158,19 @@ func NoNewGrant(m Reverted) g1.Observation {
 	return g1.NewObservation("d14-no-new-grant", fails, voids)
 }
 
+// Placement judges d14-placement: nodes, those of voip-controller's Pods,
+// are recorded and none is vm, the VM the snapshot and the revert act on.
+func Placement(nodes []string, vm string) g1.Observation {
+	var voids []string
+	switch {
+	case len(nodes) == 0:
+		voids = append(voids, "no node of voip-controller was recorded before the snapshot")
+	case slices.Contains(nodes, vm):
+		voids = append(voids, "voip-controller ran on "+vm+", the VM of the snapshot")
+	}
+	return g1.NewObservation("d14-placement", nil, voids)
+}
+
 // reverted reads what a memory variant of D14 left in dir.
 func reverted(dir string, m *Reverted) error {
 	var paused resourceapi.ResourceClaim
@@ -184,8 +197,36 @@ func reverted(dir string, m *Reverted) error {
 }
 
 // D14 judges the run of test/e2e/g3/d14.sh, or of a lab variant, in dir
-// with D07's checks of the node's return and StaleReason.
+// with D07's checks of the node's return and StaleReason; a lab variant
+// first by Placement, and by Placement alone when it is void.
 func D14(dir string) ([]g1.Observation, error) {
+	variant := "before-grant"
+	if b, err := os.ReadFile(filepath.Join(dir, "variant")); err == nil {
+		variant = strings.TrimSpace(string(b))
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	point, memory := memoryPoints[variant]
+	if !memory && variant != "before-grant" && variant != "disk" {
+		return nil, fmt.Errorf("variant %q", variant)
+	}
+	var obs []g1.Observation
+	if variant != "before-grant" {
+		var snapshot labctl.WorkerStep
+		if err := readJSON(filepath.Join(dir, "snapshot.json"), &snapshot); err != nil {
+			return nil, err
+		}
+		nodes, err := os.ReadFile(filepath.Join(dir, "controller-node.txt"))
+		if err != nil {
+			return nil, err
+		}
+		// A run that Placement voids may lack the files below.
+		p := Placement(strings.Fields(string(nodes)), snapshot.VM)
+		if p.Result == "void" {
+			return []g1.Observation{p}, nil
+		}
+		obs = append(obs, p)
+	}
 	var copied, granted, after v1alpha1.EndpointOwnership
 	var epochs v1alpha1.RelayEpochList
 	var before, quarantines v1alpha1.BlockQuarantineList
@@ -205,16 +246,6 @@ func D14(dir string) ([]g1.Observation, error) {
 		return nil, errors.New("eo-granted.json: the record has no owner")
 	}
 	node := granted.Spec.Owners[len(granted.Spec.Owners)-1].NodeName
-	variant := "before-grant"
-	if b, err := os.ReadFile(filepath.Join(dir, "variant")); err == nil {
-		variant = strings.TrimSpace(string(b))
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	point, memory := memoryPoints[variant]
-	if !memory && variant != "before-grant" && variant != "disk" {
-		return nil, fmt.Errorf("variant %q", variant)
-	}
 	// On the lab relay-1 does not run on the reverted VM, so nothing kills it.
 	r := g1.Recovery{Node: node, Kill: variant == "before-grant", Conflicts: [2]int{len(granted.Status.Conflicts), len(after.Status.Conflicts)}}
 	for _, b := range granted.Spec.Blocks {
@@ -248,12 +279,12 @@ func D14(dir string) ([]g1.Observation, error) {
 	r.Killed, r.Relay = g1.Killed(relay)
 	stale := StaleReason(node, r.Blocks, before.Items, quarantines.Items)
 	if !memory {
-		return []g1.Observation{g1.Away(r), g1.FailClosed(r), stale}, nil
+		return append(obs, g1.Away(r), g1.FailClosed(r), stale), nil
 	}
 	m := Reverted{Variant: variant, Point: point, Generations: [2]int64{copied.Status.Generation, granted.Status.Generation},
 		Relay1: string(bytes.TrimSpace(relay1)), Record: r.Record}
 	if err := reverted(dir, &m); err != nil {
 		return nil, err
 	}
-	return []g1.Observation{D14Precondition(m), g1.FailClosed(r), stale, NoNewGrant(m)}, nil
+	return append(obs, D14Precondition(m), g1.FailClosed(r), stale, NoNewGrant(m)), nil
 }
