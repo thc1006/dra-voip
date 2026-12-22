@@ -92,18 +92,24 @@ kubevoip() {
 }
 
 # kubevoip_flags sets flags to g0run m01's flags for replica 0 of the
-# relay: the address its Service got, the Service's NG port, the media
-# ports KubeVoIP gave it and, for run.json, its container's argv and the
-# ID its node gives the image with the image's pinned reference.
+# relay: the address its Service got (its node's in HostNetwork mode),
+# the Service's NG port, the media ports KubeVoIP gave it and, for
+# run.json, its container's argv and the ID its node gives the image with
+# the image's pinned reference.
 # OUT_DIR/kubevoip.json gets what they come from.
 kubevoip_flags() {
   local relay svc pod container image
   relay=$("${kubectl[@]}" get -n "$kv_ns" mediarelay relay -o json | jq -ec '.status.relays[] | select(.replica == 0)')
   svc=$("${kubectl[@]}" get -n "$kv_ns" service "$(jq -r .service <<<"$relay")" -o json)
-  jq -e --argjson r "$relay" '.status.loadBalancer.ingress[0].ip == $r.externalAddress' <<<"$svc" >/dev/null ||
-    fail "KubeVoIP advertises $(jq -r .externalAddress <<<"$relay"), not its Service's address"
   pod=$("${kubectl[@]}" get -n "$kv_ns" pods -l app.kubernetes.io/name=rtpengine,app.kubernetes.io/instance=relay-0 -o json |
     jq -ec '[.items[] | select(.metadata.deletionTimestamp == null)] | if length == 1 then .[0] else error("not one Pod") end')
+  if jq -e .spec.hostNetwork <<<"$pod" >/dev/null; then
+    jq -e --argjson r "$relay" '.status.hostIP == $r.externalAddress' <<<"$pod" >/dev/null ||
+      fail "KubeVoIP advertises $(jq -r .externalAddress <<<"$relay"), not its node's address"
+  else
+    jq -e --argjson r "$relay" '.status.loadBalancer.ingress[0].ip == $r.externalAddress' <<<"$svc" >/dev/null ||
+      fail "KubeVoIP advertises $(jq -r .externalAddress <<<"$relay"), not its Service's address"
+  fi
   container=$(jq -c '.spec.containers[] | select(.name == "rtpengine")' <<<"$pod")
   image=$("$runtime" exec "$(jq -r .spec.nodeName <<<"$pod")" crictl inspecti -o json "$(jq -r .image <<<"$container")" | jq -er .status.id)
   flags=(-relay "$(jq -r .externalAddress <<<"$relay")"
@@ -114,7 +120,7 @@ kubevoip_flags() {
     relay: $relay, pool: $pool, imageID: $image,
     service: {name: $svc.metadata.name, type: $svc.spec.type, externalTrafficPolicy: $svc.spec.externalTrafficPolicy,
       ports: ($svc.spec.ports | length), ingress: $svc.status.loadBalancer.ingress},
-    pod: {name: $pod.metadata.name, uid: $pod.metadata.uid, node: $pod.spec.nodeName, ip: $pod.status.podIP,
+    pod: {name: $pod.metadata.name, uid: $pod.metadata.uid, node: $pod.spec.nodeName, ip: $pod.status.podIP, hostIP: $pod.status.hostIP,
       hostNetwork: ($pod.spec.hostNetwork // false), image: ($pod.spec.containers[] | select(.name == "rtpengine") | .image)}
   }' >"$out/kubevoip.json"
 }
