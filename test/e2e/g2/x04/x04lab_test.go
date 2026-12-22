@@ -20,28 +20,53 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
 
-// driver runs script in bash after sourcing workerdrv.sh on the fake lab
-// and x04lib.sh, and returns the fake lab's log of calls, OUT_DIR and
-// whether the script succeeded.
-func driver(t *testing.T, script string) (calls, out string, ok bool) {
-	t.Helper()
-	env, calls := labfake.Lab(t, `case "$*" in
+// fakeKubectl answers the reads of the driver's functions on the fake
+// lab; FAKE_FAIL fails the lists, FAKE_PLACED places relay-c and FAKE_WHY
+// says why it is not.
+const fakeKubectl = `case "$*" in
   *"get resourceclaims,setauthorities -A -o json") [ -z "${FAKE_FAIL:-}" ] || exit 1; echo '{"items": []}' ;;
-esac`)
+  *"get pod -n dra-voip-system"*"-o name") echo pod/node-a ;;
+  *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "u-relay-a", "epoch": "ea"}}]}' ;;
+  *"get -n voip-ns2 pod relay-c -o json") [ -n "${FAKE_PLACED:-}" ] && echo '{"spec": {"nodeName": "worker-a"}}' ||
+    echo "{\"spec\": {}, \"status\": {\"conditions\": [{\"type\": \"PodScheduled\", \"reason\": \"Unschedulable\",
+      \"message\": \"0/3 nodes: ${FAKE_WHY:-cannot allocate all claims}\"}]}}" ;;
+  *" -o json") echo '{"items": []}' ;;
+esac`
+
+// driver runs script in bash on the fake lab after sourcing workerdrv.sh
+// and x04lib.sh, with stubs of g2_relay, claim and the UA functions, and
+// a stage whose x04 prints the steps FAKE_STEPS. It returns the fake
+// lab's log of calls, OUT_DIR and whether the script succeeded.
+func driver(t *testing.T, script string, env ...string) (calls, out string, ok bool) {
+	t.Helper()
+	lab, calls := labfake.Lab(t, fakeKubectl)
+	for _, e := range lab {
+		if stage, ok := strings.CutPrefix(e, "STAGE="); ok {
+			labfake.WriteFiles(t, map[string]string{filepath.Join(stage, "bin", "x04"): "#!/bin/sh\necho \"x04 $*\" >>" + calls + `
+case $1 in steps) [ "$2" = main ] || exit 2; printf '%s\n' $FAKE_STEPS ;; guard) cat >/dev/null; exit ${FAKE_GUARD:-0} ;; esac
+`})
+		}
+	}
 	out = t.TempDir()
 	cmd := exec.Command("bash", "-c", `set -o errexit -o nounset -o pipefail
 . test/e2e/g2/workerdrv.sh "$1"
 . test/e2e/g2/x04lib.sh
+calls=$LAB_STATE/calls
+g2_relay() { echo "g2_relay $*" >>"$calls"; declare -gA uids; uids[$2]=u-$2; }
+claim() { echo "{\"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"${FAKE_DEVICE:-b-$2}\"}]}}}}"; }
+ua_start() { printf 'ua_start %s %s %s\nua_args %s\n' "$1" "$2" "$3" "${*:4}" >>"$calls"; }
+ua_done() { echo "ua_done $*" >>"$calls"; }
 drv_up
 `+script, "x04", out)
 	cmd.Dir = "../../../.."
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = slices.Concat(os.Environ(), lab, []string{"FAKE_STEPS=0"}, env)
 	b, err := cmd.CombinedOutput()
 	t.Logf("%s", b)
 	c, _ := os.ReadFile(calls)
@@ -69,5 +94,65 @@ func TestX04Watch(t *testing.T) {
 		if want := "get " + w + " --watch --output-watch-events -o json\n"; !strings.Contains(calls, want) {
 			t.Errorf("x04_watch calls\n%s\nwant %q", calls, want)
 		}
+	}
+}
+
+func TestX04Lab(t *testing.T) {
+	calls, out, ok := driver(t, `X04_VARIANT=main test/e2e/g2/x04lab.sh "$out"`)
+	log, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+	want := []string{"x04 steps main", "get resourceslices -o json"}
+	if _, err := os.Stat(filepath.Join(out, "node-worker-a-node-a.log")); !ok || err != nil || !labfake.InOrder(calls, want) ||
+		!labfake.InOrder(string(log), []string{"row 0", "done"}) {
+		t.Errorf("x04lab.sh main: ok %t, node log %v, calls\n%s\nsteps\n%s\nwant calls %q, steps row 0 and done", ok, err, calls, log, want)
+	}
+	if calls, _, ok := driver(t, `X04_VARIANT=hold test/e2e/g2/x04lab.sh "$out"`); ok || strings.Contains(calls, "resourceslices") {
+		t.Errorf("x04lab.sh hold succeeded or ran a step, calls\n%s", calls)
+	}
+}
+
+func TestX04Rows(t *testing.T) {
+	for _, tc := range []struct {
+		name, steps string
+		hold        bool
+	}{{"with a hold", "0 1 2 7 8 9 10", true}, {"without", "0 1 2 10", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, out, ok := driver(t, `steps=(`+tc.steps+`); row_1; row_2; row_3; row_4; echo "row 1 $a_claim $a_epoch $block1" >>"$calls"`)
+			guard, _ := os.ReadFile(filepath.Join(out, "guard-a.txt"))
+			want := []string{"g2_relay voip-ns1 relay-a \n", "x04 guard u-relay-a ea", "ua_start a-callee ua-2 \n",
+				"ua_args -ua ua-b -addr 10.77.0.22:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 1\n", "ua_start a-caller ua-1 [", `"file": "bye-a"`,
+				"ua_args -ua ua-a -addr 10.77.0.21:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 0\n", "ua_done a-caller invite", "g2_relay voip-ns2 relay-b \n", "g2_relay voip-ns2 relay-c  nowait",
+				"get -n voip-ns2 pod relay-c -o json", "row 1 u-relay-a ea b-relay-a"}
+			if !ok || !labfake.InOrder(calls, want) || strings.Contains(calls, `"file": "hold"`) != tc.hold || string(guard) != "held\n" {
+				t.Errorf("rows 1 to 4: ok %t, guard-a.txt %q, calls\n%s\nwant in order %q, a hold %t", ok, guard, calls, want, tc.hold)
+			}
+		})
+	}
+}
+
+func TestX04RowsFail(t *testing.T) {
+	for _, tc := range []struct{ name, script, env string }{
+		{"B on block 1", "row_1; row_3", "FAKE_DEVICE=b-1"},
+		{"C placed", "row_4", "FAKE_PLACED=1"},
+		{"C not placed for another reason", "row_4", "FAKE_WHY=untolerated taint"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if calls, _, ok := driver(t, tc.script, tc.env, "X04_CAP=0"); ok {
+				t.Errorf("%s succeeded, calls\n%s", tc.script, calls)
+			}
+		})
+	}
+	calls, out, ok := driver(t, "steps=(); row_1; row_2", "FAKE_GUARD=1", "X04_CAP=0")
+	guard, _ := os.ReadFile(filepath.Join(out, "guard-a.txt"))
+	if !ok || !strings.HasSuffix(string(guard), "timeout\n") || !strings.Contains(calls, "ua_start a-caller") {
+		t.Errorf("row 2 with a guard that does not hold: ok %t, guard-a.txt %q, calls\n%s\nwant the call placed and timeout", ok, guard, calls)
+	}
+}
+
+func TestSeen(t *testing.T) {
+	_, _, ok := driver(t, `printf '%s\n' 'level=INFO msg=x' 'dravoip-event {"kind": "block-state", "data": {"block": "b-1", "to": "Cleaning"}}' >"$out/node-worker-a-p.log"
+seen 'any(.[]; .kind == "block-state" and .data.block == $b and .data.to == "Cleaning")' --arg b b-1
+! seen 'any(.[]; .kind == "block-state" and .data.block == $b and .data.to == "Available")' --arg b b-1`)
+	if !ok {
+		t.Error("seen did not find block-state b-1 Cleaning, or found Available")
 	}
 }
