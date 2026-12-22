@@ -90,12 +90,12 @@ func TestM03Rows(t *testing.T) {
 		{"no block", func(s *Shared) { s.Relays[1].Block = v1alpha1.BlockEntry{} }, SharedPlacement, "void"},
 		{"no device", func(s *Shared) { s.Relays[0].Claim.Status.Allocation = nil }, SharedPlacement, "void"},
 		{"scans hold", func(*Shared) {}, SharedScans, "holds"},
-		{"rtpengine restarted", func(s *Shared) { s.Relays[0].After[1].Ticks++ }, SharedScans, "void"},
-		{"offer refused", func(s *Shared) { s.Relays[1].NoOffer = "the journal has no ok reply to m03-2" }, SharedScans, "void"},
+		{"rtpengine restarted", func(s *Shared) { s.Relays[0].After[1].Ticks++ }, SharedScans, "fail"},
+		{"no voip-relay", func(s *Shared) { s.Relays[0].After = s.Relays[0].After[1:2] }, SharedScans, "fail"},
 		{"ss failed", func(s *Shared) { s.Scans["idle"] = Scan{Sockets: s.Scans["idle"].Sockets, RC: 1} }, SharedScans, "void"},
 		{"scan missing", func(s *Shared) { delete(s.Scans, "offers") }, SharedScans, "void"},
-		{"media over tcp", func(s *Shared) { s.Scans["offers"].Sockets[5].Netid = "tcp" }, SharedScans, "void"},
-		{"media above the range", func(s *Shared) { s.Scans["offers"].Sockets[5].Local = "10.77.0.31:30012" }, SharedScans, "void"},
+		{"media over tcp", func(s *Shared) { s.Scans["offers"].Sockets[5].Netid = "tcp" }, SharedScans, "fail"},
+		{"media above the range", func(s *Shared) { s.Scans["offers"].Sockets[5].Local = "10.77.0.31:30012" }, SharedScans, "fail"},
 		{"no pids", func(s *Shared) {
 			sc := s.Scans["idle"]
 			for i := range sc.Sockets {
@@ -103,7 +103,9 @@ func TestM03Rows(t *testing.T) {
 			}
 		}, SharedScans, "void"},
 		{"no argv", func(s *Shared) { s.Relays[0].Argv = []string{""} }, SharedScans, "void"},
-		{"no media socket", func(s *Shared) { s.Relays[1].Block.MediaFirst = 40000 }, SharedScans, "void"},
+		{"no media socket", func(s *Shared) { s.Relays[1].Block.MediaFirst = 40000 }, SharedScans, "fail"},
+		{"no media socket and no offer", func(s *Shared) { s.Relays[1].Block.MediaFirst, s.Relays[1].Unknown = 40000, "not sent" }, SharedScans, "void"},
+		{"no socket of an rtpengine", func(s *Shared) { s.Scans["idle"].Sockets[1].Holders = nil }, SharedScans, "fail"},
 	} {
 		s := sharedRun()
 		tc.edit(&s)
@@ -161,6 +163,18 @@ func TestM03Sockets(t *testing.T) {
 			r := &s.Relays[1]
 			r.Block.MediaFirst, r.Block.MediaLast, r.Argv[6], r.Argv[7] = 29990, 29993, "--port-min=29990", "--port-max=29993"
 		}, SharedConfig, "holds"},
+		{"one range on two addresses", func(s *Shared) {
+			r := &s.Relays[1]
+			r.LocalIP, r.Argv[5] = "10.77.0.32", "--interface=10.77.0.32!192.0.2.31"
+			r.Block.MediaFirst, r.Block.MediaLast, r.Argv[6], r.Argv[7] = 30000, 30003, "--port-min=30000", "--port-max=30003"
+		}, SharedConfig, "holds"},
+		{"gate on the other's first media port", func(s *Shared) { s.Relays[0].Block.GateIngress.Port = 30008 }, SharedConfig, "fail"},
+		{"gate on the other's last media port", func(s *Shared) { s.Relays[0].Block.GateIngress.Port = 30011 }, SharedConfig, "fail"},
+		{"gate on the other's media port, on another address", func(s *Shared) {
+			s.Relays[0].Block.GateIngress.BindIP, s.Relays[0].Block.GateIngress.Port = "10.77.0.32", 30009
+		}, SharedConfig, "holds"},
+		{"second port-max", func(s *Shared) { s.Relays[0].Argv = append(s.Relays[0].Argv, "--port-max=40000") }, SharedConfig, "fail"},
+		{"short ng listener", func(s *Shared) { s.Relays[1].Argv = append(s.Relays[1].Argv, "-n", "127.0.0.1:2223") }, SharedConfig, "fail"},
 		{"disjoint holds", func(*Shared) {}, sockets("m03-disjoint"), "holds"},
 		{"listeners hold", func(*Shared) {}, sockets("m03-listeners"), "holds"},
 		{"one socket for both", func(s *Shared) {
@@ -183,6 +197,18 @@ func TestM03Sockets(t *testing.T) {
 		}, sockets("m03-disjoint"), "fail"},
 		{"the other's port on another address", func(s *Shared) {
 			addSocket(s, "offers", `udp UNCONN 0 0 10.77.0.99:30009 0.0.0.0:* users:(("voip-relay",pid=10,fd=10))`)
+		}, sockets("m03-disjoint"), "holds"},
+		{"socket to the other's gate", func(s *Shared) {
+			addSocket(s, "idle", `udp ESTAB 0 0 10.77.0.31:41000 10.77.0.31:25004 users:(("voip-relay",pid=10,fd=11))`)
+		}, sockets("m03-disjoint"), "fail"},
+		{"the other's backend port on any address", func(s *Shared) {
+			addSocket(s, "idle", `tcp LISTEN 0 5 0.0.0.0:26004 0.0.0.0:* users:(("voip-relay",pid=10,fd=12))`)
+		}, sockets("m03-disjoint"), "fail"},
+		{"udp on the other's backend port", func(s *Shared) {
+			addSocket(s, "idle", `udp UNCONN 0 0 127.0.0.1:26004 0.0.0.0:* users:(("voip-relay",pid=10,fd=13))`)
+		}, sockets("m03-disjoint"), "holds"},
+		{"tcp on the other's media port", func(s *Shared) {
+			addSocket(s, "offers", `tcp ESTAB 0 0 10.77.0.31:30009 192.0.2.9:80 users:(("voip-relay",pid=10,fd=14))`)
 		}, sockets("m03-disjoint"), "holds"},
 		{"the other's backend port on another address", func(s *Shared) {
 			addSocket(s, "idle", `tcp ESTAB 0 0 10.77.0.31:26004 192.0.2.9:5060 users:(("voip-relay",pid=10,fd=16))`)
@@ -242,9 +268,10 @@ func TestM03Sockets(t *testing.T) {
 	}
 }
 
-// sharedDir writes s to a directory as M03 reads a run, with an ok
-// reply in each relay's journal unless unsent says why it was not sent.
-func sharedDir(t *testing.T, s Shared, unsent string) string {
+// sharedDir writes s to a directory as M03 reads a run, with a reply
+// of result in each relay's journal, none if result is "", and unsent
+// as the reason the driver gives for not sending the offer.
+func sharedDir(t *testing.T, s Shared, unsent, result string) string {
 	t.Helper()
 	files := map[string]any{}
 	var epochs v1alpha1.RelayEpochList
@@ -282,20 +309,26 @@ func sharedDir(t *testing.T, s Shared, unsent string) string {
 	dir := writeFiles(t, files)
 	for _, r := range s.Relays {
 		id := "m03-offer-" + r.Pod.Name
-		writeJournal(t, filepath.Join(dir, "ng-"+r.Pod.Name+".journal"), journal.Record{Kind: journal.Request, ID: id}, journal.Record{Kind: journal.Reply, ID: id, Result: "ok"})
+		recs := []journal.Record{{Kind: journal.Request, ID: id}}
+		if result != "" {
+			recs = append(recs, journal.Record{Kind: journal.Reply, ID: id, Result: result})
+		}
+		writeJournal(t, filepath.Join(dir, "ng-"+r.Pod.Name+".journal"), recs...)
 	}
 	return dir
 }
 
 func TestM03(t *testing.T) {
 	for _, tc := range []struct {
-		name, unsent string
-		want         map[string]string
+		name, unsent, result string
+		want                 map[string]string
 	}{
-		{"holds", "", map[string]string{}},
-		{"unsent", "no ngsend in the stage", map[string]string{"m03-scan": "void"}},
+		{"holds", "", "ok", map[string]string{}},
+		{"unsent", "no ngsend in the stage", "ok", map[string]string{"m03-scan": "void"}},
+		{"refused", "", "error", map[string]string{"m03-scan": "fail"}},
+		{"no reply", "", "", map[string]string{"m03-scan": "fail"}},
 	} {
-		obs, err := M03(sharedDir(t, sharedRun(), tc.unsent))
+		obs, err := M03(sharedDir(t, sharedRun(), tc.unsent, tc.result))
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -313,9 +346,41 @@ func TestM03(t *testing.T) {
 	}
 }
 
+// A file that the driver did not read to its end voids the run.
+func TestM03CutFiles(t *testing.T) {
+	for _, tc := range []struct{ name, file, from, to string }{
+		{"a cut listing", "procs-relay-2-after.txt", "# at 100 rc 0\n", ""},
+		{"a failed listing", "procs-relay-1-before.txt", "rc 0", "rc 4"},
+		{"an empty listing", "procs-relay-1-after.txt", "", ""},
+	} {
+		dir := sharedDir(t, sharedRun(), "", "ok")
+		file := filepath.Join(dir, tc.file)
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cut := ""
+		if tc.from != "" {
+			cut = strings.Replace(string(b), tc.from, tc.to, 1)
+		}
+		if err := os.WriteFile(file, []byte(cut), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := M03(dir)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		for _, o := range obs {
+			if (o.Result == "void") != (o.Kind == "m03-scan") || o.Result == "fail" {
+				t.Errorf("%s: %s is %s, want only m03-scan void: %v", tc.name, o.Kind, o.Result, o.Reasons)
+			}
+		}
+	}
+}
+
 func TestM03CutJournal(t *testing.T) {
 	for name, cut := range journalCuts {
-		dir := sharedDir(t, sharedRun(), "")
+		dir := sharedDir(t, sharedRun(), "", "ok")
 		if err := cut(filepath.Join(dir, "ng-relay-2.journal")); err != nil {
 			t.Fatal(err)
 		}
@@ -326,7 +391,7 @@ func TestM03CutJournal(t *testing.T) {
 }
 
 func TestM03NoExitStatus(t *testing.T) {
-	dir := sharedDir(t, sharedRun(), "")
+	dir := sharedDir(t, sharedRun(), "", "ok")
 	if err := os.WriteFile(filepath.Join(dir, "sockets-idle.txt"), []byte("udp UNCONN 0 0 10.77.0.31:25003 0.0.0.0:*\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
