@@ -383,13 +383,41 @@ echo "0 packets captured" >&2; echo "0 packets dropped by kernel" >&2
 			t.Errorf("%s's filter check %q, %v", vm, b, err)
 		}
 	}
-	// X04 captures worker-a's every interface, with its media and gate.
+	// X04 and M12 capture worker-a's every interface, with its media and
+	// gate, once that filter's check passes.
+	filter := relayFilter(d.Topology.Relays[1:], true)
+	for _, id := range []string{"X04", "M12"} {
+		dir = captureDir(t)
+		rc := RunContext{Dir: dir, Item: &Item{Item: baseline.Item{CaseID: id}}}
+		if cs, err := (labOps{d}).startCaptures(t.Context(), rc); err != nil {
+			t.Fatal(err)
+		} else if _, err := cs.Stop(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var cr g0a.CaptureRecord
+		_, _, _, record := relayFiles(dir, "worker-a")
+		b, err := os.ReadFile(record)
+		if err == nil {
+			err = json.Unmarshal(b, &cr)
+		}
+		if err != nil || cr.Interface != "any" || cr.Filter != filter || !slices.Equal(cr.Argv, relayTcpdump("any", filter)) {
+			t.Errorf("%s: worker-a's record %+v, %v; want any and %q", id, cr, err, filter)
+		}
+	}
+	if check := wa + ": tcpdump -r - -w - " + filter; !slices.Contains(vms.argvs(), check) {
+		t.Errorf("ssh commands %q; want %q", vms.argvs(), check)
+	}
+	// A driver captures one relay's VM alone, with no bridge to read, by
+	// the relays it is given.
+	rs := slices.Clone(d.Topology.Relays[1:])
+	rs[0].NGPort, rs[0].MediaMin, rs[0].MediaMax = 25002, 30000, 30099
 	dir = captureDir(t)
-	x04 := RunContext{Dir: dir, Item: &Item{Item: baseline.Item{CaseID: "X04"}}}
-	if cs, err := (labOps{d}).startCaptures(t.Context(), x04); err != nil {
+	cs, err := StartRelayCaptures(t.Context(), d, dir, rs, true)
+	if err != nil {
 		t.Fatal(err)
-	} else if _, err := cs.Stop(t.Context()); err != nil {
-		t.Fatal(err)
+	}
+	if res, err := cs.Stop(t.Context()); err != nil || len(res) != 1 {
+		t.Errorf("Stop = %v, %v; want worker-a's capture", res, err)
 	}
 	var cr g0a.CaptureRecord
 	_, _, _, record := relayFiles(dir, "worker-a")
@@ -397,26 +425,8 @@ echo "0 packets captured" >&2; echo "0 packets dropped by kernel" >&2
 	if err == nil {
 		err = json.Unmarshal(b, &cr)
 	}
-	filter := relayFilter(d.Topology.Relays[1:], true)
-	if err != nil || cr.Interface != "any" || cr.Filter != filter || !slices.Equal(cr.Argv, relayTcpdump("any", filter)) {
-		t.Errorf("X04: worker-a's record %+v, %v; want any and %q", cr, err, filter)
-	}
-	// A driver captures one relay's VM alone, with no bridge to read.
-	dir = captureDir(t)
-	cs, err := StartRelayCaptures(t.Context(), d, dir, d.Topology.Relays[1:], true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res, err := cs.Stop(t.Context()); err != nil || len(res) != 1 {
-		t.Errorf("Stop = %v, %v; want worker-a's capture", res, err)
-	}
-	cr = g0a.CaptureRecord{}
-	_, _, _, record = relayFiles(dir, "worker-a")
-	if b, err = os.ReadFile(record); err == nil {
-		err = json.Unmarshal(b, &cr)
-	}
-	if err != nil || cr.Interface != "any" {
-		t.Errorf("%s: %+v, %v; want the capture of any", record, cr, err)
+	if want := relayFilter(rs, true); err != nil || cr.Interface != "any" || cr.Filter != want {
+		t.Errorf("%s: %+v, %v; want the capture of any with %q", record, cr, err, want)
 	}
 	// A filter that keeps what it should not stops the run.
 	broken = "all"
@@ -433,6 +443,9 @@ echo "0 packets captured" >&2; echo "0 packets dropped by kernel" >&2
 		if b, err := os.ReadFile(filepath.Join(dir, "capture", f)); string(b) != "0\n" {
 			t.Errorf("%s = %q, %v; want the capture stopped", f, b, err)
 		}
+	}
+	if cs, err := StartRelayCaptures(t.Context(), d, captureDir(t), rs, true); cs != nil || err == nil || !strings.Contains(err.Error(), "worker-a") {
+		t.Errorf("StartRelayCaptures = %v, %v; want worker-a's failure", cs, err)
 	}
 }
 
