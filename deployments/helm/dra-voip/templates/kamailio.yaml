@@ -174,6 +174,10 @@ spec:
             - -A
             - WITH_ROLLBACK
             {{- end }}
+            {{- if .Values.kamailio.fork }}
+            - -A
+            - WITH_FORK
+            {{- end }}
           # g2.cfg's database URL has no host.
           env:
             - name: PGHOST

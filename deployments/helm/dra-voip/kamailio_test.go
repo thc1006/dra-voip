@@ -315,6 +315,7 @@ func TestKamailioStrictSourceOff(t *testing.T) {
 func TestKamailioDefines(t *testing.T) {
 	for value, define := range map[string]string{
 		"rollback": "WITH_ROLLBACK",
+		"fork":     "WITH_FORK",
 	} {
 		if !strings.Contains(string(kamailio.G2), "def "+define+"\n") {
 			t.Errorf("g2.cfg has no %s", define)
