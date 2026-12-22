@@ -30,6 +30,16 @@ fail() {
   echo "FAIL: $*" >&2
   fails=$((fails + 1))
 }
+# running PID: whether PID still runs after 5 s. A zombie has stopped: its
+# reaper, which for an orphan may be busy, has yet to collect it.
+running() {
+  local st
+  for _ in {1..50}; do
+    st=$(ps -o stat= -p "$1") || return 1
+    [[ $st != Z* ]] || return 1
+    sleep 0.1
+  done
+}
 
 mkdir -p "$T/root/test/e2e/g2" "$T/root/hack/lab" "$T/bin"
 cp "$here/workerdrv.sh" "$here/k05.sh" "$here/k06.sh" "$here/f06.sh" "$here/ng07.sh" "$here/m17.sh" "$here/m18.sh" "$T/root/test/e2e/g2/"
@@ -608,14 +618,14 @@ for mode in STAGE= STAGE=stage; do
   [[ $(grep -x -e one -e two -e 'finish 1' "$T/calls" | tr '\n' ' ') == "two one $([[ $mode == STAGE= ]] && echo 'finish 1 ')" ]] ||
     fail "$mode exit commands: $(cat "$T/calls")"
   while read -r p; do
-    if kill -0 "$p" 2>/dev/null; then fail "$mode: process $p left running"; fi
+    if running "$p"; then fail "$mode: process $p left running"; fi
   done < <(cat "$T/bg.pid" "$T/watch.pids")
   [[ -e $T/out/watch-slices.whole && ! -e $T/out/watch-dead.whole ]] || fail "$mode watches: $(ls "$T/out")"
   [[ $(cat "$T/out/mark.json") == '{"seq":2}' ]] || fail "$mode mark: $(cat "$T/out/mark.json")"
   [[ $(cat "$T/out/node_sh.txt") == $'a b\nc' ]] || fail "$mode node_sh: $(cat "$T/out/node_sh.txt")"
   [[ $mode == STAGE=stage ]] && continue
   read -r loop _ < <(sed -n '1s/^# pid //p' "$T/out/samples.tsv")
-  if [[ -z $loop ]] || kill -0 "$loop" 2>/dev/null; then fail "the sampling loop $loop is left running"; fi
+  if [[ -z $loop ]] || running "$loop"; then fail "the sampling loop $loop is left running"; fi
   first=$(cat "$T/tree.pid")
   read -ra st <<<"$(sed 's/.*) //' "/proc/$first/stat")"
   if ! grep -qE "^[0-9]+ $first ${st[19]} bash$" "$T/out/samples.tsv" || (($(grep -c ' sleep$' "$T/out/samples.tsv") < 2)); then
@@ -645,7 +655,7 @@ for mode in STAGE= STAGE=stage; do
   for f in hold-listen hold-bound hold-again hold-echo; do
     read -r p _ < <(sed -n '1s/^# pid //p' "$T/out/$f.log")
     [[ $(sed -n 2p "$T/out/$f.log") == @(listen|bound|echo)" $p" ]] || fail "$f.log: $(cat "$T/out/$f.log")"
-    if [[ -n $p ]] && kill -0 "$p" 2>/dev/null; then
+    if [[ -n $p ]] && running "$p"; then
       fail "holder $p left running"
       kill "$p"
     fi
@@ -900,7 +910,7 @@ grep -qx "put 10.78.0.21 $T/stage/bin/injector /tmp/injector" "$T/calls" || fail
 [[ $(cat "$T/injects") == $'10.78.0.21 /tmp/injector forge -from 10.77.0.10:5060 -to 10.77.0.11:25001 -ssrc 24301 -seq 0 -ts 0 -duration 200ms\n10.78.0.21 /tmp/injector foreign -from 10.77.0.21 -to 10.77.0.11:25001 -duration 200ms' ]] ||
   fail "bridge: injections: $(cat "$T/injects")"
 [[ $(grep -c '^sent ' "$T/out/injector-forge.txt") == 2 && $(grep -c '^sent ' "$T/out/injector-foreign.txt") == 1 ]] || fail "bridge: injector output not kept"
-if kill -0 "$(cat "$T/tcpdump.pid")" 2>/dev/null; then
+if running "$(cat "$T/tcpdump.pid")"; then
   fail "bridge: the capture was left running"
   kill "$(cat "$T/tcpdump.pid")"
 fi
