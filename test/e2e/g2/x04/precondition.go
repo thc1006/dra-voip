@@ -17,15 +17,13 @@ limitations under the License.
 package x04
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 )
 
 // Precondition judges x04-precondition from slices.json, the
@@ -33,13 +31,9 @@ import (
 // has two blocks of dra.voip, both on worker-a at 10.77.0.11 with 4 media
 // ports, so that relay C can only wait for relay A's block.
 func Precondition(dir string) (g1.Observation, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "slices.json"))
-	if err != nil {
-		return g1.Observation{}, err
-	}
 	var l resourceapi.ResourceSliceList
-	if err := json.Unmarshal(b, &l); err != nil {
-		return g1.Observation{}, fmt.Errorf("slices.json: %w", err)
+	if err := g2.ReadJSON(dir, "slices.json", &l); err != nil {
+		return g1.Observation{}, err
 	}
 	var voids []string
 	n := 0

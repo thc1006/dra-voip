@@ -93,7 +93,8 @@ func TestJudgeM12(t *testing.T) {
 	}{
 		{"handed over", "holds", "", record(cleaning, available, prepared, authorized)},
 		{"prepared early", "void", "x04-order: fail", record(cleaning, ev{"p1", 40, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}}, available, authorized)},
-		{"not taken over", "void", "x04-order: void", record(cleaning, available)},
+		{"not taken over", "void", "x04-order: void [observation-requirement/x04-order: the record has no Prepare of claim c that succeeded " +
+			"observation-requirement/x04-order: the record has no AuthorizeStart of claim c that succeeded]", record(cleaning, available)},
 		{"node restarted without a stop", "void", "process p1 wrote no stop event", record(cleaning, available,
 			ev{"p2", 60, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}},
 			ev{"p2", 70, "authorize-result", map[string]string{"claim": "c", "result": "OK"}})},
