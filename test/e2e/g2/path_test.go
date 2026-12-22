@@ -259,10 +259,10 @@ func TestJudgments(t *testing.T) {
 }
 
 // path-evidence holds when the path run has each file the Rules ask for,
-// and voids, naming the file, when one is missing.
+// and voids, naming each, when files are missing or unfit.
 func TestJudgmentsEvidence(t *testing.T) {
-	// write lays out r with each of rulesFiles; the relay's node is w1
-	// unless node names a worker.
+	// write lays out r with each of rulesFiles and the SHA-256 of each
+	// state.db; the relay's node is w1 unless node names a worker.
 	write := func(node string) string {
 		r := passing()
 		if node != "" {
@@ -277,6 +277,9 @@ func TestJudgmentsEvidence(t *testing.T) {
 			}
 			if err == nil {
 				err = os.WriteFile(filepath.Join(dir, p.path), b, 0o644)
+			}
+			if err == nil && p.kind == "state-db" {
+				err = os.WriteFile(filepath.Join(dir, p.path+".sha256"), fmt.Appendf(nil, "%x\n", sha256.Sum256(b)), 0o644)
 			}
 		}
 		if err != nil {
@@ -295,24 +298,75 @@ func TestJudgmentsEvidence(t *testing.T) {
 	dir := write("")
 	want := []runjson.ID{"g2-executor-log", "g2-executor-events", "g2-relay-1-end-log", "g2-relay-2-end-log",
 		"g2-node-worker-a-events", "g2-worker-a-state", "g2-node-worker-b-events", "g2-worker-b-state"}
-	if j, files := judge(dir); j.ID != "path-evidence" || j.Result != "holds" || !slices.Equal(j.Evidence, want) || len(files) != 5+len(want) {
-		t.Errorf("%s %s on %v, %d files; want path-evidence holding on %v, %d files", j.ID, j.Result, j.Evidence, len(files), want, 5+len(want))
+	j, files := judge(dir)
+	var kinds []string
+	for _, f := range files[len(files)-len(want):] {
+		kinds = append(kinds, fmt.Sprintf("%s %s", f.ID, f.Kind))
 	}
-	for _, p := range rulesFiles() {
+	wantKinds := []string{"g2-executor-log component-log", "g2-executor-events component-log", "g2-relay-1-end-log component-log",
+		"g2-relay-2-end-log component-log", "g2-node-worker-a-events component-log", "g2-worker-a-state state-db",
+		"g2-node-worker-b-events component-log", "g2-worker-b-state state-db"}
+	if j.ID != "path-evidence" || j.Result != "holds" || !slices.Equal(j.Evidence, want) || len(files) != 5+len(want) || !slices.Equal(kinds, wantKinds) {
+		t.Errorf("%s %s on %v, files %q; want path-evidence holding on %v, files %q", j.ID, j.Result, j.Evidence, kinds, want, wantKinds)
+	}
+	// fault judges a copy of dir after change; the judgment rests on the
+	// files left.
+	fault := func(change func(d string) error) runjson.Judgment {
+		t.Helper()
 		d := t.TempDir()
 		err := os.CopyFS(d, os.DirFS(dir))
 		if err == nil {
-			err = os.Remove(filepath.Join(d, p.path))
+			err = change(d)
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		if j, _ := judge(d); j.Result != "void" || len(j.Reasons) != 1 || !strings.HasPrefix(string(j.Reasons[0]), "observation-requirement/path-evidence: the path run has no "+p.path) {
-			t.Errorf("without %s: %s, %q; want void naming it", p.path, j.Result, j.Reasons)
+		j, _ := judge(d)
+		return j
+	}
+	remove := func(names ...string) func(string) error {
+		return func(d string) error {
+			for _, n := range names {
+				if err := os.Remove(filepath.Join(d, n)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	put := func(name, b string) func(string) error {
+		return func(d string) error { return os.WriteFile(filepath.Join(d, name), []byte(b), 0o644) }
+	}
+	for _, p := range rulesFiles() {
+		j := fault(remove(p.path))
+		if j.Result != "void" || len(j.Reasons) != 1 || string(j.Reasons[0]) != "observation-requirement/path-evidence: no "+p.path || len(j.Evidence) != len(want)-1 {
+			t.Errorf("without %s: %s on %v, %q; want void naming it, on the other files", p.path, j.Result, j.Evidence, j.Reasons)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(string) error
+		want   string // the reason after observation-requirement/path-evidence: ; "" for holds
+	}{
+		{"two files missing", remove("summary/kamailio-executor.log", "state-worker-b.db"), "no summary/kamailio-executor.log; no state-worker-b.db"},
+		{"an empty state.db", put("state-worker-a.db", ""), "state-worker-a.db is empty"},
+		{"an empty end log", put("summary/relay-relay-1-end.log", ""), "summary/relay-relay-1-end.log is empty"},
+		{"no SHA-256 of a state.db", remove("state-worker-b.db.sha256"), "no state-worker-b.db.sha256"},
+		{"a state.db changed after the copy", put("state-worker-a.db.sha256", fmt.Sprintf("%x\n", sha256.Sum256([]byte("other")))),
+			"state-worker-a.db differs from its .sha256"},
+		{"empty executor events", put("summary/kamailio-executor-events.jsonl", ""), ""},
+	} {
+		j := fault(tc.change)
+		got := string(j.Result)
+		if len(j.Reasons) > 0 {
+			got = strings.TrimPrefix(string(j.Reasons[0]), "observation-requirement/path-evidence: ")
+		}
+		if tc.want == "" && got != "holds" || tc.want != "" && (j.Result != "void" || got != tc.want) {
+			t.Errorf("%s: %s, %q; want %q", tc.name, j.Result, got, tc.want)
 		}
 	}
 	// The relay's worker's events are filed once, as the checks read them.
-	j, files := judge(write("worker-a"))
+	j, files = judge(write("worker-a"))
 	paths := map[runjson.RelPath]bool{}
 	for _, f := range files {
 		if paths[f.Path] {
