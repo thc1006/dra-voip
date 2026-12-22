@@ -278,10 +278,22 @@ func OldSide(r Rejoined) g1.Observation {
 	switch {
 	case !r.OldBack && !strings.Contains(r.OldLog, "Unauthorized"):
 		fails = append(fails, "the old machine's dra-voip-node, its Pod deleted, got no 401 answer")
-	case r.OldBack && !strings.Contains(r.OldLog, "record frozen by unacked conflicts"):
+	case r.OldBack && !frozen(r.OldLog):
 		fails = append(fails, "the old machine's dra-voip-node, its Pod kept, did not freeze on the conflict")
 	}
 	return g1.NewObservation("d13-old-side", fails, nil)
+}
+
+// frozen reports whether log shows dra-voip-node frozen by unacked
+// conflicts: at its start, or running, by its heartbeat's base check.
+func frozen(log string) bool {
+	for l := range strings.Lines(log) {
+		if strings.Contains(l, "record frozen by unacked conflicts") ||
+			strings.Contains(l, "heartbeat not written") && strings.Contains(l, "the record needs the reconcile table: unacked conflicts") {
+			return true
+		}
+	}
+	return false
 }
 
 // NoGrantBeforeFence judges d13-no-grant-before-fence: from T1 until the
