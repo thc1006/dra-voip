@@ -340,6 +340,23 @@ func TestHoldOnlyAtOwnDeleteHeld(t *testing.T) {
 	}
 }
 
+func TestRollbackReplyHeldOneCallDelay(t *testing.T) {
+	for _, tc := range []struct {
+		e    entry
+		want bool
+	}{
+		{entry{Point: GateRollbackReplyHeld, Action: "delay", Delay: "1s", Call: "c1", Count: 1}, true},
+		{entry{Point: GateRollbackReplyHeld, Action: "delay", Delay: "1s", Count: 1}, false},
+		{entry{Point: GateRollbackReplyHeld, Action: "pause", File: "/x", Call: "c1", Count: 1}, false},
+		{entry{Point: GateRollbackReplyHeld, Action: "error", Errno: 5, Call: "c1", Count: 1}, false},
+		{entry{Point: GateRollbackReplyHeld, Action: "kill", Call: "c1", Count: 1}, false},
+	} {
+		if got := tc.e.valid(); got != tc.want {
+			t.Errorf("%+v: valid() = %v, want %v", tc.e, got, tc.want)
+		}
+	}
+}
+
 func TestHoldReleased(t *testing.T) {
 	release := filepath.Join(t.TempDir(), "release")
 	dir := faults(t, `[{"point": "gate/own-delete-held", "call": "c1", "action": "hold", "file": "`+release+`", "count": 1}]`)
