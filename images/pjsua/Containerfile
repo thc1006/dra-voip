@@ -18,9 +18,10 @@
 # Build with hack/build-images.sh pjsua.
 
 ARG BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-# Resolved from snapshot.debian.org 20261201T000000Z; same in every image.
+# Resolved from snapshot.debian.org 20261201T000000Z (debian) and
+# 20261222T000000Z (debian-security); same in every image.
 ARG DEBIAN_SNAPSHOT=20261130T210532Z
-ARG SECURITY_SNAPSHOT=20261130T220659Z
+ARG SECURITY_SNAPSHOT=20261221T073329Z
 # The 2.18.x branch: 2.18 and the fixes for its advisories published
 # 2026-12-01 to 2026-12-04. The build fails unless PJ_REF is commit
 # PJ_COMMIT.
@@ -32,7 +33,7 @@ ARG PJ_COMMIT=1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a
 # them.
 ARG FLUSH_PATCH_SHA256=9551067d066e7a2d84ba3d2925ff810dcdf8c38d2ac0d3842cbd1d5065ea41d5
 ARG JBMAIN_SHA256=e00588ef2766b6f80ef6a8db51a151ee4e40ba7e87b49dbf84eb3a3cde53458f
-ARG SBOM_SHA256=d868ba99b99de094083c220fc26b15a3b44917c10262ce6a5b2579fdc3bfe4f8
+ARG SBOM_SHA256=9d154939c06a20067d0feb0684ec42223658af33d77fd725fcd5a52d3ec5fc54
 
 FROM ${BASE} AS apt
 ARG DEBIAN_SNAPSHOT

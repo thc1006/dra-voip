@@ -17,12 +17,13 @@
 # Build with hack/build-images.sh nft-helper.
 
 ARG BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-# Resolved from snapshot.debian.org 20261201T000000Z; same in every image.
+# Resolved from snapshot.debian.org 20261201T000000Z (debian) and
+# 20261222T000000Z (debian-security); same in every image.
 ARG DEBIAN_SNAPSHOT=20261130T210532Z
-ARG SECURITY_SNAPSHOT=20261130T220659Z
+ARG SECURITY_SNAPSHOT=20261221T073329Z
 # Hash of sbom.txt, which the build checks: a change to the image's packages
 # must update it.
-ARG SBOM_SHA256=268bc8493358eb7c7f813fbd97bd612434e3e1e44cd31fb223560c89b1e4d61e
+ARG SBOM_SHA256=81a42f3c916e3008efc0b14626edceb28cd001678a174b2629d5927e1fabf0bb
 
 FROM ${BASE}
 ARG BASE

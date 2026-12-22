@@ -17,14 +17,15 @@
 # Build with hack/build-images.sh rtpengine.
 
 ARG BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-# Resolved from snapshot.debian.org 20261201T000000Z; same in every image.
+# Resolved from snapshot.debian.org 20261201T000000Z (debian) and
+# 20261222T000000Z (debian-security); same in every image.
 ARG DEBIAN_SNAPSHOT=20261130T210532Z
-ARG SECURITY_SNAPSHOT=20261130T220659Z
+ARG SECURITY_SNAPSHOT=20261221T073329Z
 ARG RTPENGINE_VERSION=mr26.0.1.30
 ARG RTPENGINE_COMMIT=b72a11e868e8a462c84d1129c0b741b752465639
 # Hash of sbom.txt, which the build checks: a change to the image's packages
 # must update it.
-ARG SBOM_SHA256=d787a3201e6dffea5ad76fe124a55416f7487fa92f5563797033c57717dc36d7
+ARG SBOM_SHA256=0799234157c66975fe654712b0ab4f8b982f292cc843804776970b03dcbfd3b0
 
 FROM ${BASE} AS apt
 ARG DEBIAN_SNAPSHOT
