@@ -113,6 +113,39 @@ func TestKindLegs(t *testing.T) {
 	}
 }
 
+// One g1-kind leg runs on the oldest Kubernetes the chart allows, from a
+// node image pinned by digest that a step of the leg records for TestG1.
+func TestKindFloorLeg(t *testing.T) {
+	b, err := os.ReadFile("../../deployments/helm/dra-voip/Chart.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^kubeVersion: ">= (\d+\.\d+\.\d+)-0"$`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("Chart.yaml has no kubeVersion floor")
+	}
+	pinned := regexp.MustCompile(`^kindest/node:v` + regexp.QuoteMeta(string(m[1])) + `@sha256:[0-9a-f]{64}$`)
+	j := load(t, "e2e-kind.yml").Jobs["g1-kind"]
+	floor := false
+	for _, l := range j.Strategy.Matrix.Include {
+		if l.Cases != "" && pinned.MatchString(l.Node) {
+			floor = true
+		}
+	}
+	if !floor {
+		t.Errorf("g1-kind legs %+v: none on a node image matching %s", j.Strategy.Matrix.Include, pinned)
+	}
+	// Without the record, TestG1 builds the default node image.
+	gated := regexp.MustCompile(`(^|&& )matrix\.node( &&|$)`)
+	record := regexp.MustCompile(`(?m)KIND_NODE_IMAGE_RECORD=.*>>"\$GITHUB_ENV"$`)
+	for _, s := range j.Steps {
+		if gated.MatchString(s.If) && record.MatchString(s.Run) {
+			return
+		}
+	}
+	t.Error("g1-kind: no step gated on matrix.node writes KIND_NODE_IMAGE_RECORD to GITHUB_ENV")
+}
+
 // ownRunner returns the runs-on of a job whose runner variable v may name;
 // without v, and for a fork, it is the hosted runner.
 func ownRunner(v string) string {
@@ -170,8 +203,12 @@ type job struct {
 	Strategy    struct {
 		MaxParallel int `json:"max-parallel"`
 		Matrix      struct {
-			Cases []string `json:"cases"`
-			Shard []int    `json:"shard"`
+			Cases   []string `json:"cases"`
+			Shard   []int    `json:"shard"`
+			Include []struct {
+				Cases string `json:"cases"`
+				Node  string `json:"node"`
+			} `json:"include"`
 		} `json:"matrix"`
 	} `json:"strategy"`
 	Steps []struct {

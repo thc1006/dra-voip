@@ -180,8 +180,9 @@ jobs:
   # check, every variant once on a cluster of its own, as check attempts
   # that count toward no case; D11-G1 needs the lab. Grouped by each case's
   # median time in 20 jobs of 2026-12-12, so each group's cases take 22 to
-  # 24 minutes. TestG1 fails a case whose attempt is not PASS, and the text
-  # evidence of such a case is uploaded.
+  # 24 minutes; K02 and K03 on v1.37.0 take about 5. TestG1 fails a case
+  # whose attempt is not PASS, and the text evidence of such a case is
+  # uploaded.
   g1-kind:
     # The kind runners take the legs in the list and the hosted runner the
     # others. One leg: at 4.5 runs an hour it keeps about 2.5 of their 5
@@ -189,7 +190,7 @@ jobs:
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["K01 D05 K02"]'), matrix.cases) && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
     # go test's 45 minute -timeout, 6 minutes for the images, and 15 each
     # for the tries to pull the node image's base and to build it: the
-    # build ends by minute 34.
+    # build ends by minute 34. A leg that pulls its node image builds none.
     timeout-minutes: 85
     permissions:
       actions: read
@@ -198,6 +199,11 @@ jobs:
       fail-fast: false
       matrix:
         cases: [D09-MVP D10 K04 COOLING, D04 D01 D02, D07 D06 K03, K01 D05 K02]
+        # K02 and K03 check allocation on Kubernetes v1.37.0, the oldest
+        # release the chart allows, with the node image kind v0.33.0 publishes.
+        include:
+          - cases: K02 K03
+            node: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -268,8 +274,20 @@ jobs:
           fi
       # Where TestG1 looks for it.
       - name: Build the kind node image
-        if: steps.superseded.outputs.superseded != 'true' && !contains(steps.kept.outputs.took, 'kind-node')
+        if: steps.superseded.outputs.superseded != 'true' && !contains(steps.kept.outputs.took, 'kind-node') && !matrix.node
         run: hack/kind/build-node-image.sh _output/kind-node
+      # The record replaces any the take step set.
+      - name: Pull the kind node image
+        if: steps.superseded.outputs.superseded != 'true' && matrix.node
+        env:
+          NODE: ${{ matrix.node }}
+        run: |
+          rt=${CONTAINER_RUNTIME:-podman}
+          hack/pull-image.sh "$rt" "$NODE"
+          id=$("$rt" image inspect --format '{{.Id}}' "$NODE")
+          mkdir -p "$RUNNER_TEMP/kind-node"
+          jq -n --arg image "$NODE" --arg imageID "${id#sha256:}" '$ARGS.named' >"$RUNNER_TEMP/kind-node/node-image.json"
+          echo "KIND_NODE_IMAGE_RECORD=$RUNNER_TEMP/kind-node/node-image.json" >>"$GITHUB_ENV"
       # TestG1 would build them too; here their time shows in its own step.
       - name: Build the RTPengine and Go images
         if: steps.superseded.outputs.superseded != 'true'
@@ -281,12 +299,14 @@ jobs:
           hack/build-images.sh "${names[@]}"
       # Each case must report it passed, so a name that matches no case
       # fails too. The plans, printed also after a failure, give each
-      # case's seed and order of variants.
+      # case's seed and order of variants. A leg with a node image of its
+      # own fails unless every run reports that image's release.
       - name: Run the cases
         id: cases
         if: steps.superseded.outputs.superseded != 'true'
         env:
           CASES: ${{ matrix.cases }}
+          NODE: ${{ matrix.node }}
         run: |
           read -ra cases <<<"$CASES"
           pattern=$(IFS='|'; echo "${cases[*]}")
@@ -295,6 +315,17 @@ jobs:
             -args -env=kind -purpose=check -evidence="$RUNNER_TEMP/g1" 2>&1 |
             tee "$RUNNER_TEMP/g1.log" || rc=$?
           jq -c '{caseID, seed: .seed.value, variants}' "$RUNNER_TEMP"/g1/*/plan.json || rc=1
+          want=${NODE#*:}
+          want=${want%@*}
+          shopt -s globstar
+          for f in "$RUNNER_TEMP"/g1/**/run.json; do
+            v=$(jq -r .cluster.server.gitVersion "$f") || rc=1
+            echo "${f#"$RUNNER_TEMP"/g1/}: Kubernetes $v"
+            if [[ -n $NODE && $v != "$want" ]]; then
+              echo "want $want, the release of $NODE" >&2
+              rc=1
+            fi
+          done
           failed=()
           for c in "${cases[@]}"; do
             grep -q "^    --- PASS: TestG1/$c " "$RUNNER_TEMP/g1.log" || failed+=("$c")
