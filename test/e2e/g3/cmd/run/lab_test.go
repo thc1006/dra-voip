@@ -328,7 +328,9 @@ esac
 // Kamailio's container, the API and each worker that answers: here
 // cp and worker-a, whose Node has worker-c's address, and not worker-b.
 // It stops kubelet only after its last API read. A failed read, probe,
-// journal read or state.db copy fails the record after the other reads.
+// journal read or state.db copy fails the record after the other reads,
+// as does a RelayEpoch whose claim UID is not a UID, whose journal it
+// does not read.
 func TestLabRecordG2(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -336,14 +338,21 @@ func TestLabRecordG2(t *testing.T) {
 		fail      string // a kubectl call that fails
 		probeExit int    // after SIGTERM
 		sshFail   string // an ssh command that fails
+		badUID    bool   // two more RelayEpochs on worker-a have claim UIDs with ;id
 	}{
-		{"restarted", 1, "", 0, ""},
-		{"failed read", 0, "get controlterms", 0, ""},
-		{"failed probe", 0, "", 1, ""},
-		{"failed journal read", 0, "", 0, "ng.journal"},
-		{"failed state.db copy", 0, "", 0, "cat /var/lib/dra-voip/state.db"},
+		{"restarted", 1, "", 0, "", false},
+		{"failed read", 0, "get controlterms", 0, "", false},
+		{"failed probe", 0, "", 1, "", false},
+		{"failed journal read", 0, "", 0, "ng.journal", false},
+		{"failed state.db copy", 0, "", 0, "cat /var/lib/dra-voip/state.db", false},
+		{"claim UID not a UID", 0, "", 0, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			const uid = "0f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162"
+			epochs := `{"spec": {"node": "worker-a", "claimUID": "` + uid + `"}}, {"spec": {"node": "worker-b", "claimUID": "u2"}}`
+			if tc.badUID {
+				epochs += `, {"spec": {"node": "worker-a", "claimUID": "` + uid + `;id"}}, {"spec": {"node": "worker-a", "claimUID": "id;` + uid + `"}}`
+			}
 			kubectl := "case \"$*\" in\n"
 			if tc.fail != "" {
 				kubectl += `*"` + tc.fail + `"*) exit 1 ;;` + "\n"
@@ -361,7 +370,7 @@ func TestLabRecordG2(t *testing.T) {
 *"-c kamailio") echo kamailio ;;
 *"-c executor") echo executor ;;
 *"get pods -n kamailio"*) echo '{"items": [{"status": {"containerStatuses": [{"name": "kamailio", "restartCount": ` + strconv.Itoa(tc.restarts) + `}]}}]}' ;;
-*"get relayepochs"*) echo '{"items": [{"spec": {"node": "worker-a", "claimUID": "u1"}}, {"spec": {"node": "worker-b", "claimUID": "u2"}}]}' ;;
+*"get relayepochs"*) echo '{"items": [` + epochs + `]}' ;;
 *"get setauthorities"*) echo sets ;;
 *"get controlterms"*) echo terms ;;
 *"-o name"*) echo pod/node ;;
@@ -397,7 +406,7 @@ esac
 			cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "record", stage, out)
 			cmd.Env = append(os.Environ(), env...)
 			b, err := cmd.CombinedOutput()
-			if failed := tc.fail != "" || tc.probeExit != 0 || tc.sshFail != ""; (err != nil) != failed {
+			if failed := tc.fail != "" || tc.probeExit != 0 || tc.sshFail != "" || tc.badUID; (err != nil) != failed {
 				t.Errorf("g3.sh record: %v, want an error %v\n%s", err, failed, b)
 			}
 			g2 := filepath.Join(out, "record", "g2")
@@ -405,8 +414,8 @@ esac
 				"kamailio/g2.cfg": "cfg\n", "kamailio/ua.list": "ua\n", "logs/kamailio-check.log": "config file ok\n",
 				"stage-g2.cfg.sha256": fmt.Sprintf("%x\n", sha256.Sum256([]byte("cfg"))), "logs/kamailio.log": "kamailio\n",
 				"logs/executor.log": "executor\n", "setauthorities.json": "sets\n", "relayepochs.json": "",
-				"journal-worker-a-u1.ng.journal": "journal -F none",
-				"state-worker-a.db":              "db", "state-worker-a.db.sha256": sum + "\n",
+				"journal-worker-a-" + uid + ".ng.journal": "journal -F none",
+				"state-worker-a.db":                       "db", "state-worker-a.db.sha256": sum + "\n",
 				"clock/probe-cp.txt": "host\nfinal\n", "clock/probe-worker-a.txt": "host\nfinal\n",
 			}
 			if tc.restarts > 0 {
@@ -415,7 +424,7 @@ esac
 			}
 			switch tc.sshFail {
 			case "ng.journal":
-				delete(want, "journal-worker-a-u1.ng.journal")
+				delete(want, "journal-worker-a-"+uid+".ng.journal")
 			case "cat /var/lib/dra-voip/state.db":
 				delete(want, "state-worker-a.db")
 				delete(want, "state-worker-a.db.sha256")
@@ -432,8 +441,11 @@ esac
 				}
 			}
 			c, _ := os.ReadFile(calls)
-			if !strings.Contains(string(c), "dravoip@10.78.0.13 -- sudo cat /var/lib/dra-voip/journal/u1/ng.journal") {
-				t.Errorf("g3.sh record did not read u1's journal on worker-a's VM at 10.78.0.13:\n%s", c)
+			if !strings.Contains(string(c), "dravoip@10.78.0.13 -- sudo cat /var/lib/dra-voip/journal/"+uid+"/ng.journal") {
+				t.Errorf("g3.sh record did not read the claim's journal on worker-a's VM at 10.78.0.13:\n%s", c)
+			}
+			if strings.Contains(string(c), ";id") || strings.Contains(string(c), "id;") {
+				t.Errorf("g3.sh record read the journal of a claim UID with ;id:\n%s", c)
 			}
 			for _, p := range []string{"probe 10.78.0.10 9500 2000 " + filepath.Join(g2, "clock", "probe-cp.txt"),
 				"probe 10.78.0.13 9500 2000 " + filepath.Join(g2, "clock", "probe-worker-a.txt")} {

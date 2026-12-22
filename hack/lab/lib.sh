@@ -336,8 +336,8 @@ g2_call() {
 # g2.cfg hash, the executor's log, the SetAuthorities, ControlTerms and
 # RelayEpochs, each epoch's NG journal, 10 s of clock probes to cp and
 # each worker, and last each worker's state.db. It reads no VM that
-# OUT/skipped.txt names. A failed step does not stop the others; then it
-# returns 1.
+# OUT/skipped.txt names, and no journal of a claim UID that is not a UID.
+# A failed step does not stop the others; then it returns 1.
 g2_record() {
   local skipped=$out/skipped.txt out=$1 rc=0 n c node uid w p pids=()
   local kam=(k exec -n kamailio deploy/kamailio -c kamailio --)
@@ -355,6 +355,8 @@ g2_record() {
   for c in setauthorities controlterms relayepochs; do k get "$c" -o json >"$out/$c.json" || rc=1; done
   while read -r node uid; do
     grep -q "^$node " "$skipped" 2>/dev/null && continue
+    # The UID goes into a shell command on the VM.
+    [[ $uid =~ ^[0-9a-f-]{36}$ ]] || { log "claim UID ${uid@Q} of a RelayEpoch on $node is not a UID"; rc=1; continue; }
     on "$(node_ip "$node")" "sudo cat /var/lib/dra-voip/journal/$uid/ng.journal" </dev/null >"$out/journal-$node-$uid.ng.journal" || rc=1
   done < <(jq -r '.items[].spec | "\(.node) \(.claimUID)"' "$out/relayepochs.json" 2>/dev/null)
   # As labctl's epsilon check: a probe every 2 ms for 10 s.
