@@ -334,6 +334,44 @@ func TestKamailioDefines(t *testing.T) {
 	}
 }
 
+// hashTableValues returns the args of helm template for a values file
+// that sets kamailio.hashTableTout to v, written as YAML.
+func hashTableValues(t *testing.T, v string) []string {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(f, []byte("kamailio:\n  hashTableTout: "+v+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"-f", f}
+}
+
+// kamailio.hashTableTout passes g2.cfg's HASH_TABLE_TOUT, a number of
+// seconds, to Kamailio; 0 passes none.
+func TestKamailioHashTableTout(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--set", "kamailio.hashTableTout=300"}, "HASH_TABLE_TOUT=300"},
+		{hashTableValues(t, "300"), "HASH_TABLE_TOUT=300"},
+		{hashTableValues(t, "1000000"), "HASH_TABLE_TOUT=1000000"},
+		{hashTableValues(t, "0"), ""},
+		{hashTableValues(t, `"0"`), ""},
+	} {
+		var d appsv1.Deployment
+		get(t, mustRender(t, c.args...), "Deployment", "kamailio", &d)
+		want := []string{"-f", "/cfg/g2.cfg", "-l", "udp:192.0.2.1:5060", "-A", "WITH_STRICT_SOURCE"}
+		if c.want != "" {
+			want = append(want, "-A", c.want)
+		}
+		for _, k := range d.Spec.Template.Spec.Containers {
+			if k.Name == "kamailio" && !slices.Equal(k.Args, want) {
+				t.Errorf("%q: kamailio args %q, want %q", c.args, k.Args, want)
+			}
+		}
+	}
+}
+
 func TestKamailioValues(t *testing.T) {
 	for _, c := range []struct {
 		args []string
@@ -342,6 +380,9 @@ func TestKamailioValues(t *testing.T) {
 		{[]string{"--set", "kamailio.listen=192.0.2.1"}, `kamailio.listen must be IPv4:port, not "192.0.2.1"`},
 		{[]string{"--set", "kamailio.uaList="}, "kamailio.uaList: list the UAs' addresses"},
 		{[]string{"--set", "images.executor="}, `images.executor must be NAME@sha256:<64 hex>, not ""`},
+		{[]string{"--set", "kamailio.hashTableTout=x"}, `kamailio.hashTableTout must be a number of seconds, not "x"`},
+		{[]string{"--set", "kamailio.hashTableTout=-1"}, `kamailio.hashTableTout must be a number of seconds, not "-1"`},
+		{hashTableValues(t, "1.5"), `kamailio.hashTableTout must be a number of seconds, not "1.5"`},
 	} {
 		if _, err := render(t, c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("render %q: %v, want %q", c.args, err, c.want)

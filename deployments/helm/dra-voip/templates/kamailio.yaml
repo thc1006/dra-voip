@@ -1,11 +1,20 @@
 {{- if eq (include "dra-voip.witnessSource" .) "kamailio" }}
 {{- $ns := include "dra-voip.kamailioNamespace" . }}
+{{- /* A values file gives a number as float64, which toString prints as 1e+06. */}}
+{{- $tout := .Values.kamailio.hashTableTout | default "" }}
+{{- if and (kindIs "float64" $tout) (eq $tout (float64 (int64 $tout))) }}
+{{- $tout = int64 $tout }}
+{{- end }}
+{{- $tout = toString $tout }}
 {{- with .Values.kamailio }}
 {{- if not (regexMatch "^[0-9.]+:[0-9]{1,5}$" (toString .listen)) }}
 {{- fail (printf "kamailio.listen must be IPv4:port, not %q" .listen) }}
 {{- end }}
 {{- if not .uaList }}
 {{- fail "kamailio.uaList: list the UAs' addresses" }}
+{{- end }}
+{{- if not (regexMatch "^(0|[1-9][0-9]*)?$" $tout) }}
+{{- fail (printf "kamailio.hashTableTout must be a number of seconds, not %q" $tout) }}
 {{- end }}
 {{- end }}
 # Kamailio with g2.cfg, its PostgreSQL and the executor, the only user of
@@ -189,6 +198,10 @@ spec:
             {{- if .Values.kamailio.updateRefresh }}
             - -A
             - WITH_UPDATE_REFRESH
+            {{- end }}
+            {{- if not (has $tout (list "" "0")) }}
+            - -A
+            - "HASH_TABLE_TOUT={{ $tout }}"
             {{- end }}
           # g2.cfg's database URL has no host.
           env:
