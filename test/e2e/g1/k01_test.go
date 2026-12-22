@@ -161,10 +161,10 @@ func (k *caseRun) untainted(items []resourceapi.ResourceSlice) bool {
 }
 
 // ready applies the EndpointOwnerships and returns how long after the
-// apply each worker published one device without a taint; ok is false
-// after 120 s, and err is set when the watch cannot time the publish or
-// the apply fails. A watch started before the apply sees the publish, so
-// the run time of a poll's kubectl does not count.
+// apply began each worker published one device without a taint; ok is
+// false after 120 s, and err is set when the watch cannot time the
+// publish or the apply fails. A watch started before the apply sees the
+// publish, so the run time of a poll's kubectl does not count.
 func (k *caseRun) ready() (took time.Duration, ok bool, err error) {
 	cmd := exec.Command("kubectl", "--kubeconfig", filepath.Join(k.c.Dir, "kubeconfig"), "get", "--raw",
 		"/apis/resource.k8s.io/v1/resourceslices?watch=true&allowWatchBookmarks=true&sendInitialEvents=true&resourceVersionMatch=NotOlderThan")
@@ -229,7 +229,7 @@ func (k *caseRun) ready() (took time.Duration, ok bool, err error) {
 	ended := func() error {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return fmt.Errorf("the watch of ResourceSlices ended: %s%s", status, stderr.Bytes())
+		return fmt.Errorf("the watch of ResourceSlices ended: %s", strings.TrimSpace(status+" "+stderr.String()))
 	}
 	select {
 	case <-listed:
@@ -241,10 +241,10 @@ func (k *caseRun) ready() (took time.Duration, ok bool, err error) {
 	case <-time.After(30 * time.Second):
 		return 0, false, errors.New("the watch of ResourceSlices listed nothing in 30 s")
 	}
+	start := time.Now()
 	if _, err := k.c.Kubectl("apply", "-f", k.c.Manifests); err != nil {
 		return 0, false, err
 	}
-	start := time.Now()
 	select {
 	case t, sent := <-at:
 		if !sent {
@@ -303,8 +303,8 @@ esac
 	k := fakeKubectl(t, kubectl)
 	begin := time.Now()
 	took, ok, err := k.ready()
-	if err != nil || !ok || took < 1500*time.Millisecond || took > 4500*time.Millisecond {
-		t.Errorf("ready: %v, %v, %v; want true and the publish about 2 s after the apply", took, ok, err)
+	if err != nil || !ok || took < 4500*time.Millisecond || took > 7500*time.Millisecond {
+		t.Errorf("ready: %v, %v, %v; want true and the publish about 5 s after the apply began", took, ok, err)
 	}
 	if d := time.Since(begin); d > 20*time.Second {
 		t.Errorf("ready returned after %v; the watch must end with it", d)
@@ -328,6 +328,7 @@ case "$*" in
 			echo '{"type":"ADDED","object":{"metadata":{"name":"'$n'"},"spec":{"driver":"dra.voip","nodeName":"'$n'","devices":[{"name":"d"}]}}}'
 		done
 		exec sleep 60 ;;
+	malformed) echo '{"type":"ADDED","object":{"spec":{"devices":1}}}'; exec sleep 60 ;;
 	esac
 	echo '{"type":"BOOKMARK","object":{"metadata":{"annotations":{"k8s.io/initial-events-end":"true"}}}}'
 	until [ -e applied ]; do sleep 0.05; done
@@ -340,6 +341,7 @@ esac
 	for _, c := range []struct{ watch, want string }{
 		{"refused", "sendInitialEvents is not supported"},
 		{"published", "before the apply"},
+		{"malformed", "the watch of ResourceSlices ended"},
 		{"ended", "the watch of ResourceSlices ended"},
 		{"error", "too old resource version"},
 	} {
