@@ -60,7 +60,8 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 			voids = append(voids, fmt.Sprintf("%s: %s %v", o.Kind, o.Result, o.Reasons))
 		}
 	}
-	return []g1.Observation{g1.NewObservation("m12-precondition", nil, voids), journalClean(records, call), sent}, nil
+	jf, jv := ownCall(records, call)
+	return []g1.Observation{g1.NewObservation("m12-precondition", nil, voids), g1.NewObservation("m12-journal-clean", jf, jv), sent}, nil
 }
 
 // replaySent judges m12-replay-sent from ngsend's record at path: void
@@ -93,15 +94,15 @@ func replaySent(path string) (g1.Observation, error) {
 	return g1.NewObservation("m12-replay-sent", nil, voids), nil
 }
 
-// journalClean judges m12-journal-clean: the new relay's gate journaled
-// its own call and no other, so none of the old relay's requests got in.
-func journalClean(records []journal.Record, call string) g1.Observation {
-	var fails, voids []string
-	if !slices.ContainsFunc(records, func(r journal.Record) bool { return r.CallID == call }) {
+// ownCall says why records, a relay's gate journal, do not hold call
+// and no other: a fail for other calls, a void when call is set and has
+// no record.
+func ownCall(records []journal.Record, call string) (fails, voids []string) {
+	if call != "" && !slices.ContainsFunc(records, func(r journal.Record) bool { return r.CallID == call }) {
 		voids = append(voids, fmt.Sprintf("the journal has no record of call %s", call))
 	}
 	if err := g2.Only(records, call); err != nil {
 		fails = append(fails, err.Error())
 	}
-	return g1.NewObservation("m12-journal-clean", fails, voids)
+	return fails, voids
 }

@@ -214,15 +214,30 @@ func TestX04RowsRestart(t *testing.T) {
 	}
 }
 
+// journalSh stubs node_sh to log its call and print "journal SCRIPT",
+// unless FAKE_NO_JOURNAL names the claim in SCRIPT.
+const journalSh = `node_sh() {
+  echo "node_sh $1: $2" >>"$calls"
+  [[ -z ${FAKE_NO_JOURNAL:-} || $2 != *"/$FAKE_NO_JOURNAL/"* ]] || return 1
+  echo "journal $2"
+}
+`
+
 func TestX04RowsEnd(t *testing.T) {
-	calls, _, ok := driver(t, "steps=(); row_1; row_3; row_5; row_6; row_10; row_11; "+nodeLog("Available", "Cleaning", "Cooling", "Available")+
+	calls, out, ok := driver(t, journalSh+"steps=(); row_1; row_3; row_5; row_6; row_10; row_11; "+nodeLog("Available", "Cleaning", "Cooling", "Available")+
 		"row_12; row_13; row_14")
+	j, _ := os.ReadFile(filepath.Join(out, "journal-worker-a-u-relay-a.ng.journal"))
 	want := []string{"create -f -", `"uid": "pa"`, `"requester": "admin"`, "x04 guard u-relay-b eb", "ua_start b-callee ua-2 \n",
 		"ua_args -ua ua-d -addr 10.77.0.24:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 3\n", "ua_start b-caller ua-1 [",
 		"ua_args -ua ua-c -addr 10.77.0.23:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 2\n", "ua_done b-caller invite",
-		"ua_file a-caller bye-a", "ua_done a-caller bye", "delete -n voip-ns1 pod relay-a --wait=false", "get -n voip-ns1 pod relay-a -o name"}
-	if !ok || !labfake.InOrder(calls, want) {
-		t.Errorf("rows 5, 6 and 10 to 14: ok %t, calls\n%s\nwant in order %q", ok, calls, want)
+		"ua_file a-caller bye-a", "ua_done a-caller bye", "node_sh worker-a: cat /var/lib/dra-voip/journal/u-relay-a/ng.journal\n",
+		"delete -n voip-ns1 pod relay-a --wait=false", "get -n voip-ns1 pod relay-a -o name"}
+	if !ok || !labfake.InOrder(calls, want) || string(j) != "journal cat /var/lib/dra-voip/journal/u-relay-a/ng.journal\n" {
+		t.Errorf("rows 5, 6 and 10 to 14: ok %t, A's journal %q, calls\n%s\nwant in order %q and A's journal", ok, j, calls, want)
+	}
+	calls, out, ok = driver(t, journalSh+"row_1; "+nodeLog("Cleaning", "Available")+"row_14", "FAKE_NO_JOURNAL=u-relay-a")
+	if _, err := os.Stat(filepath.Join(out, "journal-worker-a-u-relay-a.ng.journal")); !ok || err == nil || !strings.Contains(calls, "delete -n voip-ns1 pod relay-a") {
+		t.Errorf("row 14 with A's journal unreadable: ok %t, journal file %v, calls\n%s\nwant no file and the Pod deleted", ok, err, calls)
 	}
 }
 
@@ -255,8 +270,9 @@ func TestX04RowsHandover(t *testing.T) {
 		env        string
 	}{{"with call b", "row_6; ", true, ""}, {"without", "", false, ""}, {"C allocated late", "", false, "FAKE_C_LATE=1"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls, out, ok := driver(t, "steps=(); row_1; row_3; "+tc.rows+"row_15; row_16; row_17; row_18; row_19; row_20", tc.env)
+			calls, out, ok := driver(t, journalSh+"steps=(); row_1; row_3; "+tc.rows+"row_15; row_16; row_17; row_18; row_19; row_20", tc.env)
 			handover, _ := os.ReadFile(filepath.Join(out, "handover.json"))
+			claims, _ := os.ReadFile(filepath.Join(out, "claims.json"))
 			want := []string{"wait -n voip-ns2 --for=condition=Ready pod/relay-c", `"name": "relay-b"`, "x04 guard u-relay-c ec",
 				"ua_start c-callee ua-2 \n",
 				"ua_args -ua ua-b -addr 10.77.0.22:5060 -proxy 10.77.0.10:5060 -rtp 4100 -tone 1\n", "ua_start c-caller ua-1 [",
@@ -264,9 +280,18 @@ func TestX04RowsHandover(t *testing.T) {
 			if tc.b {
 				want = append(want, "ua_file b-caller bye-b", "ua_done b-caller bye")
 			}
+			want = append(want, "node_sh worker-a: cat /var/lib/dra-voip/journal/u-relay-b/ng.journal\n",
+				"node_sh worker-a: cat /var/lib/dra-voip/journal/u-relay-c/ng.journal\n")
 			wantHandover := `{"block":"b-relay-a","new":"u-relay-c","call":"call-c","old":"u-relay-a","oldEpoch":"ea"}`
-			if !ok || !labfake.InOrder(calls, want) || strings.Contains(calls, "ua_file b-caller") != tc.b || compact(t, handover) != wantHandover {
-				t.Errorf("rows 15 to 20: ok %t, handover.json %s, calls\n%s\nwant in order %q and %s", ok, handover, calls, want, wantHandover)
+			wantClaims := `{"a":"u-relay-a","b":"u-relay-b","c":"u-relay-c"}`
+			if !ok || !labfake.InOrder(calls, want) || strings.Contains(calls, "ua_file b-caller") != tc.b || compact(t, handover) != wantHandover ||
+				compact(t, claims) != wantClaims {
+				t.Errorf("rows 15 to 20: ok %t, handover.json %s, claims.json %s, calls\n%s\nwant in order %q, %s and %s", ok, handover, claims, calls, want, wantHandover, wantClaims)
+			}
+			for _, c := range []string{"b", "c"} {
+				if _, err := os.Stat(filepath.Join(out, "journal-worker-a-u-relay-"+c+".ng.journal")); err != nil {
+					t.Errorf("rows 15 to 20: %s's journal: %v", c, err)
+				}
 			}
 		})
 	}

@@ -220,9 +220,11 @@ row_13() {
     $i != null and (.[$i:] | index(["Available"])) != null' --arg b "$block1" || fail "$block1 was not Available again within $cap s"
 }
 
-# Row 14: A's relay ended, so its Pod is deleted, which frees its claim.
+# Row 14: A's relay ended, so A's gate journal is kept and its Pod is
+# deleted, which frees its claim.
 row_14() {
   try_await "$cap" ended voip-ns1 relay-a || fail "relay-a did not end within $cap s"
+  journal "$a_claim"
   kc delete -n voip-ns1 pod relay-a --wait=false || fail "relay-a's Pod was not deleted"
   try_await "$cap" gone voip-ns1 relay-a || fail "relay-a's Pod is still there after $cap s"
 }
@@ -263,9 +265,10 @@ row_19() {
   up=(c "${up[@]}")
 }
 
-# Row 20: the calls still up end, c's then b's, the UAs' files come
-# back, and handover.json names block 1, C's claim, call c's Call-ID and
-# A's claim and epoch.
+# Row 20: the calls still up end, c's then b's, the UAs' files and B's
+# and C's gate journals come back, claims.json names each relay's claim
+# by its call, and handover.json names block 1, C's claim, call c's
+# Call-ID and A's claim and epoch.
 row_20() {
   local c call
   for c in "${up[@]}"; do
@@ -273,10 +276,20 @@ row_20() {
     try_await "$cap" ua_done "$c-caller" bye || fail "call $c did not end within $cap s"
   done
   ua_get "$out/ua"
+  journal "${uids[relay-b]}"
+  journal "$c_claim"
+  jq -n --arg a "$a_claim" --arg b "${uids[relay-b]}" --arg c "$c_claim" '{a: $a, b: $b, c: $c}' >"$out/claims.json"
   call=$(jq -er 'select(.id == "invite") | .callID | strings | select(. != "")' "$out/ua/c-caller/steps.jsonl") || fail "call c has no Call-ID in its steps.jsonl"
   jq -n --arg block "$block1" --arg new "$c_claim" --arg call "$call" --arg old "$a_claim" --arg epoch "$a_epoch" \
     '{block: $block, new: $new, call: $call, old: $old, oldEpoch: $epoch}' >"$out/handover.json"
   end_watches
+}
+
+# journal UID keeps the gate journal of claim UID on worker-a in
+# journal-worker-a-UID.ng.journal, or no file if it cannot be read.
+journal() {
+  local f=$out/journal-worker-a-$1.ng.journal
+  node_sh worker-a "cat /var/lib/dra-voip/journal/$1/ng.journal" >"$f" || rm -f "$f"
 }
 
 # ng_capture IP:PORT captures on cp the UDP to IP:PORT in
