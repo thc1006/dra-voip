@@ -121,10 +121,18 @@ var natTable = []Item{
 	{CaseID: "N02", Variant: "rewrite", Envs: []runjson.Environment{"g0a-podman"}, Declared: "pass"},
 }
 
+// forkTable holds G4's fork item X01: a call Kamailio forks to two UAs
+// in the lab, in variant first answered by the callee, in second by the
+// fork's UA. It is no part of the G0 baseline.
+var forkTable = []Item{
+	{CaseID: "X01", Variant: "first", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
+	{CaseID: "X01", Variant: "second", Envs: []runjson.Environment{"g0b"}, Declared: "pass"},
+}
+
 // Find returns the item of caseID and variant that runs in env: one of
-// Items(env) or a NAT item.
+// Items(env), a NAT item or a fork item.
 func Find(env runjson.Environment, caseID, variant string) (Item, bool) {
-	items := append(Items(env), natTable...)
+	items := slices.Concat(Items(env), natTable, forkTable)
 	i := slices.IndexFunc(items, func(it Item) bool {
 		return it.CaseID == caseID && it.Variant == variant && (it.Envs == nil || slices.Contains(it.Envs, env))
 	})
