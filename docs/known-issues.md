@@ -122,3 +122,26 @@ the executor run as root), `hostpath_mounts` (dra-voip-node and the executor), `
 set no limits), `specialized_init_system` (each container runs its program as PID 1), and
 `hardcoded_ip_addresses_in_k8s_runtime_configuration` (`kamailio.listen` and
 `kamailio.uaList` hold IPv4 addresses).
+
+## Vulnerabilities in the images
+
+A release publishes four images: dra-voip-node, voip-controller, voip-relay and
+voip-kamailio-executor. The release workflow scans them with Trivy before it pushes them,
+and stops on a HIGH or CRITICAL vulnerability that has a fixed version, unless
+`.trivyignore.yaml` accepts it. Trivy 0.77.0, with its database of 2026-12-22, found none
+in them, of any severity.
+
+The other images under `images/` install their Debian 13 packages from a pinned snapshot,
+and no release publishes them. pjsua, sipp and nft-helper are test-only: tests run them,
+the demo also runs pjsua, and no chart value points at them. The RTPengine image is not
+published either; an administrator who builds it for `relay.rtpengineImage` takes on its
+findings. Trivy reports vulnerabilities in the Debian packages of all four, and none had a
+fixed version in Debian with its database of 2026-12-22. The images use the Debian
+snapshot of 2026-11-30 and the Debian security snapshot of 2026-12-21, and a later fix
+reaches them only when those snapshots move. Trivy does not see the programs that pjsua,
+sipp and RTPengine build from source. Each release attaches Trivy's full report of all
+eight images as `image-vulnerabilities.json`.
+
+The chart's default Kamailio and PostgreSQL images, `images.kamailio` and
+`images.postgres`, are not built here. This repository does not scan them, and an
+administrator who keeps the defaults takes on their findings.
