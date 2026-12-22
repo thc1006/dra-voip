@@ -159,11 +159,12 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 			return r, err
 		}
 		// A run without the capture has none of its calls.
-		_ = recordBridgeCalls(&r, rc.Dir, t, s.Item.calls(c), markers, nil)
-		if err := tapCaptures(&r, rc.Dir, d.Lab, t, s.Item.calls(c)[0], markers); err != nil {
+		jc, _ := s.Item.judged(c)
+		_ = recordBridgeCalls(&r, rc.Dir, t, s.Item.calls(jc), markers, nil)
+		if err := tapCaptures(&r, rc.Dir, d.Lab, t, jc, markers); err != nil {
 			return r, err
 		}
-		if err := relayCaptures(&r, rc.Dir, d.Lab, t, s.Item.calls(c)[0]); err != nil {
+		if err := relayCaptures(&r, rc.Dir, d.Lab, t, jc); err != nil {
 			return r, err
 		}
 	}

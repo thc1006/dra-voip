@@ -294,6 +294,22 @@ func (it *Item) fork() *g0a.Fork {
 	return &g0a.Fork{To: "ua-d", ToAnswers: it.Variant == "second"}
 }
 
+// judged returns call c of a run of it as the analysis judges it, and the
+// UA whose branch only rang, if c was forked: in X01's variant second, the
+// fork's UA answers in the callee's place.
+func (it *Item) judged(c g0a.Call) (g0a.Call, string) {
+	f := it.fork()
+	switch {
+	case f == nil:
+		return c, ""
+	case f.ToAnswers:
+		ring := c.Callee
+		c.Callee = f.To
+		return c, ring
+	}
+	return c, f.To
+}
+
 // uas are the UAs of a run of it with call c: those of its calls and the
 // fork's.
 func (it *Item) uas(c g0a.Call) []string {
