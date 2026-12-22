@@ -194,9 +194,20 @@ capture_stop c.txt`
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-		t.Errorf("tcpdump %d runs after capture_stop", pid)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// tcpdump exits after its counts, and its parent reaps it later.
+	tick, deadline := time.NewTicker(10*time.Millisecond), time.After(5*time.Second)
+	defer tick.Stop()
+	for !exited(pid) {
+		select {
+		case <-deadline:
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("tcpdump %d runs after capture_stop", pid)
+		case <-tick.C:
+		}
 	}
 }
 
