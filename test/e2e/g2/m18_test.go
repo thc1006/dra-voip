@@ -189,6 +189,10 @@ func TestM18(t *testing.T) {
 	}{
 		{"as it should", func(*Access) {}, []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
 		{"route from another source", func(a *Access) { a.RouteSources["10.77.0.12"] = "10.78.0.10" }, []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+		{"a socket of Kamailio elsewhere", func(a *Access) { a.KamailioSockets = append(a.KamailioSockets, "10.77.0.99:41001") }, []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+		{"counter reset quarantine", func(a *Access) {
+			a.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "b1", Reason: "CounterReset"}}}
+		}, []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
 		{"table made again", func(a *Access) {
 			ts := a.Tables["worker-b"]
 			ts[removed].Handle = 2

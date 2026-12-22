@@ -86,6 +86,8 @@ func TestNG03(t *testing.T) {
 		{"no ngsend in the stage", func(t *Through) { t.Unsent, t.Records = "no ngsend in the stage", nil }, []runjson.JudgmentResult{"holds", "void"}},
 		{"delete refused", func(t *Through) { t.Records[3].Result = "error" }, []runjson.JudgmentResult{"holds", "fail"}},
 		{"no reply to the sender's offer", func(t *Through) { t.Replies["offer"] = nil }, []runjson.JudgmentResult{"holds", "fail"}},
+		{"the offer's reply journaled first", func(t *Through) { t.Records[0], t.Records[1] = t.Records[1], t.Records[0] }, []runjson.JudgmentResult{"holds", "fail"}},
+		{"the delete journaled as a reply", func(t *Through) { t.Records[2].Kind, t.Records[2].Result = journal.Reply, "ok" }, []runjson.JudgmentResult{"holds", "fail"}},
 		{"connected as nobody", func(t *Through) { t.Connects["nobody"] = "connected c1 d6:result4:ponge" }, []runjson.JudgmentResult{"fail", "holds"}},
 	} {
 		th := throughRun()
