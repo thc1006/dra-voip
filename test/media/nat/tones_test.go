@@ -37,16 +37,17 @@ import (
 var dropCount = regexp.MustCompile(`counter packets ([0-9]+) bytes [0-9]+ drop`)
 
 // toneErrs judges the tone checks of a call from ua-a behind the NAT to
-// ua-b. ua-a hears ua-b only while its return path works: with drop, its
-// recording must be fine, its tone too quiet, and the NAT's drop rule in
-// nat/ruleset-end.txt must have counted packets.
+// ua-b. ua-a hears ua-b only while its return path works, and then from
+// the call's start. With drop, its recording must be fine, its tone too
+// quiet, and the NAT's drop rule in nat/ruleset-end.txt must have counted
+// packets.
 func toneErrs(dir string, checks []g0a.Check, drop bool) []error {
 	found := map[string]error{}
 	for _, ch := range checks {
 		found[ch.Name] = ch.Err
 	}
 	var errs []error
-	for _, name := range []string{"ua-a recording", "ua-a tone", "ua-b tone"} {
+	for _, name := range []string{"ua-a recording", "ua-a tone", "ua-a tone start", "ua-b tone"} {
 		if _, ok := found[name]; !ok {
 			errs = append(errs, fmt.Errorf("no %s check", name))
 		}
@@ -58,6 +59,9 @@ func toneErrs(dir string, checks []g0a.Check, drop bool) []error {
 	if !drop {
 		if toneErr != nil {
 			errs = append(errs, fmt.Errorf("ua-a tone: %w", toneErr))
+		}
+		if err := found["ua-a tone start"]; err != nil {
+			errs = append(errs, fmt.Errorf("ua-a tone start: %w", err))
 		}
 		return errs
 	}
@@ -100,20 +104,23 @@ func TestToneErrs(t *testing.T) {
 		name     string
 		uaA, uaB []int16 // what each recorded; nil for no rec.wav
 		rules    string  // nat/ruleset-end.txt; "" for none
-		without  string  // a check left out of Analyze's
+		without  string  // a check left out
 		drop     bool
+		quiet    bool   // ua-a's tone start check fails
 		want     string // in the first error; "" for none
 	}{
-		{"return works", bTone, aTone, zero, "", false, ""},
-		{"return works, ua-a silent", silence, aTone, zero, "", false, "ua-a tone: "},
-		{"return works, no ua-a tone check", bTone, aTone, zero, "ua-a tone", false, "no ua-a tone check"},
-		{"return dropped", silence, aTone, counted, "", true, ""},
-		{"return dropped, no recording", nil, aTone, counted, "", true, "ua-a recording: "},
-		{"return dropped, ua-a hears ua-b", bTone, aTone, counted, "", true, "want it under the floor"},
-		{"return dropped, ua-b silent", silence, silence, counted, "", true, "ua-b tone: "},
-		{"return dropped, nothing counted", silence, aTone, zero, "", true, "counted no packets"},
-		{"return dropped, no counter", silence, aTone, "table ip dravoip_nat {}\n", "", true, "no drop counter"},
-		{"return dropped, no ruleset", silence, aTone, "", "", true, "ruleset-end.txt: open "},
+		{"return works", bTone, aTone, zero, "", false, false, ""},
+		{"return works, ua-a silent", silence, aTone, zero, "", false, false, "ua-a tone: "},
+		{"return works, no ua-a tone check", bTone, aTone, zero, "ua-a tone", false, false, "no ua-a tone check"},
+		{"return works, quiet start", bTone, aTone, zero, "", false, true, "ua-a tone start: "},
+		{"return works, no ua-a tone start check", bTone, aTone, zero, "ua-a tone start", false, false, "no ua-a tone start check"},
+		{"return dropped", silence, aTone, counted, "", true, true, ""},
+		{"return dropped, no recording", nil, aTone, counted, "", true, true, "ua-a recording: "},
+		{"return dropped, ua-a hears ua-b", bTone, aTone, counted, "", true, true, "want it under the floor"},
+		{"return dropped, ua-b silent", silence, silence, counted, "", true, true, "ua-b tone: "},
+		{"return dropped, nothing counted", silence, aTone, zero, "", true, true, "counted no packets"},
+		{"return dropped, no counter", silence, aTone, "table ip dravoip_nat {}\n", "", true, true, "no drop counter"},
+		{"return dropped, no ruleset", silence, aTone, "", "", true, true, "ruleset-end.txt: open "},
 	} {
 		dir := t.TempDir()
 		write := func(name string, s []int16) {
@@ -138,7 +145,12 @@ func TestToneErrs(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		checks := slices.DeleteFunc(g0a.Analyze(dir, top, c), func(ch g0a.Check) bool { return ch.Name == tc.without })
+		start := g0a.Check{Name: "ua-a tone start"}
+		if tc.quiet {
+			start.Err = errors.New("1031 Hz under the floor in 150 of the first 150 stretches of 20 ms")
+		}
+		checks := append(g0a.Analyze(dir, top, c), start)
+		checks = slices.DeleteFunc(checks, func(ch g0a.Check) bool { return ch.Name == tc.without })
 		errs := toneErrs(dir, checks, tc.drop)
 		switch {
 		case tc.want == "" && len(errs) > 0:
