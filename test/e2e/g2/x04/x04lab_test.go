@@ -33,11 +33,14 @@ import (
 // fakeKubectl answers the reads of the driver's functions on the fake
 // lab; FAKE_FAIL fails the lists, FAKE_PLACED places relay-c, FAKE_WHY
 // says why it is not, FAKE_PHASE is the RelayEpochs' phase,
-// FAKE_POD_PHASE relay-a's Pod's, and FAKE_NOT_CANDIDATE leaves relay-c's
-// set out.
+// FAKE_POD_PHASE relay-a's Pod's, FAKE_NOT_CANDIDATE leaves relay-c's
+// set out, and FAKE_BOOT is the boot the node's second Pod registers in.
 const fakeKubectl = `case "$*" in
   *"get resourceclaims,setauthorities -A -o json") [ -z "${FAKE_FAIL:-}" ] || exit 1; echo '{"items": []}' ;;
-  *"get pod -n dra-voip-system"*"-o name") echo pod/node-a ;;
+  *"get pod -n dra-voip-system"*"-o name") [ -e "$LAB_STATE/node-deleted" ] && echo pod/node-b || echo pod/node-a ;;
+  *"get node worker-a -o jsonpath={.status.nodeInfo.bootID}") echo boot-1 ;;
+  *"delete -n dra-voip-system pod/node-a") touch "$LAB_STATE/node-deleted" ;;
+  *"logs -n dra-voip-system pod/node-b") echo "dravoip-event {\"kind\": \"register-result\", \"bootID\": \"${FAKE_BOOT:-boot-1}\", \"data\": {}}" ;;
   *"get relayepochs -o json") for c in a b c; do echo "{\"spec\": {\"claimUID\": \"u-relay-$c\", \"epoch\": \"e$c\"},
     \"status\": {\"node\": {\"phase\": \"${FAKE_PHASE:-Draining}\"}}}"; done | jq -s '{items: .}' ;;
   *"get setauthorities -o json") [ -n "${FAKE_NOT_CANDIDATE:-}" ] && echo '{"items": []}' ||
@@ -196,6 +199,19 @@ func nodeLog(states ...string) string {
 		s += fmt.Sprintf(` 'dravoip-event {"kind": "block-state", "boottime": %d, "data": {"block": "b-relay-a", "to": "%s"}}'`, i, st)
 	}
 	return s + ` >"$out/node-worker-a-p.log"; `
+}
+
+func TestX04RowsRestart(t *testing.T) {
+	calls, _, ok := driver(t, "row_7; row_8; row_9")
+	want := []string{"ua_file a-caller hold", "ua_done a-caller hold", "delete -n dra-voip-system pod/node-a",
+		"logs -n dra-voip-system pod/node-b\n", "ua_file a-caller resume", "ua_done a-caller resume"}
+	if !ok || !labfake.InOrder(calls, want) || !strings.Contains(calls, "logs -f -n dra-voip-system pod/node-b\n") {
+		t.Errorf("rows 7 to 9: ok %t, calls\n%s\nwant in order %q and the new Pod's log streamed", ok, calls, want)
+	}
+	calls, _, ok = driver(t, "row_8; row_9", "FAKE_BOOT=boot-2", "X04_CAP=0")
+	if ok || strings.Contains(calls, "resume") {
+		t.Errorf("rows 8 and 9 with the node back in another boot: ok %t, calls\n%s\nwant a failure before the resume", ok, calls)
+	}
 }
 
 func TestX04RowsEnd(t *testing.T) {

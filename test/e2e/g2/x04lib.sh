@@ -180,6 +180,25 @@ row_6() {
   up=(b "${up[@]}")
 }
 
+# Row 7: ua-a holds call a.
+row_7() {
+  ua_file a-caller hold
+  try_await "$cap" ua_done a-caller hold || fail "call a was not held within $cap s"
+}
+
+# Row 8: dra-voip-node on worker-a restarts in the same boot; the new
+# Pod's log is kept as the old one's was.
+row_8() {
+  node_restart worker-a "$cap" || fail "dra-voip-node on worker-a did not restart within $cap s"
+  node_stream
+}
+
+# Row 9: ua-a resumes call a.
+row_9() {
+  ua_file a-caller resume
+  try_await "$cap" ua_done a-caller resume || fail "call a was not resumed within $cap s"
+}
+
 # Row 10: ua-a ends call a.
 row_10() {
   ua_file a-caller bye-a
