@@ -20,10 +20,13 @@ package kamailiocfg_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -111,3 +114,79 @@ func TestKamailioCheck(t *testing.T) {
 		})
 	}
 }
+
+// TestG2CheckDefines parses g2.cfg with kamailio -c for every combination
+// of its defines. One idle Kamailio runs them all: a container start each
+// took 6 s on a loaded host.
+func TestG2CheckDefines(t *testing.T) {
+	rt, err := containers.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "g2.cfg"), kamailio.G2, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "idle.cfg"), []byte(idleCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var defines []string
+	for _, m := range regexp.MustCompile(`(?m)^#!ifn?def (WITH_\w+)$`).FindAllStringSubmatch(string(kamailio.G2), -1) {
+		if !slices.Contains(defines, m[1]) {
+			defines = append(defines, m[1])
+		}
+	}
+	if len(defines) == 0 {
+		t.Fatal("g2.cfg has no defines")
+	}
+	sets := make([][]string, 1<<len(defines))
+	var script strings.Builder
+	for set := range sets {
+		for i, d := range defines {
+			if set&(1<<i) != 0 {
+				sets[set] = append(sets[set], d)
+			}
+		}
+		fmt.Fprintf(&script, "echo %s; kamailio -c -f /cfg/g2.cfg", defcheckMark)
+		for _, d := range sets[set] {
+			script.WriteString(" -A " + d)
+		}
+		script.WriteString(" 2>&1\n")
+	}
+	name := fmt.Sprintf("%sg2-defines-%d", containers.Prefix, os.Getpid())
+	err = rt.Start(t.Context(), containers.Spec{Name: name, Image: kamailiocfg.Image,
+		Labels: map[string]string{"io.dravoip.tool": "g0run-test"},
+		Mounts: []containers.Mount{{Host: dir, Container: "/cfg", ReadOnly: true}}, Workdir: "/cfg",
+		Args: []string{"-f", "/cfg/idle.cfg"}})
+	t.Cleanup(func() { _ = rt.Remove(context.Background(), name) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := rt.ExecOutput(t.Context(), name, "sh", "-c", script.String()+"true\n")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	runs := strings.Split(string(out), defcheckMark+"\n")[1:]
+	if len(runs) != len(sets) {
+		t.Fatalf("%d kamailio -c runs, want %d:\n%s", len(runs), len(sets), out)
+	}
+	for set, run := range runs {
+		if !strings.Contains(run, "config file ok") {
+			t.Errorf("kamailio -c with %q:\n%s", sets[set], run)
+		}
+	}
+}
+
+// defcheckMark starts the output of each kamailio -c of TestG2CheckDefines.
+const defcheckMark = "== kamailio -c"
+
+// idleCfg keeps a Kamailio running, with no network but its loopback.
+const idleCfg = `#!KAMAILIO
+log_stderror=yes
+children=1
+disable_tcp=yes
+listen=udp:127.0.0.1:5060
+request_route {
+	exit;
+}
+`
