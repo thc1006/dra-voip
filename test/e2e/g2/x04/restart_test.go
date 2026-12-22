@@ -1,0 +1,99 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package x04
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+)
+
+func TestRestartIdentity(t *testing.T) {
+	const a = "relay 10 500\nrtpengine 11 510\ngate 9001\n"
+	restarted := record(ev{"p1", 10, "register", nil}, ev{"p1", 20, "stop", nil}, ev{"p2", 30, "register", nil})
+	otherBoot := record(ev{"p1", 10, "register", nil}, ev{"p2", 30, "register", nil})
+	otherBoot[1].BootID = "b2"
+	for _, tc := range []struct {
+		name   string
+		record []ev
+		files  map[string]string
+		// want is each judge's result and the start of its first reason.
+		wantA, wantB string
+	}{
+		{"kept", nil, nil, "void the driver does not", "void the driver does not"},
+		{"A's RTPengine restarted", nil, map[string]string{"after-relay-a": "relay 10 500\nrtpengine 12 900\ngate 9001\n"},
+			"fail relay-a was", "void the driver does not"},
+		{"A exited", nil, map[string]string{"after-relay-a": "relay exited\n"}, "fail relay-a was", "void the driver does not"},
+		{"B's gate changed", nil, map[string]string{"after-relay-b": "relay 10 500\nrtpengine 11 510\ngate 9002\n"},
+			"void the driver does not", "fail relay-b was"},
+		{"no restart", []ev{{"p1", 10, "register", nil}}, nil, "void worker-a's record has 1 node processes", "void worker-a's record has 1"},
+		{"A unread after", nil, map[string]string{"after-relay-a": ""}, "void no identity-after-relay-a.txt", "void the driver does not"},
+		{"no RTPengine", nil, map[string]string{"before-relay-a": "relay 10 500\ngate 9001\n", "after-relay-a": "relay 10 500\ngate 9001\n"},
+			"void 0 rtpengine lines", "void the driver does not"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := restarted
+			if tc.record != nil {
+				rec = record(tc.record...)
+			}
+			dir := writeRun(t, rec, nil)
+			for _, f := range []string{"before-relay-a", "after-relay-a", "before-relay-b", "after-relay-b"} {
+				b, ok := tc.files[f]
+				if !ok {
+					b = a
+				}
+				if b == "" {
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(dir, "identity-"+f+".txt"), []byte(b), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ra, err := RestartIdentity(dir)
+			if err != nil || !first(ra, "x04-a-restart-identity", tc.wantA) {
+				t.Errorf("RestartIdentity() = %+v, %v; want %q", ra, err, tc.wantA)
+			}
+			rb, err := BControl(dir)
+			if err != nil || !first(rb, "x04-b-control", tc.wantB) {
+				t.Errorf("BControl() = %+v, %v; want %q", rb, err, tc.wantB)
+			}
+		})
+	}
+	dir := writeRun(t, otherBoot, nil)
+	if o, err := RestartIdentity(dir); err != nil || !first(o, "x04-a-restart-identity", "void worker-a's record has boots b1 and b2") {
+		t.Errorf("RestartIdentity() over two boots = %+v, %v; want void", o, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "node-worker-a-node-1.log")); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := BControl(dir); err == nil {
+		t.Errorf("BControl() without the node's log = %+v, nil; want an error", o)
+	}
+}
+
+// first reports whether o is of kind, and its result and first reason,
+// without the reason's category, start with want.
+func first(o g1.Observation, kind, want string) bool {
+	if o.Kind != kind || len(o.Reasons) == 0 {
+		return false
+	}
+	_, r, _ := strings.Cut(string(o.Reasons[0]), ": ")
+	return strings.HasPrefix(string(o.Result)+" "+r, want)
+}
