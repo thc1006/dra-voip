@@ -1,0 +1,156 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+var sipD = netip.MustParseAddrPort("10.77.10.24:5060")
+
+// forkSteps is sipSteps with Kamailio forking the INVITE to ua-d, which
+// rings until Kamailio cancels its branch after ua-b's 200.
+func forkSteps() []sipStep {
+	msg := func(start, cseq string) []byte { return sipMsg(start, cseq, "c1", "ua-a", "") }
+	s := slices.Insert(sipSteps(), stepOKToA+1,
+		sipStep{sipKam, sipD, msg("CANCEL sip:ua-b@10.77.10.22 SIP/2.0", "1 CANCEL")},
+		sipStep{sipD, sipKam, msg("SIP/2.0 200 OK", "1 CANCEL")},
+		sipStep{sipD, sipKam, msg("SIP/2.0 487 Request Terminated", "1 INVITE")},
+		sipStep{sipKam, sipD, msg("ACK sip:ua-b@10.77.10.22 SIP/2.0", "1 ACK")})
+	return slices.Insert(s, stepInviteB+1,
+		sipStep{sipKam, sipD, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", sdp("10.77.10.11", 20004))},
+		sipStep{sipD, sipKam, msg("SIP/2.0 180 Ringing", "1 INVITE")},
+		sipStep{sipKam, sipA, msg("SIP/2.0 180 Ringing", "1 INVITE")})
+}
+
+// forkCmd is an NG command of call c1 naming via-branch via.
+func forkCmd(cmd, via string) string {
+	return fmt.Sprintf("d7:call-id2:c17:command%d:%s10:via-branch%d:%se", len(cmd), cmd, len(via), via)
+}
+
+// forkNG is Kamailio's NG traffic for the call forked to ua-d: an offer
+// per branch, ua-b's answer, the delete of ua-d's branch and the call's.
+func forkNG() []capture.UDP {
+	return []capture.UDP{
+		ng(ngKam, ngRelay1, "o1", forkCmd("offer", "z9b")), ng(ngRelay1, ngKam, "o1", ngOK),
+		ng(ngKam, ngRelay1, "o2", forkCmd("offer", "z9d")), ng(ngRelay1, ngKam, "o2", ngOK),
+		ng(ngKam, ngRelay1, "a1", forkCmd("answer", "z9b")), ng(ngRelay1, ngKam, "a1", ngOK),
+		ng(ngKam, ngRelay1, "b1", forkCmd("delete", "z9d")), ng(ngRelay1, ngKam, "b1", ngOK),
+		ng(ngKam, ngRelay1, "d1", ngCmd("delete")), ng(ngRelay1, ngKam, "d1", ngOK),
+	}
+}
+
+func forkBranch(steps []sipStep, ngs, tap []capture.UDP) map[string]error {
+	return failed(ForkBranch(append(sipFlow(steps), ngs...), tap, topology.G0a(), m01, "ua-d"))
+}
+
+func TestForkBranch(t *testing.T) {
+	tap := []capture.UDP{{Src: sipKam, Dst: sipD, Payload: forkSteps()[stepInviteB+1].msg}}
+	if f := forkBranch(forkSteps(), forkNG(), tap); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+	relay, d := netip.MustParseAddrPort("10.77.10.11:20004"), netip.MustParseAddrPort("10.77.10.24:4000")
+	media := append(slices.Clone(tap), capture.UDP{Src: relay, Dst: d}, capture.UDP{Src: d, Dst: relay})
+	wantFailed(t, forkBranch(forkSteps(), forkNG(), media), "fork no media", "2 datagrams to or from ua-d")
+	if f := forkBranch(forkSteps(), nil, tap); len(f) != 1 || !errors.Is(f["fork ng deleted"], ErrForkUnseen) {
+		t.Errorf("without NG: failed %v, want only fork ng deleted with %v", f, ErrForkUnseen)
+	}
+	f := failed(ForkBranch(forkNG(), tap, topology.G0a(), m01, "ua-d"))
+	wantOnly(t, f, "fork sip canceled", "fork ng deleted", "fork no media")
+}
+
+func TestForkBranchCanceled(t *testing.T) {
+	drop := func(start string) []sipStep {
+		return slices.DeleteFunc(forkSteps(), func(s sipStep) bool {
+			return (s.src == sipD || s.dst == sipD) && bytes.HasPrefix(s.msg, []byte(start))
+		})
+	}
+	answered := forkSteps()
+	i := slices.IndexFunc(answered, func(s sipStep) bool { return bytes.HasPrefix(s.msg, []byte("SIP/2.0 487")) })
+	answered[i].msg = sipMsg("SIP/2.0 200 OK", "1 INVITE", "c1", "ua-a", sdp("10.77.10.24", 4000))
+	otherCSeq := forkSteps()
+	i = slices.IndexFunc(otherCSeq, func(s sipStep) bool { return s.dst == sipD && bytes.HasPrefix(s.msg, []byte("CANCEL ")) })
+	otherCSeq[i].msg = sipMsg("CANCEL sip:ua-b@10.77.10.22 SIP/2.0", "2 CANCEL", "c1", "ua-a", "")
+	for _, tc := range []struct {
+		name  string
+		steps []sipStep
+		want  string
+	}{
+		{"no INVITE", drop("INVITE "), "no INVITE between 10.77.10.5:5060 and 10.77.10.24:5060"},
+		{"no 180", drop("SIP/2.0 180"), "no 180 between"},
+		{"no CANCEL", drop("CANCEL "), "no CANCEL between"},
+		{"no 487", drop("SIP/2.0 487"), "no 487 between"},
+		{"answered", answered, "10.77.10.24:5060 answered the INVITE"},
+		{"CANCEL of another CSeq", otherCSeq, "no CANCEL between"},
+		{"unparsed SIP", append(forkSteps(), sipStep{sipKam, sipD, []byte("not SIP")}), "SIP datagrams that did not parse: 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantFailed(t, forkBranch(tc.steps, forkNG(), nil), "fork sip canceled", tc.want)
+		})
+	}
+}
+
+func TestForkBranchDeleted(t *testing.T) {
+	// set replaces the datagram of cookie, request or reply, with body.
+	set := func(cookie string, reply bool, body string) []capture.UDP {
+		ngs := forkNG()
+		i := slices.IndexFunc(ngs, func(u capture.UDP) bool {
+			return bytes.HasPrefix(u.Payload, []byte(cookie+" ")) && (u.Src == ngRelay1) == reply
+		})
+		ngs[i].Payload = []byte(cookie + " " + body)
+		return ngs
+	}
+	without := func(cookie string) []capture.UDP {
+		return slices.DeleteFunc(forkNG(), func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte(cookie+" ")) })
+	}
+	for _, tc := range []struct {
+		name string
+		ngs  []capture.UDP
+		want string
+	}{
+		{"no branch delete", without("b1"), "no delete of via-branch z9d that relay-1 replied ok to"},
+		{"branch delete failed", set("b1", true, "d6:result5:errore"), "no delete of via-branch z9d"},
+		{"answered branch deleted", set("b1", false, forkCmd("delete", "z9b")), "no delete of via-branch z9d"},
+		{"one offer", without("o2"), `via-branches ["z9b"], want two`},
+		{"one via-branch", set("o2", false, forkCmd("offer", "z9b")), `via-branches ["z9b"], want two`},
+		// Else the call's delete, which names no via-branch, would count.
+		{"offer without via-branch", set("o2", false, ngCmd("offer")), `via-branches ["z9b"], want two`},
+		{"answer of no offer", set("a1", false, forkCmd("answer", "z9x")), "no answer to relay-1 names one of"},
+		{"branch delete of another call", set("b1", false, "d7:call-id2:c27:command6:delete10:via-branch3:z9de"), "no delete of via-branch z9d"},
+		{"third offer", append(forkNG(), ng(ngKam, ngRelay1, "o3", forkCmd("offer", "z9x")), ng(ngRelay1, ngKam, "o3", ngOK)),
+			`via-branches ["z9b" "z9d" "z9x"], want two`},
+		{"no offer", slices.DeleteFunc(forkNG(), func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("o")) }), "via-branches [], want two"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantFailed(t, forkBranch(forkSteps(), tc.ngs, nil), "fork ng deleted", tc.want)
+		})
+	}
+	// The other branch answered, and its partner was deleted.
+	ngs := set("a1", false, forkCmd("answer", "z9d"))
+	ngs = append(ngs, ng(ngKam, ngRelay1, "b2", forkCmd("delete", "z9b")), ng(ngRelay1, ngKam, "b2", ngOK))
+	if f := forkBranch(forkSteps(), ngs, nil); len(f) > 0 {
+		t.Errorf("z9d answered, z9b deleted: failed %v", f)
+	}
+}
