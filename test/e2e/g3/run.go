@@ -77,6 +77,9 @@ type Variant struct {
 	Driver string
 	Env    []string
 	Also   []string
+	// Install adds hack/lab/g3.sh install options for this variant on
+	// the lab.
+	Install []string
 }
 
 // Runner runs attempts of G3 cases with the drivers of the repository

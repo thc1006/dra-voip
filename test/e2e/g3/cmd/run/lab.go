@@ -39,18 +39,20 @@ import (
 
 // labRun is what a Runner needs on the lab of this host: the repository,
 // the lab's state directory, the stage that hack/lab/g3.sh installs from,
-// the options of its install, whether its runs are formal, and with dry
-// set, where each step is printed instead of run.
+// the options of its install and those its variants add, whether its
+// runs are formal, and with dry set, where each step is printed instead
+// of run.
 type labRun struct {
 	root, state, stage string
 	install            []string
+	variantInstall     map[string][]string
 	formal             bool
 	dry                io.Writer
 	lock               *os.File
 }
 
 // newLabRun is the lab of the state directory state for case c, installed
-// from stage with the options c needs.
+// from stage with the options c and the running variant need.
 func newLabRun(root, state, stage string, c g3.Case) *labRun {
 	l := &labRun{root: root, state: state, stage: stage}
 	if c.G2 {
@@ -75,6 +77,10 @@ func newLabRun(root, state, stage string, c g3.Case) *labRun {
 		l.install = append(l.install, fmt.Sprintf("media-ports=%d", c.MediaPorts))
 	}
 	l.install = append(l.install, fmt.Sprintf("blocks=%d", max(c.Blocks, 1)))
+	l.variantInstall = make(map[string][]string)
+	for _, v := range c.Variants {
+		l.variantInstall[v.Name] = v.Install
+	}
 	return l
 }
 
@@ -159,7 +165,7 @@ func (l *labRun) setup(ctx context.Context, r *g1.VariantRun, dir string) error 
 			return err
 		}
 	}
-	args := append([]string{"install", l.stage, dir}, l.install...)
+	args := slices.Concat([]string{"install", l.stage, dir}, l.install, l.variantInstall[string(r.Variant)])
 	if slices.Contains(l.install, "g2") {
 		args = append(args, fmt.Sprintf("seed=%d", r.Seed.Value))
 		r.Seed.Controls = append(r.Seed.Controls, "inventory")
