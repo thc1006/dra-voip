@@ -30,6 +30,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -112,15 +113,23 @@ func TestL5Judges(t *testing.T) {
 			t.Errorf("g3.Judges[%q] is not g2.%s", id, id)
 		}
 	}
+	// A case's lab form, if it has one, is keyed "lab CASE VARIANT".
 	also := map[string][]string{}
 	for _, c := range cases {
-		for _, v := range c.Variants {
-			if len(v.Also) > 0 {
-				also[c.ID+" "+v.Name] = v.Also
+		forms := map[string]g3.Case{"": c}
+		if c.Lab != nil {
+			forms["lab "] = c.OnLab()
+		}
+		for env, f := range forms {
+			for _, v := range f.Variants {
+				if len(v.Also) > 0 {
+					also[env+c.ID+" "+v.Name] = v.Also
+				}
 			}
 		}
 	}
-	if want := map[string][]string{"M17 listen": {"NG04"}, "M17 bound": {"NG04"}, "K06 second-start": {"NG06"}, "M16 run": {"NG10"}}; !maps.EqualFunc(also, want, slices.Equal) {
+	if want := map[string][]string{"M17 listen": {"NG04"}, "M17 bound": {"NG04"}, "K06 second-start": {"NG06"}, "M16 run": {"NG10"},
+		"lab M17 listen": {"NG04"}, "lab M17 bound": {"NG04"}}; !maps.EqualFunc(also, want, slices.Equal) {
 		t.Errorf("variants judged for other cases too: %q, want %q", also, want)
 	}
 	// L5's drivers run on kind as on the lab.
@@ -128,6 +137,19 @@ func TestL5Judges(t *testing.T) {
 		c := cases[slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == id })]
 		if c.Driver == "" || c.Driver != c.LabDriver {
 			t.Errorf("%s runs %q on kind and %q on the lab, want one driver", id, c.Driver, c.LabDriver)
+		}
+	}
+}
+
+// M16 and NG05 are judged by the gate fault judges, and NG10, from M16's
+// run, by M16's.
+func TestGateFaultJudges(t *testing.T) {
+	for id, want := range map[string]struct {
+		name  string
+		judge func(string) ([]g1.Observation, error)
+	}{"M16": {"M16", gatefault.M16}, "NG05": {"NG05", gatefault.NG05}, "NG10": {"M16", gatefault.M16}} {
+		if reflect.ValueOf(g3.Judges[id]).Pointer() != reflect.ValueOf(want.judge).Pointer() {
+			t.Errorf("g3.Judges[%q] is not gatefault.%s", id, want.name)
 		}
 	}
 }
