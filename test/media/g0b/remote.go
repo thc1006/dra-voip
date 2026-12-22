@@ -139,6 +139,11 @@ func readable(ctx context.Context, e lab.Exec, s lab.SSH, host netip.Addr, dir s
 // g0a.LayOutUAs, on its ua VM, beside an out directory every user can
 // write. It returns the files pushed as PushRunDir does.
 func PushUAInputs(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runID string, calls ...g0a.Call) (map[string]lab.Manifest, error) {
+	return pushUAs(ctx, e, s, l, dir, runID, uaNames(calls))
+}
+
+// pushUAs is PushUAInputs for the UAs uas.
+func pushUAs(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runID string, uas []string) (map[string]lab.Manifest, error) {
 	if err := checkRunID(runID); err != nil {
 		return nil, err
 	}
@@ -148,7 +153,7 @@ func PushUAInputs(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, ru
 	}
 	pushed := map[string]lab.Manifest{}
 	run := path.Join(RunsDir, runID)
-	for _, ua := range uaNames(calls) {
+	for _, ua := range uas {
 		vm, err := l.HostOf(ua)
 		if err != nil {
 			return fail(err)
@@ -193,11 +198,16 @@ func PushUAInputs(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, ru
 // returns the files pulled from each VM, keyed by VM name, relative to the
 // run's directory there.
 func PullOutputs(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runID string, calls ...g0a.Call) (map[string]lab.Manifest, error) {
+	return pullUAs(ctx, e, s, l, dir, runID, uaNames(calls))
+}
+
+// pullUAs is PullOutputs for the UAs uas.
+func pullUAs(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runID string, uas []string) (map[string]lab.Manifest, error) {
 	if err := checkRunID(runID); err != nil {
 		return nil, err
 	}
 	pulled := map[string]lab.Manifest{}
-	for _, ua := range uaNames(calls) {
+	for _, ua := range uas {
 		vm, err := l.HostOf(ua)
 		if err != nil {
 			return nil, err

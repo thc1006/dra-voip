@@ -118,6 +118,10 @@ func stopContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Session, error) {
 	s := Session{RunID: rc.RunID, Dir: rc.Dir, BuildID: d.Build.BuildID, Item: rc.Item}
+	// G0's Kamailio does not fork.
+	if rc.Item.fork() != nil && !d.G2 {
+		return s, fmt.Errorf("%s runs only on the G2 path", rc.Item.CaseID)
+	}
 	su, err := setupOf(rc.Item, d.Topology, c)
 	if err != nil {
 		return s, err
@@ -135,6 +139,14 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 	}
 	for _, b := range rc.Item.calls(c)[1:] {
 		if err := g0a.LayOutUAs(rc.Dir, d.Topology, b, seed, g0a.DefaultTone, "podman"); err != nil {
+			return s, err
+		}
+	}
+	// The fork's UA plays as a callee; the caller's file is written again,
+	// the same.
+	if f := rc.Item.fork(); f != nil {
+		fc := g0a.Call{Caller: c.Caller, Callee: f.To, Duration: c.Duration}
+		if err := g0a.LayOutUAs(rc.Dir, d.Topology, fc, seed, g0a.DefaultTone, "podman"); err != nil {
 			return s, err
 		}
 	}

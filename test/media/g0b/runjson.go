@@ -1027,7 +1027,7 @@ func processes(d Deps, c g0a.Call, it *Item, ref func(string) runjson.ID) ([]run
 	}
 	args, err := callArgs(d.Topology, it, c, su)
 	var uas []runjson.UA
-	for _, ua := range uaNames(it.calls(c)) {
+	for _, ua := range it.uas(c) {
 		vm, herr := d.Lab.HostOf(ua)
 		if err = errors.Join(err, herr); err != nil {
 			return nil, nil, err
@@ -1154,7 +1154,7 @@ type fileEntry struct{ id, kind, path string }
 // g2 says that Kamailio is the chart's.
 func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 	var list []fileEntry
-	for _, ua := range uaNames(rc.Item.calls(c)) {
+	for _, ua := range rc.Item.uas(c) {
 		list = append(list, fileEntry{ua + "-wav", "wav", ua + "/out/rec.wav"}, fileEntry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
 			fileEntry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, fileEntry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"},
 			fileEntry{ua + "-wrapper-log", "wrapper-log", ua + "/out/wrapper.log"})

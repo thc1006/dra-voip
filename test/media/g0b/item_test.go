@@ -218,6 +218,49 @@ func TestUARunsTwoCalls(t *testing.T) {
 	}
 }
 
+func TestUARunsFork(t *testing.T) {
+	for _, tc := range []struct {
+		variant string
+		want    []string
+	}{
+		{"first", []string{"ua-b 200", "ua-d 180", "ua-a "}},
+		{"second", []string{"ua-b 180", "ua-d 200", "ua-a "}},
+	} {
+		it := &Item{Item: baseline.Item{CaseID: "X01", Variant: tc.variant}}
+		uas, err := uaRuns(topology.G0b(), RunContext{RunID: testRunID, Item: it}, m01)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.variant, err)
+		}
+		var got []string
+		for _, ua := range uas {
+			var answer string
+			for _, a := range ua.spec.Args {
+				if v, ok := strings.CutPrefix(a, "--auto-answer="); ok {
+					answer = v
+				}
+			}
+			got = append(got, ua.name+" "+answer)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: UAs in start order with their answer %q, want %q", tc.variant, got, tc.want)
+		}
+		if got, want := it.uas(m01), []string{"ua-a", "ua-b", "ua-d"}; !slices.Equal(got, want) {
+			t.Errorf("%s: uas %q, want %q", tc.variant, got, want)
+		}
+		rc := RunContext{Item: it}
+		if !slices.Contains(evidenceFiles(rc, m01, true), fileEntry{"ua-d-wav", "wav", "ua-d/out/rec.wav"}) {
+			t.Errorf("%s: no evidence file of ua-d's recording", tc.variant)
+		}
+		s, _ := runFakeItem(t, &fakeOps{g2: true}, it)
+		if _, err := os.Stat(filepath.Join(s.Dir, "ua-d", "in", "tone.wav")); err != nil {
+			t.Errorf("%s: ua-d has no play file: %v", tc.variant, err)
+		}
+		if _, err := runM01(t.Context(), &fakeOps{t: t}, testDeps(t, newLabFake(t)), RunContext{RunID: testRunID, Dir: t.TempDir(), Item: it}, m01); err == nil || !strings.Contains(err.Error(), "only on the G2 path") {
+			t.Errorf("%s: a run off the G2 path: %v, want it refused", tc.variant, err)
+		}
+	}
+}
+
 func TestSetupOfEveryItem(t *testing.T) {
 	for _, it := range baseline.Items("g0b") {
 		item := &Item{Item: it}
