@@ -56,6 +56,8 @@ back() {
   b=$(boot)
   [[ -n $b && $b != "$1" ]] && registered worker-a "$b" ""
 }
+# g3.sh's table inet dravoip, whose counters Prepare reads, is gone after a boot.
+nft_table() { on "$a" 'sudo nft -f -' <"$out/nft-worker-a.batch"; }
 # relay NAME lists relay NAME on worker-a and waits for its Pod.
 relay() {
   local r=$1
@@ -95,6 +97,7 @@ snapshot=1
 if [[ $variant == disk ]]; then
   worker worker-snapshot >"$out/snapshot.json"
   wait_for 300 'back "$b"'
+  nft_table
   relay relay-1
 else
   worker worker-snapshot -memory >"$out/snapshot.json"
@@ -124,6 +127,7 @@ b=$(boot)
 worker worker-revert >"$out/revert.json"
 if [[ $variant == disk ]]; then
   wait_for 300 'back "$b"'
+  nft_table
   touch "$out/node-back"
 else
   # The reverted disk has no release file.
