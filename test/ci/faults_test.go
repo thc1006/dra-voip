@@ -27,65 +27,177 @@ import (
 )
 
 // faultBuild is a go build or go install in a script that sets the
-// dravoip_faults tag: the package it builds, or why none can be read.
+// dravoip_faults tag: the packages it builds, or why it cannot be read.
 type faultBuild struct {
-	line            int
-	pkg, unreadable string
+	line       int
+	pkgs       []string
+	unreadable string
 }
 
-var (
-	goBuild    = regexp.MustCompile(`(^|[\s;&|(])go\s+(build|install)\s`)
-	tagsValue  = regexp.MustCompile(`\s-tags[= ]\s*("[^"]*"|'[^']*'|\S+)`)
-	faultsTag  = regexp.MustCompile(`(^|,)dravoip_faults(,|$)`)
-	modulePath = "github.com/thc1006/dra-voip/"
-)
+const modulePath = "github.com/thc1006/dra-voip/"
+
+// valueFlags are the flags of go build and go install that take the next
+// word as their value when it is not joined with "=".
+var valueFlags = map[string]bool{"-o": true, "-C": true, "-p": true, "-asmflags": true, "-buildmode": true,
+	"-compiler": true, "-covermode": true, "-coverpkg": true, "-gccgoflags": true, "-gcflags": true, "-installsuffix": true, "-ldflags": true,
+	"-mod": true, "-modfile": true, "-overlay": true, "-pgo": true, "-pkgdir": true, "-toolexec": true}
+
+// shellWords splits a line as the shell would, without expansions: quotes
+// are removed, and ;, &, |, ( and ) outside quotes are words of their own.
+func shellWords(line string) []string {
+	var words []string
+	var w strings.Builder
+	in, quote := false, rune(0)
+	flush := func() {
+		if in {
+			words = append(words, w.String())
+			w.Reset()
+			in = false
+		}
+	}
+	for _, r := range line {
+		switch {
+		case quote != 0 && r == quote:
+			quote = 0
+		case quote != 0:
+			w.WriteRune(r)
+		case r == '"' || r == '\'':
+			quote, in = r, true
+		case r == ' ' || r == '\t':
+			flush()
+		case strings.ContainsRune(";&|()", r):
+			flush()
+			words = append(words, string(r))
+		default:
+			w.WriteRune(r)
+			in = true
+		}
+	}
+	flush()
+	return words
+}
+
+// tagsOf returns the value of the last -tags or --tags flag in words, and
+// whether there was one.
+func tagsOf(words []string) (string, bool) {
+	tags, set := "", false
+	for i := 0; i < len(words); i++ {
+		switch w := words[i]; {
+		case w == "-tags" || w == "--tags":
+			if i+1 < len(words) {
+				tags, set = words[i+1], true
+				i++
+			}
+		case strings.HasPrefix(w, "-tags=") || strings.HasPrefix(w, "--tags="):
+			_, tags, _ = strings.Cut(w, "=")
+			set = true
+		}
+	}
+	return tags, set
+}
 
 // faultBuilds returns the builds with the dravoip_faults tag in the shell
-// text b. Lines ending in a backslash are joined first.
+// text b, one per line. A line ending in a backslash is joined with the
+// next, unless it is a comment. A command that names dravoip_faults with
+// build or install and cannot be read makes its line unreadable, so the
+// check fails closed.
 func faultBuilds(b string) []faultBuild {
 	var builds []faultBuild
+	strip := regexp.MustCompile(`\s#.*$`)
 	lines := strings.Split(b, "\n")
 	for i := 0; i < len(lines); i++ {
 		n, line := i+1, lines[i]
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
 		for strings.HasSuffix(line, "\\") && i+1 < len(lines) {
 			i++
 			line = strings.TrimSuffix(line, "\\") + " " + lines[i]
 		}
-		if c := strings.Index(line, " #"); c >= 0 {
-			line = line[:c]
-		}
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "#") || !goBuild.MatchString(line) {
-			continue
-		}
-		m := tagsValue.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		tags := strings.Trim(m[1], `"'`)
-		if strings.Contains(tags, "$") {
-			builds = append(builds, faultBuild{line: n, unreadable: "its -tags " + m[1] + " cannot be read"})
-			continue
-		}
-		if !faultsTag.MatchString(tags) {
-			continue
-		}
-		fb := faultBuild{line: n, unreadable: "no package can be read"}
-		words := strings.Fields(line)
-		for _, w := range slices.Backward(words) {
-			w = strings.TrimRight(strings.Trim(w, `"'`), ");")
-			if strings.HasPrefix(w, "./") || strings.HasPrefix(w, modulePath) {
-				fb.pkg, fb.unreadable = "./"+strings.TrimPrefix(strings.TrimPrefix(w, "./"), modulePath), ""
-				break
+		words := shellWords(strings.TrimSpace(strip.ReplaceAllString(line, "")))
+		fb := faultBuild{line: n}
+		// Each command of the line ends at a shell operator.
+		start := 0
+		for j := 0; j <= len(words); j++ {
+			if j == len(words) || len(words[j]) == 1 && strings.Contains(";&|()", words[j]) {
+				readCommand(&fb, words[:start], words[start:j])
+				start = j + 1
 			}
 		}
-		builds = append(builds, fb)
+		if len(fb.pkgs) > 0 || fb.unreadable != "" {
+			builds = append(builds, fb)
+		}
 	}
 	return builds
 }
 
+// readCommand adds the fault build of the command cmd to fb. before holds
+// the words of the line ahead of cmd, where a GOFLAGS may be set.
+func readCommand(fb *faultBuild, before, cmd []string) {
+	text := strings.Join(cmd, " ")
+	suspect := strings.Contains(text, "dravoip_faults") && regexp.MustCompile(`\b(build|install)\b`).MatchString(text)
+	at := -1
+	for j := 0; j+1 < len(cmd); j++ {
+		if (cmd[j] == "go" || strings.HasPrefix(cmd[j], "$GO") || strings.HasPrefix(cmd[j], "${GO")) &&
+			(cmd[j+1] == "build" || cmd[j+1] == "install") {
+			at = j
+			break
+		}
+	}
+	if at < 0 {
+		if suspect {
+			fb.unreadable = "the check cannot read its command"
+		}
+		return
+	}
+	args := cmd[at+2:]
+	// GOFLAGS on the line gives tags that the command's own -tags replaces.
+	var goflags []string
+	for _, w := range slices.Concat(before, cmd[:at]) {
+		if v, ok := strings.CutPrefix(w, "GOFLAGS="); ok {
+			goflags = append(goflags, strings.Fields(v)...)
+		}
+	}
+	tags, set := tagsOf(args)
+	if !set {
+		tags, set = tagsOf(goflags)
+	}
+	if !set {
+		if suspect {
+			fb.unreadable = "the check cannot read its tags"
+		}
+		return
+	}
+	if strings.Contains(tags, "$") {
+		fb.unreadable = "its tags " + tags + " cannot be read"
+		return
+	}
+	// The last -tags wins, as in go's flag parsing.
+	if !slices.Contains(strings.FieldsFunc(tags, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }), "dravoip_faults") {
+		return
+	}
+	pkgs := 0
+	for j := 0; j < len(args); j++ {
+		w := args[j]
+		switch {
+		case valueFlags[w] || w == "-tags" || w == "--tags":
+			j++
+		case strings.HasPrefix(w, "-"):
+		case strings.HasPrefix(w, "./") || strings.HasPrefix(w, modulePath):
+			fb.pkgs = append(fb.pkgs, "./"+strings.TrimPrefix(strings.TrimPrefix(w, "./"), modulePath))
+			pkgs++
+		default:
+			fb.unreadable = "no package can be read from " + w
+		}
+	}
+	if pkgs == 0 && fb.unreadable == "" {
+		fb.unreadable = "it names no package"
+	}
+}
+
 // make test runs with -tags dravoip_faults the tests of every package that
-// a script under hack or test builds with that tag.
+// a script under hack or test builds with that tag. The *_test.sh scripts
+// are left out on purpose: their go builds are fixtures of fake tools.
 func TestFaultBuildsTested(t *testing.T) {
 	b, err := os.ReadFile("../../Makefile")
 	if err != nil {
@@ -116,11 +228,13 @@ func TestFaultBuildsTested(t *testing.T) {
 			}
 			for _, fb := range faultBuilds(string(b)) {
 				found++
-				switch {
-				case fb.unreadable != "":
+				if fb.unreadable != "" {
 					t.Errorf("%s:%d: a go build that make test may have to cover, but %s", f, fb.line, fb.unreadable)
-				case !covered(fb.pkg):
-					t.Errorf("%s:%d builds %s with -tags dravoip_faults, but make test does not test it with that tag", f, fb.line, fb.pkg)
+				}
+				for _, pkg := range fb.pkgs {
+					if !covered(pkg) {
+						t.Errorf("%s:%d builds %s with -tags dravoip_faults, but make test does not test it with that tag", f, fb.line, pkg)
+					}
 				}
 			}
 			return nil
@@ -135,32 +249,58 @@ func TestFaultBuildsTested(t *testing.T) {
 }
 
 func TestFaultBuildLines(t *testing.T) {
-	for _, tc := range []struct{ line, pkg, unreadable string }{
-		{line: "CGO_ENABLED=0 go build -tags dravoip_faults -trimpath -o \"$F/x\" ./cmd/a", pkg: "./cmd/a"},
-		{line: "go build -tags dravoip_faults \\\n  -o x ./cmd/a", pkg: "./cmd/a"},
-		{line: "go build -tags=dravoip_faults ./cmd/a", pkg: "./cmd/a"},
-		{line: "go build -tags e2e,dravoip_faults ./cmd/a", pkg: "./cmd/a"},
-		{line: "go build -tags 'e2e,dravoip_faults' ./cmd/a", pkg: "./cmd/a"},
-		{line: "go install -tags dravoip_faults ./cmd/a", pkg: "./cmd/a"},
-		{line: "go build -tags dravoip_faults github.com/thc1006/dra-voip/cmd/a", pkg: "./cmd/a"},
-		{line: "(cd \"$root\" && go build -tags dravoip_faults -o x ./cmd/a)", pkg: "./cmd/a"},
-		{line: "go build -tags dravoip_faults ./cmd/a || exit 1", pkg: "./cmd/a"},
-		{line: "go build -tags dravoip_faults ./cmd/a # the lab's", pkg: "./cmd/a"},
-		{line: "go build -tags \"$TAGS\" ./cmd/a", unreadable: "its -tags \"$TAGS\" cannot be read"},
-		{line: "go build -tags dravoip_faults \"$pkg\"", unreadable: "no package can be read"},
-		{line: "go build -tags e2e ./cmd/a"},
-		{line: "go build ./cmd/a"},
-		{line: "# go build -tags dravoip_faults ./cmd/a"},
-		{line: "echo go build -tags dravoip_faults_x ./cmd/a"},
+	for _, tc := range []struct {
+		text, pkgs, unreadable string
+		line                   int
+	}{
+		{text: `CGO_ENABLED=0 go build -tags dravoip_faults -trimpath -o "$F/x" ./cmd/a`, pkgs: "./cmd/a"},
+		{text: "go build -tags dravoip_faults \\\n  -o x ./cmd/a", pkgs: "./cmd/a"},
+		{text: "go build -tags=dravoip_faults ./cmd/a", pkgs: "./cmd/a"},
+		{text: "go build -tags e2e,dravoip_faults ./cmd/a", pkgs: "./cmd/a"},
+		{text: "go build -tags 'e2e,dravoip_faults' ./cmd/a", pkgs: "./cmd/a"},
+		{text: `go build -tags "e2e dravoip_faults" ./cmd/a`, pkgs: "./cmd/a"},
+		{text: "go build --tags dravoip_faults ./cmd/a", pkgs: "./cmd/a"},
+		{text: "go build --tags=dravoip_faults ./cmd/a", pkgs: "./cmd/a"},
+		{text: "GOFLAGS=-tags=dravoip_faults go build ./cmd/a", pkgs: "./cmd/a"},
+		{text: `GOFLAGS="-trimpath -tags=e2e,dravoip_faults" go install ./cmd/a`, pkgs: "./cmd/a"},
+		{text: "GOFLAGS=-tags=dravoip_faults go build -tags e2e ./cmd/a"},
+		{text: `"${GO:-go}" build -tags dravoip_faults ./cmd/a`, pkgs: "./cmd/a"},
+		{text: "$GO install -tags dravoip_faults ./cmd/a", pkgs: "./cmd/a"},
+		{text: "go build -tags e2e -tags dravoip_faults ./cmd/a", pkgs: "./cmd/a"},
+		{text: "go build -tags dravoip_faults -tags e2e ./cmd/a"},
+		{text: "go\tbuild\t-tags\tdravoip_faults\t./cmd/a", pkgs: "./cmd/a"},
+		{text: "go build -tags dravoip_faults -o ./bin/x ./cmd/a", pkgs: "./cmd/a"},
+		{text: "go build -tags dravoip_faults github.com/thc1006/dra-voip/cmd/a", pkgs: "./cmd/a"},
+		{text: `(cd "$root" && go build -tags dravoip_faults -o x ./cmd/a)`, pkgs: "./cmd/a"},
+		{text: "go build -tags dravoip_faults ./cmd/a || exit 1", pkgs: "./cmd/a"},
+		{text: "go build -tags dravoip_faults ./cmd/a\t# the lab's", pkgs: "./cmd/a"},
+		{text: "go build -tags dravoip_faults ./cmd/a # the lab's", pkgs: "./cmd/a"},
+		{text: `go build -tags dravoip_faults -ldflags "-s -w" -covermode atomic -coverpkg ./cmd/b ./cmd/a`, pkgs: "./cmd/a"},
+		{text: "go build -tags e2e ./cmd/a; go build -tags dravoip_faults ./cmd/b", pkgs: "./cmd/b"},
+		{text: "go build -tags dravoip_faults ./cmd/a && go install -tags dravoip_faults ./cmd/b", pkgs: "./cmd/a ./cmd/b"},
+		{text: "go build -tags dravoip_faults ./cmd/a && mk -t dravoip_faults build ./cmd/b", pkgs: "./cmd/a", unreadable: "the check cannot read its command"},
+		{text: "go build -tags dravoip_faults ./cmd/a ./cmd/b", pkgs: "./cmd/a ./cmd/b"},
+		{text: "# go build \\\ngo build -tags dravoip_faults ./cmd/a", pkgs: "./cmd/a", line: 2},
+		{text: `go build -tags "$TAGS" ./cmd/a`, unreadable: "its tags $TAGS cannot be read"},
+		{text: `go build -tags dravoip_faults "$pkg"`, unreadable: "no package can be read from $pkg"},
+		{text: "xargs go build -tags dravoip_faults", unreadable: "it names no package"},
+		{text: "mk -t dravoip_faults build ./cmd/a", unreadable: "the check cannot read its command"},
+		{text: "go build -tags e2e ./cmd/a"},
+		{text: "go build ./cmd/a"},
+		{text: "# go build -tags dravoip_faults ./cmd/a"},
+		{text: "echo go build -tags dravoip_faults_x ./cmd/a"},
+		{text: `LABEL dra-voip.faults="dravoip_faults"`},
 	} {
-		got := faultBuilds(tc.line)
+		got := faultBuilds(tc.text)
 		switch {
-		case tc.pkg == "" && tc.unreadable == "":
+		case tc.pkgs == "" && tc.unreadable == "":
 			if len(got) != 0 {
-				t.Errorf("%q: %+v, want no build", tc.line, got)
+				t.Errorf("%q: %+v, want no build", tc.text, got)
 			}
-		case len(got) != 1 || got[0].pkg != tc.pkg || got[0].unreadable != tc.unreadable:
-			t.Errorf("%q: %+v, want package %q, unreadable %q", tc.line, got, tc.pkg, tc.unreadable)
+		case len(got) != 1 || strings.Join(got[0].pkgs, " ") != tc.pkgs || got[0].unreadable != tc.unreadable:
+			t.Errorf("%q: %+v, want packages %q, unreadable %q", tc.text, got, tc.pkgs, tc.unreadable)
+		case tc.line != 0 && got[0].line != tc.line:
+			t.Errorf("%q: line %d, want %d", tc.text, got[0].line, tc.line)
 		}
 	}
 }
