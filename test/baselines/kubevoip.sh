@@ -107,7 +107,7 @@ kubevoip_flags() {
   pod=$("${kubectl[@]}" get -n "$kv_ns" pods -l app.kubernetes.io/name=rtpengine,app.kubernetes.io/instance=relay-0 -o json |
     jq -ec '[.items[] | select(.metadata.deletionTimestamp == null)] | if length == 1 then .[0] else error("not one Pod") end')
   if jq -e .spec.hostNetwork <<<"$pod" >/dev/null; then
-    jq -e --argjson r "$relay" '.status.hostIP == $r.externalAddress' <<<"$pod" >/dev/null ||
+    jq -e --argjson r "$relay" 'any(.status.hostIPs[]; .ip == $r.externalAddress)' <<<"$pod" >/dev/null ||
       fail "KubeVoIP advertises $(jq -r .externalAddress <<<"$relay"), not its node's address"
   else
     jq -e --argjson r "$relay" '.status.loadBalancer.ingress[0].ip == $r.externalAddress' <<<"$svc" >/dev/null ||
