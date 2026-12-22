@@ -39,6 +39,9 @@ func TestInteractiveDenied(t *testing.T) {
 		creator := e.Admin()
 		if ns == managed {
 			creator = ctlClient(e)
+		} else {
+			// Elsewhere a Pod runs as the relays' user only off the host network.
+			delete(p["spec"].(map[string]any), "hostNetwork")
 		}
 		mustCreate(t, creator, p)
 		path := objectPath(p)

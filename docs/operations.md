@@ -527,6 +527,24 @@ release's source tree.
    Pull the new node image on every node first, for example with `crictl pull <image>`.
    *Not yet run from this guide.*
 
+   Outside the relay namespaces the chart's policies refuse a new Pod on the host network
+   whose spec sets user 10001, the relays' user, for a container. Pods that already run
+   stay, but their workload gets no new ones. This lists them; put the namespaces of
+   `managedNamespaces` in the first line. A workload that has no Pod at that time, such as
+   a CronJob between runs, is not listed. Give each workload another user before the
+   upgrade. *Run against an API server without nodes.*
+
+   ```
+   kubectl get pods -A -o json | jq -r --argjson relay '["<namespace>"]' '.items[] |
+     select(.spec.hostNetwork and (.metadata.namespace | IN($relay[]) | not)) |
+     .spec.securityContext.runAsUser as $user |
+     select(any(.spec.containers[], .spec.initContainers[]?;
+       (.securityContext.runAsUser // $user) == 10001)) |
+     "\(.metadata.namespace)/\(.metadata.name)"'
+   ```
+
+   Then apply the CRDs and upgrade:
+
    ```
    make apply-crds
    helm upgrade dra-voip <chart> -n dra-voip-system --reset-then-reuse-values --wait \

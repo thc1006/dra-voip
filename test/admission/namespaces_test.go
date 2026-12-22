@@ -136,3 +136,78 @@ func TestKamailioNamespaceRunAsUser(t *testing.T) {
 	obj := map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": "chart", "namespace": kamailioNS}, "spec": tmpl["spec"]}
 	allowed(t, kubeadmAdmin(e), http.MethodPost, list+"?dryRun=All", obj)
 }
+
+// Outside the relay namespaces no new Pod on the host network sets the
+// relays' user; a container's own user counts over the Pod's.
+func TestHostNetworkUser(t *testing.T) {
+	e := startEnv(t)
+	mustCreate(t, e.Admin(), map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": "before"}})
+	mustCreate(t, e.Admin(), map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]any{"name": "default", "namespace": "before"}})
+	old := pod("before", "old")
+	old["spec"].(map[string]any)["hostNetwork"] = true
+	old["spec"].(map[string]any)["securityContext"] = map[string]any{"runAsUser": 10001}
+	old["metadata"].(map[string]any)["finalizers"] = []any{"example.com/hold"}
+	mustCreate(t, e.Admin(), old)
+	user := func(uid int) map[string]any { return map[string]any{"runAsUser": uid} }
+	// withDebug returns the old Pod with one more debug container, of the
+	// Pod's user if ctx is empty.
+	withDebug := func(name string, ctx map[string]any) map[string]any {
+		obj := getObject(t, e.Admin(), objectPath(old))
+		spec := obj["spec"].(map[string]any)
+		has, _ := spec["ephemeralContainers"].([]any)
+		spec["ephemeralContainers"] = append(has, map[string]any{"name": name, "image": "busybox", "securityContext": ctx})
+		return obj
+	}
+	allowed(t, e.Admin(), http.MethodPut, objectPath(old)+"/ephemeralcontainers", withDebug("first", map[string]any{}))
+	install(t, e)
+	const msg = "outside the relay namespaces no Pod on the host network runs as 10001"
+	list := collection("v1", "Pod", unmanaged)
+	// p returns a Pod on the host network, or off it, with the given user,
+	// nil for none, for the Pod, its container and an init container.
+	p := func(host bool, podUser, cUser, initUser map[string]any) map[string]any {
+		obj := pod(unmanaged, "p")
+		spec := obj["spec"].(map[string]any)
+		spec["hostNetwork"] = host
+		if podUser != nil {
+			spec["securityContext"] = podUser
+		}
+		if cUser != nil {
+			spec["containers"].([]any)[0].(map[string]any)["securityContext"] = cUser
+		}
+		if initUser != nil {
+			spec["initContainers"] = []any{map[string]any{"name": "i", "image": "busybox", "securityContext": initUser}}
+		}
+		return obj
+	}
+	untilDenied(t, kubeadmAdmin(e), http.MethodPost, list+"?dryRun=All", p(true, user(10001), nil, nil), msg)
+	for _, obj := range []map[string]any{
+		p(true, user(0), user(10001), nil),
+		p(true, nil, nil, user(10001)),
+		p(true, user(10001), user(0), map[string]any{}),
+	} {
+		denied(t, kubeadmAdmin(e), http.MethodPost, list+"?dryRun=All", obj, msg)
+	}
+	for _, obj := range []map[string]any{
+		p(false, user(10001), nil, nil),
+		p(true, nil, nil, nil),
+		p(true, user(10001), user(0), user(0)),
+	} {
+		allowed(t, kubeadmAdmin(e), http.MethodPost, list+"?dryRun=All", obj)
+	}
+	allowed(t, kubeadmAdmin(e), http.MethodPost, list, p(true, user(0), nil, nil))
+	path := list + "/p"
+	debug := getObject(t, kubeadmAdmin(e), path)
+	debug["spec"].(map[string]any)["ephemeralContainers"] = []any{map[string]any{"name": "d", "image": "busybox", "securityContext": user(10001)}}
+	denied(t, kubeadmAdmin(e), http.MethodPut, path+"/ephemeralcontainers", debug, msg)
+	// A Pod from before the policy still gives up its finalizer.
+	old = getObject(t, kubeadmAdmin(e), objectPath(old))
+	delete(old["metadata"].(map[string]any), "finalizers")
+	allowed(t, kubeadmAdmin(e), http.MethodPut, objectPath(old), old)
+	// Beside its debug container of 10001 it takes one of another user, but
+	// no other of 10001.
+	denied(t, kubeadmAdmin(e), http.MethodPut, objectPath(old)+"/ephemeralcontainers", withDebug("d", user(10001)), msg)
+	denied(t, kubeadmAdmin(e), http.MethodPut, objectPath(old)+"/ephemeralcontainers", withDebug("d", map[string]any{}), msg)
+	allowed(t, kubeadmAdmin(e), http.MethodPut, objectPath(old)+"/ephemeralcontainers", withDebug("d", user(0)))
+	// A relay Pod in a relay namespace still runs.
+	allowed(t, ctlClient(e), http.MethodPost, collection("v1", "Pod", managed)+"?dryRun=All", relayPod(t, managed, nil))
+}
