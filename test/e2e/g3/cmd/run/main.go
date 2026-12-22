@@ -80,7 +80,12 @@ var cases = []g3.Case{
 	{ID: "M18", Driver: "test/e2e/g2/m18.sh", LabDriver: "test/e2e/g2/m18.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{
 		{Name: "worker", Env: []string{"M18_PART=worker"}},
 		{Name: "keys", Env: []string{"M18_PART=keys"}},
-	}},
+	}, Lab: &g3.Case{G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{
+		{Name: "worker", Env: []string{"M18_PART=worker"}},
+		{Name: "keys", Env: []string{"M18_PART=keys"}},
+		// Kind has no lab bridge to forge packets at.
+		{Name: "bridge", Env: []string{"M18_PART=bridge"}},
+	}}},
 	{ID: "NG03", Driver: "test/e2e/g2/m18.sh", LabDriver: "test/e2e/g2/m18.sh", G2: true, Relays: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"M18_PART=ng03"}}}},
 	{ID: "NG07", Driver: "test/e2e/g2/ng07.sh", LabDriver: "test/e2e/g2/ng07.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{{Name: "run"}}},
