@@ -76,6 +76,9 @@ func TestHeld(t *testing.T) {
 		{"ready to start containers", func(h *Held) {
 			h.Pods[1].Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionTrue}}
 		}, "holds", "fail", "holds"},
+		{"Pod scheduled", func(h *Held) {
+			h.Pods[1].Status.Conditions = append(h.Pods[1].Status.Conditions, corev1.PodCondition{Type: corev1.PodScheduled, Status: corev1.ConditionTrue})
+		}, "holds", "holds", "holds"},
 		{"relay container started", func(h *Held) {
 			h.Pods[1].Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "relay", ContainerID: "containerd://c9"}}
 		}, "holds", "fail", "holds"},
