@@ -63,6 +63,47 @@ func TestCalleeArgs(t *testing.T) {
 	}
 }
 
+func TestForkArgs(t *testing.T) {
+	calleeBase := append(pjsuaCommon("10.77.10.22", "30"), "--id=sip:ua-b@10.77.10.22")
+	toBase := append(pjsuaCommon("10.77.10.24", "30"), "--id=sip:ua-d@10.77.10.24")
+	for _, tc := range []struct {
+		toAnswers        bool
+		calleeEnd, toEnd string
+	}{
+		{false, "--auto-answer=200", "--auto-answer=180"},
+		{true, "--auto-answer=180", "--auto-answer=200"},
+	} {
+		callee, to, err := ForkArgs(topology.G0a(), m01, Fork{To: "ua-d", ToAnswers: tc.toAnswers})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := append(slices.Clone(calleeBase), tc.calleeEnd); !slices.Equal(callee, want) {
+			t.Errorf("ToAnswers %v: callee\n got %q\nwant %q", tc.toAnswers, callee, want)
+		}
+		if want := append(slices.Clone(toBase), tc.toEnd); !slices.Equal(to, want) {
+			t.Errorf("ToAnswers %v: ua-d\n got %q\nwant %q", tc.toAnswers, to, want)
+		}
+	}
+}
+
+func TestForkArgsRefuses(t *testing.T) {
+	sameTone := topology.G0a()
+	sameTone.UAs[slices.IndexFunc(sameTone.UAs, func(u topology.UA) bool { return u.Name == "ua-d" })].Tone = 1
+	for name, tc := range map[string]struct {
+		g  topology.Topology
+		to string
+	}{
+		"caller":      {topology.G0a(), "ua-a"},
+		"callee":      {topology.G0a(), "ua-b"},
+		"unknown":     {topology.G0a(), "ua-x"},
+		"callee tone": {sameTone, "ua-d"},
+	} {
+		if _, _, err := ForkArgs(tc.g, m01, Fork{To: tc.to}); err == nil {
+			t.Errorf("%s: ForkArgs accepted a fork to %s", name, tc.to)
+		}
+	}
+}
+
 func TestRelayArgs(t *testing.T) {
 	r, err := topology.G0a().Relay(1)
 	if err != nil {

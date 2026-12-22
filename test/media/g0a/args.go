@@ -109,6 +109,38 @@ func CalleeArgs(t topology.Topology, c Call) ([]string, error) {
 	return append(pjsuaArgs(t, callee, c.Duration+calleeExtra), "--auto-answer=200"), nil
 }
 
+// Fork is a further branch of a call: Kamailio sends the INVITE to the
+// callee's URI also to UA To.
+type Fork struct {
+	To string
+	// ToAnswers makes To answer and the callee only ring; else To rings.
+	ToAnswers bool
+}
+
+// ForkArgs returns the pjsua arguments of call c's callee and of f.To.
+// The UA that answers sends 200; the other sends 180 and rings until
+// Kamailio cancels its branch.
+func ForkArgs(t topology.Topology, c Call, f Fork) (callee, to []string, err error) {
+	caller, cu, err := c.check(t)
+	if err != nil {
+		return nil, nil, err
+	}
+	tu, err := t.UA(f.To)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The caller's and the callee's tones also keep the fork off them.
+	if tu.Tone < 0 || tu.Tone >= len(tone.Frequencies) || tu.Tone == caller.Tone || tu.Tone == cu.Tone {
+		return nil, nil, fmt.Errorf("fork to %s: tone %d is no test tone or is already in the call", f.To, tu.Tone)
+	}
+	answer, ring := "--auto-answer=200", "--auto-answer=180"
+	if f.ToAnswers {
+		answer, ring = ring, answer
+	}
+	d := c.Duration + calleeExtra
+	return append(pjsuaArgs(t, cu, d), answer), append(pjsuaArgs(t, tu, d), ring), nil
+}
+
 // WrongAdvertisedIP is the address relay-1 puts in its SDP in the M20
 // variant with the wrong address: TEST-NET-1 (RFC 5737), which the
 // internal network cannot reach, and not another relay's, whose calls
