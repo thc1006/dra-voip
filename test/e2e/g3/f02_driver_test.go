@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -42,7 +43,7 @@ case "$*" in
   *GlobalIPv6Address*) echo fc00:f853::2 ;;
   inspect*) echo 172.18.0.2 ;;
   *"nft -f -") cat >>` + calls + ` ;;
-  *"nft delete table"*) exit "${FAKE_NFT_DELETE:-0}" ;;
+  *"nft delete table"*) echo "deleted $(date -u +%FT%T.%NZ)" >>` + calls + ` ; exit "${FAKE_NFT_DELETE:-0}" ;;
   *"nft list table inet f02cut")
     for c in cut-output cut-input cut-output cut-input; do
       echo "		ip daddr 172.18.0.2 tcp dport 6443 counter packets 7 bytes 420 drop comment \"$c\""
@@ -159,8 +160,15 @@ f02_cut_off`, tt.modules)
 // The cut's records are the faults run's, which the F02 judge reads.
 func TestF02KindCutRecord(t *testing.T) {
 	dir := t.TempDir()
-	if _, ok := driverShell(t, `F02_CUT_HOSTS="$(hostname)" f02_cut_host; f02_cut_modules; f02_cut_on; f02_cut_off; cp "$out/injections/faults.json" `+dir, "nf_tables 1 0\n"); !ok {
+	calls, ok := driverShell(t, `F02_CUT_HOSTS="$(hostname)" f02_cut_host; f02_cut_modules; f02_cut_on; f02_cut_off; cp "$out/injections/faults.json" `+dir, "nf_tables 1 0\n")
+	if !ok {
 		t.Fatal("the cut failed")
+	}
+	_, d, _ := strings.Cut(calls, "deleted ")
+	d, _, _ = strings.Cut(d, "\n")
+	deleted, err := time.Parse(time.RFC3339Nano, d)
+	if err != nil {
+		t.Fatalf("no time of the table's delete in calls\n%s", calls)
 	}
 	var ins []runjson.Injection
 	if err := readJSON(filepath.Join(dir, "faults.json"), &ins); err != nil {
@@ -168,6 +176,9 @@ func TestF02KindCutRecord(t *testing.T) {
 	}
 	var ids []string
 	for _, in := range ins {
+		if in.Kind == "unblock" && in.EMin != nil && in.EMin.After(deleted) {
+			t.Errorf("%s: eMin %s is after the table's delete at %s", in.ID, in.EMin, deleted)
+		}
 		if in.Observed && (in.Kind == "unblock" && in.EMin != nil || in.Kind == "port-block" && in.EMax != nil && in.NFTCounter != nil && in.NFTCounter.After == 14) {
 			ids = append(ids, string(in.ID))
 		}
