@@ -178,6 +178,10 @@ spec:
             - -A
             - WITH_FORK
             {{- end }}
+            {{- if .Values.kamailio.natAlias }}
+            - -A
+            - WITH_NAT_ALIAS
+            {{- end }}
           # g2.cfg's database URL has no host.
           env:
             - name: PGHOST
