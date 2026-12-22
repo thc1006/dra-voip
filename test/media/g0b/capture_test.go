@@ -307,13 +307,13 @@ echo "0 packets captured" >&2; echo "0 packets dropped by kernel" >&2
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	failOn, keepAll := "", false
+	failOn, broken := "", ""
 	vms := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) {
 		switch {
 		case c.host == failOn:
 			return "", "", errors.New("exit status 255")
 		case c.argv[1] == "-r":
-			return string(fakeFilter(t, c.stdin, c.argv[len(c.argv)-1], keepAll)), "", nil
+			return string(fakeFilter(t, c.stdin, c.argv[len(c.argv)-1], broken)), "", nil
 		}
 		return "tcpdump version 4.99.5\nlibpcap version 1.10.5 (with TPACKET_V3)\n", "", nil
 	}}
@@ -380,11 +380,11 @@ echo "0 packets captured" >&2; echo "0 packets dropped by kernel" >&2
 		}
 	}
 	// A filter that keeps what it should not stops the run.
-	keepAll = true
+	broken = "all"
 	if cs, err := (labOps{d}).startCaptures(t.Context(), RunContext{Dir: captureDir(t)}); cs != nil || err == nil || !strings.Contains(err.Error(), "is wrong on udp 40000 to 26439, tcp 40000 to 10248") {
 		t.Fatalf("startCaptures = %v, %v; want the filter refused", cs, err)
 	}
-	keepAll = false
+	broken = ""
 	// When worker-a's capture cannot start, the run stops the others.
 	failOn, dir = wa, captureDir(t)
 	if cs, err := (labOps{d}).startCaptures(t.Context(), RunContext{Dir: dir}); cs != nil || err == nil || !strings.Contains(err.Error(), "worker-a") {
