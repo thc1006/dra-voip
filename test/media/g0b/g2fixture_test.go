@@ -42,8 +42,8 @@ func g2Topology() topology.Topology {
 	t := topology.G0b()
 	t.G2 = true
 	t.Relays = []topology.Relay{
-		{Host: topology.Host{Name: "relay-2", IP: netip.MustParseAddr("10.77.0.12")}, SetID: 399761, NGPort: 16439, MediaMin: 2878, MediaMax: 3245},
-		{Host: topology.Host{Name: "relay-1", IP: netip.MustParseAddr("10.77.0.11")}, SetID: 390960, NGPort: 16450, MediaMin: 1938, MediaMax: 2361},
+		{Host: topology.Host{Name: "relay-2", IP: netip.MustParseAddr("10.77.0.12")}, SetID: 399761, NGPort: 16439, MediaMin: 2878, MediaMax: 3245, Backend: 26439},
+		{Host: topology.Host{Name: "relay-1", IP: netip.MustParseAddr("10.77.0.11")}, SetID: 390960, NGPort: 16450, MediaMin: 1938, MediaMax: 2361, Backend: 26450},
 	}
 	t.Sets = map[string]int{"ua-a": 399761, "ua-b": 399761}
 	return t

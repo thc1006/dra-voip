@@ -314,6 +314,16 @@ func (r *run) steps(ctx context.Context) {
 	}
 }
 
+// captureTail is how long the captures run on after the call's end, which
+// shows in them: a second holds its tail, and on the G2 path three hold
+// the delete the gate forwards to the relay's backend after the BYE.
+func captureTail(g2 bool) time.Duration {
+	if g2 {
+		return 3 * time.Second
+	}
+	return time.Second
+}
+
 // finish stops what the run started, in reverse, takes the lab after the
 // run and End, stops the monitors, tears the workload down, judges and
 // writes gates.json and verdict.json. Teardown has a context of its own,
@@ -331,9 +341,8 @@ func (r *run) finish(ctx context.Context) error {
 		}
 	}
 	if r.caps != nil {
-		// The call's end shows in the capture; a second more holds its tail.
 		if !s.CallEnd.IsZero() {
-			_ = r.d.Sleep(tctx, time.Second)
+			_ = r.d.Sleep(tctx, captureTail(r.d.G2))
 		}
 		if _, err := r.caps.Stop(tctx); err != nil {
 			r.exec("capture", err)
