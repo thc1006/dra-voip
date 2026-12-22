@@ -14,13 +14,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: D14_VARIANT=disk KUBECONFIG=FILE LAB_STATE=DIR test/e2e/g3/d14lab.sh OUT_DIR 3<LAB_LOCK
+# Usage: D14_VARIANT=disk|memory-after-witness KUBECONFIG=FILE LAB_STATE=DIR test/e2e/g3/d14lab.sh OUT_DIR 3<LAB_LOCK
 #
 # D14 on the lab, as test/e2e/g3/d14.sh runs it on kind, on the chart that
 # hack/lab/g3.sh installed: while no block of worker-a is granted, labctl
 # takes snapshot d14 of worker-a's disk. relay-1 then gets a block of
 # worker-a and is Ready, and worker-a is reverted to d14, so that
-# dra-voip-node boots on a state from before the grant. The run then waits
+# dra-voip-node boots on a state from before the grant. In
+# memory-after-witness, with dra-voip-node's fault build and two blocks a
+# worker, relay-1's Prepare pauses at prepare/after-witness, the snapshot
+# keeps worker-a's memory, and relay-2 is Ready on worker-a too before the
+# revert; the paused Prepare goes on after the snapshot and again after
+# the revert. The run then waits
 # D14_SETTLE seconds, 20 by default, for the slices, and deletes the
 # snapshot. OUT_DIR gets what go run ./test/e2e/g3/cmd/judge D14 OUT_DIR
 # reads.
@@ -36,9 +41,10 @@ out=$(realpath -e "$1")
 variant=${D14_VARIANT:-} settle=${D14_SETTLE:-20}
 case $variant in
 disk) ;;
-*) echo "d14lab.sh: D14_VARIANT is $variant, not disk" >&2 && exit 2 ;;
+memory-after-witness) point=prepare/after-witness ;;
+*) echo "d14lab.sh: D14_VARIANT is $variant, not disk or memory-after-witness" >&2 && exit 2 ;;
 esac
-ns=voip-ns1
+ns=voip-ns1 release=/var/lib/dra-voip/d14-release
 
 # worker STEP runs labctl's STEP on snapshot d14 of worker-a under the lab lock.
 worker() { "$state/bin/current/labctl" "$1" -state "$state" -vm worker-a -name d14 -lock-fd 3 "${@:2}"; }
@@ -50,6 +56,15 @@ back() {
   b=$(boot)
   [[ -n $b && $b != "$1" ]] && registered worker-a "$b" ""
 }
+# relay NAME lists relay NAME on worker-a and waits for its Pod.
+relay() {
+  local r=$1
+  jq -n --arg ns "$ns" --arg r "$r" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay", metadata: {name: $r, namespace: $ns},
+    spec: {nodeNames: ["worker-a"]}}' >"$out/$r.json"
+  k create -f "$out/$r.json"
+  wait_for 60 'k get -n "$ns" pod "$r"'
+}
+hits() { on "$a" 'sudo cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true'; }
 tainted() {
   k get resourceslices -o json | jq -e --arg d "$1" 'any(.items[] | select(.spec.nodeName == "worker-a") | .spec.devices[]?;
     .name == $d and (.taints // []) != [])'
@@ -64,22 +79,38 @@ trap finish EXIT
 
 echo "$variant" >"$out/variant"
 log "the snapshot"
+if [[ $variant != disk ]]; then
+  jq -n --arg p "$point" --arg f "$release" '[{point: $p, action: "pause", count: 1, file: $f}]' >"$out/faults.json"
+  on "$a" 'sudo tee /var/lib/dra-voip/faults.json >/dev/null' <"$out/faults.json"
+  relay relay-1
+  wait_for 120 'hits | grep -qx "$point pause"'
+  claim "$ns" relay-1 >"$out/relay-1-claim.json"
+  node_log worker-a --all-containers >"$out/node-before-snapshot.log"
+fi
 eo >"$out/eo-copy.json"
 k get relayepochs -o json >"$out/relayepochs-copy.json"
-b=$(boot)
+# A memory revert takes the guest clock back to the snapshot.
+b=$(boot) since=$(date +%s)
 snapshot=1
-worker worker-snapshot >"$out/snapshot.json"
-wait_for 300 'back "$b"'
+if [[ $variant == disk ]]; then
+  worker worker-snapshot >"$out/snapshot.json"
+  wait_for 300 'back "$b"'
+  relay relay-1
+else
+  worker worker-snapshot -memory >"$out/snapshot.json"
+  on "$a" "sudo touch $release"
+fi
 
 log "relay-1"
-jq -n --arg ns "$ns" '{apiVersion: "dra.voip/v1alpha1", kind: "Relay", metadata: {name: "relay-1", namespace: $ns},
-  spec: {nodeNames: ["worker-a"]}}' >"$out/relay-1.json"
-k create -f "$out/relay-1.json"
-wait_for 60 'k get -n "$ns" pod relay-1'
 k wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s
 wait_for 60 'k get relayepochs -o json | jq -e ".items | length > 0"'
 # A new taint takes up to 10 s to reach the slice; the watch is to start after it.
 wait_for 30 'tainted "$(claim "$ns" relay-1 | jq -er ".status.allocation.devices.results[0].device")"'
+if [[ $variant != disk ]]; then
+  relay relay-2
+  k wait -n "$ns" --for=condition=Ready pod/relay-2 --timeout=300s
+  k get -n "$ns" pod relay-2 -o json >"$out/relay-2.json"
+fi
 eo >"$out/eo-granted.json"
 
 log "the revert"
@@ -91,8 +122,15 @@ wait_for 30 '[[ -s $out/slices-watch.json ]]'
 k get blockquarantines -o json >"$out/blockquarantines-before.json"
 b=$(boot)
 worker worker-revert >"$out/revert.json"
-wait_for 300 'back "$b"'
-touch "$out/node-back"
+if [[ $variant == disk ]]; then
+  wait_for 300 'back "$b"'
+  touch "$out/node-back"
+else
+  # The reverted disk has no release file.
+  on "$a" "sudo touch $release"
+  hits >"$out/fault-hits.log"
+  on "$a" 'chronyc tracking' >"$out/chrony-after-revert.txt" || true
+fi
 
 # What follows is judged, so a wait that ends without it does not stop the run.
 want=$(($(jq '.spec.blocks | length' "$out/eo-granted.json") + $(jq '.items | length' "$out/blockquarantines-before.json")))
@@ -111,4 +149,5 @@ k get -n "$ns" pod relay-1 -o json >"$out/relay-1-after.json"
 k get blockquarantines -o json >"$out/blockquarantines-after.json"
 eo >"$out/eo-after.json"
 node_log worker-a --all-containers >"$out/node-after.log"
+if [[ $variant != disk ]]; then on "$a" "sudo journalctl -u kubelet --no-pager --since @$since" >"$out/kubelet-worker-a.log" || true; fi
 log "done"

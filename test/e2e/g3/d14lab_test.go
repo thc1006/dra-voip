@@ -55,7 +55,13 @@ esac
 `
 	env, calls := labfake.Lab(t, kubectl)
 	state := strings.TrimPrefix(env[1], "LAB_STATE=")
-	labfake.WriteFiles(t, map[string]string{filepath.Join(state, "bin", "current", "labctl"): `#!/bin/sh
+	bin := strings.TrimPrefix(strings.SplitN(env[0], string(os.PathListSeparator), 2)[0], "PATH=")
+	labfake.WriteFiles(t, map[string]string{filepath.Join(bin, "ssh"): `#!/bin/sh
+shift $(($# - 1))
+echo "ssh $1" >>` + calls + `
+case "$1" in *fault-hits.log*) echo "prepare/after-witness pause" ;; esac
+cat >/dev/null
+`, filepath.Join(state, "bin", "current", "labctl"): `#!/bin/sh
 echo "labctl $*" >>` + calls + `
 [ "$1" = worker-revert ] && [ -n "${FAKE_REVERT_FAIL:-}" ] && exit 1
 [ "$1" = worker-snapshot-delete ] || echo $(($(cat ` + boot + ` 2>/dev/null || echo 0) + 1)) >` + boot + `
@@ -72,25 +78,48 @@ echo '{"vm": "worker-a", "name": "d14", "op": "x"}'
 	return out, string(c), err
 }
 
-// d14lab.sh's disk variant snapshots worker-a before relay-1's grant and
-// reverts it after, and leaves what the D14 judge reads.
-func TestD14LabDisk(t *testing.T) {
-	out, calls, err := runD14Lab(t, "D14_VARIANT=disk")
-	if err != nil {
-		t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
+// d14lab.sh snapshots worker-a before relay-1's grant, of its disk or
+// with relay-1's Prepare paused, reverts it after the grants, and leaves
+// what the D14 judge reads.
+func TestD14LabVariants(t *testing.T) {
+	for _, tc := range []struct {
+		variant string
+		want    []string
+		obs     int
+	}{
+		{variant: "disk", want: []string{"get relayepochs", "labctl worker-snapshot -state", "-vm worker-a -name d14 -lock-fd 3\n", "create -f",
+			"get blockquarantines", "labctl worker-revert", "logs -n dra-voip-system", "get blockquarantines",
+			"ssh sudo crictl ps -q --label io.kubernetes.pod.namespace=voip-ns1 --label io.kubernetes.pod.name=relay-1", "labctl worker-snapshot-delete"}, obs: 3},
+		{variant: "memory-after-witness", want: []string{"ssh sudo tee /var/lib/dra-voip/faults.json", "create -f", "fault-hits.log", "get relayepochs",
+			"labctl worker-snapshot -state", "-lock-fd 3 -memory", "ssh sudo touch /var/lib/dra-voip/d14-release", "create -f",
+			"pod/relay-2", "get -n voip-ns1 pod relay-2 -o json", "labctl worker-revert", "ssh sudo touch /var/lib/dra-voip/d14-release",
+			"fault-hits.log", "ssh sudo crictl ps", "labctl worker-snapshot-delete"}, obs: 4},
+	} {
+		t.Run(tc.variant, func(t *testing.T) {
+			out, calls, err := runD14Lab(t, "D14_VARIANT="+tc.variant)
+			if err != nil {
+				t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
+			}
+			if !labfake.InOrder(calls, tc.want) {
+				t.Errorf("d14lab.sh's calls are not %q in order:\n%s", tc.want, calls)
+			}
+			if obs, err := D14(out); err != nil || len(obs) != tc.obs {
+				t.Errorf("D14() of d14lab.sh's run = %d observations, %v; want %d, nil", len(obs), err, tc.obs)
+			}
+			if _, err := os.Stat(filepath.Join(out, "watch-whole")); err != nil {
+				t.Errorf("d14lab.sh with the slice watch running: %v; want watch-whole", err)
+			}
+		})
 	}
-	want := []string{"get relayepochs", "labctl worker-snapshot -state", "-vm worker-a -name d14 -lock-fd 3", "create -f",
-		"get blockquarantines", "labctl worker-revert", "logs -n dra-voip-system", "get blockquarantines", "ssh sudo crictl ps -q --label io.kubernetes.pod.namespace=voip-ns1 --label io.kubernetes.pod.name=relay-1",
-		"labctl worker-snapshot-delete"}
-	if !labfake.InOrder(calls, want) {
-		t.Errorf("d14lab.sh's calls are not %q in order:\n%s", want, calls)
-	}
-	obs, err := D14(out)
-	if err != nil || len(obs) != 3 {
-		t.Errorf("D14() of d14lab.sh's disk run = %d observations, %v; want 3, nil", len(obs), err)
-	}
-	if _, err := os.Stat(filepath.Join(out, "watch-whole")); err != nil {
-		t.Errorf("d14lab.sh with the slice watch running: %v; want watch-whole", err)
+}
+
+// The paused Prepare waits for the release file at its fault point.
+func TestD14LabFaults(t *testing.T) {
+	out, _, err := runD14Lab(t, "D14_VARIANT=memory-after-witness")
+	b, rerr := os.ReadFile(filepath.Join(out, "faults.json"))
+	want := `[{"point":"prepare/after-witness","action":"pause","count":1,"file":"/var/lib/dra-voip/d14-release"}]`
+	if err != nil || rerr != nil || strings.Join(strings.Fields(string(b)), "") != want {
+		t.Errorf("d14lab.sh memory-after-witness: %v, faults.json %s, %v; want %s", err, b, rerr, want)
 	}
 }
 
