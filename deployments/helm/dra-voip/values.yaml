@@ -146,6 +146,10 @@ controller:
   # The port of its Prometheus metrics on the Pod's IP, status.podIP; 0 for
   # none. A Service voip-controller-metrics names it.
   metricsPort: 0
+  # The node of the Pod, any by default. On a control plane node, where the
+  # design places it, the Pod also needs a toleration of its taint.
+  nodeSelector: {}
+  tolerations: []
   resources:
     requests:
       cpu: 50m
