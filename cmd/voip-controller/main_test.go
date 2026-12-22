@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -333,32 +334,42 @@ func (w *watchless) Watch(ctx context.Context) (<-chan controller.Ownership, err
 }
 
 // interruptTerms holds a ControlTerm of term 4. Its Update interrupts the
-// process.
+// process, after it gets readyz, if set.
 type interruptTerms struct {
 	ct     v1alpha1.ControlTerm
 	writes []int64
+	readyz string
+	ready  []int
 }
 
 func (f *interruptTerms) Get(context.Context, string) (*v1alpha1.ControlTerm, error) {
 	return f.ct.DeepCopy(), nil
 }
 
-func (f *interruptTerms) Update(_ context.Context, ct *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
+func (f *interruptTerms) Update(ctx context.Context, ct *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
+	if f.readyz != "" {
+		f.ready = append(f.ready, status(ctx, f.readyz))
+	}
 	f.writes = append(f.writes, ct.Spec.Term)
 	f.ct.Spec = ct.Spec
 	return f.ct.DeepCopy(), syscall.Kill(os.Getpid(), syscall.SIGINT)
 }
 
 // With --witness-source kamailio the controller takes the Lease and raises
-// the term instead of answering witnesses.
+// the term instead of answering witnesses. It is not ready before the
+// executor acknowledges the term.
 func TestMainLeads(t *testing.T) {
-	terms := &interruptTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}}
+	health, addr := healthPort(t, "127.0.0.1")
+	terms := &interruptTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}, readyz: "http://" + addr + "/readyz"}
 	kc := connect(t, &clients{c: &watchless{t: t}, terms: terms})
 	t.Setenv("POD_NAME", "voip-controller-a")
 	var stderr bytes.Buffer
-	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0"}, &stderr)
+	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0", health}, &stderr)
 	if rc != 0 || !slices.Equal(terms.writes, []int64{5}) || strings.Count(stderr.String(), "no --managed-namespaces") != 1 {
 		t.Errorf("exit %d, term writes %v, stderr %q; want 0, one write of 5 and the missing namespaces logged once", rc, terms.writes, stderr.String())
+	}
+	if !slices.Equal(terms.ready, []int{503}) {
+		t.Errorf("/readyz %v while the term is raised, want [503]", terms.ready)
 	}
 	l, err := kc.CoordinationV1().Leases("dra-voip-system").Get(t.Context(), "voip-controller", metav1.GetOptions{})
 	if err != nil || l.Spec.HolderIdentity == nil || *l.Spec.HolderIdentity != "voip-controller-a" {
@@ -574,6 +585,191 @@ func TestMainServesMetrics(t *testing.T) {
 	if conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", addr); err == nil {
 		_ = conn.Close()
 		t.Errorf("metrics listener %s still open after run returned", addr)
+	}
+}
+
+// probeClient's watch gets /readyz and /livez from addr, then closes
+// hold, if set, and ends.
+type probeClient struct {
+	fakeClient
+	addr  string
+	hold  chan struct{}
+	codes []int
+}
+
+func (p *probeClient) Watch(ctx context.Context) (<-chan controller.Ownership, error) {
+	for _, path := range []string{"/readyz", "/livez"} {
+		p.codes = append(p.codes, status(ctx, "http://"+p.addr+path))
+	}
+	if p.hold != nil {
+		close(p.hold)
+	}
+	return p.fakeClient.Watch(ctx)
+}
+
+// healthPort sets POD_IP to ip and returns --health-port with a free port
+// and the listener's address.
+func healthPort(t *testing.T, ip string) (arg, addr string) {
+	t.Helper()
+	l, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = l.Close()
+	t.Setenv("POD_IP", ip)
+	return fmt.Sprintf("--health-port=%d", l.Addr().(*net.TCPAddr).Port), l.Addr().String()
+}
+
+// status returns the status of a GET of url, or 0 if there is none.
+func status(ctx context.Context, url string) int {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+// With --health-port the controller is ready once the witness watch
+// and the relays' informers have listed their objects.
+func TestMainServesHealth(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		synced   bool
+		holdPods bool
+		want     []int
+	}{
+		{name: "witness not listed", want: []int{503, 200}},
+		{name: "witness listed", synced: true, want: []int{200, 200}},
+		{name: "relay Pods not listed", synced: true, holdPods: true, want: []int{503, 200}},
+	} {
+		health, addr := healthPort(t, "127.0.0.1")
+		p := &probeClient{addr: addr}
+		kc := connect(t, &clients{c: p, synced: func() bool { return c.synced }})
+		args := []string{"--witness-source=none", health}
+		if c.holdPods {
+			p.hold = make(chan struct{})
+			kc.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+				<-p.hold
+				return false, nil, nil
+			})
+			args = append(args, "--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-rules=h")
+		}
+		var stderr bytes.Buffer
+		if rc := run(args, &stderr); rc != 1 || !slices.Equal(p.codes, c.want) {
+			t.Errorf("%s: exit %d, /readyz and /livez %v, stderr %q; want 1 and %v", c.name, rc, p.codes, &stderr, c.want)
+		}
+	}
+}
+
+// startProbe asks /readyz when the relays send their first Event, while
+// they start.
+type startProbe struct {
+	probeClient
+	starting int
+}
+
+func (s *startProbe) Warn(ctx context.Context, reason, note string) error {
+	if s.starting == 0 {
+		s.starting = status(ctx, "http://"+s.addr+"/readyz")
+	}
+	return s.probeClient.Warn(ctx, reason, note)
+}
+
+// The controller is not ready while it registers its readiness checks.
+func TestMainNotReadyWhileStarting(t *testing.T) {
+	health, addr := healthPort(t, "127.0.0.1")
+	s := &startProbe{probeClient: probeClient{addr: addr}}
+	connect(t, &clients{c: s, synced: func() bool { return true }})
+	args := []string{"--witness-source=none", health, "--managed-namespaces=voip-ns1",
+		"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h", "--relay-demo-media"}
+	if rc := run(args, io.Discard); rc != 1 || s.starting != 503 {
+		t.Errorf("exit %d, /readyz %d while the relays start; want 1 and 503", rc, s.starting)
+	}
+}
+
+// With --witness-source kamailio the controller is ready once it leads,
+// and serves the checks Lead gets, the Lease's liveness among them.
+func TestMainReadyWhenLeading(t *testing.T) {
+	health, addr := healthPort(t, "127.0.0.1")
+	connect(t, &clients{c: &watchless{t: t}, terms: &ackTerms{}})
+	t.Setenv("POD_NAME", "voip-controller-a")
+	old := lead
+	t.Cleanup(func() { lead = old })
+	var asked atomic.Bool
+	lead = func(ctx context.Context, cfg controller.LeadConfig, leading func(context.Context, int64) error) error {
+		cfg.Health.Ready(func() bool {
+			asked.Store(true)
+			return true
+		})
+		return old(ctx, cfg, leading)
+	}
+	ready := make(chan bool, 1)
+	go func() {
+		deadline := time.Now().Add(10 * time.Second)
+		for status(t.Context(), "http://"+addr+"/readyz") != 200 && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		ready <- time.Now().Before(deadline)
+		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+	}()
+	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0", health}, io.Discard)
+	if ok := <-ready; rc != 0 || !ok || !asked.Load() {
+		t.Errorf("exit %d, ready within 10 s: %t, Lead's check asked: %t; want 0, true and true", rc, ok, asked.Load())
+	}
+}
+
+// The health listener takes an IPv6 POD_IP.
+func TestMainServesHealthOnIPv6(t *testing.T) {
+	l, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	}
+	_ = l.Close()
+	health, addr := healthPort(t, "::1")
+	p := &probeClient{addr: addr}
+	connect(t, &clients{c: p, synced: func() bool { return true }})
+	if rc := run([]string{"--witness-source=none", health}, io.Discard); rc != 1 || !slices.Equal(p.codes, []int{200, 200}) {
+		t.Errorf("exit %d, /readyz and /livez %v; want 1 and [200 200]", rc, p.codes)
+	}
+}
+
+// --health-port needs POD_IP to be one address.
+func TestMainHealthPortNeedsPodIP(t *testing.T) {
+	connect(t, nil)
+	for _, c := range []struct {
+		podIP, port, want string
+	}{
+		{"", "8081", `--health-port 8081 with POD_IP "": no IP`},
+		{"10.0.0.9:80", "8081", `--health-port 8081 with POD_IP "10.0.0.9:80": ParseAddr`},
+		{"0.0.0.0", "8081", `--health-port 8081 with POD_IP "0.0.0.0": not one address and port`},
+		{"10.0.0.9", "70000", `--health-port 70000 with POD_IP "10.0.0.9": invalid port`},
+	} {
+		t.Setenv("POD_IP", c.podIP)
+		var stderr bytes.Buffer
+		if rc := run([]string{"--witness-source=none", "--health-port=" + c.port}, &stderr); rc != 2 || !strings.Contains(stderr.String(), c.want) {
+			t.Errorf("POD_IP %q, port %s: exit %d, stderr %q; want 2 and %q", c.podIP, c.port, rc, &stderr, c.want)
+		}
+	}
+}
+
+// A --health-port that cannot be bound stops the start.
+func TestMainHealthPortInUse(t *testing.T) {
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	connect(t, &clients{c: &fakeClient{}})
+	t.Setenv("POD_IP", "127.0.0.1")
+	var stderr bytes.Buffer
+	rc := run([]string{"--witness-source=none", fmt.Sprintf("--health-port=%d", held.Addr().(*net.TCPAddr).Port)}, &stderr)
+	if got := stderr.String(); rc != 1 || strings.Count(got, "\n") != 1 || !strings.Contains(got, syscall.EADDRINUSE.Error()) {
+		t.Errorf("exit %d, stderr %q; want 1 and only %v", rc, got, syscall.EADDRINUSE)
 	}
 }
 

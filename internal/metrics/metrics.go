@@ -32,8 +32,8 @@ import (
 	"golang.org/x/net/netutil"
 )
 
-// timeout bounds each read, write and idle wait of a connection; conns
-// connections are served at once.
+// timeout bounds each read, write and idle wait of a connection; Serve
+// serves conns connections at once.
 const (
 	timeout = 5 * time.Second
 	conns   = 8
@@ -67,10 +67,16 @@ func ParseAddress(s string) (netip.AddrPort, error) {
 func Serve(ctx context.Context, l net.Listener, g prometheus.Gatherer) error {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.HandlerFor(g, promhttp.HandlerOpts{}))
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: timeout, ReadTimeout: timeout,
+	return ServeHandler(ctx, netutil.LimitListener(l, conns), mux)
+}
+
+// ServeHandler serves h on l with Serve's timeouts, but any number of
+// connections, until ctx ends, and closes l.
+func ServeHandler(ctx context.Context, l net.Listener, h http.Handler) error {
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: timeout, ReadTimeout: timeout,
 		WriteTimeout: timeout, IdleTimeout: timeout, MaxHeaderBytes: 4 << 10}
 	defer context.AfterFunc(ctx, func() { _ = srv.Close() })()
-	err := srv.Serve(netutil.LimitListener(l, conns))
+	err := srv.Serve(l)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
