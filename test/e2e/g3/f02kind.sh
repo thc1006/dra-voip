@@ -17,14 +17,16 @@
 # F02's cut on kind, sourced by test/e2e/g3/f02.sh: in worker-a's
 # container, table inet f02cut drops its traffic with port 6443 of the
 # control plane node, on IPv6 as well as IPv4, since kubelet may use
-# either on kind's network. The driver gives runtime, name, worker, out
-# and fail. Only a host named in F02_CUT_HOSTS takes the table, and only
+# either on kind's network. The driver gives runtime, name, worker, out,
+# kubectl and fail. Only a host named in F02_CUT_HOSTS takes the table, and only
 # when nf_tables, which kind's own table needs too, is loaded already, so
 # that the cut makes the kernel load no module. F02_MODULES is the host's
 # module list; the driver compares the list before and after the run.
+# It also keeps the log of dra-voip-node on worker-a.
 
 # shellcheck disable=SC2154 # the driver sets them
 cut_on=
+node_log=
 
 # f02_cut_host refuses a host that F02_CUT_HOSTS does not name.
 f02_cut_host() {
@@ -84,4 +86,29 @@ f02_cut_off() {
     [.[] | {id: .[0][0], kind: "port-block", observed: true, eMax: $on, nftCounter: {after: (map(.[1] | tonumber) | add)}},
       {id: (.[0][0] + "-off"), kind: "unblock", observed: true, eMin: $off}]' <<<"$counts" >"$out/injections/faults.json"
   cut_on=
+}
+
+# f02_node_log starts a copy of the log of dra-voip-node on worker-a and a
+# watch of the Pods there in its namespace: the out-of-service taint
+# evicts it, and its log goes with its Pod.
+f02_node_log() {
+  local pod
+  pod=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$worker" -o name)
+  [[ -n $pod ]] || fail "no dra-voip-node Pod on $worker"
+  f02_timed "$out/node-pods-watch.json" pods -n dra-voip-system --field-selector "spec.nodeName=$worker"
+  "${kubectl[@]}" logs -f -n dra-voip-system --all-containers "$pod" >"$out/node-stream.log" 2>"$out/node-stream.err" &
+  node_log=$!
+}
+
+# f02_node_after writes the log of dra-voip-node on worker-a to
+# node-after.log, from the copy when no such Pod is left.
+f02_node_after() {
+  local pod
+  kill "$node_log" 2>/dev/null || true
+  pod=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$worker" -o name)
+  if [[ -z $pod ]]; then
+    cp "$out/node-stream.log" "$out/node-after.log"
+    return
+  fi
+  "${kubectl[@]}" logs -n dra-voip-system --all-containers "$pod" >"$out/node-after.log"
 }
