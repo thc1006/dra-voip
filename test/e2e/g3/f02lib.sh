@@ -103,10 +103,14 @@ f02_control() {
 f02_relays() {
   step "relay-b and relay-a"
   # voip-controller on worker-a would be cut off too, or reach the API
-  # server through a path the cut misses.
-  "${kubectl[@]}" patch -n dra-voip-system deployment voip-controller --type=merge \
-    -p "{\"spec\": {\"template\": {\"spec\": {\"nodeSelector\": {\"kubernetes.io/hostname\": \"$worker2\"}}}}}"
-  "${kubectl[@]}" rollout status -n dra-voip-system deployment voip-controller --timeout=180s
+  # server through a path the cut misses. One held on cp stays there:
+  # the cut never takes cp, and a merge patch would keep cp's selector.
+  if ! "${kubectl[@]}" get -n dra-voip-system deployment voip-controller -o json |
+    jq -e '.spec.template.spec.nodeSelector // {} | has("node-role.kubernetes.io/control-plane")' >/dev/null; then
+    "${kubectl[@]}" patch -n dra-voip-system deployment voip-controller --type=merge \
+      -p "{\"spec\": {\"template\": {\"spec\": {\"nodeSelector\": {\"kubernetes.io/hostname\": \"$worker2\"}}}}}"
+    "${kubectl[@]}" rollout status -n dra-voip-system deployment voip-controller --timeout=180s
+  fi
   add_relay "$ns" relay-b "$worker2"
   "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-b --timeout=300s
   f02_control

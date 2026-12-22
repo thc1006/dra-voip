@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -37,6 +38,15 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+	"sigs.k8s.io/yaml"
+
+	"github.com/thc1006/dra-voip/deployments/helm/dra-voip/helmtest"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
@@ -787,6 +797,157 @@ func TestLabInstallNoRelayFaults(t *testing.T) {
 	}
 	if c, _ := os.ReadFile(calls); len(c) != 0 {
 		t.Errorf("g3.sh install relay-faults without RELAY_FAULTS ran:\n%s", c)
+	}
+}
+
+// labController runs g3.sh install with the pinned helm rendering the chart
+// and returns the voip-controller Deployment it rendered. Its image's
+// digest is cp's: sha256 of 64 c.
+func labController(t *testing.T) appsv1.Deployment {
+	t.Helper()
+	root := filepath.Join("..", "..", "..", "..", "..")
+	helm := helmtest.Bin(t, filepath.Join(root, "_output", "helm"), helmtest.Version)
+	chart, err := filepath.Abs(filepath.Join(root, "deployments", "helm", "dra-voip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, _ := labfake.Lab(t, `case "$*" in
+*resourceslices*) echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{}, {}]}}]}' ;;
+*) echo '{}' ;;
+esac
+`)
+	stage := strings.TrimPrefix(env[2], "STAGE=")
+	if err := os.Symlink(chart, filepath.Join(stage, "chart")); err != nil {
+		t.Fatal(err)
+	}
+	digest := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(stage, "images.env"): "NODE=localhost/dra-voip/dra-voip-node:dev\nCONTROLLER=localhost/dra-voip/voip-controller:dev\n" +
+			"RELAY=localhost/dra-voip/voip-relay:dev\n",
+		filepath.Join(stage, "bin", "manifests"): "#!/bin/sh\necho manifests\n",
+		filepath.Join(stage, "bin", "nftrules"):  "#!/bin/sh\necho batch\n",
+		filepath.Join(bin, "ssh"): `#!/bin/sh
+c=` + digest("b") + `
+case "$*" in *dravoip@10.78.0.10*) c=` + digest("c") + ` ;; esac
+case "$*" in *"images ls"*) printf '%s %s\n' localhost/dra-voip/dra-voip-node:dev ` + digest("a") + ` localhost/dra-voip/voip-controller:dev "$c" \
+  localhost/dra-voip/voip-relay:dev ` + digest("d") + ` localhost/dra-voip/rtpengine:mr26.0.1.30 ` + digest("e") + ` ;; esac
+cat >/dev/null
+`,
+		filepath.Join(bin, "helm"): "#!/bin/sh\nshift\nexec " + helm + " template \"$@\" --kube-version v1.38.0\n",
+	})
+	out := t.TempDir()
+	cmd := exec.Command(filepath.Join(root, "hack", "lab", "g3.sh"), "install", stage, out)
+	cmd.Env = append(os.Environ(), env...)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("g3.sh install: %v\n%s", err, b)
+	}
+	rendered, err := os.ReadFile(filepath.Join(out, "helm.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d appsv1.Deployment
+	for doc := range strings.SplitSeq(string(rendered), "\n---\n") {
+		var m struct {
+			Kind     string
+			Metadata struct{ Name string }
+		}
+		if err := yaml.Unmarshal([]byte(doc), &m); err != nil {
+			t.Fatalf("%v in\n%s", err, doc)
+		}
+		if m.Kind == "Deployment" && m.Metadata.Name == "voip-controller" {
+			if err := yaml.Unmarshal([]byte(doc), &d); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if d.Name == "" {
+		t.Fatalf("helm rendered no Deployment voip-controller:\n%s", rendered)
+	}
+	return d
+}
+
+// g3.sh install puts voip-controller on cp, by the digest cp imported. The
+// test fails if the chart ignores the placement values.
+func TestLabInstallControllerOnCP(t *testing.T) {
+	p := labController(t).Spec.Template.Spec
+	cp := "node-role.kubernetes.io/control-plane"
+	tol := []corev1.Toleration{{Key: cp, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
+	if !maps.Equal(p.NodeSelector, map[string]string{cp: ""}) || !slices.Equal(p.Tolerations, tol) {
+		t.Errorf("voip-controller's nodeSelector %v, tolerations %+v, want %s and its NoSchedule toleration", p.NodeSelector, p.Tolerations, cp)
+	}
+	if want := "localhost/dra-voip/voip-controller@sha256:" + strings.Repeat("c", 64); len(p.Containers) != 1 || p.Containers[0].Image != want {
+		t.Errorf("voip-controller's containers %+v, want one of image %s", p.Containers, want)
+	}
+}
+
+// F02's relay step takes voip-controller off worker-a, the worker it cuts.
+// The patch is applied as the API server applies a merge patch, and the
+// result must select a lab node.
+func TestF02ControllerOnLabNode(t *testing.T) {
+	nodes := map[string]labels.Set{
+		"cp":       {corev1.LabelHostname: "cp", "node-role.kubernetes.io/control-plane": ""},
+		"worker-a": {corev1.LabelHostname: "worker-a"},
+		"worker-b": {corev1.LabelHostname: "worker-b"},
+	}
+	installed := labController(t)
+	unplaced := *installed.DeepCopy()
+	unplaced.Spec.Template.Spec.NodeSelector = nil
+	for _, tt := range []struct {
+		name string
+		d    appsv1.Deployment
+		want []string
+	}{
+		{"g3.sh install", installed, []string{"cp"}},
+		{"no placement", unplaced, []string{"worker-b"}},
+	} {
+		dir := t.TempDir()
+		b, err := json.Marshal(tt.d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		patch := filepath.Join(dir, "patch")
+		labfake.WriteFiles(t, map[string]string{
+			filepath.Join(dir, "deployment.json"): string(b),
+			filepath.Join(dir, "bin", "kubectl"): `#!/bin/sh
+case "$*" in
+*"deployment voip-controller -o json") cat ` + filepath.Join(dir, "deployment.json") + ` ;;
+patch*) shift $(($# - 1)); printf %s "$1" >` + patch + ` ;;
+esac
+`,
+		})
+		// The relays come after the move, and the test stops there.
+		cmd := exec.Command("bash", "-c", `set -o errexit -o nounset -o pipefail
+kubectl=(kubectl) ns=voip-ns1 worker=worker-a worker2=worker-b
+step() { :; }
+add_relay() { exit 0; }
+. test/e2e/g3/f02lib.sh
+f02_relays`)
+		cmd.Dir = filepath.Join("..", "..", "..", "..", "..")
+		cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: f02_relays: %v\n%s", tt.name, err, b)
+		}
+		d := tt.d
+		if p, err := os.ReadFile(patch); err == nil {
+			got, err := fake.NewClientset(&d).AppsV1().Deployments(d.Namespace).Patch(t.Context(), d.Name, types.MergePatchType, p, metav1.PatchOptions{})
+			if err != nil {
+				t.Fatalf("%s: patch %s: %v", tt.name, p, err)
+			}
+			d = *got
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		sel := labels.SelectorFromSet(d.Spec.Template.Spec.NodeSelector)
+		var got []string
+		for _, n := range slices.Sorted(maps.Keys(nodes)) {
+			if sel.Matches(nodes[n]) {
+				got = append(got, n)
+			}
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%s: after f02_relays voip-controller's nodeSelector %v selects lab nodes %q, want %q", tt.name, d.Spec.Template.Spec.NodeSelector, got, tt.want)
+		}
 	}
 }
 

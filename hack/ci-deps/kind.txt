@@ -5,6 +5,7 @@ cmd/voip-controller
 cmd/voip-kamailio-executor
 cmd/voip-relay
 config/kamailio
+deployments/helm/dra-voip/helmtest
 hack/demo/inventory
 hack/demo/manifests
 hack/demo/prepare
