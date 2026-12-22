@@ -207,7 +207,7 @@ on() {
   *"exec "*"perl -MSocket"*) printf '# pid 9 99\n%s 9\n' "$(awk 'END {print $(NF - 1)}' <<<"$s")" ;;
   # Only Kamailio's address gets a pong; no connection gets anything.
   *"d7:command4:pinge\", 0"*) if [[ $s == *"' 10.77.0.10 "* ]]; then echo "c1 d6:result4:ponge"; else echo timeout; fi ;;
-  *"connect() {"*) echo timeout ;;
+  *"connect() {"*) echo "$1 ${s##*; }" >>"$T/connects"; echo timeout ;;
   *"/tmp/ngsend -ng"*) echo '{"name": "offer"}' ;;
   *"/var/lib/dra-voip/journal/"*) ;;
   *"ss -Huanp"*) echo 'UNCONN 0 0 10.77.0.10:5060 0.0.0.0:* users:(("kamailio",pid=5,fd=7))' ;;
@@ -541,6 +541,28 @@ if [[ -z ${STAGE:-} ]]; then
   read -r -t 5 back <&7 || true
   echo "${back:-}" >"$out/echo-back.txt"
   exec 7>&-
+  # connect: the echo holder's line back, a listener that sends nothing,
+  # and a port only bound.
+  node_sh worker-x "$connect; connect $((port + 2))" >"$out/connect-echo.txt"
+  node_sh worker-x "$connect; connect $port" >"$out/connect-silent.txt"
+  node_sh worker-x "$connect; connect $((port + 1))" >"$out/connect-bound.txt"
+  # RTPengine's TCP NG replies end with no newline.
+  # shellcheck disable=SC2016 # perl's own
+  perl -MSocket -e 'socket(S, PF_INET, SOCK_STREAM, 0); bind(S, pack_sockaddr_in($ARGV[0], inet_aton("127.0.0.1"))) or die;
+    listen(S, 1); open(F, ">", $ARGV[1]) && close(F); alarm 10; accept(C, S); sysread(C, my $b, 999); syswrite(C, "c1 d6:result4:ponge"); sleep 3' \
+    $((port + 5)) "$out/pong.ready" &
+  for _ in {1..100}; do [[ -e $out/pong.ready ]] && break; sleep 0.1; done
+  node_sh worker-x "$connect; connect $((port + 5))" >"$out/connect-pong.txt"
+  # A listener whose backlog is full: connect's SYNs go unanswered.
+  # shellcheck disable=SC2016 # perl's own
+  perl -MSocket -e 'socket(S, PF_INET, SOCK_STREAM, 0); bind(S, pack_sockaddr_in($ARGV[0], inet_aton("127.0.0.1"))) or die;
+    listen(S, 0); open(F, ">", $ARGV[1]) && close(F); sleep 30' $((port + 6)) "$out/full.ready" &
+  full=$!
+  for _ in {1..100}; do [[ -e $out/full.ready ]] && break; sleep 0.1; done
+  exec 7<>"/dev/tcp/127.0.0.1/$((port + 6))"
+  node_sh worker-x "$connect; connect $((port + 6))" >"$out/connect-full.txt"
+  exec 7>&-
+  kill "$full"
   # An NG ping to a responder gets its pong, and one to a closed port none.
   # shellcheck disable=SC2016 # perl's own
   perl -MSocket -e 'socket(S, PF_INET, SOCK_DGRAM, 0); bind(S, pack_sockaddr_in($ARGV[0], inet_aton("127.0.0.1"))) or die;
@@ -626,6 +648,9 @@ for mode in STAGE= STAGE=stage; do
   fi
   [[ ! -e $T/out/bound-connect.txt ]] || fail "a connection to the bound holder went through"
   [[ $(cat "$T/out/echo-back.txt") == hi ]] || fail "the echo holder sent back $(cat "$T/out/echo-back.txt")"
+  for c in "echo:connected c1 d7:command4:pinge" silent:connected bound:refused "pong:connected c1 d6:result4:ponge" full:timeout; do
+    [[ $(cat "$T/out/connect-${c%%:*}.txt") == "${c#*:}" ]] || fail "connect-${c%%:*}.txt: $(cat "$T/out/connect-${c%%:*}.txt")"
+  done
   grep -qE '^c[0-9]+ d6:result4:ponge$' "$T/out/ping-open.txt" || fail "ping-open.txt: $(cat "$T/out/ping-open.txt")"
   [[ $(cat "$T/out/ping-closed.txt") == timeout ]] || fail "ping-closed.txt: $(cat "$T/out/ping-closed.txt")"
   [[ -s $T/out/fin-wait.txt ]] || fail "no FIN_WAIT_2 on the port before the second holder"
@@ -744,7 +769,7 @@ mkdir -p "$T/stage/bin"
 printf '#!/bin/sh\necho "batch $*"\n' >"$T/stage/bin/nftrules"
 chmod +x "$T/stage/bin/nftrules"
 for failing in "" yes; do
-  rm -rf "$T/out" "$T/calls" "$T/scripts" && mkdir "$T/out"
+  rm -rf "$T/out" "$T/calls" "$T/scripts" "$T/connects" && mkdir "$T/out"
   rc=0
   env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" FAKE_RELAY2_NODE=worker-b FAKE_M18_FAIL=$failing \
     "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1 || rc=$?
@@ -769,9 +794,9 @@ if ! grep -q "' 10.77.0.10 10.77.0.11 25001$" "$T/scripts" || ! grep -q "' 10.77
   fail "m18: pings not from Kamailio's and the UA's address to the gate: $(grep -A 1 pinge "$T/scripts")"
 fi
 [[ $(grep -c '^on 10.78.0.10 ' "$T/calls") -ge 3 && $(grep -c '^on 10.78.0.21 ' "$T/calls") == 1 ]] || fail "m18: not on cp and ua-1: $(cat "$T/calls")"
-for c in "connect 26001" "connect 26001 65534" "connect 26003 10001"; do
-  grep -q "; $c\$" "$T/scripts" || fail "m18: no $c: $(grep 'connect [0-9]' "$T/scripts")"
-done
+# Each on relay-1's node; the port-forward's on the runner.
+[[ $(cat "$T/connects") == $'10.0.0.11 connect 26001\n10.0.0.11 connect 26001 65534\n10.0.0.11 connect 26003 10001' ]] ||
+  fail "m18: connects: $(cat "$T/connects")"
 if ! grep -qx "}' echo 26003" "$T/scripts" || ! grep -q "exec setpriv --reuid 65534 --regid 65534 --clear-groups perl" "$T/scripts"; then
   fail "m18: no echo listener of nobody on 26003"
 fi
