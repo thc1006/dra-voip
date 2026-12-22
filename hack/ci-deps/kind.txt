@@ -52,6 +52,7 @@ test/e2e/g2/sipcase
 test/e2e/g2/x04
 test/e2e/g2/x04/cmd/x04
 test/e2e/g3
+test/e2e/g3/cmd/expansion
 test/e2e/g3/cmd/judge
 test/e2e/g3/cmd/run
 test/e2e/g3/labfake
