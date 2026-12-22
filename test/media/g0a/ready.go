@@ -73,7 +73,8 @@ func cut(ctx context.Context, err error) error {
 }
 
 // WaitLog waits for want in a container's log, read from the container's
-// log stream when it has one.
+// log stream when it has one, and reads podman logs once if the stream
+// lacks want at the end.
 func WaitLog(ctx context.Context, rt *containers.Runtime, name, want string, timeout time.Duration) error {
 	var log []byte
 	err := poll(ctx, timeout, func(ctx context.Context) (bool, error) {
@@ -87,10 +88,23 @@ func WaitLog(ctx context.Context, rt *containers.Runtime, name, want string, tim
 		}
 		return strings.Contains(string(log), want), err
 	})
-	if err != nil {
-		return fmt.Errorf("%s did not log %q: %w; its last lines:\n%s", name, want, err, lastLines(string(log), 20))
+	if err == nil {
+		return nil
 	}
-	return nil
+	if _, ok := rt.Followed(name); ok {
+		lctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		l, lerr := rt.Logs(lctx, name)
+		switch {
+		case lerr != nil:
+			err = fmt.Errorf("%w; podman logs: %w", err, lerr)
+		case strings.Contains(string(l), want):
+			return nil
+		default:
+			log = l
+		}
+	}
+	return fmt.Errorf("%s did not log %q: %w; its last lines:\n%s", name, want, err, lastLines(string(log), 20))
 }
 
 func lastLines(s string, n int) string {
