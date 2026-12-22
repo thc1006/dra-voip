@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: hack/scan-images.sh NAME...
+# Usage: hack/scan-images.sh [--report FILE] NAME...
 #
 # Scans the image that hack/build-images.sh last built for each NAME, the
 # one _output/images/NAME.json names, with the Trivy release below. It fails
@@ -26,6 +26,10 @@
 # database, about 2 GB unpacked, goes to a temporary directory removed at
 # exit. CONTAINER_RUNTIME selects podman (default) or docker. Linux x86_64
 # only.
+# With --report, it fails only when a scan fails, and writes to FILE one
+# JSON document: Trivy's version, the database time and, for each image,
+# Trivy's report of every vulnerability, of any severity and fixed or not,
+# without .trivyignore.yaml.
 
 set -o errexit -o nounset -o pipefail
 
@@ -69,8 +73,13 @@ install_trivy() (
 )
 
 main() {
-  if (($# == 0)); then
-    echo "usage: $0 NAME..." >&2
+  local report=
+  if [[ ${1:-} == --report && $# -gt 1 ]]; then
+    report=$2
+    shift 2
+  fi
+  if (($# == 0)) || [[ $1 == --report ]]; then
+    echo "usage: $0 [--report FILE] NAME..." >&2
     exit 2
   fi
   if [[ $(host) != Linux/x86_64 ]]; then
@@ -85,13 +94,21 @@ main() {
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   "$bin" image --download-db-only --cache-dir "$tmp/cache" "${quiet[@]}"
-  "$bin" version --cache-dir "$tmp/cache" --format json |
-    jq -r '"Trivy \(.Version), vulnerability database of \(.VulnerabilityDB.UpdatedAt)"'
+  "$bin" version --cache-dir "$tmp/cache" --format json >"$tmp/version.json"
+  jq -r '"Trivy \(.Version), vulnerability database of \(.VulnerabilityDB.UpdatedAt)"' "$tmp/version.json"
   for name; do
     id=$(jq -er .imageID "$root/_output/images/$name.json")
     "$runtime" save -o "$tmp/image.tar" "$id" >/dev/null
     echo "$name, image $id:"
-    if ! "$bin" image --input "$tmp/image.tar" --cache-dir "$tmp/cache" --skip-db-update \
+    if [[ -n $report ]]; then
+      if "$bin" image --input "$tmp/image.tar" --cache-dir "$tmp/cache" --skip-db-update \
+        --scanners vuln --format json --output "$tmp/scan.json" --quiet "${quiet[@]}"; then
+        jq --arg name "$name" --arg id "$id" '{name: $name, imageID: $id, report: .}' "$tmp/scan.json" >>"$tmp/reports.jsonl"
+        jq -r '"vulnerabilities: \([.Results[]?.Vulnerabilities[]?] | length)"' "$tmp/scan.json"
+      else
+        failed+=("$name")
+      fi
+    elif ! "$bin" image --input "$tmp/image.tar" --cache-dir "$tmp/cache" --skip-db-update \
       --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
       --ignorefile "$root/.trivyignore.yaml" --exit-code 1 --quiet "${quiet[@]}"; then
       failed+=("$name")
@@ -99,8 +116,16 @@ main() {
     rm -f "$tmp/image.tar"
   done
   if ((${#failed[@]} > 0)); then
-    echo "scan-images.sh: fixable HIGH or CRITICAL vulnerabilities, or a failed scan, in: ${failed[*]}" >&2
+    if [[ -n $report ]]; then
+      echo "scan-images.sh: the scan failed for: ${failed[*]}" >&2
+    else
+      echo "scan-images.sh: fixable HIGH or CRITICAL vulnerabilities, or a failed scan, in: ${failed[*]}" >&2
+    fi
     exit 1
+  fi
+  if [[ -n $report ]]; then
+    jq -s --slurpfile v "$tmp/version.json" \
+      '{trivy: $v[0].Version, database: $v[0].VulnerabilityDB.UpdatedAt, images: .}' "$tmp/reports.jsonl" >"$report"
   fi
 }
 
