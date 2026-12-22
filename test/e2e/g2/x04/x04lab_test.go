@@ -324,13 +324,11 @@ func TestX04Ident(t *testing.T) {
 		_, after, _ := bytes.Cut(b, []byte(") "))
 		return strings.Fields(string(after))[19]
 	}
-	lab, _ := labfake.Lab(t, "")
 	ident := func(id string) (string, error) {
-		cmd := exec.Command("bash", "-c", `. hack/lab/lib.sh
+		cmd := exec.Command("bash", "-c", `. hack/lab/relayident.sh
 crictl() { case $6 in gone) echo 999999999 ;; exited) echo 0 ;; fail) return 1 ;; *) echo "$0" ;; esac; }
 relay_ident "$1"`, p, id)
 		cmd.Dir = "../../../.."
-		cmd.Env = append(os.Environ(), lab...)
 		b, err := cmd.Output()
 		return string(b), err
 	}
