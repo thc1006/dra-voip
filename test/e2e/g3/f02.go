@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -95,7 +96,8 @@ func seen[T any](file string) ([]Seen[T], error) {
 // control's and f02-target's claims; each version of the Node, of the
 // namespace's Pods and claims and of the slices that a watch saw (Whole
 // when all ran throughout); the namespace's events; worker-a's heartbeat;
-// and the event record of dra-voip-node on worker-a.
+// the event record of dra-voip-node on worker-a, and each version of its
+// Pods there that a watch saw, when the driver watched them.
 type Cut struct {
 	Variant                string
 	Injections             []runjson.Injection
@@ -109,6 +111,7 @@ type Cut struct {
 	Events                 []corev1.Event
 	Beats                  []Beat
 	Record                 []events.Event
+	NodePods               []Seen[corev1.Pod]
 	Whole                  bool
 }
 
@@ -484,7 +487,33 @@ func DriverLayer(kind string, c Cut) g1.Observation {
 				"not executed in this cluster variant: f02-target's first Prepare, event %d, came after relay-a's block left its holder in event %d", kind, first, left))}}
 		}
 	}
+	if inWindow == 0 && len(fails) == 0 && cutVoids == 0 && c.Variant == "out-of-service" {
+		if at := c.nodePodGone(); !at.IsZero() {
+			return g1.Observation{Kind: kind, Result: "holds", Reasons: []runjson.Reason{runjson.Reason(fmt.Sprintf("declared-limit/%s: "+
+				"dra-voip-node was evicted by the out-of-service taint: its Pod was deleted at %s, before any Prepare of f02-target", kind, at))}}
+		}
+		voids = append(voids, "no deletion of dra-voip-node's Pod on worker-a before f02-target's first Prepare was seen")
+	}
 	return g1.NewObservation(kind, fails, voids)
+}
+
+// nodePodGone returns when the watch saw dra-voip-node's Pod on relay-a's
+// node deleted, if no Prepare of f02-target came before; else zero.
+func (c Cut) nodePodGone() time.Time {
+	node, _ := block(c.Claim)
+	for _, p := range c.NodePods {
+		if p.Type != "DELETED" || p.Object.Spec.NodeName != node || p.Object.Labels["app.kubernetes.io/name"] != "dra-voip-node" {
+			continue
+		}
+		for _, e := range c.Record {
+			var d struct{ Claim string }
+			if e.Kind == "prepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == string(c.Target.UID) && !time.Unix(0, e.Realtime).After(p.At) {
+				return time.Time{}
+			}
+		}
+		return p.At
+	}
+	return time.Time{}
 }
 
 // lateTarget returns the seq of f02-target's first Prepare result if, in
@@ -568,6 +597,9 @@ func readCut(dir string) (Cut, error) {
 		return c, err
 	}
 	if c.Beats, err = heartbeats(filepath.Join(dir, "serial-worker-a.log")); err != nil {
+		return c, err
+	}
+	if c.NodePods, err = seen[corev1.Pod](filepath.Join(dir, "node-pods-watch.json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return c, err
 	}
 	if b, err = os.ReadFile(filepath.Join(dir, "node-after.log")); err != nil {
