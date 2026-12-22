@@ -17,10 +17,12 @@ limitations under the License.
 package gatefault
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -31,10 +33,14 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
+// checkedLine is what voip-relay logs once RTPengine passed its checks.
+var checkedLine = regexp.MustCompile(`^time=\S+ level=INFO msg="rtpengine passed its checks" epoch=(\S+)$`)
+
 // Squatted is what a run of M17's before-child variant left: the hits,
 // hold.log, RTPengine's port, the PID of the socket that took the port
 // before RTPengine started and the ss listing of the port taken then,
-// R's epoch and journal, and what the reuse check kept.
+// R's epoch, whether R's relay logged that RTPengine passed its checks,
+// R's journal, and what the reuse check kept.
 type Squatted struct {
 	Hits     []string
 	Hold     []holdEvent
@@ -42,8 +48,18 @@ type Squatted struct {
 	Squatter string
 	Listing  string
 	Epoch    string
+	Checked  bool
 	Journal  []journal.Record
 	Kept
+}
+
+// held reports whether the listing has the squatter's socket on
+// RTPengine's port, one that does not listen.
+func (s Squatted) held() bool {
+	local := fmt.Sprintf(" 127.0.0.1:%d ", s.Port)
+	return slices.ContainsFunc(strings.Split(s.Listing, "\n"), func(l string) bool {
+		return !strings.HasPrefix(l, "LISTEN") && strings.Contains(l, local) && strings.Contains(l, "pid="+s.Squatter+",")
+	})
 }
 
 // M17Squatted judges m17bc-squatter: while relay/before-child held R, a
@@ -53,15 +69,12 @@ func M17Squatted(s Squatted) g1.Observation {
 	hit, ok1 := at(s.Hold, "hit "+fault.RelayBeforeChild)
 	squatting, ok2 := at(s.Hold, "squatting")
 	released, ok3 := at(s.Hold, "released "+fault.RelayBeforeChild)
-	local := fmt.Sprintf(" 127.0.0.1:%d ", s.Port)
 	switch {
 	case !ok1 || !ok2 || !ok3 || squatting.Before(hit) || released.Before(squatting):
 		voids = append(voids, "hold.log does not have the hit, squatting and the release in that order")
 	case s.Squatter == "":
 		voids = append(voids, "squatter.log has no connected line")
-	case !slices.ContainsFunc(strings.Split(s.Listing, "\n"), func(l string) bool {
-		return !strings.HasPrefix(l, "LISTEN") && strings.Contains(l, local) && strings.Contains(l, "pid="+s.Squatter+",")
-	}):
+	case !s.held():
 		voids = append(voids, fmt.Sprintf("no line of port %d names the squatter's pid %s on a socket that does not listen", s.Port, s.Squatter))
 	}
 	if slices.ContainsFunc(s.Hold, func(e holdEvent) bool { return strings.HasPrefix(e.what, "timeout") }) {
@@ -70,8 +83,9 @@ func M17Squatted(s Squatted) g1.Observation {
 	return g1.NewObservation("m17bc-squatter", nil, voids)
 }
 
-// M17Refused judges m17bc-refused: R's relay container ended, its epoch
-// was never ready to register, and its journal has only the termination,
+// M17Refused judges m17bc-refused: R's relay container ended, RTPengine
+// did not pass its checks with the squatter on its port, R's epoch was
+// never ready to register, and its journal has only the termination,
 // whose cause is the squatter's socket. A termination for another cause
 // leaves the run void, and so does no termination when the node's socket
 // scan quarantined R's block first.
@@ -85,6 +99,9 @@ func M17Refused(s Squatted) g1.Observation {
 		case r.Result != want:
 			voids = append(voids, fmt.Sprintf("R ended for another cause: %q", r.Result))
 		}
+	}
+	if s.Checked && s.held() {
+		fails = append(fails, fmt.Sprintf("RTPengine passed its checks with the squatter on port %d", s.Port))
 	}
 	ready := slices.ContainsFunc(s.Events, func(e events.Event) bool {
 		var d struct{ Epoch string }
@@ -128,6 +145,15 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 	}
 	if s.Epoch, err = readLine(filepath.Join(dir, "r-epoch")); err != nil {
 		return nil, err
+	}
+	relayLog, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
+	if err != nil {
+		return nil, err
+	}
+	for line := range bytes.Lines(relayLog) {
+		if m := checkedLine.FindSubmatch(bytes.TrimSpace(line)); m != nil && string(m[1]) == s.Epoch {
+			s.Checked = true
+		}
 	}
 	listing, err := os.ReadFile(filepath.Join(dir, "ss-backend-squat.txt"))
 	if err != nil {

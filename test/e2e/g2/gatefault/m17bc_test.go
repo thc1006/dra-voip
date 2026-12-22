@@ -90,6 +90,13 @@ func TestM17BeforeChild(t *testing.T) {
 			s.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: "worker-b", Block: s.Block, Reason: "ForeignSocket"}}}
 		}},
 		{"termination, then the node's scan", "PASS", "", func(s *Squatted) { s.Quarantines[0].Spec.Reason = "ForeignSocket" }},
+		{"checks passed", "FAIL", "passed its checks with the squatter on port 2223", func(s *Squatted) { s.Checked = true }},
+		{"checks passed, then the node's scan", "FAIL", "passed its checks", func(s *Squatted) {
+			s.Journal, s.Quarantines[0].Spec.Reason, s.Checked = nil, "ForeignSocket", true
+		}},
+		{"checks passed, the squatter listens", "INVALID", "does not listen", func(s *Squatted) {
+			s.Listing, s.Checked = strings.Replace(s.Listing, "ESTAB", "LISTEN", 1), true
+		}},
 		{"ready to register", "FAIL", "e1 was ready to register", func(s *Squatted) { s.Events = append(s.Events, epochReady("e1")) }},
 		{"ready to register, then the node's scan", "FAIL", "no termination", func(s *Squatted) {
 			s.Journal, s.Quarantines[0].Spec.Reason = nil, "ForeignSocket"
@@ -112,22 +119,26 @@ func TestM17BeforeChild(t *testing.T) {
 
 // A kind run of M17's before-child variant that passed: every observation
 // holds from its files, but gatefault-image, which the test binary voids.
-// With R's epoch ready in the node's record, m17bc-refused fails.
+// With R's epoch ready in the node's record, or RTPengine's checks passed
+// in R's log, m17bc-refused fails.
 func TestM17BeforeChildKindRun(t *testing.T) {
 	ready := `dravoip-event {"seq":200,"kind":"epoch-ready","data":{"block":"ep-45576ed74e9996f55c5a222b","epoch":"184e15a46916c576cd38d58ec21a8544"}}` + "\n"
+	checked := `time=2026-12-21T14:14:28.869Z level=INFO msg="rtpengine passed its checks" epoch=184e15a46916c576cd38d58ec21a8544` + "\n"
 	for _, tc := range []struct {
-		name, nodeLog, refused string
+		name, file, line, refused string
 	}{
-		{"as run", "", "m17bc-refused holds"},
-		{"R's epoch ready", ready, "m17bc-refused fail"},
+		{"as run", "node.log", "", "m17bc-refused holds"},
+		{"R's epoch ready", "node.log", ready, "m17bc-refused fail"},
+		{"R's checks passed", "relay-R.log", checked, "m17bc-refused fail"},
+		{"another epoch's checks passed", "relay-R.log", strings.Replace(checked, "184e", "284e", 1), "m17bc-refused holds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := kindRun(t, "m17bc")
-			f, err := os.OpenFile(filepath.Join(dir, "node.log"), os.O_APPEND|os.O_WRONLY, 0)
+			f, err := os.OpenFile(filepath.Join(dir, tc.file), os.O_APPEND|os.O_WRONLY, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = f.WriteString(tc.nodeLog)
+			_, err = f.WriteString(tc.line)
 			if err := errors.Join(err, f.Close()); err != nil {
 				t.Fatal(err)
 			}
