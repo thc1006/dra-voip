@@ -148,6 +148,7 @@ func TestNotHeld(t *testing.T) {
 		{name: "at Available", log: "2026/12/20 12:00:31 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n",
 			want: "dialogs held back the addition"},
 		{name: "after Available", log: "2026/12/20 12:00:32 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n"},
+		{name: "other lines", log: "short\n2026/12/20 12:00:26 INFO dialogs on block b1 kept\n"},
 		{name: "after a long line", log: "dravoip-event {" + strings.Repeat("x", 70000) + "}\n" +
 			"2026/12/20 12:00:26 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n", want: "dialogs held back the addition"},
 	} {
