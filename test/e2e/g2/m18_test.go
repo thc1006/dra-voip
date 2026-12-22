@@ -74,6 +74,10 @@ func TestAccess(t *testing.T) {
 			table(a, "worker-b", installed, func(t *NftTable) { t.Chains = []string{"prerouting", "input"} })
 		},
 			"void", "holds", "holds", "holds"},
+		{"input chain missing at install", func(a *Access) {
+			table(a, "worker-b", installed, func(t *NftTable) { t.Chains = []string{"prerouting", "output"} })
+		},
+			"void", "holds", "holds", "holds"},
 		{"route from another source", func(a *Access) { a.RouteSources["10.77.0.12"] = "10.78.0.10" }, "void", "holds", "holds", "holds"},
 		{"no route recorded", func(a *Access) { a.RouteSources = nil }, "void", "holds", "holds", "holds"},
 		{"rules not installed", func(a *Access) {
