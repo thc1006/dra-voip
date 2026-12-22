@@ -114,6 +114,13 @@ func TestNewCall(t *testing.T) {
 			t.Errorf("%s: NewCall() = %v, want %q, void %v", tc.name, err, tc.want, tc.void)
 		}
 	}
+	// Call N1's caller got port 1100 and its callee 1102.
+	narrow := block1
+	narrow.MediaLast = 1101
+	err := NewCall([]string{n1}, relay3, nil, block2, Served{offer("n1"), narrow})
+	if want := "ua-d got audio at 10.89.0.3 port 1102"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("NewCall() with block 1 up to port 1101 = %v, want %q", err, want)
+	}
 }
 
 // The run in testdata/run, a kind run judged PASS: the Call-IDs of call A
