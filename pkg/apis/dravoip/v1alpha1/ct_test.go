@@ -60,6 +60,7 @@ func TestControlTermStructure(t *testing.T) {
 		{"incarnation with a quote", "status.fenceAck.incarnation", `a"b`, invalid, ""},
 		{"ack term -1", "status.fenceAck.term", int64(-1), invalid, ""},
 		{"closed unconfirmed", "status.admission", "ClosedUnconfirmed", ok, ""},
+		{"unknown", "status.admission", "Unknown", ok, ""},
 		{"admission other", "status.admission", "Half", field.ErrorTypeNotSupported, ""},
 		{"reason 256", "status.admissionReason", strings.Repeat("a", 256), ok, ""},
 		{"reason 257", "status.admissionReason", strings.Repeat("a", 257), field.ErrorTypeTooLong, ""},

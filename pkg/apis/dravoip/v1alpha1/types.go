@@ -351,8 +351,10 @@ type Recovery struct {
 }
 
 // ControlTermStatus is written by the executor. Admission is whether its
-// Kamailio admits new calls: Open, Closed, or ClosedUnconfirmed when the
-// executor could not confirm that it closed it; AdmissionReason says why.
+// Kamailio admits new calls: Open, Closed, ClosedUnconfirmed when the
+// executor could not confirm that it closed it, or Unknown when the last
+// read of Kamailio's incarnation in a tick failed, three ticks in a row or
+// for 10 s, until the executor can tell again; AdmissionReason says why.
 // CommittedTerm is the term the executor committed to, shown while it
 // keeps Kamailio closed because the term went below it. Incarnation is the
 // lifecycle token of the Kamailio the executor runs; while it is not the

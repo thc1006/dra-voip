@@ -59,6 +59,18 @@ kubectl get pods -A --field-selector spec.nodeName=<node> -o json |
     "\(.metadata.namespace)/\(.metadata.name)"'
 ```
 
+Whether Kamailio admits new calls, from the executor's ControlTerm: `Open`, `Closed`,
+`ClosedUnconfirmed` when the executor could not confirm that it closed Kamailio, or
+`Unknown` when the last read of Kamailio's incarnation in a tick failed, three ticks in a
+row or for 10 s, with the time of the first failed read in the reason. `Unknown` can
+stay after the reads succeed again, for example while the executor's record of Kamailio
+is closed and `auth_ready` reads 1. To list each ControlTerm's admission and reason:
+
+```
+kubectl get controlterms -o json |
+  jq -r '.items[] | [.metadata.name, .status.admission, .status.admissionReason] | @tsv'
+```
+
 dra-voip-node logs each change of a block's state as a line of JSON after
 `dravoip-event `, with the block, the state it left and the state it entered:
 
@@ -309,7 +321,12 @@ release's source tree.
 
 1. Apply the CRDs of the new release, since Helm does not upgrade them, then upgrade the
    release with its values and the new images. *Followed on kind with `witness.source`
-   none, without `images.executor`.*
+   none, without `images.executor`.* Without the new CRDs, the API server refuses
+   the executor's write of `Unknown` with 422, and the ControlTerm keeps its last
+   admission. The executor tries that write at each tick once the last read of
+   Kamailio's incarnation in a tick has failed three ticks in a row or for 10 s. After it
+   leaves `Closed` or `ClosedUnconfirmed` on the ControlTerm, it waits until that read
+   answers again or it tries to set `auth_ready` to 1.
 
    The chart rolls dra-voip-node with `maxSurge: 0`: a node's old Pod stops before the new
    one's image is pulled, and the node has no plugin until the new Pod has registered.
@@ -354,7 +371,9 @@ release's source tree.
 
 3. To go back, roll back to the revision before the upgrade, which
    `helm history dra-voip -n dra-voip-system` lists. The CRDs stay those of the newer
-   release. *Followed on kind.*
+   release. *Followed on kind.* An executor of a release without `Unknown` leaves a
+   ControlTerm's `Unknown` in place, also while Kamailio stays open, until one of its
+   steps writes another admission.
 
    ```
    helm rollback dra-voip <revision> -n dra-voip-system --wait
