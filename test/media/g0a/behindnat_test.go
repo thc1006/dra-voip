@@ -453,6 +453,20 @@ func TestEvidenceNATInsideIncomplete(t *testing.T) {
 	}
 }
 
+// Without the caller's INVITE inside the NAT, the capture there is not
+// ready, timed from the run's start.
+func TestEvidenceNATInsideNoInvite(t *testing.T) {
+	r, _ := natRun(t, func(dir string, _ *EvidenceInput) {
+		natCaptures(t, dir, func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("INVITE ")) })
+	})
+	if len(r.CaptureHealth) != 2 {
+		t.Fatalf("health %+v, want the bridge's and %s's", r.CaptureHealth, NATInsideID)
+	}
+	if h := r.CaptureHealth[1]; h.Capture != NATInsideID || h.Ready.OK || !h.Ready.CallStartAt.Equal(r.Start) {
+		t.Errorf("health inside the NAT %+v, want not ready, from the run's start %s", h, r.Start)
+	}
+}
+
 func TestAnalyzeNATNoInside(t *testing.T) {
 	dir := natRunDir(t, nil)
 	if err := os.Remove(filepath.Join(dir, "capture/nat-inside.pcap")); err != nil {
