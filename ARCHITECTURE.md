@@ -530,8 +530,8 @@ and never authorized moves to Cleaning.
 After a restart of `dra-voip-node` in the same boot, it watches each running
 relay again, checks the sockets on the relay's block and serves the socket of
 each claim that is not revoked and still holds a Prepared, Starting, Serving or
-Draining block. It does not yet serve the socket of a revoked claim whose relay
-still runs ([#1900](https://github.com/thc1006/dra-voip/issues/1900)).
+Draining block. It also serves the socket of a revoked claim whose relay still
+runs, so that the relay can still report its drain.
 
 ## Tests
 
