@@ -374,3 +374,25 @@ func TestG2ForkBothAnswer(t *testing.T) {
 	endForkCall(t, k, caller, first, "fork-both-answer", resp)
 	wantBranchDelete(t, b, "fork-both-answer", other)
 }
+
+// A branch whose offer failed is not sent, and has no side at the relay to
+// delete: once the other answers, the relay gets the call's delete alone.
+func TestG2ForkBranchNotOffered(t *testing.T) {
+	b := newNGBackend(t, false)
+	fail := fmt.Sprintf("%x-1-1-o1", md5.Sum([]byte("fork-not-offered")))
+	b.failOn.Store(&fail)
+	k := startCfg(t, forkCfg, uaList, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	first, second := newRawUA(t), newRawUA(t)
+	k.kamcmd("htable.sets", "fork", "s:sip:callee@"+first.addr, "s:sip:callee@"+second.addr)
+	caller := newUA(t, "", "")
+	caller.send(k, inviteRequest(caller.addr, "fork-not-offered", "callee@"+first.addr, offer))
+	first.reply(first.next(t, "INVITE "), "200 OK", answerSDP)
+	endForkCall(t, k, caller, first, "fork-not-offered", caller.next(t, "SIP/2.0 200"))
+	if d := recv(t, b.deleted, "the call's delete"); ngField(d, "via-branch") != "" {
+		t.Errorf("first delete %s, want the call's", d)
+	}
+	if !strings.Contains(k.logLines("G2-BRANCH-NOT-OFFERED"), "ci=fork-not-offered") {
+		t.Errorf("the second branch was offered:\n%s", k.logLines("G2-"))
+	}
+}
