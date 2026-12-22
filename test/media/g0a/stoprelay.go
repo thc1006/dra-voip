@@ -260,7 +260,8 @@ func PidwatchStop(out, stderr string, err error, host string, target runjson.Tar
 
 // relayExit adds to in relay-1's exit as the runtime reports it, which
 // only checks pidwatch: the died event, and State.FinishedAt, accepted
-// only as 8.1 allows. Both go to files beside the readings.
+// only when valid and within the call. Both go to files beside the
+// readings.
 func (r *runner) relayExit(ctx context.Context, in *runjson.Injection) error {
 	name := containerName(r.t, r.t.Relays[0].Name)
 	st, err := r.rt.State(ctx, name)
@@ -303,7 +304,7 @@ func (r *runner) relayExit(ctx context.Context, in *runjson.Injection) error {
 
 // pinRelay makes relay-1 a permanent neighbor in ua's netns. Once relay-1
 // stops, its neighbor entry would fail and ua drop what it sends to the
-// relay before the bridge, where the capture is (11.1).
+// relay before the bridge, where the capture is.
 func (r *runner) pinRelay(ctx context.Context, ua string) error {
 	relay := r.t.Relays[0]
 	mac, err := r.rt.MAC(ctx, containerName(r.t, relay.Name), r.t.Network)

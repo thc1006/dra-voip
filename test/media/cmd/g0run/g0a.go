@@ -122,7 +122,7 @@ const t1File = "t1-pairs.txt"
 // which SHA256SUMS lists once every run has its result, and says on w
 // whether they hold. A pair over B, or with X apart by more
 // than B's premise allows, is an error: the analyzer or the premise is
-// wrong (11.1). Without three such runs of each delay the comparison is
+// wrong. Without three such runs of each delay the comparison is
 // void, with the reasons. A suite without T1 gets no file.
 func checkT1(dir string, b oracle.Batch, w io.Writer) error {
 	s, err := suite.Load(dir)

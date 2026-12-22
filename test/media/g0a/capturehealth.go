@@ -34,7 +34,7 @@ import (
 // point and it holds the call's INVITE and 200 OK, or it holds RTP both
 // ways; its control traffic's name and the capture time of each packet;
 // and the markers, as SeenMarkers gives them, which stand in for control
-// traffic (8.1).
+// traffic.
 type Point struct {
 	Start, Connect, End                  time.Time
 	CarriesSIP, InviteAndOK, RTPBothWays bool
@@ -86,9 +86,9 @@ func PointHealth(cp runjson.Capture, p Point) (runjson.CaptureHealth, bool) {
 // whose datagrams are udps and whose RTP addresses are legs, and whether
 // the capture is whole from the connect to the first BYE. The control
 // traffic is the RTP to the relay of control, a UA of c that sends as
-// usual (8.3). Without the caller's INVITE there is no call to judge the
+// usual. Without the caller's INVITE there is no call to judge the
 // capture by, and it returns nil. A call with markers has no control
-// traffic: the markers stand in for it (8.1). connect, if not zero, is
+// traffic: the markers stand in for it. connect, if not zero, is
 // when the call connected, for a capture that cannot see the callee's
 // ACK, as the one inside a NAT.
 func captureHealth(cp runjson.Capture, udps []capture.UDP, t topology.Topology, c Call, legs Legs, markers []runjson.Marker, control string, connect time.Time) (*runjson.CaptureHealth, bool) {

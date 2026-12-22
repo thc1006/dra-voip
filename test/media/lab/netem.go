@@ -31,7 +31,7 @@ type Netem struct {
 	JitterMs int64 `json:"jitterMs"`
 }
 
-// DefaultNetem is the netem of the design's robustness series (8.1).
+// DefaultNetem is the netem of the robustness series.
 var DefaultNetem = Netem{DelayMs: 150, JitterMs: 140}
 
 // StressJitterMs is the most jitter under which the robustness series

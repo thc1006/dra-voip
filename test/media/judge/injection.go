@@ -119,7 +119,7 @@ func unobserved(f InjectionFacts, r InjectionRules, call Interval) []string {
 	return why
 }
 
-// exited reports whether fin is valid under design 8.1 and within call.
+// exited reports whether fin is valid and within call.
 func exited(fin Finished, call Interval) bool {
 	return fin.ExitCode != -1 && fin.Error == "" && fin.StartedAt.Before(fin.At) && !fin.At.Before(call.From) && !fin.At.After(call.To)
 }

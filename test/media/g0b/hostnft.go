@@ -49,7 +49,7 @@ const (
 var hostCommand = exec.CommandContext
 
 // mediaMatch selects, on the lab bridge, the UDP that UA ua of call c
-// sends to the media ports of the call's relay (11.2).
+// sends to the media ports of the call's relay.
 func mediaMatch(t topology.Topology, c g0a.Call, ua string) (string, error) {
 	u, err := t.UA(ua)
 	if err != nil {
@@ -66,15 +66,14 @@ func mediaMatch(t topology.Topology, c g0a.Call, ua string) (string, error) {
 	return fmt.Sprintf(`iifname %q ip saddr %s ip daddr %s udp dport %d-%d`, lab.MediaTap(vm.Name), u.IP, relay.IP, relay.MediaMin, relay.MediaMax), nil
 }
 
-// portBlockRule drops the media call c's caller sends, under comment id
-// (11.2, M20).
+// portBlockRule drops the media call c's caller sends, under comment id (M20).
 func portBlockRule(t topology.Topology, c g0a.Call, id string) (string, error) {
 	match, err := mediaMatch(t, c, c.Caller)
 	return fmt.Sprintf(`add rule bridge dravoip_lab pre %s counter drop comment "dravoip:%s"`, match, id), err
 }
 
 // preBlockRelayRule drops what call c's relay sends the callee from its
-// media ports, under T5's pre-block (11.2).
+// media ports, under T5's pre-block.
 func preBlockRelayRule(t topology.Topology, c g0a.Call) (string, error) {
 	callee, err := t.UA(c.Callee)
 	if err != nil {

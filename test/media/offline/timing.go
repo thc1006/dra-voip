@@ -28,7 +28,7 @@ import (
 )
 
 // timing judges the timing of direction d, heard as h, of a run of a
-// condition item (8.1, 11.1): w0 less the causal bound of the frames
+// condition item: w0 less the causal bound of the frames
 // placed by content must lie in b's w0CausalMs, and T1's first real
 // sample goes to m. jb, T2's jitter buffer delay of this direction, if
 // set, must pass. A part that cannot be measured voids it, with why.

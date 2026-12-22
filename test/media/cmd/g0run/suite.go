@@ -395,11 +395,11 @@ var readRobustnessRun = readRunJSON
 
 // robustnessSummary writes, once each run of the robustness suite in dir
 // has its result, what the runs of each item came to, to robustnessFile,
-// which SHA256SUMS lists, and to w (design 8.1): how many held the
-// negative condition, or that the item cannot be evaluated when none
-// did; how many were negative, injection-invalid, void, FAIL, not
-// counted or none of these; the FAIL runs, which come first; and each
-// run but those run again, with its outcome's reasons.
+// which SHA256SUMS lists, and to w: how many held the negative condition,
+// or that the item cannot be evaluated when none did; how many were
+// negative, injection-invalid, void, FAIL, not counted or none of these;
+// the FAIL runs, which come first; and each run but those run again, with
+// its outcome's reasons.
 func robustnessSummary(dir string, w io.Writer) error {
 	s, err := suite.Load(dir)
 	if err != nil || slices.ContainsFunc(s.Runs, func(r suite.Run) bool { return r.Result == nil }) {

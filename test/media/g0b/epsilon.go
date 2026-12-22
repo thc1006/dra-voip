@@ -37,10 +37,10 @@ const (
 )
 
 // PreRun checks the clock bound of each clock VM over 10 s of probes
-// before the run (design 8.1 L868). Each probe of the window is a reading
-// at its own t2, bounded by the probes within 50 ms of it on that VM's
-// clock. ε_rel over 20 ms is declared-limit/epsilon-rel, as is a window
-// whose bounds do not intersect; a window it cannot fill is
+// before the run. Each probe of the window is a reading at its own t2,
+// bounded by the probes within 50 ms of it on that VM's clock. ε_rel over
+// 20 ms is declared-limit/epsilon-rel, as is a window whose bounds do not
+// intersect; a window it cannot fill is
 // observation-requirement/probe-coverage. An error is a record it could
 // not read.
 func (p *Probes) PreRun(ctx context.Context) ([]PreRunResult, error) {

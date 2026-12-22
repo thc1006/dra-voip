@@ -138,7 +138,7 @@ func AnalysisInput(dir string, it baseline.Item, o oracle.Params) offline.Input 
 // from its outcome o as the item's: negative when the negative condition
 // held; otherwise, with no failure and nothing that keeps it from
 // counting, injection-invalid or else void, with the reasons of those
-// judgments, which then holds (design 8.1).
+// judgments, which then holds.
 func robustnessOutcome(o runjson.Outcome, js []judge.Judgment) runjson.Outcome {
 	if o.Holds || len(o.NotCounted) > 0 || slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Fail }) {
 		return o

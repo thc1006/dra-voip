@@ -201,7 +201,7 @@ func Analyze(in Input) (Result, error) {
 // netemBatch returns b with the delay in.Netem gives the receiver of each
 // direction of ds, of calls cs, added to that direction's network delay
 // bound, and the largest such delay to the network delay prior of the
-// derived tail bound (design 8.1).
+// derived tail bound.
 func netemBatch(b oracle.Batch, in Input, cs []judge.Direction, ds ...judge.Direction) oracle.Batch {
 	var most float64
 	b.DDirMs = maps.Clone(b.DDirMs)
