@@ -107,7 +107,7 @@ func TestCases(t *testing.T) {
 // text says "As" one of them by theirs, from its variants' runs.
 func TestL5Judges(t *testing.T) {
 	for id, judge := range map[string]func(string) ([]g1.Observation, error){"K05": g2.K05, "K06": g2.K06, "NG08": g2.NG08,
-		"M17": g2.M17, "NG04": g2.NG04, "NG06": g2.NG06, "F06": g2.F06, "NG07": g2.NG07, "M18": g2.M18, "NG03": g2.NG03} {
+		"NG04": g2.NG04, "NG06": g2.NG06, "F06": g2.F06, "NG07": g2.NG07, "M18": g2.M18, "NG03": g2.NG03} {
 		if reflect.ValueOf(g3.Judges[id]).Pointer() != reflect.ValueOf(judge).Pointer() {
 			t.Errorf("g3.Judges[%q] is not g2.%s", id, id)
 		}
@@ -120,7 +120,7 @@ func TestL5Judges(t *testing.T) {
 			}
 		}
 	}
-	if want := map[string][]string{"M17 listen": {"NG04"}, "M17 bound": {"NG04"}, "K06 second-start": {"NG06"}}; !maps.EqualFunc(also, want, slices.Equal) {
+	if want := map[string][]string{"M17 listen": {"NG04"}, "M17 bound": {"NG04"}, "K06 second-start": {"NG06"}, "M16 run": {"NG10"}}; !maps.EqualFunc(also, want, slices.Equal) {
 		t.Errorf("variants judged for other cases too: %q, want %q", also, want)
 	}
 	// L5's drivers run on kind as on the lab.
