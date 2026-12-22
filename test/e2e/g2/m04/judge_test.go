@@ -123,6 +123,9 @@ func TestPrecondition(t *testing.T) {
 			want: "before 12:02:56.000"},
 		{name: "A set up after the addition", change: func(r *Run, _ *time.Time) { r.Add = r.Add.Add(-20 * time.Second) },
 			want: "call A was set up at 12:00:01.110, not before add-block at 12:00:01.000"},
+		// Read made relay-1 the holder, so relay-2's check passes.
+		{name: "worker-b, A set up after the addition", change: func(r *Run, _ *time.Time) { r.Variant, r.Add = WorkerB, r.Add.Add(-20*time.Second) },
+			want: "call A was set up at 12:00:01.110"},
 		{name: "A on another relay", change: func(r *Run, _ *time.Time) { r.Journal = r.Journal[:0] },
 			want: "the journal has no request of call a1"},
 		{name: "relay-1 on another block", change: func(r *Run, _ *time.Time) {
