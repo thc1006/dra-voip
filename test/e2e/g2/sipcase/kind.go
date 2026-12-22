@@ -68,9 +68,6 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 		if err != nil {
 			return err
 		}
-		args := []string{"/in/sipua", "-ua", name, "-addr", netip.AddrPortFrom(ua.IP, 5060).String(),
-			"-proxy", netip.AddrPortFrom(t.Kamailio.IP, 5060).String(), "-rtp", strconv.Itoa(int(ua.RTPPort)),
-			"-tone", strconv.Itoa(ua.Tone), "-out", "/out"}
 		in := filepath.Join(dir, name, "in")
 		err = errors.Join(os.MkdirAll(in, 0o755), os.MkdirAll(filepath.Join(dir, name, "out"), 0o755),
 			os.WriteFile(filepath.Join(in, "sipua"), bin, 0o755))
@@ -79,13 +76,12 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 			if b, err = readScript(s, callee.IP); err == nil {
 				err = os.WriteFile(filepath.Join(in, "script.json"), b, 0o644)
 			}
-			args = append(args, "-script", "/in/script.json")
 		}
 		if err != nil {
 			return err
 		}
 		s := g0a.UASpec(t, dir, nil, ua, nil)
-		s.Args = args
+		s.Args = sipuaArgs(t, ua, scripts[name] != "")
 		s.Mounts = append(s.Mounts, containers.Mount{Host: filepath.Join(dir, "triggers"), Container: "/triggers", ReadOnly: true})
 		// Recorded first: a start that fails may leave the container.
 		started[name] = s.Name
@@ -120,6 +116,18 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// sipuaArgs is the command line of sipua in ua's container on t's
+// network, given the script /in/script.json if script.
+func sipuaArgs(t topology.Topology, ua topology.UA, script bool) []string {
+	args := []string{"/in/sipua", "-ua", ua.Name, "-addr", netip.AddrPortFrom(ua.IP, 5060).String(),
+		"-proxy", netip.AddrPortFrom(t.Kamailio.IP, 5060).String(), "-rtp", strconv.Itoa(int(ua.RTPPort)),
+		"-tone", strconv.Itoa(ua.Tone), "-out", "/out"}
+	if script {
+		args = append(args, "-script", "/in/script.json")
+	}
+	return args
 }
 
 // readScript reads the script at path with each invite step calling ua-b
