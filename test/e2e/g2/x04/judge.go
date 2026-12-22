@@ -1,0 +1,62 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package x04
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+)
+
+// JudgeX04 judges the run of X04 in dir, which x04lab.sh left as for
+// JudgeM12: x04-precondition, which decides alone when it does not hold,
+// and x04-order on the handover that handover.json names.
+func JudgeX04(dir string) ([]g1.Observation, error) {
+	h, _, err := readHandover(dir)
+	if err != nil {
+		return nil, err
+	}
+	pre, err := Precondition(dir)
+	if err != nil {
+		return nil, err
+	}
+	return []g1.Observation{pre, Order(h)}, nil
+}
+
+// readHandover reads the handover that dir's handover.json names, with
+// worker-a's event record, and the new relay's call.
+func readHandover(dir string) (Handover, string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "handover.json"))
+	if err != nil {
+		return Handover{}, "", err
+	}
+	var h struct {
+		Handover
+		Call string `json:"call"`
+	}
+	if err := json.Unmarshal(b, &h); err != nil {
+		return Handover{}, "", fmt.Errorf("handover.json: %w", err)
+	}
+	if h.Block == "" || h.New == "" || h.Call == "" {
+		return Handover{}, "", fmt.Errorf("handover.json names no block, claim or call: %s", b)
+	}
+	h.Record, err = workerRecord(dir)
+	return h.Handover, h.Call, err
+}

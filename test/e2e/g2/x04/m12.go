@@ -38,21 +38,8 @@ import (
 // happen on X04's topology, in the order x04-order asks, leaves M12
 // nothing to judge: its precondition is void.
 func JudgeM12(dir string) ([]g1.Observation, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "handover.json"))
+	h, call, err := readHandover(dir)
 	if err != nil {
-		return nil, err
-	}
-	var h struct {
-		Handover
-		Call string `json:"call"`
-	}
-	if err := json.Unmarshal(b, &h); err != nil {
-		return nil, fmt.Errorf("handover.json: %w", err)
-	}
-	if h.Block == "" || h.New == "" || h.Call == "" {
-		return nil, fmt.Errorf("handover.json names no block, claim or call: %s", b)
-	}
-	if h.Record, err = workerRecord(dir); err != nil {
 		return nil, err
 	}
 	records, err := journal.Records(filepath.Join(dir, "journal-worker-a-"+h.New+".ng.journal"))
@@ -68,12 +55,12 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	var voids []string
-	for _, o := range []g1.Observation{pre, Order(h.Handover)} {
+	for _, o := range []g1.Observation{pre, Order(h)} {
 		if o.Result != "holds" {
 			voids = append(voids, fmt.Sprintf("%s: %s %v", o.Kind, o.Result, o.Reasons))
 		}
 	}
-	return []g1.Observation{g1.NewObservation("m12-precondition", nil, voids), journalClean(records, h.Call), sent}, nil
+	return []g1.Observation{g1.NewObservation("m12-precondition", nil, voids), journalClean(records, call), sent}, nil
 }
 
 // replaySent judges m12-replay-sent from ngsend's record at path: void
