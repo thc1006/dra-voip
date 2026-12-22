@@ -56,7 +56,9 @@ func TestOrder(t *testing.T) {
 	}
 	refused := ev{"p2", 40, "prepare-result", map[string]string{"claim": "c", "error": "block b-1 is Cooling"}}
 	// A holds b-1 from its first Available; C takes it over at the second.
-	before := []ev{state("p1", 5, "b-2", "Cleaning"), state("p1", 7, "b-1", "Available"), prepare("p1", 8, "a"), authorize("p1", 9, "a", "OK"), state("p1", 10, "b-1", "Cleaning")}
+	// p1 is the node process that ran until a restart.
+	unstopped := []ev{state("p1", 5, "b-2", "Cleaning"), state("p1", 7, "b-1", "Available"), prepare("p1", 8, "a"), authorize("p1", 9, "a", "OK"), state("p1", 10, "b-1", "Cleaning")}
+	before := append(slices.Clone(unstopped), ev{"p1", 11, "stop", nil})
 	after := []ev{refused, authorize("p2", 45, "c", "Unavailable"), state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK"),
 		prepare("p2", 75, "c"), state("p2", 85, "b-1", "Cleaning"), state("p2", 90, "b-1", "Available")}
 	otherBoot := record(slices.Concat(before, after)...)
@@ -84,16 +86,19 @@ func TestOrder(t *testing.T) {
 		{"another block available", record(slices.Concat(before, []ev{state("p2", 50, "b-2", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK")})...), "fail"},
 		{"never prepared", record(slices.Concat(before, []ev{refused, state("p2", 50, "b-1", "Available"), authorize("p2", 70, "c", "OK")})...), "void"},
 		{"never authorized", record(slices.Concat(before, []ev{state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c")})...), "void"},
+		{"no stop before the next process", record(slices.Concat(unstopped, after)...), "void"},
+		{"no stop, authorized early before its last event", record(slices.Concat(unstopped, []ev{authorize("p1", 45, "c", "OK"), state("p1", 50, "b-1", "Available"),
+			prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK")})...), "fail"},
 		{"other boot", otherBoot, "void"},
 		{"boot change after an early Prepare", earlyBoot, "void"},
-		{"early Prepare lost", lose(record(slices.Concat(before, []ev{refused, prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK")})...), 6), "void"},
+		{"early Prepare lost", lose(record(slices.Concat(before, []ev{refused, prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK")})...), 7), "void"},
 		{"head lost", rotated, "void"},
 		{"lost twice", lose(lose(record(slices.Concat(before, []ev{refused, prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK"),
-			state("p2", 85, "b-1", "Cleaning"), state("p2", 87, "b-2", "Available"), state("p2", 90, "b-1", "Available")})...), 11), 6), "void"},
-		{"Available lost", lose(record(slices.Concat(before, []ev{refused, state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK"), state("p2", 85, "b-1", "Cleaning"), state("p2", 90, "b-1", "Available")})...), 6), "void"},
-		{"lost after AuthorizeStart", lose(record(slices.Concat(before, after)...), 10), "holds"},
-		{"early, lost after AuthorizeStart", lose(record(slices.Concat(before, []ev{prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), authorize("p2", 70, "c", "OK"), state("p2", 85, "b-1", "Cleaning"), state("p2", 90, "b-1", "Available")})...), 8), "fail"},
-		{"early, lost before AuthorizeStart", lose(record(slices.Concat(before, []ev{prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), state("p2", 55, "b-2", "Cleaning"), authorize("p2", 70, "c", "OK")})...), 7), "fail"},
+			state("p2", 85, "b-1", "Cleaning"), state("p2", 87, "b-2", "Available"), state("p2", 90, "b-1", "Available")})...), 12), 7), "void"},
+		{"Available lost", lose(record(slices.Concat(before, []ev{refused, state("p2", 50, "b-1", "Available"), prepare("p2", 60, "c"), authorize("p2", 70, "c", "OK"), state("p2", 85, "b-1", "Cleaning"), state("p2", 90, "b-1", "Available")})...), 7), "void"},
+		{"lost after AuthorizeStart", lose(record(slices.Concat(before, after)...), 11), "holds"},
+		{"early, lost after AuthorizeStart", lose(record(slices.Concat(before, []ev{prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), authorize("p2", 70, "c", "OK"), state("p2", 85, "b-1", "Cleaning"), state("p2", 90, "b-1", "Available")})...), 9), "fail"},
+		{"early, lost before AuthorizeStart", lose(record(slices.Concat(before, []ev{prepare("p2", 45, "c"), state("p2", 50, "b-1", "Available"), state("p2", 55, "b-2", "Cleaning"), authorize("p2", 70, "c", "OK")})...), 8), "fail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := Order(Handover{Record: tc.record, Block: "b-1", New: "c"})
