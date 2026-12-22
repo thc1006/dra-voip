@@ -17,7 +17,9 @@ when the fix is public.
 
 ## Supported versions
 
-DRA VoIP has no release yet. Please report against the main branch.
+DRA VoIP has no release yet. Please report against the main branch. A problem in code that
+no release contains yet is fixed by an ordinary pull request instead of a draft security
+advisory, and the notes of the next release list it as a security fix.
 
 ## Other projects
 
