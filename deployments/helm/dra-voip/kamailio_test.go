@@ -317,6 +317,7 @@ func TestKamailioDefines(t *testing.T) {
 		"rollback": "WITH_ROLLBACK",
 		"fork":     "WITH_FORK",
 		"natAlias": "WITH_NAT_ALIAS",
+		"srtp":     "WITH_SRTP",
 	} {
 		if !strings.Contains(string(kamailio.G2), "def "+define+"\n") {
 			t.Errorf("g2.cfg has no %s", define)

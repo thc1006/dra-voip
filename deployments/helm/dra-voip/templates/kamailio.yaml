@@ -182,6 +182,10 @@ spec:
             - -A
             - WITH_NAT_ALIAS
             {{- end }}
+            {{- if .Values.kamailio.srtp }}
+            - -A
+            - WITH_SRTP
+            {{- end }}
           # g2.cfg's database URL has no host.
           env:
             - name: PGHOST
