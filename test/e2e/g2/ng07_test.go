@@ -93,6 +93,12 @@ func TestCrash(t *testing.T) {
 		{"another claim prepared", func(c *Crash) { add(c, "prepare", `{"claims":["c2"]}`) }, "holds", "holds", "holds"},
 		{"claim's Prepare worked", func(c *Crash) { add(c, "prepare-result", `{"claim":"c1","cdiID":"dra.voip/relay=c1"}`) }, "holds", "fail", "holds"},
 		{"claim's Prepare refused", func(c *Crash) { add(c, "prepare-result", `{"claim":"c1","error":"x"}`) }, "holds", "holds", "holds"},
+		{"another claim's Prepare worked", func(c *Crash) { add(c, "prepare-result", `{"claim":"c2","cdiID":"dra.voip/relay=c2"}`) }, "holds", "holds", "holds"},
+		{"claim unprepared after the crash", func(c *Crash) {
+			add(c, "unprepare", `{"claims":["c1"]}`)
+			add(c, "unprepare-result", `{"claim":"c1"}`)
+		},
+			"holds", "holds", "holds"},
 		{"relay-1 recreated", func(c *Crash) { c.Last.UID = "p2" }, "holds", "holds", "fail"},
 		{"restarted after the first read", func(c *Crash) {
 			c.Last.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "relay", RestartCount: 1}}
