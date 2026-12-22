@@ -234,6 +234,17 @@ relay_ended() { relay_epoch "$1" | jq -e '.status.node.phase == "Ended"'; }
 # g2cfg_sha256 hashes g2.cfg file $1 without the final newlines the chart drops.
 g2cfg_sha256() { sed -z 's/\n*$//' "$1" | sha256sum | cut -d' ' -f1; }
 
+# kamailio_restarts prints the UID of the Kamailio Pod and, of its
+# kamailio container, the restart count, the container ID and the one in
+# lastState, or -. The two IDs are the same while the container waits to
+# restart. It fails unless exactly one Pod has that status.
+kamailio_restarts() {
+  k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json |
+    jq -er '[.items[] | .metadata.uid as $uid | .status.containerStatuses[]? | select(.name == "kamailio") |
+      "\($uid) \(.restartCount) \(.containerID // "-") \(.lastState.terminated.containerID // "-")"] |
+      if length == 1 then .[0] else error("\(length) Kamailio Pods have a status of container kamailio") end'
+}
+
 # g2_images loads STAGE's images on cp and both workers.
 g2_images() {
   local w
@@ -374,14 +385,15 @@ clock_probes() {
 }
 
 # g2_record writes the record of the G2 path into $1, its log lines
-# too: Kamailio's g2.cfg, UA list, kamailio -c log and logs, the stage's
-# g2.cfg hash, the executor's log, the SetAuthorities, ControlTerms and
-# RelayEpochs, each epoch's NG journal, 10 s of clock probes to cp and
-# each worker, and last each worker's state.db. It reads no VM that
-# OUT/skipped.txt names, and no journal of a claim UID that is not a UID.
+# too: Kamailio's g2.cfg, UA list, kamailio -c log, logs and restart
+# counts, the stage's g2.cfg hash, the executor's log, the SetAuthorities,
+# ControlTerms and RelayEpochs, each epoch's NG journal, 10 s of clock
+# probes to cp and each worker, and last each worker's state.db. It reads
+# no VM that OUT/skipped.txt names, and no journal of a claim UID that is
+# not a UID.
 # A failed step does not stop the others; then it returns 1.
 g2_record() {
-  local skipped=$out/skipped.txt out=$1 rc=0 n c node uid w
+  local skipped=$out/skipped.txt out=$1 rc=0 n m c node uid w
   local kam=(k exec -n kamailio deploy/kamailio -c kamailio --)
   mkdir -p "$out/kamailio" "$out/logs"
   "${kam[@]}" cat /cfg/g2.cfg >"$out/kamailio/g2.cfg" || rc=1
@@ -389,10 +401,13 @@ g2_record() {
   # Its log says whether Kamailio accepted the config.
   "${kam[@]}" kamailio -c -f /cfg/g2.cfg >"$out/logs/kamailio-check.log" 2>&1 || true
   g2cfg_sha256 "$stage/chart/files/g2.cfg" >"$out/stage-g2.cfg.sha256" || rc=1
+  n=$(kamailio_restarts) || rc=1
   k logs -n kamailio deploy/kamailio -c kamailio >"$out/logs/kamailio.log" || rc=1
-  n=$(k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json |
-    jq '[.items[].status.containerStatuses[]? | select(.name == "kamailio") | .restartCount] | add // 0') || rc=1
-  if ((${n:-0} > 0)); then k logs -n kamailio deploy/kamailio -c kamailio --previous >"$out/logs/kamailio-previous.log" || rc=1; fi
+  if [[ $n =~ ^[^\ ]+\ [1-9] ]]; then k logs -n kamailio deploy/kamailio -c kamailio --previous >"$out/logs/kamailio-previous.log" || rc=1; fi
+  # The logs' lines can be counted only when the reads before and after
+  # them agree: then no restart or new Pod came between.
+  m=$(kamailio_restarts) || rc=1
+  printf '%s\n' "$n" "$m" >"$out/logs/kamailio-restarts.txt" || rc=1
   k logs -n kamailio deploy/kamailio -c executor >"$out/logs/executor.log" || rc=1
   for c in setauthorities controlterms relayepochs; do k get "$c" -o json >"$out/$c.json" || rc=1; done
   while read -r node uid; do

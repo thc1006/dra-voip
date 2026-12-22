@@ -425,25 +425,48 @@ esac
 // It stops kubelet only after its last API read. A failed read, probe,
 // journal read, state.db copy or Node address, or an empty address,
 // fails the record after the other reads, as does a RelayEpoch whose
-// claim UID is not a UID, whose journal it does not read.
+// claim UID is not a UID, whose journal it does not read. So does a read
+// of Kamailio's Pod that finds none with a status, or two. It keeps the
+// Pod's UID and the restart count and container IDs of its kamailio
+// container, not the executor's, from before and after its logs.
 func TestLabRecordG2(t *testing.T) {
+	const pending = `{"metadata": {"uid": "u0"}, "status": {}}`
+	// Container cN runs after N-1 restarts.
+	pod := func(uid string, restarts int) string {
+		last := "{}"
+		if restarts > 0 {
+			last = fmt.Sprintf(`{"terminated": {"containerID": "c%d"}}`, restarts)
+		}
+		return fmt.Sprintf(`{"metadata": {"uid": %q}, "status": {"containerStatuses": [{"name": "executor", "restartCount": 3, "containerID": "e4"},
+{"name": "kamailio", "restartCount": %d, "containerID": "c%d", "lastState": %s}]}}`, uid, restarts, restarts+1, last)
+	}
+	// reads are the Kamailio Pods before and after the logs, and what
+	// kamailio-restarts.txt then holds, or "" if it cannot be written.
+	type reads struct{ before, after, counts string }
+	once := reads{pod("u1", 0), pod("u1", 0), "u1 0 c1 -\nu1 0 c1 -\n"}
 	for _, tc := range []struct {
 		name      string
-		restarts  int
+		kamailio  reads
 		fail      string // a kubectl call that fails
 		probeExit int    // after SIGTERM
 		sshFail   string // an ssh command that fails
 		badUID    bool   // three more RelayEpochs on worker-a have claim UIDs with ;id
 		cpNoIP    bool   // cp's Node has no InternalIP
 	}{
-		{"restarted", 1, "", 0, "", false, false},
-		{"failed read", 0, "get controlterms", 0, "", false, false},
-		{"failed probe", 0, "", 1, "", false, false},
-		{"failed journal read", 0, "", 0, "ng.journal", false, false},
-		{"failed state.db copy", 0, "", 0, "cat /var/lib/dra-voip/state.db", false, false},
-		{"claim UID not a UID", 0, "", 0, "", true, false},
-		{"no address of cp", 0, "get node cp -o jsonpath", 0, "", false, false},
-		{"empty address of cp", 0, "", 0, "", false, true},
+		{"restarted", reads{pending + "," + pod("u1", 1), pod("u1", 1), "u1 1 c2 c1\nu1 1 c2 c1\n"}, "", 0, "", false, false},
+		{"restarted during the logs", reads{pod("u1", 0), pod("u1", 1), "u1 0 c1 -\nu1 1 c2 c1\n"}, "", 0, "", false, false},
+		{"a new Pod during the logs", reads{pod("u1", 0), pod("u2", 0), "u1 0 c1 -\nu2 0 c1 -\n"}, "", 0, "", false, false},
+		{"no Kamailio Pod", reads{"", "", "\n\n"}, "", 0, "", false, false},
+		{"no Kamailio status before the logs", reads{pending, pod("u1", 0), "\nu1 0 c1 -\n"}, "", 0, "", false, false},
+		{"two Kamailio Pods after the logs", reads{pod("u1", 0), pod("u1", 0) + "," + pod("u2", 0), "u1 0 c1 -\n\n"}, "", 0, "", false, false},
+		{"restart counts not written", reads{pod("u1", 0), pod("u1", 0), ""}, "", 0, "", false, false},
+		{"failed read", once, "get controlterms", 0, "", false, false},
+		{"failed probe", once, "", 1, "", false, false},
+		{"failed journal read", once, "", 0, "ng.journal", false, false},
+		{"failed state.db copy", once, "", 0, "cat /var/lib/dra-voip/state.db", false, false},
+		{"claim UID not a UID", once, "", 0, "", true, false},
+		{"no address of cp", once, "get node cp -o jsonpath", 0, "", false, false},
+		{"empty address of cp", once, "", 0, "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const uid = "0f6c2a1e-8b3d-4c5e-9a7f-1d2e3f405162"
@@ -472,7 +495,8 @@ func TestLabRecordG2(t *testing.T) {
 *"-c kamailio --previous") echo previous ;;
 *"-c kamailio") echo kamailio ;;
 *"-c executor") echo executor ;;
-*"get pods -n kamailio"*) echo '{"items": [{"status": {"containerStatuses": [{"name": "kamailio", "restartCount": ` + strconv.Itoa(tc.restarts) + `}]}}]}' ;;
+*"get pods -n kamailio"*) if [ "$(grep -c "get pods -n kamailio" "$LAB_STATE/calls")" = 1 ]; then echo '{"items": [` + tc.kamailio.before + `]}'
+  else echo '{"items": [` + tc.kamailio.after + `]}'; fi ;;
 *"get relayepochs"*) echo '{"items": [` + epochs + `]}' ;;
 *"get setauthorities"*) echo sets ;;
 *"get controlterms"*) echo terms ;;
@@ -511,24 +535,33 @@ esac
 			})
 			out := t.TempDir()
 			labfake.WriteFiles(t, map[string]string{filepath.Join(out, "install.txt"): "g2 seed=7 blocks=1\n"})
+			if tc.kamailio.counts == "" {
+				if err := os.MkdirAll(filepath.Join(out, "record", "g2", "logs", "kamailio-restarts.txt"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "hack", "lab", "g3.sh"), "record", stage, out)
 			cmd.Env = append(os.Environ(), env...)
 			b, err := cmd.CombinedOutput()
-			if failed := tc.fail != "" || tc.probeExit != 0 || tc.sshFail != "" || tc.badUID || tc.cpNoIP; (err != nil) != failed {
+			uncounted := len(strings.Fields(tc.kamailio.counts)) != 8
+			if failed := uncounted || tc.fail != "" || tc.probeExit != 0 || tc.sshFail != "" || tc.badUID || tc.cpNoIP; (err != nil) != failed {
 				t.Errorf("g3.sh record: %v, want an error %v\n%s", err, failed, b)
 			}
 			g2 := filepath.Join(out, "record", "g2")
 			want := map[string]string{
 				"kamailio/g2.cfg": "cfg\n", "kamailio/ua.list": "ua\n", "logs/kamailio-check.log": "config file ok\n",
 				"stage-g2.cfg.sha256": fmt.Sprintf("%x\n", sha256.Sum256([]byte("cfg"))), "logs/kamailio.log": "kamailio\n",
-				"logs/executor.log": "executor\n", "setauthorities.json": "sets\n", "relayepochs.json": "",
+				"logs/executor.log": "executor\n", "logs/kamailio-restarts.txt": tc.kamailio.counts, "setauthorities.json": "sets\n", "relayepochs.json": "",
 				"journal-worker-a-" + uid + ".ng.journal": "journal -F none",
 				"state-worker-a.db":                       "db", "state-worker-a.db.sha256": sum + "\n",
 				"clock/probe-cp.txt": "host\nfinal\n", "clock/probe-worker-a.txt": "host\nfinal\n",
 			}
-			if tc.restarts > 0 {
+			if strings.HasPrefix(tc.kamailio.counts, "u1 1") {
 				want["logs/kamailio-previous.log"] = "previous\n"
 				want["controlterms.json"] = "terms\n"
+			}
+			if tc.kamailio.counts == "" {
+				delete(want, "logs/kamailio-restarts.txt")
 			}
 			switch tc.sshFail {
 			case "ng.journal":
@@ -560,6 +593,13 @@ esac
 			}
 			if strings.Contains(string(c), ";id") || strings.Contains(string(c), "id;") {
 				t.Errorf("g3.sh record read the journal of a claim UID with ;id:\n%s", c)
+			}
+			logs := []string{"get pods -n kamailio", "-c kamailio\n", "get pods -n kamailio"}
+			if want["logs/kamailio-previous.log"] != "" {
+				logs = slices.Insert(logs, 2, "-c kamailio --previous\n")
+			}
+			if !labfake.InOrder(string(c), logs) {
+				t.Errorf("g3.sh record did not read Kamailio's restart count before and after %q:\n%s", logs[1:len(logs)-1], c)
 			}
 			for _, p := range probes {
 				if !labfake.InOrder(string(c), []string{p, "sleep 10\n"}) {

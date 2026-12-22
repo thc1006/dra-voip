@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -86,17 +87,24 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 }
 
 // guardLines counts g2.cfg's guard lines and 403 replies in the logs of
-// p's kamailio container in rec: its current one and, after a restart,
-// the one before. Both are absent when a log cannot be counted, or is
-// gone after a second restart.
+// p's kamailio container in rec: its current one and, after a restart, the
+// one before. Both are absent when a log cannot be counted or is gone
+// after a second restart, or when kamailio-restarts.txt does not show that
+// the logs are p's and of different containers.
 func guardLines(rec string, p corev1.Pod) (map[string]int64, *int64) {
-	var restarts int32
-	for _, s := range p.Status.ContainerStatuses {
-		if s.Name == "kamailio" {
-			restarts = s.RestartCount
-		}
+	// kamailio_restarts before the logs and after. A missing file reads as
+	// empty.
+	b, _ := os.ReadFile(filepath.Join(rec, "logs", "kamailio-restarts.txt"))
+	before, after, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	f := strings.Fields(before)
+	if before != after || len(f) != 4 || f[0] != string(p.UID) || f[2] == f[3] {
+		return nil, nil
 	}
-	if restarts > 1 {
+	restarts, err := strconv.Atoi(f[1])
+	// p is from before the first read, so its count is not greater.
+	if err != nil || restarts > 1 || slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
+		return s.Name == "kamailio" && int(s.RestartCount) > restarts
+	}) {
 		return nil, nil
 	}
 	lines, forbidden := map[string]int64{}, int64(0)
