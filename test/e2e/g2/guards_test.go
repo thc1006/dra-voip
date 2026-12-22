@@ -39,7 +39,7 @@ func TestGuards(t *testing.T) {
 			"fail", "content/path-kamailio-guards: the log has 1 G2-SHARED-ADDRESS lines"},
 		{"a 403", ready + "1(7) WARNING: <script>: G2-FORBIDDEN src=udp:10.77.0.23:5060 ci=c3\n",
 			"fail", "content/path-kamailio-guards: the log has 1 G2-FORBIDDEN lines"},
-		{"an empty log", " ", "void", "observation-requirement/path-kamailio-guards: kamailio-kamailio.log has no G2-READY line"},
+		{"an empty log", " ", "void", "observation-requirement/path-kamailio-guards: the log has no G2-READY line"},
 		{"no log", "", "void", "observation-requirement/path-kamailio-guards: open "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
