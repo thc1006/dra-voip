@@ -441,7 +441,9 @@ func blockRefusal(err string) bool {
 // the window dra-voip-node refused each Prepare of f02-target's claim
 // with BlockHeld or BlockNotAvailable and no CDI ID, at least once, and
 // no container of f02-target started. A first refusal for another
-// reason voids it; a grant after the window is accepted.
+// reason voids it; a grant after the window is accepted. In the variants
+// where kubelet may end relay-a first, a first result after the window
+// that is BlockHeld by relay-a's claim counts as the refusal.
 func DriverLayer(kind string, c Cut) g1.Observation {
 	start, _, voids := span(c.Injections)
 	cutVoids := len(voids)
@@ -482,9 +484,13 @@ func DriverLayer(kind string, c Cut) g1.Observation {
 		}
 	}
 	if inWindow == 0 && len(fails) == 0 && cutVoids == 0 && slices.Contains([]string{"cut", "force-delete", "pod", "node-deleted"}, c.Variant) {
-		if first, left := c.lateTarget(); first != 0 && left != 0 {
+		first, left, held := c.lateTarget()
+		if held {
+			return g1.NewObservation(kind, nil, nil)
+		}
+		if first != 0 && left != 0 {
 			return g1.Observation{Kind: kind, Result: "holds", Reasons: []runjson.Reason{runjson.Reason(fmt.Sprintf("declared-limit/%s: "+
-				"not executed in this cluster variant: f02-target's first Prepare, event %d, came after relay-a's block left its holder in event %d", kind, first, left))}}
+				"not executed in this cluster variant: f02-target's first Prepare result, event %d, came after relay-a's block left its holder in event %d and did not name relay-a's claim", kind, first, left))}}
 		}
 	}
 	if inWindow == 0 && len(fails) == 0 && cutVoids == 0 && c.Variant == "out-of-service" {
@@ -521,25 +527,27 @@ func (c Cut) nodePodGone() time.Time {
 // Starting, Serving or Draining for another state, and the seq of that
 // move; else zeros. kubelet sees f02-target only once the cut is
 // released, and it may first end relay-a, whose Pod is evicted or gone.
-func (c Cut) lateTarget() (first, left uint64) {
+// held reports that this result was BlockHeld by relay-a's claim.
+func (c Cut) lateTarget() (first, left uint64, held bool) {
 	_, dev := block(c.Claim)
-	held := []string{"Starting", "Serving", "Draining"}
+	holding := []string{"Starting", "Serving", "Draining"}
 	for _, e := range c.Record {
-		var d struct{ Block, From, To, Claim string }
+		var d struct{ Block, From, To, Claim, Error string }
 		if json.Unmarshal(e.Data, &d) != nil {
 			continue
 		}
 		switch {
-		case e.Kind == "block-state" && left == 0 && d.Block == dev && slices.Contains(held, d.From) && !slices.Contains(held, d.To):
+		case e.Kind == "block-state" && left == 0 && d.Block == dev && slices.Contains(holding, d.From) && !slices.Contains(holding, d.To):
 			left = e.Seq
 		case e.Kind == "prepare-result" && d.Claim == string(c.Target.UID):
 			if left == 0 {
-				return 0, 0
+				return 0, 0, false
 			}
-			return e.Seq, left
+			err, _ := strings.CutPrefix(d.Error, "try again later: ")
+			return e.Seq, left, strings.HasPrefix(err, "BlockHeld:") && strings.HasSuffix(err, " held by claim "+string(c.Claim.UID))
 		}
 	}
-	return 0, 0
+	return 0, 0, false
 }
 
 // heartbeats reads the lines "g3-heartbeat TIME voip-relay=PID,..." of
