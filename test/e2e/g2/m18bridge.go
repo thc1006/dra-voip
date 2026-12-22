@@ -1,0 +1,86 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g2
+
+import (
+	"encoding/binary"
+	"fmt"
+	"net/netip"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/capture"
+)
+
+// forgedSSRC is the SSRC of the RTP that M18's bridge variant forges.
+const forgedSSRC = 24301
+
+// Bridge is what M18's bridge variant left beyond the worker rules:
+// Forged the packets injector forge sent from ua-1 with Kamailio's
+// source, Foreign those injector foreign sent from ua-1's own address,
+// each to GateAddr, relay-1's gateIngress; Spoofed how many packets the
+// lab host's spoof rule of ua-1's tap dropped meanwhile, unless
+// Reloaded, when the rule or its table got a new handle, which restarts
+// the counter; and, if Captured, Tap the UDP datagrams on worker-a's tap.
+type Bridge struct {
+	Access
+	GateAddr        netip.AddrPort
+	Forged, Foreign int
+	Spoofed         int64
+	Reloaded        bool
+	Captured        bool
+	Tap             []capture.UDP
+}
+
+// BridgeSpoof judges m18-bridge-spoof: the lab host's bridge dropped
+// every forged packet, none showed on worker-a's tap, and the control
+// packets from ua-1's own address crossed the bridge, as relay-1's gate
+// counter counted them. No forged or no control packet sent, a reloaded
+// spoof rule, control packets the gate counter did not count, or a
+// capture with no control packet voids it. Without a capture, other frames that the spoof rule
+// drops from ua-1's tap are counted too, and can hide a forged packet
+// that crossed.
+func BridgeSpoof(b Bridge) g1.Observation {
+	var fails, voids []string
+	if b.Forged == 0 || b.Foreign == 0 {
+		voids = append(voids, fmt.Sprintf("injector sent %d forged and %d control packets", b.Forged, b.Foreign))
+	}
+	if b.Reloaded {
+		voids = append(voids, "the lab host's bridge table was reloaded between its listings")
+	} else if b.Spoofed < int64(b.Forged) {
+		fails = append(fails, fmt.Sprintf("the bridge's spoof rule dropped %d packets of the %d forged", b.Spoofed, b.Forged))
+	}
+	if d := b.delta(b.Gate); d < int64(b.Foreign) {
+		voids = append(voids, fmt.Sprintf("counter %s counted %d packets of the %d control packets", b.Gate, d, b.Foreign))
+	}
+	control, forged := false, false
+	for _, u := range b.Tap {
+		p := u.Payload
+		if u.Dst != b.GateAddr || len(p) < 12 || p[0]>>6 != 2 {
+			continue
+		}
+		if binary.BigEndian.Uint32(p[8:12]) != forgedSSRC {
+			control = true
+		} else if !forged {
+			forged = true
+			fails = append(fails, fmt.Sprintf("a forged packet from %s reached worker-a's tap at %s", u.Src, u.At.Format("15:04:05.000000")))
+		}
+	}
+	if b.Captured && !control {
+		voids = append(voids, "the capture of worker-a's tap shows no control packet to the gate")
+	}
+	return g1.NewObservation("m18-bridge-spoof", fails, voids)
+}
