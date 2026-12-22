@@ -428,6 +428,32 @@ func TestG2ReinviteSameAddress(t *testing.T) {
 	}
 }
 
+// The callee's address before its hold to 0.0.0.0 still counts after it.
+func TestG2CalleeHoldAddress(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u, caller := newUA(t, "callee", answerSDP), newUA(t, "f-callee-hold", offer)
+	caller.re.Store(200)
+	caller.reSDP.Store(new(offer))
+	c := k.dial("callee-hold", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	hold0 := strings.NewReplacer("c=IN IP4 127.0.0.1", "c=IN IP4 0.0.0.0", "a=sendrecv", "a=sendonly").Replace(answerSDP)
+	u.send(k, c.fromCalleeAt(caller, 1, hold0))
+	caller.next(t, "INVITE")
+	u.next(t, "SIP/2.0 200")
+	recv(t, b.got, "offer of the hold")
+	recv(t, b.got, "answer of the hold")
+	u.send(k, c.fromCalleeAt(caller, 2, strings.Replace(answerSDP, "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.3", 1)))
+	if raw := u.next(t, "SIP/2.0"); !bytes.HasPrefix(raw, []byte("SIP/2.0 488 Media Address Change\r\n")) {
+		t.Errorf("callee back from the hold at another address: got\n%s\nwant 488 Media Address Change", raw)
+	}
+	if len(b.got) != 0 {
+		t.Errorf("the relay got\n%s", <-b.got)
+	}
+}
+
 // A re-INVITE that would take new relay ports, or whose offer the relay
 // cannot take, is refused before or at its offer, and the call stays as it
 // was.
