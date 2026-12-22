@@ -170,6 +170,7 @@ verify-hack: fetch-codegen
 	hack/demo/timeline_test.sh
 	test/baselines/kubevoip_test.sh
 	test/baselines/samehost_test.sh
+	test/e2e/g3/b02_test.sh
 	test/e2e/g3/upgrade_test.sh
 	hack/lab/lab-tools_test.sh
 	hack/lab/lab_test.sh

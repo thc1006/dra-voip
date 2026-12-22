@@ -54,6 +54,14 @@ f02_unwatch() {
   watchers=()
 }
 
+# f02_expanded STEP... fails unless the watches ran until f02_unwatch and
+# OUT_DIR/expansion.json has each STEP.
+f02_expanded() {
+  [[ -e $out/watch-whole ]] || fail "a watch stopped before f02_unwatch"
+  jq -e '$ARGS.positional - keys == []' --args "$@" <"$out/expansion.json" >/dev/null ||
+    fail "expansion.json lacks one of $*"
+}
+
 as_controller() {
   "${kubectl[@]}" --as=system:serviceaccount:dra-voip-system:voip-controller "$@"
 }

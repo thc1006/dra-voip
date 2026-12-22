@@ -32,6 +32,21 @@ source "$root/hack/demo/demo.sh"
 # shellcheck source=test/e2e/g3/f02lib.sh
 source "$root/test/e2e/g3/f02lib.sh"
 
+# last_look stops the watches when the run fails.
+# shellcheck disable=SC2329 # demo.sh's exit trap calls it
+last_look() { f02_unwatch; }
+
+# expansion stops the watches, writes OUT_DIR/expansion.json, and fails
+# unless the watches ran until then and it has every step of relay-3.
+expansion() {
+  f02_unwatch
+  (cd "$root" && go run ./test/e2e/g3/cmd/expansion "$out" relay-3) >"$out/expansion.json"
+  f02_expanded accepted allocated ready
+}
+
+# A script that sources this file gets the functions above and no run.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
 up 3
 blocks
 f02_timed "$out/relays-watch.json" relays -n "$ns"
@@ -47,6 +62,5 @@ done
 step "relay-3"
 add_relay "$ns" relay-3 "$worker"
 "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-3 --timeout=300s
-f02_unwatch
-(cd "$root" && go run ./test/e2e/g3/cmd/expansion "$out" relay-3) >"$out/expansion.json"
+expansion
 step "done"

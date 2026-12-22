@@ -50,7 +50,9 @@ func TestExpansion(t *testing.T) {
 		}
 		return Seen[resourceapi.ResourceClaim]{At: at(s), Type: "MODIFIED", Object: c}
 	}
-	relays := []Seen[v1alpha1.Relay]{relay(1, "relay-1"), relay(3, "relay-3")}
+	modified := relay(4, "relay-3")
+	modified.Type = "MODIFIED"
+	relays := []Seen[v1alpha1.Relay]{relay(1, "relay-1"), relay(3, "relay-3"), modified}
 	for _, tc := range []struct {
 		name   string
 		relays []Seen[v1alpha1.Relay] // relays when nil
@@ -60,8 +62,8 @@ func TestExpansion(t *testing.T) {
 	}{{
 		name: "every step",
 		pods: []Seen[corev1.Pod]{pod(2, "MODIFIED", "relay-1", "p1", corev1.ConditionTrue), pod(5, "ADDED", "relay-3", "p3", ""),
-			pod(7, "MODIFIED", "relay-3", "p3", corev1.ConditionFalse), pod(9, "MODIFIED", "relay-3", "p3", corev1.ConditionTrue),
-			pod(10, "MODIFIED", "relay-3", "p3", corev1.ConditionTrue)},
+			pod(7, "MODIFIED", "relay-3", "p3", corev1.ConditionFalse), pod(8, "MODIFIED", "relay-3", "p3", corev1.ConditionUnknown),
+			pod(9, "MODIFIED", "relay-3", "p3", corev1.ConditionTrue), pod(10, "MODIFIED", "relay-3", "p3", corev1.ConditionTrue)},
 		claims: []Seen[resourceapi.ResourceClaim]{claim(2, "p1", true), claim(5, "p3", false), claim(6, "p3", true), claim(8, "p3", true)},
 		want:   Expansion{Accepted: at(3), Allocated: at(6), Ready: at(9)},
 	}, {
