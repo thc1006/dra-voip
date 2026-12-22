@@ -72,7 +72,40 @@ func (r *VariantRun) NoteG2(dir string, pods []byte) error {
 	r.Kamailio = &runjson.Kamailio{Image: kamailio, CfgSHA256: runjson.SHA256(sum)}
 	r.G2 = &runjson.G2{WitnessSource: "kamailio", ExecutorImage: runjson.PodImage{Ref: ref, Digest: executor},
 		UAListSHA256: runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(ua)))}
+	r.G2.GuardLines, r.G2.Replies403 = guardLines(rec, p)
 	return nil
+}
+
+// guardLines counts g2.cfg's guard lines and 403 replies in the logs of
+// p's kamailio container in rec: its current one and, after a restart,
+// the one before. Both are absent when a log cannot be counted, or is
+// gone after a second restart.
+func guardLines(rec string, p corev1.Pod) (map[string]int64, *int64) {
+	var restarts int32
+	for _, s := range p.Status.ContainerStatuses {
+		if s.Name == "kamailio" {
+			restarts = s.RestartCount
+		}
+	}
+	if restarts > 1 {
+		return nil, nil
+	}
+	lines, forbidden := map[string]int64{}, int64(0)
+	for _, name := range []string{"kamailio.log", "kamailio-previous.log"}[:restarts+1] {
+		b, err := os.ReadFile(filepath.Join(rec, "logs", name))
+		if err != nil {
+			return nil, nil
+		}
+		l, n, err := runjson.GuardLines(string(b))
+		if err != nil {
+			return nil, nil
+		}
+		for k, v := range l {
+			lines[k] += v
+		}
+		forbidden += n
+	}
+	return lines, &forbidden
 }
 
 // kamailioPod returns the one Kamailio Pod in snapshot, whose items may

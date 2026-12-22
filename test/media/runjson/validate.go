@@ -1274,7 +1274,7 @@ var executorRef = regexp.MustCompile(`^(localhost(:[0-9]+)?|ghcr\.io/thc1006)/dr
 // G2Guards are g2.cfg's guards, which log a line each time they refuse.
 var G2Guards = []string{"G2-EVIDENCE-SOURCE", "G2-SHARED-ADDRESS", "G2-UNLISTED-DESTINATION"}
 
-// GuardLines counts, in log, Kamailio's log of a path run, the lines of
+// GuardLines counts, in log, a Kamailio log of g2.cfg, the lines of
 // each of g2.cfg's guards and its G2-FORBIDDEN lines, one per 403 reply.
 // A log without G2-READY, as g2path.sh keeps when kubectl logs fails,
 // cannot be counted.

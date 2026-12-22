@@ -17,8 +17,12 @@ limitations under the License.
 package g1
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,7 +47,7 @@ func g2Record(t *testing.T, edits map[string]func(string) string) (string, []byt
 			continue
 		}
 		b, err := os.ReadFile(name)
-		if err != nil {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(name, []byte(f(string(b))), 0o644); err != nil {
@@ -115,6 +119,63 @@ func TestNoteG2(t *testing.T) {
 				ExecutorImage: runjson.PodImage{Ref: "localhost/dra-voip/voip-kamailio-executor@" + executor, Digest: executor}}
 			if g := r.G2; g == nil || g.WitnessSource != wantG2.WitnessSource || g.UAListSHA256 != wantG2.UAListSHA256 || g.ExecutorImage != wantG2.ExecutorImage {
 				t.Errorf("g2 = %+v, want %+v", g, wantG2)
+			}
+		})
+	}
+}
+
+// The lab's Kamailio log has G2-READY and no guard or 403 line.
+func TestNoteG2GuardLines(t *testing.T) {
+	const (
+		log      = "record/g2/logs/kamailio.log"
+		previous = "record/g2/logs/kamailio-previous.log"
+		ready    = " 1(8) NOTICE: <script>: G2-READY\n"
+		reply403 = " 9(16) WARNING: <script>: G2-FORBIDDEN src=udp:10.77.0.23:5060 ci=c3\n"
+	)
+	// The first imageID of pods.json is that of container kamailio's status.
+	status := regexp.MustCompile(`(?s)("imageID": "ghcr.io/kamailio/kamailio-ci@.*?"restartCount": )0`)
+	restarts := func(n string) func(string) string {
+		return func(s string) string { return status.ReplaceAllString(s, "${1}"+n) }
+	}
+	appendLine := func(l string) func(string) string { return func(s string) string { return s + l } }
+	shared := " 9(16) WARNING: <script>: G2-SHARED-ADDRESS ea=10.77.0.12 ci=c1\n"
+	for _, tc := range []struct {
+		name  string
+		edits map[string]func(string) string
+		lines []int64 // G2Guards' counts, then the 403 replies; nil when absent
+	}{
+		{name: "the lab's log", lines: []int64{0, 0, 0, 0}},
+		{name: "a guard line and a 403", edits: map[string]func(string) string{log: appendLine(shared + reply403)},
+			lines: []int64{0, 1, 0, 1}},
+		{name: "a restart", edits: map[string]func(string) string{"pods.json": restarts("1"),
+			log: appendLine(shared + reply403), previous: appendLine(ready + shared + reply403)},
+			lines: []int64{0, 2, 0, 2}},
+		{name: "a restart without the log before", edits: map[string]func(string) string{"pods.json": restarts("1")}},
+		{name: "two restarts", edits: map[string]func(string) string{"pods.json": restarts("2"), previous: appendLine(ready)}},
+		// As g2path.sh keeps when kubectl logs fails.
+		{name: "no G2-READY", edits: map[string]func(string) string{log: replace("G2-READY", "")}},
+		{name: "no log", edits: map[string]func(string) string{log: nil}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, pods := g2Record(t, tc.edits)
+			var r VariantRun
+			if err := r.NoteG2(dir, pods); err != nil {
+				t.Fatalf("NoteG2() = %v, want nil", err)
+			}
+			var got []int64
+			if g := r.G2; g.GuardLines != nil || g.Replies403 != nil {
+				for _, k := range runjson.G2Guards {
+					got = append(got, g.GuardLines[k])
+				}
+				if g.Replies403 != nil {
+					got = append(got, *g.Replies403)
+				}
+				if len(g.GuardLines) != len(runjson.G2Guards) {
+					t.Errorf("guardLines %v, want only %v", g.GuardLines, runjson.G2Guards)
+				}
+			}
+			if !slices.Equal(got, tc.lines) {
+				t.Errorf("guard lines and 403 replies %v, want %v", got, tc.lines)
 			}
 		})
 	}
