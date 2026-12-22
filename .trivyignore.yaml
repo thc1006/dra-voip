@@ -1,0 +1,8 @@
+# Findings of hack/scan-images.sh that a maintainer accepted. Give each a
+# statement (built in or not, reachable or not, what is done) and an
+# expired_at, after which Trivy reports the finding again. Example:
+#   - id: CVE-YYYY-NNNNN
+#     paths: [usr/local/bin/voip-controller]
+#     statement: Not reachable from dra-voip; upgrade when fixed.
+#     expired_at: YYYY-MM-DD
+vulnerabilities: []
