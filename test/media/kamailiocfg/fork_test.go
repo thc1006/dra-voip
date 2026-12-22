@@ -26,6 +26,7 @@ import (
 	"net"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -142,7 +143,8 @@ func TestG2ForkAnswer(t *testing.T) {
 }
 
 // One branch's final failure does not end a forked call: the other branch
-// may still answer, and its 2xx reaches the caller.
+// may still answer, and its 2xx reaches the caller. The failed branch's
+// side at the relay is then deleted, not the call's.
 func TestG2ForkBranchFails(t *testing.T) {
 	k, _, caller, first, second := forkCall(t, "fork-busy")
 	first.reply(first.next(t, "INVITE "), "486 Busy Here", "")
@@ -150,8 +152,9 @@ func TestG2ForkBranchFails(t *testing.T) {
 	first.next(t, "ACK ")
 	second.reply(second.next(t, "INVITE "), "200 OK", answerSDP)
 	caller.next(t, "SIP/2.0 200")
-	if d := k.deletes(); len(d) != 0 {
-		t.Errorf("deletes after the 2xx: %v, want none", d)
+	branch := fmt.Sprintf("%x:1:ep-1:b", md5.Sum([]byte("fork-busy")))
+	if d := k.deletes(); len(d) != 1 || d[branch] == "" {
+		t.Errorf("deletes after the 2xx: %v, want only %s", d, branch)
 	}
 }
 
@@ -303,14 +306,19 @@ func TestG2ForkSecondTag(t *testing.T) {
 }
 
 // endForkCall acknowledges resp, the 2xx of call id that u answered, and ends
-// the call with the caller's BYE.
+// the call with the caller's BYE, both under the From tag and CSeq of resp.
 func endForkCall(t *testing.T, k *g2, caller *ua, u *rawUA, id string, resp []byte) {
 	t.Helper()
+	msg, err := sipmsg.Parse(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
 	c := &call{k: k, id: id, u: &ua{c: u.c, addr: u.addr, tag: u.tag}, from: caller.c,
-		route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
-	c.ack()
+		route: string(recordRoute.FindSubmatch(resp)[1]), cseq: int(msg.CSeqNum)}
+	ft := strings.NewReplacer("tag=f-"+id, "tag="+msg.FromTag)
+	c.post(ft.Replace(c.in("ACK", "127.0.0.1:9", "")))
 	c.cseq++
-	c.post(c.in("BYE", "127.0.0.1:9", ""))
+	c.post(ft.Replace(c.in("BYE", "127.0.0.1:9", "")))
 	u.reply(u.next(t, "BYE "), "200 OK", "")
 }
 
@@ -395,4 +403,215 @@ func TestG2ForkBranchNotOffered(t *testing.T) {
 	if !strings.Contains(k.logLines("G2-BRANCH-NOT-OFFERED"), "ci=fork-not-offered") {
 		t.Errorf("the second branch was offered:\n%s", k.logLines("G2-"))
 	}
+}
+
+// The branch delete goes out from the delete route, as the call's: a relay
+// that does not answer it holds up no 2xx, and it goes on to be sent
+// under its request ID until the relay answers.
+func TestG2ForkBranchDeleteQueued(t *testing.T) {
+	k, b, caller, first, second := forkCall(t, "fork-branch-queued")
+	ring := first.next(t, "INVITE ")
+	m := topVia.FindSubmatch(ring.b)
+	if m == nil {
+		t.Fatalf("no Via branch in\n%s", ring.b)
+	}
+	// The relay leaves unanswered any delete of the first branch.
+	drop := "10:via-branch" + strconv.Itoa(len(m[1])) + ":" + string(m[1])
+	b.dropOn.Store(&drop)
+	first.reply(ring, "180 Ringing", "")
+	second.reply(second.next(t, "INVITE "), "200 OK", answerSDP)
+	// Waiting on the relay, the worker would send the 2xx only after
+	// rtpengine_tout_ms times rtpengine_retr, 5 s.
+	var resp []byte
+	for end := time.After(2500 * time.Millisecond); resp == nil; {
+		select {
+		case m := <-caller.got:
+			if bytes.HasPrefix(m, []byte("SIP/2.0 200")) {
+				resp = m
+			}
+		case <-end:
+			t.Fatal("no 2xx at the caller while the relay holds the branch delete")
+		}
+	}
+	recv(t, b.deleted, "the branch delete")
+	b.dropOn.Store(nil)
+	endForkCall(t, k, caller, second, "fork-branch-queued", resp)
+	id := fmt.Sprintf("%x-1-1-b", md5.Sum([]byte("fork-branch-queued")))
+	for {
+		d := recv(t, b.deleted, "the call's delete")
+		if ngField(d, "via-branch") == "" {
+			break
+		}
+		if ngField(d, "dra-request-id") != id || ngField(d, "via-branch") != string(m[1]) {
+			t.Fatalf("delete %s, want %s for the Via branch of\n%s", d, id, ring.b)
+		}
+	}
+}
+
+// A branch delete whose via-branch is gone is abandoned, not sent as the
+// call's delete, and its reclaim leaves the call's state.
+func TestG2ForkBranchDeleteNoVia(t *testing.T) {
+	k, b, caller, first, second := forkCall(t, "fork-branch-novia")
+	ring := first.next(t, "INVITE ")
+	m := topVia.FindSubmatch(ring.b)
+	if m == nil {
+		t.Fatalf("no Via branch in\n%s", ring.b)
+	}
+	// The relay leaves the first send unanswered, and the via-branch goes
+	// meanwhile.
+	drop := "10:via-branch" + strconv.Itoa(len(m[1])) + ":" + string(m[1])
+	b.dropOn.Store(&drop)
+	first.reply(ring, "180 Ringing", "")
+	second.reply(second.next(t, "INVITE "), "200 OK", answerSDP)
+	caller.next(t, "SIP/2.0 200")
+	recv(t, b.deleted, "the branch delete")
+	h := fmt.Sprintf("%x", md5.Sum([]byte("fork-branch-novia")))
+	k.kamcmd("htable.delete", "delb", "s:"+h+":1:ep-1:b")
+	// rtpengine_tout_ms times rtpengine_retr, 5 s, and a round.
+	if !eventuallyWithin(15*time.Second, func() bool {
+		return k.logLines("G2-DELETE-ABANDONED no-parameters key="+h+":1:ep-1:b") != ""
+	}) {
+		t.Fatalf("the branch delete was not abandoned:\n%s", k.logLines("G2-"))
+	}
+	for len(b.deleted) > 0 {
+		if d := <-b.deleted; ngField(d, "via-branch") == "" {
+			t.Errorf("delete %s, want none of the whole call", d)
+		}
+	}
+	k.kamcmd("pv.shvSet", "delmax", "int", "1000")
+	// delmax and three rounds.
+	k.rounds(5)
+	if v, ok := k.dump("dels")[h+":1:ep-1:b"]; ok {
+		t.Fatalf("branch delete not reclaimed: dels %s", v)
+	}
+	if _, ok := k.dump("callset")[h]; !ok {
+		t.Errorf("no callset key of the call after its branch delete was reclaimed")
+	}
+}
+
+// A branch delete removed delmax after it ended leaves the call's state:
+// without its callset key, a 2xx sent again would be dropped.
+func TestG2ForkBranchReclaimed(t *testing.T) {
+	k, b, caller, first, second := forkCall(t, "fork-branch-reclaimed")
+	k.kamcmd("pv.shvSet", "delmax", "int", "1000")
+	first.reply(first.next(t, "INVITE "), "180 Ringing", "")
+	inv := second.next(t, "INVITE ")
+	second.reply(inv, "200 OK", answerSDP)
+	resp := caller.next(t, "SIP/2.0 200")
+	recv(t, b.deleted, "the branch delete")
+	h := fmt.Sprintf("%x", md5.Sum([]byte("fork-branch-reclaimed")))
+	// delmax and three rounds.
+	k.rounds(5)
+	if v, ok := k.dump("dels")[h+":1:ep-1:b"]; ok {
+		t.Fatalf("branch delete not reclaimed: dels %s", v)
+	}
+	if v, ok := k.dump("delb")[h+":1:ep-1:b"]; ok {
+		t.Errorf("delb keeps %s after the branch delete was reclaimed", v)
+	}
+	if _, ok := k.dump("callset")[h]; !ok {
+		t.Errorf("no callset key of the call after its branch delete was reclaimed")
+	}
+	// The 2xx sent again records no second branch delete.
+	second.reply(inv, "200 OK", answerSDP)
+	caller.next(t, "SIP/2.0 200")
+	k.rounds(2)
+	if v, ok := k.dump("dels")[h+":1:ep-1:b"]; ok || len(b.deleted) > 0 {
+		t.Errorf("after the 2xx was sent again: dels %q, %d deletes at the relay; want neither", v, len(b.deleted))
+	}
+	endForkCall(t, k, caller, second, "fork-branch-reclaimed", resp)
+}
+
+// A Call-ID used again after the reclaim of its forked call's deletes gets
+// a branch delete of its own: the reclaim of the call's delete removes the
+// fork's bd key.
+func TestG2ForkCallIDReuse(t *testing.T) {
+	const id = "fork-reuse"
+	k, b, caller, first, second := forkCall(t, id)
+	k.kamcmd("pv.shvSet", "delmax", "int", "1000")
+	first.reply(first.next(t, "INVITE "), "180 Ringing", "")
+	second.reply(second.next(t, "INVITE "), "200 OK", answerSDP)
+	endForkCall(t, k, caller, second, id, caller.next(t, "SIP/2.0 200"))
+	recv(t, b.deleted, "the branch delete")
+	recv(t, b.deleted, "the call's delete")
+	h := fmt.Sprintf("%x", md5.Sum([]byte(id)))
+	// delmax and three rounds.
+	k.rounds(5)
+	if v, ok := k.dump("dels")[h+":1:ep-1"]; ok {
+		t.Fatalf("the call's delete not reclaimed: dels %s", v)
+	}
+	// Another caller's INVITE, with its own branch and From tag.
+	caller.send(k, strings.NewReplacer("branch=z9hG4bK-", "branch=z9hG4bK-again-", "tag=f-", "tag=g-").
+		Replace(inviteRequest(caller.addr, id, "callee@"+first.addr, offer)))
+	ring := first.next(t, "INVITE ")
+	first.reply(ring, "180 Ringing", "")
+	second.reply(second.next(t, "INVITE "), "200 OK", answerSDP)
+	caller.next(t, "SIP/2.0 200")
+	m := topVia.FindSubmatch(ring.b)
+	if d := recv(t, b.deleted, "the second call's branch delete"); m == nil || ngField(d, "via-branch") != string(m[1]) {
+		t.Errorf("delete %s, want one of the Via branch of\n%s", d, ring.b)
+	}
+}
+
+// busyFork has both branches of a forked INVITE refuse it, and waits for
+// the call's delete.
+func busyFork(t *testing.T, b *ngBackend, caller *ua, first, second *rawUA) {
+	t.Helper()
+	first.reply(first.next(t, "INVITE "), "486 Busy Here", "")
+	second.reply(second.next(t, "INVITE "), "486 Busy Here", "")
+	finalFailure(t, caller)
+	recv(t, b.deleted, "the call's delete")
+}
+
+// forkAgain sends a second forked INVITE of call id, with CSeq 2 and a From
+// tag of its own, whose branch 1 offer on set fails, and has the first
+// branch answer it. The relay gets the call's delete alone: branch 1 has no
+// side to delete.
+func forkAgain(t *testing.T, k *g2, b *ngBackend, caller *ua, first *rawUA, id string, set int) {
+	t.Helper()
+	fail := fmt.Sprintf("%x-2-%d-o1", md5.Sum([]byte(id)), set)
+	b.failOn.Store(&fail)
+	caller.send(k, strings.NewReplacer("branch=z9hG4bK-", "branch=z9hG4bK-again-", "tag=f-", "tag=g-", "CSeq: 1 ", "CSeq: 2 ").
+		Replace(inviteRequest(caller.addr, id, "callee@"+first.addr, offer)))
+	first.reply(first.next(t, "INVITE "), "200 OK", answerSDP)
+	endForkCall(t, k, caller, first, id, caller.next(t, "SIP/2.0 200"))
+	if d := recv(t, b.deleted, "the second call's delete"); ngField(d, "via-branch") != "" {
+		t.Errorf("first delete of the second call %s, want the call's", d)
+	}
+}
+
+// A forked call refused on both branches leaves its branch 1 offered. A
+// later call of the Call-ID, whose branch 1 offer fails, sends no branch
+// delete, after the reclaim of the first call's delete or on another set
+// before it.
+func TestG2ForkReuseOfferFailed(t *testing.T) {
+	t.Run("after reclaim", func(t *testing.T) {
+		const id = "fork-reuse-reclaimed"
+		k, b, caller, first, second := forkCall(t, id)
+		k.kamcmd("pv.shvSet", "delmax", "int", "1000")
+		busyFork(t, b, caller, first, second)
+		// delmax and three rounds.
+		k.rounds(5)
+		if v, ok := k.dump("dels")[fmt.Sprintf("%x:1:ep-1", md5.Sum([]byte(id)))]; ok {
+			t.Fatalf("the call's delete not reclaimed: dels %s", v)
+		}
+		forkAgain(t, k, b, caller, first, id, 1)
+	})
+	t.Run("another set", func(t *testing.T) {
+		const id = "fork-reuse-other-set"
+		b := newNGBackend(t, false)
+		k := startCfg(t, forkCfg, uaList, b.sock(1)+b.sock(2))
+		k.open(map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"})
+		first, second := newRawUA(t), newRawUA(t)
+		first.tag, second.tag = "first", "second"
+		k.kamcmd("htable.sets", "fork", "s:sip:callee@"+first.addr, "s:sip:callee@"+second.addr)
+		caller := newUA(t, "", "")
+		caller.send(k, inviteRequest(caller.addr, id, "callee@"+first.addr, offer))
+		busyFork(t, b, caller, first, second)
+		// The first call's delete keeps the next INVITE off its set.
+		set := 2
+		if _, ok := k.deletes()[fmt.Sprintf("%x:2:ep-2", md5.Sum([]byte(id)))]; ok {
+			set = 1
+		}
+		forkAgain(t, k, b, caller, first, id, set)
+	})
 }

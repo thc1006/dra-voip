@@ -410,11 +410,11 @@ func TestG2ConfigReselect(t *testing.T) {
 	inOrder(t, "route[RECORD_DELETE]", block(t, cfg, "route[RECORD_DELETE]"), "$var(ci) = $ci;", "$var(ft) = $ft;",
 		"$var(cs) = $(cs{s.int});", "route(KEEP_DELETE);")
 	rec := block(t, cfg, "route[KEEP_DELETE]")
-	inOrder(t, "route[KEEP_DELETE]", rec, `sht_lock("dels=>$var(dk)")`, "if ($sht(dels=>$var(dk)) == $null)",
+	inOrder(t, "route[KEEP_DELETE]", rec, `$var(dr) = "d";`, `sht_lock("dels=>$var(dk)")`, "if ($sht(dels=>$var(dk)) == $null)",
 		"$sht(delp=>$var(dk)) = ", "$sht(dels=>$var(dk)) = 1;", `sht_unlock("dels=>$var(dk)")`)
 	_, params, _ := strings.Cut(rec, "$sht(delp=>$var(dk)) = ")
 	params, _, _ = strings.Cut(params, "\n")
-	for _, f := range []string{"$var(claim)", "$var(epoch)", "-d:", "$var(ft)", "$var(ci)"} {
+	for _, f := range []string{"$var(claim)", "$var(epoch)", "-$var(dr):", "$var(ft)", "$var(ci)"} {
 		if !strings.Contains(params, f) {
 			t.Errorf("the delete's parameters %s have no %s", params, f)
 		}
@@ -769,7 +769,7 @@ func TestG2ConfigReclaim(t *testing.T) {
 		"$var(v) mod 8 == 3 || $var(v) mod 8 == 4) && $var(age) >= $shv(delmax)", "$sht(dels=>$var(k)) = $null;",
 		"$sht(delp=>$var(k)) = $null;", "$sht(delr=>$var(k)) = $null;", `sht_unlock("dels=>$var(k)");`)
 	send := block(t, cfg, "route[SEND_DELETE]")
-	if strings.Count(send, "route(QUEUE_RECLAIM);") != 2 || strings.Count(send, "* 8 + 3;") != 1 || strings.Count(send, "* 8 + 4;") != 3 {
+	if strings.Count(send, "route(QUEUE_RECLAIM);") != 2 || strings.Count(send, "* 8 + 3;") != 1 || strings.Count(send, "* 8 + 4;") != 4 {
 		t.Errorf("route[SEND_DELETE] does not queue each delete it ends:\n%s", send)
 	}
 	inOrder(t, "route[SEND_DELETES]", block(t, cfg, "route[SEND_DELETES]"), `mq_fetch("delretry")`, "route(RECLAIM_DELETES);")
