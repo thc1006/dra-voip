@@ -281,14 +281,14 @@
     },
     "G2": {
       "type": "object", "additionalProperties": false,
-      "required": ["witnessSource", "executorImage", "uaListSHA256", "guardLines", "replies403", "setAuthority", "controlTerm"],
+      "required": ["witnessSource", "executorImage", "uaListSHA256", "setAuthority", "controlTerm"],
       "description": "What a lab run of g2.cfg took from its Kamailio and the executor beside it.",
       "properties": {
         "witnessSource": {"$ref": "#/$defs/WitnessSource"},
         "executorImage": {"$ref": "#/$defs/PodImage"},
         "uaListSHA256": {"$ref": "#/$defs/SHA256"},
-        "guardLines": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "The lines of each g2.cfg guard in Kamailio's log: G2-EVIDENCE-SOURCE, G2-SHARED-ADDRESS and G2-UNLISTED-DESTINATION."},
-        "replies403": {"type": "integer", "description": "Kamailio's G2-FORBIDDEN lines."},
+        "guardLines": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "The lines of each g2.cfg guard in Kamailio's log: G2-EVIDENCE-SOURCE, G2-SHARED-ADDRESS and G2-UNLISTED-DESTINATION. Absent, with replies403, when that log could not be counted."},
+        "replies403": {"anyOf": [{"type": "integer"}, {"type": "null"}], "description": "Kamailio's G2-FORBIDDEN lines."},
         "setAuthority": {"$ref": "#/$defs/ID"},
         "controlTerm": {"$ref": "#/$defs/ID"}
       }

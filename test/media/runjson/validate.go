@@ -1290,6 +1290,16 @@ func (c *checker) g2(r *Run) {
 	case m[4] != "" && m[4][1:] != string(g.ExecutorImage.Digest):
 		c.add("g2.executorImage.ref", "names digest %s, but digest is %s", m[4][1:], g.ExecutorImage.Digest)
 	}
+	c.fileRef(r, "g2.setAuthority", g.SetAuthority, "api-snapshot")
+	c.fileRef(r, "g2.controlTerm", g.ControlTerm, "api-snapshot")
+	// The counts are absent only when Kamailio's log could not be counted,
+	// which voids path-kamailio-guards.
+	if g.GuardLines == nil && g.Replies403 == nil {
+		if !slices.ContainsFunc(r.Judgments, func(j Judgment) bool { return j.ID == "path-kamailio-guards" && j.Result == "void" }) {
+			c.add("g2.guardLines", "is required unless path-kamailio-guards is void")
+		}
+		return
+	}
 	for _, k := range G2Guards {
 		if n, ok := g.GuardLines[k]; !ok || n < 0 {
 			c.add("g2.guardLines", "%s is %d, %v; want a count", k, n, ok)
@@ -1298,11 +1308,12 @@ func (c *checker) g2(r *Run) {
 	if len(g.GuardLines) != len(G2Guards) {
 		c.add("g2.guardLines", "has %d guards, want %v", len(g.GuardLines), G2Guards)
 	}
-	if g.Replies403 < 0 {
-		c.add("g2.replies403", "is %d, negative", g.Replies403)
+	switch {
+	case g.Replies403 == nil:
+		c.add("g2.replies403", "is required with guardLines")
+	case *g.Replies403 < 0:
+		c.add("g2.replies403", "is %d, negative", *g.Replies403)
 	}
-	c.fileRef(r, "g2.setAuthority", g.SetAuthority, "api-snapshot")
-	c.fileRef(r, "g2.controlTerm", g.ControlTerm, "api-snapshot")
 }
 
 // g0a reports whether r ran in G0a, whose single capture point is the

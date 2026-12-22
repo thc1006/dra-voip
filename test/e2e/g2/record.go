@@ -19,6 +19,7 @@ package g2
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,11 +33,17 @@ import (
 // kamailioPod is where the path run keeps the Kamailio Pod's JSON at the call.
 const kamailioPod = "kamailio-pod-at-call.json"
 
+// ErrKamailioLog is a Kamailio log that Record cannot count the guard
+// lines of: missing, or without G2-READY.
+var ErrKamailioLog = errors.New("the Kamailio log cannot be counted")
+
 // Record is the G2 record of the formal run in call, from the path run in
 // dir, with the files it names, which it copies to call/g2: the executor
 // image the Kamailio Pod ran, the SHA-256 of the UA list the chart got,
 // the lines of g2.cfg's guards and 403 replies in Kamailio's log, and the
-// SetAuthorities and ControlTerms at the call.
+// SetAuthorities and ControlTerms at the call. When only Kamailio's log
+// cannot be counted, it returns the rest of the record, without the
+// counts, and ErrKamailioLog.
 func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
 	g := &runjson.G2{WitnessSource: "kamailio"}
 	pod, err := os.ReadFile(filepath.Join(dir, kamailioPod))
@@ -79,12 +86,12 @@ func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
 		return nil, nil, err
 	}
 	g.UAListSHA256 = runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(ua)))
-	log, err := os.ReadFile(filepath.Join(dir, "summary", "kamailio-kamailio.log"))
-	if err != nil {
-		return nil, nil, err
-	}
-	if g.GuardLines, g.Replies403, err = guardLines(string(log)); err != nil {
-		return nil, nil, err
+	log, logErr := os.ReadFile(filepath.Join(dir, "summary", "kamailio-kamailio.log"))
+	if logErr == nil {
+		var n403 int64
+		if g.GuardLines, n403, logErr = guardLines(string(log)); logErr == nil {
+			g.Replies403 = &n403
+		}
 	}
 	var files []runjson.File
 	for _, p := range []pathFile{{"g2-setauthorities", "api-snapshot", "setauthorities-at-call.json"}, {"g2-controlterms", "api-snapshot", "controlterms-at-call.json"}} {
@@ -99,5 +106,8 @@ func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
 		files = append(files, f)
 	}
 	g.SetAuthority, g.ControlTerm = files[0].ID, files[1].ID
+	if logErr != nil {
+		return g, files, fmt.Errorf("%w: %w", ErrKamailioLog, logErr)
+	}
 	return g, files, nil
 }

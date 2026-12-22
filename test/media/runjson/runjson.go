@@ -347,14 +347,15 @@ type Kamailio struct {
 
 // G2 records what a lab run of g2.cfg took from its Kamailio and the
 // executor beside it. GuardLines counts the lines of each g2.cfg guard
-// in Kamailio's log, Replies403 its G2-FORBIDDEN lines; SetAuthority and
-// ControlTerm name api-snapshot files.
+// in Kamailio's log, Replies403 its G2-FORBIDDEN lines; both are absent
+// when that log could not be counted, which voids path-kamailio-guards.
+// SetAuthority and ControlTerm name api-snapshot files.
 type G2 struct {
 	WitnessSource WitnessSource    `json:"witnessSource"`
 	ExecutorImage PodImage         `json:"executorImage"`
 	UAListSHA256  SHA256           `json:"uaListSHA256"`
-	GuardLines    map[string]int64 `json:"guardLines"`
-	Replies403    int64            `json:"replies403"`
+	GuardLines    map[string]int64 `json:"guardLines,omitempty"`
+	Replies403    *int64           `json:"replies403,omitempty"`
 	SetAuthority  ID               `json:"setAuthority"`
 	ControlTerm   ID               `json:"controlTerm"`
 }

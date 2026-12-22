@@ -337,6 +337,54 @@ func TestM21(t *testing.T) {
 	}
 }
 
+// TestM21G2 gives M01's run a G2 record. M21 keeps M01's
+// path-kamailio-guards only when the record has no counts, which Validate
+// takes only beside that void judgment.
+func TestM21G2(t *testing.T) {
+	kept := []runjson.ID{"m21-seeded", "m21-allocated", "m21-set-authority", "path-offered", "path-relay-log", "path-in-block-ua-a", "path-in-block-ua-b"}
+	for _, tc := range []struct {
+		name    string
+		counted bool
+		guards  runjson.JudgmentResult
+		verdict runjson.VerdictValue
+		want    []runjson.ID
+	}{
+		{"counted", true, "holds", "PASS", append(slices.Clone(kept), "pass-ua-a", "pass-ua-b")},
+		{"no counts", false, "void", "INVALID", append(slices.Clone(kept), "path-kamailio-guards", "pass-ua-a", "pass-ua-b")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, r := m21Run(t)
+			r.Files = append(r.Files, runjson.File{ID: "g2-controlterms", Kind: "api-snapshot", Path: "g2/controlterms-at-call.json",
+				SHA256: runjson.SHA256(strings.Repeat("ab", 32)), Bytes: 1})
+			r.G2 = &runjson.G2{WitnessSource: "kamailio",
+				ExecutorImage: runjson.PodImage{Ref: "localhost/dra-voip/voip-kamailio-executor:8af70056399c", Digest: runjson.ImageID("sha256:" + strings.Repeat("7", 64))},
+				UAListSHA256:  runjson.SHA256(strings.Repeat("cd", 32)), SetAuthority: "g2-setauthorities", ControlTerm: "g2-controlterms"}
+			guards := runjson.Judgment{ID: "path-kamailio-guards", Kind: "path", Result: tc.guards}
+			if tc.counted {
+				r.G2.GuardLines, r.G2.Replies403 = map[string]int64{"G2-EVIDENCE-SOURCE": 0, "G2-SHARED-ADDRESS": 0, "G2-UNLISTED-DESTINATION": 0}, new(int64(0))
+			} else {
+				guards.Reasons = []runjson.Reason{"observation-requirement/path-kamailio-guards: no G2-READY line"}
+				guards.EvidenceFrom, guards.EvidenceTo = &r.Start, &r.End
+			}
+			r.Judgments = append(r.Judgments, guards)
+			m, err := M21(dir, filepath.Join(dir, "call"), r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ids []runjson.ID
+			for _, j := range m.Judgments {
+				ids = append(ids, j.ID)
+			}
+			if !slices.Equal(ids, tc.want) || m.Verdict.Value != tc.verdict || m.G2 != r.G2 {
+				t.Errorf("judgments %v, verdict %+v, g2 %+v; want %v, %s, M01's g2", ids, m.Verdict, m.G2, tc.want, tc.verdict)
+			}
+			if err := m.Validate(); err != nil {
+				t.Errorf("M21's run: %v", err)
+			}
+		})
+	}
+}
+
 func TestM21Errors(t *testing.T) {
 	dir, r := m21Run(t)
 	r.CaseID = "M20"

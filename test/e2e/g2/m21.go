@@ -50,7 +50,8 @@ var m21Kept = []runjson.ID{"path-offered", "path-relay-log", "path-in-block-ua-a
 // in call, made from the path run in dir: r with case ID M21, no variant,
 // m21-seeded, m21-allocated and m21-set-authority, which judge the seed's
 // inventory and the cluster's allocation, and the judgments of m21Kept and
-// G0's oracle, with the verdict mediag2.Derived gives. Its seed controls
+// G0's oracle, with the verdict mediag2.Derived gives. When r's G2 record
+// has no counts, M21 keeps r's path-kamailio-guards too. Its seed controls
 // the inventory once m21-seeded holds. A run that did not start keeps r's
 // verdict.
 func M21(dir, call string, r runjson.Run) (runjson.Run, error) {
@@ -138,7 +139,12 @@ func M21(dir, call string, r runjson.Run) (runjson.Run, error) {
 		missed = registered(re, b, sas.Items)
 	}
 	m.Judgments = append(m.Judgments, judgment("m21-set-authority", missed, unknown, "g2-setauthorities", "g2-relayepochs", "g2-endpointownerships"))
-	for _, id := range m21Kept {
+	kept := m21Kept
+	// M01's G2 record without counts stands only with its void guards.
+	if g := r.G2; g != nil && g.GuardLines == nil && g.Replies403 == nil {
+		kept = append(slices.Clone(m21Kept), "path-kamailio-guards")
+	}
+	for _, id := range kept {
 		i := slices.IndexFunc(r.Judgments, func(j runjson.Judgment) bool { return j.ID == id })
 		if i < 0 {
 			return m, fmt.Errorf("run %s has no judgment %s", r.RunID, id)

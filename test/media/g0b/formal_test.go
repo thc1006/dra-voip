@@ -255,8 +255,16 @@ func TestJudgeFormalG2(t *testing.T) {
 	}
 	rec := &runjson.G2{WitnessSource: "kamailio",
 		ExecutorImage: runjson.PodImage{Ref: "localhost/dra-voip/voip-kamailio-executor:1", Digest: runjson.ImageID("sha256:" + strings.Repeat("7", 64))},
-		UAListSHA256:  r.Files[0].SHA256, GuardLines: map[string]int64{"G2-EVIDENCE-SOURCE": 0, "G2-SHARED-ADDRESS": 0, "G2-UNLISTED-DESTINATION": 0},
-		SetAuthority: "g2-setauthorities", ControlTerm: "g2-controlterms"}
+		UAListSHA256:  r.Files[0].SHA256, SetAuthority: "g2-setauthorities", ControlTerm: "g2-controlterms"}
+	// Without a countable Kamailio log the record has no counts, the
+	// guards' judgment is void and the run INVALID.
+	uncounted := *rec
+	guards := runjson.Judgment{ID: "path-kamailio-guards", Kind: "path", Result: "void",
+		Reasons: []runjson.Reason{"observation-requirement/path-kamailio-guards: no G2-READY line"}}
+	if j, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained, guards}, files, &uncounted); err != nil || j.Verdict.Value != "INVALID" || j.G2 == nil {
+		t.Errorf("JudgeFormal() with void guards = verdict %+v, g2 %+v, %v; want INVALID with g2", j.Verdict, j.G2, err)
+	}
+	rec.GuardLines, rec.Replies403 = map[string]int64{"G2-EVIDENCE-SOURCE": 0, "G2-SHARED-ADDRESS": 0, "G2-UNLISTED-DESTINATION": 0}, new(int64(0))
 	if _, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained}, files, rec); err != nil {
 		t.Fatal(err)
 	}
