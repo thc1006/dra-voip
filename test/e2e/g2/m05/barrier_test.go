@@ -25,7 +25,7 @@ import (
 // delete and the deletion RTPengine schedules, a list, c5's drop 30 s
 // later, the gate's last list, the drain's end, and RTPengine's shutdown
 // after it; and drops of c1, and of c5 in or after the last list's
-// microsecond, and a query.
+// microsecond, and a query; and a drop and a list in adjacent seconds.
 const (
 	c5Delete    = `[1797839151.310034] INFO: [m05c5-a]: [control] Received command 'delete' from 127.0.0.1:57944`
 	c5Scheduled = `[1797839151.310272] INFO: [m05c5-a]: [core] Scheduling deletion of entire call in 30 seconds`
@@ -39,6 +39,8 @@ const (
 	lateStats   = `[1797839182.756368] INFO: [m05c5-a]: [core] Final packet stats:`
 	sameStats   = `[1797839182.756367] INFO: [m05c5-a]: [core] Final packet stats:`
 	query       = `[1797839182.900000] INFO: [m05c1-a]: [control] Received command 'query' from 127.0.0.1:57944`
+	edgeStats   = `[1797839181.700281] INFO: [m05c5-a]: [core] Final packet stats:`
+	edgeList    = `[1797839182.023392] INFO: [control] Received command 'list' from 127.0.0.1:57944`
 )
 
 func TestM05C5Dropped(t *testing.T) {
@@ -49,6 +51,7 @@ func TestM05C5Dropped(t *testing.T) {
 	}{
 		{"dropped before the last list", []string{c5Delete, c5Scheduled, c5Stats, c5Tag, lastList, drained, shutdown}, ""},
 		{"dropped between two lists", []string{c5Delete, c5Scheduled, earlyList, c5Stats, lastList, drained}, ""},
+		{"dropped in the second before the last list", []string{c5Delete, c5Scheduled, edgeStats, edgeList, drained}, ""},
 		{"dropped after the last list", []string{c5Delete, c5Scheduled, lastList, lateStats, drained}, "not before the gate's last list"},
 		{"dropped in the last list's microsecond", []string{c5Delete, c5Scheduled, lastList, sameStats, drained}, "not before the gate's last list"},
 		{"dropped after the last list, before a query", []string{c5Delete, c5Scheduled, lastList, lateStats, query, drained}, "not before the gate's last list"},
