@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -32,6 +33,15 @@ import (
 // incarnation: without boot, as after a restart, or with a token that is
 // not boot's, as one written as Kamailio restarted.
 func (e *Executor) incarnation(ctx context.Context) (string, error) {
+	inc, err := e.readIncarnation(ctx)
+	e.readInc, e.readErr = inc, err
+	if err != nil && e.ctlDown.IsZero() {
+		e.ctlDown = time.Now()
+	}
+	return inc, err
+}
+
+func (e *Executor) readIncarnation(ctx context.Context) (string, error) {
 	tok, opened, err := e.get(ctx, "tok", "token")
 	if err != nil {
 		return "", err
@@ -51,14 +61,15 @@ func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 	if err := e.setGate(ctx, 0); err != nil {
 		// Kamailio starts closed, but the ControlTerm may say the last
 		// incarnation's Open. Only a ctl that answered the incarnation
-		// read gets here; one that answers nothing leaves the status.
+		// read gets here; markUnknown judges one that answers nothing.
 		reason := "Kamailio started a new incarnation and auth_ready 0 is not confirmed"
 		if reason == e.admission {
+			e.closed = true
 			return err
 		}
 		werr := e.writeAdmission(ctx, "ClosedUnconfirmed", reason)
 		if werr == nil {
-			e.admission = reason
+			e.admission, e.closed = reason, true
 		}
 		return errors.Join(err, werr)
 	}
@@ -67,7 +78,7 @@ func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 	if err := e.writeAdmission(ctx, "Closed", reason); err != nil {
 		return err
 	}
-	e.admission, e.warned = reason, ""
+	e.admission, e.warned, e.closed = reason, "", true
 	r.Incarnation, r.Closed, r.Counted = inc, true, nil
 	for id, a := range r.Sets {
 		a.Pending = true

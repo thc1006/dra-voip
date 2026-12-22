@@ -101,6 +101,7 @@ func (e *Executor) closeAdmission(ctx context.Context, cause error, event, close
 	}
 	err := errors.Join(cause, gateErr)
 	if reason == e.warned {
+		e.closed = true
 		return err
 	}
 	if reason != e.admission {
@@ -109,6 +110,7 @@ func (e *Executor) closeAdmission(ctx context.Context, cause error, event, close
 		}
 		e.admission = reason
 	}
+	e.closed = true
 	if werr := e.kube.Warn(ctx, event, reason+": "+err.Error()); werr != nil {
 		return errors.Join(err, werr)
 	}
@@ -131,6 +133,7 @@ func (e *Executor) writeAdmission(ctx context.Context, admission, reason string)
 // setGate sets auth_ready to v and reads it back: Kamailio answers initial
 // INVITEs with 503 unless it is 1.
 func (e *Executor) setGate(ctx context.Context, v int32) error {
+	e.closed = false
 	if _, err := e.ctl.Call(ctx, "pv.shvSet", "auth_ready", "int", int(v)); err != nil {
 		return err
 	}
