@@ -213,18 +213,25 @@ func (a Access) delta(name string) int64 {
 }
 
 // M18 judges the run of M18 in dir, which test/e2e/g2/m18.sh drives, by
-// its variant, the directory's name: keys, or worker.
+// its variant, the directory's name: keys, bridge, or worker.
 func M18(dir string) ([]g1.Observation, error) {
 	a, err := readAccess(dir)
 	if err != nil {
 		return nil, err
 	}
-	if filepath.Base(dir) == "keys" {
+	switch filepath.Base(dir) {
+	case "keys":
 		k, err := readKeys(dir)
 		if err != nil {
 			return nil, err
 		}
 		return []g1.Observation{AccessSetup(a), KeysRefused(k)}, nil
+	case "bridge":
+		b, err := readBridge(dir, a)
+		if err != nil {
+			return nil, err
+		}
+		return []g1.Observation{AccessSetup(a), BridgeSpoof(b)}, nil
 	}
 	if a.Connects, err = readConnects(dir); err != nil {
 		return nil, err

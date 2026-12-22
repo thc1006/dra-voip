@@ -17,11 +17,19 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"encoding/binary"
+	"fmt"
 	"maps"
 	"net/netip"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/gopacket/gopacket/pcapgo"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -103,6 +111,122 @@ func TestBridgeSpoof(t *testing.T) {
 		}
 		if tc.want == "fail" && len(o.Reasons) != 1 {
 			t.Errorf("%s: reasons %q, want one", tc.name, o.Reasons)
+		}
+	}
+}
+
+// tapPCAP returns a capture on worker-a's tap of udps.
+func tapPCAP(t *testing.T, udps []capture.UDP) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := pcapgo.NewWriter(&b)
+	if err := w.WriteFileHeader(65535, layers.LinkTypeEthernet); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range udps {
+		ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: u.Src.Addr().AsSlice(), DstIP: u.Dst.Addr().AsSlice()}
+		udp := &layers.UDP{SrcPort: layers.UDPPort(u.Src.Port()), DstPort: layers.UDPPort(u.Dst.Port())}
+		buf := gopacket.NewSerializeBuffer()
+		eth := &layers.Ethernet{SrcMAC: make([]byte, 6), DstMAC: make([]byte, 6), EthernetType: layers.EthernetTypeIPv4}
+		err := udp.SetNetworkLayerForChecksum(ip)
+		if err == nil {
+			err = gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, eth, ip, udp, gopacket.Payload(u.Payload))
+		}
+		ci := gopacket.CaptureInfo{Timestamp: u.At, CaptureLength: len(buf.Bytes()), Length: len(buf.Bytes())}
+		if err == nil {
+			err = w.WritePacket(ci, buf.Bytes())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b.Bytes()
+}
+
+// bridgeListing returns table bridge dravoip_lab as nft -j lists it, with
+// handle table, and the spoof rule of ua-1's tap with handle rule and
+// its counter at packets.
+func bridgeListing(table, rule uint64, packets int64) map[string]any {
+	return map[string]any{"nftables": []any{
+		map[string]any{"metainfo": map[string]any{"json_schema_version": 1}},
+		map[string]any{"table": map[string]any{"family": "bridge", "name": "dravoip_lab", "handle": table}},
+		map[string]any{"rule": map[string]any{"family": "bridge", "table": "dravoip_lab", "chain": "spoof", "handle": rule - 1, "comment": "dravoip:probe",
+			"expr": []any{map[string]any{"counter": map[string]any{"packets": 99, "bytes": 0}}}}},
+		map[string]any{"rule": map[string]any{"family": "bridge", "table": "dravoip_lab", "chain": "spoof", "handle": rule, "comment": "dravoip:spoof-lm-ua-1",
+			"expr": []any{map[string]any{"match": map[string]any{"op": "==", "left": map[string]any{"meta": map[string]any{"key": "iifname"}}, "right": "lm-ua-1"}},
+				map[string]any{"counter": map[string]any{"packets": packets, "bytes": 0}}, map[string]any{"drop": nil}}}},
+	}}
+}
+
+// bridgeFiles returns the files a bridge run of b leaves, with the spoof
+// rule's counter at 5 before.
+func bridgeFiles(t *testing.T, b Bridge) map[string]any {
+	files := accessFiles(b.Access)
+	for _, f := range []string{"ping-control.txt", "ping-foreign.txt", "echo.txt", "connect-root.txt", "connect-nobody.txt", "connect-port-forward.txt"} {
+		delete(files, f)
+	}
+	files["relay-1-block.json"] = map[string]any{"device": "b1", "worker": b.Worker, "gateIP": b.GateAddr.Addr().String(), "gatePort": b.GateAddr.Port()}
+	sent := func(n int) string {
+		var s strings.Builder
+		for i := range n {
+			fmt.Fprintf(&s, "sent %d %d %d\n", i, i*160, 1797000000000000000+i*20000000)
+		}
+		return s.String()
+	}
+	files["injector-forge.txt"], files["injector-foreign.txt"] = sent(b.Forged), sent(b.Foreign)
+	files["bridge-before.json"] = bridgeListing(3, 5, 5)
+	files["bridge-after.json"] = bridgeListing(3, 5, 5+b.Spoofed)
+	if b.Captured {
+		files["lm-worker-a.pcap"] = string(tapPCAP(t, b.Tap))
+	}
+	return files
+}
+
+func TestM18Bridge(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Bridge)
+		want   runjson.JudgmentResult
+	}{
+		{"as it should", func(*Bridge) {}, "holds"},
+		{"no capture", func(b *Bridge) { b.Captured, b.Tap = false, nil }, "holds"},
+		{"a forged packet on the tap", func(b *Bridge) { b.Tap = append(b.Tap, forgedPacket()) }, "fail"},
+		{"one forged packet not dropped", func(b *Bridge) { b.Spoofed = 9 }, "fail"},
+		{"no control sent", func(b *Bridge) { b.Foreign = 0 }, "void"},
+		{"a capture without the control", func(b *Bridge) { b.Tap = nil }, "void"},
+	} {
+		b := bridgeRun()
+		tc.change(&b)
+		obs, err := M18(variantDir(t, "bridge", bridgeFiles(t, b)))
+		if err != nil {
+			t.Fatalf("%s: M18() = %v", tc.name, err)
+		}
+		var got []string
+		for _, o := range obs {
+			got = append(got, o.Kind+" "+string(o.Result))
+		}
+		if want := []string{"m18-precondition holds", "m18-bridge-spoof " + string(tc.want)}; !slices.Equal(got, want) {
+			t.Errorf("%s: M18() = %v %v, want %v", tc.name, got, obs, want)
+		}
+	}
+}
+
+func TestM18BridgeReloaded(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		table, rule uint64
+	}{
+		{"the table made again", 7, 5},
+		{"the rule added again", 3, 9},
+	} {
+		files := bridgeFiles(t, bridgeRun())
+		files["bridge-after.json"] = bridgeListing(tc.table, tc.rule, 2)
+		obs, err := M18(variantDir(t, "bridge", files))
+		if err != nil {
+			t.Fatalf("%s: M18() = %v", tc.name, err)
+		}
+		if o := obs[len(obs)-1]; o.Kind != "m18-bridge-spoof" || o.Result != "void" {
+			t.Errorf("%s: got %s %s %q, want m18-bridge-spoof void", tc.name, o.Kind, o.Result, o.Reasons)
 		}
 	}
 }

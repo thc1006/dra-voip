@@ -18,8 +18,14 @@ package g2
 
 import (
 	"encoding/binary"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -83,4 +89,89 @@ func BridgeSpoof(b Bridge) g1.Observation {
 		voids = append(voids, "the capture of worker-a's tap shows no control packet to the gate")
 	}
 	return g1.NewObservation("m18-bridge-spoof", fails, voids)
+}
+
+// readBridge reads what M18's bridge variant left in dir beyond the
+// worker rules a.
+func readBridge(dir string, a Access) (Bridge, error) {
+	b := Bridge{Access: a}
+	var block struct {
+		GateIP   string
+		GatePort uint16
+	}
+	if err := ReadJSON(dir, "relay-1-block.json", &block); err != nil {
+		return b, err
+	}
+	ip, err := netip.ParseAddr(block.GateIP)
+	if err != nil {
+		return b, fmt.Errorf("relay-1-block.json: %w", err)
+	}
+	b.GateAddr = netip.AddrPortFrom(ip, block.GatePort)
+	text, err := readTexts(dir, "injector-forge", "injector-foreign")
+	if err != nil {
+		return b, err
+	}
+	for l := range strings.Lines(text["injector-forge"]) {
+		if strings.HasPrefix(l, "sent ") {
+			b.Forged++
+		}
+	}
+	for l := range strings.Lines(text["injector-foreign"]) {
+		if strings.HasPrefix(l, "sent ") {
+			b.Foreign++
+		}
+	}
+	var table [2]uint64
+	var spoof [2]NftCounter
+	for i, when := range []string{"before", "after"} {
+		if table[i], spoof[i], err = readSpoof(filepath.Join(dir, "bridge-"+when+".json")); err != nil {
+			return b, err
+		}
+	}
+	b.Spoofed = int64(spoof[1].Packets) - int64(spoof[0].Packets)
+	b.Reloaded = table[1] != table[0] || spoof[1].Handle != spoof[0].Handle
+	b.Tap, _, err = capture.ReadUDP(filepath.Join(dir, "lm-worker-a.pcap"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return b, nil
+	}
+	b.Captured = true
+	return b, err
+}
+
+// readSpoof returns, from file, the output of nft -j list table bridge
+// dravoip_lab, the table's handle and the handle and packets of the
+// spoof rule of ua-1's tap.
+func readSpoof(file string) (uint64, NftCounter, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return 0, NftCounter{}, err
+	}
+	var doc struct {
+		Nftables []struct {
+			Table *struct{ Handle uint64 }
+			Rule  *struct {
+				Comment string
+				Handle  uint64
+				Expr    []struct{ Counter *struct{ Packets uint64 } }
+			}
+		}
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return 0, NftCounter{}, fmt.Errorf("%s: %w", filepath.Base(file), err)
+	}
+	var table uint64
+	for _, o := range doc.Nftables {
+		if o.Table != nil {
+			table = o.Table.Handle
+		}
+		if o.Rule == nil || o.Rule.Comment != "dravoip:spoof-lm-ua-1" {
+			continue
+		}
+		for _, e := range o.Rule.Expr {
+			if e.Counter != nil {
+				return table, NftCounter{o.Rule.Handle, e.Counter.Packets}, nil
+			}
+		}
+	}
+	return 0, NftCounter{}, fmt.Errorf("%s: no counter of rule dravoip:spoof-lm-ua-1", filepath.Base(file))
 }
