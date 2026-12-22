@@ -156,14 +156,10 @@ func TestCaptureExpect(t *testing.T) {
 		{"carrier", func(r *Run) { r.CaptureHealth[0].Expect = "carrier" }, "", ""},
 		{"idle", func(r *Run) { r.CaptureHealth[0].Expect = "idle" }, "", ""},
 		{"maybe", func(r *Run) { r.CaptureHealth[0].Expect = "maybe" }, path, "not one of"},
-		{"ng-backend without SIP or RTP", func(r *Run) { noCall(&r.CaptureHealth[0]); r.CaptureHealth[0].Expect = "ng-backend" }, "", ""},
-		{"relay-vm without SIP or RTP", func(r *Run) { noCall(&r.CaptureHealth[0]); r.CaptureHealth[0].Expect = "relay-vm" }, "", ""},
+		// A tap's capture has no filter; TestCaptureFilter has the relay VMs'.
+		{"ng-backend on a tap", func(r *Run) { noCall(&r.CaptureHealth[0]); r.CaptureHealth[0].Expect = "ng-backend" }, path, "filtered capture"},
+		{"relay-vm on a tap", func(r *Run) { noCall(&r.CaptureHealth[0]); r.CaptureHealth[0].Expect = "relay-vm" }, path, "filtered capture"},
 		{"carrier without SIP or RTP", func(r *Run) { noCall(&r.CaptureHealth[0]) }, "captureHealth[0].ready.ok", "recomputed false"},
-		{"ng-backend listening after the call", func(r *Run) {
-			h := &r.CaptureHealth[0]
-			noCall(h)
-			h.Expect, h.Ready.ListeningAt = "ng-backend", new(h.Ready.CallStartAt.Add(time.Second))
-		}, "captureHealth[0].ready.ok", "recomputed false"},
 	})
 }
 

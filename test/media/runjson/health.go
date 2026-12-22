@@ -58,6 +58,10 @@ func (c *checker) health(p string, cp Capture, h CaptureHealth) {
 			c.add(join(p, "ready.connectAt"), "is after stop.intervalEnd")
 		}
 	}
+	// readyOK trusts these without a call; captures checks the filter.
+	if (h.Expect == "ng-backend" || h.Expect == "relay-vm") && cp.Filter == "" {
+		c.add(join(p, "expect"), "is %s, but only a relay VM's filtered capture expects it", h.Expect)
+	}
 	for _, f := range []struct {
 		name    string
 		ok, got bool

@@ -1128,6 +1128,14 @@ func TestCaptureFilter(t *testing.T) {
 			"captures[0].filter", "only a G0b capture of the NG backend"},
 		{"G0b lo filter expecting another", func(r *Run) { backend(r); r.CaptureHealth[0].Expect = "" }, "captures[0].filter", "only a G0b capture of the NG backend"},
 		{"G0b relay VM filter of any", relayVM, "", ""},
+		{"G0b NG backend without SIP or RTP", func(r *Run) { backend(r); noCall(&r.CaptureHealth[0]) }, "", ""},
+		{"G0b relay VM without SIP or RTP", func(r *Run) { relayVM(r); noCall(&r.CaptureHealth[0]) }, "", ""},
+		{"G0b NG backend listening after the call", func(r *Run) {
+			backend(r)
+			h := &r.CaptureHealth[0]
+			noCall(h)
+			h.Ready.ListeningAt = new(h.Ready.CallStartAt.Add(time.Second))
+		}, "captureHealth[0].ready.ok", "recomputed false"},
 		{"G0b any filter expecting ng-backend", func(r *Run) { relayVM(r); r.CaptureHealth[0].Expect = "ng-backend" }, "captures[0].filter", "only a G0b capture of the NG backend"},
 		{"G0b lo filter expecting relay-vm", func(r *Run) { backend(r); r.CaptureHealth[0].Expect = "relay-vm" }, "captures[0].filter", "only a G0b capture of the NG backend"},
 		{"G0b lab-host any expecting relay-vm", func(r *Run) { relayVM(r); r.Captures[0].Host = r.Build.Kernels[0].Host }, "captures[0].filter", "only a G0b capture of the NG backend"},
