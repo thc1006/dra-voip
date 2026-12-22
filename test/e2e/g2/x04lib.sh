@@ -51,8 +51,9 @@ x04_lists() {
   done
 }
 
-# cap is the limit in seconds of each wait, X04_CAP or 120.
-cap=${X04_CAP:-120}
+# cap is the limit in seconds of each wait, X04_CAP or 120; up lists the
+# calls set up and not yet ended, the last one first.
+cap=${X04_CAP:-120} up=()
 
 # seen FILTER [JQ_ARGS...]: the jq condition FILTER holds for the events
 # dra-voip-node on worker-a logged so far, a list in boottime order.
@@ -82,12 +83,14 @@ guard_holds() { kc get setauthorities -o json | "$STAGE/bin/x04" guard "$2" "$3"
 
 # ua_start NAME VM SCRIPT ARGS... starts sipua NAME on UA VM with sipua's
 # ARGS and, unless SCRIPT is empty, the steps in SCRIPT, whose files name
-# files in NAME's directory. ua_file NAME FILE writes such a file, and
-# ua_done NAME STEP holds once NAME's STEP ended with result ok. The
-# lab's helper that runs sipua on a UA VM is not there yet.
+# files in NAME's directory. ua_file NAME FILE writes such a file,
+# ua_done NAME STEP holds once NAME's STEP ended with result ok, and
+# ua_get DIR copies each UA's directory to DIR/NAME. The lab's helper
+# that runs sipua on a UA VM is not there yet.
 ua_start() { fail "no helper runs sipua on $2 yet"; }
 ua_file() { fail "no helper runs sipua yet"; }
 ua_done() { fail "no helper runs sipua yet"; }
+ua_get() { fail "no helper runs sipua yet"; }
 
 # epoch_of UID prints the epoch of claim UID; device_of NS POD the block
 # of POD's claim; pending NS POD holds while POD waits for a block.
@@ -169,6 +172,7 @@ row_6() {
   ua_start b-caller ua-1 '[{"id": "invite", "action": "invite", "to": "sip:ua-d@10.77.0.24"},
     {"id": "bye", "action": "bye", "file": "bye-b", "timeout": "30m"}]' -ua ua-c -addr 10.77.0.23:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 2
   try_await "$cap" ua_done b-caller invite || fail "call b was not set up within $cap s"
+  up=(b "${up[@]}")
 }
 
 # Row 10: ua-a ends call a.
@@ -200,3 +204,53 @@ row_14() {
 }
 ended() { [[ $(kc get -n "$1" pod "$2" -o jsonpath='{.status.phase}') == Succeeded ]]; }
 gone() { ! kc get -n "$1" pod "$2" -o name >/dev/null 2>&1; }
+
+# Row 15: C's claim gets block 1.
+row_15() {
+  try_await "$cap" took voip-ns2 relay-c || fail "relay-c has no block within $cap s"
+  [[ $(device_of voip-ns2 relay-c) == "$block1" ]] || fail "relay-c did not take block 1, $block1"
+  c_claim=$(claim voip-ns2 relay-c | jq -er .metadata.uid) || fail "relay-c has no claim"
+}
+took() { device_of "$1" "$2" >/dev/null; }
+
+# Row 16: C's Pod is Ready, after its Prepare, AuthorizeStart and
+# ConfirmStart.
+row_16() {
+  kc wait -n voip-ns2 --for=condition=Ready pod/relay-c --timeout="${cap}s" || fail "relay-c is not Ready within $cap s"
+}
+
+# Row 17: C's set is a candidate.
+row_17() {
+  try_await "$cap" candidate "$c_claim" || fail "relay-c's set is not a candidate within $cap s"
+  c_epoch=$(epoch_of "$c_claim") || fail "relay-c has no RelayEpoch"
+}
+
+# Row 18: drain B.
+row_18() { relay_drain voip-ns2 relay-b "${uids[relay-b]}"; }
+
+# Row 19: call c from ua-a to ua-b through C on RTP port 4100, until file
+# bye-c.
+row_19() {
+  guard c "$c_claim" "$c_epoch"
+  ua_start c-callee ua-2 "" -ua ua-b -addr 10.77.0.22:5060 -proxy 10.77.0.10:5060 -rtp 4100 -tone 1
+  ua_start c-caller ua-1 '[{"id": "invite", "action": "invite", "to": "sip:ua-b@10.77.0.22"},
+    {"id": "bye", "action": "bye", "file": "bye-c", "timeout": "30m"}]' -ua ua-a -addr 10.77.0.21:5060 -proxy 10.77.0.10:5060 -rtp 4100 -tone 0
+  try_await "$cap" ua_done c-caller invite || fail "call c was not set up within $cap s"
+  up=(c "${up[@]}")
+}
+
+# Row 20: the calls still up end, c's then b's, the UAs' files come
+# back, and handover.json names block 1, C's claim, call c's Call-ID and
+# A's claim and epoch.
+row_20() {
+  local c call
+  for c in "${up[@]}"; do
+    ua_file "$c-caller" "bye-$c"
+    try_await "$cap" ua_done "$c-caller" bye || fail "call $c did not end within $cap s"
+  done
+  ua_get "$out/ua"
+  call=$(jq -er 'select(.id == "invite") | .callID | strings | select(. != "")' "$out/ua/c-caller/steps.jsonl") || fail "call c has no Call-ID in its steps.jsonl"
+  jq -n --arg block "$block1" --arg new "$c_claim" --arg call "$call" --arg old "$a_claim" --arg epoch "$a_epoch" \
+    '{block: $block, new: $new, call: $call, old: $old, oldEpoch: $epoch}' >"$out/handover.json"
+  end_watches
+}

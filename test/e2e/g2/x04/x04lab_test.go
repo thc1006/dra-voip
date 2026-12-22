@@ -17,6 +17,8 @@ limitations under the License.
 package x04
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -30,14 +32,17 @@ import (
 
 // fakeKubectl answers the reads of the driver's functions on the fake
 // lab; FAKE_FAIL fails the lists, FAKE_PLACED places relay-c, FAKE_WHY
-// says why it is not, FAKE_PHASE is relay-a's RelayEpoch phase and
-// FAKE_POD_PHASE its Pod's.
+// says why it is not, FAKE_PHASE is the RelayEpochs' phase,
+// FAKE_POD_PHASE relay-a's Pod's, and FAKE_NOT_CANDIDATE leaves relay-c's
+// set out.
 const fakeKubectl = `case "$*" in
   *"get resourceclaims,setauthorities -A -o json") [ -z "${FAKE_FAIL:-}" ] || exit 1; echo '{"items": []}' ;;
   *"get pod -n dra-voip-system"*"-o name") echo pod/node-a ;;
-  *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "u-relay-b", "epoch": "eb"}},
-    {"spec": {"claimUID": "u-relay-a", "epoch": "ea"}, "status": {"node": {"phase": "'"${FAKE_PHASE:-Draining}"'"}}}]}' ;;
-  *"pod relay-a -o jsonpath={.metadata.uid}") echo pa ;;
+  *"get relayepochs -o json") for c in a b c; do echo "{\"spec\": {\"claimUID\": \"u-relay-$c\", \"epoch\": \"e$c\"},
+    \"status\": {\"node\": {\"phase\": \"${FAKE_PHASE:-Draining}\"}}}"; done | jq -s '{items: .}' ;;
+  *"get setauthorities -o json") [ -n "${FAKE_NOT_CANDIDATE:-}" ] && echo '{"items": []}' ||
+    echo '{"items": [{"spec": {"claimUID": "u-relay-c", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+  *"-o jsonpath={.metadata.uid}") echo pa ;;
   *"pod relay-a -o jsonpath={.status.phase}") echo "${FAKE_POD_PHASE:-Succeeded}" ;;
   *"auth whoami"*) echo admin ;;
   *"create -f -") cat >>"$LAB_STATE/calls" ;;
@@ -50,8 +55,9 @@ const fakeKubectl = `case "$*" in
 esac`
 
 // driver runs script in bash on the fake lab after sourcing workerdrv.sh
-// and x04lib.sh, with stubs of g2_relay, claim and the UA functions, and
-// a stage whose x04 prints the steps FAKE_STEPS. It returns the fake
+// and x04lib.sh, with stubs of g2_relay, claim (FAKE_C is relay-c's
+// block) and the UA functions (FAKE_CALL is call c's Call-ID), and a
+// stage whose x04 prints the steps FAKE_STEPS. It returns the fake
 // lab's log of calls, OUT_DIR and whether the script succeeded.
 func driver(t *testing.T, script string, env ...string) (calls, out string, ok bool) {
 	t.Helper()
@@ -69,10 +75,23 @@ case $1 in steps) [ "$2" = main ] || exit 2; printf '%s\n' $FAKE_STEPS ;; guard)
 . test/e2e/g2/x04lib.sh
 calls=$LAB_STATE/calls
 g2_relay() { echo "g2_relay $*" >>"$calls"; declare -gA uids; uids[$2]=u-$2; }
-claim() { echo "{\"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"${FAKE_DEVICE:-b-$2}\"}]}}}}"; }
+claim() {
+  local d=${FAKE_DEVICE:-b-$2}
+  [[ $2 != relay-c ]] || d=${FAKE_C:-b-relay-a}
+  if [[ $2 == relay-c && -n ${FAKE_C_LATE:-} && ! -e $LAB_STATE/c-read ]]; then
+    touch "$LAB_STATE/c-read"
+    echo '{}'
+    return
+  fi
+  echo "{\"metadata\": {\"uid\": \"u-$2\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"$d\"}]}}}}"
+}
 ua_start() { printf 'ua_start %s %s %s\nua_args %s\n' "$1" "$2" "$3" "${*:4}" >>"$calls"; }
 ua_done() { echo "ua_done $*" >>"$calls"; }
 ua_file() { echo "ua_file $*" >>"$calls"; }
+ua_get() {
+  mkdir -p "$1/c-caller"
+  printf '%s\n' '{"id": "invite", "callID": "'"${FAKE_CALL-call-c}"'"}' '{"id": "bye"}' >"$1/c-caller/steps.jsonl"
+}
 drv_up
 `+script, "x04", out)
 	cmd.Dir = "../../../.."
@@ -209,4 +228,46 @@ row_13`, "X04_CAP=0")
 	if !ok {
 		t.Error("row 13 did not order two Pods' logs by boottime")
 	}
+}
+
+func TestX04RowsHandover(t *testing.T) {
+	for _, tc := range []struct {
+		name, rows string
+		b          bool
+		env        string
+	}{{"with call b", "row_6; ", true, ""}, {"without", "", false, ""}, {"C allocated late", "", false, "FAKE_C_LATE=1"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, out, ok := driver(t, "steps=(); row_1; row_3; "+tc.rows+"row_15; row_16; row_17; row_18; row_19; row_20", tc.env)
+			handover, _ := os.ReadFile(filepath.Join(out, "handover.json"))
+			want := []string{"wait -n voip-ns2 --for=condition=Ready pod/relay-c", `"name": "relay-b"`, "x04 guard u-relay-c ec",
+				"ua_start c-callee ua-2 \n",
+				"ua_args -ua ua-b -addr 10.77.0.22:5060 -proxy 10.77.0.10:5060 -rtp 4100 -tone 1\n", "ua_start c-caller ua-1 [",
+				"ua_args -ua ua-a -addr 10.77.0.21:5060 -proxy 10.77.0.10:5060 -rtp 4100 -tone 0\n", "ua_done c-caller invite", "ua_file c-caller bye-c", "ua_done c-caller bye"}
+			if tc.b {
+				want = append(want, "ua_file b-caller bye-b", "ua_done b-caller bye")
+			}
+			wantHandover := `{"block":"b-relay-a","new":"u-relay-c","call":"call-c","old":"u-relay-a","oldEpoch":"ea"}`
+			if !ok || !labfake.InOrder(calls, want) || strings.Contains(calls, "ua_file b-caller") != tc.b || compact(t, handover) != wantHandover {
+				t.Errorf("rows 15 to 20: ok %t, handover.json %s, calls\n%s\nwant in order %q and %s", ok, handover, calls, want, wantHandover)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, env string }{{"C on block 2", "FAKE_C=b-relay-b"}, {"C not a candidate", "FAKE_NOT_CANDIDATE=1"}, {"no Call-ID", "FAKE_CALL="}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if calls, out, ok := driver(t, "steps=(); row_1; row_3; row_15; row_16; row_17; row_19; row_20", tc.env, "X04_CAP=0"); ok {
+				h, _ := os.ReadFile(filepath.Join(out, "handover.json"))
+				t.Errorf("rows 15 to 20 succeeded, handover.json %s, calls\n%s", h, calls)
+			}
+		})
+	}
+}
+
+// compact returns b's JSON without spaces, or "" if it is not JSON.
+func compact(t *testing.T, b []byte) string {
+	t.Helper()
+	var c bytes.Buffer
+	if json.Compact(&c, b) != nil {
+		return ""
+	}
+	return c.String()
 }
