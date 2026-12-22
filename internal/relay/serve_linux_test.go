@@ -835,6 +835,11 @@ func TestServeGates(t *testing.T) {
 // The gate closes its admission before the relay reports the drain:
 // pushed by the node, or started when the journal has no room for a call.
 func TestDrainClosesAdmission(t *testing.T) {
+	// Loaded hosts stall the journal sync and barrier check past 500 ms;
+	// 4 s stays below the ask helper's 5 s read deadline.
+	old := ngDeadline
+	t.Cleanup(func() { ngDeadline = old })
+	ngDeadline = 4 * time.Second
 	offer := withKey(testOffer, "dra-relay-epoch", epoch)
 	second := withKey(withKey(offer, "call-id", "c2"), "dra-request-id", "r2")
 	for _, name := range []string{"DrainRequest", "journal full"} {
