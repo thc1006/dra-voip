@@ -57,13 +57,14 @@ func TestCaptureStoppedOnExit(t *testing.T) {
 trap drv_exit EXIT
 worker=w runtime=echo
 capture c.txt lo -A udp
+cp "$out/c.txt.pid" "$out/tcpdump.pid"
 fail "an early way out"`
 	cmd := exec.Command("bash", "-c", script, "capture", repo, out)
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 	if b, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(b), "an early way out") {
 		t.Fatalf("driver = %v, want the fail:\n%s", err, b)
 	}
-	b, err := os.ReadFile(filepath.Join(out, "c.txt.pid"))
+	b, err := os.ReadFile(filepath.Join(out, "tcpdump.pid"))
 	if err != nil {
 		t.Fatal(err)
 	}
