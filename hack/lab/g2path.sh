@@ -36,9 +36,10 @@
 # bin/ with manifests, nftrules and path. Kamailio's image is the lab
 # build's. With bin/g0run in STAGE, g0run lab m01 -g2 places the call, as
 # a G0b smoke run, in place of path lab-call, or with G0RUN_VARIANT lab
-# variant with its words, as that item's run. OUT gets what path judge
-# reads, the other relay's journal as ng-RELAY.journal, Kamailio's Pod
-# after the call, verdict.txt and run.json. Once it holds the lock the lab
+# variant with its words and -seed with the blocks' seed, as that item's
+# run. OUT gets what path judge reads, the other relay's journal as
+# ng-RELAY.journal, Kamailio's Pod after the call, verdict.txt and
+# run.json. Once it holds the lock the lab
 # is marked to revert, as it will hold the chart; at its end QUIET goes if
 # this run set it. DEMO_SEED must be a positive integer.
 # Exit status: 0 when the run passed (after M20's stop-relay: the call
@@ -171,7 +172,7 @@ if [[ -x $stage/bin/g0run ]]; then
   # analysis; path judge reads its UAs' outputs as the call's.
   k get relayepochs -o json >"$out/relayepochs.json"
   how=(m01)
-  [[ -z ${G0RUN_VARIANT:-} ]] || read -ra how <<<"variant $G0RUN_VARIANT"
+  [[ -z ${G0RUN_VARIANT:-} ]] || read -ra how <<<"variant $G0RUN_VARIANT -seed $seed"
   "$stage/bin/g0run" lab "${how[@]}" -state "$state" -out "$out/m01" -lock-fd 9 -g2 "$out" -g2-mark "g2path-$seed" >"$out/g0run.txt" 2>&1 || call_rc=$?
   ln -s m01 "$out/call"
   log "g0run lab ${how[0]}: exit $call_rc"

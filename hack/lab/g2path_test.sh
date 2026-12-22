@@ -284,7 +284,7 @@ grep -q '"kind": "RelayDrain"' "$T/created" || fail "port-block: no RelayDrain"
 [[ $(cat "$T/judge.args") == "judge $T/block" ]] || fail "port-block: path $(cat "$T/judge.args")"
 rm "$T/stage/bin/g0run"
 for w in "m01 -state $T/state -out $T/m01/m01 -lock-fd 9 -g2 $T/m01 -g2-mark g2path-11" \
-  "variant -case M01 -purpose formal -state $T/state -out $T/variant/m01 -lock-fd 9 -g2 $T/variant -g2-mark g2path-12"; do
+  "variant -case M01 -purpose formal -seed 12 -state $T/state -out $T/variant/m01 -lock-fd 9 -g2 $T/variant -g2-mark g2path-12"; do
   grep -qxF "lab $w" "$T/g0run.args" || fail "g0run lab $w: not in $(cat "$T/g0run.args")"
 done
 
