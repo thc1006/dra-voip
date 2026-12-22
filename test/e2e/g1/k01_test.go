@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -161,19 +162,20 @@ func (k *caseRun) untainted(items []resourceapi.ResourceSlice) bool {
 
 // ready applies the EndpointOwnerships and returns how long after the
 // apply each worker published one device without a taint; ok is false
-// after 120 s. A watch started before the apply sees the publish, so the
-// run time of a poll's kubectl does not count.
-func (k *caseRun) ready() (took time.Duration, ok bool) {
+// after 120 s, and err is set when the watch cannot time the publish or
+// the apply fails. A watch started before the apply sees the publish, so
+// the run time of a poll's kubectl does not count.
+func (k *caseRun) ready() (took time.Duration, ok bool, err error) {
 	cmd := exec.Command("kubectl", "--kubeconfig", filepath.Join(k.c.Dir, "kubeconfig"), "get", "--raw",
 		"/apis/resource.k8s.io/v1/resourceslices?watch=true&allowWatchBookmarks=true&sendInitialEvents=true&resourceVersionMatch=NotOlderThan")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		k.t.Fatal(err)
+		return 0, false, err
 	}
 	if err := cmd.Start(); err != nil {
-		k.t.Fatal(err)
+		return 0, false, err
 	}
 	listed, at := make(chan struct{}), make(chan time.Time, 1)
 	defer func() {
@@ -182,6 +184,8 @@ func (k *caseRun) ready() (took time.Duration, ok bool) {
 		}
 		_ = cmd.Wait()
 	}()
+	// status is an ERROR event's message, set before at is closed.
+	var status string
 	go func() {
 		defer close(at)
 		items := map[string]resourceapi.ResourceSlice{}
@@ -189,21 +193,31 @@ func (k *caseRun) ready() (took time.Duration, ok bool) {
 		for {
 			var e struct {
 				Type   string
-				Object resourceapi.ResourceSlice
+				Object json.RawMessage
 			}
 			if d.Decode(&e) != nil {
+				return
+			}
+			if e.Type == "ERROR" {
+				var st metav1.Status
+				_ = json.Unmarshal(e.Object, &st)
+				status = st.Message
+				return
+			}
+			var s resourceapi.ResourceSlice
+			if json.Unmarshal(e.Object, &s) != nil {
 				return
 			}
 			switch e.Type {
 			case "BOOKMARK":
 				// The server marks the end of the slices it had, once.
-				if e.Object.Annotations[metav1.InitialEventsAnnotationKey] == "true" {
+				if s.Annotations[metav1.InitialEventsAnnotationKey] == "true" {
 					close(listed)
 				}
 			case "DELETED":
-				delete(items, e.Object.Name)
+				delete(items, s.Name)
 			default:
-				items[e.Object.Name] = e.Object
+				items[s.Name] = s
 			}
 			if k.untainted(slices.Collect(maps.Values(items))) {
 				at <- time.Now()
@@ -211,29 +225,34 @@ func (k *caseRun) ready() (took time.Duration, ok bool) {
 			}
 		}
 	}()
-	ended := func() {
+	// ended stops kubectl, which may still run after a bad event.
+	ended := func() error {
+		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		k.t.Fatalf("the watch of ResourceSlices ended: %s", stderr.Bytes())
+		return fmt.Errorf("the watch of ResourceSlices ended: %s%s", status, stderr.Bytes())
 	}
 	select {
 	case <-listed:
-	case <-at:
-		ended()
+	case _, sent := <-at:
+		if sent {
+			return 0, false, errors.New("each worker published its device before the apply")
+		}
+		return 0, false, ended()
 	case <-time.After(30 * time.Second):
-		k.t.Fatal("the watch of ResourceSlices listed nothing in 30 s")
+		return 0, false, errors.New("the watch of ResourceSlices listed nothing in 30 s")
 	}
 	if _, err := k.c.Kubectl("apply", "-f", k.c.Manifests); err != nil {
-		k.t.Fatal(err)
+		return 0, false, err
 	}
 	start := time.Now()
 	select {
 	case t, sent := <-at:
 		if !sent {
-			ended()
+			return 0, false, ended()
 		}
-		return t.Sub(start), true
+		return t.Sub(start), true, nil
 	case <-time.After(120 * time.Second):
-		return 0, false
+		return 0, false, nil
 	}
 }
 
@@ -254,17 +273,17 @@ func (k *caseRun) inventory() {
 //
 //	go test ./test/e2e/g1 -tags e2e -count=1 -run TestReadyEndsAtPublish
 func TestReadyEndsAtPublish(t *testing.T) {
-	dir := t.TempDir()
-	// The watch lists worker2's tainted device. The apply takes 3 s; 2 s
-	// later both workers publish a device without a taint, worker's in a
-	// slice that replaced another. A bookmark comes between. A poll takes
-	// 8 s.
+	// The watch lists worker2's tainted device, with a bookmark that does
+	// not end the list. The apply takes 3 s; 2 s later both workers
+	// publish a device without a taint, worker's in a slice that replaced
+	// another. A bookmark comes between. A poll takes 8 s.
 	kubectl := `#!/bin/sh
 cd "$(dirname "$0")"
 slice() { echo '{"type":"'$1'","object":{"metadata":{"name":"'$2'"},"spec":{"driver":"dra.voip","nodeName":"'${2%-b}'","devices":[{"name":"d"'$3'}]}}}'; }
 case "$*" in
 *" get --raw "*)
 	slice ADDED worker2 ',"taints":[{"key":"k","effect":"NoSchedule"}]'
+	echo '{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"8"}}}'
 	sleep 0.5
 	touch listed
 	echo '{"type":"BOOKMARK","object":{"metadata":{"annotations":{"k8s.io/initial-events-end":"true"}}}}'
@@ -281,29 +300,83 @@ case "$*" in
 *" get "*) sleep 8; echo '{"items":[{"spec":{"driver":"dra.voip","nodeName":"worker","devices":[{"name":"d"}]}},{"spec":{"driver":"dra.voip","nodeName":"worker2","devices":[{"name":"d"}]}}]}' ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(kubectl), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	k := &caseRun{t: t, c: &kind.Cluster{Root: dir, Dir: dir, Workers: []string{"worker", "worker2"}, Manifests: "m.yaml"}}
+	k := fakeKubectl(t, kubectl)
 	begin := time.Now()
-	took, ok := k.ready()
-	if !ok || took < 1500*time.Millisecond || took > 4500*time.Millisecond {
-		t.Errorf("ready: %v, %v; want true and the publish about 2 s after the apply", took, ok)
+	took, ok, err := k.ready()
+	if err != nil || !ok || took < 1500*time.Millisecond || took > 4500*time.Millisecond {
+		t.Errorf("ready: %v, %v, %v; want true and the publish about 2 s after the apply", took, ok, err)
 	}
 	if d := time.Since(begin); d > 20*time.Second {
 		t.Errorf("ready returned after %v; the watch must end with it", d)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "early")); err == nil {
+	if _, err := os.Stat(filepath.Join(k.c.Dir, "early")); err == nil {
 		t.Error("the apply ran before the watch listed the slices")
 	}
+}
+
+// TestReadyFails checks that ready returns an error, without waiting for
+// kubectl, when the watch of ResourceSlices cannot time the publish.
+func TestReadyFails(t *testing.T) {
+	kubectl := `#!/bin/sh
+cd "$(dirname "$0")"
+case "$*" in
+*" get --raw "*)
+	case $FAKE_WATCH in
+	refused) echo 'Error from server (BadRequest): sendInitialEvents is not supported' >&2; exit 1 ;;
+	published)
+		for n in worker worker2; do
+			echo '{"type":"ADDED","object":{"metadata":{"name":"'$n'"},"spec":{"driver":"dra.voip","nodeName":"'$n'","devices":[{"name":"d"}]}}}'
+		done
+		exec sleep 60 ;;
+	esac
+	echo '{"type":"BOOKMARK","object":{"metadata":{"annotations":{"k8s.io/initial-events-end":"true"}}}}'
+	until [ -e applied ]; do sleep 0.05; done
+	[ "$FAKE_WATCH" = ended ] && exit 0
+	echo '{"type":"ERROR","object":{"kind":"Status","message":"too old resource version: 1 (9)","code":410}}'
+	exec sleep 60 ;;
+*" apply "*) touch applied ;;
+esac
+`
+	for _, c := range []struct{ watch, want string }{
+		{"refused", "sendInitialEvents is not supported"},
+		{"published", "before the apply"},
+		{"ended", "the watch of ResourceSlices ended"},
+		{"error", "too old resource version"},
+	} {
+		t.Run(c.watch, func(t *testing.T) {
+			k := fakeKubectl(t, kubectl)
+			t.Setenv("FAKE_WATCH", c.watch)
+			begin := time.Now()
+			_, _, err := k.ready()
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("ready: %v; want an error with %q", err, c.want)
+			}
+			if d := time.Since(begin); d > 20*time.Second {
+				t.Errorf("ready returned after %v; it must stop kubectl", d)
+			}
+		})
+	}
+}
+
+// fakeKubectl puts script on PATH as kubectl and returns a run of workers
+// worker and worker2 in the script's directory.
+func fakeKubectl(t *testing.T, script string) *caseRun {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return &caseRun{t: t, c: &kind.Cluster{Root: dir, Dir: dir, Workers: []string{"worker", "worker2"}, Manifests: "m.yaml"}}
 }
 
 // steps runs K01 from the inventory on; relay-1 goes to first and
 // relay-2 to other, and branch frees or adds a block on first.
 func (k *caseRun) steps(first, other string, branch func(first string) []Observation) []Observation {
 	c := check{kind: "k01-ready"}
-	took, ok := k.ready()
+	took, ok, err := k.ready()
+	if err != nil {
+		k.t.Fatal(err)
+	}
 	k.snapshot("1-inventory")
 	if !ok {
 		c.fail("the workers did not each publish one device without a taint in 120 s")
