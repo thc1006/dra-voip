@@ -313,6 +313,48 @@ func TestMainPassesStartDeadline(t *testing.T) {
 	}
 }
 
+// Each --relay-* flag of a relay Pod reaches the Pod the controller creates,
+// and --relay-rules the relays' ledger.
+func TestMainPassesRelayFlags(t *testing.T) {
+	bin := "/opt/voip-relay/voip-relay"
+	for _, c := range []struct {
+		flag string
+		want []string
+	}{
+		{"", []string{bin, "run"}},
+		{"--relay-demo-media", []string{bin, "run", "--demo-media"}},
+		{"--relay-protocol=2", []string{bin, "run", "--protocol=2", "--termination-grace-period=600"}},
+		{"--relay-accept-rtpengine-version=mr12.5.1.31", []string{bin, "run", "--accept-rtpengine-version=mr12.5.1.31"}},
+	} {
+		relays := fakeRelays{{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1"}}}
+		kc := connect(t, &clients{c: &watchless{t: t}, relays: relays, terms: &ackTerms{held: true}})
+		t.Setenv("POD_NAME", "voip-controller-a")
+		var pod *corev1.Pod
+		kc.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			if pod == nil {
+				pod = a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
+				return false, nil, syscall.Kill(os.Getpid(), syscall.SIGINT)
+			}
+			return false, nil, nil
+		})
+		args := []string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
+			"--relay-image=r", "--rtpengine-image=e", "--relay-rules=h"}
+		if c.flag != "" {
+			args = append(args, c.flag)
+		}
+		if rc := run(args, io.Discard); rc != 0 || pod == nil {
+			t.Fatalf("%q: exit %d, Pod %v; want 0 and a relay Pod", c.flag, rc, pod)
+		}
+		if got := pod.Spec.Containers[0]; got.Image != "e" || pod.Spec.InitContainers[0].Image != "r" || !slices.Equal(got.Command, c.want) {
+			t.Errorf("%q: images %s and %s, command %q; want r, e and %q", c.flag, pod.Spec.InitContainers[0].Image, got.Image, got.Command, c.want)
+		}
+		l, err := kc.CoreV1().ConfigMaps("voip-ns1").Get(t.Context(), "voip-relays-ledger", metav1.GetOptions{})
+		if err != nil || l.Annotations["dra.voip/relay-rules"] != "h" {
+			t.Errorf("%q: ledger %v, %v; want rules h", c.flag, l, err)
+		}
+	}
+}
+
 func TestMainNeedsOwnPod(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "kubeconfig")
 	kc := "apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: 'https://127.0.0.1:1'}}]\n" +
@@ -435,12 +477,17 @@ func TestMainLeads(t *testing.T) {
 }
 
 // ackTerms holds a ControlTerm whose executor acknowledges each term at
-// once.
-type ackTerms struct{ ct v1alpha1.ControlTerm }
+// once or, if held, never, so that the leader does not start its work.
+type ackTerms struct {
+	ct   v1alpha1.ControlTerm
+	held bool
+}
 
 func (f *ackTerms) Get(context.Context, string) (*v1alpha1.ControlTerm, error) {
 	ct := f.ct.DeepCopy()
-	ct.Status.FenceAck.Term = ct.Spec.Term
+	if !f.held {
+		ct.Status.FenceAck.Term = ct.Spec.Term
+	}
 	return ct, nil
 }
 
