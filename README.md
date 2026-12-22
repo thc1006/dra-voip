@@ -265,9 +265,13 @@ PostgreSQL and the Kamailio executor, which writes the witnesses, in one Pod on
 a control plane node, and gives voip-controller `--control-term`; it needs
 `kamailio.listen` and `kamailio.uaList`. The demo installs the chart with
 `witness.source=none`, whose witnesses cover no Kamailio dialogs.
-The chart installs only some of its admission policies yet. Its RBAC rules let
-dra-voip-node write the ResourceSlices of any node; the policies limit it to
-the `dra.voip` slices of its own node.
+The chart's RBAC rules let dra-voip-node write the ResourceSlices of any node;
+its admission policies limit it to the `dra.voip` slices of its own node.
+The policies do not check DeviceClasses created before the chart is
+installed until they are updated. If every selector of such a class holds for a `dra.voip`
+device, as in a class with no selectors, a Pod in any namespace can be
+allocated a block through it. dra-voip-node refuses to prepare that Pod's
+claim, but the block stays allocated until the Pod is deleted.
 
 ## Running the media test
 
