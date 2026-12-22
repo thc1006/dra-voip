@@ -31,6 +31,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/nftcount"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -287,10 +288,10 @@ func free(block string, b state.BlockRecord) error {
 }
 
 // grant is items 3 to 7 of Prepare (design L245 to L249): with the block
-// free, no socket on its ports and its localIP on the host, a relaxation
-// grants it to the claim, and its files are written before the grant
-// commits. Relax checks the time left, and the base it reads must not
-// retire the block.
+// free, no socket on its ports, its localIP on the host and its media
+// counter readable, a relaxation grants it to the claim, and its files are
+// written before the grant commits. Relax checks the time left, and the
+// base it reads must not retire the block.
 func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 	var b endpoint.Block
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
@@ -321,6 +322,9 @@ func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 	}
 	if !slices.Contains(addrs, b.LocalIP) {
 		return fmt.Errorf("%w: localIP %v of block %s is on no interface", reconcile.ErrRetry, b.LocalIP, body.Block)
+	}
+	if _, err := n.Media(ctx, body.Block); err != nil {
+		return fmt.Errorf("%w: counter %s in table inet %s: %w", reconcile.ErrRetry, nftcount.MediaCounter(body.Block), nftcount.Table, err)
 	}
 	in, err := n.Reconcile.Relax(ctx, reconcile.Grant, body, func(eo *v1alpha1.EndpointOwnership) error {
 		if retires(eo, body.Block) {

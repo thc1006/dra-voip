@@ -188,7 +188,9 @@ so the project does not rely on one.
 
 Each node with blocks needs the nftables table `inet dravoip`, which counts the
 packets sent to each block. [hack/kind/nft.sh](hack/kind/nft.sh) creates it on
-kind nodes; the Helm chart does not. The table drops nothing.
+kind nodes; the Helm chart does not. The table drops nothing. dra-voip-node
+does not prepare a block whose counter it cannot read there, and the kubelet
+reports the error in a `FailedPrepareDynamicResources` Event on the relay Pod.
 
 Nodes, `hostNetwork` workloads and cluster administrators are trusted. Hostile
 tenants are out of scope.

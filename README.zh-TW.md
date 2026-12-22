@@ -78,7 +78,7 @@ DRA VoIP 在節點上已有的 IPv4 位址上分配 UDP 埠區塊。inventory �
 
 relay Pod 和 dra-voip-node 使用 `hostNetwork: true`。NetworkPolicy 對這種 Pod 有沒有作用，[要看叢集用的 network plugin](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods)，所以本專案不依賴它。
 
-有區塊的節點需要 nftables table `inet dravoip`，它計算送往每個區塊的封包數。kind 節點上由 [hack/kind/nft.sh](hack/kind/nft.sh) 建立，Helm chart 不會建立。這個 table 不丟棄封包。
+有區塊的節點需要 nftables table `inet dravoip`，它計算送往每個區塊的封包數。kind 節點上由 [hack/kind/nft.sh](hack/kind/nft.sh) 建立，Helm chart 不會建立。這個 table 不丟棄封包。dra-voip-node 在這個 table 裡讀不到區塊的媒體計數器時，不會授予這個區塊；kubelet 會在 relay Pod 上以 `FailedPrepareDynamicResources` Event 回報錯誤。
 
 節點、以 `hostNetwork` 執行的 workload 和叢集管理者都受信任。惡意租戶不在範圍內。
 

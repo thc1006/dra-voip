@@ -37,6 +37,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/nftcount"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -452,6 +453,23 @@ func TestPrepareLocalIPAbsent(t *testing.T) {
 		t.Errorf("Prepare = %v, want ErrRetry for the localIP", err)
 	}
 	tn.noIntent(t, "localIP absent")
+}
+
+// A node without the block's media counter, as before its table is
+// loaded, refuses the grant.
+func TestPrepareMediaCounterAbsent(t *testing.T) {
+	tn := newTestNode(t)
+	tn.Media = func(_ context.Context, block string) (MediaCount, error) {
+		if block != testBlock {
+			t.Errorf("counter of %s", block)
+		}
+		return MediaCount{}, nftcount.ErrNotFound
+	}
+	_, err := tn.prepare(t)
+	if !errors.Is(err, reconcile.ErrRetry) || !errors.Is(err, nftcount.ErrNotFound) || !strings.Contains(err.Error(), "media-"+testBlock) {
+		t.Errorf("Prepare = %v, want ErrRetry wrapping nftcount.ErrNotFound and naming media-%s", err, testBlock)
+	}
+	tn.noIntent(t, "media counter absent")
 }
 
 // A kubelet that gave up gets no intent; one that gives up after the CAS
