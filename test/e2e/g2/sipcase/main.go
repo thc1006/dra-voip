@@ -26,9 +26,19 @@ limitations under the License.
 // creates there the files the scripts wait for. It stops a UA still
 // running after -limit, and exits 1 unless both UAs exited with 0.
 //
+// query sends the RTPengine query of call -call to the relay whose gate
+// listens at -relay, with the gate's keys -claim and -epoch, by running
+// the ngquery command NGQUERY with its flags added. A query of a call the
+// gate's epoch never saw stops the gate, so query refuses, sending
+// nothing, unless the pcap file -capture, the NG traffic to the gates as
+// written so far, shows an offer of the call to -relay under those keys
+// that the gate answered ok. It appends what it did to
+// queries/queries.jsonl in -out and exits 1 unless it got a reply.
+//
 // Usage:
 //
 //	sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-limit 3m]
+//	sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
 package main
 
 import (
@@ -48,7 +58,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/containers"
 )
 
-const usage = `usage: sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-limit 3m]`
+const usage = `usage: sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-limit 3m]
+       sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -58,6 +69,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "query" {
+		return query(ctx, args[1:], stderr)
+	}
 	if len(args) == 0 || args[0] != "kind" {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
