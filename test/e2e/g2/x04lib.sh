@@ -294,14 +294,16 @@ journal() {
 
 # ng_capture IP:PORT captures on cp the UDP to IP:PORT in
 # /var/tmp/x04-ng.pcap there, until the replay row or the exit stops it,
-# which checks the PID and start ticks in ng-capture.txt first. It is the
-# replay's input, not evidence of the run.
+# which checks the PID and start ticks in ng-capture.txt first, and
+# returns once tcpdump listens. It is the replay's input, not evidence of
+# the run.
 ng_capture() {
   bg node_sh cp 'read -r st <"/proc/$$/stat"
 read -ra f <<<"${st##*) }"
 echo "# pid $$ ${f[19]}"
-exec tcpdump -i any -U -Z root -w /var/tmp/x04-ng.pcap udp and dst host '"${1%:*}"' and dst port '"${1##*:}" >"$out/ng-capture.txt"
+exec tcpdump -i any -U -Z root -w /var/tmp/x04-ng.pcap udp and dst host '"${1%:*}"' and dst port '"${1##*:}" >"$out/ng-capture.txt" 2>"$out/ng-capture.stderr"
   at_exit "samples_stop cp ng-capture.txt"
+  try_await "$cap" grep -q "listening on" "$out/ng-capture.stderr" || fail "tcpdump on cp did not listen within $cap s"
 }
 
 # Row replay (M12): 5 s into call c, cp sends A's captured NG requests
