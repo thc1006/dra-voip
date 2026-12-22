@@ -32,7 +32,7 @@ fail() {
 }
 
 mkdir -p "$T/root/test/e2e/g2" "$T/root/hack/lab" "$T/bin"
-cp "$here/workerdrv.sh" "$here/k05.sh" "$here/k06.sh" "$here/f06.sh" "$here/ng07.sh" "$here/m17.sh" "$here/m18.sh" "$T/root/test/e2e/g2/"
+cp "$here/workerdrv.sh" "$here/k05.sh" "$here/k06.sh" "$here/f06.sh" "$here/ng07.sh" "$here/m17.sh" "$here/m18.sh" "$here/m03.sh" "$T/root/test/e2e/g2/"
 # The fake kubectl logs its argument count and arguments. It prints
 # relay-1, admits the dry runs named good or controller-copy, and the
 # first marker as a policy just installed would, and denies the others.
@@ -148,16 +148,20 @@ case $* in
   echo '{"status": {"conditions": [{"type": "Ready", "status": "True"}], "resourceClaimStatuses": [{"resourceClaimName": "claim-s1"}],
     "containerStatuses": [{"name": "relay", "restartCount": '"$n"'}]}}' ;;
 *"resourceclaim claim-s1 -o jsonpath"*) echo uid-s1 ;;
-*"get -n voip-ns2 pod relay-2 -o json"*) sed "s/relay-1/relay-2/; s/voip-ns1/voip-ns2/${FAKE_RELAY2_NODE:+; s/worker-a/$FAKE_RELAY2_NODE/}" "$T/relay-1.json" ;;
+*"get -n voip-ns2 pod relay-2 -o json"*) sed "s/relay-1/relay-2/; s/voip-ns1/voip-ns2/; s/claim-1/claim-2/${FAKE_RELAY2_NODE:+; s/worker-a/$FAKE_RELAY2_NODE/}" "$T/relay-1.json" ;;
+*"get -n voip-ns2 resourceclaim claim-2 -o json"*) echo '{"metadata": {"uid": "uid-2"}}' ;;
 *"get deployment -n kamailio kamailio -o json"*)
   echo '{"spec": {"template": {"spec": {"containers": [{"name": "kamailio", "args": ["-f", "/cfg/g2.cfg", "-l", "udp:10.77.0.10:5060"]}]}}}}' ;;
-*"get endpointownerships -o json"*) echo '{"items": [{"kind": "EndpointOwnership", "metadata": {"name": "eo-1"}}]}' ;;
+*"get endpointownerships -o json"*)
+  echo '{"items": [{"kind": "EndpointOwnership", "metadata": {"name": "eo-1"}, "spec": {"localIP": "10.77.0.11", "blocks": [
+    {"name": "b1", "gateIngress": {"bindIP": "10.77.0.11", "port": 25001}}, {"name": "b2", "gateIngress": {"bindIP": "10.77.0.11", "port": 25003}}]}}]}' ;;
 *"get blockquarantines -o json"*) [[ -z ${FAKE_M18_FAIL:-} ]] || exit 1; echo '{"items": []}' ;;
 # relay-s's epoch ends once its drain exists.
 *"get relayepochs -o json"*)
   phase=Running
   [[ ! -e $T/RelayDrain-m18-keys.json ]] || phase=Ended
-  echo '{"items": [{"spec": {"claimUID": "uid-0", "epoch": "e0"}}, {"spec": {"claimUID": "uid-1", "epoch": "e1"}},
+  echo '{"items": [{"spec": {"claimUID": "uid-0", "epoch": "e0"}}, {"spec": {"claimUID": "uid-1", "epoch": "e1", "block": "b1"}},
+  {"spec": {"claimUID": "uid-2", "epoch": "e2", "block": "b2"}},
   {"spec": {"claimUID": "uid-s", "epoch": "es"}, "status": {"node": {"phase": "'"$phase"'"}}}]}' ;;
 *"apply -o json -f -"*) cat >"$T/namespace.json"; echo '{"kind": "Namespace"}' ;;
 # ng08-free is left from an earlier run.
@@ -231,7 +235,13 @@ on() {
   *while*)
     printf '# pid 7 77\n1 10 100 voip-relay\n# at 1 rc 0\n'
     (/bin/sleep 1 && printf '2 11 101 rtpengine\n# at 2 rc 0\n') & ;;
+  *"crictl pods --name relay-2 "*) echo sb2 ;;
   *"crictl pods"*) echo sb1 ;;
+  # M03's listings, one pass of samples each.
+  *'procs sb1 | sed'*) printf '5 10 100 voip-relay\n5 11 101 rtpengine\n# at 5 rc 0\n' ;;
+  *'procs sb2 | sed'*) printf '5 20 200 voip-relay\n5 21 201 rtpengine\n# at 5 rc 0\n' ;;
+  *"cat /proc/"*"/cmdline"*) printf 'rtpengine\0--config-file=none\0' ;;
+  *"ss -H -a -n -p -O -A inet,unix"*) printf 'udp UNCONN 0 0 10.77.0.11:25001 0.0.0.0:* users:(("voip-relay",pid=10,fd=3))\n# rc 0\n' ;;
   # The rtpengine shows from the second listing on.
   *"procs sb1"*)
     echo >>"$T/listings"
@@ -261,6 +271,7 @@ node_log() {
 }
 k() { FAKE_VIA_K=1 kubectl --kubeconfig lab "$@"; }
 log() { echo "log $*" >>"$T/calls"; }
+g2_relay() { echo "g2_relay $*" >>"$T/calls"; }
 put() { echo "put $*" >>"$T/calls"; }
 wait_for() {
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -907,6 +918,38 @@ rm -rf "$T/out" "$T/calls" "$T/scripts" && mkdir "$T/out"
 if env T="$T" PATH="$T/bin:$PATH" STAGE= M18_PART=bridge "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1; then fail "bridge ran on kind"; fi
 [[ $(cat "$T/calls") == "fail M18's bridge variant needs the lab's bridge" ]] || fail "bridge on kind: $(cat "$T/calls")"
 rm -f "$T/bin/sudo" "$T/bin/tcpdump"
+
+# M03: relay-1 and relay-2 on worker-a; each rtpengine's argv read while
+# its PID has the listed ticks; the offers through each gate with its
+# own keys between the idle scan and the scan with the offers open, and
+# the deletes after the second listing of the processes.
+rm -rf "$T/out" "$T/calls" "$T/scripts" && mkdir "$T/out"
+printf '#!/bin/sh\n' >"$T/stage/bin/ngsend" && chmod +x "$T/stage/bin/ngsend"
+env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" "$T/root/test/e2e/g2/m03.sh" "$T/out" >/dev/null 2>&1 || fail "m03: exit $?"
+[[ $(grep '^g2_relay ' "$T/calls") == $'g2_relay voip-ns1 relay-1 worker-a\ng2_relay voip-ns2 relay-2 worker-a' ]] ||
+  fail "m03: relays: $(grep '^g2_relay ' "$T/calls")"
+for f in relay-{1,2}.json claim-relay-{1,2}.json relayepochs.json endpointownerships.json procs-relay-{1,2}-{before,after}.txt \
+  sockets-{idle,offers}.txt ng-relay-{1,2}.journal; do
+  [[ -e $T/out/$f ]] || fail "m03: no $f"
+done
+# shellcheck disable=SC2016 # the node's expansions
+grep -q '\[\[ ${f\[19\]} == 201 \]\] && cat /proc/21/cmdline' "$T/scripts" || fail "m03: relay-2's argv not read by its ticks"
+[[ $(tr '\0' ' ' <"$T/out/cmdline-relay-1") == "rtpengine --config-file=none " ]] || fail "m03: cmdline-relay-1: $(cat -v "$T/out/cmdline-relay-1")"
+grep -qx '# at 5 rc 0' "$T/out/procs-relay-2-after.txt" || fail "m03: procs-relay-2-after.txt: $(cat "$T/out/procs-relay-2-after.txt")"
+[[ $(tail -n 1 "$T/out/sockets-offers.txt") == "# rc 0" ]] || fail "m03: sockets-offers.txt: $(cat "$T/out/sockets-offers.txt")"
+# After the first listings: scan, offers, scan, listings, deletes.
+order=$(grep -o -e '^PROC_ROOT=/proc ss -H' -e '^procs sb[12] | sed' -e '^/tmp/ngsend .*' "$T/scripts" | sed -n '3,$p')
+[[ $order == $'PROC_ROOT=/proc ss -H\n/tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/offer-relay-1.json -claim uid-1 -epoch e1
+/tmp/ngsend -ng 10.77.0.11:25003 -requests /tmp/offer-relay-2.json -claim uid-2 -epoch e2\nPROC_ROOT=/proc ss -H\nprocs sb1 | sed\nprocs sb2 | sed
+/tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/delete-relay-1.json -claim uid-1 -epoch e1 -known m03-relay-1
+/tmp/ngsend -ng 10.77.0.11:25003 -requests /tmp/delete-relay-2.json -claim uid-2 -epoch e2 -known m03-relay-2' ]] || fail "m03: node commands: $order"
+jq -e '. == {"relay-1": {offerID: "m03-relay-1-offer", unsent: ""}, "relay-2": {offerID: "m03-relay-2-offer", unsent: ""}}' "$T/out/offers.json" >/dev/null ||
+  fail "m03: offers.json: $(cat "$T/out/offers.json")"
+jq -se '(.[0].entries | map(.[0])) == ["command", "call-id", "from-tag", "sdp", "dra-proto", "dra-claim-uid", "dra-relay-epoch", "dra-request-id"] and
+  .[0].entries[1][1] == "m03-relay-2" and .[0].entries[5:] == [["dra-claim-uid", "uid-2"], ["dra-relay-epoch", "e2"], ["dra-request-id", "m03-relay-2-offer"]] and
+  .[1].entries[:2] == [["command", "delete"], ["call-id", "m03-relay-2"]] and (.[1].entries | map(.[0]) | index("sdp") == null)' \
+  "$T/out/offer-relay-2.json" "$T/out/delete-relay-2.json" >/dev/null || fail "m03: relay-2's requests: $(cat "$T/out/offer-relay-2.json" "$T/out/delete-relay-2.json")"
+grep -q "cat /var/lib/dra-voip/journal/uid-2/ng.journal" "$T/scripts" || fail "m03: the journal of uid-2 was not read"
 
 if ((fails)); then exit 1; fi
 echo "workerdrv_test.sh: ok"
