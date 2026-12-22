@@ -19,6 +19,7 @@ package journal
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"io/fs"
 	"os"
@@ -148,6 +149,44 @@ func TestRecordsDamage(t *testing.T) {
 	}
 }
 
+// A record is read only whole; a journal cut where a record's padding
+// starts, or inside it, is torn.
+func TestRecordCut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "j")
+	for _, c := range []struct {
+		r Record
+		n int // bytes without padding
+	}{
+		{Record{Seq: 1, Kind: Request, ID: "r1", CallID: "c1"}, 59},
+		{Record{Seq: 1, Kind: Request, ID: "x"}, 56},
+		{Record{Seq: 1, Kind: Request, ID: "xy"}, 57},
+	} {
+		b := appendRecord(nil, c.r)
+		if n := int(binary.BigEndian.Uint32(b)); n != c.n {
+			t.Fatalf("%+v: %d bytes, want %d", c.r, n, c.n)
+		}
+		for cut := 1; cut <= len(b); cut++ {
+			whole := cut == len(b)
+			if _, _, err := readRecord(b[:cut]); (err != nil) == whole {
+				t.Errorf("%d-byte record cut at %d of %d: readRecord error %v, want error %t", c.n, cut, len(b), err, !whole)
+			}
+			if cut < c.n {
+				continue
+			}
+			if err := os.WriteFile(path, append([]byte(magic), b[:cut]...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			want := ErrTorn
+			if whole {
+				want = nil
+			}
+			if _, err := Records(path); !errors.Is(err, want) {
+				t.Errorf("%d-byte record cut at %d of %d: Records error %v, want %v", c.n, cut, len(b), err, want)
+			}
+		}
+	}
+}
+
 // The seal takes the room kept for it, even when calls reserved the rest,
 // and digests every record before it.
 func TestSeal(t *testing.T) {
@@ -263,4 +302,41 @@ func TestTerminate(t *testing.T) {
 	if _, err := sealed.Terminate("e1", "gate: NG backend: EOF"); !errors.Is(err, errSealed) {
 		t.Errorf("Terminate after the seal: %v", err)
 	}
+}
+
+// FuzzSealed checks that a journal Sealed accepts gives the same seal again
+// when its records are written anew. One seed ends where the padding of
+// its first record starts.
+func FuzzSealed(f *testing.F) {
+	rs := []Record{{Seq: 1, Kind: Request, ID: "r1", CallID: "c1"}, {Seq: 2, Kind: Reply, ID: "r1", Result: "ok"}}
+	b := appendRecord(appendRecord([]byte(magic), rs[0]), rs[1])
+	seal := Record{Seq: 3, Kind: Seal, ID: "e1", Digest: sha256.Sum256(b[len(magic):])}
+	f.Add(b)
+	f.Add(b[:len(magic)+int(binary.BigEndian.Uint32(b[len(magic):]))])
+	f.Add(appendRecord(slices.Clone(b), seal))
+	f.Add(append(appendRecord(slices.Clone(b), seal), make([]byte, 64)...))
+	path := filepath.Join(f.TempDir(), "j")
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		seal, err := Sealed(path)
+		if err != nil {
+			return
+		}
+		rs, err := Records(path)
+		if err != nil {
+			t.Fatalf("Records: %v", err)
+		}
+		again := []byte(magic)
+		for _, r := range rs {
+			again = appendRecord(again, r)
+		}
+		if err := os.WriteFile(path, again, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Sealed(path); err != nil || got != seal {
+			t.Errorf("%q: sealed %+v; written anew %+v, %v", b, seal, got, err)
+		}
+	})
 }
