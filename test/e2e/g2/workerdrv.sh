@@ -294,6 +294,29 @@ vec($r, fileno(S), 1) = 1;
 if (select(my $w = $r, undef, undef, 3) > 0) { recv(S, my $b, 65536, 0); print "$b\n" } else { print "timeout\n" }'"' $2 $3 $4" >"$out/$5"
 }
 
+# send FILE [CALL-ID] sends the NG requests of FILE in OUT_DIR to the gate
+# $gate:$gport with ngsend from Kamailio's node $knode, for claim $uid at
+# $epoch, CALL-ID known to ngsend's guard, into ngsend.jsonl; unsent says
+# why it did not.
+# shellcheck disable=SC2034,SC2154 # the driver sets knode, gate, gport, uid and epoch, and reads unsent
+send() {
+  local sender=$out/ngsend
+  unsent=
+  if [[ -n ${STAGE:-} ]]; then
+    sender=$STAGE/bin/ngsend
+  else
+    (cd "$here/../../.." && CGO_ENABLED=0 go build -o "$sender" ./test/media/cmd/ngsend)
+  fi
+  if [[ ! -x $sender ]]; then
+    unsent="no ngsend in the stage"
+    return
+  fi
+  node_put "$knode" "$sender" /tmp/ngsend
+  node_put "$knode" "$out/$1" "/tmp/$1"
+  node_sh "$knode" "/tmp/ngsend -ng $gate:$gport -requests /tmp/$1 -claim $uid -epoch $epoch${2:+ -known $2}" \
+    >"$out/ngsend.jsonl" 2>"$out/ngsend.err" || unsent="ngsend exited $?: $(tail -n 1 "$out/ngsend.err")"
+}
+
 # reply NAME COMMAND... runs COMMAND and keeps in replies/NAME.txt what
 # it printed: the object admitted, or the error.
 reply() {
