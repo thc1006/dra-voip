@@ -229,10 +229,11 @@ func (cs *Captures) recordLinkStats(ctx context.Context, file string) error {
 	return nil
 }
 
-// Stop stops every capture, records the media bridge's link statistics and
-// returns each result by interface. Each capture gets its record file and,
-// if it exited, its exit code, in decimal and a newline, in its exit file;
-// a G0b run has no G0a down to write the bridge's.
+// Stop stops every capture, records the media bridge's link statistics
+// unless cs holds relay captures alone, and returns each result by
+// interface. Each capture gets its record file and, if it exited, its exit
+// code, in decimal and a newline, in its exit file; a G0b run has no G0a
+// down to write the bridge's.
 func (cs *Captures) Stop(ctx context.Context) (map[string]g0a.StopResult, error) {
 	res := map[string]g0a.StopResult{}
 	var errs []error
