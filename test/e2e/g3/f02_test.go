@@ -308,6 +308,28 @@ func TestF02DriverLayer(t *testing.T) {
 		{name: "first Prepare after the release, pod", change: late("pod"), want: "holds", note: "not executed in this cluster variant"},
 		{name: "first Prepare after the release, node-deleted", change: late("node-deleted"), want: "holds", note: "not executed in this cluster variant"},
 		{name: "first Prepare after the release, claim", change: late("claim"), want: "void"},
+		{name: "held by relay-a's claim after the release, cut", change: func(c *Cut) {
+			late("cut")(c)
+			c.Record[2] = result(3, 21*time.Minute+30*time.Second, "error", heldBy)
+		}, want: "holds"},
+		{name: "held by another claim after the release, cut", change: func(c *Cut) {
+			late("cut")(c)
+			c.Record[2] = result(3, 21*time.Minute+30*time.Second, "error", "try again later: BlockHeld: block b1 is held by claim cx")
+		}, want: "holds", note: "not executed in this cluster variant: f02-target's first Prepare result, event 3, came after relay-a's block left its holder in event 2 and did not name relay-a's claim"},
+		{name: "held by relay-a's claim after the release, claim", change: func(c *Cut) {
+			late("claim")(c)
+			c.Record[2] = result(3, 21*time.Minute+30*time.Second, "error", heldBy)
+		}, want: "void"},
+		{name: "held by relay-a's claim after the release of a cut that counted nothing, cut", change: func(c *Cut) {
+			late("cut")(c)
+			c.Record[2] = result(3, 21*time.Minute+30*time.Second, "error", heldBy)
+			c.Injections = append(drop("cut-worker-a", 0), drop("cut-worker-a-in", 3)...)
+		}, want: "void"},
+		{name: "held by relay-a's claim before the move, cut", change: func(c *Cut) {
+			late("cut")(c)
+			c.Record = []events.Event{c.Record[0], result(2, 21*time.Minute+30*time.Second, "error", heldBy),
+				event(t, 3, 21*time.Minute+30*time.Second, "block-state", map[string]string{"block": "b1", "from": "Starting", "to": "Cleaning"})}
+		}, want: "void"},
 		{name: "dra-voip-node evicted, out-of-service", change: evicted(12 * time.Minute), want: "holds", note: "evicted by the out-of-service taint"},
 		{name: "dra-voip-node evicted after f02-target's first Prepare, out-of-service", change: func(c *Cut) {
 			evicted(27 * time.Minute)(c)
@@ -334,7 +356,11 @@ func TestF02DriverLayer(t *testing.T) {
 			c := cut(t)
 			tt.change(&c)
 			got := DriverLayer("f02-driver-layer", c)
-			if got.Result != tt.want || tt.note != "" && (len(got.Reasons) != 1 || !strings.Contains(string(got.Reasons[0]), tt.note)) {
+			noted := len(got.Reasons) == 1 && strings.Contains(string(got.Reasons[0]), tt.note)
+			if tt.note == "" {
+				noted = tt.want != "holds" || len(got.Reasons) == 0
+			}
+			if got.Result != tt.want || !noted {
 				t.Errorf("DriverLayer() = %s %q, want %s %q", got.Result, got.Reasons, tt.want, tt.note)
 			}
 		})
