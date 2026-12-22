@@ -199,7 +199,7 @@
         "name": {"$ref": "#/$defs/Name"},
         "host": {"$ref": "#/$defs/Name"},
         "image": {"$ref": "#/$defs/ImageID"},
-        "argv": {"type": "array", "items": {"type": "string"}}
+        "argv": {"type": "array", "items": {"type": "string"}, "description": "May hold line feeds and tabs, as a script given to sh -c does."}
       }
     },
     "Build": {

@@ -199,7 +199,7 @@ func TestEvidenceUAArgv(t *testing.T) {
 	}
 	relayID := runjson.ImageID("sha256:" + fakeID(RTPengineImage))
 	if len(r.Relays) != 2 || r.Relays[0].Name != "relay-1" || r.Relays[1].Name != "relay-2" || r.Relays[0].Host != "g0a-host" ||
-		r.Relays[0].Image != relayID || !slices.Equal(r.Relays[0].Argv, RelayArgs(topo.Relays[0])) {
+		r.Relays[0].Image != relayID || !slices.Equal(r.Relays[0].Argv, runjson.Texts(RelayArgs(topo.Relays[0]))) {
 		t.Errorf("relays %+v", r.Relays)
 	}
 

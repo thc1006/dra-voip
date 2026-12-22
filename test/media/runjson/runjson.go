@@ -85,8 +85,8 @@ type ID string
 // rather than with %v, which writes µs.
 type Reason string
 
-// Text is the output of a program or the content of a file. Unlike any
-// other string, it may hold line feeds and tabs.
+// Text is the output of a program, the content of a file or an argument
+// of a process. Unlike any other string, it may hold line feeds and tabs.
 type Text string
 
 // VerdictValue is the verdict of a run. FLAKY and PENDING are verdicts
@@ -251,12 +251,25 @@ type UA struct {
 }
 
 // Process is a process the test started, such as a relay. Host is the
-// machine it runs on, as for a UA.
+// machine it runs on, as for a UA. Argv is Text, as a script given to
+// sh -c spans lines.
 type Process struct {
-	Name  Name     `json:"name"`
-	Host  Name     `json:"host"`
-	Image ImageID  `json:"image"`
-	Argv  []string `json:"argv,omitempty"`
+	Name  Name    `json:"name"`
+	Host  Name    `json:"host"`
+	Image ImageID `json:"image"`
+	Argv  []Text  `json:"argv,omitempty"`
+}
+
+// Texts converts s, such as an argv, to Text.
+func Texts(s []string) []Text {
+	if s == nil {
+		return nil
+	}
+	t := make([]Text, len(s))
+	for i, v := range s {
+		t[i] = Text(v)
+	}
+	return t
 }
 
 // SnapshotTime is a snapshot.debian.org time, such as 20261201T000000Z.
