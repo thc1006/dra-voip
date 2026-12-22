@@ -120,3 +120,19 @@ func TestSystemNamespaceRunAsUser(t *testing.T) {
 	// The other namespaces are not covered.
 	allowed(t, kubeadmAdmin(e), http.MethodPost, collection("v1", "Pod", unmanaged), pod(unmanaged, "p"))
 }
+
+// With witness source kamailio the rule covers Kamailio's namespace too,
+// and the chart's Kamailio Pod passes it.
+func TestKamailioNamespaceRunAsUser(t *testing.T) {
+	e := startEnv(t)
+	install(t, e, withKamailio...)
+	const msg = "every container in dra-voip-system and kamailio sets runAsUser, and not to 10001"
+	list := collection("v1", "Pod", kamailioNS)
+	relayUser := pod(kamailioNS, "p")
+	relayUser["spec"].(map[string]any)["securityContext"] = map[string]any{"runAsUser": 10001}
+	untilDenied(t, kubeadmAdmin(e), http.MethodPost, list+"?dryRun=All", relayUser, msg)
+	denied(t, kubeadmAdmin(e), http.MethodPost, list+"?dryRun=All", pod(kamailioNS, "p"), msg)
+	tmpl := getObject(t, e.Admin(), "/apis/apps/v1/namespaces/"+kamailioNS+"/deployments/kamailio")["spec"].(map[string]any)["template"].(map[string]any)
+	obj := map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": "chart", "namespace": kamailioNS}, "spec": tmpl["spec"]}
+	allowed(t, kubeadmAdmin(e), http.MethodPost, list+"?dryRun=All", obj)
+}

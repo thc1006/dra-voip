@@ -24,13 +24,16 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
+// withKamailio are the install arguments of witness source kamailio.
+var withKamailio = []string{"--set", "witness.source=kamailio", "--set", "images.executor=executor@sha256:" + strings.Repeat("0", 64),
+	"--set", "kamailio.listen=192.0.2.1:5060", "--set", "kamailio.uaList=1 192.0.2.0 24 0"}
+
 // With witness source kamailio, the Kamailio executor writes the status of
 // a ControlTerm and of a SetAuthority, and of an EndpointOwnership only a
 // witness of source kamailio; an administrator writes none of them.
 func TestExecutorStatusWriters(t *testing.T) {
 	e := startEnv(t)
-	install(t, e, "--set", "witness.source=kamailio", "--set", "images.executor=executor@sha256:"+strings.Repeat("0", 64),
-		"--set", "kamailio.listen=192.0.2.1:5060", "--set", "kamailio.uaList=1 192.0.2.0 24 0")
+	install(t, e, withKamailio...)
 	admin, ctl, executor := kubeadmAdmin(e), ctlClient(e), e.As(executorUser, []string{"system:serviceaccounts"}, nil)
 
 	// The chart created the instance's ControlTerm at term 0.

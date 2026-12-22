@@ -53,7 +53,7 @@ func TestPoliciesBound(t *testing.T) {
 		"extended-resource.dra.voip":        nil,
 		"devicetaintrules.dra.voip":         nil,
 		"pod-security-labels.dra.voip":      nil,
-		"run-as-user.dra.voip":              {namespace},
+		"run-as-user.dra.voip":              {namespace, "kamailio"},
 	}
 	objs := mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}", "--set", "relay.image="+relayImage,
 		"--set", "relay.rtpengineImage="+rtpengineImage, "--set", "relay.protocol=1")
