@@ -63,6 +63,8 @@ helper() {
   return "$rc"
 }
 
+# nftclock's 1 s default for each reply is short where the disk is busy:
+# there nft has taken longer to start and to exit.
 rule='ip saddr 10.77.10.21 udp dport 20000-20255 counter drop comment "dravoip:block"'
 # The held rule is the table's third object, so its handle is 3.
 out=$(printf '%s\n' \
@@ -74,13 +76,13 @@ out=$(printf '%s\n' \
   "inject block add rule inet dravoip in $rule" \
   "inject half add rule inet dravoip in ${rule/counter drop/numgen inc mod 2 == 0 counter drop}" \
   'list list table inet dravoip' \
-  'inject bad add rule inet dravoip nosuch ip saddr 10.77.10.21 drop' | helper nftclock -a) || fail "nftclock -a exited $?: $out"
+  'inject bad add rule inet dravoip nosuch ip saddr 10.77.10.21 drop' | helper nftclock -timeout 30s -a) || fail "nftclock -a exited $?: $out"
 echo "$out"
-plain=$(echo 'prep add table inet dravoip' | helper nftclock) || fail "nftclock exited $?: $plain"
+plain=$(echo 'prep add table inet dravoip' | helper nftclock -timeout 30s) || fail "nftclock exited $?: $plain"
 echo "$plain"
 send='IO::Socket::INET->new(Proto => "udp", LocalPort => 20000, PeerAddr => "127.0.0.1:9")->send("x") for 1..2'
 # shellcheck disable=SC2016 # expanded by the inner bash
-counted='nftclock -a && perl -MIO::Socket::INET -e "$1"; echo "list list table inet dravoip" | nftclock -a'
+counted='nftclock -timeout 30s -a && perl -MIO::Socket::INET -e "$1"; echo "list list table inet dravoip" | nftclock -timeout 30s -a'
 sent=$(printf '%s\n' \
   'prep add table inet dravoip' \
   'prep add chain inet dravoip out { type filter hook output priority 0; }' \
