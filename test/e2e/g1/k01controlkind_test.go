@@ -103,7 +103,7 @@ exit 1
 	if _, err := k.c.Kubectl("--as", k.allocationWriter(), "patch", "resourceclaim", "c"); err != nil {
 		t.Errorf("allocationWriter: the first patch failed: %v", err)
 	}
-	if errs := k.otherWrites("worker"); !slices.Equal(errs, []string{"", ""}) {
+	if errs := k.otherWrites("worker"); !slices.Equal(errs, []string{"", "", ""}) {
 		t.Errorf("otherWrites: %q, want no errors", errs)
 	}
 }

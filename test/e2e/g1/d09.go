@@ -271,8 +271,9 @@ func SecondRefused(s Second) Observation {
 }
 
 // WritesRefused judges d09-second-refused of writes of a dra.voip slice
-// by another identity: the slices' admission policy denies each. A write
-// that RBAC or the schema refused never reached it.
+// by another identity, and of another driver's slice by dra-voip-node:
+// the slices' admission policy denies each. A write that RBAC or the
+// schema refused never reached it.
 func WritesRefused(errs []string) Observation {
 	c := check{kind: "d09-second-refused"}
 	if len(errs) == 0 {
@@ -281,7 +282,7 @@ func WritesRefused(errs []string) Observation {
 	for i, e := range errs {
 		switch {
 		case e == "":
-			c.fail("write %d of a dra.voip slice by another identity succeeded", i+1)
+			c.fail("write %d, which the slices' admission policy covers, succeeded", i+1)
 		case !strings.Contains(e, "ValidatingAdmissionPolicy 'resourceslices.dra.voip'") || !strings.Contains(e, "denied request"):
 			c.voidf("precondition", "write %d was refused before the slices' admission policy: %s", i+1, e)
 		}
