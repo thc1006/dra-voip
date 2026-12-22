@@ -17,11 +17,18 @@ limitations under the License.
 package sip
 
 import (
+	"crypto/md5"
+	"fmt"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
 // m13Logs returns ua-a's and ua-b's sip.log of an M13 call.
@@ -105,6 +112,135 @@ func TestM13SIP(t *testing.T) {
 	} {
 		ca, cb := c.edit(slices.Clone(a), slices.Clone(b))
 		if got := strings.Join(m13SIP(ca, cb, t0, reinvites(ca, first), time.Millisecond), "; "); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// m13NG returns the NG requests of an M13 call to its relay, with the
+// restore after each re-INVITE, and the hex MD5 of its Call-ID.
+func m13NG() ([]capture.UDP, string) {
+	h := fmt.Sprintf("%x", md5.Sum([]byte("m13")))
+	offer, answer, hold := "v=0 sendrecv a", "v=0 sendrecv b", "v=0 sendonly a"
+	ng := func(ms int, cmd, id, sdp string, tags ...string) capture.UDP {
+		kv := []string{"command", cmd, "call-id", "m13", "from-tag", "fa"}
+		if len(tags) > 0 {
+			kv = append(kv, "to-tag", tags[0])
+		}
+		return ngDatagram(ms, kamNG, relayNG, append(kv, "sdp", sdp, "dra-request-id", id)...)
+	}
+	udps := []capture.UDP{ng(0, "offer", h+"-1-0-o", offer), ng(50, "answer", h+"-1-tb-a", answer, "tb")}
+	for _, c := range []int{2, 3} {
+		id := fmt.Sprintf("%s-%d-c-", h, c)
+		udps = append(udps, ng(c*10000, "offer", id+"ro", hold, "tb"),
+			ng(c*10000+20, "offer", id+"v1-xo", offer, "tb"), ng(c*10000+21, "answer", id+"v1-xa", answer, "tb"))
+	}
+	return udps, h
+}
+
+func TestM13Restored(t *testing.T) {
+	udps, h := m13NG()
+	for _, c := range []struct {
+		name string
+		edit func([]capture.UDP) []capture.UDP
+		want string
+	}{
+		{"the restores", func(u []capture.UDP) []capture.UDP { return u }, ""},
+		{"no restore's answer", func(u []capture.UDP) []capture.UDP { return u[:len(u)-1] },
+			"re-INVITE 3: no answer " + h + "-3-...-v1-xa after the one before"},
+		{"a restore before the offer", func(u []capture.UDP) []capture.UDP { return append(u[:2], u[3], u[4], u[2], u[5], u[6], u[7]) },
+			"re-INVITE 2: no offer " + h + "-2-...-v1-xo after the one before"},
+		{"the hold's SDP restored", func(u []capture.UDP) []capture.UDP {
+			u[3] = ngDatagram(20020, kamNG, relayNG, "command", "offer", "call-id", "m13", "from-tag", "fa", "to-tag", "tb",
+				"sdp", "v=0 sendonly a", "dra-request-id", h+"-2-c-v1-xo")
+			return u
+		}, `re-INVITE 2: the restore's offer has not the first offer's SDP and tags ["fa" "tb"]`},
+		{"no to-tag", func(u []capture.UDP) []capture.UDP {
+			u[7] = ngDatagram(30021, kamNG, relayNG, "command", "answer", "call-id", "m13", "from-tag", "fa",
+				"sdp", "v=0 sendrecv b", "dra-request-id", h+"-3-c-v1-xa")
+			return u
+		}, `re-INVITE 3: the restore's answer has not the first answer's SDP and tags ["fa" "tb"]`},
+		{"no first answer", func(u []capture.UDP) []capture.UDP { return u[:1] }, "no offer and answer of the call"},
+	} {
+		reqs, err := g2.KamailioRequests(c.edit(slices.Clone(udps)), kamNG.Addr(), relayNG, "m13")
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		fails, notes := restored(reqs, "m13", []uint32{2, 3})
+		if got := strings.Join(fails, "; "); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+		if c.want == "" && !slices.Equal(notes, []string{"re-INVITE 2: 21ms from its offer to the restore's answer", "re-INVITE 3: 21ms from its offer to the restore's answer"}) {
+			t.Errorf("%s: notes %q, want 21ms for each re-INVITE", c.name, notes)
+		}
+	}
+}
+
+func TestM13Deleted(t *testing.T) {
+	bye := testTime.Add(30 * time.Second)
+	del := func(s int, kv ...string) capture.UDP {
+		return ngDatagram(s*1000, kamNG, relayNG, append([]string{"command", "delete", "call-id", "m13", "from-tag", "fa"}, kv...)...)
+	}
+	reply := func(id, result string, warning bool) journal.Record {
+		return journal.Record{Kind: journal.Reply, ID: id, CallID: "m13", Result: result, Warning: warning}
+	}
+	after := del(31, "dra-request-id", "d1")
+	ok := []journal.Record{{Kind: journal.Request, ID: "d1", CallID: "m13"}, reply("d1", "ok", false)}
+	for _, c := range []struct {
+		name      string
+		udps      []capture.UDP
+		records   []journal.Record
+		want, why string
+	}{
+		{"one delete after the BYE", []capture.UDP{after}, ok, "", ""},
+		{"a delete before the BYE", []capture.UDP{del(29, "dra-request-id", "d0"), after}, ok,
+			"a delete of the call at 04:00:29.000, before the BYE", ""},
+		{"a branch's delete", []capture.UDP{del(15, "via-branch", "z9hG4bK1", "dra-request-id", "d0"), after}, ok,
+			"", "a delete of via-branch z9hG4bK1 at 04:00:15.000"},
+		{"an error", []capture.UDP{after}, []journal.Record{reply("d1", "error", false)},
+			"no delete of the call after the BYE that the relay accepted", ""},
+		{"a warning", []capture.UDP{after}, []journal.Record{reply("d1", "ok", true)},
+			"no delete of the call after the BYE that the relay accepted", ""},
+		{"only a branch's", []capture.UDP{del(31, "via-branch", "z9hG4bK1", "dra-request-id", "d1")}, ok,
+			"no delete of the call after the BYE that the relay accepted", ""},
+		{"no request ID", []capture.UDP{del(31)}, append(ok, reply("", "ok", false)),
+			"no delete of the call after the BYE that the relay accepted", ""},
+	} {
+		reqs, err := g2.KamailioRequests(c.udps, kamNG.Addr(), relayNG, "m13")
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		fails, notes := deleted(reqs, c.records, bye)
+		if got, why := strings.Join(fails, "; "), strings.Join(notes, "; "); got != c.want || why != c.why {
+			t.Errorf("%s: got %q and notes %q, want %q and %q", c.name, got, why, c.want, c.why)
+		}
+	}
+}
+
+func TestM13Relayed(t *testing.T) {
+	relay := netip.MustParseAddrPort("10.77.0.11:20096")
+	sdp := func(ip string, port int) string {
+		return fmt.Sprintf("v=0\r\no=- 1 2 IN IP4 %s\r\ns=-\r\nc=IN IP4 %s\r\nt=0 0\r\nm=audio %d RTP/AVP 0\r\na=sendonly\r\n", ip, ip, port)
+	}
+	invite := func(cseq, ip string, port int) capture.UDP {
+		return sipDatagram(0, kamSIP, uaBSIP, "INVITE sip:ua-b@10.77.0.22 SIP/2.0", cseq+" INVITE", sdp(ip, port), [2]string{"content-type", "application/sdp"})
+	}
+	for _, c := range []struct {
+		name string
+		udps []capture.UDP
+		want string
+	}{
+		{"through the relay", []capture.UDP{invite("2", "10.77.0.11", 20096), invite("3", "10.77.0.11", 20096)}, ""},
+		{"ua-a's address", []capture.UDP{invite("2", "10.77.0.21", 4000), invite("3", "10.77.0.11", 20096)},
+			"re-INVITE 2 reached 10.77.0.22:5060 without the relay's 10.77.0.11:20096"},
+		{"ua-a's address, the relay's port", []capture.UDP{invite("2", "10.77.0.21", 20096), invite("3", "10.77.0.11", 20096)},
+			"re-INVITE 2 reached 10.77.0.22:5060 without the relay's 10.77.0.11:20096"},
+		{"another port", []capture.UDP{invite("2", "10.77.0.11", 20096), invite("3", "10.77.0.11", 20098)},
+			"re-INVITE 3 reached 10.77.0.22:5060 without the relay's 10.77.0.11:20096"},
+		{"not sent", []capture.UDP{invite("2", "10.77.0.11", 20096)},
+			"re-INVITE 3 reached 10.77.0.22:5060 without the relay's 10.77.0.11:20096"},
+	} {
+		if got := strings.Join(relayed(c.udps, kamSIP, uaBSIP, "m13", []uint32{2, 3}, relay), "; "); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
