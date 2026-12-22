@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gopacket/gopacket"
@@ -133,10 +134,14 @@ func TestQueryRefusesUnseen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = peer.Close() }()
+	var wg sync.WaitGroup
+	defer func() {
+		_ = peer.Close()
+		wg.Wait()
+	}()
 	// The gate's part: each request in got, then a reply ok.
 	got := make(chan []byte, 10)
-	go func() {
+	wg.Go(func() {
 		b := make([]byte, 65536)
 		for {
 			n, from, err := peer.ReadFromUDPAddrPort(b)
@@ -147,7 +152,7 @@ func TestQueryRefusesUnseen(t *testing.T) {
 			cookie, _, _ := bytes.Cut(b[:n], []byte(" "))
 			_, _ = peer.WriteToUDPAddrPort(ngMsg(string(cookie), "result", "ok"), from)
 		}
-	}()
+	})
 	relay := peer.LocalAddr().(*net.UDPAddr).AddrPort()
 	dir := t.TempDir()
 	pcap := writeNG(t, dir, relay)
