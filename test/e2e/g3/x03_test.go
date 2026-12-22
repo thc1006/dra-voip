@@ -328,7 +328,7 @@ func TestX03PreconditionAfterLead(t *testing.T) {
 		kc := fake.NewClientset()
 		var log strings.Builder
 		cfg := controller.LeadConfig{Leases: kc.CoordinationV1(), Namespace: "dra-voip-system", Identity: tt.identity,
-			Terms: noTerms{}, Term: "kamailio", Log: slog.New(slog.NewTextHandler(&log, nil))}
+			Terms: noTerms{}, Term: "kamailio", Log: slog.New(slog.NewTextHandler(&log, nil)), Health: controller.NewHealth()}
 		if err := controller.Lead(t.Context(), cfg, nil); !errors.Is(err, errNoTerm) {
 			t.Fatalf("Lead() as %s = %v, want %v", tt.identity, err, errNoTerm)
 		}

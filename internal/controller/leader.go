@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,13 +34,16 @@ import (
 const leaseName = "voip-controller"
 
 // LeadConfig configures Lead. Identity names this process in the Lease;
-// Term names the ControlTerm of the Kamailio instance.
+// Term names the ControlTerm of the Kamailio instance. Health, from
+// NewHealth, is required: it is ready once this process has fenced the
+// executor, and checks its Lease.
 type LeadConfig struct {
 	Leases              coordinationv1.LeasesGetter
 	Namespace, Identity string
 	Terms               ControlTerms
 	Term                string
 	Log                 *slog.Logger
+	Health              *Health
 }
 
 // Lead waits until this process holds the Lease, fences the executor to a
@@ -51,6 +55,8 @@ func Lead(ctx context.Context, cfg LeadConfig, leading func(ctx context.Context,
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	elected := make(chan context.Context, 1)
+	var fenced atomic.Bool
+	cfg.Health.Ready(fenced.Load)
 	le, err := leaderelection.NewLeaderElector(leaderelection.LeaderElectionConfig{
 		Lock: &resourcelock.LeaseLock{
 			LeaseMeta:  metav1.ObjectMeta{Namespace: cfg.Namespace, Name: leaseName},
@@ -70,6 +76,7 @@ func Lead(ctx context.Context, cfg LeadConfig, leading func(ctx context.Context,
 	if err != nil {
 		return err
 	}
+	cfg.Health.lease.SetLeaderElection(le)
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -87,6 +94,7 @@ func Lead(ctx context.Context, cfg LeadConfig, leading func(ctx context.Context,
 		cfg.Log.Info("leading", "lease", cfg.Namespace+"/"+leaseName, "identity", cfg.Identity)
 		term, err := Fence(leadCtx, cfg.Terms, cfg.Term, cfg.Log)
 		if err == nil {
+			fenced.Store(true)
 			err = leading(leadCtx, term)
 		}
 		switch {
