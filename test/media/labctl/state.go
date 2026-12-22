@@ -453,7 +453,7 @@ func place(path string, data []byte, move func(oldpath, newpath string) error) e
 	}
 	_, err = writeData(f, data)
 	if err == nil {
-		err = f.Sync()
+		err = fsync(f)
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -468,12 +468,16 @@ func place(path string, data []byte, move func(oldpath, newpath string) error) e
 	return err
 }
 
+// fsync syncs a state file or directory. Tests that read the files back
+// in the same process may skip it.
+var fsync = (*os.File).Sync
+
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
-	err = d.Sync()
+	err = fsync(d)
 	if cerr := d.Close(); err == nil {
 		err = cerr
 	}
