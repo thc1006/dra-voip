@@ -1,0 +1,1272 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "creationTimestamp": "2026-12-21T18:18:55Z",
+        "generateName": "kamailio-6d756d5cb6-",
+        "generation": 1,
+        "labels": {
+          "app.kubernetes.io/name": "kamailio",
+          "app.kubernetes.io/part-of": "dra-voip",
+          "pod-template-hash": "6d756d5cb6"
+        },
+        "name": "kamailio-6d756d5cb6-ntbfx",
+        "namespace": "kamailio",
+        "ownerReferences": [
+          {
+            "apiVersion": "apps/v1",
+            "blockOwnerDeletion": true,
+            "controller": true,
+            "kind": "ReplicaSet",
+            "name": "kamailio-6d756d5cb6",
+            "uid": "a29d7b21-2301-4308-ac74-335432aaca01"
+          }
+        ],
+        "resourceVersion": "1589",
+        "uid": "d625b2ff-bbae-46b9-8714-21c68ff9ef8c"
+      },
+      "spec": {
+        "automountServiceAccountToken": false,
+        "containers": [
+          {
+            "command": [
+              "postgres",
+              "-c",
+              "listen_addresses=",
+              "-k",
+              "/run/postgresql"
+            ],
+            "env": [
+              {
+                "name": "PGDATA",
+                "value": "/var/lib/postgresql/data/pgdata"
+              }
+            ],
+            "image": "localhost/dra-voip/postgres@sha256:b798a23aadf443ae5a771c7e8e0a1639879c71a96bcfed9938fe4a79d4f8d23e",
+            "imagePullPolicy": "IfNotPresent",
+            "livenessProbe": {
+              "exec": {
+                "command": [
+                  "pg_isready",
+                  "-q",
+                  "-h",
+                  "/run/postgresql",
+                  "-U",
+                  "kamailio",
+                  "-d",
+                  "kamailio"
+                ]
+              },
+              "failureThreshold": 3,
+              "periodSeconds": 10,
+              "successThreshold": 1,
+              "timeoutSeconds": 5
+            },
+            "name": "postgres",
+            "readinessProbe": {
+              "exec": {
+                "command": [
+                  "pg_isready",
+                  "-q",
+                  "-h",
+                  "/run/postgresql",
+                  "-U",
+                  "kamailio",
+                  "-d",
+                  "kamailio"
+                ]
+              },
+              "failureThreshold": 3,
+              "periodSeconds": 10,
+              "successThreshold": 1,
+              "timeoutSeconds": 5
+            },
+            "resources": {
+              "requests": {
+                "cpu": "50m",
+                "memory": "64Mi"
+              }
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "readOnlyRootFilesystem": true,
+              "runAsGroup": 70,
+              "runAsUser": 70
+            },
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "volumeMounts": [
+              {
+                "mountPath": "/var/lib/postgresql/data",
+                "name": "database"
+              },
+              {
+                "mountPath": "/run/postgresql",
+                "name": "pgsock"
+              }
+            ]
+          },
+          {
+            "args": [
+              "-f",
+              "/cfg/g2.cfg",
+              "-l",
+              "udp:10.77.0.10:5060",
+              "-A",
+              "WITH_STRICT_SOURCE"
+            ],
+            "env": [
+              {
+                "name": "PGHOST",
+                "value": "/run/postgresql"
+              }
+            ],
+            "image": "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+            "imagePullPolicy": "IfNotPresent",
+            "name": "kamailio",
+            "readinessProbe": {
+              "exec": {
+                "command": [
+                  "sh",
+                  "-c",
+                  "now=$(date +%s) && m=$(stat -c %Y /run/dra-voip-ready/ctl) && [ $((now - m)) -lt 30 ]"
+                ]
+              },
+              "failureThreshold": 3,
+              "periodSeconds": 10,
+              "successThreshold": 1,
+              "timeoutSeconds": 1
+            },
+            "resources": {
+              "requests": {
+                "cpu": "100m",
+                "memory": "128Mi"
+              }
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": {
+                "add": [
+                  "NET_BIND_SERVICE"
+                ],
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "readOnlyRootFilesystem": true,
+              "runAsUser": 0
+            },
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "volumeMounts": [
+              {
+                "mountPath": "/cfg/g2.cfg",
+                "name": "cfg",
+                "readOnly": true,
+                "subPath": "g2.cfg"
+              },
+              {
+                "mountPath": "/etc/kamailio/dra-voip/ua.list",
+                "name": "cfg",
+                "readOnly": true,
+                "subPath": "ua.list"
+              },
+              {
+                "mountPath": "/run/kamailio",
+                "name": "ctl"
+              },
+              {
+                "mountPath": "/run/postgresql",
+                "name": "pgsock"
+              },
+              {
+                "mountPath": "/run/dra-voip-ready",
+                "name": "ready",
+                "readOnly": true
+              }
+            ]
+          },
+          {
+            "args": [
+              "--control-term=kamailio-0",
+              "--ctl=/run/kamailio/kamailio_ctl",
+              "--database=postgres://kamailio@/kamailio?host=/run/postgresql",
+              "--dir=/var/lib/dra-voip-executor",
+              "--ready=/run/dra-voip-ready/ctl"
+            ],
+            "env": [
+              {
+                "name": "POD_NAME",
+                "valueFrom": {
+                  "fieldRef": {
+                    "apiVersion": "v1",
+                    "fieldPath": "metadata.name"
+                  }
+                }
+              },
+              {
+                "name": "POD_NAMESPACE",
+                "valueFrom": {
+                  "fieldRef": {
+                    "apiVersion": "v1",
+                    "fieldPath": "metadata.namespace"
+                  }
+                }
+              }
+            ],
+            "image": "localhost/dra-voip/voip-kamailio-executor@sha256:b83f84d822b15003781b43877bff3a472860822f939795c2b4be5ff65a32da41",
+            "imagePullPolicy": "IfNotPresent",
+            "name": "executor",
+            "resources": {
+              "requests": {
+                "cpu": "50m",
+                "memory": "64Mi"
+              }
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "readOnlyRootFilesystem": true,
+              "runAsUser": 0
+            },
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "volumeMounts": [
+              {
+                "mountPath": "/run/kamailio",
+                "name": "ctl"
+              },
+              {
+                "mountPath": "/var/lib/dra-voip-executor",
+                "name": "state"
+              },
+              {
+                "mountPath": "/run/postgresql",
+                "name": "pgsock"
+              },
+              {
+                "mountPath": "/run/dra-voip-ready",
+                "name": "ready"
+              },
+              {
+                "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                "name": "token",
+                "readOnly": true
+              }
+            ]
+          }
+        ],
+        "dnsPolicy": "ClusterFirstWithHostNet",
+        "enableServiceLinks": true,
+        "hostNetwork": true,
+        "initContainers": [
+          {
+            "command": [
+              "sh",
+              "-c",
+              "cd /usr/share/kamailio/postgres && cat standard-create.sql rtpengine-create.sql dialog-create.sql > /schema/g2.sql"
+            ],
+            "image": "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+            "imagePullPolicy": "IfNotPresent",
+            "name": "schema",
+            "resources": {},
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "readOnlyRootFilesystem": true,
+              "runAsGroup": 65534,
+              "runAsUser": 65534
+            },
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "volumeMounts": [
+              {
+                "mountPath": "/schema",
+                "name": "schema"
+              }
+            ]
+          },
+          {
+            "command": [
+              "sh",
+              "-ec",
+              "d=/var/lib/postgresql/data\n[ -d $d/pgdata ] && exit 0\nrm -rf $d/new\ninitdb -D $d/new -U kamailio -A reject\necho 'local all kamailio peer map=pod' > $d/new/pg_hba.conf\nprintf 'pod root kamailio\\npod postgres kamailio\\n' > $d/new/pg_ident.conf\npg_ctl -D $d/new -w -o \"-c listen_addresses='' -k $d\" start\ncreatedb -h $d -U kamailio kamailio\npsql -h $d -U kamailio -v ON_ERROR_STOP=1 -q -f /schema/g2.sql kamailio\npg_ctl -D $d/new -w stop\nmv $d/new $d/pgdata\n"
+            ],
+            "image": "localhost/dra-voip/postgres@sha256:b798a23aadf443ae5a771c7e8e0a1639879c71a96bcfed9938fe4a79d4f8d23e",
+            "imagePullPolicy": "IfNotPresent",
+            "name": "database",
+            "resources": {},
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "readOnlyRootFilesystem": true,
+              "runAsGroup": 70,
+              "runAsUser": 70
+            },
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "volumeMounts": [
+              {
+                "mountPath": "/schema",
+                "name": "schema",
+                "readOnly": true
+              },
+              {
+                "mountPath": "/var/lib/postgresql/data",
+                "name": "database"
+              }
+            ]
+          }
+        ],
+        "nodeName": "cp",
+        "nodeSelector": {
+          "node-role.kubernetes.io/control-plane": ""
+        },
+        "preemptionPolicy": "PreemptLowerPriority",
+        "priority": 0,
+        "restartPolicy": "Always",
+        "schedulerName": "default-scheduler",
+        "securityContext": {
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        },
+        "serviceAccount": "voip-kamailio-executor",
+        "serviceAccountName": "voip-kamailio-executor",
+        "terminationGracePeriodSeconds": 30,
+        "tolerations": [
+          {
+            "effect": "NoSchedule",
+            "key": "node-role.kubernetes.io/control-plane",
+            "operator": "Exists"
+          },
+          {
+            "effect": "NoExecute",
+            "key": "node.kubernetes.io/not-ready",
+            "operator": "Exists",
+            "tolerationSeconds": 300
+          },
+          {
+            "effect": "NoExecute",
+            "key": "node.kubernetes.io/unreachable",
+            "operator": "Exists",
+            "tolerationSeconds": 300
+          }
+        ],
+        "volumes": [
+          {
+            "configMap": {
+              "defaultMode": 420,
+              "name": "kamailio-cfg"
+            },
+            "name": "cfg"
+          },
+          {
+            "emptyDir": {},
+            "name": "schema"
+          },
+          {
+            "emptyDir": {},
+            "name": "database"
+          },
+          {
+            "emptyDir": {},
+            "name": "ctl"
+          },
+          {
+            "emptyDir": {},
+            "name": "pgsock"
+          },
+          {
+            "emptyDir": {
+              "medium": "Memory"
+            },
+            "name": "ready"
+          },
+          {
+            "hostPath": {
+              "path": "/var/lib/dra-voip-executor",
+              "type": "DirectoryOrCreate"
+            },
+            "name": "state"
+          },
+          {
+            "name": "token",
+            "projected": {
+              "defaultMode": 420,
+              "sources": [
+                {
+                  "serviceAccountToken": {
+                    "expirationSeconds": 3600,
+                    "path": "token"
+                  }
+                },
+                {
+                  "configMap": {
+                    "items": [
+                      {
+                        "key": "ca.crt",
+                        "path": "ca.crt"
+                      }
+                    ],
+                    "name": "kube-root-ca.crt"
+                  }
+                },
+                {
+                  "downwardAPI": {
+                    "items": [
+                      {
+                        "fieldRef": {
+                          "apiVersion": "v1",
+                          "fieldPath": "metadata.namespace"
+                        },
+                        "path": "namespace"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "status": {
+        "allocatedResources": {
+          "cpu": "200m",
+          "memory": "256Mi"
+        },
+        "conditions": [
+          {
+            "lastProbeTime": null,
+            "lastTransitionTime": "2026-12-21T18:18:56Z",
+            "observedGeneration": 1,
+            "status": "True",
+            "type": "PodReadyToStartContainers"
+          },
+          {
+            "lastProbeTime": null,
+            "lastTransitionTime": "2026-12-21T18:19:00Z",
+            "observedGeneration": 1,
+            "status": "True",
+            "type": "Initialized"
+          },
+          {
+            "lastProbeTime": null,
+            "lastTransitionTime": "2026-12-21T18:19:02Z",
+            "observedGeneration": 1,
+            "status": "True",
+            "type": "Ready"
+          },
+          {
+            "lastProbeTime": null,
+            "lastTransitionTime": "2026-12-21T18:19:02Z",
+            "observedGeneration": 1,
+            "status": "True",
+            "type": "ContainersReady"
+          },
+          {
+            "lastProbeTime": null,
+            "lastTransitionTime": "2026-12-21T18:18:55Z",
+            "observedGeneration": 1,
+            "status": "True",
+            "type": "PodScheduled"
+          }
+        ],
+        "containerStatuses": [
+          {
+            "allocatedResources": {
+              "cpu": "50m",
+              "memory": "64Mi"
+            },
+            "containerID": "containerd://eeb31eb234d71121d588e7bfbb9e79282bfdf5ed229af95f464143a2b5fffbdf",
+            "image": "localhost/dra-voip/voip-kamailio-executor:5f57207c0f0c",
+            "imageID": "localhost/dra-voip/voip-kamailio-executor@sha256:b83f84d822b15003781b43877bff3a472860822f939795c2b4be5ff65a32da41",
+            "lastState": {},
+            "name": "executor",
+            "ready": true,
+            "resources": {
+              "requests": {
+                "cpu": "50m",
+                "memory": "64Mi"
+              }
+            },
+            "restartCount": 0,
+            "started": true,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-21T18:19:00Z"
+              }
+            },
+            "stopSignal": "SIGTERM",
+            "user": {
+              "linux": {
+                "gid": 0,
+                "supplementalGroups": [
+                  0
+                ],
+                "uid": 0
+              }
+            },
+            "volumeMounts": [
+              {
+                "mountPath": "/run/kamailio",
+                "name": "ctl"
+              },
+              {
+                "mountPath": "/var/lib/dra-voip-executor",
+                "name": "state"
+              },
+              {
+                "mountPath": "/run/postgresql",
+                "name": "pgsock"
+              },
+              {
+                "mountPath": "/run/dra-voip-ready",
+                "name": "ready"
+              },
+              {
+                "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                "name": "token",
+                "readOnly": true,
+                "recursiveReadOnly": "Disabled"
+              }
+            ]
+          },
+          {
+            "allocatedResources": {
+              "cpu": "100m",
+              "memory": "128Mi"
+            },
+            "containerID": "containerd://8d85dc4156433df5636b499a7c0980c484c008250f1582bd33c1f6cae55f996e",
+            "image": "sha256:2bf345ca641c467474ec150d7d7d6ee22490220b3c0ba453dce636f6bd58d436",
+            "imageID": "ghcr.io/kamailio/kamailio-ci@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+            "lastState": {},
+            "name": "kamailio",
+            "ready": true,
+            "resources": {
+              "requests": {
+                "cpu": "100m",
+                "memory": "128Mi"
+              }
+            },
+            "restartCount": 0,
+            "started": true,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-21T18:19:00Z"
+              }
+            },
+            "stopSignal": "SIGTERM",
+            "user": {
+              "linux": {
+                "gid": 0,
+                "supplementalGroups": [
+                  0
+                ],
+                "uid": 0
+              }
+            },
+            "volumeMounts": [
+              {
+                "mountPath": "/cfg/g2.cfg",
+                "name": "cfg",
+                "readOnly": true,
+                "recursiveReadOnly": "Disabled"
+              },
+              {
+                "mountPath": "/etc/kamailio/dra-voip/ua.list",
+                "name": "cfg",
+                "readOnly": true,
+                "recursiveReadOnly": "Disabled"
+              },
+              {
+                "mountPath": "/run/kamailio",
+                "name": "ctl"
+              },
+              {
+                "mountPath": "/run/postgresql",
+                "name": "pgsock"
+              },
+              {
+                "mountPath": "/run/dra-voip-ready",
+                "name": "ready",
+                "readOnly": true,
+                "recursiveReadOnly": "Disabled"
+              }
+            ]
+          },
+          {
+            "allocatedResources": {
+              "cpu": "50m",
+              "memory": "64Mi"
+            },
+            "containerID": "containerd://06d5f04726772ffc5dd5e9bb580d31d9fed1b636077da4bdd5f1e128a676d0bc",
+            "image": "localhost/dra-voip/postgres:17.12-alpine",
+            "imageID": "localhost/dra-voip/postgres@sha256:b798a23aadf443ae5a771c7e8e0a1639879c71a96bcfed9938fe4a79d4f8d23e",
+            "lastState": {},
+            "name": "postgres",
+            "ready": true,
+            "resources": {
+              "requests": {
+                "cpu": "50m",
+                "memory": "64Mi"
+              }
+            },
+            "restartCount": 0,
+            "started": true,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-21T18:19:00Z"
+              }
+            },
+            "stopSignal": "SIGINT",
+            "user": {
+              "linux": {
+                "gid": 70,
+                "supplementalGroups": [
+                  70
+                ],
+                "uid": 70
+              }
+            },
+            "volumeMounts": [
+              {
+                "mountPath": "/var/lib/postgresql/data",
+                "name": "database"
+              },
+              {
+                "mountPath": "/run/postgresql",
+                "name": "pgsock"
+              }
+            ]
+          }
+        ],
+        "hostIP": "10.78.0.10",
+        "hostIPs": [
+          {
+            "ip": "10.78.0.10"
+          }
+        ],
+        "initContainerStatuses": [
+          {
+            "containerID": "containerd://30cf77b1e1ecc133af11614117f103b2065cace68a53d5ec116cf53bea02f887",
+            "image": "sha256:2bf345ca641c467474ec150d7d7d6ee22490220b3c0ba453dce636f6bd58d436",
+            "imageID": "ghcr.io/kamailio/kamailio-ci@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+            "lastState": {},
+            "name": "schema",
+            "ready": true,
+            "resources": {},
+            "restartCount": 0,
+            "started": false,
+            "state": {
+              "terminated": {
+                "containerID": "containerd://30cf77b1e1ecc133af11614117f103b2065cace68a53d5ec116cf53bea02f887",
+                "exitCode": 0,
+                "finishedAt": "2026-12-21T18:18:56Z",
+                "reason": "Completed",
+                "startedAt": "2026-12-21T18:18:56Z"
+              }
+            },
+            "stopSignal": "SIGTERM",
+            "user": {
+              "linux": {
+                "gid": 65534,
+                "supplementalGroups": [
+                  65534
+                ],
+                "uid": 65534
+              }
+            },
+            "volumeMounts": [
+              {
+                "mountPath": "/schema",
+                "name": "schema"
+              }
+            ]
+          },
+          {
+            "containerID": "containerd://0633a55333799aca62d99c7ba1e7aa0bf24888e5416b254c4297354b896f2967",
+            "image": "localhost/dra-voip/postgres:17.12-alpine",
+            "imageID": "localhost/dra-voip/postgres@sha256:b798a23aadf443ae5a771c7e8e0a1639879c71a96bcfed9938fe4a79d4f8d23e",
+            "lastState": {},
+            "name": "database",
+            "ready": true,
+            "resources": {},
+            "restartCount": 0,
+            "started": false,
+            "state": {
+              "terminated": {
+                "containerID": "containerd://0633a55333799aca62d99c7ba1e7aa0bf24888e5416b254c4297354b896f2967",
+                "exitCode": 0,
+                "finishedAt": "2026-12-21T18:18:59Z",
+                "reason": "Completed",
+                "startedAt": "2026-12-21T18:18:57Z"
+              }
+            },
+            "stopSignal": "SIGINT",
+            "user": {
+              "linux": {
+                "gid": 70,
+                "supplementalGroups": [
+                  70
+                ],
+                "uid": 70
+              }
+            },
+            "volumeMounts": [
+              {
+                "mountPath": "/schema",
+                "name": "schema",
+                "readOnly": true,
+                "recursiveReadOnly": "Disabled"
+              },
+              {
+                "mountPath": "/var/lib/postgresql/data",
+                "name": "database"
+              }
+            ]
+          }
+        ],
+        "observedGeneration": 1,
+        "phase": "Running",
+        "podIP": "10.78.0.10",
+        "podIPs": [
+          {
+            "ip": "10.78.0.10"
+          }
+        ],
+        "qosClass": "Burstable",
+        "resources": {
+          "requests": {
+            "cpu": "200m",
+            "memory": "256Mi"
+          }
+        },
+        "startTime": "2026-12-21T18:18:55Z"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "annotations": {
+          "dra.voip/admitted-by-ledger": "1c71d4f1-6840-41ba-a749-e7bee38c5ca0/1646"
+        },
+        "creationTimestamp": "2026-12-21T18:19:16Z",
+        "generation": 1,
+        "name": "relay-1",
+        "namespace": "voip-ns1",
+        "resourceVersion": "1687",
+        "uid": "f14e9265-3a3a-4a27-8dc5-7ff5053987e7"
+      },
+      "spec": {
+        "affinity": {
+          "nodeAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": {
+              "nodeSelectorTerms": [
+                {
+                  "matchFields": [
+                    {
+                      "key": "metadata.name",
+                      "operator": "In",
+                      "values": [
+                        "worker-a"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "containers": [
+          {
+            "command": [
+              "/opt/voip-relay/voip-relay",
+              "run",
+              "--protocol=2",
+              "--termination-grace-period=600"
+            ],
+            "image": "localhost/dra-voip/rtpengine@sha256:4f68091c52b35299cc6f0d665c7f84bb3874ee0a198ed1c29c90c3c16bd68259",
+            "imagePullPolicy": "IfNotPresent",
+            "name": "relay",
+            "readinessProbe": {
+              "exec": {
+                "command": [
+                  "/opt/voip-relay/voip-relay",
+                  "probe"
+                ]
+              },
+              "failureThreshold": 3,
+              "periodSeconds": 2,
+              "successThreshold": 1,
+              "timeoutSeconds": 1
+            },
+            "resources": {
+              "claims": [
+                {
+                  "name": "endpoint"
+                }
+              ]
+            },
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              }
+            },
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "volumeMounts": [
+              {
+                "mountPath": "/opt/voip-relay",
+                "name": "voip-relay"
+              },
+              {
+                "mountPath": "/run/voip-relay",
+                "name": "run"
+              },
+              {
+                "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                "name": "kube-api-access-jgxj8",
+                "readOnly": true
+              }
+            ]
+          }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "enableServiceLinks": true,
+        "hostNetwork": true,
+        "initContainers": [
+          {
+            "command": [
+              "voip-relay",
+              "install",
+              "/opt/voip-relay/voip-relay"
+            ],
+            "image": "localhost/dra-voip/voip-relay@sha256:a75a3e1c322108dd60bb19f86dde758198bed922e556a63c62893cd0e7a461ec",
+            "imagePullPolicy": "IfNotPresent",
+            "name": "install",
+            "resources": {},
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              }
+            },
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "volumeMounts": [
+              {
+                "mountPath": "/opt/voip-relay",
+                "name": "voip-relay"
+              },
+              {
+                "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                "name": "kube-api-access-jgxj8",
+                "readOnly": true
+              }
+            ]
+          }
+        ],
+        "nodeName": "worker-a",
+        "preemptionPolicy": "PreemptLowerPriority",
+        "priority": 0,
+        "resourceClaims": [
+          {
+            "name": "endpoint",
+            "resourceClaimTemplateName": "relay-endpoint"
+          }
+        ],
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {
+          "runAsGroup": 10001,
+          "runAsNonRoot": true,
+          "runAsUser": 10001,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        },
+        "serviceAccount": "default",
+        "serviceAccountName": "default",
+        "terminationGracePeriodSeconds": 600,
+        "tolerations": [
+          {
+            "effect": "NoExecute",
+            "key": "node.kubernetes.io/not-ready",
+            "operator": "Exists",
+            "tolerationSeconds": 300
+          },
+          {
+            "effect": "NoExecute",
+            "key": "node.kubernetes.io/unreachable",
+            "operator": "Exists",
+            "tolerationSeconds": 300
+          }
+        ],
+        "volumes": [
+          {
+            "emptyDir": {},
+            "name": "voip-relay"
+          },
+          {
+            "emptyDir": {},
+            "name": "run"
+          },
+          {
+            "name": "kube-api-access-jgxj8",
+            "projected": {
+              "defaultMode": 420,
+              "sources": [
+                {
+                  "serviceAccountToken": {
+                    "expirationSeconds": 3607,
+                    "path": "token"
+                  }
+                },
+                {
+                  "configMap": {
+                    "items": [
+                      {
+                        "key": "ca.crt",
+                        "path": "ca.crt"
+                      }
+                    ],
+                    "name": "kube-root-ca.crt"
+                  }
+                },
+                {
+                  "downwardAPI": {
+                    "items": [
+                      {
+                        "fieldRef": {
+                          "apiVersion": "v1",
+                          "fieldPath": "metadata.namespace"
+                        },
+                        "path": "namespace"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "status": {
+        "conditions": [
+          {
+            "lastProbeTime": null,
+            "lastTransitionTime": "2026-12-21T18:19:17Z",
+            "observedGeneration": 1,
+            "status": "True",
+            "type": "PodReadyToStartContainers"
+          },
+          {
+            "lastProbeTime": null,
+            "lastTransitionTime": "2026-12-21T18:19:18Z",
+            "observedGeneration": 1,
+            "status": "True",
+            "type": "Initialized"
+          },
+          {
+            "lastProbeTime": null,
+            "lastTransitionTime": "2026-12-21T18:19:19Z",
+            "observedGeneration": 1,
+            "status": "True",
+            "type": "Ready"
+          },
+          {
+            "lastProbeTime": null,
+            "lastTransitionTime": "2026-12-21T18:19:19Z",
+            "observedGeneration": 1,
+            "status": "True",
+            "type": "ContainersReady"
+          },
+          {
+            "lastProbeTime": null,
+            "lastTransitionTime": "2026-12-21T18:19:16Z",
+            "observedGeneration": 1,
+            "status": "True",
+            "type": "PodScheduled"
+          }
+        ],
+        "containerStatuses": [
+          {
+            "allocatedResourcesStatus": [
+              {
+                "name": "claim:endpoint",
+                "resources": [
+                  {
+                    "health": "Unknown",
+                    "resourceID": "dra.voip/endpoint=claim-61b96148-90da-4ce9-95d6-eef9341dafc4"
+                  }
+                ]
+              }
+            ],
+            "containerID": "containerd://4cbc4809552eff3657bd5eca93855e7e56aa4f6c4dad9d92da9cf3e9e80db86f",
+            "image": "localhost/dra-voip/rtpengine:mr26.0.1.30",
+            "imageID": "localhost/dra-voip/rtpengine@sha256:4f68091c52b35299cc6f0d665c7f84bb3874ee0a198ed1c29c90c3c16bd68259",
+            "lastState": {},
+            "name": "relay",
+            "ready": true,
+            "resources": {
+              "claims": [
+                {
+                  "name": "endpoint"
+                }
+              ]
+            },
+            "restartCount": 0,
+            "started": true,
+            "state": {
+              "running": {
+                "startedAt": "2026-12-21T18:19:18Z"
+              }
+            },
+            "stopSignal": "SIGTERM",
+            "user": {
+              "linux": {
+                "gid": 10001,
+                "supplementalGroups": [
+                  10001
+                ],
+                "uid": 10001
+              }
+            },
+            "volumeMounts": [
+              {
+                "mountPath": "/opt/voip-relay",
+                "name": "voip-relay"
+              },
+              {
+                "mountPath": "/run/voip-relay",
+                "name": "run"
+              },
+              {
+                "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                "name": "kube-api-access-jgxj8",
+                "readOnly": true,
+                "recursiveReadOnly": "Disabled"
+              }
+            ]
+          }
+        ],
+        "hostIP": "10.78.0.11",
+        "hostIPs": [
+          {
+            "ip": "10.78.0.11"
+          }
+        ],
+        "initContainerStatuses": [
+          {
+            "containerID": "containerd://19d80853d55f6b6d573842c9d0ca894b4888acb90520e075a939f6357a60c092",
+            "image": "localhost/dra-voip/voip-relay:5f57207c0f0c",
+            "imageID": "localhost/dra-voip/voip-relay@sha256:a75a3e1c322108dd60bb19f86dde758198bed922e556a63c62893cd0e7a461ec",
+            "lastState": {},
+            "name": "install",
+            "ready": true,
+            "resources": {},
+            "restartCount": 0,
+            "started": false,
+            "state": {
+              "terminated": {
+                "containerID": "containerd://19d80853d55f6b6d573842c9d0ca894b4888acb90520e075a939f6357a60c092",
+                "exitCode": 0,
+                "finishedAt": "2026-12-21T18:19:17Z",
+                "reason": "Completed",
+                "startedAt": "2026-12-21T18:19:17Z"
+              }
+            },
+            "stopSignal": "SIGTERM",
+            "user": {
+              "linux": {
+                "gid": 10001,
+                "supplementalGroups": [
+                  10001
+                ],
+                "uid": 10001
+              }
+            },
+            "volumeMounts": [
+              {
+                "mountPath": "/opt/voip-relay",
+                "name": "voip-relay"
+              },
+              {
+                "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                "name": "kube-api-access-jgxj8",
+                "readOnly": true,
+                "recursiveReadOnly": "Disabled"
+              }
+            ]
+          }
+        ],
+        "observedGeneration": 1,
+        "phase": "Running",
+        "podIP": "10.78.0.11",
+        "podIPs": [
+          {
+            "ip": "10.78.0.11"
+          }
+        ],
+        "qosClass": "BestEffort",
+        "resourceClaimStatuses": [
+          {
+            "name": "endpoint",
+            "resourceClaimName": "relay-1-endpoint-7lz7z"
+          }
+        ],
+        "resources": {},
+        "startTime": "2026-12-21T18:19:16Z"
+      }
+    },
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "ResourceSlice",
+      "metadata": {
+        "creationTimestamp": "2026-12-12T08:30:41Z",
+        "generateName": "00000-dra.voip-worker-a-",
+        "generation": 2,
+        "name": "00000-dra.voip-worker-a-tj7t6",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "controller": true,
+            "kind": "Node",
+            "name": "worker-a",
+            "uid": "ccf3564a-7bdf-4b82-94a9-10979c53e03a"
+          }
+        ],
+        "resourceVersion": "1805",
+        "uid": "2cc5be4d-6b7a-4229-9edd-3ac00fa3f1fb"
+      },
+      "spec": {
+        "devices": [
+          {
+            "attributes": {
+              "advertisedIP": {
+                "string": "10.78.0.11"
+              },
+              "authority": {
+                "string": "dra"
+              },
+              "gateIngressPort": {
+                "int": 25001
+              },
+              "kamailioSetID": {
+                "int": 1
+              },
+              "localIP": {
+                "string": "10.78.0.11"
+              },
+              "mediaFirst": {
+                "int": 20000
+              },
+              "mediaLast": {
+                "int": 20255
+              },
+              "realm": {
+                "string": "demo"
+              },
+              "relayBackendPort": {
+                "int": 26001
+              },
+              "schema": {
+                "string": "v2"
+              }
+            },
+            "name": "ep-dd39265ee0a5e1915c03923e",
+            "taints": [
+              {
+                "effect": "NoSchedule",
+                "key": "dra.voip/state",
+                "timeAdded": "2026-12-12T08:30:41Z",
+                "value": "Quarantined"
+              }
+            ]
+          },
+          {
+            "attributes": {
+              "advertisedIP": {
+                "string": "10.78.0.11"
+              },
+              "authority": {
+                "string": "dra"
+              },
+              "gateIngressPort": {
+                "int": 25002
+              },
+              "kamailioSetID": {
+                "int": 2
+              },
+              "localIP": {
+                "string": "10.78.0.11"
+              },
+              "mediaFirst": {
+                "int": 20256
+              },
+              "mediaLast": {
+                "int": 20511
+              },
+              "realm": {
+                "string": "demo"
+              },
+              "relayBackendPort": {
+                "int": 26002
+              },
+              "schema": {
+                "string": "v2"
+              }
+            },
+            "name": "ep-edb2cb6cf11694b67fde7e66",
+            "taints": [
+              {
+                "effect": "NoSchedule",
+                "key": "dra.voip/state",
+                "timeAdded": "2026-12-12T08:32:01Z",
+                "value": "Starting"
+              }
+            ]
+          }
+        ],
+        "driver": "dra.voip",
+        "nodeName": "worker-a",
+        "pool": {
+          "generation": 1,
+          "name": "worker-a",
+          "resourceSliceCount": 1
+        }
+      }
+    }
+  ],
+  "metadata": {
+    "resourceVersion": ""
+  }
+}
