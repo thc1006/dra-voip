@@ -26,6 +26,7 @@ import (
 	"net"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -299,4 +300,77 @@ func TestG2ForkSecondTag(t *testing.T) {
 		t.Errorf("ans tc %q after the second To tag's 2xx, want 1", v)
 	}
 	noFinal(t, caller)
+}
+
+// endForkCall acknowledges resp, the 2xx of call id that u answered, and ends
+// the call with the caller's BYE.
+func endForkCall(t *testing.T, k *g2, caller *ua, u *rawUA, id string, resp []byte) {
+	t.Helper()
+	c := &call{k: k, id: id, u: &ua{c: u.c, addr: u.addr, tag: u.tag}, from: caller.c,
+		route: string(recordRoute.FindSubmatch(resp)[1]), cseq: 1}
+	c.ack()
+	c.cseq++
+	c.post(c.in("BYE", "127.0.0.1:9", ""))
+	u.reply(u.next(t, "BYE "), "200 OK", "")
+}
+
+// wantBranchDelete reads the relay's deletes up to call's own and checks
+// that the one before it deletes the branch whose UA got inv: its
+// via-branch, the caller's From tag and no To tag.
+func wantBranchDelete(t *testing.T, b *ngBackend, call string, inv rawMsg) {
+	t.Helper()
+	var got [][]byte
+	for {
+		d := recv(t, b.deleted, "the delete of "+call)
+		if ngField(d, "via-branch") == "" {
+			break
+		}
+		got = append(got, d)
+	}
+	m := topVia.FindSubmatch(inv.b)
+	id := fmt.Sprintf("%x-1-", md5.Sum([]byte(call)))
+	if len(got) != 1 || m == nil || ngField(got[0], "via-branch") != string(m[1]) || ngField(got[0], "from-tag") != "f-"+call ||
+		ngField(got[0], "to-tag") != "" || !strings.HasPrefix(ngField(got[0], "dra-request-id"), id) ||
+		!strings.HasSuffix(ngField(got[0], "dra-request-id"), "-b") {
+		t.Errorf("branch deletes before the call's delete: %q; want one, with from-tag f-%s, no to-tag, request ID %s...-b and the Via branch of\n%s",
+			got, call, id, inv.b)
+	}
+}
+
+// Once a branch answers, the relay gets a delete of the other branch's
+// callee side alone, before the call's own delete, and once: the 2xx sent
+// again deletes nothing.
+func TestG2ForkBranchDelete(t *testing.T) {
+	k, b, caller, first, second := forkCall(t, "fork-branch-delete")
+	ring := first.next(t, "INVITE ")
+	first.reply(ring, "180 Ringing", "")
+	inv := second.next(t, "INVITE ")
+	second.reply(inv, "200 OK", answerSDP)
+	resp := caller.next(t, "SIP/2.0 200")
+	second.reply(inv, "200 OK", answerSDP)
+	caller.next(t, "SIP/2.0 200")
+	endForkCall(t, k, caller, second, "fork-branch-delete", resp)
+	wantBranchDelete(t, b, "fork-branch-delete", ring)
+}
+
+// When both branches answer, the relay gets one branch delete, of the
+// second branch: the second 2xx deletes nothing, dropped or answered.
+func TestG2ForkBothAnswer(t *testing.T) {
+	k, b, caller, first, second := forkCall(t, "fork-both-answer")
+	inv, other := first.next(t, "INVITE "), second.next(t, "INVITE ")
+	first.reply(inv, "200 OK", answerSDP)
+	resp := caller.next(t, "SIP/2.0 200")
+	second.reply(other, "200 OK", answerSDP)
+	if !eventually(func() bool {
+		for len(b.got) > 0 {
+			if r := <-b.got; ngField(r, "command") == "answer" && ngField(r, "to-tag") == "second" {
+				return true
+			}
+		}
+		return k.logLines("G2-DROP 2xx-second-tag tt=second ci=fork-both-answer", "G2-DROP 2xx-no-transaction ci=fork-both-answer") != ""
+	}) {
+		t.Fatalf("Kamailio did not take the second 2xx:\n%s", k.logLines("G2-"))
+	}
+	endForkCall(t, k, caller, first, "fork-both-answer", resp)
+	wantBranchDelete(t, b, "fork-both-answer", other)
 }
