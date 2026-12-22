@@ -125,6 +125,11 @@ row_2() {
       {"id": "resume", "action": "reinvite", "dir": "sendrecv", "file": "resume", "timeout": "30m"},'
   fi
   s+='{"id": "bye", "action": "bye", "file": "bye-a", "timeout": "30m"}]'
+  if [[ " ${steps[*]} " == *" replay "* ]]; then
+    gate1=$(kc get endpointownerships -o json | jq -er --arg b "$block1" \
+      'first(.items[].spec.blocks[] | select(.name == $b)) | "\(.gateIngress.bindIP):\(.gateIngress.port)"') || fail "no gateIngress of $block1"
+    ng_capture "$gate1"
+  fi
   guard a "$a_claim" "$a_epoch"
   ua_start a-callee ua-2 "" -ua ua-b -addr 10.77.0.22:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 1
   ua_start a-caller ua-1 "$s" -ua ua-a -addr 10.77.0.21:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 0
@@ -253,4 +258,30 @@ row_20() {
   jq -n --arg block "$block1" --arg new "$c_claim" --arg call "$call" --arg old "$a_claim" --arg epoch "$a_epoch" \
     '{block: $block, new: $new, call: $call, old: $old, oldEpoch: $epoch}' >"$out/handover.json"
   end_watches
+}
+
+# ng_capture IP:PORT captures on cp the UDP to IP:PORT in
+# /var/tmp/x04-ng.pcap there, until the replay row or the exit stops it,
+# which checks the PID and start ticks in ng-capture.txt first. It is the
+# replay's input, not evidence of the run.
+ng_capture() {
+  bg node_sh cp 'read -r st <"/proc/$$/stat"
+read -ra f <<<"${st##*) }"
+echo "# pid $$ ${f[19]}"
+exec tcpdump -i any -U -Z root -w /var/tmp/x04-ng.pcap udp and dst host '"${1%:*}"' and dst port '"${1##*:}" >"$out/ng-capture.txt"
+  at_exit "samples_stop cp ng-capture.txt"
+}
+
+# Row replay (M12): 5 s into call c, cp sends A's captured NG requests
+# again, with A's Claim UID and epoch, to block 1's gateIngress, now C's
+# gate. replies.jsonl keeps ngsend's record and replay.exit its status, 2
+# when no request carried those keys. Call c then runs 10 s more.
+row_replay() {
+  local rc=0
+  sleep 5
+  samples_stop cp ng-capture.txt
+  node_put cp "$STAGE/bin/ngsend" /var/tmp/x04-ngsend
+  node_sh cp "/var/tmp/x04-ngsend -ng $gate1 -replay /var/tmp/x04-ng.pcap -claim $a_claim -epoch $a_epoch" >"$out/replies.jsonl" || rc=$?
+  echo "$rc" >"$out/replay.exit"
+  sleep 10
 }
