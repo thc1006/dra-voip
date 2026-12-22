@@ -19,13 +19,32 @@ package g0b
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
+
+// TestReadingsFork reads the fork's UA's wavpoll.txt too, on its VM.
+func TestReadingsFork(t *testing.T) {
+	rc := RunContext{Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "X01", Variant: "second"}}}
+	for ua, start := range map[string]string{"ua-a": "10", "ua-b": "11", "ua-d": "12"} {
+		if err := os.MkdirAll(filepath.Join(rc.Dir, ua, "out"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(rc.Dir, ua, "out", "wavpoll.txt"), []byte(start+"000000000 "+start+"010000000 0\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs, err := readings(rc, lab.G0b(), g0a.Call{Caller: "ua-a", Callee: "ua-b"})
+	if want := (Reading{"ua-2", "wavpoll", 12000 * ms}); err != nil || len(rs) != 6 || !slices.Contains(rs, want) {
+		t.Errorf("readings %+v, %v; want 6 with %+v", rs, err, want)
+	}
+}
 
 func TestReadings(t *testing.T) {
 	rc := RunContext{Dir: t.TempDir(), Sets: Sets{Clock: []string{"ua-1", "ua-2"}}}

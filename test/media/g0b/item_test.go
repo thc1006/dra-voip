@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -231,18 +232,29 @@ func TestUARunsFork(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.variant, err)
 		}
-		var got []string
-		for _, ua := range uas {
-			var answer string
-			for _, a := range ua.spec.Args {
-				if v, ok := strings.CutPrefix(a, "--auto-answer="); ok {
-					answer = v
+		answer := func(args []string) string {
+			var v string
+			for _, a := range args {
+				if s, ok := strings.CutPrefix(a, "--auto-answer="); ok {
+					v = s
 				}
 			}
-			got = append(got, ua.name+" "+answer)
+			return v
+		}
+		var got []string
+		for _, ua := range uas {
+			got = append(got, ua.name+" "+answer(ua.spec.Args))
+			if ua.name == "ua-d" && !slices.Equal(ua.spec.Args[len(ua.spec.Args)-len(jbArgs):], jbArgs) {
+				t.Errorf("%s: ua-d's arguments %q do not end with %q", tc.variant, ua.spec.Args, jbArgs)
+			}
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: UAs in start order with their answer %q, want %q", tc.variant, got, tc.want)
+		}
+		ps, _, err := processes(testDeps(t, newLabFake(t)), m01, it, func(id string) runjson.ID { return runjson.ID(id) })
+		i := slices.IndexFunc(ps, func(u runjson.UA) bool { return u.Name == "ua-d" })
+		if err != nil || i < 0 || "ua-d "+answer(ps[i].Argv) != tc.want[1] {
+			t.Errorf("%s: processes %+v, %v; want ua-d with %q", tc.variant, ps, err, tc.want[1])
 		}
 		if got, want := it.uas(m01), []string{"ua-a", "ua-b", "ua-d"}; !slices.Equal(got, want) {
 			t.Errorf("%s: uas %q, want %q", tc.variant, got, want)
