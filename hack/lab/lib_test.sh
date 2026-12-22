@@ -125,7 +125,9 @@ copies() {
 }
 copies 9
 [[ $(sort -u "$T/ssh-hosts") == dravoip@10.78.0.12 ]] || fail "state_db read $(sort -u "$T/ssh-hosts" | tr '\n' ' ')"
-grep -q 'no two of five copies' "$T/out/steps.txt" || fail "state_db of a state.db that always changes: $(cat "$T/out/steps.txt")"
+if ! grep -q 'no two of five copies' "$T/out/steps.txt" || (($(wc -l <"$T/ssh-hosts") != 5)); then
+  fail "state_db of a state.db that always changes: $(wc -l <"$T/ssh-hosts") reads, $(cat "$T/out/steps.txt")"
+fi
 for same in 1 2; do
   copies "$same"
   if grep -q 'no two of five copies' "$T/out/steps.txt" || [[ $(cat "$T/out/state.db") != same ]] ||
