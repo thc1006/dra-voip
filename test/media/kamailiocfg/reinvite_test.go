@@ -426,6 +426,25 @@ func TestG2ReinviteSameAddress(t *testing.T) {
 		recv(t, b.got, "offer of "+step.name)
 		recv(t, b.got, "answer of "+step.name)
 	}
+
+	e, caller := newUA(t, "callee", answerSDP), newUA(t, "", "")
+	caller.re.Store(200)
+	c = k.dial("callee-same-address", offer, e)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	hold0 = strings.Replace(strings.Replace(answerSDP, "a=sendrecv", "a=sendonly", 1), "c=IN IP4 127.0.0.1", "c=IN IP4 0.0.0.0", 1)
+	e.send(k, c.fromCalleeAt(caller, 1, hold0))
+	caller.next(t, "INVITE")
+	e.next(t, "SIP/2.0 200")
+	recv(t, b.got, "offer of the callee's hold")
+	recv(t, b.got, "answer of the callee's hold")
+	e.send(k, c.fromCalleeAt(caller, 2, strings.Replace(answerSDP, "c=IN IP4 127.0.0.1", "c=IN IP4 127.0.0.3", 1)))
+	if raw := e.next(t, "SIP/2.0 488"); !bytes.HasPrefix(raw, []byte("SIP/2.0 488 Media Address Change\r\n")) {
+		t.Errorf("callee back elsewhere: got\n%s\nwant 488 Media Address Change", raw)
+	}
+	if len(b.got) != 0 {
+		t.Errorf("callee back elsewhere: the relay got\n%s", <-b.got)
+	}
 }
 
 // A re-INVITE that would take new relay ports, or whose offer the relay
