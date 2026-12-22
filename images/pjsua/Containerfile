@@ -131,9 +131,10 @@ RUN cp /src/config_site.h pjlib/include/pj/config_site.h \
 # decimal digits, over 10000 ms or over the maximum prefetch or the
 # buffer's size must make settings_dump and pjsua exit 1, as must a
 # discard algorithm other than 0 to 2 and a prefix of an option, which
-# pjsua would take for another one; a bad value in a restart from pjsua's
-# CLI must make pjsua exit 1. G0a's arguments have no spaces, so
-# word splitting reads them, with globbing off for --dis-codec=*.
+# pjsua would take for another one; a bad option in a restart from pjsua's
+# CLI must make pjsua exit 1 while its CLI input is still open. G0a's
+# arguments have no spaces, so word splitting reads them, with globbing
+# off for --dis-codec=*.
 ARG JBMAIN_SHA256
 COPY jbmain.c settings_dump.c g0a-callee-args.txt /src/
 RUN set -eu; \
@@ -164,8 +165,9 @@ RUN set -eu; \
       rc=0; timeout 10 /usr/local/bin/pjsua --null-audio "$bad" </dev/null >/dev/null 2>&1 || rc=$?; \
       if [ "$rc" != 1 ]; then echo "pjsua exited $rc with $bad, want 1" >&2; exit 1; fi; \
     done; \
-    rc=0; printf 'restart --jb-init=x\n' | timeout 10 /usr/local/bin/pjsua --null-audio --use-cli --no-tcp --local-port=0 >/dev/null 2>&1 || rc=$?; \
-    if [ "$rc" != 1 ]; then echo "pjsua exited $rc after a CLI restart with --jb-init=x, want 1" >&2; exit 1; fi; \
+    rc=0; { printf 'restart --jb-max=600\n'; while sleep 1 && echo; do :; done; } | \
+      timeout 10 /usr/local/bin/pjsua --null-audio --use-cli --no-tcp --local-port=0 >/dev/null 2>&1 || rc=$?; \
+    if [ "$rc" != 1 ]; then echo "pjsua exited $rc after a CLI restart with --jb-max=600, want 1" >&2; exit 1; fi; \
     /usr/local/bin/pjsua --help > /src/help.txt; \
     for opt in jb-init jb-min-pre jb-max-pre jb-discard; do \
       grep -q -e "^  --$opt=N " /src/help.txt; \
