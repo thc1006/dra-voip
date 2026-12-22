@@ -138,6 +138,7 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 			return err
 		})
 	}
+	log.Info("rtpengine passed its checks", "epoch", epoch)
 	// RTPengine's exit and the end of the gate end the relay, once and
 	// for good (design L507): whichever comes first is the cause.
 	sctx, fail := context.WithCancelCause(life)

@@ -47,6 +47,7 @@ const (
 	// The seal of an empty journal, and the fake RTPengine's empty list.
 	drainedLine = `{"v":2,"op":"ReportDrainComplete","epoch":"` + epoch + `","seq":1,` +
 		`"digest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","answer":"d5:callsle6:result2:oke"}` + "\n"
+	checkedLine = `msg="rtpengine passed its checks" epoch=` + epoch + "\n"
 )
 
 // authorized returns a client of protocol 2 that holds an epoch from the
@@ -305,6 +306,9 @@ func TestDrainAfterConfirmStartIsSent(t *testing.T) {
 			if err := <-done; err != nil || !strings.Contains(log.String(), "rtpengine started") {
 				t.Errorf("Serve: %v, log %q", err, log.String())
 			}
+			if name == "DrainRequest" && !strings.Contains(log.String(), checkedLine) {
+				t.Errorf("log %q, want %q", log.String(), checkedLine)
+			}
 			_ = c.Close()
 			if line, err := r.ReadString('\n'); err == nil {
 				t.Errorf("request %q after ConfirmStart", line)
@@ -410,7 +414,8 @@ func TestChildCheckFails(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			path := filepath.Join(t.TempDir(), "journal")
-			starts, done := serveGate(t, ctx, c, e, udp(t), newJournal(t, path, 1<<20), io.Discard)
+			var log syncBuffer
+			starts, done := serveGate(t, ctx, c, e, udp(t), newJournal(t, path, 1<<20), &log)
 			answer(t, conn, r, authority.OK)
 			if tc.take {
 				// The ping is answered once RTPengine has recorded its start,
@@ -429,6 +434,9 @@ func TestChildCheckFails(t *testing.T) {
 			}
 			if !gone(t, starts) {
 				t.Error("RTPengine still runs")
+			}
+			if strings.Contains(log.String(), checkedLine) {
+				t.Errorf("log %q after a failed check", log.String())
 			}
 			// ConfirmStart went, so the journal says how the epoch ended. A
 			// cause as long as the cmdline one is kept as its hash.
