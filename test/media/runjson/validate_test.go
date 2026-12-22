@@ -482,10 +482,12 @@ func TestG0Items(t *testing.T) {
 			r.Environment, r.CaseID, r.Variant, r.Outcome.Declared = "g0a-docker", "N01", "preserve", "pass"
 		}, "environment", "N01 does not run in g0a-docker"},
 		{"N02 rewrite negative", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "N02", "rewrite", "negative" }, "outcome.declared", "pass"},
+		{"X01 in g0a", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "X01", "second", "pass" }, "environment", "X01 does not run in g0a-podman"},
 	})
 	checkChanges(t, "g0b-baseline", []change{
 		{"T2 in g0b", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "T2", "", "condition" }, "environment", "g0b"},
 		{"T9 in g0b", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "T9", "", "fail" }, "environment", "g0b"},
+		{"X01 without variant", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "X01", "", "pass" }, "variant", "first, second"},
 	})
 	r := fixture(t, "g0a-baseline")
 	r.Environment, r.CaseID, r.Variant, r.Outcome.Declared = "g0a-docker", "T9", "", "fail"
