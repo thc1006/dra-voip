@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io/fs"
 	"math/big"
@@ -36,6 +37,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -197,7 +199,7 @@ func (t *tools) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, 
 		act = t.h.exec
 	}
 	out, stderr, err := act(ctx, argv, stdin)
-	if err == nil && t.lost[stableKey(strings.Join(argv, " "))] {
+	if err == nil && len(t.lost) != 0 && t.lost[stableKey(strings.Join(argv, " "))] {
 		return nil, nil, &lab.ExitError{Code: 255, Stderr: "connection lost"}
 	}
 	return out, stderr, err
@@ -209,10 +211,11 @@ func (t *tools) act(ctx context.Context, argv []string, stdin []byte) ([]byte, [
 	defer h.mu.Unlock()
 	h.calls = append(h.calls, slices.Clone(argv))
 	key := strings.Join(argv, " ")
-	if b := h.before[stableKey(key)]; b != nil {
+	stable := stableKey(key)
+	if b := h.before[stable]; b != nil {
 		b()
 	}
-	if err := h.fail[stableKey(key)]; err != nil {
+	if err := h.fail[stable]; err != nil {
 		return nil, []byte(err.Error()), err
 	}
 	if out, ok := h.out[key]; ok {
@@ -281,10 +284,9 @@ func (t *tools) act(ctx context.Context, argv []string, stdin []byte) ([]byte, [
 		}
 		return write(out, "base image")
 	case "ssh-keygen":
-		// The real one, as each build must get new keys without a prompt.
 		h.mu.Unlock()
 		defer h.mu.Lock()
-		return lab.LocalExec()(ctx, a, nil)
+		return keygen(ctx, a)
 	case "cloud-localds":
 		return write(a[3], "seed of "+a[4])
 	}
@@ -308,6 +310,38 @@ func (t *tools) act(ctx context.Context, argv []string, stdin []byte) ([]byte, [
 	case a[0] == "sha256sum":
 		return []byte(t.sums[a[2]] + "  " + a[2] + "\n"), nil, nil
 	}
+	return nil, nil, nil
+}
+
+// keyPairs are the key pairs keygen made, by comment.
+var keyPairs = struct {
+	sync.Mutex
+	m map[string][2][]byte
+}{m: map[string][2][]byte{}}
+
+// keygen runs the real ssh-keygen once for each comment, which names the
+// build or the VM, and copies that key pair for later calls: a build runs
+// it six times, at several milliseconds each. A build's own key still
+// differs between builds with different IDs.
+func keygen(ctx context.Context, argv []string) ([]byte, []byte, error) {
+	comment, p := argv[slices.Index(argv, "-C")+1], argv[len(argv)-1]
+	keyPairs.Lock()
+	defer keyPairs.Unlock()
+	if k, ok := keyPairs.m[comment]; ok {
+		return nil, nil, errors.Join(os.WriteFile(p, k[0], 0o600), os.WriteFile(p+".pub", k[1], 0o644))
+	}
+	if _, _, err := lab.LocalExec()(ctx, argv, nil); err != nil {
+		return nil, nil, err
+	}
+	priv, err := os.ReadFile(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	pub, err := os.ReadFile(p + ".pub")
+	if err != nil {
+		return nil, nil, err
+	}
+	keyPairs.m[comment] = [2][]byte{priv, pub}
 	return nil, nil, nil
 }
 
@@ -662,4 +696,10 @@ var randomName = regexp.MustCompile(`(\.partial-|\.push-)[0-9a-f]+|(/push/image-
 
 // stableKey is an argv joined by spaces with the random part of transfer
 // and staging directory names left out, the same in every run.
-func stableKey(key string) string { return randomName.ReplaceAllString(key, "${1}${2}X") }
+func stableKey(key string) string {
+	// The regexp is slow on long scripts; most keys have no such name.
+	if !strings.Contains(key, ".partial-") && !strings.Contains(key, ".push-") && !strings.Contains(key, "/push/image-") {
+		return key
+	}
+	return randomName.ReplaceAllString(key, "${1}${2}X")
+}
