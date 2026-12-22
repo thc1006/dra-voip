@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/tools/cache"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -37,9 +38,13 @@ type fakeRecords struct {
 	w    *watch.FakeWatcher
 	put  chan *v1alpha1.EndpointOwnership
 	err  error
+	hold chan struct{} // if not nil, List waits until it is closed
 }
 
 func (f *fakeRecords) List(context.Context, metav1.ListOptions) (*v1alpha1.EndpointOwnershipList, error) {
+	if f.hold != nil {
+		<-f.hold
+	}
 	return f.list.DeepCopy(), nil
 }
 
@@ -79,6 +84,33 @@ func watching(t *testing.T, resync time.Duration) (*Kube, *fakeRecords, <-chan O
 	}
 	t.Cleanup(func() { cancel(); <-k.stopped })
 	return k, f, ch
+}
+
+// Synced is false until Watch's informer has listed the records.
+func TestKubeSynced(t *testing.T) {
+	f := &fakeRecords{list: &v1alpha1.EndpointOwnershipList{ListMeta: metav1.ListMeta{ResourceVersion: "1"}},
+		w: watch.NewFake(), hold: make(chan struct{})}
+	k, err := NewKube(f, fake.NewClientset().CoreV1(), "dra-voip-system", "voip-controller-abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.Synced() {
+		t.Error("synced before Watch")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := k.Watch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if k.Synced() {
+		t.Error("synced before the records were listed")
+	}
+	close(f.hold)
+	if !cache.WaitForCacheSync(ctx.Done(), k.Synced) {
+		t.Error("not synced 10 s after the records were listed")
+	}
+	cancel()
+	<-k.stopped
 }
 
 func next(t *testing.T, ch <-chan Ownership) Ownership {
