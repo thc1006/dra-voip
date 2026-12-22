@@ -166,12 +166,13 @@ Quarantined, so the old blocks are retired and new ones added.
    transfer to the same machine with no other copy, the statement of step 4 is enough.
    *Followed on kind, with a stop of the old node's container as the fencing.*
 
-2. Wait until no Pod uses a claim of the record's blocks on the old node; the transfer
-   refuses until then. On a node that cannot be reached, the relay Pods stay bound to it
-   until their default toleration of an unreachable node, 300 seconds, ends, and then
-   stay there Terminating: delete them only after the fencing, with
+2. Wait until no relay Pod of the record's blocks on the old node is left in the API,
+   whatever its phase; the transfer refuses until then. On a node that cannot be reached,
+   the relay Pods stay bound to it until their default toleration of an unreachable node,
+   300 seconds, ends, and then stay there Terminating. A relay Pod can also be left
+   Failed. Delete them only after the fencing, with
    `kubectl delete pod -n <namespace> <pod> --force --grace-period=0`.
-   *Followed on kind.*
+   *Followed on kind for Terminating Pods.*
 
 3. Join the new machine to the cluster, and read the machine UUID of its Node, which the
    transfer must name. The new machine must not own a record yet: dra-voip-node serves

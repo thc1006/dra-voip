@@ -77,9 +77,7 @@ type Client interface {
 	// Reports returns the messages of the Events with reason that
 	// dra-voip-node sent about the Node node.
 	Reports(ctx context.Context, node, reason string) ([]string, error)
-	// Claims returns the UIDs of the claims that relays held on node in
-	// blocks, by RelayEpoch or by allocation, and the Pods that still use
-	// any of them.
+	// Claims returns the UIDs of the relay claims on node in blocks, and their Pods.
 	Claims(ctx context.Context, node string, blocks []string) (uids, pods []string, err error)
 }
 

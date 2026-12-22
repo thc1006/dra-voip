@@ -213,3 +213,28 @@ func TestKubeClientClaims(t *testing.T) {
 		t.Errorf("pods %q, want %q", pods, want)
 	}
 }
+
+func TestKubeClientClaimsEpochPods(t *testing.T) {
+	re := fakeEpochs{{Node: "w1", Block: "ep-1", ClaimUID: "c-failed", PodUID: "p-failed"},
+		{Node: "w1", Block: "ep-2", ClaimUID: "c-running", PodUID: "relay-0"}, {Node: "w1", Block: "ep-9", ClaimUID: "c-other", PodUID: "p-other"}}
+	pod := func(name, uid string, phase corev1.PodPhase) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns", UID: types.UID(uid)},
+			Spec: corev1.PodSpec{NodeName: "w1"}, Status: corev1.PodStatus{Phase: phase}}
+	}
+	// relay-1 failed and lost its reservation; relay-0 still holds one.
+	kc := fake.NewClientset(claim("c-failed", endpoint.DriverName, "w1", "ep-1"), claim("c-running", endpoint.DriverName, "w1", "ep-2", "relay-0"),
+		pod("relay-1", "p-failed", corev1.PodFailed), pod("relay-0", "relay-0", corev1.PodRunning),
+		pod("relay-9", "p-other", corev1.PodFailed), pod("unrelated", "p-x", corev1.PodFailed))
+	_, pods, err := NewClient(kc, nil, re).Claims(t.Context(), "w1", []string{"ep-1", "ep-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ns/relay-0", "ns/relay-1"}; !reflect.DeepEqual(pods, want) {
+		t.Errorf("pods %q, want %q", pods, want)
+	}
+	for _, a := range kc.Actions() {
+		if l, ok := a.(k8stesting.ListAction); ok && a.GetResource().Resource == "pods" && l.GetListRestrictions().Fields.String() != "spec.nodeName=w1" {
+			t.Errorf("pods listed with fields %q, want spec.nodeName=w1", l.GetListRestrictions().Fields)
+		}
+	}
+}
