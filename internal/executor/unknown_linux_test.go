@@ -510,6 +510,47 @@ func TestCtlDownUnknownTimedOut(t *testing.T) {
 	}
 }
 
+// An Unknown write refused without being applied leaves the close of a
+// record lost or behind on the ControlTerm: once the ctl answers, it is
+// not written or warned again.
+func TestCtlDownUnknownDenied(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		close func(e *Executor, api *fakeAPI)
+	}{
+		{"lost", func(e *Executor, _ *fakeAPI) { lose(t, e) }},
+		{"term behind", func(_ *Executor, api *fakeAPI) { api.term.Spec.Term = 2 }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, ctl, api := applier(t)
+			_ = e.reconcile(t.Context())
+			c.close(e, api)
+			_ = e.reconcile(t.Context())
+			before, warnings := api.term.Status, len(api.warnings)
+			if warnings == 0 {
+				t.Fatalf("closed: %s, no Warning", before.Admission)
+			}
+			ctl.fail["htable.get"] = errors.New("ctl: connection refused")
+			for range unknownTicks - 1 {
+				_ = e.reconcile(t.Context())
+			}
+			n := 1
+			e.kube.ControlTerms = failedStatus{fakeTerms{api}, &n, errDenied}
+			if err := e.reconcile(t.Context()); !errors.Is(err, errDenied) {
+				t.Fatalf("Unknown refused: %v, want %v", err, errDenied)
+			}
+			delete(ctl.fail, "htable.get")
+			for range 2 {
+				_ = e.reconcile(t.Context())
+			}
+			if st := api.term.Status; st != before || len(api.warnings) != warnings {
+				t.Errorf("ctl back: %s %q, warnings %q; want %s %q, %d warnings",
+					st.Admission, st.AdmissionReason, api.warnings, before.Admission, before.AdmissionReason, warnings)
+			}
+		})
+	}
+}
+
 // A tick that started a new incarnation, with auth_ready 0 read back,
 // writes no Unknown over its Closed when a later read of the tick fails.
 func TestCtlDownUnknownRestartClosed(t *testing.T) {
