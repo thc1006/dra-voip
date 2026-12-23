@@ -155,6 +155,16 @@ func TestPrecondition(t *testing.T) {
 	}
 }
 
+// write writes each of files, a name in dir, with its content.
+func write(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, s := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // edit rewrites file name of dir with change.
 func edit(t *testing.T, dir, name string, change func(string) string) {
 	t.Helper()

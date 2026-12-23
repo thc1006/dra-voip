@@ -70,6 +70,8 @@ func Judge(dir string) (Result, []string) {
 	j3, jerr := journal.Records(filepath.Join(dir, "ng-relay-3.journal"))
 	block1, berr := g2.BlockOf(r.Inventory, r.Relay)
 	calls, _ := filepath.Glob(filepath.Join(dir, "call-n*"))
+	// The lab's g2_call writes call-nK.exit, .log and -*.json beside each call.
+	calls = slices.DeleteFunc(calls, func(p string) bool { fi, err := os.Stat(p); return err != nil || !fi.IsDir() })
 	if err := errors.Join(err, werr, serr, cerr, jerr, berr); err != nil {
 		return Invalid, []string{"setup: " + err.Error()}
 	}

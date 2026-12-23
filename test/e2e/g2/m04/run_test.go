@@ -169,6 +169,9 @@ func TestJudge(t *testing.T) {
 			}
 		}, result: Invalid, reason: "setup: "},
 		{name: "worker-b passes", change: func(*testing.T, string) {}, result: Pass, b: true},
+		{name: "worker-b with the lab's files beside call N1", change: func(t *testing.T, dir string) {
+			write(t, dir, map[string]string{"call-n1.exit": "0\n", "call-n1.log": "", "call-n1-relayepochs.json": "{}"})
+		}, result: Pass, b: true},
 		{name: "worker-b: relay-2 not Registrable", change: func(t *testing.T, dir string) {
 			edit(t, dir, "before/relayepoch-2.json", func(s string) string { return strings.Replace(s, `"Registrable"`, `"Starting"`, 1) })
 		}, result: Invalid, reason: "m04-precondition: ", b: true},
