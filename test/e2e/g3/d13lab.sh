@@ -162,8 +162,8 @@ sleep_until $((t0 + 780))
 fenced=$(date +%s)
 # relay-1's Pod is gone if PodGC deleted it with Node worker-a, or if it
 # was evicted while worker-a was unreachable.
-# The first transfer would then be accepted, so it is left out, and the
-# judge does not judge it.
+# The first transfer would then be accepted, so it is left out. The
+# judge voids d13-transfer then, unless the run is judged as node-deleted.
 k get -n "$ns" pod relay-1 -o json --ignore-not-found >"$out/relay-1-before.json"
 if [[ -s $out/relay-1-before.json ]]; then
   transfer >"$out/transfer-before.txt" 2>&1 || true

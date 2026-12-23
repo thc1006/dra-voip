@@ -310,6 +310,7 @@ func TestD13Transfer(t *testing.T) {
 		{name: "refused for another reason", transfer: [2]string{"dra-voip-plan: no record voip.10.78.0.11\n", accepted}, quarantines: quarantined, want: "void"},
 		{name: "accepted before relay-1's Pod went", transfer: [2]string{accepted, accepted}, quarantines: quarantined, want: "fail"},
 		{name: "relay-1's Pod gone before the first transfer", gone: true, transfer: [2]string{accepted, accepted}, quarantines: quarantined, want: "void"},
+		{name: "node-deleted, relay-1's Pod deleted by PodGC", gone: true, transfer: [2]string{"", accepted}, quarantines: quarantined, want: "holds"},
 		{name: "refused after", transfer: [2]string{refused, "dra-voip-plan: the fencing ref is used\n"}, quarantines: quarantined, want: "fail"},
 		{name: "a block not quarantined", transfer: [2]string{refused, accepted}, quarantines: quarantined[:1], want: "fail"},
 		{name: "published untainted after", transfer: [2]string{refused, accepted}, quarantines: quarantined, slices: []Seen[resourceapi.ResourceSlice]{published(21 * time.Minute)}, want: "fail"},
@@ -324,6 +325,10 @@ func TestD13Transfer(t *testing.T) {
 			}
 			r.Applied.Spec.Blocks = []v1alpha1.BlockEntry{{Name: "b1"}, {Name: "b2"}}
 			r.Transfer, r.Quarantines, r.Slices, r.RelayBefore = tt.transfer, tt.quarantines, tt.slices, !tt.gone
+			if tt.name == "node-deleted, relay-1's Pod deleted by PodGC" {
+				r.Variant, r.Pods = "node-deleted", []Seen[corev1.Pod]{got(time.Minute, corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "p-old"},
+					Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.DisruptionTarget, Reason: "DeletionByPodGC", LastTransitionTime: metav1.NewTime(t0.Add(time.Minute))}}}})}
+			}
 			if got := Transferred(r); got.Result != tt.want {
 				t.Errorf("Transferred() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}
