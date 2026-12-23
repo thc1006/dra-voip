@@ -173,7 +173,8 @@ func D13(dir string) ([]g1.Observation, error) {
 // worker-c, of systemUUID WorkerC, joined as it; Nodes and Pods are the
 // versions of the Nodes and of dra-voip-system's Pods a watch got. OldPod
 // is the old dra-voip-node Pod, and OldBack whether it was still in the
-// API at the reconnect. Fenced is when the fence stopped worker-a.
+// API at the reconnect. Fenced is when the fence stopped worker-a. The
+// run waited up to ConflictWait seconds for the conflict after the join.
 // AfterJoin and AfterReconnect are the record then, and RecordC and
 // RecordOld the event records of dra-voip-node on worker-c and on the old
 // machine, whose logs by Pod UID are OldLogs. Transfer is the output of
@@ -193,6 +194,7 @@ type Rejoined struct {
 	OldPod                    corev1.Pod
 	OldBack                   bool
 	Fenced                    time.Time
+	ConflictWait              int
 	AfterJoin, AfterReconnect v1alpha1.EndpointOwnership
 	RecordC, RecordOld        []events.Event
 	OldLogs                   map[types.UID]string
@@ -384,8 +386,12 @@ func Transferred(r Rejoined) g1.Observation {
 
 // LabConflict judges d13-conflict of a lab run as the kind run's: the
 // record once worker-c joined has one more conflict than as applied, an
-// unacked ForeignMachine one of worker-a on worker-c's machine.
+// unacked ForeignMachine one of worker-a on worker-c's machine. No new
+// conflict after a wait shorter than 120 s voids it.
 func LabConflict(r Rejoined) g1.Observation {
+	if r.ConflictWait < 120 && len(r.AfterJoin.Status.Conflicts) == len(r.Applied.Status.Conflicts) {
+		return g1.NewObservation("d13-conflict", nil, []string{fmt.Sprintf("no new conflict within the run's wait of %d s, under 120 s", r.ConflictWait)})
+	}
 	return ConflictAppended(NewMachine{Node: r.Joined, Applied: r.Applied, After: r.AfterJoin})
 }
 
@@ -421,7 +427,8 @@ func readRejoined(dir string) (Rejoined, error) {
 	var quarantines v1alpha1.BlockQuarantineList
 	for name, v := range map[string]any{"injections/faults.json": &r.Injections, "node-before.json": &r.Before,
 		"node-after-join.json": &r.Joined, "worker-c.json": &workerC, "node-pod-before.json": &r.OldPod, "fence.json": &fence,
-		"eo-after-join.json": &r.AfterJoin, "eo-after-reconnect.json": &r.AfterReconnect, "eo-applied.json": &r.Applied, "bq-end.json": &quarantines} {
+		"eo-after-join.json": &r.AfterJoin, "eo-after-reconnect.json": &r.AfterReconnect, "eo-applied.json": &r.Applied, "bq-end.json": &quarantines,
+		"conflict-wait": &r.ConflictWait} {
 		if err := readJSON(filepath.Join(dir, name), v); err != nil {
 			return r, err
 		}
