@@ -18,10 +18,11 @@
 #
 # Checks, in a shell that sources hack/demo/sharedip.sh: that end_run,
 # its EXIT trap, runs demo.sh's finish, which deletes the cluster,
-# whatever stop_capture returns, with the status the run ended with; and
+# whatever stop_capture returns, with the status the run ended with;
 # that ng counts the NG requests with a Call-ID that starts with "-" in a
-# capture written here; and that stop_capture stops the capture without
-# podman. Set VERBOSE=1 to print passing checks too.
+# capture written here; that stop_capture stops the capture without
+# podman; and that scans runs ss with PROC_ROOT=/proc. Set VERBOSE=1 to
+# print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -147,6 +148,26 @@ stopped=$(PATH="$tmp/stop/bin:$PATH" env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CL
 check "stop_capture stops the capture with its own SIGINT" test "$stopped" == stopped
 check "the capture got SIGINT" test "$(cat "$tmp/stop/out/signal" 2>/dev/null)" == int
 check "stop_capture does not run podman" test ! -e "$tmp/stop/podman.args"
+
+# scans runs ss with PROC_ROOT=/proc. The fake podman runs the worker's
+# script here, crictl names this shell as relay-a's process, and ss lists
+# a socket of it only with PROC_ROOT=/proc.
+mkdir -p "$tmp/scan/bin"
+printf '#!/bin/sh\nshift 2\nexec "$@"\n' >"$tmp/scan/bin/podman"
+printf '#!/bin/sh\necho %s\n' "$$" >"$tmp/scan/bin/crictl"
+cat >"$tmp/scan/bin/ss" <<EOF
+#!/bin/sh
+[ "\$PROC_ROOT" = /proc ] && echo 'udp UNCONN 0 0 10.0.0.4:25001 0.0.0.0:* users:(("x",pid=$$,fd=3))'
+EOF
+chmod +x "$tmp/scan/bin/podman" "$tmp/scan/bin/crictl" "$tmp/scan/bin/ss"
+# shellcheck disable=SC2016 # expanded by the inner shell
+scan=$(PATH="$tmp/scan/bin:$PATH" env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER bash -c '
+  set -o errexit -o nounset -o pipefail
+  . "$1" "$2"
+  relays=("{\"pod\": \"relay-a\", \"container\": \"containerd://c1\"}")
+  scans 1' scans "$hack/sharedip.sh" "$tmp/scan" 2>&1 | sed 1d) || true
+check "scans lists relay-a's socket from ss with PROC_ROOT=/proc" test "$scan" == \
+  "relay-a udp UNCONN 10.0.0.4:25001 0.0.0.0:* $(cat "/proc/$$/comm")"
 
 if ((fails)); then
   echo "sharedip_test: $fails of $((fails + passes)) checks failed" >&2

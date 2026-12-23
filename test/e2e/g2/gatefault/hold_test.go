@@ -198,9 +198,9 @@ func TestHoldHelperRelease(t *testing.T) {
 	}
 }
 
-// With a squatter, the helper writes the gone file and releases once ss
-// lists a listener with its pid on the port; without the pid it waits out
-// its 1.5 s and releases anyway.
+// With a squatter, the helper writes the gone file and releases once ss,
+// run with PROC_ROOT=/proc, lists a listener with its pid on the port;
+// without the pid it waits out its 1.5 s and releases anyway.
 func TestHoldHelperSquatter(t *testing.T) {
 	for _, tc := range []struct {
 		name, listing string
@@ -211,7 +211,7 @@ func TestHoldHelperSquatter(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, bin := t.TempDir(), t.TempDir()
-			ss := "#!/bin/sh\n[ \"$*\" = '-Htlnp sport = :2223' ] && [ -e " + filepath.Join(d, "gone") + " ] && echo '" + tc.listing + "'\n"
+			ss := "#!/bin/sh\n[ \"$PROC_ROOT $*\" = '/proc -Htlnp sport = :2223' ] && [ -e " + filepath.Join(d, "gone") + " ] && echo '" + tc.listing + "'\n"
 			if err := os.WriteFile(filepath.Join(bin, "ss"), []byte(ss), 0o755); err != nil {
 				t.Fatal(err)
 			}

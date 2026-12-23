@@ -87,7 +87,8 @@ while [[ -e /proc/$pid ]] && (($(date +%s%N) - t0 < 1500000000)); do sleep 0.01;
 if [[ -e /proc/$pid ]]; then ev timeout gone; else ev gone "$pid"; fi
 if [[ -n $port ]]; then
   touch "$d/gone"
-  until ss -Htlnp "sport = :$port" >"$d/ss-backend-squat.txt" && grep -q 'pid=' "$d/ss-backend-squat.txt" ||
+  # PROC_ROOT keeps ss off sock_diag, which would load kernel modules.
+  until PROC_ROOT=/proc ss -Htlnp "sport = :$port" >"$d/ss-backend-squat.txt" && grep -q 'pid=' "$d/ss-backend-squat.txt" ||
     (($(date +%s%N) - t0 >= 1500000000)); do sleep 0.01; done
   if grep -q 'pid=' "$d/ss-backend-squat.txt"; then ev listening; else ev timeout listening; fi
 fi

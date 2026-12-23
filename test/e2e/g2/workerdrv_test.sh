@@ -557,7 +557,8 @@ if [[ -z ${STAGE:-} ]]; then
   samples_stop worker-x hold-listen.log
   read -r p _ < <(sed -n '1s/^# pid //p' "$out/hold-listen.log")
   for _ in {1..300}; do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
-  ss -Htan state fin-wait-2 "sport = :$port" >"$out/fin-wait.txt"
+  # PROC_ROOT keeps ss off sock_diag, which would load kernel modules.
+  PROC_ROOT=/proc ss -Htan state fin-wait-2 "sport = :$port" >"$out/fin-wait.txt"
   hold worker-x listen "$port" hold-again.log
   for _ in {1..300}; do grep -qx 'listen [0-9]*' "$out/hold-again.log" && break; sleep 0.1; done
   exec 7>&-
@@ -839,6 +840,7 @@ for f in relay-1-block.json kamailio-sockets.txt routes-kamailio.txt ping-contro
   connect-port-forward.txt listener.log echo.txt portforward.log nft-worker-a-tested.json; do
   [[ -e $T/out/$f ]] || fail "m18: no $f"
 done
+grep -qx 'PROC_ROOT=/proc ss -Huanp | grep kamailio' "$T/scripts" || fail "m18: Kamailio's sockets: $(grep 'ss -' "$T/scripts")"
 
 # NG03: no pings and no listener; the offer and its delete with relay-1's
 # claim and epoch from Kamailio's node, through ngsend of the stage, and

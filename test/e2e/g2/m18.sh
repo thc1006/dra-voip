@@ -103,7 +103,8 @@ jq -n --arg d "$device" --arg w "${workers[0]}" --arg ip "$gate" --argjson g "$g
 
 step "Kamailio's sockets and routes, and the pings to relay-1's gate"
 knode=$(kc get pod -n kamailio -l app.kubernetes.io/name=kamailio -o json | jq -r '.items[0].spec.nodeName')
-node_sh "$knode" "ss -Huanp | grep kamailio" >"$out/kamailio-sockets.txt"
+# PROC_ROOT keeps ss off sock_diag, which would load kernel modules.
+node_sh "$knode" "PROC_ROOT=/proc ss -Huanp | grep kamailio" >"$out/kamailio-sockets.txt"
 for w in "${workers[@]}"; do
   ip=$(jq -r --arg w "$w" '[.items[] | select(.spec.nodeName == $w) | .spec.devices[0].attributes.localIP.string][0]' "$out/slices.json")
   node_sh "$knode" "ip -o route get $ip" >>"$out/routes-kamailio.txt"
