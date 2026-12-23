@@ -552,6 +552,39 @@ func TestG2ForkCallIDReuse(t *testing.T) {
 	}
 }
 
+// A forked call of a Call-ID whose earlier forked call's delete is not yet
+// reclaimed goes to another set, and gets a branch delete of its own.
+func TestG2ForkReuseOtherSet(t *testing.T) {
+	for _, tag := range []string{"second"} {
+		t.Run(tag, func(t *testing.T) {
+			id := "fork-reuse-set-" + tag
+			b := newNGBackend(t, false)
+			k := startCfg(t, forkCfg, uaList, b.sock(1)+b.sock(2))
+			k.open(map[int]string{1: "1:1:claim-1:ep-1", 2: "1:1:claim-2:ep-2"})
+			first, second := newRawUA(t), newRawUA(t)
+			first.tag, second.tag = "first", "second"
+			k.kamcmd("htable.sets", "fork", "s:sip:callee@"+first.addr, "s:sip:callee@"+second.addr)
+			caller := newUA(t, "", "")
+			caller.send(k, inviteRequest(caller.addr, id, "callee@"+first.addr, offer))
+			first.reply(first.next(t, "INVITE "), "180 Ringing", "")
+			second.reply(second.next(t, "INVITE "), "200 OK", answerSDP)
+			endForkCall(t, k, caller, second, id, caller.next(t, "SIP/2.0 200"))
+			recv(t, b.deleted, "the branch delete")
+			recv(t, b.deleted, "the call's delete")
+			caller.send(k, strings.NewReplacer("branch=z9hG4bK-", "branch=z9hG4bK-again-", "tag=f-", "tag=g-", "CSeq: 1 ", "CSeq: 2 ").
+				Replace(inviteRequest(caller.addr, id, "callee@"+first.addr, offer)))
+			ring := first.next(t, "INVITE ")
+			first.reply(ring, "180 Ringing", "")
+			second.replyAs(second.next(t, "INVITE "), tag, "200 OK", answerSDP)
+			caller.next(t, "SIP/2.0 200")
+			m := topVia.FindSubmatch(ring.b)
+			if d := recv(t, b.deleted, "the second call's branch delete"); m == nil || ngField(d, "via-branch") != string(m[1]) {
+				t.Errorf("delete %s, want one of the Via branch of\n%s", d, ring.b)
+			}
+		})
+	}
+}
+
 // busyFork has both branches of a forked INVITE refuse it, and waits for
 // the call's delete.
 func busyFork(t *testing.T, b *ngBackend, caller *ua, first, second *rawUA) {
