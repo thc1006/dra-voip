@@ -58,12 +58,12 @@ case "$*" in
   *"pod relay-b -o json") echo '{"metadata":{"namespace":"voip-ns1"},"spec":{"volumes":[{"name":"kube-api-access-x"}],
     "initContainers":[{"name":"init","volumeMounts":[{"name":"kube-api-access-x"}]}],"containers":[{"name":"relay","volumeMounts":[{"name":"kube-api-access-x"}]}]}}' ;;
   *"create -f -") cat >>` + filepath.Join(dir, "created") + ` ;;
-  *"get -n voip-ns1 pod relay-n --ignore-not-found -o name")
+  *"get -n voip-ns1 pod relay-n --ignore-not-found -o name"*)
     case $(grep -c "pod relay-n --ignore-not-found" ` + calls + `) in
       1) echo pod/relay-n ;;
       2) echo "Error from server (InternalError): etcdserver: request timed out" >&2; exit 1 ;;
     esac ;;
-  *"get -n voip-ns1 pod relay-a --ignore-not-found -o name") exit 1 ;;
+  *"get -n voip-ns1 pod relay-a"*) [ -z "${FAKE_RELAY_A_ERR:-}" ] || exit 1 ;;
   *"get relayepochs -o json") echo '{"items":[{"spec":{"claimUID":"u1"},"status":{"node":{"endReason":"Stopped"}}}]}' ;;
   *"out-of-service- "*)
     case ${FAKE_TAINT:-} in
@@ -290,7 +290,7 @@ func TestF02Step(t *testing.T) {
 // then fails one), not only until a look fails.
 func TestF02Unprobe(t *testing.T) {
 	calls, ok := driverShell(t, `f02_unprobe`, "")
-	look := "kubectl get -n voip-ns1 pod relay-n --ignore-not-found -o name\n"
+	look := "kubectl get -n voip-ns1 pod relay-n --ignore-not-found -o name --request-timeout=30s\n"
 	want := []string{"kubectl delete -n voip-ns1 relay relay-n --ignore-not-found --wait=false",
 		"kubectl delete -n voip-ns1 pod relay-n f02-probe f02-probe2 --ignore-not-found --wait=false", look}
 	if n := strings.Count(calls, look); !ok || n != 3 || !labfake.InOrder(calls, want) {
@@ -300,7 +300,7 @@ func TestF02Unprobe(t *testing.T) {
 
 // f02_ended does not take a failed lookup of relay-a's Pod for its end.
 func TestF02EndedLookupFails(t *testing.T) {
-	if calls, ok := driverShell(t, `echo '{"metadata":{"uid":"u1"}}' >"$out/claim-before.json"; f02_ended`, ""); ok {
+	if calls, ok := driverShell(t, `export FAKE_RELAY_A_ERR=1; echo '{"metadata":{"uid":"u1"}}' >"$out/claim-before.json"; f02_ended`, ""); ok {
 		t.Errorf("f02_ended with relay-a's lookup failing succeeded, calls\n%s", calls)
 	}
 }
