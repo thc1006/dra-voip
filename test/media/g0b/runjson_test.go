@@ -984,6 +984,24 @@ func TestEvidenceBridgeCalls(t *testing.T) {
 	}
 }
 
+// In X01's variant second the bridge call is the caller's with ua-d,
+// which answers.
+func TestEvidenceForkCall(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	rc.Item = &Item{Item: baseline.Item{CaseID: "X01", Variant: "second"}}
+	s.Item = rc.Item
+	var got []string
+	fakeBridgeCalls(t, &got)
+	if _, err := Evidence(s, d, rc, evidenceCall); err != nil {
+		t.Fatal(err)
+	}
+	answered := g0a.Call{Caller: "ua-a", Callee: "ua-d", Duration: evidenceCall.Duration}
+	if want := fmt.Sprint(rc.Dir, []g0a.Call{answered}); !slices.Equal(got, []string{want}) {
+		t.Errorf("bridge calls read %q, want %q", got, want)
+	}
+}
+
 // A UA that left no record measured nothing; the rest of the run is
 // still recorded and holds to Validate in what that changes. The fake run
 // has no chronyd records at all.

@@ -273,6 +273,28 @@ func TestUARunsFork(t *testing.T) {
 	}
 }
 
+func TestItemJudged(t *testing.T) {
+	for _, tc := range []struct {
+		it     *Item
+		callee string
+		ring   string
+	}{
+		{nil, "ua-b", ""},
+		{&Item{Item: baseline.Item{CaseID: "M01"}}, "ua-b", ""},
+		{&Item{Item: baseline.Item{CaseID: "X01", Variant: "first"}}, "ua-b", "ua-d"},
+		{&Item{Item: baseline.Item{CaseID: "X01", Variant: "second"}}, "ua-d", "ua-b"},
+	} {
+		name := "no item"
+		if tc.it != nil {
+			name = tc.it.CaseID + " " + tc.it.Variant
+		}
+		c, ring := tc.it.judged(m01)
+		if want := (g0a.Call{Caller: "ua-a", Callee: tc.callee, Duration: m01.Duration}); c != want || ring != tc.ring {
+			t.Errorf("%s: judged() = %+v, %q; want %+v, %q", name, c, ring, want, tc.ring)
+		}
+	}
+}
+
 func TestSetupOfEveryItem(t *testing.T) {
 	for _, it := range baseline.Items("g0b") {
 		item := &Item{Item: it}
