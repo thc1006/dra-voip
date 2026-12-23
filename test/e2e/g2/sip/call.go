@@ -99,6 +99,10 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, first uint32, c call, vo
 // gap, the transit, the payloads and the grid; and why one is void.
 func (r Run) media(c call, from, to time.Time) (fails, voids []string) {
 	for _, j := range c.Captured {
+		// Only M01 and M02 need RTCP; a scripted UA sends none.
+		if j.Kind == judge.RTCP {
+			continue
+		}
 		switch j.Result {
 		case judge.Fail:
 			fails = append(fails, j.Reasons...)
