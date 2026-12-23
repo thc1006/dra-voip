@@ -19,13 +19,14 @@
 # Runs COMMAND with TMPDIR and GOTMPDIR set to an empty directory, then
 # lists what COMMAND left there and fails if it left anything. A test that
 # keeps a file or a TempDir after it ended fails make test this way. The
-# directory is named after the working directory, so that go test still
-# reuses the results of tests that read TMPDIR; one run at a time per tree.
+# directory is named after the working directory and COMMAND, so that go
+# test still reuses the results of tests that read TMPDIR and different
+# commands can run at once; one run of a command at a time per tree.
 # The name is short: a Unix socket's path in a TempDir has at most 107 bytes.
 
 set -o errexit -o nounset -o pipefail
 
-tmp=${TMPDIR:-/tmp}/ft$(pwd | cksum | cut -c 1-6)
+tmp=${TMPDIR:-/tmp}/ft$({ pwd; echo "$*"; } | cksum | cut -c 1-6)
 clean() {
   if [ -e "$tmp" ]; then chmod -R u+rwx "$tmp" && rm -rf "$tmp"; fi
 }
