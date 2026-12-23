@@ -60,22 +60,24 @@ func TestMachineSets(t *testing.T) {
 		t.Error("MachineSets took the injector, a lab host but no UA, as a UA")
 	}
 	// On the G2 path Kamailio picks the relay a stop hits during the call,
-	// so the run probes every relay's worker.
+	// so the run probes every relay's worker; the clock set starts with
+	// the UAs' VMs alone.
 	g2 := topology.G0b()
 	g2.G2 = true
+	uas, workers := []string{"ua-1", "ua-2"}, []string{"ua-1", "ua-2", "worker-a", "worker-b"}
 	for _, tc := range []struct {
-		it           *Item
-		clock, probe []string
+		it    *Item
+		probe []string
 	}{
-		{nil, []string{"ua-1", "ua-2"}, []string{"ua-1", "ua-2"}},
-		{t4, []string{"ua-1", "ua-2", "worker-a"}, []string{"ua-1", "ua-2", "worker-a", "worker-b"}},
-		{&Item{Item: baseline.Item{CaseID: "T5", Variant: "stop-relay"}}, []string{"ua-1", "ua-2", "worker-a"}, []string{"ua-1", "ua-2", "worker-a", "worker-b"}},
+		{nil, uas},
+		{t4, workers},
+		{&Item{Item: baseline.Item{CaseID: "T5", Variant: "stop-relay"}}, workers},
 		// On the G2 path pidwatch starts at a stop; no-stop has none.
-		{&Item{Item: baseline.Item{CaseID: "T3", Variant: "no-stop"}}, []string{"ua-1", "ua-2", "worker-a"}, []string{"ua-1", "ua-2", "worker-a"}},
+		{&Item{Item: baseline.Item{CaseID: "T3", Variant: "no-stop"}}, uas},
 	} {
 		s, err := MachineSets(lab.G0b(), g2, m01, tc.it)
-		if err != nil || !slices.Equal(s.Clock, tc.clock) || !slices.Equal(s.Probe, tc.probe) {
-			t.Errorf("G2 %+v: Clock %q, Probe %q, %v; want %q, %q", tc.it, s.Clock, s.Probe, err, tc.clock, tc.probe)
+		if err != nil || !slices.Equal(s.Clock, uas) || !slices.Equal(s.Probe, tc.probe) {
+			t.Errorf("G2 %+v: Clock %q, Probe %q, %v; want %q, %q", tc.it, s.Clock, s.Probe, err, uas, tc.probe)
 		}
 	}
 	// A relay that no lab VM runs has no VM to capture.

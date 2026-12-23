@@ -62,8 +62,8 @@ func (it *Item) netem() lab.Netem {
 	return *it.Netem
 }
 
-// ExtraClock is the VMs besides the UAs' whose clocks a run of it reads:
-// worker-a, relay-1's, where pidwatch times relay-1's stop.
+// ExtraClock is the VMs besides the UAs' whose clocks a run of it reads
+// off the G2 path: worker-a, relay-1's, where pidwatch times relay-1's stop.
 func (it *Item) ExtraClock() []string {
 	if it != nil && (it.CaseID == "T3" || it.CaseID == "T4" || it.Variant == "stop-relay") {
 		return []string{"worker-a"}

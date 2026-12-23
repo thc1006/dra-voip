@@ -341,6 +341,8 @@ func captureTail(g2 bool) time.Duration {
 // writes gates.json and verdict.json. Teardown has a context of its own,
 // so a canceled run is torn down too.
 func (r *run) finish(ctx context.Context) error {
+	// On the G2 path the stop's reading says which worker's clock the run read.
+	r.rc.Sets.Clock = r.rc.Sets.settled(r.s.Readings)
 	o, rc, s := r.o, r.rc, r.s
 	tctx, cancel := stopContext(ctx)
 	defer cancel()
