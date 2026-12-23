@@ -16,7 +16,7 @@ images:
   controller: ""
   executor: ""
   kamailio: ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4
-  postgres: docker.io/library/postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+  postgres: docker.io/library/postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
 
 # The relay Pods voip-controller creates from the Relay objects of each
 # managed namespace. With image set, only voip-controller may create

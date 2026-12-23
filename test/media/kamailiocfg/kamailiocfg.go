@@ -34,7 +34,7 @@ const Image = "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0d
 
 // PostgresImage is the pinned PostgreSQL image of the G2 Kamailio's sets and
 // dialogs.
-const PostgresImage = "docker.io/library/postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67"
+const PostgresImage = "docker.io/library/postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
 
 // userName keeps a name from changing the syntax of the cfg it is written to.
 var userName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
