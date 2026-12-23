@@ -179,8 +179,8 @@ func TestRouteCapture(t *testing.T) {
 	}
 	for _, st := range []capture.Stats{{Truncated: 1}, {FragmentsDropped: 1}, {IncompleteTail: true}} {
 		dir := routeRun(t, nil, nil)
-		if why := bridgeHoles(dir, st); len(why) != 1 {
-			t.Errorf("bridgeHoles(%+v) = %q; want one reason", st, why)
+		if why := captureHoles(dir, "bridge", st); len(why) != 1 {
+			t.Errorf("captureHoles(%+v) = %q; want one reason", st, why)
 		}
 	}
 }
