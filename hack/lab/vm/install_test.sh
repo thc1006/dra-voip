@@ -79,7 +79,7 @@ Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
   cat >"$R/etc/dravoip/versions.env" <<'EOF'
 DRAVOIP_CONTAINERD_SHA256=CONTAINERD_SHA
-DRAVOIP_CONTAINERD_VERSION=2.3.8
+DRAVOIP_CONTAINERD_VERSION=2.3.9
 DRAVOIP_CRI_TOOLS_DEB=1.38.0-1.1
 DRAVOIP_DEBIAN_SNAPSHOT=20261201T000000Z
 DRAVOIP_K8S_KEY_FINGERPRINT=DE15B14486CD377B9E876E1A234654DA9A296436
@@ -87,7 +87,7 @@ DRAVOIP_K8S_REPO=https://pkgs.k8s.io/core:/stable:/v1.38/deb/
 DRAVOIP_KUBERNETES_CNI_DEB=1.9.1-1.1
 DRAVOIP_KUBE_DEB=1.38.0-1.1
 DRAVOIP_RUNC_SHA256=RUNC_SHA
-DRAVOIP_RUNC_VERSION=1.5.3
+DRAVOIP_RUNC_VERSION=1.5.4
 EOF
   : >"$T/log"
   # systemctl fails for the argv in $FAKE/systemctl-fail.
@@ -222,12 +222,12 @@ same() { # FILE WANT
 setup_node() {
   setup
   mkdir -p "$R/usr/local/sbin" "$R/usr/local/bin" "$T/files"
-  echo 'containerd release' >"$T/files/containerd-2.3.8-linux-amd64.tar.gz"
+  echo 'containerd release' >"$T/files/containerd-2.3.9-linux-amd64.tar.gz"
   echo 'runc release' >"$T/files/runc.amd64"
-  sed -i -e "s/=CONTAINERD_SHA$/=$(sha256sum <"$T/files/containerd-2.3.8-linux-amd64.tar.gz" | cut -d' ' -f1)/" \
+  sed -i -e "s/=CONTAINERD_SHA$/=$(sha256sum <"$T/files/containerd-2.3.9-linux-amd64.tar.gz" | cut -d' ' -f1)/" \
     -e "s/=RUNC_SHA$/=$(sha256sum <"$T/files/runc.amd64" | cut -d' ' -f1)/" "$R/etc/dravoip/versions.env"
   # The output of containerd config default, from the pinned release.
-  cp "$vm/testdata/containerd-2.3.8-default.toml" "$T/containerd-default.toml"
+  cp "$vm/testdata/containerd-2.3.9-default.toml" "$T/containerd-default.toml"
   # curl ... -o FILE URL copies the file named like the URL.
   fake curl 'u=${@: -1}; cp "$FAKE/files/${u##*/}" "${@: -2:1}"'
   fake tar ''
@@ -469,8 +469,8 @@ setup_node
 run worker
 check "runtime: succeeds" ok
 check "runtime: downloads within the deadline" logged '^timeout -k 30 600 curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 600 -o '
-check "runtime: unpacks containerd" logged "^tar -C $R/usr/local -xzf $R/var/lib/dravoip/download/containerd-2.3.8-linux-amd64.tar.gz$"
-check "runtime: downloads the pinned runc" logged '^curl .* https://github.com/opencontainers/runc/releases/download/v1.5.3/runc.amd64$'
+check "runtime: unpacks containerd" logged "^tar -C $R/usr/local -xzf $R/var/lib/dravoip/download/containerd-2.3.9-linux-amd64.tar.gz$"
+check "runtime: downloads the pinned runc" logged '^curl .* https://github.com/opencontainers/runc/releases/download/v1.5.4/runc.amd64$'
 check "runtime: installs runc" logged "^install -m 0755 $R/var/lib/dravoip/download/runc.amd64 $R/usr/local/sbin/runc$"
 check "runtime: systemd cgroups in the runc table" same "$R/etc/containerd/config.toml" "$(sed 's/SystemdCgroup = false/SystemdCgroup = true/' "$T/containerd-default.toml")"
 check "runtime: reads the config back" logged '^containerd config dump$'
@@ -490,10 +490,10 @@ run worker
 check "runtime: no second left for runc fails" failed 'install-runtime: deadline'
 check "runtime: no curl with no time" not_logged 'curl .*runc.amd64'
 setup_node
-echo 'other release' >"$T/files/containerd-2.3.8-linux-amd64.tar.gz"
+echo 'other release' >"$T/files/containerd-2.3.9-linux-amd64.tar.gz"
 run worker
 check "runtime: wrong containerd hash fails" failed install-runtime:
-check "runtime: names the file" grep -q 'containerd-2.3.8-linux-amd64.tar.gz' "$R/var/lib/dravoip/install-failed"
+check "runtime: names the file" grep -q 'containerd-2.3.9-linux-amd64.tar.gz' "$R/var/lib/dravoip/install-failed"
 check "runtime: unpacks nothing" not_logged '^tar '
 setup_node
 echo 'other runc' >"$T/files/runc.amd64"
