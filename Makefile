@@ -16,13 +16,14 @@ SHELL := bash
 .SHELLFLAGS := -o errexit -o nounset -o pipefail -c
 
 GO ?= go
+TEST_TARGETS := test-plain test-faults test-baseline test-baseline-node test-e2e
 # internal/node runs its tests one after the other. With -race and TMPDIR
 # on a hard disk its fdatasync calls take it to about 450 s (180 s on
 # tmpfs), near go test's 10 minute default on a slower host. 12 minutes
 # leave room above that, and a pass that starts about 6 minutes into the
-# unit job, as the second does, still times out before the job's cancel
+# unit job, as test-faults does, still times out before the job's cancel
 # at 20 minutes, which would lose go test's panic dump.
-test: export GOFLAGS := $(strip $(GOFLAGS) -timeout=12m)
+$(TEST_TARGETS): export GOFLAGS := $(strip $(GOFLAGS) -timeout=12m)
 GOFMT ?= $(shell $(GO) env GOROOT)/bin/gofmt
 SHELLCHECK ?= hack/shellcheck.sh
 # Its release binary must be built with a Go at least as new as go.mod's,
@@ -36,24 +37,34 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe,e2e
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults,rtpengine263
 
-.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-ci-deps verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo demo-handover demo-sharedip baselines-kubevoip baselines-samehost baseline-g0a diagrams
+.PHONY: test $(TEST_TARGETS) smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-ci-deps verify-codegen verify-diagrams fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo demo-handover demo-sharedip baselines-kubevoip baselines-samehost baseline-g0a diagrams
 
-# The second run tests the dravoip_faults build: the fault points under
-# internal/ and the commands that a lab builds with them. The
-# third the packages that differ in the baseline build of B01, the fourth
-# one test of that build, which must report it passed, the last the e2e
-# builds of test/e2e/g1 and test/e2e/kind without the tests that need kind
-# or the lab. Each run fails if it leaves anything in its temporary
-# directory.
-test:
+# Each fails if it leaves files in its TMPDIR; make -j runs them at once.
+test: $(TEST_TARGETS)
+
+test-plain:
 	hack/fresh-tmp.sh $(GO) test -race ./...
+
+# The fault points under internal/ and the commands that a lab builds
+# with them.
+test-faults:
 	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_faults ./internal/... ./cmd/...
+
+# The packages that differ in the baseline build of B01.
+test-baseline:
 	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_baseline ./pkg/endpoint/... ./internal/relay/...
+
+# Three node tests of that build, each of which must report it passed.
+test-baseline-node:
 	out=$$(hack/fresh-tmp.sh $(GO) test -race -v -tags dravoip_baseline -run '^(TestOtherAuthorityRefused|TestBaselineRunReadyWhenStarted|TestOverlapAcrossAuthorities)$$' ./internal/node/ 2>&1) || \
 	  { printf '%s\n' "$$out"; exit 1; }; \
 	printf '%s\n' "$$out"; \
 	grep -q '^--- PASS: TestOtherAuthorityRefused ' <<<"$$out" && grep -q '^--- PASS: TestBaselineRunReadyWhenStarted ' <<<"$$out" && \
 	  grep -q '^--- PASS: TestOverlapAcrossAuthorities ' <<<"$$out"
+
+# The e2e builds of test/e2e/g1 and test/e2e/kind, without the tests
+# that need kind or the lab.
+test-e2e:
 	hack/fresh-tmp.sh $(GO) test -race -tags e2e -skip '^(TestG1|TestUpgradeRollback|TestRelayRulesUpgrade|TestD11|TestCoolingBootLab)$$' ./test/e2e/g1/ ./test/e2e/kind/
 
 # The M01 call and the port-block call on rootless podman, with the images
