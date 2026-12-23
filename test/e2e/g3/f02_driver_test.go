@@ -113,8 +113,8 @@ func TestF02RelaysWaitForTaint(t *testing.T) {
 
 func TestF02Restore(t *testing.T) {
 	calls, ok := driverShell(t, "f02_restore", "")
-	want := []string{"kubelet CONT", "kubectl taint node c-worker node.kubernetes.io/out-of-service-",
-		"kubectl delete --ignore-not-found -f ./test/e2e/g3/f02-binder.yaml"}
+	want := []string{"kubelet CONT", "kubectl taint node c-worker node.kubernetes.io/out-of-service- --request-timeout=30s",
+		"kubectl delete --ignore-not-found --request-timeout=30s --timeout=60s -f ./test/e2e/g3/f02-binder.yaml"}
 	if !ok || !labfake.InOrder(calls, want) {
 		t.Errorf("f02_restore ok %t, calls\n%s\nwant in order %q", ok, calls, want)
 	}
