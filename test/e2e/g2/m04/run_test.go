@@ -149,6 +149,9 @@ func TestJudge(t *testing.T) {
 					"pjsua_core.c", runA, len(sdp), sdp)
 			})
 		}, result: Fail, reason: "m04-kept: "},
+		{name: "A's callee log empty", change: func(t *testing.T, dir string) {
+			edit(t, dir, "call-a/ua-b/out/pjsua.log", func(string) string { return "" })
+		}, result: Invalid, reason: "m04-precondition: "},
 		{name: "no Available event", change: func(t *testing.T, dir string) {
 			edit(t, dir, "summary/node-dravoip-g1-g2-m04-worker-events.jsonl", func(s string) string {
 				var keep []string
