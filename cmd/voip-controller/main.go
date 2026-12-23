@@ -120,6 +120,7 @@ func run(args []string, stderr io.Writer) int {
 	f.BoolVar(&relay.DemoMedia, "relay-demo-media", false, "relays start RTPengine without ConfirmStart, for the demo only")
 	f.StringVar(&relay.Rules, "relay-rules", "", "the chart's hash of the relay Pods' admission rules (required with --managed-namespaces)")
 	f.IntVar(&relay.Protocol, "relay-protocol", 1, "the version of the relays' messages to dra-voip-node, 1 or 2")
+	f.StringVar(&relay.AcceptRTPengine, "relay-accept-rtpengine-version", "", "an RTPengine version the relays run without the check for CVE-2025-53399")
 	metricsAddr := f.String("metrics-address", "", "IP:port of the metrics listener, one of the Pod's addresses; none if empty")
 	startDeadline := f.Duration("relay-start-deadline", 0, "how long a bound relay Pod may run no container before it is aborted and started again; 0 never")
 	maxStarts := f.Int("relay-max-starts", 3, "how many Pods a relay is started in before an abort stops it, 1 to 64")

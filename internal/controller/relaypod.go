@@ -66,6 +66,8 @@ type RelayPod struct {
 	Rules string
 	// Protocol is the version of voip-relay's messages to dra-voip-node.
 	Protocol int
+	// AcceptRTPengine is an RTPengine version the relays run without the CVE check.
+	AcceptRTPengine string
 }
 
 // pod is relay name in namespace ns, on one of nodes if any.
@@ -80,6 +82,9 @@ func (p RelayPod) pod(ns, name string, nodes []string, admittedBy string) *corev
 		run = append(run, "--protocol=2")
 		// The relay drains on SIGTERM within the grace period.
 		run = append(run, fmt.Sprintf("--termination-grace-period=%d", relayGrace))
+	}
+	if p.AcceptRTPengine != "" {
+		run = append(run, "--accept-rtpengine-version="+p.AcceptRTPengine)
 	}
 	bin := corev1.VolumeMount{Name: "voip-relay", MountPath: path.Dir(relayBin)}
 	sc := &corev1.SecurityContext{AllowPrivilegeEscalation: new(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}
