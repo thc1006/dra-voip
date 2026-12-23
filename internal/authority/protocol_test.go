@@ -18,6 +18,7 @@ package authority
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -373,11 +374,14 @@ func FuzzDecodeReply(f *testing.F) {
 		if err != nil || r.Op != "" && since[r.Op] == 0 {
 			return
 		}
-		// EncodeReply may cut Detail to fit MaxMessage, and nothing else.
+		// EncodeReply may cut Detail when r does not fit MaxMessage, and
+		// nothing else.
 		e := EncodeReply(r)
 		got, err := DecodeReply(e[:len(e)-1])
 		cut := r
-		cut.Detail = got.Detail
+		if whole, _ := json.Marshal(r); len(whole) > MaxMessage {
+			cut.Detail = got.Detail
+		}
 		if err != nil || got != cut || !strings.HasPrefix(r.Detail, got.Detail) {
 			t.Errorf("%q: re-decoded %+v, %v", e, got, err)
 		}
