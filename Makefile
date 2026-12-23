@@ -143,61 +143,65 @@ verify-codegen:
 fetch-codegen:
 	GO=$(GO) hack/verify-codegen.sh -fetch
 
-# Self-tests of the hack scripts.
+# Self-tests of the hack scripts, run at once, the slowest first.
+# install_test.sh checks that the working directory, the tree, stays as it
+# was, so it runs after the others.
 verify-hack: fetch-codegen
-	hack/build-images_test.sh
-	hack/ci-deps_test.sh
-	hack/ci-stack_test.sh
-	hack/ci-superseded_test.sh
-	hack/golangci-lint_test.sh
-	hack/shellcheck_test.sh
-	hack/verify-boilerplate_test.sh
-	hack/verify-dco_test.sh
-	hack/sync-labels_test.sh
-	hack/git-env_test.sh
-	hack/lab/clockprobe/resp_test.sh
-	hack/verify-evidence-mask_test.sh
-	hack/archive-suite_test.sh
-	hack/fetch-suite-artifacts_test.sh
+	hack/run-tests.sh \
+		hack/demo/demo_test.sh \
+		hack/build-images_test.sh \
+		hack/ci-deps_test.sh \
+		hack/ci-stack_test.sh \
+		hack/ci-superseded_test.sh \
+		hack/golangci-lint_test.sh \
+		hack/shellcheck_test.sh \
+		hack/verify-boilerplate_test.sh \
+		hack/verify-dco_test.sh \
+		hack/sync-labels_test.sh \
+		hack/git-env_test.sh \
+		hack/lab/clockprobe/resp_test.sh \
+		hack/verify-evidence-mask_test.sh \
+		hack/archive-suite_test.sh \
+		hack/fetch-suite-artifacts_test.sh \
+		hack/endpoint-vectors_test.sh \
+		hack/diagrams_test.sh \
+		hack/verify-codegen_test.sh \
+		hack/fetch-control-plane_test.sh \
+		hack/fetch-helm_test.sh \
+		hack/fetch-cloud-init_test.sh \
+		hack/fetch-timeouts_test.sh \
+		hack/fresh-tmp_test.sh \
+		hack/run-tests_test.sh \
+		hack/go-mod-download_test.sh \
+		hack/pull-image_test.sh \
+		hack/scan-images_test.sh \
+		hack/kill-after_test.sh \
+		hack/kind/build-node-image_test.sh \
+		hack/kind/cluster_test.sh \
+		hack/kind/config_test.sh \
+		hack/kind/kept-images_test.sh \
+		hack/kind/nft_test.sh \
+		hack/demo/sharedip_test.sh \
+		hack/demo/failures_test.sh \
+		hack/demo/timeline_test.sh \
+		test/baselines/kubevoip_test.sh \
+		test/baselines/samehost_test.sh \
+		test/e2e/g3/b02_test.sh \
+		test/e2e/g3/upgrade_test.sh \
+		hack/lab/lab-tools_test.sh \
+		hack/lab/lab_test.sh \
+		hack/lab/d11_test.sh \
+		hack/lab/g2path_test.sh \
+		hack/lab/g2stage_test.sh \
+		hack/lab/lib_test.sh \
+		test/e2e/g2/workerdrv_test.sh \
+		test/e2e/g2/m04/m04lab_test.sh \
+		hack/release/build-binary_test.sh \
+		hack/release/package-chart_test.sh \
+		hack/release/push-images_test.sh \
+		hack/release/spdx_test.sh \
+		hack/release/state-compat_test.sh
 	hack/lab/vm/install_test.sh
-	hack/endpoint-vectors_test.sh
-	hack/diagrams_test.sh
-	hack/verify-codegen_test.sh
-	hack/fetch-control-plane_test.sh
-	hack/fetch-helm_test.sh
-	hack/fetch-cloud-init_test.sh
-	hack/fetch-timeouts_test.sh
-	hack/fresh-tmp_test.sh
-	hack/go-mod-download_test.sh
-	hack/pull-image_test.sh
-	hack/scan-images_test.sh
-	hack/kill-after_test.sh
-	hack/kind/build-node-image_test.sh
-	hack/kind/cluster_test.sh
-	hack/kind/config_test.sh
-	hack/kind/kept-images_test.sh
-	hack/kind/nft_test.sh
-	hack/demo/demo_test.sh
-	hack/demo/sharedip_test.sh
-	hack/demo/failures_test.sh
-	hack/demo/timeline_test.sh
-	test/baselines/kubevoip_test.sh
-	test/baselines/samehost_test.sh
-	test/e2e/g3/b02_test.sh
-	test/e2e/g3/upgrade_test.sh
-	hack/lab/lab-tools_test.sh
-	hack/lab/lab_test.sh
-	hack/lab/d11_test.sh
-	hack/lab/g2path_test.sh
-	hack/lab/g2stage_test.sh
-	hack/lab/lib_test.sh
-	test/e2e/g2/workerdrv_test.sh
-	test/e2e/g2/m04/m04lab_test.sh
-	hack/release/build-binary_test.sh
-	hack/release/package-chart_test.sh
-	hack/release/push-images_test.sh
-	hack/release/spdx_test.sh
-	hack/release/state-compat_test.sh
 
 # The tag sets above, one per line; CI lists the modules of each.
 print-build-tags:
