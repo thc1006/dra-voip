@@ -252,6 +252,8 @@ for r in "relay-1 $a" "relay-2 $b"; do
 done
 
 log "the verdict"
+# As g2_record: 10 s of clock probes to cp and each worker.
+clock_probes "$out" /dev/null || log "a clock probe of cp or a worker failed"
 evidence
 rc=0
 judge=(judge)

@@ -123,6 +123,7 @@ kubectl)
   # An API server that stops answering while the evidence is collected.
   [[ -z ${FAKE_KUBECTL_HANG:-} || $a != *"get pods -A -o wide"* ]] || { echo $$ >"$T/kubectl.pid"; exec timeout -k 5 120 sleep 120; }
   case $a in
+  *InternalIP*) n=${a#*get node } && echo "ip-${n%% *}" ;;
   *"get node worker-"*) echo "uuid" ;;
   # FAKE_FORK=refused: Kamailio refuses the fork entry; lost: it takes it
   # but does not keep it.
@@ -165,6 +166,8 @@ chmod +x "$T/bin/fake"
 printf '#!/bin/sh\ncase $1 in lab-ualist) echo "1 10.77.0.21 32 5060" ;; lab-call) touch "%s/called"; exit ${FAKE_CALL_RC:-0} ;; judge) echo "$*" >"%s/judge.args"; echo "path: PASS" ;; esac\n' "$T" "$T" >"$T/stage/bin/path"
 printf '#!/bin/sh\necho "kind: EndpointOwnership"\n' >"$T/stage/bin/manifests"
 # shellcheck disable=SC2016
+printf '#!/bin/sh\necho "$@" >>"%s/probe.args"\ntrap "exit 0" TERM\nwhile :; do sleep 0.1; done\n' "$T" >"$T/stage/bin/probe"
+# shellcheck disable=SC2016
 printf '#!/bin/sh\ncat >/dev/null\necho "table inet dravoip { comment \\"$2\\" }"\n' >"$T/stage/bin/nftrules"
 chmod +x "$T/stage/bin/"*
 printf 'NODE=localhost/dra-voip/dra-voip-node:t\nCONTROLLER=localhost/dra-voip/voip-controller:t\nRELAY=localhost/dra-voip/voip-relay:t\nEXECUTOR=localhost/dra-voip/voip-kamailio-executor:t\nPOSTGRES=localhost/dra-voip/postgres:t\n' >"$T/stage/images.env"
@@ -182,6 +185,7 @@ holder=$!
 : >"$T/helm.args"
 : >"$T/kubectl.args"
 : >"$T/seq.log"
+: >"$T/probe.args"
 DEMO_SEED=7 g2path "$T/stage" "$T/ok"
 kill "$holder"
 wait "$holder" || true
@@ -215,6 +219,12 @@ for w in worker-a worker-b; do
     fail "no state.db of $w"
 done
 if grep -q 'state.db\|differs' "$T/ok/steps.txt"; then fail "state.db: $(grep 'state.db\|differs' "$T/ok/steps.txt")"; fi
+# 10 s of clock probes to cp and each worker, as g2_record takes.
+want="ip-cp 9500 2000 $T/ok/clock/probe-cp.txt
+ip-worker-a 9500 2000 $T/ok/clock/probe-worker-a.txt
+ip-worker-b 9500 2000 $T/ok/clock/probe-worker-b.txt"
+[[ $(sort "$T/probe.args") == "$want" ]] || fail "clock probes: $(cat "$T/probe.args")"
+if grep -q 'clock probe' "$T/ok/steps.txt"; then fail "clock probes: $(grep 'clock probe' "$T/ok/steps.txt")"; fi
 jq -e --arg cfg "$(printf cfg | sha256sum | cut -d' ' -f1)" \
   '.seed == 7 and .callExit == 0 and .allocation.claimUID == "uid-relay-1" and .g2cfgSHA256 == $cfg' "$T/ok/run.json" >/dev/null ||
   fail "run.json: $(cat "$T/ok/run.json")"
