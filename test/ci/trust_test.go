@@ -66,7 +66,7 @@ func TestOwnRunnerTrust(t *testing.T) {
 				}
 			}
 			for n, j := range jobs {
-				legs := j.Strategy.Matrix.Cases
+				legs := j.legs()
 				if len(legs) == 0 {
 					legs = []string{""}
 				}
