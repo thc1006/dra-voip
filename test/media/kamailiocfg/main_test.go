@@ -76,40 +76,51 @@ func removeLeftovers(pid string) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	// rm -f kills a container 10 s after it asked it to stop.
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	out, _, err := rt.Cmd(ctx, "ps", "-a", "--format", "{{.Names}}")
-	cancel()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "listing the leftovers of test process %s: %v\n", pid, err)
-		os.Exit(1)
-	}
-	for _, name := range strings.Fields(string(out)) {
-		if !strings.HasPrefix(name, containers.Prefix) || !slices.Contains(strings.Split(name, "-"), pid) {
-			continue
-		}
+	// A container that pid's last podman run was still creating shows up
+	// only in a later list, so list again until no new name shows up.
+	tried := map[string]bool{}
+	for {
+		// rm -f kills a container 10 s after it asked it to stop.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		err := rt.Remove(ctx, name)
+		out, _, err := rt.Cmd(ctx, "ps", "-a", "--format", "{{.Names}}")
 		cancel()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			continue
+			fmt.Fprintf(os.Stderr, "listing the leftovers of test process %s: %v\n", pid, err)
+			os.Exit(1)
 		}
-		fmt.Printf("removed %s, a leftover of test process %s\n", name, pid)
+		names := slices.DeleteFunc(strings.Fields(string(out)), func(name string) bool {
+			return tried[name] || !strings.HasPrefix(name, containers.Prefix) || !slices.Contains(strings.Split(name, "-"), pid)
+		})
+		if len(names) == 0 {
+			return
+		}
+		for _, name := range names {
+			tried[name] = true
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			err := rt.Remove(ctx, name)
+			cancel()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				continue
+			}
+			fmt.Printf("removed %s, a leftover of test process %s\n", name, pid)
+		}
 	}
 }
 
 // fakePodman puts a podman first on the PATH of env that lists the
 // containers in the file DRAVOIP_LEFTOVERS_CHILD names, which starts as
-// names, and removes them from it.
+// names, and removes them from it. Its first remove adds the names in the
+// file list.late, if there is one.
 func fakePodman(t *testing.T, names string) (env []string, list string) {
 	t.Helper()
 	dir := t.TempDir()
 	list = filepath.Join(dir, "containers")
 	podman := `#!/bin/sh
+c=$DRAVOIP_LEFTOVERS_CHILD
 case $1 in
-ps) cat "$DRAVOIP_LEFTOVERS_CHILD" ;;
-rm) grep -Fvx "$3" "$DRAVOIP_LEFTOVERS_CHILD" >"$DRAVOIP_LEFTOVERS_CHILD.new"; mv "$DRAVOIP_LEFTOVERS_CHILD.new" "$DRAVOIP_LEFTOVERS_CHILD" ;;
+ps) cat "$c" ;;
+rm) grep -Fvx "$3" "$c" >"$c.new"; mv "$c.new" "$c"; [ ! -e "$c.late" ] || { cat "$c.late" >>"$c"; rm "$c.late"; } ;;
 esac
 `
 	err := os.WriteFile(list, []byte(names), 0o644)
@@ -162,6 +173,21 @@ func TestLeftoversWithoutOutput(t *testing.T) {
 	err = cmd.Wait()
 	if b, rerr := os.ReadFile(list); err != nil || rerr != nil || string(b) != "dravoip-c-4243\n" {
 		t.Errorf("copy ended with %v; containers after it: %q, %v; want only dravoip-c-4243", err, b, rerr)
+	}
+}
+
+// TestLateLeftovers checks that the copy also removes a container that
+// appears after it listed the leftovers.
+func TestLateLeftovers(t *testing.T) {
+	env, list := fakePodman(t, "dravoip-a-4242\ndravoip-c-4243\n")
+	if err := os.WriteFile(list+".late", []byte("dravoip-b-4242-db\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(env, "DRAVOIP_LEFTOVERS_OF=4242")
+	out, err := cmd.CombinedOutput()
+	if b, rerr := os.ReadFile(list); err != nil || rerr != nil || string(b) != "dravoip-c-4243\n" {
+		t.Errorf("copy ended with %v, output:\n%s\ncontainers after it: %q, %v; want only dravoip-c-4243", err, out, b, rerr)
 	}
 }
 
