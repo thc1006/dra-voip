@@ -47,9 +47,10 @@ import (
 // server never answers the cleanup's taint and delete: kubectl gives up
 // with its timeout flags, and without them it logs "kubectl hung". With
 // FAKE_BINDER_DELETES set the delete works, and kubectl names each object
-// after it is deleted. With FAKE_GROUP_TERM set, sleep 50 blocks, and
-// g0run then sends TERM to the driver's process group, logs each signal
-// it gets and ends 5 s after the first. With FAKE_OUTPUT_GONE=1 the
+// after it is deleted. With FAKE_G0RUN_WAITS set, g0run logs each signal
+// it gets and ends 5 s after the first. FAKE_GROUP_TERM does the same,
+// and sleep 50 blocks, and g0run then sends TERM to the driver's process
+// group. With FAKE_OUTPUT_GONE=1 the
 // driver's output goes to a pipe that no one reads. It returns the output
 // directory, the lab's calls and the driver's error.
 func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
@@ -111,11 +112,14 @@ mkdir -p "$5/injections" && echo '[{"id": "cut-worker-a", "kind": "port-block", 
   {"id": "cut-worker-a-off", "kind": "unblock", "observed": true, "eMin": "2026-12-21T00:20:00Z"},
   {"id": "cut-worker-a-in", "kind": "port-block", "observed": true, "eMax": "2026-12-21T00:10:00Z", "nftCounter": {"after": 1}},
   {"id": "cut-worker-a-in-off", "kind": "unblock", "observed": true, "eMin": "2026-12-21T00:20:00Z"}]' >"$5/injections/faults.json"
-if [ -n "${FAKE_GROUP_TERM:-}" ]; then
+if [ -n "${FAKE_GROUP_TERM:-}${FAKE_G0RUN_WAITS:-}" ]; then
   trap 'got=1; echo "g0run got a signal" >>` + calls + `' INT TERM HUP
-  i=0
-  until grep -qx "sleep 50" ` + calls + ` || [ $i -ge 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
-  [ "$PPID" -gt 1 ] && kill -TERM -"$PPID"
+  echo "g0run waits" >>` + calls + `
+  if [ -n "${FAKE_GROUP_TERM:-}" ]; then
+    i=0
+    until grep -qx "sleep 50" ` + calls + ` || [ $i -ge 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
+    [ "$PPID" -gt 1 ] && kill -TERM -"$PPID"
+  fi
   i=0
   while [ -z "${got:-}" ] && [ $i -lt 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
   /bin/sleep 5
@@ -150,6 +154,26 @@ exit ${FAKE_G0RUN_RC:-0}
 	t.Logf("%s", b)
 	c, _ := os.ReadFile(calls)
 	return out, string(c), err
+}
+
+// termAtCut returns a BASH_ENV setting under which a lab driver, once
+// g0run waits, sends itself TERM just before it sets cut to g0run's pid.
+func termAtCut(t *testing.T) string {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "term-at-cut.sh")
+	labfake.WriteFiles(t, map[string]string{f: `term_at_cut() {
+  [[ $BASH_COMMAND == 'cut=$!' ]] || return 0
+  local i
+  for i in {1..100}; do
+    grep -qx "g0run waits" "$LAB_STATE/calls" && break
+    /bin/sleep 0.1
+  done
+  kill -TERM $$
+}
+set -o functrace
+trap term_at_cut DEBUG
+`})
+	return "BASH_ENV=" + f
 }
 
 // f02lab.sh freezes kubelet for the control, cuts worker-a with one
@@ -307,6 +331,16 @@ func TestF02LabGroupTerm(t *testing.T) {
 	want := []string{"g0run got a signal", "g0run exits", "ssh sudo systemctl kill --signal CONT kubelet"}
 	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
 		t.Errorf("f02lab.sh with a TERM to its group: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", err, n, calls, want)
+	}
+}
+
+// A TERM that comes after g0run starts and before cut holds its pid still
+// reaches g0run once, from finish.
+func TestF02LabTermBeforeCut(t *testing.T) {
+	_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_WAITS=1", termAtCut(t))
+	want := []string{"g0run got a signal", "g0run exits", "ssh sudo systemctl kill --signal CONT kubelet"}
+	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
+		t.Errorf("f02lab.sh with a TERM before cut is set: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", err, n, calls, want)
 	}
 }
 

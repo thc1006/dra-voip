@@ -59,10 +59,11 @@ import (
 // is the old dra-voip-node Pod from its second read unless FAKE_OLD_POD
 // is stays.
 // In node-deleted without FAKE_OLD_POD the Pod watch shows PodGC's
-// delete of the old Pod. With FAKE_GROUP_TERM set, sleep 50 blocks, and
-// g0run faults then sends TERM to the driver's process group, logs each
-// signal it gets and ends 5 s after the first. It returns the output
-// directory, the lab's calls and the driver's error.
+// delete of the old Pod. With FAKE_G0RUN_WAITS set, g0run faults logs
+// each signal it gets and ends 5 s after the first. FAKE_GROUP_TERM does
+// the same, and sleep 50 blocks, and g0run then sends TERM to the
+// driver's process group. It returns the output directory, the lab's
+// calls and the driver's error.
 func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	fake := t.TempDir()
@@ -160,11 +161,14 @@ mkdir -p "$o/injections"
 case $1 in
 faults)
   echo '[]' >"$o/injections/faults.json"
-  [ -n "${FAKE_GROUP_TERM:-}" ] || exit 0
+  [ -n "${FAKE_GROUP_TERM:-}${FAKE_G0RUN_WAITS:-}" ] || exit 0
   trap 'got=1; echo "g0run got a signal" >>` + calls + `' INT TERM HUP
-  i=0
-  until grep -qx "sleep 50" ` + calls + ` || [ $i -ge 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
-  [ "$PPID" -gt 1 ] && kill -TERM -"$PPID"
+  echo "g0run waits" >>` + calls + `
+  if [ -n "${FAKE_GROUP_TERM:-}" ]; then
+    i=0
+    until grep -qx "sleep 50" ` + calls + ` || [ $i -ge 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
+    [ "$PPID" -gt 1 ] && kill -TERM -"$PPID"
+  fi
   i=0
   while [ -z "${got:-}" ] && [ $i -lt 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
   /bin/sleep 5
@@ -300,6 +304,16 @@ func TestD13LabGroupTerm(t *testing.T) {
 	want := []string{"g0run got a signal", "g0run exits"}
 	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
 		t.Errorf("d13lab.sh with a TERM to its group: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", err, n, calls, want)
+	}
+}
+
+// A TERM that comes after g0run faults starts and before cut holds its
+// pid still reaches g0run once, from finish.
+func TestD13LabTermBeforeCut(t *testing.T) {
+	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_G0RUN_WAITS=1", termAtCut(t))
+	want := []string{"g0run got a signal", "g0run exits"}
+	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
+		t.Errorf("d13lab.sh with a TERM before cut is set: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", err, n, calls, want)
 	}
 }
 

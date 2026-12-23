@@ -118,10 +118,7 @@ f02_relays
 step "the cut"
 jq -n --arg off "${cut_for}s" '{steps: [{id: "cut-worker-a", kind: "port-block", match: "iifname \"lg-worker-a\"", on: "0s", off: $off},
   {id: "cut-worker-a-in", kind: "port-block", match: "oifname \"lg-worker-a\"", on: "0s", off: $off}]}' >"$out/plan.json"
-# finish stops g0run; a second signal, from one to the run's group, would
-# cut its teardown short.
-setsid "$stage/bin/g0run" faults -plan "$out/plan.json" -out "$out" -state "$state" -lock-fd 3 >"$out/faults.txt" 2>&1 &
-cut=$!
+f02_faults -plan "$out/plan.json" -out "$out" -state "$state" -lock-fd 3
 start=$(date +%s)
 wait_for 120 "worker-a NotReady" notready
 sleep 50

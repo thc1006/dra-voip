@@ -15,9 +15,10 @@
 # limitations under the License.
 
 # F02's steps that need only kubectl, sourced by test/e2e/g3/f02.sh on
-# kind and by its lab driver. The driver gives kubectl, out, ns, worker
-# (worker-a), worker2, and the functions step, fail, wait_for, add_relay,
-# claim, mark, and kubelet_signal SIGNAL for kubelet on worker-a.
+# kind and by its lab driver, and f02_faults for the lab drivers. The
+# driver gives kubectl, out, ns, worker (worker-a), worker2, stage for
+# f02_faults, and the functions step, fail, wait_for, add_relay, claim,
+# mark, and kubelet_signal SIGNAL for kubelet on worker-a.
 
 # shellcheck disable=SC2154 # the driver sets them
 watchers=()
@@ -62,6 +63,20 @@ f02_expanded() {
   [[ -e $out/watch-whole ]] || fail "a watch stopped before f02_unwatch"
   jq -e '$ARGS.positional - keys == []' --args "$@" <"$out/expansion.json" >/dev/null ||
     fail "expansion.json lacks one of $*"
+}
+
+# f02_faults ARGS... starts the stage's g0run faults with ARGS in its own
+# session, where a signal to the run's group cannot reach it: the exit
+# trap stops it once, and a second signal would cut its teardown short.
+# A signal that comes before cut holds its pid is sent again after.
+f02_faults() {
+  local held=
+  trap 'held=INT' INT; trap 'held=TERM' TERM; trap 'held=HUP' HUP
+  setsid "$stage/bin/g0run" faults "$@" >"$out/faults.txt" 2>&1 &
+  # shellcheck disable=SC2034 # the drivers' exit traps read it
+  cut=$!
+  trap - INT TERM HUP
+  if [[ -n $held ]]; then kill -s "$held" $$; fi
 }
 
 as_controller() {
