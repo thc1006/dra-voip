@@ -128,9 +128,14 @@ func NG13(r Run) (obs []g1.Observation, notes []string) {
 		relays = append(relays, netip.AddrPortFrom(relay.IP, relay.NGPort))
 	}
 	ng, ngVoids := unsent(r.Bridge, kam, aSIP, relays, c.ID, cs)
+	// A message the capture lost may be an NG request or a session timer.
+	var sipVoids []string
+	if lost := r.bridgeLost(); lost != "" {
+		ngVoids, sipVoids = append(ngVoids, lost), []string{lost}
+	}
 	media, mediaVoids, notes := r.media(c, t0.Add(time.Second), t0.Add(ng13Length-time.Second))
 	return []g1.Observation{
-		g1.NewObservation("ng13-sip", append(ng13SIP(r.A.SIP, r.B.SIP, cs), timerFree(r.Bridge, c.ID)...), nil),
+		g1.NewObservation("ng13-sip", append(ng13SIP(r.A.SIP, r.B.SIP, cs), timerFree(r.Bridge, c.ID)...), sipVoids),
 		g1.NewObservation("ng13-ng", ng, ngVoids),
 		g1.NewObservation("ng13-media", media, mediaVoids),
 		g1.NewObservation("ng13-block", r.kept(c), nil),

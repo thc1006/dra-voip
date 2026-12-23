@@ -28,7 +28,9 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/sipua"
 )
 
 // ng13Logs returns ua-a's and ua-b's sip.log of an NG13 call.
@@ -193,5 +195,51 @@ func TestNG13(t *testing.T) {
 	r.A.SIP = slices.DeleteFunc(slices.Clone(r.A.SIP), func(l SIPLine) bool { return l.Status == 200 && l.CSeq == 1 })
 	if obs, _ := NG13(r); kinds(obs) != "ng13-precondition void" {
 		t.Errorf("no 200 at ua-a: got %s, want ng13-precondition void", kinds(obs))
+	}
+}
+
+func TestNG13Lost(t *testing.T) {
+	r, c := m01Run(t)
+	r.A.SIP, r.B.SIP = ng13Logs(t)
+	t0, _, _ := established(r.A.SIP)
+	scripted(&r, t0, 31)
+	bridged(&r, c.Legs)
+	r.Epochs = []v1alpha1.RelayEpoch{{}}
+	// ua-a's re-INVITEs and their 488s, after the call's NG requests.
+	end := slices.MaxFunc(r.Bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) }).At
+	for i, start := range []string{"INVITE sip:ua-b@10.77.0.10 SIP/2.0", "SIP/2.0 488 Codec Change", "INVITE sip:ua-b@10.77.0.10 SIP/2.0", "SIP/2.0 488 Outside Profile"} {
+		src, dst := uaASIP, kamSIP
+		if i%2 == 1 {
+			src, dst = kamSIP, uaASIP
+		}
+		m := sipua.Msg{Start: start, Hdrs: [][2]string{{"call-id", c.ID}, {"cseq", fmt.Sprint(2+i/2, " INVITE")}}}
+		r.Bridge = append(r.Bridge, capture.UDP{At: end.Add(time.Duration(i+1) * time.Millisecond), Src: src, Dst: dst, Payload: m.Bytes()})
+	}
+	r.BridgeStats.Frames += 4
+	r.BridgeStderr = tcpdumpStderr(r.BridgeStats.Frames, r.BridgeStats.Frames, 0)
+	if obs, _ := NG13(r); kinds(obs) != "ng13-sip holds, ng13-ng holds, ng13-media holds, ng13-block holds" {
+		t.Fatalf("NG13 with its re-INVITEs: got %s, want every observation to hold", kinds(obs))
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(st *capture.Stats)
+		want string
+	}{
+		{"fragments not put together", func(st *capture.Stats) { st.FragmentsDropped = 1 }, "the bridge capture has 1 fragments not put together"},
+		{"a capture cut off", func(st *capture.Stats) { st.IncompleteTail = true }, "the bridge capture ends inside a record"},
+	} {
+		lossy := r
+		tc.edit(&lossy.BridgeStats)
+		obs, _ := NG13(lossy)
+		if kinds(obs[:2]) != "ng13-sip void, ng13-ng void" || len(obs[0].Reasons) != 1 || len(obs[1].Reasons) != 1 ||
+			!strings.HasSuffix(string(obs[0].Reasons[0]), tc.want) || !strings.HasSuffix(string(obs[1].Reasons[0]), tc.want) {
+			t.Errorf("%s: got %s, ng13-sip %q, ng13-ng %q; want both void for %q", tc.name, kinds(obs), obs[0].Reasons, obs[1].Reasons, tc.want)
+		}
+		lossy.Epochs = nil
+		v := g1.VariantRun{}
+		v.Observations, _ = NG13(lossy)
+		if v.Judge(); v.Verdict.Value != "FAIL" {
+			t.Errorf("%s and no RelayEpoch: got %s, want FAIL", tc.name, v.Verdict.Value)
+		}
 	}
 }

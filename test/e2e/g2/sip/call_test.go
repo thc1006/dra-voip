@@ -185,6 +185,8 @@ func TestMedia(t *testing.T) {
 			"ua-a/relay-1/ua-b: the bridge capture ends inside a record; ua-b/relay-1/ua-a: the bridge capture ends inside a record", ""},
 		{"frames cut short", func(r *Run, _ *call) { r.BridgeStats.Truncated = 1 }, "",
 			"ua-a/relay-1/ua-b: the bridge capture has 1 frames cut short; ua-b/relay-1/ua-a: the bridge capture has 1 frames cut short", ""},
+		{"fragments not put together", func(r *Run, _ *call) { r.BridgeStats.FragmentsDropped = 2 }, "",
+			"ua-a/relay-1/ua-b: the bridge capture has 2 fragments not put together; ua-b/relay-1/ua-a: the bridge capture has 2 fragments not put together", ""},
 		{"a late relayed packet in a capture cut off", func(r *Run, c *call) {
 			relayLate(r, c, 100, 21*time.Millisecond)
 			r.BridgeStats.IncompleteTail = true
