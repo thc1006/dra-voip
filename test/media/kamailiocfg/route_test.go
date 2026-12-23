@@ -1076,6 +1076,37 @@ func TestG2AnsweredKeyWithoutSDP(t *testing.T) {
 	}
 }
 
+// A first 2xx without SDP fails the call: the caller gets 500, the call's
+// delete is recorded, and the call settles once its callee ends its leg.
+// The next call is answered.
+func TestG2FirstAnswerWithoutSDP(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	caller, callee := newUA(t, "", ""), newRawUA(t)
+	caller.send(k, inviteRequest(caller.addr, "no-sdp-answer", "callee@"+callee.addr, offer))
+	inv := callee.next(t, "INVITE ")
+	callee.reply(inv, "200 OK\r\nContact: <sip:callee@"+callee.addr+">", "")
+	for {
+		m := recv(t, caller.got, "500 at the caller")
+		if bytes.HasPrefix(m, []byte("SIP/2.0 200")) {
+			t.Fatalf("the caller got\n%s", m)
+		}
+		if bytes.HasPrefix(m, []byte("SIP/2.0 500")) {
+			break
+		}
+	}
+	wantDelete(t, k.deletes(), "no-sdp-answer", 1)
+	if v := k.dump("ans")[fmt.Sprintf("%x:tc", md5.Sum([]byte("no-sdp-answer")))]; v != "0" {
+		t.Errorf("ans tc %q after the 500, want 0", v)
+	}
+	k.calleeEnds(callee.c, inv.b, "no-sdp-answer")
+	u := newUA(t, "callee", answerSDP)
+	if raw, m := k.invite("after-no-sdp", "callee@"+u.addr); m.Status != 200 {
+		t.Errorf("the next call: got\n%s\nwant 200", raw)
+	}
+}
+
 // A 2xx of a known call that matches no transaction, and whose To tag was
 // never answered, is dropped with its reason logged and gets no answer.
 func TestG2AnswerNoTransaction(t *testing.T) {
