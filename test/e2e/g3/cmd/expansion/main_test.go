@@ -41,7 +41,8 @@ var watches = map[string]string{
 // kubevoipWatches are the watch files of a run that added replica 2 of
 // MediaRelay relay.
 var kubevoipWatches = map[string]string{
-	"mediarelays-watch.json": `2026-12-22T01:00:00.1Z {"type":"MODIFIED","object":{"metadata":{"name":"relay","uid":"m","resourceVersion":"1"},"spec":{"replicas":3}}}`,
+	"mediarelays-watch.json": `2026-12-22T01:00:00Z {"type":"ADDED","object":{"metadata":{"name":"relay","uid":"m","resourceVersion":"1"},"spec":{"replicas":2}}}
+2026-12-22T01:00:00.1Z {"type":"MODIFIED","object":{"metadata":{"name":"relay","uid":"m","resourceVersion":"5"},"spec":{"replicas":3}}}`,
 	"deployments-watch.json": `2026-12-22T01:00:15.2Z {"type":"ADDED","object":{"metadata":{"name":"relay-rtpengine-2","uid":"d2","resourceVersion":"2"}}}`,
 	"endpointslices-watch.json": `2026-12-22T01:00:17.4Z {"type":"MODIFIED","object":{"metadata":{"name":"e2","uid":"e2","resourceVersion":"4",` +
 		`"labels":{"kubernetes.io/service-name":"relay-rtpengine-2"}},"endpoints":[{"addresses":["10.244.1.9"],"conditions":{"ready":true}}]}}`,
