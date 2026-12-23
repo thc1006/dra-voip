@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
@@ -2182,5 +2183,29 @@ func TestRunSelfCheckBeforeLock(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run with a failed self check did not end")
+	}
+}
+
+// The /readyz of a build without a publisher: 503 until a round
+// concluded, then 200 until ctx ends.
+func TestStartedReadyz(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var concluded atomic.Bool
+	h := started(ctx, &concluded)
+	code := func() int {
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		return w.Code
+	}
+	if c := code(); c != http.StatusServiceUnavailable {
+		t.Errorf("before a round concluded: %d, want %d", c, http.StatusServiceUnavailable)
+	}
+	concluded.Store(true)
+	if c := code(); c != http.StatusOK {
+		t.Errorf("after a round concluded: %d, want %d", c, http.StatusOK)
+	}
+	cancel()
+	if c := code(); c != http.StatusServiceUnavailable {
+		t.Errorf("after ctx ended: %d, want %d", c, http.StatusServiceUnavailable)
 	}
 }

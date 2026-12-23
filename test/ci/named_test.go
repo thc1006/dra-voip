@@ -51,36 +51,45 @@ func TestNamedRunsPass(t *testing.T) {
 		}
 	}
 	runs := []struct {
-		test string
-		cmd  []string
-		env  []string
+		tests []string
+		cmd   []string
+		env   []string
 	}{
-		{test: "TestOtherAuthorityRefused", cmd: []string{"make", "--no-print-directory", "-C", "../..", "test", "GO=" + fake}},
 		{
-			test: "TestContainerProbes",
-			cmd:  []string{"../../hack/lab/clockprobe/container_test.sh"},
-			env:  []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "GO=" + fake},
+			tests: []string{"TestOtherAuthorityRefused", "TestBaselineRunReadyWhenStarted"},
+			cmd:   []string{"make", "--no-print-directory", "-C", "../..", "test", "GO=" + fake},
+		},
+		{
+			tests: []string{"TestContainerProbes"},
+			cmd:   []string{"../../hack/lab/clockprobe/container_test.sh"},
+			env:   []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "GO=" + fake},
 		},
 	}
+	// Each test of a run gets line, with NAME replaced, before end.
 	results := []struct {
-		name, out string
-		rc        int
-		pass      bool
+		name, line, end string
+		rc              int
+		pass            bool
 	}{
-		{name: "passed", out: "--- PASS: NAME (0.01s)\nPASS\n", pass: true},
-		{name: "no test matched", out: "testing: warning: no tests to run\nPASS\n"},
-		{name: "skipped", out: "--- SKIP: NAME (0.00s)\nPASS\n"},
-		{name: "failed after it passed", out: "--- PASS: NAME (0.01s)\nFAIL\n", rc: 1},
+		{name: "passed", line: "--- PASS: NAME (0.01s)\n", end: "PASS\n", pass: true},
+		{name: "no test matched", end: "testing: warning: no tests to run\nPASS\n"},
+		{name: "skipped", line: "--- SKIP: NAME (0.00s)\n", end: "PASS\n"},
+		{name: "failed after it passed", line: "--- PASS: NAME (0.01s)\n", end: "FAIL\n", rc: 1},
 	}
 	for _, run := range runs {
 		for _, r := range results {
+			var printed strings.Builder
+			for _, test := range run.tests {
+				printed.WriteString(strings.ReplaceAll(r.line, "NAME", test))
+			}
+			printed.WriteString(r.end)
 			cmd := exec.Command(run.cmd[0], run.cmd[1:]...)
-			cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MAKELEVEL=", "FAKE_TEST="+run.test,
-				"FAKE_OUT="+strings.ReplaceAll(r.out, "NAME", run.test), "FAKE_RC="+strconv.Itoa(r.rc))
+			cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MAKELEVEL=", "FAKE_TEST="+run.tests[0],
+				"FAKE_OUT="+printed.String(), "FAKE_RC="+strconv.Itoa(r.rc))
 			cmd.Env = append(cmd.Env, run.env...)
 			out, err := cmd.CombinedOutput()
 			if (err == nil) != r.pass {
-				t.Errorf("%s, %s: passed %v, want %v; output:\n%s", run.test, r.name, err == nil, r.pass, out)
+				t.Errorf("%s, %s: passed %v, want %v; output:\n%s", run.tests, r.name, err == nil, r.pass, out)
 			}
 		}
 	}
