@@ -62,6 +62,7 @@ func TestM17(t *testing.T) {
 		}},
 		{"helper timed out", "INVALID", "timed out", func(r *Replaced) { r.Hold[4].what = "timeout listening" }},
 		{"nothing written", "INVALID", "wrote nothing", func(r *Replaced) { r.Segments[3].Payload = nil }},
+		{"gate sequence past 2^31", "PASS", "", func(r *Replaced) { pastHalf(&r.Killed) }},
 		{"accepted", "FAIL", "got a connection", func(r *Replaced) {
 			r.Accepts = append(r.Accepts, "accept 1797740502 127.0.0.1:40001 0")
 		}},
