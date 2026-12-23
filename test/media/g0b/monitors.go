@@ -31,7 +31,7 @@ import (
 const stopTimeout = 2 * time.Minute
 
 // Monitors are the monitors of a run: steal time on Sets.Steal, domain
-// events and chrony on Sets.Clock, and journals on the lab host and
+// events and chrony on Sets.Probe, and journals on the lab host and
 // Sets.Boot.
 type Monitors struct {
 	d        Deps
@@ -53,7 +53,7 @@ func StartMonitors(ctx context.Context, d Deps, rc RunContext) (*Monitors, error
 		return nil, err
 	}
 	m.ws = append(m.ws, stealMonitors(d, rc)...)
-	for _, vm := range rc.Sets.Clock {
+	for _, vm := range rc.Sets.Probe {
 		w := newEventWatch(d, rc, vm)
 		m.events, m.ws = append(m.events, w), append(m.ws, w)
 	}
@@ -75,7 +75,7 @@ func StartMonitors(ctx context.Context, d Deps, rc RunContext) (*Monitors, error
 }
 
 // Stop stops each monitor, collects the VMs' files and writes
-// lab/monitors.json and lab/domain-events.txt, the clock VMs' records in
+// lab/monitors.json and lab/domain-events.txt, the probed VMs' records in
 // order. It is done once; later calls return the same records.
 func (m *Monitors) Stop(ctx context.Context) ([]MonitorRecord, error) {
 	if m.stopped {
@@ -114,7 +114,7 @@ func (m *Monitors) Stop(ctx context.Context) ([]MonitorRecord, error) {
 	return m.recs, errors.Join(err, os.WriteFile(filepath.Join(m.rc.Dir, "lab", "domain-events.txt"), all, 0o600))
 }
 
-// ClockEvents counts each clock VM's events that void its clock.
+// ClockEvents counts each probed VM's events that void its clock.
 func (m *Monitors) ClockEvents() map[string]int {
 	n := map[string]int{}
 	for _, w := range m.events {

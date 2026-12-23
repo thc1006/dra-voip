@@ -64,7 +64,7 @@ func evidenceRun(t *testing.T) (Session, Deps, RunContext) {
 	host := hostFiles()
 	host["proc/cpuinfo"] = &fstest.MapFile{Data: []byte("processor\t: 0\nmodel name\t: AMD EPYC 7763 64-Core Processor\n")}
 	useHost(t, host)
-	sets, err := MachineSets(lab.G0b(), topology.G0b(), evidenceCall)
+	sets, err := MachineSets(lab.G0b(), topology.G0b(), evidenceCall, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

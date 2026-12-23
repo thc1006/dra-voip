@@ -25,6 +25,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/clock"
@@ -58,10 +59,12 @@ const (
 	probePoll  = 100 * time.Millisecond
 )
 
-// Probes are the clock probes of a run, one to each clock VM.
+// Probes are the clock probes of a run, one to each VM it probes; clock
+// is the run's clock VMs.
 type Probes struct {
 	d     Deps
 	vms   []string
+	clock []string
 	files []string
 	procs []lab.Proc
 }
@@ -72,7 +75,7 @@ func probeFile(rc RunContext, vm string) string {
 }
 
 // StartProbes starts probe from the host to resp on each VM of
-// rc.Sets.Clock, writing clock/probe-<vm>.txt and .stderr. When one fails
+// rc.Sets.Probe, writing clock/probe-<vm>.txt and .stderr. When one fails
 // to start, those started are interrupted and waited for.
 func StartProbes(ctx context.Context, d Deps, rc RunContext) (*Probes, error) {
 	bin, err := probeBinary()
@@ -82,8 +85,8 @@ func StartProbes(ctx context.Context, d Deps, rc RunContext) (*Probes, error) {
 	if err := os.MkdirAll(filepath.Join(rc.Dir, "clock"), 0o700); err != nil {
 		return nil, err
 	}
-	p := &Probes{d: d}
-	for _, name := range rc.Sets.Clock {
+	p := &Probes{d: d, clock: rc.Sets.Clock}
+	for _, name := range rc.Sets.Probe {
 		v, err := d.Lab.VM(name)
 		var proc lab.Proc
 		if err == nil {
@@ -164,8 +167,8 @@ const tailMargin = 100 * time.Millisecond
 // Stop interrupts the probes once each clock VM's record has an answered
 // probe 100 ms past its latest reading of any source, by its own clock,
 // waiting up to 2 s for each by the host's monotonic clock. A VM whose
-// probes stop short is not covered; one without a reading is an error.
-// The probes stop in any case.
+// probes stop short is not covered; a clock VM without a reading is an
+// error. The probes stop in any case.
 func (p *Probes) Stop(ctx context.Context, readings []Reading) (map[string]TailCoverage, error) {
 	last := map[string]VMNS{}
 	for _, r := range readings {
@@ -177,7 +180,9 @@ func (p *Probes) Stop(ctx context.Context, readings []Reading) (map[string]TailC
 	for i, vm := range p.vms {
 		at, ok := last[vm]
 		if !ok {
-			errs = append(errs, fmt.Errorf("no reading of %s to cover", vm))
+			if slices.Contains(p.clock, vm) {
+				errs = append(errs, fmt.Errorf("no reading of %s to cover", vm))
+			}
 			continue
 		}
 		deadline := p.d.Mono() + tailWait

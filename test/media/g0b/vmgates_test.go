@@ -38,7 +38,7 @@ func runSetup(t *testing.T, d Deps) RunContext {
 	if err := os.WriteFile(filepath.Join(host, lab.LibvirtRulesFile), []byte(lab.LibvirtLabRules(libvirtTable, d.Lab)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sets, err := MachineSets(d.Lab, d.Topology, g0a.Call{Caller: "ua-a", Callee: "ua-b"})
+	sets, err := MachineSets(d.Lab, d.Topology, g0a.Call{Caller: "ua-a", Callee: "ua-b"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

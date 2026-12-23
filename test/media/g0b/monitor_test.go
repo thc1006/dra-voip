@@ -28,10 +28,11 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
-// monRun is a run context whose lab directory exists.
+// monRun is a run context whose lab directory exists. It probes ua-2,
+// which is no clock VM.
 func monRun(t *testing.T) RunContext {
 	rc := RunContext{RunID: "20261207T120000Z-a1b2", Dir: t.TempDir(),
-		Sets: Sets{Boot: lab.G0b().Names(), Steal: lab.G0b().StealHosts(), Clock: []string{"ua-1", "ua-2"}}}
+		Sets: Sets{Boot: lab.G0b().Names(), Steal: lab.G0b().StealHosts(), Clock: []string{"ua-1"}, Probe: []string{"ua-1", "ua-2"}}}
 	if err := os.MkdirAll(filepath.Join(rc.Dir, "lab"), 0o700); err != nil {
 		t.Fatal(err)
 	}

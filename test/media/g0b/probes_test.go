@@ -89,14 +89,14 @@ func TestStartProbes(t *testing.T) {
 	s := &fakeStarter{}
 	d := testDeps(t, newLabFake(t))
 	d.Start = s.start
-	rc := RunContext{Dir: t.TempDir(), Sets: Sets{Clock: []string{"ua-1", "ua-2"}}}
+	rc := RunContext{Dir: t.TempDir(), Sets: Sets{Clock: []string{"ua-1"}, Probe: []string{"ua-1", "ua-2"}}}
 	p, err := StartProbes(context.Background(), d, rc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"/bin/probe", "10.78.0.21", "9500", "2000", filepath.Join(rc.Dir, "clock/probe-ua-1.txt")}
-	if len(s.argvs) != 2 || !slices.Equal(s.argvs[0], want) || s.argvs[1][1] != "10.78.0.22" {
-		t.Errorf("argvs %q", s.argvs)
+	if len(s.argvs) != 2 || !slices.Equal(s.argvs[0], want) || s.argvs[1][1] != "10.78.0.22" || !slices.Equal(p.clock, rc.Sets.Clock) {
+		t.Errorf("argvs %q, clock %q", s.argvs, p.clock)
 	}
 	if _, err := os.Stat(filepath.Join(rc.Dir, "clock/probe-ua-2.stderr")); err != nil || p == nil {
 		t.Error(err)
