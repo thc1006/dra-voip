@@ -185,15 +185,16 @@ func rejoined() Rejoined {
 		return n
 	}
 	return Rejoined{
-		Variant:    "node-kept",
-		Injections: ins,
-		Steps:      map[string]time.Time{"join": t0.Add(2 * time.Minute), "joined": t0.Add(3 * time.Minute)},
-		Before:     node("AAA"),
-		Joined:     node("ccc"),
-		WorkerC:    "ccc",
-		Nodes:      []Seen[corev1.Node]{nodeReady(corev1.ConditionTrue, -time.Hour), nodeReady(corev1.ConditionUnknown, 50*time.Second)},
-		OldPod:     corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "p-old"}},
-		Fenced:     t0.Add(15 * time.Minute),
+		Variant:      "node-kept",
+		Injections:   ins,
+		Steps:        map[string]time.Time{"join": t0.Add(2 * time.Minute), "joined": t0.Add(3 * time.Minute)},
+		Before:       node("AAA"),
+		Joined:       node("ccc"),
+		WorkerC:      "ccc",
+		Nodes:        []Seen[corev1.Node]{nodeReady(corev1.ConditionTrue, -time.Hour), nodeReady(corev1.ConditionUnknown, 50*time.Second)},
+		OldPod:       corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "p-old"}},
+		Fenced:       t0.Add(15 * time.Minute),
+		ConflictWait: 120,
 	}
 }
 
@@ -421,13 +422,42 @@ func labDir(t *testing.T, r Rejoined) string {
 		}
 		edit(t, dir, name, string(b))
 	}
-	for name, s := range map[string]string{"variant": "node-kept\n", "transfer-before.txt": "x\n", "transfer-after.txt": "x\n",
+	for name, s := range map[string]string{"variant": "node-kept\n", "conflict-wait": "120\n", "transfer-before.txt": "x\n", "transfer-after.txt": "x\n",
 		"marks.tsv": "join\t1797588120\n", "old-node-pod.json": "{}\n", "relay-1-before.json": "{}\n", "watch-whole": "-", "node-c.log": "-\n", "old-node-p-old.log": "-\n",
 		"slices-watch.json": string(seenFile(t, []Seen[resourceapi.ResourceSlice]{published(time.Minute)})),
 		"nodes-watch.json":  string(seenFile(t, r.Nodes)), "pods-watch.json": string(seenFile(t, []Seen[corev1.Pod]{got(0, r.OldPod)}))} {
 		edit(t, dir, name, s)
 	}
 	return dir
+}
+
+// A run that waited less than 120 s for the conflict and saw none is
+// void on d13-conflict; one that saw a conflict is judged as before.
+func TestD13LabConflictWait(t *testing.T) {
+	for _, tt := range []struct {
+		name               string
+		wait               int
+		applied, conflicts []v1alpha1.Conflict
+		want               runjson.JudgmentResult
+	}{
+		{name: "none in 3 s", wait: 3, want: "void"},
+		{name: "none in 119 s", wait: 119, want: "void"},
+		{name: "none in 120 s", wait: 120, want: "fail"},
+		{name: "one lost in 3 s", wait: 3, applied: []v1alpha1.Conflict{{NodeName: "worker-a", MachineUUID: "aaa", Reason: "ForeignMachine"}}, want: "fail"},
+		{name: "worker-c's in 3 s", wait: 3, conflicts: []v1alpha1.Conflict{{NodeName: "worker-a", MachineUUID: "ccc", Reason: "ForeignMachine"}}, want: "holds"},
+		{name: "another machine's in 3 s", wait: 3, conflicts: []v1alpha1.Conflict{{NodeName: "worker-a", MachineUUID: "aaa", Reason: "ForeignMachine"}}, want: "fail"},
+	} {
+		r := rejoined()
+		r.ConflictWait, r.Applied.Status.Conflicts, r.AfterJoin.Status.Conflicts = tt.wait, tt.applied, tt.conflicts
+		if got := LabConflict(r); got.Result != tt.want {
+			t.Errorf("%s: LabConflict() = %s %q, want %s", tt.name, got.Result, got.Reasons, tt.want)
+		}
+	}
+	dir := labDir(t, rejoined())
+	edit(t, dir, "conflict-wait", "3\n")
+	if r, err := readRejoined(dir); err != nil || r.ConflictWait != 3 {
+		t.Errorf("readRejoined() of conflict-wait 3: ConflictWait %d, %v; want 3", r.ConflictWait, err)
+	}
 }
 
 // A lab run is judged by all six of its observations.
