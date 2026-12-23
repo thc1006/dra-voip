@@ -38,14 +38,14 @@ import (
 // 17.1.2.2).
 const stopWait = 40 * time.Second
 
-// kind places one variant's scripted UAs on t's network: ua-b, then, once
-// ua-b has bound its SIP socket, ua-a, each in G0a's pjsua container
-// running sipua with its script, empty for none. It lays out dir,
-// absolute: each UA's in and out, and triggers, where the driver creates
-// the files the scripts wait for. It fails if ua-b has not bound within
-// limit, stops a UA that has not exited within limit of the wait for it,
-// and removes both containers.
-func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir, sipua string, scripts map[string]string, limit time.Duration) (err error) {
+// kind places one variant's scripted UAs on t's network: the callee, then,
+// once it has bound its SIP socket, the caller, each in G0a's pjsua
+// container running sipua with its script, empty for none. It lays out
+// dir, absolute: each UA's in and out, and triggers, where the driver
+// creates the files the scripts wait for. It fails if the callee has not
+// bound within limit, stops a UA that has not exited within limit of the
+// wait for it, and removes both containers.
+func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir, sipua, caller, callee string, scripts map[string]string, limit time.Duration) (err error) {
 	bin, err := os.ReadFile(sipua)
 	if err != nil {
 		return err
@@ -53,7 +53,7 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 	if err := os.MkdirAll(filepath.Join(dir, "triggers"), 0o755); err != nil {
 		return err
 	}
-	callee, err := t.UA("ua-b")
+	to, err := t.UA(callee)
 	if err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 			err = errors.Join(err, rt.Remove(context.WithoutCancel(ctx), c))
 		}
 	}()
-	for _, name := range []string{"ua-b", "ua-a"} {
+	for _, name := range []string{callee, caller} {
 		ua, err := t.UA(name)
 		if err != nil {
 			return err
@@ -73,7 +73,7 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 			os.WriteFile(filepath.Join(in, "sipua"), bin, 0o755))
 		if s := scripts[name]; s != "" && err == nil {
 			var b []byte
-			if b, err = readScript(s, callee.IP); err == nil {
+			if b, err = readScript(s, to); err == nil {
 				err = os.WriteFile(filepath.Join(in, "script.json"), b, 0o644)
 			}
 		}
@@ -88,7 +88,7 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 		if err := rt.Start(ctx, s); err != nil {
 			return err
 		}
-		if name != "ua-b" {
+		if name != callee {
 			continue
 		}
 		// sipua creates sip.log once its SIP and RTP sockets are bound.
@@ -98,12 +98,12 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("ua-b did not bind its SIP socket within %v: no %s", limit, log)
+			return fmt.Errorf("%s did not bind its SIP socket within %v: no %s", name, limit, log)
 		}
 	}
 	var errs []error
-	for _, name := range []string{"ua-a", "ua-b"} {
-		// Each UA has its own limit: ua-b takes ua-a's BYE after ua-a is stopped.
+	for _, name := range []string{caller, callee} {
+		// Each UA has its own limit: the callee takes the BYE of a stopped caller.
 		wctx, cancel := context.WithTimeout(ctx, limit)
 		code, err := rt.Wait(wctx, started[name])
 		cancel()
@@ -130,9 +130,9 @@ func sipuaArgs(t topology.Topology, ua topology.UA, script bool) []string {
 	return args
 }
 
-// readScript reads the script at path with each invite step calling ua-b
-// at callee, its address on this network, keeping the other fields.
-func readScript(path string, callee netip.Addr) ([]byte, error) {
+// readScript reads the script at path with each invite step calling
+// callee at its address on this network, keeping the other fields.
+func readScript(path string, callee topology.UA) ([]byte, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -143,7 +143,7 @@ func readScript(path string, callee netip.Addr) ([]byte, error) {
 	}
 	for _, s := range steps {
 		if s["action"] == "invite" {
-			s["to"] = "sip:ua-b@" + callee.String()
+			s["to"] = "sip:" + callee.Name + "@" + callee.IP.String()
 		}
 	}
 	return json.Marshal(steps)
