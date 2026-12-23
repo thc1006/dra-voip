@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/relay"
@@ -43,14 +44,14 @@ func realGate(t *testing.T) (addr string, got <-chan string) {
 	}
 	journal := filepath.Join(t.TempDir(), "journal")
 	gateEnd, backend := net.Pipe()
-	done := make(chan struct{})
+	var wg sync.WaitGroup
 	t.Cleanup(func() {
 		_ = udp.Close()
 		_ = backend.Close()
-		<-done
+		wg.Wait()
 	})
 	msgs := make(chan string, 16)
-	go func() {
+	wg.Go(func() {
 		buf := make([]byte, 65536)
 		for {
 			n, err := backend.Read(buf)
@@ -61,11 +62,10 @@ func realGate(t *testing.T) (addr string, got <-chan string) {
 			cookie, _, _ := strings.Cut(string(buf[:n]), " ")
 			_, _ = backend.Write([]byte(cookie + " d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"))
 		}
-	}()
-	go func() {
-		defer close(done)
+	})
+	wg.Go(func() {
 		_ = relay.ServeEpochGate(udp, gateEnd, "claim-r", epoch, journal, slog.New(slog.DiscardHandler))
-	}()
+	})
 	return udp.LocalAddr().String(), msgs
 }
 
