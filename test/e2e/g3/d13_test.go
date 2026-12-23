@@ -253,6 +253,10 @@ func TestD13OldSide(t *testing.T) {
 		{name: "Pod deleted, no 401", log: "level=INFO msg=started\n", want: "fail"},
 		{name: "Pod kept, frozen", oldBack: true, log: `level=WARN msg="record frozen by unacked conflicts"` + "\n", want: "holds"},
 		{name: "Pod kept, not frozen", oldBack: true, log: "E1218 reflector.go: Unauthorized\n", want: "fail"},
+		{name: "Pod kept, running, frozen", oldBack: true, log: `WARN heartbeat not written record=r1 err="the record needs the reconcile table: unacked conflicts"` + "\n", want: "holds"},
+		{name: "Pod kept, heartbeat refused for another reason", oldBack: true, log: `WARN heartbeat not written record=r1 err="the record needs the reconcile table: bootNonce \"n1\" is not this boot's"` + "\n", want: "fail"},
+		{name: "Pod kept, the conflict refused another write", oldBack: true,
+			log: `WARN heartbeat not written record=r1 err="try again later"` + "\n" + `WARN tightenings not synced record=r1 err="the record needs the reconcile table: unacked conflicts"` + "\n", want: "fail"},
 		{name: "a new generation from the old machine", log: "Unauthorized\n", after: moved, want: "fail"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
