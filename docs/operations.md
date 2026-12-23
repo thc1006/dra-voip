@@ -100,6 +100,9 @@ kubectl get events -A --field-selector reason=FailedPrepareDynamicResources -o j
   jq -r '.items[] | select(.message | test("witness read at")) | .message'
 ```
 
+A message that says the witness was read some time `after the base read` means the
+writer's clock is ahead of the API server's.
+
 The writer exports its clock's offset from the API server's, in whole seconds, as
 `dra_voip_controller_clock_offset_seconds` or `dra_voip_executor_clock_offset_seconds`
 ([metrics.md](metrics.md); the chart values `controller.metricsPort` and
