@@ -29,9 +29,10 @@ import (
 )
 
 // labStubs are the lab's commands for gatefault-lab.sh: ssh runs the
-// VM's command here, and ctr lists the faults image.
+// VM's command here, in a child that a stop of ssh does not reach, as a
+// stop of the real ssh does not reach the VM; ctr lists the faults image.
 var labStubs = map[string]string{
-	"ssh":     "#!/bin/bash\nwhile [[ $1 != -- ]]; do shift; done\nshift\n[[ $1 == 'sudo bash -s' ]] && exec bash -s\nexec bash -c \"$1\"\n",
+	"ssh":     "#!/bin/bash\nwhile [[ $1 != -- ]]; do shift; done\nshift\nif [[ $1 == 'sudo bash -s' ]]; then bash -s <&0 & else bash -c \"$1\" & fi\nwait $!\n",
 	"ctr":     "#!/bin/sh\necho 'REF TYPE DIGEST SIZE'\necho \"$CTR_IMAGE application/vnd.oci.image.manifest.v1+json sha256:d1 10\"\n",
 	"kubectl": "#!/bin/sh\nexit 0\n",
 	"tcpdump": stubs["tcpdump"],
