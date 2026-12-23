@@ -18,11 +18,14 @@ package m04
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
@@ -42,6 +45,28 @@ func callOf(dir string) g0a.Call {
 		return g0a.Call{Caller: CallA.Caller, Callee: CallA.Callee, Duration: CallN.Duration}
 	}
 	return CallN
+}
+
+// g0runExit returns ErrVoid unless dir.exit, which the lab's g2_call
+// writes beside call dir, says that g0run exited 0; otherwise g0run found
+// its own run of the call wanting, as in its clock or evidence part.
+// Without the file it returns nil, as on kind, unless the lab's dir.log
+// is there.
+func g0runExit(dir string) error {
+	b, err := os.ReadFile(dir + ".exit")
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Stat(dir + ".log"); err == nil {
+			return fmt.Errorf("%s: no exit status of g0run: %w", filepath.Base(dir), ErrVoid)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", err, ErrVoid)
+	}
+	if s := strings.TrimSpace(string(b)); s != "0" {
+		return fmt.Errorf("%s: g0run exited %s: %w", filepath.Base(dir), s, ErrVoid)
+	}
+	return nil
 }
 
 // Result is a run's verdict.
@@ -96,11 +121,13 @@ type Served struct {
 // the first of calls, the directories of the calls N in order, whose offer
 // its journal j3 has, both SDPs in block2 and both sides heard. A call
 // before it must be on a served block, by its journal, and pass the same
-// there. No call on block2 is ErrVoid.
+// there. No call on block2 is ErrVoid, as is, when no call fails, a call
+// whose g0run did not exit 0.
 func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, j3 []journal.Record, block2 v1alpha1.BlockEntry, served ...Served) error {
 	if relay3.Spec.Block != block2.Name || relay3.Status.Node.Phase != "Registrable" {
 		return fmt.Errorf("relay-3's RelayEpoch is on block %s and %q, want %s and Registrable", relay3.Spec.Block, relay3.Status.Node.Phase, block2.Name)
 	}
+	var void error
 	for _, dir := range calls {
 		c := callOf(dir)
 		caller, cerr := os.ReadFile(filepath.Join(dir, c.Caller, "out", "pjsua.log"))
@@ -122,9 +149,13 @@ func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, j3 []journal.Record, bl
 		}
 		err = errors.Join(g2.InBlock(c.Caller, sides.Caller, b), g2.InBlock(c.Callee, sides.Callee, b),
 			g2.Heard(dir, topology.G0a(), c))
-		if err != nil || last {
+		if err != nil {
 			return err
 		}
+		if last {
+			return cmp.Or(g0runExit(dir), void)
+		}
+		void = cmp.Or(void, g0runExit(dir))
 	}
 	return fmt.Errorf("none of %d new calls went to block 2: %w", len(calls), ErrVoid)
 }

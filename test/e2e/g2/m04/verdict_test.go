@@ -77,6 +77,15 @@ func TestNewCall(t *testing.T) {
 		}
 	}
 	record(t, lab, byA)
+	// failed is lab and served is n1, each with g0run's exit 1; lab2's call
+	// fails, and its g0run too.
+	failed, served := filepath.Join(dir, "call-failed"), filepath.Join(dir, "call-served")
+	for d, from := range map[string]string{failed: lab, served: n1} {
+		if err := os.CopyFS(d, os.DirFS(from)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, dir, map[string]string{"call-lab.exit": "0\n", "call-failed.exit": "1\n", "call-lab2.exit": "1\n", "call-served.exit": "1\n"})
 	offer := func(call string) []journal.Record {
 		return []journal.Record{{Kind: journal.Request, ID: "k", CallID: call}, {Kind: journal.Reply, ID: "k", CallID: call, Result: "ok"}}
 	}
@@ -105,6 +114,12 @@ func TestNewCall(t *testing.T) {
 		{name: "relay-3 on another block", calls: []string{n2}, relay3: other, j3: offer("n2"), want: "on block b9"},
 		{name: "relay-3 not Registrable", calls: []string{n2}, relay3: pending, j3: offer("n2"), want: `"Starting", want b2 and Registrable`},
 		{name: "the lab's call between ua-a and ua-b", calls: []string{lab}, relay3: relay3, j3: offer("n2")},
+		{name: "the lab's call, g0run exited 1", calls: []string{failed}, relay3: relay3, j3: offer("n2"),
+			want: "call-failed: g0run exited 1", void: true},
+		{name: "a call on block 1 with g0run's exit 1, then one on block 2", calls: []string{served, n2}, relay3: relay3,
+			j1: offer("n1"), j3: offer("n2"), want: "call-served: g0run exited 1", void: true},
+		{name: "a call on block 1 with g0run's exit 1, then a failing one on block 2", calls: []string{served, lab2}, relay3: relay3,
+			j1: offer("n1"), j3: offer("n2"), want: "does not hear"},
 		{name: "ua-c's tone in ua-a's directory", calls: []string{lab2}, relay3: relay3, j3: offer("n2"), want: "does not hear"},
 		{name: "first call on relay-2's block", calls: []string{n2, n1}, relay3: relay3, j1: offer("x"), j2: offer("n2"), j3: offer("n1"),
 			want: "not in block w"},

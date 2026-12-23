@@ -163,6 +163,31 @@ func TestJudge(t *testing.T) {
 		{name: "counts stop in the step", change: func(t *testing.T, dir string) {
 			edit(t, dir, "counts.txt", func(s string) string { return s[:strings.Index(s, "179779496")] })
 		}, result: Fail, reason: "m04-media: "},
+		{name: "call A's g0run exited 0", change: func(t *testing.T, dir string) {
+			write(t, dir, map[string]string{"call-a.exit": "0\n"})
+		}, result: Pass},
+		{name: "call A's g0run exited 1", change: func(t *testing.T, dir string) {
+			write(t, dir, map[string]string{"call-a.exit": "1\n"})
+		}, result: Invalid, reason: "m04-kept: call-a: g0run exited 1", more: true},
+		{name: "counts stop and call A's g0run exited 1", change: func(t *testing.T, dir string) {
+			write(t, dir, map[string]string{"call-a.exit": "1\n"})
+			edit(t, dir, "counts.txt", func(s string) string { return s[:strings.Index(s, "179779496")] })
+		}, result: Fail, reason: "m04-media: "},
+		{name: "endpoint.json changed and call A's g0run exited 1", change: func(t *testing.T, dir string) {
+			write(t, dir, map[string]string{"call-a.exit": "1\n"})
+			edit(t, dir, "samples.jsonl", func(s string) string {
+				i := strings.Index(s, `{"at":1797794964.`)
+				return s[:i] + strings.Replace(s[i:], `"endpointSHA":"`, `"endpointSHA":"0`, 1)
+			})
+		}, result: Fail, reason: "m04-kept: "},
+		{name: "call A's log without its exit status", change: func(t *testing.T, dir string) {
+			write(t, dir, map[string]string{"call-a.log": ""})
+		}, result: Invalid, reason: "m04-kept: call-a: no exit status of g0run", more: true},
+		{name: "call A's exit status unreadable", change: func(t *testing.T, dir string) {
+			if err := os.Mkdir(filepath.Join(dir, "call-a.exit"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, result: Invalid, reason: "m04-kept: ", more: true},
 		{name: "marked worker-b", change: func(t *testing.T, dir string) {
 			if err := os.WriteFile(filepath.Join(dir, "variant.txt"), []byte(WorkerB+"\n"), 0o644); err != nil {
 				t.Fatal(err)

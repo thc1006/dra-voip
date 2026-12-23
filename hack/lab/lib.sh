@@ -359,9 +359,9 @@ g2_call() {
   for f in relayepochs endpointownerships; do cp "$out/$f.json" "$out/$name-$f.json"; done
   "$stage/bin/g0run" lab m01 -state "$state" -out "$out/$name" -lock-fd "${lock_fd:-3}" -g2 "$out" \
     -g2-mark "$(mark_id)" -duration "$2" >"$out/$name.log" 2>&1 || rc=$?
+  echo "$rc" >"$out/$name.exit"
   k get setauthorities -o json >"$out/$name-setauthorities.json"
   k get controlterms -o json >"$out/$name-controlterms.json"
-  echo "$rc" >"$out/$name.exit"
 }
 
 # g2_record writes the record of the G2 path into $1, its log lines
