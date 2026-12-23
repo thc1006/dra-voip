@@ -211,6 +211,16 @@ tests in CI run on Kubernetes v1.38.0, and [K02](docs/cases/g1.md#k02) and
 [K03](docs/cases/g1.md#k03) also run on v1.37.0. The admission tests and the
 lab use v1.38.0.
 
+A cluster should run Kubernetes 1.37.4 or later. Its nodes should run
+containerd 2.3.9 or a later 2.3 release, or 2.4.4 or later, and runc 1.5.4 or a
+later 1.5 release, or 1.6.1 or later. The release notes of
+[Kubernetes](https://github.com/kubernetes/kubernetes/blob/master/CHANGELOG/CHANGELOG-1.37.md),
+[containerd](https://github.com/containerd/containerd/releases) and
+[runc](https://github.com/opencontainers/runc/releases) list the fixes in these
+versions. The lab still installs containerd 2.3.8 and runc 1.5.3, and the kind
+nodes of the tests have containerd 2.3.4 and runc 1.4.3 from kindest/base
+v20260820.
+
 ## Plan
 
 The first target is a lab on one server: IPv4 only, with Kamailio, RTPengine and
