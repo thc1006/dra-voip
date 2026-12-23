@@ -60,6 +60,8 @@ var cases = []g3.Case{
 	}},
 	{ID: "D08", Driver: "hack/demo/handover.sh", LabDriver: "test/e2e/g3/d08lab.sh", G2: true, Variants: []g3.Variant{{Name: "node-pod-deleted"}}},
 	{ID: "D12", Driver: "test/e2e/g3/d12.sh", LabDriver: "test/e2e/g3/d12lab.sh", Variants: []g3.Variant{{Name: "revoked"}}},
+	{ID: "D13", Driver: "test/e2e/g3/d13.sh", LabDriver: "test/e2e/g3/d13lab.sh", Variants: []g3.Variant{{Name: "new-machine"}},
+		Lab: &g3.Case{Variants: []g3.Variant{{Name: "node-kept", Env: []string{"D13_VARIANT=node-kept"}}}}},
 	{ID: "D14", Driver: "test/e2e/g3/d14.sh", Variants: []g3.Variant{{Name: "before-grant"}}},
 	{ID: "F01", Driver: "test/e2e/g3/f01.sh", Variants: []g3.Variant{{Name: ""}}},
 	{ID: "F02", Driver: "test/e2e/g3/f02.sh", Variants: []g3.Variant{

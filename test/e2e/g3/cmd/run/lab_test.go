@@ -1448,6 +1448,26 @@ func TestLabDryRunD03(t *testing.T) {
 	}
 }
 
+// D13 runs node-kept on the lab, with one block on each worker and no
+// faults build; new-machine runs on kind only.
+func TestLabDryRunD13(t *testing.T) {
+	ev, state := t.TempDir(), t.TempDir()
+	var out bytes.Buffer
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "D13"}
+	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
+		t.Fatalf("run(%q) = %d, want 0", args, got)
+	}
+	dir := filepath.Join(ev, "D13", "node-kept")
+	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " blocks=1\n", "\nD13_VARIANT=node-kept test/e2e/g3/d13lab.sh " + dir + "\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+		}
+	}
+	if strings.Contains(out.String(), "new-machine") {
+		t.Errorf("dry run printed the kind variant:\n%s", out.String())
+	}
+}
+
 // L5's rows run on the G2 path with g2path.sh's relays and two blocks on
 // each worker, as on kind, so K06's and F06's scratch-1 finds worker-b's
 // second block free and M17 a free block on relay-1's node; M17 holds its
