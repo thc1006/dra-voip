@@ -196,10 +196,18 @@ func TestCaptureStopFails(t *testing.T) {
 func TestCaptureReadyFails(t *testing.T) {
 	dir := t.TempDir()
 	ready := filepath.Join(dir, "capture", "ready")
-	// Ends a capture that waits for its context despite the error.
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if err := capture(ctx, fakeTcpdump("", "0", ready), stats(t), lab.G0b(), dir); err == nil || !strings.Contains(err.Error(), "ready") {
+	done := make(chan error, 1)
+	go func() { done <- capture(ctx, fakeTcpdump("", "0", ready), stats(t), lab.G0b(), dir) }()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		cancel()
+		t.Fatalf("capture() with capture/ready a directory = %v only after its context ended at 10 s; want it to return without waiting", <-done)
+	}
+	if err == nil || !strings.Contains(err.Error(), "ready") {
 		t.Errorf("capture() with capture/ready a directory = %v, want the error writing it", err)
 	}
 	for _, f := range captureFiles() {
