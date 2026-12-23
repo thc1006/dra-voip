@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -25,9 +26,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
 
@@ -41,10 +46,17 @@ import (
 // FAKE_RELAY_ERR its get fails then; with FAKE_DELETE_ERR its first get
 // after its delete fails and the second finds it. FAKE_CRICTL_RC fails
 // crictl's list of dra-voip-node containers, and FAKE_CRICTL_EMPTY
-// empties it on one VM. FAKE_OLD_POD gone or err makes the old
-// dra-voip-node Pod's get after T1 find no Pod or fail. Once Node
-// worker-a is deleted, relay-1's Pod is gone, and so is the old
-// dra-voip-node Pod from its second read unless FAKE_OLD_POD is stays.
+// empties it on one VM; FAKE_NEW_POD adds container c2 of Pod u2 from the
+// second list. Only crictl logs -f gives a 401 line, and it ends 0.2 s
+// later with "followed ID" in the calls. FAKE_FOLLOW drop, timeout,
+// gone or removed ends it 255, 124 or 1, removed with a stop event; two
+// adds container c3 of Pod u1, whose follow writes an event line while
+// c1's writes half of one; hang makes it stop the driver and run on.
+// With FAKE_LATE date +%s is 800 s ahead after the join. FAKE_OLD_POD
+// gone or err makes the old dra-voip-node Pod's get after T1 find no Pod
+// or fail. Once Node worker-a is deleted, relay-1's Pod is gone, and so
+// is the old dra-voip-node Pod from its second read unless FAKE_OLD_POD
+// is stays.
 // In node-deleted without FAKE_OLD_POD the Pod watch shows PodGC's
 // delete of the old Pod. It returns the output directory, the lab's
 // calls and the driver's error.
@@ -52,7 +64,7 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	fake := t.TempDir()
 	joined, deleted, fenced := filepath.Join(fake, "joined"), filepath.Join(fake, "deleted"), filepath.Join(fake, "fenced")
-	nodeGone := filepath.Join(fake, "node-gone")
+	nodeGone, driver := filepath.Join(fake, "node-gone"), filepath.Join(fake, "driver-pid")
 	gone := `[ -e ` + deleted + ` ] || [ -e ` + nodeGone + ` ] || { [ -n "${FAKE_RELAY_GONE:-}" ] && [ -e ` + fenced + ` ]; }`
 	kubectl := `case "$*" in
 *"delete node worker-a"*) touch ` + nodeGone + ` ;;
@@ -97,6 +109,9 @@ esac
 	state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
 	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(bin, "sleep"): "#!/bin/sh\necho \"sleep $1\" >>" + calls + "\n",
+		filepath.Join(bin, "date"): `#!/bin/sh
+if [ -n "${FAKE_LATE:-}" ] && [ "$*" = +%s ] && [ -e ` + joined + ` ]; then echo $(($(/bin/date +%s) + 800)); else exec /bin/date "$@"; fi
+`,
 		filepath.Join(bin, "ssh"): `#!/bin/sh
 for x; do [ "$x" = -- ] && break; h=$x; done
 shift $(($# - 1))
@@ -105,8 +120,27 @@ cat >/dev/null
 case "$1" in
 *"crictl ps -a -o json"*)
   [ -z "${FAKE_CRICTL_RC:-}" ] || exit "$FAKE_CRICTL_RC"
-  if [ "$h" = "dravoip@${FAKE_CRICTL_EMPTY:-}" ]; then echo '{"containers": []}'; else echo '{"containers": [{"id": "c1", "labels": {"io.kubernetes.pod.uid": "u1"}}]}'; fi ;;
+  c='{"id": "c1", "labels": {"io.kubernetes.pod.uid": "u1"}}'
+  if [ -n "${FAKE_NEW_POD:-}" ] && [ "$(grep -c "crictl ps -a -o json" ` + calls + `)" -ge 2 ]; then c="$c"', {"id": "c2", "labels": {"io.kubernetes.pod.uid": "u2"}}'; fi
+  [ "${FAKE_FOLLOW:-}" != two ] || c="$c"', {"id": "c3", "labels": {"io.kubernetes.pod.uid": "u1"}}'
+  if [ "$h" = "dravoip@${FAKE_CRICTL_EMPTY:-}" ]; then echo '{"containers": []}'; else echo "{\"containers\": [$c]}"; fi ;;
 *"crictl ps -a -q"*) [ -z "${FAKE_CRICTL_RC:-}" ] || exit "$FAKE_CRICTL_RC"; [ "$h" = "dravoip@${FAKE_CRICTL_EMPTY:-}" ] || echo c1 ;;
+*"crictl logs -f"*)
+  id=${1##* }
+  echo "following $id $$" >>` + calls + `
+  case ${FAKE_FOLLOW:-}:$id in
+  hang:*)
+    until [ -s ` + driver + ` ]; do /bin/sleep 0.1; done
+    kill -TERM "$(cat ` + driver + `)"
+    exec /bin/sleep 300 ;;
+  two:c1) printf 'dravoip-event {"seq":1,"process":"c1",' && /bin/sleep 1 && printf '"kind":"cas"}\n' ;;
+  two:c3) /bin/sleep 0.5 && printf 'dravoip-event {"seq":1,"process":"c3","kind":"cas"}\n' ;;
+  esac
+  printf 'log of %s\nE1223 reflector.go: Unauthorized\n' "$id"
+  [ "${FAKE_FOLLOW:-}" != removed ] || echo 'dravoip-event {"seq":2,"process":"c1","kind":"stop"}'
+  /bin/sleep 0.2
+  echo "followed $id" >>` + calls + `
+  case ${FAKE_FOLLOW:-} in drop) exit 255 ;; timeout) exit 124 ;; gone | removed) exit 1 ;; esac ;;
 *"crictl logs"*) echo "log of ${1##* }" ;;
 esac
 `,
@@ -131,8 +165,18 @@ if ` + gone + `; then echo "transferred x"; else echo "x: Pods still use the cla
 	out := t.TempDir()
 	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "d13lab.sh"), out)
 	cmd.Env = append(append(os.Environ(), env...), extra...)
-	b, err := cmd.CombinedOutput()
-	t.Logf("%s", b)
+	var b bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &b, &b
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// The follow of FAKE_FOLLOW=hang stops the driver by this pid.
+	if err := os.WriteFile(driver, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
+		_ = cmd.Process.Kill()
+		t.Error(err)
+	}
+	err := cmd.Wait()
+	t.Logf("%s", b.String())
 	c, _ := os.ReadFile(calls)
 	return out, string(c), err
 }
@@ -190,17 +234,18 @@ func TestD13LabFence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
 	}
-	want := []string{"labctl join-worker-c", "ssh dravoip@10.78.0.11 true", "get -n dra-voip-system pod", "ssh dravoip@10.78.0.11 sudo crictl ps -a",
-		"ssh dravoip@10.78.0.11 sudo crictl ps -a -o json", "ssh dravoip@10.78.0.11 sudo crictl logs c1",
+	want := []string{"labctl join-worker-c", "ssh dravoip@10.78.0.11 true", "get -n dra-voip-system pod",
+		"ssh dravoip@10.78.0.11 sudo crictl ps -a -o json", "crictl logs -f c1", "ssh dravoip@10.78.0.11 sudo crictl ps -a\n",
+		"ssh dravoip@10.78.0.11 sudo crictl ps -a -o json",
 		"g0run fence -vm worker-a -witness cp -after 15s -for 60s -out " + out + " -state", "-lock-fd 3",
 		"get -n voip-ns1 pod relay-1 -o json", "dra-voip-plan transfer -realm", "-node worker-a -machine-uuid C -fencing-ref", "delete -n voip-ns1 pod relay-1 --grace-period=0 --force",
 		"dra-voip-plan transfer", "get blockquarantines", "ssh dravoip@10.78.0.13 sudo crictl ps -a -q"}
 	if !labfake.InOrder(calls, want) {
 		t.Errorf("d13lab.sh's calls are not %q in order:\n%s", want, calls)
 	}
-	// The old machine is read at 720 s, the fence waits for T2 at 780 s,
-	// and relay-1's delete for 300 s after the fence.
-	for _, re := range []string{`(?s)ssh dravoip@10.78.0.11 true\n.*sleep 7[0-2]\d\n.*ssh dravoip@10.78.0.11 sudo crictl ps -a\n`,
+	// The old machine's logs are followed until 720 s, the fence waits
+	// for T2 at 780 s, and relay-1's delete for 300 s after the fence.
+	for _, re := range []string{`(?s)ssh dravoip@10.78.0.11 true\n.*ssh dravoip@10.78.0.11 sudo timeout 7[0-2]\d crictl logs -f c1\n.*sleep 7[0-2]\d\n.*ssh dravoip@10.78.0.11 sudo crictl ps -a\n`,
 		`(?s)sleep 7[6-8]\d\n.*g0run fence`, `(?s)g0run fence.*sleep (29\d|300)\n.*delete -n voip-ns1 pod relay-1`} {
 		if !regexp.MustCompile(re).MatchString(calls) {
 			t.Errorf("d13lab.sh's calls do not match %s:\n%s", re, calls)
@@ -216,8 +261,8 @@ func TestD13LabFence(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(out, "watch-whole")); err != nil {
 		t.Errorf("d13lab.sh with every watch running: %v; want watch-whole", err)
 	}
-	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log")); string(b) != "log of c1\n" {
-		t.Errorf("old-node-u1.log = %q, %v; want the log of container c1 of Pod u1", b, err)
+	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log")); string(b) != "log of c1\nE1223 reflector.go: Unauthorized\n" {
+		t.Errorf("old-node-u1.log = %q, %v; want the followed log of container c1 of Pod u1", b, err)
 	}
 }
 
@@ -348,9 +393,16 @@ func TestD13LabNodeDeleted(t *testing.T) {
 	if want := []string{"delete node worker-a", read, read, "labctl join-worker-c"}; !labfake.InOrder(calls, want) {
 		t.Errorf("d13lab.sh's calls are not %q in order:\n%s", want, calls)
 	}
-	// It reads the old machine's logs once worker-a is back, not at 720 s.
-	if re := `(?s)ssh dravoip@10.78.0.11 true\n.*ssh dravoip@10.78.0.11 sudo crictl logs c1\n.*sleep 7[0-2]\d\n`; !regexp.MustCompile(re).MatchString(calls) {
+	// It follows the old machine's logs from when worker-a is back, waits
+	// for the follow before 720 s, and does not read them again then.
+	if re := `(?s)ssh dravoip@10.78.0.11 true\n.*ssh dravoip@10.78.0.11 sudo timeout 7[0-2]\d crictl logs -f c1\n.*followed c1\n.*sleep 7[0-2]\d\n`; !regexp.MustCompile(re).MatchString(calls) {
 		t.Errorf("d13lab.sh's calls do not match %s:\n%s", re, calls)
+	}
+	if n := len(regexp.MustCompile(`ssh dravoip@10.78.0.11 [^\n]*crictl logs`).FindAllString(calls, -1)); n != 1 {
+		t.Errorf("d13lab.sh read the logs of worker-a %d times, want 1:\n%s", n, calls)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log")); !strings.Contains(string(b), "Unauthorized") {
+		t.Errorf("old-node-u1.log = %q, %v; want the 401 line that only the follow gets", b, err)
 	}
 	for _, f := range []string{"old-node-pod.json", "relay-1-before.json"} {
 		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || len(b) != 0 {
@@ -372,8 +424,85 @@ func TestD13LabPodGCLate(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(out, "old-node-pod.json")); err != nil || len(b) == 0 {
 		t.Errorf("d13lab.sh with the old Pod kept left old-node-pod.json = %q, %v; want the Pod", b, err)
 	}
+	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log")); !strings.Contains(string(b), "Unauthorized") {
+		t.Errorf("old-node-u1.log = %q, %v; want the line that only the follow gets", b, err)
+	}
 	if b, err := os.ReadFile(filepath.Join(out, "podgc-wait")); string(b) != "3\n" {
 		t.Errorf("podgc-wait = %q, %v; want 3", b, err)
+	}
+}
+
+// A dra-voip-node container that starts on the old machine after the
+// follows began is read at 720 s.
+func TestD13LabNewOldPod(t *testing.T) {
+	out, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted", "FAKE_NEW_POD=1")
+	if err != nil {
+		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "old-node-u2.log")); string(b) != "log of c2\n" {
+		t.Errorf("old-node-u2.log = %q, %v; want the log of container c2 of Pod u2", b, err)
+	}
+}
+
+// d13lab.sh goes on to the fence after a follow of the old machine's
+// logs ends 0 or 124, or with dra-voip-node's stop event in the log, and
+// fails otherwise.
+func TestD13LabFollowDrop(t *testing.T) {
+	for _, tc := range []struct {
+		follow string
+		fenced bool
+	}{
+		{follow: "drop"},
+		{follow: "gone"},
+		{follow: "removed", fenced: true},
+		{follow: "timeout", fenced: true},
+	} {
+		t.Run(tc.follow, func(t *testing.T) {
+			_, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted", "FAKE_FOLLOW="+tc.follow)
+			if (err == nil) != tc.fenced || strings.Contains(calls, "g0run fence") != tc.fenced {
+				t.Errorf("d13lab.sh with FAKE_FOLLOW=%s: error %v, calls\n%s\nwant g0run fence called and no error %t", tc.follow, err, calls, tc.fenced)
+			}
+		})
+	}
+}
+
+// The follows of two containers of one Pod that write at once leave each
+// event line whole in the Pod's log.
+func TestD13LabTwoContainers(t *testing.T) {
+	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_FOLLOW=two")
+	if err != nil {
+		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, err := g1.ReadEvents(bytes.NewReader(b)); err != nil || len(e) != 2 {
+		t.Errorf("events of old-node-u1.log = %v, %v; want one of each container\n%s", e, err, b)
+	}
+}
+
+// Stopped during a follow, d13lab.sh leaves no ssh of it running.
+func TestD13LabFollowStopped(t *testing.T) {
+	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_FOLLOW=hang")
+	m := regexp.MustCompile(`following c1 (\d+)`).FindStringSubmatch(calls)
+	if err == nil || m == nil {
+		t.Fatalf("d13lab.sh: %v; want it stopped during the follow\ncalls:\n%s", err, calls)
+	}
+	pid, _ := strconv.Atoi(m[1])
+	for deadline := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(100 * time.Millisecond) { //nolint:forbidigo // poll interval
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("ssh %d of the follow still runs 5 s after d13lab.sh ended", pid)
+		}
+	}
+}
+
+// When worker-a answers only after 720 s, d13lab.sh follows for 1 s.
+func TestD13LabFollowLate(t *testing.T) {
+	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_LATE=1")
+	if err != nil || !strings.Contains(calls, "sudo timeout 1 crictl logs -f c1\n") {
+		t.Errorf("d13lab.sh after 720 s: error %v, calls\n%s\nwant no error and a follow of 1 s", err, calls)
 	}
 }
 
