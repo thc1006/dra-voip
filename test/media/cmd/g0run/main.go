@@ -18,7 +18,7 @@ limitations under the License.
 // measures the NG requests of a finished one; see package cli. g0run lab
 // m01 runs M01 on the lab, g0run lab variant an item of the G0b
 // baseline, g0run suite runs a G0 baseline suite, g0run judge judges one
-// G0a run, g0run calibrate makes a candidate oracle from a calibration
+// G0a or G0b run, g0run calibrate makes a candidate oracle from a calibration
 // suite, g0run faults injects G3's faults on the lab bridge, g0run fence
 // fences a lab worker and records it, and g0run apiserver stops and
 // starts the API server on cp. g0run vad runs the G0a call with VAD on,
