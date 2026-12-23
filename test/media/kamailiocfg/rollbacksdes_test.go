@@ -87,7 +87,7 @@ func srtpFlow(a, b *net.UDPConn, at netip.AddrPort, from, to *srtp.Context, seq 
 // key that the callee takes switches the relay to it.
 func TestG2RollbackSDES(t *testing.T) {
 	r := startRTPengine(t, g0a.RTPengine263Image)
-	gate := startGate(t, r)
+	gate := startGate(t, r, "claim-1")
 	k := startCfg(t, append([]byte("#!define WITH_ROLLBACK\n"), srtpCfg...), uaList,
 		fmt.Sprintf("INSERT INTO rtpengine (setid, url) VALUES (1, 'udp:%s');\n", gate.LocalAddr()))
 	k.open(map[int]string{1: "1:1:claim-1:" + gateEpoch})
