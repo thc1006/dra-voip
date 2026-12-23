@@ -35,11 +35,13 @@ import (
 // The bounds of the schedule: c3 is placed at most c3Tries times and
 // lands on R within c3Bound of its first INVITE's trigger, and c5's BYE
 // comes at most byeBound before the cutoff, inside RTPengine's 30 s
-// delete delay.
+// delete delay. c2's INVITE gets its final response within c2Bound, 20 s
+// less than tm's fr_inv_timer in g2.cfg, which ends it with a 408.
 const (
 	c3Tries  = 4
 	c3Bound  = 10 * time.Second
 	byeBound = 25 * time.Second
+	c2Bound  = 100 * time.Second
 )
 
 // step is one step of the schedule, as the driver's trigger log has it:
@@ -69,10 +71,8 @@ func steps(log []gatefault.HoldEvent) []step {
 }
 
 // schedule judges m05-schedule-precondition: each step acted after its
-// trigger, which came after the step before acted; c3 landed on R within
-// its bounds; c5's BYE came at most byeBound before td, the cutoff; and
-// c2 was ringing at td, with a 180 and no final response.
-func schedule(steps []step, cs map[string]call, td time.Time) g1.Observation {
+// trigger, which came after the step before acted.
+func schedule(steps []step) g1.Observation {
 	var voids []string
 	if len(steps) != scheduleSteps {
 		voids = append(voids, fmt.Sprintf("the trigger log has %d steps, want %d", len(steps), scheduleSteps))
@@ -82,29 +82,94 @@ func schedule(steps []step, cs map[string]call, td time.Time) g1.Observation {
 			voids = append(voids, fmt.Sprintf("step %d acted at %s on a trigger at %s, out of order", i+1, s.action.Format(time.RFC3339Nano), s.trigger.Format(time.RFC3339Nano)))
 		}
 	}
-	c3 := cs["c3"]
+	return g1.NewObservation("m05-schedule-precondition", nil, voids)
+}
+
+// timed returns o, but void when its call missed what the check needs, or
+// when o holds though the call was late. The other checks still count.
+func timed(o g1.Observation, missed, late []string) g1.Observation {
+	if len(missed) == 0 && (len(late) == 0 || o.Result != "holds") {
+		return o
+	}
+	return g1.NewObservation(o.Kind, nil, slices.Concat(missed, late))
+}
+
+// timeC2 returns, for timed, whether c2 had no answer after td, the
+// cutoff, or was ended by the INVITE timer, and whether it was answered
+// but did not ring at td or got the answer c2Bound or more after its
+// INVITE. Another refusal is neither.
+func timeC2(c2 call, td time.Time) (missed, late []string) {
+	var ringing, final, answered bool
+	invite := sent(c2, "INVITE", "")
+	for _, p := range c2.sip {
+		if p.m.IsRequest || p.m.CSeqMethod != "INVITE" || final {
+			continue
+		}
+		ringing = ringing || p.m.Status == 180 && p.at.Before(td)
+		if final = p.m.Status >= 200; !final {
+			continue
+		}
+		d := p.at.Sub(invite)
+		answered = p.m.Status < 300 && p.at.After(td)
+		switch {
+		case p.m.Status >= 300 && p.m.Status != 408:
+			return nil, nil
+		case p.m.Status == 408 || p.at.Before(td):
+			missed = append(missed, fmt.Sprintf("c2 was not ringing until its answer: it got %d after %v", p.m.Status, d))
+		case d >= c2Bound:
+			late = append(late, fmt.Sprintf("c2's INVITE got its final response %d after %v, not within %v", p.m.Status, d, c2Bound))
+		}
+	}
+	switch why := "c2 was not ringing at the cutoff: no 180"; {
+	case ringing:
+	case answered:
+		late = append(late, why)
+	default:
+		missed = append(missed, why)
+	}
+	return missed, late
+}
+
+// timeC3 returns, for timed, whether c3 missed being held over the cutoff
+// td: it did not land on R, or the hold helper released its offer before
+// td; and whether it landed after c3Tries or c3Bound, or its offer came
+// after td, when R must refuse it too.
+func timeC3(steps []step, c3 call, hold []gatefault.HoldEvent, td time.Time) (missed, late []string) {
 	landed := len(c3.ids) > 0 && slices.ContainsFunc(c3.ng["R"], func(m ngstream.Message) bool {
 		return m.Value["command"] == "offer" && m.Value["call-id"] == c3.ids[len(c3.ids)-1]
 	})
 	switch {
-	case !landed || len(c3.ids) > c3Tries:
-		voids = append(voids, fmt.Sprintf("c3 did not land on R in %d tries: Call-IDs %q", c3Tries, c3.ids))
+	case !landed:
+		missed = append(missed, fmt.Sprintf("c3 did not land on R: Call-IDs %q", c3.ids))
+	case len(c3.ids) > c3Tries:
+		late = append(late, fmt.Sprintf("c3 did not land on R in %d tries: Call-IDs %q", c3Tries, c3.ids))
 	case len(steps) >= 5 && sent(c3, "INVITE", c3.ids[len(c3.ids)-1]).After(steps[4].trigger.Add(c3Bound)):
-		voids = append(voids, fmt.Sprintf("c3 landed on R more than %v after its trigger", c3Bound))
+		late = append(late, fmt.Sprintf("c3 landed on R more than %v after its trigger", c3Bound))
 	}
-	if bye := sent(cs["c5"], "BYE", ""); bye.Before(td.Add(-byeBound)) {
-		voids = append(voids, fmt.Sprintf("c5's BYE at %s is not within %v before the cutoff at %s", bye.Format(time.RFC3339Nano), byeBound, td.Format(time.RFC3339Nano)))
+	hit, ok1 := gatefault.At(hold, "hit "+fault.GateRequestRead)
+	released, ok2 := gatefault.At(hold, "released "+fault.GateRequestRead)
+	why := fmt.Sprintf("admission closed at %s, not inside the hold of c3's offer from %s to %s",
+		td.Format(time.RFC3339Nano), hit.Format(time.RFC3339Nano), released.Format(time.RFC3339Nano))
+	switch {
+	case !ok1 || !ok2 || td.IsZero() || !td.Before(released):
+		missed = append(missed, why)
+	case !hit.Before(td):
+		late = append(late, why)
 	}
-	var ringing, final bool
-	for _, p := range cs["c2"].sip {
-		if !p.m.IsRequest && p.m.CSeqMethod == "INVITE" && p.at.Before(td) {
-			ringing, final = ringing || p.m.Status == 180, final || p.m.Status >= 200
-		}
+	return missed, late
+}
+
+// timeC5 returns, for timed, whether c5 sent no BYE, and whether the BYE
+// came more than byeBound before td, the cutoff, so that RTPengine may
+// have dropped c5 before the drain.
+func timeC5(c5 call, td time.Time) (missed, late []string) {
+	switch bye := sent(c5, "BYE", ""); {
+	case bye.IsZero():
+		missed = append(missed, "c5's BYE is not in the bridge capture")
+	case bye.Before(td.Add(-byeBound)):
+		late = append(late, fmt.Sprintf("c5's BYE at %s is not within %v before the cutoff at %s", bye.Format(time.RFC3339Nano), byeBound, td.Format(time.RFC3339Nano)))
 	}
-	if !ringing || final {
-		voids = append(voids, fmt.Sprintf("c2 was not ringing at the cutoff: 180 seen %t, final response %t", ringing, final))
-	}
-	return g1.NewObservation("m05-schedule-precondition", nil, voids)
+	return missed, late
 }
 
 // sent returns when c's first request of method was captured, of Call-ID
@@ -131,19 +196,6 @@ func stall(kamailioLog []byte, gate netip.AddrPort) g1.Observation {
 		}
 	}
 	return g1.NewObservation("m05-stall-precondition", nil, voids)
-}
-
-// cutoff judges m05-cutoff-precondition: R's admission closed at td,
-// after the hold helper's hit of c3's offer and before its release.
-func cutoff(hold []gatefault.HoldEvent, td time.Time) g1.Observation {
-	var voids []string
-	hit, ok1 := gatefault.At(hold, "hit "+fault.GateRequestRead)
-	released, ok2 := gatefault.At(hold, "released "+fault.GateRequestRead)
-	if !ok1 || !ok2 || !hit.Before(td) || !td.Before(released) {
-		voids = append(voids, fmt.Sprintf("admission closed at %s, not inside the hold of c3's offer from %s to %s",
-			td.Format(time.RFC3339Nano), hit.Format(time.RFC3339Nano), released.Format(time.RFC3339Nano)))
-	}
-	return g1.NewObservation("m05-cutoff-precondition", nil, voids)
 }
 
 // placement judges m05-placement-precondition: R's journal has the

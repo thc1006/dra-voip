@@ -130,6 +130,35 @@ func TestM05Schedule(t *testing.T) {
 			cs["c2"] = c
 			return steps
 		}, ""},
+		{"c2 answered just within its bound", func(steps []step, cs map[string]call) []step {
+			cs["c2"].sip[2].at = sec(110.9)
+			return steps
+		}, ""},
+		{"c2 answered at its bound", func(steps []step, cs map[string]call) []step {
+			cs["c2"].sip[2].at = sec(111)
+			return steps
+		}, "c2's INVITE got its final response 200 after 1m40s"},
+		{"c2 refused past its bound", func(steps []step, cs map[string]call) []step {
+			cs["c2"].sip[2] = response(131, 503, "m05c2-a")
+			return steps
+		}, ""},
+		{"c2 ended by the INVITE timer", func(steps []step, cs map[string]call) []step {
+			cs["c2"].sip[2] = response(131, 408, "m05c2-a")
+			return steps
+		}, "it got 408 after 2m0s"},
+		{"c2 answered at its bound after a 200 to another request", func(steps []step, cs map[string]call) []step {
+			c := cs["c2"]
+			c.sip[2].at = sec(111)
+			c.sip = slices.Insert(c.sip, 2, sipPacket{at: sec(30), m: sipmsg.Message{Status: 200, CallID: "m05c2-a", CSeqMethod: "OPTIONS"}})
+			cs["c2"] = c
+			return steps
+		}, "final response 200"},
+		{"a re-INVITE of c2 answered past the bound", func(steps []step, cs map[string]call) []step {
+			c := cs["c2"]
+			c.sip = append(c.sip, request(110, "INVITE", "m05c2-a"), response(112, 200, "m05c2-a"))
+			cs["c2"] = c
+			return steps
+		}, ""},
 		{"c2 rang after the cutoff", func(steps []step, cs map[string]call) []step {
 			cs["c2"].sip[1].at = sec(41)
 			return steps
@@ -184,7 +213,43 @@ func TestM05Schedule(t *testing.T) {
 		if tc.change != nil {
 			steps = tc.change(steps, cs)
 		}
-		want(t, tc.name, "m05-schedule-precondition", schedule(steps, cs, td), "void", tc.void)
+		hold := []gatefault.HoldEvent{{At: sec(39), What: "hit gate/request-read"}, {At: sec(41), What: "released gate/request-read"}}
+		missed2, late2 := timeC2(cs["c2"], td)
+		missed3, late3 := timeC3(steps, cs["c3"], hold, td)
+		missed5, late5 := timeC5(cs["c5"], td)
+		got := slices.Concat(missed2, late2, missed3, late3, missed5, late5)
+		for _, r := range schedule(steps).Reasons {
+			got = append(got, string(r))
+		}
+		if tc.void == "" && len(got) > 0 || tc.void != "" && (len(got) != 1 || !strings.Contains(got[0], tc.void)) {
+			t.Errorf("%s: void for %q, want %q only", tc.name, got, tc.void)
+		}
+	}
+}
+
+func TestM05Timed(t *testing.T) {
+	holds := g1.NewObservation("m05-c2-answer", nil, nil)
+	failed := g1.NewObservation("m05-c2-answer", []string{"R refused it"}, nil)
+	why := []string{"too late"}
+	for _, tc := range []struct {
+		name         string
+		o            g1.Observation
+		missed, late []string
+		result       runjson.JudgmentResult
+		reason       string
+	}{
+		{"holds in time", holds, nil, nil, "holds", ""},
+		{"failed in time", failed, nil, nil, "fail", "R refused it"},
+		{"holds, late", holds, nil, why, "void", "too late"},
+		{"failed, late", failed, nil, why, "fail", "R refused it"},
+		{"holds, missed", holds, why, nil, "void", "too late"},
+		{"failed, missed", failed, why, nil, "void", "too late"},
+	} {
+		want(t, tc.name, "m05-c2-answer", timed(tc.o, tc.missed, tc.late), tc.result, tc.reason)
+	}
+	// Without a BYE, RTPengine keeps c5 whatever R does.
+	if missed, late := timeC5(call{}, sec(40)); len(missed) != 1 || len(late) != 0 {
+		t.Errorf("timeC5() without a BYE = %q, %q; want one missed", missed, late)
 	}
 }
 
@@ -225,7 +290,9 @@ func TestM05Cutoff(t *testing.T) {
 		{"no hit", sec(21), hold[1:], "not inside the hold"},
 		{"another point's hold", sec(21), []gatefault.HoldEvent{{At: sec(20), What: "hit gate/offer-admitted"}, hold[1]}, "not inside the hold"},
 	} {
-		want(t, tc.name, "m05-cutoff-precondition", cutoff(tc.hold, tc.td), "void", tc.void)
+		steps, cs, _ := scheduled()
+		missed, late := timeC3(steps, cs["c3"], tc.hold, tc.td)
+		want(t, tc.name, "m05-c3-refused", g1.NewObservation("m05-c3-refused", nil, slices.Concat(missed, late)), "void", tc.void)
 	}
 }
 
