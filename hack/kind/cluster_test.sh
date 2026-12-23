@@ -282,7 +282,7 @@ for node in "$name-control-plane" "$name-worker" "$name-worker2"; do
     "^exec $node install -d -m 0700 -o root -g root /var/lib/dra-voip\$" 1
 done
 check "create starts the pinned registry on the cluster's network" calls podman \
-  "^run -d --name $name-registry --label dra-voip.kind-registry=$name --network $name -p 127.0.0.1::5000 docker.io/library/registry:3.1.3@sha256:[0-9a-f]\{64\}\$" 1
+  "^run -d --name $name-registry --label dra-voip.kind-registry=$name --network $name -p 127.0.0.1::5000 docker.io/library/registry:3.1.5@sha256:[0-9a-f]\{64\}\$" 1
 for node in "$name-control-plane" "$name-worker" "$name-worker2"; do
   check "create points $node at the registry" calls podman \
     "^exec $node mkdir -p /etc/containerd/certs.d/localhost:41234\$" 1
@@ -343,7 +343,7 @@ fresh
 printf '%s\n' 'docker: received unexpected HTTP status: 502 Bad Gateway' ok >"$tmp/pulls"
 FAKE_PULLS=$tmp/pulls run create "$name" "$tmp/out"
 check "create pulls the registry's image again after a 502" test "$rc" -eq 0
-check "create pulled the registry's image twice" calls podman '^pull docker.io/library/registry:3.1.3@' 2
+check "create pulled the registry's image twice" calls podman '^pull docker.io/library/registry:3.1.5@' 2
 check "create waited between the pulls" calls sleep '^10$' 1
 fresh
 printf '%s\n' 'received unexpected HTTP status: 503 Service Unavailable' >"$tmp/pulls"

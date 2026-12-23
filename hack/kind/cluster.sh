@@ -62,7 +62,7 @@ if [[ -f ${KIND_NODE_IMAGE_RECORD:-} ]]; then
 fi
 runtime=${CONTAINER_RUNTIME:-podman}
 export KIND_EXPERIMENTAL_PROVIDER=$runtime
-registry_image=docker.io/library/registry:3.1.3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
+registry_image=docker.io/library/registry:3.1.5@sha256:4462e9291b968e7103f505f94c7613450e6939a5e74809470b3984353f116e8e
 manifests=application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json
 manifests+=,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json
 
