@@ -162,8 +162,8 @@ them in its `build.json` and `images.json`.
 |---|---|
 | Debian cloud image | `debian-13-genericcloud-amd64-20261130-2678.qcow2` |
 | Debian packages | snapshot.debian.org at `20261201T000000Z` |
-| containerd | 2.3.8 |
-| runc | 1.5.3 |
+| containerd | 2.3.9 |
+| runc | 1.5.4 |
 | kubeadm, kubelet and kubectl | v1.38.0, packages `1.38.0-1.1` from pkgs.k8s.io |
 | cri-tools and kubernetes-cni | `1.38.0-1.1` and `1.9.1-1.1` |
 | flannel | v0.28.11 |
