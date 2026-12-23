@@ -29,8 +29,8 @@
 # relay-faults/, chart/, g2path.sh, lib.sh, relayident.sh, d11.sh,
 # gatefault-hold.sh, m04lab.sh, commit, and bin/ with manifests,
 # nftrules, path, prepare, observer and its unit, ngsend, m04,
-# dra-voip-plan, gatefault, x04, sipua, and the lab tools of make
-# lab-tools: g0run and the tools it runs from its own directory.
+# dra-voip-plan, gatefault, x04, sipua, sipcase, and the lab tools of
+# make lab-tools: g0run and the tools it runs from its own directory.
 # SHA256SUMS, written last, lists every other file. A formal stage comes
 # from a clone whose .git is a directory; -check also takes a git
 # worktree, where Go records the commit in a binary too.
@@ -91,7 +91,7 @@ make lab-tools
 cp _output/lab/bin/* "$S/bin/"
 CGO_ENABLED=0 go build -trimpath -o "$S/bin/" ./hack/demo/manifests ./hack/kind/nftrules ./test/e2e/g2/cmd/path \
   ./hack/demo/prepare ./test/e2e/g1/cmd/observer ./test/media/cmd/ngsend ./test/e2e/g2/m04/cmd/m04 ./cmd/dra-voip-plan ./test/e2e/g2/gatefault/cmd/gatefault \
-  ./test/e2e/g2/x04/cmd/x04 ./test/media/cmd/sipua
+  ./test/e2e/g2/x04/cmd/x04 ./test/media/cmd/sipua ./test/e2e/g2/sipcase
 cp test/e2e/g1/cmd/observer/dra-voip-observer.service "$S/bin/"
 cp -r deployments/helm/dra-voip "$S/chart"
 cp hack/lab/g2path.sh hack/lab/lib.sh hack/lab/relayident.sh hack/lab/d11.sh test/e2e/g2/gatefault-hold.sh test/e2e/g2/m04/m04lab.sh "$S/"
