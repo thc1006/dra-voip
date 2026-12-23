@@ -19,13 +19,14 @@ package metrics
 import (
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// docs/metrics.md has a row for each metric of the two components.
+// docs/metrics.md has a row for each metric of the components.
 func TestDocsListMetrics(t *testing.T) {
 	doc, err := os.ReadFile("../../docs/metrics.md")
 	if err != nil {
@@ -34,7 +35,7 @@ func TestDocsListMetrics(t *testing.T) {
 	descs := make(chan *prometheus.Desc)
 	go func() {
 		defer close(descs)
-		for _, c := range append(Node(), Controller()...) {
+		for _, c := range slices.Concat(Node(), Controller(), Executor()) {
 			c.Describe(descs)
 		}
 	}()

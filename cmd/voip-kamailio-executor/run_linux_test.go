@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -37,6 +39,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/internal/controller"
 	"github.com/thc1006/dra-voip/internal/executor"
+	"github.com/thc1006/dra-voip/internal/metrics"
 )
 
 // endedWatch's watch ends at once.
@@ -63,7 +66,7 @@ func TestRunExecutor(t *testing.T) {
 		return oldOpen(dir, c, db, k)
 	}
 	var kubeconfig string
-	newClient = func(k string) (*clients, error) {
+	newClient = func(k string, _ *slog.Logger) (*clients, error) {
 		kubeconfig = k
 		return &clients{watch: endedWatch{}}, nil
 	}
@@ -120,15 +123,15 @@ func TestRunServesMetrics(t *testing.T) {
 	old := newClient
 	t.Cleanup(func() { newClient = old })
 	var scraped string
-	newClient = func(string) (*clients, error) {
+	newClient = func(string, *slog.Logger) (*clients, error) {
 		return &clients{watch: scrapeWatch{url: "http://" + addr + "/metrics", scraped: &scraped}}, nil
 	}
 	dir := t.TempDir()
 	var stderr bytes.Buffer
 	rc := run(t.Context(), []string{"--control-term=kamailio-0", "--ctl=" + filepath.Join(dir, "ctl"), "--database=d", "--dir=" + dir,
 		"--metrics-address=" + addr}, &stderr)
-	if rc != 1 || !strings.Contains(scraped, "\ngo_goroutines ") {
-		t.Errorf("exit %d, stderr %q, scraped %d bytes; want 1 and the Go metrics", rc, &stderr, len(scraped))
+	if rc != 1 || !strings.Contains(scraped, "\ngo_goroutines ") || !strings.Contains(scraped, "\ndra_voip_executor_clock_offset_seconds ") {
+		t.Errorf("exit %d, stderr %q, scraped %d bytes; want 1, the Go metrics and the executor's", rc, &stderr, len(scraped))
 	}
 	if conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", addr); err == nil {
 		_ = conn.Close()
@@ -147,7 +150,7 @@ func (openWatch) Watch(context.Context) (<-chan controller.Ownership, error) {
 func TestRunCanceled(t *testing.T) {
 	old := newClient
 	t.Cleanup(func() { newClient = old })
-	newClient = func(string) (*clients, error) { return &clients{watch: openWatch{}}, nil }
+	newClient = func(string, *slog.Logger) (*clients, error) { return &clients{watch: openWatch{}}, nil }
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -201,7 +204,7 @@ func TestNewClientNeedsPod(t *testing.T) {
 		t.Setenv("POD_NAMESPACE", "kamailio")
 		t.Setenv("POD_NAME", "kamailio-0")
 		t.Setenv(missing, "")
-		if _, err := newClient(kubeconfig(t, "https://127.0.0.1:1")); err == nil || !strings.Contains(err.Error(), "the executor's Pod") {
+		if _, err := newClient(kubeconfig(t, "https://127.0.0.1:1"), slog.Default()); err == nil || !strings.Contains(err.Error(), "the executor's Pod") {
 			t.Errorf("newClient without %s: %v; want an error that names the executor's Pod", missing, err)
 		}
 	}
@@ -212,7 +215,7 @@ func TestNewClientNeedsPod(t *testing.T) {
 func TestNewClientPod(t *testing.T) {
 	t.Setenv("POD_NAMESPACE", "kamailio")
 	t.Setenv("POD_NAME", "kamailio-0")
-	cl, err := newClient(kubeconfig(t, "https://127.0.0.1:1"))
+	cl, err := newClient(kubeconfig(t, "https://127.0.0.1:1"), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +234,7 @@ func TestNewClientBurst(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Setenv("POD_NAMESPACE", "kamailio")
 	t.Setenv("POD_NAME", "kamailio-0")
-	cl, err := newClient(kubeconfig(t, srv.URL))
+	cl, err := newClient(kubeconfig(t, srv.URL), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,6 +246,44 @@ func TestNewClientBurst(t *testing.T) {
 	}
 	if d := time.Since(start); d > time.Second {
 		t.Errorf("40 SetAuthority Gets took %v, want under 1s", d)
+	}
+}
+
+// The executor exports how far its clock is from the API server's Date,
+// and warns when its clock is 10 s behind, not when it is 1 s behind.
+func TestNewClientWatchesClock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ahead := 10 * time.Second
+		if strings.HasSuffix(r.URL.Path, "/near") {
+			ahead = time.Second
+		}
+		w.Header().Set("Date", time.Now().Add(ahead).UTC().Format(http.TimeFormat))
+		http.NotFound(w, nil)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("POD_NAMESPACE", "kamailio")
+	t.Setenv("POD_NAME", "kamailio-0")
+	var log bytes.Buffer
+	cl, err := newClient(kubeconfig(t, srv.URL), slog.New(slog.NewTextHandler(&log, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const warning = "differs from the API server"
+	// Whole-second Dates make 1 s behind read as -2 s now and then.
+	_, _ = cl.sets.Get(t.Context(), "near")
+	if got := testutil.ToFloat64(metrics.ExecutorClockOffsetSeconds); got > -2 && strings.Contains(log.String(), warning) {
+		t.Errorf("clock offset %v s: warning in %q, want none within the margin", got, log.String())
+	}
+	_, _ = cl.sets.Get(t.Context(), "set-1")
+	if got := testutil.ToFloat64(metrics.ExecutorClockOffsetSeconds); got < -11 || got > -9 {
+		t.Errorf("clock offset %v s, want about -10", got)
+	}
+	const name = "dra_voip_executor_clock_offset_seconds"
+	if n, err := testutil.GatherAndCount(metrics.NewRegistry(metrics.Executor()...), name); n != 1 || err != nil {
+		t.Errorf("%s served %d times, %v; want once", name, n, err)
+	}
+	if n := strings.Count(log.String(), warning); n != 1 {
+		t.Errorf("%d warnings in %q, want one", n, log.String())
 	}
 }
 

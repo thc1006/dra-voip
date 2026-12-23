@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package metrics defines the Prometheus metrics of dra-voip-node and
-// voip-controller and serves them.
+// Package metrics defines the Prometheus metrics of dra-voip-node,
+// voip-controller and voip-kamailio-executor and serves them.
 package metrics
 
 import (
