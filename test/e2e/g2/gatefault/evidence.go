@@ -39,27 +39,28 @@ func ReadHits(file string) ([]string, error) {
 	return hits, nil
 }
 
-// A holdEvent is a line of hold.log, which the driver's hold helper writes
+// A HoldEvent is a line of hold.log, which the driver's hold helper writes
 // on the relay's worker: the time in nanoseconds since the epoch, and what
 // happened, such as "hit gate/offer-admitted" or "released drain/before-close".
-type holdEvent struct {
-	at   time.Time
-	what string
+type HoldEvent struct {
+	At   time.Time
+	What string
 }
 
-func readHold(file string) ([]holdEvent, error) {
+// ReadHold returns the events of a copy of hold.log.
+func ReadHold(file string) ([]HoldEvent, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
 	}
-	var events []holdEvent
+	var events []HoldEvent
 	for l := range strings.Lines(string(b)) {
 		ns, what, ok := strings.Cut(strings.TrimSuffix(l, "\n"), " ")
 		n, err := strconv.ParseInt(ns, 10, 64)
 		if !ok || err != nil || what == "" {
 			return nil, fmt.Errorf("%s: bad line %q", file, l)
 		}
-		events = append(events, holdEvent{time.Unix(0, n), what})
+		events = append(events, HoldEvent{time.Unix(0, n), what})
 	}
 	return events, nil
 }

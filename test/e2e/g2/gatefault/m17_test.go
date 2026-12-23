@@ -31,7 +31,7 @@ import (
 func replaced() Replaced {
 	k := killed()
 	k.Point, k.Hits = "gate/offer-before-exchange", []string{"gate/offer-before-exchange pause"}
-	k.Hold = []holdEvent{{t0, "hit gate/offer-before-exchange"}, {ms(1000), "killed 4242"}, {ms(1100), "gone 4242"},
+	k.Hold = []HoldEvent{{t0, "hit gate/offer-before-exchange"}, {ms(1000), "killed 4242"}, {ms(1100), "gone 4242"},
 		{ms(1120), "squat"}, {ms(1150), "listening"}, {ms(1199), "released gate/offer-before-exchange"}}
 	return Replaced{
 		Killed:   k,
@@ -52,15 +52,15 @@ func TestM17(t *testing.T) {
 		mod                   func(r *Replaced)
 	}{
 		{"replaced", "PASS", "", func(*Replaced) {}},
-		{"listening after the release", "INVALID", "in that order", func(r *Replaced) { r.Hold[4].at = ms(1300) }},
-		{"listening before RTPengine was gone", "INVALID", "in that order", func(r *Replaced) { r.Hold[4].at = ms(1050) }},
+		{"listening after the release", "INVALID", "in that order", func(r *Replaced) { r.Hold[4].At = ms(1300) }},
+		{"listening before RTPengine was gone", "INVALID", "in that order", func(r *Replaced) { r.Hold[4].At = ms(1050) }},
 		{"no listening line", "INVALID", "no listening line", func(r *Replaced) { r.Squatter = "" }},
 		{"another pid listens", "INVALID", "pid 999", func(r *Replaced) { r.Listing = strings.ReplaceAll(r.Listing, "999", "998") }},
 		{"another port", "INVALID", "port 2223", func(r *Replaced) { r.Listing = strings.ReplaceAll(r.Listing, "2223", "2224") }},
 		{"connected, not listening", "INVALID", "no LISTEN line", func(r *Replaced) {
 			r.Listing = "ESTAB 0 0 127.0.0.1:2223 127.0.0.1:2299 users:((\"perl\",pid=999,fd=3))\n"
 		}},
-		{"helper timed out", "INVALID", "timed out", func(r *Replaced) { r.Hold[4].what = "timeout listening" }},
+		{"helper timed out", "INVALID", "timed out", func(r *Replaced) { r.Hold[4].What = "timeout listening" }},
 		{"nothing written", "INVALID", "wrote nothing", func(r *Replaced) { r.Segments[3].Payload = nil }},
 		{"gate sequence past 2^31", "PASS", "", func(r *Replaced) { pastHalf(&r.Killed) }},
 		{"accepted", "FAIL", "got a connection", func(r *Replaced) {

@@ -41,14 +41,14 @@ func TestReadHits(t *testing.T) {
 }
 
 func TestReadHold(t *testing.T) {
-	got, err := readHold(write(t, "hold.log", "1766051000000000000 armed\n1766051000050000000 hit gate/offer-admitted\n"))
-	want := []holdEvent{{time.Unix(1766051000, 0), "armed"}, {time.Unix(1766051000, 50e6), "hit gate/offer-admitted"}}
-	if err != nil || !slices.EqualFunc(got, want, func(a, b holdEvent) bool { return a.at.Equal(b.at) && a.what == b.what }) {
-		t.Errorf("readHold = %v, %v; want %v", got, err, want)
+	got, err := ReadHold(write(t, "hold.log", "1766051000000000000 armed\n1766051000050000000 hit gate/offer-admitted\n"))
+	want := []HoldEvent{{time.Unix(1766051000, 0), "armed"}, {time.Unix(1766051000, 50e6), "hit gate/offer-admitted"}}
+	if err != nil || !slices.EqualFunc(got, want, func(a, b HoldEvent) bool { return a.At.Equal(b.At) && a.What == b.What }) {
+		t.Errorf("ReadHold = %v, %v; want %v", got, err, want)
 	}
 	for _, bad := range []string{"armed\n", "1766051000000000000\n", "x armed\n"} {
-		if _, err := readHold(write(t, "hold.log", bad)); err == nil {
-			t.Errorf("readHold(%q) read without an error", bad)
+		if _, err := ReadHold(write(t, "hold.log", bad)); err == nil {
+			t.Errorf("ReadHold(%q) read without an error", bad)
 		}
 	}
 }

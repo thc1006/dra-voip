@@ -40,7 +40,7 @@ func raced() Raced {
 	return Raced{
 		Hits: []string{"drain/before-close pause", "gate/offer-admitted pause"},
 		X:    "x1",
-		Hold: []holdEvent{{ms(0), "hit drain/before-close"}, {ms(100), "hit gate/offer-admitted"}, {ms(150), "released drain/before-close"},
+		Hold: []HoldEvent{{ms(0), "hit drain/before-close"}, {ms(100), "hit gate/offer-admitted"}, {ms(150), "released drain/before-close"},
 			{ms(155), "drain requested"}, {ms(210), "wait 50ms"}, {ms(212), "released gate/offer-admitted"}},
 		Closed: closed{requested: ms(155), at: ms(260), sent: 7, waited: 105 * time.Millisecond},
 		Gate: []capture.UDP{{At: ms(90), Payload: ng("k3", "command", "offer", "call-id", "x1")}, {At: ms(250), Payload: ng("k3", "result", "ok")},
@@ -78,7 +78,7 @@ func TestM11(t *testing.T) {
 		{"drain requested early", "INVALID", "not between", func(r *Raced) { r.Closed.requested = ms(140) }},
 		{"drain requested late", "INVALID", "not between", func(r *Raced) { r.Closed.requested = ms(230) }},
 		{"no hit of the offer", "INVALID", "not between", func(r *Raced) { r.Hold = slices.Delete(r.Hold, 1, 2) }},
-		{"held long", "INVALID", "over 400ms", func(r *Raced) { r.Hold[5].at = ms(600) }},
+		{"held long", "INVALID", "over 400ms", func(r *Raced) { r.Hold[5].At = ms(600) }},
 		{"outcome unknown", "INVALID", "outcome unknown", func(r *Raced) {
 			r.Gate[1].Payload = ng("k3", "result", "error", "error-reason", "no NG reply within 500ms, outcome unknown")
 		}},

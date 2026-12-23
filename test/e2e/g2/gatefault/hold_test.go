@@ -101,7 +101,7 @@ func startTicks(t *testing.T, pid int) string {
 }
 
 // wait waits for the helper and reads what it wrote to hold.log.
-func (r *helperRun) wait(t *testing.T) []holdEvent {
+func (r *helperRun) wait(t *testing.T) []HoldEvent {
 	t.Helper()
 	if err := r.cmd.Wait(); err != nil {
 		t.Fatalf("helper: %v\n%s", err, r.errOut.String())
@@ -113,7 +113,7 @@ func (r *helperRun) wait(t *testing.T) []holdEvent {
 	if err := os.WriteFile(f, r.out.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h, err := readHold(f)
+	h, err := ReadHold(f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestHoldHelperKill(t *testing.T) {
 	h := hold(t, d, t.TempDir(), rtp.Process.Pid, ticks, "").wait(t)
 	var got []string
 	for _, e := range h {
-		got = append(got, e.what)
+		got = append(got, e.What)
 	}
 	pid := strconv.Itoa(rtp.Process.Pid)
 	if want := []string{"hit " + fault.GateOfferAdmitted, "killed " + pid, "gone " + pid, "released " + fault.GateOfferAdmitted}; strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -143,7 +143,7 @@ func TestHoldHelperOtherTicks(t *testing.T) {
 	rtp, ticks := rtpengine(t, true)
 	n, _ := strconv.Atoi(ticks)
 	h := hold(t, t.TempDir(), t.TempDir(), rtp.Process.Pid, strconv.Itoa(n+1), "").wait(t)
-	if _, killed := at(h, "killed"); killed || errors.Is(syscall.Kill(rtp.Process.Pid, 0), syscall.ESRCH) {
+	if _, killed := At(h, "killed"); killed || errors.Is(syscall.Kill(rtp.Process.Pid, 0), syscall.ESRCH) {
 		t.Errorf("the helper killed PID %d of other start ticks: %v", rtp.Process.Pid, h)
 	}
 }
@@ -156,9 +156,9 @@ func TestHoldHelperOtherTicks(t *testing.T) {
 func TestHoldHelperBound(t *testing.T) {
 	rtp, ticks := rtpengine(t, false)
 	h := hold(t, t.TempDir(), t.TempDir(), rtp.Process.Pid, ticks, "").wait(t)
-	hit, ok1 := at(h, "hit "+fault.GateOfferAdmitted)
-	timeout, ok2 := at(h, "timeout gone")
-	released, ok3 := at(h, "released "+fault.GateOfferAdmitted)
+	hit, ok1 := At(h, "hit "+fault.GateOfferAdmitted)
+	timeout, ok2 := At(h, "timeout gone")
+	released, ok3 := At(h, "released "+fault.GateOfferAdmitted)
 	if !ok1 || !ok2 || !ok3 || timeout.Sub(hit) < 1400*time.Millisecond || timeout.Sub(hit) > 2900*time.Millisecond || released.Before(timeout) {
 		t.Errorf("hold.log %v: want a timeout 1.4s to 2.9s after the hit, then the release", h)
 	}
@@ -192,7 +192,7 @@ func TestHoldHelperRelease(t *testing.T) {
 		}
 	}
 	h := r.wait(t)
-	released, ok := at(h, "released "+fault.GateOfferAdmitted)
+	released, ok := At(h, "released "+fault.GateOfferAdmitted)
 	if !ok || wrote.Before(released) {
 		t.Errorf("the gate wrote at %v, before the release hold.log has at %v (%v): %v", wrote.UnixNano(), released.UnixNano(), ok, h)
 	}
@@ -219,15 +219,15 @@ func TestHoldHelperSquatter(t *testing.T) {
 			h := hold(t, d, bin, rtp.Process.Pid, ticks, "2223").wait(t)
 			var got []string
 			for _, e := range h {
-				got = append(got, e.what)
+				got = append(got, e.What)
 			}
 			pid := strconv.Itoa(rtp.Process.Pid)
 			want := append([]string{"hit " + fault.GateOfferAdmitted, "killed " + pid, "gone " + pid}, tc.want...)
 			if want = append(want, "released "+fault.GateOfferAdmitted); strings.Join(got, "\n") != strings.Join(want, "\n") {
 				t.Errorf("hold.log %q, want %q", got, want)
 			}
-			hit, _ := at(h, "hit "+fault.GateOfferAdmitted)
-			if timeout, ok := at(h, "timeout listening"); ok && (timeout.Sub(hit) < 1400*time.Millisecond || timeout.Sub(hit) > 2900*time.Millisecond) {
+			hit, _ := At(h, "hit "+fault.GateOfferAdmitted)
+			if timeout, ok := At(h, "timeout listening"); ok && (timeout.Sub(hit) < 1400*time.Millisecond || timeout.Sub(hit) > 2900*time.Millisecond) {
 				t.Errorf("timeout listening %v after the hit, want 1.4s to 2.9s", timeout.Sub(hit))
 			}
 			if _, err := os.Stat(filepath.Join(d, "ss-backend-squat.txt")); err != nil {
@@ -252,13 +252,13 @@ func TestHoldHelperDrain(t *testing.T) {
 	h := r.wait(t)
 	var got []string
 	for _, e := range h {
-		got = append(got, e.what)
+		got = append(got, e.What)
 	}
 	if want := []string{"hit " + fault.GateOfferAdmitted, "released " + fault.GateOfferAdmitted}; strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("hold.log %q, want %q", got, want)
 	}
 	closed := <-wrote
-	if released, _ := at(h, "released "+fault.GateOfferAdmitted); released.Before(closed) {
+	if released, _ := At(h, "released "+fault.GateOfferAdmitted); released.Before(closed) {
 		t.Errorf("released %v before the log showed admission closed", closed.Sub(released))
 	}
 	if errors.Is(syscall.Kill(rtp.Process.Pid, 0), syscall.ESRCH) {
@@ -319,7 +319,7 @@ func TestHoldHelperRace(t *testing.T) {
 			_ = hits.Close()
 			var got []string
 			for _, e := range h {
-				got = append(got, e.what)
+				got = append(got, e.What)
 			}
 			want := []string{"hit " + fault.GateOfferAdmitted, "hit " + fault.GateRequestRead, "released " + fault.GateOfferAdmitted,
 				"drain requested", "wait 50ms", "released " + fault.GateRequestRead}
@@ -329,14 +329,14 @@ func TestHoldHelperRace(t *testing.T) {
 			if strings.Join(got, "\n") != strings.Join(want, "\n") {
 				t.Errorf("hold.log %q, want %q", got, want)
 			}
-			hit, _ := at(h, "hit "+fault.GateRequestRead)
-			released, _ := at(h, "released "+fault.GateRequestRead)
+			hit, _ := At(h, "hit "+fault.GateRequestRead)
+			released, _ := At(h, "released "+fault.GateRequestRead)
 			if requested {
-				asked, _ := at(h, "drain requested")
+				asked, _ := At(h, "drain requested")
 				if released.Sub(asked) < 50*time.Millisecond {
 					t.Errorf("second release %v after drain requested, want at least 50ms", released.Sub(asked))
 				}
-			} else if timeout, _ := at(h, "timeout drain requested"); timeout.Sub(hit) < 300*time.Millisecond || timeout.Sub(hit) > 400*time.Millisecond {
+			} else if timeout, _ := At(h, "timeout drain requested"); timeout.Sub(hit) < 300*time.Millisecond || timeout.Sub(hit) > 400*time.Millisecond {
 				t.Errorf("timeout %v after its hit on the helper's clock, want 300ms to 400ms", timeout.Sub(hit))
 			}
 		})

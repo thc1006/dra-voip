@@ -51,7 +51,7 @@ const refused = "admission closed: the relay drains"
 type Late struct {
 	Hits       []string
 	X, A       string
-	Hold       []holdEvent
+	Hold       []HoldEvent
 	Closed     closed
 	Drained    time.Time
 	Gate       []capture.UDP
@@ -86,8 +86,8 @@ func firstOffer(gate []capture.UDP, call string) (time.Time, string, bool) {
 // UA of A heard the other.
 func M10Held(l Late) g1.Observation {
 	var voids []string
-	hit, ok1 := at(l.Hold, "hit "+fault.GateRequestRead)
-	released, ok2 := at(l.Hold, "released "+fault.GateRequestRead)
+	hit, ok1 := At(l.Hold, "hit "+fault.GateRequestRead)
+	released, ok2 := At(l.Hold, "released "+fault.GateRequestRead)
 	sent, _, ok3 := firstOffer(l.Gate, l.X)
 	switch {
 	case l.GateErr != nil || l.BackendErr != nil:
@@ -113,7 +113,7 @@ func M10Refused(l Late) g1.Observation {
 	var fails []string
 	if l.GateErr == nil {
 		_, cookie, _ := firstOffer(l.Gate, l.X)
-		released, _ := at(l.Hold, "released "+fault.GateRequestRead)
+		released, _ := At(l.Hold, "released "+fault.GateRequestRead)
 		n := 0
 		for _, u := range l.Gate {
 			c, d, ok := datagram(u.Payload)
@@ -196,7 +196,7 @@ func M10(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	l.AHeard = g2.Heard(filepath.Join(dir, "call-a"), topology.G0a(), g2.ActiveCall)
-	if l.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
+	if l.Hold, err = ReadHold(filepath.Join(dir, "hold.log")); err != nil {
 		return nil, err
 	}
 	epoch, err := ReadLine(filepath.Join(dir, "r-epoch"))

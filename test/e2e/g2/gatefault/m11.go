@@ -43,7 +43,7 @@ import (
 type Raced struct {
 	Hits        []string
 	X           string
-	Hold        []holdEvent
+	Hold        []HoldEvent
 	Closed      closed
 	Gate        []capture.UDP
 	GateErr     error
@@ -68,9 +68,9 @@ const maxHold = 400 * time.Millisecond
 // nor lost its block.
 func M11Held(r Raced) g1.Observation {
 	var voids []string
-	drain, ok1 := at(r.Hold, "released "+fault.DrainBeforeClose)
-	hit, ok2 := at(r.Hold, "hit "+fault.GateOfferAdmitted)
-	offer, ok3 := at(r.Hold, "released "+fault.GateOfferAdmitted)
+	drain, ok1 := At(r.Hold, "released "+fault.DrainBeforeClose)
+	hit, ok2 := At(r.Hold, "hit "+fault.GateOfferAdmitted)
+	offer, ok3 := At(r.Hold, "released "+fault.GateOfferAdmitted)
 	switch {
 	case r.GateErr != nil || r.BackendErr != nil:
 		voids = append(voids, fmt.Sprintf("captures: gate %v, backend %v", r.GateErr, r.BackendErr))
@@ -175,7 +175,7 @@ func M11(dir string) ([]g1.Observation, error) {
 	if r.X, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
 		return nil, err
 	}
-	if r.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
+	if r.Hold, err = ReadHold(filepath.Join(dir, "hold.log")); err != nil {
 		return nil, err
 	}
 	epoch, err := ReadLine(filepath.Join(dir, "r-epoch"))

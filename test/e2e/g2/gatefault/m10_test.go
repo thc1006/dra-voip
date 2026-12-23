@@ -57,7 +57,7 @@ func late() Late {
 		Hits:    []string{"gate/request-read pause"},
 		X:       "x1",
 		A:       "a1",
-		Hold:    []holdEvent{{ms(200), "hit gate/request-read"}, {ms(2500), "released gate/request-read"}},
+		Hold:    []HoldEvent{{ms(200), "hit gate/request-read"}, {ms(2500), "released gate/request-read"}},
 		Closed:  closed{requested: ms(1900), at: ms(2000), sent: 9, waited: time.Millisecond},
 		Drained: ms(12000),
 		Gate: []capture.UDP{
@@ -113,7 +113,7 @@ func TestM10(t *testing.T) {
 				{Seq: 5, Kind: journal.Request, ID: "r9", CallID: "a1"}, {Seq: 6, Kind: journal.Seal}, {Seq: 7, Kind: journal.Reply, ID: "r9", CallID: "a1", Result: "ok"}}
 		}},
 		{"refused before the release", "FAIL", "after the release", func(l *Late) { l.Gate[3].At = t0.Add(2400 * time.Millisecond) }},
-		{"hit at the cutoff", "INVALID", "not in that order", func(l *Late) { l.Hold[0].at = l.Closed.at }},
+		{"hit at the cutoff", "INVALID", "not in that order", func(l *Late) { l.Hold[0].At = l.Closed.at }},
 		{"hold without the hit", "INVALID", "not in that order", func(l *Late) { l.Hold = l.Hold[1:] }},
 		{"drained first", "FAIL", "drained at", func(l *Late) { l.Drained = t0.Add(2550 * time.Millisecond) }},
 		{"drained first, refused twice", "FAIL", "drained at", func(l *Late) {
