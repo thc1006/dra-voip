@@ -330,6 +330,46 @@ func TestLabLookMissingRecord(t *testing.T) {
 	}
 }
 
+// After a G2 install, look reads record/g2 with g1's NoteG2; a g2.cfg
+// that is not the stage's voids the record, and the rest is still read.
+func TestLabLookG2(t *testing.T) {
+	g2, err := filepath.Abs(filepath.Join("..", "..", "..", "g1", "testdata", "g2record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, script, want string
+	}{
+		{name: "the stage's g2.cfg"},
+		{name: "another g2.cfg", script: `echo 0000 >"$r/g2/stage-g2.cfg.sha256"`, want: "g2.cfg has SHA-256 9b556819"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, state, stage, dir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+			labfake.WriteFiles(t, labBuild(t, state, stage))
+			labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(`{"items": []}`) + `
+cp "` + g2 + `/pods.json" "$r/pods.json"
+cp -R "` + g2 + `/record/g2" "$r/g2"
+` + tc.script + "\n"})
+			var r g1.VariantRun
+			t.Setenv("HOME", t.TempDir())
+			lock, err := labctl.Lock("g3run", state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = (&labRun{root: root, state: state, stage: stage, install: []string{"g2"}, lock: lock}).look(t.Context(), &r, dir)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("look: %v, want %q", err, tc.want)
+			}
+			if len(r.Cluster) == 0 || len(r.CDI.Containerd) != 2 {
+				t.Errorf("cluster %s, containerd %v; want both workers' record", r.Cluster, r.CDI.Containerd)
+			}
+			if got := r.Kamailio != nil && r.G2 != nil; got != (tc.want == "") {
+				t.Errorf("kamailio %+v, g2 %+v; want them only when the record holds", r.Kamailio, r.G2)
+			}
+		})
+	}
+}
+
 // g3.sh record reads each worker's VM at its Node's address: after D13's
 // transfer Node worker-a is worker-c at 10.78.0.13, and worker-a's own VM
 // is off. A VM that does not answer, here cp's and worker-b's, is named
