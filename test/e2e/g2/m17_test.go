@@ -117,6 +117,17 @@ func heldFiles(t *testing.T, h Held) map[string]any {
 	return files
 }
 
+// A record with a gap voids the setup for the gap itself, not only for
+// the refused Prepare that the gap hides.
+func TestHeldSetupGap(t *testing.T) {
+	h := heldRun()
+	h.Record = h.Record[1:]
+	o := HeldSetup("m17-x", h)
+	if !slices.ContainsFunc(o.Reasons, func(r runjson.Reason) bool { return strings.Contains(string(r), "record has a gap") }) {
+		t.Errorf("HeldSetup %s %q, want a void for the gap", o.Result, o.Reasons)
+	}
+}
+
 func TestM17(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
