@@ -59,7 +59,7 @@ beat=
 # shellcheck disable=SC2329 # the trap calls it
 last_look() {
   if [[ -n $beat ]]; then kill "$beat" 2>/dev/null || true; fi
-  if [[ -n $node_log ]]; then kill "$node_log" 2>/dev/null || true; fi
+  f02_node_log_stop
   if [[ -n $cut_on ]]; then (f02_cut_off) || true; fi
   f02_restore
 }

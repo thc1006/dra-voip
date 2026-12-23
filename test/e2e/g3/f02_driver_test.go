@@ -53,7 +53,7 @@ esac
 		filepath.Join(bin, "kubectl"): "#!/bin/sh\necho \"kubectl $*\" >>" + calls + `
 case "$*" in
   "get pods -n dra-voip-system -l"*) [ -e ` + filepath.Join(dir, "gone") + ` ] || echo pod/dra-voip-node-x ;;
-  "logs -f "*) echo streamed ;;
+  "logs -f "*) trap 'echo stream killed >>` + calls + `; exit' TERM; echo streamed; [ -z "${FAKE_STREAM_HOLD:-}" ] || { sleep 5 & wait; } ;;
   "logs "*) echo from-pod ;;
   *"pod relay-b -o json") echo '{"metadata":{"namespace":"voip-ns1"},"spec":{"volumes":[{"name":"kube-api-access-x"}],
     "initContainers":[{"name":"init","volumeMounts":[{"name":"kube-api-access-x"}]}],"containers":[{"name":"relay","volumeMounts":[{"name":"kube-api-access-x"}]}]}}' ;;
@@ -194,20 +194,27 @@ func TestF02KindCutRecord(t *testing.T) {
 
 func TestF02NodeLog(t *testing.T) {
 	for _, tt := range []struct {
-		name, before, after, want string
-		ok                        bool
+		name, before, after, stop, want string
+		ok                              bool
 	}{
 		{name: "Pod there at the end", want: "from-pod", ok: true},
 		{name: "Pod gone at the end", after: `touch "$out/gone"`, want: "streamed", ok: true},
 		{name: "no Pod at the start", before: `touch "$out/gone"`, want: "fail no dra-voip-node Pod on c-worker"},
+		{
+			name:   "stream still running",
+			before: `export FAKE_STREAM_HOLD=1`,
+			stop:   `[[ -z $node_log ]]; grep -qx "stream killed" "$out/calls"; f02_node_log_stop; [[ -z $node_log ]]; echo stopped >>"$out/calls"`,
+			want:   "stopped", ok: true,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls, ok := driverShell(t, tt.before+`
 f02_node_log
-wait "$node_log"
+until [ -s "$out/node-stream.log" ]; do :; done
 `+tt.after+`
 f02_node_after
-cat "$out/node-after.log" >>"$out/calls"`, "")
+cat "$out/node-after.log" >>"$out/calls"
+`+tt.stop, "")
 			if ok != tt.ok || !strings.HasSuffix(strings.TrimSpace(calls), tt.want) {
 				t.Errorf("ok %t, calls\n%s\nwant ok %t, ending in %q", ok, calls, tt.ok, tt.want)
 			}

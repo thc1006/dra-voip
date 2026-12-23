@@ -100,11 +100,18 @@ f02_node_log() {
   node_log=$!
 }
 
+# f02_node_log_stop stops the copy of the log; a second call does nothing.
+f02_node_log_stop() {
+  kill "$node_log" 2>/dev/null || true
+  wait "$node_log" 2>/dev/null || true
+  node_log=
+}
+
 # f02_node_after writes the log of dra-voip-node on worker-a to
 # node-after.log, from the copy when no such Pod is left.
 f02_node_after() {
   local pod
-  kill "$node_log" 2>/dev/null || true
+  f02_node_log_stop
   pod=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$worker" -o name)
   if [[ -z $pod ]]; then
     cp "$out/node-stream.log" "$out/node-after.log"
