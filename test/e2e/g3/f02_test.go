@@ -308,6 +308,10 @@ func TestF02DriverLayer(t *testing.T) {
 		{name: "first Prepare after the release, pod", change: late("pod"), want: "holds", note: "not executed in this cluster variant"},
 		{name: "first Prepare after the release, node-deleted", change: late("node-deleted"), want: "holds", note: "not executed in this cluster variant"},
 		{name: "first Prepare after the release, claim", change: late("claim"), want: "void"},
+		{name: "f02-target started in the window, first Prepare after the release, cut", change: func(c *Cut) {
+			late("cut")(c)
+			c.Pods = append(c.Pods, target(21*time.Minute))
+		}, want: "fail"},
 		{name: "held by relay-a's claim after the release, cut", change: func(c *Cut) {
 			late("cut")(c)
 			c.Record[2] = result(3, 21*time.Minute+30*time.Second, "error", heldBy)
@@ -339,6 +343,18 @@ func TestF02DriverLayer(t *testing.T) {
 			evicted(12 * time.Minute)(c)
 			c.NodePods = nil
 		}, want: "void"},
+		{name: "dra-voip-node's Pod deleted on worker-b, out-of-service", change: func(c *Cut) {
+			evicted(12 * time.Minute)(c)
+			c.NodePods[1].Object.Spec.NodeName = "worker-b"
+		}, want: "void"},
+		{name: "dra-voip-node evicted after a cut that counted nothing, out-of-service", change: func(c *Cut) {
+			evicted(12 * time.Minute)(c)
+			c.Injections = append(drop("cut-worker-a", 0), drop("cut-worker-a-in", 3)...)
+		}, want: "void"},
+		{name: "f02-target started in the window, out-of-service", change: func(c *Cut) {
+			evicted(12 * time.Minute)(c)
+			c.Pods = append(c.Pods, target(22*time.Minute))
+		}, want: "fail"},
 		{name: "a grant in the window, out-of-service", change: func(c *Cut) {
 			evicted(12 * time.Minute)(c)
 			c.Record = append(c.Record, result(9, 21*time.Minute, "cdiID", "dra.voip/block=b1"))
