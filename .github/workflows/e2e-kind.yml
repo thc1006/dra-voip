@@ -185,9 +185,9 @@ jobs:
   # uploaded.
   g1-kind:
     # The kind runners take the legs in the list and the hosted runner the
-    # others. One leg: at 4.5 runs an hour it keeps about 2.5 of their 5
-    # slots busy, two would keep all 5. Add a leg when they have more slots.
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["K01 D05 K02"]'), matrix.cases) && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
+    # others. The listed legs, kind, demo and relay-rules keep them busy about
+    # 70 minutes a run, all legs 180: list the long legs past 12 runners.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["K01 D05 K02","K02 K03"]'), matrix.cases) && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
     # go test's 45 minute -timeout, 6 minutes for the images, and 15 each
     # for the tries to pull the node image's base and to build it: the
     # build ends by minute 34. A leg that pulls its node image builds none.
@@ -203,7 +203,7 @@ jobs:
         # release the chart allows, with the node image kind v0.33.0 publishes.
         include:
           - cases: K02 K03
-            node: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+            node: docker.io/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

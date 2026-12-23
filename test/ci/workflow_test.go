@@ -83,7 +83,7 @@ var (
 var kindJobs = []string{"kind", "demo", "g1-kind", "relay-rules", "upgrade-kind"}
 
 // kindLegs are the legs of g1-kind's matrix that the kind runners take.
-var kindLegs = []string{"K01 D05 K02"}
+var kindLegs = []string{"K01 D05 K02", "K02 K03"}
 
 // Each leg of g1-kind goes where the list in its runs-on says: a leg
 // renamed in the matrix but not in the list would move to the hosted
@@ -98,7 +98,7 @@ func TestKindLegs(t *testing.T) {
 	if err := json.Unmarshal([]byte(m[1]), &listed); err != nil {
 		t.Fatalf("g1-kind: list of legs %q: %v", m[1], err)
 	}
-	cases := j.Strategy.Matrix.Cases
+	cases := j.legs()
 	for _, l := range listed {
 		if !slices.Contains(cases, l) {
 			t.Errorf("listed leg %q is not in g1-kind's matrix %q", l, cases)
@@ -125,7 +125,8 @@ func TestKindFloorLeg(t *testing.T) {
 	if m == nil {
 		t.Fatal("Chart.yaml has no kubeVersion floor")
 	}
-	pinned := regexp.MustCompile(`^kindest/node:v` + regexp.QuoteMeta(string(m[1])) + `@sha256:[0-9a-f]{64}$`)
+	// Podman on the kind runners resolves no short names.
+	pinned := regexp.MustCompile(`^docker\.io/kindest/node:v` + regexp.QuoteMeta(string(m[1])) + `@sha256:[0-9a-f]{64}$`)
 	j := load(t, "e2e-kind.yml").Jobs["g1-kind"]
 	floor := false
 	for _, l := range j.Strategy.Matrix.Include {
@@ -224,6 +225,17 @@ type job struct {
 		Timeout         int               `json:"timeout-minutes"`
 	} `json:"steps"`
 	ContinueOnError bool `json:"continue-on-error"`
+}
+
+// legs returns the cases of j's matrix and those its include adds.
+func (j job) legs() []string {
+	l := slices.Clone(j.Strategy.Matrix.Cases)
+	for _, i := range j.Strategy.Matrix.Include {
+		if i.Cases != "" && !slices.Contains(l, i.Cases) {
+			l = append(l, i.Cases)
+		}
+	}
+	return l
 }
 
 type workflow struct {
