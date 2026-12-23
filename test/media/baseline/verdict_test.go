@@ -275,6 +275,14 @@ func TestMissingKind(t *testing.T) {
 	if n := len(slices.DeleteFunc(Items("g0b"), func(it Item) bool { return !it.Query })); n != len(want)-1 {
 		t.Errorf("%d G0b items need the query, want all of G0a's but T2", n)
 	}
+	// X01 also needs the judgment of the branch that only rang.
+	x01, _ := Find("g0b", "X01", "second")
+	if o, why := Outcome(x01, Seen{Judgments: judged()}); o.Holds || why != "no fork judgment" {
+		t.Errorf("X01 without fork: %+v (%s), want it not to hold", o, why)
+	}
+	if o, why := Outcome(x01, Seen{Judgments: judged(jd(judge.Fork, judge.Holds))}); !o.Holds {
+		t.Errorf("X01 with fork: %+v (%s), want it to hold", o, why)
+	}
 	// A self-test needs only its declared checks.
 	if o, why := Outcome(item(t, "selftest", "2"), Seen{Judgments: []judge.Judgment{sdpFail}}); !o.Holds {
 		t.Errorf("self-test 2 with only sdp: %+v (%s), want it to hold", o, why)

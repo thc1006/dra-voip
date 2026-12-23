@@ -148,6 +148,10 @@ func missing(it Item, js []judge.Judgment) (judge.Kind, bool) {
 	if it.Query {
 		need = append(need, judge.NoTranscoding)
 	}
+	// X01 also judges the branch that only rang.
+	if it.CaseID == "X01" {
+		need = append(need, judge.Fork)
+	}
 	for _, k := range need {
 		if !slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Kind == k }) {
 			return k, true

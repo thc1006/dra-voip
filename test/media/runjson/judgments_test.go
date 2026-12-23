@@ -47,6 +47,7 @@ func TestJudgmentRefs(t *testing.T) {
 		{"kind vibes", func(r *Run) { jdg(r).Kind = "vibes" }, p + ".kind", "not one of"},
 		{"path fails", func(r *Run) { failing(r, "path", "content/path-offered: another epoch") }, "", ""},
 		{"ng-forward fails", func(r *Run) { failing(r, "ng-forward", "content/ng01-no-dra-keys: dra-relay-epoch sent on") }, "", ""},
+		{"fork fails", func(r *Run) { failing(r, "fork", "content/fork: no CANCEL") }, "", ""},
 		{"recording-length fails", func(r *Run) { failing(r, "recording-length", "derivation/short: 9 s") }, p + ".result", "cannot fail"},
 		{"timing fails", func(r *Run) { failing(r, "timing", "derivation/late: 300 ms") }, p + ".result", "cannot fail"},
 		{"void for content", func(r *Run) {
@@ -81,6 +82,10 @@ func TestMaintenanceSensitive(t *testing.T) {
 		}, p, "recomputed false"},
 		{"path, recorded true", func(r *Run) {
 			failing(r, "path", "content/path-drained: quarantined")
+			jdg(r).MaintenanceSensitive = true
+		}, p, "recomputed false"},
+		{"fork, recorded true", func(r *Run) {
+			failing(r, "fork", "content/fork: no CANCEL")
 			jdg(r).MaintenanceSensitive = true
 		}, p, "recomputed false"},
 		{"negative-delivery, recorded false", func(r *Run) { jdg(r).Kind, jdg(r).MaintenanceSensitive = "negative-delivery", false }, p, "recomputed true"},
