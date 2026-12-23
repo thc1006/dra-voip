@@ -33,7 +33,8 @@ import (
 
 // runD13Lab runs d13lab.sh with extra in its environment on a fake lab
 // whose sleep logs its seconds and returns at once, whose record has one
-// conflict, and a second from its third read after worker-c joined, and
+// conflict, and a second from its third read after worker-c joined unless
+// FAKE_ONE_CONFLICT is set, and
 // whose transfer is refused until relay-1's Pod is deleted. Its watches
 // run until stopped, or end at once with FAKE_WATCH_ENDS; with
 // FAKE_RELAY_GONE relay-1's Pod is gone after the fence, and with
@@ -66,7 +67,7 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
   c='[{}]'
   if [ -e ` + joined + ` ]; then
     echo read >>` + joined + `
-    if [ "$(wc -l <` + joined + `)" -ge 3 ]; then c='[{}, {}]'; fi
+    if [ "$(wc -l <` + joined + `)" -ge 3 ] && [ -z "${FAKE_ONE_CONFLICT:-}" ]; then c='[{}, {}]'; fi
   fi
   echo "{\"items\": [{\"spec\": {\"owners\": [{\"nodeName\": \"worker-a\"}]}, \"status\": {\"conflicts\": $c}}]}" ;;
 *"get node worker-a -o json") echo '{"status": {"conditions": [{"type": "Ready", "status": "Unknown"}]}}' ;;
@@ -240,6 +241,19 @@ func TestD13LabRelayUnread(t *testing.T) {
 	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_RELAY_ERR=1")
 	if err == nil || strings.Contains(calls, "dra-voip-plan transfer") {
 		t.Errorf("d13lab.sh with relay-1's get failing after the fence: error %v, calls\n%s\nwant an error and no transfer", err, calls)
+	}
+}
+
+// Without a second conflict after the join d13lab.sh goes on to the
+// fence and the transfers, with one conflict in eo-after-join.json.
+func TestD13LabOneConflict(t *testing.T) {
+	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_ONE_CONFLICT=1", "D13_CONFLICT_WAIT=3")
+	if err != nil || strings.Count(calls, "dra-voip-plan transfer") != 2 {
+		t.Fatalf("d13lab.sh: %v; want no error and two transfers\ncalls:\n%s", err, calls)
+	}
+	var eo struct{ Status struct{ Conflicts []any } }
+	if err := readJSON(filepath.Join(out, "eo-after-join.json"), &eo); err != nil || len(eo.Status.Conflicts) != 1 {
+		t.Errorf("eo-after-join.json has %d conflicts, %v; want 1", len(eo.Status.Conflicts), err)
 	}
 }
 

@@ -131,8 +131,9 @@ mark join
 lab join-worker-c -node worker-a
 mark joined
 k get node worker-a -o json >"$out/node-after-join.json"
-# What follows is judged, so a wait that ends without it does not stop the run.
-wait_for 120 '(($(conflicts) > $(jq ".status.conflicts // [] | length" "$out/eo-applied.json")))' || true
+# What follows is judged, so a wait (D13_CONFLICT_WAIT seconds, 120 by
+# default) that ends without it does not stop the run.
+wait_for "${D13_CONFLICT_WAIT:-120}" '(($(conflicts) > $(jq ".status.conflicts // [] | length" "$out/eo-applied.json")))' || true
 eo >"$out/eo-after-join.json"
 
 log "worker-a back"
