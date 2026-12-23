@@ -1,0 +1,149 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strconv"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// ErrForkUnseen is ForkBranch's NG error when the capture has no NG of the call.
+var ErrForkUnseen = errors.New("no NG command of the call in the capture")
+
+// ForkBranch checks the branch of call c that Kamailio forked to UA ring,
+// which only rang. In udps, a capture of Kamailio's SIP and NG, ring got
+// the caller's INVITE and a CANCEL and sent 180 and 487 but no 2xx, and
+// the relay deleted the branch's side: a delete names the via-branch of
+// the offer the answer does not name, and the relay replied ok. In
+// ringTap, a capture at ring, no datagram but SIP went to or from it.
+func ForkBranch(udps, ringTap []capture.UDP, t topology.Topology, c Call, ring string) []Check {
+	checks := []Check{{Name: "fork sip canceled"}, {Name: "fork ng deleted"}, {Name: "fork no media"}}
+	caller, _, err := c.check(t)
+	var ru topology.UA
+	if err == nil {
+		ru, err = t.UA(ring)
+	}
+	var relay topology.Relay
+	if err == nil {
+		relay, err = t.Relay(t.Sets[c.Caller])
+	}
+	callerSIP, kamSIP := netip.AddrPortFrom(caller.IP, t.SIPPort), netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
+	var invite *SIPPacket
+	if err == nil {
+		if invite = callerInvite(udps, callerSIP, kamSIP); invite == nil {
+			err = fmt.Errorf("no INVITE from %s to %s", callerSIP, kamSIP)
+		}
+	}
+	if err != nil {
+		for i := range checks {
+			checks[i].Err = err
+		}
+		return checks
+	}
+	call, unparsed := CallMessages(udps, t.SIPPort, func(id string) bool { return id == invite.m.CallID })
+	checks[0].Err = errors.Join(canceled(call, invite.m.CSeqNum, kamSIP, netip.AddrPortFrom(ru.IP, t.SIPPort)), unparsed)
+	checks[1].Err = branchDeleted(udps, t.Kamailio.IP, relay, invite.m.CallID)
+	n := 0
+	for _, d := range ringTap {
+		if d.Src.Addr() == ru.IP && d.Src.Port() != t.SIPPort || d.Dst.Addr() == ru.IP && d.Dst.Port() != t.SIPPort {
+			n++
+		}
+	}
+	if n > 0 {
+		checks[2].Err = fmt.Errorf("%d datagrams to or from %s off the SIP port", n, ring)
+	}
+	return checks
+}
+
+// canceled checks the branch to ring of the INVITE transaction cseq: Kamailio
+// sent it the INVITE and a CANCEL, and it sent 180 and 487, no 2xx.
+func canceled(call []SIPPacket, cseq uint32, kam, ring netip.AddrPort) error {
+	seen := map[string]bool{}
+	for _, p := range call {
+		m := p.m
+		switch {
+		case m.CSeqNum != cseq:
+		case m.IsRequest && p.on(kam, ring):
+			seen[m.Method] = true
+		case !m.IsRequest && m.CSeqMethod == "INVITE" && p.on(ring, kam):
+			seen[strconv.Itoa(m.Status)] = true
+			seen["2xx"] = seen["2xx"] || m.Status/100 == 2
+		}
+	}
+	if seen["2xx"] {
+		return fmt.Errorf("%s answered the INVITE", ring)
+	}
+	for _, k := range []string{"INVITE", "180", "CANCEL", "487"} {
+		if !seen[k] {
+			return fmt.Errorf("no %s between %s and %s", k, kam, ring)
+		}
+	}
+	return nil
+}
+
+// branchDeleted checks that kam sent relay two offers of call callID with
+// distinct via-branches, an answer naming one of them, and a delete naming
+// the other, which the relay replied ok to.
+func branchDeleted(udps []capture.UDP, kam netip.Addr, relay topology.Relay, callID string) error {
+	ng := netip.AddrPortFrom(relay.IP, relay.NGPort)
+	vias := map[string][]string{} // by command, in order
+	var deletes []ngMessage
+	ok := map[string]bool{} // cookies of ok replies
+	for _, u := range udps {
+		toNG, fromNG := u.Dst == ng && u.Src.Addr() == kam, u.Src == ng && u.Dst.Addr() == kam
+		if !toNG && !fromNG {
+			continue
+		}
+		m, err := parseNG(u.Payload)
+		switch {
+		case err != nil:
+		case fromNG:
+			ok[m.cookie] = ok[m.cookie] || m.dict["result"] == "ok"
+		case m.dict["call-id"] == callID:
+			cmd := m.dict["command"]
+			vias[cmd] = append(vias[cmd], m.dict["via-branch"])
+			if cmd == "delete" {
+				deletes = append(deletes, m)
+			}
+		}
+	}
+	if len(vias) == 0 {
+		return ErrForkUnseen
+	}
+	offers := slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(vias["offer"]))), func(v string) bool { return v == "" })
+	if len(offers) != 2 {
+		return fmt.Errorf("the offers to %s name via-branches %q, want two", relay.Name, offers)
+	}
+	i := slices.IndexFunc(vias["answer"], func(v string) bool { return slices.Contains(offers, v) })
+	if i < 0 {
+		return fmt.Errorf("no answer to %s names one of the offers' via-branches %q", relay.Name, offers)
+	}
+	other := offers[0]
+	if other == vias["answer"][i] {
+		other = offers[1]
+	}
+	if !slices.ContainsFunc(deletes, func(m ngMessage) bool { return m.dict["via-branch"] == other && ok[m.cookie] }) {
+		return fmt.Errorf("no delete of via-branch %s that %s replied ok to", other, relay.Name)
+	}
+	return nil
+}
