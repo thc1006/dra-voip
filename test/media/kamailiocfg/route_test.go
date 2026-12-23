@@ -1028,6 +1028,10 @@ func TestG2AnswerCopies(t *testing.T) {
 			t.Fatalf("copy %d: no G2-DROP 2xx-copy-differs; Kamailio logged:\n%s", i, k.logLines("G2-"))
 		}
 	}
+	callee.reply(inv, "200 OK", "")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP reply-no-transaction rs=200 ", 10*time.Second); err != nil {
+		t.Fatalf("copy without SDP: %v\nKamailio logged:\n%s", err, k.logLines("G2-"))
+	}
 	if got := relayed(b, 2*time.Second); len(got) != 0 {
 		t.Errorf("the relay got\n%s", got)
 	}
@@ -1040,6 +1044,35 @@ func TestG2AnswerCopies(t *testing.T) {
 	recv(t, b.got, "the copy's answer")
 	if m := caller.next(t, "SIP/2.0 200"); !bytes.HasSuffix(m, []byte(relaySDP)) {
 		t.Errorf("the caller got\n%s\nwant the relay's SDP", m)
+	}
+}
+
+// A 2xx without SDP whose Call-ID, CSeq and To tag have an answer is
+// dropped as a copy, also when it matches its transaction; the callee's
+// failure then still reaches the caller.
+func TestG2AnsweredKeyWithoutSDP(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	caller, callee := newUA(t, "", ""), newRawUA(t)
+	caller.send(k, inviteRequest(caller.addr, "answered-key", "callee@"+callee.addr, offer))
+	inv := callee.next(t, "INVITE ")
+	callee.reply(inv, "180 Ringing", "")
+	caller.next(t, "SIP/2.0 180")
+	k.kamcmd("htable.sets", "ans", fmt.Sprintf("s:%x:1:callee", md5.Sum([]byte("answered-key"))), "s:udp:127.0.0.1:9:0")
+	callee.reply(inv, "200 OK\r\nContact: <sip:callee@"+callee.addr+">", "")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-copy-differs tt=callee ci=answered-key", 10*time.Second); err != nil {
+		t.Fatalf("%v\nKamailio logged:\n%s", err, k.logLines("G2-"))
+	}
+	callee.reply(inv, "486 Busy Here", "")
+	for {
+		m := recv(t, caller.got, "486 Busy Here at the caller")
+		if bytes.HasPrefix(m, []byte("SIP/2.0 200")) {
+			t.Fatalf("the caller got\n%s", m)
+		}
+		if bytes.HasPrefix(m, []byte("SIP/2.0 486")) {
+			break
+		}
 	}
 }
 
@@ -1072,8 +1105,9 @@ func TestG2AnswerNoTransaction(t *testing.T) {
 	}
 }
 
-// A 1xx or a final failure that matches no INVITE transaction is dropped
-// with its reason logged; the callee's own replies reach the caller.
+// A 1xx, a final failure or a 2xx without SDP that matches no INVITE
+// transaction is dropped with its reason logged; the callee's own replies
+// reach the caller.
 func TestG2ReplyNoTransaction(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -1088,7 +1122,7 @@ func TestG2ReplyNoTransaction(t *testing.T) {
 		t.Fatalf("no branch in\n%s", inv.b)
 	}
 	other := rawMsg{bytes.Replace(inv.b, m[1], []byte("z9hG4bK-none"), 1), inv.from}
-	for i, status := range []string{"180 Other", "486 Other"} {
+	for i, status := range []string{"180 Other", "486 Other", "200 Other"} {
 		newRawUA(t).reply(other, status, "")
 		if !eventually(func() bool { return strings.Count(k.logLines("G2-DROP"), "reply-no-transaction") == i+1 }) {
 			t.Fatalf("%s: no G2-DROP reply-no-transaction; Kamailio logged:\n%s", status, k.logLines("G2-"))
