@@ -55,7 +55,9 @@ import (
 // later with "followed ID" in the calls. FAKE_FOLLOW drop, timeout,
 // gone or removed ends it 255, 124 or 1, removed with a stop event; two
 // adds container c3 of Pod u1, whose follow writes an event line while
-// c1's writes half of one; hang makes it stop the driver and run on.
+// c1's writes half of one; drop-c3 adds c3 and ends only its follow 255;
+// late-c1 adds c3 and ends c1's follow 255 1.5 s after c3's ends 0;
+// hang makes it stop the driver and run on. pgrep logs its arguments.
 // With FAKE_LATE date +%s is 800 s ahead after the join. FAKE_OLD_POD
 // gone or err makes the old dra-voip-node Pod's get after T1 find no Pod
 // or fail. Once Node worker-a is deleted, relay-1's Pod is gone, and so
@@ -124,6 +126,7 @@ esac
 	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(bin, "sleep"): "#!/bin/sh\necho \"sleep $1\" >>" + calls + "\n" + `[ -z "${FAKE_WAIT_SLEEPS:-}" ] || [ "$1" != 2 ] || exec /bin/sleep 2` + "\n" +
 			`[ -z "${FAKE_GROUP_TERM:-}" ] || [ "$1" != 50 ] || exec /bin/sleep 60` + "\n",
+		filepath.Join(bin, "pgrep"): "#!/bin/sh\necho \"pgrep $*\" >>" + calls + "\nPATH=${PATH#*:} exec pgrep \"$@\"\n",
 		filepath.Join(bin, "date"): `#!/bin/sh
 if [ -n "${FAKE_LATE:-}" ] && [ "$*" = +%s ] && [ -e ` + joined + ` ]; then echo $(($(/bin/date +%s) + 800)); else exec /bin/date "$@"; fi
 `,
@@ -137,12 +140,12 @@ case "$1" in
   [ -z "${FAKE_CRICTL_RC:-}" ] || exit "$FAKE_CRICTL_RC"
   c='{"id": "c1", "labels": {"io.kubernetes.pod.uid": "u1"}}'
   if [ -n "${FAKE_NEW_POD:-}" ] && [ "$(grep -c "crictl ps -a -o json" ` + calls + `)" -ge 2 ]; then c="$c"', {"id": "c2", "labels": {"io.kubernetes.pod.uid": "u2"}}'; fi
-  [ "${FAKE_FOLLOW:-}" != two ] || c="$c"', {"id": "c3", "labels": {"io.kubernetes.pod.uid": "u1"}}'
+  case ${FAKE_FOLLOW:-} in two | drop-c3 | late-c1) c="$c"', {"id": "c3", "labels": {"io.kubernetes.pod.uid": "u1"}}' ;; esac
   if [ "$h" = "dravoip@${FAKE_CRICTL_EMPTY:-}" ]; then echo '{"containers": []}'; else echo "{\"containers\": [$c]}"; fi ;;
 *"crictl ps -a -q"*) [ -z "${FAKE_CRICTL_RC:-}" ] || exit "$FAKE_CRICTL_RC"; [ "$h" = "dravoip@${FAKE_CRICTL_EMPTY:-}" ] || echo c1 ;;
 *"crictl logs -f"*)
   id=${1##* }
-  echo "following $id $$" >>` + calls + `
+  echo "following $id $$ $PPID" >>` + calls + `
   case ${FAKE_FOLLOW:-}:$id in
   hang:*)
     until [ -s ` + driver + ` ]; do /bin/sleep 0.1; done
@@ -150,12 +153,13 @@ case "$1" in
     exec /bin/sleep 300 ;;
   two:c1) printf 'dravoip-event {"seq":1,"process":"c1",' && /bin/sleep 1 && printf '"kind":"cas"}\n' ;;
   two:c3) /bin/sleep 0.5 && printf 'dravoip-event {"seq":1,"process":"c3","kind":"cas"}\n' ;;
+  late-c1:c1) /bin/sleep 1.5 ;;
   esac
   printf 'log of %s\nE1223 reflector.go: Unauthorized\n' "$id"
   [ "${FAKE_FOLLOW:-}" != removed ] || echo 'dravoip-event {"seq":2,"process":"c1","kind":"stop"}'
   /bin/sleep 0.2
   echo "followed $id" >>` + calls + `
-  case ${FAKE_FOLLOW:-} in drop) exit 255 ;; timeout) exit 124 ;; gone | removed) exit 1 ;; esac ;;
+  case ${FAKE_FOLLOW:-}:$id in drop:* | drop-c3:c3 | late-c1:c1) exit 255 ;; timeout:*) exit 124 ;; gone:* | removed:*) exit 1 ;; esac ;;
 *"crictl logs"*) echo "log of ${1##* }" ;;
 esac
 `,
@@ -542,13 +546,16 @@ func TestD13LabNewOldPod(t *testing.T) {
 
 // d13lab.sh goes on to the fence after a follow of the old machine's
 // logs ends 0 or 124, or with dra-voip-node's stop event in the log, and
-// fails otherwise.
+// fails otherwise, also when only the second follow fails. Its exit trap
+// then stops no follow that has ended.
 func TestD13LabFollowDrop(t *testing.T) {
 	for _, tc := range []struct {
 		follow string
 		fenced bool
 	}{
 		{follow: "drop"},
+		{follow: "drop-c3"},
+		{follow: "late-c1"},
 		{follow: "gone"},
 		{follow: "removed", fenced: true},
 		{follow: "timeout", fenced: true},
@@ -557,6 +564,11 @@ func TestD13LabFollowDrop(t *testing.T) {
 			_, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted", "FAKE_FOLLOW="+tc.follow)
 			if (err == nil) != tc.fenced || strings.Contains(calls, "g0run fence") != tc.fenced {
 				t.Errorf("d13lab.sh with FAKE_FOLLOW=%s: error %v, calls\n%s\nwant g0run fence called and no error %t", tc.follow, err, calls, tc.fenced)
+			}
+			for _, m := range regexp.MustCompile(`following (c\d) \d+ (\d+)`).FindAllStringSubmatch(calls, -1) {
+				if strings.Contains(calls, "pgrep -P "+m[2]+"\n") {
+					t.Errorf("d13lab.sh with FAKE_FOLLOW=%s: pgrep -P %s after the follow of %s ended, calls\n%s\nwant no signal to a follow that ended", tc.follow, m[2], m[1], calls)
+				}
 			}
 		})
 	}
