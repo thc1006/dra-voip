@@ -18,9 +18,10 @@ limitations under the License.
 // by scripted UAs.
 //
 // kind places one variant's two UAs on the kind path cluster's network:
-// ua-b, the callee, with script -b, then ua-a with script -a, each running
-// the sipua binary -sipua in G0a's pjsua container. A script's invite
-// step calls ua-b at its address on NAME, whatever the script names. A
+// the callee -b-ua with script -b, then the caller -a-ua with script -a,
+// two of ua-a to ua-f, ua-b and ua-a unless set, each running the sipua
+// binary -sipua in G0a's pjsua container. A script's invite step calls
+// the callee at its address on NAME, whatever the script names. A
 // UA without a script only answers. OUT gets each UA's in and out
 // directories and triggers, which the UAs see as /triggers: the driver
 // creates there the files the scripts wait for. It stops a UA still
@@ -37,7 +38,7 @@ limitations under the License.
 //
 // Usage:
 //
-//	sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-limit 3m]
+//	sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-limit 3m]
 //	sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
 package main
 
@@ -58,7 +59,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/containers"
 )
 
-const usage = `usage: sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-limit 3m]
+const usage = `usage: sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-limit 3m]
        sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...`
 
 func main() {
@@ -85,9 +86,11 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	out := fs.String("out", "", "")
 	a := fs.String("a", "", "")
 	b := fs.String("b", "", "")
+	caller := fs.String("a-ua", "ua-a", "")
+	callee := fs.String("b-ua", "ua-b", "")
 	limit := fs.Duration("limit", 3*time.Minute, "")
 	err := fs.Parse(args[1:])
-	if err != nil || fs.NArg() > 0 || *network == "" || *sipua == "" || *out == "" || *limit <= 0 {
+	if err != nil || fs.NArg() > 0 || *network == "" || *sipua == "" || *out == "" || *caller == *callee || *limit <= 0 {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
@@ -97,11 +100,11 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	t, err := g2.CallTopology(*network, p, k, 2)
+	t, err := g2.CallTopology(*network, p, k, 6)
 	dir, derr := filepath.Abs(*out)
 	rt, rerr := containers.New()
 	if err == nil && derr == nil && rerr == nil {
-		err = kind(ctx, rt, t, dir, *sipua, map[string]string{"ua-a": *a, "ua-b": *b}, *limit)
+		err = kind(ctx, rt, t, dir, *sipua, *caller, *callee, map[string]string{*caller: *a, *callee: *b}, *limit)
 	}
 	if err := errors.Join(err, derr, rerr); err != nil {
 		_, _ = fmt.Fprintf(stderr, "sipcase: %v\n", err)
