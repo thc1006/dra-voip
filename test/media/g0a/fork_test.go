@@ -134,6 +134,7 @@ func TestForkBranchDeleted(t *testing.T) {
 	without := func(cookie string) []capture.UDP {
 		return slices.DeleteFunc(forkNG(), func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte(cookie+" ")) })
 	}
+	ua := netip.MustParseAddrPort("10.77.10.21:34567")
 	for _, tc := range []struct {
 		name string
 		ngs  []capture.UDP
@@ -141,6 +142,10 @@ func TestForkBranchDeleted(t *testing.T) {
 	}{
 		{"no branch delete", without("b1"), "no delete of via-branch z9d that relay-1 replied ok to"},
 		{"branch delete failed", set("b1", true, "d6:result5:errore"), "no delete of via-branch z9d"},
+		{"branch delete from a UA", append(without("b1"), ng(ua, ngRelay1, "b1", forkCmd("delete", "z9d")), ng(ngRelay1, ngKam, "b1", ngOK)),
+			"no delete of via-branch z9d"},
+		{"branch delete ok to a UA", append(without("b1"), ng(ngKam, ngRelay1, "b1", forkCmd("delete", "z9d")), ng(ngRelay1, ua, "b1", ngOK)),
+			"no delete of via-branch z9d"},
 		{"answered branch deleted", set("b1", false, forkCmd("delete", "z9b")), "no delete of via-branch z9d"},
 		{"one offer", without("o2"), `via-branches ["z9b"], want two`},
 		{"one via-branch", set("o2", false, forkCmd("offer", "z9b")), `via-branches ["z9b"], want two`},
