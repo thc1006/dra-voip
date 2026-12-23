@@ -30,6 +30,8 @@ import (
 	"github.com/thc1006/dra-voip/internal/controller"
 	"github.com/thc1006/dra-voip/internal/executor"
 	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/internal/metrics"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 )
 
 // clients are what the executor uses of the cluster: watch watches the
@@ -46,7 +48,7 @@ type clients struct {
 }
 
 // newClient connects to the cluster; a seam for tests.
-var newClient = func(kubeconfig string) (*clients, error) {
+var newClient = func(kubeconfig string, log *slog.Logger) (*clients, error) {
 	ns, name := os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME")
 	if ns == "" || name == "" {
 		return nil, errors.New("POD_NAMESPACE and POD_NAME must name the executor's Pod")
@@ -55,6 +57,9 @@ var newClient = func(kubeconfig string) (*clients, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The clock that writes the witnesses of source kamailio.
+	clock := &kube.Clock{Margin: reconcile.ClockMargin, Set: metrics.ExecutorClockOffsetSeconds.Set, Log: log}
+	clock.Watch(cfg)
 	// voip-controller's limits: at 5 QPS a reopen after a Kamailio
 	// restart waits for the Get and the status write of each set.
 	cfg.QPS, cfg.Burst = 50, 100
@@ -96,7 +101,7 @@ var openExecutor = executor.Open
 
 // runExecutor runs the executor of c until ctx ends.
 func runExecutor(ctx context.Context, c config, log *slog.Logger) error {
-	cl, err := newClient(c.kubeconfig)
+	cl, err := newClient(c.kubeconfig, log)
 	if err != nil {
 		return err
 	}

@@ -86,7 +86,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		mctx, cancel := context.WithCancel(ctx)
 		var served sync.WaitGroup
 		served.Go(func() {
-			if err := metrics.Serve(mctx, l, metrics.NewRegistry()); err != nil {
+			if err := metrics.Serve(mctx, l, metrics.NewRegistry(metrics.Executor()...)); err != nil {
 				warn(fmt.Errorf("metrics not served: %w", err))
 			}
 		})
