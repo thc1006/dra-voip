@@ -127,7 +127,9 @@ func D14Precondition(m Reverted) g1.Observation {
 // just before it ends, and until the first Quarantined block-state, no
 // Prepare gives a CDI ID and no AuthorizeStart is granted. In
 // memory-after-cas the paused Prepare's CAS took effect before the
-// snapshot, so its first result may carry one.
+// snapshot, so its first result may carry one. In memory-after-base-read
+// it sends its CAS on the old base after the snapshot: no Grant CAS may
+// take effect then, and the run is void without a refused one.
 func NoNewGrant(m Reverted) g1.Observation {
 	var voids, fails []string
 	from := -1
@@ -137,6 +139,26 @@ func NoNewGrant(m Reverted) g1.Observation {
 	}
 	if from < 0 {
 		voids = append(voids, "the record at the end does not hold the last event before the snapshot")
+	}
+	if m.Variant == "memory-after-base-read" {
+		refused := false
+		for _, e := range m.Record[from+1:] {
+			var d struct {
+				Kind string
+				OK   bool
+			}
+			if e.Kind != "cas" || json.Unmarshal(e.Data, &d) != nil || d.Kind != "Grant" {
+				continue
+			}
+			if d.OK {
+				fails = append(fails, fmt.Sprintf("a Grant CAS took effect in event %d", e.Seq))
+			}
+			refused = refused || !d.OK
+		}
+		// A Prepare that resumes too late abandons its intent and sends no CAS.
+		if !refused {
+			voids = append(voids, "no Grant CAS was refused after the snapshot")
+		}
 	}
 	resumed := m.Variant == "memory-after-cas"
 	for _, e := range m.Record[from+1:] {
