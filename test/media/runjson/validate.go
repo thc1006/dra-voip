@@ -1274,6 +1274,21 @@ var executorRef = regexp.MustCompile(`^(localhost(:[0-9]+)?|ghcr\.io/thc1006)/dr
 // G2Guards are g2.cfg's guards, which log a line each time they refuse.
 var G2Guards = []string{"G2-EVIDENCE-SOURCE", "G2-SHARED-ADDRESS", "G2-UNLISTED-DESTINATION"}
 
+// GuardLines counts, in log, Kamailio's log of a path run, the lines of
+// each of g2.cfg's guards and its G2-FORBIDDEN lines, one per 403 reply.
+// A log without G2-READY, as g2path.sh keeps when kubectl logs fails,
+// cannot be counted.
+func GuardLines(log string) (map[string]int64, int64, error) {
+	if !strings.Contains(log, "<script>: G2-READY") {
+		return nil, 0, errors.New("kamailio-kamailio.log has no G2-READY line, so its guard lines cannot be counted")
+	}
+	lines := map[string]int64{}
+	for _, k := range G2Guards {
+		lines[k] = int64(strings.Count(log, "<script>: "+k))
+	}
+	return lines, int64(strings.Count(log, "<script>: G2-FORBIDDEN")), nil
+}
+
 // g2 checks the G2 record, which a run of g2.cfg that path judge -formal
 // judged must have.
 func (c *checker) g2(r *Run) {

@@ -89,7 +89,7 @@ func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
 	log, logErr := os.ReadFile(filepath.Join(dir, "summary", "kamailio-kamailio.log"))
 	if logErr == nil {
 		var n403 int64
-		if g.GuardLines, n403, logErr = guardLines(string(log)); logErr == nil {
+		if g.GuardLines, n403, logErr = runjson.GuardLines(string(log)); logErr == nil {
 			g.Replies403 = &n403
 		}
 	}

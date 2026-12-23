@@ -21,26 +21,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
-
-// guardLines counts, in log, Kamailio's log of a path run, the lines of
-// each of g2.cfg's guards and its G2-FORBIDDEN lines, one per 403 reply.
-// A log without G2-READY, as g2path.sh keeps when kubectl logs fails,
-// cannot be counted.
-func guardLines(log string) (map[string]int64, int64, error) {
-	if !strings.Contains(log, "<script>: G2-READY") {
-		return nil, 0, errors.New("kamailio-kamailio.log has no G2-READY line, so its guard lines cannot be counted")
-	}
-	lines := map[string]int64{}
-	for _, k := range runjson.G2Guards {
-		lines[k] = int64(strings.Count(log, "<script>: "+k))
-	}
-	return lines, int64(strings.Count(log, "<script>: G2-FORBIDDEN")), nil
-}
 
 // Guards returns an error unless lines, the lines of each of g2.cfg's
 // guards, and forbidden, its 403 replies, are none: a guard refuses only
@@ -73,7 +57,7 @@ func judgeGuards(j *runjson.Judgment, dir, call string) ([]runjson.File, error) 
 		return nil, err
 	}
 	j.Evidence = []runjson.ID{f.ID}
-	if lines, forbidden, err := guardLines(string(b)); err != nil {
+	if lines, forbidden, err := runjson.GuardLines(string(b)); err != nil {
 		j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-kamailio-guards", err)}
 	} else if err := Guards(lines, forbidden); err != nil {
 		j.Result, j.Reasons = "fail", []runjson.Reason{reason("content/path-kamailio-guards", err)}
