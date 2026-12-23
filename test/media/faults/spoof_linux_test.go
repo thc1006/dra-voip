@@ -61,6 +61,7 @@ func holdsBehindAntiSpoofing(t *testing.T) {
 		run("ip", "link", "set", "p-"+vm, "up")
 	}
 	run("ip", "link", "set", "br0", "up")
+	forwarding(t, "lm-cp", "lm-ua-1", "lm-ua-2")
 	table := filepath.Join(t.TempDir(), "table.nft")
 	cfg := lab.TableConfig{
 		UATaps:   []lab.Tap{{Name: "lm-ua-1", IPs: []netip.Addr{netip.MustParseAddr("10.77.0.21")}}, {Name: "lm-ua-2", IPs: []netip.Addr{ua}}},

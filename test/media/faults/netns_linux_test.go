@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -97,10 +98,29 @@ func labBridge(t *testing.T) (cpLink, uaLink link) {
 		sh(t, "ip", "link", "set", "p-"+vm, "up")
 	}
 	sh(t, "ip", "link", "set", "br0", "up")
+	forwarding(t, "lm-cp", "lm-ua-2")
 	sh(t, "nft", "add table bridge dravoip_lab")
 	sh(t, "nft", "add chain bridge dravoip_lab pre { type filter hook prerouting priority 0; policy accept; }")
 	sh(t, "nft", "add chain bridge dravoip_lab post { type filter hook postrouting priority 0; policy accept; }")
 	return linkSocket(t, "p-cp"), linkSocket(t, "p-ua-2")
+}
+
+// forwarding waits until br0 forwards on each port. The kernel enables a
+// port once its link watch work has seen the carrier, which can run after
+// "ip link set up" returns; until then the bridge drops the port's frames.
+func forwarding(t *testing.T, ports ...string) {
+	t.Helper()
+	tick, deadline := time.NewTicker(10*time.Millisecond), time.After(10*time.Second)
+	defer tick.Stop()
+	for _, p := range ports {
+		for !strings.Contains(sh(t, "ip", "-d", "link", "show", "dev", p), "bridge_slave state forwarding ") {
+			select {
+			case <-deadline:
+				t.Fatalf("bridge port %s does not forward after 10 s", p)
+			case <-tick.C:
+			}
+		}
+	}
 }
 
 // counted returns the count and handle of rule id in a listing of the
