@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -184,5 +185,68 @@ func TestKeptImage(t *testing.T) {
 	}
 	if r := fmt.Sprint(obs[0].Reasons); strings.Contains(r, "the relay Pod ran") {
 		t.Errorf("gatefault-image compared another image than the install container's: %s", r)
+	}
+}
+
+// A kind run of M16 that passed, in testdata/m16: every observation
+// holds but gatefault-image, which the test binary voids. With R's
+// BlockQuarantine on another node, or R's block cleaned instead of
+// quarantined in the node's events, m16-quarantined fails. Without one
+// of the files M16 reads, or with an event in node.log that is not JSON,
+// it returns an error.
+func TestM16KindRun(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, old, new, quarantined string
+	}{
+		{"passed", "", "", "", "m16-quarantined holds"},
+		{"quarantined on another node", "quarantines.json", `"node": "dravoip-g1-g2-gatefault-worker"`, `"node": "dravoip-g1-g2-gatefault-worker2"`, "m16-quarantined fail"},
+		{"cleaned", "node.log", `"from":"Serving","to":"Quarantined"`, `"from":"Serving","to":"Cleaning"`, "m16-quarantined fail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := kindRun(t, "m16")
+			if tc.file != "" {
+				name := filepath.Join(dir, tc.file)
+				b, err := os.ReadFile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(b), tc.old) {
+					t.Fatalf("%s has no %s", tc.file, tc.old)
+				}
+				if err := os.WriteFile(name, []byte(strings.Replace(string(b), tc.old, tc.new, 1)), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			obs, err := M16(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"gatefault-precondition holds", "m16-gate-ends holds", "m16-journal holds", tc.quarantined, "gatefault-image void", "gatefault-leak holds"}
+			if got := kinds(obs); !slices.Equal(got, want) {
+				t.Errorf("observations %q, want %q", got, want)
+			}
+		})
+	}
+	for _, f := range []string{"fault-hits.log", "x-call-id", "ng.journal", "relay-pod.json", "r-block", "node.log", "quarantines.json", "slices-watch.json", "claims-watch.json",
+		"leaked-faults"} {
+		dir := kindRun(t, "m16")
+		if err := os.Remove(filepath.Join(dir, f)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := M16(dir); err == nil {
+			t.Errorf("M16 without %s: no error", f)
+		}
+	}
+	dir := kindRun(t, "m16")
+	name := filepath.Join(dir, "node.log")
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, append(b, "dravoip-event {\"seq\":\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := M16(dir); err == nil {
+		t.Error("M16 with an event in node.log that is not JSON: no error")
 	}
 }
