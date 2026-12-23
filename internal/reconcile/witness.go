@@ -303,9 +303,9 @@ func witnessFresh(w v1alpha1.Witness, date time.Time) error {
 	case err != nil:
 		return fmt.Errorf("%w: witness readTime: %w", ErrRetry, err)
 	case read.After(upper):
-		return fmt.Errorf("%w: witness read at %v, after the base read at %v", ErrRetry, read, date)
+		return fmt.Errorf("%w: witness read at %v, %v after the base read at %v", ErrRetry, read, read.Sub(date), date)
 	case upper.Sub(read) > WitnessAge:
-		return fmt.Errorf("%w: witness read at %v is stale at %v", ErrRetry, read, date)
+		return fmt.Errorf("%w: witness read at %v is stale at %v, the end of the Date's second, %v after it", ErrRetry, read, upper, upper.Sub(read))
 	}
 	return nil
 }

@@ -386,6 +386,14 @@ func TestWitnessStaleAfter5s(t *testing.T) {
 			t.Errorf("witness read %v before Date: %v, want ok %v", c.read, err, c.ok)
 		}
 	}
+	// The error says how far apart the two clocks' times are.
+	for read, want := range map[time.Duration]string{10 * time.Second: ", the end of the Date's second, 11s after it", -3 * time.Second: ", 3s after the base read"} {
+		r, _, a := withAPI()
+		a.readTime = date.Add(-read)
+		if _, _, err := r.toBase(t.Context(), Grant, Body{Block: "b"}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("witness read %v before Date: %v, want %q", read, err, want)
+		}
+	}
 	// A transfer's initialization has no witness to be stale.
 	r, l, a := withAPI()
 	l.rec = fakeRecord{}
