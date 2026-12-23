@@ -73,9 +73,12 @@ tainted() {
     .name == $d and (.taints // []) != [])'
 }
 watcher=() snapshot=
+armed=
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
   if ((${#watcher[@]})); then kill "${watcher[@]}" 2>/dev/null || true; fi
+  # Without the release file a paused Prepare never goes on.
+  if [[ -n $armed ]]; then on "$a" "sudo touch $release; sudo rm -f /var/lib/dra-voip/faults.json" || true; fi
   if [[ -n $snapshot ]]; then worker worker-snapshot-delete >"$out/snapshot-delete.json" || true; fi
 }
 trap finish EXIT
@@ -84,6 +87,7 @@ echo "$variant" >"$out/variant"
 log "the snapshot"
 if [[ $variant != disk ]]; then
   jq -n --arg p "$point" --arg f "$release" '[{point: $p, action: "pause", count: 1, file: $f}]' >"$out/faults.json"
+  armed=1
   on "$a" 'sudo tee /var/lib/dra-voip/faults.json >/dev/null' <"$out/faults.json"
   relay relay-1
   wait_for 120 'hits | grep -qx "$point pause"'
