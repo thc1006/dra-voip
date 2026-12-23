@@ -282,6 +282,10 @@ func (c *cluster) joinAs(ctx context.Context, vm lab.VM, node string) error {
 	if err = errors.Join(err, derr, rerr, os.RemoveAll(filepath.Join(c.dir, "kubeadm"))); err != nil {
 		return err
 	}
+	// kubeadm join can return before kubelet has registered the Node.
+	if _, err = c.kubectl(ctx, "wait", "--for=create", "node/"+node, "--timeout=600s"); err != nil {
+		return err
+	}
 	_, err = c.kubectl(ctx, "wait", "--for=condition=Ready", "node/"+node, "--timeout=600s")
 	return err
 }
