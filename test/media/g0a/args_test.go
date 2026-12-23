@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -88,15 +89,20 @@ func TestForkArgs(t *testing.T) {
 
 func TestForkArgsRefuses(t *testing.T) {
 	sameTone := topology.G0a()
-	sameTone.UAs[slices.IndexFunc(sameTone.UAs, func(u topology.UA) bool { return u.Name == "ua-d" })].Tone = 1
+	d := slices.IndexFunc(sameTone.UAs, func(u topology.UA) bool { return u.Name == "ua-d" })
+	sameTone.UAs[d].Tone = 1
+	noTone, lowTone := topology.G0a(), topology.G0a()
+	noTone.UAs[d].Tone, lowTone.UAs[d].Tone = len(tone.Frequencies), -1
 	for name, tc := range map[string]struct {
 		g  topology.Topology
 		to string
 	}{
-		"caller":      {topology.G0a(), "ua-a"},
-		"callee":      {topology.G0a(), "ua-b"},
-		"unknown":     {topology.G0a(), "ua-x"},
-		"callee tone": {sameTone, "ua-d"},
+		"caller":          {topology.G0a(), "ua-a"},
+		"callee":          {topology.G0a(), "ua-b"},
+		"unknown":         {topology.G0a(), "ua-x"},
+		"callee tone":     {sameTone, "ua-d"},
+		"tone past table": {noTone, "ua-d"},
+		"negative tone":   {lowTone, "ua-d"},
 	} {
 		if _, _, err := ForkArgs(tc.g, m01, Fork{To: tc.to}); err == nil {
 			t.Errorf("%s: ForkArgs accepted a fork to %s", name, tc.to)
