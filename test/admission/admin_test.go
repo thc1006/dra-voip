@@ -20,6 +20,13 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+
+	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/internal/plan"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // binding binds the ClusterRole dra-voip-admin to subject, cluster-wide or,
@@ -90,4 +97,40 @@ func TestRestrictedAdmin(t *testing.T) {
 	obj = getObject(t, ops, path)
 	obj["spec"].(map[string]any)["recovery"] = map[string]any{"term": 1, "nonce": "n-1"}
 	allowed(t, ops, http.MethodPut, path, obj)
+}
+
+// dra-voip-plan reenroll works for adminGroup with both dra-voip-admin roles
+// bound: it reads the node's report in namespace default.
+func TestRestrictedAdminReenroll(t *testing.T) {
+	e := startEnv(t)
+	install(t, e, "--set", "adminGroup=ops")
+	mustCreate(t, e.Admin(), binding("Group", "ops", ""))
+	events := binding("Group", "ops", "default")
+	events["roleRef"].(map[string]any)["kind"] = "Role"
+	mustCreate(t, e.Admin(), events)
+	ops := e.As("oncall", []string{"ops"}, nil)
+	untilAuthorized(t, ops, collection("v1", "Event", "default"))
+
+	const uuid = "4c4c4544-0000-1000-8000-000000000001" // owner()'s machine
+	mustCreate(t, e.Admin(), map[string]any{"apiVersion": "v1", "kind": "Node", "metadata": map[string]any{"name": "worker-a"},
+		"status": map[string]any{"nodeInfo": map[string]any{"systemUUID": uuid}}})
+	mustCreate(t, ops, endpointOwnership("worker-a"))
+	mustCreate(t, nodeAs(e, "worker-a"), map[string]any{"apiVersion": "v1", "kind": "Event",
+		"metadata":       map[string]any{"name": "worker-a.reenroll", "namespace": "default"},
+		"involvedObject": map[string]any{"kind": "Node", "name": "worker-a"}, "source": map[string]any{"component": "dra-voip-node"},
+		"reason": endpoint.ReenrollReason, "message": endpoint.ReenrollReport("demo.192.0.2.10", uuid, 2)})
+
+	cfg := &rest.Config{Host: e.url, Transport: e.admin.Transport, Impersonate: rest.ImpersonationConfig{UserName: "oncall", Groups: []string{"ops"}}}
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eos, err := kube.NewEO(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := plan.ReenrollOptions{Realm: "demo", LocalIP: "192.0.2.10", Node: "worker-a", MachineUUID: uuid, Incarnation: 2}
+	if a, err := plan.Reenroll(t.Context(), plan.NewClient(kc, eos, nil), o); err != nil || !a.Appended {
+		t.Fatalf("Reenroll: %+v, %v; want the owner appended", a, err)
+	}
 }

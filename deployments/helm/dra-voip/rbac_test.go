@@ -167,8 +167,8 @@ func TestRBACExact(t *testing.T) {
 	}
 }
 
-// TestAdminRole compares the administrator's role with the design's table
-// and checks that the chart binds it to no one.
+// TestAdminRole compares the administrator's roles with the design's table
+// and checks that the chart binds them to no one.
 func TestAdminRole(t *testing.T) {
 	objs := mustRender(t, "--set", "managedNamespaces={relay-a}")
 	var r rbacv1.ClusterRole
@@ -188,6 +188,18 @@ func TestAdminRole(t *testing.T) {
 		"apps/daemonsets list", "resource.k8s.io/resourceclaims list")
 	if !slices.Equal(got, want) {
 		t.Errorf("dra-voip-admin grants\n got %q\nwant %q", got, want)
+	}
+	// reenroll reads the Events about Nodes, which are in default.
+	var events rbacv1.Role
+	if ns := get(t, objs, "Role", "dra-voip-admin", &events); ns != "default" {
+		t.Errorf("Role dra-voip-admin in %q, want default", ns)
+	}
+	got = nil
+	for _, rule := range events.Rules {
+		got = append(got, expand(rule)...)
+	}
+	if want := perms("core/events list"); !slices.Equal(got, want) {
+		t.Errorf("Role dra-voip-admin grants %q, want %q", got, want)
 	}
 	for _, o := range objs {
 		if o.kind != "ClusterRoleBinding" && o.kind != "RoleBinding" {
