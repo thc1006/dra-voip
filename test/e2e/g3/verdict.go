@@ -17,8 +17,11 @@ limitations under the License.
 package g3
 
 import (
+	"path/filepath"
+
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 )
 
 // Judges judge a G3 case, by its ID, from the files its run left in a
@@ -36,14 +39,26 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"F06":     g2.F06,
 	"K05":     g2.K05,
 	"K06":     g2.K06,
-	"M17":     g2.M17,
+	"M16":     gatefault.M16,
+	"M17":     M17,
 	"M18":     g2.M18,
 	"NG03":    g2.NG03,
 	"NG04":    g2.NG04,
+	"NG05":    gatefault.NG05,
 	"NG06":    g2.NG06,
 	"NG07":    g2.NG07,
 	"NG08":    g2.NG08,
+	"NG10":    gatefault.M16,
 	"T01":     T01,
 	"UPGRADE": JudgeUpgrade,
 	"X03":     X03,
+}
+
+// M17 judges a run of M17's replaced variant as the gate fault cases do,
+// and of its other variants as L5's.
+func M17(dir string) ([]g1.Observation, error) {
+	if filepath.Base(dir) == "replaced" {
+		return gatefault.M17(dir)
+	}
+	return g2.M17(dir)
 }
