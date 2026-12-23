@@ -81,6 +81,7 @@ cat >/dev/null
 `, filepath.Join(state, "bin", "current", "labctl"): `#!/bin/sh
 echo "labctl $*" >>` + calls + `
 [ "$1" = worker-revert ] && [ -n "${FAKE_REVERT_FAIL:-}" ] && exit 1
+[ "$1" = worker-snapshot ] && [ -n "${FAKE_SNAPSHOT_FAIL:-}" ] && exit 1
 [ "$1" = worker-snapshot-delete ] || echo $(($(cat ` + boot + ` 2>/dev/null || echo 0) + 1)) >` + boot + `
 echo '{"vm": "worker-a", "name": "d14", "op": "x"}'
 `})
@@ -192,6 +193,17 @@ func TestD14LabDeletesSnapshot(t *testing.T) {
 	_, calls, err := runD14Lab(t, "D14_VARIANT=disk", "FAKE_REVERT_FAIL=1")
 	if err == nil || !strings.Contains(calls, "labctl worker-snapshot-delete") {
 		t.Errorf("d14lab.sh with a failed revert: error %v, calls\n%s\nwant an error and the snapshot deleted", err, calls)
+	}
+}
+
+// A run that stops after faults.json was written releases the paused
+// Prepare and removes the file.
+func TestD14LabDisarms(t *testing.T) {
+	_, calls, err := runD14Lab(t, "D14_VARIANT=memory-after-witness", "FAKE_SNAPSHOT_FAIL=1")
+	want := []string{"ssh sudo tee /var/lib/dra-voip/faults.json", "-lock-fd 3 -memory",
+		"ssh sudo touch /var/lib/dra-voip/d14-release; sudo rm -f /var/lib/dra-voip/faults.json"}
+	if err == nil || !labfake.InOrder(calls, want) {
+		t.Errorf("d14lab.sh with a failed memory snapshot: error %v, calls\n%s\nwant an error and %q in order", err, calls, want)
 	}
 }
 
