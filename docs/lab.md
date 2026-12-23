@@ -169,7 +169,7 @@ them in its `build.json` and `images.json`.
 | flannel | v0.28.11 |
 | Kamailio | `ghcr.io/kamailio/kamailio-ci:6.1.6` |
 | RTPengine | mr26.0.1.30 |
-| pjsua | 2.18-9-g1ddb4e0f |
+| pjsua | 2.18-35-g24abb067 |
 
 Each VM installs them on its first boot with
 [hack/lab/vm/install.sh](../hack/lab/vm/install.sh), which cloud-init runs.
@@ -213,8 +213,8 @@ in, was read without error by labctl's `ReadImages`.
 ```
 hack/build-images.sh rtpengine pjsua
 podman save --format docker-archive -o rtpengine.tar localhost/dra-voip/rtpengine:mr26.0.1.30
-podman save --format docker-archive -o pjsua.tar localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f
-podman image inspect --format '{{.Id}}' localhost/dra-voip/rtpengine:mr26.0.1.30 localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f
+podman save --format docker-archive -o pjsua.tar localhost/dra-voip/pjsua:2.18-35-g24abb067
+podman image inspect --format '{{.Id}}' localhost/dra-voip/rtpengine:mr26.0.1.30 localhost/dra-voip/pjsua:2.18-35-g24abb067
 sha256sum rtpengine.tar pjsua.tar
 git rev-parse HEAD
 ```
@@ -229,7 +229,7 @@ Write them into `images.json`, each image ID with `sha256:` before it:
     {"name": "rtpengine", "ref": "localhost/dra-voip/rtpengine:mr26.0.1.30", "kind": "archive",
      "configDigest": "sha256:<rtpengine image ID>", "archive": "rtpengine.tar",
      "archiveSHA256": "<rtpengine.tar SHA-256>", "target": "worker"},
-    {"name": "pjsua", "ref": "localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f", "kind": "archive",
+    {"name": "pjsua", "ref": "localhost/dra-voip/pjsua:2.18-35-g24abb067", "kind": "archive",
      "configDigest": "sha256:<pjsua image ID>", "archive": "pjsua.tar",
      "archiveSHA256": "<pjsua.tar SHA-256>", "target": "ua"}
   ]
