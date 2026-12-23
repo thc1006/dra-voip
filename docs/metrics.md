@@ -48,6 +48,13 @@ spec:
           protocol: TCP
 ```
 
+voip-controller also answers GET `/readyz` and `/livez` on its Pod's IP,
+port 8081, for the kubelet's probes. The chart always serves them, so
+`controller.metricsPort` cannot be 8081. They are plain HTTP without
+authentication too. The example above admits only the metrics port, so it
+keeps 8081 closed to other Pods, while the kubelet on the Pod's node still
+reaches it.
+
 dra-voip-node uses `hostNetwork: true`, and NetworkPolicy usually does not
 cover such Pods: most network plugins treat their traffic as traffic of the
 node's IP

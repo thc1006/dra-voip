@@ -155,8 +155,9 @@ func TestControllerDeployment(t *testing.T) {
 		t.Fatalf("%d containers and %d init containers, want one container", len(p.Containers), len(p.InitContainers))
 	}
 	c := p.Containers[0]
-	if c.Image != controllerImage || !slices.Equal(c.Args, []string{"--witness-source=none"}) {
-		t.Errorf("image %s, args %q, want %s, [--witness-source=none]", c.Image, c.Args, controllerImage)
+	args := []string{"--witness-source=none", "--health-port=8081"}
+	if c.Image != controllerImage || !slices.Equal(c.Args, args) {
+		t.Errorf("image %s, args %q, want %s, %q", c.Image, c.Args, controllerImage, args)
 	}
 	env := map[string]string{}
 	for _, e := range c.Env {
@@ -164,8 +165,25 @@ func TestControllerDeployment(t *testing.T) {
 			env[e.Name] = e.ValueFrom.FieldRef.FieldPath
 		}
 	}
-	if want := map[string]string{"POD_NAME": "metadata.name", "POD_NAMESPACE": "metadata.namespace"}; len(c.Env) != 2 || !maps.Equal(env, want) {
-		t.Errorf("env %+v, want POD_NAME and POD_NAMESPACE from the downward API", c.Env)
+	want := map[string]string{"POD_NAME": "metadata.name", "POD_NAMESPACE": "metadata.namespace", "POD_IP": "status.podIP"}
+	if len(c.Env) != 3 || !maps.Equal(env, want) {
+		t.Errorf("env %+v, want POD_NAME, POD_NAMESPACE and POD_IP from the downward API", c.Env)
+	}
+	if len(c.Ports) != 1 || c.Ports[0].Name != "health" || c.Ports[0].ContainerPort != 8081 {
+		t.Errorf("ports %+v, want health 8081", c.Ports)
+	}
+	health := func(path string) *corev1.HTTPGetAction {
+		return &corev1.HTTPGetAction{Path: path, Port: intstr.FromString("health")}
+	}
+	if r := c.ReadinessProbe; r == nil || !reflect.DeepEqual(r.HTTPGet, health("/readyz")) || r.PeriodSeconds != 5 {
+		t.Errorf("readinessProbe %+v, want GET /readyz on port health every 5 s", r)
+	}
+	if l := c.LivenessProbe; l == nil || !reflect.DeepEqual(l.HTTPGet, health("/livez")) || l.PeriodSeconds != 10 ||
+		l.TimeoutSeconds != 5 || l.FailureThreshold != 3 {
+		t.Errorf("livenessProbe %+v, want GET /livez on port health every 10 s, 5 s timeout, 3 failures", l)
+	}
+	if c.StartupProbe != nil {
+		t.Errorf("startup probe %+v, want none", c.StartupProbe)
 	}
 	// runAsUser is explicit and not the relays' 10001 in dra-voip-system.
 	s := c.SecurityContext
@@ -219,8 +237,8 @@ func TestControllerRelays(t *testing.T) {
 	for _, set := range []string{"", "relay.demoMedia=true", "relay.protocol=2", "relay.protocol=2,relay.acceptRTPengineVersion=12.5.1.31-1+deb13u1", "relay.startDeadlineSeconds=0", "relay.startDeadlineSeconds=null", "relay.maxStarts=5", "relay.maxStarts=null"} {
 		args := []string{"--set-json", `managedNamespaces=["relay-a","relay-b"]`, "--set", "relay.image=" + relayImage,
 			"--set", "relay.rtpengineImage=" + rtpengineImage, "--set", "relay.protocol=1"}
-		wantArgs := []string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=relay-a,relay-b", "--relay-image=" + relayImage,
-			"--rtpengine-image=" + rtpengineImage}
+		wantArgs := []string{"--witness-source=kamailio", "--control-term=kamailio-0", "--health-port=8081",
+			"--managed-namespaces=relay-a,relay-b", "--relay-image=" + relayImage, "--rtpengine-image=" + rtpengineImage}
 		run := []any{bin, "run"}
 		switch set {
 		case "relay.demoMedia=true":

@@ -39,7 +39,7 @@ func TestMetricsOff(t *testing.T) {
 	get(t, objs, "DaemonSet", "dra-voip-node", &ds)
 	get(t, objs, "Deployment", "voip-controller", &d)
 	for _, c := range []corev1.Container{ds.Spec.Template.Spec.Containers[0], d.Spec.Template.Spec.Containers[0]} {
-		if len(c.Ports) != 0 || slices.ContainsFunc(c.Args, func(a string) bool { return strings.HasPrefix(a, "--metrics-address") }) {
+		if metricsPort(c) != nil || slices.ContainsFunc(c.Args, func(a string) bool { return strings.HasPrefix(a, "--metrics-address") }) {
 			t.Errorf("container %s: ports %+v, args %q; want no metrics listener", c.Name, c.Ports, c.Args)
 		}
 	}
@@ -70,9 +70,8 @@ func TestMetricsOn(t *testing.T) {
 		{name: "dra-voip-node-metrics", container: n, port: 9400, headless: true},
 		{name: "voip-controller-metrics", container: c, port: 8080},
 	} {
-		want := []corev1.ContainerPort{{Name: "metrics", ContainerPort: s.port, Protocol: corev1.ProtocolTCP}}
-		if p := s.container.Ports; len(p) != 1 || p[0].Name != "metrics" || p[0].ContainerPort != s.port {
-			t.Errorf("%s: container ports %+v, want %+v", s.name, p, want)
+		if p := metricsPort(s.container); p == nil || p.ContainerPort != s.port {
+			t.Errorf("%s: container ports %+v, want metrics %d among them", s.name, s.container.Ports, s.port)
 		}
 		var svc corev1.Service
 		if ns := get(t, objs, "Service", s.name, &svc); ns != namespace {
@@ -85,6 +84,14 @@ func TestMetricsOn(t *testing.T) {
 			t.Errorf("%s: spec %+v, want port %d to metrics of %s, headless %t", s.name, svc.Spec, s.port, app, s.headless)
 		}
 	}
+}
+
+// metricsPort returns c's port named metrics, or nil.
+func metricsPort(c corev1.Container) *corev1.ContainerPort {
+	if i := slices.IndexFunc(c.Ports, func(p corev1.ContainerPort) bool { return p.Name == "metrics" }); i >= 0 {
+		return &c.Ports[i]
+	}
+	return nil
 }
 
 // fieldEnv reports whether c has the variable name from the downward API's path.
@@ -100,5 +107,9 @@ func TestMetricsPortChecked(t *testing.T) {
 		if _, err := render(t, "--set-string", v); err == nil || !strings.Contains(err.Error(), "metricsPort must be a port or 0") {
 			t.Errorf("%s: %v, want it refused", v, err)
 		}
+	}
+	// 8081 is voip-controller's health port.
+	if _, err := render(t, "--set", "controller.metricsPort=8081"); err == nil || !strings.Contains(err.Error(), "must not be 8081") {
+		t.Errorf("controller.metricsPort=8081: %v, want it refused", err)
 	}
 }
