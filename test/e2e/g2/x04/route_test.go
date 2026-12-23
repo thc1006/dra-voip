@@ -18,6 +18,7 @@ package x04
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,17 +27,30 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 )
 
 // routeRun writes a run in which each of calls was placed through its
-// relay, its guard held, and relay NAME's journal is journals[NAME].
+// relay, its guard held, Kamailio offered it to its relay's gate, and
+// relay NAME's journal is journals[NAME]. Relays a and c have block b1,
+// relay b block b2.
 func routeRun(t *testing.T, calls []string, journals map[string][]journal.Record) string {
 	t.Helper()
 	dir := t.TempDir()
-	files := map[string]string{"claims.json": `{"a": "ua", "b": "ub", "c": "uc"}`}
+	files := map[string]string{"claims.json": `{"a": "ua", "b": "ub", "c": "uc"}`,
+		"endpointownerships.json": `{"items": [{"spec": {"blocks": [{"name": "b1", "gateIngress": {"bindIP": "10.77.0.11", "port": 2001}},
+			{"name": "b2", "gateIngress": {"bindIP": "10.77.0.11", "port": 2002}}]}}]}`}
+	var epochs strings.Builder
+	for _, r := range []struct{ name, block string }{{"a", "b1"}, {"b", "b2"}, {"c", "b1"}} {
+		fmt.Fprintf(&epochs, `{"type": "ADDED", "object": {"spec": {"block": %q, "claimUID": "u%s", "epoch": "e%[2]s"}}}`+"\n", r.block, r.name)
+	}
+	files["watch-relayepochs.json"] = epochs.String()
+	var offers []capture.UDP
 	for _, c := range calls {
 		files["ua/"+c+"-caller/steps.jsonl"] = `{"id": "invite", "callID": "call-` + c + `"}` + "\n" + `{"id": "bye"}` + "\n"
 		files["guard-"+c+".txt"] = "set1 is not a candidate\nheld\n"
+		offers = append(offers, ngRequest(c, "offer", c))
 	}
 	for f, b := range files {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, f)), 0o755); err != nil {
@@ -49,7 +63,57 @@ func routeRun(t *testing.T, calls []string, journals map[string][]journal.Record
 	for name, records := range journals {
 		writeJournal(t, filepath.Join(dir, "journal-worker-a-u"+name+".ng.journal"), records)
 	}
+	if err := os.Mkdir(filepath.Join(dir, "capture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), offers)
 	return dir
+}
+
+// ngRequest is Kamailio's request cmd for call-CALL to the gate of
+// relay's block, with relay's Claim UID and epoch.
+func ngRequest(call, cmd, relay string) capture.UDP {
+	return ngRequestKeys(call, cmd, relay, relay, relay)
+}
+
+// ngRequestKeys is ngRequest with the gate of relay gate's block, the
+// Claim UID of relay claim and the epoch of relay epoch.
+func ngRequestKeys(call, cmd, gate, claim, epoch string) capture.UDP {
+	port := map[string]uint16{"a": 2001, "b": 2002, "c": 2001}[gate]
+	v := fmt.Sprintf("d7:call-id6:call-%s7:command%d:%s13:dra-claim-uid2:u%s15:dra-relay-epoch2:e%se", call, len(cmd), cmd, claim, epoch)
+	return capture.UDP{At: time.Unix(1, 0), Src: netip.MustParseAddrPort("10.77.0.10:22222"), Dst: netip.AddrPortFrom(netip.MustParseAddr("10.77.0.11"), port),
+		Payload: []byte(strings.Join([]string{cmd, call, gate, claim, epoch}, "-") + " " + v)}
+}
+
+func TestRouteKamailio(t *testing.T) {
+	all := []string{"a", "b", "c"}
+	ab := []capture.UDP{ngRequest("a", "offer", "a"), ngRequest("b", "offer", "b")}
+	for _, tc := range []struct {
+		name, want string
+		bridge     []capture.UDP
+	}{
+		{"a's delete with A's keys", "holds", append(ab, ngRequest("c", "offer", "c"), ngRequest("a", "delete", "a"))},
+		{"b also at block b1", "fail", append(ab, ngRequestKeys("b", "offer", "a", "b", "b"), ngRequest("c", "offer", "c"))},
+		{"c with A's claim", "fail", append(ab, ngRequest("c", "offer", "c"), ngRequestKeys("c", "answer", "c", "a", "c"))},
+		{"c with A's epoch", "fail", append(ab, ngRequest("c", "offer", "c"), ngRequestKeys("c", "answer", "c", "c", "a"))},
+		{"no offer of b", "void", []capture.UDP{ngRequest("a", "offer", "a"), ngRequest("c", "offer", "c")}},
+		{"only a delete of c", "void", append(ab, ngRequest("c", "delete", "c"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := routeRun(t, all, map[string][]journal.Record{"a": own("call-a"), "b": own("call-b"), "c": own("call-c")})
+			pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), tc.bridge)
+			if o, err := Route(dir); err != nil || string(o.Result) != tc.want {
+				t.Errorf("Route() = %+v, %v; want %s", o, err, tc.want)
+			}
+		})
+	}
+	dir := routeRun(t, all, map[string][]journal.Record{"a": own("call-a"), "b": own("call-b"), "c": own("call-c")})
+	if err := os.Remove(filepath.Join(dir, "capture", "bridge.pcap")); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := Route(dir); err != nil || o.Result != "void" || strings.Contains(fmt.Sprint(o.Reasons), dir) {
+		t.Errorf("Route() with no bridge capture = %+v, %v; want void, no reason naming %s", o, err, dir)
+	}
 }
 
 // own is a journal of call alone.
