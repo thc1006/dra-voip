@@ -39,6 +39,7 @@ refused() {
 
 gone() { ! kc get -n voip-ns1 pod relay-m17 -o name >/dev/null 2>&1; }
 
+# No PROC_ROOT: /proc/net/tcp lacks a TCP socket that is only bound, as in mode bound.
 port_free() { node_sh "$node" "ss -Htan state all 'sport = :$port'" >"$out/port-free.txt" && [[ ! -s $out/port-free.txt ]]; }
 
 drv_chart=(--set relay.startDeadlineSeconds=0)

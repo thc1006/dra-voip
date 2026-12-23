@@ -64,7 +64,8 @@ block() {
 # apart, or fewer if /tmp/sharedip-stop appears in the worker. Each scan
 # is a line "scan SECONDS", then one line for each socket of a relay's
 # processes: the relay, protocol, state, local and peer address and the
-# process's name, as ss in the worker shows them.
+# process's name, as ss in the worker shows them. PROC_ROOT keeps ss off
+# sock_diag, which would load kernel modules.
 scans() {
   local args=() r
   for r in "${relays[@]}"; do
@@ -81,7 +82,7 @@ scans() {
     i=0
     while [ $i -lt "$n" ] && [ ! -e /tmp/sharedip-stop ]; do
       echo "scan $(date +%s)"
-      ss -H -n -a -t -u -p | while read -r proto state _ _ local peer users; do
+      PROC_ROOT=/proc ss -H -n -a -t -u -p | while read -r proto state _ _ local peer users; do
         seen=
         for p in $(echo "$users" | grep -o "pid=[0-9]*" | cut -d= -f2 | sort -u); do
           ns=$(readlink "/proc/$p/ns/pid") || continue

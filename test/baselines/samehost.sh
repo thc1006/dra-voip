@@ -41,6 +41,7 @@ mode=${SAMEHOST_MODE:-service}
 
 # sockets WHEN writes OUT_DIR/sockets/NODE-WHEN.txt for each worker: the
 # node's UDP sockets, then those of each KubeVoIP Pod on the node.
+# PROC_ROOT keeps ss off sock_diag, which would load kernel modules.
 sockets() {
   local n pods pod id
   mkdir -p "$out/sockets"
@@ -49,12 +50,12 @@ sockets() {
       -o jsonpath='{range .items[*]}{.metadata.name} {.status.containerStatuses[0].containerID}{"\n"}{end}')
     {
       echo "# node $n"
-      "$runtime" exec "$n" ss -uanpH
+      "$runtime" exec "$n" env PROC_ROOT=/proc ss -uanpH
       while read -r pod id; do
         [[ -n $pod ]] || continue
         echo "# pod $pod"
         # shellcheck disable=SC2016 # expanded in the node
-        "$runtime" exec "$n" sh -c 'nsenter -t "$(crictl inspect -o go-template --template "{{.info.pid}}" "$1")" -n ss -uanpH' sh "${id#containerd://}"
+        "$runtime" exec "$n" sh -c 'nsenter -t "$(crictl inspect -o go-template --template "{{.info.pid}}" "$1")" -n env PROC_ROOT=/proc ss -uanpH' sh "${id#containerd://}"
       done <<<"$pods"
     } >"$out/sockets/$n-$1.txt"
   done

@@ -35,7 +35,7 @@ c=dravoip-g1-samehost
 cat >"$tmp/bin/podman" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_LOG"
-if [[ $3 == ss ]]; then echo "node socket of $2"; else echo "pod socket of ${*: -1}"; fi
+if [[ ${*:3} == "env PROC_ROOT=/proc ss -uanpH" ]]; then echo "node socket of $2"; else echo "pod socket of ${*: -1}"; fi
 EOF
 cat >"$tmp/bin/kubectl" <<EOF
 #!/usr/bin/env bash
@@ -68,7 +68,7 @@ check "sockets lists the node's, then its KubeVoIP Pod's" test "$(cat "$tmp/out/
   "$(printf '%s\n' "# node $c-worker" "node socket of $c-worker" "# pod relay-rtpengine-0-x" "pod socket of c0")"
 check "sockets lists only the node's where no KubeVoIP Pod runs" test "$(cat "$tmp/out/sockets/$c-worker2-before.txt")" == \
   "$(printf '%s\n' "# node $c-worker2" "node socket of $c-worker2")"
-check "sockets reads the Pod's in its container's network namespace" grep -q "^exec $c-worker sh -c .*nsenter .* -n ss -uanpH.* sh c0$" "$tmp/podman.log"
+check "sockets reads the Pod's in its container's network namespace" grep -q "^exec $c-worker sh -c .*nsenter .* -n env PROC_ROOT=/proc ss -uanpH.* sh c0$" "$tmp/podman.log"
 
 rc=0
 env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/podman.log" \
