@@ -553,9 +553,10 @@ func TestG2ForkCallIDReuse(t *testing.T) {
 }
 
 // A forked call of a Call-ID whose earlier forked call's delete is not yet
-// reclaimed goes to another set, and gets a branch delete of its own.
+// reclaimed goes to another set, and gets a branch delete of its own and
+// its 2xx, whichever To tag answers it.
 func TestG2ForkReuseOtherSet(t *testing.T) {
-	for _, tag := range []string{"second"} {
+	for _, tag := range []string{"second", "other"} {
 		t.Run(tag, func(t *testing.T) {
 			id := "fork-reuse-set-" + tag
 			b := newNGBackend(t, false)
