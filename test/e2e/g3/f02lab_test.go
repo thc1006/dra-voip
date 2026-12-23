@@ -160,24 +160,39 @@ exit ${FAKE_G0RUN_RC:-0}
 	return out, string(c), err
 }
 
-// termAtCut returns a BASH_ENV setting under which a lab driver, once
-// g0run waits, sends itself TERM just before it sets cut to g0run's pid.
-func termAtCut(t *testing.T) string {
+// atCommand returns a BASH_ENV setting under which a lab driver, before
+// each command for which the bash test cond holds, waits until g0run
+// waits and then runs act.
+func atCommand(t *testing.T, cond, act string) string {
 	t.Helper()
-	f := filepath.Join(t.TempDir(), "term-at-cut.sh")
-	labfake.WriteFiles(t, map[string]string{f: `term_at_cut() {
-  [[ $BASH_COMMAND == 'cut=$!' ]] || return 0
+	f := filepath.Join(t.TempDir(), "at-command.sh")
+	labfake.WriteFiles(t, map[string]string{f: `at_command() {
+  [[ ` + cond + ` ]] || return 0
   local i
   for i in {1..100}; do
     grep -qx "g0run waits" "$LAB_STATE/calls" && break
     /bin/sleep 0.1
   done
-  kill -TERM $$
+  ` + act + `
 }
 set -o functrace
-trap term_at_cut DEBUG
+trap at_command DEBUG
 `})
 	return "BASH_ENV=" + f
+}
+
+// signalAtCut makes a lab driver send itself sig just before it sets cut
+// to g0run's pid.
+func signalAtCut(t *testing.T, sig string) string {
+	return atCommand(t, `$BASH_COMMAND == 'cut=$!'`, "kill -"+sig+" $$")
+}
+
+// finishInSubshell makes a lab driver, as it starts to wait for worker-a's
+// NotReady inside the cut, run finish in a subshell and then send itself
+// TERM.
+func finishInSubshell(t *testing.T) string {
+	return atCommand(t, `-n ${cut:-} && -z ${subshell_ran:-} && $BASH_COMMAND == 'wait_for 120 '* && $BASHPID == "$$"`,
+		"subshell_ran=1; (finish); kill -TERM $$")
 }
 
 // f02lab.sh freezes kubelet for the control, cuts worker-a with one
@@ -338,13 +353,27 @@ func TestF02LabGroupTerm(t *testing.T) {
 	}
 }
 
-// A TERM that comes after g0run starts and before cut holds its pid still
-// reaches g0run once, from finish.
+// An INT, TERM or HUP that comes after g0run starts and before cut holds
+// its pid still reaches g0run once, from finish.
 func TestF02LabTermBeforeCut(t *testing.T) {
-	_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_WAITS=1", termAtCut(t))
+	for _, sig := range []string{"INT", "TERM", "HUP"} {
+		t.Run(sig, func(t *testing.T) {
+			_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_WAITS=1", signalAtCut(t, sig))
+			want := []string{"g0run got a signal", "g0run exits", "ssh sudo systemctl kill --signal CONT kubelet"}
+			if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
+				t.Errorf("f02lab.sh with %s before cut is set: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", sig, err, n, calls, want)
+			}
+		})
+	}
+}
+
+// finish run by a subshell, as one forked as a signal came may, does
+// nothing; g0run gets its one signal from the driver's own finish.
+func TestF02LabSubshellFinish(t *testing.T) {
+	_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_WAITS=1", finishInSubshell(t))
 	want := []string{"g0run got a signal", "g0run exits", "ssh sudo systemctl kill --signal CONT kubelet"}
 	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
-		t.Errorf("f02lab.sh with a TERM before cut is set: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", err, n, calls, want)
+		t.Errorf("f02lab.sh with finish run in a subshell: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", err, n, calls, want)
 	}
 }
 
@@ -353,7 +382,7 @@ func TestF02LabTermBeforeCut(t *testing.T) {
 func TestF02LabFinishFails(t *testing.T) {
 	for _, fake := range []string{"FAKE_FINISH_DIR=1", "FAKE_TOUCH_FAILS=1"} {
 		t.Run(fake, func(t *testing.T) {
-			_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_WAITS=1", termAtCut(t), fake)
+			_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_WAITS=1", signalAtCut(t, "TERM"), fake)
 			want := []string{"g0run got a signal", "ssh sudo systemctl kill --signal CONT kubelet", "out-of-service-", "f02-binder.yaml",
 				"sudo systemctl stop g3-node-log"}
 			if err == nil || !labfake.InOrder(calls, want) {
