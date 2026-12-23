@@ -96,14 +96,14 @@ func TestLabR(t *testing.T) {
 	}
 }
 
-// X is path lab-call's call, with the lab build's ssh files; M10's X is
-// call B, 10 s long, beside call A.
+// X is path lab-call's call of 10 s, as on kind, with the lab build's ssh
+// files; M10's X is call B, beside call A.
 func TestLabXStart(t *testing.T) {
 	for _, tc := range []struct {
 		env  []string
 		call string
 	}{
-		{nil, ""},
+		{nil, "-duration 10s "},
 		{[]string{"GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=planned"}, "-call new -duration 10s "},
 	} {
 		out := t.TempDir()
