@@ -216,19 +216,6 @@ lab_state() {
   done | sha256sum | cut -d' ' -f1 >"$d/host-state-sha256.txt"
 }
 
-# drained waits up to 40 min for the remote gate's jobs to end; QUIET,
-# set with the lab lock and again each time round, keeps new ones from
-# starting.
-drained() {
-  local n=0
-  while [[ $(remote_jobs) != 0 ]]; do
-    ((n++ < 240)) || { log "remote jobs did not drain in 40 min"; exit 75; }
-    touch ~/dra-voip-remote/QUIET
-    sleep 10
-  done
-  log "remote jobs drained"
-}
-
 # packets prints the packets of the media counter of relay-1's block $dev
 # on worker-a, then the time there in ns since the epoch.
 packets() { on "$a" "sudo nft list counter inet dravoip media-$dev | sed -n 's/.*packets \\([0-9]*\\).*/\\1/p'; date +%s%N"; }

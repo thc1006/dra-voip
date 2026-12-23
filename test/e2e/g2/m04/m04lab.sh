@@ -73,16 +73,6 @@ available() {
     jq -e -s --arg b "$1" 'any(.[]; .kind == "block-state" and .data.block == $b and .data.from == "" and .data.to == "Available")'
 }
 
-drained() {
-  local n=0
-  while [[ $(remote_jobs) != 0 ]]; do
-    ((n++ < 240)) || { log "remote jobs did not drain in 40 min"; exit 75; }
-    touch ~/dra-voip-remote/QUIET
-    sleep 10
-  done
-  log "remote jobs drained"
-}
-
 # records DIR writes the records and slices to OUT/DIR.
 records() {
   mkdir -p "$out/$1"
