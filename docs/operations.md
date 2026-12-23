@@ -6,7 +6,8 @@ a node with relays, stopping dra-voip-node on a node, an upgrade or a rollback o
 chart, and the upgrade from a release that reads `voip-relays`. Each step says what to
 check after it and how to go on when it fails, also when the API server goes away
 halfway. [ARCHITECTURE.md](../ARCHITECTURE.md) explains the records and the states of a
-block that the steps change.
+block that the steps change. The cluster should run the Kubernetes, containerd and runc
+versions that [README.md](../README.md#scope-and-assumptions) names.
 
 The steps use `kubectl`, `jq` and [dra-voip-plan](../cmd/dra-voip-plan), built with
 `go build -o _output/bin/ ./cmd/dra-voip-plan`. dra-voip-plan reaches the cluster with
