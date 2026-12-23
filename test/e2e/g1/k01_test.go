@@ -273,8 +273,8 @@ func (k *caseRun) inventory() {
 //
 //	go test ./test/e2e/g1 -tags e2e -count=1 -run TestReadyEndsAtPublish
 func TestReadyEndsAtPublish(t *testing.T) {
-	// The watch lists worker2's tainted device, with a bookmark that does
-	// not end the list. The apply takes 3 s; 2 s later both workers
+	// The watch takes 3 s to list worker2's tainted device, with a bookmark
+	// that does not end the list. The apply takes 3 s; 2 s later both workers
 	// publish a device without a taint, worker's in a slice that replaced
 	// another. A bookmark comes between. A poll takes 8 s.
 	kubectl := `#!/bin/sh
@@ -284,7 +284,7 @@ case "$*" in
 *" get --raw "*)
 	slice ADDED worker2 ',"taints":[{"key":"k","effect":"NoSchedule"}]'
 	echo '{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"8"}}}'
-	sleep 0.5
+	sleep 3
 	touch listed
 	echo '{"type":"BOOKMARK","object":{"metadata":{"annotations":{"k8s.io/initial-events-end":"true"}}}}'
 	until [ -e applied ]; do sleep 0.05; done
@@ -333,6 +333,7 @@ case "$*" in
 	echo '{"type":"BOOKMARK","object":{"metadata":{"annotations":{"k8s.io/initial-events-end":"true"}}}}'
 	until [ -e applied ]; do sleep 0.05; done
 	[ "$FAKE_WATCH" = ended ] && exit 0
+	echo 'stream closed' >&2
 	echo '{"type":"ERROR","object":{"kind":"Status","message":"too old resource version: 1 (9)","code":410}}'
 	exec sleep 60 ;;
 *" apply "*) touch applied ;;
@@ -343,7 +344,7 @@ esac
 		{"published", "before the apply"},
 		{"malformed", "the watch of ResourceSlices ended"},
 		{"ended", "the watch of ResourceSlices ended"},
-		{"error", "too old resource version"},
+		{"error", "too old resource version: 1 (9) stream closed"},
 	} {
 		t.Run(c.watch, func(t *testing.T) {
 			k := fakeKubectl(t, kubectl)
