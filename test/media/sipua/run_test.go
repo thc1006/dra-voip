@@ -886,9 +886,10 @@ func TestRefuseStepNotStarted(t *testing.T) {
 }
 
 // refusingCallee runs a callee whose refuse step holds a 488 for a
-// second, and sends it a call and a re-INVITE re. It returns the caller's
-// next and send, re, and the callee's out dir, stop and result.
-func refusingCallee(t *testing.T) (next func(func(Msg) bool) Msg, send func(Msg), re Msg, out string, stop context.CancelFunc, done chan error) {
+// second, and sends it a call, with a CANCEL crossing its 200 if crossing,
+// and a re-INVITE re. It returns the caller's next and send, re, and the
+// callee's out dir, stop and result.
+func refusingCallee(t *testing.T, crossing bool) (next func(func(Msg) bool) Msg, send func(Msg), re Msg, out string, stop context.CancelFunc, done chan error) {
 	a, sip, rtpB, out := UA{listen(t), io.Discard}, listen(t), listen(t), t.TempDir()
 	callee := Call{User: "ua-b", Proxy: a.Conn.LocalAddr().(*net.UDPAddr).AddrPort(), Play: playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 60},
 		Steps: []Step{{ID: "refuse", Action: "refuse", Code: 488, Delay: time.Second}}}
@@ -914,6 +915,12 @@ func refusingCallee(t *testing.T) (next func(func(Msg) bool) Msg, send func(Msg)
 		callID: "c1", tag: "1", branch: "z9hG4bKi", cseq: 1, sdp: SDP("127.0.0.1")}.msg()
 	send(inv)
 	d := uacDialog(inv, next(Is("INVITE", true)))
+	if crossing {
+		send(cancel(inv))
+		if got := next(Is("CANCEL", true)); got.Start != "SIP/2.0 200 OK" {
+			t.Errorf("CANCEL crossing the 200 answered %q, want 200", got.Start)
+		}
+	}
 	send(d.ack(1, "z9hG4bKa"))
 	re = d.request("INVITE", "z9hG4bKr")
 	re.Body = SDP("127.0.0.1")
@@ -925,7 +932,7 @@ func refusingCallee(t *testing.T) (next func(func(Msg) bool) Msg, send func(Msg)
 }
 
 func TestRefusalAfterStop(t *testing.T) {
-	next, send, _, out, stop, done := refusingCallee(t)
+	next, send, _, out, stop, done := refusingCallee(t, false)
 	stop()
 	// The callee's BYE waits for its answer while the refusal is held,
 	// and after it: Timer E sends the BYE again.
@@ -940,8 +947,23 @@ func TestRefusalAfterStop(t *testing.T) {
 	}
 }
 
+// A CANCEL that crosses the 200 leaves the refuse step running.
+func TestCancelCrossingAnswer(t *testing.T) {
+	next, send, re, out, stop, done := refusingCallee(t, true)
+	got := next(Is("INVITE", true))
+	if got.Start != "SIP/2.0 488 Not Acceptable Here" {
+		t.Errorf("re-INVITE answered %q, want the 488", got.Start)
+	}
+	send(sameTxn(re, "ACK", got.Get("to")))
+	stop()
+	send(Reply(next(Is("BYE", false)), "200 OK", "", "", ""))
+	if err, got := <-done, steps(t, out); err != nil || len(got) != 1 || got[0].Result != "SIP/2.0 488 Not Acceptable Here" {
+		t.Errorf("run = %v, steps %+v; want the refuse step met", err, got)
+	}
+}
+
 func TestCancelHeldRefusal(t *testing.T) {
-	next, send, re, out, stop, done := refusingCallee(t)
+	next, send, re, out, stop, done := refusingCallee(t, false)
 	defer stop()
 	at := time.Now()
 	send(cancel(re))
@@ -1005,6 +1027,9 @@ func TestAnswerStep(t *testing.T) {
 	if m, _, err := a.Recv(300*time.Millisecond, Is("INVITE", true)); err == nil {
 		t.Errorf("got %q before the answer step's file", m.Start)
 	}
+	if n := lineCount(t, filepath.Join(out, "rtp-out.tsv")); n > 0 {
+		t.Errorf("%d RTP packets sent before the answer step's file", n)
+	}
 	at := time.Now()
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -1033,6 +1058,19 @@ func TestAnswerStep(t *testing.T) {
 	})
 	if answers[0] != "SIP/2.0 200 OK" || time.Since(at) < 64*calleeT1 {
 		t.Errorf("CANCELs after the 200 answered %q, the last %v after the file; want a 200 first, and a 481 only after %v", answers, time.Since(at), 64*calleeT1)
+	}
+	// The media starts with the 200, and a re-INVITE gets its 200 at once.
+	waitFor(t, "RTP from the callee", func() bool { return lineCount(t, filepath.Join(out, "rtp-out.tsv")) > 0 })
+	re := d.request("INVITE", "z9hG4bKr")
+	re.Body = SDP("127.0.0.1")
+	if err := a.Send(re, b); err != nil {
+		t.Fatal(err)
+	}
+	if m, _, err := a.Recv(30*time.Second, Is("INVITE", true)); err != nil || m.Start != "SIP/2.0 200 OK" || m.Get("cseq") != "2 INVITE" {
+		t.Errorf("re-INVITE answered %q (%s), %v; want a 200", m.Start, m.Get("cseq"), err)
+	}
+	if err := a.Send(d.ack(2, "z9hG4bKa2"), b); err != nil {
+		t.Fatal(err)
 	}
 	stop()
 	bye, _, err := a.Recv(30*time.Second, Is("BYE", false))
