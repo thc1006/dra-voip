@@ -365,8 +365,10 @@ x_start() {
   placing=("$!")
 }
 
-# run_case runs the case on R, from its files to the verdict.
-run_case() {
+# r_files keeps R's claim, block and ports, follows its log, checks for
+# leaked faults.json files and starts the captures of R's gate and
+# backend.
+r_files() {
   claim_name=$(kc get -n "$ns" pod "$r_pod" -o jsonpath='{.status.resourceClaimStatuses[0].resourceClaimName}')
   kc get -n "$ns" resourceclaim "$claim_name" -o json >"$out/r-claim.json"
   uid=$(jq -r .metadata.uid "$out/r-claim.json")
@@ -382,16 +384,41 @@ run_case() {
   capture backend.pcap lo -w - tcp port "$backend"
   capture gate.pcap any -w - udp port "$gate"
   capture gate-live.txt any -A udp port "$gate"
+}
 
+# r_arm writes the faults.json of the judged case into R's journal
+# directory, and has the exit disarm R.
+r_arm() {
+  step "arming R for $case_id"
+  gatefault faults "$judged" >"$out/faults.json"
+  at_exit disarm
+  r_sh "printf %s $(printf %q "$(<"$out/faults.json")") >\$d/faults.json.tmp && chown --reference=\$d \$d/faults.json.tmp &&
+    chmod 0600 \$d/faults.json.tmp && mv \$d/faults.json.tmp \$d/faults.json"
+}
+
+# r_left stops the captures, disarms R and keeps what R and its node
+# left: the fault hits, the gate's journal, R's Pod, epoch and the
+# quarantines.
+r_left() {
+  step "what the run left"
+  capture_stop backend.pcap
+  capture_stop gate.pcap
+  capture_stop gate-live.txt
+  disarm
+  r_sh 'cat $d/fault-hits.log 2>/dev/null; rm -f $d/fault-hits.log $d/release-* $d/kill $d/gone $d/squat $d/ss-backend-squat.txt' >"$out/fault-hits.log"
+  r_sh 'cat $d/ng.journal' >"$out/ng.journal"
+  # M10's sigterm variant deleted R's Pod; m10_drain kept it.
+  if kc get -n "$ns" pod "$r_pod" -o json >"$out/relay-pod-end.json"; then mv "$out/relay-pod-end.json" "$out/relay-pod.json"; fi
+  sed -n '/msg="holding an epoch"/{s/.* epoch=\([0-9a-f]*\).*/\1/p;q}' "$out/relay-R.log" >"$out/r-epoch"
+  kc get blockquarantines -o json >"$out/quarantines.json"
+  node_log "$worker" >"$out/node.log"
+}
+
+# run_case runs the case on R, from its files to the verdict.
+run_case() {
+  r_files
   [[ $case_id != M10 ]] || m10_a
-
-  if [[ -n $case_id && $arm != 0 && -z $bc ]]; then
-    step "arming R for $case_id"
-    gatefault faults "$judged" >"$out/faults.json"
-    at_exit disarm
-    r_sh "printf %s $(printf %q "$(<"$out/faults.json")") >\$d/faults.json.tmp && chown --reference=\$d \$d/faults.json.tmp &&
-      chmod 0600 \$d/faults.json.tmp && mv \$d/faults.json.tmp \$d/faults.json"
-  fi
+  [[ -z $case_id || $arm == 0 || -n $bc ]] || r_arm
 
   case $case_id in
   M10)
@@ -481,18 +508,7 @@ run_case() {
     ;;
   esac
 
-  step "what the run left"
-  capture_stop backend.pcap
-  capture_stop gate.pcap
-  capture_stop gate-live.txt
-  disarm
-  r_sh 'cat $d/fault-hits.log 2>/dev/null; rm -f $d/fault-hits.log $d/release-* $d/kill $d/gone $d/squat $d/ss-backend-squat.txt' >"$out/fault-hits.log"
-  r_sh 'cat $d/ng.journal' >"$out/ng.journal"
-  # M10's sigterm variant deleted R's Pod; m10_drain kept it.
-  if kc get -n "$ns" pod "$r_pod" -o json >"$out/relay-pod-end.json"; then mv "$out/relay-pod-end.json" "$out/relay-pod.json"; fi
-  sed -n '/msg="holding an epoch"/{s/.* epoch=\([0-9a-f]*\).*/\1/p;q}' "$out/relay-R.log" >"$out/r-epoch"
-  kc get blockquarantines -o json >"$out/quarantines.json"
-  node_log "$worker" >"$out/node.log"
+  r_left
   if [[ -n $case_id ]]; then
     # A control run must be INVALID.
     gatefault judge "$judged" "$out" | tee "$out/verdict.txt" || ((arm == 0))
