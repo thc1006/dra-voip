@@ -1201,6 +1201,41 @@ func TestG2NoTransactionFailureRecordsNothing(t *testing.T) {
 	caller.next(t, "SIP/2.0 200")
 }
 
+// A dropped 2xx with SDP that matches no INVITE transaction does not
+// confirm the call, so the callee's failure then ends it. One of a Call-ID
+// with no call leaves nothing in ans.
+func TestG2NoTransaction2xxRecordsNothing(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	caller, callee := newUA(t, "", ""), newRawUA(t)
+	inv := ringing(t, k, "no-trans-2xx", caller, callee)
+	m := topVia.FindSubmatch(inv.b)
+	if m == nil {
+		t.Fatalf("no branch in\n%s", inv.b)
+	}
+	other := rawMsg{bytes.Replace(inv.b, m[1], []byte("z9hG4bK-none"), 1), inv.from}
+	for _, call := range []string{"no-trans-2xx", "no-such-call"} {
+		newRawUA(t).reply(rawMsg{bytes.ReplaceAll(other.b, []byte("no-trans-2xx"), []byte(call)), other.from}, "200 OK", answerSDP)
+		if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-no-transaction ci="+call+"\n", 10*time.Second); err != nil {
+			t.Fatalf("%v\nKamailio logged:\n%s", err, k.logLines("G2-"))
+		}
+	}
+	if rec := k.record("no-trans-2xx"); rec["cf"] != "" {
+		t.Errorf("record after the 200: %v, want no cf", rec)
+	}
+	ans := k.dump("ans")
+	if v := ans[fmt.Sprintf("%x:tc", md5.Sum([]byte("no-trans-2xx")))]; v != "0" {
+		t.Errorf("ans tc %q after the dropped 200, want 0", v)
+	}
+	if v, ok := ans[fmt.Sprintf("%x:tc", md5.Sum([]byte("no-such-call")))]; ok {
+		t.Errorf("ans tc %q for a Call-ID with no call, want none", v)
+	}
+	callee.reply(inv, "486 Busy Here", "")
+	caller.next(t, "SIP/2.0 486")
+	k.settled("no-trans-2xx")
+}
+
 // When the first answer of a To tag fails, the 2xx is dropped and a delete
 // is recorded; a 2xx of another To tag is then dropped without an answer.
 func TestG2AnswerFails(t *testing.T) {
