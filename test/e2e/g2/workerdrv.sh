@@ -55,6 +55,19 @@ if [[ -n ${STAGE:-} ]]; then
   node_put() { put "$(node_ip "$1")" "$2" "$3"; }
   # k's request timeout would end a watch.
   kc_watch() { kubectl --kubeconfig "$kc" "$@"; }
+  # add_relay NS NAME NODE is demo.sh's add_relay: relay NAME in NS on
+  # NODE, kept in OUT_DIR/relays, once voip-controller created its Pod.
+  add_relay() {
+    g2_relay "$1" "$2" "$3" nowait
+    mkdir -p "$out/relays"
+    k get -n "$1" relay "$2" -o json >"$out/relays/$2.json"
+  }
+  # unschedulable NS POD is demo.sh's unschedulable: POD has no node, and
+  # the scheduler found that no worker can allocate its claim.
+  unschedulable() {
+    k get -n "$1" pod "$2" -o json | jq -e '.spec.nodeName == null and any(.status.conditions[]?;
+      .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))'
+  }
   # The runner installed the chart and the relays before the driver, with
   # the chart's values of the case's row.
   drv_up() { trap drv_exit EXIT; }
