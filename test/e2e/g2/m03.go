@@ -19,6 +19,7 @@ package g2
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
@@ -29,14 +30,15 @@ import (
 
 // SharedRelay is one of M03's two relays on one worker: its Pod and
 // claim, its block and the block's local address, the processes of its
-// container listed before and after the scans, and why its gate's journal
-// has no ok reply to its offer, if it has none.
+// container listed before and after the scans, RTPengine's argv, and why
+// its gate's journal has no ok reply to its offer, if it has none.
 type SharedRelay struct {
 	Pod           corev1.Pod
 	Claim         resourceapi.ResourceClaim
 	Block         v1alpha1.BlockEntry
 	LocalIP       string
 	Before, After []Process
+	Argv          []string
 	NoOffer       string
 }
 
@@ -68,12 +70,21 @@ func (r SharedRelay) procs() map[int]string {
 	return m
 }
 
-// held returns the sockets of s that a process of r named comm holds.
-func (r SharedRelay) held(s Scan, comm string) []Socket {
+// holds reports whether a process of r holds k, one named comm unless
+// comm is "".
+func (r SharedRelay) holds(k Socket, comm string) bool {
 	procs := r.procs()
+	return slices.ContainsFunc(k.Holders, func(p Process) bool {
+		c, ok := procs[p.PID]
+		return ok && (comm == "" || c == comm)
+	})
+}
+
+// held returns the sockets of s that r holds, as holds does.
+func (r SharedRelay) held(s Scan, comm string) []Socket {
 	var out []Socket
 	for _, k := range s.Sockets {
-		if slices.ContainsFunc(k.Holders, func(p Process) bool { return procs[p.PID] == comm }) {
+		if r.holds(k, comm) {
 			out = append(out, k)
 		}
 	}
@@ -84,6 +95,23 @@ func (r SharedRelay) held(s Scan, comm string) []Socket {
 func (r SharedRelay) inMedia(k Socket) bool {
 	host, port := k.hostPort(k.Local)
 	return k.Netid == "udp" && host == r.LocalIP && int64(port) >= r.Block.MediaFirst && int64(port) <= r.Block.MediaLast
+}
+
+// onPorts reports whether k's local or peer address is on r's gate,
+// backend or media ports, at r's address or any.
+func (r SharedRelay) onPorts(k Socket) bool {
+	for _, addr := range []string{k.Local, k.Peer} {
+		host, port := k.hostPort(addr)
+		wild := host == "*" || host == "0.0.0.0" || host == "[::]"
+		switch {
+		case k.Netid == "tcp" && (host == "127.0.0.1" || wild) && port == int(r.Block.RelayBackend.Port):
+			return true
+		case k.Netid == "udp" && (host == r.LocalIP || wild) &&
+			(port == int(r.Block.GateIngress.Port) || int64(port) >= r.Block.MediaFirst && int64(port) <= r.Block.MediaLast):
+			return true
+		}
+	}
+	return false
 }
 
 // SharedPlacement judges m03-precondition: both relays are Ready on one
@@ -131,6 +159,9 @@ func SharedScans(s Shared) g1.Observation {
 		if r.NoOffer != "" {
 			voids = append(voids, fmt.Sprintf("%s's offer: %s", r.Pod.Name, r.NoOffer))
 		}
+		if len(r.Argv) < 2 {
+			voids = append(voids, fmt.Sprintf("no argv of %s's rtpengine", r.Pod.Name))
+		}
 	}
 	for _, name := range m03Scans {
 		sc, ok := s.Scans[name]
@@ -149,4 +180,61 @@ func SharedScans(s Shared) g1.Observation {
 		}
 	}
 	return g1.NewObservation("m03-scan", nil, voids)
+}
+
+// SharedConfig judges m03-config: the blocks' gates, backends and media
+// ports do not overlap, and each RTPengine runs with the argv of its
+// block, which names no config file and no listener but its backend.
+func SharedConfig(s Shared) g1.Observation {
+	var fails []string
+	a, b := s.Relays[0].Block, s.Relays[1].Block
+	if a.GateIngress == b.GateIngress || a.RelayBackend.Port == b.RelayBackend.Port ||
+		s.Relays[0].LocalIP == s.Relays[1].LocalIP && a.MediaFirst <= b.MediaLast && b.MediaFirst <= a.MediaLast {
+		fails = append(fails, fmt.Sprintf("blocks %s and %s overlap: %+v, %+v", a.Name, b.Name, a, b))
+	}
+	for _, r := range s.Relays {
+		// m03-scan voids a run without the argv.
+		if len(r.Argv) < 2 {
+			continue
+		}
+		want := []string{"--config-file=none", "--interface=" + r.LocalIP + "!" + r.Block.AdvertisedIP,
+			fmt.Sprintf("--port-min=%d", r.Block.MediaFirst), fmt.Sprintf("--port-max=%d", r.Block.MediaLast),
+			fmt.Sprintf("--listen-tcp-ng=127.0.0.1:%d", r.Block.RelayBackend.Port)}
+		for _, w := range want {
+			if !slices.Contains(r.Argv, w) {
+				fails = append(fails, fmt.Sprintf("%s's rtpengine runs %q, without %s", r.Pod.Name, r.Argv, w))
+			}
+		}
+		for _, arg := range r.Argv {
+			if strings.HasPrefix(arg, "--listen-") && arg != want[4] || strings.HasPrefix(arg, "--config-file") && arg != want[0] {
+				fails = append(fails, fmt.Sprintf("%s's rtpengine runs with %s", r.Pod.Name, arg))
+			}
+		}
+	}
+	return g1.NewObservation("m03-config", fails, nil)
+}
+
+// SharedSockets judges m03-disjoint: in no scan does a socket of one
+// relay belong to the other or sit on its ports, and m03-listeners:
+// each RTPengine listens only on its backend and its media ports.
+func SharedSockets(s Shared) []g1.Observation {
+	var shared, listens []string
+	for _, name := range m03Scans {
+		for i, r := range s.Relays {
+			other := s.Relays[1-i]
+			backend := fmt.Sprintf("127.0.0.1:%d", r.Block.RelayBackend.Port)
+			for _, k := range r.held(s.Scans[name], "rtpengine") {
+				named := k.Netid == "tcp" && k.Local == backend || r.inMedia(k)
+				if k.listens() && !named {
+					listens = append(listens, fmt.Sprintf("scan %s: %s's rtpengine listens on %s %s", name, r.Pod.Name, k.Netid, k.Local))
+				}
+			}
+			for _, k := range r.held(s.Scans[name], "") {
+				if other.holds(k, "") || other.onPorts(k) {
+					shared = append(shared, fmt.Sprintf("scan %s: %s's socket %s %s to %s is %s's too", name, r.Pod.Name, k.Netid, k.Local, k.Peer, other.Pod.Name))
+				}
+			}
+		}
+	}
+	return []g1.Observation{g1.NewObservation("m03-disjoint", shared, nil), g1.NewObservation("m03-listeners", listens, nil)}
 }
