@@ -68,6 +68,8 @@ echo "labctl $*" >>` + calls + `
 echo '{"vm": "worker-a", "name": "d14", "op": "x"}'
 `})
 	out := t.TempDir()
+	// g3.sh leaves the batch of table inet dravoip there.
+	labfake.WriteFiles(t, map[string]string{filepath.Join(out, "nft-worker-a.batch"): "add table inet dravoip\n"})
 	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "d14lab.sh"), out)
 	cmd.Env = append(append(os.Environ(), append(env, "D14_SETTLE=0")...), extra...)
 	// A watch left running holds the output open past the driver's end.
@@ -80,15 +82,17 @@ echo '{"vm": "worker-a", "name": "d14", "op": "x"}'
 
 // d14lab.sh snapshots worker-a before relay-1's grant, of its disk or
 // with relay-1's Prepare paused, reverts it after the grants, and leaves
-// what the D14 judge reads.
+// what the D14 judge reads. A disk snapshot or revert boots worker-a, so
+// table inet dravoip is put back after each.
 func TestD14LabVariants(t *testing.T) {
 	for _, tc := range []struct {
 		variant string
 		want    []string
 		obs     int
 	}{
-		{variant: "disk", want: []string{"get relayepochs", "labctl worker-snapshot -state", "-vm worker-a -name d14 -lock-fd 3\n", "create -f",
-			"get blockquarantines", "labctl worker-revert", "logs -n dra-voip-system", "get blockquarantines",
+		{variant: "disk", want: []string{"get relayepochs", "labctl worker-snapshot -state", "-vm worker-a -name d14 -lock-fd 3\n",
+			"logs -n dra-voip-system", "ssh sudo nft -f -", "create -f",
+			"get blockquarantines", "labctl worker-revert", "logs -n dra-voip-system", "ssh sudo nft -f -", "get blockquarantines",
 			"ssh sudo crictl ps -q --label io.kubernetes.pod.namespace=voip-ns1 --label io.kubernetes.pod.name=relay-1", "labctl worker-snapshot-delete"}, obs: 3},
 		{variant: "memory-after-witness", want: []string{"ssh sudo tee /var/lib/dra-voip/faults.json", "create -f", "fault-hits.log", "get relayepochs",
 			"labctl worker-snapshot -state", "-lock-fd 3 -memory", "ssh sudo touch /var/lib/dra-voip/d14-release", "create -f",
