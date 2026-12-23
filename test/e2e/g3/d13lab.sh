@@ -23,13 +23,13 @@
 # lab-mgmt from 0 s to 600 s (T1) and from 780 s to 1380 s (T2). In T1,
 # once worker-a has been NotReady for 50 s, worker-c joins as Node
 # worker-a; node-kept leaves the Node as it was, and node-deleted deletes
-# it and waits up to 120 s for PodGC to delete the old dra-voip-node Pod
-# before the join. Between T1 and T2 the run follows the logs of the old
-# machine's dra-voip-node over ssh, and in T2 g0run fences worker-a.
-# relay-1's Pod is deleted with force 300 s after the fence, and the
-# record is transferred to worker-c before, if the Pod was still there,
-# and after that. OUT_DIR gets what go run ./test/e2e/g3/cmd/judge D13
-# OUT_DIR reads.
+# it and waits up to D13_PODGC_WAIT seconds, 120 by default, for PodGC to
+# delete the old dra-voip-node Pod before the join. Between T1 and T2
+# the run follows the logs of the old machine's dra-voip-node over ssh,
+# and in T2 g0run fences worker-a. relay-1's Pod is deleted with force
+# 300 s after the fence, and the record is transferred to worker-c
+# before, if the Pod was still there, and after that. OUT_DIR gets what
+# go run ./test/e2e/g3/cmd/judge D13 OUT_DIR reads.
 
 # wait_for evaluates its commands.
 # shellcheck disable=SC2016

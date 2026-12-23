@@ -37,7 +37,8 @@ import (
 )
 
 // runD13Lab runs d13lab.sh with extra in its environment on a fake lab
-// whose sleep logs its seconds and returns at once, whose record has one
+// whose sleep logs its seconds and returns at once, or for wait_for's
+// sleep 2 sleeps with FAKE_WAIT_SLEEPS set, whose record has one
 // conflict, and a second from its third read after worker-c joined unless
 // FAKE_ONE_CONFLICT is set, and
 // whose transfer is refused until relay-1's Pod is deleted. Its watches
@@ -108,7 +109,7 @@ esac
 	bin := strings.TrimPrefix(strings.SplitN(env[0], string(os.PathListSeparator), 2)[0], "PATH=")
 	state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
 	labfake.WriteFiles(t, map[string]string{
-		filepath.Join(bin, "sleep"): "#!/bin/sh\necho \"sleep $1\" >>" + calls + "\n",
+		filepath.Join(bin, "sleep"): "#!/bin/sh\necho \"sleep $1\" >>" + calls + "\n" + `[ -z "${FAKE_WAIT_SLEEPS:-}" ] || [ "$1" != 2 ] || exec /bin/sleep 2` + "\n",
 		filepath.Join(bin, "date"): `#!/bin/sh
 if [ -n "${FAKE_LATE:-}" ] && [ "$*" = +%s ] && [ -e ` + joined + ` ]; then echo $(($(/bin/date +%s) + 800)); else exec /bin/date "$@"; fi
 `,
@@ -306,9 +307,13 @@ func TestD13LabRelayUnread(t *testing.T) {
 // Without a second conflict after the join d13lab.sh goes on to the
 // fence and the transfers, with one conflict in eo-after-join.json.
 func TestD13LabOneConflict(t *testing.T) {
-	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_ONE_CONFLICT=1", "D13_CONFLICT_WAIT=3")
+	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_ONE_CONFLICT=1", "D13_CONFLICT_WAIT=3", "FAKE_WAIT_SLEEPS=1")
 	if err != nil || strings.Count(calls, "dra-voip-plan transfer") != 2 {
 		t.Fatalf("d13lab.sh: %v; want no error and two transfers\ncalls:\n%s", err, calls)
+	}
+	// 3 s of reads every 2 s, and eo-after-join.json's.
+	if n := reads(calls, "labctl join-worker-c", "ssh dravoip@10.78.0.11 true", "get endpointownerships"); n > 4 {
+		t.Errorf("d13lab.sh read the record %d times after the join, want at most 4:\n%s", n, calls)
 	}
 	var eo struct{ Status struct{ Conflicts []any } }
 	if err := readJSON(filepath.Join(out, "eo-after-join.json"), &eo); err != nil || len(eo.Status.Conflicts) != 1 {
@@ -417,9 +422,12 @@ func TestD13LabNodeDeleted(t *testing.T) {
 // In node-deleted d13lab.sh joins worker-c and runs to its end when PodGC
 // leaves the old dra-voip-node Pod past the wait.
 func TestD13LabPodGCLate(t *testing.T) {
-	out, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted", "FAKE_OLD_POD=stays", "D13_PODGC_WAIT=3")
+	out, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted", "FAKE_OLD_POD=stays", "D13_PODGC_WAIT=3", "FAKE_WAIT_SLEEPS=1")
 	if err != nil || !labfake.InOrder(calls, []string{"delete node worker-a", "labctl join-worker-c", "g0run fence"}) {
 		t.Fatalf("d13lab.sh: %v; want no error, and the join and the fence after Node worker-a's delete\ncalls:\n%s", err, calls)
+	}
+	if n := reads(calls, "delete node worker-a", "labctl join-worker-c", "pod node-a -o name"); n > 3 {
+		t.Errorf("d13lab.sh read the old Pod %d times in 3 s of reads every 2 s, want at most 3:\n%s", n, calls)
 	}
 	if b, err := os.ReadFile(filepath.Join(out, "old-node-pod.json")); err != nil || len(b) == 0 {
 		t.Errorf("d13lab.sh with the old Pod kept left old-node-pod.json = %q, %v; want the Pod", b, err)
@@ -504,6 +512,13 @@ func TestD13LabFollowLate(t *testing.T) {
 	if err != nil || !strings.Contains(calls, "sudo timeout 1 crictl logs -f c1\n") {
 		t.Errorf("d13lab.sh after 720 s: error %v, calls\n%s\nwant no error and a follow of 1 s", err, calls)
 	}
+}
+
+// reads counts read in calls after the first from, up to the next to.
+func reads(calls, from, to, read string) int {
+	_, s, _ := strings.Cut(calls, from)
+	s, _, _ = strings.Cut(s, to)
+	return strings.Count(s, read)
 }
 
 func TestD13LabUnknownVariant(t *testing.T) {
