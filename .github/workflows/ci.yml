@@ -749,7 +749,7 @@ jobs:
       # Each test must report it passed: a renamed one would match nothing.
       - name: Run the rollback tests
         run: |
-          tests='TestEpochGateRollbackRTPengine263 TestEpochGateRollbackRTPengineGone TestEpochGateRollbackKeepsNoPorts TestG2RollbackWithoutGate TestG2RollbackThroughGate TestNG02Gate TestG2RollbackKeepsNoPorts TestG2RollbackSDES TestG2RollbackMixedSets'
+          tests='TestEpochGateRollbackRTPengine263 TestEpochGateRollbackRTPengineGone TestEpochGateRollbackKeepsNoPorts TestG2RollbackWithoutGate TestG2RollbackThroughGate TestNG02Gate TestG2RollbackKeepsNoPorts TestG2RollbackSDES TestG2RollbackMixedSets TestG2RollbackAudio'
           out=$(go test -tags 'g0a rtpengine263' -timeout 8m -v -run "^(${tests// /|})\$" \
             ./internal/relay/ ./test/media/kamailiocfg/ ./test/media/cmd/ngsend/ 2>&1) || { printf '%s\n' "$out"; exit 1; }
           printf '%s\n' "$out"
