@@ -51,6 +51,23 @@ type step struct {
 // scheduleSteps is the schedule's length; c3's INVITE is step 5's action.
 const scheduleSteps = 7
 
+// steps returns the steps of the driver's trigger log, which has the
+// format of hold.log: "trigger N" when the driver saw step N's trigger
+// and "action N" when it acted, each maybe followed by a note. The list
+// ends before the first step without both lines.
+func steps(log []gatefault.HoldEvent) []step {
+	var s []step
+	for i := range scheduleSteps {
+		trigger, ok1 := gatefault.At(log, fmt.Sprintf("trigger %d", i+1))
+		action, ok2 := gatefault.At(log, fmt.Sprintf("action %d", i+1))
+		if !ok1 || !ok2 {
+			break
+		}
+		s = append(s, step{trigger, action})
+	}
+	return s
+}
+
 // schedule judges m05-schedule-precondition: each step acted after its
 // trigger, which came after the step before acted; c3 landed on R within
 // its bounds; c5's BYE came at most byeBound before td, the cutoff; and

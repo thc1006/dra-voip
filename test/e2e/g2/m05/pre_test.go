@@ -17,6 +17,7 @@ limitations under the License.
 package m05
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -74,6 +75,26 @@ func scheduled() ([]step, map[string]call, time.Time) {
 		"c5": {ids: []string{"m05c5-a"}, sip: []sipPacket{request(11, "INVITE", "m05c5-a"), request(27, "BYE", "m05c5-a")}},
 	}
 	return steps, cs, sec(40)
+}
+
+func TestM05Steps(t *testing.T) {
+	var log []gatefault.HoldEvent
+	for i := range scheduleSteps {
+		log = append(log, gatefault.HoldEvent{At: sec(float64(2 * i)), What: fmt.Sprintf("trigger %d", i+1)},
+			gatefault.HoldEvent{At: sec(float64(2*i + 1)), What: fmt.Sprintf("action %d placed m05c%d-a", i+1, i)})
+	}
+	got := steps(log)
+	if len(got) != scheduleSteps || !got[6].trigger.Equal(sec(12)) || !got[6].action.Equal(sec(13)) {
+		t.Errorf("steps of a whole log = %v, want %d steps, the last at 12 s and 13 s", got, scheduleSteps)
+	}
+	if got := steps(slices.Delete(slices.Clone(log), 5, 6)); len(got) != 2 {
+		t.Errorf("steps without step 3's action = %v, want steps 1 and 2", got)
+	}
+	// "trigger 1" and "action 1" must not match step 10's lines.
+	log[0].What, log[1].What = "trigger 10", "action 10"
+	if got := steps(log); len(got) != 0 {
+		t.Errorf("steps with step 10's lines for step 1's = %v, want none", got)
+	}
 }
 
 func TestM05Schedule(t *testing.T) {
