@@ -26,9 +26,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
+
+	"github.com/thc1006/dra-voip/internal/metrics"
 )
 
 func main() {
@@ -55,6 +59,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	f.StringVar(&c.database, "database", "", "the PostgreSQL URL of Kamailio's set database (required)")
 	f.StringVar(&c.kubeconfig, "kubeconfig", "", "kubeconfig file; in a Pod, the in-cluster config")
 	f.StringVar(&c.ready, "ready", "", "a file written after each ctl call that succeeds, for a readiness probe")
+	metricsAddr := f.String("metrics-address", "", "IP:port of the metrics listener, one of the node's addresses; none if empty")
 	if err := f.Parse(args); err != nil {
 		return 2
 	}
@@ -66,6 +71,29 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	case c.controlTerm == "" || c.ctl == "" || c.database == "":
 		warn(errors.New("--control-term, --ctl and --database are required"))
 		return 2
+	}
+	if *metricsAddr != "" {
+		addr, err := metrics.ParseAddress(*metricsAddr)
+		if err != nil {
+			warn(fmt.Errorf("--metrics-address %q: %w", *metricsAddr, err))
+			return 2
+		}
+		l, err := net.Listen("tcp", addr.String())
+		if err != nil {
+			warn(err)
+			return 1
+		}
+		mctx, cancel := context.WithCancel(ctx)
+		var served sync.WaitGroup
+		served.Go(func() {
+			if err := metrics.Serve(mctx, l, metrics.NewRegistry()); err != nil {
+				warn(fmt.Errorf("metrics not served: %w", err))
+			}
+		})
+		defer func() {
+			cancel()
+			served.Wait()
+		}()
 	}
 	// Only the error of the signal's own cancel is no failure.
 	if err := runExecutor(ctx, c, slog.New(slog.NewTextHandler(stderr, nil))); err != nil && !errors.Is(err, ctx.Err()) {
