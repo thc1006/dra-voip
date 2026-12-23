@@ -27,9 +27,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	goruntime "runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -326,9 +328,13 @@ func TestMainNeedsOwnPod(t *testing.T) {
 	}
 }
 
+// The controller exports how far its clock is from the API server's Date,
+// and warns when its clock is 2 s or 10 s behind, not when it is 1 s behind.
 func TestNewClientWatchesClock(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Date", time.Now().Add(-10*time.Second).UTC().Format(http.TimeFormat))
+	// The Date is as many seconds ahead as the name of the object read.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ahead, _ := strconv.Atoi(path.Base(r.URL.Path))
+		w.Header().Set("Date", time.Now().Add(time.Duration(ahead)*time.Second).UTC().Format(http.TimeFormat))
 		http.NotFound(w, nil)
 	}))
 	defer srv.Close()
@@ -345,16 +351,31 @@ func TestNewClientWatchesClock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = cl.kc.CoreV1().Namespaces().Get(t.Context(), "dra-voip-system", metav1.GetOptions{})
-	if got := testutil.ToFloat64(metrics.ControllerClockOffsetSeconds); got < 9 || got > 11 {
-		t.Errorf("clock offset %v s, want about 10", got)
+	const warning = "differs from the API server"
+	// Whole-second Dates make 1 s behind read as -2 s now and then.
+	_, _ = cl.kc.CoreV1().Namespaces().Get(t.Context(), "1", metav1.GetOptions{})
+	if got := testutil.ToFloat64(metrics.ControllerClockOffsetSeconds); got > -2 && strings.Contains(log.String(), warning) {
+		t.Errorf("clock offset %v s: warning in %q, want none within the margin", got, log.String())
+	}
+	_, _ = cl.kc.CoreV1().Namespaces().Get(t.Context(), "10", metav1.GetOptions{})
+	if got := testutil.ToFloat64(metrics.ControllerClockOffsetSeconds); got < -11 || got > -9 {
+		t.Errorf("clock offset %v s, want about -10", got)
 	}
 	const name = "dra_voip_controller_clock_offset_seconds"
 	if n, err := testutil.GatherAndCount(metrics.NewRegistry(metrics.Controller()...), name); n != 1 || err != nil {
 		t.Errorf("%s served %d times, %v; want once", name, n, err)
 	}
-	if !strings.Contains(log.String(), "level=WARN") {
-		t.Errorf("no warning in %q", log.String())
+	if n := strings.Count(log.String(), warning); n != 1 {
+		t.Errorf("%d warnings in %q, want one", n, log.String())
+	}
+	// A fresh client warns at 2 s behind, which reads as -1 s now and then.
+	log.Reset()
+	if cl, err = newClient(cfg, slog.New(slog.NewTextHandler(&log, nil))); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = cl.kc.CoreV1().Namespaces().Get(t.Context(), "2", metav1.GetOptions{})
+	if got := testutil.ToFloat64(metrics.ControllerClockOffsetSeconds); got < -1 && strings.Count(log.String(), warning) != 1 {
+		t.Errorf("clock offset %v s: %q, want one warning past the margin", got, log.String())
 	}
 }
 
