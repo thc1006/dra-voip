@@ -52,12 +52,19 @@ func m01Run(t *testing.T) (Run, call) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := Run{Topology: topology.G0b(), A: UA{Name: "ua-a"}, B: UA{Name: "ua-b"}, Bridge: udps, Params: p, Batch: b}
+	r := Run{Topology: topology.G0b(), A: UA{Name: "ua-a"}, B: UA{Name: "ua-b"}, Bridge: udps, BridgeStderr: tcpdumpStderr(6046, 6046, 0), Params: p, Batch: b}
 	c, err := r.open(m13Length)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return r, c
+}
+
+// tcpdumpStderr is what tcpdump prints on stderr as it stops with these
+// counts.
+func tcpdumpStderr(captured, received, kernel int) string {
+	return fmt.Sprintf("tcpdump: listening on podman1, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n"+
+		"%d packets captured\n%d packets received by filter\n%d packets dropped by kernel\n", captured, received, kernel)
 }
 
 // scripted sets the media of r's UAs: from t0, each sends its play file
@@ -146,6 +153,30 @@ func TestMedia(t *testing.T) {
 			r.BridgeStats.Truncated = 1
 		}, "ua-a/relay-1/ua-b: the relay took up to 21ms between the bridge capture's points, want at most 17.776ms",
 			"ua-b/relay-1/ua-a: the bridge capture has 1 frames cut short", ""},
+		{"kernel drops", func(r *Run, _ *call) { r.BridgeStderr = tcpdumpStderr(6046, 6047, 1) }, "",
+			"ua-a/relay-1/ua-b: the bridge capture: tcpdump kernel drop count is 1; " +
+				"ua-b/relay-1/ua-a: the bridge capture: tcpdump kernel drop count is 1", ""},
+		{"no drop count", func(r *Run, _ *call) {
+			r.BridgeStderr = "tcpdump: listening on podman1\n5 packets captured\n5 packets received by filter\n"
+		}, "",
+			"ua-a/relay-1/ua-b: the bridge capture: tcpdump printed no kernel drop count; " +
+				"ua-b/relay-1/ua-a: the bridge capture: tcpdump printed no kernel drop count", ""},
+		{"interface drops", func(r *Run, _ *call) {
+			r.BridgeStderr = tcpdumpStderr(6046, 6046, 0) + "2 packets dropped by interface\n"
+		}, "",
+			"ua-a/relay-1/ua-b: the bridge capture: tcpdump interface drop count is 2; " +
+				"ua-b/relay-1/ua-a: the bridge capture: tcpdump interface drop count is 2", ""},
+		{"a packet received but not captured", func(r *Run, _ *call) { r.BridgeStderr = tcpdumpStderr(6046, 6047, 0) }, "",
+			"ua-a/relay-1/ua-b: the bridge capture: tcpdump captured 6046 of the 6047 packets its filter received; " +
+				"ua-b/relay-1/ua-a: the bridge capture: tcpdump captured 6046 of the 6047 packets its filter received", ""},
+		{"two statistics", func(r *Run, _ *call) { r.BridgeStderr = tcpdumpStderr(6046, 6046, 0) + "6046 packets captured\n" }, "",
+			"ua-a/relay-1/ua-b: the bridge capture: more than one tcpdump \"captured\" count; " +
+				"ua-b/relay-1/ua-a: the bridge capture: more than one tcpdump \"captured\" count", ""},
+		{"a late relayed packet and kernel drops", func(r *Run, c *call) {
+			relayLate(r, c, 100, 21*time.Millisecond)
+			r.BridgeStderr = tcpdumpStderr(6046, 6047, 1)
+		}, "ua-a/relay-1/ua-b: the relay took up to 21ms between the bridge capture's points, want at most 17.776ms",
+			"ua-b/relay-1/ua-a: the bridge capture: tcpdump kernel drop count is 1", ""},
 		{"nothing relayed to ua-a", func(r *Run, c *call) {
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Caller.RTP })
 		}, "", "ua-b/relay-1/ua-a: the bridge capture shows no packet both sent to the relay and relayed", ""},
