@@ -17,23 +17,28 @@ limitations under the License.
 package g3
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // Expansion is when a run's watches got each step of adding one relay:
-// its Relay, its Pod's claim allocated, and its Pod Ready. A step not
-// seen is the zero time.
+// the request, its ports given, its Service serving it (KubeVoIP only)
+// and its Pod Ready. A step not seen is the zero time.
 type Expansion struct {
 	Accepted  time.Time `json:"accepted,omitzero"`
 	Allocated time.Time `json:"allocated,omitzero"`
+	Serving   time.Time `json:"serving,omitzero"`
 	Ready     time.Time `json:"ready,omitzero"`
 }
 
@@ -62,24 +67,92 @@ func expansion(relays []Seen[v1alpha1.Relay], pods []Seen[corev1.Pod], claims []
 	if i := slices.IndexFunc(relays, func(r Seen[v1alpha1.Relay]) bool { return r.Object.Name == name }); i >= 0 {
 		e.Accepted = relays[i].At
 	}
-	i := slices.IndexFunc(pods, func(p Seen[corev1.Pod]) bool { return p.Object.Name == name })
-	if i < 0 {
+	uid, ready := firstReady(pods, func(p corev1.Pod) bool { return p.Name == name })
+	if uid == "" {
 		return e
 	}
-	uid := pods[i].Object.UID
-	for _, p := range pods[i:] {
-		if p.Object.UID == uid && p.Type != "DELETED" && slices.ContainsFunc(p.Object.Status.Conditions, func(c corev1.PodCondition) bool {
-			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-		}) {
-			e.Ready = p.At
-			break
-		}
-	}
+	e.Ready = ready
 	for _, c := range claims {
 		if c.Object.Status.Allocation != nil && slices.ContainsFunc(c.Object.OwnerReferences, func(o metav1.OwnerReference) bool { return o.UID == uid }) {
 			e.Allocated = c.At
 			break
 		}
 	}
+	return e
+}
+
+// firstReady returns the UID of the first Pod that match accepts and
+// when that Pod was first Ready.
+func firstReady(pods []Seen[corev1.Pod], match func(corev1.Pod) bool) (types.UID, time.Time) {
+	i := slices.IndexFunc(pods, func(p Seen[corev1.Pod]) bool { return match(p.Object) })
+	if i < 0 {
+		return "", time.Time{}
+	}
+	uid := pods[i].Object.UID
+	for _, p := range pods[i:] {
+		if p.Object.UID == uid && p.Type != "DELETED" && slices.ContainsFunc(p.Object.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		}) {
+			return uid, p.At
+		}
+	}
+	return uid, time.Time{}
+}
+
+// mediaRelay is the part of a KubeVoIP MediaRelay that B02 reads.
+type mediaRelay struct {
+	Metadata metav1.ObjectMeta `json:"metadata"`
+	Spec     struct {
+		Replicas int `json:"replicas"`
+	} `json:"spec"`
+}
+
+// ReadKubeVoIPExpansion returns the Expansion of replica i of KubeVoIP's
+// MediaRelay name from the watch files mediarelays-watch.json,
+// deployments-watch.json, endpointslices-watch.json and pods-watch.json
+// in dir.
+func ReadKubeVoIPExpansion(dir, name string, i int) (Expansion, error) {
+	relays, err := seen[mediaRelay](filepath.Join(dir, "mediarelays-watch.json"))
+	if err != nil {
+		return Expansion{}, err
+	}
+	deployments, err := seen[appsv1.Deployment](filepath.Join(dir, "deployments-watch.json"))
+	if err != nil {
+		return Expansion{}, err
+	}
+	endpoints, err := seen[discoveryv1.EndpointSlice](filepath.Join(dir, "endpointslices-watch.json"))
+	if err != nil {
+		return Expansion{}, err
+	}
+	pods, err := seen[corev1.Pod](filepath.Join(dir, "pods-watch.json"))
+	if err != nil {
+		return Expansion{}, err
+	}
+	return kubevoipExpansion(relays, deployments, endpoints, pods, name, i), nil
+}
+
+// kubevoipExpansion returns the Expansion of replica i of MediaRelay name:
+// accepted when the MediaRelay first asks for it, its ports given when
+// its Deployment, whose arguments carry them, first appears, serving when
+// its Service's EndpointSlice first has a ready endpoint.
+func kubevoipExpansion(relays []Seen[mediaRelay], deployments []Seen[appsv1.Deployment], endpoints []Seen[discoveryv1.EndpointSlice], pods []Seen[corev1.Pod], name string, i int) Expansion {
+	var e Expansion
+	if j := slices.IndexFunc(relays, func(r Seen[mediaRelay]) bool { return r.Object.Metadata.Name == name && r.Object.Spec.Replicas > i }); j >= 0 {
+		e.Accepted = relays[j].At
+	}
+	service := fmt.Sprintf("%s-rtpengine-%d", name, i)
+	if j := slices.IndexFunc(deployments, func(d Seen[appsv1.Deployment]) bool { return d.Object.Name == service }); j >= 0 {
+		e.Allocated = deployments[j].At
+	}
+	for _, s := range endpoints {
+		if s.Type != "DELETED" && s.Object.Labels[discoveryv1.LabelServiceName] == service && slices.ContainsFunc(s.Object.Endpoints, func(p discoveryv1.Endpoint) bool {
+			return p.Conditions.Ready != nil && *p.Conditions.Ready
+		}) {
+			e.Serving = s.At
+			break
+		}
+	}
+	instance := fmt.Sprintf("%s-%d", name, i)
+	_, e.Ready = firstReady(pods, func(p corev1.Pod) bool { return p.Labels["app.kubernetes.io/instance"] == instance })
 	return e
 }

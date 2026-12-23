@@ -20,7 +20,9 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -99,6 +101,58 @@ func TestExpansion(t *testing.T) {
 			}
 			if got := expansion(r, tc.pods, tc.claims, "relay-3"); got != tc.want {
 				t.Errorf("expansion = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestKubeVoIPExpansion(t *testing.T) {
+	relay := func(s float64, name string, replicas int) Seen[mediaRelay] {
+		r := Seen[mediaRelay]{At: at(s), Type: "MODIFIED"}
+		r.Object.Metadata.Name = name
+		r.Object.Spec.Replicas = replicas
+		return r
+	}
+	deployment := func(s float64, name string) Seen[appsv1.Deployment] {
+		return Seen[appsv1.Deployment]{At: at(s), Type: "ADDED", Object: appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name}}}
+	}
+	slice := func(s float64, typ, service string, ready bool) Seen[discoveryv1.EndpointSlice] {
+		es := discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{discoveryv1.LabelServiceName: service}},
+			Endpoints: []discoveryv1.Endpoint{{Conditions: discoveryv1.EndpointConditions{Ready: &ready}}}}
+		return Seen[discoveryv1.EndpointSlice]{At: at(s), Type: typ, Object: es}
+	}
+	pod := func(s float64, instance string, uid types.UID, ready corev1.ConditionStatus) Seen[corev1.Pod] {
+		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: uid, Labels: map[string]string{"app.kubernetes.io/instance": instance}},
+			Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}}}}
+		return Seen[corev1.Pod]{At: at(s), Type: "MODIFIED", Object: p}
+	}
+	relays := []Seen[mediaRelay]{relay(1, "relay", 2), relay(2, "other", 3), relay(3, "relay", 3), relay(4, "relay", 3)}
+	for _, tc := range []struct {
+		name        string
+		deployments []Seen[appsv1.Deployment]
+		slices      []Seen[discoveryv1.EndpointSlice]
+		pods        []Seen[corev1.Pod]
+		want        Expansion
+	}{{
+		name:        "every step",
+		deployments: []Seen[appsv1.Deployment]{deployment(0, "relay-rtpengine-0"), deployment(5, "relay-rtpengine-2"), deployment(6, "relay-rtpengine-2")},
+		slices: []Seen[discoveryv1.EndpointSlice]{slice(2, "MODIFIED", "relay-rtpengine-0", true), slice(6, "ADDED", "relay-rtpengine-2", false),
+			slice(8, "MODIFIED", "relay-rtpengine-2", true), slice(9, "MODIFIED", "relay-rtpengine-2", true)},
+		pods: []Seen[corev1.Pod]{pod(2, "relay-0", "p0", corev1.ConditionTrue), pod(6, "relay-2", "p2", corev1.ConditionFalse),
+			pod(7, "relay-2", "p2", corev1.ConditionTrue)},
+		want: Expansion{Accepted: at(3), Allocated: at(5), Serving: at(8), Ready: at(7)},
+	}, {
+		name: "waiting for its address",
+		want: Expansion{Accepted: at(3)},
+	}, {
+		name:        "slice deleted",
+		deployments: []Seen[appsv1.Deployment]{deployment(5, "relay-rtpengine-2")},
+		slices:      []Seen[discoveryv1.EndpointSlice]{slice(8, "DELETED", "relay-rtpengine-2", true)},
+		want:        Expansion{Accepted: at(3), Allocated: at(5)},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := kubevoipExpansion(relays, tc.deployments, tc.slices, tc.pods, "relay", 2); got != tc.want {
+				t.Errorf("kubevoipExpansion = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
