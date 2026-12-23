@@ -65,6 +65,12 @@ case "$*" in
     esac ;;
   *"get -n voip-ns1 pod relay-a --ignore-not-found -o name") exit 1 ;;
   *"get relayepochs -o json") echo '{"items":[{"spec":{"claimUID":"u1"},"status":{"node":{"endReason":"Stopped"}}}]}' ;;
+  *"out-of-service- "*)
+    case ${FAKE_TAINT:-} in
+      absent) echo 'error: taint "node.kubernetes.io/out-of-service:" not found' >&2; exit 1 ;;
+      err) echo "error: context deadline exceeded" >&2; exit 1 ;;
+    esac ;;
+  *"f02-binder.yaml") [ -z "${FAKE_BINDER_ERR:-}" ] || exit 1 ;;
   *"get resourceslices -o json")
     if [ -n "${FAKE_UNTAINTED:-}" ]; then echo '{"items":[{"spec":{"devices":[{"name":"b1"}]}}]}'; exit; fi
     echo '{"items":[{"spec":{"devices":[{"name":"b1","taints":[{"key":"dra.voip/state"}]}]}}]}' ;;
@@ -123,6 +129,29 @@ func TestF02Restore(t *testing.T) {
 		"kubectl delete --ignore-not-found --request-timeout=30s --timeout=60s -f ./test/e2e/g3/f02-binder.yaml"}
 	if !ok || !labfake.InOrder(calls, want) {
 		t.Errorf("f02_restore ok %t, calls\n%s\nwant in order %q", ok, calls, want)
+	}
+}
+
+// f02_restore names in one step what it left on the cluster, and shows
+// the taint's error unless the taint was not there.
+func TestF02RestoreLeft(t *testing.T) {
+	for _, tc := range []struct{ env, left string }{
+		{env: "FAKE_TAINT=absent"},
+		{env: "FAKE_TAINT=err", left: "the out-of-service taint on c-worker"},
+		{env: "FAKE_BINDER_ERR=1", left: "f02-binder"},
+		{env: "FAKE_TAINT=err FAKE_BINDER_ERR=1", left: "the out-of-service taint on c-worker, f02-binder"},
+	} {
+		calls, ok := driverShell(t, `step() { echo "step $*" >>"$out/calls"; }
+`+tc.env+` f02_restore 2>>"$out/calls"`, "")
+		want := ""
+		if tc.left != "" {
+			want = "step left on the cluster: " + tc.left + "\n"
+		}
+		shown := strings.Contains(calls, "context deadline exceeded")
+		if !ok || strings.Count(calls, "step ") != strings.Count(want, "step ") || !strings.Contains(calls, want) ||
+			strings.Contains(calls, "not found") || shown != strings.Contains(tc.env, "FAKE_TAINT=err") {
+			t.Errorf("%s f02_restore: ok %t, calls\n%s\nwant only the step %q, and the taint's error only when it is not \"not found\"", tc.env, ok, calls, want)
+		}
 	}
 }
 
