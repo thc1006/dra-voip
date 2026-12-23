@@ -165,16 +165,9 @@ chmod +x "$T/bin/fake"
 # shellcheck disable=SC2016 # the fakes' own expansions
 printf '#!/bin/sh\ncase $1 in lab-ualist) echo "1 10.77.0.21 32 5060" ;; lab-call) touch "%s/called"; exit ${FAKE_CALL_RC:-0} ;; judge) echo "$*" >"%s/judge.args"; echo "path: PASS" ;; esac\n' "$T" "$T" >"$T/stage/bin/path"
 printf '#!/bin/sh\necho "kind: EndpointOwnership"\n' >"$T/stage/bin/manifests"
-# A probe runs until TERM. Every sleep 10 (clock_probes' window, drained's
-# wait) ends once three probes have set their traps, or after about 5 s;
-# any other sleep is the real one.
-# shellcheck disable=SC2016
-printf '#!/bin/sh\ntrap "exit 0" TERM\necho "$@" >>"%s/probe.args"\necho up >>"%s/probes.up"\nwhile :; do sleep 0.1; done\n' "$T" "$T" >"$T/stage/bin/probe"
-: >"$T/probes.up"
-# shellcheck disable=SC2016
-printf '#!/bin/sh\n[ "$*" = 10 ] || exec %s "$@"\nfor _ in $(seq 100); do [ "$(wc -l <"%s/probes.up")" -lt 3 ] || break; %s 0.05; done\n: >"%s/probes.up"\n' \
-  "$(command -v sleep)" "$T" "$(command -v sleep)" "$T" >"$T/bin/sleep"
-chmod +x "$T/bin/sleep"
+# shellcheck source=hack/lab/fakeprobes.sh
+source "$root/hack/lab/fakeprobes.sh"
+fake_probes "$T/bin/sleep" "$T/stage/bin/probe" "$T/probe.args"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\ncat >/dev/null\necho "table inet dravoip { comment \\"$2\\" }"\n' >"$T/stage/bin/nftrules"
 chmod +x "$T/stage/bin/"*
@@ -227,11 +220,12 @@ for w in worker-a worker-b; do
     fail "no state.db of $w"
 done
 if grep -q 'state.db\|differs' "$T/ok/steps.txt"; then fail "state.db: $(grep 'state.db\|differs' "$T/ok/steps.txt")"; fi
-# 10 s of clock probes to cp and each worker, as g2_record takes.
+# Clock probes to cp and each worker, then their sleep 10, as g2_record takes.
 want="ip-cp 9500 2000 $T/ok/clock/probe-cp.txt
 ip-worker-a 9500 2000 $T/ok/clock/probe-worker-a.txt
-ip-worker-b 9500 2000 $T/ok/clock/probe-worker-b.txt"
-[[ $(sort "$T/probe.args") == "$want" ]] || fail "clock probes: $(cat "$T/probe.args")"
+ip-worker-b 9500 2000 $T/ok/clock/probe-worker-b.txt
+10"
+[[ $(head -3 "$T/probe.args" | sort; tail -n +4 "$T/probe.args") == "$want" ]] || fail "clock probes: $(cat "$T/probe.args")"
 if grep -q 'clock probe' "$T/ok/steps.txt"; then fail "clock probes: $(grep 'clock probe' "$T/ok/steps.txt")"; fi
 jq -e --arg cfg "$(printf cfg | sha256sum | cut -d' ' -f1)" \
   '.seed == 7 and .callExit == 0 and .allocation.claimUID == "uid-relay-1" and .g2cfgSHA256 == $cfg' "$T/ok/run.json" >/dev/null ||
