@@ -60,27 +60,6 @@ BATCH"
 
 unload() { load "$1" "remove-$1.batch" && list "$1" removed; }
 
-# send FILE [CALL-ID] sends the NG requests of FILE in OUT_DIR to relay-1's
-# gate with ngsend from Kamailio's node, CALL-ID known to ngsend's guard,
-# into ngsend.jsonl; unsent says why it did not.
-send() {
-  local sender=$out/ngsend
-  unsent=
-  if [[ -n ${STAGE:-} ]]; then
-    sender=$STAGE/bin/ngsend
-  else
-    (cd "$here/../../.." && CGO_ENABLED=0 go build -o "$sender" ./test/media/cmd/ngsend)
-  fi
-  if [[ ! -x $sender ]]; then
-    unsent="no ngsend in the stage"
-    return
-  fi
-  node_put "$knode" "$sender" /tmp/ngsend
-  node_put "$knode" "$out/$1" "/tmp/$1"
-  node_sh "$knode" "/tmp/ngsend -ng $gate:$gport -requests /tmp/$1 -claim $uid -epoch $epoch${2:+ -known $2}" \
-    >"$out/ngsend.jsonl" 2>"$out/ngsend.err" || unsent="ngsend exited $?: $(tail -n 1 "$out/ngsend.err")"
-}
-
 # epoch_of UID prints the epoch of the RelayEpoch of claim UID.
 epoch_of() { kc get relayepochs -o json | jq -r --arg c "$1" 'first(.items[] | select(.spec.claimUID == $c)) | .spec.epoch'; }
 
