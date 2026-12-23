@@ -43,10 +43,10 @@ kinds=(mediarelays deployments services endpointslices pods)
 all=$(IFS=,; echo "${kinds[*]}")
 
 # ready_endpoint SERVICE succeeds once an EndpointSlice of SERVICE has a
-# ready endpoint.
+# ready endpoint; an unset ready is ready, as the API says.
 ready_endpoint() {
   "${kubectl[@]}" get -n "$kv_ns" endpointslices -l "kubernetes.io/service-name=$1" -o json |
-    jq -e '[.items[].endpoints[]? | select(.conditions.ready)] | length > 0'
+    jq -e '[.items[].endpoints[]? | select(.conditions.ready != false)] | length > 0'
 }
 
 # last_look stops the watches when the run fails.

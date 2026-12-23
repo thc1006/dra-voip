@@ -156,7 +156,7 @@ func kubevoipExpansion(relays []Seen[mediaRelay], deployments []Seen[appsv1.Depl
 	}
 	for _, s := range endpoints {
 		if s.Type != "DELETED" && s.Object.Labels[discoveryv1.LabelServiceName] == service && slices.ContainsFunc(s.Object.Endpoints, func(p discoveryv1.Endpoint) bool {
-			return p.Conditions.Ready != nil && *p.Conditions.Ready
+			return p.Conditions.Ready == nil || *p.Conditions.Ready // nil is ready, as the API says
 		}) {
 			e.Serving = s.At
 			break

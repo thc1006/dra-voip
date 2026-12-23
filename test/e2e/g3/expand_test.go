@@ -126,6 +126,8 @@ func TestKubeVoIPExpansion(t *testing.T) {
 			Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}}}}
 		return Seen[corev1.Pod]{At: at(s), Type: "MODIFIED", Object: p}
 	}
+	unset := slice(8, "MODIFIED", "relay-rtpengine-2", false)
+	unset.Object.Endpoints[0].Conditions.Ready = nil
 	relays := []Seen[mediaRelay]{relay(1, "relay", 2), relay(2, "other", 3), relay(3, "relay", 3), relay(4, "relay", 3)}
 	for _, tc := range []struct {
 		name        string
@@ -150,6 +152,11 @@ func TestKubeVoIPExpansion(t *testing.T) {
 		deployments: []Seen[appsv1.Deployment]{deployment(5, "relay-rtpengine-2")},
 		slices:      []Seen[discoveryv1.EndpointSlice]{slice(8, "DELETED", "relay-rtpengine-2", true)},
 		want:        Expansion{Accepted: at(3), Allocated: at(5)},
+	}, {
+		name:        "ready unset",
+		deployments: []Seen[appsv1.Deployment]{deployment(5, "relay-rtpengine-2")},
+		slices:      []Seen[discoveryv1.EndpointSlice]{slice(6, "ADDED", "relay-rtpengine-2", false), unset},
+		want:        Expansion{Accepted: at(3), Allocated: at(5), Serving: at(8)},
 	}, {
 		name:   "watched after the change",
 		relays: []Seen[mediaRelay]{relay(2, "other", 2), relay(3, "relay", 3)},
