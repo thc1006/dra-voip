@@ -37,9 +37,10 @@ import (
 // whose transfer is refused until relay-1's Pod is deleted. Its watches
 // run until stopped, or end at once with FAKE_WATCH_ENDS; with
 // FAKE_RELAY_GONE relay-1's Pod is gone after the fence, and with
-// FAKE_RELAY_ERR its get fails then. FAKE_CRICTL_RC fails crictl's list
-// of dra-voip-node containers, and FAKE_CRICTL_EMPTY empties it on one
-// VM. FAKE_OLD_POD gone or err makes the old dra-voip-node Pod's get after
+// FAKE_RELAY_ERR its get fails then; with FAKE_DELETE_ERR its first get
+// after its delete fails and the second finds it. FAKE_CRICTL_RC fails
+// crictl's list of dra-voip-node containers, and FAKE_CRICTL_EMPTY
+// empties it on one VM. FAKE_OLD_POD gone or err makes the old dra-voip-node Pod's get after
 // T1 find no Pod or fail. Once Node worker-a is deleted, relay-1's Pod is
 // gone, and so is the old dra-voip-node Pod from its second read. It
 // returns the output directory, the lab's calls and the driver's error.
@@ -54,6 +55,10 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 *"delete -n voip-ns1 pod relay-1"*) touch ` + deleted + ` ;;
 *"get -n voip-ns1 pod relay-1"*)
   if [ -n "${FAKE_RELAY_ERR:-}" ] && [ -e ` + fenced + ` ]; then exit 1; fi
+  if [ -n "${FAKE_DELETE_ERR:-}" ] && [ -e ` + deleted + ` ]; then
+    echo read >>` + deleted + `
+    case $(wc -l <` + deleted + `) in 1) exit 1 ;; 2) echo pod/relay-1 && exit 0 ;; esac
+  fi
   if ` + gone + `; then case "$*" in *--ignore-not-found) exit 0 ;; esac; exit 1; fi
   echo '{}' ;;
 *"--watch"*) echo '{"type": "ADDED", "object": {}}'; [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 300 tail -f /dev/null ;;
@@ -235,6 +240,20 @@ func TestD13LabRelayUnread(t *testing.T) {
 	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_RELAY_ERR=1")
 	if err == nil || strings.Contains(calls, "dra-voip-plan transfer") {
 		t.Errorf("d13lab.sh with relay-1's get failing after the fence: error %v, calls\n%s\nwant an error and no transfer", err, calls)
+	}
+}
+
+// d13lab.sh transfers the second time only once a get of relay-1's Pod
+// finds it gone after the delete, not when the get fails or finds it.
+func TestD13LabDeleteErr(t *testing.T) {
+	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_DELETE_ERR=1")
+	if err != nil {
+		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	_, after, _ := strings.Cut(calls, "delete -n voip-ns1 pod relay-1")
+	before, _, _ := strings.Cut(after, "dra-voip-plan transfer")
+	if n := strings.Count(before, "get -n voip-ns1 pod relay-1"); n != 3 {
+		t.Errorf("d13lab.sh read relay-1's Pod %d times between its delete and the transfer, want 3:\n%s", n, calls)
 	}
 }
 

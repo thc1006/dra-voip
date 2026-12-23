@@ -158,7 +158,7 @@ if [[ -s $out/relay-1-before.json ]]; then
   transfer >"$out/transfer-before.txt" 2>&1 || true
   sleep_until $((fenced + 300))
   k delete -n "$ns" pod relay-1 --grace-period=0 --force --ignore-not-found
-  wait_for 60 '! k get -n "$ns" pod relay-1'
+  wait_for 60 'p=$(k get -n "$ns" pod relay-1 -o name --ignore-not-found) && [[ -z $p ]]'
 else
   : >"$out/transfer-before.txt"
 fi
