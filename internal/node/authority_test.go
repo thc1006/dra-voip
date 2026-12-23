@@ -53,7 +53,8 @@ func addBlockOf(t *testing.T, tn *testNode, a endpoint.Authority, set int) strin
 	return endpoint.DeviceName(b)
 }
 
-// A block of the other authority is neither published nor prepared.
+// A block of the other authority is neither published nor prepared, and
+// the baseline build publishes none.
 func TestOtherAuthorityRefused(t *testing.T) {
 	tn := newTestNode(t)
 	own, other := addBlockOf(t, tn, endpoint.BuildAuthority, 2), addBlockOf(t, tn, otherAuthority, 3)
@@ -64,8 +65,10 @@ func TestOtherAuthorityRefused(t *testing.T) {
 	published := func(name string) bool {
 		return slices.ContainsFunc(got, func(e publish.Entry) bool { return e.Name == name })
 	}
-	if !published(own) || published(other) {
-		t.Errorf("entries %+v, want %s of %s and not %s of %s", got, own, endpoint.BuildAuthority, other, otherAuthority)
+	wantOwn := endpoint.BuildAuthority == endpoint.AuthorityDRA
+	if published(own) != wantOwn || published(other) {
+		t.Errorf("entries %+v: %s of %s published %v, want %v; %s of %s published %v, want false",
+			got, own, endpoint.BuildAuthority, published(own), wantOwn, other, otherAuthority, published(other))
 	}
 	c := testClaim(testUID)
 	c.Status.Allocation.Devices.Results[0].Device = other

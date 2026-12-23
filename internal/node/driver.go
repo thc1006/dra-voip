@@ -108,9 +108,10 @@ func (d *Driver) WatchHealthStatus(context.Context, chan<- kubeletplugin.DeviceH
 // L432), and absent, the unretired blocks left out as onHost says their
 // localIP is on no interface: Prepare would refuse them. Blocks of
 // another authority than this build's are left out too, and every block
-// of another machine's record (design L418).
+// of another machine's record (design L418). The baseline build
+// publishes none: its blocks are not granted through DRA.
 func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent []publish.Entry, err error) {
-	if n.notMine.Load() {
+	if n.notMine.Load() || endpoint.BuildAuthority != endpoint.AuthorityDRA {
 		return nil, nil, nil
 	}
 	blocks, err := tx.tx.Blocks(n.Record)
