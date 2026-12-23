@@ -1,0 +1,156 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sipua
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
+)
+
+// TestScripts runs the scripts in testdata that the cases M13 and NG13
+// give the UAs, across the fake proxy, with every trigger file there from
+// the start.
+func TestScripts(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		caller, callee string // the callee only answers without a script
+		refuse         func(Msg) string
+		callerResults  []string
+		calleeResults  []string
+		offers         []string      // in the SDP of each re-INVITE
+		late           time.Duration // from each re-INVITE to its refusal, at least
+	}{
+		{
+			name: "m13 refuse", caller: "m13-ua-a.json", callee: "m13-refuse-ua-b.json", refuse: func(Msg) string { return "" },
+			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 491 Request Pending", "SIP/2.0 200 OK"},
+			calleeResults: []string{"SIP/2.0 488 Not Acceptable Here", "SIP/2.0 491 Request Pending"},
+			offers:        []string{"a=sendonly", "a=sendonly"},
+		},
+		{
+			name: "m13 slow-refusal", caller: "m13-ua-a.json", callee: "m13-slow-refusal-ua-b.json", refuse: func(Msg) string { return "" },
+			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 491 Request Pending", "SIP/2.0 200 OK"},
+			calleeResults: []string{"SIP/2.0 488 Not Acceptable Here", "SIP/2.0 491 Request Pending"},
+			offers:        []string{"a=sendonly", "a=sendonly"},
+			late:          2 * time.Second,
+		},
+		{
+			name: "ng13 refused", caller: "ng13-refused-ua-a.json", refuse: reinvites488,
+			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 200 OK"},
+			offers:        []string{"RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\n", "m=video 4002 RTP/AVP 96\r\n"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			triggers := t.TempDir()
+			// read reads a script and makes its trigger files.
+			read := func(name string) []Step {
+				t.Helper()
+				if name == "" {
+					return nil
+				}
+				f, err := os.Open(filepath.Join("testdata", name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = f.Close() }()
+				steps, err := ReadScript(f)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				for i, s := range steps {
+					if s.File == "" {
+						continue
+					}
+					steps[i].File = filepath.Join(triggers, filepath.Base(s.File))
+					if err := os.WriteFile(steps[i].File, nil, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return steps
+			}
+			c := startCall(t, read(tc.caller), read(tc.callee), tc.refuse)
+			if errA, errB := c.wait(t); errA != nil || errB != nil {
+				t.Fatalf("run = %v at the caller, %v at the callee; want nil", errA, errB)
+			}
+			for _, ua := range []struct {
+				out  string
+				want []string
+			}{{c.outA, tc.callerResults}, {c.outB, tc.calleeResults}} {
+				var got []string
+				for _, s := range steps(t, ua.out) {
+					got = append(got, s.Result)
+				}
+				if !slices.Equal(got, ua.want) {
+					t.Errorf("results in %s %q, want %q", ua.out, got, ua.want)
+				}
+			}
+			for _, s := range steps(t, c.outA)[1:3] {
+				if d := s.End.Sub(s.Start); d < tc.late {
+					t.Errorf("step %s refused after %v, want at least %v", s.ID, d, tc.late)
+				}
+			}
+
+			// Each INVITE offers the first one's address and port, with the
+			// next version; copies are left out.
+			var first sipmsg.SDP
+			var offers []string
+			for _, m := range c.proxy.seen() {
+				n, _ := strconv.Atoi(cseqNum(m))
+				if !strings.HasPrefix(m.Start, "INVITE ") || n != len(offers)+1 {
+					continue
+				}
+				s, _ := sipmsg.ParseSDP([]byte(m.Body))
+				if n == 1 {
+					first = s
+				}
+				if s.Audio == nil || first.Audio == nil || s.ConnAddr != first.ConnAddr || s.Audio.Port != first.Audio.Port || s.Version != uint64(n) {
+					t.Fatalf("INVITE %d offers\n%s\nwant version %d at the first offer's address and port", n, m.Body, n)
+				}
+				offers = append(offers, m.Body)
+			}
+			if len(offers) != len(tc.offers)+1 {
+				t.Fatalf("%d re-INVITEs, want %d", len(offers)-1, len(tc.offers))
+			}
+			for i, want := range tc.offers {
+				if !strings.Contains(offers[i+1], want) {
+					t.Errorf("re-INVITE %d offers\n%s\nwant %q in it", i+1, offers[i+1], want)
+				}
+			}
+			// The callee gets only the re-INVITEs it refuses.
+			reached := map[string]bool{}
+			for _, l := range fileLines(t, filepath.Join(c.outB, "sip.log")) {
+				if _, m, ok := strings.Cut(l, " recv INVITE "); ok && !strings.HasSuffix(m, "(1 INVITE)") {
+					reached[m[strings.LastIndex(m, "("):]] = true
+				}
+			}
+			if len(reached) != len(tc.calleeResults) {
+				t.Errorf("re-INVITEs at the callee %v, want %d", reached, len(tc.calleeResults))
+			}
+			for _, m := range c.proxy.seen() {
+				if m.Get("session-expires") != "" || m.Get("min-se") != "" || strings.Contains(m.Get("supported")+m.Get("require"), "timer") {
+					t.Errorf("%s asks for a session timer", m.Summary())
+				}
+			}
+		})
+	}
+}
