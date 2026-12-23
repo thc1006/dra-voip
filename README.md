@@ -195,6 +195,13 @@ reports the error in a `FailedPrepareDynamicResources` Event on the relay Pod.
 Nodes, `hostNetwork` workloads and cluster administrators are trusted. Hostile
 tenants are out of scope.
 
+The Helm chart installs on Kubernetes 1.37 and later. On 1.37 the
+`DRADeviceTaints` feature gate must stay on, as it is by default, because the
+taints of blocks that are not free depend on it; 1.38 locks it on. The kind
+tests in CI run on Kubernetes v1.38.0, and [K02](docs/cases/g1.md#k02) and
+[K03](docs/cases/g1.md#k03) also run on v1.37.0. The admission tests and the
+lab use v1.38.0.
+
 ## Plan
 
 The first target is a lab on one server: IPv4 only, with Kamailio, RTPengine and

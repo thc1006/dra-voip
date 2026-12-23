@@ -82,6 +82,8 @@ relay Pod 和 dra-voip-node 使用 `hostNetwork: true`。NetworkPolicy 對這種
 
 節點、以 `hostNetwork` 執行的 workload 和叢集管理者都受信任。惡意租戶不在範圍內。
 
+Helm chart 可以安裝在 Kubernetes 1.37 以上。在 1.37 上，`DRADeviceTaints` feature gate 必須維持開啟（預設就是開啟），因為不是空閒的區塊所帶的 taint 要靠它才會生效；1.38 起則固定開啟。CI 的 kind 測試在 Kubernetes v1.38.0 上執行，其中 [K02](docs/cases/g1.md#k02) 和 [K03](docs/cases/g1.md#k03) 也在 v1.37.0 上執行。admission 測試和實驗環境使用 v1.38.0。
+
 ## 規劃
 
 第一個目標是單台伺服器的實驗環境：只用 IPv4，跑 Kamailio、RTPengine，以及會錄下對方聲音的 SIP user agent。媒體路徑最先完成，用固定端點，不經過 DRA，之後出問題時才有一條確定可用的路徑可以比對。接著完成的是 DRA 的部分，現在已在 main 上：dra-voip-node 發布區塊，每個 relay Pod 各有自己的 claim。[G1 基準紀錄](docs/baselines/g1.md)列出 13 項 G1 驗收案例的通過結果。下一步讓通話經過 DRA 分配的 relay，同一階段也處理 relay 的排空。再下一階段處理故障，例如通話進行中的 driver 重啟。第一版不會嘗試在 relay Pod 被強制終止時保住進行中的通話。
