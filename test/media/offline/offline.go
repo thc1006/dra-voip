@@ -49,6 +49,8 @@ type Input struct {
 	// point but NATPoints[1] is read through nat.Align and nat.Unmap
 	// against it, with the caller at its inside address.
 	NAT *nat.NAT
+	// Fork, if set, is the UA whose branch of the call only rang.
+	Fork string
 }
 
 // Point is a capture point: its ID, as run.json's captures name it, and

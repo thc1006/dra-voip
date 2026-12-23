@@ -61,6 +61,22 @@ func TestAnalysisInput(t *testing.T) {
 	}
 }
 
+// TestAnalysisInputFork names the UA that only rang in X01, by the run's
+// call, and none in other items.
+func TestAnalysisInputFork(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, g0a.CallFile), `{"caller": "ua-a", "callee": "ua-b", "duration": "20s"}`)
+	for _, tc := range []struct{ caseID, variant, want string }{
+		{"X01", "first", "ua-d"},
+		{"X01", "second", "ua-b"},
+		{"M01", "", ""},
+	} {
+		if in := AnalysisInput(dir, baseline.Item{CaseID: tc.caseID, Variant: tc.variant}, oracle.Params{}); in.Fork != tc.want {
+			t.Errorf("%s %s: fork %q, want %q", tc.caseID, tc.variant, in.Fork, tc.want)
+		}
+	}
+}
+
 // TestAnalysisInputWrongIP judges the items whose relay-1 advertises a
 // wrong address against that address, and other items against relay-1's
 // own.

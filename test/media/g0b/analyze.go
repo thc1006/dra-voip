@@ -101,7 +101,8 @@ func runTopology(dir string) (topology.Topology, bool, error) {
 // VM's tap, cp's first for the calls' SIP, and for each host of the
 // topology its VM's tap. The bridge is for M01's smoke check only. In
 // the items whose relay-1 advertises a wrong address, that address is
-// relay-1's, as G0a's analysis has it.
+// relay-1's, as G0a's analysis has it. In X01, Fork is the UA that only
+// rang.
 func AnalysisInput(dir string, it baseline.Item, o oracle.Params) offline.Input {
 	l := lab.G0b()
 	t := (&Item{Item: it}).Topology(topology.G0b())
@@ -113,6 +114,9 @@ func AnalysisInput(dir string, it baseline.Item, o oracle.Params) offline.Input 
 		t.Relays[i].IP = su.advertise
 	}
 	in := offline.Input{Dir: dir, Item: it, Oracle: o, Topology: t, HostPoints: map[string]string{}}
+	if c, err := g0a.ReadCall(dir); err == nil {
+		_, in.Fork = (&Item{Item: it}).judged(c)
+	}
 	cp, _ := l.HostOf("kamailio")
 	vms := slices.DeleteFunc(l.Names(), func(vm string) bool { return vm == cp.Name })
 	for _, vm := range append([]string{cp.Name}, vms...) {

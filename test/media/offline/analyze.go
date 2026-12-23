@@ -60,6 +60,10 @@ func Analyze(in Input) (Result, error) {
 	cs := calls(r.Directions)
 	a, legs := network(in.Topology, cs, call.Duration, pts)
 	a.RunID = string(r.RunID)
+	if in.Fork != "" && len(cs) > 0 && len(pts) > 0 {
+		c := g0a.Call{Caller: cs[0].From, Callee: cs[0].To, Duration: call.Duration}
+		a.Judgments = append(a.Judgments, forked(r, in.Topology, c, in.Fork, pts, sight)...)
+	}
 	connects, byes := map[string]time.Time{}, map[string]time.Time{}
 	for _, c := range cs {
 		if len(pts) > 0 {
