@@ -424,12 +424,18 @@ func TestInventoryIntentBeforeEffect(t *testing.T) {
 }
 
 func TestWriteFile(t *testing.T) {
+	old, syncs := fsync, 0
+	fsync = func(f *os.File) error { syncs++; return f.Sync() }
+	t.Cleanup(func() { fsync = old })
 	dir := t.TempDir()
 	p := filepath.Join(dir, "state.json")
 	for _, data := range []string{"one\n", "two\n"} {
 		if err := writeFile(p, []byte(data)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if syncs != 4 {
+		t.Errorf("two writes made %d syncs, want the file and its directory each", syncs)
 	}
 	if b, err := os.ReadFile(p); err != nil || string(b) != "two\n" {
 		t.Errorf("state.json holds %q %v, want two", b, err)
