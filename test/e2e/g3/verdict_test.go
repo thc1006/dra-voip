@@ -23,9 +23,9 @@ import (
 	"testing"
 )
 
-// M17's replaced variant is judged by the gate fault judge, which first
-// reads the relay's binary, missing here, and any other variant by L5's,
-// which wants m17.sh's files instead.
+// M17's replaced variant is judged by the gate fault judge, which fails
+// here on the relay's binary, the first file it reads that the fixture
+// lacks. Any other variant is judged by L5's, which wants m17.sh's files.
 func TestM17ByVariant(t *testing.T) {
 	src := os.DirFS(filepath.Join("..", "g2", "gatefault", "testdata", "m17"))
 	for variant, binary := range map[string]bool{"replaced": true, "listen": false} {
