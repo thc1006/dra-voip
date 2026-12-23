@@ -1189,9 +1189,9 @@ func d08Lab(t *testing.T, first string, files ...string) (env []string, calls, o
 			"echo '{\"directions\": [{\"loss\": {\"endToEnd\": {\"denominator\": 10, \"lost\": '$lost'}}}, {\"loss\": {\"endToEnd\": {\"denominator\": 10, \"lost\": 0}}}]}' >\"$o/run.json\"\n" +
 			"case $o in */call-a) exec sleep 6 ;; esac\n",
 		filepath.Join(out, "x"): "",
-		filepath.Join(bin, "ssh"): "#!/bin/bash\nfor a; do case $a in dravoip@*) h=$a ;; esac; done\necho \"ssh $h ${@: -1}\" >>" + calls + "\ncat >/dev/null\n" +
-			"case \"${@: -1}\" in *\"sh -s cid\"*)\n  pid=100\n  [ ! -e \"$LAB_STATE/deleted\" ] || [ ! -e \"$LAB_STATE/changed\" ] || pid=200\n" +
-			"  printf 'relay %s 5\\nrtpengine 101 6\\n' $pid\n  [ -e \"$LAB_STATE/nogate\" ] || echo 'gate 777' ;;\nesac\n",
+		filepath.Join(bin, "ssh"): "#!/bin/bash\nfor a; do case $a in dravoip@*) h=$a ;; esac; done\necho \"ssh $h ${@: -1}\" >>" + calls + "\nin=$(cat)\n" +
+			"if [[ ${@: -1} == 'sudo bash -s' && $in == 'relay_ident ()'*$'\\n''relay_ident cid' ]]; then\n  pid=100\n  [ ! -e \"$LAB_STATE/deleted\" ] || [ ! -e \"$LAB_STATE/changed\" ] || pid=200\n" +
+			"  printf 'relay %s 5\\nrtpengine 101 6\\n' $pid\n  [ -e \"$LAB_STATE/nogate\" ] || echo 'gate 777'\nfi\n",
 	})
 	return append(env, "D08_SETTLE=2"), calls, out
 }
@@ -1225,8 +1225,8 @@ func TestD08LabDriver(t *testing.T) {
 	b, _ := os.ReadFile(calls)
 	want := []string{`{"name":"relay-a","namespace":"voip-ns1"},"spec":{"nodeNames":["worker-a"]}}`, "wait -n voip-ns1 --for=condition=Ready pod/relay-a",
 		`{"name":"relay-b","namespace":"voip-ns2"},"spec":{"nodeNames":["worker-a"]}}`, "pod relay-b -o json\n", "pod relay-b -o json\n",
-		"logs -n voip-ns1 relay-a -c relay", "ssh dravoip@10.78.0.11 sudo sh -s cid", "delete -n dra-voip-system pod/old", "logs -n dra-voip-system pod/new",
-		"wait -n dra-voip-system --for=condition=Ready pod/new", "ssh dravoip@10.78.0.11 sudo sh -s cid",
+		"logs -n voip-ns1 relay-a -c relay", "ssh dravoip@10.78.0.11 sudo bash -s", "delete -n dra-voip-system pod/old", "logs -n dra-voip-system pod/new",
+		"wait -n dra-voip-system --for=condition=Ready pod/new", "ssh dravoip@10.78.0.11 sudo bash -s",
 		"delete -n voip-ns1 pod/relay-a", "-n voip-ns2 resourceclaim -o json claim", "pod relay-a --ignore-not-found -o name",
 		"wait -n voip-ns2 --for=condition=Ready pod/relay-b", "get endpointownerships,relayepochs,resourceslices -o json", "-out " + out + "/call-b "}
 	if !labfake.InOrder(string(b), want) || !strings.Contains(string(b), " -out "+out+"/call-a ") || strings.Count(string(b), "pod/relay-b") != 1 {

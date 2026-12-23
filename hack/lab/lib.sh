@@ -29,6 +29,9 @@ cp=10.78.0.10 a=10.78.0.11 b=10.78.0.12 media_a=10.77.0.11 media_b=10.77.0.12
 ssh_opts=(-F none -o BatchMode=yes -o IdentitiesOnly=yes -i "$build/ssh/id_ed25519" -o "UserKnownHostsFile=$build/ssh/known_hosts"
   -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 
+# shellcheck source=hack/lab/relayident.sh
+source "$(dirname "${BASH_SOURCE[0]}")/relayident.sh"
+
 log() { echo "$(date -u +%FT%T.%3NZ) $*" | tee -a "$out/steps.txt" >&2; }
 # A hung API server must not hold the lab: no call outlasts the longest wait.
 k() { kubectl --kubeconfig "$kc" --request-timeout=6m "$@"; }
@@ -176,39 +179,6 @@ node_state() {
   on "$1" 'sudo cat /var/lib/dra-voip/state.db' >"$f" || return
   on "$1" 'sudo sha256sum /var/lib/dra-voip/state.db' | cut -d' ' -f1 >"$f.sha256" || return
   [[ $(sha256sum <"$f" | cut -d' ' -f1) == "$(cat "$f.sha256")" ]] || log "state-$2.db differs from the SHA-256 that $2 read after the copy"
-}
-
-# relay_ident, run in bash on a node, prints for relay container $1 the
-# PID and start ticks of voip-relay and of its child RTPengine, and the
-# inode of voip-relay's UDP socket, the gate. It prints "relay exited"
-# when the container has no process. A failed read returns non-zero.
-relay_ident() {
-  local pid st f kids c comm socks fd udp inode
-  pid=$(crictl inspect -o go-template --template "{{.info.pid}}" "$1") || return
-  # An exited container's PID is 0.
-  if [[ ! -e /proc/$pid ]]; then
-    echo "relay exited"
-    return
-  fi
-  read -r st <"/proc/$pid/stat" || return
-  read -ra f <<<"${st##*) }"
-  echo "relay $pid ${f[19]}"
-  kids=$(cat /proc/"$pid"/task/*/children) || return
-  for c in $kids; do
-    read -r comm <"/proc/$c/comm" || return
-    [[ $comm == rtpengine ]] || continue
-    read -r st <"/proc/$c/stat" || return
-    read -ra f <<<"${st##*) }"
-    echo "rtpengine $c ${f[19]}"
-  done
-  socks=" "
-  for fd in /proc/"$pid"/fd/*; do
-    if [[ $(readlink "$fd") =~ ^socket:\[([0-9]+)\]$ ]]; then socks+="${BASH_REMATCH[1]} "; fi
-  done
-  udp=$(<"/proc/$pid/net/udp") || return
-  while read -r _ _ _ _ _ _ _ _ _ inode _; do
-    if [[ $socks == *" $inode "* ]]; then echo "gate $inode"; fi
-  done <<<"$udp"
 }
 
 # remote_jobs prints how many processes of the remote gate's jobs run

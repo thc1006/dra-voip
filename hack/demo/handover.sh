@@ -38,6 +38,8 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-handover}
 # shellcheck source=hack/demo/demo.sh
 source "$root/hack/demo/demo.sh"
+# shellcheck source=hack/lab/relayident.sh
+source "$root/hack/lab/relayident.sh"
 
 # node_pod prints the dra-voip-node Pods of the first worker.
 node_pod() {
@@ -46,9 +48,8 @@ node_pod() {
 }
 
 # identity NS POD prints what relay POD on the first worker keeps while it
-# runs: its RelayEpoch, the state its block is published with, the PID and
-# start time of voip-relay and of its child RTPengine, and the inode of
-# voip-relay's one UDP socket, the gate.
+# runs: its RelayEpoch, the state its block is published with, and what
+# relay_ident prints of it.
 identity() {
   local c id
   c=$(claim "$1" "$2")
@@ -58,17 +59,7 @@ identity() {
     '.spec.devices[] | select(.name == $d) | "taints \([.taints[]? | "\(.key)=\(.value)"] | join(","))"'
   id=$("${kubectl[@]}" get -n "$1" pod "$2" -o jsonpath='{.status.containerStatuses[?(@.name=="relay")].containerID}')
   # shellcheck disable=SC2016 # expanded in the worker
-  "$runtime" exec "$worker" sh -c '
-    start() { sed "s/.*) //" "/proc/$1/stat" | cut -d" " -f20; }
-    pid=$(crictl inspect -o go-template --template "{{.info.pid}}" "$1")
-    echo "relay $pid $(start "$pid")"
-    for c in $(cat /proc/"$pid"/task/*/children); do
-      if [ "$(cat "/proc/$c/comm")" = rtpengine ]; then echo "rtpengine $c $(start "$c")"; fi
-    done
-    socks=" $(for f in /proc/"$pid"/fd/*; do readlink "$f"; done | sed -n "s/^socket:\[\([0-9]*\)\]$/\1/p" | tr "\n" " ")"
-    while read -r _ _ _ _ _ _ _ _ _ inode _; do
-      case $socks in *" $inode "*) echo "gate $inode" ;; esac
-    done <"/proc/$pid/net/udp"' _ "${id#containerd://}"
+  "$runtime" exec "$worker" bash -c "$(declare -f relay_ident)"$'\n''relay_ident "$1"' _ "${id#containerd://}"
 }
 
 # confirmed: RTPengine in relay-a has confirmed the media addresses of
