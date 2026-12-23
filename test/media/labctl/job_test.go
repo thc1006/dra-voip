@@ -122,7 +122,7 @@ func jobLab(t *testing.T, script string) string {
 // stopJobs kills the supervisors of home's jobs that still run, then the
 // process groups of home's g0runs, and waits for each to end: a g0run
 // whose sh dropped the cancel's SIGINT loops on after its supervisor is
-// gone.
+// gone. A supervisor is this test's child, so it is reaped too.
 func stopJobs(t *testing.T, home string) {
 	wait := func(what string, alive func() bool) {
 		for i := 0; alive(); i++ {
@@ -136,16 +136,16 @@ func stopJobs(t *testing.T, home string) {
 	files, _ := filepath.Glob(filepath.Join(home, "state", "jobs", "*", "job.json"))
 	for _, f := range files {
 		var rec JobRecord
-		if readJSON(f, &rec) != nil {
+		if readJSON(f, &rec) != nil || rec.PID == 0 {
 			continue
 		}
 		if ticks, err := startTicks(rec.PID); err == nil && ticks == rec.StartTicks {
 			_ = syscall.Kill(rec.PID, syscall.SIGKILL)
-			wait(fmt.Sprintf("supervisor %d", rec.PID), func() bool {
-				_, err := startTicks(rec.PID)
-				return err == nil
-			})
 		}
+		wait(fmt.Sprintf("supervisor %d", rec.PID), func() bool {
+			pid, err := syscall.Wait4(rec.PID, nil, syscall.WNOHANG, nil)
+			return err == nil && pid == 0
+		})
 	}
 	for _, g := range g0runs(home) {
 		if ticks, err := startTicks(g.PID); err != nil || ticks != g.StartTicks {
