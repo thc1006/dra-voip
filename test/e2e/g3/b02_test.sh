@@ -23,6 +23,7 @@
 set -o errexit -o nounset -o pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd "$here/../../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0
@@ -49,13 +50,15 @@ b02() {
     >/dev/null 2>&1 || rc=$?
 }
 
-# driver DRIVER ALL SOME checks expansion and last_look of DRIVER, with a
-# go that prints ALL, every step, or SOME, which lacks one.
+# driver DRIVER ARGS ALL SOME checks expansion and last_look of DRIVER,
+# with a go that logs where it ran and its arguments, which must be
+# ARGS, and prints ALL, every step, or SOME, which lacks one.
 driver() {
-  local d=$1 all=$2 some=$3 whole="sleep 30 & watchers=(\$!)"
-  b02 "$d" "$whole; go() { echo '$all'; }; expansion"
+  local d=$1 args=$2 all=$3 some=$4 whole="sleep 30 & watchers=(\$!)"
+  b02 "$d" "$whole; go() { echo \"\$PWD \$*\" >\$out/go-args; echo '$all'; }; expansion"
   check "$d: expansion passes a whole watch and every step" test "$rc" -eq 0
   check "$d: expansion writes expansion.json" test "$(cat "$tmp/out/expansion.json")" == "$all"
+  check "$d: expansion reads the run's watches" test "$(cat "$tmp/out/go-args")" == "$root run ./test/e2e/g3/cmd/expansion $args"
   b02 "$d" "true & watchers=(\$!); wait; go() { echo '$all'; }; expansion"
   check "$d: expansion fails when a watch stopped" test "$rc" -eq 1
   b02 "$d" "$whole; go() { echo '$some'; }; expansion"
@@ -64,8 +67,8 @@ driver() {
   check "$d: last_look stops the watches" test "$(cat "$tmp/out/watch-rc" 2>/dev/null)" == 143
 }
 
-driver b02.sh '{"accepted": "a", "allocated": "b", "ready": "c"}' '{"accepted": "a", "allocated": "b"}'
-driver b02kubevoip.sh '{"accepted": "a", "allocated": "b", "serving": "c", "ready": "d"}' \
+driver b02.sh "$tmp/out relay-3" '{"accepted": "a", "allocated": "b", "ready": "c"}' '{"accepted": "a", "allocated": "b"}'
+driver b02kubevoip.sh "-kubevoip 2 $tmp/out relay" '{"accepted": "a", "allocated": "b", "serving": "c", "ready": "d"}' \
   '{"accepted": "a", "allocated": "b", "ready": "d"}'
 
 if ((fails)); then
