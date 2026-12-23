@@ -181,8 +181,10 @@ fi
 n=$((t0 + 720 - $(date +%s)))
 ((n > 0)) || n=1
 # Each container has its own file, so two of one Pod do not mix lines.
+# crictl's stdout and stderr are merged on worker-a, here and in the read
+# after a timeout.
 for x in $followed; do
-  on "$a" "sudo timeout $n crictl logs -f ${x%%:*}" >"$out/follow-${x%%:*}.log" 2>&1 &
+  on "$a" "sudo timeout $n crictl logs -f ${x%%:*} 2>&1" >"$out/follow-${x%%:*}.log" 2>&1 &
   follows+=($!)
 done
 # A follow ends 0 when its container stopped and 124 at its timeout.
@@ -197,12 +199,19 @@ for x in $followed; do
     log "the follow of ${x%%:*} on $a ended with $rc"
     exit 1
   fi
-  # After a follow's timeout the log is read once more without -f.
-  if ((rc == 124)) && ! on "$a" "sudo crictl logs ${x%%:*}" >"$out/follow-${x%%:*}.log" 2>&1; then
-    log "the read of ${x%%:*} on $a after its follow failed"
-    exit 1
+  f=$out/follow-${x%%:*}.log r=$out/read-${x%%:*}.log
+  if ((rc == 124)); then
+    if ! on "$a" "sudo crictl logs ${x%%:*} 2>&1" >"$r" 2>&1; then
+      log "the read of ${x%%:*} on $a after its follow failed"
+      exit 1
+    fi
+    if ! cmp -s -n "$(stat -c%s "$f")" "$f" "$r"; then
+      log "the read of ${x%%:*} on $a does not start with what its follow printed"
+      exit 1
+    fi
+    mv "$r" "$f"
   fi
-  cat "$out/follow-${x%%:*}.log" >>"$out/old-node-${x#*:}.log"
+  cat "$f" >>"$out/old-node-${x#*:}.log"
 done
 follows=()
 sleep_until $((t0 + 720))
