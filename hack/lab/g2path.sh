@@ -74,8 +74,6 @@ exec 2> >(tee -a "$out/stderr.txt" >&2)
 # The waits of test/e2e/g2/path.sh, beside lib.sh's.
 relay_log() { k logs -n "$1" "$2" -c relay >"$out/summary/relay-$2.log"; }
 carried() { relay_log "$1" "$2" && grep -q 'Confirmed peer address' "$out/summary/relay-$2.log"; }
-relay_epoch() { k get relayepochs -o json | jq -e --arg c "$1" 'first(.items[] | select(.spec.claimUID == $c))'; }
-relay_ended() { relay_epoch "$1" | jq -e '.status.node.phase == "Ended"'; }
 node_pod() { k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$1" -o name; }
 quarantine() {
   k get blockquarantines -o json | jq -e --arg n "$1" --arg b "$2" 'first(.items[] | select(.spec.node == $n and .spec.block == $b))'

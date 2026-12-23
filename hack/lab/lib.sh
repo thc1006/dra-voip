@@ -215,6 +215,8 @@ candidate() {
 }
 claim() { k get -n "$1" resourceclaim -o json "$(k get -n "$1" pod "$2" -o jsonpath='{.status.resourceClaimStatuses[0].resourceClaimName}')"; }
 slices_of() { k get resourceslices -o json | jq --arg n "$1" '[.items[] | select(.spec.nodeName == $n) | .spec.devices[]] | length'; }
+relay_epoch() { k get relayepochs -o json | jq -e --arg c "$1" 'first(.items[] | select(.spec.claimUID == $c))'; }
+relay_ended() { relay_epoch "$1" | jq -e '.status.node.phase == "Ended"'; }
 
 # g2cfg_sha256 hashes g2.cfg file $1 without the final newlines the chart drops.
 g2cfg_sha256() { sed -z 's/\n*$//' "$1" | sha256sum | cut -d' ' -f1; }
