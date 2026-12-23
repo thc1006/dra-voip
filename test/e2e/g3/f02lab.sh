@@ -73,6 +73,8 @@ kubelet_signal() { on "$a" "sudo systemctl kill --signal $1 kubelet"; }
 cut=
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
+  # A signal during the cleanup must not stop it halfway.
+  trap '' INT TERM HUP
   if [[ -n $cut ]]; then
     kill "$cut" 2>/dev/null || true
     wait "$cut" || true

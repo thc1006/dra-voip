@@ -36,8 +36,10 @@ import (
 // worker-a sees deleted, and worker-a keeps a copy of its log. A deleted
 // Node worker-a is not found until a lookup after kubelet's restart. Once
 // relay-a's Pod is deleted without force, it is gone and its RelayEpoch
-// has ended. relay-n's Pod is not found once deleted. It returns the
-// output directory, the lab's calls and the driver's error.
+// has ended. relay-n's Pod is not found once deleted. With FAKE_SSH_FAILS
+// set to N, ssh fails the first N times it runs true or restarts kubelet;
+// it sends TERM to its caller whenever it runs FAKE_SSH_TERM. It returns
+// the output directory, the lab's calls and the driver's error.
 func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	evicted, gone := filepath.Join(t.TempDir(), "evicted"), filepath.Join(t.TempDir(), "gone")
@@ -78,10 +80,12 @@ esac
 		filepath.Join(bin, "sudo"):  "#!/bin/sh\necho \"sudo $*\" >>" + calls + "\necho 'g3-heartbeat 2026-12-21T00:00:00Z voip-relay=1 rtpengine=2'\n",
 		filepath.Join(bin, "ssh"): "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + `
 cat >/dev/null
+[ "$1" != "${FAKE_SSH_TERM:-}" ] || kill -TERM $PPID
 case $1 in
 *"crictl ps -q"*) echo c0ffee ;;
 "sudo cat /tmp/g3-node.log") echo "copy on worker-a" ;;
-"sudo systemctl restart kubelet") touch ` + restarted + ` ;;
+true) [ "$(grep -cxF "ssh $1" ` + calls + `)" -gt "${FAKE_SSH_FAILS:-0}" ] ;;
+"sudo systemctl restart kubelet") [ "$(grep -cxF "ssh $1" ` + calls + `)" -gt "${FAKE_SSH_FAILS:-0}" ] && touch ` + restarted + ` ;;
 esac
 `,
 		filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + `
@@ -198,17 +202,20 @@ func TestF02LabWatchEnded(t *testing.T) {
 
 // A cut that g0run did not finish fails the run, kubelet goes on and the
 // copy of dra-voip-node's log stops. In node-deleted kubelet restarts
-// first, which registers the deleted Node worker-a again.
+// first, once ssh reaches worker-a, which registers the deleted Node
+// worker-a again. A failed restart and a TERM during it stop neither.
 func TestF02LabCutFailed(t *testing.T) {
 	for _, tc := range []struct {
 		variant string
 		want    []string
 	}{
 		{variant: "cut", want: []string{"ssh sudo systemctl kill --signal CONT kubelet", "sudo systemctl stop g3-node-log"}},
-		{variant: "node-deleted", want: []string{"ssh sudo systemctl restart kubelet", "ssh sudo systemctl kill --signal CONT kubelet", "sudo systemctl stop g3-node-log"}},
+		{variant: "node-deleted", want: []string{"ssh true\n", "ssh true\n", "ssh sudo systemctl restart kubelet",
+			"ssh sudo systemctl kill --signal CONT kubelet", "sudo systemctl stop g3-node-log"}},
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
-			_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_RC=1", "F02_VARIANT="+tc.variant)
+			_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_RC=1", "F02_VARIANT="+tc.variant,
+				"FAKE_SSH_FAILS=1", "FAKE_SSH_TERM=sudo systemctl restart kubelet")
 			i := strings.LastIndex(calls, "g0run faults")
 			if err == nil || i < 0 || !labfake.InOrder(calls[i:], tc.want) {
 				t.Errorf("f02lab.sh with g0run failing: error %v, calls\n%s\nwant an error and %q in order after g0run", err, calls, tc.want)
