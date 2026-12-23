@@ -64,7 +64,7 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
     case $(wc -l <` + deleted + `) in 1) exit 1 ;; 2) echo pod/relay-1 && exit 0 ;; esac
   fi
   if ` + gone + `; then case "$*" in *--ignore-not-found) exit 0 ;; esac; exit 1; fi
-  echo '{}' ;;
+  case "$*" in *"-o name"*) echo pod/relay-1 ;; *) echo '{}' ;; esac ;;
 *"--watch"*)
   echo '{"type": "ADDED", "object": {}}'
   case "$*:$D13_VARIANT:${FAKE_OLD_POD:-}" in *"pods -n dra-voip-system"*:node-deleted:)
@@ -88,7 +88,7 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
     case "$*" in *--ignore-not-found) exit 0 ;; esac
     exit 1
   fi
-  echo '{}' ;;
+  case "$*" in *"-o name"*) echo pod/node-a ;; *) echo '{}' ;; esac ;;
 *) echo '{}' ;;
 esac
 `
