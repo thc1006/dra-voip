@@ -34,14 +34,19 @@ fails=0
 want() {
   local rc=0 out
   rm -rf "$tmp/outer" && mkdir "$tmp/outer"
-  out=$(TMPDIR=$tmp/outer "$hack/fresh-tmp.sh" sh -c "$4" sh "$tmp/name" 2>&1) || rc=$?
+  out=$(TMPDIR=$tmp/outer "$hack/fresh-tmp.sh" sh -c "$4" 2>&1) || rc=$?
   if [[ $rc != "$2" || $out != *"$3"* || -n $(ls -A "$tmp/outer") ]]; then
     echo "FAIL: $1: exit $rc, want $2; output: $out; left: $(ls -A "$tmp/outer")" >&2
     fails=$((fails + 1))
   fi
 }
 
-want clean 0 '' '[ -z "$(ls -A "$TMPDIR")" ] && [ "$GOTMPDIR" = "$TMPDIR" ] && echo "$TMPDIR" > "$1"'
+# name SCRIPT: prints the directory fresh-tmp.sh gives SCRIPT.
+name() {
+  TMPDIR=$tmp/outer "$hack/fresh-tmp.sh" sh -c "$1; echo \"\$TMPDIR\""
+}
+
+want clean 0 '' '[ -z "$(ls -A "$TMPDIR")" ] && [ "$GOTMPDIR" = "$TMPDIR" ]'
 want status 3 '' 'exit 3'
 want file 1 './TestA1/f' 'mkdir "$GOTMPDIR/TestA1" && touch "$GOTMPDIR/TestA1/f"'
 want "file and status" 3 './x' 'touch "$TMPDIR/x"; exit 3'
@@ -49,12 +54,32 @@ want unwritable 1 './ro' 'mkdir -p "$TMPDIR/ro/d" && chmod 0 "$TMPDIR/ro"'
 want "unreadable and status" 3 './ro' 'mkdir -p "$TMPDIR/ro/d" && chmod 0 "$TMPDIR/ro"; exit 3'
 want dotfile 1 './.x' 'touch "$TMPDIR/.x"'
 want "private mode" 0 '' '[ "$(ls -ld "$TMPDIR" | cut -c 1-10)" = drwx------ ]'
-want "same name" 0 '' '[ "$GOTMPDIR" = "$(cat "$1")" ]'
 want "short name" 0 '' 'n=${GOTMPDIR##*/} && [ "${#n}" -le 8 ]'
+# The same command gets the same directory, another command another one.
+rm -rf "$tmp/outer" && mkdir "$tmp/outer"
+if [[ $(name true) != "$(name true)" || $(name true) == "$(name false)" ]]; then
+  echo "FAIL: names: $(name true) twice, $(name false) for another command" >&2
+  fails=$((fails + 1))
+fi
 # A killed run leaves its directory; the next one starts empty all the same.
-rm -rf "$tmp/outer" && mkdir -p "$(cat "$tmp/name")/old"
-if ! TMPDIR=$tmp/outer "$hack/fresh-tmp.sh" true || [[ -n $(ls -A "$tmp/outer") ]]; then
+mkdir -p "$(name true)/old"
+if ! name true >/dev/null || [[ -n $(ls -A "$tmp/outer") ]]; then
   echo "FAIL: the directory of a killed run is not cleared" >&2
+  fails=$((fails + 1))
+fi
+# Two commands at once in one tree: the second must not clear the first's
+# directory while the first runs.
+first='touch "$TMPDIR/a" "$1/a"; i=0
+  until [ -e "$1/b" ] || [ $i = 100 ]; do sleep 0.1; i=$((i + 1)); done
+  rm "$TMPDIR/a"'
+TMPDIR=$tmp/outer "$hack/fresh-tmp.sh" sh -c "$first" sh "$tmp" &
+pid=$!
+for _ in {1..100}; do [[ -e $tmp/a ]] && break; sleep 0.1; done
+rc=0
+TMPDIR=$tmp/outer "$hack/fresh-tmp.sh" sh -c 'touch "$1/b"' sh "$tmp" || rc=$?
+wait "$pid" || rc=$?
+if ((rc)) || [[ -n $(ls -A "$tmp/outer") ]]; then
+  echo "FAIL: two commands at once: exit $rc; left: $(ls -A "$tmp/outer")" >&2
   fails=$((fails + 1))
 fi
 
