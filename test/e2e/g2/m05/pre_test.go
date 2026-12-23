@@ -24,6 +24,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
@@ -183,6 +184,27 @@ func TestM05Stall(t *testing.T) {
 		{"Kamailio gave up on R2", timeoutR2, ""},
 	} {
 		want(t, tc.name, "m05-stall-precondition", stall([]byte(tc.log), testGates["R"]), "void", tc.void)
+	}
+}
+
+func TestM05Cutoff(t *testing.T) {
+	hold := []gatefault.HoldEvent{{At: sec(20), What: "hit gate/request-read"}, {At: sec(23), What: "released gate/request-read"}}
+	for _, tc := range []struct {
+		name string
+		td   time.Time
+		hold []gatefault.HoldEvent
+		void string
+	}{
+		{"inside the hold", sec(21), hold, ""},
+		{"at the hit", sec(20), hold, "not inside the hold"},
+		{"at the release", sec(23), hold, "not inside the hold"},
+		{"after the release", sec(24), hold, "not inside the hold"},
+		{"no admission closed", time.Time{}, hold, "not inside the hold"},
+		{"no release", sec(21), hold[:1], "not inside the hold"},
+		{"no hit", sec(21), hold[1:], "not inside the hold"},
+		{"another point's hold", sec(21), []gatefault.HoldEvent{{At: sec(20), What: "hit gate/offer-admitted"}, hold[1]}, "not inside the hold"},
+	} {
+		want(t, tc.name, "m05-cutoff-precondition", cutoff(tc.hold, tc.td), "void", tc.void)
 	}
 }
 
