@@ -186,6 +186,7 @@ func TestM13Deleted(t *testing.T) {
 	}
 	after := del(31, "dra-request-id", "d1")
 	ok := []journal.Record{{Kind: journal.Request, ID: "d1", CallID: "m13"}, reply("d1", "ok", false)}
+	offers, _ := m13NG()
 	for _, c := range []struct {
 		name      string
 		udps      []capture.UDP
@@ -193,6 +194,7 @@ func TestM13Deleted(t *testing.T) {
 		want, why string
 	}{
 		{"one delete after the BYE", []capture.UDP{after}, ok, "", ""},
+		{"offers and answers before the BYE", append(slices.Clone(offers[:5]), after), ok, "", ""},
 		{"a delete before the BYE", []capture.UDP{del(29, "dra-request-id", "d0"), after}, ok,
 			"a delete of the call at 04:00:29.000, before the BYE", ""},
 		{"a branch's delete", []capture.UDP{del(15, "via-branch", "z9hG4bK1", "dra-request-id", "d0"), after}, ok,
