@@ -15,7 +15,8 @@
 # limitations under the License.
 
 
-# Usage: STAGE=DIR GATEFAULT_CASE=M16|NG05|M17 [GATEFAULT_ARM=0] test/e2e/g2/gatefault-lab.sh OUT_DIR
+# Usage: STAGE=DIR GATEFAULT_CASE=M10|M11|M16|NG05|M17 [GATEFAULT_VARIANT=V] [GATEFAULT_ARM=0]
+#        test/e2e/g2/gatefault-lab.sh OUT_DIR
 #
 # gatefault.sh's run_case on the lab, as the G3 runner runs it with STAGE
 # and LAB_STATE set, after hack/lab/g3.sh installed the G2 path with its
@@ -25,18 +26,22 @@
 # the digest from worker-a's containerd, under the name the chart took.
 # X is path lab-call's call. Relays run in the host's network, so
 # tcpdump runs on worker-a, with its PID in pid_dir there for the exit.
+#
+# M10 needs R as the only candidate while call A lands, so its install
+# has no relays: the driver starts R, places A with lab-call -call
+# active, and adds relay-2 once R carries A. X is then -call new, 10 s.
 
 # R's node expands $d and what capture sends it.
 # shellcheck disable=SC2016
 set -o errexit -o nounset -o pipefail
 
-[[ -n ${STAGE:-} && ${GATEFAULT_CASE:-} == @(M16|NG05|M17) && ${GATEFAULT_VARIANT:-} != before-child ]] || {
-  echo "usage: STAGE=DIR GATEFAULT_CASE=M16|NG05|M17 [GATEFAULT_ARM=0] gatefault-lab.sh OUT_DIR" >&2
+[[ -n ${STAGE:-} && ${GATEFAULT_CASE:-} == @(M10|M11|M16|NG05|M17) && ${GATEFAULT_VARIANT:-} != before-child ]] || {
+  echo "usage: STAGE=DIR GATEFAULT_CASE=M10|M11|M16|NG05|M17 [GATEFAULT_VARIANT=V] [GATEFAULT_ARM=0] gatefault-lab.sh OUT_DIR" >&2
   exit 2
 }
 # shellcheck source=test/e2e/g2/gatefault.sh
 source "$(dirname "${BASH_SOURCE[0]}")/gatefault.sh"
-ns=voip-ns1 worker=worker-a worker2=worker-b r_pod=relay-1 pid_dir=/run
+ns=voip-ns1 ns2=voip-ns2 worker=worker-a worker2=worker-b r_pod=relay-1 pid_dir=/run
 helper=$(<"$STAGE/gatefault-hold.sh")
 gatefault() { "$STAGE/bin/gatefault" "$@"; }
 
@@ -51,7 +56,27 @@ capture_kill() {
   node_sh "$worker" "f=$pid_dir/gatefault-$1.pid; [[ ! -s \$f ]] || kill -INT \$(<\$f); rm -f \$f" || true
 }
 
-x_start() { "$STAGE/bin/path" lab-call -ssh "$build/ssh" -out "$out/x-$1"; }
+x_start() {
+  local call=()
+  [[ $case_id != M10 ]] || call=(-call new -duration 10s)
+  "$STAGE/bin/path" lab-call -ssh "$build/ssh" "${call[@]}" -out "$out/x-$1"
+}
+
+a_start() {
+  "$STAGE/bin/path" lab-call -ssh "$build/ssh" -call active -out "$out/call-a" >"$out/call-a.log" 2>&1 &
+  placing_a=$!
+  at_exit a_stop
+  await 60 "$r_pod's media of call A" grep -q 'Confirmed peer address' "$out/relay-R.log"
+}
+
+r2_add() { g2_relay "$ns2" relay-2 "$worker2" || fail "relay-2 is not a candidate"; }
+
+r_drain() {
+  jq -n --arg ns "$ns" --arg name "$r_pod" --arg uid "$(kc get -n "$ns" pod "$r_pod" -o jsonpath='{.metadata.uid}')" \
+    --arg user "$(kc auth whoami -o jsonpath='{.status.userInfo.username}')" \
+    '{apiVersion: "dra.voip/v1alpha1", kind: "RelayDrain", metadata: {name: "gatefault"},
+      spec: {target: {relay: {namespace: $ns, name: $name, uid: $uid}}, requester: $user}}' | kc create -f - >/dev/null
+}
 
 # lab_r takes the faults build from STAGE and waits for R.
 lab_r() {
@@ -72,5 +97,6 @@ lab_r() {
 
 drv_up
 mkdir -p "$out/image"
+[[ $case_id != M10 ]] || g2_relay "$ns" "$r_pod" "$worker" || fail "$r_pod is not a candidate"
 lab_r
 run_case
