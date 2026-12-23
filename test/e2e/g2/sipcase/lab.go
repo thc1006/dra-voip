@@ -23,7 +23,9 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 
+	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -92,6 +94,16 @@ func labVMs(l lab.Lab, uas []string) ([]lab.VM, error) {
 // labTriggers is the directory on a UA VM where the driver's trigger files
 // of run runID go.
 func labTriggers(runID string) string { return path.Join(g0b.RunsDir, runID, "triggers") }
+
+// labSpec is ua's container on its VM for run runID: G0b's UA container,
+// running sipua as on kind under G0b's SCHED_FIFO priority, with the run's
+// triggers directory as /triggers, read only.
+func labSpec(t topology.Topology, ua topology.UA, runID string, script bool) containers.Spec {
+	s := g0b.UASpec(t, ua, runID, nil)
+	s.Args = append([]string{"chrt", "-f", strconv.Itoa(g0b.MediaPriority)}, sipuaArgs(t, ua, script)...)
+	s.Mounts = append(s.Mounts, containers.Mount{Host: labTriggers(runID), Container: "/triggers", ReadOnly: true})
+	return s
+}
 
 // pushUAs is labPush's push; tests replace it.
 var pushUAs = g0b.PushUAInputs

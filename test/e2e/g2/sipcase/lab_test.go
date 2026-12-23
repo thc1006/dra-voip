@@ -23,10 +23,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -129,5 +131,30 @@ func TestLabPushFails(t *testing.T) {
 				t.Errorf("labPush() ran %q, want %q", ran, tc.want)
 			}
 		})
+	}
+}
+
+func TestLabSpec(t *testing.T) {
+	top := topology.G0b()
+	ua, err := top.UA("ua-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := labSpec(top, ua, "r1", true)
+	want := []string{"chrt", "-f", "20", "/in/sipua", "-ua", "ua-b", "-addr", "10.77.0.22:5060", "-proxy", "10.77.0.10:5060",
+		"-rtp", "4000", "-tone", strconv.Itoa(ua.Tone), "-out", "/out", "-script", "/in/script.json"}
+	if !slices.Equal(s.Args, want) {
+		t.Errorf("Args = %q, want %q", s.Args, want)
+	}
+	mounts := []containers.Mount{
+		{Host: "/var/lib/dravoip/runs/r1/ua-b/out", Container: "/out"},
+		{Host: "/var/lib/dravoip/runs/r1/ua-b/in", Container: "/in", ReadOnly: true},
+		{Host: "/var/lib/dravoip/runs/r1/triggers", Container: "/triggers", ReadOnly: true},
+	}
+	if !slices.Equal(s.Mounts, mounts) {
+		t.Errorf("Mounts = %+v, want %+v", s.Mounts, mounts)
+	}
+	if s.Name != "dravoip-g0b-ua-b" || !s.HostNetwork || !slices.Equal(s.CapAdd, []string{"SYS_NICE"}) {
+		t.Errorf("Name, HostNetwork, CapAdd = %q, %v, %q; want dravoip-g0b-ua-b, true, [SYS_NICE]", s.Name, s.HostNetwork, s.CapAdd)
 	}
 }
