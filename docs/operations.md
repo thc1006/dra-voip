@@ -13,10 +13,12 @@ The steps use `kubectl`, `jq` and [dra-voip-plan](../cmd/dra-voip-plan), built w
 `go build -o _output/bin/ ./cmd/dra-voip-plan`. dra-voip-plan reaches the cluster with
 `-kubeconfig FILE`, or else `$KUBECONFIG` or `~/.kube/config`, and its writes need an
 identity in the chart's `adminGroup`. `transfer` also lists Pods and ResourceClaims in
-every namespace, and RelayEpochs. An `adminGroup` that is not cluster-admin gets these
-from the chart's ClusterRole `dra-voip-admin`, which the chart does not bind: bind it to
-`adminGroup` with a ClusterRoleBinding. `<node>`, `<record>` and `<block>` stand for a
-node, an EndpointOwnership and a block's device name; the chart's namespace is
+every namespace, and RelayEpochs. `reenroll` lists the node's Events in namespace
+`default`. An `adminGroup` that is not cluster-admin gets these from the chart's
+ClusterRole `dra-voip-admin` and, for the Events, its Role `dra-voip-admin` in `default`.
+The chart binds neither: bind the ClusterRole to `adminGroup` with a ClusterRoleBinding,
+and the Role with a RoleBinding in `default`. `<node>`, `<record>` and `<block>` stand
+for a node, an EndpointOwnership and a block's device name; the chart's namespace is
 `dra-voip-system` here.
 
 The guide follows the code on main at
