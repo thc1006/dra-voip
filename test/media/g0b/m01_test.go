@@ -779,3 +779,74 @@ func TestRunM01ItemChoosesRelay(t *testing.T) {
 		t.Errorf("no relay chosen: verdict %+v, want it to fail", s.Verdict)
 	}
 }
+
+// stopOps is fakeOps with real probes on each VM the run probes and a
+// relay stop that pidwatch timed on worker-b.
+type stopOps struct {
+	*fakeOps
+	d  Deps
+	rc RunContext // as writeRunJSON got it
+}
+
+func (o *stopOps) startProbes(ctx context.Context, rc RunContext) (probeSet, error) {
+	p, err := StartProbes(ctx, o.d, rc)
+	if err != nil {
+		return nil, err
+	}
+	for _, vm := range rc.Sets.Probe {
+		writeFile(o.t, probeFile(rc, vm), probeLines(9800, 300, 0, 0)+"final 0 0 vmboot 200 7\n")
+	}
+	return realStop{fakeProbes{o.fakeOps}, p}, o.step("startProbes")
+}
+
+func (o *stopOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error) {
+	at := time.Unix(0, 10050*int64(time.Millisecond))
+	b, err := json.Marshal([]runjson.Injection{{Kind: "stop-relay", Observer: "pidwatch", Host: "worker-b", EMin: &at, EMax: &at}})
+	if err != nil {
+		o.t.Fatal(err)
+	}
+	writeFile(o.t, filepath.Join(rc.Dir, injectionsFile), string(b))
+	return o.fakeOps.call(ctx, rc, c, ended)
+}
+
+func (o *stopOps) writeRunJSON(rc RunContext, s Session, c g0a.Call) error {
+	o.rc = rc
+	return o.fakeOps.writeRunJSON(rc, s, c)
+}
+
+// realStop is fakeProbes with the probes' own Stop.
+type realStop struct {
+	fakeProbes
+	p *Probes
+}
+
+func (r realStop) Stop(ctx context.Context, rs []Reading) (map[string]TailCoverage, error) {
+	return r.p.Stop(ctx, rs)
+}
+
+// On the G2 path Kamailio may pick the relay on worker-b: the stop's
+// reading puts worker-b in the clock set, and worker-a has none.
+func TestRunM01G2StopOnWorkerB(t *testing.T) {
+	useProbe(t)
+	o := &stopOps{fakeOps: &fakeOps{t: t, t0: time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)}, d: testDeps(t, newLabFake(t))}
+	o.d.G2, o.d.Topology.G2 = true, true
+	o.d.Start = (&fakeStarter{}).start
+	it := &Item{Item: baseline.Item{CaseID: "T4"}}
+	sets, err := MachineSets(o.d.Lab, o.d.Topology, m01, it)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := RunContext{RunID: "20261207T120000Z-a1b2", Dir: filepath.Join(t.TempDir(), "run"), Sets: sets, Item: it}
+	s, err := runM01(t.Context(), o, o.d, rc, m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var set []string
+	for _, vm := range clocks(s, o.rc, func(string) runjson.ID { return "" }).Set {
+		set = append(set, string(vm))
+	}
+	want := []string{"ua-1", "ua-2", "worker-b"}
+	if len(s.Execution) > 0 || !slices.Equal(set, want) || !s.Tail["worker-b"].Covered {
+		t.Errorf("execution %q, clock set %q, tail %+v; want no failure, %q and worker-b covered", s.Execution, set, s.Tail, want)
+	}
+}

@@ -28,9 +28,10 @@ import (
 // stands in for another. Boot is the lab VMs, whose boot baselines every
 // run reads. Steal is the lab host, by its role, and each VM, whose steal
 // time every run samples. Clock is the VMs whose clocks the run converts
-// readings from: those of the caller and the callee, then any extra.
-// Probe is the VMs the run probes and watches chrony on: Clock, and on the
-// G2 path the workers of the relays a stop may hit.
+// readings from: those of the caller and the callee, then any extra, then
+// once the run has its readings each VM of Probe with one. Probe is the
+// VMs the run probes and watches chrony on: Clock, and on the G2 path the
+// workers of the relays a stop may hit.
 type Sets struct {
 	Boot, Steal, Clock, Probe []string
 }
@@ -60,7 +61,12 @@ func MachineSets(l lab.Lab, t topology.Topology, c g0a.Call, it *Item) (Sets, er
 			s.Clock = append(s.Clock, vm.Name)
 		}
 	}
-	for _, vm := range it.ExtraClock() {
+	// On the G2 path the stop's reading picks the worker (settled).
+	var extra []string
+	if !t.G2 {
+		extra = it.ExtraClock()
+	}
+	for _, vm := range extra {
 		if _, err := l.VM(vm); err != nil {
 			return Sets{}, err
 		}
@@ -85,6 +91,18 @@ func MachineSets(l lab.Lab, t topology.Topology, c g0a.Call, it *Item) (Sets, er
 		}
 	}
 	return s, nil
+}
+
+// settled is Clock and each VM of Probe outside it with one of readings,
+// in Probe's order.
+func (s Sets) settled(readings []Reading) []string {
+	clock := slices.Clone(s.Clock)
+	for _, vm := range s.Probe {
+		if !slices.Contains(clock, vm) && slices.ContainsFunc(readings, func(r Reading) bool { return r.VM == vm }) {
+			clock = append(clock, vm)
+		}
+	}
+	return clock
 }
 
 // relayVMs are the VMs of t's relays, each once.
