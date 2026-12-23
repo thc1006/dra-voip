@@ -25,17 +25,23 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// CallTopology is where G2 calls on the kind network run: the first n UAs
-// of G0a with its tones, ua-a at .221, ua-b at .222 and so on, as in the
-// demo's call, and Kamailio at kamailio, the control plane node, where the
-// chart runs it on the host network. Kamailio picks the relay, so the
-// topology has none.
+// CallTopology is where G2 calls on the kind network run: the first n of
+// G0a's four UAs and then ua-e and ua-f, ua-a at .221, ua-b at .222 and so
+// on, as in the demo's call, and Kamailio at kamailio, the control plane
+// node, where the chart runs it on the host network. G0a has four tones,
+// so ua-e and ua-f take ua-a's and ua-b's. Kamailio picks the relay, so
+// the topology has none.
 func CallTopology(network string, subnet netip.Prefix, kamailio netip.Addr, n int) (topology.Topology, error) {
 	subnet = subnet.Masked()
 	if !subnet.Addr().Is4() || subnet.Bits() > 24 || !subnet.Contains(kamailio) {
 		return topology.Topology{}, fmt.Errorf("subnet %v is not IPv4 of /24 or wider with Kamailio's %v", subnet, kamailio)
 	}
 	uas := topology.G0a().UAs
+	for i, name := range []string{"ua-e", "ua-f"} {
+		u := uas[i]
+		u.Name = name
+		uas = append(uas, u)
+	}
 	if n < 1 || n > len(uas) {
 		return topology.Topology{}, fmt.Errorf("%d UAs, want 1 to %d", n, len(uas))
 	}
@@ -63,8 +69,8 @@ func UAList(t topology.Topology) string {
 
 // ExtraUAs is the lines of the chart's kamailio.uaList for UAs beside
 // those of t, such as a load generator: one for each of specs,
-// LAST_OCTET:PORT in t's subnet, at none of G0a's UA addresses and none
-// twice.
+// LAST_OCTET:PORT in t's subnet, at none of the addresses of G0a's UAs or
+// t's and none twice.
 func ExtraUAs(t topology.Topology, specs []string) (string, error) {
 	var b strings.Builder
 	seen := map[string]bool{}
@@ -75,8 +81,8 @@ func ExtraUAs(t topology.Topology, specs []string) (string, error) {
 		switch {
 		case !ok || oerr != nil || perr != nil || octet < 1 || octet > 254 || port < 1 || port > 65535:
 			return "", fmt.Errorf("extra UA %q is not LAST_OCTET:PORT", spec)
-		case octet >= 221 && octet < 221+len(topology.G0a().UAs):
-			return "", fmt.Errorf("extra UA %q is at the address of a UA of G0a", spec)
+		case octet >= 221 && octet < 221+max(len(topology.G0a().UAs), len(t.UAs)):
+			return "", fmt.Errorf("extra UA %q is at the address of a UA", spec)
 		case seen[o]:
 			return "", fmt.Errorf("extra UA %q repeats address .%s", spec, o)
 		}

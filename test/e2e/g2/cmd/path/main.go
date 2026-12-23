@@ -16,7 +16,7 @@ limitations under the License.
 
 // Command path is the Go side of the kind job's path case, which
 // test/e2e/g2/path.sh runs: ualist prints the chart's kamailio.uaList for
-// the case's UAs, or the first N of G0a's, and the -extra ones, call
+// the case's UAs, or the first N of ua-a to ua-f, and the -extra ones, call
 // places the case's call, or call A or B of the active-drain case, and
 // leaves it in DIR, and judge judges the run in DIR, of the path case,
 // with -stopped of the path case whose relay the run stopped in the call

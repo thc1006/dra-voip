@@ -55,6 +55,22 @@ func TestCallTopology(t *testing.T) {
 	if d, err := four.UA("ua-d"); err != nil || d.Tone != 3 {
 		t.Errorf("ua-d %+v, %v; want G0a's tone 3", d, err)
 	}
+	six, err := CallTopology("n", netip.MustParsePrefix("10.89.0.0/24"), cp, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := UAList(six), UAList(four)+"1 10.89.0.225 32 5060\n1 10.89.0.226 32 5060\n"; got != want {
+		t.Errorf("UA list of 6 %q, want %q", got, want)
+	}
+	if e, err := six.UA("ua-e"); err != nil || e.Tone != 0 {
+		t.Errorf("ua-e %+v, %v; want ua-a's tone 0", e, err)
+	}
+	if f, err := six.UA("ua-f"); err != nil || f.Tone != 1 {
+		t.Errorf("ua-f %+v, %v; want ua-b's tone 1", f, err)
+	}
+	if _, err := ExtraUAs(six, []string{"225:5060"}); err == nil || !strings.Contains(err.Error(), "at the address of a UA") {
+		t.Errorf("extra UA at ua-e's address: %v", err)
+	}
 	for _, tc := range []struct {
 		name, subnet, kamailio string
 		uas                    int
@@ -65,8 +81,9 @@ func TestCallTopology(t *testing.T) {
 		{name: "Kamailio outside", subnet: "10.89.0.0/24", kamailio: "10.89.1.4", uas: 2, want: "not IPv4 of /24 or wider with Kamailio's 10.89.1.4"},
 		{name: "Kamailio at a UA's address", subnet: "10.89.0.0/24", kamailio: "10.89.0.222", uas: 2, want: "ua-b would have Kamailio's address"},
 		{name: "Kamailio at ua-d's address", subnet: "10.89.0.0/24", kamailio: "10.89.0.224", uas: 4, want: "ua-d would have Kamailio's address"},
-		{name: "no UA", subnet: "10.89.0.0/24", kamailio: "10.89.0.4", uas: 0, want: "0 UAs, want 1 to 4"},
-		{name: "more UAs than G0a", subnet: "10.89.0.0/24", kamailio: "10.89.0.4", uas: 5, want: "5 UAs, want 1 to 4"},
+		{name: "Kamailio at ua-f's address", subnet: "10.89.0.0/24", kamailio: "10.89.0.226", uas: 6, want: "ua-f would have Kamailio's address"},
+		{name: "no UA", subnet: "10.89.0.0/24", kamailio: "10.89.0.4", uas: 0, want: "0 UAs, want 1 to 6"},
+		{name: "more UAs than ua-f", subnet: "10.89.0.0/24", kamailio: "10.89.0.4", uas: 7, want: "7 UAs, want 1 to 6"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := CallTopology("n", netip.MustParsePrefix(tc.subnet), netip.MustParseAddr(tc.kamailio), tc.uas)
