@@ -47,7 +47,7 @@ func writeRun(t *testing.T, record []events.Event, ng []journal.Record) string {
 	for name, b := range map[string][]byte{
 		"node-worker-a-node-1.log": log.Bytes(),
 		"slices.json":              []byte(twoBlocks),
-		"handover.json":            []byte(`{"block": "b-1", "new": "c", "call": "call-c"}`),
+		"handover.json":            []byte(`{"block": "b-1", "new": "c", "call": "call-c", "old": "` + claimA + `", "oldEpoch": "` + epochA + `"}`),
 		"claims.json":              []byte(`{"c": "c"}`),
 		"replies.jsonl":            []byte(`{"name": "replay-1", "sent": "MSBkN2NvbW1hbmQ0cGluZ2U=", "reply": "MSBkNnJlc3VsdDVlcnJvcmU="}` + "\n"),
 	} {
