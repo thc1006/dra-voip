@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"path/filepath"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/sipua"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -62,12 +64,19 @@ func isInvite2xx(m sipua.Msg) bool {
 	return strings.HasPrefix(m.Start, "SIP/2.0 2") && len(f) == 2 && f[1] == "INVITE"
 }
 
-// SessionTimers judges M15-MVP's m15-session-timers on the hops of a
-// call, the caller's first and the callee's second: it is void unless
-// each hop carries an INVITE and its 2xx, and fails for each message
-// that asks for session timers, on either side of Kamailio.
-func SessionTimers(hops [2]sipHop) g1.Observation {
+// sessionTimers judges M15-MVP's m15-session-timers on the hops of a
+// call, the caller's first and the callee's second, read with st: it is
+// void when the capture may have missed a message or a hop has no INVITE
+// and 2xx, and fails for each message that asks for session timers, on
+// either side of Kamailio.
+func sessionTimers(hops [2]sipHop, st capture.Stats) g1.Observation {
 	var fails, voids []string
+	if st.Truncated > 0 || st.FragmentsDropped > 0 {
+		voids = append(voids, fmt.Sprintf("the capture lost datagrams: %d frames cut short, %d fragments not put together", st.Truncated, st.FragmentsDropped))
+	}
+	if st.IncompleteTail {
+		voids = append(voids, "the capture ends inside a record")
+	}
 	for i, h := range hops {
 		if !slices.ContainsFunc(h.msgs, func(m sipua.Msg) bool { return strings.HasPrefix(m.Start, "INVITE ") }) ||
 			!slices.ContainsFunc(h.msgs, isInvite2xx) {
@@ -99,6 +108,9 @@ func hopsOf(udps []capture.UDP, t topology.Topology, k netip.AddrPort) ([2]sipHo
 			if u.Src != h.ua && u.Dst != h.ua || u.Src != k && u.Dst != k {
 				continue
 			}
+			if _, err := sipmsg.Parse(u.Payload); errors.Is(err, sipmsg.ErrKeepAlive) {
+				continue
+			}
 			m, err := sipua.Parse(u.Payload)
 			if err != nil {
 				return hops, fmt.Errorf("SIP from %s at %s: %w", u.Src, u.At, err)
@@ -116,7 +128,7 @@ func M15(call string) ([]g1.Observation, error) {
 	if err := ReadJSON(call, "topology.json", &t); err != nil {
 		return nil, err
 	}
-	udps, _, err := capture.ReadUDP(filepath.Join(call, "capture", "bridge.pcap"))
+	udps, st, err := capture.ReadUDP(filepath.Join(call, "capture", "bridge.pcap"))
 	if err != nil {
 		return nil, err
 	}
@@ -124,5 +136,5 @@ func M15(call string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []g1.Observation{SessionTimers(hops)}, nil
+	return []g1.Observation{sessionTimers(hops, st)}, nil
 }
