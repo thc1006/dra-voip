@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -94,7 +95,7 @@ func TestLead(t *testing.T) {
 			}
 			var led []int64
 			cfg := LeadConfig{Leases: kc.CoordinationV1(), Namespace: "dra-voip-system", Identity: "voip-controller-a",
-				Terms: f, Term: "kamailio-0", Log: quiet}
+				Terms: f, Term: "kamailio-0", Log: quiet, Health: NewHealth()}
 			err := Lead(ctx, cfg, func(ctx context.Context, term int64) error {
 				led = append(led, term)
 				if !c.lose {
@@ -107,6 +108,52 @@ func TestLead(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.err) || !slices.Equal(led, c.led) || len(f.writes) != c.writes {
 				t.Errorf("%s: Lead = %v, led %v, term writes %v; want %q, led %v, %d writes", c.name, err, led, f.writes, c.err, c.led, c.writes)
 			}
+			// Ready once fenced, as work that ran shows.
+			want := http.StatusServiceUnavailable
+			if len(c.led) > 0 {
+				want = http.StatusOK
+			}
+			if got := probe(cfg.Health, "/readyz"); got != want {
+				t.Errorf("%s: /readyz %d after Lead, want %d", c.name, got, want)
+			}
 		})
 	}
+}
+
+// A leader whose Lease renewal hangs fails /livez once 35 s, the Lease's
+// duration and NewHealth's tolerance, have passed since its last renewal.
+func TestLeadLiveness(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		kc := fake.NewClientset()
+		var hung atomic.Bool
+		hang := make(chan struct{})
+		kc.PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if hung.Load() {
+				<-hang
+			}
+			return false, nil, nil
+		})
+		f := newFakeTerms(4)
+		f.onGet = ackAt(3)
+		cfg := LeadConfig{Leases: kc.CoordinationV1(), Namespace: "dra-voip-system", Identity: "voip-controller-a",
+			Terms: f, Term: "kamailio-0", Log: quiet, Health: NewHealth()}
+		var got []int
+		_ = Lead(ctx, cfg, func(ctx context.Context, _ int64) error {
+			got = append(got, probe(cfg.Health, "/livez"))
+			// The last renewal was at most 2 s, the retry period, ago.
+			hung.Store(true)
+			time.Sleep(33 * time.Second)
+			got = append(got, probe(cfg.Health, "/livez"))
+			time.Sleep(5 * time.Second)
+			got = append(got, probe(cfg.Health, "/livez"))
+			close(hang)
+			cancel()
+			return nil
+		})
+		if want := []int{200, 200, 503}; !slices.Equal(got, want) {
+			t.Errorf("/livez %v, want %v", got, want)
+		}
+	})
 }
