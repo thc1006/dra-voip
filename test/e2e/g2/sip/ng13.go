@@ -1,0 +1,107 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sip
+
+import (
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
+	"github.com/thc1006/dra-voip/test/media/sipua"
+)
+
+// ng13Reasons are the reasons of Kamailio's 488 to NG13's two
+// re-INVITEs: one changes PCMU to PCMA, the other adds video.
+var ng13Reasons = []string{"Codec Change", "Outside Profile"}
+
+// ng13SIP returns why a and b, ua-a's and ua-b's sip.log, do not show
+// each of ua-a's re-INVITEs cs refused with 488 for its reason of
+// ng13Reasons, without reaching ua-b.
+func ng13SIP(a, b []SIPLine, cs []uint32) []string {
+	var fails []string
+	if len(cs) != len(ng13Reasons) {
+		fails = append(fails, fmt.Sprintf("ua-a sent re-INVITEs %v, want %d", cs, len(ng13Reasons)))
+	}
+	for i, c := range cs[:min(len(cs), len(ng13Reasons))] {
+		if got := final(a, false, c); got.Start != "SIP/2.0 488 "+ng13Reasons[i] {
+			fails = append(fails, fmt.Sprintf("ua-a got %q to re-INVITE %d, want 488 %s", got.Start, c, ng13Reasons[i]))
+		}
+		if reached(b, c) {
+			fails = append(fails, fmt.Sprintf("re-INVITE %d reached ua-b", c))
+		}
+	}
+	return fails
+}
+
+// unsent returns why udps show Kamailio, kam, sending any of relays an
+// NG request of call callID while it held each re-INVITE cs from ua-a,
+// a, until its final response, or an offer for one of them at any time;
+// and why the capture lacks a re-INVITE or its final response, or holds
+// a datagram from Kamailio to a relay that is not an NG request.
+func unsent(udps []capture.UDP, kam, a netip.AddrPort, relays []netip.AddrPort, callID string, cs []uint32) (fails, voids []string) {
+	var reqs []ngstream.Message
+	for _, relay := range relays {
+		rs, err := g2.KamailioRequests(udps, kam.Addr(), relay, callID)
+		if err != nil {
+			return nil, []string{"the bridge capture: " + err.Error()}
+		}
+		reqs = append(reqs, rs...)
+	}
+	for _, c := range cs {
+		in, ok := firstSIP(udps, a, kam, callID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "INVITE" && m.CSeqNum == c })
+		out, done := firstSIP(udps, kam, a, callID, func(m sipmsg.Message) bool {
+			return m.Status >= 200 && m.CSeqMethod == "INVITE" && m.CSeqNum == c
+		})
+		if !ok || !done {
+			voids = append(voids, fmt.Sprintf("the bridge capture lacks re-INVITE %d or its final response", c))
+			continue
+		}
+		for _, r := range reqs {
+			switch {
+			case !r.At.Before(in.At) && !r.At.After(out.At):
+				fails = append(fails, fmt.Sprintf("a %s at %s, while Kamailio held re-INVITE %d", ngString(r, "command"), r.At.Format("15:04:05.000"), c))
+			case ngString(r, "command") == "offer" && strings.HasPrefix(ngString(r, "dra-request-id"), requestPrefix(callID, c)):
+				fails = append(fails, fmt.Sprintf("an offer %s for re-INVITE %d", ngString(r, "dra-request-id"), c))
+			}
+		}
+	}
+	return fails, voids
+}
+
+// timerFree returns why a SIP message of call callID in udps has a
+// Session-Expires or Min-SE header, or timer in Supported or Require.
+func timerFree(udps []capture.UDP, callID string) []string {
+	var fails []string
+	for _, u := range udps {
+		m, err := sipua.Parse(u.Payload)
+		if err != nil || m.Get("call-id") != callID {
+			continue
+		}
+		for _, h := range m.Hdrs {
+			timer := slices.ContainsFunc(strings.Split(h[1], ","), func(s string) bool { return strings.EqualFold(strings.TrimSpace(s), "timer") })
+			if h[0] == "session-expires" || h[0] == "min-se" || (timer && (h[0] == "supported" || h[0] == "require")) {
+				fails = append(fails, fmt.Sprintf("%q from %s has %s: %s", m.Start, u.Src, h[0], h[1]))
+			}
+		}
+	}
+	return fails
+}
