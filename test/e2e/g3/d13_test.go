@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -242,28 +244,37 @@ func TestD13LabPrecondition(t *testing.T) {
 
 func TestD13OldSide(t *testing.T) {
 	moved := v1alpha1.EndpointOwnership{Status: v1alpha1.EndpointOwnershipStatus{Generation: 4, WriteID: "w4"}}
+	const unauthorized, freeze = "E1218 reflector.go: Unauthorized\n", `level=WARN msg="record frozen by unacked conflicts"` + "\n"
+	const noted = "derivation/d13-old-side: Pod p-new of the old machine judged as Pod kept"
 	for _, tt := range []struct {
 		name    string
 		oldBack bool
-		log     string
+		logs    map[types.UID]string
 		after   v1alpha1.EndpointOwnership
 		want    runjson.JudgmentResult
 	}{
-		{name: "Pod deleted, 401", log: "E1218 reflector.go: Unauthorized\n", want: "holds"},
-		{name: "Pod deleted, no 401", log: "level=INFO msg=started\n", want: "fail"},
-		{name: "Pod kept, frozen", oldBack: true, log: `level=WARN msg="record frozen by unacked conflicts"` + "\n", want: "holds"},
-		{name: "Pod kept, not frozen", oldBack: true, log: "E1218 reflector.go: Unauthorized\n", want: "fail"},
-		{name: "Pod kept, running, frozen", oldBack: true, log: `WARN heartbeat not written record=r1 err="the record needs the reconcile table: unacked conflicts"` + "\n", want: "holds"},
-		{name: "Pod kept, heartbeat refused for another reason", oldBack: true, log: `WARN heartbeat not written record=r1 err="the record needs the reconcile table: bootNonce \"n1\" is not this boot's"` + "\n", want: "fail"},
-		{name: "Pod kept, the conflict refused another write", oldBack: true,
-			log: `WARN heartbeat not written record=r1 err="try again later"` + "\n" + `WARN tightenings not synced record=r1 err="the record needs the reconcile table: unacked conflicts"` + "\n", want: "fail"},
-		{name: "a new generation from the old machine", log: "Unauthorized\n", after: moved, want: "fail"},
+		{name: "Pod deleted, 401", logs: map[types.UID]string{"p-old": unauthorized}, want: "holds"},
+		{name: "Pod deleted, no 401", logs: map[types.UID]string{"p-old": "level=INFO msg=started\n"}, want: "fail"},
+		{name: "Pod kept, frozen", oldBack: true, logs: map[types.UID]string{"p-old": freeze}, want: "holds"},
+		{name: "Pod kept, not frozen", oldBack: true, logs: map[types.UID]string{"p-old": unauthorized}, want: "fail"},
+		{name: "Pod kept, running, frozen", oldBack: true, logs: map[types.UID]string{"p-old": `WARN heartbeat not written record=r1 err="the record needs the reconcile table: unacked conflicts"` + "\n"}, want: "holds"},
+		{name: "Pod kept, heartbeat refused for another reason", oldBack: true, logs: map[types.UID]string{"p-old": `WARN heartbeat not written record=r1 err="the record needs the reconcile table: bootNonce \"n1\" is not this boot's"` + "\n"}, want: "fail"},
+		{name: "Pod kept, the conflict refused another write", oldBack: true, logs: map[types.UID]string{
+			"p-old": `WARN heartbeat not written record=r1 err="try again later"` + "\n" + `WARN tightenings not synced record=r1 err="the record needs the reconcile table: unacked conflicts"` + "\n"}, want: "fail"},
+		{name: "a new generation from the old machine", logs: map[types.UID]string{"p-old": unauthorized}, after: moved, want: "fail"},
+		{name: "a new Pod, frozen", logs: map[types.UID]string{"p-old": unauthorized, "p-new": freeze}, want: "holds"},
+		{name: "a new Pod, not frozen", logs: map[types.UID]string{"p-old": unauthorized, "p-new": unauthorized}, want: "fail"},
+		{name: "401 only in a new Pod", logs: map[types.UID]string{"p-new": unauthorized + freeze}, want: "fail"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := rejoined()
-			r.OldBack, r.OldLog, r.AfterReconnect = tt.oldBack, tt.log, tt.after
-			if got := OldSide(r); got.Result != tt.want {
+			r.OldBack, r.OldLogs, r.AfterReconnect = tt.oldBack, tt.logs, tt.after
+			got := OldSide(r)
+			if got.Result != tt.want {
 				t.Errorf("OldSide() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+			if _, ok := tt.logs["p-new"]; ok != slices.Contains(got.Reasons, noted) {
+				t.Errorf("OldSide() reasons %q, want %q only with a log of Pod p-new", got.Reasons, noted)
 			}
 		})
 	}
@@ -386,9 +397,9 @@ func TestD13LabConflictAndPublication(t *testing.T) {
 	}
 }
 
-// A lab run is judged by all six of its observations.
-func TestD13LabKinds(t *testing.T) {
-	r := rejoined()
+// labDir writes what d13lab.sh leaves for r, with the old Pod's log.
+func labDir(t *testing.T, r Rejoined) string {
+	t.Helper()
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "injections"), 0o755); err != nil {
 		t.Fatal(err)
@@ -404,12 +415,17 @@ func TestD13LabKinds(t *testing.T) {
 		edit(t, dir, name, string(b))
 	}
 	for name, s := range map[string]string{"variant": "node-kept\n", "transfer-before.txt": "x\n", "transfer-after.txt": "x\n",
-		"marks.tsv": "join\t1797588120\n", "old-node-pod.json": "{}\n", "relay-1-before.json": "{}\n", "watch-whole": "-", "node-c.log": "-\n", "old-node-1.log": "-\n",
+		"marks.tsv": "join\t1797588120\n", "old-node-pod.json": "{}\n", "relay-1-before.json": "{}\n", "watch-whole": "-", "node-c.log": "-\n", "old-node-p-old.log": "-\n",
 		"slices-watch.json": string(seenFile(t, []Seen[resourceapi.ResourceSlice]{published(time.Minute)})),
 		"nodes-watch.json":  string(seenFile(t, r.Nodes)), "pods-watch.json": string(seenFile(t, []Seen[corev1.Pod]{got(0, r.OldPod)}))} {
 		edit(t, dir, name, s)
 	}
-	obs, err := D13(dir)
+	return dir
+}
+
+// A lab run is judged by all six of its observations.
+func TestD13LabKinds(t *testing.T) {
+	obs, err := D13(labDir(t, rejoined()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,5 +436,20 @@ func TestD13LabKinds(t *testing.T) {
 	want := []string{"d13-precondition", "d13-conflict", "d13-not-published", "d13-old-side", "d13-no-grant-before-fence", "d13-transfer"}
 	if !slices.Equal(kinds, want) {
 		t.Errorf("D13() of a lab run judged %q, want %q", kinds, want)
+	}
+}
+
+// The old machine's logs are read by Pod UID, its event record from all.
+func TestD13LabOldLogs(t *testing.T) {
+	dir := labDir(t, rejoined())
+	grant := events.Prefix + `{"kind":"Grant"}` + "\n"
+	edit(t, dir, "old-node-p-new.log", grant)
+	r, err := readRejoined(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[types.UID]string{"p-old": "-\n", "p-new": grant}
+	if !maps.Equal(r.OldLogs, want) || len(r.RecordOld) != 1 {
+		t.Errorf("readRejoined() OldLogs %q, %d events in RecordOld; want %q and 1", r.OldLogs, len(r.RecordOld), want)
 	}
 }

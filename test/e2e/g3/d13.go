@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +29,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -174,11 +176,12 @@ func D13(dir string) ([]g1.Observation, error) {
 // API at the reconnect. Fenced is when the fence stopped worker-a.
 // AfterJoin and AfterReconnect are the record then, and RecordC and
 // RecordOld the event records of dra-voip-node on worker-c and on the old
-// machine, whose log is OldLog. Transfer is the output of the transfer
-// before and after relay-1's Pod went, the first only if RelayBefore,
-// relay-1's Pod still there after the fence. Applied, Quarantines and
-// Slices are the record as applied, the BlockQuarantines at the end and
-// the versions of the slices a watch got, Whole when it ran throughout.
+// machine, whose logs by Pod UID are OldLogs. Transfer is the output of
+// the transfer before and after relay-1's Pod went, the first only if
+// RelayBefore, relay-1's Pod still there after the fence. Applied,
+// Quarantines and Slices are the record as applied, the BlockQuarantines
+// at the end and the versions of the slices a watch got, Whole when it ran
+// throughout.
 type Rejoined struct {
 	Variant                   string
 	Injections                []runjson.Injection
@@ -192,7 +195,7 @@ type Rejoined struct {
 	Fenced                    time.Time
 	AfterJoin, AfterReconnect v1alpha1.EndpointOwnership
 	RecordC, RecordOld        []events.Event
-	OldLog                    string
+	OldLogs                   map[types.UID]string
 	RelayBefore               bool
 	Transfer                  [2]string
 	Applied                   v1alpha1.EndpointOwnership
@@ -272,16 +275,30 @@ func LabPrecondition(r Rejoined) g1.Observation {
 
 // OldSide judges d13-old-side: back after T1, the old machine's
 // dra-voip-node got 401 answers when its Pod was gone, or else froze on
-// the conflict, and wrote nothing to the record.
+// the conflict, and wrote nothing to the record. A dra-voip-node of
+// another Pod there is judged as one whose Pod was kept, and noted.
 func OldSide(r Rejoined) g1.Observation {
 	fails := writes(r.AfterJoin.Status, r.AfterReconnect.Status)
+	old := r.OldLogs[r.OldPod.UID]
 	switch {
-	case !r.OldBack && !strings.Contains(r.OldLog, "Unauthorized"):
+	case !r.OldBack && !strings.Contains(old, "Unauthorized"):
 		fails = append(fails, "the old machine's dra-voip-node, its Pod deleted, got no 401 answer")
-	case r.OldBack && !frozen(r.OldLog):
+	case r.OldBack && !frozen(old):
 		fails = append(fails, "the old machine's dra-voip-node, its Pod kept, did not freeze on the conflict")
 	}
-	return g1.NewObservation("d13-old-side", fails, nil)
+	var notes []runjson.Reason
+	for _, uid := range slices.Sorted(maps.Keys(r.OldLogs)) {
+		if uid == r.OldPod.UID {
+			continue
+		}
+		notes = append(notes, runjson.Reason("derivation/d13-old-side: Pod "+string(uid)+" of the old machine judged as Pod kept"))
+		if !frozen(r.OldLogs[uid]) {
+			fails = append(fails, fmt.Sprintf("the old machine's dra-voip-node of Pod %s, judged as its Pod kept, did not freeze on the conflict", uid))
+		}
+	}
+	o := g1.NewObservation("d13-old-side", fails, nil)
+	o.Reasons = append(o.Reasons, notes...)
+	return o
 }
 
 // frozen reports whether log shows dra-voip-node frozen by unacked
@@ -453,13 +470,17 @@ func readRejoined(dir string) (Rejoined, error) {
 	if err != nil {
 		return r, err
 	}
+	r.OldLogs = map[types.UID]string{}
+	var all string
 	for _, l := range logs {
 		b, err := os.ReadFile(l)
 		if err != nil {
 			return r, err
 		}
-		r.OldLog += string(b)
+		uid := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(l), "old-node-"), ".log")
+		r.OldLogs[types.UID(uid)] = string(b)
+		all += string(b)
 	}
-	r.RecordOld, err = g1.ReadEvents(strings.NewReader(r.OldLog))
+	r.RecordOld, err = g1.ReadEvents(strings.NewReader(all))
 	return r, err
 }
