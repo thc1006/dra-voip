@@ -84,17 +84,6 @@ freed() {
       (map(.to) | index("Draining")) as $d | $d != null and any(.[$d:][]; .from == "Cooling" and .to == "Available")'
 }
 
-# drained is d11.sh's: it waits up to 40 min for the remote gate's jobs.
-drained() {
-  local n=0
-  while [[ $(remote_jobs) != 0 ]]; do
-    ((n++ < 240)) || { log "remote jobs did not drain in 40 min"; exit 75; }
-    touch ~/dra-voip-remote/QUIET
-    sleep 10
-  done
-  log "remote jobs drained"
-}
-
 # evidence writes the logs and objects that explain the run to OUT, and
 # last each worker's state.db.
 evidence() {

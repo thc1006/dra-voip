@@ -196,6 +196,19 @@ remote_jobs() {
   done | wc -l
 }
 
+# drained waits up to 40 min for the remote gate's jobs to end; QUIET,
+# set with the lab lock and again each time round, keeps new ones from
+# starting.
+drained() {
+  local n=0
+  while [[ $(remote_jobs) != 0 ]]; do
+    ((n++ < 240)) || { log "remote jobs did not drain in 40 min"; exit 75; }
+    touch ~/dra-voip-remote/QUIET
+    sleep 10
+  done
+  log "remote jobs drained"
+}
+
 # The G2 path's install: g2path.sh and g3.sh run g2_images, g2_manifests,
 # g2_chart, g2_kamailio, g2_blocks and g2_relays in this order, with seed
 # set and blocks, the blocks per worker, 2 unless set. blocks_on=worker-a
