@@ -1,0 +1,3 @@
+[
+  {"id": "call", "file": "/triggers/m05-c3-invite", "timeout": "10m", "action": "invite", "to": "sip:ua-b@10.77.0.22"}
+]

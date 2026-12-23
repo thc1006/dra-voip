@@ -1,0 +1,3 @@
+[
+  {"id": "answer", "file": "/triggers/m05-c2-answer", "timeout": "10m", "action": "answer"}
+]

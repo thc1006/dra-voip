@@ -28,6 +28,34 @@ import (
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
+// readTestdata reads the script name in testdata, if any, with each
+// trigger file made in dir.
+func readTestdata(t *testing.T, dir, name string) []Step {
+	t.Helper()
+	if name == "" {
+		return nil
+	}
+	f, err := os.Open(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	steps, err := ReadScript(f)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	for i, s := range steps {
+		if s.File == "" {
+			continue
+		}
+		steps[i].File = filepath.Join(dir, filepath.Base(s.File))
+		if err := os.WriteFile(steps[i].File, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return steps
+}
+
 // TestScripts runs the scripts in testdata that the cases M13 and NG13
 // give the UAs, across the fake proxy, with every trigger file there from
 // the start.
@@ -62,33 +90,7 @@ func TestScripts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			triggers := t.TempDir()
-			// read reads a script and makes its trigger files.
-			read := func(name string) []Step {
-				t.Helper()
-				if name == "" {
-					return nil
-				}
-				f, err := os.Open(filepath.Join("testdata", name))
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = f.Close() }()
-				steps, err := ReadScript(f)
-				if err != nil {
-					t.Fatalf("%s: %v", name, err)
-				}
-				for i, s := range steps {
-					if s.File == "" {
-						continue
-					}
-					steps[i].File = filepath.Join(triggers, filepath.Base(s.File))
-					if err := os.WriteFile(steps[i].File, nil, 0o644); err != nil {
-						t.Fatal(err)
-					}
-				}
-				return steps
-			}
-			c := startCall(t, read(tc.caller), read(tc.callee), tc.refuse)
+			c := startCall(t, readTestdata(t, triggers, tc.caller), readTestdata(t, triggers, tc.callee), tc.refuse)
 			if errA, errB := c.wait(t); errA != nil || errB != nil {
 				t.Fatalf("run = %v at the caller, %v at the callee; want nil", errA, errB)
 			}
@@ -149,6 +151,69 @@ func TestScripts(t *testing.T) {
 			for _, m := range c.proxy.seen() {
 				if m.Get("session-expires") != "" || m.Get("min-se") != "" || strings.Contains(m.Get("supported")+m.Get("require"), "timer") {
 					t.Errorf("%s asks for a session timer", m.Summary())
+				}
+			}
+		})
+	}
+}
+
+// TestM05Scripts runs the scripts in testdata of each call of the case
+// M05 across the fake proxy, with every trigger file there from the
+// start. A caller whose script has no bye step is stopped after its
+// invite step.
+func TestM05Scripts(t *testing.T) {
+	ok := "SIP/2.0 200 OK"
+	for _, tc := range []struct {
+		call                         string
+		callerResults, calleeResults []string
+		offers                       []string // in the SDP of each re-INVITE
+	}{
+		{"c1", []string{ok, ok, ok, ok}, nil, []string{"a=sendonly", "a=sendrecv"}},
+		{"c2", []string{ok, ok}, []string{ok}, nil},
+		{"c3", []string{ok}, nil, nil},
+		{"c5", []string{ok, ok}, nil, nil},
+		{"n1", []string{ok}, nil, nil},
+	} {
+		t.Run(tc.call, func(t *testing.T) {
+			triggers, callee := t.TempDir(), ""
+			if tc.calleeResults != nil {
+				callee = "m05-" + tc.call + "-ua-b.json"
+			}
+			c := startCall(t, readTestdata(t, triggers, "m05-"+tc.call+"-ua-a.json"), readTestdata(t, triggers, callee), func(Msg) string { return "" })
+			if len(tc.callerResults) == 1 {
+				waitFor(t, "the invite step's record", func() bool {
+					b, err := os.ReadFile(filepath.Join(c.outA, "steps.jsonl"))
+					return err == nil && len(b) > 0
+				})
+				c.stopCaller()
+			}
+			if errA, errB := c.wait(t); errA != nil || errB != nil {
+				t.Fatalf("run = %v at the caller, %v at the callee; want nil", errA, errB)
+			}
+			for _, ua := range []struct {
+				out  string
+				want []string
+			}{{c.outA, tc.callerResults}, {c.outB, tc.calleeResults}} {
+				var got []string
+				for _, s := range steps(t, ua.out) {
+					got = append(got, s.Result)
+				}
+				if !slices.Equal(got, ua.want) {
+					t.Errorf("results in %s %q, want %q", ua.out, got, ua.want)
+				}
+			}
+			var offers []string
+			for _, m := range c.proxy.seen() {
+				if n, _ := strconv.Atoi(cseqNum(m)); strings.HasPrefix(m.Start, "INVITE ") && n == len(offers)+2 {
+					offers = append(offers, m.Body)
+				}
+			}
+			if len(offers) != len(tc.offers) {
+				t.Fatalf("%d re-INVITEs, want %d", len(offers), len(tc.offers))
+			}
+			for i, want := range tc.offers {
+				if !strings.Contains(offers[i], want) {
+					t.Errorf("re-INVITE %d offers\n%s\nwant %q in it", i+1, offers[i], want)
 				}
 			}
 		})
