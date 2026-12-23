@@ -20,6 +20,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -78,6 +80,59 @@ func TestRunExecutor(t *testing.T) {
 	m, ok := ctl.(markedCtl)
 	if s, sok := m.Ctl.(*binrpc.Socket); !ok || !sok || s.Path != filepath.Join(dir, "ctl") || m.ready != ready {
 		t.Errorf("executor's ctl %T marks %q over %+v; want the socket %s marked at %s", ctl, m.ready, m.Ctl, filepath.Join(dir, "ctl"), ready)
+	}
+}
+
+// scrapeWatch's watch scrapes url and then ends.
+type scrapeWatch struct {
+	endedWatch
+	url     string
+	scraped *string
+}
+
+func (s scrapeWatch) Watch(ctx context.Context) (<-chan controller.Ownership, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	*s.scraped = string(b)
+	if err != nil {
+		return nil, err
+	}
+	return s.endedWatch.Watch(ctx)
+}
+
+// With --metrics-address the executor serves its metrics there until run
+// returns.
+func TestRunServesMetrics(t *testing.T) {
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := free.Addr().String()
+	_ = free.Close()
+	old := newClient
+	t.Cleanup(func() { newClient = old })
+	var scraped string
+	newClient = func(string) (*clients, error) {
+		return &clients{watch: scrapeWatch{url: "http://" + addr + "/metrics", scraped: &scraped}}, nil
+	}
+	dir := t.TempDir()
+	var stderr bytes.Buffer
+	rc := run(t.Context(), []string{"--control-term=kamailio-0", "--ctl=" + filepath.Join(dir, "ctl"), "--database=d", "--dir=" + dir,
+		"--metrics-address=" + addr}, &stderr)
+	if rc != 1 || !strings.Contains(scraped, "\ngo_goroutines ") {
+		t.Errorf("exit %d, stderr %q, scraped %d bytes; want 1 and the Go metrics", rc, &stderr, len(scraped))
+	}
+	if conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", addr); err == nil {
+		_ = conn.Close()
+		t.Errorf("metrics listener %s still open after run returned", addr)
 	}
 }
 

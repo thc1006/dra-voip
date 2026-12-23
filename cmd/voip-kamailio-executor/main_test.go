@@ -32,6 +32,8 @@ func TestMainUsage(t *testing.T) {
 		{name: "no database", args: []string{"--control-term=kamailio-0", "--ctl=/run/kamailio/kamailio_ctl"}, want: "are required"},
 		{name: "an argument", args: []string{"--control-term=kamailio-0", "--ctl=c", "--database=d", "extra"}, want: `unexpected argument "extra"`},
 		{name: "unknown flag", args: []string{"--bogus"}, want: "-bogus"},
+		{name: "metrics on every address", args: []string{"--control-term=kamailio-0", "--ctl=c", "--database=d", "--metrics-address=0.0.0.0:9100"},
+			want: `--metrics-address "0.0.0.0:9100": not one address and port`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
