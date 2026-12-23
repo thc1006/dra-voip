@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -593,7 +594,8 @@ func TestCtlDownUnknownOpenUnconfirmed(t *testing.T) {
 	}
 }
 
-// deniedGet fails the next *n reads of the ControlTerm.
+// deniedGet fails the next *n reads of the ControlTerm as the kube client
+// does, with an empty object.
 type deniedGet struct {
 	fakeTerms
 	n *int
@@ -604,7 +606,7 @@ func (d deniedGet) Get(ctx context.Context, name string) (*v1alpha1.ControlTerm,
 		return d.fakeTerms.Get(ctx, name)
 	}
 	*d.n--
-	return nil, errDenied
+	return &v1alpha1.ControlTerm{}, errDenied
 }
 
 // A tick returns the error of the ControlTerm read, of the Unknown write
@@ -657,6 +659,24 @@ func TestCtlDownUnknownTermBelow(t *testing.T) {
 	_ = e.reconcile(t.Context())
 	if got := api.term.Status.Admission; got != "Unknown" {
 		t.Errorf("term 2 under committed 3, Fence denied: admission %s, want Unknown", got)
+	}
+}
+
+// Unknown ends at the tick after one whose ControlTerm reads failed when
+// the ctl was back.
+func TestCtlDownUnknownEndReadDenied(t *testing.T) {
+	e, ctl, api := applier(t)
+	ctlDown(t, e, ctl, api)
+	delete(ctl.fail, "htable.get")
+	all := math.MaxInt
+	e.kube.ControlTerms = deniedGet{fakeTerms{api}, &all}
+	if err := e.reconcile(t.Context()); !errors.Is(err, errDenied) {
+		t.Errorf("ctl back, ControlTerm reads denied: %v, want %v", err, errDenied)
+	}
+	all = 0
+	_ = e.reconcile(t.Context())
+	if st := api.term.Status; st.Admission != "Open" {
+		t.Errorf("next tick: admission %s (%q), want Open", st.Admission, st.AdmissionReason)
 	}
 }
 
