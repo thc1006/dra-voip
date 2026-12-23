@@ -80,6 +80,20 @@ func (r Run) open(length time.Duration) (call, error) {
 	return c, err
 }
 
+// setUp returns t0 and the CSeq of ua-a's INVITE from its sip.log, and
+// r's call, planned to last length; voids says why the run is void.
+func (r Run) setUp(length time.Duration) (t0 time.Time, first uint32, c call, voids []string) {
+	t0, first, ok := established(r.A.SIP)
+	c, err := r.open(length)
+	if !ok {
+		voids = append(voids, "ua-a got no 200 to its INVITE")
+	}
+	if err != nil {
+		voids = append(voids, "the bridge capture: "+err.Error())
+	}
+	return t0, first, c, voids
+}
+
 // media returns why the UAs of r did not hear each other from from to
 // to, by the capture judgments of c and, in each direction, the arrival
 // gap, the transit, the payloads and the grid; and why one is void.

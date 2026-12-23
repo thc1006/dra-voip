@@ -222,15 +222,7 @@ func relayed(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uint
 // query is the relay's reply to the driver's query of the call. notes
 // are what the case records and does not judge.
 func M13(r Run, query []byte) (obs []g1.Observation, notes []string) {
-	t0, first, ok := established(r.A.SIP)
-	c, err := r.open(m13Length)
-	var voids []string
-	if !ok {
-		voids = append(voids, "ua-a got no 200 to its INVITE")
-	}
-	if err != nil {
-		voids = append(voids, "the bridge capture: "+err.Error())
-	}
+	t0, first, c, voids := r.setUp(m13Length)
 	if len(voids) > 0 {
 		return []g1.Observation{g1.NewObservation("m13-precondition", nil, voids)}, nil
 	}
