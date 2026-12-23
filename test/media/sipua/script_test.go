@@ -38,6 +38,10 @@ func TestReadScript(t *testing.T) {
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("ReadScript = %+v, %v; want %+v", got, err, want)
 	}
+	answer := `[{"id": "ring", "file": "/triggers/answer", "timeout": "1m", "action": "answer"}, {"id": "end", "action": "bye"}]`
+	if got, err := ReadScript(strings.NewReader(answer)); err != nil || len(got) != 2 || got[0].Action != "answer" {
+		t.Errorf("ReadScript(%s) = %+v, %v; want the answer step first", answer, got, err)
+	}
 	for _, bad := range []string{
 		`[{"id": "a", "action": "bye"}, {"id": "a", "action": "bye"}]`,
 		`[{"action": "bye"}]`,
@@ -48,6 +52,7 @@ func TestReadScript(t *testing.T) {
 		`[{"id": "a", "action": "bye", "to": "sip:b@x"}]`,
 		`[{"id": "a", "action": "bye", "callid": "call-7"}]`,
 		`[{"id": "a", "action": "bye"}, {"id": "b", "action": "invite", "to": "sip:b@x"}]`,
+		`[{"id": "a", "action": "bye"}, {"id": "b", "action": "answer"}]`,
 		`[{"id": "a", "action": "reinvite"}]`,
 		`[{"id": "a", "action": "bye", "dir": "inactive"}]`,
 		`[{"id": "a", "action": "cancel"}]`,
