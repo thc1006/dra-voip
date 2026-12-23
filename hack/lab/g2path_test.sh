@@ -387,18 +387,34 @@ rm -r "$H/dra-voip-remote"
 DEMO_SEED=15 g2path "$T/stage" "$T/fresh"
 ((rc == 0)) || fail "no dra-voip-remote: exit $rc, $(tail -5 "$T/out")"
 
-# A remote job of this home blocks the run, also when HOME is a link to
-# it: only the drain's limit ends it.
+# A remote job of this home holds the run back, also when HOME is a link
+# to it, and QUIET removed meanwhile comes back, twice; once the job
+# ends, the run goes on.
 ln -s "$H" "$T/link"
 mkdir -p "$H/dra-voip-remote/jobs/j"
-(cd "$H/dra-voip-remote/jobs/j" && exec timeout -k 5 60 tail -f /dev/null) &
+(cd "$H/dra-voip-remote/jobs/j" && exec timeout -k 5 120 tail -f /dev/null) &
 holder=$!
-rc=0
-DEMO_SEED=10 HOME=$T/link PATH=$T/bin:$PATH timeout -k 5 15 "$root/hack/lab/g2path.sh" "$T/stage" "$T/own" >"$T/out" 2>&1 </dev/null || rc=$?
-if ((rc != 124)) || grep -q 'remote jobs drained' "$T/own/steps.txt"; then
-  fail "own job: exit $rc, $(cat "$T/own/steps.txt")"
-fi
-kill "$holder"
+rm -f "$T/called"
+DEMO_SEED=10 HOME=$T/link PATH=$T/bin:$PATH timeout -k 5 180 "$root/hack/lab/g2path.sh" "$T/stage" "$T/own" >"$T/out" 2>&1 </dev/null &
+g=$!
+for _ in $(seq 100); do
+  grep -qs 'QUIET set' "$T/own/steps.txt" && break
+  sleep 0.1
+done
+for i in 1 2; do
+  rm -f "$H/dra-voip-remote/QUIET"
+  for _ in $(seq 300); do
+    [[ ! -e $H/dra-voip-remote/QUIET ]] || break
+    sleep 0.1
+  done
+  [[ -e $H/dra-voip-remote/QUIET ]] || fail "own job: QUIET not set again in 30 s, time $i"
+done
+if grep -q 'remote jobs drained' "$T/own/steps.txt"; then fail "own job: drained while it runs"; fi
+kill "$holder" || true
 wait "$holder" || true
 holder=
+rc=0
+wait "$g" || rc=$?
+((rc == 0)) || fail "own job: exit $rc, $(tail -5 "$T/out")"
+grep -q 'remote jobs drained' "$T/own/steps.txt" || fail "own job: no drain logged: $(cat "$T/own/steps.txt")"
 ((fails == 0)) && echo "g2path_test.sh: ok"
