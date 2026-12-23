@@ -218,6 +218,17 @@ func TestD14LabDisarms(t *testing.T) {
 	}
 }
 
+// A memory run removes what it left on worker-a, so that a later run's
+// Prepare pauses again, and does not touch the release file after that.
+func TestD14LabCleansWorker(t *testing.T) {
+	_, calls, err := runD14Lab(t, "D14_VARIANT=memory-after-cas")
+	rm := "ssh sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/d14-release /var/lib/dra-voip/fault-hits.log\n"
+	_, after, ok := strings.Cut(calls, rm)
+	if err != nil || !ok || strings.Contains(after, "d14-release") {
+		t.Errorf("d14lab.sh memory-after-cas: error %v, calls\n%s\nwant %q and no release file after it", err, calls, rm)
+	}
+}
+
 func TestD14LabUnknownVariant(t *testing.T) {
 	_, calls, err := runD14Lab(t, "D14_VARIANT=memory")
 	if err == nil || calls != "" {
