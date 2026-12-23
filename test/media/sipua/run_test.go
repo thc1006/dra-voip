@@ -19,6 +19,7 @@ package sipua
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -913,5 +914,36 @@ func TestRefusalAfterStop(t *testing.T) {
 	err := <-done
 	if got := steps(t, out); err == nil || len(got) != 1 || got[0].Result != "stopped" {
 		t.Errorf("run = %v, steps %+v; want the refuse step stopped", err, got)
+	}
+}
+
+func TestOfferCodecAndVideo(t *testing.T) {
+	c := startCall(t, []Step{
+		{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
+		{ID: "pcma", Action: "reinvite", Dir: "sendrecv", Payload: 8, Code: 488},
+		{ID: "video", Action: "reinvite", Dir: "sendrecv", Video: 4002, Code: 488},
+		{ID: "end", Action: "bye"},
+	}, nil, reinvites488)
+	if errA, errB := c.wait(t); errA != nil || errB != nil {
+		t.Errorf("run = %v at the caller, %v at the callee; want nil", errA, errB)
+	}
+	var port uint16
+	var offers []string // the m-lines of each re-INVITE
+	for _, m := range c.proxy.seen() {
+		_, media, _ := strings.Cut(m.Body, "m=")
+		switch {
+		case !strings.HasPrefix(m.Start, "INVITE "):
+		case !strings.Contains(m.Get("to"), ";tag="):
+			s, _ := sipmsg.ParseSDP([]byte(m.Body))
+			port = s.Audio.Port
+		default:
+			offers = append(offers, "m="+media)
+		}
+	}
+	audio := fmt.Sprintf("m=audio %d RTP/AVP ", port)
+	want := []string{audio + "8\r\na=rtpmap:8 PCMA/8000\r\na=sendrecv\r\n",
+		audio + "0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\nm=video 4002 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"}
+	if offers = slices.Compact(offers); !slices.Equal(offers, want) {
+		t.Errorf("re-INVITE offers %q, want %q", offers, want)
 	}
 }
