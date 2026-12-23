@@ -31,7 +31,8 @@ import (
 
 // runD14Lab runs d14lab.sh with extra in its environment on a fake lab whose labctl
 // boots worker-a again at each step and whose slice watch runs for 30 s,
-// or ends at once with FAKE_WATCH_ENDS set. It returns the output
+// or ends at once with FAKE_WATCH_ENDS set. voip-controller runs on
+// worker-b, or on FAKE_CONTROLLER_NODE. It returns the output
 // directory, the lab's calls and the driver's error.
 func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
@@ -39,6 +40,7 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 	boot := filepath.Join(fake, "boot")
 	kubectl := `boot=$(cat ` + boot + ` 2>/dev/null || echo 0)
 case "$*" in
+*"name=voip-controller"*) echo "${FAKE_CONTROLLER_NODE:-worker-b}" ;;
 *"--watch"*) echo '{"type": "ADDED", "object": {}}'; [ -n "${FAKE_WATCH_ENDS:-}" ] || exec sleep 30 ;;
 *"get endpointownerships"*) echo '{"items": [{"spec": {"owners": [{"nodeName": "worker-a"}], "blocks": [{"name": "b1"}]}}]}' ;;
 *"get relayepochs"*) if [ -e ` + filepath.Join(fake, "relay") + ` ]; then echo '{"items": [{}]}'; else echo '{"items": []}'; fi ;;
@@ -90,14 +92,14 @@ func TestD14LabVariants(t *testing.T) {
 		want    []string
 		obs     int
 	}{
-		{variant: "disk", want: []string{"get relayepochs", "labctl worker-snapshot -state", "-vm worker-a -name d14 -lock-fd 3\n",
+		{variant: "disk", want: []string{"get relayepochs", "name=voip-controller", "labctl worker-snapshot -state", "-vm worker-a -name d14 -lock-fd 3\n",
 			"logs -n dra-voip-system", "ssh sudo nft -f -", "create -f",
 			"get blockquarantines", "labctl worker-revert", "logs -n dra-voip-system", "ssh sudo nft -f -", "get blockquarantines",
-			"ssh sudo crictl ps -q --label io.kubernetes.pod.namespace=voip-ns1 --label io.kubernetes.pod.name=relay-1", "labctl worker-snapshot-delete"}, obs: 3},
+			"ssh sudo crictl ps -q --label io.kubernetes.pod.namespace=voip-ns1 --label io.kubernetes.pod.name=relay-1", "labctl worker-snapshot-delete"}, obs: 4},
 		{variant: "memory-after-witness", want: []string{"ssh sudo tee /var/lib/dra-voip/faults.json", "create -f", "fault-hits.log", "get relayepochs",
-			"labctl worker-snapshot -state", "-lock-fd 3 -memory", "ssh sudo touch /var/lib/dra-voip/d14-release", "create -f",
+			"name=voip-controller", "labctl worker-snapshot -state", "-lock-fd 3 -memory", "ssh sudo touch /var/lib/dra-voip/d14-release", "create -f",
 			"pod/relay-2", "get -n voip-ns1 pod relay-2 -o json", "labctl worker-revert", "ssh sudo touch /var/lib/dra-voip/d14-release",
-			"fault-hits.log", "ssh sudo crictl ps", "labctl worker-snapshot-delete"}, obs: 4},
+			"fault-hits.log", "ssh sudo crictl ps", "labctl worker-snapshot-delete"}, obs: 5},
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
 			out, calls, err := runD14Lab(t, "D14_VARIANT="+tc.variant)
@@ -114,6 +116,20 @@ func TestD14LabVariants(t *testing.T) {
 				t.Errorf("d14lab.sh with the slice watch running: %v; want watch-whole", err)
 			}
 		})
+	}
+}
+
+// A run whose voip-controller was on worker-a at the snapshot is judged
+// void for that alone.
+func TestD14LabControllerOnWorker(t *testing.T) {
+	out, calls, err := runD14Lab(t, "D14_VARIANT=memory-after-witness", "FAKE_CONTROLLER_NODE=worker-a")
+	if err != nil {
+		t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	obs, err := D14(out)
+	if err != nil || len(obs) != 1 || obs[0].Kind != "d14-placement" || obs[0].Result != "void" ||
+		len(obs[0].Reasons) != 1 || !strings.Contains(string(obs[0].Reasons[0]), "voip-controller ran on worker-a") {
+		t.Errorf("D14() of a run with voip-controller on worker-a = %+v, %v; want only d14-placement void for it", obs, err)
 	}
 }
 

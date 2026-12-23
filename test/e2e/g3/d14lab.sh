@@ -25,7 +25,8 @@
 # worker, relay-1's Prepare pauses at prepare/after-witness, the snapshot
 # keeps worker-a's memory, and relay-2 is Ready on worker-a too before the
 # revert; the paused Prepare goes on after the snapshot and again after
-# the revert. The run then waits
+# the revert. controller-node.txt lists the nodes of voip-controller's
+# Pods just before the snapshot. The run then waits
 # D14_SETTLE seconds, 20 by default, for the slices, and deletes the
 # snapshot. OUT_DIR gets what go run ./test/e2e/g3/cmd/judge D14 OUT_DIR
 # reads.
@@ -91,6 +92,9 @@ if [[ $variant != disk ]]; then
 fi
 eo >"$out/eo-copy.json"
 k get relayepochs -o json >"$out/relayepochs-copy.json"
+# The judge voids a run whose voip-controller ran on worker-a.
+k get pods -n dra-voip-system -l app.kubernetes.io/name=voip-controller \
+  -o 'jsonpath={range .items[*]}{.spec.nodeName}{"\n"}{end}' >"$out/controller-node.txt"
 # A memory revert takes the guest clock back to the snapshot.
 b=$(boot) since=$(date +%s)
 snapshot=1
