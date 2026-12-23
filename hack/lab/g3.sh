@@ -22,7 +22,8 @@
 #   g3.sh preflight STAGE
 #
 # install loads STAGE's images (as hack/lab/d11.sh's stage holds them) on
-# both workers and installs the chart for voip-ns1 and voip-ns2 with one
+# cp and both workers and installs the chart for voip-ns1 and voip-ns2,
+# with voip-controller on cp, and with one
 # block of the demo's manifests on each worker (blocks=N gives each N, 1
 # to 8); hold-relay sets relay.startDeadlineSeconds=0 for a case that
 # keeps a relay bound and not started on purpose, and faults runs
@@ -112,16 +113,20 @@ install() {
     [[ " $* " != *" relays "* ]] || g2_relays
     return
   fi
+  images "$cp" >"$out/images-cp.txt"
   images "$a" >"$out/images-worker-a.txt"
   images "$b" >"$out/images-worker-b.txt"
   on "$a" 'sudo install -d -o root -g root -m 0700 /var/lib/dra-voip'
   on "$b" 'sudo install -d -o root -g root -m 0700 /var/lib/dra-voip'
   k create namespace voip-ns1
   k create namespace voip-ns2
+  # voip-controller on cp, as the design places it, keeps it off a worker that a case pauses or reverts.
   helm install dra-voip "$stage/chart" --kubeconfig "$kc" --namespace dra-voip-system --create-namespace --wait --timeout 5m \
     --set witness.source=none --set 'managedNamespaces={voip-ns1,voip-ns2}' \
     --set "images.node=$(digest "$node" "$out/images-worker-a.txt")" \
-    --set "images.controller=$(digest "$CONTROLLER" "$out/images-worker-a.txt")" \
+    --set "images.controller=$(digest "$CONTROLLER" "$out/images-cp.txt")" \
+    --set-json 'controller.nodeSelector={"node-role.kubernetes.io/control-plane": ""}' \
+    --set-json 'controller.tolerations=[{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}]' \
     --set "relay.image=$(digest "${relay_image:-$RELAY}" "$out/images-worker-a.txt")" \
     --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.30 "$out/images-worker-a.txt")" \
     --set relay.protocol=1 ${hold:+--set relay.startDeadlineSeconds=0} >"$out/helm.txt"
