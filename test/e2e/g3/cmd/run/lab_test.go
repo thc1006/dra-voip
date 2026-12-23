@@ -1465,7 +1465,8 @@ func TestLabDryRunL5Rows(t *testing.T) {
 		"M17":  {"g2 relays hold-relay blocks=2", [][2]string{{"listen", "M17_HOLD=listen test/e2e/g2/m17.sh"}, {"bound", "M17_HOLD=bound test/e2e/g2/m17.sh"}}},
 		"F06":  {"g2 relays blocks=2", [][2]string{{"exec", "test/e2e/g2/f06.sh"}, {"second-start", "test/e2e/g2/k06.sh"}}},
 		"NG07": {"g2 relays blocks=2", [][2]string{{"run", "test/e2e/g2/ng07.sh"}}},
-		"M18":  {"g2 relays blocks=2", [][2]string{{"worker", "M18_PART=worker test/e2e/g2/m18.sh"}, {"keys", "M18_PART=keys test/e2e/g2/m18.sh"}}},
+		"M18": {"g2 relays blocks=2", [][2]string{{"worker", "M18_PART=worker test/e2e/g2/m18.sh"}, {"keys", "M18_PART=keys test/e2e/g2/m18.sh"},
+			{"bridge", "M18_PART=bridge test/e2e/g2/m18.sh"}}},
 		"NG03": {"g2 relays blocks=2", [][2]string{{"run", "M18_PART=ng03 test/e2e/g2/m18.sh"}}},
 	} {
 		ev, state := t.TempDir(), t.TempDir()
@@ -1482,6 +1483,11 @@ func TestLabDryRunL5Rows(t *testing.T) {
 				}
 			}
 		}
+	}
+	// M18's bridge variant needs the lab's bridge.
+	args := []string{"-env=kind", "-evidence=" + t.TempDir(), "M18", "bridge"}
+	if got := run(t.Context(), args, io.Discard, io.Discard); got != 2 {
+		t.Errorf("run(%q) = %d, want 2", args, got)
 	}
 }
 
