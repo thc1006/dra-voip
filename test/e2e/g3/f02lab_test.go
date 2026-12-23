@@ -302,6 +302,15 @@ func TestF02LabNodeDeleted(t *testing.T) {
 	}
 }
 
+// A node-deleted run that stops before it deletes Node worker-a neither
+// restarts kubelet nor asks the API server for that Node.
+func TestF02LabNodeNotDeleted(t *testing.T) {
+	_, calls, err := runF02Lab(t, "F02_WINDOW=0", "F02_VARIANT=node-deleted", "FAKE_NODE_CONTAINERS=")
+	if err == nil || strings.Contains(calls, "get node worker-a\n") || strings.Contains(calls, "restart kubelet") {
+		t.Errorf("f02lab.sh in node-deleted stopping before the cut: error %v, calls\n%s\nwant an error, no get of Node worker-a and no kubelet restart", err, calls)
+	}
+}
+
 // endRelayA is the delete of relay-a's Pod that only claim makes, after
 // the window.
 const endRelayA = "delete -n voip-ns1 pod relay-a --wait=false"
