@@ -41,7 +41,7 @@ func replaced() Replaced {
 }
 
 func m17(r Replaced) []g1.Observation {
-	return []g1.Observation{precondition(r.Hits, "gate/offer-before-exchange pause"), held("m17v2-held", r.Killed), M17Replaced(r),
+	return []g1.Observation{Precondition(r.Hits, "gate/offer-before-exchange pause"), held("m17v2-held", r.Killed), M17Replaced(r),
 		written("m17v2-written", r.Killed), noStale("m17v2-no-stale", r.Killed), M17NoAccept(r), M17Ends(r),
 		quarantined("m17v2-quarantined", r.Kept)}
 }

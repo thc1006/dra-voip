@@ -169,16 +169,16 @@ func M11OnePoint(r Raced) g1.Observation {
 func M11(dir string) ([]g1.Observation, error) {
 	var r Raced
 	var err error
-	if r.Hits, err = readHits(filepath.Join(dir, "fault-hits.log")); err != nil {
+	if r.Hits, err = ReadHits(filepath.Join(dir, "fault-hits.log")); err != nil {
 		return nil, err
 	}
-	if r.X, err = readLine(filepath.Join(dir, "x-call-id")); err != nil {
+	if r.X, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
 		return nil, err
 	}
 	if r.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
 		return nil, err
 	}
-	epoch, err := readLine(filepath.Join(dir, "r-epoch"))
+	epoch, err := ReadLine(filepath.Join(dir, "r-epoch"))
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +203,7 @@ func M11(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	r.Argv = strings.Fields(string(argv))
-	if r.Block, err = readLine(filepath.Join(dir, "r-block")); err != nil {
+	if r.Block, err = ReadLine(filepath.Join(dir, "r-block")); err != nil {
 		return nil, err
 	}
 	var pod corev1.Pod
@@ -216,9 +216,9 @@ func M11(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	r.Quarantines = qs.Items
-	obs, err := common(dir, installed(pod))
+	obs, err := Common(dir, Installed(pod))
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{precondition(r.Hits, fault.DrainBeforeClose+" pause", fault.GateOfferAdmitted+" pause"), M11Held(r), M11OnePoint(r)}, obs...), nil
+	return append([]g1.Observation{Precondition(r.Hits, fault.DrainBeforeClose+" pause", fault.GateOfferAdmitted+" pause"), M11Held(r), M11OnePoint(r)}, obs...), nil
 }

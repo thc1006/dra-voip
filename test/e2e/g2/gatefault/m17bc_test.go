@@ -51,7 +51,7 @@ func epochReady(epoch string) events.Event {
 }
 
 func m17bc(s Squatted) []g1.Observation {
-	return []g1.Observation{precondition(s.Hits, "relay/before-child pause"), M17Squatted(s), M17Refused(s), quarantined("m17bc-quarantined", s.Kept)}
+	return []g1.Observation{Precondition(s.Hits, "relay/before-child pause"), M17Squatted(s), M17Refused(s), quarantined("m17bc-quarantined", s.Kept)}
 }
 
 func TestM17BeforeChild(t *testing.T) {

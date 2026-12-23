@@ -186,20 +186,20 @@ func sealedEarly(gate []capture.UDP, j []journal.Record, call string) bool {
 func M10(dir string) ([]g1.Observation, error) {
 	var l Late
 	var err error
-	if l.Hits, err = readHits(filepath.Join(dir, "fault-hits.log")); err != nil {
+	if l.Hits, err = ReadHits(filepath.Join(dir, "fault-hits.log")); err != nil {
 		return nil, err
 	}
-	if l.X, err = readLine(filepath.Join(dir, "x-call-id")); err != nil {
+	if l.X, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
 		return nil, err
 	}
-	if l.A, err = readLine(filepath.Join(dir, "a-call-id")); err != nil {
+	if l.A, err = ReadLine(filepath.Join(dir, "a-call-id")); err != nil {
 		return nil, err
 	}
 	l.AHeard = g2.Heard(filepath.Join(dir, "call-a"), topology.G0a(), g2.ActiveCall)
 	if l.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
 		return nil, err
 	}
-	epoch, err := readLine(filepath.Join(dir, "r-epoch"))
+	epoch, err := ReadLine(filepath.Join(dir, "r-epoch"))
 	if err != nil {
 		return nil, err
 	}
@@ -228,9 +228,9 @@ func M10(dir string) ([]g1.Observation, error) {
 	if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
 		return nil, err
 	}
-	obs, err := common(dir, installed(pod))
+	obs, err := Common(dir, Installed(pod))
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{precondition(l.Hits, fault.GateRequestRead+" pause"), M10Held(l), M10Refused(l), M10Barrier(l)}, obs...), nil
+	return append([]g1.Observation{Precondition(l.Hits, fault.GateRequestRead+" pause"), M10Held(l), M10Refused(l), M10Barrier(l)}, obs...), nil
 }

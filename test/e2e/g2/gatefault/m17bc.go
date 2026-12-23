@@ -131,7 +131,7 @@ func M17Refused(s Squatted) g1.Observation {
 func M17BeforeChild(dir string) ([]g1.Observation, error) {
 	var s Squatted
 	var err error
-	if s.Hits, err = readHits(filepath.Join(dir, "fault-hits.log")); err != nil {
+	if s.Hits, err = ReadHits(filepath.Join(dir, "fault-hits.log")); err != nil {
 		return nil, err
 	}
 	if s.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
@@ -143,7 +143,7 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 	if s.Squatter, _, err = readSquatter(filepath.Join(dir, "squatter.log"), "connected"); err != nil {
 		return nil, err
 	}
-	if s.Epoch, err = readLine(filepath.Join(dir, "r-epoch")); err != nil {
+	if s.Epoch, err = ReadLine(filepath.Join(dir, "r-epoch")); err != nil {
 		return nil, err
 	}
 	relayLog, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
@@ -166,10 +166,10 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 	if s.Kept, err = readKept(dir); err != nil {
 		return nil, err
 	}
-	obs, err := common(dir, s.Installed)
+	obs, err := Common(dir, s.Installed)
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{precondition(s.Hits, fault.RelayBeforeChild+" pause"), M17Squatted(s), M17Refused(s),
+	return append([]g1.Observation{Precondition(s.Hits, fault.RelayBeforeChild+" pause"), M17Squatted(s), M17Refused(s),
 		quarantined("m17bc-quarantined", s.Kept)}, obs...), nil
 }

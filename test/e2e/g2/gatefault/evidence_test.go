@@ -34,9 +34,9 @@ func write(t *testing.T, name, s string) string {
 }
 
 func TestReadHits(t *testing.T) {
-	got, err := readHits(write(t, "fault-hits.log", "drain/before-close pause\ngate/offer-admitted pause\n"))
+	got, err := ReadHits(write(t, "fault-hits.log", "drain/before-close pause\ngate/offer-admitted pause\n"))
 	if want := []string{"drain/before-close pause", "gate/offer-admitted pause"}; err != nil || !slices.Equal(got, want) {
-		t.Errorf("readHits = %q, %v; want %q", got, err, want)
+		t.Errorf("ReadHits = %q, %v; want %q", got, err, want)
 	}
 }
 

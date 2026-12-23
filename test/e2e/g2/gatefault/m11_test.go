@@ -59,7 +59,7 @@ func raced() Raced {
 }
 
 func m11(r Raced) []g1.Observation {
-	return []g1.Observation{precondition(r.Hits, "drain/before-close pause", "gate/offer-admitted pause"), M11Held(r), M11OnePoint(r)}
+	return []g1.Observation{Precondition(r.Hits, "drain/before-close pause", "gate/offer-admitted pause"), M11Held(r), M11OnePoint(r)}
 }
 
 func TestM11(t *testing.T) {

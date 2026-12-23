@@ -26,8 +26,8 @@ import (
 	"time"
 )
 
-// readHits returns the lines of a copy of the relay's fault-hits.log.
-func readHits(file string) ([]string, error) {
+// ReadHits returns the lines of a copy of the relay's fault-hits.log.
+func ReadHits(file string) ([]string, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err

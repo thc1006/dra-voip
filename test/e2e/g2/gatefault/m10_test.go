@@ -76,7 +76,7 @@ func late() Late {
 }
 
 func m10(l Late) []g1.Observation {
-	return []g1.Observation{precondition(l.Hits, "gate/request-read pause"), M10Held(l), M10Refused(l), M10Barrier(l)}
+	return []g1.Observation{Precondition(l.Hits, "gate/request-read pause"), M10Held(l), M10Refused(l), M10Barrier(l)}
 }
 
 func TestM10(t *testing.T) {

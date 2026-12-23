@@ -70,7 +70,7 @@ func pastHalf(k *Killed) {
 }
 
 func ng05(k Killed) []g1.Observation {
-	return []g1.Observation{precondition(k.Hits, "gate/offer-admitted pause"), held("ng05-held", k), written("ng05-written", k), noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept)}
+	return []g1.Observation{Precondition(k.Hits, "gate/offer-admitted pause"), held("ng05-held", k), written("ng05-written", k), noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept)}
 }
 
 func TestNG05(t *testing.T) {

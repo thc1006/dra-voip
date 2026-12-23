@@ -163,11 +163,11 @@ func NG05(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	obs, err := common(dir, k.Installed)
+	obs, err := Common(dir, k.Installed)
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{precondition(k.Hits, k.Point+" pause"), held("ng05-held", k), written("ng05-written", k),
+	return append([]g1.Observation{Precondition(k.Hits, k.Point+" pause"), held("ng05-held", k), written("ng05-written", k),
 		noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept)}, obs...), nil
 }
 
@@ -176,10 +176,10 @@ func NG05(dir string) ([]g1.Observation, error) {
 func readKilled(dir, point string) (Killed, error) {
 	k := Killed{Point: point}
 	var err error
-	if k.Hits, err = readHits(filepath.Join(dir, "fault-hits.log")); err != nil {
+	if k.Hits, err = ReadHits(filepath.Join(dir, "fault-hits.log")); err != nil {
 		return Killed{}, err
 	}
-	if k.Call, err = readLine(filepath.Join(dir, "x-call-id")); err != nil {
+	if k.Call, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
 		return Killed{}, err
 	}
 	if k.Port, err = readPort(dir); err != nil {
