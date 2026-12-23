@@ -1,0 +1,384 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package m05
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/gopacket/gopacket/pcapgo"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// unarmed writes in a new directory the files of a run whose relay was
+// not armed: no fault hit, empty logs and captures, an empty journal.
+func unarmed(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	topo, err := json.Marshal(testTopology)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gates, err := json.Marshal(testGates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcap := pcapOf(t, nil)
+	bin, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{"topology.json": topo, "gates.json": gates, "relayepoch.json": []byte("{}"), "blockquarantines.json": []byte("{}"),
+		"relay-pod.json": []byte("{}"), "relay-R.log": nil, "kamailio.log": nil, "relayepochs-watch.json": nil, "fault-hits.log": nil,
+		"hold.log": nil, "trigger.log": nil, "r-epoch": []byte("e1\n"), "node-events.jsonl": nil, "bridge.pcap": pcap,
+		"backend.pcap": pcap, "image/voip-relay": bin, "image/sbom.txt": nil, "image/digest": []byte("sha256:4c2c\n"),
+		"commit": []byte("c0ffee\n"), "leaked-faults": nil}
+	for name, b := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j, err := journal.Create(filepath.Join(dir, "ng.journal"), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// pcapOf returns a capture of udps, each in an Ethernet frame.
+func pcapOf(t *testing.T, udps []capture.UDP) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := pcapgo.NewWriter(&b)
+	if err := w.WriteFileHeader(65535, layers.LinkTypeEthernet); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range udps {
+		eth := &layers.Ethernet{SrcMAC: net.HardwareAddr{2, 0, 0, 0, 0, 1}, DstMAC: net.HardwareAddr{2, 0, 0, 0, 0, 2}, EthernetType: layers.EthernetTypeIPv4}
+		ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: u.Src.Addr().AsSlice(), DstIP: u.Dst.Addr().AsSlice()}
+		udp := &layers.UDP{SrcPort: layers.UDPPort(u.Src.Port()), DstPort: layers.UDPPort(u.Dst.Port())}
+		if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+			t.Fatal(err)
+		}
+		buf := gopacket.NewSerializeBuffer()
+		if err := gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, eth, ip, udp, gopacket.Payload(u.Payload)); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.WritePacket(gopacket.CaptureInfo{Timestamp: u.At, CaptureLength: len(buf.Bytes()), Length: len(buf.Bytes())}, buf.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b.Bytes()
+}
+
+// The unarmed control is INVALID by the hit precondition alone.
+func TestM05Judge(t *testing.T) {
+	obs, err := Judge(unarmed(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, o := range obs {
+		kinds = append(kinds, o.Kind)
+	}
+	if want := []string{"gatefault-precondition", "m05-captures-precondition", "m05-schedule-precondition", "m05-stall-precondition",
+		"m05-placement-precondition", "m05-cutoff-precondition", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused",
+		"m05-barrier", "m05-c5-dropped", "m05-drain", "gatefault-image", "gatefault-leak"}; !slices.Equal(kinds, want) {
+		t.Errorf("kinds %q, want %q", kinds, want)
+	}
+	r := g1.VariantRun{Observations: obs}
+	r.Judge()
+	if v := r.Verdict; v.Value != "INVALID" || len(v.Reasons) != 1 || !strings.Contains(string(v.Reasons[0]), "gatefault-precondition: fault-hits.log has []") {
+		t.Errorf("verdict %+v, want INVALID by gatefault-precondition alone", v)
+	}
+}
+
+// backendPcapOf returns a capture of msgs, the gate's NG messages to
+// RTPengine on one connection, a millisecond apart.
+func backendPcapOf(t *testing.T, msgs []string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := pcapgo.NewWriter(&b)
+	if err := w.WriteFileHeader(65535, layers.LinkTypeEthernet); err != nil {
+		t.Fatal(err)
+	}
+	seq := uint32(1000)
+	for i, m := range msgs {
+		eth := &layers.Ethernet{SrcMAC: make(net.HardwareAddr, 6), DstMAC: make(net.HardwareAddr, 6), EthernetType: layers.EthernetTypeIPv4}
+		ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolTCP, SrcIP: net.IPv4(127, 0, 0, 1), DstIP: net.IPv4(127, 0, 0, 1)}
+		tcp := &layers.TCP{SrcPort: 40000, DstPort: 2223, Seq: seq, ACK: true, PSH: true, Window: 65535}
+		seq += uint32(len(m))
+		if err := tcp.SetNetworkLayerForChecksum(ip); err != nil {
+			t.Fatal(err)
+		}
+		buf := gopacket.NewSerializeBuffer()
+		if err := gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, eth, ip, tcp, gopacket.Payload(m)); err != nil {
+			t.Fatal(err)
+		}
+		ci := gopacket.CaptureInfo{Timestamp: testStart.Add(time.Duration(i) * time.Millisecond), CaptureLength: len(buf.Bytes()), Length: len(buf.Bytes())}
+		if err := w.WritePacket(ci, buf.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b.Bytes()
+}
+
+// dict bencodes the pairs of kv, keys in order.
+func dict(kv ...string) string {
+	s := "d"
+	for _, x := range kv {
+		s += fmt.Sprintf("%d:%s", len(x), x)
+	}
+	return s + "e"
+}
+
+// passing is an M05 run in which every row holds, in seconds into the
+// run: c3's second try lands on R at 30 and is held to 41, admission
+// closes at 40, and R drains at 112, after c1's delete at 80.
+type passing struct {
+	bridge   []capture.UDP
+	c3Reply  string           // the gate's answer to c3, at 42
+	backend  []string         // the gate's messages to RTPengine
+	records  []journal.Record // R's journal, sealed unless unsealed
+	unsealed bool
+	hold     string
+	kamailio string
+	cleaning float64 // when R's block went to Cleaning
+}
+
+func passingRun() passing {
+	ng := func(i int, cookie, command, id, rid string) capture.UDP {
+		return datagram(i, netip.AddrPortFrom(testTopology.Kamailio.IP, 40000), testGates["R"],
+			cookie+" "+dict("call-id", id, "command", command, "dra-request-id", rid))
+	}
+	p := passing{
+		bridge: []capture.UDP{sipDatagram(1, "INVITE", "m05c1-a", 0), sipDatagram(7, "INVITE", "m05c2-a", 0), sipDatagram(7, "INVITE", "m05c5-a", 0),
+			sipDatagram(8, "INVITE", "m05c2-a", 180), sipDatagram(26, "BYE", "m05c5-a", 0), sipDatagram(29, "INVITE", "m05c3-a", 0),
+			ngDatagram(29, "R2", "3_1", "offer", "m05c3-a"), sipDatagram(30, "INVITE", "m05c3-b", 0), ngDatagram(30, "R", "3_2", "offer", "m05c3-b"),
+			sipDatagram(43, "INVITE", "m05n1-a", 0), sipDatagram(45, "INVITE", "m05c2-a", 200), ng(45, "2_2", "answer", "m05c2-a", "r5"),
+			ng(45, "1_2", "offer", "m05c1-a", "r6"), ng(46, "1_3", "answer", "m05c1-a", "r7"), ng(55, "2_3", "delete", "m05c2-a", "r8"),
+			ng(80, "1_4", "delete", "m05c1-a", "r9")},
+		c3Reply:  dict("error-reason", "admission closed: the relay drains", "result", "error"),
+		hold:     fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(41).UnixNano()),
+		cleaning: 113,
+	}
+	for _, r := range [][2]string{{"r1", "m05c1-a"}, {"r2", "m05c5-a"}, {"r3", "m05c2-a"}, {"r4", "m05c5-a"}, {"r5", "m05c2-a"},
+		{"r6", "m05c1-a"}, {"r7", "m05c1-a"}, {"r8", "m05c2-a"}, {"r9", "m05c1-a"}} {
+		p.records = append(p.records, journal.Record{Kind: journal.Request, ID: r[0], CallID: r[1]},
+			journal.Record{Kind: journal.Reply, ID: r[0], CallID: r[1], Result: "ok"})
+	}
+	for i, m := range [][2]string{{"answer", "m05c2-a"}, {"offer", "m05c1-a"}, {"answer", "m05c1-a"}, {"delete", "m05c2-a"}, {"delete", "m05c1-a"}} {
+		p.backend = append(p.backend, fmt.Sprintf("%032x-%d %s", 1, i+1, dict("call-id", m[1], "command", m[0])))
+	}
+	return p
+}
+
+// write lays p out in the files of an unarmed run, as M05's driver would.
+func (p passing) write(t *testing.T) string {
+	t.Helper()
+	dir := unarmed(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(dir, "ng.journal")
+	must(os.Remove(file))
+	j, err := journal.Create(file, 1<<20)
+	must(err)
+	must(j.Reserve(len(p.records)))
+	for _, r := range p.records {
+		must(j.Append(r))
+	}
+	if !p.unsealed {
+		_, err := j.Seal("e1")
+		must(err)
+	}
+	must(j.Close())
+	var trigger, record strings.Builder
+	for i, s := range [][2]float64{{0, 1}, {3, 4}, {6, 7}, {25, 26}, {28, 29}, {30, 31}, {40, 41}} {
+		fmt.Fprintf(&trigger, "%d trigger %d\n%d action %d\n", sec(s[0]).UnixNano(), i+1, sec(s[1]).UnixNano(), i+1)
+	}
+	event := func(at float64, kind string, data map[string]string) {
+		d, err := json.Marshal(data)
+		must(err)
+		must(json.NewEncoder(&record).Encode(events.Event{Realtime: sec(at).UnixNano(), Kind: kind, Data: d}))
+	}
+	event(0, "epoch-ready", map[string]string{"epoch": "e1"})
+	for _, m := range []struct {
+		at       float64
+		from, to string
+	}{{31, "Serving", "Draining"}, {p.cleaning, "Draining", "Cleaning"}, {114, "Cleaning", "Cooling"}, {144, "Cooling", "Available"}} {
+		event(m.at, "block-state", map[string]string{"block": "b0", "from": m.from, "to": m.to})
+	}
+	re := v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re-1"}, Spec: v1alpha1.RelayEpochSpec{Block: "b0", Epoch: "e1"}}
+	var watch []byte
+	for _, phase := range []string{"Registrable", "Draining", "DrainComplete", "Ended"} {
+		re.Status.Node.Phase = phase
+		b, err := json.Marshal(map[string]any{"type": "MODIFIED", "object": re})
+		must(err)
+		watch = append(watch, b...)
+	}
+	re.Status.Node.EndReason = "PlannedEnd"
+	epoch, err := json.Marshal(re)
+	must(err)
+	// The drained line names the seal's seq, the one after the records.
+	relayLog := fmt.Sprintf("time=%s level=INFO msg=\"admission closed\" epoch=e1 sent=3 waited=1µs\n"+
+		"[%d.000000] INFO: [m05c5-a]: [core] Final packet stats:\n[%d.000000] INFO: [control] Received command 'list' from 127.0.0.1:57944\n"+
+		"time=%s level=INFO msg=drained epoch=e1 seq=%d\n", sec(40).Format(time.RFC3339Nano), sec(56).Unix(), sec(111).Unix(), sec(112).Format(time.RFC3339Nano), len(p.records)+1)
+	bridge := append(slices.Clone(p.bridge), datagram(42, testGates["R"], netip.AddrPortFrom(testTopology.Kamailio.IP, 40000), "3_2 "+p.c3Reply))
+	slices.SortStableFunc(bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+	for name, b := range map[string][]byte{"bridge.pcap": pcapOf(t, bridge), "backend.pcap": backendPcapOf(t, p.backend), "trigger.log": []byte(trigger.String()),
+		"hold.log": []byte(p.hold), "fault-hits.log": []byte("gate/request-read pause\n"), "kamailio.log": []byte(p.kamailio), "relay-R.log": []byte(relayLog),
+		"node-events.jsonl": []byte(record.String()), "relayepoch.json": epoch, "relayepochs-watch.json": watch,
+		"relay-pod.json": []byte(`{"status":{"initContainerStatuses":[{"name":"install","imageID":"sha256:4c2c"}]}}`)} {
+		must(os.WriteFile(filepath.Join(dir, name), b, 0o600))
+	}
+	return dir
+}
+
+// verdictOf returns the verdict of Judge on the run in dir, and the kinds
+// its reasons name, sorted, once each.
+func verdictOf(t *testing.T, dir string) (*runjson.Verdict, []string) {
+	t.Helper()
+	obs, err := Judge(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := g1.VariantRun{Observations: obs}
+	r.Judge()
+	var kinds []string
+	for _, reason := range r.Verdict.Reasons {
+		_, rest, _ := strings.Cut(string(reason), "/")
+		kind, _, _ := strings.Cut(rest, ": ")
+		kinds = append(kinds, kind)
+	}
+	slices.Sort(kinds)
+	return r.Verdict, slices.Compact(kinds)
+}
+
+// A run in which every M05 row holds is kept from PASS only by
+// gatefault-image, which the test binary voids. One change each makes a
+// row fail; a precondition that does not hold decides alone.
+func TestM05JudgeRun(t *testing.T) {
+	answered := dict("result", "ok")
+	refuse := func(p *passing, id string) {
+		i := slices.IndexFunc(p.records, func(r journal.Record) bool { return r.Kind == journal.Reply && r.ID == id })
+		p.records[i].Result = "error"
+	}
+	for _, tc := range []struct {
+		name    string
+		change  func(p *passing)
+		verdict runjson.VerdictValue
+		kinds   []string
+		reason  string
+	}{
+		{"passing", func(*passing) {}, "INVALID", []string{"gatefault-image"}, ""},
+		{"Kamailio gave up on R", func(p *passing) {
+			p.kamailio = `ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\n"
+		}, "INVALID", []string{"m05-stall-precondition"}, ""},
+		{"released before admission closed", func(p *passing) {
+			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(39).UnixNano())
+			p.c3Reply = answered
+		}, "INVALID", []string{"m05-cutoff-precondition"}, ""},
+		{"c3 answered", func(p *passing) { p.c3Reply = answered }, "FAIL", []string{"m05-c3-refused"}, "the gate answered m05c3-b's offer"},
+		{"n1 in R's journal", func(p *passing) {
+			p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: "m05n1-a"})
+		}, "FAIL", []string{"m05-n1"}, ""},
+		{"c1's delete refused", func(p *passing) { refuse(p, "r9") }, "FAIL", []string{"m05-barrier", "m05-c1-dialog"}, "sealed before m05c1-a's accepted delete"},
+		{"c2's delete refused", func(p *passing) { refuse(p, "r8") }, "FAIL", []string{"m05-barrier"}, "sealed before m05c2-a's accepted delete"},
+		{"R's journal not sealed", func(p *passing) { p.unsealed = true }, "FAIL", []string{"m05-drain"}, "journal: not sealed"},
+		{"R's block cleaned before the drain complete", func(p *passing) { p.cleaning = 111 }, "FAIL", []string{"m05-drain"}, "not after the drain complete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := passingRun()
+			tc.change(&p)
+			v, kinds := verdictOf(t, p.write(t))
+			reasons := fmt.Sprint(v.Reasons)
+			// The relay Pod ran the image in image/digest.
+			if v.Value != tc.verdict || !slices.Equal(kinds, tc.kinds) || !strings.Contains(reasons, tc.reason) || strings.Contains(reasons, "the relay Pod ran") {
+				t.Errorf("verdict %s by %q: %s; want %s by %q with %q", v.Value, kinds, reasons, tc.verdict, tc.kinds, tc.reason)
+			}
+		})
+	}
+}
+
+// A capture Judge cannot read whole voids the run alone, though the rows
+// that read it fail.
+func TestM05JudgeCaptures(t *testing.T) {
+	cut := func(b []byte) []byte { return b[:len(b)-5] }
+	garbage := func([]byte) []byte { return []byte("x") }
+	for _, tc := range []struct {
+		file   string
+		change func([]byte) []byte
+		want   string
+	}{
+		{"bridge.pcap", cut, "bridge.pcap ends inside a record"},
+		{"bridge.pcap", garbage, "captures: "},
+		{"backend.pcap", cut, "backend.pcap ends inside a record"},
+		{"backend.pcap", garbage, "captures: "},
+	} {
+		dir := passingRun().write(t)
+		name := filepath.Join(dir, tc.file)
+		b, err := os.ReadFile(name)
+		if err == nil {
+			err = os.WriteFile(name, tc.change(b), 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, kinds := verdictOf(t, dir)
+		if v.Value != "INVALID" || !slices.Equal(kinds, []string{"m05-captures-precondition"}) || !strings.Contains(fmt.Sprint(v.Reasons), tc.want) {
+			t.Errorf("%s changed: verdict %+v, want INVALID by m05-captures-precondition with %q", tc.file, v, tc.want)
+		}
+	}
+}
+
+func TestM05JudgeMissingFile(t *testing.T) {
+	dir := unarmed(t)
+	if err := os.Remove(filepath.Join(dir, "trigger.log")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Judge(dir); err == nil || !strings.Contains(err.Error(), "trigger.log") {
+		t.Errorf("Judge without trigger.log: %v, want an error naming it", err)
+	}
+}
