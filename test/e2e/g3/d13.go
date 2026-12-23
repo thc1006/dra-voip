@@ -315,10 +315,13 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 // Transferred judges d13-transfer: the transfer before relay-1's Pod
 // went was refused because Pods still used the claims, the one after was
 // accepted, and every block of the record then has a TransferInit
-// BlockQuarantine and is never published without a taint after it.
+// BlockQuarantine and is never published without a taint after it. A
+// run judged as node-deleted has no transfer before: PodGC deleted
+// relay-1's Pod with Node worker-a.
 func Transferred(r Rejoined) g1.Observation {
 	var fails, voids []string
 	switch before := r.Transfer[0]; {
+	case !r.RelayBefore && r.Judged() == "node-deleted":
 	case !r.RelayBefore:
 		voids = append(voids, "relay-1's Pod was gone before the first transfer")
 	case strings.HasPrefix(before, "transferred "):

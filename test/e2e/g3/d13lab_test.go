@@ -44,8 +44,10 @@ import (
 // empties it on one VM. FAKE_OLD_POD gone or err makes the old
 // dra-voip-node Pod's get after T1 find no Pod or fail. Once Node
 // worker-a is deleted, relay-1's Pod is gone, and so is the old
-// dra-voip-node Pod from its second read unless FAKE_OLD_POD is stays. It
-// returns the output directory, the lab's calls and the driver's error.
+// dra-voip-node Pod from its second read unless FAKE_OLD_POD is stays.
+// In node-deleted without FAKE_OLD_POD the Pod watch shows PodGC's
+// delete of the old Pod. It returns the output directory, the lab's
+// calls and the driver's error.
 func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	fake := t.TempDir()
@@ -63,7 +65,12 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
   fi
   if ` + gone + `; then case "$*" in *--ignore-not-found) exit 0 ;; esac; exit 1; fi
   echo '{}' ;;
-*"--watch"*) echo '{"type": "ADDED", "object": {}}'; [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 300 tail -f /dev/null ;;
+*"--watch"*)
+  echo '{"type": "ADDED", "object": {}}'
+  case "$*:$D13_VARIANT:${FAKE_OLD_POD:-}" in *"pods -n dra-voip-system"*:node-deleted:)
+    echo '{"type": "MODIFIED", "object": {"status": {"conditions": [{"type": "DisruptionTarget", "reason": "DeletionByPodGC", "lastTransitionTime": "2026-01-01T00:00:00Z"}]}}}' ;;
+  esac
+  [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 300 tail -f /dev/null ;;
 *"get endpointownerships"*)
   c='[{}]'
   if [ -e ` + joined + ` ]; then
@@ -339,6 +346,9 @@ func TestD13LabNodeDeleted(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || len(b) != 0 {
 			t.Errorf("d13lab.sh in node-deleted left %s = %q, %v; want it empty", f, b, err)
 		}
+	}
+	if obs, err := D13(out); err != nil || len(obs) != 6 || obs[5].Result == "void" {
+		t.Errorf("D13() of d13lab.sh's node-deleted run = %v, %v; want d13-transfer not void", obs, err)
 	}
 }
 
