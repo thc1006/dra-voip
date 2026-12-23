@@ -104,8 +104,8 @@ func M10Held(l Late) g1.Observation {
 
 // Refused judges kind, m10-refused in M10: the gate refused X, as a new
 // call after the cutoff, and for that reason only, and X never reached
-// RTPengine or the journal. Without a whole gate.pcap, m10-held voids
-// the run.
+// RTPengine or the journal. A run without a whole capture of the gate's
+// traffic is voided by another row of the case, m10-held in M10.
 func Refused(kind string, l Late) g1.Observation {
 	var fails []string
 	if l.GateErr == nil {
@@ -143,7 +143,8 @@ func Refused(kind string, l Late) g1.Observation {
 
 // Barrier judges kind, m10-barrier in M10: the journal is sealed only
 // after the accepted delete of each of calls, and the drain ends only
-// after X's refusal. Without a whole gate.pcap, m10-held voids the run.
+// after X's refusal. A run without a whole capture of the gate's traffic
+// is voided by another row, as for Refused.
 func Barrier(kind string, l Late, calls ...string) g1.Observation {
 	var fails []string
 	if l.GateErr == nil {

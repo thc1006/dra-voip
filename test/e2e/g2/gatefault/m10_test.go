@@ -84,9 +84,11 @@ func m10(l Late) []g1.Observation {
 // rows take the kind they are given.
 func TestBarrierCalls(t *testing.T) {
 	l := late()
-	o := Barrier("m05-barrier", l, "a1", "c9")
-	if want := "acceptance-limit/m05-barrier: the journal is sealed before c9's accepted delete"; o.Result != "fail" || !slices.Contains(o.Reasons, runjson.Reason(want)) {
-		t.Errorf("Barrier of a1 and c9, which was never deleted = %+v, want it failed with %q", o, want)
+	for _, calls := range [][]string{{"a1", "c9"}, {"c9", "a1"}} {
+		o := Barrier("m05-barrier", l, calls...)
+		if want := "acceptance-limit/m05-barrier: the journal is sealed before c9's accepted delete"; o.Result != "fail" || !slices.Contains(o.Reasons, runjson.Reason(want)) {
+			t.Errorf("Barrier of %q, c9 never deleted = %+v, want it failed with %q", calls, o, want)
+		}
 	}
 	if o := Refused("m05-c3-refused", l); o.Kind != "m05-c3-refused" {
 		t.Errorf("Refused's kind = %q, want m05-c3-refused", o.Kind)
@@ -214,6 +216,10 @@ func TestM10KindRun(t *testing.T) {
 		{"drained before the refusal", func(dir string) {
 			heard(dir)
 			rewrite(t, filepath.Join(dir, "relay-R.log"), "time=2026-12-21T06:55:31.726Z level=INFO msg=drained ", "time=2026-12-21T06:53:13.000Z level=INFO msg=drained ")
+		}, "m10-held holds", "m10-barrier fail"},
+		{"A's delete unknown to the journal", func(dir string) {
+			heard(dir)
+			rewrite(t, filepath.Join(dir, "gate.pcap"), "-684-2-d13:", "-684-2-x13:")
 		}, "m10-held holds", "m10-barrier fail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
