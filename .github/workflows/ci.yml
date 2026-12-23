@@ -384,12 +384,12 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: for d in ~/.cache/go-build; do mkdir -p "$d" && date +%s >"$d/trim.txt"; done
       - name: Download govulncheck's modules
-        run: hack/go-mod-download.sh golang.org/x/vuln/cmd/govulncheck@v1.10.0
+        run: hack/go-mod-download.sh golang.org/x/vuln/cmd/govulncheck@v1.11.0
       # Not the govulncheck action: it installs govulncheck@latest. It checks
       # the standard library and the modules that non-test code imports. It
       # misses a module that only an in-package test imports, as runjson's
       # schema_test.go imports jsonschema, even with -test or -scan module.
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -show verbose ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -show verbose ./...
       # So OSV is asked about every module that a package or a test imports,
       # without tags and with each tag set of make print-build-tags. This is
       # stricter than govulncheck: it fails on any advisory for those
