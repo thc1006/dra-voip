@@ -78,6 +78,20 @@ node_logs() {
     on "$1" "sudo crictl logs $id" 2>&1
   done
 }
+# old_logs writes the logs of every dra-voip-node container on worker-a
+# to old-node-UID.log, UID its Pod's, and fails when it finds none.
+old_logs() {
+  local cs x
+  cs=$(on "$a" 'sudo crictl ps -a -o json --label io.kubernetes.pod.namespace=dra-voip-system --label io.kubernetes.container.name=node' |
+    jq -r '.containers[] | .id + ":" + .labels["io.kubernetes.pod.uid"]')
+  if [[ -z $cs ]]; then
+    log "no dra-voip-node container on $a"
+    return 1
+  fi
+  for x in $cs; do
+    on "$a" "sudo crictl logs ${x%%:*}" >>"$out/old-node-${x#*:}.log" 2>&1
+  done
+}
 transfer() {
   "$stage/bin/dra-voip-plan" transfer -realm "$(jq -r .spec.realm "$out/eo-applied.json")" -ip "$(jq -r .spec.localIP "$out/eo-applied.json")" \
     -node worker-a -machine-uuid "$(jq -r '.[0].uuid' "$out/worker-c.json")" -fencing-ref "$(sha256sum <"$out/fence.json" | cut -d' ' -f1)" \
@@ -150,10 +164,13 @@ log "worker-a back"
 sleep_until $((t0 + 600))
 wait_for 120 'on "$a" true'
 k get -n dra-voip-system pod "$old" -o json --ignore-not-found >"$out/old-node-pod.json"
+# kubelet soon removes the containers of a deleted Pod, so node-deleted
+# reads the old machine's logs at once.
+if [[ $variant == node-deleted ]]; then old_logs; fi
 sleep_until $((t0 + 720))
 eo >"$out/eo-after-reconnect.json"
 on "$a" 'sudo crictl ps -a' >"$out/old-node-ps.txt"
-node_logs "$a" >"$out/old-node-a.log"
+if [[ $variant != node-deleted ]]; then old_logs; fi
 
 log "the fence"
 sleep_until $((t0 + 780))

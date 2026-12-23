@@ -103,6 +103,9 @@ shift $(($# - 1))
 echo "ssh $h $1" >>` + calls + `
 cat >/dev/null
 case "$1" in
+*"crictl ps -a -o json"*)
+  [ -z "${FAKE_CRICTL_RC:-}" ] || exit "$FAKE_CRICTL_RC"
+  if [ "$h" = "dravoip@${FAKE_CRICTL_EMPTY:-}" ]; then echo '{"containers": []}'; else echo '{"containers": [{"id": "c1", "labels": {"io.kubernetes.pod.uid": "u1"}}]}'; fi ;;
 *"crictl ps -a -q"*) [ -z "${FAKE_CRICTL_RC:-}" ] || exit "$FAKE_CRICTL_RC"; [ "$h" = "dravoip@${FAKE_CRICTL_EMPTY:-}" ] || echo c1 ;;
 *"crictl logs"*) echo "log of ${1##* }" ;;
 esac
@@ -188,7 +191,7 @@ func TestD13LabFence(t *testing.T) {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
 	}
 	want := []string{"labctl join-worker-c", "ssh dravoip@10.78.0.11 true", "get -n dra-voip-system pod", "ssh dravoip@10.78.0.11 sudo crictl ps -a",
-		"ssh dravoip@10.78.0.11 sudo crictl ps -a -q", "ssh dravoip@10.78.0.11 sudo crictl logs c1",
+		"ssh dravoip@10.78.0.11 sudo crictl ps -a -o json", "ssh dravoip@10.78.0.11 sudo crictl logs c1",
 		"g0run fence -vm worker-a -witness cp -after 15s -for 60s -out " + out + " -state", "-lock-fd 3",
 		"get -n voip-ns1 pod relay-1 -o json", "dra-voip-plan transfer -realm", "-node worker-a -machine-uuid C -fencing-ref", "delete -n voip-ns1 pod relay-1 --grace-period=0 --force",
 		"dra-voip-plan transfer", "get blockquarantines", "ssh dravoip@10.78.0.13 sudo crictl ps -a -q"}
@@ -212,6 +215,9 @@ func TestD13LabFence(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, "watch-whole")); err != nil {
 		t.Errorf("d13lab.sh with every watch running: %v; want watch-whole", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log")); string(b) != "log of c1\n" {
+		t.Errorf("old-node-u1.log = %q, %v; want the log of container c1 of Pod u1", b, err)
 	}
 }
 
@@ -341,6 +347,10 @@ func TestD13LabNodeDeleted(t *testing.T) {
 	read := "get -n dra-voip-system pod node-a -o name --ignore-not-found"
 	if want := []string{"delete node worker-a", read, read, "labctl join-worker-c"}; !labfake.InOrder(calls, want) {
 		t.Errorf("d13lab.sh's calls are not %q in order:\n%s", want, calls)
+	}
+	// It reads the old machine's logs once worker-a is back, not at 720 s.
+	if re := `(?s)ssh dravoip@10.78.0.11 true\n.*ssh dravoip@10.78.0.11 sudo crictl logs c1\n.*sleep 7[0-2]\d\n`; !regexp.MustCompile(re).MatchString(calls) {
+		t.Errorf("d13lab.sh's calls do not match %s:\n%s", re, calls)
 	}
 	for _, f := range []string{"old-node-pod.json", "relay-1-before.json"} {
 		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || len(b) != 0 {
