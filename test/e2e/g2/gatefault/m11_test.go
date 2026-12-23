@@ -77,6 +77,7 @@ func TestM11(t *testing.T) {
 		{"waited 39ms", "INVALID", "under 40ms", func(r *Raced) { r.Closed.waited = 39 * time.Millisecond }},
 		{"drain requested early", "INVALID", "not between", func(r *Raced) { r.Closed.requested = ms(140) }},
 		{"drain requested late", "INVALID", "not between", func(r *Raced) { r.Closed.requested = ms(230) }},
+		{"no hit of the offer", "INVALID", "not between", func(r *Raced) { r.Hold = slices.Delete(r.Hold, 1, 2) }},
 		{"held long", "INVALID", "over 400ms", func(r *Raced) { r.Hold[5].at = ms(600) }},
 		{"outcome unknown", "INVALID", "outcome unknown", func(r *Raced) {
 			r.Gate[1].Payload = ng("k3", "result", "error", "error-reason", "no NG reply within 500ms, outcome unknown")
