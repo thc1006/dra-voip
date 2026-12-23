@@ -237,6 +237,46 @@ func TestHoldHelperSquatter(t *testing.T) {
 	}
 }
 
+// In MODE squat the helper kills nothing: it writes the squat file and
+// releases once ss lists a socket with a pid on the port that does not
+// listen, or after 1.5 s.
+func TestHoldHelperSquat(t *testing.T) {
+	for _, tc := range []struct {
+		name, listing, want string
+	}{
+		{"squatting", `ESTAB 0 0 127.0.0.1:2223 127.0.0.1:2299 users:(("perl",pid=99,fd=3))`, "squatting"},
+		{"no pid", "ESTAB 0 0 127.0.0.1:2223 127.0.0.1:2299", "timeout squatting"},
+		{"listener", `LISTEN 0 5 127.0.0.1:2223 0.0.0.0:* users:(("rtpengine",pid=98,fd=5))`, "timeout squatting"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, bin := t.TempDir(), t.TempDir()
+			ss := "#!/bin/sh\n[ \"$*\" = '-Htanp sport = :2223' ] && [ -e " + filepath.Join(d, "squat") + " ] && echo '" + tc.listing + "'\n"
+			if err := os.WriteFile(filepath.Join(bin, "ss"), []byte(ss), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			rtp, ticks := rtpengine(t, true)
+			h := hold(t, d, bin, rtp.Process.Pid, ticks, "2223", "squat").wait(t)
+			var got []string
+			for _, e := range h {
+				got = append(got, e.What)
+			}
+			if want := []string{"hit " + fault.GateOfferAdmitted, tc.want, "released " + fault.GateOfferAdmitted}; strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Errorf("hold.log %q, want %q", got, want)
+			}
+			hit, _ := At(h, "hit "+fault.GateOfferAdmitted)
+			if timeout, ok := At(h, "timeout squatting"); ok && (timeout.Sub(hit) < 1400*time.Millisecond || timeout.Sub(hit) > 2900*time.Millisecond) {
+				t.Errorf("timeout squatting %v after the hit, want 1.4s to 2.9s", timeout.Sub(hit))
+			}
+			if err := rtp.Process.Signal(syscall.Signal(0)); err != nil {
+				t.Errorf("RTPengine: %v, want it running", err)
+			}
+			if _, err := os.Stat(filepath.Join(d, "ss-backend-squat.txt")); err != nil {
+				t.Errorf("no ss listing kept: %v", err)
+			}
+		})
+	}
+}
+
 // In MODE drain the helper kills nothing and releases the point once R's
 // log shows admission closed, which the drain brings.
 func TestHoldHelperDrain(t *testing.T) {
