@@ -38,8 +38,9 @@ type TransferOptions struct {
 // Transfer appends an owner with reason transfer, the next incarnation and
 // the claims the old node's relays held in the record's blocks, and
 // acknowledges the record's conflicts in the same write. It refuses while
-// a Pod uses one of those claims. Run again with the same fencing
-// reference, it appends nothing, and fails on conflicts that came since.
+// a Pod uses one of those claims or a relay Pod of those blocks on the old
+// node is still in the API. Run again with the same fencing reference, it
+// appends nothing, and fails on conflicts that came since.
 func Transfer(ctx context.Context, c Client, o TransferOptions) (Ack, error) {
 	if o.Statement == "" {
 		return Ack{}, errors.New("a transfer needs the statement that the old machine has no other copy")

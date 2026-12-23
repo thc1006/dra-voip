@@ -26,6 +26,7 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
@@ -183,6 +184,13 @@ func (f fakeEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEp
 	return l, nil
 }
 
+// failEpochs fails every List with err.
+type failEpochs struct{ err error }
+
+func (f failEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
+	return &v1alpha1.RelayEpochList{}, f.err
+}
+
 // claim is a ResourceClaim allocated device in pool, used by pods.
 func claim(uid, driver, pool, device string, pods ...string) *resourceapi.ResourceClaim {
 	c := &resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: uid, Namespace: "ns", UID: types.UID(uid)},
@@ -236,5 +244,40 @@ func TestKubeClientClaimsEpochPods(t *testing.T) {
 		if l, ok := a.(k8stesting.ListAction); ok && a.GetResource().Resource == "pods" && l.GetListRestrictions().Fields.String() != "spec.nodeName=w1" {
 			t.Errorf("pods listed with fields %q, want spec.nodeName=w1", l.GetListRestrictions().Fields)
 		}
+	}
+}
+
+// relay-b holds the claim; relay-a, Failed, is found by its RelayEpoch.
+func TestKubeClientClaimsSorted(t *testing.T) {
+	re := fakeEpochs{{Node: "w1", Block: "ep-1", ClaimUID: "c-1", PodUID: "p-a"}}
+	kc := fake.NewClientset(claim("c-2", endpoint.DriverName, "w1", "ep-1", "relay-b"),
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-a", Namespace: "ns", UID: "p-a"},
+			Spec: corev1.PodSpec{NodeName: "w1"}, Status: corev1.PodStatus{Phase: corev1.PodFailed}})
+	_, pods, err := NewClient(kc, nil, re).Claims(t.Context(), "w1", []string{"ep-1"})
+	if want := []string{"ns/relay-a", "ns/relay-b"}; err != nil || !reflect.DeepEqual(pods, want) {
+		t.Errorf("Claims pods %q, %v; want %q", pods, err, want)
+	}
+}
+
+func TestKubeClientClaimsListErrors(t *testing.T) {
+	boom := errors.New("list failed")
+	for _, tc := range []struct {
+		resource string
+		re       Epochs
+	}{
+		{"relayepochs", failEpochs{boom}},
+		{"resourceclaims", fakeEpochs{}},
+		{"pods", fakeEpochs{}},
+	} {
+		t.Run(tc.resource, func(t *testing.T) {
+			kc := fake.NewClientset()
+			kc.PrependReactor("list", tc.resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, boom
+			})
+			_, _, err := NewClient(kc, nil, tc.re).Claims(t.Context(), "w1", []string{"ep-1"})
+			if !errors.Is(err, boom) {
+				t.Errorf("Claims error %v, want %v", err, boom)
+			}
+		})
 	}
 }
