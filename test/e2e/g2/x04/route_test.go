@@ -17,6 +17,7 @@ limitations under the License.
 package x04
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net/netip"
 	"os"
@@ -67,8 +68,12 @@ func routeRun(t *testing.T, calls []string, journals map[string][]journal.Record
 		t.Fatal(err)
 	}
 	pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), offers)
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "labcap.exit"): "0\n", filepath.Join(dir, "capture", "bridge.json"): wholeStop})
 	return dir
 }
+
+// wholeStop is the record of a bridge capture that stopped as it should.
+const wholeStop = `{"Stop": {"ExitCode": 0, "KernelDrops": 0, "DropsKnown": true, "Signaled": true}}`
 
 // ngRequest is Kamailio's request cmd for call-CALL to the gate of
 // relay's block, with relay's Claim UID and epoch.
@@ -113,6 +118,88 @@ func TestRouteKamailio(t *testing.T) {
 	}
 	if o, err := Route(dir); err != nil || o.Result != "void" || strings.Contains(fmt.Sprint(o.Reasons), dir) {
 		t.Errorf("Route() with no bridge capture = %+v, %v; want void, no reason naming %s", o, err, dir)
+	}
+}
+
+// TestRouteCapture wants a void when the bridge capture or the records
+// Kamailio's requests are judged by may lack a request. An empty file
+// content removes the file.
+func TestRouteCapture(t *testing.T) {
+	stop := func(exit, drops int, known, signaled bool) string {
+		return fmt.Sprintf(`{"Stop": {"ExitCode": %d, "KernelDrops": %d, "DropsKnown": %t, "Signaled": %t}}`, exit, drops, known, signaled)
+	}
+	// b3 is a third block, which no relay holds, at port 2003.
+	b3 := func(ip string) string {
+		return `{"items": [{"spec": {"blocks": [{"name": "b1", "gateIngress": {"bindIP": "10.77.0.11", "port": 2001}},
+			{"name": "b2", "gateIngress": {"bindIP": "10.77.0.11", "port": 2002}}, {"name": "b3", "gateIngress": {"bindIP": "` + ip + `", "port": 2003}}]}}]}`
+	}
+	atB3 := ngRequestKeys("c", "offer", "c", "c", "c")
+	atB3.Dst = netip.MustParseAddrPort("10.77.0.11:2003")
+	junk := capture.UDP{At: time.Unix(1, 0), Src: atB3.Src, Dst: atB3.Dst, Payload: []byte("junk")}
+	for _, tc := range []struct {
+		name, want string
+		extra      []capture.UDP // after the three offers
+		cut        bool          // the last request cut to 60 bytes
+		files      map[string]string
+	}{
+		{"whole", "holds", nil, false, nil},
+		{"a wrong request cut short", "void", []capture.UDP{ngRequestKeys("b", "offer", "a", "b", "b")}, true, nil},
+		{"labcap failed", "void", nil, false, map[string]string{"labcap.exit": "1\n"}},
+		{"no labcap.exit", "void", nil, false, map[string]string{"labcap.exit": ""}},
+		{"tcpdump failed", "void", nil, false, map[string]string{"capture/bridge.json": stop(1, 0, true, true)}},
+		{"tcpdump not signaled", "void", nil, false, map[string]string{"capture/bridge.json": stop(0, 0, true, false)}},
+		{"kernel drops", "void", nil, false, map[string]string{"capture/bridge.json": stop(0, 2, true, true)}},
+		{"drops unknown", "void", nil, false, map[string]string{"capture/bridge.json": stop(0, 0, false, true)}},
+		{"no bridge.json", "void", nil, false, map[string]string{"capture/bridge.json": ""}},
+		{"a gate with no address", "void", nil, false, map[string]string{"endpointownerships.json": b3("")}},
+		{"no NG request at a gate", "void", []capture.UDP{junk, atB3}, false, map[string]string{"endpointownerships.json": b3("10.77.0.11")}},
+		{"no RelayEpoch of c", "void", nil, false, map[string]string{"watch-relayepochs.json": `{"type": "ADDED", "object": {"spec": {"block": "b1", "claimUID": "ua", "epoch": "ea"}}}
+{"type": "ADDED", "object": {"spec": {"block": "b2", "claimUID": "ub", "epoch": "eb"}}}` + "\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := routeRun(t, []string{"a", "b", "c"}, map[string][]journal.Record{"a": own("call-a"), "b": own("call-b"), "c": own("call-c")})
+			bridge := filepath.Join(dir, "capture", "bridge.pcap")
+			pcaptest.WriteUDP(t, bridge, append([]capture.UDP{ngRequest("a", "offer", "a"), ngRequest("b", "offer", "b"), ngRequest("c", "offer", "c")}, tc.extra...))
+			if tc.cut {
+				cutLast(t, bridge, 60)
+			}
+			for f, b := range tc.files {
+				if b == "" {
+					if err := os.Remove(filepath.Join(dir, f)); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				labfake.WriteFiles(t, map[string]string{filepath.Join(dir, f): b})
+			}
+			if o, err := Route(dir); err != nil || string(o.Result) != tc.want || strings.Contains(fmt.Sprint(o.Reasons), dir) {
+				t.Errorf("Route() = %+v, %v; want %s, no reason naming %s", o, err, tc.want, dir)
+			}
+		})
+	}
+	for _, st := range []capture.Stats{{Truncated: 1}, {FragmentsDropped: 1}, {IncompleteTail: true}} {
+		dir := routeRun(t, nil, nil)
+		if why := bridgeHoles(dir, st); len(why) != 1 {
+			t.Errorf("bridgeHoles(%+v) = %q; want one reason", st, why)
+		}
+	}
+}
+
+// cutLast cuts the last record of the pcap file to n bytes, as a snaplen
+// of n would.
+func cutLast(t *testing.T, file string, n int) {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := 24 // after the file header
+	for off := last; off < len(b); off += 16 + int(binary.LittleEndian.Uint32(b[off+8:])) {
+		last = off
+	}
+	binary.LittleEndian.PutUint32(b[last+8:], uint32(n))
+	if err := os.WriteFile(file, b[:last+16+n], 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 

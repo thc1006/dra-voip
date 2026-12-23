@@ -99,7 +99,8 @@ func Route(dir string) (g1.Observation, error) {
 // calls, a Call-ID by name, in the bridge capture: every request goes to
 // the gate of the block of the call's relay, whose claim claims names,
 // and carries that relay's Claim UID and epoch. A call without an offer
-// at that gate voids, as the capture may have missed it.
+// at that gate voids, as the capture may have missed it, and so does a
+// capture with holes.
 func kamailioOffers(dir string, claims, calls map[string]string) (fails, voids []string) {
 	var eos v1alpha1.EndpointOwnershipList
 	err := g2.ReadJSON(dir, "endpointownerships.json", &eos)
@@ -108,12 +109,14 @@ func kamailioOffers(dir string, claims, calls map[string]string) (fails, voids [
 		epochs, err = g1.Watched[v1alpha1.RelayEpoch](filepath.Join(dir, "watch-relayepochs.json"))
 	}
 	var udps []capture.UDP
+	var st capture.Stats
 	if err == nil {
-		udps, _, err = capture.ReadUDP(filepath.Join(dir, "capture", "bridge.pcap"))
+		udps, st, err = capture.ReadUDP(filepath.Join(dir, "capture", "bridge.pcap"))
 	}
 	if err != nil {
 		return nil, []string{fmt.Sprintf("Kamailio's requests are not judged: %v", g0a.MaskText(dir, err.Error()))}
 	}
+	voids = bridgeHoles(dir, st)
 	gates := map[string]netip.AddrPort{}
 	for _, eo := range eos.Items {
 		for _, b := range eo.Spec.Blocks {
@@ -153,6 +156,31 @@ func kamailioOffers(dir string, claims, calls map[string]string) (fails, voids [
 		}
 	}
 	return fails, voids
+}
+
+// bridgeHoles says why the bridge capture in dir, read with st, may have
+// missed a request: a datagram cut short or lost, or a stop that
+// evidence.Assess would not take, as labcap and the bridge's tcpdump
+// recorded it: an exit other than 0, no signal, or kernel drops that are
+// not 0 or unknown.
+func bridgeHoles(dir string, st capture.Stats) []string {
+	var why []string
+	if st.Truncated != 0 || st.FragmentsDropped != 0 || st.IncompleteTail {
+		why = append(why, fmt.Sprintf("the bridge capture has %d datagrams cut short and %d fragments dropped, and an incomplete tail: %t",
+			st.Truncated, st.FragmentsDropped, st.IncompleteTail))
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "labcap.exit")); err != nil || strings.TrimSpace(string(b)) != "0" {
+		why = append(why, fmt.Sprintf("labcap's exit status is %q, not 0", strings.TrimSpace(string(b))))
+	}
+	var cr g0a.CaptureRecord
+	if err := g2.ReadJSON(filepath.Join(dir, "capture"), "bridge.json", &cr); err != nil {
+		return append(why, fmt.Sprintf("the bridge capture's record: %v", g0a.MaskText(dir, err.Error())))
+	}
+	if s := cr.Stop; s.ExitCode != 0 || !s.Signaled || !s.DropsKnown || s.KernelDrops != 0 {
+		why = append(why, fmt.Sprintf("the bridge's tcpdump exited %d, signaled %t, with kernel drops %d, known %t",
+			s.ExitCode, s.Signaled, s.KernelDrops, s.DropsKnown))
+	}
+	return why
 }
 
 // guardRows are the rows in which the driver waits for each call's guard.
