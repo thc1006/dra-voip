@@ -258,11 +258,16 @@ func TestD13LabDeleteErr(t *testing.T) {
 }
 
 // After T1 d13lab.sh keeps an empty old-node-pod.json only when the old
-// dra-voip-node Pod is gone, and fails when the get fails.
+// dra-voip-node Pod is gone, which the D13 judge reads as such, and fails
+// when the get fails.
 func TestD13LabOldPod(t *testing.T) {
 	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_OLD_POD=gone")
 	if b, rerr := os.ReadFile(filepath.Join(out, "old-node-pod.json")); err != nil || rerr != nil || len(b) != 0 {
 		t.Errorf("d13lab.sh with the old Pod gone: error %v, old-node-pod.json %q, %v; want no error and an empty file\ncalls:\n%s", err, b, rerr, calls)
+	}
+	// The fake's old dra-voip-node logs no 401 answer.
+	if obs, err := D13(out); err != nil || !strings.Contains(fmt.Sprint(obs), "its Pod deleted, got no 401 answer") {
+		t.Errorf("D13() of the run with the old Pod gone = %v, %v; want d13-old-side to fail for a deleted Pod", obs, err)
 	}
 	_, calls, err = runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_OLD_POD=err")
 	if err == nil || strings.Contains(calls, "g0run fence") {
