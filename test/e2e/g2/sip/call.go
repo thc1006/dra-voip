@@ -107,6 +107,26 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, first uint32, c call, vo
 	return t0, first, c, voids
 }
 
+// bridgeLost returns why r's bridge capture may have lost a packet, or ""
+// if it shows none lost.
+func (r Run) bridgeLost() string {
+	captured, err := g0a.TcpdumpStats(r.BridgeStderr)
+	switch st := r.BridgeStats; {
+	case st.IncompleteTail:
+		return "the bridge capture ends inside a record"
+	case st.Truncated > 0:
+		return fmt.Sprintf("the bridge capture has %d frames cut short", st.Truncated)
+	case st.FragmentsDropped > 0:
+		return fmt.Sprintf("the bridge capture has %d fragments not put together", st.FragmentsDropped)
+	case err != nil:
+		return "the bridge capture: " + err.Error()
+	// A file that lost whole records at its end still reads cleanly.
+	case st.Frames != captured:
+		return fmt.Sprintf("the bridge capture holds %d frames, tcpdump captured %d", st.Frames, captured)
+	}
+	return ""
+}
+
 // media returns why the UAs of r did not hear each other from from to
 // to, by the capture judgments of c and, in each direction, the arrival
 // gap, the relay's transit between the bridge capture's points, the
@@ -126,19 +146,7 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 			voids = append(voids, j.Reasons...)
 		}
 	}
-	var lost string
-	captured, err := g0a.TcpdumpStats(r.BridgeStderr)
-	switch st := r.BridgeStats; {
-	case st.IncompleteTail:
-		lost = "the bridge capture ends inside a record"
-	case st.Truncated > 0:
-		lost = fmt.Sprintf("the bridge capture has %d frames cut short", st.Truncated)
-	case err != nil:
-		lost = "the bridge capture: " + err.Error()
-	// A file that lost whole records at its end still reads cleanly.
-	case st.Frames != captured:
-		lost = fmt.Sprintf("the bridge capture holds %d frames, tcpdump captured %d", st.Frames, captured)
-	}
+	lost := r.bridgeLost()
 	outside := func(at time.Time) bool { return at.Before(from) || at.After(to) }
 	// A packet sent to the relay in the window is judged however late the
 	// relay sends it on.
