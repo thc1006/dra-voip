@@ -166,7 +166,8 @@ By default, Kamailio answers 488 to a call whose offer is outside the v0.1
 profile. The offer must have one IPv4 audio stream over RTP/AVP with PCMU,
 PCMA or both, optionally followed by one telephone-event/8000 format for
 RFC 4733 DTMF, which the relay forwards unchanged. Any other format, a
-second telephone-event, one at another rate, ICE, SDES and rtcp-mux get
+second telephone-event, one at another rate, ICE (a candidate or any
+`a=ice-` attribute: a UA must have ICE off), SDES and rtcp-mux get
 488. So does an offer whose SDP, Call-ID and From tag come to more than 701
 bytes, or in a re-INVITE, with the To tag, to more than 692: the relay's
 gate takes NG requests of up to 1117 bytes, and Kamailio's keys and flags,
