@@ -92,7 +92,7 @@ func TestReadIn(t *testing.T) {
 		{name: "first seen 5 s before av", watch: []Watched{version(5*time.Second, 4, "n2", 5001, 5002), version(9*time.Second, 5, "n2", 5001, 5002)}},
 		{name: "first seen 5.001 s before av", watch: []Watched{version(4999*time.Millisecond, 4, "n2", 5001, 5002), version(9*time.Second, 5, "n2", 5001, 5002)},
 			want: "5.001s before"},
-		{name: "no watch", want: "no witness request named set 5002"},
+		{name: "a version without a request", watch: []Watched{version(6*time.Second, 4, "")}, want: "no witness request named set 5002"},
 	} {
 		if err := ReadIn(tc.watch, av, 5002); tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: ReadIn() = %v, want %q", tc.name, err, tc.want)
@@ -149,15 +149,8 @@ func loadRun(t *testing.T, rate func(s int64) (int, bool)) string {
 
 func TestJudgeLoad(t *testing.T) {
 	full := func(int64) (int, bool) { return 0, false }
-	// edit rewrites file name of dir with change.
-	edit := func(t *testing.T, dir, name string, change func(string) string) {
-		t.Helper()
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil || os.WriteFile(filepath.Join(dir, name), []byte(change(string(b))), 0o644) != nil {
-			t.Fatal(err)
-		}
-	}
 	addSecond := func(t *testing.T) int64 {
+		t.Helper()
 		b, err := os.ReadFile("testdata/run/add-time.txt")
 		if err != nil {
 			t.Fatal(err)
@@ -174,6 +167,7 @@ func TestJudgeLoad(t *testing.T) {
 		change func(t *testing.T, dir string)
 		result Result
 		reason string // what one reason starts with
+		whole  bool   // reason is the whole reason
 	}{
 		{name: "passes", result: Pass},
 		{name: "a short second in the step", rate: func(t *testing.T) func(int64) (int, bool) {
@@ -211,12 +205,17 @@ func TestJudgeLoad(t *testing.T) {
 		}, result: Fail, reason: "m04: m04-not-held: "},
 		{name: "the main variant is void", change: func(t *testing.T, dir string) {
 			edit(t, dir, "samples.jsonl", func(s string) string { return s[:strings.Index(s, `{"at":179779496`)] })
-		}, result: Invalid, reason: "m04: m04-kept: the samples do not cover"},
+		}, result: Invalid, reason: "m04: m04-kept: the samples do not cover 19:29:17.604 to 19:29:31.340: void", whole: true},
 		{name: "A ends before the addition", change: func(t *testing.T, dir string) {
 			edit(t, dir, "add-time.txt", func(string) string { return "1797795200000000000\n" })
 		}, result: Invalid, reason: "m04-precondition: "},
 		{name: "no prefix", change: func(t *testing.T, dir string) {
 			if err := os.Remove(filepath.Join(dir, "load", "prefix.txt")); err != nil {
+				t.Fatal(err)
+			}
+		}, result: Invalid, reason: "setup: "},
+		{name: "no counts", change: func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "counts.txt")); err != nil {
 				t.Fatal(err)
 			}
 		}, result: Invalid, reason: "setup: "},
@@ -233,7 +232,7 @@ func TestJudgeLoad(t *testing.T) {
 			result, reasons := JudgeLoad(dir)
 			found := tc.reason == "" && len(reasons) == 0
 			for _, r := range reasons {
-				found = found || tc.reason != "" && strings.HasPrefix(r, tc.reason)
+				found = found || tc.reason != "" && (r == tc.reason || !tc.whole && strings.HasPrefix(r, tc.reason))
 			}
 			if result != tc.result || !found {
 				t.Errorf("JudgeLoad() = %s, %q; want %s with a reason starting %q", result, reasons, tc.result, tc.reason)

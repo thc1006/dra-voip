@@ -154,3 +154,15 @@ func TestPrecondition(t *testing.T) {
 		})
 	}
 }
+
+// edit rewrites file name of dir with change.
+func edit(t *testing.T, dir, name string, change func(string) string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(change(string(b))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
