@@ -95,8 +95,7 @@ func labVMs(l lab.Lab, uas []string) ([]lab.VM, error) {
 	return vms, nil
 }
 
-// labTriggers is the directory on a UA VM where the driver's trigger files
-// of run runID go.
+// labTriggers is run runID's trigger directory on a UA VM.
 func labTriggers(runID string) string { return path.Join(g0b.RunsDir, runID, "triggers") }
 
 // labSpec is ua's container on its VM for run runID: G0b's UA container,
