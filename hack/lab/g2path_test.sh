@@ -165,8 +165,16 @@ chmod +x "$T/bin/fake"
 # shellcheck disable=SC2016 # the fakes' own expansions
 printf '#!/bin/sh\ncase $1 in lab-ualist) echo "1 10.77.0.21 32 5060" ;; lab-call) touch "%s/called"; exit ${FAKE_CALL_RC:-0} ;; judge) echo "$*" >"%s/judge.args"; echo "path: PASS" ;; esac\n' "$T" "$T" >"$T/stage/bin/path"
 printf '#!/bin/sh\necho "kind: EndpointOwnership"\n' >"$T/stage/bin/manifests"
+# A probe runs until TERM. Every sleep 10 (clock_probes' window, drained's
+# wait) ends once three probes have set their traps, or after about 5 s;
+# any other sleep is the real one.
 # shellcheck disable=SC2016
-printf '#!/bin/sh\necho "$@" >>"%s/probe.args"\ntrap "exit 0" TERM\nwhile :; do sleep 0.1; done\n' "$T" >"$T/stage/bin/probe"
+printf '#!/bin/sh\ntrap "exit 0" TERM\necho "$@" >>"%s/probe.args"\necho up >>"%s/probes.up"\nwhile :; do sleep 0.1; done\n' "$T" "$T" >"$T/stage/bin/probe"
+: >"$T/probes.up"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\n[ "$*" = 10 ] || exec %s "$@"\nfor _ in $(seq 100); do [ "$(wc -l <"%s/probes.up")" -lt 3 ] || break; %s 0.05; done\n: >"%s/probes.up"\n' \
+  "$(command -v sleep)" "$T" "$(command -v sleep)" "$T" >"$T/bin/sleep"
+chmod +x "$T/bin/sleep"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\ncat >/dev/null\necho "table inet dravoip { comment \\"$2\\" }"\n' >"$T/stage/bin/nftrules"
 chmod +x "$T/stage/bin/"*
