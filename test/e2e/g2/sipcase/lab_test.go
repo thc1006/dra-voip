@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -156,5 +157,103 @@ func TestLabSpec(t *testing.T) {
 	}
 	if s.Name != "dravoip-g0b-ua-b" || !s.HostNetwork || !slices.Equal(s.CapAdd, []string{"SYS_NICE"}) {
 		t.Errorf("Name, HostNetwork, CapAdd = %q, %v, %q; want dravoip-g0b-ua-b, true, [SYS_NICE]", s.Name, s.HostNetwork, s.CapAdd)
+	}
+}
+
+// labFake plays podman and the UAs' sip.log on the UA VMs of lab.G0b().
+// It records each call as the VM and podman's verb and UA, or "bound"
+// and the UA for a read of its sip.log. The podman of VM left lists a
+// container; UA exit1 exits with 1; the wait for hang lasts until its
+// context ends; unbound never writes sip.log; the read of lost's fails.
+type labFake struct {
+	ran                              []string
+	runs                             map[string]string // a UA's podman run arguments
+	left, exit1, hang, unbound, lost string
+}
+
+func (f *labFake) exec(ctx context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+	vm := map[string]string{"dravoip@10.78.0.21": "ua-1", "dravoip@10.78.0.22": "ua-2"}[argv[len(argv)-3]]
+	w := strings.Split(strings.Trim(argv[len(argv)-1], "'"), "' '")[4:]
+	if out, ok := strings.CutSuffix(w[0], "/out/sip.log"); ok {
+		ua := path.Base(out)
+		f.ran = append(f.ran, vm+" bound "+ua)
+		switch ua {
+		case f.unbound:
+			return nil, nil, &lab.ExitError{Code: 3}
+		case f.lost:
+			return nil, nil, &lab.ExitError{Code: 255}
+		}
+		return nil, nil, nil
+	}
+	if w[0] == "ps" || w[0] == "network" {
+		f.ran = append(f.ran, vm+" "+w[0])
+		if w[0] == "ps" && vm == f.left {
+			return []byte("dravoip-g0b-ua-a\n"), nil, nil
+		}
+		return nil, nil, nil
+	}
+	ua := strings.TrimPrefix(w[len(w)-1], "dravoip-g0b-")
+	if w[0] == "run" {
+		ua = strings.TrimPrefix(w[slices.Index(w, "--name")+1], "dravoip-g0b-")
+		f.runs[ua] = strings.Join(w, " ")
+	}
+	f.ran = append(f.ran, vm+" "+w[0]+" "+ua)
+	switch {
+	case w[0] == "wait" && ua == f.hang:
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
+	case w[0] == "wait" && ua == f.exit1:
+		return []byte("1\n"), nil, nil
+	}
+	return []byte("0\n"), nil, nil
+}
+
+func TestLabRun(t *testing.T) {
+	start := []string{"ua-2 ps", "ua-2 network", "ua-1 ps", "ua-1 network",
+		"ua-2 run ua-b", "ua-1 run ua-c", "ua-2 bound ua-b", "ua-1 run ua-a", "ua-1 bound ua-c", "ua-2 run ua-d"}
+	waits := []string{"ua-2 wait ua-d", "ua-1 wait ua-a", "ua-1 wait ua-c", "ua-2 wait ua-b"}
+	end := []string{"pull", "ua-2 rm ua-b", "ua-1 rm ua-c", "ua-1 rm ua-a", "ua-2 rm ua-d"}
+	for _, tc := range []struct {
+		name string
+		f    labFake
+		want []string
+		err  string
+	}{
+		{name: "ok", want: slices.Concat(start, waits, end)},
+		{name: "caller fails", f: labFake{exit1: "ua-a"}, want: slices.Concat(start, waits, end), err: "dravoip-g0b-ua-a exited with 1"},
+		{name: "past the limit", f: labFake{hang: "ua-d"}, want: slices.Concat(start, waits[:1], []string{"ua-2 stop ua-d"}, waits[1:], end),
+			err: "dravoip-g0b-ua-d did not exit within"},
+		{name: "callee not bound", f: labFake{unbound: "ua-c"}, want: slices.Concat(start[:9], []string{"ua-1 stop ua-a", "ua-1 stop ua-c", "ua-2 stop ua-b"}, end[:4]),
+			err: "ua-c did not bind its SIP socket"},
+		{name: "read fails", f: labFake{lost: "ua-b"}, want: slices.Concat(start[:7], []string{"ua-1 stop ua-c", "ua-2 stop ua-b"}, end[:3]),
+			err: "waiting for ua-b's sip.log"},
+		{name: "leftover", f: labFake{left: "ua-1"}, want: start[:4], err: "cannot start on ua-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := fakeSSH(t, new([]string), "")
+			f := &tc.f
+			f.runs = map[string]string{}
+			dir := t.TempDir()
+			pull := pullOutputs
+			t.Cleanup(func() { pullOutputs = pull })
+			pullOutputs = func(_ context.Context, _ lab.Exec, _ lab.SSH, _ lab.Lab, d, runID string, calls ...g0a.Call) (map[string]lab.Manifest, error) {
+				f.ran = append(f.ran, "pull")
+				if d != dir || runID != "r1" || !slices.Equal(calls, labCalls) {
+					t.Errorf("pulled %s, %s, %v; want %s, r1, %v", d, runID, calls, dir, labCalls)
+				}
+				return nil, nil
+			}
+			err := labRun(t.Context(), f.exec, s, lab.G0b(), topology.G0b(), dir, "r1", labCalls, []string{"ua-a", "ua-d"}, 100*time.Millisecond)
+			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("labRun() = %v, want %q", err, tc.err)
+			}
+			// labBound reads sip.log as often as the time allows.
+			if got := slices.Compact(f.ran); !slices.Equal(got, tc.want) {
+				t.Errorf("labRun() ran\n%q\nwant\n%q", got, tc.want)
+			}
+			if a, b := f.runs["ua-a"], f.runs["ua-b"]; a != "" && !strings.HasSuffix(a, " -script /in/script.json") || strings.Contains(b, "-script") {
+				t.Errorf("ua-a ran %q and ua-b %q, want a script only for ua-a", a, b)
+			}
+		})
 	}
 }

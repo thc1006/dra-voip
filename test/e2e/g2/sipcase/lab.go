@@ -18,13 +18,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"time"
 
+	e2ekind "github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0b"
@@ -105,5 +109,117 @@ func labSpec(t topology.Topology, ua topology.UA, runID string, script bool) con
 	return s
 }
 
+// labRun runs the UAs of calls, pushed by labPush for run runID, on their
+// VMs of l: each callee, then each caller once its callee has bound its
+// SIP socket. The UAs in scripted get their script. It stops a UA that
+// has not exited within limit of the wait for it, pulls every UA's
+// outputs into dir, also after a UA failed, and removes the containers.
+// It starts nothing on a VM that has a container of a G0b run or of
+// another lab run, running or not.
+func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.Topology, dir, runID string, calls []g0a.Call, scripted []string, limit time.Duration) (err error) {
+	var callees, callers []string
+	for _, c := range calls {
+		callees, callers = append(callees, c.Callee), append(callers, c.Caller)
+	}
+	vms, err := labVMs(l, slices.Concat(callees, callers))
+	if err != nil {
+		return err
+	}
+	for _, vm := range vms {
+		left, _, err := g0b.RemoteRuntime(e, s, vm.Mgmt).Owned(ctx, "io.dravoip.tool=g0run")
+		if err == nil && len(left) > 0 {
+			err = fmt.Errorf("it has the containers %q", left)
+		}
+		if err != nil {
+			return fmt.Errorf("run %s cannot start on %s: %w", runID, vm.Name, err)
+		}
+	}
+	type labUA struct {
+		rt   *containers.Runtime
+		spec containers.Spec
+	}
+	var started []labUA
+	defer func() {
+		for _, u := range started {
+			err = errors.Join(err, u.rt.Remove(context.WithoutCancel(ctx), u.spec.Name))
+		}
+	}()
+	start := func(name string) error {
+		ua, err := t.UA(name)
+		if err != nil {
+			return err
+		}
+		vm, err := l.HostOf(name)
+		if err != nil {
+			return err
+		}
+		u := labUA{g0b.RemoteRuntime(e, s, vm.Mgmt), labSpec(t, ua, runID, slices.Contains(scripted, name))}
+		// Recorded first: a start that fails may leave the container.
+		started = append(started, u)
+		return u.rt.Start(ctx, u.spec)
+	}
+	err = func() error {
+		for _, ua := range callees {
+			if err := start(ua); err != nil {
+				return err
+			}
+		}
+		for _, c := range calls {
+			if err := labBound(ctx, e, s, l, runID, c.Callee, limit); err != nil {
+				return err
+			}
+			if err := start(c.Caller); err != nil {
+				return err
+			}
+		}
+		return nil
+	}()
+	errs := []error{err}
+	// Callers first: a callee takes its caller's BYE.
+	for _, u := range slices.Backward(started) {
+		if err != nil {
+			errs = append(errs, u.rt.Stop(context.WithoutCancel(ctx), u.spec.Name, stopWait))
+			continue
+		}
+		wctx, cancel := context.WithTimeout(ctx, limit)
+		code, werr := u.rt.Wait(wctx, u.spec.Name)
+		cancel()
+		switch {
+		case werr != nil:
+			errs = append(errs, fmt.Errorf("%s did not exit within %v: %w", u.spec.Name, limit, werr),
+				u.rt.Stop(context.WithoutCancel(ctx), u.spec.Name, stopWait))
+		case code != 0:
+			errs = append(errs, fmt.Errorf("%s exited with %d", u.spec.Name, code))
+		}
+	}
+	_, perr := pullOutputs(context.WithoutCancel(ctx), e, s, l, dir, runID, calls...)
+	return errors.Join(append(errs, perr)...)
+}
+
+// labBound waits up to limit for ua of run runID to bind its SIP socket,
+// which sipua shows by creating sip.log.
+func labBound(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, runID, ua string, limit time.Duration) error {
+	vm, err := l.HostOf(ua)
+	if err != nil {
+		return err
+	}
+	log := path.Join(g0b.RunsDir, runID, ua, "out/sip.log")
+	var serr error
+	_, ok := e2ekind.WaitFor(limit, func() bool {
+		_, serr = fs.Stat(s.FS(ctx, e, vm.Mgmt), log[1:])
+		return !errors.Is(serr, fs.ErrNotExist)
+	})
+	switch {
+	case !ok:
+		return fmt.Errorf("%s did not bind its SIP socket within %v: no %s on %s", ua, limit, log, vm.Name)
+	case serr != nil:
+		return fmt.Errorf("waiting for %s's sip.log: %w", ua, serr)
+	}
+	return nil
+}
+
 // pushUAs is labPush's push; tests replace it.
 var pushUAs = g0b.PushUAInputs
+
+// pullOutputs is labRun's pull; tests replace it.
+var pullOutputs = g0b.PullOutputs
