@@ -32,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -76,7 +77,20 @@ func late() Late {
 }
 
 func m10(l Late) []g1.Observation {
-	return []g1.Observation{Precondition(l.Hits, "gate/request-read pause"), M10Held(l), M10Refused(l), M10Barrier(l)}
+	return []g1.Observation{Precondition(l.Hits, "gate/request-read pause"), M10Held(l), Refused("m10-refused", l), Barrier("m10-barrier", l, l.A)}
+}
+
+// Barrier needs each call it is given deleted before the seal, and both
+// rows take the kind they are given.
+func TestBarrierCalls(t *testing.T) {
+	l := late()
+	o := Barrier("m05-barrier", l, "a1", "c9")
+	if want := "acceptance-limit/m05-barrier: the journal is sealed before c9's accepted delete"; o.Result != "fail" || !slices.Contains(o.Reasons, runjson.Reason(want)) {
+		t.Errorf("Barrier of a1 and c9, which was never deleted = %+v, want it failed with %q", o, want)
+	}
+	if o := Refused("m05-c3-refused", l); o.Kind != "m05-c3-refused" {
+		t.Errorf("Refused's kind = %q, want m05-c3-refused", o.Kind)
+	}
 }
 
 func TestM10(t *testing.T) {

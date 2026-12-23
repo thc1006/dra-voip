@@ -102,10 +102,11 @@ func M10Held(l Late) g1.Observation {
 	return g1.NewObservation("m10-held", nil, voids)
 }
 
-// M10Refused judges m10-refused: the gate refused X, as a new call after
-// the cutoff, and for that reason only, and X never reached RTPengine or
-// the journal. Without a whole gate.pcap, m10-held voids the run.
-func M10Refused(l Late) g1.Observation {
+// Refused judges kind, m10-refused in M10: the gate refused X, as a new
+// call after the cutoff, and for that reason only, and X never reached
+// RTPengine or the journal. Without a whole gate.pcap, m10-held voids
+// the run.
+func Refused(kind string, l Late) g1.Observation {
 	var fails []string
 	if l.GateErr == nil {
 		_, cookie, _ := firstOffer(l.Gate, l.X)
@@ -137,17 +138,19 @@ func M10Refused(l Late) g1.Observation {
 	if slices.ContainsFunc(l.Journal, func(r journal.Record) bool { return r.CallID == l.X }) {
 		fails = append(fails, "the journal has a record of "+l.X)
 	}
-	return g1.NewObservation("m10-refused", fails, nil)
+	return g1.NewObservation(kind, fails, nil)
 }
 
-// M10Barrier judges m10-barrier: the journal is sealed only after A's
-// accepted delete, and the drain ends only after X's refusal. Without a
-// whole gate.pcap, m10-held voids the run.
-func M10Barrier(l Late) g1.Observation {
+// Barrier judges kind, m10-barrier in M10: the journal is sealed only
+// after the accepted delete of each of calls, and the drain ends only
+// after X's refusal. Without a whole gate.pcap, m10-held voids the run.
+func Barrier(kind string, l Late, calls ...string) g1.Observation {
 	var fails []string
 	if l.GateErr == nil {
-		if sealedEarly(l.Gate, l.Journal, l.A) {
-			fails = append(fails, "the journal is sealed before "+l.A+"'s accepted delete")
+		for _, call := range calls {
+			if sealedEarly(l.Gate, l.Journal, call) {
+				fails = append(fails, "the journal is sealed before "+call+"'s accepted delete")
+			}
 		}
 		_, cookie, _ := firstOffer(l.Gate, l.X)
 		for _, u := range l.Gate {
@@ -157,7 +160,7 @@ func M10Barrier(l Late) g1.Observation {
 			}
 		}
 	}
-	return g1.NewObservation("m10-barrier", fails, nil)
+	return g1.NewObservation(kind, fails, nil)
 }
 
 // sealedEarly reports whether journal j has a seal but not before it the
@@ -224,5 +227,5 @@ func M10(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{Precondition(l.Hits, fault.GateRequestRead+" pause"), M10Held(l), M10Refused(l), M10Barrier(l)}, obs...), nil
+	return append([]g1.Observation{Precondition(l.Hits, fault.GateRequestRead+" pause"), M10Held(l), Refused("m10-refused", l), Barrier("m10-barrier", l, l.A)}, obs...), nil
 }
