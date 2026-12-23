@@ -205,15 +205,14 @@ func TestNG13Lost(t *testing.T) {
 	scripted(&r, t0, 31)
 	bridged(&r, c.Legs)
 	r.Epochs = []v1alpha1.RelayEpoch{{}}
-	// ua-a's re-INVITEs and their 488s, after the call's NG requests.
-	end := slices.MaxFunc(r.Bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) }).At
-	for i, start := range []string{"INVITE sip:ua-b@10.77.0.10 SIP/2.0", "SIP/2.0 488 Codec Change", "INVITE sip:ua-b@10.77.0.10 SIP/2.0", "SIP/2.0 488 Outside Profile"} {
+	// ua-a's re-INVITEs and their 488s, as its sip.log has them.
+	for _, l := range []SIPLine{r.A.SIP[5], r.A.SIP[6], r.A.SIP[8], r.A.SIP[9]} {
 		src, dst := uaASIP, kamSIP
-		if i%2 == 1 {
+		if !l.Sent {
 			src, dst = kamSIP, uaASIP
 		}
-		m := sipua.Msg{Start: start, Hdrs: [][2]string{{"call-id", c.ID}, {"cseq", fmt.Sprint(2+i/2, " INVITE")}}}
-		r.Bridge = append(r.Bridge, capture.UDP{At: end.Add(time.Duration(i+1) * time.Millisecond), Src: src, Dst: dst, Payload: m.Bytes()})
+		m := sipua.Msg{Start: l.Start, Hdrs: [][2]string{{"call-id", c.ID}, {"cseq", fmt.Sprint(l.CSeq, " ", l.Method)}}}
+		r.Bridge = append(r.Bridge, capture.UDP{At: l.At, Src: src, Dst: dst, Payload: m.Bytes()})
 	}
 	r.BridgeStats.Frames += 4
 	r.BridgeStderr = tcpdumpStderr(r.BridgeStats.Frames, r.BridgeStats.Frames, 0)
