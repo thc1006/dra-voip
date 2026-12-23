@@ -105,7 +105,13 @@ ssh)
   case $cmd in
   # Worker-a runs two node containers.
   *"crictl ps -q"*) [[ -n ${FAKE_NO_NODE:-} && ${*: -3:1} == *.12 ]] || printf 'c1\nc2\n' ;;
-  *"images import"*) sed 's/^[A-Z]*=//; s/$/ sha256:0123/' "$T/stage/images.env"; echo "localhost/dra-voip/rtpengine:mr26.0.1.33 sha256:0123" ;;
+  # cp's digests differ, so the install shows which list each comes from.
+  *"images import"*)
+    d=0123
+    [[ ${*: -3:1} != *.10 ]] || d=c0c0
+    sed "s/^[A-Z]*=//; s/\$/ sha256:$d/" "$T/stage/images.env"
+    echo "localhost/dra-voip/rtpengine:mr26.0.1.33 sha256:$d"
+    ;;
   *"list table inet dravoip"*) echo "table inet dravoip {}" ;;
   */ng.journal) j=${cmd#*journal/} && echo "journal of ${j%%/*} on ${*: -3:1}" ;;
   # With FAKE_STATE_FAIL worker-a's copy fails and worker-b's state.db
@@ -235,8 +241,10 @@ jq -e --arg cfg "$(printf cfg | sha256sum | cut -d' ' -f1)" \
 d=localhost/dra-voip
 want="install dra-voip $T/stage/chart --kubeconfig $T/state/builds/b1/kubeconfig --namespace dra-voip-system --create-namespace"
 want+=" --wait --timeout 5m --set witness.source=kamailio --set relay.protocol=2 --set managedNamespaces={voip-ns1,voip-ns2}"
-want+=" --set images.node=$d/dra-voip-node@sha256:0123 --set images.controller=$d/voip-controller@sha256:0123"
-want+=" --set images.executor=$d/voip-kamailio-executor@sha256:0123 --set images.postgres=$d/postgres@sha256:0123"
+want+=" --set images.node=$d/dra-voip-node@sha256:0123 --set images.controller=$d/voip-controller@sha256:c0c0"
+want+=" --set-json controller.nodeSelector={\"node-role.kubernetes.io/control-plane\": \"\"}"
+want+=" --set-json controller.tolerations=[{\"key\": \"node-role.kubernetes.io/control-plane\", \"operator\": \"Exists\", \"effect\": \"NoSchedule\"}]"
+want+=" --set images.executor=$d/voip-kamailio-executor@sha256:c0c0 --set images.postgres=$d/postgres@sha256:c0c0"
 want+=" --set relay.image=$d/voip-relay@sha256:0123 --set relay.rtpengineImage=$d/rtpengine@sha256:0123"
 want+=" --set kamailio.listen=10.77.0.10:5060 --set-file kamailio.uaList=$T/ok/ua.list"
 [[ $(cat "$T/helm.args") == "$want" ]] || fail "helm: $(cat "$T/helm.args")"

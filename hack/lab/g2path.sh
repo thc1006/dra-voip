@@ -23,9 +23,9 @@
 # It reverts the lab to its base snapshot, takes the lab lock, sets
 # ~/dra-voip-remote/QUIET and waits for the remote gate's jobs to end. It
 # loads STAGE's images on cp and both workers and installs the chart with
-# witness.source kamailio, relays of protocol 2 and Kamailio on cp at
-# 10.77.0.10:5060. The blocks and sets come from a seed, DEMO_SEED or the
-# current time, on the workers' lab-media addresses. relay-1 runs on
+# witness.source kamailio, relays of protocol 2, voip-controller on cp and
+# Kamailio on cp at 10.77.0.10:5060. The blocks and sets come from a seed,
+# DEMO_SEED or the current time, on the workers' lab-media addresses. relay-1 runs on
 # worker-a and relay-2 on worker-b; ua-a on ua-1 calls ua-b on ua-2 for
 # 20 s, then a RelayDrain drains the relay that carried the call; after
 # M20's stop-relay, which ends the relay in the call, OUT keeps its Pod

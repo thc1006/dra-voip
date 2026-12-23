@@ -21,9 +21,9 @@
 #   d11.sh starting|prepared|register-early|serving|boot-quiet|boot-inbound|boot-table-late STAGE OUT
 #
 # It reverts the lab to its base snapshot with labctl, takes the lab lock,
-# installs dra-voip on the cluster from STAGE and D11-G1's observer on
-# worker-a, sets up the variant, resets worker-a with virsh and collects
-# the records of the new boot. STAGE holds chart/, images/*.oci.tar,
+# installs dra-voip on the cluster from STAGE, with voip-controller on cp,
+# and D11-G1's observer on worker-a, sets up the variant, resets worker-a
+# with virsh and collects the records of the new boot. STAGE holds chart/, images/*.oci.tar,
 # images.env (NODE, NODE_FAULTS, CONTROLLER, RELAY: each image's name),
 # and bin/ with manifests, nftrules (hack/kind/nftrules), observer,
 # dra-voip-observer.service and prepare (with -unprepare). OUT/lab has the lab host's state before and
@@ -76,6 +76,7 @@ install() {
   # shellcheck source=/dev/null
   . "$stage/images.env"
   cp "$stage/images.env" "$out/"
+  images "$cp" >"$out/images-cp.txt"
   images "$a" >"$out/images-worker-a.txt"
   images "$b" >"$out/images-worker-b.txt"
   # Each image's ID, for those the stage has no record of.
@@ -90,7 +91,7 @@ install() {
   helm install dra-voip "$stage/chart" --kubeconfig "$kc" --namespace dra-voip-system --create-namespace --wait --timeout 5m \
     --set witness.source=none --set 'managedNamespaces={voip-ns1}' \
     --set "images.node=$(digest "$node" "$out/images-worker-a.txt")" \
-    --set "images.controller=$(digest "$CONTROLLER" "$out/images-worker-a.txt")" \
+    --set "images.controller=$(digest "$CONTROLLER" "$out/images-cp.txt")" "${on_cp[@]}" \
     --set "relay.image=$(digest "$RELAY" "$out/images-worker-a.txt")" \
     --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.33 "$out/images-worker-a.txt")" \
     --set relay.protocol=1 --set relay.startDeadlineSeconds=0 >"$out/helm.txt"

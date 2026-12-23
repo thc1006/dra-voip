@@ -114,9 +114,10 @@ echo '{"commit": "c"}' >"$T/s2/builds/b1/build.json"
 cp "$T/state/bin/current/labctl" "$T/s2/bin/current/"
 printf 'NODE=n\nNODE_FAULTS=f\nCONTROLLER=c\nRELAY=r\nEXECUTOR=e\nPOSTGRES=p\n' >"$T/stage2/images.env"
 echo c >"$T/stage2/commit"
-for f in scp helm sudo lsmod tc "$T/stage2/bin/manifests" "$T/stage2/bin/nftrules" "$T/stage2/bin/path"; do printf '#!/bin/sh\n' >"$F/${f##*/}"; done
+for f in scp sudo lsmod tc "$T/stage2/bin/manifests" "$T/stage2/bin/nftrules" "$T/stage2/bin/path"; do printf '#!/bin/sh\n' >"$F/${f##*/}"; done
 mv "$F/manifests" "$F/nftrules" "$F/path" "$T/stage2/bin/"
 printf '#!/bin/sh\necho "manifests $*" >>"%s"\n' "$T/calls" >"$T/stage2/bin/manifests"
+printf '#!/bin/sh\necho "$*" >>"%s"\n' "$T/helm.args" >"$F/helm"
 # shellcheck source=hack/lab/fakeprobes.sh
 source "$root/hack/lab/fakeprobes.sh"
 fake_probes "$F/sleep" "$T/stage2/bin/probe" "$T/probe.args"
@@ -147,6 +148,8 @@ cat >"$F/ssh" <<SH
 #!/bin/bash
 echo "ssh \$*" >>"$T/calls"
 case \$* in
+*dravoip@10.78.0.10*"images import"*) echo "c sha256:c0c0" ;;
+*"images import"*) echo "c sha256:0123" ;;
 *boot_id) if [[ -e $T/reset ]]; then echo b2; else echo b1; fi ;;
 *state.db) echo db ;;
 *"nft list counter"*)
@@ -220,6 +223,13 @@ for f in starting/before/state starting/after/state-relay-r starting/after/state
   boot-quiet/cooling/state boot-quiet/after/state-boot; do
   [[ $(cat "$T/$f.db" 2>/dev/null) == db ]] || { echo "FAIL: no $f.db" >&2; fails=$((fails + 1)); }
 done
+# Both installs run voip-controller on cp, from the image cp imported.
+want='--set images.controller=c@sha256:c0c0 --set-json controller.nodeSelector={"node-role.kubernetes.io/control-plane": ""}'
+want+=' --set-json controller.tolerations=[{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}]'
+if [[ $(grep -c -F -- "$want" "$T/helm.args") != 2 ]]; then
+  echo "FAIL: voip-controller not on cp: $(cat "$T/helm.args")" >&2
+  fails=$((fails + 1))
+fi
 if grep 'state.db' "$T/calls" | grep -v -q 'dravoip@10.78.0.11 '; then
   echo "FAIL: a state.db read not on worker-a: $(grep 'state.db' "$T/calls" | grep -v 'dravoip@10.78.0.11 ')" >&2
   fails=$((fails + 1))
