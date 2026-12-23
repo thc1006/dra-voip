@@ -321,6 +321,10 @@ want="htable.sets fork s:sip:ua-b@10.77.0.22 s:sip:ua-d@10.77.0.24
 htable.get fork s:sip:ua-b@10.77.0.22
 g0run"
 [[ $(cat "$T/fork.args") == "$want" ]] || fail "X01: fork entry and call $(cat "$T/fork.args")"
+[[ $(cat "$T/judge.args") == "judge -callee ua-d $T/x01" ]] || fail "X01: path $(cat "$T/judge.args")"
+jq -e '.judge == "path judge -callee ua-d"' "$T/x01/run.json" >/dev/null || fail "X01: run.json $(cat "$T/x01/run.json")"
+DEMO_SEED=20 G0RUN_VARIANT='-case X01 -variant first -purpose check' g2path "$T/stage" "$T/x01-first"
+[[ $(cat "$T/judge.args") == "judge $T/x01-first" ]] || fail "X01 first: exit $rc, path $(cat "$T/judge.args")"
 : >"$T/fork.args"
 for f in refused lost; do
   DEMO_SEED=19 FAKE_FORK=$f G0RUN_VARIANT='-case X01 -variant first -purpose check' g2path "$T/stage" "$T/x01-$f"
