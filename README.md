@@ -162,6 +162,10 @@ that keeps port numbers; setting up the NAT is outside the project.
 [dra-voip-plan](cmd/dra-voip-plan) refuses IPv6 addresses, and dra-voip-node
 skips a block whose `localIP` is on none of the node's interfaces.
 
+Kamailio answers 400 to a request whose From or To tag is not an RFC 3261
+token, or whose Call-ID holds white space, "=" or a NUL byte. A 2xx to an
+INVITE that breaks the same rule gets 500.
+
 By default, Kamailio answers 488 to a call whose offer is outside the v0.1
 profile. The offer must have one IPv4 audio stream over RTP/AVP with PCMU,
 PCMA or both, optionally followed by one telephone-event/8000 format for
