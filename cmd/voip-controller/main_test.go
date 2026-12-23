@@ -22,8 +22,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -35,6 +37,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,6 +47,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/thc1006/dra-voip/internal/controller"
+	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -124,7 +128,7 @@ func connect(t *testing.T, cl *clients) *fake.Clientset {
 			Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}})
 	old := newClient
 	t.Cleanup(func() { newClient = old })
-	newClient = func(string) (*clients, error) {
+	newClient = func(string, *slog.Logger) (*clients, error) {
 		if cl == nil {
 			t.Error("connected to the cluster")
 			return nil, errors.New("no client")
@@ -319,6 +323,38 @@ func TestMainNeedsOwnPod(t *testing.T) {
 	var stderr bytes.Buffer
 	if rc := run([]string{"--witness-source=none", "--kubeconfig", cfg}, &stderr); rc != 1 || !strings.Contains(stderr.String(), "POD_NAMESPACE and POD_NAME") {
 		t.Errorf("exit %d, stderr %q", rc, stderr.String())
+	}
+}
+
+func TestNewClientWatchesClock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Date", time.Now().Add(-10*time.Second).UTC().Format(http.TimeFormat))
+		http.NotFound(w, nil)
+	}))
+	defer srv.Close()
+	cfg := filepath.Join(t.TempDir(), "kubeconfig")
+	kc := "apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: '" + srv.URL + "'}}]\n" +
+		"contexts: [{name: c, context: {cluster: c, user: u}}]\ncurrent-context: c\nusers: [{name: u, user: {}}]\n"
+	if err := os.WriteFile(cfg, []byte(kc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POD_NAME", "voip-controller-0")
+	t.Setenv("POD_NAMESPACE", "dra-voip-system")
+	var log bytes.Buffer
+	cl, err := newClient(cfg, slog.New(slog.NewTextHandler(&log, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = cl.kc.CoreV1().Namespaces().Get(t.Context(), "dra-voip-system", metav1.GetOptions{})
+	if got := testutil.ToFloat64(metrics.ControllerClockOffsetSeconds); got < 9 || got > 11 {
+		t.Errorf("clock offset %v s, want about 10", got)
+	}
+	const name = "dra_voip_controller_clock_offset_seconds"
+	if n, err := testutil.GatherAndCount(metrics.NewRegistry(metrics.Controller()...), name); n != 1 || err != nil {
+		t.Errorf("%s served %d times, %v; want once", name, n, err)
+	}
+	if !strings.Contains(log.String(), "level=WARN") {
+		t.Errorf("no warning in %q", log.String())
 	}
 }
 

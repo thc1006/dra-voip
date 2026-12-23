@@ -43,6 +43,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/controller"
 	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/internal/metrics"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -64,11 +65,14 @@ type clients struct {
 }
 
 // newClient connects to the cluster; a seam for tests.
-var newClient = func(kubeconfig string) (*clients, error) {
+var newClient = func(kubeconfig string, log *slog.Logger) (*clients, error) {
 	cfg, err := kube.RESTConfig(kubeconfig)
 	if err != nil {
 		return nil, err
 	}
+	// The clock that writes the witnesses of source none.
+	clock := &kube.Clock{Margin: reconcile.ClockMargin, Set: metrics.ControllerClockOffsetSeconds.Set, Log: log}
+	clock.Watch(cfg)
 	// dra-voip-node's limits: at 5 QPS a relay's Create waits behind
 	// the ledger writes of other relays.
 	cfg.QPS, cfg.Burst = 50, 100
@@ -187,7 +191,8 @@ func run(args []string, stderr io.Writer) int {
 		warn(fmt.Errorf("--relay-max-starts %d: 1 to 64", *maxStarts))
 		return 2
 	}
-	cl, err := newClient(*kubeconfig)
+	log := slog.New(slog.NewTextHandler(stderr, nil))
+	cl, err := newClient(*kubeconfig, log)
 	if err != nil {
 		warn(err)
 		return 1
@@ -234,7 +239,6 @@ func run(args []string, stderr io.Writer) int {
 			return 1
 		}
 	}
-	log := slog.New(slog.NewTextHandler(stderr, nil))
 	if managed != nil {
 		relays := controller.NewRelays(cl.kc, cl.relays, relay, cl.c.Warn, log)
 		relays.StartDeadline, relays.MaxStarts = *startDeadline, *maxStarts
