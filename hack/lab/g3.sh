@@ -17,7 +17,7 @@
 # g3.sh runs the lab steps of a G3 run for test/e2e/g3/cmd/run -env=lab, on
 # the lab host, with the lab lock held by the caller:
 #
-#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N]] [hold-relay] [faults] [relay-faults] [blocks=N]
+#   g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N]] [hold-relay] [faults] [relay-faults] [blocks=N]
 #   g3.sh record STAGE OUT
 #   g3.sh preflight STAGE
 #
@@ -33,7 +33,8 @@
 # stops at once when images.env has none. With g2 it installs the G2 path
 # as g2path.sh does, from g2stage.sh's stage, with seed N's blocks and
 # sets, and with relays also g2path.sh's relay-1 and relay-2; blocks-on=worker-a puts
-# the blocks on worker-a only, and media-ports=N gives each N media ports.
+# the blocks on worker-a only, media-ports=N gives each N media ports, and
+# hash-table-tout=N sets the chart's kamailio.hashTableTout to N s.
 # install keeps its words in OUT/install.txt.
 # record writes what the run ran on to OUT/record: the
 # cluster, the Pods, and each worker's containerd CDI module and
@@ -49,7 +50,7 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
+  echo "usage: g3.sh install STAGE OUT [g2 seed=N [relays | blocks-on=worker-a] [media-ports=N] [hash-table-tout=N]] [hold-relay] [faults] [relay-faults] [blocks=N]" \
     "| g3.sh record STAGE OUT | g3.sh preflight STAGE" >&2
   exit 2
 }
@@ -63,6 +64,7 @@ install)
     seed=*) seed=${opt#seed=} ;;
     blocks-on=worker-a) blocks_on=worker-a ;;
     media-ports=*) media_ports=${opt#media-ports=} ;;
+    hash-table-tout=[1-9]*) hash_table_tout=${opt#hash-table-tout=} ;;
     *) usage ;;
     esac
   done
@@ -73,7 +75,8 @@ install)
     m=${media_ports:-4}
     [[ $m =~ ^[1-9][0-9]*$ ]] || usage
     ((m % 4 == 0 && m <= 512)) || usage
-  elif [[ -n ${seed:-}${blocks_on:-}${media_ports:-} || " $* " == *" relays "* ]]; then
+    [[ ${hash_table_tout:-1} =~ ^[1-9][0-9]*$ ]] || usage
+  elif [[ -n ${seed:-}${blocks_on:-}${media_ports:-}${hash_table_tout:-} || " $* " == *" relays "* ]]; then
     usage
   fi
   ;;
@@ -107,7 +110,7 @@ install() {
   if [[ " $* " == *" g2 "* ]]; then
     g2_images
     g2_manifests
-    g2_chart "$node" ${hold:+--set relay.startDeadlineSeconds=0}
+    g2_chart "$node" ${hold:+--set relay.startDeadlineSeconds=0} ${hash_table_tout:+--set kamailio.hashTableTout=$hash_table_tout}
     g2_kamailio
     g2_blocks
     [[ " $* " != *" relays "* ]] || g2_relays
