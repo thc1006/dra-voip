@@ -655,7 +655,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.media == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_CONTAINER || 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    # Above the kamailiocfg step's 12m, so that its own timeout names a hung test.
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -702,11 +703,11 @@ jobs:
             exit 1
           fi
           hack/pull-image.sh podman "$image"
-      # The step takes up to 363 s on the hosted 4 CPU runner, the slowest
-      # host that runs it. The tests take up to 273 s of that, and only they
-      # count toward -timeout: 8m is 1.8 times 273 s, and a hung test fails
-      # with its name. On a rotational disk podman alone took over 8m.
-      - run: go test -tags g0a -timeout 8m ./test/media/kamailiocfg/
+      # The timeout is a hang guard, not a speed check: a hung test fails
+      # with its name. The step takes up to 363 s on the hosted 4 CPU runner,
+      # of which only the tests' 273 s count toward -timeout; on a 6 CPU host
+      # with a rotational disk the tests took 435 s.
+      - run: go test -tags g0a -timeout 12m ./test/media/kamailiocfg/
       # TestMarkerDistinctAll compares every pair of 7280 markers. Under the
       # -race of make test that takes minutes, so it sits behind the
       # markerfull tag; without -race it takes about 20 s.
