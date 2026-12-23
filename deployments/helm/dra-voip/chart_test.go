@@ -151,7 +151,7 @@ func TestInstallGuards(t *testing.T) {
 		want string
 	}{
 		{[]string{"--namespace", "default"}, "install dra-voip into namespace dra-voip-system, not default"},
-		{[]string{"--kube-version", "v1.37.4"}, "chart requires kubeVersion"},
+		{[]string{"--kube-version", "v1.36.8"}, "chart requires kubeVersion"},
 		{[]string{"--set", "images.node=localhost/dra-voip/dra-voip-node:dev"}, `images.node must be NAME@sha256:<64 hex>, not "localhost/dra-voip/dra-voip-node:dev"`},
 		{[]string{"--set", "witness.source=Kamailio"}, `witness.source must be kamailio or none, not "Kamailio"`},
 		{[]string{"--set", "kamailio.namespace=Kamailio"}, `kamailio.namespace: "Kamailio" is not a namespace name`},
@@ -177,8 +177,11 @@ func TestInstallGuards(t *testing.T) {
 			t.Errorf("render %q: %v, want %q", c.args, err, c.want)
 		}
 	}
-	if b, _ := os.ReadFile("Chart.yaml"); !bytes.Contains(b, []byte(`kubeVersion: ">= 1.38.0-0"`)) {
-		t.Errorf(`Chart.yaml needs kubeVersion ">= 1.38.0-0": on a cluster Helm checks the full version, as v1.38.0-gke.100`)
+	if _, err := render(t, "--kube-version", "v1.37.0"); err != nil {
+		t.Errorf("render for Kubernetes v1.37.0: %v", err)
+	}
+	if b, _ := os.ReadFile("Chart.yaml"); !bytes.Contains(b, []byte(`kubeVersion: ">= 1.37.0-0"`)) {
+		t.Errorf(`Chart.yaml needs kubeVersion ">= 1.37.0-0": on a cluster Helm checks the full version, as v1.37.0-gke.100`)
 	}
 }
 
