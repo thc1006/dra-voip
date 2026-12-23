@@ -46,28 +46,37 @@ import (
 // udpPCAP is a pcap of one datagram from src to 10.77.0.11, or of none.
 func udpPCAP(t *testing.T, src string) []byte {
 	t.Helper()
+	if src == "" {
+		return pcapOf(t, nil)
+	}
+	from := netip.AddrPortFrom(netip.AddrFrom4([4]byte(topologyIP(t, src))), 4000)
+	return pcapOf(t, []capture.UDP{{At: time.Date(2026, 12, 10, 8, 0, 3, 0, time.UTC), Src: from,
+		Dst: netip.MustParseAddrPort("10.77.0.11:20000"), Payload: []byte("rtp")}})
+}
+
+// pcapOf is an Ethernet pcap of udps.
+func pcapOf(t *testing.T, udps []capture.UDP) []byte {
+	t.Helper()
 	var b bytes.Buffer
 	w := pcapgo.NewWriter(&b)
 	if err := w.WriteFileHeader(65535, layers.LinkTypeEthernet); err != nil {
 		t.Fatal(err)
 	}
-	if src == "" {
-		return b.Bytes()
-	}
-	ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: []byte{10, 77, 0, 0}, DstIP: []byte{10, 77, 0, 11}}
-	copy(ip.SrcIP, topologyIP(t, src))
-	udp := &layers.UDP{SrcPort: 4000, DstPort: 20000}
-	if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
-		t.Fatal(err)
-	}
-	buf := gopacket.NewSerializeBuffer()
-	eth := &layers.Ethernet{SrcMAC: make([]byte, 6), DstMAC: make([]byte, 6), EthernetType: layers.EthernetTypeIPv4}
-	if err := gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, eth, ip, udp, gopacket.Payload("rtp")); err != nil {
-		t.Fatal(err)
-	}
-	ci := gopacket.CaptureInfo{Timestamp: time.Date(2026, 12, 10, 8, 0, 3, 0, time.UTC), CaptureLength: len(buf.Bytes()), Length: len(buf.Bytes())}
-	if err := w.WritePacket(ci, buf.Bytes()); err != nil {
-		t.Fatal(err)
+	for _, u := range udps {
+		ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: u.Src.Addr().AsSlice(), DstIP: u.Dst.Addr().AsSlice()}
+		udp := &layers.UDP{SrcPort: layers.UDPPort(u.Src.Port()), DstPort: layers.UDPPort(u.Dst.Port())}
+		if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+			t.Fatal(err)
+		}
+		buf := gopacket.NewSerializeBuffer()
+		eth := &layers.Ethernet{SrcMAC: make([]byte, 6), DstMAC: make([]byte, 6), EthernetType: layers.EthernetTypeIPv4}
+		if err := gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, eth, ip, udp, gopacket.Payload(u.Payload)); err != nil {
+			t.Fatal(err)
+		}
+		ci := gopacket.CaptureInfo{Timestamp: u.At, CaptureLength: len(buf.Bytes()), Length: len(buf.Bytes())}
+		if err := w.WritePacket(ci, buf.Bytes()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return b.Bytes()
 }
