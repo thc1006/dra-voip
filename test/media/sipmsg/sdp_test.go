@@ -18,6 +18,7 @@ package sipmsg
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -223,4 +224,22 @@ func TestSDPMalformedAttrs(t *testing.T) {
 	if _, err := ParseSDP(sdp("v=0", "t=0 0", "m=audio 20000 RTP/AVP 0")); err == nil {
 		t.Error("audio without any c= line: want error")
 	}
+}
+
+// FuzzParseSDP checks that an audio stream ParseSDP accepts has an IPv4
+// connection address and one of the four directions.
+func FuzzParseSDP(f *testing.F) {
+	f.Add([]byte(sdpBody))
+	f.Add(sdp("v=0", "o=- 1 2 IN IP4 10.77.10.11", "c=IN IP4 10.77.10.11", "t=0 0", "a=recvonly",
+		"m=video 30000 RTP/AVP 96", "m=audio 20000/2 RTP/AVP 0 8 101", "c=IN IP4 224.2.1.1/127",
+		"a=rtcp:20001 IN IP4 10.77.10.11", "a=sendonly"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		s, err := ParseSDP(b)
+		if err != nil || s.Audio == nil {
+			return
+		}
+		if !s.ConnAddr.Is4() || !slices.Contains(directions, s.Audio.Dir) {
+			t.Errorf("%q: parsed as %+v, audio %+v", b, s, *s.Audio)
+		}
+	})
 }

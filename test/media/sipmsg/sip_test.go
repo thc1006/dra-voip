@@ -400,3 +400,21 @@ func TestCSeqRange(t *testing.T) {
 		}
 	}
 }
+
+// FuzzParse checks that a message Parse accepts has a Call-ID, a CSeq
+// number below 2**31 and a body taken from the datagram.
+func FuzzParse(f *testing.F) {
+	f.Add(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", inviteHeaders(len(sdpBody)), sdpBody))
+	f.Add(msg("SIP/2.0 180 Ringing", []string{"v: SIP/2.0/UDP 10.77.10.11;branch=z9hG4bK1",
+		"f: <sip:ua-a@10.77.10.21>;tag=abc", "t: <sip:ua-b@10.77.10.11>;tag=xyz", "i: call-1", "CSeq: 1\tINVITE", "l: 0"}, ""))
+	f.Add([]byte("\r\n"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		m, err := Parse(b)
+		if err != nil {
+			return
+		}
+		if m.CallID == "" || m.CSeqNum >= 1<<31 || !bytes.Contains(b, m.Body) {
+			t.Errorf("%q: parsed as %+v", b, m)
+		}
+	})
+}
