@@ -1,0 +1,115 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sip
+
+import (
+	"slices"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// UA is what a scripted UA wrote of a call: its sip.log, rtp-out.tsv,
+// rtp-in.tsv and recv.wav, and the play file it sent.
+type UA struct {
+	Name    string
+	SIP     []SIPLine
+	Out, In []Packet
+	WAV     []int16
+	Play    playfile.Spec
+}
+
+// Run is the evidence of a call that scripted UA A places to B.
+type Run struct {
+	Topology topology.Topology
+	A, B     UA
+	// Bridge is what the bridge capture saw.
+	Bridge []capture.UDP
+	// Journals are the relays' journals by relay name.
+	Journals map[string][]journal.Record
+	// Params and Batch are the approved oracle's. Clock is how far the
+	// UAs' clocks may be apart.
+	Params oracle.Params
+	Batch  oracle.Batch
+	Clock  time.Duration
+}
+
+// call is what the bridge capture shows of a run's call.
+type call struct {
+	ID       string
+	Relay    topology.Relay
+	Keys     map[string]string // of its first offer to Relay
+	Legs     judge.Legs
+	Captured []judge.Judgment
+}
+
+// open finds r's call, planned to last length, in the bridge capture.
+func (r Run) open(length time.Duration) (call, error) {
+	relay, keys, err := g0a.ChosenRelay(r.Bridge, r.Topology, g0a.Call{Caller: r.A.Name, Callee: r.B.Name, Duration: length})
+	if err != nil {
+		return call{}, err
+	}
+	c := call{ID: keys["call-id"], Relay: relay, Keys: keys}
+	d := judge.Direction{CallID: c.ID, From: r.A.Name, To: r.B.Name}
+	c.Captured, c.Legs, err = CaptureJudges(r.Bridge, "bridge", r.Topology, d, length, relay)
+	return c, err
+}
+
+// media returns why the UAs of r did not hear each other from from to
+// to, by the capture judgments of c and, in each direction, the arrival
+// gap, the transit, the payloads and the grid; and why one is void.
+func (r Run) media(c call, from, to time.Time) (fails, voids []string) {
+	for _, j := range c.Captured {
+		switch j.Result {
+		case judge.Fail:
+			fails = append(fails, j.Reasons...)
+		case judge.Void:
+			voids = append(voids, j.Reasons...)
+		}
+	}
+	for _, d := range [][2]UA{{r.A, r.B}, {r.B, r.A}} {
+		s, h := d[0], d[1]
+		key := judge.DirKey(s.Name, c.Relay.Name, h.Name)
+		ms, ok := r.Batch.DDirMs[key]
+		if !ok {
+			voids = append(voids, "the oracle has no transit bound for "+key)
+			continue
+		}
+		in := slices.DeleteFunc(slices.Clone(h.In), func(p Packet) bool { return p.At.Before(from) || p.At.After(to) })
+		res, err := Heard{WAV: h.WAV, In: h.In, Out: s.Out, Play: s.Play}.Pass(from, to, r.Params, r.Batch)
+		for _, err := range []error{ArrivalGap(h.In, from, to), Transit(s.Out, in, time.Duration(ms*float64(time.Millisecond)), r.Clock),
+			Payloads(s.Out, in), err} {
+			if err != nil {
+				fails = append(fails, key+": "+err.Error())
+			}
+		}
+		for _, why := range res.Reasons {
+			if res.Result == "void" {
+				voids = append(voids, key+": "+why)
+			} else {
+				fails = append(fails, key+": "+why)
+			}
+		}
+	}
+	return fails, voids
+}
