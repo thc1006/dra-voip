@@ -1184,7 +1184,8 @@ func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 	for _, im := range []string{"pjsua", "rtpengine"} {
 		list = append(list, fileEntry{im + "-sbom", "sbom", "images/" + im + "/sbom.txt"})
 	}
-	for _, vm := range rc.Sets.Clock {
+	// A probed VM without readings keeps its probes as evidence too.
+	for _, vm := range rc.Sets.Probe {
 		list = append(list, fileEntry{"probe-" + vm, "clock-probes", "clock/probe-" + vm + ".txt"})
 	}
 	for _, m := range append([]string{lab.HostRole}, rc.Sets.Clock...) {

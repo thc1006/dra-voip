@@ -1437,6 +1437,22 @@ func TestRelayHealth(t *testing.T) {
 	}
 }
 
+// worker-b's probes are evidence of a G2 stop on worker-a, which leaves
+// worker-b out of the clock set.
+func TestEvidenceProbeFiles(t *testing.T) {
+	rc := RunContext{Sets: Sets{Clock: []string{"ua-1", "ua-2", "worker-a"}, Probe: []string{"ua-1", "ua-2", "worker-a", "worker-b"}}}
+	var probes []string
+	for _, f := range evidenceFiles(rc, m01, true) {
+		if f.kind == "clock-probes" {
+			probes = append(probes, f.path)
+		}
+	}
+	want := []string{"clock/probe-ua-1.txt", "clock/probe-ua-2.txt", "clock/probe-worker-a.txt", "clock/probe-worker-b.txt"}
+	if !slices.Equal(probes, want) {
+		t.Errorf("probe files %q, want %q", probes, want)
+	}
+}
+
 func TestEvidenceRelayFiles(t *testing.T) {
 	for _, want := range []fileEntry{{"relay-worker-a-pcap", "pcap", "capture/relay-worker-a.pcap"},
 		{"relay-worker-a-filter-validation", "filter-validation", "capture/relay-worker-a-filter.txt"}} {
