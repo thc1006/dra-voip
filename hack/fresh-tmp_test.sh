@@ -61,6 +61,11 @@ if [[ $(name true) != "$(name true)" || $(name true) == "$(name false)" ]]; then
   echo "FAIL: names: $(name true) twice, $(name false) for another command" >&2
   fails=$((fails + 1))
 fi
+# Trees that share a TMPDIR, as checkouts on one runner do, get their own.
+if [[ $(name true) == "$(cd "$tmp" && name true)" ]]; then
+  echo "FAIL: names: $(name true) for the same command in two directories" >&2
+  fails=$((fails + 1))
+fi
 # A killed run leaves its directory; the next one starts empty all the same.
 mkdir -p "$(name true)/old"
 if ! name true >/dev/null || [[ -n $(ls -A "$tmp/outer") ]]; then
