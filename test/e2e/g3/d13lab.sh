@@ -46,6 +46,13 @@ case $variant in
 node-kept | node-deleted) ;;
 *) echo "d13lab.sh: D13_VARIANT is $variant, not node-kept or node-deleted" >&2 && exit 2 ;;
 esac
+podgc_wait=${D13_PODGC_WAIT:-120} conflict_wait=${D13_CONFLICT_WAIT:-120}
+for v in "D13_PODGC_WAIT $podgc_wait" "D13_CONFLICT_WAIT $conflict_wait"; do
+  [[ ${v#* } =~ ^[1-9][0-9]*$ ]] || {
+    echo "d13lab.sh: $v is not a positive integer" >&2
+    exit 2
+  }
+done
 c=10.78.0.13 ns=voip-ns1 worker=worker-a
 # Without k's request timeout, which would end the watches.
 kubectl=(kubectl --kubeconfig "$kc")
@@ -89,6 +96,8 @@ finish() {
 trap finish EXIT
 
 echo "$variant" >"$out/variant"
+echo "$podgc_wait" >"$out/podgc-wait"
+echo "$conflict_wait" >"$out/conflict-wait"
 f02_timed "$out/nodes-watch.json" nodes
 f02_timed "$out/pods-watch.json" pods -n dra-voip-system
 f02_timed "$out/slices-watch.json" resourceslices
@@ -126,7 +135,7 @@ if [[ $variant == node-deleted ]]; then
   # PodGC deletes a deleted Node's Pods after 40 s, checking every 20 s.
   # The judge reads from the Pod watch whether it did before the join.
   # D13_PODGC_WAIT sets this wait, 120 s by default.
-  wait_for "${D13_PODGC_WAIT:-120}" 'p=$(k get -n dra-voip-system pod "$old" -o name --ignore-not-found) && [[ -z $p ]]' || true
+  wait_for "$podgc_wait" 'p=$(k get -n dra-voip-system pod "$old" -o name --ignore-not-found) && [[ -z $p ]]' || true
 fi
 mark join
 lab join-worker-c -node worker-a
@@ -134,7 +143,7 @@ mark joined
 k get node worker-a -o json >"$out/node-after-join.json"
 # What follows is judged, so a wait (D13_CONFLICT_WAIT seconds, 120 by
 # default) that ends without it does not stop the run.
-wait_for "${D13_CONFLICT_WAIT:-120}" '(($(conflicts) > $(jq ".status.conflicts // [] | length" "$out/eo-applied.json")))' || true
+wait_for "$conflict_wait" '(($(conflicts) > $(jq ".status.conflicts // [] | length" "$out/eo-applied.json")))' || true
 eo >"$out/eo-after-join.json"
 
 log "worker-a back"

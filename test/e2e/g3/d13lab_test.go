@@ -256,6 +256,20 @@ func TestD13LabOneConflict(t *testing.T) {
 	if err := readJSON(filepath.Join(out, "eo-after-join.json"), &eo); err != nil || len(eo.Status.Conflicts) != 1 {
 		t.Errorf("eo-after-join.json has %d conflicts, %v; want 1", len(eo.Status.Conflicts), err)
 	}
+	if b, err := os.ReadFile(filepath.Join(out, "conflict-wait")); string(b) != "3\n" {
+		t.Errorf("conflict-wait = %q, %v; want 3", b, err)
+	}
+}
+
+// d13lab.sh takes only a positive number of seconds for its waits.
+func TestD13LabWaits(t *testing.T) {
+	for _, env := range []string{"D13_CONFLICT_WAIT=0", "D13_CONFLICT_WAIT=abc", "D13_PODGC_WAIT=0"} {
+		_, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted", env)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || calls != "" {
+			t.Errorf("d13lab.sh with %s: error %v, calls %q; want exit 2 and no call", env, err, calls)
+		}
+	}
 }
 
 // d13lab.sh transfers the second time only once a get of relay-1's Pod
@@ -337,6 +351,9 @@ func TestD13LabPodGCLate(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(out, "old-node-pod.json")); err != nil || len(b) == 0 {
 		t.Errorf("d13lab.sh with the old Pod kept left old-node-pod.json = %q, %v; want the Pod", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "podgc-wait")); string(b) != "3\n" {
+		t.Errorf("podgc-wait = %q, %v; want 3", b, err)
 	}
 }
 
