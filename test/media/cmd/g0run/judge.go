@@ -27,9 +27,9 @@ import (
 
 const judgeUsage = "usage: g0run judge -dir DIR -oracle FILE"
 
-// judgeMain is g0run judge: it judges the G0a run in DIR by the oracle in
-// FILE, which must be the one run.json names, as suite analyze judges a
-// suite's runs, NAT items included, writes the result to run.json and
+// judgeMain is g0run judge: it judges the G0a or G0b run in DIR by the
+// oracle in FILE, which must be the one run.json names, as suite analyze
+// judges a suite's runs, NAT items included, writes the result to run.json and
 // prints the outcome. It exits 0 when the outcome holds, 1 when it does
 // not or the run cannot be judged, and 2 for a usage error.
 func judgeMain(args []string, stdout, stderr io.Writer) int {
@@ -48,7 +48,11 @@ func judgeMain(args []string, stdout, stderr io.Writer) int {
 	if err == nil && string(r.OracleSHA256) != sum {
 		err = fmt.Errorf("%s has sha256 %s, but run.json names %s", *file, sum, r.OracleSHA256)
 	}
-	if err == nil {
+	switch {
+	case err != nil:
+	case r.Environment == "g0b":
+		_, err = analyzeG0b(*dir, p)
+	default:
 		_, err = analyzeG0a(*dir, p, nil)
 	}
 	if err == nil {

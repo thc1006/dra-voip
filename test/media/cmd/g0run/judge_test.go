@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/analysis"
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -76,5 +77,46 @@ func TestJudge(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, analysis.File)); err != nil {
 		t.Error(err)
+	}
+}
+
+// A G0b run, such as a lab variant's check run, is judged by g0b.Analyze.
+func TestJudgeG0b(t *testing.T) {
+	file, err := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sum, err := oracle.Load(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile("../../runjson/testdata/g0b-baseline.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "run.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := readRun(t, dir)
+	r.OracleSHA256 = runjson.SHA256(sum)
+	if err := g0a.WriteRunJSON(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	oldG0a, oldG0b := analyzeOffline, analyzeG0b
+	t.Cleanup(func() { analyzeOffline, analyzeG0b = oldG0a, oldG0b })
+	analyzeOffline = func(offline.Input) (offline.Result, error) {
+		t.Error("judged a G0b run as a G0a run")
+		return offline.Result{}, nil
+	}
+	analyzeG0b = func(run string, _ oracle.Params) (baseline.RunResult, error) {
+		r := readRun(t, run)
+		r.Outcome = &runjson.Outcome{Declared: "negative", Reasons: []runjson.Reason{"content/negative-audio: the peer's tone"}}
+		return baseline.RunResult{}, g0a.WriteRunJSON(run, r)
+	}
+	var stdout, stderr bytes.Buffer
+	rc := run([]string{"judge", "-dir", dir, "-oracle", file}, &stdout, &stderr)
+	if want := "M20 stop-relay: holds false"; rc != 1 || !strings.Contains(stdout.String(), want) {
+		t.Errorf("exit %d, stdout %q, stderr %q; want 1 and %q", rc, stdout.String(), stderr.String(), want)
 	}
 }
