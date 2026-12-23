@@ -71,20 +71,21 @@ var (
 	admissionClosedLine = regexp.MustCompile(`^time=(\S+) level=INFO msg="admission closed" epoch=(\S+) sent=(\d+) waited=(\S+)(?: at=(\S+))?$`)
 )
 
-// closed is what the relay logged of epoch's drain: when it was requested,
+// Closed is what the relay logged of epoch's drain: when it was requested,
 // and when admission closed, with the last cookie before the close and
 // the time the close waited for the gate's lock. A zero time is a line
-// the log does not have. exact says at is the record's own microsecond
+// the log does not have. exact says At is the record's own microsecond
 // time, not the log's millisecond.
-type closed struct {
-	requested, at time.Time
+type Closed struct {
+	requested, At time.Time
 	sent          int
 	waited        time.Duration
 	exact         bool
 }
 
-func readClosed(relayLog []byte, epoch string) (closed, error) {
-	var c closed
+// ReadClosed returns what relayLog, the relay's log, has of epoch's drain.
+func ReadClosed(relayLog []byte, epoch string) (Closed, error) {
+	var c Closed
 	for line := range bytes.Lines(relayLog) {
 		line = bytes.TrimSpace(line)
 		if m := drainRequestedLine.FindSubmatch(line); m != nil && string(m[2]) == epoch {
@@ -99,12 +100,12 @@ func readClosed(relayLog []byte, epoch string) (closed, error) {
 		if c.exact = len(m[5]) > 0; c.exact {
 			at = m[5]
 		}
-		c.at, errs[0] = time.Parse(time.RFC3339Nano, string(at))
+		c.At, errs[0] = time.Parse(time.RFC3339Nano, string(at))
 		c.sent, errs[1] = strconv.Atoi(string(m[3]))
 		c.waited, errs[2] = time.ParseDuration(string(m[4]))
 		for _, err := range errs {
 			if err != nil {
-				return closed{}, fmt.Errorf("admission closed line %q: %w", line, err)
+				return Closed{}, fmt.Errorf("admission closed line %q: %w", line, err)
 			}
 		}
 	}

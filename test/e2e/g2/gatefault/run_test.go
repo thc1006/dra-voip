@@ -117,8 +117,8 @@ func TestReadSegmentsCut(t *testing.T) {
 	if _, err := readSegments(dir); err == nil || !strings.Contains(err.Error(), "ends inside a record") {
 		t.Errorf("readSegments = %v, want the cut record", err)
 	}
-	if _, err := readBackend(dir); err == nil {
-		t.Error("readBackend read a cut capture without an error")
+	if _, err := ReadBackend(dir); err == nil {
+		t.Error("ReadBackend read a cut capture without an error")
 	}
 }
 

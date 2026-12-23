@@ -52,7 +52,7 @@ type Late struct {
 	Hits       []string
 	X, A       string
 	Hold       []HoldEvent
-	Closed     closed
+	Closed     Closed
 	Drained    time.Time
 	Gate       []capture.UDP
 	GateErr    error
@@ -92,9 +92,9 @@ func M10Held(l Late) g1.Observation {
 	switch {
 	case l.GateErr != nil || l.BackendErr != nil:
 		voids = append(voids, fmt.Sprintf("captures: gate %v, backend %v", l.GateErr, l.BackendErr))
-	case !ok1 || !ok2 || l.Closed.at.IsZero() || !hit.Before(l.Closed.at) || !l.Closed.at.Before(released):
+	case !ok1 || !ok2 || l.Closed.At.IsZero() || !hit.Before(l.Closed.At) || !l.Closed.At.Before(released):
 		voids = append(voids, "admission did not close inside the hold: hit, admission closed and release are not in that order")
-	case !ok3 || !sent.Before(l.Closed.at):
+	case !ok3 || !sent.Before(l.Closed.At):
 		voids = append(voids, "gate.pcap has no offer of "+l.X+" before admission closed")
 	}
 	if _, _, ok := firstOffer(l.Gate, l.A); !ok {
@@ -207,7 +207,7 @@ func M10(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	if l.Closed, err = readClosed(relayLog, epoch); err != nil {
+	if l.Closed, err = ReadClosed(relayLog, epoch); err != nil {
 		return nil, err
 	}
 	for line := range bytes.Lines(relayLog) {
@@ -220,7 +220,7 @@ func M10(dir string) ([]g1.Observation, error) {
 	if l.GateErr == nil && st.IncompleteTail {
 		l.GateErr = fmt.Errorf("gate.pcap ends inside a record")
 	}
-	l.Backend, l.BackendErr = readBackend(dir)
+	l.Backend, l.BackendErr = ReadBackend(dir)
 	if l.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
 		return nil, err
 	}

@@ -42,7 +42,7 @@ func raced() Raced {
 		X:    "x1",
 		Hold: []HoldEvent{{ms(0), "hit drain/before-close"}, {ms(100), "hit gate/offer-admitted"}, {ms(150), "released drain/before-close"},
 			{ms(155), "drain requested"}, {ms(210), "wait 50ms"}, {ms(212), "released gate/offer-admitted"}},
-		Closed: closed{requested: ms(155), at: ms(260), sent: 7, waited: 105 * time.Millisecond},
+		Closed: Closed{requested: ms(155), At: ms(260), sent: 7, waited: 105 * time.Millisecond},
 		Gate: []capture.UDP{{At: ms(90), Payload: ng("k3", "command", "offer", "call-id", "x1")}, {At: ms(250), Payload: ng("k3", "result", "ok")},
 			{At: ms(5000), Payload: ng("k4", "command", "delete", "call-id", "x1", "dra-request-id", "r5")}},
 		Backend: []ngstream.Direction{
@@ -88,29 +88,29 @@ func TestM11(t *testing.T) {
 		}},
 		{"new call after the close", "FAIL", "first offer of c9 went to RTPengine under cookie e-9", newOffer("c9", "e-9")},
 		{"X after the close", "FAIL", "first offer of x1", func(r *Raced) { r.Closed.sent = 6 }},
-		{"closed before the reply", "FAIL", "before RTPengine's reply", func(r *Raced) { r.Closed.at = ms(230) }},
+		{"closed before the reply", "FAIL", "before RTPengine's reply", func(r *Raced) { r.Closed.At = ms(230) }},
 		{"closed in the reply's millisecond", "PASS", "", func(r *Raced) {
 			r.Backend[1].Messages[0].At = ms(240).Add(600 * time.Microsecond)
-			r.Closed.at = ms(240)
+			r.Closed.At = ms(240)
 		}},
 		{"closed in the reply's millisecond, too early by the wait", "INVALID", "order undecided", func(r *Raced) {
 			r.Backend[1].Messages[0].At = ms(240).Add(600 * time.Microsecond)
-			r.Closed.at, r.Closed.waited = ms(240), 50*time.Millisecond
+			r.Closed.At, r.Closed.waited = ms(240), 50*time.Millisecond
 		}},
 		{"closed exactly before the reply, in its millisecond", "FAIL", "before RTPengine's reply", func(r *Raced) {
 			r.Backend[1].Messages[0].At = ms(240).Add(600 * time.Microsecond)
-			r.Closed.at, r.Closed.exact = ms(240).Add(300*time.Microsecond), true
+			r.Closed.At, r.Closed.exact = ms(240).Add(300*time.Microsecond), true
 		}},
 		{"closed exactly at the reply", "INVALID", "microsecond of RTPengine's reply, order undecided", func(r *Raced) {
 			r.Backend[1].Messages[0].At = ms(240).Add(600 * time.Microsecond)
-			r.Closed.at, r.Closed.exact = r.Backend[1].Messages[0].At, true
+			r.Closed.At, r.Closed.exact = r.Backend[1].Messages[0].At, true
 		}},
 		{"closed exactly after the reply, in its millisecond", "PASS", "", func(r *Raced) {
 			r.Backend[1].Messages[0].At = ms(240).Add(600 * time.Microsecond)
-			r.Closed.at, r.Closed.exact, r.Closed.waited = ms(240).Add(700*time.Microsecond), true, 50*time.Millisecond
+			r.Closed.At, r.Closed.exact, r.Closed.waited = ms(240).Add(700*time.Microsecond), true, 50*time.Millisecond
 		}},
 		{"closed a millisecond before the reply", "FAIL", "before RTPengine's reply", func(r *Raced) {
-			r.Closed.at = ms(239)
+			r.Closed.At = ms(239)
 		}},
 		{"other command", "FAIL", "sent RTPengine start recording", func(r *Raced) { r.Backend[0].Messages[2].Value["command"] = "start recording" }},
 		{"load limit", "FAIL", "load limit", func(r *Raced) {
@@ -145,7 +145,7 @@ func TestM11(t *testing.T) {
 // m11-held and m11-one-point void, and no offer fails on cookie 0.
 func TestM11NoClose(t *testing.T) {
 	r := raced()
-	r.Closed.at, r.Closed.sent = time.Time{}, 0
+	r.Closed.At, r.Closed.sent = time.Time{}, 0
 	want := []string{"m11-held void", "m11-one-point void"}
 	if got := kinds([]g1.Observation{M11Held(r), M11OnePoint(r)}); !slices.Equal(got, want) {
 		t.Errorf("observations %q, want %q", got, want)

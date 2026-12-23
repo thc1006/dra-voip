@@ -57,11 +57,11 @@ func readPort(dir string) (uint16, error) {
 	return uint16(p), nil
 }
 
-// readBackend returns the NG messages of the gate's connection to
+// ReadBackend returns the NG messages of the gate's connection to
 // RTPengine in dir's backend.pcap, gate's side first. A capture cut or
 // with bytes it missed is an error: what the backend received is then
 // unknown.
-func readBackend(dir string) ([]ngstream.Direction, error) {
+func ReadBackend(dir string) ([]ngstream.Direction, error) {
 	segs, err := readSegments(dir)
 	if err != nil {
 		return nil, err
