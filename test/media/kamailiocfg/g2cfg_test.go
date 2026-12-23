@@ -67,18 +67,21 @@ func settings(t *testing.T, cfg string) (modules []string, params map[string][]s
 	return modules, params
 }
 
-// optionsOff is cfg as Kamailio reads it with every option off: the lines
-// of each #!ifdef block go, and those of each #!ifndef block stay.
-func optionsOff(cfg string) string {
+// optionsOff is cfg as Kamailio reads it with every option off but those
+// in on: the lines of an #!ifdef block go when its option is off, those of
+// an #!ifndef block when it is on, each #!else turning the choice around.
+func optionsOff(cfg string, on ...string) string {
 	var b strings.Builder
 	// Whether the lines of each open block go.
 	var off []bool
 	for l := range strings.Lines(cfg) {
 		switch f := strings.Fields(l); {
 		case len(f) == 2 && f[0] == "#!ifdef":
-			off = append(off, true)
+			off = append(off, !slices.Contains(on, f[1]))
 		case len(f) == 2 && f[0] == "#!ifndef":
-			off = append(off, false)
+			off = append(off, slices.Contains(on, f[1]))
+		case len(f) == 1 && f[0] == "#!else" && len(off) > 0:
+			off[len(off)-1] = !off[len(off)-1]
 		case len(f) == 1 && f[0] == "#!endif" && len(off) > 0:
 			off = off[:len(off)-1]
 		default:
@@ -88,6 +91,17 @@ func optionsOff(cfg string) string {
 		}
 	}
 	return b.String()
+}
+
+// With HASH_TABLE_TOUT, g2.cfg sets rtpengine's hash_table_tout to it and
+// nothing else.
+func TestG2ConfigHashTableTout(t *testing.T) {
+	cfg := code(kamailio.G2)
+	_, want := settings(t, optionsOff(cfg))
+	want["rtpengine.hash_table_tout"] = []string{"HASH_TABLE_TOUT"}
+	if _, got := settings(t, optionsOff(cfg, "HASH_TABLE_TOUT")); !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("g2.cfg with HASH_TABLE_TOUT sets %v, want %v", got, want)
+	}
 }
 
 // A re-INVITE may change codecs only with WITH_CODEC_CHANGE: off, the

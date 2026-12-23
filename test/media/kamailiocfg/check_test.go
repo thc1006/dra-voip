@@ -140,6 +140,15 @@ func TestG2CheckDefines(t *testing.T) {
 	if len(defines) == 0 {
 		t.Fatal("g2.cfg has no defines")
 	}
+	// A define that g2.cfg uses as a value gets one from values.
+	values := map[string]string{"HASH_TABLE_TOUT": "300"}
+	for i, d := range defines {
+		if v, ok := values[d]; ok {
+			defines[i] += "=" + v
+		} else if regexp.MustCompile(`(?m)^[^#\n]*\b` + d + `\b`).MatchString(string(kamailio.G2)) {
+			t.Fatalf("g2.cfg uses define %s as a value: add it to values in TestG2CheckDefines", d)
+		}
+	}
 	sets := make([][]string, 1<<len(defines))
 	var script strings.Builder
 	for set := range sets {
