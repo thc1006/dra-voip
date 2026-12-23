@@ -26,7 +26,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -250,14 +252,12 @@ func TestNewClientBurst(t *testing.T) {
 }
 
 // The executor exports how far its clock is from the API server's Date,
-// and warns when its clock is 10 s behind, not when it is 1 s behind.
+// and warns when its clock is 2 s or 10 s behind, not when it is 1 s behind.
 func TestNewClientWatchesClock(t *testing.T) {
+	// The Date is as many seconds ahead as the name of the object read.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ahead := 10 * time.Second
-		if strings.HasSuffix(r.URL.Path, "/near") {
-			ahead = time.Second
-		}
-		w.Header().Set("Date", time.Now().Add(ahead).UTC().Format(http.TimeFormat))
+		ahead, _ := strconv.Atoi(path.Base(r.URL.Path))
+		w.Header().Set("Date", time.Now().Add(time.Duration(ahead)*time.Second).UTC().Format(http.TimeFormat))
 		http.NotFound(w, nil)
 	}))
 	t.Cleanup(srv.Close)
@@ -270,11 +270,11 @@ func TestNewClientWatchesClock(t *testing.T) {
 	}
 	const warning = "differs from the API server"
 	// Whole-second Dates make 1 s behind read as -2 s now and then.
-	_, _ = cl.sets.Get(t.Context(), "near")
+	_, _ = cl.sets.Get(t.Context(), "1")
 	if got := testutil.ToFloat64(metrics.ExecutorClockOffsetSeconds); got > -2 && strings.Contains(log.String(), warning) {
 		t.Errorf("clock offset %v s: warning in %q, want none within the margin", got, log.String())
 	}
-	_, _ = cl.sets.Get(t.Context(), "set-1")
+	_, _ = cl.sets.Get(t.Context(), "10")
 	if got := testutil.ToFloat64(metrics.ExecutorClockOffsetSeconds); got < -11 || got > -9 {
 		t.Errorf("clock offset %v s, want about -10", got)
 	}
@@ -284,6 +284,15 @@ func TestNewClientWatchesClock(t *testing.T) {
 	}
 	if n := strings.Count(log.String(), warning); n != 1 {
 		t.Errorf("%d warnings in %q, want one", n, log.String())
+	}
+	// A fresh client warns at 2 s behind, which reads as -1 s now and then.
+	log.Reset()
+	if cl, err = newClient(kubeconfig(t, srv.URL), slog.New(slog.NewTextHandler(&log, nil))); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = cl.sets.Get(t.Context(), "2")
+	if got := testutil.ToFloat64(metrics.ExecutorClockOffsetSeconds); got < -1 && strings.Count(log.String(), warning) != 1 {
+		t.Errorf("clock offset %v s: %q, want one warning past the margin", got, log.String())
 	}
 }
 
