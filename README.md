@@ -162,24 +162,33 @@ that keeps port numbers; setting up the NAT is outside the project.
 [dra-voip-plan](cmd/dra-voip-plan) refuses IPv6 addresses, and dra-voip-node
 skips a block whose `localIP` is on none of the node's interfaces.
 
-Kamailio answers 488 to a call whose offer is outside the v0.1 profile. The
-offer must have one IPv4 audio stream over RTP/AVP with PCMU, PCMA or both,
-optionally followed by one telephone-event/8000 format for RFC 4733 DTMF,
-which the relay forwards unchanged. Any other format, a second
-telephone-event, one at another rate, ICE, SDES and rtcp-mux get 488. So
-does an offer whose SDP, Call-ID and From tag come to more than 701 bytes,
-or in a re-INVITE, with the To tag, to more than 692: the relay's gate takes
-NG requests of up to 1117 bytes, and Kamailio's keys and flags,
+By default, Kamailio answers 488 to a call whose offer is outside the v0.1
+profile. The offer must have one IPv4 audio stream over RTP/AVP with PCMU,
+PCMA or both, optionally followed by one telephone-event/8000 format for
+RFC 4733 DTMF, which the relay forwards unchanged. Any other format, a
+second telephone-event, one at another rate, ICE, SDES and rtcp-mux get
+488. So does an offer whose SDP, Call-ID and From tag come to more than 701
+bytes, or in a re-INVITE, with the To tag, to more than 692: the relay's
+gate takes NG requests of up to 1117 bytes, and Kamailio's keys and flags,
 `strict-source` among them, and a restore's record version take the rest.
 Before `strict-source` the bound was 717 bytes. A call's first 2xx gets 500
 when its offer or answer, with the Call-ID and both tags, comes to more
 than 700 bytes, since a restore sends them, or its answer, Call-ID, From
 tag and the To tag twice to more than 704, as the answer's own request
-does. The
-media is plain RTP, so DTMF digits, like the audio, lack the integrity
-protection that
+does. The media is plain RTP, so DTMF digits, like the audio, lack the
+integrity protection that
 [RFC 4733 section 6](https://www.rfc-editor.org/rfc/rfc4733#section-6)
 requires.
+
+With the chart's `kamailio.srtp`, Kamailio also takes an offer over
+RTP/SAVP with no DTLS fingerprint whose SDES keys are all of
+AES_CM_128_HMAC_SHA1_80 with no session parameter, and the relay checks
+the authentication of every SRTP packet. The NG flags it adds to every
+call, RTP/AVP ones too, take 48 more bytes of the gate's 1117, so the
+bounds of 701, 692, 700 and 704 bytes become 653, 644, 652 and 656.
+`kamailio.fork` takes 63 more bytes off both offer bounds and off a
+forked call's 704, and `kamailio.rollback` takes 5 off the re-INVITE's
+692.
 
 Relay Pods and dra-voip-node use `hostNetwork: true`. Whether a NetworkPolicy
 applies to such Pods
