@@ -36,7 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g711"
 )
 
-const tableURL = "https://raw.githubusercontent.com/pjsip/pjproject/1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a/pjmedia/src/pjmedia/alaw_ulaw_table.c"
+const tableURL = "https://raw.githubusercontent.com/pjsip/pjproject/24abb0677caced2713848078e24611a7ce6d1692/pjmedia/src/pjmedia/alaw_ulaw_table.c"
 
 var numRE = regexp.MustCompile(`-?(?:0[xX][0-9a-fA-F]+|[0-9]+)`)
 

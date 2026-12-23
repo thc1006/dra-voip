@@ -23,11 +23,11 @@ ARG BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd
 ARG DEBIAN_SNAPSHOT=20261130T210532Z
 ARG SECURITY_SNAPSHOT=20261221T073329Z
 # The 2.18.x branch: 2.18 and the fixes for its advisories published
-# 2026-12-01 to 2026-12-04. The build fails unless PJ_REF is commit
+# 2026-12-01 to 2026-12-18. The build fails unless PJ_REF is commit
 # PJ_COMMIT.
-ARG PJ_VERSION=2.18-9-g1ddb4e0f
-ARG PJ_REF=1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a
-ARG PJ_COMMIT=1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a
+ARG PJ_VERSION=2.18-35-g24abb067
+ARG PJ_REF=24abb0677caced2713848078e24611a7ce6d1692
+ARG PJ_COMMIT=24abb0677caced2713848078e24611a7ce6d1692
 # Hashes of flush-patch.txt, jbmain.c and sbom.txt, which the build
 # checks: a change to one of them or to the image's packages must update
 # them.

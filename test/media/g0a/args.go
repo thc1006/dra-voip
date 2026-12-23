@@ -30,7 +30,7 @@ import (
 
 const (
 	// Built by hack/build-images.sh.
-	PjsuaImage     = "localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f"
+	PjsuaImage     = "localhost/dra-voip/pjsua:2.18-35-g24abb067"
 	RTPengineImage = "localhost/dra-voip/rtpengine:mr26.0.1.30"
 	// RTPengine263Image has rollback; only tests with the rtpengine263 tag run it.
 	RTPengine263Image = "localhost/dra-voip/rtpengine-26.3:mr26.3.1.8"
