@@ -79,6 +79,15 @@ func TestForkBranch(t *testing.T) {
 	}
 	f := failed(ForkBranch(forkNG(), tap, topology.G0a(), m01, "ua-d"))
 	wantOnly(t, f, "fork sip canceled", "fork ng deleted", "fork no media")
+	for name, err := range f {
+		if !errors.Is(err, ErrForkInput) {
+			t.Errorf("without SIP: %s failed with %v, want %v", name, err, ErrForkInput)
+		}
+	}
+	f = failed(ForkBranch(forkNG(), media, topology.G0a(), m01, "ua-d"))
+	if err := f["fork no media"]; err == nil || errors.Is(err, ErrForkInput) {
+		t.Errorf("without SIP, with media: fork no media failed with %v, want the media", err)
+	}
 }
 
 func TestForkBranchCanceled(t *testing.T) {

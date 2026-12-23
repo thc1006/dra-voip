@@ -30,20 +30,20 @@ import (
 
 // forked judges, by g0a.ForkBranch, the branch of call c to ring that only
 // rang: on the first point, which sees Kamailio's SIP and NG, and on the
-// point that sees ring. A check that found no NG of the call is void.
+// point that sees ring. A check with no call to check, or that found no NG
+// of the call, is void.
 func forked(r runjson.Run, t topology.Topology, c g0a.Call, ring string, pts []seen, sight sights) []judge.Judgment {
 	i := slices.IndexFunc(pts, func(p seen) bool { return p.ID == sight.point(ring) })
 	ev := slices.Compact([]string{pts[0].ID, pts[i].ID})
 	var js []judge.Judgment
 	for _, ch := range g0a.ForkBranch(pts[0].udps, pts[i].udps, t, c, ring) {
-		if ch.Name == "fork no media" {
-			js = append(js, unheard(r, t, c, ring, pts[0], pts[i], ch.Err)...)
-			continue
-		}
 		j := judge.Judgment{Kind: judge.Fork, Result: judge.Holds, Evidence: ev, EvidenceFrom: r.Start, EvidenceTo: r.End}
 		switch {
-		case errors.Is(ch.Err, g0a.ErrForkUnseen):
+		case errors.Is(ch.Err, g0a.ErrForkInput), errors.Is(ch.Err, g0a.ErrForkUnseen):
 			j.Result, j.Reasons = judge.Void, []string{judge.ObservationInput.Reason(ch.Name + ": " + ch.Err.Error())}
+		case ch.Name == "fork no media":
+			js = append(js, unheard(r, t, c, ring, pts[0], pts[i], ch.Err)...)
+			continue
 		case ch.Err != nil:
 			j.Result, j.Reasons = judge.Fail, []string{judge.Content(judge.Fork).Reason(ch.Name + ": " + ch.Err.Error())}
 		}
@@ -71,6 +71,10 @@ func unheard(r runjson.Run, t topology.Topology, c g0a.Call, ring string, cp, ta
 	js := judge.NotSeen(judge.Fork, judge.Direction{}, s, []judge.Point{{ID: tap.ID, Health: h, Need: judge.Interval{From: connect, To: bye}}})
 	if err != nil {
 		js[0].Reasons = []string{judge.Content(judge.Fork).Reason("fork no media: " + err.Error())}
+		// A failure needs evidence times, also when cp lacks the connect or the BYE.
+		if js[0].EvidenceFrom.IsZero() {
+			js[0].EvidenceFrom, js[0].EvidenceTo = r.Start, r.End
+		}
 	}
 	return js
 }
