@@ -53,6 +53,7 @@ type run struct {
 	recorded       time.Duration               // of each recording
 	relayLogs      map[string]string           // RTPengine's log, by relay
 	others         map[string][]journal.Record // the other relays' journals, by relay
+	unsealed       bool                        // no drain sealed the journal
 }
 
 func passing() run {
@@ -134,8 +135,10 @@ func (r run) write(t *testing.T) string {
 	for _, rec := range r.journal {
 		must(j.Append(rec))
 	}
-	_, err = j.Seal("e1")
-	must(err)
+	if !r.unsealed {
+		_, err = j.Seal("e1")
+		must(err)
+	}
 	must(j.Close())
 	return dir
 }
@@ -389,6 +392,7 @@ func stopped() run {
 		Spec: v1alpha1.BlockQuarantineSpec{Node: "w1", Block: "b0", Reason: "UnplannedEnd"}}}
 	r.record = r.record[:1]
 	r.heard = map[string]string{}
+	r.unsealed = true
 	return r
 }
 
