@@ -18,6 +18,8 @@ package gatefault
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -146,5 +148,71 @@ func TestM11NoClose(t *testing.T) {
 	want := []string{"m11-held void", "m11-one-point void"}
 	if got := kinds([]g1.Observation{M11Held(r), M11OnePoint(r)}); !slices.Equal(got, want) {
 		t.Errorf("observations %q, want %q", got, want)
+	}
+}
+
+// A kind run of M11 that passed, in testdata/m11: every observation
+// holds but gatefault-image, which the test binary voids. R's block
+// quarantined voids m11-held, and RTPengine with a session limit fails
+// m11-one-point. Without gate.pcap or backend.pcap, or with gate.pcap
+// cut inside a record, m11-held voids. Without another file M11 reads,
+// or with R's admission closed line unreadable, it returns an error.
+func TestM11KindRun(t *testing.T) {
+	write := func(name, s string) func(string) error {
+		return func(dir string) error { return os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644) }
+	}
+	remove := func(name string) func(string) error {
+		return func(dir string) error { return os.Remove(filepath.Join(dir, name)) }
+	}
+	for _, tc := range []struct {
+		name           string
+		mod            func(dir string) error
+		held, onePoint string
+	}{
+		{"passed", func(string) error { return nil }, "m11-held holds", "m11-one-point holds"},
+		{"quarantined", write("quarantines.json", `{"items": [{"spec": {"node": "dravoip-g1-g2-gatefault-worker", "block": "ep-f3884040f44b890bba8068b5"}}]}`),
+			"m11-held void", "m11-one-point holds"},
+		{"session limit", write("rtpengine-argv", "rtpengine --max-sessions=10\n"), "m11-held holds", "m11-one-point fail"},
+		{"no gate.pcap", remove("gate.pcap"), "m11-held void", "m11-one-point holds"},
+		// 3 bytes short of the capture's 4594.
+		{"gate.pcap cut", func(dir string) error { return os.Truncate(filepath.Join(dir, "gate.pcap"), 4591) }, "m11-held void", "m11-one-point holds"},
+		{"no backend.pcap", remove("backend.pcap"), "m11-held void", "m11-one-point holds"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := kindRun(t, "m11")
+			if err := tc.mod(dir); err != nil {
+				t.Fatal(err)
+			}
+			obs, err := M11(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"gatefault-precondition holds", tc.held, tc.onePoint, "gatefault-image void", "gatefault-leak holds"}
+			if got := kinds(obs); !slices.Equal(got, want) {
+				t.Errorf("observations %q, want %q", got, want)
+			}
+		})
+	}
+	for _, f := range []string{"fault-hits.log", "x-call-id", "hold.log", "r-epoch", "relay-R.log", "ng.journal", "rtpengine-argv", "r-block", "relay-pod.json", "quarantines.json",
+		"leaked-faults"} {
+		dir := kindRun(t, "m11")
+		if err := os.Remove(filepath.Join(dir, f)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := M11(dir); err == nil {
+			t.Errorf("M11 without %s: no error", f)
+		}
+	}
+	dir := kindRun(t, "m11")
+	name := filepath.Join(dir, "relay-R.log")
+	b, err := os.ReadFile(name)
+	if err != nil || !strings.Contains(string(b), "waited=92.942116ms") {
+		t.Fatalf("relay-R.log: %v, want R's admission closed line", err)
+	}
+	if err := os.WriteFile(name, []byte(strings.Replace(string(b), "waited=92.942116ms", "waited=92.9x", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := M11(dir); err == nil {
+		t.Error("M11 with R's admission closed line unreadable: no error")
 	}
 }

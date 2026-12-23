@@ -1,0 +1,6 @@
+1797887407244195987 hit drain/before-close
+1797887415070306189 hit gate/offer-admitted
+1797887415075444750 released drain/before-close
+1797887415109559602 drain requested
+1797887415166255216 wait 50ms
+1797887415168296762 released gate/offer-admitted
