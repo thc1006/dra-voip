@@ -140,9 +140,14 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 		lost = fmt.Sprintf("the bridge capture holds %d frames, tcpdump captured %d", st.Frames, captured)
 	}
 	outside := func(at time.Time) bool { return at.Before(from) || at.After(to) }
+	// A packet sent to the relay in the window is judged however late the
+	// relay sends it on.
+	sentOutside := func(u capture.UDP) bool {
+		return (u.Dst == c.Legs.RelayForCaller.RTP || u.Dst == c.Legs.RelayForCallee.RTP) && outside(u.At)
+	}
 	// The oracle's transit bounds were measured at one bridge capture too.
-	legs, _ := rtp.Group("bridge", slices.DeleteFunc(slices.Clone(r.Bridge), func(u capture.UDP) bool { return outside(u.At) }))
-	onRelay, _ := rtp.Group("relay", slices.DeleteFunc(slices.Clone(r.OnRelay), func(u capture.UDP) bool { return outside(u.At) }))
+	legs, _ := rtp.Group("bridge", slices.DeleteFunc(slices.Clone(r.Bridge), sentOutside))
+	onRelay, _ := rtp.Group("relay", slices.DeleteFunc(slices.Clone(r.OnRelay), sentOutside))
 	for _, d := range []struct {
 		s, h     UA
 		up, down netip.AddrPort
