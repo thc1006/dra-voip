@@ -218,14 +218,17 @@ func TestG2FailureToTag(t *testing.T) {
 	}
 }
 
-// A final reply to a re-INVITE whose To tag is no token ends the call: a
-// 2xx gets 500, a failure goes on, and both sides get a BYE.
-func TestG2ReinviteReplyToTag(t *testing.T) {
-	for _, v := range []struct{ status, sdp, want string }{
-		{"200 OK", held, "SIP/2.0 500"},
-		{"486 Busy Here", "", "SIP/2.0 486"},
+// A final reply to a re-INVITE whose To tag is no token, or whose Call-ID,
+// From tag or CSeq is not the request's, ends the call: a 2xx gets 500, a
+// failure goes on, and both sides get a BYE.
+func TestG2ReinviteReplyBadIDs(t *testing.T) {
+	for _, v := range []struct{ name, status, sdp, want, tag, old, new string }{
+		{"2xx To tag", "200 OK", held, "SIP/2.0 500", `"t x"`, ";tag=callee", ""},
+		{"failure To tag", "486 Busy Here", "", "SIP/2.0 486", `"t x"`, ";tag=callee", ""},
+		{"2xx Call-ID", "200 OK", held, "SIP/2.0 500", "callee", "Call-ID: ids-re\r\n", "Call-ID: ids-re2\r\n"},
+		{"failure CSeq", "486 Busy Here", "", "SIP/2.0 486", "callee", "CSeq: 2 INVITE\r\n", "CSeq: 3 INVITE\r\n"},
 	} {
-		t.Run(v.status, func(t *testing.T) {
+		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)
 			k := startG2(t, b.sock(1))
 			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
@@ -238,8 +241,8 @@ func TestG2ReinviteReplyToTag(t *testing.T) {
 			c.cseq++
 			caller.send(k, c.in("INVITE", caller.addr, hold))
 			inv := callee.next(t, "INVITE ")
-			inv.b = bytes.Replace(inv.b, []byte(";tag="+callee.tag), nil, 1)
-			callee.replyAs(inv, `"t x"`, v.status, v.sdp)
+			inv.b = bytes.Replace(inv.b, []byte(v.old), []byte(v.new), 1)
+			callee.replyAs(inv, v.tag, v.status, v.sdp)
 			callee.next(t, "BYE ")
 			// The BYE may come first: a failure goes out after the route.
 			got := map[string]bool{}
@@ -253,4 +256,53 @@ func TestG2ReinviteReplyToTag(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A 2xx whose Call-ID, From tag or CSeq is not its INVITE's ends the call
+// as a 2xx with a bad To tag does.
+func TestG2AnswerIDsDiffer(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	ringing(t, k, "c2", newUA(t, "", ""), newRawUA(t))
+	for _, v := range []struct{ call, old, new string }{
+		{"reply-ci", "Call-ID: reply-ci\r\n", "Call-ID: c2\r\n"},
+		{"reply-ft", ";tag=f-reply-ft\r\n", ";tag=f-c2\r\n"},
+		{"reply-cs", "CSeq: 1 INVITE\r\n", "CSeq: 2 INVITE\r\n"},
+	} {
+		caller, callee := newUA(t, "", ""), newRawUA(t)
+		inv := ringing(t, k, v.call, caller, callee)
+		inv.b = bytes.Replace(inv.b, []byte(v.old), []byte(v.new), 1)
+		callee.reply(inv, "200 OK", answerSDP)
+		caller.next(t, "SIP/2.0 500")
+		for _, r := range relayed(b, 3*time.Second) {
+			if bytes.Contains(r, []byte("7:command6:answer")) {
+				t.Errorf("%s: the relay got\n%s\nwant no answer", v.call, r)
+			}
+		}
+		wantDelete(t, k.deletes(), v.call, 1)
+		if tc := k.dump("ans")[fmt.Sprintf("%x:tc", md5.Sum([]byte(v.call)))]; tc != "0" {
+			t.Errorf("ans tc of %s is %q, want 0", v.call, tc)
+		}
+	}
+	h := fmt.Sprintf("%x", md5.Sum([]byte("c2")))
+	for key := range k.dump("ans") {
+		if strings.HasPrefix(key, h) {
+			t.Errorf("unexpected ans key %s", key)
+		}
+	}
+}
+
+// A final failure whose Call-ID is not the request's goes on to the caller,
+// and the call's delete is recorded.
+func TestG2FailureCallIDDiffers(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	caller, callee := newUA(t, "", ""), newRawUA(t)
+	inv := ringing(t, k, "fail-ci", caller, callee)
+	inv.b = bytes.Replace(inv.b, []byte("Call-ID: fail-ci\r\n"), []byte("Call-ID: fail-ci2\r\n"), 1)
+	callee.reply(inv, "486 Busy Here", "")
+	caller.next(t, "SIP/2.0 486")
+	wantDelete(t, k.deletes(), "fail-ci", 1)
 }
