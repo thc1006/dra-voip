@@ -40,14 +40,17 @@ import (
 // FAKE_RELAY_ERR its get fails then. FAKE_CRICTL_RC fails crictl's list
 // of dra-voip-node containers, and FAKE_CRICTL_EMPTY empties it on one
 // VM. FAKE_OLD_POD gone or err makes the old dra-voip-node Pod's get after
-// T1 find no Pod or fail. It returns the output directory, the lab's
-// calls and the driver's error.
+// T1 find no Pod or fail. Once Node worker-a is deleted, relay-1's Pod is
+// gone, and so is the old dra-voip-node Pod from its second read. It
+// returns the output directory, the lab's calls and the driver's error.
 func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	fake := t.TempDir()
 	joined, deleted, fenced := filepath.Join(fake, "joined"), filepath.Join(fake, "deleted"), filepath.Join(fake, "fenced")
-	gone := `[ -e ` + deleted + ` ] || { [ -n "${FAKE_RELAY_GONE:-}" ] && [ -e ` + fenced + ` ]; }`
+	nodeGone := filepath.Join(fake, "node-gone")
+	gone := `[ -e ` + deleted + ` ] || [ -e ` + nodeGone + ` ] || { [ -n "${FAKE_RELAY_GONE:-}" ] && [ -e ` + fenced + ` ]; }`
 	kubectl := `case "$*" in
+*"delete node worker-a"*) touch ` + nodeGone + ` ;;
 *"delete -n voip-ns1 pod relay-1"*) touch ` + deleted + ` ;;
 *"get -n voip-ns1 pod relay-1"*)
   if [ -n "${FAKE_RELAY_ERR:-}" ] && [ -e ` + fenced + ` ]; then exit 1; fi
@@ -64,11 +67,13 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 *"get node worker-a -o json") echo '{"status": {"conditions": [{"type": "Ready", "status": "Unknown"}]}}' ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
 *"get -n dra-voip-system pod/node-a -o json") echo '{"metadata": {"name": "node-a"}}' ;;
-*"get -n dra-voip-system pod node-a -o json"*)
-  case ${FAKE_OLD_POD:-} in
-  err) exit 1 ;;
-  gone) case "$*" in *--ignore-not-found) exit 0 ;; esac; exit 1 ;;
-  esac
+*"get -n dra-voip-system pod node-a"*)
+  [ "${FAKE_OLD_POD:-}" != err ] || exit 1
+  [ ! -e ` + nodeGone + ` ] || echo read >>` + nodeGone + `
+  if [ "${FAKE_OLD_POD:-}" = gone ] || { [ -e ` + nodeGone + ` ] && [ "$(wc -l <` + nodeGone + `)" -ge 2 ]; }; then
+    case "$*" in *--ignore-not-found) exit 0 ;; esac
+    exit 1
+  fi
   echo '{}' ;;
 *) echo '{}' ;;
 esac
@@ -266,9 +271,27 @@ func TestD13LabNoNodeLogs(t *testing.T) {
 	}
 }
 
+// In node-deleted d13lab.sh deletes Node worker-a in T1 and waits for
+// PodGC to delete the old dra-voip-node Pod before the join.
+func TestD13LabNodeDeleted(t *testing.T) {
+	out, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted")
+	if err != nil {
+		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	read := "get -n dra-voip-system pod node-a -o name --ignore-not-found"
+	if want := []string{"delete node worker-a", read, read, "labctl join-worker-c"}; !labfake.InOrder(calls, want) {
+		t.Errorf("d13lab.sh's calls are not %q in order:\n%s", want, calls)
+	}
+	for _, f := range []string{"old-node-pod.json", "relay-1-before.json"} {
+		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || len(b) != 0 {
+			t.Errorf("d13lab.sh in node-deleted left %s = %q, %v; want it empty", f, b, err)
+		}
+	}
+}
+
 func TestD13LabUnknownVariant(t *testing.T) {
-	_, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted")
+	_, calls, err := runD13Lab(t, "D13_VARIANT=new-machine")
 	if err == nil || calls != "" {
-		t.Errorf("d13lab.sh with D13_VARIANT=node-deleted: error %v, calls %q; want an error and no call", err, calls)
+		t.Errorf("d13lab.sh with D13_VARIANT=new-machine: error %v, calls %q; want an error and no call", err, calls)
 	}
 }
