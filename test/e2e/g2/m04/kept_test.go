@@ -186,6 +186,7 @@ func TestUnmoved(t *testing.T) {
 		{name: "passes", caller: caller, callee: callee},
 		{name: "re-INVITE to 10.89.0.99:9999", caller: caller + reinvite, callee: callee, want: "ua-a's log has 2 INVITEs and 2 answers"},
 		{name: "UPDATE", caller: caller, callee: callee + update, want: "ua-b's log has an UPDATE of call A"},
+		{name: "empty callee log", caller: caller, want: "callee: callee got no INVITE of the call"},
 	} {
 		err := Unmoved([]byte(tc.caller), []byte(tc.callee), addAt)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
