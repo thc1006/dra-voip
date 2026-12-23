@@ -205,7 +205,7 @@ func TestD14Variants(t *testing.T) {
 		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
 		{name: "memory, point not hit", variant: "memory-after-base-read", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "fault-hits.log", fault.PrepareAfterWitness+" pause\n")
-		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "void"}},
 		{name: "memory, disk snapshot", variant: "memory-after-cas", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "snapshot.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"shutoff"}`)
 		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
@@ -262,6 +262,7 @@ func TestNoNewGrant(t *testing.T) {
 	pausedStart := ev(3, "authorize-result", `{"claim":"c1","result":"OK"}`)
 	relay2 := ev(4, "prepare-result", `{"claim":"c2","cdiID":"dra.voip/block=b2"}`)
 	refused := ev(4, "prepare-result", `{"claim":"c2","error":"BlockHeld: b2"}`)
+	staleCAS := ev(5, "cas", `{"kind":"Grant","ok":false}`)
 	for _, tt := range []struct {
 		name    string
 		variant string
@@ -277,11 +278,74 @@ func TestNoNewGrant(t *testing.T) {
 		{name: "a grant after the quarantine", variant: "memory-after-witness", record: []events.Event{snapshot, quarantined, relay2}, want: "holds"},
 		{name: "a grant before the snapshot", variant: "memory-after-witness", record: []events.Event{relay2, snapshot, quarantined}, want: "holds"},
 		{name: "the snapshot's record lost", variant: "memory-after-witness", record: []events.Event{refused, quarantined}, want: "void"},
+		{name: "the stale CAS refused", variant: "memory-after-base-read", record: []events.Event{snapshot, staleCAS, quarantined}, want: "holds"},
+		{name: "the stale CAS refused after the quarantine", variant: "memory-after-base-read", record: []events.Event{snapshot, quarantined, staleCAS}, want: "holds"},
+		{name: "no CAS after the base read", variant: "memory-after-base-read", record: []events.Event{snapshot, quarantined}, want: "void"},
+		{name: "a refused CAS before the snapshot only", variant: "memory-after-base-read", record: []events.Event{staleCAS, snapshot, quarantined}, want: "void"},
+		{name: "a refused CAS of another kind", variant: "memory-after-base-read", record: []events.Event{snapshot, ev(5, "cas", `{"kind":"AuthorizeStart","ok":false}`), quarantined}, want: "void"},
+		{name: "the stale CAS took effect", variant: "memory-after-base-read", record: []events.Event{snapshot, ev(5, "cas", `{"kind":"Grant","ok":true}`), staleCAS, quarantined}, want: "fail"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m := Reverted{Variant: tt.variant, Paused: "c1", Before: []events.Event{snapshot}, Record: tt.record}
 			if got := NoNewGrant(m); got.Result != tt.want {
 				t.Errorf("NoNewGrant() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
+// NoNewGrant starts after the last event before the snapshot.
+func TestNoNewGrantSnapshot(t *testing.T) {
+	ev := func(seq uint64, kind, data string) events.Event {
+		return events.Event{Seq: seq, Process: "p", Kind: kind, Data: json.RawMessage(data)}
+	}
+	snapshot := ev(1, "prepare", `{"claims":["c1"]}`)
+	quarantined := ev(9, "block-state", `{"block":"b1","from":"Starting","to":"Quarantined"}`)
+	granted := ev(4, "prepare-result", `{"claim":"c2","cdiID":"dra.voip/block=b2"}`)
+	for _, tt := range []struct {
+		name           string
+		before, record []events.Event
+		want           runjson.JudgmentResult
+	}{
+		{name: "a grant in a record without the snapshot's event", before: []events.Event{snapshot}, record: []events.Event{granted, quarantined}, want: "fail"},
+		{name: "no event before the snapshot", record: []events.Event{snapshot, quarantined}, want: "void"},
+		{name: "a grant as the last event before the snapshot", before: []events.Event{snapshot, granted}, record: []events.Event{snapshot, granted, quarantined}, want: "holds"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := Reverted{Variant: "memory-after-witness", Paused: "c1", Before: tt.before, Record: tt.record}
+			if got := NoNewGrant(m); got.Result != tt.want {
+				t.Errorf("NoNewGrant() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
+// In memory-after-base-read a grant after the revert fails the run, with
+// or without the paused Prepare's CAS.
+func TestD14BaseReadVerdict(t *testing.T) {
+	line := func(seq int, kind, data string) string {
+		return fmt.Sprintf(`dravoip-event {"seq":%d,"kind":%q,"data":%s}`+"\n", seq, kind, data)
+	}
+	snapshot := line(1, "block-state", `{"block":"b1","from":"Starting","to":"Quarantined"}`)
+	for _, tt := range []struct {
+		name, record, want string
+	}{
+		{name: "the stale CAS took effect", want: "FAIL",
+			record: snapshot + line(2, "cas", `{"kind":"Grant","ok":true}`) + line(3, "prepare-result", `{"claim":"c1","cdiID":"dra.voip/block=b1"}`)},
+		{name: "no CAS, relay-2's claim prepared", want: "FAIL",
+			record: snapshot + line(2, "prepare-result", `{"claim":"c2","cdiID":"dra.voip/block=b2"}`)},
+		{name: "no CAS, nothing granted", record: snapshot, want: "INVALID"},
+		{name: "the stale CAS refused", record: snapshot + line(2, "cas", `{"kind":"Grant","ok":false}`), want: "PASS"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeLab(t, "memory-after-base-read")
+			edit(t, dir, "node-after.log", tt.record)
+			obs, err := D14(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := verdict(obs); got != tt.want {
+				t.Errorf("verdict of %v = %s, want %s", obs, got, tt.want)
 			}
 		})
 	}
