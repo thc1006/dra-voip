@@ -197,6 +197,11 @@ for x in $followed; do
     log "the follow of ${x%%:*} on $a ended with $rc"
     exit 1
   fi
+  # After a follow's timeout the log is read once more without -f.
+  if ((rc == 124)) && ! on "$a" "sudo crictl logs ${x%%:*}" >"$out/follow-${x%%:*}.log" 2>&1; then
+    log "the read of ${x%%:*} on $a after its follow failed"
+    exit 1
+  fi
   cat "$out/follow-${x%%:*}.log" >>"$out/old-node-${x#*:}.log"
 done
 follows=()

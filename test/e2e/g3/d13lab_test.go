@@ -54,11 +54,12 @@ import (
 // second list. Only crictl logs -f gives a 401 line, and it ends 0.2 s
 // later with "followed ID" in the calls. FAKE_FOLLOW drop, timeout,
 // gone, removed or quoted ends it 255, 124 or 1, removed with a stop
-// event and quoted with one inside a line; two adds container c3 of Pod
-// u1, whose follow writes an event line while c1's writes half of one;
-// drop-c3 adds c3 and ends only its follow 255; late-c1 adds c3 and ends
-// c1's follow 255 1.5 s after c3's ends 0; hang makes it stop the driver
-// and run on. pgrep logs its arguments.
+// event and quoted with one inside a line; timeout prints nothing, and
+// timeout-unread does the same and fails crictl logs without -f; two
+// adds container c3 of Pod u1, whose follow writes an event line while
+// c1's writes half of one; drop-c3 adds c3 and ends only its follow 255;
+// late-c1 adds c3 and ends c1's follow 255 1.5 s after c3's ends 0;
+// hang makes it stop the driver and run on. pgrep logs its arguments.
 // With FAKE_LATE date +%s is 800 s ahead after the join. FAKE_OLD_POD
 // gone or err makes the old dra-voip-node Pod's get after T1 find no Pod
 // or fail. Once Node worker-a is deleted, relay-1's Pod is gone, and so
@@ -156,15 +157,15 @@ case "$1" in
   two:c3) /bin/sleep 0.5 && printf 'dravoip-event {"seq":1,"process":"c3","kind":"cas"}\n' ;;
   late-c1:c1) /bin/sleep 1.5 ;;
   esac
-  printf 'log of %s\nE1223 reflector.go: Unauthorized\n' "$id"
+  case ${FAKE_FOLLOW:-} in timeout*) ;; *) printf 'log of %s\nE1223 reflector.go: Unauthorized\n' "$id" ;; esac
   case ${FAKE_FOLLOW:-} in
   removed) echo 'dravoip-event {"seq":2,"process":"c1","kind":"stop"}' ;;
   quoted) echo 'I1224 read dravoip-event {"seq":2,"process":"c1","kind":"stop"}' ;;
   esac
   /bin/sleep 0.2
   echo "followed $id" >>` + calls + `
-  case ${FAKE_FOLLOW:-}:$id in drop:* | drop-c3:c3 | late-c1:c1) exit 255 ;; timeout:*) exit 124 ;; gone:* | removed:* | quoted:*) exit 1 ;; esac ;;
-*"crictl logs"*) echo "log of ${1##* }" ;;
+  case ${FAKE_FOLLOW:-}:$id in drop:* | drop-c3:c3 | late-c1:c1) exit 255 ;; timeout*:*) exit 124 ;; gone:* | removed:* | quoted:*) exit 1 ;; esac ;;
+*"crictl logs"*) [ "${FAKE_FOLLOW:-}" != timeout-unread ] || exit 1; echo "log of ${1##* }" ;;
 esac
 `,
 		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"labctl $*\" >>" + calls + `
@@ -564,6 +565,7 @@ func TestD13LabFollowDrop(t *testing.T) {
 		{follow: "removed", fenced: true},
 		{follow: "quoted"},
 		{follow: "timeout", fenced: true},
+		{follow: "timeout-unread"},
 	} {
 		t.Run(tc.follow, func(t *testing.T) {
 			_, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted", "FAKE_FOLLOW="+tc.follow)
@@ -608,6 +610,18 @@ func TestD13LabFollowStopped(t *testing.T) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 			t.Fatalf("ssh %d of the follow still runs 5 s after d13lab.sh ended", pid)
 		}
+	}
+}
+
+// After a follow that ended at its timeout, the Pod's log holds what
+// crictl logs without -f printed.
+func TestD13LabFollowTimeout(t *testing.T) {
+	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_FOLLOW=timeout")
+	if err != nil {
+		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log")); string(b) != "log of c1\n" {
+		t.Errorf("old-node-u1.log = %q, %v; want the log of c1 read after its follow", b, err)
 	}
 }
 
