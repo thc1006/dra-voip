@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/containers"
@@ -131,7 +132,7 @@ func TestG2CheckDefines(t *testing.T) {
 		t.Fatal(err)
 	}
 	var defines []string
-	for _, m := range regexp.MustCompile(`(?m)^#!ifn?def (WITH_\w+)$`).FindAllStringSubmatch(string(kamailio.G2), -1) {
+	for _, m := range regexp.MustCompile(`(?m)^#!ifn?def (\w+)$`).FindAllStringSubmatch(string(kamailio.G2), -1) {
 		if !slices.Contains(defines, m[1]) {
 			defines = append(defines, m[1])
 		}
@@ -151,7 +152,10 @@ func TestG2CheckDefines(t *testing.T) {
 		for _, d := range sets[set] {
 			script.WriteString(" -A " + d)
 		}
-		script.WriteString(" 2>&1\n")
+		script.WriteString(" 2>&1; echo rc=$?\n")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "check.sh"), []byte(script.String()), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	name := fmt.Sprintf("%sg2-defines-%d", containers.Prefix, os.Getpid())
 	err = rt.Start(t.Context(), containers.Spec{Name: name, Image: kamailiocfg.Image,
@@ -162,16 +166,19 @@ func TestG2CheckDefines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := rt.ExecOutput(t.Context(), name, "sh", "-c", script.String()+"true\n")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	out, err := rt.ExecOutput(ctx, name, "sh", "/cfg/check.sh")
 	if err != nil {
-		t.Fatalf("%v\n%s", err, out)
+		last := out[max(0, bytes.LastIndex(out, []byte(defcheckMark))):]
+		t.Fatalf("%v with %d kamailio -c started; the last one's output:\n%s", err, bytes.Count(out, []byte(defcheckMark)), last)
 	}
 	runs := strings.Split(string(out), defcheckMark+"\n")[1:]
 	if len(runs) != len(sets) {
 		t.Fatalf("%d kamailio -c runs, want %d:\n%s", len(runs), len(sets), out)
 	}
 	for set, run := range runs {
-		if !strings.Contains(run, "config file ok") {
+		if !strings.Contains(run, "config file ok") || !strings.HasSuffix(run, "rc=0\n") {
 			t.Errorf("kamailio -c with %q:\n%s", sets[set], run)
 		}
 	}
