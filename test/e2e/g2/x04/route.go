@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,30 +30,37 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // Route judges x04-route from the gate journals and guard records in
 // dir: each relay that claims.json names by its call journaled that call,
 // whose Call-ID is in ua/CALL-caller/steps.jsonl, and no other, and the
 // guard of each call placed held. An offer that a gate refused is not in
-// its journal, so a call sent to a wrong gate and refused there does not
-// show. A file that cannot be read or parsed voids it, but a caller with
-// no steps.jsonl placed no call; only claims.json is needed to judge at
-// all.
+// its journal; kamailioOffers judges what Kamailio sent. A file that
+// cannot be read or parsed voids it, but a caller with no steps.jsonl
+// placed no call; only claims.json is needed to judge at all.
 func Route(dir string) (g1.Observation, error) {
 	var claims map[string]string
 	if err := g2.ReadJSON(dir, "claims.json", &claims); err != nil {
 		return g1.Observation{}, err
 	}
 	var fails, voids, timedOut []string
+	calls := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(claims)) {
 		call, err := callID(dir, name)
 		if err != nil {
 			voids = append(voids, fmt.Sprintf("call %s: %v", name, err))
 			continue
+		}
+		if call != "" {
+			calls[name] = call
 		}
 		// A guard file that cannot be read has no result.
 		g, _ := os.ReadFile(filepath.Join(dir, "guard-"+name+".txt"))
@@ -82,7 +90,69 @@ func Route(dir string) (g1.Observation, error) {
 		}
 	}
 	f, v := guardTimeouts(dir, timedOut)
+	fails, voids = append(fails, f...), append(voids, v...)
+	f, v = kamailioOffers(dir, claims, calls)
 	return g1.NewObservation("x04-route", append(fails, f...), append(voids, v...)), nil
+}
+
+// kamailioOffers judges what Kamailio sent each gate for each call of
+// calls, a Call-ID by name, in the bridge capture: every request goes to
+// the gate of the block of the call's relay, whose claim claims names,
+// and carries that relay's Claim UID and epoch. A call without an offer
+// at that gate voids, as the capture may have missed it.
+func kamailioOffers(dir string, claims, calls map[string]string) (fails, voids []string) {
+	var eos v1alpha1.EndpointOwnershipList
+	err := g2.ReadJSON(dir, "endpointownerships.json", &eos)
+	var epochs []v1alpha1.RelayEpoch
+	if err == nil {
+		epochs, err = g1.Watched[v1alpha1.RelayEpoch](filepath.Join(dir, "watch-relayepochs.json"))
+	}
+	var udps []capture.UDP
+	if err == nil {
+		udps, _, err = capture.ReadUDP(filepath.Join(dir, "capture", "bridge.pcap"))
+	}
+	if err != nil {
+		return nil, []string{fmt.Sprintf("Kamailio's requests are not judged: %v", g0a.MaskText(dir, err.Error()))}
+	}
+	gates := map[string]netip.AddrPort{}
+	for _, eo := range eos.Items {
+		for _, b := range eo.Spec.Blocks {
+			gate, err := netip.ParseAddrPort(fmt.Sprintf("%s:%d", b.GateIngress.BindIP, b.GateIngress.Port))
+			if err != nil {
+				return nil, []string{fmt.Sprintf("Kamailio's requests are not judged: block %s: %v", b.Name, err)}
+			}
+			gates[b.Name] = gate
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(calls)) {
+		i := slices.IndexFunc(epochs, func(re v1alpha1.RelayEpoch) bool { return re.Spec.ClaimUID == claims[name] })
+		if i < 0 {
+			voids = append(voids, fmt.Sprintf("relay %s has no RelayEpoch", name))
+			continue
+		}
+		re, offered := epochs[i].Spec, false
+		for _, block := range slices.Sorted(maps.Keys(gates)) {
+			reqs, err := g2.KamailioRequests(udps, topology.G0b().Kamailio.IP, gates[block], calls[name])
+			if err != nil {
+				voids = append(voids, fmt.Sprintf("call %s at block %s: %v", name, block, err))
+			}
+			for _, r := range reqs {
+				cmd, claim, epoch := r.Value["command"], r.Value["dra-claim-uid"], r.Value["dra-relay-epoch"]
+				switch {
+				case block != re.Block:
+					fails = append(fails, fmt.Sprintf("Kamailio sent call %s's %v to block %s, not to relay %s's", name, cmd, block, name))
+				case claim != re.ClaimUID || epoch != re.Epoch:
+					fails = append(fails, fmt.Sprintf("call %s's %v names claim %v and epoch %v, not relay %s's", name, cmd, claim, epoch, name))
+				case cmd == "offer":
+					offered = true
+				}
+			}
+		}
+		if !offered {
+			voids = append(voids, fmt.Sprintf("the bridge capture has no offer of call %s to relay %s's gate", name, name))
+		}
+	}
+	return fails, voids
 }
 
 // guardRows are the rows in which the driver waits for each call's guard.
