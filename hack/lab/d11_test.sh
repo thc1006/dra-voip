@@ -20,7 +20,9 @@ set -o errexit -o nounset -o pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
+job=
+held=
+trap 'kill $job $held 2>/dev/null || true; rm -rf "$T"' EXIT
 fails=0
 # refused runs d11.sh with its arguments and wants exit status 2, the
 # usage, and nothing made in OUT.
@@ -213,6 +215,40 @@ for f in starting/before/state starting/after/state-relay-r starting/after/state
 done
 if grep 'state.db' "$T/calls" | grep -v -q 'dravoip@10.78.0.11 '; then
   echo "FAIL: a state.db read not on worker-a: $(grep 'state.db' "$T/calls" | grep -v 'dravoip@10.78.0.11 ')" >&2
+  fails=$((fails + 1))
+fi
+# A remote job of this home holds the run back, and QUIET removed
+# meanwhile comes back, twice; once the job ends, the run goes on.
+mkdir -p "$T/h2/dra-voip-remote/jobs/j"
+(cd "$T/h2/dra-voip-remote/jobs/j" && exec timeout -k 5 120 tail -f /dev/null) &
+job=$!
+rm -f "$T/reset"
+HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH timeout -k 5 180 "$root/hack/lab/d11.sh" starting "$T/stage2" "$T/held" >"$T/out" 2>&1 </dev/null &
+held=$!
+for _ in $(seq 100); do
+  grep -qs 'QUIET set' "$T/held/steps.txt" && break
+  sleep 0.1
+done
+for i in 1 2; do
+  rm -f "$T/h2/dra-voip-remote/QUIET"
+  for _ in $(seq 300); do
+    [[ ! -e $T/h2/dra-voip-remote/QUIET ]] || break
+    sleep 0.1
+  done
+  [[ -e $T/h2/dra-voip-remote/QUIET ]] || { echo "FAIL: own job: QUIET not set again in 30 s, time $i" >&2; fails=$((fails + 1)); }
+done
+if grep -q 'remote jobs drained' "$T/held/steps.txt"; then
+  echo "FAIL: own job: drained while it runs" >&2
+  fails=$((fails + 1))
+fi
+kill "$job" || true
+wait "$job" || true
+job=
+rc=0
+wait "$held" || rc=$?
+held=
+if ((rc != 0)) || ! grep -q 'remote jobs drained' "$T/held/steps.txt"; then
+  echo "FAIL: own job: exit $rc, $(grep -c 'remote jobs drained' "$T/held/steps.txt") drains logged, $(tail -3 "$T/out")" >&2
   fails=$((fails + 1))
 fi
 
