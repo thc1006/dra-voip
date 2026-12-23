@@ -16,6 +16,7 @@ limitations under the License.
 
 // Package gatefault holds the faults.json and the judges of the gate's
 // fault cases: M10, M11, M16 and NG05, and NG09 and NG10 from the same runs.
+// It also holds M05's faults.json; M05's judge is in its own package.
 package gatefault
 
 import (
@@ -34,6 +35,7 @@ const journalDir = "/var/lib/dra-voip/journal"
 type entry struct {
 	Point   string `json:"point"`
 	Command string `json:"command,omitempty"`
+	Call    string `json:"call,omitempty"`
 	Action  string `json:"action"`
 	File    string `json:"file,omitempty"`
 	Count   int    `json:"count"`
@@ -50,6 +52,7 @@ func pause(point, command string) entry {
 }
 
 var faults = map[string][]entry{
+	"M05":  {{Point: fault.GateRequestRead, Command: "offer", Call: "m05c3-", Action: "pause", File: Release(fault.GateRequestRead), Count: 1}},
 	"M10":  {pause(fault.GateRequestRead, "offer")},
 	"M11":  {pause(fault.DrainBeforeClose, ""), pause(fault.GateOfferAdmitted, "")},
 	"M16":  {{Point: fault.GateOfferReplyLost, Action: "drop", Count: 1}},
