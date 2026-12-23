@@ -572,6 +572,23 @@ func TestG2ReinviteLongAnswer(t *testing.T) {
 	}
 }
 
+// The address of the last offer is read after its m-line too: the same
+// offer again, with an "m" in s= and a media c= line, gets 200.
+func TestG2ReinviteSameMediaAddress(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	u.re.Store(200)
+	sdp := strings.NewReplacer("s=-", "s=media", "RTP/AVP 0\r\n", "RTP/AVP 0\r\nc=IN IP4 127.0.0.3\r\n").Replace(offer)
+	c := k.dial("same-media-address", sdp, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	if raw, m := c.send("INVITE", sdp); m.Status != 200 {
+		t.Errorf("the same offer again: got\n%s\nwant 200", raw)
+	}
+}
+
 // With WITH_UPDATE_REFRESH, an UPDATE without a body, a session refresh,
 // reaches the callee and its 200 the caller, and the relay gets nothing.
 // One with an offer still gets 488.
