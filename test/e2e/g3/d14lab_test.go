@@ -31,27 +31,38 @@ import (
 
 // runD14Lab runs d14lab.sh with extra in its environment on a fake lab whose labctl
 // boots worker-a again at each step and whose slice watch runs for 30 s,
-// or ends at once with FAKE_WATCH_ENDS set. voip-controller runs on
+// or ends at once with FAKE_WATCH_ENDS set. A second after it starts,
+// the watch calls kubectl slice-event, which the calls show; the slices
+// are tainted from their second read, and the quarantines after the
+// revert are there from their second read. voip-controller runs on
 // worker-b, or on FAKE_CONTROLLER_NODE. It returns the output
 // directory, the lab's calls and the driver's error.
 func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	fake := t.TempDir()
 	boot := filepath.Join(fake, "boot")
+	// second N NAME succeeds from the Nth read of NAME on.
+	second := `second() { echo >>` + fake + `/$2; [ "$(wc -l <` + fake + `/$2)" -ge "$1" ]; }
+`
 	kubectl := `boot=$(cat ` + boot + ` 2>/dev/null || echo 0)
-case "$*" in
+` + second + `case "$*" in
 *"name=voip-controller"*) echo "${FAKE_CONTROLLER_NODE:-worker-b}" ;;
-*"--watch"*) echo '{"type": "ADDED", "object": {}}'; [ -n "${FAKE_WATCH_ENDS:-}" ] || exec sleep 30 ;;
+*"--watch"*)
+  sleep 1 && kubectl slice-event >/dev/null
+  echo '{"type": "ADDED", "object": {}}'
+  [ -n "${FAKE_WATCH_ENDS:-}" ] || exec sleep 30 ;;
 *"get endpointownerships"*) echo '{"items": [{"spec": {"owners": [{"nodeName": "worker-a"}], "blocks": [{"name": "b1"}]}}]}' ;;
 *"get relayepochs"*) if [ -e ` + filepath.Join(fake, "relay") + ` ]; then echo '{"items": [{}]}'; else echo '{"items": []}'; fi ;;
-*"get blockquarantines"*) if [ "$boot" = 2 ]; then echo '{"items": [{}]}'; else echo '{"items": []}'; fi ;;
+*"get blockquarantines"*) if [ "$boot" = 2 ] && second 2 bq; then echo '{"items": [{}]}'; else echo '{"items": []}'; fi ;;
 *"get node worker-a"*) echo "boot-$boot" ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
 *"logs -n dra-voip-system"*) echo "dravoip-event {\"kind\": \"register-result\", \"bootID\": \"boot-$boot\", \"data\": {}}" ;;
 *"create -f"*) touch ` + filepath.Join(fake, "relay") + ` ;;
 *"pod relay-1 -o jsonpath"*) echo claim-1 ;;
 *"resourceclaim -o json claim-1"*) echo '{"status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}' ;;
-*"get resourceslices -o json"*) echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{"name": "b1", "taints": [{"key": "k"}]}]}}]}' ;;
+*"get resourceslices -o json"*)
+  if second 2 slices; then t='[{"key": "k"}]'; else t='[]'; fi
+  echo "{\"items\": [{\"spec\": {\"nodeName\": \"worker-a\", \"devices\": [{\"name\": \"b1\", \"taints\": $t}]}}]}" ;;
 *) echo '{}' ;;
 esac
 `
@@ -87,19 +98,22 @@ echo '{"vm": "worker-a", "name": "d14", "op": "x"}'
 // what the D14 judge reads. A disk snapshot or revert boots worker-a, so
 // table inet dravoip is put back after each.
 func TestD14LabVariants(t *testing.T) {
+	// The driver waits for the taint, the watch's first event and the
+	// quarantines, which the fake gives late.
+	slices, bq := "get resourceslices -o json", "get blockquarantines -o json"
 	for _, tc := range []struct {
 		variant string
 		want    []string
 		obs     int
 	}{
 		{variant: "disk", want: []string{"get relayepochs", "name=voip-controller", "labctl worker-snapshot -state", "-vm worker-a -name d14 -lock-fd 3\n",
-			"logs -n dra-voip-system", "ssh sudo nft -f -", "create -f",
-			"get blockquarantines", "labctl worker-revert", "logs -n dra-voip-system", "ssh sudo nft -f -", "get blockquarantines",
+			"logs -n dra-voip-system", "ssh sudo nft -f -", "create -f", slices, slices, "kubectl slice-event\n", "get blockquarantines",
+			"labctl worker-revert", "logs -n dra-voip-system", "ssh sudo nft -f -", bq, bq,
 			"ssh sudo crictl ps -q --label io.kubernetes.pod.namespace=voip-ns1 --label io.kubernetes.pod.name=relay-1", "labctl worker-snapshot-delete"}, obs: 4},
 		{variant: "memory-after-witness", want: []string{"ssh sudo tee /var/lib/dra-voip/faults.json", "create -f", "fault-hits.log", "get relayepochs",
-			"name=voip-controller", "labctl worker-snapshot -state", "-lock-fd 3 -memory", "ssh sudo touch /var/lib/dra-voip/d14-release", "create -f",
-			"pod/relay-2", "get -n voip-ns1 pod relay-2 -o json", "labctl worker-revert", "ssh sudo touch /var/lib/dra-voip/d14-release",
-			"fault-hits.log", "ssh sudo crictl ps", "labctl worker-snapshot-delete"}, obs: 5},
+			"name=voip-controller", "labctl worker-snapshot -state", "-lock-fd 3 -memory", "ssh sudo touch /var/lib/dra-voip/d14-release", slices, slices, "create -f",
+			"pod/relay-2", "get -n voip-ns1 pod relay-2 -o json", "kubectl slice-event\n", "labctl worker-revert", "ssh sudo touch /var/lib/dra-voip/d14-release",
+			"fault-hits.log", bq, bq, "ssh sudo crictl ps", "labctl worker-snapshot-delete"}, obs: 5},
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
 			out, calls, err := runD14Lab(t, "D14_VARIANT="+tc.variant)
@@ -114,6 +128,10 @@ func TestD14LabVariants(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(out, "watch-whole")); err != nil {
 				t.Errorf("d14lab.sh with the slice watch running: %v; want watch-whole", err)
+			}
+			var after struct{ Items []any }
+			if err := readJSON(filepath.Join(out, "blockquarantines-after.json"), &after); err != nil || len(after.Items) != 1 {
+				t.Errorf("blockquarantines-after.json has %d items, %v; want the one the fake gives late", len(after.Items), err)
 			}
 		})
 	}
