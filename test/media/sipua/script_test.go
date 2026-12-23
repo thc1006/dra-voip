@@ -26,9 +26,11 @@ import (
 func TestReadScript(t *testing.T) {
 	got, err := ReadScript(strings.NewReader(`[{"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22"},
 		{"id": "hold", "file": "/run/x04/hold", "timeout": "10m", "action": "reinvite", "dir": "inactive"},
+		{"id": "refused", "action": "reinvite", "dir": "sendonly", "code": 488},
 		{"id": "end", "action": "bye"}]`))
 	want := []Step{{ID: "call", Action: "invite", To: "sip:ua-b@10.77.0.22"},
-		{ID: "hold", File: "/run/x04/hold", Timeout: 10 * time.Minute, Action: "reinvite", Dir: "inactive"}, {ID: "end", Action: "bye"}}
+		{ID: "hold", File: "/run/x04/hold", Timeout: 10 * time.Minute, Action: "reinvite", Dir: "inactive"},
+		{ID: "refused", Action: "reinvite", Dir: "sendonly", Code: 488}, {ID: "end", Action: "bye"}}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("ReadScript = %+v, %v; want %+v", got, err, want)
 	}
@@ -45,6 +47,9 @@ func TestReadScript(t *testing.T) {
 		`[{"id": "a", "action": "bye", "dir": "inactive"}]`,
 		`[{"id": "a", "action": "cancel"}]`,
 		`[{"id": "a", "action": "bye", "at": "1s"}]`,
+		`[{"id": "a", "action": "bye", "code": 488}]`,
+		`[{"id": "a", "action": "reinvite", "dir": "sendonly", "code": 200}]`,
+		`[{"id": "a", "action": "reinvite", "dir": "sendonly", "code": 700}]`,
 	} {
 		if s, err := ReadScript(strings.NewReader(bad)); err == nil {
 			t.Errorf("ReadScript(%s) = %+v, want an error", bad, s)
