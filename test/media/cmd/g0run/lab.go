@@ -55,12 +55,12 @@ seven parts of the run's verdict to DIR/smoke.txt and stdout, and the
 run's record to DIR/run.json, which the evidence part holds to valid.
 It is a smoke check with the lab's gates, not a design 8.1 verdict. It
 takes the lab lock, or with -lock-fd the one its parent holds on fd N.
-lab variant runs the call as item C, variant V, of the G0b baseline,
-with FILE's sha256 and the seed N, random by default, and writes
-checks.txt in place of smoke.txt. g0run suite analyze judges the run;
-until then its outcome says it is not judged. A check run's outcome
-also says it counts toward no baseline. A calibration run records, in
-place of the outcome and FILE's sha256, that g0run suite analyze
+lab variant runs the call as item C, variant V, of the G0b baseline or
+X01, which needs -g2 and -purpose check, with FILE's sha256 and the seed
+N, random by default, and writes checks.txt in place of smoke.txt. g0run
+suite analyze judges the run; until then its outcome says it is not
+judged. A check run's outcome also says it counts toward no baseline.
+A calibration run records, in place of the outcome and FILE's sha256, that g0run suite analyze
 measures it. A robustness run is M20 port-block or stop-relay under
 netem jitter, of a delay of 150 ms and a jitter of 140 ms unless
 -netem-delay-ms and -netem-jitter-ms give those of its suite. A formal
@@ -131,16 +131,19 @@ func parseLab(args []string) (labArgs, error) {
 		return a, err
 	}
 	if a.kind == "variant" {
-		items := baseline.Items("g0b")
-		i := slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == caseID && it.Variant == variant })
+		it, ok := baseline.Find("g0b", caseID, variant)
 		switch {
-		case i < 0:
-			return a, fmt.Errorf("no G0b baseline item %q, variant %q", caseID, variant)
+		case !ok:
+			return a, fmt.Errorf("no G0b item %q, variant %q", caseID, variant)
+		case caseID == "X01" && a.g2 == "":
+			return a, errors.New("lab variant -case X01 needs -g2: G0b's own Kamailio does not fork")
 		case a.oracle == "":
 			return a, errors.New("lab variant needs -oracle")
 		case !slices.Contains([]string{"baseline", "check", "calibration", "robustness", "formal"}, purpose):
 			return a, fmt.Errorf("lab variant needs -purpose baseline, check, calibration, robustness or formal, not %q", purpose)
-		case purpose == "robustness" && !robust(items[i]):
+		case caseID == "X01" && purpose != "check":
+			return a, fmt.Errorf("lab variant -case X01 runs only with -purpose check, not %q: X01 is in no G0b baseline", purpose)
+		case purpose == "robustness" && !robust(it):
 			return a, fmt.Errorf("lab variant -purpose robustness runs M20 port-block or stop-relay, not %s %q", caseID, variant)
 		case purpose != "robustness" && purpose != "formal" && nm != lab.DefaultNetem:
 			return a, errors.New("-netem-delay-ms and -netem-jitter-ms are for -purpose robustness or formal")
@@ -156,7 +159,7 @@ func parseLab(args []string) (labArgs, error) {
 		if err := nm.Check(); err != nil {
 			return a, err
 		}
-		a.item = &g0b.Item{Item: items[i], Seed: seed, Purpose: runjson.Purpose(purpose), Netem: &nm, Series: series, Attempt: attempt}
+		a.item = &g0b.Item{Item: it, Seed: seed, Purpose: runjson.Purpose(purpose), Netem: &nm, Series: series, Attempt: attempt}
 	}
 	switch {
 	case a.state == "" || a.out == "":

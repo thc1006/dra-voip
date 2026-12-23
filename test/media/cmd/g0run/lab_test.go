@@ -167,6 +167,7 @@ func TestLabVariantUsage(t *testing.T) {
 		{"lab", "variant", "-case", "selftest", "-variant", "1", "-oracle", "f", "-state", "s", "-out", "x"},
 		{"lab", "variant", "-case", "selftest", "-variant", "1", "-purpose", "formal", "-oracle", "f", "-state", "s", "-out", "x"},
 		{"lab", "variant", "-case", "M20", "-variant", "wrong-advertised-ip", "-purpose", "robustness", "-oracle", "f", "-state", "s", "-out", "x"},
+		{"lab", "variant", "-case", "X01", "-variant", "first", "-purpose", "check", "-oracle", "f", "-state", "s", "-out", "x"},
 	} {
 		var stderr bytes.Buffer
 		if code := run(args, &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), "g0run lab variant -case C") {
@@ -293,6 +294,20 @@ func TestLabM01Commits(t *testing.T) {
 	// A test binary is not linked with a commit.
 	if c := defaultDeps(t.TempDir()).Commits; c.Test != "unknown" || c.Analyzer != "unknown" {
 		t.Errorf("commits of a binary without one: %+v", c)
+	}
+}
+
+// X01 is no baseline item; on the G2 path lab variant runs it as a check.
+func TestLabVariantX01(t *testing.T) {
+	a, err := parseLab([]string{"variant", "-case", "X01", "-variant", "second", "-purpose", "check", "-oracle", "f", "-state", "s", "-out", "o", "-g2", "g"})
+	if err != nil || a.item == nil || a.item.CaseID != "X01" || a.item.Variant != "second" || a.item.Declared != "pass" {
+		t.Errorf("parseLab() = %+v, %v; want X01 second, declared pass", a.item, err)
+	}
+	for _, p := range []string{"formal", "baseline"} {
+		_, err := parseLab([]string{"variant", "-case", "X01", "-variant", "second", "-purpose", p, "-oracle", "f", "-state", "s", "-out", "o", "-g2", "g", "-plan", "f"})
+		if err == nil || !strings.Contains(err.Error(), "runs only with -purpose check") {
+			t.Errorf("parseLab(-purpose %s) error %v, want X01 refused", p, err)
+		}
 	}
 }
 
