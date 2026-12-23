@@ -1559,6 +1559,38 @@ func TestNightlyCleanup(t *testing.T) {
 	}
 }
 
+// The release reports the vulnerabilities of every image in a file written
+// before SHA256SUMS, so the report is attested and uploaded with the others.
+func TestReleaseImageReport(t *testing.T) {
+	j := load(t, "release.yml").Jobs["release"]
+	run := step(t, j, "Report the vulnerabilities of every image")
+	m := regexp.MustCompile(`(?m)^env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL hack/scan-images\.sh --report "\$OUT/[^"/]+" (.*)$`).FindStringSubmatch(run)
+	if m == nil {
+		t.Fatalf("release.yml: the report step does not run hack/scan-images.sh --report \"$OUT/FILE\" without the ID token: %q", run)
+	}
+	dirs, err := os.ReadDir("../../images")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range dirs {
+		if !slices.Contains(strings.Fields(m[1]), d.Name()) {
+			t.Errorf("release.yml: the report has no image %s", d.Name())
+		}
+	}
+	report, sums := -1, -1
+	for i, s := range j.Steps {
+		switch s.Name {
+		case "Report the vulnerabilities of every image":
+			report = i
+		case "Write SHA256SUMS":
+			sums = i
+		}
+	}
+	if report > sums {
+		t.Errorf("release.yml: the report step is step %d, after SHA256SUMS at step %d", report, sums)
+	}
+}
+
 // The release builds, pushes and attests every Go image, an images/NAME
 // whose binary is cmd/NAME, and ships its binary.
 func TestReleaseGoImages(t *testing.T) {
@@ -1579,10 +1611,16 @@ func TestReleaseGoImages(t *testing.T) {
 	if !ok {
 		t.Fatal("release.yml: the images step does not run hack/build-images.sh")
 	}
-	scanned := regexp.MustCompile(`hack/scan-images\.sh (.*)$`).FindStringSubmatch(step(t, j, "Scan the images"))
+	// The scan runs without the token that signs attestations.
+	scanned := regexp.MustCompile(`^env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL hack/scan-images\.sh (.*)$`).FindStringSubmatch(step(t, j, "Scan the images"))
 	if scanned == nil {
-		t.Fatal("release.yml: the scan step does not run hack/scan-images.sh")
+		t.Fatal("release.yml: the scan step does not run hack/scan-images.sh without the ID token")
 	}
+	ci := regexp.MustCompile(`(?m)^\s*([a-z0-9 |-]+)\) scan\+=`).FindStringSubmatch(step(t, load(t, "ci.yml").Jobs["images"], "Scan the Go images"))
+	if ci == nil {
+		t.Fatal(`ci.yml: the images job's scan step has no "NAME | ...) scan+=" case`)
+	}
+	ciScanned := strings.Fields(strings.ReplaceAll(ci[1], "|", " "))
 	var attested []string
 	scan, push := -1, -1
 	for i, s := range j.Steps {
@@ -1604,20 +1642,28 @@ func TestReleaseGoImages(t *testing.T) {
 		"release.yml images":    strings.Fields(built),
 		"release.yml attested":  attested,
 		"release.yml scanned":   strings.Fields(scanned[1]),
+		"ci.yml scanned":        ciScanned,
 		"push-images.sh pushes": strings.Fields(string(m[1])),
 	}
 	dirs, err := os.ReadDir("../../images")
 	if err != nil {
 		t.Fatal(err)
 	}
+	var goImages []string
 	for _, d := range dirs {
 		if _, err := os.Stat("../../cmd/" + d.Name()); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
+		goImages = append(goImages, d.Name())
 		for what, names := range lists {
 			if !slices.Contains(names, d.Name()) {
 				t.Errorf("%s: %v has no %s", what, names, d.Name())
 			}
+		}
+	}
+	for _, name := range ciScanned {
+		if !slices.Contains(goImages, name) {
+			t.Errorf("ci.yml scanned: %s is not a Go image %v", name, goImages)
 		}
 	}
 }

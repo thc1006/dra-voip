@@ -29,16 +29,29 @@ trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err='' out=''
 root=$tmp/root
 
-# The fake trivy logs its arguments, and finds a vulnerability in an image
-# whose ID is in FAKE_VULN; the fake runtime saves an image as its ID.
+# The fake trivy logs its arguments, fails the database download when
+# FAKE_DB_FAIL is set, finds a vulnerability in an image whose ID is in
+# FAKE_VULN and fails to scan one in FAKE_BROKEN; the fake runtime saves an
+# image as its ID.
 mkdir -p "$tmp/fake/pkg" "$tmp/bin"
 cat >"$tmp/fake/pkg/trivy" <<'TRIVY'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_LOG"
-case $1 in
-  version) echo '{"Version":"0.77.0","VulnerabilityDB":{"UpdatedAt":"2026-12-21T19:15:13Z"}}' ;;
-  image) for a; do [[ $prev == --input ]] && [[ " $FAKE_VULN " == *" $(<"$a") "* ]] && exit 1; prev=$a; done ;;
-esac
+[[ -n $FAKE_DB_FAIL && " $* " == *" --download-db-only "* ]] && exit 1
+[[ $1 == version ]] && echo '{"Version":"0.77.0","VulnerabilityDB":{"UpdatedAt":"2026-12-21T19:15:13Z"}}'
+id= output= code=0 vulns='[]'
+while (($#)); do
+  case $1 in
+    --input) id=$(<"$2") ;;
+    --output) output=$2 ;;
+    --exit-code) code=$2 ;;
+  esac
+  shift
+done
+[[ -n $id && " $FAKE_BROKEN " == *" $id "* ]] && exit 2
+[[ -n $id && " $FAKE_VULN " == *" $id "* ]] && vulns='[{"VulnerabilityID":"CVE-2026-0001","Severity":"LOW"}]'
+[[ -n $output ]] && echo "{\"Results\":[{\"Vulnerabilities\":$vulns}]}" >"$output"
+[[ $vulns != '[]' ]] && exit "$code"
 exit 0
 TRIVY
 chmod +x "$tmp/fake/pkg/trivy"
@@ -76,7 +89,7 @@ run() {
   rc=0
   env PATH="$tmp/bin:$PATH" SCRIPT="$script" FAKE_ROOT="$root" FAKE_HOST=Linux/x86_64 \
     FAKE_LOG="$tmp/trivy.log" FAKE_FETCH="$tmp/fetch.log" FAKE_TARBALL="$tmp/fake/trivy.tar.gz" \
-    FAKE_TGZ="$tgz" FAKE_BIN="$bin" FAKE_VULN= "${vars[@]}" \
+    FAKE_TGZ="$tgz" FAKE_BIN="$bin" FAKE_VULN= FAKE_BROKEN= FAKE_DB_FAIL= TMPDIR="$tmp/scratch" "${vars[@]}" \
     bash "$tmp/driver.sh" "$@" >"$tmp/out" 2>"$tmp/err" || rc=$?
   out=$(<"$tmp/out") err=$(<"$tmp/err")
 }
@@ -102,6 +115,7 @@ pins=$(
 )
 check "pins a Trivy version with two sha256" test "$pins" == ok
 
+mkdir "$tmp/scratch"
 record voip-relay sha256:relay
 record voip-controller sha256:controller
 
@@ -145,13 +159,43 @@ check "a finding does not stop the other scans" test "$(grep -c -- '--input' "$t
 check "the image with the finding is named" has "in: voip-relay" "$err"
 check "an installed trivy is reused" lines "$tmp/fetch.log" 0
 
+report=$tmp/report.json
+run FAKE_VULN=sha256:relay -- --report "$report" voip-relay voip-controller
+check "report: a finding passes" test "$rc" -eq 0
+check "report: one entry per image, in order" test "$(jq -r '[.images[] | "\(.name)=\(.imageID)"] | join(" ")' "$report")" == \
+  "voip-relay=sha256:relay voip-controller=sha256:controller"
+check "report: keeps the finding" test "$(jq '.images[0].report.Results[0].Vulnerabilities | length' "$report")" -eq 1
+check "report: names Trivy and its database" test "$(jq -r '"\(.trivy) \(.database)"' "$report")" == "0.77.0 2026-12-21T19:15:13Z"
+check "report: counts the findings" has "vulnerabilities: 1" "$out"
+check "report: scans as JSON" has "--format json" "$(grep -- --input "$tmp/trivy.log")"
+for flag in --severity --ignore-unfixed --ignorefile --exit-code; do
+  check "report: no $flag" test "$(grep -- --input "$tmp/trivy.log" | grep -cF -- "$flag")" -eq 0
+done
+
+rm -f "$report"
+run FAKE_BROKEN=sha256:controller -- --report "$report" voip-relay voip-controller
+check "report: a failed scan fails" test "$rc" -eq 1
+check "report: the failed image is named" has "failed for: voip-controller" "$err"
+check "report: no file after a failed scan" test ! -e "$report"
+
+run -- --report
+check "--report without FILE is a usage error" test "$rc" -eq 2
+run -- --report "$report"
+check "--report without NAME is a usage error" test "$rc" -eq 2
+
 echo tampered >"$root/_output/bin/trivy-0.77.0"
 run -- voip-relay
 check "a changed trivy is downloaded again" lines "$tmp/fetch.log" 1
 check "a changed trivy is replaced" test "$(sum "$root/_output/bin/trivy-0.77.0")" == "$bin"
 
+run FAKE_DB_FAIL=1 -- voip-relay
+check "a failed database download fails" test "$rc" -ne 0
+check "a failed database download scans nothing" test "$(grep -c -- --input "$tmp/trivy.log")" -eq 0
+
 run -- sipp
 check "a missing record fails" test "$rc" -ne 0
+
+check "no run leaves a temporary directory" test -z "$(ls -A "$tmp/scratch")"
 
 if ((fails)); then
   echo "scan-images_test.sh: $fails failed, $passes passed" >&2

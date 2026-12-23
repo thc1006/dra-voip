@@ -90,6 +90,17 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL hack/scan-images.sh dra-voip-node voip-controller voip-relay voip-kamailio-executor
+      # Every image, every severity, fixed or not, goes into a report that is
+      # uploaded with the files. Findings do not fail the step; a maintainer
+      # triages them by source package in docs/known-issues.md before
+      # publishing the draft.
+      - name: Report the vulnerabilities of every image
+        timeout-minutes: 20
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          hack/build-images.sh pjsua rtpengine nft-helper sipp
+          env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL hack/scan-images.sh --report "$OUT/image-vulnerabilities.json" dra-voip-node voip-controller voip-relay voip-kamailio-executor pjsua rtpengine nft-helper sipp
       - name: Pack the state fixture
         run: |
           tar -C internal/state/testdata/state/HEAD --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
