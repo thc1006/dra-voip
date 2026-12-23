@@ -322,13 +322,21 @@ var keyPairs = struct {
 // keygen runs the real ssh-keygen once for each comment, which names the
 // build or the VM, and copies that key pair for later calls: a build runs
 // it six times, at several milliseconds each. A build's own key still
-// differs between builds with different IDs.
+// differs between builds with different IDs. As ssh-keygen with no answer
+// on stdin, it exits 1 rather than overwrite a private key.
 func keygen(ctx context.Context, argv []string) ([]byte, []byte, error) {
 	comment, p := argv[slices.Index(argv, "-C")+1], argv[len(argv)-1]
 	keyPairs.Lock()
 	defer keyPairs.Unlock()
 	if k, ok := keyPairs.m[comment]; ok {
-		return nil, nil, errors.Join(os.WriteFile(p, k[0], 0o600), os.WriteFile(p+".pub", k[1], 0o644))
+		err := createFile(p, k[0])
+		if errors.Is(err, fs.ErrExist) {
+			return []byte(p + " already exists.\nOverwrite (y/n)? "), nil, &lab.ExitError{Code: 1}
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, os.WriteFile(p+".pub", k[1], 0o644)
 	}
 	if _, _, err := lab.LocalExec()(ctx, argv, nil); err != nil {
 		return nil, nil, err
