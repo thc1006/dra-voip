@@ -161,5 +161,10 @@ k get -n "$ns" pod relay-1 -o json >"$out/relay-1-after.json"
 k get blockquarantines -o json >"$out/blockquarantines-after.json"
 eo >"$out/eo-after.json"
 node_log worker-a --all-containers >"$out/node-after.log"
-if [[ $variant != disk ]]; then on "$a" "sudo journalctl -u kubelet --no-pager --since @$since" >"$out/kubelet-worker-a.log" || true; fi
+if [[ $variant != disk ]]; then
+  on "$a" "sudo journalctl -u kubelet --no-pager --since @$since" >"$out/kubelet-worker-a.log" || true
+  # A later run's Prepare is to pause again, and its wait to see its own hit.
+  on "$a" "sudo rm -f /var/lib/dra-voip/faults.json $release /var/lib/dra-voip/fault-hits.log"
+  armed=
+fi
 log "done"
