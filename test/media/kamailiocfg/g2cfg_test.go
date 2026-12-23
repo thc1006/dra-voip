@@ -580,9 +580,9 @@ func TestG2ConfigEarlyAnswer(t *testing.T) {
 func TestG2ConfigAnswer(t *testing.T) {
 	reply := block(t, code(kamailio.G2), "onreply_route {")
 	inOrder(t, "onreply_route", reply, "if ($rs >= 300)", "return;", "$sht(callset=>$(ci{s.md5})) == $null", "drop;",
-		"!t_check_trans() && $sht(ans=>$var(ak)) == $null", "drop;",
+		"!t_check_trans() && $sht(ans=>$var(ak)) == $null", "drop;", "$sht(ans=>$var(ak)) != $var(ar)", "drop;",
 		"$sht(ans=>$var(ak)) == $null && $sht(dels=>$var(dk)) != $null", "drop;", "$avp(setid) = $var(set);",
-		"rtpengine_answer(", "if ($sht(ans=>$var(ak)) == $null)", "route(RECORD_DELETE);", "route(NO_ANSWER);", "drop;", "drop;", "$sht(ans=>$var(ak)) = 1;")
+		"rtpengine_answer(", "if ($sht(ans=>$var(ak)) == $null)", "route(RECORD_DELETE);", "route(NO_ANSWER);", "drop;", "drop;", "$sht(ans=>$var(ak)) = $var(ar);")
 	_, flags, _ := strings.Cut(reply, `rtpengine_answer("`)
 	flags, _, _ = strings.Cut(flags, `")`)
 	for _, f := range []string{"dra-proto=2", "dra-claim-uid=$var(claim)", "dra-relay-epoch=$var(epoch)", "dra-request-id=$var(rid)"} {
@@ -965,7 +965,7 @@ func TestG2ConfigEndedCalls(t *testing.T) {
 		"if ($sht(dels=>$var(dk)) != $null", `dlg_set_timeout("4");`, "G2-SHORT-TIMEOUT")
 	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "rtpengine_answer(", "if ($sht(dels=>$var(dk)) != $null)",
 		"route(RESEND_DELETE);", "if ($sht(ans=>$var(ak)) == $null)", "G2-DROP 2xx-ended-during-answer", "drop;",
-		`set_body("$var(new)"`, "route(RECORD_ANSWER);", "$sht(ans=>$(ci{s.md5}):tc) = 1;", "$sht(ans=>$var(ak)) = 1;")
+		`set_body("$var(new)"`, "route(RECORD_ANSWER);", "$sht(ans=>$(ci{s.md5}):tc) = 1;", "$sht(ans=>$var(ak)) = $var(ar);")
 	// On tm's own failure reply to the INVITE, dialog:failed runs inside
 	// the same worker, and its DLG_DELETE sets $var. So each t_reply of the
 	// INVITE's routes is their last step, and after a failed t_relay the
