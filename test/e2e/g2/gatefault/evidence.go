@@ -24,6 +24,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 )
 
 // ReadHits returns the lines of a copy of the relay's fault-hits.log.
@@ -110,4 +112,16 @@ func ReadClosed(relayLog []byte, epoch string) (Closed, error) {
 		}
 	}
 	return c, nil
+}
+
+// DrainedAt returns when relayLog, the relay's log, says the drain of
+// epoch ended, or the zero time.
+func DrainedAt(relayLog []byte, epoch string) time.Time {
+	var at time.Time
+	for line := range bytes.Lines(relayLog) {
+		if m := g2.DrainedLine.FindSubmatch(bytes.TrimSpace(line)); m != nil && string(m[2]) == epoch {
+			at, _ = time.Parse(time.RFC3339Nano, string(m[1]))
+		}
+	}
+	return at
 }

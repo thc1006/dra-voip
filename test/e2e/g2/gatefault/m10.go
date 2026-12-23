@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"time"
 
@@ -36,9 +35,6 @@ import (
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
-
-// drainedLine is what voip-relay logs once its drain report is answered.
-var drainedLine = regexp.MustCompile(`^time=(\S+) level=INFO msg=drained epoch=(\S+) seq=\d+$`)
 
 // refused is the gate's reason for a new call once its admission closed.
 const refused = "admission closed: the relay drains"
@@ -210,11 +206,7 @@ func M10(dir string) ([]g1.Observation, error) {
 	if l.Closed, err = ReadClosed(relayLog, epoch); err != nil {
 		return nil, err
 	}
-	for line := range bytes.Lines(relayLog) {
-		if m := drainedLine.FindSubmatch(bytes.TrimSpace(line)); m != nil && string(m[2]) == epoch {
-			l.Drained, _ = time.Parse(time.RFC3339Nano, string(m[1]))
-		}
-	}
+	l.Drained = DrainedAt(relayLog, epoch)
 	var st capture.Stats
 	l.Gate, st, l.GateErr = capture.ReadUDP(filepath.Join(dir, "gate.pcap"))
 	if l.GateErr == nil && st.IncompleteTail {

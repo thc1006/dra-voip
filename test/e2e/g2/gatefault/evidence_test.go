@@ -74,3 +74,15 @@ time=2026-12-18T10:00:00.5Z level=INFO msg="drain requested" epoch=ffff
 		t.Errorf("ReadClosed without the lines = %+v, %v; want zero", got, err)
 	}
 }
+
+func TestDrainedAt(t *testing.T) {
+	const epoch = "4f0c2a9d1e7b3c5a8d6e2f1a0b9c8d7e"
+	log := "time=2026-12-18T10:00:09Z level=INFO msg=drained epoch=ffff seq=2\n" +
+		"time=2026-12-18T10:00:12.5Z level=INFO msg=drained epoch=" + epoch + " seq=7\n"
+	if got, want := DrainedAt([]byte(log), epoch), time.Date(2026, 12, 18, 10, 0, 12, 5e8, time.UTC); !got.Equal(want) {
+		t.Errorf("DrainedAt = %v, want %v", got, want)
+	}
+	if got := DrainedAt([]byte(log), "eeee"); !got.IsZero() {
+		t.Errorf("DrainedAt of an epoch without the line = %v, want zero", got)
+	}
+}
