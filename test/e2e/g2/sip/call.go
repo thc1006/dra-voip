@@ -127,7 +127,7 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 		}
 	}
 	var lost string
-	_, err := g0a.TcpdumpStats(r.BridgeStderr)
+	captured, err := g0a.TcpdumpStats(r.BridgeStderr)
 	switch st := r.BridgeStats; {
 	case st.IncompleteTail:
 		lost = "the bridge capture ends inside a record"
@@ -135,6 +135,9 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 		lost = fmt.Sprintf("the bridge capture has %d frames cut short", st.Truncated)
 	case err != nil:
 		lost = "the bridge capture: " + err.Error()
+	// A file that lost whole records at its end still reads cleanly.
+	case st.Frames != captured:
+		lost = fmt.Sprintf("the bridge capture holds %d frames, tcpdump captured %d", st.Frames, captured)
 	}
 	outside := func(at time.Time) bool { return at.Before(from) || at.After(to) }
 	// The oracle's transit bounds were measured at one bridge capture too.

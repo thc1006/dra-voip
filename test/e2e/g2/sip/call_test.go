@@ -40,7 +40,7 @@ import (
 // oracle's g0b batch, and the call as open finds it.
 func m01Run(t *testing.T) (Run, call) {
 	t.Helper()
-	udps, _, err := capture.ReadUDP(filepath.Join("..", "..", "..", "media", "g0b", "testdata", "m01-20261212T125517Z-5ade", "capture", "bridge.pcap"))
+	udps, st, err := capture.ReadUDP(filepath.Join("..", "..", "..", "media", "g0b", "testdata", "m01-20261212T125517Z-5ade", "capture", "bridge.pcap"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,8 @@ func m01Run(t *testing.T) (Run, call) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := Run{Topology: topology.G0b(), A: UA{Name: "ua-a"}, B: UA{Name: "ua-b"}, Bridge: udps, BridgeStderr: tcpdumpStderr(6046, 6046, 0), Params: p, Batch: b}
+	r := Run{Topology: topology.G0b(), A: UA{Name: "ua-a"}, B: UA{Name: "ua-b"}, Bridge: udps, BridgeStats: st,
+		BridgeStderr: tcpdumpStderr(st.Frames, st.Frames, 0), Params: p, Batch: b}
 	c, err := r.open(m13Length)
 	if err != nil {
 		t.Fatal(err)
@@ -87,9 +88,9 @@ func scripted(r *Run, t0 time.Time, n int) {
 	}
 }
 
-// bridged adds the RTP of r's UAs' logs to its bridge capture: each
-// packet sent to the relay as the sender logged it and relayed to the
-// receiver 1 ms later.
+// bridged adds the RTP of r's UAs' logs to its bridge capture and to the
+// frames its tcpdump captured: each packet sent to the relay as the
+// sender logged it and relayed to the receiver 1 ms later.
 func bridged(r *Run, l judge.Legs) {
 	r.Bridge = slices.Clone(r.Bridge)
 	for _, d := range []struct {
@@ -102,6 +103,8 @@ func bridged(r *Run, l judge.Legs) {
 				capture.UDP{At: p.At.Add(time.Millisecond), Src: d.relay, Dst: d.down, Payload: b})
 		}
 	}
+	r.BridgeStats.Frames += 2 * (len(r.A.Out) + len(r.B.Out))
+	r.BridgeStderr = tcpdumpStderr(r.BridgeStats.Frames, r.BridgeStats.Frames, 0)
 }
 
 // relayLate moves the bridge capture's copy of ua-a's packet k relayed to
@@ -200,6 +203,12 @@ func TestMedia(t *testing.T) {
 		{"a packet received but not captured", func(r *Run, _ *call) { r.BridgeStderr = tcpdumpStderr(6046, 6047, 0) }, "",
 			"ua-a/relay-1/ua-b: the bridge capture: tcpdump captured 6046 of the 6047 packets its filter received; " +
 				"ua-b/relay-1/ua-a: the bridge capture: tcpdump captured 6046 of the 6047 packets its filter received", ""},
+		{"fewer frames than captured", func(r *Run, _ *call) { r.BridgeStats.Frames-- }, "",
+			"ua-a/relay-1/ua-b: the bridge capture holds 5288 frames, tcpdump captured 5289; " +
+				"ua-b/relay-1/ua-a: the bridge capture holds 5288 frames, tcpdump captured 5289", ""},
+		{"more frames than captured", func(r *Run, _ *call) { r.BridgeStats.Frames++ }, "",
+			"ua-a/relay-1/ua-b: the bridge capture holds 5290 frames, tcpdump captured 5289; " +
+				"ua-b/relay-1/ua-a: the bridge capture holds 5290 frames, tcpdump captured 5289", ""},
 		{"two statistics", func(r *Run, _ *call) { r.BridgeStderr = tcpdumpStderr(6046, 6046, 0) + "6046 packets captured\n" }, "",
 			"ua-a/relay-1/ua-b: the bridge capture: more than one tcpdump \"captured\" count; " +
 				"ua-b/relay-1/ua-a: the bridge capture: more than one tcpdump \"captured\" count", ""},
