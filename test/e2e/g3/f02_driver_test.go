@@ -211,7 +211,17 @@ cat "$out/node-after.log" >>"$out/calls"`, "")
 			if ok != tt.ok || !strings.HasSuffix(strings.TrimSpace(calls), tt.want) {
 				t.Errorf("ok %t, calls\n%s\nwant ok %t, ending in %q", ok, calls, tt.ok, tt.want)
 			}
+			if watch := "kubectl get pods -n dra-voip-system --field-selector spec.nodeName=c-worker --watch"; tt.ok && !strings.Contains(calls, watch) {
+				t.Errorf("calls\n%s\nwant %q", calls, watch)
+			}
 		})
+	}
+	b, err := os.ReadFile("f02.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "\nf02_node_log\n") {
+		t.Error("f02.sh does not call f02_node_log")
 	}
 }
 

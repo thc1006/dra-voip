@@ -258,14 +258,17 @@ func TestF02DriverLayer(t *testing.T) {
 	result := func(seq uint64, d time.Duration, key, value string) events.Event {
 		return event(t, seq, d, "prepare-result", map[string]string{"claim": "ct", key: value})
 	}
+	// granted is relay-a's own Prepare result, which the judge must not
+	// take for f02-target's.
+	granted := event(t, 2, 2*time.Minute, "prepare-result", map[string]string{"claim": "ca", "cdiID": "dra.voip/block=b1"})
 	// late is a run of variant in which kubelet ended relay-a at the
 	// release, at 21m30s, before it sent f02-target's first Prepare.
 	late := func(variant string) func(*Cut) {
 		return func(c *Cut) {
 			c.Variant = variant
-			c.Record = []events.Event{c.Record[0],
-				event(t, 2, 21*time.Minute+30*time.Second, "block-state", map[string]string{"block": "b1", "from": "Starting", "to": "Cleaning"}),
-				result(3, 21*time.Minute+30*time.Second, "error", "BlockNotAvailable: block b1 is Cleaning")}
+			c.Record = []events.Event{c.Record[0], granted,
+				event(t, 3, 21*time.Minute+30*time.Second, "block-state", map[string]string{"block": "b1", "from": "Starting", "to": "Cleaning"}),
+				result(4, 21*time.Minute+30*time.Second, "error", "BlockNotAvailable: block b1 is Cleaning")}
 		}
 	}
 	// evicted is a run of out-of-service in which dra-voip-node's Pod on
@@ -273,7 +276,7 @@ func TestF02DriverLayer(t *testing.T) {
 	evicted := func(d time.Duration) func(*Cut) {
 		return func(c *Cut) {
 			c.Variant = "out-of-service"
-			c.Record = slices.Delete(c.Record, 2, 3)
+			c.Record = slices.Insert(slices.Delete(c.Record, 2, 3), 1, granted)
 			p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "dra-voip-node-x", Labels: map[string]string{"app.kubernetes.io/name": "dra-voip-node"}},
 				Spec: corev1.PodSpec{NodeName: "worker-a"}}
 			gone := got(d, p)
@@ -314,25 +317,25 @@ func TestF02DriverLayer(t *testing.T) {
 		}, want: "fail"},
 		{name: "held by relay-a's claim after the release, cut", change: func(c *Cut) {
 			late("cut")(c)
-			c.Record[2] = result(3, 21*time.Minute+30*time.Second, "error", heldBy)
+			c.Record[3] = result(4, 21*time.Minute+30*time.Second, "error", heldBy)
 		}, want: "holds"},
 		{name: "held by another claim after the release, cut", change: func(c *Cut) {
 			late("cut")(c)
-			c.Record[2] = result(3, 21*time.Minute+30*time.Second, "error", "try again later: BlockHeld: block b1 is held by claim cx")
-		}, want: "holds", note: "not executed in this cluster variant: f02-target's first Prepare result, event 3, came after relay-a's block left its holder in event 2 and did not name relay-a's claim"},
+			c.Record[3] = result(4, 21*time.Minute+30*time.Second, "error", "try again later: BlockHeld: block b1 is held by claim cx")
+		}, want: "holds", note: "not executed in this cluster variant: f02-target's first Prepare result, event 4, came after relay-a's block left its holder in event 3 and did not name relay-a's claim"},
 		{name: "held by relay-a's claim after the release, claim", change: func(c *Cut) {
 			late("claim")(c)
-			c.Record[2] = result(3, 21*time.Minute+30*time.Second, "error", heldBy)
+			c.Record[3] = result(4, 21*time.Minute+30*time.Second, "error", heldBy)
 		}, want: "void"},
 		{name: "held by relay-a's claim after the release of a cut that counted nothing, cut", change: func(c *Cut) {
 			late("cut")(c)
-			c.Record[2] = result(3, 21*time.Minute+30*time.Second, "error", heldBy)
+			c.Record[3] = result(4, 21*time.Minute+30*time.Second, "error", heldBy)
 			c.Injections = append(drop("cut-worker-a", 0), drop("cut-worker-a-in", 3)...)
 		}, want: "void"},
 		{name: "held by relay-a's claim before the move, cut", change: func(c *Cut) {
 			late("cut")(c)
-			c.Record = []events.Event{c.Record[0], result(2, 21*time.Minute+30*time.Second, "error", heldBy),
-				event(t, 3, 21*time.Minute+30*time.Second, "block-state", map[string]string{"block": "b1", "from": "Starting", "to": "Cleaning"})}
+			c.Record = []events.Event{c.Record[0], c.Record[1], result(3, 21*time.Minute+30*time.Second, "error", heldBy),
+				event(t, 4, 21*time.Minute+30*time.Second, "block-state", map[string]string{"block": "b1", "from": "Starting", "to": "Cleaning"})}
 		}, want: "void"},
 		{name: "dra-voip-node evicted, out-of-service", change: evicted(12 * time.Minute), want: "holds", note: "evicted by the out-of-service taint"},
 		{name: "dra-voip-node evicted after f02-target's first Prepare, out-of-service", change: func(c *Cut) {
@@ -359,13 +362,35 @@ func TestF02DriverLayer(t *testing.T) {
 			evicted(12 * time.Minute)(c)
 			c.Record = append(c.Record, result(9, 21*time.Minute, "cdiID", "dra.voip/block=b1"))
 		}, want: "fail"},
+		{name: "f02-target started in the window, out-of-service", change: func(c *Cut) {
+			evicted(12 * time.Minute)(c)
+			c.Pods = append(c.Pods, target(22*time.Minute))
+		}, want: "fail"},
+		{name: "evicted in a cut that counted nothing, out-of-service", change: func(c *Cut) {
+			evicted(12 * time.Minute)(c)
+			c.Injections = append(drop("cut-worker-a", 0), drop("cut-worker-a-in", 3)...)
+		}, want: "void"},
+		{name: "another Pod deleted on worker-a, out-of-service", change: func(c *Cut) {
+			evicted(12 * time.Minute)(c)
+			for i := range c.NodePods {
+				c.NodePods[i].Object.Labels = map[string]string{"app.kubernetes.io/name": "voip-controller"}
+			}
+		}, want: "void"},
+		{name: "dra-voip-node deleted and no late Prepare, node-deleted", change: func(c *Cut) {
+			evicted(12 * time.Minute)(c)
+			c.Variant = "node-deleted"
+		}, want: "void"},
+		{name: "f02-target started in the window, cut", change: func(c *Cut) {
+			late("cut")(c)
+			c.Pods = append(c.Pods, target(21*time.Minute+15*time.Second))
+		}, want: "fail"},
 		{name: "first Prepare after the release of a cut that counted nothing, pod", change: func(c *Cut) {
 			late("pod")(c)
 			c.Injections = append(drop("cut-worker-a", 0), drop("cut-worker-a-in", 3)...)
 		}, want: "void"},
 		{name: "a grant in the window, pod", change: func(c *Cut) {
 			late("pod")(c)
-			c.Record = slices.Insert(c.Record, 1, result(9, 21*time.Minute, "cdiID", "dra.voip/block=b1"))
+			c.Record = slices.Insert(c.Record, 2, result(9, 21*time.Minute, "cdiID", "dra.voip/block=b1"))
 		}, want: "fail"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
