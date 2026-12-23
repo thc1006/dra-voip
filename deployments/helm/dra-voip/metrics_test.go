@@ -38,17 +38,31 @@ func TestMetricsOff(t *testing.T) {
 	var d appsv1.Deployment
 	get(t, objs, "DaemonSet", "dra-voip-node", &ds)
 	get(t, objs, "Deployment", "voip-controller", &d)
-	for _, c := range []corev1.Container{ds.Spec.Template.Spec.Containers[0], d.Spec.Template.Spec.Containers[0]} {
+	for _, c := range []corev1.Container{ds.Spec.Template.Spec.Containers[0], d.Spec.Template.Spec.Containers[0], executor(t, objs)} {
 		if metricsPort(c) != nil || slices.ContainsFunc(c.Args, func(a string) bool { return strings.HasPrefix(a, "--metrics-address") }) {
 			t.Errorf("container %s: ports %+v, args %q; want no metrics listener", c.Name, c.Ports, c.Args)
 		}
 	}
 }
 
-// With their ports set, dra-voip-node listens on its Node's address and
-// voip-controller on its Pod's IP, each behind a Service of the port.
+// executor returns the Kamailio executor's container.
+func executor(t *testing.T, objs []object) corev1.Container {
+	t.Helper()
+	var k appsv1.Deployment
+	get(t, objs, "Deployment", "kamailio", &k)
+	cs := k.Spec.Template.Spec.Containers
+	i := slices.IndexFunc(cs, func(c corev1.Container) bool { return c.Name == "executor" })
+	if i < 0 {
+		t.Fatalf("no executor in %+v", cs)
+	}
+	return cs[i]
+}
+
+// With their ports set, dra-voip-node and the Kamailio executor listen on
+// their Node's address and voip-controller on its Pod's IP, each behind a
+// Service of the port.
 func TestMetricsOn(t *testing.T) {
-	objs := mustRender(t, "--set", "node.metricsPort=9400", "--set", "controller.metricsPort=8080")
+	objs := mustRender(t, "--set", "node.metricsPort=9400", "--set", "controller.metricsPort=8080", "--set", "kamailio.metricsPort=9500")
 	var ds appsv1.DaemonSet
 	get(t, objs, "DaemonSet", "dra-voip-node", &ds)
 	n := ds.Spec.Template.Spec.Containers[0]
@@ -61,28 +75,60 @@ func TestMetricsOn(t *testing.T) {
 	if !slices.Contains(c.Args, "--metrics-address=$(POD_IP):8080") || !fieldEnv(c, "POD_IP", "status.podIP") {
 		t.Errorf("controller args %q, env %+v; want --metrics-address=$(POD_IP):8080 with POD_IP from status.podIP", c.Args, c.Env)
 	}
+	e := executor(t, objs)
+	if !slices.Contains(e.Args, "--metrics-address=$(HOST_IP):9500") || !fieldEnv(e, "HOST_IP", "status.hostIP") {
+		t.Errorf("executor args %q, env %+v; want --metrics-address=$(HOST_IP):9500 with HOST_IP from status.hostIP", e.Args, e.Env)
+	}
 	for _, s := range []struct {
-		name      string
-		container corev1.Container
-		port      int32
-		headless  bool
+		name, ns, app string
+		container     corev1.Container
+		port          int32
+		headless      bool
 	}{
-		{name: "dra-voip-node-metrics", container: n, port: 9400, headless: true},
-		{name: "voip-controller-metrics", container: c, port: 8080},
+		{name: "dra-voip-node-metrics", ns: namespace, app: "dra-voip-node", container: n, port: 9400, headless: true},
+		{name: "voip-controller-metrics", ns: namespace, app: "voip-controller", container: c, port: 8080},
+		{name: "voip-kamailio-executor-metrics", ns: "kamailio", app: "kamailio", container: e, port: 9500},
 	} {
 		if p := metricsPort(s.container); p == nil || p.ContainerPort != s.port {
 			t.Errorf("%s: container ports %+v, want metrics %d among them", s.name, s.container.Ports, s.port)
 		}
 		var svc corev1.Service
-		if ns := get(t, objs, "Service", s.name, &svc); ns != namespace {
-			t.Errorf("%s in %q, want %s", s.name, ns, namespace)
+		if ns := get(t, objs, "Service", s.name, &svc); ns != s.ns {
+			t.Errorf("%s in %q, want %s", s.name, ns, s.ns)
 		}
-		app := strings.TrimSuffix(s.name, "-metrics")
 		p := svc.Spec.Ports
-		if svc.Spec.Selector["app.kubernetes.io/name"] != app || len(svc.Spec.Selector) != 1 || (svc.Spec.ClusterIP == "None") != s.headless ||
+		if svc.Spec.Selector["app.kubernetes.io/name"] != s.app || len(svc.Spec.Selector) != 1 || (svc.Spec.ClusterIP == "None") != s.headless ||
 			len(p) != 1 || p[0].Port != s.port || p[0].TargetPort != intstr.FromString("metrics") {
-			t.Errorf("%s: spec %+v, want port %d to metrics of %s, headless %t", s.name, svc.Spec, s.port, app, s.headless)
+			t.Errorf("%s: spec %+v, want port %d to metrics of %s, headless %t", s.name, svc.Spec, s.port, s.app, s.headless)
 		}
+	}
+	// The executor runs only with the witness source kamailio.
+	for _, o := range mustRender(t, "--set", "witness.source=none", "--set", "kamailio.metricsPort=9500") {
+		if o.name == "voip-kamailio-executor-metrics" {
+			t.Errorf("with witness source none: %s %s", o.kind, o.name)
+		}
+	}
+}
+
+// dra-voip-node and the executor would both listen on the address of
+// Kamailio's node.
+func TestMetricsPortsDiffer(t *testing.T) {
+	_, err := render(t, "--set", "node.metricsPort=9400", "--set", "kamailio.metricsPort=9400")
+	if err == nil || !strings.Contains(err.Error(), "kamailio.metricsPort must differ from node.metricsPort") {
+		t.Errorf("both 9400: %v, want it refused", err)
+	}
+	e := executor(t, mustRender(t, "--set", "kamailio.metricsPort=9400"))
+	if !slices.Contains(e.Args, "--metrics-address=$(HOST_IP):9400") {
+		t.Errorf("executor args %q with node.metricsPort 0, want --metrics-address=$(HOST_IP):9400", e.Args)
+	}
+}
+
+// A release from before kamailio.metricsPort, upgraded with
+// --reuse-values, has no such key and gets no listener.
+func TestMetricsPortMissing(t *testing.T) {
+	objs := mustRender(t, "--set", "kamailio.metricsPort=null")
+	if e := executor(t, objs); len(e.Ports) != 0 {
+		t.Errorf("executor ports %+v, want none", e.Ports)
 	}
 }
 
@@ -103,7 +149,7 @@ func fieldEnv(c corev1.Container, name, path string) bool {
 
 // A metrics port is a number from 1 to 65535, or 0 for none.
 func TestMetricsPortChecked(t *testing.T) {
-	for _, v := range []string{"node.metricsPort=65536", "controller.metricsPort=-1", "node.metricsPort=x", "controller.metricsPort=080"} {
+	for _, v := range []string{"node.metricsPort=65536", "controller.metricsPort=-1", "node.metricsPort=x", "controller.metricsPort=080", "kamailio.metricsPort=70000"} {
 		if _, err := render(t, "--set-string", v); err == nil || !strings.Contains(err.Error(), "metricsPort must be a port or 0") {
 			t.Errorf("%s: %v, want it refused", v, err)
 		}

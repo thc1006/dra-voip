@@ -62,7 +62,9 @@ voip-controller creates no relays, and relay.protocol stays empty.
 {{/* A metrics port, "" for none: include "dra-voip.metricsPort" (list $ "node"). */}}
 {{- define "dra-voip.metricsPort" -}}
 {{- $name := index . 1 -}}
-{{- $p := toString (index (index . 0).Values $name).metricsPort -}}
+{{- $v := index (index . 0).Values $name -}}
+{{- /* helm upgrade --reuse-values from a release before the key has none. */ -}}
+{{- $p := toString (ternary $v.metricsPort 0 (hasKey $v "metricsPort")) -}}
 {{- if not (regexMatch "^(0|[1-9][0-9]{0,4})$" $p) -}}
 {{- fail (printf "%s.metricsPort must be a port or 0, not %q" $name $p) -}}
 {{- else if gt (atoi $p) 65535 -}}

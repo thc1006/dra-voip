@@ -36,3 +36,24 @@ spec:
       port: {{ . }}
       targetPort: metrics
 {{- end }}
+{{- if eq (include "dra-voip.witnessSource" .) "kamailio" }}
+{{- with include "dra-voip.metricsPort" (list . "kamailio") }}
+---
+# The executor listens on its Node's address, next to Kamailio.
+apiVersion: v1
+kind: Service
+metadata:
+  name: voip-kamailio-executor-metrics
+  namespace: {{ include "dra-voip.kamailioNamespace" $ }}
+  labels:
+    app.kubernetes.io/name: kamailio
+    app.kubernetes.io/part-of: dra-voip
+spec:
+  selector:
+    app.kubernetes.io/name: kamailio
+  ports:
+    - name: metrics
+      port: {{ . }}
+      targetPort: metrics
+{{- end }}
+{{- end }}

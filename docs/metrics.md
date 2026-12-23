@@ -11,12 +11,21 @@ wildcard address such as `:8080` or `0.0.0.0:8080`. The Services
 `voip-controller-metrics` name the ports. Setting a port back to 0 removes the
 listener and its Service and changes nothing else.
 
+With the witness source kamailio, the chart value `kamailio.metricsPort`, also
+0 by default, does the same for voip-kamailio-executor. The executor listens on
+the address of Kamailio's node, as the Kamailio Pod uses the host network, and
+does not start while another process of that node holds the port. The Service
+`voip-kamailio-executor-metrics` in Kamailio's namespace names it. When
+Kamailio's node also hosts blocks, the planner's inventory must list this port
+under that node's `metrics` too. The chart refuses the port when it equals
+`node.metricsPort`.
+
 No metric has a Call-ID, a claim UID or a Pod name as a label. Each also
 serves the Go runtime and process metrics of client_golang.
 
 ## Access
 
-Both endpoints serve plain HTTP without authentication and answer only GET
+The endpoints serve plain HTTP without authentication and answer only GET
 and HEAD of `/metrics`. voip-controller is on the Pod network, so a
 NetworkPolicy can limit who scrapes it. This example lets only Pods labeled
 `app.kubernetes.io/name: prometheus` in the namespace `monitoring` connect,
@@ -55,12 +64,12 @@ authentication too. The example above admits only the metrics port, so it
 keeps 8081 closed to other Pods, while the kubelet on the Pod's node still
 reaches it.
 
-dra-voip-node uses `hostNetwork: true`, and NetworkPolicy usually does not
-cover such Pods: most network plugins treat their traffic as traffic of the
-node's IP
+dra-voip-node and the Kamailio Pod use `hostNetwork: true`, and NetworkPolicy
+usually does not cover such Pods: most network plugins treat their traffic as
+traffic of the node's IP
 ([Kubernetes documentation](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods)).
-Its endpoint is limited only by its single bind address, the Node's IP. Pods
-that must not reach it need egress `ipBlock` rules for the Node addresses,
+Their endpoints are limited only by their single bind address, the Node's IP.
+Pods that must not reach them need egress `ipBlock` rules for the Node addresses,
 which cannot stop the node itself or Pods on the same node. Otherwise use the
 network plugin's host firewall.
 
