@@ -67,7 +67,9 @@ fi
 script bad 'echo "bad output"; exit 3'
 script int 'kill -INT $$; sleep 1; echo "INT ignored"'
 rc=0
-out=$("$hack/run-tests.sh" "$tmp/p1" "$tmp/bad" "$tmp/int" "$tmp/p2" 2>&1) || rc=$?
+# A signal the caller ignores, such as HUP under nohup or INT in a background
+# job, cannot be trapped by the shells below it, so env resets them.
+out=$(env --default-signal=INT "$hack/run-tests.sh" "$tmp/p1" "$tmp/bad" "$tmp/int" "$tmp/p2" 2>&1) || rc=$?
 ((rc == 1)) || fail "a failed test: exit $rc, want 1"
 grep -qx "FAIL: $tmp/bad (exit 3)" <<<"$out" || fail "the failed test is not named: $out"
 grep -qx "FAIL: $tmp/int (exit 130)" <<<"$out" || fail "a test's INT is ignored: $out"
@@ -108,7 +110,7 @@ trap on_term TERM; echo $$ >"$0.pid"; while :; do sleep 0.1; done'
 # and the test is named though it never ends.
 for sig in TERM HUP INT; do
   rm -f "$tmp"/hang.{pid,kept}
-  (trap - INT && exec "$hack/run-tests.sh" "$tmp/hang") >"$tmp/$sig.out" 2>&1 &
+  env --default-signal=TERM,HUP,INT "$hack/run-tests.sh" "$tmp/hang" >"$tmp/$sig.out" 2>&1 &
   pid=$!
   for _ in {1..50}; do
     [[ -s $tmp/hang.pid ]] && break
