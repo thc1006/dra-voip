@@ -59,8 +59,8 @@ var sdesOptions = []string{"only-AEAD_AES_256_GCM", "only-AEAD_AES_128_GCM", "on
 const branchDelete = "branch delete"
 
 // ngDeadline bounds the wait for a reply from when the gate reads the
-// request; Kamailio waits 1000 ms by default.
-const ngDeadline = 500 * time.Millisecond
+// request (longer in some tests); Kamailio waits 1000 ms by default.
+var ngDeadline = 500 * time.Millisecond
 
 // ngDrain bounds the further wait for a reply whose outcome is unknown.
 const ngDrain = 2 * time.Second
