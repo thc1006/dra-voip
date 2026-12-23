@@ -125,7 +125,8 @@ if [[ $variant == node-deleted ]]; then
   k delete node worker-a
   # PodGC deletes a deleted Node's Pods after 40 s, checking every 20 s.
   # The judge reads from the Pod watch whether it did before the join.
-  wait_for 120 'p=$(k get -n dra-voip-system pod "$old" -o name --ignore-not-found) && [[ -z $p ]]' || true
+  # D13_PODGC_WAIT sets this wait, 120 s by default.
+  wait_for "${D13_PODGC_WAIT:-120}" 'p=$(k get -n dra-voip-system pod "$old" -o name --ignore-not-found) && [[ -z $p ]]' || true
 fi
 mark join
 lab join-worker-c -node worker-a
