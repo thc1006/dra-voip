@@ -24,12 +24,12 @@
 # once worker-a has been NotReady for 50 s, worker-c joins as Node
 # worker-a; node-kept leaves the Node as it was, and node-deleted deletes
 # it and waits up to 120 s for PodGC to delete the old dra-voip-node Pod
-# before the join. Between T1 and T2 the run reads the old machine's
-# dra-voip-node over ssh, and in T2 g0run fences worker-a. relay-1's Pod
-# is deleted with force 300 s after the fence, and the record is
-# transferred to worker-c before, if the Pod was still there, and after
-# that. OUT_DIR gets what go run ./test/e2e/g3/cmd/judge D13 OUT_DIR
-# reads.
+# before the join. Between T1 and T2 the run follows the logs of the old
+# machine's dra-voip-node over ssh, and in T2 g0run fences worker-a.
+# relay-1's Pod is deleted with force 300 s after the fence, and the
+# record is transferred to worker-c before, if the Pod was still there,
+# and after that. OUT_DIR gets what go run ./test/e2e/g3/cmd/judge D13
+# OUT_DIR reads.
 
 # wait_for evaluates its commands.
 # shellcheck disable=SC2016
@@ -78,19 +78,11 @@ node_logs() {
     on "$1" "sudo crictl logs $id" 2>&1
   done
 }
-# old_logs writes the logs of every dra-voip-node container on worker-a
-# to old-node-UID.log, UID its Pod's, and fails when it finds none.
-old_logs() {
-  local cs x
-  cs=$(on "$a" 'sudo crictl ps -a -o json --label io.kubernetes.pod.namespace=dra-voip-system --label io.kubernetes.container.name=node' |
-    jq -r '.containers[] | .id + ":" + .labels["io.kubernetes.pod.uid"]')
-  if [[ -z $cs ]]; then
-    log "no dra-voip-node container on $a"
-    return 1
-  fi
-  for x in $cs; do
-    on "$a" "sudo crictl logs ${x%%:*}" >>"$out/old-node-${x#*:}.log" 2>&1
-  done
+# old_containers prints ID:UID, UID its Pod's, of every dra-voip-node
+# container on worker-a.
+old_containers() {
+  on "$a" 'sudo crictl ps -a -o json --label io.kubernetes.pod.namespace=dra-voip-system --label io.kubernetes.container.name=node' |
+    jq -r '.containers[] | .id + ":" + .labels["io.kubernetes.pod.uid"]'
 }
 transfer() {
   "$stage/bin/dra-voip-plan" transfer -realm "$(jq -r .spec.realm "$out/eo-applied.json")" -ip "$(jq -r .spec.localIP "$out/eo-applied.json")" \
@@ -99,9 +91,11 @@ transfer() {
 }
 conflicts() { eo | jq '.status.conflicts // [] | length'; }
 cut=
+follows=()
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
   f02_unwatch
+  for p in "${follows[@]}"; do kill $(pgrep -P "$p") "$p" 2>/dev/null || true; done
   if [[ -n $cut ]]; then
     kill "$cut" 2>/dev/null || true
     wait "$cut" || true
@@ -164,13 +158,45 @@ log "worker-a back"
 sleep_until $((t0 + 600))
 wait_for 120 'on "$a" true'
 k get -n dra-voip-system pod "$old" -o json --ignore-not-found >"$out/old-node-pod.json"
-# kubelet soon removes the containers of a deleted Pod, so node-deleted
-# reads the old machine's logs at once.
-if [[ $variant == node-deleted ]]; then old_logs; fi
+# The old machine's logs go to old-node-UID.log. kubelet soon removes
+# the containers of a deleted Pod, while dra-voip-node gets its 401
+# answers only some seconds after it reconnects, so they are followed
+# from now until 720 s.
+followed=$(old_containers)
+if [[ -z $followed ]]; then
+  log "no dra-voip-node container on $a"
+  exit 1
+fi
+# timeout 0 would never end.
+n=$((t0 + 720 - $(date +%s)))
+((n > 0)) || n=1
+# Each container has its own file, so two of one Pod do not mix lines.
+for x in $followed; do
+  on "$a" "sudo timeout $n crictl logs -f ${x%%:*}" >"$out/follow-${x%%:*}.log" 2>&1 &
+  follows+=($!)
+done
+# A follow ends 0 when its container stopped and 124 at its timeout.
+# crictl ends 1 both when kubelet removed the container during the
+# follow and when it was gone before, so such a log is whole only with
+# the stop event that dra-voip-node writes last.
+i=0
+for x in $followed; do
+  rc=0
+  wait "${follows[i++]}" || rc=$?
+  if ((rc != 0 && rc != 124)) && ! grep -q '^dravoip-event .*"kind":"stop"' "$out/follow-${x%%:*}.log"; then
+    log "the follow of ${x%%:*} on $a ended with $rc"
+    exit 1
+  fi
+  cat "$out/follow-${x%%:*}.log" >>"$out/old-node-${x#*:}.log"
+done
+follows=()
 sleep_until $((t0 + 720))
 eo >"$out/eo-after-reconnect.json"
 on "$a" 'sudo crictl ps -a' >"$out/old-node-ps.txt"
-if [[ $variant != node-deleted ]]; then old_logs; fi
+# A container started since, such as one of a new Pod, is read once.
+for x in $(old_containers); do
+  grep -qxF "$x" <<<"$followed" || on "$a" "sudo crictl logs ${x%%:*}" >>"$out/old-node-${x#*:}.log" 2>&1
+done
 
 log "the fence"
 sleep_until $((t0 + 780))
