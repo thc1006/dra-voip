@@ -25,8 +25,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -92,6 +94,95 @@ func TestSocketHeldFailsAtOnce(t *testing.T) {
 	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("lock file opened before the socket was bound: %v", err)
 	}
+}
+
+// fullQueue binds name to a listener with a backlog of one that does not
+// accept, fills its queue, and returns the listener's fd.
+func fullQueue(t *testing.T, name string) int {
+	t.Helper()
+	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	// An abstract name starts with a NUL byte.
+	if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: "\x00" + name[1:]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Listen(fd, 1); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: name, Net: "unix"})
+		if errors.Is(err, syscall.EAGAIN) {
+			return fd
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+	}
+}
+
+// A holder whose queue stays full is not taken for a process that is not
+// a node: the start fails after queueWait, without the flock. The clock is
+// synctest's, so the wait does not depend on the host's load.
+func TestSocketQueueFullFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		name := socketName(t, "full")
+		fullQueue(t, name)
+		path := filepath.Join(t.TempDir(), "lock")
+		start := time.Now()
+		l, err := AcquireLock(name, path)
+		if err == nil {
+			_ = l.Close()
+			t.Fatal("AcquireLock took the flock while the socket's holder was unknown")
+		}
+		if !errors.Is(err, syscall.EAGAIN) || !strings.Contains(err.Error(), "holder unknown") {
+			t.Errorf("error %q, want EAGAIN and the holder unknown", err)
+		}
+		if waited := time.Since(start); waited < queueWait || waited > queueWait+queueStep {
+			t.Errorf("AcquireLock failed after %v, want %v to %v", waited, queueWait, queueWait+queueStep)
+		}
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("lock file opened while the socket's holder was unknown: %v", err)
+		}
+	})
+}
+
+// A queue that drains within the wait shows the holder: here this
+// process, as a node. The holder drains it 200 ms after AcquireLock's
+// first dial, so only a dial after a wait can name it.
+func TestSocketQueueDrains(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		name := socketName(t, "drains")
+		fd := fullQueue(t, name)
+		if err := syscall.SetNonblock(fd, true); err != nil {
+			t.Fatal(err)
+		}
+		var drained sync.WaitGroup
+		drained.Go(func() {
+			time.Sleep(200 * time.Millisecond) //nolint:forbidigo // synctest's clock: the holder accepts after the first dial
+			for {
+				c, _, err := syscall.Accept(fd)
+				if err != nil {
+					return
+				}
+				_ = syscall.Close(c)
+			}
+		})
+		start := time.Now()
+		l, err := AcquireLock(name, filepath.Join(t.TempDir(), "lock"))
+		waited := time.Since(start)
+		drained.Wait()
+		if err == nil {
+			_ = l.Close()
+			t.Fatal("AcquireLock took a socket this process holds")
+		}
+		if !strings.Contains(err.Error(), "another dra-voip-node holds "+name) || waited < 200*time.Millisecond {
+			t.Errorf("error %q after %v, want the holder named a node after the drain at 200ms", err, waited)
+		}
+	})
 }
 
 func TestLockHeldFailsAtOnce(t *testing.T) {
