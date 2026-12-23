@@ -18,11 +18,64 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g2/m04"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
+// fullRun copies m04's testdata/run, a kind run judged PASS, to a new
+// directory and adds the relays' journals with call A's and call N1's
+// offers answered ok, and the calls' recordings. It has no load evidence,
+// so JudgeLoad cannot judge it.
+func fullRun(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("../../testdata/run")); err != nil {
+		t.Fatal(err)
+	}
+	for name, call := range map[string]string{
+		"ng-relay-1.journal": "WV-m9PpMV.aRi6AJvRFLKYTg4nRztAoh",
+		"ng-relay-3.journal": "IjZl5tN7sVnsecAnBo2Ko9kkLH9-RsuB",
+	} {
+		j, err := journal.Create(filepath.Join(dir, name), 1<<16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range []journal.Record{{Kind: journal.Request, ID: call, CallID: call}, {Kind: journal.Reply, ID: call, CallID: call, Result: "ok"}} {
+			if err := j.Reserve(1); err != nil || j.Append(r) != nil {
+				t.Fatal("journal: cannot append", r)
+			}
+		}
+		if err := j.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for sub, c := range map[string]g0a.Call{"call-a": m04.CallA, "call-n1": m04.CallN} {
+		for ua, of := range map[string]string{c.Caller: c.Callee, c.Callee: c.Caller} {
+			u, err := topology.G0a().UA(of)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := int(c.Duration.Seconds()) * 8000
+			rec := filepath.Join(dir, sub, ua, "out", filepath.Base(g0a.RecFile))
+			if err := wav.Write(rec, 8000, tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, n)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return dir
+}
+
 func TestRun(t *testing.T) {
+	dir := fullRun(t)
 	for _, tc := range []struct {
 		args   []string
 		code   int
@@ -36,7 +89,8 @@ func TestRun(t *testing.T) {
 		{args: []string{"plan", "../../testdata/pass/before/endpointownerships.json", "demo.10.89.0.4"}, code: 1,
 			stderr: "no owned EndpointOwnership demo.10.89.0.4"},
 		{args: []string{"judge"}, code: 2, stderr: "usage: m04"},
-		{args: []string{"judge", "-load", t.TempDir()}, code: 1, stdout: "INVALID\nsetup: "},
+		{args: []string{"judge", dir}, stdout: "PASS\n"},
+		{args: []string{"judge", "-load", dir}, code: 1, stdout: "INVALID\nsetup: "},
 		{args: []string{"judge", "-x", t.TempDir()}, code: 2, stderr: "usage: m04"},
 	} {
 		var out, errOut bytes.Buffer
