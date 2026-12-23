@@ -139,6 +139,12 @@ func TestRunM01FormalG2RunJSON(t *testing.T) {
 	checkModules, checkLoaded = loaded, loaded
 	s, d, rc := evidenceRun(t)
 	d.G2, d.Topology.G2 = true, true
+	// The machines of the run, as g0run lab -g2 takes them.
+	sets, err := MachineSets(d.Lab, d.Topology, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc.Sets = sets
 	td := testDeps(t, newLabFake(t))
 	d.Sleep, d.Now, d.Mono = td.Sleep, td.Now, td.Mono
 	for i := range d.Build.Images[:2] {

@@ -56,19 +56,20 @@ func TestMachineSets(t *testing.T) {
 	if _, err := MachineSets(lab.G0b(), topology.G0b(), g0a.Call{Caller: "ua-a", Callee: "injector", Duration: 20 * time.Second}); err == nil {
 		t.Error("MachineSets took the injector, a lab host but no UA, as a UA")
 	}
-	// On the G2 path the relays' workers are clock VMs too, each once.
+	// On the G2 path, too, a relay's worker is a clock VM only as an extra:
+	// no reading of the run is on its clock.
 	g2 := topology.G0b()
 	g2.G2 = true
 	for _, extra := range [][]string{nil, {"worker-a"}} {
 		s, err := MachineSets(lab.G0b(), g2, m01, extra...)
-		if want := []string{"ua-1", "ua-2", "worker-a", "worker-b"}; err != nil || !slices.Equal(s.Clock, want) {
+		if want := append([]string{"ua-1", "ua-2"}, extra...); err != nil || !slices.Equal(s.Clock, want) {
 			t.Errorf("G2 with extra %q: Clock %q, %v; want %q", extra, s.Clock, err, want)
 		}
 	}
-	// A relay that no lab VM runs has no clock to probe.
+	// A relay that no lab VM runs has no VM to capture.
 	g2.Relays = append(g2.Relays, topology.Relay{Host: topology.Host{Name: "relay-9"}})
-	if s, err := MachineSets(lab.G0b(), g2, m01); err == nil || !strings.Contains(err.Error(), "relay-9") {
-		t.Errorf("G2 with relay-9: %+v, %v; want an error naming it", s, err)
+	if vms, err := relayVMs(lab.G0b(), g2); err == nil || !strings.Contains(err.Error(), "relay-9") {
+		t.Errorf("relayVMs with relay-9: %q, %v; want an error naming it", vms, err)
 	}
 	s, _ := MachineSets(lab.G0b(), topology.G0b(), m01)
 	s.Boot[0], s.Steal[0] = "x", "x"
