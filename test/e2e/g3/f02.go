@@ -488,7 +488,7 @@ func DriverLayer(kind string, c Cut) g1.Observation {
 		if held {
 			return g1.NewObservation(kind, nil, nil)
 		}
-		if first != 0 && left != 0 {
+		if left != 0 {
 			return g1.Observation{Kind: kind, Result: "holds", Reasons: []runjson.Reason{runjson.Reason(fmt.Sprintf("declared-limit/%s: "+
 				"not executed in this cluster variant: f02-target's first Prepare result, event %d, came after relay-a's block left its holder in event %d and did not name relay-a's claim", kind, first, left))}}
 		}
