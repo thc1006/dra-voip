@@ -124,6 +124,10 @@ kubectl)
   [[ -z ${FAKE_KUBECTL_HANG:-} || $a != *"get pods -A -o wide"* ]] || { echo $$ >"$T/kubectl.pid"; exec timeout -k 5 120 sleep 120; }
   case $a in
   *"get node worker-"*) echo "uuid" ;;
+  # FAKE_FORK=refused: Kamailio refuses the fork entry; lost: it takes it
+  # but does not keep it.
+  *"kamcmd htable.sets fork"*) echo "${a#*kamcmd }" >>"$T/fork.args"; [[ ${FAKE_FORK:-} != refused ]] || exit 1 ;;
+  *"kamcmd htable.get fork"*) echo "${a#*kamcmd }" >>"$T/fork.args"; [[ ${FAKE_FORK:-} == lost ]] || echo '{ item: { value: sip:ua-d@10.77.0.24 } }' ;;
   *"create -f -"* | *"apply -f -"*) cat >>"$T/created" ;;
   *"get controlterm kamailio-0 -o json"*) echo '{"spec": {"term": 1}, "status": {"fenceAck": {"term": 1}, "admission": "Open"}}' ;;
   *"get setauthorities -o json"*)
@@ -267,7 +271,7 @@ rm "$H/dra-voip-remote/QUIET"
 # With bin/g0run, g0run places the call as M01, or with G0RUN_VARIANT as
 # the item its words name.
 # shellcheck disable=SC2016 # the fake's own expansion
-printf '#!/bin/sh\necho "$@" >>"%s/g0run.args"\ntouch "%s/called"\n' "$T" "$T" >"$T/stage/bin/g0run"
+printf '#!/bin/sh\necho "$@" >>"%s/g0run.args"\necho g0run >>"%s/fork.args"\ntouch "%s/called"\n' "$T" "$T" "$T" >"$T/stage/bin/g0run"
 chmod +x "$T/stage/bin/g0run"
 DEMO_SEED=11 g2path "$T/stage" "$T/m01"
 DEMO_SEED=12 G0RUN_VARIANT='-case M01 -purpose formal' g2path "$T/stage" "$T/variant"
@@ -293,6 +297,24 @@ DEMO_SEED=14 G0RUN_VARIANT='-case M20 -variant port-block -purpose formal' g2pat
 ((rc == 0)) || fail "port-block: exit $rc, $(tail -5 "$T/out")"
 grep -q '"kind": "RelayDrain"' "$T/created" || fail "port-block: no RelayDrain"
 [[ $(cat "$T/judge.args") == "judge $T/block" ]] || fail "port-block: path $(cat "$T/judge.args")"
+# Only X01 runs Kamailio with WITH_FORK and writes the fork entry, which
+# it reads back before the call.
+grep -q fork "$T/helm.args" && fail "a run that is not X01 set kamailio.fork: $(grep fork "$T/helm.args")"
+grep -v g0run "$T/fork.args" && fail "a run that is not X01 wrote the htable fork"
+: >"$T/helm.args" && : >"$T/fork.args"
+DEMO_SEED=18 G0RUN_VARIANT='-case X01 -variant second -purpose check' g2path "$T/stage" "$T/x01"
+((rc == 0)) || fail "X01: exit $rc, $(tail -5 "$T/out")"
+[[ $(cat "$T/helm.args") == *" --set kamailio.fork=true" ]] || fail "X01: helm $(cat "$T/helm.args")"
+want="htable.sets fork s:sip:ua-b@10.77.0.22 s:sip:ua-d@10.77.0.24
+htable.get fork s:sip:ua-b@10.77.0.22
+g0run"
+[[ $(cat "$T/fork.args") == "$want" ]] || fail "X01: fork entry and call $(cat "$T/fork.args")"
+: >"$T/fork.args"
+for f in refused lost; do
+  DEMO_SEED=19 FAKE_FORK=$f G0RUN_VARIANT='-case X01 -variant first -purpose check' g2path "$T/stage" "$T/x01-$f"
+  if ((rc != 1)) || ! grep -q 'no fork entry for ua-b' "$T/x01-$f/steps.txt"; then fail "X01, fork entry $f: exit $rc"; fi
+  grep -q g0run "$T/fork.args" && fail "X01, fork entry $f: the call was placed"
+done
 rm "$T/stage/bin/g0run"
 for w in "m01 -state $T/state -out $T/m01/m01 -lock-fd 9 -g2 $T/m01 -g2-mark g2path-11" \
   "variant -case M01 -purpose formal -seed 12 -state $T/state -out $T/variant/m01 -lock-fd 9 -g2 $T/variant -g2-mark g2path-12"; do

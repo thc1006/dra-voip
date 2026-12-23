@@ -37,9 +37,10 @@
 # build's. With bin/g0run in STAGE, g0run lab m01 -g2 places the call, as
 # a G0b smoke run, in place of path lab-call, or with G0RUN_VARIANT lab
 # variant with its words and -seed with the blocks' seed, as that item's
-# run. OUT gets what path judge reads, the other relay's journal as
-# ng-RELAY.journal, Kamailio's Pod after the call, verdict.txt and
-# run.json. Once it holds the lock the lab
+# run; for X01 Kamailio forks the call to ua-b also to ua-d. OUT gets what
+# path judge reads, the other relay's journal as ng-RELAY.journal,
+# Kamailio's Pod after the call, verdict.txt and run.json. Once it holds
+# the lock the lab
 # is marked to revert, as it will hold the chart; at its end QUIET goes if
 # this run set it. DEMO_SEED must be a positive integer.
 # Exit status: 0 when the run passed (after M20's stop-relay: the call
@@ -159,9 +160,22 @@ g2_images
 g2_manifests
 jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" \
   '{case: "M01", purpose: "check", judge: "path judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
+# X01 forks the call to ua-b also to ua-d: Kamailio runs with WITH_FORK,
+# and the call's R-URI gets an entry in its htable fork, read back here.
+fork=()
+[[ " ${G0RUN_VARIANT:-} " != *" -case X01 "* ]] || fork=(--set kamailio.fork=true)
 # shellcheck disable=SC2153 # images.env sets NODE
-g2_chart "$NODE"
+g2_chart "$NODE" "${fork[@]}"
 g2_kamailio
+if ((${#fork[@]})); then
+  kam=(k exec -n kamailio deploy/kamailio -c kamailio -- kamcmd)
+  if ! "${kam[@]}" htable.sets fork s:sip:ua-b@10.77.0.22 s:sip:ua-d@10.77.0.24 >"$out/fork-set.txt" 2>&1 ||
+    ! "${kam[@]}" htable.get fork s:sip:ua-b@10.77.0.22 >"$out/fork.txt" 2>&1 ||
+    ! grep -qF 'sip:ua-d@10.77.0.24' "$out/fork.txt"; then
+    log "no fork entry for ua-b in Kamailio: $(cat "$out/fork-set.txt" "$out/fork.txt" 2>/dev/null)"
+    exit 1
+  fi
+fi
 g2_blocks
 g2_relays
 
