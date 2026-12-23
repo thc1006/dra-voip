@@ -15,7 +15,7 @@
 # limitations under the License.
 
 # lib_test.sh checks lib.sh's node_restart against a fake kubectl,
-# state_db against a fake ssh, and g2cfg_sha256.
+# state_db against a fake ssh, g2cfg_sha256, and g2_call's exit status.
 
 set -o errexit -o nounset -o pipefail
 
@@ -56,6 +56,7 @@ case $* in
   [[ -e $T/kept ]] || touch "$T/deleted" ;;
 "logs -n dra-voip-system pod/old") cat "$T/old.log" ;;
 "logs -n dra-voip-system pod/new") cat "$T/new.log" ;;
+"get relayepochs -o json" | "get endpointownerships -o json") echo '{}' ;;
 *) exit 1 ;;
 esac
 SH
@@ -141,5 +142,16 @@ for f in $'a\nb\n' $'a\nb' $'a\nb\n\n'; do
   printf %s "$f" >"$T/g2.cfg"
   [[ $(g2cfg_sha256 "$T/g2.cfg") == "$(printf 'a\nb' | sha256sum | cut -d' ' -f1)" ]] || fail "g2cfg_sha256 of ${f@Q}"
 done
+
+# g2_call keeps g0run's exit status when a read after the call fails, as
+# the fake's reads of the SetAuthorities do, under errexit.
+mkdir -p "$T/stage/bin"
+printf '#!/bin/bash\nexit 3\n' >"$T/stage/bin/g0run"
+chmod +x "$T/stage/bin/g0run"
+echo '{"runID": "m1"}' >"$T/state/builds/b1/needs-revert"
+# shellcheck disable=SC2016 # the child shell expands them
+stage=$T/stage bash -c 'set -o errexit; LAB_STATE=$T/state out=$T/out; . "$1"; g2_call call-x 1s' _ "$root/hack/lab/lib.sh" 2>/dev/null &&
+  fail "g2_call returned 0 when a read failed"
+[[ $(cat "$T/out/call-x.exit" 2>/dev/null) == 3 ]] || fail "g2_call kept no exit status 3 of g0run"
 
 ((fails == 0)) && echo "lib_test.sh: ok"

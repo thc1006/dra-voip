@@ -17,6 +17,7 @@ limitations under the License.
 package m04
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -88,6 +89,7 @@ func Judge(dir string) (Result, []string) {
 		available = fmt.Errorf("no block after %s in its record became Available after add-block", target.Name)
 	}
 	kept, served := []string{block1.Name}, []Served{{r.Journal, block1}}
+	callA := g0runExit(filepath.Join(dir, "call-a"))
 	if r.Variant == WorkerB {
 		kept, served = append(kept, target.Name), append(served, Served{r.HolderJournal, target})
 	}
@@ -96,8 +98,8 @@ func Judge(dir string) (Result, []string) {
 		{"m04-not-held", NotHeld(holderLog, r.Add, av, target.Name, block2.Name, target.KamailioSetID, bqs.Items)},
 		{"m04-available", errors.Join(available, Gained(before.Items, now.Items, block2.Name, kept...))},
 		{"m04-new-call", NewCall(calls, relay3, j3, block2, served...)},
-		{"m04-kept", errors.Join(Kept(samples, r.Add, av, block1.Name, r.Relay.Spec.ClaimUID), Unmoved(callerA, calleeA, r.Add))},
-		{"m04-media", Media(filepath.Join(dir, "call-a"), counts, r.Add, av)},
+		{"m04-kept", cmp.Or(errors.Join(Kept(samples, r.Add, av, block1.Name, r.Relay.Spec.ClaimUID), Unmoved(callerA, calleeA, r.Add)), callA)},
+		{"m04-media", cmp.Or(Media(filepath.Join(dir, "call-a"), counts, r.Add, av), callA)},
 	}
 	if r.Variant == WorkerB {
 		checks = append(checks, Check{"m04-other-record", errors.Join(Untouched(watch, recordOf(r.Inventory, block1.Name), block2.KamailioSetID),
