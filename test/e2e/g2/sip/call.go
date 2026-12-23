@@ -49,9 +49,11 @@ type Run struct {
 	A, B     UA
 	// Bridge is what the bridge capture saw, BridgeStats what reading it
 	// counted, and BridgeStderr what its tcpdump printed on stderr.
+	// NoBridge is set when the run has no bridge capture.
 	Bridge       []capture.UDP
 	BridgeStats  capture.Stats
 	BridgeStderr string
+	NoBridge     bool
 	// OnRelay is what a capture on the relay's own interface saw, if the
 	// run has one.
 	OnRelay []capture.UDP
@@ -96,7 +98,10 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, first uint32, c call, vo
 	if !ok {
 		voids = append(voids, "ua-a got no 200 to its INVITE")
 	}
-	if err != nil {
+	switch {
+	case r.NoBridge:
+		voids = append(voids, "capture/bridge.pcap missing")
+	case err != nil:
 		voids = append(voids, "the bridge capture: "+err.Error())
 	}
 	return t0, first, c, voids

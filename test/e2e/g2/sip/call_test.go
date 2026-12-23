@@ -139,6 +139,23 @@ func TestOpen(t *testing.T) {
 	}
 }
 
+func TestSetUpNoCapture(t *testing.T) {
+	r, _ := m01Run(t)
+	r.Bridge = nil
+	for _, c := range []struct {
+		missing bool
+		want    string
+	}{
+		{true, "ua-a got no 200 to its INVITE; capture/bridge.pcap missing"},
+		{false, "ua-a got no 200 to its INVITE; the bridge capture: no INVITE from 10.77.0.21:5060 to 10.77.0.10:5060"},
+	} {
+		r.NoBridge = c.missing
+		if _, _, _, voids := r.setUp(m13Length); strings.Join(voids, "; ") != c.want {
+			t.Errorf("setUp() with NoBridge %v: voids %q, want %q", c.missing, voids, c.want)
+		}
+	}
+}
+
 func TestMedia(t *testing.T) {
 	r, c := m01Run(t)
 	t0 := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
