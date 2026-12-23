@@ -37,7 +37,8 @@ import (
 // at once with FAKE_WATCH_ENDS set. g0run's cut holds and is released.
 // The out-of-service taint evicts dra-voip-node, whose Pod the watch on
 // worker-a sees deleted, and worker-a keeps a copy of its log. A deleted
-// Node worker-a is not found until a lookup after kubelet's restart. Once
+// Node worker-a is not found until a lookup after kubelet's restart, and
+// with FAKE_DELETE_TERM set its delete sends the driver TERM. Once
 // relay-a's Pod is deleted without force, it is gone and its RelayEpoch
 // has ended. relay-n's Pod is not found once deleted. With FAKE_SSH_FAILS
 // set to N, ssh fails the first N times it runs true or restarts kubelet;
@@ -70,7 +71,7 @@ func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 *"get pods -n dra-voip-system --field-selector spec.nodeName=worker-a --watch"*)
   echo '{"type": "DELETED", "object": {"metadata": {"labels": {"app.kubernetes.io/name": "dra-voip-node"}}, "spec": {"nodeName": "worker-a"}, "status": {"conditions": [{"type": "DisruptionTarget", "status": "True", "reason": "DeletionByTaintManager"}]}}}'
   [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 300 tail -f /dev/null ;;
-*"delete node worker-a") touch ` + gone + ` ;;
+*"delete node worker-a") touch ` + gone + `; [ -z "${FAKE_DELETE_TERM:-}" ] || kill -TERM "$PPID" ;;
 *"get node worker-a") [ ! -e ` + gone + ` ] || { [ -e ` + restarted + ` ] && rm ` + gone + `; } ;;
 *"node worker-a -o json") [ ! -e ` + gone + ` ] && echo '{"status": {"conditions": [{"type": "Ready", "status": "Unknown"}]}}' ;;
 *"--watch"*) echo '{"type": "ADDED", "object": {}}'; [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 300 tail -f /dev/null ;;
@@ -420,6 +421,16 @@ func TestF02LabNodeNotDeleted(t *testing.T) {
 	_, calls, err := runF02Lab(t, "F02_WINDOW=0", "F02_VARIANT=node-deleted", "FAKE_NODE_CONTAINERS=")
 	if err == nil || strings.Contains(calls, "get node worker-a\n") || strings.Contains(calls, "restart kubelet") {
 		t.Errorf("f02lab.sh in node-deleted stopping before the cut: error %v, calls\n%s\nwant an error, no get of Node worker-a and no kubelet restart", err, calls)
+	}
+}
+
+// A TERM that comes as Node worker-a is deleted, before the run notes the
+// delete's end, still has finish restart kubelet.
+func TestF02LabTermAtNodeDelete(t *testing.T) {
+	_, calls, err := runF02Lab(t, "F02_WINDOW=0", "F02_VARIANT=node-deleted", "FAKE_DELETE_TERM=1")
+	want := []string{"delete node worker-a", "ssh true", "ssh sudo systemctl restart kubelet", "ssh sudo systemctl kill --signal CONT kubelet"}
+	if err == nil || !labfake.InOrder(calls, want) || strings.Contains(calls, "f02-probe -o json") {
+		t.Errorf("f02lab.sh with a TERM at the Node delete: error %v, calls\n%s\nwant an error, %q in order and no probe", err, calls, want)
 	}
 }
 
