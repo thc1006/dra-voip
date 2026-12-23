@@ -33,7 +33,9 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"k8s.io/client-go/kubernetes"
@@ -58,6 +60,7 @@ type clients struct {
 	// The RelayDrain requests, and spec.drain of a RelayEpoch.
 	requests controller.RelayDrains
 	drains   controller.EpochDrains
+	synced   func() bool // whether c's watch has listed the records
 }
 
 // newClient connects to the cluster; a seam for tests.
@@ -102,8 +105,12 @@ var newClient = func(kubeconfig string) (*clients, error) {
 		return nil, err
 	}
 	c, err := controller.NewKube(eo, kc.CoreV1(), os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME"))
-	return &clients{c: c, note: c.Note, kc: kc, terms: terms, epochs: epochs, sets: sets, relays: relays, requests: requests, drains: drains}, err
+	return &clients{c: c, note: c.Note, kc: kc, terms: terms, epochs: epochs, sets: sets, relays: relays, requests: requests, drains: drains,
+		synced: c.Synced}, err
 }
+
+// lead is controller.Lead; a seam for tests.
+var lead = controller.Lead
 
 // run returns 2 for a usage error and 1 when the controller stops on an
 // error.
@@ -122,6 +129,7 @@ func run(args []string, stderr io.Writer) int {
 	f.IntVar(&relay.Protocol, "relay-protocol", 1, "the version of the relays' messages to dra-voip-node, 1 or 2")
 	f.StringVar(&relay.AcceptRTPengine, "relay-accept-rtpengine-version", "", "an RTPengine version the relays run without the check for CVE-2025-53399")
 	metricsAddr := f.String("metrics-address", "", "IP:port of the metrics listener, one of the Pod's addresses; none if empty")
+	healthPort := f.Int("health-port", 0, "port of the /readyz and /livez listener on the Pod's address POD_IP; none if 0")
 	startDeadline := f.Duration("relay-start-deadline", 0, "how long a bound relay Pod may run no container before it is aborted and started again; 0 never")
 	maxStarts := f.Int("relay-max-starts", 3, "how many Pods a relay is started in before an abort stops it, 1 to 64")
 	if err := f.Parse(args); err != nil {
@@ -160,10 +168,17 @@ func run(args []string, stderr io.Writer) int {
 		warn(fmt.Errorf("--relay-protocol %d: 1, or 2 with --witness-source kamailio and without --relay-demo-media", relay.Protocol))
 		return 2
 	}
-	var addr netip.AddrPort
+	var addr, health netip.AddrPort
 	if *metricsAddr != "" {
 		if addr, err = metrics.ParseAddress(*metricsAddr); err != nil {
 			warn(fmt.Errorf("--metrics-address %q: %w", *metricsAddr, err))
+			return 2
+		}
+	}
+	if *healthPort != 0 {
+		ip := os.Getenv("POD_IP")
+		if health, err = metrics.ParseAddress(net.JoinHostPort(ip, strconv.Itoa(*healthPort))); err != nil {
+			warn(fmt.Errorf("--health-port %d with POD_IP %q: %w", *healthPort, ip, err))
 			return 2
 		}
 	}
@@ -179,22 +194,45 @@ func run(args []string, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	var served sync.WaitGroup
+	defer func() {
+		stop()
+		served.Wait()
+	}()
+	// listen serves on a with serve until ctx ends.
+	listen := func(a netip.AddrPort, what string, serve func(net.Listener) error) error {
+		l, err := net.Listen("tcp", a.String())
+		if err != nil {
+			return err
+		}
+		served.Go(func() {
+			if err := serve(l); err != nil {
+				warn(fmt.Errorf("%s not served: %w", what, err))
+			}
+		})
+		return nil
+	}
 	if addr.IsValid() {
-		l, err := net.Listen("tcp", addr.String())
+		err := listen(addr, "metrics", func(l net.Listener) error {
+			return metrics.Serve(ctx, l, metrics.NewRegistry(metrics.Controller()...))
+		})
 		if err != nil {
 			warn(err)
 			return 1
 		}
-		var served sync.WaitGroup
-		served.Go(func() {
-			if err := metrics.Serve(ctx, l, metrics.NewRegistry(metrics.Controller()...)); err != nil {
-				warn(fmt.Errorf("metrics not served: %w", err))
-			}
+	}
+	checks := controller.NewHealth()
+	// Not ready before every check below is registered.
+	var started atomic.Bool
+	checks.Ready(started.Load)
+	if health.IsValid() {
+		err := listen(health, "health checks", func(l net.Listener) error {
+			return metrics.ServeHandler(ctx, l, checks.Handler())
 		})
-		defer func() {
-			stop()
-			served.Wait()
-		}()
+		if err != nil {
+			warn(err)
+			return 1
+		}
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	if managed != nil {
@@ -205,6 +243,7 @@ func run(args []string, stderr io.Writer) int {
 			warn(err)
 			return 1
 		}
+		checks.Ready(relays.Synced)
 		defer func() {
 			stop()
 			wait()
@@ -212,7 +251,7 @@ func run(args []string, stderr io.Writer) int {
 	}
 	if *source == v1alpha1.WitnessSourceKamailio {
 		cfg := controller.LeadConfig{Leases: cl.kc.CoordinationV1(), Namespace: os.Getenv("POD_NAMESPACE"), Identity: os.Getenv("POD_NAME"),
-			Terms: cl.terms, Term: *controlTerm, Log: log, Health: controller.NewHealth()}
+			Terms: cl.terms, Term: *controlTerm, Log: log, Health: checks}
 		r := &controller.Registrar{Epochs: cl.epochs, Sets: cl.sets, Pods: cl.kc.CoreV1(), Nodes: cl.kc.CoreV1(),
 			Namespaces: managed, Log: log}
 		d := &controller.Drainer{Requests: cl.requests, Epochs: cl.epochs, Sets: cl.sets, Drains: cl.drains, Pods: cl.kc.CoreV1(),
@@ -233,8 +272,13 @@ func run(args []string, stderr io.Writer) int {
 				return ctx.Err()
 			}
 		}
-		err = controller.Lead(ctx, cfg, work)
+		err = lead(ctx, cfg, func(ctx context.Context, term int64) error {
+			started.Store(true)
+			return work(ctx, term)
+		})
 	} else {
+		checks.Ready(cl.synced)
+		started.Store(true)
 		err = controller.Run(ctx, controller.Config{WitnessSource: *source, Client: cl.c, Log: log})
 	}
 	// Only the error of the signal's own cancel is no failure.

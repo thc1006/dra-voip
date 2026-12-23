@@ -17,12 +17,14 @@ limitations under the License.
 package metrics
 
 import (
+	"bufio"
 	"context"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -112,4 +114,34 @@ func TestServeOnlyMetrics(t *testing.T) {
 			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, resp.StatusCode, tc.want)
 		}
 	}
+}
+
+// ServeHandler, unlike Serve, answers next to conns open connections.
+func TestServeHandlerTakesMoreConnections(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = ServeHandler(t.Context(), l, http.NotFoundHandler()) }()
+	for range conns {
+		c, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		if _, err := c.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n")); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+	client := &http.Client{Timeout: time.Second}
+	resp, err := client.Get("http://" + l.Addr().String() + "/")
+	if err != nil {
+		t.Fatalf("GET next to %d open connections: %v", conns, err)
+	}
+	_ = resp.Body.Close()
 }
