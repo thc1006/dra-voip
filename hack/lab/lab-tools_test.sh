@@ -16,9 +16,9 @@
 
 
 # make lab-tools builds labctl and g0run static with the full SHA-256
-# commit, the tools of G0b's injections static beside them, and puts
-# probe and resp there too. Outside a git work tree, as in an export,
-# there is no commit to check.
+# commit, the tools of G0b's injections and labcap static beside them,
+# and puts probe and resp there too. Outside a git work tree, as in an
+# export, there is no commit to check.
 
 set -o errexit -o nounset -o pipefail
 
@@ -36,7 +36,7 @@ fail() {
 
 make --no-print-directory lab-tools >/dev/null
 bin=_output/lab/bin
-tools=(labctl g0run probe resp nftclock pidwatch ngquery injector resetprobe)
+tools=(labctl g0run probe resp nftclock pidwatch ngquery injector resetprobe labcap)
 for f in "${tools[@]}"; do
   [[ -x $bin/$f ]] || fail "$bin/$f is missing"
 done
