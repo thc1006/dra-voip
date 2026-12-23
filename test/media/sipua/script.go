@@ -28,8 +28,9 @@ import (
 // A Step is one action of a scripted UA. It starts when the step before it
 // has ended and, if File is set, once File exists, waiting up to Timeout.
 // Action is "invite" of the Request-URI To, "reinvite" with the audio
-// direction Dir, or "bye". A reinvite with a Code is met by a final
-// response with that code instead of a 2xx.
+// direction Dir, "bye", or "refuse", which answers the next re-INVITE
+// with Code after Delay. A reinvite with a Code is met by a final response
+// with that code instead of a 2xx.
 type Step struct {
 	ID      string
 	File    string
@@ -38,6 +39,7 @@ type Step struct {
 	To      string
 	Dir     string
 	Code    int
+	Delay   time.Duration
 }
 
 // ReadScript reads a script, a JSON list of steps whose timeouts are
@@ -46,8 +48,8 @@ func ReadScript(r io.Reader) ([]Step, error) {
 	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	var in []struct {
-		ID, File, Timeout, Action, To, Dir string
-		Code                               int
+		ID, File, Timeout, Action, To, Dir, Delay string
+		Code                                      int
 	}
 	if err := dec.Decode(&in); err != nil {
 		return nil, err
@@ -58,6 +60,9 @@ func ReadScript(r io.Reader) ([]Step, error) {
 		var err error
 		if s.Timeout != "" {
 			steps[i].Timeout, err = time.ParseDuration(s.Timeout)
+		}
+		if err == nil && s.Delay != "" {
+			steps[i].Delay, err = time.ParseDuration(s.Delay)
 		}
 		if err == nil {
 			err = check(steps[:i+1])
@@ -86,9 +91,13 @@ func check(steps []Step) error {
 		return fmt.Errorf("reinvite in direction %q", s.Dir)
 	case s.Action != "reinvite" && s.Dir != "":
 		return fmt.Errorf("direction %q of action %q", s.Dir, s.Action)
-	case s.Code != 0 && (s.Action != "reinvite" || s.Code < 300 || s.Code > 699):
+	case s.Action == "refuse" && reasons[s.Code] == "":
+		return fmt.Errorf("refusal %d", s.Code)
+	case s.Code != 0 && s.Action != "refuse" && (s.Action != "reinvite" || s.Code < 300 || s.Code > 699):
 		return fmt.Errorf("code %d of action %q", s.Code, s.Action)
-	case !slices.Contains([]string{"invite", "reinvite", "bye"}, s.Action):
+	case s.Delay < 0 || s.Delay > 0 && s.Action != "refuse":
+		return fmt.Errorf("delay %v of action %q", s.Delay, s.Action)
+	case !slices.Contains([]string{"invite", "reinvite", "bye", "refuse"}, s.Action):
 		return fmt.Errorf("action %q", s.Action)
 	}
 	return nil

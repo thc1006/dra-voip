@@ -822,3 +822,96 @@ func TestReinviteRefused(t *testing.T) {
 		t.Errorf("run = %v at the caller, %v at the callee, steps %+v; want the 488 for a 491 not met and the call ended", errA, errB, got)
 	}
 }
+
+func TestRefuseReinvites(t *testing.T) {
+	stop := filepath.Join(t.TempDir(), "stop")
+	// The second refusal waits past Timer A, so a copy of its re-INVITE
+	// comes first.
+	c := startCall(t, []Step{
+		{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
+		{ID: "refused-488", Action: "reinvite", Dir: "sendonly", Code: 488},
+		{ID: "refused-491", Action: "reinvite", Dir: "sendonly", Code: 491},
+		{ID: "end", File: stop, Timeout: time.Minute, Action: "bye"},
+	}, []Step{{ID: "refuse-488", Action: "refuse", Code: 488}, {ID: "refuse-491", Action: "refuse", Code: 491, Delay: 1200 * time.Millisecond}},
+		func(Msg) string { return "" })
+	waitFor(t, "record of the second refusal", func() bool { return len(steps(t, c.outA)) == 3 })
+	// The callee still sends after the refusals.
+	waitFor(t, "RTP after the refusals", func() bool {
+		at := sentAt(t, c.outB)
+		return len(at) > 0 && at[len(at)-1].After(steps(t, c.outA)[2].End)
+	})
+	if err := os.WriteFile(stop, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if errA, errB := c.wait(t); errA != nil || errB != nil {
+		t.Errorf("run = %v at the caller, %v at the callee; want nil", errA, errB)
+	}
+	a, b := steps(t, c.outA), steps(t, c.outB)
+	if len(a) != 4 || a[1].Result != "SIP/2.0 488 Not Acceptable Here" || a[2].Result != "SIP/2.0 491 Request Pending" ||
+		len(b) != 2 || b[0].Result != a[1].Result || b[1].Result != a[2].Result {
+		t.Fatalf("steps.jsonl = %+v at the caller, %+v at the callee; want the 488 and the 491 sent and met", a, b)
+	}
+	if d := a[2].End.Sub(a[2].Start); d < 1200*time.Millisecond {
+		t.Errorf("the 491 came %v after its re-INVITE, want at least 1.2 s", d)
+	}
+	var invites int
+	for _, m := range c.proxy.seen() {
+		switch {
+		case m.Get("cseq") != "3 INVITE":
+		case strings.HasPrefix(m.Start, "INVITE "):
+			invites++
+		case m.Start != "SIP/2.0 491 Request Pending":
+			t.Errorf("re-INVITE answered %q, want only 491", m.Start)
+		}
+	}
+	if invites < 2 {
+		t.Errorf("%d copies of the second re-INVITE, want one sent again by Timer A", invites)
+	}
+}
+
+func TestRefusalAfterStop(t *testing.T) {
+	a, sip, rtpB, out := UA{listen(t), io.Discard}, listen(t), listen(t), t.TempDir()
+	callee := Call{User: "ua-b", Proxy: a.Conn.LocalAddr().(*net.UDPAddr).AddrPort(), Play: playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 60},
+		Steps: []Step{{ID: "refuse", Action: "refuse", Code: 488, Delay: time.Second}}}
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- callee.run(ctx, sip, rtpB, out) }()
+	b := sip.LocalAddr().(*net.UDPAddr)
+	// next returns the next message that want takes.
+	next := func(want func(Msg) bool) Msg {
+		t.Helper()
+		m, _, err := a.Recv(30*time.Second, want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	send := func(m Msg) {
+		t.Helper()
+		if err := a.Send(m, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inv := firstInvite{user: "ua-a", addr: a.Conn.LocalAddr().(*net.UDPAddr).AddrPort(), to: "sip:ua-b@127.0.0.1", proxy: b.AddrPort(),
+		callID: "c1", tag: "1", branch: "z9hG4bKi", cseq: 1, sdp: SDP("127.0.0.1")}.msg()
+	send(inv)
+	d := uacDialog(inv, next(Is("INVITE", true)))
+	send(d.ack(1, "z9hG4bKa"))
+	re := d.request("INVITE", "z9hG4bKr")
+	re.Body = SDP("127.0.0.1")
+	send(re)
+	waitFor(t, "re-INVITE at the callee", func() bool {
+		return strings.Contains(strings.Join(fileLines(t, filepath.Join(out, "sip.log")), "\n"), "(2 INVITE)")
+	})
+	stop()
+	// The callee's BYE waits for its answer while the refusal is held.
+	bye := next(Is("BYE", false))
+	if got := next(Is("INVITE", true)); got.Start != "SIP/2.0 488 Not Acceptable Here" {
+		t.Errorf("re-INVITE answered %q after the stop, want the held 488", got.Start)
+	}
+	send(Reply(bye, "200 OK", "", "", ""))
+	err := <-done
+	if got := steps(t, out); err == nil || len(got) != 1 || got[0].Result != "stopped" {
+		t.Errorf("run = %v, steps %+v; want the refuse step stopped", err, got)
+	}
+}

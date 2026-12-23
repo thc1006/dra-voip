@@ -90,6 +90,7 @@ type runner struct {
 	peer    *net.UDPAddr
 	ack     Msg // the ACK of the last 2xx we got
 	media   *media
+	refuse  time.Time // when tick sends the held refusal
 	steps   *json.Encoder
 	step    int
 	start   time.Time // of the step that runs
@@ -205,6 +206,8 @@ func (r *runner) begin() {
 		r.callID = rand.Text()
 		r.request(firstInvite{user: r.User, addr: r.self, to: s.To, proxy: r.Proxy, callID: r.callID,
 			tag: rand.Text(), branch: newBranch(), cseq: 1, sdp: r.offer("sendrecv")}.msg())
+	case s.Action == "refuse":
+		// It waits for the next re-INVITE.
 	case r.dlg == nil:
 		r.end("no call", false)
 	case s.Action == "reinvite":
@@ -397,7 +400,8 @@ func (r *runner) resendAck(m Msg) {
 
 // invite answers an INVITE: the first with 180 and 200, a re-INVITE of
 // our call with 200, each with the answer to its offer in the direction
-// that pairs with the offer's, and a copy with what we sent last.
+// that pairs with the offer's, or with the refusal of the refuse step
+// that runs, and a copy with what we sent last.
 func (r *runner) invite(m Msg, from *net.UDPAddr) {
 	if r.server != nil {
 		if ok, resend := r.server.take(m); ok {
@@ -428,6 +432,12 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 		return
 	}
 	r.dlg.rcseq = n
+	if tag == "" && r.running && r.Steps[r.step].Action == "refuse" {
+		s := r.Steps[r.step]
+		r.server.held, _ = refusal(m, s.Code, "")
+		r.refuse = now.Add(s.Delay)
+		return
+	}
 	if tag != "" {
 		ringing := Reply(m, "180 Ringing", tag, r.contact(), "")
 		r.server.respond(ringing, now)
@@ -463,7 +473,8 @@ func (r *runner) answered(sdp string) {
 }
 
 // tick sends our request or the last INVITE's final response again when
-// their timers say so, and fails the step whose request timed out.
+// their timers say so, and a held refusal when its delay is over, and
+// fails the step whose request timed out.
 func (r *runner) tick(now time.Time) {
 	if r.client != nil {
 		resend, timedOut := r.client.tick(now)
@@ -482,6 +493,14 @@ func (r *runner) tick(now time.Time) {
 	if r.server != nil {
 		if resend, _ := r.server.tick(now); resend {
 			_ = r.ua.Send(r.server.last, r.peer)
+		}
+		if r.server.held.Start != "" && !now.Before(r.refuse) {
+			resp := r.server.release(now)
+			_ = r.ua.Send(resp, r.peer)
+			// A stopped refuse step has ended already.
+			if r.running {
+				r.end(resp.Start, true)
+			}
 		}
 	}
 }
