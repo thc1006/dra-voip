@@ -59,6 +59,8 @@ type Kube struct {
 	seen map[string]*v1alpha1.EndpointOwnership
 	// stopped is closed when the informer has stopped.
 	stopped chan struct{}
+	// The informer's HasSynced, once Watch has started it.
+	synced func() bool
 }
 
 // NewKube returns the Client of the controller running in Pod
@@ -104,12 +106,22 @@ func (k *Kube) Watch(ctx context.Context) (<-chan Ownership, error) {
 	if err != nil {
 		return nil, err
 	}
+	k.mu.Lock()
+	k.synced = inf.HasSynced
+	k.mu.Unlock()
 	k.stopped = make(chan struct{})
 	go func() {
 		defer close(k.stopped)
 		inf.RunWithContext(ctx)
 	}()
 	return ch, nil
+}
+
+// Synced reports whether Watch's informer has listed the records.
+func (k *Kube) Synced() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.synced != nil && k.synced()
 }
 
 // Answer puts the record as last sent with status.witness replaced by w,

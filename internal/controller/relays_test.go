@@ -43,6 +43,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/tools/cache"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -705,6 +706,39 @@ func TestRelaysStart(t *testing.T) {
 		}
 	case <-early:
 		t.Error("no relay Pod before a resync could create it for the Relay added")
+	}
+}
+
+// Synced is false while the Pods are not listed, and true once every
+// informer of Start has listed its objects.
+func TestRelaysSynced(t *testing.T) {
+	c := cluster(ledger(nil))
+	// A reactor that blocks would hold every call of the fake clientset.
+	var held atomic.Bool
+	held.Store(true)
+	c.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if held.Load() {
+			return true, nil, errors.New("held")
+		}
+		return false, nil, nil
+	})
+	r := NewRelays(c, &fakeRelays{w: watch.NewFakeWithChanSize(1, false)}, images, new(events).warn, quiet)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	wait, err := r.Start(ctx, []string{"voip-ns1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cancel(); wait() }()
+	// The ConfigMap and Relay informers list theirs; the Pods are held.
+	if !cache.WaitForCacheSync(ctx.Done(), r.informers[0].HasSynced, r.informers[1].HasSynced) {
+		t.Fatal("ConfigMaps and Relays not listed within 10 s")
+	}
+	if r.Synced() {
+		t.Error("synced before the Pods were listed")
+	}
+	held.Store(false)
+	if !cache.WaitForCacheSync(ctx.Done(), r.Synced) {
+		t.Error("not synced 10 s after the Pods were listed")
 	}
 }
 

@@ -83,6 +83,8 @@ type Relays struct {
 	// namespace and UID, and when each namespace was last reported.
 	waiting  map[string]map[types.UID]time.Duration
 	reported map[string]time.Time
+	// Start's informers.
+	informers []cache.SharedIndexInformer
 }
 
 // NewRelays returns the Relays whose Pods run pod. warn records a Warning
@@ -241,6 +243,7 @@ func (r *Relays) Start(ctx context.Context, namespaces []string) (func(), error)
 			informers = append(informers, inf)
 		}
 	}
+	r.informers = informers
 	var wg sync.WaitGroup
 	for _, inf := range informers {
 		wg.Go(func() { inf.RunWithContext(ctx) })
@@ -264,6 +267,17 @@ func (r *Relays) Start(ctx context.Context, namespaces []string) (func(), error)
 		}
 	})
 	return wg.Wait, nil
+}
+
+// Synced reports whether every informer of Start has listed its objects.
+// Call it after Start.
+func (r *Relays) Synced() bool {
+	for _, inf := range r.informers {
+		if !inf.HasSynced() {
+			return false
+		}
+	}
+	return true
 }
 
 // once is true the first time it is called with key.
