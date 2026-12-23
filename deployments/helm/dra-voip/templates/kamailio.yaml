@@ -17,6 +17,11 @@
 {{- fail (printf "kamailio.hashTableTout must be a number of seconds, not %q" $tout) }}
 {{- end }}
 {{- end }}
+{{- with include "dra-voip.metricsPort" (list . "kamailio") }}
+{{- if eq . (include "dra-voip.metricsPort" (list $ "node")) }}
+{{- fail (printf "kamailio.metricsPort must differ from node.metricsPort, %s: both listen on the Node's address" .) }}
+{{- end }}
+{{- end }}
 # Kamailio with g2.cfg, its PostgreSQL and the executor, the only user of
 # its ctl socket (design 7.5): one Pod on the host network of a control
 # plane node. Kamailio runs as root, with NET_BIND_SERVICE only, as it
@@ -248,6 +253,9 @@ spec:
             - --database=postgres://kamailio@/kamailio?host=/run/postgresql
             - --dir=/var/lib/dra-voip-executor
             - --ready=/run/dra-voip-ready/ctl
+            {{- with include "dra-voip.metricsPort" (list . "kamailio") }}
+            - --metrics-address=$(HOST_IP):{{ . }}
+            {{- end }}
           resources:
             {{- toYaml .Values.kamailio.resources.executor | nindent 12 }}
           # The Pod its Events name as their source.
@@ -260,6 +268,15 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+          {{- with include "dra-voip.metricsPort" (list . "kamailio") }}
+            - name: HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+          ports:
+            - name: metrics
+              containerPort: {{ . }}
+          {{- end }}
           securityContext:
             runAsUser: 0
             allowPrivilegeEscalation: false

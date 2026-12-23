@@ -97,6 +97,10 @@ kamailio:
   uaList: ""
   # The ControlTerm of this Kamailio instance.
   controlTerm: kamailio-0
+  # The port of the executor's Prometheus metrics on its Node's address,
+  # the Pod's status.hostIP; 0 for none. A Service
+  # voip-kamailio-executor-metrics names it.
+  metricsPort: 0
   # g2.cfg's WITH_STRICT_SOURCE: strict-source in every offer and answer.
   # A relay whose gate predates the flag refuses it; docs/operations.md
   # says how to upgrade from a release with such relays.
