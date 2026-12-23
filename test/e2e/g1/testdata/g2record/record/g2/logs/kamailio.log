@@ -1,0 +1,35 @@
+ 0(1) INFO: mqueue [mqueue_mod.c:267]: mq_param(): mqueue param: [delnew|0|0]
+ 0(1) INFO: mqueue [mqueue_mod.c:267]: mq_param(): mqueue param: [delretry|0|0]
+ 0(1) INFO: mqueue [mqueue_mod.c:267]: mq_param(): mqueue param: [delgc|0|0]
+ 0(1) INFO: pv [pv_shv.c:61]: shvar_init_locks(): locks array size 16
+ 0(1) INFO: rtimer [rtimer_mod.c:307]: stm_t_param(): created rtimer name=del interval=1 mode=1
+ 0(1) WARNING: <core> [core/cfg.y:4109]: warn_at(): warning in config file /cfg/g2.cfg, line 445, column 9: constant value in while(...)
+1 config warnings
+ 0(1) INFO: <core> [core/sctp_core.c:74]: sctp_core_check_support(): SCTP API not enabled - if you want to use it, load sctp module
+Listening on 
+             udp: 10.77.0.10 [10.77.0.10]:5060
+Aliases: 
+
+ 0(1) INFO: <core> [main.c:3336]: main(): current open file limits [soft/hard]: [1024/524288]
+ 0(1) INFO: rr [../outbound/api.h:55]: ob_load_api(): unable to import bind_ob - maybe module is not loaded
+ 0(1) INFO: rr [rr_mod.c:178]: mod_init(): outbound module not available
+ 0(1) INFO: db_postgres [pg_mod.c:624]: pg_init_com_params(): postgres connection params: 0(1) INFO: db_postgres [pg_mod.c:627]: pg_init_com_params(): connect_timeout=2 0(1) INFO: rtpengine [rtpengine.c:2523]: mod_init(): Loading rtpengine definitions from DB
+ 0(1) WARNING: rtpengine [rtpengine_db.c:99]: rtpp_load_db(): No rtpengine instances in database
+ 0(1) ERROR: rtpengine [rtpengine.c:4520]: select_rtpp_set(): no rtpp_set_list->rset_first
+ 0(1) NOTICE: rtpengine [rtpengine.c:2630]: mod_init(): Default rtpp set 0 NOT found
+ 0(1) INFO: <core> [main.c:3402]: main(): processes (at least): 10 - shm size: 67108864 - pkg size: 8388608
+ 0(1) INFO: <core> [main.c:3425]: main(): tcp main processing threads not enabled
+ 0(1) INFO: <core> [core/udp_server.c:169]: probe_max_receive_buffer(): SO_RCVBUF is initially 212992 for fd 5
+ 0(1) INFO: <core> [core/udp_server.c:239]: probe_max_receive_buffer(): SO_RCVBUF is finally 425984 on fd 5
+ 0(1) INFO: <core> [core/udp_server.c:270]: probe_max_send_buffer(): SO_SNDBUF is initially 212992 for fd 5
+ 0(1) INFO: <core> [core/udp_server.c:340]: probe_max_send_buffer(): SO_SNDBUF is finally 425984 on fd 5
+ 1(8) NOTICE: <script>: G2-READY
+ 9(16) INFO: ctl [io_listener.c:212]: io_listen_loop(): using epoll_lt as the io watch method (auto detected)
+ 9(16) ERROR: rtpengine [rtpengine.c:4450]: send_rtpp_command(): can't send command "ping" to RTPEngine <udp:10.77.0.11:16939> (Connection refused:111)
+ 9(16) ERROR: rtpengine [rtpengine.c:4276]: rtpp_test(): proxy did not respond to ping
+ 9(16) ERROR: rtpengine [rtpengine.c:4450]: send_rtpp_command(): can't send command "ping" to RTPEngine <udp:10.77.0.11:16942> (Connection refused:111)
+ 9(16) ERROR: rtpengine [rtpengine.c:4276]: rtpp_test(): proxy did not respond to ping
+ 9(16) ERROR: rtpengine [rtpengine.c:4450]: send_rtpp_command(): can't send command "ping" to RTPEngine <udp:10.77.0.12:16747> (Connection refused:111)
+ 9(16) ERROR: rtpengine [rtpengine.c:4276]: rtpp_test(): proxy did not respond to ping
+ 9(16) ERROR: rtpengine [rtpengine.c:4450]: send_rtpp_command(): can't send command "ping" to RTPEngine <udp:10.77.0.12:16780> (Connection refused:111)
+ 9(16) ERROR: rtpengine [rtpengine.c:4276]: rtpp_test(): proxy did not respond to ping
