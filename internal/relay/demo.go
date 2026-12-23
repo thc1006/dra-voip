@@ -24,6 +24,10 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -100,6 +104,45 @@ func startRTPengine(e files.Endpoint) (*child, error) {
 		close(c.exited)
 	}()
 	return c, nil
+}
+
+// versionWait bounds rtpengine --version; a seam for tests.
+var versionWait = 10 * time.Second
+
+// fixedRelease is the first RTPengine release with the whole CVE-2025-53399 fix.
+var fixedRelease = []int{13, 4, 1, 1}
+
+// rtpengineRelease reads mr13.4.1.1, or 13.4.1.1 at the start of a Debian version.
+var rtpengineRelease = regexp.MustCompile(`^(?:\d+:)?(?:mr)?(\d{1,9})\.(\d{1,9})\.(\d{1,9})\.(\d{1,9})`)
+
+// CheckRTPengine refuses an RTPengine older than fixedRelease, or whose
+// version names no release, unless its version is accept. It also refuses
+// one whose --version does not end within versionWait.
+func CheckRTPengine(ctx context.Context, accept string) error {
+	ctx, cancel := context.WithTimeout(ctx, versionWait)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, rtpengine, "--config-file=none", "--version").CombinedOutput()
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("rtpengine --version: no answer within %v", versionWait)
+		}
+		return fmt.Errorf("rtpengine --version: %w: %q", err, out)
+	}
+	line, _, _ := strings.Cut(string(out), "\n")
+	version, _, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(line, "Version:")), " ")
+	if accept != "" && version == accept {
+		return nil
+	}
+	if m := rtpengineRelease.FindStringSubmatch(version); m != nil {
+		v := make([]int, len(fixedRelease))
+		for i := range v {
+			v[i], _ = strconv.Atoi(m[i+1]) // at most 9 digits
+		}
+		if slices.Compare(v, fixedRelease) >= 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("rtpengine %q: CVE-2025-53399 is fixed from mr13.4.1.1 on", version)
 }
 
 var errExited = errors.New("rtpengine exited before it listened")

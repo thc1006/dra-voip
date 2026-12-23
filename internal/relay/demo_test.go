@@ -40,10 +40,11 @@ import (
 // With RELAY_FAKE_RTPENGINE set, the test binary is RTPengine: it adds a
 // line with its pid and argv to that file, listens on --listen-tcp-ng and
 // answers each NG request with pong, or with RELAY_FAKE_EXIT exits once
-// connected. RELAY_FAKE_REEXEC has it first run itself with one more
-// argument, RELAY_FAKE_NOLISTEN has it sleep instead of listening, and
-// RELAY_FAKE_HANGUP has it close the connection on the request after the
-// first. Otherwise TestMain hands the listeners that demoEndpoint holds to
+// connected. With --config-file=none --version it prints RELAY_FAKE_VERSION,
+// and fails without it. RELAY_FAKE_REEXEC has it first run itself with one more
+// argument, RELAY_FAKE_NOLISTEN has it sleep instead of listening or printing
+// its version, and RELAY_FAKE_HANGUP has it close the connection on the
+// request after the first. Otherwise TestMain hands the listeners that demoEndpoint holds to
 // the fake RTPengine.
 func TestMain(m *testing.M) {
 	if starts := os.Getenv("RELAY_FAKE_RTPENGINE"); starts != "" {
@@ -60,6 +61,17 @@ func TestMain(m *testing.M) {
 }
 
 func fakeRTPengine(starts string) {
+	if os.Args[len(os.Args)-1] == "--version" {
+		if os.Getenv("RELAY_FAKE_NOLISTEN") != "" {
+			time.Sleep(time.Hour)
+		}
+		v, ok := os.LookupEnv("RELAY_FAKE_VERSION")
+		if !ok || strings.Join(os.Args[1:], " ") != "--config-file=none --version" {
+			os.Exit(8)
+		}
+		_, _ = fmt.Fprint(os.Stderr, v)
+		os.Exit(0)
+	}
 	if os.Getenv("RELAY_FAKE_REEXEC") != "" {
 		_ = os.Unsetenv("RELAY_FAKE_REEXEC")
 		_ = syscall.Exec(os.Args[0], slices.Insert(os.Args, 1, "--again"), os.Environ())
@@ -135,6 +147,63 @@ func TestRTPengineArgs(t *testing.T) {
 		"--port-min=20000", "--port-max=20255", "--listen-tcp-ng=127.0.0.1:26001"}
 	if got := rtpengineArgs(e); !slices.Equal(got, want) {
 		t.Errorf("argv %q", got)
+	}
+}
+
+// CheckRTPengine passes mr13.4.1.1 and later and the version it accepts,
+// and refuses the rest, the backports included.
+func TestCheckRTPengine(t *testing.T) {
+	for _, tc := range []struct {
+		name, out, accept, want string
+	}{
+		{name: "our image", out: "Version: mr26.0.1.30 git-b72a11e868e8\n"},
+		{name: "a Sipwise package", out: "Version:  13.4.1.1+0~mr13.4.1.1 git-HEAD-767a3a5\n"},
+		{name: "a Debian package with an epoch", out: "Version:  1:13.4.1.2-1\n"},
+		{name: "a later line", out: "Version: mr13.10.0.0\n"},
+		{name: "the release before", out: "Version: mr13.4.1.0 git-7580e6a\n", want: `rtpengine "mr13.4.1.0": CVE-2025-53399 is fixed from mr13.4.1.1 on`},
+		{name: "a backport", out: "Version: mr12.5.1.35\n", want: `rtpengine "mr12.5.1.35": CVE-2025-53399 is fixed from mr13.4.1.1 on`},
+		{name: "a Debian package with a backport", out: "Version:  12.5.1.31-1+deb13u1\n", want: `rtpengine "12.5.1.31-1+deb13u1": CVE-2025-53399 is fixed from mr13.4.1.1 on`},
+		{name: "accepted", out: "Version:  12.5.1.31-1+deb13u1\n", accept: "12.5.1.31-1+deb13u1"},
+		{name: "another build", out: "Version:  12.5.1.31-1+deb13u2\n", accept: "12.5.1.31-1+deb13u1", want: `rtpengine "12.5.1.31-1+deb13u2": CVE-2025-53399 is fixed from mr13.4.1.1 on`},
+		{name: "a release after other text", out: "Version: undefined-mr13.5.0.0\n", want: `rtpengine "undefined-mr13.5.0.0": CVE-2025-53399 is fixed from mr13.4.1.1 on`},
+		{name: "a second line", out: "Version: mr13.4.1.0\nVersion: mr26.0.1.30\n", want: `rtpengine "mr13.4.1.0": CVE-2025-53399 is fixed from mr13.4.1.1 on`},
+		{name: "no release", out: "Version:  undefined\n", want: `rtpengine "undefined": CVE-2025-53399 is fixed from mr13.4.1.1 on`},
+		{name: "ten digits", out: "Version: 1000000000.0.0.0\n", want: `rtpengine "1000000000.0.0.0": CVE-2025-53399 is fixed from mr13.4.1.1 on`},
+		{name: "no output", want: `rtpengine "": CVE-2025-53399 is fixed from mr13.4.1.1 on`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useFakeRTPengine(t)
+			t.Setenv("RELAY_FAKE_VERSION", tc.out)
+			got := ""
+			if err := CheckRTPengine(t.Context(), tc.accept); err != nil {
+				got = err.Error()
+			}
+			if got != tc.want {
+				t.Errorf("CheckRTPengine(%q) for %q = %q, want %q", tc.accept, tc.out, got, tc.want)
+			}
+		})
+	}
+}
+
+// CheckRTPengine fails when rtpengine --version does.
+func TestCheckRTPengineFails(t *testing.T) {
+	useFakeRTPengine(t)
+	want := `rtpengine --version: exit status 8: ""`
+	if err := CheckRTPengine(t.Context(), ""); fmt.Sprint(err) != want {
+		t.Errorf("CheckRTPengine() = %v, want %s", err, want)
+	}
+}
+
+// CheckRTPengine gives up on an rtpengine --version that does not end.
+func TestCheckRTPengineHangs(t *testing.T) {
+	useFakeRTPengine(t)
+	t.Setenv("RELAY_FAKE_NOLISTEN", "1")
+	old := versionWait
+	t.Cleanup(func() { versionWait = old })
+	versionWait = 100 * time.Millisecond
+	want := "rtpengine --version: no answer within 100ms"
+	if err := CheckRTPengine(t.Context(), ""); fmt.Sprint(err) != want {
+		t.Errorf("CheckRTPengine() = %v, want %s", err, want)
 	}
 }
 

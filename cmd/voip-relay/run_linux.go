@@ -37,13 +37,19 @@ import (
 // Run's endpoint.json and node socket, and the gate's journal; seams for tests.
 var mountDir, journalDir = files.MountDir, files.JournalDir
 
-// runRelay reads endpoint.json, binds the gate and gets an epoch. Under
-// protocol 1 it holds the epoch until SIGTERM, which ends the relay before
-// ConfirmStart; under protocol 2 it makes the gate's journal, and
-// relay.Serve runs the epoch.
-func runRelay(demoMedia bool, protocol int, grace time.Duration, log *slog.Logger) error {
+// runRelay checks RTPengine's release if it will run RTPengine, reads
+// endpoint.json, binds the gate and gets an epoch. Under protocol 1 it
+// holds the epoch until SIGTERM, which ends the relay before ConfirmStart;
+// under protocol 2 it makes the gate's journal, and relay.Serve runs the
+// epoch.
+func runRelay(demoMedia bool, protocol int, grace time.Duration, acceptRTPengine string, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+	if demoMedia || protocol == 2 {
+		if err := relay.CheckRTPengine(ctx, acceptRTPengine); err != nil {
+			return err
+		}
+	}
 	e, err := relay.ReadEndpoint(mountDir)
 	if err != nil {
 		return err
