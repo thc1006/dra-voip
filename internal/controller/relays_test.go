@@ -32,6 +32,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -45,6 +46,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -1069,9 +1071,10 @@ func TestStartNotAborted(t *testing.T) {
 	}
 }
 
-// An abort whose status write is refused deletes nothing, and one whose
-// delete is lost is finished by the next process. The Relay's second Pod
-// is aborted like the first, and both stay recorded.
+// An abort whose status write is refused deletes nothing and is not
+// counted, and one whose delete is lost is counted once and finished by
+// the next process. The Relay's second Pod is aborted like the first, and
+// both stay recorded.
 func TestStartAbortedInSteps(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := cluster(ledger(nil))
@@ -1082,6 +1085,7 @@ func TestStartAbortedInSteps(t *testing.T) {
 		var ev events
 		r := NewRelays(c, objs, images, ev.warn, quiet)
 		r.StartDeadline = 2 * time.Minute
+		n0 := testutil.ToFloat64(metrics.RelayStartsTimedOut)
 		// wait syncs for two minutes and returns the last sync's error.
 		wait := func() (err error) {
 			for range 5 {
@@ -1099,12 +1103,13 @@ func TestStartAbortedInSteps(t *testing.T) {
 			t.Fatalf("relay-1 bound: %v, status claim %q; want relay-1-claim", err, objs.items[0].Status.ClaimName)
 		}
 		objs.err = errors.New("status refused")
-		if err := wait(); !errors.Is(err, objs.err) || len(ev) > 0 || deletes(c) != 0 {
-			t.Fatalf("abort with the status write refused: %v, events %q, %d deletes; want that error, no event and no delete", err, ev, deletes(c))
+		if err := wait(); !errors.Is(err, objs.err) || len(ev) > 0 || deletes(c) != 0 || testutil.ToFloat64(metrics.RelayStartsTimedOut) != n0 {
+			t.Fatalf("abort with the status write refused: %v, events %q, %d deletes, %v counted; want that error, no event, no delete and none counted",
+				err, ev, deletes(c), testutil.ToFloat64(metrics.RelayStartsTimedOut)-n0)
 		}
 		objs.err = nil
-		if err := wait(); !errors.Is(err, lost) {
-			t.Fatalf("abort with the delete lost: %v, want %v", err, lost)
+		if err := wait(); !errors.Is(err, lost) || testutil.ToFloat64(metrics.RelayStartsTimedOut) != n0+1 {
+			t.Fatalf("abort with the delete lost: %v, %v counted; want %v and 1", err, testutil.ToFloat64(metrics.RelayStartsTimedOut)-n0, lost)
 		}
 		st := objs.items[0].Status
 		// relay-1.2 is created, but not bound: it has no claim yet.
@@ -1142,6 +1147,9 @@ func TestStartAbortedInSteps(t *testing.T) {
 			t.Errorf("after the second abort: Pods %q, aborted %q, status Pod %q and claim %q; want relay-1.3, %q, %s and no claim",
 				got, st.AbortedPodUIDs, st.PodUID, st.ClaimName, want, relayUID(203))
 		}
+		if n := testutil.ToFloat64(metrics.RelayStartsTimedOut) - n0; n != 2 {
+			t.Errorf("%v aborts counted, want 2", n)
+		}
 	})
 }
 
@@ -1154,6 +1162,7 @@ func TestStartAbortedStops(t *testing.T) {
 		var ev events
 		r := NewRelays(c, objs, images, ev.warn, quiet)
 		r.StartDeadline, r.MaxStarts = 2*time.Minute, 3
+		n0 := testutil.ToFloat64(metrics.RelayStartsTimedOut)
 		// Each Pod is aborted at its sixth sync, so this spans four deadlines.
 		for range 4 * 6 {
 			if err := r.sync(t.Context(), "voip-ns1"); err != nil {
@@ -1166,8 +1175,9 @@ func TestStartAbortedStops(t *testing.T) {
 		}
 		st := objs.items[0].Status
 		stopped := meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped)
-		if stopped == nil || stopped.Reason != "StartAborted" || len(st.AbortedPodUIDs) != 3 {
-			t.Errorf("Stopped %+v, aborted %q; want reason StartAborted and three UIDs", stopped, st.AbortedPodUIDs)
+		n := testutil.ToFloat64(metrics.RelayStartsTimedOut) - n0
+		if stopped == nil || stopped.Reason != "StartAborted" || len(st.AbortedPodUIDs) != 3 || n != 3 {
+			t.Errorf("Stopped %+v, aborted %q, %v counted; want reason StartAborted, three UIDs and 3", stopped, st.AbortedPodUIDs, n)
 		}
 		if _, ok := ledgerData(t, c)["relay-1.4"]; ok || len(pods(t, c)) > 0 || !slices.Equal(ev, events{"RelayStartAborted", "RelayStartAborted", "RelayStartAborted"}) {
 			t.Errorf("ledger %q, Pods %q, events %q; want no relay-1.4, no Pod and three RelayStartAborted", ledgerData(t, c), pods(t, c), ev)

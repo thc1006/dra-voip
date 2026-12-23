@@ -25,7 +25,12 @@ var AllocationToReadySeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 	Help:    "Time from a relay Pod's PodScheduled condition to its Ready condition, when its set becomes a candidate.",
 	Buckets: []float64{1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120, 300}})
 
+// RelayStartsTimedOut counts the aborts of relay Pods not prepared within
+// the start deadline whose Relay status write voip-controller saw succeed.
+var RelayStartsTimedOut = prometheus.NewCounter(prometheus.CounterOpts{Namespace: namespace, Subsystem: "controller", Name: "relay_starts_timed_out_total",
+	Help: "Aborts of relay Pods not prepared within the start deadline, counted when the Relay's status write succeeds."})
+
 // Controller returns voip-controller's metrics.
 func Controller() []prometheus.Collector {
-	return []prometheus.Collector{AllocationToReadySeconds}
+	return []prometheus.Collector{AllocationToReadySeconds, RelayStartsTimedOut}
 }

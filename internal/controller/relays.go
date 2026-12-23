@@ -41,6 +41,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -593,6 +594,7 @@ func (r *Relays) abort(ctx context.Context, o v1alpha1.Relay, pod *corev1.Pod) e
 	if _, err := r.objects.UpdateStatus(ctx, &o); err != nil {
 		return err
 	}
+	metrics.RelayStartsTimedOut.Inc()
 	r.event(ctx, "RelayStartAborted", fmt.Sprintf("%s/%s, bound to %s, was not prepared within %s: it is deleted, and %s",
 		pod.Namespace, pod.Name, pod.Spec.NodeName, r.StartDeadline, next))
 	return r.deletePod(ctx, pod)

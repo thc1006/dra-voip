@@ -579,7 +579,8 @@ func TestMainServesMetrics(t *testing.T) {
 	connect(t, &clients{c: c})
 	var stderr bytes.Buffer
 	rc := run([]string{"--witness-source=none", "--metrics-address=" + addr}, &stderr)
-	if rc != 1 || !strings.Contains(c.scraped, "\ngo_goroutines ") || !strings.Contains(c.scraped, "\ndra_voip_controller_allocation_to_ready_seconds_count ") {
+	if rc != 1 || !strings.Contains(c.scraped, "\ngo_goroutines ") || !strings.Contains(c.scraped, "\ndra_voip_controller_allocation_to_ready_seconds_count ") ||
+		!strings.Contains(c.scraped, "\ndra_voip_controller_relay_starts_timed_out_total ") {
 		t.Errorf("exit %d, stderr %q, scraped %d bytes; want 1, the Go metrics and the controller's", rc, &stderr, len(c.scraped))
 	}
 	if conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", addr); err == nil {
