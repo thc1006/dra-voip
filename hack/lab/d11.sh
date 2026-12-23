@@ -14,11 +14,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# d11.sh runs one variant of D11-G1, or one of COOLING's boot variants, on
-# the lab host and collects what the check needs into OUT; go test -tags e2e
-# -run TestD11, or -run TestCoolingBootLab, judges it.
+# d11.sh runs one variant of D11-G1, D11's serving, or one of COOLING's
+# boot variants, on the lab host and collects what the check needs into
+# OUT; go test -tags e2e -run TestD11, or -run TestCoolingBootLab, judges it.
 #
-#   d11.sh starting|prepared|register-early|boot-quiet|boot-inbound|boot-table-late STAGE OUT
+#   d11.sh starting|prepared|register-early|serving|boot-quiet|boot-inbound|boot-table-late STAGE OUT
 #
 # It reverts the lab to its base snapshot with labctl, takes the lab lock,
 # installs dra-voip on the cluster from STAGE and D11-G1's observer on
@@ -32,6 +32,12 @@
 # with LAB_PURPOSE=check, for a purpose check, neither: only formal runs,
 # the default, keep other work off the host. Once it holds the lock the
 # lab is marked to revert; at its end QUIET goes if this run set it.
+# serving installs the G2 path from g2stage.sh's stage with seed
+# DEMO_SEED and makes relay-1 the only candidate. Call 1, lab variant
+# with the words in G0RUN_VARIANT and -seed DEMO_SEED, runs to its end;
+# call 2, lab m01, is in progress at the reset, and relay-r's steps come
+# after its offer. Then it goes on as starting, and at its end lib.sh's
+# g2_record writes OUT/record/g2.
 # A boot variant counts a media packet of relay-1's block, deletes relay-1,
 # resets worker-a while the block cools and, in the new boot, loads table
 # inet dravoip again: at once, or in boot-table-late 45 s after
@@ -44,12 +50,17 @@
 set -o errexit -o nounset -o pipefail
 
 usage() {
-  echo "usage: d11.sh starting|prepared|register-early|boot-quiet|boot-inbound|boot-table-late STAGE OUT" >&2
+  echo "usage: d11.sh starting|prepared|register-early|serving|boot-quiet|boot-inbound|boot-table-late STAGE OUT" >&2
   exit 2
 }
 (($# == 3)) || usage
 variant=$1 stage=$(realpath -e "$2") out=$3
-case $variant in starting | prepared | register-early | boot-quiet | boot-inbound | boot-table-late) ;; *) usage ;; esac
+case $variant in starting | prepared | register-early | boot-quiet | boot-inbound | boot-table-late) ;; serving)
+  [[ ${DEMO_SEED:-} =~ ^[1-9][0-9]*$ && -n ${G0RUN_VARIANT:-} ]] || usage
+  seed=$DEMO_SEED
+  ;;
+*) usage ;;
+esac
 quiet=1
 case ${LAB_PURPOSE:-formal} in formal) ;; check) quiet= ;; *) usage ;; esac
 mkdir -p "$out/before" "$out/after"
@@ -57,8 +68,8 @@ out=$(realpath -e "$out")
 exec 2> >(tee -a "$out/stderr.txt" >&2)
 # shellcheck source=hack/lab/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-# worker-a's boot ID after the reset.
-boot=
+# worker-a's boot ID after the reset; call 2's g2_call; g0run's lock fd.
+boot='' call2='' lock_fd=9
 
 install() {
   log "install"
@@ -72,15 +83,7 @@ install() {
   [[ $variant == register-early ]] && node=$NODE_FAULTS
   # dra-voip-node's state directory, which the chart's hostPath needs.
   on "$b" 'sudo install -d -o root -g root -m 0700 /var/lib/dra-voip'
-  on "$a" 'set -e; sudo install -d -o root -g root -m 0700 /var/lib/dra-voip
-    grep -q "^  verbosity: 4$" /var/lib/kubelet/config.yaml || sudo sed -i "s/^logging:$/logging:\n  verbosity: 4/" /var/lib/kubelet/config.yaml
-    sudo systemctl restart kubelet'
-  put "$a" "$stage/bin/observer" /tmp/observer
-  put "$a" "$stage/bin/dra-voip-observer.service" /tmp/dra-voip-observer.service
-  on "$a" 'set -e; sudo install -m 0755 /tmp/observer /usr/local/bin/dra-voip-observer
-    sudo install -m 0644 /tmp/dra-voip-observer.service /etc/systemd/system/
-    sudo systemctl daemon-reload; sudo systemctl enable --now dra-voip-observer'
-  wait_for 120 'k wait --for=condition=Ready node/worker-a --timeout=5s'
+  observer
   k create namespace voip-ns1
   helm install dra-voip "$stage/chart" --kubeconfig "$kc" --namespace dra-voip-system --create-namespace --wait --timeout 5m \
     --set witness.source=none --set 'managedNamespaces={voip-ns1}' \
@@ -104,6 +107,31 @@ install() {
   done
   k apply -f "$out/manifests.yaml"
   wait_for 180 '[[ $(k get resourceslices -o json | jq "[.items[] | select(.spec.nodeName == \"worker-a\") | .spec.devices[]] | length") == 2 ]]'
+}
+
+# observer sets kubelet's verbosity to 4 on worker-a and installs
+# D11-G1's observer there.
+observer() {
+  on "$a" 'set -e; sudo install -d -o root -g root -m 0700 /var/lib/dra-voip
+    grep -q "^  verbosity: 4$" /var/lib/kubelet/config.yaml || sudo sed -i "s/^logging:$/logging:\n  verbosity: 4/" /var/lib/kubelet/config.yaml
+    sudo systemctl restart kubelet'
+  put "$a" "$stage/bin/observer" /tmp/observer
+  put "$a" "$stage/bin/dra-voip-observer.service" /tmp/dra-voip-observer.service
+  on "$a" 'set -e; sudo install -m 0755 /tmp/observer /usr/local/bin/dra-voip-observer
+    sudo install -m 0644 /tmp/dra-voip-observer.service /etc/systemd/system/
+    sudo systemctl daemon-reload; sudo systemctl enable --now dra-voip-observer'
+  wait_for 120 'k wait --for=condition=Ready node/worker-a --timeout=5s'
+}
+
+# install_g2 installs the G2 path as g3.sh install g2 hold-relay does.
+install_g2() {
+  g2_images
+  observer
+  g2_manifests
+  # shellcheck disable=SC2153 # images.env sets NODE
+  g2_chart "$NODE" --set relay.startDeadlineSeconds=0
+  g2_kamailio
+  g2_blocks
 }
 
 ready() { [[ $(k get pod -n voip-ns1 "$1" -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}') == True ]]; }
@@ -247,7 +275,12 @@ printf 'pid %d\ncommand d11 %s\nstate %s\n' $$ "$variant" "$state" >"$HOME/.dra-
 # revert removes the mark, also after a SIGKILL.
 printf '{"schema": 1, "runID": "d11-%s", "reason": "d11.sh installs dra-voip", "at": "%s"}\n' \
   "$variant" "$(date -u +%FT%TZ)" >"$build/needs-revert"
-trap '[[ -z ${own_quiet:-} ]] || rm -f ~/dra-voip-remote/QUIET' EXIT
+# shellcheck disable=SC2329 # the trap calls it
+finish() {
+  [[ -z $call2 ]] || { pkill -TERM -P "$call2"; wait "$call2"; } 2>/dev/null || true
+  [[ -z ${own_quiet:-} ]] || rm -f ~/dra-voip-remote/QUIET
+}
+trap finish EXIT
 if [[ -n $quiet ]]; then
   mkdir -p ~/dra-voip-remote
   [[ -e ~/dra-voip-remote/QUIET ]] || own_quiet=1
@@ -255,8 +288,25 @@ if [[ -n $quiet ]]; then
   log "QUIET set"
 fi
 lab_state before
-install
-if [[ $variant == starting || $variant == prepared ]]; then
+if [[ $variant == serving ]]; then
+  install_g2
+  g2_relay voip-ns1 relay-1 worker-a
+  claim voip-ns1 relay-1 >"$out/relay-1-claim.json"
+  jq -r '"\(.metadata.name) \(.metadata.uid)"' "$out/relay-1-claim.json" >"$out/relay-1.txt"
+  dev=$(jq -r '.status.allocation.devices.results[0].device' "$out/relay-1-claim.json")
+  [[ -z $quiet ]] || drained
+  log "call 1, then call 2 through relay-1's block $dev"
+  read -ra words <<<"$G0RUN_VARIANT -seed $seed"
+  g2_call call-1 20s "${words[@]}"
+  packets >"$out/packets-call-1.txt"
+  g2_call call-2 3m </dev/null &
+  call2=$!
+  # g0run's setup before the call's media takes about 100 s in the lab.
+  wait_for 180 '(($(packets | head -1) > $(head -1 "$out/packets-call-1.txt")))'
+else
+  install
+fi
+if [[ $variant == starting || $variant == prepared || $variant == serving ]]; then
   log "relay-r, then its Unprepare through the plugin socket"
   relay relay-r >"$out/relay-r.txt"
   read -r rclaim ruid <"$out/relay-r.txt"
@@ -268,7 +318,7 @@ if [[ $variant == prepared || $variant == register-early ]]; then
   log "voip-relay's image removed from worker-a"
   on "$a" "sudo ctr -n k8s.io images ls -q | grep '^${RELAY%:*}[:@]' | xargs sudo ctr -n k8s.io images rm" >>"$out/steps.txt"
 fi
-relay relay-1 >"$out/relay-1.txt"
+[[ $variant == serving ]] || relay relay-1 >"$out/relay-1.txt"
 read -r claim uid <"$out/relay-1.txt"
 if [[ $variant == prepared || $variant == register-early ]]; then
   wait_for 180 'on "$a" "sudo test -e /var/lib/dra-voip/claims/$uid/endpoint.json"'
@@ -306,6 +356,10 @@ if [[ $variant == boot-* ]]; then
   state_db "$a" "$out/cooling/state"
   node_log worker-a >"$out/cooling/dra-voip-node.log"
 fi
+if [[ $variant == serving ]]; then
+  packets >"$out/before/packets.txt"
+  if [[ -e $out/call-2.exit ]]; then echo ended; else echo running; fi >"$out/before/call-2.txt"
+fi
 reset
 if [[ $variant == boot-* ]]; then
   # dra-voip-node's first round, before it registered, set the new base.
@@ -333,7 +387,7 @@ if [[ $variant == boot-* ]]; then
   log "$dev left Cooling"
   k get blockquarantines -A -o json >"$out/after/quarantines.json"
 fi
-if [[ $variant == starting || $variant == prepared ]]; then
+if [[ $variant == starting || $variant == prepared || $variant == serving ]]; then
   # At once: relay-r's Pod fails across the boot, and its claim goes with it.
   log "relay-r's Prepare again"
   k get resourceclaim -n voip-ns1 "$rclaim" -o json >"$out/after/relay-r-claim.json" || true
@@ -354,7 +408,7 @@ if [[ $variant == prepared || $variant == register-early ]]; then
     sudo crictl exec "$c" cat /etc/dra-voip/endpoint.json | sha256sum | cut -d" " -f1' >"$out/after/container-endpoint-sha256.txt"
 fi
 capture after
-if [[ $variant == starting ]]; then
+if [[ $variant == starting || $variant == serving ]]; then
   log "C6: a Pod made as voip-controller, its claim given relay-1's device"
   # The test identity that writes a claim's allocation (D02's).
   k apply -f - >>"$out/steps.txt" <<'EOF'
@@ -402,5 +456,11 @@ if [[ $variant == register-early ]]; then
 fi
 k get events -A -o json >"$out/after/events.json"
 on "$a" 'sudo journalctl -b -u kubelet -u containerd -u dra-voip-observer --no-pager -o short-iso-precise' >"$out/after/journal.txt" || true
+if [[ $variant == serving ]]; then
+  wait "$call2" || true
+  call2=
+  # It stops kubelet: after the run's last API read.
+  g2_record "$out/record/g2" || log "g2_record: exit $?"
+fi
 lab_state after
 log "done"
