@@ -37,6 +37,9 @@ import (
 // WitnessAge is how old a witness may be at the Date of the base read.
 const WitnessAge = 5 * time.Second
 
+// ClockMargin is how far a writer's clock may be behind: what WitnessAge leaves after Ww and the Date's second.
+const ClockMargin = WitnessAge - Ww - time.Second
+
 var errReplaced = errors.New("witness request replaced")
 
 // toBase runs steps 1 to 3 of a relaxation: the intent, a witness unless

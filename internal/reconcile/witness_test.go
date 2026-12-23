@@ -395,3 +395,17 @@ func TestWitnessStaleAfter5s(t *testing.T) {
 		t.Errorf("init7: %d requests, %v", a.requests, err)
 	}
 }
+
+// A witness read Ww before a base read at the start of the Date's second,
+// by a clock ClockMargin behind, is fresh; one read earlier is not.
+func TestClockMargin(t *testing.T) {
+	if ClockMargin != time.Second {
+		t.Errorf("ClockMargin %v, want 1s", ClockMargin)
+	}
+	for read, ok := range map[time.Time]bool{date.Add(-Ww - ClockMargin): true, date.Add(-Ww - ClockMargin - time.Nanosecond): false} {
+		w := v1alpha1.Witness{ReadTime: read.Format(time.RFC3339Nano)}
+		if err := witnessFresh(w, date); (err == nil) != ok {
+			t.Errorf("witness read at %v, Date %v: %v, want ok %v", read, date, err, ok)
+		}
+	}
+}

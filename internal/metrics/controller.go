@@ -30,7 +30,12 @@ var AllocationToReadySeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 var RelayStartsTimedOut = prometheus.NewCounter(prometheus.CounterOpts{Namespace: namespace, Subsystem: "controller", Name: "relay_starts_timed_out_total",
 	Help: "Aborts of relay Pods not prepared within the start deadline, counted when the Relay's status write succeeds."})
 
+// ControllerClockOffsetSeconds is how far voip-controller's clock is ahead
+// of the API server's.
+var ControllerClockOffsetSeconds = prometheus.NewGauge(prometheus.GaugeOpts{Namespace: namespace, Subsystem: "controller", Name: "clock_offset_seconds",
+	Help: "How far the clock is ahead of the API server's, in whole seconds, from the Date of the last API response."})
+
 // Controller returns voip-controller's metrics.
 func Controller() []prometheus.Collector {
-	return []prometheus.Collector{AllocationToReadySeconds, RelayStartsTimedOut}
+	return []prometheus.Collector{AllocationToReadySeconds, RelayStartsTimedOut, ControllerClockOffsetSeconds}
 }
