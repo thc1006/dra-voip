@@ -36,7 +36,7 @@ import (
 func squatted() Squatted {
 	return Squatted{
 		Hits:     []string{"relay/before-child pause"},
-		Hold:     []holdEvent{{t0, "hit relay/before-child"}, {ms(40), "squatting"}, {ms(41), "released relay/before-child"}},
+		Hold:     []HoldEvent{{t0, "hit relay/before-child"}, {ms(40), "squatting"}, {ms(41), "released relay/before-child"}},
 		Port:     2223,
 		Squatter: "999",
 		Listing:  "ESTAB 0 0 127.0.0.1:2223 127.0.0.1:2299 users:((\"perl\",pid=999,fd=3))\n",
@@ -51,7 +51,7 @@ func epochReady(epoch string) events.Event {
 }
 
 func m17bc(s Squatted) []g1.Observation {
-	return []g1.Observation{precondition(s.Hits, "relay/before-child pause"), M17Squatted(s), M17Refused(s), quarantined("m17bc-quarantined", s.Kept)}
+	return []g1.Observation{Precondition(s.Hits, "relay/before-child pause"), M17Squatted(s), M17Refused(s), quarantined("m17bc-quarantined", s.Kept)}
 }
 
 func TestM17BeforeChild(t *testing.T) {
@@ -60,18 +60,18 @@ func TestM17BeforeChild(t *testing.T) {
 		mod                   func(s *Squatted)
 	}{
 		{"before-child", "PASS", "", func(*Squatted) {}},
-		{"squatting after the release", "INVALID", "in that order", func(s *Squatted) { s.Hold[1].at = ms(50) }},
+		{"squatting after the release", "INVALID", "in that order", func(s *Squatted) { s.Hold[1].At = ms(50) }},
 		{"no squatting line", "INVALID", "in that order", func(s *Squatted) { s.Hold = append(s.Hold[:1], s.Hold[2]) }},
 		{"no hit line", "INVALID", "in that order", func(s *Squatted) { s.Hold = s.Hold[1:] }},
 		{"no release line", "INVALID", "in that order", func(s *Squatted) { s.Hold = s.Hold[:2] }},
-		{"squatting before the hit", "INVALID", "in that order", func(s *Squatted) { s.Hold[0].at, s.Hold[1].at = ms(40), t0 }},
+		{"squatting before the hit", "INVALID", "in that order", func(s *Squatted) { s.Hold[0].At, s.Hold[1].At = ms(40), t0 }},
 		{"no connected line", "INVALID", "no connected line", func(s *Squatted) { s.Squatter = "" }},
 		{"the squatter listens", "INVALID", "does not listen", func(s *Squatted) {
 			s.Listing = strings.Replace(s.Listing, "ESTAB", "LISTEN", 1)
 		}},
 		{"another pid", "INVALID", "pid 999", func(s *Squatted) { s.Listing = strings.ReplaceAll(s.Listing, "999", "998") }},
 		{"another port", "INVALID", "port 2223", func(s *Squatted) { s.Listing = strings.Replace(s.Listing, "2223", "2224", 1) }},
-		{"helper timed out", "INVALID", "timed out", func(s *Squatted) { s.Hold[1].what = "timeout squatting" }},
+		{"helper timed out", "INVALID", "timed out", func(s *Squatted) { s.Hold[1].What = "timeout squatting" }},
 		{"another cause", "INVALID", "another cause", func(s *Squatted) { s.Journal[0].Result = "rtpengine exited: exit status 255" }},
 		{"served a call", "FAIL", "of kind", func(s *Squatted) {
 			s.Journal = append([]journal.Record{{Seq: 1, Kind: journal.Request, CallID: "x1"}}, s.Journal...)

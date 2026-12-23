@@ -32,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -57,8 +58,8 @@ func late() Late {
 		Hits:    []string{"gate/request-read pause"},
 		X:       "x1",
 		A:       "a1",
-		Hold:    []holdEvent{{ms(200), "hit gate/request-read"}, {ms(2500), "released gate/request-read"}},
-		Closed:  closed{requested: ms(1900), at: ms(2000), sent: 9, waited: time.Millisecond},
+		Hold:    []HoldEvent{{ms(200), "hit gate/request-read"}, {ms(2500), "released gate/request-read"}},
+		Closed:  Closed{requested: ms(1900), At: ms(2000), sent: 9, waited: time.Millisecond},
 		Drained: ms(12000),
 		Gate: []capture.UDP{
 			{At: ms(50), Payload: ng("k8", "command", "offer", "call-id", "a1")},
@@ -76,7 +77,20 @@ func late() Late {
 }
 
 func m10(l Late) []g1.Observation {
-	return []g1.Observation{precondition(l.Hits, "gate/request-read pause"), M10Held(l), M10Refused(l), M10Barrier(l)}
+	return []g1.Observation{Precondition(l.Hits, "gate/request-read pause"), M10Held(l), Refused("m10-refused", l), Barrier("m10-barrier", l, l.A)}
+}
+
+// Barrier needs each call it is given deleted before the seal, and both
+// rows take the kind they are given.
+func TestBarrierCalls(t *testing.T) {
+	l := late()
+	o := Barrier("m05-barrier", l, "a1", "c9")
+	if want := "acceptance-limit/m05-barrier: the journal is sealed before c9's accepted delete"; o.Result != "fail" || !slices.Contains(o.Reasons, runjson.Reason(want)) {
+		t.Errorf("Barrier of a1 and c9, which was never deleted = %+v, want it failed with %q", o, want)
+	}
+	if o := Refused("m05-c3-refused", l); o.Kind != "m05-c3-refused" {
+		t.Errorf("Refused's kind = %q, want m05-c3-refused", o.Kind)
+	}
 }
 
 func TestM10(t *testing.T) {
@@ -88,7 +102,7 @@ func TestM10(t *testing.T) {
 		mod                   func(l *Late)
 	}{
 		{"refused late", "PASS", "", func(*Late) {}},
-		{"cutoff after the release", "INVALID", "not in that order", func(l *Late) { l.Closed.at = t0.Add(3 * time.Second) }},
+		{"cutoff after the release", "INVALID", "not in that order", func(l *Late) { l.Closed.At = t0.Add(3 * time.Second) }},
 		{"offered after the cutoff", "INVALID", "no offer of x1 before", func(l *Late) { l.Gate[1].At, l.Gate[2].At = l.Gate[3].At, l.Gate[3].At }},
 		{"A not heard", "INVALID", "call a1: ua-a does not hear ua-b", func(l *Late) { l.AHeard = errors.New("ua-a does not hear ua-b") }},
 		{"A not carried by R", "INVALID", "R did not carry A", func(l *Late) { l.Gate = l.Gate[1:] }},
@@ -113,7 +127,7 @@ func TestM10(t *testing.T) {
 				{Seq: 5, Kind: journal.Request, ID: "r9", CallID: "a1"}, {Seq: 6, Kind: journal.Seal}, {Seq: 7, Kind: journal.Reply, ID: "r9", CallID: "a1", Result: "ok"}}
 		}},
 		{"refused before the release", "FAIL", "after the release", func(l *Late) { l.Gate[3].At = t0.Add(2400 * time.Millisecond) }},
-		{"hit at the cutoff", "INVALID", "not in that order", func(l *Late) { l.Hold[0].at = l.Closed.at }},
+		{"hit at the cutoff", "INVALID", "not in that order", func(l *Late) { l.Hold[0].At = l.Closed.At }},
 		{"hold without the hit", "INVALID", "not in that order", func(l *Late) { l.Hold = l.Hold[1:] }},
 		{"drained first", "FAIL", "drained at", func(l *Late) { l.Drained = t0.Add(2550 * time.Millisecond) }},
 		{"drained first, refused twice", "FAIL", "drained at", func(l *Late) {

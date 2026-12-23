@@ -34,21 +34,21 @@ func write(t *testing.T, name, s string) string {
 }
 
 func TestReadHits(t *testing.T) {
-	got, err := readHits(write(t, "fault-hits.log", "drain/before-close pause\ngate/offer-admitted pause\n"))
+	got, err := ReadHits(write(t, "fault-hits.log", "drain/before-close pause\ngate/offer-admitted pause\n"))
 	if want := []string{"drain/before-close pause", "gate/offer-admitted pause"}; err != nil || !slices.Equal(got, want) {
-		t.Errorf("readHits = %q, %v; want %q", got, err, want)
+		t.Errorf("ReadHits = %q, %v; want %q", got, err, want)
 	}
 }
 
 func TestReadHold(t *testing.T) {
-	got, err := readHold(write(t, "hold.log", "1766051000000000000 armed\n1766051000050000000 hit gate/offer-admitted\n"))
-	want := []holdEvent{{time.Unix(1766051000, 0), "armed"}, {time.Unix(1766051000, 50e6), "hit gate/offer-admitted"}}
-	if err != nil || !slices.EqualFunc(got, want, func(a, b holdEvent) bool { return a.at.Equal(b.at) && a.what == b.what }) {
-		t.Errorf("readHold = %v, %v; want %v", got, err, want)
+	got, err := ReadHold(write(t, "hold.log", "1766051000000000000 armed\n1766051000050000000 hit gate/offer-admitted\n"))
+	want := []HoldEvent{{time.Unix(1766051000, 0), "armed"}, {time.Unix(1766051000, 50e6), "hit gate/offer-admitted"}}
+	if err != nil || !slices.EqualFunc(got, want, func(a, b HoldEvent) bool { return a.At.Equal(b.At) && a.What == b.What }) {
+		t.Errorf("ReadHold = %v, %v; want %v", got, err, want)
 	}
 	for _, bad := range []string{"armed\n", "1766051000000000000\n", "x armed\n"} {
-		if _, err := readHold(write(t, "hold.log", bad)); err == nil {
-			t.Errorf("readHold(%q) read without an error", bad)
+		if _, err := ReadHold(write(t, "hold.log", bad)); err == nil {
+			t.Errorf("ReadHold(%q) read without an error", bad)
 		}
 	}
 }
@@ -60,17 +60,29 @@ time=2026-12-18T10:00:00.3Z level=INFO msg="admission closed" epoch=` + epoch + 
 time=2026-12-18T10:00:00.4Z level=INFO msg="admission closed" epoch=ffff sent=9 waited=1ms
 time=2026-12-18T10:00:00.5Z level=INFO msg="drain requested" epoch=ffff
 `
-	got, err := readClosed([]byte(log), epoch)
-	want := closed{requested: time.Date(2026, 12, 18, 10, 0, 0, 1e8, time.UTC), at: time.Date(2026, 12, 18, 10, 0, 0, 3e8, time.UTC),
+	got, err := ReadClosed([]byte(log), epoch)
+	want := Closed{requested: time.Date(2026, 12, 18, 10, 0, 0, 1e8, time.UTC), At: time.Date(2026, 12, 18, 10, 0, 0, 3e8, time.UTC),
 		sent: 3, waited: 51200 * time.Microsecond}
-	if err != nil || !got.requested.Equal(want.requested) || !got.at.Equal(want.at) || got.sent != want.sent || got.waited != want.waited {
-		t.Errorf("readClosed = %+v, %v; want %+v", got, err, want)
+	if err != nil || !got.requested.Equal(want.requested) || !got.At.Equal(want.At) || got.sent != want.sent || got.waited != want.waited {
+		t.Errorf("ReadClosed = %+v, %v; want %+v", got, err, want)
 	}
 	exact := `time=2026-12-18T10:00:00.3Z level=INFO msg="admission closed" epoch=` + epoch + ` sent=3 waited=51.2ms at=2026-12-18T10:00:00.300412Z` + "\n"
-	if got, err := readClosed([]byte(exact), epoch); err != nil || !got.exact || !got.at.Equal(time.Date(2026, 12, 18, 10, 0, 0, 300412000, time.UTC)) {
-		t.Errorf("readClosed with at = %+v, %v; want the record's own time", got, err)
+	if got, err := ReadClosed([]byte(exact), epoch); err != nil || !got.exact || !got.At.Equal(time.Date(2026, 12, 18, 10, 0, 0, 300412000, time.UTC)) {
+		t.Errorf("ReadClosed with at = %+v, %v; want the record's own time", got, err)
 	}
-	if got, err := readClosed([]byte("time=x level=INFO msg=drained epoch="+epoch+" seq=4\n"), epoch); err != nil || !got.at.IsZero() {
-		t.Errorf("readClosed without the lines = %+v, %v; want zero", got, err)
+	if got, err := ReadClosed([]byte("time=x level=INFO msg=drained epoch="+epoch+" seq=4\n"), epoch); err != nil || !got.At.IsZero() {
+		t.Errorf("ReadClosed without the lines = %+v, %v; want zero", got, err)
+	}
+}
+
+func TestDrainedAt(t *testing.T) {
+	const epoch = "4f0c2a9d1e7b3c5a8d6e2f1a0b9c8d7e"
+	log := "time=2026-12-18T10:00:09Z level=INFO msg=drained epoch=ffff seq=2\n" +
+		"time=2026-12-18T10:00:12.5Z level=INFO msg=drained epoch=" + epoch + " seq=7\n"
+	if got, want := DrainedAt([]byte(log), epoch), time.Date(2026, 12, 18, 10, 0, 12, 5e8, time.UTC); !got.Equal(want) {
+		t.Errorf("DrainedAt = %v, want %v", got, want)
+	}
+	if got := DrainedAt([]byte(log), "eeee"); !got.IsZero() {
+		t.Errorf("DrainedAt of an epoch without the line = %v, want zero", got)
 	}
 }

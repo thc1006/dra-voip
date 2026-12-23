@@ -169,24 +169,24 @@ func quarantined(kind string, l Kept) g1.Observation {
 func M16(dir string) ([]g1.Observation, error) {
 	var l Lost
 	var err error
-	if l.Hits, err = readHits(filepath.Join(dir, "fault-hits.log")); err != nil {
+	if l.Hits, err = ReadHits(filepath.Join(dir, "fault-hits.log")); err != nil {
 		return nil, err
 	}
-	if l.Call, err = readLine(filepath.Join(dir, "x-call-id")); err != nil {
+	if l.Call, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
 		return nil, err
 	}
-	l.Backend, l.BackendErr = readBackend(dir)
+	l.Backend, l.BackendErr = ReadBackend(dir)
 	if l.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
 		return nil, err
 	}
 	if l.Kept, err = readKept(dir); err != nil {
 		return nil, err
 	}
-	obs, err := common(dir, l.Installed)
+	obs, err := Common(dir, l.Installed)
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{precondition(l.Hits, fault.GateOfferReplyLost+" drop"), M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept)}, obs...), nil
+	return append([]g1.Observation{Precondition(l.Hits, fault.GateOfferReplyLost+" drop"), M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept)}, obs...), nil
 }
 
 // readKept reads what became of R and its block from the files in dir.
@@ -197,13 +197,13 @@ func readKept(dir string) (Kept, error) {
 	if err != nil {
 		return Kept{}, err
 	}
-	k.Node, k.Relay, k.Installed = pod.Spec.NodeName, relay(pod), installed(pod)
+	k.Node, k.Relay, k.Installed = pod.Spec.NodeName, relay(pod), Installed(pod)
 	for _, s := range pod.Status.ResourceClaimStatuses {
 		if s.ResourceClaimName != nil {
 			k.Claim = *s.ResourceClaimName
 		}
 	}
-	if k.Block, err = readLine(filepath.Join(dir, "r-block")); err != nil {
+	if k.Block, err = ReadLine(filepath.Join(dir, "r-block")); err != nil {
 		return Kept{}, err
 	}
 	f, err := os.Open(filepath.Join(dir, "node.log"))
@@ -229,10 +229,10 @@ func readKept(dir string) (Kept, error) {
 	return k, nil
 }
 
-// installed returns the image ID that the install container of R's Pod p
+// Installed returns the image ID that the install container of R's Pod p
 // ran: it copies voip-relay into the relay container, which runs
 // RTPengine's image.
-func installed(p corev1.Pod) string {
+func Installed(p corev1.Pod) string {
 	i := slices.IndexFunc(p.Status.InitContainerStatuses, func(s corev1.ContainerStatus) bool { return s.Name == "install" })
 	if i < 0 {
 		return ""

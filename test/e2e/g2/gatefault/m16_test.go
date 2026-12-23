@@ -94,7 +94,7 @@ func verdict(obs ...g1.Observation) (string, []string) {
 }
 
 func m16(l Lost) []g1.Observation {
-	return []g1.Observation{precondition(l.Hits, "gate/offer-reply-lost drop"), M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept)}
+	return []g1.Observation{Precondition(l.Hits, "gate/offer-reply-lost drop"), M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept)}
 }
 
 func TestM16(t *testing.T) {
@@ -179,9 +179,9 @@ func TestKeptImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	obs, err := common(dir, k.Installed)
+	obs, err := Common(dir, k.Installed)
 	if err != nil || len(obs) != 2 {
-		t.Fatalf("common = %+v, %v", obs, err)
+		t.Fatalf("Common = %+v, %v", obs, err)
 	}
 	if r := fmt.Sprint(obs[0].Reasons); strings.Contains(r, "the relay Pod ran") {
 		t.Errorf("gatefault-image compared another image than the install container's: %s", r)

@@ -24,10 +24,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 )
 
-// readHits returns the lines of a copy of the relay's fault-hits.log.
-func readHits(file string) ([]string, error) {
+// ReadHits returns the lines of a copy of the relay's fault-hits.log.
+func ReadHits(file string) ([]string, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
@@ -39,27 +41,28 @@ func readHits(file string) ([]string, error) {
 	return hits, nil
 }
 
-// A holdEvent is a line of hold.log, which the driver's hold helper writes
+// A HoldEvent is a line of hold.log, which the driver's hold helper writes
 // on the relay's worker: the time in nanoseconds since the epoch, and what
 // happened, such as "hit gate/offer-admitted" or "released drain/before-close".
-type holdEvent struct {
-	at   time.Time
-	what string
+type HoldEvent struct {
+	At   time.Time
+	What string
 }
 
-func readHold(file string) ([]holdEvent, error) {
+// ReadHold returns the events of a copy of hold.log.
+func ReadHold(file string) ([]HoldEvent, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
 	}
-	var events []holdEvent
+	var events []HoldEvent
 	for l := range strings.Lines(string(b)) {
 		ns, what, ok := strings.Cut(strings.TrimSuffix(l, "\n"), " ")
 		n, err := strconv.ParseInt(ns, 10, 64)
 		if !ok || err != nil || what == "" {
 			return nil, fmt.Errorf("%s: bad line %q", file, l)
 		}
-		events = append(events, holdEvent{time.Unix(0, n), what})
+		events = append(events, HoldEvent{time.Unix(0, n), what})
 	}
 	return events, nil
 }
@@ -70,20 +73,21 @@ var (
 	admissionClosedLine = regexp.MustCompile(`^time=(\S+) level=INFO msg="admission closed" epoch=(\S+) sent=(\d+) waited=(\S+)(?: at=(\S+))?$`)
 )
 
-// closed is what the relay logged of epoch's drain: when it was requested,
+// Closed is what the relay logged of epoch's drain: when it was requested,
 // and when admission closed, with the last cookie before the close and
 // the time the close waited for the gate's lock. A zero time is a line
-// the log does not have. exact says at is the record's own microsecond
+// the log does not have. exact says At is the record's own microsecond
 // time, not the log's millisecond.
-type closed struct {
-	requested, at time.Time
+type Closed struct {
+	requested, At time.Time
 	sent          int
 	waited        time.Duration
 	exact         bool
 }
 
-func readClosed(relayLog []byte, epoch string) (closed, error) {
-	var c closed
+// ReadClosed returns what relayLog, the relay's log, has of epoch's drain.
+func ReadClosed(relayLog []byte, epoch string) (Closed, error) {
+	var c Closed
 	for line := range bytes.Lines(relayLog) {
 		line = bytes.TrimSpace(line)
 		if m := drainRequestedLine.FindSubmatch(line); m != nil && string(m[2]) == epoch {
@@ -98,14 +102,26 @@ func readClosed(relayLog []byte, epoch string) (closed, error) {
 		if c.exact = len(m[5]) > 0; c.exact {
 			at = m[5]
 		}
-		c.at, errs[0] = time.Parse(time.RFC3339Nano, string(at))
+		c.At, errs[0] = time.Parse(time.RFC3339Nano, string(at))
 		c.sent, errs[1] = strconv.Atoi(string(m[3]))
 		c.waited, errs[2] = time.ParseDuration(string(m[4]))
 		for _, err := range errs {
 			if err != nil {
-				return closed{}, fmt.Errorf("admission closed line %q: %w", line, err)
+				return Closed{}, fmt.Errorf("admission closed line %q: %w", line, err)
 			}
 		}
 	}
 	return c, nil
+}
+
+// DrainedAt returns when relayLog, the relay's log, says the drain of
+// epoch ended, or the zero time.
+func DrainedAt(relayLog []byte, epoch string) time.Time {
+	var at time.Time
+	for line := range bytes.Lines(relayLog) {
+		if m := g2.DrainedLine.FindSubmatch(bytes.TrimSpace(line)); m != nil && string(m[2]) == epoch {
+			at, _ = time.Parse(time.RFC3339Nano, string(m[1]))
+		}
+	}
+	return at
 }

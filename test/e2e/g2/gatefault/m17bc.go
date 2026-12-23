@@ -43,7 +43,7 @@ var checkedLine = regexp.MustCompile(`^time=\S+ level=INFO msg="rtpengine passed
 // R's journal, and what the reuse check kept.
 type Squatted struct {
 	Hits     []string
-	Hold     []holdEvent
+	Hold     []HoldEvent
 	Port     uint16
 	Squatter string
 	Listing  string
@@ -66,9 +66,9 @@ func (s Squatted) held() bool {
 // socket of the squatter that does not listen was on RTPengine's port.
 func M17Squatted(s Squatted) g1.Observation {
 	var voids []string
-	hit, ok1 := at(s.Hold, "hit "+fault.RelayBeforeChild)
-	squatting, ok2 := at(s.Hold, "squatting")
-	released, ok3 := at(s.Hold, "released "+fault.RelayBeforeChild)
+	hit, ok1 := At(s.Hold, "hit "+fault.RelayBeforeChild)
+	squatting, ok2 := At(s.Hold, "squatting")
+	released, ok3 := At(s.Hold, "released "+fault.RelayBeforeChild)
 	switch {
 	case !ok1 || !ok2 || !ok3 || squatting.Before(hit) || released.Before(squatting):
 		voids = append(voids, "hold.log does not have the hit, squatting and the release in that order")
@@ -77,7 +77,7 @@ func M17Squatted(s Squatted) g1.Observation {
 	case !s.held():
 		voids = append(voids, fmt.Sprintf("no line of port %d names the squatter's pid %s on a socket that does not listen", s.Port, s.Squatter))
 	}
-	if slices.ContainsFunc(s.Hold, func(e holdEvent) bool { return strings.HasPrefix(e.what, "timeout") }) {
+	if slices.ContainsFunc(s.Hold, func(e HoldEvent) bool { return strings.HasPrefix(e.What, "timeout") }) {
 		voids = append(voids, "the hold helper timed out")
 	}
 	return g1.NewObservation("m17bc-squatter", nil, voids)
@@ -131,10 +131,10 @@ func M17Refused(s Squatted) g1.Observation {
 func M17BeforeChild(dir string) ([]g1.Observation, error) {
 	var s Squatted
 	var err error
-	if s.Hits, err = readHits(filepath.Join(dir, "fault-hits.log")); err != nil {
+	if s.Hits, err = ReadHits(filepath.Join(dir, "fault-hits.log")); err != nil {
 		return nil, err
 	}
-	if s.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
+	if s.Hold, err = ReadHold(filepath.Join(dir, "hold.log")); err != nil {
 		return nil, err
 	}
 	if s.Port, err = readPort(dir); err != nil {
@@ -143,7 +143,7 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 	if s.Squatter, _, err = readSquatter(filepath.Join(dir, "squatter.log"), "connected"); err != nil {
 		return nil, err
 	}
-	if s.Epoch, err = readLine(filepath.Join(dir, "r-epoch")); err != nil {
+	if s.Epoch, err = ReadLine(filepath.Join(dir, "r-epoch")); err != nil {
 		return nil, err
 	}
 	relayLog, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
@@ -166,10 +166,10 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 	if s.Kept, err = readKept(dir); err != nil {
 		return nil, err
 	}
-	obs, err := common(dir, s.Installed)
+	obs, err := Common(dir, s.Installed)
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{precondition(s.Hits, fault.RelayBeforeChild+" pause"), M17Squatted(s), M17Refused(s),
+	return append([]g1.Observation{Precondition(s.Hits, fault.RelayBeforeChild+" pause"), M17Squatted(s), M17Refused(s),
 		quarantined("m17bc-quarantined", s.Kept)}, obs...), nil
 }

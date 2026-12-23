@@ -31,8 +31,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
-// readLine returns the first line of the file, which a driver wrote.
-func readLine(file string) (string, error) {
+// ReadLine returns the first line of the file, which a driver wrote.
+func ReadLine(file string) (string, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return "", err
@@ -46,7 +46,7 @@ func readLine(file string) (string, error) {
 
 // readPort returns RTPengine's port, from dir's backend-port.
 func readPort(dir string) (uint16, error) {
-	port, err := readLine(filepath.Join(dir, "backend-port"))
+	port, err := ReadLine(filepath.Join(dir, "backend-port"))
 	if err != nil {
 		return 0, err
 	}
@@ -57,11 +57,11 @@ func readPort(dir string) (uint16, error) {
 	return uint16(p), nil
 }
 
-// readBackend returns the NG messages of the gate's connection to
+// ReadBackend returns the NG messages of the gate's connection to
 // RTPengine in dir's backend.pcap, gate's side first. A capture cut or
 // with bytes it missed is an error: what the backend received is then
 // unknown.
-func readBackend(dir string) ([]ngstream.Direction, error) {
+func ReadBackend(dir string) ([]ngstream.Direction, error) {
 	segs, err := readSegments(dir)
 	if err != nil {
 		return nil, err
@@ -97,10 +97,10 @@ func reply(backend []ngstream.Direction, call string) (offer, answer ngstream.Me
 	return all[i], all[j], true
 }
 
-// precondition judges gatefault-precondition: fault-hits.log has exactly
+// Precondition judges gatefault-precondition: fault-hits.log has exactly
 // the case's lines, in order. Without them the fault did not fire as the
 // case needs, and nothing else counts.
-func precondition(hits []string, want ...string) g1.Observation {
+func Precondition(hits []string, want ...string) g1.Observation {
 	var voids []string
 	if !slices.Equal(hits, want) {
 		voids = append(voids, fmt.Sprintf("fault-hits.log has %q, want %q", hits, want))
@@ -108,11 +108,11 @@ func precondition(hits []string, want ...string) g1.Observation {
 	return g1.NewObservation("gatefault-precondition", nil, voids)
 }
 
-// common returns the observations every case has: gatefault-image, from
+// Common returns the observations every case has: gatefault-image, from
 // the files the driver took out of the image whose ID is ran, and
 // gatefault-leak, void when the driver found a faults.json it did not
 // write before the run.
-func common(dir, ran string) ([]g1.Observation, error) {
+func Common(dir, ran string) ([]g1.Observation, error) {
 	bi, err := buildinfo.ReadFile(filepath.Join(dir, "image", "voip-relay"))
 	if err != nil {
 		return nil, err
@@ -121,11 +121,11 @@ func common(dir, ran string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	loaded, err := readLine(filepath.Join(dir, "image", "digest"))
+	loaded, err := ReadLine(filepath.Join(dir, "image", "digest"))
 	if err != nil {
 		return nil, err
 	}
-	commit, err := readLine(filepath.Join(dir, "commit"))
+	commit, err := ReadLine(filepath.Join(dir, "commit"))
 	if err != nil {
 		return nil, err
 	}

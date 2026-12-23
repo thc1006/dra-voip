@@ -24,9 +24,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -112,6 +114,19 @@ func stall(kamailioLog []byte, gate netip.AddrPort) g1.Observation {
 		}
 	}
 	return g1.NewObservation("m05-stall-precondition", nil, voids)
+}
+
+// cutoff judges m05-cutoff-precondition: R's admission closed at td,
+// after the hold helper's hit of c3's offer and before its release.
+func cutoff(hold []gatefault.HoldEvent, td time.Time) g1.Observation {
+	var voids []string
+	hit, ok1 := gatefault.At(hold, "hit "+fault.GateRequestRead)
+	released, ok2 := gatefault.At(hold, "released "+fault.GateRequestRead)
+	if !ok1 || !ok2 || !hit.Before(td) || !td.Before(released) {
+		voids = append(voids, fmt.Sprintf("admission closed at %s, not inside the hold of c3's offer from %s to %s",
+			td.Format(time.RFC3339Nano), hit.Format(time.RFC3339Nano), released.Format(time.RFC3339Nano)))
+	}
+	return g1.NewObservation("m05-cutoff-precondition", nil, voids)
 }
 
 // placement judges m05-placement-precondition: R's journal has the

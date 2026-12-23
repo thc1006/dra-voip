@@ -42,29 +42,29 @@ type Killed struct {
 	Segments    []capture.TCP
 	SegmentsErr error
 	Port        uint16
-	Hold        []holdEvent
+	Hold        []HoldEvent
 	Journal     []journal.Record
 	Started     int
 	Kept
 }
 
-// at returns the time of the first hold event that is what or starts
+// At returns the time of the first hold event that is what or starts
 // with what and a space, or false.
-func at(hold []holdEvent, what string) (time.Time, bool) {
-	i := slices.IndexFunc(hold, func(e holdEvent) bool { return e.what == what || strings.HasPrefix(e.what, what+" ") })
+func At(hold []HoldEvent, what string) (time.Time, bool) {
+	i := slices.IndexFunc(hold, func(e HoldEvent) bool { return e.What == what || strings.HasPrefix(e.What, what+" ") })
 	if i < 0 {
 		return time.Time{}, false
 	}
-	return hold[i].at, true
+	return hold[i].At, true
 }
 
 // held judges that the helper killed RTPengine while X's offer was held,
 // and released the offer only once RTPengine was gone.
 func held(kind string, k Killed) g1.Observation {
 	var voids []string
-	killed, ok1 := at(k.Hold, "killed")
-	gone, ok2 := at(k.Hold, "gone")
-	released, ok3 := at(k.Hold, "released "+k.Point)
+	killed, ok1 := At(k.Hold, "killed")
+	gone, ok2 := At(k.Hold, "gone")
+	released, ok3 := At(k.Hold, "released "+k.Point)
 	switch {
 	case !ok1 || !ok3:
 		voids = append(voids, fmt.Sprintf("hold.log has killed %v and the release %v, want both", ok1, ok3))
@@ -78,8 +78,8 @@ func held(kind string, k Killed) g1.Observation {
 // from before the kill. A hold past the backend deadline makes the gate
 // fail before it writes, and then the run tests nothing.
 func written(kind string, k Killed) g1.Observation {
-	killed, ok1 := at(k.Hold, "killed")
-	released, ok2 := at(k.Hold, "released "+k.Point)
+	killed, ok1 := At(k.Hold, "killed")
+	released, ok2 := At(k.Hold, "released "+k.Point)
 	if k.SegmentsErr != nil || !ok1 || !ok2 {
 		// held or noStale says why.
 		return g1.NewObservation(kind, nil, nil)
@@ -104,7 +104,7 @@ func written(kind string, k Killed) g1.Observation {
 // sends on no other connection.
 func noStale(kind string, k Killed) g1.Observation {
 	var fails, voids []string
-	killed, ok := at(k.Hold, "killed")
+	killed, ok := At(k.Hold, "killed")
 	switch {
 	case k.SegmentsErr != nil:
 		voids = append(voids, "the gate's NG connection: "+k.SegmentsErr.Error())
@@ -163,11 +163,11 @@ func NG05(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	obs, err := common(dir, k.Installed)
+	obs, err := Common(dir, k.Installed)
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{precondition(k.Hits, k.Point+" pause"), held("ng05-held", k), written("ng05-written", k),
+	return append([]g1.Observation{Precondition(k.Hits, k.Point+" pause"), held("ng05-held", k), written("ng05-written", k),
 		noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept)}, obs...), nil
 }
 
@@ -176,17 +176,17 @@ func NG05(dir string) ([]g1.Observation, error) {
 func readKilled(dir, point string) (Killed, error) {
 	k := Killed{Point: point}
 	var err error
-	if k.Hits, err = readHits(filepath.Join(dir, "fault-hits.log")); err != nil {
+	if k.Hits, err = ReadHits(filepath.Join(dir, "fault-hits.log")); err != nil {
 		return Killed{}, err
 	}
-	if k.Call, err = readLine(filepath.Join(dir, "x-call-id")); err != nil {
+	if k.Call, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
 		return Killed{}, err
 	}
 	if k.Port, err = readPort(dir); err != nil {
 		return Killed{}, err
 	}
 	k.Segments, k.SegmentsErr = readSegments(dir)
-	if k.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
+	if k.Hold, err = ReadHold(filepath.Join(dir, "hold.log")); err != nil {
 		return Killed{}, err
 	}
 	if k.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {

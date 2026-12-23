@@ -43,8 +43,8 @@ import (
 type Raced struct {
 	Hits        []string
 	X           string
-	Hold        []holdEvent
-	Closed      closed
+	Hold        []HoldEvent
+	Closed      Closed
 	Gate        []capture.UDP
 	GateErr     error
 	Backend     []ngstream.Direction
@@ -68,9 +68,9 @@ const maxHold = 400 * time.Millisecond
 // nor lost its block.
 func M11Held(r Raced) g1.Observation {
 	var voids []string
-	drain, ok1 := at(r.Hold, "released "+fault.DrainBeforeClose)
-	hit, ok2 := at(r.Hold, "hit "+fault.GateOfferAdmitted)
-	offer, ok3 := at(r.Hold, "released "+fault.GateOfferAdmitted)
+	drain, ok1 := At(r.Hold, "released "+fault.DrainBeforeClose)
+	hit, ok2 := At(r.Hold, "hit "+fault.GateOfferAdmitted)
+	offer, ok3 := At(r.Hold, "released "+fault.GateOfferAdmitted)
 	switch {
 	case r.GateErr != nil || r.BackendErr != nil:
 		voids = append(voids, fmt.Sprintf("captures: gate %v, backend %v", r.GateErr, r.BackendErr))
@@ -78,7 +78,7 @@ func M11Held(r Raced) g1.Observation {
 		voids = append(voids, "drain requested is not between the release of the drain and that of X's offer")
 	case offer.Sub(hit) > maxHold:
 		voids = append(voids, fmt.Sprintf("X's offer was held %v, over %v", offer.Sub(hit), maxHold))
-	case r.Closed.at.IsZero():
+	case r.Closed.At.IsZero():
 		voids = append(voids, "R's log has no admission closed")
 	}
 	if r.Closed.waited < minWait {
@@ -118,7 +118,7 @@ var okCommands = []any{"offer", "answer", "delete", "query", "list", "ping"}
 func M11OnePoint(r Raced) g1.Observation {
 	var fails, voids []string
 	// Without the close, its cookie and time are unknown.
-	closed := !r.Closed.at.IsZero()
+	closed := !r.Closed.At.IsZero()
 	if !closed {
 		voids = append(voids, "R's log has no admission closed")
 	}
@@ -145,12 +145,12 @@ func M11OnePoint(r Raced) g1.Observation {
 	// the lock's wait is a lower bound of the close.
 	if _, rep, ok := reply(r.Backend, r.X); closed && ok {
 		switch {
-		case r.Closed.exact && r.Closed.at.Before(rep.At), !r.Closed.exact && r.Closed.at.Before(rep.At.Truncate(time.Millisecond)):
+		case r.Closed.exact && r.Closed.At.Before(rep.At), !r.Closed.exact && r.Closed.At.Before(rep.At.Truncate(time.Millisecond)):
 			fails = append(fails, fmt.Sprintf("admission closed at %s, before RTPengine's reply to %s at %s",
-				r.Closed.at.Format(time.RFC3339Nano), r.X, rep.At.Format(time.RFC3339Nano)))
-		case r.Closed.exact && r.Closed.at.Equal(rep.At):
+				r.Closed.At.Format(time.RFC3339Nano), r.X, rep.At.Format(time.RFC3339Nano)))
+		case r.Closed.exact && r.Closed.At.Equal(rep.At):
 			voids = append(voids, "admission closed in the microsecond of RTPengine's reply, order undecided")
-		case r.Closed.at.Before(rep.At) && r.Closed.requested.Add(r.Closed.waited).Before(rep.At):
+		case r.Closed.At.Before(rep.At) && r.Closed.requested.Add(r.Closed.waited).Before(rep.At):
 			voids = append(voids, "admission closed in the millisecond of RTPengine's reply, order undecided")
 		}
 	}
@@ -169,16 +169,16 @@ func M11OnePoint(r Raced) g1.Observation {
 func M11(dir string) ([]g1.Observation, error) {
 	var r Raced
 	var err error
-	if r.Hits, err = readHits(filepath.Join(dir, "fault-hits.log")); err != nil {
+	if r.Hits, err = ReadHits(filepath.Join(dir, "fault-hits.log")); err != nil {
 		return nil, err
 	}
-	if r.X, err = readLine(filepath.Join(dir, "x-call-id")); err != nil {
+	if r.X, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
 		return nil, err
 	}
-	if r.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
+	if r.Hold, err = ReadHold(filepath.Join(dir, "hold.log")); err != nil {
 		return nil, err
 	}
-	epoch, err := readLine(filepath.Join(dir, "r-epoch"))
+	epoch, err := ReadLine(filepath.Join(dir, "r-epoch"))
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +186,7 @@ func M11(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r.Closed, err = readClosed(relayLog, epoch); err != nil {
+	if r.Closed, err = ReadClosed(relayLog, epoch); err != nil {
 		return nil, err
 	}
 	var st capture.Stats
@@ -194,7 +194,7 @@ func M11(dir string) ([]g1.Observation, error) {
 	if r.GateErr == nil && st.IncompleteTail {
 		r.GateErr = fmt.Errorf("gate.pcap ends inside a record")
 	}
-	r.Backend, r.BackendErr = readBackend(dir)
+	r.Backend, r.BackendErr = ReadBackend(dir)
 	if r.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
 		return nil, err
 	}
@@ -203,7 +203,7 @@ func M11(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	r.Argv = strings.Fields(string(argv))
-	if r.Block, err = readLine(filepath.Join(dir, "r-block")); err != nil {
+	if r.Block, err = ReadLine(filepath.Join(dir, "r-block")); err != nil {
 		return nil, err
 	}
 	var pod corev1.Pod
@@ -216,9 +216,9 @@ func M11(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	r.Quarantines = qs.Items
-	obs, err := common(dir, installed(pod))
+	obs, err := Common(dir, Installed(pod))
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{precondition(r.Hits, fault.DrainBeforeClose+" pause", fault.GateOfferAdmitted+" pause"), M11Held(r), M11OnePoint(r)}, obs...), nil
+	return append([]g1.Observation{Precondition(r.Hits, fault.DrainBeforeClose+" pause", fault.GateOfferAdmitted+" pause"), M11Held(r), M11OnePoint(r)}, obs...), nil
 }

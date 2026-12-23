@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"time"
 
@@ -37,9 +36,6 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// drainedLine is what voip-relay logs once its drain report is answered.
-var drainedLine = regexp.MustCompile(`^time=(\S+) level=INFO msg=drained epoch=(\S+) seq=\d+$`)
-
 // refused is the gate's reason for a new call once its admission closed.
 const refused = "admission closed: the relay drains"
 
@@ -51,8 +47,8 @@ const refused = "admission closed: the relay drains"
 type Late struct {
 	Hits       []string
 	X, A       string
-	Hold       []holdEvent
-	Closed     closed
+	Hold       []HoldEvent
+	Closed     Closed
 	Drained    time.Time
 	Gate       []capture.UDP
 	GateErr    error
@@ -86,15 +82,15 @@ func firstOffer(gate []capture.UDP, call string) (time.Time, string, bool) {
 // UA of A heard the other.
 func M10Held(l Late) g1.Observation {
 	var voids []string
-	hit, ok1 := at(l.Hold, "hit "+fault.GateRequestRead)
-	released, ok2 := at(l.Hold, "released "+fault.GateRequestRead)
+	hit, ok1 := At(l.Hold, "hit "+fault.GateRequestRead)
+	released, ok2 := At(l.Hold, "released "+fault.GateRequestRead)
 	sent, _, ok3 := firstOffer(l.Gate, l.X)
 	switch {
 	case l.GateErr != nil || l.BackendErr != nil:
 		voids = append(voids, fmt.Sprintf("captures: gate %v, backend %v", l.GateErr, l.BackendErr))
-	case !ok1 || !ok2 || l.Closed.at.IsZero() || !hit.Before(l.Closed.at) || !l.Closed.at.Before(released):
+	case !ok1 || !ok2 || l.Closed.At.IsZero() || !hit.Before(l.Closed.At) || !l.Closed.At.Before(released):
 		voids = append(voids, "admission did not close inside the hold: hit, admission closed and release are not in that order")
-	case !ok3 || !sent.Before(l.Closed.at):
+	case !ok3 || !sent.Before(l.Closed.At):
 		voids = append(voids, "gate.pcap has no offer of "+l.X+" before admission closed")
 	}
 	if _, _, ok := firstOffer(l.Gate, l.A); !ok {
@@ -106,14 +102,15 @@ func M10Held(l Late) g1.Observation {
 	return g1.NewObservation("m10-held", nil, voids)
 }
 
-// M10Refused judges m10-refused: the gate refused X, as a new call after
-// the cutoff, and for that reason only, and X never reached RTPengine or
-// the journal. Without a whole gate.pcap, m10-held voids the run.
-func M10Refused(l Late) g1.Observation {
+// Refused judges kind, m10-refused in M10: the gate refused X, as a new
+// call after the cutoff, and for that reason only, and X never reached
+// RTPengine or the journal. Without a whole gate.pcap, m10-held voids
+// the run.
+func Refused(kind string, l Late) g1.Observation {
 	var fails []string
 	if l.GateErr == nil {
 		_, cookie, _ := firstOffer(l.Gate, l.X)
-		released, _ := at(l.Hold, "released "+fault.GateRequestRead)
+		released, _ := At(l.Hold, "released "+fault.GateRequestRead)
 		n := 0
 		for _, u := range l.Gate {
 			c, d, ok := datagram(u.Payload)
@@ -141,17 +138,19 @@ func M10Refused(l Late) g1.Observation {
 	if slices.ContainsFunc(l.Journal, func(r journal.Record) bool { return r.CallID == l.X }) {
 		fails = append(fails, "the journal has a record of "+l.X)
 	}
-	return g1.NewObservation("m10-refused", fails, nil)
+	return g1.NewObservation(kind, fails, nil)
 }
 
-// M10Barrier judges m10-barrier: the journal is sealed only after A's
-// accepted delete, and the drain ends only after X's refusal. Without a
-// whole gate.pcap, m10-held voids the run.
-func M10Barrier(l Late) g1.Observation {
+// Barrier judges kind, m10-barrier in M10: the journal is sealed only
+// after the accepted delete of each of calls, and the drain ends only
+// after X's refusal. Without a whole gate.pcap, m10-held voids the run.
+func Barrier(kind string, l Late, calls ...string) g1.Observation {
 	var fails []string
 	if l.GateErr == nil {
-		if sealedEarly(l.Gate, l.Journal, l.A) {
-			fails = append(fails, "the journal is sealed before "+l.A+"'s accepted delete")
+		for _, call := range calls {
+			if sealedEarly(l.Gate, l.Journal, call) {
+				fails = append(fails, "the journal is sealed before "+call+"'s accepted delete")
+			}
 		}
 		_, cookie, _ := firstOffer(l.Gate, l.X)
 		for _, u := range l.Gate {
@@ -161,7 +160,7 @@ func M10Barrier(l Late) g1.Observation {
 			}
 		}
 	}
-	return g1.NewObservation("m10-barrier", fails, nil)
+	return g1.NewObservation(kind, fails, nil)
 }
 
 // sealedEarly reports whether journal j has a seal but not before it the
@@ -186,20 +185,20 @@ func sealedEarly(gate []capture.UDP, j []journal.Record, call string) bool {
 func M10(dir string) ([]g1.Observation, error) {
 	var l Late
 	var err error
-	if l.Hits, err = readHits(filepath.Join(dir, "fault-hits.log")); err != nil {
+	if l.Hits, err = ReadHits(filepath.Join(dir, "fault-hits.log")); err != nil {
 		return nil, err
 	}
-	if l.X, err = readLine(filepath.Join(dir, "x-call-id")); err != nil {
+	if l.X, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
 		return nil, err
 	}
-	if l.A, err = readLine(filepath.Join(dir, "a-call-id")); err != nil {
+	if l.A, err = ReadLine(filepath.Join(dir, "a-call-id")); err != nil {
 		return nil, err
 	}
 	l.AHeard = g2.Heard(filepath.Join(dir, "call-a"), topology.G0a(), g2.ActiveCall)
-	if l.Hold, err = readHold(filepath.Join(dir, "hold.log")); err != nil {
+	if l.Hold, err = ReadHold(filepath.Join(dir, "hold.log")); err != nil {
 		return nil, err
 	}
-	epoch, err := readLine(filepath.Join(dir, "r-epoch"))
+	epoch, err := ReadLine(filepath.Join(dir, "r-epoch"))
 	if err != nil {
 		return nil, err
 	}
@@ -207,20 +206,16 @@ func M10(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	if l.Closed, err = readClosed(relayLog, epoch); err != nil {
+	if l.Closed, err = ReadClosed(relayLog, epoch); err != nil {
 		return nil, err
 	}
-	for line := range bytes.Lines(relayLog) {
-		if m := drainedLine.FindSubmatch(bytes.TrimSpace(line)); m != nil && string(m[2]) == epoch {
-			l.Drained, _ = time.Parse(time.RFC3339Nano, string(m[1]))
-		}
-	}
+	l.Drained = DrainedAt(relayLog, epoch)
 	var st capture.Stats
 	l.Gate, st, l.GateErr = capture.ReadUDP(filepath.Join(dir, "gate.pcap"))
 	if l.GateErr == nil && st.IncompleteTail {
 		l.GateErr = fmt.Errorf("gate.pcap ends inside a record")
 	}
-	l.Backend, l.BackendErr = readBackend(dir)
+	l.Backend, l.BackendErr = ReadBackend(dir)
 	if l.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
 		return nil, err
 	}
@@ -228,9 +223,9 @@ func M10(dir string) ([]g1.Observation, error) {
 	if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
 		return nil, err
 	}
-	obs, err := common(dir, installed(pod))
+	obs, err := Common(dir, Installed(pod))
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{precondition(l.Hits, fault.GateRequestRead+" pause"), M10Held(l), M10Refused(l), M10Barrier(l)}, obs...), nil
+	return append([]g1.Observation{Precondition(l.Hits, fault.GateRequestRead+" pause"), M10Held(l), Refused("m10-refused", l), Barrier("m10-barrier", l, l.A)}, obs...), nil
 }

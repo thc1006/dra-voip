@@ -46,7 +46,7 @@ func killed() Killed {
 			{At: ms(1201), Src: rtp, Dst: gate, Seq: 909, RST: true},
 		},
 		Port: 2223,
-		Hold: []holdEvent{{t0, "hit gate/offer-admitted"}, {ms(1000), "killed 4242"}, {ms(1100), "gone 4242"},
+		Hold: []HoldEvent{{t0, "hit gate/offer-admitted"}, {ms(1000), "killed 4242"}, {ms(1100), "gone 4242"},
 			{ms(1199), "released gate/offer-admitted"}},
 		Journal: []journal.Record{{Seq: 1, Kind: journal.Request, CallID: "x1"}, {Seq: 2, Kind: journal.Unknown, CallID: "x1"},
 			{Seq: 3, Kind: journal.TombstoneSet, CallID: "x1"}, {Seq: 4, Kind: journal.Terminated, Result: "gate: NG backend: EOF"}},
@@ -70,7 +70,7 @@ func pastHalf(k *Killed) {
 }
 
 func ng05(k Killed) []g1.Observation {
-	return []g1.Observation{precondition(k.Hits, "gate/offer-admitted pause"), held("ng05-held", k), written("ng05-written", k), noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept)}
+	return []g1.Observation{Precondition(k.Hits, "gate/offer-admitted pause"), held("ng05-held", k), written("ng05-written", k), noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept)}
 }
 
 func TestNG05(t *testing.T) {
@@ -79,8 +79,8 @@ func TestNG05(t *testing.T) {
 		mod                   func(k *Killed)
 	}{
 		{"killed", "PASS", "", func(*Killed) {}},
-		{"alive at the release", "INVALID", "not seen gone", func(k *Killed) { k.Hold[2].at = t0.Add(1300 * time.Millisecond) }},
-		{"gone before the kill", "INVALID", "not seen gone", func(k *Killed) { k.Hold[2].at = ms(900) }},
+		{"alive at the release", "INVALID", "not seen gone", func(k *Killed) { k.Hold[2].At = t0.Add(1300 * time.Millisecond) }},
+		{"gone before the kill", "INVALID", "not seen gone", func(k *Killed) { k.Hold[2].At = ms(900) }},
 		{"no kill", "INVALID", "killed false", func(k *Killed) { k.Hold = k.Hold[:1] }},
 		{"no release", "INVALID", "the release false", func(k *Killed) { k.Hold = k.Hold[:3] }},
 		// The hold outlasted the backend deadline, so the gate closed before

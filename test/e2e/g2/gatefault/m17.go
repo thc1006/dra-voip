@@ -66,9 +66,9 @@ func readSquatter(file, mode string) (pid string, accepts []string, err error) {
 // listener listened on its port before the release.
 func M17Replaced(r Replaced) g1.Observation {
 	var voids []string
-	gone, ok1 := at(r.Hold, "gone")
-	listening, ok2 := at(r.Hold, "listening")
-	released, ok3 := at(r.Hold, "released "+r.Point)
+	gone, ok1 := At(r.Hold, "gone")
+	listening, ok2 := At(r.Hold, "listening")
+	released, ok3 := At(r.Hold, "released "+r.Point)
 	pid := r.Squatter
 	switch {
 	case !ok1 || !ok2 || !ok3 || listening.Before(gone) || released.Before(listening):
@@ -80,7 +80,7 @@ func M17Replaced(r Replaced) g1.Observation {
 	}):
 		voids = append(voids, fmt.Sprintf("no LISTEN line on port %d names the squatter's pid %s", r.Port, pid))
 	}
-	if slices.ContainsFunc(r.Hold, func(e holdEvent) bool { return strings.HasPrefix(e.what, "timeout") }) {
+	if slices.ContainsFunc(r.Hold, func(e HoldEvent) bool { return strings.HasPrefix(e.What, "timeout") }) {
 		voids = append(voids, "the hold helper timed out")
 	}
 	return g1.NewObservation("m17v2-replaced", nil, voids)
@@ -137,11 +137,11 @@ func M17(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	r.Listing = string(listing)
-	obs, err := common(dir, k.Installed)
+	obs, err := Common(dir, k.Installed)
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{precondition(k.Hits, k.Point+" pause"), held("m17v2-held", k), M17Replaced(r),
+	return append([]g1.Observation{Precondition(k.Hits, k.Point+" pause"), held("m17v2-held", k), M17Replaced(r),
 		written("m17v2-written", k), noStale("m17v2-no-stale", k), M17NoAccept(r), M17Ends(r),
 		quarantined("m17v2-quarantined", k.Kept)}, obs...), nil
 }

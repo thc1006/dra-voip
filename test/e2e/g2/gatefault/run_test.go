@@ -49,15 +49,15 @@ func TestReply(t *testing.T) {
 }
 
 func TestPrecondition(t *testing.T) {
-	if o := precondition([]string{"drain/before-close pause", "gate/offer-admitted pause"}, "drain/before-close pause", "gate/offer-admitted pause"); o.Result != "holds" {
+	if o := Precondition([]string{"drain/before-close pause", "gate/offer-admitted pause"}, "drain/before-close pause", "gate/offer-admitted pause"); o.Result != "holds" {
 		t.Errorf("both hits in order: %+v", o)
 	}
-	if o := precondition([]string{"gate/offer-admitted pause", "drain/before-close pause"}, "drain/before-close pause", "gate/offer-admitted pause"); o.Result != "void" {
+	if o := Precondition([]string{"gate/offer-admitted pause", "drain/before-close pause"}, "drain/before-close pause", "gate/offer-admitted pause"); o.Result != "void" {
 		t.Errorf("hits out of order: %+v, want void", o)
 	}
 }
 
-// common reads the files the driver took out of the image.
+// Common reads the files the driver took out of the image.
 func TestCommon(t *testing.T) {
 	dir := t.TempDir()
 	bin, err := os.ReadFile(os.Args[0])
@@ -73,9 +73,9 @@ func TestCommon(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	obs, err := common(dir, "localhost/x@sha256:4c2c")
+	obs, err := Common(dir, "localhost/x@sha256:4c2c")
 	if err != nil || len(obs) != 2 {
-		t.Fatalf("common = %+v, %v", obs, err)
+		t.Fatalf("Common = %+v, %v", obs, err)
 	}
 	// go test stamps no commit into the test binary, with or without the tag.
 	if obs[0].Kind != "gatefault-image" || obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), `built from commit ""`) {
@@ -84,8 +84,8 @@ func TestCommon(t *testing.T) {
 	if obs[1].Kind != "gatefault-leak" || obs[1].Result != "void" || !strings.Contains(string(obs[1].Reasons[0]), "9f2e/faults.json") {
 		t.Errorf("leak observation %+v", obs[1])
 	}
-	if _, err := common(t.TempDir(), ""); err == nil {
-		t.Error("common read an empty directory without an error")
+	if _, err := Common(t.TempDir(), ""); err == nil {
+		t.Error("Common read an empty directory without an error")
 	}
 }
 
@@ -95,11 +95,11 @@ func TestInstalled(t *testing.T) {
 	var p corev1.Pod
 	p.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: "install", ImageID: "localhost:43747/dra-voip/voip-relay-faults@sha256:2c86"}}
 	p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "relay", ImageID: "localhost:43747/dra-voip/rtpengine@sha256:f4ca"}}
-	if got := installed(p); got != "localhost:43747/dra-voip/voip-relay-faults@sha256:2c86" {
-		t.Errorf("installed = %q, want the install container's image", got)
+	if got := Installed(p); got != "localhost:43747/dra-voip/voip-relay-faults@sha256:2c86" {
+		t.Errorf("Installed = %q, want the install container's image", got)
 	}
-	if got := installed(corev1.Pod{}); got != "" {
-		t.Errorf("installed of a Pod without containers = %q, want empty", got)
+	if got := Installed(corev1.Pod{}); got != "" {
+		t.Errorf("Installed of a Pod without containers = %q, want empty", got)
 	}
 }
 
@@ -117,8 +117,8 @@ func TestReadSegmentsCut(t *testing.T) {
 	if _, err := readSegments(dir); err == nil || !strings.Contains(err.Error(), "ends inside a record") {
 		t.Errorf("readSegments = %v, want the cut record", err)
 	}
-	if _, err := readBackend(dir); err == nil {
-		t.Error("readBackend read a cut capture without an error")
+	if _, err := ReadBackend(dir); err == nil {
+		t.Error("ReadBackend read a cut capture without an error")
 	}
 }
 
@@ -139,7 +139,7 @@ func kindRun(t *testing.T, name string) string {
 	if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
 		t.Fatal(err)
 	}
-	_, digest, _ := strings.Cut(installed(pod), "@")
+	_, digest, _ := strings.Cut(Installed(pod), "@")
 	for name, b := range map[string][]byte{"image/voip-relay": bin, "image/sbom.txt": nil, "image/digest": []byte(digest + "\n"), "commit": []byte("c0ffee\n")} {
 		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
 			t.Fatal(err)
