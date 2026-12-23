@@ -1072,6 +1072,70 @@ func TestG2AnswerNoTransaction(t *testing.T) {
 	}
 }
 
+// A 1xx or a final failure that matches no INVITE transaction is dropped
+// with its reason logged; the callee's own replies reach the caller.
+func TestG2ReplyNoTransaction(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	caller, callee := newUA(t, "", ""), newRawUA(t)
+	caller.send(k, inviteRequest(caller.addr, "reply-no-trans", "callee@"+callee.addr, offer))
+	inv := callee.next(t, "INVITE ")
+	callee.reply(inv, "180 Ringing", "")
+	caller.next(t, "SIP/2.0 180")
+	m := topVia.FindSubmatch(inv.b)
+	if m == nil {
+		t.Fatalf("no branch in\n%s", inv.b)
+	}
+	other := rawMsg{bytes.Replace(inv.b, m[1], []byte("z9hG4bK-none"), 1), inv.from}
+	for i, status := range []string{"180 Other", "486 Other"} {
+		newRawUA(t).reply(other, status, "")
+		if !eventually(func() bool { return strings.Count(k.logLines("G2-DROP"), "reply-no-transaction") == i+1 }) {
+			t.Fatalf("%s: no G2-DROP reply-no-transaction; Kamailio logged:\n%s", status, k.logLines("G2-"))
+		}
+	}
+	callee.reply(inv, "486 Busy Here", "")
+	for {
+		m := recv(t, caller.got, "486 Busy Here at the caller")
+		if bytes.Contains(m, []byte(" Other\r\n")) {
+			t.Errorf("the caller got\n%s", m)
+		}
+		if bytes.HasPrefix(m, []byte("SIP/2.0 486 Busy Here")) {
+			break
+		}
+	}
+}
+
+// A final failure from the callee's own address that matches no INVITE
+// transaction records nothing for the call, and its 2xx still reaches the
+// caller.
+func TestG2NoTransactionFailureRecordsNothing(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	caller, callee := newUA(t, "", ""), newRawUA(t)
+	caller.send(k, inviteRequest(caller.addr, "failure-no-trans", "callee@"+callee.addr, offer))
+	inv := callee.next(t, "INVITE ")
+	callee.reply(inv, "180 Ringing", "")
+	caller.next(t, "SIP/2.0 180")
+	m := topVia.FindSubmatch(inv.b)
+	if m == nil {
+		t.Fatalf("no branch in\n%s", inv.b)
+	}
+	callee.reply(rawMsg{bytes.Replace(inv.b, m[1], []byte("z9hG4bK-none"), 1), inv.from}, "486 Other", "")
+	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP reply-no-transaction rs=486 ", 10*time.Second); err != nil {
+		t.Fatalf("%v\nKamailio logged:\n%s", err, k.logLines("G2-"))
+	}
+	if d := k.deletes(); len(d) != 0 {
+		t.Errorf("deletes after the 486: %v, want none", d)
+	}
+	if rec := k.record("failure-no-trans"); rec["ee"] != "" || rec["ep"] == "s" {
+		t.Errorf("record after the 486: %v, want no ee and not settled", rec)
+	}
+	callee.reply(inv, "200 OK", answerSDP)
+	caller.next(t, "SIP/2.0 200")
+}
+
 // When the first answer of a To tag fails, the 2xx is dropped and a delete
 // is recorded; a 2xx of another To tag is then dropped without an answer.
 func TestG2AnswerFails(t *testing.T) {

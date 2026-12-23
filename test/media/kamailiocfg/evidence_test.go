@@ -1493,13 +1493,11 @@ func TestG2FailureThen2xx(t *testing.T) {
 	}
 }
 
-// A callee's final failure after its 2xx was answered and relayed records
-// no delete: the call is confirmed and keeps its media.
+// A callee's final failure after its 2xx was answered and relayed does not
+// reach the caller and records no delete: the call keeps its media.
 func TestG2AnsweredThenFailure(t *testing.T) {
-	cfg := bytes.Replace(kamailio.G2, []byte("\troute(INVITE_EVIDENCE);\n"),
-		[]byte("\troute(INVITE_EVIDENCE);\n\txlog(\"L_NOTICE\", \"G2-REPLY rs=$rs ci=$ci\\n\");\n"), 1)
 	b := newNGBackend(t, false)
-	k := startCfg(t, cfg, uaList, b.sock(1))
+	k := startG2(t, b.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	callee := newRawUA(t)
 	caller := newUA(t, "", "")
@@ -1507,8 +1505,16 @@ func TestG2AnsweredThenFailure(t *testing.T) {
 	callee.reply(inv, "200 OK", answerSDP)
 	caller.next(t, "SIP/2.0 200")
 	callee.reply(inv, "487 Request Terminated", "")
-	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-REPLY rs=487 ci=answered-failure\n", 10*time.Second); err != nil {
-		t.Fatal(err)
+	// A copy of the 2xx sent after the 487 reaches the caller; the 487 does not.
+	callee.reply(inv, "200 OK", answerSDP)
+	for {
+		m := recv(t, caller.got, "the 2xx copy at the caller")
+		if bytes.HasPrefix(m, []byte("SIP/2.0 487")) {
+			t.Errorf("the caller got\n%s", m)
+		}
+		if bytes.HasPrefix(m, []byte("SIP/2.0 200")) {
+			break
+		}
 	}
 	if d := k.deletes(); len(d) != 0 {
 		t.Errorf("deletes after the 487: %v, want none", d)
