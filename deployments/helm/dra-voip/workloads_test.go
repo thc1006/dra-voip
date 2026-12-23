@@ -181,6 +181,23 @@ func TestControllerDeployment(t *testing.T) {
 	}
 }
 
+func TestControllerPlacement(t *testing.T) {
+	var d appsv1.Deployment
+	get(t, mustRender(t, "--set", "witness.source=none"), "Deployment", "voip-controller", &d)
+	if p := d.Spec.Template.Spec; p.NodeSelector != nil || p.Tolerations != nil {
+		t.Errorf("default nodeSelector %v, tolerations %+v, want none rendered", p.NodeSelector, p.Tolerations)
+	}
+	const cp = "node-role.kubernetes.io/control-plane"
+	var set appsv1.Deployment
+	get(t, mustRender(t, "--set", "witness.source=none", "--set-json", `controller.nodeSelector={"`+cp+`": ""}`,
+		"--set-json", `controller.tolerations=[{"key": "`+cp+`", "operator": "Exists", "effect": "NoSchedule"}]`), "Deployment", "voip-controller", &set)
+	sel := map[string]string{cp: ""}
+	tol := []corev1.Toleration{{Key: cp, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
+	if p := set.Spec.Template.Spec; !maps.Equal(p.NodeSelector, sel) || !slices.Equal(p.Tolerations, tol) {
+		t.Errorf("nodeSelector %v, tolerations %+v, want %v, %+v", p.NodeSelector, p.Tolerations, sel, tol)
+	}
+}
+
 func TestWitnessSourceDefault(t *testing.T) {
 	objs := mustRender(t)
 	var ds appsv1.DaemonSet
