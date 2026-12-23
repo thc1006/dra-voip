@@ -727,7 +727,7 @@ jobs:
       - run: go test -tags g0a -skip '^(TestLateInvite2xxAfterDelete|TestF05)$' ./test/media/g0a/
 
   # Runs the rollback's tests against RTPengine mr26.3.1.8, and against
-  # mr26.0.1.30 for the set of TestG2RollbackMixedSets; both are built here.
+  # mr26.0.1.33 for the set of TestG2RollbackMixedSets; both are built here.
   rollback:
     needs: changes
     if: needs.changes.outputs.rollback == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'

@@ -240,7 +240,7 @@ for img in rtpengine pjsua; do
 done
 check "demo creates and deletes its own cluster" logged cluster.sh "delete dravoip-g1-demo $tmp/out/cluster"
 check "demo loads the three images and RTPengine" logged cluster.sh \
-  "load dravoip-g1-demo localhost/dra-voip/dra-voip-node:t localhost/dra-voip/voip-controller:t localhost/dra-voip/voip-relay:t localhost/dra-voip/rtpengine:mr26.0.1.30"
+  "load dravoip-g1-demo localhost/dra-voip/dra-voip-node:t localhost/dra-voip/voip-controller:t localhost/dra-voip/voip-relay:t localhost/dra-voip/rtpengine:mr26.0.1.33"
 check "demo makes the manifests for both workers" logged go \
   "run ./hack/demo/manifests -seed 0 -blocks 1 -node dravoip-g1-demo-worker,dravoip-g1-demo-worker2 -ip 10.89.1.3,10.89.1.4 -machine-uuid uuid-1,uuid-2"
 for n in worker worker2; do
@@ -252,7 +252,7 @@ check "demo installs the chart by digest" logged helm \
 check "demo makes the second relay namespace" logged kubectl "create namespace voip-ns2"
 check "demo manages the namespaces its Pod Security exempts" logged helm "--set managedNamespaces={voip-ns1,voip-ns2}"
 check "demo has voip-controller create the relays with the demo's media" logged helm \
-  "--set relay.image=localhost/dra-voip/voip-relay:t@sha256:d --set relay.rtpengineImage=localhost/dra-voip/rtpengine:mr26.0.1.30@sha256:d --set relay.protocol=1 --set relay.demoMedia=true"
+  "--set relay.image=localhost/dra-voip/voip-relay:t@sha256:d --set relay.rtpengineImage=localhost/dra-voip/rtpengine:mr26.0.1.33@sha256:d --set relay.protocol=1 --set relay.demoMedia=true"
 check "demo asks for relay-1 on the first worker" test "$(jq -c .spec "$tmp/out/relays/relay-1.json")" == '{"nodeNames":["dravoip-g1-demo-worker"]}'
 check "demo asks for relay-2 on any node" test "$(jq -c '[.metadata, .spec]' "$tmp/out/relays/relay-2.json")" == '[{"name":"relay-2","namespace":"voip-ns2"},{}]'
 add() { echo "create -f $tmp/out/relays/$2.json"; }

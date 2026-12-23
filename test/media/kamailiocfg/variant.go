@@ -27,7 +27,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// RTPengine offer flags of the self-tests (mr26.0.1.30
+// RTPengine offer flags of the self-tests (mr26.0.1.33
 // docs/ng_control_protocol.md; a hyphen may stand for a space, L975).
 const (
 	// EchoBackwards sends the caller's media back to the caller and drops

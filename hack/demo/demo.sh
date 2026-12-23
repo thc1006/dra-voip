@@ -55,7 +55,7 @@ worker=$name-worker
 worker2=$name-worker2
 ns=voip-ns1
 ns2=voip-ns2
-rtpengine=localhost/dra-voip/rtpengine:mr26.0.1.30
+rtpengine=localhost/dra-voip/rtpengine:mr26.0.1.33
 pjsua=localhost/dra-voip/pjsua:2.18-35-g24abb067
 kamailio=ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4
 

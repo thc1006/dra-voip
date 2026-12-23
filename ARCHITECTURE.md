@@ -335,7 +335,7 @@ A relay Pod is force-deleted during calls while its RTPengine still runs, and
 Unprepare can come at once. A naive driver frees the block for a second relay,
 and binding the media ports would not stop the second RTPengine: RTPengine sets
 `SO_REUSEADDR` on the sockets it binds through `open_socket` in
-[`lib/socket.c`](https://github.com/sipwise/rtpengine/blob/mr26.0.1.30/lib/socket.c),
+[`lib/socket.c`](https://github.com/sipwise/rtpengine/blob/mr26.0.1.33/lib/socket.c),
 its media ports among them, and Linux lets two UDP sockets in one network
 namespace that both set it bind the same address and port (`udp_lib_lport_inuse`
 in [`udp.c`](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/udp.c)).
@@ -463,13 +463,13 @@ the earlier call that never got its BYE then sends into the later one. With
 `WITH_STRICT_SOURCE`, which the chart defines by default, g2.cfg sets
 `strict-source` in every rtpengine_offer and rtpengine_answer, so the relay
 drops a packet whose source is neither the endpoint it learned nor the one the
-SDP names. RTPengine mr26.0.1.30 applies the flag only to the side whose SDP the
+SDP names. RTPengine mr26.0.1.33 applies the flag only to the side whose SDP the
 message carries, hence both. Two windows stay open: before the answer RTPengine
-checks no source (`daemon/media_socket.c` L3174), and under its default
+checks no source (`daemon/media_socket.c` L3189), and under its default
 learning it forwards packets from another source until the first packet from
-the signalled endpoint (L3312 to L3320).
+the signalled endpoint (L3327 to L3335).
 
-`g0run reuse` measures this on the G0a containers: ua-a calls ua-b through
+`g0run reuse` measures this on the G0a containers (RTPengine mr26.0.1.30): ua-a calls ua-b through
 relay-1 for 10 seconds with every BYE to ua-b dropped, so that ua-b keeps
 sending, and ua-c then calls ua-d through relay-1 until a later call gets
 ua-b's relay port, the 64th with the relay's 256 media ports. Without the flag,

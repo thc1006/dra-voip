@@ -35,7 +35,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 runtime=${CONTAINER_RUNTIME:-podman}
 out=$root/_output/images
 all=(pjsua rtpengine nft-helper sipp)
-declare -A tags=([pjsua]=2.18-35-g24abb067 [rtpengine]=mr26.0.1.30 [rtpengine-26.3]=mr26.3.1.8 [nft-helper]=0.1 [sipp]=v3.8.1)
+declare -A tags=([pjsua]=2.18-35-g24abb067 [rtpengine]=mr26.0.1.33 [rtpengine-26.3]=mr26.3.1.8 [nft-helper]=0.1 [sipp]=v3.8.1)
 # A variant is another upstream tag built from an image's Containerfile: the
 # image, and the commit its tag must name, which the build checks.
 declare -A variants=([rtpengine-26.3]="rtpengine b21a9d5f7d9b85fec3a7f258c01a69d1bd82c588")

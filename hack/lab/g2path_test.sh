@@ -105,7 +105,7 @@ ssh)
   case $cmd in
   # Worker-a runs two node containers.
   *"crictl ps -q"*) [[ -n ${FAKE_NO_NODE:-} && ${*: -3:1} == *.12 ]] || printf 'c1\nc2\n' ;;
-  *"images import"*) sed 's/^[A-Z]*=//; s/$/ sha256:0123/' "$T/stage/images.env"; echo "localhost/dra-voip/rtpengine:mr26.0.1.30 sha256:0123" ;;
+  *"images import"*) sed 's/^[A-Z]*=//; s/$/ sha256:0123/' "$T/stage/images.env"; echo "localhost/dra-voip/rtpengine:mr26.0.1.33 sha256:0123" ;;
   *"list table inet dravoip"*) echo "table inet dravoip {}" ;;
   */ng.journal) j=${cmd#*journal/} && echo "journal of ${j%%/*} on ${*: -3:1}" ;;
   # With FAKE_STATE_FAIL worker-a's copy fails and worker-b's state.db

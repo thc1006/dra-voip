@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The RTPengine mr26.0.1.30 daemon with transcoding, without the upstream
+# The RTPengine mr26.0.1.33 daemon with transcoding, without the upstream
 # entrypoint or sudo. The caller supplies the full rtpengine command.
 # Build with hack/build-images.sh rtpengine.
 
@@ -21,8 +21,8 @@ ARG BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd
 # 20261222T000000Z (debian-security); same in every image.
 ARG DEBIAN_SNAPSHOT=20261130T210532Z
 ARG SECURITY_SNAPSHOT=20261221T073329Z
-ARG RTPENGINE_VERSION=mr26.0.1.30
-ARG RTPENGINE_COMMIT=b72a11e868e8a462c84d1129c0b741b752465639
+ARG RTPENGINE_VERSION=mr26.0.1.33
+ARG RTPENGINE_COMMIT=157ad8d360fdfd7652d22e89baaf577a8c09100b
 # Hash of sbom.txt, which the build checks: a change to the image's packages
 # must update it.
 ARG SBOM_SHA256=0799234157c66975fe654712b0ab4f8b982f292cc843804776970b03dcbfd3b0

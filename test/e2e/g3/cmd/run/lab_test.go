@@ -787,7 +787,7 @@ func TestLabInstall(t *testing.T) {
   printf 'localhost/dra-voip/voip-controller:dev sha256:cc\nlocalhost/dra-voip/voip-relay:dev sha256:rr\n'
   printf 'localhost/dra-voip/voip-relay-faults:abc sha256:rf\n'
   printf 'localhost/dra-voip/voip-kamailio-executor:dev sha256:xx\nlocalhost/dra-voip/postgres:dev sha256:pp\n'
-  printf 'localhost/dra-voip/rtpengine:mr26.0.1.30 sha256:ee\n' ;;
+  printf 'localhost/dra-voip/rtpengine:mr26.0.1.33 sha256:ee\n' ;;
 esac
 `
 		// With blocks-on, worker-b publishes no device.
@@ -899,7 +899,7 @@ esac
 c=` + digest("b") + `
 case "$*" in *dravoip@10.78.0.10*) c=` + digest("c") + ` ;; esac
 case "$*" in *"images ls"*) printf '%s %s\n' localhost/dra-voip/dra-voip-node:dev ` + digest("a") + ` localhost/dra-voip/voip-controller:dev "$c" \
-  localhost/dra-voip/voip-relay:dev ` + digest("d") + ` localhost/dra-voip/rtpengine:mr26.0.1.30 ` + digest("e") + ` ;; esac
+  localhost/dra-voip/voip-relay:dev ` + digest("d") + ` localhost/dra-voip/rtpengine:mr26.0.1.33 ` + digest("e") + ` ;; esac
 cat >/dev/null
 `,
 		filepath.Join(bin, "helm"): "#!/bin/sh\nshift\nexec " + helm + " template \"$@\" --kube-version v1.38.0\n",
