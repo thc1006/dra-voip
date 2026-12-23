@@ -58,7 +58,7 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 *"get node worker-a"*) echo "boot-$boot" ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
 *"logs -n dra-voip-system"*) echo "dravoip-event {\"kind\": \"register-result\", \"bootID\": \"boot-$boot\", \"data\": {}}" ;;
-*"create -f"*) touch ` + filepath.Join(fake, "relay") + ` ;;
+*"create -f"*) [ -z "${FAKE_CREATE_FAIL:-}" ] || exit 1; touch ` + filepath.Join(fake, "relay") + ` ;;
 *"pod relay-1 -o jsonpath"*) echo claim-1 ;;
 *"resourceclaim -o json claim-1"*) echo '{"status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}' ;;
 *"get resourceslices -o json"*)
@@ -75,6 +75,7 @@ shift $(($# - 1))
 echo "ssh $1" >>` + calls + `
 case "$1" in
 *"tee /var/lib/dra-voip/faults.json"*) cat >` + filepath.Join(fake, "faults.json") + `; exit ;;
+*"sudo rm -f /var/lib/dra-voip/faults.json") [ -z "${FAKE_DISARM_FAIL:-}" ] || exit 1 ;;
 *fault-hits.log*) echo "$(jq -r '.[0].point' ` + filepath.Join(fake, "faults.json") + `) pause" ;;
 esac
 cat >/dev/null
@@ -188,22 +189,32 @@ func TestD14LabWatchEnded(t *testing.T) {
 	}
 }
 
-// A failed revert still deletes the snapshot.
+// A failed disk revert still deletes the snapshot. A disk run wrote no
+// faults.json, so it has none to remove.
 func TestD14LabDeletesSnapshot(t *testing.T) {
 	_, calls, err := runD14Lab(t, "D14_VARIANT=disk", "FAKE_REVERT_FAIL=1")
-	if err == nil || !strings.Contains(calls, "labctl worker-snapshot-delete") {
-		t.Errorf("d14lab.sh with a failed revert: error %v, calls\n%s\nwant an error and the snapshot deleted", err, calls)
+	if err == nil || !strings.Contains(calls, "labctl worker-snapshot-delete") || strings.Contains(calls, "faults.json") {
+		t.Errorf("d14lab.sh with a failed revert: error %v, calls\n%s\nwant an error, the snapshot deleted and no faults.json call", err, calls)
 	}
 }
 
 // A run that stops after faults.json was written releases the paused
-// Prepare and removes the file.
+// Prepare and removes the file, and a failed removal does not keep the
+// snapshot.
 func TestD14LabDisarms(t *testing.T) {
-	_, calls, err := runD14Lab(t, "D14_VARIANT=memory-after-witness", "FAKE_SNAPSHOT_FAIL=1")
-	want := []string{"ssh sudo tee /var/lib/dra-voip/faults.json", "-lock-fd 3 -memory",
-		"ssh sudo touch /var/lib/dra-voip/d14-release; sudo rm -f /var/lib/dra-voip/faults.json"}
-	if err == nil || !labfake.InOrder(calls, want) {
-		t.Errorf("d14lab.sh with a failed memory snapshot: error %v, calls\n%s\nwant an error and %q in order", err, calls, want)
+	disarm := "ssh sudo touch /var/lib/dra-voip/d14-release; sudo rm -f /var/lib/dra-voip/faults.json"
+	for _, tc := range []struct {
+		fail []string
+		want []string
+	}{
+		{fail: []string{"FAKE_CREATE_FAIL=1"}, want: []string{"ssh sudo tee /var/lib/dra-voip/faults.json", "create -f", disarm}},
+		{fail: []string{"FAKE_SNAPSHOT_FAIL=1"}, want: []string{"ssh sudo tee /var/lib/dra-voip/faults.json", "-lock-fd 3 -memory", disarm}},
+		{fail: []string{"FAKE_REVERT_FAIL=1", "FAKE_DISARM_FAIL=1"}, want: []string{"labctl worker-revert", disarm, "labctl worker-snapshot-delete"}},
+	} {
+		_, calls, err := runD14Lab(t, append(tc.fail, "D14_VARIANT=memory-after-witness")...)
+		if err == nil || !labfake.InOrder(calls, tc.want) {
+			t.Errorf("d14lab.sh with %v: error %v, calls\n%s\nwant an error and %q in order", tc.fail, err, calls, tc.want)
+		}
 	}
 }
 
