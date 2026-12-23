@@ -304,7 +304,7 @@ func TestLabM01ClockVMsAreUAVMs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sets, err := g0b.MachineSets(lab.G0b(), topology.G0b(), a.call)
+	sets, err := g0b.MachineSets(lab.G0b(), topology.G0b(), a.call, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

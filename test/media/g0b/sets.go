@@ -17,7 +17,6 @@ limitations under the License.
 package g0b
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -30,8 +29,10 @@ import (
 // run reads. Steal is the lab host, by its role, and each VM, whose steal
 // time every run samples. Clock is the VMs whose clocks the run converts
 // readings from: those of the caller and the callee, then any extra.
+// Probe is the VMs the run probes and watches chrony on: Clock, and on the
+// G2 path the workers of the relays a stop may hit.
 type Sets struct {
-	Boot, Steal, Clock []string
+	Boot, Steal, Clock, Probe []string
 }
 
 // RunContext is where one run keeps its evidence. Each step that reads or
@@ -43,9 +44,9 @@ type RunContext struct {
 	Item *Item
 }
 
-// MachineSets returns the Sets of call c on l. extraClock adds VMs whose
-// clocks a variant reads too, such as a relay's worker.
-func MachineSets(l lab.Lab, t topology.Topology, c g0a.Call, extraClock ...string) (Sets, error) {
+// MachineSets returns the Sets of a run of item it, nil for the smoke M01,
+// with call c on l.
+func MachineSets(l lab.Lab, t topology.Topology, c g0a.Call, it *Item) (Sets, error) {
 	s := Sets{Boot: l.Names(), Steal: l.StealHosts()}
 	for _, ua := range []string{c.Caller, c.Callee} {
 		if _, err := t.UA(ua); err != nil {
@@ -59,14 +60,29 @@ func MachineSets(l lab.Lab, t topology.Topology, c g0a.Call, extraClock ...strin
 			s.Clock = append(s.Clock, vm.Name)
 		}
 	}
-	for _, vm := range extraClock {
+	for _, vm := range it.ExtraClock() {
 		if _, err := l.VM(vm); err != nil {
 			return Sets{}, err
 		}
-		if slices.Contains(s.Clock, vm) {
-			return Sets{}, fmt.Errorf("%s is in the clock set already", vm)
-		}
 		s.Clock = append(s.Clock, vm)
+	}
+	s.Probe = slices.Clone(s.Clock)
+	su, err := setupOf(it, t, c)
+	if err != nil {
+		return Sets{}, err
+	}
+	if !t.G2 || !su.stops() {
+		return s, nil
+	}
+	// Kamailio picks the relay to stop during the call.
+	vms, err := relayVMs(l, t)
+	if err != nil {
+		return Sets{}, err
+	}
+	for _, vm := range vms {
+		if !slices.Contains(s.Probe, vm) {
+			s.Probe = append(s.Probe, vm)
+		}
 	}
 	return s, nil
 }

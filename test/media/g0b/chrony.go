@@ -52,7 +52,7 @@ func maskSource(line string) string {
 
 // chronyMonitors sample chrony every second while a run goes on: tracking
 // on the lab host in g0run, its source masked, and tracking, sources and sourcestats on each
-// clock VM in a unit.
+// VM the run probes, in a unit.
 func chronyMonitors(d Deps, rc RunContext) []watch {
 	ws := []watch{&hostSampler{d: d, file: filepath.Join(rc.Dir, "lab", "chrony-tracking-"+lab.HostRole+".txt"),
 		rec: MonitorRecord{Source: ChronySource, Host: lab.HostRole, File: "lab/chrony-tracking-" + lab.HostRole + ".txt"},
@@ -60,7 +60,7 @@ func chronyMonitors(d Deps, rc RunContext) []watch {
 			out, err := d.host(ctx, "chronyc", "-c", "tracking")
 			return maskSource(strings.TrimSpace(string(out))), err
 		}}}
-	for _, vm := range rc.Sets.Clock {
+	for _, vm := range rc.Sets.Probe {
 		ws = append(ws, newVMUnit(d, rc, vm, "chrony", chronyScript, []string{ChronySource, ChronySource, ChronySource},
 			[]string{"chrony-tracking.txt", "chrony-sources.txt", "chrony-sourcestats.txt"}))
 	}

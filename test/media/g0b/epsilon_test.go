@@ -40,6 +40,7 @@ func probesOn(t *testing.T, d Deps, records map[string]string) *Probes {
 		}
 		p.vms, p.files, p.procs = append(p.vms, vm), append(p.files, f), append(p.procs, &fakeProc{})
 	}
+	p.clock = p.vms
 	return p
 }
 

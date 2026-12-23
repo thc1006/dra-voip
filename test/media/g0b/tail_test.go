@@ -68,6 +68,12 @@ func TestStopUsesAllReadings(t *testing.T) {
 			t.Error("a probe was not stopped")
 		}
 	}
+	// A VM probed but outside the clock set may have no reading.
+	p = probesOn(t, d, map[string]string{"ua-1": tailRecord(10200), "worker-b": tailRecord(10200)})
+	p.clock = []string{"ua-1"}
+	if cov, err := p.Stop(context.Background(), []Reading{{"ua-1", "w0", 10000 * ms}}); err != nil || len(cov) != 1 {
+		t.Errorf("worker-b without readings: %+v, %v; want ua-1's coverage alone", cov, err)
+	}
 }
 
 func TestStopAfterLastReading(t *testing.T) {

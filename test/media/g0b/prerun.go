@@ -31,7 +31,7 @@ import (
 )
 
 // GateResult is what PreRun found. NotStarted holds the reasons, Ran the
-// gates taken; convergence times are by VM of Sets.Clock and from the
+// gates taken; convergence times are by VM of Sets.Probe and from the
 // first wait to the last.
 type GateResult struct {
 	NotStarted             []string
@@ -47,8 +47,8 @@ type GateResult struct {
 // PreRun takes the gates after the monitors are ready: the host's, the
 // drift ones and, for each lab VM, its boot files, clocksource and kernel
 // against the build. Only when all of them hold does it wait, up to 15
-// minutes, for chrony in each clock VM to converge. Every reading goes to
-// lab/before. An error is a run that could not record its gates.
+// minutes, for chrony in each VM it probes to converge. Every reading goes
+// to lab/before. An error is a run that could not record its gates.
 func PreRun(ctx context.Context, d Deps, rc RunContext) (GateResult, error) {
 	var g GateResult
 	var why []string
@@ -88,7 +88,7 @@ func PreRun(ctx context.Context, d Deps, rc RunContext) (GateResult, error) {
 	return g, err
 }
 
-// converge waits for chrony in each VM of rc.Sets.Clock at once, by the
+// converge waits for chrony in each VM of rc.Sets.Probe at once, by the
 // host's monotonic clock, and puts each VM's wait in g.
 func converge(ctx context.Context, d Deps, rc RunContext, g *GateResult) []string {
 	var mu sync.Mutex
@@ -97,7 +97,7 @@ func converge(ctx context.Context, d Deps, rc RunContext, g *GateResult) []strin
 	g.ConvergenceSeconds = map[string]float64{}
 	env := d.env()
 	start := d.Mono()
-	for _, name := range rc.Sets.Clock {
+	for _, name := range rc.Sets.Probe {
 		wg.Go(func() {
 			from := d.Mono()
 			v, verr := d.Lab.VM(name)

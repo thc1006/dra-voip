@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -29,41 +30,52 @@ import (
 
 func TestMachineSets(t *testing.T) {
 	five := []string{"cp", "worker-a", "worker-b", "ua-1", "ua-2"}
+	t4 := &Item{Item: baseline.Item{CaseID: "T4"}}
 	for _, tc := range []struct {
 		name  string
 		call  g0a.Call
-		extra []string
+		it    *Item
 		clock []string
 	}{
 		{"M01", m01, nil, []string{"ua-1", "ua-2"}},
-		{"stopped relay", m01, []string{"worker-a"}, []string{"ua-1", "ua-2", "worker-a"}},
+		{"stopped relay", m01, t4, []string{"ua-1", "ua-2", "worker-a"}},
 		{"both UAs on ua-1", g0a.Call{Caller: "ua-a", Callee: "ua-c", Duration: 20 * time.Second}, nil, []string{"ua-1"}},
 		{"callee first", g0a.Call{Caller: "ua-b", Callee: "ua-a", Duration: 20 * time.Second}, nil, []string{"ua-2", "ua-1"}},
 	} {
-		s, err := MachineSets(lab.G0b(), topology.G0b(), tc.call, tc.extra...)
+		s, err := MachineSets(lab.G0b(), topology.G0b(), tc.call, tc.it)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if !slices.Equal(s.Boot, five) || !slices.Equal(s.Steal, append([]string{"lab-host"}, five...)) || !slices.Equal(s.Clock, tc.clock) {
-			t.Errorf("%s: %+v, want Clock %q", tc.name, s, tc.clock)
+		if !slices.Equal(s.Boot, five) || !slices.Equal(s.Steal, append([]string{"lab-host"}, five...)) || !slices.Equal(s.Clock, tc.clock) ||
+			!slices.Equal(s.Probe, tc.clock) {
+			t.Errorf("%s: %+v, want Clock and Probe %q", tc.name, s, tc.clock)
 		}
 	}
-	for name, extra := range map[string][]string{"not a VM": {"worker-c"}, "twice": {"ua-1"}, "the host": {"lab-host"}} {
-		if s, err := MachineSets(lab.G0b(), topology.G0b(), m01, extra...); err == nil {
-			t.Errorf("%s: MachineSets = %+v", name, s)
-		}
+	noWorkerA := lab.G0b()
+	noWorkerA.VMs = slices.DeleteFunc(noWorkerA.VMs, func(v lab.VM) bool { return v.Name == "worker-a" })
+	if s, err := MachineSets(noWorkerA, topology.G0b(), m01, t4); err == nil {
+		t.Errorf("T4 on a lab without worker-a: MachineSets = %+v", s)
 	}
-	if _, err := MachineSets(lab.G0b(), topology.G0b(), g0a.Call{Caller: "ua-a", Callee: "injector", Duration: 20 * time.Second}); err == nil {
+	if _, err := MachineSets(lab.G0b(), topology.G0b(), g0a.Call{Caller: "ua-a", Callee: "injector", Duration: 20 * time.Second}, nil); err == nil {
 		t.Error("MachineSets took the injector, a lab host but no UA, as a UA")
 	}
-	// On the G2 path, too, a relay's worker is a clock VM only as an extra:
-	// no reading of the run is on its clock.
+	// On the G2 path Kamailio picks the relay a stop hits during the call,
+	// so the run probes every relay's worker.
 	g2 := topology.G0b()
 	g2.G2 = true
-	for _, extra := range [][]string{nil, {"worker-a"}} {
-		s, err := MachineSets(lab.G0b(), g2, m01, extra...)
-		if want := append([]string{"ua-1", "ua-2"}, extra...); err != nil || !slices.Equal(s.Clock, want) {
-			t.Errorf("G2 with extra %q: Clock %q, %v; want %q", extra, s.Clock, err, want)
+	for _, tc := range []struct {
+		it           *Item
+		clock, probe []string
+	}{
+		{nil, []string{"ua-1", "ua-2"}, []string{"ua-1", "ua-2"}},
+		{t4, []string{"ua-1", "ua-2", "worker-a"}, []string{"ua-1", "ua-2", "worker-a", "worker-b"}},
+		{&Item{Item: baseline.Item{CaseID: "T5", Variant: "stop-relay"}}, []string{"ua-1", "ua-2", "worker-a"}, []string{"ua-1", "ua-2", "worker-a", "worker-b"}},
+		// On the G2 path pidwatch starts at a stop; no-stop has none.
+		{&Item{Item: baseline.Item{CaseID: "T3", Variant: "no-stop"}}, []string{"ua-1", "ua-2", "worker-a"}, []string{"ua-1", "ua-2", "worker-a"}},
+	} {
+		s, err := MachineSets(lab.G0b(), g2, m01, tc.it)
+		if err != nil || !slices.Equal(s.Clock, tc.clock) || !slices.Equal(s.Probe, tc.probe) {
+			t.Errorf("G2 %+v: Clock %q, Probe %q, %v; want %q, %q", tc.it, s.Clock, s.Probe, err, tc.clock, tc.probe)
 		}
 	}
 	// A relay that no lab VM runs has no VM to capture.
@@ -71,9 +83,15 @@ func TestMachineSets(t *testing.T) {
 	if vms, err := relayVMs(lab.G0b(), g2); err == nil || !strings.Contains(err.Error(), "relay-9") {
 		t.Errorf("relayVMs with relay-9: %q, %v; want an error naming it", vms, err)
 	}
-	s, _ := MachineSets(lab.G0b(), topology.G0b(), m01)
+	if s, err := MachineSets(lab.G0b(), g2, m01, t4); err == nil || !strings.Contains(err.Error(), "relay-9") {
+		t.Errorf("T4 on G2 with relay-9: %+v, %v; want an error naming it", s, err)
+	}
+	if s, err := MachineSets(lab.G0b(), topology.G0b(), m01, &Item{Item: baseline.Item{CaseID: "T1", Variant: "soon"}}); err == nil {
+		t.Errorf("T1 soon, no delay: MachineSets = %+v", s)
+	}
+	s, _ := MachineSets(lab.G0b(), topology.G0b(), m01, nil)
 	s.Boot[0], s.Steal[0] = "x", "x"
-	if again, _ := MachineSets(lab.G0b(), topology.G0b(), m01); again.Boot[0] != "cp" || again.Steal[0] != "lab-host" {
+	if again, _ := MachineSets(lab.G0b(), topology.G0b(), m01, nil); again.Boot[0] != "cp" || again.Steal[0] != "lab-host" {
 		t.Error("the sets share storage between calls")
 	}
 }

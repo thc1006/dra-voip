@@ -140,7 +140,7 @@ func TestRunM01FormalG2RunJSON(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	d.G2, d.Topology.G2 = true, true
 	// The machines of the run, as g0run lab -g2 takes them.
-	sets, err := MachineSets(d.Lab, d.Topology, evidenceCall)
+	sets, err := MachineSets(d.Lab, d.Topology, evidenceCall, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,6 +35,7 @@ func TestPreRunGatesPass(t *testing.T) {
 	f := newLabFake(t)
 	d := testDeps(t, f)
 	rc := runSetup(t, d)
+	rc.Sets.Probe = append(rc.Sets.Probe, "worker-b")
 	g, err := PreRun(context.Background(), d, rc)
 	if err != nil || len(g.NotStarted) > 0 {
 		t.Fatalf("a healthy lab: %q, %v", g.NotStarted, err)
@@ -47,7 +48,7 @@ func TestPreRunGatesPass(t *testing.T) {
 	if len(g.VMs) != 5 || g.VMs["ua-2"].Kernel.BootID != "vm-boot" || !g.VMs["ua-1"].Convergence.Converged {
 		t.Errorf("VM facts %+v", g.VMs)
 	}
-	if _, ok := g.ConvergenceSeconds["ua-2"]; !ok || len(g.ConvergenceSeconds) != 2 {
+	if _, ok := g.ConvergenceSeconds["worker-b"]; !ok || len(g.ConvergenceSeconds) != 3 {
 		t.Errorf("convergence seconds %v", g.ConvergenceSeconds)
 	}
 	for _, name := range []string{"host.json", "vms.json", "kernel.json", "nft-ruleset.txt", "meminfo.txt", "routes.json", "runs-since-revert.json"} {

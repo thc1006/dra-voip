@@ -273,7 +273,7 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	sets, err := g0b.MachineSets(d.Lab, d.Topology, a.call, a.item.ExtraClock()...)
+	sets, err := g0b.MachineSets(d.Lab, d.Topology, a.call, a.item)
 	if err != nil {
 		warn(err)
 		return 1
