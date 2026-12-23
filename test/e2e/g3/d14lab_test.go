@@ -74,9 +74,9 @@ esac
 shift $(($# - 1))
 echo "ssh $1" >>` + calls + `
 case "$1" in
+${FAKE_SSH_FAIL:-""}) exit 1 ;;
 *"tee /var/lib/dra-voip/faults.json"*) cat >` + filepath.Join(fake, "faults.json") + `; exit ;;
-*"sudo rm -f /var/lib/dra-voip/faults.json") [ -z "${FAKE_DISARM_FAIL:-}" ] || exit 1 ;;
-*fault-hits.log*) echo "$(jq -r '.[0].point' ` + filepath.Join(fake, "faults.json") + `) pause" ;;
+*"cat /var/lib/dra-voip/fault-hits.log"*) echo "$(jq -r '.[0].point' ` + filepath.Join(fake, "faults.json") + `) pause" ;;
 esac
 cat >/dev/null
 `, filepath.Join(state, "bin", "current", "labctl"): `#!/bin/sh
@@ -202,14 +202,14 @@ func TestD14LabDeletesSnapshot(t *testing.T) {
 // Prepare and removes the file, and a failed removal does not keep the
 // snapshot.
 func TestD14LabDisarms(t *testing.T) {
-	disarm := "ssh sudo touch /var/lib/dra-voip/d14-release; sudo rm -f /var/lib/dra-voip/faults.json"
+	disarm := "ssh sudo touch /var/lib/dra-voip/d14-release; sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/fault-hits.log\n"
 	for _, tc := range []struct {
 		fail []string
 		want []string
 	}{
 		{fail: []string{"FAKE_CREATE_FAIL=1"}, want: []string{"ssh sudo tee /var/lib/dra-voip/faults.json", "create -f", disarm}},
 		{fail: []string{"FAKE_SNAPSHOT_FAIL=1"}, want: []string{"ssh sudo tee /var/lib/dra-voip/faults.json", "-lock-fd 3 -memory", disarm}},
-		{fail: []string{"FAKE_REVERT_FAIL=1", "FAKE_DISARM_FAIL=1"}, want: []string{"labctl worker-revert", disarm, "labctl worker-snapshot-delete"}},
+		{fail: []string{"FAKE_REVERT_FAIL=1", "FAKE_SSH_FAIL=sudo touch *;*"}, want: []string{"labctl worker-revert", disarm, "labctl worker-snapshot-delete"}},
 	} {
 		_, calls, err := runD14Lab(t, append(tc.fail, "D14_VARIANT=memory-after-witness")...)
 		if err == nil || !labfake.InOrder(calls, tc.want) {
@@ -218,14 +218,27 @@ func TestD14LabDisarms(t *testing.T) {
 	}
 }
 
-// A memory run removes what it left on worker-a, so that a later run's
-// Prepare pauses again, and does not touch the release file after that.
+// A memory run arms worker-a with no release file or hit left from
+// before, and removes what it left once it has copied what the judge
+// reads, without touching the release file after that.
 func TestD14LabCleansWorker(t *testing.T) {
 	_, calls, err := runD14Lab(t, "D14_VARIANT=memory-after-cas")
 	rm := "ssh sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/d14-release /var/lib/dra-voip/fault-hits.log\n"
-	_, after, ok := strings.Cut(calls, rm)
-	if err != nil || !ok || strings.Contains(after, "d14-release") {
-		t.Errorf("d14lab.sh memory-after-cas: error %v, calls\n%s\nwant %q and no release file after it", err, calls, rm)
+	want := []string{"ssh sudo rm -f /var/lib/dra-voip/d14-release /var/lib/dra-voip/fault-hits.log\n", "ssh sudo tee /var/lib/dra-voip/faults.json",
+		"labctl worker-revert", "ssh sudo cat /var/lib/dra-voip/fault-hits.log", "ssh sudo crictl ps", "ssh sudo journalctl", rm}
+	_, after, _ := strings.Cut(calls, rm)
+	if err != nil || !labfake.InOrder(calls, want) || strings.Contains(after, "d14-release") {
+		t.Errorf("d14lab.sh memory-after-cas: error %v, calls\n%s\nwant %q in order and no release file after the last", err, calls, want)
+	}
+}
+
+// A run that cannot clean worker-a fails, before it arms and at its end.
+func TestD14LabCleanFails(t *testing.T) {
+	for _, fail := range []string{"sudo rm -f /var/lib/dra-voip/d14-release *", "sudo rm -f /var/lib/dra-voip/faults.json *"} {
+		_, calls, err := runD14Lab(t, "D14_VARIANT=memory-after-cas", "FAKE_SSH_FAIL="+fail)
+		if err == nil {
+			t.Errorf("d14lab.sh with %q failing: no error, calls\n%s", fail, calls)
+		}
 	}
 }
 

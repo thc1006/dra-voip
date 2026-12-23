@@ -78,7 +78,7 @@ armed=
 finish() {
   if ((${#watcher[@]})); then kill "${watcher[@]}" 2>/dev/null || true; fi
   # Without the release file a paused Prepare never goes on.
-  if [[ -n $armed ]]; then on "$a" "sudo touch $release; sudo rm -f /var/lib/dra-voip/faults.json" || true; fi
+  if [[ -n $armed ]]; then on "$a" "sudo touch $release; sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/fault-hits.log" || true; fi
   if [[ -n $snapshot ]]; then worker worker-snapshot-delete >"$out/snapshot-delete.json" || true; fi
 }
 trap finish EXIT
@@ -86,6 +86,8 @@ trap finish EXIT
 echo "$variant" >"$out/variant"
 log "the snapshot"
 if [[ $variant != disk ]]; then
+  # An earlier run's hit or release file would end the pause and the wait for it.
+  on "$a" "sudo rm -f $release /var/lib/dra-voip/fault-hits.log"
   jq -n --arg p "$point" --arg f "$release" '[{point: $p, action: "pause", count: 1, file: $f}]' >"$out/faults.json"
   armed=1
   on "$a" 'sudo tee /var/lib/dra-voip/faults.json >/dev/null' <"$out/faults.json"
