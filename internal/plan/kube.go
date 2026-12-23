@@ -155,9 +155,11 @@ func (c *kubeClient) Claims(ctx context.Context, node string, blocks []string) (
 	if err != nil {
 		return nil, nil, err
 	}
+	var relays []string
 	for _, e := range res.Items {
 		if e.Spec.Node == node && slices.Contains(blocks, e.Spec.Block) {
 			uids = append(uids, e.Spec.ClaimUID)
+			relays = append(relays, e.Spec.PodUID)
 		}
 	}
 	cs, err := c.kc.ResourceV1().ResourceClaims("").List(ctx, metav1.ListOptions{})
@@ -178,8 +180,19 @@ func (c *kubeClient) Claims(ctx context.Context, node string, blocks []string) (
 			}
 		}
 	}
+	// A Failed or Succeeded Pod holds no reservation.
+	ps, err := c.kc.CoreV1().Pods("").List(ctx, metav1.ListOptions{FieldSelector: fields.OneTermEqualSelector("spec.nodeName", node).String()})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, p := range ps.Items {
+		if slices.Contains(relays, string(p.UID)) {
+			pods = append(pods, p.Namespace+"/"+p.Name)
+		}
+	}
 	slices.Sort(uids)
-	return slices.Compact(uids), pods, nil
+	slices.Sort(pods)
+	return slices.Compact(uids), slices.Compact(pods), nil
 }
 
 func owners(in []Owner) []v1alpha1.Owner {
