@@ -84,6 +84,36 @@ kubectl logs -n dra-voip-system $(kubectl get pods -n dra-voip-system -l app.kub
   --field-selector spec.nodeName=<node> -o name) | grep '^dravoip-event ' | grep '"kind":"block-state"'
 ```
 
+## Prepare retries with a stale witness
+
+dra-voip-node refuses a witness whose read time is too far from the `Date` of the API
+server's answer to the read that follows it, and the kubelet retries Prepare. The read
+time comes from the clock of the witness writer: voip-controller with `witness.source`
+none, the Kamailio executor on Kamailio's node with kamailio. When that clock is ahead of
+the API server's, even by part of a second, or more than about a second behind it,
+witnesses that arrive in time can be refused, and the kubelet's Events name both times:
+
+```
+kubectl get events -A --field-selector reason=FailedPrepareDynamicResources -o json |
+  jq -r '.items[] | select(.message | test("witness read at")) | .message'
+```
+
+The writer exports its clock's offset from the API server's, in whole seconds, as
+`dra_voip_controller_clock_offset_seconds` or `dra_voip_executor_clock_offset_seconds`
+([metrics.md](metrics.md); the chart values `controller.metricsPort` and
+`kamailio.metricsPort` turn the listeners on). A value of 1 already points at the
+clocks, as does -2 or less. The writer's log then has a warning at most once a minute,
+also without a listener:
+
+```
+kubectl logs -n dra-voip-system deploy/voip-controller | grep 'differs from the API server'
+kubectl logs -n kamailio deploy/kamailio -c executor | grep 'differs from the API server'
+```
+
+`kamailio` is the chart's default `kamailio.namespace`. Keep the writer's node
+synchronized with the API server's node, from the same time source, and check that
+node's time service.
+
 ## The disk of the relay journals
 
 A relay's gate writes each request that can change RTPengine's state to its journal and
