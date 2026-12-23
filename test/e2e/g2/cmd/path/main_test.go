@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -285,11 +286,33 @@ func TestWriteM02(t *testing.T) {
 
 // recordRun is a path run with its formal run in call, the Kamailio Pod
 // at the call and the other files the G2 record reads, with log as
-// Kamailio's log.
+// Kamailio's log. Its journal ends with the drain's seal.
 func recordRun(t *testing.T, digest, log string) (dir, call string) {
 	dir = t.TempDir()
 	call = filepath.Join(dir, "call")
 	if err := os.CopyFS(dir, os.DirFS("testdata/stopped")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "ng.journal")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	j, err := journal.Create(path, 1<<16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Reserve(2); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []journal.Record{{Kind: journal.Request, ID: "k1", CallID: "c1"}, {Kind: journal.Reply, ID: "k1", CallID: "c1", Result: "ok"}} {
+		if err := j.Append(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := j.Seal("e1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile("../../../../media/runjson/testdata/lab-formal.json")
