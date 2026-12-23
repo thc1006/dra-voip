@@ -59,13 +59,13 @@ capture_kill() {
 x_start() {
   local call=()
   [[ $case_id != M10 ]] || call=(-call new)
-  "$STAGE/bin/path" lab-call -ssh "$build/ssh" "${call[@]}" -duration 10s -out "$out/x-$1"
+  "$STAGE/bin/path" lab-call -ssh "$build/ssh" "${call[@]}" -duration 10s -out "$out/x-$1" >"$out/x-$1.log" 2>&1 &
+  placing=("$!")
 }
 
 a_start() {
   "$STAGE/bin/path" lab-call -ssh "$build/ssh" -call active -out "$out/call-a" >"$out/call-a.log" 2>&1 &
   placing_a=$!
-  at_exit a_stop
   await 60 "$r_pod's media of call A" grep -q 'Confirmed peer address' "$out/relay-R.log"
 }
 

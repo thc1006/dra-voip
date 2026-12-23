@@ -54,7 +54,7 @@ func labRun(t *testing.T, out, script string, env ...string) (string, string, er
 		filepath.Join(stage, "relay-faults/sbom.txt"):    "sbom",
 		filepath.Join(stage, "commit"):                   "c0ffee\n",
 		filepath.Join(stage, "gatefault-hold.sh"):        "the stage's helper",
-		filepath.Join(stage, "bin/path"):                 "#!/bin/sh\necho \"$@\" >\"$OUT_ARGS\"\n",
+		filepath.Join(stage, "bin/path"):                 "#!/bin/sh\necho \"$@\" >\"$OUT_ARGS\"\n[ -z \"$PATH_SLEEP\" ] || exec sleep \"$PATH_SLEEP\"\n",
 		filepath.Join(state, "current"):                  "b1\n",
 		filepath.Join(state, "builds/b1/ssh/id_ed25519"): "",
 	}
@@ -107,7 +107,7 @@ func TestLabXStart(t *testing.T) {
 		{[]string{"GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=planned"}, "-call new -duration 10s "},
 	} {
 		out := t.TempDir()
-		if b, _, err := labRun(t, out, "x_start 3", tc.env...); err != nil {
+		if b, _, err := labRun(t, out, "x_start 3\nwait \"${placing[0]}\"", tc.env...); err != nil {
 			t.Fatalf("%v: x_start = %v:\n%s", tc.env, err, b)
 		}
 		b, err := os.ReadFile(filepath.Join(out, "args"))
@@ -203,6 +203,41 @@ fail "an early way out"`
 	}
 	if _, err := os.Stat(filepath.Join(out, "gatefault-c.txt.pid")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the PID file on R's VM: %v, want it removed", err)
+	}
+}
+
+// A lab run that fails while call X is placed stops path lab-call, which
+// would hold the runner's lab lock on fd 3 until the call ends.
+func TestLabCallStoppedOnExit(t *testing.T) {
+	out := t.TempDir()
+	script := `trap drv_exit EXIT
+exec 3>"$out/lab.lock"
+flock 3
+x_start 1
+echo "${placing[0]}" >"$out/path.pid"
+fail "an early way out"`
+	if b, _, err := labRun(t, out, script, "PATH_SLEEP=40"); err == nil || !strings.Contains(b, "an early way out") {
+		t.Fatalf("driver = %v, want the fail:\n%s", err, b)
+	}
+	f, err := os.Open(filepath.Join(out, "lab.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Errorf("the lab lock: %v, want it free", err)
+	}
+	_ = f.Close()
+	b, err := os.ReadFile(filepath.Join(out, "path.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if syscall.Kill(pid, 0) == nil {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Errorf("path lab-call %d still runs after the driver exited", pid)
 	}
 }
 

@@ -59,7 +59,7 @@ set -o errexit -o nounset -o pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/workerdrv.sh"
 case_id=${GATEFAULT_CASE:-} arm=${GATEFAULT_ARM:-1} r_pod=relay-3
 # X's call: path's -uas and -call, and the last bytes of its UAs' addresses.
-x_call=(-uas 2 -call path) x_hosts=(221 222) a_call='' placing_a=''
+x_call=(-uas 2 -call path) x_hosts=(221 222) a_call='' placing_a='' placing=()
 if [[ $case_id == M10 ]]; then
   [[ ${GATEFAULT_VARIANT:-} == @(sigterm|planned) ]] || {
     echo "gatefault.sh: M10 needs GATEFAULT_VARIANT sigterm or planned" >&2
@@ -262,7 +262,6 @@ m10_a() {
 a_start() {
   path call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -uas 4 -call active -out "$out/call-a" >"$out/call-a.log" 2>&1 &
   placing_a=$!
-  at_exit a_stop
   await 60 "$r_pod's media of call A" carried "$ns" "$r_pod"
 }
 
@@ -274,13 +273,20 @@ r2_add() {
   await 120 "candidate set of relay-2 in Kamailio" candidate "$(claim "$ns2" relay-2 | jq -r .metadata.uid)"
 }
 
-# a_stop stops call A's path call unless the run waited for it: path
-# runs go run in a subshell, so the call is a grandchild of placing_a.
-a_stop() {
-  [[ -n $placing_a ]] || return 0
-  kill_tree "$placing_a"
-  wait "$placing_a" 2>/dev/null || true
+# calls_stop stops the calls A and X that the run did not wait for: on
+# kind, path runs go run in a subshell, so a call is a grandchild of its
+# PID. On the lab, path lab-call holds the runner's lab lock until it ends.
+# Bash reaps a call that ended, so its PID may be another process's now.
+calls_stop() {
+  local p
+  for p in ${placing_a:+"$placing_a"} "${placing[@]}"; do
+    [[ $(ps -o ppid= -p "$p") -eq $$ ]] || continue
+    kill_tree "$p"
+    wait "$p" 2>/dev/null || true
+  done
+  placing_a='' placing=()
 }
+at_exit calls_stop
 
 # kill_tree PID kills PID's descendants, deepest first, and then PID.
 kill_tree() {
@@ -366,10 +372,12 @@ held_r() {
   await 120 "R's hold before RTPengine" r_sh 'grep -qx "relay/before-child pause" $d/fault-hits.log'
 }
 
-# x_start I places try I of call X, writing OUT_DIR/x-I.
+# x_start I places try I of call X in the background as placing,
+# writing OUT_DIR/x-I and x-I.log.
 x_start() {
   fresh_neighbors "x-$1" "${x_hosts[@]}"
-  path call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" "${x_call[@]}" -duration 10s -out "$out/x-$1"
+  path call -network "$name" -subnet "$subnet" -kamailio "$cp_ip" "${x_call[@]}" -duration 10s -out "$out/x-$1" >"$out/x-$1.log" 2>&1 &
+  placing=("$!")
 }
 
 # run_case runs the case on R, from its files to the verdict.
@@ -436,8 +444,7 @@ run_case() {
     step "call X until it lands on R"
     x=
     for i in {1..8}; do
-      x_start "$i" >"$out/x-$i.log" 2>&1 &
-      placing=("$!")
+      x_start "$i"
       until landed || ! kill -0 "${placing[0]}" 2>/dev/null; do sleep 0.2; done
       landed && break
       wait "${placing[0]}" || true
