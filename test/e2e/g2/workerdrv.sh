@@ -215,11 +215,18 @@ holder='($m, $p) = @ARGV;
 socket(S, PF_INET, SOCK_STREAM, 0) or die "socket: $!";
 setsockopt(S, SOL_SOCKET, SO_REUSEADDR, 1) or die "setsockopt: $!";
 bind(S, pack_sockaddr_in($p, inet_aton("127.0.0.1"))) or die "bind: $!";
-$m eq "bound" or listen(S, 16) or die "listen: $!";
+if ($m eq "connected") {
+  socket(L, PF_INET, SOCK_STREAM, 0) or die "socket: $!";
+  bind(L, pack_sockaddr_in(0, inet_aton("127.0.0.1"))) or die "bind: $!";
+  listen(L, 1) or die "listen: $!";
+  connect(S, getsockname(L)) or die "connect: $!";
+  accept(C, L) or die "accept: $!";
+}
+$m =~ /^(bound|connected)$/ or listen(S, 16) or die "listen: $!";
 $| = 1;
 $SIG{TERM} = sub { exit 0 };
 print "$m $$\n";
-if ($m eq "bound") { sleep while 1 }
+if ($m eq "bound" || $m eq "connected") { sleep while 1 }
 while (my $a = accept(C, S)) {
   my ($pp, $pa) = unpack_sockaddr_in($a);
   my ($n, $r, $b) = (0, "", "");
@@ -235,8 +242,9 @@ while (my $a = accept(C, S)) {
 }'
 
 # hold NODE MODE PORT FILE [USER] holds 127.0.0.1:PORT on NODE as USER
-# or root, with a socket that listens if MODE is listen or echo and is
-# only bound if it is bound, until the exit stops it. FILE gets the line "# pid PID TICKS" of the
+# or root, with a socket that listens if MODE is listen or echo, is only
+# bound if it is bound, and is connected to a listener of its own on
+# another port if it is connected, until the exit stops it. FILE gets the line "# pid PID TICKS" of the
 # holder, then "MODE PID" once the socket is ready, and for each
 # connection accepted "accept TIME PEER BYTES": the node's time in
 # seconds and the bytes read from it within a second of quiet.
