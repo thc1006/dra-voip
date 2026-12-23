@@ -101,11 +101,32 @@ pending() {
     .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))' >/dev/null
 }
 
-# Row 0: the watches, the node's log and the slices the precondition reads.
+# Row 0: the watches, the node's log, the lab's captures, the slices the
+# precondition reads and the EndpointOwnerships that name each gate.
 row_0() {
   x04_watch
   node_stream
+  lab_capture
   kc get resourceslices -o json >"$out/slices.json"
+  kc get endpointownerships -o json >"$out/endpointownerships.json"
+}
+
+# lab_capture starts labcap, which captures the lab's bridge and each
+# VM's tap in OUT_DIR/capture until the exit stops it, and returns once
+# every capture listens.
+lab_capture() {
+  "$STAGE/bin/labcap" -state "$state" -out "$out" 2>"$out/labcap.stderr" &
+  at_exit "labcap_stop $!"
+  try_await "$cap" test -e "$out/capture/ready" || fail "labcap did not listen within $cap s"
+}
+
+# labcap_stop PID stops labcap, which then writes the captures' records,
+# and keeps its exit status in labcap.exit.
+labcap_stop() {
+  local rc=0
+  kill "$1"
+  wait "$1" || rc=$?
+  echo "$rc" >"$out/labcap.exit"
 }
 
 # Row 1: relay A in voip-ns1, which takes block 1.

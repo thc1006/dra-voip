@@ -81,6 +81,10 @@ func driver(t *testing.T, script string, env ...string) (calls, out string, ok b
 		if stage, ok := strings.CutPrefix(e, "STAGE="); ok {
 			labfake.WriteFiles(t, map[string]string{filepath.Join(stage, "bin", "x04"): "#!/bin/sh\necho \"x04 $*\" >>" + calls + `
 case $1 in steps) [ "$2" = main ] || exit 2; printf '%s\n' $FAKE_STEPS ;; guard) cat >/dev/null; exit ${FAKE_GUARD:-0} ;; esac
+`, filepath.Join(stage, "bin", "labcap"): "#!/bin/bash\necho \"labcap $*\" >>" + calls + `
+trap 'echo "labcap stopped" >>` + calls + `; kill $!; exit 1' TERM
+[ -n "${FAKE_NO_READY:-}" ] || { mkdir -p "$4/capture" && : >"$4/capture/ready"; }
+sleep 60 & wait
 `})
 		}
 	}
@@ -144,13 +148,26 @@ func TestX04Watch(t *testing.T) {
 func TestX04Lab(t *testing.T) {
 	calls, out, ok := driver(t, `X04_VARIANT=main test/e2e/g2/x04lab.sh "$out"`)
 	log, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
-	want := []string{"x04 steps main", "get resourceslices -o json"}
+	want := []string{"x04 steps main", "labcap -state ", "get resourceslices -o json", "get endpointownerships -o json", "labcap stopped"}
 	if _, err := os.Stat(filepath.Join(out, "node-worker-a-node-a.log")); !ok || err != nil || !labfake.InOrder(calls, want) ||
 		!labfake.InOrder(string(log), []string{"row 0", "done"}) {
 		t.Errorf("x04lab.sh main: ok %t, node log %v, calls\n%s\nsteps\n%s\nwant calls %q, steps row 0 and done", ok, err, calls, log, want)
 	}
 	if calls, _, ok := driver(t, `X04_VARIANT=hold test/e2e/g2/x04lab.sh "$out"`); ok || strings.Contains(calls, "resourceslices") {
 		t.Errorf("x04lab.sh hold succeeded or ran a step, calls\n%s", calls)
+	}
+}
+
+func TestX04Capture(t *testing.T) {
+	calls, out, ok := driver(t, `lab_capture; echo listening >>"$calls"`)
+	exit, _ := os.ReadFile(filepath.Join(out, "labcap.exit"))
+	want := []string{"labcap -state /", " -out " + out + "\n", "listening", "labcap stopped"}
+	if !ok || !labfake.InOrder(calls, want) || string(exit) != "1\n" {
+		t.Errorf("lab_capture: ok %t, labcap.exit %q, calls\n%s\nwant in order %q and exit 1", ok, exit, calls, want)
+	}
+	calls, _, ok = driver(t, `lab_capture; echo listening >>"$calls"`, "FAKE_NO_READY=1", "X04_CAP=0")
+	if ok || strings.Contains(calls, "listening") || !strings.Contains(calls, "labcap stopped") {
+		t.Errorf("lab_capture with no capture ready: ok %t, calls\n%s\nwant a failure and labcap stopped", ok, calls)
 	}
 }
 
