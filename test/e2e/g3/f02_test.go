@@ -281,6 +281,7 @@ func TestF02DriverLayer(t *testing.T) {
 				Spec: corev1.PodSpec{NodeName: "worker-a"}}
 			gone := got(d, p)
 			gone.Type = "DELETED"
+			gone.Object.Status.Conditions = []corev1.PodCondition{{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue, Reason: "DeletionByTaintManager"}}
 			c.NodePods = []Seen[corev1.Pod]{got(-time.Hour, p), gone}
 		}
 	}
@@ -369,6 +370,10 @@ func TestF02DriverLayer(t *testing.T) {
 		{name: "evicted in a cut that counted nothing, out-of-service", change: func(c *Cut) {
 			evicted(12 * time.Minute)(c)
 			c.Injections = append(drop("cut-worker-a", 0), drop("cut-worker-a-in", 3)...)
+		}, want: "void"},
+		{name: "dra-voip-node deleted by Pod GC, out-of-service", change: func(c *Cut) {
+			evicted(12 * time.Minute)(c)
+			c.NodePods[1].Object.Status.Conditions[0].Reason = "DeletionByPodGC"
 		}, want: "void"},
 		{name: "another Pod deleted on worker-a, out-of-service", change: func(c *Cut) {
 			evicted(12 * time.Minute)(c)
