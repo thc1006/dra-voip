@@ -50,10 +50,10 @@ func TestJudgeX04(t *testing.T) {
 				t.Fatal(err)
 			}
 			obs, err := JudgeX04(dir, "main")
-			if err != nil || len(obs) != 6 || obs[0].Kind != "x04-precondition" || string(obs[0].Result) != tc.pre ||
+			if err != nil || len(obs) != 7 || obs[0].Kind != "x04-precondition" || string(obs[0].Result) != tc.pre ||
 				obs[1].Kind != "x04-order" || string(obs[1].Result) != tc.order || obs[2].Kind != "x04-records" || obs[2].Result != "holds" ||
-				obs[3].Kind != "x04-route" || obs[4].Kind != "x04-a-restart-identity" || obs[5].Kind != "x04-b-control" {
-				t.Errorf("JudgeX04() = %+v, %v; want x04-precondition %s, x04-order %s, x04-records holds, x04-route, x04-a-restart-identity, x04-b-control",
+				obs[3].Kind != "x04-route" || obs[4].Kind != "x04-a-planned-end" || obs[5].Kind != "x04-a-restart-identity" || obs[6].Kind != "x04-b-control" {
+				t.Errorf("JudgeX04() = %+v, %v; want x04-precondition %s, x04-order %s, x04-records holds, x04-route, x04-a-planned-end, x04-a-restart-identity, x04-b-control",
 					obs, err, tc.pre, tc.order)
 			}
 		})
@@ -65,26 +65,26 @@ func TestJudgeX04(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 6 || obs[1].Result != "fail" || obs[3].Result != "void" {
+	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 7 || obs[1].Result != "fail" || obs[3].Result != "void" {
 		t.Errorf("JudgeX04() with C's journal torn = %+v, %v; want x04-order fail, x04-route void", obs, err)
 	}
 	// So does a guard timeout with no heartbeat to judge it by.
 	dir = writeRun(t, record(cleaning, early, available, authorized), own("call-c"))
 	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "steps.txt"): stepsLog(rows(0, 20)...), filepath.Join(dir, "guard-c.txt"): "timeout\n",
 		filepath.Join(dir, "ua", "c-caller", "steps.jsonl"): `{"id": "invite", "callID": "call-c"}` + "\n"})
-	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 6 || obs[1].Result != "fail" || obs[3].Result != "void" {
+	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 7 || obs[1].Result != "fail" || obs[3].Result != "void" {
 		t.Errorf("JudgeX04() with a guard timeout and no heartbeat = %+v, %v; want x04-order fail, x04-route void", obs, err)
 	}
 	dir = writeRun(t, record(cleaning, available, prepared, authorized), nil)
 	if err := os.WriteFile(filepath.Join(dir, "steps.txt"), []byte(stepsLog(rows(0, 19)...)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 6 || obs[2].Result != "void" {
+	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 7 || obs[2].Result != "void" {
 		t.Errorf("JudgeX04() without row 20 = %+v, %v; want x04-records void", obs, err)
 	}
 	// The replay variant does not restart the node.
-	if obs, err := JudgeX04(dir, "replay"); err != nil || len(obs) != 4 {
-		t.Errorf("JudgeX04() of the replay variant = %+v, %v; want 4 observations", obs, err)
+	if obs, err := JudgeX04(dir, "replay"); err != nil || len(obs) != 5 {
+		t.Errorf("JudgeX04() of the replay variant = %+v, %v; want 5 observations", obs, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "handover.json"), []byte(`{"block": "b-1", "call": "call-c"}`), 0o644); err != nil {
 		t.Fatal(err)

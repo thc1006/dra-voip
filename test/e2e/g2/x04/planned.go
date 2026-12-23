@@ -1,0 +1,158 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package x04
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+)
+
+// stateDB is worker-a's state.db as hack/lab/g3.sh record copies it, with
+// the node stopped, after the driver.
+const stateDB = "record/g2/state-worker-a.db"
+
+// PlannedEnd judges x04-a-planned-end: relay A's epoch, which
+// handover.json names, ended PlannedEnd in worker-a's stateDB, and A's
+// block was never Quarantined, in worker-a's record or as a
+// BlockQuarantine. In stale-sender the block goes from Cleaning to
+// Quarantined for CleaningEvidenceConflict instead. A state.db that
+// does not match its .sha256 or lacks the epoch of A's claim, a
+// BlockQuarantine watch that did not run to the end, or a stale-sender
+// run without that BlockQuarantine voids it; a fail the watch shows
+// stands.
+func PlannedEnd(dir, variant string) (g1.Observation, error) {
+	var h struct{ Block, Old, OldEpoch string }
+	if err := g2.ReadJSON(dir, "handover.json", &h); err != nil {
+		return g1.Observation{}, err
+	}
+	if h.Block == "" || h.Old == "" || h.OldEpoch == "" {
+		return g1.Observation{}, fmt.Errorf("handover.json names no block, or no claim or epoch of A")
+	}
+	record, err := workerRecord(dir)
+	if err != nil {
+		return g1.Observation{}, err
+	}
+	var fails, voids []string
+	ep, err := stateEpoch(filepath.Join(dir, stateDB), h.OldEpoch)
+	switch {
+	case err != nil:
+		voids = append(voids, fmt.Sprintf("A's epoch's end is not judged: %v", g0a.MaskText(dir, err.Error())))
+	case ep.ClaimUID != h.Old:
+		voids = append(voids, fmt.Sprintf("epoch %s is of claim %s, not of A's %s", h.OldEpoch, ep.ClaimUID, h.Old))
+	case ep.End != "PlannedEnd":
+		fails = append(fails, fmt.Sprintf("A's epoch %s ended %q, not PlannedEnd", h.OldEpoch, ep.End))
+	}
+	stale := variant == "stale-sender"
+	for _, e := range record {
+		var d struct{ Block, From, To string }
+		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.Block != h.Block || d.To != "Quarantined" {
+			continue
+		}
+		if !stale || d.From != "Cleaning" {
+			fails = append(fails, fmt.Sprintf("%s went from %q to Quarantined in event %d of process %s", h.Block, d.From, e.Seq, e.Process))
+		}
+	}
+	bqs, err := g1.Watched[v1alpha1.BlockQuarantine](filepath.Join(dir, "watch-blockquarantines.json"))
+	if err == nil {
+		_, err = os.Stat(filepath.Join(dir, "watch-blockquarantines.whole"))
+	}
+	// A watch cut short voids, but a quarantine it shows still fails.
+	if err != nil {
+		voids = append(voids, fmt.Sprintf("the BlockQuarantine watch is not whole: %v", g0a.MaskText(dir, err.Error())))
+	}
+	seen := map[string]bool{}
+	for _, q := range bqs {
+		if q.Spec.Block != h.Block || seen[q.Name] {
+			continue
+		}
+		seen[q.Name] = true
+		if !stale || q.Spec.Reason != "CleaningEvidenceConflict" || q.Spec.BlockState != "Cleaning" {
+			fails = append(fails, fmt.Sprintf("BlockQuarantine %s holds %s in %s for %s", q.Name, h.Block, q.Spec.BlockState, q.Spec.Reason))
+		}
+	}
+	if stale && len(seen) == 0 {
+		voids = append(voids, fmt.Sprintf("no BlockQuarantine of %s", h.Block))
+	}
+	return g1.NewObservation("x04-a-planned-end", fails, voids), nil
+}
+
+// stateEpoch returns epoch, in hex, from the state.db at path, which
+// must match the SHA-256 that its VM read after the copy, in
+// path.sha256. A fault on a page bbolt maps, as in a file cut short, is
+// an error.
+func stateEpoch(path, epoch string) (_ state.Epoch, err error) {
+	id, err := ids.ParseEpochID(epoch)
+	if err != nil {
+		return state.Epoch{}, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return state.Epoch{}, err
+	}
+	sum, err := os.ReadFile(path + ".sha256")
+	if err != nil {
+		return state.Epoch{}, err
+	}
+	if strings.TrimSpace(string(sum)) != fmt.Sprintf("%x", sha256.Sum256(b)) {
+		return state.Epoch{}, fmt.Errorf("%s differs from its .sha256", filepath.Base(path))
+	}
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("%s: %v", filepath.Base(path), p)
+		}
+	}()
+	db, err := bolt.Open(path, 0, &bolt.Options{ReadOnly: true, Timeout: time.Second})
+	if err != nil {
+		return state.Epoch{}, err
+	}
+	defer func() { _ = db.Close() }()
+	var records []string
+	err = db.View(func(tx *bolt.Tx) error {
+		if rec := tx.Bucket([]byte("rec")); rec != nil {
+			return rec.ForEach(func(r, _ []byte) error { records = append(records, string(r)); return nil })
+		}
+		return nil
+	})
+	if err != nil {
+		return state.Epoch{}, err
+	}
+	for _, r := range records {
+		var e state.Epoch
+		var ok bool
+		err := state.View(db, func(tx *state.LocalTx) (err error) { e, ok, err = tx.Epoch(r, id); return err })
+		if err != nil || ok {
+			return e, err
+		}
+	}
+	return state.Epoch{}, fmt.Errorf("no epoch %s in %s", epoch, filepath.Base(path))
+}
