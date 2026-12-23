@@ -219,6 +219,15 @@ func TestNG13Lost(t *testing.T) {
 	if obs, _ := NG13(r); kinds(obs) != "ng13-sip holds, ng13-ng holds, ng13-media holds, ng13-block holds" {
 		t.Fatalf("NG13 with its re-INVITEs: got %s, want every observation to hold", kinds(obs))
 	}
+	// A Session-Expires on re-INVITE 2 and a query while Kamailio held it.
+	timed := slices.Clone(r.Bridge)
+	i := slices.IndexFunc(timed, func(u capture.UDP) bool { return u.At.Equal(r.A.SIP[5].At) })
+	m, _ := sipua.Parse(timed[i].Payload)
+	m.Hdrs = append(m.Hdrs, [2]string{"session-expires", "1800"})
+	timed[i].Payload = m.Bytes()
+	query := ngDatagram(1, kamNG, relayNG, "command", "query", "call-id", c.ID)
+	query.At = timed[i].At.Add(time.Millisecond)
+	timed = append(timed, query)
 	for _, tc := range []struct {
 		name string
 		edit func(st *capture.Stats)
@@ -233,6 +242,12 @@ func TestNG13Lost(t *testing.T) {
 		if kinds(obs[:2]) != "ng13-sip void, ng13-ng void" || len(obs[0].Reasons) != 1 || len(obs[1].Reasons) != 1 ||
 			!strings.HasSuffix(string(obs[0].Reasons[0]), tc.want) || !strings.HasSuffix(string(obs[1].Reasons[0]), tc.want) {
 			t.Errorf("%s: got %s, ng13-sip %q, ng13-ng %q; want both void for %q", tc.name, kinds(obs), obs[0].Reasons, obs[1].Reasons, tc.want)
+		}
+		failed := lossy
+		failed.Bridge = timed
+		if obs, _ := NG13(failed); kinds(obs[:2]) != "ng13-sip fail, ng13-ng fail" ||
+			!strings.HasSuffix(string(obs[0].Reasons[0]), "has session-expires: 1800") || !strings.Contains(string(obs[1].Reasons[0]), "a query at") {
+			t.Errorf("%s with a session timer and a query: got %s, ng13-sip %q, ng13-ng %q; want both fail", tc.name, kinds(obs), obs[0].Reasons, obs[1].Reasons)
 		}
 		lossy.Epochs = nil
 		v := g1.VariantRun{}
