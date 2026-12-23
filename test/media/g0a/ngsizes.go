@@ -115,12 +115,8 @@ var (
 )
 
 // tcpdumpFrames checks how the tcpdump of a capture directory ended and
-// returns the frames it captured. It needs exit status 0, one listening
-// line, a kernel drop count of 0, no interface drops, and every packet the
-// filter received captured. From libpcap 1.11.1 on, the interface count of
-// a promiscuous capture, as this one is, includes the interface's
-// rx_dropped, which also counts packets dropped for other reasons, so a
-// capture that lost nothing can fail there.
+// returns the frames it captured. It needs exit status 0 and statistics
+// that TcpdumpStats accepts.
 func tcpdumpFrames(dir string) (int, error) {
 	code, err := os.ReadFile(filepath.Join(dir, "tcpdump.exit"))
 	if err != nil {
@@ -133,9 +129,20 @@ func tcpdumpFrames(dir string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return TcpdumpStats(string(stderr))
+}
+
+// TcpdumpStats returns the frames tcpdump captured, by what it printed on
+// stderr. It needs one listening line, a kernel drop count of 0, no
+// interface drops, and every packet the filter received captured. From
+// libpcap 1.11.1 on, the interface count of a promiscuous capture
+// includes the interface's rx_dropped, which also counts packets dropped
+// for other reasons, so a capture that lost nothing can fail there.
+func TcpdumpStats(stderr string) (int, error) {
+	var err error
 	listening := false
 	counts := map[string]int{}
-	for l := range strings.Lines(string(stderr)) {
+	for l := range strings.Lines(stderr) {
 		l = strings.TrimRight(l, "\r\n")
 		if tcpdumpListening.MatchString(l) {
 			if listening {

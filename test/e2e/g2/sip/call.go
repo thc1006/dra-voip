@@ -47,10 +47,11 @@ type UA struct {
 type Run struct {
 	Topology topology.Topology
 	A, B     UA
-	// Bridge is what the bridge capture saw, and BridgeStats what reading
-	// it counted.
-	Bridge      []capture.UDP
-	BridgeStats capture.Stats
+	// Bridge is what the bridge capture saw, BridgeStats what reading it
+	// counted, and BridgeStderr what its tcpdump printed on stderr.
+	Bridge       []capture.UDP
+	BridgeStats  capture.Stats
+	BridgeStderr string
 	// Journals are the relays' journals by relay name. Epochs and
 	// Quarantines are the RelayEpochs and BlockQuarantines at the end.
 	Journals    map[string][]journal.Record
@@ -116,12 +117,15 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 			voids = append(voids, j.Reasons...)
 		}
 	}
-	var cut string
+	var lost string
+	_, err := g0a.TcpdumpStats(r.BridgeStderr)
 	switch st := r.BridgeStats; {
 	case st.IncompleteTail:
-		cut = "the bridge capture ends inside a record"
+		lost = "the bridge capture ends inside a record"
 	case st.Truncated > 0:
-		cut = fmt.Sprintf("the bridge capture has %d frames cut short", st.Truncated)
+		lost = fmt.Sprintf("the bridge capture has %d frames cut short", st.Truncated)
+	case err != nil:
+		lost = "the bridge capture: " + err.Error()
 	}
 	outside := func(at time.Time) bool { return at.Before(from) || at.After(to) }
 	// The oracle's transit bounds were measured at one bridge capture too.
@@ -143,8 +147,8 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 		case len(tr.Times) > 0 && tr.Max > bound:
 			fails = append(fails, fmt.Sprintf("%s: the relay took up to %v between the bridge capture's points, want at most %v", key, tr.Max, bound))
 		// A packet the capture lost may have been later still.
-		case cut != "":
-			voids = append(voids, key+": "+cut)
+		case lost != "":
+			voids = append(voids, key+": "+lost)
 		case len(tr.Times) == 0:
 			voids = append(voids, key+": the bridge capture shows no packet both sent to the relay and relayed")
 		}
