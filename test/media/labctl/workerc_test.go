@@ -310,7 +310,8 @@ func TestRemoveWorkerCInstallFailed(t *testing.T) {
 
 // worker-c joins under the node name it is given, with a token cp makes
 // and deletes after, which no argv and no error holds, and no join
-// config is left.
+// config is left. It waits for the Node to exist before it waits for it
+// to be Ready.
 func TestJoinWorkerC(t *testing.T) {
 	const token = "abcdef.0123456789abcdef"
 	for _, fail := range []bool{false, true} {
@@ -321,10 +322,16 @@ func TestJoinWorkerC(t *testing.T) {
 		tl := newTools(h)
 		e.Exec = tl.exec
 		var join string
+		created := false
 		tl.vm = func(vm, cmd string) ([]byte, error) {
 			switch {
 			case vm == "cp" && cmd == "sudo kubeadm token create --ttl 1h":
 				return []byte(token + "\n"), nil
+			// Node worker-a is not there before kubelet registers it.
+			case vm == "cp" && strings.Contains(cmd, "wait --for=create node/worker-a"):
+				created = true
+			case vm == "cp" && strings.Contains(cmd, "wait --for=condition=Ready node/worker-a") && !created:
+				return nil, &lab.ExitError{Code: 1, Stderr: `Error from server (NotFound): nodes "worker-a" not found`}
 			case vm == "worker-c" && strings.Contains(cmd, "kubeadm join"):
 				join = tl.vmFS[vm][kubeadmDir+"/join.json"]
 				if fail {
