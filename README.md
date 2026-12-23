@@ -218,9 +218,9 @@ later 1.5 release, or 1.6.1 or later. The release notes of
 [Kubernetes](https://github.com/kubernetes/kubernetes/blob/master/CHANGELOG/CHANGELOG-1.37.md),
 [containerd](https://github.com/containerd/containerd/releases) and
 [runc](https://github.com/opencontainers/runc/releases) list the fixes in these
-versions. The lab still installs containerd 2.3.8 and runc 1.5.3, and the kind
-nodes of the tests have containerd 2.3.4 and runc 1.4.3 from kindest/base
-v20260820.
+versions. The lab installs containerd 2.3.9 and runc 1.5.4 on its Kubernetes
+nodes with [hack/lab/vm/install.sh](hack/lab/vm/install.sh), and the kind nodes
+of the tests have containerd 2.3.4 and runc 1.4.3 from kindest/base v20260820.
 
 ## Plan
 
