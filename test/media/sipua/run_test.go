@@ -870,6 +870,21 @@ func TestRefuseReinvites(t *testing.T) {
 	}
 }
 
+func TestRefuseStepNotStarted(t *testing.T) {
+	// The refuse step waits for a file that never comes, so the re-INVITE
+	// gets a 200.
+	c := startCall(t, []Step{
+		{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
+		{ID: "accepted", Action: "reinvite", Dir: "sendonly"},
+		{ID: "end", Action: "bye"},
+	}, []Step{{ID: "refuse", File: filepath.Join(t.TempDir(), "missing"), Timeout: time.Minute, Action: "refuse", Code: 488}},
+		func(Msg) string { return "" })
+	errA, errB := c.wait(t)
+	if a := steps(t, c.outA); errA != nil || errB == nil || len(a) != 3 || a[1].Result != "SIP/2.0 200 OK" {
+		t.Errorf("run = %v at the caller, %v at the callee, steps %+v; want the re-INVITE answered 200 and the refuse step unmet", errA, errB, a)
+	}
+}
+
 func TestRefusalAfterStop(t *testing.T) {
 	a, sip, rtpB, out := UA{listen(t), io.Discard}, listen(t), listen(t), t.TempDir()
 	callee := Call{User: "ua-b", Proxy: a.Conn.LocalAddr().(*net.UDPAddr).AddrPort(), Play: playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 60},
@@ -905,12 +920,13 @@ func TestRefusalAfterStop(t *testing.T) {
 		return strings.Contains(strings.Join(fileLines(t, filepath.Join(out, "sip.log")), "\n"), "(2 INVITE)")
 	})
 	stop()
-	// The callee's BYE waits for its answer while the refusal is held.
-	bye := next(Is("BYE", false))
+	// The callee's BYE waits for its answer while the refusal is held,
+	// and after it: Timer E sends the BYE again.
+	next(Is("BYE", false))
 	if got := next(Is("INVITE", true)); got.Start != "SIP/2.0 488 Not Acceptable Here" {
 		t.Errorf("re-INVITE answered %q after the stop, want the held 488", got.Start)
 	}
-	send(Reply(bye, "200 OK", "", "", ""))
+	send(Reply(next(Is("BYE", false)), "200 OK", "", "", ""))
 	err := <-done
 	if got := steps(t, out); err == nil || len(got) != 1 || got[0].Result != "stopped" {
 		t.Errorf("run = %v, steps %+v; want the refuse step stopped", err, got)
