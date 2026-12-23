@@ -166,9 +166,11 @@ EOF
   k get pods,resourceslices,endpointownerships,blockquarantines -A -o json >"$d/snapshot.json"
   on "$a" 'sudo stat -c "%i %W %n" /var/lib/kubelet/plugins_registry/*; sudo ls -la /var/run/cdi /var/lib/dra-voip/claims' >"$d/stat.txt" 2>&1 || true
   state_db "$a" "$d/state"
-  # Empty, not 0, when crictl fails.
-  on "$a" 'p=$(sudo crictl pods --name "^relay-1$" -q) && c=$(for i in $p; do sudo crictl ps -a --pod "$i" -q || exit 1; done) &&
-    echo "$c" | grep -c .' >"$d/relay-1-containers.txt" || true
+  # relay-1's containers made in this boot; empty, not 0, when crictl
+  # fails. crictl also lists those of the boot before, exited.
+  on "$a" 'b=$(awk "/^btime /{print \$2}" /proc/stat) && p=$(sudo crictl pods --name "^relay-1$" -q) &&
+    c=$(for i in $p; do sudo crictl ps -a --pod "$i" -o json || exit 1; done) &&
+    echo "$c" | sed -n "s/.*\"createdAt\": *\"\([0-9]*\)\".*/\1/p" | awk -v b="$b" "\$1 >= b * 1e9 {n++} END {print n + 0}"' >"$d/relay-1-containers.txt" || true
 }
 
 # probe prints "spec" and "config" if claim $1's CDI spec and config

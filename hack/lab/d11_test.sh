@@ -147,9 +147,25 @@ case \$* in
   fi
   wc -l <"$T/packets" ;;
 *journalctl*) touch "$T/journal" ;;
+*"crictl pods"*) PATH=$T/vm:\$PATH bash -c "\${@: -1}" ;;
 esac
 cat >/dev/null
 SH
+# worker-a's relay-1 has a container of the boot before and one of this.
+mkdir "$T/vm"
+printf '#!/bin/sh\nexec "$@"\n' >"$T/vm/sudo"
+b=$(awk '/^btime /{print $2}' /proc/stat)
+cat >"$T/vm/crictl" <<SH
+#!/bin/bash
+case \$* in
+pods*) echo p1 ;;
+*-q) printf 'c1\\nc2\\n' ;;
+*) printf '{\\n  "containers": [\\n'
+  printf '    {\\n      "id": "%s",\\n      "createdAt": "%s000000000"\\n    },\\n' c1 $((b - 60)) c2 $((b + 60))
+  printf '  ]\\n}\\n' ;;
+esac
+SH
+chmod +x "$T/vm/sudo" "$T/vm/crictl"
 cat >"$F/kubectl" <<SH
 #!/bin/bash
 case \$* in
@@ -223,6 +239,8 @@ order=$(grep -E -o '^(g0run lab variant|g0run lab m01|media|create relay-r|virsh
 [[ $order == "g0run lab variant|g0run lab m01|media|create relay-r|virsh|record/g2, call 2 ended|" ]] || { echo "FAIL: serving: steps $order" >&2; fails=$((fails + 1)); }
 [[ $(cat "$T/serving/before/call-2.txt" 2>/dev/null) == running ]] || { echo "FAIL: serving: call 2 not in progress at the reset" >&2; fails=$((fails + 1)); }
 [[ -e $T/serving/record/g2/kamailio/g2.cfg ]] || { echo "FAIL: serving: no record/g2" >&2; fails=$((fails + 1)); }
+n=$(cat "$T/serving/after/relay-1-containers.txt" 2>/dev/null)
+[[ $n == 1 ]] || { echo "FAIL: serving: relay-1's containers of this boot: got '$n', want 1" >&2; fails=$((fails + 1)); }
 # A call 2 that ended before the reset is recorded so.
 serving ended
 ((rc == 0)) || { echo "FAIL: serving ended: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
