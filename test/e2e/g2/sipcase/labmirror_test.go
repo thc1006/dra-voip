@@ -45,8 +45,8 @@ func newTriggers(t *testing.T, dir string, names ...string) {
 }
 
 // tsvFields returns the file and VM of each line of dir/triggers.tsv and
-// checks that each has two times.
-func tsvFields(t *testing.T, dir string) []string {
+// checks that each has two times, around at[i] for line i if given.
+func tsvFields(t *testing.T, dir string, at []time.Time) []string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, "triggers.tsv"))
 	if err != nil {
@@ -59,24 +59,38 @@ func tsvFields(t *testing.T, dir string) []string {
 			t.Errorf("triggers.tsv line %q, want the file, the VM and two times in order", l)
 			continue
 		}
+		if i := len(got); i < len(at) && !ordered(f[2], at[i].UTC().Format(time.RFC3339Nano), f[3]) {
+			t.Errorf("triggers.tsv line %q, want its times around its ssh at %s", l, at[i].UTC().Format(time.RFC3339Nano))
+		}
 		got = append(got, f[0]+" "+f[1])
 	}
 	return got
 }
 
-// ordered: a and b are times, b not before a.
-func ordered(a, b string) bool {
-	ta, err := time.Parse(time.RFC3339Nano, a)
-	tb, berr := time.Parse(time.RFC3339Nano, b)
-	return err == nil && berr == nil && !tb.Before(ta)
+// ordered: each of ts is a time, not before the one before it.
+func ordered(ts ...string) bool {
+	var last time.Time
+	for _, v := range ts {
+		x, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil || x.Before(last) {
+			return false
+		}
+		last = x
+	}
+	return true
 }
 
 func TestLabMirrorTriggers(t *testing.T) {
 	var ran []string
 	s, e := fakeSSH(t, &ran, "")
+	var at []time.Time
+	timed := func(ctx context.Context, argv []string, in []byte) ([]byte, []byte, error) {
+		at = append(at, time.Now())
+		return e(ctx, argv, in)
+	}
 	dir := t.TempDir()
 	newTriggers(t, dir, "m13-reinvite-1", "m13-bye")
-	m := &labMirror{e: e, s: s, l: lab.G0b(), uas: []string{"ua-a", "ua-b", "ua-d", "ua-c"}, dir: dir, runID: "r1"}
+	m := &labMirror{e: timed, s: s, l: lab.G0b(), uas: []string{"ua-a", "ua-b", "ua-d", "ua-c"}, dir: dir, runID: "r1"}
 	if err := m.triggers(t.Context()); err != nil {
 		t.Fatalf("triggers() = %v", err)
 	}
@@ -93,7 +107,7 @@ func TestLabMirrorTriggers(t *testing.T) {
 		t.Errorf("triggers() ran %q, want %q", ran, want)
 	}
 	wantTSV := []string{"m13-bye ua-1", "m13-bye ua-2", "m13-reinvite-1 ua-1", "m13-reinvite-1 ua-2", "m13-reinvite-2 ua-1", "m13-reinvite-2 ua-2"}
-	if got := tsvFields(t, dir); !slices.Equal(got, wantTSV) {
+	if got := tsvFields(t, dir, at); !slices.Equal(got, wantTSV) {
 		t.Errorf("triggers.tsv holds %q, want %q", got, wantTSV)
 	}
 }
@@ -113,7 +127,7 @@ func TestLabMirrorTriggerFails(t *testing.T) {
 	if len(ran) != 4 {
 		t.Errorf("triggers() ran %q, want ua-1 and ua-2 twice", ran)
 	}
-	if got, want := tsvFields(t, dir), []string{"m13-bye ua-1", "m13-bye ua-1"}; !slices.Equal(got, want) {
+	if got, want := tsvFields(t, dir, nil), []string{"m13-bye ua-1", "m13-bye ua-1"}; !slices.Equal(got, want) {
 		t.Errorf("triggers.tsv holds %q, want %q", got, want)
 	}
 }
@@ -149,7 +163,7 @@ func TestLabMirrorSteps(t *testing.T) {
 		return nil, nil, fmt.Errorf("unexpected %q", argv)
 	}
 	dir := t.TempDir()
-	m := &labMirror{e: e, s: s, l: lab.G0b(), uas: []string{"ua-a", "ua-b"}, dir: dir, runID: "r1"}
+	m := &labMirror{e: e, s: s, l: lab.G0b(), uas: []string{"ua-b", "ua-a"}, dir: dir, runID: "r1"}
 	live := func(ua string) string {
 		b, err := os.ReadFile(filepath.Join(dir, "live", ua, "steps.jsonl"))
 		if errors.Is(err, fs.ErrNotExist) {
