@@ -115,6 +115,9 @@ echo c >"$T/stage2/commit"
 for f in scp helm sudo lsmod tc "$T/stage2/bin/manifests" "$T/stage2/bin/nftrules" "$T/stage2/bin/path"; do printf '#!/bin/sh\n' >"$F/${f##*/}"; done
 mv "$F/manifests" "$F/nftrules" "$F/path" "$T/stage2/bin/"
 printf '#!/bin/sh\necho "manifests $*" >>"%s"\n' "$T/calls" >"$T/stage2/bin/manifests"
+# shellcheck source=hack/lab/fakeprobes.sh
+source "$root/hack/lab/fakeprobes.sh"
+fake_probes "$F/sleep" "$T/stage2/bin/probe" "$T/probe.args"
 # Each g0run logs its words. With $T/hold, call 2's runs past the reset
 # until a second after the journal is read, and logs a stop under QUIET.
 cat >"$T/stage2/bin/g0run" <<SH
@@ -219,6 +222,7 @@ fi
 # it removes QUIET. Only call 2 moves the counter.
 serving() {
   rm -f "$T/reset" "$T/calls" "$T/g0run.pid" "$T/call2" "$T/journal"
+  : >"$T/probe.args"
   echo "$1" >"$T/run"
   touch "$T/frozen"
   rc=0
@@ -239,6 +243,13 @@ order=$(grep -E -o '^(g0run lab variant|g0run lab m01|media|create relay-r|virsh
 [[ $order == "g0run lab variant|g0run lab m01|media|create relay-r|virsh|record/g2, call 2 ended|" ]] || { echo "FAIL: serving: steps $order" >&2; fails=$((fails + 1)); }
 [[ $(cat "$T/serving/before/call-2.txt" 2>/dev/null) == running ]] || { echo "FAIL: serving: call 2 not in progress at the reset" >&2; fails=$((fails + 1)); }
 [[ -e $T/serving/record/g2/kamailio/g2.cfg ]] || { echo "FAIL: serving: no record/g2" >&2; fails=$((fails + 1)); }
+# record/g2's clock probes to cp and each worker, then their sleep 10.
+want="10.78.0.11 9500 2000 $T/serving/record/g2/clock/probe-cp.txt
+10.78.0.11 9500 2000 $T/serving/record/g2/clock/probe-worker-a.txt
+10.78.0.11 9500 2000 $T/serving/record/g2/clock/probe-worker-b.txt
+10"
+[[ $(head -3 "$T/probe.args" | sort; tail -n +4 "$T/probe.args") == "$want" ]] ||
+  { echo "FAIL: serving: clock probes $(cat "$T/probe.args")" >&2; fails=$((fails + 1)); }
 n=$(cat "$T/serving/after/relay-1-containers.txt" 2>/dev/null)
 [[ $n == 1 ]] || { echo "FAIL: serving: relay-1's containers of this boot: got '$n', want 1" >&2; fails=$((fails + 1)); }
 # A call 2 that ended before the reset is recorded so.
