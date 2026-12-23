@@ -74,3 +74,16 @@ func dropped(c5 call, relayLog []byte, epoch string) g1.Observation {
 	}
 	return g1.NewObservation("m05-c5-dropped", fails, nil)
 }
+
+// drain judges m05-drain from what g2.Drained and g2.Ordered say of R's
+// epoch: it ended for its planned end, its block was not quarantined, and
+// its drain ended in order. Each line of their errors is a fail.
+func drain(checks ...error) g1.Observation {
+	var fails []string
+	for _, err := range checks {
+		if err != nil {
+			fails = append(fails, strings.Split(err.Error(), "\n")...)
+		}
+	}
+	return g1.NewObservation("m05-drain", fails, nil)
+}
