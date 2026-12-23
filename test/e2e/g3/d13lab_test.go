@@ -41,9 +41,10 @@ import (
 // FAKE_RELAY_ERR its get fails then; with FAKE_DELETE_ERR its first get
 // after its delete fails and the second finds it. FAKE_CRICTL_RC fails
 // crictl's list of dra-voip-node containers, and FAKE_CRICTL_EMPTY
-// empties it on one VM. FAKE_OLD_POD gone or err makes the old dra-voip-node Pod's get after
-// T1 find no Pod or fail. Once Node worker-a is deleted, relay-1's Pod is
-// gone, and so is the old dra-voip-node Pod from its second read. It
+// empties it on one VM. FAKE_OLD_POD gone or err makes the old
+// dra-voip-node Pod's get after T1 find no Pod or fail. Once Node
+// worker-a is deleted, relay-1's Pod is gone, and so is the old
+// dra-voip-node Pod from its second read unless FAKE_OLD_POD is stays. It
 // returns the output directory, the lab's calls and the driver's error.
 func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
@@ -76,7 +77,7 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 *"get -n dra-voip-system pod node-a"*)
   [ "${FAKE_OLD_POD:-}" != err ] || exit 1
   [ ! -e ` + nodeGone + ` ] || echo read >>` + nodeGone + `
-  if [ "${FAKE_OLD_POD:-}" = gone ] || { [ -e ` + nodeGone + ` ] && [ "$(wc -l <` + nodeGone + `)" -ge 2 ]; }; then
+  if [ "${FAKE_OLD_POD:-}" = gone ] || { [ -e ` + nodeGone + ` ] && [ "${FAKE_OLD_POD:-}" != stays ] && [ "$(wc -l <` + nodeGone + `)" -ge 2 ]; }; then
     case "$*" in *--ignore-not-found) exit 0 ;; esac
     exit 1
   fi
@@ -324,6 +325,18 @@ func TestD13LabNodeDeleted(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || len(b) != 0 {
 			t.Errorf("d13lab.sh in node-deleted left %s = %q, %v; want it empty", f, b, err)
 		}
+	}
+}
+
+// In node-deleted d13lab.sh joins worker-c and runs to its end when PodGC
+// leaves the old dra-voip-node Pod past the wait.
+func TestD13LabPodGCLate(t *testing.T) {
+	out, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted", "FAKE_OLD_POD=stays", "D13_PODGC_WAIT=3")
+	if err != nil || !labfake.InOrder(calls, []string{"delete node worker-a", "labctl join-worker-c", "g0run fence"}) {
+		t.Fatalf("d13lab.sh: %v; want no error, and the join and the fence after Node worker-a's delete\ncalls:\n%s", err, calls)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "old-node-pod.json")); err != nil || len(b) == 0 {
+		t.Errorf("d13lab.sh with the old Pod kept left old-node-pod.json = %q, %v; want the Pod", b, err)
 	}
 }
 
