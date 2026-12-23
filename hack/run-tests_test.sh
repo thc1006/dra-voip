@@ -16,8 +16,9 @@
 
 # Usage: hack/run-tests_test.sh
 #
-# Checks hack/run-tests.sh: tests run at once, each in its own TMPDIR, all
-# are run and printed, and a failed one is named and fails the run.
+# Checks hack/run-tests.sh: tests run at once, at most eight, each in its own
+# TMPDIR, all are run and printed, a failed one is named and fails the run, a
+# hanging one is named, and a signal stops the running tests.
 
 # The scripts are expanded by the sh that runs them.
 # shellcheck disable=SC2016
@@ -71,6 +72,63 @@ grep -qx "FAIL: $tmp/bad (exit 3)" <<<"$out" || fail "the failed test is not nam
 grep -qx "FAIL: $tmp/int (exit 130)" <<<"$out" || fail "a test's INT is ignored: $out"
 grep -qx "bad output" <<<"$out" || fail "no output of the failed test: $out"
 grep -qx "p2 done" <<<"$out" || fail "a failed test stops the others: $out"
+
+# The tests share a directory and count each other's markers, so the most
+# that ever ran at once is the largest count. The first to see eight markers
+# lets the later ones skip the wait.
+mkdir "$tmp/cap"
+body='d=${0%/*}/cap; touch "$d/run.$$"; i=0
+until [ -e "$d/full" ] || [ $i = 50 ]; do
+  [ "$(printf "%s\n" "$d"/run.* | wc -l)" -ge 8 ] && touch "$d/full"
+  sleep 0.1; i=$((i + 1))
+done
+sleep 0.3; printf "%s\n" "$d"/run.* | wc -l >>"$d/counts"; rm "$d/run.$$"'
+names=()
+for i in {1..12}; do
+  script "c$i" "$body"
+  names+=("$tmp/c$i")
+done
+"$hack/run-tests.sh" "${names[@]}" >/dev/null 2>&1 || fail "the cap tests failed"
+most=$(sort -n "$tmp/cap/counts" | tail -n 1)
+((most == 8)) || fail "most tests at once: $most, want 8"
+
+# A test that hangs, and on TERM notes whether its TMPDIR is still there.
+script hang 'on_term() { sleep 0.5; [ -d "$TMPDIR" ] && touch "$0.kept"; exit 0; }
+echo $$ >"$0.pid"; trap on_term TERM; while :; do sleep 0.1; done'
+timeout -k 2 -s TERM 3 "$hack/run-tests.sh" "$tmp/p1" "$tmp/hang" >"$tmp/hang.out" 2>&1 || true
+grep -qx "=== start $tmp/hang" "$tmp/hang.out" || fail "the hanging test is not named: $(<"$tmp/hang.out")"
+grep -q "^--- $tmp/hang:" "$tmp/hang.out" && fail "the hanging test has an end line"
+kill "$(<"$tmp/hang.pid")" 2>/dev/null || true
+
+# A signal to run-tests.sh alone stops the running test before its files go.
+for sig in TERM HUP INT; do
+  rm -f "$tmp"/hang.{pid,kept}
+  (trap - INT && exec "$hack/run-tests.sh" "$tmp/hang") >"$tmp/$sig.out" 2>&1 &
+  pid=$!
+  for _ in {1..50}; do
+    [[ -s $tmp/hang.pid ]] && break
+    sleep 0.1
+  done
+  kill -s "$sig" "$pid"
+  for _ in {1..50}; do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  rc=0
+  if kill -0 "$pid" 2>/dev/null; then
+    fail "run-tests.sh still runs 5 s after $sig"
+    kill "$pid" "$(<"$tmp/hang.pid")"
+  fi
+  wait "$pid" || rc=$?
+  want=143
+  [[ $sig == INT ]] && want=130
+  ((rc == want)) || fail "run-tests.sh after $sig: exit $rc, want $want"
+  [[ -e $tmp/hang.kept ]] || fail "the test lost its TMPDIR before it ended, after $sig"
+  if kill -0 "$(<"$tmp/hang.pid")" 2>/dev/null; then
+    fail "the test still runs after $sig"
+    kill "$(<"$tmp/hang.pid")"
+  fi
+done
 
 if ((fails)); then
   exit 1

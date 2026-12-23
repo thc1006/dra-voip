@@ -17,8 +17,9 @@
 # Usage: hack/run-tests.sh TEST...
 #
 # Runs the TEST scripts, eight at a time, each with its output in a file
-# and a TMPDIR of its own. Prints each test's output when it ends, then
-# names the tests that failed, and fails if any did.
+# and a TMPDIR of its own. Prints "=== start TEST" as each one starts and
+# its output when it ends, then names the tests that failed, and fails if
+# any did. On TERM, HUP or INT it stops the running tests first.
 
 set -o errexit -o nounset -o pipefail
 
@@ -26,6 +27,17 @@ tmp=$(mktemp -d)
 trap 'chmod -R u+rwx "$tmp"; rm -rf "$tmp"' EXIT
 declare -A name log start
 failed=() running=0
+
+# stop ends the running tests, so the EXIT trap does not remove their files.
+stop() {
+  local pids
+  pids=$(jobs -rp)
+  # shellcheck disable=SC2086 # one word per pid
+  if [[ -n $pids ]]; then kill $pids 2>/dev/null || true; wait; fi
+  exit "$1"
+}
+trap 'stop 143' TERM HUP
+trap 'stop 130' INT
 
 # reap waits for a test to end and prints its output. It polls: some bash
 # 5.2 releases leave the variable of wait -n -p unset.
@@ -51,6 +63,7 @@ i=0
 for t in "$@"; do
   if ((running == 8)); then reap; fi
   i=$((i + 1))
+  echo "=== start $t"
   mkdir "$tmp/$i"
   # A background job ignores INT and QUIT, which some tests send.
   (trap - INT QUIT && TMPDIR=$tmp/$i exec "$t") >"$tmp/$i.log" 2>&1 </dev/null &
