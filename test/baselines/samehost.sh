@@ -77,10 +77,11 @@ placed() {
     jq -e --arg n "$2" '[.items[].spec.nodeName] == [$n]' >/dev/null || fail "KubeVoIP's $1 is not on $2 alone"
 }
 
-# scheduling writes the namespace's FailedScheduling events to
+# scheduling writes replica 2's FailedScheduling events to
 # OUT_DIR/scheduling.json and fails while there are none.
 scheduling() {
-  "${kubectl[@]}" get -n "$kv_ns" events --field-selector reason=FailedScheduling -o json >"$out/scheduling.json"
+  "${kubectl[@]}" get -n "$kv_ns" events --field-selector reason=FailedScheduling -o json |
+    jq '.items |= map(select(.involvedObject.name | startswith("relay-rtpengine-2-")))' >"$out/scheduling.json"
   jq -e '.items | length > 0' "$out/scheduling.json"
 }
 
