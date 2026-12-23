@@ -28,7 +28,8 @@ trap 'chmod -R u+rwx "$tmp"; rm -rf "$tmp"' EXIT
 declare -A name log start
 failed=() running=0
 
-# stop ends the running tests, so the EXIT trap does not remove their files.
+# stop ends the running tests and waits for them without a limit, so the
+# EXIT trap does not remove their files.
 stop() {
   local pids
   pids=$(jobs -rp)
@@ -65,8 +66,7 @@ for t in "$@"; do
   i=$((i + 1))
   echo "=== start $t"
   mkdir "$tmp/$i"
-  # A background job ignores INT and QUIT, which some tests send.
-  (trap - INT QUIT && TMPDIR=$tmp/$i exec "$t") >"$tmp/$i.log" 2>&1 </dev/null &
+  (TMPDIR=$tmp/$i exec "$t") >"$tmp/$i.log" 2>&1 </dev/null &
   name[$!]=$t log[$!]=$tmp/$i.log start[$!]=$SECONDS
   running=$((running + 1))
 done

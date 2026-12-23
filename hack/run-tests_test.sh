@@ -17,8 +17,9 @@
 # Usage: hack/run-tests_test.sh
 #
 # Checks hack/run-tests.sh: tests run at once, at most eight, each in its own
-# TMPDIR, all are run and printed, a failed one is named and fails the run, a
-# hanging one is named, and a signal stops the running tests.
+# TMPDIR, a free slot starts the next test, all are run and printed, a failed
+# one is named and fails the run, a hanging one is named, and a signal stops
+# the running tests.
 
 # The scripts are expanded by the sh that runs them.
 # shellcheck disable=SC2016
@@ -92,15 +93,19 @@ done
 most=$(sort -n "$tmp/cap/counts" | tail -n 1)
 ((most == 8)) || fail "most tests at once: $most, want 8"
 
+# The ninth test takes the first free slot while the first test still runs.
+script long 'i=0; until [ -e "${0%/*}/ninth.on" ] || [ $i = 100 ]; do sleep 0.1; i=$((i + 1)); done
+[ -e "${0%/*}/ninth.on" ]'
+script ninth 'touch "$0.on"'
+"$hack/run-tests.sh" "$tmp/long" "$tmp"/p{1..7} "$tmp/ninth" >/dev/null 2>&1 ||
+  fail "the ninth test waits for the first to end"
+
 # A test that hangs, and on TERM notes whether its TMPDIR is still there.
 script hang 'on_term() { sleep 0.5; [ -d "$TMPDIR" ] && touch "$0.kept"; exit 0; }
-echo $$ >"$0.pid"; trap on_term TERM; while :; do sleep 0.1; done'
-timeout -k 2 -s TERM 3 "$hack/run-tests.sh" "$tmp/p1" "$tmp/hang" >"$tmp/hang.out" 2>&1 || true
-grep -qx "=== start $tmp/hang" "$tmp/hang.out" || fail "the hanging test is not named: $(<"$tmp/hang.out")"
-grep -q "^--- $tmp/hang:" "$tmp/hang.out" && fail "the hanging test has an end line"
-kill "$(<"$tmp/hang.pid")" 2>/dev/null || true
+trap on_term TERM; echo $$ >"$0.pid"; while :; do sleep 0.1; done'
 
-# A signal to run-tests.sh alone stops the running test before its files go.
+# A signal to run-tests.sh alone stops the running test before its files go,
+# and the test is named though it never ends.
 for sig in TERM HUP INT; do
   rm -f "$tmp"/hang.{pid,kept}
   (trap - INT && exec "$hack/run-tests.sh" "$tmp/hang") >"$tmp/$sig.out" 2>&1 &
@@ -124,6 +129,8 @@ for sig in TERM HUP INT; do
   [[ $sig == INT ]] && want=130
   ((rc == want)) || fail "run-tests.sh after $sig: exit $rc, want $want"
   [[ -e $tmp/hang.kept ]] || fail "the test lost its TMPDIR before it ended, after $sig"
+  grep -qx "=== start $tmp/hang" "$tmp/$sig.out" || fail "the hanging test is not named: $(<"$tmp/$sig.out")"
+  if grep -q "^--- $tmp/hang:" "$tmp/$sig.out"; then fail "the hanging test has an end line after $sig"; fi
   if kill -0 "$(<"$tmp/hang.pid")" 2>/dev/null; then
     fail "the test still runs after $sig"
     kill "$(<"$tmp/hang.pid")"
