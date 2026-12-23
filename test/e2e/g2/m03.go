@@ -18,12 +18,15 @@ package g2
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
@@ -237,4 +240,96 @@ func SharedSockets(s Shared) []g1.Observation {
 		}
 	}
 	return []g1.Observation{g1.NewObservation("m03-disjoint", shared, nil), g1.NewObservation("m03-listeners", listens, nil)}
+}
+
+// M03 judges the run of M03 that its driver left in dir.
+func M03(dir string) ([]g1.Observation, error) {
+	s, err := readShared(dir)
+	if err != nil {
+		return nil, err
+	}
+	return append([]g1.Observation{SharedPlacement(s), SharedScans(s), SharedConfig(s)}, SharedSockets(s)...), nil
+}
+
+// readShared reads the run of M03 in dir.
+func readShared(dir string) (Shared, error) {
+	var epochs v1alpha1.RelayEpochList
+	var eos v1alpha1.EndpointOwnershipList
+	if err := ReadJSON(dir, "relayepochs.json", &epochs); err != nil {
+		return Shared{}, err
+	}
+	if err := ReadJSON(dir, "endpointownerships.json", &eos); err != nil {
+		return Shared{}, err
+	}
+	var offers map[string]struct{ OfferID, Unsent string }
+	if err := ReadJSON(dir, "offers.json", &offers); err != nil {
+		return Shared{}, err
+	}
+	s := Shared{Scans: map[string]Scan{}}
+	for i, name := range []string{"relay-1", "relay-2"} {
+		r := &s.Relays[i]
+		if err := ReadJSON(dir, name+".json", &r.Pod); err != nil {
+			return s, err
+		}
+		if err := ReadJSON(dir, "claim-"+name+".json", &r.Claim); err != nil {
+			return s, err
+		}
+		for _, re := range epochs.Items {
+			if re.Spec.ClaimUID != string(r.Claim.UID) {
+				continue
+			}
+			for _, eo := range eos.Items {
+				if j := slices.IndexFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == re.Spec.Block }); j >= 0 {
+					r.Block, r.LocalIP = eo.Spec.Blocks[j], eo.Spec.LocalIP
+				}
+			}
+		}
+		var err error
+		if r.Before, _, err = readSamples(filepath.Join(dir, "procs-"+name+"-before.txt")); err != nil {
+			return s, err
+		}
+		if r.After, _, err = readSamples(filepath.Join(dir, "procs-"+name+"-after.txt")); err != nil {
+			return s, err
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "cmdline-"+name))
+		if err != nil {
+			return s, err
+		}
+		r.Argv = strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
+		if r.NoOffer, err = offered(filepath.Join(dir, "ng-"+name+".journal"), offers[name].OfferID, offers[name].Unsent); err != nil {
+			return s, err
+		}
+	}
+	for _, name := range m03Scans {
+		b, err := os.ReadFile(filepath.Join(dir, "sockets-"+name+".txt"))
+		if err != nil {
+			return s, err
+		}
+		var sc Scan
+		text, rc, _ := strings.Cut("\n"+string(b), "\n# rc ")
+		if _, err := fmt.Sscan(rc, &sc.RC); err != nil {
+			return s, fmt.Errorf("sockets-%s.txt has no exit status of ss", name)
+		}
+		if sc.Sockets, err = parseSockets(text); err != nil {
+			return s, err
+		}
+		s.Scans[name] = sc
+	}
+	return s, nil
+}
+
+// offered returns why the journal at file has no ok reply to request id,
+// or unsent when the driver could not send it.
+func offered(file, id, unsent string) (string, error) {
+	if unsent != "" {
+		return "not sent: " + unsent, nil
+	}
+	recs, err := journal.Records(file)
+	if err != nil {
+		return "", err
+	}
+	if !slices.ContainsFunc(recs, func(r journal.Record) bool { return r.Kind == journal.Reply && r.ID == id && r.Result == "ok" }) {
+		return fmt.Sprintf("the journal has no ok reply to %s", id), nil
+	}
+	return "", nil
 }
