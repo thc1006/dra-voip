@@ -398,6 +398,48 @@ func TestAddBlockDisablesRetiredSet(t *testing.T) {
 	})
 }
 
+// Without sets, add-block run again with the retired block writes nothing.
+func TestAddBlockRetiredWithoutSets(t *testing.T) {
+	out, f := labCluster(t)
+	if _, err := AddBlock(t.Context(), f, nil, out, recA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Retire(t.Context(), f, recA, labA1); err != nil {
+		t.Fatal(err)
+	}
+	out.Records[0].Blocks[0].Retired = true
+	f.records[recA].RetiredClean = map[string]bool{labA1: true}
+	updates := f.updates
+	if added, err := AddBlock(t.Context(), f, nil, out, recA); added != nil || err != nil || f.updates != updates {
+		t.Errorf("AddBlock = %v, %v, %d more updates; want nothing", added, err, f.updates-updates)
+	}
+}
+
+// add-block fails when the executor never acknowledges the disabled set.
+func TestAddBlockRetiredSetWithoutAck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		out, f := labCluster(t)
+		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}, read: ackOnRead()}
+		if _, err := AddBlock(t.Context(), f, sets, out, recA); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Retire(t.Context(), f, recA, labA1); err != nil {
+			t.Fatal(err)
+		}
+		out.Records[0].Blocks[0].Retired = true
+		f.records[recA].RetiredClean = map[string]bool{labA1: true}
+		sets.read = func(*v1alpha1.SetAuthority) {}
+		name := setName(out.Records[0].Blocks[0].KamailioSetID)
+		added, err := AddBlock(t.Context(), f, sets, out, recA)
+		if added != nil || err == nil || !strings.Contains(err.Error(), "no acknowledgement") {
+			t.Errorf("AddBlock = %v, %v; want an error that names the missing acknowledgement", added, err)
+		}
+		if sa := sets.items[name]; !sa.Spec.Disabled || sa.Status.Revision == sa.Spec.Revision {
+			t.Errorf("%s spec %+v, status %+v; want it disabled and not acknowledged", name, sa.Spec, sa.Status)
+		}
+	})
+}
+
 // retiredSet returns base-lab with block labA1 of recA retired and its set
 // written by voip-controller, at revision 5, which the executor acknowledged.
 func retiredSet(t *testing.T) (*fakeClient, *fakeSets, v1alpha1.SetAuthoritySpec) {
