@@ -54,8 +54,8 @@ var labUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 // empty, so each profile the build recorded must be there
 // unchanged. One there but not recorded is noted for the record, and none
 // is asked for without a record. Any other file of a lab UUID, such as its
-// .files, must be gone. Lab teardown deletes none of these files: retiring
-// a VM's profile is a manual step with a backup. The build record must
+// .files, must be gone. Lab teardown deletes only a .files: retiring a
+// VM's profile is a manual step with a backup. The build record must
 // hold only lab UUIDs, each with 64 lowercase hex digits.
 func CheckEtcResidue(in EtcResidueInput) Residue {
 	var r Residue

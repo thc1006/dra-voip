@@ -712,6 +712,39 @@ func TestDownSavesSerialLogs(t *testing.T) {
 	}
 }
 
+// A lab host that crashed under running VMs keeps their .files.
+func TestDownRemovesAppArmorFiles(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	for _, vm := range []string{"cp", "worker-c"} {
+		h.appArmor["libvirt-"+uuidOf(vm)+".files"] = "files\n"
+	}
+	h.appArmor["libvirt-"+uuidOf("cp")] = profile("cp")
+	downClean(t, h, e)
+	if left := slices.Sorted(maps.Keys(h.appArmor)); !slices.Equal(left, []string{"libvirt-" + uuidOf("cp")}) {
+		t.Errorf("left %q, want cp's profile alone", left)
+	}
+
+	// A loaded profile may still use its .files, and without the list of
+	// loaded profiles none goes.
+	f := "libvirt-" + uuidOf("ua-1") + ".files"
+	for _, c := range []struct {
+		name    string
+		setup   func(h *fakeHost)
+		wantErr bool
+	}{
+		{"loaded", func(h *fakeHost) { h.profiles = "libvirt-" + strings.ToUpper(uuidOf("ua-1")) + " (enforce)\n" }, false},
+		{"unreadable", func(h *fakeHost) { h.fail[sudoKey("cat", "--", "/sys/kernel/security/apparmor/profiles")] = errExit }, true},
+	} {
+		h, e := labHost(t, true, nil)
+		h.appArmor[f] = "files\n"
+		c.setup(h)
+		err := prepared(t, e).removeAppArmorFiles(t.Context())
+		if _, kept := h.appArmor[f]; !kept || (err != nil) != c.wantErr {
+			t.Errorf("%s: %s kept %v, error %v; want it kept, an error %v", c.name, f, kept, err, c.wantErr)
+		}
+	}
+}
+
 // removedSteps returns the inventory step of each resource of kind.
 func removedSteps(t *testing.T, e Env, kind string) map[string]string {
 	t.Helper()
