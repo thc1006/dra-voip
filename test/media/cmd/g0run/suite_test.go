@@ -587,20 +587,26 @@ func TestSuiteCalibrationNotStarted(t *testing.T) {
 	}
 	const stopped, bootFiles = "execution/not-started: push-inputs: disk full", "precondition/boot-files: worker-a kernel sha256 differs from the baseline"
 	for _, tc := range []struct {
-		name, why string
-		reruns    []runjson.Rerun
-		decision  string
+		name, why        string
+		reruns           []runjson.Rerun
+		decision         string
+		caseID, variant  string
+		wantCalibVariant string
 	}{
-		{"stopped", stopped, nil, "rerun"},
-		{"stopped again", stopped, []runjson.Rerun{{RunID: "r0", Category: "environment"}}, "uncounted"},
-		{"gate", bootFiles, nil, "uncounted"},
+		{"stopped", stopped, nil, "rerun", "M20", "stop-relay", "stop-relay"},
+		{"stopped again", stopped, []runjson.Rerun{{RunID: "r0", Category: "environment"}}, "uncounted", "M20", "stop-relay", "stop-relay"},
+		{"gate", bootFiles, nil, "uncounted", "M20", "stop-relay", "stop-relay"},
+		{"M01 stopped", stopped, nil, "rerun", "M01", "", "clean"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var r map[string]any
 			if err := json.Unmarshal(b, &r); err != nil {
 				t.Fatal(err)
 			}
-			r["purpose"], r["notStarted"] = "calibration", []string{tc.why}
+			r["purpose"], r["notStarted"], r["caseID"] = "calibration", []string{tc.why}, tc.caseID
+			if tc.variant == "" {
+				delete(r, "variant")
+			}
 			// ua-1 converged, and, unless the case is the boot files, no
 			// boot file differs.
 			vm := r["clocks"].(map[string]any)["convergence"].(map[string]any)["vms"].([]any)[0].(map[string]any)
@@ -616,7 +622,7 @@ func TestSuiteCalibrationNotStarted(t *testing.T) {
 			r["calibration"] = map[string]any{"included": false, "excludedReason": "execution/not-judged: g0run suite analyze measures the run"}
 			dir := t.TempDir()
 			s := suite.Suite{ID: "s1", Environment: "g0b", Purpose: "calibration", OracleSHA256: runjson.SHA256(sum), Unapproved: true,
-				Runs: []suite.Run{{CaseID: "M20", Variant: "stop-relay", Attempt: 1, RunID: runjson.RunID(r["runID"].(string)), Reruns: tc.reruns}}}
+				Runs: []suite.Run{{CaseID: tc.caseID, Variant: runjson.Variant(tc.variant), Attempt: 1, RunID: runjson.RunID(r["runID"].(string)), Reruns: tc.reruns}}}
 			run1 := filepath.Join(dir, r["runID"].(string))
 			j, err := json.Marshal(r)
 			if err == nil {
@@ -634,8 +640,8 @@ func TestSuiteCalibrationNotStarted(t *testing.T) {
 				t.Errorf("result %+v; want %s for %s", res, tc.decision, tc.why)
 			}
 			// g0run calibrate reads it as left out.
-			if c, err := calib.ReadRun(run1); err != nil || c.Included || !slices.Equal(c.Reasons, []string{tc.why}) {
-				t.Errorf("calib.json %+v, %v; want it left out for %s", c, err, tc.why)
+			if c, err := calib.ReadRun(run1); err != nil || c.Included || !slices.Equal(c.Reasons, []string{tc.why}) || c.Variant != tc.wantCalibVariant {
+				t.Errorf("calib.json %+v, %v; want it left out for %s, variant %s", c, err, tc.why, tc.wantCalibVariant)
 			}
 		})
 	}
