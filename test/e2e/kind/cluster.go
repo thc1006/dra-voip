@@ -203,8 +203,8 @@ func LoadImages(ctx context.Context, root, runtime, name string, recs []ImageRec
 
 // NewCluster creates the cluster in dir, loads the images of recs,
 // installs the nft rules and the chart with the workers' blocks drawn
-// from seed, and deletes the cluster when t ends.
-func NewCluster(t *testing.T, root, dir string, recs []ImageRecord, seed uint64) *Cluster {
+// from seed and each of values set, and deletes the cluster when t ends.
+func NewCluster(t *testing.T, root, dir string, recs []ImageRecord, seed uint64, values ...string) *Cluster {
 	rt, err := containers.New()
 	if err != nil {
 		t.Fatal(err)
@@ -220,7 +220,7 @@ func NewCluster(t *testing.T, root, dir string, recs []ImageRecord, seed uint64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.install(t, seed)
+	c.install(t, seed, values...)
 	return c
 }
 
@@ -243,8 +243,8 @@ func (c *Cluster) delete(ctx context.Context) error {
 }
 
 // install installs the nft rules and the chart on the cluster, with the
-// workers' blocks drawn from seed.
-func (c *Cluster) install(t *testing.T, seed uint64) {
+// workers' blocks drawn from seed and each of values set.
+func (c *Cluster) install(t *testing.T, seed uint64, values ...string) {
 	var ips, uuids []string
 	for _, w := range c.Workers {
 		ip, err := Command(c.Root, c.Runtime, "inspect", "--format", fmt.Sprintf("{{(index .NetworkSettings.Networks %q).IPAddress}}", c.Name), w)
@@ -276,14 +276,15 @@ func (c *Cluster) install(t *testing.T, seed uint64) {
 			t.Fatal(err)
 		}
 	}
-	// D01 and D04 hold a Prepare back on purpose, which voip-controller
-	// must not take for D12's refusal.
-	if _, err := c.Helm("install", "dra-voip", "deployments/helm/dra-voip", "--create-namespace", "--wait", "--timeout", "5m",
+	args := []string{"install", "dra-voip", "deployments/helm/dra-voip", "--create-namespace", "--wait", "--timeout", "5m",
 		"--set", "witness.source=none", "--set", "managedNamespaces={voip-ns1,voip-ns2}",
-		"--set", "images.node="+c.Images[0], "--set", "images.controller="+c.Images[1],
-		"--set", "relay.image="+c.Images[2], "--set", "relay.rtpengineImage="+c.Images[3], "--set", "relay.protocol=1",
-		"--set", "relay.startDeadlineSeconds=0",
-		"--set", fmt.Sprint("node.metricsPort=", NodeMetricsPort), "--set", fmt.Sprint("controller.metricsPort=", ControllerMetricsPort)); err != nil {
+		"--set", "images.node=" + c.Images[0], "--set", "images.controller=" + c.Images[1],
+		"--set", "relay.image=" + c.Images[2], "--set", "relay.rtpengineImage=" + c.Images[3], "--set", "relay.protocol=1",
+		"--set", fmt.Sprint("node.metricsPort=", NodeMetricsPort), "--set", fmt.Sprint("controller.metricsPort=", ControllerMetricsPort)}
+	for _, v := range values {
+		args = append(args, "--set", v)
+	}
+	if _, err := c.Helm(args...); err != nil {
 		t.Fatal(err)
 	}
 }
