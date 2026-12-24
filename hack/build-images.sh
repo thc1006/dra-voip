@@ -25,7 +25,9 @@
 # attempt replaces _output/images/<name>.json, which holds the build inputs
 # and in buildLog the name of the attempt's log in _output/images.
 # all is the G0 images. The Go images build from an export of HEAD with its
-# modules vendored, without a network, and are tagged with HEAD's commit.
+# modules vendored, without a network, and are tagged with HEAD's commit;
+# their label dra-voip.upstream.version is HEAD's tag vX.Y.Z, or the
+# commit when it has none.
 # rtpengine-26.3 is RTPengine mr26.3.1.8, built from images/rtpengine.
 # CONTAINER_RUNTIME selects podman (default) or docker; CI runs both.
 
@@ -381,15 +383,17 @@ go_image() {
 }
 
 # export_head exports HEAD into src, a new directory in _output/images, and
-# vendors its modules there, and tags the Go images with HEAD's commit. A
-# failed run leaves src.
+# vendors its modules there, tags the Go images with HEAD's commit and sets
+# their version. A failed run leaves src.
 export_head() {
-  local name
+  local name here
   if ! git -C "$root" diff --quiet HEAD; then
     echo "the Go images build from HEAD; commit or stash the changes first" >&2
     exit 1
   fi
   commit=$(git -C "$root" rev-parse HEAD)
+  here=$(git -C "$root" tag --points-at HEAD --list 'v*')
+  version=$(grep -m 1 -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$here") || version=${commit:0:12}
   for name in "${go_images[@]}"; do
     tags[$name]=${commit:0:12}
   done
@@ -403,7 +407,7 @@ build() {
   local ctx=$root/images/$1 file=$root/images/$1/Containerfile args=() of='' pin=''
   if go_image "$name"; then
     ctx=$src file=$src/images/$name/Containerfile
-    args=(--no-cache --network none --build-arg "COMMIT=$commit" --build-arg "VERSION=${tags[$name]}")
+    args=(--no-cache --network none --build-arg "COMMIT=$commit" --build-arg "VERSION=$version")
   fi
   if [[ -n ${variants[$name]:-} ]]; then
     read -r of pin <<<"${variants[$name]}"

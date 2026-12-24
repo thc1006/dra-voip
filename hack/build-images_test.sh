@@ -1232,7 +1232,17 @@ check "go image: no network" grep -qF -- '--network none' "$FAKE_STORE.build"
 check "go image: no layer cache" grep -qF -- '--no-cache' "$FAKE_STORE.build"
 check "go image: built from the commit" grep -qF -- "--build-arg COMMIT=$commit" "$FAKE_STORE.build"
 check "go image: vendored context" grep -qxF 'vendored context' "$FAKE_STORE.build"
+check "go image: version is the commit" grep -qF -- "--build-arg VERSION=${commit:0:12}" "$FAKE_STORE.build"
 check "go image: export removed" test -z "$(find "$tmp/go/_output/images" -name 'src.*')"
+git -C "$tmp/go" tag v1.2.3-rc.0
+go_run dra-voip-node gorc
+check "go image of a candidate: version is the commit" grep -qF -- "--build-arg VERSION=${commit:0:12}" "$FAKE_STORE.build"
+git -C "$tmp/go" tag v1.2.3
+go_run dra-voip-node gotag
+check "go image of a release: version is the tag" grep -qF -- '--build-arg VERSION=v1.2.3 ' "$FAKE_STORE.build"
+check "go image of a release: tagged with the commit" \
+  grep -qF "\"image\": \"localhost/dra-voip/dra-voip-node:${commit:0:12}\"" "$tmp/go/_output/images/dra-voip-node.json"
+git -C "$tmp/go" tag -d v1.2.3 v1.2.3-rc.0 >/dev/null
 go_run voip-controller ctlone
 check "go controller: exit 0" rc_is 0
 check "go controller: smoke read -witness-source" grep -qF -- -witness-source "$tmp/go/_output/images"/voip-controller.*.log
