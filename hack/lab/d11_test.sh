@@ -162,6 +162,7 @@ case \$* in
   fi
   wc -l <"$T/packets" ;;
 *journalctl*) touch "$T/journal" ;;
+*"dravoip@10.78.0.11 -- sudo crictl images -o json") echo '{"images":[]}' ;;
 *"crictl pods"*) PATH=$T/vm:\$PATH bash -c "\${@: -1}" ;;
 esac
 cat >/dev/null
@@ -230,6 +231,8 @@ if [[ $(grep -c -F -- "$want" "$T/helm.args") != 2 ]]; then
   echo "FAIL: voip-controller not on cp: $(cat "$T/helm.args")" >&2
   fails=$((fails + 1))
 fi
+[[ $(cat "$T/starting/images-worker-a.json" 2>/dev/null) == '{"images":[]}' ]] ||
+  { echo "FAIL: starting: no crictl images of worker-a" >&2; fails=$((fails + 1)); }
 if grep 'state.db' "$T/calls" | grep -v -q 'dravoip@10.78.0.11 '; then
   echo "FAIL: a state.db read not on worker-a: $(grep 'state.db' "$T/calls" | grep -v 'dravoip@10.78.0.11 ')" >&2
   fails=$((fails + 1))
