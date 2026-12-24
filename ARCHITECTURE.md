@@ -423,9 +423,10 @@ IDs still open and the block's state, and no one may change it
 block enters Quarantined, `dra-voip-node` records the quarantine in its local
 state, kills the block's relay if one runs and then creates one; an object for
 a new reason found while the block is already Quarantined is planned. Only an
-administrator may delete it, and the node driver creates it again while the
-block stays Quarantined. The local state stays the authority;
-`BlockQuarantine` explains it to the people who decide on retirement.
+administrator may delete it, with a role that grants the delete, such as
+cluster-admin (the chart's `dra-voip-admin` does not), and the node driver
+creates it again while the block stays Quarantined. The local state stays the
+authority; `BlockQuarantine` explains it to the people who decide on retirement.
 
 ### What it does not do
 

@@ -200,7 +200,7 @@ func TestAdminRole(t *testing.T) {
 	used := map[string]bool{}
 	for _, u := range helmtest.AdminUses {
 		kind, _, _ := strings.Cut(u.User, ":")
-		if !slices.Contains([]string{"cli", "doc", "help", "unused"}, kind) {
+		if !slices.Contains([]string{"cli", "doc", "help"}, kind) {
 			t.Errorf("%s: user %q", u.Perm, u.User)
 		}
 		used[u.Perm] = true
