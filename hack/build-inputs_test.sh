@@ -63,7 +63,7 @@ check() {
 case $# in
   0)
     check pjsua localhost/dra-voip/pjsua:2.18-35-g24abb067
-    check rtpengine localhost/dra-voip/rtpengine:mr26.0.1.30
+    check rtpengine localhost/dra-voip/rtpengine:mr26.0.1.33
     check nft-helper localhost/dra-voip/nft-helper:0.1
     ;;
   2 | 3) check "$@" ;;

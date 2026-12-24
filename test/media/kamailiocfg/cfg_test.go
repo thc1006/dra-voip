@@ -226,7 +226,7 @@ func TestG0ConfigMedia(t *testing.T) {
 		t.Error("g0.cfg names replace-origin itself; it comes from g0-variant.cfg")
 	}
 	if strings.Contains(cfg, "replace-session-connection") {
-		t.Error("g0.cfg uses replace-session-connection, which mr26.0.1.30 ignores")
+		t.Error("g0.cfg uses replace-session-connection, which mr26.0.1.33 ignores")
 	}
 }
 

@@ -168,7 +168,7 @@ them in its `build.json` and `images.json`.
 | cri-tools and kubernetes-cni | `1.38.0-1.1` and `1.9.1-1.1` |
 | flannel | v0.28.11 |
 | Kamailio | `ghcr.io/kamailio/kamailio-ci:6.1.6` |
-| RTPengine | mr26.0.1.30 |
+| RTPengine | mr26.0.1.33 |
 | pjsua | 2.18-35-g24abb067 |
 
 Each VM installs them on its first boot with
@@ -212,9 +212,9 @@ in, was read without error by labctl's `ReadImages`.
 
 ```
 hack/build-images.sh rtpengine pjsua
-podman save --format docker-archive -o rtpengine.tar localhost/dra-voip/rtpengine:mr26.0.1.30
+podman save --format docker-archive -o rtpengine.tar localhost/dra-voip/rtpengine:mr26.0.1.33
 podman save --format docker-archive -o pjsua.tar localhost/dra-voip/pjsua:2.18-35-g24abb067
-podman image inspect --format '{{.Id}}' localhost/dra-voip/rtpengine:mr26.0.1.30 localhost/dra-voip/pjsua:2.18-35-g24abb067
+podman image inspect --format '{{.Id}}' localhost/dra-voip/rtpengine:mr26.0.1.33 localhost/dra-voip/pjsua:2.18-35-g24abb067
 sha256sum rtpengine.tar pjsua.tar
 git rev-parse HEAD
 ```
@@ -226,7 +226,7 @@ Write them into `images.json`, each image ID with `sha256:` before it:
   "schema": 2,
   "commit": "<commit>",
   "images": [
-    {"name": "rtpengine", "ref": "localhost/dra-voip/rtpengine:mr26.0.1.30", "kind": "archive",
+    {"name": "rtpengine", "ref": "localhost/dra-voip/rtpengine:mr26.0.1.33", "kind": "archive",
      "configDigest": "sha256:<rtpengine image ID>", "archive": "rtpengine.tar",
      "archiveSHA256": "<rtpengine.tar SHA-256>", "target": "worker"},
     {"name": "pjsua", "ref": "localhost/dra-voip/pjsua:2.18-35-g24abb067", "kind": "archive",

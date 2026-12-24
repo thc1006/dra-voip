@@ -277,7 +277,7 @@ g2_chart() {
     --set "images.executor=$(digest "$EXECUTOR" "$out/images-cp.txt")" \
     --set "images.postgres=$(digest "$POSTGRES" "$out/images-cp.txt")" \
     --set "relay.image=$(digest "${relay_image:-$RELAY}" "$out/images-worker-a.txt")" \
-    --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.30 "$out/images-worker-a.txt")" \
+    --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.33 "$out/images-worker-a.txt")" \
     --set kamailio.listen=10.77.0.10:5060 --set-file "kamailio.uaList=$out/ua.list" "${@:2}" >"$out/helm.txt"
 }
 

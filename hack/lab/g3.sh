@@ -131,7 +131,7 @@ install() {
     --set-json 'controller.nodeSelector={"node-role.kubernetes.io/control-plane": ""}' \
     --set-json 'controller.tolerations=[{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}]' \
     --set "relay.image=$(digest "${relay_image:-$RELAY}" "$out/images-worker-a.txt")" \
-    --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.30 "$out/images-worker-a.txt")" \
+    --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.33 "$out/images-worker-a.txt")" \
     --set relay.protocol=1 ${hold:+--set relay.startDeadlineSeconds=0} >"$out/helm.txt"
   "$stage/bin/manifests" -blocks "$blocks" -node worker-a,worker-b -ip "$a,$b" \
     -machine-uuid "$(k get node worker-a -o 'jsonpath={.status.nodeInfo.systemUUID}'),$(k get node worker-b -o 'jsonpath={.status.nodeInfo.systemUUID}')" >"$out/manifests.yaml"
