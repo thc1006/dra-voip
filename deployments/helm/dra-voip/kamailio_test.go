@@ -221,9 +221,10 @@ func TestKamailioNamespace(t *testing.T) {
 	}
 }
 
-// Kamailio is ready while the executor marks its ctl calls, and PostgreSQL
-// ready and alive while it accepts connections on its socket. Kamailio
-// has no liveness probe: its ctl handler may wait seconds for relays.
+// Kamailio is ready while the executor marks its ctl calls, the executor
+// while its record has Kamailio open, and PostgreSQL ready and alive while
+// it accepts connections on its socket. Kamailio has no liveness probe:
+// its ctl handler may wait seconds for relays.
 func TestKamailioProbes(t *testing.T) {
 	var d appsv1.Deployment
 	get(t, mustRender(t), "Deployment", "kamailio", &d)
