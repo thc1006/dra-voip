@@ -87,7 +87,7 @@ func startRTPengine(t *testing.T, image string) *rtpengine {
 // sockets returns how many UDP sockets are bound to r's media ports.
 func (r *rtpengine) sockets(t *testing.T) int {
 	t.Helper()
-	n, err := g0a.MediaSockets(r.Relay)
+	n, err := g0a.MediaSockets(t.Context(), r.Relay)
 	if err != nil {
 		t.Fatal(err)
 	}
