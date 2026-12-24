@@ -57,12 +57,12 @@ import (
 // cases of L5's drivers, which run on kind and on the lab, and the gate
 // fault cases M10, M16 and NG05 and M07's restart of Kamailio on the lab.
 var cases = []g3.Case{
-	{ID: "D03", Driver: "test/e2e/g3/d03.sh", LabDriver: "test/e2e/g3/d03lab.sh", HoldsRelay: true, Faults: true, Variants: []g3.Variant{
-		{Name: "prepare", Env: []string{"D03_POINTS=prepare/after-intent prepare/after-witness prepare/after-base-read prepare/after-cas"}},
-		{Name: "files", Env: []string{"D03_POINTS=files/after-tmp-fsync files/after-rename files/after-dir-fsync prepare/before-reply"}},
-		{Name: "authorize", Env: []string{"D03_POINTS=authorize/after-intent authorize/after-cas sync/after-cas heartbeat/after-cas"}},
-		{Name: "unprepare", Env: []string{"D03_POINTS=unprepare/after-revoke unprepare/after-cdi-delete unprepare/after-config-delete"}},
-	}},
+	{ID: "D03", Driver: "test/e2e/g3/d03.sh", LabDriver: "test/e2e/g3/d03lab.sh", HoldsRelay: true, Faults: true, Variants: d03Groups,
+		Lab: &g3.Case{HoldsRelay: true, Faults: true, Variants: slices.Concat(d03Groups, []g3.Variant{
+			d03Point("prepare/config-write"), d03Point("prepare/cdi-write"), d03Point("prepare/readback"), d03Point("prepare/before-commit"),
+			d03Point("files/after-claims-dir-fsync"), d03Point("unprepare/revoke-write"),
+			d03Point("store/commit-error-before"), d03Point("store/commit-error-after"), d03Point("wid/after-chunk-reseal"),
+		})}},
 	{ID: "D08", Driver: "hack/demo/handover.sh", LabDriver: "test/e2e/g3/d08lab.sh", G2: true, Variants: []g3.Variant{{Name: "node-pod-deleted"}}},
 	{ID: "D12", Driver: "test/e2e/g3/d12.sh", LabDriver: "test/e2e/g3/d12lab.sh", Variants: []g3.Variant{{Name: "revoked"}}},
 	{ID: "D13", Driver: "test/e2e/g3/d13.sh", LabDriver: "test/e2e/g3/d13lab.sh", Variants: []g3.Variant{{Name: "new-machine"}},
@@ -146,6 +146,19 @@ var cases = []g3.Case{
 		{Name: "sigterm", Env: []string{"X03_VARIANT=sigterm"}},
 		{Name: "sigkill", Env: []string{"X03_VARIANT=sigkill"}},
 	}},
+}
+
+// d03Groups are D03's groups of fault points, as on kind.
+var d03Groups = []g3.Variant{
+	{Name: "prepare", Env: []string{"D03_POINTS=prepare/after-intent prepare/after-witness prepare/after-base-read prepare/after-cas"}},
+	{Name: "files", Env: []string{"D03_POINTS=files/after-tmp-fsync files/after-rename files/after-dir-fsync prepare/before-reply"}},
+	{Name: "authorize", Env: []string{"D03_POINTS=authorize/after-intent authorize/after-cas sync/after-cas heartbeat/after-cas"}},
+	{Name: "unprepare", Env: []string{"D03_POINTS=unprepare/after-revoke unprepare/after-cdi-delete unprepare/after-config-delete"}},
+}
+
+// d03Point is D03's variant of fault point p alone, named for p with - for /.
+func d03Point(p string) g3.Variant {
+	return g3.Variant{Name: strings.ReplaceAll(p, "/", "-"), Env: []string{"D03_POINTS=" + p}}
 }
 
 func main() {
