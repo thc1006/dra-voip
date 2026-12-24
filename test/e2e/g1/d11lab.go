@@ -146,7 +146,8 @@ func RecordLab(r *VariantRun, dir string) error {
 // dra-voip-node process in the logs. Our images are those d11.sh loaded on
 // worker-a, by the digest references the chart was given; images.env's
 // NODE_FAULTS is a test build. Their IDs come from the stage's records,
-// which a formal run keeps in images beside dir.
+// which a formal run keeps in images beside dir, and else from worker-a's
+// crictl.
 func RecordRanOn(r *VariantRun, dir string) error {
 	if err := r.ReadCluster(filepath.Join(dir, "raw")); err != nil {
 		return err
@@ -201,6 +202,24 @@ func RecordRanOn(r *VariantRun, dir string) error {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 		recs = append(recs, rec)
+	}
+	b, err := read("images-worker-a-ids", "harness-log", "images-worker-a.json")
+	if err != nil {
+		return err
+	}
+	var cri struct {
+		Images []struct {
+			ID       string
+			RepoTags []string
+		}
+	}
+	if err := json.Unmarshal(b, &cri); err != nil {
+		return fmt.Errorf("images-worker-a.json: %w", err)
+	}
+	for _, im := range cri.Images {
+		for _, tag := range im.RepoTags {
+			recs = append(recs, kind.ImageRecord{Image: tag, ImageID: strings.TrimPrefix(im.ID, "sha256:")})
+		}
 	}
 	var ours, tests []string
 	for l := range strings.Lines(string(list)) {
