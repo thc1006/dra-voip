@@ -62,9 +62,9 @@ func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 	unprobed := filepath.Join(t.TempDir(), "unprobed")
 	kubectl := `case "$*" in
 *"delete -n voip-ns1 pod relay-n "*) touch ` + unprobed + ` ;;
-*"get -n voip-ns1 pod relay-n --ignore-not-found -o name") [ -e ` + unprobed + ` ] || echo pod/relay-n ;;
+*"get -n voip-ns1 pod relay-n --ignore-not-found -o name"*) [ -e ` + unprobed + ` ] || echo pod/relay-n ;;
 *"` + endRelayA + `") touch ` + ended + ` ;;
-*"get -n voip-ns1 pod relay-a --ignore-not-found -o name") [ -e ` + ended + ` ] || echo pod/relay-a ;;
+*"get -n voip-ns1 pod relay-a --ignore-not-found -o name"*) [ -e ` + ended + ` ] || echo pod/relay-a ;;
 *"get relayepochs -o json") [ ! -e ` + ended + ` ] || echo '{"items": [{"spec": {"claimUID": "u1"}, "status": {"node": {"endReason": "Stopped"}}}]}' ;;
 *"taint node worker-a node.kubernetes.io/out-of-service=nodeshutdown:NoExecute") touch ` + evicted + ` ;;
 *"get pods -n dra-voip-system --field-selector spec.nodeName=worker-a --watch"*)
@@ -199,7 +199,7 @@ func TestF02LabCut(t *testing.T) {
 	if !labfake.InOrder(calls, want) || strings.Count(calls, "g0run faults") != 1 || !faults.MatchString(calls) || strings.Contains(calls, endRelayA) {
 		t.Errorf("f02lab.sh's calls are not %q in order with one g0run faults under the lab lock and no %q:\n%s", want, endRelayA, calls)
 	}
-	if n := strings.Count(calls, "get -n voip-ns1 pod relay-n --ignore-not-found -o name\n"); n != 1 {
+	if n := strings.Count(calls, "get -n voip-ns1 pod relay-n --ignore-not-found -o name --request-timeout=30s\n"); n != 1 {
 		t.Errorf("f02lab.sh looked for relay-n's Pod %d times after deleting it, want 1", n)
 	}
 	plan, err := os.ReadFile(filepath.Join(out, "plan.json"))
@@ -408,7 +408,7 @@ func TestF03Lab(t *testing.T) {
 	}{
 		{variant: "pod", want: []string{"get node worker-a -o json", "delete -n voip-ns1 pod relay-a --grace-period=0 --force", "get -n voip-ns1 pod f02-probe -o json"}},
 		{variant: "claim", want: []string{"get node worker-a -o json", "delete -n voip-ns1 resourceclaim c1 --wait=false", "get -n voip-ns1 pod f02-probe -o json",
-			"--as=system:serviceaccount:f02-binder:f02-binder", endRelayA, "get -n voip-ns1 pod relay-a --ignore-not-found -o name\n", "get relayepochs -o json"}},
+			"--as=system:serviceaccount:f02-binder:f02-binder", endRelayA, "get -n voip-ns1 pod relay-a --ignore-not-found -o name --request-timeout=30s\n", "get relayepochs -o json"}},
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
 			out, calls, err := runF02Lab(t, "F02_WINDOW=0", "F02_VARIANT="+tc.variant)

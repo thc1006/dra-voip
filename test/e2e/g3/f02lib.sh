@@ -178,7 +178,7 @@ f02_unprobe() {
 # error is no such answer.
 pod_gone() {
   local o
-  o=$("${kubectl[@]}" get -n "$ns" pod "$1" --ignore-not-found -o name) && [[ -z $o ]]
+  o=$("${kubectl[@]}" get -n "$ns" pod "$1" --ignore-not-found -o name --request-timeout=30s) && [[ -z $o ]]
 }
 
 # notready: cp sees worker-a not Ready.

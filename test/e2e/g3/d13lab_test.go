@@ -45,7 +45,8 @@ import (
 // run until stopped, or end at once with FAKE_WATCH_ENDS; with
 // FAKE_RELAY_GONE relay-1's Pod is gone after the fence, and with
 // FAKE_RELAY_ERR its get fails then; with FAKE_DELETE_ERR its first get
-// after its delete fails and the second finds it. FAKE_CRICTL_RC fails
+// after its delete fails and the second finds it; a get of it without a
+// request timeout logs "kubectl hung". FAKE_CRICTL_RC fails
 // crictl's list of dra-voip-node containers, and FAKE_CRICTL_EMPTY
 // empties it on one VM; FAKE_NEW_POD adds container c2 of Pod u2 from the
 // second list. Only crictl logs -f gives a 401 line, and it ends 0.2 s
@@ -75,12 +76,13 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 *"delete node worker-a"*) touch ` + nodeGone + ` ;;
 *"delete -n voip-ns1 pod relay-1"*) touch ` + deleted + ` ;;
 *"get -n voip-ns1 pod relay-1"*)
+  case "$*" in *--request-timeout=*) ;; *) echo "kubectl hung" >>"$LAB_STATE/calls" ;; esac
   if [ -n "${FAKE_RELAY_ERR:-}" ] && [ -e ` + fenced + ` ]; then exit 1; fi
   if [ -n "${FAKE_DELETE_ERR:-}" ] && [ -e ` + deleted + ` ]; then
     echo read >>` + deleted + `
     case $(wc -l <` + deleted + `) in 1) exit 1 ;; 2) echo pod/relay-1 && exit 0 ;; esac
   fi
-  if ` + gone + `; then case "$*" in *--ignore-not-found) exit 0 ;; esac; exit 1; fi
+  if ` + gone + `; then case "$*" in *--ignore-not-found*) exit 0 ;; esac; exit 1; fi
   case "$*" in *"-o name"*) echo pod/relay-1 ;; *) echo '{}' ;; esac ;;
 *"--watch"*)
   echo '{"type": "ADDED", "object": {}}'
@@ -261,8 +263,8 @@ func TestD13LabFence(t *testing.T) {
 		"g0run fence -vm worker-a -witness cp -after 15s -for 60s -out " + out + " -state", "-lock-fd 3",
 		"get -n voip-ns1 pod relay-1 -o json", "dra-voip-plan transfer -realm", "-node worker-a -machine-uuid C -fencing-ref", "delete -n voip-ns1 pod relay-1 --grace-period=0 --force",
 		"dra-voip-plan transfer", "get blockquarantines", "ssh dravoip@10.78.0.13 sudo crictl ps -a -q"}
-	if !labfake.InOrder(calls, want) {
-		t.Errorf("d13lab.sh's calls are not %q in order:\n%s", want, calls)
+	if !labfake.InOrder(calls, want) || strings.Contains(calls, "kubectl hung") {
+		t.Errorf("d13lab.sh's calls are not %q in order with no kubectl hung:\n%s", want, calls)
 	}
 	// The old machine's logs are followed until 720 s, the fence waits
 	// for T2 at 780 s, and relay-1's delete for 300 s after the fence.
