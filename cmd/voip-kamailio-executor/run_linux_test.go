@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -344,5 +345,38 @@ func TestNewCtl(t *testing.T) {
 	m, ok := c.(markedCtl)
 	if s, sok := m.Ctl.(*binrpc.Socket); !ok || !sok || s.Path != "/run/kamailio/kamailio_ctl" || m.ready != "/run/ready" {
 		t.Errorf("newCtl with ready = %+v, want the socket marked at /run/ready", c)
+	}
+}
+
+// The probe passes only while the record has Kamailio open: not after a
+// new incarnation, a lost record or a term behind, and not without one.
+func TestProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		r    *executor.Record
+		want int
+	}{
+		{name: "open", r: &executor.Record{Term: 2, Incarnation: "A"}, want: 0},
+		{name: "waits for a fence", r: &executor.Record{Term: 1, Incarnation: "A", Closed: true, FenceAbove: 1}, want: 1},
+		{name: "lost", r: &executor.Record{Lost: true, LostTerm: 2}, want: 1},
+		{name: "term behind", r: &executor.Record{Term: 2, Incarnation: "A", TermBehind: true, BehindTerm: 1}, want: 1},
+		{name: "no record", want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.r != nil {
+				b, err := json.Marshal(tc.r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "state.json"), b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var stderr bytes.Buffer
+			if got := run(t.Context(), []string{"--probe", "--dir=" + dir}, &stderr); got != tc.want {
+				t.Errorf("run(--probe) = %d, stderr %q; want %d", got, stderr.String(), tc.want)
+			}
+		})
 	}
 }

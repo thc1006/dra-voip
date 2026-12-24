@@ -19,6 +19,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
 
@@ -141,4 +143,18 @@ func (m markedCtl) Call(ctx context.Context, method string, params ...any) ([]bi
 		_ = os.WriteFile(m.ready, nil, 0o644)
 	}
 	return v, err
+}
+
+// probe returns 0 while the record in dir has Kamailio open to new calls,
+// and 1 otherwise, with the reason on stderr.
+func probe(dir string, stderr io.Writer) int {
+	r, err := executor.ReadRecord(dir)
+	if err == nil && (r.Closed || r.Lost || r.TermBehind) {
+		err = fmt.Errorf("kamailio is closed to new calls: record closed %t, lost %t, term behind %t", r.Closed, r.Lost, r.TermBehind)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "voip-kamailio-executor: %v\n", err)
+		return 1
+	}
+	return 0
 }
