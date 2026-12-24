@@ -65,8 +65,8 @@ func TestPrepareChecksRecordBeforePublishing(t *testing.T) {
 	st.Generation, st.TxnID, st.WriteID = st.Generation+3, ids.TxnID{8}.String(), ids.WriteID{6}.String()
 	tn.api.put(st)
 	taints := tn.publishing()
-	if _, err := tn.prepare(t); err == nil {
-		t.Error("second Prepare succeeded, want an error")
+	if _, err := tn.prepare(t); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), "is Quarantined") {
+		t.Errorf("second Prepare = %v, want a Quarantined block, not a retry", err)
 	}
 	for _, b := range []string{testBlock, other} {
 		if got, want := taints[b], "Quarantined"; got != want {
