@@ -39,8 +39,10 @@ import (
 // has ended. relay-n's Pod is not found once deleted. With FAKE_SSH_FAILS
 // set to N, ssh fails the first N times it runs true or restarts kubelet;
 // it sends TERM to its caller whenever it runs FAKE_SSH_TERM. crictl on
-// worker-a lists FAKE_NODE_CONTAINERS when set, else c0ffee. It returns
-// the output directory, the lab's calls and the driver's error.
+// worker-a lists FAKE_NODE_CONTAINERS when set, else c0ffee. The API
+// server never answers the cleanup's taint and delete: kubectl gives up
+// with its timeout flags, and without them it logs "kubectl hung". It
+// returns the output directory, the lab's calls and the driver's error.
 func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	evicted, gone := filepath.Join(t.TempDir(), "evicted"), filepath.Join(t.TempDir(), "gone")
@@ -70,6 +72,8 @@ func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 *"logs -n dra-voip-system pod/node-a --all-containers") echo "log of pod/node-a" ;;
 *" logs "*) exit 1 ;;
 *"relay relay-n"*) ;;
+*"out-of-service-"*) case "$*" in *--request-timeout=*) exit 1 ;; esac; echo "kubectl hung" >>"$LAB_STATE/calls" ;;
+*" delete --ignore-not-found "*) case "$*" in *--request-timeout=*--timeout=*) exit 1 ;; esac; echo "kubectl hung" >>"$LAB_STATE/calls" ;;
 *) echo '{}' ;;
 esac
 `
@@ -218,22 +222,23 @@ func TestF02LabNodeContainer(t *testing.T) {
 // A cut that g0run did not finish fails the run, kubelet goes on and the
 // copy of dra-voip-node's log stops. In node-deleted kubelet restarts
 // first, once ssh reaches worker-a, which registers the deleted Node
-// worker-a again. A failed restart and a TERM during it stop neither.
+// worker-a again. A failed restart and a TERM during it stop neither, nor
+// does an API server that no longer answers.
 func TestF02LabCutFailed(t *testing.T) {
 	for _, tc := range []struct {
 		variant string
 		want    []string
 	}{
-		{variant: "cut", want: []string{"ssh sudo systemctl kill --signal CONT kubelet", "sudo systemctl stop g3-node-log"}},
+		{variant: "cut", want: []string{"ssh sudo systemctl kill --signal CONT kubelet", "out-of-service-", "f02-binder.yaml", "sudo systemctl stop g3-node-log"}},
 		{variant: "node-deleted", want: []string{"ssh true\n", "ssh true\n", "ssh sudo systemctl restart kubelet",
-			"ssh sudo systemctl kill --signal CONT kubelet", "sudo systemctl stop g3-node-log"}},
+			"ssh sudo systemctl kill --signal CONT kubelet", "out-of-service-", "f02-binder.yaml", "sudo systemctl stop g3-node-log"}},
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
 			_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_RC=1", "F02_VARIANT="+tc.variant,
 				"FAKE_SSH_FAILS=1", "FAKE_SSH_TERM=sudo systemctl restart kubelet")
 			i := strings.LastIndex(calls, "g0run faults")
-			if err == nil || i < 0 || !labfake.InOrder(calls[i:], tc.want) {
-				t.Errorf("f02lab.sh with g0run failing: error %v, calls\n%s\nwant an error and %q in order after g0run", err, calls, tc.want)
+			if err == nil || i < 0 || !labfake.InOrder(calls[i:], tc.want) || strings.Contains(calls, "kubectl hung") {
+				t.Errorf("f02lab.sh with g0run failing: error %v, calls\n%s\nwant an error, %q in order after g0run and no kubectl hung", err, calls, tc.want)
 			}
 		})
 	}

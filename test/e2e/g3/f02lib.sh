@@ -209,8 +209,9 @@ f02_ended() {
 f02_restore() {
   f02_unwatch
   kubelet_signal CONT || true
-  "${kubectl[@]}" taint node "$worker" node.kubernetes.io/out-of-service- 2>/dev/null || true
-  "${kubectl[@]}" delete --ignore-not-found -f "$root/test/e2e/g3/f02-binder.yaml" || true
+  # kubectl has no request timeout here, and an exit trap may ignore Ctrl-C.
+  "${kubectl[@]}" taint node "$worker" node.kubernetes.io/out-of-service- --request-timeout=30s 2>/dev/null || true
+  "${kubectl[@]}" delete --ignore-not-found --request-timeout=30s --timeout=60s -f "$root/test/e2e/g3/f02-binder.yaml" || true
 }
 
 # f02_collect keeps what the judges read at the end of the run.
