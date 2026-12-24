@@ -134,17 +134,17 @@ func start(t *testing.T, dir, bin string, args ...string) (<-chan struct{}, func
 	return done, stop
 }
 
-// startEnv starts etcd and kube-apiserver on free loopback ports and waits
-// until the apiserver is ready. Another process can bind a port between its
-// pick and its use, so a start that fails on that is tried again on new
-// ports, three times in all.
-func startEnv(t *testing.T) *env {
+// startEnv starts etcd and kube-apiserver on free loopback ports, with
+// apiArgs added to the apiserver's flags, and waits until it is ready.
+// Another process can bind a port between its pick and its use, so a start
+// that fails on that is tried again on new ports, three times in all.
+func startEnv(t *testing.T, apiArgs ...string) *env {
 	t.Helper()
 	bin := controlPlaneDir(t)
 	dir := t.TempDir()
 	admin, anon := writePKI(t, dir)
 	for try := 1; ; try++ {
-		e, err := startOnce(t, bin, dir, admin, anon, envPorts(t))
+		e, err := startOnce(t, bin, dir, admin, anon, envPorts(t), apiArgs...)
 		if err == nil {
 			return e
 		}
@@ -158,7 +158,7 @@ func startEnv(t *testing.T) *env {
 // startOnce runs etcd and kube-apiserver from bin on ports, with the PKI in
 // dir, and waits until the apiserver is ready. If either exits first, it
 // stops the other and returns why.
-func startOnce(t *testing.T, bin, dir string, admin, anon *tls.Config, ports []int) (*env, error) {
+func startOnce(t *testing.T, bin, dir string, admin, anon *tls.Config, ports []int, apiArgs ...string) (*env, error) {
 	t.Helper()
 	run := t.TempDir()
 	etcdURL := fmt.Sprintf("http://127.0.0.1:%d", ports[0])
@@ -169,10 +169,10 @@ func startOnce(t *testing.T, bin, dir string, admin, anon *tls.Config, ports []i
 		"--listen-peer-urls="+peerURL, "--initial-advertise-peer-urls="+peerURL,
 		"--initial-cluster=default="+peerURL, "--log-level=warn")
 	f := func(name string) string { return filepath.Join(dir, name) }
-	api, stopAPI := start(t, run, filepath.Join(bin, "kube-apiserver"), "--etcd-servers="+etcdURL,
+	api, stopAPI := start(t, run, filepath.Join(bin, "kube-apiserver"), append([]string{"--etcd-servers=" + etcdURL,
 		"--bind-address=127.0.0.1", "--advertise-address=127.0.0.1", fmt.Sprintf("--secure-port=%d", port),
-		"--cert-dir="+dir, "--tls-cert-file="+f("serving.crt"), "--tls-private-key-file="+f("serving.key"),
-		"--client-ca-file="+f("ca.crt"), "--authorization-mode=RBAC", "--endpoint-reconciler-type=none",
+		"--cert-dir=" + dir, "--tls-cert-file=" + f("serving.crt"), "--tls-private-key-file=" + f("serving.key"),
+		"--client-ca-file=" + f("ca.crt"), "--authorization-mode=RBAC", "--endpoint-reconciler-type=none",
 		"--service-cluster-ip-range=10.0.0.0/24", "--allow-privileged=true",
 		// The beta versions are off by default, but a cluster may serve them;
 		// the policies must hold for them too.
@@ -180,7 +180,7 @@ func startOnce(t *testing.T, bin, dir string, admin, anon *tls.Config, ports []i
 		// Without them the API drops the fields that two rules deny.
 		"--feature-gates=GenericWorkload=true,DRAOptionalNodeOperations=true",
 		"--service-account-issuer=https://kubernetes.default.svc",
-		"--service-account-key-file="+f("sa.key"), "--service-account-signing-key-file="+f("sa.key"))
+		"--service-account-key-file=" + f("sa.key"), "--service-account-signing-key-file=" + f("sa.key")}, apiArgs...)...)
 	e := &env{
 		url:   fmt.Sprintf("https://127.0.0.1:%d", port),
 		admin: &http.Client{Transport: &http.Transport{TLSClientConfig: admin}, Timeout: 30 * time.Second},
