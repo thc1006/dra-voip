@@ -186,7 +186,8 @@ Cooling.
    record names it. dra-voip-node retires an Available or Quarantined block in its next
    round, every 5 seconds. With `kamailio`, run `retire` again then: it disables the
    block's set once the node reports the block Retired, and until then the set stays
-   enabled for the calls still on it. *Followed on kind with `none`.*
+   enabled for the calls still on it. `add-block`, run again with a plan that marks the
+   block retired and adds no block, disables it as well. *Followed on kind with `none`.*
 
    A Quarantined block whose relay still runs stays Quarantined: the relay Pods list
    above shows it, and deleting the Pod ends the relay. A block in another state goes on
