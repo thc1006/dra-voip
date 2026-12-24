@@ -137,12 +137,14 @@ func (n *Node) fill(ctx context.Context, uid string,
 
 // commitBlockState runs f on block in one local transaction. f makes its
 // changes and returns the block's next state, which the block enters with
-// this boot and its CLOCK_BOOTTIME. Every change of a block's state goes
-// through it, and is recorded once the transaction has committed.
+// this boot and its CLOCK_BOOTTIME. Every change of a block's state but
+// isolate's goes through it, and is recorded once the transaction has
+// committed.
 func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledgerTx, state.BlockRecord) (string, error)) error {
 	var from, to string
 	var epoch ids.EpochID
 	var before state.BlockRecord
+	var at int64
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		b, ok, err := tx.tx.Block(n.Record, block)
 		if err != nil {
@@ -156,7 +158,8 @@ func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledge
 			return err
 		}
 		return tx.tx.ChangeBlock(n.Record, block, func(b *state.BlockRecord) error {
-			b.State, b.StateBootID, b.StateBoottime = to, n.BootID, n.Boottime()
+			at = n.Boottime()
+			b.State, b.StateBootID, b.StateBoottime = to, n.BootID, at
 			epoch = b.Epoch
 			return nil
 		})
@@ -165,7 +168,7 @@ func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledge
 		return err
 	}
 	_ = n.Events.Record("block-state", map[string]string{"block": block, "from": from, "to": to})
-	n.observeStateTime(before, to)
+	n.observeStateTime(before, to, at)
 	// A drain request goes again at each change (design L293).
 	n.push(epoch)
 	return nil
