@@ -108,6 +108,9 @@ controller records each relay's name there before it creates the Pod, so that a
 deleted relay is not created again, even when its `Relay` is deleted and
 created again. It sends a Pod's create request again only after the API server
 refused it, so a lost reply does not make a second Pod under the same name.
+A controller that stops while a Pod's create is still refused, as after an
+upgrade whose relay rules refuse it, writes `create-refused` for the name; the
+next controller sets it back to empty and creates the Pod.
 Releases before the `Relay` read the relays from a ConfigMap `voip-relays`.
 The controller reads it only to record a Warning Event `VoipRelaysIgnored`
 for names there that the ledger lacks, and nothing removes it, so a rollback

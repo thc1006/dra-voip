@@ -204,8 +204,8 @@ func (r *Relays) lost(ctx context.Context, l *corev1.ConfigMap) ([]string, error
 const relayResync = 30 * time.Second
 
 // Start syncs each of namespaces when one of its ConfigMaps, Relays or
-// Pods changes, and every relayResync, until ctx ends. It returns a wait for
-// what it started to end.
+// Pods changes, and every relayResync, until ctx ends, and then records the
+// Creates still refused. It returns a wait for what it started to end.
 func (r *Relays) Start(ctx context.Context, namespaces []string) (func(), error) {
 	if r.pod.DemoMedia {
 		r.event(ctx, "RelayDemoMedia", "relays run with --demo-media: RTPengine starts without ConfirmStart, so production must not use it")
@@ -250,6 +250,7 @@ func (r *Relays) Start(ctx context.Context, namespaces []string) (func(), error)
 		wg.Go(func() { inf.RunWithContext(ctx) })
 	}
 	wg.Go(func() {
+		defer r.recordRefused(context.WithoutCancel(ctx))
 		for {
 			select {
 			case <-ctx.Done():
@@ -470,6 +471,30 @@ func (r *Relays) create(ctx context.Context, key string) error {
 	r.log.Info("relay created", "namespace", pod.Namespace, "relay", pod.Name, "admittedBy", pod.Annotations[admittedByAnnotation])
 	delete(r.admitted, key)
 	return nil
+}
+
+// recordRefused writes createRefused into the ledger for each relay still
+// admitted, unless its ledger was replaced: the API server refused its
+// Create, and this process sends it no more.
+func (r *Relays) recordRefused(ctx context.Context) {
+	for _, key := range slices.Sorted(maps.Keys(r.admitted)) {
+		pod := r.admitted[key]
+		cms := r.client.CoreV1().ConfigMaps(pod.Namespace)
+		l, err := cms.Get(ctx, ledgerName, metav1.GetOptions{})
+		if err != nil {
+			r.log.Warn("relay's refused Create not recorded", "namespace", pod.Namespace, "relay", pod.Name, "err", err)
+			continue
+		}
+		v, ok := l.Data[pod.Name]
+		if !ok || v != "" || !strings.HasPrefix(pod.Annotations[admittedByAnnotation], string(l.UID)+"/") {
+			continue
+		}
+		if _, err := writeLedger(ctx, cms, l, pod.Name, createRefused); err != nil {
+			r.log.Warn("relay's refused Create not recorded", "namespace", pod.Namespace, "relay", pod.Name, "err", err)
+			continue
+		}
+		r.log.Info("relay's refused Create recorded", "namespace", pod.Namespace, "relay", pod.Name)
+	}
 }
 
 // recordUIDs writes into the ledger l the UID of each relay Pod it lacks.
