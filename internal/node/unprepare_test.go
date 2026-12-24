@@ -66,21 +66,6 @@ func (tn *testNode) storedFiles(t *testing.T) uint64 {
 	return g.Counts.Files
 }
 
-// revoked reports whether uid has a revocation.
-func (tn *testNode) revoked(t *testing.T, uid string) bool {
-	t.Helper()
-	var ok bool
-	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
-		var err error
-		_, ok, err = tx.Claim(state.Revoked, uid)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ok
-}
-
 // A Prepared block that was never authorized goes to Cleaning, and the
 // claim's files go, on disk and stored (design L298, L300, L303).
 func TestUnprepareReleasesPrepared(t *testing.T) {
@@ -104,7 +89,7 @@ func TestUnprepareReleasesPrepared(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(tn.Claims, testUID)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("config directory: %v", err)
 	}
-	if !tn.revoked(t, testUID) {
+	if _, ok := tn.revocation(t, testUID); !ok {
 		t.Error("no revocation")
 	}
 	if !strings.Contains(tn.log.String(), `"from":"Prepared","to":"Cleaning"`) {
@@ -174,8 +159,11 @@ func TestUnprepareUnknownUID(t *testing.T) {
 		if err := tn.unprepare(t, c.uid); err != nil {
 			t.Errorf("%q: %v", c.uid, err)
 		}
-		if got := c.revoked && tn.revoked(t, c.uid); got != c.revoked {
-			t.Errorf("%q: revoked %v, want %v", c.uid, got, c.revoked)
+		if !c.revoked {
+			continue
+		}
+		if _, ok := tn.revocation(t, c.uid); !ok {
+			t.Errorf("%q: not revoked", c.uid)
 		}
 	}
 	if _, err := os.Lstat(other); err != nil {
