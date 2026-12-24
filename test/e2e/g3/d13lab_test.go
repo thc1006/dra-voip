@@ -53,11 +53,12 @@ import (
 // empties it on one VM; FAKE_NEW_POD adds container c2 of Pod u2 from the
 // second list. Only crictl logs -f gives a 401 line, and it ends 0.2 s
 // later with "followed ID" in the calls. FAKE_FOLLOW drop, timeout,
-// gone or removed ends it 255, 124 or 1, removed with a stop event; two
-// adds container c3 of Pod u1, whose follow writes an event line while
-// c1's writes half of one; drop-c3 adds c3 and ends only its follow 255;
-// late-c1 adds c3 and ends c1's follow 255 1.5 s after c3's ends 0;
-// hang makes it stop the driver and run on. pgrep logs its arguments.
+// gone, removed or quoted ends it 255, 124 or 1, removed with a stop
+// event and quoted with one inside a line; two adds container c3 of Pod
+// u1, whose follow writes an event line while c1's writes half of one;
+// drop-c3 adds c3 and ends only its follow 255; late-c1 adds c3 and ends
+// c1's follow 255 1.5 s after c3's ends 0; hang makes it stop the driver
+// and run on. pgrep logs its arguments.
 // With FAKE_LATE date +%s is 800 s ahead after the join. FAKE_OLD_POD
 // gone or err makes the old dra-voip-node Pod's get after T1 find no Pod
 // or fail. Once Node worker-a is deleted, relay-1's Pod is gone, and so
@@ -156,10 +157,13 @@ case "$1" in
   late-c1:c1) /bin/sleep 1.5 ;;
   esac
   printf 'log of %s\nE1223 reflector.go: Unauthorized\n' "$id"
-  [ "${FAKE_FOLLOW:-}" != removed ] || echo 'dravoip-event {"seq":2,"process":"c1","kind":"stop"}'
+  case ${FAKE_FOLLOW:-} in
+  removed) echo 'dravoip-event {"seq":2,"process":"c1","kind":"stop"}' ;;
+  quoted) echo 'I1224 read dravoip-event {"seq":2,"process":"c1","kind":"stop"}' ;;
+  esac
   /bin/sleep 0.2
   echo "followed $id" >>` + calls + `
-  case ${FAKE_FOLLOW:-}:$id in drop:* | drop-c3:c3 | late-c1:c1) exit 255 ;; timeout:*) exit 124 ;; gone:* | removed:*) exit 1 ;; esac ;;
+  case ${FAKE_FOLLOW:-}:$id in drop:* | drop-c3:c3 | late-c1:c1) exit 255 ;; timeout:*) exit 124 ;; gone:* | removed:* | quoted:*) exit 1 ;; esac ;;
 *"crictl logs"*) echo "log of ${1##* }" ;;
 esac
 `,
@@ -545,9 +549,9 @@ func TestD13LabNewOldPod(t *testing.T) {
 }
 
 // d13lab.sh goes on to the fence after a follow of the old machine's
-// logs ends 0 or 124, or with dra-voip-node's stop event in the log, and
-// fails otherwise, also when only the second follow fails. Its exit trap
-// then stops no follow that has ended.
+// logs ends 0 or 124, or with dra-voip-node's stop event at a line's
+// start, and fails otherwise, also when only the second follow fails. Its
+// exit trap then stops no follow that has ended.
 func TestD13LabFollowDrop(t *testing.T) {
 	for _, tc := range []struct {
 		follow string
@@ -558,6 +562,7 @@ func TestD13LabFollowDrop(t *testing.T) {
 		{follow: "late-c1"},
 		{follow: "gone"},
 		{follow: "removed", fenced: true},
+		{follow: "quoted"},
 		{follow: "timeout", fenced: true},
 	} {
 		t.Run(tc.follow, func(t *testing.T) {
