@@ -60,13 +60,21 @@ func ReadLabState(read func(name string) ([]byte, error)) (LabState, error) {
 		return b
 	}
 	text := func(name string) string { return strings.TrimSpace(string(file(name))) }
+	// value is a file's text that run.json needs, and an error when empty.
+	value := func(name string) string {
+		v := text(name)
+		if v == "" {
+			errs = append(errs, fmt.Errorf("%s is empty", name))
+		}
+		return v
+	}
 	var s LabState
 	var err error
 	s.At, err = time.Parse(time.RFC3339Nano, text("at.txt"))
 	errs = append(errs, err)
 	s.HostSHA256, s.Commit = runjson.SHA256(text("host-state-sha256.txt")), runjson.Commit(text("lab-commit.txt"))
-	s.KernelRelease = text("kernel-release.txt")
-	s.Platform = runjson.Platform{Libvirt: text("libvirt-version.txt"), QEMU: text("qemu-version.txt"), CPUModel: text("cpu-model.txt")}
+	s.KernelRelease = value("kernel-release.txt")
+	s.Platform = runjson.Platform{Libvirt: value("libvirt-version.txt"), QEMU: value("qemu-version.txt"), CPUModel: value("cpu-model.txt")}
 	b := &s.Bridge
 	b.BrNetfilterLoaded, b.NFConntrackBridgeLoaded = bridgenf.ParseLsmod(text("lsmod.txt"))
 	calls := map[string]string{}
