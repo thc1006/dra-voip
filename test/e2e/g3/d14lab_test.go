@@ -71,8 +71,9 @@ esac
 	state := strings.TrimPrefix(env[1], "LAB_STATE=")
 	bin := strings.TrimPrefix(strings.SplitN(env[0], string(os.PathListSeparator), 2)[0], "PATH=")
 	labfake.WriteFiles(t, map[string]string{filepath.Join(bin, "ssh"): `#!/bin/sh
+for x; do [ "$x" = -- ] && break; h=$x; done
 shift $(($# - 1))
-echo "ssh $1" >>` + calls + `
+echo "ssh $h $1" >>` + calls + `
 case "$1" in
 ${FAKE_SSH_FAIL:-""}) exit 1 ;;
 *"tee /var/lib/dra-voip/faults.json"*) cat >` + filepath.Join(fake, "faults.json") + `; exit ;;
@@ -113,13 +114,13 @@ func TestD14LabVariants(t *testing.T) {
 		obs     int
 	}{
 		{variant: "disk", want: []string{"get relayepochs", "name=voip-controller", "labctl worker-snapshot -state", "-vm worker-a -name d14 -lock-fd 3\n",
-			"logs -n dra-voip-system", "ssh sudo nft -f -", "create -f", slices, slices, "kubectl slice-event\n", "get blockquarantines",
-			"labctl worker-revert", "logs -n dra-voip-system", "ssh sudo nft -f -", bq, bq,
-			"ssh sudo crictl ps -q --label io.kubernetes.pod.namespace=voip-ns1 --label io.kubernetes.pod.name=relay-1", "labctl worker-snapshot-delete"}, obs: 4},
-		{variant: "memory-after-witness", want: []string{"ssh sudo tee /var/lib/dra-voip/faults.json", "create -f", "fault-hits.log", "get relayepochs",
-			"name=voip-controller", "labctl worker-snapshot -state", "-lock-fd 3 -memory", "ssh sudo touch /var/lib/dra-voip/d14-release", slices, slices, "create -f",
-			"pod/relay-2", "get -n voip-ns1 pod relay-2 -o json", "kubectl slice-event\n", "labctl worker-revert", "ssh sudo touch /var/lib/dra-voip/d14-release",
-			"fault-hits.log", bq, bq, "ssh sudo crictl ps", "labctl worker-snapshot-delete"}, obs: 5},
+			"logs -n dra-voip-system", "ssh dravoip@10.78.0.11 sudo nft -f -", "create -f", slices, slices, "kubectl slice-event\n", "get blockquarantines",
+			"labctl worker-revert", "logs -n dra-voip-system", "ssh dravoip@10.78.0.11 sudo nft -f -", bq, bq,
+			"ssh dravoip@10.78.0.11 sudo crictl ps -q --label io.kubernetes.pod.namespace=voip-ns1 --label io.kubernetes.pod.name=relay-1", "labctl worker-snapshot-delete"}, obs: 4},
+		{variant: "memory-after-witness", want: []string{"ssh dravoip@10.78.0.11 sudo tee /var/lib/dra-voip/faults.json", "create -f", "fault-hits.log", "get relayepochs",
+			"name=voip-controller", "labctl worker-snapshot -state", "-lock-fd 3 -memory", "ssh dravoip@10.78.0.11 sudo touch /var/lib/dra-voip/d14-release", slices, slices, "create -f",
+			"pod/relay-2", "get -n voip-ns1 pod relay-2 -o json", "kubectl slice-event\n", "labctl worker-revert", "ssh dravoip@10.78.0.11 sudo touch /var/lib/dra-voip/d14-release",
+			"fault-hits.log", bq, bq, "ssh dravoip@10.78.0.11 sudo crictl ps", "labctl worker-snapshot-delete"}, obs: 5},
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
 			out, calls, err := runD14Lab(t, "D14_VARIANT="+tc.variant)
@@ -202,13 +203,13 @@ func TestD14LabDeletesSnapshot(t *testing.T) {
 // Prepare and removes the file, and a failed removal does not keep the
 // snapshot.
 func TestD14LabDisarms(t *testing.T) {
-	disarm := "ssh sudo touch /var/lib/dra-voip/d14-release; sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/fault-hits.log\n"
+	disarm := "ssh dravoip@10.78.0.11 sudo touch /var/lib/dra-voip/d14-release; sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/fault-hits.log\n"
 	for _, tc := range []struct {
 		fail []string
 		want []string
 	}{
-		{fail: []string{"FAKE_CREATE_FAIL=1"}, want: []string{"ssh sudo tee /var/lib/dra-voip/faults.json", "create -f", disarm}},
-		{fail: []string{"FAKE_SNAPSHOT_FAIL=1"}, want: []string{"ssh sudo tee /var/lib/dra-voip/faults.json", "-lock-fd 3 -memory", disarm}},
+		{fail: []string{"FAKE_CREATE_FAIL=1"}, want: []string{"ssh dravoip@10.78.0.11 sudo tee /var/lib/dra-voip/faults.json", "create -f", disarm}},
+		{fail: []string{"FAKE_SNAPSHOT_FAIL=1"}, want: []string{"ssh dravoip@10.78.0.11 sudo tee /var/lib/dra-voip/faults.json", "-lock-fd 3 -memory", disarm}},
 		{fail: []string{"FAKE_REVERT_FAIL=1", "FAKE_SSH_FAIL=sudo touch *;*"}, want: []string{"labctl worker-revert", disarm, "labctl worker-snapshot-delete"}},
 	} {
 		_, calls, err := runD14Lab(t, append(tc.fail, "D14_VARIANT=memory-after-witness")...)
@@ -223,9 +224,9 @@ func TestD14LabDisarms(t *testing.T) {
 // reads, without touching the release file after that.
 func TestD14LabCleansWorker(t *testing.T) {
 	_, calls, err := runD14Lab(t, "D14_VARIANT=memory-after-cas")
-	rm := "ssh sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/d14-release /var/lib/dra-voip/fault-hits.log\n"
-	want := []string{"ssh sudo rm -f /var/lib/dra-voip/d14-release /var/lib/dra-voip/fault-hits.log\n", "ssh sudo tee /var/lib/dra-voip/faults.json",
-		"labctl worker-revert", "ssh sudo cat /var/lib/dra-voip/fault-hits.log", "ssh sudo crictl ps", "ssh sudo journalctl", rm}
+	rm := "ssh dravoip@10.78.0.11 sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/d14-release /var/lib/dra-voip/fault-hits.log\n"
+	want := []string{"ssh dravoip@10.78.0.11 sudo rm -f /var/lib/dra-voip/d14-release /var/lib/dra-voip/fault-hits.log\n", "ssh dravoip@10.78.0.11 sudo tee /var/lib/dra-voip/faults.json",
+		"labctl worker-revert", "ssh dravoip@10.78.0.11 sudo cat /var/lib/dra-voip/fault-hits.log", "ssh dravoip@10.78.0.11 sudo crictl ps", "ssh dravoip@10.78.0.11 sudo journalctl", rm}
 	_, after, _ := strings.Cut(calls, rm)
 	if err != nil || !labfake.InOrder(calls, want) || strings.Contains(after, "d14-release") {
 		t.Errorf("d14lab.sh memory-after-cas: error %v, calls\n%s\nwant %q in order and no release file after the last", err, calls, want)
