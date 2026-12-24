@@ -271,8 +271,10 @@ func TestTerminate(t *testing.T) {
 	if err := j.Append(r); err != nil {
 		t.Fatal(err)
 	}
-	want := Record{Seq: 2, Kind: Terminated, ID: "e1", Result: "rtpengine exited: signal: killed"}
-	if got, err := j.Terminate("e1", want.Result); err != nil || got != want {
+	// A cause over 127 bytes is kept as its hash.
+	cause := "rtpengine exited: " + strings.Repeat("x", 123)
+	want := Record{Seq: 2, Kind: Terminated, ID: "e1", Result: field(cause)}
+	if got, err := j.Terminate("e1", cause); err != nil || got != want {
 		t.Fatalf("Terminate: %+v, %v; want %+v", got, err, want)
 	}
 	if got, err := Records(path); err != nil || len(got) != 2 || got[1] != want {
