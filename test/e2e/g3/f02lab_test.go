@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -39,7 +40,8 @@ import (
 // relay-a's Pod is deleted without force, it is gone and its RelayEpoch
 // has ended. relay-n's Pod is not found once deleted. With FAKE_SSH_FAILS
 // set to N, ssh fails the first N times it runs true or restarts kubelet;
-// it sends TERM to its caller whenever it runs FAKE_SSH_TERM. crictl on
+// a restart of kubelet first sends FAKE_SSH_SIGNAL, as INT for Ctrl-C, to
+// the driver's process group, ssh included. crictl on
 // worker-a lists FAKE_NODE_CONTAINERS when set, else c0ffee. The API
 // server never answers the cleanup's taint and delete: kubectl gives up
 // with its timeout flags, and without them it logs "kubectl hung". With
@@ -89,12 +91,13 @@ esac
 		filepath.Join(bin, "sudo"):  "#!/bin/sh\necho \"sudo $*\" >>" + calls + "\necho 'g3-heartbeat 2026-12-21T00:00:00Z voip-relay=1 rtpengine=2'\n",
 		filepath.Join(bin, "ssh"): "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + `
 cat >/dev/null
-[ "$1" != "${FAKE_SSH_TERM:-}" ] || kill -TERM $PPID
 case $1 in
 *"crictl ps -q"*) printf '%s\n' "${FAKE_NODE_CONTAINERS-c0ffee}" ;;
 "sudo cat /tmp/g3-node.log") echo "copy on worker-a" ;;
 true) [ "$(grep -cxF "ssh $1" ` + calls + `)" -gt "${FAKE_SSH_FAILS:-0}" ] ;;
-"sudo systemctl restart kubelet") [ "$(grep -cxF "ssh $1" ` + calls + `)" -gt "${FAKE_SSH_FAILS:-0}" ] && touch ` + restarted + ` ;;
+"sudo systemctl restart kubelet")
+  [ -z "${FAKE_SSH_SIGNAL:-}" ] || [ "$PPID" -le 1 ] || kill -"$FAKE_SSH_SIGNAL" -"$PPID"
+  [ "$(grep -cxF "ssh $1" ` + calls + `)" -gt "${FAKE_SSH_FAILS:-0}" ] && touch ` + restarted + ` ;;
 esac
 `,
 		filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + `
@@ -119,6 +122,11 @@ exit ${FAKE_G0RUN_RC:-0}
 	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "f02lab.sh"), out)
 	cmd.Env = append(append(os.Environ(), env...), extra...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// The driver inherits a signal the test ignores, as under nohup, and
+	// would ignore it with any exit trap.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGHUP)
+	defer signal.Stop(sigs)
 	b, err := cmd.CombinedOutput()
 	t.Logf("%s", b)
 	c, _ := os.ReadFile(calls)
@@ -237,20 +245,23 @@ func TestF02LabNodeContainer(t *testing.T) {
 // A cut that g0run did not finish fails the run, kubelet goes on and the
 // copy of dra-voip-node's log stops. In node-deleted kubelet restarts
 // first, once ssh reaches worker-a, which registers the deleted Node
-// worker-a again. A failed restart and a TERM during it stop neither, nor
-// does an API server that no longer answers.
+// worker-a again. A failed restart and an INT, TERM or HUP during it stop
+// neither, nor does an API server that no longer answers.
 func TestF02LabCutFailed(t *testing.T) {
+	restarted := []string{"ssh true\n", "ssh true\n", "ssh sudo systemctl restart kubelet",
+		"ssh sudo systemctl kill --signal CONT kubelet", "out-of-service-", "f02-binder.yaml", "sudo systemctl stop g3-node-log"}
 	for _, tc := range []struct {
-		variant string
-		want    []string
+		name, variant, signal string
+		want                  []string
 	}{
-		{variant: "cut", want: []string{"ssh sudo systemctl kill --signal CONT kubelet", "out-of-service-", "f02-binder.yaml", "sudo systemctl stop g3-node-log"}},
-		{variant: "node-deleted", want: []string{"ssh true\n", "ssh true\n", "ssh sudo systemctl restart kubelet",
-			"ssh sudo systemctl kill --signal CONT kubelet", "out-of-service-", "f02-binder.yaml", "sudo systemctl stop g3-node-log"}},
+		{name: "cut", variant: "cut", want: []string{"ssh sudo systemctl kill --signal CONT kubelet", "out-of-service-", "f02-binder.yaml", "sudo systemctl stop g3-node-log"}},
+		{name: "node-deleted INT", variant: "node-deleted", signal: "INT", want: restarted},
+		{name: "node-deleted TERM", variant: "node-deleted", signal: "TERM", want: restarted},
+		{name: "node-deleted HUP", variant: "node-deleted", signal: "HUP", want: restarted},
 	} {
-		t.Run(tc.variant, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_RC=1", "F02_VARIANT="+tc.variant,
-				"FAKE_SSH_FAILS=1", "FAKE_SSH_TERM=sudo systemctl restart kubelet")
+				"FAKE_SSH_FAILS=1", "FAKE_SSH_SIGNAL="+tc.signal)
 			i := strings.LastIndex(calls, "g0run faults")
 			if err == nil || i < 0 || !labfake.InOrder(calls[i:], tc.want) || strings.Contains(calls, "kubectl hung") {
 				t.Errorf("f02lab.sh with g0run failing: error %v, calls\n%s\nwant an error, %q in order after g0run and no kubectl hung", err, calls, tc.want)
