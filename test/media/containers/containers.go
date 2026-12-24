@@ -264,6 +264,11 @@ func runArgs(s Spec, docker bool, modes ...string) ([]string, error) {
 		network = "host"
 	}
 	args = append(args, "--network", network)
+	// docker writes no hosts line for the container's own name, so looking
+	// it up waits on name servers that --network none cannot reach.
+	if docker && network == "none" {
+		args = append(args, "--hostname", "dravoip", "--add-host", "dravoip:127.0.0.1")
+	}
 	if s.Network != "" && s.IP.IsValid() {
 		args = append(args, "--ip", s.IP.String())
 	}
