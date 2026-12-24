@@ -331,6 +331,37 @@ func TestFrozenRow1(t *testing.T) {
 	}
 }
 
+// The Available block is published Frozen unless the last judge ran the
+// table and found the record neither frozen nor to isolate.
+func TestFrozenUntilChecked(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.getErrs = 1
+	if err := tn.reconcileRound(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("round with the record unread = %v, want a retry", err)
+	}
+	if got := tn.publishedDevices(t)[0].Taints; len(got) != 1 || got[0].Value != "Frozen" {
+		t.Errorf("taints %+v with the record unread, want Frozen", got)
+	}
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.publishedDevices(t)[0].Taints; len(got) != 0 {
+		t.Errorf("taints %+v after a round, want none", got)
+	}
+	st := tn.api.eo.Status
+	st.Generation, st.TxnID, st.WriteID = st.Generation+3, ids.TxnID{8}.String(), ids.WriteID{6}.String()
+	tn.api.put(st)
+	if _, _, _, d, err := tn.judge(t.Context()); err != nil || isolation(d) == 0 {
+		t.Fatalf("judge on a record ahead: row %d, %v; want a row that isolates", d.Row, err)
+	}
+	if got := tn.publishedDevices(t)[0].Taints; len(got) != 1 || got[0].Value != "Frozen" {
+		t.Errorf("taints %+v before the isolation, want Frozen", got)
+	}
+}
+
 // The start compares state.db with /run before the table; a round does
 // not, so a mirror ahead leaves the block as it is.
 func TestReconcileRoundIgnoresMirror(t *testing.T) {
