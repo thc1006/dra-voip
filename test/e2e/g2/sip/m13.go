@@ -169,7 +169,8 @@ func restored(reqs []ngstream.Message, callID string, cs []uint32) (fails, missi
 			j := slices.IndexFunc(reqs[i:], step)
 			switch {
 			case j < 0 && slices.ContainsFunc(reqs[:i], step):
-				fails = append(fails, fmt.Sprintf("re-INVITE %d: the %s %s...%s came before the one before", c, s.cmd, prefix, s.suffix))
+				fails = append(fails, fmt.Sprintf("re-INVITE %d: the %s %s...%s came before the %s %s",
+					c, s.cmd, prefix, s.suffix, ngString(reqs[i], "command"), ngString(reqs[i], "dra-request-id")))
 				continue
 			case j < 0:
 				missing = append(missing, fmt.Sprintf("re-INVITE %d: no %s %s...%s", c, s.cmd, prefix, s.suffix))
@@ -191,9 +192,10 @@ func restored(reqs []ngstream.Message, callID string, cs []uint32) (fails, missi
 
 // deleted returns why reqs, the NG requests of a call to its relay, hold
 // a delete of the call before bye, Kamailio's receipt of the BYE, or
-// only deletes after it that the relay's journal records shows refused;
-// else missing says when they hold no delete after it that the relay
-// accepted. notes names each delete of a via-branch before bye.
+// only deletes of the call after it, each with a request ID, that the
+// relay's journal, records, does not show accepted; else missing says
+// when they hold no delete after it that the relay accepted. notes names
+// each delete of a via-branch before bye.
 func deleted(reqs []ngstream.Message, records []journal.Record, bye time.Time) (fails, missing, notes []string) {
 	sent, accepted := false, false
 	for _, r := range reqs {

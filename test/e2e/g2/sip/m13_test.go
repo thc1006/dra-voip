@@ -153,7 +153,9 @@ func TestM13Restored(t *testing.T) {
 		{"no restore's answer", func(u []capture.UDP) []capture.UDP { return u[:len(u)-1] },
 			"", "re-INVITE 3: no answer " + h + "-3-...-v1-xa"},
 		{"a restore before the offer", func(u []capture.UDP) []capture.UDP { return append(u[:2], u[3], u[4], u[2], u[5], u[6], u[7]) },
-			"re-INVITE 2: the offer " + h + "-2-...-v1-xo came before the one before; re-INVITE 2: the answer " + h + "-2-...-v1-xa came before the one before", ""},
+			"re-INVITE 2: the offer " + h + "-2-...-v1-xo came before the offer " + h + "-2-c-ro; re-INVITE 2: the answer " + h + "-2-...-v1-xa came before the offer " + h + "-2-c-ro", ""},
+		{"a restore's answer before its offer", func(u []capture.UDP) []capture.UDP { return append(u[:3], u[4], u[3], u[5], u[6], u[7]) },
+			"re-INVITE 2: the answer " + h + "-2-...-v1-xa came before the offer " + h + "-2-c-v1-xo", ""},
 		{"no refused offer, the hold's SDP restored", func(u []capture.UDP) []capture.UDP {
 			u[3] = ngDatagram(20020, kamNG, relayNG, "command", "offer", "call-id", "m13", "from-tag", "fa", "to-tag", "tb",
 				"sdp", "v=0 sendonly a", "dra-request-id", h+"-2-c-v1-xo")
@@ -213,6 +215,8 @@ func TestM13Deleted(t *testing.T) {
 		{"an error", []capture.UDP{after}, []journal.Record{reply("d1", "error", false)},
 			"the relay did not accept the delete of the call after the BYE", "", ""},
 		{"a warning", []capture.UDP{after}, []journal.Record{reply("d1", "ok", true)},
+			"the relay did not accept the delete of the call after the BYE", "", ""},
+		{"no reply", []capture.UDP{after}, ok[:1],
 			"the relay did not accept the delete of the call after the BYE", "", ""},
 		{"only a branch's", []capture.UDP{del(31, "via-branch", "z9hG4bK1", "dra-request-id", "d1")}, ok,
 			"", "no delete of the call after the BYE that the relay accepted", ""},
