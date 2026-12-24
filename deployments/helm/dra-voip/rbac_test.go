@@ -183,7 +183,7 @@ func TestAdminRole(t *testing.T) {
 		}
 		granted = append(granted, expand(rule)...)
 	}
-	// reenroll reads the Events about Nodes, which are in default.
+	// enroll and reenroll read the Events about Nodes, which are in default.
 	var events rbacv1.Role
 	if ns := get(t, objs, "Role", "dra-voip-admin", &events); ns != "default" {
 		t.Errorf("Role dra-voip-admin in %q, want default", ns)
