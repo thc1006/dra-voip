@@ -3,13 +3,15 @@
 These are limits of DRA VoIP that the design accepts for the first release, and what
 each means for an administrator. Bugs are tracked as GitHub issues instead. The list
 follows the code on main at
-`5ef16407fdb54198c00f849e539761a01baf919d2ddd22641b4c36f680e4aa2b`.
+`ef2a2e2562a166dfe1e646b595aef4a48972538543b53f6ffb6f7defc31705e6`.
 
-## Kubernetes 1.38 or later
+## Kubernetes 1.37 or later
 
-The chart's `kubeVersion` is `>= 1.38.0-0`
+The chart's `kubeVersion` is `>= 1.37.0-0`
 ([Chart.yaml](../deployments/helm/dra-voip/Chart.yaml)), so Helm refuses to install it on
-an older cluster. The kind tests in CI run Kubernetes v1.38.0.
+an older cluster. On 1.37 the `DRADeviceTaints` feature gate must stay on, as it is by
+default ([README.md](../README.md#scope-and-assumptions)). The kind tests in CI run
+Kubernetes v1.38.0, and two of them, K02 and K03, also run on v1.37.0.
 
 ## A call ends with its relay
 
@@ -31,29 +33,39 @@ survive a restart of Kamailio's container, but not a new Pod: a node failure, an
 eviction, or an upgrade that changes the Pod's template. While no such Pod runs, no new
 call can start. What a new Pod does to the calls in progress has not been tested.
 
-## Media is plain RTP
+## Media is plain RTP by default
 
-Kamailio answers 488 to an offer with SDES, ICE or rtcp-mux, and the relays carry RTP/AVP
-only ([README.md](../README.md#scope-and-assumptions)). An offer must carry one IPv4 audio
+Kamailio answers 488 to an offer with ICE or rtcp-mux
+([README.md](../README.md#scope-and-assumptions)). An offer must carry one IPv4 audio
 stream with PCMU, PCMA or both, and at most one telephone-event format for DTMF; any other
-format gets 488 too. Audio and DTMF digits cross the network without encryption or
-integrity protection, so the media network has to be one the administrator trusts.
+format gets 488 too. Over RTP/AVP, audio and DTMF digits cross the network without
+encryption or integrity protection, so the media network has to be one the administrator
+trusts. Kamailio answers 488 to SDES as well, unless `kamailio.srtp` is set: then it also
+takes an RTP/SAVP offer with one or more SDES keys, all of AES_CM_128_HMAC_SHA1_80 with
+no session parameter, and no DTLS fingerprint, and the relay checks the authentication of
+every SRTP packet ([g2.cfg](../config/kamailio/g2.cfg), `WITH_SRTP`).
+Kamailio takes SIP only over UDP, so the keys cross the network in clear: whoever can
+read the SIP traffic and capture the media can decrypt it.
 
-## No NAT traversal
+## Limited NAT traversal
 
 A block has a `localIP` and the `advertisedIP` that goes into SDP. They may differ only
 behind a 1:1 NAT that keeps port numbers, which the administrator sets up. Offers with
-ICE get 488 ([README.md](../README.md#scope-and-assumptions)). The chart's Kamailio does
-not handle user agents behind NAT either: [g2.cfg](../config/kamailio/g2.cfg) does so only
-with `WITH_NAT_ALIAS`, which the chart does not define and has no value for.
+ICE get 488 ([README.md](../README.md#scope-and-assumptions)). The chart's Kamailio
+sends a request within a dialog, such as a BYE, to the address in the user agent's
+Contact, which behind a NAT may be a private one. With `kamailio.natAlias`, off by
+default, [g2.cfg](../config/kamailio/g2.cfg)'s `WITH_NAT_ALIAS` gives the Contact of
+such a user agent an alias of the address it sent from, and Kamailio sends those requests
+there.
 
 ## No call quality figures
 
-dra-voip-node and voip-controller export the metrics in [metrics.md](metrics.md) once
-`node.metricsPort` and `controller.metricsPort` are set. They cover blocks and relays,
-not calls. No metric reports loss, jitter or a MOS for a call. RTPengine logs each call's
-packet counts when the call ends, to the relay container's log; anything more has to come
-from the endpoints.
+dra-voip-node, voip-controller and voip-kamailio-executor export the metrics in
+[metrics.md](metrics.md) once `node.metricsPort`, `controller.metricsPort` and
+`kamailio.metricsPort` are set. They cover blocks, relays and clock offsets, not calls.
+No metric reports loss, jitter or a MOS for a call. RTPengine logs each call's packet
+counts when the call ends, to the relay container's log; anything more has to come from
+the endpoints.
 
 ## RTPengine forwards in user space
 
@@ -103,11 +115,10 @@ afterwards
 
 The [CNTi test suite](https://github.com/lfn-cnti/testsuite) has not been run on this
 chart. Its certification asks for 15 of its 19 Essential tests to pass, and the chart
-conflicts with at least eight of them: `non_root_containers` (dra-voip-node, Kamailio and
+conflicts with at least seven of them: `non_root_containers` (dra-voip-node, Kamailio and
 the executor run as root), `hostpath_mounts` (dra-voip-node and the executor), `liveness`
-(dra-voip-node and voip-controller have none), `readiness` (voip-controller has none),
-`cpu_limits` and `memory_limits` (the Kamailio Pod's containers set no limits),
-`specialized_init_system` (each container runs its program as PID 1), and
+(dra-voip-node has none), `cpu_limits` and `memory_limits` (the Kamailio Pod's containers
+set no limits), `specialized_init_system` (each container runs its program as PID 1), and
 `hardcoded_ip_addresses_in_k8s_runtime_configuration` (`kamailio.listen` and
 `kamailio.uaList` hold IPv4 addresses).
 
