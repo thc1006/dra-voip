@@ -40,8 +40,6 @@ esac
 
 controller() { k get pods -n dra-voip-system -l app.kubernetes.io/name=voip-controller -o json; }
 mark() { printf '%s\t%s\n' "$1" "$(date +%s.%N)" >>"$out/marks.tsv"; }
-# media: RTPengine in relay-1 has confirmed both sides' RTP and RTCP.
-media() { (($(k logs -n voip-ns1 relay-1 -c relay | grep -c 'Confirmed peer address') >= 4)); }
 unschedulable() {
   k get -n voip-ns1 pod relay-3 -o json | jq -e '.spec.nodeName == null and any(.status.conditions[]?;
     .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))'
@@ -86,7 +84,7 @@ echo "$variant" >"$out/variant"
 g2_relay voip-ns1 relay-1 worker-a
 g2_call call 60s &
 call=$!
-wait_for 120 media
+wait_for 120 'relay_media voip-ns1 relay-1'
 g2_relay voip-ns2 relay-2 worker-b
 g2_relay voip-ns1 relay-3 "" nowait
 wait_for 60 unschedulable

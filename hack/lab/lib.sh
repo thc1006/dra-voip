@@ -401,6 +401,10 @@ g2_relays() {
   k get endpointownerships -o json >"$out/endpointownerships.json"
 }
 
+# relay_media: RTPengine in relay $2 of namespace $1 has confirmed both
+# sides' RTP and RTCP.
+relay_media() { (($(k logs -n "$1" "$2" -c relay | grep -c 'Confirmed peer address') >= 4)); }
+
 # mark_id prints the run ID of the lab's mark to revert.
 mark_id() { jq -r .runID "$build/needs-revert"; }
 
