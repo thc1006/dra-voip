@@ -76,6 +76,9 @@ type deps struct {
 	rules []string
 	// seed picks the phase of the play files' tone.
 	seed uint64
+	// cleanNetns stops the run when its netns has ct rules or a nat chain
+	// before the capture.
+	cleanNetns bool
 	// nftIn is the UA whose network namespace nftclock joins, relay-1's
 	// if empty.
 	nftIn string
@@ -281,6 +284,9 @@ func (r *runner) setUp(ctx context.Context) error {
 		return err
 	}
 	if err := r.step("record "+HostStateFiles[0], r.recordHostState(ctx, HostStateFiles[0])); err != nil {
+		return err
+	}
+	if err := r.checkNetns(ctx); err != nil {
 		return err
 	}
 	cr := &r.rec.Setup.Capture

@@ -148,6 +148,40 @@ func TestRunItemT7NoNumgen(t *testing.T) {
 	}
 }
 
+// TestRunItemDirtyNetns stops a baseline run whose netns has ct rules and
+// a nat chain before the capture, and keeps its run.json; with a clean
+// ruleset the run goes on.
+func TestRunItemDirtyNetns(t *testing.T) {
+	f := m01Host(t).on("version --format {{.Client.Version}}", fixed("5.4.2\n", nil)).
+		on("ps -a --filter label=io.dravoip.run=", fixed("", nil)).on("network ls --filter label=io.dravoip.run=", fixed("", nil))
+	d := m01Deps(t, f)
+	d.cleanNetns = true
+	dir := runDir(t)
+	s, err := runItem(t.Context(), d, dir, "20251204T000000Z-ab12", m01, testBins, "M01", "", 0)
+	if err == nil || !strings.Contains(err.Error(), "precondition/host-state: ") {
+		t.Errorf("error %v, want precondition/host-state", err)
+	}
+	if len(s.NotStarted) != 1 || !s.Setup.Capture.Start.IsZero() {
+		t.Fatalf("not started %q, capture start %v; want the host state and no capture", s.NotStarted, s.Setup.Capture.Start)
+	}
+	o := runjson.Outcome{Declared: "pass", Reasons: s.NotStarted, NotCounted: s.NotStarted}
+	r, err := Evidence(EvidenceInput{Dir: dir, CaseID: "M01", Purpose: "baseline", Topology: topology.G0a(), Call: m01, Session: s,
+		Runtime: d.rt, Outcome: &o, Seed: &runjson.Seed{Value: 1}, OracleSHA256: runjson.SHA256(strings.Repeat("ab", 32))})
+	if err == nil {
+		err = WriteRunJSON(dir, r)
+	}
+	if err != nil {
+		t.Errorf("run.json of a run stopped by its host state: %v", err)
+	}
+
+	clean := m01Host(t).on("unshare --rootless-netns /usr/sbin/nft -j list ruleset", fixed(`{"nftables":[]}`, nil))
+	d = m01Deps(t, clean)
+	d.cleanNetns = true
+	if s, err := runItem(t.Context(), d, runDir(t), "r1", m01, testBins, "M01", "", 0); err != nil || s.NotStarted != nil {
+		t.Errorf("clean netns: error %v, not started %q; want the run", err, s.NotStarted)
+	}
+}
+
 // modules points procModules at a file that lists loaded.
 func modules(t *testing.T, loaded string) {
 	old := procModules

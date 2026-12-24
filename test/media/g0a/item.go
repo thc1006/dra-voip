@@ -76,10 +76,13 @@ func KillEnv(c Call) map[string]string {
 type Bins struct{ Nftclock, Pidwatch, Ngquery, Injector string }
 
 // RunItem runs call c as RunM01 does, as variant of item caseID of the G0
-// baseline, with the tools at bins. seed picks what the item leaves to
-// chance.
-func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bins Bins, caseID, variant string, seed uint64) (Session, error) {
-	return runItem(ctx, defaultDeps(rt, td), dir, runID, c, bins, caseID, variant, seed)
+// baseline, with the tools at bins, for purpose. seed picks what the item
+// leaves to chance.
+func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bins Bins, caseID, variant string, seed uint64, purpose runjson.Purpose) (Session, error) {
+	d := defaultDeps(rt, td)
+	// Validate holds these runs to a netns without ct rules or a nat chain.
+	d.cleanNetns = rt.Name != "docker" && (purpose == "baseline" || purpose == "calibration")
+	return runItem(ctx, d, dir, runID, c, bins, caseID, variant, seed)
 }
 
 func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, caseID, variant string, seed uint64) (Session, error) {

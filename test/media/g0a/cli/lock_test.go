@@ -29,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -164,7 +165,7 @@ func TestVariantDoesNotWait(t *testing.T) {
 	t.Cleanup(func() { LockWait = old })
 	fakeRun(t, nil, func() {})
 	ran := false
-	runItem = func(context.Context, *containers.Runtime, g0a.Tcpdump, string, string, g0a.Call, g0a.Bins, string, string, uint64) (g0a.Session, error) {
+	runItem = func(context.Context, *containers.Runtime, g0a.Tcpdump, string, string, g0a.Call, g0a.Bins, string, string, uint64, runjson.Purpose) (g0a.Session, error) {
 		ran = true
 		return g0a.Session{}, nil
 	}
