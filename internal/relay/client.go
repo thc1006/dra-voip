@@ -32,6 +32,9 @@ import (
 // pushQueue bounds the pushes that wait to be taken.
 const pushQueue = 8
 
+// errOtherOp marks a reply that does not carry the request's op.
+var errOtherOp = errors.New("reply to another op")
+
 // Client is the relay's connection to dra-voip-node. It sends one request
 // at a time, each with its protocol v, and dials when it has no
 // connection. A reader hands the node's pushes to Pushes and never waits
@@ -115,7 +118,7 @@ func (n *nodeConn) call(ctx context.Context, r authority.Request) (authority.Rep
 			return rep, fmt.Errorf("reading the reply: %w", n.err)
 		}
 		if rep.Op != r.Op {
-			return rep, fmt.Errorf("reply to op %q", rep.Op)
+			return rep, fmt.Errorf("%w %q", errOtherOp, rep.Op)
 		}
 		return rep, nil
 	}

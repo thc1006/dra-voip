@@ -1,0 +1,65 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package relay
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/authority"
+)
+
+// statsTimeout bounds a report's wait for the node (shorter in some tests).
+var statsTimeout = 2 * time.Second
+
+// statsReporter sends ReportStats for the epoch of its gate until the
+// node refuses the op, as a node that does not know it does.
+type statsReporter struct {
+	c       *Client
+	g       *epochGate
+	epoch   string
+	log     *slog.Logger
+	refused bool
+}
+
+// report sends the gate's totals, unless the node refused them before.
+// A failed connection or Unavailable leaves the next report to try again.
+func (s *statsReporter) report(ctx context.Context) {
+	if s.refused {
+		return
+	}
+	// This waits while the gate handles a request.
+	stats := s.g.stats()
+	ctx, cancel := context.WithTimeout(ctx, statsTimeout)
+	defer cancel()
+	r, err := s.c.Call(ctx, authority.Request{Op: authority.OpReportStats, Epoch: s.epoch, Stats: stats})
+	if errors.Is(err, errOtherOp) || err == nil && r.Result != authority.OK && !authority.Retryable(r.Result) {
+		s.refused = true
+		s.log.Info("the node takes no ReportStats", "epoch", s.epoch, "result", r.Result, "detail", r.Detail, "err", err)
+	}
+}
+
+// stats returns the totals of the gate's journal, read at the
+// serialization point.
+func (g *epochGate) stats() authority.Stats {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s := g.journal.Stats()
+	return authority.Stats{Unknown: s.Unknown, Writes: s.Writes, WriteNs: uint64(s.WriteTime), Syncs: s.Syncs, SyncNs: uint64(s.SyncTime)}
+}

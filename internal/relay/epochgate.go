@@ -148,6 +148,7 @@ type ngJournal interface {
 	Sync() error
 	Seal(epoch string) (journal.Record, error)
 	Terminate(epoch, cause string) (journal.Record, error)
+	Stats() journal.Stats
 }
 
 // newEpochGate returns the gate of epoch for claim, with the default bounds.
