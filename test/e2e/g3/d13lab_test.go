@@ -47,7 +47,8 @@ import (
 // FAKE_RELAY_GONE relay-1's Pod is gone after the fence, and with
 // FAKE_RELAY_ERR its get fails then; with FAKE_DELETE_ERR its first get
 // after its delete fails and the second finds it; a get of it without a
-// request timeout logs "kubectl hung". FAKE_CRICTL_RC fails
+// request timeout, or of its name without --request-timeout=30s, logs
+// "kubectl hung". FAKE_CRICTL_RC fails
 // crictl's list of dra-voip-node containers, and FAKE_CRICTL_EMPTY
 // empties it on one VM; FAKE_NEW_POD adds container c2 of Pod u2 from the
 // second list. Only crictl logs -f gives a 401 line, and it ends 0.2 s
@@ -77,7 +78,12 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 *"delete node worker-a"*) touch ` + nodeGone + ` ;;
 *"delete -n voip-ns1 pod relay-1"*) touch ` + deleted + ` ;;
 *"get -n voip-ns1 pod relay-1"*)
-  case "$*" in *--request-timeout=*) ;; *) echo "kubectl hung" >>"$LAB_STATE/calls" ;; esac
+  case "$*" in
+  *--request-timeout=30s*) ;;
+  *"-o name"*) echo "kubectl hung" >>"$LAB_STATE/calls" ;;
+  *--request-timeout=*) ;;
+  *) echo "kubectl hung" >>"$LAB_STATE/calls" ;;
+  esac
   if [ -n "${FAKE_RELAY_ERR:-}" ] && [ -e ` + fenced + ` ]; then exit 1; fi
   if [ -n "${FAKE_DELETE_ERR:-}" ] && [ -e ` + deleted + ` ]; then
     echo read >>` + deleted + `
