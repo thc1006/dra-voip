@@ -1,4 +1,4 @@
-//go:build g0a
+//go:build g0a && linux
 
 /*
 Copyright The DRA VoIP Authors.
