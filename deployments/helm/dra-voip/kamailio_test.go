@@ -231,6 +231,7 @@ func TestKamailioProbes(t *testing.T) {
 	want := map[string][2][]string{
 		"postgres": {pgReady, pgReady},
 		"kamailio": {{"sh", "-c", "now=$(date +%s) && m=$(stat -c %Y /run/dra-voip-ready/ctl) && [ $((now - m)) -lt 30 ]"}, nil},
+		"executor": {{"/usr/local/bin/voip-kamailio-executor", "--probe", "--dir=/var/lib/dra-voip-executor"}, nil},
 	}
 	for _, c := range d.Spec.Template.Spec.Containers {
 		w, ok := want[c.Name]

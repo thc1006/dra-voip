@@ -45,6 +45,8 @@ func main() {
 // config is what the flags give the executor.
 type config struct {
 	controlTerm, ctl, dir, database, kubeconfig, ready string
+
+	probe bool
 }
 
 // run runs the executor until ctx ends. It returns 2 for a usage error and
@@ -59,6 +61,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	f.StringVar(&c.database, "database", "", "the PostgreSQL URL of Kamailio's set database (required)")
 	f.StringVar(&c.kubeconfig, "kubeconfig", "", "kubeconfig file; in a Pod, the in-cluster config")
 	f.StringVar(&c.ready, "ready", "", "a file written after each ctl call that succeeds, for a readiness probe")
+	f.BoolVar(&c.probe, "probe", false, "exit 0 if the record in --dir has Kamailio open to new calls, else 1, and do nothing else")
 	metricsAddr := f.String("metrics-address", "", "IP:port of the metrics listener, one of the node's addresses; none if empty")
 	if err := f.Parse(args); err != nil {
 		return 2
@@ -68,6 +71,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	case f.NArg() > 0:
 		warn(fmt.Errorf("unexpected argument %q", f.Arg(0)))
 		return 2
+	case c.probe:
+		return probe(c.dir, stderr)
 	case c.controlTerm == "" || c.ctl == "" || c.database == "":
 		warn(errors.New("--control-term, --ctl and --database are required"))
 		return 2

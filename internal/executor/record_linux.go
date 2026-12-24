@@ -81,8 +81,14 @@ func (e *Executor) load() (Record, error) {
 			return Record{}, err
 		}
 	}
+	return ReadRecord(e.dir)
+}
+
+// ReadRecord reads the record in dir without the executor's lock, as a
+// probe does: a save replaces the file whole.
+func ReadRecord(dir string) (Record, error) {
 	var r Record
-	b, err := os.ReadFile(filepath.Join(e.dir, recordFile))
+	b, err := os.ReadFile(filepath.Join(dir, recordFile))
 	if err == nil {
 		err = json.Unmarshal(b, &r)
 	}

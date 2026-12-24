@@ -21,9 +21,16 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 )
 
 func runExecutor(context.Context, config, *slog.Logger) error {
 	return errors.New("voip-kamailio-executor needs Linux")
+}
+
+func probe(_ string, stderr io.Writer) int {
+	_, _ = fmt.Fprintln(stderr, "voip-kamailio-executor needs Linux")
+	return 1
 }
