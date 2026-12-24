@@ -89,13 +89,21 @@ func OneRecord(node string, records int) error {
 }
 
 // ReenrollReason is the reason of the Event dra-voip-node sends while the
-// last owner of its record has a lower incarnation than its own.
+// last owner of its record has a lower incarnation than its own, or the
+// record is not on the API server.
 const ReenrollReason = "ReenrollNeeded"
 
 // ReenrollReport is the message of that Event: the machine UUID and
 // incarnation that a reenroll of record appends.
 func ReenrollReport(record, machineUUID string, incarnation int64) string {
 	return fmt.Sprintf("record %s has an older owner than this node: reenroll it with machine UUID %s and incarnation %d",
+		record, machineUUID, incarnation)
+}
+
+// EnrollReport is the message of that Event while record is not on the
+// API server: the machine UUID and incarnation to enroll it with again.
+func EnrollReport(record, machineUUID string, incarnation int64) string {
+	return fmt.Sprintf("record %s is not on the API server: enroll it again with machine UUID %s and incarnation %d",
 		record, machineUUID, incarnation)
 }
 

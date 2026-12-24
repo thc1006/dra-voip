@@ -221,10 +221,10 @@ func newArchive(tx *state.LocalTx, record string) (state.Marker, bool, error) {
 }
 
 // reportOwner logs and sends, as a Warning Event, the machine UUID and
-// incarnation of l, which a reenroll of n's record appends on row 2
-// (design L441).
-func (n *Node) reportOwner(ctx context.Context, l reconcile.Local) {
-	msg := endpoint.ReenrollReport(n.Record, l.MachineUUID, l.Incarnation)
+// incarnation of l: report gives the message, ReenrollReport on row 2
+// (design L441), EnrollReport on row 1 for a record that is gone.
+func (n *Node) reportOwner(ctx context.Context, l reconcile.Local, report func(record, machineUUID string, incarnation int64) string) {
+	msg := report(n.Record, l.MachineUUID, l.Incarnation)
 	slog.Warn(msg)
 	n.kubeEvents.Send(ctx, corev1.EventTypeWarning, endpoint.ReenrollReason, n.Record, msg)
 }
@@ -348,7 +348,7 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		slog.Warn("record frozen by unacked conflicts", "record", n.Record, "conflicts", e.UnackedConflicts)
 		return nil
 	case d.Row == 2:
-		n.reportOwner(ctx, l)
+		n.reportOwner(ctx, l, endpoint.ReenrollReport)
 		return &RowError{n.Record, d.Row}
 	case d.Row != 5 && d.Row != 12 && d.Then != 12:
 		return &RowError{n.Record, d.Row}
