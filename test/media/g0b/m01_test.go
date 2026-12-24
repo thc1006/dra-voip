@@ -210,8 +210,7 @@ func runFake(t *testing.T, o *fakeOps) (Session, lab.GatesRecord) {
 	return runFakeItem(t, o, nil)
 }
 
-// testOracle is the oracle of a test item: g0run lab loads one for each
-// item, whose tone the item plays.
+// testOracle is a test item's oracle, as g0run lab loads for each item.
 var testOracle = oracle.Params{Tone: oracle.Tone{Amplitude: g0a.DefaultTone.Amplitude, Phases: g0a.DefaultTone.Phases}}
 
 // runFakeItem is runFake of item it, with testOracle if it has none.
@@ -629,18 +628,24 @@ func TestRunM01SelfTest4a(t *testing.T) {
 	}
 }
 
-// TestRunM01PlaysTheSeed checks that each play file is the one the
-// analysis rebuilds from the seed run.json records, 7, whose tone phase
-// is not seed 0's, and from the oracle's tone, which is not DefaultTone.
+// TestRunM01PlaysTheSeed checks that each play file, the fork's too, is
+// the one the analysis rebuilds from the seed run.json records, 7, whose
+// tone phase is not seed 0's, and from the oracle's tone, which is not
+// DefaultTone.
 func TestRunM01PlaysTheSeed(t *testing.T) {
 	o := oracle.Params{Tone: oracle.Tone{Amplitude: 4096, Phases: 16}}
 	for _, it := range []*Item{
 		{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}, Seed: 7, Oracle: o},
 		{Item: baseline.Item{CaseID: "selftest", Variant: "4a"}, Seed: 7, Oracle: o},
+		{Item: baseline.Item{CaseID: "X01", Variant: "second"}, Seed: 7, Oracle: o},
 	} {
-		s, _ := runFakeItem(t, &fakeOps{}, it)
+		calls := it.calls(m01)
+		if f := it.fork(); f != nil {
+			calls = append(calls, g0a.Call{Caller: m01.Caller, Callee: f.To, Duration: m01.Duration})
+		}
+		s, _ := runFakeItem(t, &fakeOps{g2: it.fork() != nil}, it)
 		tp := topology.G0b()
-		for _, c := range it.calls(m01) {
+		for _, c := range calls {
 			for _, ua := range []string{c.Caller, c.Callee} {
 				spec, err := g0a.PlaySpec(tp, ua, c, it.Seed, g0a.OracleTone(o))
 				if it.Variant == "4a" && ua == c.Callee {

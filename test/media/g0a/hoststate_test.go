@@ -179,7 +179,7 @@ func TestBridgeNetfilterRecord(t *testing.T) {
 		t.Error(err)
 	}
 
-	// A run stopped before its capture read the state only before.
+	// A run stopped before its capture has only the reading before it.
 	if err := os.Remove(filepath.Join(dir, HostStateFiles[1])); err != nil {
 		t.Fatal(err)
 	}
