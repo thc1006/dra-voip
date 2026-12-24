@@ -172,6 +172,13 @@ func TestKubeClientReports(t *testing.T) {
 	if a, ok := kc.Actions()[0].(k8stesting.ListAction); !ok || a.GetListRestrictions().Fields.String() != want {
 		t.Errorf("request %+v, want a list with fields %s", kc.Actions()[0], want)
 	}
+	if _, err := NewClient(kc, nil, nil).Reports(t.Context(), "", endpoint.ReenrollReason); err != nil {
+		t.Fatal(err)
+	}
+	want = "involvedObject.kind=Node,reason=ReenrollNeeded,source=dra-voip-node"
+	if a, ok := kc.Actions()[1].(k8stesting.ListAction); !ok || a.GetListRestrictions().Fields.String() != want {
+		t.Errorf("request %+v, want a list with fields %s", kc.Actions()[1], want)
+	}
 }
 
 type fakeEpochs []v1alpha1.RelayEpochSpec

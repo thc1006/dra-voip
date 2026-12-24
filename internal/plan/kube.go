@@ -138,7 +138,10 @@ func (c *kubeClient) SystemUUID(ctx context.Context, node string) (string, error
 }
 
 func (c *kubeClient) Reports(ctx context.Context, node, reason string) ([]string, error) {
-	sel := fields.Set{"involvedObject.kind": "Node", "involvedObject.name": node, "reason": reason, "source": "dra-voip-node"}
+	sel := fields.Set{"involvedObject.kind": "Node", "reason": reason, "source": "dra-voip-node"}
+	if node != "" {
+		sel["involvedObject.name"] = node
+	}
 	list, err := c.kc.CoreV1().Events(metav1.NamespaceDefault).List(ctx, metav1.ListOptions{FieldSelector: sel.String()})
 	if err != nil {
 		return nil, err

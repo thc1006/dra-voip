@@ -78,6 +78,19 @@ func verdict(cs []Collision) string {
 	return "reject"
 }
 
+func TestParseEnrollReport(t *testing.T) {
+	const uuid = "6f1c2a4e-9b3d-4e8a-a1f0-2c5d7e9b0a13"
+	r, u, i, ok := ParseEnrollReport(EnrollReport("lab.10.77.0.11", uuid, 3))
+	if !ok || r != "lab.10.77.0.11" || u != uuid || i != 3 {
+		t.Errorf("ParseEnrollReport = %q, %q, %d, %t; want lab.10.77.0.11, %s, 3, true", r, u, i, ok, uuid)
+	}
+	for _, msg := range []string{ReenrollReport("lab.10.77.0.11", uuid, 3), EnrollReport("lab.10.77.0.11", uuid, 3) + " now", ""} {
+		if _, _, _, ok := ParseEnrollReport(msg); ok {
+			t.Errorf("ParseEnrollReport(%q) is ok, want not", msg)
+		}
+	}
+}
+
 // TestCollisionsAgreed adds a block to the lab and checks subject.
 func TestCollisionsAgreed(t *testing.T) {
 	a, a31, b32 := "10.77.0.11", "10.77.0.31", "10.77.0.32"
