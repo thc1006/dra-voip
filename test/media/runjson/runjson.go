@@ -543,7 +543,9 @@ type CaptureHealth struct {
 	DeliveryNote DeliveryNote `json:"deliveryNote,omitempty"`
 	// Expect is set on a G2 run's worker taps: the tap of the relay
 	// Kamailio chose carries the call, the other stays idle. ng-backend
-	// is a capture of the gate's NG connection to RTPengine.
+	// is a capture of the gate's NG connection to RTPengine; relay-vm one
+	// on a relay VM's any interface, which also holds the gates' ingress
+	// and the media ranges.
 	Expect CaptureExpect `json:"expect,omitempty"`
 }
 

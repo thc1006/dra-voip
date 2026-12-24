@@ -94,7 +94,7 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[InjectionKind](): injectionKinds,
 	reflect.TypeFor[ConfBackend]():   confBackends,
 	reflect.TypeFor[DeliveryNote]():  {"may-not-be-delivered"},
-	reflect.TypeFor[CaptureExpect](): {"carrier", "idle", "ng-backend"},
+	reflect.TypeFor[CaptureExpect](): {"carrier", "idle", "ng-backend", "relay-vm"},
 	reflect.TypeFor[WitnessSource](): {"kamailio"},
 	reflect.TypeFor[MarkerSide]():    {"before", "after"},
 
@@ -1389,12 +1389,13 @@ func (c *checker) captures(r *Run) {
 		}
 		// The checks that pass when a capture holds no packet against their
 		// rule (g0a's notSeen) read the taps and the bridge whole: in G0b
-		// only a relay VM's capture of lo, the gate's NG connection, may take
-		// a filter, and its health, if any, expects ng-backend. A run that
-		// failed before the call has no health to read.
-		backend := vms[cp.Host] && cp.Interface == "lo"
-		if e, ok := expect[cp.ID]; r.g0() && cp.Filter != "" && (r.g0a() || !backend || ok && e != "ng-backend") {
-			c.add(join(p, "filter"), "is set, but only a G0b capture of the NG backend on a relay VM's lo takes one")
+		// only a relay VM's capture may take a filter, of lo, the gate's NG
+		// connection, whose health, if any, expects ng-backend, or of any
+		// interface, which expects relay-vm. A run that failed before the
+		// call has no health to read.
+		want := map[string]CaptureExpect{"lo": "ng-backend", "any": "relay-vm"}[cp.Interface]
+		if e, ok := expect[cp.ID]; r.g0() && cp.Filter != "" && (r.g0a() || !vms[cp.Host] || want == "" || ok && e != want) {
+			c.add(join(p, "filter"), "is set, but only a G0b capture of the NG backend on a relay VM's lo, or of all its interfaces, takes one")
 		}
 		if cp.Snaplen <= 0 {
 			c.add(join(p, "snaplen"), "is %d, want a positive length", cp.Snaplen)
