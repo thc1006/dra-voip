@@ -54,6 +54,8 @@ func TestHasClaim(t *testing.T) {
 		{name: "wrong checksum", file: strings.Replace(kubeletCheckpoint, "2570581864", "2570581865", 1), uid: listed, wantErr: "wrong checksum"},
 		{name: "other version", file: checkpoint(t, `{"kind":"DRACheckpoint","apiVersion":"checkpoint.dra.kubelet.k8s.io/v2","ClaimInfoStateList":[{"ClaimUID":"`+listed+`"}]}`),
 			uid: listed, wantErr: `apiVersion "checkpoint.dra.kubelet.k8s.io/v2"`},
+		{name: "other kind", file: checkpoint(t, `{"kind":"Other","apiVersion":"checkpoint.dra.kubelet.k8s.io/v1","ClaimInfoStateList":[{"ClaimUID":"`+listed+`"}]}`),
+			uid: listed, wantErr: `unknown kind "Other"`},
 		{name: "no kind", file: checkpoint(t, `{"ClaimInfoStateList":[{"ClaimUID":"`+listed+`"}]}`), uid: listed, wantErr: `unknown kind ""`},
 		{name: "not JSON", file: "{", uid: listed, wantErr: "unexpected end of JSON input"},
 		{name: "missing", uid: listed, wantErr: "no such file"},
