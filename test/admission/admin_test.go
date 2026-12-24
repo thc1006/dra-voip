@@ -60,7 +60,7 @@ func TestRestrictedAdmin(t *testing.T) {
 	untilAuthorized(t, local, collection("v1", "Pod", managed))
 
 	allowed(t, ops, http.MethodPost, sets, setAuthority("set-1"))
-	for _, p := range []string{sets, sets + "/set-1", sets + "?watch=true&fieldSelector=metadata.name%3Dset-1&timeoutSeconds=1"} {
+	for _, p := range []string{sets, sets + "/set-1"} {
 		allowed(t, ops, http.MethodGet, p, nil)
 	}
 	if code, body := local.Do(t, http.MethodGet, sets, nil); code != http.StatusForbidden {

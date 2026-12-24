@@ -15,12 +15,16 @@ The steps use `kubectl`, `jq` and [dra-voip-plan](../cmd/dra-voip-plan), built w
 `-kubeconfig FILE`, or else `$KUBECONFIG` or `~/.kube/config`, and its writes need an
 identity in the chart's `adminGroup`. `transfer` also lists Pods and ResourceClaims in
 every namespace, and RelayEpochs. `reenroll` lists the node's Events in namespace
-`default`. An `adminGroup` that is not cluster-admin gets these from the chart's
-ClusterRole `dra-voip-admin` and, for the Events, its Role `dra-voip-admin` in `default`.
-The chart binds neither: bind the ClusterRole to `adminGroup` with a ClusterRoleBinding,
-and the Role with a RoleBinding in `default`. `<node>`, `<record>` and `<block>` stand
-for a node, an EndpointOwnership and a block's device name; the chart's namespace is
-`dra-voip-system` here.
+`default`. An `adminGroup` that is not cluster-admin gets these, and what the `dra.voip`
+steps of this guide need, from the chart's ClusterRole `dra-voip-admin` and, for the
+Events, its Role `dra-voip-admin` in `default`. The chart binds neither: bind the
+ClusterRole to `adminGroup` with a ClusterRoleBinding, and the Role with a RoleBinding in
+`default`. The ClusterRole grants no watch. It reads RelayEpochs, BlockQuarantines,
+RelayDrains and Relays only as lists, and HolderReleases only by name, and it does not
+delete a RelayEpoch, a BlockQuarantine or a Relay, or change a RelayDrain. Earlier charts
+granted these; cluster-admin, or a role that the cluster's owner adds, still does.
+`<node>`, `<record>` and `<block>` stand for a node, an EndpointOwnership and a block's
+device name; the chart's namespace is `dra-voip-system` here.
 
 Some steps use Kubernetes objects outside DRA VoIP, which the chart's roles do not
 grant. An administrator who is not cluster-admin needs these from the cluster's own
