@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: M07_VARIANT=sigterm|sigkill KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/m07lab.sh OUT_DIR 3<LAB_LOCK
+#
+# M07 on the lab, on the G2 path that hack/lab/g3.sh installed with one
+# block on each worker: Kamailio restarted while a call runs. relay-1 on
+# worker-a is the only candidate when its oracle call of 120 s starts.
+# Once both sides' media reach relay-1, relay-2 on worker-b becomes a
+# candidate.
+# Then Kamailio's dialogs are listed, its process on the VM of its node
+# gets SIGTERM or SIGKILL, which restarts its container in the same Pod
+# and keeps the Pod's database, and once the Pod is Ready again the
+# dialogs are listed again; marks.tsv has the times. A Pod that is not
+# Ready within M07_READY_WITHIN seconds, 120 by default, is recorded as it
+# is, without the second listing. OUT_DIR gets what go run
+# ./test/e2e/g3/cmd/judge M07 OUT_DIR reads.
+
+set -o errexit -o nounset -o pipefail
+
+out=$(realpath -e "$1") stage=${STAGE:?}
+# shellcheck source=hack/lab/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../../hack/lab/lib.sh"
+variant=${M07_VARIANT:-}
+case $variant in
+sigterm | sigkill) ;;
+*) echo "m07lab.sh: M07_VARIANT is $variant, not sigterm or sigkill" >&2 && exit 2 ;;
+esac
+
+kamailio() { k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json; }
+mark() { printf '%s\t%s\n' "$1" "$(date +%s.%N)" >>"$out/marks.tsv"; }
+dialogs() { k exec -n kamailio deploy/kamailio -c kamailio -- kamcmd dlg.list >"$out/dialogs-$1.txt"; }
+# restarted OLD: Kamailio's one Pod is Ready, and its containers
+# restarted more than OLD times in all.
+restarted() {
+  kamailio | jq -e --argjson old "$1" '.items | length == 1 and (.[0] |
+    ([.status.containerStatuses[].restartCount] | add) > $old and any(.status.conditions[]; .type == "Ready" and .status == "True"))'
+}
+
+call=
+# g2_call runs in a subshell; its g0run holds the lab lock on fd 3.
+# shellcheck disable=SC2329 # the trap calls it
+finish() { [[ -z $call ]] || { pkill -TERM -P "$call"; wait "$call"; } 2>/dev/null || true; }
+trap finish EXIT
+
+g2_relay voip-ns1 relay-1 worker-a
+g2_call call 120s &
+call=$!
+wait_for 120 'relay_media voip-ns1 relay-1'
+g2_relay voip-ns2 relay-2 worker-b
+
+log "the restart of Kamailio, $variant"
+kamailio >"$out/kamailio-before.json"
+dialogs before
+# shellcheck disable=SC2034 # wait_for reads it
+old=$(jq '[.items[0].status.containerStatuses[].restartCount] | add' "$out/kamailio-before.json")
+node=$(jq -r '.items[0].spec.nodeName' "$out/kamailio-before.json")
+mark kill
+# The oldest kamailio process is the container's first, which starts the others.
+on "$(node_ip "$node")" "sudo pkill -${variant^^} -o -x kamailio"
+# shellcheck disable=SC2016 # wait_for evaluates it
+if wait_for "${M07_READY_WITHIN:-120}" 'restarted "$old"'; then
+  mark ready
+  # Readiness can come before kamcmd's socket is up again.
+  if wait_for 30 'dialogs after'; then mark listed; fi
+fi
+kamailio >"$out/kamailio-after.json"
+
+wait "$call"
+call=
+log "done"
