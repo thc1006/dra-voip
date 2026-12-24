@@ -84,7 +84,7 @@ relay Pod 和 dra-voip-node 使用 `hostNetwork: true`。NetworkPolicy 對這種
 
 有區塊的節點需要 nftables table `inet dravoip`，它計算送往每個區塊的封包數。kind 節點上由 [hack/kind/nft.sh](hack/kind/nft.sh) 建立，Helm chart 不會建立。這個 table 不丟棄封包。dra-voip-node 在這個 table 裡讀不到區塊的媒體計數器時，不會授予這個區塊；kubelet 會在 relay Pod 上以 `FailedPrepareDynamicResources` Event 回報錯誤。
 
-節點、以 `hostNetwork` 執行的 workload 和叢集管理者都受信任。惡意租戶不在範圍內。
+節點、以 `hostNetwork` 執行的 workload 和叢集管理者都受信任。惡意租戶不在範圍內。[已知問題](docs/known-issues.md)列出第一版的限制，以及它們對管理者的影響。
 
 Helm chart 可以安裝在 Kubernetes 1.37 以上。在 1.37 上，`DRADeviceTaints` feature gate 必須維持開啟（預設就是開啟），因為不是空閒的區塊所帶的 taint 要靠它才會生效；1.38 起則固定開啟。CI 的 kind 測試在 Kubernetes v1.38.0 上執行，其中 [K02](docs/cases/g1.md#k02) 和 [K03](docs/cases/g1.md#k03) 也在 v1.37.0 上執行。admission 測試和實驗環境使用 v1.38.0。
 
