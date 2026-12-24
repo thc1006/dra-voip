@@ -48,16 +48,32 @@ until_ready() {
   until ready "$2" "$3" || ((SECONDS >= end)); do sleep 2; done
 }
 
+# fault_image builds dra-voip-node with the dravoip_faults tag into an
+# image and sets faults to the image's ID.
+fault_image() {
+  local ctx=$out/image-faults
+  mkdir -p "$ctx"
+  (cd "$root" && CGO_ENABLED=0 go build -tags dravoip_faults -trimpath -o "$ctx/dra-voip-node" ./cmd/dra-voip-node)
+  printf 'FROM %s\nCOPY dra-voip-node /usr/local/bin/dra-voip-node\n' "$(jq -r .image "$root/_output/images/dra-voip-node.json")" >"$ctx/Containerfile"
+  faults=$("$runtime" build -q -f "$ctx/Containerfile" -t localhost/dra-voip/dra-voip-node:g3-d03-faults "$ctx")
+}
+
+# last_look removes the fault build, which the next run's would leave
+# dangling; by ID, as another run may hold the tag by then.
+# shellcheck disable=SC2329 # demo.sh's exit trap calls it
+last_look() {
+  if [[ -n ${faults:-} ]]; then "$runtime" rmi "$faults" >/dev/null || true; fi
+}
+
+# A script that sources this file gets the functions above and no run.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
 up 1
 step "the blocks"
 blocks
 
 step "the fault build of dra-voip-node"
-ctx=$out/image-faults
-mkdir -p "$ctx"
-(cd "$root" && CGO_ENABLED=0 go build -tags dravoip_faults -trimpath -o "$ctx/dra-voip-node" ./cmd/dra-voip-node)
-printf 'FROM %s\nCOPY dra-voip-node /usr/local/bin/dra-voip-node\n' "$(jq -r .image "$root/_output/images/dra-voip-node.json")" >"$ctx/Containerfile"
-"$runtime" build -q -f "$ctx/Containerfile" -t localhost/dra-voip/dra-voip-node:g3-d03-faults "$ctx" >/dev/null
+fault_image
 digest=$("$root/hack/kind/cluster.sh" load "$name" localhost/dra-voip/dra-voip-node:g3-d03-faults)
 "$helm" upgrade dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" \
   --namespace dra-voip-system --reuse-values --wait --timeout 5m --set "images.node=$digest" \
