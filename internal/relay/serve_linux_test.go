@@ -979,15 +979,15 @@ func TestServeEnds(t *testing.T) {
 				t.Errorf("RTPengine started %d times, still runs: %v", len(lines), !gone(t, starts))
 			}
 			// The cause is the journal's termination record, its last.
-			if rs, rerr := journal.Records(path); rerr != nil || len(rs) == 0 || rs[len(rs)-1].Kind != journal.Terminated ||
+			rs, rerr := journal.Records(path)
+			terminated := func(r journal.Record) bool { return r.Kind == journal.Terminated }
+			if rerr != nil || len(rs) == 0 || rs[len(rs)-1].Kind != journal.Terminated ||
 				rs[len(rs)-1].Result != err.Error() || slices.ContainsFunc(rs[:len(rs)-1], terminated) {
 				t.Errorf("journal %+v, %v; want one termination for %q, last", rs, rerr, err)
 			}
 		})
 	}
 }
-
-func terminated(r journal.Record) bool { return r.Kind == journal.Terminated }
 
 // A SIGTERM that comes after another cause ended the relay, while a
 // request to the node is out, leaves that cause as the termination.
