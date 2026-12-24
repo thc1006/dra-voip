@@ -1006,6 +1006,43 @@ func TestG2AnswerRetransmission(t *testing.T) {
 	}
 }
 
+// A copy of an answered 2xx is answered again and reaches the caller only
+// when it comes from the callee's address with the callee's SDP.
+func TestG2AnswerCopies(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	caller, callee := newUA(t, "", ""), newRawUA(t)
+	caller.send(k, inviteRequest(caller.addr, "answer-copies", "callee@"+callee.addr, offer))
+	inv := callee.next(t, "INVITE ")
+	callee.reply(inv, "200 OK", answerSDP)
+	caller.next(t, "SIP/2.0 200")
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	for i, send := range []func(){
+		func() { newRawUA(t).reply(inv, "200 OK", answerSDP) },
+		func() { callee.reply(inv, "200 OK", strings.ReplaceAll(answerSDP, "127.0.0.1", "127.0.0.9")) },
+	} {
+		send()
+		if !eventually(func() bool { return strings.Count(k.logLines("G2-DROP"), "2xx-copy-differs") == i+1 }) {
+			t.Fatalf("copy %d: no G2-DROP 2xx-copy-differs; Kamailio logged:\n%s", i, k.logLines("G2-"))
+		}
+	}
+	if got := relayed(b, 2*time.Second); len(got) != 0 {
+		t.Errorf("the relay got\n%s", got)
+	}
+	for len(caller.got) > 0 {
+		if m := <-caller.got; bytes.HasPrefix(m, []byte("SIP/2.0 200")) {
+			t.Errorf("the caller got\n%s", m)
+		}
+	}
+	callee.reply(inv, "200 OK", answerSDP)
+	recv(t, b.got, "the copy's answer")
+	if m := caller.next(t, "SIP/2.0 200"); !bytes.HasSuffix(m, []byte(relaySDP)) {
+		t.Errorf("the caller got\n%s\nwant the relay's SDP", m)
+	}
+}
+
 // A 2xx of a known call that matches no transaction, and whose To tag was
 // never answered, is dropped with its reason logged and gets no answer.
 func TestG2AnswerNoTransaction(t *testing.T) {
