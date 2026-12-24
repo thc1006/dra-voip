@@ -94,9 +94,10 @@ case "$1 $2" in
   'rm -f') rm "$FAKE_STATE/registry" ;;
   'exec -i') cat >"$FAKE_STATE/hosts-$3" ;;
   'network inspect') [[ -e $FAKE_STATE/network ]] && cat "$FAKE_STATE/network" ;;
-  # Picks an IPv4 subnet unless one is given.
+  # Picks an IPv4 subnet unless one is given. FAKE_FAIL=term sends create a TERM.
   'network create')
     [[ $FAKE_FAIL != network && ! -e $FAKE_STATE/network ]] || exit 1
+    [[ $FAKE_FAIL != term ]] || kill -TERM "$PPID"
     s='{"Subnet": "fc00:f853:ccd:e793::/64"}, {"Subnet": "172.18.0.0/16"}'
     a=$*
     if [[ $a == *' --subnet '* ]]; then a=${a#* --subnet } && s="{\"Subnet\": \"${a%% *}\"}"; fi
@@ -648,6 +649,11 @@ fresh
 FAKE_FAIL=network run create "$name" "$tmp/out"
 check "a failed network fails create with docker" test "$rc" -ne 0
 check "a failed network runs no kind create" calls kind '^create' 0
+fresh
+FAKE_FAIL=term run create "$name" "$tmp/out"
+check "TERM before the nodes exits 143" test "$rc" -eq 143
+check "TERM before the nodes stops create without a shell error" lacks ": line "
+check "TERM before the nodes deletes the network" test ! -e "$tmp/state/network"
 FAKE_FAIL=''
 fresh
 run create "$name" "$tmp/out"

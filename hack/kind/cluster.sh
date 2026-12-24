@@ -150,11 +150,13 @@ config() {
     { print }' "$root/hack/kind/cluster.yaml"
 }
 
-# stop_create STATUS stops the running step, deletes the cluster create was
-# making and exits with STATUS.
+# stop_create STATUS stops the running step, if one has started, deletes the
+# cluster create was making and exits with STATUS.
 stop_create() {
-  kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
-  wait "$child" || true
+  if [[ -n $child ]]; then
+    kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
+    wait "$child" || true
+  fi
   echo "cluster.sh: creating $cname stopped; deleting it" >&2
   delete "$cname" "$cdir" 7>&- 8>&- || true
   exit "$1"
@@ -203,7 +205,7 @@ create() { # NAME DIR
   # K01 on kind used. record runs in a process of its own, so that errexit
   # holds in it. A signal stops the step that runs and deletes the cluster.
   cd "$root"
-  cname=$1 cdir=$2
+  cname=$1 cdir=$2 child=
   trap 'stop_create 129' HUP
   trap 'stop_create 130' INT
   trap 'stop_create 143' TERM
