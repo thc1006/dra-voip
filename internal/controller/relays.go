@@ -366,14 +366,19 @@ func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate boo
 			}
 			next.Annotations[rulesAnnotation] = r.pod.Rules
 		}
-		written, err := writeLedger(ctx, cms, next, name, "")
+		// A cancel between the two would leave the name with no Pod.
+		if err := ctx.Err(); err != nil {
+			return l, errors.Join(append(failed, err)...)
+		}
+		actx := context.WithoutCancel(ctx)
+		written, err := writeLedger(actx, cms, next, name, "")
 		if err != nil {
 			return l, errors.Join(append(failed, err)...)
 		}
 		l = written
 		key := l.Namespace + "/" + name
 		r.admitted[key] = r.pod.pod(l.Namespace, name, relays[name], string(l.UID)+"/"+l.ResourceVersion)
-		failed = append(failed, r.create(ctx, key))
+		failed = append(failed, r.create(actx, key))
 	}
 	return l, errors.Join(failed...)
 }
