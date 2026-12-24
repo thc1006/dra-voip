@@ -2,7 +2,9 @@ name: release-upgrade
 
 # TestUpgradeRollback on kind: installs the chart and images of a base
 # commit with a relay on each worker, upgrades to this commit, rolls back
-# with helm rollback and upgrades again, checking after each step.
+# with helm rollback and upgrades again, checking after each step. The job
+# upgrade-g3 takes the same steps from the same base with
+# test/e2e/g3/upgrade.sh, during calls, and the G3 judge.
 # ci-kind.yml calls it for a push to main with main before the push as the
 # base.
 # The nightly run and a manual one take the newest release vX.Y.Z before
@@ -95,5 +97,100 @@ jobs:
             ${{ runner.temp }}/upgrade/**/*.json
             ${{ runner.temp }}/upgrade/**/*.log
             ${{ runner.temp }}/upgrade/**/*.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+  # upgrade.sh with a call of 180 s through relay-1 during each step and an
+  # aborted relay, judged by go run ./test/e2e/g3/cmd/judge UPGRADE. The
+  # step summary and the run directory's file base name the base commit.
+  upgrade-g3:
+    runs-on: ubuntu-24.04
+    # Up to 20 minutes for the node image, about 10 for the other images and
+    # a first demo, as in e2e-kind.yml's demo job, and more than 25 for
+    # upgrade.sh, which builds the base's images.
+    timeout-minutes: 85
+    permissions:
+      contents: read
+    env:
+      CONTAINER_RUNTIME: docker
+    steps:
+      # hack/kind/build-node-image.sh ends its tries by then.
+      - name: Set the node image's deadline
+        run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 20 * 60))" >>"$GITHUB_ENV"
+      # The base commit, the tags and their history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
+      - name: Install kind
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+            --retry 3 --retry-delay 10 --retry-all-errors --output "$RUNNER_TEMP/bin/kind" \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
+            sha256sum --check
+          chmod +x "$RUNNER_TEMP/bin/kind"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      # Where demo.sh looks for it.
+      - name: Build the kind node image
+        run: hack/kind/build-node-image.sh _output/kind-node
+      - name: Pull the Kamailio image
+        run: hack/pull-image.sh docker "$(sed -n 's/^kamailio=//p' hack/demo/demo.sh)"
+      # upgrade.sh fails a run during which the host loaded kernel modules,
+      # as the demo does, so a first demo loads those a runner loads on first
+      # use. It also builds the images of this commit that upgrade.sh takes.
+      - name: Warm up the kernel modules with a first demo
+        continue-on-error: true
+        run: hack/demo/demo.sh "$RUNNER_TEMP/warm-up"
+      - name: Run upgrade.sh
+        id: upgrade
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          base=$BASE
+          # As in upgrade-kind.
+          if [[ -z $base ]]; then
+            tags=$(git tag --merged HEAD --no-contains HEAD --list 'v*' --sort=-v:refname)
+            base=$(grep -m 1 -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$tags" || git rev-parse HEAD^1)
+          fi
+          commit=$(git rev-parse "$base^{commit}")
+          echo "upgrade.sh from base $base ($commit)" | tee -a "$GITHUB_STEP_SUMMARY"
+          UPGRADE_BASE=$commit test/e2e/g3/upgrade.sh "$RUNNER_TEMP/upgrade-g3"
+      # The judge reads the files of a run that failed too.
+      - name: Judge the run
+        id: judge
+        if: ${{ !cancelled() && steps.upgrade.outcome != 'skipped' }}
+        run: |
+          rc=0
+          go run ./test/e2e/g3/cmd/judge UPGRADE "$RUNNER_TEMP/upgrade-g3" | tee "$RUNNER_TEMP/upgrade-g3/judge.txt" || rc=$?
+          echo "judge: $(cat "$RUNNER_TEMP/upgrade-g3/judge.txt")" >>"$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      # Artifacts are public, so the run's text files are uploaded only when
+      # the mask finds no host detail in them. The cluster's record names the
+      # node image record by its path on the runner.
+      - name: Check the evidence mask
+        id: mask
+        if: ${{ !cancelled() && steps.upgrade.outcome != 'skipped' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          if [[ -d $RUNNER_TEMP/upgrade-g3 ]]; then
+            (cd "$RUNNER_TEMP/upgrade-g3" && find . -path ./cluster -prune -o -type f \
+              \( -name base -o -name '*.json' -o -name '*.log' -o -name '*.tsv' -o -name '*.txt' \) \
+              -exec cp --parents {} "$RUNNER_TEMP/evidence" \;)
+          fi
+          hack/verify-evidence-mask.sh "$RUNNER_TEMP/evidence"
+      - name: Upload the run's text files
+        if: ${{ !cancelled() && steps.mask.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-g3-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/
           if-no-files-found: warn
           retention-days: 14
