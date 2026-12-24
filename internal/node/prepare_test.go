@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -38,9 +39,11 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/nftcount"
+	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 const testPod = "5d0e8a1c-2b3f-4c6d-9e7f-8a9b0c1d2e3f"
@@ -183,6 +186,52 @@ func TestPrepareSameUIDOpenIntent(t *testing.T) {
 			t.Fatalf("%s: CDI IDs %v, %v", name, ids, err)
 		}
 		tn.checkGranted(t, name)
+	}
+}
+
+// publishing makes Prepare's publication record the taint of each block
+// as the node would publish it.
+func (tn *testNode) publishing() map[string]string {
+	taints := map[string]string{}
+	tn.publishTainted = func(ctx context.Context, _ string) error {
+		var entries []publish.Entry
+		if err := tn.Ledger.update(ctx, func(tx *ledgerTx) (err error) { entries, _, err = tn.entries(tx, onAnyHost); return err }); err != nil {
+			return err
+		}
+		for _, d := range publish.Resources(tn.NodeName, entries).Pools[tn.NodeName].Slices[0].Devices {
+			taints[d.Name] = ""
+			for _, x := range d.Taints {
+				taints[d.Name] = x.Value
+			}
+		}
+		return nil
+	}
+	return taints
+}
+
+// startTwo starts a node on testEO with a second block, both Available,
+// and returns the second block's name.
+func startTwo(t *testing.T) (*testNode, string) {
+	t.Helper()
+	tn := newStartNode(t)
+	b := grow(t, &tn.api.eo, 20512, 1)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	return tn, endpoint.DeviceName(b)
+}
+
+// A Prepare on a record in step with state.db publishes the other block
+// Available, without a taint.
+func TestPreparePublishesOtherAvailable(t *testing.T) {
+	tn, other := startTwo(t)
+	taints := tn.publishing()
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	want := map[string]string{testBlock: "Prepared", other: ""}
+	if !maps.Equal(taints, want) {
+		t.Errorf("published taints %v, want %v", taints, want)
 	}
 }
 

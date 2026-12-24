@@ -110,6 +110,11 @@ func (n *Node) prepare(ctx context.Context, c *resourceapi.ResourceClaim) (kubel
 	// Once Prepare succeeds the relay starts, and after a force delete only
 	// the taint keeps the scheduler off the block.
 	if n.publishTainted != nil {
+		// Prepare publishes no block untainted before state.db is checked
+		// against the record.
+		if err := n.isolateStale(ctx); err != nil {
+			return kubeletplugin.Device{}, err
+		}
 		if err := n.publishTainted(ctx, r.Device); err != nil {
 			return kubeletplugin.Device{}, fmt.Errorf("%w: block %s not shown tainted: %w", reconcile.ErrRetry, r.Device, err)
 		}

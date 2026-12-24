@@ -53,6 +53,28 @@ func TestPrepareBeforeReplyFault(t *testing.T) {
 	}
 }
 
+// A Prepare that finishes its grant while the record is ahead of
+// state.db publishes every block of the record tainted.
+func TestPrepareChecksRecordBeforePublishing(t *testing.T) {
+	tn, other := startTwo(t)
+	failOnce(t, fault.PrepareAfterCAS)
+	if _, err := tn.prepare(t); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Prepare = %v, want EIO", err)
+	}
+	st := tn.api.eo.Status
+	st.Generation, st.TxnID, st.WriteID = st.Generation+3, ids.TxnID{8}.String(), ids.WriteID{6}.String()
+	tn.api.put(st)
+	taints := tn.publishing()
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatalf("second Prepare: %v", err)
+	}
+	for _, b := range []string{testBlock, other} {
+		if got, want := taints[b], "Quarantined"; got != want {
+			t.Errorf("%s published with taint %q, want %q", b, got, want)
+		}
+	}
+}
+
 // A grant whose files row 5 fails to write keeps its intent open, and
 // the next round commits it.
 func TestRow5FilesFaultKeepsIntent(t *testing.T) {

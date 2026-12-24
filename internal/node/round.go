@@ -26,6 +26,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -38,34 +39,11 @@ import (
 // frozen record has its Available blocks published Frozen; a record the
 // API server does not have is row 1.
 func (n *Node) reconcileRound(ctx context.Context) error {
-	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
-	eo, _, err := n.Reconcile.External.Get(gctx, n.Record)
-	cancel()
-	gone := apierrors.IsNotFound(err)
-	if err != nil && !gone {
-		return fmt.Errorf("%w: read record %s: %w", reconcile.ErrRetry, n.Record, err)
-	}
-	var e reconcile.External
-	if !gone {
-		if e, err = external(eo); err != nil {
-			return err
-		}
-	}
-	var l reconcile.Local
-	var d reconcile.Decision
-	err = n.Ledger.view(func(tx *ledgerTx) error {
-		// The scan matters only without a local record.
-		if l, err = n.local(tx, reconcile.ScanUnknown, e.WriteID); err != nil {
-			return err
-		}
-		d = reconcile.Evaluate(l, e)
-		return nil
-	})
+	eo, e, l, d, err := n.judge(ctx)
 	if err != nil {
 		return err
 	}
-	n.frozen.Store(frozen(d))
-	n.notMine.Store(d.Row == 3)
+	gone := eo == nil
 	switch {
 	case d.Row == 2:
 		n.reportOwner(ctx, l, endpoint.ReenrollReport)
@@ -94,6 +72,55 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 		return n.isolateRow(ctx, eo, blocks, d)
 	}
 	return nil
+}
+
+// judge reads n's record and runs the reconcile table on it and
+// state.db, and keeps whether the record is frozen or another machine's
+// for the publication. A record the API server does not have is nil.
+func (n *Node) judge(ctx context.Context) (eo *v1alpha1.EndpointOwnership, e reconcile.External, l reconcile.Local, d reconcile.Decision, err error) {
+	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	eo, _, err = n.Reconcile.External.Get(gctx, n.Record)
+	cancel()
+	gone := apierrors.IsNotFound(err)
+	if err != nil && !gone {
+		return nil, e, l, d, fmt.Errorf("%w: read record %s: %w", reconcile.ErrRetry, n.Record, err)
+	}
+	if gone {
+		eo = nil
+	} else if e, err = external(eo); err != nil {
+		return nil, e, l, d, err
+	}
+	err = n.Ledger.view(func(tx *ledgerTx) error {
+		// The scan matters only without a local record.
+		if l, err = n.local(tx, reconcile.ScanUnknown, e.WriteID); err != nil {
+			return err
+		}
+		d = reconcile.Evaluate(l, e)
+		return nil
+	})
+	if err != nil {
+		return nil, e, l, d, err
+	}
+	n.frozen.Store(frozen(d))
+	n.notMine.Store(d.Row == 3)
+	return eo, e, l, d, nil
+}
+
+// isolateStale isolates the record's blocks on rows 3, 9, 10 and 13, as
+// a round does; row 7's transfer is left to the round.
+func (n *Node) isolateStale(ctx context.Context) error {
+	eo, _, _, d, err := n.judge(ctx)
+	if err == nil && eo == nil {
+		err = fmt.Errorf("%w: record %s not found", reconcile.ErrRetry, n.Record)
+	}
+	if row := isolation(d); err != nil || row == 0 || row == 7 {
+		return err
+	}
+	blocks, err := specBlocks(eo)
+	if err != nil {
+		return err
+	}
+	return n.isolateRow(ctx, eo, blocks, d)
 }
 
 // frozen reports whether d freezes the record: rows 1, 2, 4 and 14
