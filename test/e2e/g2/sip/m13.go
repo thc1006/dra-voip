@@ -246,6 +246,10 @@ func M13(r Run, query []byte) (obs []g1.Observation, notes []string) {
 		}
 	}
 	ng = append(ng, relayed(r.Bridge, kam, bSIP, c.ID, cs, c.Legs.RelayForCallee.RTP)...)
+	// A datagram the capture lost may be a delete before the BYE.
+	if lost := r.bridgeLost(); lost != "" {
+		ngVoids = append(ngVoids, lost)
+	}
 
 	answer, _ := firstSIP(r.Bridge, kam, aSIP, c.ID, func(m sipmsg.Message) bool { return m.Status == 200 && m.CSeqMethod == "INVITE" })
 	q, queryFails := queried(query, answer.FromTag, answer.ToTag, c.Legs)

@@ -327,6 +327,8 @@ func TestM13(t *testing.T) {
 	cut.Bridge = held.Bridge[:slices.IndexFunc(held.Bridge, isBye)]
 	early.Bridge = del(held.Bridge, 2, "d0", bye.Add(-time.Second))
 	other.Journals = map[string][]journal.Record{"relay-2": accepted}
+	lossy, lossyEarly := held, early
+	lossy.BridgeStats.FragmentsDropped, lossyEarly.BridgeStats.FragmentsDropped = 1, 1
 	for _, h := range []struct {
 		name string
 		run  Run
@@ -336,6 +338,8 @@ func TestM13(t *testing.T) {
 		{"a capture that ends before the BYE", cut, "void"},
 		{"a delete before the BYE", early, "fail"},
 		{"the other relay's journal", other, "fail"},
+		{"a capture with a fragment not put together", lossy, "void"},
+		{"a delete before the BYE in that capture", lossyEarly, "fail"},
 	} {
 		obs, _ := M13(h.run, query)
 		if string(obs[1].Result) != h.want || h.want == "void" && len(obs[1].Reasons) != 1 {
