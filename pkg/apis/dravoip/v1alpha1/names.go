@@ -47,6 +47,15 @@ func HolderReleaseName(node, block, claimUID string) string {
 	return hashedName("hr-", node, block, claimUID, false)
 }
 
+// RelayDrainName is the short RelayEpochName with rd- and a relay Pod's
+// namespace, name and UID, or a node and two empty strings.
+func RelayDrainName(t DrainTarget) string {
+	if t.Node != "" {
+		return hashedName("rd-", t.Node, "", "", false)
+	}
+	return hashedName("rd-", t.Relay.Namespace, t.Relay.Name, t.Relay.UID, false)
+}
+
 // SetAuthorityName returns the name of the SetAuthority of set id.
 func SetAuthorityName(id int32) string {
 	return "set-" + strconv.Itoa(int(id))

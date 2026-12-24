@@ -40,7 +40,8 @@ var AdminUses = []AdminUse{
 	{"dra.voip/holderreleases create", "cli:clear-holder"},
 	{"dra.voip/holderreleases delete", "help:clear-holder"},
 	{"dra.voip/relaydrains list", "doc:maintenance-of-a-node-with-relays"},
-	{"dra.voip/relaydrains create", "doc:maintenance-of-a-node-with-relays"},
+	{"dra.voip/relaydrains get", "cli:drain"},
+	{"dra.voip/relaydrains create", "cli:drain"},
 	{"dra.voip/relaydrains delete", "doc:maintenance-of-a-node-with-relays"},
 	{"dra.voip/relays list", "doc:upgrading-from-voip-relays"},
 	{"dra.voip/relays create", "doc:upgrading-from-voip-relays"},
@@ -60,4 +61,5 @@ var AdminUses = []AdminUse{
 	{"apps/daemonsets list", "cli:postinstall-check"},
 	{"resource.k8s.io/resourceclaims list", "cli:transfer"},
 	{"core/events list", "cli:reenroll"},
+	{"authentication.k8s.io/selfsubjectreviews create", "cli:drain"},
 }
