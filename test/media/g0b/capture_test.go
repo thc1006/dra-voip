@@ -401,6 +401,23 @@ echo "0 packets captured" >&2; echo "0 packets dropped by kernel" >&2
 	if err != nil || cr.Interface != "any" || cr.Filter != filter || !slices.Equal(cr.Argv, relayTcpdump("any", filter)) {
 		t.Errorf("X04: worker-a's record %+v, %v; want any and %q", cr, err, filter)
 	}
+	// A driver captures one relay's VM alone, with no bridge to read.
+	dir = captureDir(t)
+	cs, err := StartRelayCaptures(t.Context(), d, dir, d.Topology.Relays[1:], true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := cs.Stop(t.Context()); err != nil || len(res) != 1 {
+		t.Errorf("Stop = %v, %v; want worker-a's capture", res, err)
+	}
+	cr = g0a.CaptureRecord{}
+	_, _, _, record = relayFiles(dir, "worker-a")
+	if b, err = os.ReadFile(record); err == nil {
+		err = json.Unmarshal(b, &cr)
+	}
+	if err != nil || cr.Interface != "any" {
+		t.Errorf("%s: %+v, %v; want the capture of any", record, cr, err)
+	}
 	// A filter that keeps what it should not stops the run.
 	broken = "all"
 	if cs, err := (labOps{d}).startCaptures(t.Context(), RunContext{Dir: captureDir(t)}); cs != nil || err == nil || !strings.Contains(err.Error(), "is wrong on udp 40000 to 26439, tcp 40000 to 10248") {
