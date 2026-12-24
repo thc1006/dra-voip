@@ -41,6 +41,9 @@ func labFiles() map[string]string {
 		"host-state-sha256.txt": strings.Repeat("e", 64) + "\n",
 		"lab-commit.txt":        strings.Repeat("2", 64) + "\n",
 		"kernel-release.txt":    "6.12.57+deb13-amd64\n",
+		"libvirt-version.txt":   "11.3.0\n",
+		"qemu-version.txt":      "10.0.2\n",
+		"cpu-model.txt":         "AMD EPYC 7763 64-Core Processor\n",
 		"lsmod.txt":             "Module Size Used by\nbr_netfilter 32768 0\nbridge 421888 1 br_netfilter\n",
 		"bridge-nf-call.txt":    "bridge-nf-call-iptables 0\nbridge-nf-call-ip6tables 0\nbridge-nf-call-arptables 0\n",
 		"link-lab-media.json":   link("lab-media"),
@@ -134,6 +137,9 @@ func TestRecordLab(t *testing.T) {
 	}
 	if want := []runjson.Kernel{{Host: "lab-host", Role: "lab-host", Release: "6.12.57+deb13-amd64"}}; !slices.Equal(r.Build.Kernels, want) {
 		t.Errorf("kernels: got %+v, want %+v", r.Build.Kernels, want)
+	}
+	if want := (runjson.Platform{Libvirt: "11.3.0", QEMU: "10.0.2", CPUModel: "AMD EPYC 7763 64-Core Processor"}); r.Build.Platform == nil || *r.Build.Platform != want {
+		t.Errorf("platform: got %+v, want %+v", r.Build.Platform, want)
 	}
 	if err := os.Remove(filepath.Join(dir, "raw", "lab", "after", "at.txt")); err != nil {
 		t.Fatal(err)

@@ -36,14 +36,15 @@ import (
 
 // LabState is the lab host as hack/lab/d11.sh saved it at one step of a
 // D11-G1 variant: when, its bridge netfilter reading, the hash of the
-// host's state, the commit the lab was built from and the host's kernel
-// release.
+// host's state, the commit the lab was built from, the host's kernel
+// release and its platform.
 type LabState struct {
 	At            time.Time
 	Bridge        bridgenf.State
 	HostSHA256    runjson.SHA256
 	Commit        runjson.Commit
 	KernelRelease string
+	Platform      runjson.Platform
 }
 
 // labBridges are the bridges of the lab.
@@ -65,6 +66,7 @@ func ReadLabState(read func(name string) ([]byte, error)) (LabState, error) {
 	errs = append(errs, err)
 	s.HostSHA256, s.Commit = runjson.SHA256(text("host-state-sha256.txt")), runjson.Commit(text("lab-commit.txt"))
 	s.KernelRelease = text("kernel-release.txt")
+	s.Platform = runjson.Platform{Libvirt: text("libvirt-version.txt"), QEMU: text("qemu-version.txt"), CPUModel: text("cpu-model.txt")}
 	b := &s.Bridge
 	b.BrNetfilterLoaded, b.NFConntrackBridgeLoaded = bridgenf.ParseLsmod(text("lsmod.txt"))
 	calls := map[string]string{}
@@ -106,9 +108,9 @@ func D11Lab(before, after LabState) *runjson.Lab {
 // of the dravoip_faults binary that register-early's node image adds.
 var StageImages = []string{"dra-voip-node.json", "voip-controller.json", "voip-relay.json", "dra-voip-node-faults.buildinfo"}
 
-// RecordLab sets r's lab block, lab commit and lab host kernel from the
-// lab host's state that d11.sh saved in dir/raw/lab, and lists the files
-// the block names.
+// RecordLab sets r's lab block, lab commit, lab host kernel and platform
+// from the lab host's state that d11.sh saved in dir/raw/lab, and lists
+// the files the block names.
 func RecordLab(r *VariantRun, dir string) error {
 	var steps [2]LabState
 	for i, step := range []string{"before", "after"} {
@@ -140,6 +142,7 @@ func RecordLab(r *VariantRun, dir string) error {
 	}
 	r.Lab, r.Commits.Lab = D11Lab(steps[0], steps[1]), steps[0].Commit
 	r.Build.Kernels = append(r.Build.Kernels, runjson.Kernel{Host: lab.HostRole, Role: lab.HostRole, Release: steps[0].KernelRelease})
+	r.Build.Platform = &steps[0].Platform
 	return nil
 }
 
