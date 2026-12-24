@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -49,8 +50,21 @@ func (f fakeDrains) Get(_ context.Context, name string) (*v1alpha1.RelayDrain, e
 	if f[name] == nil {
 		return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "relaydrains"}, name)
 	}
-	return f[name], nil
+	return f[name].DeepCopy(), nil
 }
+
+// Update fails with a conflict while conflicts is above 0, as after
+// voip-controller wrote the status.
+func (f fakeDrains) Update(_ context.Context, rd *v1alpha1.RelayDrain) (*v1alpha1.RelayDrain, error) {
+	if conflicts > 0 {
+		conflicts--
+		return nil, apierrors.NewConflict(schema.GroupResource{Group: "dra.voip", Resource: "relaydrains"}, rd.Name, errors.New("changed"))
+	}
+	f[rd.Name] = rd
+	return rd, nil
+}
+
+var conflicts int
 
 // useDrains has the drain subcommands reach f, with relay-a/relay-1 of UID
 // uid-1 and the user admin-1.
@@ -121,5 +135,37 @@ func TestMainDrainRefused(t *testing.T) {
 	}
 	if len(f) > 0 {
 		t.Errorf("requests %v, want none", f)
+	}
+}
+
+// end-calls and force-stop change the request drain created, also after a
+// conflict.
+func TestMainEndCallsForceStop(t *testing.T) {
+	f := fakeDrains{}
+	useDrains(t, f)
+	args := []string{"-relay", "relay-a/relay-1"}
+	var stdout, stderr bytes.Buffer
+	if rc := Main(append([]string{"end-calls"}, args...), &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "run drain first") {
+		t.Errorf("end-calls before drain: exit %d, stderr %q", rc, &stderr)
+	}
+	name := v1alpha1.RelayDrainName(v1alpha1.DrainTarget{Relay: v1alpha1.RelayRef{Namespace: "relay-a", Name: "relay-1", UID: "uid-1"}})
+	for _, c := range []struct {
+		cmd       string
+		conflicts int
+		endCalls  int64
+		force     bool
+	}{
+		{"drain", 0, 0, false},
+		{"end-calls", 1, 1, false},
+		{"end-calls", 0, 2, false},
+		{"force-stop", 1, 2, true},
+	} {
+		conflicts = c.conflicts
+		if rc := Main(append([]string{c.cmd}, args...), &stdout, &stderr); rc != 0 {
+			t.Fatalf("%s: exit %d, stderr %q", c.cmd, rc, &stderr)
+		}
+		if s := f[name].Spec; s.EndCalls != c.endCalls || s.Force != c.force || conflicts > 0 {
+			t.Errorf("%s: endCalls %d, force %v, %d conflicts left; want %d, %v, 0", c.cmd, s.EndCalls, s.Force, conflicts, c.endCalls, c.force)
+		}
 	}
 }

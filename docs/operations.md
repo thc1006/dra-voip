@@ -20,9 +20,9 @@ namespace `default`. An `adminGroup` that is not cluster-admin gets these, and w
 for the Events, its Role `dra-voip-admin` in `default`. The chart binds neither: bind the
 ClusterRole to `adminGroup` with a ClusterRoleBinding, and the Role with a RoleBinding in
 `default`. The ClusterRole grants no watch. It reads RelayEpochs, BlockQuarantines and
-Relays only as lists, and HolderReleases only by name, and it does not
-delete a RelayEpoch, a BlockQuarantine or a Relay, or change a RelayDrain. Earlier charts
-granted these; cluster-admin, or a role that the cluster's owner adds, still does.
+Relays only as lists, and HolderReleases only by name, and it does not delete a
+RelayEpoch, a BlockQuarantine or a Relay. Earlier charts granted these; cluster-admin, or
+a role that the cluster's owner adds, still does.
 `<node>`, `<record>` and `<block>` stand for a node, an EndpointOwnership and a block's
 device name; the chart's namespace is `dra-voip-system` here.
 
@@ -328,6 +328,8 @@ dra-voip-plan drain -relay <namespace>/<pod>
 
 Run again with the same target, it prints the request's conditions, which show how far
 it got.
+`dra-voip-plan end-calls` with the same target asks to end the calls still on the
+draining relays, once more each time it runs, and `dra-voip-plan force-stop` stops them.
 
 The steps below end the relays by deleting their Pods, and have not been followed with a
 RelayDrain request. With `relay.protocol` 1, a relay ends its calls at once, and

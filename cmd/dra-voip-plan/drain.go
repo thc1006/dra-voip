@@ -30,15 +30,17 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 
 	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// drains creates and reads RelayDrains; *kube.RelayDrains is one.
+// drains creates, reads and updates RelayDrains; *kube.RelayDrains is one.
 type drains interface {
 	Create(ctx context.Context, rd *v1alpha1.RelayDrain) (*v1alpha1.RelayDrain, error)
 	Get(ctx context.Context, name string) (*v1alpha1.RelayDrain, error)
+	Update(ctx context.Context, rd *v1alpha1.RelayDrain) (*v1alpha1.RelayDrain, error)
 }
 
 // newDrains connects to the cluster; a seam for tests.
@@ -127,4 +129,39 @@ func drain(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	return printDrain(stdout, rd)
+}
+
+// updateDrain applies change to the spec of the RelayDrain that drain
+// created for the target in args, and prints the request.
+func updateDrain(ctx context.Context, name string, args []string, stdout io.Writer, change func(*v1alpha1.RelayDrainSpec)) error {
+	t, _, c, err := drainTarget(ctx, name, args)
+	if err != nil {
+		return err
+	}
+	var rd *v1alpha1.RelayDrain
+	// voip-controller writes the status, which changes the resourceVersion.
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		got, err := c.Get(ctx, v1alpha1.RelayDrainName(t))
+		if err != nil {
+			return err
+		}
+		change(&got.Spec)
+		rd, err = c.Update(ctx, got)
+		return err
+	})
+	if apierrors.IsNotFound(err) {
+		return errors.New("no RelayDrain asks to drain this target: run drain first")
+	}
+	if err != nil {
+		return err
+	}
+	return printDrain(stdout, rd)
+}
+
+func endCalls(ctx context.Context, args []string, stdout io.Writer) error {
+	return updateDrain(ctx, "end-calls", args, stdout, func(s *v1alpha1.RelayDrainSpec) { s.EndCalls++ })
+}
+
+func forceStop(ctx context.Context, args []string, stdout io.Writer) error {
+	return updateDrain(ctx, "force-stop", args, stdout, func(s *v1alpha1.RelayDrainSpec) { s.Force = true })
 }

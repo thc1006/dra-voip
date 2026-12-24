@@ -201,6 +201,8 @@ func TestRestrictedAdminPlan(t *testing.T) {
 	for range 2 {
 		run(0, "drain", "-node", "worker-a")
 	}
+	run(0, "end-calls", "-node", "worker-a")
+	run(0, "force-stop", "-node", "worker-a")
 
 	rows := map[string]bool{}
 	for _, u := range helmtest.AdminUses {
