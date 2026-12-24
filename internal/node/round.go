@@ -75,9 +75,12 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 }
 
 // judge reads n's record and runs the reconcile table on it and
-// state.db, and keeps whether the record is frozen or another machine's
-// for the publication. A record the API server does not have is nil.
+// state.db, and keeps whether the record is another machine's for the
+// publication. A record the API server does not have is nil. Available
+// blocks are published Frozen unless the table ran and neither freezes
+// the record nor isolates its blocks.
 func (n *Node) judge(ctx context.Context) (eo *v1alpha1.EndpointOwnership, e reconcile.External, l reconcile.Local, d reconcile.Decision, err error) {
+	defer func() { n.frozen.Store(err != nil || frozen(d) || isolation(d) != 0) }()
 	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
 	eo, _, err = n.Reconcile.External.Get(gctx, n.Record)
 	cancel()
@@ -101,7 +104,6 @@ func (n *Node) judge(ctx context.Context) (eo *v1alpha1.EndpointOwnership, e rec
 	if err != nil {
 		return nil, e, l, d, err
 	}
-	n.frozen.Store(frozen(d))
 	n.notMine.Store(d.Row == 3)
 	return eo, e, l, d, nil
 }

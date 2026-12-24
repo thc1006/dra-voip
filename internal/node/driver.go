@@ -104,12 +104,12 @@ func (d *Driver) WatchHealthStatus(context.Context, chan<- kubeletplugin.DeviceH
 }
 
 // entries are the blocks of n's record to publish, with their states,
-// frozen while the last reconcile found the record frozen (design
-// L432), and absent, the unretired blocks left out as onHost says their
-// localIP is on no interface: Prepare would refuse them. Blocks of
-// another authority than this build's are left out too, and every block
-// of another machine's record (design L418). The baseline build
-// publishes none: its blocks are not granted through DRA.
+// frozen unless the last reconcile found the record neither frozen nor
+// to isolate (design L432), and absent, the unretired blocks left out as
+// onHost says their localIP is on no interface: Prepare would refuse
+// them. Blocks of another authority than this build's are left out
+// too, and every block of another machine's record (design L418). The
+// baseline build publishes none: its blocks are not granted through DRA.
 func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent []publish.Entry, err error) {
 	if n.notMine.Load() || endpoint.BuildAuthority != endpoint.AuthorityDRA {
 		return nil, nil, nil

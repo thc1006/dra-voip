@@ -96,7 +96,7 @@ type Node struct {
 	sockets map[string]string             // by block, the last scan's sockets as recorded; the round's own
 	swept   map[string]string             // by block, the holder CollectEpochs ran for; the round's own
 	old     map[ids.EventID]bool          // old events reported; the round's own
-	frozen  atomic.Bool                   // frozen at the last reconcile; the start and the round set it
+	frozen  atomic.Bool                   // Available blocks publish Frozen; the start and judge set it
 	notMine atomic.Bool                   // another machine owned the record at the last reconcile (row 3); as frozen
 
 	drains map[ids.EpochID]v1alpha1.Drain // as each RelayEpoch asked when last read
