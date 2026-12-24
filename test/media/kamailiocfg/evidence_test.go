@@ -892,17 +892,11 @@ func TestG2DeletesReclaimed(t *testing.T) {
 }
 
 // The keys, call hash entries, transactions and dialogs of 1,000 answered
-// calls go once the tables' expiry, here 3 s but callset's and ans's,
-// and delmax, 2 s, have passed, and shared memory comes back within 1 MiB
-// of where it was.
+// calls go once delmax, here 2 s, has passed, with no table's expiry
+// shortened, and shared memory comes back within 1 MiB of where it was.
 func TestG2CallStateReleased(t *testing.T) {
-	cfg := bytes.ReplaceAll(kamailio.G2, []byte("autoexpire=16200;"), []byte("autoexpire=3;"))
-	// callset and ans go with each call's delete, not by expiry.
-	for _, table := range []string{"callset", "ans"} {
-		cfg = bytes.Replace(cfg, []byte(table+"=>size=8;autoexpire=3;"), []byte(table+"=>size=8;autoexpire=16200;"), 1)
-	}
 	m := newNGModel(t)
-	k := startCfg(t, cfg, uaList, m.sock(1)+"modparam(\"htable\", \"timer_interval\", 1)\n")
+	k := startG2(t, m.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	k.kamcmd("pv.shvSet", "delmax", "int", "2000")
 	// kamcmd in the container: core.shmmem's reply holds doubles, which the
