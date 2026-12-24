@@ -89,7 +89,8 @@ func (a *fakeAPI) Get(ctx context.Context, _ string) (*v1alpha1.EndpointOwnershi
 	defer a.mu.Unlock()
 	a.requests++
 	if a.gone {
-		return nil, time.Time{}, apierrors.NewNotFound(schema.GroupResource{Resource: "endpointownerships"}, a.eo.Name)
+		// The client returns an empty record with NotFound.
+		return &v1alpha1.EndpointOwnership{}, time.Time{}, apierrors.NewNotFound(schema.GroupResource{Resource: "endpointownerships"}, a.eo.Name)
 	}
 	if a.getErrs > 0 {
 		a.getErrs--
