@@ -212,13 +212,21 @@ f02_ended() {
 }
 
 # f02_restore undoes the run's changes to the cluster, also after a
-# failed step.
+# failed step, and names in a step what it left.
 f02_restore() {
+  local err left=
   f02_unwatch
   kubelet_signal CONT || true
   # kubectl has no request timeout here, and an exit trap may ignore Ctrl-C.
-  "${kubectl[@]}" taint node "$worker" node.kubernetes.io/out-of-service- --request-timeout=30s 2>/dev/null || true
-  "${kubectl[@]}" delete --ignore-not-found --request-timeout=30s --timeout=60s -f "$root/test/e2e/g3/f02-binder.yaml" || true
+  # Most variants set no taint, and a deleted Node has none.
+  if ! err=$("${kubectl[@]}" taint node "$worker" node.kubernetes.io/out-of-service- --request-timeout=30s 2>&1) &&
+    [[ $err != *"not found"* ]]; then
+    echo "$err" >&2
+    left+=", the out-of-service taint on $worker"
+  fi
+  "${kubectl[@]}" delete --ignore-not-found --request-timeout=30s --timeout=60s -f "$root/test/e2e/g3/f02-binder.yaml" ||
+    left+=", f02-binder"
+  if [[ -n $left ]]; then step "left on the cluster:${left#,}"; fi
 }
 
 # f02_collect keeps what the judges read at the end of the run.
