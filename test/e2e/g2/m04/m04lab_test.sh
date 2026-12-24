@@ -35,7 +35,8 @@ echo b1 >"$T/state/current"
 cp "$root/hack/lab/lib.sh" "$root/hack/lab/relayident.sh" "$T/stage/"
 
 # m04lab [ARG...] runs m04lab.sh with its stdin closed and puts its exit
-# status in rc.
+# status in rc. Its logged steps are read from OUT/steps.txt: the tee that
+# copies its stderr to T/out may still be writing after it exits.
 m04lab() {
   rc=0
   timeout -k 5 60 "$root/test/e2e/g2/m04/m04lab.sh" "$@" >"$T/out" 2>&1 </dev/null || rc=$?
@@ -80,7 +81,7 @@ for _ in $(seq 50); do
 done
 ! flock -n "$HOME/.dra-voip-lab.lock" true || fail "the holder did not take the lab lock in 5 s"
 m04lab "$T/stage" "$T/run"
-if ((rc != 75)) || ! grep -q 'the lab is locked' "$T/out" || [[ -e $HOME/dra-voip-remote/QUIET ]]; then
+if ((rc != 75)) || ! grep -q 'the lab is locked' "$T/run/steps.txt" || [[ -e $HOME/dra-voip-remote/QUIET ]]; then
   fail "a held lab lock: exit $rc, $(cat "$T/out")"
 fi
 kill "$holder"
@@ -112,7 +113,7 @@ wait_for() { until [[ -s $T/g0run.pid ]]; do sleep 0.1; done; log "not within \$
 SH
 PATH=$T/bin:$PATH m04lab "$T/stage" "$T/stopped"
 g=$(cat "$T/g0run.pid" 2>/dev/null || true)
-if ((rc != 1)) || ! grep -q 'relay-1 carried no media of call A' "$T/out" || [[ -z $g ]] || kill -0 "$g" 2>/dev/null ||
+if ((rc != 1)) || ! grep -q 'relay-1 carried no media of call A' "$T/stopped/steps.txt" || [[ -z $g ]] || kill -0 "$g" 2>/dev/null ||
   [[ $(cat "$T/at-evidence" 2>/dev/null) != stopped ]]; then
   fail "call A placed at the stop: exit $rc, g0run ${g:-not started}, at the evidence $(cat "$T/at-evidence" 2>/dev/null), $(cat "$T/out")"
   [[ -z $g ]] || kill "$g" 2>/dev/null || true
@@ -124,7 +125,7 @@ rm "$T/g0run.pid"
 printf '#!/bin/sh\necho $$ >"%s/g0run.pid"\ntrap "" TERM\nfor _ in $(seq 600); do sleep 0.1; done\n' "$T" >"$T/stage/bin/g0run"
 PATH=$T/bin:$PATH M04_STOP_SECONDS=1 m04lab "$T/stage" "$T/killed"
 g=$(cat "$T/g0run.pid" 2>/dev/null || true)
-if ((rc != 1)) || ! grep -q 'call A did not stop in 1 s; killed' "$T/out" || [[ -z $g ]] || kill -0 "$g" 2>/dev/null; then
+if ((rc != 1)) || ! grep -q 'call A did not stop in 1 s; killed' "$T/killed/steps.txt" || [[ -z $g ]] || kill -0 "$g" 2>/dev/null; then
   fail "a g0run that ignores SIGTERM: exit $rc, g0run ${g:-not started}, $(cat "$T/out")"
   [[ -z $g ]] || kill -KILL "$g" 2>/dev/null || true
 fi
