@@ -71,11 +71,11 @@ func (n *Node) countBlocks() error {
 	return nil
 }
 
-// observeStateTime observes the time b was in its state before it moved
-// to next, if b entered that state in this boot.
-func (n *Node) observeStateTime(b state.BlockRecord, next string) {
+// observeStateTime observes the time b was in its state until it moved to
+// next at the CLOCK_BOOTTIME at, if b entered that state in this boot.
+func (n *Node) observeStateTime(b state.BlockRecord, next string, at int64) {
 	if b.StateBootID == n.BootID {
-		metrics.BlockStateSeconds.WithLabelValues(b.State, next).Observe(time.Duration(n.Boottime() - b.StateBoottime).Seconds())
+		metrics.BlockStateSeconds.WithLabelValues(b.State, next).Observe(time.Duration(at - b.StateBoottime).Seconds())
 	}
 }
 

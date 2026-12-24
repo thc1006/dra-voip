@@ -36,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // blocksWant is the exposition of metrics.Blocks with one block, in
@@ -310,5 +311,83 @@ func TestQuarantinedBlocksScrape(t *testing.T) {
 		if n := testutil.CollectAndCount(metrics.QuarantinedBlocks); n != 1 {
 			t.Fatalf("scrape %d: %d quarantine reasons, want 1", i, n)
 		}
+	}
+}
+
+// A block that isolation moves to Quarantined has its time in its state
+// observed too.
+func TestIsolationStateSeconds(t *testing.T) {
+	metrics.BlockStateSeconds.Reset()
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Available" {
+		t.Fatalf("block %s is %q, want Available", testBlock, b.State)
+	}
+	tn.Boottime = func() int64 { return 42 + int64(5*time.Second) }
+	tn.api.eo.Spec.Owners[0].MachineUUID = testUID
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n, sum := histogram(t, metrics.BlockStateSeconds, "Available", "Quarantined"); n != 1 || sum != 5 {
+		t.Errorf("Available to Quarantined: %d observations, %v s; want 1 of 5 s", n, sum)
+	}
+}
+
+// labBlock is the ith block of 10.77.0.11 after testBlock.
+func labBlock(t *testing.T, i int64) endpoint.Block {
+	t.Helper()
+	b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: "lab", LocalIP: "10.77.0.11", AdvertisedIP: "10.77.0.11",
+		MediaFirst: 21024 + 256*i, MediaLast: 21279 + 256*i,
+		GateIngress:   endpoint.RawListener{Transport: "UDP", BindIP: "10.77.0.11", Port: 25004 + i},
+		RelayBackend:  endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: 26004 + i},
+		KamailioSetID: 4 + i, Authority: string(endpoint.BuildAuthority)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// The time ends when state.db has the move, not after the BlockQuarantines.
+func TestIsolationStateSecondsSlowAPI(t *testing.T) {
+	metrics.BlockStateSeconds.Reset()
+	tn := newTestNode(t)
+	now := int64(42)
+	tn.Boottime = func() int64 { return now }
+	var blocks []endpoint.Block
+	for i := range int64(4) {
+		b := labBlock(t, i)
+		if err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error { return tx.AddBlock(testRecord, tn.available(b)) }); err != nil {
+			t.Fatal(err)
+		}
+		blocks = append(blocks, b)
+	}
+	now += int64(5 * time.Second)
+	tn.bqs.onCreate = func(*v1alpha1.BlockQuarantine) { now += int64(10 * time.Second) }
+	if err := tn.isolate(t.Context(), 1, blocks, 3); err != nil {
+		t.Fatal(err)
+	}
+	if len(tn.bqs.objs) != 4 {
+		t.Fatalf("%d BlockQuarantines, want 4", len(tn.bqs.objs))
+	}
+	if n, sum := histogram(t, metrics.BlockStateSeconds, "Available", "Quarantined"); n != 4 || sum != 20 {
+		t.Errorf("Available to Quarantined: %d observations of %v s in all, want 4 of 20 s", n, sum)
+	}
+}
+
+// A block that state.db does not hold has no earlier state to observe.
+func TestIsolationUnstoredBlock(t *testing.T) {
+	metrics.BlockStateSeconds.Reset()
+	tn := newTestNode(t)
+	b := labBlock(t, 0)
+	if err := tn.isolate(t.Context(), 1, []endpoint.Block{b}, 3); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := tn.stored(t, endpoint.DeviceName(b)); !ok || got.State != "Quarantined" {
+		t.Fatalf("block %+v, %v; want it stored Quarantined", got, ok)
+	}
+	if n := testutil.CollectAndCount(metrics.BlockStateSeconds); n != 0 {
+		t.Errorf("%d block state series observed, want none", n)
 	}
 }

@@ -76,9 +76,11 @@ func onlyUnread(err error) bool {
 func (n *Node) isolate(ctx context.Context, incarnation int64, blocks []endpoint.Block, row int) error {
 	var events []ids.EventID
 	var moved []state.Event
-	var from []string
+	var from []state.BlockRecord
+	var at int64
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		events, moved, from = nil, nil, nil
+		at = n.Boottime()
 		if _, err := tx.tx.Gen(n.Record); err != nil {
 			if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: uint64(incarnation), FirstSeq: 1, NextSeq: 1}); err != nil {
 				return err
@@ -107,18 +109,18 @@ func (n *Node) isolate(ctx context.Context, incarnation int64, blocks []endpoint
 				}
 			}
 			b, ok, err := tx.tx.Block(n.Record, name)
-			before := b.State
+			before := b
 			switch {
 			case err != nil:
 				return err
 			case !ok:
 				// Recorded as Quarantined already: state.db lost its state.
 				b = n.available(blk)
-				b.State, b.StateBootID, b.StateBoottime = "Quarantined", n.BootID, n.Boottime()
+				b.State, b.StateBootID, b.StateBoottime = "Quarantined", n.BootID, at
 				err = tx.tx.AddBlock(n.Record, b)
 			case b.State != "Quarantined":
 				err = tx.tx.ChangeBlock(n.Record, name, func(b *state.BlockRecord) error {
-					b.State, b.StateBootID, b.StateBoottime = "Quarantined", n.BootID, n.Boottime()
+					b.State, b.StateBootID, b.StateBoottime = "Quarantined", n.BootID, at
 					return nil
 				})
 			default:
@@ -140,9 +142,12 @@ func (n *Node) isolate(ctx context.Context, incarnation int64, blocks []endpoint
 	if err != nil {
 		return err
 	}
+	for _, b := range from {
+		n.observeStateTime(b, "Quarantined", at)
+	}
 	errs := []error{n.killHolders(ctx, blocks)}
 	for i, e := range moved {
-		_ = n.Events.Record("block-state", map[string]string{"block": e.Block, "from": from[i], "to": "Quarantined"})
+		_ = n.Events.Record("block-state", map[string]string{"block": e.Block, "from": from[i].State, "to": "Quarantined"})
 		errs = append(errs, n.blockQuarantine(ctx, events[i]))
 	}
 	return errors.Join(errs...)
