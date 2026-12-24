@@ -264,7 +264,7 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.read_sdp_pv":            {"$var(sdp)"},
 		"rtpengine.write_sdp_pv":           {"$var(new)"},
 		"rtpengine.rtp_inst_pvar":          {"$avp(rtpinst)"},
-		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "delr=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=16200;", "pof=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "rbk1=>size=8;initval=0;", "rbk0=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;", "endc=>size=4;"},
+		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "delr=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=64;", "pof=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "rbk1=>size=8;initval=0;", "rbk0=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;", "endc=>size=4;"},
 		"mqueue.mqueue":                    {"name=delnew", "name=delretry", "name=delgc"},
 		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000", "gct=i:0", "swept=i:0", "swe=i:-1", "swi=i:-1", "ngf=s:replace-origin"},
 		"rtimer.timer":                     {"name=del;interval=1;mode=1;"},
@@ -316,6 +316,14 @@ func TestG2ConfigHtables(t *testing.T) {
 		if tables[name] != "size=8;initval=0;" {
 			t.Errorf("htable %s is %q, want size=8;initval=0;", name, tables[name])
 		}
+	}
+	// A copy of a re-INVITE's final failure finds its restore's mark until
+	// the transaction ends, wt_timer after that reply; later ones are dropped.
+	exp, _ := strings.CutPrefix(tables["rst"], "size=8;autoexpire=")
+	s, err := strconv.Atoi(strings.TrimSuffix(exp, ";"))
+	wt, _ := strconv.Atoi(params["tm.wt_timer"][0])
+	if err != nil || s*1000 <= wt {
+		t.Errorf("htable rst is %q, want an autoexpire above tm.wt_timer, %d ms", tables["rst"], wt)
 	}
 }
 
