@@ -173,6 +173,6 @@ controller:
 # The group of the cluster's administrators, the only identity the
 # admission policies let create and update EndpointOwnerships. kubeadm's
 # admin.conf, and kind's kubeconfig, authenticate as a member of it. A
-# group that is not cluster-admin also needs the two bindings that
-# docs/operations.md names.
+# group that is not cluster-admin needs the two bindings that
+# docs/operations.md names, for dra-voip-plan and the dra.voip steps.
 adminGroup: kubeadm:cluster-admins
