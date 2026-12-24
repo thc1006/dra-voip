@@ -19,12 +19,10 @@ limitations under the License.
 package node
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"hash/crc32"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -336,10 +334,7 @@ func TestAnswerHolderReleaseRetries(t *testing.T) {
 // logged, Cleared later. One that Unprepare released is refused: the
 // HolderRelease cleared nothing.
 func TestAnswerHolderReleaseClearedBefore(t *testing.T) {
-	var logged bytes.Buffer
-	def := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
-	t.Cleanup(func() { slog.SetDefault(def) })
+	logged := captureLog(t)
 	tn := newTestNode(t)
 	tn.prepared(t)
 	tn.writeCheckpoint(t)

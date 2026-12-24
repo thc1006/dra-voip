@@ -28,7 +28,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1577,10 +1576,7 @@ func TestRunRecordsRegisterAttempts(t *testing.T) {
 // A first List the API server does not answer ends within 2 TAPI and is
 // logged, and the next round registers.
 func TestRunFirstListUnanswered(t *testing.T) {
-	var logs bytes.Buffer
-	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	defer slog.SetDefault(old)
+	logs := captureLog(t)
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})

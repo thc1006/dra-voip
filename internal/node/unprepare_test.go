@@ -19,10 +19,8 @@ limitations under the License.
 package node
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -315,10 +313,7 @@ func TestUnprepareReadsWriteNothing(t *testing.T) {
 func TestReportPodsGone(t *testing.T) {
 	tn := newTestNode(t)
 	tn.mustPrepare(t)
-	var logged bytes.Buffer
-	def := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
-	t.Cleanup(func() { slog.SetDefault(def) })
+	logged := captureLog(t)
 	c := testClaim(testUID)
 	c.Name = "relay-1-endpoint"
 	kube := fake.NewClientset(c)

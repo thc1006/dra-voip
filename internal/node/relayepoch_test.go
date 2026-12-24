@@ -19,10 +19,8 @@ limitations under the License.
 package node
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -212,10 +210,7 @@ func TestRelayEpochNameCollision(t *testing.T) {
 func TestRelayEpochLost(t *testing.T) {
 	const other = "0123456789abcdef0123456789abcdef"
 	const earlier = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
-	var logged bytes.Buffer
-	def := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
-	t.Cleanup(func() { slog.SetDefault(def) })
+	logged := captureLog(t)
 	for _, c := range []struct {
 		name     string
 		claim    string

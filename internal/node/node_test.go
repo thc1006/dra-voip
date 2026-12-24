@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -254,6 +255,17 @@ func newTestNode(t *testing.T) *testNode {
 	tn.Node = n
 	t.Cleanup(n.stopServingAll)
 	return tn
+}
+
+// captureLog sends the default logger's output to the returned buffer
+// until the test ends.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var b bytes.Buffer
+	def := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&b, nil)))
+	t.Cleanup(func() { slog.SetDefault(def) })
+	return &b
 }
 
 // setDumps sets dumps while the node may be running.
