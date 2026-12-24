@@ -19,14 +19,90 @@ limitations under the License.
 package node
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
+
+// fakeHolderReleases holds HolderReleases by name.
+type fakeHolderReleases struct {
+	objs map[string]*v1alpha1.HolderRelease
+
+	// mu guards objs against a running node's round.
+	mu sync.Mutex
+}
+
+func (f *fakeHolderReleases) List(context.Context, metav1.ListOptions) (*v1alpha1.HolderReleaseList, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	l := &v1alpha1.HolderReleaseList{}
+	for _, hr := range f.objs {
+		l.Items = append(l.Items, *hr.DeepCopy())
+	}
+	return l, nil
+}
+
+func (f *fakeHolderReleases) UpdateStatus(_ context.Context, hr *v1alpha1.HolderRelease) (*v1alpha1.HolderRelease, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.objs[hr.Name].Status = hr.Status
+	return hr, nil
+}
+
+// ask adds a HolderRelease of testBlock and uid for node, and returns its
+// name.
+func (f *fakeHolderReleases) ask(node, uid string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.objs == nil {
+		f.objs = map[string]*v1alpha1.HolderRelease{}
+	}
+	name := v1alpha1.HolderReleaseName(node, testBlock, uid)
+	f.objs[name] = &v1alpha1.HolderRelease{ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: v1alpha1.HolderReleaseSpec{Node: node, Block: testBlock, ClaimUID: uid}}
+	return name
+}
+
+func (f *fakeHolderReleases) status(name string) v1alpha1.HolderReleaseStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.objs[name].Status
+}
+
+// writeCheckpoint writes a kubelet DRA checkpoint that lists uids.
+func (tn *testNode) writeCheckpoint(t *testing.T, uids ...string) {
+	t.Helper()
+	var claims []map[string]string
+	for _, uid := range uids {
+		claims = append(claims, map[string]string{"ClaimUID": uid})
+	}
+	data, err := json.Marshal(map[string]any{"kind": "DRACheckpoint", "apiVersion": "checkpoint.dra.kubelet.k8s.io/v1", "ClaimInfoStateList": claims})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(map[string]any{"Data": string(data), "Checksum": crc32.ChecksumIEEE(data)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tn.KubeletCheckpoint, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // revocation returns uid's revocation, if any.
 func (tn *testNode) revocation(t *testing.T, uid string) (state.ClaimEntry, bool) {
@@ -107,5 +183,116 @@ func TestClearHolderRefused(t *testing.T) {
 		if _, _, err := tn.grantFilesOnDisk(); err != nil {
 			t.Errorf("%s %s of %s: files on disk: %v", c.state, c.uid, c.block, err)
 		}
+	}
+}
+
+// A HolderRelease of a held block whose claim is gone from the API and
+// from the kubelet's checkpoint, with no socket on the block's ports,
+// clears the holder and gets Cleared (design L790 to L796).
+func TestAnswerHolderReleaseClears(t *testing.T) {
+	tn := newTestNode(t)
+	tn.prepared(t)
+	tn.writeCheckpoint(t, otherUID)
+	name := tn.hrs.ask("worker-a", testUID)
+	other := tn.hrs.ask("worker-b", testUID)
+	if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.hrs.status(name); got != (v1alpha1.HolderReleaseStatus{Result: "Cleared"}) {
+		t.Errorf("status %+v, want Cleared", got)
+	}
+	if b := tn.block(t); b.State != "Cleaning" || b.ClaimUID != "" {
+		t.Errorf("block %+v, want Cleaning with no holder", b)
+	}
+	if e, ok := tn.revocation(t, testUID); !ok || e.Source != state.SourceClearHolder {
+		t.Errorf("revocation %+v, %t; want one by %s", e, ok, state.SourceClearHolder)
+	}
+	if got := tn.hrs.status(other); got != (v1alpha1.HolderReleaseStatus{}) {
+		t.Errorf("another node's HolderRelease got %+v", got)
+	}
+}
+
+// A failed check refuses the HolderRelease with the reason and keeps the
+// holder.
+func TestAnswerHolderReleaseRefused(t *testing.T) {
+	for _, c := range []struct {
+		name, uid, want string
+		claim           bool
+		listed          []string // by the kubelet's checkpoint, none without one
+		dump            sockdiag.Dump
+		state           string
+	}{
+		{name: "claim in the API", uid: testUID, claim: true, want: "the claim is still in the API"},
+		{name: "claim in the checkpoint", uid: testUID, listed: []string{testUID}, want: "the kubelet's checkpoint lists the claim"},
+		{name: "no checkpoint", uid: testUID, want: "dra_manager_state: no such file or directory"},
+		{name: "socket", uid: testUID, listed: []string{}, dump: gateDump("10.77.0.11:25001", 77), want: "socket 10.77.0.11:25001 is bound"},
+		{name: "Serving", uid: testUID, listed: []string{}, state: "Serving", want: "is Serving, not Prepared, Cleaning or Cooling"},
+		{name: "other holder", uid: otherUID, listed: []string{}, want: "does not hold block"},
+	} {
+		tn := newTestNode(t)
+		tn.prepared(t)
+		kube := fake.NewClientset()
+		if c.claim {
+			kube = fake.NewClientset(testClaim(testUID))
+		}
+		if c.listed != nil {
+			tn.writeCheckpoint(t, c.listed...)
+		}
+		if c.dump.Complete {
+			tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: c.dump}
+		}
+		if c.state != "" {
+			tn.setBlock(t, c.state, false)
+		}
+		name := tn.hrs.ask("worker-a", c.uid)
+		if err := tn.AnswerHolderReleases(t.Context(), kube); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := tn.hrs.status(name); got.Result != "Refused" || !strings.Contains(got.Reason, c.want) {
+			t.Errorf("%s: status %+v, want Refused with %q", c.name, got, c.want)
+		}
+		if b := tn.block(t); b.ClaimUID != testUID {
+			t.Errorf("%s: block %+v, want it held by %s", c.name, b, testUID)
+		}
+	}
+}
+
+// A check that may pass later leaves the HolderRelease without a result
+// and the holder in place, until a later round answers it.
+func TestAnswerHolderReleaseRetries(t *testing.T) {
+	tn := newTestNode(t)
+	tn.prepared(t)
+	tn.writeCheckpoint(t)
+	name := tn.hrs.ask("worker-a", testUID)
+	down := fake.NewClientset()
+	down.PrependReactor("list", "resourceclaims", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("API server down")
+	})
+	up := fake.NewClientset()
+	for _, s := range []struct {
+		name string
+		kube *fake.Clientset
+		dump sockdiag.Dump
+	}{
+		{"claims not listed", down, sockdiag.Dump{Complete: true}},
+		{"scan incomplete", up, sockdiag.Dump{}},
+	} {
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: s.dump}
+		if err := tn.AnswerHolderReleases(t.Context(), s.kube); err == nil {
+			t.Errorf("%s: no error", s.name)
+		}
+		if got := tn.hrs.status(name); got != (v1alpha1.HolderReleaseStatus{}) {
+			t.Errorf("%s: status %+v, want none", s.name, got)
+		}
+		if b := tn.block(t); b.ClaimUID != testUID {
+			t.Errorf("%s: block %+v, want it held by %s", s.name, b, testUID)
+		}
+	}
+	tn.dumps = nil
+	if err := tn.AnswerHolderReleases(t.Context(), up); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.hrs.status(name); got != (v1alpha1.HolderReleaseStatus{Result: "Cleared"}) {
+		t.Errorf("status %+v, want Cleared", got)
 	}
 }

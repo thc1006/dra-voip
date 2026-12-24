@@ -66,6 +66,9 @@ type Node struct {
 	Caller           func(pidfd, pid int, podUID string) (proc.Identity, error)
 	RelayEpochs      RelayEpochs
 	BlockQuarantines BlockQuarantines
+	HolderReleases   HolderReleases
+	// KubeletCheckpoint is kubelet.CheckpointPath outside tests.
+	KubeletCheckpoint string
 	// Alive tells whether a relay still runs: proc.Identity.Alive.
 	Alive func(proc.Identity) (bool, error)
 	// Media reads block's media counter, nftcount media-<block>, and then
