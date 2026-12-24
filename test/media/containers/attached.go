@@ -41,7 +41,7 @@ func (r *Runtime) RunAttached(ctx context.Context, s Spec, stderr io.Writer) (st
 	if attach == nil {
 		attach = r.attach
 	}
-	c := attach(ctx, args...)
+	c := attach(ctx, withSecrets(args, s.Secrets)...)
 	c.Stderr = stderr
 	if stdin, err = c.StdinPipe(); err == nil {
 		if stdout, err = c.StdoutPipe(); err == nil {

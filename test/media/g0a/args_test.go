@@ -53,6 +53,40 @@ func TestCallerArgs(t *testing.T) {
 	}
 }
 
+// A UA with credentials registers at the registrar and calls through it.
+func TestRegistrarArgs(t *testing.T) {
+	g := topology.G0a()
+	g.Registrar, g.Realm = netip.MustParseAddr("10.77.10.40"), "voip.test"
+	g.UAs[0].Auth = &topology.Auth{User: "alice", Password: "test-password-a"}
+	g.UAs[1].Auth = &topology.Auth{User: "bob", Password: "test-password-b"}
+	got, err := CallerArgs(g, m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--outbound=sip:10.77.10.40;lr", "--id=sip:alice@voip.test", "--registrar=sip:10.77.10.40",
+		"--realm=voip.test", "--username=alice", "--password=***"}
+	missing := slices.DeleteFunc(want, func(a string) bool { return slices.Contains(got, a) })
+	if len(missing) > 0 || got[len(got)-1] != "sip:bob@voip.test" || slices.Contains(got, "--outbound=sip:10.77.10.5;lr") {
+		t.Errorf("CallerArgs %q: missing %q, or the call is not to sip:bob@voip.test through the registrar", got, missing)
+	}
+	for name, change := range map[string]func(*topology.Topology){
+		"realm":    func(g *topology.Topology) { g.Realm = "" },
+		"login":    func(g *topology.Topology) { g.UAs[1].Auth = nil },
+		"user":     func(g *topology.Topology) { g.UAs[1].Auth = &topology.Auth{Password: "test-password-b"} },
+		"password": func(g *topology.Topology) { g.UAs[1].Auth = &topology.Auth{User: "bob"} },
+	} {
+		bad := g
+		bad.UAs = slices.Clone(g.UAs)
+		change(&bad)
+		if _, err := CalleeArgs(bad, m01); err == nil || !strings.Contains(err.Error(), "has no SIP user and password") {
+			t.Errorf("CalleeArgs without a %s: %v, want an error", name, err)
+		}
+	}
+	if _, _, err := ForkArgs(g, m01, Fork{To: "ua-d"}); err == nil || !strings.Contains(err.Error(), "ua-d has no SIP user and password") {
+		t.Errorf("ForkArgs to ua-d, which has no login: %v, want an error", err)
+	}
+}
+
 func TestCalleeArgs(t *testing.T) {
 	got, err := CalleeArgs(topology.G0a(), m01)
 	if err != nil {

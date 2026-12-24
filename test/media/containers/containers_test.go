@@ -246,6 +246,31 @@ func TestRunOnce(t *testing.T) {
 	}
 }
 
+// The command gets a secret argument; an error names what stands for it.
+func TestSecrets(t *testing.T) {
+	s := containers.Spec{Name: "dravoip-x", Image: "img", Args: []string{"-u", "key=***"}, Secrets: map[string]string{"key=***": "key=hunter2"}}
+	rt, calls := fakeRuntime("", "", &containers.ExitError{Code: 125})
+	var attached []string
+	rt.Attach = func(ctx context.Context, args ...string) *exec.Cmd {
+		attached = args
+		return exec.CommandContext(ctx, "false")
+	}
+	errs := map[string]error{"Start": rt.Start(t.Context(), s)}
+	_, _, wait, err := rt.RunAttached(t.Context(), s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs["RunAttached"] = wait()
+	for name, argv := range map[string][]string{"Start": (*calls)[0], "RunAttached": attached} {
+		if !slices.Equal(argv[len(argv)-3:], []string{"img", "-u", "key=hunter2"}) {
+			t.Errorf("%s ran %q, want it to end in img -u key=hunter2", name, argv)
+		}
+		if err := errs[name]; err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "img -u key=***") {
+			t.Errorf("%s error = %v, want one with img -u key=***", name, err)
+		}
+	}
+}
+
 func TestRun(t *testing.T) {
 	rt, calls := fakeRuntime("out ", "err", nil)
 	out, err := rt.Run(t.Context(), containers.Spec{Name: "dravoip-x", Image: "img", Args: []string{"-c"}})

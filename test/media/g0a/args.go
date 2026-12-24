@@ -69,6 +69,9 @@ func (c Call) check(t topology.Topology) (caller, callee topology.UA, err error)
 		if u.Tone < 0 || u.Tone >= len(tone.Frequencies) {
 			return caller, callee, fmt.Errorf("%s has no test tone %d", u.Name, u.Tone)
 		}
+		if err := checkLogin(t, u); err != nil {
+			return caller, callee, err
+		}
 	}
 	if caller.Tone == callee.Tone {
 		return caller, callee, fmt.Errorf("%s and %s play the same tone", c.Caller, c.Callee)
@@ -76,16 +79,52 @@ func (c Call) check(t topology.Topology) (caller, callee topology.UA, err error)
 	return caller, callee, nil
 }
 
+// checkLogin refuses a UA that cannot log in at t's registrar, if t has one.
+func checkLogin(t topology.Topology, ua topology.UA) error {
+	if t.Registrar.IsValid() && (t.Realm == "" || ua.Auth == nil || ua.Auth.User == "" || ua.Auth.Password == "") {
+		return fmt.Errorf("%s has no SIP user and password in a realm at %v", ua.Name, t.Registrar)
+	}
+	return nil
+}
+
 func pjsuaArgs(t topology.Topology, ua topology.UA, d time.Duration) []string {
 	ip := ua.IP.String()
-	return []string{
+	proxy := t.Kamailio.IP
+	if t.Registrar.IsValid() {
+		proxy = t.Registrar
+	}
+	args := []string{
 		"--null-audio", "--clock-rate=8000", "--play-file=/in/tone.wav", "--auto-play",
 		"--rec-file=" + RecFile, "--auto-rec", "--no-vad", "--dis-codec=*", "--add-codec=PCMU",
 		"--use-timer=0", "--bound-addr=" + ip, "--ip-addr=" + ip, "--rtp-port=" + strconv.Itoa(int(ua.RTPPort)),
-		"--duration=" + strconv.Itoa(int(d.Seconds())), "--outbound=sip:" + t.Kamailio.IP.String() + ";lr",
+		"--duration=" + strconv.Itoa(int(d.Seconds())), "--outbound=sip:" + proxy.String() + ";lr",
 		"--jb-max-size=500", "--ptime=20", "--no-tcp", "--log-file=/run/pjsua/pjsua.log", "--log-level=5",
-		"--id=sip:" + ua.Name + "@" + ip,
+		"--id=" + uri(t, ua),
 	}
+	if !t.Registrar.IsValid() {
+		return args
+	}
+	return append(args, "--registrar=sip:"+t.Registrar.String(), "--realm="+t.Realm, "--username="+ua.Auth.User, maskedPassword)
+}
+
+// maskedPassword stands for a UA's password in its pjsua arguments, which
+// go to the run's log and records.
+const maskedPassword = "--password=***"
+
+// Secrets has the argument that ua's pjsua gets in place of maskedPassword.
+func Secrets(ua topology.UA) map[string]string {
+	if ua.Auth == nil {
+		return nil
+	}
+	return map[string]string{maskedPassword: "--password=" + ua.Auth.Password}
+}
+
+// uri is the SIP URI of ua, in the realm of t's registrar if t has one.
+func uri(t topology.Topology, ua topology.UA) string {
+	if t.Registrar.IsValid() {
+		return "sip:" + ua.Auth.User + "@" + t.Realm
+	}
+	return "sip:" + ua.Name + "@" + ua.IP.String()
 }
 
 // srtpArgs make pjsua require SDES SRTP with SIP over UDP (pjsua.h L333).
@@ -97,7 +136,7 @@ func CallerArgs(t topology.Topology, c Call) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(pjsuaArgs(t, caller, c.Duration), "sip:"+callee.Name+"@"+callee.IP.String()), nil
+	return append(pjsuaArgs(t, caller, c.Duration), uri(t, callee)), nil
 }
 
 // CalleeArgs returns the callee's pjsua arguments.
@@ -127,6 +166,9 @@ func ForkArgs(t topology.Topology, c Call, f Fork) (callee, to []string, err err
 	}
 	tu, err := t.UA(f.To)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkLogin(t, tu); err != nil {
 		return nil, nil, err
 	}
 	// The caller's and the callee's tones also keep the fork off them.

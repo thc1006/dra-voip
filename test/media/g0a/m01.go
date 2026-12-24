@@ -594,5 +594,6 @@ func UASpec(t topology.Topology, dir string, labels map[string]string, ua topolo
 			{Host: filepath.Join(dir, ua.Name, "out"), Container: "/out"},
 			{Host: filepath.Join(dir, ua.Name, "in"), Container: "/in", ReadOnly: true},
 		},
-		Args: append([]string{"pjsua-wrapper", "/out"}, args...)}
+		Args:    append([]string{"pjsua-wrapper", "/out"}, args...),
+		Secrets: Secrets(ua)}
 }

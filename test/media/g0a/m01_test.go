@@ -19,8 +19,10 @@ package g0a
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -973,5 +975,60 @@ func TestRunM01Adds(t *testing.T) {
 			_, err := runSession(t.Context(), d, tc.t, runDir(t), "r1", m01)
 			wantErr(t, err, tc.want)
 		})
+	}
+}
+
+// pjsua gets the UAs' passwords; the run directory, the session, run.json
+// and the error of a UA that does not start do not.
+func TestPasswordsNotRecorded(t *testing.T) {
+	const secret = "zq-secret-7f3a"
+	g := topology.G0a()
+	g.Registrar, g.Realm = netip.MustParseAddr("10.77.10.40"), "voip.test"
+	for i := range g.UAs {
+		g.UAs[i].Auth = &topology.Auth{User: g.UAs[i].Name, Password: secret}
+	}
+	f, dir := m01Host(t), runDir(t)
+	s, err := runSession(t.Context(), m01Deps(t, f), g, dir, "r1", m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ua := range []string{"ua-a ", "ua-b "} {
+		argvHas(t, f.calls(), run(ua), "--password="+secret)
+	}
+	in := testSession()
+	in.Call.UAs = s.Call.UAs
+	r, err := json.Marshal(evidence(t, evidenceRunDir(t), in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f = m01Host(t).on(run("ua-b "), fixed("", exit(125)))
+	_, err = runSession(t.Context(), m01Deps(t, f), g, runDir(t), "r1", m01)
+	if err == nil {
+		t.Fatal("no error from a UA that does not start")
+	}
+	texts := map[string]string{"run.json": string(r), "session": string(session), "error": err.Error()}
+	if err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		texts[p] = string(b)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range texts {
+		if strings.Contains(text, secret) {
+			t.Errorf("%s has the password", name)
+		}
+	}
+	for _, name := range []string{"run.json", "session", "error", filepath.Join(dir, "g0run.log")} {
+		if !strings.Contains(texts[name], "--password=***") {
+			t.Errorf("%s has no masked password:\n%s", name, texts[name])
+		}
 	}
 }
