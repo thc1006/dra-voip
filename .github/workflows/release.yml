@@ -126,6 +126,31 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: ${{ env.OUT }}/SHA256SUMS
+      - name: Attest the SBOM of the dra-voip-node binary
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.OUT }}/dra-voip-node
+          sbom-path: ${{ env.OUT }}/dra-voip-node.spdx.json
+      - name: Attest the SBOM of the voip-controller binary
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.OUT }}/voip-controller
+          sbom-path: ${{ env.OUT }}/voip-controller.spdx.json
+      - name: Attest the SBOM of the voip-relay binary
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.OUT }}/voip-relay
+          sbom-path: ${{ env.OUT }}/voip-relay.spdx.json
+      - name: Attest the SBOM of the voip-kamailio-executor binary
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.OUT }}/voip-kamailio-executor
+          sbom-path: ${{ env.OUT }}/voip-kamailio-executor.spdx.json
+      - name: Attest the SBOM of the dra-voip-plan binary
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.OUT }}/dra-voip-plan
+          sbom-path: ${{ env.OUT }}/dra-voip-plan.spdx.json
       - name: Attest the dra-voip-node image
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
