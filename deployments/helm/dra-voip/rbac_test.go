@@ -133,7 +133,7 @@ func TestRBACExact(t *testing.T) {
 			"": perms("resource.k8s.io/resourceslices list,watch,create,update,delete", "core/nodes get,list,watch",
 				"core/events create,patch", "dra.voip/endpointownerships get,list,watch", "dra.voip/endpointownerships/status update",
 				"dra.voip/relayepochs create,get,list,watch,delete", "dra.voip/relayepochs/status update",
-				"dra.voip/blockquarantines create,get,list"),
+				"dra.voip/blockquarantines create,get,list", "dra.voip/holderreleases get,list", "dra.voip/holderreleases/status update"),
 			"relay-a": nodeClaims,
 			"relay-b": nodeClaims,
 		},

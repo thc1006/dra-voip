@@ -113,18 +113,21 @@ func (b *BlockQuarantines) List(ctx context.Context, opts metav1.ListOptions) (*
 	return do(ctx, b.c.Get().Resource(bqResource).VersionedParams(&opts, b.pc), &v1alpha1.BlockQuarantineList{})
 }
 
-// HolderReleases has the verbs dra-voip-plan uses on HolderRelease.
+// HolderReleases has the verbs dra-voip-plan and dra-voip-node use on
+// HolderRelease: dra-voip-plan creates and reads one, the node lists them
+// and writes the status.
 type HolderReleases struct {
-	c rest.Interface
+	c  rest.Interface
+	pc runtime.ParameterCodec
 }
 
 // NewHolderReleases returns a client of HolderRelease objects.
 func NewHolderReleases(cfg *rest.Config) (*HolderReleases, error) {
-	c, _, err := newClient(cfg)
+	c, pc, err := newClient(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return &HolderReleases{c}, nil
+	return &HolderReleases{c, pc}, nil
 }
 
 // Create creates hr.
@@ -135,6 +138,16 @@ func (h *HolderReleases) Create(ctx context.Context, hr *v1alpha1.HolderRelease)
 // Get reads the HolderRelease name.
 func (h *HolderReleases) Get(ctx context.Context, name string) (*v1alpha1.HolderRelease, error) {
 	return do(ctx, h.c.Get().Resource(hrResource).Name(name), &v1alpha1.HolderRelease{})
+}
+
+// List lists HolderRelease objects.
+func (h *HolderReleases) List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.HolderReleaseList, error) {
+	return do(ctx, h.c.Get().Resource(hrResource).VersionedParams(&opts, h.pc), &v1alpha1.HolderReleaseList{})
+}
+
+// UpdateStatus puts the status of hr, conditional on its resourceVersion.
+func (h *HolderReleases) UpdateStatus(ctx context.Context, hr *v1alpha1.HolderRelease) (*v1alpha1.HolderRelease, error) {
+	return do(ctx, h.c.Put().Resource(hrResource).Name(hr.Name).SubResource("status").Body(hr), &v1alpha1.HolderRelease{})
 }
 
 // ControlTerms has the verbs voip-controller and the Kamailio executor

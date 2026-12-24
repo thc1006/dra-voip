@@ -17,6 +17,7 @@ limitations under the License.
 package kube
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 	"reflect"
@@ -138,8 +139,22 @@ func TestHolderReleasePaths(t *testing.T) {
 		{"get", "GET", base + "holderreleases/hr-1", func(h *HolderReleases) (*v1alpha1.HolderRelease, error) {
 			return h.Get(t.Context(), "hr-1")
 		}},
+		{"list", "GET", base + "holderreleases", func(h *HolderReleases) (*v1alpha1.HolderRelease, error) {
+			l, err := h.List(t.Context(), metav1.ListOptions{})
+			if err != nil || len(l.Items) != 1 {
+				return nil, fmt.Errorf("list %+v: %w", l, err)
+			}
+			return &l.Items[0], nil
+		}},
+		{"status", "PUT", base + "holderreleases/hr-1/status", func(h *HolderReleases) (*v1alpha1.HolderRelease, error) {
+			return h.UpdateStatus(t.Context(), &v1alpha1.HolderRelease{ObjectMeta: metav1.ObjectMeta{Name: "hr-1", ResourceVersion: "42"}})
+		}},
 	} {
-		cfg, got := server(t, http.StatusOK, answer)
+		body := answer
+		if c.name == "list" {
+			body = map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": "HolderReleaseList", "items": []any{answer}}
+		}
+		cfg, got := server(t, http.StatusOK, body)
 		h, err := NewHolderReleases(cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -151,8 +166,11 @@ func TestHolderReleasePaths(t *testing.T) {
 		if got.method != c.method || got.path != c.path {
 			t.Errorf("%s: request %s %s, want %s %s", c.name, got.method, got.path, c.method, c.path)
 		}
+		if meta, _ := got.body["metadata"].(map[string]any); c.name == "status" && meta["resourceVersion"] != "42" {
+			t.Errorf("status: body %v, want resourceVersion 42", got.body)
+		}
 	}
-	if got, want := methods[*HolderReleases](), []string{"Create", "Get"}; !slices.Equal(got, want) {
+	if got, want := methods[*HolderReleases](), []string{"Create", "Get", "List", "UpdateStatus"}; !slices.Equal(got, want) {
 		t.Errorf("HolderReleases methods %v, want %v", got, want)
 	}
 }
