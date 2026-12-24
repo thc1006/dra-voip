@@ -35,6 +35,14 @@ const (
 
 	inetDiagSKV6Only = 11 // INET_DIAG_SKV6ONLY
 	nlaTypeMask      = 0x3fff
+
+	inetDiagReqBytecode = 1 // INET_DIAG_REQ_BYTECODE
+	inetDiagBCJmp       = 1 // INET_DIAG_BC_JMP
+	inetDiagBCSGE       = 2 // INET_DIAG_BC_S_GE
+	inetDiagBCSLE       = 3 // INET_DIAG_BC_S_LE
+	inetDiagBCSCond     = 7 // INET_DIAG_BC_S_COND
+
+	maxFiltered = 1 << 10 // longest filtered datagram the kernel cannot have cut short
 )
 
 var native = binary.NativeEndian
@@ -53,12 +61,60 @@ func Read(ctx context.Context, p Proto) (Dump, error) {
 		return Dump{}, err
 	}
 	defer func() { _ = c.close() }()
-	return read(ctx, c, p)
+	return read(ctx, c, p, nil)
 }
 
-// read dumps the IPv4 and IPv6 sockets of p in every state. The dump is
-// Complete only when both families ended with NLMSG_DONE.
-func read(ctx context.Context, c conn, p Proto) (Dump, error) {
+// ReadPorts dumps the sockets of p on local ports first to last that are
+// bound to bind, an IPv4 address other than 0.0.0.0, to 0.0.0.0, to either
+// mapped into IPv6, or to ::. The kernel leaves out the others, and the
+// dump is Complete only if the answer of each family fits in one short
+// datagram.
+func ReadPorts(ctx context.Context, p Proto, bind netip.Addr, first, last uint16) (Dump, error) {
+	if !bind.Is4() || bind.IsUnspecified() {
+		return Dump{}, fmt.Errorf("sockdiag: %v is not an IPv4 address other than 0.0.0.0", bind)
+	}
+	c, err := dialNetlink(ctx)
+	if err != nil {
+		return Dump{}, err
+	}
+	defer func() { _ = c.close() }()
+	return read(ctx, c, p, filter(bind, first, last))
+}
+
+// filter is the bytecode that ss sends for "sport >= :first and sport <=
+// :last and (src bind or src 0.0.0.0 or src [::])". An op that matches
+// goes on to the next one; a jump past the end rejects the socket.
+func filter(bind netip.Addr, first, last uint16) []byte {
+	b := op(nil, inetDiagBCSGE, 8, 88)
+	b = op(b, 0, 0, first)
+	b = op(b, inetDiagBCSLE, 8, 80)
+	b = op(b, 0, 0, last)
+	b = op(b, inetDiagBCSCond, 16, 20)
+	b = hostcond(b, unix.AF_INET, 32, bind.AsSlice())
+	b = op(b, inetDiagBCJmp, 4, 20)
+	b = op(b, inetDiagBCSCond, 16, 20)
+	b = hostcond(b, unix.AF_INET, 32, make([]byte, 4))
+	b = op(b, inetDiagBCJmp, 4, 32)
+	b = op(b, inetDiagBCSCond, 28, 32)
+	return hostcond(b, unix.AF_INET6, 128, make([]byte, 16))
+}
+
+// op appends a struct inet_diag_bc_op.
+func op(b []byte, code, yes uint8, no uint16) []byte {
+	return native.AppendUint16(append(b, code, yes), no)
+}
+
+// hostcond appends a struct inet_diag_hostcond for any port.
+func hostcond(b []byte, family, prefix uint8, addr []byte) []byte {
+	b = append(b, family, prefix, 0, 0)
+	b = native.AppendUint32(b, ^uint32(0))
+	return append(b, addr...)
+}
+
+// read dumps the IPv4 and IPv6 sockets of p in every state, with the
+// bytecode filter bc if it is not nil. The dump is Complete only when both
+// families ended with NLMSG_DONE.
+func read(ctx context.Context, c conn, p Proto, bc []byte) (Dump, error) {
 	var d Dump
 	var proto uint8
 	switch p {
@@ -72,7 +128,7 @@ func read(ctx context.Context, c conn, p Proto) (Dump, error) {
 	buf := make([]byte, 64<<10)
 	for i, family := range []uint8{unix.AF_INET, unix.AF_INET6} {
 		seq := uint32(i + 1)
-		if err := c.send(request(family, proto, seq)); err != nil {
+		if err := c.send(request(family, proto, seq, bc)); err != nil {
 			return d, err
 		}
 		for end := false; !end; {
@@ -90,14 +146,22 @@ func read(ctx context.Context, c conn, p Proto) (Dump, error) {
 			if end, err = parse(buf[:n], seq, p, &d); err != nil {
 				return d, err
 			}
+			if bc != nil && n > maxFiltered {
+				return d, nil // not Complete
+			}
 		}
 	}
 	d.Complete = true
 	return d, nil
 }
 
-func request(family, proto uint8, seq uint32) []byte {
+func request(family, proto uint8, seq uint32, bc []byte) []byte {
 	b := make([]byte, unix.NLMSG_HDRLEN+sizeofReq)
+	if bc != nil {
+		b = native.AppendUint16(b, uint16(4+len(bc)))
+		b = native.AppendUint16(b, inetDiagReqBytecode)
+		b = append(b, bc...)
+	}
 	native.PutUint32(b, uint32(len(b)))
 	native.PutUint16(b[4:], unix.SOCK_DIAG_BY_FAMILY)
 	native.PutUint16(b[6:], unix.NLM_F_REQUEST|unix.NLM_F_DUMP)

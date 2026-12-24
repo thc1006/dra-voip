@@ -31,7 +31,8 @@ import "net/netip"
 //   - the periodic scan: Periodic, where only live sockets have owners to
 //     check.
 //
-// An incomplete scan decides nothing in any use.
+// An incomplete scan decides nothing, except that for Grantable a live
+// socket in it still holds the range.
 type Scan struct {
 	Live     []Socket // inode is not 0, so the owner can be looked up
 	Orphan   []Socket // inode 0: TIME_WAIT or a closing orphan, no owner
@@ -79,14 +80,14 @@ func (s Scan) Clear() bool {
 }
 
 // Grantable reports whether the range is free (ok), or may become free
-// soon (retry): the scan was incomplete or only orphans hold the range.
-// Neither means a live socket holds it.
+// soon (retry): no live socket holds the range, and the scan was
+// incomplete or orphans hold it.
 func (s Scan) Grantable() (ok, retry bool) {
 	switch {
-	case !s.Complete:
-		return false, true
 	case len(s.Live) > 0:
 		return false, false
+	case !s.Complete:
+		return false, true
 	case len(s.Orphan) > 0:
 		return false, true
 	}
