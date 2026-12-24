@@ -148,6 +148,11 @@ func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 		err = reportedGone(ctx, c, name)
 	}
 	if err != nil {
+		// An earlier run's create may have succeeded unseen, and the
+		// node then reports nothing.
+		if got, gerr := c.Get(ctx, name); gerr == nil && len(got.Owners) == 1 && sameOwner(got.Owners[0], owner) {
+			return nil
+		}
 		return err
 	}
 	r := &Record{Name: name, Finalizers: []string{Finalizer},

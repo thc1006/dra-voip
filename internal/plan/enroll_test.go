@@ -265,6 +265,23 @@ func TestEnrollChecksReport(t *testing.T) {
 	}
 }
 
+// Run again after its create succeeded unseen, an enroll with an
+// incarnation succeeds once the node's reports are gone, as they are
+// when the node serves the record and its Events expire.
+func TestEnrollAgainWithoutReport(t *testing.T) {
+	c := newFake()
+	o := opts(uuidA)
+	o.Incarnation = 3
+	c.put(&Record{Name: "lab.10.77.0.11", Owners: []Owner{{MachineUUID: uuidA, NodeName: "w1", Incarnation: 3, Reason: "reenroll"}}})
+	if err := Enroll(t.Context(), c, o); err != nil || c.creates != 0 {
+		t.Errorf("err %v, %d creates; want nil and none", err, c.creates)
+	}
+	o.Incarnation = 4
+	if err := Enroll(t.Context(), c, o); err == nil || c.creates != 0 {
+		t.Errorf("another incarnation: err %v, %d creates; want an error and none", err, c.creates)
+	}
+}
+
 func TestEnrollRVChanged(t *testing.T) {
 	mine := Owner{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll", At: "2026-12-07T00:00:00Z"}
 	for _, tc := range []struct {
