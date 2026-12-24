@@ -136,7 +136,7 @@ func TestStartArgsDocker(t *testing.T) {
 func TestStartArgsAsCaller(t *testing.T) {
 	for _, tc := range []struct{ runtime, want string }{
 		{"podman", ""},
-		{"docker", fmt.Sprintf(" --user %d:%d", os.Getuid(), os.Getgid())},
+		{"docker", fmt.Sprintf(" --hostname dravoip --add-host dravoip:127.0.0.1 --user %d:%d", os.Getuid(), os.Getgid())},
 	} {
 		rt, calls := fakeRuntime("", "", nil)
 		rt.Name = tc.runtime
@@ -144,6 +144,32 @@ func TestStartArgsAsCaller(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := "run -d --pull=never --name dravoip-x --memory=16g --memory-swap=16g --network none" + tc.want + " img"
+		if got := strings.Join((*calls)[0], " "); got != want {
+			t.Errorf("%s argv\n got %s\nwant %s", tc.runtime, got, want)
+		}
+	}
+}
+
+func TestStartArgsHostName(t *testing.T) {
+	hosts := " --hostname dravoip --add-host dravoip:127.0.0.1"
+	for _, tc := range []struct {
+		runtime string
+		spec    containers.Spec
+		want    string
+	}{
+		{"podman", containers.Spec{}, " --network none"},
+		{"docker", containers.Spec{}, " --network none" + hosts},
+		{"docker", containers.Spec{Network: "dravoip-g0a"}, " --network dravoip-g0a"},
+		{"docker", containers.Spec{NetnsOf: "dravoip-y"}, " --network container:dravoip-y"},
+		{"docker", containers.Spec{HostNetwork: true}, " --network host"},
+	} {
+		rt, calls := fakeRuntime("", "", nil)
+		rt.Name = tc.runtime
+		tc.spec.Name, tc.spec.Image = "dravoip-x", "img"
+		if err := rt.Start(t.Context(), tc.spec); err != nil {
+			t.Fatal(err)
+		}
+		want := "run -d --pull=never --name dravoip-x --memory=16g --memory-swap=16g" + tc.want + " img"
 		if got := strings.Join((*calls)[0], " "); got != want {
 			t.Errorf("%s argv\n got %s\nwant %s", tc.runtime, got, want)
 		}
