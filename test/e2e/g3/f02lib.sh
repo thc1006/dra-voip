@@ -156,7 +156,14 @@ f02_unprobe() {
   "${kubectl[@]}" delete -n "$ns" relay relay-n --ignore-not-found --wait=false
   "${kubectl[@]}" delete -n "$ns" pod relay-n f02-probe f02-probe2 --ignore-not-found --wait=false
   local end=$((SECONDS + 60))
-  while "${kubectl[@]}" get -n "$ns" pod relay-n >/dev/null 2>&1 && ((SECONDS < end)); do sleep 2; done
+  while ! pod_gone relay-n && ((SECONDS < end)); do sleep 2; done
+}
+
+# pod_gone POD: the API server answers that POD does not exist in ns; an
+# error is no such answer.
+pod_gone() {
+  local o
+  o=$("${kubectl[@]}" get -n "$ns" pod "$1" --ignore-not-found -o name) && [[ -z $o ]]
 }
 
 # notready: cp sees worker-a not Ready.
@@ -199,7 +206,7 @@ f02_target() {
 
 # f02_ended: relay-a's Pod is gone and its RelayEpoch has an end reason.
 f02_ended() {
-  ! "${kubectl[@]}" get -n "$ns" pod relay-a >/dev/null 2>&1 &&
+  pod_gone relay-a &&
     "${kubectl[@]}" get relayepochs -o json | jq -e --arg c "$(jq -r .metadata.uid "$out/claim-before.json")" \
       'any(.items[]; .spec.claimUID == $c and (.status.node.endReason // "") != "")'
 }
