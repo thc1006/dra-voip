@@ -34,13 +34,18 @@ import (
 // at once with FAKE_WATCH_ENDS set. g0run's cut holds and is released.
 // The out-of-service taint evicts dra-voip-node, whose Pod the watch on
 // worker-a sees deleted, and worker-a keeps a copy of its log. A deleted
-// Node worker-a is not found until a lookup after kubelet's restart. It
-// returns the output directory, the lab's calls and the driver's error.
+// Node worker-a is not found until a lookup after kubelet's restart. Once
+// relay-a's Pod is deleted without force, it is gone and its RelayEpoch
+// has ended. It returns the output directory, the lab's calls and the
+// driver's error.
 func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	evicted, gone := filepath.Join(t.TempDir(), "evicted"), filepath.Join(t.TempDir(), "gone")
-	restarted := filepath.Join(t.TempDir(), "restarted")
+	restarted, ended := filepath.Join(t.TempDir(), "restarted"), filepath.Join(t.TempDir(), "ended")
 	kubectl := `case "$*" in
+*"` + endRelayA + `") touch ` + ended + ` ;;
+*"get -n voip-ns1 pod relay-a") [ ! -e ` + ended + ` ] ;;
+*"get relayepochs -o json") [ ! -e ` + ended + ` ] || echo '{"items": [{"spec": {"claimUID": "u1"}, "status": {"node": {"endReason": "Stopped"}}}]}' ;;
 *"taint node worker-a node.kubernetes.io/out-of-service=nodeshutdown:NoExecute") touch ` + evicted + ` ;;
 *"get pods -n dra-voip-system --field-selector spec.nodeName=worker-a --watch"*)
   echo '{"type": "DELETED", "object": {"metadata": {"labels": {"app.kubernetes.io/name": "dra-voip-node"}}, "spec": {"nodeName": "worker-a"}, "status": {"conditions": [{"type": "DisruptionTarget", "status": "True", "reason": "DeletionByTaintManager"}]}}}'
@@ -52,7 +57,7 @@ func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 *"pod relay-b -o json") echo '{"metadata": {"namespace": "voip-ns1"}, "spec": {"containers": [{"name": "relay"}]}}' ;;
 *"create -f -") cat >/dev/null ;;
 *"-o jsonpath"*) echo c1 ;;
-*"resourceclaim -o json c1") echo '{"metadata": {"name": "c1"}, "status": {"allocation": {"devices": {"results": [{"pool": "worker-a", "device": "b1"}]}}}}' ;;
+*"resourceclaim -o json c1") echo '{"metadata": {"name": "c1", "uid": "u1"}, "status": {"allocation": {"devices": {"results": [{"pool": "worker-a", "device": "b1"}]}}}}' ;;
 *"get resourceslices -o json") echo '{"items": [{"spec": {"devices": [{"name": "b1", "taints": [{"key": "k"}]}]}}]}' ;;
 *"pod relay-a -o json") echo '{"metadata": {"deletionTimestamp": "2026-12-21T00:00:00Z"}}' ;;
 *"get pod -n dra-voip-system"*) [ -e ` + evicted + ` ] || echo pod/node-a ;;
@@ -109,8 +114,8 @@ func TestF02LabCut(t *testing.T) {
 		"sudo -n cat -- /var/lib/libvirt/images/dravoip-lab/worker-a-serial.log"}
 	// g0run runs in the background, so its line may come after later ones.
 	faults := regexp.MustCompile(`(?m)^g0run faults -plan ` + regexp.QuoteMeta(out) + `/plan.json -out ` + regexp.QuoteMeta(out) + ` -state \S+ -lock-fd 3$`)
-	if !labfake.InOrder(calls, want) || strings.Count(calls, "g0run faults") != 1 || !faults.MatchString(calls) {
-		t.Errorf("f02lab.sh's calls are not %q in order with one g0run faults under the lab lock:\n%s", want, calls)
+	if !labfake.InOrder(calls, want) || strings.Count(calls, "g0run faults") != 1 || !faults.MatchString(calls) || strings.Contains(calls, endRelayA) {
+		t.Errorf("f02lab.sh's calls are not %q in order with one g0run faults under the lab lock and no %q:\n%s", want, endRelayA, calls)
 	}
 	plan, err := os.ReadFile(filepath.Join(out, "plan.json"))
 	if err != nil || !labfake.InOrder(string(plan), []string{`"iifname \"lg-worker-a\""`, `"off": "600s"`, `"oifname \"lg-worker-a\""`, `"off": "600s"`}) {
@@ -140,8 +145,8 @@ func TestF02LabVariants(t *testing.T) {
 				t.Fatalf("f02lab.sh: %v\ncalls:\n%s", err, calls)
 			}
 			want := []string{"get node worker-a -o json", tc.step, "get -n voip-ns1 pod f02-probe -o json", "--as=system:serviceaccount:f02-binder:f02-binder"}
-			if !labfake.InOrder(calls, want) || strings.Contains(calls, "f02-probe2 -o json") {
-				t.Errorf("f02lab.sh's calls are not %q in order with one probe:\n%s", want, calls)
+			if !labfake.InOrder(calls, want) || strings.Contains(calls, "f02-probe2 -o json") || strings.Contains(calls, endRelayA) {
+				t.Errorf("f02lab.sh's calls are not %q in order with one probe and no %q:\n%s", want, endRelayA, calls)
 			}
 			plan, err := os.ReadFile(filepath.Join(out, "plan.json"))
 			if err != nil || strings.Count(string(plan), `"off": "300s"`) != 2 {
@@ -225,6 +230,37 @@ func TestF02LabNodeDeleted(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, "node-back.json")); err != nil {
 		t.Errorf("f02lab.sh in node-deleted: %v; want node-back.json", err)
+	}
+}
+
+// endRelayA is the delete of relay-a's Pod that only claim makes, after
+// the window.
+const endRelayA = "delete -n voip-ns1 pod relay-a --wait=false"
+
+// f02lab.sh runs F03's variants: in pod it deletes relay-a's Pod with
+// force inside the cut, and in claim it deletes relay-a's claim there and
+// its Pod after the window, and waits for relay-a's end.
+func TestF03Lab(t *testing.T) {
+	for _, tc := range []struct {
+		variant string
+		want    []string
+	}{
+		{variant: "pod", want: []string{"get node worker-a -o json", "delete -n voip-ns1 pod relay-a --grace-period=0 --force", "get -n voip-ns1 pod f02-probe -o json"}},
+		{variant: "claim", want: []string{"get node worker-a -o json", "delete -n voip-ns1 resourceclaim c1 --wait=false", "get -n voip-ns1 pod f02-probe -o json",
+			"--as=system:serviceaccount:f02-binder:f02-binder", endRelayA, "get -n voip-ns1 pod relay-a\n", "get relayepochs -o json"}},
+	} {
+		t.Run(tc.variant, func(t *testing.T) {
+			out, calls, err := runF02Lab(t, "F02_WINDOW=0", "F02_VARIANT="+tc.variant)
+			if err != nil {
+				t.Fatalf("f02lab.sh: %v\ncalls:\n%s", err, calls)
+			}
+			if !labfake.InOrder(calls, tc.want) || strings.Contains(calls, endRelayA) != (tc.variant == "claim") {
+				t.Errorf("f02lab.sh's calls are not %q in order, with %q only in claim:\n%s", tc.want, endRelayA, calls)
+			}
+			if _, err := F03(out); err != nil {
+				t.Errorf("F03() of f02lab.sh's run: %v", err)
+			}
+		})
 	}
 }
 

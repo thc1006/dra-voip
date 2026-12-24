@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: F02_VARIANT=cut|force-delete|node-deleted|out-of-service KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/f02lab.sh OUT_DIR 3<LAB_LOCK
+# Usage: F02_VARIANT=cut|force-delete|node-deleted|out-of-service|pod|claim KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/f02lab.sh OUT_DIR 3<LAB_LOCK
 #
 # F02 on the lab, as test/e2e/g3/f02.sh runs it on kind, on the chart
 # that hack/lab/g3.sh installed with one block on each worker. The
@@ -26,8 +26,10 @@
 # allocation; node-deleted makes it after the cut, once a restart of
 # kubelet over ssh has registered Node worker-a again. Over the run
 # worker-a writes its relays' PIDs to its serial console every 2 s. After
-# the cut the run watches for F02_WINDOW seconds, 180 by default. OUT_DIR
-# gets what go run ./test/e2e/g3/cmd/judge F02 OUT_DIR reads.
+# the cut the run watches for F02_WINDOW seconds, 180 by default. pod and
+# claim are F03's: in claim the run then deletes relay-a's Pod and waits
+# up to 600 s for relay-a's end on record. OUT_DIR gets what go run
+# ./test/e2e/g3/cmd/judge F02 (or F03) OUT_DIR reads.
 
 set -o errexit -o nounset -o pipefail
 
@@ -40,8 +42,8 @@ out=$(realpath -e "$1") stage=${STAGE:?}
 variant=${F02_VARIANT:-cut} window=${F02_WINDOW:-180} cut_for=300
 case $variant in
 cut) cut_for=600 ;;
-force-delete | node-deleted | out-of-service) ;;
-*) echo "f02lab.sh: F02_VARIANT is $variant, not cut, force-delete, node-deleted or out-of-service" >&2 && exit 2 ;;
+force-delete | node-deleted | out-of-service | pod | claim) ;;
+*) echo "f02lab.sh: F02_VARIANT is $variant, not cut, force-delete, node-deleted, out-of-service, pod or claim" >&2 && exit 2 ;;
 esac
 ns=voip-ns1 worker=worker-a worker2=worker-b
 # Without k's request timeout, which would end the watches.
@@ -138,6 +140,10 @@ fi
 
 step "the window"
 sleep "$window"
+if [[ $variant == claim ]]; then
+  "${kubectl[@]}" delete -n "$ns" pod relay-a --wait=false
+  wait_for 600 "relay-a's end on record" f02_ended
+fi
 f02_unwatch
 f02_collect
 if [[ -n $(node_pod "$worker") ]]; then
