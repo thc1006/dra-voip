@@ -579,6 +579,8 @@ func TestG2ConfigEarlyAnswer(t *testing.T) {
 // records the delete.
 func TestG2ConfigAnswer(t *testing.T) {
 	reply := block(t, code(kamailio.G2), "onreply_route {")
+	inOrder(t, "onreply_route", reply, "!t_check_trans() && $sht(ans=>$var(h):$cs:$tt) == $null", "route(NO_ANSWER);", "drop;",
+		"route(INVITE_EVIDENCE);")
 	inOrder(t, "onreply_route", reply, "if ($rs >= 300)", "return;", "$sht(callset=>$(ci{s.md5})) == $null", "drop;",
 		"!t_check_trans() && $sht(ans=>$var(ak)) == $null", "drop;", "$sht(ans=>$var(ak)) != $var(ar)", "drop;",
 		"$sht(ans=>$var(ak)) == $null && $sht(dels=>$var(dk)) != $null", "drop;", "$avp(setid) = $var(set);",
