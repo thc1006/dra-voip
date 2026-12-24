@@ -63,7 +63,8 @@ UUID comes from virsh domuuid of a libvirt domain, or from a file such as a
 copy of a kind node container's /kind/product_uuid, and must be the Node's
 systemUUID. To create a record that disappeared again, give the incarnation
 its node reports with -incarnation; enroll checks that the node sent it in a
-ReenrollNeeded Event on its Node.
+ReenrollNeeded Event on its Node. Without -incarnation, enroll refuses a
+record that a node reports gone in such an Event, and names the incarnation.
 
 reenroll appends an owner to the record REALM.IP: NODE, with the machine UUID
 and incarnation that the node reports in its log and in a ReenrollNeeded Event

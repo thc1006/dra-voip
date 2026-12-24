@@ -19,6 +19,7 @@ package plan
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -127,7 +128,14 @@ func (f *fakeClient) Reports(_ context.Context, node, reason string) ([]string, 
 	if reason != endpoint.ReenrollReason {
 		return nil, nil
 	}
-	return f.reports[node], nil
+	if node != "" {
+		return f.reports[node], nil
+	}
+	var all []string
+	for _, n := range slices.Sorted(maps.Keys(f.reports)) {
+		all = append(all, f.reports[n]...)
+	}
+	return all, nil
 }
 
 // report makes o's node report o's machine UUID and incarnation.
@@ -177,7 +185,9 @@ func TestEnrollRecord(t *testing.T) {
 		c := newFake()
 		o := opts(uuidA)
 		o.Incarnation = inc
-		c.reports = map[string][]string{"w1": {endpoint.EnrollReport("lab.10.77.0.11", uuidA, inc)}}
+		if inc > 0 {
+			c.reports = map[string][]string{"w1": {endpoint.EnrollReport("lab.10.77.0.11", uuidA, inc)}}
+		}
 		before := time.Now()
 		if err := Enroll(t.Context(), c, o); err != nil {
 			t.Fatal(err)
@@ -206,6 +216,29 @@ func TestEnrollRecord(t *testing.T) {
 	o.Incarnation = -1
 	if err := Enroll(t.Context(), newFake(), o); err == nil {
 		t.Error("incarnation -1 accepted")
+	}
+}
+
+// While a node reports a record gone, an enroll without an incarnation
+// creates nothing, whichever node reports it, and names the incarnation.
+func TestEnrollReportedGone(t *testing.T) {
+	for _, tc := range []struct {
+		name, node, record string
+		ok                 bool
+	}{
+		{"another node", "w2", "lab.10.77.0.11", false},
+		{"the same node", "w1", "lab.10.77.0.11", false},
+		{"another record", "w2", "lab.10.77.0.12", true},
+	} {
+		c := newFake()
+		c.reports = map[string][]string{tc.node: {endpoint.EnrollReport(tc.record, uuidB, 3)}}
+		err := Enroll(t.Context(), c, opts(uuidA))
+		if (err == nil) != tc.ok || (c.creates == 1) != tc.ok {
+			t.Errorf("%s: err %v, %d creates", tc.name, err, c.creates)
+		}
+		if !tc.ok && (err == nil || !strings.Contains(err.Error(), "incarnation 3")) {
+			t.Errorf("%s: error %v does not name incarnation 3", tc.name, err)
+		}
 	}
 }
 

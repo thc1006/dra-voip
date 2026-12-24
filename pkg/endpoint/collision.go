@@ -100,11 +100,18 @@ func ReenrollReport(record, machineUUID string, incarnation int64) string {
 		record, machineUUID, incarnation)
 }
 
+const enrollReport = "record %s is not on the API server: enroll it again with machine UUID %s and incarnation %d"
+
 // EnrollReport is the message of that Event while record is not on the
 // API server: the machine UUID and incarnation to enroll it with again.
 func EnrollReport(record, machineUUID string, incarnation int64) string {
-	return fmt.Sprintf("record %s is not on the API server: enroll it again with machine UUID %s and incarnation %d",
-		record, machineUUID, incarnation)
+	return fmt.Sprintf(enrollReport, record, machineUUID, incarnation)
+}
+
+// ParseEnrollReport returns the values of msg if it is an EnrollReport.
+func ParseEnrollReport(msg string) (record, machineUUID string, incarnation int64, ok bool) {
+	_, err := fmt.Sscanf(msg, enrollReport, &record, &machineUUID, &incarnation)
+	return record, machineUUID, incarnation, err == nil && EnrollReport(record, machineUUID, incarnation) == msg
 }
 
 // Collision says that Field of the block Subject overlaps Other.

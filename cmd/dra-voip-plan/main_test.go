@@ -37,7 +37,10 @@ import (
 
 const machine = "6f1c2a4e-9b3d-4e8a-a1f0-2c5d7e9b0a13"
 
-type fakeClient struct{ created, updated []*plan.Record }
+type fakeClient struct {
+	created, updated []*plan.Record
+	gone             []string // EnrollReport messages
+}
 
 func (f *fakeClient) Get(_ context.Context, name string) (*plan.Record, error) {
 	if len(f.created) == 0 {
@@ -58,7 +61,7 @@ func (f *fakeClient) Create(_ context.Context, r *plan.Record) error {
 }
 func (f *fakeClient) SystemUUID(context.Context, string) (string, error) { return machine, nil }
 func (f *fakeClient) Reports(context.Context, string, string) ([]string, error) {
-	return []string{endpoint.ReenrollReport("lab.10.77.0.11", machine, 3), endpoint.EnrollReport("lab.10.77.0.11", machine, 4)}, nil
+	return append([]string{endpoint.ReenrollReport("lab.10.77.0.11", machine, 3)}, f.gone...), nil
 }
 func (f *fakeClient) Claims(context.Context, string, []string) ([]string, []string, error) {
 	return []string{"uid-1"}, nil, nil
@@ -144,7 +147,7 @@ func TestMainUnknownSubcommand(t *testing.T) {
 }
 
 func TestMainEnroll(t *testing.T) {
-	c := &fakeClient{}
+	c := &fakeClient{gone: []string{endpoint.EnrollReport("lab.10.77.0.11", machine, 4)}}
 	connect(t, c)
 	var stdout, stderr bytes.Buffer
 	args := []string{"enroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1",

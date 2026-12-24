@@ -101,10 +101,10 @@ rules:
     resources: [resourceclaims]
     verbs: [list]
 ---
-# dra-voip-plan reenroll, and enroll with -incarnation, read a node's
-# ReenrollNeeded Events, which go to namespace default with the other Events
-# about Nodes. Not bound either: the cluster's owner binds it to adminGroup
-# with a RoleBinding there.
+# dra-voip-plan reenroll and enroll read the nodes' ReenrollNeeded Events,
+# which go to namespace default with the other Events about Nodes. Not
+# bound either: the cluster's owner binds it to adminGroup with a
+# RoleBinding there.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

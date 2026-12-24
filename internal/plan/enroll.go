@@ -75,7 +75,8 @@ type Client interface {
 	// SystemUUID returns the Node's status.nodeInfo.systemUUID.
 	SystemUUID(ctx context.Context, node string) (string, error)
 	// Reports returns the messages of the Events with reason that
-	// dra-voip-node sent about the Node node.
+	// dra-voip-node sent about the Node node, or about any Node if node
+	// is empty.
 	Reports(ctx context.Context, node, reason string) ([]string, error)
 	// Claims returns the UIDs of the relay claims on node in blocks, and their Pods.
 	Claims(ctx context.Context, node string, blocks []string) (uids, pods []string, err error)
@@ -125,7 +126,8 @@ type EnrollOptions struct {
 }
 
 // Enroll creates the EndpointOwnership of o.LocalIP, owned by o.Node. An
-// incarnation must be one the node sent in a ReenrollNeeded Event.
+// incarnation must be one the node sent in a ReenrollNeeded Event, and
+// without one no node may have reported the record gone.
 func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 	if o.Incarnation < 0 {
 		return fmt.Errorf("incarnation %d is negative", o.Incarnation)
@@ -138,15 +140,19 @@ func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 		return err
 	}
 	owner := Owner{MachineUUID: o.MachineUUID, NodeName: o.Node, Incarnation: 1, Reason: "enroll", At: now()}
+	var err error
 	if o.Incarnation > 0 {
-		if err := reportedBy(ctx, c, o.Node, endpoint.EnrollReport(name, o.MachineUUID, o.Incarnation)); err != nil {
-			return err
-		}
+		err = reportedBy(ctx, c, o.Node, endpoint.EnrollReport(name, o.MachineUUID, o.Incarnation))
 		owner.Incarnation, owner.Reason = o.Incarnation, "reenroll"
+	} else {
+		err = reportedGone(ctx, c, name)
+	}
+	if err != nil {
+		return err
 	}
 	r := &Record{Name: name, Finalizers: []string{Finalizer},
 		Realm: o.Realm, LocalIP: o.LocalIP, IPFamily: "IPv4", Owners: []Owner{owner}}
-	err := c.Create(ctx, r)
+	err = c.Create(ctx, r)
 	if !errors.Is(err, ErrExists) {
 		return err
 	}
@@ -170,6 +176,21 @@ func reportedBy(ctx context.Context, c Client, node, want string) error {
 	}
 	if !slices.Contains(got, want) {
 		return fmt.Errorf("node %s did not report %q; its %s Events say %q", node, want, endpoint.ReenrollReason, got)
+	}
+	return nil
+}
+
+// reportedGone fails if any node sent a ReenrollNeeded Event that reports
+// record name gone, naming the incarnation to enroll it with.
+func reportedGone(ctx context.Context, c Client, name string) error {
+	got, err := c.Reports(ctx, "", endpoint.ReenrollReason)
+	if err != nil {
+		return err
+	}
+	for _, msg := range got {
+		if r, uuid, inc, ok := endpoint.ParseEnrollReport(msg); ok && r == name {
+			return fmt.Errorf("the node of machine %s reported %s gone: enroll it on that node with incarnation %d", uuid, name, inc)
+		}
 	}
 	return nil
 }
