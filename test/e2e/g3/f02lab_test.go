@@ -33,23 +33,27 @@ import (
 // whose sleep returns at once and whose watches run until stopped, or end
 // at once with FAKE_WATCH_ENDS set. g0run's cut holds and is released.
 // The out-of-service taint evicts dra-voip-node, whose Pod the watch on
-// worker-a sees deleted, and worker-a keeps a copy of its log. It returns
-// the output directory, the lab's calls and the driver's error.
+// worker-a sees deleted, and worker-a keeps a copy of its log. A deleted
+// Node worker-a is not found until a lookup after kubelet's restart. It
+// returns the output directory, the lab's calls and the driver's error.
 func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
-	evicted := filepath.Join(t.TempDir(), "evicted")
+	evicted, gone := filepath.Join(t.TempDir(), "evicted"), filepath.Join(t.TempDir(), "gone")
+	restarted := filepath.Join(t.TempDir(), "restarted")
 	kubectl := `case "$*" in
 *"taint node worker-a node.kubernetes.io/out-of-service=nodeshutdown:NoExecute") touch ` + evicted + ` ;;
 *"get pods -n dra-voip-system --field-selector spec.nodeName=worker-a --watch"*)
   echo '{"type": "DELETED", "object": {"metadata": {"labels": {"app.kubernetes.io/name": "dra-voip-node"}}, "spec": {"nodeName": "worker-a"}, "status": {"conditions": [{"type": "DisruptionTarget", "status": "True", "reason": "DeletionByTaintManager"}]}}}'
   [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 300 tail -f /dev/null ;;
+*"delete node worker-a") touch ` + gone + ` ;;
+*"get node worker-a") [ ! -e ` + gone + ` ] || { [ -e ` + restarted + ` ] && rm ` + gone + `; } ;;
+*"node worker-a -o json") [ ! -e ` + gone + ` ] && echo '{"status": {"conditions": [{"type": "Ready", "status": "Unknown"}]}}' ;;
 *"--watch"*) echo '{"type": "ADDED", "object": {}}'; [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 300 tail -f /dev/null ;;
 *"pod relay-b -o json") echo '{"metadata": {"namespace": "voip-ns1"}, "spec": {"containers": [{"name": "relay"}]}}' ;;
 *"create -f -") cat >/dev/null ;;
 *"-o jsonpath"*) echo c1 ;;
 *"resourceclaim -o json c1") echo '{"metadata": {"name": "c1"}, "status": {"allocation": {"devices": {"results": [{"pool": "worker-a", "device": "b1"}]}}}}' ;;
 *"get resourceslices -o json") echo '{"items": [{"spec": {"devices": [{"name": "b1", "taints": [{"key": "k"}]}]}}]}' ;;
-*"node worker-a -o json") echo '{"status": {"conditions": [{"type": "Ready", "status": "Unknown"}]}}' ;;
 *"pod relay-a -o json") echo '{"metadata": {"deletionTimestamp": "2026-12-21T00:00:00Z"}}' ;;
 *"get pod -n dra-voip-system"*) [ -e ` + evicted + ` ] || echo pod/node-a ;;
 *"logs -n dra-voip-system pod/node-a --all-containers") echo "log of pod/node-a" ;;
@@ -69,6 +73,7 @@ cat >/dev/null
 case $1 in
 *"crictl ps -q"*) echo c0ffee ;;
 "sudo cat /tmp/g3-node.log") echo "copy on worker-a" ;;
+"sudo systemctl restart kubelet") touch ` + restarted + ` ;;
 esac
 `,
 		filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + `
@@ -181,13 +186,45 @@ func TestF02LabWatchEnded(t *testing.T) {
 }
 
 // A cut that g0run did not finish fails the run, kubelet goes on and the
-// copy of dra-voip-node's log stops.
+// copy of dra-voip-node's log stops. In node-deleted kubelet restarts
+// first, which registers the deleted Node worker-a again.
 func TestF02LabCutFailed(t *testing.T) {
-	_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_RC=1")
-	i := strings.LastIndex(calls, "g0run faults")
-	want := []string{"ssh sudo systemctl kill --signal CONT kubelet", "sudo systemctl stop g3-node-log"}
-	if err == nil || i < 0 || !labfake.InOrder(calls[i:], want) {
-		t.Errorf("f02lab.sh with g0run failing: error %v, calls\n%s\nwant an error and %q in order after g0run", err, calls, want)
+	for _, tc := range []struct {
+		variant string
+		want    []string
+	}{
+		{variant: "cut", want: []string{"ssh sudo systemctl kill --signal CONT kubelet", "sudo systemctl stop g3-node-log"}},
+		{variant: "node-deleted", want: []string{"ssh sudo systemctl restart kubelet", "ssh sudo systemctl kill --signal CONT kubelet", "sudo systemctl stop g3-node-log"}},
+	} {
+		t.Run(tc.variant, func(t *testing.T) {
+			_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_RC=1", "F02_VARIANT="+tc.variant)
+			i := strings.LastIndex(calls, "g0run faults")
+			if err == nil || i < 0 || !labfake.InOrder(calls[i:], tc.want) {
+				t.Errorf("f02lab.sh with g0run failing: error %v, calls\n%s\nwant an error and %q in order after g0run", err, calls, tc.want)
+			}
+		})
+	}
+}
+
+// In node-deleted f02lab.sh makes f02-target only after the cut, once a
+// restart of kubelet brought Node worker-a back.
+func TestF02LabNodeDeleted(t *testing.T) {
+	out, calls, err := runF02Lab(t, "F02_WINDOW=0", "F02_VARIANT=node-deleted")
+	if err != nil {
+		t.Fatalf("f02lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	want := []string{"delete node worker-a", "get -n voip-ns1 pod f02-probe -o json", "ssh true", "ssh sudo systemctl restart kubelet",
+		"get node worker-a -o json", "--as=system:serviceaccount:f02-binder:f02-binder"}
+	if !labfake.InOrder(calls, want) || strings.Count(calls, "--as=system:serviceaccount:f02-binder:f02-binder") != 1 ||
+		strings.Count(calls, "restart kubelet") != 1 {
+		t.Errorf("f02lab.sh's calls are not %q in order with one f02-target and one restart:\n%s", want, calls)
+	}
+	m, err := marks(filepath.Join(out, "marks.tsv"))
+	if err != nil || m["kubelet-restart"].Before(m["release"]) {
+		t.Errorf("marks.tsv = %v, %v; want kubelet-restart after release", m, err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "node-back.json")); err != nil {
+		t.Errorf("f02lab.sh in node-deleted: %v; want node-back.json", err)
 	}
 }
 
