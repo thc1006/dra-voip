@@ -107,11 +107,11 @@ baseline-g0a:
 	_output/bin/g0run suite capture -dir "$$dir" -oracle $(G0A_ORACLE) -- \
 		-podman-root $(G0A_PODMAN_ROOT) -podman-runroot $(G0A_PODMAN_RUNROOT)
 
-# Once with GO_BUILD_TAGS, once without g0a, dravoip_faults and rtpengine263
-# for the files that build only without them, and once with GOOS=darwin for
-# those that build only off Linux.
+# Once with GO_BUILD_TAGS and race, once without g0a, dravoip_faults,
+# rtpengine263 and race for the files that build only without them, and
+# once with GOOS=darwin for those that build only off Linux.
 lint:
-	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS) $(GOLANGCI_LINT_FLAGS) ./...
+	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS),race $(GOLANGCI_LINT_FLAGS) ./...
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS_BASE) $(GOLANGCI_LINT_FLAGS) ./...
 	GOLANGCI_LINT_GOOS=darwin GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
 
