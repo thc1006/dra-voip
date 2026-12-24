@@ -214,6 +214,13 @@ orphan() {
     sleep 0.05
   done
 }
+# hang waits FAKE_RM_HANG seconds of its own time, in short sleeps: a host
+# that stops every process for a while stops the count too, so the script's
+# bound on the call still comes first.
+hang() {
+  local i
+  for ((i = 0; i < FAKE_RM_HANG * 10; i++)); do sleep 0.1; done
+}
 # spawn NAME starts a child that makes container NAME a second later, after
 # its parent has ended and so is no longer below the script.
 spawn() {
@@ -359,7 +366,7 @@ case $1 in
     # A kill that hangs and ignores TERM, with FAKE_RM_DEAF set.
     if [[ -n ${FAKE_RM_DEAF:-} ]]; then
       trap '' TERM
-      sleep "$FAKE_RM_HANG"
+      hang
       note runtime - kill ended
     fi
     ;;
@@ -371,7 +378,7 @@ case $1 in
     # FAKE_RM_DEAF set ignores TERM too.
     if [[ -n ${FAKE_RM_DEAF:-} ]]; then trap '' TERM; fi
     if [[ -n ${FAKE_RM_HANG:-} ]]; then
-      sleep "$FAKE_RM_HANG"
+      hang
       note runtime - rm ended
       exit 0
     fi
@@ -651,17 +658,18 @@ wait_ready() {
 }
 
 # wait_script PID NAME: waits for PID and sets rc. A PID still running after
-# guard seconds is killed and fails the case NAME.
+# guard seconds is killed and fails the case NAME. The guard counts polls, so
+# a host that stops or starves this loop stretches it as it does the script.
 wait_script() {
-  local end=$((SECONDS + guard)) hung=
-  while kill -0 "$1" 2>/dev/null; do
-    if ((SECONDS >= end)); then
-      hung=1
-      kill -KILL "$1" 2>/dev/null || true
-      break
-    fi
+  local i hung=
+  for ((i = 0; i < guard * 10; i++)); do
+    kill -0 "$1" 2>/dev/null || break
     sleep 0.1
   done
+  if kill -0 "$1" 2>/dev/null; then
+    hung=1
+    kill -KILL "$1" 2>/dev/null || true
+  fi
   note test - exit
   rc=0
   wait "$1" || rc=$?
