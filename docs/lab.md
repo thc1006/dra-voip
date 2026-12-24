@@ -48,6 +48,11 @@ hold; its message names the item.
 
 - Debian 13 on amd64 with kernel 6.12, and KVM: `/dev/kvm`, from nested virtualization
   when the lab host is itself a VM. The G0b baseline ran on kernel 6.12.88.
+  A lab host VM whose CPU reports an invariant TSC, as one defined with
+  `<cpu mode='host-passthrough' migratable='off'/>` can, needs `clocksource=kvm-clock` on
+  its kernel command line: its kernel otherwise switches to `tsc`, and the build checks of
+  `labctl up` fail `clocksource/lab-host`. Give a lab host VM at least as many vCPUs as the
+  lab VMs have together: 16, and 4 more while worker-c runs.
 - libvirt 11.3.0 and QEMU 10.0.13, from the Debian 13 packages `libvirt-daemon-system`,
   `libvirt-clients`, `qemu-system-x86` and `qemu-utils` (`precondition/libvirt`). An
   upgrade can move them; `apt-mark hold` keeps them.
