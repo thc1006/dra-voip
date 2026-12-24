@@ -67,10 +67,7 @@ func (n *Node) countBlocks() error {
 	for _, s := range state.BlockStates {
 		metrics.Blocks.WithLabelValues(s).Set(states[s])
 	}
-	metrics.QuarantinedBlocks.Reset()
-	for r, c := range reasons {
-		metrics.QuarantinedBlocks.WithLabelValues(r).Set(c)
-	}
+	metrics.QuarantinedBlocks.Set(reasons)
 	return nil
 }
 
