@@ -415,34 +415,35 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 		c.voidf("precondition", "dra-voip-node did not start again on %s", node)
 		return c.done()
 	}
-	// seen reads the record on node without saving it, for an event of
-	// kind for claim: refused by item 3 or 4, or else without an error.
-	seen := func(kind, claim string, refused bool) bool {
-		pods := k.nodePods(node)
-		if len(pods) != 1 {
-			return false
-		}
-		b, _ := k.c.Kubectl("logs", "-n", "dra-voip-system", pods[0].Name)
-		record, _ := ReadEvents(bytes.NewReader(b))
-		return slices.ContainsFunc(record, func(e events.Event) bool {
-			var d struct{ Claim, Error string }
-			if e.Kind != kind || json.Unmarshal(e.Data, &d) != nil || d.Claim != claim {
-				return false
-			}
-			if refused {
-				return refusal(d.Error)
-			}
-			return d.Error == ""
-		})
-	}
-	kind.WaitFor(300*time.Second, func() bool { return seen("prepare-result", string(taker.Claim.UID), true) })
+	kind.WaitFor(300*time.Second, func() bool { return k.seen(node, "prepare-result", string(taker.Claim.UID), true) })
 	if _, err := k.c.Exec(node, "rm", "-f", "/var/lib/dra-voip/faults.json"); err != nil {
 		k.t.Fatal(err)
 	}
-	kind.WaitFor(300*time.Second, func() bool { return seen("unprepare-result", string(rl.Claim.UID), false) })
+	kind.WaitFor(300*time.Second, func() bool { return k.seen(node, "unprepare-result", string(rl.Claim.UID), false) })
 	k.snapshot("3-released")
 	hits := k.faultHits(node, "unprepare/revoke-write", "error")
 	return StaleHolder(k.logs()[node], block, string(rl.Claim.UID), string(taker.Claim.UID), hits)
+}
+
+// seen reads the record on node without saving it, for an event of kind
+// for claim: refused by item 3 or 4, or else without an error.
+func (k *caseRun) seen(node, kind, claim string, refused bool) bool {
+	pods := k.nodePods(node)
+	if len(pods) != 1 {
+		return false
+	}
+	b, _ := k.c.Kubectl("logs", "-n", "dra-voip-system", pods[0].Name)
+	record, _ := ReadEvents(bytes.NewReader(b))
+	return slices.ContainsFunc(record, func(e events.Event) bool {
+		var d struct{ Claim, Error string }
+		if e.Kind != kind || json.Unmarshal(e.Data, &d) != nil || d.Claim != claim {
+			return false
+		}
+		if refused {
+			return refusal(d.Error)
+		}
+		return d.Error == ""
+	})
 }
 
 // record returns node's EndpointOwnership, the one whose last owner it is.
