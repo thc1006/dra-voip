@@ -177,6 +177,7 @@ func TestEnrollRecord(t *testing.T) {
 		c := newFake()
 		o := opts(uuidA)
 		o.Incarnation = inc
+		c.reports = map[string][]string{"w1": {endpoint.EnrollReport("lab.10.77.0.11", uuidA, inc)}}
 		before := time.Now()
 		if err := Enroll(t.Context(), c, o); err != nil {
 			t.Fatal(err)
@@ -205,6 +206,29 @@ func TestEnrollRecord(t *testing.T) {
 	o.Incarnation = -1
 	if err := Enroll(t.Context(), newFake(), o); err == nil {
 		t.Error("incarnation -1 accepted")
+	}
+}
+
+// Enroll gives a record an incarnation only when its node reported it
+// gone with that incarnation, and creates nothing otherwise.
+func TestEnrollChecksReport(t *testing.T) {
+	for _, tc := range []struct {
+		name, report string
+		ok           bool
+	}{
+		{"reported", endpoint.EnrollReport("lab.10.77.0.11", uuidA, 3), true},
+		{"another incarnation", endpoint.EnrollReport("lab.10.77.0.11", uuidA, 2), false},
+		{"another record", endpoint.EnrollReport("lab.10.77.0.12", uuidA, 3), false},
+		{"an older owner", endpoint.ReenrollReport("lab.10.77.0.11", uuidA, 3), false},
+	} {
+		c := newFake()
+		c.reports = map[string][]string{"w1": {tc.report}}
+		o := opts(uuidA)
+		o.Incarnation = 3
+		err := Enroll(t.Context(), c, o)
+		if (err == nil) != tc.ok || (c.creates == 1) != tc.ok {
+			t.Errorf("%s: err %v, %d creates", tc.name, err, c.creates)
+		}
 	}
 }
 

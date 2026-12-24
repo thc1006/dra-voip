@@ -62,7 +62,8 @@ enroll creates the EndpointOwnership REALM.IP, owned by NODE. The machine's
 UUID comes from virsh domuuid of a libvirt domain, or from a file such as a
 copy of a kind node container's /kind/product_uuid, and must be the Node's
 systemUUID. To create a record that disappeared again, give the incarnation
-its node reports with -incarnation.
+its node reports with -incarnation; enroll checks that the node sent it in a
+ReenrollNeeded Event on its Node.
 
 reenroll appends an owner to the record REALM.IP: NODE, with the machine UUID
 and incarnation that the node reports in its log and in a ReenrollNeeded Event

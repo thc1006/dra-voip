@@ -124,7 +124,8 @@ type EnrollOptions struct {
 	Incarnation                       int64
 }
 
-// Enroll creates the EndpointOwnership of o.LocalIP, owned by o.Node.
+// Enroll creates the EndpointOwnership of o.LocalIP, owned by o.Node. An
+// incarnation must be one the node sent in a ReenrollNeeded Event.
 func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 	if o.Incarnation < 0 {
 		return fmt.Errorf("incarnation %d is negative", o.Incarnation)
@@ -132,14 +133,18 @@ func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 	if err := checkMachine(ctx, c, o.Node, o.MachineUUID); err != nil {
 		return err
 	}
-	if err := oneRecord(ctx, c, o.Node, o.Realm+"."+o.LocalIP); err != nil {
+	name := o.Realm + "." + o.LocalIP
+	if err := oneRecord(ctx, c, o.Node, name); err != nil {
 		return err
 	}
 	owner := Owner{MachineUUID: o.MachineUUID, NodeName: o.Node, Incarnation: 1, Reason: "enroll", At: now()}
 	if o.Incarnation > 0 {
+		if err := reportedBy(ctx, c, o.Node, endpoint.EnrollReport(name, o.MachineUUID, o.Incarnation)); err != nil {
+			return err
+		}
 		owner.Incarnation, owner.Reason = o.Incarnation, "reenroll"
 	}
-	r := &Record{Name: o.Realm + "." + o.LocalIP, Finalizers: []string{Finalizer},
+	r := &Record{Name: name, Finalizers: []string{Finalizer},
 		Realm: o.Realm, LocalIP: o.LocalIP, IPFamily: "IPv4", Owners: []Owner{owner}}
 	err := c.Create(ctx, r)
 	if !errors.Is(err, ErrExists) {
@@ -157,7 +162,7 @@ func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 }
 
 // reportedBy fails unless node sent a ReenrollNeeded Event with message
-// want, which names the machine UUID and incarnation to append.
+// want, which names the record, machine UUID and incarnation.
 func reportedBy(ctx context.Context, c Client, node, want string) error {
 	got, err := c.Reports(ctx, node, endpoint.ReenrollReason)
 	if err != nil {

@@ -58,7 +58,7 @@ func (f *fakeClient) Create(_ context.Context, r *plan.Record) error {
 }
 func (f *fakeClient) SystemUUID(context.Context, string) (string, error) { return machine, nil }
 func (f *fakeClient) Reports(context.Context, string, string) ([]string, error) {
-	return []string{endpoint.ReenrollReport("lab.10.77.0.11", machine, 3)}, nil
+	return []string{endpoint.ReenrollReport("lab.10.77.0.11", machine, 3), endpoint.EnrollReport("lab.10.77.0.11", machine, 4)}, nil
 }
 func (f *fakeClient) Claims(context.Context, string, []string) ([]string, []string, error) {
 	return []string{"uid-1"}, nil, nil
