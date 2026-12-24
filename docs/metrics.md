@@ -98,6 +98,7 @@ network plugin's host firewall.
 | Metric | Type and labels | Shows | Alert or rollback signal |
 |---|---|---|---|
 | `dra_voip_executor_clock_offset_seconds` | gauge | How far the executor's clock is ahead of the API server's, from the `Date` of its last API response, in whole seconds and off by up to a second plus half the request's round trip. With the witness source kamailio, the executor's clock writes the witnesses' read times. | A value of 1 already points at the clocks, as does -2 or less: dra-voip-node can refuse witnesses that arrived in time, and Prepare retries. The executor then logs a warning, at most once a minute. |
+| `dra_voip_executor_new_call_recovery_seconds` | histogram | Time from the executor's first `auth_ready` 0 since its last 1 to its next `auth_ready` 1, each set and read back; while it is 0, Kamailio answers initial INVITEs with 503. When Kamailio restarts while open, the time until the executor first reads the new incarnation is not in it, nor is a close from before the executor last started. | A slower p95 after an upgrade means new calls wait longer after a Kamailio restart or a close. |
 
 When the API server is down, dra-voip-node still serves the metrics it reads
 from state.db, and voip-controller observes no relay that becomes Ready.
