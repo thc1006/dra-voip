@@ -118,7 +118,10 @@ var cases = []g3.Case{
 	{ID: "NG07", Driver: "test/e2e/g2/ng07.sh", LabDriver: "test/e2e/g2/ng07.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{{Name: "run"}}},
 	{ID: "NG08", Driver: "test/e2e/g2/k05.sh", LabDriver: "test/e2e/g2/k05.sh", G2: true, Relays: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"K05_SET=ng08"}}}},
-	{ID: "Q01", LabDriver: "test/e2e/g3/q01lab.sh", Variants: []g3.Variant{{Name: "audit", Env: []string{"Q01_VARIANT=audit"}}}},
+	{ID: "Q01", LabDriver: "test/e2e/g3/q01lab.sh", G2: true, Variants: []g3.Variant{
+		{Name: "audit", Env: []string{"Q01_VARIANT=audit"}},
+		{Name: "reset", Env: []string{"Q01_VARIANT=reset"}},
+	}},
 	{ID: "T01", LabDriver: "test/e2e/g3/t01.sh", Variants: []g3.Variant{{Name: "relay-ready"}}, G2: true, Blocks: 2},
 	{ID: "X03", Driver: "test/e2e/g3/x03.sh", LabDriver: "test/e2e/g3/x03lab.sh", G2: true, Variants: []g3.Variant{
 		{Name: "sigterm", Env: []string{"X03_VARIANT=sigterm"}},
