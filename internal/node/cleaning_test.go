@@ -312,7 +312,16 @@ func TestJournalContradictsReport(t *testing.T) {
 			t.Fatalf("%s: drain report %+v", c.name, r)
 		}
 		alive = false
-		if err := tn.WatchEpochs(t.Context()); err != nil || tn.block(t).State != "Quarantined" || tn.ended(t, epoch) != "DrainReportConflict" {
+		// A read that blocks on the FIFO fails here, not at go test's timeout.
+		done := make(chan error, 1)
+		go func() { done <- tn.WatchEpochs(t.Context()) }()
+		var err error
+		select {
+		case err = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: WatchEpochs still runs after 5 s", c.name)
+		}
+		if err != nil || tn.block(t).State != "Quarantined" || tn.ended(t, epoch) != "DrainReportConflict" {
 			t.Errorf("%s: %v, block %s, end %q; want Quarantined, DrainReportConflict", c.name, err, tn.block(t).State, tn.ended(t, epoch))
 		}
 		if len(tn.bqs.objs) != 1 {
