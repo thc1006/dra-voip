@@ -69,10 +69,14 @@ var unread = runjson.SmokeCheck{Name: "capture read", Error: "bridge.pcap ends i
 
 // Failed smoke checks of the call's outcome, with the errors g0run writes.
 var (
-	noTone   = runjson.SmokeCheck{Name: "ua-b tone", Error: "643 Hz magnitude 0, under the floor 3.28e+06"}
-	noRTP    = runjson.SmokeCheck{Name: "rtp relay-1 to ua-b", Error: "no RTP on UDP 10.89.0.3:30002 to 10.89.0.5:4000"}
-	noDelete = runjson.SmokeCheck{Name: "ng delete", Error: "no delete to relay-1"}
+	noTone    = runjson.SmokeCheck{Name: "ua-b tone", Error: "643 Hz magnitude 0, under the floor 3.28e+06"}
+	noRTP     = runjson.SmokeCheck{Name: "rtp relay-1 to ua-b", Error: "no RTP on UDP 10.89.0.3:30002 to 10.89.0.5:4000"}
+	noDelete  = runjson.SmokeCheck{Name: "ng delete", Error: "no delete to relay-1"}
+	logFailed = runjson.SmokeCheck{Name: "kamailio log", Error: "the kamailio log has no G0-READY"}
 )
+
+// unreadLog is a kamailio log check that could not read the log.
+var unreadLog = runjson.SmokeCheck{Name: "kamailio log", Error: "open out/logs/dravoip-g0a-kamailio.log: no such file or directory"}
 
 // uaOutputChecks are failed smoke checks of a UA's own outputs, after
 // which the media cannot be judged.
@@ -145,6 +149,7 @@ func TestD08Precondition(t *testing.T) {
 		{name: "no NG delete, ready after the BYE", r: undeletedLate, want: "void"},
 		{name: "no NG delete and no BYE", r: unended, want: "void"},
 		{name: "the callee heard no tone", r: failed(noTone), want: "holds"},
+		{name: "kamailio log not read", r: failed(unreadLog), want: "holds"},
 	}
 	for _, c := range evidenceChecks {
 		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "void"})
@@ -186,6 +191,8 @@ func TestMediaUnaffected(t *testing.T) {
 		{name: "the callee heard no tone", r: failed(noTone), want: "fail"},
 		{name: "a relay leg carried no RTP", r: failed(noRTP), want: "fail"},
 		{name: "no NG delete", r: failed(noDelete), want: "fail"},
+		{name: "kamailio log without its ready line", r: failed(logFailed), want: "fail"},
+		{name: "kamailio log not read", r: failed(unreadLog), want: "void"},
 	}
 	for _, c := range evidenceChecks {
 		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "holds"})
@@ -307,6 +314,7 @@ func TestD08(t *testing.T) {
 		{name: "a smoke check failed, every file there", r: smoke, steps: done, want: "INVALID"},
 		{name: "the capture's read failed, every file there", r: failed(unread), steps: done, want: "INVALID"},
 		{name: "the callee heard no tone", r: tone, steps: done, want: "FAIL"},
+		{name: "Kamailio's log not read, every file there", r: failed(unreadLog), steps: done, want: "INVALID"},
 		{name: "a UA's recording failed, every file there", r: failed(runjson.SmokeCheck{Name: "ua-b recording"}), steps: done, want: "INVALID"},
 		{name: "a conflict beside a UA's failed recording", r: conflictUnrecorded, steps: done, want: "FAIL"},
 		{name: "the replacement cut the media and the script stopped", r: cut, steps: stopped, want: "FAIL"},
