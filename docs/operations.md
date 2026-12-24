@@ -1,9 +1,10 @@
 # Maintenance, retirement and transfer
 
-This guide is for the administrator of a cluster that runs DRA VoIP. It gives six
+This guide is for the administrator of a cluster that runs DRA VoIP. It gives seven
 procedures: retiring a block, transferring an address to a new machine, maintenance of
-a node with relays, stopping dra-voip-node on a node, an upgrade or a rollback of the
-chart, and the upgrade from a release that reads `voip-relays`. Each step says what to
+a node with relays, stopping dra-voip-node on a node, reopening Kamailio after its
+executor closed it, an upgrade or a rollback of the chart, and the upgrade from a
+release that reads `voip-relays`. Each step says what to
 check after it and how to go on when it fails, also when the API server goes away
 halfway. [ARCHITECTURE.md](../ARCHITECTURE.md) explains the records and the states of a
 block that the steps change. The cluster should run the Kubernetes, containerd and runc
@@ -21,12 +22,30 @@ and the Role with a RoleBinding in `default`. `<node>`, `<record>` and `<block>`
 for a node, an EndpointOwnership and a block's device name; the chart's namespace is
 `dra-voip-system` here.
 
+Some steps use Kubernetes objects outside DRA VoIP, which the chart's roles do not
+grant. An administrator who is not cluster-admin needs these from the cluster's own
+roles:
+
+| Section | Needs |
+|---|---|
+| What to look at | list `resourceslices`; get `pods` and `pods/log` in `dra-voip-system` |
+| Prepare retries with a stale witness | list `events` in every namespace; get `deployments`, `pods` and `pods/log` in `dra-voip-system` and in Kamailio's namespace |
+| Retiring a block | delete `pods` in the relays' namespaces |
+| Transferring an address | delete `pods` in the relays' namespaces and in `dra-voip-system` |
+| Maintenance of a node | patch `nodes`; delete `pods`; for the drain, get `pods` and `daemonsets` and create `pods/eviction` |
+| Stopping dra-voip-node | patch `nodes` and delete `pods`, as for maintenance; get `nodes/proxy`; what Helm needs |
+| Reopening Kamailio | delete `pods` in `dra-voip-system` |
+| Upgrades | cluster-admin for `make apply-crds` and Helm; get `configmaps` in the managed namespaces for `voip-relays` |
+
 The guide follows the code on main at
 `a60691dfc9d1a417505850ea5c8c82559665a34fc5c26fb2b70efe108b1b521b`. The dra-voip-plan
 usage checks and the `jq` filters were run there, the filters on objects saved from a lab
-cluster. Each step marked *Not yet run from this guide* changes a cluster and has not been
-followed from this text. A step marked *Followed on kind* was followed as written on the
-demo's kind cluster, with `witness.source` none, at
+cluster. The filters that read RelayDrains, RelayEpochs or Relays, or write
+`spec.recovery`, were run on hand-written objects of the API types at
+`401e11c031d427083d373b32a4bdc368ee7e178eb10250471e1704760b52596f`. Each step marked
+*Not yet run from this guide* changes a cluster and has not been followed from this text.
+A step marked *Followed on kind* was followed as written on the demo's kind cluster, with
+`witness.source` none, at
 `fa69ebf54fe14f726bd02b348e08e8a832831089d53d88aa75c9242328175b30`;
 [#2954](https://github.com/thc1006/dra-voip/issues/2954) asks for a lab run of each
 procedure as written.
@@ -280,9 +299,31 @@ voip-controller takes its set out of Kamailio's candidates, waits until the exec
 applied that, and then asks the relay to drain within 14,734 seconds. The relay drains
 only with `relay.protocol` 2: a relay of protocol 1 is never registered with Kamailio, so
 voip-controller does not ask it to drain.
-The request's conditions show how far it got. `dra-voip-plan` has no `drain` subcommand
-yet ([#2917](https://github.com/thc1006/dra-voip/issues/2917)), so an administrator creates
-the request with `kubectl`, with `spec.requester` set to their own user name.
+`dra-voip-plan` has no `drain` subcommand yet
+([#2917](https://github.com/thc1006/dra-voip/issues/2917)), so an administrator creates
+the request with `kubectl`, with `spec.requester` set to their own user name, which
+`kubectl auth whoami` prints. For a node:
+
+```
+kubectl create -f - <<EOF
+apiVersion: dra.voip/v1alpha1
+kind: RelayDrain
+metadata:
+  name: <request>
+spec:
+  requester: "$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')"
+  target:
+    node: <node>
+EOF
+```
+
+The request's conditions show how far it got:
+
+```
+kubectl get relaydrains -o json |
+  jq -r '.items[] | select(.metadata.name == "<request>") | .status.conditions[]? |
+    [.type, .status, .reason, .message] | @tsv'
+```
 
 The steps below end the relays by deleting their Pods, and have not been followed with a
 RelayDrain request. With `relay.protocol` 1, a relay ends its calls at once, and
@@ -311,7 +352,12 @@ names.
 
    With `relay.protocol` 2, a RelayDrain request for the node lets each call end first:
    before the delete, wait until the RelayEpoch of each relay on the node has
-   `status.node.phase` `DrainComplete` or `Ended`.
+   `status.node.phase` `DrainComplete` or `Ended`:
+
+   ```
+   kubectl get relayepochs -o json |
+     jq -r '.items[] | select(.spec.node == "<node>") | [.metadata.name, .status.node.phase] | @tsv'
+   ```
 
 3. Wait until no relay Pod is left on the node and each of its blocks is Cooling,
    Available or Retired, as the blocks list above shows. A block goes from Cleaning to
@@ -337,6 +383,9 @@ names.
    began. Then uncordon the node. *Followed on kind without a request.*
 
    ```
+   kubectl get relaydrains -o json |
+     jq -r '.items[] | select(.spec.target.node == "<node>") | .metadata.name'
+   kubectl delete relaydrain <request>
    kubectl uncordon <node>
    ```
 
@@ -386,8 +435,9 @@ Before `helm uninstall`, or a `node.nodeSelector` that drops a node:
 3. Run `helm uninstall`, or upgrade with the new `node.nodeSelector` as step 1 of the
    next section does. Check that no dra-voip-node Pod is left on each of those nodes and,
    30 seconds later, that the blocks list above shows nothing for it. If a RelayDrain
-   request named the node, delete it, then uncordon the node. If the API server goes
-   away, the command fails; run it again once the API server answers.
+   request named the node, delete it, then uncordon the node, as step 5 of
+   [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) shows. If the
+   API server goes away, the command fails; run it again once the API server answers.
    *Not yet run from this guide.*
 
 Once no dra-voip-node of a node is connected to the kubelet, the kubelet deletes the
@@ -397,6 +447,40 @@ From then on no relay can get one of the node's blocks, and the blocks' `dra.voi
 taints are gone with the slices, until dra-voip-node runs again and publishes them. An
 upgrade keeps the slices only when the new Pod registers within those 30 seconds, which
 is one reason to pull its image first.
+
+## Reopening Kamailio after its executor closed it
+
+The Kamailio executor keeps Kamailio closed to new calls when its local record is lost,
+and when the ControlTerm's term went below the term it committed to, as after a restore
+of the API server's data from an old snapshot. The ControlTerm's
+`status.admissionReason` then starts with `the local record is lost` or
+`the ControlTerm's term went below the committed`, and in the second case
+`status.committedTerm` names that term. A restart of Kamailio ends the first case too;
+otherwise only an administrator's recovery request ends them. The ControlTerm is the
+chart's `kamailio.controlTerm`, `kamailio-0` by default.
+
+1. Write the request in `spec.recovery`, with the term the ControlTerm has now and a
+   nonce not used before. *Not yet run from this guide.*
+
+   ```
+   kubectl get controlterm kamailio-0 -o json |
+     jq --arg nonce "$(date -u +%Y%m%dT%H%M%SZ)" '.spec.recovery = {term: .spec.term, nonce: $nonce}' |
+     kubectl replace -f -
+   ```
+
+   `kubectl replace` sends the object with the version it read, so it fails with a
+   conflict when the object changed in between, for example by a status write of the
+   executor. Run it again then.
+
+2. Restart voip-controller: each time it becomes leader, it raises the term. The executor
+   ends the closed state once the term is above the request's and, in the second case,
+   above `status.committedTerm`. Restart it until then, and check the admission as
+   [What to look at](#what-to-look-at) shows. *Not yet run from this guide.*
+
+   ```
+   kubectl delete pod -n dra-voip-system -l app.kubernetes.io/name=voip-controller
+   kubectl get controlterm kamailio-0 -o jsonpath='{.spec.term} {.status.committedTerm}{"\n"}'
+   ```
 
 ## Upgrading and rolling back the chart
 
@@ -544,6 +628,15 @@ upgrade the chart's CRDs, so the upgrade starts with them.
        metadata: {name: .key, namespace: "<namespace>"},
        spec: (if .value == "" then {} else {nodeNames: (.value | split(","))} end)}' |
      kubectl create -f -
+   ```
+
+   Each Relay's status names its Pod's UID and claim, and the reason of its condition
+   `Stopped` once the relay stopped or was not created:
+
+   ```
+   kubectl get relays -n <namespace> -o json |
+     jq -r '.items[] | [.metadata.name, .status.podUID, .status.claimName,
+       ([.status.conditions[]? | select(.type == "Stopped") | .reason][0] // "")] | @tsv'
    ```
 
 A name added to `voip-relays` after the upgrade gets no Pod. voip-controller records one
