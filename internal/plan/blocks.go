@@ -31,7 +31,8 @@ import (
 // returns them. Without such blocks it writes nothing. Given sets, it
 // first creates the planned blocks' sets and waits for the Kamailio
 // executor to load them, so that Kamailio has a block's set before a node
-// offers the block.
+// offers the block. Once the record has every planned block, it disables
+// the sets of the retired blocks that the record's status lists retired.
 func AddBlock(ctx context.Context, c Client, sets Sets, out *Output, name string) ([]v1alpha1.BlockEntry, error) {
 	i := slices.IndexFunc(out.Records, func(r OutputRecord) bool { return r.Name == name })
 	if i < 0 {
@@ -50,7 +51,10 @@ func AddBlock(ctx context.Context, c Client, sets Sets, out *Output, name string
 		case ownerNode(r) != planned.NodeName:
 			return nil, fmt.Errorf("%s is %s, not on node %s as planned", name, describe(r.Owners), planned.NodeName)
 		case n == len(planned.Blocks):
-			return nil, addSets(ctx, sets, planned.Blocks)
+			if err := addSets(ctx, sets, planned.Blocks); err != nil {
+				return nil, err
+			}
+			return nil, disableRetired(ctx, c, sets, r)
 		}
 		add := planned.Blocks[n:]
 		if err := checkNew(ctx, c, r, add); err != nil {
@@ -70,6 +74,23 @@ func AddBlock(ctx context.Context, c Client, sets Sets, out *Output, name string
 			return add, err
 		}
 	}
+}
+
+// disableRetired disables the set of each block of r that is retired and
+// that r's status lists retired, as retire does once the node reports it.
+func disableRetired(ctx context.Context, c Client, sets Sets, r *Record) error {
+	if sets == nil {
+		return nil
+	}
+	for _, e := range r.Blocks {
+		if _, ok := r.RetiredClean[e.Name]; !e.Retired || !ok {
+			continue
+		}
+		if _, err := DisableSet(ctx, c, sets, r.Name, e.Name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ownerNode(r *Record) string {

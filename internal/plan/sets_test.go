@@ -369,6 +369,35 @@ func TestAddBlockAfterRetire(t *testing.T) {
 	})
 }
 
+// add-block run again with the plan that marks a block retired disables
+// its set once the node reports the block Retired, and not before.
+func TestAddBlockDisablesRetiredSet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		out, f := labCluster(t)
+		sets := &fakeSets{items: map[string]*v1alpha1.SetAuthority{}, read: ackOnRead()}
+		if _, err := AddBlock(t.Context(), f, sets, out, recA); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Retire(t.Context(), f, recA, labA1); err != nil {
+			t.Fatal(err)
+		}
+		out.Records[0].Blocks[0].Retired = true
+		name := setName(out.Records[0].Blocks[0].KamailioSetID)
+		for _, retired := range []bool{false, true} {
+			if retired {
+				f.records[recA].RetiredClean = map[string]bool{labA1: true}
+			}
+			if added, err := AddBlock(t.Context(), f, sets, out, recA); added != nil || err != nil {
+				t.Fatalf("AddBlock = %v, %v; want nothing added and no error", added, err)
+			}
+			sa := sets.items[name]
+			if sa.Spec.Disabled != retired || sa.Status.Revision != sa.Spec.Revision {
+				t.Errorf("reported Retired %v: %s spec %+v, status %+v", retired, name, sa.Spec, sa.Status)
+			}
+		}
+	})
+}
+
 // retiredSet returns base-lab with block labA1 of recA retired and its set
 // written by voip-controller, at revision 5, which the executor acknowledged.
 func retiredSet(t *testing.T) (*fakeClient, *fakeSets, v1alpha1.SetAuthoritySpec) {
