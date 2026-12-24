@@ -196,6 +196,36 @@ wait:
 	}
 }
 
+// A 183 with SDP whose Call-ID or CSeq is not its INVITE's is dropped, and
+// the call goes on to its 2xx.
+func TestG2ProvisionalIDsDiffer(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	for i, v := range []struct{ call, old, new string }{
+		{"pr-ci", "Call-ID: pr-ci\r\n", "Call-ID: pr-ci2\r\n"},
+		{"pr-cs", "CSeq: 1 INVITE\r\n", "CSeq: 2 INVITE\r\n"},
+	} {
+		caller, callee := newUA(t, "", ""), newRawUA(t)
+		caller.send(k, inviteRequest(caller.addr, v.call, "callee@"+callee.addr, offer))
+		inv := callee.next(t, "INVITE ")
+		callee.reply(rawMsg{bytes.Replace(inv.b, []byte(v.old), []byte(v.new), 1), inv.from}, "183 Session Progress", answerSDP)
+		if !eventually(func() bool { return strings.Count(k.logLines("G2-DROP"), "reply-ids-differ rs=183 ") == i+1 }) {
+			t.Fatalf("%s: no G2-DROP reply-ids-differ; Kamailio logged:\n%s", v.call, k.logLines("G2-"))
+		}
+		callee.reply(inv, "200 OK", answerSDP)
+		for {
+			m := recv(t, caller.got, "200 at the caller")
+			if bytes.HasPrefix(m, []byte("SIP/2.0 183 ")) {
+				t.Errorf("%s: the caller got\n%s", v.call, m)
+			}
+			if bytes.HasPrefix(m, []byte("SIP/2.0 200 ")) {
+				break
+			}
+		}
+	}
+}
+
 // A final failure whose To tag is no token goes on to the caller without
 // SDP, and the call's delete is recorded.
 func TestG2FailureToTag(t *testing.T) {
