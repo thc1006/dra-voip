@@ -31,10 +31,16 @@ import (
 	"github.com/thc1006/dra-voip/deployments/helm/dra-voip/helmtest"
 )
 
-// kubectlVerbs maps a kubectl command to the verb it asks for; a get
-// without a name is a list.
-var kubectlVerbs = map[string]string{"get": "get", "create": "create", "delete": "delete",
-	"replace": "update", "patch": "patch", "edit": "patch", "label": "patch", "annotate": "patch"}
+// kubectlVerbs maps a kubectl command to the verbs it asks for; a get
+// without a name is a list. A patch, edit, label or annotate first gets
+// the object.
+var kubectlVerbs = map[string][]string{"get": {"get"}, "create": {"create"}, "delete": {"delete"},
+	"replace": {"update"}, "patch": {"get", "patch"}, "edit": {"get", "patch"},
+	"label": {"get", "patch"}, "annotate": {"get", "patch"}}
+
+// valueFlags are the kubectl flags whose value is the next word.
+var valueFlags = []string{"-o", "-n", "-l", "-f", "-p", "--field-selector", "--raw",
+	"--namespace", "--for", "--selector", "--type"}
 
 // manifestKind finds the kind of the object that jq or a heredoc writes.
 var manifestKind = regexp.MustCompile(`kind: "?(\w+)`)
@@ -45,10 +51,17 @@ var inlineKubectl = regexp.MustCompile("`(kubectl\\s[^`]*)`")
 // docPerms returns the verbs that the kubectl commands in the code blocks
 // and code spans of doc ask for on the kinds in resources, by the section
 // they are in. A line indented more than the command's first line, or in
-// a heredoc, goes on that command.
+// a heredoc, goes on that command. A command it cannot read is
+// "unread: COMMAND".
 func docPerms(doc string, resources map[string]string) map[string]map[string]bool {
 	out := map[string]map[string]bool{}
 	var section, pipeline string
+	record := func(p string) {
+		if out[p] == nil {
+			out[p] = map[string]bool{}
+		}
+		out[p][section] = true
+	}
 	add := func() {
 		var first string
 		for cmd := range strings.FieldsFuncSeq(strings.ReplaceAll(pipeline, "$(", "|"), func(r rune) bool { return r == '|' }) {
@@ -57,20 +70,31 @@ func docPerms(doc string, resources map[string]string) map[string]map[string]boo
 				continue
 			}
 			var args []string
-			watch := false
+			watch, all := false, false
 			for i := 2; i < len(f); i++ {
 				switch {
-				case slices.Contains([]string{"-o", "-n", "-l", "-f", "--field-selector", "--raw"}, f[i]):
+				case slices.Contains(valueFlags, f[i]):
 					i++
 				case slices.Contains([]string{"-w", "--watch", "--watch-only"}, f[i]):
 					watch = true
+				case f[i] == "--all":
+					all = true
 				case !strings.HasPrefix(f[i], "-"):
 					args = append(args, f[i])
 				}
 			}
+			// A flag before the verb, a kind with its group or a list of
+			// kinds is not read here.
+			if strings.HasPrefix(f[1], "-") || len(args) > 0 && (strings.Contains(args[0], ".dra.voip") || strings.Contains(args[0], ",")) {
+				record("unread: " + strings.Join(f, " "))
+				continue
+			}
 			// Another command, such as describe, keeps its name, which is no
 			// verb of the role, so the doc check fails on it.
-			kind, verb := first, cmp.Or(kubectlVerbs[f[1]], f[1])
+			kind, verbs := first, slices.Clone(kubectlVerbs[f[1]])
+			if verbs == nil {
+				verbs = []string{f[1]}
+			}
 			if len(args) > 0 {
 				kind, _, _ = strings.Cut(args[0], "/")
 			}
@@ -79,20 +103,18 @@ func docPerms(doc string, resources map[string]string) map[string]map[string]boo
 			}
 			first = cmp.Or(first, kind)
 			named := len(args) > 1 || len(args) == 1 && strings.Contains(args[0], "/")
-			if verb == "get" && !named {
-				verb = "list"
+			if f[1] == "get" && !named {
+				verbs = []string{"list"}
 			}
-			verbs := []string{verb}
 			if watch {
 				verbs = append(verbs, "watch")
 			}
+			if all {
+				verbs = append(verbs, "list")
+			}
 			if res := resources[strings.ToLower(kind)]; res != "" {
 				for _, v := range verbs {
-					p := "dra.voip/" + res + " " + v
-					if out[p] == nil {
-						out[p] = map[string]bool{}
-					}
-					out[p][section] = true
+					record("dra.voip/" + res + " " + v)
 				}
 			}
 		}
@@ -184,14 +206,25 @@ func TestDocPerms(t *testing.T) {
 		{"heredoc", "## A\n```\nkubectl create -f - <<EOF\nkind: RelayDrain\nspec:\n  requester: \"$(kubectl auth whoami)\"\nEOF\n```\n", "dra.voip/relaydrains create a"},
 		{"jq manifest", "## A\n```\nkubectl get configmap c -o json |\n  jq '{kind: \"Relay\"}' |\n  kubectl create -f -\n```\n", "dra.voip/relays create a"},
 		{"patch and edit", "## A\n```\nkubectl patch relay r --type merge -p '{}'\nkubectl edit relaydrain d\nkubectl get pods -A\n```\n",
-			"dra.voip/relaydrains patch a,dra.voip/relays patch a"},
+			"dra.voip/relaydrains get a,dra.voip/relaydrains patch a,dra.voip/relays get a,dra.voip/relays patch a"},
 		{"command substitution", "## A\n```\necho $(kubectl get relaydrain r -o name)\n```\n", "dra.voip/relaydrains get a"},
 		{"quoted jsonpath", "## A\n```\nkubectl get relaydrains -o jsonpath='{.items[*]} {.x}'\nkubectl get controlterms -o jsonpath=\"{.items[*]} {.x}\"\n```\n",
 			"dra.voip/controlterms list a,dra.voip/relaydrains list a"},
 		{"wrapped code span", "## A\nRun `kubectl\ndelete relaydrain <request>` first.\n## B\n", "dra.voip/relaydrains delete a"},
 		{"code block ends a paragraph", "## A\nNot `kubectl\n```\nkubectl get relays\n```\ndelete relaydrain r`.\n", "dra.voip/relays list a"},
 		{"label and annotate", "## A\n```\nkubectl label controlterm c x=y\nkubectl annotate relays r x=y\n```\n",
-			"dra.voip/controlterms patch a,dra.voip/relays patch a"},
+			"dra.voip/controlterms get a,dra.voip/controlterms patch a,dra.voip/relays get a,dra.voip/relays patch a"},
+		{"blank line ends a paragraph", "## A\nNot `kubectl get relays\n\nRun `kubectl delete relaydrain r`.\n", "dra.voip/relaydrains delete a"},
+		{"span ends at a blank line", "## A\nNot `kubectl\n\ndelete relaydrain r`. Run `kubectl get relays`.\n", "dra.voip/relays list a"},
+		{"--namespace", "## A\n```\nkubectl get relays --namespace ns\n```\n", "dra.voip/relays list a"},
+		{"--for", "## A\n```\nkubectl wait --for condition=Done relaydrain/r\n```\n", "dra.voip/relaydrains wait a"},
+		{"--selector", "## A\n```\nkubectl get relays --selector app=x\n```\n", "dra.voip/relays list a"},
+		{"--type", "## A\n```\nkubectl patch --type merge relay r\n```\n", "dra.voip/relays get a,dra.voip/relays patch a"},
+		{"-p", "## A\n```\nkubectl patch -p '{}' relay r\n```\n", "dra.voip/relays get a,dra.voip/relays patch a"},
+		{"kind with its group", "## A\n```\nkubectl get relays.dra.voip\n```\n", "unread: kubectl get relays.dra.voip a"},
+		{"list of kinds", "## A\n```\nkubectl get relays,relaydrains\n```\n", "unread: kubectl get relays,relaydrains a"},
+		{"flag before the verb", "## A\n```\nkubectl -n ns get relays\n```\n", "unread: kubectl -n ns get relays a"},
+		{"delete --all", "## A\n```\nkubectl delete relaydrains --all\n```\n", "dra.voip/relaydrains delete a,dra.voip/relaydrains list a"},
 		{"watch", "## A\n```\nkubectl get relays -w\nkubectl get relaydrain/r --watch-only\nkubectl get controlterms --watch\n```\n",
 			"dra.voip/controlterms list a,dra.voip/controlterms watch a,dra.voip/relaydrains get a,dra.voip/relaydrains watch a," +
 				"dra.voip/relays list a,dra.voip/relays watch a"},
@@ -205,8 +238,8 @@ func TestDocPerms(t *testing.T) {
 			}
 		}
 		slices.Sort(got)
-		if want := strings.Split(tc.want, ","); !slices.Equal(got, want) {
-			t.Errorf("%s: docPerms = %q, want %q", tc.name, got, want)
+		if s := strings.Join(got, ","); s != tc.want {
+			t.Errorf("%s: docPerms = %q, want %q", tc.name, s, tc.want)
 		}
 	}
 }
@@ -257,6 +290,10 @@ func TestOperationsAdminUses(t *testing.T) {
 		}
 	}
 	for _, p := range slices.Sorted(maps.Keys(got)) {
+		if cmd, ok := strings.CutPrefix(p, "unread: "); ok {
+			t.Errorf("operations.md has %s in %q, which the check cannot read", cmd, slices.Sorted(maps.Keys(got[p])))
+			continue
+		}
 		if !rows[p] {
 			t.Errorf("operations.md needs %s in %q, and no doc: row of helmtest.AdminUses names it", p, slices.Sorted(maps.Keys(got[p])))
 		}
