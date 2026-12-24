@@ -191,7 +191,7 @@ func TestEpochGateRollbackKeepsNoPorts(t *testing.T) {
 	}
 	send(dict{{"command", "offer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"sdp", sdp}}, "6:result2:ok")
 	send(dict{{"command", "answer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"to-tag", "t1"}, {"sdp", sdp}}, "6:result2:ok")
-	before, err := g0a.MediaSockets(r)
+	before, err := g0a.MediaSockets(t.Context(), r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestEpochGateRollbackKeepsNoPorts(t *testing.T) {
 		send(dict{{"command", "offer"}, {"call-id", "c1"}, {"from-tag", "f1"}, {"to-tag", "t1"}, {"sdp", hold}, {"flags", []any{"track-state"}}}, "6:result2:ok")
 		send(dict{{"command", "query"}, {"call-id", rollbackPrefix + "c1"}, {"from-tag", "f1"}, {"to-tag", "t1"}, {"dra-op", "rollback"}}, "d6:result2:oke")
 	}
-	if after, err := g0a.MediaSockets(r); after != before || err != nil {
+	if after, err := g0a.MediaSockets(t.Context(), r); after != before || err != nil {
 		t.Errorf("%d media sockets after 70 rolled back re-offers (%v), want the call's %d", after, err, before)
 	}
 }
