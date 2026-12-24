@@ -102,6 +102,49 @@ func TestG2Rollback(t *testing.T) {
 	}
 }
 
+// With WITH_ROLLBACK, a re-INVITE whose offer gets an error from the relay
+// gets 500 and the rollback. A refused rollback gets no restore, since
+// rtpengine_answer refuses an INVITE, and counts as unknown.
+func TestG2RollbackOfferError(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startCfg(t, append([]byte("#!define WITH_ROLLBACK\n"), kamailio.G2...), uaList, b.sock(1)+shortTries)
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("rollback-offer-error", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	h := fmt.Sprintf("%x", md5.Sum([]byte("rollback-offer-error")))
+	for _, tc := range []struct {
+		name string
+		fail string // the end of the request IDs that get an error
+	}{{"rolled back", "o"}, {"refused", ""}} {
+		// The re-INVITE's offer ends in -ro, its rollback in -rb.
+		id := fmt.Sprintf("%s-%d-c-r", h, c.cseq+1)
+		b.failOn.Store(new(id + tc.fail))
+		if _, m := c.send("INVITE", hold); m.Status != 500 {
+			t.Errorf("%s: re-INVITE: final response %d, want 500", tc.name, m.Status)
+		}
+		recv(t, b.got, "offer of the re-INVITE")
+		if req := recv(t, b.got, "rollback query"); !bytes.Contains(req, []byte(id+"b")) {
+			t.Errorf("%s: want the rollback query, got\n%s", tc.name, req)
+		}
+		for len(b.got) > 0 {
+			t.Errorf("%s: the relay got more:\n%s", tc.name, <-b.got)
+		}
+	}
+	for table, want := range map[string]string{"rbk1": "1", "rbk0": "1", "resu": "1"} {
+		if n := k.value(table, 1); n != want {
+			t.Errorf("%s of set 1: %s, want %s", table, n, want)
+		}
+	}
+	// The container's log may not have the line yet.
+	if !eventually(func() bool {
+		return strings.Contains(k.logLines("G2-RESTORE"), "G2-RESTORE-UNKNOWN rc=-7 set=1 ci=rollback-offer-error\n")
+	}) {
+		t.Errorf("log:\n%s\nwant the refused rollback's unknown outcome", k.logLines("G4-ROLLBACK", "G2-RESTORE"))
+	}
+}
+
 // The callee's re-INVITE may have its offer at the relay, which a rollback
 // undoes with the caller's: after the rollback that offer goes again, and
 // the caller's answer finds it.

@@ -43,6 +43,12 @@ const gateEpoch = "4f0c2a9d1e7b3c5a8d6e2f1a0b9c8d7e"
 // socket of 127.0.0.1 that it returns; closing the socket ends the gate.
 func startGate(t *testing.T, r *rtpengine, claim string) *net.UDPConn {
 	t.Helper()
+	return serveGate(t, dialNG(t, r), claim)
+}
+
+// dialNG returns a connection to r's TCP NG listener.
+func dialNG(t *testing.T, r *rtpengine) net.Conn {
+	t.Helper()
 	var backend net.Conn
 	if !eventually(func() bool {
 		var err error
@@ -52,6 +58,12 @@ func startGate(t *testing.T, r *rtpengine, claim string) *net.UDPConn {
 		t.Fatal("RTPengine does not listen for TCP NG")
 	}
 	t.Cleanup(func() { _ = backend.Close() })
+	return backend
+}
+
+// serveGate is startGate with the gate's connection to RTPengine.
+func serveGate(t *testing.T, backend net.Conn, claim string) *net.UDPConn {
+	t.Helper()
 	udp := loopbackUDP(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	go func() {
