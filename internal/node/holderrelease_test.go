@@ -19,10 +19,12 @@ limitations under the License.
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"hash/crc32"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -330,10 +332,14 @@ func TestAnswerHolderReleaseRetries(t *testing.T) {
 	}
 }
 
-// A holder cleared in a round whose status write failed is answered
-// Cleared later. One that Unprepare released is refused: the
+// A holder cleared in a round whose status write failed is answered, and
+// logged, Cleared later. One that Unprepare released is refused: the
 // HolderRelease cleared nothing.
 func TestAnswerHolderReleaseClearedBefore(t *testing.T) {
+	var logged bytes.Buffer
+	def := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(def) })
 	tn := newTestNode(t)
 	tn.prepared(t)
 	tn.writeCheckpoint(t)
@@ -345,12 +351,18 @@ func TestAnswerHolderReleaseClearedBefore(t *testing.T) {
 	if b := tn.block(t); b.ClaimUID != "" {
 		t.Fatalf("block %+v, want no holder", b)
 	}
+	if strings.Contains(logged.String(), "answered HolderRelease") {
+		t.Errorf("answer logged before its status was written:\n%s", logged.String())
+	}
 	tn.hrs.statusErr = nil
 	if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err != nil {
 		t.Fatal(err)
 	}
 	if got := tn.hrs.status(name); got != (v1alpha1.HolderReleaseStatus{Result: "Cleared"}) {
 		t.Errorf("status %+v, want Cleared", got)
+	}
+	if !strings.Contains(logged.String(), "msg=\"answered HolderRelease\" holderRelease="+name+" result=Cleared") {
+		t.Errorf("Cleared answer not logged:\n%s", logged.String())
 	}
 	const elsewhere = "ep-000000000000000000000000"
 	name = v1alpha1.HolderReleaseName("worker-a", elsewhere, testUID)
