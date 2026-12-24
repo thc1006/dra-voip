@@ -1387,10 +1387,11 @@ func (c *checker) captures(r *Run) {
 				c.add(join(p, f.name), "is required")
 			}
 		}
-		// 8.1's "none seen" judgments read the taps and the bridge whole: in
-		// G0b only a relay VM's capture of lo, the gate's NG connection, may
-		// take a filter, and its health, if any, expects ng-backend. A run
-		// that failed before the call has no health to read.
+		// The checks that pass when a capture holds no packet against their
+		// rule (g0a's notSeen) read the taps and the bridge whole: in G0b
+		// only a relay VM's capture of lo, the gate's NG connection, may take
+		// a filter, and its health, if any, expects ng-backend. A run that
+		// failed before the call has no health to read.
 		backend := vms[cp.Host] && cp.Interface == "lo"
 		if e, ok := expect[cp.ID]; r.g0() && cp.Filter != "" && (r.g0a() || !backend || ok && e != "ng-backend") {
 			c.add(join(p, "filter"), "is set, but only a G0b capture of the NG backend on a relay VM's lo takes one")

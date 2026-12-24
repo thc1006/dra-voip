@@ -1389,8 +1389,8 @@ func TestRelayCaptures(t *testing.T) {
 		end := start.Add(time.Minute)
 		writeFile(t, pcap, string(emptyPCAP))
 		if vm == "worker-a" {
-			// Its clock is 5 ms ahead: its last packet is dated after the
-			// capture's end, though it reached the host 2 ms before.
+			// Its pcap dates the last packet 5 ms after the capture's end,
+			// though the packet reached the host 2 ms before the end.
 			writeFile(t, pcap, string(pcapAt(t, end.Add(5*time.Millisecond))))
 		}
 		writeFile(t, stderr, "tcpdump: listening on lo, link-type EN10MB (Ethernet)\n1 packet captured\n0 packets dropped by kernel\n")

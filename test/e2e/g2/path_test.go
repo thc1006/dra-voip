@@ -261,8 +261,9 @@ func TestJudgments(t *testing.T) {
 	}
 }
 
-// path-evidence holds when the path run has each file the Rules ask for,
-// and voids, naming each, when files are missing or unfit.
+// path-evidence holds when the path run has each file that the rules for
+// every lab case in docs/cases/g2.md ask for, and voids, naming each,
+// when files are missing or unfit.
 func TestJudgmentsEvidence(t *testing.T) {
 	// write lays out r with each of rulesFiles and the SHA-256 of each
 	// state.db; the relay's node is w1 unless node names a worker.

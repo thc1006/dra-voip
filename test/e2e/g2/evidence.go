@@ -31,9 +31,9 @@ import (
 )
 
 // rulesFiles are the files of a path run, as g2path.sh names them, that
-// a formal run keeps besides those its checks read: the executor's log
-// and events and each worker's events and state.db, as the Rules ask,
-// and each relay's log at the run's end.
+// the rules for every lab case in docs/cases/g2.md ask a formal run to
+// keep besides those its checks read: the executor's log and events, each
+// relay's log at the run's end, and each worker's events and state.db.
 func rulesFiles() []pathFile {
 	ps := []pathFile{{"g2-executor-log", "component-log", "summary/kamailio-executor.log"},
 		{"g2-executor-events", "component-log", "summary/kamailio-executor-events.jsonl"}}
