@@ -58,6 +58,7 @@ type Epoch struct {
 	Draining          Draining    `json:"draining" added:"true"`
 	DrainReport       DrainReport `json:"drainReport" added:"true"`   // written once
 	DrainConflict     DrainReport `json:"drainConflict" added:"true"` // the first report of other values
+	JournalSeq        uint64      `json:"journalSeq" added:"true"`    // its journal's last sequence number at the end
 }
 
 // Draining is when the relay of an epoch closed admission, and the op that

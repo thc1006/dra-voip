@@ -599,6 +599,15 @@ message names: releases before schema 3 name `helm rollback first`, which does n
 apply here. On kind that took 7 seconds, and the node published its blocks in their
 states as before.
 
+A rollback also stops this way when the older release does not know a field that the newer
+dra-voip-node wrote under the same schema, as `journalSeq`, a relay's last journal sequence
+number. The newer dra-voip-node writes that field with every record of a relay's epoch, so
+the rollback stops at a node where a relay started, began to drain or ended since the
+upgrade. The older dra-voip-node then exits with status 82, and its message names the unknown
+field. Upgrade again here too. Do not run `dra-voip-node state archive-unreadable`, the way
+out that the message names: the node would lose its record of its blocks and relays. *Not yet
+run from this guide.*
+
 From this release on, a voip-controller that stops after the API server refused a relay's
 Create writes `create-refused` for that relay into the ledger, and creates the relay
 again when it runs next. An older voip-controller, after a rollback, reads that value as
