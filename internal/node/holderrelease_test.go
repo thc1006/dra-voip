@@ -366,13 +366,15 @@ func TestAnswerHolderReleaseClearedBefore(t *testing.T) {
 	}
 	const elsewhere = "ep-000000000000000000000000"
 	name = v1alpha1.HolderReleaseName("worker-a", elsewhere, testUID)
+	tn.hrs.mu.Lock()
 	tn.hrs.objs[name] = &v1alpha1.HolderRelease{ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: v1alpha1.HolderReleaseSpec{Node: "worker-a", Block: elsewhere, ClaimUID: testUID}}
+	tn.hrs.mu.Unlock()
 	if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err != nil {
 		t.Fatal(err)
 	}
-	if got := tn.hrs.status(name); got.Result != "Refused" || !strings.Contains(got.Reason, "is not on this node") {
-		t.Errorf("another block: status %+v, want Refused", got)
+	if got, want := tn.hrs.status(name), "is not on this node"; got.Result != "Refused" || !strings.Contains(got.Reason, want) {
+		t.Errorf("another block: status %+v, want Refused with %q", got, want)
 	}
 
 	tn = newTestNode(t)
@@ -384,8 +386,8 @@ func TestAnswerHolderReleaseClearedBefore(t *testing.T) {
 	if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err != nil {
 		t.Fatal(err)
 	}
-	if got := tn.hrs.status(name); got.Result != "Refused" || !strings.Contains(got.Reason, "does not hold block") {
-		t.Errorf("after Unprepare: status %+v, want Refused", got)
+	if got, want := tn.hrs.status(name), "does not hold block"; got.Result != "Refused" || !strings.Contains(got.Reason, want) {
+		t.Errorf("after Unprepare: status %+v, want Refused with %q", got, want)
 	}
 
 	// A clear that stopped after the revocation left the holder.
@@ -405,8 +407,8 @@ func TestAnswerHolderReleaseClearedBefore(t *testing.T) {
 	if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err != nil {
 		t.Fatal(err)
 	}
-	if got := tn.hrs.status(name); got.Result != "Refused" || !strings.Contains(got.Reason, "is Quarantined") {
-		t.Errorf("revoked, still holding: status %+v, want Refused", got)
+	if got, want := tn.hrs.status(name), "is Quarantined"; got.Result != "Refused" || !strings.Contains(got.Reason, want) {
+		t.Errorf("revoked, still holding: status %+v, want Refused with %q", got, want)
 	}
 }
 
