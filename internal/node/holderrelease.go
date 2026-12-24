@@ -69,10 +69,11 @@ func (n *Node) AnswerHolderReleases(ctx context.Context, kube kubernetes.Interfa
 		if refusal != "" {
 			hr.Status = v1alpha1.HolderReleaseStatus{Result: "Refused", Reason: refusal}
 		}
-		slog.Info("answered HolderRelease", "holderRelease", hr.Name, "result", hr.Status.Result, "reason", refusal)
 		if _, err := n.HolderReleases.UpdateStatus(ctx, &hr); err != nil {
 			errs = append(errs, fmt.Errorf("HolderRelease %s: %w", hr.Name, err))
+			continue
 		}
+		slog.Info("answered HolderRelease", "holderRelease", hr.Name, "result", hr.Status.Result, "reason", refusal)
 	}
 	return errors.Join(errs...)
 }
