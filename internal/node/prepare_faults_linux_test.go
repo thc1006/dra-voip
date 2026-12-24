@@ -56,14 +56,7 @@ func TestPrepareBeforeReplyFault(t *testing.T) {
 // A Prepare that finishes its grant while the record is ahead of
 // state.db publishes every block of the record tainted, and fails.
 func TestPrepareChecksRecordBeforePublishing(t *testing.T) {
-	tn, other := startTwo(t)
-	failOnce(t, fault.PrepareAfterCAS)
-	if _, err := tn.prepare(t); !errors.Is(err, syscall.EIO) {
-		t.Fatalf("Prepare = %v, want EIO", err)
-	}
-	st := tn.api.eo.Status
-	st.Generation, st.TxnID, st.WriteID = st.Generation+3, ids.TxnID{8}.String(), ids.WriteID{6}.String()
-	tn.api.put(st)
+	tn, other := grantBehindRecord(t)
 	taints := tn.publishing()
 	if _, err := tn.prepare(t); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), "is Quarantined") {
 		t.Errorf("second Prepare = %v, want a Quarantined block, not a retry", err)
@@ -75,11 +68,29 @@ func TestPrepareChecksRecordBeforePublishing(t *testing.T) {
 	}
 }
 
-// A round that isolates a block whose grant took effect but is not
-// committed abandons the grant first (design L377): the block stays
-// Quarantined and the next Prepare is refused.
-func TestIsolateAbandonsOpenGrant(t *testing.T) {
-	tn, _ := startTwo(t)
+// A Prepare whose record check quarantines the blocks and then fails
+// publishes them tainted and returns the error.
+func TestPrepareIsolateErrorPublishes(t *testing.T) {
+	tn, other := grantBehindRecord(t)
+	refused := errors.New("refused")
+	tn.bqs.err = refused
+	taints := tn.publishing()
+	if _, err := tn.prepare(t); !errors.Is(err, refused) {
+		t.Errorf("second Prepare = %v, want %v", err, refused)
+	}
+	for _, b := range []string{testBlock, other} {
+		if got, want := taints[b], "Quarantined"; got != want {
+			t.Errorf("%s published with taint %q, want %q", b, got, want)
+		}
+	}
+}
+
+// grantBehindRecord starts a node with two blocks, leaves a grant of
+// testBlock whose CAS took effect without a commit, and moves the
+// record ahead of state.db.
+func grantBehindRecord(t *testing.T) (*testNode, string) {
+	t.Helper()
+	tn, other := startTwo(t)
 	failOnce(t, fault.PrepareAfterCAS)
 	if _, err := tn.prepare(t); !errors.Is(err, syscall.EIO) {
 		t.Fatalf("Prepare = %v, want EIO", err)
@@ -87,6 +98,14 @@ func TestIsolateAbandonsOpenGrant(t *testing.T) {
 	st := tn.api.eo.Status
 	st.Generation, st.TxnID, st.WriteID = st.Generation+3, ids.TxnID{8}.String(), ids.WriteID{6}.String()
 	tn.api.put(st)
+	return tn, other
+}
+
+// A round that isolates a block whose grant took effect but is not
+// committed abandons the grant first (design L377): the block stays
+// Quarantined and the next Prepare is refused.
+func TestIsolateAbandonsOpenGrant(t *testing.T) {
+	tn, _ := grantBehindRecord(t)
 	if err := tn.reconcileRound(t.Context()); err != nil {
 		t.Fatalf("round: %v", err)
 	}
