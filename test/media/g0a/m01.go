@@ -76,6 +76,7 @@ type deps struct {
 	rules []string
 	// seed picks the phase of the play files' tone.
 	seed uint64
+	tone Tone
 	// cleanNetns stops the run when its netns has ct rules or a nat chain
 	// before the capture.
 	cleanNetns bool
@@ -122,7 +123,7 @@ func RunBeside(ctx context.Context, rt *containers.Runtime, td Tcpdump, t topolo
 
 func defaultDeps(rt *containers.Runtime, td Tcpdump) deps {
 	return deps{rt: rt, td: td, waitCallEnd: WaitCallEnd, waitConnect: WaitConnect, maxContainers: maxContainers,
-		logWait: 30 * time.Second, uaWait: 20 * time.Second, now: time.Now, sleep: time.Sleep, records: ImageRecords}
+		logWait: 30 * time.Second, uaWait: 20 * time.Second, now: time.Now, sleep: time.Sleep, records: ImageRecords, tone: DefaultTone}
 }
 
 // teardownTimeout bounds the podman calls of a run's teardown.
@@ -190,14 +191,14 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 	if err := CheckClean(ctx, d.rt, t, c, adds, d.nft); err != nil {
 		return s, err
 	}
-	if err := Prepare(dir, runID, t, c, d.seed, d.rt.Name); err != nil {
+	if err := PrepareTone(dir, runID, t, c, d.seed, d.tone, d.rt.Name); err != nil {
 		return s, err
 	}
 	if err := WriteVariant(dir, d.variant); err != nil {
 		return s, err
 	}
 	if d.mix != nil {
-		if err := WriteMix(dir, t, c, *d.mix, d.seed, DefaultTone); err != nil {
+		if err := WriteMix(dir, t, c, *d.mix, d.seed, d.tone); err != nil {
 			return s, err
 		}
 	}
@@ -207,7 +208,7 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 		}
 	}
 	if d.beside != nil {
-		if err := LayOutUAs(dir, t, *d.beside, d.seed, DefaultTone, d.rt.Name); err != nil {
+		if err := LayOutUAs(dir, t, *d.beside, d.seed, d.tone, d.rt.Name); err != nil {
 			return s, err
 		}
 	}

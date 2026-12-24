@@ -166,7 +166,7 @@ func TestVariantDoesNotWait(t *testing.T) {
 	t.Cleanup(func() { LockWait = old })
 	fakeRun(t, nil, func() {})
 	ran := false
-	runItem = func(context.Context, *containers.Runtime, g0a.Tcpdump, string, string, g0a.Call, g0a.Bins, string, string, uint64, runjson.Purpose) (g0a.Session, error) {
+	runItem = func(context.Context, *containers.Runtime, g0a.Tcpdump, string, string, g0a.Call, g0a.Bins, string, string, uint64, runjson.Purpose, g0a.Tone) (g0a.Session, error) {
 		ran = true
 		return g0a.Session{}, nil
 	}

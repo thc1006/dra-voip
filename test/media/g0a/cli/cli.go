@@ -312,7 +312,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		if o.purpose == "calibration" {
 			bins.Ngquery = ""
 		}
-		s, runErr = runItem(ctx, rt, td, dir, runID, c, bins, o.item.CaseID, o.item.Variant, o.seed, runjson.Purpose(o.purpose))
+		s, runErr = runItem(ctx, rt, td, dir, runID, c, bins, o.item.CaseID, o.item.Variant, o.seed, runjson.Purpose(o.purpose), g0a.OracleTone(params))
 	default:
 		if o.beside != nil {
 			s, runErr = runBeside(ctx, rt, td, t, dir, runID, c, *o.beside, o.variant)
@@ -361,7 +361,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		s.Problems = append(s.Problems, g0a.EvidenceProblems(r)...)
 	}
 	if recErr == nil && o.kind == "variant" && o.item.CaseID == "T2" {
-		r.JBDelay = new(measureJBDelay(dir, c, s.Call.Injections, o.seed, g0a.DefaultTone))
+		r.JBDelay = new(measureJBDelay(dir, c, s.Call.Injections, o.seed, g0a.OracleTone(params)))
 	}
 	var checks []g0a.Check
 	report := "smoke.txt"

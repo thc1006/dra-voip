@@ -163,7 +163,8 @@ func m01Deps(t *testing.T, f *fake) deps {
 		echo "pid $$" >&2; echo "tcpdump: listening on $1, link-type EN10MB (Ethernet)" >&2
 		cat "$2"; while :; do sleep 0.05; done`
 	return deps{
-		rt: f.runtime(),
+		rt:   f.runtime(),
+		tone: DefaultTone,
 		td: Tcpdump{
 			Command: func(bridge string) *exec.Cmd {
 				f.event("capture start " + bridge)
