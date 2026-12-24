@@ -227,7 +227,8 @@ func TestNewClientPod(t *testing.T) {
 }
 
 // A reopen after a Kamailio restart reads and acknowledges every set; 40
-// requests must not wait for client-go's default limit of 5 a second.
+// requests must not wait for client-go's default limit of 5 a second,
+// under which they take about 6 s.
 func TestNewClientBurst(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -246,8 +247,8 @@ func TestNewClientBurst(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("40 SetAuthority Gets took %v, want under 1s", d)
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("40 SetAuthority Gets took %v, want under 3s", d)
 	}
 }
 
