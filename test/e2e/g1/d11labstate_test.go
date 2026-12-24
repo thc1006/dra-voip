@@ -155,12 +155,17 @@ func ranOnFiles() map[string]string {
 	snapshot := `{"kind":"List","items":[` + pod("node-a", "dra-voip-node", faults, "localhost/dra-voip/dra-voip-node@sha256:dd") + `,` +
 		pod("node-b", "dra-voip-node", faults, "localhost/dra-voip/dra-voip-node@sha256:dd") + `,` +
 		pod("controller", "voip-controller", "localhost/dra-voip/voip-controller:93b4", "localhost/dra-voip/voip-controller@sha256:cc") + `,
+		{"kind":"Pod","metadata":{"name":"relay-1"},"status":{"phase":"Running","containerStatuses":[{"name":"rtpengine",
+		 "image":"localhost/dra-voip/rtpengine:mr26.0.1.33","imageID":"localhost/dra-voip/rtpengine@sha256:ee"}]}},
 		{"kind":"Pod","metadata":{"name":"proxy"},"status":{"phase":"Running",
 		 "containerStatuses":[{"name":"c","image":"x","imageID":"registry.k8s.io/kube-proxy@sha256:ee"}]}}]}`
 	return map[string]string{
 		"images.env": "NODE=localhost/dra-voip/dra-voip-node:93b4\nNODE_FAULTS=localhost/dra-voip/dra-voip-node:faults\n",
 		"images-worker-a.txt": "localhost/dra-voip/dra-voip-node:93b4 sha256:aa\nlocalhost/dra-voip/dra-voip-node:faults sha256:dd\n" +
-			"localhost/dra-voip/voip-controller:93b4 sha256:cc\n",
+			"localhost/dra-voip/voip-controller:93b4 sha256:cc\nlocalhost/dra-voip/rtpengine:mr26.0.1.33 sha256:ee\n",
+		"images-worker-a.json": `{"images":[{"id":"sha256:d0","repoTags":["localhost/dra-voip/dra-voip-node:faults"]},
+		 {"id":"sha256:e0","repoTags":["localhost/dra-voip/rtpengine:mr26.0.1.33"]},
+		 {"id":"sha256:c1","repoTags":["localhost/dra-voip/voip-controller:93b4"]}]}`,
 		"before/snapshot.json": snapshot,
 		"after/snapshot.json":  snapshot,
 		"cluster.json": `{"server":{"gitVersion":"v1.37.4"},"serviceNodePortRange":"30000-32767","nodeImage":{"notApplicable":"kubeadm on the lab VMs"},
@@ -193,9 +198,11 @@ func TestRecordRanOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	faults := "localhost/dra-voip/dra-voip-node@sha256:dd"
-	// The stage has no record of the faults build, and containerd names it by its tag.
-	want := []runjson.Image{{Name: "dra-voip-node", Ref: faults},
-		{Name: "voip-controller", Ref: "localhost/dra-voip/voip-controller@sha256:cc", ID: "sha256:c0"}}
+	// The stage has no record of the faults build or RTPengine, and
+	// containerd names them by their tags: their IDs are crictl's.
+	want := []runjson.Image{{Name: "dra-voip-node", Ref: faults, ID: "sha256:d0"},
+		{Name: "voip-controller", Ref: "localhost/dra-voip/voip-controller@sha256:cc", ID: "sha256:c0"},
+		{Name: "rtpengine", Ref: "localhost/dra-voip/rtpengine@sha256:ee", ID: "sha256:e0"}}
 	if !slices.EqualFunc(r.Build.Images, want, func(a, b runjson.Image) bool { return a.Name == b.Name && a.Ref == b.Ref && a.ID == b.ID }) {
 		t.Errorf("images: got %+v, want %+v", r.Build.Images, want)
 	}
@@ -220,8 +227,8 @@ func TestRecordRanOn(t *testing.T) {
 		!slices.Equal(r.CDI.SpecVersions, []string{"0.3.0"}) {
 		t.Errorf("cdi: got %+v, want %v and spec version 0.3.0", r.CDI, want)
 	}
-	if len(r.Files) != 12 {
-		t.Errorf("files: got %+v, want the twelve files read but cluster.json", r.Files)
+	if len(r.Files) != 13 {
+		t.Errorf("files: got %+v, want the thirteen files read but cluster.json", r.Files)
 	}
 	if err := os.Remove(filepath.Join(dir, "raw", "after", "snapshot.json")); err != nil {
 		t.Fatal(err)

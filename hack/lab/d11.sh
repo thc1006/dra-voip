@@ -78,6 +78,8 @@ install() {
   cp "$stage/images.env" "$out/"
   images "$a" >"$out/images-worker-a.txt"
   images "$b" >"$out/images-worker-b.txt"
+  # Each image's ID, for those the stage has no record of.
+  on "$a" 'sudo crictl images -o json' >"$out/images-worker-a.json"
   # shellcheck disable=SC2153 # images.env sets NODE
   local node=$NODE
   [[ $variant == register-early ]] && node=$NODE_FAULTS
