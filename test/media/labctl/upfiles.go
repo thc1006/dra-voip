@@ -57,7 +57,7 @@ func (u *upRun) baseImage(ctx context.Context) (string, error) {
 	}
 	got, err := lab.FileSHA512(p)
 	if cached && (errors.Is(err, fs.ErrNotExist) || err == nil && got != baseImageSHA512) {
-		// Missing, or left empty by a crash: download it again.
+		// Missing, or its SHA-512 is not the pinned one: download it again.
 		if err := download(ctx, u.e, lab.BaseImageURL, p, lab.FileSHA512, baseImageSHA512); err != nil {
 			return "", err
 		}

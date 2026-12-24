@@ -260,6 +260,26 @@ func TestFlannelManifestEmptyCache(t *testing.T) {
 	}
 }
 
+// A cached manifest that cannot be read is an error, not a download.
+func TestFlannelManifestUnreadable(t *testing.T) {
+	l := newBuildHost(t)
+	p, err := cacheFile(flannelFile(versions()))
+	if err == nil {
+		err = os.MkdirAll(p, 0o700)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := flannelManifest(t.Context(), l.e, versions()); err == nil {
+		t.Error("a directory in the manifest's place was read")
+	}
+	for _, c := range l.h.calls {
+		if c[0] == "curl" {
+			t.Errorf("downloaded: %q", c)
+		}
+	}
+}
+
 func TestClusterFlannelRefused(t *testing.T) {
 	for name, tc := range map[string]struct {
 		vm     func(vm, cmd string) ([]byte, error)
