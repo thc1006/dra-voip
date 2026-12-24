@@ -193,7 +193,8 @@ RUN set -eu; \
     /src/wavpoll "$d/f" "$d/out" & p=$!; \
     sleep 0.1; : >"$d/f"; \
     for i in 1 2 3 4; do sleep 0.02; head -c 3840 /dev/zero >>"$d/f"; done; \
-    kill -STOP "$p"; sleep 0.1; kill -CONT "$p"; \
+    kill -STOP "$p" || { echo "wavpoll exited before its stop in the middle of the run" >&2; exit 1; }; \
+    sleep 0.1; kill -CONT "$p"; \
     for i in 1 2 3 4 5; do sleep 0.02; head -c 3840 /dev/zero >>"$d/f"; done; \
     sleep 0.02; \
     kill -STOP "$p" || { echo "wavpoll exited before SIGTERM" >&2; exit 1; }; \
