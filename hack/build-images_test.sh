@@ -969,6 +969,31 @@ check "pass again: earlier logs kept" count 'nft-helper.*.log' 23
 check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 21
 check "pass again: tidy" tidy
 
+# TERM sent again and again until the script ends, as when Ctrl-C is held
+# down, still kills a build step that ignores TERM. bash 5.2 can run the trap
+# while it parses a $( and then fail to parse it, but only in some attempts,
+# so they repeat until bash says so, at most 40 times. After the counts
+# above, as each attempt adds a failed log.
+for ((i = 0; i < 40; i++)); do
+  start stubborn "repeat$i"
+  wait_ready "$root" "build repeat$i" "$pid"
+  step=
+  { read -r step <"$FAKE_PIDFILE"; } 2>/dev/null || true
+  while read -r st 2>/dev/null <"/proc/$pid/stat"; do
+    st=${st##*) }
+    [[ $st != Z* ]] || break
+    kill -TERM "$pid" 2>/dev/null || break
+  done
+  wait_script "$pid" "TERM repeated"
+  err=$(<"$tmp/out")
+  check "TERM repeated: exit 143" rc_is 143
+  check "TERM repeated: step killed" killed "$step"
+  reap_step
+  check "TERM repeated: failed log has the build" failed_log "repeat$i" "build repeat$i"
+  check "TERM repeated: tidy" tidy
+  if says 'unexpected EOF'; then break; fi
+done
+
 # Another worktree builds the same image while this attempt's smoke test
 # runs; each record keeps the image its own attempt built and tested. The
 # slow attempt's smoke test waits for the other attempt to finish.

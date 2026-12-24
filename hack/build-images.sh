@@ -239,6 +239,9 @@ fail_attempt() {
   # before the log is marked and the record removed; the failure's exit
   # status stands.
   trap 'hurry=1' TERM INT
+  # bash 5.2 can run a trap while it parses a $( or <( and then fail to parse
+  # the trap; errexit would end the script there.
+  set +e
   if [[ -n $attempt ]]; then
     name=${file%%.*}
     image=localhost/dra-voip/$name:${tags[$name]}
@@ -301,6 +304,8 @@ on_signal() {
   local -a pids
   local settled=0 stuck='' left
   trap 'hurry=1' TERM INT
+  # As in fail_attempt: a trap that fails to parse must not end this.
+  set +e
   # stderr's reader may be gone, as with Ctrl-C on a pipe to tee; the
   # messages are then lost, but the cleanup still runs.
   trap '' PIPE
