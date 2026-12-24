@@ -85,15 +85,16 @@ field() {
 
 # start_resp BIN starts BIN on a random port, on another one while it exits
 # at once, as on a port in use, and waits until it answers a final message.
-# The port is below 32768, where Linux's ports for outgoing connections
-# start by default.
+# The port is above the host's range for outgoing connections, or below it
+# when the range ends at 65535, so that no connection gets it.
 msg "$tmp/ready" 2 0 0 96
-read -r ephemeral _ </proc/sys/net/ipv4/ip_local_port_range
+read -r lo hi </proc/sys/net/ipv4/ip_local_port_range
+if ((hi < 65535)); then first=$((hi + 1)) span=$((65535 - hi)); else first=1024 span=$((lo - 1024)); fi
+((span > 0)) || { echo "FAIL: no port outside the range $lo to $hi" >&2; exit 1; }
 start_resp() {
   local try i ready=
   for ((try = 0; try < 5 && !ready; try++)); do
-    port=$((20000 + RANDOM % 10000))
-    ((port < ephemeral)) || { echo "FAIL: port $port is in the ephemeral range from $ephemeral" >&2; exit 1; }
+    port=$((first + RANDOM % span))
     "$1" "$port" 2>"$tmp/stderr" &
     pid=$!
     exec 4<>"/dev/udp/127.0.0.1/$port"

@@ -60,11 +60,12 @@ for t in virsh sudo nft ls find; do ln -s fake "$R/fake/$t"; done
 ssh-keygen -q -t ed25519 -N '' -f "$T/host_key"
 ssh-keygen -q -t ed25519 -N '' -f "$T/user_key"
 cp "$T/user_key.pub" "$T/authorized_keys"
-# sshd's port is below 32768, where Linux's ports for outgoing connections
-# start by default.
-read -r ephemeral _ </proc/sys/net/ipv4/ip_local_port_range
-port=$((20000 + RANDOM % 10000))
-((port < ephemeral)) || { echo "job_ssh_test: port $port is in the ephemeral range from $ephemeral" >&2; exit 1; }
+# sshd's port is above the host's range for outgoing connections, or below
+# it when the range ends at 65535, so that no connection gets it.
+read -r lo hi </proc/sys/net/ipv4/ip_local_port_range
+if ((hi < 65535)); then first=$((hi + 1)) span=$((65535 - hi)); else first=1024 span=$((lo - 1024)); fi
+((span > 0)) || { echo "job_ssh_test: no port outside the range $lo to $hi" >&2; exit 1; }
+port=$((first + RANDOM % span))
 cat >"$T/sshd_config" <<EOF
 ListenAddress 127.0.0.1
 Port $port
