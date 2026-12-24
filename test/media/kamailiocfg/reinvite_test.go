@@ -480,7 +480,7 @@ func TestG2CalleeHoldAddress(t *testing.T) {
 // re-INVITE's route.
 func TestG2ReinviteRefused(t *testing.T) {
 	b := newNGBackend(t, false)
-	k := startG2(t, b.sock(1))
+	k := startG2(t, b.sock(1)+shortTries)
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	u := newUA(t, "callee", answerSDP)
 	u.re.Store(200)
@@ -519,6 +519,33 @@ func TestG2ReinviteRefused(t *testing.T) {
 	}
 	if n := k.value("resu", 1); n != "1" {
 		t.Errorf("unknown outcomes of set 1: %s, want 1", n)
+	}
+	// The container's log may not have the line yet.
+	if !eventually(func() bool {
+		return strings.Contains(k.logLines("G2-RESTORE"), "G2-RESTORE-UNKNOWN rc=-7 set=1 ci=refused-offer-fails\n")
+	}) {
+		t.Errorf("log:\n%s\nwant the failed offer's unknown outcome", k.logLines("G2-RESTORE"))
+	}
+	// An offer with no reply at all is not counted and logs nothing. Last,
+	// as the module then leaves the relay out for a while.
+	b.failOn.Store(nil)
+	c = k.dial("refused-offer-no-reply", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	b.dropOn.Store(new("-ro"))
+	if _, m := c.send("INVITE", hold); m.Status != 500 {
+		t.Errorf("re-INVITE whose offer gets no reply: final response %d, want 500", m.Status)
+	}
+	for len(b.got) > 0 {
+		if req := <-b.got; !bytes.Contains(req, []byte("-ro")) {
+			t.Errorf("after the offer with no reply the relay got\n%s", req)
+		}
+	}
+	if n := k.value("resu", 1); n != "1" {
+		t.Errorf("unknown outcomes of set 1 after an offer with no reply: %s, want 1", n)
+	}
+	if log := k.logLines("ci=refused-offer-no-reply"); log != "" {
+		t.Errorf("an offer with no reply was logged:\n%s", log)
 	}
 }
 
@@ -1095,6 +1122,47 @@ func TestG2PendingOfferFails(t *testing.T) {
 				t.Errorf("%s of set 1 after an offer sent again got %s: %s, want 1", tc.table, tc.name, n)
 			}
 		})
+	}
+}
+
+// The callee's re-INVITE may have its offer at the relay when the caller's
+// re-INVITE gets an error for its own offer. Without WITH_ROLLBACK nothing
+// is restored from the request route, so the callee's offer does not go
+// again.
+func TestG2PendingOfferAfterOfferError(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	u := newUA(t, "callee", answerSDP)
+	c := k.dial("pof-offer-error", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	caller := newUA(t, "f-pof-offer-error", offer)
+	caller.re.Store(0)
+	h := fmt.Sprintf("%x", md5.Sum([]byte("pof-offer-error")))
+	var ids []string
+	next := func(want string) {
+		t.Helper()
+		ids = append(ids, ngField(recv(t, b.got, want), "dra-request-id"))
+	}
+	k.post(strings.Replace(c.fromCallee(strings.Replace(answerSDP, "a=sendrecv", "a=sendonly", 1)), "sip:caller@127.0.0.1:9", "sip:caller@"+caller.addr, 1))
+	next("the callee's offer")
+	var accept func(int)
+	select {
+	case accept = <-caller.later:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the callee's re-INVITE did not reach the caller")
+	}
+	b.failOn.Store(new(h + "-2-c-ro"))
+	if _, m := c.send("INVITE", hold); m.Status != 500 {
+		t.Errorf("re-INVITE whose offer fails: final response %d, want 500", m.Status)
+	}
+	next("the caller's offer")
+	accept(200)
+	next("the answer to the callee's offer")
+	want := []string{h + "-1-e-ro", h + "-2-c-ro", h + "-1-f-pof-offer-error-a"}
+	if !slices.Equal(ids, want) {
+		t.Errorf("the relay got %v, want %v", ids, want)
 	}
 }
 
