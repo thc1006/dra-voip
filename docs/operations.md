@@ -332,8 +332,10 @@ dra-voip-plan drain -relay <namespace>/<pod>
 
 *Not yet run from this guide.*
 
-Run again with the same target, it prints the request's conditions, which show how far
-it got.
+Run again with the same target, it prints the request's conditions, which show how far it
+got. For one relay Pod it does so only while the Pod still exists, since it looks up the
+Pod's UID first; once the Pod is gone, `kubectl get relaydrain <request> -o yaml`, with
+the name that `dra-voip-plan drain` printed, shows them.
 `dra-voip-plan end-calls` with the same target asks to end the calls still on the
 draining relays, once more each time it runs, and `dra-voip-plan force-stop` stops them.
 

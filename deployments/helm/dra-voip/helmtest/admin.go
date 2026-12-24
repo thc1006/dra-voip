@@ -41,6 +41,7 @@ var AdminUses = []AdminUse{
 	{"dra.voip/holderreleases delete", "help:clear-holder"},
 	{"dra.voip/relaydrains list", "doc:maintenance-of-a-node-with-relays"},
 	{"dra.voip/relaydrains get", "cli:drain"},
+	{"dra.voip/relaydrains get", "doc:maintenance-of-a-node-with-relays"},
 	{"dra.voip/relaydrains create", "cli:drain"},
 	{"dra.voip/relaydrains update", "cli:end-calls"},
 	{"dra.voip/relaydrains delete", "doc:maintenance-of-a-node-with-relays"},
