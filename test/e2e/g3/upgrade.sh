@@ -29,7 +29,9 @@
 # docs/operations.md says. OUT_DIR gets what go run ./test/e2e/g3/cmd/judge
 # UPGRADE OUT_DIR reads: the base commit, the digests of both builds, the
 # calls, marks.tsv, and cluster_state's files before the first step and
-# after each.
+# after each. The chart runs with both metrics ports set, and
+# OUT_DIR/metrics-WHEN keeps a scrape of each dra-voip-node and
+# voip-controller at the same times.
 
 set -o errexit -o nounset -o pipefail
 
@@ -86,6 +88,23 @@ during() {
   watcher=()
   echo "$rc" >"$out/call-$1-rc.txt"
   cluster_state "$1"
+  scrape "$1"
+}
+
+# scrape WHEN writes the metrics of each dra-voip-node and voip-controller
+# Pod, read through the API server's Pod proxy, to OUT_DIR/metrics-WHEN,
+# by app name and node; a Pod that does not answer leaves kubectl's error
+# in a .failed file.
+scrape() {
+  local pod app node port
+  mkdir -p "$out/metrics-$1"
+  while read -r pod app node; do
+    port=29400
+    if [[ $app == voip-controller ]]; then port=9400; fi
+    "${kubectl[@]}" get --raw "/api/v1/namespaces/dra-voip-system/pods/$pod:$port/proxy/metrics" >"$out/metrics-$1/$app-$node.txt" 2>&1 ||
+      mv "$out/metrics-$1/$app-$node.txt" "$out/metrics-$1/$app-$node.failed"
+  done < <("${kubectl[@]}" get pods -n dra-voip-system -l 'app.kubernetes.io/name in (dra-voip-node,voip-controller)' \
+    -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.labels.app\.kubernetes\.io/name} {.spec.nodeName}{"\n"}{end}')
 }
 
 # last_look writes the logs of dra-voip-node, before demo.sh deletes the
@@ -126,7 +145,8 @@ head_digests=("${digests[@]}")
 mapfile -t digests <"$out/digests-base.txt"
 # The base runs HEAD's RTPengine image, which is pinned.
 digests+=("${head_digests[3]}")
-chart=$tree/deployments/helm/dra-voip install_chart --set relay.demoMedia=true --set witness.source=none
+chart=$tree/deployments/helm/dra-voip install_chart --set relay.demoMedia=true --set witness.source=none \
+  --set node.metricsPort=29400 --set controller.metricsPort=9400
 
 step "the blocks"
 blocks
@@ -139,6 +159,7 @@ add_relay "$ns" relay-3 ""
 wait_for 60 "PodScheduled condition of relay-3 that no node can allocate its claim" unschedulable "$ns" relay-3
 wait_for 60 "every block Starting in the slices" starting
 cluster_state before
+scrape before
 
 upgrade=(upgrade dra-voip "$root/deployments/helm/dra-voip" --reset-then-reuse-values --wait --timeout 5m
   --set "images.node=${head_digests[0]}" --set "images.controller=${head_digests[1]}"
