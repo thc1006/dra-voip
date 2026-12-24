@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -188,6 +189,11 @@ if ` + gone + `; then echo "transferred x"; else echo "x: Pods still use the cla
 	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "d13lab.sh"), out)
 	cmd.Env = append(append(os.Environ(), env...), extra...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Without this the driver would inherit a signal the test ignores, as
+	// under nohup.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGHUP)
+	defer signal.Stop(sigs)
 	var b bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &b, &b
 	if err := cmd.Start(); err != nil {
@@ -311,20 +317,34 @@ func TestD13LabGroupTerm(t *testing.T) {
 	}
 }
 
-// A TERM that comes after g0run faults starts and before cut holds its
-// pid still reaches g0run once, from finish.
+// An INT, TERM or HUP that comes after g0run faults starts and before cut
+// holds its pid still reaches g0run once, from finish.
 func TestD13LabTermBeforeCut(t *testing.T) {
-	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_G0RUN_WAITS=1", termAtCut(t))
+	for _, sig := range []string{"INT", "TERM", "HUP"} {
+		t.Run(sig, func(t *testing.T) {
+			_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_G0RUN_WAITS=1", signalAtCut(t, sig))
+			want := []string{"g0run got a signal", "g0run exits"}
+			if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
+				t.Errorf("d13lab.sh with %s before cut is set: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", sig, err, n, calls, want)
+			}
+		})
+	}
+}
+
+// finish run by a subshell does nothing; g0run faults gets its one signal
+// from the driver's own finish.
+func TestD13LabSubshellFinish(t *testing.T) {
+	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_G0RUN_WAITS=1", finishInSubshell(t))
 	want := []string{"g0run got a signal", "g0run exits"}
 	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
-		t.Errorf("d13lab.sh with a TERM before cut is set: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", err, n, calls, want)
+		t.Errorf("d13lab.sh with finish run in a subshell: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", err, n, calls, want)
 	}
 }
 
 // A watch-whole that touch cannot write does not keep finish from
 // stopping g0run faults.
 func TestD13LabTouchFails(t *testing.T) {
-	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_G0RUN_WAITS=1", "FAKE_TOUCH_FAILS=1", termAtCut(t))
+	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_G0RUN_WAITS=1", "FAKE_TOUCH_FAILS=1", signalAtCut(t, "TERM"))
 	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 {
 		t.Errorf("d13lab.sh with watch-whole unwritable: error %v, g0run got %d signals, calls\n%s\nwant an error and one signal", err, n, calls)
 	}
