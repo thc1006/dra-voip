@@ -136,6 +136,13 @@ run "${usable[@]}"
 check "no release: exit 0" [ "$rc" -eq 0 ]
 check "no release: not applicable" recorded "Not applicable"
 check "no release: says it did not apply" applicable false
+check "no release: this commit's binary" recorded "| this | this commit's dra-voip-node exports its own fixture | as stored |"
+
+commit $fixture/HEAD/export.jsonl other
+run "${usable[@]}"
+check "this commit's other export: exit 1" [ "$rc" -eq 1 ]
+check "this commit's other export: says so" has "this commit's dra-voip-node exports its fixture otherwise than stored"
+commit $fixture/HEAD/export.jsonl "$line"
 
 run "${usable[@]}" GIT_DIR="$tmp/missing"
 check "git tag fails: fails" [ "$rc" -ne 0 ]
@@ -147,6 +154,7 @@ tag v1.0.0-rc.1
 run "${usable[@]}" FAKE_RELEASE=testdata/state/v1.0.0/state.db
 check "usable: exit 0" [ "$rc" -eq 0 ]
 check "usable: the release" recorded "v1.0.0 and this commit"
+check "usable: this commit's binary" recorded "| this | this commit's dra-voip-node exports its own fixture | as stored |"
 check "usable: old" recorded "| old | v1.0.0's dra-voip-node exports its own fixture | as stored |"
 check "usable: downgrade" recorded "| downgrade | v1.0.0's dra-voip-node verifies the state.db this code writes | reads it as usable |"
 check "usable: downgrade of the migrated copy" recorded "| downgrade | v1.0.0's dra-voip-node verifies the state.db this code migrated from its fixture | reads it as usable |"
@@ -189,7 +197,7 @@ check "release at HEAD: the one before" recorded "v1.0.0 and this commit"
 
 commit $fixture/HEAD/export.jsonl other
 tag v1.2.0
-commit README later
+commit $fixture/HEAD/export.jsonl "$line"
 run "${usable[@]}" FAKE_RELEASE=testdata/state/v1.2.0/state.db
 check "other export: exit 1" [ "$rc" -eq 1 ]
 check "other export: says so" has "v1.2.0's dra-voip-node exports its fixture otherwise than stored"

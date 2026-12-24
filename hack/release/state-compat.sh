@@ -20,6 +20,8 @@
 # the newest release vX.Y.Z before its HEAD, in the order of an upgrade and
 # a downgrade, writes the record to DIR/compat.md and, when it ends without
 # an error, true or false to DIR/applicable:
+#   this       this commit's dra-voip-node, built by build-binary.sh into
+#              DIR/current, exports testdata/state/HEAD as stored;
 #   old        the release's dra-voip-node, built by build-binary.sh into
 #              DIR/previous, exports the fixture of its tag as stored;
 #   upgrade    this code opens that fixture, migrates it and exports it as
@@ -29,8 +31,8 @@
 #              testdata/state/HEAD, and the one this code migrated from the
 #              release's fixture, each as usable, or refuses it as a schema
 #              it does not read.
-# Before the first release the checks are not applicable. Any check that
-# cannot run fails, the build of the binary included.
+# Before the first release only the first check applies. Any check that
+# cannot run fails, the build of a binary included.
 
 set -o errexit -o nounset -o pipefail
 
@@ -48,16 +50,6 @@ record=$out/compat.md
 # A failing git tag stops the script; only finding no release is not an error.
 tags=$(git tag --merged HEAD --no-contains HEAD --list 'v*' --sort=-v:refname)
 prev=$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$tags" | head -n 1) || true
-if [[ -z $prev ]]; then
-  {
-    echo '### state.db across releases'
-    echo
-    echo 'Not applicable: no release vX.Y.Z comes before this commit, so there is no'
-    echo 'earlier dra-voip-node or state fixture to check against.'
-  } | tee "$record"
-  echo false >"$out/applicable"
-  exit 0
-fi
 
 # copy FILE: a copy of FILE in $out with mode 0600, as the node opens it.
 copy() {
@@ -70,6 +62,35 @@ copy() {
 uuid() {
   jq -r 'select(.decoded.productUUID? != null) | .decoded.productUUID' "$1"
 }
+# exported NODE DIR WHAT fails unless NODE, the dra-voip-node of WHAT,
+# exports the fixture in DIR as stored.
+exported() {
+  "$1" state export "$(copy "$2/state.db")" "$(uuid "$2/export.jsonl")" >"$out/exported.jsonl"
+  if ! cmp -s "$out/exported.jsonl" "$2/export.jsonl"; then
+    echo "state-compat.sh: $3's dra-voip-node exports its fixture otherwise than stored" >&2
+    diff "$2/export.jsonl" "$out/exported.jsonl" | head -n 20 >&2 || true
+    exit 1
+  fi
+}
+
+"$hack/build-binary.sh" HEAD dra-voip-node "$out/current" >&2
+exported "$out/current/dra-voip-node" "$fixture/HEAD" "this commit"
+this="| this | this commit's dra-voip-node exports its own fixture | as stored |"
+
+if [[ -z $prev ]]; then
+  {
+    echo '### state.db across releases'
+    echo
+    echo 'Not applicable: no release vX.Y.Z comes before this commit, so there is no'
+    echo 'earlier dra-voip-node or state fixture to check against.'
+    echo
+    echo '| Step | Check | Result |'
+    echo '|---|---|---|'
+    echo "$this"
+  } | tee "$record"
+  echo false >"$out/applicable"
+  exit 0
+fi
 
 "$hack/build-binary.sh" "$prev" dra-voip-node "$out/previous" >&2
 node=$out/previous/dra-voip-node
@@ -80,12 +101,7 @@ for f in state.db export.jsonl SHA256SUMS; do
   [[ -f $old/$f ]] || { echo "state-compat.sh: $prev has no $fixture/HEAD/$f" >&2; exit 1; }
 done
 
-"$node" state export "$(copy "$old/state.db")" "$(uuid "$old/export.jsonl")" >"$out/old.jsonl"
-if ! cmp -s "$out/old.jsonl" "$old/export.jsonl"; then
-  echo "state-compat.sh: $prev's dra-voip-node exports its fixture otherwise than stored" >&2
-  diff "$old/export.jsonl" "$out/old.jsonl" | head -n 20 >&2 || true
-  exit 1
-fi
+exported "$node" "$old" "$prev"
 
 if [[ -d $fixture/$prev ]]; then
   diff -r "$old" "$fixture/$prev" >&2 || {
@@ -121,6 +137,7 @@ downgrade "$out/migrated/$prev/state.db" "the state.db this code migrated from i
   echo
   echo '| Step | Check | Result |'
   echo '|---|---|---|'
+  echo "$this"
   echo "| old | $prev's dra-voip-node exports its own fixture | as stored |"
   echo "| upgrade | this code opens, migrates and exports $prev's fixture | as stored |"
   echo "| downgrade | $prev's dra-voip-node verifies the state.db this code writes | $written |"
