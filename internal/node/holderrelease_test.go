@@ -209,6 +209,9 @@ func TestAnswerHolderReleaseClears(t *testing.T) {
 	if b := tn.block(t); b.State != "Cleaning" || b.ClaimUID != "" {
 		t.Errorf("block %+v, want Cleaning with no holder", b)
 	}
+	if r := tn.reason(t); r != state.SourceClearHolder {
+		t.Errorf("moved to Cleaning for %q, want %q", r, state.SourceClearHolder)
+	}
 	if e, ok := tn.revocation(t, testUID); !ok || e.Source != state.SourceClearHolder {
 		t.Errorf("revocation %+v, %t; want one by %s", e, ok, state.SourceClearHolder)
 	}
@@ -259,6 +262,31 @@ func TestAnswerHolderReleaseRefused(t *testing.T) {
 		if b := tn.block(t); b.ClaimUID != testUID {
 			t.Errorf("%s: block %+v, want it held by %s", c.name, b, testUID)
 		}
+	}
+}
+
+// A HolderRelease with a result is not checked again, even once its
+// checks would pass.
+func TestAnswerHolderReleaseAnswered(t *testing.T) {
+	tn := newTestNode(t)
+	tn.prepared(t)
+	tn.writeCheckpoint(t)
+	name := tn.hrs.ask("worker-a", testUID)
+	if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset(testClaim(testUID))); err != nil {
+		t.Fatal(err)
+	}
+	want := tn.hrs.status(name)
+	if want.Result != "Refused" {
+		t.Fatalf("status %+v, want Refused", want)
+	}
+	if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.hrs.status(name); got != want {
+		t.Errorf("status after the claim is gone %+v, want %+v", got, want)
+	}
+	if b := tn.block(t); b.ClaimUID != testUID {
+		t.Errorf("block %+v, want it held by %s", b, testUID)
 	}
 }
 
@@ -323,6 +351,16 @@ func TestAnswerHolderReleaseClearedBefore(t *testing.T) {
 	}
 	if got := tn.hrs.status(name); got != (v1alpha1.HolderReleaseStatus{Result: "Cleared"}) {
 		t.Errorf("status %+v, want Cleared", got)
+	}
+	const elsewhere = "ep-000000000000000000000000"
+	name = v1alpha1.HolderReleaseName("worker-a", elsewhere, testUID)
+	tn.hrs.objs[name] = &v1alpha1.HolderRelease{ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: v1alpha1.HolderReleaseSpec{Node: "worker-a", Block: elsewhere, ClaimUID: testUID}}
+	if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.hrs.status(name); got.Result != "Refused" || !strings.Contains(got.Reason, "is not on this node") {
+		t.Errorf("another block: status %+v, want Refused", got)
 	}
 
 	tn = newTestNode(t)
