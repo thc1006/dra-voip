@@ -243,25 +243,10 @@ func flannelManifest(ctx context.Context, e Env, v lab.Versions) ([]byte, error)
 		return nil, err
 	}
 	// Missing, or left empty by a crash: download it again.
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+	if err := download(ctx, e, v.FlannelManifestURL, p, lab.FileSHA256, v.FlannelManifestSHA256); err != nil {
 		return nil, err
 	}
-	tmp := p + ".download"
-	_, _, err = e.Exec(ctx, curl(tmp, v.FlannelManifestURL), nil)
-	if err == nil {
-		b, err = os.ReadFile(tmp)
-	}
-	_ = os.Remove(tmp)
-	if err == nil && hexSHA256(b) != v.FlannelManifestSHA256 {
-		err = fmt.Errorf("it has SHA-256 %s, not the pinned %s", hexSHA256(b), v.FlannelManifestSHA256)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("downloading %s: %w", v.FlannelManifestURL, err)
-	}
-	if err := writeFile(p, b); err != nil {
-		return nil, err
-	}
-	return b, nil
+	return os.ReadFile(p)
 }
 
 func (c *cluster) on(ctx context.Context, vm lab.VM, remote ...string) ([]byte, error) {

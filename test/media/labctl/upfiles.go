@@ -44,22 +44,25 @@ func cacheFile(name string) (string, error) {
 }
 
 // baseImage returns the base image to build from: UpOptions.BaseImage, or the
-// cached copy, downloaded first if it is not there. Either way its SHA-512
-// must be the pinned one.
+// cached copy, downloaded first if it is not there or its SHA-512 is not
+// the pinned one. Either way its SHA-512 must be the pinned one.
 func (u *upRun) baseImage(ctx context.Context) (string, error) {
 	p := u.o.BaseImage
-	if p == "" {
+	cached := p == ""
+	if cached {
 		var err error
 		if p, err = cacheFile(lab.BaseImageName); err != nil {
 			return "", err
 		}
-		if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
-			if err := u.download(ctx, lab.BaseImageURL, p); err != nil {
-				return "", err
-			}
-		}
 	}
 	got, err := lab.FileSHA512(p)
+	if cached && (errors.Is(err, fs.ErrNotExist) || err == nil && got != baseImageSHA512) {
+		// Missing, or left empty by a crash: download it again.
+		if err := download(ctx, u.e, lab.BaseImageURL, p, lab.FileSHA512, baseImageSHA512); err != nil {
+			return "", err
+		}
+		got, err = baseImageSHA512, nil
+	}
 	if err != nil {
 		return "", fmt.Errorf("base image: %w; without UpOptions.BaseImage the cached copy in ~/.cache/dra-voip-lab is used", err)
 	}
@@ -76,26 +79,37 @@ func curl(out, url string) []string {
 	return []string{"curl", "-fL", "--retry", "3", "--retry-all-errors", "-sS", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "120", "-o", out, url}
 }
 
-// download fetches url to dst through a temporary file, which becomes dst
-// only if its SHA-512 is the pinned one.
-func (u *upRun) download(ctx context.Context, url, dst string) error {
+// download fetches url to dst through dst.download, which becomes dst only
+// if sum gives the pinned want. The file is synced before the rename and
+// its directory after it, so a crash leaves no empty dst.
+func download(ctx context.Context, e Env, url, dst string, sum func(string) (string, error), want string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
 	tmp := dst + ".download"
-	if _, _, err := u.e.Exec(ctx, curl(tmp, url), nil); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("downloading %s: %w", url, err)
+	_, _, err := e.Exec(ctx, curl(tmp, url), nil)
+	var got string
+	if err == nil {
+		got, err = sum(tmp)
 	}
-	got, err := lab.FileSHA512(tmp)
-	if err == nil && got != baseImageSHA512 {
-		err = fmt.Errorf("%s has SHA-512 %s, not the pinned %s", url, got, baseImageSHA512)
+	if err == nil && got != want {
+		err = fmt.Errorf("it has %s, not the pinned %s", got, want)
+	}
+	var f *os.File
+	if err == nil {
+		f, err = os.Open(tmp)
+	}
+	if err == nil {
+		err = errors.Join(fsync(f), f.Close())
+	}
+	if err == nil {
+		err = os.Rename(tmp, dst)
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
-		return err
+		return fmt.Errorf("downloading %s: %w", url, err)
 	}
-	return os.Rename(tmp, dst)
+	return syncDir(filepath.Dir(dst))
 }
 
 // runSteps runs extraction steps as the operator: stdout goes to Out,

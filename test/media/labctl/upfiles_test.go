@@ -200,6 +200,34 @@ func TestUpBaseImageDownload(t *testing.T) {
 	}
 }
 
+// A crash can leave the cached base image empty.
+func TestUpBaseImageEmptyCache(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	baseImage(t)
+	cached := filepath.Join(home, ".cache", "dra-voip-lab", lab.BaseImageName)
+	err := os.MkdirAll(filepath.Dir(cached), 0o700)
+	if err == nil {
+		err = os.WriteFile(cached, nil, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := fsync
+	var synced []string
+	fsync = func(f *os.File) error { synced = append(synced, f.Name()); return nil }
+	t.Cleanup(func() { fsync = old })
+	if _, _, err := upWith(t, newFakeHost(t), UpOptions{VMUser: "dravoip"}, upPhase{"boot-files", bootFiles}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(cached); err != nil || string(b) != "base image" {
+		t.Errorf("cache holds %q, %v; want the pinned image", b, err)
+	}
+	if dir := filepath.Dir(cached); !slices.Contains(synced, cached+".download") || !slices.Contains(synced, dir) {
+		t.Errorf("synced %q, want %s.download and %s", synced, cached, dir)
+	}
+}
+
 var bootAndDisks = []upPhase{{"boot-files", bootFiles}, {"disks", disks}}
 
 func TestUpDisks(t *testing.T) {
