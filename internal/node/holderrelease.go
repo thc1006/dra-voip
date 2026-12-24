@@ -79,19 +79,35 @@ func (n *Node) AnswerHolderReleases(ctx context.Context, kube kubernetes.Interfa
 
 // releaseHolder clears the holder of s.Block once the checks of design
 // L792 to L794 pass, and otherwise says why not. An error is one to try
-// again.
+// again. A hold it cleared before counts as cleared, in case the status
+// was not written then.
 func (n *Node) releaseHolder(ctx context.Context, kube kubernetes.Interface, s v1alpha1.HolderReleaseSpec) (string, error) {
 	var refusal string
+	var cleared bool
 	var b endpoint.Block
-	err := n.Ledger.view(func(tx *ledgerTx) (err error) {
+	err := n.Ledger.view(func(tx *ledgerTx) error {
+		e, revoked, err := tx.tx.Claim(state.Revoked, s.ClaimUID)
+		if err != nil {
+			return err
+		}
+		r, _, err := tx.tx.Block(n.Record, s.Block)
+		if err != nil {
+			return err
+		}
+		cleared = revoked && e.Source == state.SourceClearHolder && e.Block == s.Block && r.ClaimUID != s.ClaimUID
 		if refusal, err = n.holdRefusal(tx, s.Block, s.ClaimUID); err != nil || refusal != "" {
 			return err
 		}
 		b, err = n.blockOf(tx.tx, s.Block)
 		return err
 	})
-	if err != nil || refusal != "" {
-		return refusal, err
+	switch {
+	case err != nil:
+		return "", err
+	case cleared:
+		return "", nil
+	case refusal != "":
+		return refusal, nil
 	}
 	for _, ns := range n.Namespaces {
 		l, err := kube.ResourceV1().ResourceClaims(ns).List(ctx, metav1.ListOptions{})
