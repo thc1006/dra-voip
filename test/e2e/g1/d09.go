@@ -304,9 +304,9 @@ func readyzSource(src []byte, port int) ([]byte, error) {
 }
 
 // secondDaemonSet returns a copy of dra-voip-node's DaemonSet ds that runs
-// on node only, under a name and labels of its own, with image and its
-// readiness probe on secondReadyzPort, and its state and /run/dra-voip
-// on other hostPaths if otherPath.
+// on node only, under a name and labels of its own, with image, its
+// readiness probe on secondReadyzPort and no metrics listener, and its
+// state and /run/dra-voip on other hostPaths if otherPath.
 func secondDaemonSet(ds appsv1.DaemonSet, node, image string, otherPath bool) appsv1.DaemonSet {
 	labels := map[string]string{"app.kubernetes.io/name": "dra-voip-node-second"}
 	spec := *ds.Spec.DeepCopy()
@@ -317,6 +317,10 @@ func secondDaemonSet(ds appsv1.DaemonSet, node, image string, otherPath bool) ap
 	if p := c.ReadinessProbe; p != nil && p.HTTPGet != nil {
 		p.HTTPGet.Port = intstr.FromInt32(secondReadyzPort)
 	}
+	// The first one holds the port on the node's address, and the port's
+	// hostPort would keep the copy from being scheduled.
+	c.Args = slices.DeleteFunc(c.Args, func(a string) bool { return strings.HasPrefix(a, "--metrics-address=") })
+	c.Ports = nil
 	for _, v := range spec.Template.Spec.Volumes {
 		if h := v.HostPath; otherPath && h != nil && (h.Path == "/var/lib/dra-voip" || h.Path == "/run/dra-voip") {
 			h.Path, h.Type = h.Path+"-second", new(corev1.HostPathDirectoryOrCreate)
