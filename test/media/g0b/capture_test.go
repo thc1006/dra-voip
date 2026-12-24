@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
@@ -230,7 +231,10 @@ func relayStandIn(t *testing.T, script string) g0a.Tcpdump {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	return g0a.Tcpdump{Ready: g0a.ReadyStdin, Command: func(string) *exec.Cmd { argv := relayTcpdump("tcp port 1"); return exec.Command(argv[3], argv[4:]...) }}
+	return g0a.Tcpdump{Ready: g0a.ReadyStdin, Command: func(string) *exec.Cmd {
+		argv := relayTcpdump("lo", "tcp port 1")
+		return exec.Command(argv[3], argv[4:]...)
+	}}
 }
 
 // The wrapper on a relay's VM turns the end of its stdin into SIGINT to
@@ -370,7 +374,7 @@ echo "0 packets captured" >&2; echo "0 packets dropped by kernel" >&2
 		if err == nil {
 			err = json.Unmarshal(b, &cr)
 		}
-		if err != nil || cr.Tcpdump != "4.99.5" || cr.Libpcap != "1.10.5" || cr.Filter != filter || !slices.Equal(cr.Argv, relayTcpdump(filter)) ||
+		if err != nil || cr.Tcpdump != "4.99.5" || cr.Libpcap != "1.10.5" || cr.Filter != filter || cr.Interface != "lo" || !slices.Equal(cr.Argv, relayTcpdump("lo", filter)) ||
 			cr.Start.IsZero() || cr.SignalAt.Before(cr.Start) || cr.Stop.ExitCode != 0 || cr.LastWriteAt.IsZero() || cr.LastWriteAt.After(cr.End) {
 			t.Errorf("%s: %+v, %v", record, cr, err)
 		}
@@ -378,6 +382,24 @@ echo "0 packets captured" >&2; echo "0 packets dropped by kernel" >&2
 		if err != nil || strings.Count(string(b), "keep true, kept true") != 2 || strings.Count(string(b), "keep false, kept false") != 2 {
 			t.Errorf("%s's filter check %q, %v", vm, b, err)
 		}
+	}
+	// X04 captures worker-a's every interface, with its media and gate.
+	dir = captureDir(t)
+	x04 := RunContext{Dir: dir, Item: &Item{Item: baseline.Item{CaseID: "X04"}}}
+	if cs, err := (labOps{d}).startCaptures(t.Context(), x04); err != nil {
+		t.Fatal(err)
+	} else if _, err := cs.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var cr g0a.CaptureRecord
+	_, _, _, record := relayFiles(dir, "worker-a")
+	b, err := os.ReadFile(record)
+	if err == nil {
+		err = json.Unmarshal(b, &cr)
+	}
+	filter := relayFilter(d.Topology.Relays[1:], true)
+	if err != nil || cr.Interface != "any" || cr.Filter != filter || !slices.Equal(cr.Argv, relayTcpdump("any", filter)) {
+		t.Errorf("X04: worker-a's record %+v, %v; want any and %q", cr, err, filter)
 	}
 	// A filter that keeps what it should not stops the run.
 	broken = "all"

@@ -123,7 +123,7 @@ func (o formalOps) startCaptures(ctx context.Context, rc RunContext) (captureSet
 		writeFile(o.t, exit, "0\n")
 		writeFile(o.t, relayFilterFile(rc.Dir, vm), "checked\n")
 		writeFile(o.t, record, fmt.Sprintf(`{"Start":%q,"SignalAt":%q,"End":%q,"Tcpdump":"4.99.5","Libpcap":"1.10.5","Argv":["sh","-c","tcpdump --immediate-mode"],`+
-			`"Filter":"tcp port 26450","LastWriteAt":%q}`, at(time.Second), at(40*time.Second), at(41*time.Second), at(2*time.Second)))
+			`"Filter":"tcp port 26450","Interface":"lo","LastWriteAt":%q}`, at(time.Second), at(40*time.Second), at(41*time.Second), at(2*time.Second)))
 	}
 	if o.bridge {
 		pcap, stderr, exit, record := captureFiles(rc.Dir, lab.MediaBridge)

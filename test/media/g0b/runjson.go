@@ -379,7 +379,7 @@ func relayCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c
 		if cp == nil {
 			continue
 		}
-		cp.Host, cp.Netns, cp.Interface = runjson.Name(vm), "host", "lo"
+		cp.Host, cp.Netns, cp.Interface = runjson.Name(vm), "host", cr.Interface
 		cp.Filter, cp.FilterSHA256, cp.FilterValidation = cr.Filter, runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256([]byte(cr.Filter)))), id+"-filter-validation"
 		// The pcap's times are the VM's; the last packet is dated by when
 		// it reached the lab host, which is on the run's clock and before
@@ -397,12 +397,15 @@ func relayCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c
 	return nil
 }
 
-// relayHealth is the health of cp, a relay VM's capture of the gate's NG
-// connection, by the call p: neither SIP nor RTP passes it, so listening
-// before the call makes it ready.
+// relayHealth is the health of cp, a relay VM's capture of lo, the gate's
+// NG connection, or of any, by the call p: listening before the call
+// makes it ready.
 func relayHealth(cp runjson.Capture, p g0a.Point) runjson.CaptureHealth {
 	h, _ := g0a.PointHealth(cp, p)
 	h.Ready.OK, h.Expect = cp.Start.Before(p.Start), "ng-backend"
+	if cp.Interface == "any" {
+		h.Expect = "relay-vm"
+	}
 	return h
 }
 
