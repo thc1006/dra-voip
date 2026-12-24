@@ -66,7 +66,8 @@ for t in "$@"; do
   i=$((i + 1))
   echo "=== start $t"
   mkdir "$tmp/$i"
-  (TMPDIR=$tmp/$i exec "$t") >"$tmp/$i.log" 2>&1 </dev/null &
+  # bash 5.3 passes the background subshell's ignored INT on to the test; reset it.
+  (trap - INT && TMPDIR=$tmp/$i exec "$t") >"$tmp/$i.log" 2>&1 </dev/null &
   name[$!]=$t log[$!]=$tmp/$i.log start[$!]=$SECONDS
   running=$((running + 1))
 done
