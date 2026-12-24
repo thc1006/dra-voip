@@ -210,6 +210,10 @@ Nodes, `hostNetwork` workloads and cluster administrators are trusted. Hostile
 tenants are out of scope. [docs/known-issues.md](docs/known-issues.md) lists the
 limits of the first release and what they mean for an administrator.
 
+The Prometheus metrics of the components are off by default.
+[docs/metrics.md](docs/metrics.md) says how to turn them on and lists each
+metric with the alert or rollback signal it supports.
+
 The Helm chart installs on Kubernetes 1.37 and later. On 1.37 the
 `DRADeviceTaints` feature gate must stay on, as it is by default, because the
 taints of blocks that are not free depend on it; 1.38 locks it on. The kind
