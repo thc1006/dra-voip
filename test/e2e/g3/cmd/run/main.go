@@ -62,7 +62,13 @@ var cases = []g3.Case{
 	{ID: "D12", Driver: "test/e2e/g3/d12.sh", LabDriver: "test/e2e/g3/d12lab.sh", Variants: []g3.Variant{{Name: "revoked"}}},
 	{ID: "D13", Driver: "test/e2e/g3/d13.sh", LabDriver: "test/e2e/g3/d13lab.sh", Variants: []g3.Variant{{Name: "new-machine"}},
 		Lab: &g3.Case{Variants: []g3.Variant{{Name: "node-kept", Env: []string{"D13_VARIANT=node-kept"}}}}},
-	{ID: "D14", Driver: "test/e2e/g3/d14.sh", Variants: []g3.Variant{{Name: "before-grant"}}},
+	{ID: "D14", Driver: "test/e2e/g3/d14.sh", LabDriver: "test/e2e/g3/d14lab.sh", Variants: []g3.Variant{{Name: "before-grant"}},
+		Lab: &g3.Case{HoldsRelay: true, Faults: true, Variants: []g3.Variant{
+			{Name: "disk", Env: []string{"D14_VARIANT=disk"}},
+			{Name: "memory-after-witness", Env: []string{"D14_VARIANT=memory-after-witness"}, Install: []string{"blocks=2"}},
+			{Name: "memory-after-base-read", Env: []string{"D14_VARIANT=memory-after-base-read"}, Install: []string{"blocks=2"}},
+			{Name: "memory-after-cas", Env: []string{"D14_VARIANT=memory-after-cas"}, Install: []string{"blocks=2"}},
+		}}},
 	{ID: "F01", Driver: "test/e2e/g3/f01.sh", Variants: []g3.Variant{{Name: ""}}},
 	{ID: "F02", Driver: "test/e2e/g3/f02.sh", Variants: []g3.Variant{
 		{Name: "cut", Env: []string{"F02_VARIANT=cut"}},
