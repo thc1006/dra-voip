@@ -35,6 +35,14 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
+// The ports of the chart's metrics listeners. dra-voip-node's, on each
+// worker's address, lies above the demo blocks' backend ports and below
+// the NodePort range.
+const (
+	NodeMetricsPort       = 29400
+	ControllerMetricsPort = 9400
+)
+
 // ClusterName is the kind cluster of the e2e cases, one at a time, or with
 // DRAVOIP_E2E_PREBUILD=1 the start of their clusters' names.
 var ClusterName = kindCluster()
@@ -274,9 +282,46 @@ func (c *Cluster) install(t *testing.T, seed uint64) {
 		"--set", "witness.source=none", "--set", "managedNamespaces={voip-ns1,voip-ns2}",
 		"--set", "images.node="+c.Images[0], "--set", "images.controller="+c.Images[1],
 		"--set", "relay.image="+c.Images[2], "--set", "relay.rtpengineImage="+c.Images[3], "--set", "relay.protocol=1",
-		"--set", "relay.startDeadlineSeconds=0"); err != nil {
+		"--set", "relay.startDeadlineSeconds=0",
+		"--set", fmt.Sprint("node.metricsPort=", NodeMetricsPort), "--set", fmt.Sprint("controller.metricsPort=", ControllerMetricsPort)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Metrics scrapes the metrics of each dra-voip-node and voip-controller
+// Pod through the API server's Pod proxy, by app name and node, as
+// dra-voip-node-NODE.
+func (c *Cluster) Metrics() (map[string][]byte, error) {
+	var pods struct {
+		Items []struct {
+			Metadata struct {
+				Name   string            `json:"name"`
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+			Spec struct {
+				NodeName string `json:"nodeName"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+	if err := c.Get(&pods, "pods", "-n", "dra-voip-system", "-l", "app.kubernetes.io/name in (dra-voip-node,voip-controller)"); err != nil {
+		return nil, err
+	}
+	out := map[string][]byte{}
+	var errs []error
+	for _, p := range pods.Items {
+		app := p.Metadata.Labels["app.kubernetes.io/name"]
+		port := NodeMetricsPort
+		if app == "voip-controller" {
+			port = ControllerMetricsPort
+		}
+		b, err := c.Kubectl("get", "--raw", fmt.Sprintf("/api/v1/namespaces/dra-voip-system/pods/%s:%d/proxy/metrics", p.Metadata.Name, port))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("metrics of %s: %w", p.Metadata.Name, err))
+			continue
+		}
+		out[app+"-"+p.Spec.NodeName] = b
+	}
+	return out, errors.Join(errs...)
 }
 
 // Snapshot is the objects of every case at one step, for the evidence.
