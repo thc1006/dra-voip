@@ -98,7 +98,9 @@ kubevoip() {
 # relay: the address its Service got (its node's in HostNetwork mode),
 # the Service's NG port, the media ports KubeVoIP gave it and, for
 # run.json, its container's argv and the ID its node gives the image with
-# the image's pinned reference.
+# the image's pinned reference. A KubeVoIP after 0.6.8 gives RTPengine an
+# internal and an external interface, so the offer then names the external
+# one for both UAs, as KubeVoIP's own gateway does.
 # OUT_DIR/kubevoip.json gets what they come from.
 kubevoip_flags() {
   local relay svc pod container image
@@ -119,6 +121,9 @@ kubevoip_flags() {
     -relay-ng-port "$(jq '.spec.ports[] | select(.name == "control") | .port' <<<"$svc")"
     -relay-media "$(jq -r '"\(.media.start)-\(.media.end)"' <<<"$relay")" -relay-image "$image=$(jq -r .image <<<"$container")"
     -relay-argv "$(jq -c '.command + (.args // [])' <<<"$container")")
+  if [[ $kv_version != 0.6.8 && $(printf '%s\n' "$kv_version" 0.6.8 | sort -V | head -n 1) == 0.6.8 ]]; then
+    flags+=(-offer-flag direction=external -offer-flag direction=external)
+  fi
   jq -n --argjson relay "$relay" --argjson svc "$svc" --argjson pod "$pod" --arg image "$image" --arg pool "$(pool)" '{
     relay: $relay, pool: $pool, imageID: $image,
     service: {name: $svc.metadata.name, type: $svc.spec.type, externalTrafficPolicy: $svc.spec.externalTrafficPolicy,
