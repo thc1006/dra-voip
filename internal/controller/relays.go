@@ -335,7 +335,8 @@ func (r *Relays) sync(ctx context.Context, ns string) error {
 
 // admit writes each new relay of the input into the ledger l, the point
 // from which its Pod is created, and creates the Pod before it writes the
-// next. It returns the ledger as last written.
+// next. A relay whose Create was refused is admitted again. It returns the
+// ledger as last written.
 func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate bool) (*corev1.ConfigMap, error) {
 	cms := r.client.CoreV1().ConfigMaps(l.Namespace)
 	relays, err := r.input(ctx, l.Namespace)
@@ -351,7 +352,7 @@ func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate boo
 	}
 	var failed []error
 	for _, name := range slices.Sorted(maps.Keys(relays)) {
-		if _, ok := l.Data[name]; ok {
+		if v, ok := l.Data[name]; ok && v != createRefused {
 			continue
 		}
 		// After an upgrade that changes these rules, the ledger refuses a
@@ -477,7 +478,7 @@ func (r *Relays) create(ctx context.Context, key string) error {
 func (r *Relays) recordUIDs(ctx context.Context, l *corev1.ConfigMap) error {
 	for _, name := range slices.Sorted(maps.Keys(l.Data)) {
 		v := l.Data[name]
-		if v != "" && name != markerKey && name != tokenKey && !isUUID(v) && r.once("NotUUID "+l.Namespace+"/"+name) {
+		if v != "" && v != createRefused && name != markerKey && name != tokenKey && !isUUID(v) && r.once("NotUUID "+l.Namespace+"/"+name) {
 			r.log.Warn("relay's ledger value is not a UUID; it is not created again", "namespace", l.Namespace, "relay", name, "value", v)
 		}
 		if v != "" || r.admitted[l.Namespace+"/"+name] != nil {
@@ -536,7 +537,7 @@ func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
 		}
 		name := podName(o)
 		uid, ok := l.Data[name]
-		if !ok || r.admitted[ns+"/"+name] != nil {
+		if !ok || uid == createRefused || r.admitted[ns+"/"+name] != nil {
 			continue
 		}
 		var pod *corev1.Pod

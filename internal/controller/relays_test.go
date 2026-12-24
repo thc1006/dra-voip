@@ -630,6 +630,45 @@ func TestUnknownCreateNotSentAgain(t *testing.T) {
 	}
 }
 
+// A relay whose Create was refused is admitted and created again. One
+// that no Relay asks for keeps its value, which is no UUID to warn of.
+func TestRefusedRelayCreatedAgain(t *testing.T) {
+	l := ledger(map[string]string{markerKey: "ledger-1", "relay-1": createRefused, "relay-2": createRefused})
+	objs := relaysOf(map[string]string{"relay-1": ""})
+	c := cluster(l, claimTemplate("voip-ns1", "ledger-1"))
+	var ev events
+	var logs bytes.Buffer
+	r := NewRelays(c, objs, images, ev.warn, slog.New(slog.NewTextHandler(&logs, nil)))
+	for range 2 {
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// relay-1 is admitted again at 101 and created at 102.
+	if got, want := pods(t, c), map[string]string{"relay-1": "uid-102 ledger-1/101"}; !maps.Equal(got, want) {
+		t.Errorf("Pods %q, want %q", got, want)
+	}
+	want := map[string]string{markerKey: "ledger-1", "relay-1": "uid-102", "relay-2": createRefused}
+	if got := ledgerData(t, c); !maps.Equal(got, want) || len(ev) > 0 || strings.Contains(logs.String(), "relay=relay-2") {
+		t.Errorf("ledger %q, events %q, log:\n%s\nwant %q, no event and no line on relay-2", got, ev, &logs, want)
+	}
+}
+
+// A Relay whose refused name is not admitted again yet is not stopped.
+func TestRefusedRelayNotStopped(t *testing.T) {
+	objs := relaysOf(map[string]string{"relay-1": ""})
+	c := cluster(ledger(map[string]string{markerKey: "ledger-1", "relay-1": createRefused}), claimTemplate("voip-ns1", "ledger-1"))
+	c.PrependReactor("update", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewServiceUnavailable("down")
+	})
+	if err := NewRelays(c, objs, images, new(events).warn, quiet).sync(t.Context(), "voip-ns1"); err == nil {
+		t.Error("sync with the ledger write refused: no error")
+	}
+	if st := objs.items[0].Status; meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped) != nil {
+		t.Errorf("relay-1's status %s, want no Stopped", summary(st))
+	}
+}
+
 func TestUIDsRecordedWhenOnePodFails(t *testing.T) {
 	objs := relaysOf(map[string]string{"relay-1": "", "relay-2": ""})
 	c := cluster(ledger(nil))
