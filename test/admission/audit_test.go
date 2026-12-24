@@ -40,7 +40,7 @@ rules:
   - level: Metadata
 `
 
-// auditEnd is the path of the request that audited waits for.
+// auditEnd starts the path of each request that audited waits for.
 const auditEnd = "/audit-end"
 
 // request is one request of an audit log, as "group/resource verb" with
@@ -67,9 +67,10 @@ func startAuditedEnv(t *testing.T) (*env, string) {
 // it, so that the requests user sent before are in the log too.
 func audited(t *testing.T, e *env, path, user string) []request {
 	t.Helper()
-	e.As(user, nil, nil).Do(t, http.MethodGet, auditEnd, nil)
+	mark := fmt.Sprintf("%s/%d", auditEnd, time.Now().UnixNano())
+	e.As(user, nil, nil).Do(t, http.MethodGet, mark, nil)
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		reqs, end, err := readAudit(path, user)
+		reqs, end, err := readAudit(path, user, mark)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -77,15 +78,15 @@ func audited(t *testing.T, e *env, path, user string) []request {
 			return reqs
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("audit log %s has no request of %s for %s after 10 s", path, auditEnd, user)
+			t.Fatalf("audit log %s has no request of %s for %s after 10 s", path, mark, user)
 		}
 	}
 }
 
 // readAudit returns the resource requests of user in the audit log at
-// path, and whether the log has user's request of auditEnd. A last line
+// path, and whether the log has user's request of mark. A last line
 // without its newline is still being written; it is left for the next read.
-func readAudit(path, user string) ([]request, bool, error) {
+func readAudit(path, user, mark string) ([]request, bool, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, false, err
@@ -106,7 +107,7 @@ func readAudit(path, user string) ([]request, bool, error) {
 		if cmp.Or(ev.ImpersonatedUser.Username, ev.User.Username) != user {
 			continue
 		}
-		end = end || ev.RequestURI == auditEnd
+		end = end || ev.RequestURI == mark
 		if r := ev.ObjectRef; r != nil {
 			res := cmp.Or(r.APIGroup, "core") + "/" + r.Resource
 			if r.Subresource != "" {
@@ -140,7 +141,7 @@ func TestReadAudit(t *testing.T) {
 		if err := os.WriteFile(path, []byte(c.log), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		got, end, err := readAudit(path, "oncall")
+		got, end, err := readAudit(path, "oncall", auditEnd)
 		if !slices.Equal(got, c.want) || end != c.end || !errors.Is(err, c.err) {
 			t.Errorf("%s: %v, end %t, %v; want %v, end %t, %v", c.name, got, end, err, c.want, c.end, c.err)
 		}
