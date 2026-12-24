@@ -43,8 +43,8 @@ var (
 )
 
 // TestNATInNetns sends a datagram and its echo through the ruleset of
-// each mode, as root of a new user namespace. It runs only with CI=true
-// and never loads a kernel module.
+// each mode, as root of a new user namespace. It runs only with CI=true,
+// never loads a kernel module and fails when one is missing.
 func TestNATInNetns(t *testing.T) {
 	if m := os.Getenv(childEnv); m != "" {
 		mode, drop := strings.CutSuffix(m, "+drop")
@@ -59,7 +59,7 @@ func TestNATInNetns(t *testing.T) {
 		t.Fatal(err)
 	}
 	if why != "" {
-		t.Skip(why)
+		t.Fatal(why)
 	}
 	for _, m := range []string{"preserve", "rewrite", "rewrite+drop"} {
 		cmd := exec.CommandContext(t.Context(), "unshare", "--user", "--map-root-user", "--net", "--",

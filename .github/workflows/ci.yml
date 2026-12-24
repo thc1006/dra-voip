@@ -503,6 +503,17 @@ jobs:
         run: |
           unshare --user --pid --fork --mount-proc --kill-child true
           unshare --user --map-root-user --net true
+      # TestNATInNetns needs these modules, loads none and fails with CI=true
+      # when one is missing. A self-hosted runner must have them loaded.
+      - name: Load the modules the NAT test needs
+        if: runner.environment == 'github-hosted'
+        run: |
+          mods=(nf_tables nf_conntrack nf_nat nft_chain_nat nft_nat veth)
+          if ! sudo modprobe -a "${mods[@]}"; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
+            sudo modprobe -a "${mods[@]}"
+          fi
       # The runner's kernel changes, so every run records the node's startup
       # probes as the tests run them: SO_PEERPIDFD, without which the node
       # does not register, and whether a pidfd gives its process's network
