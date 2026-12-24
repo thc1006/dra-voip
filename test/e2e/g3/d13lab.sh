@@ -98,6 +98,8 @@ finish() {
   [[ $BASHPID == "$$" ]] || return 0
   # Each step runs, also after one that failed.
   set +o errexit
+  # A signal during the cleanup must not stop it halfway.
+  trap '' INT TERM HUP
   f02_unwatch
   for p in "${follows[@]}"; do kill $(pgrep -P "$p") "$p" 2>/dev/null || true; done
   if [[ -n $cut ]]; then

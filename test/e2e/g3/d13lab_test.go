@@ -341,6 +341,17 @@ func TestD13LabSubshellFinish(t *testing.T) {
 	}
 }
 
+// TERMs from the driver's subshells once cut is set, one of them as
+// finish stops the watches, do not keep finish from stopping g0run
+// faults.
+func TestD13LabTermInFinish(t *testing.T) {
+	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_G0RUN_WAITS=1", atCommand(t, `-n ${cut:-} && $BASHPID != "$$"`, "kill -TERM $$"))
+	want := []string{"g0run got a signal", "g0run exits"}
+	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
+		t.Errorf("d13lab.sh with TERMs from its subshells: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", err, n, calls, want)
+	}
+}
+
 // A watch-whole that touch cannot write does not keep finish from
 // stopping g0run faults.
 func TestD13LabTouchFails(t *testing.T) {
