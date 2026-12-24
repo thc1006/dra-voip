@@ -34,13 +34,13 @@ import (
 // kubectlVerbs maps a kubectl command to the verb it asks for; a get
 // without a name is a list.
 var kubectlVerbs = map[string]string{"get": "get", "create": "create", "delete": "delete",
-	"replace": "update", "patch": "patch", "edit": "patch"}
+	"replace": "update", "patch": "patch", "edit": "patch", "label": "patch", "annotate": "patch"}
 
 // manifestKind finds the kind of the object that jq or a heredoc writes.
 var manifestKind = regexp.MustCompile(`kind: "?(\w+)`)
 
-// inlineKubectl finds a kubectl command in a code span of the text.
-var inlineKubectl = regexp.MustCompile("`(kubectl [^`]*)`")
+// inlineKubectl finds a kubectl command in a code span of a paragraph.
+var inlineKubectl = regexp.MustCompile("`(kubectl\\s[^`]*)`")
 
 // docPerms returns the verbs that the kubectl commands in the code blocks
 // and code spans of doc ask for on the kinds in resources, by the section
@@ -53,38 +53,59 @@ func docPerms(doc string, resources map[string]string) map[string]map[string]boo
 		var first string
 		for cmd := range strings.FieldsFuncSeq(strings.ReplaceAll(pipeline, "$(", "|"), func(r rune) bool { return r == '|' }) {
 			f := shellFields(cmd)
-			if len(f) < 3 || f[0] != "kubectl" || kubectlVerbs[f[1]] == "" {
+			if len(f) < 3 || f[0] != "kubectl" {
 				continue
 			}
 			var args []string
+			watch := false
 			for i := 2; i < len(f); i++ {
 				switch {
 				case slices.Contains([]string{"-o", "-n", "-l", "-f", "--field-selector", "--raw"}, f[i]):
 					i++
+				case slices.Contains([]string{"-w", "--watch", "--watch-only"}, f[i]):
+					watch = true
 				case !strings.HasPrefix(f[i], "-"):
 					args = append(args, f[i])
 				}
 			}
-			kind, verb := first, kubectlVerbs[f[1]]
+			// Another command, such as describe, keeps its name, which is no
+			// verb of the role, so the doc check fails on it.
+			kind, verb := first, cmp.Or(kubectlVerbs[f[1]], f[1])
 			if len(args) > 0 {
-				kind = args[0]
+				kind, _, _ = strings.Cut(args[0], "/")
 			}
 			if m := manifestKind.FindStringSubmatch(pipeline); m != nil && slices.Contains(f, "-") {
 				kind = m[1]
 			}
 			first = cmp.Or(first, kind)
-			if verb == "get" && len(args) < 2 {
+			named := len(args) > 1 || len(args) == 1 && strings.Contains(args[0], "/")
+			if verb == "get" && !named {
 				verb = "list"
 			}
+			verbs := []string{verb}
+			if watch {
+				verbs = append(verbs, "watch")
+			}
 			if res := resources[strings.ToLower(kind)]; res != "" {
-				p := "dra.voip/" + res + " " + verb
-				if out[p] == nil {
-					out[p] = map[string]bool{}
+				for _, v := range verbs {
+					p := "dra.voip/" + res + " " + v
+					if out[p] == nil {
+						out[p] = map[string]bool{}
+					}
+					out[p][section] = true
 				}
-				out[p][section] = true
 			}
 		}
 		pipeline = ""
+	}
+	// A code span may go on over the paragraph's next lines.
+	var paragraph string
+	spans := func() {
+		for _, m := range inlineKubectl.FindAllStringSubmatch(paragraph, -1) {
+			pipeline = m[1]
+			add()
+		}
+		paragraph = ""
 	}
 	indent, block, heredoc := -1, false, false
 	for line := range strings.Lines(doc) {
@@ -93,17 +114,19 @@ func docPerms(doc string, resources map[string]string) map[string]map[string]boo
 		case heredoc:
 			heredoc = trimmed != "EOF"
 		case strings.HasPrefix(line, "## "):
+			spans()
 			section = strings.ReplaceAll(strings.ToLower(trimmed[3:]), " ", "-")
 			continue
 		case strings.HasPrefix(trimmed, "```"):
+			spans()
 			add()
 			indent, block = -1, !block
 			continue
+		case !block && trimmed == "":
+			spans()
+			continue
 		case !block:
-			for _, m := range inlineKubectl.FindAllStringSubmatch(line, -1) {
-				pipeline = m[1]
-				add()
-			}
+			paragraph += line
 			continue
 		case indent < 0 || len(line)-len(strings.TrimLeft(line, " ")) <= indent:
 			add()
@@ -112,6 +135,7 @@ func docPerms(doc string, resources map[string]string) map[string]map[string]boo
 		heredoc = heredoc || strings.Contains(line, "<<EOF")
 		pipeline += line
 	}
+	spans()
 	return out
 }
 
@@ -149,7 +173,8 @@ func shellFields(s string) []string {
 
 // TestDocPerms covers each form of command that docPerms reads.
 func TestDocPerms(t *testing.T) {
-	resources := map[string]string{"relay": "relays", "relays": "relays", "controlterm": "controlterms", "relaydrain": "relaydrains"}
+	resources := map[string]string{"relay": "relays", "relays": "relays", "controlterm": "controlterms", "controlterms": "controlterms",
+		"relaydrain": "relaydrains", "relaydrains": "relaydrains"}
 	for _, tc := range []struct{ name, doc, want string }{
 		{"get by name", "## A b\n```\nkubectl get controlterm kamailio-0 -o jsonpath='{.spec.term} {.x}'\n```\n", "dra.voip/controlterms get a-b"},
 		{"list", "## A\n```\nkubectl get relays -n <ns> -o json |\n  jq -r '.items[] | .metadata.name'\n```\n", "dra.voip/relays list a"},
@@ -160,6 +185,18 @@ func TestDocPerms(t *testing.T) {
 		{"jq manifest", "## A\n```\nkubectl get configmap c -o json |\n  jq '{kind: \"Relay\"}' |\n  kubectl create -f -\n```\n", "dra.voip/relays create a"},
 		{"patch and edit", "## A\n```\nkubectl patch relay r --type merge -p '{}'\nkubectl edit relaydrain d\nkubectl get pods -A\n```\n",
 			"dra.voip/relaydrains patch a,dra.voip/relays patch a"},
+		{"command substitution", "## A\n```\necho $(kubectl get relaydrain r -o name)\n```\n", "dra.voip/relaydrains get a"},
+		{"quoted jsonpath", "## A\n```\nkubectl get relaydrains -o jsonpath='{.items[*]} {.x}'\nkubectl get controlterms -o jsonpath=\"{.items[*]} {.x}\"\n```\n",
+			"dra.voip/controlterms list a,dra.voip/relaydrains list a"},
+		{"wrapped code span", "## A\nRun `kubectl\ndelete relaydrain <request>` first.\n## B\n", "dra.voip/relaydrains delete a"},
+		{"code block ends a paragraph", "## A\nNot `kubectl\n```\nkubectl get relays\n```\ndelete relaydrain r`.\n", "dra.voip/relays list a"},
+		{"label and annotate", "## A\n```\nkubectl label controlterm c x=y\nkubectl annotate relays r x=y\n```\n",
+			"dra.voip/controlterms patch a,dra.voip/relays patch a"},
+		{"watch", "## A\n```\nkubectl get relays -w\nkubectl get relaydrain/r --watch-only\nkubectl get controlterms --watch\n```\n",
+			"dra.voip/controlterms list a,dra.voip/controlterms watch a,dra.voip/relaydrains get a,dra.voip/relaydrains watch a," +
+				"dra.voip/relays list a,dra.voip/relays watch a"},
+		{"other commands", "## A\n```\nkubectl describe relay r\nkubectl wait --for=condition=Done relaydrain/r\nkubectl logs deploy/x\n```\n",
+			"dra.voip/relaydrains wait a,dra.voip/relays describe a"},
 	} {
 		var got []string
 		for p, sections := range docPerms(tc.doc, resources) {
