@@ -222,6 +222,7 @@ func (a *fakeAPI) Watch(ctx context.Context, name, rv string) (<-chan *v1alpha1.
 type testNode struct {
 	*Node
 	log   bytes.Buffer
+	epoch time.Time // the record's boottime counts from here
 	api   fakeAPI
 	res   fakeRelayEpochs
 	bqs   fakeBlockQuarantines
@@ -237,7 +238,7 @@ func newTestNode(t *testing.T) *testNode {
 	t.Helper()
 	db := testDB(t)
 	addBlock(t, db)
-	tn := &testNode{}
+	tn := &testNode{epoch: time.Now()}
 	testProcs(t)
 	root := t.TempDir()
 	n := &Node{NodeName: "worker-a", Record: testRecord, BootID: testUID, Boottime: func() int64 { return 42 }, Monotonic: func() int64 { return 42 },
@@ -248,7 +249,7 @@ func newTestNode(t *testing.T) *testNode {
 			t.Fatal(err)
 		}
 	}
-	n.Events = events.New(&tn.log, testUID, 0, func() (int64, int64) { return 0, 0 })
+	n.Events = events.New(&tn.log, testUID, 0, func() (int64, int64) { return int64(time.Since(tn.epoch)), 0 })
 	tn.kube = publishtest.EventsClient()
 	n.kubeEvents = publish.NewNodeEvents(tn.kube.CoreV1(), n.NodeName)
 	n.Dump = func(_ context.Context, p sockdiag.Proto) (sockdiag.Dump, error) {
