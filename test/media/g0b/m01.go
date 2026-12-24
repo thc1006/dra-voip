@@ -129,16 +129,17 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 	if su.duration > 0 {
 		c.Duration = su.duration
 	}
-	// run.json records the item's seed, which the analysis plays back.
-	var seed uint64
+	// run.json records the item's seed and oracle, whose tone the
+	// analysis plays back.
+	seed, tone := uint64(0), g0a.DefaultTone
 	if rc.Item != nil {
-		seed = rc.Item.Seed
+		seed, tone = rc.Item.Seed, g0a.OracleTone(rc.Item.Oracle)
 	}
-	if err := g0a.Prepare(rc.Dir, rc.RunID, d.Topology, c, seed, "podman"); err != nil {
+	if err := g0a.PrepareTone(rc.Dir, rc.RunID, d.Topology, c, seed, tone, "podman"); err != nil {
 		return s, err
 	}
 	for _, b := range rc.Item.calls(c)[1:] {
-		if err := g0a.LayOutUAs(rc.Dir, d.Topology, b, seed, g0a.DefaultTone, "podman"); err != nil {
+		if err := g0a.LayOutUAs(rc.Dir, d.Topology, b, seed, tone, "podman"); err != nil {
 			return s, err
 		}
 	}
@@ -146,7 +147,7 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 	// the same.
 	if f := rc.Item.fork(); f != nil {
 		fc := g0a.Call{Caller: c.Caller, Callee: f.To, Duration: c.Duration}
-		if err := g0a.LayOutUAs(rc.Dir, d.Topology, fc, seed, g0a.DefaultTone, "podman"); err != nil {
+		if err := g0a.LayOutUAs(rc.Dir, d.Topology, fc, seed, tone, "podman"); err != nil {
 			return s, err
 		}
 	}
@@ -156,7 +157,7 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 		}
 	}
 	if su.mix != nil {
-		if err := g0a.WriteMix(rc.Dir, d.Topology, c, *su.mix, seed); err != nil {
+		if err := g0a.WriteMix(rc.Dir, d.Topology, c, *su.mix, seed, tone); err != nil {
 			return s, err
 		}
 	}

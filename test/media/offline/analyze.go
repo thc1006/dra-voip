@@ -98,7 +98,7 @@ func Analyze(in Input) (Result, error) {
 	// T2's jitter buffer delay is that of its callee's last packet.
 	var t2 *runjson.JBDelay
 	if in.Item.CaseID == "T2" && len(cs) > 0 && r.Seed != nil {
-		jb := g0a.MeasureJBDelay(in.Dir, g0a.Call{Caller: cs[0].From, Callee: cs[0].To, Duration: call.Duration}, r.Injections, r.Seed.Value)
+		jb := g0a.MeasureJBDelay(in.Dir, g0a.Call{Caller: cs[0].From, Callee: cs[0].To, Duration: call.Duration}, r.Injections, r.Seed.Value, g0a.OracleTone(in.Oracle))
 		t2 = &jb
 	}
 	for _, rd := range r.Directions {
@@ -125,7 +125,7 @@ func Analyze(in Input) (Result, error) {
 			var errs [2]error
 			h.play, errs[0] = g0a.PlaySpec(in.Topology, d.From, c, r.Seed.Value, tn)
 			if in.Item.CaseID == "selftest" && in.Item.Variant == "4a" && d.From == c.Callee {
-				h.play, errs[0] = g0a.MixedSpec(in.Topology, c, g0a.SelfTest4aMix(in.Topology), r.Seed.Value)
+				h.play, errs[0] = g0a.MixedSpec(in.Topology, c, g0a.SelfTest4aMix(in.Topology), r.Seed.Value, tn)
 			}
 			h.own, errs[1] = g0a.PlaySpec(in.Topology, d.To, c, r.Seed.Value, tn)
 			// A run with an injection has no PASS over the whole call.

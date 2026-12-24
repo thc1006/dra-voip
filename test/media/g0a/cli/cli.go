@@ -359,7 +359,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		s.Problems = append(s.Problems, g0a.EvidenceProblems(r)...)
 	}
 	if recErr == nil && o.kind == "variant" && o.item.CaseID == "T2" {
-		r.JBDelay = new(measureJBDelay(dir, c, s.Call.Injections, o.seed))
+		r.JBDelay = new(measureJBDelay(dir, c, s.Call.Injections, o.seed, g0a.DefaultTone))
 	}
 	var checks []g0a.Check
 	report := "smoke.txt"
