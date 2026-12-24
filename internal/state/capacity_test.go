@@ -31,8 +31,12 @@ func TestRecordBytes(t *testing.T) {
 	}
 	before := measure()
 	if err := Update(db, func(tx *LocalTx) error {
+		g, err := tx.Gen(testRecord)
+		if err != nil {
+			return err
+		}
 		for s := range uint64(4 * WIDChunk) {
-			if err := tx.AppendWriteID(testRecord, writeID(s+2)); err != nil {
+			if err := tx.AppendWriteID(testRecord, writeID(g.NextSeq+s)); err != nil {
 				return err
 			}
 		}

@@ -224,7 +224,8 @@ func TestReaderErrorAfterClose(t *testing.T) {
 }
 
 // The nine lines values.golden holds for the test block's def rebuild the
-// canonical bytes of the block, which parse back to the same block.
+// canonical bytes of the block, which parse back to the same block. The
+// test block is the only Prepared one.
 func TestBlockDefRoundTrip(t *testing.T) {
 	want, err := endpoint.ParseBlock(endpoint.RawBlock{
 		Realm: "lab", LocalIP: "10.77.0.11", AdvertisedIP: "192.0.2.11", MediaFirst: 40000, MediaLast: 40099,
@@ -241,7 +242,7 @@ func TestBlockDefRoundTrip(t *testing.T) {
 	}
 	var lines []string
 	for l := range strings.Lines(string(golden)) {
-		if strings.HasPrefix(l, "block\t") {
+		if strings.HasPrefix(l, "block\t") && strings.Contains(l, `"state":"Prepared"`) {
 			lines = append(lines, l)
 		}
 	}

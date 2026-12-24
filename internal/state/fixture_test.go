@@ -103,6 +103,50 @@ func TestHeadFixture(t *testing.T) {
 	}
 }
 
+// TestHeadFixtureCovers checks that testdata/state/HEAD, which each release
+// keeps, holds a block in every state, an intent of every kind and more
+// than one chunk of writeIDs.
+func TestHeadFixtureCovers(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(goldenFile), fixtureFiles[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var states, kinds []string
+	chunks := 0
+	for l := range strings.Lines(string(b)) {
+		var v struct {
+			Kind    Kind
+			Decoded struct{ State, Kind string }
+		}
+		if err := json.Unmarshal([]byte(l), &v); err != nil {
+			t.Fatal(err)
+		}
+		switch v.Kind {
+		case KindBlock:
+			states = append(states, v.Decoded.State)
+		case KindIntent:
+			kinds = append(kinds, v.Decoded.Kind)
+		case KindWID:
+			chunks++
+		}
+	}
+	for _, c := range []struct {
+		what      string
+		got, want []string
+	}{
+		{"block states", states, BlockStates},
+		{"intent kinds", kinds, []string{IntentInit, IntentGrant, IntentAuthorize, IntentRelax}},
+	} {
+		slices.Sort(c.got)
+		if want := slices.Sorted(slices.Values(c.want)); !slices.Equal(c.got, want) {
+			t.Errorf("%s: got %q, want %q", c.what, c.got, want)
+		}
+	}
+	if chunks < 2 {
+		t.Errorf("%d chunks of writeIDs, want 2 or more", chunks)
+	}
+}
+
 // migratedDir holds <fixture>.export.jsonl, the export after Migrate.
 const migratedDir = "testdata/state/migrated"
 
