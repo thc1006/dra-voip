@@ -38,9 +38,11 @@ var kubectlVerbs = map[string][]string{"get": {"get"}, "create": {"create"}, "de
 	"replace": {"update"}, "patch": {"get", "patch"}, "edit": {"get", "patch"},
 	"label": {"get", "patch"}, "annotate": {"get", "patch"}}
 
-// valueFlags are the kubectl flags whose value is the next word.
-var valueFlags = []string{"-o", "-n", "-l", "-f", "-p", "--field-selector", "--raw",
+// valueFlags are the kubectl flags whose value is the next word, and
+// boolFlags the ones without a value that ask for no other verb.
+var valueFlags = []string{"-o", "-n", "-l", "-f", "-p", "-c", "--field-selector", "--raw",
 	"--namespace", "--for", "--selector", "--type"}
+var boolFlags = []string{"-A", "--force", "--ignore-daemonsets"}
 
 // manifestKind finds the kind of the object that jq or a heredoc writes.
 var manifestKind = regexp.MustCompile(`kind: "?(\w+)`)
@@ -70,7 +72,7 @@ func docPerms(doc string, resources map[string]string) map[string]map[string]boo
 				continue
 			}
 			var args []string
-			watch, all := false, false
+			watch, all, unknown := false, false, false
 			for i := 2; i < len(f); i++ {
 				switch {
 				case slices.Contains(valueFlags, f[i]):
@@ -81,11 +83,13 @@ func docPerms(doc string, resources map[string]string) map[string]map[string]boo
 					all = true
 				case !strings.HasPrefix(f[i], "-"):
 					args = append(args, f[i])
+				case !strings.Contains(f[i], "=") && !slices.Contains(boolFlags, f[i]):
+					unknown = true
 				}
 			}
-			// A flag before the verb, a kind with its group or a list of
-			// kinds is not read here.
-			if strings.HasPrefix(f[1], "-") || len(args) > 0 && (strings.Contains(args[0], ".dra.voip") || strings.Contains(args[0], ",")) {
+			// A flag before the verb, a flag in neither list, a kind with its
+			// group or a list of kinds is not read here.
+			if unknown || strings.HasPrefix(f[1], "-") || len(args) > 0 && (strings.Contains(args[0], ".dra.voip") || strings.Contains(args[0], ",")) {
 				record("unread: " + strings.Join(f, " "))
 				continue
 			}
@@ -223,6 +227,7 @@ func TestDocPerms(t *testing.T) {
 		{"-p", "## A\n```\nkubectl patch -p '{}' relay r\n```\n", "dra.voip/relays get a,dra.voip/relays patch a"},
 		{"kind with its group", "## A\n```\nkubectl get relays.dra.voip\n```\n", "unread: kubectl get relays.dra.voip a"},
 		{"list of kinds", "## A\n```\nkubectl get relays,relaydrains\n```\n", "unread: kubectl get relays,relaydrains a"},
+		{"flag in neither list", "## A\n```\nkubectl get --output name relays\n```\n", "unread: kubectl get --output name relays a"},
 		{"flag before the verb", "## A\n```\nkubectl -n ns get relays\n```\n", "unread: kubectl -n ns get relays a"},
 		{"delete --all", "## A\n```\nkubectl delete relaydrains --all\n```\n", "dra.voip/relaydrains delete a,dra.voip/relaydrains list a"},
 		{"watch", "## A\n```\nkubectl get relays -w\nkubectl get relaydrain/r --watch-only\nkubectl get controlterms --watch\n```\n",
