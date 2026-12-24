@@ -75,6 +75,12 @@ func (n *Node) unprepare(ctx context.Context, uid string) error {
 	if err := n.revoke(ctx, uid); err != nil {
 		return err
 	}
+	return n.dropGrant(ctx, uid, state.SourceUnprepare)
+}
+
+// dropGrant removes the files of uid, which source revoked, and clears
+// its hold, under uid's per-UID lock.
+func (n *Node) dropGrant(ctx context.Context, uid, source string) error {
 	if err := fault.Point(fault.UnprepareAfterRevoke); err != nil {
 		return err
 	}
@@ -102,12 +108,11 @@ func (n *Node) unprepare(ctx context.Context, uid string) error {
 	if block == "" {
 		return nil
 	}
-	return n.release(ctx, uid, block)
+	return n.release(ctx, uid, block, source)
 }
 
-// revoke records that uid was unprepared and abandons its open grant and
-// AuthorizeStart intents in the same transaction. A UID state.db cannot
-// key is only logged.
+// revoke records that uid was unprepared. A UID state.db cannot key is
+// only logged.
 func (n *Node) revoke(ctx context.Context, uid string) error {
 	if _, err := state.UIDKey(uid); err != nil {
 		slog.Warn("Unprepare of a claim UID that cannot be recorded", "uid", uid, "err", err)
@@ -116,30 +121,34 @@ func (n *Node) revoke(ctx context.Context, uid string) error {
 	if err := fault.Point(fault.UnprepareRevokeWrite); err != nil {
 		return err
 	}
-	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		g, _, err := tx.tx.Claim(state.Granted, uid)
-		if err != nil {
-			return err
-		}
-		e := state.ClaimEntry{Record: g.Record, Block: g.Block, Time: n.Ledger.Now().UnixNano(), Source: state.SourceUnprepare}
-		if _, err := tx.tx.AddClaim(state.Revoked, uid, e); err != nil {
-			return err
-		}
-		open, err := tx.Intents()
-		if err != nil {
-			return err
-		}
-		for _, in := range open {
-			if (in.Kind == reconcile.Grant || in.Kind == reconcile.AuthorizeStart) && in.Body.ClaimUID == uid && !in.Abandoned {
-				if err := tx.Abandon(in.TxnID); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	})
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error { return n.revokeIn(tx, uid, state.SourceUnprepare) })
 	if err != nil {
 		return fmt.Errorf("%w: revocation of %s: %w", reconcile.ErrRetry, uid, err)
+	}
+	return nil
+}
+
+// revokeIn records in tx that source revoked uid, and abandons uid's open
+// grant and AuthorizeStart intents.
+func (n *Node) revokeIn(tx *ledgerTx, uid, source string) error {
+	g, _, err := tx.tx.Claim(state.Granted, uid)
+	if err != nil {
+		return err
+	}
+	e := state.ClaimEntry{Record: g.Record, Block: g.Block, Time: n.Ledger.Now().UnixNano(), Source: source}
+	if _, err := tx.tx.AddClaim(state.Revoked, uid, e); err != nil {
+		return err
+	}
+	open, err := tx.Intents()
+	if err != nil {
+		return err
+	}
+	for _, in := range open {
+		if (in.Kind == reconcile.Grant || in.Kind == reconcile.AuthorizeStart) && in.Body.ClaimUID == uid && !in.Abandoned {
+			if err := tx.Abandon(in.TxnID); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -171,8 +180,8 @@ func (n *Node) relayAlive(uid string) (block string, alive bool, err error) {
 
 // release clears uid's hold on block and removes its stored files once
 // nothing uses them. A Prepared block that was never authorized goes to
-// Cleaning; any other state moves on when its relay ends.
-func (n *Node) release(ctx context.Context, uid, block string) error {
+// Cleaning, for reason; any other state moves on when its relay ends.
+func (n *Node) release(ctx context.Context, uid, block, reason string) error {
 	err := n.commitBlockState(ctx, block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
 		if b.ClaimUID != uid {
 			return b.State, nil
@@ -190,7 +199,7 @@ func (n *Node) release(ctx context.Context, uid, block string) error {
 		if b.State != "Prepared" || b.Epoch != (ids.EpochID{}) {
 			return b.State, nil
 		}
-		return "Cleaning", n.Reconcile.Tighten(tx, reconcile.Change{Block: block, ToState: "Cleaning", ClaimUID: uid, Reason: "Unprepare"})
+		return "Cleaning", n.Reconcile.Tighten(tx, reconcile.Change{Block: block, ToState: "Cleaning", ClaimUID: uid, Reason: reason})
 	})
 	if err != nil {
 		return fmt.Errorf("%w: release of %s: %w", reconcile.ErrRetry, uid, err)
