@@ -88,6 +88,8 @@ func (k *caseRun) d05(variant string) []Observation {
 			return ok
 		})
 		k.saveWaitError("wait-spec", specErr)
+		// Unprepare removes the spec before it clears the holder.
+		kind.WaitFor(60*time.Second, func() bool { return k.seen(node, "unprepare-result", u.UID, false) })
 		u.Steps = []Held{k.measure(node, record, "after", uids)}
 	} else {
 		u.Alive, u.Ended, u.Steps, u.Unseen = k.unprepareAlive(node, record, rl[0], uids)
