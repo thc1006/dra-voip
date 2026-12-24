@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package helmtest finds the pinned Helm releases for the chart's tests.
+// Package helmtest finds the pinned Helm releases for the chart's tests,
+// and lists what the administrator's roles are for.
 package helmtest
 
 import (
