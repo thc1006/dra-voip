@@ -32,6 +32,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -66,7 +67,7 @@ func TestLateInvite2xxAfterDelete(t *testing.T) {
 			IP: u.IP, KeepID: true, Mounts: []containers.Mount{{Host: bin, Container: "/lateua", ReadOnly: true}},
 			Args: append([]string{"/lateua/lateua", "-addr", netip.AddrPortFrom(u.IP, topo.SIPPort).String()}, args...)}
 	}
-	_, err = runWith(t.Context(), d, topology.G0a(), dir, NewRunID(), c, func(ctx context.Context, r *runner) error {
+	_, err = runWith(t.Context(), d, topology.G0a(), dir, lab.NewRunID(), c, func(ctx context.Context, r *runner) error {
 		callee := ua(r, c.Callee, "-role", "callee")
 		caller := ua(r, c.Caller, "-role", "caller", "-proxy", netip.AddrPortFrom(topo.Kamailio.IP, topo.SIPPort).String(),
 			"-to", "sip:ua-b@10.77.10.22:5060", "-from", c.Caller)

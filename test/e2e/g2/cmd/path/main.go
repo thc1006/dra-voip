@@ -199,7 +199,7 @@ func labCall(ctx context.Context, args []string, stderr io.Writer) int {
 	dir, err := filepath.Abs(*out)
 	if err == nil {
 		s := lab.SSH{User: "dravoip", Key: filepath.Join(*sshDir, "id_ed25519"), KnownHosts: filepath.Join(*sshDir, "known_hosts")}
-		err = placeLab(ctx, lab.LocalExec(), s, lab.G0b(), topology.G0b(), dir, g0a.NewRunID(), c)
+		err = placeLab(ctx, lab.LocalExec(), s, lab.G0b(), topology.G0b(), dir, lab.NewRunID(), c)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)

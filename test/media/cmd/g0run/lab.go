@@ -80,7 +80,7 @@ const vmUser = "dravoip"
 // runLab and newRunID are seams for tests.
 var (
 	runLab   = g0b.RunM01
-	newRunID = g0a.NewRunID
+	newRunID = lab.NewRunID
 	labDeps  = defaultDeps
 )
 
