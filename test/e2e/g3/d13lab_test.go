@@ -52,7 +52,8 @@ import (
 // crictl's list of dra-voip-node containers, and FAKE_CRICTL_EMPTY
 // empties it on one VM; FAKE_NEW_POD adds container c2 of Pod u2 from the
 // second list. ssh passes a command's stderr on when the command exits,
-// unless it ends in 2>&1. crictl logs -f gives a 401 line, on stderr,
+// unless it ends in 2>&1. crictl logs without -f prints "stderr of ID"
+// on stderr between two lines. crictl logs -f gives a 401 line, on stderr,
 // and it ends 0.2 s
 // later with "followed ID" in the calls. FAKE_FOLLOW drop, timeout,
 // gone, removed or quoted ends it 255, 124 or 1, removed with a stop
@@ -187,7 +188,7 @@ case "$1" in
   timeout-short) echo log && exit 0 ;;
   timeout) printf 'log of %s\n' "$id" && echo 'E1223 reflector.go: Unauthorized' >&2 && echo 'more lines' && exit 0 ;;
   esac
-  echo "log of $id" ;;
+  echo "log of $id" && echo "stderr of $id" >&2 && echo "end of $id" ;;
 esac
 `,
 		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"labctl $*\" >>" + calls + `
@@ -329,6 +330,9 @@ func TestD13LabFence(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log")); string(b) != "log of c1\nE1223 reflector.go: Unauthorized\n" {
 		t.Errorf("old-node-u1.log = %q, %v; want the followed log of container c1 of Pod u1", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "node-c.log")); string(b) != "log of c1\nstderr of c1\nend of c1\n" {
+		t.Errorf("node-c.log = %q, %v; want the log of container c1 on worker-c in order", b, err)
 	}
 }
 
@@ -566,7 +570,7 @@ func TestD13LabNewOldPod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
 	}
-	if b, err := os.ReadFile(filepath.Join(out, "old-node-u2.log")); string(b) != "log of c2\n" {
+	if b, err := os.ReadFile(filepath.Join(out, "old-node-u2.log")); string(b) != "log of c2\nstderr of c2\nend of c2\n" {
 		t.Errorf("old-node-u2.log = %q, %v; want the log of container c2 of Pod u2", b, err)
 	}
 }

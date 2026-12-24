@@ -75,7 +75,7 @@ node_logs() {
     return 1
   fi
   for id in $ids; do
-    on "$1" "sudo crictl logs $id" 2>&1
+    on "$1" "sudo crictl logs $id 2>&1" 2>&1
   done
 }
 # old_containers prints ID:UID, UID its Pod's, of every dra-voip-node
@@ -219,7 +219,7 @@ eo >"$out/eo-after-reconnect.json"
 on "$a" 'sudo crictl ps -a' >"$out/old-node-ps.txt"
 # A container started since, such as one of a new Pod, is read once.
 for x in $(old_containers); do
-  grep -qxF "$x" <<<"$followed" || on "$a" "sudo crictl logs ${x%%:*}" >>"$out/old-node-${x#*:}.log" 2>&1
+  grep -qxF "$x" <<<"$followed" || on "$a" "sudo crictl logs ${x%%:*} 2>&1" >>"$out/old-node-${x#*:}.log" 2>&1
 done
 
 log "the fence"
