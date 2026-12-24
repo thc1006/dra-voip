@@ -410,15 +410,20 @@ func (c *checker) notStarted(r *Run) {
 		return
 	}
 	unique(c, "notStarted", r.NotStarted)
+	// The checks run before the UAs and relays start, but the host state
+	// is read once the first relay has brought up the bridge.
+	relays := 0
+	if setOf(r.NotStarted, reasonKey)["precondition/host-state"] {
+		relays = 1
+	}
 	for _, f := range []struct {
-		name string
-		n    int
+		name       string
+		n, allowed int
 	}{
-		{"events.calls", r.Events.Calls}, {"ngRequests", len(r.NGRequests)}, {"captures", len(r.Captures)},
-		// The checks run before the UAs and relays start.
-		{"uas", len(r.UAs)}, {"relays", len(r.Relays)},
+		{"events.calls", r.Events.Calls, 0}, {"ngRequests", len(r.NGRequests), 0}, {"captures", len(r.Captures), 0},
+		{"uas", len(r.UAs), 0}, {"relays", len(r.Relays), relays},
 	} {
-		if f.n > 0 {
+		if f.n > f.allowed {
 			c.add(f.name, "has %d, but the run did not start (notStarted)", f.n)
 		}
 	}

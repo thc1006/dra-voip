@@ -1856,6 +1856,18 @@ func TestNothingRanBeforeStart(t *testing.T) {
 		{"a reason twice", func(r *Run) { notStarted(r, ns, ns) }, "notStarted[1]", "twice"},
 		{"a UA", func(r *Run) { u := r.UAs; notStarted(r, ns); r.UAs = u }, "uas", "did not start"},
 		{"a relay", func(r *Run) { p := r.Relays; notStarted(r, ns); r.Relays = p }, "relays", "did not start"},
+		{"a relay before the host state", func(r *Run) {
+			p := r.Relays
+			notStarted(r, "precondition/host-state: the netns has ct rules")
+			r.Relays = p
+		}, "", ""},
+		{"two relays before the host state", func(r *Run) {
+			p := r.Relays[0]
+			notStarted(r, "precondition/host-state: the netns has ct rules")
+			p2 := p
+			p2.Name = "relay-2"
+			r.Relays = []Process{p, p2}
+		}, "relays", "has 2, but the run did not start"},
 	})
 	checkChanges(t, "g0a-baseline", []change{
 		{"an NG request", func(r *Run) {
