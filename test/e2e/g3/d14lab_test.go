@@ -36,8 +36,9 @@ import (
 // starts, the watch calls kubectl slice-event, which the calls show; the
 // slices are tainted from their second read, and the quarantines after
 // the revert are there from their second read. voip-controller runs on
-// worker-b, or on FAKE_CONTROLLER_NODE. It returns the output
-// directory, the lab's calls and the driver's error.
+// worker-b, or on FAKE_CONTROLLER_NODE. ssh fails the commands that match
+// FAKE_SSH_FAIL from match FAKE_SSH_FAIL_FROM on, 1 by default. It returns
+// the output directory, the lab's calls and the driver's error.
 func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	fake := t.TempDir()
@@ -74,8 +75,8 @@ esac
 for x; do [ "$x" = -- ] && break; h=$x; done
 shift $(($# - 1))
 echo "ssh $h $1" >>` + calls + `
-case "$1" in
-${FAKE_SSH_FAIL:-""}) exit 1 ;;
+` + second + `case "$1" in
+${FAKE_SSH_FAIL:-""}) second "${FAKE_SSH_FAIL_FROM:-1}" sshfail && exit 1 ;;
 *"tee /var/lib/dra-voip/faults.json"*) cat >` + filepath.Join(fake, "faults.json") + `; exit ;;
 *"cat /var/lib/dra-voip/fault-hits.log"*) echo "$(jq -r '.[0].point' ` + filepath.Join(fake, "faults.json") + `) pause" ;;
 esac
@@ -219,26 +220,29 @@ func TestD14LabDisarms(t *testing.T) {
 	}
 }
 
-// A memory run arms worker-a with no release file or hit left from
-// before, and removes what it left once it has copied what the judge
-// reads, without touching the release file after that.
+// A memory run arms worker-a with no faults.json, release file or hit
+// left from before, and removes what it left once it has copied what the
+// judge reads, without touching the release file after that.
 func TestD14LabCleansWorker(t *testing.T) {
 	_, calls, err := runD14Lab(t, "D14_VARIANT=memory-after-cas")
 	rm := "ssh dravoip@10.78.0.11 sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/d14-release /var/lib/dra-voip/fault-hits.log\n"
-	want := []string{"ssh dravoip@10.78.0.11 sudo rm -f /var/lib/dra-voip/d14-release /var/lib/dra-voip/fault-hits.log\n", "ssh dravoip@10.78.0.11 sudo tee /var/lib/dra-voip/faults.json",
+	want := []string{rm, "ssh dravoip@10.78.0.11 sudo tee /var/lib/dra-voip/faults.json",
 		"labctl worker-revert", "ssh dravoip@10.78.0.11 sudo cat /var/lib/dra-voip/fault-hits.log", "ssh dravoip@10.78.0.11 sudo crictl ps", "ssh dravoip@10.78.0.11 sudo journalctl", rm}
-	_, after, _ := strings.Cut(calls, rm)
-	if err != nil || !labfake.InOrder(calls, want) || strings.Contains(after, "d14-release") {
+	last := strings.LastIndex(calls, rm)
+	if err != nil || !labfake.InOrder(calls, want) || strings.Contains(calls[last+len(rm):], "d14-release") {
 		t.Errorf("d14lab.sh memory-after-cas: error %v, calls\n%s\nwant %q in order and no release file after the last", err, calls, want)
 	}
 }
 
 // A run that cannot clean worker-a fails, before it arms and at its end.
 func TestD14LabCleanFails(t *testing.T) {
-	for _, fail := range []string{"sudo rm -f /var/lib/dra-voip/d14-release *", "sudo rm -f /var/lib/dra-voip/faults.json *"} {
-		_, calls, err := runD14Lab(t, "D14_VARIANT=memory-after-cas", "FAKE_SSH_FAIL="+fail)
-		if err == nil {
-			t.Errorf("d14lab.sh with %q failing: no error, calls\n%s", fail, calls)
+	for _, tc := range []struct {
+		from  string
+		armed bool
+	}{{from: "1"}, {from: "2", armed: true}} {
+		_, calls, err := runD14Lab(t, "D14_VARIANT=memory-after-cas", "FAKE_SSH_FAIL=sudo rm -f /var/lib/dra-voip/faults.json *", "FAKE_SSH_FAIL_FROM="+tc.from)
+		if armed := strings.Contains(calls, "sudo tee /var/lib/dra-voip/faults.json"); err == nil || armed != tc.armed {
+			t.Errorf("d14lab.sh with removal %s failing: error %v, armed %t; want an error, armed %t; calls\n%s", tc.from, err, armed, tc.armed, calls)
 		}
 	}
 }
