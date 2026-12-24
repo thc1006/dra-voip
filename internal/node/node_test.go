@@ -81,13 +81,27 @@ type fakeAPI struct {
 	counts []v1alpha1.WitnessCount
 	// watchers get each new version, unless they hold one already.
 	watchers []chan *v1alpha1.EndpointOwnership
+	// others are more records, which List, Get and UpdateStatus also
+	// answer for, by name, with no history.
+	others []*v1alpha1.EndpointOwnership
 }
 
-func (a *fakeAPI) Get(ctx context.Context, _ string) (*v1alpha1.EndpointOwnership, time.Time, error) {
+// other returns the record of others named name, or nil.
+func (a *fakeAPI) other(name string) *v1alpha1.EndpointOwnership {
+	if i := slices.IndexFunc(a.others, func(o *v1alpha1.EndpointOwnership) bool { return o.Name == name }); i >= 0 {
+		return a.others[i]
+	}
+	return nil
+}
+
+func (a *fakeAPI) Get(ctx context.Context, name string) (*v1alpha1.EndpointOwnership, time.Time, error) {
 	locks.NoAPI(ctx)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.requests++
+	if o := a.other(name); o != nil {
+		return o.DeepCopy(), time.Now(), nil
+	}
 	if a.gone {
 		return nil, time.Time{}, apierrors.NewNotFound(schema.GroupResource{Resource: "endpointownerships"}, a.eo.Name)
 	}
@@ -106,6 +120,13 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 	if a.statusErrs > 0 {
 		a.statusErrs--
 		return nil, errors.New("connection refused")
+	}
+	if o := a.other(eo.Name); o != nil {
+		if rv != o.ResourceVersion {
+			return nil, apierrors.NewConflict(schema.GroupResource{Resource: "endpointownerships"}, eo.Name, nil)
+		}
+		o.Status, o.ResourceVersion = *eo.Status.DeepCopy(), rv+"1"
+		return o.DeepCopy(), nil
 	}
 	if rv != a.eo.ResourceVersion {
 		return nil, apierrors.NewConflict(schema.GroupResource{Resource: "endpointownerships"}, eo.Name, nil)

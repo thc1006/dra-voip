@@ -76,8 +76,8 @@ import (
 
 func init() { period = 50 * time.Millisecond }
 
-// List gives the record once it has a name, after listHangs calls that
-// wait for their ctx to end and listErrs errors.
+// List gives the record once it has a name, and others, after listHangs
+// calls that wait for their ctx to end and listErrs errors.
 func (a *fakeAPI) List(ctx context.Context) ([]v1alpha1.EndpointOwnership, error) {
 	a.mu.Lock()
 	a.lists++
@@ -95,10 +95,14 @@ func (a *fakeAPI) List(ctx context.Context) ([]v1alpha1.EndpointOwnership, error
 		a.listErrs--
 		return nil, errors.New("list refused")
 	}
-	if a.eo.Name == "" {
-		return nil, nil
+	var all []v1alpha1.EndpointOwnership
+	if a.eo.Name != "" {
+		all = append(all, *a.eo.DeepCopy())
 	}
-	return []v1alpha1.EndpointOwnership{*a.eo.DeepCopy()}, nil
+	for _, o := range a.others {
+		all = append(all, *o.DeepCopy())
+	}
+	return all, nil
 }
 
 // testRun is Run of a testNode in the background, with its fake API
@@ -760,8 +764,119 @@ func TestOwnedLastOwner(t *testing.T) {
 	}
 }
 
+// A node that serves its own record also refuses, as row 3, a record it
+// served before and that another machine's node now owns: that record's
+// block is Quarantined, its relay killed and a conflict added to it. A
+// refusal with a step that fails is tried again before the node's own
+// record is published.
+func TestRunIsolatesRecordBesideItsOwn(t *testing.T) {
+	defer func(f func(int) ([]string, error)) { podUIDs = f }(podUIDs)
+	for _, tc := range []struct {
+		name string
+		fail func(*testNode)
+	}{
+		// Each fails at the start and at the first round after it. The
+		// start tries the BlockQuarantine twice, the round once.
+		{"the conflict is not added", func(tn *testNode) { tn.api.statusErrs = 2 }},
+		{"the BlockQuarantine is not created", func(tn *testNode) { tn.bqs.fails = 3 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) { isolateBesideOwn(t, tc.fail) })
+	}
+}
+
+func isolateBesideOwn(t *testing.T, fail func(*testNode)) {
+	tn := newTestNode(t)
+	// The killed relay's socket is gone.
+	podUIDs = func(int) ([]string, error) {
+		tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true}})
+		return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil
+	}
+	tn.Addresses = func() ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("10.77.0.11"), netip.MustParseAddr("10.77.0.12")}, nil
+	}
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	relay, a := heldSocket(t)
+	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true, Sockets: []sockdiag.Socket{
+		{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:25001"), Inode: a}}}})
+	// This node's record is now one on another address.
+	own := testEO()
+	blk := &own.Spec.Blocks[0]
+	b, err := endpoint.ParseBlockEntry(own.Spec, *blk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip := netip.MustParseAddr("10.77.0.12")
+	b.LocalIP, b.AdvertisedIP, b.GateIngress.BindIP = ip, ip, ip
+	own.Name, own.Spec.LocalIP = "lab.10.77.0.12", ip.String()
+	blk.AdvertisedIP, blk.GateIngress.BindIP, blk.Name = ip.String(), ip.String(), endpoint.DeviceName(b)
+	tn.api.mu.Lock()
+	moved := tn.api.eo.DeepCopy()
+	moved.Spec.Owners = append(moved.Spec.Owners, v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2})
+	tn.api.others = []*v1alpha1.EndpointOwnership{moved}
+	tn.api.eo = own
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	tn.api.mu.Unlock()
+	fail(tn)
+	r = startRunIn(t, tn, dir)
+	if got := r.devices(t, 1); got[0].Name != blk.Name {
+		t.Errorf("published %s, want %s", got[0].Name, blk.Name)
+	}
+	tn.api.mu.Lock()
+	if c := moved.Status.Conflicts; len(c) != 1 || c[0].Reason != "ForeignMachine" {
+		t.Errorf("conflicts of %s %+v at the publish, want one ForeignMachine", testRecord, c)
+	}
+	tn.api.mu.Unlock()
+	tn.bqs.mu.Lock()
+	if n := len(tn.bqs.objs); n != 1 {
+		t.Errorf("%d BlockQuarantines at the publish, want 1", n)
+	}
+	tn.bqs.mu.Unlock()
+	err = relay.Wait()
+	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
+		t.Errorf("relay ended with %v, want SIGKILL", err)
+	}
+	if err := r.stop(); err != nil {
+		t.Errorf("Run: %v", err)
+	}
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var moving state.BlockRecord
+	err = errors.Join(state.View(db, func(tx *state.LocalTx) (err error) { moving, _, err = tx.Block(testRecord, testBlock); return err }), db.Close())
+	if err != nil || moving.State != "Quarantined" {
+		t.Errorf("block %s is %q, %v; want Quarantined", testBlock, moving.State, err)
+	}
+	tn.api.mu.Lock()
+	if c := moved.Status.Conflicts; len(c) != 1 || c[0].Reason != "ForeignMachine" {
+		t.Errorf("conflicts of %s %+v, want one ForeignMachine", testRecord, c)
+	}
+	if c := tn.api.eo.Status.Conflicts; len(c) != 0 {
+		t.Errorf("conflicts of %s %+v, want none", own.Name, c)
+	}
+	tn.api.mu.Unlock()
+	// After a reboot, a start that finds state.db may have lost its last
+	// commit isolates the node's own record too.
+	if err := os.RemoveAll(filepath.Join(dir, "run")); err != nil {
+		t.Fatal(err)
+	}
+	loseLastCommit(t, dir)
+	r = startRunIn(t, tn, dir)
+	r.tainted(t)
+	if err := r.stop(); err != nil {
+		t.Errorf("Run after a lost commit: %v", err)
+	}
+}
+
 // ownedElsewhere takes a record that state.db has acked and whose last
-// owner is another machine, on any node.
+// owner is another machine on another node.
 func TestOwnedElsewhere(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -772,6 +887,7 @@ func TestOwnedElsewhere(t *testing.T) {
 		{"another machine", true, v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2}, true},
 		{"not acked", false, v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2}, false},
 		{"this machine", true, v1alpha1.Owner{MachineUUID: testMachine, NodeName: "worker-b", Incarnation: 2}, false},
+		{"this node", true, v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-a", Incarnation: 2}, false},
 	} {
 		tn := newTestNode(t)
 		if tc.acked {
@@ -784,9 +900,9 @@ func TestOwnedElsewhere(t *testing.T) {
 		}
 		eo := testEO()
 		eo.Spec.Owners = append(eo.Spec.Owners, tc.owner)
-		got, err := ownedElsewhere(tn.Ledger.DB, []v1alpha1.EndpointOwnership{eo}, testMachine)
-		if err != nil || (got != nil) != tc.want {
-			t.Errorf("%s: ownedElsewhere found %t, %v; want %t", tc.name, got != nil, err, tc.want)
+		got, err := ownedElsewhere(tn.Ledger.DB, []v1alpha1.EndpointOwnership{eo}, "worker-a", testMachine)
+		if err != nil || (len(got) == 1) != tc.want {
+			t.Errorf("%s: ownedElsewhere found %d, %v; want %t", tc.name, len(got), err, tc.want)
 		}
 	}
 }
