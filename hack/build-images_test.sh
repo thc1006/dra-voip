@@ -629,11 +629,13 @@ guard=60
 
 # start FAIL ATTEMPT: starts the script on its own, in its own process group,
 # with the step FAIL names and the recording pgrep and sleep; sets pid.
+# A shell cannot trap INT if this test started with it ignored, as a
+# background job of a script does, so env resets it here and below.
 start() {
   rm -f "$FAKE_PIDFILE" "$FAKE_PIDFILE".* "$FAKE_EVENTS"
   set -m
   FAKE_ATTEMPT=$2 FAKE_FAIL=$1 CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/listbin:$PATH \
-    "$root/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
+    env --default-signal=INT "$root/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
   pid=$!
   set +m
 }
@@ -938,7 +940,8 @@ echo "\${PIPESTATUS[0]}" >"$tmp/teerc"
 EOF
   chmod +x "$tmp/tee.sh"
   set -m
-  FAKE_ATTEMPT=$attempt FAKE_FAIL=$fail CONTAINER_RUNTIME=$tmp/runtime "$tmp/tee.sh" &
+  FAKE_ATTEMPT=$attempt FAKE_FAIL=$fail CONTAINER_RUNTIME=$tmp/runtime \
+    env --default-signal=INT "$tmp/tee.sh" &
   pid=$!
   set +m
   wait_ready "$dir" "build $attempt" "$pid"
@@ -1101,7 +1104,7 @@ copy "$tmp/trapint"
 rm -f "$FAKE_MARKER"
 set -m
 FAKE_ATTEMPT=twentyeight FAKE_FAIL=taghang CONTAINER_RUNTIME=$tmp/runtime \
-  "$tmp/trapint/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
+  env --default-signal=INT "$tmp/trapint/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
 pid=$!
 set +m
 for ((i = 0; i < guard * 10; i++)); do
