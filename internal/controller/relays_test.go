@@ -849,12 +849,12 @@ func TestRelaysStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The third List of Pods ends the first sync or follows it: the Pod
-	// informer and the check of the ledger's names list once each.
+	// The first sync reads voip-relays after its admission; the report
+	// that follows lists no Pods.
 	synced := make(chan struct{})
-	var lists atomic.Int32
-	c.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
-		if lists.Add(1) == 3 {
+	var gets atomic.Int32
+	c.PrependReactor("get", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.(k8stesting.GetAction).GetName() == "voip-relays" && gets.Add(1) == 1 {
 			close(synced)
 		}
 		return false, nil, nil
@@ -921,6 +921,75 @@ func TestRelaysSynced(t *testing.T) {
 	held.Store(false)
 	if !cache.WaitForCacheSync(ctx.Done(), r.Synced) {
 		t.Error("not synced 10 s after the Pods were listed")
+	}
+}
+
+// After Start, a sync reads the Pods from the informer and lists none; a
+// Pod the informer has not seen yet is not reported gone. One that is gone
+// is read from the API once.
+func TestRelaysReportPodsFromInformer(t *testing.T) {
+	c := cluster(ledger(nil))
+	uuidPods(c, func() error { return nil })
+	objs := relaysOf(map[string]string{"relay-1": ""})
+	r := NewRelays(c, objs, images, new(events).warn, quiet)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	wait, err := r.Start(ctx, []string{"voip-ns1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	synced := cache.WaitForCacheSync(ctx.Done(), r.Synced)
+	cancel()
+	wait()
+	if !synced {
+		t.Fatal("not synced within 10 s")
+	}
+	for range 2 {
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := c.CoreV1().Pods("voip-ns1").Get(t.Context(), "relay-1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.informers[2].GetStore().Delete(p); err != nil {
+		t.Fatal(err)
+	}
+	down := errors.New("down")
+	c.PrependReactor("get", "pods", func(k8stesting.Action) (bool, runtime.Object, error) { return down != nil, nil, down })
+	if err := r.sync(t.Context(), "voip-ns1"); !errors.Is(err, down) || len(objs.items[0].Status.Conditions) != 0 {
+		t.Errorf("sync with the Get of the Pod failing: %v, conditions %+v; want its error and none", err, objs.items[0].Status.Conditions)
+	}
+	down = nil
+	c.ClearActions()
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	st := objs.items[0].Status
+	if lists := podActions(c, "list"); lists != 0 || st.PodUID != string(p.UID) || len(st.Conditions) != 0 {
+		t.Errorf("sync listed Pods %d times and wrote status %+v, want no List and Pod UID %s with no condition", lists, st, p.UID)
+	}
+	// The Stopped of an earlier controller goes too, though the store
+	// lacks the Pod.
+	objs.items[0].Status.Conditions = []metav1.Condition{{Type: v1alpha1.RelayStopped, Status: metav1.ConditionTrue, Reason: "PodGone", Message: podGone(createRefused)}}
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	if st := objs.items[0].Status; len(st.Conditions) != 0 {
+		t.Errorf("conditions %+v with the Pod of the ledger's UID there, want none", st.Conditions)
+	}
+	if err := c.CoreV1().Pods("voip-ns1").Delete(t.Context(), "relay-1", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	c.ClearActions()
+	for range 3 {
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stopped := meta.FindStatusCondition(objs.items[0].Status.Conditions, v1alpha1.RelayStopped)
+	if gets := podActions(c, "get"); gets != 1 || stopped == nil || stopped.Reason != "PodGone" {
+		t.Errorf("three syncs after the delete: %d Gets of the Pod, Stopped %+v; want 1 and PodGone", gets, stopped)
 	}
 }
 
@@ -1217,6 +1286,76 @@ func TestStartAborted(t *testing.T) {
 	})
 }
 
+// Start aborts a Pod whose deadline passed only if the API still has it
+// unprepared: the informer's copy may be older.
+func TestStartAbortReadsPod(t *testing.T) {
+	ready := corev1.PodCondition{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionTrue}
+	for name, tc := range map[string]struct {
+		live    func(*corev1.Pod) (*corev1.Pod, error) // the API's answer
+		abort   bool
+		stopped string
+	}{
+		"unprepared": {live: func(p *corev1.Pod) (*corev1.Pod, error) { return p, nil }, abort: true},
+		"prepared": {live: func(p *corev1.Pod) (*corev1.Pod, error) {
+			p.Status.Conditions = append(p.Status.Conditions, ready)
+			return p, nil
+		}},
+		"unreadable": {live: func(*corev1.Pod) (*corev1.Pod, error) { return nil, apierrors.NewServiceUnavailable("down") }},
+		"gone": {live: func(p *corev1.Pod) (*corev1.Pod, error) {
+			return nil, apierrors.NewNotFound(corev1.Resource("pods"), p.Name)
+		}, stopped: "PodGone"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := cluster(ledger(nil))
+				objs := relaysOf(map[string]string{"relay-1": ""})
+				var ev events
+				r := NewRelays(c, objs, images, ev.warn, quiet)
+				r.StartDeadline = 2 * time.Minute
+				var bound atomic.Pointer[corev1.Pod] // relay-1 once it is bound
+				c.PrependReactor("get", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+					p := bound.Load()
+					if p == nil || a.(k8stesting.GetAction).GetName() != "relay-1" {
+						return false, nil, nil
+					}
+					got, err := tc.live(p.DeepCopy())
+					return true, got, err
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				wait, err := r.Start(ctx, []string{"voip-ns1"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(relayResync)
+				bind(t, c, "relay-1")
+				p, err := c.CoreV1().Pods("voip-ns1").Get(t.Context(), "relay-1", metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				bound.Store(p)
+				time.Sleep(r.StartDeadline + 2*relayResync)
+				cancel()
+				wait()
+				var want events
+				if tc.abort {
+					want = events{"RelayStartAborted"}
+				}
+				got := pods(t, c)
+				if (got["relay-1"] == "") != tc.abort || (got["relay-1.2"] != "") != tc.abort || !slices.Equal(ev, want) || podActions(c, "delete") > 0 != tc.abort {
+					t.Errorf("Pods %q, events %q, %d deletes; want relay-1 aborted %v", got, ev, podActions(c, "delete"), tc.abort)
+				}
+				reason := ""
+				if s := meta.FindStatusCondition(objs.items[0].Status.Conditions, v1alpha1.RelayStopped); s != nil {
+					reason = s.Reason
+				}
+				if reason != tc.stopped {
+					t.Errorf("relay-1 Stopped with reason %q, want %q", reason, tc.stopped)
+				}
+			})
+		})
+	}
+}
+
 // A gap in the reports longer than the deadline, as while the API server
 // is down, aborts no relay: it counts as one resync period.
 func TestStartDeadlineShorterThanOutage(t *testing.T) {
@@ -1309,9 +1448,9 @@ func TestStartAbortedInSteps(t *testing.T) {
 			t.Fatalf("relay-1 bound: %v, status claim %q; want relay-1-claim", err, objs.items[0].Status.ClaimName)
 		}
 		objs.err = errors.New("status refused")
-		if err := wait(); !errors.Is(err, objs.err) || len(ev) > 0 || deletes(c) != 0 || testutil.ToFloat64(metrics.RelayStartsTimedOut) != n0 {
+		if err := wait(); !errors.Is(err, objs.err) || len(ev) > 0 || podActions(c, "delete") != 0 || testutil.ToFloat64(metrics.RelayStartsTimedOut) != n0 {
 			t.Fatalf("abort with the status write refused: %v, events %q, %d deletes, %v counted; want that error, no event, no delete and none counted",
-				err, ev, deletes(c), testutil.ToFloat64(metrics.RelayStartsTimedOut)-n0)
+				err, ev, podActions(c, "delete"), testutil.ToFloat64(metrics.RelayStartsTimedOut)-n0)
 		}
 		objs.err = nil
 		if err := wait(); !errors.Is(err, lost) || testutil.ToFloat64(metrics.RelayStartsTimedOut) != n0+1 {
@@ -1405,11 +1544,11 @@ func claimed(t *testing.T, c kubernetes.Interface, name, claim string) {
 	}
 }
 
-// deletes counts the Pod deletes sent to c.
-func deletes(c *fake.Clientset) int {
+// podActions counts the requests of verb for Pods sent to c.
+func podActions(c *fake.Clientset, verb string) int {
 	n := 0
 	for _, a := range c.Actions() {
-		if a.Matches("delete", "pods") {
+		if a.Matches(verb, "pods") {
 			n++
 		}
 	}
