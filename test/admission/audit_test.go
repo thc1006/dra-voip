@@ -1,0 +1,116 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package admission
+
+import (
+	"bufio"
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+)
+
+// auditPolicy logs each request when it completes, without its body.
+const auditPolicy = `apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived]
+rules:
+  - level: Metadata
+`
+
+// auditEnd is the path of the request that audited waits for.
+const auditEnd = "/audit-end"
+
+// request is one request of an audit log, as "group/resource verb" with
+// core for "", and its status code.
+type request struct {
+	perm string
+	code int
+}
+
+// startAuditedEnv starts an env whose kube-apiserver writes an audit log
+// at the returned path.
+func startAuditedEnv(t *testing.T) (*env, string) {
+	t.Helper()
+	dir := t.TempDir()
+	policy, log := filepath.Join(dir, "policy.yaml"), filepath.Join(dir, "audit.log")
+	if err := os.WriteFile(policy, []byte(auditPolicy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return startEnv(t, "--audit-policy-file="+policy, "--audit-log-path="+log), log
+}
+
+// audited returns the resource requests that user sent, from the audit log
+// at path. It sends one more request as user and waits until the log has
+// it, so that the requests user sent before are in the log too.
+func audited(t *testing.T, e *env, path, user string) []request {
+	t.Helper()
+	e.As(user, nil, nil).Do(t, http.MethodGet, auditEnd, nil)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reqs []request
+		end := false
+		for s := bufio.NewScanner(bytes.NewReader(b)); s.Scan(); {
+			var ev struct {
+				Verb, RequestURI       string
+				User, ImpersonatedUser struct{ Username string }
+				ObjectRef              *struct{ Resource, Subresource, APIGroup string }
+				ResponseStatus         struct{ Code int }
+			}
+			if err := json.Unmarshal(s.Bytes(), &ev); err != nil {
+				t.Fatalf("audit log %s: %v", path, err)
+			}
+			if cmp.Or(ev.ImpersonatedUser.Username, ev.User.Username) != user {
+				continue
+			}
+			end = end || ev.RequestURI == auditEnd
+			if r := ev.ObjectRef; r != nil {
+				res := cmp.Or(r.APIGroup, "core") + "/" + r.Resource
+				if r.Subresource != "" {
+					res += "/" + r.Subresource
+				}
+				reqs = append(reqs, request{res + " " + ev.Verb, ev.ResponseStatus.Code})
+			}
+		}
+		if end {
+			return reqs
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("audit log %s has no request of %s for %s after 10 s", path, auditEnd, user)
+		}
+	}
+}
+
+// The audit log names who sent each request, what it asked for and what
+// it got, also for an impersonated user.
+func TestAuditedEnv(t *testing.T) {
+	e, log := startAuditedEnv(t)
+	e.As("oncall", nil, nil).Do(t, http.MethodGet, collection("dra.voip/v1alpha1", "SetAuthority", ""), nil)
+	e.Admin().Do(t, http.MethodGet, collection("v1", "Node", ""), nil)
+	got := audited(t, e, log, "oncall")
+	if want := []request{{"dra.voip/setauthorities list", http.StatusForbidden}}; !slices.Equal(got, want) {
+		t.Errorf("audited oncall: %v, want %v", got, want)
+	}
+}
