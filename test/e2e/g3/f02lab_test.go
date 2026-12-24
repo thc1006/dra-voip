@@ -24,6 +24,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -45,10 +46,12 @@ import (
 // worker-a lists FAKE_NODE_CONTAINERS when set, else c0ffee. The API
 // server never answers the cleanup's taint and delete: kubectl gives up
 // with its timeout flags, and without them it logs "kubectl hung". With
-// FAKE_GROUP_TERM set, sleep 50 blocks, and g0run then sends TERM to the
-// driver's process group, logs each signal it gets and ends 5 s after the
-// first. It returns the output directory, the lab's calls and the
-// driver's error.
+// FAKE_BINDER_DELETES set the delete works, and kubectl names each object
+// after it is deleted. With FAKE_GROUP_TERM set, sleep 50 blocks, and
+// g0run then sends TERM to the driver's process group, logs each signal
+// it gets and ends 5 s after the first. With FAKE_OUTPUT_GONE=1 the
+// driver's output goes to a pipe that no one reads. It returns the output
+// directory, the lab's calls and the driver's error.
 func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	evicted, gone := filepath.Join(t.TempDir(), "evicted"), filepath.Join(t.TempDir(), "gone")
@@ -79,7 +82,10 @@ func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 *" logs "*) exit 1 ;;
 *"relay relay-n"*) ;;
 *"out-of-service-"*) case "$*" in *--request-timeout=*) exit 1 ;; esac; echo "kubectl hung" >>"$LAB_STATE/calls" ;;
-*" delete --ignore-not-found "*) case "$*" in *--request-timeout=*--timeout=*) exit 1 ;; esac; echo "kubectl hung" >>"$LAB_STATE/calls" ;;
+*" delete --ignore-not-found "*)
+  case "$*" in *--request-timeout=*--timeout=*) ;; *) echo "kubectl hung" >>"$LAB_STATE/calls"; exit ;; esac
+  [ -n "${FAKE_BINDER_DELETES:-}" ] || exit 1
+  for o in namespace serviceaccount clusterrole clusterrolebinding; do echo "deleted $o" >>"$LAB_STATE/calls"; echo "$o/f02-binder deleted"; done ;;
 *) echo '{}' ;;
 esac
 `
@@ -127,7 +133,20 @@ exit ${FAKE_G0RUN_RC:-0}
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGHUP)
 	defer signal.Stop(sigs)
-	b, err := cmd.CombinedOutput()
+	var b []byte
+	var err error
+	if slices.Contains(extra, "FAKE_OUTPUT_GONE=1") {
+		r, w, perr := os.Pipe()
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		_ = r.Close()
+		cmd.Stdout, cmd.Stderr = w, w
+		err = cmd.Run()
+		_ = w.Close()
+	} else {
+		b, err = cmd.CombinedOutput()
+	}
 	t.Logf("%s", b)
 	c, _ := os.ReadFile(calls)
 	return out, string(c), err
@@ -267,6 +286,17 @@ func TestF02LabCutFailed(t *testing.T) {
 				t.Errorf("f02lab.sh with g0run failing: error %v, calls\n%s\nwant an error, %q in order after g0run and no kubectl hung", err, calls, tc.want)
 			}
 		})
+	}
+}
+
+// A run whose output no one reads any more, as after the reader of
+// f02lab.sh | tee ended, still deletes every object of f02-binder.yaml,
+// and keeps the cleanup's output in finish.txt.
+func TestF02LabOutputGone(t *testing.T) {
+	out, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_OUTPUT_GONE=1", "FAKE_BINDER_DELETES=1")
+	b, _ := os.ReadFile(filepath.Join(out, "finish.txt"))
+	if err == nil || !strings.Contains(calls, "deleted clusterrolebinding\n") || !strings.Contains(string(b), "clusterrolebinding/f02-binder deleted") {
+		t.Errorf("f02lab.sh with its output gone: error %v, finish.txt\n%s\ncalls\n%s\nwant an error, every object deleted and named in finish.txt", err, b, calls)
 	}
 }
 
