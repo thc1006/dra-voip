@@ -41,7 +41,8 @@ import (
 
 // fakeHolderReleases holds HolderReleases by name.
 type fakeHolderReleases struct {
-	objs map[string]*v1alpha1.HolderRelease
+	objs      map[string]*v1alpha1.HolderRelease
+	statusErr error
 
 	// mu guards objs against a running node's round.
 	mu sync.Mutex
@@ -60,6 +61,9 @@ func (f *fakeHolderReleases) List(context.Context, metav1.ListOptions) (*v1alpha
 func (f *fakeHolderReleases) UpdateStatus(_ context.Context, hr *v1alpha1.HolderRelease) (*v1alpha1.HolderRelease, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.statusErr != nil {
+		return nil, f.statusErr
+	}
 	f.objs[hr.Name].Status = hr.Status
 	return hr, nil
 }
@@ -294,5 +298,63 @@ func TestAnswerHolderReleaseRetries(t *testing.T) {
 	}
 	if got := tn.hrs.status(name); got != (v1alpha1.HolderReleaseStatus{Result: "Cleared"}) {
 		t.Errorf("status %+v, want Cleared", got)
+	}
+}
+
+// A holder cleared in a round whose status write failed is answered
+// Cleared later. One that Unprepare released is refused: the
+// HolderRelease cleared nothing.
+func TestAnswerHolderReleaseClearedBefore(t *testing.T) {
+	tn := newTestNode(t)
+	tn.prepared(t)
+	tn.writeCheckpoint(t)
+	name := tn.hrs.ask("worker-a", testUID)
+	tn.hrs.statusErr = errors.New("conflict")
+	if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err == nil {
+		t.Error("no error from the failed status write")
+	}
+	if b := tn.block(t); b.ClaimUID != "" {
+		t.Fatalf("block %+v, want no holder", b)
+	}
+	tn.hrs.statusErr = nil
+	if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.hrs.status(name); got != (v1alpha1.HolderReleaseStatus{Result: "Cleared"}) {
+		t.Errorf("status %+v, want Cleared", got)
+	}
+
+	tn = newTestNode(t)
+	tn.prepared(t)
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	name = tn.hrs.ask("worker-a", testUID)
+	if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.hrs.status(name); got.Result != "Refused" || !strings.Contains(got.Reason, "does not hold block") {
+		t.Errorf("after Unprepare: status %+v, want Refused", got)
+	}
+
+	// A clear that stopped after the revocation left the holder.
+	tn = newTestNode(t)
+	tn.prepared(t)
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		e := state.ClaimEntry{Record: testRecord, Block: testBlock, Source: state.SourceClearHolder}
+		if _, err := tx.AddClaim(state.Revoked, testUID, e); err != nil {
+			return err
+		}
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error { b.State = "Quarantined"; return nil })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name = tn.hrs.ask("worker-a", testUID)
+	if err := tn.AnswerHolderReleases(t.Context(), fake.NewClientset()); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.hrs.status(name); got.Result != "Refused" || !strings.Contains(got.Reason, "is Quarantined") {
+		t.Errorf("revoked, still holding: status %+v, want Refused", got)
 	}
 }
