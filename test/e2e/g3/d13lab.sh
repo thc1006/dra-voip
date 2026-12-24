@@ -101,7 +101,13 @@ finish() {
   # A signal during the cleanup must not stop it halfway.
   trap '' INT TERM HUP
   f02_unwatch
-  for p in "${follows[@]}"; do kill $(pgrep -P "$p") "$p" 2>/dev/null || true; done
+  local p running
+  # A follow that ended may have its pid reused, so only running ones.
+  running=$(jobs -rp)
+  for p in "${follows[@]}"; do
+    grep -qxF "$p" <<<"$running" || continue
+    kill $(pgrep -P "$p") "$p" 2>/dev/null || true
+  done
   if [[ -n $cut ]]; then
     kill "$cut" 2>/dev/null || true
     wait "$cut" || true
