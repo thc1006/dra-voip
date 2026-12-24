@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -369,6 +370,39 @@ func TestCleaningToCooling(t *testing.T) {
 	}
 	if b := tn.block(t); b.State != "Cooling" || b.CoolingBase != 5 || b.CoolingCounter != 9 || b.CoolingTable != 3 {
 		t.Errorf("block %s with base %d of counter %d in table %d, want Cooling with 5 of 9 in 3", b.State, b.CoolingBase, b.CoolingCounter, b.CoolingTable)
+	}
+}
+
+// Many sockets of another address on the media ports do not keep a
+// Cleaning block from Cooling.
+func TestCleaningIgnoresOtherAddress(t *testing.T) {
+	requireDiag(t)
+	tn := newTestNode(t)
+	tn.unprepared(t)
+	tn.DumpPorts = sockdiag.ReadPorts
+	bindUDP(t, netip.MustParseAddr("127.77.0.2"), 12, 20000, 20255)
+	tn.Media = func(context.Context, string) (MediaCount, error) {
+		return MediaCount{Packets: 5, Handle: 9, Table: 3}, nil
+	}
+	if err := tn.Clean(context.Background()); err != nil || tn.block(t).State != "Cooling" {
+		t.Errorf("Clean: %v, block %s, want Cooling", err, tn.block(t).State)
+	}
+}
+
+// A scan of gateIngress that stays incomplete keeps the block in
+// Cleaning, though it shows no live socket.
+func TestCleaningWaitsForGateScan(t *testing.T) {
+	tn := newTestNode(t)
+	tn.unprepared(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {}}
+	tn.DumpPorts = func(_ context.Context, _ sockdiag.Proto, _ netip.Addr, first, _ uint16) (sockdiag.Dump, error) {
+		return sockdiag.Dump{Complete: first != 25001}, nil
+	}
+	tn.Media = func(context.Context, string) (MediaCount, error) {
+		return MediaCount{Packets: 5, Handle: 9, Table: 3}, nil
+	}
+	if err := tn.Clean(context.Background()); err != nil || tn.block(t).State != "Cleaning" {
+		t.Errorf("Clean: %v, block %s, want Cleaning", err, tn.block(t).State)
 	}
 }
 
@@ -815,18 +849,20 @@ func (tn *testNode) reason(t *testing.T) string {
 }
 
 // A live socket in a Cleaning block's range is conflicting evidence,
-// except one on the gateIngress of a block never authorized (design
-// L773).
+// also in a scan that is not complete, except one on the gateIngress of a
+// block never authorized (design L773).
 func TestCleaningSocketConflict(t *testing.T) {
 	for _, c := range []struct {
 		name       string
 		authorized bool
 		addr       string
+		complete   bool
 		want       string
 	}{
-		{"never authorized, media", false, "10.77.0.11:20000", "Quarantined"},
-		{"never authorized, gateIngress", false, "10.77.0.11:25001", "Cleaning"},
-		{"relay ended, gateIngress", true, "10.77.0.11:25001", "Quarantined"},
+		{"never authorized, media", false, "10.77.0.11:20000", true, "Quarantined"},
+		{"never authorized, media, incomplete", false, "10.77.0.11:20000", false, "Quarantined"},
+		{"never authorized, gateIngress", false, "10.77.0.11:25001", true, "Cleaning"},
+		{"relay ended, gateIngress", true, "10.77.0.11:25001", true, "Quarantined"},
 	} {
 		tn := newTestNode(t)
 		if c.authorized {
@@ -838,7 +874,9 @@ func TestCleaningSocketConflict(t *testing.T) {
 		} else {
 			tn.unprepared(t)
 		}
-		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump(c.addr, 9)}
+		d := gateDump(c.addr, 9)
+		d.Complete = c.complete
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: d}
 		if err := tn.Clean(context.Background()); err != nil || tn.block(t).State != c.want {
 			t.Errorf("%s: %v, block %s, want %s", c.name, err, tn.block(t).State, c.want)
 		}

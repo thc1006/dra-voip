@@ -62,6 +62,9 @@ type Node struct {
 	Addresses            func() ([]netip.Addr, error) // the host's IPv4 addresses
 	// Dump scans the host's network namespace: sockdiag.Read outside tests.
 	Dump func(ctx context.Context, p sockdiag.Proto) (sockdiag.Dump, error)
+	// DumpPorts scans ports first to last for a listener on bind only:
+	// sockdiag.ReadPorts.
+	DumpPorts func(ctx context.Context, p sockdiag.Proto, bind netip.Addr, first, last uint16) (sockdiag.Dump, error)
 	// Caller checks a claim socket's caller for Pod podUID: proc.CheckCaller.
 	Caller           func(pidfd, pid int, podUID string) (proc.Identity, error)
 	RelayEpochs      RelayEpochs

@@ -31,8 +31,8 @@ import "net/netip"
 //   - the periodic scan: Periodic, where only live sockets have owners to
 //     check.
 //
-// An incomplete scan decides nothing, except that for Grantable a live
-// socket in it still holds the range.
+// An incomplete scan decides nothing, except that for Grantable and
+// cleaning evidence a live socket in it still holds the range.
 type Scan struct {
 	Live     []Socket // inode is not 0, so the owner can be looked up
 	Orphan   []Socket // inode 0: TIME_WAIT or a closing orphan, no owner

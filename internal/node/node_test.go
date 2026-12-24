@@ -259,6 +259,10 @@ func newTestNode(t *testing.T) *testNode {
 		}
 		return sockdiag.Dump{Complete: true}, nil
 	}
+	// Occupied leaves out the sockets not asked for.
+	n.DumpPorts = func(ctx context.Context, p sockdiag.Proto, _ netip.Addr, _, _ uint16) (sockdiag.Dump, error) {
+		return n.Dump(ctx, p)
+	}
 	n.Addresses = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("10.77.0.11")}, nil }
 	// This process's PID namespace, so that the periodic scan of a running
 	// node takes this process's sockets as the relay's.

@@ -2285,8 +2285,8 @@ func TestRunKeepsLedgerAcrossAttempts(t *testing.T) {
 		return dump(ctx, p)
 	}
 	r = startRunIn(t, tn, dir)
-	// Each attempt scans the block's sockets twice.
-	for deadline := time.Now().Add(10 * time.Second); scans.Load() < 6; time.Sleep(10 * time.Millisecond) {
+	// Each attempt scans the block's sockets three times.
+	for deadline := time.Now().Add(10 * time.Second); scans.Load() < 9; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d socket scans in 10 s, want three start attempts", scans.Load())
 		}

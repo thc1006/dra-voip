@@ -37,7 +37,6 @@ import (
 	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
-	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
@@ -275,19 +274,14 @@ func (n *Node) cool(ctx context.Context, block string) error {
 	if err != nil {
 		return err
 	}
-	udp, tcp, err := n.dumps(ctx)
+	media, gate, backend, err := n.scans(ctx, b)
 	if err != nil {
 		return err
 	}
-	media := sockdiag.Occupied(udp, b.LocalIP, sockdiag.UDP, b.MediaFirst, b.MediaLast)
-	gate := sockdiag.Occupied(udp, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port)
-	backend := sockdiag.Occupied(tcp, b.RelayBackend.BindIP, sockdiag.TCP, b.RelayBackend.Port, b.RelayBackend.Port)
 	switch {
-	case !media.Complete || !gate.Complete || !backend.Complete:
-		return nil
 	case len(media.Live) > 0 || len(backend.Live) > 0 || authorized && len(gate.Live) > 0:
 		return n.quarantine(ctx, block, "Cleaning", "CleaningEvidenceConflict")
-	case len(gate.Live) > 0:
+	case !media.Complete || !gate.Complete || !backend.Complete || len(gate.Live) > 0:
 		return nil
 	}
 	c, err := n.Media(ctx, block)

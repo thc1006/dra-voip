@@ -130,10 +130,8 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 	}
 	mode := proc.ProbeNetNSMode()
 	n.Claims, n.Journal, n.CDI = files.ClaimsDir, files.JournalDir, files.CDIDir
-	n.RelayEpochs, n.BlockQuarantines, n.Dump, n.Alive = relayEpochs, quarantines, sockdiag.Read, proc.Identity.Alive
-	n.Boottime, n.Monotonic = clock(unix.CLOCK_BOOTTIME), clock(unix.CLOCK_MONOTONIC)
-	n.SelfCheck = hostcheck.SelfCheck
-	n.Addresses = addresses
+	n.RelayEpochs, n.BlockQuarantines = relayEpochs, quarantines
+	probes(n)
 	n.Caller = func(pidfd, pid int, podUID string) (proc.Identity, error) {
 		return proc.CheckCaller(pidfd, pid, podUID, mode, netns, proc.ReadCgroup)
 	}
@@ -175,6 +173,14 @@ func (c claimGets) RoundTrip(req *http.Request) (*http.Response, error) {
 		_ = c.n.Events.Record("claim-get", map[string]any{"path": req.URL.Path, "tookNs": time.Since(start)})
 	}
 	return resp, err
+}
+
+// probes fills n's reads of the host that need no setup.
+func probes(n *node.Node) {
+	n.Dump, n.DumpPorts, n.Alive = sockdiag.Read, sockdiag.ReadPorts, proc.Identity.Alive
+	n.Boottime, n.Monotonic = clock(unix.CLOCK_BOOTTIME), clock(unix.CLOCK_MONOTONIC)
+	n.SelfCheck = hostcheck.SelfCheck
+	n.Addresses = addresses
 }
 
 // clock returns a reader of clock id in ns.

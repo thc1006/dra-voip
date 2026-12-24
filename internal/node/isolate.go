@@ -159,13 +159,13 @@ var podUIDs = func(pid int) ([]string, error) {
 // names, as a relay does; it does not need state.db (design L438). Any
 // other holder is only logged.
 func (n *Node) killHolders(ctx context.Context, blocks []endpoint.Block) error {
-	udp, _, err := n.dumps(ctx)
-	if err != nil {
-		return err
-	}
 	var inodes []uint64
 	for _, b := range blocks {
-		live, ok := sockdiag.Occupied(udp, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port).Periodic()
+		s, err := n.occupied(ctx, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port)
+		if err != nil {
+			return err
+		}
+		live, ok := s.Periodic()
 		if !ok {
 			return fmt.Errorf("%w: socket scan incomplete", reconcile.ErrRetry)
 		}
