@@ -592,6 +592,14 @@ message names: releases before schema 3 name `helm rollback first`, which does n
 apply here. On kind that took 7 seconds, and the node published its blocks in their
 states as before.
 
+From this release on, a voip-controller that stops after the API server refused a relay's
+Create writes `create-refused` for that relay into the ledger, and creates the relay
+again when it runs next. An older voip-controller, after a rollback, reads that value as
+not a UUID: it logs `relay's ledger value is not a UUID; it is not created again`,
+creates no Pod for the relay, and sets its Relay's `Stopped` condition with the reason
+`PodGone`. Once the newer release runs again and the relay's new Pod exists, it removes
+that condition. *Not yet run from this guide.*
+
 If the API server goes away during `helm upgrade` or `helm rollback`, the command fails
 and the release may be left half applied. Run the same command again once the API
 server answers. *Not yet run from this guide.*
