@@ -73,6 +73,8 @@ kubelet_signal() { on "$a" "sudo systemctl kill --signal $1 kubelet"; }
 cut=
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
+  # A subshell forked as a signal came may run the trap too.
+  [[ $BASHPID == "$$" ]] || return 0
   # A signal during the cleanup must not stop it halfway.
   trap '' INT TERM HUP
   if [[ -n $cut ]]; then
@@ -113,7 +115,9 @@ f02_relays
 step "the cut"
 jq -n --arg off "${cut_for}s" '{steps: [{id: "cut-worker-a", kind: "port-block", match: "iifname \"lg-worker-a\"", on: "0s", off: $off},
   {id: "cut-worker-a-in", kind: "port-block", match: "oifname \"lg-worker-a\"", on: "0s", off: $off}]}' >"$out/plan.json"
-"$stage/bin/g0run" faults -plan "$out/plan.json" -out "$out" -state "$state" -lock-fd 3 >"$out/faults.txt" 2>&1 &
+# finish stops g0run; a second signal, from one to the run's group, would
+# cut its teardown short.
+setsid "$stage/bin/g0run" faults -plan "$out/plan.json" -out "$out" -state "$state" -lock-fd 3 >"$out/faults.txt" 2>&1 &
 cut=$!
 start=$(date +%s)
 wait_for 120 "worker-a NotReady" notready

@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
@@ -41,8 +42,11 @@ import (
 // it sends TERM to its caller whenever it runs FAKE_SSH_TERM. crictl on
 // worker-a lists FAKE_NODE_CONTAINERS when set, else c0ffee. The API
 // server never answers the cleanup's taint and delete: kubectl gives up
-// with its timeout flags, and without them it logs "kubectl hung". It
-// returns the output directory, the lab's calls and the driver's error.
+// with its timeout flags, and without them it logs "kubectl hung". With
+// FAKE_GROUP_TERM set, sleep 50 blocks, and g0run then sends TERM to the
+// driver's process group, logs each signal it gets and ends 5 s after the
+// first. It returns the output directory, the lab's calls and the
+// driver's error.
 func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	evicted, gone := filepath.Join(t.TempDir(), "evicted"), filepath.Join(t.TempDir(), "gone")
@@ -81,7 +85,7 @@ esac
 	bin := strings.TrimPrefix(strings.SplitN(env[0], string(os.PathListSeparator), 2)[0], "PATH=")
 	stage := strings.TrimPrefix(env[2], "STAGE=")
 	labfake.WriteFiles(t, map[string]string{
-		filepath.Join(bin, "sleep"): "#!/bin/sh\n",
+		filepath.Join(bin, "sleep"): "#!/bin/sh\n[ -z \"${FAKE_GROUP_TERM:-}\" ] || [ \"$1\" != 50 ] || { echo \"sleep 50\" >>" + calls + "; exec /bin/sleep 60; }\n",
 		filepath.Join(bin, "sudo"):  "#!/bin/sh\necho \"sudo $*\" >>" + calls + "\necho 'g3-heartbeat 2026-12-21T00:00:00Z voip-relay=1 rtpengine=2'\n",
 		filepath.Join(bin, "ssh"): "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + `
 cat >/dev/null
@@ -98,12 +102,23 @@ mkdir -p "$5/injections" && echo '[{"id": "cut-worker-a", "kind": "port-block", 
   {"id": "cut-worker-a-off", "kind": "unblock", "observed": true, "eMin": "2026-12-21T00:20:00Z"},
   {"id": "cut-worker-a-in", "kind": "port-block", "observed": true, "eMax": "2026-12-21T00:10:00Z", "nftCounter": {"after": 1}},
   {"id": "cut-worker-a-in-off", "kind": "unblock", "observed": true, "eMin": "2026-12-21T00:20:00Z"}]' >"$5/injections/faults.json"
+if [ -n "${FAKE_GROUP_TERM:-}" ]; then
+  trap 'got=1; echo "g0run got a signal" >>` + calls + `' INT TERM HUP
+  i=0
+  until grep -qx "sleep 50" ` + calls + ` || [ $i -ge 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
+  [ "$PPID" -gt 1 ] && kill -TERM -"$PPID"
+  i=0
+  while [ -z "${got:-}" ] && [ $i -lt 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
+  /bin/sleep 5
+  echo "g0run exits" >>` + calls + `
+fi
 exit ${FAKE_G0RUN_RC:-0}
 `,
 	})
 	out := t.TempDir()
 	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "f02lab.sh"), out)
 	cmd.Env = append(append(os.Environ(), env...), extra...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	b, err := cmd.CombinedOutput()
 	t.Logf("%s", b)
 	c, _ := os.ReadFile(calls)
@@ -241,6 +256,16 @@ func TestF02LabCutFailed(t *testing.T) {
 				t.Errorf("f02lab.sh with g0run failing: error %v, calls\n%s\nwant an error, %q in order after g0run and no kubectl hung", err, calls, tc.want)
 			}
 		})
+	}
+}
+
+// A TERM to the run's process group, as the g3 runner sends, reaches
+// g0run once, from finish, which waits for g0run before kubelet goes on.
+func TestF02LabGroupTerm(t *testing.T) {
+	_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_GROUP_TERM=1")
+	want := []string{"g0run got a signal", "g0run exits", "ssh sudo systemctl kill --signal CONT kubelet"}
+	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
+		t.Errorf("f02lab.sh with a TERM to its group: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", err, n, calls, want)
 	}
 }
 

@@ -59,8 +59,10 @@ import (
 // is the old dra-voip-node Pod from its second read unless FAKE_OLD_POD
 // is stays.
 // In node-deleted without FAKE_OLD_POD the Pod watch shows PodGC's
-// delete of the old Pod. It returns the output directory, the lab's
-// calls and the driver's error.
+// delete of the old Pod. With FAKE_GROUP_TERM set, sleep 50 blocks, and
+// g0run faults then sends TERM to the driver's process group, logs each
+// signal it gets and ends 5 s after the first. It returns the output
+// directory, the lab's calls and the driver's error.
 func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	fake := t.TempDir()
@@ -109,7 +111,8 @@ esac
 	bin := strings.TrimPrefix(strings.SplitN(env[0], string(os.PathListSeparator), 2)[0], "PATH=")
 	state, stage := strings.TrimPrefix(env[1], "LAB_STATE="), strings.TrimPrefix(env[2], "STAGE=")
 	labfake.WriteFiles(t, map[string]string{
-		filepath.Join(bin, "sleep"): "#!/bin/sh\necho \"sleep $1\" >>" + calls + "\n" + `[ -z "${FAKE_WAIT_SLEEPS:-}" ] || [ "$1" != 2 ] || exec /bin/sleep 2` + "\n",
+		filepath.Join(bin, "sleep"): "#!/bin/sh\necho \"sleep $1\" >>" + calls + "\n" + `[ -z "${FAKE_WAIT_SLEEPS:-}" ] || [ "$1" != 2 ] || exec /bin/sleep 2` + "\n" +
+			`[ -z "${FAKE_GROUP_TERM:-}" ] || [ "$1" != 50 ] || exec /bin/sleep 60` + "\n",
 		filepath.Join(bin, "date"): `#!/bin/sh
 if [ -n "${FAKE_LATE:-}" ] && [ "$*" = +%s ] && [ -e ` + joined + ` ]; then echo $(($(/bin/date +%s) + 800)); else exec /bin/date "$@"; fi
 `,
@@ -155,7 +158,17 @@ esac
 for x; do [ "$p" = -out ] && o=$x; p=$x; done
 mkdir -p "$o/injections"
 case $1 in
-faults) echo '[]' >"$o/injections/faults.json" ;;
+faults)
+  echo '[]' >"$o/injections/faults.json"
+  [ -n "${FAKE_GROUP_TERM:-}" ] || exit 0
+  trap 'got=1; echo "g0run got a signal" >>` + calls + `' INT TERM HUP
+  i=0
+  until grep -qx "sleep 50" ` + calls + ` || [ $i -ge 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
+  [ "$PPID" -gt 1 ] && kill -TERM -"$PPID"
+  i=0
+  while [ -z "${got:-}" ] && [ $i -lt 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
+  /bin/sleep 5
+  echo "g0run exits" >>` + calls + ` ;;
 fence) echo '{"stopped": "2026-12-21T00:13:30Z"}' >"$o/fence.json" && touch ` + fenced + ` ;;
 esac
 `,
@@ -166,6 +179,7 @@ if ` + gone + `; then echo "transferred x"; else echo "x: Pods still use the cla
 	out := t.TempDir()
 	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "d13lab.sh"), out)
 	cmd.Env = append(append(os.Environ(), env...), extra...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var b bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &b, &b
 	if err := cmd.Start(); err != nil {
@@ -276,6 +290,16 @@ func TestD13LabWatchEnded(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, "watch-whole")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("d13lab.sh with every watch ended: stat watch-whole = %v, want it missing", err)
+	}
+}
+
+// A TERM to the run's process group reaches g0run faults once, from
+// finish, which waits for it.
+func TestD13LabGroupTerm(t *testing.T) {
+	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_GROUP_TERM=1")
+	want := []string{"g0run got a signal", "g0run exits"}
+	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
+		t.Errorf("d13lab.sh with a TERM to its group: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", err, n, calls, want)
 	}
 }
 

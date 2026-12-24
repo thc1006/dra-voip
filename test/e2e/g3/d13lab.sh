@@ -94,6 +94,8 @@ cut=
 follows=()
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
+  # A subshell forked as a signal came may run the trap too.
+  [[ $BASHPID == "$$" ]] || return 0
   f02_unwatch
   for p in "${follows[@]}"; do kill $(pgrep -P "$p") "$p" 2>/dev/null || true; done
   if [[ -n $cut ]]; then
@@ -133,7 +135,9 @@ jq -n '[["media-worker-c", "lm-worker-c", "0s", "1500s"], ["t1-worker-a", "lg-wo
   {steps: [.[] | {id: .[0], match: "iifname \"\(.[1])\"", on: .[2], off: .[3]}, {id: (.[0] + "-in"), match: "oifname \"\(.[1])\"", on: .[2], off: .[3]}]
     | map({kind: "port-block"} + .)}' >"$out/plan.json"
 t0=$(($(date +%s) + 5))
-"$stage/bin/g0run" faults -plan "$out/plan.json" -out "$out" -start "$(date -u -d "@$t0" +%FT%TZ)" -state "$state" -lock-fd 3 \
+# finish stops g0run; a second signal, from one to the run's group, would
+# cut its teardown short.
+setsid "$stage/bin/g0run" faults -plan "$out/plan.json" -out "$out" -start "$(date -u -d "@$t0" +%FT%TZ)" -state "$state" -lock-fd 3 \
   >"$out/faults.txt" 2>&1 &
 cut=$!
 wait_for 120 notready
