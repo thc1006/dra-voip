@@ -22,6 +22,7 @@ import (
 	"bufio"
 	"log/slog"
 	"net"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/journal"
@@ -42,5 +43,8 @@ func ServeEpochGate(udp *net.UDPConn, backend net.Conn, claim, epoch, path strin
 	}
 	defer func() { _ = j.Close() }()
 	g := newEpochGate(claim, id, ngBackend{backend, bufio.NewReader(backend), log}, j)
+	// A busy disk can hold the journal's fsync past 500 ms. 4 s stays
+	// below Kamailio's five tries of 1000 ms.
+	g.deadline = 4 * time.Second
 	return serveNG(udp, log, g.deadline, g.handle)
 }
