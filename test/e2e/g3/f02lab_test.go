@@ -38,7 +38,8 @@ import (
 // relay-a's Pod is deleted without force, it is gone and its RelayEpoch
 // has ended. relay-n's Pod is not found once deleted. With FAKE_SSH_FAILS
 // set to N, ssh fails the first N times it runs true or restarts kubelet;
-// it sends TERM to its caller whenever it runs FAKE_SSH_TERM. It returns
+// it sends TERM to its caller whenever it runs FAKE_SSH_TERM. crictl on
+// worker-a lists FAKE_NODE_CONTAINERS when set, else c0ffee. It returns
 // the output directory, the lab's calls and the driver's error.
 func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
@@ -82,7 +83,7 @@ esac
 cat >/dev/null
 [ "$1" != "${FAKE_SSH_TERM:-}" ] || kill -TERM $PPID
 case $1 in
-*"crictl ps -q"*) echo c0ffee ;;
+*"crictl ps -q"*) printf '%s\n' "${FAKE_NODE_CONTAINERS-c0ffee}" ;;
 "sudo cat /tmp/g3-node.log") echo "copy on worker-a" ;;
 true) [ "$(grep -cxF "ssh $1" ` + calls + `)" -gt "${FAKE_SSH_FAILS:-0}" ] ;;
 "sudo systemctl restart kubelet") [ "$(grep -cxF "ssh $1" ` + calls + `)" -gt "${FAKE_SSH_FAILS:-0}" ] && touch ` + restarted + ` ;;
@@ -197,6 +198,20 @@ func TestF02LabWatchEnded(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, "watch-whole")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("f02lab.sh with every watch ended: stat watch-whole = %v, want it missing", err)
+	}
+}
+
+// f02lab.sh copies the log of the one dra-voip-node container on
+// worker-a, and stops before the cut when it finds none or two.
+func TestF02LabNodeContainer(t *testing.T) {
+	for _, tc := range []struct{ name, ids string }{{name: "none"}, {name: "two", ids: "c0ffee\nbeef"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_NODE_CONTAINERS="+tc.ids)
+			steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+			if err == nil || !strings.Contains(string(steps), "not one dra-voip-node container on worker-a") || strings.Contains(calls, "g0run faults") {
+				t.Errorf("f02lab.sh with containers %q: error %v, steps\n%s\ncalls\n%s\nwant an error naming the containers and no g0run faults", tc.ids, err, steps, calls)
+			}
+		})
 	}
 }
 
