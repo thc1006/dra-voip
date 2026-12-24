@@ -198,7 +198,7 @@ func (tn *testNode) publishing() map[string]string {
 	taints := map[string]string{}
 	tn.publishTainted = func(ctx context.Context, _ string) error {
 		var entries []publish.Entry
-		if err := tn.Ledger.update(ctx, func(tx *ledgerTx) (err error) { entries, _, err = tn.entries(tx, onAnyHost); return err }); err != nil {
+		if err := tn.Ledger.update(ctx, func(tx *ledgerTx) (err error) { entries, _, _, err = tn.entries(tx, onAnyHost); return err }); err != nil {
 			return err
 		}
 		for _, d := range publish.Resources(tn.NodeName, entries).Pools[tn.NodeName].Slices[0].Devices {

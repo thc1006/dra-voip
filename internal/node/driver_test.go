@@ -65,7 +65,7 @@ func TestDriverServesNode(t *testing.T) {
 		t.Fatalf("Prepare = %+v, %v; want the claim's CDI device", res, err)
 	}
 	var got []publish.Entry
-	err = tn.Ledger.update(t.Context(), func(tx *ledgerTx) (err error) { got, _, err = tn.entries(tx, onAnyHost); return err })
+	err = tn.Ledger.update(t.Context(), func(tx *ledgerTx) (err error) { got, _, _, err = tn.entries(tx, onAnyHost); return err })
 	if err != nil || len(got) != 1 || got[0].Name != testBlock || got[0].State != "Prepared" || got[0].Block.MediaFirst != 20000 {
 		t.Errorf("entries = %+v, %v; want %s Prepared", got, err, testBlock)
 	}

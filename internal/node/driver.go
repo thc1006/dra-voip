@@ -105,33 +105,37 @@ func (d *Driver) WatchHealthStatus(context.Context, chan<- kubeletplugin.DeviceH
 
 // entries are the blocks of n's record to publish, with their states,
 // frozen unless the last reconcile found the record neither frozen nor
-// to isolate (design L432), and absent, the unretired blocks left out as
-// onHost says their localIP is on no interface: Prepare would refuse
-// them. Blocks of another authority than this build's are left out
-// too, and every block of another machine's record (design L418). The
-// baseline build publishes none: its blocks are not granted through DRA.
-func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent []publish.Entry, err error) {
+// to isolate (design L432), and the unretired blocks left out: absent,
+// as onHost says their localIP is on no interface and Prepare would
+// refuse them, and other, as another authority than this build's grants
+// them. Every block of another machine's record is left out (design
+// L418). The baseline build publishes none: its blocks are not granted
+// through DRA.
+func (n *Node) entries(tx *ledgerTx, onHost func(netip.Addr) bool) (out, absent, other []publish.Entry, err error) {
 	if n.notMine.Load() || endpoint.BuildAuthority != endpoint.AuthorityDRA {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	blocks, err := tx.tx.Blocks(n.Record)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, b := range blocks {
 		blk, err := n.blockOf(tx.tx, b.Name)
 		if err != nil {
-			return nil, nil, err
-		}
-		if blk.Authority != endpoint.BuildAuthority {
-			continue
+			return nil, nil, nil, err
 		}
 		e := publish.Entry{Name: b.Name, Block: blk, State: b.State, Frozen: n.frozen.Load()}
+		if blk.Authority != endpoint.BuildAuthority {
+			if b.State != "Retired" {
+				other = append(other, e)
+			}
+			continue
+		}
 		if b.State != "Retired" && !onHost(blk.LocalIP) {
 			absent = append(absent, e)
 			continue
 		}
 		out = append(out, e)
 	}
-	return out, absent, nil
+	return out, absent, other, nil
 }

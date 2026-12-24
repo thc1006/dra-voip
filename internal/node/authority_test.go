@@ -56,12 +56,13 @@ func addBlockOf(t *testing.T, tn *testNode, a endpoint.Authority, set int) strin
 }
 
 // A block of the other authority is neither published nor prepared, and
+// publish sends a BlockOtherAuthority Event for it unless it is Retired;
 // the baseline build publishes none.
 func TestOtherAuthorityRefused(t *testing.T) {
 	tn := newTestNode(t)
 	own, other := addBlockOf(t, tn, endpoint.BuildAuthority, 2), addBlockOf(t, tn, otherAuthority, 3)
 	var got []publish.Entry
-	if err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) (err error) { got, _, err = tn.entries(tx, onAnyHost); return err }); err != nil {
+	if err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) (err error) { got, _, _, err = tn.entries(tx, onAnyHost); return err }); err != nil {
 		t.Fatal(err)
 	}
 	published := func(name string) bool {
@@ -71,6 +72,26 @@ func TestOtherAuthorityRefused(t *testing.T) {
 	if published(own) != wantOwn || published(other) {
 		t.Errorf("entries %+v: %s of %s published %v, want %v; %s of %s published %v, want false",
 			got, own, endpoint.BuildAuthority, published(own), wantOwn, other, otherAuthority, published(other))
+	}
+	retired := addBlockOf(t, tn, otherAuthority, 4)
+	if err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeBlock(testRecord, retired, func(b *state.BlockRecord) error {
+			b.State, b.RetiredFrom, b.RetiredClean = "Retired", "Available", true
+			return nil
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pb, kube := publisher(t, tn, &devicesPlugin{})
+	if err := pb.publish(t.Context(), kube, tn.Node, tn.NodeName); err != nil {
+		t.Fatal(err)
+	}
+	want := 0
+	if wantOwn {
+		want = 1
+	}
+	if events := tn.nodeEvents(t, BlockOtherAuthority); len(events) != want || want == 1 && !strings.Contains(events[0], other) {
+		t.Errorf("%s Events %q, want %d naming %s", BlockOtherAuthority, events, want, other)
 	}
 	c := testClaim(testUID)
 	c.Status.Allocation.Devices.Results[0].Device = other

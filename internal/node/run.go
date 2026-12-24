@@ -485,7 +485,9 @@ type publication struct {
 }
 
 // publish publishes the blocks of n, if any, for the Node node. A block
-// whose localIP is on no interface gets a LocalIPAbsent Event instead.
+// whose localIP is on no interface gets a LocalIPAbsent Event instead, and
+// a block of another authority that is not Retired a BlockOtherAuthority
+// Event.
 // When the host's addresses cannot be read, the last ones read apply,
 // or none before the first read: a failed read must not hold back taints.
 // Without a Publisher, as in the baseline build, it publishes nothing.
@@ -515,11 +517,15 @@ func (pb *publication) publish(ctx context.Context, kube kubernetes.Interface, n
 		return err
 	}
 	pb.mu.Lock()
-	absent, err := pb.update(ctx, n, nd.UID)
+	absent, other, err := pb.update(ctx, n, nd.UID)
 	pb.mu.Unlock()
 	for _, e := range absent {
 		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "LocalIPAbsent", e.Name,
 			fmt.Sprintf("block %s is not published: its localIP %v is on no interface of the node", e.Name, e.Block.LocalIP))
+	}
+	for _, e := range other {
+		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, BlockOtherAuthority, e.Name,
+			fmt.Sprintf("block %s is not published: it is granted by %s, not %s", e.Name, e.Block.Authority, endpoint.BuildAuthority))
 	}
 	return err
 }
@@ -536,7 +542,7 @@ func (pb *publication) start(ctx context.Context, n *Node, uid types.UID) error 
 	}
 	pb.done = false
 	var entries []publish.Entry
-	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { entries, _, err = n.entries(tx, pb.onHost); return err })
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { entries, _, _, err = n.entries(tx, pb.onHost); return err })
 	pb.mu.Unlock()
 	if err != nil {
 		return err
@@ -552,17 +558,18 @@ func (pb *publication) start(ctx context.Context, n *Node, uid types.UID) error 
 
 // update publishes n's blocks for the Node with uid under the local
 // lock, so that no commit falls between the read and the publication
-// (design L99), and returns those left out as absent. pb.mu is held.
-func (pb *publication) update(ctx context.Context, n *Node, uid types.UID) (absent []publish.Entry, err error) {
+// (design L99), and returns those left out as absent and as other, as
+// entries does. pb.mu is held.
+func (pb *publication) update(ctx context.Context, n *Node, uid types.UID) (absent, other []publish.Entry, err error) {
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		entries, out, err := n.entries(tx, pb.onHost)
+		entries, a, o, err := n.entries(tx, pb.onHost)
 		if err != nil {
 			return err
 		}
-		absent = out
+		absent, other = a, o
 		return pb.send(ctx, uid, entries)
 	})
-	return absent, err
+	return absent, other, err
 }
 
 // prepared publishes n's blocks for the Node's UID as last read, then
@@ -574,7 +581,7 @@ func (pb *publication) prepared(ctx context.Context, n *Node, block string) erro
 		pb.mu.Unlock()
 		return errors.New("no plugin publishes the blocks")
 	}
-	_, err := pb.update(ctx, n, pb.uid)
+	_, _, err := pb.update(ctx, n, pb.uid)
 	state := ""
 	for _, e := range pb.entries {
 		if e.Name == block {
