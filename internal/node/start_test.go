@@ -1185,6 +1185,49 @@ func TestReconcileStartEarlierBootGrantFilesFirst(t *testing.T) {
 // next start goes on and a sync creates it.
 func TestReconcileStartEarlierBootAuthorize(t *testing.T) {
 	tn := newStartNode(t)
+	in := tn.authorizeAcrossBoot(t)
+	tn.dumps = nil
+	refused := errors.New("refused")
+	tn.bqs.err = refused
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, refused) || !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("reconcileStart = %v, want %v as a retry", err, refused)
+	}
+	tn.bqs.err = nil
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatalf("reconcileStart again: %v", err)
+	}
+	tn.syncAcrossBoot(t, "Prepared", in.Body.Epoch)
+	tn.quarantinedUnder(t, in)
+}
+
+// A start that finds state.db may have lost its last commit also
+// quarantines the block of an earlier boot's AuthorizeStart under the
+// intent's epoch.
+func TestRow13EarlierBootAuthorize(t *testing.T) {
+	tn := newStartNode(t)
+	in := tn.authorizeAcrossBoot(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true}}
+	tn.lostCommit = filepath.Join(t.TempDir(), "lost-commit")
+	for range 2 {
+		if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+			t.Fatalf("reconcileStart: %v", err)
+		}
+	}
+	if len(tn.bqs.objs) != 1 {
+		t.Errorf("%d BlockQuarantines, want 1", len(tn.bqs.objs))
+	}
+	for _, bq := range tn.bqs.objs {
+		if s := bq.Spec; !slices.Equal(s.Epochs, []string{in.Body.Epoch.String()}) {
+			t.Errorf("BlockQuarantine %s with epochs %v, want %v", s.Reason, s.Epochs, in.Body.Epoch)
+		}
+	}
+	tn.quarantinedUnder(t, in)
+}
+
+// authorizeAcrossBoot starts tn, leaves an AuthorizeStart whose CAS took
+// effect without an answer, and reboots.
+func (tn *testNode) authorizeAcrossBoot(t *testing.T) reconcile.Intent {
+	t.Helper()
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
 		t.Fatal(err)
 	}
@@ -1206,18 +1249,14 @@ func TestReconcileStartEarlierBootAuthorize(t *testing.T) {
 		t.Fatalf("intent %+v, %v; want one AuthorizeStart", in, err)
 	}
 	tn.reboot(t)
-	tn.dumps = nil
-	refused := errors.New("refused")
-	tn.bqs.err = refused
-	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, refused) || !errors.Is(err, reconcile.ErrRetry) {
-		t.Fatalf("reconcileStart = %v, want %v as a retry", err, refused)
-	}
-	tn.bqs.err = nil
-	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
-		t.Fatalf("reconcileStart again: %v", err)
-	}
-	tn.syncAcrossBoot(t, "Prepared", in.Body.Epoch)
-	err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+	return in
+}
+
+// quarantinedUnder checks that AuthorizeStart in is abandoned, its block
+// Quarantined under its epoch, and the epoch kept and ended.
+func (tn *testNode) quarantinedUnder(t *testing.T, in reconcile.Intent) {
+	t.Helper()
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
 		e, ok, err := tx.Epoch(testRecord, in.Body.Epoch)
 		if b, _, _ := tx.Block(testRecord, testBlock); b.State != "Quarantined" || b.Epoch != in.Body.Epoch || !ok || e.BootID != testUID {
 			t.Errorf("block %s with epoch %v, epoch %+v stored %v; want Quarantined with %v of boot %s", b.State, b.Epoch, e, ok, in.Body.Epoch, testUID)
