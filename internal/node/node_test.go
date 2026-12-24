@@ -69,6 +69,7 @@ type fakeAPI struct {
 	watches    int // Watch calls of every record
 	watchErrs  int // a Watch of every record fails this many times first
 	watchEnds  int // then this many end at once
+	getErrs    int // Get fails this many times first
 	statusErrs int // UpdateStatus fails this many times first
 	lostCAS    int // this many CASes take effect and fail all the same
 	casErrs    int // this many CASes fail without taking effect
@@ -89,6 +90,10 @@ func (a *fakeAPI) Get(ctx context.Context, _ string) (*v1alpha1.EndpointOwnershi
 	a.requests++
 	if a.gone {
 		return nil, time.Time{}, apierrors.NewNotFound(schema.GroupResource{Resource: "endpointownerships"}, a.eo.Name)
+	}
+	if a.getErrs > 0 {
+		a.getErrs--
+		return nil, time.Time{}, errors.New("connection refused")
 	}
 	return a.eo.DeepCopy(), time.Now(), nil
 }

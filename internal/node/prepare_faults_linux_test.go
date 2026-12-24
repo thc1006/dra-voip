@@ -54,7 +54,7 @@ func TestPrepareBeforeReplyFault(t *testing.T) {
 }
 
 // A Prepare that finishes its grant while the record is ahead of
-// state.db publishes every block of the record tainted.
+// state.db publishes every block of the record tainted, and fails.
 func TestPrepareChecksRecordBeforePublishing(t *testing.T) {
 	tn, other := startTwo(t)
 	failOnce(t, fault.PrepareAfterCAS)
@@ -65,8 +65,8 @@ func TestPrepareChecksRecordBeforePublishing(t *testing.T) {
 	st.Generation, st.TxnID, st.WriteID = st.Generation+3, ids.TxnID{8}.String(), ids.WriteID{6}.String()
 	tn.api.put(st)
 	taints := tn.publishing()
-	if _, err := tn.prepare(t); err != nil {
-		t.Fatalf("second Prepare: %v", err)
+	if _, err := tn.prepare(t); err == nil {
+		t.Error("second Prepare succeeded, want an error")
 	}
 	for _, b := range []string{testBlock, other} {
 		if got, want := taints[b], "Quarantined"; got != want {

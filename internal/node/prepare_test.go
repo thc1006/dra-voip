@@ -43,6 +43,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -232,6 +233,34 @@ func TestPreparePublishesOtherAvailable(t *testing.T) {
 	want := map[string]string{testBlock: "Prepared", other: ""}
 	if !maps.Equal(taints, want) {
 		t.Errorf("published taints %v, want %v", taints, want)
+	}
+}
+
+// A Prepare that cannot check state.db against the record, or finds the
+// record to initialize after a transfer, publishes nothing and is retried.
+func TestPrepareUncheckedPublishesNothing(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(*testNode)
+	}{
+		{"record unread", func(tn *testNode) { tn.api.getErrs = 1 }},
+		{"record gone", func(tn *testNode) { tn.api.gone = true }},
+		{"transfer", func(tn *testNode) {
+			tn.api.eo.Spec.Owners = append(tn.api.eo.Spec.Owners, v1alpha1.Owner{MachineUUID: testMachine, NodeName: tn.NodeName, Incarnation: 2})
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn, _ := startTwo(t)
+			tn.mustPrepare(t)
+			taints := tn.publishing()
+			c.setup(tn)
+			if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) {
+				t.Errorf("Prepare = %v, want a retry", err)
+			}
+			if len(taints) != 0 {
+				t.Errorf("published %v, want nothing", taints)
+			}
+		})
 	}
 }
 

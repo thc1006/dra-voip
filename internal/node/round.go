@@ -107,20 +107,27 @@ func (n *Node) judge(ctx context.Context) (eo *v1alpha1.EndpointOwnership, e rec
 }
 
 // isolateStale isolates the record's blocks on rows 3, 9, 10 and 13, as
-// a round does; row 7's transfer is left to the round.
-func (n *Node) isolateStale(ctx context.Context) error {
+// a round does, and reports whether it did. Row 7's transfer is left to
+// the round, and until then it is an error to retry.
+func (n *Node) isolateStale(ctx context.Context) (bool, error) {
 	eo, _, _, d, err := n.judge(ctx)
-	if err == nil && eo == nil {
-		err = fmt.Errorf("%w: record %s not found", reconcile.ErrRetry, n.Record)
+	if err != nil {
+		return false, err
 	}
-	if row := isolation(d); err != nil || row == 0 || row == 7 {
-		return err
+	if eo == nil {
+		return false, fmt.Errorf("%w: record %s not found", reconcile.ErrRetry, n.Record)
+	}
+	switch isolation(d) {
+	case 0:
+		return false, nil
+	case 7:
+		return false, fmt.Errorf("%w: record %s: not initialized after its transfer", reconcile.ErrRetry, n.Record)
 	}
 	blocks, err := specBlocks(eo)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return n.isolateRow(ctx, eo, blocks, d)
+	return true, n.isolateRow(ctx, eo, blocks, d)
 }
 
 // frozen reports whether d freezes the record: rows 1, 2, 4 and 14
