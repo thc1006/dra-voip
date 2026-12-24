@@ -34,6 +34,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -857,21 +858,77 @@ func TestOwnedLastOwner(t *testing.T) {
 // refusal with a step that fails is tried again before the node's own
 // record is published.
 func TestRunIsolatesRecordBesideItsOwn(t *testing.T) {
-	defer func(f func(int) ([]string, error)) { podUIDs = f }(podUIDs)
 	for _, tc := range []struct {
 		name string
-		fail func(*testNode)
+		fail func(tn *testNode, runDir string)
 	}{
 		// Each fails at the start and at the first round after it. The
 		// start tries the BlockQuarantine twice, the round once.
-		{"the conflict is not added", func(tn *testNode) { tn.api.statusErrs = 2 }},
-		{"the BlockQuarantine is not created", func(tn *testNode) { tn.bqs.fails = 3 }},
+		{"the conflict is not added", func(tn *testNode, _ string) { tn.api.statusErrs = 2 }},
+		{"the BlockQuarantine is not created", func(tn *testNode, _ string) { tn.bqs.fails = 3 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) { isolateBesideOwn(t, tc.fail) })
 	}
 }
 
-func isolateBesideOwn(t *testing.T, fail func(*testNode)) {
+// A node whose own record fails its start, and is then deleted, stops as
+// a node with no record of its own does, once it refused another
+// machine's record.
+func TestRunOwnRecordGoneBesideRefused(t *testing.T) {
+	s := startBesideOwn(t, func(tn *testNode, _ string) {
+		tn.api.casErrs = 1
+		tn.api.onCAS = func() { tn.api.eo = v1alpha1.EndpointOwnership{} }
+	})
+	select {
+	case err := <-s.r.done:
+		s.r.done <- nil
+		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 3 {
+			t.Errorf("Run = %v, want row 3", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("Run did not end")
+		_ = s.r.stop()
+	}
+}
+
+// A refusal whose note in the run directory is not written is not done:
+// the node's own record is not published.
+func TestRunRefusalNoteNotWritten(t *testing.T) {
+	s := startBesideOwn(t, func(_ *testNode, runDir string) {
+		if err := os.Mkdir(filepath.Join(runDir, testRecord+".refused"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for deadline := time.Now().Add(10 * time.Second); len(nodeEvents(t, s.r.kube, "RecordNotRefused")) == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no RecordNotRefused Event")
+		}
+	}
+	if list, _ := s.r.kube.ResourceV1().ResourceSlices().List(t.Context(), metav1.ListOptions{}); len(list.Items) != 0 {
+		t.Errorf("%d slices published", len(list.Items))
+	}
+	if err := s.r.stop(); err != nil && !errors.Is(err, context.Canceled) {
+		t.Errorf("Run: %v", err)
+	}
+}
+
+// besideOwn is a node restarted with a record of its own, on 10.77.0.12,
+// and testRecord, which it served before and which another machine's
+// node now owns, with a relay on it.
+type besideOwn struct {
+	tn         *testNode
+	r          *testRun
+	relay      *exec.Cmd
+	moved, own *v1alpha1.EndpointOwnership
+	blk, dir   string // own's device; the state directory
+}
+
+// startBesideOwn calls fail with the node's run directory, then starts the
+// node.
+func startBesideOwn(t *testing.T, fail func(tn *testNode, runDir string)) *besideOwn {
+	t.Helper()
+	old := podUIDs
+	t.Cleanup(func() { podUIDs = old })
 	tn := newTestNode(t)
 	// The killed relay's socket is gone.
 	podUIDs = func(int) ([]string, error) {
@@ -910,10 +967,18 @@ func isolateBesideOwn(t *testing.T, fail func(*testNode)) {
 	tn.api.eo = own
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
 	tn.api.mu.Unlock()
-	fail(tn)
-	r = startRunIn(t, tn, dir)
-	if got := r.devices(t, 1); got[0].Name != blk.Name {
-		t.Errorf("published %s, want %s", got[0].Name, blk.Name)
+	fail(tn, filepath.Join(dir, "run"))
+	return &besideOwn{tn: tn, r: startRunIn(t, tn, dir), relay: relay, moved: moved, own: &own, blk: blk.Name, dir: dir}
+}
+
+func isolateBesideOwn(t *testing.T, fail func(tn *testNode, runDir string)) {
+	s := startBesideOwn(t, fail)
+	tn, r, relay, moved, own, dir := s.tn, s.r, s.relay, s.moved, s.own, s.dir
+	if got := r.devices(t, 1); got[0].Name != s.blk {
+		t.Errorf("published %s, want %s", got[0].Name, s.blk)
+	}
+	if got := nodeEvents(t, r.kube, "RecordNotRefused"); len(got) != 1 {
+		t.Errorf("RecordNotRefused Events %q, want 1", got)
 	}
 	tn.api.mu.Lock()
 	if c := moved.Status.Conflicts; len(c) != 1 || c[0].Reason != "ForeignMachine" {
@@ -925,7 +990,7 @@ func isolateBesideOwn(t *testing.T, fail func(*testNode)) {
 		t.Errorf("%d BlockQuarantines at the publish, want 1", n)
 	}
 	tn.bqs.mu.Unlock()
-	err = relay.Wait()
+	err := relay.Wait()
 	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
 		t.Errorf("relay ended with %v, want SIGKILL", err)
 	}

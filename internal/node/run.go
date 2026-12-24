@@ -278,6 +278,8 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 				case !onlyRow3(err):
 					// Tried again before the node's own record is served. %v
 					// keeps the row error from ending Run.
+					n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "RecordNotRefused", o.Name, fmt.Sprintf(
+						"the node serves no record of its own until the steps that isolate record %s of another machine succeed: %v", o.Name, err))
 					return fmt.Errorf("%w: record %s not refused: %v", reconcile.ErrRetry, o.Name, err)
 				}
 			}
