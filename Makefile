@@ -108,12 +108,15 @@ baseline-g0a:
 		-podman-root $(G0A_PODMAN_ROOT) -podman-runroot $(G0A_PODMAN_RUNROOT)
 
 # Once with GO_BUILD_TAGS and race, once without g0a, dravoip_faults,
-# rtpengine263 and race for the files that build only without them, and
-# once with GOOS=darwin for those that build only off Linux.
+# rtpengine263 and race for the files that build only without them, once
+# with GOOS=darwin for those that build only off Linux, and once with
+# dravoip_baseline for the packages that differ in the baseline build.
 lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS),race $(GOLANGCI_LINT_FLAGS) ./...
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS_BASE) $(GOLANGCI_LINT_FLAGS) ./...
 	GOLANGCI_LINT_GOOS=darwin GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
+	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags dravoip_baseline $(GOLANGCI_LINT_FLAGS) \
+		./pkg/endpoint/... ./internal/relay/... ./internal/node/...
 
 verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-ci-deps verify-codegen verify-diagrams
 
