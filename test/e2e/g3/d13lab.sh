@@ -181,8 +181,8 @@ fi
 n=$((t0 + 720 - $(date +%s)))
 ((n > 0)) || n=1
 # Each container has its own file, so two of one Pod do not mix lines.
-# crictl's stdout and stderr are merged on worker-a, here and in the read
-# after a timeout.
+# The follow, the read after a timeout and the read of a later container
+# all run crictl logs with 2>&1 on worker-a, so a log is one stream.
 for x in $followed; do
   on "$a" "sudo timeout $n crictl logs -f ${x%%:*} 2>&1" >"$out/follow-${x%%:*}.log" 2>&1 &
   follows+=($!)
