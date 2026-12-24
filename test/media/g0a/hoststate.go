@@ -213,12 +213,19 @@ func readCPUModel() (string, error) {
 
 // bridgeNetfilter returns the g0aBridgeNetfilter record of run directory
 // dir from its host state readings and IP counters, or nil if one is
-// missing or incomplete. docker's bridges are in the host's netns.
+// incomplete or the first is missing. Without the reading after, as in a
+// run stopped before its capture, the after fields are nil. docker's
+// bridges are in the host's netns.
 func bridgeNetfilter(dir string, docker bool) *runjson.G0aBridgeNetfilter {
 	var st [2]HostState
 	var frag [2]runjson.IPFrag
+	after := true
 	for i := range 2 {
 		s, err := ReadHostStateFile(filepath.Join(dir, HostStateFiles[i]))
+		if i == 1 && errors.Is(err, fs.ErrNotExist) {
+			after = false
+			break
+		}
 		var snmp []byte
 		if err == nil {
 			snmp, err = os.ReadFile(filepath.Join(dir, snmpFiles[i]))
@@ -241,8 +248,11 @@ func bridgeNetfilter(dir string, docker bool) *runjson.G0aBridgeNetfilter {
 	b, a := st[0], st[1]
 	g := &runjson.G0aBridgeNetfilter{Netns: "rootless-netns", BrNetfilterLoaded: b.BrNetfilterLoaded,
 		NfConntrackBridgeLoaded: b.NfConntrackBridgeLoaded, Global: b.Global, Bridge: b.Bridge,
-		Ruleset: runjson.RulesetPair{Before: b.Ruleset, After: &a.Ruleset}, IPFrag: runjson.IPFragPair{Before: frag[0], After: &frag[1]},
-		Containers: b.Containers, Load: runjson.LoadPair{Before: b.Load, After: &a.Load}}
+		Ruleset: runjson.RulesetPair{Before: b.Ruleset}, IPFrag: runjson.IPFragPair{Before: frag[0]},
+		Containers: b.Containers, Load: runjson.LoadPair{Before: b.Load}}
+	if after {
+		g.Ruleset.After, g.IPFrag.After, g.Load.After = &a.Ruleset, &frag[1], &a.Load
+	}
 	if docker {
 		g.Netns = "host"
 	}

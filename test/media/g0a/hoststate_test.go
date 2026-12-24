@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -176,6 +177,15 @@ func TestBridgeNetfilterRecord(t *testing.T) {
 	}
 	if err := WriteRunJSON(dir, r); err != nil {
 		t.Error(err)
+	}
+
+	// A run stopped before its capture read the state only before.
+	if err := os.Remove(filepath.Join(dir, HostStateFiles[1])); err != nil {
+		t.Fatal(err)
+	}
+	want.Ruleset.After, want.IPFrag.After, want.Load.After = nil, nil, nil
+	if r := evidence(t, dir, captureSession()); !reflect.DeepEqual(r.G0aBridgeNetfilter, want) {
+		t.Errorf("without the reading after: g0aBridgeNetfilter\n%+v\nwant\n%+v", r.G0aBridgeNetfilter, want)
 	}
 
 	after.Errors = []string{"lsmod: exit status 1"}
