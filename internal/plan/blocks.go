@@ -76,14 +76,14 @@ func AddBlock(ctx context.Context, c Client, sets Sets, out *Output, name string
 	}
 }
 
-// disableRetired disables the set of each block of r that is retired and
-// that r's status lists retired, as retire does once the node reports it.
+// disableRetired disables the set of each block of r that r's status
+// lists retired, as retire does once the node reports it.
 func disableRetired(ctx context.Context, c Client, sets Sets, r *Record) error {
 	if sets == nil {
 		return nil
 	}
 	for _, e := range r.Blocks {
-		if _, ok := r.RetiredClean[e.Name]; !e.Retired || !ok {
+		if _, ok := r.RetiredClean[e.Name]; !ok {
 			continue
 		}
 		if _, err := DisableSet(ctx, c, sets, r.Name, e.Name); err != nil {
