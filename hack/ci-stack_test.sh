@@ -17,10 +17,10 @@
 # Usage: hack/ci-stack_test.sh
 #
 # Runs hack/ci-stack.sh against a fake gh and sleep on PATH. The fake gh
-# records its arguments, waits GH_SLEEP seconds if set, and answers its
-# Nth call with the pull request in fixture N, or the last one; the real
-# gh is never called. Set VERBOSE=1
-# to print passing checks too.
+# records its arguments, waits GH_SLEEP seconds if set, and answers its Nth
+# call with the pull request in fixture N, or the last one; the real gh is
+# never called. A TERM ends the wait, and the fake notes in GH_STOPPED how
+# many 0.1 s steps it had waited. Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -38,9 +38,8 @@ cat >"$tmp/bin/gh" <<'FAKE'
 #!/usr/bin/env bash
 { printf '[%s]' "$@"; echo; } >>"$GH_ARGV"
 if [[ -n ${GH_SLEEP:-} ]]; then
-  trap 'kill $!' TERM
-  command -p sleep "$GH_SLEEP" &
-  wait $!
+  trap 'echo "$i" >>"$GH_STOPPED"; exit 0' TERM
+  for ((i = 0; i < GH_SLEEP * 10; i++)); do command -p sleep 0.1; done
 fi
 n=$(wc -l <"$GH_ARGV")
 f=$GH_FIXTURES/$n.json
@@ -55,7 +54,7 @@ cat >"$tmp/bin/sleep" <<'FAKE'
 #!/usr/bin/env bash
 FAKE
 chmod +x "$tmp/bin/gh" "$tmp/bin/sleep"
-export PATH="$tmp/bin:$PATH" GH_ARGV=$tmp/argv GH_FIXTURES=$tmp/fixtures
+export PATH="$tmp/bin:$PATH" GH_ARGV=$tmp/argv GH_FIXTURES=$tmp/fixtures GH_STOPPED=$tmp/stopped
 export GH_TOKEN=token DEFAULT_BRANCH=main GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH=$tmp/event.json \
   GITHUB_REPOSITORY=o/r GITHUB_BASE_REF=layer-1 CI_STACK_TRIES=3
 
@@ -123,24 +122,29 @@ if grep -q 'in no stack' "$tmp/err"; then
   fails=$((fails + 1))
   echo "FAIL gh fails every time: the script says the pull request is in no stack: $(cat "$tmp/err")"
 fi
-# slow NAME GH_SLEEP MAX: the script must end within MAX seconds, before
-# its 12 tries, when each call takes GH_SLEEP seconds.
+# slow NAME GH_SLEEP CALLS: when each call takes GH_SLEEP seconds, the
+# script stops at its 5 s deadline after at most CALLS calls, and stops each
+# call of over 10 s within 11 s of the fake's steps. A host that stops the
+# test stops the steps too, and the clock is not read.
 slow() {
-  local start=$SECONDS calls
+  local calls stopped late
   : >"$GH_ARGV"
+  : >"$GH_STOPPED"
   GH_SLEEP=$2 CI_STACK_TRIES=12 CI_STACK_INTERVAL=0 CI_STACK_WAIT=5 "$script" >/dev/null 2>"$tmp/err" || true
   calls=$(wc -l <"$GH_ARGV")
-  if ((SECONDS - start <= $3 && calls < 12)); then
+  stopped=$(wc -l <"$GH_STOPPED")
+  late=$(awk '$1 > 110' "$GH_STOPPED" | wc -l)
+  if ((calls <= $3 && late == 0 && (stopped == calls || $2 <= 10))); then
     passes=$((passes + 1))
     if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $1"; fi
   else
     fails=$((fails + 1))
-    echo "FAIL $1: $((SECONDS - start)) s and $calls gh calls, want at most $3 s and fewer than 12 calls"
+    echo "FAIL $1: $calls gh calls, $stopped stopped by timeout, $late of them late; want at most $3, each call over 10 s stopped within 11 s"
   fi
 }
 answers null
-slow "a slow API stops at the deadline" 2 8
-slow "a hung call is stopped" 60 15
+slow "a slow API stops at the deadline" 2 3
+slow "a hung call is stopped" 60 1
 GITHUB_BASE_REF=main check "a pull request on main is asked once" "" 1
 GH_TOKEN='' check "no token" "" 0
 GITHUB_EVENT_NAME=push check "a push" "" 0
