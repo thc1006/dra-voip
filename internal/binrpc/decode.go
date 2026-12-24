@@ -33,12 +33,14 @@ const (
 // dialog, and ctl sends at most 16,384 dialogs. A variable for tests.
 var maxValues = 1 << 20
 
-// A Value is an int, a string or a struct of a reply. The Members of a
-// struct are values too, and have a Name if Kamailio added them by name.
+// A Value is an int, a double, a string or a struct of a reply. The
+// Members of a struct are values too, and have a Name if Kamailio added
+// them by name. Kamailio sends a long as a double.
 type Value struct {
 	Kind    Kind
 	Name    string
 	Int     int32
+	Double  float64
 	Str     string
 	Members []Value
 }
@@ -66,7 +68,7 @@ func readHeader(r io.Reader) (typ byte, bodyLen, cookie uint32, err error) {
 	if _, err := io.ReadFull(r, h[2:2+l+c]); err != nil {
 		return 0, 0, 0, err
 	}
-	return h[1] >> 4, readUint(h[2 : 2+l]), readUint(h[2+l : 2+l+c]), nil
+	return h[1] >> 4, uint32(readUint(h[2 : 2+l])), uint32(readUint(h[2+l : 2+l+c])), nil
 }
 
 // decodeReply returns the values of a reply body, or a *Fault.
@@ -121,6 +123,9 @@ func (d *decoder) value(depth int) (Value, error) {
 		d.take(1)
 		return d.members(depth + 1)
 	}
+	if len(d.b) > 0 && Kind(d.b[0]&0xf) == Double {
+		return d.double()
+	}
 	k, n, err := d.head()
 	if err != nil {
 		return Value{}, err
@@ -135,7 +140,19 @@ func (d *decoder) value(depth int) (Value, error) {
 		s, err := d.str(n)
 		return Value{Kind: Str, Str: s}, err
 	}
-	return Value{}, fmt.Errorf("record of type %d, want an int, a string or a struct", k)
+	return Value{}, fmt.Errorf("record of type %d, want an int, a double, a string or a struct", k)
+}
+
+// double reads a double, thousandths in a long long of as many bytes as
+// its size bits say; their top bit is no length flag here (binrpc.h L398
+// to L401, L713, L822 to L827).
+func (d *decoder) double() (Value, error) {
+	h := d.take(1)[0]
+	n := int(h >> 4)
+	if n > 8 || n > len(d.b) {
+		return Value{}, fmt.Errorf("double %#x of %d bytes", h, n)
+	}
+	return Value{Kind: Double, Double: float64(int64(readUint(d.take(n)))) / 1000}, nil
 }
 
 // members reads the rest of a struct, whose members may each follow a name
@@ -197,10 +214,10 @@ func (d *decoder) str(n int) (string, error) {
 	return string(d.take(n)[:n-1]), nil
 }
 
-func readUint(b []byte) uint32 {
-	var v uint32
+func readUint(b []byte) uint64 {
+	var v uint64
 	for _, c := range b {
-		v = v<<8 | uint32(c)
+		v = v<<8 | uint64(c)
 	}
 	return v
 }
