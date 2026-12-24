@@ -219,3 +219,22 @@ func TestCheckAnchors(t *testing.T) {
 		t.Errorf("checkAnchors without wavpoll.txt = %+v", c)
 	}
 }
+
+// TestCheckAnchorsNoPolls checks that a UA with an empty wavpoll.txt
+// leaves its pjsua.log closed.
+func TestCheckAnchorsNoPolls(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "wavpoll.txt", "")
+	writeFile(t, dir, "pjsua.log", "")
+	checkAnchors(dir)
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Skip("no /proc/self/fd:", err)
+	}
+	log := filepath.Join(dir, "pjsua.log")
+	for _, fd := range fds {
+		if p, _ := os.Readlink(filepath.Join("/proc/self/fd", fd.Name())); p == log {
+			t.Errorf("fd %s is still open on %s", fd.Name(), log)
+		}
+	}
+}

@@ -154,8 +154,11 @@ func checkAnchors(dir string) Check {
 // a UA's out directory, dated by reads, its polls; 0 if pjsua.log or the
 // line is missing, as when pjsua was killed.
 func recorderDisconnect(dir string, reads []anchors.Read) int64 {
+	if len(reads) == 0 {
+		return 0
+	}
 	f, err := os.Open(filepath.Join(dir, "pjsua.log"))
-	if err != nil || len(reads) == 0 {
+	if err != nil {
 		return 0
 	}
 	defer func() { _ = f.Close() }()
