@@ -120,6 +120,10 @@ func TestBinrpc(t *testing.T) {
 	if len(up) != 1 || member(t, up[0], "uptime").Kind != binrpc.Int || member(t, up[0], "now").Str == "" {
 		t.Errorf("core.uptime: %+v", up)
 	}
+	// ctl sends a long as a double.
+	if total := member(t, call("core.shmmem")[0], "total"); total.Kind != binrpc.Double || total.Double <= 0 {
+		t.Errorf("core.shmmem: total %+v, want a double above 0", total)
+	}
 
 	// Ints of no, one and four bytes.
 	keys := map[string]int32{"s0": 0, "s1": 7, "s2": 0x12345678}

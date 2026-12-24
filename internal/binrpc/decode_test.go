@@ -56,6 +56,14 @@ func TestDecodeBody(t *testing.T) {
 				{Kind: Struct, Name: "slot", Members: []Value{{Kind: Struct, Members: []Value{
 					str("name", "s1"), intval("value", 0), str("type", "int")}}}}}}}},
 		{"16 deep", strings.Repeat("\x03", 16) + strings.Repeat("\x83", 16), []Value{nest(16)}},
+		// binrpc.h L398 to L401 and L822 to L827: thousandths in a long
+		// long. ctl sends a long as one, as in core.shmmem's struct
+		// (binrpc_run.c L1256 to L1259, core_cmd.c L587).
+		{"double", "\x12\x05", []Value{{Kind: Double, Double: 0.005}}},
+		{"double 0", "\x02", []Value{{Kind: Double}}},
+		{"double of a long", "\x03\x65total\x00\x52\x0f\xa0\x00\x00\x00\x83",
+			[]Value{{Kind: Struct, Members: []Value{{Kind: Double, Name: "total", Double: 67108864}}}}},
+		{"negative double", "\x82\xff\xff\xff\xff\xff\xff\xfc\x18", []Value{{Kind: Double, Double: -1}}},
 	} {
 		got, err := decodeBody([]byte(c.in))
 		if err != nil || !reflect.DeepEqual(got, c.want) {
@@ -93,7 +101,8 @@ func TestDecodeBodyRefuses(t *testing.T) {
 		{"str without 0", "\x21ab", "without its 0 byte"},
 		{"str of no bytes", "\x01", "without its 0 byte"},
 		{"struct start with a length", "\x93\x00\x83", "type 3"},
-		{"double", "\x12\x05", "type 2"},
+		{"double of 9 bytes", "\x92\x01\x02\x03\x04\x05\x06\x07\x08\x09", "double 0x92 of 9 bytes"},
+		{"double past the body", "\x42\x01", "double 0x42 of 4 bytes"},
 		{"array", "\x04\x10\x01\x84", "type 4"},
 		{"bytes", "\x16a", "type 6"},
 		{"unknown type", "\x07", "type 7"},

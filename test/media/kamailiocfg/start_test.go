@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -436,6 +437,13 @@ func printValue(b *bytes.Buffer, v binrpc.Value) {
 		b.WriteString("}\n")
 	case binrpc.Int:
 		fmt.Fprintf(b, "%d\n", v.Int)
+	case binrpc.Double:
+		// kamcmd.c L418 to L423.
+		if v.Double == math.Trunc(v.Double) {
+			fmt.Fprintf(b, "%d\n", int64(v.Double))
+		} else {
+			fmt.Fprintf(b, "%f\n", v.Double)
+		}
 	default:
 		b.WriteString(v.Str + "\n")
 	}

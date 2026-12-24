@@ -900,12 +900,10 @@ func TestG2CallStateReleased(t *testing.T) {
 	k := startG2(t, m.sock(1))
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	k.kamcmd("pv.shvSet", "delmax", "int", "2000")
-	// kamcmd in the container: core.shmmem's reply holds doubles, which the
-	// test's binrpc client does not read.
 	field := func(cmd, name string) (string, error) {
-		out, err := k.rt.ExecOutput(t.Context(), k.name, "kamcmd", cmd)
+		out, err := k.call(cmd)
 		if err != nil {
-			return "", fmt.Errorf("kamcmd %s in the container: %w", cmd, err)
+			return "", err
 		}
 		got := rpcStructs(out)
 		if len(got) != 1 || got[0][name] == "" {

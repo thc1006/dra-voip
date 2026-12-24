@@ -31,6 +31,7 @@ type Kind uint8
 const (
 	Int    Kind = 0
 	Str    Kind = 1
+	Double Kind = 2
 	Struct Kind = 3
 	avp    Kind = 5
 )

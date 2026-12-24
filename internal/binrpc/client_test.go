@@ -19,7 +19,9 @@ package binrpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -90,12 +92,31 @@ func appendValue(b []byte, v Value) []byte {
 		return appendInt(b, v.Int)
 	case Str:
 		return appendStr(b, Str, v.Str)
+	case Double:
+		m := uint64(milli(v.Double))
+		return appendUint(appendUint(append(b, 8<<4|byte(Double)), uint32(m>>32), 4), uint32(m), 4)
 	}
 	b = append(b, byte(Struct))
 	for _, m := range v.Members {
 		b = appendValue(b, m)
 	}
 	return append(b, structEnd)
+}
+
+// milli returns a long long that decodes as the double f. The float64 of
+// the one Kamailio sent may be a step away from math.Round(f * 1000).
+func milli(f float64) int64 {
+	m := math.Round(f * 1000)
+	for _, c := range []float64{m, math.Nextafter(m, math.Inf(-1)), math.Nextafter(m, math.Inf(1))} {
+		i := int64(math.MaxInt64)
+		if c < 1<<63 {
+			i = int64(max(c, -1<<63))
+		}
+		if float64(i)/1000 == f {
+			return i
+		}
+	}
+	panic(fmt.Sprintf("no long long decodes as %v", f))
 }
 
 func dial(t *testing.T, path string) *Client {
