@@ -158,6 +158,31 @@ func TestG2ForkBranchFails(t *testing.T) {
 	}
 }
 
+// An RPC that ends a forked call while both branches ring, as in
+// TestG2DialogFailedDelete, leaves the record to a 2xx of the second
+// branch that comes after the 480, and that UA's BYE settles it.
+func TestG2ForkDialogFailedDelete(t *testing.T) {
+	k, _, caller, first, second := forkCall(t, "fork-failed-200")
+	// calleeEnds sends the BYE under To tag callee.
+	second.tag = "callee"
+	first.reply(first.next(t, "INVITE "), "180 Ringing", "")
+	inv := second.next(t, "INVITE ")
+	second.reply(inv, "180 Ringing", "")
+	caller.next(t, "SIP/2.0 180")
+	k.kamcmd("tm.cancel", "s:fork-failed-200", "s:1")
+	first.next(t, "CANCEL ")
+	second.next(t, "CANCEL ")
+	k.endDialog("fork-failed-200")
+	caller.next(t, "SIP/2.0 480")
+	second.reply(inv, "200 OK", answerSDP)
+	k.dropped("fork-failed-200")
+	if rec := k.record("fork-failed-200"); rec["cf"] != "1" {
+		t.Errorf("record after the second branch's 2xx: %v, want cf 1", rec)
+	}
+	k.calleeEnds(second.c, inv.b, "fork-failed-200")
+	noFinal(t, caller)
+}
+
 // finalFailure waits for the caller's final failure, which tm sends only
 // once no branch is left pending.
 func finalFailure(t *testing.T, caller *ua) {
