@@ -23,7 +23,10 @@
 # of D03_POINTS. relay-1 and then relay-2 are listed on worker-a; once
 # relay-1 is Ready and its block tainted, or after 600 s and 30 s, it is
 # deleted, and the run waits up to 600 s for relay-2 to be Ready. OUT_DIR
-# gets what go run ./test/e2e/g3/cmd/judge D03 OUT_DIR reads, as on kind.
+# gets what go run ./test/e2e/g3/cmd/judge D03 OUT_DIR reads, as on kind,
+# and for the record the EndpointOwnerships before relay-1 and at the
+# end, and node-killed.log, the log of the last dra-voip-node container
+# that worker-a restarted.
 
 set -o errexit -o nounset -o pipefail
 
@@ -54,6 +57,7 @@ read -ra points <<<"${D03_POINTS:?}"
 jq -n '[$ARGS.positional[] | {point: ., action: "kill", count: 1}]' --args "${points[@]}" >"$out/faults.json"
 # dra-voip-node may read it at any time.
 on "$a" 'sudo tee /var/lib/dra-voip/faults.json.tmp >/dev/null && sudo mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json' <"$out/faults.json"
+k get endpointownerships -o json >"$out/endpointownerships-before.json"
 
 log "the relays"
 # Not k: $! must be kubectl's own PID.
@@ -85,4 +89,7 @@ watcher=()
 on "$a" 'sudo cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true' >"$out/fault-hits.log"
 k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json >"$out/node-pods.json"
 k get blockquarantines -o json >"$out/blockquarantines.json"
+k get endpointownerships -o json >"$out/endpointownerships-after.json"
+# A run with no kill has no such container; the judge voids it.
+node_log worker-a --previous >"$out/node-killed.log" || true
 log "done"
