@@ -71,17 +71,23 @@ func TestG2Witness(t *testing.T) {
 	callee := newUA(t, "callee", answerSDP)
 	k.dialFrom(newUA(t, "", ""), "witness", callee).ack()
 	callee.next(t, "ACK")
+	// Kamailio does not restart, so every witness has this token.
+	tok := rpcStructs(k.kamcmd("htable.get", "tok", "s:token"))
+	if len(tok) != 1 || tok[0]["value"] == "" {
+		t.Fatalf("tok token: %v, want a value", tok)
+	}
+	token := tok[0]["value"]
 	witness := func(when string, closed []int32, counts ...v1alpha1.WitnessCount) {
 		t.Helper()
-		nonce := fmt.Sprintf("%032x", r.Uint64())
+		nonce := fmt.Sprintf("%016x%016x", r.Uint64(), r.Uint64())
 		recs[0].Status.WitnessRequest = v1alpha1.WitnessRequest{Nonce: nonce, SetIDs: []int32{id}}
 		if err := e.Witness(t.Context(), "eo-a"); err != nil {
 			t.Fatalf("%s: %v", when, err)
 		}
 		w := recs[0].Status.Witness
-		if w.Nonce != nonce || w.Source != "kamailio" || w.KamailioToken == "" || w.CounterFault || w.Unattributed != 0 ||
+		if w.Nonce != nonce || w.Source != "kamailio" || w.KamailioToken != token || w.CounterFault || w.Unattributed != 0 ||
 			!slices.Equal(w.ClosedSetIDs, closed) || !slices.Equal(w.Counts, counts) {
-			t.Errorf("%s: witness %+v; want sets %v closed and counts %+v", when, w, closed, counts)
+			t.Errorf("%s: witness %+v; want token %s, sets %v closed and counts %+v", when, w, token, closed, counts)
 		}
 	}
 	row := v1alpha1.WitnessCount{SetID: id, ClaimUID: want.ClaimUID, Epoch: want.Epoch, Dialogs: 1, Established: 1, TerminalOutstanding: 1}
