@@ -156,7 +156,8 @@ func ask(t *testing.T, from, gate *net.UDPConn, msg string) string {
 	if _, err := from.WriteTo([]byte(msg), gate.LocalAddr()); err != nil {
 		t.Fatal(err)
 	}
-	if err := from.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	// The wait only ends a test that hangs, so a loaded host has room.
+	if err := from.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 2048)

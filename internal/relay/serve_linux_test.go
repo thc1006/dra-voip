@@ -80,11 +80,12 @@ func serveGate(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, g
 // serveGrace is serveGate for a Pod of the given grace period.
 func serveGrace(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, grace time.Duration, log io.Writer) (string, <-chan error) {
 	t.Helper()
-	// Loaded hosts can stall a request past 500 ms; 4 s stays below ask's
-	// 5 s. The restore runs after the cleanup below has waited for Serve.
+	// These tests check replies, not the NG deadline, which a loaded host can
+	// pass: here it ends only a request that hangs, within ask's wait. The
+	// restore runs after the cleanup below has waited for Serve.
 	old := ngDeadline
 	t.Cleanup(func() { ngDeadline = old })
-	ngDeadline = 4 * time.Second
+	ngDeadline = 20 * time.Second
 	starts := useFakeRTPengine(t)
 	e.ClaimUID = claimUID
 	done, ended := make(chan error, 1), make(chan struct{})
