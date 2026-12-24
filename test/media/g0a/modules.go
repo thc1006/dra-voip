@@ -50,7 +50,22 @@ func (r *runner) checkModules(ctx context.Context) error {
 	return r.notStarted(ctx, "check kernel modules", why)
 }
 
-// notStarted records that the run stops before its network for why, with
+// checkNetns stops the run, as not started, when r.d.cleanNetns asks for a
+// netns that the reading before the capture found with ct rules or a nat
+// chain. A reading that failed stops nothing here; the record says so.
+func (r *runner) checkNetns(ctx context.Context) error {
+	if !r.d.cleanNetns {
+		return nil
+	}
+	st, err := ReadHostStateFile(filepath.Join(r.dir, HostStateFiles[0]))
+	if err != nil || !st.Ruleset.CtRules && !st.Ruleset.NatChain {
+		return nil
+	}
+	why := judge.PreconditionHostState.Reason("the netns has ct rules or a nat chain before the capture")
+	return r.notStarted(ctx, "check host state", runjson.Reason(why))
+}
+
+// notStarted records that the run stops before its capture for why, with
 // what its record still needs, and fails step.
 func (r *runner) notStarted(ctx context.Context, step string, why runjson.Reason) error {
 	cr := &r.rec.Setup.Capture

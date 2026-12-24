@@ -310,7 +310,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		if o.purpose == "calibration" {
 			bins.Ngquery = ""
 		}
-		s, runErr = runItem(ctx, rt, td, dir, runID, c, bins, o.item.CaseID, o.item.Variant, o.seed)
+		s, runErr = runItem(ctx, rt, td, dir, runID, c, bins, o.item.CaseID, o.item.Variant, o.seed, runjson.Purpose(o.purpose))
 	default:
 		if o.beside != nil {
 			s, runErr = runBeside(ctx, rt, td, t, dir, runID, c, *o.beside)

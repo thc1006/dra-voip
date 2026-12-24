@@ -69,8 +69,8 @@ func TestVariantT1(t *testing.T) {
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
 	baselineFile, _ := filepath.Abs("../../runjson/testdata/g0a-baseline.json")
 	var item string
-	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, caseID, variant string, _ uint64) (g0a.Session, error) {
-		item = caseID + " " + variant
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, caseID, variant string, _ uint64, p runjson.Purpose) (g0a.Session, error) {
+		item = caseID + " " + variant + " " + string(p)
 		s := g0a.Session{Call: g0a.CallRecord{Injections: []runjson.Injection{{ID: "unblock", Kind: "unblock", Observer: "nftclock"}}}}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return s, err
@@ -99,7 +99,7 @@ func TestVariantT1(t *testing.T) {
 		in.OracleSHA256 != runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b))) || o == nil || o.Declared != "condition" || o.Holds {
 		t.Errorf("evidence input %+v, outcome %+v", in, o)
 	}
-	if in.Tools["nftclock"] != fmt.Sprintf("%x", sha256.Sum256([]byte("static binary"))) || item != "T1 200ms" {
+	if in.Tools["nftclock"] != fmt.Sprintf("%x", sha256.Sum256([]byte("static binary"))) || item != "T1 200ms baseline" {
 		t.Errorf("tools %v, item %q", in.Tools, item)
 	}
 	for _, name := range []string{"run.json", "checks.txt"} {
@@ -118,7 +118,7 @@ func TestVariantNftclockStarted(t *testing.T) {
 		t.Fatal(err)
 	}
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
-	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64, _ runjson.Purpose) (g0a.Session, error) {
 		s := g0a.Session{Setup: g0a.Setup{Containers: []g0a.Container{{Name: "dravoip-g0a-nft-helper", Argv: []string{"nftclock", "-a"}}}}}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return s, err
@@ -151,7 +151,7 @@ func TestVariantSeed(t *testing.T) {
 func TestVariantNAT(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
-	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64, _ runjson.Purpose) (g0a.Session, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return g0a.Session{}, err
 		}
@@ -174,7 +174,7 @@ func TestVariantNAT(t *testing.T) {
 func TestVariantNotJudged(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
-	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64, _ runjson.Purpose) (g0a.Session, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return g0a.Session{}, err
 		}
@@ -201,7 +201,7 @@ func TestVariantNotJudged(t *testing.T) {
 func TestVariantCalibration(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
-	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64, _ runjson.Purpose) (g0a.Session, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return g0a.Session{}, err
 		}
@@ -228,7 +228,7 @@ func TestVariantPidwatch(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
 	var pidwatch string
-	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, b g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, b g0a.Bins, _, _ string, _ uint64, _ runjson.Purpose) (g0a.Session, error) {
 		pidwatch = b.Pidwatch
 		s := g0a.Session{Call: g0a.CallRecord{Injections: []runjson.Injection{{ID: "stop", Kind: "stop-relay", Observer: "pidwatch"}}}}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -255,7 +255,7 @@ func TestVariantQuery(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
 	var ngquery string
-	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, b g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, b g0a.Bins, _, _ string, _ uint64, _ runjson.Purpose) (g0a.Session, error) {
 		ngquery = b.Ngquery
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return g0a.Session{}, err
@@ -280,7 +280,7 @@ func TestVariantT2JBDelay(t *testing.T) {
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
 	t2File, _ := filepath.Abs("../../runjson/testdata/g0a-t2.json")
 	stop := []runjson.Injection{{ID: "stop", Kind: "stop-relay", Observer: "pidwatch"}}
-	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64, _ runjson.Purpose) (g0a.Session, error) {
 		s := g0a.Session{Call: g0a.CallRecord{Injections: stop}}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return s, err
@@ -329,7 +329,7 @@ func TestVariantNoStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	noStop, _ := filepath.Abs("../../runjson/testdata/g0a-t3-no-stop.json")
-	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64, _ runjson.Purpose) (g0a.Session, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return g0a.Session{}, err
 		}
