@@ -71,6 +71,7 @@ add_relay() {
 kubelet_signal() { on "$a" "sudo systemctl kill --signal $1 kubelet"; }
 
 cut=
+node_deleted=
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
   # A subshell forked as a signal came may run the trap too.
@@ -83,7 +84,7 @@ finish() {
   fi
   # A run that stopped before the restart below would leave Node worker-a
   # deleted.
-  if [[ $variant == node-deleted ]] && ! k get node "$worker" >/dev/null 2>&1; then
+  if [[ -n $node_deleted ]]; then
     local end=$((SECONDS + 120))
     until on "$a" true || ((SECONDS >= end)); do sleep 2; done
     on "$a" 'sudo systemctl restart kubelet' || true
@@ -122,6 +123,7 @@ cut=$!
 start=$(date +%s)
 wait_for 120 "worker-a NotReady" notready
 sleep 50
+if [[ $variant == node-deleted ]]; then node_deleted=1; fi
 f02_step "$variant"
 f02_probes f02-probe
 if [[ $variant == cut ]]; then
@@ -140,6 +142,7 @@ if [[ $variant == node-deleted ]]; then
   on "$a" 'sudo systemctl restart kubelet'
   mark kubelet-restart
   wait_for 120 "Node $worker back" k get node "$worker"
+  node_deleted=
   k get node "$worker" -o json >"$out/node-back.json"
   f02_target
 fi
