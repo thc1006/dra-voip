@@ -1,4 +1,4 @@
-//go:build rtpengine263
+//go:build rtpengine263 && linux
 
 /*
 Copyright The DRA VoIP Authors.
