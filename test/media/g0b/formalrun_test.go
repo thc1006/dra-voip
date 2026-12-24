@@ -195,7 +195,7 @@ func TestRunM01FormalG2RunJSON(t *testing.T) {
 			}
 			nm := lab.Netem{DelayMs: 150, JitterMs: 70}
 			rc.Dir = filepath.Join(t.TempDir(), "run")
-			rc.Item = &Item{Item: baseline.Item{CaseID: "M01", Declared: "pass"}, Purpose: "formal", Series: 1, Attempt: 1,
+			rc.Item = &Item{Item: baseline.Item{CaseID: "M01", Declared: "pass"}, Oracle: testOracle, Purpose: "formal", Series: 1, Attempt: 1,
 				PlanSHA256: strings.Repeat("a", 64), OracleSHA256: strings.Repeat("b", 64), Netem: &nm}
 			if _, err := runM01(t.Context(), o, d, rc, evidenceCall); err != nil {
 				t.Fatal(err)

@@ -210,8 +210,15 @@ func runFake(t *testing.T, o *fakeOps) (Session, lab.GatesRecord) {
 	return runFakeItem(t, o, nil)
 }
 
-// runFakeItem is runFake of item it.
+// testOracle is the oracle of a test item: g0run lab loads one for each
+// item, whose tone the item plays.
+var testOracle = oracle.Params{Tone: oracle.Tone{Amplitude: g0a.DefaultTone.Amplitude, Phases: g0a.DefaultTone.Phases}}
+
+// runFakeItem is runFake of item it, with testOracle if it has none.
 func runFakeItem(t *testing.T, o *fakeOps, it *Item) (Session, lab.GatesRecord) {
+	if it != nil && it.Oracle.Tone.Amplitude == 0 {
+		it.Oracle = testOracle
+	}
 	o.t, o.t0 = t, time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	d := testDeps(t, newLabFake(t))
 	d.G2, d.Topology.G2 = o.g2, o.g2
@@ -464,7 +471,7 @@ func TestRunM01KernelModuleRunJSON(t *testing.T) {
 	o := gatedOps{fakeOps: &fakeOps{t: t, t0: s.Start}, d: d, gates: g}
 	items := baseline.Items("g0b")
 	t7 := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "T7" })]
-	rc.Dir, rc.Item = filepath.Join(t.TempDir(), "run"), &Item{Item: t7, Purpose: "baseline", OracleSHA256: strings.Repeat("f", 64)}
+	rc.Dir, rc.Item = filepath.Join(t.TempDir(), "run"), &Item{Item: t7, Purpose: "baseline", Oracle: testOracle, OracleSHA256: strings.Repeat("f", 64)}
 	got, err := runM01(t.Context(), o, d, rc, evidenceCall)
 	if err != nil {
 		t.Fatal(err)
@@ -514,7 +521,7 @@ func TestRunM01StopsBeforeCall(t *testing.T) {
 			g.Host.Bridge = bridgenf.State{Bridges: map[string]bridgenf.Flags{lab.MediaBridge: {}, lab.MgmtBridge: {}}}
 			o := gatedOps{fakeOps: &fakeOps{t: t, t0: s.Start, fail: map[string]error{step: errors.New("disk full")}}, d: d, gates: g}
 			rc.Dir = filepath.Join(t.TempDir(), "run")
-			rc.Item = &Item{Item: m20, Purpose: "robustness", OracleSHA256: strings.Repeat("f", 64)}
+			rc.Item = &Item{Item: m20, Purpose: "robustness", Oracle: testOracle, OracleSHA256: strings.Repeat("f", 64)}
 			if _, err := runM01(t.Context(), o, d, rc, evidenceCall); err != nil {
 				t.Fatal(err)
 			}
@@ -553,7 +560,7 @@ func TestRunM01HeldBeforeLab(t *testing.T) {
 			tc.o.t, tc.o.t0 = t, s.Start
 			o := gatedOps{fakeOps: tc.o, d: d, gates: s.Gates}
 			rc.Dir = filepath.Join(t.TempDir(), "run")
-			rc.Item = &Item{Item: baseline.Items("g0b")[0], Purpose: "baseline", OracleSHA256: strings.Repeat("f", 64)}
+			rc.Item = &Item{Item: baseline.Items("g0b")[0], Purpose: "baseline", Oracle: testOracle, OracleSHA256: strings.Repeat("f", 64)}
 			if _, err := runM01(t.Context(), o, d, rc, evidenceCall); err != nil {
 				t.Fatal(err)
 			}
@@ -623,20 +630,21 @@ func TestRunM01SelfTest4a(t *testing.T) {
 }
 
 // TestRunM01PlaysTheSeed checks that each play file is the one the
-// analysis rebuilds from the seed run.json records: 7, whose tone phase
-// is not seed 0's.
+// analysis rebuilds from the seed run.json records, 7, whose tone phase
+// is not seed 0's, and from the oracle's tone, which is not DefaultTone.
 func TestRunM01PlaysTheSeed(t *testing.T) {
+	o := oracle.Params{Tone: oracle.Tone{Amplitude: 4096, Phases: 16}}
 	for _, it := range []*Item{
-		{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}, Seed: 7},
-		{Item: baseline.Item{CaseID: "selftest", Variant: "4a"}, Seed: 7},
+		{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}, Seed: 7, Oracle: o},
+		{Item: baseline.Item{CaseID: "selftest", Variant: "4a"}, Seed: 7, Oracle: o},
 	} {
 		s, _ := runFakeItem(t, &fakeOps{}, it)
 		tp := topology.G0b()
 		for _, c := range it.calls(m01) {
 			for _, ua := range []string{c.Caller, c.Callee} {
-				spec, err := g0a.PlaySpec(tp, ua, c, it.Seed, g0a.DefaultTone)
+				spec, err := g0a.PlaySpec(tp, ua, c, it.Seed, g0a.OracleTone(o))
 				if it.Variant == "4a" && ua == c.Callee {
-					spec, err = g0a.MixedSpec(tp, c, g0a.SelfTest4aMix(tp), it.Seed)
+					spec, err = g0a.MixedSpec(tp, c, g0a.SelfTest4aMix(tp), it.Seed, g0a.OracleTone(o))
 				}
 				want := filepath.Join(t.TempDir(), "tone.wav")
 				if err == nil {
@@ -648,7 +656,7 @@ func TestRunM01PlaysTheSeed(t *testing.T) {
 				w, _ := os.ReadFile(want)
 				got, err := os.ReadFile(filepath.Join(s.Dir, ua, "in", "tone.wav"))
 				if err != nil || !bytes.Equal(got, w) {
-					t.Errorf("%s %s: %s's play file is not the analysis's of seed %d (%v)", it.CaseID, it.Variant, ua, it.Seed, err)
+					t.Errorf("%s %s: %s's play file is not the analysis's of seed %d and tone %+v (%v)", it.CaseID, it.Variant, ua, it.Seed, g0a.OracleTone(o), err)
 				}
 			}
 		}
@@ -831,7 +839,7 @@ func TestRunM01G2StopOnWorkerB(t *testing.T) {
 	o := &stopOps{fakeOps: &fakeOps{t: t, t0: time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)}, d: testDeps(t, newLabFake(t))}
 	o.d.G2, o.d.Topology.G2 = true, true
 	o.d.Start = (&fakeStarter{}).start
-	it := &Item{Item: baseline.Item{CaseID: "T4"}}
+	it := &Item{Item: baseline.Item{CaseID: "T4"}, Oracle: testOracle}
 	sets, err := MachineSets(o.d.Lab, o.d.Topology, m01, it)
 	if err != nil {
 		t.Fatal(err)

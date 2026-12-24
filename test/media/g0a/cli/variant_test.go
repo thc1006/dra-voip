@@ -298,7 +298,7 @@ func TestVariantT2JBDelay(t *testing.T) {
 		return r, err
 	}
 	var measured []runjson.Injection
-	measureJBDelay = func(_ string, _ g0a.Call, in []runjson.Injection, _ uint64) runjson.JBDelay {
+	measureJBDelay = func(_ string, _ g0a.Call, in []runjson.Injection, _ uint64, _ g0a.Tone) runjson.JBDelay {
 		measured = in
 		return runjson.JBDelay{Outcome: "undetermined", Reason: "x"}
 	}
