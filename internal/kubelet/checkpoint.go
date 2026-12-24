@@ -15,8 +15,8 @@ limitations under the License.
 */
 
 // Package kubelet reads the kubelet's DRA checkpoint. Its format is the
-// kubelet's own, not a stable API, so only the version it has since
-// v1.37 is read.
+// kubelet's own, not a stable API, so only the
+// checkpoint.dra.kubelet.k8s.io/v1 version is read.
 package kubelet
 
 import (

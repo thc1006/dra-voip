@@ -48,8 +48,9 @@ func TestUnprepareFailureKeepsHolder(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s: no error", point)
 		}
-		if b := tn.block(t); b.ClaimUID != testUID || !tn.revoked(t, testUID) {
-			t.Errorf("%s: holder %q, revoked %v; want the holder kept and the revocation", point, b.ClaimUID, tn.revoked(t, testUID))
+		_, revoked := tn.revocation(t, testUID)
+		if b := tn.block(t); b.ClaimUID != testUID || !revoked {
+			t.Errorf("%s: holder %q, revoked %v; want the holder kept and the revocation", point, b.ClaimUID, revoked)
 		}
 		if err := tn.unprepare(t, testUID); err != nil || tn.block(t).ClaimUID != "" {
 			t.Errorf("%s: retry %v, holder %q", point, err, tn.block(t).ClaimUID)
