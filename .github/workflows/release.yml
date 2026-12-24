@@ -91,9 +91,10 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL hack/scan-images.sh dra-voip-node voip-controller voip-relay voip-kamailio-executor
       # Every image, every severity, fixed or not, goes into a report that is
-      # uploaded with the files. Findings do not fail the step; a maintainer
-      # triages them by source package in docs/known-issues.md before
-      # publishing the draft.
+      # uploaded with the files. Findings do not fail the step. Before the
+      # draft is published, a maintainer brings the section on the images in
+      # docs/known-issues.md up to date with the report: which images have
+      # findings, and whether any has a fixed version.
       - name: Report the vulnerabilities of every image
         timeout-minutes: 20
         env:
