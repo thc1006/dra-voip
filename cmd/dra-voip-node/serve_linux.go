@@ -43,6 +43,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/internal/kubelet"
 	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/internal/nftcount"
 	"github.com/thc1006/dra-voip/internal/node"
@@ -112,6 +113,10 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 	if err != nil {
 		return node.Config{}, err
 	}
+	if n.HolderReleases, err = kube.NewHolderReleases(cfg); err != nil {
+		return node.Config{}, err
+	}
+	n.KubeletCheckpoint = kubelet.CheckpointPath
 	machine, err := hostcheck.ProductUUID()
 	if err != nil {
 		return node.Config{}, err

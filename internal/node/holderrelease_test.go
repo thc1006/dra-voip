@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -356,5 +357,27 @@ func TestAnswerHolderReleaseClearedBefore(t *testing.T) {
 	}
 	if got := tn.hrs.status(name); got.Result != "Refused" || !strings.Contains(got.Reason, "is Quarantined") {
 		t.Errorf("revoked, still holding: status %+v, want Refused", got)
+	}
+}
+
+// A running node answers the HolderReleases of its node in its rounds.
+func TestRunAnswersHolderRelease(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatal(err)
+	}
+	tn.writeCheckpoint(t)
+	name := tn.hrs.ask("worker-a", testUID)
+	for deadline := time.Now().Add(10 * time.Second); tn.hrs.status(name).Result == ""; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("HolderRelease %s not answered", name)
+		}
+	}
+	if got := tn.hrs.status(name); got.Result != "Cleared" {
+		t.Errorf("status %+v, want Cleared", got)
 	}
 }
