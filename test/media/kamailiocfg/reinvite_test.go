@@ -475,7 +475,9 @@ func TestG2CalleeHoldAddress(t *testing.T) {
 
 // A re-INVITE that would take new relay ports, or whose offer the relay
 // cannot take, is refused before or at its offer, and the call stays as it
-// was.
+// was. An error to the offer may come after the relay applied it, so it
+// counts as unknown: the call's last exchange cannot be sent again from the
+// re-INVITE's route.
 func TestG2ReinviteRefused(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -510,6 +512,13 @@ func TestG2ReinviteRefused(t *testing.T) {
 	b.failOn.Store(new("-ro"))
 	if _, m := c.send("INVITE", hold); m.Status != 500 {
 		t.Errorf("re-INVITE whose offer fails: final response %d, want 500", m.Status)
+	}
+	recv(t, b.got, "offer of the re-INVITE")
+	if len(b.got) != 0 {
+		t.Errorf("after the failed offer the relay got\n%s", <-b.got)
+	}
+	if n := k.value("resu", 1); n != "1" {
+		t.Errorf("unknown outcomes of set 1: %s, want 1", n)
 	}
 }
 

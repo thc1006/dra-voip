@@ -621,7 +621,7 @@ func TestG2ConfigSDPVar(t *testing.T) {
 func TestG2ConfigReinvite(t *testing.T) {
 	re := block(t, code(kamailio.G2), "route[REINVITE]")
 	inOrder(t, "route[REINVITE]", re, "t_newtran()", "route(PROFILE)", "route(LEG)", "$avp(setid) = $var(set);",
-		"rtpengine_offer(", `t_reply("500"`, "exit;", `set_body("$var(new)", "application/sdp");`,
+		"rtpengine_offer(", "route(REINVITE_REJECTED);", `t_reply("500"`, "exit;", `set_body("$var(new)", "application/sdp");`,
 		`t_on_failure("REINVITE_FAILED")`, "t_relay()")
 	if _, after, _ := strings.Cut(re, "route(PROFILE)"); strings.Contains(after, "sl_") {
 		t.Errorf("route[REINVITE] replies statelessly once its transaction exists:\n%s", after)
@@ -638,10 +638,11 @@ func TestG2ConfigRestore(t *testing.T) {
 	inOrder(t, "route[REINVITE_REJECTED]", block(t, cfg, "route[REINVITE_REJECTED]"),
 		"if ($sht(rst=>$var(rk)) != $null)", "return 1;", "$sht(rst=>$var(rk)) = 1;", "$rs == 408 || $rs == 481", "return 1;",
 		"$dlg(state)", "$sht(dels=>$var(dk)) != $null", "return 1;", "route(RESTORE)", "$var(r) = $rc;",
-		"if ($var(r) == -4 || $var(r) == -5 || $var(r) == -6)", "$shtinc(resu=>$var(set))", `xlog("L_ERR", "G2-RESTORE-UNKNOWN `,
+		"if ($var(r) == -4 || $var(r) == -5 || $var(r) == -6 || $var(r) == -7)", "$shtinc(resu=>$var(set))", `xlog("L_ERR", "G2-RESTORE-UNKNOWN `,
 		"else if ($var(r) < 0)", "$shtinc(resf=>$var(set))", `xlog("L_ERR", "G2-RESTORE-FAILED `)
 	inOrder(t, "route[ROLLBACK]", block(t, cfg, "route[ROLLBACK]"), "$avp(setid) = $var(set);", "rtpengine_query(",
-		"$shtinc(rbk1=>$var(set))", "return 1;", "return -6;", "$shtinc(rbk0=>$var(set))", "route(RESTORE);", "return $rc;")
+		"$shtinc(rbk1=>$var(set))", "return 1;", "return -6;", "$shtinc(rbk0=>$var(set))", "is_request()", "return -7;",
+		"route(RESTORE);", "return $rc;")
 	inOrder(t, "route[RESTORE]", block(t, cfg, "route[RESTORE]"), "{s.sha256}", "return -1;",
 		"$avp(setid) = $var(set);", "rtpengine_offer(", "return -2;", "rtpengine_answer(", "return -3;")
 }
