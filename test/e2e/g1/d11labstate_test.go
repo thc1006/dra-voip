@@ -40,6 +40,7 @@ func labFiles() map[string]string {
 		"at.txt":                "2026-12-10T14:39:01.123456789Z\n",
 		"host-state-sha256.txt": strings.Repeat("e", 64) + "\n",
 		"lab-commit.txt":        strings.Repeat("2", 64) + "\n",
+		"kernel-release.txt":    "6.12.57+deb13-amd64\n",
 		"lsmod.txt":             "Module Size Used by\nbr_netfilter 32768 0\nbridge 421888 1 br_netfilter\n",
 		"bridge-nf-call.txt":    "bridge-nf-call-iptables 0\nbridge-nf-call-ip6tables 0\nbridge-nf-call-arptables 0\n",
 		"link-lab-media.json":   link("lab-media"),
@@ -130,6 +131,9 @@ func TestRecordLab(t *testing.T) {
 	var r VariantRun
 	if err := RecordLab(&r, dir); err != nil || r.Lab == nil || len(r.Files) != 5 {
 		t.Fatalf("RecordLab = %v, lab %+v, files %+v; want a lab block and 5 files", err, r.Lab, r.Files)
+	}
+	if want := []runjson.Kernel{{Host: "lab-host", Role: "lab-host", Release: "6.12.57+deb13-amd64"}}; !slices.Equal(r.Build.Kernels, want) {
+		t.Errorf("kernels: got %+v, want %+v", r.Build.Kernels, want)
 	}
 	if err := os.Remove(filepath.Join(dir, "raw", "lab", "after", "at.txt")); err != nil {
 		t.Fatal(err)
