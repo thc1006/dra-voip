@@ -38,8 +38,8 @@ import (
 // disables the set once the node reports the block Retired.
 func TestPlanSets(t *testing.T) {
 	e := startEnv(t)
-	install(t, e)
-	admin := kubeadmAdmin(e)
+	install(t, e, withKamailio...)
+	admin, executor := kubeadmAdmin(e), e.As(executorUser, []string{"system:serviceaccounts"}, nil)
 	eo := endpointOwnership("worker-a")
 	mustCreate(t, admin, eo)
 	block := v1alpha1.BlockEntry{AdvertisedIP: "192.0.2.10", MediaFirst: 20000, MediaLast: 20255,
@@ -91,12 +91,10 @@ func TestPlanSets(t *testing.T) {
 	if len(rec.Spec.Blocks) != 0 {
 		t.Errorf("blocks %+v before the set's acknowledgement, want none", rec.Spec.Blocks)
 	}
-	// No one but the Kamailio executor, not installed here, writes the status.
 	var s v1alpha1.SetAuthority
 	fromObject(t, getObject(t, admin, path), &s)
 	s.Status = v1alpha1.SetAuthorityStatus{Revision: 1, Incarnation: "tok-1", ReadBack: "Matched", Time: "2026-12-14T00:00:00Z"}
-	dropPolicy(t, e, "setauthorities.dra.voip", admin, http.MethodPut, path+"/status", &s)
-	allowed(t, admin, http.MethodPut, path+"/status", &s)
+	allowed(t, executor, http.MethodPut, path+"/status", &s)
 	if err := <-added; err != nil {
 		t.Fatalf("AddBlock: %v", err)
 	}
@@ -125,7 +123,7 @@ func TestPlanSets(t *testing.T) {
 	waitSet(t, admin, "set-1", v1alpha1.SetAuthoritySpec{SetID: 1, Member: "udp:192.0.2.10:25001", Disabled: true, Revision: 2})
 	fromObject(t, getObject(t, admin, path), &s)
 	s.Status.Revision = 2
-	allowed(t, admin, http.MethodPut, path+"/status", &s)
+	allowed(t, executor, http.MethodPut, path+"/status", &s)
 	if err := <-disabled; err != nil {
 		t.Errorf("DisableSet: %v", err)
 	}
