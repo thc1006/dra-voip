@@ -113,13 +113,18 @@ func (n *Node) prepare(ctx context.Context, c *resourceapi.ResourceClaim) (kubel
 		// Prepare publishes no block untainted before state.db is checked
 		// against the record.
 		isolated, err := n.isolateStale(ctx)
-		if err != nil {
+		if err != nil && !isolated {
 			return kubeletplugin.Device{}, err
 		}
-		if err := n.publishTainted(ctx, r.Device); err != nil {
-			return kubeletplugin.Device{}, fmt.Errorf("%w: block %s not shown tainted: %w", reconcile.ErrRetry, r.Device, err)
+		// Blocks quarantined by an isolation that then failed are
+		// published too.
+		if perr := n.publishTainted(ctx, r.Device); perr != nil {
+			return kubeletplugin.Device{}, errors.Join(err, fmt.Errorf("%w: block %s not shown tainted: %w", reconcile.ErrRetry, r.Device, perr))
 		}
-		if isolated {
+		switch {
+		case err != nil:
+			return kubeletplugin.Device{}, err
+		case isolated:
 			return kubeletplugin.Device{}, fmt.Errorf("claim %s: block %s is Quarantined", uid, r.Device)
 		}
 	}
