@@ -159,6 +159,16 @@ func (l *LocalTx) CreateRecord(r string, g Gen) error {
 // Gen reads the gen of record r.
 func (l *LocalTx) Gen(r string) (Gen, error) { return readGen(l.tx, bs("rec", r)) }
 
+// Records returns the names of the live records in name order.
+func (l *LocalTx) Records() []string {
+	var out []string
+	_ = l.tx.Bucket([]byte("rec")).ForEach(func(k, _ []byte) error {
+		out = append(out, string(k))
+		return nil
+	})
+	return out
+}
+
 // ChangeGen reads the gen of record r, lets f change it, and writes it.
 // The incarnation, the writeID numbers and the counts stay the store's own.
 func (l *LocalTx) ChangeGen(r string, f func(*Gen) error) error {

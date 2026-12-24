@@ -90,6 +90,26 @@ func TestRecordAndBlock(t *testing.T) {
 	}
 }
 
+// An archived record is not live.
+func TestRecords(t *testing.T) {
+	db := testDB(t)
+	mustUpdate(t, db, func(tx *bolt.Tx) error { return putCounts(tx, Counts{}) })
+	var got []string
+	localUpdate(t, db, func(tx *LocalTx) error {
+		for _, r := range []string{"lab.10.77.0.13", "lab.10.77.0.12", testRecord} {
+			if err := tx.CreateRecord(r, testGen); err != nil {
+				return err
+			}
+		}
+		err := tx.ArchiveRecord("lab.10.77.0.13")
+		got = tx.Records()
+		return err
+	})
+	if want := []string{testRecord, "lab.10.77.0.12"}; !slices.Equal(got, want) {
+		t.Errorf("Records() = %q, want %q", got, want)
+	}
+}
+
 func TestBlocksList(t *testing.T) {
 	db := testDB(t)
 	mustUpdate(t, db, func(tx *bolt.Tx) error { return putCounts(tx, Counts{}) })

@@ -235,6 +235,9 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 			err = n.reportArchive(ctx, db, eo)
 			reported = err == nil
 		}
+		if err == nil && eo == nil {
+			err = n.reportGone(ctx, db, all, cfg.MachineUUID)
+		}
 		if eo == nil || err != nil {
 			if err == nil {
 				concluded.Store(true)
