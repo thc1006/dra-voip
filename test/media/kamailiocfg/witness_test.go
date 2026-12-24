@@ -60,10 +60,7 @@ func TestG2Witness(t *testing.T) {
 	r := rand.New(rand.NewPCG(s, 1))
 	id := 2 + r.Int32N(1<<20)
 	b := newSeedBackend(t, r, false)
-	sas := authorities{{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("set-%d", id)}, Spec: v1alpha1.SetAuthoritySpec{
-		SetID: id, Member: "udp:" + b.addr, Revision: 2 + r.Int64N(1000), Term: 1, Registered: true, Available: true, Candidate: true,
-		ClaimUID: fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", r.Uint32(), r.IntN(1<<16), r.IntN(1<<16), r.IntN(1<<16), r.Uint64N(1<<48)),
-		Epoch:    fmt.Sprintf("%016x%016x", r.Uint64(), r.Uint64())}}}
+	sas := authorities{drawSet(r, id, b.addr)}
 	want := sas[0].Spec
 	t.Logf("set %d: relay %s, Claim UID %s, epoch %s", id, b.addr, want.ClaimUID, want.Epoch)
 	k := startG2(t, fmt.Sprintf("INSERT INTO rtpengine (setid, url) VALUES (%d, 'udp:%s');\n", id, b.addr))
