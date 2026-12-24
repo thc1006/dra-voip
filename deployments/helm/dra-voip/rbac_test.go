@@ -18,12 +18,15 @@ package chart
 
 import (
 	"cmp"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
+
+	"github.com/thc1006/dra-voip/deployments/helm/dra-voip/helmtest"
 )
 
 // grants returns what each ServiceAccount may do by namespace, "" for the
@@ -167,39 +170,55 @@ func TestRBACExact(t *testing.T) {
 	}
 }
 
-// TestAdminRole compares the administrator's roles with the design's table
-// and checks that the chart binds them to no one.
+// TestAdminRole compares the administrator's roles with their uses in
+// helmtest.AdminUses and checks that the chart binds them to no one.
 func TestAdminRole(t *testing.T) {
 	objs := mustRender(t, "--set", "managedNamespaces={relay-a}")
 	var r rbacv1.ClusterRole
 	get(t, objs, "ClusterRole", "dra-voip-admin", &r)
-	var got []string
+	var granted []string
 	for _, rule := range r.Rules {
 		if len(rule.NonResourceURLs) > 0 {
 			t.Errorf("rule %+v grants URLs", rule)
 		}
-		got = append(got, expand(rule)...)
-	}
-	slices.Sort(got)
-	want := perms("dra.voip/endpointownerships get,list,create,update", "dra.voip/relayepochs get,list,delete",
-		"dra.voip/blockquarantines get,list,delete", "dra.voip/holderreleases get,list,watch,create,delete",
-		"dra.voip/setauthorities get,list,watch,create,update", "dra.voip/controlterms get,update", "dra.voip/relaydrains get,list,watch,create,update,delete",
-		"dra.voip/relays get,list,watch,create,delete", "core/nodes get,list", "core/pods list",
-		"apps/daemonsets list", "resource.k8s.io/resourceclaims list")
-	if !slices.Equal(got, want) {
-		t.Errorf("dra-voip-admin grants\n got %q\nwant %q", got, want)
+		granted = append(granted, expand(rule)...)
 	}
 	// reenroll reads the Events about Nodes, which are in default.
 	var events rbacv1.Role
 	if ns := get(t, objs, "Role", "dra-voip-admin", &events); ns != "default" {
 		t.Errorf("Role dra-voip-admin in %q, want default", ns)
 	}
-	got = nil
+	var got []string
 	for _, rule := range events.Rules {
 		got = append(got, expand(rule)...)
 	}
 	if want := perms("core/events list"); !slices.Equal(got, want) {
 		t.Errorf("Role dra-voip-admin grants %q, want %q", got, want)
+	}
+	granted = append(granted, got...)
+
+	used := map[string]bool{}
+	for _, u := range helmtest.AdminUses {
+		kind, _, _ := strings.Cut(u.User, ":")
+		if !slices.Contains([]string{"cli", "doc", "help", "unused"}, kind) {
+			t.Errorf("%s: user %q", u.Perm, u.User)
+		}
+		used[u.Perm] = true
+	}
+	seen := map[string]bool{}
+	for _, p := range granted {
+		if seen[p] {
+			t.Errorf("dra-voip-admin grants %s twice", p)
+		}
+		seen[p] = true
+		if !used[p] {
+			t.Errorf("dra-voip-admin grants %s, and nothing uses it", p)
+		}
+	}
+	for _, p := range slices.Sorted(maps.Keys(used)) {
+		if !seen[p] {
+			t.Errorf("%s is used, and dra-voip-admin does not grant it", p)
+		}
 	}
 	for _, o := range objs {
 		if o.kind != "ClusterRoleBinding" && o.kind != "RoleBinding" {
