@@ -1049,7 +1049,7 @@ func TestG2AnswerCopies(t *testing.T) {
 
 // A 2xx without SDP whose Call-ID, CSeq and To tag have an answer is
 // dropped as a copy, also when it matches its transaction; the callee's
-// failure then still reaches the caller.
+// 1xx and failure under that key still reach the caller.
 func TestG2AnsweredKeyWithoutSDP(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := startG2(t, b.sock(1))
@@ -1057,9 +1057,9 @@ func TestG2AnsweredKeyWithoutSDP(t *testing.T) {
 	caller, callee := newUA(t, "", ""), newRawUA(t)
 	caller.send(k, inviteRequest(caller.addr, "answered-key", "callee@"+callee.addr, offer))
 	inv := callee.next(t, "INVITE ")
+	k.kamcmd("htable.sets", "ans", fmt.Sprintf("s:%x:1:callee", md5.Sum([]byte("answered-key"))), "s:udp:127.0.0.1:9:0")
 	callee.reply(inv, "180 Ringing", "")
 	caller.next(t, "SIP/2.0 180")
-	k.kamcmd("htable.sets", "ans", fmt.Sprintf("s:%x:1:callee", md5.Sum([]byte("answered-key"))), "s:udp:127.0.0.1:9:0")
 	callee.reply(inv, "200 OK\r\nContact: <sip:callee@"+callee.addr+">", "")
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-copy-differs tt=callee ci=answered-key", 10*time.Second); err != nil {
 		t.Fatalf("%v\nKamailio logged:\n%s", err, k.logLines("G2-"))
