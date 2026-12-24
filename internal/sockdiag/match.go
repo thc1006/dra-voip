@@ -40,20 +40,24 @@ type Scan struct {
 
 // Occupied scans d for sockets of p on a port from first to last that an
 // IPv4 listener bound to bind would collide with: bound to bind or 0.0.0.0,
-// to either mapped into IPv6, or to :: without IPV6_V6ONLY. A bind that is
-// not IPv4 gives an incomplete scan.
+// to either mapped into IPv6, or to :: without IPV6_V6ONLY. A live socket
+// counts once, however often d lists its inode. A bind that is not IPv4
+// gives an incomplete scan.
 func Occupied(d Dump, bind netip.Addr, p Proto, first, last uint16) Scan {
 	if !bind.Is4() {
 		return Scan{}
 	}
 	s := Scan{Complete: d.Complete}
+	seen := map[uint64]bool{}
 	for _, k := range d.Sockets {
 		if port := k.Local.Port(); k.Proto != p || port < first || port > last || !collides(k, bind) {
 			continue
 		}
-		if k.Inode == 0 {
+		switch {
+		case k.Inode == 0:
 			s.Orphan = append(s.Orphan, k)
-		} else {
+		case !seen[k.Inode]:
+			seen[k.Inode] = true
 			s.Live = append(s.Live, k)
 		}
 	}
