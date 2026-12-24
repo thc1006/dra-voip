@@ -3,7 +3,7 @@
 A release vX.Y.Z publishes the images and binaries of one commit of `main`, and a tag
 chart/X.Y.Z publishes the Helm chart. The workflows `.github/workflows/release.yml` and
 `release-chart.yml` build, push and attest them. A maintainer does the steps below.
-Neither workflow has run yet.
+The first release, v0.1.0, is also the first run of either workflow.
 
 1. On `main`, set `version` and `appVersion` in `deployments/helm/dra-voip/Chart.yaml` to
    X.Y.Z and merge that.
@@ -30,8 +30,10 @@ Neither workflow has run yet.
    checks the attestations of the release's images, sets them in the chart, pushes it to
    oci://ghcr.io/thc1006/dra-voip/charts and adds it to the draft.
 
-6. For a first release only: a new GHCR package is private. Make the four image packages
-   and charts/dra-voip public, each in its package settings, and check that
+6. For a first release only: a new GHCR package is private. Make the packages
+   dra-voip/dra-voip-node, dra-voip/voip-controller, dra-voip/voip-relay,
+   dra-voip/voip-kamailio-executor and dra-voip/charts/dra-voip public, each in its
+   package settings, and check that
    `docker manifest inspect ghcr.io/thc1006/dra-voip/dra-voip-node:vX.Y.Z` and
    `helm show chart oci://ghcr.io/thc1006/dra-voip/charts/dra-voip --version X.Y.Z` work
    without a login.
@@ -41,6 +43,7 @@ Neither workflow has run yet.
    release's voip-relay image, `relay.protocol`, and `relay.rtpengineImage` to an
    RTPengine image it builds, or sets `relayContainers`. Without them the chart does not
    render.
+
    List the security fixes since the previous release, as `SECURITY.md` says.
 
 8. Publish the draft.
