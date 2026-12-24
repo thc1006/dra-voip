@@ -145,36 +145,43 @@ func m13NG() ([]capture.UDP, string) {
 func TestM13Restored(t *testing.T) {
 	udps, h := m13NG()
 	for _, c := range []struct {
-		name string
-		edit func([]capture.UDP) []capture.UDP
-		want string
+		name          string
+		edit          func([]capture.UDP) []capture.UDP
+		want, missing string
 	}{
-		{"the restores", func(u []capture.UDP) []capture.UDP { return u }, ""},
+		{"the restores", func(u []capture.UDP) []capture.UDP { return u }, "", ""},
 		{"no restore's answer", func(u []capture.UDP) []capture.UDP { return u[:len(u)-1] },
-			"re-INVITE 3: no answer " + h + "-3-...-v1-xa after the one before"},
+			"", "re-INVITE 3: no answer " + h + "-3-...-v1-xa"},
 		{"a restore before the offer", func(u []capture.UDP) []capture.UDP { return append(u[:2], u[3], u[4], u[2], u[5], u[6], u[7]) },
-			"re-INVITE 2: no offer " + h + "-2-...-v1-xo after the one before"},
+			"re-INVITE 2: the offer " + h + "-2-...-v1-xo came before the one before; re-INVITE 2: the answer " + h + "-2-...-v1-xa came before the one before", ""},
+		{"no refused offer, the hold's SDP restored", func(u []capture.UDP) []capture.UDP {
+			u[3] = ngDatagram(20020, kamNG, relayNG, "command", "offer", "call-id", "m13", "from-tag", "fa", "to-tag", "tb",
+				"sdp", "v=0 sendonly a", "dra-request-id", h+"-2-c-v1-xo")
+			return slices.Delete(u, 2, 3)
+		}, `re-INVITE 2: the restore's offer has not the first offer's SDP and tags ["fa" "tb"]`, "re-INVITE 2: no offer " + h + "-2-...-ro"},
 		{"the hold's SDP restored", func(u []capture.UDP) []capture.UDP {
 			u[3] = ngDatagram(20020, kamNG, relayNG, "command", "offer", "call-id", "m13", "from-tag", "fa", "to-tag", "tb",
 				"sdp", "v=0 sendonly a", "dra-request-id", h+"-2-c-v1-xo")
 			return u
-		}, `re-INVITE 2: the restore's offer has not the first offer's SDP and tags ["fa" "tb"]`},
+		}, `re-INVITE 2: the restore's offer has not the first offer's SDP and tags ["fa" "tb"]`, ""},
 		{"no to-tag", func(u []capture.UDP) []capture.UDP {
 			u[7] = ngDatagram(30021, kamNG, relayNG, "command", "answer", "call-id", "m13", "from-tag", "fa",
 				"sdp", "v=0 sendrecv b", "dra-request-id", h+"-3-c-v1-xa")
 			return u
-		}, `re-INVITE 3: the restore's answer has not the first answer's SDP and tags ["fa" "tb"]`},
-		{"no first answer", func(u []capture.UDP) []capture.UDP { return u[:1] }, "no offer and answer of the call"},
+		}, `re-INVITE 3: the restore's answer has not the first answer's SDP and tags ["fa" "tb"]`, ""},
+		{"no first answer", func(u []capture.UDP) []capture.UDP { return u[:1] }, "", "no offer and answer of the call"},
+		{"the first offer lost", func(u []capture.UDP) []capture.UDP { return u[1:] }, "", "no offer and answer of the call"},
+		{"the first answer lost", func(u []capture.UDP) []capture.UDP { return slices.Delete(u, 1, 2) }, "", "no offer and answer of the call"},
 	} {
 		reqs, err := g2.KamailioRequests(c.edit(slices.Clone(udps)), kamNG.Addr(), relayNG, "m13")
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		fails, notes := restored(reqs, "m13", []uint32{2, 3})
-		if got := strings.Join(fails, "; "); got != c.want {
-			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		fails, missing, notes := restored(reqs, "m13", []uint32{2, 3})
+		if got, lacks := strings.Join(fails, "; "), strings.Join(missing, "; "); got != c.want || lacks != c.missing {
+			t.Errorf("%s: got %q and missing %q, want %q and %q", c.name, got, lacks, c.want, c.missing)
 		}
-		if c.want == "" && !slices.Equal(notes, []string{"re-INVITE 2: 21ms from its offer to the restore's answer", "re-INVITE 3: 21ms from its offer to the restore's answer"}) {
+		if c.want == "" && c.missing == "" && !slices.Equal(notes, []string{"re-INVITE 2: 21ms from its offer to the restore's answer", "re-INVITE 3: 21ms from its offer to the restore's answer"}) {
 			t.Errorf("%s: notes %q, want 21ms for each re-INVITE", c.name, notes)
 		}
 	}
@@ -192,33 +199,34 @@ func TestM13Deleted(t *testing.T) {
 	ok := []journal.Record{{Kind: journal.Request, ID: "d1", CallID: "m13"}, reply("d1", "ok", false)}
 	offers, _ := m13NG()
 	for _, c := range []struct {
-		name      string
-		udps      []capture.UDP
-		records   []journal.Record
-		want, why string
+		name               string
+		udps               []capture.UDP
+		records            []journal.Record
+		want, missing, why string
 	}{
-		{"one delete after the BYE", []capture.UDP{after}, ok, "", ""},
-		{"offers and answers before the BYE", append(slices.Clone(offers[:5]), after), ok, "", ""},
+		{"one delete after the BYE", []capture.UDP{after}, ok, "", "", ""},
+		{"offers and answers before the BYE", append(slices.Clone(offers[:5]), after), ok, "", "", ""},
 		{"a delete before the BYE", []capture.UDP{del(29, "dra-request-id", "d0"), after}, ok,
-			"a delete of the call at 04:00:29.000, before the BYE", ""},
+			"a delete of the call at 04:00:29.000, before the BYE", "", ""},
 		{"a branch's delete", []capture.UDP{del(15, "via-branch", "z9hG4bK1", "dra-request-id", "d0"), after}, ok,
-			"", "a delete of via-branch z9hG4bK1 at 04:00:15.000"},
+			"", "", "a delete of via-branch z9hG4bK1 at 04:00:15.000"},
 		{"an error", []capture.UDP{after}, []journal.Record{reply("d1", "error", false)},
-			"no delete of the call after the BYE that the relay accepted", ""},
+			"the relay did not accept the delete of the call after the BYE", "", ""},
 		{"a warning", []capture.UDP{after}, []journal.Record{reply("d1", "ok", true)},
-			"no delete of the call after the BYE that the relay accepted", ""},
+			"the relay did not accept the delete of the call after the BYE", "", ""},
 		{"only a branch's", []capture.UDP{del(31, "via-branch", "z9hG4bK1", "dra-request-id", "d1")}, ok,
-			"no delete of the call after the BYE that the relay accepted", ""},
+			"", "no delete of the call after the BYE that the relay accepted", ""},
 		{"no request ID", []capture.UDP{del(31)}, append(ok, reply("", "ok", false)),
-			"no delete of the call after the BYE that the relay accepted", ""},
+			"", "no delete of the call after the BYE that the relay accepted", ""},
 	} {
 		reqs, err := g2.KamailioRequests(c.udps, kamNG.Addr(), relayNG, "m13")
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		fails, notes := deleted(reqs, c.records, bye)
-		if got, why := strings.Join(fails, "; "), strings.Join(notes, "; "); got != c.want || why != c.why {
-			t.Errorf("%s: got %q and notes %q, want %q and %q", c.name, got, why, c.want, c.why)
+		fails, missing, notes := deleted(reqs, c.records, bye)
+		got, lacks, why := strings.Join(fails, "; "), strings.Join(missing, "; "), strings.Join(notes, "; ")
+		if got != c.want || lacks != c.missing || why != c.why {
+			t.Errorf("%s: got %q, missing %q and notes %q, want %q, %q and %q", c.name, got, lacks, why, c.want, c.missing, c.why)
 		}
 	}
 }
@@ -232,22 +240,22 @@ func TestM13Relayed(t *testing.T) {
 		return sipDatagram(0, kamSIP, uaBSIP, "INVITE sip:ua-b@10.77.0.22 SIP/2.0", cseq+" INVITE", sdp(ip, port), [2]string{"content-type", "application/sdp"})
 	}
 	for _, c := range []struct {
-		name string
-		udps []capture.UDP
-		want string
+		name          string
+		udps          []capture.UDP
+		want, missing string
 	}{
-		{"through the relay", []capture.UDP{invite("2", "10.77.0.11", 20096), invite("3", "10.77.0.11", 20096)}, ""},
+		{"through the relay", []capture.UDP{invite("2", "10.77.0.11", 20096), invite("3", "10.77.0.11", 20096)}, "", ""},
 		{"ua-a's address", []capture.UDP{invite("2", "10.77.0.21", 4000), invite("3", "10.77.0.11", 20096)},
-			"re-INVITE 2 reached 10.77.0.22:5060 without the relay's 10.77.0.11:20096"},
+			"re-INVITE 2 reached 10.77.0.22:5060 without the relay's 10.77.0.11:20096", ""},
 		{"ua-a's address, the relay's port", []capture.UDP{invite("2", "10.77.0.21", 20096), invite("3", "10.77.0.11", 20096)},
-			"re-INVITE 2 reached 10.77.0.22:5060 without the relay's 10.77.0.11:20096"},
+			"re-INVITE 2 reached 10.77.0.22:5060 without the relay's 10.77.0.11:20096", ""},
 		{"another port", []capture.UDP{invite("2", "10.77.0.11", 20096), invite("3", "10.77.0.11", 20098)},
-			"re-INVITE 3 reached 10.77.0.22:5060 without the relay's 10.77.0.11:20096"},
-		{"not sent", []capture.UDP{invite("2", "10.77.0.11", 20096)},
-			"re-INVITE 3 reached 10.77.0.22:5060 without the relay's 10.77.0.11:20096"},
+			"re-INVITE 3 reached 10.77.0.22:5060 without the relay's 10.77.0.11:20096", ""},
+		{"not sent", []capture.UDP{invite("2", "10.77.0.11", 20096)}, "", "no re-INVITE 3 to 10.77.0.22:5060"},
 	} {
-		if got := strings.Join(relayed(c.udps, kamSIP, uaBSIP, "m13", []uint32{2, 3}, relay), "; "); got != c.want {
-			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		fails, missing := relayed(c.udps, kamSIP, uaBSIP, "m13", []uint32{2, 3}, relay)
+		if got, lacks := strings.Join(fails, "; "), strings.Join(missing, "; "); got != c.want || lacks != c.missing {
+			t.Errorf("%s: got %q and missing %q, want %q and %q", c.name, got, lacks, c.want, c.missing)
 		}
 	}
 }
@@ -271,8 +279,8 @@ func TestM13(t *testing.T) {
 	obs, notes := M13(r, query)
 	// m01 has no re-INVITEs, restores or gate journal.
 	want := "m13-sip holds, m13-ng fail, m13-media holds, m13-query holds, m13-block holds"
-	if got := kinds(obs); got != want || len(obs[1].Reasons) != 5 || !strings.Contains(string(obs[1].Reasons[0]), "re-INVITE 2: no offer") || notes != nil {
-		t.Fatalf("M13 of m01 = %s, m13-ng %q, m13-query %q, notes %q; want %s, five NG reasons", got, obs[1].Reasons, obs[3].Reasons, notes, want)
+	if got := kinds(obs); got != want || len(obs[1].Reasons) != 9 || !strings.Contains(string(obs[1].Reasons[0]), "re-INVITE 2: no offer") || notes != nil {
+		t.Fatalf("M13 of m01 = %s, m13-ng %q, m13-query %q, notes %q; want %s, nine NG reasons", got, obs[1].Reasons, obs[3].Reasons, notes, want)
 	}
 	pcma := bytes.Replace(query, []byte("9:PCMU/8000"), []byte("9:PCMA/8000"), 1)
 	if obs, _ := M13(r, pcma); obs[2].Result != "fail" || obs[3].Result != "holds" {
@@ -327,23 +335,37 @@ func TestM13(t *testing.T) {
 	cut.Bridge = held.Bridge[:slices.IndexFunc(held.Bridge, isBye)]
 	early.Bridge = del(held.Bridge, 2, "d0", bye.Add(-time.Second))
 	other.Journals = map[string][]journal.Record{"relay-2": accepted}
-	lossy, lossyEarly := held, early
-	lossy.BridgeStats.FragmentsDropped, lossyEarly.BridgeStats.FragmentsDropped = 1, 1
+	// gone's capture lost the delete after the BYE that the journal shows.
+	lossy, lossyEarly, gone, goneEarly, refused := held, early, held, held, held
+	gone.Bridge, goneEarly.Bridge = r.Bridge, del(r.Bridge, 2, "d0", bye.Add(-time.Second))
+	refused.Journals = map[string][]journal.Record{c.Relay.Name: {accepted[0], {Kind: journal.Reply, ID: "d1", CallID: c.ID, Result: "error"}}}
+	for _, l := range []*Run{&lossy, &lossyEarly, &gone, &goneEarly, &refused} {
+		l.BridgeStats.FragmentsDropped = 1
+	}
+	lost := "the bridge capture has 1 fragments not put together"
 	for _, h := range []struct {
 		name string
 		run  Run
 		want string
+		why  []string // how a void's reasons end
 	}{
-		{"a delete after the BYE", held, "holds"},
-		{"a capture that ends before the BYE", cut, "void"},
-		{"a delete before the BYE", early, "fail"},
-		{"the other relay's journal", other, "fail"},
-		{"a capture with a fragment not put together", lossy, "void"},
-		{"a delete before the BYE in that capture", lossyEarly, "fail"},
+		{"a delete after the BYE", held, "holds", nil},
+		{"a capture that ends before the BYE", cut, "void", []string{"the bridge capture has no BYE from ua-a"}},
+		{"a delete before the BYE", early, "fail", nil},
+		{"the other relay's journal", other, "fail", nil},
+		{"a capture with a fragment not put together", lossy, "void", []string{lost}},
+		{"a delete before the BYE in that capture", lossyEarly, "fail", nil},
+		{"that capture without the delete after the BYE", gone, "void", []string{"no delete of the call after the BYE that the relay accepted", lost}},
+		{"that capture with only a delete before the BYE", goneEarly, "fail", nil},
+		{"that capture with the delete after the BYE refused", refused, "fail", nil},
 	} {
 		obs, _ := M13(h.run, query)
-		if string(obs[1].Result) != h.want || h.want == "void" && len(obs[1].Reasons) != 1 {
-			t.Errorf("%s: m13-ng %s %q, want %s", h.name, obs[1].Result, obs[1].Reasons, h.want)
+		ok := string(obs[1].Result) == h.want && (h.want != "void" || len(obs[1].Reasons) == len(h.why))
+		for i, w := range h.why {
+			ok = ok && strings.HasSuffix(string(obs[1].Reasons[i]), w)
+		}
+		if !ok {
+			t.Errorf("%s: m13-ng %s %q, want %s ending %q", h.name, obs[1].Result, obs[1].Reasons, h.want, h.why)
 		}
 	}
 	r.A.SIP = slices.DeleteFunc(slices.Clone(r.A.SIP), func(l SIPLine) bool { return l.Status == 200 && l.CSeq == 1 })
