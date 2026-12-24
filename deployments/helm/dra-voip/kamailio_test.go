@@ -254,6 +254,23 @@ func TestKamailioProbes(t *testing.T) {
 	}
 }
 
+// The executor's probe runs every 2 s and one failure takes the Pod out,
+// so a record that stays closed shows at the next probe.
+func TestKamailioExecutorProbeTiming(t *testing.T) {
+	var d appsv1.Deployment
+	get(t, mustRender(t), "Deployment", "kamailio", &d)
+	for _, c := range d.Spec.Template.Spec.Containers {
+		if c.Name != "executor" {
+			continue
+		}
+		if p := c.ReadinessProbe; p == nil || p.PeriodSeconds != 2 || p.FailureThreshold != 1 {
+			t.Errorf("executor readiness probe %+v, want periodSeconds 2 and failureThreshold 1", p)
+		}
+		return
+	}
+	t.Error("no executor container")
+}
+
 // Kamailio's readiness probe passes on a mark written in the last 30 s
 // and fails on an older one or none.
 func TestKamailioReadyProbe(t *testing.T) {
