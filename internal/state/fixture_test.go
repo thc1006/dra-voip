@@ -135,7 +135,7 @@ func TestHeadFixtureCovers(t *testing.T) {
 		got, want []string
 	}{
 		{"block states", states, BlockStates},
-		{"intent kinds", kinds, []string{IntentInit, IntentGrant, IntentAuthorize, IntentRelax}},
+		{"intent kinds", kinds, IntentKinds},
 	} {
 		slices.Sort(c.got)
 		if want := slices.Sorted(slices.Values(c.want)); !slices.Equal(c.got, want) {
