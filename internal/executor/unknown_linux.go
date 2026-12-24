@@ -19,6 +19,7 @@ package executor
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -54,7 +55,15 @@ func (e *Executor) markUnknown(ctx context.Context) error {
 	}
 	why := ct.Status.AdmissionReason
 	if ct.Status.Admission != "Unknown" {
-		why = fmt.Sprintf("the reads of Kamailio's incarnation began to fail at %s", e.ctlDown.UTC().Format(time.RFC3339))
+		why = fmt.Sprintf("the reads of Kamailio's incarnation began to fail at %s: %v", e.ctlDown.UTC().Format(time.RFC3339), e.readErr)
+		// A Kamailio fault may hold what the CRD refuses.
+		why = strings.Map(func(r rune) rune {
+			if r < ' ' || r > '~' || strings.ContainsRune(`"&<>\`, r) {
+				return '?'
+			}
+			return r
+		}, why)
+		why = why[:min(len(why), 256)]
 		if err := e.writeAdmission(ctx, "Unknown", why); err != nil {
 			e.checked = false
 			return err
