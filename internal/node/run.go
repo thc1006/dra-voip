@@ -170,7 +170,8 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	var concluded atomic.Bool
 	// The StateArchived Event goes out once a start.
 	reported := false
-	found := false // a round found the node's record
+	found := false   // a round found the node's record
+	refused := false // the records of other machines were refused this start
 	err = state.Migrate(db, n.Boottime())
 	var nonce ids.Nonce
 	if err == nil {
@@ -218,6 +219,20 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		d.calls.Wait()
 		n.stopServingAll()
 	}()
+	// setUp sets n up for record eo with ledger l, or with a new one if l
+	// is another record's, and returns the ledger.
+	setUp := func(eo *v1alpha1.EndpointOwnership, l *Ledger) *Ledger {
+		if l == nil || l.Record != eo.Name {
+			l = &Ledger{DB: db, Record: eo.Name, Now: time.Now, GrantFiles: n.grantFiles, StartCheck: n.recheckStart,
+				Mirror: cfg.RunDir, Stop: stop}
+		}
+		n.Record, n.Ledger = eo.Name, l
+		n.Reconcile = reconcile.New(reconcile.Config{Name: eo.Name, MachineUUID: cfg.MachineUUID,
+			Incarnation: eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, BootNonce: nonce,
+			WitnessSource: cfg.WitnessSource, External: cfg.Store, Ledger: n.Ledger, Events: n.Events,
+			Quarantine: n.quarantine, AbandonEnded: n.abandonEnded})
+		return l
+	}
 	adopt := func(ctx context.Context) error {
 		if d.node.Load() != nil {
 			return nil
@@ -231,10 +246,9 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 			return fmt.Errorf("%w: list records: %w", reconcile.ErrRetry, err)
 		}
 		eo, err := owned(all, n.NodeName)
-		if err == nil && eo == nil {
-			// A record acked here whose last owner is another machine on
-			// another node is refused too, as row 3.
-			eo, err = ownedElsewhere(db, all, cfg.MachineUUID)
+		var others []*v1alpha1.EndpointOwnership
+		if err == nil {
+			others, err = ownedElsewhere(db, all, n.NodeName, cfg.MachineUUID)
 		}
 		if err == nil && !reported {
 			err = n.reportArchive(ctx, db, eo)
@@ -243,22 +257,39 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		if err == nil && eo == nil {
 			n.reportGone(ctx, db, all, cfg.MachineUUID)
 		}
-		if eo == nil || err != nil {
+		if eo == nil && len(others) == 0 || err != nil {
 			if err == nil {
 				concluded.Store(true)
 			}
 			return err
 		}
-		n.Record, found = eo.Name, true
-		if ledger == nil || ledger.Record != eo.Name {
-			ledger = &Ledger{DB: db, Record: eo.Name, Now: time.Now, GrantFiles: n.grantFiles, StartCheck: n.recheckStart,
-				Mirror: cfg.RunDir, Stop: stop}
+		// A record acked here whose last owner is another machine on
+		// another node is refused, as row 3, before the node's own record
+		// is served. Without a record of its own, the node stops with the
+		// row error.
+		if !refused || eo == nil {
+			var errs []error
+			for _, o := range others {
+				setUp(o, nil)
+				err := n.reconcileStart(ctx, o)
+				switch {
+				case eo == nil:
+					errs = append(errs, err)
+				case !onlyRow3(err):
+					// Tried again before the node's own record is served. %v
+					// keeps the row error from ending Run.
+					return fmt.Errorf("%w: record %s not refused: %v", reconcile.ErrRetry, o.Name, err)
+				}
+			}
+			if err := errors.Join(errs...); err != nil || eo == nil {
+				if err == nil {
+					concluded.Store(true)
+				}
+				return err
+			}
+			refused = true
 		}
-		n.Ledger = ledger
-		n.Reconcile = reconcile.New(reconcile.Config{Name: eo.Name, MachineUUID: cfg.MachineUUID,
-			Incarnation: eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, BootNonce: nonce,
-			WitnessSource: cfg.WitnessSource, External: cfg.Store, Ledger: n.Ledger, Events: n.Events,
-			Quarantine: n.quarantine, AbandonEnded: n.abandonEnded})
+		found, ledger = true, setUp(eo, ledger)
 		if err := n.reconcileStart(ctx, eo); err != nil {
 			return err
 		}
@@ -598,11 +629,21 @@ func ownedBy(eo *v1alpha1.EndpointOwnership, node string) bool {
 	return len(o) > 0 && o[len(o)-1].NodeName == node
 }
 
-// ownedElsewhere returns the first record, by name, that db holds with an
-// acked generation and whose last owner in all is another machine (row 3,
-// design L418), or nil without one. A record whose gen does not read is
-// left out.
-func ownedElsewhere(db *bolt.DB, all []v1alpha1.EndpointOwnership, machineUUID string) (eo *v1alpha1.EndpointOwnership, err error) {
+// onlyRow3 reports whether err, from reconcileStart, is row 3's error
+// alone: each step of the refusal succeeded.
+func onlyRow3(err error) bool {
+	if row, ok := err.(*RowError); ok {
+		return row.Row == 3
+	}
+	joined, ok := err.(interface{ Unwrap() []error })
+	return ok && len(joined.Unwrap()) == 1 && onlyRow3(joined.Unwrap()[0])
+}
+
+// ownedElsewhere returns the records, by name, that db holds with an acked
+// generation and whose last owner in all is another machine on a node
+// other than node (row 3, design L418). A record whose gen does not read
+// is left out.
+func ownedElsewhere(db *bolt.DB, all []v1alpha1.EndpointOwnership, node, machineUUID string) (eos []*v1alpha1.EndpointOwnership, err error) {
 	err = state.View(db, func(tx *state.LocalTx) error {
 		for _, r := range tx.Records() {
 			i := slices.IndexFunc(all, func(x v1alpha1.EndpointOwnership) bool { return x.Name == r })
@@ -610,14 +651,14 @@ func ownedElsewhere(db *bolt.DB, all []v1alpha1.EndpointOwnership, machineUUID s
 				continue
 			}
 			o := all[i].Spec.Owners
-			if g, err := tx.Gen(r); err == nil && g.AckedGen > 0 && len(o) > 0 && o[len(o)-1].MachineUUID != machineUUID {
-				eo = &all[i]
-				return nil
+			if g, err := tx.Gen(r); err == nil && g.AckedGen > 0 && len(o) > 0 &&
+				o[len(o)-1].NodeName != node && o[len(o)-1].MachineUUID != machineUUID {
+				eos = append(eos, &all[i])
 			}
 		}
 		return nil
 	})
-	return eo, err
+	return eos, err
 }
 
 // watchOwned signals wake each time a record of node is made or changes,

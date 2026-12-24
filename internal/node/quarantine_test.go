@@ -49,6 +49,7 @@ type fakeBlockQuarantines struct {
 	objs     map[string]*v1alpha1.BlockQuarantine
 	onCreate func(*v1alpha1.BlockQuarantine)
 	err      error
+	fails    int // Create fails this many times first
 
 	// mu guards objs against a running node's round and claim watch.
 	mu sync.Mutex
@@ -59,6 +60,10 @@ func (f *fakeBlockQuarantines) Create(_ context.Context, bq *v1alpha1.BlockQuara
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return nil, f.err
+	}
+	if f.fails > 0 {
+		f.fails--
+		return nil, errors.New("forbidden")
 	}
 	if f.objs == nil {
 		f.objs = map[string]*v1alpha1.BlockQuarantine{}
