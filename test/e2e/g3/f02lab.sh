@@ -76,6 +76,8 @@ node_deleted=
 finish() {
   # A subshell forked as a signal came may run the trap too.
   [[ $BASHPID == "$$" ]] || return 0
+  # Each step runs, also after one that failed.
+  set +o errexit
   # The run's output may be a pipe that no one reads any more.
   exec >>"$out/finish.txt" 2>&1
   # A signal during the cleanup must not stop it halfway.

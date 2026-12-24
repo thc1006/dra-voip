@@ -96,6 +96,8 @@ follows=()
 finish() {
   # A subshell forked as a signal came may run the trap too.
   [[ $BASHPID == "$$" ]] || return 0
+  # Each step runs, also after one that failed.
+  set +o errexit
   f02_unwatch
   for p in "${follows[@]}"; do kill $(pgrep -P "$p") "$p" 2>/dev/null || true; done
   if [[ -n $cut ]]; then

@@ -62,8 +62,9 @@ import (
 // delete of the old Pod. With FAKE_G0RUN_WAITS set, g0run faults logs
 // each signal it gets and ends 5 s after the first. FAKE_GROUP_TERM does
 // the same, and sleep 50 blocks, and g0run then sends TERM to the
-// driver's process group. It returns the output directory, the lab's
-// calls and the driver's error.
+// driver's process group. With FAKE_TOUCH_FAILS g0run faults makes
+// watch-whole a link to a missing directory. It returns the output
+// directory, the lab's calls and the driver's error.
 func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	fake := t.TempDir()
@@ -161,6 +162,7 @@ mkdir -p "$o/injections"
 case $1 in
 faults)
   echo '[]' >"$o/injections/faults.json"
+  [ -z "${FAKE_TOUCH_FAILS:-}" ] || ln -s missing/watch-whole "$o/watch-whole"
   [ -n "${FAKE_GROUP_TERM:-}${FAKE_G0RUN_WAITS:-}" ] || exit 0
   trap 'got=1; echo "g0run got a signal" >>` + calls + `' INT TERM HUP
   echo "g0run waits" >>` + calls + `
@@ -314,6 +316,15 @@ func TestD13LabTermBeforeCut(t *testing.T) {
 	want := []string{"g0run got a signal", "g0run exits"}
 	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
 		t.Errorf("d13lab.sh with a TERM before cut is set: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", err, n, calls, want)
+	}
+}
+
+// A watch-whole that touch cannot write does not keep finish from
+// stopping g0run faults.
+func TestD13LabTouchFails(t *testing.T) {
+	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_G0RUN_WAITS=1", "FAKE_TOUCH_FAILS=1", termAtCut(t))
+	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 {
+		t.Errorf("d13lab.sh with watch-whole unwritable: error %v, g0run got %d signals, calls\n%s\nwant an error and one signal", err, n, calls)
 	}
 }
 

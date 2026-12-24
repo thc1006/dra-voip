@@ -51,8 +51,10 @@ import (
 // it gets and ends 5 s after the first. FAKE_GROUP_TERM does the same,
 // and sleep 50 blocks, and g0run then sends TERM to the driver's process
 // group. With FAKE_OUTPUT_GONE=1 the
-// driver's output goes to a pipe that no one reads. It returns the output
-// directory, the lab's calls and the driver's error.
+// driver's output goes to a pipe that no one reads. g0run makes
+// finish.txt a directory with FAKE_FINISH_DIR set, and watch-whole a
+// link to a missing directory with FAKE_TOUCH_FAILS. It returns the
+// output directory, the lab's calls and the driver's error.
 func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	evicted, gone := filepath.Join(t.TempDir(), "evicted"), filepath.Join(t.TempDir(), "gone")
@@ -112,6 +114,8 @@ mkdir -p "$5/injections" && echo '[{"id": "cut-worker-a", "kind": "port-block", 
   {"id": "cut-worker-a-off", "kind": "unblock", "observed": true, "eMin": "2026-12-21T00:20:00Z"},
   {"id": "cut-worker-a-in", "kind": "port-block", "observed": true, "eMax": "2026-12-21T00:10:00Z", "nftCounter": {"after": 1}},
   {"id": "cut-worker-a-in-off", "kind": "unblock", "observed": true, "eMin": "2026-12-21T00:20:00Z"}]' >"$5/injections/faults.json"
+[ -z "${FAKE_FINISH_DIR:-}" ] || mkdir "$5/finish.txt"
+[ -z "${FAKE_TOUCH_FAILS:-}" ] || ln -s missing/watch-whole "$5/watch-whole"
 if [ -n "${FAKE_GROUP_TERM:-}${FAKE_G0RUN_WAITS:-}" ]; then
   trap 'got=1; echo "g0run got a signal" >>` + calls + `' INT TERM HUP
   echo "g0run waits" >>` + calls + `
@@ -341,6 +345,21 @@ func TestF02LabTermBeforeCut(t *testing.T) {
 	want := []string{"g0run got a signal", "g0run exits", "ssh sudo systemctl kill --signal CONT kubelet"}
 	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
 		t.Errorf("f02lab.sh with a TERM before cut is set: error %v, g0run got %d signals, calls\n%s\nwant an error, one signal and %q in order", err, n, calls, want)
+	}
+}
+
+// finish goes on after a step that failed: finish.txt that does not
+// open, or a watch-whole that touch cannot write.
+func TestF02LabFinishFails(t *testing.T) {
+	for _, fake := range []string{"FAKE_FINISH_DIR=1", "FAKE_TOUCH_FAILS=1"} {
+		t.Run(fake, func(t *testing.T) {
+			_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_WAITS=1", termAtCut(t), fake)
+			want := []string{"g0run got a signal", "ssh sudo systemctl kill --signal CONT kubelet", "out-of-service-", "f02-binder.yaml",
+				"sudo systemctl stop g3-node-log"}
+			if err == nil || !labfake.InOrder(calls, want) {
+				t.Errorf("f02lab.sh with %s: error %v, calls\n%s\nwant an error and %q in order", fake, err, calls, want)
+			}
+		})
 	}
 }
 
