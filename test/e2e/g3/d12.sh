@@ -38,12 +38,6 @@ DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g3-d12}
 source "$root/hack/demo/demo.sh"
 window=${D12_WINDOW:-240}
 
-# bound: relay-x is on a node and its claim is allocated.
-bound() {
-  "${kubectl[@]}" get -n "$ns" pod relay-x -o json | jq -e '.spec.nodeName != null' &&
-    claim "$ns" relay-x | jq -e '.status.allocation != null'
-}
-
 kubelet_signal() {
   "$runtime" exec "$worker" systemctl kill --signal "$1" kubelet
 }
@@ -59,7 +53,7 @@ step "relay-x bound, its claim revoked"
 "${kubectl[@]}" cordon "$worker2"
 kubelet_signal STOP
 add_relay "$ns" relay-x ""
-wait_for 30 "relay-x bound with its claim allocated" bound
+wait_for 30 "relay-x bound with its claim allocated" bound "$ns" relay-x
 "${kubectl[@]}" get -n "$ns" pod relay-x -o json >"$out/pod-before.json"
 claim "$ns" relay-x >"$out/claim-before.json"
 "$runtime" exec "$worker" timeout 60 dravoip-prepare -unprepare -namespace "$ns" \

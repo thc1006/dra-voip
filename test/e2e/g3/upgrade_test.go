@@ -21,8 +21,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +55,8 @@ func claim(relay, pool, block string) resourceapi.ResourceClaim {
 }
 
 // stepCluster is X03's cluster, its relays on the base's image, with
-// dra-voip-node on w and w2 and voip-controller running images.
+// dra-voip-node on w and w2 and voip-controller running images, and
+// relay-2's first Pod aborted.
 func stepCluster(images [2]string) Cluster {
 	c := cluster(controllerPod("c", 0))
 	for i := range c.Relays {
@@ -62,6 +65,8 @@ func stepCluster(images [2]string) Cluster {
 	c.Claims = []resourceapi.ResourceClaim{claim("relay-1", "w", "b1"), claim("relay-2", "w2", "b1"), claim("relay-3", "", "")}
 	c.Relays = append(c.Relays, systemPod("dra-voip-node", "node-w", images[0]), systemPod("dra-voip-node", "node-w2", images[0]),
 		systemPod("voip-controller", "vc-c", images[1]))
+	c.Objects = []v1alpha1.Relay{{ObjectMeta: metav1.ObjectMeta{Namespace: "voip-ns2", Name: "relay-2"},
+		Status: v1alpha1.RelayStatus{PodUID: "2", AbortedPodUIDs: []string{"0"}}}}
 	return c
 }
 
@@ -369,6 +374,33 @@ func TestUpgradePodsRunning(t *testing.T) {
 	}
 }
 
+func TestUpgradeAbortedKept(t *testing.T) {
+	never := upgraded(baseImages, headImages)
+	for _, c := range append(slices.Collect(maps.Values(never.After)), never.Before) {
+		c.Objects[0].Status.AbortedPodUIDs = nil
+	}
+	again := upgraded(baseImages, headImages)
+	again.After["rollback"].Objects[0].Status.AbortedPodUIDs = []string{"0", "2"}
+	moved := upgraded(baseImages, headImages)
+	moved.After["upgrade-2"].Objects[0].Status.PodUID = "9"
+	for _, tc := range []struct {
+		name string
+		u    Upgrade
+		want runjson.JudgmentResult
+	}{
+		{name: "kept", u: upgraded(baseImages, headImages), want: "holds"},
+		{name: "no aborted Relay before the first step", u: never, want: "void"},
+		{name: "relay-2.2 aborted by the base", u: again, want: "fail"},
+		{name: "another Pod after the second upgrade", u: moved, want: "fail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := UpgradeAbortedKept(tc.u); got.Result != tc.want {
+				t.Errorf("UpgradeAbortedKept() = %s %q, want %s", got.Result, got.Reasons, tc.want)
+			}
+		})
+	}
+}
+
 func TestUpgradeSchemaRefusal(t *testing.T) {
 	publishing := rolledPast()
 	c := publishing.After["rollback"]
@@ -457,7 +489,7 @@ func TestJudgeUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"upgrade-precondition", "upgrade-media-upgrade", "upgrade-media-rollback", "upgrade-media-upgrade-2",
-		"upgrade-relays-kept", "upgrade-blocks-kept", "upgrade-pods-running"}
+		"upgrade-relays-kept", "upgrade-blocks-kept", "upgrade-pods-running", "upgrade-aborted-kept"}
 	if len(obs) != len(want) {
 		t.Fatalf("JudgeUpgrade() = %d observations %+v, want %q", len(obs), obs, want)
 	}

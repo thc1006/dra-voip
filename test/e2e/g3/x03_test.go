@@ -224,7 +224,8 @@ func writeCluster(t *testing.T, dir, when string, c Cluster) {
 	for name, v := range map[string]any{"controller": corev1.PodList{Items: c.Controllers}, "leases": coordinationv1.LeaseList{Items: c.Leases},
 		"relays": corev1.PodList{Items: c.Relays}, "ledgers": corev1.ConfigMapList{Items: c.Ledgers},
 		"relayepochs": v1alpha1.RelayEpochList{Items: c.Epochs}, "resourceslices": resourceapi.ResourceSliceList{Items: c.Slices},
-		"blockquarantines": v1alpha1.BlockQuarantineList{Items: c.Quarantines}, "resourceclaims": resourceapi.ResourceClaimList{Items: c.Claims}} {
+		"blockquarantines": v1alpha1.BlockQuarantineList{Items: c.Quarantines}, "resourceclaims": resourceapi.ResourceClaimList{Items: c.Claims},
+		"relayobjects": v1alpha1.RelayList{Items: c.Objects}} {
 		b, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)
