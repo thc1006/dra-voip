@@ -104,16 +104,19 @@ type deps struct {
 // and which Prepare claims for runID, and tears everything down again,
 // whatever failed. It does not judge the call. The session holds what
 // started, also when the run failed. When t's relays run outside, it
-// neither creates nor removes the network and starts no relay.
-func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, t topology.Topology, dir, runID string, c Call) (Session, error) {
-	return runSession(ctx, defaultDeps(rt, td), t, dir, runID, c)
+// neither creates nor removes the network and starts no relay. Kamailio's
+// config differs from M01's as v says.
+func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, t topology.Topology, dir, runID string, c Call, v kamailiocfg.Variant) (Session, error) {
+	d := defaultDeps(rt, td)
+	d.variant = v
+	return runSession(ctx, d, t, dir, runID, c)
 }
 
 // RunBeside runs call c as RunM01 does, with call b beside it: b's UAs
 // start with c's, so the two calls run at once.
-func RunBeside(ctx context.Context, rt *containers.Runtime, td Tcpdump, t topology.Topology, dir, runID string, c, b Call) (Session, error) {
+func RunBeside(ctx context.Context, rt *containers.Runtime, td Tcpdump, t topology.Topology, dir, runID string, c, b Call, v kamailiocfg.Variant) (Session, error) {
 	d := defaultDeps(rt, td)
-	d.beside = &b
+	d.beside, d.variant = &b, v
 	return runSession(ctx, d, t, dir, runID, c)
 }
 

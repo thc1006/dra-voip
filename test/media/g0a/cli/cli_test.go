@@ -35,6 +35,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -157,9 +158,9 @@ func TestKindNetwork(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	var got []topology.Topology
 	run := runM01
-	runM01 = func(ctx context.Context, rt *containers.Runtime, td g0a.Tcpdump, tp topology.Topology, dir, runID string, c g0a.Call) (g0a.Session, error) {
+	runM01 = func(ctx context.Context, rt *containers.Runtime, td g0a.Tcpdump, tp topology.Topology, dir, runID string, c g0a.Call, v kamailiocfg.Variant) (g0a.Session, error) {
 		got = append(got, tp)
-		return run(ctx, rt, td, tp, dir, runID, c)
+		return run(ctx, rt, td, tp, dir, runID, c, v)
 	}
 	record := evidence
 	var relays []g0a.Container
@@ -200,12 +201,12 @@ func TestKindNetwork(t *testing.T) {
 func TestKindTwoRelays(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	var got []string
-	runBeside = func(ctx context.Context, rt *containers.Runtime, td g0a.Tcpdump, tp topology.Topology, dir, runID string, c, b g0a.Call) (g0a.Session, error) {
+	runBeside = func(ctx context.Context, rt *containers.Runtime, td g0a.Tcpdump, tp topology.Topology, dir, runID string, c, b g0a.Call, v kamailiocfg.Variant) (g0a.Session, error) {
 		for _, r := range tp.Relays {
 			got = append(got, fmt.Sprintf("%s %v:%d %d-%d", r.Name, r.IP, r.NGPort, r.MediaMin, r.MediaMax))
 		}
-		got = append(got, "beside "+b.Caller+" "+b.Callee)
-		return runM01(ctx, rt, td, tp, dir, runID, c)
+		got = append(got, fmt.Sprintf("beside %s %s %q", b.Caller, b.Callee, v.OfferFlags))
+		return runM01(ctx, rt, td, tp, dir, runID, c, v)
 	}
 	var relays []g0a.Container
 	record := evidence
@@ -218,8 +219,8 @@ func TestKindTwoRelays(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() { runBeside, analyzeBeside = g0a.RunBeside, g0a.AnalyzeBeside })
-	code, _, stderr := run2(twoRelays(filepath.Join(t.TempDir(), "run"), relayB...)...)
-	want := []string{"relay-1 10.89.1.3:25002 20256-20511", "relay-2 10.89.1.3:25001 20000-20255", "beside ua-c ua-d", "checked ua-c ua-d"}
+	code, _, stderr := run2(append(twoRelays(filepath.Join(t.TempDir(), "run"), relayB...), "-offer-flag", "direction=external")...)
+	want := []string{"relay-1 10.89.1.3:25002 20256-20511", "relay-2 10.89.1.3:25001 20000-20255", `beside ua-c ua-d ["direction=external"]`, "checked ua-c ua-d"}
 	if code != 0 || !slices.Equal(got, want) {
 		t.Errorf("exit %d, stderr %q, run %q; want 0 and %q", code, stderr, got, want)
 	}
@@ -249,7 +250,7 @@ func TestKindRelayImageOwn(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	fakePodman(t, relayImage)
 	ran := false
-	runM01 = func(context.Context, *containers.Runtime, g0a.Tcpdump, topology.Topology, string, string, g0a.Call) (g0a.Session, error) {
+	runM01 = func(context.Context, *containers.Runtime, g0a.Tcpdump, topology.Topology, string, string, g0a.Call, kamailiocfg.Variant) (g0a.Session, error) {
 		ran = true
 		return g0a.Session{}, nil
 	}
@@ -264,8 +265,8 @@ func TestKindRelayImageOwn(t *testing.T) {
 // build.images once, however many relays run it.
 func TestKindRelayImagePulled(t *testing.T) {
 	fakeRun(t, nil, func() {})
-	runBeside = func(ctx context.Context, rt *containers.Runtime, td g0a.Tcpdump, tp topology.Topology, dir, runID string, c, _ g0a.Call) (g0a.Session, error) {
-		return runM01(ctx, rt, td, tp, dir, runID, c)
+	runBeside = func(ctx context.Context, rt *containers.Runtime, td g0a.Tcpdump, tp topology.Topology, dir, runID string, c, _ g0a.Call, v kamailiocfg.Variant) (g0a.Session, error) {
+		return runM01(ctx, rt, td, tp, dir, runID, c, v)
 	}
 	analyzeBeside = func(string, topology.Topology, g0a.Call, g0a.Call) []g0a.Check { return nil }
 	t.Cleanup(func() { runBeside, analyzeBeside = g0a.RunBeside, g0a.AnalyzeBeside })
@@ -280,6 +281,29 @@ func TestKindRelayImagePulled(t *testing.T) {
 	want := []g0a.Image{{Name: "kubevoip-rtpengine", Ref: ref, ID: "sha256:" + relayImage}}
 	if code != 0 || !reflect.DeepEqual(images, want) {
 		t.Errorf("exit %d, stderr %q, relay images %+v; want 0 and %+v", code, stderr, images, want)
+	}
+}
+
+// Each -offer-flag goes to the offer flags of Kamailio's config.
+func TestKindOfferFlag(t *testing.T) {
+	fakeRun(t, nil, func() {})
+	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, tp topology.Topology, dir, runID string, c g0a.Call, v kamailiocfg.Variant) (g0a.Session, error) {
+		// As RunM01 lays out dir before it starts anything.
+		return g0a.Session{}, errors.Join(g0a.Prepare(dir, runID, tp, c, 0, "podman"), g0a.WriteVariant(dir, v))
+	}
+	out := filepath.Join(t.TempDir(), "run")
+	code, _, stderr := run2(append(kubevoip(out, relayImage), "-offer-flag", "direction=external")...)
+	cfg, err := os.ReadFile(filepath.Join(out, "kamailio/g0-variant.cfg"))
+	if want := `#!define G0_OFFER_FLAGS "replace-origin direction=external"`; code != 0 || err != nil || !strings.Contains(string(cfg), want) {
+		t.Errorf("exit %d, stderr %q, g0-variant.cfg %q, %v; want 0 and %s", code, stderr, cfg, err, want)
+	}
+	for want, args := range map[string][]string{
+		"-offer-flag goes with -network": {"m01", "-out", out, "-offer-flag", "direction=external"},
+		`flag "a\"b" is not allowed`:     append(kubevoip(out, relayImage), "-offer-flag", `a"b`),
+	} {
+		if code, _, stderr := run2(args...); code != 2 || !strings.Contains(stderr, want) {
+			t.Errorf("%q: exit %d, stderr %q; want 2 and %q", args, code, stderr, want)
+		}
 	}
 }
 
@@ -306,7 +330,7 @@ func TestTcpdumpByRuntime(t *testing.T) {
 		}
 		t.Setenv("CONTAINER_RUNTIME", runtime)
 		var got []string
-		runM01 = func(_ context.Context, rt *containers.Runtime, td g0a.Tcpdump, _ topology.Topology, _, _ string, _ g0a.Call) (g0a.Session, error) {
+		runM01 = func(_ context.Context, rt *containers.Runtime, td g0a.Tcpdump, _ topology.Topology, _, _ string, _ g0a.Call, _ kamailiocfg.Variant) (g0a.Session, error) {
 			got = append([]string{rt.Name}, td.Command("br-x").Args...)
 			return g0a.Session{}, errors.New("stop here")
 		}
@@ -510,7 +534,7 @@ func fakeRun(t *testing.T, checks []g0a.Check, during func()) {
 func fakeRunErr(t *testing.T, s g0a.Session, err error, checks []g0a.Check, during func()) {
 	t.Helper()
 	fakePodman(t, "")
-	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, _ topology.Topology, dir, runID string, _ g0a.Call) (g0a.Session, error) {
+	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, _ topology.Topology, dir, runID string, _ g0a.Call, _ kamailiocfg.Variant) (g0a.Session, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return s, err
 		}
@@ -710,7 +734,7 @@ func TestMemoryFloor(t *testing.T) {
 func TestAnalyzeOffline(t *testing.T) {
 	// A run that got as far as Prepare, then failed: the real Analyze runs.
 	fakeRunErr(t, g0a.Session{}, errors.New("start dravoip-g0a-relay-1: exit status 125"), nil, nil)
-	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, _ topology.Topology, dir, runID string, c g0a.Call) (g0a.Session, error) {
+	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, _ topology.Topology, dir, runID string, c g0a.Call, _ kamailiocfg.Variant) (g0a.Session, error) {
 		if err := g0a.Prepare(dir, runID, topology.G0a(), c, 0, "podman"); err != nil {
 			return g0a.Session{}, err
 		}
