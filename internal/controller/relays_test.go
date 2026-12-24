@@ -1053,6 +1053,32 @@ func TestRelayStatus(t *testing.T) {
 	}
 }
 
+// A Relay that an earlier controller stopped for its ledger value
+// create-refused runs again once its Pod of the ledger's UID runs. A Pod
+// that is gone, or another Pod, keeps the condition.
+func TestRelayStatusAfterRollback(t *testing.T) {
+	const uid, other = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+	running := func(uid string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", UID: types.UID(uid)}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	}
+	for _, c := range []struct {
+		name, message string
+		pod           *corev1.Pod
+		stopped       bool
+	}{
+		{"upgraded again", podGone(createRefused), running(uid), false},
+		{"Pod gone", podGone(createRefused), nil, true},
+		{"another Pod", podGone(createRefused), running(other), true},
+		{"this Pod's message", podGone(uid), running(uid), true},
+	} {
+		old := v1alpha1.RelayStatus{Conditions: []metav1.Condition{{Type: v1alpha1.RelayStopped, Status: metav1.ConditionTrue, Reason: "PodGone", Message: c.message}}}
+		st := relayStatus(old, uid, c.pod)
+		if got := meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped) != nil; got != c.stopped {
+			t.Errorf("%s: Stopped %v, want %v: %+v", c.name, got, c.stopped, st.Conditions)
+		}
+	}
+}
+
 // A Pod that a Create with no known outcome made after the sync that
 // reported NotCreated takes that condition back.
 func TestRelayStatusAfterLateCreate(t *testing.T) {
