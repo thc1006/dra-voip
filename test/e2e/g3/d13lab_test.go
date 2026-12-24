@@ -76,13 +76,17 @@ import (
 // each signal it gets and ends 5 s after the first. FAKE_GROUP_TERM does
 // the same, and sleep 50 blocks, and g0run then sends TERM to the
 // driver's process group. With FAKE_TOUCH_FAILS g0run faults makes
-// watch-whole a link to a missing directory. It returns the output
-// directory, the lab's calls and the driver's error.
+// watch-whole a link to a missing directory, and with FAKE_FAULTS it
+// writes that file as faults.json. sudo logs its arguments; the
+// injector's foreign adds the 10 datagrams it sends to the counter of
+// media-worker-c-in, or fails with FAKE_PROBE_FAILS. With FAKE_NO_MAC
+// worker-c.json has no mediaMAC. It returns the output directory, the
+// lab's calls and the driver's error.
 func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	fake := t.TempDir()
 	joined, deleted, fenced := filepath.Join(fake, "joined"), filepath.Join(fake, "deleted"), filepath.Join(fake, "fenced")
-	nodeGone, driver := filepath.Join(fake, "node-gone"), filepath.Join(fake, "driver-pid")
+	nodeGone, driver, faults := filepath.Join(fake, "node-gone"), filepath.Join(fake, "driver-pid"), filepath.Join(fake, "faults")
 	gone := `[ -e ` + deleted + ` ] || [ -e ` + nodeGone + ` ] || { [ -n "${FAKE_RELAY_GONE:-}" ] && [ -e ` + fenced + ` ]; }`
 	kubectl := `case "$*" in
 *"delete node worker-a"*) touch ` + nodeGone + ` ;;
@@ -134,6 +138,16 @@ esac
 	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(bin, "sleep"): "#!/bin/sh\necho \"sleep $1\" >>" + calls + "\n" + `[ -z "${FAKE_WAIT_SLEEPS:-}" ] || [ "$1" != 2 ] || exec /bin/sleep 2` + "\n" +
 			`[ -z "${FAKE_GROUP_TERM:-}" ] || [ "$1" != 50 ] || exec /bin/sleep 60` + "\n",
+		filepath.Join(bin, "sudo"): "#!/bin/sh\necho \"sudo $*\" >>" + calls + `
+case "$*" in *" foreign "*)
+  [ -z "${FAKE_PROBE_FAILS:-}" ] || exit 1
+  i=0
+  until [ -s ` + faults + ` ] || [ $i -ge 100 ]; do /bin/sleep 0.1; i=$((i + 1)); done
+  f=$(cat ` + faults + `)/injections/faults.json
+  jq '(.[] | select(.id == "media-worker-c-in") | .nftCounter.after) += 10' "$f" >"$f.new" && mv "$f.new" "$f"
+  seq 10 | sed 's/.*/sent & & 0/' ;;
+esac
+`,
 		filepath.Join(bin, "pgrep"): "#!/bin/sh\necho \"pgrep $*\" >>" + calls + "\nPATH=${PATH#*:} exec pgrep \"$@\"\n",
 		filepath.Join(bin, "date"): `#!/bin/sh
 if [ -n "${FAKE_LATE:-}" ] && [ "$*" = +%s ] && [ -e ` + joined + ` ]; then echo $(($(/bin/date +%s) + 800)); else exec /bin/date "$@"; fi
@@ -193,7 +207,9 @@ esac
 `,
 		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"labctl $*\" >>" + calls + `
 case $1 in
-create-worker-c) mkdir -p "$3/lab-build/b1" && echo '[{"uuid": "C"}]' >"$3/lab-build/b1/worker-c.json" ;;
+create-worker-c)
+  mkdir -p "$3/lab-build/b1"
+  if [ -n "${FAKE_NO_MAC:-}" ]; then echo '[{"uuid": "C"}]'; else echo '[{"uuid": "C", "mediaMAC": "52:54:00:4d:00:0d"}]'; fi >"$3/lab-build/b1/worker-c.json" ;;
 join-worker-c) touch ` + joined + ` ;;
 esac
 `,
@@ -202,7 +218,8 @@ for x; do [ "$p" = -out ] && o=$x; p=$x; done
 mkdir -p "$o/injections"
 case $1 in
 faults)
-  echo '[]' >"$o/injections/faults.json"
+  if [ -n "${FAKE_FAULTS:-}" ]; then cp "$FAKE_FAULTS" "$o/injections/faults.json"; else echo '[]' >"$o/injections/faults.json"; fi
+  echo "$o" >` + faults + `
   [ -z "${FAKE_TOUCH_FAILS:-}" ] || ln -s missing/watch-whole "$o/watch-whole"
   [ -n "${FAKE_GROUP_TERM:-}${FAKE_G0RUN_WAITS:-}" ] || exit 0
   trap 'got=1; echo "g0run got a signal" >>` + calls + `' INT TERM HUP
@@ -246,6 +263,41 @@ if ` + gone + `; then echo "transferred x"; else echo "x: Pods still use the cla
 	t.Logf("%s", b.String())
 	c, _ := os.ReadFile(calls)
 	return out, string(c), err
+}
+
+// The drop out to lm-worker-c counted nothing in a lab run whose
+// counters testdata/d13lab-faults.json keeps. d13lab.sh now sends worker-c
+// 10 datagrams from the injection point once worker-a is not Ready, with
+// worker-c's MAC, and removes that neighbor after, also when the send
+// fails. Without worker-c's MAC it stops before the cuts.
+func TestD13LabProbe(t *testing.T) {
+	fixture, err := filepath.Abs(filepath.Join("testdata", "d13lab-faults.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_FAULTS="+fixture)
+	if err != nil {
+		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	in := "sudo -n ip netns exec dravoip-lab-injector "
+	neigh := []string{in + "ip neigh replace 10.77.0.13 lladdr 52:54:00:4d:00:0d dev media0 nud permanent\n",
+		"/bin/injector foreign -to 10.77.0.13:9 -duration 200ms -unconnected\n", in + "ip neigh del 10.77.0.13 dev media0\n"}
+	if !labfake.InOrder(calls, append(neigh, "sleep 50\n", "labctl join-worker-c")) {
+		t.Errorf("calls\n%s\nwant in order %q, sleep 50 and the join", calls, neigh)
+	}
+	var r Rejoined
+	if err := readJSON(filepath.Join(out, "injections", "faults.json"), &r.Injections); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, voids := span(r.drops("media-")); len(voids) > 0 {
+		t.Errorf("the media cut voids %q, want none", voids)
+	}
+	if _, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_PROBE_FAILS=1"); err == nil || !labfake.InOrder(calls, neigh) {
+		t.Errorf("d13lab.sh with a failed send: %v, calls\n%s\nwant a failure and the neighbor removed", err, calls)
+	}
+	if _, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_NO_MAC=1"); err == nil || strings.Contains(calls, "g0run faults") {
+		t.Errorf("d13lab.sh without mediaMAC: %v, calls\n%s\nwant a failure before the cuts", err, calls)
+	}
 }
 
 // d13lab.sh makes worker-c before the cuts, runs every cut of the run as

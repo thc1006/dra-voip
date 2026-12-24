@@ -18,18 +18,21 @@
 #
 # D13 on the lab, on the chart that hack/lab/g3.sh installed: relay-1 is
 # Ready on worker-a, and labctl makes worker-c with the stage's images.
-# One g0run faults run then holds every cut of the run at fixed times
-# from its start: worker-c's lab-media from 0 s to 1500 s, and worker-a's
-# lab-mgmt from 0 s to 600 s (T1) and from 780 s to 1380 s (T2). In T1,
-# once worker-a has been NotReady for 50 s, worker-c joins as Node
-# worker-a; node-kept leaves the Node as it was, and node-deleted deletes
-# it and waits up to D13_PODGC_WAIT seconds, 120 by default, for PodGC to
-# delete the old dra-voip-node Pod before the join. Between T1 and T2
-# the run follows the logs of the old machine's dra-voip-node over ssh,
-# and in T2 g0run fences worker-a. relay-1's Pod is deleted with force
-# 300 s after the fence, and the record is transferred to worker-c
-# before, if the Pod was still there, and after that. OUT_DIR gets what
-# go run ./test/e2e/g3/cmd/judge D13 OUT_DIR reads.
+# One g0run faults run then holds every cut of the run at fixed times from
+# its start: worker-c's lab-media from 0 s to 1500 s, and worker-a's
+# lab-mgmt from 0 s to 600 s (T1) and from 780 s to 1380 s (T2). Once
+# worker-a is NotReady in T1, the injection point sends 10 UDP datagrams
+# to worker-c's lab-media address, which the drop out to lm-worker-c
+# counts: no other traffic has to go there during the cut. In T1, once
+# worker-a has been NotReady for 50 s, worker-c joins as Node worker-a;
+# node-kept leaves the Node as it was, and node-deleted deletes it and
+# waits up to D13_PODGC_WAIT seconds, 120 by default, for PodGC to delete
+# the old dra-voip-node Pod before the join. Between T1 and T2 the run
+# follows the logs of the old machine's dra-voip-node over ssh, and in T2
+# g0run fences worker-a. relay-1's Pod is deleted with force 300 s after
+# the fence, and the record is transferred to worker-c before, if the Pod
+# was still there, and after that. OUT_DIR gets what go run
+# ./test/e2e/g3/cmd/judge D13 OUT_DIR reads.
 
 # wait_for evaluates its commands.
 # shellcheck disable=SC2016
@@ -53,7 +56,7 @@ for v in "D13_PODGC_WAIT $podgc_wait" "D13_CONFLICT_WAIT $conflict_wait"; do
     exit 2
   }
 done
-c=10.78.0.13 ns=voip-ns1 worker=worker-a
+c=10.78.0.13 media_c=10.77.0.13 ns=voip-ns1 worker=worker-a
 # Without k's request timeout, which would end the watches.
 kubectl=(kubectl --kubeconfig "$kc")
 
@@ -91,7 +94,9 @@ transfer() {
 }
 conflicts() { eo | jq '.status.conflicts // [] | length'; }
 cut=
+neigh=
 follows=()
+injection() { sudo -n ip netns exec dravoip-lab-injector "$@"; }
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
   # A subshell forked as a signal came may run the trap too.
@@ -108,6 +113,7 @@ finish() {
     grep -qxF "$p" <<<"$running" || continue
     kill $(pgrep -P "$p") "$p" 2>/dev/null || true
   done
+  [[ -z $neigh ]] || injection ip neigh del "$media_c" dev media0
   if [[ -n $cut ]]; then
     kill "$cut" 2>/dev/null || true
     wait "$cut" || true
@@ -136,6 +142,13 @@ k wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s
 log "worker-c"
 lab create-worker-c -evidence "$out/evidence"
 cp "$out"/evidence/lab-build/*/worker-c.json "$out/worker-c.json"
+# The injection point gets worker-c's MAC from here, as worker-c's
+# replies to ARP are dropped in the cut.
+mac=$(jq -r '.[0].mediaMAC // empty' "$out/worker-c.json")
+if [[ -z $mac ]]; then
+  log "worker-c.json has no mediaMAC"
+  exit 1
+fi
 images "$c" >"$out/images-worker-c.txt"
 on "$c" 'sudo install -d -o root -g root -m 0700 /var/lib/dra-voip'
 
@@ -147,6 +160,11 @@ jq -n '[["media-worker-c", "lm-worker-c", "0s", "1500s"], ["t1-worker-a", "lg-wo
 t0=$(($(date +%s) + 5))
 f02_faults -plan "$out/plan.json" -out "$out" -start "$(date -u -d "@$t0" +%FT%TZ)" -state "$state" -lock-fd 3
 wait_for 120 notready
+neigh=1
+injection ip neigh replace "$media_c" lladdr "$mac" dev media0 nud permanent
+injection "$stage/bin/injector" foreign -to "$media_c:9" -duration 200ms -unconnected >"$out/probe.txt"
+injection ip neigh del "$media_c" dev media0
+neigh=
 sleep 50
 if [[ $variant == node-deleted ]]; then
   k delete node worker-a
