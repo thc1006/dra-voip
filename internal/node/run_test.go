@@ -275,6 +275,29 @@ func TestRunWatchesForItsRecord(t *testing.T) {
 	}
 }
 
+// A start that finds no record of its own reports a record state.db
+// holds and the API server does not have (row 1).
+func TestRunReportsGoneRecord(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.mu.Lock()
+	tn.api.eo = v1alpha1.EndpointOwnership{}
+	tn.api.mu.Unlock()
+	r = startRunIn(t, tn, dir)
+	r.devices(t, 0)
+	want := endpoint.EnrollReport(testRecord, testMachine, 1)
+	if got := nodeEvents(t, r.kube, endpoint.ReenrollReason); len(got) != 1 || got[0] != want {
+		t.Errorf("%s Events %q, want %q", endpoint.ReenrollReason, got, want)
+	}
+}
+
 // A start that fails after it wrote the record ends the watch and is
 // retried a period later, not at once on that write.
 func TestRunRetriesFailedStartAfterPeriod(t *testing.T) {

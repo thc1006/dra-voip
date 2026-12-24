@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -227,6 +228,29 @@ func (n *Node) reportOwner(ctx context.Context, l reconcile.Local, report func(r
 	msg := report(n.Record, l.MachineUUID, l.Incarnation)
 	slog.Warn(msg)
 	n.kubeEvents.Send(ctx, corev1.EventTypeWarning, endpoint.ReenrollReason, n.Record, msg)
+}
+
+// reportGone logs and sends, as a Warning Event, the EnrollReport of each
+// record that db holds with an acked generation and that is not in all,
+// the API server's records (row 1). A record whose gen does not read is
+// left out.
+func (n *Node) reportGone(ctx context.Context, db *bolt.DB, all []v1alpha1.EndpointOwnership, machineUUID string) error {
+	gone := map[string]int64{} // record to incarnation
+	err := state.View(db, func(tx *state.LocalTx) error {
+		for _, r := range tx.Records() {
+			g, err := tx.Gen(r)
+			if err != nil || g.AckedGen == 0 || slices.ContainsFunc(all, func(eo v1alpha1.EndpointOwnership) bool { return eo.Name == r }) {
+				continue
+			}
+			gone[r] = int64(g.Incarnation)
+		}
+		return nil
+	})
+	for _, r := range slices.Sorted(maps.Keys(gone)) {
+		slog.Warn("record not on the API server", "record", r, "machineUUID", machineUUID, "incarnation", gone[r])
+		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, endpoint.ReenrollReason, r, endpoint.EnrollReport(r, machineUUID, gone[r]))
+	}
+	return err
 }
 
 // RowError is a row of the reconcile table for which the node does not
