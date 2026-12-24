@@ -9,7 +9,10 @@ voip-controller listens on its Pod's IP, `status.podIP`. Both refuse a
 wildcard address such as `:8080` or `0.0.0.0:8080`. The Services
 `dra-voip-node-metrics`, headless with one endpoint per node, and
 `voip-controller-metrics` name the ports. Setting a port back to 0 removes the
-listener and its Service and changes nothing else.
+listener, its Service and, for voip-controller, its NetworkPolicy, and changes
+nothing else. Set `controller.metricsFrom` to `[]` in the same step, on the
+command line with `--set-json`: the chart refuses it without
+`controller.metricsPort`.
 
 With the witness source kamailio, the chart value `kamailio.metricsPort`, also
 0 by default, does the same for voip-kamailio-executor. The executor listens on
@@ -26,43 +29,48 @@ serves the Go runtime and process metrics of client_golang.
 ## Access
 
 The endpoints serve plain HTTP without authentication and answer only GET
-and HEAD of `/metrics`. voip-controller is on the Pod network, so a
-NetworkPolicy can limit who scrapes it. This example lets only Pods labeled
-`app.kubernetes.io/name: prometheus` in the namespace `monitoring` connect,
-apart from traffic from the controller Pod's own node, which NetworkPolicy
-always allows. Change the selectors to match your Prometheus:
+and HEAD of `/metrics`. voip-controller is on the Pod network. With
+`controller.metricsPort` set, the chart also creates the NetworkPolicy
+`voip-controller-metrics`: it admits to the controller Pod only the peers that
+`controller.metricsFrom` lists, on the metrics port, apart from traffic from
+the Pod's own node, which NetworkPolicy always allows. The list is empty by
+default. Until it names your Prometheus, only that node, and on most network
+plugins its `hostNetwork` Pods, can scrape the controller. For example:
 
 ```yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: voip-controller-metrics
-  namespace: dra-voip-system
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: voip-controller
-  policyTypes:
-    - Ingress
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: monitoring
-          podSelector:
-            matchLabels:
-              app.kubernetes.io/name: prometheus
-      ports:
-        - port: metrics
-          protocol: TCP
+controller:
+  metricsPort: 8080
+  metricsFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: prometheus
 ```
+
+A network plugin that does not enforce NetworkPolicy admits every Pod.
+Scrapes through the API server's Pod proxy usually come from the API server's
+node, so when voip-controller runs on another node the policy drops them. An
+`ipBlock` with that node's address in `controller.metricsFrom` may not admit
+them: it did not on kind, and
+[Cilium](https://docs.cilium.io/en/stable/network/kubernetes/policy/) does not
+match node addresses by default.
+
+When you upgrade a release that already sets `controller.metricsPort`, set
+`controller.metricsFrom` in the same `helm upgrade`, or Prometheus stops
+reaching the controller. A NetworkPolicy made from the example that this page
+gave before has the same name, so delete it right before the upgrade, or
+`helm upgrade` stops.
 
 voip-controller also answers GET `/readyz` and `/livez` on its Pod's IP,
 port 8081, for the kubelet's probes. The chart always serves them, so
 `controller.metricsPort` cannot be 8081. They are plain HTTP without
-authentication too. The example above admits only the metrics port, so it
-keeps 8081 closed to other Pods, while the kubelet on the Pod's node still
-reaches it.
+authentication too. With `controller.metricsPort` set, the NetworkPolicy admits
+only the metrics port, so it keeps 8081 closed to other Pods, except on most
+network plugins `hostNetwork` Pods on the same node. The kubelet there still
+reaches it. Without it the chart has no NetworkPolicy, and any Pod can reach
+8081.
 
 dra-voip-node and the Kamailio Pod use `hostNetwork: true`, and NetworkPolicy
 usually does not cover such Pods: most network plugins treat their traffic as
@@ -90,7 +98,7 @@ network plugin's host firewall.
 |---|---|---|---|
 | `dra_voip_controller_allocation_to_ready_seconds` | histogram | Time from a relay Pod's `PodScheduled` condition, set once the scheduler allocated its claim, to its `Ready` condition, observed when voip-controller first sees the Pod turn Ready; condition times have a resolution of one second. A Pod that was bound to a node before voip-controller first saw it, as every running relay Pod is when voip-controller restarts, is not observed: it may have been Ready before. | A slower p95 after an upgrade is a rollback signal. |
 | `dra_voip_controller_relay_starts_timed_out_total` | counter | Aborts of relay Pods that were bound but not prepared within `relay.startDeadlineSeconds`, counted once voip-controller sees the Relay's status write succeed; the Pod is then deleted. An abort whose status write reached the API server but whose reply was lost is not counted: the next sync deletes that Pod without a count or a `RelayStartAborted` Event. | A rise means bound relay Pods get no sandbox: Prepare fails on the allocated block, for example one quarantined after its allocation, dra-voip-node or the kubelet is down on that node, or the Pod network fails. The `RelayStartAborted` Events name the Pod and the node. After `relay.maxStarts` aborts the relay is stopped with reason `StartAborted` and needs an operator. |
-| `dra_voip_controller_drain_duration_seconds` | histogram | Time from voip-controller's write of a RelayEpoch's `spec.drain` to its first pass, once a second, that finds the RelayEpoch `Ended`. Any end counts, also that of a relay that died while draining. A drain is not observed when a pass finds the RelayEpoch `Quarantined` or gone, when it was written before voip-controller last started, or when the write reached the API server but its reply was lost. Only with the witness source kamailio. | Times near or past the drain deadline, 14734 s after the write, mean calls use up the drain budget, or dra-voip-node was late to report the end. The bucket `le="14734"` ends at the deadline. |
+| `dra_voip_controller_drain_duration_seconds` | histogram | Time from voip-controller's write of a RelayEpoch's `spec.drain` to its first pass, once a second, that finds the RelayEpoch `Ended`. Any end counts, also that of a relay that died while draining. A drain is not observed when a pass finds the RelayEpoch `Quarantined` or gone, when it was written before voip-controller last started, or when the write reached the API server but its reply was lost. Only with the witness source kamailio. | Times near or past the drain deadline, 14734 s after the write, mean calls use up the drain budget, or dra-voip-node was late to report the end. One bucket ends at the deadline. |
 | `dra_voip_controller_clock_offset_seconds` | gauge | How far the controller's clock is ahead of the API server's, from the `Date` of its last API response, in whole seconds and off by up to a second plus half the request's round trip. With the witness source none, the controller's clock writes the witnesses' read times. | With the witness source none, a value of 1 already points at the clocks, as does -2 or less: dra-voip-node can refuse witnesses that arrived in time, and Prepare retries. The controller then logs a warning, at most once a minute. |
 
 ## voip-kamailio-executor

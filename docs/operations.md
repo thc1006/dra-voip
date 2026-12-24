@@ -130,9 +130,9 @@ writer's clock is ahead of the API server's.
 The writer exports its clock's offset from the API server's, in whole seconds, as
 `dra_voip_controller_clock_offset_seconds` or `dra_voip_executor_clock_offset_seconds`
 ([metrics.md](metrics.md); the chart values `controller.metricsPort` and
-`kamailio.metricsPort` turn the listeners on). A value of 1 already points at the
-clocks, as does -2 or less. The writer's log then has a warning at most once a minute,
-also without a listener:
+`kamailio.metricsPort` turn the listeners on, and `controller.metricsFrom` says who may
+scrape voip-controller). A value of 1 already points at the clocks, as does -2 or less.
+The writer's log then has a warning at most once a minute, also without a listener:
 
 ```
 kubectl logs -n dra-voip-system deploy/voip-controller | grep 'differs from the API server'
@@ -518,6 +518,13 @@ release's source tree.
    one's image is pulled, and the node has no plugin until the new Pod has registered.
    Pull the new node image on every node first, for example with `crictl pull <image>`.
    *Not yet run from this guide.*
+
+   If the release sets `controller.metricsPort`, also pass `controller.metricsFrom` in the
+   command below, with `--set-json` or a values file. Where the network plugin enforces
+   NetworkPolicy, the new chart's policy otherwise stops the scrapes, also from a Prometheus
+   Pod on voip-controller's node unless that Pod uses `hostNetwork`. A NetworkPolicy
+   `voip-controller-metrics` made by hand must be deleted right before the command; see
+   [Access](metrics.md#access). *Not yet run from this guide.*
 
    ```
    make apply-crds

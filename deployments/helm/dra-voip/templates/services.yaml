@@ -18,6 +18,9 @@ spec:
       port: {{ . }}
       targetPort: metrics
 {{- end }}
+{{- if and .Values.controller.metricsFrom (not (include "dra-voip.metricsPort" (list . "controller"))) }}
+{{- fail "controller.metricsFrom needs controller.metricsPort: without the port voip-controller serves no metrics; set the port, or set controller.metricsFrom to []" }}
+{{- end }}
 {{- with include "dra-voip.metricsPort" (list . "controller") }}
 ---
 apiVersion: v1
@@ -35,6 +38,31 @@ spec:
     - name: metrics
       port: {{ . }}
       targetPort: metrics
+---
+# Only controller.metricsFrom may scrape; NetworkPolicy always admits the
+# Pod's own node, so the kubelet's probes of /readyz and /livez still pass.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: voip-controller-metrics
+  namespace: {{ include "dra-voip.namespace" $ }}
+  labels:
+    app.kubernetes.io/name: voip-controller
+    app.kubernetes.io/part-of: dra-voip
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: voip-controller
+  policyTypes:
+    - Ingress
+  {{- with $.Values.controller.metricsFrom }}
+  ingress:
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: metrics
+          protocol: TCP
+  {{- end }}
 {{- end }}
 {{- if eq (include "dra-voip.witnessSource" .) "kamailio" }}
 {{- with include "dra-voip.metricsPort" (list . "kamailio") }}
