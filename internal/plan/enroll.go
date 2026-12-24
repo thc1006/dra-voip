@@ -150,7 +150,7 @@ func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 	if err != nil {
 		// An earlier run's create may have succeeded unseen, and the
 		// node then reports nothing.
-		if got, gerr := c.Get(ctx, name); gerr == nil && len(got.Owners) == 1 && sameOwner(got.Owners[0], owner) {
+		if _, ok, _ := created(ctx, c, name, owner); ok {
 			return nil
 		}
 		return err
@@ -162,14 +162,21 @@ func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 		return err
 	}
 	// The create of an earlier run may have succeeded unseen.
-	got, gerr := c.Get(ctx, r.Name)
-	if gerr != nil {
+	got, ok, gerr := created(ctx, c, r.Name, owner)
+	switch {
+	case gerr != nil:
 		return errors.Join(err, gerr)
-	}
-	if len(got.Owners) == 1 && sameOwner(got.Owners[0], owner) {
+	case ok:
 		return nil
 	}
 	return fmt.Errorf("%s %w, %s", r.Name, ErrExists, describe(got.Owners))
+}
+
+// created reads record name and reports whether owner is its only owner,
+// as a create of the record with owner leaves it.
+func created(ctx context.Context, c Client, name string, owner Owner) (*Record, bool, error) {
+	got, err := c.Get(ctx, name)
+	return got, err == nil && len(got.Owners) == 1 && sameOwner(got.Owners[0], owner), err
 }
 
 // reportedBy fails unless node sent a ReenrollNeeded Event with message

@@ -48,6 +48,7 @@ type fakeClient struct {
 	// Claims returns uids and pods and records its arguments in claimsOf.
 	uids, pods, claimsOf []string
 	reports              map[string][]string // ReenrollNeeded messages by node
+	reportsErr           error               // Reports fails with it if set
 }
 
 func newFake() *fakeClient {
@@ -125,7 +126,10 @@ func (f *fakeClient) SystemUUID(_ context.Context, node string) (string, error) 
 }
 
 func (f *fakeClient) Reports(_ context.Context, node, reason string) ([]string, error) {
-	if reason != endpoint.ReenrollReason {
+	switch {
+	case f.reportsErr != nil:
+		return nil, f.reportsErr
+	case reason != endpoint.ReenrollReason:
 		return nil, nil
 	}
 	if node != "" {
@@ -221,6 +225,7 @@ func TestEnrollRecord(t *testing.T) {
 
 // While a node reports a record gone, an enroll without an incarnation
 // creates nothing, whichever node reports it, and names the incarnation.
+// Nor does it when the Events cannot be listed.
 func TestEnrollReportedGone(t *testing.T) {
 	for _, tc := range []struct {
 		name, node, record string
@@ -234,11 +239,16 @@ func TestEnrollReportedGone(t *testing.T) {
 		c.reports = map[string][]string{tc.node: {endpoint.EnrollReport(tc.record, uuidB, 3)}}
 		err := Enroll(t.Context(), c, opts(uuidA))
 		if (err == nil) != tc.ok || (c.creates == 1) != tc.ok {
-			t.Errorf("%s: err %v, %d creates", tc.name, err, c.creates)
+			t.Errorf("%s: err %v, %d creates; want ok %t", tc.name, err, c.creates, tc.ok)
 		}
 		if !tc.ok && (err == nil || !strings.Contains(err.Error(), "incarnation 3")) {
 			t.Errorf("%s: error %v does not name incarnation 3", tc.name, err)
 		}
+	}
+	c := newFake()
+	c.reportsErr = errors.New("events refused")
+	if err := Enroll(t.Context(), c, opts(uuidA)); !errors.Is(err, c.reportsErr) || c.creates != 0 {
+		t.Errorf("Events not listed: err %v, %d creates; want %v and none", err, c.creates, c.reportsErr)
 	}
 }
 
@@ -267,18 +277,34 @@ func TestEnrollChecksReport(t *testing.T) {
 
 // Run again after its create succeeded unseen, an enroll with an
 // incarnation succeeds once the node's reports are gone, as they are
-// when the node serves the record and its Events expire.
+// when the node serves the record and its Events expire. It writes
+// nothing, and fails unless the record's one owner is the one it makes.
 func TestEnrollAgainWithoutReport(t *testing.T) {
-	c := newFake()
-	o := opts(uuidA)
-	o.Incarnation = 3
-	c.put(&Record{Name: "lab.10.77.0.11", Owners: []Owner{{MachineUUID: uuidA, NodeName: "w1", Incarnation: 3, Reason: "reenroll"}}})
-	if err := Enroll(t.Context(), c, o); err != nil || c.creates != 0 {
-		t.Errorf("err %v, %d creates; want nil and none", err, c.creates)
+	mine := Owner{MachineUUID: uuidA, NodeName: "w1", Incarnation: 3, Reason: "reenroll"}
+	changed := func(change func(*Owner)) []Owner {
+		o := mine
+		change(&o)
+		return []Owner{o}
 	}
-	o.Incarnation = 4
-	if err := Enroll(t.Context(), c, o); err == nil || c.creates != 0 {
-		t.Errorf("another incarnation: err %v, %d creates; want an error and none", err, c.creates)
+	for _, tc := range []struct {
+		name        string
+		owners      []Owner
+		incarnation int64
+		ok          bool
+	}{
+		{"the same owner", []Owner{mine}, 3, true},
+		{"another incarnation", []Owner{mine}, 4, false},
+		{"another machine", changed(func(o *Owner) { o.MachineUUID = uuidB }), 3, false},
+		{"another node", changed(func(o *Owner) { o.NodeName = "w2" }), 3, false},
+		{"a later owner", []Owner{mine, {MachineUUID: uuidB, NodeName: "w3", Incarnation: 4, Reason: "transfer", FencingRef: "t-1"}}, 3, false},
+	} {
+		c := newFake()
+		c.put(&Record{Name: "lab.10.77.0.11", Owners: tc.owners})
+		o := opts(uuidA)
+		o.Incarnation = tc.incarnation
+		if err := Enroll(t.Context(), c, o); (err == nil) != tc.ok || c.creates != 0 || c.updates != 0 {
+			t.Errorf("%s: err %v, %d creates, %d updates; want ok %t and no write", tc.name, err, c.creates, c.updates, tc.ok)
+		}
 	}
 }
 

@@ -15,9 +15,9 @@ The steps use `kubectl`, `jq` and [dra-voip-plan](../cmd/dra-voip-plan), built w
 `-kubeconfig FILE`, or else `$KUBECONFIG` or `~/.kube/config`, and its writes need an
 identity in the chart's `adminGroup`. `transfer` also lists Pods and ResourceClaims in
 every namespace, and RelayEpochs. `enroll` and `reenroll` list the nodes' Events in
-namespace `default`. An `adminGroup` that is not cluster-admin gets these, and what the `dra.voip`
-steps of this guide need, from the chart's ClusterRole `dra-voip-admin` and, for the
-Events, its Role `dra-voip-admin` in `default`. The chart binds neither: bind the
+namespace `default`. An `adminGroup` that is not cluster-admin gets these, and what the
+`dra.voip` steps of this guide need, from the chart's ClusterRole `dra-voip-admin` and,
+for the Events, its Role `dra-voip-admin` in `default`. The chart binds neither: bind the
 ClusterRole to `adminGroup` with a ClusterRoleBinding, and the Role with a RoleBinding in
 `default`. The ClusterRole grants no watch. It reads RelayEpochs, BlockQuarantines,
 RelayDrains and Relays only as lists, and HolderReleases only by name, and it does not
