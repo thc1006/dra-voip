@@ -298,6 +298,40 @@ func TestRunReportsGoneRecord(t *testing.T) {
 	}
 }
 
+// A start reports only a record that state.db has acked, as isolate may
+// leave one unacked, and that the API server lists under no owner.
+func TestReportGone(t *testing.T) {
+	transferred := testEO()
+	transferred.Spec.Owners = append(transferred.Spec.Owners,
+		v1alpha1.Owner{MachineUUID: "0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a", NodeName: "worker-b", Incarnation: 2})
+	for _, tc := range []struct {
+		name  string
+		acked bool
+		all   []v1alpha1.EndpointOwnership
+		want  []string
+	}{
+		{"gone", true, nil, []string{endpoint.EnrollReport(testRecord, testMachine, 1)}},
+		{"not acked", false, nil, nil},
+		{"owned by another node", true, []v1alpha1.EndpointOwnership{transferred}, nil},
+	} {
+		tn := newTestNode(t)
+		if tc.acked {
+			err := state.Update(tn.Ledger.DB, func(l *state.LocalTx) error {
+				return l.ChangeGen(testRecord, func(g *state.Gen) error { g.LocalGen, g.AckedGen = 1, 1; return nil })
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tn.reportGone(t.Context(), tn.Ledger.DB, tc.all, testMachine); err != nil {
+			t.Fatal(err)
+		}
+		if got := nodeEvents(t, tn.kube, endpoint.ReenrollReason); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %s Events %q, want %q", tc.name, endpoint.ReenrollReason, got, tc.want)
+		}
+	}
+}
+
 // A start that fails after it wrote the record ends the watch and is
 // retried a period later, not at once on that write.
 func TestRunRetriesFailedStartAfterPeriod(t *testing.T) {

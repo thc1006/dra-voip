@@ -300,26 +300,34 @@ func TestFrozenRow2(t *testing.T) {
 	}
 }
 
-// A round that finds the record gone from the API server, while state.db
-// holds it, freezes it and reports what an enroll gives it again (row 1).
+// A round that finds the record gone from the API server freezes it and,
+// while state.db holds it, reports what an enroll gives it again (row 1).
+// A record not acked yet has no incarnation to report.
 func TestFrozenRow1(t *testing.T) {
-	tn := newTestNode(t)
-	err := state.Update(tn.Ledger.DB, func(l *state.LocalTx) error {
-		return l.ChangeGen(testRecord, func(g *state.Gen) error { g.LocalGen, g.AckedGen = 1, 1; return nil })
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tn.api.gone = true
-	if err := tn.reconcileRound(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if got := tn.publishedDevices(t)[0].Taints; len(got) != 1 || got[0].Value != "Frozen" {
-		t.Errorf("taints %+v, want Frozen", got)
-	}
-	want := endpoint.EnrollReport(testRecord, testMachine, 1)
-	if got := nodeEvents(t, tn.kube, endpoint.ReenrollReason); len(got) != 1 || got[0] != want {
-		t.Errorf("%s Events %q, want %q", endpoint.ReenrollReason, got, want)
+	for _, acked := range []bool{true, false} {
+		tn := newTestNode(t)
+		if acked {
+			err := state.Update(tn.Ledger.DB, func(l *state.LocalTx) error {
+				return l.ChangeGen(testRecord, func(g *state.Gen) error { g.LocalGen, g.AckedGen = 1, 1; return nil })
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		tn.api.gone = true
+		if err := tn.reconcileRound(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := tn.publishedDevices(t)[0].Taints; len(got) != 1 || got[0].Value != "Frozen" {
+			t.Errorf("acked %t: taints %+v, want Frozen", acked, got)
+		}
+		var want []string
+		if acked {
+			want = []string{endpoint.EnrollReport(testRecord, testMachine, 1)}
+		}
+		if got := nodeEvents(t, tn.kube, endpoint.ReenrollReason); !slices.Equal(got, want) {
+			t.Errorf("acked %t: %s Events %q, want %q", acked, endpoint.ReenrollReason, got, want)
+		}
 	}
 }
 
