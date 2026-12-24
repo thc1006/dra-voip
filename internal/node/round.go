@@ -23,7 +23,10 @@ import (
 	"fmt"
 	"slices"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // reconcileRound runs the reconcile table for n's record in a periodic
@@ -32,17 +35,21 @@ import (
 // it never races one: row 7 initializes the record after a transfer, row
 // 5 completes an initialization, which only a round or the start runs,
 // and rows 3, 9, 10 and 13 isolate the record's blocks as at start. A
-// frozen record has its Available blocks published Frozen.
+// frozen record has its Available blocks published Frozen; a record the
+// API server does not have is row 1.
 func (n *Node) reconcileRound(ctx context.Context) error {
 	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
 	eo, _, err := n.Reconcile.External.Get(gctx, n.Record)
 	cancel()
-	if err != nil {
+	gone := apierrors.IsNotFound(err)
+	if err != nil && !gone {
 		return fmt.Errorf("%w: read record %s: %w", reconcile.ErrRetry, n.Record, err)
 	}
-	e, err := external(eo)
-	if err != nil {
-		return err
+	var e reconcile.External
+	if !gone {
+		if e, err = external(eo); err != nil {
+			return err
+		}
 	}
 	var l reconcile.Local
 	var d reconcile.Decision
@@ -59,8 +66,14 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 	}
 	n.frozen.Store(frozen(d))
 	n.notMine.Store(d.Row == 3)
-	if d.Row == 2 {
-		n.reportOwner(ctx, l)
+	switch {
+	case d.Row == 2:
+		n.reportOwner(ctx, l, endpoint.ReenrollReport)
+	case gone && l.HasRecord:
+		n.reportOwner(ctx, l, endpoint.EnrollReport)
+	}
+	if gone {
+		return nil
 	}
 	blocks, err := specBlocks(eo)
 	if err != nil {

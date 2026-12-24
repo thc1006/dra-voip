@@ -71,6 +71,8 @@ type fakeAPI struct {
 	statusErrs int // UpdateStatus fails this many times first
 	lostCAS    int // this many CASes take effect and fail all the same
 	casErrs    int // this many CASes fail without taking effect
+	// gone makes Get answer NotFound.
+	gone bool
 	// hungFor is the ctx timeout of the last List that waited.
 	hungFor time.Duration
 	// counts are the dialogs each witness shows.
@@ -84,6 +86,9 @@ func (a *fakeAPI) Get(ctx context.Context, _ string) (*v1alpha1.EndpointOwnershi
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.requests++
+	if a.gone {
+		return nil, time.Time{}, apierrors.NewNotFound(schema.GroupResource{Resource: "endpointownerships"}, a.eo.Name)
+	}
 	return a.eo.DeepCopy(), time.Now(), nil
 }
 

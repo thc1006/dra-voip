@@ -300,6 +300,29 @@ func TestFrozenRow2(t *testing.T) {
 	}
 }
 
+// A round that finds the record gone from the API server, while state.db
+// holds it, freezes it and reports what an enroll gives it again (row 1).
+func TestFrozenRow1(t *testing.T) {
+	tn := newTestNode(t)
+	err := state.Update(tn.Ledger.DB, func(l *state.LocalTx) error {
+		return l.ChangeGen(testRecord, func(g *state.Gen) error { g.LocalGen, g.AckedGen = 1, 1; return nil })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.api.gone = true
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.publishedDevices(t)[0].Taints; len(got) != 1 || got[0].Value != "Frozen" {
+		t.Errorf("taints %+v, want Frozen", got)
+	}
+	want := endpoint.EnrollReport(testRecord, testMachine, 1)
+	if got := nodeEvents(t, tn.kube, endpoint.ReenrollReason); len(got) != 1 || got[0] != want {
+		t.Errorf("%s Events %q, want %q", endpoint.ReenrollReason, got, want)
+	}
+}
+
 // The start compares state.db with /run before the table; a round does
 // not, so a mirror ahead leaves the block as it is.
 func TestReconcileRoundIgnoresMirror(t *testing.T) {
