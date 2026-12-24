@@ -132,6 +132,7 @@ func install(t *testing.T, e *env, args ...string) {
 	untilAuthorized(t, ctlClient(e), collection("v1", "ConfigMap", managed))
 	untilAuthorized(t, ctlClient(e), collection("coordination.k8s.io/v1", "Lease", system)+"/voip-controller")
 	untilAuthorized(t, nodeAs(e, "worker-a"), collection("v1", "Node", ""))
+	untilAuthorized(t, nodeAs(e, "worker-a"), collection("resource.k8s.io/v1", "ResourceClaim", managed))
 }
 
 // collection returns the path of the objects of kind in namespace ns.
@@ -181,6 +182,12 @@ func TestInstall(t *testing.T) {
 	}
 	if code, body := e.As(nodeUser, nil, nil).Do(t, http.MethodGet, ledger, nil); code != http.StatusForbidden {
 		t.Errorf("dra-voip-node gets the ledger: %d %s, want 403", code, body)
+	}
+	// The node lists the claims of the managed namespaces only.
+	for ns, want := range map[string]int{managed: http.StatusOK, unmanaged: http.StatusForbidden} {
+		if code, body := nodeAs(e, "worker-a").Do(t, http.MethodGet, collection("resource.k8s.io/v1", "ResourceClaim", ns), nil); code != want {
+			t.Errorf("dra-voip-node lists the ResourceClaims of %s: %d %s, want %d", ns, code, body, want)
+		}
 	}
 	if code, body := e.Admin().Do(t, http.MethodGet, "/apis/dra.voip/v1alpha1/endpointownerships", nil); code != http.StatusOK {
 		t.Errorf("list EndpointOwnerships: %d %s", code, body)
