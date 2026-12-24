@@ -265,12 +265,12 @@ func TestRequestReadHold(t *testing.T) {
 	got := make(chan string, 4)
 	pipeBackend(t, backend, got)
 	eg := testEpochGate(t, gateSide)
-	eg.deadline = testDeadline
 	read := make(chan time.Time, 4)
-	runGate(t, g, eg, func(req *ngRequest) error {
+	handle := func(req *ngRequest) error {
 		read <- req.at
 		return eg.handle(req)
-	})
+	}
+	wait := runGate(t, g, eg, handle)
 
 	ping := dict{{"command", "ping"}}
 	if reply := ask(t, k, g, string(encodeNG("k1", ping))); reply != "k1 d6:result4:ponge" {
@@ -284,6 +284,13 @@ func TestRequestReadHold(t *testing.T) {
 	if hits := hitLines(t, dir); hits != nil {
 		t.Fatalf("hits %q before c1's offer", hits)
 	}
+	// Only c1's offer is served under the short deadline.
+	_ = g.Close()
+	if err := wait(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("first loop ended with %v, want %v", err, net.ErrClosed)
+	}
+	g, eg.deadline = udp(t), testDeadline
+	runGate(t, g, eg, handle)
 	if _, err := k.WriteTo(encodeNG("k3", testOffer), g.LocalAddr()); err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +454,7 @@ func TestOwnDeleteHeld(t *testing.T) {
 			got := commandBackend(t, backend, map[string]string{"offer": ok, "delete": ok, "query": ok, "list": "d5:callsle6:result2:oke"})
 			eg, path := journaledGate(t, gateSide)
 			eg.deadline, eg.drain = testDeadline, time.Minute
-			runGate(t, g, eg, nil)
+			wait := runGate(t, g, eg, nil)
 
 			unknown := "no NG reply within " + testDeadline.String() + ", outcome unknown"
 			c2 := withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2")
@@ -480,6 +487,14 @@ func TestOwnDeleteHeld(t *testing.T) {
 				t.Fatal(err)
 			}
 			if step == "request" {
+				// The ping is served under a minute's deadline, which a
+				// loaded host does not miss.
+				_ = g.Close()
+				if err := wait(); !errors.Is(err, net.ErrClosed) {
+					t.Fatalf("first loop ended with %v, want %v", err, net.ErrClosed)
+				}
+				g, eg.deadline = udp(t), time.Minute
+				runGate(t, g, eg, nil)
 				if reply := ask(t, k, g, string(encodeNG("k3", dict{{"command", "ping"}}))); reply != "k3 d6:result4:ponge" {
 					t.Errorf("ping: reply %q", reply)
 				}
@@ -517,7 +532,8 @@ func TestOwnDeleteHeld(t *testing.T) {
 
 // heldDelete serves a gate whose own delete of c1 gate/own-delete-held
 // keeps, and returns it, its socket and its backend's requests after
-// c1's offer, and the file that releases the delete.
+// c1's offer, and the file that releases the delete. After c1's offer it
+// serves under a minute's deadline, which a loaded host does not miss.
 func heldDelete(t *testing.T) (*epochGate, *net.UDPConn, <-chan dict, string) {
 	t.Helper()
 	release := filepath.Join(t.TempDir(), "release")
@@ -529,12 +545,18 @@ func heldDelete(t *testing.T) (*epochGate, *net.UDPConn, <-chan dict, string) {
 	got := commandBackend(t, backend, map[string]string{"offer": ok, "delete": ok})
 	eg, _ := journaledGate(t, gateSide)
 	eg.deadline, eg.drain = testDeadline, time.Minute
-	runGate(t, g, eg, nil)
+	wait := runGate(t, g, eg, nil)
 	if reply, want := ask(t, k, g, string(encodeNG("k1", testOffer))), refusal("k1", "no NG reply within "+testDeadline.String()+", outcome unknown"); reply != want {
 		t.Fatalf("c1's offer: reply %q, want %q", reply, want)
 	}
 	receive(t, got)
 	waitHit(t, dir, 2)
+	_ = g.Close()
+	if err := wait(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("first loop ended with %v, want %v", err, net.ErrClosed)
+	}
+	g, eg.deadline = udp(t), time.Minute
+	runGate(t, g, eg, nil)
 	return eg, g, got, release
 }
 
@@ -632,19 +654,27 @@ func TestRollbackReplyHeld(t *testing.T) {
 	if n, _ := k.Read(make([]byte, 2048)); n > 0 {
 		t.Errorf("rollback held past its deadline got a reply")
 	}
+	// Asked again under a minute's deadline, which a loaded host does not
+	// miss: a rollback past its deadline gets no reply at all.
+	_ = g.Close()
+	if err := wait(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("second loop ended with %v, want %v", err, net.ErrClosed)
+	}
+	g, eg.deadline = udp(t), time.Minute
+	wait = runGate(t, g, eg, nil)
 	if reply := ask(t, k, g, late); reply != "k3 d6:result2:oke" {
 		t.Errorf("rollback asked again: reply %q, want RTPengine's", reply)
 	}
 	_ = g.Close()
 	if err := wait(); !errors.Is(err, net.ErrClosed) {
-		t.Fatalf("second loop ended with %v, want %v", err, net.ErrClosed)
+		t.Fatalf("third loop ended with %v, want %v", err, net.ErrClosed)
 	}
 	// Past the deadline and the drain: the gate ends, once RTPengine got
 	// the rollback.
 	for len(got) > 0 {
 		<-got
 	}
-	g, eg.drain = udp(t), testDeadline
+	g, eg.deadline, eg.drain = udp(t), testDeadline, testDeadline
 	wait = runGate(t, g, eg, nil)
 	if _, err := k.WriteTo([]byte(rollback("k4", "c1", "r7")), g.LocalAddr()); err != nil {
 		t.Fatal(err)

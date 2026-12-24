@@ -702,7 +702,7 @@ func TestEpochGateNotSent(t *testing.T) {
 		t.Fatalf("first loop ended with %v, want %v", err, net.ErrClosed)
 	}
 	g, eg.deadline, eg.drain = udp(t), testDeadline, time.Minute
-	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
 
 	// RTPengine holds the answer's reply, so the delete waits.
 	ask(t, k, g, string(encodeNG("k2", withKey(withKey(testOffer, "command", "answer"), "dra-request-id", "r2"))))
@@ -716,6 +716,14 @@ func TestEpochGateNotSent(t *testing.T) {
 			t.Errorf("backend got %q, want the %s", sent, want)
 		}
 	}
+	// The delete sent again is served under the minute deadline, which a
+	// loaded host does not miss.
+	_ = g.Close()
+	if err := receive(t, done); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("second loop ended with %v, want %v", err, net.ErrClosed)
+	}
+	g, eg.deadline = udp(t), time.Minute
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
 	if reply, want := ask(t, k, g, string(encodeNG("k4", del))), "k4 d6:result4:ponge"; reply != want {
 		t.Errorf("delete sent again: reply %q, want %q", reply, want)
 	}
@@ -1050,7 +1058,13 @@ func TestEpochGateDeleteBehindUnknownOffer(t *testing.T) {
 	got := holdBackend(t, backend, testEpoch+"-1", release)
 	eg := testEpochGate(t, gateSide)
 	eg.deadline, eg.drain = testDeadline, time.Minute
-	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	done, handled := make(chan error, 1), make(chan struct{}, 2)
+	go func() {
+		done <- serveNG(g, eg.backend.log, eg.deadline, func(req *ngRequest) error {
+			defer func() { handled <- struct{}{} }()
+			return eg.handle(req)
+		})
+	}()
 	if reply, want := ask(t, k, g, string(encodeNG("k1", testOffer))), refusal("k1", "no NG reply within "+testDeadline.String()+", outcome unknown"); reply != want {
 		t.Errorf("offer: reply %q, want %q", reply, want)
 	}
@@ -1064,6 +1078,16 @@ func TestEpochGateDeleteBehindUnknownOffer(t *testing.T) {
 			t.Errorf("backend got %q, want the %s", sent, want)
 		}
 	}
+	// A loop whose socket is closed can end with the delete still queued,
+	// so wait until it has handled the offer and the delete.
+	receive(t, handled)
+	receive(t, handled)
+	_ = g.Close()
+	if err := receive(t, done); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("first loop ended with %v, want %v", err, net.ErrClosed)
+	}
+	g, eg.deadline = udp(t), time.Minute
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
 	if reply, want := ask(t, k, g, string(encodeNG("k3", del))), "k3 d6:result4:ponge"; reply != want {
 		t.Errorf("delete sent again: reply %q, want %q", reply, want)
 	}
