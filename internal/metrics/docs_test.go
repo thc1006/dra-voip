@@ -26,7 +26,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// docs/metrics.md has a row for each metric of the components.
+// docs/metrics.md has a row for each metric of the components, and each of
+// its rows a metric that a component exports.
 func TestDocsListMetrics(t *testing.T) {
 	doc, err := os.ReadFile("../../docs/metrics.md")
 	if err != nil {
@@ -40,15 +41,21 @@ func TestDocsListMetrics(t *testing.T) {
 		}
 	}()
 	fqName := regexp.MustCompile(`fqName: "([^"]+)"`)
-	n := 0
+	exported := map[string]bool{}
 	for d := range descs {
 		m := fqName.FindStringSubmatch(d.String())
 		if m == nil || !strings.Contains(string(doc), "| `"+m[1]+"` |") {
 			t.Errorf("%v has no row in docs/metrics.md", d)
+			continue
 		}
-		n++
+		exported[m[1]] = true
 	}
-	if n == 0 {
-		t.Errorf("%d metrics described, want at least 1", n)
+	if len(exported) == 0 {
+		t.Error("no metrics described, want at least 1")
+	}
+	for _, m := range regexp.MustCompile("(?m)^\\| `(dra_voip_[a-z0-9_]+)` \\|").FindAllStringSubmatch(string(doc), -1) {
+		if !exported[m[1]] {
+			t.Errorf("docs/metrics.md has a row for %s, which no component exports", m[1])
+		}
 	}
 }
