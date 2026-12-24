@@ -228,6 +228,38 @@ func TestClusterFlannel(t *testing.T) {
 	}
 }
 
+// A crash can leave the cached manifest empty.
+func TestFlannelManifestEmptyCache(t *testing.T) {
+	l := newBuildHost(t)
+	p, err := cacheFile(flannelFile(versions()))
+	if err == nil {
+		err = os.MkdirAll(filepath.Dir(p), 0o700)
+	}
+	if err == nil {
+		err = os.WriteFile(p, nil, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := fsync
+	var synced []string
+	fsync = func(f *os.File) error { synced = append(synced, f.Name()); return nil }
+	t.Cleanup(func() { fsync = old })
+	if b, err := flannelManifest(t.Context(), l.e, versions()); err != nil || string(b) != testFlannel {
+		t.Fatalf("got %q, %v; want the pinned manifest", b, err)
+	}
+	if b, err := os.ReadFile(p); err != nil || string(b) != testFlannel {
+		t.Errorf("cache holds %q, %v; want the pinned manifest", b, err)
+	}
+	dir := filepath.Dir(p)
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 1 {
+		t.Errorf("cache directory holds %v, %v; want the manifest alone", left, err)
+	}
+	if len(synced) != 2 || filepath.Dir(synced[0]) != dir || synced[1] != dir {
+		t.Errorf("synced %q, want a file in %s, then the directory", synced, dir)
+	}
+}
+
 func TestClusterFlannelRefused(t *testing.T) {
 	for name, tc := range map[string]struct {
 		vm     func(vm, cmd string) ([]byte, error)
