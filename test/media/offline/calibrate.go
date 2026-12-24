@@ -77,10 +77,7 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 	if first == nil {
 		first = &before
 	}
-	variant := map[string]string{"M01": "clean", "T2": "pause"}[r.CaseID]
-	if variant == "" {
-		variant = string(r.Variant)
-	}
+	variant := calib.VariantOf(r.CaseID, string(r.Variant))
 	run := calib.Run{Environment: string(r.Environment), Variant: variant, ToneAmplitude: in.Oracle.Tone.Amplitude,
 		TonePhases: in.Oracle.Tone.Phases, TonePhase: int(seed % uint64(in.Oracle.Tone.Phases)), HostState: before.Netns,
 		Load: calib.Load{CPUSomeAvg10: hs[0].Load.SomeAvg10, LoadAvg1: hs[0].Load.Load1}}

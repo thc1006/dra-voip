@@ -54,6 +54,15 @@ type Run struct {
 	Runner *oracle.Runner `json:"runner,omitempty"`
 }
 
+// VariantOf returns the Variant of a run of case caseID and variant:
+// clean for M01, pause for T2, else variant.
+func VariantOf(caseID, variant string) string {
+	if v := map[string]string{"M01": "clean", "T2": "pause"}[caseID]; v != "" {
+		return v
+	}
+	return variant
+}
+
 // Direction is one direction's transit, tone levels and what its
 // receiver's recording measured.
 type Direction struct {

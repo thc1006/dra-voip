@@ -515,7 +515,7 @@ func notStarted(dir string, it baseline.Item, rj runjson.Run, r suite.Run) (suit
 	for _, x := range r.Reruns {
 		done = append(done, x.Category)
 	}
-	c := calib.Run{Environment: string(rj.Environment), Variant: string(rj.Variant), Reasons: why}
+	c := calib.Run{Environment: string(rj.Environment), Variant: calib.VariantOf(rj.CaseID, string(rj.Variant)), Reasons: why}
 	if err := calib.WriteRun(dir, c); err != nil {
 		return suite.Result{}, err
 	}
