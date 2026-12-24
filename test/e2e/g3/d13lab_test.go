@@ -58,11 +58,12 @@ import (
 // gone, removed or quoted ends it 255, 124 or 1, removed with a stop
 // event and quoted with one inside a line; timeout ends with half a
 // line, which crictl logs without -f then prints whole after the same
-// lines, and timeout-unread and timeout-short make crictl logs
+// lines, and timeout-readfail and timeout-short make crictl logs
 // without -f fail or print less; two
 // adds container c3 of Pod u1, whose follow writes an event line while
 // c1's writes half of one; drop-c3 adds c3 and ends only its follow 255;
-// late-c1 adds c3 and ends c1's follow 255 1.5 s after c3's ends 0;
+// late-c1 adds c3 and ends c1's follow 255 once the driver has reaped
+// c3's, which ends 0, or 0 if that takes over 10 s;
 // hang makes it stop the driver and run on. pgrep logs its arguments.
 // With FAKE_LATE date +%s is 800 s ahead after the join. FAKE_OLD_POD
 // gone or err makes the old dra-voip-node Pod's get after T1 find no Pod
@@ -163,7 +164,12 @@ case "$1" in
     exec /bin/sleep 300 ;;
   two:c1) printf 'dravoip-event {"seq":1,"process":"c1",' && /bin/sleep 1 && printf '"kind":"cas"}\n' ;;
   two:c3) /bin/sleep 0.5 && printf 'dravoip-event {"seq":1,"process":"c3","kind":"cas"}\n' ;;
-  late-c1:c1) /bin/sleep 1.5 ;;
+  late-c1:c1)
+    i=0
+    until p=$(sed -n 's/^following c3 [0-9]* //p' ` + calls + `) && [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; do
+      [ $((i += 1)) -le 100 ] || exit 0
+      /bin/sleep 0.1
+    done ;;
   esac
   printf 'log of %s\n' "$id" && echo 'E1223 reflector.go: Unauthorized' >&2
   case ${FAKE_FOLLOW:-} in timeout*) printf more ;; esac
@@ -177,7 +183,7 @@ case "$1" in
 *"crictl logs"*)
   id=${1%" 2>&1"} && id=${id##* }
   case ${FAKE_FOLLOW:-} in
-  timeout-unread) exit 1 ;;
+  timeout-readfail) exit 1 ;;
   timeout-short) echo log && exit 0 ;;
   timeout) printf 'log of %s\n' "$id" && echo 'E1223 reflector.go: Unauthorized' >&2 && echo 'more lines' && exit 0 ;;
   esac
@@ -582,7 +588,7 @@ func TestD13LabFollowDrop(t *testing.T) {
 		{follow: "removed", fenced: true},
 		{follow: "quoted"},
 		{follow: "timeout", fenced: true},
-		{follow: "timeout-unread"},
+		{follow: "timeout-readfail"},
 		{follow: "timeout-short"},
 	} {
 		t.Run(tc.follow, func(t *testing.T) {
