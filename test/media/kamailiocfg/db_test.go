@@ -186,60 +186,69 @@ func TestG2DialogRowRefused(t *testing.T) {
 // The dialog keeps the first To tag answered only: the 2xx of a second
 // tag, which comes while the first tag's row is being written and would
 // have no row, does not reach the caller, which gets the first tag's 2xx.
-// An advisory lock the test holds keeps the first INSERT waiting.
+// Without SDP it does not fail the call either. An advisory lock the test
+// holds keeps the first INSERT waiting.
 func TestG2SecondTagDropped(t *testing.T) {
-	b := newNGBackend(t, false)
-	// The test holds the INSERT longer than the database timeout.
-	cfg := bytes.Replace(kamailio.G2, []byte(`modparam("db_postgres", "timeout", 2)`), []byte(`modparam("db_postgres", "timeout", 0)`), 1)
-	if bytes.Equal(cfg, kamailio.G2) {
-		t.Fatal("g2.cfg has no database timeout of 2 s")
-	}
-	k := startCfg(t, cfg, uaList, b.sock(1))
-	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
-	k.psql("kamailio", "CREATE FUNCTION held() RETURNS trigger LANGUAGE plpgsql AS "+
-		"$$BEGIN PERFORM pg_advisory_lock(42); PERFORM pg_advisory_unlock(42); RETURN NEW; END$$")
-	k.psql("kamailio", "CREATE TRIGGER held BEFORE INSERT ON dialog FOR EACH ROW EXECUTE FUNCTION held()")
-	go func() {
-		_, _ = k.rt.ExecOutput(t.Context(), k.db, "psql", "-U", "kamailio", "-d", "kamailio", "-c",
-			"SELECT pg_advisory_lock(42); SELECT pg_sleep(60);")
-	}()
-	waiting := func(granted string) func() bool {
-		return func() bool {
-			return k.psql("kamailio", "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted = "+granted) == "1"
-		}
-	}
-	if !eventually(waiting("true")) {
-		t.Fatal("the advisory lock is not held")
-	}
-	callee, caller := newRawUA(t), newUA(t, "", "")
-	caller.send(k, inviteRequest(caller.addr, "second-tag", "callee@"+callee.addr, offer))
-	inv := callee.next(t, "INVITE ")
-	callee.replyAs(inv, "tag-a", "200 OK", answerSDP)
-	if !eventually(waiting("false")) {
-		t.Fatal("the first tag's INSERT does not wait for the lock")
-	}
-	// tag-b's 2xx reaches the script only once the INSERT has ended.
-	callee.replyAs(inv, "tag-b", "200 OK", answerSDP)
-	k.psql("kamailio", "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted")
-	if !eventually(func() bool {
-		return k.logLines("G2-DROP 2xx-second-tag tt=tag-b ci=second-tag", "G2-DROP 2xx-no-transaction ci=second-tag") != ""
-	}) {
-		t.Fatalf("tag-b's 2xx was not dropped:\n%s", k.logLines("G2-"))
-	}
-	var tags []string
-	answered := func(m []byte) {
-		if r, err := sipmsg.Parse(m); err == nil && r.Status >= 200 && r.Status < 300 {
-			tags = append(tags, r.ToTag)
-		}
-	}
-	for !slices.Contains(tags, "tag-a") {
-		answered(recv(t, caller.got, "the first tag's 2xx at the caller"))
-	}
-	for len(caller.got) > 0 {
-		answered(<-caller.got)
-	}
-	if !slices.Equal(tags, []string{"tag-a"}) {
-		t.Errorf("the caller got 2xx of %q, want tag-a's only", tags)
+	for _, v := range []struct{ name, sdp string }{{"with SDP", answerSDP}, {"without SDP", ""}} {
+		t.Run(v.name, func(t *testing.T) {
+			b := newNGBackend(t, false)
+			// The test holds the INSERT longer than the database timeout.
+			cfg := bytes.Replace(kamailio.G2, []byte(`modparam("db_postgres", "timeout", 2)`), []byte(`modparam("db_postgres", "timeout", 0)`), 1)
+			if bytes.Equal(cfg, kamailio.G2) {
+				t.Fatal("g2.cfg has no database timeout of 2 s")
+			}
+			k := startCfg(t, cfg, uaList, b.sock(1))
+			k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+			k.psql("kamailio", "CREATE FUNCTION held() RETURNS trigger LANGUAGE plpgsql AS "+
+				"$$BEGIN PERFORM pg_advisory_lock(42); PERFORM pg_advisory_unlock(42); RETURN NEW; END$$")
+			k.psql("kamailio", "CREATE TRIGGER held BEFORE INSERT ON dialog FOR EACH ROW EXECUTE FUNCTION held()")
+			go func() {
+				_, _ = k.rt.ExecOutput(t.Context(), k.db, "psql", "-U", "kamailio", "-d", "kamailio", "-c",
+					"SELECT pg_advisory_lock(42); SELECT pg_sleep(60);")
+			}()
+			waiting := func(granted string) func() bool {
+				return func() bool {
+					return k.psql("kamailio", "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted = "+granted) == "1"
+				}
+			}
+			if !eventually(waiting("true")) {
+				t.Fatal("the advisory lock is not held")
+			}
+			callee, caller := newRawUA(t), newUA(t, "", "")
+			caller.send(k, inviteRequest(caller.addr, "second-tag", "callee@"+callee.addr, offer))
+			inv := callee.next(t, "INVITE ")
+			callee.replyAs(inv, "tag-a", "200 OK", answerSDP)
+			if !eventually(waiting("false")) {
+				t.Fatal("the first tag's INSERT does not wait for the lock")
+			}
+			// tag-b's 2xx reaches the script only once the INSERT has ended.
+			callee.replyAs(inv, "tag-b", "200 OK", v.sdp)
+			k.psql("kamailio", "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted")
+			if !eventually(func() bool {
+				return k.logLines("G2-DROP 2xx-second-tag tt=tag-b ci=second-tag", "G2-DROP 2xx-no-transaction ci=second-tag",
+					"G2-DROP reply-no-transaction rs=200") != ""
+			}) {
+				t.Fatalf("tag-b's 2xx was not dropped:\n%s", k.logLines("G2-"))
+			}
+			var tags []string
+			answered := func(m []byte) {
+				if r, err := sipmsg.Parse(m); err == nil && r.Status >= 200 && r.Status < 300 {
+					tags = append(tags, r.ToTag)
+				}
+			}
+			for !slices.Contains(tags, "tag-a") {
+				answered(recv(t, caller.got, "the first tag's 2xx at the caller"))
+			}
+			for len(caller.got) > 0 {
+				answered(<-caller.got)
+			}
+			if !slices.Equal(tags, []string{"tag-a"}) {
+				t.Errorf("the caller got 2xx of %q, want tag-a's only", tags)
+			}
+			if d := k.deletes(); len(d) != 0 {
+				t.Errorf("deletes recorded: %v, want none\nKamailio logged:\n%s", d, k.logLines("G2-"))
+			}
+		})
 	}
 }
 
