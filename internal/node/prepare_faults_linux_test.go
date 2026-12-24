@@ -75,6 +75,29 @@ func TestPrepareChecksRecordBeforePublishing(t *testing.T) {
 	}
 }
 
+// A round that isolates a block whose grant took effect but is not
+// committed abandons the grant first (design L377): the block stays
+// Quarantined and the next Prepare is refused.
+func TestIsolateAbandonsOpenGrant(t *testing.T) {
+	tn, _ := startTwo(t)
+	failOnce(t, fault.PrepareAfterCAS)
+	if _, err := tn.prepare(t); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Prepare = %v, want EIO", err)
+	}
+	st := tn.api.eo.Status
+	st.Generation, st.TxnID, st.WriteID = st.Generation+3, ids.TxnID{8}.String(), ids.WriteID{6}.String()
+	tn.api.put(st)
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatalf("round: %v", err)
+	}
+	if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), BlockNotAvailable) {
+		t.Errorf("Prepare after the round = %v, want %s", err, BlockNotAvailable)
+	}
+	if b := tn.block(t); b.State != "Quarantined" || b.ClaimUID != "" {
+		t.Errorf("block %s held by %q, want Quarantined without a holder", b.State, b.ClaimUID)
+	}
+}
+
 // A grant whose files row 5 fails to write keeps its intent open, and
 // the next round commits it.
 func TestRow5FilesFaultKeepsIntent(t *testing.T) {

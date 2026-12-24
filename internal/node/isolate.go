@@ -82,8 +82,28 @@ func (n *Node) isolate(ctx context.Context, incarnation int64, blocks []endpoint
 				return err
 			}
 		}
+		open, err := tx.Intents()
+		if err != nil {
+			return err
+		}
 		for _, blk := range blocks {
 			name := endpoint.DeviceName(blk)
+			// A relaxation of the block not committed yet is abandoned
+			// first (design L377); an earlier boot's AuthorizeStart keeps
+			// its epoch, as at start (design L380).
+			for _, in := range open {
+				if in.Abandoned || in.Body.Block != name {
+					continue
+				}
+				if in.Kind == reconcile.AuthorizeStart && in.Body.CallerBootID != n.BootID {
+					if err := n.addEpoch(tx, in.Body); err != nil {
+						return err
+					}
+				}
+				if err := tx.Abandon(in.TxnID); err != nil {
+					return err
+				}
+			}
 			b, ok, err := tx.tx.Block(n.Record, name)
 			before := b.State
 			switch {
