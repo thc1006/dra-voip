@@ -45,10 +45,10 @@ test: $(TEST_TARGETS)
 test-plain:
 	hack/fresh-tmp.sh $(GO) test -race ./...
 
-# The fault points under internal/ and the commands that a lab builds
-# with them.
+# The fault points under internal/, the commands that a lab builds with
+# them, and the tests of test/e2e/g1 and g2; g3's take over four minutes.
 test-faults:
-	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_faults ./internal/... ./cmd/...
+	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_faults ./internal/... ./cmd/... ./test/e2e/g1/... ./test/e2e/g2/...
 
 # The packages that differ in the baseline build of B01.
 test-baseline:
