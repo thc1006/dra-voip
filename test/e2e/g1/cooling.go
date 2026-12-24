@@ -18,7 +18,10 @@ package g1
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -84,4 +87,36 @@ func CoolingInbound(c Cooled) Observation {
 		}
 	}
 	return o.done()
+}
+
+// CoolingAvailable judges cooling-available: scrape, the metrics of node's
+// dra-voip-node, counts the n blocks Available that the node publishes as
+// untainted devices in list, its slices. It is void when either is
+// missing.
+func CoolingAvailable(node string, scrape, list []byte, n int) Observation {
+	o := check{kind: "cooling-available"}
+	if len(scrape) == 0 {
+		o.voidf("observation-requirement", "no scrape of %s's dra-voip-node", node)
+	} else if !json.Valid(list) {
+		o.voidf("observation-requirement", "the slices of %s were not read", node)
+	} else if err := AvailableBlocks(scrape, n); err != nil {
+		o.fail("%s: %v", node, err)
+	}
+	return o.done()
+}
+
+// AvailableBlocks says why scrape, the metrics of a node's dra-voip-node,
+// does not count n blocks Available.
+func AvailableBlocks(scrape []byte, n int) error {
+	const series = `dra_voip_node_blocks{state="Available"}`
+	for line := range strings.Lines(string(scrape)) {
+		if v, ok := strings.CutPrefix(line, series+" "); ok {
+			got, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+			if err == nil && got != float64(n) {
+				err = fmt.Errorf("%s is %g, want %d", series, got, n)
+			}
+			return err
+		}
+	}
+	return fmt.Errorf("no %s in the metrics", series)
 }

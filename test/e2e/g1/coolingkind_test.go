@@ -86,8 +86,26 @@ func (k *caseRun) cooling(variant string) []Observation {
 	kind.WaitFor(90*time.Second, func() bool { t := k.taint(node, c.Block); return t == "" || t == "Quarantined" })
 	c.After = k.packets(node, c.Block)
 	k.snapshot("2-after")
+	available := k.availableBlocks(node)
 	c.Record, c.Quarantines = k.logs()[node], k.quarantines()
-	return []Observation{CoolingInbound(c)}
+	return []Observation{CoolingInbound(c), available}
+}
+
+// availableBlocks judges cooling-available of node, for up to 30 s until it
+// holds: the node counts its blocks once a 5 s round.
+func (k *caseRun) availableBlocks(node string) Observation {
+	var o Observation
+	var err error
+	if _, ok := kind.WaitFor(30*time.Second, func() bool {
+		var m map[string][]byte
+		m, err = k.c.Metrics()
+		devices, list := k.devices(node, false)
+		o = CoolingAvailable(node, m["dra-voip-node-"+node], list, len(devices))
+		return o.Result == "holds"
+	}); !ok {
+		k.t.Logf("%s after 30 s: %q, scrapes: %v", node, o.Reasons, err)
+	}
+	return o
 }
 
 // packets returns the packets that the media counter of block on node
