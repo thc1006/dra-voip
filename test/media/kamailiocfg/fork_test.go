@@ -215,6 +215,21 @@ func TestG2ForkRestartOff(t *testing.T) {
 	}
 }
 
+// The fork list is an htable without a database table, so a restart of
+// Kamailio empties it until the list is written again.
+func TestG2ForkListRestart(t *testing.T) {
+	k := startCfg(t, forkCfg, uaList, "")
+	dest := []byte("sip:callee@127.0.0.1:5070")
+	k.kamcmd("htable.sets", "fork", "s:sip:callee@127.0.0.1:5060", "s:"+string(dest))
+	if dump := k.kamcmd("htable.dump", "fork"); !bytes.Contains(dump, dest) {
+		t.Fatalf("fork before the restart:\n%s\nwant %s", dump, dest)
+	}
+	k.restart()
+	if dump := k.kamcmd("htable.dump", "fork"); bytes.Contains(dump, dest) {
+		t.Errorf("fork after the restart:\n%s\nwant no %s", dump, dest)
+	}
+}
+
 // A second destination off the UA list is not sent, and the call goes on
 // with the first; the first's 486 is then the caller's final reply.
 func TestG2ForkUnlisted(t *testing.T) {
