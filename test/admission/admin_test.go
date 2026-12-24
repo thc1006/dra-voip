@@ -26,6 +26,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/internal/plan"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -87,16 +88,41 @@ func TestRestrictedAdmin(t *testing.T) {
 	}
 	allowed(t, ops, http.MethodDelete, releases+"/hr-1", nil)
 
-	// The administrator writes the executor's recovery request, not the term.
+	// The administrator reads the ControlTerm but does not write the term.
 	ct := controlTerm(1)
 	mustCreate(t, e.Admin(), ct)
 	path := objectPath(ct)
 	obj := getObject(t, ops, path)
 	obj["spec"].(map[string]any)["term"] = 2
 	untilDenied(t, ops, http.MethodPut, path, obj, "only voip-controller changes spec.term")
-	obj = getObject(t, ops, path)
-	obj["spec"].(map[string]any)["recovery"] = map[string]any{"term": 1, "nonce": "n-1"}
+}
+
+// The recovery request of docs/operations.md works for adminGroup with
+// only dra-voip-admin bound: a get of the ControlTerm by name, then a PUT
+// of the object read with spec.recovery set, as kubectl replace sends it.
+func TestRestrictedAdminRecovery(t *testing.T) {
+	e := startEnv(t)
+	install(t, e, "--set", "adminGroup=ops")
+	mustCreate(t, e.Admin(), binding("Group", "ops", ""))
+	ops := e.As("oncall", []string{"ops"}, nil)
+	ct := controlTerm(3)
+	mustCreate(t, e.Admin(), ct)
+	path := objectPath(ct)
+	untilAuthorized(t, ops, path)
+
+	obj := getObject(t, ops, path)
+	spec := obj["spec"].(map[string]any)
+	spec["recovery"] = map[string]any{"term": spec["term"], "nonce": "20261224T000000Z"}
 	allowed(t, ops, http.MethodPut, path, obj)
+	// The object changed since obj was read.
+	if code, body := ops.Do(t, http.MethodPut, path, obj); code != http.StatusConflict {
+		t.Errorf("PUT of a stale read: %d %s, want 409", code, body)
+	}
+	var got v1alpha1.ControlTerm
+	fromObject(t, getObject(t, ops, path), &got)
+	if want := (v1alpha1.Recovery{Term: 3, Nonce: "20261224T000000Z"}); got.Spec.Recovery != want {
+		t.Errorf("spec.recovery = %+v, want %+v", got.Spec.Recovery, want)
+	}
 }
 
 // dra-voip-plan reenroll works for adminGroup with both dra-voip-admin roles
