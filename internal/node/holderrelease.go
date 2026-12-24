@@ -20,16 +20,102 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 
+	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/thc1006/dra-voip/internal/kubelet"
 	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
+
+// HolderReleases has the verbs the node uses on HolderRelease.
+type HolderReleases interface {
+	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.HolderReleaseList, error)
+	UpdateStatus(ctx context.Context, hr *v1alpha1.HolderRelease) (*v1alpha1.HolderRelease, error)
+}
 
 // clearable are the states clear-holder clears a holder in (design L790).
 var clearable = []string{"Prepared", "Cleaning", "Cooling"}
+
+// AnswerHolderReleases answers each HolderRelease of n's node that has no
+// result: Cleared once the holder is cleared, or Refused with the reason.
+// One whose check may still pass, as after an incomplete socket scan, is
+// left for the next round.
+func (n *Node) AnswerHolderReleases(ctx context.Context, kube kubernetes.Interface) error {
+	l, err := n.HolderReleases.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("list HolderReleases: %w", err)
+	}
+	var errs []error
+	for _, hr := range l.Items {
+		if hr.Spec.Node != n.NodeName || hr.Status.Result != "" {
+			continue
+		}
+		refusal, err := n.releaseHolder(ctx, kube, hr.Spec)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("HolderRelease %s: %w", hr.Name, err))
+			continue
+		}
+		hr.Status = v1alpha1.HolderReleaseStatus{Result: "Cleared"}
+		if refusal != "" {
+			hr.Status = v1alpha1.HolderReleaseStatus{Result: "Refused", Reason: refusal}
+		}
+		slog.Info("answered HolderRelease", "holderRelease", hr.Name, "result", hr.Status.Result, "reason", refusal)
+		if _, err := n.HolderReleases.UpdateStatus(ctx, &hr); err != nil {
+			errs = append(errs, fmt.Errorf("HolderRelease %s: %w", hr.Name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// releaseHolder clears the holder of s.Block once the checks of design
+// L792 to L794 pass, and otherwise says why not. An error is one to try
+// again.
+func (n *Node) releaseHolder(ctx context.Context, kube kubernetes.Interface, s v1alpha1.HolderReleaseSpec) (string, error) {
+	var refusal string
+	var b endpoint.Block
+	err := n.Ledger.view(func(tx *ledgerTx) (err error) {
+		if refusal, err = n.holdRefusal(tx, s.Block, s.ClaimUID); err != nil || refusal != "" {
+			return err
+		}
+		b, err = n.blockOf(tx.tx, s.Block)
+		return err
+	})
+	if err != nil || refusal != "" {
+		return refusal, err
+	}
+	for _, ns := range n.Namespaces {
+		l, err := kube.ResourceV1().ResourceClaims(ns).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return "", fmt.Errorf("list claims in %s: %w", ns, err)
+		}
+		if slices.ContainsFunc(l.Items, func(c resourceapi.ResourceClaim) bool { return string(c.UID) == s.ClaimUID }) {
+			return "the claim is still in the API", nil
+		}
+	}
+	switch listed, err := kubelet.HasClaim(n.KubeletCheckpoint, s.ClaimUID); {
+	case err != nil:
+		return err.Error(), nil
+	case listed:
+		return "the kubelet's checkpoint lists the claim", nil
+	}
+	switch err := n.noSockets(ctx, b); {
+	case errors.Is(err, reconcile.ErrRetry):
+		return "", err
+	case err != nil:
+		return err.Error(), nil
+	}
+	return n.clearHolder(ctx, s.Block, s.ClaimUID)
+}
 
 // holdRefusal says why clear-holder must not clear uid from block, or ""
 // when uid holds block in a clearable state.

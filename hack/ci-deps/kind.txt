@@ -22,6 +22,7 @@ internal/hostcheck
 internal/ids
 internal/journal
 internal/kube
+internal/kubelet
 internal/locks
 internal/metrics
 internal/nftcount
