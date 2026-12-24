@@ -51,11 +51,15 @@ import (
 // "kubectl hung". FAKE_CRICTL_RC fails
 // crictl's list of dra-voip-node containers, and FAKE_CRICTL_EMPTY
 // empties it on one VM; FAKE_NEW_POD adds container c2 of Pod u2 from the
-// second list. Only crictl logs -f gives a 401 line, and it ends 0.2 s
+// second list. ssh passes a command's stderr on when the command exits,
+// unless it ends in 2>&1. crictl logs -f gives a 401 line, on stderr,
+// and it ends 0.2 s
 // later with "followed ID" in the calls. FAKE_FOLLOW drop, timeout,
 // gone, removed or quoted ends it 255, 124 or 1, removed with a stop
-// event and quoted with one inside a line; timeout prints nothing, and
-// timeout-unread does the same and fails crictl logs without -f; two
+// event and quoted with one inside a line; timeout ends with half a
+// line, which crictl logs without -f then prints whole after the same
+// lines, and timeout-unread and timeout-short make crictl logs
+// without -f fail or print less; two
 // adds container c3 of Pod u1, whose follow writes an event line while
 // c1's writes half of one; drop-c3 adds c3 and ends only its follow 255;
 // late-c1 adds c3 and ends c1's follow 255 1.5 s after c3's ends 0;
@@ -138,6 +142,10 @@ shift $(($# - 1))
 echo "ssh $h $1" >>` + calls + `
 cat >/dev/null
 case "$1" in
+*" 2>&1") exec 2>&1 ;;
+*) e=$(mktemp) && exec 9>&2 2>"$e" && trap 'cat "$e" >&9; rm -f "$e"' EXIT ;;
+esac
+case "$1" in
 *"crictl ps -a -o json"*)
   [ -z "${FAKE_CRICTL_RC:-}" ] || exit "$FAKE_CRICTL_RC"
   c='{"id": "c1", "labels": {"io.kubernetes.pod.uid": "u1"}}'
@@ -146,7 +154,7 @@ case "$1" in
   if [ "$h" = "dravoip@${FAKE_CRICTL_EMPTY:-}" ]; then echo '{"containers": []}'; else echo "{\"containers\": [$c]}"; fi ;;
 *"crictl ps -a -q"*) [ -z "${FAKE_CRICTL_RC:-}" ] || exit "$FAKE_CRICTL_RC"; [ "$h" = "dravoip@${FAKE_CRICTL_EMPTY:-}" ] || echo c1 ;;
 *"crictl logs -f"*)
-  id=${1##* }
+  id=${1%" 2>&1"} && id=${id##* }
   echo "following $id $$ $PPID" >>` + calls + `
   case ${FAKE_FOLLOW:-}:$id in
   hang:*)
@@ -157,7 +165,8 @@ case "$1" in
   two:c3) /bin/sleep 0.5 && printf 'dravoip-event {"seq":1,"process":"c3","kind":"cas"}\n' ;;
   late-c1:c1) /bin/sleep 1.5 ;;
   esac
-  case ${FAKE_FOLLOW:-} in timeout*) ;; *) printf 'log of %s\nE1223 reflector.go: Unauthorized\n' "$id" ;; esac
+  printf 'log of %s\n' "$id" && echo 'E1223 reflector.go: Unauthorized' >&2
+  case ${FAKE_FOLLOW:-} in timeout*) printf more ;; esac
   case ${FAKE_FOLLOW:-} in
   removed) echo 'dravoip-event {"seq":2,"process":"c1","kind":"stop"}' ;;
   quoted) echo 'I1224 read dravoip-event {"seq":2,"process":"c1","kind":"stop"}' ;;
@@ -165,7 +174,14 @@ case "$1" in
   /bin/sleep 0.2
   echo "followed $id" >>` + calls + `
   case ${FAKE_FOLLOW:-}:$id in drop:* | drop-c3:c3 | late-c1:c1) exit 255 ;; timeout*:*) exit 124 ;; gone:* | removed:* | quoted:*) exit 1 ;; esac ;;
-*"crictl logs"*) [ "${FAKE_FOLLOW:-}" != timeout-unread ] || exit 1; echo "log of ${1##* }" ;;
+*"crictl logs"*)
+  id=${1%" 2>&1"} && id=${id##* }
+  case ${FAKE_FOLLOW:-} in
+  timeout-unread) exit 1 ;;
+  timeout-short) echo log && exit 0 ;;
+  timeout) printf 'log of %s\n' "$id" && echo 'E1223 reflector.go: Unauthorized' >&2 && echo 'more lines' && exit 0 ;;
+  esac
+  echo "log of $id" ;;
 esac
 `,
 		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"labctl $*\" >>" + calls + `
@@ -289,7 +305,7 @@ func TestD13LabFence(t *testing.T) {
 	}
 	// The old machine's logs are followed until 720 s, the fence waits
 	// for T2 at 780 s, and relay-1's delete for 300 s after the fence.
-	for _, re := range []string{`(?s)ssh dravoip@10.78.0.11 true\n.*ssh dravoip@10.78.0.11 sudo timeout 7[0-2]\d crictl logs -f c1\n.*sleep 7[0-2]\d\n.*ssh dravoip@10.78.0.11 sudo crictl ps -a\n`,
+	for _, re := range []string{`(?s)ssh dravoip@10.78.0.11 true\n.*ssh dravoip@10.78.0.11 sudo timeout 7[0-2]\d crictl logs -f c1 2>&1\n.*sleep 7[0-2]\d\n.*ssh dravoip@10.78.0.11 sudo crictl ps -a\n`,
 		`(?s)sleep 7[6-8]\d\n.*g0run fence`, `(?s)g0run fence.*sleep (29\d|300)\n.*delete -n voip-ns1 pod relay-1`} {
 		if !regexp.MustCompile(re).MatchString(calls) {
 			t.Errorf("d13lab.sh's calls do not match %s:\n%s", re, calls)
@@ -497,7 +513,7 @@ func TestD13LabNodeDeleted(t *testing.T) {
 	}
 	// It follows the old machine's logs from when worker-a is back, waits
 	// for the follow before 720 s, and does not read them again then.
-	if re := `(?s)ssh dravoip@10.78.0.11 true\n.*ssh dravoip@10.78.0.11 sudo timeout 7[0-2]\d crictl logs -f c1\n.*followed c1\n.*sleep 7[0-2]\d\n`; !regexp.MustCompile(re).MatchString(calls) {
+	if re := `(?s)ssh dravoip@10.78.0.11 true\n.*ssh dravoip@10.78.0.11 sudo timeout 7[0-2]\d crictl logs -f c1 2>&1\n.*followed c1\n.*sleep 7[0-2]\d\n`; !regexp.MustCompile(re).MatchString(calls) {
 		t.Errorf("d13lab.sh's calls do not match %s:\n%s", re, calls)
 	}
 	if n := len(regexp.MustCompile(`ssh dravoip@10.78.0.11 [^\n]*crictl logs`).FindAllString(calls, -1)); n != 1 {
@@ -551,8 +567,9 @@ func TestD13LabNewOldPod(t *testing.T) {
 
 // d13lab.sh goes on to the fence after a follow of the old machine's
 // logs ends 0 or 124, or with dra-voip-node's stop event at a line's
-// start, and fails otherwise, also when only the second follow fails. Its
-// exit trap then stops no follow that has ended.
+// start, and fails otherwise, also when only the second follow fails, or
+// when the read after a timeout fails or does not start with what the
+// follow printed. Its exit trap then stops no follow that has ended.
 func TestD13LabFollowDrop(t *testing.T) {
 	for _, tc := range []struct {
 		follow string
@@ -566,6 +583,7 @@ func TestD13LabFollowDrop(t *testing.T) {
 		{follow: "quoted"},
 		{follow: "timeout", fenced: true},
 		{follow: "timeout-unread"},
+		{follow: "timeout-short"},
 	} {
 		t.Run(tc.follow, func(t *testing.T) {
 			_, calls, err := runD13Lab(t, "D13_VARIANT=node-deleted", "FAKE_FOLLOW="+tc.follow)
@@ -620,7 +638,7 @@ func TestD13LabFollowTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
 	}
-	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log")); string(b) != "log of c1\n" {
+	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log")); string(b) != "log of c1\nE1223 reflector.go: Unauthorized\nmore lines\n" {
 		t.Errorf("old-node-u1.log = %q, %v; want the log of c1 read after its follow", b, err)
 	}
 }
@@ -628,7 +646,7 @@ func TestD13LabFollowTimeout(t *testing.T) {
 // When worker-a answers only after 720 s, d13lab.sh follows for 1 s.
 func TestD13LabFollowLate(t *testing.T) {
 	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_LATE=1")
-	if err != nil || !strings.Contains(calls, "sudo timeout 1 crictl logs -f c1\n") {
+	if err != nil || !strings.Contains(calls, "sudo timeout 1 crictl logs -f c1 2>&1\n") {
 		t.Errorf("d13lab.sh after 720 s: error %v, calls\n%s\nwant no error and a follow of 1 s", err, calls)
 	}
 }
