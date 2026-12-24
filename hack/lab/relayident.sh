@@ -19,7 +19,7 @@
 # inode of voip-relay's UDP socket, the gate. It prints "relay exited"
 # when the container has no process. A failed read returns non-zero.
 relay_ident() {
-  local pid st f kids c comm socks fd udp inode
+  local pid st f kids c comm socks fd udp lines inode
   pid=$(crictl inspect -o go-template --template "{{.info.pid}}" "$1") || return
   # An exited container's PID is 0.
   if [[ ! -e /proc/$pid ]]; then
@@ -39,10 +39,16 @@ relay_ident() {
   done
   socks=" "
   for fd in /proc/"$pid"/fd/*; do
-    if [[ $(readlink "$fd") =~ ^socket:\[([0-9]+)\]$ ]]; then socks+="${BASH_REMATCH[1]} "; fi
+    if [[ $(readlink "$fd") =~ ^socket:\[([0-9]+)\]$ && $socks != *" ${BASH_REMATCH[1]} "* ]]; then socks+="${BASH_REMATCH[1]} "; fi
   done
-  udp=$(<"/proc/$pid/net/udp") || return
-  while read -r _ _ _ _ _ _ _ _ _ inode _; do
-    if [[ $socks == *" $inode "* ]]; then echo "gate $inode"; fi
-  done <<<"$udp"
+  # The kernel lists the table a page at a time, so a socket opened or
+  # closed between two reads can hide or repeat a line: take three reads.
+  udp=" "
+  for _ in 1 2 3; do
+    lines=$(<"/proc/$pid/net/udp") || return
+    while read -r _ _ _ _ _ _ _ _ _ inode _; do udp+="$inode "; done <<<"$lines"
+  done
+  for inode in $socks; do
+    if [[ $udp == *" $inode "* ]]; then echo "gate $inode"; fi
+  done
 }
