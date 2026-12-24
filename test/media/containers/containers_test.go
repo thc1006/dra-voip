@@ -19,6 +19,7 @@ package containers_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -129,6 +130,23 @@ func TestStartArgsDocker(t *testing.T) {
 		" --network dravoip-g0a --ip 10.77.10.21 -v /x/ua-a/out:/out img pjsua-wrapper"
 	if got := strings.Join(slices.Concat(*calls...), " "); got != want {
 		t.Errorf("argv\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestStartArgsAsCaller(t *testing.T) {
+	for _, tc := range []struct{ runtime, want string }{
+		{"podman", ""},
+		{"docker", fmt.Sprintf(" --user %d:%d", os.Getuid(), os.Getgid())},
+	} {
+		rt, calls := fakeRuntime("", "", nil)
+		rt.Name = tc.runtime
+		if err := rt.Start(t.Context(), containers.Spec{Name: "dravoip-x", Image: "img", AsCaller: true}); err != nil {
+			t.Fatal(err)
+		}
+		want := "run -d --pull=never --name dravoip-x --memory=16g --memory-swap=16g --network none" + tc.want + " img"
+		if got := strings.Join((*calls)[0], " "); got != want {
+			t.Errorf("%s argv\n got %s\nwant %s", tc.runtime, got, want)
+		}
 	}
 }
 

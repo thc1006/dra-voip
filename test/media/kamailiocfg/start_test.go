@@ -285,6 +285,8 @@ func startCfg(t *testing.T, cfg []byte, list, extra string) *g2 {
 		Image:       kamailiocfg.Image,
 		Labels:      map[string]string{"io.dravoip.tool": "g2cfg-test"},
 		HostNetwork: true,
+		// The test dials the ctl socket, which g2.cfg makes 0600.
+		AsCaller: true,
 		// WaitLog reads the stream: a podman logs call can outlast its wait (#3036).
 		FollowLogs: true,
 		// The second is where the executor's volume holds the ctl socket.
