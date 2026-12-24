@@ -52,7 +52,7 @@ func g2Up(t *testing.T, vars string, args ...string) string {
 	script := `source "$1/test/e2e/g2/lib.sh" "$3"
 # cluster_up sets subnet on kind.
 root=$2 runtime=true kubectl=(true) subnet=10.89.0.0/24 worker=w1 worker2=w2
-for f in built step blocks wait_for; do eval "$f() { :; }"; done
+for f in built step blocks wait_for refused_psql; do eval "$f() { :; }"; done
 path() { echo "path $*" >>"$out/path-calls"; }
 for f in cluster_up manifests add_relay; do eval "$f() { echo \"$f \$* \${media_ports:+media_ports=\$media_ports}\" >>\"\$out/calls\"; }"; done
 claim() { echo '{}'; }

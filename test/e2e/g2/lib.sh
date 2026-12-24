@@ -142,6 +142,23 @@ fresh_neighbors() {
   done
 }
 
+# refused_psql fails unless the Kamailio Pod's PostgreSQL refuses psql
+# from a second hostNetwork Pod on its node, where 127.0.0.1 is the
+# node's loopback. It runs as postgres: the chart admits no Pod in
+# kamailio without a user.
+refused_psql() {
+  local node
+  node=$("${kubectl[@]}" get pods -n kamailio -l app.kubernetes.io/name=kamailio -o jsonpath='{.items[0].spec.nodeName}')
+  "${kubectl[@]}" run psql -n kamailio --restart=Never --image="${g2digests[2]}" \
+    --overrides="$(jq -nc --arg n "$node" '{spec: {hostNetwork: true, nodeName: $n, securityContext: {runAsUser: 70}}}')" \
+    --command -- psql -h 127.0.0.1 -p 5432 -U kamailio -d kamailio -Atc 'SELECT count(*) FROM rtpengine'
+  "${kubectl[@]}" wait -n kamailio --for=jsonpath='{.status.phase}'=Failed pod/psql --timeout=120s || true
+  "${kubectl[@]}" logs -n kamailio psql >"$out/summary/psql.log" 2>&1 || true
+  grep -q 'Connection refused' "$out/summary/psql.log" ||
+    fail "psql from another hostNetwork Pod on $node was not refused: $(head -c 300 "$out/summary/psql.log")"
+  "${kubectl[@]}" delete pod -n kamailio psql --wait=false
+}
+
 # g2_up UAS [HELM_ARG...] makes the cluster of the path case, from the
 # node image to Ready relays on both workers, with the first UAS of G0a's
 # UAs on Kamailio's address list and HELM_ARGs added to the chart's. Each
@@ -181,6 +198,9 @@ g2_up() {
   "${kubectl[@]}" wait -n kamailio --for=condition=Ready pod -l app.kubernetes.io/name=kamailio --timeout=300s ||
     fail "the Kamailio Pod is not Ready"
   wait_for 240 "ControlTerm that the executor fenced to and opened" fenced
+
+  step "PostgreSQL refuses a psql from another hostNetwork Pod on its node"
+  refused_psql
 
   step "the sets, then the blocks"
   "${kubectl[@]}" apply -f "$out/sets.yaml"
