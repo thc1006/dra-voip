@@ -41,7 +41,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
-	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -142,7 +142,7 @@ var stage = flag.String("stage", "", "the stage directory of d11.sh on the lab h
 // collected to dir/raw and judges it with judge.
 func d11(t *testing.T, host, dir string, r0 runjson.Run, judge func(*testing.T, *VariantRun, string) []Observation) VariantRun {
 	r := VariantRun{Run: r0}
-	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
+	r.RunID, r.Start = runjson.RunID(lab.NewRunID()), time.Now().UTC()
 	head, err := kind.Command(".", "git", "rev-parse", "HEAD")
 	if err != nil {
 		t.Fatal(err)

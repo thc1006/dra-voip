@@ -18,8 +18,6 @@ package g0a
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -31,13 +29,6 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 )
-
-// NewRunID returns the UTC time and four random hex digits.
-func NewRunID() string {
-	b := make([]byte, 2)
-	_, _ = rand.Read(b) // never fails
-	return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b)
-}
 
 // stopper is the capture as down sees it.
 type stopper interface{ Stop() (StopResult, error) }

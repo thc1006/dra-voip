@@ -36,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/faults"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0a/cli"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -113,7 +114,7 @@ func reuseMain(args []string, stdout, stderr io.Writer) int {
 		warn(err)
 		return 1
 	}
-	runID := g0a.NewRunID()
+	runID := lab.NewRunID()
 	dir := filepath.Join(*root, runID)
 	if _, err := fmt.Fprintln(stdout, dir); err != nil {
 		_ = lock.Close()
