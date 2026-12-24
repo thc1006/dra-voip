@@ -61,8 +61,18 @@ func failed(c runjson.SmokeCheck) Replacement {
 
 // evidenceChecks are failed smoke checks after which the call's evidence
 // cannot be used.
-var evidenceChecks = []runjson.SmokeCheck{{Name: "run"}, {Name: "capture drops"}, {Name: "link-stats"},
+var evidenceChecks = []runjson.SmokeCheck{{Name: "run"}, {Name: "capture drops"}, unread, {Name: "link-stats"},
 	{Name: "rtp no direct path", Error: "not judged"}, {Name: "rtp link type"}}
+
+// unread is a failed read of the capture, with the error g0run writes.
+var unread = runjson.SmokeCheck{Name: "capture read", Error: "bridge.pcap ends inside a record"}
+
+// Failed smoke checks of the call's outcome, with the errors g0run writes.
+var (
+	noTone   = runjson.SmokeCheck{Name: "ua-b tone", Error: "643 Hz magnitude 0, under the floor 3.28e+06"}
+	noRTP    = runjson.SmokeCheck{Name: "rtp relay-1 to ua-b", Error: "no RTP on UDP 10.89.0.3:30002 to 10.89.0.5:4000"}
+	noDelete = runjson.SmokeCheck{Name: "ng delete", Error: "no delete to relay-1"}
+)
 
 // uaOutputChecks are failed smoke checks of a UA's own outputs, after
 // which the media cannot be judged.
@@ -134,7 +144,7 @@ func TestD08Precondition(t *testing.T) {
 		{name: "no NG delete, ready before the BYE", r: undeleted, want: "holds"},
 		{name: "no NG delete, ready after the BYE", r: undeletedLate, want: "void"},
 		{name: "no NG delete and no BYE", r: unended, want: "void"},
-		{name: "the callee heard no tone", r: failed(runjson.SmokeCheck{Name: "ua-b tone"}), want: "holds"},
+		{name: "the callee heard no tone", r: failed(noTone), want: "holds"},
 	}
 	for _, c := range evidenceChecks {
 		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "void"})
@@ -173,9 +183,9 @@ func TestMediaUnaffected(t *testing.T) {
 		{name: "no estimate", r: silent, want: "void"},
 		{name: "no packet counted", r: empty, want: "void"},
 		{name: "one direction", r: oneWay, want: "void"},
-		{name: "the callee heard no tone", r: failed(runjson.SmokeCheck{Name: "ua-b tone"}), want: "fail"},
-		{name: "a relay leg carried no RTP", r: failed(runjson.SmokeCheck{Name: "rtp relay-1 to ua-b"}), want: "fail"},
-		{name: "no NG delete", r: failed(runjson.SmokeCheck{Name: "ng delete"}), want: "fail"},
+		{name: "the callee heard no tone", r: failed(noTone), want: "fail"},
+		{name: "a relay leg carried no RTP", r: failed(noRTP), want: "fail"},
+		{name: "no NG delete", r: failed(noDelete), want: "fail"},
 	}
 	for _, c := range evidenceChecks {
 		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "holds"})
@@ -271,12 +281,12 @@ func TestD08(t *testing.T) {
 	smokeGone.Kept = false
 	conflictUnrecorded := failed(runjson.SmokeCheck{Name: "ua-b recording anchors"})
 	conflictUnrecorded.Conflicts = 1
-	tone := failed(runjson.SmokeCheck{Name: "ua-b tone"})
-	cut := failed(runjson.SmokeCheck{Name: "ua-b tone"})
+	tone := failed(noTone)
+	cut := failed(noTone)
 	cut.Kept, cut.After = false, []string{identity[0], identity[1], identity[2], "rtpengine 202 9", identity[4]}
 	cut.Call.Directions[0].Loss.EndToEnd.Lost = 2900
 	cutShort := byeOnly(cut)
-	cutShort.Call.Smoke = append(slices.Clone(cut.Call.Smoke), runjson.SmokeCheck{Name: "ng delete"})
+	cutShort.Call.Smoke = append(slices.Clone(cut.Call.Smoke), noDelete)
 	unchecked := replacement()
 	unchecked.Call.Smoke = nil
 	tests := []struct {
@@ -295,6 +305,7 @@ func TestD08(t *testing.T) {
 		{name: "a command failed at relay-a's end", r: gone, steps: stop("relay-a's end"), want: "INVALID"},
 		{name: "a smoke check failed and the script stopped", r: smokeGone, steps: stopped, want: "INVALID"},
 		{name: "a smoke check failed, every file there", r: smoke, steps: done, want: "INVALID"},
+		{name: "the capture's read failed, every file there", r: failed(unread), steps: done, want: "INVALID"},
 		{name: "the callee heard no tone", r: tone, steps: done, want: "FAIL"},
 		{name: "a UA's recording failed, every file there", r: failed(runjson.SmokeCheck{Name: "ua-b recording"}), steps: done, want: "INVALID"},
 		{name: "a conflict beside a UA's failed recording", r: conflictUnrecorded, steps: done, want: "FAIL"},
