@@ -46,9 +46,13 @@ test-plain:
 	hack/fresh-tmp.sh $(GO) test -race ./...
 
 # The fault points under internal/, the commands that a lab builds with
-# them, and the tests of test/e2e/g1 and g2; g3's take over four minutes.
+# them, and the other tests that build with them, except test/admission,
+# which needs kube-apiserver, and test/e2e/g3 and its run command, which
+# take over three minutes each.
 test-faults:
-	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_faults ./internal/... ./cmd/... ./test/e2e/g1/... ./test/e2e/g2/...
+	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_faults ./internal/... ./cmd/... ./test/e2e/g1/... ./test/e2e/g2/... \
+	  ./test/e2e/g3/cmd/expansion ./test/e2e/g3/cmd/judge ./test/media/cmd/g0run \
+	  ./hack/demo/inventory ./hack/demo/manifests
 
 # The packages that differ in the baseline build of B01.
 test-baseline:
