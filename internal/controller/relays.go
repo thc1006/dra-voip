@@ -86,6 +86,10 @@ type Relays struct {
 	reported map[string]time.Time
 	// Start's informers.
 	informers []cache.SharedIndexInformer
+
+	mu sync.Mutex
+	// The Pods whose next Ready observeFirstReady leaves out, by UID.
+	ready map[types.UID]bool
 }
 
 // NewRelays returns the Relays whose Pods run pod. warn records a Warning
@@ -94,7 +98,7 @@ func NewRelays(c kubernetes.Interface, objects RelayObjects, pod RelayPod, warn 
 	return &Relays{client: c, objects: objects, pod: pod, warn: warn, log: log,
 		admitted: map[string]*corev1.Pod{}, logged: map[string]bool{},
 		stopped: map[string]time.Time{}, tokens: map[string]token{}, seen: map[string]ledgerNames{},
-		waiting: map[string]map[types.UID]time.Duration{}, reported: map[string]time.Time{}}
+		waiting: map[string]map[types.UID]time.Duration{}, reported: map[string]time.Time{}, ready: map[types.UID]bool{}}
 }
 
 // event logs msg and records it as a Warning Event.
@@ -233,10 +237,14 @@ func (r *Relays) Start(ctx context.Context, namespaces []string) (func(), error)
 				return r.objects.Watch(ctx, ns, o)
 			},
 		}
+		pods := coreinformers.NewPodInformer(r.client, ns, relayResync, cache.Indexers{})
+		if _, err := pods.AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: r.skipBound, UpdateFunc: r.observeFirstReady, DeleteFunc: r.forgetReady}); err != nil {
+			return nil, err
+		}
 		for _, inf := range []cache.SharedIndexInformer{
 			coreinformers.NewConfigMapInformer(r.client, ns, relayResync, cache.Indexers{}),
 			cache.NewSharedIndexInformer(cache.ToListWatcherWithWatchListSemantics(lw, r.objects), &v1alpha1.Relay{}, relayResync, cache.Indexers{}),
-			coreinformers.NewPodInformer(r.client, ns, relayResync, cache.Indexers{}),
+			pods,
 		} {
 			if _, err := inf.AddEventHandler(h); err != nil {
 				return nil, err
