@@ -123,10 +123,11 @@ sent() {
   [[ -n $s && $s != [ZX] ]] && ((n)) || return 0
   ((p & $2))
 }
-# left sets n to how many processes that pgrep found are still there,
-# zombies too, as for kill -0.
+# left sets n to how many processes that pgrep found, and children that
+# spawn started, are still there, zombies too, as for kill -0.
 left() {
   local who found p
+  local -a kids
   n=0
   while read -r _ who _ found; do
     [[ $who == pgrep ]] || continue
@@ -134,6 +135,10 @@ left() {
       if [[ -e /proc/$p ]]; then n=$((n + 1)); fi
     done
   done <"$FAKE_EVENTS"
+  mapfile -t kids 2>/dev/null <"$FAKE_PIDFILE.child"
+  for p in "${kids[@]}"; do
+    if [[ -e /proc/$p ]]; then n=$((n + 1)); fi
+  done
 }
 # phase sets ph to the phase and then t to the time.
 phase() {
@@ -227,6 +232,7 @@ spawn() {
   note child - started
   (
     exec 3>&- 9>&-
+    echo "$BASHPID" >>"$FAKE_PIDFILE.child"
     sleep 1
     mkdir -p "$FAKE_NAMES/$1"
     note child - ended
@@ -693,37 +699,31 @@ one_listing() {
   ((calls == found + 1))
 }
 
-# polls_stop: once a listing found nothing below the script, none of the
-# processes found before were left and a child that spawn started had ended,
-# the script slept no more. Its own check came after the listing and found
-# the same. One sleep is allowed after the child's end, which it notes just
-# before it exits.
+# polls_stop: once a listing found nothing below the script, and neither the
+# processes found before nor a child that spawn started was left, the
+# script slept no more. Its own check came after the listing and found the
+# same. A child notes its end before it exits, so only a listing shows it gone.
 polls_stop() {
-  local who n args sp='' gone='' kid='' exiting=''
+  local who n args sp='' gone='' kid=''
   while read -r _ who _ n args; do
     case $who in
       pgrep)
         if [[ -z $sp ]]; then sp=${args#-P } sp=${sp%% *}; fi
         if [[ $args == "-P $sp :" && $n == left=0 && -z $kid ]]; then gone=1; fi
         ;;
-      child) if [[ $n == started ]]; then kid=1 gone='' exiting=''; else kid='' exiting=1; fi ;;
-      sleep)
-        if [[ -n $gone && -n $exiting ]]; then
-          exiting=''
-        elif [[ -n $gone ]]; then
-          return 1
-        fi
-        ;;
+      child) if [[ $n == started ]]; then kid=1 gone=''; else kid=''; fi ;;
+      sleep) [[ -z $gone ]] || return 1 ;;
     esac
   done < <(since_signal)
 }
 
-# polls_stop itself: one sleep after the child's end passes, two fail.
+# polls_stop itself: a sleep while the ended child is left passes, one after
+# it is gone fails.
 printf '%s\n' '1 test - signal' '2 pgrep pre left=0 -P 100 : 200' '3 child - started' '4 child - ended' \
-  '5 pgrep term left=0 -P 100 :' '6 sleep term 0.1' >"$tmp/polls1"
-cp "$tmp/polls1" "$tmp/polls2" && echo '7 sleep term 0.1' >>"$tmp/polls2"
-FAKE_EVENTS=$tmp/polls1 check "polls_stop: one sleep after the child's end" polls_stop
-FAKE_EVENTS=$tmp/polls2 check "polls_stop: a second sleep fails" not polls_stop
+  '5 pgrep term left=1 -P 100 :' '6 sleep term 0.1' '7 pgrep term left=0 -P 100 :' >"$tmp/polls1"
+cp "$tmp/polls1" "$tmp/polls2" && echo '8 sleep term 0.1' >>"$tmp/polls2"
+FAKE_EVENTS=$tmp/polls1 check "polls_stop: a sleep while the ended child is left" polls_stop
+FAKE_EVENTS=$tmp/polls2 check "polls_stop: a sleep after it is gone fails" not polls_stop
 
 # prompt LIMIT [HANG]: from the test's signal to the script's exit, no two
 # events in a row are LIMIT seconds apart, but for one that follows a kill or
