@@ -49,8 +49,9 @@ import (
 )
 
 // cases are the G3 cases, as docs/cases/g3.md runs them on kind, the
-// trial case T01 on the lab, the G2 cases of L5's drivers, which run on
-// kind and on the lab, and the gate fault cases M16 and NG05 on the lab.
+// trial case T01 and the quiet window's checks Q01 on the lab, the G2
+// cases of L5's drivers, which run on kind and on the lab, and the gate
+// fault cases M16 and NG05 on the lab.
 var cases = []g3.Case{
 	{ID: "D03", Driver: "test/e2e/g3/d03.sh", LabDriver: "test/e2e/g3/d03lab.sh", HoldsRelay: true, Faults: true, Variants: []g3.Variant{
 		{Name: "prepare", Env: []string{"D03_POINTS=prepare/after-intent prepare/after-witness prepare/after-base-read prepare/after-cas"}},
@@ -117,6 +118,7 @@ var cases = []g3.Case{
 	{ID: "NG07", Driver: "test/e2e/g2/ng07.sh", LabDriver: "test/e2e/g2/ng07.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{{Name: "run"}}},
 	{ID: "NG08", Driver: "test/e2e/g2/k05.sh", LabDriver: "test/e2e/g2/k05.sh", G2: true, Relays: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"K05_SET=ng08"}}}},
+	{ID: "Q01", LabDriver: "test/e2e/g3/q01lab.sh", Variants: []g3.Variant{{Name: "audit", Env: []string{"Q01_VARIANT=audit"}}}},
 	{ID: "T01", LabDriver: "test/e2e/g3/t01.sh", Variants: []g3.Variant{{Name: "relay-ready"}}, G2: true, Blocks: 2},
 	{ID: "X03", Driver: "test/e2e/g3/x03.sh", LabDriver: "test/e2e/g3/x03lab.sh", G2: true, Variants: []g3.Variant{
 		{Name: "sigterm", Env: []string{"X03_VARIANT=sigterm"}},
