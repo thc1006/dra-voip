@@ -125,6 +125,15 @@ func (l registrable) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayE
 	return el, nil
 }
 
+// drawSet returns a SetAuthority of set id whose member is addr, a
+// candidate with its revision, Claim UID and epoch drawn from r.
+func drawSet(r *rand.Rand, id int32, addr string) v1alpha1.SetAuthority {
+	return v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("set-%d", id)}, Spec: v1alpha1.SetAuthoritySpec{
+		SetID: id, Member: "udp:" + addr, Revision: 2 + r.Int64N(1000), Term: 1, Registered: true, Available: true, Candidate: true,
+		ClaimUID: fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", r.Uint32(), r.IntN(1<<16), r.IntN(1<<16), r.IntN(1<<16), r.Uint64N(1<<48)),
+		Epoch:    fmt.Sprintf("%016x%016x", r.Uint64(), r.Uint64())}}
+}
+
 // TestG2InviteExecutorSets routes a call through the keys the executor
 // writes, which the other route tests write by hand, with set IDs,
 // addresses, Claim UIDs and epochs drawn from the seed. The executor opens
@@ -159,10 +168,7 @@ func TestG2InviteExecutorSets(t *testing.T) {
 		}
 		// Revisions above 1, so that a key with revision and candidate
 		// swapped reads as no candidate.
-		sas = append(sas, v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("set-%d", ids[i])}, Spec: v1alpha1.SetAuthoritySpec{
-			SetID: ids[i], Member: "udp:" + b.addr, Revision: 2 + r.Int64N(1000), Term: 1, Registered: true, Available: true, Candidate: true,
-			ClaimUID: fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", r.Uint32(), r.IntN(1<<16), r.IntN(1<<16), r.IntN(1<<16), r.Uint64N(1<<48)),
-			Epoch:    fmt.Sprintf("%016x%016x", r.Uint64(), r.Uint64())}})
+		sas = append(sas, drawSet(r, ids[i], b.addr))
 		t.Logf("set %d: Claim UID %s, epoch %s", ids[i], sas[i].Spec.ClaimUID, sas[i].Spec.Epoch)
 	}
 	k := startG2(t, rows)
