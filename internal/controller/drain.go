@@ -258,6 +258,13 @@ func (d *Drainer) deadlineReached(ctx context.Context, rd *v1alpha1.RelayDrain, 
 	return changed
 }
 
+// pastDeadline reports whether re was asked to drain and has not by its
+// deadline. A drain the node reported complete waits for its end only.
+func pastDeadline(re *v1alpha1.RelayEpoch) bool {
+	dl, err := time.Parse(time.RFC3339, re.Spec.Drain.Deadline)
+	return re.Spec.Drain.Requested && err == nil && !time.Now().Before(dl) && re.Status.Node.Phase != "DrainComplete"
+}
+
 // drainEpoch takes the drain of re one step further, records with set
 // what it found and reports whether a condition changed. Without rd,
 // the request that asks for it, it only goes on with a drain that began.
@@ -290,8 +297,7 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 	}
 	if re.Spec.Drain.Requested {
 		changed := set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, re.Spec.Drain.Deadline)
-		// A drain the node reported complete waits for its end only.
-		if dl, err := time.Parse(time.RFC3339, re.Spec.Drain.Deadline); err == nil && !time.Now().Before(dl) && re.Status.Node.Phase != "DrainComplete" {
+		if pastDeadline(re) {
 			changed = d.deadlineReached(ctx, rd, re, set) || changed
 		}
 		if !asked {
@@ -366,7 +372,7 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 		changed = set(condNotCordoned, metav1.ConditionTrue, "Schedulable", "node %s is not cordoned: relays that start on it are drained too", name) || changed
 	}
 	var errs []error
-	asked, live := 0, 0
+	asked, live, late := 0, 0, 0
 	for i := range epochs {
 		re := &epochs[i]
 		if p := re.Status.Node.Phase; re.Spec.Node != name || p == "Ended" || p == "Quarantined" {
@@ -379,6 +385,21 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 		}
 		if re.Spec.Drain.Requested {
 			asked++
+		}
+		if pastDeadline(re) {
+			late++
+		}
+	}
+	if late > 0 {
+		before := meta.IsStatusConditionTrue(rd.Status.Conditions, condDeadlineReached)
+		msg := fmt.Sprintf("%d of the relays on node %s did not drain by their deadline", late, name)
+		if set(condDeadlineReached, metav1.ConditionTrue, "DeadlinePassed", "%s", msg) {
+			changed = true
+			if !before {
+				if err := d.Note(ctx, "DrainDeadlineReached", msg); err != nil {
+					d.Log.Warn("event not recorded", "reason", "DrainDeadlineReached", "err", err)
+				}
+			}
 		}
 	}
 	if live == 0 {

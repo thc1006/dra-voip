@@ -806,20 +806,26 @@ func TestDrainEndedReadsReport(t *testing.T) {
 	}
 }
 
-// A node's request and a drain that no request asks for pass the
-// deadline without an Event: only a relay's request records one.
+// A node's request that passes the deadline gets DeadlineReached, counting
+// the relays not drained, and one Event. A drain that no request asks for
+// records no Event.
 func TestDrainDeadlineNoRequest(t *testing.T) {
 	past := v1alpha1.Drain{Requested: true, Deadline: "2026-01-01T00:00:00Z"}
-	node, nodeReqs, nodeEpochs, _ := nodeDrainer(false, "Draining", "Draining")
+	node, nodeReqs, nodeEpochs, _ := nodeDrainer(false, "Draining", "Draining", "DrainComplete")
 	alone, aloneReqs, aloneEpochs, _ := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) {
 		*s = registered(5, 6)
 		s.Drained = true
 	})
 	aloneReqs.items = nil
+	const msg = "2 of the relays on node worker-a did not drain by their deadline"
 	for name, c := range map[string]struct {
 		d      *Drainer
 		epochs *fakeEpochs
-	}{"node request": {node, nodeEpochs}, "no request": {alone, aloneEpochs}} {
+		want   []string
+	}{
+		"node request": {node, nodeEpochs, []string{"DrainDeadlineReached: " + msg}},
+		"no request":   {alone, aloneEpochs, nil},
+	} {
 		for i := range c.epochs.items {
 			c.epochs.items[i].Spec.Drain = past
 		}
@@ -827,12 +833,13 @@ func TestDrainDeadlineNoRequest(t *testing.T) {
 		for range 3 {
 			c.d.sync(t.Context(), 5)
 		}
-		if len(*events) != 0 {
-			t.Errorf("%s: Events %q, want none", name, *events)
+		if !slices.Equal(*events, c.want) {
+			t.Errorf("%s: Events %q, want %q", name, *events, c.want)
 		}
 	}
-	if got := conditions(nodeReqs); strings.Contains(got, "DeadlineReached") {
-		t.Errorf("node request: conditions %q, want no DeadlineReached", got)
+	c := meta.FindStatusCondition(nodeReqs.items[0].Status.Conditions, condDeadlineReached)
+	if c == nil || c.Status != metav1.ConditionTrue || c.Message != msg {
+		t.Errorf("node request: DeadlineReached %+v, want True with %q", c, msg)
 	}
 }
 
