@@ -76,6 +76,9 @@ func TestPointNamesComplete(t *testing.T) {
 		"gate/own-delete-held",
 		"relay/before-child",
 		"gate/rollback-reply-held",
+		"executor/apply-before-write",
+		"executor/apply-before-ack",
+		"executor/fence-before-ack",
 	}
 	if !slices.Equal(all, want) {
 		t.Errorf("points\n%q\nwant\n%q", all, want)

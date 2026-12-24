@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -132,6 +133,9 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	if err := e.save(r); err != nil {
 		return err
 	}
+	if err := fault.Point(fault.ExecutorApplyBeforeWrite); err != nil {
+		return err
+	}
 	// Until endc is read back too, the revision stays pending.
 	err = e.put(ctx, &r, id, s)
 	if err == nil {
@@ -147,6 +151,9 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 	want.Pending = false
 	r.Sets[id] = want
 	if err := e.save(r); err != nil {
+		return err
+	}
+	if err := fault.Point(fault.ExecutorApplyBeforeAck); err != nil {
 		return err
 	}
 	// The first round of an end of calls goes before the acknowledgement.

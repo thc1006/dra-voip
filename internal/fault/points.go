@@ -91,6 +91,12 @@ const (
 	// Once a rollback is sent to RTPengine, before the gate reads the
 	// reply. The gate's lock is held: only a delay, of one call's.
 	GateRollbackReplyHeld = "gate/rollback-reply-held"
+	// Once the executor's Apply saved its intent, before it writes the set's htable keys.
+	ExecutorApplyBeforeWrite = "executor/apply-before-write"
+	// Once Apply read Kamailio back and saved that, before the status.
+	ExecutorApplyBeforeAck = "executor/apply-before-ack"
+	// Before Fence writes the ControlTerm's fenceAck.
+	ExecutorFenceBeforeAck = "executor/fence-before-ack"
 )
 
 // ErrReorder tells the caller of StartRegisterEarly to register first.
@@ -151,4 +157,7 @@ var all = []string{
 	GateOwnDeleteHeld,
 	RelayBeforeChild,
 	GateRollbackReplyHeld,
+	ExecutorApplyBeforeWrite,
+	ExecutorApplyBeforeAck,
+	ExecutorFenceBeforeAck,
 }
