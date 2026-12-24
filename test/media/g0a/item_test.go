@@ -208,30 +208,44 @@ func TestRunItemSelfTests(t *testing.T) {
 	}
 }
 
+// otherTone is an oracle's tone other than DefaultTone.
+var otherTone = Tone{Amplitude: 4096, Phases: 16}
+
 // TestRunItemSelfTest4a also checks that the seed picks the tone's phase.
-// TestRunItemM01 runs the clean call with its play files at the phase
-// seed 37 picks.
+// TestRunItemM01 runs the clean call with its play files of the oracle's
+// tone at the phase seed 37 picks. RunItem writes the same files before
+// the netns check, on which it stops here.
 func TestRunItemM01(t *testing.T) {
-	dir := runDir(t)
-	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, testBins, "M01", "", 37); err != nil {
+	dir, stopped := runDir(t), runDir(t)
+	d := m01Deps(t, m01Host(t))
+	d.tone = otherTone
+	if _, err := runItem(t.Context(), d, dir, "r1", m01, testBins, "M01", "", 37); err != nil {
 		t.Fatal(err)
 	}
+	d = m01Deps(t, m01Host(t))
+	if _, err := RunItem(t.Context(), d.rt, d.td, stopped, "r1", m01, testBins, "M01", "", 37, "baseline", otherTone); err == nil || !strings.Contains(err.Error(), "precondition/host-state: ") {
+		t.Fatalf("RunItem: %v, want precondition/host-state", err)
+	}
 	for _, ua := range []string{"ua-a", "ua-b"} {
-		s, _ := PlaySpec(topology.G0a(), ua, m01, 37, DefaultTone)
-		_, got, err := wav.Read(filepath.Join(dir, ua, "in/tone.wav"))
-		if err != nil || !slices.Equal(got, playfile.Build(s)) {
-			t.Errorf("%s: play file differs from %+v, %v", ua, s, err)
+		s, _ := PlaySpec(topology.G0a(), ua, m01, 37, otherTone)
+		for _, dir := range []string{dir, stopped} {
+			_, got, err := wav.Read(filepath.Join(dir, ua, "in/tone.wav"))
+			if err != nil || !slices.Equal(got, playfile.Build(s)) {
+				t.Errorf("%s: play file differs from %+v, %v", filepath.Join(dir, ua), s, err)
+			}
 		}
 	}
 }
 
 func TestRunItemSelfTest4a(t *testing.T) {
 	dir := runDir(t)
-	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, testBins, "selftest", "4a", 37); err != nil {
+	d := m01Deps(t, m01Host(t))
+	d.tone = otherTone
+	if _, err := runItem(t.Context(), d, dir, "r1", m01, testBins, "selftest", "4a", 37); err != nil {
 		t.Fatal(err)
 	}
 	for ua, mix := range map[string]*playfile.Mix{"ua-a": nil, "ua-b": {Freq: 1523, FromSecond: 5}} {
-		s, _ := PlaySpec(topology.G0a(), ua, m01, 37, DefaultTone)
+		s, _ := PlaySpec(topology.G0a(), ua, m01, 37, otherTone)
 		s.Mix = mix
 		_, got, err := wav.Read(filepath.Join(dir, ua, "in/tone.wav"))
 		if err != nil || !slices.Equal(got, playfile.Build(s)) {
