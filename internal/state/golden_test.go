@@ -22,11 +22,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	bolt "go.etcd.io/bbolt"
+
+	"github.com/thc1006/dra-voip/internal/ids"
 )
 
 var update = flag.Bool("update", false, "rewrite the files of testdata/state/HEAD")
@@ -56,12 +59,13 @@ func scenario(tx *bolt.Tx) error {
 		return err
 	}
 	l := &LocalTx{tx}
-	for _, f := range []func(*LocalTx) error{putRecord, putIntents, putHistoryOfRecord} {
+	for _, f := range []func(*LocalTx) error{putRecord, putIntents, putHistoryOfRecord, putOtherStates} {
 		if err := f(l); err != nil {
 			return err
 		}
 	}
-	for s := range uint64(2) {
+	// One full chunk of writeIDs and the start of the next.
+	for s := range uint64(WIDChunk + 1) {
 		if err := l.AppendWriteID(testRecord, writeID(s)); err != nil {
 			return err
 		}
@@ -70,6 +74,32 @@ func scenario(tx *bolt.Tx) error {
 		return err
 	}
 	return l.ArchiveRecord("lab.10.77.0.12")
+}
+
+// putOtherStates stores a block in each state but testBlock's, and an
+// intent of each other kind, in the test record.
+func putOtherStates(l *LocalTx) error {
+	for i, state := range slices.DeleteFunc(slices.Clone(BlockStates), func(s string) bool { return s == testBlock.State }) {
+		b := BlockRecord{Def: slices.Clone(testDef), State: state, StateBootID: testBootID}
+		b.Def[4] = fmt.Sprintf("media=udp:%d-%d", 40100+100*i, 40199+100*i)
+		if state == "Retired" {
+			b.RetiredFrom = "Quarantined"
+		}
+		if err := l.AddBlock(testRecord, b); err != nil {
+			return err
+		}
+	}
+	intents := []Intent{
+		{Kind: IntentInit, State: IntentSent},
+		{Kind: IntentAuthorize, State: IntentConfirmed, Body: IntentBody{Block: testDevice, ToState: "Starting", CallerPID: 4242}},
+		{Kind: IntentRelax, State: IntentWritten, Body: IntentBody{Block: testDevice, ToState: "Cooling"}},
+	}
+	for i, in := range intents {
+		if err := l.WriteIntent(testRecord, ids.TxnID{0x80 + byte(i)}, in); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 var kindNames = map[Kind]string{
