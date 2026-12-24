@@ -43,7 +43,7 @@ import (
 // conflict, and a second from its third read after worker-c joined unless
 // FAKE_ONE_CONFLICT is set, and
 // whose transfer is refused until relay-1's Pod is deleted. Its watches
-// run until stopped, or end at once with FAKE_WATCH_ENDS; with
+// run 30 s unless stopped, or end at once with FAKE_WATCH_ENDS; with
 // FAKE_RELAY_GONE relay-1's Pod is gone after the fence, and with
 // FAKE_RELAY_ERR its get fails then; with FAKE_DELETE_ERR its first get
 // after its delete fails and the second finds it; a get of it without a
@@ -96,7 +96,7 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
   case "$*:$D13_VARIANT:${FAKE_OLD_POD:-}" in *"pods -n dra-voip-system"*:node-deleted:)
     echo '{"type": "MODIFIED", "object": {"status": {"conditions": [{"type": "DisruptionTarget", "reason": "DeletionByPodGC", "lastTransitionTime": "2026-01-01T00:00:00Z"}]}}}' ;;
   esac
-  [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 300 tail -f /dev/null ;;
+  [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 30 tail -f /dev/null ;;
 *"get endpointownerships"*)
   c='[{}]'
   if [ -e ` + joined + ` ]; then

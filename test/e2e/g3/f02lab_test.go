@@ -33,8 +33,8 @@ import (
 )
 
 // runF02Lab runs f02lab.sh with extra in its environment on a fake lab
-// whose sleep returns at once and whose watches run until stopped, or end
-// at once with FAKE_WATCH_ENDS set. g0run's cut holds and is released.
+// whose sleep returns at once and whose watches run 30 s unless stopped,
+// or end at once with FAKE_WATCH_ENDS. g0run's cut holds and is released.
 // The out-of-service taint evicts dra-voip-node, whose Pod the watch on
 // worker-a sees deleted, and worker-a keeps a copy of its log. A deleted
 // Node worker-a is not found until a lookup after kubelet's restart, and
@@ -70,11 +70,11 @@ func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 *"taint node worker-a node.kubernetes.io/out-of-service=nodeshutdown:NoExecute") touch ` + evicted + ` ;;
 *"get pods -n dra-voip-system --field-selector spec.nodeName=worker-a --watch"*)
   echo '{"type": "DELETED", "object": {"metadata": {"labels": {"app.kubernetes.io/name": "dra-voip-node"}}, "spec": {"nodeName": "worker-a"}, "status": {"conditions": [{"type": "DisruptionTarget", "status": "True", "reason": "DeletionByTaintManager"}]}}}'
-  [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 300 tail -f /dev/null ;;
+  [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 30 tail -f /dev/null ;;
 *"delete node worker-a") touch ` + gone + `; [ -z "${FAKE_DELETE_TERM:-}" ] || kill -TERM "$PPID" ;;
 *"get node worker-a") [ ! -e ` + gone + ` ] || { [ -e ` + restarted + ` ] && rm ` + gone + `; } ;;
 *"node worker-a -o json") [ ! -e ` + gone + ` ] && echo '{"status": {"conditions": [{"type": "Ready", "status": "Unknown"}]}}' ;;
-*"--watch"*) echo '{"type": "ADDED", "object": {}}'; [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 300 tail -f /dev/null ;;
+*"--watch"*) echo '{"type": "ADDED", "object": {}}'; [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 30 tail -f /dev/null ;;
 *"pod relay-b -o json") echo '{"metadata": {"namespace": "voip-ns1"}, "spec": {"containers": [{"name": "relay"}]}}' ;;
 *"create -f -") cat >/dev/null ;;
 *"-o jsonpath"*) echo c1 ;;
