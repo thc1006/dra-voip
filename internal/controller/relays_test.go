@@ -691,7 +691,7 @@ func TestRefusedCreateAfterUpgrade(t *testing.T) {
 			return true, nil, apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), "relay-1", nil)
 		})
 		ctx, cancel := context.WithCancel(t.Context())
-		wait, err := NewRelays(c, objs, images, new(events).warn, quiet).Start(ctx, []string{"voip-ns1"})
+		wait, err := NewRelays(ctxClient{c}, objs, images, new(events).warn, quiet).Start(ctx, []string{"voip-ns1"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -743,6 +743,13 @@ func (c ctxCore) ConfigMaps(ns string) typedcorev1.ConfigMapInterface {
 
 type ctxConfigMaps struct{ typedcorev1.ConfigMapInterface }
 
+func (c ctxConfigMaps) Get(ctx context.Context, name string, opts metav1.GetOptions) (*corev1.ConfigMap, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.ConfigMapInterface.Get(ctx, name, opts)
+}
+
 // Update stores cm before it fails, as when the cancel takes the reply.
 func (c ctxConfigMaps) Update(ctx context.Context, cm *corev1.ConfigMap, opts metav1.UpdateOptions) (*corev1.ConfigMap, error) {
 	got, err := c.ConfigMapInterface.Update(ctx, cm, opts)
@@ -759,6 +766,27 @@ func (p ctxPods) Create(ctx context.Context, pod *corev1.Pod, opts metav1.Create
 		return nil, err
 	}
 	return p.PodInterface.Create(ctx, pod, opts)
+}
+
+// A refused relay sent again after a cancel stays admitted, for
+// recordRefused to record.
+func TestRefusedStaysAdmittedAfterCancel(t *testing.T) {
+	c := cluster(ledger(nil))
+	c.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), "relay-1", nil)
+	})
+	r := NewRelays(ctxClient{c}, relaysOf(map[string]string{"relay-1": ""}), images, new(events).warn, quiet)
+	if err := r.sync(t.Context(), "voip-ns1"); err == nil {
+		t.Fatal("sync with the Create refused: no error")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := r.createAdmitted(ctx, "voip-ns1"); err == nil {
+		t.Error("Create refused again: no error")
+	}
+	if len(r.admitted) != 1 {
+		t.Errorf("admitted %v after the cancel, want relay-1", slices.Collect(maps.Keys(r.admitted)))
+	}
 }
 
 // A SIGTERM during relay-1's ledger write still lets its Create go out,

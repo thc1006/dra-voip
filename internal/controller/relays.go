@@ -452,7 +452,8 @@ func (r *Relays) createAdmitted(ctx context.Context, ns string) error {
 	var errs []error
 	for _, key := range slices.Sorted(maps.Keys(r.admitted)) {
 		if r.admitted[key].Namespace == ns {
-			errs = append(errs, r.create(ctx, key))
+			// A cancel would leave the Create with no known outcome.
+			errs = append(errs, r.create(context.WithoutCancel(ctx), key))
 		}
 	}
 	return errors.Join(errs...)
