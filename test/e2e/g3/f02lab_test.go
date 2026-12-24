@@ -36,13 +36,16 @@ import (
 // worker-a sees deleted, and worker-a keeps a copy of its log. A deleted
 // Node worker-a is not found until a lookup after kubelet's restart. Once
 // relay-a's Pod is deleted without force, it is gone and its RelayEpoch
-// has ended. It returns the output directory, the lab's calls and the
-// driver's error.
+// has ended. relay-n's Pod is not found once deleted. It returns the
+// output directory, the lab's calls and the driver's error.
 func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	evicted, gone := filepath.Join(t.TempDir(), "evicted"), filepath.Join(t.TempDir(), "gone")
 	restarted, ended := filepath.Join(t.TempDir(), "restarted"), filepath.Join(t.TempDir(), "ended")
+	unprobed := filepath.Join(t.TempDir(), "unprobed")
 	kubectl := `case "$*" in
+*"delete -n voip-ns1 pod relay-n "*) touch ` + unprobed + ` ;;
+*"get -n voip-ns1 pod relay-n") [ ! -e ` + unprobed + ` ] || { echo 'Error from server (NotFound): pods "relay-n" not found' >&2; exit 1; } ;;
 *"` + endRelayA + `") touch ` + ended + ` ;;
 *"get -n voip-ns1 pod relay-a") [ ! -e ` + ended + ` ] ;;
 *"get relayepochs -o json") [ ! -e ` + ended + ` ] || echo '{"items": [{"spec": {"claimUID": "u1"}, "status": {"node": {"endReason": "Stopped"}}}]}' ;;
@@ -116,6 +119,9 @@ func TestF02LabCut(t *testing.T) {
 	faults := regexp.MustCompile(`(?m)^g0run faults -plan ` + regexp.QuoteMeta(out) + `/plan.json -out ` + regexp.QuoteMeta(out) + ` -state \S+ -lock-fd 3$`)
 	if !labfake.InOrder(calls, want) || strings.Count(calls, "g0run faults") != 1 || !faults.MatchString(calls) || strings.Contains(calls, endRelayA) {
 		t.Errorf("f02lab.sh's calls are not %q in order with one g0run faults under the lab lock and no %q:\n%s", want, endRelayA, calls)
+	}
+	if n := strings.Count(calls, "get -n voip-ns1 pod relay-n\n"); n != 1 {
+		t.Errorf("f02lab.sh looked for relay-n's Pod %d times after deleting it, want 1", n)
 	}
 	plan, err := os.ReadFile(filepath.Join(out, "plan.json"))
 	if err != nil || !labfake.InOrder(string(plan), []string{`"iifname \"lg-worker-a\""`, `"off": "600s"`, `"oifname \"lg-worker-a\""`, `"off": "600s"`}) {
