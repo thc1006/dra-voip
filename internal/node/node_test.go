@@ -22,6 +22,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"log"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -267,14 +269,18 @@ func newTestNode(t *testing.T) *testNode {
 	return tn
 }
 
-// captureLog sends the default logger's output to the returned buffer
-// until the test ends.
+// captureLog sends the output of slog's default logger and of the log
+// package to the returned buffer until the test ends.
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var b bytes.Buffer
-	def := slog.Default()
+	def, w, flags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&b, nil)))
-	t.Cleanup(func() { slog.SetDefault(def) })
+	t.Cleanup(func() {
+		slog.SetDefault(def)
+		log.SetOutput(w)
+		log.SetFlags(flags)
+	})
 	return &b
 }
 
@@ -381,5 +387,17 @@ func TestGrantFilesRecheck(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestCaptureLogRestoresLog(t *testing.T) {
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(io.Discard)
+	flags := log.Flags()
+	var b *bytes.Buffer
+	t.Run("capture", func(t *testing.T) { b = captureLog(t) })
+	log.Print("after the capture")
+	if b.Len() != 0 || log.Flags() != flags {
+		t.Errorf("after captureLog: buffer %q, log flags %d; want empty, %d", b, log.Flags(), flags)
 	}
 }

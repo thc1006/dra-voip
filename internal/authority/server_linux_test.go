@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"os"
@@ -283,10 +284,14 @@ func TestCloseWhileAccepting(t *testing.T) {
 }
 
 func TestRefusalLogged(t *testing.T) {
-	var log bytes.Buffer
-	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
-	t.Cleanup(func() { slog.SetDefault(old) })
+	var logged bytes.Buffer
+	def, w, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() {
+		slog.SetDefault(def)
+		log.SetOutput(w)
+		log.SetFlags(flags)
+	})
 	dir := t.TempDir()
 	s := listen(t, dir, &fakeHandler{})
 	c := dial(t, dir)
@@ -295,7 +300,7 @@ func TestRefusalLogged(t *testing.T) {
 	_ = s.Close()
 	s.Wait() // its goroutines have written
 	want := fmt.Sprintf("pid=%d op=AuthorizeStart result=BadRequest", os.Getpid())
-	if got := log.String(); strings.Count(got, "refused") != 1 || !strings.Contains(got, want) {
+	if got := logged.String(); strings.Count(got, "refused") != 1 || !strings.Contains(got, want) {
 		t.Errorf("log %q, want one refusal with %q", got, want)
 	}
 }
