@@ -27,6 +27,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -96,10 +97,39 @@ func TestCtlDownUnknownSince(t *testing.T) {
 		for range 3 {
 			_ = e.reconcile(t.Context())
 		}
-		if why := api.term.Status.AdmissionReason; api.term.Status.Admission != "Unknown" || !strings.HasSuffix(why, "at "+first) {
+		if why := api.term.Status.AdmissionReason; api.term.Status.Admission != "Unknown" || !strings.Contains(why, "at "+first+": ") {
 			t.Errorf("admission %s, reason %q; want Unknown at %s", api.term.Status.Admission, why, first)
 		}
 	})
+}
+
+// The reason names the error, cut to what the CRD takes: 256 printable
+// ASCII characters but " & < > \.
+func TestCtlDownUnknownReason(t *testing.T) {
+	const since = "the reads of Kamailio's incarnation began to fail at 2000-01-01T00:00:00Z: "
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"refused", errors.New("ctl: connection refused"), since + "ctl: connection refused"},
+		{"fault", &binrpc.Fault{Code: 500, Message: "a \"b\" <c> & \\ é\x7f\n" + strings.Repeat("x", 300)},
+			(since + "fault 500: a ?b? ?c? ? ? ???" + strings.Repeat("x", 300))[:256]},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, ctl, api := applier(t)
+				_ = e.reconcile(t.Context())
+				ctl.fail["htable.get"] = c.err
+				for range unknownTicks {
+					_ = e.reconcile(t.Context())
+				}
+				if st := api.term.Status; st.Admission != "Unknown" || st.AdmissionReason != c.want {
+					t.Errorf("admission %s (%q), want Unknown (%q)", st.Admission, st.AdmissionReason, c.want)
+				}
+			})
+		})
+	}
 }
 
 // After 10 s of failed reads one failed tick more is enough; a Kamailio

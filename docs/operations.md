@@ -92,9 +92,10 @@ kubectl get pods -A --field-selector spec.nodeName=<node> -o json |
 Whether Kamailio admits new calls, from the executor's ControlTerm: `Open`, `Closed`,
 `ClosedUnconfirmed` when the executor could not confirm that it closed Kamailio, or
 `Unknown` when the last read of Kamailio's incarnation in a tick failed, three ticks in a
-row or for 10 s, with the time of the first failed read in the reason. `Unknown` can
-stay after the reads succeed again, for example while the executor's record of Kamailio
-is closed and `auth_ready` reads 1. To list each ControlTerm's admission and reason:
+row or for 10 s, with the time of the first failed read and the error in the reason.
+`Unknown` can stay after the reads succeed again, for example while the executor's
+record of Kamailio is closed and `auth_ready` reads 1. To list each ControlTerm's
+admission and reason:
 
 ```
 kubectl get controlterms -o json |
