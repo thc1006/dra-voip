@@ -150,6 +150,7 @@ type Spec struct {
 	HostNetwork bool   // --network host; excludes Network, NetnsOf, IP and KeepID
 	IP          netip.Addr
 	KeepID      bool // map the host user to uid and gid 10001
+	AsCaller    bool // run as the user that runs the runtime
 	Tmpfs       []string
 	Mounts      []Mount
 	Workdir     string
@@ -275,6 +276,10 @@ func runArgs(s Spec, docker bool, modes ...string) ([]string, error) {
 	// docker has no keep-id: the image's user, 10001, runs as itself.
 	if s.KeepID && !docker {
 		args = append(args, "--userns=keep-id:uid=10001,gid=10001")
+	}
+	// Rootless podman's root already is that user; rootful docker's is not.
+	if s.AsCaller && docker {
+		args = append(args, "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
 	}
 	for _, t := range s.Tmpfs {
 		args = append(args, "--tmpfs", t)
