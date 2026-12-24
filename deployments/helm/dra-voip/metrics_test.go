@@ -17,12 +17,15 @@ limitations under the License.
 package chart
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
@@ -107,6 +110,45 @@ func TestMetricsOn(t *testing.T) {
 		if o.name == "voip-kamailio-executor-metrics" {
 			t.Errorf("with witness source none: %s %s", o.kind, o.name)
 		}
+	}
+}
+
+// With controller.metricsPort set, the NetworkPolicy voip-controller-metrics
+// admits to voip-controller only controller.metricsFrom, on the metrics
+// port; none by default. metricsFrom without the port is refused.
+func TestControllerMetricsPolicy(t *testing.T) {
+	for _, o := range mustRender(t, "--set", "node.metricsPort=9400") {
+		if o.kind == "NetworkPolicy" {
+			t.Errorf("NetworkPolicy %s rendered without controller.metricsPort", o.name)
+		}
+	}
+	from := `[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"monitoring"}}}]`
+	for _, c := range []struct {
+		name string
+		args []string
+		from []networkingv1.NetworkPolicyPeer
+	}{
+		{name: "default", args: []string{"--set", "controller.metricsPort=8080"}},
+		{name: "metricsFrom", args: []string{"--set", "controller.metricsPort=8080", "--set-json", "controller.metricsFrom=" + from},
+			from: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "monitoring"}}}}},
+	} {
+		var np networkingv1.NetworkPolicy
+		if ns := get(t, mustRender(t, c.args...), "NetworkPolicy", "voip-controller-metrics", &np); ns != namespace {
+			t.Errorf("%s: NetworkPolicy in %q, want %s", c.name, ns, namespace)
+		}
+		var want []networkingv1.NetworkPolicyIngressRule
+		if c.from != nil {
+			metrics, tcp := intstr.FromString("metrics"), corev1.ProtocolTCP
+			want = []networkingv1.NetworkPolicyIngressRule{{From: c.from, Ports: []networkingv1.NetworkPolicyPort{{Port: &metrics, Protocol: &tcp}}}}
+		}
+		s := np.Spec
+		if s.PodSelector.MatchLabels["app.kubernetes.io/name"] != "voip-controller" || len(s.PodSelector.MatchLabels) != 1 ||
+			!slices.Equal(s.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) || !reflect.DeepEqual(s.Ingress, want) {
+			t.Errorf("%s: spec %+v, want Ingress of voip-controller from %+v on metrics only", c.name, s, c.from)
+		}
+	}
+	if _, err := render(t, "--set-json", "controller.metricsFrom="+from); err == nil || !strings.Contains(err.Error(), "controller.metricsFrom needs controller.metricsPort") {
+		t.Errorf("metricsFrom without metricsPort: %v, want it refused", err)
 	}
 }
 
