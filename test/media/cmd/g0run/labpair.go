@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/faults"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0b"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 )
 
@@ -78,7 +79,7 @@ func labPairMain(args []string, stderr io.Writer) int {
 		err = fmt.Errorf("-talk %v is under zero", p.Talk)
 	case *later < 0:
 		err = fmt.Errorf("-later %d is under zero", *later)
-	case !runIDForm.MatchString(*runID):
+	case !lab.RunIDForm.MatchString(*runID):
 		err = fmt.Errorf("run ID %q is not of the form 20060102T150405Z-abcd", *runID)
 	case f.NArg() > 0:
 		err = fmt.Errorf("unexpected %q", f.Args())

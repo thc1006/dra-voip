@@ -28,7 +28,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -77,8 +76,6 @@ failed, 2 for a usage error.`
 
 // vmUser is the login on the lab VMs.
 const vmUser = "dravoip"
-
-var runIDForm = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`)
 
 // runLab and newRunID are seams for tests.
 var (
@@ -166,7 +163,7 @@ func parseLab(args []string) (labArgs, error) {
 		return a, fmt.Errorf("lab %s needs -state and -out", a.kind)
 	case f.NArg() > 0:
 		return a, fmt.Errorf("unexpected %q", f.Args())
-	case a.runID != "" && !runIDForm.MatchString(a.runID):
+	case a.runID != "" && !lab.RunIDForm.MatchString(a.runID):
 		return a, fmt.Errorf("run ID %q is not of the form 20060102T150405Z-abcd", a.runID)
 	}
 	_, err := g0a.CallerArgs(topology.G0b(), a.call)
