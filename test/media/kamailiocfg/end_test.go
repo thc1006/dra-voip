@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -274,6 +275,13 @@ func TestG2ReinviteNoReplyDuringEnd(t *testing.T) {
 		t.Errorf("re-INVITE whose offer got no reply: final response %d, want 500", resp.Status)
 	}
 	k.sent = nil
+	// The resent delete covers the offer: it is not counted as unknown.
+	if _, err := k.call("htable.get", "resu", "s:1"); err == nil {
+		t.Errorf("unknown outcomes of set 1: %s, want none", k.value("resu", 1))
+	}
+	if log := k.logLines("ci=noreply-end"); strings.Contains(log, "G2-RESTORE-UNKNOWN") {
+		t.Errorf("the offer was counted as unknown:\n%s", log)
+	}
 	releaseOffer()
 	if !eventually(func() bool { return m.session("noreply-end") }) {
 		t.Fatal("the relay never applied the held offer")

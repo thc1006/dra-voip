@@ -104,10 +104,13 @@ func TestG2Rollback(t *testing.T) {
 
 // With WITH_ROLLBACK, a re-INVITE whose offer gets an error from the relay
 // gets 500 and the rollback. A refused rollback gets no restore, since
-// rtpengine_answer refuses an INVITE, and counts as unknown.
+// rtpengine_answer refuses an INVITE, and counts as unknown, as does an
+// offer with no reply.
 func TestG2RollbackOfferError(t *testing.T) {
 	b := newNGBackend(t, false)
-	k := startCfg(t, append([]byte("#!define WITH_ROLLBACK\n"), kamailio.G2...), uaList, b.sock(1)+shortTries)
+	// The module pings the relay again at once after it gave no reply.
+	k := startCfg(t, append([]byte("#!define WITH_ROLLBACK\n"), kamailio.G2...), uaList,
+		b.sock(1)+shortTries+"modparam(\"rtpengine\", \"rtpengine_disable_tout\", 0)\n")
 	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
 	u := newUA(t, "callee", answerSDP)
 	c := k.dial("rollback-offer-error", offer, u)
@@ -132,16 +135,37 @@ func TestG2RollbackOfferError(t *testing.T) {
 			t.Errorf("%s: the relay got more:\n%s", tc.name, <-b.got)
 		}
 	}
-	for table, want := range map[string]string{"rbk1": "1", "rbk0": "1", "resu": "1"} {
+	// An offer with no reply gets no rollback, since one could overtake it
+	// at the gate. On a call with no earlier rollback: for one that had a
+	// rollback, the module would not ping the relay it left out, so a
+	// rollback Kamailio tried would never reach the relay and the check
+	// would pass anyway.
+	b.failOn.Store(nil)
+	c = k.dial("rollback-no-reply", offer, u)
+	recv(t, b.got, "offer")
+	recv(t, b.got, "answer")
+	ro := fmt.Sprintf("%x-%d-c-ro", md5.Sum([]byte("rollback-no-reply")), c.cseq+1)
+	b.dropOn.Store(&ro)
+	if _, m := c.send("INVITE", hold); m.Status != 500 {
+		t.Errorf("no reply: re-INVITE: final response %d, want 500", m.Status)
+	}
+	for len(b.got) > 0 {
+		if req := <-b.got; !bytes.Contains(req, []byte(ro)) {
+			t.Errorf("no reply: the relay got more:\n%s", req)
+		}
+	}
+	for table, want := range map[string]string{"rbk1": "1", "rbk0": "1", "resu": "2"} {
 		if n := k.value(table, 1); n != want {
 			t.Errorf("%s of set 1: %s, want %s", table, n, want)
 		}
 	}
 	// The container's log may not have the line yet.
 	if !eventually(func() bool {
-		return strings.Contains(k.logLines("G2-RESTORE"), "G2-RESTORE-UNKNOWN rc=-7 set=1 ci=rollback-offer-error\n")
+		log := k.logLines("G2-RESTORE")
+		return strings.Contains(log, "G2-RESTORE-UNKNOWN rc=-7 set=1 ci=rollback-offer-error\n") &&
+			strings.Contains(log, "G2-RESTORE-UNKNOWN rc=-8 set=1 ci=rollback-no-reply\n")
 	}) {
-		t.Errorf("log:\n%s\nwant the refused rollback's unknown outcome", k.logLines("G4-ROLLBACK", "G2-RESTORE"))
+		t.Errorf("log:\n%s\nwant the unknown outcomes of the refused rollback and the offer with no reply", k.logLines("G4-ROLLBACK", "G2-RESTORE"))
 	}
 }
 
