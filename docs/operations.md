@@ -290,9 +290,12 @@ answers. When the first write took effect, it prints
 
 When the `state.db` of a node holds a record that the node served and that another
 machine now owns on another node, dra-voip-node on that node quarantines the record's
-blocks with the reason `ForeignMachine` and adds a conflict to the record, at each start.
-Unless it also has a record of its own to serve, it then stops. The record stays frozen
-until its conflicts are acknowledged:
+blocks with the reason `ForeignMachine` at each start. It adds a conflict to the record at
+the first such start after the node boots, and again when the record's last owner
+changes, when the record no longer holds a `ForeignMachine` conflict of this machine from
+this boot, or when a start does not complete the quarantine. Unless it also has a record
+of its own to serve, it then stops. The record stays frozen until its conflicts are
+acknowledged:
 
 1. Find the conflict in `status.conflicts` of the record. It names the node and the
    machine that added it.

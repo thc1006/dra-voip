@@ -370,7 +370,7 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 			// Nothing of it is stored here.
 			err = n.killHolders(ctx, blocks)
 		}
-		return errors.Join(err, n.addConflict(ctx, incarnation, isolated[3]), &RowError{n.Record, d.Row})
+		return errors.Join(err, n.addRefusal(ctx, eo, err == nil), &RowError{n.Record, d.Row})
 	case isolation(d) != 0:
 		return n.isolateRow(ctx, eo, blocks, d)
 	case d.Row == 4 && len(d.Under4) == 0:

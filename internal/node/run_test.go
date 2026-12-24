@@ -666,6 +666,93 @@ func TestRunIsolatesRecordOfAnotherNode(t *testing.T) {
 	}
 }
 
+// A refused record whose conflict of this boot is acknowledged gets no new
+// one at a later start for the same last owner that completes, and its
+// relays are killed all the same. Otherwise it gets a new conflict.
+func TestRunRefusalAfterAck(t *testing.T) {
+	defer func(f func(int) ([]string, error)) { podUIDs = f }(podUIDs)
+	podUIDs = func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil }
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	var first v1alpha1.Conflict // of this machine and boot
+	for i, step := range []struct {
+		name       string
+		owner      v1alpha1.Owner // appended, when set
+		ack        bool
+		incomplete bool // the socket scan is not complete
+		// keep gives the only conflict left, acked, as after an etcd
+		// restore.
+		keep func(c v1alpha1.Conflict) v1alpha1.Conflict
+		want int // conflicts
+	}{
+		{name: "transferred", owner: v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2}, want: 1},
+		{name: "acknowledged", ack: true, want: 1},
+		{name: "acknowledged, scan incomplete", incomplete: true, want: 2},
+		{name: "another machine's conflict left", keep: func(c v1alpha1.Conflict) v1alpha1.Conflict { c.MachineUUID = testUID; return c }, want: 2},
+		{name: "a conflict of another reason left", keep: func(c v1alpha1.Conflict) v1alpha1.Conflict { c.Reason = "LocalStateUntrusted"; return c }, want: 2},
+		{name: "a conflict of another boot left", keep: func(c v1alpha1.Conflict) v1alpha1.Conflict {
+			c.BootNonce = "0123456789abcdef0123456789abcdef"
+			return c
+		}, want: 2},
+		{name: "transferred again", owner: v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-c", Incarnation: 3}, ack: true, want: 3},
+	} {
+		tn.api.mu.Lock()
+		if step.owner.MachineUUID != "" {
+			tn.api.eo.Spec.Owners = append(tn.api.eo.Spec.Owners, step.owner)
+		}
+		if step.ack {
+			tn.api.eo.Spec.ConflictAck = int64(len(tn.api.eo.Status.Conflicts))
+		}
+		if step.keep != nil {
+			tn.api.eo.Spec.ConflictAck = 1
+			tn.api.eo.Status.Conflicts = []v1alpha1.Conflict{step.keep(first)}
+		}
+		tn.api.put(tn.api.eo.Status)
+		tn.api.mu.Unlock()
+		relay, a := heldSocket(t)
+		tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: !step.incomplete, Sockets: []sockdiag.Socket{
+			{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:25001"), Inode: a}}}})
+		r = startRunIn(t, tn, dir)
+		select {
+		case err := <-r.done:
+			r.done <- nil
+			if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 3 {
+				t.Errorf("%s: Run = %v, want row 3", step.name, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s: Run did not end", step.name)
+			_ = r.stop()
+		}
+		if step.incomplete {
+			// The relay is left, and the conflict added unacked.
+			if err := relay.Process.Signal(syscall.Signal(0)); err != nil {
+				t.Errorf("%s: relay %v, want it running", step.name, err)
+			}
+			_ = relay.Process.Kill()
+		}
+		err := relay.Wait()
+		if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !step.incomplete && (!ok || st.Signal() != syscall.SIGKILL) {
+			t.Errorf("%s: relay ended with %v, want SIGKILL", step.name, err)
+		}
+		tn.api.mu.Lock()
+		c, ack := tn.api.eo.Status.Conflicts, tn.api.eo.Spec.ConflictAck
+		if len(c) != step.want || step.incomplete && int64(len(c))-ack != 1 {
+			t.Errorf("%s (start %d): conflicts %+v, %d acked; want %d", step.name, i+2, c, ack, step.want)
+		}
+		if i == 0 && len(c) > 0 {
+			first = c[0]
+		}
+		tn.api.mu.Unlock()
+	}
+}
+
 // A record that another machine enrolled again on this node, with a lower
 // incarnation, is row 2: the start stops, the block stays Available and no
 // conflict is added.
