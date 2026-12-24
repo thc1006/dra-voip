@@ -1185,7 +1185,8 @@ func TestReconcileStartEarlierBootGrantFilesFirst(t *testing.T) {
 // next start goes on and a sync creates it.
 func TestReconcileStartEarlierBootAuthorize(t *testing.T) {
 	tn := newStartNode(t)
-	in := tn.authorizeAcrossBoot(t)
+	in := tn.authorizeUnanswered(t)
+	tn.reboot(t)
 	tn.dumps = nil
 	refused := errors.New("refused")
 	tn.bqs.err = refused
@@ -1205,7 +1206,8 @@ func TestReconcileStartEarlierBootAuthorize(t *testing.T) {
 // intent's epoch.
 func TestRow13EarlierBootAuthorize(t *testing.T) {
 	tn := newStartNode(t)
-	in := tn.authorizeAcrossBoot(t)
+	in := tn.authorizeUnanswered(t)
+	tn.reboot(t)
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true}}
 	tn.lostCommit = filepath.Join(t.TempDir(), "lost-commit")
 	for range 2 {
@@ -1224,9 +1226,35 @@ func TestRow13EarlierBootAuthorize(t *testing.T) {
 	tn.quarantinedUnder(t, in)
 }
 
-// authorizeAcrossBoot starts tn, leaves an AuthorizeStart whose CAS took
-// effect without an answer, and reboots.
-func (tn *testNode) authorizeAcrossBoot(t *testing.T) reconcile.Intent {
+// A round that isolates a block abandons an AuthorizeStart of this boot
+// and stores no epoch for it.
+func TestIsolateThisBootAuthorize(t *testing.T) {
+	tn := newStartNode(t)
+	in := tn.authorizeUnanswered(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true}}
+	st := tn.api.eo.Status
+	st.Generation, st.TxnID, st.WriteID = st.Generation+3, ids.TxnID{8}.String(), ids.WriteID{6}.String()
+	tn.api.put(st)
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatalf("round: %v", err)
+	}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		_, stored, err := tx.Epoch(testRecord, in.Body.Epoch)
+		abandoned, _ := tx.Abandoned(testRecord, in.TxnID)
+		if b, _, _ := tx.Block(testRecord, testBlock); b.State != "Quarantined" || b.Epoch == in.Body.Epoch || stored || !abandoned {
+			t.Errorf("block %s with epoch %v, epoch stored %v, intent abandoned %v; want Quarantined, no epoch %v, abandoned",
+				b.State, b.Epoch, stored, abandoned, in.Body.Epoch)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// authorizeUnanswered starts tn and leaves an AuthorizeStart whose CAS
+// took effect without an answer.
+func (tn *testNode) authorizeUnanswered(t *testing.T) reconcile.Intent {
 	t.Helper()
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
 		t.Fatal(err)
@@ -1248,7 +1276,6 @@ func (tn *testNode) authorizeAcrossBoot(t *testing.T) reconcile.Intent {
 	if err != nil || in.Kind != reconcile.AuthorizeStart {
 		t.Fatalf("intent %+v, %v; want one AuthorizeStart", in, err)
 	}
-	tn.reboot(t)
 	return in
 }
 
