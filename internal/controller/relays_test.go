@@ -728,8 +728,7 @@ func TestRefusedCreateAfterUpgrade(t *testing.T) {
 	}
 }
 
-// ctxClient fails a Pod's Create once its context ends, as a real client
-// does before it sends the request.
+// ctxClient fails calls whose context has ended, as a real client does.
 type ctxClient struct{ *fake.Clientset }
 
 func (c ctxClient) CoreV1() typedcorev1.CoreV1Interface { return ctxCore{c.Clientset.CoreV1()} }
@@ -737,6 +736,21 @@ func (c ctxClient) CoreV1() typedcorev1.CoreV1Interface { return ctxCore{c.Clien
 type ctxCore struct{ typedcorev1.CoreV1Interface }
 
 func (c ctxCore) Pods(ns string) typedcorev1.PodInterface { return ctxPods{c.CoreV1Interface.Pods(ns)} }
+
+func (c ctxCore) ConfigMaps(ns string) typedcorev1.ConfigMapInterface {
+	return ctxConfigMaps{c.CoreV1Interface.ConfigMaps(ns)}
+}
+
+type ctxConfigMaps struct{ typedcorev1.ConfigMapInterface }
+
+// Update stores cm before it fails, as when the cancel takes the reply.
+func (c ctxConfigMaps) Update(ctx context.Context, cm *corev1.ConfigMap, opts metav1.UpdateOptions) (*corev1.ConfigMap, error) {
+	got, err := c.ConfigMapInterface.Update(ctx, cm, opts)
+	if err == nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return got, err
+}
 
 type ctxPods struct{ typedcorev1.PodInterface }
 
