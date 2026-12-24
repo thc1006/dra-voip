@@ -297,6 +297,47 @@ func TestRunReportsGoneRecord(t *testing.T) {
 	}
 }
 
+// A report of records gone that cannot read state.db is logged, and the
+// start goes on.
+func TestRunGoneReportUnread(t *testing.T) {
+	logs := captureLog(t)
+	t.Cleanup(func() { viewGone = state.View })
+	var calls atomic.Int32
+	again := make(chan struct{})
+	viewGone = func(db *bolt.DB, f func(*state.LocalTx) error) error {
+		switch calls.Add(1) {
+		case 1:
+			return errors.New("view refused")
+		case 2:
+			close(again)
+		}
+		return state.View(db, f)
+	}
+	tn := newTestNode(t)
+	tn.api.eo = v1alpha1.EndpointOwnership{}
+	r := startRun(t, tn)
+	select {
+	case <-again:
+	case err := <-r.done:
+		r.done <- err
+		t.Fatalf("Run = %v before its second round, want it to go on", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not read state.db a second time")
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for l := range strings.Lines(logs.String()) {
+		if strings.Contains(l, "state.db not read to report records gone") {
+			got = append(got, l)
+		}
+	}
+	if len(got) != 1 || !strings.Contains(got[0], "view refused") {
+		t.Errorf("log lines %q, want one with the error", got)
+	}
+}
+
 // A start reports only a record that state.db has acked, as isolate may
 // leave one unacked, and that the API server lists under no owner.
 func TestReportGone(t *testing.T) {
@@ -322,9 +363,7 @@ func TestReportGone(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := tn.reportGone(t.Context(), tn.Ledger.DB, tc.all, testMachine); err != nil {
-			t.Fatal(err)
-		}
+		tn.reportGone(t.Context(), tn.Ledger.DB, tc.all, testMachine)
 		if got := nodeEvents(t, tn.kube, endpoint.ReenrollReason); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %s Events %q, want %q", tc.name, endpoint.ReenrollReason, got, tc.want)
 		}
