@@ -46,16 +46,8 @@ func smokeRun(t *testing.T) (runjson.Run, string) {
 // the evidence input first.
 func smokeRunIn(t *testing.T, edit func(dir string, in *EvidenceInput)) (runjson.Run, string) {
 	t.Helper()
-	dir := evidenceRunDir(t)
-	s := withImages(t, dir, captureSession())
-	t0 := time.Unix(1764806400, 0).UTC()
-	s.Start, s.End = t0.Add(-time.Second), t0.Add(32*time.Second)
-	for _, at := range []runjson.CfgReadAt{"start", "end"} {
-		s.Setup.CfgReads = append(s.Setup.CfgReads, runjson.CfgRead{At: at, Group: "core", Name: "use_dns_failover", Value: "0"},
-			runjson.CfgRead{At: at, Group: "tm", Name: "cancel_b_method", Value: "1"})
-	}
-	rt := &containers.Runtime{Name: "podman", Cmd: func(context.Context, ...string) ([]byte, []byte, error) { return []byte("5.4.2\n"), nil, nil }}
-	in := EvidenceInput{Dir: dir, CaseID: "M01", Topology: topology.G0a(), Call: m01, Session: s, Runtime: rt}
+	in := smokeInput(t)
+	dir, s := in.Dir, in.Session
 	if edit != nil {
 		edit(dir, &in)
 	}
@@ -65,6 +57,44 @@ func smokeRunIn(t *testing.T, edit func(dir string, in *EvidenceInput)) (runjson
 	}
 	r.Smoke = SmokeChecks(append([]Check{RunCheck(nil, s)}, Analyze(dir, topology.G0a(), m01)...))
 	return r, dir
+}
+
+// smokeInput is the evidence input of an M01 run in a new run directory.
+func smokeInput(t *testing.T) EvidenceInput {
+	t.Helper()
+	dir := evidenceRunDir(t)
+	s := withImages(t, dir, captureSession())
+	t0 := time.Unix(1764806400, 0).UTC()
+	s.Start, s.End = t0.Add(-time.Second), t0.Add(32*time.Second)
+	for _, at := range []runjson.CfgReadAt{"start", "end"} {
+		s.Setup.CfgReads = append(s.Setup.CfgReads, runjson.CfgRead{At: at, Group: "core", Name: "use_dns_failover", Value: "0"},
+			runjson.CfgRead{At: at, Group: "tm", Name: "cancel_b_method", Value: "1"})
+	}
+	rt := &containers.Runtime{Name: "podman", Cmd: func(context.Context, ...string) ([]byte, []byte, error) { return []byte("5.4.2\n"), nil, nil }}
+	return EvidenceInput{Dir: dir, CaseID: "M01", Topology: topology.G0a(), Call: m01, Session: s, Runtime: rt}
+}
+
+// TestEvidenceUnreadableCapture fails the evidence step on a capture file
+// that exists but cannot be read, and records no capture without it.
+func TestEvidenceUnreadableCapture(t *testing.T) {
+	for _, f := range []string{"capture/bridge.pcap", "capture/tcpdump.stderr", promiscFile} {
+		t.Run(f, func(t *testing.T) {
+			in := smokeInput(t)
+			p := filepath.Join(in.Dir, f)
+			if err := errors.Join(os.Remove(p), os.Mkdir(p, 0o755)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Evidence(in); err == nil || !strings.Contains(err.Error(), "is a directory") {
+				t.Errorf("Evidence = %v; want the read error of %s", err, f)
+			}
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+			if r, err := Evidence(in); err != nil || len(r.Captures) != 0 {
+				t.Errorf("Evidence without %s: %d captures, %v; want none", f, len(r.Captures), err)
+			}
+		})
+	}
 }
 
 func TestRunJSONSmoke(t *testing.T) {
