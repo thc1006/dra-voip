@@ -19,10 +19,8 @@ limitations under the License.
 package node
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"os"
 	"os/exec"
 	"reflect"
@@ -256,10 +254,7 @@ func TestBlockQuarantineOldEvent(t *testing.T) {
 // a retired block's is not created again.
 func TestBlockQuarantineLost(t *testing.T) {
 	const other = "0123456789abcdef0123456789abcdef"
-	var logged bytes.Buffer
-	def := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
-	t.Cleanup(func() { slog.SetDefault(def) })
+	logged := captureLog(t)
 	for _, c := range []struct {
 		name    string
 		long    bool   // the short name is another event's
