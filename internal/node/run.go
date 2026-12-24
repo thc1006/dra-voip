@@ -231,6 +231,11 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 			return fmt.Errorf("%w: list records: %w", reconcile.ErrRetry, err)
 		}
 		eo, err := owned(all, n.NodeName)
+		if err == nil && eo == nil {
+			// A record acked here whose last owner is another machine on
+			// another node is refused too, as row 3.
+			eo, err = ownedElsewhere(db, all, cfg.MachineUUID)
+		}
 		if err == nil && !reported {
 			err = n.reportArchive(ctx, db, eo)
 			reported = err == nil
@@ -591,6 +596,28 @@ func owned(all []v1alpha1.EndpointOwnership, node string) (*v1alpha1.EndpointOwn
 func ownedBy(eo *v1alpha1.EndpointOwnership, node string) bool {
 	o := eo.Spec.Owners
 	return len(o) > 0 && o[len(o)-1].NodeName == node
+}
+
+// ownedElsewhere returns the first record, by name, that db holds with an
+// acked generation and whose last owner in all is another machine (row 3,
+// design L418), or nil without one. A record whose gen does not read is
+// left out.
+func ownedElsewhere(db *bolt.DB, all []v1alpha1.EndpointOwnership, machineUUID string) (eo *v1alpha1.EndpointOwnership, err error) {
+	err = state.View(db, func(tx *state.LocalTx) error {
+		for _, r := range tx.Records() {
+			i := slices.IndexFunc(all, func(x v1alpha1.EndpointOwnership) bool { return x.Name == r })
+			if i < 0 {
+				continue
+			}
+			o := all[i].Spec.Owners
+			if g, err := tx.Gen(r); err == nil && g.AckedGen > 0 && len(o) > 0 && o[len(o)-1].MachineUUID != machineUUID {
+				eo = &all[i]
+				return nil
+			}
+		}
+		return nil
+	})
+	return eo, err
 }
 
 // watchOwned signals wake each time a record of node is made or changes,

@@ -565,6 +565,150 @@ func TestRunRefusesRow(t *testing.T) {
 	}
 }
 
+// A record this machine served and that another machine's node owns after
+// a restart is refused as row 3, with its block Quarantined and its relay
+// killed: at the start, or at a later round once the record is back, also
+// when that machine enrolled it again with a lower incarnation. A note of
+// a lost commit is kept for the node's own record.
+func TestRunIsolatesRecordOfAnotherNode(t *testing.T) {
+	defer func(f func(int) ([]string, error)) { podUIDs = f }(podUIDs)
+	podUIDs = func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil }
+	other := v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2}
+	for _, tc := range []struct {
+		name     string
+		start    bool // the record is there at the restart
+		enrolled bool // enrolled again with incarnation 1, not transferred
+		lost     bool // state.db may have lost its last commit
+	}{
+		{"transferred, at the start", true, false, false},
+		{"transferred, at a round", false, false, false},
+		{"enrolled again, at the start", true, true, false},
+		{"transferred, a commit lost", true, false, true},
+	} {
+		tn := newTestNode(t)
+		tn.api.eo = testEO()
+		if tc.enrolled {
+			tn.api.eo.Spec.Owners[0].Incarnation = 3
+		}
+		tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+		dir := t.TempDir()
+		r := startRunIn(t, tn, dir)
+		r.devices(t, 1)
+		if err := r.stop(); err != nil {
+			t.Fatal(err)
+		}
+		relay, a := heldSocket(t)
+		tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true, Sockets: []sockdiag.Socket{
+			{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:25001"), Inode: a}}}})
+		tn.api.mu.Lock()
+		eo := tn.api.eo.DeepCopy()
+		eo.Spec.Owners = append(eo.Spec.Owners, other)
+		if tc.enrolled {
+			fresh := testEO()
+			eo = &fresh
+			eo.Spec.Owners[0] = v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 1}
+		}
+		tn.api.eo = *eo
+		tn.api.put(eo.Status)
+		if !tc.start {
+			tn.api.eo = v1alpha1.EndpointOwnership{}
+		}
+		tn.api.mu.Unlock()
+		if tc.lost {
+			if err := os.RemoveAll(filepath.Join(dir, "run")); err != nil {
+				t.Fatal(err)
+			}
+			loseLastCommit(t, dir)
+		}
+		r = startRunIn(t, tn, dir)
+		if !tc.start {
+			r.devices(t, 0)
+			tn.api.mu.Lock()
+			tn.api.eo = *eo
+			tn.api.put(eo.Status)
+			tn.api.mu.Unlock()
+		}
+		select {
+		case err := <-r.done:
+			r.done <- nil
+			if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 3 {
+				t.Errorf("%s: Run = %v, want row 3", tc.name, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s: Run did not end", tc.name)
+			_ = r.stop()
+		}
+		err := relay.Wait()
+		if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
+			t.Errorf("%s: relay ended with %v, want SIGKILL", tc.name, err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "run", filepath.Base(state.LostCommitPath))); tc.lost && err != nil {
+			t.Errorf("%s: the note of a lost commit: %v, want it kept", tc.name, err)
+		}
+		db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b state.BlockRecord
+		err = errors.Join(state.View(db, func(tx *state.LocalTx) (err error) { b, _, err = tx.Block(testRecord, testBlock); return err }), db.Close())
+		if err != nil || b.State != "Quarantined" {
+			t.Errorf("%s: block %s is %q, %v; want Quarantined", tc.name, testBlock, b.State, err)
+		}
+		tn.api.mu.Lock()
+		if c := tn.api.eo.Status.Conflicts; len(c) != 1 || c[0].Reason != "ForeignMachine" {
+			t.Errorf("%s: conflicts %+v, want one ForeignMachine", tc.name, c)
+		}
+		tn.api.mu.Unlock()
+	}
+}
+
+// A record that another machine enrolled again on this node, with a lower
+// incarnation, is row 2: the start stops, the block stays Available and no
+// conflict is added.
+func TestRunRecordEnrolledAgainOnThisNode(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.eo.Spec.Owners[0].Incarnation = 3
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	eo := testEO()
+	eo.Spec.Owners[0] = v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-a", Incarnation: 1}
+	tn.api.mu.Lock()
+	tn.api.eo = eo
+	tn.api.put(eo.Status)
+	tn.api.mu.Unlock()
+	r = startRunIn(t, tn, dir)
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 2 {
+			t.Errorf("Run = %v, want row 2", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("Run did not end")
+		_ = r.stop()
+	}
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b state.BlockRecord
+	err = errors.Join(state.View(db, func(tx *state.LocalTx) (err error) { b, _, err = tx.Block(testRecord, testBlock); return err }), db.Close())
+	if err != nil || b.State != "Available" {
+		t.Errorf("block %s is %q, %v; want Available", testBlock, b.State, err)
+	}
+	tn.api.mu.Lock()
+	defer tn.api.mu.Unlock()
+	if c := tn.api.eo.Status.Conflicts; len(c) != 0 {
+		t.Errorf("conflicts %+v, want none", c)
+	}
+}
+
 // tainted waits until the node publishes its one device with a taint.
 func (r *testRun) tainted(t *testing.T) {
 	t.Helper()
@@ -612,6 +756,37 @@ func TestOwnedLastOwner(t *testing.T) {
 		}
 		if name != c.want {
 			t.Errorf("%s: owned = %v, %v; want %q", c.name, got, err, c.want)
+		}
+	}
+}
+
+// ownedElsewhere takes a record that state.db has acked and whose last
+// owner is another machine, on any node.
+func TestOwnedElsewhere(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		acked bool
+		owner v1alpha1.Owner // the last
+		want  bool
+	}{
+		{"another machine", true, v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2}, true},
+		{"not acked", false, v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2}, false},
+		{"this machine", true, v1alpha1.Owner{MachineUUID: testMachine, NodeName: "worker-b", Incarnation: 2}, false},
+	} {
+		tn := newTestNode(t)
+		if tc.acked {
+			err := state.Update(tn.Ledger.DB, func(l *state.LocalTx) error {
+				return l.ChangeGen(testRecord, func(g *state.Gen) error { g.LocalGen, g.AckedGen = 1, 1; return nil })
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		eo := testEO()
+		eo.Spec.Owners = append(eo.Spec.Owners, tc.owner)
+		got, err := ownedElsewhere(tn.Ledger.DB, []v1alpha1.EndpointOwnership{eo}, testMachine)
+		if err != nil || (got != nil) != tc.want {
+			t.Errorf("%s: ownedElsewhere found %t, %v; want %t", tc.name, got != nil, err, tc.want)
 		}
 	}
 }

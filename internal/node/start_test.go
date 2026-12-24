@@ -287,32 +287,7 @@ func TestRunLostCommitIsRow13(t *testing.T) {
 		if err := os.RemoveAll(run); err != nil {
 			t.Fatal(err)
 		}
-		// A last commit the record does not show, so that the reconcile
-		// table cannot see it lost.
-		path := filepath.Join(dir, state.DBName)
-		db, err := state.OpenDB(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = state.Update(db, func(tx *state.LocalTx) error {
-			return tx.AddBoot("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", state.Boot{Nonce: ids.Nonce{7}})
-		})
-		if err = errors.Join(err, db.Close()); err != nil {
-			t.Fatal(err)
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The checksum of the meta page with the larger txid.
-		newest := 0
-		if binary.LittleEndian.Uint64(b[4096+64:]) > binary.LittleEndian.Uint64(b[64:]) {
-			newest = 4096
-		}
-		b[newest+72] ^= 1
-		if err := os.WriteFile(path, b, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		txid := loseLastCommit(t, dir)
 		switch tc {
 		case "restarted before row 13":
 			// After a reboot, with the API not back yet, the start
@@ -335,7 +310,7 @@ func TestRunLostCommitIsRow13(t *testing.T) {
 			tn.api.listErrs = 0
 			tn.api.mu.Unlock()
 		case "marked":
-			ce := &state.CommitError{TxID: binary.LittleEndian.Uint64(b[newest+64:]), Unknown: true}
+			ce := &state.CommitError{TxID: txid, Unknown: true}
 			err := errors.Join(os.Mkdir(run, 0o700), state.NoteCommitError(filepath.Join(run, filepath.Base(state.CommitErrorPath)), testUID, ce, time.Now()))
 			if err != nil {
 				t.Fatal(err)
@@ -359,6 +334,38 @@ func TestRunLostCommitIsRow13(t *testing.T) {
 			t.Errorf("%s: the note of a lost commit after row 13: %v, want it removed", tc, err)
 		}
 	}
+}
+
+// loseLastCommit commits to the state.db in dir a boot that no record
+// shows, so that the reconcile table cannot see it lost, then breaks the
+// checksum of the meta page it wrote. It returns that commit's txid.
+func loseLastCommit(t *testing.T, dir string) uint64 {
+	t.Helper()
+	path := filepath.Join(dir, state.DBName)
+	db, err := state.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = state.Update(db, func(tx *state.LocalTx) error {
+		return tx.AddBoot("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", state.Boot{Nonce: ids.Nonce{7}})
+	})
+	if err = errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The checksum of the meta page with the larger txid.
+	newest := 0
+	if binary.LittleEndian.Uint64(b[4096+64:]) > binary.LittleEndian.Uint64(b[64:]) {
+		newest = 4096
+	}
+	b[newest+72] ^= 1
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return binary.LittleEndian.Uint64(b[newest+64:])
 }
 
 // A commit-error marker names a transaction of the file the corruption
