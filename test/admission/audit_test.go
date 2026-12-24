@@ -136,6 +136,7 @@ func TestReadAudit(t *testing.T) {
 		{"whole lines", pods + end, []request{{"core/pods list", 200}}, true, nil},
 		{"last line half written", pods + end[:20], []request{{"core/pods list", 200}}, false, nil},
 		{"line too long", pods + strings.Repeat(" ", bufio.MaxScanTokenSize) + "\n", nil, false, bufio.ErrTooLong},
+		{"lines after the end", end + pods, []request{{"core/pods list", 200}}, true, nil},
 	} {
 		path := filepath.Join(t.TempDir(), "audit.log")
 		if err := os.WriteFile(path, []byte(c.log), 0o600); err != nil {
