@@ -892,7 +892,8 @@ func TestG2DeletesReclaimed(t *testing.T) {
 }
 
 // The keys, call hash entries, transactions and dialogs of 1,000 answered
-// calls go once delmax, here 2 s, has passed, with no table's expiry
+// calls, every tenth with a re-INVITE the callee rejects, go once delmax,
+// here 2 s, and rst's expiry have passed, with no table's expiry
 // shortened, and shared memory comes back within 1 MiB of where it was.
 func TestG2CallStateReleased(t *testing.T) {
 	m := newNGModel(t)
@@ -958,12 +959,19 @@ func TestG2CallStateReleased(t *testing.T) {
 	}
 	used0 := used()
 	u := newUA(t, "callee", answerSDP)
+	u.re.Store(486)
 	for i := range 1000 {
 		c := k.dial(fmt.Sprintf("released-%d", i), offer, u)
 		u.next(t, "ACK")
+		if i%10 == 0 {
+			if _, m := c.send("INVITE", hold); m.Status != 486 {
+				t.Fatalf("re-INVITE of call %d: final response %d, want the callee's 486", i, m.Status)
+			}
+		}
 		c.send("BYE", "")
 	}
-	// tm keeps a transaction wt_timer, 32 s, after its final reply.
+	// tm keeps a transaction wt_timer, 32 s, after its final reply, and rst
+	// a restore's mark 64 s.
 	for deadline := time.Now().Add(120 * time.Second); ; time.Sleep(time.Second) { //nolint:forbidigo // poll interval
 		now, err := left()
 		if maps.Equal(now, left0) {
