@@ -30,8 +30,8 @@ import (
 
 const rdResource = "relaydrains"
 
-// RelayDrains has the verbs voip-controller is granted on RelayDrain: it
-// reads the requests and writes their status.
+// RelayDrains reads and writes RelayDrain objects: voip-controller reads
+// the requests and writes their status, and dra-voip-plan writes them.
 type RelayDrains struct {
 	c  rest.Interface
 	pc runtime.ParameterCodec
@@ -44,6 +44,21 @@ func NewRelayDrains(cfg *rest.Config) (*RelayDrains, error) {
 		return nil, err
 	}
 	return &RelayDrains{c, pc}, nil
+}
+
+// Create creates rd.
+func (d *RelayDrains) Create(ctx context.Context, rd *v1alpha1.RelayDrain) (*v1alpha1.RelayDrain, error) {
+	return do(ctx, d.c.Post().Resource(rdResource).Body(rd), &v1alpha1.RelayDrain{})
+}
+
+// Get reads the RelayDrain name.
+func (d *RelayDrains) Get(ctx context.Context, name string) (*v1alpha1.RelayDrain, error) {
+	return do(ctx, d.c.Get().Resource(rdResource).Name(name), &v1alpha1.RelayDrain{})
+}
+
+// Update puts rd, conditional on its resourceVersion.
+func (d *RelayDrains) Update(ctx context.Context, rd *v1alpha1.RelayDrain) (*v1alpha1.RelayDrain, error) {
+	return do(ctx, d.c.Put().Resource(rdResource).Name(rd.Name).Body(rd), &v1alpha1.RelayDrain{})
 }
 
 // List lists RelayDrain objects.

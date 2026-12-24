@@ -42,6 +42,21 @@ func TestDrainPaths(t *testing.T) {
 			_, err := c.List(t.Context(), metav1.ListOptions{})
 			return err
 		}, nil},
+		{"create", "POST", base + "relaydrains", "RelayDrain", func(cfg *rest.Config) error {
+			c, _ := NewRelayDrains(cfg)
+			_, err := c.Create(t.Context(), rd)
+			return err
+		}, nil},
+		{"get", "GET", base + "relaydrains/rd-1", "RelayDrain", func(cfg *rest.Config) error {
+			c, _ := NewRelayDrains(cfg)
+			_, err := c.Get(t.Context(), "rd-1")
+			return err
+		}, nil},
+		{"update", "PUT", base + "relaydrains/rd-1", "RelayDrain", func(cfg *rest.Config) error {
+			c, _ := NewRelayDrains(cfg)
+			_, err := c.Update(t.Context(), rd)
+			return err
+		}, nil},
 		{"status", "PUT", base + "relaydrains/rd-1/status", "RelayDrain", func(cfg *rest.Config) error {
 			c, _ := NewRelayDrains(cfg)
 			_, err := c.UpdateStatus(t.Context(), rd)
@@ -63,8 +78,8 @@ func TestDrainPaths(t *testing.T) {
 		if c.body != nil && !reflect.DeepEqual(got.body, c.body) {
 			t.Errorf("%s: body %v, want %v", c.name, got.body, c.body)
 		}
-		if meta, _ := got.body["metadata"].(map[string]any); c.name == "status" && meta["resourceVersion"] != "42" {
-			t.Errorf("status: body %v, want resourceVersion 42", got.body)
+		if meta, _ := got.body["metadata"].(map[string]any); (c.name == "status" || c.name == "update") && meta["resourceVersion"] != "42" {
+			t.Errorf("%s: body %v, want resourceVersion 42", c.name, got.body)
 		}
 	}
 	// A merge patch leaves the rest of the spec as it is.
@@ -79,9 +94,9 @@ func TestDrainPaths(t *testing.T) {
 	if _, err := c.Patch(t.Context(), "re-1", drain); err != nil || ctype != "application/merge-patch+json" {
 		t.Errorf("drain: %v, Content-Type %q; want a merge patch", err, ctype)
 	}
-	// voip-controller reads RelayDrains, writes their status and of a
+	// Neither user deletes a RelayDrain, and voip-controller writes of a
 	// RelayEpoch only spec.drain.
-	if got, want := methods[*RelayDrains](), []string{"List", "UpdateStatus"}; !slices.Equal(got, want) {
+	if got, want := methods[*RelayDrains](), []string{"Create", "Get", "List", "Update", "UpdateStatus"}; !slices.Equal(got, want) {
 		t.Errorf("RelayDrains methods %v, want %v", got, want)
 	}
 	if got, want := methods[*EpochDrains](), []string{"Patch"}; !slices.Equal(got, want) {
