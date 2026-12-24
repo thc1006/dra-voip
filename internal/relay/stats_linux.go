@@ -20,10 +20,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 )
+
+// statsEvery is how often a Serving relay reports (other values in tests).
+var statsEvery = 5 * time.Second
 
 // statsTimeout bounds a report's wait for the node (shorter in some tests).
 var statsTimeout = 2 * time.Second
@@ -36,6 +40,34 @@ type statsReporter struct {
 	epoch   string
 	log     *slog.Logger
 	refused bool
+	cancel  context.CancelFunc // of start's reports
+	loop    sync.WaitGroup
+}
+
+// start reports every statsEvery until stop or the end of ctx, apart from
+// Serve, which must close admission whatever the node does.
+func (s *statsReporter) start(ctx context.Context) {
+	ctx, s.cancel = context.WithCancel(ctx)
+	s.loop.Go(func() {
+		tick := time.NewTicker(statsEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				s.report(ctx)
+			}
+		}
+	})
+}
+
+// stop ends start's reports, if any, and waits for the one under way.
+func (s *statsReporter) stop() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.loop.Wait()
 }
 
 // report sends the gate's totals, unless the node refused them before.

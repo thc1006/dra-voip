@@ -17,12 +17,14 @@ limitations under the License.
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,6 +34,9 @@ import (
 )
 
 var discard = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+// statsLine is the ReportStats of epoch with no journal record yet.
+const statsLine = `{"v":2,"op":"ReportStats","epoch":"` + epoch + `"}` + "\n"
 
 // A request that RTPengine never answers reaches the node as one unknown
 // outcome in the gate's totals.
@@ -59,7 +64,7 @@ func TestReportStatsUnknown(t *testing.T) {
 	st := &statsReporter{c: c, g: eg, epoch: testEpoch, log: discard}
 	reported := make(chan struct{})
 	go func() { st.report(t.Context()); close(reported) }()
-	conn, r := accept(t, l)
+	conn, r := acceptRaw(t, l)
 	var req authority.Request
 	if err := json.Unmarshal([]byte(answer(t, conn, r, authority.OK)), &req); err != nil {
 		t.Fatal(err)
@@ -110,7 +115,7 @@ func TestReportStatsBusyGate(t *testing.T) {
 	eg := testEpochGate(t, gateSide)
 	c, l := rawNode(t, 2)
 	first := call(c, authority.Request{Op: authority.OpReportStats, Epoch: testEpoch})
-	conn, r := accept(t, l)
+	conn, r := acceptRaw(t, l)
 	answer(t, conn, r, authority.OK)
 	if err := <-first; err != nil {
 		t.Fatal(err)
@@ -150,7 +155,7 @@ func TestReportStatsRefused(t *testing.T) {
 			st := &statsReporter{c: c, g: testEpochGate(t, gateSide), epoch: testEpoch, log: discard}
 			reported := make(chan struct{})
 			go func() { st.report(t.Context()); close(reported) }()
-			conn, r := accept(t, l)
+			conn, r := acceptRaw(t, l)
 			if _, err := r.ReadString('\n'); err != nil {
 				t.Fatal(err)
 			}
@@ -166,7 +171,7 @@ func TestReportStatsRefused(t *testing.T) {
 				if err := l.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 					t.Fatal(err)
 				}
-				conn, r = accept(t, l)
+				conn, r = acceptRaw(t, l)
 			}
 			if tc.again {
 				if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -192,5 +197,249 @@ func TestReportStatsRefused(t *testing.T) {
 				t.Error("a connection after the refusal")
 			}
 		})
+	}
+}
+
+// Serve reports the gate's totals before ReportDraining. A node without
+// the op refuses it with no op, and one that never answers lets it time
+// out; the relay then drains over a new connection and reports no more.
+func TestServeReportsStats(t *testing.T) {
+	old := statsTimeout
+	t.Cleanup(func() { statsTimeout = old })
+	for _, node := range []string{"new", "old", "silent"} {
+		if node == "silent" {
+			statsTimeout = 200 * time.Millisecond
+		}
+		c, l := rawNode(t, 2)
+		authorized := call(c, authority.Request{Op: authority.OpAuthorizeStart})
+		conn, r := acceptRaw(t, l)
+		answer(t, conn, r, authority.OK)
+		if err := <-authorized; err != nil {
+			t.Fatal(err)
+		}
+		_, done := serveGate(t, t.Context(), c, demoEndpoint(t), udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), io.Discard)
+		if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		answer(t, conn, r, authority.OK)
+		answer(t, conn, r, authority.OK, drainRequest(30000))
+		if line, err := r.ReadString('\n'); line != statsLine {
+			t.Fatalf("%s node: request %q, %v; want ReportStats", node, line, err)
+		}
+		switch node {
+		case "new":
+			_, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReportStats, Result: authority.OK}))
+			if err != nil {
+				t.Fatal(err)
+			}
+		case "old":
+			_, err := conn.Write(authority.EncodeReply(authority.Reply{V: 1, Result: authority.BadRequest, Detail: `unknown op "ReportStats"`}))
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if node != "new" {
+			// Well within RequestTimeout, which bounds a request without statsTimeout.
+			if err := l.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			conn, r = acceptRaw(t, l)
+			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, want := range []string{drainingLine, drainedLine} {
+			if line := answer(t, conn, r, authority.OK); line != want {
+				t.Fatalf("%s node: request %q, want %q", node, line, want)
+			}
+		}
+		if err := receive(t, done); err != nil {
+			t.Errorf("%s node: Serve: %v", node, err)
+		}
+	}
+}
+
+// A Serving relay reports its gate's totals every statsEvery.
+func TestServeReportsStatsWhileServing(t *testing.T) {
+	old := statsEvery
+	t.Cleanup(func() { statsEvery = old })
+	statsEvery = 10 * time.Millisecond
+	c, l := rawNode(t, 2)
+	authorized := call(c, authority.Request{Op: authority.OpAuthorizeStart})
+	conn, r := acceptRaw(t, l)
+	answer(t, conn, r, authority.OK)
+	if err := <-authorized; err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, done := serveGate(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{confirmLine, readyLine, statsLine, statsLine} {
+		if line := answer(t, conn, r, authority.OK); line != want {
+			t.Fatalf("request %q, want %q", line, want)
+		}
+	}
+	cancel()
+	if err := receive(t, done); err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+}
+
+// A drain request and SIGTERM close admission while the node leaves a
+// report unanswered, and the drain then goes on over a new connection.
+func TestReportDoesNotDelayClose(t *testing.T) {
+	oldEvery, oldTimeout := statsEvery, statsTimeout
+	t.Cleanup(func() { statsEvery, statsTimeout = oldEvery, oldTimeout })
+	statsEvery, statsTimeout = 10*time.Millisecond, time.Minute
+	for _, cause := range []string{"drain request", "SIGTERM"} {
+		t.Run(cause, func(t *testing.T) {
+			c, l := rawNode(t, 2)
+			authorized := call(c, authority.Request{Op: authority.OpAuthorizeStart})
+			conn, r := acceptRaw(t, l)
+			answer(t, conn, r, authority.OK)
+			if err := <-authorized; err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var log syncBuffer
+			_, done := serveGrace(t, ctx, c, demoEndpoint(t), udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), rStop+time.Minute, &log)
+			if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			answer(t, conn, r, authority.OK)
+			answer(t, conn, r, authority.OK)
+			if line, err := r.ReadString('\n'); line != statsLine {
+				t.Fatalf("request %q, %v; want ReportStats", line, err)
+			}
+			if cause == "SIGTERM" {
+				cancel()
+			} else if _, err := conn.Write(authority.EncodePush(drainRequest(30000))); err != nil {
+				t.Fatal(err)
+			}
+			for end := time.Now().Add(5 * time.Second); !strings.Contains(log.String(), "admission closed"); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("admission still open 5 s later")
+				}
+			}
+			if err := l.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			conn, r = acceptRaw(t, l)
+			for _, want := range []string{statsLine, drainingLine, drainedLine} {
+				if line := answer(t, conn, r, authority.OK); line != want {
+					t.Fatalf("request %q, want %q", line, want)
+				}
+			}
+			if err := receive(t, done); err != nil {
+				t.Errorf("Serve: %v", err)
+			}
+		})
+	}
+}
+
+// stop returns once the report under way has ended: Call has then dropped
+// the connection of a report without a reply.
+func TestStatsStopWaits(t *testing.T) {
+	old := statsEvery
+	t.Cleanup(func() { statsEvery = old })
+	statsEvery = 10 * time.Millisecond
+	gateSide, _ := net.Pipe()
+	c, l := rawNode(t, 2)
+	st := &statsReporter{c: c, g: testEpochGate(t, gateSide), epoch: testEpoch, log: discard}
+	st.start(t.Context())
+	_, r := acceptRaw(t, l)
+	if _, err := r.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	st.stop()
+	if !c.mu.TryLock() {
+		t.Fatal("a report still runs after stop")
+	}
+	defer c.mu.Unlock()
+	if c.conn != nil {
+		t.Error("the connection of the canceled report is still in use")
+	}
+}
+
+// A request whose outcome is unknown because RTPengine failed ends the
+// relay; the node still gets it, in a report before Serve returns. The
+// gate's socket is closed by then.
+func TestServeReportsStatsAtEnd(t *testing.T) {
+	old := statsEvery
+	t.Cleanup(func() { statsEvery = old })
+	statsEvery = time.Hour
+	t.Setenv("RELAY_FAKE_HANGUP", "1")
+	c, l := rawNode(t, 2)
+	authorized := call(c, authority.Request{Op: authority.OpAuthorizeStart})
+	conn, r := acceptRaw(t, l)
+	answer(t, conn, r, authority.OK)
+	if err := <-authorized; err != nil {
+		t.Fatal(err)
+	}
+	g := udp(t)
+	_, done := serveGate(t, t.Context(), c, demoEndpoint(t), g, newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK)
+	send(t, g, withKey(testOffer, "dra-relay-epoch", epoch))
+	line, err := r.ReadString('\n')
+	if !strings.Contains(line, `"op":"ReportStats"`) || !strings.Contains(line, `"unknown":1`) {
+		t.Errorf("request %q, %v; want ReportStats with 1 unknown outcome", line, err)
+	}
+	if err := g.SetDeadline(time.Time{}); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("the gate's socket during the last report: %v, want %v", err, net.ErrClosed)
+	}
+	if _, err := conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReportStats, Result: authority.OK})); err != nil {
+		t.Fatal(err)
+	}
+	if err := receive(t, done); err == nil {
+		t.Error("Serve: no error after RTPengine hung up")
+	}
+}
+
+// A drain that the reserve point cuts short ends without a report: the
+// time left is for the relay's stop.
+func TestReservePointReportsNoStats(t *testing.T) {
+	old := statsEvery
+	t.Cleanup(func() { statsEvery = old })
+	statsEvery = time.Hour
+	c, l := rawNode(t, 2)
+	authorized := call(c, authority.Request{Op: authority.OpAuthorizeStart})
+	conn, r := acceptRaw(t, l)
+	answer(t, conn, r, authority.OK)
+	if err := <-authorized; err != nil {
+		t.Fatal(err)
+	}
+	g := udp(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, done := serveGrace(t, ctx, c, demoEndpoint(t), g, newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), rStop+time.Second, io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answer(t, conn, r, authority.OK)
+	answer(t, conn, r, authority.OK)
+	// The call stays open, so the drain cannot end.
+	ask(t, udp(t), g, string(encodeNG("k1", withKey(testOffer, "dra-relay-epoch", epoch))))
+	cancel()
+	for _, op := range []string{authority.OpReportStats, authority.OpReportDraining} {
+		if line := answer(t, conn, r, authority.OK); !strings.Contains(line, `"op":"`+op+`"`) {
+			t.Fatalf("request %q, want %s", line, op)
+		}
+	}
+	if err := receive(t, done); !errors.Is(err, errDrainIncomplete) {
+		t.Errorf("Serve: %v, want drain incomplete", err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := r.ReadString('\n'); err == nil {
+		t.Errorf("request %q past the reserve point, want none", line)
 	}
 }
