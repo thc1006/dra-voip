@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -60,7 +61,8 @@ func TestRelayPod(t *testing.T) {
 		}
 		relay, install := s.Containers[0], s.InitContainers[0]
 		switch {
-		case pod.Name != "relay-1" || pod.Namespace != "voip-ns1" || pod.Annotations[admittedByAnnotation] != "u1/7":
+		case pod.Name != "relay-1" || pod.Namespace != "voip-ns1" || !maps.Equal(pod.Annotations, map[string]string{admittedByAnnotation: "u1/7",
+			"cluster-autoscaler.kubernetes.io/safe-to-evict": "false", "karpenter.sh/do-not-disrupt": "true"}):
 			t.Errorf("%v: metadata %+v", tc.run, pod.ObjectMeta)
 		// The scheduler allocates the claim, so neither nodeName nor a
 		// schedulerName of its own.

@@ -89,7 +89,9 @@ func (p RelayPod) pod(ns, name string, nodes []string, admittedBy string) *corev
 	bin := corev1.VolumeMount{Name: "voip-relay", MountPath: path.Dir(relayBin)}
 	sc := &corev1.SecurityContext{AllowPrivilegeEscalation: new(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Annotations: map[string]string{admittedByAnnotation: admittedBy}},
+		// Cluster autoscalers do not evict a relay Pod to scale a node down.
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Annotations: map[string]string{admittedByAnnotation: admittedBy,
+			"cluster-autoscaler.kubernetes.io/safe-to-evict": "false", "karpenter.sh/do-not-disrupt": "true"}},
 		Spec: corev1.PodSpec{
 			HostNetwork: true, RestartPolicy: corev1.RestartPolicyNever,
 			SecurityContext: &corev1.PodSecurityContext{RunAsUser: &uid, RunAsGroup: &uid, RunAsNonRoot: new(true),
