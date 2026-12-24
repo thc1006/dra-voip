@@ -63,6 +63,61 @@ func TestJournal(t *testing.T) {
 	}
 }
 
+// Stats count the Unknown records and the writes and syncs that succeeded.
+func TestStats(t *testing.T) {
+	j, err := Create(filepath.Join(t.TempDir(), "j"), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	if err := j.Reserve(53); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []Kind{Request, Unknown, Reply} {
+		if err := j.Append(Record{Kind: k, ID: "r1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := j.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	s := j.Stats()
+	if s.Unknown != 1 || s.Writes != 3 || s.Syncs != 1 || s.WriteTime <= 0 || s.SyncTime <= 0 {
+		t.Errorf("Stats() = %+v, want 1 Unknown, 3 writes, 1 sync, both times above 0", s)
+	}
+	// The times add up: with 50 more of each, the last alone is not above
+	// all the ones before.
+	for range 50 {
+		last := j.Stats()
+		if err := errors.Join(j.Append(Record{Kind: NotSent, ID: "r1"}), j.Sync()); err != nil {
+			t.Fatal(err)
+		}
+		if s := j.Stats(); s.WriteTime <= last.WriteTime || s.SyncTime <= last.SyncTime {
+			t.Fatalf("Stats() = %+v after %+v, want both times higher", s, last)
+		}
+	}
+}
+
+// A write or sync that fails counts as none and takes no time.
+func TestStatsFailed(t *testing.T) {
+	for name, do := range map[string]func(*Journal) error{
+		"write": func(j *Journal) error { return j.Append(Record{Kind: Unknown, ID: "r1"}) },
+		"sync":  (*Journal).Sync,
+	} {
+		j, err := Create(filepath.Join(t.TempDir(), "j"), 4096)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.Reserve(1); err != nil {
+			t.Fatal(err)
+		}
+		_ = j.f.Close()
+		if err := do(j); err == nil || j.Stats() != (Stats{}) {
+			t.Errorf("failed %s: %v, Stats() = %+v; want an error and none", name, err, j.Stats())
+		}
+	}
+}
+
 // Calls reserve room for their records, but never the room kept for the
 // epoch's termination and seal records.
 func TestJournalReservations(t *testing.T) {

@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"slices"
 	"syscall"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/fault"
 )
@@ -66,7 +67,19 @@ type Journal struct {
 	sealed     bool
 	terminated bool
 	err        error
+	stats      Stats
 }
+
+// Stats are a journal's totals: the Unknown records it wrote, and the
+// writes and syncs that succeeded, with the time they took.
+type Stats struct {
+	Unknown             uint64
+	Writes, Syncs       uint64
+	WriteTime, SyncTime time.Duration
+}
+
+// Stats returns the journal's totals so far.
+func (j *Journal) Stats() Stats { return j.stats }
 
 // Create makes the journal at path, size bytes allocated on disk, and syncs
 // it and its directory. It refuses a path that exists.
@@ -181,8 +194,14 @@ func (j *Journal) write(r Record) (Record, error) {
 	if err := fault.Point(fault.JournalWrite); err != nil {
 		return r, j.fail(err)
 	}
+	start := time.Now()
 	if _, err := j.f.WriteAt(b, j.end); err != nil {
 		return r, j.fail(err)
+	}
+	j.stats.Writes++
+	j.stats.WriteTime += time.Since(start)
+	if r.Kind == Unknown {
+		j.stats.Unknown++
 	}
 	j.sum.Write(b)
 	j.seq, j.end = r.Seq, j.end+int64(len(b))
@@ -197,9 +216,12 @@ func (j *Journal) Sync() error {
 	if err := fault.Point(fault.JournalSync); err != nil {
 		return j.fail(err)
 	}
+	start := time.Now()
 	if err := syncData(j.f); err != nil {
 		return j.fail(err)
 	}
+	j.stats.Syncs++
+	j.stats.SyncTime += time.Since(start)
 	return nil
 }
 
