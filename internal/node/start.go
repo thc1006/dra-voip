@@ -296,6 +296,13 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 			return err
 		}
 		d = reconcile.Evaluate(l, e)
+		if o := eo.Spec.Owners[len(eo.Spec.Owners)-1]; o.NodeName != n.NodeName && o.MachineUUID != l.MachineUUID {
+			// The last owner is another machine on another node, whatever
+			// the incarnations. Row 3 isolates too, and leaves the note of
+			// a lost commit to the node's own record.
+			d = reconcile.Decision{Row: 3}
+			return nil
+		}
 		// state.db went back within this boot, or may have lost its last
 		// commit (design L405): row 13 before the table. A new database of
 		// a corruption path is left to row 9 until its record acks a

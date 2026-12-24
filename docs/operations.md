@@ -289,6 +289,17 @@ If the API server goes away while `transfer` runs, run the same command again on
 answers. When the first write took effect, it prints
 `was transferred already: <realm>.<localIP> to node <new node>; ...` and writes nothing.
 
+When no record names a node as its last owner, and the node's `state.db` holds a record
+that the node served and that another machine now owns, dra-voip-node on that node
+quarantines the record's blocks with the reason `ForeignMachine`, adds a conflict to the
+record and stops, at each start. The record stays frozen until its conflicts are
+acknowledged:
+
+1. Find the conflict in `status.conflicts` of the record. It names the node and the
+   machine that added it.
+2. Change `node.nodeSelector` so that it no longer selects that node.
+3. Run `dra-voip-plan ack-conflicts -record <record>`.
+
 ## Maintenance of a node with relays
 
 A reboot that cuts a relay's start, or ends a relay of an earlier boot, quarantines its
