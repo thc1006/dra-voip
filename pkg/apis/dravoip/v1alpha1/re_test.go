@@ -20,14 +20,13 @@ import (
 	"strings"
 	"testing"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
 func relayEpoch() RelayEpoch {
 	return RelayEpoch{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "RelayEpoch"},
-		ObjectMeta: metav1.ObjectMeta{Name: "re-" + hex32[:20] + hex32[:20]},
+		APIVersion: "dra.voip/v1alpha1", Kind: "RelayEpoch",
+		Name: "re-" + hex32[:20] + hex32[:20],
 		Spec: RelayEpochSpec{
 			Node: "worker-a", Block: labBlock(0).Name, ClaimUID: uid, PodUID: uid,
 			Epoch: hex32, SetID: 1, Incarnation: 1,

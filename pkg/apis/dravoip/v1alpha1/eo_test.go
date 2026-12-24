@@ -42,8 +42,8 @@ const (
 
 func lab() EndpointOwnership {
 	return EndpointOwnership{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "EndpointOwnership"},
-		ObjectMeta: metav1.ObjectMeta{Name: "lab.10.77.0.11"},
+		APIVersion: "dra.voip/v1alpha1", Kind: "EndpointOwnership",
+		Name: "lab.10.77.0.11",
 		Spec: EndpointOwnershipSpec{
 			Realm: "lab", LocalIP: "10.77.0.11", IPFamily: "IPv4",
 			Blocks: []BlockEntry{labBlock(0)},

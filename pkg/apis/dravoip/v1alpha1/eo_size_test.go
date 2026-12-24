@@ -52,7 +52,7 @@ var plainPatterns = []string{
 func TestPlainTextPattern(t *testing.T) {
 	re := regexp.MustCompile(plainText)
 	n := 0
-	for r := rune(0); r < 0x3000; r++ {
+	for r := range rune(0x3000) {
 		if s := string(r); re.MatchString(s) {
 			n++
 			if b, _ := json.Marshal(s); len(b) != 3 {
