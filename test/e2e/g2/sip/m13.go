@@ -139,13 +139,20 @@ func requestPrefix(callID string, cseq uint32) string {
 // restored returns why reqs, the NG requests of call callID to its
 // relay, do not hold after each re-INVITE cs's offer the restore of the
 // call's first exchange: an offer and an answer with its SDPs and the
-// dialog's tags, under the request IDs of TestG2ReinviteRestore. notes
-// says how long each refused offer stood.
-func restored(reqs []ngstream.Message, callID string, cs []uint32) (fails, notes []string) {
-	offer := slices.IndexFunc(reqs, func(r ngstream.Message) bool { return ngString(r, "command") == "offer" })
-	answer := slices.IndexFunc(reqs, func(r ngstream.Message) bool { return ngString(r, "command") == "answer" })
+// dialog's tags, under the request IDs of TestG2ReinviteRestore; missing
+// names the requests that reqs lacks. notes says how long each refused
+// offer stood.
+func restored(reqs []ngstream.Message, callID string, cs []uint32) (fails, missing, notes []string) {
+	// The first exchange is the first offer and answer of no re-INVITE.
+	first := func(cmd string) int {
+		return slices.IndexFunc(reqs, func(r ngstream.Message) bool {
+			id := ngString(r, "dra-request-id")
+			return ngString(r, "command") == cmd && !slices.ContainsFunc(cs, func(c uint32) bool { return strings.HasPrefix(id, requestPrefix(callID, c)) })
+		})
+	}
+	offer, answer := first("offer"), first("answer")
 	if offer < 0 || answer < 0 {
-		return []string{"no offer and answer of the call"}, nil
+		return nil, []string{"no offer and answer of the call"}, nil
 	}
 	tags := [2]string{ngString(reqs[answer], "from-tag"), ngString(reqs[answer], "to-tag")}
 	for _, c := range cs {
@@ -155,13 +162,18 @@ func restored(reqs []ngstream.Message, callID string, cs []uint32) (fails, notes
 		for _, s := range []struct{ cmd, suffix, sdp string }{
 			{"offer", "-ro", ""}, {"offer", "-v1-xo", ngString(reqs[offer], "sdp")}, {"answer", "-v1-xa", ngString(reqs[answer], "sdp")},
 		} {
-			j := slices.IndexFunc(reqs[i:], func(r ngstream.Message) bool {
+			step := func(r ngstream.Message) bool {
 				id := ngString(r, "dra-request-id")
 				return ngString(r, "command") == s.cmd && strings.HasPrefix(id, prefix) && strings.HasSuffix(id, s.suffix)
-			})
-			if j < 0 {
-				fails = append(fails, fmt.Sprintf("re-INVITE %d: no %s %s...%s after the one before", c, s.cmd, prefix, s.suffix))
-				break
+			}
+			j := slices.IndexFunc(reqs[i:], step)
+			switch {
+			case j < 0 && slices.ContainsFunc(reqs[:i], step):
+				fails = append(fails, fmt.Sprintf("re-INVITE %d: the %s %s...%s came before the one before", c, s.cmd, prefix, s.suffix))
+				continue
+			case j < 0:
+				missing = append(missing, fmt.Sprintf("re-INVITE %d: no %s %s...%s", c, s.cmd, prefix, s.suffix))
+				continue
 			}
 			i += j
 			r := reqs[i]
@@ -174,15 +186,16 @@ func restored(reqs []ngstream.Message, callID string, cs []uint32) (fails, notes
 			notes = append(notes, fmt.Sprintf("re-INVITE %d: %v from its offer to the restore's answer", c, at[2].Sub(at[0])))
 		}
 	}
-	return fails, notes
+	return fails, missing, notes
 }
 
 // deleted returns why reqs, the NG requests of a call to its relay, hold
-// a delete of the call before bye, Kamailio's receipt of the BYE, or no
-// delete after it that the relay's journal records shows accepted.
-// notes names each delete of a via-branch before bye.
-func deleted(reqs []ngstream.Message, records []journal.Record, bye time.Time) (fails, notes []string) {
-	accepted := false
+// a delete of the call before bye, Kamailio's receipt of the BYE, or
+// only deletes after it that the relay's journal records shows refused;
+// else missing says when they hold no delete after it that the relay
+// accepted. notes names each delete of a via-branch before bye.
+func deleted(reqs []ngstream.Message, records []journal.Record, bye time.Time) (fails, missing, notes []string) {
+	sent, accepted := false, false
 	for _, r := range reqs {
 		id, branch := ngString(r, "dra-request-id"), ngString(r, "via-branch")
 		switch {
@@ -192,29 +205,39 @@ func deleted(reqs []ngstream.Message, records []journal.Record, bye time.Time) (
 		case r.At.Before(bye):
 			fails = append(fails, fmt.Sprintf("a delete of the call at %s, before the BYE", r.At.Format("15:04:05.000")))
 		case branch == "" && id != "":
+			sent = true
 			accepted = accepted || slices.ContainsFunc(records, func(j journal.Record) bool {
 				return j.Kind == journal.Reply && j.ID == id && j.Result == "ok" && !j.Warning
 			})
 		}
 	}
-	if !accepted {
-		fails = append(fails, "no delete of the call after the BYE that the relay accepted")
+	// A resend keeps the request ID, so the journal shows its reply even
+	// when the capture lost it.
+	switch {
+	case sent && !accepted:
+		fails = append(fails, "the relay did not accept the delete of the call after the BYE")
+	case !accepted:
+		missing = append(missing, "no delete of the call after the BYE that the relay accepted")
 	}
-	return fails, notes
+	return fails, missing, notes
 }
 
 // relayed returns why the re-INVITEs cs of call callID that Kamailio,
-// kam, sent ua-b, b, in udps do not carry the relay's address for ua-b.
-func relayed(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uint32, relay netip.AddrPort) []string {
-	var fails []string
+// kam, sent ua-b, b, in udps do not carry the relay's address for ua-b,
+// and in missing which of them udps lacks.
+func relayed(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uint32, relay netip.AddrPort) (fails, missing []string) {
 	for _, c := range cs {
-		m, _ := firstSIP(udps, kam, b, callID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "INVITE" && m.CSeqNum == c })
+		m, ok := firstSIP(udps, kam, b, callID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "INVITE" && m.CSeqNum == c })
+		if !ok {
+			missing = append(missing, fmt.Sprintf("no re-INVITE %d to %s", c, b))
+			continue
+		}
 		s, err := sipmsg.ParseSDP(m.Body)
 		if err != nil || s.Audio == nil || netip.AddrPortFrom(s.ConnAddr, s.Audio.Port) != relay {
 			fails = append(fails, fmt.Sprintf("re-INVITE %d reached %s without the relay's %s", c, b, relay))
 		}
 	}
-	return fails
+	return fails, missing
 }
 
 // M13 judges a run of M13's variant refuse: ua-b refuses ua-a's two
@@ -232,23 +255,28 @@ func M13(r Run, query []byte) (obs []g1.Observation, notes []string) {
 	b, _ := t.UA(r.B.Name)
 	kam, aSIP, bSIP := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort), netip.AddrPortFrom(a.IP, t.SIPPort), netip.AddrPortFrom(b.IP, t.SIPPort)
 	relay := netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort)
-	var ng, ngVoids, branches []string
+	var ng, ngVoids, missing, branches []string
 	if reqs, err := g2.KamailioRequests(r.Bridge, kam.Addr(), relay, c.ID); err != nil {
 		ngVoids = append(ngVoids, "the bridge capture: "+err.Error())
 	} else {
-		ng, notes = restored(reqs, c.ID, cs)
+		ng, missing, notes = restored(reqs, c.ID, cs)
 		if bye, ok := firstSIP(r.Bridge, aSIP, kam, c.ID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "BYE" }); ok {
-			var del []string
-			del, branches = deleted(reqs, r.Journals[c.Relay.Name], bye.At)
+			var del, lacks []string
+			del, lacks, branches = deleted(reqs, r.Journals[c.Relay.Name], bye.At)
 			ng = append(ng, del...)
+			missing = append(missing, lacks...)
 		} else {
 			ngVoids = append(ngVoids, "the bridge capture has no BYE from ua-a")
 		}
 	}
-	ng = append(ng, relayed(r.Bridge, kam, bSIP, c.ID, cs, c.Legs.RelayForCallee.RTP)...)
-	// A datagram the capture lost may be a delete before the BYE.
+	fails, lacks := relayed(r.Bridge, kam, bSIP, c.ID, cs, c.Legs.RelayForCallee.RTP)
+	ng = append(ng, fails...)
+	missing = append(missing, lacks...)
+	// A lost datagram may be a delete before the BYE.
 	if lost := r.bridgeLost(); lost != "" {
-		ngVoids = append(ngVoids, lost)
+		ngVoids = slices.Concat(ngVoids, missing, []string{lost})
+	} else {
+		ng = append(ng, missing...)
 	}
 
 	answer, _ := firstSIP(r.Bridge, kam, aSIP, c.ID, func(m sipmsg.Message) bool { return m.Status == 200 && m.CSeqMethod == "INVITE" })
