@@ -23,6 +23,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -80,6 +82,38 @@ func (n *Node) observeStateTime(b state.BlockRecord, next string) {
 	if b.StateBootID == n.BootID {
 		metrics.BlockStateSeconds.WithLabelValues(b.State, next).Observe(time.Duration(n.Boottime() - b.StateBoottime).Seconds())
 	}
+}
+
+// addStats adds to the gate metrics what epoch's totals s have above the
+// largest its relay reported: a report from a connection the relay gave up
+// may come after a later one. A report after relayEnded dropped the epoch
+// counts nothing.
+func (n *Node) addStats(epoch ids.EpochID, s authority.Stats) {
+	n.mu.Lock()
+	if _, ok := n.relays[epoch]; !ok {
+		n.mu.Unlock()
+		return
+	}
+	last := n.stats[epoch]
+	if n.stats == nil {
+		n.stats = map[ids.EpochID]authority.Stats{}
+	}
+	grew := authority.Stats{
+		Unknown: raise(&last.Unknown, s.Unknown),
+		Writes:  raise(&last.Writes, s.Writes), WriteNs: raise(&last.WriteNs, s.WriteNs),
+		Syncs: raise(&last.Syncs, s.Syncs), SyncNs: raise(&last.SyncNs, s.SyncNs),
+	}
+	n.stats[epoch] = last
+	n.mu.Unlock()
+	metrics.GateUnknown.Add(float64(grew.Unknown))
+	metrics.JournalWriteSeconds.Add(grew.Writes, float64(grew.WriteNs)/1e9, grew.Syncs, float64(grew.SyncNs)/1e9)
+}
+
+// raise sets last to now if that is larger, and returns how far it rose.
+func raise(last *uint64, now uint64) uint64 {
+	rise := max(now, *last) - *last
+	*last += rise
+	return rise
 }
 
 // observePrepare observes the time since start of a Prepare of one claim
