@@ -27,6 +27,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -45,8 +46,10 @@ const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
            [-kubeconfig FILE]
        dra-voip-plan reenroll -realm REALM -ip IP -node NODE
            -machine-uuid UUID -incarnation N [-kubeconfig FILE]
-       dra-voip-plan preflight -exec podman|ssh [-kubeconfig FILE]
-       dra-voip-plan postinstall-check -exec podman|ssh [-kubeconfig FILE]
+       dra-voip-plan preflight -exec podman|ssh
+           [-inventory FILE [-node-metrics-port N]] [-kubeconfig FILE]
+       dra-voip-plan postinstall-check -exec podman|ssh
+           [-inventory FILE [-node-metrics-port N]] [-kubeconfig FILE]
        dra-voip-plan plan -inventory FILE -o FILE
        dra-voip-plan add-block -plan FILE -record NAME -witness-source kamailio|none
            [-kubeconfig FILE]
@@ -76,13 +79,19 @@ record's conflicts; run again, it appends nothing.
 
 preflight checks a cluster before dra-voip is installed or upgraded, running
 a copy of itself on each node: with podman exec in the kind node container,
-or with ssh and sudo on the host, of the node's name. It is partial: its
-last line lists the items it does not check yet, and it fails.
+or with ssh and sudo on the host, of the node's name. With -inventory and
+-node-metrics-port, it also checks that the cluster has each node of the
+inventory FILE, and that FILE lists, under the node's metrics, the listener
+of the chart value node.metricsPort N: TCP on the Node's first InternalIP.
+It is partial: its last line lists the items it does not check yet, and it
+fails.
 
 postinstall-check checks the cluster after dra-voip is installed or upgraded
 and before it is used, the same way: the node items of preflight again, with
 /readyz held by dra-voip-node, and that dra-voip-node and voip-controller are
-Ready with one witness source. It is partial and fails, as preflight does.
+Ready with one witness source. With -inventory and -node-metrics-port, it
+checks the inventory as preflight does. It is partial and fails, as
+preflight does.
 
 plan checks the blocks of an inventory FILE and writes each record's blocks,
 named by device name, to a new file -o. It prints a line for each wrong field
@@ -383,6 +392,8 @@ func checkCluster(ctx context.Context, name string,
 	what string, args []string, stdout io.Writer) error {
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	via := f.String("exec", "", "")
+	in := f.String("inventory", "", optional)
+	port := f.Uint("node-metrics-port", 0, optional)
 	kubeconfig := f.String("kubeconfig", "", optional)
 	if err := parse(f, args); err != nil {
 		return err
@@ -390,6 +401,15 @@ func checkCluster(ctx context.Context, name string,
 	ex, err := nodeExec(*via)
 	if err != nil {
 		return usageError{err}
+	}
+	if *port > 65535 || *port != 0 && *in == "" {
+		return usageError{errors.New("-node-metrics-port is a port, and needs -inventory")}
+	}
+	var inv *plan.Inventory
+	if *in != "" {
+		if inv, err = plan.Load(*in); err != nil {
+			return err
+		}
 	}
 	probe, err := self()
 	if err != nil {
@@ -402,6 +422,14 @@ func checkCluster(ctx context.Context, name string,
 	r, err := check(ctx, kc, rs, ex, probe)
 	if err != nil {
 		return err
+	}
+	if inv != nil {
+		m, err := plan.MetricsAddress(ctx, kc, inv, uint16(*port))
+		if err != nil {
+			return err
+		}
+		// The items not checked yet stay last.
+		r = slices.Insert(r, len(r)-1, m...)
 	}
 	if err := r.Write(stdout); err != nil {
 		return err
