@@ -423,7 +423,7 @@ func tapCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g
 	}
 	r.Captures = append(r.Captures, taps...)
 	pause := wrapperPause(wrapperLog(filepath.Join(dir, c.Callee, "out", "wrapper.log")))
-	for _, h := range tapHealth(taps, udps, l, t, c, markers, pause) {
+	for _, h := range tapHealth(taps, udps, l, t, c, r.Start, markers, pause) {
 		r.CaptureHealth = append(r.CaptureHealth, h)
 		if !h.Whole() {
 			g0a.AddIncomplete(r, h.Capture)
@@ -434,7 +434,8 @@ func tapCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g
 
 // tapHealth returns the health of taps, the tap captures of l's VMs in
 // order, whose datagrams are udps by VM, by call c on t, timed as cp's tap
-// saw it; none if it saw no INVITE. The taps of cp and of c's UAs carry
+// saw it; without an INVITE there the call is taken to start at start,
+// the run's, so no tap is ready. The taps of cp and of c's UAs carry
 // SIP: they hold c's INVITE and its 200 OK to or from Kamailio or the UA.
 // The tap of c's relay holds RTP both ways or not. Control traffic is the
 // RTP of a tap's UA, at the relay's tap each UA's RTP to it, and none
@@ -443,13 +444,16 @@ func tapCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g
 // T8 takes the caller's, and a tap silent in pause has no gap there. On
 // the G2 path the relays' taps say which carries the call and which stays
 // idle.
-func tapHealth(taps []runjson.Capture, udps map[string][]capture.UDP, l lab.Lab, t topology.Topology, c g0a.Call, markers []runjson.Marker, pause *runjson.Interval) []runjson.CaptureHealth {
+func tapHealth(taps []runjson.Capture, udps map[string][]capture.UDP, l lab.Lab, t topology.Topology, c g0a.Call, start time.Time, markers []runjson.Marker, pause *runjson.Interval) []runjson.CaptureHealth {
 	kam, _ := l.HostOf("kamailio")
 	callID, legs, _ := g0a.SIPCall(udps[kam.Name], t, c)
 	var p g0a.Point
 	p.Start, p.Connect, p.End, _ = g0a.CallTimes(udps[kam.Name], t, c)
+	if p.Start.IsZero() {
+		p.Start = start
+	}
 	relay, err := t.Relay(t.Sets[c.Caller])
-	if p.Start.IsZero() || err != nil {
+	if err != nil {
 		return nil
 	}
 	relayVM, _ := l.HostOf(relay.Name)

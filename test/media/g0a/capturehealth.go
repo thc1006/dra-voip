@@ -86,19 +86,19 @@ func PointHealth(cp runjson.Capture, p Point) (runjson.CaptureHealth, bool) {
 // whose datagrams are udps and whose RTP addresses are legs, and whether
 // the capture is whole from the connect to the first BYE. The control
 // traffic is the RTP to the relay of control, a UA of c that sends as
-// usual. Without the caller's INVITE there is no call to judge the
-// capture by, and it returns nil. A call with markers has no control
-// traffic: the markers stand in for it. connect, if not zero, is
+// usual. Without the caller's INVITE the call is taken to start with the
+// run, at start, so the capture is not ready. A call with markers has no
+// control traffic: the markers stand in for it. connect, if not zero, is
 // when the call connected, for a capture that cannot see the callee's
 // ACK, as the one inside a NAT.
-func captureHealth(cp runjson.Capture, udps []capture.UDP, t topology.Topology, c Call, legs Legs, markers []runjson.Marker, control string, connect time.Time) (*runjson.CaptureHealth, bool) {
+func captureHealth(cp runjson.Capture, udps []capture.UDP, t topology.Topology, c Call, legs Legs, markers []runjson.Marker, control string, start, connect time.Time) (runjson.CaptureHealth, bool) {
 	p := Point{CarriesSIP: true, Control: control + " rtp"}
 	p.Start, p.Connect, p.End, p.InviteAndOK = CallTimes(udps, t, c)
 	if !connect.IsZero() {
 		p.Connect = connect
 	}
 	if p.Start.IsZero() {
-		return nil, false
+		p.Start = start
 	}
 	var fromCaller, fromCallee []time.Time
 	for _, u := range udps {
@@ -117,8 +117,7 @@ func captureHealth(cp runjson.Capture, udps []capture.UDP, t topology.Topology, 
 	if len(markers) > 0 {
 		p.Markers = SeenMarkers(markers, udps, t)
 	}
-	h, whole := PointHealth(cp, p)
-	return &h, whole
+	return PointHealth(cp, p)
 }
 
 // SeenMarkers returns one marker of each side with the time the capture

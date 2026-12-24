@@ -229,23 +229,18 @@ func RecordBridgeCalls(r *runjson.Run, dir string, t topology.Topology, calls []
 	if r.CaseID == "T8" {
 		control = calls[0].Caller
 	}
-	h, whole := captureHealth(r.Captures[bridge], udps, t, calls[0], legs, markers, control, time.Time{})
-	// None without the caller's INVITE: there is no call to judge it by.
-	if h == nil {
-		return nil
-	}
-	r.CaptureHealth = []runjson.CaptureHealth{*h}
+	h, whole := captureHealth(r.Captures[bridge], udps, t, calls[0], legs, markers, control, r.Start, time.Time{})
+	r.CaptureHealth = []runjson.CaptureHealth{h}
 	if !whole {
 		// The counts stand, but say which capture was not whole.
 		AddIncomplete(r, h.Capture)
 	}
 	if in >= 0 {
 		_, connect, _, _ := CallTimes(udps, t, calls[0])
-		if h, whole := captureHealth(r.Captures[in], inside, t, calls[0], legs, nil, calls[0].Caller, connect); h != nil {
-			r.CaptureHealth = append(r.CaptureHealth, *h)
-			if !whole {
-				AddIncomplete(r, h.Capture)
-			}
+		h, whole := captureHealth(r.Captures[in], inside, t, calls[0], legs, nil, calls[0].Caller, r.Start, connect)
+		r.CaptureHealth = append(r.CaptureHealth, h)
+		if !whole {
+			AddIncomplete(r, h.Capture)
 		}
 	}
 	return nil

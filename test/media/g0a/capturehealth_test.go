@@ -96,8 +96,11 @@ func TestCaptureHealthNoInvite(t *testing.T) {
 	r, dir := smokeRunIn(t, func(_ string, in *EvidenceInput) {
 		in.Topology.Kamailio.IP = netip.MustParseAddr("10.77.10.99")
 	})
-	if len(r.CaptureHealth) > 0 {
-		t.Errorf("captureHealth %+v without the INVITE", r.CaptureHealth)
+	// The call is taken to start with the run, so the capture is not ready.
+	if len(r.CaptureHealth) != len(r.Captures) || slices.ContainsFunc(r.CaptureHealth, func(h runjson.CaptureHealth) bool {
+		return h.Ready.OK || !h.Ready.CallStartAt.Equal(r.Start)
+	}) {
+		t.Errorf("captureHealth %+v without the INVITE, want an entry for each of %d captures, not ready from %s", r.CaptureHealth, len(r.Captures), r.Start)
 	}
 	if err := WriteRunJSON(dir, r); err != nil {
 		t.Error(err)
@@ -139,8 +142,8 @@ func TestCaptureHealthControl(t *testing.T) {
 		for i, s := range steps[7:] {
 			udps = append(udps, capture.UDP{Src: s.src, Dst: s.dst, Payload: s.msg, At: at(2000 + 10*i)})
 		}
-		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, nil, tc.control, time.Time{})
-		if h == nil || whole != tc.whole || len(h.Continuity.Gaps) > 0 == tc.whole || h.Continuity.Control != tc.control+" rtp" {
+		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, nil, tc.control, time.Time{}, time.Time{})
+		if whole != tc.whole || len(h.Continuity.Gaps) > 0 == tc.whole || h.Continuity.Control != tc.control+" rtp" {
 			t.Errorf("%s: whole %v, health %+v; want whole %v", tc.name, whole, h, tc.whole)
 		}
 	}
@@ -173,8 +176,8 @@ func TestCaptureHealthMarkers(t *testing.T) {
 		if tc.after {
 			udps = append(udps, mark("after", 3000))
 		}
-		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, markers, "ua-b", time.Time{})
-		if h == nil || whole != tc.after || h.Continuity.Control != "" || len(h.Continuity.Gaps) > 0 {
+		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, markers, "ua-b", time.Time{}, time.Time{})
+		if whole != tc.after || h.Continuity.Control != "" || len(h.Continuity.Gaps) > 0 {
 			t.Fatalf("%s: whole %v, health %+v; want whole %v with no control", tc.name, whole, h, tc.after)
 		}
 		if m := h.Continuity.Markers; m[0].SeenAt == nil || !m[0].SeenAt.Equal(at(5)) || (m[1].SeenAt != nil) != tc.after {
@@ -195,7 +198,7 @@ func TestCaptureHealthMarkers(t *testing.T) {
 		udps = append(udps, capture.UDP{Src: s.src, Dst: s.dst, Payload: s.msg, At: at(10 + 10*i)})
 	}
 	udps = append(udps, toUA("after", 3001))
-	h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, markers, "ua-b", time.Time{})
+	h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, markers, "ua-b", time.Time{}, time.Time{})
 	if m := h.Continuity.Markers; !whole || len(m) != 2 || m[0].ID != "mark-before-ua-a" || !m[0].SeenAt.Equal(at(6)) || m[1].ID != "mark-after-ua-a" {
 		t.Errorf("ua-a's marks: whole %v, markers %+v; want one of each side, ua-a's, the before one seen at 6 ms", whole, m)
 	}
