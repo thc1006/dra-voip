@@ -201,6 +201,9 @@ func TestPrereqRefuses(t *testing.T) {
 		"firewall backend commented": {func(_ *fakeHost, r fstest.MapFS, _ Env) {
 			setFile(r, "etc/libvirt/network.conf", "#firewall_backend = \"nftables\"\n")
 		}, "precondition/firewall-backend"},
+		"firewall backend set to iptables first": {func(_ *fakeHost, r fstest.MapFS, _ Env) {
+			setFile(r, "etc/libvirt/network.conf", "firewall_backend = \"iptables\"\nfirewall_backend = \"nftables\"\n")
+		}, "precondition/firewall-backend"},
 		"bridge-nf-call-iptables 1": {func(_ *fakeHost, r fstest.MapFS, _ Env) {
 			setFile(r, "proc/sys/net/bridge/bridge-nf-call-iptables", "1\n")
 		}, "precondition/bridge-netfilter"},

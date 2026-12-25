@@ -369,13 +369,13 @@ func checkHost(ctx context.Context, e Env, hs lab.HostState, raw HostRaw) []stri
 	return append(why, checkSpace(hs, e.Lab)...)
 }
 
-// nftBackend reports whether network.conf has an uncommented
-// firewall_backend = "nftables".
+// nftBackend reports whether network.conf sets firewall_backend to
+// "nftables". libvirt takes the first uncommented line of a key.
 func nftBackend(conf string) bool {
 	for l := range strings.Lines(conf) {
 		k, v, ok := strings.Cut(strings.TrimSpace(l), "=")
-		if ok && strings.TrimSpace(k) == "firewall_backend" && strings.TrimSpace(v) == `"nftables"` {
-			return true
+		if ok && strings.TrimSpace(k) == "firewall_backend" {
+			return strings.TrimSpace(v) == `"nftables"`
 		}
 	}
 	return false
