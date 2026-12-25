@@ -80,6 +80,42 @@ func TestF04(t *testing.T) {
 	}
 }
 
+// A block that the record leaves Cooling from 100 s fails the run only when
+// the slice showed it Available before the record was read, or Cooling a
+// minute after 100 s.
+func TestF04StillCooling(t *testing.T) {
+	for _, tt := range []struct {
+		name, state, record string
+		want                runjson.JudgmentResult
+	}{
+		{"Cooling for a minute", "Cooling 160000000000 160000000001", "170000000000", "fail"},
+		{"Cooling for less", "Cooling 159999999999 161000000000", "170000000000", "void"},
+		{"Available, then the record", "Available 131000000000 131500000000", "131500000001", "fail"},
+		{"the record first", "Available 131000000000 131500000000", "130000000000", "void"},
+		{"the record during the slice's read", "Available 131000000000 131500000000", "131400000000", "void"},
+		{"no time of the record", "Available 131000000000 131500000000", "", "void"},
+		{"no end of the slice's read", "Available 131000000000", "170000000000", "void"},
+		{"no time of the slice", "Available", "170000000000", "void"},
+		{"Available before Cooling", "Available 99000000000 99500000000", "170000000000", "void"},
+		{"Quarantined", "Quarantined 131000000000 131500000000", "170000000000", "void"},
+		{"no state", "", "170000000000", "void"},
+	} {
+		dir := writeF04(t, "103", "")
+		for f, s := range map[string]string{"last-state.txt": tt.state, "record-read.txt": tt.record} {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(s), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		obs, err := F04(dir)
+		if err != nil || len(obs) != 1 || obs[0].Kind != "cooling-inbound" || obs[0].Result != tt.want {
+			t.Errorf("%s: F04() = %+v, %v; want cooling-inbound that %s", tt.name, obs, err, tt.want)
+		}
+	}
+	if obs, err := F04(writeF04(t, "103", "")); err != nil || len(obs) != 1 || obs[0].Result != "void" {
+		t.Errorf("F04() without the files = %+v, %v; want void", obs, err)
+	}
+}
+
 func TestF04Files(t *testing.T) {
 	tests := []struct {
 		name, file, content string
