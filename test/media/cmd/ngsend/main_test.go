@@ -85,6 +85,10 @@ func TestReplyByCookie(t *testing.T) {
 	}{{addr, "30s", " d6:result2:oke", 1}, {silent, "50ms", "", tries}, {refused, "50ms", "", tries},
 		// The refusal is read by the next send.
 		{refused, "1ns", "", tries}} {
+		timeout, err := time.ParseDuration(tc.timeout)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var out, errOut strings.Builder
 		start := time.Now()
 		if code := run(t.Context(), []string{"-ng", tc.addr, "-requests", file, "-claim", "u", "-epoch", epoch, "-timeout", tc.timeout}, &out, &errOut); code != 0 {
@@ -105,6 +109,11 @@ func TestReplyByCookie(t *testing.T) {
 			if string(r.Reply) != want || len(r.SentAt) != tc.sends {
 				t.Errorf("record %s from %s: reply %q after %d sends, want %q after %d", r.Name, tc.addr, r.Reply, len(r.SentAt), want, tc.sends)
 			}
+			for i := 1; i < len(r.SentAt); i++ {
+				if d := r.SentAt[i].Sub(r.SentAt[i-1]); d < timeout {
+					t.Errorf("record %s from %s: try %d came %v after the one before, want at least %v", r.Name, tc.addr, i+1, d, timeout)
+				}
+			}
 			names = append(names, r.Name)
 			sent = append(sent, r.SentAt[0])
 			if _, req, _ := strings.Cut(string(r.Sent), " "); r.Name == "a" && req != "d14:dra-request-id2:r17:command5:offer14:dra-request-id2:r2e" {
@@ -114,6 +123,21 @@ func TestReplyByCookie(t *testing.T) {
 		if strings.Join(names, " ") != "a b" || sent[1].Sub(start) < 300*time.Millisecond {
 			t.Errorf("records %q sent at %v, want a, then b no earlier than 300ms after %v", names, sent, start)
 		}
+	}
+}
+
+// A read error other than a timeout or a refusal ends the request.
+func TestReadError(t *testing.T) {
+	addr := netip.MustParseAddrPort(gate(t, func(string) []string { return nil }))
+	c, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	time.AfterFunc(50*time.Millisecond, func() { _ = c.Close() })
+	if _, err := exchange(ctx, c, request{name: "a"}, 30*time.Second); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("exchange on a closed socket = %v, want %v", err, net.ErrClosed)
 	}
 }
 
