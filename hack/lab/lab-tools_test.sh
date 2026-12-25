@@ -51,6 +51,18 @@ fi
 if ! cmp -s hack/archive-suite.sh "$bin/archive-suite.sh" || [[ ! -x $bin/archive-suite.sh ]]; then
   fail "$bin/archive-suite.sh is not hack's"
 fi
+# A git whose status fails once: whether the tree is dirty is unknown.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cat >"$tmp/git" <<SH
+#!/bin/sh
+[ "\$1" = status ] && mkdir "$tmp/failed" 2>/dev/null && exit 128
+exec "$(command -v git)" "\$@"
+SH
+chmod +x "$tmp/git"
+if PATH=$tmp:$PATH make --no-print-directory lab-tools >"$tmp/out" 2>&1 || ! grep -q 'git status failed' "$tmp/out"; then
+  fail "git status fails: $(tail -n 3 "$tmp/out")"
+fi
 if ((fails)); then
   exit 1
 fi

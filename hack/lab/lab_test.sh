@@ -121,11 +121,13 @@ SCP_FAIL=probe "$dir/lab.sh" push 2>/dev/null || rc=$?
 for f in labctl g0run probe resp; do
   cmp -s "$tmp/clean/$f" "$REMOTE/dra-voip-lab/bin/current/$f" || fail "a failed second clean push changed $f"
 done
-# When git status fails, whether the tree is dirty is unknown.
+# When git status fails, whether the tree is dirty is unknown: push stops
+# before the build, LAB_ALLOW_DIRTY=1 or not.
 echo bad >"$tmp/index"
+rm -rf "$repo/_output"
 rc=0
-GIT_INDEX_FILE=$tmp/index "$dir/lab.sh" push 2>"$tmp/err" || rc=$?
-[[ $rc != 0 && $(readlink "$REMOTE/dra-voip-lab/bin/current") == "$clean" ]] || fail "git status fails: exit $rc, $(<"$tmp/err")"
+LAB_ALLOW_DIRTY=1 GIT_INDEX_FILE=$tmp/index "$dir/lab.sh" push 2>"$tmp/err" || rc=$?
+[[ $rc != 0 && ! -e $repo/_output && $(readlink "$REMOTE/dra-voip-lab/bin/current") == "$clean" ]] || fail "git status fails: exit $rc, $(<"$tmp/err")"
 touch "$repo/new"
 rc=0
 "$dir/lab.sh" push 2>/dev/null || rc=$?

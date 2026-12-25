@@ -61,6 +61,7 @@ cat >"$T/bin/make" <<'SH'
 [[ $1 == lab-tools ]] || exit 1
 mkdir -p _output/lab/bin
 for b in g0run labctl probe resp; do echo "$b" >"_output/lab/bin/$b"; done
+[[ -z ${MOVE_HEAD:-} ]] || git -c user.name=t -c user.email=t@t commit -q --allow-empty -m moved
 SH
 # go build writes each package's path to its binary, in -o's directory or
 # file; go version prints the build tags, and for voip-relay the commit
@@ -158,6 +159,8 @@ n=$(find "$S" -type f ! -name SHA256SUMS | wc -l)
 (($(wc -l <"$S/SHA256SUMS") == n)) || fail "SHA256SUMS lists $(wc -l <"$S/SHA256SUMS") of $n files"
 stage "$T/s"
 if ! { ((rc == 2)) && grep -q 'exists' "$T/out"; }; then fail "existing STAGE: exit $rc, $(cat "$T/out")"; fi
+MOVE_HEAD=1 stage "$T/moved"
+if ! { ((rc == 2)) && grep -q 'HEAD moved' "$T/out" && [[ ! -e $T/moved ]]; }; then fail "HEAD moved in the build: exit $rc, $(cat "$T/out")"; fi
 
 ((fails == 0)) || exit 1
 echo "g2stage_test: ok"
