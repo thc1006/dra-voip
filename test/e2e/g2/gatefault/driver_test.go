@@ -547,3 +547,50 @@ disarm`
 		t.Errorf("R's node got %q, %v; want both release files in one command", b, err)
 	}
 }
+
+// dialogs ends a kamcmd that hangs and leaves no end after it, and
+// dialogs_stop waits for the sample in progress.
+func TestDialogs(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, out := t.TempDir(), t.TempDir()
+	crictl := `#!/bin/bash
+[[ $1 == exec ]] || { echo c1; exit; }
+echo x >>"$OUT/calls"
+case $(wc -l <"$OUT/calls") in
+2) exec sleep 60 ;;
+3) touch "$OUT/third" && sleep 0.5 ;;
+esac
+echo "$*"
+`
+	if err := os.WriteFile(filepath.Join(bin, "crictl"), []byte(crictl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+kc() { echo cp; }
+node_sh() { bash -c "$2"; }
+dialogs
+until [[ -e $out/third ]]; do sleep 0.05; done
+dialogs_stop
+sed 's/^at [0-9]\{19\}$/at/' "$out/dialogs.log"`
+	cmd := exec.Command("bash", "-c", script, "dialogs", repo, out)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OUT="+out)
+	b, err := cmd.CombinedOutput()
+	const whole = "at\nexec c1 kamcmd dlg.list\nend\n"
+	if want := whole + "at\n" + whole; err != nil || string(b) != want {
+		t.Errorf("dialogs.log = %q, %v; want %q", b, err, want)
+	}
+}
+
+// NG11 has no unarmed control: a FAIL of one would not end the driver with
+// an error.
+func TestNG11Unarmed(t *testing.T) {
+	cmd := exec.Command("bash", filepath.Join("..", "gatefault.sh"), t.TempDir())
+	cmd.Env = append(os.Environ(), "GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT=delete-delay", "GATEFAULT_ARM=0")
+	b, err := cmd.CombinedOutput()
+	if want := "gatefault.sh: NG11 has no unarmed control\n"; cmd.ProcessState.ExitCode() != 2 || string(b) != want {
+		t.Errorf("exit %v, %q; want 2, %q", err, b, want)
+	}
+}
