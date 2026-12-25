@@ -19,6 +19,7 @@ package sipua
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -27,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -260,6 +262,21 @@ func steps(t *testing.T, dir string) []stepRecord {
 		out = append(out, s)
 	}
 	return out
+}
+
+func TestRunLogWriteError(t *testing.T) {
+	for _, name := range []string{"sip.log", "steps.jsonl"} {
+		out, nobody := t.TempDir(), listen(t)
+		if err := os.Symlink("/dev/full", filepath.Join(out, name)); err != nil {
+			t.Fatal(err)
+		}
+		// Nobody answers the INVITE, so the step ends on Timer B.
+		c := Call{User: "ua-a", Proxy: nobody.LocalAddr().(*net.UDPAddr).AddrPort(), t1: time.Millisecond,
+			Steps: []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}}}
+		if err := c.run(t.Context(), listen(t), listen(t), out); !errors.Is(err, syscall.ENOSPC) {
+			t.Errorf("run with a full %s = %v, want ENOSPC", name, err)
+		}
+	}
 }
 
 // A scriptedCall is a call from a caller with steps to a callee, through a
