@@ -61,6 +61,42 @@ func TestJudge(t *testing.T) {
 	}
 }
 
+// Of these results only holds passes, and one that no judge should give voids
+// the run with that result in the reason.
+func TestJudgeResults(t *testing.T) {
+	for result, want := range map[runjson.JudgmentResult]runjson.Verdict{
+		"holds":             {Value: "PASS"},
+		"fail":              {Value: "FAIL", Reasons: []runjson.Reason{"r"}},
+		"void":              {Value: "INVALID", Reasons: []runjson.Reason{"r"}},
+		"injection-invalid": {Value: "INVALID", Reasons: []runjson.Reason{`observation-requirement/k01-ready: unknown result "injection-invalid"`}},
+		"":                  {Value: "INVALID", Reasons: []runjson.Reason{`observation-requirement/k01-ready: unknown result ""`}},
+		"failed":            {Value: "INVALID", Reasons: []runjson.Reason{`observation-requirement/k01-ready: unknown result "failed"`}},
+		"Fail":              {Value: "INVALID", Reasons: []runjson.Reason{`observation-requirement/k01-ready: unknown result "Fail"`}},
+	} {
+		o := Observation{Kind: "k01-ready", Result: result}
+		if result != "holds" {
+			o.Reasons = []runjson.Reason{"r"}
+		}
+		r := VariantRun{Observations: []Observation{o}}
+		if r.Judge(); r.Verdict.Value != want.Value || !slices.Equal(r.Verdict.Reasons, want.Reasons) {
+			t.Errorf("result %q: got %+v, want %+v", result, *r.Verdict, want)
+		}
+	}
+	for result, want := range map[runjson.JudgmentResult]runjson.Verdict{
+		"fail": {Value: "FAIL", Reasons: []runjson.Reason{"observation-requirement/k01-serves: fail without a reason"}},
+		"void": {Value: "INVALID", Reasons: []runjson.Reason{"observation-requirement/k01-serves: void without a reason"}},
+	} {
+		r := VariantRun{Observations: []Observation{{Kind: "k01-serves", Result: result}}}
+		if r.Judge(); r.Verdict.Value != want.Value || !slices.Equal(r.Verdict.Reasons, want.Reasons) {
+			t.Errorf("result %q without a reason: got %+v, want %+v", result, *r.Verdict, want)
+		}
+	}
+	r := VariantRun{Observations: []Observation{{Kind: "k01-ready"}, {Kind: "k01-serves", Result: "fail"}}}
+	if r.Judge(); r.Verdict.Value != "FAIL" {
+		t.Errorf("a fail beside an unknown result: got %+v, want FAIL", *r.Verdict)
+	}
+}
+
 func TestSaveAndWrite(t *testing.T) {
 	dir := t.TempDir()
 	var r VariantRun
