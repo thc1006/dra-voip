@@ -109,7 +109,7 @@ func TestReadLabStateFails(t *testing.T) {
 			t.Errorf("without %s: no error", name)
 		}
 	}
-	for _, name := range []string{"kernel-release.txt", "libvirt-version.txt", "qemu-version.txt", "cpu-model.txt"} {
+	for _, name := range []string{"host-state-sha256.txt", "lab-commit.txt", "kernel-release.txt", "libvirt-version.txt", "qemu-version.txt", "cpu-model.txt"} {
 		files := labFiles()
 		files[name] = "\n"
 		if _, err := readLab(t, files); err == nil {
@@ -123,9 +123,10 @@ func TestReadLabStateFails(t *testing.T) {
 	}
 }
 
-// TestRecordLab checks that RecordLab takes the kernel and platform from
-// the step before the variant, and gives a variant no lab block when a
-// step's state is missing, so that its run.json is not written.
+// TestRecordLab checks that RecordLab takes the host state's hash, the lab
+// commit, the kernel and the platform from the step before the variant, and
+// gives a variant no lab block when a step's state is missing, so that its
+// run.json is not written.
 func TestRecordLab(t *testing.T) {
 	dir := t.TempDir()
 	for _, step := range []string{"before", "after"} {
@@ -133,6 +134,7 @@ func TestRecordLab(t *testing.T) {
 		files["qdiscs.txt"] = "qdisc noqueue 0: dev lab-media root refcnt 2\n"
 		files["nft-ruleset.txt"] = "table bridge dravoip_lab {\n}\n"
 		if step == "after" {
+			files["host-state-sha256.txt"], files["lab-commit.txt"] = strings.Repeat("f", 64)+"\n", strings.Repeat("3", 64)+"\n"
 			files["kernel-release.txt"], files["libvirt-version.txt"] = "6.12.58+deb13-amd64\n", "11.4.0\n"
 			files["qemu-version.txt"], files["cpu-model.txt"] = "10.1.0\n", "AMD EPYC 9654 96-Core Processor\n"
 		}
@@ -146,6 +148,9 @@ func TestRecordLab(t *testing.T) {
 	var r VariantRun
 	if err := RecordLab(&r, dir); err != nil || r.Lab == nil || len(r.Files) != 5 {
 		t.Fatalf("RecordLab = %v, lab %+v, files %+v; want a lab block and 5 files", err, r.Lab, r.Files)
+	}
+	if string(r.Lab.HostStateSHA256) != strings.Repeat("e", 64) || string(r.Commits.Lab) != strings.Repeat("2", 64) {
+		t.Errorf("host state %s, lab commit %s; want those of the step before", r.Lab.HostStateSHA256, r.Commits.Lab)
 	}
 	if want := []runjson.Kernel{{Host: "lab-host", Role: "lab-host", Release: "6.12.57+deb13-amd64"}}; !slices.Equal(r.Build.Kernels, want) {
 		t.Errorf("kernels: got %+v, want %+v", r.Build.Kernels, want)
