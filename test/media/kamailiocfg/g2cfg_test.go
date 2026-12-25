@@ -266,9 +266,9 @@ func TestG2ConfigSettings(t *testing.T) {
 		"rtpengine.rtp_inst_pvar":          {"$avp(rtpinst)"},
 		"htable.htable":                    {"cand=>size=8;", "tok=>size=2;", "admb=>size=8;initval=0;", "adme=>size=8;initval=0;", "callset=>size=8;autoexpire=16200;", "delp=>size=8;", "dels=>size=8;", "delr=>size=8;", "ans=>size=8;autoexpire=16200;", "rst=>size=8;autoexpire=64;", "pof=>size=8;autoexpire=16200;", "resf=>size=8;initval=0;", "resu=>size=8;initval=0;", "rbk1=>size=8;initval=0;", "rbk0=>size=8;initval=0;", "evd=>size=14;autoexpire=16200;", "evo=>size=8;", "evt=>size=8;", "endc=>size=4;"},
 		"mqueue.mqueue":                    {"name=delnew", "name=delretry", "name=delgc"},
-		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000", "gct=i:0", "swept=i:0", "swe=i:-1", "swi=i:-1", "ngf=s:replace-origin"},
-		"rtimer.timer":                     {"name=del;interval=1;mode=1;"},
-		"rtimer.exec":                      {"timer=del;route=SEND_DELETES"},
+		"pv.shvset":                        {"auth_ready=i:0", "admfault=i:0", "delmax=i:600000", "gct=i:0", "swept=i:0", "swe=i:-1", "swi=i:-1", "ngf=s:replace-origin", "delround=i:0"},
+		"rtimer.timer":                     {"name=del;interval=1;mode=1;", "name=now;interval=1;mode=1;"},
+		"rtimer.exec":                      {"timer=del;route=SEND_DELETES", "timer=now;route=EVT_NOW"},
 		"permissions.address_file":         {"/etc/kamailio/dra-voip/ua.list"},
 		"permissions.load_backends":        {"1"},
 		"ctl.binrpc":                       {"unix:/run/kamailio/kamailio_ctl"},
@@ -909,12 +909,15 @@ func TestG2ConfigSettle(t *testing.T) {
 	}
 	inOrder(t, "route[EVT_TOUCH]", block(t, cfg, "route[EVT_TOUCH]"), `sht_lock("evt=>$var(st_k)");`,
 		"if ($sht(evt=>$var(st_k)) != $null)", "$sht(evt=>$var(st_k)) = ", `sht_unlock("evt=>$var(st_k)");`)
-	// The tuples' keys, and now at the start of each rtimer round.
+	// The tuples' keys, and now by a timer of its own.
 	if n := len(regexp.MustCompile(`\$sht\(evt=>[^\s;]*\)\s*=[^=]`).FindAllString(cfg, -1)); n != 2 {
 		t.Errorf("g2.cfg writes evt %d times, want twice", n)
 	}
-	if b := strings.TrimSpace(block(t, cfg, "route[SEND_DELETES]")); !strings.HasPrefix(b, "$sht(evt=>now) = $_s($TV(Sm):$TV(s));") {
-		t.Errorf("route[SEND_DELETES] does not start with the write of evt now:\n%s", b)
+	if b := strings.TrimSpace(block(t, cfg, "route[EVT_NOW]")); b != "$sht(evt=>now) = $_s($TV(Sm):$TV(s));" {
+		t.Errorf("route[EVT_NOW] does not only write evt now:\n%s", b)
+	}
+	if b := strings.TrimSpace(block(t, cfg, "route[SEND_DELETES]")); !strings.HasPrefix(b, "$shv(delround) = $shv(delround) + 1;") {
+		t.Errorf("route[SEND_DELETES] does not start by counting the round:\n%s", b)
 	}
 	// Callers read their own $var after it, also a dialog:failed that runs
 	// inside a worker's route.
