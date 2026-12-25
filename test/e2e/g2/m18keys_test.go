@@ -72,9 +72,14 @@ func TestKeysRefused(t *testing.T) {
 		{"ended after the forged offer got ok", func(k *Keys) {
 			k.Unsent, k.Replies["forged"], k.Replies["stale"] = "ngsend exited 1", []byte("c1 d6:result2:oke"), nil
 		}, "fail"},
-		{"ended before the last offer", func(k *Keys) { k.Unsent, k.Replies["stale"] = "ngsend exited 1", nil }, "void"},
+		{"ended in the last offer", func(k *Keys) { k.Unsent, k.Replies["stale"], k.Last = "ngsend exited 1", nil, "stale" }, "void"},
+		{"ended before the last offer", func(k *Keys) { k.Unsent, k.Last = "ngsend exited 1", "forged"; delete(k.Replies, "stale") }, "void"},
+		{"ended after the forged offer got no reply", func(k *Keys) {
+			k.Unsent, k.Replies["forged"], k.Last = "ngsend exited 1", nil, "stale"
+		}, "fail"},
 		{"stale keys answered ok", func(k *Keys) { k.Replies["stale"] = []byte("c1 d6:result2:oke") }, "fail"},
-		{"no reply to the repeated key", func(k *Keys) { k.Replies["repeated"] = nil }, "void"},
+		{"no reply to the repeated key", func(k *Keys) { k.Replies["repeated"] = nil }, "fail"},
+		{"no reply to the last offer", func(k *Keys) { k.Replies["stale"], k.Last = nil, "stale" }, "fail"},
 		{"no record of the proto offer", func(k *Keys) { delete(k.Replies, "proto") }, "void"},
 		{"no reply to a journaled offer", func(k *Keys) {
 			k.Replies["forged"] = nil
@@ -148,10 +153,11 @@ func TestM18Keys(t *testing.T) {
 	}
 }
 
-// The records of ngsend end inside the last offer's, or there are none.
+// ngsend ended early: its records end inside the last offer's or right
+// after it, or there are none.
 func TestM18KeysEndedEarly(t *testing.T) {
-	ok := keysRun()
-	ok.Replies["forged"] = []byte("c1 d6:result2:oke")
+	ok, unanswered := keysRun(), keysRun()
+	ok.Replies["forged"], unanswered.Replies["stale"] = []byte("c1 d6:result2:oke"), nil
 	for _, tc := range []struct {
 		name string
 		k    Keys
@@ -162,6 +168,7 @@ func TestM18KeysEndedEarly(t *testing.T) {
 		{"after the forged offer got ok", ok, func(p string, n int64) error { return os.Truncate(p, n-10) }, "fail", false},
 		{"cut after the forged offer got ok", ok, func(p string, n int64) error { return os.Truncate(p, n-10) }, "fail", true},
 		{"after four refusals", keysRun(), func(p string, n int64) error { return os.Truncate(p, n-10) }, "void", false},
+		{"in the last offer", unanswered, func(string, int64) error { return nil }, "void", false},
 		{"with no records", ok, func(p string, _ int64) error { return os.Remove(p) }, "void", false},
 		{"its records missing", ok, func(p string, _ int64) error { return os.Remove(p) }, "void", true},
 		{"its records empty", ok, func(p string, _ int64) error { return os.Truncate(p, 0) }, "void", true},
