@@ -63,13 +63,18 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 		add("x04-a-restart-identity", func() (g1.Observation, error) { return RestartIdentity(dir) })
 		add("x04-b-control", func() (g1.Observation, error) { return BControl(dir) })
 	}
+	// Only a run whose driver missed a step has x04-missed.
+	if o, ok, err := Missed(dir); ok {
+		add("x04-missed", func() (g1.Observation, error) { return o, err })
+	}
 	return besideFails(obs, "x04-evidence"), nil
 }
 
 // besideFails gives obs' first, a precondition that does not hold, kind
-// if another of obs fails, as it would hide that.
+// if another of obs fails, as it would hide that. It may be why the
+// driver missed something, so x04-missed does not count.
 func besideFails(obs []g1.Observation, kind string) []g1.Observation {
-	if obs[0].Result != "holds" && slices.ContainsFunc(obs, func(o g1.Observation) bool { return o.Result == "fail" }) {
+	if obs[0].Result != "holds" && slices.ContainsFunc(obs, func(o g1.Observation) bool { return o.Result == "fail" && o.Kind != "x04-missed" }) {
 		obs[0].Kind = kind
 	}
 	return obs

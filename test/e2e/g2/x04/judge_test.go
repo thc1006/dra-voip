@@ -150,16 +150,22 @@ func TestJudgeX04Stopped(t *testing.T) {
 		})
 	}
 	// A cluster without two blocks decides a run alone only if nothing
-	// fails.
+	// but what the driver missed fails.
 	for want, rec := range map[string][]events.Event{"FAIL": quarantine, "INVALID": nil} {
 		dir := isolationRun(t, rec, nil)
-		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "slices.json"): `{"items": []}`})
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "slices.json"): `{"items": []}`, filepath.Join(dir, "missed.txt"): "cluster: relay-c has no block within 120 s\n"})
 		var r g1.VariantRun
 		if err := r.JudgeFiles("X04", dir, dir, func(dir string) ([]g1.Observation, error) { return JudgeX04(dir, "main") }); err != nil {
 			t.Fatal(err)
 		}
-		if string(r.Verdict.Value) != want || len(r.Observations) != 8 || !strings.Contains(fmt.Sprint(r.Observations[0].Reasons), "the cluster has 0 blocks") {
+		if string(r.Verdict.Value) != want || !strings.Contains(fmt.Sprint(r.Observations[0].Reasons), "the cluster has 0 blocks") {
 			t.Errorf("without blocks: verdict %+v of %+v, want %s and why x04-precondition does not hold", r.Verdict, r.Observations, want)
 		}
+	}
+	// The driver ended in order as C got no block.
+	dir := isolationRun(t, nil, nil)
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "missed.txt"): "cluster: relay-c has no block within 120 s\n"})
+	if obs, err := JudgeX04(dir, "main"); err != nil || !first(obs[len(obs)-1], "x04-missed", "fail relay-c has no block") {
+		t.Errorf("JudgeX04() of a run whose C got no block = %+v, %v; want x04-missed to fail", obs, err)
 	}
 }
