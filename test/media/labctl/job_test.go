@@ -235,15 +235,17 @@ func TestJobLeavesNoG0run(t *testing.T) {
 	}
 }
 
-// waitFile waits for the file a fake g0run makes once its trap is set.
-func waitFile(t *testing.T, path string) {
+// waitFile waits for the file that job id's fake g0run makes once its trap
+// is set, while the job runs and for a minute at most.
+func waitFile(t *testing.T, state, id, path string) {
 	t.Helper()
-	for i := 0; ; i++ {
+	for start := time.Now(); ; {
 		if _, err := os.Stat(path); err == nil {
 			return
 		}
-		if i == 500 {
-			t.Fatalf("g0run never made %s", path)
+		if code, out := job(t, "status", "-state", state, id); code != exitRunning || time.Since(start) > time.Minute {
+			log, _ := os.ReadFile(filepath.Join(jobDir(state, id), "out.log"))
+			t.Fatalf("g0run never made %s; job %s%s", path, out, log)
 		}
 		time.Sleep(20 * time.Millisecond) //nolint:forbidigo // poll interval
 	}
@@ -315,7 +317,7 @@ func TestJobCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := startG0run(t, state)
-	waitFile(t, filepath.Join(os.Getenv("HOME"), "started"))
+	waitFile(t, state, id, filepath.Join(os.Getenv("HOME"), "started"))
 	if code, out := job(t, "cancel", "-state", state, id); code != 0 || out != "canceled\n" {
 		t.Errorf("cancel: exit %d, %q", code, out)
 	}
@@ -345,7 +347,7 @@ func TestJobCancelRebuildDuringM01(t *testing.T) {
 	if code != 0 || !ok {
 		t.Fatalf("start: exit %d, %q", code, out)
 	}
-	waitFile(t, mark+".started")
+	waitFile(t, state, id, mark+".started")
 	// Two cancels during g0run's teardown: the supervisor gets both,
 	// g0run only the first.
 	first := make(chan string)
