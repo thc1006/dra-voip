@@ -301,6 +301,15 @@ g2_kamailio() {
   wait_for 120 acked
 }
 
+# g2_config writes Kamailio's g2.cfg and the log of kamailio -c, which
+# says whether Kamailio accepted it, into $1.
+g2_config() {
+  local kam=(k exec -n kamailio deploy/kamailio -c kamailio --)
+  mkdir -p "$1/kamailio" "$1/logs"
+  "${kam[@]}" kamailio -c -f /cfg/g2.cfg >"$1/logs/kamailio-check.log" 2>&1 || true
+  "${kam[@]}" cat /cfg/g2.cfg >"$1/kamailio/g2.cfg"
+}
+
 # g2_blocks loads each worker's table inet dravoip and publishes the blocks.
 g2_blocks() {
   local w ip
@@ -394,12 +403,8 @@ clock_probes() {
 # A failed step does not stop the others; then it returns 1.
 g2_record() {
   local skipped=$out/skipped.txt out=$1 rc=0 n m c node uid w
-  local kam=(k exec -n kamailio deploy/kamailio -c kamailio --)
-  mkdir -p "$out/kamailio" "$out/logs"
-  "${kam[@]}" cat /cfg/g2.cfg >"$out/kamailio/g2.cfg" || rc=1
-  "${kam[@]}" cat /etc/kamailio/dra-voip/ua.list >"$out/kamailio/ua.list" || rc=1
-  # Its log says whether Kamailio accepted the config.
-  "${kam[@]}" kamailio -c -f /cfg/g2.cfg >"$out/logs/kamailio-check.log" 2>&1 || true
+  g2_config "$out" || rc=1
+  k exec -n kamailio deploy/kamailio -c kamailio -- cat /etc/kamailio/dra-voip/ua.list >"$out/kamailio/ua.list" || rc=1
   g2cfg_sha256 "$stage/chart/files/g2.cfg" >"$out/stage-g2.cfg.sha256" || rc=1
   n=$(kamailio_restarts) || rc=1
   k logs -n kamailio deploy/kamailio -c kamailio >"$out/logs/kamailio.log" || rc=1

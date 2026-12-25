@@ -30,22 +30,20 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // NoteG2 adds to r the record of the G2 path that lib.sh's g2_record
-// left in dir/record/g2, and the images that the Kamailio Pod in pods, an
+// left in dir/record/g2, with the g2.cfg that g3.sh read once Kamailio was up
+// in dir/record/g2-start, and the images that the Kamailio Pod in pods, an
 // API snapshot, ran; Kamailio's by the config ID in its record in images.
-// The record does not hold when it is missing, when Kamailio's g2.cfg is
-// not the stage's, or when it logs no G2-FORBIDDEN line, without which
-// the 403 replies cannot be counted.
+// The record holds only when it is there, Kamailio's g2.cfg was the stage's
+// and accepted by kamailio -c at the start and at the end, and g2.cfg logs a
+// G2-FORBIDDEN line, without which the 403 replies cannot be counted.
 func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) error {
 	rec := filepath.Join(dir, "record", "g2")
-	cfg, err := os.ReadFile(filepath.Join(rec, "kamailio", "g2.cfg"))
-	if err != nil {
-		return err
-	}
 	stage, err := os.ReadFile(filepath.Join(rec, "stage-g2.cfg.sha256"))
 	if err != nil {
 		return err
@@ -56,12 +54,31 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 	}
 	// The chart's block scalar drops the final newlines, and g2cfg_sha256
 	// hashes the stage's file without them.
-	sum := fmt.Sprintf("%x", sha256.Sum256(bytes.TrimRight(cfg, "\n")))
-	if want := strings.TrimSpace(string(stage)); sum != want {
-		return fmt.Errorf("the Kamailio Pod's g2.cfg has SHA-256 %s, the stage's %s", sum, want)
+	sum := strings.TrimSpace(string(stage))
+	var reads []runjson.CfgRead
+	for _, read := range []struct {
+		at  runjson.CfgReadAt
+		dir string
+	}{{"start", rec + "-start"}, {"end", rec}} {
+		cfg, err := os.ReadFile(filepath.Join(read.dir, g0a.G2Cfg))
+		if err != nil {
+			return err
+		}
+		if got := fmt.Sprintf("%x", sha256.Sum256(bytes.TrimRight(cfg, "\n"))); got != sum {
+			return fmt.Errorf("the Kamailio Pod's g2.cfg has SHA-256 %s at the %s, the stage's %s", got, read.at, sum)
+		}
+		if !bytes.Contains(cfg, []byte("G2-FORBIDDEN")) {
+			return errors.New("the Kamailio Pod's g2.cfg logs no G2-FORBIDDEN line")
+		}
+		c, err := g0a.StageConfigReads(read.dir, g0a.G2Cfg, read.at)
+		if err != nil {
+			return fmt.Errorf("the Kamailio Pod's g2.cfg at the %s: %w", read.at, err)
+		}
+		reads = append(reads, c...)
 	}
-	if !bytes.Contains(cfg, []byte("G2-FORBIDDEN")) {
-		return errors.New("the Kamailio Pod's g2.cfg logs no G2-FORBIDDEN line")
+	params, err := g0a.Modparams(filepath.Join(rec, g0a.G2Cfg))
+	if err != nil {
+		return err
 	}
 	p, err := kamailioPod(pods)
 	if err != nil {
@@ -79,7 +96,7 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 	if _, digest, ok := strings.Cut(executor, "@"); ok {
 		executor = digest
 	}
-	r.Kamailio = &runjson.Kamailio{Image: kamailio, CfgSHA256: runjson.SHA256(sum)}
+	r.Kamailio = &runjson.Kamailio{Image: kamailio, CfgSHA256: runjson.SHA256(sum), Modparams: params, CfgReads: reads}
 	r.G2 = &runjson.G2{WitnessSource: "kamailio", ExecutorImage: runjson.PodImage{Ref: ref, Digest: runjson.ImageID(executor)},
 		UAListSHA256: runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(ua)))}
 	r.G2.GuardLines, r.G2.Replies403 = guardLines(rec, p)

@@ -350,6 +350,7 @@ func TestLabLookG2(t *testing.T) {
 			labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(`{"items": []}`) + `
 cp "` + g2 + `/pods.json" "$r/pods.json"
 cp -R "` + g2 + `/record/g2" "$r/g2"
+cp -R "` + g2 + `/record/g2" "$r/g2-start"
 ` + tc.script + "\n"})
 			var r g1.VariantRun
 			t.Setenv("HOME", t.TempDir())
