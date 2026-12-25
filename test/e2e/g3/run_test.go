@@ -124,6 +124,60 @@ func TestRunnerRun(t *testing.T) {
 	}
 }
 
+// With StopFailed the variants after a failed one do not run, and a case
+// that only those list in Also has a summary without runs.
+func TestRunnerStopFailed(t *testing.T) {
+	Judges["T98"] = func(string) ([]g1.Observation, error) { return []g1.Observation{{Kind: "t98", Result: "holds"}}, nil }
+	t.Cleanup(func() { delete(Judges, "T98") })
+	for _, stop := range []bool{false, true} {
+		// The seed runs one of the two last.
+		for also := range 2 {
+			root, dir := t.TempDir(), filepath.Join(t.TempDir(), "T00")
+			c := fakeCase(t, root)
+			c.Variants[0].Env, c.Variants[1].Env = []string{"SEEN=x"}, []string{"SEEN=x"}
+			c.Variants[also].Also = []string{"T98"}
+			rn := &Runner{Root: root, Head: "c0ffee", Look: recordAll, StopFailed: stop}
+			a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one", "two"}, Purpose: "check", Environment: "lab"}
+			sum, err := rn.Run(t.Context(), c, a, 5, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]int{false: 2, true: 1}[stop]; sum.Verdict != "FAIL" || len(sum.Variants) != want {
+				t.Errorf("StopFailed %v: %s with variants %+v, want FAIL with %d", stop, sum.Verdict, sum.Variants, want)
+			}
+			var other g1.Summary
+			b, err := os.ReadFile(filepath.Join(dir, "also", "T98", "series-1-attempt-1.json"))
+			if err == nil {
+				err = json.Unmarshal(b, &other)
+			}
+			want := runjson.VerdictValue("PASS")
+			if _, err := os.Stat(filepath.Join(dir, c.Variants[also].Name)); err != nil {
+				want = "INVALID"
+			}
+			if err != nil || other.CaseID != "T98" || other.Verdict != want {
+				t.Errorf("StopFailed %v: T98's summary %+v (%v), want %s", stop, other, err, want)
+			}
+		}
+	}
+}
+
+// With StopFailed no variant runs after one whose run cannot be written.
+func TestRunnerStopFailedWrite(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	c := fakeCase(t, root)
+	for i := range c.Variants {
+		c.Variants[i].Env = append(c.Variants[i].Env, "WRITE_RUN=1")
+	}
+	a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one", "two"}, Purpose: "check", Environment: "lab"}
+	_, err := (&Runner{Root: root, Head: "c0ffee", Look: recordAll, StopFailed: true}).Run(t.Context(), c, a, 5, dir)
+	if err == nil {
+		t.Error("Run() wrote a run.json over the driver's")
+	}
+	if ran, _ := filepath.Glob(filepath.Join(dir, "*", "seen")); len(ran) != 1 {
+		t.Errorf("drivers ran in %q, want one", ran)
+	}
+}
+
 // A variant with its own driver runs that one in place of the case's.
 func TestRunnerVariantDriver(t *testing.T) {
 	root, dir := t.TempDir(), filepath.Join(t.TempDir(), "T00")

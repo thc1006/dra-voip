@@ -41,13 +41,15 @@ import (
 // labRun is what a Runner needs on the lab of this host: the repository,
 // the lab's state directory, the stage that hack/lab/g3.sh installs from,
 // the options of its install and those its variants add, whether its
-// runs are formal, and with dry set, where each step is printed instead
-// of run.
+// runs are formal, whether a failed attempt keeps the lab, and with dry
+// set, where each step is printed instead of run. marked is set while the
+// lab has the install of this run, or part of it.
 type labRun struct {
 	root, state, stage string
 	install            []string
 	variantInstall     map[string][]string
-	formal             bool
+	formal, keepFailed bool
+	marked             bool
 	dry                io.Writer
 	lock               *os.File
 }
@@ -138,6 +140,7 @@ func (l *labRun) kubeconfig() (string, error) {
 func (l *labRun) setup(ctx context.Context, r *g1.VariantRun, dir string) error {
 	// A variant that ended before look still holds the lock.
 	l.unlock()
+	l.marked = false
 	if err := l.labctl(ctx, "revert", filepath.Join(dir, "revert.txt")); err != nil {
 		return err
 	}
@@ -159,6 +162,7 @@ func (l *labRun) setup(ctx context.Context, r *g1.VariantRun, dir string) error 
 		if err := labctl.MarkNeedsRevert(l.state, id, n); err != nil {
 			return err
 		}
+		l.marked = true
 	}
 	// The host may have changed since the attempt's preflight.
 	if l.formal {
@@ -304,6 +308,73 @@ func (l *labRun) unlock() {
 		_ = l.lock.Close()
 		l.lock = nil
 	}
+}
+
+// keptReason starts the reason of a needs-revert mark that keep wrote.
+const keptReason = "kept by -keep-failed: "
+
+// revertCmd is the command that reverts the lab.
+func (l *labRun) revertCmd() string {
+	return filepath.Join(l.state, "bin", "current", "labctl") + " revert -state " + l.state
+}
+
+// kept is an error when -keep-failed left the lab to be looked at, which
+// the first revert of an attempt would undo. A mark that cannot be read
+// does not count, as a revert is the safe way out.
+func (l *labRun) kept() error {
+	id, err := l.build()
+	if err != nil {
+		return err
+	}
+	if n, err := labctl.ReadNeedsRevert(l.state, id); err == nil && n != nil && strings.HasPrefix(n.Reason, keptReason) {
+		return fmt.Errorf("the lab is %s; to revert it, run %s", n.Reason, l.revertCmd())
+	}
+	return nil
+}
+
+// keep leaves the lab as the attempt in dir left it, says so in its
+// needs-revert mark, and prints on w how to use and revert it. The lab
+// lock is free after it.
+func (l *labRun) keep(w io.Writer, dir string) error {
+	l.unlock()
+	lock, err := labctl.Lock("g3run", l.state)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	id, err := l.build()
+	if err != nil {
+		return err
+	}
+	n, err := labctl.ReadNeedsRevert(l.state, id)
+	if err != nil {
+		return err
+	}
+	if n == nil {
+		return errors.New("the lab was reverted before it could be kept")
+	}
+	n.Reason = keptReason + dir
+	if err := labctl.MarkNeedsRevert(l.state, id, *n); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "the lab is kept, not reverted: KUBECONFIG=%s\nto revert it, run %s\n",
+		filepath.Join(l.state, "builds", id, "kubeconfig"), l.revertCmd())
+	return err
+}
+
+// finish ends the attempt in dir. With keepFailed it keeps the lab of one
+// that failed without an error of the runner, but not of a canceled one or
+// one whose last variant stopped before its install. A lab it cannot keep
+// is reverted.
+func (l *labRun) finish(ctx context.Context, w io.Writer, dir string, failed bool) error {
+	var err error
+	if l.keepFailed && failed && l.marked && ctx.Err() == nil {
+		if err = l.keep(w, dir); err == nil {
+			return nil
+		}
+		err = fmt.Errorf("keep the lab: %w", err)
+	}
+	return errors.Join(err, l.end(ctx, dir))
 }
 
 // endLimit bounds the end's revert and check, which took 95 to 101 s on

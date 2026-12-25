@@ -2078,6 +2078,212 @@ func TestLabSetupRefuses(t *testing.T) {
 	}
 }
 
+// With keepFailed only the lab of an attempt that failed, was not canceled
+// and installed something stays: marked, unlocked and with the command that
+// reverts it. The next attempt is refused until the mark is gone.
+func TestLabKeepFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name                            string
+		keep, installed, failed, cancel bool
+		kept                            bool
+	}{
+		{"failed", true, true, true, false, true},
+		{"pass", true, true, false, false, false},
+		{"canceled", true, true, true, true, false},
+		{"nothing installed", true, false, true, false, false},
+		{"no option", false, true, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, state, dir := t.TempDir(), t.TempDir(), t.TempDir()
+			t.Setenv("HOME", t.TempDir())
+			calls, mark := filepath.Join(state, "calls"), filepath.Join(state, "builds", "b1", "needs-revert")
+			if err := os.MkdirAll(filepath.Dir(mark), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			labfake.WriteFiles(t, map[string]string{
+				filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\necho \"$1\" >>" + calls + "\nrm -f " + mark + "\n",
+				filepath.Join(state, "current"):                  "b1\n",
+				filepath.Join(root, "hack", "lab", "g3.sh"):      "#!/bin/sh\n",
+			})
+			l := &labRun{root: root, state: state, stage: t.TempDir(), keepFailed: tc.keep}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.installed {
+				if err := l.setup(ctx, &g1.VariantRun{}, dir); err != nil {
+					t.Fatal(err)
+				}
+				_ = os.Remove(calls)
+			}
+			if tc.cancel {
+				cancel()
+			}
+			var out bytes.Buffer
+			if err := l.finish(ctx, &out, dir, tc.failed); err != nil {
+				t.Fatal(err)
+			}
+			want, revert := "revert\ncheck\n", filepath.Join(state, "bin", "current", "labctl")+" revert -state "+state
+			if tc.kept {
+				want = ""
+			}
+			if b, _ := os.ReadFile(calls); string(b) != want {
+				t.Errorf("labctl ran %q, want %q", b, want)
+			}
+			if got := strings.Contains(out.String(), revert); got != tc.kept {
+				t.Errorf("printed %q, with the revert command %v, want %v", out.String(), got, tc.kept)
+			}
+			if lock, err := labctl.Lock("next", state); err != nil {
+				t.Errorf("the lab lock is held after the attempt: %v", err)
+			} else {
+				_ = lock.Close()
+			}
+			// The runner needs its own repository here, for the commit.
+			var stderr bytes.Buffer
+			ev := t.TempDir()
+			args := []string{"-env=lab", "-evidence=" + ev, "-stage=" + t.TempDir(), "-lab-state=" + state, "-purpose=formal", "T01"}
+			if got := run(t.Context(), args, io.Discard, &stderr); got != 1 || strings.Contains(stderr.String(), revert) != tc.kept {
+				t.Errorf("the next attempt: exit %d, %q; want 1, for the kept lab %v", got, stderr.String(), tc.kept)
+			}
+			if entries, _ := os.ReadDir(ev); len(entries) != 0 {
+				t.Errorf("the refused attempt left %d entries in the evidence directory", len(entries))
+			}
+		})
+	}
+}
+
+// fakeLab makes a lab with build b1, whose labctl and F03 driver write
+// what ran to calls, and changes to a repository with the driver, which
+// also runs the shell command driver. It returns the lab's state.
+func fakeLab(t *testing.T, driver string) string {
+	t.Helper()
+	root, state := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(root)
+	calls := filepath.Join(state, "calls")
+	if err := os.MkdirAll(filepath.Join(state, "builds", "b1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(state, "bin", "current", "labctl"):      "#!/bin/sh\necho \"$1\" >>" + calls + "\n",
+		filepath.Join(state, "current"):                       "b1\n",
+		filepath.Join(root, "hack", "lab", "g3.sh"):           "#!/bin/sh\n",
+		filepath.Join(root, "test", "e2e", "g3", "f02lab.sh"): "#!/bin/sh\necho driver >>" + calls + "\n" + driver + "\n",
+	})
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "t"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %q: %v\n%s", args, err, out)
+		}
+	}
+	return state
+}
+
+// A check with -keep-failed ends after its first variant, INVALID here as
+// g3.sh records nothing, and the next one leaves the kept lab alone.
+func TestLabKeepFailedRun(t *testing.T) {
+	state, ev := fakeLab(t, ""), t.TempDir()
+	calls := filepath.Join(state, "calls")
+	for _, want := range []string{"the lab is kept, not reverted", "the lab is kept by -keep-failed: " + filepath.Join(ev, "F03")} {
+		var out bytes.Buffer
+		args := []string{"-env=lab", "-evidence=" + ev, "-stage=" + t.TempDir(), "-lab-state=" + state, "-keep-failed", "F03"}
+		if got := run(t.Context(), args, &out, &out); got != 1 || !strings.Contains(out.String(), want) {
+			t.Errorf("run(%q) = %d, want 1 and %q\n%s", args, got, want, out.String())
+		}
+		if b, _ := os.ReadFile(calls); string(b) != "revert\ndriver\n" {
+			t.Errorf("ran %q, want one revert and one driver", b)
+		}
+	}
+}
+
+// The lab is reverted when the runner itself fails, here as the driver
+// took its run.json, and when the lab cannot be kept, here as its mark is
+// gone.
+func TestLabKeepFailedReverts(t *testing.T) {
+	for name, driver := range map[string]string{"runner error": `mkdir "$1/run.json"`, "no mark": `rm "$LAB_STATE/builds/b1/needs-revert"`} {
+		t.Run(name, func(t *testing.T) {
+			state, ev := fakeLab(t, driver), t.TempDir()
+			var out bytes.Buffer
+			args := []string{"-env=lab", "-evidence=" + ev, "-stage=" + t.TempDir(), "-lab-state=" + state, "-keep-failed", "F03"}
+			if got := run(t.Context(), args, &out, &out); got != 1 || strings.Contains(out.String(), "the lab is kept") {
+				t.Errorf("run(%q) = %d, want 1 and a lab that is not kept\n%s", args, got, out.String())
+			}
+			if b, _ := os.ReadFile(filepath.Join(state, "calls")); string(b) != "revert\ndriver\nrevert\ncheck\n" {
+				t.Errorf("ran %q, want a revert and a check after the driver", b)
+			}
+		})
+	}
+}
+
+// When the revert before a later variant fails, the lab has no install of
+// that variant and is reverted.
+func TestLabKeepFailedRevertFails(t *testing.T) {
+	state, dir := fakeLab(t, ""), t.TempDir()
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &labRun{root: root, state: state, stage: t.TempDir(), keepFailed: true}
+	if err := l.setup(t.Context(), &g1.VariantRun{}, dir); err != nil {
+		t.Fatal(err)
+	}
+	labctlFile := filepath.Join(state, "bin", "current", "labctl")
+	labfake.WriteFiles(t, map[string]string{labctlFile: "#!/bin/sh\nexit 1\n"})
+	if err := l.setup(t.Context(), &g1.VariantRun{}, dir); err == nil {
+		t.Fatal("setup passed with a failed revert")
+	}
+	labfake.WriteFiles(t, map[string]string{labctlFile: "#!/bin/sh\necho \"$1\" >>" + filepath.Join(state, "calls") + "\n"})
+	_ = os.Remove(filepath.Join(state, "calls"))
+	if err := l.finish(t.Context(), io.Discard, dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(state, "calls")); string(b) != "revert\ncheck\n" {
+		t.Errorf("labctl ran %q, want revert and check", b)
+	}
+}
+
+// Only a mark that keep wrote refuses an attempt. The one a killed run
+// left, and one that cannot be read, do not.
+func TestLabKept(t *testing.T) {
+	state := fakeLab(t, "")
+	l := &labRun{state: state}
+	for reason, want := range map[string]bool{"the G3 runner installs dra-voip for x": false, keptReason + "x": true} {
+		if err := labctl.MarkNeedsRevert(state, "b1", labctl.NeedsRevert{Schema: 1, RunID: "g3-x", Reason: reason, At: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.kept(); (err != nil) != want {
+			t.Errorf("kept() with the mark %q = %v, want an error %v", reason, err, want)
+		}
+	}
+	labfake.WriteFiles(t, map[string]string{filepath.Join(state, "builds", "b1", "needs-revert"): "x"})
+	if err := l.kept(); err != nil {
+		t.Errorf("kept() with a mark that cannot be read = %v, want nil", err)
+	}
+}
+
+// A lab that was reverted before keep got the lock is not marked as kept.
+func TestLabKeepReverted(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	if err := os.MkdirAll(filepath.Join(state, "builds", "b1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	labfake.WriteFiles(t, map[string]string{filepath.Join(state, "current"): "b1\n"})
+	if err := (&labRun{state: state}).keep(io.Discard, "dir"); err == nil {
+		t.Error("kept a lab without a needs-revert mark")
+	}
+	if n, err := labctl.ReadNeedsRevert(state, "b1"); err != nil || n != nil {
+		t.Errorf("mark %+v, %v; want none", n, err)
+	}
+}
+
+func TestKeepFailedRefused(t *testing.T) {
+	for _, args := range [][]string{{"-env=kind", "D12"}, {"-env=lab", "-stage=s", "-purpose=formal", "T01"}} {
+		var stderr bytes.Buffer
+		if got := run(t.Context(), append([]string{"-keep-failed", "-evidence=" + t.TempDir()}, args...), io.Discard, &stderr); got != 2 ||
+			!strings.Contains(stderr.String(), "-keep-failed is for a check on the lab") {
+			t.Errorf("run(%q) = %d, %q; want 2 and the reason", args, got, stderr.String())
+		}
+	}
+}
+
 // An end whose revert and check fail says so, and keeps what labctl
 // printed.
 func TestLabEndFails(t *testing.T) {
