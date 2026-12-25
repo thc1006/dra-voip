@@ -239,15 +239,27 @@ func started(t *testing.T, starts string) []string {
 	return slices.Collect(strings.Lines(string(b)))
 }
 
-// gone reports whether the RTPengine last started has exited.
-func gone(t *testing.T, starts string) bool {
+// startedPID returns the PID of the RTPengine last started. A signal to 0
+// or less would reach the test's own process group, or every process.
+func startedPID(t *testing.T, starts string) int {
 	t.Helper()
 	lines := started(t, starts)
 	if len(lines) == 0 {
 		t.Fatal("RTPengine never started")
 	}
-	pid, _ := strconv.Atoi(strings.Fields(lines[len(lines)-1])[0])
-	return syscall.Kill(pid, 0) == syscall.ESRCH
+	// Without the space after it, the PID may be cut.
+	first, _, ok := strings.Cut(lines[len(lines)-1], " ")
+	pid, err := strconv.Atoi(first)
+	if !ok || err != nil || pid <= 1 {
+		t.Fatalf("RTPengine's start %q has no PID", lines[len(lines)-1])
+	}
+	return pid
+}
+
+// gone reports whether the RTPengine last started has exited.
+func gone(t *testing.T, starts string) bool {
+	t.Helper()
+	return syscall.Kill(startedPID(t, starts), 0) == syscall.ESRCH
 }
 
 func TestDemoMediaGatesToRTPengine(t *testing.T) {
