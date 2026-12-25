@@ -13,8 +13,9 @@ The guide follows the code on main at
 `a60691dfc9d1a417505850ea5c8c82559665a34fc5c26fb2b70efe108b1b521b`. A step marked *Not
 yet run from this guide* has not been followed from this text, most because it needs a
 lab host; where some of its lines were run as written at that commit, the step says
-which. [#2970](https://github.com/thc1006/dra-voip/issues/2970) asks another person to
-follow the guide on a clean host.
+which. Build the lab from main, not from that commit.
+[#2970](https://github.com/thc1006/dra-voip/issues/2970) asks another person to follow the
+guide on a clean host.
 
 | VM | Runs | vCPUs | Memory | Disk | lab-mgmt | lab-media |
 |---|---|---|---|---|---|---|
@@ -39,6 +40,13 @@ The development host builds the lab tools and the images. It needs Linux on amd6
 probes, podman for [hack/build-images.sh](../hack/build-images.sh), `jq`, and ssh and scp
 to the lab host. The clone must use SHA-256 object IDs, as the repository does: `make lab-tools`
 refuses any other commit ID.
+
+On Debian 13 the packages are `git make gcc libc6-dev podman jq curl openssh-client`. Its
+`golang-go` is Go 1.24, so take Go from <https://go.dev/dl/>, unpack it into `/usr/local`
+and put `/usr/local/go/bin` on `PATH`. After podman is installed, run
+`systemctl --user daemon-reload && systemctl --user start dbus.socket`. Before that,
+`hack/build-images.sh` stopped with `sd-bus call: Interactive authentication required.:
+Permission denied`, as the user had no session bus.
 
 ## The lab host
 
@@ -248,19 +256,22 @@ lab; another fails with `the lab is locked`.
 `labctl up` loads RTPengine into the workers and pjsua into the UA VMs, from archives in
 `dra-voip-lab/images` listed in `images.json` there. No script writes `images.json` yet. On
 the development host, build and save the two images, then read their IDs, the archives'
-SHA-256 and the commit. *Not yet run from this guide*; the `images.json` below, filled
-in, was read without error by labctl's `ReadImages`.
+SHA-256 and the commit. The archives and `images.json` go into a directory outside the
+clone, here `~/lab-images`: `lab.sh push` refuses a clone with an untracked `images.json`.
+*Not yet run from this guide*; the `images.json` below, filled in, was read without error
+by labctl's `ReadImages`.
 
 ```
+mkdir -p ~/lab-images
 hack/build-images.sh rtpengine pjsua
-podman save --format docker-archive -o rtpengine.tar localhost/dra-voip/rtpengine:mr26.0.1.33
-podman save --format docker-archive -o pjsua.tar localhost/dra-voip/pjsua:2.18-35-g24abb067
+podman save --format docker-archive -o ~/lab-images/rtpengine.tar localhost/dra-voip/rtpengine:mr26.0.1.33
+podman save --format docker-archive -o ~/lab-images/pjsua.tar localhost/dra-voip/pjsua:2.18-35-g24abb067
 podman image inspect --format '{{.Id}}' localhost/dra-voip/rtpengine:mr26.0.1.33 localhost/dra-voip/pjsua:2.18-35-g24abb067
-sha256sum rtpengine.tar pjsua.tar
+sha256sum ~/lab-images/rtpengine.tar ~/lab-images/pjsua.tar
 git rev-parse HEAD
 ```
 
-Write them into `images.json`, each image ID with `sha256:` before it:
+Write them into `~/lab-images/images.json`, each image ID with `sha256:` before it:
 
 ```json
 {
@@ -278,7 +289,7 @@ Write them into `images.json`, each image ID with `sha256:` before it:
 ```
 
 ```
-scp rtpengine.tar pjsua.tar images.json <lab-host>:dra-voip-lab/images/
+scp ~/lab-images/rtpengine.tar ~/lab-images/pjsua.tar ~/lab-images/images.json <lab-host>:dra-voip-lab/images/
 ```
 
 Kamailio needs no archive: the build pulls it on `cp` by its digest.
