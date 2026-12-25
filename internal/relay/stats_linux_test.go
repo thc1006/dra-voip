@@ -200,15 +200,17 @@ func TestReportStatsRefused(t *testing.T) {
 	}
 }
 
-// Serve reports the gate's totals before ReportDraining. A node without
-// the op refuses it with no op, and one that never answers lets it time
-// out; the relay then drains over a new connection and reports no more.
+// Serve reports the gate's totals before ReportDraining and before
+// ReportDrainComplete. A node without the op refuses it with no op and
+// gets no more; one that does not answer the first lets it time out. The
+// relay then drains over a new connection.
 func TestServeReportsStats(t *testing.T) {
 	old := statsTimeout
 	t.Cleanup(func() { statsTimeout = old })
 	for _, node := range []string{"new", "old", "silent"} {
 		if node == "silent" {
-			statsTimeout = 200 * time.Millisecond
+			// Long enough for the answer to its second report.
+			statsTimeout = time.Second
 		}
 		c, l := rawNode(t, 2)
 		authorized := call(c, authority.Request{Op: authority.OpAuthorizeStart})
@@ -248,14 +250,84 @@ func TestServeReportsStats(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		for _, want := range []string{drainingLine, drainedLine} {
-			if line := answer(t, conn, r, authority.OK); line != want {
-				t.Fatalf("%s node: request %q, want %q", node, line, want)
+		if line := answer(t, conn, r, authority.OK); line != drainingLine {
+			t.Fatalf("%s node: request %q, want ReportDraining", node, line)
+		}
+		if node != "old" {
+			if line := answer(t, conn, r, authority.OK); !strings.Contains(line, `"op":"ReportStats"`) {
+				t.Fatalf("%s node: request %q after ReportDraining, want ReportStats", node, line)
 			}
+		}
+		if line := answer(t, conn, r, authority.OK); line != drainedLine {
+			t.Fatalf("%s node: request %q, want ReportDrainComplete", node, line)
 		}
 		if err := receive(t, done); err != nil {
 			t.Errorf("%s node: Serve: %v", node, err)
 		}
+	}
+}
+
+// A draining relay reports its gate's totals every statsEvery, and once
+// more after the seal, with a delete answered during the drain.
+func TestServeReportsStatsInDrain(t *testing.T) {
+	old := statsEvery
+	t.Cleanup(func() { statsEvery = old })
+	statsEvery = 10 * time.Millisecond
+	c, l := rawNode(t, 2)
+	authorized := call(c, authority.Request{Op: authority.OpAuthorizeStart})
+	conn, r := acceptRaw(t, l)
+	answer(t, conn, r, authority.OK)
+	if err := <-authorized; err != nil {
+		t.Fatal(err)
+	}
+	g, j := udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20)
+	_, done := serveGate(t, t.Context(), c, demoEndpoint(t), g, j, io.Discard)
+	if err := conn.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	next := func() (req authority.Request) {
+		if err := json.Unmarshal([]byte(answer(t, conn, r, authority.OK)), &req); err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+	next()
+	next()
+	offer := withKey(testOffer, "dra-relay-epoch", epoch)
+	send(t, g, offer)
+	for next().Stats.Writes != 2 {
+	}
+	// The drain cancels this report, and with it the connection.
+	if _, err := r.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(authority.EncodePush(drainRequest(30000))); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	conn, r = acceptRaw(t, l)
+	if err := conn.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for next().Op != authority.OpReportDraining {
+	}
+	// The open call holds the barrier.
+	if req := next(); req.Op != authority.OpReportStats {
+		t.Fatalf("request %+v while draining, want ReportStats", req)
+	}
+	send(t, g, withKey(withKey(offer, "command", "delete"), "dra-request-id", "r2"))
+	var last authority.Request
+	for req := next(); req.Op != authority.OpReportDrainComplete; req = next() {
+		last = req
+	}
+	if err := receive(t, done); err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+	// The offer's and the delete's request and reply, and the seal.
+	if s := j.Stats(); s.Writes != 5 || last.Stats.Writes != s.Writes {
+		t.Errorf("last report %+v, journal %+v; want 5 writes in both", last, s)
 	}
 }
 
@@ -329,8 +401,9 @@ func TestReportDoesNotDelayClose(t *testing.T) {
 				t.Fatal(err)
 			}
 			conn, r = acceptRaw(t, l)
-			for _, want := range []string{statsLine, drainingLine, drainedLine} {
-				if line := answer(t, conn, r, authority.OK); line != want {
+			// The report after the seal has the journal's times.
+			for _, want := range []string{statsLine, drainingLine, `{"v":2,"op":"ReportStats",`, drainedLine} {
+				if line := answer(t, conn, r, authority.OK); !strings.HasPrefix(line, want) {
 					t.Fatalf("request %q, want %q", line, want)
 				}
 			}
