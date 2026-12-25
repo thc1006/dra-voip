@@ -24,16 +24,18 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
-// Precondition judges x04-precondition from slices.json, the
-// ResourceSlices that the driver kept before the first relay: the cluster
-// has two blocks of dra.voip, both on worker-a at 10.77.0.11 with 4 media
-// ports, so that relay C can only wait for relay A's block.
-func Precondition(dir string) (g1.Observation, error) {
+// Topology judges x04-topology from slices.json, the ResourceSlices that
+// the driver kept before the first relay: the cluster has two blocks of
+// dra.voip, both on worker-a at 10.77.0.11 with 4 media ports, so that
+// relay C can only wait for relay A's block. Anything else voids it, and
+// so does a slices.json that cannot be read.
+func Topology(dir string) g1.Observation {
 	var l resourceapi.ResourceSliceList
 	if err := g2.ReadJSON(dir, "slices.json", &l); err != nil {
-		return g1.Observation{}, err
+		return g1.NewObservation("x04-topology", nil, []string{g0a.MaskText(dir, err.Error())})
 	}
 	var voids []string
 	n := 0
@@ -61,5 +63,5 @@ func Precondition(dir string) (g1.Observation, error) {
 	if n != 2 {
 		voids = append(voids, fmt.Sprintf("the cluster has %d blocks of %s, not 2", n, endpoint.DriverName))
 	}
-	return g1.NewObservation("x04-precondition", nil, voids), nil
+	return g1.NewObservation("x04-topology", nil, voids)
 }

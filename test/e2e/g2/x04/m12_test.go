@@ -30,6 +30,8 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
 
 // writeRun writes a run directory of M12's driver with the node's event
@@ -113,19 +115,19 @@ func TestJudgeM12(t *testing.T) {
 		record             []events.Event
 	}{
 		{"handed over", "holds", "", record(cleaning, available, prepared, authorized)},
-		{"prepared early", "void", "x04-order: fail", record(cleaning, ev{"p1", 40, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}}, available, authorized)},
-		{"not taken over", "void", "x04-order: void [observation-requirement/x04-order: the record has no Prepare of claim c that succeeded " +
-			"observation-requirement/x04-order: the record has no AuthorizeStart of claim c that succeeded]", record(cleaning, available)},
+		{"prepared early", "fail", "before b-1 was Available again", record(cleaning, ev{"p1", 40, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}}, available, authorized)},
+		{"not taken over", "void", "observation-requirement/x04-order: the record has no Prepare of claim c that succeeded " +
+			"observation-requirement/x04-order: the record has no AuthorizeStart of claim c that succeeded", record(cleaning, available)},
 		{"node restarted without a stop", "void", "process p1 wrote no stop event", record(cleaning, available,
 			ev{"p2", 60, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}},
 			ev{"p2", 70, "authorize-result", map[string]string{"claim": "c", "result": "OK"}})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obs, err := JudgeM12(writeRun(t, tc.record, callC))
-			if err != nil || len(obs) != 6 || obs[0].Kind != "m12-precondition" || string(obs[0].Result) != tc.want {
-				t.Fatalf("JudgeM12() = %+v, %v; want m12-precondition %s", obs, err, tc.want)
+			if err != nil || len(obs) != 7 || obs[1].Kind != "x04-order" || string(obs[1].Result) != tc.want {
+				t.Fatalf("JudgeM12() = %+v, %v; want x04-order %s", obs, err, tc.want)
 			}
-			if got := fmt.Sprint(obs[0].Reasons); !strings.Contains(got, tc.reason) {
+			if got := fmt.Sprint(obs[1].Reasons); !strings.Contains(got, tc.reason) {
 				t.Errorf("reasons = %s, want one with %q", got, tc.reason)
 			}
 		})
@@ -138,8 +140,8 @@ func TestJudgeM12Topology(t *testing.T) {
 		t.Fatal(err)
 	}
 	obs, err := JudgeM12(dir)
-	if err != nil || len(obs) != 6 || obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), "x04-precondition: void") {
-		t.Errorf("JudgeM12() with one block = %+v, %v; want m12-precondition void for x04-precondition", obs, err)
+	if err != nil || len(obs) != 7 || obs[0].Kind != "x04-topology" || obs[0].Result != "void" {
+		t.Errorf("JudgeM12() with one block = %+v, %v; want x04-topology void", obs, err)
 	}
 }
 
@@ -154,8 +156,8 @@ func TestJudgeM12NoRecord(t *testing.T) {
 				t.Fatal(err)
 			}
 			obs, err := JudgeM12(dir)
-			if err != nil || obs[0].Result != "void" || obs[1].Kind != "m12-journal-clean" || obs[1].Result != "fail" {
-				t.Errorf("JudgeM12() with %s %q = %+v, %v; want m12-precondition void and m12-journal-clean fail", file, log, obs, err)
+			if err != nil || obs[1].Kind != "x04-order" || obs[1].Result != "void" || obs[2].Kind != "m12-journal-clean" || obs[2].Result != "fail" {
+				t.Errorf("JudgeM12() with %s %q = %+v, %v; want x04-order void and m12-journal-clean fail", file, log, obs, err)
 			}
 		}
 	}
@@ -173,8 +175,6 @@ func TestJudgeM12BadFiles(t *testing.T) {
 		{"handover without call", "handover.json", `{"block": "b-1", "new": "c"}`},
 		{"handover without A's claim", "handover.json", `{"block": "b-1", "new": "c", "call": "call-c", "oldEpoch": "e"}`},
 		{"handover without A's epoch", "handover.json", `{"block": "b-1", "new": "c", "call": "call-c", "old": "a"}`},
-		{"no slices", "slices.json", ""},
-		{"slices not JSON", "slices.json", "{"},
 		{"reply not JSON", "replies.jsonl", "{\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -223,8 +223,8 @@ func TestJudgeM12Replay(t *testing.T) {
 				t.Fatal(err)
 			}
 			obs, err := JudgeM12(dir)
-			if err != nil || len(obs) != 6 || obs[2].Kind != "m12-replay-sent" || string(obs[2].Result) != tc.sent ||
-				obs[3].Kind != "m12-refused" || string(obs[3].Result) != tc.refused {
+			if err != nil || len(obs) != 7 || obs[3].Kind != "m12-replay-sent" || string(obs[3].Result) != tc.sent ||
+				obs[4].Kind != "m12-refused" || string(obs[4].Result) != tc.refused {
 				t.Errorf("JudgeM12() = %+v, %v; want m12-replay-sent %s, m12-refused %s", obs, err, tc.sent, tc.refused)
 			}
 		})
@@ -248,8 +248,48 @@ func TestJudgeM12Journal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obs, err := JudgeM12(writeRun(t, handedOver, tc.ng))
-			if err != nil || len(obs) != 6 || obs[1].Kind != "m12-journal-clean" || string(obs[1].Result) != tc.want {
+			if err != nil || len(obs) != 7 || obs[2].Kind != "m12-journal-clean" || string(obs[2].Result) != tc.want {
 				t.Errorf("JudgeM12() = %+v, %v; want m12-journal-clean %s", obs, err, tc.want)
+			}
+		})
+	}
+}
+
+// A topology or an order that is not X04's leaves what another row shows.
+func TestVerdictBesideTopology(t *testing.T) {
+	early := record(ev{"p1", 10, "block-state", map[string]string{"block": "b-1", "to": "Cleaning"}},
+		ev{"p1", 40, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}},
+		ev{"p1", 50, "block-state", map[string]string{"block": "b-1", "to": "Available"}},
+		ev{"p1", 70, "authorize-result", map[string]string{"claim": "c", "result": "OK"}})
+	oneBlock := `{"items": [` + slice("dra.voip", "worker-a", "10.77.0.11", 4) + `]}`
+	judgeX04 := func(dir string) ([]g1.Observation, error) { return JudgeX04(dir, "main") }
+	for _, tc := range []struct {
+		name, want, reason string
+		judge              func(string) ([]g1.Observation, error)
+		record             []events.Event
+		ng                 []journal.Record
+		slices             string
+	}{
+		{"M12, nothing seen", "INVALID", "x04-topology", JudgeM12, nil, callC, oneBlock},
+		{"M12, prepared early", "FAIL", "x04-order", JudgeM12, early, callC, oneBlock},
+		{"M12, prepared early, no slices.json", "FAIL", "x04-order", JudgeM12, early, callC, ""},
+		{"M12, another call in the journal", "FAIL", "m12-journal-clean", JudgeM12, nil, append(own("call-c"), own("call-a")...), oneBlock},
+		{"X04, prepared early", "FAIL", "x04-order", judgeX04, early, callC, oneBlock},
+		{"X04, prepared early, no slices.json", "FAIL", "x04-order", judgeX04, early, callC, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeRun(t, tc.record, tc.ng)
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "slices.json"): tc.slices, filepath.Join(dir, "steps.txt"): stepsLog(rows(0, 20)...)})
+			if tc.slices == "" {
+				if err := os.Remove(filepath.Join(dir, "slices.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			obs, err := tc.judge(dir)
+			r := g1.VariantRun{Observations: obs}
+			r.Judge()
+			if err != nil || string(r.Verdict.Value) != tc.want || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), tc.reason) {
+				t.Errorf("verdict %+v, %v; want %s for %s", r.Verdict, err, tc.want, tc.reason)
 			}
 		})
 	}
