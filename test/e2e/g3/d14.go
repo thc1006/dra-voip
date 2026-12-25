@@ -20,6 +20,7 @@ package g3
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,6 +96,8 @@ type Reverted struct {
 	Relay2           corev1.Pod
 	Paused           string
 	Before, Record   []events.Event
+	BeforeErr        error // why Before may not be all
+	RecordErr        error // why Record may not be all
 }
 
 // D14Precondition judges d14-precondition: the paused Prepare hit its
@@ -130,6 +133,9 @@ func D14Precondition(m Reverted) g1.Observation {
 // conflict. Any other error shows no refusal.
 func NoNewGrant(m Reverted) g1.Observation {
 	const kind = "d14-no-new-grant"
+	if m.BeforeErr != nil {
+		return g1.NewObservation(kind, nil, []string{m.BeforeErr.Error()})
+	}
 	if len(m.Before) == 0 {
 		return g1.NewObservation(kind, nil, []string{"no event from before the snapshot was read"})
 	}
@@ -145,6 +151,9 @@ func NoNewGrant(m Reverted) g1.Observation {
 		}
 	}
 	var voids []string
+	if m.RecordErr != nil {
+		voids = append(voids, m.RecordErr.Error())
+	}
 	last := m.Before[len(m.Before)-1]
 	from := slices.IndexFunc(m.Record, func(e events.Event) bool { return e.Process == last.Process && e.Seq == last.Seq })
 	record := m.Record[from+1:]
@@ -192,6 +201,29 @@ func NoGrantBack(record []events.Event, boot string, err error) g1.Observation {
 		voids = append(voids, "of the dra-voip-node on the old state.db, "+lost)
 	}
 	return g1.NewObservation("d14-no-new-grant", grants(record, ""), voids)
+}
+
+// nodeLog returns dir's file name, a log of dra-voip-node, and its events.
+// err says why they may not be all. An empty log has no events and no err.
+func nodeLog(dir, name string) (log []byte, record []events.Event, err error) {
+	if log, err = os.ReadFile(filepath.Join(dir, name)); err != nil || len(log) == 0 {
+		return log, nil, err
+	}
+	// ReadEvents skips a last line without a newline, which may be a whole event.
+	record, err = g1.ReadEvents(strings.NewReader(string(log) + "\n"))
+	if err = cmp.Or(g1.LogCut(log), err); err != nil {
+		err = fmt.Errorf("%s: %w", name, err)
+	}
+	return log, record, err
+}
+
+// availableAgain returns the events of record that made one of blocks
+// Available.
+func availableAgain(record []events.Event, blocks []string) []events.Event {
+	return slices.DeleteFunc(slices.Clone(record), func(e events.Event) bool {
+		var d struct{ Block, To string }
+		return e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.To != "Available" || !slices.Contains(blocks, d.Block)
+	})
 }
 
 // beforeRevert returns the boot ID from before the revert of a disk run in
@@ -294,17 +326,34 @@ func reverted(dir string, m *Reverted) error {
 	for l := range strings.Lines(string(hits)) {
 		m.Hits = append(m.Hits, strings.TrimSuffix(l, "\n"))
 	}
-	log, err := os.ReadFile(filepath.Join(dir, "node-before-snapshot.log"))
-	if err != nil {
-		return err
-	}
-	m.Before, err = g1.ReadEvents(bytes.NewReader(log))
-	return err
+	_, m.Before, m.BeforeErr = nodeLog(dir, "node-before-snapshot.log")
+	return nil
 }
 
 // backWait is the least time that dra-voip-node has to come back once its
 // Node is Ready: that of d14.sh.
 const backWait = 180 * time.Second
+
+// maybeRan says why dra-voip-node may have run between revert and end, the
+// end of the wait, though its log shows nothing of it. It is "" when nothing
+// says so.
+func maybeRan(r *g1.Recovery, pods []corev1.Pod, revert, end time.Time) string {
+	if at := g1.StartedAfter(pods, revert); !at.IsZero() {
+		return "its log shows nothing of the container that started at " + at.UTC().Format(time.RFC3339)
+	}
+	for _, q := range r.Quarantines {
+		// Only dra-voip-node creates one.
+		if at := q.CreationTimestamp; q.Spec.Node == r.Node && at.After(revert) && !at.After(end) {
+			return "its log shows nothing of the dra-voip-node that created BlockQuarantine " + q.Name
+		}
+	}
+	for _, p := range pods {
+		if slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool { return s.State.Running != nil }) {
+			return "its Pod's status is from before the revert"
+		}
+	}
+	return ""
+}
 
 // d14Return sets r.Return to what was seen of the Node, where
 // dra-voip-node did not come back. A disk revert boots the node again, so
@@ -321,7 +370,6 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 	}
 	var m map[string]time.Time
 	var err error
-	started := g1.StartedAt(pods.Items)
 	if variant == "disk" {
 		if m, err = marks(filepath.Join(dir, "marks.tsv")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -331,7 +379,6 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 		if len(r.Record) < n {
 			log = nil // of a container from before the snapshot
 		}
-		started = g1.StartedAfter(pods.Items, m["revert"])
 	}
 	ret, err := readReturn(dir, r.Node, len(pods.Items) > 0)
 	if err != nil || ret == nil {
@@ -339,16 +386,18 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 	}
 	r.Return = ret
 	if variant != "disk" {
-		if !started.IsZero() {
-			ret.Lacks = append(ret.Lacks, "the wait did not see that its container started at "+started.UTC().Format(time.RFC3339))
+		if at := g1.StartedAt(pods.Items); !at.IsZero() {
+			ret.Lacks = append(ret.Lacks, "the wait did not see that its container started at "+at.UTC().Format(time.RFC3339))
 		}
 		return nil
 	}
 	if _, err := listed(dir, "relay-1-crictl.txt"); err != nil {
 		ret.Lacks = append(ret.Lacks, "relay-1's containers there were not read")
 	}
-	if !started.IsZero() && len(r.Record) == 0 && !bytes.Contains(log, []byte("dra-voip-node: ")) {
-		ret.Lacks = append(ret.Lacks, "its log shows nothing of the container that started at "+started.UTC().Format(time.RFC3339))
+	if !m["revert"].IsZero() && len(r.Record) == 0 && !bytes.Contains(log, []byte("dra-voip-node: ")) {
+		if why := maybeRan(r, pods.Items, m["revert"], m["wait-end"]); why != "" {
+			ret.Lacks = append(ret.Lacks, why)
+		}
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "boot-before.txt"))
 	if err != nil {
@@ -418,10 +467,6 @@ func D14(dir string) ([]g1.Observation, error) {
 			return nil, err
 		}
 	}
-	log, err := os.ReadFile(filepath.Join(dir, "node-after.log"))
-	if err != nil {
-		return nil, err
-	}
 	if len(granted.Spec.Owners) == 0 {
 		return nil, errors.New("eo-granted.json: the record has no owner")
 	}
@@ -442,34 +487,42 @@ func D14(dir string) ([]g1.Observation, error) {
 	case granted.Status.Generation <= copied.Status.Generation:
 		r.Setup = fmt.Sprintf("the record's generation went from %d to %d, not on", copied.Status.Generation, granted.Status.Generation)
 	}
-	if r.Record, err = g1.ReadEvents(bytes.NewReader(log)); err != nil {
-		return nil, err
-	}
+	r.Quarantines = quarantines.Items
+	var log []byte
+	var logErr error
+	log, r.Record, logErr = nodeLog(dir, "node-after.log")
 	if !memory && !r.Restarted {
 		if err := d14Return(dir, variant, log, &r); err != nil {
 			return nil, err
 		}
+		if variant == "disk" && r.Return != nil && logErr != nil {
+			r.Return.Lacks = append(r.Return.Lacks, "whether it registered is not known: "+logErr.Error())
+		}
+	}
+	record := r.Record
+	if logErr != nil {
+		// The quarantine may be in what was not read. A release that was read stays one.
+		r.Record = availableAgain(record, r.Blocks)
 	}
 	if r.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json")); err != nil {
 		return nil, err
 	}
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	r.Whole = err == nil && len(r.Slices) > 0
-	r.Quarantines = quarantines.Items
 	r.Killed, r.Relay = g1.Killed(relay)
 	stale := StaleReason(node, r.Blocks, before.Items, quarantines.Items)
 	if !memory {
-		record, boot := r.Record, ""
+		boot := ""
 		var unknown error
 		if variant == "disk" {
 			if boot, unknown = beforeRevert(dir); unknown != nil {
 				record = nil // a grant in it may be from before the revert
 			}
 		}
-		return append(obs, g1.Away(r), g1.FailClosed(r), stale, NoGrantBack(record, boot, unknown)), nil
+		return append(obs, g1.Away(r), g1.FailClosed(r), stale, NoGrantBack(record, boot, errors.Join(logErr, unknown))), nil
 	}
 	m := Reverted{Variant: variant, Point: point, Generations: [2]int64{copied.Status.Generation, granted.Status.Generation},
-		Record: r.Record}
+		Record: record, RecordErr: logErr}
 	if err := reverted(dir, &m); err != nil {
 		return nil, err
 	}
