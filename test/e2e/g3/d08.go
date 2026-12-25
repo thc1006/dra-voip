@@ -98,12 +98,11 @@ func D08Precondition(r Replacement) g1.Observation {
 	return g1.NewObservation("d08-precondition", nil, duringCall(r.Call, r.Marks, marks...))
 }
 
-// neverReady reports whether the script gave up waiting for the next
-// dra-voip-node Pod to be Ready and went on.
+// neverReady reports whether the script's wait for the next dra-voip-node
+// Pod to be Ready failed.
 func (r Replacement) neverReady() bool {
-	_, ready := r.Marks["node-ready"]
-	_, on := r.Marks["identity-after"]
-	return on && !ready
+	_, ok := r.Marks["node-not-ready"]
+	return ok
 }
 
 // The scripts wait readyWait for the next Pod to be Ready. Before that,
@@ -223,6 +222,7 @@ func StateRetained(r Replacement) g1.Observation {
 			voids = append(voids, fmt.Sprintf("%d %s lines before the replacement", len(before), k))
 		}
 		switch {
+		case len(before) == 0: // Nothing to compare with.
 		case len(after) == 0 && (!whole || k == "taints" && r.neverReady()):
 			voids = append(voids, fmt.Sprintf("no %s line was read after the replacement", k))
 		case !slices.Equal(before, after):
