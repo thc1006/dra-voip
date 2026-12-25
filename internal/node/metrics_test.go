@@ -102,6 +102,7 @@ func TestRunCountsBlocks(t *testing.T) {
 			t.Fatalf("Available blocks %v after %v, want 1; %s", testutil.ToFloat64(available), publishWait, r.publications())
 		}
 	}
+	t.Logf("counted at %s", r.at(time.Since(r.epoch)))
 }
 
 // histogram returns the sample count and sum of h's series with labels.
