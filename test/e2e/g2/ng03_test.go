@@ -67,6 +67,8 @@ func TestThroughGate(t *testing.T) {
 			ts[tested].Counters["backend-relay"] = NftCounter{Handle: 10}
 			t.Tables["worker-a"] = ts
 		}, "fail"},
+		{"backend-relay still, no rules after the requests", func(t *Through) { rulesLost(&t.Access) }, "void"},
+		{"delete refused, no rules after the requests", func(t *Through) { rulesLost(&t.Access); t.Records[3].Result = "error" }, "fail"},
 	} {
 		th := throughRun()
 		tc.change(&th)
@@ -92,6 +94,10 @@ func TestNG03(t *testing.T) {
 			t.Tables["worker-a"][tested].Counters["backend-relay"] = NftCounter{Handle: 10, Packets: 1}
 		}, []runjson.JudgmentResult{"holds", "holds"}},
 		{"connected as nobody", func(t *Through) { t.Connects["nobody"] = "connected c1 d6:result4:ponge" }, []runjson.JudgmentResult{"fail", "holds"}},
+		{"connected as nobody, no rules after the requests", func(t *Through) {
+			rulesLost(&t.Access)
+			t.Connects["nobody"] = "connected c1 d6:result4:ponge"
+		}, []runjson.JudgmentResult{"void", "void"}},
 	} {
 		th := throughRun()
 		tc.change(&th)

@@ -43,12 +43,13 @@ type Through struct {
 // ThroughGate judges ng03-through-gate: the sender got an ok reply to
 // the offer and to the delete, the gate journaled each with RTPengine's
 // ok reply, and the relays' user reached RTPengine's backend, as
-// backend-relay counted. A sender that could not send voids it.
+// backend-relay counted. A sender that could not send voids it, and so
+// do counters of rules that were not there all the time.
 func ThroughGate(t Through) g1.Observation {
 	if t.Unsent != "" {
 		return g1.NewObservation("ng03-through-gate", nil, []string{"the offer and the delete were not sent: " + t.Unsent})
 	}
-	var fails []string
+	var fails, voids []string
 	for _, name := range []string{"offer", "delete"} {
 		if r := t.Replies[name]; ngDict(r)["result"] != "ok" {
 			fails = append(fails, fmt.Sprintf("the sender got %q to the %s, not an ok reply", r, name))
@@ -66,10 +67,12 @@ func ThroughGate(t Through) g1.Observation {
 			fails = append(fails, fmt.Sprintf("the journal has no ok reply to request %s", id))
 		}
 	}
-	if d := t.delta(nftcount.BackendRelay); d < 1 {
+	if why := t.rulesGone(); why != "" {
+		voids = append(voids, why)
+	} else if d := t.delta(nftcount.BackendRelay); d < 1 {
 		fails = append(fails, fmt.Sprintf("counter %s counted %d packets of the relays' user to the backend", nftcount.BackendRelay, d))
 	}
-	return g1.NewObservation("ng03-through-gate", fails, nil)
+	return g1.NewObservation("ng03-through-gate", fails, voids)
 }
 
 // NG03 judges the run of NG03 in dir, which test/e2e/g2/m18.sh drives
