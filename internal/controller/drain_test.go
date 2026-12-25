@@ -97,7 +97,7 @@ func newDrainer(phase string, edit func(*v1alpha1.SetAuthoritySpec)) (*Drainer, 
 			Requester: "admin"}}}}
 	epochs := &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(phase)}}
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(edit)}}
-	d := &Drainer{Requests: reqs, Epochs: epochs, Sets: sets, Drains: &fakeDrains{epochs: epochs}, Pods: fake.NewClientset(runningPod()).CoreV1(),
+	d := &Drainer{Requests: reqs, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Drains: &fakeDrains{epochs: epochs}, Pods: fake.NewClientset(runningPod()).CoreV1(),
 		Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	d.Note = func(context.Context, string, string) error { return nil }
 	return d, reqs, epochs, sets
@@ -466,8 +466,12 @@ func TestDrainGoesOnOnOtherNode(t *testing.T) {
 		s.Drained = true
 	})
 	onNode(epochs, v1alpha1.RelayNodeStatus{Phase: "Registrable"})
-	epochs.items[1].Spec.SetID, epochs.items[1].Spec.ClaimUID = 8, "claim-8"
+	epochs.items[1].Spec.Block, epochs.items[1].Spec.SetID, epochs.items[1].Spec.ClaimUID = "ep-8", 8, "claim-8"
 	slices.Reverse(epochs.items)
+	owners, own := ownedBy("worker-b"), ownedBy("worker-a").items[0]
+	own.Spec.Blocks = []v1alpha1.BlockEntry{{Name: "ep-8", KamailioSetID: 8}}
+	owners.items = append(owners.items, own)
+	d.Owners = owners
 	sets.sets["set-8"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-8", ResourceVersion: "1"}, Spec: v1alpha1.SetAuthoritySpec{SetID: 8}}
 	sets.sets["set-7"].Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: 4, ReadBack: "Matched"}
 	d.sync(t.Context(), 5)
@@ -505,7 +509,7 @@ func TestDrainNewLeader(t *testing.T) {
 	d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 4) })
 	d.sync(t.Context(), 5)
 	onNode(epochs, v1alpha1.RelayNodeStatus{Phase: "Ended", EndReason: "PlannedEnd"})
-	next := &Drainer{Requests: reqs, Epochs: epochs, Sets: sets, Drains: d.Drains, Pods: fake.NewClientset().CoreV1(),
+	next := &Drainer{Requests: reqs, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Drains: d.Drains, Pods: fake.NewClientset().CoreV1(),
 		Namespaces: d.Namespaces, Log: d.Log, Note: d.Note}
 	next.sync(t.Context(), 6)
 	sa := sets.sets["set-7"]
@@ -1064,6 +1068,89 @@ func TestDrainAskedLeavesCandidates(t *testing.T) {
 				t.Errorf("%s, pass %d: conditions %q, want %q", c.name, i+1, conditions(reqs), conds)
 			}
 		}
+	}
+}
+
+// The drain of a relay whose node does not own its block changes no set,
+// also with force and endCalls. It waits until the set is no candidate for
+// the relay and, without force, the executor has applied that.
+func TestDrainNotOwned(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		d, reqs, epochs, sets := newDrainer("", nil)
+		onNode(epochs, v1alpha1.RelayNodeStatus{Phase: "Registrable"})
+		epochs.items = epochs.items[:1]
+		node := workerA(corev1.ConditionTrue)
+		node.Name = "worker-b"
+		d.Nodes = fake.NewClientset(node).CoreV1()
+		reqs.items[0].Spec = v1alpha1.RelayDrainSpec{Target: v1alpha1.DrainTarget{Node: "worker-b"}, EndCalls: 1, Force: force}
+		sa := sets.sets["set-7"]
+		for _, c := range []struct {
+			name      string
+			before    bool   // asked to drain before
+			claim     string // of the set
+			candidate bool
+			applied   int64
+			asked     bool
+		}{
+			{"a candidate", false, claimUID, true, 5, false},
+			{"not applied", false, claimUID, false, 4, force},
+			{"another relay's set, not applied", false, "claim-b", true, 4, force},
+			{"another relay's set", false, "claim-b", true, 5, true},
+			{"asked, a candidate", true, claimUID, true, 5, true},
+			{"asked", true, claimUID, false, 5, true},
+		} {
+			epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: c.before}
+			sa.Spec = registered(5, 5)
+			sa.Spec.ClaimUID, sa.Spec.Candidate = c.claim, c.candidate
+			sa.Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: c.applied, ReadBack: "Matched"}
+			for range 2 {
+				d.sync(t.Context(), 5)
+			}
+			candidate := c.candidate && c.claim == claimUID
+			if got := epochs.items[0].Spec.Drain; got.Requested != c.asked || got.Force != (force && c.asked && !candidate) || len(sets.writes) != 0 {
+				t.Errorf("force %v, %s: spec.drain %+v, set writes %+v; want asked %v and no write", force, c.name, got, sets.writes, c.asked)
+			}
+			want, conds := metav1.ConditionFalse, reqs.items[0].Status.Conditions
+			if c.asked && !candidate {
+				want = metav1.ConditionTrue
+			}
+			if !meta.IsStatusConditionPresentAndEqual(conds, condDraining, want) {
+				t.Errorf("force %v, %s: conditions %q, want Draining=%s", force, c.name, conditions(reqs), want)
+			}
+		}
+		// A deposed leader asks nothing.
+		epochs.items[0].Spec.Drain = v1alpha1.Drain{}
+		sa.Spec = registered(6, 5)
+		sa.Status = v1alpha1.SetAuthorityStatus{Term: 6, Revision: 5, ReadBack: "Matched"}
+		d.sync(t.Context(), 5)
+		if got := epochs.items[0].Spec.Drain; got.Requested || len(sets.writes) != 0 {
+			t.Errorf("force %v, set of term 6: spec.drain %+v, set writes %+v; want none at term 5", force, got, sets.writes)
+		}
+		sa.Spec.Term = 5
+		// Without a set there is nothing to wait for.
+		delete(sets.sets, "set-7")
+		d.sync(t.Context(), 5)
+		if got := epochs.items[0].Spec.Drain; !got.Requested || got.Force != force {
+			t.Errorf("force %v: spec.drain %+v without a set, want asked", force, got)
+		}
+		sets.sets["set-7"] = sa
+		// Nor does it change the set once the request is gone.
+		reqs.items = nil
+		sa.Spec.Drained = true
+		d.sync(t.Context(), 5)
+		if len(sets.writes) != 0 {
+			t.Errorf("force %v, without the request: set writes %+v, want none", force, sets.writes)
+		}
+	}
+}
+
+// While the EndpointOwnerships cannot be listed, no drain goes on.
+func TestDrainOwnersUnread(t *testing.T) {
+	d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 4) })
+	d.Owners = &fakeOwners{err: errors.New("etcdserver: request timed out")}
+	d.sync(t.Context(), 5)
+	if len(sets.writes) != 0 || drained(epochs) != "" || conditions(reqs) != "" {
+		t.Errorf("set writes %+v, asked to drain %q, conditions %q; want none", sets.writes, drained(epochs), conditions(reqs))
 	}
 }
 
