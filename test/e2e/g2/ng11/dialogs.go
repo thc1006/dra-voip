@@ -20,7 +20,6 @@ package ng11
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -35,59 +34,79 @@ type sample struct {
 
 // readSamples returns the samples in b of the relay with claim and epoch.
 // The driver wrote each as "at NANOSECONDS", the output of kamcmd dlg.list
-// and, only when kamcmd exited 0, "end". No dialog is no output. A sample
-// without its end, or with other output than whole dialogs, is an error,
-// beside the samples before it: kamcmd prints an error of Kamailio's to
-// stdout and exits 0.
+// and, only when kamcmd exited 0, "end". It leaves out each sample that
+// cannot be read, and returns the first one's error.
 func readSamples(b []byte, claim, epoch string) ([]sample, error) {
+	var blocks [][]byte
+	for line := range bytes.Lines(b) {
+		if len(blocks) == 0 || bytes.HasPrefix(line, []byte("at ")) {
+			blocks = append(blocks, nil)
+		}
+		blocks[len(blocks)-1] = append(blocks[len(blocks)-1], line...)
+	}
 	var out []sample
-	var cur *sample
+	var first error
+	for _, block := range blocks {
+		s, err := readSample(block, claim+":"+epoch)
+		if err == nil {
+			out = append(out, s)
+		} else if first == nil {
+			first = fmt.Errorf("dialogs.log: %w", err)
+		}
+	}
+	return out, first
+}
+
+// readSample reads one sample of the dialogs with profile value relay. No
+// dialog is no output. A sample without its end, or with other output than
+// whole dialogs, is an error: kamcmd prints an error of Kamailio's to
+// stdout and exits 0.
+func readSample(b []byte, relay string) (sample, error) {
+	first, rest, _ := strings.Cut(string(b), "\n")
+	ns, err := strconv.ParseInt(strings.TrimPrefix(first, "at "), 10, 64)
+	if err != nil {
+		return sample{}, fmt.Errorf("%q starts no sample", first)
+	}
+	s := sample{at: time.Unix(0, ns)}
+	list, whole := strings.CutSuffix(rest, "end\n")
+	if !whole {
+		return sample{}, fmt.Errorf("the sample %q has no end", first)
+	}
 	var call, state string
 	depth := 0 // of the braces
-	for line := range bytes.Lines(b) {
-		text := string(bytes.TrimSpace(line))
-		name, v, _ := strings.Cut(text, " ")
-		if name != "at" && cur == nil {
-			return out, fmt.Errorf("dialogs.log: %q is in no sample", line)
-		}
-		if outside := name == "at" || name == "end" || depth == 0 && text == "{"; outside != (depth == 0) {
-			return out, fmt.Errorf("dialogs.log: %q is not in a dialog, or cuts one", line)
+	for line := range strings.Lines(list) {
+		text := strings.TrimSpace(line)
+		if depth == 0 && text != "{" {
+			return sample{}, fmt.Errorf("%q is not in a dialog", text)
 		}
 		if text == "}" {
 			depth--
 		} else if strings.HasSuffix(text, "{") {
 			depth++
 		}
+		name, v, _ := strings.Cut(text, " ")
 		switch name {
-		case "at":
-			ns, err := strconv.ParseInt(v, 10, 64)
-			if err != nil || cur != nil {
-				return out, fmt.Errorf("dialogs.log: a sample starts with %q, or the one before it has no end", line)
-			}
-			cur = &sample{at: time.Unix(0, ns)}
-		case "end":
-			out, cur = append(out, *cur), nil
 		case "call-id:":
 			call, state = v, ""
 		case "state:":
 			state = v
 		case "epoch:": // the profile, after both
-			if v != claim+":"+epoch {
+			if v != relay {
 				continue
 			}
 			switch state {
 			case "1", "2": // 1 has no reply yet, but its offer holds the block too
-				cur.early = append(cur.early, call)
+				s.early = append(s.early, call)
 			case "3", "4":
-				cur.established = append(cur.established, call)
+				s.established = append(s.established, call)
 			case "5": // ended
 			default:
-				return out, fmt.Errorf("dialogs.log: dialog %s has state %q", call, state)
+				return sample{}, fmt.Errorf("dialog %s has state %q", call, state)
 			}
 		}
 	}
-	if cur != nil {
-		return out, errors.New("dialogs.log ends inside a sample")
+	if depth != 0 {
+		return sample{}, fmt.Errorf("the sample %q cuts a dialog", first)
 	}
-	return out, nil
+	return s, nil
 }
