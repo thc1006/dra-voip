@@ -63,7 +63,7 @@ func (k *caseRun) d09(variant string) []Observation {
 		// Decision 11 gives a new taint 10 s to reach the slice; waiting for it
 		// keeps the watch from starting on a version from before relay-1.
 		_, p.Tainted = kind.WaitFor(15*time.Second, func() bool { return k.taint(worker, p.Block) != "" })
-		p.Started = !startedAt(k.nodePods(worker)).IsZero()
+		p.Started = !StartedAt(k.nodePods(worker)).IsZero()
 	}
 	relay, conflicts := k.relayUID(), len(k.record(worker).Status.Conflicts)
 	p.Before = k.nodeSlices(worker)

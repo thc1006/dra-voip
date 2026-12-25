@@ -74,11 +74,13 @@ const startWithin = 180 * time.Second
 // again: the versions of the Node that a watch got, Whole when it ran
 // throughout; whether the node had the component's image before; whether
 // the component had a Pod there at the end; and when it was let back and
-// when its container started, zero if it did not.
+// when its container started, zero if it did not. Lacks is what else a
+// case found missing.
 type Return struct {
 	Nodes             []corev1.Node
 	Whole, Image, Pod bool
 	Back, Started     time.Time
+	Lacks             []string
 }
 
 // inTime reports whether the component started within startWithin of
@@ -87,9 +89,15 @@ func (r *Return) inTime() bool {
 	return r != nil && !r.Started.IsZero() && r.Started.Sub(r.Back) <= startWithin
 }
 
-// startedAt returns when a container of pods first started, as far as
+// StartedAt returns when a container of pods first started, as far as
 // their statuses show, or zero.
-func startedAt(pods []corev1.Pod) time.Time {
+func StartedAt(pods []corev1.Pod) time.Time {
+	// A container that the runtime could not start has the Unix epoch.
+	return StartedAfter(pods, time.Unix(0, 0))
+}
+
+// StartedAfter is StartedAt for the starts after since.
+func StartedAfter(pods []corev1.Pod, since time.Time) time.Time {
 	var first time.Time
 	for _, p := range pods {
 		for _, s := range p.Status.ContainerStatuses {
@@ -101,8 +109,7 @@ func startedAt(pods []corev1.Pod) time.Time {
 				case st.Terminated != nil:
 					at = st.Terminated.StartedAt
 				}
-				// One that the runtime could not start has the Unix epoch.
-				if at.Unix() > 0 && (first.IsZero() || at.Time.Before(first)) {
+				if at.After(since) && (first.IsZero() || at.Time.Before(first)) {
 					first = at.Time
 				}
 			}
@@ -135,7 +142,7 @@ func (r *Return) Gaps() []string {
 	if !r.Pod {
 		out = append(out, "its Pod was not seen there")
 	}
-	return out
+	return append(out, r.Lacks...)
 }
 
 // Killed reports whether a container of relay-1's Pod p ended with
