@@ -194,6 +194,8 @@ func TestNoteG2GuardLines(t *testing.T) {
 		{name: "a restart before pods.json too", edits: map[string]func(string) string{"pods.json": podsRestarted, counts: restarts(second, second),
 			previous: appendLine(ready + shared)}, lines: []int64{0, 1, 0, 0}},
 		{name: "a restart in pods.json only", edits: map[string]func(string) string{"pods.json": podsRestarted, previous: appendLine(ready + shared)}},
+		// The first count in pods.json is the executor's.
+		{name: "a restart of the executor", edits: map[string]func(string) string{"pods.json": replace(`"restartCount": 0`, `"restartCount": 1`)}, lines: []int64{0, 0, 0, 0}},
 		{name: "a restart without the log before", edits: map[string]func(string) string{counts: restarts(second, second)}},
 		{name: "two restarts", edits: map[string]func(string) string{counts: restarts(uid+" 2 c3 c2", uid+" 2 c3 c2"), previous: appendLine(ready)}},
 		{name: "a restart during the logs", edits: map[string]func(string) string{counts: restarts(first, second)}},
