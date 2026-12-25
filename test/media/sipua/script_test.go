@@ -46,9 +46,11 @@ func TestReadScript(t *testing.T) {
 	if got, err := ReadScript(strings.NewReader(busy)); err != nil || len(got) != 1 || got[0].Code != 486 {
 		t.Errorf("ReadScript(%s) = %+v, %v; want an invite that gets 486", busy, got, err)
 	}
-	ringing := `[{"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22", "code": 487, "cancel": "ringing"}]`
-	if got, err := ReadScript(strings.NewReader(ringing)); err != nil || len(got) != 1 || got[0].Cancel != "ringing" {
-		t.Errorf("ReadScript(%s) = %+v, %v; want an invite canceled at its 180", ringing, got, err)
+	for _, when := range []string{"ringing", "early"} {
+		s := `[{"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22", "code": 487, "cancel": "` + when + `"}]`
+		if got, err := ReadScript(strings.NewReader(s)); err != nil || len(got) != 1 || got[0].Cancel != when {
+			t.Errorf("ReadScript(%s) = %+v, %v; want an invite canceled %s", s, got, err, when)
+		}
 	}
 	for _, bad := range []string{
 		`[{"id": "a", "action": "bye"}, {"id": "a", "action": "bye"}]`,
