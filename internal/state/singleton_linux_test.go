@@ -17,12 +17,17 @@ limitations under the License.
 package state
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
+	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -319,43 +324,169 @@ func TestPathNameRefused(t *testing.T) {
 	}
 }
 
-// A holder of the name that is not a node, because it runs as another
-// user or does not accept, does not stop the start: the lock file alone
-// keeps other nodes out.
+// boundChild starts a process that binds name and does not listen, and
+// returns its PID and a function that has it listen. It ends with the test.
+func boundChild(t *testing.T, name string) (pid int, listen func()) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestBoundChild$")
+	cmd.Env = append(os.Environ(), "DRAVOIP_LOCK_CHILD="+name)
+	cmd.Stderr = os.Stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = in.Close()
+		_ = cmd.Wait()
+	})
+	out := bufio.NewReader(stdout)
+	wait := func(want string) {
+		if got, err := out.ReadString('\n'); err != nil || got != want {
+			t.Errorf("the child wrote %q, %v; want %q", got, err, want)
+		}
+	}
+	wait("bound\n")
+	return cmd.Process.Pid, func() {
+		if _, err := io.WriteString(in, "listen\n"); err != nil {
+			t.Error(err)
+		}
+		wait("listening\n")
+	}
+}
+
+func TestBoundChild(t *testing.T) {
+	name := os.Getenv("DRAVOIP_LOCK_CHILD")
+	if name == "" {
+		t.Skip("run by boundChild")
+	}
+	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: name}); err != nil {
+		t.Fatalf("bind %s: %v", name, err)
+	}
+	_, _ = os.Stdout.WriteString("bound\n")
+	in := bufio.NewReader(os.Stdin)
+	if _, err := in.ReadString('\n'); err != nil {
+		return
+	}
+	if err := syscall.Listen(fd, 1); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = os.Stdout.WriteString("listening\n")
+	_, _ = in.ReadString('\n')
+}
+
+// The holder answers after the third dial: the start fails and names it.
+func TestSocketAnswersLater(t *testing.T) {
+	name := socketName(t, "later")
+	pid, listen := boundChild(t, name)
+	synctest.Test(t, func(t *testing.T) {
+		dials := 0
+		orig := dialUnix
+		t.Cleanup(func() { dialUnix = orig })
+		dialUnix = func(network string, laddr, raddr *net.UnixAddr) (*net.UnixConn, error) {
+			c, err := orig(network, laddr, raddr)
+			if dials++; dials == 3 {
+				listen()
+			}
+			return c, err
+		}
+		l, err := AcquireLock(name, filepath.Join(t.TempDir(), "lock"))
+		if err == nil {
+			_ = l.Close()
+			t.Fatal("AcquireLock took a socket another process holds")
+		}
+		if want := fmt.Sprintf("another dra-voip-node holds %s in this network namespace, pid %d", name, pid); !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q, want %q", err, want)
+		}
+	})
+}
+
+// A name that becomes free is bound, also after a queue that stayed full.
+func TestSocketFreedIsBound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		name := socketName(t, "freed")
+		first, err := net.ListenUnix("unix", &net.UnixAddr{Name: name, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = first.Close() })
+		start := time.Now()
+		orig := dialUnix
+		t.Cleanup(func() { dialUnix = orig })
+		dialUnix = func(network string, laddr, raddr *net.UnixAddr) (*net.UnixConn, error) {
+			if time.Since(start) <= queueWait {
+				return nil, syscall.EAGAIN
+			}
+			_ = first.Close()
+			return orig(network, laddr, raddr)
+		}
+		l, err := AcquireLock(name, filepath.Join(t.TempDir(), "lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		releaseAtEnd(t, l)
+		if l.sock == nil {
+			t.Error("the lock was taken without the socket")
+		}
+	})
+}
+
+// The lock file decides when the holder is another user's process or,
+// after queueWait, when it never answers. The log has its PID and user,
+// or the error.
 func TestSocketHeldByNoNode(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		hold func(t *testing.T, name string)
+		name   string
+		hold   func(t *testing.T, name string)
+		wait   time.Duration
+		holder string
 	}{
 		{"other user", func(t *testing.T, name string) {
 			bind(t, name)
 			old := euid
 			euid = func() int { return os.Geteuid() + 1 }
 			t.Cleanup(func() { euid = old })
-		}},
-		{"not listening", func(t *testing.T, name string) {
-			fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = syscall.Close(fd) })
-			if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: name}); err != nil {
-				t.Fatalf("bind %s: %v", name, err)
-			}
-		}},
+		}, 0, fmt.Sprintf("pid %d, uid %d", os.Getpid(), os.Geteuid())},
+		{"never listens", func(t *testing.T, name string) { boundChild(t, name) }, queueWait, "connection refused"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			name := socketName(t, "held")
 			c.hold(t, name)
-			path := filepath.Join(t.TempDir(), "lock")
-			l, err := AcquireLock(name, path)
-			if err != nil {
-				t.Fatalf("AcquireLock: %v, want the lock file alone taken", err)
-			}
-			releaseAtEnd(t, l)
-			if l, err := AcquireLock(socketName(t, "second"), path); err == nil {
-				_ = l.Close()
-				t.Error("a second AcquireLock took the locked lock file")
+			var warned bytes.Buffer
+			defer func(l *slog.Logger, w io.Writer, flags int) {
+				slog.SetDefault(l)
+				log.SetOutput(w)
+				log.SetFlags(flags)
+			}(slog.Default(), log.Writer(), log.Flags())
+			slog.SetDefault(slog.New(slog.NewTextHandler(&warned, nil)))
+			synctest.Test(t, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "lock")
+				start := time.Now()
+				l, err := AcquireLock(name, path)
+				if err != nil {
+					t.Fatalf("AcquireLock: %v, want the lock file alone taken", err)
+				}
+				releaseAtEnd(t, l)
+				if waited := time.Since(start); waited < c.wait || waited > c.wait+queueStep {
+					t.Errorf("AcquireLock took %v, want %v to %v", waited, c.wait, c.wait+queueStep)
+				}
+				if l, err := AcquireLock(socketName(t, "second"), path); err == nil {
+					_ = l.Close()
+					t.Error("a second AcquireLock took the locked lock file")
+				}
+			})
+			if w := warned.String(); strings.Count(w, "level=WARN") != 1 || !strings.Contains(w, c.holder) {
+				t.Errorf("log %q, want one warning with %q", w, c.holder)
 			}
 		})
 	}
