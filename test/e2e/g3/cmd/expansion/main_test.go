@@ -112,13 +112,20 @@ func TestExpansion(t *testing.T) {
 }
 
 func TestKubeVoIPExpansion(t *testing.T) {
-	var out bytes.Buffer
-	if got := run([]string{"-kubevoip", "2", writeWatches(t, kubevoipWatches), "relay"}, &out, io.Discard); got != 0 {
-		t.Fatalf("run() = %d, want 0", got)
-	}
-	want := `{"accepted":"2026-12-22T01:00:00.1Z","allocated":"2026-12-22T01:00:15.2Z","serving":"2026-12-22T01:00:17.4Z",` +
-		`"ready":"2026-12-22T01:00:17.3Z"}` + "\n"
-	if out.String() != want {
-		t.Errorf("run() wrote %s, want %s", out.String(), want)
+	dir := writeWatches(t, kubevoipWatches)
+	for _, tc := range []struct {
+		replica, want string
+	}{
+		{"2", `{"accepted":"2026-12-22T01:00:00.1Z","allocated":"2026-12-22T01:00:15.2Z","serving":"2026-12-22T01:00:17.4Z","ready":"2026-12-22T01:00:17.3Z"}`},
+		{"1", `{}`},
+		{"0", `{}`},
+	} {
+		var out bytes.Buffer
+		if got := run([]string{"-kubevoip", tc.replica, dir, "relay"}, &out, io.Discard); got != 0 {
+			t.Fatalf("run(-kubevoip %s) = %d, want 0", tc.replica, got)
+		}
+		if out.String() != tc.want+"\n" {
+			t.Errorf("run(-kubevoip %s) wrote %s, want %s", tc.replica, out.String(), tc.want)
+		}
 	}
 }
