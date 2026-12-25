@@ -298,6 +298,22 @@ func TestMedia(t *testing.T) {
 		}, "ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045",
 			"ua-a/relay-1/ua-b: the bridge capture has 1 fragments not put together; ua-b/relay-1/ua-a: the bridge capture has 1 fragments not put together",
 			"ua-b/relay-1/ua-a: from the UA's log to its peer's, packet 103 of SSRC 8 took 405ms, want 0 to 20.8735ms within 1ms"},
+		{"ua-b stops sending", func(r *Run, c *call) {
+			for i := 116; i < len(r.A.In); i++ {
+				r.A.In[i].At = r.A.In[i].At.Add(320 * time.Millisecond)
+			}
+			from := r.B.Out[r.A.In[116].Seq-r.B.Out[0].Seq].At
+			for i := range r.B.Out {
+				if !r.B.Out[i].At.Before(from) {
+					r.B.Out[i].At = r.B.Out[i].At.Add(320 * time.Millisecond)
+				}
+			}
+			for i, u := range r.Bridge {
+				if (u.Dst == c.Legs.Caller.RTP || u.Dst == c.Legs.RelayForCallee.RTP) && !u.At.Before(from) {
+					r.Bridge[i].At = u.At.Add(320 * time.Millisecond)
+				}
+			}
+		}, "", "ua-b/relay-1/ua-a: no packet for 340ms from 04:00:02.365, but ua-b sent the relay no packet for 340ms from 04:00:02.360", ""},
 		{"packets read late, then the relay stops", func(r *Run, c *call) {
 			at := r.A.In[115].At.Add(50 * time.Millisecond)
 			for i := 100; i < 116; i++ {

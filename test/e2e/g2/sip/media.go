@@ -130,46 +130,87 @@ func gaps(in []Packet, from, to time.Time) []gap {
 	return gs
 }
 
+// A Way is one direction of a call's media in the bridge capture: from the
+// UA Sender to the relay at Up, and from the relay to the other UA at Down.
+type Way struct {
+	Sender   string
+	Up, Down netip.AddrPort
+	Bridge   []capture.UDP
+	Lost     string        // why the capture is not whole, or ""
+	Bound    time.Duration // the most the relay may take, or 0 if unknown
+}
+
 // LogGaps judges the gaps of more than MaxGap from from to to in in, the
-// packets that the UA at dst logged when it read them. One fails, unless
-// the bridge capture shows that the UA only read late: it lost nothing, so
-// lost is empty, it has the packets logged before and after the gap and
-// none between them that the UA did not log, and no gap of more than
-// MaxGap from from to to: a late read can hide one that follows it. The
-// UA's gap is then void.
-func LogGaps(in []Packet, bridge []capture.UDP, lost string, dst netip.AddrPort, from, to time.Time) (fails, voids []string) {
+// receiving UA's log. Such a gap fails, unless the capture shows that it is
+// not the relay's: Lost is empty, the capture has the packets logged before
+// and after the gap and none between them that the UA did not log, and each
+// gap of more than MaxGap from from to to in what the relay sent is the
+// sender's own; a late read can hide one that follows it. The UA's gap is
+// then void.
+func (w Way) LogGaps(in []Packet, from, to time.Time) (fails, voids []string) {
 	gs := gaps(in, from, to)
 	if len(gs) == 0 {
 		return nil, nil
 	}
-	var seen []Packet
-	for _, u := range bridge {
-		if h, _, err := rtp.Parse(u.Payload); err == nil && u.Dst == dst {
-			seen = append(seen, Packet{At: u.At, SSRC: h.SSRC, Seq: h.Seq, TS: h.Timestamp})
-		}
-	}
-	held := gaps(seen, from, to)
+	up, down := w.packets(w.Up), w.packets(w.Down)
+	held := slices.DeleteFunc(gaps(down, from, to), func(g gap) bool {
+		i := slices.IndexFunc(down, func(p Packet) bool { return !p.At.Before(g.to) })
+		return i > 0 && w.paused(up, down[i-1], down[i]) != nil
+	})
 	logged := sent(in)
 	for _, g := range gs {
-		between := around(seen, in, g)
+		between := around(down, in, g)
 		unread := slices.DeleteFunc(slices.Clone(between), func(p Packet) bool { _, ok := logged[p.id()]; return ok })
 		var most time.Duration
+		var pause *gap    // of the sender
+		relayGap := false // one that is not the sender's
 		for i := 1; i < len(between); i++ {
-			most = max(most, between[i].At.Sub(between[i-1].At))
+			d := between[i].At.Sub(between[i-1].At)
+			most = max(most, d)
+			if d > MaxGap {
+				pause = w.paused(up, between[i-1], between[i])
+				relayGap = relayGap || pause == nil
+			}
 		}
 		switch {
-		case lost != "" || between == nil || most > MaxGap:
+		case w.Lost != "" || between == nil || relayGap:
 			fails = append(fails, g.String())
 		case len(held) > 0:
 			fails = append(fails, fmt.Sprintf("%v, and in the bridge capture %v", g, held[0]))
 		case len(unread) > 0:
 			fails = append(fails, fmt.Sprintf("%v, and packets of the bridge capture there that its log lacks: %d", g, len(unread)))
+		case pause != nil:
+			voids = append(voids, fmt.Sprintf("%v, but %s sent the relay %v", g, w.Sender, pause))
 		default:
 			d := g.to.Sub(g.from)
 			voids = append(voids, fmt.Sprintf("%v, but at most %v without one in the bridge capture, %v less: the UA read them late", g, most, d-most))
 		}
 	}
 	return fails, voids
+}
+
+// packets returns the RTP packets that the capture has to dst.
+func (w Way) packets(dst netip.AddrPort) (ps []Packet) {
+	for _, u := range w.Bridge {
+		if h, _, err := rtp.Parse(u.Payload); err == nil && u.Dst == dst {
+			ps = append(ps, Packet{At: u.At, SSRC: h.SSRC, Seq: h.Seq, TS: h.Timestamp})
+		}
+	}
+	return ps
+}
+
+// paused returns the sender's gap between a and b, two packets that the
+// relay sent one after the other, or nil if the time between them may be
+// the relay's: the sender numbered another packet between them, wherever
+// it went, the capture lacks one of the two from the sender, or the relay
+// took more than Bound for b.
+func (w Way) paused(up []Packet, a, b Packet) *gap {
+	i := slices.IndexFunc(up, func(p Packet) bool { return p.id() == a.id() })
+	j := slices.IndexFunc(up, func(p Packet) bool { return p.id() == b.id() })
+	if b.Seq != a.Seq+1 || i < 0 || j < 0 || b.At.Sub(up[j].At) > w.Bound {
+		return nil
+	}
+	return &gap{up[i].At, up[j].At}
 }
 
 // around returns seen from the last packet of in before g to the first
