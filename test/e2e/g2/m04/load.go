@@ -68,11 +68,12 @@ func ReadIn(watch []Watched, av time.Time, set2 int32) error {
 
 // JudgeLoad judges a run of the load variant in dir: the main variant's
 // verdict, as Judge gives it, with the checks m04-load-rate, void when the
-// load fell short, and m04-read. The load calls' Call-IDs start with the
-// prefix in load/prefix.txt.
+// load fell short, and m04-read, left out when Placed fails. Without the
+// files of these two, a failure of the main variant still counts. The load
+// calls' Call-IDs start with the prefix in load/prefix.txt.
 func JudgeLoad(dir string) (Result, []string) {
 	result, reasons := Judge(dir)
-	if result == Invalid && len(reasons) > 0 && (strings.HasPrefix(reasons[0], "setup: ") || strings.HasPrefix(reasons[0], "m04-precondition: ")) {
+	if result == Invalid && len(reasons) > 0 && strings.HasPrefix(reasons[0], "setup: ") {
 		return result, reasons
 	}
 	var main error
@@ -80,8 +81,9 @@ func JudgeLoad(dir string) (Result, []string) {
 	case Fail:
 		main = errors.New(strings.Join(reasons, "; "))
 	case Invalid:
-		// Each reason of a void check ends with ErrVoid's text already.
-		main = fmt.Errorf("%s%w", strings.TrimSuffix(strings.Join(reasons, "; "), ErrVoid.Error()), ErrVoid)
+		// A void check's reason ends with ErrVoid's text already, the
+		// precondition's does not.
+		main = fmt.Errorf("%s: %w", strings.TrimSuffix(strings.Join(reasons, "; "), ": "+ErrVoid.Error()), ErrVoid)
 	}
 	r, err := Read(dir)
 	prefix, perr := os.ReadFile(filepath.Join(dir, "load", "prefix.txt"))
@@ -93,10 +95,13 @@ func JudgeLoad(dir string) (Result, []string) {
 	offers, oerr := load.Offers(r.Journal, string(log), string(bytes.TrimSpace(prefix)))
 	block1, berr := g2.BlockOf(r.Inventory, r.Relay)
 	if err := errors.Join(err, oerr, berr); err != nil {
-		return Invalid, []string{"setup: " + err.Error()}
+		return Verdict(nil, []Check{{"m04", main}, {"setup", fmt.Errorf("%w: %w", err, ErrVoid)}})
 	}
 	block2 := nextOf(after.Items, block1.Name)
 	av, _ := r.Available(block2.Name)
-	return Verdict(nil, []Check{{"m04", main}, {"m04-load-rate", Loaded(offers, r.Add, av)},
-		{"m04-read", ReadIn(watch, av, block2.KamailioSetID)}})
+	checks := []Check{{"m04", main}, {"m04-load-rate", Loaded(offers, r.Add, av)}}
+	if r.Placed() == nil {
+		checks = append(checks, Check{"m04-read", ReadIn(watch, av, block2.KamailioSetID)})
+	}
+	return Verdict(nil, checks)
 }
