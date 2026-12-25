@@ -15,8 +15,9 @@
 # limitations under the License.
 
 # lib_test.sh checks lib.sh's log, node_restart against a fake kubectl,
-# state_db against a fake ssh, g2cfg_sha256, take_block, and g2_call's exit
-# status.
+# state_db against a fake ssh, g2cfg_sha256, take_block, g2_call's exit
+# status, and clock_probes with a probe that TERM does not stop and in a
+# stopped run.
 
 set -o errexit -o nounset -o pipefail
 
@@ -45,6 +46,7 @@ echo "$*" >>"$T/calls"
 [[ ! -e $T/failon || $* != *"$(<"$T/failon")"* ]] || exit 1
 case $* in
 "get node worker-a -o jsonpath={.status.nodeInfo.bootID}") echo b1 ;;
+"get node "*InternalIP*) echo 10.78.0.11 ;;
 "get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o name")
   if [[ -e $T/nopod ]]; then
     :
@@ -199,5 +201,46 @@ echo '{"runID": "m1"}' >"$T/state/builds/b1/needs-revert"
 stage=$T/stage bash -c 'set -o errexit; LAB_STATE=$T/state out=$T/out; . "$1"; g2_call call-x 1s' _ "$root/hack/lab/lib.sh" 2>/dev/null &&
   fail "g2_call returned 0 when a read failed"
 [[ $(cat "$T/out/call-x.exit" 2>/dev/null) == 3 ]] || fail "g2_call kept no exit status 3 of g0run"
+
+# The probes ignore TERM, and the measurement ends once all three do.
+cat >"$T/stage/bin/probe" <<'SH'
+#!/bin/bash
+trap '' TERM
+echo "$$" >>"$T/probes"
+while :; do sleep 0.1; done
+SH
+chmod +x "$T/stage/bin/probe"
+: >"$T/probes"
+rc=0
+# shellcheck disable=SC2016 # the child shell expands them
+LAB_STATE=$T/state stage=$T/stage timeout -k 5 60 bash -c '. "$1"
+  sleep() { while (($(wc -l <"$T/probes") < 3)); do command sleep 0.1; done; }
+  clock_probes "$T/out" /dev/null' _ "$root/hack/lab/lib.sh" || rc=$?
+((rc == 1)) || fail "clock_probes with probes that ignore TERM: exit $rc, want 1"
+while read -r p; do
+  if kill -KILL "$p" 2>/dev/null; then fail "clock_probes left probe $p running"; fi
+done <"$T/probes"
+
+# A signal to the run's process group, as from Ctrl-C, ends the probes too:
+# timeout sends TERM to the group it runs in.
+cat >"$T/stage/bin/probe" <<'SH'
+#!/bin/bash
+trap 'exit 0' INT TERM
+ps -o args= -p "$PPID" >>"$T/limits"
+echo "$$" >>"$T/probes"
+while :; do sleep 0.1; done
+SH
+: >"$T/probes"
+rc=0
+# shellcheck disable=SC2016 # the child shell expands them
+LAB_STATE=$T/state stage=$T/stage timeout -k 5 5 bash -c '. "$1"
+  clock_probes "$T/out" /dev/null' _ "$root/hack/lab/lib.sh" || rc=$?
+((rc == 124)) || fail "the stopped run: exit $rc, want 124"
+sleep 1
+(($(wc -l <"$T/probes") == 3)) || fail "the stopped run started $(wc -l <"$T/probes") probes, want 3"
+(($(grep -c -- ' -k 5 60 ' "$T/limits") == 3)) || fail "the probes do not run under a limit of 60 s: $(cat "$T/limits")"
+while read -r p; do
+  if kill -KILL "$p" 2>/dev/null; then fail "probe $p ran on after its run was stopped"; fi
+done <"$T/probes"
 
 ((fails == 0)) && echo "lib_test.sh: ok"
