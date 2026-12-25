@@ -102,35 +102,37 @@ func writeFiles(t *testing.T, files map[string]any) string {
 
 func TestK05(t *testing.T) {
 	for _, tc := range []struct {
-		name                  string
-		change                func(map[string]any)
-		precondition, rejects runjson.JudgmentResult
+		name                     string
+		change                   func(map[string]any)
+		ready, policies, rejects runjson.JudgmentResult
 	}{
-		{"all refused", func(map[string]any) {}, "holds", "holds"},
-		{"one admitted", func(f map[string]any) { f["replies/sidecar-restart.txt"] = `{"kind": "Pod"}` }, "holds", "fail"},
+		{"all refused", func(map[string]any) {}, "holds", "holds", "holds"},
+		{"one admitted", func(f map[string]any) { f["replies/sidecar-restart.txt"] = `{"kind": "Pod"}` }, "holds", "holds", "fail"},
 		{"denied by relay-images for relay-pods", func(f map[string]any) {
 			f["replies/claim-by-name.txt"] = denied(relayImages, "a relay Pod gets its claim from a template, not by resourceClaimName")
-		}, "holds", "void"},
+		}, "holds", "holds", "void"},
 		{"refused by validation", func(f map[string]any) {
 			f["replies/claim-twice-containers.txt"] = `The Pod "x" is invalid: spec.containers[1].name: Duplicate value: "relay"`
-		}, "holds", "void"},
-		{"control denied", func(f map[string]any) { f["replies/controller-copy.txt"] = denied(relayPods, "x") }, "holds", "void"},
-		{"marker admitted", func(f map[string]any) { f["marker.txt"] = `{"kind": "Pod"}` }, "void", "holds"},
-		{"policy unbound", func(f map[string]any) { f["bindings.json"] = admissionv1.ValidatingAdmissionPolicyBindingList{} }, "void", "holds"},
-		{"relay-1 not Ready", func(f map[string]any) { f["relay-1.json"] = corev1.Pod{} }, "void", "holds"},
+		}, "holds", "holds", "void"},
+		{"control denied", func(f map[string]any) { f["replies/controller-copy.txt"] = denied(relayPods, "x") }, "holds", "holds", "void"},
+		{"marker admitted", func(f map[string]any) { f["marker.txt"] = `{"kind": "Pod"}` }, "holds", "fail", "holds"},
+		{"no policy installed", func(f map[string]any) { f["policies.json"] = admissionv1.ValidatingAdmissionPolicyList{} }, "holds", "fail", "holds"},
+		{"policy unbound", func(f map[string]any) { f["bindings.json"] = admissionv1.ValidatingAdmissionPolicyBindingList{} }, "holds", "fail", "holds"},
+		{"relay-1 not Ready", func(f map[string]any) { f["relay-1.json"] = corev1.Pod{} }, "void", "holds", "holds"},
 		{"binding only audits", func(f map[string]any) {
 			b := f["bindings.json"].(admissionv1.ValidatingAdmissionPolicyBindingList)
 			b.Items[1].Spec.ValidationActions = []admissionv1.ValidationAction{admissionv1.Audit}
-		}, "void", "holds"},
-		{"marker denied by relay-images", func(f map[string]any) { f["marker.txt"] = denied(relayImages, "x") }, "void", "holds"},
+		}, "holds", "fail", "holds"},
+		{"marker denied by relay-images", func(f map[string]any) { f["marker.txt"] = denied(relayImages, "x") }, "holds", "void", "holds"},
+		{"marker not answered", func(f map[string]any) { f["marker.txt"] = "Unable to connect to the server: EOF\n" }, "holds", "void", "holds"},
 		{"marker only warned", func(f map[string]any) {
 			f["marker.txt"] = "Warning: Validation failed for ValidatingAdmissionPolicy '" + relayPods + "' with binding '" + relayPods + "': x\n" + `{"kind": "Pod"}`
-		}, "void", "holds"},
-		{"control reply without a kind", func(f map[string]any) { f["replies/controller-copy.txt"] = `{}` }, "holds", "void"},
+		}, "holds", "void", "holds"},
+		{"control reply without a kind", func(f map[string]any) { f["replies/controller-copy.txt"] = `{}` }, "holds", "holds", "void"},
 		{"relay-1 under protocol 1", func(f map[string]any) {
 			p := f["relay-1.json"].(corev1.Pod)
 			p.Spec.Containers[0].Command = p.Spec.Containers[0].Command[:2]
-		}, "void", "holds"},
+		}, "void", "holds", "holds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := admissionFiles(k05Requests)
@@ -139,12 +141,39 @@ func TestK05(t *testing.T) {
 			if err != nil {
 				t.Fatalf("K05() = %v", err)
 			}
-			for i, want := range []runjson.JudgmentResult{tc.precondition, tc.rejects} {
+			for i, want := range []runjson.JudgmentResult{tc.ready, tc.policies, tc.rejects} {
 				if obs[i].Result != want {
 					t.Errorf("%s: got %s %q, want %s", obs[i].Kind, obs[i].Result, obs[i].Reasons, want)
 				}
 			}
 		})
+	}
+}
+
+// A run whose relay-1 was not Ready is void, but what the policies let
+// through still fails it.
+func TestK05RelayNotReady(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		change     func(map[string]any)
+	}{
+		{"all refused", "INVALID", func(map[string]any) {}},
+		{"sidecar admitted", "FAIL", func(f map[string]any) { f["replies/sidecar-restart.txt"] = `{"kind": "Pod"}` }},
+		{"marker admitted", "FAIL", func(f map[string]any) { f["marker.txt"] = `{"kind": "Pod"}` }},
+		{"policies unbound", "FAIL", func(f map[string]any) { f["bindings.json"] = admissionv1.ValidatingAdmissionPolicyBindingList{} }},
+	} {
+		files := admissionFiles(k05Requests)
+		files["relay-1.json"] = corev1.Pod{}
+		tc.change(files)
+		obs, err := K05(writeFiles(t, files))
+		if err != nil {
+			t.Fatalf("%s: K05() = %v", tc.name, err)
+		}
+		r := g1.VariantRun{Observations: obs}
+		r.Judge()
+		if ready := obs[0]; string(r.Verdict.Value) != tc.want || ready.Result != "void" {
+			t.Errorf("%s: verdict %s %q, %s %s, want %s and a void", tc.name, r.Verdict.Value, r.Verdict.Reasons, ready.Kind, ready.Result, tc.want)
+		}
 	}
 }
 
@@ -242,7 +271,7 @@ func TestNG08(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NG08() = %v", err)
 			}
-			for i, want := range []runjson.JudgmentResult{"holds", tc.rejects, tc.follows} {
+			for i, want := range []runjson.JudgmentResult{"holds", "holds", tc.rejects, tc.follows} {
 				if obs[i].Result != want {
 					t.Errorf("%s: got %s %q, want %s", obs[i].Kind, obs[i].Result, obs[i].Reasons, want)
 				}

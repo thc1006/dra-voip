@@ -20,14 +20,15 @@
 # Server dry runs of copies of relay-1's Pod, each changed to break one
 # rule of the relay Pod policies, go as voip-controller, and a patch of
 # relay-1's init image as the administrator. A copy that names relay-1's
-# claim is sent first until relay-pods denies it, and an unchanged copy
-# is the control. With K05_SET=ng08, NG08's restart requests go instead,
-# each also to ng08-free, a namespace with no relay policy, and copies of
-# relay-1 and relay-2 are sent again. With K05_SET=k06, K06's override
-# variant sends relay-2 with its relay container's restartPolicy Always
-# and with the Pod's restartPolicy OnFailure. ng08-free is applied, so a run on a
-# cluster that kept it from an earlier run goes on. OUT_DIR gets what K05
-# or NG08 in test/e2e/g2 reads.
+# claim, the marker, is sent first until relay-pods denies it or for 60
+# s, and an unchanged copy is the control. With K05_SET=ng08, NG08's
+# restart requests go instead, each also to ng08-free, a namespace with
+# no relay policy, and copies of relay-1 and relay-2 are sent again.
+# With K05_SET=k06, K06's override variant sends relay-2 with its relay
+# container's restartPolicy Always and with the Pod's restartPolicy
+# OnFailure. ng08-free is applied, so a run on a cluster that kept it
+# from an earlier run goes on. OUT_DIR gets what K05 or NG08 in
+# test/e2e/g2 reads.
 
 set -o errexit -o nounset -o pipefail
 
@@ -53,7 +54,7 @@ kc get -n voip-ns1 pod relay-1 -o json >"$out/relay-1.json"
 kc get -n voip-ns2 pod relay-2 -o json >"$out/relay-2.json"
 kc get -n voip-ns1 pods -o json >"$out/objects/pods-voip-ns1-before.json"
 claim=$(jq -er '.status.resourceClaimStatuses[0].resourceClaimName' "$out/relay-1.json")
-await 60 "denial of the marker by relay-pods" marker_denied
+try_await 60 marker_denied || step "the marker not denied by relay-pods within 60 s"
 cp "$out/replies/marker.txt" "$out/marker.txt"
 
 k05() {
