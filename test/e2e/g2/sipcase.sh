@@ -29,14 +29,15 @@
 # shares with its node, in capture/relay.pcap. Meanwhile host.tsv gets
 # the host's CPU pressure (some avg10) and load1 every second, and
 # capture/cgroup.tsv the CPU pressure totals of the host, the relay's
-# container and its node, and their cpu.stat, every 100 ms. Evidence has
-# the name .part until the command that wrote it succeeded. For M13 the
-# driver queries the call's relay at 25 s through sipcase query. Then it
-# keeps the relay's journal, the cluster's objects and logs, and sipcase
-# judge's observations in verdict.txt, and exits 1 unless the UAs met
-# every step and all hold, or for m13-slow-refusal unless the run could
-# be judged. The capture runs through podman unshare, so
-# CONTAINER_RUNTIME must be podman.
+# container and its node, and their cpu.stat, every 100 ms; steps.txt
+# says the longest time between two of its rows and when it began.
+# Evidence has the name .part until the command that wrote it
+# succeeded. For M13 the driver queries the call's relay at 25 s
+# through sipcase query. Then it keeps the relay's journal, the
+# cluster's objects and logs, and sipcase judge's observations in
+# verdict.txt, and exits 1 unless the UAs met every step and all hold,
+# or for m13-slow-refusal unless the run could be judged. The capture
+# runs through podman unshare, so CONTAINER_RUNTIME must be podman.
 
 set -o errexit -o nounset -o pipefail
 
@@ -283,8 +284,18 @@ for _ in {1..20}; do
   [[ $(tcpdump -nn -A -r - <"$out/capture/ng.pcap.part" 2>/dev/null | grep -ac 'command6:delete') -gt 0 ]] && break
   sleep 0.5
 done
+stopped=$EPOCHREALTIME
 stop_samplers
 stop_captures
+if [[ -e $out/capture/cgroup.tsv ]]; then
+  # A long pause here points to a stall of the host.
+  read -r most from < <(awk -F'\t' -v stopped="$stopped" 'function row(at) { if (at - t > most) { most = at - t; from = t } }
+    NR > 2 { row($1) }
+    { t = $1 }
+    END { if (NR < 2) t = stopped; row(stopped); printf "%.0f %.6f\n", most * 1000, from ? from : t }' "$out/capture/cgroup.tsv")
+  # Not %3N: the date of uutils drops its leading zeros.
+  echo "the longest time between two rows of capture/cgroup.tsv: $most ms, want 100, from $(date -u -d "@$from" +%FT%T).${from: -6:3}Z" | tee -a "$out/steps.txt"
+fi
 echo "sipcase kind exited with $kind; see $out/kind.log" | tee -a "$out/steps.txt"
 # The slow refusal is only recorded, whatever its UAs meet.
 if ((kind != 0)) && [[ $SIPCASE_VARIANT != m13-slow-refusal ]]; then
