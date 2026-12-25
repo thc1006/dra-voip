@@ -68,12 +68,12 @@ func TestRestrictedAdmin(t *testing.T) {
 	set = getObject(t, ops, sets+"/set-1")
 	spec := set["spec"].(map[string]any)
 	spec["candidate"], spec["revision"] = true, 2
-	denied(t, ops, http.MethodPut, sets+"/set-1", set, "only voip-controller writes")
+	untilDenied(t, ops, http.MethodPut, sets+"/set-1", set, "only voip-controller writes")
 
 	releases := collection("dra.voip/v1alpha1", "HolderRelease", "")
 	hr := map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": "HolderRelease", "metadata": map[string]any{"name": "hr-1"},
 		"spec": map[string]any{"node": "worker-a", "block": "ep-" + strings.Repeat("0", 24), "claimUID": "c"}}
-	denied(t, bound, http.MethodPost, releases, hr, "only an administrator creates or deletes a HolderRelease")
+	untilDenied(t, bound, http.MethodPost, releases, hr, "only an administrator creates or deletes a HolderRelease")
 	allowed(t, ops, http.MethodPost, releases, hr)
 	hr = getObject(t, ops, releases+"/hr-1")
 	hr["status"] = map[string]any{"result": "Cleared"}
