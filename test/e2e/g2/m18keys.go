@@ -17,13 +17,13 @@ limitations under the License.
 package g2
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -38,22 +38,28 @@ var keyOffers = []string{"missing", "repeated", "proto", "forged", "stale"}
 // Keys is what M18's keys variant left: the entries of each offer by its
 // name, the gate's reply to it, none if no reply came, Unsent why the
 // offers were not sent, if they were not, and Records relay-1's gate
-// journal after them.
+// journal after them, or its start when Lost says why the rest is not
+// known.
 type Keys struct {
 	Entries map[string][][2]any
 	Replies map[string][]byte
 	Unsent  string
 	Records []journal.Record
+	Lost    string
 }
 
 // KeysRefused judges m18-keys: the gate refused each offer for the key
 // it breaks and journaled none of them, so none reached RTPengine.
-// Offers that were not sent, or got no reply, void it.
+// Offers that were not sent, or got no reply, void it, and so does a
+// journal not read whole.
 func KeysRefused(k Keys) g1.Observation {
 	if k.Unsent != "" {
 		return g1.NewObservation("m18-keys", nil, []string{"the offers were not sent: " + k.Unsent})
 	}
 	var fails, voids []string
+	if k.Lost != "" {
+		voids = append(voids, k.Lost)
+	}
 	for _, name := range keyOffers {
 		want := refusal(name, k.Entries[name])
 		switch r := k.Replies[name]; {
@@ -141,32 +147,35 @@ func readKeys(dir string) (Keys, error) {
 		}
 		k.Entries[r.Name] = r.Entries
 	}
-	if k.Replies, err = readReplies(dir); err != nil {
-		return k, err
+	k.Replies = readReplies(dir)
+	k.Records, k.Lost = readJournal(dir)
+	return k, nil
+}
+
+// readJournal returns the records of ng.journal in dir up to where it
+// cannot be read, and why it cannot, or "" when it is read whole.
+func readJournal(dir string) ([]journal.Record, string) {
+	rs, err := journal.Records(filepath.Join(dir, "ng.journal"))
+	if err != nil {
+		return rs, "ng.journal: " + strings.ReplaceAll(err.Error(), dir+"/", "")
 	}
-	k.Records, err = journal.Records(filepath.Join(dir, "ng.journal"))
-	return k, err
+	return rs, ""
 }
 
 // readReplies returns the reply to each request in ngsend.jsonl in dir,
-// by the request's name, nil if none came.
-func readReplies(dir string) (map[string][]byte, error) {
-	f, err := os.Open(filepath.Join(dir, "ngsend.jsonl"))
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
+// by the request's name, nil if none came. A request whose line is
+// missing or cut has no entry.
+func readReplies(dir string) map[string][]byte {
 	replies := map[string][]byte{}
-	s := bufio.NewScanner(f)
-	for s.Scan() {
+	b, _ := os.ReadFile(filepath.Join(dir, "ngsend.jsonl"))
+	for l := range bytes.Lines(b) {
 		var r struct {
 			Name  string
 			Reply []byte
 		}
-		if err := json.Unmarshal(s.Bytes(), &r); err != nil {
-			return nil, fmt.Errorf("ngsend.jsonl: %w", err)
+		if json.Unmarshal(l, &r) == nil {
+			replies[r.Name] = r.Reply
 		}
-		replies[r.Name] = r.Reply
 	}
-	return replies, s.Err()
+	return replies
 }

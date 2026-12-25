@@ -17,8 +17,10 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -125,6 +127,70 @@ func keysDir(t *testing.T, k Keys, unsent, call string) string {
 	}
 	_ = j.Close()
 	return dir
+}
+
+// cutBytes removes the last n bytes of the file name in dir.
+func cutBytes(t *testing.T, dir, name string, n int) {
+	t.Helper()
+	f := filepath.Join(dir, name)
+	b, err := os.ReadFile(f)
+	if err == nil {
+		err = os.WriteFile(f, b[:len(b)-n], 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tearLastRecord zeroes the end of the last record of ng.journal in dir.
+func tearLastRecord(t *testing.T, dir string) {
+	t.Helper()
+	f := filepath.Join(dir, "ng.journal")
+	b, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(b[len(bytes.TrimRight(b, "\x00"))-4:])
+	if err := os.WriteFile(f, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The keys variant without its replies or journal, or with them cut.
+func TestM18KeysCut(t *testing.T) {
+	for _, tc := range []struct {
+		name, file string
+		cut        int // bytes, or -1 for the whole file
+		answered   bool
+		call       string
+		want       string
+	}{
+		{"no replies", "ngsend.jsonl", -1, false, "other", "void"},
+		{"no replies, the stale offer journaled", "ngsend.jsonl", -1, false, "keys-stale", "fail"},
+		{"the last reply cut", "ngsend.jsonl", 9, false, "other", "void"},
+		{"the last reply cut, the missing key answered ok", "ngsend.jsonl", 9, true, "other", "fail"},
+		{"no journal", "ng.journal", -1, false, "other", "void"},
+		{"no journal, the missing key answered ok", "ng.journal", -1, true, "other", "fail"},
+		{"empty journal", "ng.journal", 1 << 16, false, "other", "void"},
+	} {
+		k := keysRun()
+		if tc.answered {
+			k.Replies["missing"] = []byte("c1 d6:result2:oke")
+		}
+		dir := keysDir(t, k, "", tc.call)
+		if tc.cut >= 0 {
+			cutBytes(t, dir, tc.file, tc.cut)
+		} else if err := os.Remove(filepath.Join(dir, tc.file)); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := M18(dir)
+		if err != nil {
+			t.Fatalf("%s: M18() = %v", tc.name, err)
+		}
+		if o := obs[len(obs)-1]; o.Kind != "m18-keys" || string(o.Result) != tc.want {
+			t.Errorf("%s: got %s %s %v, want m18-keys %s", tc.name, o.Kind, o.Result, o.Reasons, tc.want)
+		}
+	}
 }
 
 func TestM18Keys(t *testing.T) {

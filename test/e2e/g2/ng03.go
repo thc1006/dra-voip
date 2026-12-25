@@ -18,7 +18,6 @@ package g2
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 
 	"github.com/thc1006/dra-voip/internal/journal"
@@ -30,40 +29,56 @@ import (
 // for call CallID with request ID OfferID and its delete with DeleteID,
 // sent to relay-1's gate from Kamailio's address with the access rules in
 // place, Unsent why the sender did not send both, if it did not,
-// Replies the sender's reply to each, by name ("offer", "delete"), and
-// Records the gate's journal after the delete.
+// Replies the sender's reply to each, by name ("offer", "delete"), with
+// no entry when its record cannot be read, and Records the gate's journal
+// after the delete, or its start when Lost says why the rest is not known.
 type Through struct {
 	Access
 	CallID, OfferID, DeleteID string
 	Unsent                    string
 	Replies                   map[string][]byte
 	Records                   []journal.Record
+	Lost                      string
 }
 
 // ThroughGate judges ng03-through-gate: the sender got an ok reply to
 // the offer and to the delete, the gate journaled each with RTPengine's
 // ok reply, and the relays' user reached RTPengine's backend, as
 // backend-relay counted. A sender that could not send voids it, and so
-// do counters of rules that were not there all the time.
+// do a reply or a journal record that may be in what was lost, and
+// counters of rules that were not there all the time.
 func ThroughGate(t Through) g1.Observation {
 	if t.Unsent != "" {
 		return g1.NewObservation("ng03-through-gate", nil, []string{"the offer and the delete were not sent: " + t.Unsent})
 	}
 	var fails, voids []string
 	for _, name := range []string{"offer", "delete"} {
-		if r := t.Replies[name]; ngDict(r)["result"] != "ok" {
+		if r, ok := t.Replies[name]; !ok {
+			voids = append(voids, fmt.Sprintf("ngsend.jsonl has no whole record of the %s", name))
+		} else if ngDict(r)["result"] != "ok" {
 			fails = append(fails, fmt.Sprintf("the sender got %q to the %s, not an ok reply", r, name))
 		}
+	}
+	lacks := func(what string) {
+		if t.Lost != "" {
+			voids = append(voids, fmt.Sprintf("the journal has no %s, but it is not whole: %s", what, t.Lost))
+			return
+		}
+		fails = append(fails, "the journal has no "+what)
 	}
 	for _, id := range []string{t.OfferID, t.DeleteID} {
 		i := slices.IndexFunc(t.Records, func(r journal.Record) bool {
 			return r.Kind == journal.Request && r.ID == id && r.CallID == t.CallID
 		})
 		if i < 0 {
-			fails = append(fails, fmt.Sprintf("the journal has no request %s of call %s", id, t.CallID))
+			lacks(fmt.Sprintf("request %s of call %s", id, t.CallID))
 			continue
 		}
-		if !slices.ContainsFunc(t.Records[i+1:], func(r journal.Record) bool { return r.Kind == journal.Reply && r.ID == id && r.Result == "ok" }) {
+		replies := slices.DeleteFunc(slices.Clone(t.Records[i+1:]), func(r journal.Record) bool { return r.Kind != journal.Reply || r.ID != id })
+		switch {
+		case len(replies) == 0:
+			lacks("reply to request " + id)
+		case !slices.ContainsFunc(replies, func(r journal.Record) bool { return r.Result == "ok" }):
 			fails = append(fails, fmt.Sprintf("the journal has no ok reply to request %s", id))
 		}
 	}
@@ -95,12 +110,8 @@ func NG03(dir string) ([]g1.Observation, error) {
 	}
 	// Nothing sent leaves no journal to read.
 	if t.Unsent = text["ng03-unsent"]; t.Unsent == "" {
-		if t.Replies, err = readReplies(dir); err != nil {
-			return nil, err
-		}
-		if t.Records, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
-			return nil, err
-		}
+		t.Replies = readReplies(dir)
+		t.Records, t.Lost = readJournal(dir)
 	}
 	return []g1.Observation{BackendUID("ng03-direct-blocked", a), ThroughGate(t)}, nil
 }
