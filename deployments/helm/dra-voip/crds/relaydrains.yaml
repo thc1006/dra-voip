@@ -44,10 +44,10 @@ spec:
                     type: object
                     required: [namespace, name, uid]
                     properties:
-                      namespace: {type: string, maxLength: 63}
-                      name: {type: string, maxLength: 253}
-                      uid: {type: string, maxLength: 36}
-                  node: {type: string, maxLength: 253}
+                      namespace: {type: string, minLength: 1, maxLength: 63}
+                      name: {type: string, minLength: 1, maxLength: 253}
+                      uid: {type: string, minLength: 1, maxLength: 36}
+                  node: {type: string, minLength: 1, maxLength: 253}
               requester: {type: string, maxLength: 512}
               endCalls: {type: integer, minimum: 0, maximum: 9007199254740991}
               force: {type: boolean}

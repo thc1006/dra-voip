@@ -43,6 +43,10 @@ func TestRelayDrainStructure(t *testing.T) {
 		{"spec required", "spec", nil, field.ErrorTypeRequired, ""},
 		{"no requester", "spec.requester", nil, field.ErrorTypeRequired, ""},
 		{"relay without UID", "spec.target.relay.uid", nil, field.ErrorTypeRequired, ""},
+		{"empty relay namespace", "spec.target.relay.namespace", "", field.ErrorTypeTooShort, ""},
+		{"empty relay name", "spec.target.relay.name", "", field.ErrorTypeTooShort, ""},
+		{"empty relay UID", "spec.target.relay.uid", "", field.ErrorTypeTooShort, ""},
+		{"empty node", "spec.target", map[string]any{"node": ""}, field.ErrorTypeTooShort, "spec.target.node"},
 		{"node target", "spec.target", map[string]any{"node": "worker-a"}, ok, ""},
 		{"no target", "spec.target", map[string]any{}, invalid, ""},
 		{"both targets", "spec.target.node", "worker-a", invalid, "spec.target"},
@@ -66,4 +70,24 @@ func TestRelayDrainRules(t *testing.T) {
 		{"forced", none, force, "spec.force only goes from false to true", false},
 		{"unforced", force, func(d *RelayDrain) { d.Spec.Force = false }, "spec.force only goes from false to true", true},
 	})
+}
+
+// A request stored with an empty target field before the CRD refused one
+// still takes updates.
+func TestRelayDrainStoredEmptyTarget(t *testing.T) {
+	for name, target := range map[string]map[string]any{
+		"relay": {"relay": map[string]any{"namespace": "", "name": "", "uid": ""}},
+		"node":  {"node": ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := relayDrain()
+			old, obj := toMap(t, &d), toMap(t, &d)
+			set(old, "spec.target", target)
+			set(obj, "spec.target", target)
+			set(obj, "spec.force", true)
+			if errs := validate(t, rdCRD, obj, old); len(errs) > 0 {
+				t.Errorf("update of a stored request: %v", errs)
+			}
+		})
+	}
 }
