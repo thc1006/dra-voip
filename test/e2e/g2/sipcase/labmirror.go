@@ -44,6 +44,27 @@ type labMirror struct {
 	sent  []string
 }
 
+// mirrorEvery is how often a labMirror looks for triggers and steps.
+const mirrorEvery = 500 * time.Millisecond
+
+// run mirrors the triggers and the steps until ctx ends, and returns the
+// errors of the last pass that ctx did not cut short.
+func (m *labMirror) run(ctx context.Context) error {
+	tick := time.NewTicker(mirrorEvery)
+	defer tick.Stop()
+	var last error
+	for {
+		if err := errors.Join(m.triggers(ctx), m.steps(ctx)); ctx.Err() == nil {
+			last = err
+		}
+		select {
+		case <-ctx.Done():
+			return last
+		case <-tick.C:
+		}
+	}
+}
+
 // triggers touches each trigger file of m.dir not sent yet in the run's
 // triggers directory on each VM of m.uas, one ssh each, and appends a line
 // per touch to dir/triggers.tsv: the file, the VM, and the times before
