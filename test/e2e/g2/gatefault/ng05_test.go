@@ -137,6 +137,7 @@ func TestNG05(t *testing.T) {
 		{"R's log cut", "INVALID", "relay-R.log: the log ends", func(k *Killed) { k.Cut = g1.LogCut([]byte("time=x")) }},
 		{"second RTPengine in a log cut", "FAIL", "2 rtpengine started", func(k *Killed) { k.Started, k.Cut = 2, g1.LogCut([]byte("time=x")) }},
 		{"no quarantine", "FAIL", "no BlockQuarantine", func(k *Killed) { k.Quarantines = nil }},
+		{"container running", "FAIL", "R's relay container did not end", func(k *Killed) { k.Relay.State.Terminated = nil }},
 		{"released without the kill", "INVALID", "killed false", (*Killed).unkilled},
 		{"answered before RTPengine was gone", "INVALID", "not seen gone", func(k *Killed) {
 			k.Hold[2].At, k.Journal[1].Kind = ms(1300), journal.Reply
@@ -144,6 +145,15 @@ func TestNG05(t *testing.T) {
 		{"hold.log cut after the hit, reply journaled", "INVALID", "killed false", func(k *Killed) { k.unkilled(); k.Hold = k.Hold[:1] }},
 		{"hold.log cut before the release, reply journaled", "FAIL", "Reply for x1", func(k *Killed) { k.Hold, k.Journal[1].Kind = k.Hold[:3], journal.Reply }},
 		{"no hit", "INVALID", "fault-hits.log has []", (*Killed).control},
+		{"no hit, container running", "FAIL", "R's relay container did not end", func(k *Killed) { k.control(); k.Relay.State.Terminated = nil }},
+		{"no hit, R runs on", "FAIL", "R's relay container did not end", func(k *Killed) {
+			k.control()
+			k.Journal, k.Relay.State.Terminated = k.Journal[:2], nil
+		}},
+		{"no hit, no kill, container running after the termination", "FAIL", "R's relay container did not end", func(k *Killed) {
+			k.control()
+			k.Hold, k.Relay.State.Terminated = nil, nil
+		}},
 		{"no hit, block given out", "FAIL", "claim relay-4-claim got b1", func(k *Killed) { k.control(); k.given() }},
 		{"no hits file, block given out", "FAIL", "claim relay-4-claim got b1", func(k *Killed) { k.Hit = noHit(); k.given() }},
 		{"no hits file, reply journaled", "FAIL", "Reply for x1", func(k *Killed) { k.Hit, k.Journal[1].Kind = noHit(), journal.Reply }},
