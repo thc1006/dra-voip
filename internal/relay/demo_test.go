@@ -239,21 +239,53 @@ func started(t *testing.T, starts string) []string {
 	return slices.Collect(strings.Lines(string(b)))
 }
 
-// startedPID returns the PID of the RTPengine last started. A signal to 0
-// or less would reach the test's own process group, or every process.
+// startedPID returns the PID of the RTPengine last started.
 func startedPID(t *testing.T, starts string) int {
 	t.Helper()
-	lines := started(t, starts)
-	if len(lines) == 0 {
-		t.Fatal("RTPengine never started")
-	}
-	// Without the space after it, the PID may be cut.
-	first, _, ok := strings.Cut(lines[len(lines)-1], " ")
-	pid, err := strconv.Atoi(first)
-	if !ok || err != nil || pid <= 1 {
-		t.Fatalf("RTPengine's start %q has no PID", lines[len(lines)-1])
+	pid, err := lastPID(started(t, starts))
+	if err != nil {
+		t.Fatal(err)
 	}
 	return pid
+}
+
+// lastPID returns the PID that starts the last of lines. A signal to 0 or
+// less would reach the test's own process group, or every process.
+func lastPID(lines []string) (int, error) {
+	if len(lines) == 0 {
+		return 0, errors.New("RTPengine never started")
+	}
+	// Without the space after it, the PID may be cut.
+	last := lines[len(lines)-1]
+	first, _, ok := strings.Cut(last, " ")
+	pid, err := strconv.Atoi(first)
+	if !ok || err != nil || pid <= 1 {
+		return 0, fmt.Errorf("RTPengine's start %q has no PID", last)
+	}
+	return pid, nil
+}
+
+func TestLastPID(t *testing.T) {
+	for _, tc := range []struct {
+		lines []string
+		want  int // 0 for an error
+	}{
+		{[]string{"41 --config-file=a\n"}, 41},
+		{[]string{"41 a\n", "52 a\n"}, 52},
+		{nil, 0},
+		{[]string{"41 a\n", "\n"}, 0},
+		{[]string{"4"}, 0},
+		{[]string{"x a\n"}, 0},
+		{[]string{" 41 a\n"}, 0},
+		{[]string{"-41 a\n"}, 0},
+		{[]string{"0 a\n"}, 0},
+		{[]string{"1 a\n"}, 0},
+		{[]string{"99999999999999999999 a\n"}, 0},
+	} {
+		if got, err := lastPID(tc.lines); got != tc.want || (err != nil) != (tc.want == 0) {
+			t.Errorf("lastPID(%q) = %d, %v, want %d", tc.lines, got, err, tc.want)
+		}
+	}
 }
 
 // gone reports whether the RTPengine last started has exited.
