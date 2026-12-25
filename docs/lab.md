@@ -14,8 +14,9 @@ The guide follows the code on main at
 yet run from this guide* has not been followed from this text, most because it needs a
 lab host; where some of its lines were run as written at that commit, the step says
 which. Build the lab from main, not from that commit.
-[#2970](https://github.com/thc1006/dra-voip/issues/2970) asks another person to follow the
-guide on a clean host.
+[#2970](https://github.com/thc1006/dra-voip/issues/2970) tracks an automated run that
+follows this guide on a clean host, using only the public documentation, and keeps the
+output of each command.
 
 | VM | Runs | vCPUs | Memory | Disk | lab-mgmt | lab-media |
 |---|---|---|---|---|---|---|
