@@ -206,7 +206,8 @@ if [[ $part == bridge ]]; then
 fi
 
 step "what the rules left"
-for w in "${workers[@]}"; do list "$w" tested; done
+# A worker without the table fails the listing, which M18 judges.
+for w in "${workers[@]}"; do list "$w" tested || step "no table of $w listed after the tests"; done
 mkdir -p "$out/objects"
 kc get blockquarantines -o json >"$out/objects/blockquarantines.json"
 step "done"
