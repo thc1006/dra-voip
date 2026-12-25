@@ -193,7 +193,7 @@ func (k *caseRun) overlap() []Observation {
 		k.t.Fatal(err)
 	}
 	k.snapshot("3-after")
-	k.logs()
+	k.saveLogs("")
 	return NotPublished(o)
 }
 
@@ -251,7 +251,7 @@ func (k *caseRun) restart() Restart {
 	}
 	k.save("polls", "timeline", "polls.json", b)
 	k.snapshot("3-after")
-	k.logs()
+	k.saveLogs("")
 	return r
 }
 
