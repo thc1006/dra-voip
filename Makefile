@@ -138,8 +138,11 @@ verify-govet:
 verify-gomod:
 	$(GO) mod tidy -diff
 
+# Eight processes at a time; -x reads a sourced script that another one was given.
+# The first call fetches shellcheck once for all.
 verify-shellcheck:
-	hack/ls-files.sh '*.sh' | xargs -0 -r $(SHELLCHECK)
+	$(SHELLCHECK) --version >/dev/null
+	hack/ls-files.sh '*.sh' | xargs -0 -r -n 4 -P 8 $(SHELLCHECK) -x
 
 verify-codegen:
 	GO=$(GO) hack/verify-codegen.sh
