@@ -173,8 +173,12 @@ refused_psql() {
 # worker gets g2_blocks blocks, 2 unless set, g2_media_ports ports wide
 # when set (with DEMO_SEED); with g2_relays=1 only relay-1 starts, on
 # worker-a. g2_extra_uas, LAST_OCTET:PORT words, adds more UAs to the list.
+# With g2_kamailio_node Kamailio runs on that worker, not the control plane
+# node, relay-1 on the other one, also with g2_relays=1, and relay-2 beside
+# Kamailio.
 g2_up() {
-  local count=${g2_blocks:-2} media_ports=${g2_media_ports:-} extra=() u
+  local count=${g2_blocks:-2} media_ports=${g2_media_ports:-} extra=() u at=() first=$worker second=$worker2
+  local kamailio_node=${g2_kamailio_node:-$name-control-plane}
   tagged=() relays=() placing=()
   cluster_up "$count"
 
@@ -193,14 +197,19 @@ g2_up() {
   "$root/hack/kind/cluster.sh" load "$name" "${g2images[@]}" >"$out/digests-g2.txt"
   mapfile -t g2digests <"$out/digests-g2.txt"
 
-  cp_ip=$("$runtime" inspect --format "{{(index .NetworkSettings.Networks \"$name\").IPAddress}}" "$name-control-plane")
+  if [[ $kamailio_node != "$name-control-plane" ]]; then
+    at=(--set 'kamailio.nodeSelector.node-role\.kubernetes\.io/control-plane=null'
+      --set "kamailio.nodeSelector.kubernetes\.io/hostname=$kamailio_node")
+    [[ $kamailio_node != "$worker" ]] || first=$worker2 second=$worker
+  fi
+  cp_ip=$("$runtime" inspect --format "{{(index .NetworkSettings.Networks \"$name\").IPAddress}}" "$kamailio_node")
   for u in ${g2_extra_uas:-}; do extra+=(-extra "$u"); done
   path ualist -subnet "$subnet" -kamailio "$cp_ip" -uas "$1" "${extra[@]}" >"$out/ua.list"
   manifests "$count" -sets >"$out/sets.yaml"
   "${kubectl[@]}" create namespace kamailio
   install_chart --set witness.source=kamailio --set relay.protocol=2 --set "images.executor=${g2digests[0]}" \
     --set "images.kamailio=${g2digests[1]}" --set "images.postgres=${g2digests[2]}" \
-    --set "kamailio.listen=$cp_ip:5060" --set-file "kamailio.uaList=$out/ua.list" "${@:2}"
+    --set "kamailio.listen=$cp_ip:5060" --set-file "kamailio.uaList=$out/ua.list" "${at[@]}" "${@:2}"
 
   step "Kamailio and its executor"
   "${kubectl[@]}" wait -n kamailio --for=condition=Ready pod -l app.kubernetes.io/name=kamailio --timeout=300s ||
@@ -216,10 +225,10 @@ g2_up() {
   blocks
 
   step "the relays"
-  add_relay "$ns" relay-1 "$worker"
+  add_relay "$ns" relay-1 "$first"
   relays=("$ns relay-1")
   if [[ ${g2_relays:-2} != 1 ]]; then
-    add_relay "$ns2" relay-2 "$worker2"
+    add_relay "$ns2" relay-2 "$second"
     relays+=("$ns2 relay-2")
   fi
   for r in "${relays[@]}"; do
