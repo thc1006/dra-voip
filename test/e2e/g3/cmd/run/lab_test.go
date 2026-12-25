@@ -820,6 +820,8 @@ func TestLabInstall(t *testing.T) {
 			"relay.startDeadlineSeconds=0"}, []string{"create -f -", "witness.source=none", "voip-relay-faults"}},
 		{[]string{"g2", "seed=7", "relays", "blocks=2"}, "{}, {}", []string{"manifests -seed 7 -blocks 2 ", "-sets",
 			"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "relay.image=localhost/dra-voip/voip-relay@sha256:rr", "create -f -", "create -f -", "get endpointownerships"}, []string{"witness.source=none"}},
+		// A variant's blocks replace the case's.
+		{[]string{"g2", "seed=7", "blocks=2", "blocks=3"}, "{}, {}, {}", []string{"manifests -seed 7 -blocks 3 "}, []string{"-blocks 2 "}},
 		{[]string{"g2", "seed=7", "blocks=2", "blocks-on=worker-a", "media-ports=4"}, "{}, {}",
 			[]string{"manifests -seed 7 -blocks 2 -node worker-a -ip 10.77.0.11 -machine-uuid uuid-a -media-ports 4\n", "-media-ports 4 -sets",
 				"nftrules -node worker-a"}, []string{"nftrules -node worker-b"}},
@@ -1643,7 +1645,8 @@ func TestLabDryRunL5Rows(t *testing.T) {
 
 // The gate fault cases run gatefault-lab.sh on the G2 path with the
 // relays' faults build and two blocks on each worker, M10 without relays,
-// and M17's replaced variant adds the faults build to M17's install.
+// M17's replaced variant adds the faults build to M17's install, and its
+// before-child variant a third block too, for relay-4 beside relay-1 and R.
 func TestLabDryRunGateFaults(t *testing.T) {
 	for _, tc := range []struct{ id, variant, install, driver string }{
 		{"M10", "sigterm", "g2 relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=sigterm test/e2e/g2/gatefault-lab.sh"},
@@ -1651,6 +1654,8 @@ func TestLabDryRunGateFaults(t *testing.T) {
 		{"M16", "run", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M16 test/e2e/g2/gatefault-lab.sh"},
 		{"NG05", "run", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=NG05 test/e2e/g2/gatefault-lab.sh"},
 		{"M17", "replaced", "g2 relays hold-relay blocks=2 relay-faults seed=7", "GATEFAULT_CASE=M17 test/e2e/g2/gatefault-lab.sh"},
+		{"M17", "before-child", "g2 relays hold-relay blocks=2 relay-faults blocks=3 seed=7",
+			"GATEFAULT_CASE=M17 GATEFAULT_VARIANT=before-child test/e2e/g2/gatefault-lab.sh"},
 	} {
 		ev, state := t.TempDir(), t.TempDir()
 		var out bytes.Buffer

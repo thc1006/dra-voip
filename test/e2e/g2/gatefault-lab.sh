@@ -30,12 +30,16 @@
 # M10 needs R as the only candidate while call A lands, so its install
 # has no relays: the driver starts R, places A with lab-call -call
 # active, and adds relay-2 once R carries A. X is then -call new, 10 s.
+#
+# M17's before-child variant arms R before it starts, so R is relay-3,
+# which the driver adds beside relay-1 on worker-a, and its install has
+# three blocks a worker: relay-4 takes the third.
 
 # R's node expands $d and what capture sends it.
 # shellcheck disable=SC2016
 set -o errexit -o nounset -o pipefail
 
-[[ -n ${STAGE:-} && ${GATEFAULT_CASE:-} == @(M10|M11|M16|NG05|M17) && ${GATEFAULT_VARIANT:-} != before-child ]] || {
+[[ -n ${STAGE:-} && ${GATEFAULT_CASE:-} == @(M10|M11|M16|NG05|M17) ]] || {
   echo "usage: STAGE=DIR GATEFAULT_CASE=M10|M11|M16|NG05|M17 [GATEFAULT_VARIANT=V] [GATEFAULT_ARM=0] gatefault-lab.sh OUT_DIR" >&2
   exit 2
 }
@@ -43,6 +47,7 @@ set -o errexit -o nounset -o pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/gatefault.sh"
 ns=voip-ns1 ns2=voip-ns2 worker=worker-a worker2=worker-b r_pod=relay-1 pid_dir=/run
 helper=$(<"$STAGE/gatefault-hold.sh")
+[[ -z $bc ]] || r_pod="relay-3"
 gatefault() { "$STAGE/bin/gatefault" "$@"; }
 
 capture() {
@@ -78,7 +83,8 @@ r_drain() {
       spec: {target: {relay: {namespace: $ns, name: $name, uid: $uid}}, requester: $user}}' | kc create -f - >/dev/null
 }
 
-# lab_r takes the faults build from STAGE and waits for R.
+# lab_r takes the faults build from STAGE and waits for R, which
+# before-child starts: armed and held, or in its control run as it is.
 lab_r() {
   local image
   step "the faults build of the stage, and R"
@@ -89,6 +95,13 @@ lab_r() {
   node_sh "$worker" "ctr -n k8s.io images ls | awk '\$1 == \"$image\" {print \$3}'" >"$out/image/digest"
   [[ -s $out/image/digest ]] || fail "$worker has no image $image"
   cp "$STAGE/commit" "$out/commit"
+  if [[ -n $bc ]]; then
+    [[ $arm == 0 ]] || {
+      held_r
+      return
+    }
+    add_relay "$ns" "$r_pod" "$worker"
+  fi
   kc wait -n "$ns" --for=condition=Ready "pod/$r_pod" --timeout=300s || fail "$r_pod is not Ready"
 }
 

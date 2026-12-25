@@ -98,6 +98,37 @@ func TestLabR(t *testing.T) {
 	}
 }
 
+// M17's before-child variant starts R as relay-3 beside relay-1: armed
+// and held before RTPengine, with the journal directories listed before R
+// is added, or in its control run as it is and Ready.
+func TestLabBeforeChild(t *testing.T) {
+	script := `leaks() { :; }
+gatefault() { echo "gatefault $*" >>"$out/calls"; }
+node_sh() { case $2 in *ctr*) echo sha256:d1 ;; *journal*) echo "list" >>"$out/calls"; echo u1 u2 ;; esac; }
+arm_new() { echo "$1" >"$out/old"; echo u9; }
+add_relay() { echo "add_relay $*" >>"$out/calls"; }
+r_sh() { echo "r_sh $uid $1" >>"$out/calls"; }
+kc() { echo "kc $*" >>"$out/calls"; }
+mkdir -p "$out/image"
+lab_r`
+	const add = "add_relay voip-ns1 relay-3 worker-a\n"
+	for arm, want := range map[string]string{
+		"1": "gatefault faults M17/before-child\nlist\n" + add + `r_sh u9 grep -qx "relay/before-child pause" $d/fault-hits.log` + "\n",
+		"0": add + "kc wait -n voip-ns1 --for=condition=Ready pod/relay-3 --timeout=300s\n",
+	} {
+		out := t.TempDir()
+		if b, _, err := labRun(t, out, script, "GATEFAULT_CASE=M17", "GATEFAULT_VARIANT=before-child", "GATEFAULT_ARM="+arm); err != nil {
+			t.Fatalf("GATEFAULT_ARM=%s: lab_r = %v:\n%s", arm, err, b)
+		}
+		if b, err := os.ReadFile(filepath.Join(out, "calls")); err != nil || string(b) != want {
+			t.Errorf("GATEFAULT_ARM=%s: calls\n%s%v; want\n%s", arm, b, err, want)
+		}
+		if b, err := os.ReadFile(filepath.Join(out, "old")); arm == "1" && (err != nil || string(b) != "u1 u2\n") {
+			t.Errorf("arm_new got the old directories %q, %v; want u1 u2", b, err)
+		}
+	}
+}
+
 // X is path lab-call's call of 10 s, as on kind, with the lab build's ssh
 // files; M10's X is call B, beside call A.
 func TestLabXStart(t *testing.T) {
@@ -288,8 +319,7 @@ fail "an early way out"`
 	}
 }
 
-// M11 runs on the lab, M12 has no driver, M10 needs its variant, and
-// M17's before-child variant runs on kind only.
+// M11 runs on the lab, M12 has no driver, and M10 needs its variant.
 func TestLabCases(t *testing.T) {
 	if b, _, err := labRun(t, t.TempDir(), "", "GATEFAULT_CASE=M11"); err != nil {
 		t.Errorf("M11: %v, want it accepted:\n%s", err, b)
@@ -299,7 +329,7 @@ func TestLabCases(t *testing.T) {
 	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(b, "M10 needs GATEFAULT_VARIANT") {
 		t.Errorf("M10 without a variant: %v, want exit 2:\n%s", err, b)
 	}
-	for _, env := range [][]string{{"GATEFAULT_CASE=M12"}, {"GATEFAULT_CASE="}, {"GATEFAULT_CASE=M17", "GATEFAULT_VARIANT=before-child"}} {
+	for _, env := range [][]string{{"GATEFAULT_CASE=M12"}, {"GATEFAULT_CASE="}} {
 		b, _, err = labRun(t, t.TempDir(), "", env...)
 		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(b, "usage:") {
 			t.Errorf("%q: %v, want exit 2 with the usage:\n%s", env, err, b)

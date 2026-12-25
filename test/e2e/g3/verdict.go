@@ -57,11 +57,14 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"X03":     X03,
 }
 
-// M17 judges a run of M17's replaced variant as the gate fault cases do,
-// and of its other variants as L5's.
+// M17 judges a run of M17's replaced or before-child variant as the gate
+// fault cases do, and of its other variants as L5's.
 func M17(dir string) ([]g1.Observation, error) {
-	if filepath.Base(dir) == "replaced" {
+	switch filepath.Base(dir) {
+	case "replaced":
 		return gatefault.M17(dir)
+	case "before-child":
+		return gatefault.M17BeforeChild(dir)
 	}
 	return g2.M17(dir)
 }

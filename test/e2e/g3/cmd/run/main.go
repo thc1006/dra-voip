@@ -110,6 +110,8 @@ var cases = []g3.Case{
 			{Name: "listen", Env: []string{"M17_HOLD=listen"}, Also: []string{"NG04"}},
 			{Name: "bound", Env: []string{"M17_HOLD=bound"}, Also: []string{"NG04"}},
 			{Name: "replaced", Driver: "test/e2e/g2/gatefault-lab.sh", Env: []string{"GATEFAULT_CASE=M17"}, Install: []string{"relay-faults"}},
+			{Name: "before-child", Driver: "test/e2e/g2/gatefault-lab.sh", Env: []string{"GATEFAULT_CASE=M17", "GATEFAULT_VARIANT=before-child"},
+				Install: []string{"relay-faults", "blocks=3"}},
 		}}},
 	{ID: "M18", Driver: "test/e2e/g2/m18.sh", LabDriver: "test/e2e/g2/m18.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{
 		{Name: "worker", Env: []string{"M18_PART=worker"}},
