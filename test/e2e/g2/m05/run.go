@@ -125,7 +125,7 @@ func Judge(dir string) ([]g1.Observation, error) {
 		timed(answered(cs["c2"], after, l), missed2, late2), gatefault.UntilDelete("m05-kept", l, c2...),
 		timed(gatefault.Refused("m05-c3-refused", l), missed3, late3), gatefault.Barrier("m05-barrier", l, slices.Concat(cs["c1"].ids, c2)...),
 		timed(dropped(cs["c5"], relayLog, epoch), missed5, late5),
-		drain(errors.Join(cut, unread), g2.Drained(re, record, bqs.Items), ordered),
+		drain(errors.Join(cut, unread), g2.Drained(re, record, bqs.Items), ordered, served(cs, records, g2.Moved(re, record, "Draining", "Cleaning"))),
 	}
 	common, err := gatefault.Common(dir, gatefault.Installed(pod))
 	if err != nil {

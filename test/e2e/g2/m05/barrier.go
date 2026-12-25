@@ -25,8 +25,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
 // rtpengineLine is an RTPengine log line: seconds, microseconds, call, rest.
@@ -78,10 +80,30 @@ func dropped(c5 call, relayLog []byte, epoch string) g1.Observation {
 	return g1.NewObservation("m05-c5-dropped", fails, voids)
 }
 
-// drain judges m05-drain from what g2.Drained and g2.Ordered say of R's
-// epoch: it ended for its planned end, its block was not quarantined, and
-// its drain ended in order. Each line of their errors is a fail. void is
-// why its order could not be judged, if so, a line each.
+// served returns an error when Kamailio sent R a request of cs that R's
+// journal records have at or after cleaning, when R's block went to
+// Cleaning: the journal had no seal yet.
+func served(cs map[string]call, records []journal.Record, cleaning time.Time) error {
+	var last ngstream.Message
+	for _, c := range cs {
+		for _, m := range c.ng["R"] {
+			if m.At.After(last.At) && slices.ContainsFunc(records, func(r journal.Record) bool { return r.Kind == journal.Request && r.ID == m.Value["dra-request-id"] }) {
+				last = m
+			}
+		}
+	}
+	if cleaning.IsZero() || last.At.Before(cleaning) {
+		return nil
+	}
+	return fmt.Errorf("block went to Cleaning at %s, but R served the %v of %v at %s",
+		cleaning.UTC().Format(time.RFC3339Nano), last.Value["command"], last.Value["call-id"], last.At.UTC().Format(time.RFC3339Nano))
+}
+
+// drain judges m05-drain from what g2.Drained, g2.Ordered and served say
+// of R's epoch: it ended for its planned end, its block was not
+// quarantined, and its drain ended in order. Each line of their errors is
+// a fail. void is why its order could not be judged, if so, a
+// line each.
 func drain(void error, checks ...error) g1.Observation {
 	var fails, voids []string
 	if void != nil {
