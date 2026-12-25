@@ -1,0 +1,83 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package relay
+
+import (
+	"bufio"
+	"strings"
+	"testing"
+)
+
+// deleteReply is RTPengine's reply to a delete with the entries ssrcs of
+// its SSRC dictionary, in bencode, with only some of the reply's other keys.
+func deleteReply(ssrcs string) string {
+	return "d4:SSRCd" + ssrcs + "e6:result2:ok6:totalsd3:RTPd7:packetsi9eeee"
+}
+
+// SSRC entries from the delete replies of a running RTPengine mr26.0.1.33,
+// less the lowest and highest MOS: with RTCP reports, without any, and, less
+// the MOS progression too, with reports of a cumulative loss of -1. ssrcCut,
+// whose mean of 1.5 ms it cut to 1, has only the keys the gate reads.
+const (
+	ssrcReported = "4:1011d5:bytesi10320e7:packetsi60e18:last RTP timestampi9600e12:last RTP seqi60e" +
+		"15:cumulative lossi7e11:average MOSd3:MOSi43e15:round-trip timei2694e" +
+		"19:round-trip time legi1358e6:jitteri2e11:packet lossi0e7:samplesi4ee" +
+		"15:MOS progressiond8:intervali0e7:entriesl" +
+		"d3:MOSi0e15:round-trip timei0e19:round-trip time legi1118e6:jitteri2e11:packet lossi0e11:reported ati1798181411ee" +
+		"d3:MOSi43e15:round-trip timei2593e19:round-trip time legi1364e6:jitteri3e11:packet lossi0e11:reported ati1798181413ee" +
+		"d3:MOSi43e15:round-trip timei2742e19:round-trip time legi1352e6:jitteri2e11:packet lossi0e11:reported ati1798181414ee" +
+		"d3:MOSi43e15:round-trip timei2728e19:round-trip time legi1350e6:jitteri3e11:packet lossi0e11:reported ati1798181415ee" +
+		"d3:MOSi43e15:round-trip timei2714e19:round-trip time legi1369e6:jitteri2e11:packet lossi0e11:reported ati1798181416eeeee"
+	ssrcSilent     = "4:1000d5:bytesi8600e7:packetsi50e18:last RTP timestampi8000e12:last RTP seqi50ee"
+	ssrcDuplicates = "4:1010d5:bytesi17200e7:packetsi100e18:last RTP timestampi16000e12:last RTP seqi100e" +
+		"15:cumulative lossi16777215e11:average MOSd3:MOSi43e15:round-trip timei2631e" +
+		"19:round-trip time legi1335e6:jitteri5e11:packet lossi0e7:samplesi4eee"
+	ssrcCut = "4:4001d7:packetsi50e15:cumulative lossi0e11:average MOSd6:jitteri1e7:samplesi6ee15:MOS progressiond7:entriesl" +
+		"d3:MOSi0e6:jitteri2eed3:MOSi43e6:jitteri1eed3:MOSi43e6:jitteri2eed3:MOSi43e6:jitteri1ee" +
+		"d3:MOSi43e6:jitteri2eed3:MOSi43e6:jitteri1eed3:MOSi43e6:jitteri2eeeee"
+)
+
+func TestRTPStatsAdd(t *testing.T) {
+	var s rtpStats
+	for _, tc := range []struct {
+		name, reply string
+		want        rtpStats // the sums so far
+	}{
+		{"two streams, one with reports", deleteReply(ssrcReported + ssrcSilent), rtpStats{110, 7, 10, 4}},
+		{"negative loss", deleteReply(ssrcDuplicates), rtpStats{210, 7, 30, 8}},
+		{"no stream", deleteReply(""), rtpStats{210, 7, 30, 8}},
+		{"no figures", "d6:result2:oke", rtpStats{210, 7, 30, 8}},
+		{"other types", "d4:SSRCd1:1l7:packetse1:2d7:packets1:911:average MOSi1eeee", rtpStats{210, 7, 30, 8}},
+		{"negative packets", deleteReply("1:1d7:packetsi-5ee"), rtpStats{210, 7, 30, 8}},
+		{"few of many reports listed", deleteReply("1:1d11:average MOSd6:jitteri2e7:samplesi100ee15:MOS progressiond7:entriesl" +
+			"d3:MOSi43e6:jitteri2eed3:MOSi43e6:jitteri3eeeeee"), rtpStats{210, 7, 280, 108}},
+		{"only high ones listed", deleteReply("1:1d11:average MOSd6:jitteri2e7:samplesi10ee15:MOS progressiond7:entriesl" +
+			"d3:MOSi43e6:jitteri9eeeeee"), rtpStats{210, 7, 309, 118}},
+		{"mean cut", deleteReply(ssrcCut), rtpStats{260, 7, 318, 124}},
+		{"empty list", deleteReply("1:1d11:average MOSd6:jitteri2e7:samplesi4ee15:MOS progressiond7:entriesleeee"), rtpStats{260, 7, 326, 128}},
+		{"list without a MOS", deleteReply("1:1d11:average MOSd6:jitteri2e7:samplesi4ee15:MOS progressiond7:entriesl" +
+			"d3:MOSi0e6:jitteri3eeeeee"), rtpStats{260, 7, 334, 132}},
+	} {
+		_, reply, err := readNG(bufio.NewReader(strings.NewReader("k1 " + tc.reply)))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if s.add(reply); s != tc.want {
+			t.Errorf("%s: sums %+v, want %+v", tc.name, s, tc.want)
+		}
+	}
+}
