@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // heldSocket starts a sleeper that alone holds a new UDP socket, and
@@ -85,5 +87,26 @@ func TestIsolateKillsHolder(t *testing.T) {
 	err = other.Wait()
 	if st, ok := other.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGTERM {
 		t.Errorf("the other holder ended with %v, want SIGTERM", err)
+	}
+}
+
+// A holder that only an incomplete answer shows is killed too.
+func TestIsolateKillsShownHolder(t *testing.T) {
+	tn := newTestNode(t)
+	relay, inode := heldSocket(t)
+	tn.DumpPorts = func(context.Context, sockdiag.Proto, netip.Addr, uint16, uint16) (sockdiag.Dump, error) {
+		return sockdiag.Dump{Sockets: gateDump("10.77.0.11:25001", inode).Sockets}, nil
+	}
+	defer func(f func(int) ([]string, error)) { podUIDs = f }(podUIDs)
+	podUIDs = func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil }
+	gate := endpoint.Listener{Transport: "UDP", BindIP: netip.MustParseAddr("10.77.0.11"), Port: 25001}
+	if err := tn.killHolders(t.Context(), []endpoint.Block{{GateIngress: gate}}); err != nil {
+		t.Fatal(err)
+	}
+	// Ends a relay that was not killed.
+	_ = relay.Process.Signal(syscall.SIGTERM)
+	err := relay.Wait()
+	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
+		t.Errorf("relay ended with %v, want SIGKILL", err)
 	}
 }

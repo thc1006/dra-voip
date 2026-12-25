@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -361,7 +362,7 @@ func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 // scan that is not complete, or finds only sockets without an owner, may
 // come out clear later.
 func (n *Node) noSockets(ctx context.Context, b endpoint.Block) error {
-	udp, tcp, err := n.dumps(ctx)
+	media, gate, backend, err := n.scans(ctx, b)
 	if err != nil {
 		return err
 	}
@@ -369,9 +370,9 @@ func (n *Node) noSockets(ctx context.Context, b endpoint.Block) error {
 		what string
 		scan sockdiag.Scan
 	}{
-		{"media", sockdiag.Occupied(udp, b.LocalIP, sockdiag.UDP, b.MediaFirst, b.MediaLast)},
-		{"gateIngress", sockdiag.Occupied(udp, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port)},
-		{"relayBackend", sockdiag.Occupied(tcp, b.RelayBackend.BindIP, sockdiag.TCP, b.RelayBackend.Port, b.RelayBackend.Port)},
+		{"media", media},
+		{"gateIngress", gate},
+		{"relayBackend", backend},
 	} {
 		ok, retry := c.scan.Grantable()
 		switch {
@@ -382,6 +383,61 @@ func (n *Node) noSockets(ctx context.Context, b endpoint.Block) error {
 		}
 	}
 	return nil
+}
+
+// scans reads the sockets on b's media range, gateIngress and
+// relayBackend, each from a dump of the sockets that may collide only.
+func (n *Node) scans(ctx context.Context, b endpoint.Block) (media, gate, backend sockdiag.Scan, err error) {
+	if media, err = n.occupied(ctx, b.LocalIP, sockdiag.UDP, b.MediaFirst, b.MediaLast); err != nil {
+		return media, gate, backend, err
+	}
+	if gate, err = n.occupied(ctx, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port); err != nil {
+		return media, gate, backend, err
+	}
+	backend, err = n.occupied(ctx, b.RelayBackend.BindIP, sockdiag.TCP, b.RelayBackend.Port, b.RelayBackend.Port)
+	return media, gate, backend, err
+}
+
+// occupied scans the sockets of p on ports first to last that a listener
+// on bind collides with, from a dump of those sockets only. An incomplete
+// answer without a live socket is asked again for each half of the range,
+// and one for a single port is completed by the full dump.
+func (n *Node) occupied(ctx context.Context, bind netip.Addr, p sockdiag.Proto, first, last uint16) (sockdiag.Scan, error) {
+	var full *sockdiag.Dump
+	var scan func(first, last uint16) (sockdiag.Scan, error)
+	scan = func(first, last uint16) (sockdiag.Scan, error) {
+		d, err := n.DumpPorts(ctx, p, bind, first, last)
+		if err != nil {
+			return sockdiag.Scan{}, fmt.Errorf("%w: scan of ports %d to %d: %w", reconcile.ErrRetry, first, last, err)
+		}
+		s := sockdiag.Occupied(d, bind, p, first, last)
+		switch {
+		case s.Complete:
+			return s, nil
+		case first == last:
+			if full == nil {
+				f, err := n.Dump(ctx, p)
+				if err != nil {
+					return sockdiag.Scan{}, fmt.Errorf("%w: scan of port %d: %w", reconcile.ErrRetry, first, err)
+				}
+				full = &f
+			}
+			// A socket that either dump shows counts.
+			d = sockdiag.Dump{Sockets: slices.Concat(d.Sockets, full.Sockets), Complete: full.Complete}
+			return sockdiag.Occupied(d, bind, p, first, last), nil
+		case len(s.Live) > 0:
+			return s, nil
+		}
+		mid := first + (last-first)/2
+		lo, err := scan(first, mid)
+		if err != nil {
+			return lo, err
+		}
+		hi, err := scan(mid+1, last)
+		return sockdiag.Scan{Live: append(lo.Live, hi.Live...), Orphan: append(lo.Orphan, hi.Orphan...),
+			Complete: lo.Complete && hi.Complete}, err
+	}
+	return scan(first, last)
 }
 
 // dumps scans the host's UDP and TCP sockets.

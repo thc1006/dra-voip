@@ -610,14 +610,11 @@ func (n *Node) startable(ctx context.Context, block string, pid int) authority.R
 	if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { b, err = n.blockOf(tx.tx, block); return err }); err != nil {
 		return unavailable(err.Error())
 	}
-	udp, tcp, err := n.dumps(ctx)
+	media, gate, backend, err := n.scans(ctx, b)
 	if err != nil {
 		return unavailable(err.Error())
 	}
-	for _, s := range []sockdiag.Scan{
-		sockdiag.Occupied(udp, b.LocalIP, sockdiag.UDP, b.MediaFirst, b.MediaLast),
-		sockdiag.Occupied(tcp, b.RelayBackend.BindIP, sockdiag.TCP, b.RelayBackend.Port, b.RelayBackend.Port),
-	} {
+	for _, s := range []sockdiag.Scan{media, backend} {
 		switch ok, retry := s.Grantable(); {
 		case retry:
 			return unavailable("media or relayBackend: scan incomplete or sockets closing")
@@ -625,7 +622,6 @@ func (n *Node) startable(ctx context.Context, block string, pid int) authority.R
 			return conflict(fmt.Sprintf("socket %v is bound", s.Live[0].Local))
 		}
 	}
-	gate := sockdiag.Occupied(udp, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port)
 	switch {
 	case !gate.Complete:
 		return unavailable("gateIngress: scan incomplete")

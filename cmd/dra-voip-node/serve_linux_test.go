@@ -44,6 +44,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/node"
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/internal/state/statetest"
 )
@@ -228,6 +229,32 @@ func TestListenReadyzNamesHolder(t *testing.T) {
 	want := fmt.Sprintf("%v of uid %d", addr, os.Getuid())
 	if !errors.Is(err, syscall.EADDRINUSE) || !strings.Contains(err.Error(), want) {
 		t.Errorf("error %q, want it to name %s", err, want)
+	}
+}
+
+// The node scans a block's ports with a dump of those ports only.
+func TestProbesDumpPorts(t *testing.T) {
+	if os.Getenv("CI") != "true" {
+		for _, m := range []string{"inet_diag", "udp_diag"} {
+			if _, err := os.Stat("/sys/module/" + m); err != nil {
+				t.Skipf("kernel module %s is not loaded: %v", m, err)
+			}
+		}
+	}
+	held, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 77, 0, 3)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	addr := held.LocalAddr().(*net.UDPAddr).AddrPort()
+	var n node.Node
+	probes(&n)
+	if n.DumpPorts == nil {
+		t.Fatal("DumpPorts not set")
+	}
+	d, err := n.DumpPorts(t.Context(), sockdiag.UDP, addr.Addr(), addr.Port(), addr.Port())
+	if err != nil || !d.Complete || len(d.Sockets) != 1 || d.Sockets[0].Local != addr {
+		t.Errorf("DumpPorts for %v: %+v, %v; want that socket only", addr, d, err)
 	}
 }
 

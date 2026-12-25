@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ import (
 	"sync"
 	"testing"
 
+	"golang.org/x/sys/unix"
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -725,6 +727,7 @@ func TestPrepareScan(t *testing.T) {
 		{"relayBackend", map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: sock(sockdiag.TCP, "127.0.0.1:26001", 9)}, false, "relayBackend"},
 		{"orphan", map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: sock(sockdiag.TCP, "127.0.0.1:26001", 0)}, true, "relayBackend"},
 		{"incomplete", map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {}}, true, "media"},
+		{"incomplete, media", map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Sockets: sock(sockdiag.UDP, "10.77.0.11:20100", 9).Sockets}}, false, "media"},
 		{"other IP", map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: sock(sockdiag.UDP, "10.77.0.12:20100", 9)}, false, ""},
 		{"TCP on a media port", map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: sock(sockdiag.TCP, "10.77.0.11:20100", 9)}, false, ""},
 	} {
@@ -736,6 +739,189 @@ func TestPrepareScan(t *testing.T) {
 			t.Errorf("%s: Prepare = %v, want a grant", c.name, err)
 		case c.want != "" && (err == nil || errors.Is(err, reconcile.ErrRetry) != c.retry || !strings.Contains(err.Error(), c.want)):
 			t.Errorf("%s: Prepare = %v, want %q, retry %v", c.name, err, c.want, c.retry)
+		}
+	}
+}
+
+// Each scan of Prepare asks only for the sockets that may collide with one
+// listener.
+func TestPrepareScanAsksForBlockPorts(t *testing.T) {
+	type ask struct {
+		p           sockdiag.Proto
+		bind        netip.Addr
+		first, last uint16
+	}
+	var got []ask
+	n := &Node{DumpPorts: func(_ context.Context, p sockdiag.Proto, bind netip.Addr, first, last uint16) (sockdiag.Dump, error) {
+		got = append(got, ask{p, bind, first, last})
+		return sockdiag.Dump{Complete: true}, nil
+	}}
+	ip, lo := netip.MustParseAddr("10.77.0.11"), netip.MustParseAddr("127.0.0.1")
+	b := endpoint.Block{LocalIP: ip, MediaFirst: 20000, MediaLast: 20255,
+		GateIngress:  endpoint.Listener{Transport: "UDP", BindIP: ip, Port: 25001},
+		RelayBackend: endpoint.Listener{Transport: "TCP", BindIP: lo, Port: 26001}}
+	if err := n.noSockets(t.Context(), b); err != nil {
+		t.Fatalf("noSockets: %v", err)
+	}
+	want := []ask{{sockdiag.UDP, ip, 20000, 20255}, {sockdiag.UDP, ip, 25001, 25001}, {sockdiag.TCP, lo, 26001, 26001}}
+	if !slices.Equal(got, want) {
+		t.Errorf("asked %v, want %v", got, want)
+	}
+}
+
+// requireDiag skips when the sock_diag modules are not loaded: a dump
+// would make the kernel load them. CI runners may load them.
+func requireDiag(t *testing.T) {
+	t.Helper()
+	if os.Getenv("CI") == "true" {
+		return
+	}
+	for _, m := range []string{"inet_diag", "udp_diag", "tcp_diag"} {
+		if _, err := os.Stat("/sys/module/" + m); err != nil {
+			t.Skipf("kernel module %s is not loaded: %v", m, err)
+		}
+	}
+}
+
+// bindUDP binds n UDP sockets on ip, on free ports from first to last,
+// and returns their ports.
+func bindUDP(t *testing.T, ip netip.Addr, n int, first, last uint16) []uint16 {
+	t.Helper()
+	var ports []uint16
+	for p := first; len(ports) < n && p <= last; p++ {
+		c, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, p)))
+		if err != nil {
+			continue
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		ports = append(ports, p)
+	}
+	if len(ports) < n {
+		t.Fatalf("bound %d of %d sockets on %v", len(ports), n, ip)
+	}
+	return ports
+}
+
+// Many sockets of another address on a block's media ports do not keep
+// Prepare from granting the block.
+func TestPrepareScanIgnoresOtherAddress(t *testing.T) {
+	requireDiag(t)
+	ip := netip.MustParseAddr("127.77.0.1")
+	b := endpoint.Block{LocalIP: ip, MediaFirst: 20000, MediaLast: 20255,
+		GateIngress:  endpoint.Listener{Transport: "UDP", BindIP: ip, Port: 25001},
+		RelayBackend: endpoint.Listener{Transport: "TCP", BindIP: ip, Port: 26001}}
+	bindUDP(t, netip.MustParseAddr("127.77.0.2"), 12, b.MediaFirst, b.MediaLast)
+	n := &Node{DumpPorts: sockdiag.ReadPorts}
+	if err := n.noSockets(t.Context(), b); err != nil {
+		t.Errorf("noSockets: %v", err)
+	}
+	// A socket on 0.0.0.0 still holds the range.
+	p := bindUDP(t, netip.IPv4Unspecified(), 1, b.MediaFirst, b.MediaLast)
+	if err := n.noSockets(t.Context(), b); err == nil || errors.Is(err, reconcile.ErrRetry) {
+		t.Errorf("noSockets with 0.0.0.0:%d = %v, want a bound socket", p[0], err)
+	}
+}
+
+// bindV6Only binds a socket of p on [::]:port with IPV6_V6ONLY; others may
+// share the port. A TCP socket listens.
+func bindV6Only(t *testing.T, p sockdiag.Proto, port uint16) error {
+	t.Helper()
+	typ, opt := unix.SOCK_DGRAM, unix.SO_REUSEADDR
+	if p == sockdiag.TCP {
+		typ, opt = unix.SOCK_STREAM, unix.SO_REUSEPORT
+	}
+	fd, err := unix.Socket(unix.AF_INET6, typ|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	if err := unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_V6ONLY, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, opt, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Bind(fd, &unix.SockaddrInet6{Port: int(port)}); err != nil || p != sockdiag.TCP {
+		return err
+	}
+	return unix.Listen(fd, 1)
+}
+
+// Sockets on [::] with IPV6_V6ONLY do not collide with a block, and
+// however many there are, the checks of Prepare still decide.
+func TestPrepareScanV6Only(t *testing.T) {
+	requireDiag(t)
+	ip := netip.MustParseAddr("127.77.0.1")
+	b := endpoint.Block{LocalIP: ip, MediaFirst: 20000, MediaLast: 20255,
+		GateIngress:  endpoint.Listener{Transport: "UDP", BindIP: ip, Port: 25001},
+		RelayBackend: endpoint.Listener{Transport: "TCP", BindIP: ip, Port: 26001}}
+	n := &Node{Dump: sockdiag.Read, DumpPorts: sockdiag.ReadPorts}
+	t.Run("media", func(t *testing.T) {
+		bound := 0
+		for p := b.MediaFirst; bound < 12 && p <= b.MediaLast; p++ {
+			if bindV6Only(t, sockdiag.UDP, p) == nil {
+				bound++
+			}
+		}
+		if err := n.noSockets(t.Context(), b); bound < 12 || err != nil {
+			t.Errorf("noSockets with %d media sockets: %v", bound, err)
+		}
+	})
+	t.Run("relayBackend", func(t *testing.T) {
+		for range 12 {
+			if err := bindV6Only(t, sockdiag.TCP, b.RelayBackend.Port); err != nil {
+				t.Skipf("port %d: %v", b.RelayBackend.Port, err)
+			}
+		}
+		if err := n.noSockets(t.Context(), b); err != nil {
+			t.Errorf("noSockets: %v", err)
+		}
+	})
+	// A holder of gateIngress is still found among them.
+	t.Run("gateIngress", func(t *testing.T) {
+		port := b.GateIngress.Port
+		bindUDP(t, ip, 1, port, port)
+		for range 12 {
+			if err := bindV6Only(t, sockdiag.UDP, port); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s, err := n.occupied(t.Context(), ip, sockdiag.UDP, port, port)
+		if live, ok := s.Periodic(); err != nil || !ok || len(live) != 1 {
+			t.Errorf("%d live, ok %t, %v; want one", len(live), ok, err)
+		}
+	})
+}
+
+// When the answer for a port is not complete, a live socket refuses the
+// block, whether that answer or the full dump shows it.
+func TestPrepareScanKeepsShownSocket(t *testing.T) {
+	ip := netip.MustParseAddr("10.77.0.11")
+	b := endpoint.Block{LocalIP: ip, MediaFirst: 20000, MediaLast: 20255,
+		GateIngress:  endpoint.Listener{Transport: "UDP", BindIP: ip, Port: 25001},
+		RelayBackend: endpoint.Listener{Transport: "TCP", BindIP: ip, Port: 26001}}
+	for _, port := range []uint16{20100, 25001, 26001} {
+		for _, inFull := range []bool{false, true} {
+			shown := func(p sockdiag.Proto, show bool) []sockdiag.Socket {
+				if !show {
+					return nil
+				}
+				return []sockdiag.Socket{{Proto: p, Local: netip.AddrPortFrom(ip, port), Inode: 9}}
+			}
+			n := &Node{
+				Dump: func(_ context.Context, p sockdiag.Proto) (sockdiag.Dump, error) {
+					return sockdiag.Dump{Complete: true, Sockets: shown(p, inFull)}, nil
+				},
+				DumpPorts: func(_ context.Context, p sockdiag.Proto, _ netip.Addr, first, last uint16) (sockdiag.Dump, error) {
+					if port < first || port > last {
+						return sockdiag.Dump{Complete: true}, nil
+					}
+					return sockdiag.Dump{Sockets: shown(p, !inFull)}, nil
+				},
+			}
+			if err := n.noSockets(t.Context(), b); err == nil || errors.Is(err, reconcile.ErrRetry) {
+				t.Errorf("port %d, in the full dump %t: noSockets = %v, want a bound socket", port, inFull, err)
+			}
 		}
 	}
 }
