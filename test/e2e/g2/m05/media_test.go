@@ -49,7 +49,8 @@ var (
 type c1Files struct {
 	rtp  []capture.UDP
 	in   map[string][]capture.UDP
-	sip  string                         // ua-a's sip.log
+	sip  string // ua-a's sip.log
+	exit string
 	edit map[string]func([]byte) []byte // of a file's content, by name; nil leaves the file out
 }
 
@@ -63,7 +64,7 @@ func (f c1Files) write(t *testing.T, dir string) {
 			seq := binary.BigEndian.Uint16(u.Payload[2:])
 			fmt.Fprintf(&log, "%s\t%s\t%s\t%d\t%d\t%d\t0\tfalse\t%064d\n", u.At.Format(time.RFC3339Nano), u.Src, u.Dst, 7, seq, uint32(seq)*160, 0)
 		}
-		files["c1-1/"+ua+"/out/rtp-in.tsv"] = []byte(log.String())
+		files["c1-1/"+ua+"/out/rtp-in.tsv"], files["c1-1/"+ua+"/out/exit-status"] = []byte(log.String()), []byte(f.exit+"\n")
 	}
 	for name, b := range files {
 		if edit, ok := f.edit[name]; ok {
@@ -102,7 +103,7 @@ func c1Call() ([]capture.UDP, c1Files) {
 	}
 	mediaA, mediaB := netip.AddrPortFrom(a.Addr(), testTopology.UAs[0].RTPPort), netip.AddrPortFrom(b.Addr(), testTopology.UAs[1].RTPPort)
 	var sips []capture.UDP
-	f := c1Files{in: map[string][]capture.UDP{}}
+	f := c1Files{in: map[string][]capture.UDP{}, exit: "0"}
 	for _, r := range []struct {
 		at, cseq   int
 		ask, reply string
@@ -154,6 +155,19 @@ func (f *c1Files) stop() {
 	}
 }
 
+// relayStops has R send neither UA anything from from to to, in seconds.
+func (f *c1Files) relayStops(from, to float64) {
+	f.rtp = drop(drop(f.rtp, uaA, from, to), uaB, from, to)
+	f.in["ua-a"], f.in["ua-b"] = drop(f.in["ua-a"], uaA, from, to), drop(f.in["ua-b"], uaB, from, to)
+}
+
+// staysHeld has ua-b send nothing after 45, and ua-a's log end before the 200
+// that ua-a would have got at answer, in seconds.
+func (f *c1Files) staysHeld(answer float64) {
+	f.rtp, f.in["ua-a"] = drop(drop(f.rtp, forB, 45, 90), uaA, 45, 90), drop(f.in["ua-a"], uaA, 45, 90)
+	f.sip, _, _ = strings.Cut(f.sip, sec(answer).Format(time.RFC3339Nano)+" recv")
+}
+
 func TestC1Media(t *testing.T) {
 	relayGap := func(_ *[]capture.UDP, f *c1Files) {
 		f.rtp, f.in["ua-b"] = drop(f.rtp, uaB, 60, 60.5), drop(f.in["ua-b"], uaB, 60, 60.5)
@@ -182,10 +196,27 @@ func TestC1Media(t *testing.T) {
 		{"both UAs stop for 2 s", bothStop, nil, "void", "but ua-a sent the relay no packet for 2.1s"},
 		{"both UAs stop for 2 s, in a capture that is not whole", bothStop, cut, "fail",
 			"whether ua-a stopped sending is not known: bridge.pcap ends inside a record"},
-		{"no BYE in a whole capture", func(sips *[]capture.UDP, _ *c1Files) { *sips = until(*sips, 79) }, nil, "void", "lacks the 200 to c1's INVITE or its BYE"},
-		{"no 200", func(sips *[]capture.UDP, _ *c1Files) { *sips = (*sips)[:3] }, nil, "void", "lacks the 200 to c1's INVITE or its BYE"},
+		{"both UAs stop for 2 s, in a capture cut before the BYE", func(sips *[]capture.UDP, f *c1Files) {
+			f.stop()
+			*sips = append(until(*sips, 70), datagram(70, forA, forB, "x"))
+		}, cut, "fail", "whether ua-a stopped sending is not known: bridge.pcap ends inside a record"},
+		{"no gap, and the BYE alone is lost", func(sips *[]capture.UDP, _ *c1Files) {
+			*sips = append(until(*sips, 79), datagram(113, forA, forB, "x"))
+		}, cut, "void", "lacks c1's BYE"},
+		{"no gap, in a capture cut in the hold", func(sips *[]capture.UDP, _ *c1Files) {
+			*sips = append(until(*sips, 47), datagram(47, forA, forB, "x"))
+		}, cut, "void", "lacks c1's BYE"},
+		{"the same without ua-a's sip.log", func(sips *[]capture.UDP, f *c1Files) {
+			*sips = append(until(*sips, 47), datagram(47, forA, forB, "x"))
+			f.edit = map[string]func([]byte) []byte{"c1-1/ua-a/out/sip.log": nil}
+		}, cut, "void", "in what may be the hold, which ua-a's log does not show whole"},
+		{"no gap, in a capture cut as ua-a resumes", func(sips *[]capture.UDP, _ *c1Files) {
+			*sips = append((*sips)[:9], datagram(50, forA, forB, "x"))
+		}, cut, "void", "lacks c1's BYE"},
+		{"no BYE in a whole capture", func(sips *[]capture.UDP, _ *c1Files) { *sips = until(*sips, 79) }, nil, "void", "lacks c1's BYE"},
+		{"no 200", func(sips *[]capture.UDP, _ *c1Files) { *sips = (*sips)[:3] }, nil, "void", "lacks the 200"},
 		{"only the 200s to the hold and the resume", func(sips *[]capture.UDP, _ *c1Files) { *sips = slices.Delete(*sips, 3, 4) }, cut,
-			"void", "lacks the 200 to c1's INVITE or its BYE"},
+			"void", "lacks the 200 to c1's INVITE"},
 		{"the BYE 0.5 s after the 200", func(sips *[]capture.UDP, _ *c1Files) {
 			*sips = slices.Delete(*sips, 4, 12)
 			(*sips)[4].At = sec(1.5)
@@ -194,12 +225,23 @@ func TestC1Media(t *testing.T) {
 		{"a gap in a capture that is not whole, and none in the log", func(_ *[]capture.UDP, f *c1Files) {
 			f.rtp = drop(f.rtp, uaB, 60, 60.5)
 		}, cut, "void", "bridge.pcap ends inside a record"},
+		{"ua-b killed at 60", func(_ *[]capture.UDP, f *c1Files) {
+			f.in["ua-b"], f.exit = drop(f.in["ua-b"], uaB, 60, 90), "137"
+		}, nil, "void", `sipua exited with "137"`},
+		{"ua-b's log ends at 60", func(_ *[]capture.UDP, f *c1Files) { f.in["ua-b"] = drop(f.in["ua-b"], uaB, 60, 90) }, nil,
+			"void", "rtp-in.tsv ends at "},
+		{"ua-b's log is empty", func(_ *[]capture.UDP, f *c1Files) { f.in["ua-b"] = nil }, nil, "void", "rtp-in.tsv is empty"},
 		{"five lines of ua-b's log cannot be read", func(_ *[]capture.UDP, f *c1Files) {
 			f.edit = map[string]func([]byte) []byte{logB: func(b []byte) []byte {
 				ls := strings.SplitAfter(string(b), "\n")
 				return []byte(strings.Join(slices.Replace(ls, 300, 305, "\x00\n", "\x00\n", "\x00\n", "\x00\n", "\x00\n"), ""))
 			}}
 		}, nil, "void", "line 301: "},
+		{"ua-b's clock 2 s behind", func(_ *[]capture.UDP, f *c1Files) {
+			for i := range f.in["ua-b"] {
+				f.in["ua-b"][i].At = f.in["ua-b"][i].At.Add(-2 * time.Second)
+			}
+		}, nil, "void", "rtp-in.tsv ends at "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sips, f := c1Call()
@@ -220,6 +262,143 @@ func TestC1Media(t *testing.T) {
 	}
 }
 
+// A bridge capture without c1's BYE or its first 200 voids the row, and
+// the gaps in the time that is known still fail it.
+func TestC1MissingSIP(t *testing.T) {
+	const noBYE, no200 = "the bridge capture lacks c1's BYE", "the bridge capture lacks the 200 to c1's INVITE"
+	toA, toB := "c1, ua-b to ua-a: ", "c1, ua-a to ua-b: "
+	// ends has the capture end at end, with a last packet of another call.
+	ends := func(sips *[]capture.UDP, end float64) {
+		last := datagram(0, forA, forB, "x")
+		last.At = sec(end)
+		*sips = append(slices.DeleteFunc(*sips, func(u capture.UDP) bool { return u.At.After(last.At) || u.At.Equal(sec(80)) }), last)
+	}
+	inHold := func(sips *[]capture.UDP, f *c1Files) { // and so does ua-a's log
+		ends(sips, 47.05)
+		f.sip, _, _ = strings.Cut(f.sip, sec(50).Format(time.RFC3339Nano))
+	}
+	lostResume := func(sips *[]capture.UDP, f *c1Files) { // Kamailio does not pass it on
+		*sips = slices.Delete(*sips, 9, 12)
+		f.staysHeld(50)
+	}
+	unseen := fmt.Errorf("bridge.pcap lacks 1 requests %w", errUnseen)
+	cut := errors.New("bridge.pcap ends inside a record")
+	for _, tc := range []struct {
+		name    string
+		change  func(sips *[]capture.UDP, f *c1Files)
+		lost    error
+		result  runjson.JudgmentResult
+		reasons []string
+	}{
+		{"it ends before the hold", func(sips *[]capture.UDP, _ *c1Files) { ends(sips, 31) }, nil, "void", []string{noBYE}},
+		{"it ends in the hold", inHold, nil, "void", []string{noBYE}},
+		{"it ends in the hold and lacks requests", inHold, unseen, "void", []string{noBYE, "lacks the INVITE of the resume from ua-a"}},
+		{"it ends before the hold and lacks requests, and ua-b stops for 2 s", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 31.05)
+			f.sip, _, _ = strings.Cut(f.sip, sec(45).Format(time.RFC3339Nano))
+			f.rtp, f.in["ua-a"] = drop(drop(f.rtp, forB, 20, 22), uaA, 20, 22), drop(f.in["ua-a"], uaA, 20, 22)
+		}, unseen, "fail", []string{noBYE, toA + "no packet for 2.1s", "whether ua-b stopped sending is not known"}},
+		{"it ends, and R stops for 3 s after that", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 31)
+			f.relayStops(60, 63)
+		}, nil, "void", []string{noBYE}},
+		{"it ends with the resume", func(sips *[]capture.UDP, _ *c1Files) { ends(sips, 50) }, nil, "void", []string{noBYE}},
+		{"it ends after the hold", func(sips *[]capture.UDP, _ *c1Files) { ends(sips, 79) }, nil, "void", []string{noBYE}},
+		{"R stops for 3 s before the hold", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 31)
+			f.relayStops(20, 23)
+		}, nil, "fail", []string{noBYE, toA, toB}},
+		{"R stops for 3 s after the hold", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 79)
+			f.relayStops(60, 63)
+		}, nil, "fail", []string{noBYE, toA, toB}},
+		{"R sends ua-b nothing for 0.5 s in the hold, in which it ends", func(sips *[]capture.UDP, f *c1Files) {
+			inHold(sips, f)
+			f.relayStops(46, 46.5)
+		}, nil, "fail", []string{noBYE, toB}},
+		{"R stops for good", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 79)
+			f.relayStops(60, 90)
+		}, nil, "fail", []string{noBYE, toA, toB}},
+		{"ua-a ends without a BYE", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 79)
+			f.rtp, f.in["ua-b"] = drop(drop(f.rtp, forA, 60, 90), uaB, 60, 90), drop(f.in["ua-b"], uaB, 60, 90)
+		}, nil, "void", []string{noBYE}},
+		{"ua-b ends its media before the hold, and still answers it", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 79)
+			f.rtp, f.in["ua-a"] = drop(drop(f.rtp, forB, 30, 90), uaA, 30, 90), drop(f.in["ua-a"], uaA, 30, 90)
+		}, nil, "void", []string{noBYE}},
+		{"ua-b's 200 to the resume reaches ua-a as a hold", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 79)
+			(*sips)[11].Payload = bytes.Replace((*sips)[11].Payload, []byte("a=sendrecv"), []byte("a=sendonly"), 1)
+			f.rtp, f.in["ua-b"] = drop(drop(f.rtp, forA, 50, 90), uaB, 50, 90), drop(f.in["ua-b"], uaB, 50, 90)
+		}, nil, "fail", []string{noBYE, toB}},
+		{"ua-a ends without a BYE, and R sends it nothing from 10 s later on", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 79)
+			f.rtp, f.in["ua-b"] = drop(drop(f.rtp, forA, 60, 90), uaB, 60, 90), drop(f.in["ua-b"], uaB, 60, 90)
+			f.rtp, f.in["ua-a"] = drop(f.rtp, uaA, 70, 90), drop(f.in["ua-a"], uaA, 70, 90)
+		}, nil, "fail", []string{noBYE, toA}},
+		{"the resume reaches ua-b as a hold", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 79)
+			(*sips)[9].Payload = bytes.Replace((*sips)[9].Payload, []byte("a=sendrecv"), []byte("a=sendonly"), 1)
+			f.rtp, f.in["ua-a"] = drop(drop(f.rtp, forB, 45, 90), uaA, 45, 90), drop(f.in["ua-a"], uaA, 45, 90)
+		}, nil, "fail", []string{noBYE, toA, "ua-b got it with a=sendonly"}},
+		{"the resume does not reach ua-b", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 79)
+			lostResume(sips, f)
+		}, nil, "fail", []string{noBYE, toA, "which did not reach it"}},
+		{"it ends 0.2 s after a resume that has not reached ua-b", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 50.2)
+			lostResume(sips, f)
+		}, nil, "void", []string{noBYE, toA, "which did not reach it, but the capture ends there"}},
+		{"the resume reaches ua-b as a hold, and ua-b does not answer", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 79)
+			got := (*sips)[9]
+			got.Payload = bytes.Replace(got.Payload, []byte("a=sendrecv"), []byte("a=sendonly"), 1)
+			lostResume(sips, f)
+			*sips = slices.Insert(*sips, 9, got)
+		}, nil, "fail", []string{noBYE, toA, "ua-b got it with a=sendonly"}},
+		{"R stops for 3 s, and rtp.pcap is missing", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 79)
+			f.relayStops(20, 23)
+			f.edit = map[string]func([]byte) []byte{"rtp.pcap": nil}
+		}, nil, "fail", []string{noBYE, toA, toB}},
+		{"R stops for 3 s, and rtp.pcap is cut before", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 79)
+			f.relayStops(20, 23)
+			f.edit = map[string]func([]byte) []byte{"rtp.pcap": func(b []byte) []byte { return b[:len(b)/10] }}
+		}, nil, "fail", []string{noBYE, toA, toB}},
+		{"no gap, and rtp.pcap is missing", func(sips *[]capture.UDP, f *c1Files) {
+			ends(sips, 79)
+			f.edit = map[string]func([]byte) []byte{"rtp.pcap": nil}
+		}, nil, "void", []string{noBYE}},
+		{"no 200 in a cut capture, and R stops for 3 s before the hold", func(sips *[]capture.UDP, f *c1Files) {
+			*sips = slices.Delete(*sips, 3, 4)
+			f.relayStops(30, 33)
+		}, cut, "fail", []string{no200, toA, toB}},
+		{"no 200 in a cut capture, and R stops for 3 s before the 200 in the log", func(sips *[]capture.UDP, f *c1Files) {
+			*sips = slices.Delete(*sips, 3, 4)
+			f.sip = strings.Replace(f.sip, "recv SIP/2.0 200 OK (1 INVITE)",
+				"recv SIP/2.0 180 Ringing (1 INVITE)\n"+sec(25).Format(time.RFC3339Nano)+" recv SIP/2.0 200 OK (1 INVITE)", 1)
+			f.relayStops(20, 23)
+		}, cut, "void", []string{no200}},
+		{"no 200 in the capture or the log", func(sips *[]capture.UDP, f *c1Files) {
+			*sips = slices.Delete(*sips, 3, 4)
+			f.edit = map[string]func([]byte) []byte{"c1-1/ua-a/out/sip.log": nil}
+		}, cut, "void", []string{no200 + ", and so does ua-a's log"}},
+	} {
+		sips, f := c1Call()
+		tc.change(&sips, &f)
+		dir := t.TempDir()
+		f.write(t, dir)
+		o := c1Media(dir, testTopology, sips, tc.lost, []string{"m05c1-a"}, testBatch)
+		got := fmt.Sprint(o.Reasons)
+		if o.Result != tc.result || slices.ContainsFunc(tc.reasons, func(r string) bool { return !strings.Contains(got, r) }) {
+			t.Errorf("%s: %s %v, want %s with %q", tc.name, o.Result, o.Reasons, tc.result, tc.reasons)
+		}
+	}
+}
+
 // The silence of a planned hold is void when bridge.pcap does not prove
 // what happened in it, ua-a's log has the hold, and ua-b was silent in it
 // and no longer. What the capture shows to be wrong still fails.
@@ -237,6 +416,10 @@ func TestC1UnseenHold(t *testing.T) {
 	const counts = "%d packets captured\n%[1]d packets received by filter\n%[2]d packets dropped by kernel\n"
 	drops := printed(counts, 9, 2)
 	noHold := func(sips *[]capture.UDP, _ *c1Files) { *sips = slices.Delete(*sips, 4, 8) }
+	noAnswer := func(sips *[]capture.UDP, f *c1Files) { // Kamailio does not pass on the 200 to the hold
+		*sips = slices.Delete(*sips, 7, 12)
+		f.staysHeld(45)
+	}
 	edit := func(name string, change func([]byte) []byte) func(*[]capture.UDP, *c1Files) {
 		return func(sips *[]capture.UDP, f *c1Files) {
 			noHold(sips, f)
@@ -268,7 +451,21 @@ func TestC1UnseenHold(t *testing.T) {
 		{"it lacks the resume", func(sips *[]capture.UDP, _ *c1Files) { *sips = slices.Delete(*sips, 8, 12) }, drops,
 			"void", "lacks the INVITE of the resume from ua-a, the INVITE of the resume to ua-b, ua-b's 200 to the resume"},
 		{"a whole capture lacks the hold", noHold, nil, "fail", "c1, ua-b to ua-a: "},
+		{"ua-a gets no 200 to the hold and never resumes", noAnswer, nil, "fail", "c1, ua-b to ua-a: in the bridge capture, no packet for 35"},
+		{"the same, and the capture goes on after the BYE", func(sips *[]capture.UDP, f *c1Files) {
+			noAnswer(sips, f)
+			*sips = append(*sips, datagram(90, forA, forB, "x"))
+		}, nil, "fail", "c1, ua-b to ua-a: in the bridge capture, no packet for 35"},
+		{"the same, and the capture lacks another request", func(sips *[]capture.UDP, f *c1Files) {
+			noAnswer(sips, f)
+			*sips = append(*sips, datagram(90, forA, forB, "x"))
+		}, unseen, "fail", "c1, ua-b to ua-a: no packet for 35"},
 		{"a capture that lost nothing and goes on after the hold lacks it", noHold, unseen, "fail", "c1, ua-b to ua-a: "},
+		{"a capture that lost nothing but ends in the hold", func(sips *[]capture.UDP, _ *c1Files) {
+			*sips = append((*sips)[:8], datagram(47, forA, forB, "x"))
+		}, unseen, "void", "lacks the INVITE of the resume from ua-a"},
+		{"a capture that ends at once after the resume", func(sips *[]capture.UDP, _ *c1Files) { *sips = (*sips)[:12] }, unseen,
+			"void", "and the bridge capture may not cover it"},
 		{"the capture has all of the hold, but it changed on its way", func(sips *[]capture.UDP, _ *c1Files) {
 			(*sips)[5].Payload = bytes.Replace((*sips)[5].Payload, []byte("a=sendonly"), []byte("a=inactive"), 1)
 		}, drops, "fail", "c1, ua-b to ua-a: "},
