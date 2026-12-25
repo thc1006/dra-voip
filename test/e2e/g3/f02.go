@@ -969,6 +969,19 @@ func nodeRecord(dir string) ([]events.Event, error) {
 // containerd puts one space between the fields, another two.
 var exits = regexp.MustCompile(`received container exit event container_id:\\?"([0-9a-f]+)\\?" .*exited_at:\{seconds:(\d+)(?: +nanos:(\d+))?\}`)
 
+// containerEnd returns when container id ended by containerd's log, or a
+// zero time.
+func containerEnd(log, id string) (end time.Time) {
+	for _, m := range exits.FindAllStringSubmatch(log, -1) {
+		if m[1] == id {
+			sec, _ := strconv.ParseInt(m[2], 10, 64)
+			nsec, _ := strconv.ParseInt(m[3], 10, 64)
+			end = time.Unix(sec, nsec).UTC()
+		}
+	}
+	return end
+}
+
 // readHeld reads node-stream.log, how worker-a held its file, from
 // node-stream.txt, and its container's end, from containerd's log.
 func readHeld(dir string) (Held, error) {
@@ -994,14 +1007,7 @@ func readHeld(dir string) (Held, error) {
 		h.Lacks = "node-stream.txt does not say when its log was read"
 		return h, nil
 	}
-	var end time.Time
-	for _, m := range exits.FindAllStringSubmatch(files["containerd-worker-a.log"], -1) {
-		if m[1] == f[0] {
-			sec, _ := strconv.ParseInt(m[2], 10, 64)
-			nsec, _ := strconv.ParseInt(m[3], 10, 64)
-			end = time.Unix(sec, nsec).UTC()
-		}
-	}
+	end := containerEnd(files["containerd-worker-a.log"], f[0])
 	switch {
 	case end.IsZero():
 		h.Lacks = "containerd's log has no end of container " + f[0]
