@@ -341,9 +341,9 @@ g2_blocks() {
 # g2_relay starts Relay $2 in namespace $1 on node $3, or on any node
 # when $3 is empty, and waits for its Pod; unless $4 is nowait, for a
 # relay that is to stay Pending, also for the Pod to be Ready and its
-# claim's set to be a candidate. A step that fails returns non-zero. uids
-# keeps the claims' UIDs by relay: a stopped relay's claim is gone after
-# the call.
+# claim's set to be a candidate, for candidate_s seconds, 120 unless set.
+# A step that fails returns non-zero. uids keeps the claims' UIDs by
+# relay: a stopped relay's claim is gone after the call.
 g2_relay() {
   local n=$1 p=$2 w=$3
   declare -gA uids
@@ -353,7 +353,7 @@ g2_relay() {
   [[ ${4:-} != nowait ]] || return 0
   k wait -n "$n" --for=condition=Ready "pod/$p" --timeout=300s || return
   uids[$p]=$(claim "$n" "$p" | jq -r .metadata.uid) || return
-  wait_for 120 'candidate "${uids[$p]}"'
+  wait_for "${candidate_s:-120}" 'candidate "${uids[$p]}"'
 }
 
 # take_block NS POD NEW makes Pod NEW in NS as voip-controller, with
