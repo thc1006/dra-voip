@@ -46,7 +46,8 @@ check=
 }
 S=$(realpath -m "$1")
 cd "$(git rev-parse --show-toplevel)"
-if [[ -n $(git status --porcelain) ]]; then
+changes=$(git status --porcelain)
+if [[ -n $changes ]]; then
   echo "g2stage.sh: the tree has changes" >&2
   exit 2
 fi

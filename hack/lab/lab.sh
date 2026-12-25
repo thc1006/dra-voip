@@ -71,13 +71,14 @@ remote() {
 
 # push builds the lab tools and puts them on the lab host file by file.
 push() {
-  local root commit dest f
+  local root commit changes dest f
   root=${LAB_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
   cd "$root"
   commit=$(git rev-parse --verify 'HEAD^{commit}')
   [[ $commit =~ ^[0-9a-f]{64}$ ]] || { echo "lab.sh: commit $commit is not a SHA-256 object ID" >&2; exit 1; }
   dest=$commit
-  if [[ -n $(git status --porcelain) ]]; then
+  changes=$(git status --porcelain)
+  if [[ -n $changes ]]; then
     [[ ${LAB_ALLOW_DIRTY:-} == 1 ]] || { echo "lab.sh: the work tree has changes; LAB_ALLOW_DIRTY=1 pushes them" >&2; exit 1; }
     dest=$commit-dirty
   fi

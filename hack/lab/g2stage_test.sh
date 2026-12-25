@@ -96,6 +96,11 @@ echo change >>"$C/hack/lab/g2path.sh"
 stage "$T/s"
 if ! { ((rc == 2)) && grep -q 'has changes' "$T/out" && [[ ! -e $T/s ]]; }; then fail "changed tree: exit $rc, $(cat "$T/out")"; fi
 git -C "$C" checkout -q hack/lab/g2path.sh
+# When git status fails, whether the tree has changes is unknown.
+echo bad >"$T/index"
+GIT_INDEX_FILE=$T/index stage "$T/s"
+if ! { ((rc != 0)) && grep -q 'index file' "$T/out" && [[ ! -e $T/s ]]; }; then fail "git status fails: exit $rc, $(cat "$T/out")"; fi
+rm -rf "$T/s"
 git -C "$C" worktree add -q "$T/wt"
 (cd "$T/wt" && PATH=$T/bin:$PATH timeout -k 5 60 hack/lab/g2stage.sh "$T/s") >"$T/out" 2>&1 && rc=0 || rc=$?
 if ! { ((rc == 2)) && grep -q 'not a directory' "$T/out"; }; then fail "worktree without -check: exit $rc, $(cat "$T/out")"; fi
