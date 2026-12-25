@@ -623,6 +623,8 @@ func TestLabRecordG2(t *testing.T) {
 		{"failed read of a relay's log", once, "logs -n voip-ns1 relay-1 -c relay", 0, "", false, false},
 		{"failed read of Kamailio's settings", once, "-- sh -c", 0, "", false, false},
 		{"failed probe", once, "", 1, "", false, false},
+		{"failed read of the image IDs", once, "", 0, "sudo crictl images -o json", false, false},
+		{"failed read of dra-voip-node's log", once, "--all-containers", 0, "", false, false},
 		{"failed journal read", once, "", 0, "ng.journal", false, false},
 		{"failed state.db copy", once, "", 0, "cat /var/lib/dra-voip/state.db", false, false},
 		{"claim UID not a UID", once, "", 0, "", true, false},
