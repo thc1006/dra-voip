@@ -656,7 +656,12 @@ var goTestTimeout = regexp.MustCompile(`go test .*-timeout ([0-9]+)m`)
 // job's timeout.
 func TestNodeImageDeadline(t *testing.T) {
 	const afterBuild = 6
-	for _, f := range []string{"ci.yml", "e2e-kind.yml", "release-upgrade.yml"} {
+	files, err := filepath.Glob("../../.github/workflows/*.y*ml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no workflow files: %v", err)
+	}
+	for _, p := range files {
+		f := filepath.Base(p)
 		for name, j := range load(t, f).Jobs {
 			deadline, built, later := 0, false, 0
 			for _, s := range j.Steps {

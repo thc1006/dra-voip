@@ -27,7 +27,8 @@ defaults:
 jobs:
   path:
     runs-on: ubuntu-24.04
-    # The demo job's 35 minutes of images, and two runs of path.sh.
+    # The demo job's 35 minutes of images, and two runs of path.sh. As in
+    # the demo job, the build ends by minute 85.
     timeout-minutes: 120
     permissions:
       contents: read
@@ -38,6 +39,9 @@ jobs:
       # directories are under RUNNER_TEMP/CLUSTER.
       CLUSTER: dravoip-g1-p${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      # hack/kind/build-node-image.sh ends its tries by then.
+      - name: Set the node image's deadline
+        run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 85 * 60))" >>"$GITHUB_ENV"
       # demo.sh refuses docker's containerd image store, but only after the
       # images are built.
       - name: Check the seed and the image store
