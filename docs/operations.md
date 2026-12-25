@@ -572,8 +572,7 @@ release's source tree.
 3. To go back, roll back to the revision before the upgrade, which
    `helm history dra-voip -n dra-voip-system` lists. The CRDs stay those of the newer
    release. *Followed on kind.* An executor of a release without `Unknown` leaves a
-   ControlTerm's `Unknown` in place, also while Kamailio stays open, until one of its
-   steps writes another admission.
+   ControlTerm's `Unknown` in place until one of its steps writes another admission.
 
    ```
    helm rollback dra-voip <revision> -n dra-voip-system --wait
