@@ -29,7 +29,7 @@ source "$root/hack/lib/selftest.sh"
 export HOME=$T/home LAB_STATE=$T/state
 mkdir -p "$HOME" "$T/stage/bin" "$T/state/builds/b1" "$T/state/bin/current"
 echo b1 >"$T/state/current"
-cp "$root/hack/lab/lib.sh" "$root/hack/lab/relayident.sh" "$T/stage/"
+cp "$root/hack/lab/lib.sh" "$root/hack/lab/previous-logs.sh" "$root/hack/lab/relayident.sh" "$T/stage/"
 
 # m04lab [ARG...] runs m04lab.sh with its stdin closed and puts its exit
 # status in rc. Its logged steps are read from OUT/steps.txt: the tee that

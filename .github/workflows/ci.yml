@@ -120,13 +120,15 @@ jobs:
               count=$((count + 1))
               # code stays false only if every file is documentation. kind, for
               # the kind, demo and g1-kind jobs, stays false also for the case
-              # table, for hack/lab files other than Go, and for Go files below.
+              # table, for hack/lab files other than Go and the script that
+              # the kind runs call, and for Go files below.
               case $f in
                 */testdata/* | testdata/*) code=true kind=true ;;
                 *.go) code=true ;;
                 go.mod | go.sum | go.work* | */go.mod | */go.sum | */go.work*) code=true kind=true ;;
                 docs/acceptance.md | docs/cases/*) code=true ;; # Go tests read the case table and its links
                 *.md | LICENSE | docs/*) ;;
+                hack/lab/previous-logs.sh) code=true kind=true ;;
                 hack/lab/*) code=true ;;
                 *) code=true kind=true ;;
               esac

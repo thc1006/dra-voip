@@ -26,9 +26,9 @@
 # voip-kamailio-executor and the chart's PostgreSQL under the names
 # images.env lists, each Go image's build record, the fault build's
 # buildinfo, the relay fault build's voip-relay and sbom.txt in
-# relay-faults/, chart/, g2path.sh, lib.sh, relayident.sh, d11.sh,
-# gatefault-hold.sh, m04lab.sh, commit, and bin/ with manifests,
-# nftrules, path, prepare, observer and its unit, ngsend, m04,
+# relay-faults/, chart/, g2path.sh, lib.sh, previous-logs.sh,
+# relayident.sh, d11.sh, gatefault-hold.sh, m04lab.sh, commit, and bin/
+# with manifests, nftrules, path, prepare, observer and its unit, ngsend, m04,
 # dra-voip-plan, gatefault, x04, sipua, sipcase, and the lab tools of
 # make lab-tools: g0run and the tools it runs from its own directory.
 # SHA256SUMS, written last, lists every other file. A formal stage comes
@@ -97,7 +97,7 @@ CGO_ENABLED=0 go build -trimpath -o "$S/bin/" ./hack/demo/manifests ./hack/kind/
   ./test/e2e/g2/x04/cmd/x04 ./test/media/cmd/sipua ./test/e2e/g2/sipcase
 cp test/e2e/g1/cmd/observer/dra-voip-observer.service "$S/bin/"
 cp -r deployments/helm/dra-voip "$S/chart"
-cp hack/lab/g2path.sh hack/lab/lib.sh hack/lab/relayident.sh hack/lab/d11.sh test/e2e/g2/gatefault-hold.sh test/e2e/g2/m04/m04lab.sh "$S/"
+cp hack/lab/g2path.sh hack/lab/lib.sh hack/lab/previous-logs.sh hack/lab/relayident.sh hack/lab/d11.sh test/e2e/g2/gatefault-hold.sh test/e2e/g2/m04/m04lab.sh "$S/"
 now=$(git rev-parse HEAD)
 if [[ $now != "$commit" ]]; then
   echo "g2stage.sh: HEAD moved from $commit to $now in the build" >&2

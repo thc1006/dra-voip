@@ -208,6 +208,7 @@ verify-hack: fetch-codegen
 		hack/lab/g2path_test.sh \
 		hack/lab/g2stage_test.sh \
 		hack/lab/lib_test.sh \
+		hack/lab/previous-logs_test.sh \
 		test/e2e/g2/workerdrv_test.sh \
 		test/e2e/g2/m04/m04lab_test.sh \
 		hack/release/build-binary_test.sh \

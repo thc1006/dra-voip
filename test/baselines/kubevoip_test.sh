@@ -56,8 +56,9 @@ manifest='  image: quay.io/metallb/controller:v0.16.2
 sum() { local s; s=$(sha256sum <<<"$1"); echo "${s%% *}"; }
 
 r=$tmp/root
-mkdir -p "$r"/hack/{demo,kind} "$r/test/baselines" "$r/bin/v4.3.3" "$tmp/bin" "$tmp/out"
+mkdir -p "$r"/hack/{demo,kind,lab} "$r/test/baselines" "$r/bin/v4.3.3" "$tmp/bin" "$tmp/out"
 cp "$src/hack/demo/demo.sh" "$r/hack/demo/"
+cp "$src/hack/lab/previous-logs.sh" "$r/hack/lab/"
 cp -r "$src/deployments" "$r/"
 sed -e "s/^metallb_sha256=.*/metallb_sha256=$(sum "$manifest")/" -e "s/^kv_sha256=.*/kv_sha256=$(sum chart)/" \
   "$src/test/baselines/kubevoip.sh" >"$r/test/baselines/kubevoip.sh"

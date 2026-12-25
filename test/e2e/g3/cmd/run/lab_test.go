@@ -385,6 +385,7 @@ func TestLabRecordSkips(t *testing.T) {
 *"get node worker-a -o jsonpath"*) echo 10.78.0.13 ;;
 *"get node worker-b -o jsonpath"*) echo 10.78.0.12 ;;
 *"get nodes -o jsonpath"*) printf 'cp 10.78.0.10\nworker-a 10.78.0.13\nworker-b 10.78.0.12\n' ;;
+*"get pods -A -o json"*) echo '{"items": []}' ;;
 *kube-apiserver*) echo '{"items": [{"spec": {"containers": [{"command": ["kube-apiserver"]}]}}]}' ;;
 *"get node "*) echo '{"metadata": {"labels": {}}, "status": {}}' ;;
 *"-o name"*) echo pod/node ;;
@@ -488,6 +489,7 @@ func TestLabRecordG2(t *testing.T) {
 *"get node worker-a -o jsonpath"*) echo 10.78.0.13 ;;
 *"get node worker-b -o jsonpath"*) echo 10.78.0.12 ;;
 *"get nodes -o jsonpath"*) printf 'cp 10.78.0.10\nworker-a 10.78.0.13\nworker-b 10.78.0.12\n' ;;
+*"get pods -A -o json"*) echo '{"items": []}' ;;
 *kube-apiserver*) echo '{"items": [{"spec": {"containers": [{"command": ["kube-apiserver"]}]}}]}' ;;
 *"get node "*) echo '{"metadata": {"labels": {}}, "status": {}}' ;;
 *"-- cat /cfg/g2.cfg") echo cfg ;;
