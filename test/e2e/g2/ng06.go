@@ -64,7 +64,7 @@ func NewClaimEpoch(n NewClaim) g1.Observation {
 			oks = append(oks, d.Epoch)
 		}
 	}
-	if ok && len(oks) != 1 {
+	if len(oks) > 1 || ok && len(oks) == 0 {
 		fails = append(fails, fmt.Sprintf("AuthorizeStart answered OK %d times for scratch-2's Claim %s", len(oks), n.New.UID))
 	}
 	epochs := map[string][]string{}

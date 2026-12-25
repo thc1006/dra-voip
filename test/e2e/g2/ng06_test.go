@@ -62,6 +62,11 @@ func TestNewClaimEpoch(t *testing.T) {
 		{"OK twice", func(n *NewClaim) {
 			n.Record = append(n.Record, events.Event{Seq: 3, Kind: "authorize-result", Data: json.RawMessage(`{"claim":"c2","result":"OK","epoch":"e2"}`)})
 		}, "fail"},
+		{"OK twice in a record with a gap", func(n *NewClaim) {
+			again := n.Record[1]
+			again.Seq++
+			n.Record = append(n.Record[1:], again)
+		}, "fail"},
 		{"OK for another Claim too", func(n *NewClaim) {
 			n.Record = append(n.Record, events.Event{Seq: 3, Kind: "authorize-result", Data: json.RawMessage(`{"claim":"c9","result":"OK","epoch":"e9"}`)})
 		}, "holds"},
