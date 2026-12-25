@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
@@ -143,12 +144,14 @@ func TestDownConmon(t *testing.T) {
 	}
 
 	// The wait ends with down's context.
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	start := time.Now()
-	if got := conmonGone(ctx, &containers.Runtime{Name: "podman"}, "dravoip-g0a-kamailio"); got == nil || time.Since(start) > 50*time.Millisecond {
-		t.Errorf("conmonGone on a done context = %v after %v", got, time.Since(start))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		start := time.Now()
+		if got := conmonGone(ctx, &containers.Runtime{Name: "podman"}, "dravoip-g0a-kamailio"); got == nil || time.Since(start) != 0 {
+			t.Errorf("conmonGone on a done context = %v after %v, want an error at once", got, time.Since(start))
+		}
+	})
 
 	// A container that rm -f did not remove still owns its conmon.
 	f = downHost(t).on("rm -f dravoip-g0a-kamailio", fixed("", errors.New("rm failed")))

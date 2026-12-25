@@ -28,6 +28,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -121,16 +122,16 @@ func TestPointActions(t *testing.T) {
 	})
 
 	t.Run("delay, once", func(t *testing.T) {
-		dir := faults(t, `[{"point": "prepare/after-intent", "action": "delay", "delay": "200ms", "count": 1}]`)
-		start := time.Now()
-		if err := Point(PrepareAfterIntent); err != nil || time.Since(start) < 200*time.Millisecond {
-			t.Errorf("returned %v after %v", err, time.Since(start))
-		}
-		start = time.Now()
-		if err := Point(PrepareAfterIntent); err != nil || time.Since(start) >= 200*time.Millisecond {
-			t.Errorf("used up, returned %v after %v", err, time.Since(start))
-		}
-		checkHits(t, dir, "prepare/after-intent delay")
+		synctest.Test(t, func(t *testing.T) {
+			dir := faults(t, `[{"point": "prepare/after-intent", "action": "delay", "delay": "200ms", "count": 1}]`)
+			for _, want := range []time.Duration{200 * time.Millisecond, 0} {
+				start := time.Now()
+				if err := Point(PrepareAfterIntent); err != nil || time.Since(start) != want {
+					t.Errorf("returned %v after %v, want nil after %v", err, time.Since(start), want)
+				}
+			}
+			checkHits(t, dir, "prepare/after-intent delay")
+		})
 	})
 
 	t.Run("error, twice", func(t *testing.T) {
