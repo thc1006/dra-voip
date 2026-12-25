@@ -99,6 +99,84 @@ func newDrainer(phase string, edit func(*v1alpha1.SetAuthoritySpec)) (*Drainer, 
 	return d, reqs, epochs, sets
 }
 
+// The Drainer deletes the relay Pod once its epoch has ended as planned,
+// and lists the Pods again only for another such epoch.
+func TestDrainDeletesEndedPod(t *testing.T) {
+	for _, c := range []struct{ phase, end string }{
+		{"DrainComplete", ""}, {"Quarantined", ""}, {"Ended", "UnplannedEnd"}, {"Ended", "ForcedStop"},
+		{"Ended", "DrainReportConflict"}, {"Ended", "RelayEnded"}, {"Ended", "BootChange"}, {"Ended", "PlannedEnd"},
+	} {
+		d, _, epochs, _ := newDrainer(c.phase, nil)
+		epochs.items[0].Status.Node.EndReason = c.end
+		kc := fake.NewClientset(runningPod())
+		d.Pods = kc.CoreV1()
+		for range 2 {
+			d.sync(t.Context(), 3)
+		}
+		_, err := kc.CoreV1().Pods("voip-ns1").Get(t.Context(), "relay-1", metav1.GetOptions{})
+		if deleted := apierrors.IsNotFound(err); deleted != (c.end == "PlannedEnd") {
+			t.Errorf("%s %s: Pod deleted %v, %v", c.phase, c.end, deleted, err)
+		}
+		var lists int
+		for _, a := range kc.Actions() {
+			if a.Matches("list", "pods") {
+				lists++
+			}
+		}
+		if c.end == "PlannedEnd" && lists != 1 {
+			t.Errorf("%d Pod lists, want 1", lists)
+		}
+	}
+}
+
+// A Pod is deleted only for a RelayEpoch of its own node.
+func TestDrainDeletesOnEpochsNode(t *testing.T) {
+	d, _, epochs, _ := newDrainer("Ended", nil)
+	epochs.items[0].Status.Node.EndReason = "PlannedEnd"
+	node := epochs.items[0].Spec.Node
+	epochs.items[0].Spec.Node = "worker-z"
+	kc := fake.NewClientset(runningPod())
+	d.Pods = kc.CoreV1()
+	d.sync(t.Context(), 3)
+	pods := kc.CoreV1().Pods("voip-ns1")
+	if _, err := pods.Get(t.Context(), "relay-1", metav1.GetOptions{}); err != nil {
+		t.Fatalf("the Pod of another node: %v, want it kept", err)
+	}
+	epochs.items = append(epochs.items, epochs.items[0])
+	epochs.items[1].Name, epochs.items[1].Spec.Node = "re-2", node
+	d.sync(t.Context(), 3)
+	if _, err := pods.Get(t.Context(), "relay-1", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the Pod of the epoch's node: %v, want it deleted", err)
+	}
+}
+
+// A Pod whose delete is refused keeps no other from its delete, and goes
+// in the next pass.
+func TestDrainDeletesPastRefusal(t *testing.T) {
+	d, _, epochs, _ := newDrainer("Ended", nil)
+	other := runningPod()
+	other.Name, other.UID = "relay-2", "99999999-2222-4333-8444-555555555555"
+	epochs.items = append(epochs.items, epochs.items[0])
+	epochs.items[1].Name, epochs.items[1].Spec.PodUID = "re-2", string(other.UID)
+	for i := range epochs.items {
+		epochs.items[i].Status.Node.EndReason = "PlannedEnd"
+	}
+	kc := fake.NewClientset(runningPod(), other)
+	refuse := true
+	kc.PrependReactor("delete", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return refuse && a.(k8stesting.DeleteAction).GetName() == "relay-1", nil, errors.New("refused")
+	})
+	d.Pods = kc.CoreV1()
+	for _, want := range []int{1, 0} {
+		d.sync(t.Context(), 3)
+		l, err := kc.CoreV1().Pods("voip-ns1").List(t.Context(), metav1.ListOptions{})
+		if err != nil || len(l.Items) != want {
+			t.Errorf("%d Pods left, %v; want %d", len(l.Items), err, want)
+		}
+		refuse = false
+	}
+}
+
 // notes records the Normal Events of d, reason and message.
 func notes(d *Drainer) *[]string {
 	var got []string
