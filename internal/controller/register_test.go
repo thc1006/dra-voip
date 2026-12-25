@@ -207,6 +207,11 @@ func TestRegister(t *testing.T) {
 			set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) }},
 		{name: "older term, drain forced", phase: "Registrable", forced: true, pod: readyPod(),
 			set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(4, 3) }, writes: []v1alpha1.SetAuthoritySpec{registered(5, 4)}},
+		{name: "older term, candidate, drain forced", phase: "Registrable", forced: true, pod: readyPod(),
+			set: func(s *v1alpha1.SetAuthoritySpec) {
+				*s = registered(4, 3)
+				s.Candidate = true
+			}, writes: []v1alpha1.SetAuthoritySpec{registered(5, 4)}},
 		{name: "no Pod", phase: "Registrable", log: "no Pod of UID " + podUID + " on node worker-a"},
 		// kubelet unprepared the claim once the relay ended, and the
 		// node's projection still shows Registrable.
@@ -508,6 +513,25 @@ func TestRegisterConflict(t *testing.T) {
 		Pods: fake.NewClientset(runningPod()).CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
 	if err := r.register(t.Context(), 5, &re); !apierrors.IsConflict(err) || len(sets.writes) != 0 {
 		t.Errorf("register = %v, writes %+v; want a conflict and no write", err, sets.writes)
+	}
+}
+
+// A candidate whose drain is forced is taken out of the candidates, with
+// one write in three passes.
+func TestRegisterForcedCandidate(t *testing.T) {
+	epochs := &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}
+	epochs.items[0].Spec.Drain.Force = true
+	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(5, 3)
+		s.Candidate = true
+	})}}
+	kc := fake.NewClientset(workerA(corev1.ConditionTrue), readyPod())
+	r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
+	for range 3 {
+		r.sync(t.Context(), 5)
+	}
+	if want := []v1alpha1.SetAuthoritySpec{registered(5, 4)}; !slices.Equal(sets.writes, want) {
+		t.Errorf("writes %+v, want %+v", sets.writes, want)
 	}
 }
 
