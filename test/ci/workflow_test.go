@@ -81,7 +81,7 @@ var (
 
 // kindJobs need kind clusters: ci.yml runs them for a pull request, through
 // e2e-kind, and ci-kind.yml for a push to main.
-var kindJobs = []string{"kind", "demo", "g1-kind", "relay-rules", "upgrade-kind"}
+var kindJobs = []string{"kind", "demo", "g1-kind", "relay-rules", "upgrade-kind", "upgrade-g3"}
 
 // kindLegs are the legs of g1-kind's matrix that the kind runners take.
 var kindLegs = []string{"K02 K03"}
@@ -726,6 +726,44 @@ func TestUpgradeEvidence(t *testing.T) {
 	want := "${{ runner.temp }}/upgrade/**/*.json\n${{ runner.temp }}/upgrade/**/*.log\n${{ runner.temp }}/upgrade/**/*.txt\n"
 	if ifs[n-1] != "${{ failure() && steps.mask.outcome == 'success' }}" || paths != want {
 		t.Errorf("release-upgrade.yml: upload if %q, path %q; want the text files after the mask passed", ifs[n-1], paths)
+	}
+}
+
+// upgrade-g3 runs upgrade.sh from the base that upgrade-kind takes, names
+// the base in the step summary and judges the run; the mask passes
+// before the run's files are uploaded.
+func TestUpgradeG3(t *testing.T) {
+	jobs := load(t, "release-upgrade.yml").Jobs
+	baseRule := func(run string) string {
+		_, rest, _ := strings.Cut(run, "if [[ -z $base ]]; then")
+		rule, _, _ := strings.Cut(rest, "fi\n")
+		return rule
+	}
+	run := step(t, jobs["upgrade-g3"], "Run upgrade.sh")
+	want := baseRule(step(t, jobs["upgrade-kind"], "Run the upgrade, the rollback and the second upgrade"))
+	if got := baseRule(run); want == "" || got != want || !strings.Contains(run, `UPGRADE_BASE=$commit test/e2e/g3/upgrade.sh "$RUNNER_TEMP/upgrade-g3"`) ||
+		!strings.Contains(run, `($commit)" | tee -a "$GITHUB_STEP_SUMMARY"`) {
+		t.Errorf("upgrade-g3: run %q; want upgrade-kind's base rule %q, the base commit in the step summary and upgrade.sh from it", run, want)
+	}
+	judge := step(t, jobs["upgrade-g3"], "Judge the run")
+	if !strings.Contains(judge, `go run ./test/e2e/g3/cmd/judge UPGRADE "$RUNNER_TEMP/upgrade-g3"`) {
+		t.Errorf("upgrade-g3: judge step %q; want the UPGRADE judge of the run", judge)
+	}
+	checkMaskStep(t, step(t, jobs["upgrade-g3"], "Check the evidence mask"), map[string]string{
+		"rt/upgrade-g3/base":                 "abc\n",
+		"rt/upgrade-g3/bin/prepare":          "binary\n",
+		"rt/upgrade-g3/call-upgrade/a.wav":   "audio\n",
+		"rt/upgrade-g3/cluster/cluster.json": "{}\n",
+		"rt/upgrade-g3/cluster/kubeconfig":   "secret\n",
+		"rt/upgrade-g3/marks.tsv":            "m\n",
+		"rt/upgrade-g3/metrics-before/n.txt": "m\n",
+		"rt/upgrade-g3/verdict.json":         "{}\n",
+	}, "./base\n./marks.tsv\n./metrics-before/n.txt\n./verdict.json\n")
+	for _, s := range jobs["upgrade-g3"].Steps {
+		if strings.HasPrefix(s.Uses, "actions/upload-artifact@") &&
+			(!strings.HasSuffix(s.If, "&& steps.mask.outcome == 'success' }}") || s.With["path"] != "${{ runner.temp }}/evidence/") {
+			t.Errorf("upgrade-g3: upload if %q, path %q; want the files the mask passed", s.If, s.With["path"])
+		}
 	}
 }
 
@@ -1497,20 +1535,25 @@ func TestG2PathEvidence(t *testing.T) {
 			t.Errorf("step %q: if %q, want %q", name, s.If, want)
 		}
 	}
-	run := step(t, j, name)
+	checkMaskStep(t, step(t, j, name), map[string]string{
+		"rt/c/run/verdict.txt":                "path: FAIL\n",
+		"rt/c/run/setauthorities.json":        "{}\n",
+		"rt/c/run/summary/relay-relay-1.log":  "log\n",
+		"rt/c/run/ng.journal":                 "j\n",
+		"rt/c/run/cluster/kubeconfig":         "secret\n",
+		"rt/c/run/cluster/cluster.json":       "{}\n",
+		"rt/c/run/call/ua-a.wav":              "audio\n",
+		"rt/c/warm/summary/relay-relay-1.log": "warm\n",
+	}, "./setauthorities.json\n./summary/relay-relay-1.log\n./verdict.txt\n")
+}
+
+// checkMaskStep runs a workflow's mask step on files and wants it to hand
+// the mask the files in want and to exit as the mask does.
+func checkMaskStep(t *testing.T, run string, files map[string]string, want string) {
+	t.Helper()
+	files["hack/verify-evidence-mask.sh"] = "#!/bin/bash\n(cd \"$1\" && find . -type f | sort) >\"$LOG\"\nexit $MASK_RC\n"
 	for _, maskRC := range []int{0, 1} {
 		dir := t.TempDir()
-		files := map[string]string{
-			"hack/verify-evidence-mask.sh":        "#!/bin/bash\n(cd \"$1\" && find . -type f | sort) >\"$LOG\"\nexit $MASK_RC\n",
-			"rt/c/run/verdict.txt":                "path: FAIL\n",
-			"rt/c/run/setauthorities.json":        "{}\n",
-			"rt/c/run/summary/relay-relay-1.log":  "log\n",
-			"rt/c/run/ng.journal":                 "j\n",
-			"rt/c/run/cluster/kubeconfig":         "secret\n",
-			"rt/c/run/cluster/cluster.json":       "{}\n",
-			"rt/c/run/call/ua-a.wav":              "audio\n",
-			"rt/c/warm/summary/relay-relay-1.log": "warm\n",
-		}
 		for f, body := range files {
 			p := filepath.Join(dir, f)
 			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(body), 0o755)); err != nil {
@@ -1525,8 +1568,7 @@ func TestG2PathEvidence(t *testing.T) {
 		if got := cmd.ProcessState.ExitCode(); got != maskRC {
 			t.Errorf("mask exit %d: step exit %d; output: %s", maskRC, got, out)
 		}
-		got, _ := os.ReadFile(log)
-		if want := "./setauthorities.json\n./summary/relay-relay-1.log\n./verdict.txt\n"; string(got) != want {
+		if got, _ := os.ReadFile(log); string(got) != want {
 			t.Errorf("mask exit %d: the mask read %q, want %q", maskRC, got, want)
 		}
 	}
