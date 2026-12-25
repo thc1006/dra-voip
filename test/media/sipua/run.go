@@ -233,7 +233,7 @@ func (r *runner) begin() {
 			// RFC 3261 section 9.1 has a UA wait for a provisional response.
 			r.sendCancel(cancel(r.client.req))
 		}
-	case slices.Contains([]string{"refuse", "reject", "ring", "silent"}, s.Action):
+	case slices.Contains([]string{"refuse", "cross", "reject", "ring", "silent"}, s.Action):
 		// It waits for an INVITE, a CANCEL or its delay.
 	case s.Action == "answer":
 		// The first INVITE's 200, now or once it comes, or a delay after
@@ -407,6 +407,10 @@ func (r *runner) final(req, resp Msg) {
 	case ok:
 		if r.dlg == nil {
 			r.dlg = uacDialog(req, resp)
+			if r.running && r.Steps[r.step].Cancel == "answered" {
+				// Against RFC 3261 section 9.1, to cross the 200.
+				r.sendCancel(cancel(req))
+			}
 		}
 		n, _ := strconv.Atoi(cseqNum(req))
 		r.ack = r.dlg.ack(n, newBranch())
@@ -521,7 +525,7 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 	}
 	sdp, _ := r.sdp.next(sdpMedia{"audio", r.media.port(), []int{0}, dir}) // PCMU has an rtpmap
 	ok := Reply(m, "200 OK", tag, r.contact(), sdp)
-	if tag != "" && len(r.Steps) > 0 && (r.Steps[0].Action == "answer" || r.Steps[0].Action == "ring") {
+	if tag != "" && len(r.Steps) > 0 && slices.Contains([]string{"answer", "cross", "ring"}, r.Steps[0].Action) {
 		r.server.held = ok
 		if s := r.Steps[0]; s.Delay > 0 {
 			r.refuse = now.Add(s.Delay)
@@ -535,8 +539,12 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 }
 
 // canceled answers a CANCEL (RFC 3261 section 9.2). The 487 to an INVITE
-// whose answer a step holds ends that step, and r when it was the first.
+// whose answer a step holds ends that step, and r when it was the first. A
+// cross step sends the held 200 first, so the INVITE gets no 487.
 func (r *runner) canceled(m Msg, from *net.UDPAddr) {
+	if r.running && r.Steps[r.step].Action == "cross" && r.server != nil {
+		r.release(time.Now())
+	}
 	var ok bool
 	var toCancel, toInvite Msg
 	if r.server != nil {
@@ -610,17 +618,22 @@ func (r *runner) tick(now time.Time) {
 		}
 		if r.server.held.Start != "" && !r.refuse.IsZero() && !now.Before(r.refuse) {
 			r.refuse = time.Time{}
-			resp := r.server.release(now)
-			if strings.HasPrefix(resp.Start, "SIP/2.0 2") {
-				r.answered(r.server.req.Body)
-			}
-			_ = r.ua.Send(resp, r.peer)
-			// A stopped refuse step has ended already.
-			if r.running {
-				r.rejected = r.Steps[r.step].Action == "reject"
-				r.ending = r.rejected
-				r.end(resp.Start, true)
-			}
+			r.release(now)
 		}
+	}
+}
+
+// release sends the held response and ends the step that holds it.
+func (r *runner) release(now time.Time) {
+	resp := r.server.release(now)
+	if strings.HasPrefix(resp.Start, "SIP/2.0 2") {
+		r.answered(r.server.req.Body)
+	}
+	_ = r.ua.Send(resp, r.peer)
+	// A stopped refuse step has ended already.
+	if r.running {
+		r.rejected = r.Steps[r.step].Action == "reject"
+		r.ending = r.rejected
+		r.end(resp.Start, true)
 	}
 }

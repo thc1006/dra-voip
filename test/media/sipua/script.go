@@ -31,7 +31,8 @@ import (
 // "reinvite" with the audio direction Dir, "bye", "refuse", which
 // answers the next re-INVITE with Code after Delay, "answer", which sends
 // the 200 to the first INVITE, held after its 180 until then or for
-// Delay, "reject",
+// Delay, "cross", which sends that 200 once a CANCEL comes, just before
+// the CANCEL's own, "reject",
 // which answers the first INVITE with Code, Delay after its 180, "ring",
 // which answers it with a 180 only and is met by its CANCEL, or "silent",
 // which answers nothing and ends after Delay. An
@@ -39,7 +40,9 @@ import (
 // code instead of a 2xx; such an invite, a reject, a ring or a silent is
 // the only step, as no call follows it. An invite whose Cancel is "ringing" is canceled at its 180,
 // and one whose Cancel is "early" at once, before any response; both
-// expect 487. A reinvite offers audio of payload type Payload, and video
+// expect 487, but a ringing one without a Code gets the 200 that crossed
+// its CANCEL. One whose Cancel is "answered" is canceled at its 200,
+// before the ACK. A reinvite offers audio of payload type Payload, and video
 // on port Video if set; the UA sends PCMU in any case.
 type Step struct {
 	ID      string
@@ -99,15 +102,15 @@ func check(steps []Step) error {
 		return fmt.Errorf("file %q with timeout %v", s.File, s.Timeout)
 	case (s.Action == "invite") != strings.HasPrefix(s.To, "sip:"):
 		return fmt.Errorf("action %q to %q", s.Action, s.To)
-	case slices.Contains([]string{"invite", "answer", "reject", "ring", "silent"}, s.Action) && len(steps) > 1:
+	case slices.Contains([]string{"invite", "answer", "cross", "reject", "ring", "silent"}, s.Action) && len(steps) > 1:
 		return fmt.Errorf("%s after step 1", s.Action)
 	case len(steps) > 1 && (steps[0].Action == "invite" && steps[0].Code != 0 || slices.Contains([]string{"reject", "ring", "silent"}, steps[0].Action)):
 		return fmt.Errorf("%s after a step that leaves no call", s.Action)
-	case s.File != "" && slices.Contains([]string{"reject", "ring", "silent"}, s.Action):
+	case s.File != "" && slices.Contains([]string{"cross", "reject", "ring", "silent"}, s.Action):
 		return fmt.Errorf("%s waits for file %q", s.Action, s.File)
 	case s.CallID != "" && s.Action != "invite":
 		return fmt.Errorf("Call-ID %q of action %q", s.CallID, s.Action)
-	case s.Cancel != "" && (!slices.Contains([]string{"ringing", "early"}, s.Cancel) || s.Action != "invite" || s.Code != 487):
+	case s.Cancel != "" && (s.Action != "invite" || !slices.Contains([]string{"ringing 487", "ringing 0", "early 487", "answered 0"}, fmt.Sprint(s.Cancel, " ", s.Code))):
 		return fmt.Errorf("cancel %q of action %q with code %d", s.Cancel, s.Action, s.Code)
 	case s.Action == "reinvite" && !slices.Contains([]string{"sendrecv", "sendonly", "recvonly", "inactive"}, s.Dir):
 		return fmt.Errorf("reinvite in direction %q", s.Dir)
@@ -123,7 +126,7 @@ func check(steps []Step) error {
 		return fmt.Errorf("payload type %d or video port %d of action %q", s.Payload, s.Video, s.Action)
 	case !slices.Contains([]int{0, 8}, s.Payload) || s.Video < 0 || s.Video > 65535:
 		return fmt.Errorf("payload type %d or video port %d", s.Payload, s.Video)
-	case !slices.Contains([]string{"invite", "reinvite", "bye", "refuse", "answer", "reject", "ring", "silent"}, s.Action):
+	case !slices.Contains([]string{"invite", "reinvite", "bye", "refuse", "answer", "cross", "reject", "ring", "silent"}, s.Action):
 		return fmt.Errorf("action %q", s.Action)
 	}
 	return nil

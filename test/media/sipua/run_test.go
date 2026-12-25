@@ -814,6 +814,43 @@ func TestCancelStep(t *testing.T) {
 	}
 }
 
+// TestCancelCrossing200 has the 200 and the CANCEL cross in both orders.
+func TestCancelCrossing200(t *testing.T) {
+	call := Step{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", Cancel: "ringing"}
+	c := startCall(t, []Step{call, {ID: "end", Action: "bye"}}, []Step{{ID: "cross", Action: "cross"}}, func(Msg) string { return "" })
+	errA, errB := c.wait(t)
+	a, b := steps(t, c.outA), steps(t, c.outB)
+	if errA != nil || errB != nil || len(a) != 2 || len(b) != 1 || a[0].Result != "SIP/2.0 200 OK" || b[0].Result != "SIP/2.0 200 OK" {
+		t.Errorf("run = %v at the caller, %v at the callee, steps %+v and %+v; want the call answered", errA, errB, a, b)
+	}
+	var sent []string
+	for _, l := range fileLines(t, filepath.Join(c.outB, "sip.log")) {
+		if _, s, ok := strings.Cut(l, " send "); ok {
+			sent = append(sent, s)
+		}
+	}
+	sent = slices.Compact(sent) // a copy of the INVITE gets the 180 again
+	if want := []string{"SIP/2.0 180 Ringing (1 INVITE)", "SIP/2.0 200 OK (1 INVITE)", "SIP/2.0 200 OK (1 CANCEL)"}; len(sent) < 3 || !slices.Equal(sent[:3], want) {
+		t.Errorf("the callee sent %q, want %q first", sent, want)
+	}
+
+	call.Cancel = "answered"
+	p := startCaller(t, []Step{call, {ID: "end", Action: "bye"}}, 0)
+	inv := p.next(t, "INVITE ", "1 INVITE")
+	p.answer(t, inv, "180 Ringing")
+	p.answer(t, inv, "200 OK")
+	m, _, err := p.Recv(30*time.Second, func(m Msg) bool { return !strings.HasPrefix(m.Start, "INVITE ") })
+	if err != nil || !strings.HasPrefix(m.Start, "CANCEL ") || branch(m) != branch(inv) {
+		t.Fatalf("after its 200 the caller sent %s, %v; want the INVITE's CANCEL", m.Summary(), err)
+	}
+	p.answer(t, m, "200 OK")
+	p.next(t, "ACK ", "1 ACK")
+	p.answer(t, p.next(t, "BYE ", "2 BYE"), "200 OK")
+	if err, got := p.wait(t), steps(t, p.out); err != nil || len(got) != 2 {
+		t.Errorf("run = %v, steps %+v; want both steps met", err, got)
+	}
+}
+
 func TestEarlyCancel(t *testing.T) {
 	early := []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", Code: 487, Cancel: "early"}}
 	p := startCaller(t, early, 0)
