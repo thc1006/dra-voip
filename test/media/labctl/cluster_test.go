@@ -314,9 +314,11 @@ func TestFlannelManifestDownloadFails(t *testing.T) {
 	for name, tc := range map[string]struct {
 		sent             string
 		curlErr, syncErr error
+		want             string
 	}{
-		"curl":  {testFlannel[:9], broken, nil},
-		"fsync": {testFlannel, nil, broken},
+		"curl":       {testFlannel[:9], broken, nil, "broken"},
+		"fsync":      {testFlannel, nil, broken, "broken"},
+		"other file": {"other", nil, nil, "not the pinned"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := newBuildHost(t)
@@ -339,8 +341,8 @@ func TestFlannelManifestDownloadFails(t *testing.T) {
 				}
 				return nil, nil, tc.curlErr
 			}
-			if _, err := flannelManifest(t.Context(), l.e, versions()); !errors.Is(err, broken) {
-				t.Errorf("got error %v, want %v", err, broken)
+			if _, err := flannelManifest(t.Context(), l.e, versions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got error %v, want %q", err, tc.want)
 			}
 			if b, err := os.ReadFile(p); err != nil || string(b) != "old" {
 				t.Errorf("cache holds %q, %v; want the old copy", b, err)
