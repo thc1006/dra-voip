@@ -55,21 +55,22 @@ dravoip-event {"seq":2,"process":"a","boottime":1,"realtime":%d,"kind":"stop"}
 // the driver's process group, ssh included. crictl on
 // worker-a lists FAKE_NODE_CONTAINERS when set, else c0ffee, and its
 // kubelet.conf names the API server FAKE_API_SERVER, else
-// 10.78.0.10:6443. The serial log has one probe of it a second, with the
-// statuses in FAKE_PROBES, or 0 124 124 0 1 when that is unset, and a NUL
-// byte before the third. FAKE_API_SH names a file that gets the probe
-// script sent to worker-a. The API
-// server never answers the cleanup's taint and delete: kubectl gives up
-// with its timeout flags, and without them it logs "kubectl hung". With
-// FAKE_BINDER_DELETES set the delete works, and kubectl names each object
-// after it is deleted. With FAKE_G0RUN_WAITS set, g0run logs each signal
-// it gets and ends 5 s after the first. FAKE_GROUP_TERM does the same,
-// and sleep 50 blocks, and g0run then sends TERM to the driver's process
-// group. With FAKE_OUTPUT_GONE=1 the
-// driver's output goes to a pipe that no one reads. g0run makes
-// finish.txt a directory with FAKE_FINISH_DIR set, and watch-whole a
-// link to a missing directory with FAKE_TOUCH_FAILS. It returns the
-// output directory, the lab's calls and the driver's error.
+// 10.78.0.10:6443. With FAKE_COPY_FAILS set, the copy of the log ends in
+// the middle of an event, with an error, and with FAKE_NOT_HELD set
+// worker-a does not hold the log open. The serial log has one probe of it
+// a second, with the statuses in FAKE_PROBES, or 0 124 124 0 1 when that
+// is unset, and a NUL byte before the third. FAKE_API_SH names a file that
+// gets the probe script sent to worker-a. The API server never answers the
+// cleanup's taint and delete: kubectl gives up with its timeout flags, and
+// without them it logs "kubectl hung". With FAKE_BINDER_DELETES set the
+// delete works, and kubectl names each object after it is deleted. With
+// FAKE_G0RUN_WAITS set, g0run logs each signal it gets and ends 5 s after
+// the first. FAKE_GROUP_TERM does the same, and sleep 50 blocks, and g0run
+// then sends TERM to the driver's process group. With FAKE_OUTPUT_GONE=1
+// the driver's output goes to a pipe that no one reads. g0run makes
+// finish.txt a directory with FAKE_FINISH_DIR set, and watch-whole a link
+// to a missing directory with FAKE_TOUCH_FAILS. It returns the output
+// directory, the lab's calls and the driver's error.
 func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	evicted, gone := filepath.Join(t.TempDir(), "evicted"), filepath.Join(t.TempDir(), "gone")
@@ -128,9 +129,18 @@ done
 		filepath.Join(bin, "ssh"): "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + `
 case $1 in "cat >/tmp/g3-api.sh") cat >"${FAKE_API_SH:-/dev/null}" ;; *) cat >/dev/null ;; esac
 case $1 in
+*"crictl inspect c0ffee") echo '{"status": {"logPath": "'"${FAKE_LOG_PATH-/var/log/pods/p_node-a_u1/node/0.log}"'"}}' ;;
+"sudo test -e /proc/7/fd/3") [ -z "${FAKE_NOT_HELD:-}" ] ;;
+*MainPID*) echo 7 ;;
+*"sudo readlink /proc/7/fd/3") printf '2026-12-21T00:16:00Z\n/var/log/pods/p_node-a_u1/node/0.log (deleted)\n' ;;
+"sudo journalctl -u containerd"*) echo 'level=info msg="received container exit event container_id:\"c0ffee\" id:\"c0ffee\" pid:7 exit_status:137 exited_at:{seconds:1797812100 nanos:5}"' ;;
 *"crictl ps -q"*) printf '%s\n' "${FAKE_NODE_CONTAINERS-c0ffee}" ;;
 *kubelet.conf) printf '%s\n' "${FAKE_API_SERVER-10.78.0.10:6443}" ;;
-"sudo cat /tmp/g3-node.log") printf %s '` + nodeCopy + `' ;;
+"sudo cat /proc/7/fd/3") printf %s '` + strings.ReplaceAll("\n"+strings.TrimSuffix(nodeCopy, "\n"), "\n", "\n2026-12-21T00:09:00.1Z stdout F ")[1:] + `
+2026-12-21T00:15:01Z stderr P two 
+2026-12-21T00:15:02Z stderr F parts
+'
+  [ -z "${FAKE_COPY_FAILS:-}" ] || { printf %s '2026-12-21T00:15:03Z stdout F dravoip-event {"se'; exit 1; } ;;
 true) [ "$(grep -cxF "ssh $1" ` + calls + `)" -gt "${FAKE_SSH_FAILS:-0}" ] ;;
 "sudo systemctl restart kubelet")
   [ -z "${FAKE_SSH_SIGNAL:-}" ] || [ "$PPID" -le 1 ] || kill -"$FAKE_SSH_SIGNAL" -"$PPID"
@@ -235,7 +245,7 @@ func TestF02LabCut(t *testing.T) {
 		t.Fatalf("f02lab.sh: %v\ncalls:\n%s", err, calls)
 	}
 	want := []string{"ssh sudo systemd-run --unit=g3-heartbeat", "ssh sudo systemd-run --unit=g3-api bash /tmp/g3-api.sh 10.78.0.10:6443\n",
-		"ssh sudo systemd-run --unit=g3-node-log --collect sh -c 'exec crictl logs -f c0ffee ",
+		"ssh sudo systemd-run --unit=g3-node-log --collect sh -c 'exec 3</var/log/pods/p_node-a_u1/node/0.log && exec sleep infinity'",
 		"ssh sudo systemctl kill --signal STOP kubelet", "ssh sudo systemctl kill --signal CONT kubelet",
 		serialLog, serialLog, "get node worker-a -o json",
 		"voip-controller create -f -", "get -n voip-ns1 pod relay-a -o json", "voip-controller create -f -", "delete -n voip-ns1 relay relay-n",
@@ -375,7 +385,7 @@ func TestF02LabNoAPIServer(t *testing.T) {
 func TestF02LabVariants(t *testing.T) {
 	for _, tc := range []struct{ variant, step, nodeLog string }{
 		{variant: "force-delete", step: "delete -n voip-ns1 pod relay-a --grace-period=0 --force", nodeLog: "log of pod/node-a\n"},
-		{variant: "out-of-service", step: "taint node worker-a node.kubernetes.io/out-of-service=nodeshutdown:NoExecute", nodeLog: nodeCopy},
+		{variant: "out-of-service", step: "taint node worker-a node.kubernetes.io/out-of-service=nodeshutdown:NoExecute", nodeLog: nodeCopy + "two parts\n"},
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
 			out, calls, err := runF02Lab(t, "F02_WINDOW=0", "F02_VARIANT="+tc.variant)
@@ -404,6 +414,13 @@ func TestF02LabVariants(t *testing.T) {
 			if _, err := F02(out); err != nil {
 				t.Errorf("F02() of f02lab.sh's run: %v", err)
 			}
+			const held = "c0ffee 2026-12-21T00:16:00Z /var/log/pods/p_node-a_u1/node/0.log (deleted)\n"
+			if b, err := os.ReadFile(filepath.Join(out, "node-stream.txt")); err != nil || string(b) != held {
+				t.Errorf("node-stream.txt = %q, %v; want %q", b, err, held)
+			}
+			if b, err := os.ReadFile(filepath.Join(out, "containerd-worker-a.log")); err != nil || !strings.Contains(string(b), "container exit event") {
+				t.Errorf("containerd-worker-a.log = %q, %v; want the container's exit", b, err)
+			}
 			if tc.variant != "out-of-service" {
 				return
 			}
@@ -428,17 +445,41 @@ func TestF02LabWatchEnded(t *testing.T) {
 	}
 }
 
-// f02lab.sh copies the log of the one dra-voip-node container on
-// worker-a, and stops before the cut when it finds none or two.
+// f02lab.sh holds the log's file of the one dra-voip-node container on
+// worker-a, and stops before the cut when it finds none or two, no file, or
+// a file that worker-a does not hold open.
 func TestF02LabNodeContainer(t *testing.T) {
-	for _, tc := range []struct{ name, ids string }{{name: "none"}, {name: "two", ids: "c0ffee\nbeef"}} {
+	for _, tc := range []struct{ name, env, want string }{
+		{"none", "FAKE_NODE_CONTAINERS=", "not one dra-voip-node container on worker-a"},
+		{"two", "FAKE_NODE_CONTAINERS=c0ffee\nbeef", "not one dra-voip-node container on worker-a"},
+		{"no file", "FAKE_LOG_PATH=", "no log file of container c0ffee"},
+		{"not held open", "FAKE_NOT_HELD=1", "worker-a does not hold /var/log/pods/p_node-a_u1/node/0.log open"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_NODE_CONTAINERS="+tc.ids)
+			out, calls, err := runF02Lab(t, "F02_WINDOW=0", tc.env)
 			steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
-			if err == nil || !strings.Contains(string(steps), "not one dra-voip-node container on worker-a") || strings.Contains(calls, "g0run faults") {
-				t.Errorf("f02lab.sh with containers %q: error %v, steps\n%s\ncalls\n%s\nwant an error naming the containers and no g0run faults", tc.ids, err, steps, calls)
+			if err == nil || !strings.Contains(string(steps), tc.want) || strings.Contains(calls, "g0run faults") {
+				t.Errorf("f02lab.sh with %q: error %v, steps\n%s\ncalls\n%s\nwant %q and no g0run faults", tc.env, err, steps, calls, tc.want)
 			}
 		})
+	}
+}
+
+// node-stream.txt is written only when all of the log was read, and a run
+// whose copy ends in the middle of an event is judged.
+func TestF02LabCopyFails(t *testing.T) {
+	out, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_COPY_FAILS=1")
+	if err != nil {
+		t.Fatalf("f02lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "node-stream.log")); err != nil || !strings.HasSuffix(string(b), "parts\ndravoip-event {\"se") {
+		t.Errorf("node-stream.log = %q, %v; want what was read, its last line without an end", b, err)
+	}
+	if _, err := F02(out); err != nil {
+		t.Errorf("F02() of f02lab.sh's run: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "node-stream.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("node-stream.txt = %q, %v; want none", b, err)
 	}
 }
 
