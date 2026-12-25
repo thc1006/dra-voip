@@ -21,7 +21,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -34,7 +33,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0b"
@@ -103,12 +101,12 @@ func labCapture(ctx context.Context, o options) (err error) {
 	d := g0b.Deps{Exec: e, Lab: lab.G0b(), Topology: topology.G0b(), StateDir: o.state, Sleep: sleep,
 		SSH: lab.SSH{User: "dravoip", Key: filepath.Join(o.ssh, "id_ed25519"), KnownHosts: filepath.Join(o.ssh, "known_hosts")}}
 	if o.relays != "" {
-		relays, err := readRelays(o.relays)
+		t, err := g2.BlockTopology(o.relays)
 		if err != nil {
 			return err
 		}
 		more = append(more, func(ctx context.Context) (*g0b.Captures, error) {
-			return g0b.StartRelayCaptures(ctx, d, o.out, relays, true)
+			return g0b.StartRelayCaptures(ctx, d, o.out, t.Relays, true)
 		})
 	}
 	if o.netem != "" {
@@ -133,30 +131,6 @@ func sleep(ctx context.Context, d time.Duration) error {
 	case <-time.After(d):
 		return nil
 	}
-}
-
-// readRelays returns a relay for each block of the EndpointOwnerships in
-// file.
-func readRelays(file string) ([]topology.Relay, error) {
-	var eos v1alpha1.EndpointOwnershipList
-	b, err := os.ReadFile(file)
-	if err == nil {
-		err = json.Unmarshal(b, &eos)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", file, err)
-	}
-	var epochs []v1alpha1.RelayEpoch
-	for _, eo := range eos.Items {
-		for _, b := range eo.Spec.Blocks {
-			epochs = append(epochs, v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Block: b.Name}})
-		}
-	}
-	if len(epochs) == 0 {
-		return nil, fmt.Errorf("%s has no block", file)
-	}
-	t, err := g2.Relays(topology.G0b(), eos.Items, epochs)
-	return t.Relays, err
 }
 
 // start starts more captures, each listening when it returns.

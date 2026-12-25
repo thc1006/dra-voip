@@ -18,9 +18,11 @@ limitations under the License.
 package g2
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"slices"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -105,4 +107,27 @@ func Relays(t topology.Topology, eos []v1alpha1.EndpointOwnership, epochs []v1al
 	}
 	t.Relays, t.Sets, t.G2 = relays, sets, true
 	return t, nil
+}
+
+// BlockTopology returns the lab's topology with a relay for each block of
+// the EndpointOwnerships in file.
+func BlockTopology(file string) (topology.Topology, error) {
+	var eos v1alpha1.EndpointOwnershipList
+	b, err := os.ReadFile(file)
+	if err == nil {
+		err = json.Unmarshal(b, &eos)
+	}
+	if err != nil {
+		return topology.Topology{}, fmt.Errorf("%s: %w", file, err)
+	}
+	var epochs []v1alpha1.RelayEpoch
+	for _, eo := range eos.Items {
+		for _, b := range eo.Spec.Blocks {
+			epochs = append(epochs, v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Block: b.Name}})
+		}
+	}
+	if len(epochs) == 0 {
+		return topology.Topology{}, fmt.Errorf("%s has no block", file)
+	}
+	return Relays(topology.G0b(), eos.Items, epochs)
 }
