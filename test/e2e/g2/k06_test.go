@@ -397,7 +397,11 @@ func TestK06Override(t *testing.T) {
 	if err != nil {
 		t.Fatalf("K06() = %v", err)
 	}
-	if len(obs) != 2 || obs[0].Result != "holds" || obs[1].Kind != "k06-override-refused" || obs[1].Result != "fail" {
-		t.Errorf("K06() of an override that was admitted = %v, want k06-precondition holds and k06-override-refused fail", obs)
+	var got []string
+	for _, o := range obs {
+		got = append(got, o.Kind+" "+string(o.Result))
+	}
+	if want := []string{"k06-relay-ready holds", "k06-policies holds", "k06-override-refused fail"}; !slices.Equal(got, want) {
+		t.Errorf("K06() of an override that was admitted = %v, want %v", got, want)
 	}
 }

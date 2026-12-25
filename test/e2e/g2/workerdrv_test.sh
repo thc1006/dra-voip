@@ -179,7 +179,7 @@ case $* in
 *--dry-run=server*good* | *--dry-run=server*controller-copy*) echo '{"kind": "Pod"}' ;;
 *--dry-run=server*requests/marker.json*)
   echo >>"$T/markers"
-  (($(wc -l <"$T/markers") > 1)) || { echo '{"kind": "Pod"}'; exit 0; }
+  [[ -z ${FAKE_MARKER_ADMITTED:-} ]] && (($(wc -l <"$T/markers") > 1)) || { echo '{"kind": "Pod"}'; exit 0; }
   echo "Error from server (Forbidden): ValidatingAdmissionPolicy 'relay-pods.dra.voip' with binding 'relay-pods.dra.voip' denied request: x" >&2
   exit 1 ;;
 *--dry-run=server*)
@@ -363,6 +363,10 @@ done
 for f in policies.json bindings.json relay-1.json marker.txt replies/{claim-twice-containers,claim-by-name,sidecar-restart,sidecar-command,image-update,controller-copy}.txt; do
   [[ -s $T/out/$f ]] || fail "k05: no $f"
 done
+
+# A marker that is never denied is left for the judge.
+drive "$T/root/test/e2e/g2/k05.sh" STAGE=stage FAKE_MARKER_ADMITTED=1
+[[ $(jq -r .kind "$T/out/marker.txt") == Pod && -s $T/out/replies/controller-copy.txt ]] || fail "k05 with the marker admitted: $(cat "$T/calls")"
 
 # NG08: each restart request in voip-ns1 as voip-controller, then its
 # control in ng08-free as the administrator, and both replays.

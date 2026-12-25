@@ -48,7 +48,7 @@ var k05Requests = []g1.Request{
 
 // K05 judges the run of test/e2e/g2/k05.sh in dir.
 func K05(dir string) ([]g1.Observation, error) {
-	setup, err := readSetup(dir)
+	setup, err := readSetup("k05", dir)
 	if err != nil {
 		return nil, err
 	}
@@ -56,12 +56,12 @@ func K05(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []g1.Observation{g1.NewObservation("k05-precondition", nil, setup), g1.RejectsAs("k05-admission-rejects", requests)}, nil
+	return append(setup, g1.RejectsAs("k05-admission-rejects", requests)), nil
 }
 
-// readSetup returns why the relay Pod policies of the run in dir did not
-// hold as admissionSetup reads them.
-func readSetup(dir string) ([]string, error) {
+// readSetup judges what the requests of case c's run in dir rest on:
+// c-relay-ready as relayReady does and c-policies as policiesDeny does.
+func readSetup(c, dir string) ([]g1.Observation, error) {
 	var policies admissionv1.ValidatingAdmissionPolicyList
 	var bindings admissionv1.ValidatingAdmissionPolicyBindingList
 	var relay corev1.Pod
@@ -74,7 +74,7 @@ func readSetup(dir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return admissionSetup(policies.Items, bindings.Items, string(marker), relay), nil
+	return []g1.Observation{relayReady(c+"-relay-ready", relay), policiesDeny(c+"-policies", policies.Items, bindings.Items, string(marker))}, nil
 }
 
 // replies returns requests with the replies that dir's replies/NAME.txt
@@ -86,35 +86,50 @@ func replies(dir string, requests []g1.Request) ([]g1.Request, error) {
 		if err != nil {
 			return nil, err
 		}
-		var obj struct{ Kind string }
-		out[i].Reply, out[i].Allowed = string(b), json.Unmarshal(b, &obj) == nil && obj.Kind != ""
+		out[i].Reply, out[i].Allowed = string(b), admitted(string(b))
 	}
 	return out, nil
 }
 
-// admissionSetup returns why the relay Pod policies did not hold as the
-// chart installs them while the requests were sent: each policy bound
-// with Deny, the marker denied by relay-pods, and relay-1 Ready under
-// protocol 2.
-func admissionSetup(policies []admissionv1.ValidatingAdmissionPolicy, bindings []admissionv1.ValidatingAdmissionPolicyBinding, marker string, relay corev1.Pod) []string {
+// admitted reports whether reply is an object, not an error.
+func admitted(reply string) bool {
+	var obj struct{ Kind string }
+	return json.Unmarshal([]byte(reply), &obj) == nil && obj.Kind != ""
+}
+
+// relayReady judges kind, such as k05-relay-ready: relay-1, which the
+// requests copy, was Ready under protocol 2. It only voids.
+func relayReady(kind string, relay corev1.Pod) g1.Observation {
 	var voids []string
-	for _, p := range []string{relayPods, relayImages} {
-		if !slices.ContainsFunc(policies, func(v admissionv1.ValidatingAdmissionPolicy) bool { return v.Name == p }) ||
-			!slices.ContainsFunc(bindings, func(b admissionv1.ValidatingAdmissionPolicyBinding) bool {
-				return b.Spec.PolicyName == p && slices.Contains(b.Spec.ValidationActions, admissionv1.Deny)
-			}) {
-			voids = append(voids, fmt.Sprintf("%s is not installed with a Deny binding", p))
-		}
-	}
-	if !strings.Contains(marker, "ValidatingAdmissionPolicy '"+relayPods+"'") || !strings.Contains(marker, "denied request: ") {
-		voids = append(voids, "the marker was not denied by "+relayPods+": "+marker)
-	}
 	ready := podReady(relay)
 	i := slices.IndexFunc(relay.Spec.Containers, func(c corev1.Container) bool { return c.Name == "relay" })
 	if !ready || i < 0 || !slices.Contains(relay.Spec.Containers[i].Command, "--protocol=2") {
 		voids = append(voids, fmt.Sprintf("relay-1 is not Ready under protocol 2 (Ready %v)", ready))
 	}
-	return voids
+	return g1.NewObservation(kind, nil, voids)
+}
+
+// policiesDeny judges kind, such as k05-policies: the chart installed each
+// relay Pod policy with a Deny binding, and relay-pods denied the marker,
+// which the driver sends for up to 60 s. A marker refused by something
+// else voids it.
+func policiesDeny(kind string, policies []admissionv1.ValidatingAdmissionPolicy, bindings []admissionv1.ValidatingAdmissionPolicyBinding, marker string) g1.Observation {
+	var fails, voids []string
+	for _, p := range []string{relayPods, relayImages} {
+		if !slices.ContainsFunc(policies, func(v admissionv1.ValidatingAdmissionPolicy) bool { return v.Name == p }) ||
+			!slices.ContainsFunc(bindings, func(b admissionv1.ValidatingAdmissionPolicyBinding) bool {
+				return b.Spec.PolicyName == p && slices.Contains(b.Spec.ValidationActions, admissionv1.Deny)
+			}) {
+			fails = append(fails, fmt.Sprintf("%s is not installed with a Deny binding", p))
+		}
+	}
+	switch {
+	case admitted(marker):
+		fails = append(fails, relayPods+" did not deny the marker within 60 s")
+	case !strings.Contains(marker, "ValidatingAdmissionPolicy '"+relayPods+"'") || !strings.Contains(marker, "denied request: "):
+		voids = append(voids, "the marker was not denied by "+relayPods+": "+marker)
+	}
+	return g1.NewObservation(kind, fails, voids)
 }
 
 const restartRule = "a relay Pod has restartPolicy Never, and no container restartPolicy"
@@ -133,7 +148,7 @@ var ng08Requests = []g1.Request{
 // otherwise the API server dropped the field before admission, so the
 // request it controls is not judged and the control voids the judgment.
 func NG08(dir string) ([]g1.Observation, error) {
-	setup, err := readSetup(dir)
+	setup, err := readSetup("ng08", dir)
 	if err != nil {
 		return nil, err
 	}
@@ -164,8 +179,7 @@ func NG08(dir string) ([]g1.Observation, error) {
 			return nil, err
 		}
 	}
-	return []g1.Observation{g1.NewObservation("ng08-precondition", nil, setup),
-		g1.RejectsAs("ng08-admission-rejects", requests), followed(replays, pods)}, nil
+	return append(setup, g1.RejectsAs("ng08-admission-rejects", requests), followed(replays, pods)), nil
 }
 
 // kept reports whether p, the reply to NG08's request name, keeps the
