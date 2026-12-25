@@ -32,7 +32,8 @@ gohdr=$hack/boilerplate/boilerplate.go.txt
 shhdr=$hack/boilerplate/boilerplate.sh.txt
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/lib/selftest.sh"
 
 # run DIR [VAR=VALUE]...: runs the script in DIR and sets rc and err.
 run() {
@@ -40,18 +41,8 @@ run() {
   (cd "$1" && env "${@:2}" "$script") >/dev/null 2>"$tmp/err" || rc=$?
   err=$(<"$tmp/err")
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    printf '%s\n' "$err" | sed 's/^/    /'
-  fi
-}
+# detail: what check prints under a fail.
+detail() { echo "rc=$rc"; printf '%s\n' "$err"; }
 listed() { grep -qxF "  $1" <<<"$err"; }
 not_listed() { ! grep -qF "$1" <<<"$err"; }
 count_listed() { [[ $(grep -c '^  ' <<<"$err" || true) == "$1" ]]; }
