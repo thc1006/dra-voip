@@ -42,9 +42,9 @@ var DrainedLine = regexp.MustCompile(`^time=(\S+) level=INFO msg=drained epoch=(
 // the journal's seal of re's epoch, is in relayLog with the relay's report
 // of its drain complete, which came before record, the events of re's
 // node, moved re's block from Draining to Cleaning; and in watch, a watch
-// of RelayEpochs, re's phase never went back and reached Ended. A zero
-// seal, one that was not read, is not compared. void is set when relayLog
-// lacks that report, as a log cut short does.
+// of RelayEpochs, re's phase never went back. A zero seal, one that was
+// not read, is not compared. void is set when relayLog lacks that report,
+// as a log cut short does.
 func Ordered(re v1alpha1.RelayEpoch, seal journal.Record, relayLog []byte, record []events.Event, watch []byte) (fail, void error) {
 	var errs []error
 	var reported time.Time
@@ -65,23 +65,54 @@ func Ordered(re v1alpha1.RelayEpoch, seal journal.Record, relayLog []byte, recor
 		errs = append(errs, fmt.Errorf("block %s went to Cleaning at %s, not after the drain complete at %s",
 			re.Spec.Block, cleaning.UTC().Format(time.TimeOnly), reported.UTC().Format(time.TimeOnly)))
 	}
-	seen, err := watched(re.Name, watch)
-	if err != nil {
-		return errors.Join(append(errs, err)...), void
-	}
+	seen, _ := watched(re.Name, watch) // Ended returns its error
 	for k := 1; k < len(seen); k++ {
 		if slices.Index(phases, seen[k]) < slices.Index(phases, seen[k-1]) {
 			errs = append(errs, fmt.Errorf("RelayEpoch %s went from %s back to %s", re.Name, seen[k-1], seen[k]))
 		}
 	}
-	if len(seen) == 0 || seen[len(seen)-1] != "Ended" {
-		errs = append(errs, fmt.Errorf("RelayEpoch %s went through %q in the watch, want Ended last", re.Name, seen))
-	}
 	return errors.Join(errs...), void
 }
 
+// Ended returns an error unless watch, a watch of RelayEpochs, has re's
+// phase reach Ended last.
+func Ended(re v1alpha1.RelayEpoch, watch []byte) error {
+	seen, err := watched(re.Name, watch)
+	if err == nil && (len(seen) == 0 || seen[len(seen)-1] != "Ended") {
+		err = fmt.Errorf("RelayEpoch %s went through %q in the watch, want Ended last", re.Name, seen)
+	}
+	return err
+}
+
+// WrongMove returns an error for a move of re's block that record, though
+// it may lack events, shows and no planned drain has: to Quarantined, or from
+// a state of the drain past the next. It looks from re's epoch-ready until
+// the block is Available or another relay's.
+func WrongMove(re v1alpha1.RelayEpoch, record []events.Event) error {
+	next := map[string]string{"Serving": "Draining", "Draining": "Cleaning", "Cleaning": "Cooling", "Cooling": "Available"}
+	ready := false
+	for _, e := range record {
+		var d struct{ Epoch, Block, From, To string }
+		if json.Unmarshal(e.Data, &d) != nil || d.Block != re.Spec.Block {
+			continue
+		}
+		switch want := next[d.From]; {
+		case e.Kind == "epoch-ready":
+			ready = d.Epoch == re.Spec.Epoch
+		case !ready || e.Kind != "block-state":
+		case slices.Contains([]string{"Available", "Prepared", "Starting"}, d.From):
+			return nil // the next relay's
+		case d.To == "Quarantined" || want != "" && d.To != want:
+			return fmt.Errorf("block %s went from %s to %s", d.Block, d.From, d.To)
+		case d.To == "Available":
+			return nil
+		}
+	}
+	return nil
+}
+
 // Moved returns when record, the events of re's node, first moved re's
-// block from state from, or any for "", to state to, or the zero time. What
+// block from state from to state to, or the zero time. What
 // came before re's epoch-ready was of an earlier relay.
 func Moved(re v1alpha1.RelayEpoch, record []events.Event, from, to string) time.Time {
 	ready := slices.IndexFunc(record, func(e events.Event) bool {
@@ -90,7 +121,7 @@ func Moved(re v1alpha1.RelayEpoch, record []events.Event, from, to string) time.
 	})
 	for _, e := range record[ready+1:] {
 		var d struct{ Block, From, To string }
-		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == re.Spec.Block && (from == "" || d.From == from) && d.To == to {
+		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == re.Spec.Block && d.From == from && d.To == to {
 			return time.Unix(0, e.Realtime)
 		}
 	}

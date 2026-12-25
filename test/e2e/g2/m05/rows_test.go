@@ -41,7 +41,7 @@ func answeredC2() (call, []journal.Record, []ngstream.Message) {
 	req := func(i float64, cookie, command, id string) ngstream.Message {
 		return ngstream.Message{At: sec(i), Cookie: cookie, Value: map[string]any{"command": command, "call-id": "m05c2-a", "dra-request-id": id}}
 	}
-	c2 := call{ids: []string{"m05c2-a"}, ng: map[string][]ngstream.Message{"R": {req(11, "1_1", "offer", "r1"), req(45, "2_1", "answer", "r2")}}}
+	c2 := call{ids: []string{"m05c2-a"}, sip: []sipPacket{response(45, 200, "m05c2-a")}, ng: map[string][]ngstream.Message{"R": {req(11, "1_1", "offer", "r1"), req(45, "2_1", "answer", "r2")}}}
 	var records []journal.Record
 	var sent []ngstream.Message
 	for _, r := range c2.ng["R"] {
@@ -111,13 +111,14 @@ func TestM05C2AnswerGaveUp(t *testing.T) {
 		{"never answered", 0, 0, 0, gave, "void"},
 		{"answered, R given up at an unknown time", 44, 0, 0, giveUp{yes: true}, "void"},
 		{"answered, R not given up", 45, 0, 0, giveUp{}, "fail"},
+		{"never answered, R not given up", 0, 0, 0, giveUp{}, "void"},
 		{"sent R2 before R was given up", 46, 47, 0, gave, "fail"},
 		{"sent R2 as R was given up", 46, 50, 0, gave, "void"},
 		{"sent R2 before the cutoff", 46, 39, 0, gave, "void"},
 		{"only an offer sent R2 before R was given up", 46, 0, 47, gave, "void"},
 	} {
 		c2, records, sent := answeredC2()
-		c2.ng["R"] = c2.ng["R"][:1]
+		c2.ng["R"], c2.sip = c2.ng["R"][:1], nil
 		if tc.asked > 0 {
 			c2.sip = append(c2.sip, response(tc.asked, 200, "m05c2-a"))
 		}

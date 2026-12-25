@@ -37,14 +37,14 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// Judge judges an M05 run from the files its driver left in dir, the
-// preconditions first. R's files are named as in a gate fault run:
-// fault-hits.log, hold.log, r-epoch, relay-R.log, relay-pod.json,
-// backend.pcap, ng.journal, commit, leaked-faults and image/. The others
-// are bridge.pcap, kamailio.log, trigger.log, topology.json, gates.json
-// (each relay's gate by relay), relayepoch.json (R's),
-// relayepochs-watch.json, blockquarantines.json and node-events.jsonl
-// (R's node). Each capture has its tcpdump's stderr in FILE.stderr.
+// Judge judges an M05 run from the files its driver left in dir. R's files
+// are named as in a gate fault run: fault-hits.log, hold.log, r-epoch,
+// relay-R.log, relay-pod.json, backend.pcap, ng.journal, commit,
+// leaked-faults and image/. The others are bridge.pcap, kamailio.log,
+// trigger.log, topology.json, gates.json (each relay's gate by relay),
+// relayepoch.json (R's), relayepochs-watch.json, blockquarantines.json and
+// node-events.jsonl (R's node). Each capture has its tcpdump's stderr in
+// FILE.stderr.
 func Judge(dir string) ([]g1.Observation, error) {
 	path := func(name string) string { return filepath.Join(dir, name) }
 	var t topology.Topology
@@ -96,17 +96,14 @@ func Judge(dir string) ([]g1.Observation, error) {
 	} else if c3 := cs["c3"]; c3.landed() {
 		l.X = c3.ids[len(c3.ids)-1]
 	}
-	var unread error
-	seal, ordered := journal.Sealed(path("ng.journal"))
+	seal, unsealed := journal.Sealed(path("ng.journal"))
 	if _, err := journal.Records(path("ng.journal")); err != nil || !g2.ReadToEnd(records, cut) {
-		ordered = nil // cut voids m05-drain
+		unsealed = nil // cut voids m05-drain
 		if i := slices.IndexFunc(records, func(r journal.Record) bool { return r.Kind == journal.Seal }); i >= 0 {
 			seal = records[i]
 		}
 	}
-	if ordered == nil {
-		ordered, unread = g2.Ordered(re, seal, relayLog, record, watch)
-	}
+	ordered, unread := g2.Ordered(re, seal, relayLog, record, watch)
 	td, after := closed.At, closed.At
 	if td.IsZero() {
 		// The driver wrote this once it saw admission closed in R's log.
@@ -116,18 +113,19 @@ func Judge(dir string) ([]g1.Observation, error) {
 		}
 	}
 	lost, c2 := l.GateErr != nil, cs["c2"].ids
-	missed2, late2 := timeC2(cs["c2"], after, lost)
-	missed3, late3 := timeC3(cs["c3"], lost)
-	missed5, late5 := timeC5(cs["c5"], after, lost)
 	n, reqs := timeouts(kamailioLog, gates["R"]), unansweredBy(gates["R"], l.Gate)
 	gave := firstGiveUp(n, reqs)
+	owed := slices.Concat(owed(cs["c1"], l, gates["R"]), owed(cs["c2"], l, gates["R"]), owed(cs["c5"], l, gates["R"]))
+	void, ended := unread, errors.Join(unsealed, g2.Drained(re, record, bqs.Items), g2.Ended(re, watch))
+	if err := unended(trigger, l, owed); ended != nil && err != nil {
+		void, ended = errors.Join(unread, err, ended), misdrained(re, record, bqs.Items, records, l.Drained, unsealed)
+	}
 	obs := []g1.Observation{
-		gatefault.Hits(dir, fault.GateRequestRead+" pause"), captures(l), schedule(steps(trigger)),
-		stall(n, reqs, l), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l),
-		timed(answered(cs["c2"], after, gave, l), missed2, late2), gatefault.UntilDelete("m05-kept", l, c2...), timed(gatefault.Refused("m05-c3-refused", l), missed3, late3),
-		gatefault.Barrier("m05-barrier", l, slices.Concat(owed(cs["c1"], l, gates["R"]), owed(cs["c2"], l, gates["R"]), owed(cs["c5"], l, gates["R"]))...),
-		timed(dropped(cs["c5"].on(records), relayLog, epoch), missed5, late5),
-		drain(errors.Join(cut, unread), g2.Drained(re, record, bqs.Items), ordered, served(cs, records, g2.Moved(re, record, "Draining", "Cleaning"))),
+		gatefault.Hits(dir, fault.GateRequestRead+" pause"), captures(l), schedule(steps(trigger), cs, records, after, lost),
+		stall(n, reqs, l), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l), answered(cs["c2"], after, gave, l),
+		gatefault.UntilDelete("m05-kept", l, c2...), gatefault.Refused("m05-c3-refused", l),
+		gatefault.Barrier("m05-barrier", l, owed...), dropped(cs["c5"].on(records), relayLog, epoch),
+		drain(errors.Join(cut, void), ended, ordered, served(cs, records, g2.Moved(re, record, "Draining", "Cleaning"))),
 	}
 	common, err := gatefault.Common(dir, gatefault.Installed(pod))
 	if err != nil {

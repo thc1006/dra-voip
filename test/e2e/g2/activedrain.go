@@ -115,7 +115,7 @@ func ActiveDrain(dir string) error {
 		errs = append(errs, fmt.Errorf("the drained relay's journal: %w", err))
 	} else {
 		fail, void := Ordered(a, seal, relayLog, record, watch)
-		errs = append(errs, fail, void)
+		errs = append(errs, fail, void, Ended(a, watch))
 	}
 	return errors.Join(append(errs, Drained(a, record, bqs.Items))...)
 }

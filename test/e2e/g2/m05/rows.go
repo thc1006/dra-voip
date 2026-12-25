@@ -42,7 +42,8 @@ func unread(cut error) []string {
 // that a capture of l may have lost is a void, and so is an unknown td. A
 // reply that R's journal may have lost is no fail. It voids too when
 // Kamailio gave up on R, as gave says, and may for that have sent R none;
-// a request that it sent R2 before that has no excuse.
+// a request that it sent R2 before that has no excuse. It voids as well
+// when no UA of c asked for the request.
 func reached(c call, command string, td time.Time, gave giveUp, l gatefault.Late) (fails, voids []string) {
 	if td.IsZero() {
 		return nil, []string{"no time of R's cutoff is known, so no " + command + " after it either"}
@@ -82,6 +83,8 @@ func reached(c call, command string, td time.Time, gave giveUp, l gatefault.Late
 		return r.Value["command"] == command && r.At.After(td) && r.At.Before(gave.at)
 	}):
 		return fails, append(voids, none+": it gave up on R")
+	case c.asked(command, td).IsZero():
+		return fails, append(voids, none+": no UA asked for one")
 	}
 	return append(fails, none), voids
 }

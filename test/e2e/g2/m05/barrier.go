@@ -18,6 +18,7 @@ package m05
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -25,9 +26,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -98,6 +103,51 @@ func served(cs map[string]call, records []journal.Record, cleaning time.Time) er
 	}
 	return fmt.Errorf("block went to Cleaning at %s, but R served the %v of %v at %s",
 		cleaning.UTC().Format(time.RFC3339Nano), last.Value["command"], last.Value["call-id"], last.At.UTC().Format(time.RFC3339Nano))
+}
+
+// unended returns why R's drain need not have ended, if so: the driver's
+// log trigger does not say that it waited for that, its step 8, or R still
+// waits for one of calls. R's gate, whose messages are in l, got no delete
+// of that call, and R's journal does not say that it ended: gone, dropped,
+// deleted by the gate itself, or to be so for its tombstone.
+func unended(trigger []gatefault.HoldEvent, l gatefault.Late, calls []string) error {
+	if _, waited := gatefault.At(trigger, "action 8"); !waited {
+		return errors.New("the driver did not wait for the end of R's drain")
+	}
+	waits := slices.DeleteFunc(slices.Clone(calls), func(id string) bool {
+		return slices.ContainsFunc(l.Gate, func(u capture.UDP) bool {
+			_, d, ok := gatefault.Datagram(u.Payload)
+			return ok && d["command"] == "delete" && d["call-id"] == id
+		}) || slices.ContainsFunc(l.Journal, func(r journal.Record) bool {
+			own := r.Kind == journal.Reply && r.ID == "" && r.Result == "ok"
+			return r.CallID == id && (own || r.Kind == journal.Gone || r.Kind == journal.Dropped || r.Kind == journal.TombstoneSet)
+		})
+	})
+	if len(waits) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the drain waits for %q, of which R's gate got no delete", waits)
+}
+
+// misdrained returns an error for what no drain of re's block has, one cut
+// short included: an end other than the planned one, a wrong move of the
+// block, a BlockQuarantine of it, or a journal, with records, that ended
+// or whose relay's log has its drain complete, at drained, and that is not
+// well sealed, as unsealed says.
+func misdrained(re v1alpha1.RelayEpoch, record []events.Event, quarantines []v1alpha1.BlockQuarantine, records []journal.Record, drained time.Time, unsealed error) error {
+	errs := []error{g2.WrongMove(re, record)}
+	if s := re.Status.Node; s.EndReason != "" && s.EndReason != "PlannedEnd" {
+		errs = append(errs, fmt.Errorf("RelayEpoch %s ended for %q, want PlannedEnd", re.Name, s.EndReason))
+	}
+	for _, q := range quarantines {
+		if q.Spec.Block == re.Spec.Block {
+			errs = append(errs, fmt.Errorf("BlockQuarantine %s names block %s for %s", q.Name, q.Spec.Block, q.Spec.Reason))
+		}
+	}
+	if !drained.IsZero() || slices.ContainsFunc(records, func(r journal.Record) bool { return r.Kind == journal.Seal || r.Kind == journal.Terminated }) {
+		errs = append(errs, unsealed)
+	}
+	return errors.Join(errs...)
 }
 
 // drain judges m05-drain from what g2.Drained, g2.Ordered and served say
