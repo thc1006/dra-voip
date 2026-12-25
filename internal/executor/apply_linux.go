@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -184,22 +185,27 @@ func (e *Executor) withdraw(ctx context.Context, r *Record, id int32, old Applie
 	return e.save(*r)
 }
 
-// registrable checks, in a consistent read, that the RelayEpoch of s is
-// still Registrable and has no evidence request: a candidate written late
-// from an older read must not reopen an epoch that is being cleaned.
+// registrable checks, in a consistent read, that the RelayEpoch of s, one
+// of a block its node owns, is still Registrable and has no evidence
+// request: a candidate written late from an older read must not reopen an
+// epoch that is being cleaned.
 func (e *Executor) registrable(ctx context.Context, s v1alpha1.SetAuthoritySpec) error {
 	l, err := e.kube.RelayEpochs.List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return err
 	}
+	eos, err := e.kube.EndpointOwnerships.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
 	var found []v1alpha1.RelayEpoch
 	for _, re := range l.Items {
-		if re.Spec.SetID == s.SetID && re.Spec.ClaimUID == s.ClaimUID && re.Spec.Epoch == s.Epoch {
+		if re.Spec.SetID == s.SetID && re.Spec.ClaimUID == s.ClaimUID && re.Spec.Epoch == s.Epoch && kube.EpochOwned(eos.Items, &re) == nil {
 			found = append(found, re)
 		}
 	}
 	if len(found) != 1 {
-		return fmt.Errorf("%d RelayEpochs of Claim UID %q and epoch %q", len(found), s.ClaimUID, s.Epoch)
+		return fmt.Errorf("%d RelayEpochs of Claim UID %q and epoch %q on the node that owns the block", len(found), s.ClaimUID, s.Epoch)
 	}
 	if n := found[0].Status.Node; n.Phase != "Registrable" || n.EvidenceRequest != "" {
 		return fmt.Errorf("RelayEpoch %s is %q with evidence request %q", found[0].Name, n.Phase, n.EvidenceRequest)

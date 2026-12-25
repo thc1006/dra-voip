@@ -46,8 +46,11 @@ func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 	api := &fakeAPI{sets: map[string]*v1alpha1.SetAuthority{"set-7": set}, set: set,
 		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}, Spec: v1alpha1.ControlTermSpec{Term: 3}},
 		epochs: []v1alpha1.RelayEpoch{{ObjectMeta: metav1.ObjectMeta{Name: "re-1"},
-			Spec:   v1alpha1.RelayEpochSpec{ClaimUID: "claim-1", Epoch: epoch, SetID: 7},
-			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}}}
+			Spec:   v1alpha1.RelayEpochSpec{Node: "worker-a", Block: "ep-7", Incarnation: 1, ClaimUID: "claim-1", Epoch: epoch, SetID: 7},
+			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}},
+		eos: []v1alpha1.EndpointOwnership{{ObjectMeta: metav1.ObjectMeta{Name: "eo-1"}, Spec: v1alpha1.EndpointOwnershipSpec{
+			Blocks: []v1alpha1.BlockEntry{{Name: "ep-7", KamailioSetID: 7}, {Name: "ep-8", KamailioSetID: 8}},
+			Owners: []v1alpha1.Owner{{NodeName: "worker-a", Incarnation: 1}}}}}}
 	e, err := Open(t.TempDir(), ctl, ctl.db, Kube{Term: "kamailio-0", ControlTerms: fakeTerms{api}, SetAuthorities: fakeSets{api},
 		RelayEpochs: fakeEpochs{api}, EndpointOwnerships: fakeEOs{api}, Warn: api.warn, Note: api.note})
 	if err != nil {
@@ -452,7 +455,7 @@ func TestApplyListOnlyReadBack(t *testing.T) {
 	set8.Name, set8.Spec.SetID, set8.Spec.ClaimUID, set8.Spec.Member = "set-8", 8, "claim-8", "udp:10.0.0.8:2223"
 	api.sets["set-8"] = set8
 	re8 := api.epochs[0]
-	re8.Spec.SetID, re8.Spec.ClaimUID = 8, "claim-8"
+	re8.Spec.Block, re8.Spec.SetID, re8.Spec.ClaimUID = "ep-8", 8, "claim-8"
 	api.epochs = append(api.epochs, re8)
 	ctl.nodes = append(ctl.nodes, Row{SetID: 8, URL: set8.Spec.Member})
 	if err := e.Apply(t.Context(), 8); err != nil {
@@ -474,6 +477,9 @@ func TestApplyCandidateNotRegistrable(t *testing.T) {
 		{"evidence request", func(a *fakeAPI) { a.epochs[0].Status.Node.EvidenceRequest = "nonce-1" }},
 		{"another epoch", func(a *fakeAPI) { a.epochs[0].Spec.Epoch = "f" + epoch[1:] }},
 		{"two RelayEpochs", func(a *fakeAPI) { a.epochs = append(a.epochs, a.epochs[0]) }},
+		{"another node's block", func(a *fakeAPI) { a.epochs[0].Spec.Node = "worker-b" }},
+		{"list of the records fails", func(a *fakeAPI) { a.eosErr = errors.New("etcdserver: request timed out") }},
+		{"no record of the block", func(a *fakeAPI) { a.eos = nil }},
 		{"list fails", func(a *fakeAPI) { a.listErr = errors.New("etcdserver: request timed out") }},
 	} {
 		e, ctl, api := applier(t)
@@ -485,6 +491,18 @@ func TestApplyCandidateNotRegistrable(t *testing.T) {
 		if len(ctl.writes()) != 0 || api.set.Status != (v1alpha1.SetAuthorityStatus{}) {
 			t.Errorf("%s: writes %q, status %+v; want none", c.name, ctl.writes(), api.set.Status)
 		}
+	}
+}
+
+// Only a RelayEpoch on the node that owns the block counts.
+func TestApplyCandidateOwnedEpoch(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Spec.Candidate = true
+	other := api.epochs[0]
+	other.Name, other.Spec.Node, other.Status.Node.Phase = "re-0", "worker-b", "Ended"
+	api.epochs = []v1alpha1.RelayEpoch{other, api.epochs[0]}
+	if err := e.Apply(t.Context(), 7); err != nil || ctl.tables["cand"]["sets"] != "7" {
+		t.Errorf("Apply = %v, cand sets %q; want set 7 a candidate", err, ctl.tables["cand"]["sets"])
 	}
 }
 
