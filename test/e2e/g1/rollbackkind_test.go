@@ -84,16 +84,9 @@ func TestUpgradeRollback(t *testing.T) {
 	k := &caseRun{t: t, c: c, r: &VariantRun{}, dir: dir}
 	// Cleanups run last first, so this one runs before the cluster's delete.
 	t.Cleanup(func() {
-		if !t.Failed() {
-			return
+		if t.Failed() {
+			k.keepFailed()
 		}
-		k.snapshot("failed")
-		k.logs()
-		out, err := c.Helm("history", "dra-voip")
-		if err != nil {
-			t.Log(err)
-		}
-		k.save("helm-history", "harness-log", "helm-history.txt", out)
 	})
 	k.inventory()
 	for i, name := range []string{"relay-1", "relay-2"} {
@@ -139,6 +132,22 @@ func TestUpgradeRollback(t *testing.T) {
 		}
 		k.podsRan(s.name, s.images)
 	}
+}
+
+// keepFailed saves the helm history, an API snapshot and the logs of a
+// failed run in k's directory, in that order, so that each part stays when
+// a later one stops at a broken worker.
+func (k *caseRun) keepFailed() {
+	out, err := k.c.Helm("history", "dra-voip")
+	if err != nil {
+		k.t.Log(err)
+	}
+	k.save("helm-history", "harness-log", "helm-history.txt", out)
+	if out, err = k.c.Snapshot(); err != nil {
+		k.t.Log(err)
+	}
+	k.save("snapshot-failed", "api-snapshot", "snapshots/failed.json", out)
+	k.logs()
 }
 
 // served is what an upgrade or a rollback keeps: the Pod UID of each
