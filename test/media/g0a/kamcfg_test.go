@@ -268,6 +268,15 @@ func TestKamailioConfigReadsG2(t *testing.T) {
 	if _, err := KamailioConfigReads(dir, G2Cfg, "start"); err == nil || !strings.Contains(err.Error(), "not the config") {
 		t.Errorf("changed g2.cfg: %v, want an error", err)
 	}
+	// A stage of another commit has another g2.cfg.
+	reads, err = StageConfigReads(dir, G2Cfg, "end")
+	if err != nil || len(reads) != 2 || reads[0].At != "end" || reads[0].Value != "0" || !strings.Contains(reads[0].Reason, sha256Hex([]byte(string(kamailio.G2)+"# changed\n"))) {
+		t.Errorf("StageConfigReads() = %+v, %v; want both reads of the changed g2.cfg", reads, err)
+	}
+	writeFile(t, dir, KamailioCheckLog, "ERROR: bad config file\n")
+	if _, err := StageConfigReads(dir, G2Cfg, "end"); err == nil || !strings.Contains(err.Error(), "config file ok") {
+		t.Errorf("a refused g2.cfg: %v, want an error", err)
+	}
 }
 
 func TestModparams(t *testing.T) {
