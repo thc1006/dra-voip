@@ -506,7 +506,7 @@ r_left() {
   capture_stop gate-live.txt
   disarm
   r_sh 'cat $d/fault-hits.log 2>/dev/null; rm -f $d/fault-hits.log $d/release-* $d/kill $d/gone $d/squat $d/ss-backend-squat.txt' >"$out/fault-hits.log"
-  r_sh 'cat $d/ng.journal' >"$out/ng.journal"
+  journal "$worker" "$uid" ng.journal
   # M10's sigterm variant deleted R's Pod; m10_drain kept it.
   if kc get -n "$ns" pod "$r_pod" -o json >"$out/relay-pod-end.json"; then mv "$out/relay-pod-end.json" "$out/relay-pod.json"; fi
   sed -n '/msg="holding an epoch"/{s/.* epoch=\([0-9a-f]*\).*/\1/p;q}' "$out/relay-R.log" >"$out/r-epoch"

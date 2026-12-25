@@ -144,8 +144,8 @@ for c in "$name-control-plane" "$worker" "$worker2"; do
 done >"$out/boot-ids.txt"
 uid2=$(claim "$n2" "$p2" | jq -r .metadata.uid)
 relay_epoch "$uid2" >"$out/relayepoch-other.json"
-"$runtime" exec "$node" cat "/var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng.journal"
-"$runtime" exec "$(jq -r .spec.node "$out/relayepoch-other.json")" cat "/var/lib/dra-voip/journal/$uid2/ng.journal" >"$out/ng-other.journal"
+journal "$node" "$uid" ng.journal
+journal "$(jq -r .spec.node "$out/relayepoch-other.json")" "$uid2" ng-other.journal
 evidence
 path judge -drain "$out" | tee "$out/verdict.txt"
 step "done"

@@ -505,6 +505,8 @@ log() { echo "$*" >>"$out/calls"; }
 for f in leaks capture capture_stop m10_a m10_drain start_helper squatter kept samples_stop; do eval "$f() { log $f \"\$@\"; }"; done
 await() { log await "$1" "$2"; }
 node_sh() { bash -c "${2//\/var\/lib\/dra-voip\/journal/$out/journal}"; }
+runtime=fake_runtime
+fake_runtime() { node_sh "$2" "${*:3}"; }
 node_log() { :; }
 kc_watch() { :; }
 kc() {
