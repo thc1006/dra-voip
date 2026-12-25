@@ -89,6 +89,13 @@ func TestComposeUnrecorded(t *testing.T) {
 
 func TestComposeMissing(t *testing.T) {
 	cpu := []string{"20261208T100000Z-0a1b lacks the host's CPU model"}
+	reset := func(r *Run, boots ...string) {
+		r.CPUModel, r.Injections = "AMD EPYC 7763", []runjson.Injection{{Kind: "vm-reset", Host: "worker-a"}}
+		if len(boots) == 2 {
+			r.BootIDs = map[string][2]string{"worker-a": {boots[0], boots[1]}}
+		}
+	}
+	boots := []string{"20261208T100000Z-0a1b lacks worker-a's boot IDs around the reset"}
 	for _, tc := range []struct {
 		name string
 		edit func(*Run)
@@ -98,6 +105,9 @@ func TestComposeMissing(t *testing.T) {
 		{"lab", func(r *Run) { r.Build.Platform = &runjson.Platform{CPUModel: "AMD EPYC 7763"} }, nil},
 		{"neither", func(*Run) {}, cpu},
 		{"a platform without it", func(r *Run) { r.Build.Platform = &runjson.Platform{QEMU: "10.0.2"} }, cpu},
+		{"reset", func(r *Run) { reset(r, "b1", "b2") }, nil},
+		{"reset without boot IDs", func(r *Run) { reset(r) }, boots},
+		{"reset without the second", func(r *Run) { reset(r, "b1", "") }, boots},
 		{"version 0", func(r *Run) { r.SchemaVersion = new(0) }, nil},
 	} {
 		a := testAttempt

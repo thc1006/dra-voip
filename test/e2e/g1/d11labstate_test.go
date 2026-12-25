@@ -189,6 +189,8 @@ func ranOnFiles() map[string]string {
 		"containerd-worker-a.txt":          "dep\ttags.cncf.io/container-device-interface\tv1.1.0\n",
 		"containerd-worker-b.txt":          "dep\ttags.cncf.io/container-device-interface\tv1.1.0\th1:abc=\n",
 		"before/cdi-specs.json":            "",
+		"before/boot-id.txt":               "0b0c54f6-0000-4000-8000-000000000001\n",
+		"after/boot-id.txt":                "0b0c54f6-0000-4000-8000-000000000002\n",
 		"after/cdi-specs.json":             `{"cdiVersion":"0.3.0","kind":"dra.voip/endpoint"}`,
 	}
 }
@@ -238,7 +240,18 @@ func TestRecordRanOn(t *testing.T) {
 		t.Errorf("cdi: got %+v, want %v and spec version 0.3.0", r.CDI, want)
 	}
 	if len(r.Files) != 13 {
-		t.Errorf("files: got %+v, want the thirteen files read but cluster.json", r.Files)
+		t.Errorf("files: got %+v, want the thirteen files read but cluster.json and boot-id.txt", r.Files)
+	}
+	boots := [2]string{"0b0c54f6-0000-4000-8000-000000000001", "0b0c54f6-0000-4000-8000-000000000002"}
+	if got := r.BootIDs["worker-a"]; got != boots {
+		t.Errorf("worker-a's boot IDs: got %q, want %q", got, boots)
+	}
+	if err := os.Remove(filepath.Join(dir, "raw", "after", "boot-id.txt")); err != nil {
+		t.Fatal(err)
+	}
+	r, boots[1] = VariantRun{}, ""
+	if err := RecordRanOn(&r, dir); err != nil || r.BootIDs["worker-a"] != boots {
+		t.Errorf("without after/boot-id.txt: boot IDs %q (%v), want %q", r.BootIDs["worker-a"], err, boots)
 	}
 	if err := os.Remove(filepath.Join(dir, "raw", "after", "snapshot.json")); err != nil {
 		t.Fatal(err)

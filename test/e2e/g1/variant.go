@@ -54,6 +54,9 @@ type VariantRun struct {
 	// CPUModel is the CPU model of a kind cluster's host. A D11-G1 run has
 	// its lab host's in build.platform.
 	CPUModel string `json:"cpuModel,omitempty"`
+	// BootIDs holds, by node, the boot IDs of a lab VM before and after
+	// its reset.
+	BootIDs map[string][2]string `json:"bootIDs,omitempty"`
 }
 
 // CDI holds, by node, the version of the CDI module that its running
