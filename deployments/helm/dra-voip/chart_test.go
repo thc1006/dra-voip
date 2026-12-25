@@ -188,7 +188,7 @@ func TestInstallGuards(t *testing.T) {
 // make apply-crds is the CRD upgrade step, with its own field manager.
 func TestApplyCRDsTarget(t *testing.T) {
 	out, err := exec.Command("make", "--no-print-directory", "-n", "-C", "../../..", "apply-crds", "KUBECTL=kubectl").Output()
-	want := "kubectl apply --server-side --field-manager=dra-voip-crds -f deployments/helm/dra-voip/crds/\n"
+	want := "kubectl apply --server-side --force-conflicts --field-manager=dra-voip-crds -f deployments/helm/dra-voip/crds/\n"
 	if err != nil || string(out) != want {
 		t.Errorf("make -n apply-crds: %q, %v, want %q", out, err, want)
 	}
