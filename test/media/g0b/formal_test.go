@@ -394,3 +394,73 @@ func TestJudgeFormalNoKamailio(t *testing.T) {
 		t.Errorf("without the record, not drained: verdict %+v, %v; want FAIL", r.Verdict, err)
 	}
 }
+
+// Only M01 fails for a leg without RTCP.
+func TestJudgeFormalM01RTCP(t *testing.T) {
+	dir := formalDir(t, "", "{}", 0)
+	analyzeRun = func(in offline.Input) (offline.Result, error) {
+		s := seen(judge.RTCP)
+		s.Judgments[0].Result, s.Judgments[0].Reasons = judge.Fail, []string{judge.ContentRTCPMissing.Reason("no RTCP from ua-a")}
+		return offline.Result{Seen: s}, analysis.Write(in.Dir, analysis.Analysis{RunID: "r"})
+	}
+	if r, err := JudgeFormal(dir, oracle.Params{}, nil, nil, nil); err != nil || r.Verdict.Value != "FAIL" {
+		t.Errorf("M01 without RTCP on a leg: %+v, %v; want FAIL", r.Verdict, err)
+	}
+}
+
+// M20 passes when G0's oracle finds no audio that did not come through
+// the relay, fails when it finds some, and is INVALID when the injection
+// was not observed or the call did not go through the relay, unless the
+// oracle fails too.
+func TestJudgeFormalM20(t *testing.T) {
+	from, to := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 10, 8, 3, 0, 0, time.UTC)
+	offered := runjson.Judgment{ID: "path-offered", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}, EvidenceFrom: &from, EvidenceTo: &to}
+	other := offered
+	other.Result, other.Reasons = "fail", []runjson.Reason{"content/path-offered: the journal has no request of call c1"}
+	files := []runjson.File{{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json",
+		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
+	kinds := []judge.Kind{judge.SDP, judge.Packets, judge.RTCP, judge.RecordingLength, judge.WAVAnchors, judge.NegativeArrival, judge.NegativeAudio, judge.SenderEvidence, judge.NoTranscoding}
+	for _, tc := range []struct {
+		name   string
+		kind   judge.Kind // its judgments are result, for reason; none if empty
+		result judge.Result
+		reason string
+		idle   string // the UA on the idle tap
+		path   runjson.Judgment
+		want   runjson.VerdictValue
+	}{
+		{"holds", "", "", "", "", offered, "PASS"},
+		{"no RTCP on a leg", judge.RTCP, judge.Fail, judge.ContentRTCPMissing.Reason("no RTCP from ua-a"), "", offered, "PASS"},
+		{"a wrong RTCP", judge.RTCP, judge.Fail, "content/rtcp-ssrc: x", "", offered, "FAIL"},
+		{"audio in the window", judge.NegativeAudio, judge.Fail, "content/negative-audio: heard", "", offered, "FAIL"},
+		{"injection not observed", judge.NegativeArrival, judge.InjectionInvalid, judge.ObservationInjectionEvent.Reason("the injection was not observed"), "", offered, "INVALID"},
+		{"no injection in run.json", judge.NegativeArrival, "", "", "", offered, "INVALID"},
+		{"offered to no gate", "", "", "", "", other, "INVALID"},
+		{"offered to no gate, audio in the window", judge.NegativeAudio, judge.Fail, "content/negative-audio: heard", "", other, "FAIL"},
+		{"the idle tap carried ua-a", "", "", "", "ua-a", offered, "INVALID"},
+	} {
+		dir := formalDir(t, tc.idle, "{}", 0)
+		file := filepath.Join(dir, "run.json")
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, file, strings.Replace(string(b), `"caseID": "M01",`, `"caseID": "M20", "variant": "stop-relay",`, 1))
+		analyzeRun = func(in offline.Input) (offline.Result, error) {
+			s := seen(kinds...)
+			if tc.result == "" {
+				s.Judgments = slices.DeleteFunc(s.Judgments, func(j judge.Judgment) bool { return j.Kind == tc.kind })
+			}
+			for i := range s.Judgments {
+				if j := &s.Judgments[i]; j.Kind == tc.kind {
+					j.Result, j.Reasons = tc.result, []string{tc.reason}
+				}
+			}
+			return offline.Result{Seen: s}, analysis.Write(in.Dir, analysis.Analysis{RunID: "r"})
+		}
+		r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{tc.path}, files, nil)
+		if err != nil || r.CaseID != "M20" || r.Verdict.Value != tc.want {
+			t.Errorf("%s: %s verdict %+v, %v; want M20 %s", tc.name, r.CaseID, r.Verdict, err, tc.want)
+		}
+	}
+}
