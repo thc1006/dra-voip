@@ -429,6 +429,92 @@ func TestDrainEpochGone(t *testing.T) {
 	}
 }
 
+// onNode adds re-0, a RelayEpoch on worker-b, to epochs.
+func onNode(epochs *fakeEpochs, st v1alpha1.RelayNodeStatus) {
+	re := relayEpoch(st.Phase)
+	re.Name, re.Spec.Node, re.Status.Node = "re-0", "worker-b", st
+	epochs.items = slices.Insert(epochs.items, 0, re)
+}
+
+// A request follows only the RelayEpoch of its Pod's node.
+func TestDrainEpochOfPodsNode(t *testing.T) {
+	d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 4) })
+	onNode(epochs, v1alpha1.RelayNodeStatus{Phase: "Ended", EndReason: "PlannedEnd"})
+	d.sync(t.Context(), 5)
+	sa := sets.sets["set-7"]
+	sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, ReadBack: "Matched"}
+	d.sync(t.Context(), 5)
+	want := "Accepted=True RelayEpochFound, CandidateRemoved=True Applied, Draining=True DrainRequested"
+	if got := conditions(reqs); got != want || drained(epochs) != "re-1" {
+		t.Errorf("conditions %q, asked to drain: %q; want %q and re-1", got, drained(epochs), want)
+	}
+
+	d, reqs, epochs, _ = newDrainer("Serving", nil)
+	epochs.items[0].Spec.Node = "worker-b"
+	d.sync(t.Context(), 5)
+	if got := conditions(reqs); got != "Refused=True NoRelayEpoch" {
+		t.Errorf("no RelayEpoch on the Pod's node: conditions %q, want NoRelayEpoch", got)
+	}
+}
+
+// A drain that began goes on without a request of its own, also while a
+// request names a relay on another node.
+func TestDrainGoesOnOnOtherNode(t *testing.T) {
+	d, _, epochs, sets := newDrainer("Serving", func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(5, 4)
+		s.Drained = true
+	})
+	onNode(epochs, v1alpha1.RelayNodeStatus{Phase: "Registrable"})
+	epochs.items[1].Spec.SetID, epochs.items[1].Spec.ClaimUID = 8, "claim-8"
+	slices.Reverse(epochs.items)
+	sets.sets["set-8"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-8", ResourceVersion: "1"}, Spec: v1alpha1.SetAuthoritySpec{SetID: 8}}
+	sets.sets["set-7"].Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: 4, ReadBack: "Matched"}
+	d.sync(t.Context(), 5)
+	if got := drained(epochs); got != "re-0" {
+		t.Errorf("asked to drain: %q, want re-0", got)
+	}
+}
+
+// Once the Pod is gone, a request goes on with the node recorded, also in
+// a controller that starts then. Without one it never completes as True.
+func TestDrainPodGone(t *testing.T) {
+	accepted := []metav1.Condition{{Type: condAccepted, Status: metav1.ConditionTrue, Reason: "RelayEpochFound"}}
+	for _, c := range []struct {
+		name, want string
+		status     v1alpha1.RelayDrainStatus
+	}{
+		{"node recorded", "Accepted=True RelayEpochFound, Completed=True PlannedEnd", v1alpha1.RelayDrainStatus{RelayNode: "worker-a", Conditions: accepted}},
+		{"no node recorded", "Accepted=True RelayEpochFound, Completed=Unknown RelayNodeUnknown", v1alpha1.RelayDrainStatus{Conditions: accepted}},
+		{"not accepted", "Refused=True TargetGone", v1alpha1.RelayDrainStatus{}},
+	} {
+		d, reqs, epochs, _ := newDrainer("Ended", nil)
+		epochs.items[0].Status.Node.EndReason = "PlannedEnd"
+		onNode(epochs, v1alpha1.RelayNodeStatus{Phase: "Ended", EndReason: "UnplannedEnd"})
+		d.Pods = fake.NewClientset().CoreV1()
+		reqs.items[0].Status = c.status
+		d.sync(t.Context(), 5)
+		if got := conditions(reqs); got != c.want {
+			t.Errorf("%s: conditions %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A new leader goes on with the drain that the one before began.
+func TestDrainNewLeader(t *testing.T) {
+	d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 4) })
+	d.sync(t.Context(), 5)
+	onNode(epochs, v1alpha1.RelayNodeStatus{Phase: "Ended", EndReason: "PlannedEnd"})
+	next := &Drainer{Requests: reqs, Epochs: epochs, Sets: sets, Drains: d.Drains, Pods: fake.NewClientset().CoreV1(),
+		Namespaces: d.Namespaces, Log: d.Log, Note: d.Note}
+	next.sync(t.Context(), 6)
+	sa := sets.sets["set-7"]
+	sa.Status = v1alpha1.SetAuthorityStatus{Term: sa.Spec.Term, Revision: sa.Spec.Revision, ReadBack: "Matched"}
+	next.sync(t.Context(), 6)
+	if got := conditions(reqs); !strings.Contains(got, "Draining=True") || drained(epochs) != "re-1" || sa.Spec.Term != 6 {
+		t.Errorf("conditions %q, asked to drain: %q, set %+v; want re-1 draining under term 6", got, drained(epochs), sa.Spec)
+	}
+}
+
 // The error of a request is logged once, and again when it comes back
 // after a pass without it.
 func TestDrainLogsOnce(t *testing.T) {
