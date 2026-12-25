@@ -58,10 +58,10 @@ const fakeKubectl = `case "$*" in
   *"pod relay-b -o jsonpath={.status.containerStatuses"*) echo containerd://cb ;;
   *"get endpointownerships -o json") echo '{"items": [{"spec": {"blocks": [{"name": "b-relay-b"},
     {"name": "b-relay-a", "gateIngress": {"bindIP": "10.77.0.11", "port": 2000}}]}}]}' ;;
-  *"pod relay-a -o jsonpath={.status.phase}") echo "${FAKE_POD_PHASE:-Succeeded}" ;;
+  *"pod relay-a -o jsonpath={.status.phase}") echo "${FAKE_POD_PHASE-Succeeded}" ;;
   *"auth whoami"*) echo admin ;;
   *"create -f -") cat >>"$LAB_STATE/calls" ;;
-  *"delete -n voip-ns1 pod relay-a --wait=false") touch "$LAB_STATE/deleted" ;;
+  *"delete -n voip-ns1 pod relay-a --wait=false --ignore-not-found") touch "$LAB_STATE/deleted" ;;
   *"get -n voip-ns1 pod relay-a -o name") [ ! -e "$LAB_STATE/deleted" ] ;;
   *"get -n voip-ns2 pod relay-c -o json") [ -n "${FAKE_PLACED:-}" ] && echo '{"spec": {"nodeName": "worker-a"}}' ||
     echo "{\"spec\": {}, \"status\": {\"conditions\": [{\"type\": \"PodScheduled\", \"reason\": \"Unschedulable\",
@@ -419,6 +419,10 @@ func TestX04RowsEnd(t *testing.T) {
 	calls, out, ok = driver(t, journalSh+"row_1; "+nodeLog("Cleaning", "Available")+"row_14", "FAKE_NO_JOURNAL=u-relay-a")
 	if _, err := os.Stat(filepath.Join(out, "journal-worker-a-u-relay-a.ng.journal")); !ok || err == nil || !strings.Contains(calls, "delete -n voip-ns1 pod relay-a") {
 		t.Errorf("row 14 with A's journal unreadable: ok %t, journal file %v, calls\n%s\nwant no file and the Pod deleted", ok, err, calls)
+	}
+	// voip-controller deleted the Pod first: its phase reads empty.
+	if calls, _, ok = driver(t, journalSh+"row_1; "+nodeLog("Cleaning", "Available")+"row_14", "FAKE_POD_PHASE=", "X04_CAP=0"); !ok {
+		t.Errorf("row 14 with A's Pod gone failed, calls\n%s", calls)
 	}
 }
 

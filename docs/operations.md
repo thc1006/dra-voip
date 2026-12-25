@@ -344,6 +344,8 @@ Pod's UID first; once the Pod is gone, `kubectl get relaydrain <request> -o yaml
 the name that `dra-voip-plan drain` printed, shows them.
 `dra-voip-plan end-calls` with the same target asks to end the calls still on the
 draining relays, once more each time it runs, and `dra-voip-plan force-stop` stops them.
+voip-controller leaves the Pod of a relay stopped that way: read its log, then delete it
+with `kubectl delete pod -n <namespace> <pod>`.
 
 The steps below end the relays by deleting their Pods, and have not been followed with a
 RelayDrain request. With `relay.protocol` 1, a relay ends its calls at once, and
@@ -378,6 +380,9 @@ names.
    kubectl get relayepochs -o json |
      jq -r '.items[] | select(.spec.node == "<node>") | [.metadata.name, .status.node.phase] | @tsv'
    ```
+
+   voip-controller deletes the Pod of a relay whose `status.node.endReason` is `PlannedEnd`,
+   so `kubectl delete pod` may answer `NotFound` for it.
 
 3. Wait until no relay Pod is left on the node and each of its blocks is Cooling,
    Available or Retired, as the blocks list above shows. A block goes from Cleaning to
