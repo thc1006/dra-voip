@@ -20,9 +20,11 @@
 # steps run with a fake helm and kubectl and no cluster, and scrape the
 # metrics after each, and that a failed helm fails the run, but for a
 # rollback past HEAD's state schema; that cluster_state names no file of a
-# kubectl that failed; and that reads and writes find the schemas in this
-# tree's internal/state/schema.go and in one with other numbers. Set
-# VERBOSE=1 to print passing checks too.
+# kubectl that failed; that a wait of the setup that fails leaves the
+# cluster's state; that the run up to the steps keeps the record of the
+# freeze, and names the relay at which it ends; and that reads and writes
+# find the schemas in this tree's internal/state/schema.go and in one with
+# other numbers. Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -114,6 +116,167 @@ half() {
 half
 check "cluster_state gives no file its name when kubectl fails" test "$(cd "$tmp/out" && echo *-half.json*)" == \
   "$(printf '%s-half.json.tmp ' blockquarantines controller leases ledgers relayepochs relayobjects relays resourceclaims resourceslices | sed 's/ $//')"
+
+# wait_of COMMAND [FIRST] runs setup with COMMAND, after FIRST, and a fake
+# kubectl and container runtime, and sets rc. kubectl prints the nodes as
+# frozen once kubelet was stopped, and fails to read what $bad names.
+wait_of() {
+  rm -rf "$tmp/out" && mkdir "$tmp/out"
+  rc=0
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER bash -c '
+    set -o errexit -o nounset -o pipefail
+    . "$1" "$2"
+    trap "last_look || true; echo ended >>$out/trap.txt" EXIT
+    kubectl=(nodes) runtime=kubelet worker2=w2 state=ready
+    nodes() { echo "$state"; [[ $* != "get ${bad:-none} "* ]]; }
+    kubelet() { case $* in *STOP*) state=frozen ;; *CONT*) state=ready; ls "$out" >"$out/cont.txt" ;; *) echo "stat $state" ;; esac; }
+    cluster_state() {
+      local k
+      for k in relays leases relayobjects; do keep "$out/$k-$1.json" nodes get "$k" -o json; done
+    }
+    node_logs() { echo "$state" >"$out/logs.txt"; }
+    $4
+    setup voip-ns1/relay-1 "relay-1 is not Ready" $3
+    echo on >"$out/went-on.txt"' setup "$here/upgrade.sh" "$tmp/out" "$1" "${2:-true}" >/dev/null 2>&1 || rc=$?
+}
+
+wait_of true
+check "a wait of the setup that succeeds goes on" test "$rc $(cd "$tmp/out" && echo *)" == "0 logs.txt pods-last.json trap.txt went-on.txt"
+wait_of "fail late"
+check "a wait of the setup that fails ends the run with the state" test "$rc $(cd "$tmp/out" && echo *)" == \
+  "1 leases-before.json logs.txt nodes-before.json nodes-stopped.json pods-last.json relayobjects-before.json relays-before.json steps.txt stopped.txt trap.txt"
+check "stopped.txt names the Relay and what is missing" test "$(cat "$tmp/out/stopped.txt")" == "voip-ns1/relay-1: relay-1 is not Ready"
+check "the run ends once" test "$(cat "$tmp/out/trap.txt")" == ended
+wait_of "fail late" "eval bad=leases"
+check "a failed read leaves only its own file out" test "$rc $(cd "$tmp/out" && echo *-before.json stopped.txt)" == \
+  "1 nodes-before.json relayobjects-before.json relays-before.json stopped.txt"
+check "steps.txt names the file of a failed read" grep -qx "demo: could not read leases-before.json" "$tmp/out/steps.txt"
+wait_of "fail late" "eval bad=nodes"
+check "without the nodes the rest is kept" test "$rc $(cd "$tmp/out" && echo *-before.json stopped.txt)" == \
+  "1 leases-before.json relayobjects-before.json relays-before.json stopped.txt"
+
+wait_of "fail late" freeze
+check "with kubelet frozen, a failed wait leaves the nodes from before and those at the stop" \
+  test "$(cat "$tmp/out"/nodes-{before,stopped}.json)" == $'ready\nfrozen'
+check "freeze keeps kubelet's state after the signal" test "$(cat "$tmp/out/kubelet-frozen.txt")" == "stat frozen"
+check "the frozen kubelet goes on after stopped.txt and before the last look" \
+  test "$rc $(grep -c stopped.txt "$tmp/out/cont.txt") $(cat "$tmp/out/logs.txt")" == "1 1 ready"
+wait_of "fail late" "eval freeze; kubelet() { return 1; }"
+check "a second worker that runs no command while frozen leaves no stopped.txt" test "$rc $(cd "$tmp/out" && echo stop*)" == "125 stop*"
+wait_of true "eval freeze; thaw"
+check "after thaw the next wait takes the nodes anew" test ! -e "$tmp/out/nodes-before.json"
+for code in 125 127; do
+  wait_of "exit $code"
+  check "exit code $code leaves no stopped.txt" test "$rc $(cd "$tmp/out" && echo *)" == "$code logs.txt pods-last.json trap.txt"
+done
+# shellcheck disable=SC2016 # expanded by the inner shell
+wait_of true 'eval kubelet() { [[ $* != *MainPID* ]]; }; freeze'
+check "a failed read of kubelet's state leaves no such file, and the run goes on" \
+  test -e "$tmp/out/went-on.txt" -a ! -e "$tmp/out/kubelet-frozen.txt"
+
+# unprepare_of CODE [RUNTIME] is wait_of the Unprepare on a node where
+# dravoip-prepare exits with CODE, through the container runtime RUNTIME.
+unprepare_of() {
+  mkdir -p "$tmp/bin"
+  printf '#!/bin/sh\nexit %s\n' "$1" >"$tmp/bin/dravoip-prepare"
+  chmod +x "$tmp/bin/dravoip-prepare"
+  echo '{"metadata": {"name": "c", "uid": "u"}}' >"$tmp/claim.json"
+  PATH=$tmp/bin:$PATH wait_of "unprepare voip-ns2 $tmp/claim.json" "eval kubelet() { ${2:-\"\${@:3\}\"}; }"
+}
+unprepare_of 0
+check "an Unprepare that is accepted goes on" test "$rc" -eq 0
+unprepare_of 1
+check "a refused Unprepare ends the run with stopped.txt" test "$rc $(cd "$tmp/out" && echo stop*)" == "1 stopped.txt"
+unprepare_of 124
+check "an Unprepare that takes 60 s ends the run with stopped.txt" test "$rc $(cd "$tmp/out" && echo stop*)" == "1 stopped.txt"
+unprepare_of 0 "return 1"
+check "an Unprepare that the runtime could not start leaves no stopped.txt" test "$rc $(cd "$tmp/out" && echo stop*)" == "125 stop*"
+unprepare_of 127
+check "a node without dravoip-prepare leaves no stopped.txt" test "$rc $(cd "$tmp/out" && echo stop*)" == "125 stop*"
+
+# shellcheck disable=SC2016 # expanded by the inner shell
+wait_of true 'eval cd "$out"; echo old | tee marks.tsv stopped.txt nodes-before.json nodes-stopped.json leases-before.json{,.tmp} kubelet-frozen.txt kubelet-unprepared.txt pod-relay-2.json; fresh'
+check "fresh clears marks.tsv and an earlier run's files of the stop, the freeze and the state before" test "$(cd "$tmp/out" && echo * && cat marks.tsv)" == \
+  "logs.txt marks.tsv pods-last.json trap.txt went-on.txt"
+
+# main_of FAILING runs the script from its first line on, in a used
+# OUT_DIR, with no step and a cluster whose every Pod is Ready, but for
+# relay-1: the first look at it fails and the second finds it not Ready.
+# A call of kubectl that ends in FAILING fails each time, and FAILING
+# unprepare refuses the Unprepare. It sets rc.
+main_of() {
+  rm -rf "$tmp/out" "$tmp/root" && mkdir -p "$tmp/out" "$tmp/root/hack/kind"
+  echo old >"$tmp/out/stopped.txt"
+  printf '#!/bin/sh\nprintf "%%s\\n" node controller relay\n' >"$tmp/root/hack/kind/cluster.sh"
+  chmod +x "$tmp/root/hack/kind/cluster.sh"
+  rc=0
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER UPGRADE_BASE=base bash -c '
+    set -o errexit -o nounset -o pipefail
+    . "$1" "$2"
+    root=$3 failing=$4 kubectl=(cluster) helm=true runtime=kubelet worker=w1 worker2=w2
+    trace() { echo "$1" >>"$out/trace.txt"; }
+    cluster() {
+      local ready=True
+      if [[ $* == wait* || $* == *"$failing" ]]; then return 1; fi
+      case $* in
+        *"pod relay-1 -o json")
+          echo look >>"$out/looks.txt"
+          case $(wc -l <"$out/looks.txt") in 1) return 1 ;; 2) ready=False ;; esac ;;
+        *"relay-2 -o json") trace pod ;;
+      esac
+      echo "{\"metadata\": {\"name\": \"c\", \"uid\": \"u\"}, \"spec\": {\"nodeName\": \"w2\"},
+        \"status\": {\"allocation\": {}, \"conditions\": [{\"type\": \"Ready\", \"status\": \"$ready\"}]}}"
+    }
+    kubelet() {
+      case $* in
+        *STOP*) trace STOP ;;
+        *CONT*) trace CONT ;;
+        *-unprepare*) trace unprepare; [[ $failing != unprepare ]] || return 3 ;;
+        */stat*) trace stat; echo stat ;;
+      esac
+    }
+    sleep() { SECONDS=$((SECONDS + 100)); }
+    git() { echo base; }
+    go() { :; }
+    reads() { echo 1; }
+    writes() { echo 1; }
+    built() {
+      local img
+      mkdir -p "$root/_output/images"
+      for img in "$@"; do echo "{\"image\": \"$img\"}" >"$root/_output/images/$img.json"; done
+    }
+    cluster_up() { digests=(node controller relay rtpengine); }
+    unschedulable() { cluster unschedulable; }
+    starting() { cluster starting; }
+    for f in install_chart blocks scrape during check_steps; do eval "$f() { :; }"; done
+    eval "$(sed "1,/^\[\[ .*return 0\$/d" "$1")"' run "$here/upgrade.sh" "$tmp/out" "$tmp/root" "$1" >"$tmp/run.log" 2>&1 || rc=$?
+}
+
+main_of none
+check "a run whose relays come up reaches its end" test "$rc $(tail -n 1 "$tmp/out/steps.txt")" == "0 demo: done"
+check "the run clears what an earlier one left" test ! -e "$tmp/out/stopped.txt"
+check "the run looks at relay-1 until it is Ready" test "$(wc -l <"$tmp/out/looks.txt")" -eq 3
+check "the run records relay-2 and kubelet while kubelet is frozen" test "$(tr '\n' ' ' <"$tmp/out/trace.txt")" == \
+  "STOP stat pod unprepare pod stat CONT "
+check "the run keeps the record of the freeze and drops the nodes from before it" \
+  test "$(cd "$tmp/out" && echo kubelet* nodes* pod-*)" == "kubelet-frozen.txt kubelet-unprepared.txt nodes* pod-relay-2.json"
+while IFS='|' read -r failing want; do
+  main_of "$failing"
+  check "stopped.txt says where a run without \"$failing\" ends" test "$rc $(cat "$tmp/out/stopped.txt")" == "1 $want"
+done <<'EOF'
+pod relay-1|voip-ns1/relay-1: no Pod relay-1
+pod relay-1 -o json|voip-ns1/relay-1: relay-1 is not Ready
+pod relay-2|voip-ns2/relay-2: no Pod relay-2
+pod relay-2 -o json|voip-ns2/relay-2: relay-2 is not bound with its claim allocated
+unprepare|voip-ns2/relay-2: relay-2's claim was not unprepared
+pod relay-2.2|voip-ns2/relay-2: no Pod relay-2.2
+pod relay-2.2 -o json|voip-ns2/relay-2: relay-2.2 is not Ready
+pod relay-3|voip-ns1/relay-3: no Pod relay-3
+unschedulable|voip-ns1/relay-3: relay-3 is not Pending for want of a block
+starting|voip-ns1/relay-3: not every block is Starting in the slices
+EOF
 
 # schemas TREE prints what reads and writes print for TREE.
 schemas() {
