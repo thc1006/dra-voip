@@ -38,7 +38,7 @@ case "$*" in
 "logs -n dra-voip-system once -c c --previous") [[ -z ${FAKE_GONE:-} ]] || exit 1; echo "the log before" ;;
 "logs -n voip-ns1 gone -c c --previous") echo "not found" >&2; exit 1 ;;
 "logs -n voip-ns1 unread -c c --previous") printf "unable to retrieve container logs for containerd://1" ;;
-"logs -n voip-ns1 part -c c --previous") printf 'a line\nfailed to open log file "0.log"' ;;
+"logs -n voip-ns1 part -c c --previous") [[ -n ${FAKE_GONE:-} ]] || echo "an earlier line"; printf 'a line\nfailed to open log file "0.log"' ;;
 "logs -n voip-ns1 empty -c c --previous") ;;
 *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
@@ -47,16 +47,18 @@ chmod +x "$T/kubectl"
 export OUT=$T/out
 
 "$root/hack/lab/previous-logs.sh" "$T/out" "$T/kubectl"
-# A second call does not read, or lose, a log that the first one saved.
+# A second call does not read, or lose, a log that the first one saved, and
+# keeps the longer part of one.
 FAKE_GONE=1 "$root/hack/lab/previous-logs.sh" "$T/out" "$T/kubectl"
 want='dra-voip-system/once c restarted 1 times: dra-voip-system-once-c-1.log
 voip-ns1/gone c restarted 3 times: no log: not found
 voip-ns1/unread c restarted 1 times: no log: unable to retrieve container logs for containerd://1
-voip-ns1/part c restarted 1 times: no log: failed to open log file "0.log"
+voip-ns1/part c restarted 1 times: no log: failed to open log file "0.log"; what came before is in voip-ns1-part-c-1.log.part
 voip-ns1/empty c restarted 1 times: no log: it is empty'
 [[ $(cat "$T/out/restarts.txt") == "$want" ]] || { echo "FAIL restarts.txt: $(cat "$T/out/restarts.txt")"; exit 1; }
 files=("$T/out"/*)
-[[ $(cat "$T/out/dra-voip-system-once-c-1.log") == "the log before" && ${#files[@]} == 2 ]] || { echo "FAIL files: ${files[*]}"; exit 1; }
+[[ $(cat "$T/out/dra-voip-system-once-c-1.log") == "the log before" && ${#files[@]} == 3 &&
+  $(head -n 1 "$T/out/voip-ns1-part-c-1.log.part") == "an earlier line" ]] || { echo "FAIL files: ${files[*]}"; exit 1; }
 [[ ! -e $OUT.early ]] || { echo "FAIL a file had its name too early, at: $(tr "\n" " " <"$OUT.early")"; exit 1; }
 if FAKE_DOWN=1 "$root/hack/lab/previous-logs.sh" "$T/down" "$T/kubectl" 2>/dev/null; then echo "FAIL no error when the Pods were not read"; exit 1; fi
 echo "previous-logs_test: ok"
