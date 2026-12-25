@@ -24,23 +24,39 @@ import (
 	"os"
 )
 
+// WatchEvent is an event of a watch, its type ADDED, MODIFIED or DELETED.
+type WatchEvent[T any] struct {
+	Type   string
+	Object T
+}
+
 // Watched returns the objects of the events that kubectl get --watch
 // --output-watch-events -o json wrote to file, in their order.
 func Watched[T any](file string) ([]T, error) {
+	events, err := WatchEvents[T](file)
+	var out []T
+	for _, e := range events {
+		out = append(out, e.Object)
+	}
+	return out, err
+}
+
+// WatchEvents is Watched with each event's type.
+func WatchEvents[T any](file string) ([]WatchEvent[T], error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	var out []T
+	var out []WatchEvent[T]
 	for d := json.NewDecoder(f); ; {
-		var e struct{ Object T }
+		var e WatchEvent[T]
 		if err := d.Decode(&e); errors.Is(err, io.EOF) {
 			return out, nil
 		} else if err != nil {
 			return out, fmt.Errorf("%s: %w", file, err)
 		}
-		out = append(out, e.Object)
+		out = append(out, e)
 	}
 }
 
