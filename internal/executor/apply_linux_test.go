@@ -19,6 +19,7 @@ package executor
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -611,6 +612,49 @@ func TestApplyEvidence(t *testing.T) {
 		"htable.sets cand 7 5:1:claim-2:" + epoch, "htable.sets cand sets 7"}
 	if w := ctl.writes(); !slices.Equal(w, want) || ctl.tables["evo"][t1] != "3" {
 		t.Errorf("writes %q, old evo %q; want %q and 3 kept", w, ctl.tables["evo"][t1], want)
+	}
+}
+
+// The evidence counters of a new tuple replace those of the set's tuples
+// that owe none. A tuple that owes evidence and another set's keep theirs.
+func TestApplyDropsEndedEvidence(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Spec.Candidate = true
+	ended, owes, other := "7:claim-0:"+epoch, "7:claim-9:"+epoch, "77:claim-0:"+epoch
+	evidence(ctl, ended, 0)
+	evidence(ctl, owes, 1)
+	evidence(ctl, other, 0)
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	t1 := "7:claim-1:" + epoch
+	want := []string{owes, other, t1}
+	slices.Sort(want)
+	if got := slices.Sorted(maps.Keys(ctl.tables["evo"])); !slices.Equal(got, want) {
+		t.Errorf("evo has %q, want %q", got, want)
+	}
+	var times []string
+	for _, k := range want {
+		times = append(times, k+":b", k+":r")
+	}
+	slices.Sort(times)
+	if got := slices.Sorted(maps.Keys(ctl.tables["evt"])); !slices.Equal(got, times) {
+		t.Errorf("evt has %q, want %q", got, times)
+	}
+
+	// A failed removal keeps the set out of the candidates.
+	api.set.Spec.Revision, api.set.Spec.ClaimUID = 5, "claim-2"
+	api.epochs[0].Spec.ClaimUID = "claim-2"
+	ctl.fail["htable.delete"] = errors.New("ctl: i/o timeout")
+	if err := e.Apply(t.Context(), 7); err == nil || strings.Contains(ctl.tables["cand"]["7"], "claim-2") {
+		t.Errorf("Apply: %v, cand 7 %q; want an error and the key of before", err, ctl.tables["cand"]["7"])
+	}
+	delete(ctl.fail, "htable.delete")
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := ctl.tables["evo"][t1]; ok {
+		t.Errorf("evo still has %s = %s after the retry", t1, v)
 	}
 }
 

@@ -303,7 +303,9 @@ func (e *Executor) addCounters(ctx context.Context, r *Record, id int32) error {
 // addEvidence creates at 0 the evidence counters of s's tuple that
 // Kamailio lacks: its times b and r in evt, then its count in evo, so that
 // a reader never finds the count without the times. Those it has count
-// calls of the tuple, so they stay; the route never creates them.
+// calls of the tuple, so they stay; the route never creates them. Before
+// the count it removes the set's other tuples that owe none, so that a
+// retry after a failed removal removes those still in evo.
 func (e *Executor) addEvidence(ctx context.Context, s v1alpha1.SetAuthoritySpec) error {
 	t := fmt.Sprintf("%d:%s:%s", s.SetID, s.ClaimUID, s.Epoch)
 	for _, k := range [][2]string{{"evt", t + ":b"}, {"evt", t + ":r"}, {"evo", t}} {
@@ -314,6 +316,11 @@ func (e *Executor) addEvidence(ctx context.Context, s v1alpha1.SetAuthoritySpec)
 		if ok {
 			continue
 		}
+		if k[0] == "evo" {
+			if err := e.dropEvidence(ctx, s.SetID); err != nil {
+				return err
+			}
+		}
 		if _, err := e.ctl.Call(ctx, "htable.seti", k[0], k[1], 0); err != nil {
 			return err
 		}
@@ -323,6 +330,29 @@ func (e *Executor) addEvidence(ctx context.Context, s v1alpha1.SetAuthoritySpec)
 		}
 		if !ok || v.Kind != binrpc.Int || v.Int != 0 {
 			return fmt.Errorf("%s %s: %w %+v, want 0", k[0], k[1], errMismatch, v)
+		}
+	}
+	return nil
+}
+
+// dropEvidence removes the evidence counters of set id's tuples with no
+// call that owes evidence: the count first, as addEvidence creates it last.
+// It relies on a set taking its next relay only once the set was closed for
+// the last one and that one's count was 0.
+func (e *Executor) dropEvidence(ctx context.Context, id int32) error {
+	evo, err := e.dump(ctx, "evo")
+	if err != nil {
+		return err
+	}
+	for _, old := range slices.Sorted(maps.Keys(evo)) {
+		v := evo[old]
+		if !strings.HasPrefix(old, fmt.Sprintf("%d:", id)) || v.Kind != binrpc.Int || v.Int != 0 {
+			continue
+		}
+		for _, k := range [][2]string{{"evo", old}, {"evt", old + ":b"}, {"evt", old + ":r"}} {
+			if _, err := e.ctl.Call(ctx, "htable.delete", k[0], k[1]); unless(err, 404) != nil {
+				return err
+			}
 		}
 	}
 	return nil
