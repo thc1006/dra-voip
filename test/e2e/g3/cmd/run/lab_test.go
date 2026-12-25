@@ -458,6 +458,7 @@ func TestLabLookCaptures(t *testing.T) {
 		name, file, content string
 		noINVITE            bool
 		blocksOn            string
+		ng                  []string // the NG datagrams instead of three with two cookies
 		want                string
 	}{
 		{name: "whole"},
@@ -465,7 +466,12 @@ func TestLabLookCaptures(t *testing.T) {
 		{name: "no capture on worker-a, both blocks on worker-a", file: "capture/relay-worker-a.pcap", blocksOn: "worker-a",
 			want: "relay-worker-a.pcap: no such file"},
 		{name: "no bridge", file: "capture/bridge.pcap", want: "bridge.pcap: no such file"},
-		{name: "no call on the bridge", noINVITE: true},
+		{name: "no call on the bridge", noINVITE: true, ng: []string{}},
+		{name: "a call without an NG command", ng: []string{}, want: "calls and no NG command"},
+		{name: "a call with a datagram that is no NG command", ng: []string{"1_1 x"}, want: "calls and no NG command"},
+		// M18's keys variant sends a gate such a command, and places no call.
+		{name: "commands with a key twice, without calls", noINVITE: true, ng: []string{"1_1 d1:a1:b1:a1:ce", "1_2 d1:a1:b1:a1:ce"}},
+		{name: "no EndpointOwnerships", file: "endpointownerships.json", want: "endpointownerships.json: no such file"},
 		{name: "no capture on worker-b", file: "capture/relay-worker-b.pcap", want: "relay-worker-b.pcap: no such file"},
 		{name: "a lost packet", file: "capture/relay-worker-a.json", content: `{"Stop": {"Signaled": true, "DropsKnown": true, "KernelDrops": 1}}`,
 			want: "the relay-worker-a capture's tcpdump exited 0, signaled true, with kernel drops 1"},
@@ -479,7 +485,8 @@ func TestLabLookCaptures(t *testing.T) {
 				root, state, stage, dir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 				labfake.WriteFiles(t, labBuild(t, state, stage))
 				labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(`{"items": []}`) + "\n",
-					filepath.Join(dir, "labcap.exit"): "0\n"})
+					filepath.Join(dir, "labcap.exit"): "0\n", filepath.Join(dir, "endpointownerships.json"): `{"items": [{"spec": {"blocks": [
+						{"name": "b-1", "advertisedIP": "10.77.0.11", "gateIngress": {"port": 16400}}]}}]}`})
 				var udps []capture.UDP
 				// The second is the first sent again, as Kamailio does.
 				sip := []string{"INVITE c1", "INVITE c1", "INVITE c2", "BYE c1", "OPTIONS o1"}
@@ -493,6 +500,20 @@ func TestLabLookCaptures(t *testing.T) {
 							"Via: SIP/2.0/UDP 10.77.0.21:5060;branch=z9hG4bK1\r\nFrom: <sip:ua-a@10.77.0.21>;tag=a\r\nTo: <sip:ua-b@10.77.0.10>\r\n"+
 							"Call-ID: %s\r\nCSeq: 1 %[1]s\r\nContent-Length: 0\r\n\r\n", method, id)})
 				}
+				ng := tc.ng
+				if ng == nil {
+					// The second is the first sent again.
+					ng = []string{"1_1 d7:command5:offere", "1_1 d7:command5:offere", "1_2 d7:command6:answere"}
+				}
+				kam, gate := netip.MustParseAddrPort("10.77.0.10:40000"), netip.MustParseAddrPort("10.77.0.11:16400")
+				for _, s := range ng {
+					udps = append(udps, capture.UDP{At: time.Unix(2, 0), Src: kam, Dst: gate, Payload: []byte(s)})
+				}
+				// None of these is a command from Kamailio to the gate.
+				other := []byte("9_9 d7:command4:pinge")
+				udps = append(udps, capture.UDP{At: time.Unix(2, 0), Src: gate, Dst: kam, Payload: other},
+					capture.UDP{At: time.Unix(2, 0), Src: netip.MustParseAddrPort("10.77.0.21:40000"), Dst: gate, Payload: other},
+					capture.UDP{At: time.Unix(2, 0), Src: kam, Dst: netip.MustParseAddrPort("10.77.0.11:16401"), Payload: other})
 				for _, n := range names {
 					labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "capture", n+".json"): whole})
 					pcaptest.WriteUDP(t, filepath.Join(dir, "capture", n+".pcap"), udps)
@@ -528,6 +549,13 @@ func TestLabLookCaptures(t *testing.T) {
 				}
 				if err == nil && (!slices.Equal(r.Resolved.CallIDs, calls) || r.Events.Calls != len(calls)) {
 					t.Errorf("run.json has calls %v (%d), want %v", r.Resolved.CallIDs, r.Events.Calls, calls)
+				}
+				cookies := 2
+				if v.Driver != "" || len(ng) == 0 {
+					cookies = 0
+				}
+				if err == nil && r.Events.NGCommands != cookies {
+					t.Errorf("run.json has %d NG commands, want %d", r.Events.NGCommands, cookies)
 				}
 				for _, n := range names {
 					listed := slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.Path == runjson.RelPath("capture/"+n+".pcap") })

@@ -24,6 +24,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -43,6 +44,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // labRun is what a Runner needs on the lab of this host: the repository,
@@ -352,9 +354,33 @@ func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 	return errors.Join(errs...)
 }
 
+// noteNG counts in r the NG commands in udps, the bridge capture of dir,
+// from Kamailio's address to the gates of the run's blocks, once for each
+// cookie. It reads no further: a case may send a gate a message that the
+// gate must refuse. A run with calls needs a command.
+func noteNG(r *g1.VariantRun, dir string, udps []capture.UDP) error {
+	t, err := g2.BlockTopology(filepath.Join(dir, "endpointownerships.json"))
+	if err != nil {
+		return err
+	}
+	cookies := map[string]bool{}
+	for _, u := range udps {
+		cookie, dict, _ := strings.Cut(string(u.Payload), " ")
+		if u.Src.Addr() == t.Kamailio.IP && strings.HasPrefix(dict, "d") &&
+			slices.ContainsFunc(t.Relays, func(r topology.Relay) bool { return u.Dst == netip.AddrPortFrom(r.IP, r.NGPort) }) {
+			cookies[cookie] = true
+		}
+	}
+	r.Events.NGCommands = len(cookies)
+	if r.Events.Calls > 0 && len(cookies) == 0 {
+		return errors.New("the bridge capture has calls and no NG command from Kamailio's address")
+	}
+	return nil
+}
+
 // noteCaptures lists labcap's captures names of dir in r. One that is
 // missing or may lack a packet is an error. The bridge's INVITEs say
-// which calls r had.
+// which calls r had, and its NG requests how many commands.
 func noteCaptures(r *g1.VariantRun, dir string, names []string) error {
 	var errs []error
 	for _, name := range names {
@@ -375,6 +401,7 @@ func noteCaptures(r *g1.VariantRun, dir string, names []string) error {
 				}
 			}
 			r.Resolved.CallIDs, r.Events.Calls = slices.Sorted(maps.Keys(ids)), len(ids)
+			errs = append(errs, noteNG(r, dir, udps))
 		}
 		for ext, k := range map[string]runjson.FileKind{".pcap": "pcap", ".json": "analysis"} {
 			b, err := os.ReadFile(filepath.Join(dir, file+ext))
