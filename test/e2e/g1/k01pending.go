@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -33,12 +34,23 @@ type Relay struct {
 // Waiter is what the watches saw of the relay that waits for a block:
 // each version of its Pod and of its claim. PodsWhole and ClaimsWhole say
 // that the watch ran from before the Pod was created to the end, without a
-// break.
+// break. After is what the API held once both had stopped, as far as it
+// was read.
 type Waiter struct {
 	Pods        []corev1.Pod
 	Claims      []resourceapi.ResourceClaim
 	PodsWhole   bool
 	ClaimsWhole bool
+	After       Relay
+}
+
+// versions returns what the watches saw, with After as the last version.
+func (w Waiter) versions() ([]corev1.Pod, []resourceapi.ResourceClaim) {
+	pods := slices.Clone(w.Pods)
+	if w.After.Pod.Name != "" {
+		pods = append(pods, w.After.Pod)
+	}
+	return pods, append(slices.Clone(w.Claims), w.After.Claim)
 }
 
 // claimsOf returns the versions in claims of the claim made for the Pod
@@ -62,20 +74,21 @@ func PendingReason(w Waiter, running []Relay, workers, controlPlanes int) Observ
 	c := check{kind: "k01-pending-reason"}
 	watchBroke(&c, "the waiter's Pod", w.Pods, w.PodsWhole)
 	watchBroke(&c, "the waiter's claim", w.Claims, w.ClaimsWhole)
-	for _, p := range w.Pods {
+	pods, claims := w.versions()
+	for _, p := range pods {
 		if p.Spec.NodeName != "" || p.Status.Phase != corev1.PodPending {
 			c.fail("%s was %s on node %q at resourceVersion %s", p.Name, p.Status.Phase, p.Spec.NodeName, p.ResourceVersion)
 		}
 	}
-	for _, cl := range w.Claims {
+	for _, cl := range claims {
 		if cl.Status.Allocation != nil || len(cl.Status.ReservedFor) > 0 {
 			c.fail("claim %s was allocated or reserved at resourceVersion %s", cl.UID, cl.ResourceVersion)
 		}
 	}
 	// A watch that broke may have missed the last version.
-	if w.PodsWhole && len(w.Pods) > 0 {
+	if (w.PodsWhole || w.After.Pod.Name != "") && len(pods) > 0 {
 		var msg string
-		for _, cond := range w.Pods[len(w.Pods)-1].Status.Conditions {
+		for _, cond := range pods[len(pods)-1].Status.Conditions {
 			if cond.Type == corev1.PodScheduled && cond.Reason == corev1.PodReasonUnschedulable {
 				msg = cond.Message
 			}
