@@ -317,12 +317,19 @@ func TestG2ConfigHtables(t *testing.T) {
 			t.Errorf("htable %s is %q, want size=8;initval=0;", name, tables[name])
 		}
 	}
-	// A copy of a re-INVITE's final failure finds its restore's mark until
-	// the transaction ends, wt_timer after that reply; later ones are dropped.
+	// A callee resends a re-INVITE's final failure for up to 32 s (Timer H),
+	// and tm drops a copy that comes once the transaction ended, wt_timer
+	// after that reply. The restore's mark must outlive the transaction.
 	exp, _ := strings.CutPrefix(tables["rst"], "size=8;autoexpire=")
 	s, err := strconv.Atoi(strings.TrimSuffix(exp, ";"))
-	wt, _ := strconv.Atoi(params["tm.wt_timer"][0])
-	if err != nil || s*1000 <= wt {
+	if err != nil {
+		t.Fatalf("htable rst is %q: %v", tables["rst"], err)
+	}
+	wt, err := strconv.Atoi(params["tm.wt_timer"][0])
+	if err != nil {
+		t.Fatalf("tm.wt_timer: %v", err)
+	}
+	if s*1000 <= wt {
 		t.Errorf("htable rst is %q, want an autoexpire above tm.wt_timer, %d ms", tables["rst"], wt)
 	}
 }
