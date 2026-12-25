@@ -25,7 +25,9 @@
 # relay-1's Prepare pauses at the variant's point (prepare/after-witness,
 # after-base-read or after-cas), the snapshot keeps worker-a's memory,
 # and relay-2 is Ready on worker-a too before the revert; the paused
-# Prepare goes on after the snapshot and again after the revert.
+# Prepare goes on after the snapshot and again after the revert. Before
+# the second time, worker-a's TCP connections to port 443, which came back
+# with its memory, are closed, so that dra-voip-node opens a new one.
 # controller-node.txt lists the nodes of voip-controller's Pods just
 # before the snapshot. The run then waits D14_SETTLE seconds, 20 by
 # default, for the slices, and deletes the snapshot. OUT_DIR gets what go
@@ -141,7 +143,7 @@ if [[ $variant == disk ]]; then
   touch "$out/node-back"
 else
   # The reverted disk has no release file.
-  on "$a" "sudo touch $release"
+  on "$a" "sudo ss -HKtnp dport = :443 && sudo touch $release" >"$out/connections-closed.txt"
   hits >"$out/fault-hits.log"
   on "$a" 'chronyc tracking' >"$out/chrony-after-revert.txt" || true
 fi

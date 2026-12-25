@@ -120,7 +120,7 @@ func TestD14LabVariants(t *testing.T) {
 			"ssh dravoip@10.78.0.11 sudo crictl ps -q --label io.kubernetes.pod.namespace=voip-ns1 --label io.kubernetes.pod.name=relay-1", "labctl worker-snapshot-delete"}, obs: 4},
 		{variant: "memory-after-witness", want: []string{"ssh dravoip@10.78.0.11 sudo tee /var/lib/dra-voip/faults.json", "create -f", "fault-hits.log", "get relayepochs",
 			"name=voip-controller", "labctl worker-snapshot -state", "-lock-fd 3 -memory", "ssh dravoip@10.78.0.11 sudo touch /var/lib/dra-voip/d14-release", slices, slices, "create -f",
-			"pod/relay-2", "get -n voip-ns1 pod relay-2 -o json", "kubectl slice-event\n", "labctl worker-revert", "ssh dravoip@10.78.0.11 sudo touch /var/lib/dra-voip/d14-release",
+			"pod/relay-2", "get -n voip-ns1 pod relay-2 -o json", "kubectl slice-event\n", "labctl worker-revert", "ssh dravoip@10.78.0.11 sudo ss -HKtnp dport = :443 && sudo touch /var/lib/dra-voip/d14-release\n",
 			"fault-hits.log", bq, bq, "ssh dravoip@10.78.0.11 sudo crictl ps", "labctl worker-snapshot-delete"}, obs: 5},
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
