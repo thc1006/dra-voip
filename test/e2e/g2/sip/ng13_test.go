@@ -261,7 +261,8 @@ func TestNG13CutLog(t *testing.T) {
 	whole.A.SIP, whole.B.SIP = ng13Logs(t)
 	failed, empty, first, replies := whole, whole, whole, whole
 	broken, short, odd := whole, whole, whole
-	broken.A.Exit, broken.A.SIP = "1", slices.Delete(slices.Clone(whole.A.SIP), 5, 6)
+	broken.Unread = map[string]string{"ua-a/out/sip.log": "line 6"}
+	broken.A.SIP = slices.Delete(slices.Clone(whole.A.SIP), 5, 6)
 	short.A.SIP = whole.A.SIP[:8]
 	odd.A.SIP = slices.Clone(short.A.SIP)
 	odd.B.SIP = append(slices.Clone(whole.B.SIP), SIPLine{Start: "INVITE", CSeq: 2, Method: "INVITE"})
@@ -275,7 +276,7 @@ func TestNG13CutLog(t *testing.T) {
 		want string
 	}{
 		{"whole logs", whole, "holds []"},
-		{"ua-a's log without re-INVITE 2", broken, `void [observation-requirement/ng13-sip: ua-a's sipua exited with "1", want 0]`},
+		{"ua-a's log without re-INVITE 2", broken, "void [observation-requirement/ng13-sip: ua-a/out/sip.log: line 6]"},
 		{"ua-a's log up to re-INVITE 2's 488", short, "void [observation-requirement/ng13-sip: ua-a's sip.log has no BYE]"},
 		{"that and re-INVITE 2 at ua-b", odd, "fail [acceptance-limit/ng13-sip: re-INVITE 2 reached ua-b observation-requirement/ng13-sip: ua-a's sip.log has no BYE]"},
 		{"ua-b exited with 1", failed, `void [observation-requirement/ng13-sip: ua-b's sipua exited with "1", want 0]`},
@@ -324,7 +325,7 @@ func TestNG13Unread(t *testing.T) {
 		r.Bridge = append(slices.Clone(r.Bridge), q)
 	}
 	nolog := r
-	nolog.A.SIP = nil
+	nolog.A.SIP, nolog.Unread = nil, map[string]string{"ua-a/out/sip.log": "missing or empty"}
 	// The capture's call is m01's, which had its 200 a week before.
 	ok := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool {
 		return u.Dst == uaASIP && bytes.HasPrefix(u.Payload, []byte("SIP/2.0 200 OK"))
@@ -376,6 +377,10 @@ func TestNG13Unread(t *testing.T) {
 		{"no BYE captured, a query", without(r, "BYE "), query, "void fail holds holds"},
 		{"a capture that starts at re-INVITE 2", started, nil, "void void void void"},
 		{"no INVITE captured", without(r, "INVITE"), nil, "void void void void"},
+		{"no topology.json", noTopology(r), nil, "void void void void"},
+		{"no topology.json, re-INVITE 3 at ua-b", noTopology(r), func(r *Run) {
+			r.B.SIP = append(slices.Clone(r.B.SIP), SIPLine{Start: "INVITE", CSeq: 3, Method: "INVITE"})
+		}, "fail void void void"},
 		{"no 200 captured", without(r, "SIP/2.0 200 OK"), nil, "holds holds void holds"},
 		{"no 200 captured, a query", without(r, "SIP/2.0 200 OK"), query, "holds fail void holds"},
 		{"no 200 captured, a Min-SE", without(r, "SIP/2.0 200 OK"), timer, "fail holds void holds"},

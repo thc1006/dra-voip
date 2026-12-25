@@ -412,14 +412,18 @@ func TestM13(t *testing.T) {
 	cutEarly.Bridge = early.Bridge[:slices.IndexFunc(early.Bridge, isBye)]
 	silent.B.WAV = slices.Clone(r.B.WAV)
 	clear(silent.B.WAV[2*8000 : 3*8000])
+	gap := r
+	gap.B.In = slices.Delete(slices.Clone(r.B.In), 100, 120)
 	busy := unread(r)
 	busy.B.SIP = slices.Clone(r.B.SIP)
 	busy.B.SIP[slices.IndexFunc(busy.B.SIP, func(l SIPLine) bool { return l.Status == 488 })].Status = 486
-	short := r
+	short, noJournal, noQuery := r, held, held
 	short.B.SIP = r.B.SIP[:1]
 	odd := short
 	odd.A.SIP = slices.Clone(r.A.SIP)
 	odd.A.SIP[slices.IndexFunc(odd.A.SIP, func(l SIPLine) bool { return l.Status == 491 })].Status = 500
+	noJournal.Journals, noJournal.Unread = nil, map[string]string{"journals/relay-1.journal": "cut"}
+	noQuery.Unread = map[string]string{"queries/queries.jsonl": "line 2"}
 	noEpoch := without(early, "SIP/2.0 200 OK")
 	noEpoch.Epochs = nil
 	for _, u := range []struct {
@@ -433,8 +437,14 @@ func TestM13(t *testing.T) {
 		{"no 200 captured, a delete before the BYE, no RelayEpoch", noEpoch, "fail fail void void fail"},
 		{"a garbled NG datagram and a delete before the BYE", garbledEarly, "fail fail holds holds holds"},
 		{"no BYE captured and a delete before it", cutEarly, "fail fail void holds holds"},
+		{"no topology.json", noTopology(r), "holds void void void void"},
+		{"no topology.json, a 486 of ua-b's", noTopology(busy), "fail void void void void"},
+		{"no topology.json, a silent second at ua-b", noTopology(silent), "holds void void void void"},
+		{"no topology.json, a gap at ua-b", noTopology(gap), "holds void fail void void"},
 		{"ua-b's log cut after its first line", short, "void fail holds holds holds"},
 		{"that and a 500 at ua-a", odd, "fail fail holds holds holds"},
+		{"a broken journal", noJournal, "fail void holds holds holds"},
+		{"a broken line of queries.jsonl", noQuery, "fail holds holds void holds"},
 	} {
 		if obs, _ := M13(u.run, query); resultsOf(obs) != u.want {
 			t.Errorf("%s: M13 %s, want %s: %q", u.name, resultsOf(obs), u.want, obs)

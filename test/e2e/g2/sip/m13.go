@@ -276,10 +276,7 @@ func relayed(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uint
 // queries are the driver's queries that a relay answered. notes are what
 // the case records and does not judge.
 func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
-	t0, cs, c, voids := r.setUp(m13Length)
-	if len(voids) > 0 {
-		return []g1.Observation{g1.NewObservation("m13-precondition", nil, voids)}, nil
-	}
+	t0, cs, c := r.setUp(m13Length)
 	t := r.Topology
 	a, _ := t.UA(r.A.Name)
 	b, _ := t.UA(r.B.Name)
@@ -304,6 +301,7 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 		del, lacks, branches = deleted(reqs, records, bye.At)
 		if !kept {
 			ngVoids = append(ngVoids, "no journal of "+cmp.Or(c.Relay.Name, "the call's relay"))
+			ngVoids = append(ngVoids, r.unread("journals/"+c.Relay.Name+".journal")...)
 		}
 		ng = append(ng, del...)
 		if ok && kept {
@@ -327,7 +325,8 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 
 	answer, _ := firstSIP(r.Bridge, kam, aSIP, c.ID, func(m sipmsg.Message) bool { return m.Status == 200 && m.CSeqMethod == "INVITE" })
 	var q judge.Query
-	var queryFails, queryVoids []string
+	var queryFails []string
+	queryVoids := r.unread("queries/queries.jsonl")
 	i := slices.IndexFunc(queries, func(q Query) bool { return q.CallID == c.ID && q.Relay == relay.String() })
 	switch {
 	case c.Lacks != "":
