@@ -357,10 +357,11 @@ the name that `dra-voip-plan drain` printed, shows them.
 A request for one relay looks only at the RelayEpoch on the node of the relay's Pod. The Pod
 has to be there when voip-controller accepts the request: if it is gone by then, the request
 is refused with the reason `TargetGone`. To drain a relay whose Pod is gone, ask to drain its
-node. An accepted request goes on after its Pod is gone, once the node is recorded.
+node, which drains every relay on it. An accepted request goes on after its Pod is gone, once
+the node is recorded.
 The relay drained only when `Completed` is `True`. If `Completed` is `Unknown` with the reason
 `RelayNodeUnknown`, the Pod went before its node was recorded: check the calls on the node it
-ran on, then ask to drain that node.
+ran on, then ask to drain that node, which drains every relay on it.
 `dra-voip-plan end-calls` with the same target asks to end the calls still on the
 draining relays, once more each time it runs, and `dra-voip-plan force-stop` stops them.
 `end-calls` does nothing for a relay whose node does not own its block, and a request for
