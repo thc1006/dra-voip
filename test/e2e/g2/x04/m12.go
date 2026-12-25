@@ -40,7 +40,9 @@ import (
 // nothing to judge: its precondition is void. endpointownerships.json and
 // labcap's capture of worker-a, capture/relay-worker-a.pcap, give what the
 // block's gates sent RTPengine. callUnaffected reads the bridge capture,
-// steps.txt, watch-relayepochs.json and watch-pods-voip-ns2.json.
+// steps.txt, heartbeat.txt, watch-relayepochs.json and
+// watch-pods-voip-ns2.json, and the block's ports in
+// endpointownerships.json.
 func JudgeM12(dir string) ([]g1.Observation, error) {
 	h, call, err := readHandover(dir)
 	if err != nil {
