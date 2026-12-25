@@ -17,16 +17,23 @@ limitations under the License.
 package g0b
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -222,4 +229,93 @@ func (o labOps) dropUA(ctx context.Context, rc RunContext, ua uaRun, n int) erro
 	out := path.Join(RunsDir, rc.RunID, ua.name, "out")
 	_, err = o.d.vm(ctx, vm.Name, "sh", "-c", `mv -- "$1" "$1-$2" && install -d -m 0777 -- "$1"`, "sh", out, fmt.Sprint(n))
 	return err
+}
+
+// secondCallJudgment checks, in a judged run r in dir of M20's stop-relay,
+// that the preparation of its second call was over before the stop: the
+// bridge capture has the tries of secondCallFile and no other call of its
+// caller, each was placed before the stop, and Kamailio picked another
+// relay for the last than for the first call. Each try but the last was
+// refused, and the last answered under the recorded To tag. What does not
+// hold voids, as the premises of M20 do.
+func secondCallJudgment(dir string, r runjson.Run) runjson.Judgment {
+	j := runjson.Judgment{ID: "path-second-call", Kind: "path", Result: "holds"}
+	for _, f := range r.Files {
+		if f.ID == "bridge-pcap" || f.ID == "lab-second-call-json" {
+			j.Evidence = append(j.Evidence, f.ID)
+		}
+	}
+	if i := slices.IndexFunc(r.Captures, func(c runjson.Capture) bool { return c.PCAP == "bridge-pcap" }); i >= 0 {
+		j.EvidenceFrom, j.EvidenceTo = &r.Captures[i].Start, &r.Captures[i].End
+	}
+	if err := checkSecondCall(dir, r); err != nil {
+		j.Result = "void"
+		j.Reasons = []runjson.Reason{runjson.Reason(judge.ExecutionPremise.Reason(g0a.MaskText(dir, err.Error())))}
+	}
+	return j
+}
+
+func checkSecondCall(dir string, r runjson.Run) error {
+	var s secondCall
+	b, err := os.ReadFile(filepath.Join(dir, secondCallFile))
+	if err == nil {
+		err = json.Unmarshal(b, &s)
+	}
+	if err != nil {
+		return fmt.Errorf("the tries of the second call: %w", err)
+	}
+	t, ok, err := runTopology(dir)
+	if !ok || err != nil {
+		return fmt.Errorf("the topology of Kamailio's picks: %w", cmp.Or(err, fs.ErrNotExist))
+	}
+	c, err := g0a.ReadCall(dir)
+	if err != nil {
+		return err
+	}
+	calls := itemOf(r).calls(c)
+	udps, _, err := capture.ReadUDP(filepath.Join(dir, "capture", "bridge.pcap"))
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(r.Injections, func(in runjson.Injection) bool { return in.ID == g0a.StopID })
+	if i < 0 || r.Injections[i].EMinMain == nil {
+		return errors.New("the relay's stop has no time")
+	}
+	stop := *r.Injections[i].EMinMain
+	invites, err := g0a.CallerInvites(udps, t, calls[1])
+	if err != nil {
+		return err
+	}
+	var tries, seen []string
+	for _, p := range s.Tries {
+		tries = append(tries, p.CallID)
+	}
+	for _, p := range invites {
+		seen = append(seen, p.Message().CallID)
+		if !p.At().Before(stop) {
+			return fmt.Errorf("the second call was placed at %v, not before the stop at %v", p.At(), stop)
+		}
+	}
+	if !slices.Equal(tries, seen) {
+		return fmt.Errorf("the run recorded the second call's tries %q, the bridge saw %q", tries, seen)
+	}
+	for i, p := range invites {
+		m, ok := g0a.FinalResponse(udps, p)
+		switch given := i < len(invites)-1; {
+		case given && (!ok || m.Status < 300):
+			return fmt.Errorf("the second call's try %d, %s, was given up but not refused", i+1, seen[i])
+		case !given && (!ok || m.Status/100 != 2 || m.ToTag != s.ToTag):
+			return fmt.Errorf("the second call, %s, was not answered under the To tag %q that the run recorded", seen[i], s.ToTag)
+		}
+	}
+	// The readers of the capture take the answered call, now the last try.
+	first, _, err1 := g0a.ChosenRelay(udps, t, calls[0])
+	second, _, err2 := g0a.ChosenRelay(udps, t, calls[1])
+	if err := errors.Join(err1, err2); err != nil {
+		return err
+	}
+	if first.Name == second.Name {
+		return fmt.Errorf("both calls went through %s", first.Name)
+	}
+	return nil
 }
