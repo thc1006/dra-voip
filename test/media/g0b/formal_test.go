@@ -329,3 +329,30 @@ func TestJudgeFormalG2(t *testing.T) {
 		t.Errorf("run.json has no G2 record: %v", err)
 	}
 }
+
+// A run without the record of g2.cfg's SHA-256 and the values that
+// Kamailio read back is INVALID, unless a judgment fails.
+func TestJudgeFormalNoKamailio(t *testing.T) {
+	dir := formalDir(t, "", "{}", 0)
+	drained := runjson.Judgment{ID: "path-drained", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
+	files := []runjson.File{{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json",
+		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
+	r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained}, files, nil)
+	if err != nil || r.Verdict.Value != "PASS" {
+		t.Fatalf("with the record: verdict %+v, %v; want PASS", r.Verdict, err)
+	}
+	r.Kamailio = nil
+	if err := g0a.WriteRunJSON(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	r, err = JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained}, files, nil)
+	if err != nil || r.Verdict.Value != "INVALID" || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), "kamailio-record") {
+		t.Errorf("without the record: verdict %+v, %v; want INVALID that names it", r.Verdict, err)
+	}
+	from, to := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 10, 8, 3, 0, 0, time.UTC)
+	drained.Result, drained.Reasons, drained.EvidenceFrom, drained.EvidenceTo = "fail", []runjson.Reason{"content/path-drained: quarantined"}, &from, &to
+	r, err = JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained}, files, nil)
+	if err != nil || r.Verdict.Value != "FAIL" {
+		t.Errorf("without the record, not drained: verdict %+v, %v; want FAIL", r.Verdict, err)
+	}
+}
