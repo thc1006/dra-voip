@@ -81,6 +81,22 @@ func (k *caseRun) save(id runjson.ID, kind runjson.FileKind, path string, b []by
 	}
 }
 
+// judged saves in, what a judge gets to see of the run, as
+// judged/NAME.json and returns it as read back from there.
+func judged[T any](k *caseRun, name string, in T) T {
+	path := "judged/" + name + ".json"
+	b, err := EncodeJudged(in)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save(runjson.ID("judged-"+name), "timeline", path, b)
+	out, err := ReadJudged[T](k.dir, path, k.r.Files)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	return out
+}
+
 func (k *caseRun) snapshot(step string) {
 	b, err := k.c.Snapshot()
 	if err != nil {

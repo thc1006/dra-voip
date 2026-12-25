@@ -200,14 +200,17 @@ func (r *VariantRun) NotePods(snapshot []byte, ours, tests []string, recs []kind
 	return nil
 }
 
-// Save writes b to path in the run directory dir and lists it in the
-// run's files, in place of an earlier listing of path.
+// Save writes b to path in the run directory dir, by way of path.tmp, and
+// lists it in the run's files, in place of an earlier listing of path.
 func (r *VariantRun) Save(dir string, id runjson.ID, kind runjson.FileKind, path string, b []byte) error {
 	name := filepath.Join(dir, filepath.FromSlash(path))
 	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(name, b, 0o644); err != nil {
+	if err := os.WriteFile(name+".tmp", b, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(name+".tmp", name); err != nil {
 		return err
 	}
 	r.Files = slices.DeleteFunc(r.Files, func(f runjson.File) bool { return f.Path == runjson.RelPath(path) })

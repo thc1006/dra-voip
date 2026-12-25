@@ -102,7 +102,7 @@ func (k *caseRun) grow(first string) []Observation {
 	k.snapshot("4-added")
 	k.records = k.logs()
 	a.Record = k.records[first]
-	return []Observation{Add(a)}
+	return []Observation{Add(judged(k, "added", a))}
 }
 
 // running returns relay-1 and relay-2 and the SHA-256 of the

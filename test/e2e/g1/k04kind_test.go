@@ -166,6 +166,7 @@ func (k *caseRun) watchNegative(rl Relay) []Observation {
 	s.Journal = k.kubeletJournal(node, s.End)
 	k.snapshot("2-shared")
 	s.Record = k.logs()[node]
+	s = judged(k, "shared", s)
 	return []Observation{NoSecondPrepare(s), Quarantine(s)}
 }
 
@@ -210,7 +211,7 @@ func (k *caseRun) adminAccess(rl Relay) []Observation {
 	a.Claim = r.Claim
 	k.snapshot("2-admin")
 	a.Record = k.logs()[other]
-	return []Observation{AdminPrepare(a)}
+	return []Observation{AdminPrepare(judged(k, "admin", a))}
 }
 
 // twoContainers deletes the binding of relay-pods.dra.voip and, as
@@ -273,7 +274,7 @@ func (k *caseRun) twoContainers(rl Relay) []Observation {
 	w.Epochs, w.Quarantines = epochs.Items, bqs.Items
 	k.snapshot("2-twice")
 	w.Record = k.logs()[other]
-	return []Observation{TwoContainers(w)}
+	return []Observation{TwoContainers(judged(k, "twice", w))}
 }
 
 // admit saves obj as name.json and creates it as user unless it is
