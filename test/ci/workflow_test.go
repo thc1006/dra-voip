@@ -602,9 +602,9 @@ func TestCIOKSteps(t *testing.T) {
 	}
 }
 
-// Before the first release state-compat passes without a check. Its step
-// says whether it checked, and ci-ok names a pass without a check and
-// fails one that did not say.
+// Before the first release state-compat checks only this commit. Its step
+// says whether it checked a release, and ci-ok names a pass that did not
+// and fails one that did not say.
 func TestStateCompatApplicable(t *testing.T) {
 	wf := load(t, "ci.yml")
 	if got, want := wf.Jobs["state-compat"].Outputs["applicable"], "${{ steps.compat.outputs.applicable }}"; got != want {

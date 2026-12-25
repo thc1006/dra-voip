@@ -17,11 +17,11 @@
 # Usage: hack/release/state-compat_test.sh
 #
 # Runs hack/release/state-compat.sh on a throwaway repository whose
-# dra-voip-node exports a file as it is and answers state verify with
-# FAKE_VERIFY and exit status FAKE_RC, or for the migrated copy with
-# FAKE_MIGRATED and FAKE_MIGRATED_RC when set, and whose internal/state
-# tests fail with FAKE_TEST_FAIL set or without the copied fixture, and
-# leave a migrated copy. Needs no download.
+# dra-voip-node exports a file as it is with exit status FAKE_EXPORT_RC, 0
+# when unset, and answers state verify with FAKE_VERIFY and exit status
+# FAKE_RC, or for the migrated copy with FAKE_MIGRATED and FAKE_MIGRATED_RC
+# when set, and whose internal/state tests fail with FAKE_TEST_FAIL set or
+# without the copied fixture, and leave a migrated copy. Needs no download.
 # Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
@@ -88,6 +88,8 @@ func main() {
 	case len(a) == 4 && a[1] == "export":
 		b, _ := os.ReadFile(a[2])
 		_, _ = os.Stdout.Write(b)
+		rc, _ := strconv.Atoi(os.Getenv("FAKE_EXPORT_RC"))
+		os.Exit(rc)
 	case len(a) == 5 && a[1] == "verify":
 		verify, code := "FAKE_VERIFY", "FAKE_RC"
 		if b, _ := os.ReadFile(a[2]); string(b) == "migrated" && os.Getenv("FAKE_MIGRATED") != "" {
@@ -137,6 +139,12 @@ check "no release: exit 0" [ "$rc" -eq 0 ]
 check "no release: not applicable" recorded "Not applicable"
 check "no release: says it did not apply" applicable false
 check "no release: this commit's binary" recorded "| this | this commit's dra-voip-node exports its own fixture | as stored |"
+check "no release: this commit's binary is build-binary.sh's" \
+  grep -qF "$(git -C "$repo" rev-parse HEAD)" "$out/current/dra-voip-node.json"
+
+run "${usable[@]}" FAKE_EXPORT_RC=3
+check "export fails after its output: exit 3" [ "$rc" -eq 3 ]
+check "export fails after its output: nothing recorded" [ ! -e "$out/compat.md" ]
 
 commit $fixture/HEAD/export.jsonl other
 run "${usable[@]}"
@@ -210,12 +218,19 @@ run "${usable[@]}"
 check "no fixture: exit 1" [ "$rc" -eq 1 ]
 check "no fixture: says so" has "v1.3.0 has no $fixture/HEAD/SHA256SUMS"
 
+# A commit or a release that does not build fails the script. The release's
+# fixture would pass with this commit's binary.
+commit $fixture/HEAD/SHA256SUMS sums
+main=$(<"$repo/cmd/dra-voip-node/main.go")
 commit cmd/dra-voip-node/main.go 'package main'
+run "${usable[@]}" FAKE_RELEASE=testdata/state/v1.3.0/state.db
+check "this commit does not build: fails" [ "$rc" -ne 0 ]
+check "this commit does not build: go's error" has "function main is undeclared"
 tag v1.4.0
-commit README end
-run "${usable[@]}"
-check "no build: exit 1" [ "$rc" -ne 0 ]
-check "no build: go's error" has "function main is undeclared"
+commit cmd/dra-voip-node/main.go "$main"
+run "${usable[@]}" FAKE_RELEASE=testdata/state/v1.4.0/state.db
+check "the release does not build: fails" [ "$rc" -ne 0 ]
+check "the release does not build: go's error" has "function main is undeclared"
 
 if ((fails)); then
   echo "state-compat_test: $fails of $((fails + passes)) checks failed" >&2

@@ -1090,7 +1090,7 @@ jobs:
                   ((IN($e2e[]) | not) or $o["stack-top"] != "false")
                 else true end)] |
             if length > 0 then error("skipped without a reason: \(join(" "))") else true end' <<<"$NEEDS"
-      # Before the first release state-compat passes without a check.
+      # Before the first release state-compat checks only this commit.
       - name: Name the checks that did not apply
         env:
           COMPAT: ${{ needs.state-compat.result }}
