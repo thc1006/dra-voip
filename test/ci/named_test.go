@@ -26,7 +26,7 @@ import (
 	"testing"
 )
 
-// A run of one named test passes only when go test reports that test as
+// A named run passes only when go test reports each of its tests as
 // passed: a renamed test or a changed build tag matches nothing.
 func TestNamedRunsPass(t *testing.T) {
 	dir := t.TempDir()
@@ -70,7 +70,7 @@ func TestNamedRunsPass(t *testing.T) {
 		env   []string
 	}{
 		{
-			tests: []string{"TestOtherAuthorityRefused", "TestBaselineRunReadyWhenStarted", "TestOverlapAcrossAuthorities"},
+			tests: []string{"TestOtherAuthorityRefused", "TestBaselineRunReadyWhenStarted", "TestBaselineRunNotReadyBeforeRound", "TestOverlapAcrossAuthorities"},
 			cmd:   []string{"make", "--no-print-directory", "-C", "../..", "test", "GO=" + fake},
 		},
 		{
@@ -91,31 +91,41 @@ func TestNamedRunsPass(t *testing.T) {
 			env:   []string{fakePath, "RUNNER_TEMP=" + dir},
 		},
 	}
-	// Each test of a run gets line, with NAME replaced, before end.
+	// Each test of a run gets line, with NAME replaced, before end. A
+	// result with omit runs once per test, without that test's line.
 	results := []struct {
 		name, line, end string
 		rc              int
-		pass            bool
+		pass, omit      bool
 	}{
 		{name: "passed", line: "--- PASS: NAME (0.01s)\n", end: "PASS\n", pass: true},
 		{name: "no test matched", end: "testing: warning: no tests to run\nPASS\n"},
 		{name: "skipped", line: "--- SKIP: NAME (0.00s)\n", end: "PASS\n"},
 		{name: "failed after it passed", line: "--- PASS: NAME (0.01s)\n", end: "FAIL\n", rc: 1},
+		{name: "one test missing", line: "--- PASS: NAME (0.01s)\n", end: "PASS\n", omit: true},
 	}
 	for _, run := range runs {
 		for _, r := range results {
-			var printed strings.Builder
-			for _, test := range run.tests {
-				printed.WriteString(strings.ReplaceAll(r.line, "NAME", test))
+			omitted := []string{""}
+			if r.omit {
+				omitted = run.tests
 			}
-			printed.WriteString(r.end)
-			cmd := exec.Command(run.cmd[0], run.cmd[1:]...)
-			cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MAKELEVEL=", "FAKE_TEST="+cmp.Or(run.pkg, run.tests[0]),
-				"FAKE_OUT="+printed.String(), "FAKE_RC="+strconv.Itoa(r.rc))
-			cmd.Env = append(cmd.Env, run.env...)
-			out, err := cmd.CombinedOutput()
-			if (err == nil) != r.pass {
-				t.Errorf("%s, %s: passed %v, want %v; output:\n%s", run.tests, r.name, err == nil, r.pass, out)
+			for _, omit := range omitted {
+				var printed strings.Builder
+				for _, test := range run.tests {
+					if test != omit {
+						printed.WriteString(strings.ReplaceAll(r.line, "NAME", test))
+					}
+				}
+				printed.WriteString(r.end)
+				cmd := exec.Command(run.cmd[0], run.cmd[1:]...)
+				cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MAKELEVEL=", "FAKE_TEST="+cmp.Or(run.pkg, run.tests[0]),
+					"FAKE_OUT="+printed.String(), "FAKE_RC="+strconv.Itoa(r.rc))
+				cmd.Env = append(cmd.Env, run.env...)
+				out, err := cmd.CombinedOutput()
+				if (err == nil) != r.pass {
+					t.Errorf("%s, %s %s: passed %v, want %v; output:\n%s", run.tests, r.name, omit, err == nil, r.pass, out)
+				}
 			}
 		}
 	}
