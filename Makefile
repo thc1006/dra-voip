@@ -207,6 +207,7 @@ verify-hack: fetch-codegen
 		hack/lab/lib_test.sh \
 		test/e2e/g2/workerdrv_test.sh \
 		test/e2e/g2/m04/m04lab_test.sh \
+		test/e2e/g2/sipcase_test.sh \
 		hack/release/build-binary_test.sh \
 		hack/release/package-chart_test.sh \
 		hack/release/push-images_test.sh \
