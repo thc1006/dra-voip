@@ -194,11 +194,16 @@ EOF
   save "$d/snapshot.json" k get pods,resourceslices,endpointownerships,blockquarantines -A -o json
   save "$d/stat.txt" on "$a" 'exec 2>&1; sudo stat -c "%i %W %n" /var/lib/kubelet/plugins_registry/*; sudo ls -la /var/run/cdi /var/lib/dra-voip/claims' || true
   state_db "$a" "$d/state"
-  # relay-1's containers made in this boot; empty, not 0, when crictl
-  # fails. crictl also lists those of the boot before, exited.
-  save "$d/relay-1-containers.txt" on "$a" 'b=$(awk "/^btime /{print \$2}" /proc/stat) && p=$(sudo crictl pods --name "^relay-1$" -q) &&
+  save "$d/relay-1-containers.txt" containers || true
+}
+
+# containers prints how many containers of relay-1 were made in this boot;
+# nothing, not 0, when crictl fails. crictl also lists those of the boot
+# before, exited.
+containers() {
+  on "$a" 'b=$(awk "/^btime /{print \$2}" /proc/stat) && p=$(sudo crictl pods --name "^relay-1$" -q) &&
     c=$(for i in $p; do sudo crictl ps -a --pod "$i" -o json || exit 1; done) &&
-    echo "$c" | sed -n "s/.*\"createdAt\": *\"\([0-9]*\)\".*/\1/p" | awk -v b="$b" "\$1 >= b * 1e9 {n++} END {print n + 0}"' || true
+    echo "$c" | sed -n "s/.*\"createdAt\": *\"\([0-9]*\)\".*/\1/p" | awk -v b="$b" "\$1 >= b * 1e9 {n++} END {print n + 0}"'
 }
 
 # probe prints "spec" and "config" if claim $1's CDI spec and config
@@ -336,6 +341,8 @@ if [[ -n $quiet ]]; then
 fi
 lab_state before
 if [[ $variant == serving ]]; then
+  # The build's record of Kamailio's image, which it pulled.
+  cp "$build/images.json" "$out/lab-images.json"
   install_g2
   g2_relay voip-ns1 relay-1 worker-a
   claim voip-ns1 relay-1 >"$out/relay-1-claim.json"
@@ -349,7 +356,8 @@ if [[ $variant == serving ]]; then
   g2_call call-2 3m </dev/null &
   call2=$!
   # g0run's setup before the call's media takes about 100 s in the lab.
-  wait_for 180 '(($(packets | head -1) > $(head -1 "$out/packets-call-1.txt")))'
+  # Without the media the run goes on, for the judge.
+  wait_for 180 '[[ -e $out/call-2.exit ]] || (($(packets | head -1) > $(head -1 "$out/packets-call-1.txt")))' || true
 else
   install
 fi
@@ -410,6 +418,8 @@ if [[ $variant == starting || $variant == serving ]]; then
 fi
 if [[ $variant == serving ]]; then
   # Last, to tell of call 2 right before the reset.
+  packets >"$out/before/packets-first.txt" || true
+  sleep 1
   packets >"$out/before/packets.txt" || true
   if [[ -e $out/call-2.exit ]]; then echo ended; else echo running; fi >"$out/before/call-2.txt"
 fi
@@ -474,7 +484,14 @@ records
 if [[ $variant == serving ]]; then
   wait "$call2" || true
   call2=
-  # It stops kubelet: after the run's last API read.
+  # Again: kubelet may try the Pod again only about a minute after
+  # dra-voip-node registered. A Pod that failed is not started again.
+  wait_for 120 'k get pod -n voip-ns1 relay-1 -o "jsonpath={.status.phase}" | grep -q -x Failed' || true
+  log "relay-1's containers again"
+  containers >"$out/record/relay-1-containers.txt" || log "record/relay-1-containers.txt: exit $?"
+  # g2_record stops kubelet: after the run's last API read. NoteG2 needs
+  # the Pods as they are when g2_record reads the logs.
+  k get pods -A -o json >"$out/record/pods.json" || log "record/pods.json: exit $?"
   g2_record "$out/record/g2" || log "g2_record: exit $?"
 fi
 lab_state after
