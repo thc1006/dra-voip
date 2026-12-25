@@ -19,6 +19,7 @@ package capture
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -41,9 +42,10 @@ type TCP struct {
 }
 
 // ReadTCP returns the IPv4 TCP segments in a pcap file of a link type
-// ReadUDP reads, as tcpdump -w writes it. It fails on a segment the
-// snaplen cut or that does not decode. A file cut inside a record is not
-// an error: incomplete is set, and the segments before it are returned.
+// ReadUDP reads, as tcpdump -w writes it. A segment the snaplen cut or
+// that does not decode is an error, beside the other segments. A file cut
+// inside a record is not an error: incomplete is set, and the segments
+// before it are returned.
 func ReadTCP(path string) (segs []TCP, incomplete bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -64,15 +66,16 @@ func ReadTCP(path string) (segs []TCP, incomplete bool, err error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("%s: %w", path, err)
 	}
+	var bad error // the first
 	for {
 		data, ci, err := pr.ReadPacketData()
 		switch {
 		case errors.Is(err, io.EOF) && ci.CaptureLength == 0:
-			return segs, false, nil
+			return segs, false, bad
 		case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
-			return segs, true, nil
+			return segs, true, bad
 		case err != nil:
-			return nil, false, fmt.Errorf("%s: %w", path, err)
+			return segs, false, cmp.Or(bad, fmt.Errorf("%s: %w", path, err))
 		}
 		ip, _, ok, _ := ipv4Payload(pr.LinkType(), data)
 		if !ok || len(ip) < 20 || ip[0]>>4 != 4 || ip[9] != uint8(layers.IPProtocolTCP) {
@@ -80,7 +83,8 @@ func ReadTCP(path string) (segs []TCP, incomplete bool, err error) {
 		}
 		s, err := decodeTCP(ip, ci)
 		if err != nil {
-			return nil, false, fmt.Errorf("%s: segment at %v: %w", path, ci.Timestamp, err)
+			bad = cmp.Or(bad, fmt.Errorf("%s: segment at %v: %w", path, ci.Timestamp, err))
+			continue
 		}
 		segs = append(segs, s)
 	}

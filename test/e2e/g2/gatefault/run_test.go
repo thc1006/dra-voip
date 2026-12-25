@@ -34,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -296,6 +297,27 @@ func TestBackendGap(t *testing.T) {
 		if !slices.Contains(sent, want) {
 			t.Errorf("CountedBackend gives no %s, which the capture has", want)
 		}
+	}
+}
+
+// A frame that the snaplen cut is an error too, beside the messages in
+// the others.
+func TestCountedBackendTruncated(t *testing.T) {
+	dir := kindRun(t, "m11")
+	want, err := CountedBackend(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "backend.pcap")
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, pcaptest.SnapLast(b), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dirs, err := CountedBackend(dir); err == nil || !reflect.DeepEqual(dirs, want) {
+		t.Errorf("CountedBackend = %d directions, %v; want the same messages and the cut frame", len(dirs), err)
 	}
 }
 
