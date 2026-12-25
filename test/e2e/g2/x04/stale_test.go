@@ -20,9 +20,12 @@ import (
 	"encoding/binary"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
@@ -50,6 +53,13 @@ func TestStaleQuarantine(t *testing.T) {
 	moves := append(slices.Clone(window), event(3, 115, "quiet-moved", `{"block": "b-1", "epoch": "`+epochA+`"}`))
 	run := append(slices.Clone(moves), state(4, 115.1, "Quarantined"))
 	packet := []capture.UDP{forgedAt(112, from, to, 7)}
+	pending := claimEvent(claimA, "b-1") + claimEvent("c", "")
+	row20 := func(sec float64) string { return at(sec).Format(time.RFC3339Nano) + " row 20\n" }
+	sa := `{"type": "MODIFIED", "object": {"spec": {"setID": 1, "claimUID": "` + claimA + `"}}}` + "\n"
+	// past is r and an event after the watch of C.
+	past := func(r []events.Event) []events.Event {
+		return append(slices.Clone(r), event(r[len(r)-1].Seq+1, 260, "external-lock", "{}"))
+	}
 	for _, tc := range []struct {
 		name   string
 		record []events.Event
@@ -57,7 +67,7 @@ func TestStaleQuarantine(t *testing.T) {
 		files  map[string]string // in place of the run's
 		want   string
 	}{
-		{"quarantined", run, packet, nil, "void whether C still waits"},
+		{"quarantined", run, packet, nil, "holds"},
 		{"Available again", append(slices.Clone(window), state(3, 140, "Cooling"), state(4, 170, "Available")), packet, nil, "fail after 1 forged packets"},
 		{"Cooling, then quarantined", append(slices.Clone(moves), state(4, 140, "Cooling"), state(5, 141, "Quarantined")), packet, nil, "fail after 1 forged packets"},
 		{"still Cleaning", window, packet, nil, "fail after 1 forged packets"},
@@ -78,15 +88,24 @@ func TestStaleQuarantine(t *testing.T) {
 		{"no moved counter", append(slices.Clone(window), state(3, 115, "Quarantined")), packet, nil, "void b-1 was quarantined, but not because"},
 		{"no window", []events.Event{cleaningAt(1, 100), state(2, 115, "Quarantined")}, packet, nil, "void the record has no quiet window"},
 		{"an event lost", append(slices.Clone(moves), state(5, 115.1, "Quarantined")), packet, nil, "void the record may lack an event"},
+		{"C prepared", append(slices.Clone(run), event(5, 150, "prepare-result", `{"claim": "c", "error": "BlockNotAvailable: x"}`)), packet, nil, "fail worker-a had a Prepare of claim c"},
+		{"C allocated", run, packet, map[string]string{"watch-resourceclaims.json": pending + claimEvent("c", "b-1") + claimEvent("c", "")}, "fail claim c got an allocation"},
+		{"C not in the watch", run, packet, map[string]string{"watch-resourceclaims.json": claimEvent(claimA, "b-1")}, "void the watch never showed claim c"},
+		{"C in a set", run, packet, map[string]string{"watch-setauthorities.json": sa + `{"object": {"spec": {"setID": 1, "claimUID": "c"}}}`}, "fail set 1 got claim c"},
+		{"the sets' watch torn", run, packet, map[string]string{"watch-setauthorities.json": sa + "{"}, "void the watch of the claims or of the sets"},
+		{"the claims' watch torn", run, packet, map[string]string{"watch-resourceclaims.json": pending + "{"}, "void the watch of the claims or of the sets"},
+		{"watched for 149 s", run, packet, map[string]string{"steps.txt": row20(258)}, "void C was watched for 2m29s"},
+		{"no row 20", run, packet, map[string]string{"steps.txt": at(500).Format(time.RFC3339Nano) + " row observe\n"}, "void steps.txt has no row 20"},
+		{"C allocated, no forged packet", run[:2], nil, map[string]string{"watch-resourceclaims.json": pending + claimEvent("c", "b-1")}, "void no forged packet"},
 		{"forge.txt not whole", run, packet, map[string]string{"forge.txt": "sent 7 11"}, "void the forged packets are not all judged"},
 		{"forge.txt cut in its last number", run, packet, map[string]string{"forge.txt": "sent 7 1120 2"}, "void the forged packets are not all judged: forge.txt ends within a line"},
 		{"a broken line in forge.txt, then Cooling", append(slices.Clone(moves), state(4, 140, "Cooling")), packet, map[string]string{"forge.txt": "sent 6\nsent 7 1120 2\n"}, "fail after 1 forged packets"},
 		{"no media range", run, packet, map[string]string{"endpointownerships.json": `{"items": []}`}, "void the forged packets are not all judged"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The record goes on past the watch of C.
-			dir := isolationRun(t, append(slices.Clone(tc.record), event(tc.record[len(tc.record)-1].Seq+1, 260, "external-lock", "{}")), tc.udps)
-			files := map[string]string{"forge.txt": "# pid 5 77\nsent 6 960 1\nsent 7 1120 2\n"}
+			dir := isolationRun(t, past(tc.record), tc.udps)
+			files := map[string]string{"forge.txt": "# pid 5 77\nsent 6 960 1\nsent 7 1120 2\n", "watch-resourceclaims.json": pending, "watch-resourceclaims.whole": "",
+				"watch-setauthorities.json": sa, "watch-setauthorities.whole": "", "steps.txt": row20(259)}
 			maps.Copy(files, tc.files)
 			for name, b := range files {
 				labfake.WriteFiles(t, map[string]string{filepath.Join(dir, name): b})
@@ -103,6 +122,31 @@ func TestStaleQuarantine(t *testing.T) {
 		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "forge.txt"): "sent 7 1120 2\n"})
 		if o, err := StaleQuarantine(dir); err != nil || !first(o, "x04-stale-quarantine", "void the record ended too early") {
 			t.Errorf("StaleQuarantine() of a record that ended early = %+v, %v; want void", o, err)
+		}
+	}
+	// staleRun writes a run with the record r, in which C got got.
+	staleRun := func(r []events.Event, got string) func() string {
+		return func() string {
+			dir := isolationRun(t, past(r), packet)
+			for f, b := range map[string]string{"forge.txt": "sent 7 1120 2\n", "watch-resourceclaims.json": pending + got, "watch-setauthorities.json": sa, "steps.txt": row20(259),
+				"watch-resourceclaims.whole": "", "watch-setauthorities.whole": ""} {
+				labfake.WriteFiles(t, map[string]string{filepath.Join(dir, f): b})
+			}
+			return dir
+		}
+	}
+	files := []string{"forge.txt", "watch-resourceclaims.json", "watch-setauthorities.json", "steps.txt", "endpointownerships.json"}
+	lackingFiles(t, staleRun(run, ""), StaleQuarantine, append(files, "handover.json", "capture/tap-lm-worker-a.pcap")...)
+	stillFails(t, staleRun(append(slices.Clone(moves), state(4, 140, "Cooling")), ""), StaleQuarantine, files...)
+	stillFails(t, staleRun(run, strings.Repeat(claimEvent("c", "b-1"), 4)), StaleQuarantine, files...)
+	// Each watch must have run to the end.
+	for _, f := range []string{"watch-resourceclaims.whole", "watch-setauthorities.whole"} {
+		dir := staleRun(run, "")()
+		if err := os.Remove(filepath.Join(dir, f)); err != nil {
+			t.Fatal(err)
+		}
+		if o, err := StaleQuarantine(dir); err != nil || !first(o, "x04-stale-quarantine", "void the watch of the claims or of the sets") {
+			t.Errorf("StaleQuarantine() without %s = %+v, %v; want void", f, o, err)
 		}
 	}
 }
