@@ -112,6 +112,20 @@ Only an administrator can change those namespaces' `pod-security.kubernetes.io` 
 afterwards
 ([vap-namespaces.yaml](../deployments/helm/dra-voip/templates/vap-namespaces.yaml)).
 
+Kamailio's PostgreSQL listens only on a socket in an `emptyDir` of its Pod. Root on the
+Pod's node can still connect to it and change the dialogs and sets it stores, and so can a
+process in the Pod or another Pod on that node that reaches the node's files. Kamailio's
+namespace enforces neither `baseline` nor `restricted`, and neither standard checks what a
+PersistentVolume points to. So limit who can do any of these:
+
+- create PersistentVolumes, since one of type `hostPath` or `local` holds files of a node;
+- create or change Pods, directly or through a Deployment or another workload, in
+  Kamailio's namespace and in any other that enforces neither standard. Pod Security
+  allows a `hostPath` volume and a privileged container there, and `hostPID`, which may
+  also reach the node's files;
+- use `kubectl exec` or add ephemeral containers in those namespaces;
+- use the `nodes/proxy` subresource, which can run commands in any Pod of a node.
+
 ## CNTi has not been run
 
 The [CNTi test suite](https://github.com/lfn-cnti/testsuite) has not been run on this
