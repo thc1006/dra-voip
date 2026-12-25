@@ -410,6 +410,21 @@ worker-c and create it again, as nothing runs `kubeadm reset` on it. `remove-wor
 removes the domain and its files and leaves the Node to the run. `revert` removes worker-c
 first, so an attempt leaves nothing of it. Remove worker-c before `down`.
 
+### ua-a behind a NAT
+
+*Not yet run from this guide.*
+
+```
+labctl ua-nat-up
+labctl ua-nat-down
+```
+
+`ua-nat-up` makes ua-1 the NAT of case N01, which keeps the port. It makes the network
+namespace `dravoip-lab-uanat` on ua-1 with ua-a's inside address, 10.77.1.21, and translates
+the UDP sent from it to 10.77.0.21. Nothing starts ua-a in the namespace yet. `ua-nat-down`
+removes the namespace, its veth and the nft table. It leaves IP forwarding on and
+conntrack's UDP timeouts set in ua-1; `revert` undoes them.
+
 ## G0b runs
 
 A G0b suite plans each item of the G0b baseline three times with an approved oracle, and

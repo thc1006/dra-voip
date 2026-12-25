@@ -76,6 +76,9 @@ subcommands:
             as JSON: vm, name, op, the snapshot's state and the times
             around its virsh call. They and the worker-c commands take the
             lab lock, or with -lock-fd N the one their parent holds on fd N
+  ua-nat-up    put ua-a's network namespace on ua-1 behind a NAT that
+            keeps its port
+  ua-nat-down  remove that NAT; revert does too
 
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
@@ -208,7 +211,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	case "job":
 		return jobMain(args, stdout, stderr)
 	case "up", "down", "check", "snapshot", "revert", "rebuild", "suite", "worker-snapshot", "worker-revert", "worker-snapshot-delete",
-		"create-worker-c", "join-worker-c", "remove-worker-c":
+		"create-worker-c", "join-worker-c", "remove-worker-c", "ua-nat-up", "ua-nat-down":
 	default:
 		return fail(2, fmt.Errorf("unknown subcommand %q", cmd))
 	}
@@ -313,6 +316,10 @@ func run(ctx context.Context, cmd string, e Env, f flags, lock *os.File, stdout 
 		return JoinWorkerC(ctx, e, f.node)
 	case cmd == "remove-worker-c":
 		return RemoveWorkerC(ctx, e, s.Current.StateFile.BuildID)
+	case cmd == "ua-nat-up":
+		return UANatUp(ctx, e)
+	case cmd == "ua-nat-down":
+		return UANatDown(ctx, e)
 	case cmd == "suite":
 		o := SuiteOptions{Dir: f.dir, Oracle: f.oracle, G0run: f.g0run, Lock: lock}
 		if o.G0run == "" {
