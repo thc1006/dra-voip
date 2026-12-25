@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -294,7 +296,8 @@ func TestM18BridgeNoCapture(t *testing.T) {
 			if how == "empty" {
 				files["lm-worker-a.pcap"] = ""
 			}
-			obs, err := M18(variantDir(t, "bridge", files))
+			dir := variantDir(t, "bridge", files)
+			obs, err := M18(dir)
 			if err != nil {
 				t.Fatalf("%s: M18() = %v", how, err)
 			}
@@ -302,8 +305,50 @@ func TestM18BridgeNoCapture(t *testing.T) {
 			if o.Kind != "m18-bridge-spoof" || o.Result != want {
 				t.Errorf("%s, %d dropped: got %s %s %q, want m18-bridge-spoof %s", how, spoofed, o.Kind, o.Result, o.Reasons, want)
 			}
-			if !strings.Contains(fmt.Sprint(o.Reasons), "the capture of worker-a's tap") {
-				t.Errorf("%s: reasons %q do not name the capture", how, o.Reasons)
+			if r := fmt.Sprint(o.Reasons); !strings.Contains(r, "the capture of worker-a's tap") || strings.Contains(r, dir) {
+				t.Errorf("%s: reasons %q do not name the capture, or name the directory", how, o.Reasons)
+			}
+		}
+	}
+}
+
+// An injector's output or a bridge listing that is missing, empty or cut
+// voids the run, and hides no forged packet that the capture has.
+func TestM18BridgeFile(t *testing.T) {
+	for file, reason := range map[string]string{"injector-forge.txt": "injector's output", "injector-foreign.txt": "injector's output",
+		"bridge-before.json": "bridge-before.json", "bridge-after.json": "bridge-after.json"} {
+		for _, how := range []string{"missing", "empty", "cut"} {
+			for _, want := range []runjson.JudgmentResult{"void", "fail"} {
+				b := bridgeRun()
+				if want == "fail" {
+					b.Tap = append(b.Tap, forgedPacket())
+				}
+				dir := variantDir(t, "bridge", bridgeFiles(t, b))
+				f := filepath.Join(dir, file)
+				data, err := os.ReadFile(f)
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch how {
+				case "missing":
+					err = os.Remove(f)
+				case "empty":
+					err = os.WriteFile(f, nil, 0o644)
+				default:
+					err = os.WriteFile(f, data[:len(data)/2], 0o644)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				obs, err := M18(dir)
+				if err != nil {
+					t.Fatalf("%s %s: M18() = %v", file, how, err)
+				}
+				o := obs[len(obs)-1]
+				reasons := fmt.Sprint(o.Reasons)
+				if o.Kind != "m18-bridge-spoof" || o.Result != want || !strings.Contains(reasons, reason) || strings.Contains(reasons, dir) {
+					t.Errorf("%s %s: got %s %s %q, want m18-bridge-spoof %s for %s, and no directory", file, how, o.Kind, o.Result, o.Reasons, want, reason)
+				}
 			}
 		}
 	}
