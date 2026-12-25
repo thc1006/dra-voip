@@ -452,22 +452,28 @@ func (r *VariantRun) JudgeD11() {
 
 // JudgeRegisterEarly sets the verdict of D11-G1's register-early, whose
 // fault point, if hit, makes dra-voip-node register before the rebuild:
-// PASS when d11-rebuild-before-register fails. It is INVALID when the
-// point was not hit, when the observation holds or fails for a spec never
-// written back, as the check then did not see the order, or for any
-// reason d11Voids returns. The other observations are recorded only.
+// PASS only when d11-rebuild-before-register fails. It is INVALID when the
+// point was not hit, when the observation is missing, has another result or
+// fails for a spec never written back, as the check then did not see the
+// order, or for any reason d11Voids returns. The other observations are
+// recorded only.
 func (r *VariantRun) JudgeRegisterEarly(hit bool) {
 	voids := d11Voids(r.Observations)
 	if !hit {
 		voids = append(voids, "environment-assumption/d11-rebuild-before-register: the fault point start/register-early was not hit")
 	}
+	judged := false
 	for _, o := range r.Observations {
 		if o.Kind != "d11-rebuild-before-register" {
 			continue
 		}
-		if o.Result == "holds" || slices.ContainsFunc(o.Reasons, func(r runjson.Reason) bool { return strings.Contains(string(r), neverIn) }) {
-			voids = append(voids, "observation-requirement/d11-rebuild-before-register: the check did not see dra-voip-node register before the rebuild")
+		judged = true
+		if o.Result != "fail" || slices.ContainsFunc(o.Reasons, func(r runjson.Reason) bool { return strings.Contains(string(r), neverIn) }) {
+			voids = append(voids, runjson.Reason(fmt.Sprintf("observation-requirement/d11-rebuild-before-register: the check did not see dra-voip-node register before the rebuild: its result is %+q", o.Result)))
 		}
+	}
+	if !judged {
+		voids = append(voids, "observation-requirement/d11-rebuild-before-register: the run has no such observation")
 	}
 	r.Verdict = &runjson.Verdict{Value: "PASS"}
 	if len(voids) > 0 {
