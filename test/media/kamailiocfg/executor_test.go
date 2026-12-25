@@ -131,6 +131,7 @@ func TestExecutor(t *testing.T) {
 		Labels:      map[string]string{"io.dravoip.tool": "executor-test"},
 		HostNetwork: true,
 		AsCaller:    true,
+		FollowLogs:  true,
 		Mounts:      []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}, listMount(t, uaList)},
 		Args:        []string{"-f", "/cfg/g2.cfg", "-l", sip}, Env: pgEnv(port)})
 	if err != nil {
@@ -263,7 +264,7 @@ func TestExecutorRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rt.Remove(context.Background(), k.name) })
-	k.spec = containers.Spec{Name: k.name, Image: kamailiocfg.Image, HostNetwork: true, AsCaller: true,
+	k.spec = containers.Spec{Name: k.name, Image: kamailiocfg.Image, HostNetwork: true, AsCaller: true, FollowLogs: true,
 		Labels: map[string]string{"io.dravoip.tool": "executor-test"},
 		Mounts: []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}, listMount(t, uaList)},
 		Args:   []string{"-f", "/cfg/g2.cfg", "-l", "udp:" + k.sip.String()}, Env: pgEnv(port)}

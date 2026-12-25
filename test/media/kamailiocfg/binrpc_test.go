@@ -93,7 +93,7 @@ func TestBinrpc(t *testing.T) {
 	// A unique name and no network, so that it can run next to G0a.
 	name := fmt.Sprintf("dravoip-binrpc-test-%d", os.Getpid())
 	err = rt.Start(t.Context(), containers.Spec{Name: name, Image: kamailiocfg.Image,
-		Labels: map[string]string{"io.dravoip.tool": "binrpc-test"}, AsCaller: true,
+		Labels: map[string]string{"io.dravoip.tool": "binrpc-test"}, AsCaller: true, FollowLogs: true,
 		Mounts: []containers.Mount{{Host: dir, Container: "/cfg"}}, Args: []string{"-f", "/cfg/binrpc.cfg"}})
 	t.Cleanup(func() { _ = rt.Remove(context.Background(), name) })
 	if err != nil {
