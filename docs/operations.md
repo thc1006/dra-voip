@@ -347,6 +347,11 @@ draining relays, once more each time it runs, and `dra-voip-plan force-stop` sto
 voip-controller leaves the Pod of a relay stopped that way: read its log, then delete it
 with `kubectl delete pod -n <namespace> <pod>`.
 
+The deadline of 14,734 seconds is longer than the 14,400 seconds after its ACK at which
+Kamailio ends a call. A relay Pod of protocol 2 has a grace period of 600 seconds, and
+the relay keeps the last 30 of them to stop, which leaves the 570 seconds below. No Helm
+value changes these three bounds in this release.
+
 The steps below end the relays by deleting their Pods, and have not been followed with a
 RelayDrain request. With `relay.protocol` 1, a relay ends its calls at once, and
 without demo media voip-relay does not start RTPengine, so it carries none. A relay of
