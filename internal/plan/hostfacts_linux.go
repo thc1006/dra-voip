@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -38,14 +39,15 @@ import (
 	"github.com/thc1006/dra-voip/internal/nftcount"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// CollectHost runs the probes of node-facts on this host. counters are
-// the nft counters the node's blocks need. Once dra-voip is installed,
-// the state directory is the node's and is not tried.
-func CollectHost(ctx context.Context, counters []string, installed bool) (HostFacts, error) {
+// CollectHost runs the probes of node-facts on this host. The node's blocks
+// need the nft counters in counters and the port ranges in ports. Once
+// dra-voip is installed, the state directory is the node's and is not tried.
+func CollectHost(ctx context.Context, counters []string, ports []Ports, installed bool) (HostFacts, error) {
 	f := HostFacts{NetNSMode: proc.ProbeNetNSMode().String(), Errs: map[string]string{}}
-	if err := collectPorts(ctx, &f); err != nil {
+	if err := collectPorts(ctx, &f, ports); err != nil {
 		return f, err
 	}
 	collectRuntime(ctx, &f, counters)
@@ -141,14 +143,15 @@ func directRead(path string) error {
 
 // Seams for tests.
 var (
-	sysctlDir  = "/proc/sys/net/ipv4"
-	procDir    = "/proc"
-	readSocket = sockdiag.Read
+	sysctlDir = "/proc/sys/net/ipv4"
+	procDir   = "/proc"
+	sockets   = sockdiag.Reader{All: sockdiag.Read, Ports: sockdiag.ReadPorts, Every: true}
 )
 
-// collectPorts reads the port sysctls, the IPv4 addresses, the UDP and TCP
-// sockets and the commands of the processes that hold them.
-func collectPorts(ctx context.Context, f *HostFacts) error {
+// collectPorts reads the port sysctls, the IPv4 addresses, the sockets on
+// dra-voip-node's readyz port and on ports, and the commands of the
+// processes that hold them.
+func collectPorts(ctx context.Context, f *HostFacts, ports []Ports) error {
 	for name, dst := range map[string]*string{"ip_local_port_range": &f.PortRange,
 		"ip_local_reserved_ports": &f.ReservedPorts, "ip_unprivileged_port_start": &f.UnprivilegedPortStart} {
 		b, err := os.ReadFile(filepath.Join(sysctlDir, name))
@@ -166,11 +169,18 @@ func collectPorts(ctx context.Context, f *HostFacts) error {
 			f.Addresses = append(f.Addresses, p.Addr())
 		}
 	}
-	if f.UDP, err = readSocket(ctx, sockdiag.UDP); err != nil {
-		return err
-	}
-	if f.TCP, err = readSocket(ctx, sockdiag.TCP); err != nil {
-		return err
+	f.UDP.Complete, f.TCP.Complete = true, true
+	for _, p := range append(ports, Ports{sockdiag.TCP, readyzIP, endpoint.NodeReadyzPort, endpoint.NodeReadyzPort}) {
+		s, err := sockets.Occupied(ctx, p.Bind, p.Proto, p.First, p.Last)
+		if err != nil {
+			return err
+		}
+		d := &f.UDP
+		if p.Proto == sockdiag.TCP {
+			d = &f.TCP
+		}
+		d.Sockets = slices.Concat(d.Sockets, s.Live, s.Orphan)
+		d.Complete = d.Complete && s.Complete
 	}
 	f.Owners = socketOwners()
 	return nil

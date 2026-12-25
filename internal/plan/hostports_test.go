@@ -64,6 +64,18 @@ func TestNodePortRange(t *testing.T) {
 	}
 }
 
+func TestParsePorts(t *testing.T) {
+	want := Ports{sockdiag.TCP, netip.MustParseAddr("127.0.0.1"), 26001, 26002}
+	if p, err := ParsePorts(want.String()); p != want || err != nil {
+		t.Errorf("%v parsed as %v, %v", want, p, err)
+	}
+	for _, bad := range []string{"", "sctp/127.0.0.1:1-2", "tcp/127.0.0.1", "tcp/127.0.0.1:2-1", "tcp/localhost:1-2", "udp/127.0.0.1:1"} {
+		if p, err := ParsePorts(bad); err == nil {
+			t.Errorf("%q parsed as %v", bad, p)
+		}
+	}
+}
+
 func TestHostSysctls(t *testing.T) {
 	f := HostFacts{PortRange: "32768\t60999", ReservedPorts: "9440,30000-30010", UnprivilegedPortStart: "1024"}
 	nf, err := nodeFacts(f)
@@ -123,7 +135,10 @@ func TestPreflightHostPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(args) != "map[a:[-counters media-ep-10.77.0.11] b:[-counters media-ep-10.77.0.12] c:[]]" {
+	if fmt.Sprint(args) != "map[a:[-counters media-ep-10.77.0.11 "+
+		"-ports udp/10.77.0.11:20000-20255,udp/10.77.0.11:25001-25001,tcp/127.0.0.1:26001-26001] "+
+		"b:[-counters media-ep-10.77.0.12 "+
+		"-ports udp/10.77.0.12:20000-20255,udp/10.77.0.12:25001-25001,tcp/127.0.0.1:26001-26001] c:[]]" {
 		t.Errorf("node-facts arguments %q", args)
 	}
 	want := []string{

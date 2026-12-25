@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -107,13 +108,15 @@ func TestMainNodeFacts(t *testing.T) {
 	old := collectHost
 	t.Cleanup(func() { collectHost = old })
 	var counters []string
+	var ports []plan.Ports
 	var installed bool
-	collectHost = func(_ context.Context, c []string, i bool) (plan.HostFacts, error) {
-		counters, installed = c, i
+	collectHost = func(_ context.Context, c []string, p []plan.Ports, i bool) (plan.HostFacts, error) {
+		counters, ports, installed = c, p, i
 		return plan.HostFacts{NetNSMode: "ioctl", KubeletVerbosity: "4"}, nil
 	}
 	var stdout, stderr bytes.Buffer
-	if rc := Main([]string{"node-facts", "-counters", "media-ep-1,media-ep-2"}, &stdout, &stderr); rc != 0 {
+	if rc := Main([]string{"node-facts", "-counters", "media-ep-1,media-ep-2",
+		"-ports", "udp/10.77.0.11:20000-20255,tcp/127.0.0.1:26001-26001"}, &stdout, &stderr); rc != 0 {
 		t.Fatalf("exit %d, stderr %q", rc, stderr.String())
 	}
 	var f plan.HostFacts
@@ -122,6 +125,12 @@ func TestMainNodeFacts(t *testing.T) {
 	}
 	if !slices.Equal(counters, []string{"media-ep-1", "media-ep-2"}) || installed {
 		t.Errorf("counters %q, installed %v", counters, installed)
+	}
+	if fmt.Sprint(ports) != "[udp/10.77.0.11:20000-20255 tcp/127.0.0.1:26001-26001]" {
+		t.Errorf("ports %v", ports)
+	}
+	if rc := Main([]string{"node-facts", "-ports", "x"}, &stdout, &stderr); rc == 0 {
+		t.Error("bad -ports accepted")
 	}
 	if rc := Main([]string{"node-facts", "-installed"}, &stdout, &stderr); rc != 0 || !installed {
 		t.Errorf("-installed: exit %d, installed %v", rc, installed)
