@@ -47,6 +47,9 @@ func (e *Executor) Witness(ctx context.Context, name string) error {
 	defer e.mu.Unlock()
 	err := e.witness(ctx, name)
 	r, refused := errors.AsType[*refusal](err)
+	if refused {
+		err = fmt.Errorf("no witness is written: %w", err)
+	}
 	switch {
 	case err == nil:
 		delete(e.refused, name)
@@ -147,7 +150,7 @@ type refusal struct {
 	err    error
 }
 
-func (r *refusal) Error() string { return "no witness is written: " + r.err.Error() }
+func (r *refusal) Error() string { return r.err.Error() }
 
 func (r *refusal) Unwrap() error { return r.err }
 
