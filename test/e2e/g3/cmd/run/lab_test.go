@@ -1649,6 +1649,27 @@ func TestLabDryRunD08(t *testing.T) {
 	}
 }
 
+// F02 and F03 run each variant on the lab as on kind, with f02lab.sh and
+// one block on each worker.
+func TestLabDryRunF02(t *testing.T) {
+	for id, variants := range map[string][]string{"F02": {"cut", "force-delete", "node-deleted", "out-of-service"}, "F03": {"pod", "claim"}} {
+		ev, state := t.TempDir(), t.TempDir()
+		var out bytes.Buffer
+		args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", id}
+		if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
+			t.Fatalf("run(%q) = %d, want 0", args, got)
+		}
+		for _, v := range variants {
+			dir := filepath.Join(ev, id, v)
+			for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " blocks=1\n", "\nF02_VARIANT=" + v + " test/e2e/g3/f02lab.sh " + dir + "\n"} {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("%s: dry run printed\n%s\nwithout %q", id, out.String(), want)
+				}
+			}
+		}
+	}
+}
+
 // A case that differs on the lab runs its lab variants with its lab
 // install, and all of them unless named.
 func TestLabDryRunLabCase(t *testing.T) {

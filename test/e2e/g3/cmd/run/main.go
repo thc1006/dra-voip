@@ -70,13 +70,13 @@ var cases = []g3.Case{
 			{Name: "memory-after-cas", Env: []string{"D14_VARIANT=memory-after-cas"}, Install: []string{"blocks=2"}},
 		}}},
 	{ID: "F01", Driver: "test/e2e/g3/f01.sh", Variants: []g3.Variant{{Name: ""}}},
-	{ID: "F02", Driver: "test/e2e/g3/f02.sh", Variants: []g3.Variant{
+	{ID: "F02", Driver: "test/e2e/g3/f02.sh", LabDriver: "test/e2e/g3/f02lab.sh", Variants: []g3.Variant{
 		{Name: "cut", Env: []string{"F02_VARIANT=cut"}},
 		{Name: "force-delete", Env: []string{"F02_VARIANT=force-delete"}},
 		{Name: "node-deleted", Env: []string{"F02_VARIANT=node-deleted"}},
 		{Name: "out-of-service", Env: []string{"F02_VARIANT=out-of-service"}},
 	}},
-	{ID: "F03", Driver: "test/e2e/g3/f02.sh", Variants: []g3.Variant{
+	{ID: "F03", Driver: "test/e2e/g3/f02.sh", LabDriver: "test/e2e/g3/f02lab.sh", Variants: []g3.Variant{
 		{Name: "pod", Env: []string{"F02_VARIANT=pod"}},
 		{Name: "claim", Env: []string{"F02_VARIANT=claim"}},
 	}},
