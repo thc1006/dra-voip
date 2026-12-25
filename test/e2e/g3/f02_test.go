@@ -521,6 +521,13 @@ func TestF02RecordNotWhole(t *testing.T) {
 			c.Record[stopAt].Kind = "stop"
 			c.NodePods = append(c.NodePods, got(26*time.Minute, nodePod(23*time.Minute)))
 		}, 24 * time.Minute, "fail"},
+		{"a second process, one start seen, the other as the last one", func(c *Cut) {
+			second(c)
+			c.Record[stopAt].Kind = "stop"
+			p := nodePod(24 * time.Minute)
+			p.Status.ContainerStatuses[0].LastTerminationState.Terminated = &corev1.ContainerStateTerminated{StartedAt: metav1.NewTime(t0.Add(23 * time.Minute))}
+			c.NodePods = append(c.NodePods, got(26*time.Minute, p))
+		}, 24 * time.Minute, "void"},
 		{"only the second process, while relay-a ran", func(c *Cut) { second(c); c.Record = c.Record[freedAt:] }, relayRan, "fail"},
 		{"only the second process", func(c *Cut) { second(c); c.Record = c.Record[freedAt:] }, 24 * time.Minute, "void"},
 		{"two boots", func(c *Cut) { c.Record[freedAt].BootID = "2" }, 24 * time.Minute, "void"},
@@ -529,6 +536,11 @@ func TestF02RecordNotWhole(t *testing.T) {
 			c.Record, c.NodePods[0].Type = c.Record[:freedAt], "DELETED"
 			c.Record[stopAt].Kind = "stop"
 		}, 24 * time.Minute, "fail"},
+		{"no Pod left, only the first process stopped", func(c *Cut) {
+			second(c)
+			c.Record, c.NodePods[0].Type = slices.Delete(c.Record, freedAt, freedAt+1), "DELETED"
+			c.Record[stopAt].Kind, c.Record[freedAt].Seq = "stop", 1
+		}, 28 * time.Minute, "void"},
 		{"no Cleaning, the log cut, before its last event", func(c *Cut) { c.Record, c.Torn = c.Record[:freedAt], true }, 22 * time.Minute, "fail"},
 		{"no Cleaning, the log cut, after its last event", func(c *Cut) { c.Record, c.Torn = c.Record[:freedAt], true }, 24 * time.Minute, "void"},
 		{"the log cut after Cleaning", func(c *Cut) { c.Torn = true }, 25*time.Minute + 30*time.Second, "holds"},
@@ -551,6 +563,45 @@ func TestF02RecordNotWhole(t *testing.T) {
 			c.Claims = append(c.Claims, got(tt.at, holding("cp")))
 			if got := SchedulerLayer("f02-scheduler-layer", c); got.Result != tt.want {
 				t.Errorf("SchedulerLayer() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
+// The driver layer is void when the record lacks events from the cut on,
+// and a grant in the record still fails it.
+func TestF02DriverRecord(t *testing.T) {
+	const lockAt, grantAt, refusedAt = 1, 2, 3 // in the record
+	for _, tt := range []struct {
+		name   string
+		change func(*Cut)
+		want   runjson.JudgmentResult
+	}{
+		{"a grant while relay-a ran", func(*Cut) {}, "fail"},
+		{"a gap there", func(c *Cut) { c.Record = slices.Delete(c.Record, grantAt, grantAt+1) }, "void"},
+		{"a gap before the grant", func(c *Cut) { c.Record = slices.Delete(c.Record, lockAt, lockAt+1) }, "fail"},
+		{"no grant and no gap", func(c *Cut) { c.Record = slices.Delete(c.Record, grantAt, grantAt+1); numbered(c.Record) }, "holds"},
+		{"a gap after the window", func(c *Cut) {
+			c.Record = append(slices.Delete(c.Record, grantAt, grantAt+1), event(t, 0, 27*time.Minute, "external-lock", nil))
+			numbered(c.Record)
+			c.Record[len(c.Record)-1].Seq++
+		}, "holds"},
+		{"only a second process, from after the grant", func(c *Cut) {
+			c.Record = c.Record[refusedAt:]
+			for i := range c.Record {
+				c.Record[i].Process, c.Record[i].Seq = "second", uint64(i+1)
+			}
+		}, "void"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := cut(t)
+			c.Record = []events.Event{c.Record[0], event(t, 0, 19*time.Minute, "external-lock", nil),
+				event(t, 0, 20*time.Minute+5*time.Second, "prepare-result", map[string]string{"claim": "ct", "cdiID": "dra.voip/block=b1"}),
+				event(t, 0, 20*time.Minute+10*time.Second, "prepare-result", map[string]string{"claim": "ct", "error": heldBy}), c.Record[1], c.Record[3]}
+			numbered(c.Record)
+			tt.change(&c)
+			if got := DriverLayer("f02-driver-layer", c); got.Result != tt.want {
+				t.Errorf("DriverLayer() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}
 		})
 	}
