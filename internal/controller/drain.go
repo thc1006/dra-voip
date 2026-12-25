@@ -72,10 +72,13 @@ const (
 // and for nodes, and refuses the others. It takes the relay's set out of
 // the candidates, marked drained, waits until the executor applied that,
 // and only then writes the RelayEpoch's spec.drain, so that no new call
-// is sent to a draining relay. It reports in each request's conditions.
+// is sent to a draining relay. For a relay of a block its node does not
+// own it changes no set, and waits until the executor applied that the
+// set is no candidate for it. It reports in each request's conditions.
 // Deleting a request does not cancel a drain that began.
 type Drainer struct {
 	Requests   RelayDrains
+	Owners     Ownerships
 	Epochs     RelayEpochs
 	Sets       SetAuthorities
 	Drains     EpochDrains
@@ -90,6 +93,8 @@ type Drainer struct {
 	failed map[string]string
 	// The Pods of ended epochs that are deleted or gone.
 	cleared map[nodePod]bool
+	// The EndpointOwnerships of this pass.
+	records []v1alpha1.EndpointOwnership
 }
 
 // Run carries out the requests with term until ctx ends.
@@ -117,6 +122,14 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		d.Log.Warn("RelayEpochs not listed", "err", err)
 		return
 	}
+	// Read after the epochs: a node writes its record before it creates a
+	// RelayEpoch.
+	records, err := d.Owners.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		d.Log.Warn("EndpointOwnerships not listed", "err", err)
+		return
+	}
+	d.records = records.Items
 	failed := map[string]string{}
 	// The relay Pods and the nodes that an open request names.
 	named, nodes := map[nodePod]bool{}, map[string]bool{}
@@ -156,7 +169,7 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		// marked drained for the epoch.
 		if named[nodePod{re.Spec.Node, re.Spec.PodUID}] || nodes[re.Spec.Node] || !slices.ContainsFunc(sets.Items, func(sa v1alpha1.SetAuthority) bool {
 			return (sa.Spec.Drained || sa.Spec.Candidate && re.Spec.Drain.Requested) && sa.Spec.ClaimUID == re.Spec.ClaimUID && sa.Spec.Epoch == re.Spec.Epoch
-		}) {
+		}) || kube.EpochOwned(d.records, re) != nil {
 			continue
 		}
 		_, err := d.drainEpoch(ctx, term, nil, re, noCondition)
@@ -376,8 +389,9 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 		}
 		return set(condCompleted, done, n.EndReason, "RelayEpoch %s ended with %s", re.Name, n.EndReason) || ended, nil
 	}
+	owned := kube.EpochOwned(d.records, re) == nil
 	if re.Spec.Drain.Requested {
-		if out, err := d.outOfCandidates(ctx, term, re); !out || err != nil {
+		if out, err := d.outOfCandidates(ctx, term, re, owned); !out || err != nil {
 			return false, err
 		}
 		changed := set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, re.Spec.Drain.Deadline)
@@ -391,15 +405,20 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 		return changed || ended, err
 	}
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
+	if !owned && apierrors.IsNotFound(err) {
+		return d.askDrain(ctx, re, set)
+	}
 	if err != nil {
 		return false, err
 	}
 	changed := false
+	same := sa.Spec.ClaimUID == re.Spec.ClaimUID && sa.Spec.Epoch == re.Spec.Epoch
 	switch s, st := sa.Spec, sa.Status; {
 	// Only a registered set can be a candidate. The Registrar registers
-	// a Registrable epoch, so until then the drain waits. A Draining
-	// epoch whose tuple is not in the set was never registered.
-	case s.ClaimUID != re.Spec.ClaimUID || s.Epoch != re.Spec.Epoch:
+	// a Registrable epoch of a block its node owns, so until then the
+	// drain waits. A Draining epoch whose tuple is not in the set was
+	// never registered.
+	case owned && !same:
 		if !asked || re.Status.Node.Phase != "Draining" {
 			return false, nil
 		}
@@ -409,8 +428,10 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 	// The set is the newer leader's to write.
 	case s.Term > term:
 		return false, nil
+	case !owned && same && s.Candidate:
+		return false, nil
 	// The executor refuses the term of a deposed leader.
-	case s.Candidate || !s.Drained || s.Term != term:
+	case owned && (s.Candidate || !s.Drained || s.Term != term):
 		sa.Spec.Candidate, sa.Spec.Drained, sa.Spec.Term = false, true, term
 		sa.Spec.Revision++
 		_, err = d.Sets.Update(ctx, sa)
@@ -423,13 +444,20 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 	default:
 		changed = set(condCandidateRemoved, metav1.ConditionTrue, "Applied", "the executor applied revision %d of set %d", s.Revision, s.SetID)
 	}
+	drains, err := d.askDrain(ctx, re, set)
+	return drains || changed, err
+}
+
+// askDrain asks the relay of re to drain within drainBudget, records that
+// with set and reports whether the condition changed.
+func (d *Drainer) askDrain(ctx context.Context, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
 	drain := v1alpha1.Drain{Requested: true, Deadline: time.Now().Add(drainBudget).UTC().Format(time.RFC3339)}
 	if _, err := d.Drains.Patch(ctx, re.Name, drain); err != nil {
-		return changed, err
+		return false, err
 	}
 	// Another request for the relay finds it asked in this pass.
 	re.Spec.Drain = drain
-	return set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, drain.Deadline) || changed, nil
+	return set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, drain.Deadline), nil
 }
 
 // stepNode takes the drain of every relay on the node that rd names one
@@ -510,9 +538,9 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 }
 
 // outOfCandidates reports whether the set of re, asked to drain, is no
-// candidate for re. If it is one, it is taken out, marked drained. The
-// executor may not have applied that yet.
-func (d *Drainer) outOfCandidates(ctx context.Context, term int64, re *v1alpha1.RelayEpoch) (bool, error) {
+// candidate for re. If it is one, and re's node owns the block, it is
+// taken out, marked drained. The executor may not have applied that yet.
+func (d *Drainer) outOfCandidates(ctx context.Context, term int64, re *v1alpha1.RelayEpoch, owned bool) (bool, error) {
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
 	if apierrors.IsNotFound(err) {
 		return true, nil
@@ -525,7 +553,7 @@ func (d *Drainer) outOfCandidates(ctx context.Context, term int64, re *v1alpha1.
 		return true, nil
 	}
 	// The set is the newer leader's to write.
-	if s.Term > term {
+	if !owned || s.Term > term {
 		return false, nil
 	}
 	s.Candidate, s.Drained, s.Term = false, true, term
@@ -547,7 +575,7 @@ func (d *Drainer) escalate(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 			return false, err
 		}
 	}
-	if rd.Spec.EndCalls == 0 {
+	if rd.Spec.EndCalls == 0 || kube.EpochOwned(d.records, re) != nil {
 		return false, nil
 	}
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
