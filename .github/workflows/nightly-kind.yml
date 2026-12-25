@@ -1,9 +1,13 @@
 name: nightly-kind
 
 # The handover demo with judge D08 and the shared address demo, one after
-# the other on a GitHub-hosted runner each, started by hand for now. They
-# take none of the maintainers' runners from a pull request.
+# the other on a GitHub-hosted runner each, every night on main's newest
+# commit and by hand on any ref. They take none of the maintainers' runners
+# from a pull request. GitHub mails a failed scheduled run to whoever
+# last changed the cron line.
 on:
+  schedule:
+    - cron: '43 20 * * *' # 04:43 in Taiwan
   workflow_dispatch:
     inputs:
       seed:
