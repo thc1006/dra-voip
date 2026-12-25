@@ -116,6 +116,18 @@ kubectl logs -n dra-voip-system $(kubectl get pods -n dra-voip-system -l app.kub
   --field-selector spec.nodeName=<node> -o name) | grep '^dravoip-event ' | grep '"kind":"block-state"'
 ```
 
+A RelayEpoch is valid only for a block that its node owns in the EndpointOwnership, at the
+incarnation and with the Kamailio set of the record. After a transfer, the new owner must
+have written the record too. No other RelayEpoch registers a set or makes it a candidate. If
+the phase of such a RelayEpoch is `Registrable` or `Draining`, voip-controller logs the
+reason and records a Warning Event `NotBlockOwner` about it, once while the reason stays the
+same. After a transfer that is expected for a RelayEpoch of the old node. The Events are in
+the namespace `default`:
+
+```
+kubectl get events -n default --field-selector reason=NotBlockOwner
+```
+
 ## Prepare retries with a stale witness
 
 dra-voip-node refuses a witness whose read time is too far from the `Date` of the API
