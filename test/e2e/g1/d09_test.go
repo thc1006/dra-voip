@@ -69,7 +69,17 @@ func TestOnePublisher(t *testing.T) {
 		{"owner changed", func(p *Publishers) { p.Same, p.After[0].OwnerReferences[0].UID = true, "n2" }, "acceptance-limit"},
 		{"no relay, slices kept", func(p *Publishers) { p.Same, p.Block, p.Kept = true, "", false }, "holds"},
 		{"slices not read", func(p *Publishers) { p.Same, p.Block, p.Before = true, "", nil }, "observation-requirement"},
-		{"not upgraded", func(p *Publishers) { p.Setup, p.Polls[1] = "dra-voip-node kept its Pod", []string{"old", "new"} }, "precondition"},
+		{"not upgraded", func(p *Publishers) { p.Setup = "no new Pod was Ready" }, "precondition"},
+		{"not upgraded, two at once", func(p *Publishers) {
+			p.Setup, p.Polls[1] = "no new Pod was Ready", []string{"old", "new"}
+		}, "acceptance-limit"},
+		{"not upgraded, untainted", func(p *Publishers) {
+			p.Setup, p.Slices = "no new Pod was Ready", append(p.Slices, tainted("12", ""))
+		}, "acceptance-limit"},
+		{"not yet tainted before, two at once", func(p *Publishers) {
+			p.Before, p.Polls[1] = nil, []string{"old", "new"}
+		}, "acceptance-limit"},
+		{"not yet tainted before, relay not kept", func(p *Publishers) { p.Before, p.Kept = nil, false }, "acceptance-limit"},
 		{"watch broke", func(p *Publishers) { p.Whole = false }, "observation-requirement"},
 		{"no polls", func(p *Publishers) { p.Polls = nil }, "observation-requirement"},
 	} {

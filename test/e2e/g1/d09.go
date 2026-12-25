@@ -82,11 +82,6 @@ func OnePublisher(p Publishers) Observation {
 	c := check{kind: "d09-one-publisher"}
 	if p.Setup != "" {
 		c.voidf("precondition", "%s", p.Setup)
-		return c.done()
-	}
-	if p.Block != "" && publishedState(p.Before, p.Block) == "" {
-		c.voidf("precondition", "relay-1's block %s was not published with its dra.voip/state taint before the variant", p.Block)
-		return c.done()
 	}
 	if len(p.Polls) == 0 || !p.Whole || (p.Same && len(p.Before) == 0) {
 		c.voidf("observation-requirement", "%d polls, slice watch whole %t, %d slices before", len(p.Polls), p.Whole, len(p.Before))
@@ -96,7 +91,12 @@ func OnePublisher(p Publishers) Observation {
 			c.fail("poll %d found %d dra-voip-node Pods on the node: %v", i, len(pods), pods)
 		}
 	}
-	for _, s := range p.Slices {
+	published := p.Slices
+	if p.Block != "" && publishedState(p.Before, p.Block) == "" {
+		c.voidf("precondition", "relay-1's block %s was not published with its dra.voip/state taint before the variant", p.Block)
+		published = nil // the watch may begin with one from before the taint
+	}
+	for _, s := range published {
 		for _, d := range s.Spec.Devices {
 			if p.Block != "" && d.Name == p.Block && len(d.Taints) == 0 {
 				c.fail("%s is published without a taint in slice %s at resourceVersion %s", d.Name, s.Name, s.ResourceVersion)
