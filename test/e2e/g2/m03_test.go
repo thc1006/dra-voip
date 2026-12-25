@@ -121,6 +121,21 @@ func TestM03Rows(t *testing.T) {
 				sc.Sockets[i].Holders = nil
 			}
 		}, SharedScans, "void"},
+		{"no holder of a media socket", func(s *Shared) {
+			addSocket(s, "offers", "udp UNCONN 0 0 10.77.0.31:30009 0.0.0.0:*")
+		}, SharedScans, "void"},
+		{"no holder of a socket to a gate", func(s *Shared) {
+			addSocket(s, "idle", "udp ESTAB 0 0 10.77.0.31:41000 10.77.0.31:25004")
+		}, SharedScans, "void"},
+		{"no holder of a backend's listener", func(s *Shared) {
+			addSocket(s, "idle", "tcp LISTEN 0 5 127.0.0.1:26004 0.0.0.0:*")
+		}, SharedScans, "void"},
+		{"no holder of a socket off the ports", func(s *Shared) {
+			addSocket(s, "offers", "udp UNCONN 0 0 0.0.0.0:8472 0.0.0.0:*")
+		}, SharedScans, "holds"},
+		{"a closed connection to a backend", func(s *Shared) {
+			addSocket(s, "offers", "tcp TIME-WAIT 0 0 127.0.0.1:41000 127.0.0.1:26004")
+		}, SharedScans, "holds"},
 		{"no argv", func(s *Shared) { s.Relays[0].Argv = []string{""} }, SharedScans, "void"},
 		{"no media socket", func(s *Shared) { s.Relays[1].Block.MediaFirst = 40000 }, SharedScans, "fail"},
 		{"no media socket and no offer", func(s *Shared) { s.Relays[1].Block.MediaFirst, s.Relays[1].Unknown = 40000, "not sent" }, SharedScans, "void"},

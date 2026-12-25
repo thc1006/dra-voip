@@ -171,7 +171,8 @@ func SharedPlacement(s Shared) g1.Observation {
 // RTPengine throughout and replied ok to its offer, and each scan shows
 // its RTPengine's sockets, with the offers open those of media too. It is
 // void when an offer was not sent, a scan failed, was cut or names no
-// holder of a socket, or when a listing, a journal or an argv was not read.
+// holder of any socket or of a UDP or listening socket on a relay's ports,
+// or when a listing, a journal or an argv was not read.
 func SharedScans(s Shared) g1.Observation {
 	var fails, voids []string
 	for _, r := range s.Relays {
@@ -219,6 +220,11 @@ func SharedScans(s Shared) g1.Observation {
 			continue
 		}
 		for _, r := range s.Relays {
+			for _, k := range sc.Sockets {
+				if len(k.Holders) == 0 && (k.Netid == "udp" || k.listens()) && r.onPorts(k) {
+					voids = append(voids, fmt.Sprintf("scan %s names no holder of %s %s, on %s's ports", name, k.Netid, k.Local, r.Pod.Name))
+				}
+			}
 			held := r.held(sc, "rtpengine")
 			if len(held) == 0 && len(r.Unlisted) == 0 {
 				fails = append(fails, fmt.Sprintf("scan %s shows no socket of %s's rtpengine", name, r.Pod.Name))
