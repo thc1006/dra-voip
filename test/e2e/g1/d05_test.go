@@ -67,6 +67,27 @@ func unprepared1() Unprepared {
 		Alive:  true, Ended: true}
 }
 
+// unprepareFails makes relay-1's Unprepare fail and leave everything as
+// it was.
+func unprepareFails(u *Unprepared) {
+	u.Record[1].Data = []byte(`{"claim":"u1","error":"busy"}`)
+	if len(u.Record) == 2 {
+		u.Steps = []Held{u.Before, u.Before}
+	}
+}
+
+func TestD05Verdict(t *testing.T) {
+	u := unprepared1()
+	unprepareFails(&u)
+	if got := verdict(OwnEffects(u)); got != "FAIL" {
+		t.Errorf("every Unprepare failed: %s, want FAIL", got)
+	}
+	u.Variant = "claim-deleted"
+	if got := verdict(OwnEffects(u)); got != "INVALID" {
+		t.Errorf("every Unprepare failed, the claim not seen gone before: %s, want INVALID", got)
+	}
+}
+
 func TestOwnEffects(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -83,7 +104,18 @@ func TestOwnEffects(t *testing.T) {
 		{"relay-1's spec left", func(u *Unprepared) { u.Steps[0].Files[spec1] = "s1" }, "fail"},
 		{"relay-1 not revoked", func(u *Unprepared) { delete(u.Steps[0].Revoked, "u1") }, "fail"},
 		{"relay-1 still holds b1", func(u *Unprepared) { u.Steps[0].Blocks["b1"] = state.BlockRecord{State: "Starting", ClaimUID: "u1"} }, "fail"},
-		{"Unprepare failed", func(u *Unprepared) { u.Record[1].Data = []byte(`{"claim":"u1","error":"busy"}`) }, "void"},
+		{"Unprepare failed", unprepareFails, "fail"},
+		{"Unprepare failed, then succeeded", func(u *Unprepared) {
+			u.Record = append(u.Record, u.Record[1])
+			u.Record[2].Seq = 3
+			unprepareFails(u)
+		}, "holds"},
+		{"Unprepare failed before the claim was seen gone", func(u *Unprepared) {
+			unprepareFails(u)
+			u.Variant, u.Deleted = "claim-deleted", time.Unix(100, 500)
+		}, "void"},
+		{"no Unprepare answered", func(u *Unprepared) { u.Record = u.Record[:1] }, "void"},
+		{"no Unprepare", func(u *Unprepared) { u.Record = nil }, "void"},
 		{"an event lost", func(u *Unprepared) { u.Record[1].Seq = 3 }, "void"},
 		{"Unprepare before the claim was seen gone", func(u *Unprepared) { u.Variant, u.Deleted = "claim-deleted", time.Unix(100, 500) }, "void"},
 		{"claim not seen gone", func(u *Unprepared) { u.Variant = "claim-deleted" }, "void"},
