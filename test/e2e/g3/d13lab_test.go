@@ -633,7 +633,12 @@ func TestD13LabFollowStopped(t *testing.T) {
 		t.Fatalf("d13lab.sh: %v; want it stopped during the follow\ncalls:\n%s", err, calls)
 	}
 	pid, _ := strconv.Atoi(m[1])
-	for deadline := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(100 * time.Millisecond) { //nolint:forbidigo // poll interval
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(100 * time.Millisecond) { //nolint:forbidigo // poll interval
+		// A zombie has ended; whoever adopted it may take long to reap it.
+		b, err := os.ReadFile("/proc/" + m[1] + "/stat")
+		if _, state, _ := strings.Cut(string(b), ") "); errors.Is(err, fs.ErrNotExist) || strings.HasPrefix(state, "Z") {
+			break
+		}
 		if time.Now().After(deadline) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 			t.Fatalf("ssh %d of the follow still runs 5 s after d13lab.sh ended", pid)
