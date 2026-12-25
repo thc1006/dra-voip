@@ -299,6 +299,7 @@ func newTestNode(t *testing.T) *testNode {
 // package to the returned buffer until the test ends.
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
+	serial(t)
 	var b bytes.Buffer
 	def, w, flags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&b, nil)))

@@ -53,9 +53,7 @@ func TestRunRegisterEarly(t *testing.T) {
 	if err := os.Remove(filepath.Join(tn.CDI, files.CDIFileName(testUID))); err != nil {
 		t.Fatal(err)
 	}
-	old := fault.Dir
-	fault.Dir = t.TempDir()
-	defer func() { fault.Dir = old }()
+	setVar(t, &fault.Dir, t.TempDir())
 	err := os.WriteFile(filepath.Join(fault.Dir, "faults.json"), []byte(`[{"point":"`+fault.StartRegisterEarly+`","action":"reorder","count":1}]`), 0o600)
 	if err != nil {
 		t.Fatal(err)
