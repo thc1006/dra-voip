@@ -356,7 +356,10 @@ func granted(e events.Event) (bool, error) {
 // covers that time, started when the driver started it by the lab host's
 // clock and has each event of that time in those logs and in the copies
 // it replaced. The old machine's must also have an event of a grant of
-// each kind before T1.
+// each kind before T1. The fence stopped the old machine, so what its logs
+// date after that came before it, by a clock that was off. If it did not,
+// worker-c's grants count until the last transfer. A grant less than 1 s
+// before T1 may be from T1 and voids it.
 func NoGrantBeforeFence(r Rejoined) g1.Observation {
 	start, _, voids := span(r.drops("t1-"))
 	if r.Fenced.IsZero() {
@@ -377,18 +380,27 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 		if from.IsZero() || m.log.From.Before(from.Add(-time.Second)) || m.log.From.After(to.Add(time.Second)) {
 			voids = append(voids, fmt.Sprintf("%s: the copy starts at %s by its clock, and the driver started it from %s to %s", m.name, utc(m.log.From), utc(from), utc(to)))
 		}
-		rest, vs := m.log.rest(m.ssh, start, r.Fenced)
+		end := r.Fenced
+		switch {
+		case m.vm == "worker-a":
+			end = time.Time{}
+		case end.IsZero():
+			end = r.Steps["transfer-after"]
+		}
+		rest, vs := m.log.rest(m.ssh, start.Add(-time.Second), end)
 		for _, v := range vs {
 			voids = append(voids, m.name+": "+v)
 		}
 		for _, e := range slices.Concat(m.log.Events, rest) {
 			at := time.Unix(0, e.Realtime)
-			if !slices.Contains(grantKinds, e.Kind) || !at.Before(r.Fenced) {
+			if !slices.Contains(grantKinds, e.Kind) || m.vm == "worker-c" && !at.Before(end) {
 				continue
 			}
 			switch ok, err := granted(e); {
 			case err != nil:
 				voids = append(voids, fmt.Sprintf("%s: event %d, %s: %v", m.name, e.Seq, e.Kind, err))
+			case ok && at.Before(start) && start.Sub(at) < time.Second:
+				voids = append(voids, fmt.Sprintf("%s: event %d, %s, came less than 1 s before T1", m.name, e.Seq, e.Kind))
 			case ok && at.Before(start):
 				before[e.Kind] = before[e.Kind] || m.vm == "worker-a"
 			case ok:

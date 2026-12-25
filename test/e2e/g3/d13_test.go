@@ -321,7 +321,9 @@ func TestNoGrantBeforeFence(t *testing.T) {
 		{name: "the old machine wrote the record", old: []events.Event{event(t, 7, 11*time.Minute, "cas", map[string]any{"kind": "Grant", "ok": true})}, want: "fail"},
 		{name: "a failed write", old: []events.Event{event(t, 7, 11*time.Minute, "cas", map[string]any{"kind": "Grant", "ok": false})}, want: "holds"},
 		{name: "another grant before T1", old: []events.Event{event(t, 1, -time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "holds"},
-		{name: "a grant after the fence", c: []events.Event{event(t, 9, 16*time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "holds"},
+		{name: "worker-c prepared after the fence", c: []events.Event{event(t, 9, 16*time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "holds"},
+		{name: "the old machine prepared, dated after the fence", old: []events.Event{event(t, 9, 16*time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "fail"},
+		{name: "the old machine prepared 0.4 s before T1", old: []events.Event{event(t, 9, -400*time.Millisecond, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "void"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := rejoined()
@@ -330,6 +332,23 @@ func TestNoGrantBeforeFence(t *testing.T) {
 				t.Errorf("NoGrantBeforeFence() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}
 		})
+	}
+	// Without a fence worker-c may grant only after the transfer at 21m.
+	for _, tt := range []struct {
+		name string
+		at   time.Duration
+		want runjson.JudgmentResult
+	}{{"the old machine", 11 * time.Minute, "fail"}, {"worker-c", 20 * time.Minute, "fail"}, {"worker-c", 22 * time.Minute, "void"}} {
+		r := rejoined()
+		r.Fenced, r.Steps["transfer-after"] = time.Time{}, t0.Add(21*time.Minute)
+		l := &r.LogC
+		if tt.name == "the old machine" {
+			l = &r.LogOld
+		}
+		l.Events = append(l.Events, eventAt(tt.at, "authorize-result", `{"result": "OK"}`))
+		if got := NoGrantBeforeFence(r); got.Result != tt.want {
+			t.Errorf("NoGrantBeforeFence() of a grant of %s at %s without a fence = %s %q, want %s", tt.name, tt.at, got.Result, got.Reasons, tt.want)
+		}
 	}
 	for name, edit := range map[string]func(*Rejoined){
 		"the old machine: the copy ends":   func(r *Rejoined) { r.LogOld.To = t0.Add(12 * time.Minute) },
@@ -341,7 +360,7 @@ func TestNoGrantBeforeFence(t *testing.T) {
 		"no cas of a grant": func(r *Rejoined) { // worker-c's does not count
 			r.LogOld.Events[1].Data, r.LogC.Events[0] = []byte(`{"ok": false}`), eventAt(-time.Second, "cas", `{"ok": true}`)
 		},
-		"no authorize-result of a grant": func(r *Rejoined) { r.LogOld.Events[2].Realtime = t0.Add(16 * time.Minute).UnixNano() },
+		"no authorize-result of a grant": func(r *Rejoined) { r.LogOld.Events[2].Data = []byte(`{"result": "Denied"}`) },
 		"worker-c: event 0, cas":         func(r *Rejoined) { r.LogC.Events[1] = eventAt(14*time.Minute, "cas", `{"ok": 1}`) },
 		"to 2026-12-18T09:58:58Z":        func(r *Rejoined) { r.Steps["copying-worker-a"] = t0.Add(-62 * time.Second) },
 		"from 2026-12-18T09:59:02Z": func(r *Rejoined) {
@@ -368,12 +387,14 @@ func TestNoGrantInSSHLogs(t *testing.T) {
 		name, log string
 		copied    bool
 		want      runjson.JudgmentResult
+		wantC     runjson.JudgmentResult // of worker-c's, if another
 	}{
 		{name: "a grant", log: line(5*time.Minute, "authorize-result", ok), want: "fail"},
 		{name: "another event", log: line(5*time.Minute, "external-lock", "{}"), want: "void"},
 		{name: "an event the copy has", log: line(5*time.Minute, "external-lock", "{}"), copied: true, want: "holds"},
-		{name: "before T1", log: line(-time.Second, "authorize-result", ok), want: "holds"},
-		{name: "after the fence", log: line(16*time.Minute, "authorize-result", ok), want: "holds"},
+		{name: "before T1", log: line(-2*time.Second, "authorize-result", ok), want: "holds"},
+		{name: "0.4 s before T1", log: line(-400*time.Millisecond, "authorize-result", ok), want: "void"},
+		{name: "after the fence", log: line(16*time.Minute, "authorize-result", ok), want: "fail", wantC: "holds"},
 		{name: "a line cut short", log: line(-time.Second, "cas", "{}") + "dravoip-event {", want: "void"},
 		{name: "a grant before a line cut short", log: line(5*time.Minute, "authorize-result", ok) + "dravoip-event {", want: "fail"},
 		{name: "a grant after a line cut short", log: "dravoip-event {\n" + line(5*time.Minute, "authorize-result", ok), want: "fail"},
@@ -389,9 +410,12 @@ func TestNoGrantInSSHLogs(t *testing.T) {
 			}
 		}
 		for m, r := range map[string]Rejoined{"the old machine": old, "worker-c": c} {
-			got := NoGrantBeforeFence(r)
-			if got.Result != tt.want || tt.want == "void" && !strings.Contains(fmt.Sprint(got.Reasons), m+": ") {
-				t.Errorf("%s on %s: NoGrantBeforeFence() = %s %q, want %s", tt.name, m, got.Result, got.Reasons, tt.want)
+			got, want := NoGrantBeforeFence(r), tt.want
+			if m == "worker-c" && tt.wantC != "" {
+				want = tt.wantC
+			}
+			if got.Result != want || want == "void" && !strings.Contains(fmt.Sprint(got.Reasons), m+": ") {
+				t.Errorf("%s on %s: NoGrantBeforeFence() = %s %q, want %s", tt.name, m, got.Result, got.Reasons, want)
 			}
 		}
 	}
