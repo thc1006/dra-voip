@@ -21,6 +21,8 @@ package node
 import (
 	"context"
 	"errors"
+	"math"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -30,7 +32,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
 
+	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -274,4 +278,76 @@ func TestCoolingReadToCASStart(t *testing.T) {
 			}
 		}
 	})
+}
+
+// reportStats sends ReportStats of epoch with totals s on testUID's socket from pid.
+func (tn *testNode) reportStats(pid int, epoch ids.EpochID, s authority.Stats) authority.Reply {
+	return claimSocket{tn.Node, testUID}.ReportStats(context.Background(), authority.Caller{PID: pid}, authority.Request{Epoch: epoch.String(), Stats: s})
+}
+
+// gateMetrics returns metrics.GateUnknown and the count and sum of each
+// op of metrics.JournalWriteSeconds.
+func gateMetrics(t *testing.T) [5]float64 {
+	t.Helper()
+	ch := make(chan prometheus.Metric, 2)
+	metrics.JournalWriteSeconds.Collect(ch)
+	close(ch)
+	got := [5]float64{testutil.ToFloat64(metrics.GateUnknown)}
+	for m := range ch {
+		var d dto.Metric
+		if err := m.Write(&d); err != nil {
+			t.Fatal(err)
+		}
+		i := 1
+		if d.GetLabel()[0].GetValue() == "sync" {
+			i = 3
+		}
+		got[i], got[i+1] = float64(d.GetSummary().GetSampleCount()), d.GetSummary().GetSampleSum()
+	}
+	return got
+}
+
+// ReportStats adds what the relay's totals grew by, so that a report sent
+// again adds nothing; one that comes late, with lower totals, adds nothing
+// either, and the next one adds only what is new. Only the epoch's relay
+// may report, and only under protocol 2.
+func TestReportStats(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.started(t, &alive)
+	before := gateMetrics(t)
+	if r := tn.reportStats(os.Getpid(), epoch, authority.Stats{Unknown: 9}); r.Result != authority.BadRequest {
+		t.Errorf("protocol 1: reply %+v, want BadRequest", r)
+	}
+	tn.setProto(t, epoch, 2)
+	if r := tn.reportStats(os.Getpid()+1, epoch, authority.Stats{Unknown: 9}); r.Result != authority.CallerRejected {
+		t.Errorf("another process: reply %+v, want CallerRejected", r)
+	}
+	for i, s := range []authority.Stats{
+		{Unknown: 1, Writes: 3, WriteNs: 3e6, Syncs: 1, SyncNs: 5e8},
+		{Unknown: 1, Writes: 3, WriteNs: 3e6, Syncs: 1, SyncNs: 5e8},
+		{Unknown: 0, Writes: 4, WriteNs: 4e6, Syncs: 2, SyncNs: 1e9},
+		// The second again, late from a connection the relay gave up.
+		{Unknown: 1, Writes: 3, WriteNs: 3e6, Syncs: 1, SyncNs: 5e8},
+		{Unknown: 1, Writes: 4, WriteNs: 4e6, Syncs: 2, SyncNs: 1e9},
+	} {
+		if r := tn.reportStats(os.Getpid(), epoch, s); r.Result != authority.OK {
+			t.Fatalf("report %d: reply %+v", i, r)
+		}
+	}
+	got := gateMetrics(t)
+	for i, want := range [5]float64{1, 4, 0.004, 2, 1} {
+		if d := got[i] - before[i]; math.Abs(d-want) > 1e-9 {
+			t.Errorf("gate metric %d grew by %v, want %v", i, d, want)
+		}
+	}
+	alive = false
+	if err := tn.WatchEpochs(context.Background()); err != nil || tn.stats[epoch] != (authority.Stats{}) {
+		t.Errorf("after the relay ended: %v, stats kept %+v; want none", err, tn.stats[epoch])
+	}
+	// A report that passed its checks just before the relay ended.
+	tn.addStats(epoch, authority.Stats{Unknown: 9})
+	if _, ok := tn.stats[epoch]; ok || gateMetrics(t) != got {
+		t.Errorf("report after the relay ended: stats kept %v, metrics %v; want none kept and %v", ok, gateMetrics(t), got)
+	}
 }

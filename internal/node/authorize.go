@@ -339,6 +339,17 @@ func (s claimSocket) ReportDrainComplete(ctx context.Context, c authority.Caller
 	return authority.Reply{Result: authority.BadRequest, Detail: "epoch " + req.Epoch + " has another drain report"}
 }
 
+// ReportStats adds to the gate metrics what the caller's epoch's totals
+// have above the largest it reported. It writes nothing to state.db.
+func (s claimSocket) ReportStats(_ context.Context, c authority.Caller, req authority.Request) authority.Reply {
+	id, _, r := s.n.callerEpoch(s.uid, c, authority.OpReportStats, req.Epoch)
+	if r.Result != authority.OK {
+		return r
+	}
+	s.n.addStats(id, req.Stats)
+	return authority.Reply{Result: authority.OK}
+}
+
 // callerEpoch returns claim uid's epoch that s names, once the epoch takes
 // op and the caller is the process it was authorized for (design L262).
 func (n *Node) callerEpoch(uid string, c authority.Caller, op, s string) (ids.EpochID, state.Epoch, authority.Reply) {

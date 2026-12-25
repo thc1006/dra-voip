@@ -104,6 +104,8 @@ type Node struct {
 
 	drains map[ids.EpochID]v1alpha1.Drain // as each RelayEpoch asked when last read
 	asks   map[ids.EpochID]evidenceAsk    // for Kamailio's cleaning evidence, by epoch
+
+	stats map[ids.EpochID]authority.Stats // the largest totals each relay reported
 }
 
 // uidLock returns uid's per-UID lock.
