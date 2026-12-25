@@ -214,7 +214,18 @@ if "$runtime" exec "$node" cat "/var/lib/dra-voip/journal/$uid/ng.journal" >"$ou
 else
   echo "no journal of $p" >>"$out/steps.txt"
 fi
-evidence
+# A log that cannot be read does not cost the run its verdict. errexit
+# would be off in evidence on the left of ||.
+collected=1
+set +o errexit
+(set -o errexit && evidence)
+kept=$?
+set -o errexit
+((kept == 0)) || failed+=("the cluster's objects and logs were not all kept")
+for k in relayepochs blockquarantines; do
+  [[ ! -s $out/$k.json ]] || continue
+  if "${kubectl[@]}" get "$k" -o json >"$out/$k.json.part"; then mv "$out/$k.json.part" "$out/$k.json"; fi
+done
 # The approved oracle, with the batch of G0a's UAs on podman, as here.
 verdict=0
 "$bin/sipcase" judge -oracle d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae -env g0a-podman "$kase" "$out" >"$out/verdict.txt.part" || verdict=$?
