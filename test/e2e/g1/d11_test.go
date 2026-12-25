@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -285,6 +286,68 @@ func TestBootChanged(t *testing.T) {
 		r := d11Reset()
 		tc.change(&r)
 		if o := BootChanged(r); o.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestBootQuarantined(t *testing.T) {
+	q := func(block, reason string) v1alpha1.BlockQuarantine {
+		return v1alpha1.BlockQuarantine{Spec: v1alpha1.BlockQuarantineSpec{Block: block, Reason: reason}}
+	}
+	for _, tc := range []struct {
+		name  string
+		block string
+		qs    []v1alpha1.BlockQuarantine
+		want  runjson.JudgmentResult
+	}{
+		{"BootChange", "b0", []v1alpha1.BlockQuarantine{q("b1", "UnplannedEnd"), q("b0", "BootChange")}, "holds"},
+		{"another reason", "b0", []v1alpha1.BlockQuarantine{q("b0", "UnplannedEnd")}, "fail"},
+		{"another block", "b0", []v1alpha1.BlockQuarantine{q("b1", "BootChange")}, "fail"},
+		{"none", "b0", []v1alpha1.BlockQuarantine{}, "fail"},
+		{"not read", "b0", nil, "void"},
+		{"no block", "", []v1alpha1.BlockQuarantine{q("", "BootChange")}, "void"},
+	} {
+		if o := BootQuarantined(tc.block, tc.qs); o.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestRelayNotRestarted(t *testing.T) {
+	for _, tc := range []struct {
+		after, end int
+		want       runjson.JudgmentResult
+	}{
+		{0, 0, "holds"},
+		{1, 1, "fail"},
+		{0, 1, "fail"},
+		// Its Pod, and the container with it, was removed meanwhile.
+		{1, 0, "fail"},
+		{1, -1, "fail"},
+		{0, -1, "void"},
+		{-1, 0, "void"},
+	} {
+		if o := RelayNotRestarted(tc.after, tc.end); o.Result != tc.want {
+			t.Errorf("%d, then %d containers: %s %q, want %s", tc.after, tc.end, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestCallCarried(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		running     bool
+		first, last int64
+		want        runjson.JudgmentResult
+	}{
+		{"carried", true, 100, 150, "holds"},
+		{"ended", false, 100, 150, "void"},
+		{"no packets", true, 100, 100, "void"},
+		{"first not read", true, -1, 150, "void"},
+		{"last not read", true, 100, -1, "void"},
+	} {
+		if o := CallCarried(tc.running, tc.first, tc.last); o.Result != tc.want {
 			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
 		}
 	}

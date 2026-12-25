@@ -29,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -377,6 +378,54 @@ func NoNewAllocation(r Reset) Observation {
 		case after != before:
 			c.fail("claim %s was allocated %q before the reset, then %q", uid, before, after)
 		}
+	}
+	return c.done()
+}
+
+// BootQuarantined judges d11-boot-change, in D11's serving: after the
+// reset, block, relay-1's Serving block, has a BlockQuarantine of reason
+// BootChange. quarantines is nil if not read.
+func BootQuarantined(block string, quarantines []v1alpha1.BlockQuarantine) Observation {
+	c := check{kind: "d11-boot-change"}
+	if block == "" || quarantines == nil {
+		c.voidf("observation-requirement", "relay-1's block is %q; the BlockQuarantines after the reset were read: %t", block, quarantines != nil)
+		return c.done()
+	}
+	var reasons []string
+	for _, q := range quarantines {
+		if q.Spec.Block == block {
+			reasons = append(reasons, q.Spec.Reason)
+		}
+	}
+	if !slices.Contains(reasons, "BootChange") {
+		c.fail("block %q has quarantines %q after the reset, none for BootChange", block, reasons)
+	}
+	return c.done()
+}
+
+// RelayNotRestarted judges d11-relay-not-restarted, in D11's serving: no
+// container of relay-1 ran in the new boot. after counts them once
+// dra-voip-node registered, end after call 2 ended, since kubelet may try
+// the Pod again only about a minute later; -1 if not counted.
+func RelayNotRestarted(after, end int) Observation {
+	c := check{kind: "d11-relay-not-restarted"}
+	if after > 0 || end > 0 {
+		c.fail("relay-1 ran containers in the new boot: %d when dra-voip-node registered, %d after call 2 ended", after, end)
+	}
+	if after < 0 || end < 0 {
+		c.voidf("observation-requirement", "relay-1's containers in the new boot were not counted twice: %d, %d", after, end)
+	}
+	return c.done()
+}
+
+// CallCarried judges d11-call-carried, the setup of D11's serving: at the
+// reset call 2 was in progress, and relay-1's block still counted packets,
+// from first to last a second later, each -1 if not read. Its void hides
+// no failure of call 1 or of the reset.
+func CallCarried(running bool, first, last int64) Observation {
+	c := check{kind: "d11-call-carried"}
+	if !running || first < 0 || last <= first {
+		c.voidf("observation-requirement", "at the reset call 2 was in progress %v and relay-1's block had counted %d packets, a second before %d", running, last, first)
 	}
 	return c.done()
 }
