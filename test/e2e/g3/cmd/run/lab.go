@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,22 +33,27 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // labRun is what a Runner needs on the lab of this host: the repository,
 // the lab's state directory, the stage that hack/lab/g3.sh installs from,
-// the options of its install and those its variants add, whether its
-// runs are formal, whether a failed attempt keeps the lab, and with dry
-// set, where each step is printed instead of run. marked is set while the
-// lab has the install of this run, or part of it.
+// the options of its install and those its variants add, the captures
+// that each variant's driver keeps, whether its runs are formal, whether a
+// failed attempt keeps the lab, and with dry set, where each step is
+// printed instead of run. marked is set while the lab has the install of
+// this run, or part of it.
 type labRun struct {
 	root, state, stage string
 	install            []string
 	variantInstall     map[string][]string
+	captures           map[string][]string
 	formal, keepFailed bool
 	marked             bool
 	dry                io.Writer
@@ -80,9 +86,13 @@ func newLabRun(root, state, stage string, c g3.Case) *labRun {
 		l.install = append(l.install, fmt.Sprintf("media-ports=%d", c.MediaPorts))
 	}
 	l.install = append(l.install, fmt.Sprintf("blocks=%d", max(c.Blocks, 1)))
-	l.variantInstall = make(map[string][]string)
+	l.variantInstall, l.captures = make(map[string][]string), make(map[string][]string)
 	for _, v := range c.Variants {
 		l.variantInstall[v.Name] = v.Install
+		// These drivers share workerdrv.sh, which runs labcap.
+		if strings.HasPrefix(cmp.Or(v.Driver, c.LabDriver), "test/e2e/g2/") {
+			l.captures[v.Name] = []string{"relay-worker-a", "relay-worker-b", "bridge"}
+		}
 	}
 	return l
 }
@@ -285,6 +295,32 @@ func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 	}
 	if slices.Contains(l.install, "g2") {
 		errs = append(errs, r.NoteG2(dir, pods, built))
+	}
+	errs = append(errs, noteCaptures(r, dir, l.captures[string(r.Variant)]))
+	return errors.Join(errs...)
+}
+
+// noteCaptures lists labcap's captures names of dir in r. One that is
+// missing or may lack a packet is an error.
+func noteCaptures(r *g1.VariantRun, dir string, names []string) error {
+	var errs []error
+	for _, name := range names {
+		file := "capture/" + name
+		_, st, err := capture.ReadUDP(filepath.Join(dir, file+".pcap"))
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if _, why := g2.CaptureHoles(dir, name, st); len(why) > 0 {
+			errs = append(errs, errors.New(strings.Join(why, "; ")))
+		}
+		for ext, k := range map[string]runjson.FileKind{".pcap": "pcap", ".json": "analysis"} {
+			b, err := os.ReadFile(filepath.Join(dir, file+ext))
+			if err == nil {
+				err = r.Save(dir, runjson.ID(name+"-"+ext[1:]), k, file+ext, b)
+			}
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }
