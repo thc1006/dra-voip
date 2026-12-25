@@ -31,7 +31,8 @@ hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script=$hack/sync-labels.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/lib/selftest.sh"
 
 mkdir "$tmp/bin"
 cat >"$tmp/bin/gh" <<'FAKE'
@@ -97,17 +98,10 @@ run() { # ARGS...
   out=$(<"$tmp/out")
   err=$(<"$tmp/err")
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    printf 'stdout:\n%s\nstderr:\n%s\ngh calls:\n%s\n' "$out" "$err" "$(<"$GH_LOG")" | sed 's/^/    /'
-  fi
+# detail: what check prints under a fail.
+detail() {
+  echo "rc=$rc"
+  printf 'stdout:\n%s\nstderr:\n%s\ngh calls:\n%s\n' "$out" "$err" "$(<"$GH_LOG")"
 }
 has() { grep -qxF -- "$1" <<<"$out"; }
 lacks() { ! grep -qxF -- "$1" <<<"$out"; }
