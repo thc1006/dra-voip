@@ -89,6 +89,9 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 	}
 
 	var reasons []string
+	if len(in.NoPick) > 0 {
+		reasons = append(reasons, noPick)
+	}
 	if _, ok := captures(uaHealth(r, sight)); !ok {
 		reasons = append(reasons, judge.ObservationCaptureContinuity.Reason("a capture point was not ready, did not stop cleanly, dropped packets or has a gap"))
 	}
@@ -107,7 +110,7 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 		reasons = append(reasons, judge.ObservationInjectionEvent.Reason("no observed port-block or stop-relay with E_min and E_max"))
 	}
 	cs := calls(r.Directions)
-	a, legs := network(in.Topology, cs, call.Duration, pts)
+	a, legs := network(in, cs, call.Duration, pts)
 	js := a.Judgments
 	var mismatched []int
 	preCut, leaks := 0.0, 0

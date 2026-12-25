@@ -83,7 +83,7 @@ func directCall() []capture.UDP {
 
 func TestNetworkDirectCall(t *testing.T) {
 	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
-	a, _ := network(topology.G0a(), []judge.Direction{d}, 20*time.Second, []seen{{Point: G0aPoints[0], udps: directCall()}})
+	a, _ := network(Input{Topology: topology.G0a()}, []judge.Direction{d}, 20*time.Second, []seen{{Point: G0aPoints[0], udps: directCall()}})
 	number(a.Judgments)
 	var got []string
 	for _, j := range a.Judgments {
@@ -102,9 +102,51 @@ func TestNetworkDirectCall(t *testing.T) {
 		t.Errorf("parse %+v, want %+v", a.Parse, want)
 	}
 	// The SDPs are judged on the first point, here cp's tap.
-	a, _ = network(topology.G0a(), []judge.Direction{d}, 20*time.Second, []seen{{Point: Point{ID: "tap-lm-cp"}, udps: directCall()}})
+	a, _ = network(Input{Topology: topology.G0a()}, []judge.Direction{d}, 20*time.Second, []seen{{Point: Point{ID: "tap-lm-cp"}, udps: directCall()}})
 	if j := a.Judgments[0]; j.Kind != judge.SDP || !slices.Equal(j.Evidence, []string{"tap-lm-cp"}) {
 		t.Errorf("first judgment %s on %q, want sdp on tap-lm-cp", j.Kind, j.Evidence)
+	}
+}
+
+// TestNetworkNoPick judges a call whose relay is not known: its SDPs are
+// void when one relay explains both, and at least one fails otherwise.
+func TestNetworkNoPick(t *testing.T) {
+	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	relayed := func(offer, answer string) []capture.UDP {
+		udps := directCall()
+		udps[1].Payload = sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", offer)
+		udps[3].Payload = sipMsg("SIP/2.0 200 OK", "1 INVITE", answer)
+		return udps
+	}
+	relay2 := relayed("10.77.10.12:20000", "10.77.10.12:20002")
+	noAudio := relayed("10.77.10.12:20000", "10.77.10.12:20002")
+	noAudio[3].Payload = bytes.Replace(noAudio[3].Payload, []byte("m=audio"), []byte("m=video"), 1)
+	for _, tc := range []struct {
+		name   string
+		udps   []capture.UDP
+		noPick []string
+		want   []judge.Result // of the answer to the caller, the offer to the callee
+	}{
+		{"by relay-2, not the caller's", relay2, []string{"ua-c"}, []judge.Result{judge.Fail, judge.Fail}},
+		{"by relay-2, no pick", relay2, []string{"ua-a"}, []judge.Result{judge.Void, judge.Void}},
+		{"by no relay, no pick", directCall(), []string{"ua-a"}, []judge.Result{judge.Fail, judge.Fail}},
+		{"by two relays, no pick", relayed("10.77.10.11:20000", "10.77.10.12:20002"), []string{"ua-a"}, []judge.Result{judge.Fail, judge.Holds}},
+		{"answer without audio, no pick", noAudio, []string{"ua-a"}, []judge.Result{judge.Fail, judge.Fail}},
+	} {
+		a, _ := network(Input{Topology: topology.G0a(), NoPick: tc.noPick}, []judge.Direction{d}, 20*time.Second, []seen{{Point: G0aPoints[0], udps: tc.udps}})
+		for i, j := range a.Judgments[:2] {
+			if j.Kind != judge.SDP || j.Result != tc.want[i] {
+				t.Errorf("%s: %s %s %q, want sdp %s", tc.name, j.Kind, j.Result, j.Reasons, tc.want[i])
+			}
+		}
+	}
+
+	// RTCP sent to an RTP port is wrong on any relay.
+	muxed := append(relay2, capture.UDP{At: t0.Add(6 * time.Second), Src: netip.MustParseAddrPort("10.77.10.21:4000"),
+		Dst: netip.MustParseAddrPort("10.77.10.12:20000"), Payload: []byte{0x80, 201, 0, 1, 0, 0, 0, 7}})
+	a, _ := network(Input{Topology: topology.G0a(), NoPick: []string{"ua-a"}}, []judge.Direction{d}, 20*time.Second, []seen{{Point: G0aPoints[0], udps: muxed}})
+	if !slices.ContainsFunc(a.Judgments, func(j judge.Judgment) bool { return j.Kind == judge.RTCP && j.Result == judge.Fail }) {
+		t.Errorf("RTCP on an RTP port, no pick: %+v, want a failed rtcp judgment", a.Judgments)
 	}
 }
 
@@ -113,7 +155,7 @@ func TestNetworkDirectCall(t *testing.T) {
 func TestNetworkNoSIP(t *testing.T) {
 	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
 	udps := directCall()
-	a, _ := network(topology.G0a(), []judge.Direction{d}, 20*time.Second, []seen{{Point: G0aPoints[0], udps: udps[len(udps)-1:]}})
+	a, _ := network(Input{Topology: topology.G0a()}, []judge.Direction{d}, 20*time.Second, []seen{{Point: G0aPoints[0], udps: udps[len(udps)-1:]}})
 	var got []string
 	for _, j := range a.Judgments {
 		got = append(got, fmt.Sprintf("%s %s>%s %s %s", j.Kind, j.Direction.From, j.Direction.To, j.Result, j.Reasons))
@@ -264,6 +306,42 @@ func TestUnobservedRelayTap(t *testing.T) {
 	want := []string{"injection-preconditions-1 ua-b observation-requirement/injection-event", "injection-preconditions-2 ua-a observation-requirement/injection-event"}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("judgments %q (%v), want %q", got, err, want)
+	}
+	// Without Kamailio's pick the tap may be of another relay, but the stop
+	// was not observed on any.
+	in.NoPick = []string{"ua-a"}
+	js, err = Unobserved(in, r)
+	if err != nil || len(js) != 2 {
+		t.Fatalf("without a pick: judgments %+v, %v; want 2", js, err)
+	}
+	for _, j := range js {
+		if j.Result != judge.InjectionInvalid || !slices.Equal(j.Reasons, []string{noPick}) {
+			t.Errorf("without a pick: %s %s %q, want injection-invalid", j.ID, j.Result, j.Reasons)
+		}
+	}
+}
+
+// Only a listed caller's judgments change, and they are invalid only for an
+// injection that was not observed.
+func TestEventsByPick(t *testing.T) {
+	in := Input{NoPick: []string{"ua-c"}}
+	for _, tc := range []struct {
+		caller   string
+		observed bool
+		want     judge.Result
+	}{
+		{"ua-a", false, judge.Fail},
+		{"ua-c", true, judge.Void},
+		{"ua-c", false, judge.InjectionInvalid},
+	} {
+		ins := []runjson.Injection{{ID: "stop", Observed: tc.observed}}
+		js := []judge.Judgment{{Kind: judge.NegativeArrival, Result: judge.Fail, Evidence: []string{"stop"}}}
+		if got := in.eventsByPick(ins, tc.caller, js)[0]; got.Result != tc.want {
+			t.Errorf("%s, stop observed %v: %s, want %s", tc.caller, tc.observed, got.Result, tc.want)
+		}
+	}
+	if got := in.byPick("ua-a", []judge.Judgment{{Result: judge.Fail}})[0]; got.Result != judge.Fail {
+		t.Errorf("byPick of ua-a: %s, want fail", got.Result)
 	}
 }
 
@@ -447,6 +525,24 @@ func TestAnalyzeRTCPLegs(t *testing.T) {
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: judgments %q, want %q", tc.name, got, tc.want)
+		}
+
+		// The call may have run through the relay that this tap does not see.
+		in.NoPick = []string{"ua-a"}
+		if res, err = Analyze(in); err != nil {
+			t.Fatalf("%s, no pick: %v", tc.name, err)
+		}
+		void := 0
+		for _, j := range res.Analysis.Judgments {
+			if j.Kind == judge.RTCP && j.Result == judge.Void && slices.Contains(j.Reasons, noPick) {
+				void++
+			}
+			if strings.Contains(strings.Join(j.Reasons, " "), string(judge.ContentRTCPMissing)) {
+				t.Errorf("%s, no pick: %+v, want no leg said to lack RTCP", tc.name, j)
+			}
+		}
+		if want := map[string]int{"M01": 1}[tc.caseID]; void != want {
+			t.Errorf("%s, no pick: %d rtcp judgments void for it, want %d", tc.name, void, want)
 		}
 	}
 }
