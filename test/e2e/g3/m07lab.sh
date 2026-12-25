@@ -26,8 +26,8 @@
 # and keeps the Pod's database, and once the Pod is Ready again the
 # dialogs are listed again; marks.tsv has the times. A Pod that is not
 # Ready within M07_READY_WITHIN seconds, 120 by default, is recorded as it
-# is, without the second listing. OUT_DIR gets what go run
-# ./test/e2e/g3/cmd/judge M07 OUT_DIR reads.
+# is, without the second listing. OUT_DIR, named for the variant, gets
+# what go run ./test/e2e/g3/cmd/judge M07 OUT_DIR reads.
 
 set -o errexit -o nounset -o pipefail
 
@@ -69,6 +69,7 @@ dialogs before
 old=$(jq '[.items[0].status.containerStatuses[].restartCount] | add' "$out/kamailio-before.json")
 node=$(jq -r '.items[0].spec.nodeName' "$out/kamailio-before.json")
 mark kill
+mark "$variant"
 # The oldest kamailio process is the container's first, which starts the others.
 on "$(node_ip "$node")" "sudo pkill -${variant^^} -o -x kamailio"
 # shellcheck disable=SC2016 # wait_for evaluates it
