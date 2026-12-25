@@ -110,7 +110,8 @@ func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 // Reopen opens Kamailio to new calls when its record is closed, once the
 // executor is fenced in this incarnation: it applies each SetAuthority
 // again, takes each set that is still pending or of an older term out of the
-// candidates, writes the token and sets auth_ready to 1 last.
+// candidates, writes the token and sets auth_ready to 1 last. A ControlTerm
+// behind the committed term keeps Kamailio closed.
 func (e *Executor) Reopen(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -120,6 +121,9 @@ func (e *Executor) Reopen(ctx context.Context) error {
 	}
 	ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
 	if err != nil {
+		return err
+	}
+	if err := e.checkTerm(ctx, &r, ct); err != nil {
 		return err
 	}
 	if a := ct.Status.FenceAck; r.Term == 0 || !r.at(ct) || a.Term != r.Term || a.Incarnation != r.Incarnation {
@@ -166,6 +170,9 @@ func (e *Executor) Reopen(ctx context.Context) error {
 	}
 	// Kamailio opens with the sets of the term it was fenced at only.
 	if ct, err = e.kube.ControlTerms.Get(ctx, e.kube.Term); err != nil {
+		return err
+	}
+	if err := e.checkTerm(ctx, &r, ct); err != nil {
 		return err
 	}
 	if !r.at(ct) {
