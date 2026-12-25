@@ -23,15 +23,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/thc1006/dra-voip/internal/nftcount"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // StateDir is dra-voip-node's state directory on a node.
@@ -205,4 +208,55 @@ func checkNodes(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exe
 		checkRuntime(&r, n.Name, f, !cp)
 	}
 	return r, nil
+}
+
+// MetricsAddress checks that inv lists, under the metrics of each of its
+// nodes, the listener that dra-voip-node binds with the chart value
+// node.metricsPort port: TCP on the Node's first InternalIP, which the chart
+// passes as the Pod's status.hostIP. A node of inv without a Node fails;
+// port 0 binds no listener, and one warning says that nothing is checked. A
+// Node inv does not name has no blocks and is not checked.
+func MetricsAddress(ctx context.Context, kc kubernetes.Interface, inv *Inventory, port uint16) (Report, error) {
+	var r Report
+	if port == 0 {
+		r.warn("metrics-address", "inventory", errors.New("not checked: no node.metricsPort given"))
+		return r, nil
+	}
+	l, err := inv.layout()
+	if err != nil {
+		r.add("metrics-address", "inventory", err)
+		return r, nil
+	}
+	nodes, err := kc.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(l.nodes)) {
+		i := slices.IndexFunc(nodes.Items, func(n corev1.Node) bool { return n.Name == name })
+		if i < 0 {
+			r.add("metrics-address", name, errors.New("the inventory names it, but the cluster has no such Node"))
+			continue
+		}
+		r.add("metrics-address", name, metricsListed(nodes.Items[i], l.nodes[name].Metrics, port))
+	}
+	return r, nil
+}
+
+// metricsListed fails unless listed has TCP on n's first InternalIP and port.
+func metricsListed(n corev1.Node, listed []endpoint.HostListener, port uint16) error {
+	i := slices.IndexFunc(n.Status.Addresses, func(a corev1.NodeAddress) bool { return a.Type == corev1.NodeInternalIP })
+	if i < 0 {
+		return errors.New("the Node has no InternalIP")
+	}
+	ip, err := netip.ParseAddr(n.Status.Addresses[i].Address)
+	if err != nil {
+		return err
+	}
+	want := netip.AddrPortFrom(ip, port)
+	if slices.ContainsFunc(listed, func(h endpoint.HostListener) bool {
+		return h.Transport == "TCP" && netip.AddrPortFrom(h.BindIP, h.Port) == want
+	}) {
+		return nil
+	}
+	return fmt.Errorf("node.metricsPort binds TCP %s, which the inventory does not list under the node's metrics", want)
 }

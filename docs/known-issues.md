@@ -63,10 +63,10 @@ there.
 
 dra-voip-node, voip-controller and voip-kamailio-executor export the metrics in
 [metrics.md](metrics.md) once `node.metricsPort`, `controller.metricsPort` and
-`kamailio.metricsPort` are set. They cover blocks, relays and clock offsets, not calls.
-No metric reports loss, jitter or a MOS for a call. RTPengine logs each call's packet
-counts when the call ends, to the relay container's log; anything more has to come from
-the endpoints.
+`kamailio.metricsPort` are set. They cover blocks, relays, clock offsets and how long
+Kamailio stays closed to new calls, not single calls. No metric reports loss, jitter or a
+MOS for a call. RTPengine logs each call's packet counts when the call ends, to the relay
+container's log; anything more has to come from the endpoints.
 
 ## RTPengine forwards in user space
 

@@ -158,6 +158,11 @@ controller:
   # none. Not 8081, the port of its /readyz and /livez. A Service
   # voip-controller-metrics names it.
   metricsPort: 0
+  # The peers of a NetworkPolicy ingress rule, such as a namespaceSelector and
+  # podSelector of Prometheus, that may scrape metricsPort. With metricsPort
+  # set, the NetworkPolicy voip-controller-metrics admits nothing else but
+  # the Pod's own node. Must be empty while metricsPort is 0.
+  metricsFrom: []
   # The node of the Pod, any by default. On a control plane node, where the
   # design places it, the Pod also needs a toleration of its taint.
   nodeSelector: {}

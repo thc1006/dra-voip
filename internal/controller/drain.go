@@ -31,6 +31,7 @@ import (
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 
 	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -87,6 +88,8 @@ type Drainer struct {
 
 	// The error of each request and RelayEpoch in the last pass.
 	failed map[string]string
+	// When this process wrote the spec.drain of each RelayEpoch, by name.
+	asked map[string]time.Time
 }
 
 // Run carries out the requests with term until ctx ends.
@@ -114,6 +117,7 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		d.Log.Warn("RelayEpochs not listed", "err", err)
 		return
 	}
+	d.observeDrains(epochs.Items)
 	failed := map[string]string{}
 	// The relay Pod UIDs and the nodes that an open request names.
 	named, nodes := map[string]bool{}, map[string]bool{}
@@ -156,6 +160,21 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		d.note(failed, "relayEpoch", re.Name, err)
 	}
 	d.failed = failed
+}
+
+// observeDrains observes the drain time of each RelayEpoch in asked that
+// ended, and forgets it and one that was quarantined or is gone.
+func (d *Drainer) observeDrains(epochs []v1alpha1.RelayEpoch) {
+	for name, asked := range d.asked {
+		i := slices.IndexFunc(epochs, func(re v1alpha1.RelayEpoch) bool { return re.Name == name })
+		switch {
+		case i >= 0 && epochs[i].Status.Node.Phase == "Ended":
+			metrics.DrainSeconds.Observe(time.Since(asked).Seconds())
+		case i >= 0 && epochs[i].Status.Node.Phase != "Quarantined":
+			continue
+		}
+		delete(d.asked, name)
+	}
 }
 
 // note logs the error of the named object once, and again only when it
@@ -339,10 +358,15 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 	default:
 		changed = set(condCandidateRemoved, metav1.ConditionTrue, "Applied", "the executor applied revision %d of set %d", s.Revision, s.SetID)
 	}
-	drain := v1alpha1.Drain{Requested: true, Deadline: time.Now().Add(drainBudget).UTC().Format(time.RFC3339)}
+	now := time.Now()
+	drain := v1alpha1.Drain{Requested: true, Deadline: now.Add(drainBudget).UTC().Format(time.RFC3339)}
 	if _, err := d.Drains.Patch(ctx, re.Name, drain); err != nil {
 		return changed, err
 	}
+	if d.asked == nil {
+		d.asked = map[string]time.Time{}
+	}
+	d.asked[re.Name] = now
 	// Another request for the relay finds it asked in this pass.
 	re.Spec.Drain = drain
 	return set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, drain.Deadline) || changed, nil

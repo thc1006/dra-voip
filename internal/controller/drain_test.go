@@ -30,6 +30,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -38,6 +39,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -905,4 +907,38 @@ func TestDrainForce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The time from the write of a relay's spec.drain to its RelayEpoch's
+// Ended phase is observed once, and not for one found Quarantined first.
+func TestDrainSeconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hist := func() (uint64, float64) {
+			var m dto.Metric
+			if err := metrics.DrainSeconds.Write(&m); err != nil {
+				t.Fatal(err)
+			}
+			return m.GetHistogram().GetSampleCount(), m.GetHistogram().GetSampleSum()
+		}
+		n0, sum0 := hist()
+		for _, end := range []string{"Quarantined", "Ended"} {
+			d, _, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+				*s = registered(5, 5)
+				s.Drained = true
+			})
+			sets.sets["set-7"].Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: 5, ReadBack: "Matched"}
+			d.sync(t.Context(), 5)
+			time.Sleep(30 * time.Second)
+			epochs.items[0].Status.Node.Phase = "Draining"
+			d.sync(t.Context(), 5)
+			time.Sleep(60 * time.Second)
+			epochs.items[0].Status.Node.Phase = end
+			for range 2 {
+				d.sync(t.Context(), 5)
+			}
+		}
+		if n, sum := hist(); n-n0 != 1 || sum-sum0 != 90 {
+			t.Errorf("%d drains of %v s observed, want 1 of 90 s", n-n0, sum-sum0)
+		}
+	})
 }

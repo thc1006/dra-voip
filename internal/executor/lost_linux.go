@@ -20,8 +20,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -143,6 +145,13 @@ func (e *Executor) setGate(ctx context.Context, v int32) error {
 	}
 	if got != v {
 		return fmt.Errorf("auth_ready reads %d after it was set to %d", got, v)
+	}
+	switch {
+	case v == 0 && e.gateClosed.IsZero():
+		e.gateClosed = time.Now()
+	case v == 1 && !e.gateClosed.IsZero():
+		metrics.NewCallRecoverySeconds.Observe(time.Since(e.gateClosed).Seconds())
+		e.gateClosed = time.Time{}
 	}
 	return nil
 }

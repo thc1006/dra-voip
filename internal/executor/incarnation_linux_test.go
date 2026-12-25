@@ -19,12 +19,17 @@ package executor
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -124,6 +129,49 @@ func TestReopen(t *testing.T) {
 	if err := e.Reopen(t.Context()); err != nil || len(ctl.writes()) != 0 {
 		t.Errorf("Reopen again: %v, writes %q; want none", err, ctl.writes())
 	}
+}
+
+// The time from auth_ready 0 to Kamailio opening again is observed once
+// for each time it opens, from the first 0 since it was last open.
+func TestNewCallRecoverySeconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hist := func() (uint64, float64) {
+			var m dto.Metric
+			if err := metrics.NewCallRecoverySeconds.Write(&m); err != nil {
+				t.Fatal(err)
+			}
+			return m.GetHistogram().GetSampleCount(), m.GetHistogram().GetSampleSum()
+		}
+		e, ctl, _ := restarted(t)
+		n0, sum0 := hist()
+		step := func(f func(context.Context) error) {
+			t.Helper()
+			if err := f(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		apply := func(ctx context.Context) error { return e.Apply(ctx, 7) }
+		// Closed for 30 s, with a second restart 10 s in.
+		step(apply)
+		time.Sleep(10 * time.Second)
+		restart(ctl)
+		step(apply)
+		time.Sleep(20 * time.Second)
+		step(e.Fence)
+		step(e.Reopen)
+		step(e.Reopen)
+		// Open for 100 s, then closed for 5 s.
+		time.Sleep(100 * time.Second)
+		restart(ctl)
+		step(apply)
+		time.Sleep(5 * time.Second)
+		step(e.Fence)
+		step(e.Reopen)
+		// The other tests' observations make the sum inexact.
+		if n, sum := hist(); n-n0 != 2 || math.Abs(sum-sum0-35) > 1e-6 {
+			t.Errorf("%d observations of %v s in all, want 2 of 35 s", n-n0, sum-sum0)
+		}
+	})
 }
 
 // The ControlTerm says Closed from a restart until Kamailio opens again.
