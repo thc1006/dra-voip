@@ -19,7 +19,9 @@ package g1
 import (
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -45,6 +47,22 @@ func (c *check) fail(format string, args ...any) {
 // voidf voids the observation; category says why, as in a run.json reason.
 func (c *check) voidf(category, format string, args ...any) {
 	c.void = append(c.void, runjson.Reason(fmt.Sprintf("%s/%s: ", category, c.kind)+fmt.Sprintf(format, args...)))
+}
+
+// covers reports whether record goes on to at, when the node was last
+// looked at, and voids c if not. A log can come back without its end, and
+// that leaves no gap in the numbers.
+func (c *check) covers(record []events.Event, at time.Time) bool {
+	var end time.Time
+	if n := len(record); n > 0 {
+		end = time.Unix(0, record[n-1].Realtime)
+	}
+	if at.IsZero() || end.Before(at) {
+		c.voidf("observation-requirement", "the record ends at %s, before the last look at the node at %s",
+			end.UTC().Format(time.RFC3339Nano), at.UTC().Format(time.RFC3339Nano))
+		return false
+	}
+	return true
 }
 
 // gone reports whether err, from kubectl's read of the object name, is

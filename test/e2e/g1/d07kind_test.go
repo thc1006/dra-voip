@@ -428,13 +428,7 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 // seen reads the record on node without saving it, for an event of kind
 // for claim: refused by item 3 or 4, or else without an error.
 func (k *caseRun) seen(node, kind, claim string, refused bool) bool {
-	pods := k.nodePods(node)
-	if len(pods) != 1 {
-		return false
-	}
-	b, _ := k.c.Kubectl("logs", "-n", "dra-voip-system", pods[0].Name)
-	record, _ := ReadEvents(bytes.NewReader(b))
-	return slices.ContainsFunc(record, func(e events.Event) bool {
+	return slices.ContainsFunc(k.nodeRecord(node), func(e events.Event) bool {
 		var d struct{ Claim, Error string }
 		if e.Kind != kind || json.Unmarshal(e.Data, &d) != nil || d.Claim != claim {
 			return false
@@ -443,6 +437,27 @@ func (k *caseRun) seen(node, kind, claim string, refused bool) bool {
 			return refusal(d.Error)
 		}
 		return d.Error == ""
+	})
+}
+
+// nodeRecord reads the record on node without saving it, as far as it can
+// be read.
+func (k *caseRun) nodeRecord(node string) []events.Event {
+	pods := k.nodePods(node)
+	if len(pods) != 1 {
+		return nil
+	}
+	b, _ := k.c.Kubectl("logs", "-n", "dra-voip-system", pods[0].Name)
+	record, _ := ReadEvents(bytes.NewReader(b))
+	return record
+}
+
+// waitRecord waits up to 60 s for an event on node not older than at, so
+// that the record can show what did not come before at.
+func (k *caseRun) waitRecord(node string, at time.Time) {
+	kind.WaitFor(60*time.Second, func() bool {
+		r := k.nodeRecord(node)
+		return len(r) > 0 && r[len(r)-1].Realtime >= at.UnixNano()
 	})
 }
 

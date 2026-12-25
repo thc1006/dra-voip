@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"path"
 	"slices"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -129,12 +130,20 @@ type Sample struct {
 	Held
 }
 
+// returnTime is how long after its Unprepare a block that is still away
+// fails: node.CoolingTime, which builds only on Linux, and 30 s more. In
+// kind runs it came back after 24 to 40 s.
+const returnTime = 60 * time.Second
+
 // RejectUntilAvailable judges d02-reject-until-available: every Prepare
 // of New is refused by item 3 or 4 until Block is Available again after
 // relay-1's Unprepare, the one that succeeds gives New's own CDI ID, and
 // no sample from before then shows New's spec, config directory, hold or
-// grant intent. The allocation on another device, Block Available before
-// New's first Prepare or never again, no Prepare of New that succeeds,
+// grant intent; in a record without that event, a sample after its end is
+// not judged. Block never Available again fails it, if the record goes on
+// to the last sample and Old's Unprepare was answered returnTime before it.
+// The allocation on another device, Block Available before New's first
+// Prepare, no answered Unprepare of Old, no Prepare of New that succeeds,
 // another refusal, or kubelet's messages naming neither reason, voids it.
 func RejectUntilAvailable(f Forced) Observation {
 	c := check{kind: "d02-reject-until-available"}
@@ -143,7 +152,8 @@ func RejectUntilAvailable(f Forced) Observation {
 		return c.done()
 	}
 	var released, tried, prepared bool
-	var available int64
+	var answered, available int64
+	var failed string
 	for i, e := range f.Record {
 		if e.Seq != uint64(i+1) {
 			c.voidf("observation-requirement", "event %d is missing from the record", i+1)
@@ -154,8 +164,12 @@ func RejectUntilAvailable(f Forced) Observation {
 			continue
 		}
 		switch {
-		case e.Kind == "unprepare-result" && d.Claim == f.Old && d.Error == "":
-			released = true
+		case e.Kind == "unprepare-result" && d.Claim == f.Old:
+			// The first answer, or the first success after errors.
+			if answered == 0 || d.Error == "" && !released {
+				answered = e.Realtime
+			}
+			released, failed = released || d.Error == "", cmp.Or(d.Error, failed)
 		case e.Kind == "block-state" && d.Block == f.Block && d.To == "Available" && released && available == 0:
 			available = e.Realtime
 			if !tried {
@@ -176,8 +190,25 @@ func RejectUntilAvailable(f Forced) Observation {
 			tried = true
 		}
 	}
-	if available == 0 {
-		c.voidf("observation-requirement", "%s was not Available again after claim %s was unprepared", f.Block, f.Old)
+	var last time.Time
+	if n := len(f.Samples); n > 0 {
+		last = time.Unix(0, f.Samples[n-1].At)
+	}
+	until := available
+	if n := len(f.Record); n > 0 && available == 0 {
+		until = f.Record[n-1].Realtime + 1
+	}
+	switch since := last.Sub(time.Unix(0, answered)); {
+	case available != 0:
+	case answered == 0:
+		c.voidf("observation-requirement", "dra-voip-node recorded no answered Unprepare of claim %s", f.Old)
+	case !c.covers(f.Record, last): // void already
+	case since < returnTime:
+		c.voidf("observation-requirement", "claim %s was unprepared %s before the last sample, and %s has %s to be Available again", f.Old, since, f.Block, returnTime)
+	case released:
+		c.fail("%s was not Available again %s after the Unprepare of claim %s", f.Block, since, f.Old)
+	default:
+		c.fail("%s was not Available again: no Unprepare of claim %s succeeded, the last got %q", f.Block, f.Old, failed)
 	}
 	if !prepared {
 		c.voidf("observation-requirement", "no Prepare of claim %s succeeded", f.New)
@@ -188,7 +219,7 @@ func RejectUntilAvailable(f Forced) Observation {
 	spec, config := path.Join(files.CDIDir, files.CDIFileName(f.New)), path.Join(files.ClaimsDir, f.New, files.EndpointName)
 	var sampled int
 	for _, s := range f.Samples {
-		if available != 0 && s.At >= available {
+		if s.At >= until {
 			continue
 		}
 		sampled++
