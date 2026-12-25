@@ -37,6 +37,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -115,8 +116,13 @@ type testRun struct {
 	pluginDir string
 	registrar string
 	done      chan error
-	stop      func() error // ends Run and returns its error, once
-	listens   atomic.Int32 // calls of Config.Listen
+	stop      func() error  // ends Run and returns its error, once
+	listens   atomic.Int32  // calls of Config.Listen
+	began     time.Duration // since tn.epoch, when Run started
+
+	// The ResourceSlice writes, each at its time in Run with its error.
+	mu     sync.Mutex
+	writes []string
 }
 
 // startRun starts Run on a fresh state directory; the record is served
@@ -158,6 +164,29 @@ func startRunIn(t *testing.T, tn *testNode, dir string, opts ...func(*Config)) *
 	for _, o := range opts {
 		o(&cfg)
 	}
+	// It runs the reactors already there, opts' too, and records their result.
+	chain := r.kube.ReactionChain
+	r.kube.PrependReactor("*", "resourceslices", func(a k8stesting.Action) (handled bool, ret runtime.Object, err error) {
+		for _, c := range chain {
+			if handled {
+				break
+			}
+			if c.Handles(a) {
+				handled, ret, err = c.React(a)
+			}
+		}
+		if v := a.GetVerb(); v != "list" && v != "watch" {
+			w := v + " " + r.at(time.Since(r.epoch))
+			if err != nil {
+				w += " refused: " + err.Error()
+			}
+			r.mu.Lock()
+			r.writes = append(r.writes, w)
+			r.mu.Unlock()
+		}
+		return handled, ret, err
+	})
+	r.began = time.Since(tn.epoch)
 	go func() { r.done <- Run(ctx, tn.Node, cfg) }()
 	r.stop = sync.OnceValue(func() error {
 		cancel()
@@ -190,28 +219,37 @@ func (r *testRun) devices(t *testing.T, n int) []resourceapi.Device {
 			return got
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("slices %+v, want %d devices; %s", list.Items, n, r.publications())
+			t.Fatalf("slices %+v at %s, want %d devices within %s; %s", list.Items, r.at(time.Since(r.epoch)), n, publishWait, r.publications())
 		}
 	}
 }
 
+// at returns the time d since tn.epoch as one since Run started, as +1.234s.
+func (r *testRun) at(d time.Duration) string {
+	return fmt.Sprintf("%+.3fs", (d - r.began).Seconds())
+}
+
 // publications ends Run and returns its error, the events of its record
 // on the plugin and what it published, and the API's ResourceSlice
-// writes.
+// writes, each at its time since Run started. A write that comes after
+// Run ends here is missing.
 func (r *testRun) publications() string {
 	var b strings.Builder
 	b.WriteString("Run: " + fmt.Sprint(r.stop()) + "; events:\n")
 	for l := range strings.Lines(r.log.String()) {
-		if strings.Contains(l, `"kind":"register`) || strings.Contains(l, `"kind":"publish-resources"`) || strings.Contains(l, `"kind":"slice-seen"`) {
-			b.WriteString(l)
+		if !strings.Contains(l, `"kind":"register`) && !strings.Contains(l, `"kind":"publish-resources"`) && !strings.Contains(l, `"kind":"slice-seen"`) {
+			continue
 		}
-	}
-	b.WriteString("ResourceSlice writes:")
-	for _, a := range r.kube.Actions() {
-		if a.GetResource().Resource == "resourceslices" && a.GetVerb() != "list" && a.GetVerb() != "watch" {
-			b.WriteString(" " + a.GetVerb())
+		var e events.Event
+		_, j, _ := strings.Cut(l, " ")
+		if json.Unmarshal([]byte(j), &e) == nil {
+			b.WriteString(r.at(time.Duration(e.Boottime)) + " ")
 		}
+		b.WriteString(l)
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b.WriteString("ResourceSlice writes: " + strings.Join(r.writes, ", "))
 	return b.String()
 }
 
@@ -225,22 +263,60 @@ func readyz(url string) int {
 }
 
 // A wait for slices that times out gives Run's error, the node's events
-// on what it published and the API's slice writes, without the rest.
+// on what it published and the API's slice writes, each at its time
+// since Run started, without the rest. The create comes a second after
+// publish-resources by itself, and here the API delays it by two more.
 func TestRunPublications(t *testing.T) {
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
-	r := startRun(t, tn)
+	r := startRunIn(t, tn, t.TempDir(), func(cfg *Config) {
+		cfg.Kube.(*publishtest.HungClient).PrependReactor("create", "resourceslices", func(k8stesting.Action) (bool, runtime.Object, error) {
+			time.Sleep(2 * time.Second)
+			return false, nil, nil
+		})
+	})
 	r.devices(t, 1)
 	got := r.publications()
 	for _, want := range []string{"Run: <nil>", `"kind":"register"`, `"kind":"register-result"`,
-		`"kind":"publish-resources","data":{"devices":{"` + testBlock, "writes: create"} {
+		`"kind":"publish-resources","data":{"devices":{"` + testBlock, "writes: create +"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("publications %q, want %s in it", got, want)
 		}
 	}
 	if strings.Contains(got, `"kind":"self-check"`) {
 		t.Errorf("publications %q, want no self-check", got)
+	}
+	times := regexp.MustCompile(`(?s)\n(\S+) dravoip-event [^\n]*"kind":"publish-resources".*writes: create ([^\s,]+)`).FindStringSubmatch(got)
+	if times == nil {
+		t.Fatalf("publications %q, want a time on publish-resources and on the create", got)
+	}
+	published, err := time.ParseDuration(times[1])
+	created, err2 := time.ParseDuration(times[2])
+	if err := errors.Join(err, err2); err != nil || published <= 0 || created-published < 2*time.Second {
+		t.Errorf("publications %q: publish-resources at %s, create at %s (%v), want the create two seconds later", got, published, created, err)
+	}
+}
+
+// A create that the API refuses is among the writes, with its error.
+func TestRunPublicationsRefused(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRunIn(t, tn, t.TempDir(), func(cfg *Config) {
+		cfg.Kube.(*publishtest.HungClient).PrependReactor("create", "resourceslices", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, errors.New("create refused")
+		})
+	})
+	for deadline := time.Now().Add(publishWait); !slices.ContainsFunc(r.kube.Actions(), func(a k8stesting.Action) bool {
+		return a.Matches("create", "resourceslices")
+	}); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no ResourceSlice create within %s", publishWait)
+		}
+	}
+	if got := r.publications(); !regexp.MustCompile(`writes: create \+\S+s refused: create refused`).MatchString(got) {
+		t.Errorf("publications %q, want the refused create", got)
 	}
 }
 
