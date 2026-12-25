@@ -18,7 +18,9 @@ package x04
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -262,6 +264,7 @@ func TestRouteGuard(t *testing.T) {
 		{"timeout, no heartbeat", "b", "timeout\n", "none", steps, "void"},
 		{"timeout, an empty heartbeat", "b", "timeout\n", "", steps, "void"},
 		{"timeout, a step with no time", "b", "timeout\n", beats(99, 60), "row 6\n" + steps, "void"},
+		{"timeout, no row 6", "b", "timeout\n", beats(99, 60), strings.Replace(steps, "row 6", "row 8", 1), "void"},
 		{"no result", "b", "set1 is not a candidate\n", beats(99, 60), steps, "void"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -280,6 +283,16 @@ func TestRouteGuard(t *testing.T) {
 				t.Errorf("Route() = %+v, %v; want %s, no reason naming %s", o, err, tc.want, dir)
 			}
 		})
+	}
+}
+
+func TestRouteNoClaims(t *testing.T) {
+	dir := routeRun(t, nil, nil)
+	if err := os.Remove(filepath.Join(dir, "claims.json")); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := Route(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Route() without claims.json = %+v, %v; want %v", o, err, fs.ErrNotExist)
 	}
 }
 
