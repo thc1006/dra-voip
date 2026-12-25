@@ -25,6 +25,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -127,11 +128,16 @@ func (k *g2) logErrors(seen *int) []string {
 }
 
 // lockedAPI is api for a leader and an executor that use it at once. It
-// keeps the specs of set 7 that the executor read.
+// keeps the specs of set 7 that the executor read, and the ControlTerm's
+// term it read last. The next lost fenceAck writes fail, after the API took
+// them when lostApplied is set.
 type lockedAPI struct {
-	mu   sync.Mutex
-	a    *api
-	read []v1alpha1.SetAuthoritySpec
+	mu          sync.Mutex
+	a           *api
+	read        []v1alpha1.SetAuthoritySpec
+	readTerm    int64
+	lost        int
+	lostApplied bool
 }
 
 // change runs f on the API.
@@ -139,6 +145,16 @@ func (l *lockedAPI) change(f func(*api)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	f(l.a)
+}
+
+// readsAgain reports whether the executor reads s from now on, within 10 s.
+func (l *lockedAPI) readsAgain(s v1alpha1.SetAuthoritySpec) bool {
+	l.change(func(*api) { l.read = nil })
+	return eventually(func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return slices.Contains(l.read, s)
+	})
 }
 
 // kube is the API as the executor uses it.
@@ -151,12 +167,20 @@ type lockedTerms struct{ *lockedAPI }
 func (l lockedTerms) Get(ctx context.Context, name string) (*v1alpha1.ControlTerm, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.readTerm = l.a.term.Spec.Term
 	return terms{l.a}.Get(ctx, name)
 }
 
 func (l lockedTerms) UpdateStatus(ctx context.Context, ct *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.lost > 0 && ct.Status.FenceAck != l.a.term.Status.FenceAck {
+		l.lost--
+		if l.lostApplied {
+			l.a.term.Status = ct.Status
+		}
+		return nil, errors.New("the fenceAck's reply was lost")
+	}
 	return terms{l.a}.UpdateStatus(ctx, ct)
 }
 
@@ -181,17 +205,27 @@ func (l lockedSets) UpdateStatus(ctx context.Context, sa *v1alpha1.SetAuthority)
 	return sets{l.a}.UpdateStatus(ctx, sa)
 }
 
-// tracedCtl keeps the values the executor writes to set 7's key in cand.
+// write is a value of set 7's key in cand, and the ControlTerm's term that
+// the executor had read last when it wrote it.
+type write struct {
+	value string
+	term  int64
+}
+
+// tracedCtl keeps the executor's writes to set 7's key in cand.
 type tracedCtl struct {
 	executor.Ctl
+	l     *lockedAPI
 	mu    sync.Mutex
-	wrote []string
+	wrote []write
 }
 
 func (c *tracedCtl) Call(ctx context.Context, method string, params ...any) ([]binrpc.Value, error) {
 	if method == "htable.sets" && len(params) == 3 && params[0] == "cand" && params[1] == "7" {
+		w := write{value: fmt.Sprint(params[2])}
+		c.l.change(func(*api) { w.term = c.l.readTerm })
 		c.mu.Lock()
-		c.wrote = append(c.wrote, fmt.Sprint(params[2]))
+		c.wrote = append(c.wrote, w)
 		c.mu.Unlock()
 	}
 	return c.Ctl.Call(ctx, method, params...)
@@ -244,7 +278,7 @@ func TestSequenceStaleSpec(t *testing.T) {
 	b := newNGBackend(t, false)
 	k, c, db := seqKamailio(t, b.sock(7))
 	a, l := seqAPI(b)
-	ctl := &tracedCtl{Ctl: c}
+	ctl := &tracedCtl{Ctl: c, l: l}
 	e := seqExecutor(t, t.TempDir(), ctl, db, l.kube(), l)
 	seen := 0
 	k.logErrors(&seen)
@@ -315,7 +349,7 @@ func TestSequenceStaleSpec(t *testing.T) {
 		got := r.Sets[7]
 		if err != nil || got.Revision != newest.Revision || got.Pending || !strings.Contains(got.Content, `"claimUID":"claim-1"`) ||
 			len(ctl.wrote) != 0 || k.value("cand", 7) != want || a.set.Status.ReadBack != "Matched" {
-			t.Errorf("seed %d run %d: record of set 7 %+v, %v; cand 7 written %q, holds %q; status %+v; want revision %d alone, %q",
+			t.Errorf("seed %d run %d: record of set 7 %+v, %v; cand 7 written %v, holds %q; status %+v; want revision %d alone, %q",
 				seed, run, got, err, ctl.wrote, k.value("cand", 7), a.set.Status, newest.Revision, want)
 		}
 		if errs := k.logErrors(&seen); len(errs) > 0 {
