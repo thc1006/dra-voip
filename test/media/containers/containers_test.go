@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -84,6 +85,10 @@ func TestStartArgs(t *testing.T) {
 			" --network dravoip-g0a --ip 10.77.10.21 --userns=keep-id:uid=10001,gid=10001" +
 			" --tmpfs /run/pjsua:rw,size=256m,mode=1777 -v /x/ua-a/out:/out -v /x/ua-a/in:/in:ro" +
 			" localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f pjsua-wrapper /out --null-audio",
+	}, {
+		name: "MAC",
+		spec: containers.Spec{Name: "dravoip-x", Image: "img", Network: "dravoip-n", IP: netip.MustParseAddr("10.77.10.5"), MAC: net.HardwareAddr{0x0a, 0x64, 10, 77, 10, 5}},
+		want: "run -d --pull=never --name dravoip-x" + base + " --network dravoip-n --ip 10.77.10.5 --mac-address 0a:64:0a:4d:0a:05 img",
 	}, {
 		name: "no network",
 		spec: containers.Spec{Name: "dravoip-x", Image: "img", IP: netip.MustParseAddr("10.77.10.5"), Args: []string{"a"}},
