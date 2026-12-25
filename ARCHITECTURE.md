@@ -78,7 +78,7 @@ refuses a late Prepare, and `EndpointOwnership` names the machine.
 |---|---|---|
 | `dra-voip-node` | DaemonSet with host network and host PID | its local state and its node's ResourceSlices; the status of `EndpointOwnership` while it is the owner; `RelayEpoch`; `BlockQuarantine`; planned for G1: a conflict on an `EndpointOwnership` it finds foreign |
 | `voip-controller` | Deployment, one replica, `Recreate` strategy | relay Pods, the claim template of each managed namespace, the ledger and the status of each `Relay`; with the witness source `none`, the witness in `EndpointOwnership`; with `kamailio`, its leader's Lease, the term in `ControlTerm` and the registration in each relay's `SetAuthority`; from G2: drain requests in `RelayEpoch` |
-| Kamailio executor ([`internal/executor`](internal/executor)) | not installed by the chart | with the witness source `kamailio`, the witness in `EndpointOwnership` and the status of `ControlTerm` and `SetAuthority`; from G2: Kamailio status in `RelayEpoch` |
+| Kamailio executor ([`internal/executor`](internal/executor)) | a container of the Kamailio Pod, which the chart installs with the witness source `kamailio` | the witness in `EndpointOwnership` and the status of `ControlTerm` and `SetAuthority`; from G2: Kamailio status in `RelayEpoch` |
 | `voip-relay` | PID 1 of each relay container | nothing in the API; it asks `dra-voip-node` to authorize its start, and runs RTPengine and the gate in the demo, or under protocol 2 once `ConfirmStart` is answered |
 | administrator | the `dra-voip-plan` tool, and `kubectl` for `Relay` | the spec of `EndpointOwnership`; `Relay` objects |
 
@@ -273,7 +273,7 @@ A change that makes a block more available, such as a grant, is first written to
 `EndpointOwnership` on the resourceVersion the node driver read, and only if the
 object still shows this machine as owner, this boot's `bootNonce`, a `writeID`
 this machine wrote and no unacknowledged conflict. It also needs a fresh
-witness: the controller's count of Kamailio dialogs on this address, with none
+witness: a count of the Kamailio dialogs on this address, with none
 on the block and none outside the blocks the node holds. A count read from
 Kamailio is exact only for a set the read closed, so the change also waits
 until the read closes the Kamailio set of each block it makes more available
@@ -317,13 +317,11 @@ the table handles that case.
 A copy of the machine that cannot reach the API and was never fenced is not
 detected, so no machine may be copied or restored before it is fenced. If etcd
 and the local state both go back, only the witness can tell, and only while
-Kamailio still has a call on the address. No install of the chart reads
-Kamailio yet. With `--witness-source kamailio` the controller answers no witness
-request, since the Kamailio executor answers them and the chart does not install
-it. The chart also does not give the controller the `--control-term` that this
-source needs, so it exits with an error. With `none`, as in the demo, it answers
-every request with an empty witness marked `source: none`, so G1 does not detect
-this case.
+Kamailio still has a call on the address. With the chart's default witness
+source, `kamailio`, the chart installs Kamailio and its executor, and the
+executor answers witness requests from a read of Kamailio. With `none`, as in
+the demo, the controller answers every request with an empty witness marked
+`source: none`, so an install with `none` does not detect this case.
 
 ## RelayEpoch
 
