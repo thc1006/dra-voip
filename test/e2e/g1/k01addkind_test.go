@@ -19,31 +19,25 @@ limitations under the License.
 package g1
 
 import (
-	"crypto/sha256"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"time"
 
-	resourceapi "k8s.io/api/resource/v1"
-
 	"github.com/thc1006/dra-voip/internal/files"
 	planner "github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // grow adds a block to the record of first with dra-voip-plan add-block,
 // installs its nft counter, and judges how relay-3 takes it: k01-add.
 func (k *caseRun) grow(first string) []Observation {
-	a := Added{Node: first}
-	var before resourceapi.ResourceSliceList
 	var eos v1alpha1.EndpointOwnershipList
-	if err := errors.Join(k.get(&before, "resourceslices"), k.get(&eos, "endpointownerships")); err != nil {
+	if err := k.get(&eos, "endpointownerships"); err != nil {
 		k.t.Fatal(err)
 	}
 	i := slices.IndexFunc(eos.Items, func(eo v1alpha1.EndpointOwnership) bool {
@@ -54,8 +48,7 @@ func (k *caseRun) grow(first string) []Observation {
 		k.t.Fatalf("no record is owned by %s", first)
 	}
 	eo := eos.Items[i]
-	a.SlicesBefore = before.Items
-	a.Before, a.Endpoints[0] = k.running()
+	k.saveEndpoints("before-add")
 	next, err := NextBlock(eo, eos.Items)
 	if err != nil {
 		k.t.Fatal(err)
@@ -84,32 +77,21 @@ func (k *caseRun) grow(first string) []Observation {
 	if _, err := kind.Command(k.c.Root, "hack/kind/nft.sh", first, filepath.Join(k.dir, "record-added.json")); err != nil {
 		k.t.Fatal(err)
 	}
-	kind.WaitFor(300*time.Second, func() bool { a.Waiter, _ = k.relay("voip-ns1", "relay-3"); return ready(a.Waiter.Pod) })
-	a.Whole = w.Stop()
+	kind.WaitFor(300*time.Second, func() bool { rl, _ := k.relay("voip-ns1", "relay-3"); return ready(rl.Pod) })
+	k.snapshot("4-added")
+	w.Stop()
 	if b, err = os.ReadFile(file); err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("watch-slices", "api-snapshot", "watches/slices.json", b)
-	if a.Watched, err = kind.Objects[resourceapi.ResourceSlice](file); err != nil {
-		k.t.Fatal(err)
-	}
-	var after resourceapi.ResourceSliceList
-	if err := k.get(&after, "resourceslices"); err != nil {
-		k.t.Fatal(err)
-	}
-	a.SlicesAfter = after.Items
-	a.After, a.Endpoints[1] = k.running()
-	k.snapshot("4-added")
+	k.saveEndpoints("after-add")
 	k.records = k.logs()
-	a.Record = k.records[first]
-	return []Observation{Add(judged(k, "added", a))}
+	return []Observation{Add(judgedRun(k, "added", addedInput))}
 }
 
-// running returns relay-1 and relay-2 and the SHA-256 of the
-// endpoint.json each reads, by name; a relay not found is left out.
-func (k *caseRun) running() ([]Relay, map[string]string) {
-	var relays []Relay
-	sums := map[string]string{}
+// saveEndpoints saves the endpoint.json that relay-1 and relay-2 read as
+// containers/NAME-endpoint-WHEN.json; one that cannot be read is left out.
+func (k *caseRun) saveEndpoints(when string) {
 	for _, rl := range []struct{ ns, name string }{{"voip-ns1", "relay-1"}, {"voip-ns2", "relay-2"}} {
 		r, ok := k.relay(rl.ns, rl.name)
 		if !ok {
@@ -117,9 +99,10 @@ func (k *caseRun) running() ([]Relay, map[string]string) {
 		}
 		b, err := k.c.Exec(r.Pod.Spec.NodeName, "cat", path.Join(files.ClaimsDir, string(r.Claim.UID), files.EndpointName))
 		if err != nil {
+			k.t.Log(err)
 			continue
 		}
-		relays, sums[rl.name] = append(relays, r), fmt.Sprintf("%x", sha256.Sum256(b))
+		name := rl.name + "-endpoint-" + when
+		k.save(runjson.ID(name), "container-state", "containers/"+name+".json", b)
 	}
-	return relays, sums
 }

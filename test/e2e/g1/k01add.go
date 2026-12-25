@@ -17,9 +17,12 @@ limitations under the License.
 package g1
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
@@ -46,6 +49,45 @@ type Added struct {
 	Endpoints                 [2]map[string]string
 	Waiter                    Relay
 	Record                    []events.Event
+}
+
+// addedInput returns what the files of a *-add run hold.
+func addedInput(f *runFiles) Added {
+	var eo v1alpha1.EndpointOwnership
+	f.decode("record-added.json", &eo)
+	before, after := f.snapshot("3-pending"), f.snapshot("4-added")
+	a := Added{
+		SlicesBefore: before.slices,
+		SlicesAfter:  after.slices,
+		Watched:      watchedBy[resourceapi.ResourceSlice](f, "slices"),
+		Whole:        f.whole("slices"),
+		Waiter:       after.relay("voip-ns1", "relay-3"),
+	}
+	if n := len(eo.Spec.Owners); n > 0 {
+		a.Node = eo.Spec.Owners[n-1].NodeName
+	}
+	a.Record = f.record("dra-voip-node-" + a.Node)
+	a.Before, a.Endpoints[0] = before.running(f, "before-add")
+	a.After, a.Endpoints[1] = after.running(f, "after-add")
+	return a
+}
+
+// running returns relay-1 and relay-2 in the snapshot and, by name, the
+// SHA-256 of the endpoint.json that each read at when, as far as they were
+// there.
+func (s snapshot) running(f *runFiles, when string) ([]Relay, map[string]string) {
+	var relays []Relay
+	sums := map[string]string{}
+	for _, rl := range []struct{ ns, name string }{{"voip-ns1", "relay-1"}, {"voip-ns2", "relay-2"}} {
+		if r := s.relay(rl.ns, rl.name); r.Claim.Name != "" {
+			relays = append(relays, r)
+		}
+		path := "containers/" + rl.name + "-endpoint-" + when + ".json"
+		if _, err := os.Stat(filepath.Join(f.dir, path)); err == nil {
+			sums[rl.name] = fmt.Sprintf("%x", sha256.Sum256(f.read(path)))
+		}
+	}
+	return relays, sums
 }
 
 // Add judges k01-add: Node publishes one new device, first without a

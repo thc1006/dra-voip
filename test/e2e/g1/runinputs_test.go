@@ -95,13 +95,7 @@ var gate = files.EndpointListener{BindIP: "10.89.0.4", Port: 25001, Transport: "
 func readsBack[T any](t *testing.T, content map[string]string, input func(*runFiles) T, want T) {
 	t.Helper()
 	dir := saveAll(t, content)
-	f := &runFiles{dir: dir}
-	got := input(f)
-	// Only the objects of a snapshot have a kind.
-	kind := regexp.MustCompile(`"kind":"[A-Z]\w+",`)
-	if g, w := kind.ReplaceAllString(encoded(t, got), ""), encoded(t, want); f.err != nil || g != w {
-		t.Errorf("read %s, %v, want %s", g, f.err, w)
-	}
+	reads(t, dir, input, want)
 	for path := range content {
 		if err := os.Rename(filepath.Join(dir, path), filepath.Join(dir, "gone")); err != nil {
 			t.Fatal(err)
@@ -113,6 +107,17 @@ func readsBack[T any](t *testing.T, content map[string]string, input func(*runFi
 		if err := os.Rename(filepath.Join(dir, "gone"), filepath.Join(dir, path)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func reads[T any](t *testing.T, dir string, input func(*runFiles) T, want T) {
+	t.Helper()
+	f := &runFiles{dir: dir}
+	got := input(f)
+	// Only the objects of a snapshot have a kind.
+	kind := regexp.MustCompile(`"kind":"[A-Z]\w+",`)
+	if g, w := kind.ReplaceAllString(encoded(t, got), ""), encoded(t, want); f.err != nil || g != w {
+		t.Errorf("read %s, %v, want %s", g, f.err, w)
 	}
 }
 
@@ -213,4 +218,26 @@ func TestTwiceInput(t *testing.T) {
 		"logs/dra-voip-node-before-twice.log": logOf(t, want.Record[:want.Mark.Seq]),
 		"containers/twice-endpoint.json":      endpointJSON,
 	}, twiceInput, want)
+}
+
+func TestAddedInput(t *testing.T) {
+	want := added()
+	relays := []Relay{named(want.Before[0], "voip-ns1", "worker"), named(want.Before[1], "voip-ns2", "worker2")}
+	want.Before, want.After, want.Waiter = relays, relays, named(want.Waiter, "voip-ns1", "worker")
+	want.Endpoints = [2]map[string]string{
+		{"relay-1": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd", "relay-2": "df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c"},
+		{"relay-1": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd"},
+	}
+	dir := saveAll(t, map[string]string{
+		"record-added.json":                           `{"spec":{"owners":[{"nodeName":"worker2"},{"nodeName":"worker"}]}}`,
+		"snapshots/3-pending.json":                    list(t, relays[0].Pod, relays[0].Claim, relays[1].Pod, relays[1].Claim, want.SlicesBefore),
+		"snapshots/4-added.json":                      list(t, relays[0].Pod, relays[0].Claim, relays[1].Pod, relays[1].Claim, want.Waiter.Pod, want.Waiter.Claim, want.SlicesAfter),
+		"watches/slices.json":                         watchOf(t, want.Watched),
+		"watches/slices.watch.json":                   `{"whole":true}`,
+		"logs/dra-voip-node-worker.log":               logOf(t, want.Record),
+		"containers/relay-1-endpoint-before-add.json": "A",
+		"containers/relay-2-endpoint-before-add.json": "B",
+		"containers/relay-1-endpoint-after-add.json":  "A",
+	})
+	reads(t, dir, addedInput, want)
 }
