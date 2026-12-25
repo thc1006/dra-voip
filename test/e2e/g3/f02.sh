@@ -74,6 +74,9 @@ heartbeat() {
   done >>"$out/serial-worker-a.log"
 }
 
+# shellcheck disable=SC2329 # f02_listed calls it
+serial_log() { cat "$out/serial-worker-a.log"; }
+
 f02_cut_host
 up 1
 blocks
@@ -84,7 +87,9 @@ f02_watches
 f02_node_log
 heartbeat &
 beat=$!
+since=$(date -u +%FT%T.%NZ)
 f02_relays
+wait_for 60 "a heartbeat with relay-a's voip-relay" f02_listed "$since"
 
 step "the cut"
 f02_cut_on
