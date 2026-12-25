@@ -297,7 +297,7 @@ func TestRouteNoClaims(t *testing.T) {
 // and for a caller's steps.jsonl that does not parse.
 func TestRouteUnreadable(t *testing.T) {
 	for _, tc := range []struct{ file, content, reason string }{
-		{"journal-worker-a-uc.ng.journal", "torn", "relay c: journal: "},
+		{"journal-worker-a-uc.ng.journal", "torn", "relay c: journal-worker-a-uc.ng.journal has 4 of "},
 		{"ua/a-caller/steps.jsonl", "{", "call a: steps.jsonl: "},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
@@ -308,5 +308,33 @@ func TestRouteUnreadable(t *testing.T) {
 				t.Errorf("Route() = %+v, %v; want void, %q", o, err, tc.reason)
 			}
 		})
+	}
+}
+
+func TestCutJournal(t *testing.T) {
+	dir := routeRun(t, []string{"a", "b", "c"}, map[string][]journal.Record{"a": own("call-a"), "b": own("call-b"), "c": own("call-c")})
+	if err := os.Truncate(filepath.Join(dir, "journal-worker-a-uc.ng.journal"), 1<<16); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := Route(dir); err != nil || o.Result != "void" || len(o.Reasons) != 1 {
+		t.Errorf("Route() = %+v, %v; want void for relay c's journal", o, err)
+	}
+	dir = routeRun(t, []string{"a", "b", "c"}, map[string][]journal.Record{"a": own("call-a"), "b": own("call-b"), "c": own("call-b")})
+	if err := os.Truncate(filepath.Join(dir, "journal-worker-a-uc.ng.journal"), 1<<16); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := Route(dir); err != nil || o.Result != "fail" || !strings.Contains(fmt.Sprint(o.Reasons), "has 65536 of ") {
+		t.Errorf("Route() = %+v, %v; want fail for call b on relay c, with the void beside it", o, err)
+	}
+
+	dir = writeRun(t, nil, callC)
+	err := errors.Join(os.Truncate(filepath.Join(dir, "journal-worker-a-c.ng.journal"), 1<<16),
+		os.WriteFile(filepath.Join(dir, "replies.jsonl"), []byte(replies("d6:result2:oke", "delete")), 0o644))
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs, err := JudgeM12(dir)
+	if err != nil || len(obs) != 7 || obs[2].Result != "void" || obs[4].Kind != "m12-refused" || obs[4].Result != "fail" {
+		t.Errorf("JudgeM12() = %+v, %v; want m12-journal-clean void and m12-refused fail", obs, err)
 	}
 }

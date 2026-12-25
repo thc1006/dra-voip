@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +32,23 @@ import (
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
+// offer makes the gate journal file, with call's offer answered ok.
+func offer(t *testing.T, file, call string) {
+	t.Helper()
+	j, err := journal.Create(file, 1<<16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []journal.Record{{Kind: journal.Request, ID: call, CallID: call}, {Kind: journal.Reply, ID: call, CallID: call, Result: "ok"}} {
+		if err := j.Reserve(1); err != nil || j.Append(r) != nil {
+			t.Fatal("journal: cannot append", r)
+		}
+	}
+	if err := errors.Join(j.Close(), os.Truncate(file, journal.Size)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // fullRun copies m04's testdata/run, a kind run judged PASS, to a new
 // directory and adds the relays' journals with call A's and call N1's
 // offers answered ok, and the calls' recordings. It has no load evidence,
@@ -41,23 +59,8 @@ func fullRun(t *testing.T) string {
 	if err := os.CopyFS(dir, os.DirFS("../../testdata/run")); err != nil {
 		t.Fatal(err)
 	}
-	for name, call := range map[string]string{
-		"ng-relay-1.journal": "WV-m9PpMV.aRi6AJvRFLKYTg4nRztAoh",
-		"ng-relay-3.journal": "IjZl5tN7sVnsecAnBo2Ko9kkLH9-RsuB",
-	} {
-		j, err := journal.Create(filepath.Join(dir, name), 1<<16)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range []journal.Record{{Kind: journal.Request, ID: call, CallID: call}, {Kind: journal.Reply, ID: call, CallID: call, Result: "ok"}} {
-			if err := j.Reserve(1); err != nil || j.Append(r) != nil {
-				t.Fatal("journal: cannot append", r)
-			}
-		}
-		if err := j.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
+	offer(t, filepath.Join(dir, "ng-relay-1.journal"), "WV-m9PpMV.aRi6AJvRFLKYTg4nRztAoh")
+	offer(t, filepath.Join(dir, "ng-relay-3.journal"), "IjZl5tN7sVnsecAnBo2Ko9kkLH9-RsuB")
 	for sub, c := range map[string]g0a.Call{"call-a": m04.CallA, "call-n1": m04.CallN} {
 		for ua, of := range map[string]string{c.Caller: c.Callee, c.Callee: c.Caller} {
 			u, err := topology.G0a().UA(of)
@@ -96,6 +99,54 @@ func TestRun(t *testing.T) {
 		var out, errOut bytes.Buffer
 		if code := run(tc.args, &out, &errOut); code != tc.code || !strings.HasPrefix(out.String(), tc.stdout) || !strings.Contains(errOut.String(), tc.stderr) {
 			t.Errorf("m04 %q = %d, %q, %q; want %d, %q, %q", tc.args, code, out.String(), errOut.String(), tc.code, tc.stdout, tc.stderr)
+		}
+	}
+}
+
+// A relay's journal that is missing or cut keeps a run from PASS, but
+// hides no violation that another file shows.
+func TestJudgeCutJournal(t *testing.T) {
+	for _, name := range []string{"ng-relay-1.journal", "ng-relay-3.journal"} {
+		for _, size := range []int64{1 << 16, 100, 0, -1} {
+			dir := fullRun(t)
+			err := os.Truncate(filepath.Join(dir, name), max(size, 0))
+			if size < 0 {
+				err = os.Remove(filepath.Join(dir, name))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			void := "m04-journal: " + name
+			var out, errOut bytes.Buffer
+			if code := run([]string{"judge", dir}, &out, &errOut); code != 1 || !strings.HasPrefix(out.String(), "INVALID\n"+void) {
+				t.Errorf("m04 judge, %s of %d bytes = %d, %q, %q; want 1, INVALID", name, size, code, out.String(), errOut.String())
+			}
+			// Block 2 is in no slice.
+			if err := os.WriteFile(filepath.Join(dir, "after", "resourceslices.json"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out.Reset()
+			if code := run([]string{"judge", dir}, &out, &errOut); code != 1 || !strings.HasPrefix(out.String(), "FAIL\nm04-available: ") || !strings.Contains(out.String(), "\n"+void) {
+				t.Errorf("m04 judge, %s of %d bytes and block 2 in no slice = %d, %q, %q; want 1, FAIL", name, size, code, out.String(), errOut.String())
+			}
+		}
+	}
+}
+
+// Relay-3's whole journal lacks the call on block 2, whatever a cut left
+// of relay-1's.
+func TestJudgeCallNotJournaled(t *testing.T) {
+	for _, size := range []int64{journal.Size, 1 << 16} {
+		dir := fullRun(t)
+		relay3 := filepath.Join(dir, "ng-relay-3.journal")
+		if err := errors.Join(os.Remove(relay3), os.Truncate(filepath.Join(dir, "ng-relay-1.journal"), size)); err != nil {
+			t.Fatal(err)
+		}
+		offer(t, relay3, "another call")
+		var out, errOut bytes.Buffer
+		if code := run([]string{"judge", dir}, &out, &errOut); code != 1 || !strings.HasPrefix(out.String(), "FAIL\nm04-new-call: call-n1: no relay's journal has the offer") ||
+			strings.Contains(out.String(), "\nm04-journal: ") != (size < journal.Size) {
+			t.Errorf("m04 judge, relay-1's journal of %d bytes = %d, %q, %q; want 1, FAIL", size, code, out.String(), errOut.String())
 		}
 	}
 }

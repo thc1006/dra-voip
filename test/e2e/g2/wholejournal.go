@@ -58,14 +58,22 @@ func wholeJournal(file string) ([]journal.Record, string) {
 		return nil, "the journal was not read"
 	}
 	if err != nil {
-		return nil, err.Error()
+		return nil, noPath(file, err)
 	}
 	records, err := journal.Records(file)
 	switch {
 	case fi.Size() != journal.Size:
 		return records, fmt.Sprintf("%s has %d of the journal's %d bytes", fi.Name(), fi.Size(), journal.Size)
 	case err != nil:
-		return records, fmt.Sprintf("%s: %v", fi.Name(), err)
+		return records, noPath(file, err)
 	}
 	return records, ""
+}
+
+// noPath is err of file, without the directory that a PathError names.
+func noPath(file string, err error) string {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		err = pe.Err
+	}
+	return fmt.Sprintf("%s: %v", filepath.Base(file), err)
 }

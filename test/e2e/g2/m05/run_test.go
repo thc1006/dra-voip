@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -81,7 +82,7 @@ func unarmed(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := j.Close(); err != nil {
+	if err := errors.Join(j.Close(), os.Truncate(filepath.Join(dir, "ng.journal"), journal.Size)); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -244,6 +245,7 @@ func (p passing) write(t *testing.T) string {
 		must(err)
 	}
 	must(j.Close())
+	must(os.Truncate(file, journal.Size))
 	var trigger, record strings.Builder
 	for i, s := range [][2]float64{{0, 1}, {3, 4}, {6, 7}, {25, 26}, {28, 29}, {30, 31}, {40, 41}} {
 		fmt.Fprintf(&trigger, "%d trigger %d\n%d action %d\n", sec(s[0]).UnixNano(), i+1, sec(s[1]).UnixNano(), i+1)
@@ -454,5 +456,42 @@ func TestM05JudgeMissingFile(t *testing.T) {
 	}
 	if _, err := Judge(dir); err == nil || !strings.Contains(err.Error(), "trigger.log") {
 		t.Errorf("Judge without trigger.log: %v, want an error naming it", err)
+	}
+}
+
+func TestM05JudgeCutJournal(t *testing.T) {
+	readers := []string{"m05-barrier", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused", "m05-drain", "m05-n1"}
+	unplaced := slices.Sorted(slices.Values(append(slices.Clone(readers), "m05-placement")))
+	for _, tc := range []struct {
+		name  string
+		size  int64 // of the journal, or -1 for none
+		kinds []string
+	}{
+		{"all records", 1 << 16, readers},
+		{"part of the first record", 100, unplaced},
+		{"empty", 0, unplaced},
+		{"missing", -1, unplaced},
+	} {
+		for _, violated := range []bool{false, true} {
+			p, verdict, want := passingRun(), "INVALID", append([]string{"gatefault-image"}, tc.kinds...)
+			if violated {
+				// R's block cleaned before the drain complete.
+				p.cleaning, verdict, want = 111, "FAIL", []string{"m05-drain"}
+			}
+			dir := p.write(t)
+			file := filepath.Join(dir, "ng.journal")
+			err := os.Truncate(file, max(tc.size, 0))
+			if tc.size < 0 {
+				err = os.Remove(file)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, kinds := verdictOf(t, dir)
+			reasons := fmt.Sprint(v.Reasons)
+			if string(v.Value) != verdict || !slices.Equal(kinds, want) || !strings.Contains(reasons, "ng.journal") || strings.Contains(reasons, "not after the drain complete") != violated {
+				t.Errorf("journal %s, violated %t: %s by %q: %s; want %s by %q", tc.name, violated, v.Value, kinds, reasons, verdict, want)
+			}
+		}
 	}
 }

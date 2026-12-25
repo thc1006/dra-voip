@@ -28,10 +28,19 @@ import (
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
+// unread returns, as voids, why R's journal is not whole, if it is not.
+func unread(cut error) []string {
+	if cut == nil {
+		return nil
+	}
+	return []string{cut.Error()}
+}
+
 // reached returns an error unless Kamailio sent R at least one request of
 // command for c after td, and R accepted each in its journal records and
-// forwarded it once to RTPengine, of the messages backend.
-func reached(c call, command string, td time.Time, records []journal.Record, backend []ngstream.Message) error {
+// forwarded it once to RTPengine, of the messages backend. A reply that
+// cut, why records are not all, may have lost is no error.
+func reached(c call, command string, td time.Time, records []journal.Record, cut error, backend []ngstream.Message) error {
 	var errs []error
 	n := 0
 	for _, r := range c.ng["R"] {
@@ -40,9 +49,13 @@ func reached(c call, command string, td time.Time, records []journal.Record, bac
 		}
 		n++
 		id := r.Value["dra-request-id"]
-		if !slices.ContainsFunc(records, func(j journal.Record) bool {
+		accepted := slices.ContainsFunc(records, func(j journal.Record) bool {
 			return j.ID == id && j.Result == "ok" && !j.Warning
-		}) {
+		})
+		ended := g2.ReadToEnd(records, cut) || slices.ContainsFunc(records, func(j journal.Record) bool {
+			return j.ID == id && (j.Kind == journal.Reply || j.Kind == journal.Unknown)
+		})
+		if !accepted && ended {
 			errs = append(errs, fmt.Errorf("no accepted reply to the %s under cookie %s in R's journal", command, r.Cookie))
 		}
 		if f := g2.Forwards(r, backend); len(f) != 1 {
@@ -56,20 +69,20 @@ func reached(c call, command string, td time.Time, records []journal.Record, bac
 }
 
 // answered judges m05-c2-answer: c2's answer after the cutoff td reached
-// R, as reached says.
-func answered(c2 call, td time.Time, records []journal.Record, backend []ngstream.Message) g1.Observation {
+// R, as reached says. cut voids it.
+func answered(c2 call, td time.Time, records []journal.Record, cut error, backend []ngstream.Message) g1.Observation {
 	var fails []string
-	if err := reached(c2, "answer", td, records, backend); err != nil {
+	if err := reached(c2, "answer", td, records, cut, backend); err != nil {
 		fails = append(fails, "c2: "+err.Error())
 	}
-	return g1.NewObservation("m05-c2-answer", fails, nil)
+	return g1.NewObservation("m05-c2-answer", fails, unread(cut))
 }
 
 // refusedN1 judges m05-n1: n1 left no record in R's journal records and
 // no message on R's backend connections dirs. It voids when n1 sent no
-// INVITE.
-func refusedN1(n1 call, records []journal.Record, dirs []ngstream.Direction) g1.Observation {
-	var fails, voids []string
+// INVITE, and for cut, why records are not all.
+func refusedN1(n1 call, records []journal.Record, cut error, dirs []ngstream.Direction) g1.Observation {
+	fails, voids := []string(nil), unread(cut)
 	if sent(n1, "INVITE", "").IsZero() {
 		voids = append(voids, "the bridge capture has no INVITE of n1")
 	}
@@ -84,16 +97,16 @@ func refusedN1(n1 call, records []journal.Record, dirs []ngstream.Direction) g1.
 
 // dialog judges m05-c1-dialog: c1's offers, answers and delete after the
 // cutoff td, those of its hold and resume and its end, reached R, as
-// reached says, and Kamailio sent R2 no request of c1.
-func dialog(c1 call, td time.Time, records []journal.Record, backend []ngstream.Message) g1.Observation {
+// reached says, and Kamailio sent R2 no request of c1. cut voids it.
+func dialog(c1 call, td time.Time, records []journal.Record, cut error, backend []ngstream.Message) g1.Observation {
 	var fails []string
 	for _, command := range []string{"offer", "answer", "delete"} {
-		if err := reached(c1, command, td, records, backend); err != nil {
+		if err := reached(c1, command, td, records, cut, backend); err != nil {
 			fails = append(fails, "c1: "+err.Error())
 		}
 	}
 	for _, r := range c1.ng["R2"] {
 		fails = append(fails, fmt.Sprintf("Kamailio sent R2 c1's %v under cookie %s", r.Value["command"], r.Cookie))
 	}
-	return g1.NewObservation("m05-c1-dialog", fails, nil)
+	return g1.NewObservation("m05-c1-dialog", fails, unread(cut))
 }

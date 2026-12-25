@@ -59,7 +59,7 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		cut = append(cut, g0a.MaskText(dir, err.Error()))
 	}
-	records, err := journal.Records(filepath.Join(dir, "journal-worker-a-"+h.New+".ng.journal"))
+	records, err := g2.WholeJournal(filepath.Join(dir, "journal-worker-a-"+h.New+".ng.journal"))
 	own := call
 	if call == "" {
 		var ids []string
@@ -68,12 +68,9 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 		}
 		own = notReplayed(ids, replayed)
 	}
-	jf, jv := ownCall(records, own)
+	jf, jv := ownCall(records, err, own)
 	if call == "" {
 		jv = append(jv, noCall)
-	}
-	if err != nil {
-		jv = append(jv, g0a.MaskText(dir, err.Error()))
 	}
 	// A record that parses can still lack the last requests.
 	exit, err := os.ReadFile(filepath.Join(dir, "replay.exit"))
@@ -170,9 +167,11 @@ func replayRefused(rs []replay, cut []string, claim, epoch string) g1.Observatio
 
 // ownCall says why records, a relay's gate journal, do not hold call
 // and no other: a fail for other calls, a void when call is set and has
-// no record.
-func ownCall(records []journal.Record, call string) (fails, voids []string) {
-	if call != "" && !slices.ContainsFunc(records, func(r journal.Record) bool { return r.CallID == call }) {
+// no record, or for cut, why the records are not the whole journal.
+func ownCall(records []journal.Record, cut error, call string) (fails, voids []string) {
+	if cut != nil {
+		voids = append(voids, cut.Error())
+	} else if call != "" && !slices.ContainsFunc(records, func(r journal.Record) bool { return r.CallID == call }) {
 		voids = append(voids, fmt.Sprintf("the journal has no record of call %s", call))
 	}
 	if err := g2.Only(records, call); err != nil {

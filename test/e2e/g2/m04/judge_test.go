@@ -18,6 +18,7 @@ package m04
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,7 +64,7 @@ func offers(t *testing.T, path string, calls ...string) {
 			}
 		}
 	}
-	if err := j.Close(); err != nil {
+	if err := errors.Join(j.Close(), os.Truncate(path, journal.Size)); err != nil {
 		t.Fatal(err)
 	}
 }

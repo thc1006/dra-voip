@@ -30,7 +30,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
@@ -73,16 +72,12 @@ func Route(dir string) (g1.Observation, error) {
 		default:
 			voids = append(voids, fmt.Sprintf("no guard result of call %s", name))
 		}
-		records, err := journal.Records(filepath.Join(dir, "journal-worker-a-"+claims[name]+".ng.journal"))
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
+		records, err := g2.WholeJournal(filepath.Join(dir, "journal-worker-a-"+claims[name]+".ng.journal"))
+		if errors.Is(err, fs.ErrNotExist) {
 			voids = append(voids, fmt.Sprintf("no journal of relay %s", name))
 			continue
-		case err != nil:
-			voids = append(voids, fmt.Sprintf("relay %s: %v", name, err))
-			continue
 		}
-		f, v := ownCall(records, call)
+		f, v := ownCall(records, err, call)
 		for _, r := range f {
 			fails = append(fails, "relay "+name+": "+r)
 		}

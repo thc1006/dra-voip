@@ -303,10 +303,10 @@ func TestM05Placement(t *testing.T) {
 		rid := string(rune('1' + i))
 		records = append(records, journal.Record{Kind: journal.Request, ID: rid, CallID: id}, journal.Record{Kind: journal.Reply, ID: rid, CallID: id, Result: "ok"})
 	}
-	want(t, "all offered", "m05-placement-precondition", placement(records, cs), "void", "")
+	want(t, "all offered", "m05-placement-precondition", placement(records, nil, cs), "void", "")
 	refused := slices.Clone(records)
 	refused[3].Result = "error"
-	want(t, "c2 refused", "m05-placement-precondition", placement(refused, cs), "void", "of c2")
-	want(t, "c1 not offered", "m05-placement-precondition", placement(records[2:], cs), "void", "of c1")
-	want(t, "c5 not offered", "m05-placement-precondition", placement(records[:4], cs), "void", "of c5")
+	want(t, "c2 refused", "m05-placement-precondition", placement(refused, nil, cs), "void", "of c2")
+	want(t, "c1 not offered", "m05-placement-precondition", placement(records[2:], nil, cs), "void", "of c1")
+	want(t, "c5 not offered", "m05-placement-precondition", placement(records[:4], nil, cs), "void", "of c5")
 }

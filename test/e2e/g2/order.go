@@ -43,7 +43,7 @@ var DrainedLine = regexp.MustCompile(`^time=(\S+) level=INFO msg=drained epoch=(
 // relay's report of its drain complete, which came before record, the
 // events of re's node, moved re's block from Draining to Cleaning; and in
 // watch, a watch of RelayEpochs, re's phase never went back and reached
-// Ended.
+// Ended. A zero seal, one that was not read, is not compared.
 func Ordered(re v1alpha1.RelayEpoch, seal journal.Record, relayLog []byte, record []events.Event, watch []byte) error {
 	var errs []error
 	var reported time.Time
@@ -52,7 +52,7 @@ func Ordered(re v1alpha1.RelayEpoch, seal journal.Record, relayLog []byte, recor
 		if m == nil || string(m[2]) != re.Spec.Epoch {
 			continue
 		}
-		if seq, _ := strconv.ParseUint(string(m[3]), 10, 64); seq != seal.Seq {
+		if seq, _ := strconv.ParseUint(string(m[3]), 10, 64); seal.Kind == journal.Seal && seq != seal.Seq {
 			errs = append(errs, fmt.Errorf("the relay reported its drain complete at seq %d, but the journal's seal is at seq %d", seq, seal.Seq))
 		}
 		reported, _ = time.Parse(time.RFC3339Nano, string(m[1]))

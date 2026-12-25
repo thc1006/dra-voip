@@ -196,13 +196,18 @@ func stall(kamailioLog []byte, gate netip.AddrPort) g1.Observation {
 }
 
 // placement judges m05-placement-precondition: R's journal has the
-// initial offer of c1, c2 and c5 with RTPengine's ok reply.
-func placement(records []journal.Record, cs map[string]call) g1.Observation {
+// initial offer of c1, c2 and c5 with RTPengine's ok reply. For a journal
+// that cut kept from being read to its end, a missing offer voids the
+// plain row m05-placement, which hides no failure.
+func placement(records []journal.Record, cut error, cs map[string]call) g1.Observation {
 	var voids []string
 	for _, name := range []string{"c1", "c2", "c5"} {
 		if !slices.ContainsFunc(cs[name].ids, func(id string) bool { return g2.OfferedUnsealed(records, id) == nil }) {
 			voids = append(voids, fmt.Sprintf("R's journal has no accepted offer of %s, Call-IDs %q", name, cs[name].ids))
 		}
+	}
+	if len(voids) > 0 && !g2.ReadToEnd(records, cut) {
+		return g1.NewObservation("m05-placement", nil, unread(cut))
 	}
 	return g1.NewObservation("m05-placement-precondition", nil, voids)
 }
