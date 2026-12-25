@@ -72,6 +72,8 @@ case $* in
   [[ -e $T/killed && -z ${FAKE_RUNS_ON:-} ]] || { cat "$T/relay-1.json"; exit 0; }
   echo >>"$T/reads"
   (($(wc -l <"$T/reads") >= 2)) || { cat "$T/relay-1.json"; exit 0; }
+  # A new relay-1 that is not on a node yet.
+  [[ -z ${FAKE_RENEWED:-} ]] || { jq '.metadata.uid = "u2" | .status.phase = "Pending" | del(.status.containerStatuses)' "$T/relay-1.json"; exit 0; }
   # Once voip-controller is new, relay-1 reads as another Pod.
   new=false
   [[ ! -e $T/ctl-new ]] || new=true
@@ -82,7 +84,7 @@ case $* in
 *"get pod -n dra-voip-system -l app.kubernetes.io/name=voip-controller -o json"*)
   if [[ -e $T/ctl-deleted ]]; then
     echo >>"$T/ctlreads"
-    (($(wc -l <"$T/ctlreads") < 2)) || touch "$T/ctl-new"
+    (($(wc -l <"$T/ctlreads") < 2)) || [[ -n ${FAKE_CTL_STUCK:-} ]] || touch "$T/ctl-new"
   fi
   u=c1
   [[ ! -e $T/ctl-new ]] || u=c2
@@ -824,6 +826,16 @@ for f in relay-1-before.json claim-relay-1.json pods-voip-ns1-before.json contro
   watch-slices.whole watch-pods-voip-ns1.whole; do
   [[ -e $T/out/$f ]] || fail "ng07: no $f"
 done
+rm -f "$T/killed" "$T/kubelet-restarted" "$T/ctl-deleted" "$T/ctlreads" "$T/ctl-new"
+# A voip-controller that does not come back is left for the judge.
+drive "$T/root/test/e2e/g2/ng07.sh" STAGE=stage FAKE_CTL_STUCK=1
+jq -e '.spec.term == 3' "$T/out/controlterm-after.json" >/dev/null || fail "ng07, voip-controller gone: controlterm-after.json"
+[[ -s $T/out/node-end.log && -e $T/out/watch-pods-voip-ns1.whole ]] || fail "ng07, voip-controller gone: $(ls "$T/out")"
+rm -f "$T/killed" "$T/kubelet-restarted" "$T/ctl-deleted" "$T/ctlreads" "$T/reads"
+# So is a relay-1 that was made again before it was read as Failed.
+drive "$T/root/test/e2e/g2/ng07.sh" STAGE=stage FAKE_RENEWED=1
+jq -e '.metadata.uid == "u2"' "$T/out/relay-1-failed.json" >/dev/null || fail "ng07, relay-1 made again: relay-1-failed.json"
+[[ -s $T/out/node-end.log ]] || fail "ng07, relay-1 made again: $(ls "$T/out")"
 rm -f "$T/killed" "$T/kubelet-restarted" "$T/ctl-deleted" "$T/ctlreads" "$T/ctl-new"
 
 # M17: the free block's port held, listening or only bound, before the

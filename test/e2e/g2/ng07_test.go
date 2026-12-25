@@ -60,6 +60,12 @@ func TestCrash(t *testing.T) {
 	add := func(c *Crash, kind, data string) {
 		c.Record = append(c.Record, events.Event{Seq: uint64(len(c.Record) + 1), Kind: kind, Data: json.RawMessage(data)})
 	}
+	// controller gives the new voip-controller a container that started age
+	// seconds before the window's end, after restarts.
+	controller := func(c *Crash, age int64, restarts int32) {
+		c.Controllers[1].Status.ContainerStatuses = []corev1.ContainerStatus{{RestartCount: restarts,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(time.Unix(190-age, 0))}}}}
+	}
 	for _, tc := range []struct {
 		name                       string
 		change                     func(*Crash)
@@ -74,10 +80,20 @@ func TestCrash(t *testing.T) {
 		{"no kubelet invocation", func(c *Crash) { c.Kubelet = [2]string{} }, "void", "holds", "holds"},
 		{"first invocation unread", func(c *Crash) { c.Kubelet[0] = "" }, "void", "holds", "holds"},
 		{"no crictl answer", func(c *Crash) { c.CrictlStart = "" }, "void", "holds", "holds"},
+		{"relay-1 restarted instead", func(c *Crash) {
+			c.Failed.Status.Phase, c.Failed.Status.ContainerStatuses[0].RestartCount = corev1.PodRunning, 1
+		}, "holds", "holds", "fail"},
 		{"same controller Pod", func(c *Crash) { c.Controllers[1] = c.Controllers[0] }, "void", "holds", "holds"},
-		{"term not raised", func(c *Crash) { c.Terms[1] = 3 }, "void", "holds", "holds"},
-		{"Pod watch broke", func(c *Crash) { c.PodsWhole = false }, "void", "holds", "holds"},
-		{"slice watch broke", func(c *Crash) { c.SlicesWhole = false }, "void", "void", "holds"},
+		{"term not raised, controller never ran", func(c *Crash) { c.Terms[1] = 3 }, "void", "holds", "holds"},
+		{"term not raised, controller ran", func(c *Crash) { c.Terms[1] = 3; controller(c, 180, 0) }, "holds", "holds", "fail"},
+		{"term not raised, same controller Pod", func(c *Crash) {
+			c.Terms[1], c.Controllers[1] = 3, c.Controllers[0]
+			controller(c, 180, 0)
+		}, "void", "holds", "holds"},
+		{"term not raised, controller just started", func(c *Crash) { c.Terms[1] = 3; controller(c, 179, 0) }, "void", "holds", "holds"},
+		{"term not raised, controller restarts", func(c *Crash) { c.Terms[1] = 3; controller(c, 125, 4) }, "holds", "holds", "fail"},
+		{"Pod watch broke", func(c *Crash) { c.PodsWhole = false }, "holds", "holds", "void"},
+		{"slice watch broke", func(c *Crash) { c.SlicesWhole = false }, "holds", "void", "holds"},
 		{"record with a gap", func(c *Crash) { c.Record = c.Record[1:] }, "holds", "void", "holds"},
 		{"out of Quarantined after a gap", func(c *Crash) {
 			c.Record = append(c.Record, events.Event{Seq: 9, Kind: "block-state", Data: json.RawMessage(`{"block":"b1","from":"Quarantined","to":"Cleaning"}`)})
@@ -103,6 +119,9 @@ func TestCrash(t *testing.T) {
 		},
 			"holds", "holds", "holds"},
 		{"relay-1 recreated", func(c *Crash) { c.Last.UID = "p2" }, "holds", "holds", "fail"},
+		{"relay-1 recreated before it was read as Failed", func(c *Crash) {
+			c.Failed.UID, c.Failed.Status.Phase = "p2", corev1.PodRunning
+		}, "holds", "holds", "fail"},
 		{"restarted after the first read", func(c *Crash) {
 			c.Last.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "relay", RestartCount: 1}}
 		},
@@ -158,7 +177,7 @@ func TestNG07(t *testing.T) {
 		{"relay-1 created again", func(c *Crash) { c.Added = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", UID: "p2"}}} },
 			[]string{"holds", "holds", "fail"}},
 		{"kubelet not restarted", func(c *Crash) { c.Kubelet[1] = c.Kubelet[0] }, []string{"void", "holds", "holds"}},
-		{"pods watch broke", func(c *Crash) { c.PodsWhole = false }, []string{"void", "holds", "holds"}},
+		{"pods watch broke", func(c *Crash) { c.PodsWhole = false }, []string{"holds", "holds", "void"}},
 		{"samples end before the window", func(c *Crash) { c.SampledUntil = time.Unix(150, 0) }, []string{"holds", "void", "holds"}},
 		{"relay-1 recreated", func(c *Crash) { c.Last.UID = "p2" }, []string{"holds", "holds", "fail"}},
 		{"rtpengine in the crash's tick", func(c *Crash) { c.Samples = append(c.Samples, Process{50, c.KillTicks, "rtpengine"}) },
@@ -176,6 +195,29 @@ func TestNG07(t *testing.T) {
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: NG07() = %v %v, want %v", tc.name, got, obs, tc.want)
+		}
+	}
+}
+
+// A relay created again fails the run, also when a watch broke. A crash that
+// did not happen voids it.
+func TestNG07Verdict(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		pods, live bool
+		want       runjson.VerdictValue
+	}{{"both watches whole", true, true, "FAIL"}, {"Pod watch broke", false, true, "FAIL"}, {"killed process gone", true, false, "INVALID"}} {
+		c := crashRun()
+		c.Added = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", UID: "p2"}}}
+		c.Failed.UID, c.Failed.Status.Phase = "p2", corev1.PodRunning
+		c.PodsWhole, c.Alive = tc.pods, tc.live
+		obs, err := NG07(writeFiles(t, crashFiles(t, c)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := g1.VariantRun{Observations: obs}
+		if r.Judge(); r.Verdict.Value != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, r.Verdict.Value, r.Verdict.Reasons, tc.want)
 		}
 	}
 }
