@@ -104,6 +104,7 @@ func TestNewCall(t *testing.T) {
 	noPod := stopped("call-nopod", "Open", "precondition/image-id: no Pod of relay relay-1")
 	noTerm := stopped("call-noterm", "Open", ssh)
 	write(t, dir, map[string]string{"call-noterm-controlterms.json": `{"items": []}`})
+	noID := stopped("call-notstarted", "Open", "precondition/image-id: voip-ns1/relay-3: relay-3/relay has no container ID yet")
 	byLab := stopped("call-bylab", "Open", ssh)
 	// oneLog and oneLog2 have only the caller's and the callee's log, each
 	// with a 503.
@@ -155,6 +156,7 @@ func TestNewCall(t *testing.T) {
 		{name: "no UA logs, admission Unknown when g0run read it", calls: []string{reopened}, relay3: relay3, want: `call-reopened: not placed: execution/workload: ControlTerm kamailio-0 has admission "Unknown"`},
 		{name: "no UA logs, no ControlTerm", calls: []string{noTerm}, relay3: relay3, want: "call-noterm: not placed: the ControlTerms' admission after it is []"},
 		{name: "no UA logs, no Pod of relay-1", calls: []string{noPod}, relay3: relay3, want: "call-nopod: not placed: precondition/image-id: no Pod"},
+		{name: "no UA logs, relay-3 not started", calls: []string{noID}, relay3: relay3, want: "call-notstarted: not placed: precondition/image-id: voip-ns1/relay-3: relay-3/relay has no container ID yet"},
 		{name: "no UA logs, stopped by the lab", calls: []string{byLab}, relay3: relay3, want: "UA logs missing: " + ssh + ": call-bylab: g0run exited 1: void", void: true},
 		{name: "only the caller's log, with a 503", calls: []string{oneLog}, relay3: relay3, want: "call-onelog: INVITE refused with 503"},
 		{name: "only the callee's log, with a 503", calls: []string{oneLog2}, relay3: relay3, want: "call-onelog2: INVITE refused with 503"},
