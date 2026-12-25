@@ -213,9 +213,8 @@ func TestM05Schedule(t *testing.T) {
 		if tc.change != nil {
 			steps = tc.change(steps, cs)
 		}
-		hold := []gatefault.HoldEvent{{At: sec(39), What: "hit gate/request-read"}, {At: sec(41), What: "released gate/request-read"}}
 		missed2, late2 := timeC2(cs["c2"], td, false)
-		missed3, late3 := timeC3(cs["c3"], hold, td, false)
+		missed3, late3 := timeC3(cs["c3"], false)
 		missed5, late5 := timeC5(cs["c5"], td, false)
 		got := slices.Concat(missed2, late2, missed3, late3, missed5, late5)
 		for _, r := range schedule(steps).Reasons {
@@ -290,9 +289,7 @@ func TestM05Cutoff(t *testing.T) {
 		{"no hit", sec(21), hold[1:], "not inside the hold"},
 		{"another point's hold", sec(21), []gatefault.HoldEvent{{At: sec(20), What: "hit gate/offer-admitted"}, hold[1]}, "not inside the hold"},
 	} {
-		_, cs, _ := scheduled()
-		missed, late := timeC3(cs["c3"], tc.hold, tc.td, false)
-		want(t, tc.name, "m05-c3-refused", g1.NewObservation("m05-c3-refused", nil, slices.Concat(missed, late)), "void", tc.void)
+		want(t, tc.name, "m05-cutoff", cutoff(tc.hold, tc.td), "void", tc.void)
 	}
 }
 

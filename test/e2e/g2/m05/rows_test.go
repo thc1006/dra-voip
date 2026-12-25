@@ -21,6 +21,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
@@ -97,20 +98,27 @@ func TestM05N1(t *testing.T) {
 	records := []journal.Record{{Kind: journal.Request, ID: "r1", CallID: "m05c1-a"}}
 	dirs := []ngstream.Direction{{Messages: []ngstream.Message{{Cookie: "g-1", Value: map[string]any{"command": "list"}}}},
 		{Messages: []ngstream.Message{{Cookie: "g-1", Value: map[string]any{"result": "ok", "calls": []any{"m05c1-a"}}}}}}
-	want(t, "refused", "m05-n1", refusedN1(n1, records, nil, dirs), "fail", "")
-	want(t, "no INVITE of n1", "m05-n1", refusedN1(call{}, records, nil, dirs), "void", "no INVITE of n1")
+	want(t, "refused", "m05-n1", refusedN1(n1, sec(40), records, nil, dirs), "fail", "")
+	want(t, "no INVITE of n1", "m05-n1", refusedN1(call{}, sec(40), records, nil, dirs), "void", "no INVITE of n1")
 	journaled := append(slices.Clone(records), journal.Record{Kind: journal.Request, ID: "r2", CallID: "m05n1-a"})
-	want(t, "in R's journal", "m05-n1", refusedN1(n1, journaled, nil, dirs), "fail", "R's journal has a record of n1")
+	want(t, "no cutoff", "m05-n1", refusedN1(n1, time.Time{}, journaled, nil, dirs), "void", "no time of R's cutoff")
+	for _, td := range []time.Time{sec(41), sec(42)} {
+		want(t, "INVITE not after the cutoff", "m05-n1", refusedN1(n1, td, journaled, nil, dirs), "void", "n1 was not placed after")
+	}
+	late := n1
+	late.ng = map[string][]ngstream.Message{"R": {{At: sec(43), Value: map[string]any{"command": "offer"}}}}
+	want(t, "INVITE before the cutoff, offer after it", "m05-n1", refusedN1(late, sec(42), journaled, nil, dirs), "fail", "R's journal has a record of n1")
+	want(t, "in R's journal", "m05-n1", refusedN1(n1, sec(40), journaled, nil, dirs), "fail", "R's journal has a record of n1")
 	uninvited := call{ids: n1.ids}
-	want(t, "Call-IDs but no INVITE", "m05-n1", refusedN1(uninvited, records, nil, dirs), "void", "no INVITE of n1")
-	if o := refusedN1(uninvited, journaled, nil, dirs); o.Result != "fail" {
+	want(t, "Call-IDs but no INVITE", "m05-n1", refusedN1(uninvited, sec(40), records, nil, dirs), "void", "no INVITE of n1")
+	if o := refusedN1(uninvited, sec(40), journaled, nil, dirs); o.Result != "fail" {
 		t.Errorf("no INVITE, in R's journal: %s %v, want fail", o.Result, o.Reasons)
 	}
 	listed := slices.Clone(dirs)
 	listed[1].Messages = []ngstream.Message{{Cookie: "g-1", Value: map[string]any{"result": "ok", "calls": []any{"m05c1-a", "m05n1-a"}}}}
 	offered := []ngstream.Direction{{Messages: []ngstream.Message{{Cookie: "g-2", Value: map[string]any{"command": "offer", "call-id": "m05n1-a"}}}}}
-	want(t, "offered to R's RTPengine", "m05-n1", refusedN1(n1, records, nil, offered), "fail", "carries n1 under cookie g-2")
-	want(t, "listed by R's RTPengine", "m05-n1", refusedN1(n1, records, nil, listed), "fail", "carries n1 under cookie g-1")
+	want(t, "offered to R's RTPengine", "m05-n1", refusedN1(n1, sec(40), records, nil, offered), "fail", "carries n1 under cookie g-2")
+	want(t, "listed by R's RTPengine", "m05-n1", refusedN1(n1, sec(40), records, nil, listed), "fail", "carries n1 under cookie g-1")
 }
 
 func TestM05C1Dialog(t *testing.T) {

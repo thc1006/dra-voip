@@ -131,26 +131,14 @@ func timeC2(c2 call, td time.Time, lost bool) (missed, late []string) {
 	return missed, late
 }
 
-// timeC3 returns, for timed, whether c3 missed being held over the cutoff
-// td: it did not land on R, or the hold helper released its offer before
-// td; and whether it landed after c3Tries, or its offer came after td,
-// when R must refuse it too.
-func timeC3(c3 call, hold []gatefault.HoldEvent, td time.Time, lost bool) (missed, late []string) {
+// timeC3 returns, for timed, whether c3 did not land on R, and whether it
+// landed after c3Tries.
+func timeC3(c3 call, lost bool) (missed, late []string) {
 	switch {
 	case !c3.landed() && !lost:
 		missed = append(missed, fmt.Sprintf("c3 did not land on R: Call-IDs %q", c3.ids))
 	case len(c3.ids) > c3Tries:
 		late = append(late, fmt.Sprintf("c3 did not land on R in %d tries: Call-IDs %q", c3Tries, c3.ids))
-	}
-	hit, ok1 := gatefault.At(hold, "hit "+fault.GateRequestRead)
-	released, ok2 := gatefault.At(hold, "released "+fault.GateRequestRead)
-	why := fmt.Sprintf("admission closed at %s, not inside the hold of c3's offer from %s to %s",
-		td.Format(time.RFC3339Nano), hit.Format(time.RFC3339Nano), released.Format(time.RFC3339Nano))
-	switch {
-	case !ok1 || !ok2 || td.IsZero() || !td.Before(released):
-		missed = append(missed, why)
-	case !hit.Before(td):
-		late = append(late, why)
 	}
 	return missed, late
 }
@@ -212,6 +200,20 @@ func stall(kamailioLog []byte, gate netip.AddrPort) g1.Observation {
 		}
 	}
 	return g1.NewObservation("m05-stall-precondition", nil, voids)
+}
+
+// cutoff judges m05-cutoff: R's admission closed at td, after the hold
+// helper's hit of c3's offer and before its release. Its void does not
+// hide another row's fail: only m05-c3-refused needs the hold.
+func cutoff(hold []gatefault.HoldEvent, td time.Time) g1.Observation {
+	var voids []string
+	hit, ok1 := gatefault.At(hold, "hit "+fault.GateRequestRead)
+	released, ok2 := gatefault.At(hold, "released "+fault.GateRequestRead)
+	if !ok1 || !ok2 || !hit.Before(td) || !td.Before(released) {
+		voids = append(voids, fmt.Sprintf("admission closed at %s, not inside the hold of c3's offer from %s to %s",
+			td.Format(time.RFC3339Nano), hit.Format(time.RFC3339Nano), released.Format(time.RFC3339Nano)))
+	}
+	return g1.NewObservation("m05-cutoff", nil, voids)
 }
 
 // placement judges m05-placement-precondition: R's journal has the
