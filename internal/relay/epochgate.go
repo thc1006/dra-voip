@@ -421,9 +421,9 @@ func (g *epochGate) cookie() string {
 // the answer.
 // A call RTPengine dropped on its own, with no delete, ends in the
 // journal once its query and the list both miss it (design L544). A
-// round starts no query once it has run for barrierHold, so an NG request
-// waits for at most the list, barrierHold and one query; the calls left
-// are asked for in later rounds, in the map's random order.
+// round starts no query after its first once it has run for barrierHold,
+// so an NG request waits for at most the list, barrierHold and one query;
+// the calls left are asked for in later rounds, in the map's random order.
 func (g *epochGate) barrier(limit int64) (string, bool, error) {
 	if !g.closed {
 		return "", false, nil
