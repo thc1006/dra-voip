@@ -273,8 +273,8 @@ func TestRunLogWriteError(t *testing.T) {
 		// Nobody answers the INVITE, so the step ends on Timer B.
 		c := Call{User: "ua-a", Proxy: nobody.LocalAddr().(*net.UDPAddr).AddrPort(), t1: time.Millisecond,
 			Steps: []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}}}
-		if err := c.run(t.Context(), listen(t), listen(t), out); !errors.Is(err, syscall.ENOSPC) {
-			t.Errorf("run with a full %s = %v, want ENOSPC", name, err)
+		if err := c.run(t.Context(), listen(t), listen(t), out); !errors.Is(err, syscall.ENOSPC) || !strings.Contains(err.Error(), name+": ") {
+			t.Errorf("run with a full %s = %v, want ENOSPC for it", name, err)
 		}
 	}
 }

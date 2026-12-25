@@ -18,13 +18,20 @@ package sipua
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/playfile"
 )
 
 // A heldLog is a file whose writes wait for free, and fail with fail's
@@ -159,4 +166,95 @@ func TestCloseLogs(t *testing.T) {
 		}
 		close(stuck.free) // ends its goroutine
 	})
+}
+
+// While a log's writes wait, media goes on, and each packet has the time
+// that it was sent or came.
+func TestMediaLogHeld(t *testing.T) {
+	a, b := listen(t), listen(t)
+	free := make(chan struct{})
+	out, in := &heldLog{free: free}, &heldLog{free: free}
+	qOut, qIn := newLogQueue(out, queueLines), newLogQueue(in, queueLines)
+	play := playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: 8192, Seconds: 10}
+	var sent strings.Builder
+	came := make(lines, 1000)
+	ma, mb := newMedia(a, play, qOut, qIn), newMedia(b, play, &sent, came)
+	ma.set(true, b.LocalAddr().(*net.UDPAddr))
+	mb.set(true, a.LocalAddr().(*net.UDPAddr))
+	for range 20 {
+		select {
+		case <-came:
+		case <-time.After(30 * time.Second):
+			t.Fatal("ua-a stopped sending")
+		}
+	}
+	freed := time.Now()
+	close(free)
+	for _, m := range []*media{ma, mb} {
+		if _, err := m.close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, q := range map[string]*logQueue{"rtp-out.tsv": qOut, "rtp-in.tsv": qIn} {
+		if err := q.close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for l := range strings.Lines(q.w.(*heldLog).String()) {
+			at, err := time.Parse(time.RFC3339Nano, strings.Split(l, "\t")[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if at.Before(freed) {
+				n++
+			}
+		}
+		// ua-a may not have read the last of ua-b's packets yet.
+		if n < 10 {
+			t.Errorf("%s has %d packets from before its writes went on, want 10 or more", name, n)
+		}
+	}
+}
+
+// A run sends its INVITE again and again while sip.log takes no write, and
+// writes each to the log once it can.
+func TestRunLogHeld(t *testing.T) {
+	out, proxy := t.TempDir(), listen(t)
+	path := filepath.Join(out, "sip.log")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pipe, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pipe.Close() }()
+	_ = pipe.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+	full := 0
+	for err == nil {
+		var n int
+		n, err = pipe.Write(make([]byte, 512))
+		full += n
+	}
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal(err)
+	}
+	c := Call{User: "ua-a", Proxy: proxy.LocalAddr().(*net.UDPAddr).AddrPort(), t1: 10 * time.Millisecond,
+		Steps: []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}}}
+	done := make(chan error, 1)
+	go func() { done <- c.run(t.Context(), listen(t), listen(t), out) }()
+	_ = proxy.SetReadDeadline(time.Now().Add(30 * time.Second))
+	for i := range 3 {
+		if _, err := proxy.Read(make([]byte, 2048)); err != nil {
+			t.Fatalf("%d INVITEs while sip.log is full, want 3: %v", i, err)
+		}
+	}
+	b := make([]byte, full+512)
+	n, err := io.ReadAtLeast(pipe, b, full+1)
+	if err != nil || !strings.Contains(string(b[full:n]), "send INVITE") {
+		t.Errorf("sip.log = %q, %v; want the INVITE", b[full:n], err)
+	}
+	if err := <-done; err == nil || err.Error() != "0 of 1 steps met" {
+		t.Errorf("run = %v, want 0 of 1 steps met", err)
+	}
 }
