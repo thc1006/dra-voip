@@ -19,6 +19,7 @@ package g0b
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"maps"
 	"net/netip"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -40,8 +42,18 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
+// analysisInput is AnalysisInput, which must not fail.
+func analysisInput(t *testing.T, dir string, it baseline.Item) offline.Input {
+	t.Helper()
+	in, err := AnalysisInput(dir, it, oracle.Params{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
 func TestAnalysisInput(t *testing.T) {
-	in := AnalysisInput("run", baseline.Item{CaseID: "selftest", Variant: "1"}, oracle.Params{})
+	in := analysisInput(t, "run", baseline.Item{CaseID: "selftest", Variant: "1"})
 	var points []string
 	for _, p := range in.Points {
 		points = append(points, p.ID+" "+p.Path)
@@ -71,7 +83,7 @@ func TestAnalysisInputFork(t *testing.T) {
 		{"X01", "second", "ua-b"},
 		{"M01", "", ""},
 	} {
-		if in := AnalysisInput(dir, baseline.Item{CaseID: tc.caseID, Variant: tc.variant}, oracle.Params{}); in.Fork != tc.want {
+		if in := analysisInput(t, dir, baseline.Item{CaseID: tc.caseID, Variant: tc.variant}); in.Fork != tc.want {
 			t.Errorf("%s %s: fork %q, want %q", tc.caseID, tc.variant, in.Fork, tc.want)
 		}
 	}
@@ -89,7 +101,7 @@ func TestAnalysisInputWrongIP(t *testing.T) {
 		{"T6", "wrong-ip-no-auto-rec", g0a.WrongAdvertisedIP},
 		{"M20", "port-block", netip.MustParseAddr("10.77.0.11")},
 	} {
-		in := AnalysisInput("run", baseline.Item{CaseID: tc.caseID, Variant: tc.variant}, oracle.Params{})
+		in := analysisInput(t, "run", baseline.Item{CaseID: tc.caseID, Variant: tc.variant})
 		if r, err := in.Topology.Relay(1); err != nil || r.IP != tc.want {
 			t.Errorf("%s %s: relay-1 %+v, %v; want %v", tc.caseID, tc.variant, r, err, tc.want)
 		}
@@ -302,12 +314,74 @@ func TestRunTopology(t *testing.T) {
 	if !ok || err != nil || !slices.Equal(got.Relays, g2.Relays) || got.Sets["ua-a"] != 1101 {
 		t.Errorf("runTopology() = %+v, %v, %v; want %+v", got, ok, err, g2)
 	}
-	if in := AnalysisInput(dir, baseline.Item{CaseID: "M01"}, oracle.Params{}); !slices.Equal(in.Topology.Relays, g2.Relays) {
+	if _, err := AnalysisInput(dir, baseline.Item{CaseID: "M01"}, oracle.Params{}); err == nil {
+		t.Error("AnalysisInput() of a G2 run without call.json: no error")
+	}
+	writeCall(t, dir)
+	if in := analysisInput(t, dir, baseline.Item{CaseID: "M01"}); in.NoPick != nil || !slices.Equal(in.Topology.Relays, g2.Relays) {
 		t.Errorf("AnalysisInput() relays %+v, want the run's %+v", in.Topology.Relays, g2.Relays)
 	}
 	writeFile(t, filepath.Join(dir, topologyFile), "{")
 	if _, ok, err := runTopology(dir); !ok || err == nil {
 		t.Errorf("runTopology() of a cut file = %v, %v; want an error", ok, err)
+	}
+}
+
+func writeCall(t *testing.T, dir string) {
+	t.Helper()
+	writeFile(t, filepath.Join(dir, g0a.CallFile), `{"caller":"ua-a","callee":"ua-b","duration":"20s"}`)
+}
+
+// A G2 run whose topology is missing or empty is not judged on G0b's.
+func TestAnalyzeG2NoTopology(t *testing.T) {
+	old := analyzeRun
+	t.Cleanup(func() { analyzeRun = old })
+	analyzeRun = func(in offline.Input) (offline.Result, error) {
+		t.Errorf("analyzed on relays %+v", in.Topology.Relays)
+		return offline.Result{}, nil
+	}
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, g0a.G2Cfg), "")
+	if _, err := analyzeItem(dir, baseline.Item{CaseID: "M01"}, oracle.Params{}); !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "topology.json") {
+		t.Errorf("analyzeItem() without topology.json = %v, want that it does not exist", err)
+	}
+	writeFile(t, filepath.Join(dir, topologyFile), "")
+	if _, err := analyzeItem(dir, baseline.Item{CaseID: "M01"}, oracle.Params{}); err == nil {
+		t.Error("analyzeItem() of an empty topology.json: no error")
+	}
+	// Whether this run is of g2.cfg cannot be read.
+	dir = t.TempDir()
+	writeFile(t, filepath.Join(dir, filepath.Dir(g0a.G2Cfg)), "")
+	if _, err := analyzeItem(dir, baseline.Item{CaseID: "M01"}, oracle.Params{}); !errors.Is(err, syscall.ENOTDIR) {
+		t.Errorf("analyzeItem() of a run without its kamailio directory = %v, want %v", err, syscall.ENOTDIR)
+	}
+}
+
+// A G2 run without Kamailio's pick is judged on its own relays.
+func TestAnalyzeG2NoPick(t *testing.T) {
+	old := analyzeRun
+	t.Cleanup(func() { analyzeRun = old })
+	var got offline.Input
+	analyzeRun = func(in offline.Input) (offline.Result, error) {
+		got = in
+		return offline.Result{}, nil
+	}
+	d := Deps{Topology: topology.G0b(), G2: true}
+	d.Topology.Relays = slices.Clone(d.Topology.Relays)
+	d.Topology.Relays[0].NGPort = 16401
+	it := baseline.Item{CaseID: "M20", Variant: "stop-relay"}
+	rc := RunContext{Dir: t.TempDir(), Item: &Item{Item: it}}
+	writeCall(t, rc.Dir)
+	writeFile(t, filepath.Join(rc.Dir, g0a.G2Cfg), "")
+	if err := lab.WriteRecord(filepath.Join(rc.Dir, ownTopologyFile), d.Topology); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(rc.Dir, "capture/bridge.pcap"), string(emptyPCAP))
+	if err := (labOps{d}).chooseRelay(rc, m01); err == nil {
+		t.Error("chooseRelay() of a capture without the call: no error")
+	}
+	if _, err := analyzeItem(rc.Dir, it, oracle.Params{}); err != nil || !slices.Equal(got.NoPick, []string{"ua-a", "ua-c"}) || !slices.Equal(got.Topology.Relays, d.Topology.Relays) {
+		t.Errorf("analyzeItem() = %v on relays %+v, no pick %v; want the run's without a pick", err, got.Topology.Relays, got.NoPick)
 	}
 }
 

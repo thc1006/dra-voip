@@ -545,7 +545,10 @@ func measureCalibration(dir string, s suite.Suite, p oracle.Params) error {
 		in := offline.Input{Dir: run, Oracle: p, Topology: itemTopology(it), Points: offline.G0aPoints}
 		var gate calib.Gate
 		if s.Environment == "g0b" {
-			in = g0b.AnalysisInput(run, it, p)
+			var err error
+			if in, err = g0b.AnalysisInput(run, it, p); err != nil {
+				return suite.Result{}, err
+			}
 		} else {
 			gate = calib.Gate{Load1: s.LoadGate.Load1, Expired: r.LoadWait != nil && r.LoadWait.Expired}
 		}

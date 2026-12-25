@@ -17,6 +17,7 @@ limitations under the License.
 package g0b
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,11 +63,10 @@ func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 
 // analyzeItem runs the analyzer on the run of it in dir by o.
 func analyzeItem(dir string, it baseline.Item, o oracle.Params) (offline.Result, error) {
-	if _, _, err := runTopology(dir); err != nil {
+	in, err := AnalysisInput(dir, it, o)
+	if err != nil {
 		return offline.Result{}, err
 	}
-	in := AnalysisInput(dir, it, o)
-	var err error
 	if in.Netem, err = netemDelays(dir); err != nil {
 		return offline.Result{}, err
 	}
@@ -83,18 +83,54 @@ func finalVerdict(dir string) (lab.FinalVerdict, error) {
 	return v, err
 }
 
-// runTopology reads the topology a run of the G2 path keeps in dir, and
-// reports whether there is one.
+// runTopology reads the topology with Kamailio's pick that a run of the G2
+// path keeps in dir, and reports whether there is one.
 func runTopology(dir string) (topology.Topology, bool, error) {
 	var t topology.Topology
-	b, err := os.ReadFile(filepath.Join(dir, topologyFile))
+	ok, err := readTopology(filepath.Join(dir, topologyFile), &t)
+	return t, ok, err
+}
+
+func callers(calls []g0a.Call) []string {
+	var names []string
+	for _, c := range calls {
+		names = append(names, c.Caller)
+	}
+	return names
+}
+
+// errNoTopology is the error of a G2 run that kept neither topology.
+var errNoTopology = fmt.Errorf("a G2 run has no %s and no %s: %w", topologyFile, ownTopologyFile, fs.ErrNotExist)
+
+// ownTopology reads the topology of the G2 run in dir without Kamailio's
+// pick, and reports whether dir is of a G2 run. One that kept neither file
+// has an error: its relays are not G0b's.
+func ownTopology(dir string) (topology.Topology, bool, error) {
+	var t topology.Topology
+	if ok, err := readTopology(filepath.Join(dir, ownTopologyFile), &t); ok {
+		return t, true, err
+	}
+	_, err := os.Stat(filepath.Join(dir, g0a.G2Cfg))
 	if errors.Is(err, fs.ErrNotExist) {
 		return t, false, nil
 	}
-	if err == nil {
-		err = json.Unmarshal(b, &t)
+	return t, true, cmp.Or(err, errNoTopology)
+}
+
+// readTopology reads the JSON file at path into v and reports whether
+// there is one.
+func readTopology(path string, v any) (bool, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
 	}
-	return t, true, err
+	if err != nil {
+		return true, err
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return true, fmt.Errorf("%s: %w", filepath.Base(path), err)
+	}
+	return true, nil
 }
 
 // AnalysisInput is what the analyzer reads of a run of it in dir: each
@@ -103,19 +139,36 @@ func runTopology(dir string) (topology.Topology, bool, error) {
 // the items whose relay-1 advertises a wrong address, that address is
 // relay-1's, as G0a's analysis has it. In X01, Fork is the UA that only
 // rang.
-func AnalysisInput(dir string, it baseline.Item, o oracle.Params) offline.Input {
+func AnalysisInput(dir string, it baseline.Item, o oracle.Params) (offline.Input, error) {
 	l := lab.G0b()
-	t := (&Item{Item: it}).Topology(topology.G0b())
-	if g2, ok, err := runTopology(dir); ok && err == nil {
-		t = g2
+	item := &Item{Item: it}
+	t := item.Topology(topology.G0b())
+	c, cerr := g0a.ReadCall(dir)
+	var noPick []string
+	kept, g2, err := runTopology(dir)
+	if !g2 {
+		kept, g2, err = ownTopology(dir)
+		noPick = callers(item.calls(c))
 	}
-	if su, _ := setupOf(&Item{Item: it}, t, g0a.Call{}); su.advertise.IsValid() {
+	if g2 {
+		err = cmp.Or(err, cerr)
+	}
+	if err != nil {
+		return offline.Input{}, err
+	}
+	if g2 {
+		t = kept
+	}
+	if su, _ := setupOf(item, t, g0a.Call{}); su.advertise.IsValid() {
 		i := slices.IndexFunc(t.Relays, func(r topology.Relay) bool { return r.Name == "relay-1" })
 		t.Relays[i].IP = su.advertise
 	}
 	in := offline.Input{Dir: dir, Item: it, Oracle: o, Topology: t, HostPoints: map[string]string{}}
-	if c, err := g0a.ReadCall(dir); err == nil {
-		_, in.Fork = (&Item{Item: it}).judged(c)
+	if g2 {
+		in.NoPick = noPick
+	}
+	if cerr == nil {
+		_, in.Fork = item.judged(c)
 	}
 	cp, _ := l.HostOf("kamailio")
 	vms := slices.DeleteFunc(l.Names(), func(vm string) bool { return vm == cp.Name })
@@ -135,7 +188,7 @@ func AnalysisInput(dir string, it baseline.Item, o oracle.Params) offline.Input 
 			in.HostPoints[h] = tapID(vm.Name)
 		}
 	}
-	return in
+	return in, nil
 }
 
 // robustnessOutcome is what a robustness run with judgments js came to,
