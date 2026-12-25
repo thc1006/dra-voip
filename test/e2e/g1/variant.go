@@ -36,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 	planner "github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -50,6 +51,9 @@ type VariantRun struct {
 	// ranges, and a kind cluster's node image.
 	Cluster json.RawMessage `json:"cluster,omitempty"`
 	CDI     CDI             `json:"cdi"`
+	// CPUModel is the CPU model of a kind cluster's host. A D11-G1 run has
+	// its lab host's in build.platform.
+	CPUModel string `json:"cpuModel,omitempty"`
 }
 
 // CDI holds, by node, the version of the CDI module that its running
@@ -278,7 +282,9 @@ func (r *VariantRun) JudgeFiles(caseID, dir, out string, judge func(dir string) 
 // ReadCluster sets r's cluster from the cluster.json in dir, the kernel
 // and container runtime of each of its nodes, and the Go of this test. A
 // node without either is an error. A lab node is a VM; kind's nodes share
-// the host's kernel, which run-v3 records under the role ci-runner.
+// the host's kernel, which run-v3 records under the role ci-runner. For
+// kind it also sets the host's CPU model, or leaves it empty when
+// /proc/cpuinfo gives none.
 func (r *VariantRun) ReadCluster(dir string) error {
 	b, err := os.ReadFile(filepath.Join(dir, "cluster.json"))
 	if err != nil {
@@ -306,6 +312,7 @@ func (r *VariantRun) ReadCluster(dir string) error {
 		case r.Environment == "lab":
 			r.Build.Kernels = append(r.Build.Kernels, runjson.Kernel{Host: runjson.Name(n.Name), Role: "vm", Release: n.NodeInfo.KernelVersion})
 		case i == 0:
+			r.CPUModel, _ = g0a.CPUModel()
 			r.Build.Kernels = append(r.Build.Kernels, runjson.Kernel{Host: "ci-runner", Role: "ci-runner", Release: n.NodeInfo.KernelVersion})
 		}
 		if v := strings.Replace(n.NodeInfo.ContainerRuntimeVersion, "://", " ", 1); !slices.Contains(runtimes, v) {

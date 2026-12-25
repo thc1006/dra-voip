@@ -87,6 +87,29 @@ func TestComposeUnrecorded(t *testing.T) {
 	}
 }
 
+func TestComposeMissing(t *testing.T) {
+	cpu := []string{"20261208T100000Z-0a1b lacks the host's CPU model"}
+	for _, tc := range []struct {
+		name string
+		edit func(*Run)
+		want []string
+	}{
+		{"kind", func(r *Run) { r.CPUModel = "AMD EPYC 7763" }, nil},
+		{"lab", func(r *Run) { r.Build.Platform = &runjson.Platform{CPUModel: "AMD EPYC 7763"} }, nil},
+		{"neither", func(*Run) {}, cpu},
+		{"a platform without it", func(r *Run) { r.Build.Platform = &runjson.Platform{QEMU: "10.0.2"} }, cpu},
+		{"version 0", func(r *Run) { r.SchemaVersion = new(0) }, nil},
+	} {
+		a := testAttempt
+		a.Variants = []string{"main"}
+		r := run("main", "100000", "PASS")
+		tc.edit(&r)
+		if s := Compose(a, []Run{r}); s.Verdict != "PASS" || !slices.Equal(s.Missing, tc.want) {
+			t.Errorf("%s: Compose = %s, missing %q, want PASS and %q", tc.name, s.Verdict, s.Missing, tc.want)
+		}
+	}
+}
+
 func replaces(at string, c runjson.RerunCategory) runjson.Rerun {
 	return runjson.Rerun{RunID: runjson.RunID("20261208T" + at + "Z-0a1b"), Category: c, Reasons: []runjson.Reason{"precondition/test: void"}}
 }

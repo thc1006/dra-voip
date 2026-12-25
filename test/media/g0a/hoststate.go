@@ -124,7 +124,7 @@ func ReadHostState(ctx context.Context, rt, def *containers.Runtime, bridge stri
 			return err
 		}},
 		{"cpuinfo", func() (err error) {
-			s.CPUModel, err = readCPUModel()
+			s.CPUModel, err = CPUModel()
 			return err
 		}},
 	}
@@ -197,8 +197,8 @@ func ReadLoad() (runjson.Load, error) {
 	return l, err
 }
 
-// readCPUModel returns the first model name in cpuinfo.
-func readCPUModel() (string, error) {
+// CPUModel returns the first model name in the host's /proc/cpuinfo.
+func CPUModel() (string, error) {
 	b, err := os.ReadFile(cpuinfo)
 	if err != nil {
 		return "", err
