@@ -74,8 +74,8 @@ func TestForkBranch(t *testing.T) {
 	relay, d := netip.MustParseAddrPort("10.77.10.11:20004"), netip.MustParseAddrPort("10.77.10.24:4000")
 	media := append(slices.Clone(tap), capture.UDP{Src: relay, Dst: d}, capture.UDP{Src: d, Dst: relay})
 	wantFailed(t, forkBranch(forkSteps(), forkNG(), media), "fork no media", "2 datagrams to or from ua-d")
-	if f := forkBranch(forkSteps(), nil, tap); len(f) != 1 || !errors.Is(f["fork ng deleted"], ErrForkUnseen) {
-		t.Errorf("without NG: failed %v, want only fork ng deleted with %v", f, ErrForkUnseen)
+	if f := forkBranch(forkSteps(), nil, tap); len(f) != 1 || !errors.Is(f["fork ng deleted"], ErrForkMissing) {
+		t.Errorf("without NG: failed %v, want only fork ng deleted with %v", f, ErrForkMissing)
 	}
 	f := failed(ForkBranch(forkNG(), tap, topology.G0a(), m01, "ua-d"))
 	wantOnly(t, f, "fork sip canceled", "fork ng deleted", "fork no media")

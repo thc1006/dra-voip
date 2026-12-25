@@ -27,9 +27,6 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// ErrForkUnseen is ForkBranch's NG error when the capture has no NG of the call.
-var ErrForkUnseen = errors.New("no NG command of the call in the capture")
-
 // ErrForkInput is ForkBranch's error on a check that has no call to check.
 var ErrForkInput = errors.New("no call to check")
 
@@ -138,7 +135,7 @@ func branchDeleted(udps []capture.UDP, kam netip.Addr, relay topology.Relay, cal
 		}
 	}
 	if len(vias) == 0 {
-		return ErrForkUnseen
+		return fmt.Errorf("%w: no NG command of the call", ErrForkMissing)
 	}
 	for _, d := range deletes {
 		if via := d.dict["via-branch"]; via != "" && slices.Contains(vias["answer"], via) {
