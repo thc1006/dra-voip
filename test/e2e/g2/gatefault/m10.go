@@ -39,13 +39,12 @@ import (
 // refused is the gate's reason for a new call once its admission closed.
 const refused = "admission closed: the relay drains"
 
-// Late is what an M10 run left: the hits, the Call-IDs of X and of call
-// A, which keeps the barrier closed, the hold helper's events, when R's
-// admission closed and its drain ended by its log, the datagrams of R's
-// gate, the gate's NG connection, R's journal and whether each UA of A
-// heard the other, as G0a judges a recording.
+// Late is what an M10 run left: the Call-IDs of X and of call A, which
+// keeps the barrier closed, the hold helper's events, when R's admission
+// closed and its drain ended by its log, the datagrams of R's gate, the
+// gate's NG connection, R's journal and whether each UA of A heard the
+// other, as G0a judges a recording.
 type Late struct {
-	Hits       []string
 	X, A       string
 	Hold       []HoldEvent
 	Closed     Closed
@@ -78,20 +77,26 @@ func firstOffer(gate []capture.UDP, call string) (time.Time, string, bool) {
 	return time.Time{}, "", false
 }
 
+// overCutoff says that the hold of X's offer began before admission closed
+// and ended after it. Else the gate may have been right to take X.
+func (l Late) overCutoff() bool {
+	hit, ok1 := At(l.Hold, "hit "+fault.GateRequestRead)
+	released, ok2 := At(l.Hold, "released "+fault.GateRequestRead)
+	return ok1 && ok2 && hit.Before(l.Closed.At) && l.Closed.At.Before(released)
+}
+
 // M10Held judges m10-held: the drain's cutoff fell inside the hold of
 // X's offer, which Kamailio sent before it, R carried call A, which had
 // no delete before the cutoff, and each UA of A heard the other.
 func M10Held(l Late) g1.Observation {
 	var voids []string
-	hit, ok1 := At(l.Hold, "hit "+fault.GateRequestRead)
-	released, ok2 := At(l.Hold, "released "+fault.GateRequestRead)
-	sent, _, ok3 := firstOffer(l.Gate, l.X)
+	sent, _, ok := firstOffer(l.Gate, l.X)
 	switch {
 	case l.GateErr != nil || l.BackendErr != nil:
 		voids = append(voids, fmt.Sprintf("captures: gate %v, backend %v", l.GateErr, l.BackendErr))
-	case !ok1 || !ok2 || l.Closed.At.IsZero() || !hit.Before(l.Closed.At) || !l.Closed.At.Before(released):
+	case !l.overCutoff():
 		voids = append(voids, "admission did not close inside the hold: hit, admission closed and release are not in that order")
-	case !ok3 || !sent.Before(l.Closed.At):
+	case !ok || !sent.Before(l.Closed.At):
 		voids = append(voids, "gate.pcap has no offer of "+l.X+" before admission closed")
 	}
 	if _, _, ok := firstOffer(l.Gate, l.A); !ok {
@@ -114,7 +119,9 @@ func M10Held(l Late) g1.Observation {
 // RTPengine or the journal. Without a whole capture of the gate's
 // traffic, a missing refusal is no failure: another row of the case,
 // m10-held in M10, voids the run. A journal that is not whole voids it,
-// and so does an unknown X.
+// and so does an unknown X. When the hold of X's offer did not end after
+// the cutoff, the gate may have been right to take X, unless it sent the
+// offer after the cutoff.
 func Refused(kind string, l Late) g1.Observation {
 	if l.X == "" {
 		return g1.NewObservation(kind, nil, []string{"no new call reached the gate before the cutoff"})
@@ -123,8 +130,16 @@ func Refused(kind string, l Late) g1.Observation {
 	if l.JournalCut != nil {
 		voids = append(voids, l.JournalCut.Error())
 	}
-	_, cookie, _ := firstOffer(l.Gate, l.X)
+	_, hit := At(l.Hold, "hit "+fault.GateRequestRead)
 	released, _ := At(l.Hold, "released "+fault.GateRequestRead)
+	closed := !l.Closed.At.IsZero()
+	if !hit || !closed || !l.Closed.At.Before(released) {
+		if offer, _, _ := reply(l.Backend, l.X); closed && cookieNumber(offer.Cookie) > l.Closed.sent {
+			fails = append(fails, fmt.Sprintf("the first offer of %s went to RTPengine under cookie %s, after %d", l.X, offer.Cookie, l.Closed.sent))
+		}
+		return g1.NewObservation(kind, fails, append(voids, l.X+"'s offer was not held until after the cutoff"))
+	}
+	_, cookie, _ := firstOffer(l.Gate, l.X)
 	n := 0
 	for _, u := range l.Gate {
 		c, d, ok := datagram(u.Payload)
@@ -156,9 +171,10 @@ func Refused(kind string, l Late) g1.Observation {
 
 // Barrier judges kind, m10-barrier in M10: the journal is sealed only
 // after the accepted delete of each of calls, and the drain ends only
-// after X's refusal. Without a whole capture of the gate's traffic, only
-// a delete accepted after the seal fails it, as another row voids the run.
-// A journal that is not whole voids it.
+// after X's refusal, if X was held over the cutoff. Without a whole
+// capture of the gate's traffic, only a delete accepted after the seal
+// fails it, as another row voids the run. A journal that is not whole
+// voids it.
 func Barrier(kind string, l Late, calls ...string) g1.Observation {
 	var fails, voids []string
 	if l.JournalCut != nil {
@@ -170,7 +186,7 @@ func Barrier(kind string, l Late, calls ...string) g1.Observation {
 		}
 	}
 	// An earlier refusal may be among the packets that gate.pcap lost.
-	if l.GateErr == nil {
+	if l.GateErr == nil && l.overCutoff() {
 		_, cookie, _ := firstOffer(l.Gate, l.X)
 		for _, u := range l.Gate {
 			if c, d, ok := datagram(u.Payload); ok && c == cookie && d["error-reason"] == refused && !l.Drained.IsZero() && l.Drained.Before(u.At) {
@@ -215,9 +231,6 @@ func sealedEarly(gate []capture.UDP, whole bool, j []journal.Record, call string
 func M10(dir string) ([]g1.Observation, error) {
 	var l Late
 	var err error
-	if l.Hits, err = ReadHits(filepath.Join(dir, "fault-hits.log")); err != nil {
-		return nil, err
-	}
 	if l.X, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
 		return nil, err
 	}
@@ -251,5 +264,5 @@ func M10(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{Precondition(l.Hits, fault.GateRequestRead+" pause"), M10Held(l), Refused("m10-refused", l), Barrier("m10-barrier", l, l.A)}, obs...), nil
+	return append([]g1.Observation{Hits(dir, fault.GateRequestRead+" pause"), M10Held(l), Refused("m10-refused", l), Barrier("m10-barrier", l, l.A)}, obs...), nil
 }

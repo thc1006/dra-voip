@@ -36,12 +36,11 @@ import (
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
-// Raced is what an M11 run left: the hits, X's Call-ID, the hold
-// helper's events, R's drain by its log, the datagrams of R's gate, the
-// gate's NG connection, R's journal, RTPengine's argv, R's block on its
-// node and the BlockQuarantines.
+// Raced is what an M11 run left: X's Call-ID, the hold helper's events,
+// R's drain by its log, the datagrams of R's gate, the gate's NG
+// connection, R's journal, RTPengine's argv, R's block on its node and
+// the BlockQuarantines.
 type Raced struct {
-	Hits        []string
 	X           string
 	Hold        []HoldEvent
 	Closed      Closed
@@ -170,7 +169,9 @@ func M11OnePoint(r Raced) g1.Observation {
 			fails = append(fails, "RTPengine runs with "+a)
 		}
 	}
-	if sealedEarly(r.Gate, r.GateErr == nil, r.Journal, r.X) {
+	// The gate owes no delete for an offer that it did not take.
+	taken := seen[r.X] || slices.ContainsFunc(r.Journal, func(j journal.Record) bool { return j.CallID == r.X })
+	if taken && sealedEarly(r.Gate, r.GateErr == nil, r.Journal, r.X) {
 		fails = append(fails, "the journal is sealed before "+r.X+"'s accepted delete")
 	}
 	if r.JournalCut != nil {
@@ -183,9 +184,6 @@ func M11OnePoint(r Raced) g1.Observation {
 func M11(dir string) ([]g1.Observation, error) {
 	var r Raced
 	var err error
-	if r.Hits, err = ReadHits(filepath.Join(dir, "fault-hits.log")); err != nil {
-		return nil, err
-	}
 	if r.X, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
 		return nil, err
 	}
@@ -228,5 +226,5 @@ func M11(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{Precondition(r.Hits, fault.DrainBeforeClose+" pause", fault.GateOfferAdmitted+" pause"), M11Held(r), M11OnePoint(r)}, obs...), nil
+	return append([]g1.Observation{Hits(dir, fault.DrainBeforeClose+" pause", fault.GateOfferAdmitted+" pause"), M11Held(r), M11OnePoint(r)}, obs...), nil
 }

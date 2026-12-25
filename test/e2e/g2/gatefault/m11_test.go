@@ -39,8 +39,7 @@ import (
 // closed at 260 ms after waiting 105 ms; X deleted, then the seal.
 func raced() Raced {
 	return Raced{
-		Hits: []string{"drain/before-close pause", "gate/offer-admitted pause"},
-		X:    "x1",
+		X: "x1",
 		Hold: []HoldEvent{{ms(0), "hit drain/before-close"}, {ms(100), "hit gate/offer-admitted"}, {ms(150), "released drain/before-close"},
 			{ms(155), "drain requested"}, {ms(210), "wait 50ms"}, {ms(212), "released gate/offer-admitted"}},
 		Closed: Closed{requested: ms(155), At: ms(260), sent: 7, waited: 105 * time.Millisecond},
@@ -60,7 +59,7 @@ func raced() Raced {
 }
 
 func m11(r Raced) []g1.Observation {
-	return []g1.Observation{Precondition(r.Hits, "drain/before-close pause", "gate/offer-admitted pause"), M11Held(r), M11OnePoint(r)}
+	return []g1.Observation{M11Held(r), M11OnePoint(r)}
 }
 
 func TestM11(t *testing.T) {
@@ -159,8 +158,14 @@ func TestM11(t *testing.T) {
 		}},
 		{"X's delete lost", "INVALID", "1 dropped", func(r *Raced) { r.Journal[0].ID, r.GateErr = "r0", errors.New("1 dropped") }},
 		{"sealed early", "FAIL", "sealed before x1", func(r *Raced) { r.Journal[0].Kind, r.Journal[1].Kind = journal.Seal, journal.Reply }},
-		{"no hit", "INVALID", "fault-hits.log has []", func(r *Raced) { r.Hits = nil; newOffer("c9", "e-9")(r) }},
-		{"hits out of order", "INVALID", "want [", func(r *Raced) { r.Hits[0], r.Hits[1] = r.Hits[1], r.Hits[0] }},
+		{"not held, new call after the close", "FAIL", "first offer of c9", func(r *Raced) { r.Hold = nil; newOffer("c9", "e-9")(r) }},
+		{"X not held and refused", "INVALID", "not between", func(r *Raced) {
+			r.Hold, r.Gate, r.Journal = nil, r.Gate[:1], r.Journal[1:]
+			r.Backend[0].Messages, r.Backend[1].Messages = r.Backend[0].Messages[:1], nil
+		}},
+		{"sealed early, no backend.pcap", "FAIL", "sealed before x1", func(r *Raced) {
+			r.Journal[0], r.Journal[1], r.Backend, r.BackendErr = r.Journal[1], r.Journal[0], nil, errors.New("backend.pcap: missing")
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := raced()
@@ -168,9 +173,6 @@ func TestM11(t *testing.T) {
 			v, reasons := verdict(m11(r)...)
 			if v != tc.verdict || tc.reason != "" && !strings.Contains(strings.Join(reasons, "\n"), tc.reason) {
 				t.Errorf("verdict %s %q, want %s with %q", v, reasons, tc.verdict, tc.reason)
-			}
-			if tc.name == "no hit" && len(reasons) != 1 {
-				t.Errorf("reasons %q, want the precondition's alone", reasons)
 			}
 		})
 	}
@@ -242,13 +244,13 @@ func TestM11KindRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"gatefault-precondition holds", tc.held, tc.onePoint, "gatefault-image void", "gatefault-leak holds"}
+			want := []string{"gatefault-hits holds", tc.held, tc.onePoint, "gatefault-image void", "gatefault-leak holds"}
 			if got := kinds(obs); !slices.Equal(got, want) {
 				t.Errorf("observations %q, want %q", got, want)
 			}
 		})
 	}
-	for _, f := range []string{"fault-hits.log", "x-call-id", "hold.log", "r-epoch", "relay-R.log", "rtpengine-argv", "r-block", "relay-pod.json", "quarantines.json",
+	for _, f := range []string{"x-call-id", "hold.log", "r-epoch", "relay-R.log", "rtpengine-argv", "r-block", "relay-pod.json", "quarantines.json",
 		"leaked-faults"} {
 		dir := kindRun(t, "m11")
 		if err := os.Remove(filepath.Join(dir, f)); err != nil {

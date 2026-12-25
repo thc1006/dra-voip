@@ -29,6 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -97,11 +98,26 @@ func reply(backend []ngstream.Direction, call string) (offer, answer ngstream.Me
 // the case's lines, in order. Without them the fault did not fire as the
 // case needs, and nothing else counts.
 func Precondition(hits []string, want ...string) g1.Observation {
-	var voids []string
-	if !slices.Equal(hits, want) {
-		voids = append(voids, fmt.Sprintf("fault-hits.log has %q, want %q", hits, want))
+	return g1.NewObservation("gatefault-precondition", nil, misfired(hits, want))
+}
+
+// Hits judges gatefault-hits: dir's fault-hits.log has exactly the case's
+// lines, in order. It voids a run, but not one that another row fails.
+func Hits(dir string, want ...string) g1.Observation {
+	hits, err := ReadHits(filepath.Join(dir, "fault-hits.log"))
+	voids := misfired(hits, want)
+	if err != nil {
+		voids = []string{g0a.MaskText(dir, err.Error())}
 	}
-	return g1.NewObservation("gatefault-precondition", nil, voids)
+	return g1.NewObservation("gatefault-hits", nil, voids)
+}
+
+// misfired says how hits differ from want, or nothing.
+func misfired(hits, want []string) []string {
+	if slices.Equal(hits, want) {
+		return nil
+	}
+	return []string{fmt.Sprintf("fault-hits.log has %q, want %q", hits, want)}
 }
 
 // Common returns the observations every case has: gatefault-image, from
