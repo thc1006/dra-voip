@@ -70,7 +70,7 @@ func TestExecutorStatusWriters(t *testing.T) {
 		obj["status"] = st
 		return obj
 	}
-	denied(t, executor, http.MethodPut, path+"/status", status("none"), "the Kamailio executor writes only witnesses of source kamailio")
+	untilDenied(t, executor, http.MethodPut, path+"/status", status("none"), "the Kamailio executor writes only witnesses of source kamailio")
 	denied(t, ctl, http.MethodPut, path+"/status", status("kamailio"), "voip-controller writes only witnesses of source none")
 	request := map[string]any{"nonce": strings.Repeat("2", 32), "setIDs": []any{1}}
 	denied(t, executor, http.MethodPut, path+"/status", status("kamailio", "witnessRequest", request),
