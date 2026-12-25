@@ -73,7 +73,7 @@ rules:
     verbs: [get, create, delete]
   - apiGroups: [dra.voip]
     resources: [relaydrains]
-    verbs: [list, create, delete]
+    verbs: [get, list, create, delete]
   # The relays of the managed namespaces, one Relay each.
   - apiGroups: [dra.voip]
     resources: [relays]
@@ -100,6 +100,10 @@ rules:
   - apiGroups: [resource.k8s.io]
     resources: [resourceclaims]
     verbs: [list]
+  # dra-voip-plan drain names the administrator as the requester.
+  - apiGroups: [authentication.k8s.io]
+    resources: [selfsubjectreviews]
+    verbs: [create]
 ---
 # dra-voip-plan reenroll and enroll read the nodes' ReenrollNeeded Events,
 # which go to namespace default with the other Events about Nodes. Not

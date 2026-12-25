@@ -57,6 +57,7 @@ const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
            [-fencing-ref REF] -statement TEXT [-kubeconfig FILE]
        dra-voip-plan clear-holder -node NODE -block DEVICE -claim-uid UID
            [-kubeconfig FILE]
+       dra-voip-plan drain -relay NAMESPACE/NAME|-node NODE [-kubeconfig FILE]
 
 enroll creates the EndpointOwnership REALM.IP, owned by NODE. The machine's
 UUID comes from virsh domuuid of a libvirt domain, or from a file such as a
@@ -116,6 +117,11 @@ when the block is Prepared, Cleaning or Cooling, neither the API nor kubelet's
 checkpoint has the claim, and no socket holds the block's ports; otherwise it
 refuses with the reason. Run again, it prints the result the node wrote;
 delete a refused HolderRelease to ask again.
+
+drain creates a RelayDrain that asks voip-controller to drain the relay Pod
+NAME, or every relay on NODE, also those that start there later, with you as
+its requester. Cordon the node first. Run again, it prints the request's
+conditions.
 
 The subcommands that reach the cluster use -kubeconfig, or else
 $KUBECONFIG, ~/.kube/config or the in-cluster configuration.
@@ -222,6 +228,7 @@ var subcommands = map[string]func(context.Context, []string, io.Writer) error{
 	"ack-conflicts":     ackConflicts,
 	"transfer":          transfer,
 	"clear-holder":      clearHolder,
+	"drain":             drain,
 	"node-facts":        nodeFacts,
 }
 

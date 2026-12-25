@@ -19,8 +19,8 @@ namespace `default`. An `adminGroup` that is not cluster-admin gets these, and w
 `dra.voip` steps of this guide need, from the chart's ClusterRole `dra-voip-admin` and,
 for the Events, its Role `dra-voip-admin` in `default`. The chart binds neither: bind the
 ClusterRole to `adminGroup` with a ClusterRoleBinding, and the Role with a RoleBinding in
-`default`. The ClusterRole grants no watch. It reads RelayEpochs, BlockQuarantines,
-RelayDrains and Relays only as lists, and HolderReleases only by name, and it does not
+`default`. The ClusterRole grants no watch. It reads RelayEpochs, BlockQuarantines and
+Relays only as lists, and HolderReleases only by name, and it does not
 delete a RelayEpoch, a BlockQuarantine or a Relay, or change a RelayDrain. Earlier charts
 granted these; cluster-admin, or a role that the cluster's owner adds, still does.
 `<node>`, `<record>` and `<block>` stand for a node, an EndpointOwnership and a block's
@@ -317,33 +317,18 @@ voip-controller takes its set out of Kamailio's candidates, waits until the exec
 applied that, and then asks the relay to drain within 14,734 seconds. The relay drains
 only with `relay.protocol` 2: a relay of protocol 1 is never registered with Kamailio, so
 voip-controller does not ask it to drain.
-`dra-voip-plan` has no `drain` subcommand yet
-([#2917](https://github.com/thc1006/dra-voip/issues/2917)), so an administrator creates
-the request with `kubectl`, with `spec.requester` set to their own user name, which
-`kubectl auth whoami` prints. For a node:
+An administrator creates the request with `dra-voip-plan drain`, which sets
+`spec.requester` to their own user name. For a node, or for one relay Pod:
 
 ```
-kubectl create -f - <<EOF
-apiVersion: dra.voip/v1alpha1
-kind: RelayDrain
-metadata:
-  name: <request>
-spec:
-  requester: "$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')"
-  target:
-    node: <node>
-EOF
+dra-voip-plan drain -node <node>
+dra-voip-plan drain -relay <namespace>/<pod>
 ```
 
 *Not yet run from this guide.*
 
-The request's conditions show how far it got:
-
-```
-kubectl get relaydrains -o json |
-  jq -r '.items[] | select(.metadata.name == "<request>") | .status.conditions[]? |
-    [.type, .status, .reason, .message] | @tsv'
-```
+Run again with the same target, it prints the request's conditions, which show how far
+it got.
 
 The steps below end the relays by deleting their Pods, and have not been followed with a
 RelayDrain request. With `relay.protocol` 1, a relay ends its calls at once, and

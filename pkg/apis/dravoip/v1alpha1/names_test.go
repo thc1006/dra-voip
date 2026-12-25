@@ -56,3 +56,19 @@ func TestSetAuthorityName(t *testing.T) {
 		t.Errorf("SetAuthorityName(7) = %s, want %s", got, want)
 	}
 }
+
+func TestRelayDrainName(t *testing.T) {
+	for _, c := range []struct {
+		target DrainTarget
+		want   string
+	}{
+		// printf '%s\0%s\0%s' relay-a relay-1 0b7d5c4e-8a49-4c51-9f0d-3e2a1b6c7d8e | sha256sum
+		{DrainTarget{Relay: RelayRef{Namespace: "relay-a", Name: "relay-1", UID: "0b7d5c4e-8a49-4c51-9f0d-3e2a1b6c7d8e"}}, "rd-c21666a3192350af5c1e26fbba7d34e9ef4c0595"},
+		// printf '%s\0\0' worker-a | sha256sum
+		{DrainTarget{Node: "worker-a"}, "rd-e97fee4532c5632d57c038429e6ab37d14b836d3"},
+	} {
+		if got := RelayDrainName(c.target); got != c.want {
+			t.Errorf("RelayDrainName(%+v) = %s, want %s", c.target, got, c.want)
+		}
+	}
+}

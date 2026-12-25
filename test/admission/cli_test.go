@@ -197,6 +197,10 @@ func TestRestrictedAdminPlan(t *testing.T) {
 	for range 2 {
 		run(0, "clear-holder", "-node", "worker-a", "-block", block, "-claim-uid", "c")
 	}
+	// So does drain's, with the RelayDrain.
+	for range 2 {
+		run(0, "drain", "-node", "worker-a")
+	}
 
 	rows := map[string]bool{}
 	for _, u := range helmtest.AdminUses {
