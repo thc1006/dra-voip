@@ -87,6 +87,10 @@ func download(ctx context.Context, e Env, url, dst string, sum func(string) (str
 		return err
 	}
 	tmp := dst + ".download"
+	// A curl left by a killed labctl may still write to it.
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	_, _, err := e.Exec(ctx, curl(tmp, url), nil)
 	var got string
 	if err == nil {
