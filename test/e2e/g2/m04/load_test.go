@@ -207,6 +207,7 @@ func TestJudgeLoad(t *testing.T) {
 		{name: "the main variant is void", change: func(t *testing.T, dir string) {
 			edit(t, dir, "samples.jsonl", func(s string) string { return s[:strings.Index(s, `{"at":179779496`)] })
 		}, result: Invalid, reason: "m04: m04-kept: the samples do not cover 19:29:17.604 to 19:29:31.340: void", whole: true},
+		{name: "A dropped", change: dropped, result: Fail, reason: "m04: m04-dropped: "},
 		{name: "A's caller log cut before its BYE", change: cutBYE, result: Invalid, reason: "m04: m04-precondition: no BYE sent: void", whole: true},
 		{name: "A's caller log cut and the request seen 10 s earlier", change: func(t *testing.T, dir string) {
 			cutBYE(t, dir)
