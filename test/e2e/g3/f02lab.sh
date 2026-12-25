@@ -25,8 +25,10 @@
 # relay-a's Pod is evicted, and makes f02-target with relay-a's
 # allocation; node-deleted makes it after the cut, once a restart of
 # kubelet over ssh has registered Node worker-a again. Over the run
-# worker-a writes its relays' PIDs to its serial console every 2 s. After
-# the cut the run watches for F02_WINDOW seconds, 180 by default. pod and
+# worker-a writes its relays' PIDs to its serial console every 2 s, and
+# every 1 to 2 s whether it reaches kubelet's API server: api.txt keeps
+# those lines, and steps.txt the longest run that did not. After the cut
+# the run watches for F02_WINDOW seconds, 180 by default. pod and
 # claim are F03's: in claim the run then deletes relay-a's Pod and waits
 # up to 600 s for relay-a's end on record. OUT_DIR gets what go run
 # ./test/e2e/g3/cmd/judge F02 (or F03) OUT_DIR reads.
@@ -94,7 +96,7 @@ finish() {
     on "$a" 'sudo systemctl restart kubelet' || true
   fi
   f02_restore
-  on "$a" 'sudo systemctl stop g3-heartbeat; sudo systemctl stop g3-node-log' || true
+  on "$a" 'sudo systemctl stop g3-heartbeat g3-api; sudo systemctl stop g3-node-log' || true
 }
 trap finish EXIT
 
@@ -108,6 +110,20 @@ while :; do
 done
 EOF
 on "$a" 'sudo systemd-run --unit=g3-heartbeat sh /tmp/g3-heartbeat.sh'
+# Every 1 to 2 s worker-a writes the status of a TCP connect to kubelet's
+# API server, HOST:PORT, with a 1 s timeout: 0 when it connected, 124 when
+# the timeout ended it.
+api=$(on "$a" "sudo sed -n 's|^ *server: https://||p' /etc/kubernetes/kubelet.conf")
+[[ $api =~ ^[^:/[:space:]]+:[0-9]+$ ]] || fail "no API server in worker-a's kubelet.conf: $api"
+on "$a" 'cat >/tmp/g3-api.sh' <<'EOF'
+while :; do
+  rc=0
+  timeout 1 bash -c 'exec 3<>"/dev/tcp/${1%:*}/${1##*:}"' _ "$1" 2>/dev/null || rc=$?
+  echo "g3-api $(date -u +%FT%T.%NZ) $1 $rc" >/dev/ttyS0
+  sleep 1
+done
+EOF
+on "$a" "sudo systemd-run --unit=g3-api bash /tmp/g3-api.sh $api"
 # The out-of-service taint evicts dra-voip-node from worker-a, and its log
 # goes with its Pod. The cut would end kubectl logs -f, so worker-a keeps
 # the copy.
@@ -162,7 +178,10 @@ else
   on "$a" 'sudo cat /tmp/g3-node.log' >"$out/node-after.log"
 fi
 on "$a" "sudo journalctl -u kubelet --no-pager --since @$start" >"$out/kubelet-worker-a.log" || true
-on "$a" 'sudo systemctl stop g3-heartbeat'
+on "$a" 'sudo systemctl stop g3-heartbeat g3-api'
 # shellcheck disable=SC2024 # the copy is the run's, only the log needs root
 sudo -n cat -- /var/lib/libvirt/images/dravoip-lab/worker-a-serial.log >"$out/serial-worker-a.log"
+grep -aoE 'g3-api [^ ]+ [^ ]+ [0-9]+' "$out/serial-worker-a.log" >"$out/api.txt" || true
+log "$(awk '$4 != 0 { if (!n++) s = $2; e = $2; next } n > m { m = n; ms = s; me = e } { n = 0 }
+  END { if (!NR) { print "no API server probes in the serial log"; exit } if (n > m) { m = n; ms = s; me = e } print m ? "API server unreachable in " m " probes, " ms " to " me : "API server reachable in every probe" }' "$out/api.txt")"
 step "done"

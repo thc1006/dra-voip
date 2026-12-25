@@ -44,7 +44,10 @@ import (
 // set to N, ssh fails the first N times it runs true or restarts kubelet;
 // a restart of kubelet first sends FAKE_SSH_SIGNAL, as INT for Ctrl-C, to
 // the driver's process group, ssh included. crictl on
-// worker-a lists FAKE_NODE_CONTAINERS when set, else c0ffee. The API
+// worker-a lists FAKE_NODE_CONTAINERS when set, else c0ffee, and its
+// kubelet.conf names the API server FAKE_API_SERVER, else
+// 10.78.0.10:6443, which the serial log has probes of unless
+// FAKE_NO_PROBES is set. The API
 // server never answers the cleanup's taint and delete: kubectl gives up
 // with its timeout flags, and without them it logs "kubectl hung". With
 // FAKE_BINDER_DELETES set the delete works, and kubectl names each object
@@ -98,11 +101,17 @@ esac
 	stage := strings.TrimPrefix(env[2], "STAGE=")
 	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(bin, "sleep"): "#!/bin/sh\n[ -z \"${FAKE_GROUP_TERM:-}\" ] || [ \"$1\" != 50 ] || { echo \"sleep 50\" >>" + calls + "; exec /bin/sleep 60; }\n",
-		filepath.Join(bin, "sudo"):  "#!/bin/sh\necho \"sudo $*\" >>" + calls + "\necho 'g3-heartbeat 2026-12-21T00:00:00Z voip-relay=1 rtpengine=2'\n",
+		filepath.Join(bin, "sudo"): "#!/bin/sh\necho \"sudo $*\" >>" + calls + "\necho 'g3-heartbeat 2026-12-21T00:00:00Z voip-relay=1 rtpengine=2'\n" +
+			`[ -n "${FAKE_NO_PROBES:-}" ] && exit
+printf 'g3-api 2026-12-21T00:00:00Z 10.78.0.10:6443 0\r\ng3-api 2026-12-21T00:00:02Z 10.78.0.10:6443 124\r\n'
+printf '[ 9.1] g3-api 2026-12-21T00:00:04Z 10.78.0.10:6443 124\r\ng3-api 2026-12-21T00:00:05Z 10.78.0.10:6443 0\r\n'
+printf 'g3-api 2026-12-21T00:00:06Z 10.78.0.10:6443 1\r\n'
+`,
 		filepath.Join(bin, "ssh"): "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + `
 cat >/dev/null
 case $1 in
 *"crictl ps -q"*) printf '%s\n' "${FAKE_NODE_CONTAINERS-c0ffee}" ;;
+*kubelet.conf) printf '%s\n' "${FAKE_API_SERVER-10.78.0.10:6443}" ;;
 "sudo cat /tmp/g3-node.log") echo "copy on worker-a" ;;
 true) [ "$(grep -cxF "ssh $1" ` + calls + `)" -gt "${FAKE_SSH_FAILS:-0}" ] ;;
 "sudo systemctl restart kubelet")
@@ -204,11 +213,12 @@ func TestF02LabCut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("f02lab.sh: %v\ncalls:\n%s", err, calls)
 	}
-	want := []string{"ssh sudo systemd-run --unit=g3-heartbeat", "ssh sudo systemd-run --unit=g3-node-log --collect sh -c 'exec crictl logs -f c0ffee ",
+	want := []string{"ssh sudo systemd-run --unit=g3-heartbeat", "ssh sudo systemd-run --unit=g3-api bash /tmp/g3-api.sh 10.78.0.10:6443\n",
+		"ssh sudo systemd-run --unit=g3-node-log --collect sh -c 'exec crictl logs -f c0ffee ",
 		"ssh sudo systemctl kill --signal STOP kubelet", "ssh sudo systemctl kill --signal CONT kubelet",
 		"get node worker-a -o json",
 		"voip-controller create -f -", "get -n voip-ns1 pod relay-a -o json", "voip-controller create -f -", "delete -n voip-ns1 relay relay-n",
-		"--as=system:serviceaccount:f02-binder:f02-binder", "ssh sudo journalctl -u kubelet", "ssh sudo systemctl stop g3-heartbeat",
+		"--as=system:serviceaccount:f02-binder:f02-binder", "ssh sudo journalctl -u kubelet", "ssh sudo systemctl stop g3-heartbeat g3-api\n",
 		"sudo -n cat -- /var/lib/libvirt/images/dravoip-lab/worker-a-serial.log"}
 	// g0run runs in the background, so its line may come after later ones.
 	faults := regexp.MustCompile(`(?m)^g0run faults -plan ` + regexp.QuoteMeta(out) + `/plan.json -out ` + regexp.QuoteMeta(out) + ` -state \S+ -lock-fd 3$`)
@@ -227,6 +237,39 @@ func TestF02LabCut(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, "watch-whole")); err != nil {
 		t.Errorf("f02lab.sh with every watch running: %v; want watch-whole", err)
+	}
+	probes := "g3-api 2026-12-21T00:00:00Z 10.78.0.10:6443 0\ng3-api 2026-12-21T00:00:02Z 10.78.0.10:6443 124\n" +
+		"g3-api 2026-12-21T00:00:04Z 10.78.0.10:6443 124\ng3-api 2026-12-21T00:00:05Z 10.78.0.10:6443 0\n" +
+		"g3-api 2026-12-21T00:00:06Z 10.78.0.10:6443 1\n"
+	if b, err := os.ReadFile(filepath.Join(out, "api.txt")); err != nil || string(b) != probes {
+		t.Errorf("api.txt = %q, %v; want %q", b, err, probes)
+	}
+	steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+	if want := " API server unreachable in 2 probes, 2026-12-21T00:00:02Z to 2026-12-21T00:00:04Z\n"; !strings.Contains(string(steps), want) {
+		t.Errorf("steps.txt =\n%s\nwant a line ending %q", steps, want)
+	}
+}
+
+// A serial log without probes is not taken as an API server always
+// reached.
+func TestF02LabNoProbes(t *testing.T) {
+	out, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_NO_PROBES=1")
+	if err != nil {
+		t.Fatalf("f02lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+	if !strings.Contains(string(steps), " no API server probes in the serial log\n") || strings.Contains(string(steps), "reachable") {
+		t.Errorf("steps.txt =\n%s\nwant no API server probes named, and no reachable line", steps)
+	}
+}
+
+// f02lab.sh stops before the cut when kubelet's kubeconfig on worker-a
+// names no API server to probe.
+func TestF02LabNoAPIServer(t *testing.T) {
+	out, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_API_SERVER=")
+	steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+	if err == nil || !strings.Contains(string(steps), "no API server in worker-a's kubelet.conf") || strings.Contains(calls, "g0run faults") {
+		t.Errorf("f02lab.sh without an API server: error %v, steps\n%s\ncalls\n%s\nwant an error naming it and no g0run faults", err, steps, calls)
 	}
 }
 
