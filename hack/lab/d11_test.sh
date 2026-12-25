@@ -220,6 +220,16 @@ for v in starting boot-quiet; do
   HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH "$root/hack/lab/d11.sh" "$v" "$T/stage2" "$T/$v" >"$T/out" 2>&1 </dev/null || rc=$?
   ((rc == 0)) || { echo "FAIL: $v: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
 done
+# A build without a commit stops the run before dra-voip is installed.
+echo '{}' >"$T/s2/builds/b1/build.json"
+rm -f "$T/reset"
+rc=0
+HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH "$root/hack/lab/d11.sh" starting "$T/stage2" "$T/nocommit" >"$T/out" 2>&1 </dev/null || rc=$?
+if ((rc == 0)) || [[ -e $T/nocommit/images.env ]]; then
+  echo "FAIL: a build without a commit: exit $rc, $(tail -3 "$T/out")" >&2
+  fails=$((fails + 1))
+fi
+echo '{"commit": "c"}' >"$T/s2/builds/b1/build.json"
 for f in starting/before/state starting/after/state-relay-r starting/after/state starting/after/state-c6 \
   boot-quiet/cooling/state boot-quiet/after/state-boot; do
   [[ $(cat "$T/$f.db" 2>/dev/null) == db ]] || { echo "FAIL: no $f.db" >&2; fails=$((fails + 1)); }

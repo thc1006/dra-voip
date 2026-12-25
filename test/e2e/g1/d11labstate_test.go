@@ -110,7 +110,7 @@ func TestReadLabStateFails(t *testing.T) {
 			t.Errorf("without %s: no error", name)
 		}
 	}
-	for _, name := range []string{"host-state-sha256.txt", "lab-commit.txt", "kernel-release.txt", "libvirt-version.txt", "qemu-version.txt", "cpu-model.txt"} {
+	for _, name := range []string{"host-state-sha256.txt", "lab-commit.txt", "lsmod.txt", "kernel-release.txt", "libvirt-version.txt", "qemu-version.txt", "cpu-model.txt"} {
 		files := labFiles()
 		files[name] = "\n"
 		if _, err := readLab(t, files); err == nil {

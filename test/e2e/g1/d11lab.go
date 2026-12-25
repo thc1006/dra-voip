@@ -103,7 +103,7 @@ func ReadLabState(read func(name string) ([]byte, error)) (LabState, error) {
 	s.LabHost, err = ReadLabHost(read)
 	errs = append(errs, err)
 	b := &s.Bridge
-	b.BrNetfilterLoaded, b.NFConntrackBridgeLoaded = bridgenf.ParseLsmod(text("lsmod.txt"))
+	b.BrNetfilterLoaded, b.NFConntrackBridgeLoaded = bridgenf.ParseLsmod(value("lsmod.txt"))
 	calls := map[string]string{}
 	for l := range strings.Lines(text("bridge-nf-call.txt")) {
 		if name, v, ok := strings.Cut(strings.TrimSpace(l), " "); ok {
