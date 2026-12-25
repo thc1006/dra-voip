@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -52,9 +53,10 @@ func refused(t *testing.T) Refused {
 		Pod: x,
 		Claim: resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "c", UID: "u1"},
 			Status: resourceapi.ResourceClaimStatus{Allocation: &resourceapi.AllocationResult{}}},
-		Record: []events.Event{result(t, "u1", "", "ClaimRevoked: claim u1 was unprepared")},
-		Pods:   []corev1.Pod{waiting},
-		Whole:  true,
+		Record: []events.Event{{Kind: "unprepare-result", Data: []byte(`{"claim":"u1"}`)},
+			result(t, "u1", "", "ClaimRevoked: claim u1 was unprepared")},
+		Pods:  []corev1.Pod{waiting},
+		Whole: true,
 	}
 }
 
@@ -68,18 +70,63 @@ func TestD12Precondition(t *testing.T) {
 	unbound := refused(t)
 	unbound.Pod.Spec.NodeName = ""
 	other := refused(t)
-	other.Record = []events.Event{result(t, "u1", "", "BlockHeld: b1")}
+	other.Record[1] = result(t, "u1", "", "BlockHeld: b1")
 	none := refused(t)
-	none.Record = nil
+	none.Record = none.Record[:1]
+	failed := refused(t)
+	failed.Record[0].Data = []byte(`{"claim":"u1","error":"busy"}`)
+	another := refused(t)
+	another.Record[0].Data = []byte(`{"claim":"u2"}`)
+	late := refused(t)
+	slices.Reverse(late.Record)
 	for _, tt := range []d12Case{
 		{name: "revoked after the bind", r: refused(t), want: "holds"},
 		{name: "not bound", r: unbound, want: "void"},
 		{name: "another refusal first", r: other, want: "void"},
 		{name: "no Prepare", r: none, want: "void"},
+		{name: "the Unprepare failed", r: failed, want: "void"},
+		{name: "only another claim unprepared", r: another, want: "void"},
+		{name: "a first Prepare without a revocation", r: late, want: "void"},
+		{name: "a CDI ID alone", r: grantedFirst(t), want: "holds"},
+		{name: "a CDI ID and another refusal", r: grantedToo(t), want: "holds"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := D12Precondition(tt.r); got.Result != tt.want {
 				t.Errorf("D12Precondition() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
+// grantedFirst has a CDI ID and no refusal.
+func grantedFirst(t *testing.T) Refused {
+	r := refused(t)
+	r.Record[1] = result(t, "u1", "dra.voip/endpoint=claim-u1", "")
+	return r
+}
+
+// grantedToo has a CDI ID and a refusal for another reason.
+func grantedToo(t *testing.T) Refused {
+	r := refused(t)
+	r.Record = append(r.Record[:1], result(t, "u1", "", "BlockHeld: b1"), result(t, "u1", "dra.voip/endpoint=claim-u1", ""))
+	return r
+}
+
+func TestD12Verdict(t *testing.T) {
+	r := grantedFirst(t)
+	for _, tt := range []struct {
+		name string
+		r    Refused
+		want runjson.VerdictValue
+	}{
+		{name: "a CDI ID alone", r: r, want: "FAIL"},
+		{name: "a CDI ID and another refusal", r: grantedToo(t), want: "FAIL"},
+		{name: "a CDI ID without a successful Unprepare", r: func() Refused { n := r; n.Record = r.Record[1:]; return n }(), want: "INVALID"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			v := g1.VariantRun{Observations: append([]g1.Observation{D12Precondition(tt.r), SafeRefusal(tt.r)}, Replaced(tt.r)...)}
+			if v.Judge(); v.Verdict.Value != tt.want {
+				t.Errorf("verdict %s %q, want %s", v.Verdict.Value, v.Verdict.Reasons, tt.want)
 			}
 		})
 	}

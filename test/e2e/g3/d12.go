@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -61,9 +62,30 @@ func (r Refused) results() []prepareResult {
 	return out
 }
 
+// revoked reports whether an Unprepare of r's claim succeeded before its
+// first Prepare was answered.
+func (r Refused) revoked() bool {
+	for _, e := range r.Record {
+		var d struct{ Claim, Error string }
+		if json.Unmarshal(e.Data, &d) != nil || d.Claim != string(r.Claim.UID) {
+			continue
+		}
+		switch e.Kind {
+		case "unprepare-result":
+			if d.Error == "" {
+				return true
+			}
+		case "prepare-result":
+			return false
+		}
+	}
+	return false
+}
+
 // D12Precondition judges d12-precondition: the Pod was bound with its
-// claim allocated, and the first Prepare of the claim was refused with
-// ClaimRevoked.
+// claim allocated, an Unprepare of the claim succeeded, and then a Prepare
+// was answered, the first with ClaimRevoked. A CDI ID from any Prepare is
+// for SafeRefusal to fail, whatever the first got.
 func D12Precondition(r Refused) g1.Observation {
 	var voids []string
 	if r.Pod.Spec.NodeName == "" || r.Claim.Status.Allocation == nil {
@@ -71,10 +93,13 @@ func D12Precondition(r Refused) g1.Observation {
 	}
 	res := r.results()
 	switch {
+	case !r.revoked():
+		voids = append(voids, "no Unprepare of claim "+string(r.Claim.UID)+" succeeded before its first Prepare")
 	case len(res) == 0:
 		voids = append(voids, "no Prepare of claim "+string(r.Claim.UID))
+	case slices.ContainsFunc(res, func(p prepareResult) bool { return p.CDIID != "" }):
 	case !strings.HasPrefix(res[0].Error, "ClaimRevoked:"):
-		voids = append(voids, fmt.Sprintf("the first Prepare got %q, not ClaimRevoked", res[0].Error+res[0].CDIID))
+		voids = append(voids, fmt.Sprintf("the first Prepare got %q, not ClaimRevoked", res[0].Error))
 	}
 	return g1.NewObservation("d12-precondition", nil, voids)
 }
