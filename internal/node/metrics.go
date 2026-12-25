@@ -113,7 +113,11 @@ func (n *Node) addStats(epoch ids.EpochID, s authority.Stats) {
 type blockRTP struct {
 	epoch ids.EpochID
 	total authority.RTPStats
+	ended int64 // boottime, 0 while the relay runs
 }
+
+// rtpKeep leaves Prometheus time to read the last report of a relay that ended.
+const rtpKeep = 5 * time.Minute
 
 // newRTP starts block's RTP totals again for the relay of epoch. Totals of
 // that epoch stay, as when a start watches its relays a second time. n.mu
@@ -130,12 +134,12 @@ func (n *Node) newRTP(block string, epoch ids.EpochID) {
 }
 
 // setRTP raises block's RTP metrics to the totals s of epoch, zeros
-// included, unless the relay of epoch is no longer the block's.
+// included, unless that relay has ended or is no longer the block's.
 func (n *Node) setRTP(block string, epoch ids.EpochID, s authority.RTPStats) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	r, ok := n.rtp[block]
-	if !ok || r.epoch != epoch {
+	if !ok || r.epoch != epoch || r.ended != 0 {
 		return
 	}
 	t := &r.total
@@ -147,12 +151,15 @@ func (n *Node) setRTP(block string, epoch ids.EpochID, s authority.RTPStats) {
 	metrics.RTP.Set(block, t.Packets, t.Lost, t.JitterMs, t.JitterReports)
 }
 
-// dropRTP removes block's RTP metrics once the relay of epoch has ended,
-// if it was the block's last. n.mu is held.
-func (n *Node) dropRTP(block string, epoch ids.EpochID) {
-	if n.rtp[block].epoch == epoch {
-		delete(n.rtp, block)
-		metrics.RTP.Delete(block)
+// dropRTP removes the RTP metrics of the blocks whose relay ended rtpKeep ago.
+func (n *Node) dropRTP() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for block, r := range n.rtp {
+		if r.ended != 0 && n.Boottime()-r.ended >= int64(rtpKeep) {
+			delete(n.rtp, block)
+			metrics.RTP.Delete(block)
+		}
 	}
 }
 

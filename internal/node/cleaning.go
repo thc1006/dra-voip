@@ -69,6 +69,7 @@ func (n *Node) WatchEpochs(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("relay of epoch %v: %w", epoch, err))
 		}
 	}
+	n.dropRTP()
 	return errors.Join(errs...)
 }
 
@@ -169,7 +170,10 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	delete(n.relays, epoch)
 	delete(n.drains, epoch)
 	delete(n.stats, epoch)
-	n.dropRTP(e.Block, epoch)
+	if r := n.rtp[e.Block]; r.epoch == epoch {
+		r.ended = n.Boottime()
+		n.rtp[e.Block] = r
+	}
 	n.mu.Unlock()
 	if event == (ids.EventID{}) {
 		return nil
