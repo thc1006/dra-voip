@@ -125,6 +125,7 @@ func TestRetireWaitsForGrant(t *testing.T) {
 // A running node leaves a block out of its slices once the record
 // retires it.
 func TestRunRetiresBlock(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})

@@ -111,6 +111,7 @@ func TestRelayEpochSpecBesideTransfer(t *testing.T) {
 // The running node takes row 7 after a transfer, without a restart, and
 // publishes its block with a taint.
 func TestRunTransferWithoutRestart(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})

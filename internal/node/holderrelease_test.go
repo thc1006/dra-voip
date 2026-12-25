@@ -409,6 +409,7 @@ func TestAnswerHolderReleaseClearedBefore(t *testing.T) {
 
 // A running node answers the HolderReleases of its node in its rounds.
 func TestRunAnswersHolderRelease(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
