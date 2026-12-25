@@ -32,11 +32,8 @@ cleanup() {
   rm -rf "$T"
 }
 trap cleanup EXIT
-fails=0
-fail() {
-  echo "FAIL: $*" >&2
-  fails=$((fails + 1))
-}
+# shellcheck source=hack/lib/selftest.sh
+source "$root/hack/lib/selftest.sh"
 
 (cd "$root" && go build -o "$T/labctl" ./test/media/cmd/labctl)
 mkdir -p "$T/bin" "$T/home"

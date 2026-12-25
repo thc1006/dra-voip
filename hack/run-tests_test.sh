@@ -28,11 +28,8 @@ set -o errexit -o nounset -o pipefail
 hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0
-fail() {
-  echo "FAIL: $*" >&2
-  fails=$((fails + 1))
-}
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/lib/selftest.sh"
 
 # script NAME BODY writes the test script NAME.
 script() {

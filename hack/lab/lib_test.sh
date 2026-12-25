@@ -22,11 +22,8 @@ set -o errexit -o nounset -o pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-fails=0
-fail() {
-  echo "FAIL: $*" >&2
-  fails=$((fails + 1))
-}
+# shellcheck source=hack/lib/selftest.sh
+source "$root/hack/lib/selftest.sh"
 mkdir -p "$T/bin" "$T/out" "$T/state/builds/b1"
 echo b1 >"$T/state/current"
 

@@ -24,11 +24,8 @@ set -o errexit -o nounset -o pipefail
 dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0
-fail() {
-  echo "FAIL: $*" >&2
-  fails=$((fails + 1))
-}
+# shellcheck source=hack/lib/selftest.sh
+source "$dir/../lib/selftest.sh"
 
 export REC=$tmp/rec REMOTE=$tmp/remote
 mkdir -p "$REC" "$REMOTE/dra-voip-lab/bin/c1" "$tmp/bin"

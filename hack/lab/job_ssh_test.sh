@@ -35,11 +35,8 @@ cleanup() {
   rm -rf "$T"
 }
 trap cleanup EXIT
-fails=0
-fail() {
-  echo "FAIL: $*" >&2
-  fails=$((fails + 1))
-}
+# shellcheck source=hack/lib/selftest.sh
+source "$root/hack/lib/selftest.sh"
 
 mkdir -p "$R/fake" "$R/dra-voip-lab/bin/current"
 chmod 0700 "$R/dra-voip-lab"
