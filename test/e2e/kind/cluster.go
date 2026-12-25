@@ -289,6 +289,7 @@ func (c *Cluster) Snapshot() ([]byte, error) {
 type Watch struct {
 	cmd  *exec.Cmd
 	File string
+	from time.Time
 	done chan struct{}
 }
 
@@ -315,22 +316,32 @@ func (c *Cluster) Watch(file string, args ...string) (*Watch, error) {
 		close(w.done)
 	}()
 	if _, ok := WaitFor(30*time.Second, func() bool { st, err := os.Stat(file); return err == nil && st.Size() > 0 }); !ok {
-		w.Stop()
+		_ = cmd.Process.Kill()
+		<-w.done
 		return nil, fmt.Errorf("kubectl get --watch %s listed nothing in 30 s", strings.Join(args, " "))
 	}
+	w.from = time.Now()
 	return w, nil
 }
 
-// Stop ends the watch and reports whether it ran until then.
+// Stop ends the watch and reports whether it ran until then. It writes
+// that, when the watch had listed its first object and the time of Stop to
+// NAME.watch.json beside the watch's NAME.json.
 func (w *Watch) Stop() bool {
+	at := time.Now()
+	whole := true
 	select {
 	case <-w.done:
-		return false
+		whole = false
 	default:
+		_ = w.cmd.Process.Kill()
+		<-w.done
 	}
-	_ = w.cmd.Process.Kill()
-	<-w.done
-	return true
+	b, err := json.Marshal(map[string]any{"from": w.from.UTC(), "stopped": at.UTC(), "whole": whole})
+	if err != nil {
+		return false
+	}
+	return os.WriteFile(strings.TrimSuffix(w.File, ".json")+".watch.json", b, 0o644) == nil && whole
 }
 
 // BuildImage builds dir's Containerfile, whose base is from, as image and
