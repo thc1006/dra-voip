@@ -121,7 +121,10 @@ var rtpengineRelease = regexp.MustCompile(`^(?:\d+:)?(?:mr)?(\d{1,9})\.(\d{1,9})
 func CheckRTPengine(ctx context.Context, accept string) error {
 	ctx, cancel := context.WithTimeout(ctx, versionWait)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, rtpengine, "--config-file=none", "--version").CombinedOutput()
+	cmd := exec.CommandContext(ctx, rtpengine, "--config-file=none", "--version")
+	// A child that keeps the output open must not hold the check.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return fmt.Errorf("rtpengine --version: no answer within %v", versionWait)
