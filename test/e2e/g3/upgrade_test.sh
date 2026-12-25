@@ -17,7 +17,8 @@
 # Usage: test/e2e/g3/upgrade_test.sh
 #
 # Checks, in a shell that sources test/e2e/g3/upgrade.sh, that its three
-# steps run with a fake helm and no cluster, and that a failed helm fails
+# steps run with a fake helm and kubectl and no cluster, and scrape the
+# metrics after each, and that a failed helm fails
 # the run, but for a rollback past HEAD's state schema; and that reads and
 # writes find the schemas in this tree's internal/state/schema.go and in
 # one with other numbers. Set VERBOSE=1 to print passing checks too.
@@ -53,8 +54,11 @@ steps() {
     set -o errexit -o nounset -o pipefail
     failing=$3
     . "$1" "$2"
-    helm=fake_helm n=0
+    helm=fake_helm n=0 kubectl=(fake_kubectl)
     fake_helm() { n=$((n + 1)); [[ $n != "$failing" ]]; }
+    fake_kubectl() {
+      if [[ $2 == --raw ]]; then echo "$3"; else printf "%s\n" "n1 dra-voip-node w1" "c1 voip-controller w2"; fi
+    }
     confirmations() { echo 0; }
     media_after() { :; }
     call() { :; }
@@ -70,6 +74,9 @@ steps() {
 steps "3 3" 0
 check "a run whose helm passes passes" test "$rc" -eq 0
 check "each step writes its helm's exit code" test "$(cat "$tmp/out"/helm-{upgrade,rollback,upgrade-2}-rc.txt)" == $'0\n0\n0'
+check "each step keeps a scrape of dra-voip-node and voip-controller" test \
+  "$(cat "$tmp/out"/metrics-{upgrade,rollback,upgrade-2}/{dra-voip-node-w1,voip-controller-w2}.txt | sort -u)" == \
+  $'/api/v1/namespaces/dra-voip-system/pods/c1:9400/proxy/metrics\n/api/v1/namespaces/dra-voip-system/pods/n1:29400/proxy/metrics'
 steps "3 3" 2
 check "a failed rollback fails the run" test "$rc" -eq 1
 steps "2 3" 2
