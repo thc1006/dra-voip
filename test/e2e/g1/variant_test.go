@@ -33,6 +33,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -252,6 +253,13 @@ func TestReadClusterKernels(t *testing.T) {
 			}
 			if got := r.Build.Kernels; !slices.Equal(got, tc.want) {
 				t.Errorf("kernels: got %+v, want %+v", got, tc.want)
+			}
+			model, _ := g0a.CPUModel()
+			if tc.env == "lab" {
+				model = ""
+			}
+			if r.CPUModel != model {
+				t.Errorf("CPU model: got %q, want %q", r.CPUModel, model)
 			}
 			for _, k := range r.Build.Kernels {
 				b, err := json.Marshal(k)

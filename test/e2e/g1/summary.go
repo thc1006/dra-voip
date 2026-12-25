@@ -63,11 +63,13 @@ type Run struct {
 	Verdict       *runjson.Verdict    `json:"verdict"`
 	Reruns        []runjson.Rerun     `json:"reruns"`
 	Build         struct {
-		Images []runjson.Image `json:"images"`
+		Images   []runjson.Image   `json:"images"`
+		Platform *runjson.Platform `json:"platform"`
 	} `json:"build"`
-	DRAVoIP DRAVoIP         `json:"dravoip"`
-	Cluster json.RawMessage `json:"cluster"`
-	CDI     CDI             `json:"cdi"`
+	CPUModel string          `json:"cpuModel"`
+	DRAVoIP  DRAVoIP         `json:"dravoip"`
+	Cluster  json.RawMessage `json:"cluster"`
+	CDI      CDI             `json:"cdi"`
 	// File is the run.json's path in the evidence and SHA256 its hash.
 	File   string         `json:"-"`
 	SHA256 runjson.SHA256 `json:"-"`
@@ -87,6 +89,9 @@ type Summary struct {
 	Verdict     runjson.VerdictValue `json:"verdict"`
 	Reasons     []runjson.Reason     `json:"reasons,omitempty"`
 	Timings     []Timing             `json:"timings,omitempty"`
+	// Missing lists what the runs may omit and did. It does not change the
+	// verdict.
+	Missing []string `json:"missing,omitempty"`
 }
 
 // failure is s's verdict and reasons as an error unless s is PASS.
@@ -180,6 +185,19 @@ func (r Run) unrecorded() []string {
 	return miss
 }
 
+// missing lists what a version 1 run may omit and does: the CPU model of
+// its host.
+func (r Run) missing() []string {
+	if r.SchemaVersion == nil || *r.SchemaVersion != runSchema {
+		return nil
+	}
+	var miss []string
+	if r.CPUModel == "" && (r.Build.Platform == nil || r.Build.Platform.CPUModel == "") {
+		miss = append(miss, "the host's CPU model")
+	}
+	return miss
+}
+
 func reason(item, format string, args ...any) runjson.Reason {
 	return runjson.Reason("execution/" + item + ": " + fmt.Sprintf(format, args...))
 }
@@ -200,6 +218,9 @@ func Compose(a Attempt, runs []Run) Summary {
 		}
 		if miss := r.unrecorded(); len(miss) > 0 {
 			void = append(void, reason("unrecorded", "%s lacks %s", r.RunID, strings.Join(miss, ", ")))
+		}
+		if miss := r.missing(); len(miss) > 0 {
+			s.Missing = append(s.Missing, fmt.Sprintf("%s lacks %s", r.RunID, strings.Join(miss, ", ")))
 		}
 		if r.Verdict == nil || !slices.Contains([]runjson.VerdictValue{"PASS", "FAIL", "INVALID", "BLOCKED"}, r.Verdict.Value) {
 			splice = append(splice, reason("spliced-run", "%s has no run verdict", r.RunID))
