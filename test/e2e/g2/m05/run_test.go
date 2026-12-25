@@ -133,7 +133,7 @@ func TestM05Judge(t *testing.T) {
 		kinds = append(kinds, o.Kind)
 	}
 	if want := []string{"gatefault-hits", "m05-captures", "m05-schedule-precondition", "m05-stall-precondition",
-		"m05-placement-precondition", "m05-cutoff", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-kept", "m05-c3-refused",
+		"m05-placement", "m05-cutoff", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-kept", "m05-c3-refused",
 		"m05-barrier", "m05-c5-dropped", "m05-drain", "gatefault-image", "gatefault-leak"}; !slices.Equal(kinds, want) {
 		t.Errorf("kinds %q, want %q", kinds, want)
 	}
@@ -305,6 +305,12 @@ func (p passing) write(t *testing.T) string {
 		relayLog.WriteString(l.text)
 	}
 	bridge := append(slices.Clone(p.bridge), datagram(42, testGates["R"], netip.AddrPortFrom(testTopology.Kamailio.IP, 40000), "3_2 "+p.c3Reply))
+	for _, u := range p.bridge {
+		cookie, _, _ := strings.Cut(string(u.Payload), " ")
+		if u.Dst == testGates["R"] && len(answers(bridge, u.Dst, cookie)) == 0 {
+			bridge = append(bridge, capture.UDP{At: u.At, Src: u.Dst, Dst: u.Src, Payload: []byte(cookie + " " + dict("result", "ok"))})
+		}
+	}
 	slices.SortStableFunc(bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
 	if p.stopped > 0 {
 		bridge = slices.DeleteFunc(bridge, func(u capture.UDP) bool { return u.At.After(sec(p.stopped)) })
@@ -483,6 +489,103 @@ func TestM05JudgeRun(t *testing.T) {
 				t.Errorf("last frame cut short: verdict %s by %q, want %s by %q", v.Value, kinds, tc.verdict, tc.kinds[0])
 			}
 		})
+	}
+}
+
+// notOnR changes p to a run whose call name R did not accept: its gate
+// refused the offer, or without refused Kamailio sent it to R2.
+func notOnR(p *passing, name string, refused bool) {
+	id, first := "m05"+name+"-a", true
+	i := slices.IndexFunc(p.records, func(r journal.Record) bool { return r.CallID == id })
+	offer := slices.Clone(p.records[i : i+2])
+	offer[1].Result = "error"
+	p.records = slices.DeleteFunc(p.records, func(r journal.Record) bool { return r.CallID == id })
+	p.backend = slices.DeleteFunc(p.backend, func(m string) bool { return strings.Contains(m, id) })
+	var bridge []capture.UDP
+	for _, u := range p.bridge {
+		if u.Dst == testGates["R"] && strings.Contains(string(u.Payload), id) {
+			if !refused {
+				u.Dst = testGates["R2"]
+			} else if !first {
+				continue
+			}
+			first = false
+			cookie, _, _ := strings.Cut(string(u.Payload), " ")
+			bridge = append(bridge, u)
+			u.Src, u.Dst, u.Payload = u.Dst, u.Src, []byte(cookie+" "+dict("error-reason", "no ports", "result", "error"))
+			if !refused {
+				continue
+			}
+		}
+		bridge = append(bridge, u)
+	}
+	p.bridge = bridge
+	if refused {
+		p.records = slices.Insert(p.records, 0, offer...)
+	}
+}
+
+// violations are changes to a run that fail it whatever became of c1, c2
+// and c5, by the row each fails.
+var violations = map[string]func(*passing){
+	"m05-n1": func(p *passing) {
+		p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: "m05n1-a"})
+	},
+	"m05-drain":      func(p *passing) { p.cleaning = 111 },
+	"m05-c3-refused": func(p *passing) { p.c3Reply = dict("result", "ok") },
+}
+
+// A call that R did not accept voids the run and what is judged of that
+// call. What other rows see still fails the run.
+func TestM05JudgeNotOnR(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refused bool
+		kinds   []string
+		reason  string
+	}{
+		{"c1", true, []string{"gatefault-image", "m05-c1-dialog", "m05-placement"}, "R: it did not accept c1"},
+		{"c1", false, []string{"gatefault-image", "m05-c1-dialog", "m05-placement"}, "environment: Kamailio sent R no offer of c1"},
+		{"c2", true, []string{"gatefault-image", "m05-c2-answer", "m05-placement"}, "R: it did not accept c2"},
+		{"c2", false, []string{"gatefault-image", "m05-c2-answer", "m05-placement"}, "environment: Kamailio sent R no offer of c2"},
+		{"c5", true, []string{"gatefault-image", "m05-c5-dropped", "m05-placement"}, "R: it did not accept c5"},
+		{"c5", false, []string{"gatefault-image", "m05-c5-dropped", "m05-placement"}, "environment: Kamailio sent R no offer of c5"},
+	} {
+		run := func(change func(*passing)) (*runjson.Verdict, []string) {
+			p := passingRun()
+			notOnR(&p, tc.name, tc.refused)
+			change(&p)
+			return verdictOf(t, p.write(t))
+		}
+		if v, kinds := run(func(*passing) {}); v.Value != "INVALID" || !slices.Equal(kinds, tc.kinds) || !strings.Contains(fmt.Sprint(v.Reasons), tc.reason) {
+			t.Errorf("%s, refused %t: verdict %s by %q: %s; want INVALID by %q with %q", tc.name, tc.refused, v.Value, kinds, v.Reasons, tc.kinds, tc.reason)
+		}
+		for kind, change := range violations {
+			if v, kinds := run(change); v.Value != "FAIL" || !slices.Equal(kinds, []string{kind}) {
+				t.Errorf("%s, refused %t, %s: verdict %s by %q, want FAIL by it", tc.name, tc.refused, kind, v.Value, kinds)
+			}
+		}
+		if v, kinds := run(func(p *passing) { p.unsealed = true }); v.Value != "FAIL" || !slices.Equal(kinds, []string{"m05-drain"}) {
+			t.Errorf("%s, refused %t, journal not sealed: verdict %s by %q, want FAIL by m05-drain", tc.name, tc.refused, v.Value, kinds)
+		}
+	}
+}
+
+// R's gate passed on the offer of c1, c2 or c5, had no answer, and sealed
+// its journal without an end of that call.
+func TestM05JudgeOutcomeUnknown(t *testing.T) {
+	for _, name := range []string{"c1", "c2", "c5"} {
+		p := passingRun()
+		notOnR(&p, name, true)
+		p.records = slices.Delete(p.records, 1, 2)
+		unsent := p
+		p.backend = append([]string{fmt.Sprintf("%032x-1 %s", 2, dict("call-id", "m05"+name+"-a", "command", "offer"))}, p.backend...)
+		if v, kinds := verdictOf(t, p.write(t)); v.Value != "FAIL" || !slices.Equal(kinds, []string{"m05-barrier"}) {
+			t.Errorf("%s: verdict %s by %q: %s, want FAIL by m05-barrier", name, v.Value, kinds, v.Reasons)
+		}
+		if v, _ := verdictOf(t, unsent.write(t)); v.Value != "INVALID" {
+			t.Errorf("%s, offer not passed on: verdict %s: %s, want INVALID", name, v.Value, v.Reasons)
+		}
 	}
 }
 
@@ -697,7 +800,7 @@ func TestM05JudgeMissingFile(t *testing.T) {
 
 func TestM05JudgeCutJournal(t *testing.T) {
 	readers := []string{"m05-barrier", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused", "m05-drain", "m05-n1"}
-	unplaced := slices.Sorted(slices.Values(append(slices.Clone(readers), "m05-placement")))
+	unplaced := slices.Sorted(slices.Values(append(slices.Clone(readers), "m05-c5-dropped", "m05-placement")))
 	for _, tc := range []struct {
 		name  string
 		size  int64 // of the journal, or -1 for none

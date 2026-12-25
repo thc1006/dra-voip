@@ -92,6 +92,64 @@ func calls(udps []capture.UDP, t topology.Topology, gates map[string]netip.AddrP
 	return byName, nil
 }
 
+// on returns the tries of c whose initial offer R accepted, by R's journal
+// records, with their SIP and NG messages. It has no Call-ID when R
+// accepted none.
+func (c call) on(records []journal.Record) call {
+	r := call{ng: map[string][]ngstream.Message{}}
+	for _, id := range c.ids {
+		if g2.OfferedUnsealed(records, id) == nil {
+			r.ids = append(r.ids, id)
+		}
+	}
+	for _, p := range c.sip {
+		if slices.Contains(r.ids, p.m.CallID) {
+			r.sip = append(r.sip, p)
+		}
+	}
+	for relay, reqs := range c.ng {
+		for _, m := range reqs {
+			if id, _ := m.Value["call-id"].(string); slices.Contains(r.ids, id) {
+				r.ng[relay] = append(r.ng[relay], m)
+			}
+		}
+	}
+	return r
+}
+
+// answers returns what gate sent under cookie in udps, once for each copy.
+func answers(udps []capture.UDP, gate netip.AddrPort, cookie string) []ngstream.Message {
+	var out []ngstream.Message
+	for _, u := range udps {
+		if c, d, ok := gatefault.Datagram(u.Payload); ok && u.Src == gate && c == cookie {
+			out = append(out, ngstream.Message{At: u.At, Cookie: cookie, Value: d})
+		}
+	}
+	return out
+}
+
+// owed returns the tries of c that R's drain had to wait for: R or its
+// RTPengine answered one ok, or its outcome is unknown: by R's journal, or
+// as RTPengine got the offer and did not answer it, in a whole capture.
+func owed(c call, l gatefault.Late, gate netip.AddrPort) []string {
+	ok := func(m ngstream.Message) bool { return m.Value["result"] == "ok" }
+	var ids []string
+	for _, id := range c.ids {
+		backend := backendOf(l.Backend, []string{id})
+		unanswered := func(m ngstream.Message) bool {
+			return m.Value["command"] == "offer" && !slices.ContainsFunc(backend, func(a ngstream.Message) bool { return a.Cookie == m.Cookie && a.Value["command"] == nil })
+		}
+		if slices.ContainsFunc(l.Journal, func(r journal.Record) bool {
+			return r.CallID == id && (r.Kind == journal.Unknown || r.Result == "ok")
+		}) || slices.ContainsFunc(backend, ok) || l.BackendErr == nil && slices.ContainsFunc(backend, unanswered) || slices.ContainsFunc(c.ng["R"], func(m ngstream.Message) bool {
+			return m.Value["call-id"] == id && slices.ContainsFunc(answers(l.Gate, gate, m.Cookie), ok)
+		}) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 // unseen returns an error that names the requests of the run's calls that
 // R's journal records have but not udps, what Kamailio at kamailio sent
 // R's gate, or nil: the capture missed those, whole as it may look. The

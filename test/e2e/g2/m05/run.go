@@ -121,10 +121,10 @@ func Judge(dir string) ([]g1.Observation, error) {
 	missed5, late5 := timeC5(cs["c5"], after, lost)
 	obs := []g1.Observation{
 		gatefault.Hits(dir, fault.GateRequestRead+" pause"), captures(l), schedule(steps(trigger)),
-		stall(kamailioLog, gates["R"]), placement(records, cut, cs, lost), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, l),
-		timed(answered(cs["c2"], after, l), missed2, late2), gatefault.UntilDelete("m05-kept", l, c2...),
-		timed(gatefault.Refused("m05-c3-refused", l), missed3, late3), gatefault.Barrier("m05-barrier", l, slices.Concat(cs["c1"].ids, c2)...),
-		timed(dropped(cs["c5"], relayLog, epoch), missed5, late5),
+		stall(kamailioLog, gates["R"]), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, l),
+		timed(answered(cs["c2"], after, l), missed2, late2), gatefault.UntilDelete("m05-kept", l, c2...), timed(gatefault.Refused("m05-c3-refused", l), missed3, late3),
+		gatefault.Barrier("m05-barrier", l, slices.Concat(owed(cs["c1"], l, gates["R"]), owed(cs["c2"], l, gates["R"]), owed(cs["c5"], l, gates["R"]))...),
+		timed(dropped(cs["c5"].on(records), relayLog, epoch), missed5, late5),
 		drain(errors.Join(cut, unread), g2.Drained(re, record, bqs.Items), ordered, served(cs, records, g2.Moved(re, record, "Draining", "Cleaning"))),
 	}
 	common, err := gatefault.Common(dir, gatefault.Installed(pod))

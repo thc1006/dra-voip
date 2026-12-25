@@ -61,8 +61,8 @@ type Late struct {
 	AHeard     error
 }
 
-// datagram decodes an NG datagram: a cookie and a bencoded dictionary.
-func datagram(b []byte) (string, map[string]any, bool) {
+// Datagram decodes an NG datagram: a cookie and a bencoded dictionary.
+func Datagram(b []byte) (string, map[string]any, bool) {
 	cookie, rest, ok := bytes.Cut(b, []byte(" "))
 	v, n, err := offline.DecodeBencode(rest, 0)
 	d, dict := v.(map[string]any)
@@ -73,7 +73,7 @@ func datagram(b []byte) (string, map[string]any, bool) {
 // datagrams in gate, and its cookie.
 func firstOffer(gate []capture.UDP, call string) (time.Time, string, bool) {
 	for _, u := range gate {
-		if c, d, ok := datagram(u.Payload); ok && d["command"] == "offer" && d["call-id"] == call {
+		if c, d, ok := Datagram(u.Payload); ok && d["command"] == "offer" && d["call-id"] == call {
 			return u.At, c, true
 		}
 	}
@@ -106,7 +106,7 @@ func M10Held(l Late) g1.Observation {
 		voids = append(voids, "gate.pcap has no offer of "+l.A+": R did not carry A")
 	}
 	if slices.ContainsFunc(l.Gate, func(u capture.UDP) bool {
-		_, d, ok := datagram(u.Payload)
+		_, d, ok := Datagram(u.Payload)
 		return ok && d["command"] == "delete" && d["call-id"] == l.A && u.At.Before(l.Closed.At)
 	}) {
 		voids = append(voids, "call "+l.A+" ended before admission closed")
@@ -148,7 +148,7 @@ func Refused(kind string, l Late, calls ...string) g1.Observation {
 	n, early := 0, slices.ContainsFunc(calls, func(c string) bool { return droppedEarly(l.Journal, c) })
 	maybe := early || len(calls) > 0 && !g2.ReadToEnd(l.Journal, l.JournalCut)
 	for _, u := range l.Gate {
-		c, d, ok := datagram(u.Payload)
+		c, d, ok := Datagram(u.Payload)
 		if !ok || c != cookie || d["command"] != nil {
 			continue
 		}
@@ -247,7 +247,7 @@ func Barrier(kind string, l Late, calls ...string) g1.Observation {
 	if l.GateErr == nil && l.overCutoff() {
 		_, cookie, _ := firstOffer(l.Gate, l.X)
 		for _, u := range l.Gate {
-			if c, d, ok := datagram(u.Payload); ok && c == cookie && d["error-reason"] == refused && !l.Drained.IsZero() && l.Drained.Before(u.At) {
+			if c, d, ok := Datagram(u.Payload); ok && c == cookie && d["error-reason"] == refused && !l.Drained.IsZero() && l.Drained.Before(u.At) {
 				fails = append(fails, fmt.Sprintf("the relay drained at %s, before refusing %s", l.Drained.Format(time.RFC3339Nano), l.X))
 				break
 			}
@@ -293,7 +293,7 @@ var ends = []journal.Kind{journal.TombstoneClear, journal.Gone, journal.Dropped}
 func sealedEarly(gate []capture.UDP, whole bool, j []journal.Record, call string) bool {
 	var ids, others []any
 	for _, u := range gate {
-		if _, d, ok := datagram(u.Payload); ok && d["call-id"] == call {
+		if _, d, ok := Datagram(u.Payload); ok && d["call-id"] == call {
 			if d["command"] == "delete" {
 				ids = append(ids, d["dra-request-id"])
 			} else {
