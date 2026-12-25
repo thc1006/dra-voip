@@ -332,9 +332,9 @@ func (k *caseRun) setNodeImage(digest string) {
 
 // otherWrites creates and updates a dra.voip slice of node as another
 // service account, which RBAC allows to write slices, then creates
-// another driver's slice of node as dra-voip-node, and returns the
-// errors, "" for a write that went through.
-func (k *caseRun) otherWrites(node string) []string {
+// another driver's slice of node as dra-voip-node on node, and returns
+// the writes.
+func (k *caseRun) otherWrites(node string) []Write {
 	const sa = "e2e-other"
 	k.apply("other-sa",
 		corev1.ServiceAccount{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"}, ObjectMeta: metav1.ObjectMeta{Name: sa, Namespace: "default"}},
@@ -348,7 +348,7 @@ func (k *caseRun) otherWrites(node string) []string {
 	k.untilAllowed(user, "create", "resourceslices.resource.k8s.io")
 	as := "--as=" + user
 	slice := resourceapi.ResourceSlice{TypeMeta: metav1.TypeMeta{APIVersion: "resource.k8s.io/v1", Kind: "ResourceSlice"}, ObjectMeta: metav1.ObjectMeta{Name: "e2e-other"},
-		Spec: resourceapi.ResourceSliceSpec{Driver: "dra.voip", NodeName: &node, Pool: resourceapi.ResourcePool{Name: node + "-e2e", ResourceSliceCount: 1}}}
+		Spec: resourceapi.ResourceSliceSpec{Driver: "dra.voip", NodeName: &node, Pool: resourceapi.ResourcePool{Name: node, ResourceSliceCount: 1}}}
 	b, err := json.Marshal(slice)
 	if err != nil {
 		k.t.Fatal(err)
@@ -365,14 +365,15 @@ func (k *caseRun) otherWrites(node string) []string {
 	if err := os.WriteFile(gpu, b, 0o644); err != nil {
 		k.t.Fatal(err)
 	}
-	var errs []string
+	var writes []Write
 	for _, w := range []struct {
-		name string
-		args []string
+		name, msg string
+		args      []string
 	}{
-		{"other-create", []string{"create", "-f", f, as}},
-		{"other-label", []string{"label", "resourceslice", k.nodeSlices(node)[0].Name, "e2e=other", as}},
-		{"node-create-gpu", []string{"create", "-f", gpu, "--as=system:serviceaccount:dra-voip-system:dra-voip-node"}},
+		{"other-create", "of its own node only", []string{"create", "-f", f, as}},
+		{"other-label", "of its own node only", []string{"label", "resourceslice", k.nodeSlices(node)[0].Name, "e2e=other", as}},
+		{"node-create-gpu", "writes no ResourceSlice of another driver", []string{"create", "-f", gpu,
+			"--as=system:serviceaccount:dra-voip-system:dra-voip-node", "--as-user-extra=authentication.kubernetes.io/node-name=" + node}},
 	} {
 		out, err := k.c.Kubectl(w.args...)
 		e := ""
@@ -380,7 +381,7 @@ func (k *caseRun) otherWrites(node string) []string {
 			e = err.Error()
 		}
 		k.save(runjson.ID(w.name), "harness-log", w.name+".txt", append(out, e...))
-		errs = append(errs, e)
+		writes = append(writes, Write{e, w.msg})
 	}
-	return errs
+	return writes
 }

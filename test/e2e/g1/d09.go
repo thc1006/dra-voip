@@ -270,21 +270,27 @@ func SecondRefused(s Second) Observation {
 	return c.done()
 }
 
+// A Write is a write the slices' admission policy must deny: its error,
+// "" if it went through, and the policy's message for it, "" for any.
+type Write struct{ Err, Message string }
+
 // WritesRefused judges d09-second-refused of writes of a dra.voip slice
 // by another identity, and of another driver's slice by dra-voip-node:
-// the slices' admission policy denies each. A write that RBAC or the
-// schema refused never reached it.
-func WritesRefused(errs []string) Observation {
+// the slices' admission policy denies each, with its message. A write
+// that RBAC or the schema refused never reached it.
+func WritesRefused(writes []Write) Observation {
 	c := check{kind: "d09-second-refused"}
-	if len(errs) == 0 {
+	if len(writes) == 0 {
 		c.voidf("observation-requirement", "no write was tried")
 	}
-	for i, e := range errs {
+	for i, w := range writes {
 		switch {
-		case e == "":
+		case w.Err == "":
 			c.fail("write %d, which the slices' admission policy covers, succeeded", i+1)
-		case !strings.Contains(e, "ValidatingAdmissionPolicy 'resourceslices.dra.voip'") || !strings.Contains(e, "denied request"):
-			c.voidf("precondition", "write %d was refused before the slices' admission policy: %s", i+1, e)
+		case !strings.Contains(w.Err, "ValidatingAdmissionPolicy 'resourceslices.dra.voip'") || !strings.Contains(w.Err, "denied request"):
+			c.voidf("precondition", "write %d was refused before the slices' admission policy: %s", i+1, w.Err)
+		case !strings.Contains(w.Err, w.Message):
+			c.fail("write %d was denied without %q: %s", i+1, w.Message, w.Err)
 		}
 	}
 	return c.done()
