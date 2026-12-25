@@ -40,10 +40,7 @@ fail() {
   log "$*"
   exit 1
 }
-# packets DEVICE prints the count of DEVICE's media counter on worker-a.
-packets() {
-  on "$a" "sudo nft list counter inet dravoip media-$1" | sed -n 's/^[[:space:]]*packets \([0-9]*\) bytes.*/\1/p'
-}
+node_nft() { on "$a" "sudo nft $*"; }
 
 [[ -x $stage/bin/injector ]] || fail "no injector in the stage"
 log "relay-1 and its call"
@@ -59,10 +56,7 @@ k delete -n voip-ns1 pod/relay-1 --wait=false
 wait_for 120 'cooling "$device"' || fail "$device is not Cooling in the slice"
 
 log "the injection"
-packets "$device" >"$out/counter-before.txt"
-# shellcheck disable=SC2024 # the output is the run's, only the namespace needs root
-sudo -n ip netns exec dravoip-lab-injector "$stage/bin/injector" foreign -to "$media_a:$port" -duration 2s -unconnected >"$out/injector.txt"
-packets "$device" >"$out/counter-after.txt"
+inject "$media_a" "$port" sudo -n ip netns exec dravoip-lab-injector "$stage/bin/injector" foreign -to "$media_a:$port" -duration 2s -unconnected
 
 log "the end of Cooling"
 # What follows is judged, so a block that stays Cooling does not stop the run.

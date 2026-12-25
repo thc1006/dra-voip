@@ -46,6 +46,7 @@ func TestCoolingInbound(t *testing.T) {
 		{"available", Cooled{Reason: "CoolingInbound", Before: 0, After: 1, Sent: at(12), Record: []events.Event{cooling, moved(40, "Cooling", "Available")}}, "fail"},
 		{"other reason", Cooled{Reason: "CoolingInbound", Before: 0, After: 1, Sent: at(12), Record: []events.Event{cooling, moved(13, "Cooling", "Quarantined")}, Quarantines: reset}, "fail"},
 		{"not counted", Cooled{Reason: "CoolingInbound", Before: 3, After: 3, Sent: at(12), Record: []events.Event{cooling, moved(40, "Cooling", "Available")}}, "void"},
+		{"seen, not counted", Cooled{Reason: "CoolingInbound", Before: 3, After: 3, Seen: 100, Sent: at(12), Record: []events.Event{cooling, moved(40, "Cooling", "Available")}}, "fail"},
 		{"sent before Cooling", Cooled{Reason: "CoolingInbound", Before: 0, After: 1, Sent: at(9), Record: []events.Event{cooling, moved(13, "Cooling", "Quarantined")}, Quarantines: inbound}, "void"},
 		{"sent after Cooling", Cooled{Reason: "CoolingInbound", Before: 0, After: 1, Sent: at(41), Record: []events.Event{cooling, moved(40, "Cooling", "Available")}}, "void"},
 		{"never Cooling", Cooled{Reason: "CoolingInbound", Before: 0, After: 1, Sent: at(12), Record: []events.Event{moved(5, "Prepared", "Cleaning")}}, "void"},

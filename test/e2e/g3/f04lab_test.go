@@ -78,6 +78,10 @@ esac
 		filepath.Join(bin, "ssh"): "#!/bin/sh\nshift $(($# - 3))\necho \"ssh $1 $3\" >>" + log + `
 n=5
 [ ! -e ` + injected + ` ] || n=105
+case $3 in
+*"nft -f -") cat >>` + log + ` ;;
+*"inet f04 seen") n=100 ;;
+esac
 echo "	packets $n bytes 1720"
 `,
 		filepath.Join(bin, "sudo"):              "#!/bin/sh\necho \"sudo $*\" >>" + log + "\ntouch " + injected + "\necho 'sent 0 0 1766275200000000000'\n",
@@ -107,12 +111,14 @@ func TestF04Lab(t *testing.T) {
 	}
 	const read, bqs, counter = "get resourceslices -o json\n", "get blockquarantines -o json\n", "ssh dravoip@10.78.0.11 sudo nft list counter inet dravoip media-b1\n"
 	want := []string{"g0run lab m01 -state ", " -out " + out + "/call -lock-fd 3 -g2 " + out + " -g2-mark g3-cooling -duration 20s\n",
-		"delete -n voip-ns1 pod/relay-1 --wait=false", read, read, counter,
-		"sudo -n ip netns exec dravoip-lab-injector ", "/bin/injector foreign -to 10.77.0.11:30002 -duration 2s -unconnected\n", counter, read, read, read, bqs, bqs, bqs, "logs -n dra-voip-system pod/node-a --all-containers"}
+		"delete -n voip-ns1 pod/relay-1 --wait=false", read, read, "ssh dravoip@10.78.0.11 sudo nft -f -\n",
+		"prerouting priority raw - 2;", "ip daddr 10.77.0.11 udp dport 30002 counter name seen\n", counter,
+		"sudo -n ip netns exec dravoip-lab-injector ", "/bin/injector foreign -to 10.77.0.11:30002 -duration 2s -unconnected\n", counter,
+		"ssh dravoip@10.78.0.11 sudo nft list counter inet f04 seen\n", "ssh dravoip@10.78.0.11 sudo nft delete table inet f04\n", read, read, read, bqs, bqs, bqs, "logs -n dra-voip-system pod/node-a --all-containers"}
 	if !labfake.InOrder(calls, want) {
 		t.Errorf("f04lab.sh's calls are not %q in order:\n%s", want, calls)
 	}
-	for f, want := range map[string]string{"counter-before.txt": "5\n", "counter-after.txt": "105\n", "blockquarantines.json": `{"items": [{"spec": {"node": "worker-a", "block": "b1", "reason": "CoolingInbound"}}]}` + "\n"} {
+	for f, want := range map[string]string{"counter-before.txt": "5\n", "counter-after.txt": "105\n", "node-seen.txt": "100\n", "blockquarantines.json": `{"items": [{"spec": {"node": "worker-a", "block": "b1", "reason": "CoolingInbound"}}]}` + "\n"} {
 		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || string(b) != want {
 			t.Errorf("%s = %q, %v; want %q", f, b, err, want)
 		}
@@ -147,6 +153,16 @@ func TestF04LibStaysCooling(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(out, "last-state.txt"))
 	if _, err := fmt.Sscanf(string(b), "Cooling %d %d\n", &from, &to); err != nil || from > to {
 		t.Errorf("last-state.txt = %q, %v; want Cooling and two times", b, err)
+	}
+}
+
+// inject deletes its table and fails when the sender fails.
+func TestF04LibInjectFails(t *testing.T) {
+	cmd := exec.Command("bash", "-e", "-c", `. ./f04lib.sh; node_nft() { [[ $1 != delete ]] || echo "deleted ${*:2}"; echo "packets 3 bytes 4"; }
+inject 10.77.0.11 30002 false; echo went on`)
+	cmd.Env = append(os.Environ(), "out="+t.TempDir(), "device=b1")
+	if b, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(b), "deleted table inet f04\n") || strings.Contains(string(b), "went on") {
+		t.Errorf("inject with a sender that failed = %v, output %q; want an error and its table deleted", err, b)
 	}
 }
 

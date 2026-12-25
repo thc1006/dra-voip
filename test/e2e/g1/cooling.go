@@ -34,16 +34,20 @@ import (
 type Cooled struct {
 	Block         string
 	Before, After uint64
-	Sent          time.Time
-	Reason        string
-	Record        []events.Event
-	Quarantines   []v1alpha1.BlockQuarantine
+	// Seen is how many packets to the injection's address and port a
+	// counter of the run's own saw on the node, 0 without one.
+	Seen        uint64
+	Sent        time.Time
+	Reason      string
+	Record      []events.Event
+	Quarantines []v1alpha1.BlockQuarantine
 }
 
 // CoolingInbound judges cooling-inbound. An injection that took effect
 // on the counter, made while the record shows the block Cooling, moves
 // it to Quarantined with a BlockQuarantine of c's reason; without one
-// the block goes on to Available, never quarantined.
+// the block goes on to Available, never quarantined. A counter that did
+// not move while c.Seen shows packets on the node fails.
 func CoolingInbound(c Cooled) Observation {
 	o := check{kind: "cooling-inbound"}
 	var cooling, left int64
@@ -76,6 +80,8 @@ func CoolingInbound(c Cooled) Observation {
 		}
 	case sent < cooling || left != 0 && left < sent:
 		o.voidf("precondition", "the injection was made at %d, outside %s's Cooling from %d to %d", sent, c.Block, cooling, left)
+	case c.Reason == "CoolingInbound" && c.After == c.Before && c.Seen > 0:
+		o.fail("%d packets for %s reached the node, and its counter stayed at %d", c.Seen, c.Block, c.After)
 	case c.Reason == "CoolingInbound" && c.After <= c.Before, c.Reason == "CounterReset" && c.After >= c.Before:
 		o.voidf("precondition", "the counter of %s went from %d to %d, which %s does not", c.Block, c.Before, c.After, c.Reason)
 	default:

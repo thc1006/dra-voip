@@ -38,12 +38,14 @@ const coolingLimit = time.Minute
 
 // F04 judges the cooling variant of test/e2e/g3/f04.sh in dir with G1's
 // cooling-inbound: the injector's RTP to relay-1's old port is the
-// injection, made while relay-1's block cooled. A block that the record
-// leaves Cooling fails the run only if the slice showed it Available or in
-// use before the record was read, or still Cooling after coolingLimit, and
-// voids it otherwise. One that the record quarantines fails it if the
-// record or the slice then shows it Available or in use, whatever the
-// injection did, and holds only if the slice last showed it Quarantined.
+// injection, made while relay-1's block cooled. If only the driver's own
+// counter saw packets, the run fails. After an injection that the block's
+// counter counted, a block that the record leaves Cooling fails the run
+// only if the slice showed it Available or in use before the record was
+// read, or still Cooling after coolingLimit, and voids it otherwise. One
+// that the record quarantines fails it if the record or the slice then
+// shows it Available or in use, whatever the injection did, and holds only
+// if the slice last showed it Quarantined.
 func F04(dir string) ([]g1.Observation, error) {
 	var claim resourceapi.ResourceClaim
 	var quarantines v1alpha1.BlockQuarantineList
@@ -63,7 +65,7 @@ func F04(dir string) ([]g1.Observation, error) {
 			c.Quarantines = append(c.Quarantines, q)
 		}
 	}
-	for name, n := range map[string]*uint64{"counter-before.txt": &c.Before, "counter-after.txt": &c.After} {
+	for name, n := range map[string]*uint64{"counter-before.txt": &c.Before, "counter-after.txt": &c.After, "node-seen.txt": &c.Seen} {
 		b, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			return nil, err
@@ -113,7 +115,7 @@ func F04(dir string) ([]g1.Observation, error) {
 		fails = append(fails, fmt.Sprintf("the record has %s Quarantined, and the slice showed it in use or Available: %q", c.Block, last))
 	case o.Result == "holds" && (state != "Quarantined" || !after):
 		voids = append(voids, fmt.Sprintf("the slice did not show %s Quarantined after Cooling began at %s: last state %q", c.Block, h.cooling.UTC(), last))
-	case o.Result == "fail" && !h.left && (!offered || to >= record) && (state != "Cooling" || time.Unix(0, from).Before(h.cooling.Add(coolingLimit))):
+	case o.Result == "fail" && c.After > c.Before && !h.left && (!offered || to >= record) && (state != "Cooling" || time.Unix(0, from).Before(h.cooling.Add(coolingLimit))):
 		o = g1.NewObservation(o.Kind, nil, []string{fmt.Sprintf("the record leaves %s Cooling since %s, and the slice did not show it Available or in use before the record's read at %q, nor Cooling %s later: last state %q",
 			c.Block, h.cooling.UTC(), strings.TrimSpace(string(read)), coolingLimit, last)})
 	}
