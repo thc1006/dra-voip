@@ -154,13 +154,20 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		if err != nil {
 			return r, err
 		}
-		t, err := callTopology(d, rc.Dir)
+		jc, _ := s.Item.judged(c)
+		calls := s.Item.calls(jc)
+		t, unknown, err := callTopology(d, rc.Dir, calls)
 		if err != nil {
 			return r, err
 		}
 		// A run without the capture has none of its calls.
-		jc, _ := s.Item.judged(c)
-		_ = recordBridgeCalls(&r, rc.Dir, t, s.Item.calls(jc), markers, nil)
+		_ = recordBridgeCalls(&r, rc.Dir, t, calls, markers, nil)
+		// The relay of a port is that of the caller's set.
+		r.Resolved.RelayPorts = slices.DeleteFunc(r.Resolved.RelayPorts, func(p runjson.RelayPort) bool {
+			return slices.ContainsFunc(calls, func(c g0a.Call) bool {
+				return slices.Contains(unknown, c.Caller) && (p.UA == c.Caller || p.UA == c.Callee)
+			})
+		})
 		if err := tapCaptures(&r, rc.Dir, d.Lab, t, jc, markers); err != nil {
 			return r, err
 		}
@@ -178,14 +185,18 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	return r, nil
 }
 
-// callTopology is the topology of the call of the run in dir: on the G2
-// path the one with the relay Kamailio chose, once the analysis found it.
-func callTopology(d Deps, dir string) (topology.Topology, error) {
-	t, ok, err := runTopology(dir)
-	if !d.G2 || !ok {
-		return d.Topology, nil
+// callTopology is the topology of calls, those of the run in dir, with the
+// callers whose relay is not known: on the G2 path the one with the relays
+// Kamailio chose, once one was found.
+func callTopology(d Deps, dir string, calls []g0a.Call) (topology.Topology, []string, error) {
+	if !d.G2 {
+		return d.Topology, nil, nil
 	}
-	return t, err
+	t, ok, err := runTopology(dir, calls)
+	if !ok {
+		return d.Topology, callers(calls), nil
+	}
+	return t.Topology, t.RelayUnknown, err
 }
 
 // unjudged is the verdict of a formal run before path judge judges it:

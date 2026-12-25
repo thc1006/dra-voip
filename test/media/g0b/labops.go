@@ -191,7 +191,7 @@ func (o labOps) analyze(rc RunContext, c g0a.Call) []g0a.Check {
 	t := o.d.Topology
 	if o.d.G2 {
 		var err error
-		if t, err = chosenTopology(rc.Dir, t, c); err != nil {
+		if t, err = chosenTopology(rc.Dir, t, rc.Item.calls(c), c); err != nil {
 			return []g0a.Check{{Name: "chosen relay", Err: err}}
 		}
 	}
@@ -204,7 +204,8 @@ func (o labOps) chooseRelay(rc RunContext, c g0a.Call) error {
 	if !o.d.G2 {
 		return nil
 	}
-	_, err := chosenTopology(rc.Dir, o.d.Topology, rc.Item.calls(c)...)
+	calls := rc.Item.calls(c)
+	_, err := chosenTopology(rc.Dir, o.d.Topology, calls, calls...)
 	return err
 }
 
@@ -215,7 +216,7 @@ func (o labOps) blockOnPick(rc RunContext, c g0a.Call, tm g0a.Timed) (g0a.Timed,
 	if !o.d.G2 || tm.Kind != "port-block" {
 		return tm, nil
 	}
-	t, err := chosenTopology(rc.Dir, o.d.Topology, c)
+	t, err := chosenTopology(rc.Dir, o.d.Topology, rc.Item.calls(c), c)
 	if err == nil {
 		tm.Rule, err = portBlockRule(t, c, tm.ID)
 	}
@@ -223,30 +224,53 @@ func (o labOps) blockOnPick(rc RunContext, c g0a.Call, tm g0a.Timed) (g0a.Timed,
 }
 
 // A G2 run keeps its topology for the analysis: in topologyFile with the
-// relay Kamailio chose, once that is known, and in ownTopologyFile as the
-// run had it.
+// relays that Kamailio chose, once one is known, and in ownTopologyFile as
+// the run had it.
 const (
 	topologyFile    = "topology.json"
 	ownTopologyFile = "run-topology.json"
 )
 
-// chosenTopology is t with the caller of each of calls in the set of the
-// relay that Kamailio sent the call's offer to, as the bridge capture in
-// dir shows; it writes it to dir's topologyFile.
-func chosenTopology(dir string, t topology.Topology, calls ...g0a.Call) (topology.Topology, error) {
+// chosenTopology is t with the caller of each of calls, all those of the run
+// in dir, in the set of the relay that Kamailio sent the call's offer to, as
+// the bridge capture shows. It keeps what is known in topologyFile, where
+// the choice read first stands: a relay may take an offer after Kamailio gave
+// up on it. It fails if the relay of a call of need is not known.
+func chosenTopology(dir string, t topology.Topology, calls []g0a.Call, need ...g0a.Call) (topology.Topology, error) {
 	udps, _, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
 	if err != nil {
 		return t, err
 	}
-	t.Sets = maps.Clone(t.Sets)
+	old, ok, err := runTopology(dir, calls)
+	if err != nil {
+		return t, err
+	}
+	kept := keptTopology{Topology: t, RelayUnknown: []string{}}
+	kept.Sets = maps.Clone(t.Sets)
+	var errs []error
 	for _, c := range calls {
 		r, _, err := g0a.ChosenRelay(udps, t, c)
-		if err != nil {
-			return t, err
+		set, known := r.SetID, err == nil
+		if ok && !slices.Contains(old.RelayUnknown, c.Caller) {
+			set, err = old.Sets[c.Caller], nil
+			if known && r.SetID != set {
+				err = fmt.Errorf("the relay of %s's call was that of set %d, and now reads as %s", c.Caller, set, r.Name)
+			}
+			known = true
 		}
-		t.Sets[c.Caller] = r.SetID
+		if known {
+			kept.Sets[c.Caller] = set
+		} else {
+			kept.RelayUnknown = append(kept.RelayUnknown, c.Caller)
+		}
+		if slices.Contains(need, c) {
+			errs = append(errs, err)
+		}
 	}
-	return t, lab.WriteRecord(filepath.Join(dir, topologyFile), t)
+	if len(kept.RelayUnknown) < len(calls) {
+		errs = append(errs, lab.WriteRecord(filepath.Join(dir, topologyFile), kept))
+	}
+	return kept.Topology, errors.Join(errs...)
 }
 
 // g2ControlTerm is the chart's default ControlTerm, g2Cfg where the

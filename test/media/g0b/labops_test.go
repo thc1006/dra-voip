@@ -395,7 +395,7 @@ func TestLabOpsChooseRelay(t *testing.T) {
 		rc := RunContext{Dir: t.TempDir()}
 		writeFile(t, filepath.Join(rc.Dir, "capture", "bridge.pcap"), string(pcap))
 		err := labOps{d}.chooseRelay(rc, m01)
-		got, ok, rerr := runTopology(rc.Dir)
+		got, ok, rerr := runTopology(rc.Dir, []g0a.Call{m01})
 		if err != nil || rerr != nil || ok != g2 || g2 && got.Sets["ua-a"] != topology.G0b().Sets["ua-a"] {
 			t.Errorf("G2 %v: %v, %v; topology kept %v, caller's set %d", g2, err, rerr, ok, got.Sets["ua-a"])
 		}

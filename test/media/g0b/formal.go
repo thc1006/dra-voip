@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g2"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -105,7 +106,8 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 }
 
 // idleJudgments are, for each tap of r in dir that was to stay idle,
-// whether its capture holds no datagram to or from a UA of r's calls.
+// whether its capture holds no datagram to or from a UA of r's calls;
+// void if the first call's relay, which decides the idle tap, is not known.
 func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 	var uas []runjson.Name
 	for _, d := range r.Directions {
@@ -116,9 +118,13 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 		if h.Expect != "idle" {
 			continue
 		}
-		t, ok, err := runTopology(dir)
+		t, ok, err := runTopology(dir, nil)
 		if !ok || err != nil {
 			return nil, fmt.Errorf("the topology of Kamailio's pick: %v", cmp.Or(err, fs.ErrNotExist))
+		}
+		first, err := g0a.ReadCall(dir)
+		if err != nil {
+			return nil, err
 		}
 		i := slices.IndexFunc(r.Captures, func(c runjson.Capture) bool { return c.ID == h.Capture })
 		k := slices.IndexFunc(r.Files, func(f runjson.File) bool { return i >= 0 && f.ID == r.Captures[i].PCAP })
@@ -143,6 +149,10 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 		if n > 0 {
 			j.Result = "fail"
 			j.Reasons = []runjson.Reason{runjson.Reason(fmt.Sprintf("content/path-idle: %s saw %d datagrams of the call's UAs", h.Capture, n))}
+		}
+		if slices.Contains(t.RelayUnknown, first.Caller) {
+			j.Result = "void"
+			j.Reasons = []runjson.Reason{runjson.Reason(judge.ObservationInput.Reason("the relay of " + first.Caller + "'s call is not known"))}
 		}
 		out = append(out, j)
 	}

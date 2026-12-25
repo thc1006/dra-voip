@@ -145,7 +145,7 @@ func TestPasswordsNotRecorded(t *testing.T) {
 		t.Fatal(perr)
 	}
 	dir := g2RunDir(t)
-	if _, err := chosenTopology(dir, tp, m01); err != nil {
+	if _, err := chosenTopology(dir, tp, []g0a.Call{m01}, m01); err != nil {
 		t.Fatal(err)
 	}
 	top, rerr := os.ReadFile(filepath.Join(dir, topologyFile))
