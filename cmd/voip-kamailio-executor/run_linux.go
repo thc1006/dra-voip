@@ -107,7 +107,7 @@ func runExecutor(ctx context.Context, c config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	e, err := openExecutor(c.dir, newCtl(c), executor.Postgres{URL: c.database}, executorKube(c, cl))
+	e, err := openExecutor(c.dir, newCtl(c), &executor.Postgres{URL: c.database}, executorKube(c, cl))
 	if err != nil {
 		return err
 	}

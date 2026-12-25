@@ -120,7 +120,7 @@ func TestExecutor(t *testing.T) {
 	b := newNGBackend(t, false)
 	k := &g2{t: t, rt: rt, name: name}
 	port := k.startDB(b.sock(7))
-	db := executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + port + "/kamailio"}
+	db := &executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + port + "/kamailio"}
 	cfg, run := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), kamailio.G2, 0o644); err != nil {
 		t.Fatal(err)
@@ -258,7 +258,7 @@ func TestExecutorRestart(t *testing.T) {
 		name: fmt.Sprintf("%sexecutor-restart-%d", containers.Prefix, os.Getpid())}
 	// The executor writes set 7 to the empty set database.
 	port := k.startDB("")
-	db := executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + port + "/kamailio"}
+	db := &executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + port + "/kamailio"}
 	cfg, run, dir := t.TempDir(), t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), kamailio.G2, 0o644); err != nil {
 		t.Fatal(err)

@@ -20,19 +20,32 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Postgres is the set database in the PostgreSQL at URL, g2.cfg's db_url.
-type Postgres struct{ URL string }
+// postgresWait bounds a call to PostgreSQL, since the executor does nothing
+// else meanwhile. It is above the 2 s that Kamailio waits for an answer from
+// the same server, so a write that Kamailio waits for is not cut here. The
+// executor makes a write that was cut again, which changes nothing twice.
+const postgresWait = 5 * time.Second
 
-var _ Database = Postgres{}
+// Postgres is the set database in the PostgreSQL at URL, g2.cfg's db_url.
+// Once a call got no answer in time, those of the next postgresWait fail
+// at once with its error, noAnswer.
+type Postgres struct {
+	URL      string
+	noAnswer error
+	at       time.Time
+}
+
+var _ Database = (*Postgres)(nil)
 
 // Rows reads the rows of the rtpengine table.
-func (p Postgres) Rows(ctx context.Context) ([]Row, error) {
+func (p *Postgres) Rows(ctx context.Context) ([]Row, error) {
 	var rows []Row
-	err := p.exec(ctx, func(c *pgconn.PgConn) error {
+	err := p.exec(ctx, func(ctx context.Context, c *pgconn.PgConn) error {
 		res, err := c.Exec(ctx, "SELECT setid, url, disabled FROM rtpengine").ReadAll()
 		if err != nil {
 			return err
@@ -50,12 +63,12 @@ func (p Postgres) Rows(ctx context.Context) ([]Row, error) {
 }
 
 // Put adds row, or sets disabled in the row of its set ID and URL.
-func (p Postgres) Put(ctx context.Context, row Row) error {
+func (p *Postgres) Put(ctx context.Context, row Row) error {
 	disabled := 0
 	if row.Disabled {
 		disabled = 1
 	}
-	return p.exec(ctx, func(c *pgconn.PgConn) error {
+	return p.exec(ctx, func(ctx context.Context, c *pgconn.PgConn) error {
 		url, err := c.EscapeString(row.URL)
 		if err != nil {
 			return err
@@ -67,11 +80,20 @@ func (p Postgres) Put(ctx context.Context, row Row) error {
 }
 
 // exec runs f on a new connection, so a restarted server needs nothing.
-func (p Postgres) exec(ctx context.Context, f func(*pgconn.PgConn) error) error {
-	c, err := pgconn.Connect(ctx, p.URL)
-	if err != nil {
-		return err
+func (p *Postgres) exec(ctx context.Context, f func(context.Context, *pgconn.PgConn) error) error {
+	if p.noAnswer != nil && time.Since(p.at) < postgresWait {
+		return p.noAnswer
 	}
-	defer func() { _ = c.Close(ctx) }()
-	return f(c)
+	ctx, cancel := context.WithTimeout(ctx, postgresWait)
+	defer cancel()
+	c, err := pgconn.Connect(ctx, p.URL)
+	if err == nil {
+		err = f(ctx, c)
+		_ = c.Close(ctx)
+	}
+	p.noAnswer = nil
+	if ctx.Err() != nil {
+		p.noAnswer, p.at = err, time.Now()
+	}
+	return err
 }
