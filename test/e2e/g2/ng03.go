@@ -29,14 +29,16 @@ import (
 // Through is what NG03's run left beyond M18's worker rules: an offer
 // for call CallID with request ID OfferID and its delete with DeleteID,
 // sent to relay-1's gate from Kamailio's address with the access rules in
-// place, Unsent why the sender did not send both, if it did not,
-// Replies the sender's reply to each, by name ("offer", "delete"), and
-// Records the gate's journal after the delete.
+// place, Unsent why the sender's record of both is not whole, if it is
+// not, Replies the sender's reply to each it sent, by name ("offer", "delete"),
+// nil if none came, Last the name in its last record, and Records the
+// gate's journal after the delete.
 type Through struct {
 	Access
 	CallID, OfferID, DeleteID string
 	Unsent                    string
 	Replies                   map[string][]byte
+	Last                      string
 	Records                   []journal.Record
 	NoJournal                 string // why Records are not the whole journal
 }
@@ -44,35 +46,48 @@ type Through struct {
 // ThroughGate judges ng03-through-gate: the sender got an ok reply to
 // the offer and to the delete, the gate journaled each with RTPengine's
 // ok reply, and the relays' user reached RTPengine's backend, as
-// backend-relay counted. A sender that could not send voids it, and so
-// does a journal that is not whole.
+// backend-relay counted. A sender that failed voids it, but what came of
+// a request that got a reply, or was sent three times in vain, still
+// counts. A journal that is not whole voids it too.
 func ThroughGate(t Through) g1.Observation {
-	if t.Unsent != "" {
-		return g1.NewObservation("ng03-through-gate", nil, []string{"the offer and the delete were not sent: " + t.Unsent})
-	}
 	var fails, voids []string
-	for _, name := range []string{"offer", "delete"} {
-		if r := t.Replies[name]; NGDict(r)["result"] != "ok" {
-			fails = append(fails, fmt.Sprintf("the sender got %q to the %s, not an ok reply", r, name))
-		}
+	if t.Unsent != "" {
+		voids = append(voids, "the sender's record of the offer and the delete is not whole: "+t.Unsent)
 	}
-	ids := []string{t.OfferID, t.DeleteID}
 	if t.NoJournal != "" {
-		ids, voids = nil, []string{"relay-1's journal: " + t.NoJournal}
+		voids = append(voids, "relay-1's journal: "+t.NoJournal)
 	}
-	for _, id := range ids {
-		i := slices.IndexFunc(t.Records, func(r journal.Record) bool {
-			return r.Kind == journal.Request && r.ID == id && r.CallID == t.CallID
-		})
-		if i < 0 {
-			fails = append(fails, fmt.Sprintf("the journal has no request %s of call %s", id, t.CallID))
+	judged := false
+	for _, q := range []struct{ name, id string }{{"offer", t.OfferID}, {"delete", t.DeleteID}} {
+		reply, sent := t.Replies[q.name]
+		// The sender goes on to a next request only after a reply, or none
+		// to three tries: just its last one may not have got them all.
+		if reply == nil && t.Unsent != "" && (!sent || q.name == t.Last) {
+			i := slices.IndexFunc(t.Records, func(r journal.Record) bool { return r.Kind == journal.Reply && r.ID == q.id && r.Result != "ok" })
+			if i >= 0 {
+				fails = append(fails, fmt.Sprintf("the journal has the reply %q to request %s", t.Records[i].Result, q.id))
+			}
 			continue
 		}
-		if !slices.ContainsFunc(t.Records[i+1:], func(r journal.Record) bool { return r.Kind == journal.Reply && r.ID == id && r.Result == "ok" }) {
-			fails = append(fails, fmt.Sprintf("the journal has no ok reply to request %s", id))
+		judged = true
+		if NGDict(reply)["result"] != "ok" {
+			fails = append(fails, fmt.Sprintf("the sender got %q to the %s, not an ok reply", reply, q.name))
+		}
+		if t.NoJournal != "" {
+			continue
+		}
+		i := slices.IndexFunc(t.Records, func(r journal.Record) bool {
+			return r.Kind == journal.Request && r.ID == q.id && r.CallID == t.CallID
+		})
+		if i < 0 {
+			fails = append(fails, fmt.Sprintf("the journal has no request %s of call %s", q.id, t.CallID))
+			continue
+		}
+		if !slices.ContainsFunc(t.Records[i+1:], func(r journal.Record) bool { return r.Kind == journal.Reply && r.ID == q.id && r.Result == "ok" }) {
+			fails = append(fails, fmt.Sprintf("the journal has no ok reply to request %s", q.id))
 		}
 	}
-	if d := t.delta(nftcount.BackendRelay); d < 1 {
+	if d := t.delta(nftcount.BackendRelay); judged && d < 1 {
 		fails = append(fails, fmt.Sprintf("counter %s counted %d packets of the relays' user to the backend", nftcount.BackendRelay, d))
 	}
 	return g1.NewObservation("ng03-through-gate", fails, voids)
@@ -98,12 +113,10 @@ func NG03(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Nothing sent leaves no journal to read.
-	if t.Unsent = text["ng03-unsent"]; t.Unsent == "" {
-		if t.Replies, err = readReplies(dir); err != nil {
-			return nil, err
-		}
-		t.Records, t.NoJournal = wholeJournal(filepath.Join(dir, "ng.journal"))
+	t.Unsent = text["ng03-unsent"]
+	if t.Replies, t.Last, err = readReplies(dir, &t.Unsent); err != nil {
+		return nil, err
 	}
+	t.Records, t.NoJournal = wholeJournal(filepath.Join(dir, "ng.journal"))
 	return []g1.Observation{BackendUID("ng03-direct-blocked", a), ThroughGate(t)}, nil
 }
