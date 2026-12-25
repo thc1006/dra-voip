@@ -135,9 +135,8 @@ func claimTemplate(ns, ledgerUID string) *resourcev1.ResourceClaimTemplate {
 
 // relayPodOf returns the Pod of re's Pod UID on re's node, in one of
 // namespaces, once its relay container runs and while it is not being
-// deleted. It does not wait for the Pod to be Ready: under protocol 2 the
-// relay is Ready only after the node pushes Registered, which needs the
-// set registered first.
+// deleted. It does not wait for the Pod to be Ready, which the relay needs
+// only as a candidate, after its set is registered.
 func relayPodOf(ctx context.Context, pods typedcorev1.PodsGetter, namespaces []string, re *v1alpha1.RelayEpoch) (*corev1.Pod, error) {
 	opts := metav1.ListOptions{FieldSelector: fields.OneTermEqualSelector("spec.nodeName", re.Spec.Node).String()}
 	for _, ns := range namespaces {
