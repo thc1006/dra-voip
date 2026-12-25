@@ -118,6 +118,13 @@ func readRun(dir, sha, env string) (sip.Run, error) {
 		r.BridgeStderr = string(b)
 		return err
 	})
+	// Only the kind driver captures on the relay's own interface.
+	if kept(filepath.Join(dir, "capture/relay.pcap")) {
+		read("capture/relay.pcap", func(path string) (err error) {
+			r.OnRelay, _, err = capture.ReadUDP(path)
+			return err
+		})
+	}
 	for _, relay := range r.Topology.Relays {
 		name := "journals/" + relay.Name + ".journal"
 		// A relay that took no call may have no journal.
