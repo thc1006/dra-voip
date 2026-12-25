@@ -78,18 +78,29 @@ func (k *caseRun) d02(variant string) []Observation {
 	if _, err := k.c.Kubectl("delete", "-n", "voip-ns1", "pod/relay-ep-1", "resourceclaim/ep", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
+	var noSpec, noClaim bool
 	var unseen error
 	if _, ok := kind.WaitFor(300*time.Second, func() bool {
-		noSpec, err1 := k.absent(node, spec)
-		noClaim, err2 := gone(k.get(&resourceapi.ResourceClaim{}, "-n", "voip-ns1", "resourceclaim", "ep"), "ep")
+		var err1, err2 error
+		noSpec, err1 = k.absent(node, spec)
+		noClaim, err2 = gone(k.get(&resourceapi.ResourceClaim{}, "-n", "voip-ns1", "resourceclaim", "ep"), "ep")
 		unseen = errors.Join(err1, err2)
 		return noSpec && noClaim
 	}); !ok {
 		k.snapshot("2-not-deleted")
-		if unseen != nil {
-			return []Observation{NoInherit(Renamed{Old: string(old.Claim.UID), Unseen: unseen})}
+		r := Renamed{Old: string(old.Claim.UID), Record: k.logs()[node]}
+		// Again after the record, whose last Unprepare may have removed it.
+		noSpec, err := k.absent(node, spec)
+		r.Unseen = errors.Join(unseen, err)
+		switch {
+		case !noSpec:
+			r.Left = spec
+		case !noClaim:
+			r.Left = "claim ep"
+		default:
+			r.Left = "the spec, gone since,"
 		}
-		k.t.Fatal("claim ep was not deleted and unprepared in 300 s")
+		return []Observation{NoInherit(r)}
 	}
 	k.snapshot("2-deleted")
 	r := Renamed{Old: string(old.Claim.UID), New: string(k.claimEP(node, x.Pod.Spec, "relay-ep-2").Claim.UID)}
