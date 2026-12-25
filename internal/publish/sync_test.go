@@ -35,6 +35,7 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/fake"
@@ -591,6 +592,56 @@ func TestWaitTaintReadsAPI(t *testing.T) {
 		err := p.WaitTaint(t.Context(), a.Name, "Prepared")
 		if d := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || d != 2*reconcile.TAPI {
 			t.Errorf("WaitTaint(Prepared) = %v after %v, want %v after %v", err, d, context.DeadlineExceeded, 2*reconcile.TAPI)
+		}
+	})
+}
+
+// watched returns a client with the node's slice, which shows the block
+// Prepared, and a Publisher whose Watch has seen it.
+func watched(t *testing.T) (*fake.Clientset, *Publisher, string) {
+	a := entry(t, 0, "Prepared")
+	client := publishtest.EventsClient()
+	if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), published([]Entry{a}, 1)[0], metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	p := NewPublisher(t.Context(), node, discard, func(context.Context, types.UID) (Plugin, error) { return &fakePlugin{}, nil })
+	go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
+	time.Sleep(time.Second)
+	synctest.Wait()
+	return client, p, a.Name
+}
+
+// TestWaitTaintListFails has every List fail: WaitTaint gives up after
+// 2*TAPI with the List's error.
+func TestWaitTaintListFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, p, block := watched(t)
+		refused := errors.New("connection refused")
+		client.PrependReactor("list", "resourceslices", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, refused })
+		start := time.Now()
+		err := p.WaitTaint(t.Context(), block, "Prepared")
+		if d := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, refused) || d != 2*reconcile.TAPI {
+			t.Errorf("WaitTaint(Prepared) = %v after %v, want %v and %v after %v", err, d, context.DeadlineExceeded, refused, 2*reconcile.TAPI)
+		}
+	})
+}
+
+// TestWaitTaintListOptions checks that WaitTaint lists the node's own
+// slices, with no resourceVersion, which asks for their latest state.
+func TestWaitTaintListOptions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, p, block := watched(t)
+		var got []metav1.ListOptions
+		client.PrependReactor("list", "resourceslices", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			got = append(got, a.(k8stesting.ListActionImpl).ListOptions)
+			return false, nil, nil
+		})
+		if err := p.WaitTaint(t.Context(), block, "Prepared"); err != nil {
+			t.Fatal(err)
+		}
+		want := []metav1.ListOptions{{FieldSelector: "spec.driver=dra.voip,spec.nodeName=" + node}}
+		if !slices.Equal(got, want) {
+			t.Errorf("WaitTaint listed with %+v, want %+v", got, want)
 		}
 	})
 }
