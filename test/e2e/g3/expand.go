@@ -132,13 +132,23 @@ func ReadKubeVoIPExpansion(dir, name string, i int) (Expansion, error) {
 }
 
 // kubevoipExpansion returns the Expansion of replica i of MediaRelay name:
-// accepted when the MediaRelay first asks for it, its ports given when
-// its Deployment, whose arguments carry them, first appears, serving when
-// its Service's EndpointSlice first has a ready endpoint.
+// accepted when the MediaRelay first asks for it after a version that did
+// not, its ports given when its Deployment, whose arguments carry them,
+// first appears, serving when its Service's EndpointSlice first has a
+// ready endpoint.
 func kubevoipExpansion(relays []Seen[mediaRelay], deployments []Seen[appsv1.Deployment], endpoints []Seen[discoveryv1.EndpointSlice], pods []Seen[corev1.Pod], name string, i int) Expansion {
 	var e Expansion
-	if j := slices.IndexFunc(relays, func(r Seen[mediaRelay]) bool { return r.Object.Metadata.Name == name && r.Object.Spec.Replicas > i }); j >= 0 {
-		e.Accepted = relays[j].At
+	fewer := false
+	for _, r := range relays {
+		if r.Object.Metadata.Name != name {
+			continue
+		}
+		if r.Object.Spec.Replicas <= i {
+			fewer = true
+		} else if fewer {
+			e.Accepted = r.At
+			break
+		}
 	}
 	service := fmt.Sprintf("%s-rtpengine-%d", name, i)
 	if j := slices.IndexFunc(deployments, func(d Seen[appsv1.Deployment]) bool { return d.Object.Name == service }); j >= 0 {

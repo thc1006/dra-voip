@@ -129,6 +129,7 @@ func TestKubeVoIPExpansion(t *testing.T) {
 	relays := []Seen[mediaRelay]{relay(1, "relay", 2), relay(2, "other", 3), relay(3, "relay", 3), relay(4, "relay", 3)}
 	for _, tc := range []struct {
 		name        string
+		relays      []Seen[mediaRelay] // relays when nil
 		deployments []Seen[appsv1.Deployment]
 		slices      []Seen[discoveryv1.EndpointSlice]
 		pods        []Seen[corev1.Pod]
@@ -149,9 +150,16 @@ func TestKubeVoIPExpansion(t *testing.T) {
 		deployments: []Seen[appsv1.Deployment]{deployment(5, "relay-rtpengine-2")},
 		slices:      []Seen[discoveryv1.EndpointSlice]{slice(8, "DELETED", "relay-rtpengine-2", true)},
 		want:        Expansion{Accepted: at(3), Allocated: at(5)},
+	}, {
+		name:   "watched after the change",
+		relays: []Seen[mediaRelay]{relay(2, "other", 2), relay(3, "relay", 3)},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := kubevoipExpansion(relays, tc.deployments, tc.slices, tc.pods, "relay", 2); got != tc.want {
+			r := relays
+			if tc.relays != nil {
+				r = tc.relays
+			}
+			if got := kubevoipExpansion(r, tc.deployments, tc.slices, tc.pods, "relay", 2); got != tc.want {
 				t.Errorf("kubevoipExpansion = %+v, want %+v", got, tc.want)
 			}
 		})
