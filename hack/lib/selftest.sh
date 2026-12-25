@@ -40,3 +40,24 @@ fail() {
   echo "FAIL: $*" >&2
   fails=$((fails + 1))
 }
+
+# fake DIR NAME BODY writes the command DIR/NAME, which logs its arguments
+# to $FAKE_LOG/<base name of NAME> and, after that name, to $FAKE_LOG/all,
+# then runs BODY.
+# shellcheck disable=SC2016 # expanded when the fake runs
+fake() {
+  printf '#!/usr/bin/env bash\necho "$*" >>"$FAKE_LOG/%s"\necho "%s $*" >>"$FAKE_LOG/all"\n%s\n' \
+    "${2##*/}" "${2##*/}" "$3" >"$1/$2"
+  chmod +x "$1/$2"
+}
+
+# logged NAME TEXT: the fake NAME was called with TEXT in its arguments.
+logged() { grep -qF -- "$2" "$FAKE_LOG/$1" 2>/dev/null; }
+
+# before A B: the first fake call with A came before the first with B.
+before() {
+  local a b
+  a=$(grep -nF -- "$1" "$FAKE_LOG/all" | head -n 1 | cut -d: -f1)
+  b=$(grep -nF -- "$2" "$FAKE_LOG/all" | head -n 1 | cut -d: -f1)
+  [[ -n $a && -n $b ]] && ((a < b))
+}
