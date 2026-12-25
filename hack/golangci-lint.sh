@@ -56,7 +56,7 @@ host_platform() { platform "$(uname -s)" "$(uname -m)"; }
 
 fetch() { # URL FILE
   # --retry alone does not retry the 403 that GitHub's downloads sometimes return.
-  curl -fsSL --proto '=https' --retry 3 --retry-all-errors -o "$2" "$1"
+  curl -fsSL --proto '=https' --retry 3 --retry-delay 10 --retry-all-errors -o "$2" "$1"
 }
 
 sha256() { # FILE
