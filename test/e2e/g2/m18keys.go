@@ -59,7 +59,7 @@ func KeysRefused(k Keys) g1.Observation {
 		switch r := k.Replies[name]; {
 		case r == nil:
 			voids = append(voids, fmt.Sprintf("the offer with %s keys got no reply", name))
-		case errorReason(r) != want:
+		case ErrorReason(r) != want:
 			fails = append(fails, fmt.Sprintf("the offer with %s keys got %q, not the error %q", name, r, want))
 		}
 		call := key(k.Entries[name], "call-id")
@@ -94,10 +94,10 @@ func key(entries [][2]any, k string) any {
 	return nil
 }
 
-// errorReason returns the error-reason of reply, an NG error reply
+// ErrorReason returns the error-reason of reply, an NG error reply
 // after its cookie, or "" if reply is not one.
-func errorReason(reply []byte) string {
-	d := ngDict(reply)
+func ErrorReason(reply []byte) string {
+	d := NGDict(reply)
 	if d["result"] != "error" {
 		return ""
 	}
@@ -105,9 +105,9 @@ func errorReason(reply []byte) string {
 	return r
 }
 
-// ngDict returns the dictionary of reply, an NG message after its
+// NGDict returns the dictionary of reply, an NG message after its
 // cookie, or nil if reply is not one.
-func ngDict(reply []byte) map[string]any {
+func NGDict(reply []byte) map[string]any {
 	_, rest, _ := bytes.Cut(reply, []byte(" "))
 	v, n, err := offline.DecodeBencode(rest, 0)
 	if d, ok := v.(map[string]any); ok && err == nil && n == len(rest) {

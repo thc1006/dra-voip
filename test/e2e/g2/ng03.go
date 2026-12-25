@@ -50,7 +50,7 @@ func ThroughGate(t Through) g1.Observation {
 	}
 	var fails []string
 	for _, name := range []string{"offer", "delete"} {
-		if r := t.Replies[name]; ngDict(r)["result"] != "ok" {
+		if r := t.Replies[name]; NGDict(r)["result"] != "ok" {
 			fails = append(fails, fmt.Sprintf("the sender got %q to the %s, not an ok reply", r, name))
 		}
 	}

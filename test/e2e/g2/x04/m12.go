@@ -31,9 +31,10 @@ import (
 )
 
 // JudgeM12 judges the run of M12 in dir. handover.json names the block of
-// the handover, the Claim UID of the relay that took it and that relay's
-// call; node-worker-a-POD.log are the logs of dra-voip-node's Pods on
-// worker-a, journal-worker-a-CLAIM.ng.journal the new relay's journal, and
+// the handover, the Claim UID of the relay that took it, that relay's
+// call, and the old relay's Claim UID and epoch. node-worker-a-POD.log are
+// the logs of dra-voip-node's Pods on worker-a,
+// journal-worker-a-CLAIM.ng.journal is the new relay's journal, and
 // replies.jsonl ngsend's record of the replay. A handover that did not
 // happen on X04's topology, in the order x04-order asks, leaves M12
 // nothing to judge: its precondition is void.
@@ -46,9 +47,16 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	sent, err := replaySent(filepath.Join(dir, "replies.jsonl"))
+	replayed, err := readReplays(filepath.Join(dir, "replies.jsonl"))
 	if err != nil {
 		return nil, err
+	}
+	var old struct{ Old, OldEpoch string }
+	if err := g2.ReadJSON(dir, "handover.json", &old); err != nil {
+		return nil, err
+	}
+	if old.Old == "" || old.OldEpoch == "" {
+		return nil, errors.New("handover.json names no claim or epoch of A")
 	}
 	pre, err := Precondition(dir)
 	if err != nil {
@@ -61,37 +69,66 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 		}
 	}
 	jf, jv := ownCall(records, call)
-	return []g1.Observation{g1.NewObservation("m12-precondition", nil, voids), g1.NewObservation("m12-journal-clean", jf, jv), sent}, nil
+	return []g1.Observation{g1.NewObservation("m12-precondition", nil, voids), g1.NewObservation("m12-journal-clean", jf, jv),
+		replaySent(replayed), replayRefused(replayed, old.Old, old.OldEpoch)}, nil
 }
 
-// replaySent judges m12-replay-sent from ngsend's record at path: void
-// unless a request has a reply, as ngsend records a request also when its
-// write failed, and without a reply the gate was not shown tried.
-func replaySent(path string) (g1.Observation, error) {
-	var voids []string
+// replay is a request of relay A that ngsend sent again, and the reply it
+// got, empty when none came.
+type replay struct{ Sent, Reply []byte }
+
+// readReplays reads ngsend's record at path, none if it does not exist.
+func readReplays(path string) ([]replay, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		voids = append(voids, "no replies.jsonl: nothing was replayed")
-		return g1.NewObservation("m12-replay-sent", nil, voids), nil
+		return nil, nil
 	}
 	if err != nil {
-		return g1.Observation{}, err
+		return nil, err
 	}
 	defer func() { _ = f.Close() }() // read-only
-	var sent int
+	var rs []replay
 	for d := json.NewDecoder(f); d.More(); {
-		var r struct{ Reply []byte }
+		var r replay
 		if err := d.Decode(&r); err != nil {
-			return g1.Observation{}, fmt.Errorf("replies.jsonl: %w", err)
+			return nil, fmt.Errorf("replies.jsonl: %w", err)
 		}
-		if len(r.Reply) > 0 {
-			sent++
+		rs = append(rs, r)
+	}
+	return rs, nil
+}
+
+// replaySent judges m12-replay-sent: void unless an offer, an answer and a
+// delete each got a reply, as ngsend records a request also when its write
+// failed, and without a reply the gate was not shown tried.
+func replaySent(rs []replay) g1.Observation {
+	var voids []string
+	for _, cmd := range []string{"offer", "answer", "delete"} {
+		if !slices.ContainsFunc(rs, func(r replay) bool { return len(r.Reply) > 0 && g2.NGDict(r.Sent)["command"] == cmd }) {
+			voids = append(voids, fmt.Sprintf("replies.jsonl records no %s with a reply", cmd))
 		}
 	}
-	if sent == 0 {
-		voids = append(voids, "replies.jsonl records no request with a reply")
+	return g1.NewObservation("m12-replay-sent", nil, voids)
+}
+
+// replayRefused judges m12-refused: the gate refused each request for its
+// claim and epoch, A's. Any other reply fails it, and a request without a
+// reply, or none at all, voids it.
+func replayRefused(rs []replay, claim, epoch string) g1.Observation {
+	want := fmt.Sprintf("claim %s, epoch %s not this gate's", claim, epoch)
+	var fails, voids []string
+	for i, r := range rs {
+		switch {
+		case len(r.Reply) == 0:
+			voids = append(voids, fmt.Sprintf("request %d got no reply", i+1))
+		case g2.ErrorReason(r.Reply) != want:
+			fails = append(fails, fmt.Sprintf("request %d got %q, not the error %q", i+1, r.Reply, want))
+		}
 	}
-	return g1.NewObservation("m12-replay-sent", nil, voids), nil
+	if len(rs) == 0 {
+		voids = append(voids, "nothing was replayed")
+	}
+	return g1.NewObservation("m12-refused", fails, voids)
 }
 
 // ownCall says why records, a relay's gate journal, do not hold call
