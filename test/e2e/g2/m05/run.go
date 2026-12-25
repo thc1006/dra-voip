@@ -34,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -53,19 +54,25 @@ func Judge(dir string) ([]g1.Observation, error) {
 	var bqs v1alpha1.BlockQuarantineList
 	var pod corev1.Pod
 	err := errors.Join(g2.ReadJSON(dir, "topology.json", &t), g2.ReadJSON(dir, "gates.json", &gates), g2.ReadJSON(dir, "relayepoch.json", &re),
-		g2.ReadJSON(dir, "blockquarantines.json", &bqs), g2.ReadJSON(dir, "relay-pod.json", &pod))
+		g2.ReadJSON(dir, "relay-pod.json", &pod))
 	read := func(name string) []byte {
 		b, rerr := os.ReadFile(path(name))
 		err = errors.Join(err, rerr)
 		return b
 	}
-	relayLog, kamailioLog, watch := read("relay-R.log"), read("kamailio.log"), read("relayepochs-watch.json")
+	relayLog, watch := read("relay-R.log"), read("relayepochs-watch.json")
+	// Without one of these, m05-files voids the run, and the rest is judged.
+	kamailioLog, kerr := os.ReadFile(path("kamailio.log"))
+	qerr := g2.ReadJSON(dir, "blockquarantines.json", &bqs)
+	if qerr != nil {
+		qerr = errors.New(g0a.MaskText(dir, qerr.Error()))
+	}
 	hold, oerr := gatefault.ReadHold(path("hold.log"))
 	trigger, terr := gatefault.ReadHold(path("trigger.log"))
 	epoch, eerr := gatefault.ReadLine(path("r-epoch"))
 	records, cut := g2.WholeJournal(path("ng.journal"))
 	record, nerr := g2.NodeRecord(path("node-events.jsonl"))
-	if err := errors.Join(err, oerr, terr, eerr, nerr); err != nil {
+	if err := errors.Join(err, eerr, nerr); err != nil {
 		return nil, err
 	}
 	closed, err := gatefault.ReadClosed(relayLog, epoch)
@@ -115,14 +122,19 @@ func Judge(dir string) ([]g1.Observation, error) {
 	lost, c2 := l.GateErr != nil, cs["c2"].ids
 	n, reqs := timeouts(kamailioLog, gates["R"]), unansweredBy(gates["R"], l.Gate)
 	gave := firstGiveUp(n, reqs)
+	if kerr != nil { // each request that R left unanswered may be a time-out
+		if gave = firstGiveUp(len(reqs), reqs); l.GateErr != nil {
+			gave = giveUp{yes: true}
+		}
+	}
 	owed := slices.Concat(owed(cs["c1"], l, gates["R"]), owed(cs["c2"], l, gates["R"]), owed(cs["c5"], l, gates["R"]))
-	void, ended := unread, errors.Join(unsealed, g2.Drained(re, record, bqs.Items), g2.Ended(re, watch))
+	void, ended := errors.Join(unread, qerr), errors.Join(unsealed, g2.Drained(re, record, bqs.Items), g2.Ended(re, watch))
 	if err := unended(trigger, l, owed); ended != nil && err != nil {
-		void, ended = errors.Join(unread, err, ended), misdrained(re, record, bqs.Items, records, l.Drained, unsealed)
+		void, ended = errors.Join(void, err, ended), misdrained(re, record, bqs.Items, records, l.Drained, unsealed)
 	}
 	obs := []g1.Observation{
 		gatefault.Hits(dir, fault.GateRequestRead+" pause"), captures(l), schedule(steps(trigger), cs, records, after, lost),
-		stall(n, reqs, l), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l), answered(cs["c2"], after, gave, l),
+		files(dir, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l), answered(cs["c2"], after, gave, l),
 		gatefault.UntilDelete("m05-kept", l, c2...), gatefault.Refused("m05-c3-refused", l),
 		gatefault.Barrier("m05-barrier", l, owed...), dropped(cs["c5"].on(records), relayLog, epoch),
 		drain(errors.Join(cut, void), ended, ordered, served(cs, records, g2.Moved(re, record, "Draining", "Cleaning"))),

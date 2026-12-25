@@ -32,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -170,6 +171,18 @@ func captures(l gatefault.Late) g1.Observation {
 	return g1.NewObservation("m05-captures", nil, voids)
 }
 
+// files judges m05-files: each file of dir that the judge can do without
+// was read. errs are why not.
+func files(dir string, errs ...error) g1.Observation {
+	var voids []string
+	for _, err := range errs {
+		if err != nil {
+			voids = append(voids, g0a.MaskText(dir, err.Error()))
+		}
+	}
+	return g1.NewObservation("m05-files", nil, voids)
+}
+
 // sent returns when c's first request of method was captured, of Call-ID
 // id when id is set, or the zero time.
 func sent(c call, method, id string) time.Time {
@@ -264,10 +277,14 @@ func (g giveUp) excuses(t time.Time) bool {
 }
 
 // stall judges m05-stall: Kamailio did not give up on R's gate, as its log
-// says n times. The void has each of reqs, which the gate left unanswered,
-// and says whether that came of the hold of c3's offer, which M05 makes, or
-// of R. It hides no other row's fail.
-func stall(n int, reqs []unanswered, l gatefault.Late) g1.Observation {
+// says n times. unread is why that log was not read. The void has each of
+// reqs, which the gate left unanswered, and says whether that came of the
+// hold of c3's offer, which M05 makes, or of R. It hides no other row's
+// fail.
+func stall(n int, reqs []unanswered, l gatefault.Late, unread error) g1.Observation {
+	if unread != nil {
+		return g1.NewObservation("m05-stall", nil, []string{"no log of Kamailio says how often it gave up on R"})
+	}
 	if n == 0 {
 		return g1.NewObservation("m05-stall", nil, nil)
 	}
@@ -276,7 +293,9 @@ func stall(n int, reqs []unanswered, l gatefault.Late) g1.Observation {
 	var voids []string
 	for _, r := range reqs {
 		whose, answer := "R", "never"
-		if held && !r.first.Add(ngTimeout).Before(hit) && !r.last.Add(ngTimeout).After(released) {
+		if !held {
+			whose = "R, or a hold whose hit hold.log lacks"
+		} else if !r.first.Add(ngTimeout).Before(hit) && !r.last.Add(ngTimeout).After(released) {
 			whose = "environment, the hold of c3's offer"
 		}
 		if !r.answer.IsZero() {

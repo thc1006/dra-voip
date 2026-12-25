@@ -273,14 +273,14 @@ func TestM05Stall(t *testing.T) {
 		{"before the hold", 1, hold, asked("1_1", 0, 10, 11, 12, 13, 14), "R: Kamailio gave up on the offer of m05c3-b"},
 		{"after the hold", 1, hold, asked("1_1", 0, 27, 28, 29, 30, 31), "R answered never; in R's journal: true"},
 		{"given up after the release", 1, hold, asked("1_1", 26.6, 21.5, 22.5, 23.5, 24.5, 25.5), "R: Kamailio gave up on"},
-		{"no hold", 1, nil, inHold, "R: Kamailio gave up on"},
+		{"no hit of the hold", 1, nil, inHold, "R, or a hold whose hit hold.log lacks: Kamailio gave up on"},
 		{"answered in time", 1, hold, asked("1_1", 11, 10), "environment: Kamailio gave up on R 1 times, but the capture has 0 requests"},
 		{"not captured", 1, hold, nil, "environment: Kamailio gave up on R 1 times, but the capture has 0 requests"},
 		{"answered in time, and one not", 1, hold, append(asked("1_1", 10.1, 10), asked("1_2", 0, 12)...), "R answered never"},
 	} {
-		want(t, tc.name, "m05-stall", stall(tc.n, unansweredBy(testGates["R"], tc.gate), gatefault.Late{Hold: tc.hold, Journal: accept("m05c3-b")}), "void", tc.void)
+		want(t, tc.name, "m05-stall", stall(tc.n, unansweredBy(testGates["R"], tc.gate), gatefault.Late{Hold: tc.hold, Journal: accept("m05c3-b")}, nil), "void", tc.void)
 	}
-	if o := stall(2, unansweredBy(testGates["R"], inHold), gatefault.Late{Hold: hold}); len(o.Reasons) != 2 || !strings.Contains(string(o.Reasons[1]), "2 times, but the capture has 1 requests") {
+	if o := stall(2, unansweredBy(testGates["R"], inHold), gatefault.Late{Hold: hold}, nil); len(o.Reasons) != 2 || !strings.Contains(string(o.Reasons[1]), "2 times, but the capture has 1 requests") {
 		t.Errorf("one of two time-outs captured: %v, want a reason for each", o.Reasons)
 	}
 }
