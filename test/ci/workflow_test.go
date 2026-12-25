@@ -113,6 +113,15 @@ func TestKindLegs(t *testing.T) {
 	}
 }
 
+// ci-ok does not see that a leg is missing from g1-kind's matrix, so the legs
+// are named here.
+func TestAllKindLegs(t *testing.T) {
+	want := []string{"D09-MVP D10 K04 COOLING", "D04 D01 D02", "D07 D06 K03", "K01 D05 K02", "K02 K03"}
+	if got := load(t, "e2e-kind.yml").Jobs["g1-kind"].legs(); !slices.Equal(got, want) {
+		t.Errorf("g1-kind's legs %q, want %q", got, want)
+	}
+}
+
 // One g1-kind leg runs on the oldest Kubernetes the chart allows, from a
 // node image pinned by digest that a step of the leg records for TestG1.
 func TestKindFloorLeg(t *testing.T) {
