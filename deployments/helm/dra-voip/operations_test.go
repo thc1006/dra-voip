@@ -68,6 +68,10 @@ func docPerms(doc string, resources map[string]string) map[string]map[string]boo
 		var first string
 		for cmd := range strings.FieldsFuncSeq(strings.ReplaceAll(pipeline, "$(", "|"), func(r rune) bool { return r == '|' }) {
 			f := shellFields(cmd)
+			// What follows -- runs in the container.
+			if i := slices.Index(f, "--"); i >= 0 {
+				f = f[:i]
+			}
 			if len(f) < 3 || f[0] != "kubectl" {
 				continue
 			}
@@ -233,6 +237,7 @@ func TestDocPerms(t *testing.T) {
 		{"watch", "## A\n```\nkubectl get relays -w\nkubectl get relaydrain/r --watch-only\nkubectl get controlterms --watch\n```\n",
 			"dra.voip/controlterms list a,dra.voip/controlterms watch a,dra.voip/relaydrains get a,dra.voip/relaydrains watch a," +
 				"dra.voip/relays list a,dra.voip/relays watch a"},
+		{"exec", "## A\n```\nkubectl exec -n ns deploy/x -c y -- cmd --flag relays\n```\n", ""},
 		{"other commands", "## A\n```\nkubectl describe relay r\nkubectl wait --for=condition=Done relaydrain/r\nkubectl logs deploy/x\n```\n",
 			"dra.voip/relaydrains wait a,dra.voip/relays describe a"},
 	} {

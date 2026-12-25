@@ -32,7 +32,7 @@ roles:
 
 | Section | Needs |
 |---|---|
-| What to look at | list `resourceslices`; get `pods` and `pods/log` in `dra-voip-system` |
+| What to look at | list `resourceslices`; get `pods` and `pods/log` in `dra-voip-system`; only to read `auth_ready`, get `deployments` and create `pods/exec` in Kamailio's namespace; for the `Opened` Event, list `events` there |
 | Prepare retries with a stale witness | list `events` in every namespace; get `deployments`, `pods` and `pods/log` in `dra-voip-system` and in Kamailio's namespace |
 | Retiring a block | delete `pods` in the relays' namespaces |
 | Transferring an address | delete `pods` in the relays' namespaces and in `dra-voip-system` |
@@ -105,8 +105,30 @@ kubectl get controlterms -o json |
 After a restart of Kamailio's container, its Pod can be Ready before the executor opens
 Kamailio again, and new calls get 503 until then. The ControlTerm can meanwhile still say
 `Open` from before the restart: Kamailio is open again once `Open` comes with a new
-incarnation in the reason. In six restarts on kind, the Pod was Ready 0.6 to 1.6 s before
-the admission was back at `Open`.
+incarnation in the reason. Note the incarnation before a planned restart. After an
+unplanned one, ask Kamailio itself: `auth_ready` is 0 from each start of Kamailio until
+the executor opens it, and a `value` of 1 means that Kamailio admitted new calls at the
+moment of the reading.
+
+```
+kubectl exec -n kamailio deploy/kamailio -c kamailio -- kamcmd pv.shvGet auth_ready
+```
+
+An error or no value tells neither, so run it again. If the value stays 0, read the
+ControlTerm's reason and see
+[Reopening Kamailio after its executor closed it](#reopening-kamailio-after-its-executor-closed-it).
+Few should have the right to use `kubectl exec` in Kamailio's namespace
+([known issues](known-issues.md#namespaces-exempt-from-pod-security)). Without it, go by
+the ControlTerm and the Event below.
+
+At each opening the executor also creates an Event with the reason `Opened` about the
+Kamailio Pod, in the Pod's namespace, which names the incarnation. Only an Event later
+than the start of Kamailio's container tells of the new incarnation. The executor does
+not try a failed write of the Event again, so without the Event Kamailio can still be
+open.
+
+In six restarts on kind, the Pod was Ready 0.6 to 1.6 s before the admission was back at
+`Open`. It can take longer.
 
 dra-voip-node logs each change of a block's state as a line of JSON after
 `dravoip-event `, with the block, the state it left and the state it entered:
