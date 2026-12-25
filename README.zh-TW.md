@@ -86,6 +86,8 @@ relay Pod 和 dra-voip-node 使用 `hostNetwork: true`。NetworkPolicy 對這種
 
 節點、以 `hostNetwork` 執行的 workload 和叢集管理者都受信任。惡意租戶不在範圍內。[已知問題](docs/known-issues.md)列出第一版的限制，以及它們對管理者的影響。
 
+各元件的 Prometheus metrics 預設關閉。[Metrics 文件](docs/metrics.md)說明如何開啟，並列出每個 metric 可用來判斷的告警或 rollback 訊號。
+
 Helm chart 可以安裝在 Kubernetes 1.37 以上。在 1.37 上，`DRADeviceTaints` feature gate 必須維持開啟（預設就是開啟），因為不是空閒的區塊所帶的 taint 要靠它才會生效；1.38 起則固定開啟。CI 的 kind 測試在 Kubernetes v1.38.0 上執行，其中 [K02](docs/cases/g1.md#k02) 和 [K03](docs/cases/g1.md#k03) 也在 v1.37.0 上執行。admission 測試和實驗環境使用 v1.38.0。
 
 叢集應執行 Kubernetes 1.37.4 以上。節點的 containerd 應為 2.3.9 或更新的 2.3 版，或 2.4.4 以上；runc 應為 1.5.4 或更新的 1.5 版，或 1.6.1 以上。這些版本修正的問題列在 [Kubernetes](https://github.com/kubernetes/kubernetes/blob/master/CHANGELOG/CHANGELOG-1.37.md)、[containerd](https://github.com/containerd/containerd/releases) 和 [runc](https://github.com/opencontainers/runc/releases) 的 release notes。實驗環境的 Kubernetes 節點由 [hack/lab/vm/install.sh](hack/lab/vm/install.sh) 安裝 containerd 2.3.9 和 runc 1.5.4，測試用的 kind 節點則是 kindest/base v20260820 帶的 containerd 2.3.4 和 runc 1.4.3。
