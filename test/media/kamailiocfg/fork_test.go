@@ -446,7 +446,10 @@ func TestG2ForkBranchNotOffered(t *testing.T) {
 	if d := recv(t, b.deleted, "the call's delete"); ngField(d, "via-branch") != "" {
 		t.Errorf("first delete %s, want the call's", d)
 	}
-	if !strings.Contains(k.logLines("G2-BRANCH-NOT-OFFERED"), "ci=fork-not-offered") {
+	// podman reads the log from the journal, which can be seconds late.
+	if !eventuallyWithin(time.Minute, func() bool {
+		return strings.Contains(k.logLines("G2-BRANCH-NOT-OFFERED"), "ci=fork-not-offered")
+	}) {
 		t.Errorf("the second branch was offered:\n%s", k.logLines("G2-"))
 	}
 }
