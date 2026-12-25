@@ -101,6 +101,8 @@ var cases = []g3.Case{
 		{Name: "override", Driver: "test/e2e/g2/k05.sh", Env: []string{"K05_SET=k06"}},
 		{Name: "second-start", Also: []string{"NG06"}},
 	}},
+	{ID: "M03", Driver: "test/e2e/g2/m03.sh", LabDriver: "test/e2e/g2/m03.sh", G2: true, Blocks: 2, BlocksOn: "worker-a",
+		Variants: []g3.Variant{{Name: "run"}}},
 	{ID: "M07", LabDriver: "test/e2e/g3/m07lab.sh", G2: true, Variants: []g3.Variant{
 		{Name: "sigterm", Env: []string{"M07_VARIANT=sigterm"}},
 		{Name: "sigkill", Env: []string{"M07_VARIANT=sigkill"}},
