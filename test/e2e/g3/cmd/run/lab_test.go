@@ -1053,6 +1053,7 @@ esac
 // reason it is Pending on the second, and the new voip-controller Ready
 // on the third.
 func TestX03LabDriver(t *testing.T) {
+	t.Parallel()
 	kubectl := `count() { echo >>"$LAB_STATE/$1"; wc -l <"$LAB_STATE/$1"; }
 case "$*" in
 *"-l app.kubernetes.io/name=voip-controller -o json"*)
@@ -1261,6 +1262,7 @@ func runD08(t *testing.T, env []string, out string) ([]byte, error) {
 // then it deletes relay-a, and once relay-b runs on relay-a's block, calls
 // through it.
 func TestD08LabDriver(t *testing.T) {
+	t.Parallel()
 	env, calls, out := d08Lab(t, "")
 	if b, err := runD08(t, env, out); err != nil {
 		t.Fatalf("d08lab.sh: %v\n%s", err, b)
@@ -1305,6 +1307,7 @@ func TestD08LabDriver(t *testing.T) {
 // as handover.sh does, so the D08 judge reads lab runs as kind runs; one
 // during relay-a's call stops it, and its exit is kept.
 func TestD08LabDriverStops(t *testing.T) {
+	t.Parallel()
 	const restart = "the call through relay-a and the restart of dra-voip-node"
 	for _, tc := range []struct {
 		first, reason, step string
@@ -1333,32 +1336,35 @@ func TestD08LabDriverStops(t *testing.T) {
 			reason: "relay-b runs on worker-a with b2, not on worker-a with b1", step: "relay-b takes the block", absent: "summary/4-relay-b.json"},
 		{files: []string{"lost-call-b"}, reason: "packets of the call through relay-b were lost", step: "the call through relay-b"},
 	} {
-		first := ""
-		if tc.first != "" {
-			first = "case \"$*\" in " + tc.first + " esac\n"
-		}
-		env, _, out := d08Lab(t, first, tc.files...)
-		if b, err := runD08(t, env, out); err == nil {
-			t.Fatalf("d08lab.sh succeeded, want %q:\n%s", tc.reason, b)
-		}
-		b, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
-		lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
-		if n := len(lines); n < 2 || !strings.HasPrefix(lines[n-2], "demo: "+tc.reason) || lines[n-1] != "demo: stopped at: "+tc.step {
-			t.Errorf("steps.txt ends %q, want the reason %q and then the step %q", b, tc.reason, tc.step)
-		}
-		if tc.step == restart {
-			if b, err := os.ReadFile(filepath.Join(out, "call-a.exit")); err != nil {
-				t.Errorf("%s: no call-a.exit, want relay-a's call stopped and its exit kept: %v", tc.reason, err)
-			} else if tc.files == nil && string(b) == "0\n" {
-				t.Errorf("%s: call-a.exit is 0, want the call stopped", tc.reason)
+		t.Run(tc.reason, func(t *testing.T) {
+			t.Parallel()
+			first := ""
+			if tc.first != "" {
+				first = "case \"$*\" in " + tc.first + " esac\n"
 			}
-		}
-		if m, _ := os.ReadFile(filepath.Join(out, "marks.tsv")); tc.unmarked != "" && strings.Contains(string(m), tc.unmarked+"\t") {
-			t.Errorf("%s: marks.tsv has %s:\n%s", tc.reason, tc.unmarked, m)
-		}
-		if _, err := os.Stat(filepath.Join(out, tc.absent)); tc.absent != "" && err == nil {
-			t.Errorf("%s: %s exists", tc.reason, tc.absent)
-		}
+			env, _, out := d08Lab(t, first, tc.files...)
+			if b, err := runD08(t, env, out); err == nil {
+				t.Fatalf("d08lab.sh succeeded, want %q:\n%s", tc.reason, b)
+			}
+			b, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+			lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+			if n := len(lines); n < 2 || !strings.HasPrefix(lines[n-2], "demo: "+tc.reason) || lines[n-1] != "demo: stopped at: "+tc.step {
+				t.Errorf("steps.txt ends %q, want the reason %q and then the step %q", b, tc.reason, tc.step)
+			}
+			if tc.step == restart {
+				if b, err := os.ReadFile(filepath.Join(out, "call-a.exit")); err != nil {
+					t.Errorf("%s: no call-a.exit, want relay-a's call stopped and its exit kept: %v", tc.reason, err)
+				} else if tc.files == nil && string(b) == "0\n" {
+					t.Errorf("%s: call-a.exit is 0, want the call stopped", tc.reason)
+				}
+			}
+			if m, _ := os.ReadFile(filepath.Join(out, "marks.tsv")); tc.unmarked != "" && strings.Contains(string(m), tc.unmarked+"\t") {
+				t.Errorf("%s: marks.tsv has %s:\n%s", tc.reason, tc.unmarked, m)
+			}
+			if _, err := os.Stat(filepath.Join(out, tc.absent)); tc.absent != "" && err == nil {
+				t.Errorf("%s: %s exists", tc.reason, tc.absent)
+			}
+		})
 	}
 }
 
@@ -1447,6 +1453,7 @@ esac
 }
 
 func TestD03LabDriver(t *testing.T) {
+	t.Parallel()
 	kubectl := `case "$*" in
 *"--watch"*) echo '{"type": "ADDED", "object": {}}'; exec sleep 60 ;;
 *"pod relay-"*) echo '{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}' ;;

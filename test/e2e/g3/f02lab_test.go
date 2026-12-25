@@ -390,6 +390,7 @@ func TestF02LabOutputGone(t *testing.T) {
 // A TERM to the run's process group, as the g3 runner sends, reaches
 // g0run once, from finish, which waits for g0run before kubelet goes on.
 func TestF02LabGroupTerm(t *testing.T) {
+	t.Parallel()
 	_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_GROUP_TERM=1")
 	want := []string{"g0run got a signal", "g0run exits", "ssh sudo systemctl kill --signal CONT kubelet"}
 	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
@@ -400,8 +401,10 @@ func TestF02LabGroupTerm(t *testing.T) {
 // An INT, TERM or HUP that comes after g0run starts and before cut holds
 // its pid still reaches g0run once, from finish.
 func TestF02LabTermBeforeCut(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []string{"INT", "TERM", "HUP"} {
 		t.Run(sig, func(t *testing.T) {
+			t.Parallel()
 			_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_WAITS=1", signalAtCut(t, sig))
 			want := []string{"g0run got a signal", "g0run exits", "ssh sudo systemctl kill --signal CONT kubelet"}
 			if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
@@ -414,6 +417,7 @@ func TestF02LabTermBeforeCut(t *testing.T) {
 // finish run by a subshell, as one forked as a signal came may, does
 // nothing; g0run gets its one signal from the driver's own finish.
 func TestF02LabSubshellFinish(t *testing.T) {
+	t.Parallel()
 	_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_WAITS=1", finishInSubshell(t))
 	want := []string{"g0run got a signal", "g0run exits", "ssh sudo systemctl kill --signal CONT kubelet"}
 	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
@@ -424,8 +428,10 @@ func TestF02LabSubshellFinish(t *testing.T) {
 // finish goes on after a step that failed: finish.txt that does not
 // open, or a watch-whole that touch cannot write.
 func TestF02LabFinishFails(t *testing.T) {
+	t.Parallel()
 	for _, fake := range []string{"FAKE_FINISH_DIR=1", "FAKE_TOUCH_FAILS=1"} {
 		t.Run(fake, func(t *testing.T) {
+			t.Parallel()
 			_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_G0RUN_WAITS=1", signalAtCut(t, "TERM"), fake)
 			want := []string{"g0run got a signal", "ssh sudo systemctl kill --signal CONT kubelet", "out-of-service-", "f02-binder.yaml",
 				"sudo systemctl stop g3-node-log"}

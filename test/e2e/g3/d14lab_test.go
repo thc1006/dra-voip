@@ -106,6 +106,7 @@ echo '{"vm": "worker-a", "name": "d14", "op": "x"}'
 // what the D14 judge reads. A disk snapshot or revert boots worker-a, so
 // table inet dravoip is put back after each.
 func TestD14LabVariants(t *testing.T) {
+	t.Parallel()
 	// The driver waits for the taint, the watch's first event and the
 	// quarantines, which the fake gives late.
 	slices, bq := "get resourceslices -o json", "get blockquarantines -o json"
@@ -124,6 +125,7 @@ func TestD14LabVariants(t *testing.T) {
 			"fault-hits.log", bq, bq, "ssh dravoip@10.78.0.11 sudo crictl ps", "labctl worker-snapshot-delete"}, obs: 5},
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
+			t.Parallel()
 			out, calls, err := runD14Lab(t, "D14_VARIANT="+tc.variant)
 			if err != nil {
 				t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
@@ -148,6 +150,7 @@ func TestD14LabVariants(t *testing.T) {
 // A run whose voip-controller was on worker-a at the snapshot is judged
 // void for that alone.
 func TestD14LabControllerOnWorker(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD14Lab(t, "D14_VARIANT=memory-after-witness", "FAKE_CONTROLLER_NODE=worker-a")
 	if err != nil {
 		t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
@@ -162,8 +165,10 @@ func TestD14LabControllerOnWorker(t *testing.T) {
 // The paused Prepare waits for the release file at the variant's fault
 // point.
 func TestD14LabFaults(t *testing.T) {
+	t.Parallel()
 	for _, point := range []string{"after-witness", "after-base-read", "after-cas"} {
 		t.Run(point, func(t *testing.T) {
+			t.Parallel()
 			out, calls, err := runD14Lab(t, "D14_VARIANT=memory-"+point)
 			if err != nil {
 				t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
@@ -182,6 +187,7 @@ func TestD14LabFaults(t *testing.T) {
 
 // A slice watch that ended early leaves no watch-whole.
 func TestD14LabWatchEnded(t *testing.T) {
+	t.Parallel()
 	out, calls, err := runD14Lab(t, "D14_VARIANT=disk", "FAKE_WATCH_ENDS=1")
 	if err != nil {
 		t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
@@ -194,6 +200,7 @@ func TestD14LabWatchEnded(t *testing.T) {
 // A failed disk revert still deletes the snapshot. A disk run wrote no
 // faults.json, so it has none to remove.
 func TestD14LabDeletesSnapshot(t *testing.T) {
+	t.Parallel()
 	_, calls, err := runD14Lab(t, "D14_VARIANT=disk", "FAKE_REVERT_FAIL=1")
 	if err == nil || !strings.Contains(calls, "labctl worker-snapshot-delete") || strings.Contains(calls, "faults.json") {
 		t.Errorf("d14lab.sh with a failed revert: error %v, calls\n%s\nwant an error, the snapshot deleted and no faults.json call", err, calls)
@@ -204,6 +211,7 @@ func TestD14LabDeletesSnapshot(t *testing.T) {
 // Prepare and removes the file, and a failed removal does not keep the
 // snapshot.
 func TestD14LabDisarms(t *testing.T) {
+	t.Parallel()
 	disarm := "ssh dravoip@10.78.0.11 sudo touch /var/lib/dra-voip/d14-release; sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/fault-hits.log\n"
 	for _, tc := range []struct {
 		fail []string
@@ -224,6 +232,7 @@ func TestD14LabDisarms(t *testing.T) {
 // left from before, and removes what it left once it has copied what the
 // judge reads, without touching the release file after that.
 func TestD14LabCleansWorker(t *testing.T) {
+	t.Parallel()
 	_, calls, err := runD14Lab(t, "D14_VARIANT=memory-after-cas")
 	rm := "ssh dravoip@10.78.0.11 sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/d14-release /var/lib/dra-voip/fault-hits.log\n"
 	want := []string{rm, "ssh dravoip@10.78.0.11 sudo tee /var/lib/dra-voip/faults.json",
@@ -236,6 +245,7 @@ func TestD14LabCleansWorker(t *testing.T) {
 
 // A run that cannot clean worker-a fails, before it arms and at its end.
 func TestD14LabCleanFails(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		from  string
 		armed bool
