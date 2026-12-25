@@ -364,8 +364,9 @@ func (r *runner) response(m Msg) {
 		r.resendAck(m)
 	case r.client.final.Start != "":
 		r.final(r.client.req, r.client.final)
-	case r.ending:
-		// A provisional response to the first INVITE a stop cancels.
+	case r.ending, r.running && r.Steps[r.step].Cancel == "ringing" && strings.HasPrefix(m.Start, "SIP/2.0 180 "):
+		// A provisional response to the first INVITE, which a stop or its
+		// step cancels.
 		r.cancelInvite()
 	}
 }
