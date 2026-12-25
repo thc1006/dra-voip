@@ -163,7 +163,8 @@ kubectl)
       echo "dravoip-event {\"kind\": \"block-state\", \"data\": {\"block\": \"b0\", \"from\": \"${m%:*}\", \"to\": \"${m#*:}\"}}"
     done ;;
   *"range .items"*) echo "node-a worker-a" ;;
-  *"get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json"*) echo '{"items": [{"metadata": {"name": "kamailio-0"}}]}' ;;
+  *"get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json"*)
+    jq -n --argjson n "${FAKE_KAMAILIO_PODS:-1}" '{items: [range($n) | {metadata: {name: "kamailio-\(.)"}}]}' ;;
   *"get blockquarantines -o json"*) echo '{"items": [{"spec": {"node": "worker-a", "block": "b0", "reason": "UnplannedEnd"}}]}' ;;
   *"-o json"*) echo '{"items": []}' ;;
   esac
@@ -349,6 +350,14 @@ rm "$T/stage/bin/g0run"
 for w in "m01 -state $T/state -out $T/m01/m01 -lock-fd 9 -g2 $T/m01 -g2-mark g2path-11" \
   "variant -case M01 -purpose formal -seed 12 -state $T/state -out $T/variant/m01 -lock-fd 9 -g2 $T/variant -g2-mark g2path-12"; do
   grep -qxF "lab $w" "$T/g0run.args" || fail "g0run lab $w: not in $(cat "$T/g0run.args")"
+done
+
+# Kamailio's label must match one Pod.
+for n in 0 2; do
+  DEMO_SEED=$((20 + n)) FAKE_KAMAILIO_PODS=$n g2path "$T/stage" "$T/pods$n"
+  ((rc == 1)) || fail "$n Kamailio Pods: exit $rc"
+  grep -q "app.kubernetes.io/name=kamailio matches $n Pods in kamailio" "$T/pods$n/steps.txt" || fail "$n Kamailio Pods: no step says so"
+  [[ ! -e $T/pods$n/kamailio-pod-at-call.json ]] || fail "$n Kamailio Pods: a Pod file kept"
 done
 
 # A failed journal read leaves no file of it.
