@@ -57,7 +57,7 @@ import (
 
 const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min-available GiB]
                  [-network NAME -subnet CIDR (-relay IP -relay-ng-port PORT -relay-media FIRST-LAST
-                  -relay-image ID[=REF] -relay-argv JSON)...]
+                  -relay-image ID[=REF] -relay-argv JSON)... [-offer-flag FLAG]...]
                  [-podman-root DIR -podman-runroot DIR]
        g0run portblock (-out DIR | -out-root DIR) [-min-available GiB] [-nftclock PATH]
                  [-podman-root DIR -podman-runroot DIR]
@@ -84,7 +84,9 @@ another image of the run. Each of the five relay flags is given once for each re
 order. With two, ua-c calls ua-d through the second relay during ua-a's
 call, both calls start together, and the smoke checks cover ua-c's call
 too, whose checks that do not name its UAs start with "ua-c's call", and
-check each UA's recording against the tones of the other call. The run needs
+check each UA's recording against the tones of the other call. Each
+FLAG of -network is added to the flags of Kamailio's rtpengine_offer, as
+direction=external for a relay that has more than one interface. The run needs
 MemAvailable over -min-available GiB, by default DRAVOIP_MIN_AVAILABLE_GIB
 or 4, and the CONTAINER_RUNTIME command, podman by default, on PATH; with
 docker, the capture runs tcpdump on the host through sudo -n. With
@@ -313,9 +315,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		s, runErr = runItem(ctx, rt, td, dir, runID, c, bins, o.item.CaseID, o.item.Variant, o.seed, runjson.Purpose(o.purpose))
 	default:
 		if o.beside != nil {
-			s, runErr = runBeside(ctx, rt, td, t, dir, runID, c, *o.beside)
+			s, runErr = runBeside(ctx, rt, td, t, dir, runID, c, *o.beside, o.variant)
 		} else {
-			s, runErr = runM01(ctx, rt, td, t, dir, runID, c)
+			s, runErr = runM01(ctx, rt, td, t, dir, runID, c, o.variant)
 		}
 	}
 	// The run is torn down; the next one may start.
@@ -530,6 +532,8 @@ type runOpts struct {
 	relays       []g0a.Container   // the relays of -network
 	pulled       []g0a.Image       // their images given with REF
 	beside       *g0a.Call         // ua-c's call, with a second relay
+	// variant has the offer flags of -network.
+	variant kamailiocfg.Variant
 }
 
 func parse(args []string, t topology.Topology) (runOpts, error) {
@@ -561,6 +565,7 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 		f.Func("relay-media", "", add(&media))
 		f.Func("relay-image", "", add(&images))
 		f.Func("relay-argv", "", add(&argvs))
+		f.Func("offer-flag", "", add(&o.variant.OfferFlags))
 	case "variant":
 		f.StringVar(&caseID, "case", "", "")
 		f.StringVar(&variant, "variant", "", "")
@@ -598,6 +603,8 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 	case (network == "") != (subnet == "") || (network == "") != (len(relays) == 0) || len(relays) > 2 ||
 		len(ngPorts) != len(relays) || len(media) != len(relays) || len(images) != len(relays) || len(argvs) != len(relays):
 		return o, errors.New("-network and -subnet go with -relay, -relay-ng-port, -relay-media, -relay-image and -relay-argv, once for each of one or two relays")
+	case network == "" && len(o.variant.OfferFlags) > 0:
+		return o, errors.New("-offer-flag goes with -network")
 	case network != "" && o.inst != instance{}:
 		return o, errors.New("-network runs in the default libpod instance, without -podman-root and -podman-runroot")
 	case o.kind == "variant" && o.oracle == "":
@@ -671,6 +678,9 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 		if len(relays) == 2 {
 			o.beside = &g0a.Call{Caller: "ua-c", Callee: "ua-d", Duration: o.call.Duration}
 		}
+	}
+	if err := kamailiocfg.WriteVariant(io.Discard, o.variant); err != nil {
+		return o, err
 	}
 	if _, err := strconv.ParseUint(cmp.Or(o.minAvailable, "4"), 10, 16); err != nil {
 		return o, fmt.Errorf("-min-available %q is not a whole number of GiB", o.minAvailable)

@@ -29,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -75,9 +76,9 @@ func holdLock(t *testing.T, path string) *os.File {
 // wrapRunM01 calls before ahead of the RunM01 that fakeRun set.
 func wrapRunM01(before func()) {
 	inner := runM01
-	runM01 = func(ctx context.Context, rt *containers.Runtime, td g0a.Tcpdump, tp topology.Topology, dir, runID string, c g0a.Call) (g0a.Session, error) {
+	runM01 = func(ctx context.Context, rt *containers.Runtime, td g0a.Tcpdump, tp topology.Topology, dir, runID string, c g0a.Call, v kamailiocfg.Variant) (g0a.Session, error) {
 		before()
-		return inner(ctx, rt, td, tp, dir, runID, c)
+		return inner(ctx, rt, td, tp, dir, runID, c, v)
 	}
 }
 

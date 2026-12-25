@@ -29,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -122,9 +123,9 @@ func TestInstanceNotForNetwork(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	var global []string
 	run := runM01
-	runM01 = func(ctx context.Context, rt *containers.Runtime, td g0a.Tcpdump, tp topology.Topology, dir, runID string, c g0a.Call) (g0a.Session, error) {
+	runM01 = func(ctx context.Context, rt *containers.Runtime, td g0a.Tcpdump, tp topology.Topology, dir, runID string, c g0a.Call, v kamailiocfg.Variant) (g0a.Session, error) {
 		global = rt.Global()
-		return run(ctx, rt, td, tp, dir, runID, c)
+		return run(ctx, rt, td, tp, dir, runID, c, v)
 	}
 	code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run"), "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24",
 		"-relay", "10.89.1.3", "-relay-ng-port", "25001", "-relay-media", "20000-20255", "-relay-image", relayImage, "-relay-argv", relayArgv)

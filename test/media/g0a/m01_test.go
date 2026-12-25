@@ -256,6 +256,30 @@ func TestRunM01Order(t *testing.T) {
 	}
 }
 
+// RunM01 and RunBeside write the config of the variant they are given.
+func TestRunVariant(t *testing.T) {
+	v := kamailiocfg.Variant{OfferFlags: []string{"direction=external"}}
+	b := Call{Caller: "ua-c", Callee: "ua-d", Duration: m01.Duration}
+	for name, run := range map[string]func(*containers.Runtime, string) (Session, error){
+		"RunM01": func(rt *containers.Runtime, dir string) (Session, error) {
+			return RunM01(t.Context(), rt, Tcpdump{}, topology.G0a(), dir, "r1", m01, v)
+		},
+		"RunBeside": func(rt *containers.Runtime, dir string) (Session, error) {
+			return RunBeside(t.Context(), rt, Tcpdump{}, topology.G0a(), dir, "r1", m01, b, v)
+		},
+	} {
+		dir := runDir(t)
+		// The run ends where it would make its network.
+		if _, err := run(m01Host(t).on("network create", fixed("", exit(1))).runtime(), dir); err == nil {
+			t.Errorf("%s: no error without a network", name)
+		}
+		cfg, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg"))
+		if err != nil || !strings.Contains(string(cfg), "direction=external") {
+			t.Errorf("%s: g0-variant.cfg %q, %v; want direction=external", name, cfg, err)
+		}
+	}
+}
+
 // fakeClock is a clock in another zone that advances 1ms per reading and
 // by each sleep.
 type fakeClock struct {
