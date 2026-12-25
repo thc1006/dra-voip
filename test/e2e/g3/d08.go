@@ -41,7 +41,8 @@ import (
 // before and after. Kept says whether relay-b then got relay-a's block,
 // and Conflicts are the conflicts of the records at that time. Stopped is
 // the step the script stopped at, or "", and Failed the line before it.
-// Next is dra-voip-node's next Pod after the wait for it, nil if not read.
+// Next is dra-voip-node's next Pod after the wait for it, nil if not read,
+// and Return what was seen of its node meanwhile.
 type Replacement struct {
 	Call            runjson.Run
 	Marks           map[string]time.Time
@@ -50,6 +51,7 @@ type Replacement struct {
 	Conflicts       int
 	Stopped, Failed string
 	Next            *corev1.Pod
+	Return          *g1.Return
 }
 
 // identityKinds are the first words of handover.sh's identity lines.
@@ -123,8 +125,8 @@ func (r Replacement) waited() bool {
 }
 
 // NodeReady judges d08-node-ready: dra-voip-node's next Pod was Ready. It
-// fails only when the wait ran its whole time and the Pod's status after it
-// is not Ready.
+// fails only when the wait ran its whole time, the Pod's status after it is
+// not Ready and r.Return rules the node out as the reason.
 func NodeReady(r Replacement) g1.Observation {
 	const kind = "d08-node-ready"
 	if r.neverReady() {
@@ -137,7 +139,12 @@ func NodeReady(r Replacement) g1.Observation {
 		case !r.waited():
 			voids = append(voids, "the wait for dra-voip-node's next Pod ended before its time")
 		default:
-			return g1.NewObservation(kind, []string{"dra-voip-node's next Pod " + r.Next.Name + " was not Ready when the wait for it ended"}, nil)
+			why := []string{"dra-voip-node's next Pod " + r.Next.Name + " was not Ready when the wait for it ended"}
+			gaps := r.Return.Gaps()
+			if len(gaps) == 0 {
+				return g1.NewObservation(kind, why, nil)
+			}
+			voids = append(why, gaps...)
 		}
 		return g1.NewObservation(kind, nil, voids)
 	}
@@ -314,6 +321,9 @@ func D08(dir string) ([]g1.Observation, error) {
 	var next corev1.Pod
 	if err := readJSON(filepath.Join(dir, "node-pod-after.json"), &next); err == nil && next.Name != "" {
 		r.Next = &next
+		if r.Return, err = readReturn(dir, next.Spec.NodeName, true); err != nil {
+			return nil, err
+		}
 	}
 	// handover.sh takes this snapshot once relay-b is Ready on the block.
 	var objects struct {
