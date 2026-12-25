@@ -29,7 +29,7 @@ if (($# != 1)); then
 fi
 awk -F '|' -v tag="$1" '
   function trim(s) { gsub(/^ +| +$/, "", s); return s }
-  function fail(why) { print "core-cases.sh: docs/acceptance.md: " why >"/dev/stderr"; failed = 1; exit 1 }
+  function fail(why) { print "::error::docs/acceptance.md: " why >"/dev/stderr"; failed = 1; exit 1 }
   !/^ *\|/ && /\|/ { fail("line " NR " has a | but does not start with one") }
   table && !/^ *\|/ && /[^ \t]/ { fail("line " NR " cuts a table") }
   !/^ *\|/ { table = 0; next }
@@ -37,9 +37,13 @@ awk -F '|' -v tag="$1" '
     if (cases) fail("a table or the rest of one at line " NR ", below the case table")
     table = 1
     split("", col)
-    for (i = 2; i < NF; i++) col[trim($i)] = i
+    for (i = 2; i < NF; i++) {
+      if (trim($i) in col) fail("line " NR " has the column " trim($i) " twice")
+      col[trim($i)] = i
+    }
     cases = ("Case" in col) && ("Core" in col) && ("Verdict" in col)
-    if (!cases && ("Case" in col || "Core" in col)) fail("the table at line " NR " lacks the column Case, Core or Verdict")
+    if (!cases && !(NF == 4 && "Verdict" in col && "Meaning" in col))
+      fail("the table at line " NR " lacks the column Case, Core or Verdict and is not the one of Verdict and Meaning")
     n = NF
     next
   }
@@ -50,6 +54,8 @@ awk -F '|' -v tag="$1" '
     verdict = trim($col["Verdict"])
     id = trim($col["Case"])
     gsub(/^\[|\].*/, "", id)
+    if (id in seen) fail("case " id " has two rows")
+    seen[id] = 1
     if (core == "Yes") {
       total++
       if (verdict != "PASS") { open++; rows = rows "| " id " | " verdict " |\n" }
