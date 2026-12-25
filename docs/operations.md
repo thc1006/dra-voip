@@ -167,6 +167,18 @@ ControlTerm. *Not yet run from this guide.* If the upgrade fails at the end of i
 If the upgrade failed, run it again: at once when the ControlTerm is missing, otherwise once
 Kamailio is open.
 
+A RelayEpoch is valid only for a block that its node owns in the EndpointOwnership, at the
+incarnation and with the Kamailio set of the record. After a transfer, the new owner must
+have written the record too. No other RelayEpoch registers a set or makes it a candidate. If
+the phase of such a RelayEpoch is `Registrable` or `Draining`, voip-controller logs the
+reason and records a Warning Event `NotBlockOwner` about it, once while the reason stays the
+same. After a transfer that is expected for a RelayEpoch of the old node. The Events are in
+the namespace `default`:
+
+```
+kubectl get events -n default --field-selector reason=NotBlockOwner
+```
+
 ## Prepare retries with a stale witness
 
 dra-voip-node refuses a witness whose read time is too far from the `Date` of the API
@@ -510,7 +522,9 @@ relay that is still Starting is stopped once it is Serving, so one of protocol 1
 stopped this way. dra-voip-node moves the block to Quarantined, with the reason
 `ForcedStop`, before it kills the relay, so each forced stop costs a block. While the
 executor is down, Kamailio can still pick that relay for new calls, and they can fail
-until the executor runs again and has applied the change.
+until the executor runs again and has applied the change. For a relay whose node
+does not own its block, voip-controller changes no set and asks once the set is no
+candidate for that relay.
 
 The deadline of 14,734 seconds is longer than the 14,400 seconds after its ACK at which
 Kamailio ends a call. A relay Pod of protocol 2 has a grace period of 600 seconds, and
