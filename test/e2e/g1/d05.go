@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"cmp"
 	"encoding/json"
 	"path"
 	"slices"
@@ -89,10 +90,14 @@ func OwnEffects(u Unprepared) Observation {
 			u.UID, u.Other)
 		return c.done()
 	}
-	at, done := unprepared(&c, u.Record, u.UID)
-	if u.Variant == "claim-deleted" && done && (u.Deleted.IsZero() || at <= u.Deleted.UnixNano()) {
+	at, done, failed := unprepared(&c, u.Record, u.UID)
+	switch {
+	case !done && failed == "": // void already
+	case u.Variant == "claim-deleted" && (u.Deleted.IsZero() || at <= u.Deleted.UnixNano()):
 		c.voidf("environment-assumption", "claim %s was unprepared at %s, not after it was seen gone (%s)",
 			u.UID, time.Unix(0, at).UTC().Format(time.RFC3339Nano), u.Deleted.UTC().Format(time.RFC3339Nano))
+	case !done:
+		c.fail("no Unprepare of claim %s succeeded, the last got %q", u.UID, failed)
 	}
 	var dev resourceapi.Device
 	starting := json.Unmarshal([]byte(u.Before.Devices[other.Block]), &dev) == nil && DeviceState(dev) == "Starting"
@@ -125,14 +130,14 @@ func OwnEffects(u Unprepared) Observation {
 	return c.done()
 }
 
-// unprepared returns when the node's first Unprepare of uid started and
-// whether one of uid succeeded; c is void without one, or when the record
-// is not whole.
-func unprepared(c *check, record []events.Event, uid string) (at int64, done bool) {
+// unprepared returns when the node's first Unprepare of uid started,
+// whether one of uid succeeded, and the error of the last that did not; c
+// is void when none was answered, or when the record is not whole.
+func unprepared(c *check, record []events.Event, uid string) (at int64, done bool, failed string) {
 	for i, e := range record {
 		if e.Seq != uint64(i+1) {
 			c.voidf("observation-requirement", "event %d is missing from the record", i+1)
-			return 0, false
+			return 0, false, ""
 		}
 		var d struct {
 			Claims       []string
@@ -144,14 +149,14 @@ func unprepared(c *check, record []events.Event, uid string) (at int64, done boo
 		switch {
 		case e.Kind == "unprepare" && at == 0 && slices.Contains(d.Claims, uid):
 			at = e.Realtime
-		case e.Kind == "unprepare-result" && d.Claim == uid && d.Error == "":
-			done = true
+		case e.Kind == "unprepare-result" && d.Claim == uid:
+			done, failed = done || d.Error == "", cmp.Or(d.Error, failed)
 		}
 	}
-	if !done {
-		c.voidf("observation-requirement", "dra-voip-node recorded no Unprepare of claim %s that succeeded", uid)
+	if !done && failed == "" {
+		c.voidf("observation-requirement", "dra-voip-node recorded no answered Unprepare of claim %s", uid)
 	}
-	return at, done
+	return at, done, failed
 }
 
 // same reports whether a and b are equal as JSON.
