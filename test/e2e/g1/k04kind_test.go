@@ -112,31 +112,20 @@ func (k *caseRun) admission(rl Relay) []Observation {
 // BlockQuarantine's time.
 func (k *caseRun) watchNegative(rl Relay) []Observation {
 	node := rl.Pod.Spec.NodeName
-	s := Shared{Node: node, Before: rl.Claim}
-	b, err := k.c.Kubectl("delete", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	k.save("binding-deleted", "harness-log", "binding-deleted.txt", b)
-	_, err = k.c.Kubectl("get", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
-	s.Unbound = err != nil && strings.Contains(err.Error(), "NotFound")
+	k.unbind("relay-pods.dra.voip")
 	ep, err := k.c.Exec(node, "cat", path.Join(files.ClaimsDir, string(rl.Claim.UID), files.EndpointName))
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("relay-1-endpoint", "container-state", "containers/relay-1-endpoint.json", ep)
-	e, err := files.DecodeEndpointJSON(ep)
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	s.Gate = e.GateIngress
-	s.Mark = k.lastEvent(node, "before-second")
+	k.lastEvent(node, "before-second")
 	pw, cw := k.watchRelays("voip-ns1")
 	second := copyPod(rl.Pod, "second")
 	second.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "endpoint", ResourceClaimName: &rl.Claim.Name}}
 	k.admit("second", "", second)
 	kind.WaitFor(120*time.Second, func() bool {
-		return k.get(&s.Second, "-n", "voip-ns1", "pod", "second") == nil && s.Second.Spec.NodeName != ""
+		var p corev1.Pod
+		return k.get(&p, "-n", "voip-ns1", "pod", "second") == nil && p.Spec.NodeName != ""
 	})
 	_, block, _ := strings.Cut(device(rl.Claim), "/")
 	var made v1alpha1.BlockQuarantineList
@@ -153,21 +142,25 @@ func (k *caseRun) watchNegative(rl Relay) []Observation {
 		return state == "Quarantined"
 	})
 	k.t.Logf("Quarantined taint seen %v, %s after the BlockQuarantine's time %s", tainted, time.Since(at).Round(time.Millisecond), at)
-	s.End = time.Now()
-	w := k.waited(pw, cw, "relay-1")
-	s.Claims, s.Whole, s.After = w.Claims, w.ClaimsWhole, w.After.Claim
-	var published resourceapi.ResourceSliceList
-	var bqs v1alpha1.BlockQuarantineList
-	var evs corev1.EventList
-	if err := errors.Join(k.get(&s.Second, "-n", "voip-ns1", "pod", "second"), k.get(&published, "resourceslices"), k.get(&bqs, "blockquarantines"), k.get(&evs, "-A", "events")); err != nil {
+	s := k.sharedEnd(node, pw, cw)
+	return []Observation{NoSecondPrepare(s), Quarantine(s)}
+}
+
+// sharedEnd saves how watch-negative ended and returns what its files hold.
+// The snapshot comes first: a taint that comes while the rest is read must
+// not count.
+func (k *caseRun) sharedEnd(node string, pw, cw *kind.Watch) Shared {
+	end := time.Now()
+	b, err := json.Marshal(end)
+	if err != nil {
 		k.t.Fatal(err)
 	}
-	s.Slices, s.Quarantines, s.Events = published.Items, bqs.Items, evs.Items
-	s.Journal = k.kubeletJournal(node, s.End)
+	k.save("end", "harness-log", "end.json", b)
 	k.snapshot("2-shared")
-	s.Record = k.logs()[node]
-	s = judged(k, "shared", s)
-	return []Observation{NoSecondPrepare(s), Quarantine(s)}
+	k.waited(pw, cw, "relay-1")
+	k.kubeletJournal(node, end)
+	k.logs()
+	return judgedRun(k, "shared", sharedInput)
 }
 
 // adminAccess deletes the binding of the policy on claim templates,
@@ -275,6 +268,19 @@ func (k *caseRun) twoContainers(rl Relay) []Observation {
 	k.snapshot("2-twice")
 	w.Record = k.logs()[other]
 	return []Observation{TwoContainers(judged(k, "twice", w))}
+}
+
+// unbind deletes the policy binding name and saves the names of those left.
+func (k *caseRun) unbind(name string) {
+	b, err := k.c.Kubectl("delete", "validatingadmissionpolicybinding", name)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("binding-deleted", "harness-log", "binding-deleted.txt", b)
+	if b, err = k.c.Kubectl("get", "validatingadmissionpolicybinding", "-o", "name"); err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("bindings-left", "harness-log", "bindings-left.txt", b)
 }
 
 // admit saves obj as name.json and creates it as user unless it is

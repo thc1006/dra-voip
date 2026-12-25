@@ -97,6 +97,16 @@ func judged[T any](k *caseRun, name string, in T) T {
 	return out
 }
 
+// judgedRun is judged of what input reads from the run's files.
+func judgedRun[T any](k *caseRun, name string, input func(*runFiles) T) T {
+	f := &runFiles{dir: k.dir}
+	in := input(f)
+	if f.err != nil {
+		k.t.Fatal(f.err)
+	}
+	return judged(k, name, in)
+}
+
 func (k *caseRun) snapshot(step string) {
 	b, err := k.c.Snapshot()
 	if err != nil {

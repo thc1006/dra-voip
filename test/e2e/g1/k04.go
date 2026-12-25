@@ -73,8 +73,8 @@ func RejectsAs(kind string, requests []Request) Observation {
 // the policy that denies it deleted (Unbound), a second Pod names
 // relay-1's claim and runs on relay-1's node. Before is the claim before
 // the second Pod, and Claims its versions that a watch saw from then
-// until End, without a break if Whole. After is the claim at End, if it
-// was read. Journal is kubelet's journal of
+// until just after End, without a break if Whole. After is the claim at
+// End, if it was read. Journal is kubelet's journal of
 // the node in journalctl's short-iso-precise form, and Record the record
 // of the node's dra-voip-node at End, whose last event before the second
 // Pod was made is Mark. Gate is relay-1's gateIngress, and Slices,
@@ -104,6 +104,35 @@ func (s Shared) versions() []resourceapi.ResourceClaim {
 		return s.Claims
 	}
 	return append(slices.Clone(s.Claims), s.After)
+}
+
+// sharedInput returns what the files of a watch-negative run hold.
+func sharedInput(f *runFiles) Shared {
+	end := f.snapshot("2-shared")
+	relay := f.snapshot("1-running").relay("voip-ns1", "relay-1")
+	node := relay.Pod.Spec.NodeName
+	s := Shared{
+		Unbound:     f.unbound("relay-pods.dra.voip"),
+		Node:        node,
+		Second:      end.relay("voip-ns1", "second").Pod,
+		Before:      relay.Claim,
+		Whole:       f.whole("claims"),
+		After:       end.relay("voip-ns1", "relay-1").Claim,
+		Journal:     string(f.read("logs/kubelet-" + node + "-iso.log")),
+		Record:      f.record("dra-voip-node-" + node),
+		Mark:        f.last("dra-voip-node-before-second"),
+		Gate:        f.gate("relay-1"),
+		Slices:      end.slices,
+		Quarantines: end.quarantines,
+		Events:      end.events,
+	}
+	f.decode("end.json", &s.End)
+	for _, cl := range watchedBy[resourceapi.ResourceClaim](f, "claims") {
+		if len(cl.OwnerReferences) > 0 && cl.OwnerReferences[0].UID == relay.Pod.UID {
+			s.Claims = append(s.Claims, cl)
+		}
+	}
+	return s
 }
 
 // NoSecondPrepare judges k04-no-second-prepare: a version of the claim

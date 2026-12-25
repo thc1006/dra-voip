@@ -1,0 +1,156 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/files"
+)
+
+// named gives r's Pod and claim the names they have in namespace ns, and
+// puts the Pod on node.
+func named(r Relay, ns, node string) Relay {
+	r.Claim.Namespace, r.Claim.Name = ns, r.Pod.Name+"-endpoint"
+	r.Claim.OwnerReferences = []metav1.OwnerReference{{UID: r.Pod.UID}}
+	r.Pod.Namespace, r.Pod.Spec.NodeName = ns, node
+	r.Pod.Status.ResourceClaimStatuses = []corev1.PodResourceClaimStatus{{Name: "endpoint", ResourceClaimName: &r.Claim.Name}}
+	return r
+}
+
+// list is a snapshot of objects and of the objects in slices of them.
+func list(t *testing.T, objects ...any) string {
+	t.Helper()
+	items := []json.RawMessage{}
+	var put func(v reflect.Value)
+	put = func(v reflect.Value) {
+		if v.Kind() == reflect.Slice {
+			for i := range v.Len() {
+				put(v.Index(i))
+			}
+			return
+		}
+		items = append(items, json.RawMessage(strings.Replace(encoded(t, v.Interface()), "{", `{"kind":"`+v.Type().Name()+`",`, 1)))
+	}
+	for _, o := range objects {
+		put(reflect.ValueOf(o))
+	}
+	return `{"items":` + encoded(t, items) + `}`
+}
+
+// watchOf is the file of a watch that saw objects.
+func watchOf[T any](t *testing.T, objects []T) string {
+	t.Helper()
+	var b strings.Builder
+	for _, o := range objects {
+		b.WriteString(`{"type":"MODIFIED","object":` + encoded(t, o) + "}\n")
+	}
+	return b.String()
+}
+
+func logOf(t *testing.T, record []events.Event) string {
+	t.Helper()
+	var b strings.Builder
+	for _, e := range record {
+		b.WriteString(events.Prefix + encoded(t, e) + "\n")
+	}
+	return b.String()
+}
+
+// endpointJSON is the endpoint.json of a relay on kind, and gate its
+// gateIngress.
+const endpointJSON = `{"advertisedIP":"10.89.0.4","authority":"dra","claimUID":"e16eca77-988b-44a2-85c1-6a81e8cc8ca2","deviceName":"ep-0ec34ac01d8d65025bc530b5",` +
+	`"gateIngress":{"bindIP":"10.89.0.4","port":25001,"transport":"UDP"},"kamailioSetID":1,"localIP":"10.89.0.4","mediaFirst":20000,"mediaLast":20255,"realm":"demo",` +
+	`"relayBackend":{"bindIP":"127.0.0.1","port":26001,"transport":"TCP"},"schemaVersion":1}`
+
+var gate = files.EndpointListener{BindIP: "10.89.0.4", Port: 25001, Transport: "UDP"}
+
+// readsBack wants input to read want from content, and an error without
+// any one of the files.
+func readsBack[T any](t *testing.T, content map[string]string, input func(*runFiles) T, want T) {
+	t.Helper()
+	dir := saveAll(t, content)
+	f := &runFiles{dir: dir}
+	got := input(f)
+	// Only the objects of a snapshot have a kind.
+	kind := regexp.MustCompile(`"kind":"[A-Z]\w+",`)
+	if g, w := kind.ReplaceAllString(encoded(t, got), ""), encoded(t, want); f.err != nil || g != w {
+		t.Errorf("read %s, %v, want %s", g, f.err, w)
+	}
+	for path := range content {
+		if err := os.Rename(filepath.Join(dir, path), filepath.Join(dir, "gone")); err != nil {
+			t.Fatal(err)
+		}
+		f := &runFiles{dir: dir}
+		if input(f); !os.IsNotExist(f.err) {
+			t.Errorf("without %s: got %v, want that it does not exist", path, f.err)
+		}
+		if err := os.Rename(filepath.Join(dir, "gone"), filepath.Join(dir, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// sharedRun returns s with the names its objects have on a cluster, and the
+// files of a watch-negative run that saw it.
+func sharedRun(t *testing.T, s Shared) (Shared, map[string]string) {
+	t.Helper()
+	relay := named(running("relay-1", "", ""), "voip-ns1", s.Node)
+	s.Second.Namespace = "voip-ns1"
+	s.Before.ObjectMeta = relay.Claim.ObjectMeta
+	s.Before.UID, s.Gate = "c1", gate
+	for i := range s.Claims {
+		s.Claims[i].ObjectMeta = s.Before.ObjectMeta
+	}
+	s.After = *s.Claims[len(s.Claims)-1].DeepCopy()
+	s.After.ResourceVersion = "99"
+	other := *s.Before.DeepCopy()
+	other.OwnerReferences[0].UID = "other-pod"
+	return s, map[string]string{
+		"bindings-left.txt":                    "validatingadmissionpolicybinding.admissionregistration.k8s.io/other.dra.voip\n",
+		"end.json":                             encoded(t, s.End),
+		"snapshots/1-running.json":             list(t, relay.Pod, s.Before),
+		"snapshots/2-shared.json":              list(t, relay.Pod, s.After, s.Second, s.Slices, s.Quarantines, s.Events),
+		"watches/claims.json":                  watchOf(t, append(s.Claims[:len(s.Claims):len(s.Claims)], other)),
+		"watches/claims.watch.json":            `{"whole":true}`,
+		"logs/kubelet-worker-iso.log":          s.Journal,
+		"logs/dra-voip-node-worker.log":        "I1210 starting\n" + logOf(t, s.Record),
+		"logs/dra-voip-node-before-second.log": logOf(t, s.Record[:s.Mark.Seq]),
+		"containers/relay-1-endpoint.json":     endpointJSON,
+	}
+}
+
+func TestSharedInput(t *testing.T) {
+	want, content := sharedRun(t, quarantined())
+	readsBack(t, content, sharedInput, want)
+	content["watches/claims.watch.json"] = `{"whole":false}`
+	want.Whole = false
+	readsBack(t, content, sharedInput, want)
+	want.Unbound = false
+	content["bindings-left.txt"] += "validatingadmissionpolicybinding.admissionregistration.k8s.io/relay-pods.dra.voip\n"
+	readsBack(t, content, sharedInput, want)
+}
