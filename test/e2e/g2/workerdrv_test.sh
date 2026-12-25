@@ -138,8 +138,8 @@ case $* in
   # b1 was Quarantined once before the mark.
   printf 'I1219 start\ndravoip-event {"seq":1,"kind":"block-state","data":{"block":"b1","from":"Serving","to":"Quarantined"}}\n'
   printf 'I1219 more\ndravoip-event {"seq":2}\nI1219 end\n'
-  # The refusal shows once the driver saw the restart.
-  [[ ! -e $T/restart-seen ]] || echo 'dravoip-event {"seq":3,"kind":"authorize-result","data":{"claim":"uid-s1","result":"AlreadyAuthorized"}}'
+  # The answer shows once the driver saw the restart.
+  [[ ! -e $T/restart-seen || ${FAKE_ANSWER:-} == none ]] || echo 'dravoip-event {"seq":3,"kind":"authorize-result","data":{"claim":"uid-s1","result":"'"${FAKE_ANSWER:-AlreadyAuthorized}"'"}}'
   # Quarantined shows from the second log read after a kill.
   if [[ -e $T/killed ]]; then
     echo >>"$T/logreads"
@@ -304,7 +304,7 @@ await 10 "a pod" kc get pod "relay 1"
 SH
 
 chmod +x "$T/driver.sh"
-# sleep 70 is K06's watch after the first refusal; the fake keeps it.
+# sleep 70 is K06's watch after the first answer; the fake keeps it.
 # shellcheck disable=SC2016 # the fake's own expansions
 printf '#!/bin/bash\ncase $1 in 60 | 70 | 120) echo "$1" >>"%s/sleeps"; exit 0 ;; esac\nexec /bin/sleep "$@"\n' "$T" >"$T/bin/sleep"
 chmod +x "$T/bin/sleep"
@@ -430,7 +430,7 @@ drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage FAKE_RELAY2_NODE=worker-b
 grep -q '/proc/11/stat.*== 101 .*kill -9 11' "$T/scripts" || fail "k06: the kill is not of rtpengine 11 at tick 101: $(grep 'kill' "$T/scripts")"
 jq -e '. == {pid: 11, startTicks: 101, comm: "rtpengine", alive: true, at: 1797000000000000005, atTicks: 5000}' "$T/out/kill.json" >/dev/null ||
   fail "k06: kill.json: $(cat "$T/out/kill.json")"
-(($(cat "$T/sleeps") >= 65)) || fail "k06: watched $(cat "$T/sleeps") s after the refusal, want at least 65"
+(($(cat "$T/sleeps") >= 65)) || fail "k06: watched $(cat "$T/sleeps") s after the answer, want at least 65"
 jq -e '.end == 1797000000000000000' "$T/out/window.json" >/dev/null || fail "k06: window.json's end is not the node's time: $(cat "$T/out/window.json")"
 grep -q '/proc/7/stat.*== 77 .*kill 7$' "$T/scripts" || fail "k06: the sampling loop was not stopped: $(grep kill "$T/scripts")"
 jq -e '.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchFields[0].values == ["worker-b"] and
@@ -465,6 +465,20 @@ for f in kill.json window.json node-end.log binding-restored.json objects/relaye
 done
 [[ ! -e $T/out/claim-scratch-2.json ]] || fail "k06 with scratch-2 Pending: claim-scratch-2.json"
 grep -qx 'log scratch-2 not Ready within 300 s' "$T/calls" || fail "k06 with scratch-2 Pending: not logged"
+rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen" "$T/sleeps"
+# A second start that is authorized is left for the judge.
+echo '["voip-ns1","voip-ns2"]' >"$T/binding"
+drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage FAKE_RELAY2_NODE=worker-b FAKE_ANSWER=OK
+grep -q '"result":"OK"' "$T/out/node-end.log" || fail "k06 authorized: node-end.log: $(cat "$T/out/node-end.log")"
+(($(cat "$T/sleeps") >= 65)) || fail "k06 authorized: watched $(cat "$T/sleeps") s after the answer, want at least 65"
+rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen" "$T/sleeps"
+# So is one that never asked AuthorizeStart.
+echo '["voip-ns1","voip-ns2"]' >"$T/binding"
+drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage FAKE_RELAY2_NODE=worker-b FAKE_ANSWER=none
+grep -qx 'log no answer to AuthorizeStart of claim uid-s1 within 300 s' "$T/calls" || fail "k06 without an answer: not logged"
+for f in window.json node-end.log samples-scratch-1.tsv claim-scratch-2.json objects/relayepochs.json; do
+  [[ -e $T/out/$f ]] || fail "k06 without an answer: no $f"
+done
 rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen"
 
 # The helpers: exit commands last first and on failure, background PIDs

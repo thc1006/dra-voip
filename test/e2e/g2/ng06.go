@@ -89,20 +89,30 @@ func NewClaimEpoch(n NewClaim) g1.Observation {
 
 // NG06 judges a K06 second-start run in dir as NG06, whose text is "As
 // K06's second start" with a new Claim's epoch: K06's precondition and
-// second start under NG06's kinds, and NewClaimEpoch.
+// second start under NG06's kinds, and NewClaimEpoch, which a missing
+// file of scratch-2 voids alone.
 func NG06(dir string) ([]g1.Observation, error) {
 	setup, s, err := readSecondStart(dir)
 	if err != nil {
 		return nil, err
 	}
+	obs := judgeSecondStart("ng06", "ng06-second-start", setup, s)
+	n, err := readNewClaim(dir, s)
+	if err != nil {
+		return append(obs, g1.NewObservation("ng06-new-claim-epoch", nil, []string{err.Error()})), nil
+	}
+	return append(obs, NewClaimEpoch(n)), nil
+}
+
+// readNewClaim reads what test/e2e/g2/k06.sh left in dir of scratch-2.
+func readNewClaim(dir string, s SecondStart) (NewClaim, error) {
 	n := NewClaim{Old: s.Claim, Epochs: s.Epochs}
 	for name, v := range map[string]any{"scratch-2.json": &n.Pod, "claim-scratch-2.json": &n.New, "mark-scratch-2.json": &n.Mark} {
 		if err := ReadJSON(dir, name, v); err != nil {
-			return nil, err
+			return n, err
 		}
 	}
-	if n.Record, err = readRecord(dir, "node-scratch-2-end.log"); err != nil {
-		return nil, err
-	}
-	return []g1.Observation{Restarted("ng06-precondition", setup, s), SecondStartAs("ng06-second-start", s), NewClaimEpoch(n)}, nil
+	var err error
+	n.Record, err = readRecord(dir, "node-scratch-2-end.log")
+	return n, err
 }
