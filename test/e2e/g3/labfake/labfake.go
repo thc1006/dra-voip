@@ -21,17 +21,23 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
-// WriteFiles writes executable files by name.
+// WriteFiles writes executable files by name. No other goroutine forks
+// while one is open: the child would hold it open for writing until it
+// execs, and Linux does not start such a file.
 func WriteFiles(t testing.TB, files map[string]string) {
 	t.Helper()
 	for name, b := range files {
 		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(name, []byte(b), 0o755); err != nil {
+		syscall.ForkLock.RLock()
+		err := os.WriteFile(name, []byte(b), 0o755)
+		syscall.ForkLock.RUnlock()
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
