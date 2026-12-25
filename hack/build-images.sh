@@ -26,8 +26,8 @@
 # and in buildLog the name of the attempt's log in _output/images.
 # all is the G0 images. The Go images build from an export of HEAD with its
 # modules vendored, without a network, and are tagged with HEAD's commit;
-# their label dra-voip.upstream.version is HEAD's tag vX.Y.Z, or the
-# commit when it has none.
+# their label dra-voip.upstream.version is HEAD's highest tag vX.Y.Z, or
+# the commit when it has none.
 # rtpengine-26.3 is RTPengine mr26.3.1.8, built from images/rtpengine.
 # CONTAINER_RUNTIME selects podman (default) or docker; CI runs both.
 
@@ -393,7 +393,8 @@ export_head() {
   fi
   commit=$(git -C "$root" rev-parse HEAD)
   here=$(git -C "$root" tag --points-at HEAD --list 'v*')
-  version=$(grep -m 1 -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$here") || version=${commit:0:12}
+  version=$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$here" | sort -V | tail -n 1) || true
+  [[ -n $version ]] || version=${commit:0:12}
   for name in "${go_images[@]}"; do
     tags[$name]=${commit:0:12}
   done
