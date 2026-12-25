@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: D13_VARIANT=node-kept|node-deleted KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/d13lab.sh OUT_DIR 3<LAB_LOCK
+# Usage: D13_VARIANT=node-kept|node-deleted|fast-rejoin KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/d13lab.sh OUT_DIR 3<LAB_LOCK
 #
 # D13 on the lab, on the chart that hack/lab/g3.sh installed: relay-1 is
 # Ready on worker-a, and labctl makes worker-c with the stage's images.
@@ -28,15 +28,15 @@
 # cut. In T1, once worker-a has been NotReady for 50 s, worker-c joins as
 # Node worker-a; node-kept leaves the Node as it was, and node-deleted
 # deletes it and waits up to D13_PODGC_WAIT seconds, 120 by default, for
-# PodGC to delete the old dra-voip-node Pod before the join. Between T1
-# and T2 the run follows the logs of the old machine's dra-voip-node over
-# ssh, and in T2 g0run fences worker-a. From before the cuts, worker-a
-# and worker-c also copy their dra-voip-node logs to their serial
-# consoles, which the lab host keeps through both cuts and the fence.
-# relay-1's Pod is deleted with force 300 s after the fence, and the
-# record is transferred to worker-c before, if the Pod was still there,
-# and after that. OUT_DIR gets what go run ./test/e2e/g3/cmd/judge D13
-# OUT_DIR reads.
+# PodGC to delete the old dra-voip-node Pod before the join; fast-rejoin
+# deletes it and worker-c joins at once. Between T1 and T2 the run
+# follows the logs of the old machine's dra-voip-node over ssh, and in T2
+# g0run fences worker-a. From before the cuts, worker-a and worker-c also
+# copy their dra-voip-node logs to their serial consoles, which the lab
+# host keeps through both cuts and the fence. relay-1's Pod is deleted
+# with force 300 s after the fence, and the record is transferred to
+# worker-c before, if the Pod was still there, and after that. OUT_DIR
+# gets what go run ./test/e2e/g3/cmd/judge D13 OUT_DIR reads.
 
 # wait_for evaluates its commands.
 # shellcheck disable=SC2016
@@ -50,8 +50,8 @@ out=$(realpath -e "$1") stage=${STAGE:?}
 . "$root/test/e2e/g3/f02lib.sh"
 variant=${D13_VARIANT:-}
 case $variant in
-node-kept | node-deleted) ;;
-*) echo "d13lab.sh: D13_VARIANT is $variant, not node-kept or node-deleted" >&2 && exit 2 ;;
+node-kept | node-deleted | fast-rejoin) ;;
+*) echo "d13lab.sh: D13_VARIANT is $variant, not node-kept, node-deleted or fast-rejoin" >&2 && exit 2 ;;
 esac
 podgc_wait=${D13_PODGC_WAIT:-120} conflict_wait=${D13_CONFLICT_WAIT:-120}
 for v in "D13_PODGC_WAIT $podgc_wait" "D13_CONFLICT_WAIT $conflict_wait"; do
@@ -191,8 +191,10 @@ neigh=
 # The drop in from lm-worker-c counts this one, or the ARP request for it.
 on "$c" "bash -c 'echo d13 >/dev/udp/$media_a/9'"
 sleep 50
-if [[ $variant == node-deleted ]]; then
+if [[ $variant == node-deleted || $variant == fast-rejoin ]]; then
   k delete node worker-a
+fi
+if [[ $variant == node-deleted ]]; then
   # PodGC deletes a deleted Node's Pods after 40 s, checking every 20 s.
   # The judge reads from the Pod watch whether it did before the join.
   # D13_PODGC_WAIT sets this wait, 120 s by default.
