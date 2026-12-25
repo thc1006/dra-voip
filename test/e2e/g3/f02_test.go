@@ -268,7 +268,7 @@ func TestF02Window(t *testing.T) {
 }
 
 // Unless the heartbeats show how long relay-a ran, both layers and
-// f03-owner-not-stopped are void. f02-precondition does not read them.
+// f03-owner-not-stopped are void. The preconditions do not read them.
 func TestF02Beats(t *testing.T) {
 	// broken moves the heartbeat after the one at d to gap after it.
 	broken := func(d, gap time.Duration) []Beat {
@@ -309,8 +309,10 @@ func TestF02Beats(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c, d := cut(t), deleted(t)
 			c.Beats, d.Beats = tt.beats, tt.beats
-			if o := F02Precondition(c); o.Result != "holds" {
-				t.Errorf("%s = %s %q, want holds", o.Kind, o.Result, o.Reasons)
+			for _, o := range []g1.Observation{F02Precondition(c), F03Precondition(d)} {
+				if o.Result != "holds" {
+					t.Errorf("%s = %s %q, want holds", o.Kind, o.Result, o.Reasons)
+				}
 			}
 			for _, o := range []g1.Observation{SchedulerLayer("f02-scheduler-layer", c), DriverLayer("f02-driver-layer", c), OwnerNotStopped(d)} {
 				if o.Result != tt.want {
