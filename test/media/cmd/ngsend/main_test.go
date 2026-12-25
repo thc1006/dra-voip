@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -257,5 +258,26 @@ func TestReplay(t *testing.T) {
 		if code := run(t.Context(), args, &out, &errOut); code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), tc.want) {
 			t.Errorf("replay of an incomplete capture: exit status %d, records %q, stderr %q; want 2, none and %q", code, out.String(), errOut.String(), tc.want)
 		}
+	}
+	// Every record again after the 24-byte file header, as if sent twice.
+	twice := slices.Concat(b, b[24:])
+	if err := os.WriteFile(args[3], twice, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := run(t.Context(), args, &out, &errOut); code != 0 || strings.Count(out.String(), "\n") != len(want) || !strings.Contains(errOut.String(), "has 3 repeated requests") {
+		t.Errorf("replay of requests captured twice: exit status %d, %d records, stderr %q; want 0, %d and 3 repeated", code, strings.Count(out.String(), "\n"), errOut.String(), len(want))
+	}
+	// The last request differs from its first copy after the cookie.
+	cookie, _, _ := strings.Cut(want[2], " ")
+	twice[bytes.LastIndex(twice, []byte(want[2]))+len(cookie)+1] = 'x'
+	if err := os.WriteFile(args[3], twice, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := run(t.Context(), args, &out, &errOut); code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "two different requests with the cookie \""+cookie) {
+		t.Errorf("replay of two requests with one cookie: exit status %d, records %q, stderr %q; want 2, none and the cookie", code, out.String(), errOut.String())
 	}
 }

@@ -64,13 +64,14 @@ refuse.
 
 With -replay, ngsend sends instead each datagram of the capture PCAP that
 carries the Claim UID and epoch, unchanged, in the order captured, one
-after the other. The guard passes them, as each has already gone to the
-gate of those keys. ngsend refuses, with exit status 2, a capture with
-frames cut short or that ends inside a record. It cannot tell that whole
-records are missing at the end, as a stopped tcpdump -U can leave a
-capture. It does not send a request whose fragments could not be put
-together; stderr says how many fragments, of requests or not, were left
-out.
+after the other. A request that repeats an earlier one is not sent again,
+and stderr says how many do. The guard passes them, as each has already
+gone to the gate of those keys. ngsend refuses, with exit status 2, a
+capture with frames cut short, that ends inside a record, or that has two
+different requests with one cookie. It cannot tell that whole records are
+missing at the end, as a stopped tcpdump -U can leave a capture. It does
+not send a request whose fragments could not be put together; stderr says
+how many fragments, of requests or not, were left out.
 
 With -template ng02, ngsend writes to stdout, as a requests file, the
 offers of the NG02 case that the gate of Claim UID and epoch refuses at its
@@ -241,7 +242,9 @@ func exchange(ctx context.Context, c *net.UDPConn, r request, timeout time.Durat
 
 // captured returns the requests of the capture at path that carry claim and
 // epoch, each a datagram as captured, and says on stderr if it has fragments
-// that were not put together.
+// that were not put together or requests that repeat an earlier one, as
+// retransmissions do. A repeat is left out, and a cookie on two different
+// requests is an error, as exchange tells replies apart by the cookie.
 func captured(path, claim string, epoch ids.EpochID, stderr io.Writer) ([]request, error) {
 	udps, st, err := capture.ReadUDP(path)
 	if err != nil {
@@ -256,10 +259,25 @@ func captured(path, claim string, epoch ids.EpochID, stderr io.Writer) ([]reques
 	}
 	keys := [][]byte{appendValue(appendValue(nil, "dra-claim-uid"), claim), appendValue(appendValue(nil, "dra-relay-epoch"), epoch.String())}
 	var reqs []request
+	repeats := 0
+	seen := map[string][]byte{}
 	for _, u := range udps {
-		if _, body, ok := bytes.Cut(u.Payload, []byte(" ")); ok && bytes.Contains(body, keys[0]) && bytes.Contains(body, keys[1]) {
-			reqs = append(reqs, request{name: strconv.Itoa(len(reqs) + 1), captured: u.Payload})
+		cookie, body, ok := bytes.Cut(u.Payload, []byte(" "))
+		if !ok || !bytes.Contains(body, keys[0]) || !bytes.Contains(body, keys[1]) {
+			continue
 		}
+		if first, ok := seen[string(cookie)]; ok {
+			if !bytes.Equal(first, u.Payload) {
+				return nil, fmt.Errorf("%s has two different requests with the cookie %q", path, cookie)
+			}
+			repeats++
+			continue
+		}
+		seen[string(cookie)] = u.Payload
+		reqs = append(reqs, request{name: strconv.Itoa(len(reqs) + 1), captured: u.Payload})
+	}
+	if repeats > 0 {
+		_, _ = fmt.Fprintf(stderr, "ngsend: %s has %d repeated requests; each request is sent once\n", path, repeats)
 	}
 	if len(reqs) == 0 {
 		return nil, fmt.Errorf("no NG request of Claim UID %s and epoch %s in %s", claim, epoch, path)
