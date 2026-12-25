@@ -69,26 +69,25 @@ var m03Scans = []string{"idle", "offers"}
 // listingEnd is the last line of a listing that m03.sh took in full.
 var listingEnd = regexp.MustCompile(`(^|\n)# at \d+ rc 0\n$`)
 
-// procs returns the processes of r listed both before and after the
-// scans, by PID: a readiness probe comes and goes in between.
-func (r SharedRelay) procs() map[int]string {
-	m := map[int]string{}
-	for _, p := range r.Before {
-		if slices.Contains(r.After, p) {
-			m[p.PID] = p.Comm
-		}
-	}
-	return m
+// holds reports whether a process of r, listed before or after the scans,
+// holds k, one named comm unless comm is "".
+func (r SharedRelay) holds(k Socket, comm string) bool {
+	return slices.ContainsFunc(k.Holders, func(h Process) bool {
+		return slices.ContainsFunc(slices.Concat(r.Before, r.After), func(p Process) bool {
+			return p.PID == h.PID && (comm == "" || p.Comm == comm)
+		})
+	})
 }
 
-// holds reports whether a process of r holds k, one named comm unless
-// comm is "".
-func (r SharedRelay) holds(k Socket, comm string) bool {
-	procs := r.procs()
-	return slices.ContainsFunc(k.Holders, func(p Process) bool {
-		c, ok := procs[p.PID]
-		return ok && (comm == "" || c == comm)
-	})
+// rtpengines returns how many rtpengines ps lists.
+func rtpengines(ps []Process) int {
+	n := 0
+	for _, p := range ps {
+		if p.Comm == "rtpengine" {
+			n++
+		}
+	}
+	return n
 }
 
 // held returns the sockets of s that r holds, as holds does.
@@ -158,13 +157,16 @@ func SharedPlacement(s Shared) g1.Observation {
 // RTPengine throughout and replied ok to its offer, and each scan shows
 // its RTPengine's sockets, with the offers open those of media too. It is
 // void when an offer was not sent, a scan failed or names no holder of a
-// socket, or a listing, a journal or an argv was not read.
+// socket, or when a listing, a journal or an argv was not read.
 func SharedScans(s Shared) g1.Observation {
 	var fails, voids []string
 	for _, r := range s.Relays {
+		// A readiness probe comes and goes between the listings.
 		var comms []string
-		for _, c := range r.procs() {
-			comms = append(comms, c)
+		for _, p := range r.Before {
+			if slices.Contains(r.After, p) {
+				comms = append(comms, p.Comm)
+			}
 		}
 		if len(r.Unlisted) > 0 {
 			voids = append(voids, r.Unlisted...)
@@ -200,13 +202,21 @@ func SharedScans(s Shared) g1.Observation {
 				fails = append(fails, fmt.Sprintf("scan offers shows no media socket of %s", r.Pod.Name))
 			}
 		}
+		for _, k := range sc.Sockets {
+			if slices.ContainsFunc(k.Holders, func(p Process) bool { return p.Comm == "rtpengine" }) &&
+				!s.Relays[0].holds(k, "rtpengine") && !s.Relays[1].holds(k, "rtpengine") &&
+				len(s.Relays[0].Unlisted)+len(s.Relays[1].Unlisted) == 0 {
+				fails = append(fails, fmt.Sprintf("scan %s shows %s %s of an rtpengine that neither relay's listings have", name, k.Netid, k.Local))
+			}
+		}
 	}
 	return g1.NewObservation("m03-scan", fails, voids)
 }
 
 // SharedConfig judges m03-config: the blocks' gates, backends and media
-// ports do not overlap, and each RTPengine runs with exactly the argv of
-// its block, which names no config file and no listener but its backend.
+// ports do not overlap, and each relay runs one RTPengine, with exactly
+// the argv of its block, which names no config file and no listener but
+// its backend.
 func SharedConfig(s Shared) g1.Observation {
 	var fails []string
 	a, b := s.Relays[0].Block, s.Relays[1].Block
@@ -222,6 +232,9 @@ func SharedConfig(s Shared) g1.Observation {
 		fails = append(fails, fmt.Sprintf("blocks %s and %s overlap: %+v, %+v", a.Name, b.Name, a, b))
 	}
 	for _, r := range s.Relays {
+		if n := max(rtpengines(r.Before), rtpengines(r.After)); n > 1 {
+			fails = append(fails, fmt.Sprintf("%s runs %d rtpengines", r.Pod.Name, n))
+		}
 		// m03-scan voids a run without the argv.
 		if len(r.Argv) < 2 {
 			continue
