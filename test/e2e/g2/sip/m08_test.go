@@ -1,0 +1,323 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sip
+
+import (
+	"bytes"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/sipua"
+)
+
+// m08Lines writes ua-a's and ua-b's sip.log of one of M08's calls that
+// began at at: ua-a's INVITE, then code after 100 ms.
+func m08Lines(at time.Time, name string, code int) (a, b []SIPLine) {
+	line := func(ms int, sent bool, start, method string) SIPLine {
+		var status int
+		_, _ = fmt.Sscanf(start, "SIP/2.0 %d", &status)
+		return SIPLine{At: at.Add(time.Duration(ms) * time.Millisecond), Sent: sent, Start: start, Status: status, CSeq: 1, Method: method}
+	}
+	const invite = "INVITE sip:ua-b@10.77.0.24 SIP/2.0"
+	a = []SIPLine{line(0, true, invite, "INVITE"), line(100, false, fmt.Sprintf("SIP/2.0 %d x", code), "INVITE")}
+	b = []SIPLine{line(5, false, invite, "INVITE")}
+	if name != "timeout" {
+		b = append(b, line(6, true, "SIP/2.0 180 Ringing", "INVITE"))
+	}
+	return a, b
+}
+
+// m01Between returns udps, m01's capture, without its media, its 200 at
+// t0 and what comes from its BYE on at end.
+func m01Between(udps []capture.UDP, t0, end time.Time) []capture.UDP {
+	udps = slices.DeleteFunc(slices.Clone(udps), func(u capture.UDP) bool { return len(u.Payload) > 0 && u.Payload[0]>>6 == 2 })
+	at := func(start string, dst netip.AddrPort) time.Time {
+		return udps[slices.IndexFunc(udps, func(u capture.UDP) bool { return u.Dst == dst && bytes.HasPrefix(u.Payload, []byte(start)) })].At
+	}
+	answered, bye := at("SIP/2.0 200 OK", uaASIP), at("BYE ", kamSIP)
+	for i, u := range udps {
+		if u.At.Before(bye) {
+			udps[i].At = u.At.Add(t0.Sub(answered))
+		} else {
+			udps[i].At = u.At.Add(end.Sub(bye))
+		}
+	}
+	return udps
+}
+
+// bystander returns a run with m01's call as the bystander's, up for 90 s,
+// and no other call yet.
+func bystander(t *testing.T) (BesideRun, call) {
+	t.Helper()
+	x, c := m01Run(t)
+	x.A.SIP, x.B.SIP = ng13Logs(t)
+	t0, _, _ := established(x.A.SIP)
+	x.A.SIP = slices.DeleteFunc(x.A.SIP, func(l SIPLine) bool { return l.Method != "INVITE" || l.CSeq != 1 })
+	x.A.SIP = append(x.A.SIP, SIPLine{At: t0.Add(90 * time.Second), Sent: true, Start: "BYE sip:ua-b@10.77.0.22:5060 SIP/2.0", CSeq: 2, Method: "BYE"})
+	x.Bridge = m01Between(x.Bridge, t0, t0.Add(90*time.Second))
+	// m01 ran without gates, so its offer has no dra-* keys.
+	x.Epochs = []v1alpha1.RelayEpoch{{}}
+	x.Clock = time.Millisecond
+	scripted(&x, t0, 90)
+	bridged(&x, c.Legs)
+	return BesideRun{Run: x}, c
+}
+
+// add puts u into r's bridge capture.
+func (r *Run) add(u capture.UDP) {
+	r.Bridge = append(r.Bridge, u)
+	r.BridgeStats.Frames++
+	r.BridgeStderr = tcpdumpStderr(r.BridgeStats.Frames, r.BridgeStats.Frames, 0)
+}
+
+// sip adds a message of call id between ua-c's and ua-d's sides, on the
+// transaction via, to r's bridge capture.
+func (r *Run) sip(at time.Time, src, dst netip.AddrPort, start, id, cseq, via string) {
+	m := sipua.Msg{Start: start, Hdrs: [][2]string{{"via", via}, {"call-id", id}, {"cseq", cseq},
+		{"from", "<sip:ua-c@10.77.0.10>;tag=fc"}, {"to", "<sip:ua-d@10.77.0.10>"}}}
+	r.add(capture.UDP{At: at, Src: src, Dst: dst, Payload: m.Bytes()})
+}
+
+// m08Run returns a run of M08 that holds, and its bystander's call: M08's
+// four calls from ua-c to ua-d, 10 s apart after its answer, each with its
+// offer and its delete at the bystander's relay, its INVITE at both UAs'
+// side and what its name needs.
+func m08Run(t *testing.T) (BesideRun, call) {
+	t.Helper()
+	r, c := bystander(t)
+	t0, _, _ := established(r.A.SIP)
+	var js []journal.Record
+	gate := netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort)
+	for i, name := range []string{"ringing", "busy", "timeout", "early"} {
+		at, id := t0.Add(time.Duration(i+1)*10*time.Second), "m08-"+name
+		e := BesideCall{Name: name, ID: id, A: UA{Name: "ua-c", Exit: "0"}, B: UA{Name: "ua-d", Exit: "0"}}
+		kam, a := r.kamailio("ua-c")
+		_, b := r.kamailio("ua-d")
+		sip := func(ms int, src, dst netip.AddrPort, start, method, via string) {
+			r.sip(at.Add(time.Duration(ms)*time.Millisecond), src, dst, start, id, "1 "+method, via)
+		}
+		const invite = "INVITE sip:ua-b@10.77.0.24 SIP/2.0"
+		up, down := "SIP/2.0/UDP a;branch=z9hG4bK1", "SIP/2.0/UDP k;branch=z9hG4bK2"
+		sip(0, a, kam, invite, "INVITE", up)
+		ng := func(ms int, cmd string, kv ...string) {
+			u := ngDatagram(1000*i+ms, kamNG, gate, append([]string{"command", cmd, "call-id", id, "from-tag", "t" + name,
+				"dra-claim-uid", "uid-1", "dra-relay-epoch", "ep-1"}, kv...)...)
+			u.At = at.Add(time.Duration(ms) * time.Millisecond)
+			r.add(u)
+		}
+		ng(3, "offer")
+		del := requestPrefix(id, 1) + fmt.Sprintf("%d-d", c.Relay.SetID)
+		ng(600, "delete", "dra-request-id", del)
+		js = append(js, journal.Record{Kind: journal.Reply, ID: del, Result: "ok"})
+		if name == "early" {
+			sip(1, a, kam, "CANCEL sip:ua-b@10.77.0.24 SIP/2.0", "CANCEL", up)
+		}
+		sip(2, kam, a, "SIP/2.0 100 trying", "INVITE", up)
+		sip(5, kam, b, invite, "INVITE", down)
+		if name != "timeout" {
+			sip(6, b, kam, "SIP/2.0 180 Ringing", "INVITE", down)
+		}
+		if name == "ringing" {
+			sip(7, kam, a, "SIP/2.0 180 Ringing", "INVITE", up)
+			sip(19, a, kam, "CANCEL sip:ua-b@10.77.0.24 SIP/2.0", "CANCEL", up)
+		}
+		if name == "ringing" || name == "early" {
+			sip(20, kam, b, "CANCEL sip:ua-b@10.77.0.24 SIP/2.0", "CANCEL", down)
+		}
+		if name != "timeout" {
+			sip(21, b, kam, fmt.Sprintf("SIP/2.0 %d x", m08Status[name]), "INVITE", down)
+		}
+		sip(100, kam, a, fmt.Sprintf("SIP/2.0 %d x", m08Status[name]), "INVITE", up)
+		e.A.SIP, e.B.SIP = m08Lines(at, name, m08Status[name])
+		r.Calls = append(r.Calls, e)
+	}
+	r.Journals = map[string][]journal.Record{c.Relay.Name: js}
+	return r, c
+}
+
+// edit changes the first datagram of r's bridge capture whose payload has
+// each of has.
+func (r *Run) edit(change func(u *capture.UDP), has ...string) {
+	for i, u := range r.Bridge {
+		if !slices.ContainsFunc(has, func(s string) bool { return !strings.Contains(string(u.Payload), s) }) {
+			change(&r.Bridge[i])
+			return
+		}
+	}
+	panic(fmt.Sprintf("no datagram has %q", has))
+}
+
+// cut makes r's bridge capture lose a part of a frame.
+func cut(r *BesideRun) { r.BridgeStats.Truncated = 1 }
+
+func TestM08SIP(t *testing.T) {
+	replace := func(from, to string) func(*capture.UDP) {
+		return func(u *capture.UDP) { u.Payload = []byte(strings.Replace(string(u.Payload), from, to, 1)) }
+	}
+	drop := func(u *capture.UDP) { u.Payload = nil }
+	no486 := func(r *BesideRun) { r.Calls[1].A.SIP = r.Calls[1].A.SIP[:1] }
+	// ringingLog has ringing's caller get a 408, and the 180 by its sip.log
+	// alone.
+	ringingLog := func(r *BesideRun) {
+		r.edit(drop, "SIP/2.0 180", "m08-ringing", "z9hG4bK1")
+		r.Calls[0].A.SIP[1].Status = 408
+		r.Calls[0].A.SIP = append(r.Calls[0].A.SIP, SIPLine{Start: "SIP/2.0 180 Ringing", Status: 180, CSeq: 1, Method: "INVITE"})
+		cut(r)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(r *BesideRun)
+		want string // in the result
+	}{
+		{"as it should", func(*BesideRun) {}, "m08-sip holds"},
+		{"ringing got a 486", func(r *BesideRun) { r.Calls[0].A.SIP[1].Status = 486 }, "m08-sip fail: ringing: ua-c got 486 to INVITE 1, want 487"},
+		{"the 486 only in the capture", no486, "m08-sip holds"},
+		{"busy got no response", func(r *BesideRun) { no486(r); r.edit(drop, "SIP/2.0 486", "z9hG4bK1") }, "m08-sip fail: busy: ua-c got no final response to INVITE 1, want 486"},
+		{"the same, a frame cut short", func(r *BesideRun) { no486(r); r.edit(drop, "SIP/2.0 486", "z9hG4bK1"); cut(r) }, "m08-sip void: the bridge capture has 1 frames cut short; busy: ua-c got no final"},
+		{"no 180 of ringing's callee", func(r *BesideRun) { r.edit(drop, "SIP/2.0 180", "m08-ringing", "z9hG4bK2") },
+			"m08-sip void: ringing: ua-d sent no 180 to INVITE 1"},
+		{"the 180 did not reach ringing's caller", func(r *BesideRun) {
+			r.edit(drop, "SIP/2.0 180", "m08-ringing", "z9hG4bK1")
+			r.edit(drop, "CANCEL ", "m08-ringing", "z9hG4bK1")
+			r.edit(drop, "CANCEL ", "m08-ringing", "z9hG4bK2")
+			r.Calls[0].A.SIP[1].Status = 408
+		}, "m08-sip fail: ringing: ua-c got 408 to INVITE 1, want 487"},
+		{"no CANCEL of ringing's caller", func(r *BesideRun) {
+			r.edit(drop, "CANCEL ", "m08-ringing", "z9hG4bK1")
+			r.Calls[0].A.SIP[1].Status = 408
+		}, "m08-sip void: ringing: no CANCEL from ua-c after the 180"},
+		{"the same, the 180 in its sip.log alone", func(r *BesideRun) {
+			ringingLog(r)
+			r.edit(drop, "CANCEL ", "m08-ringing", "z9hG4bK1")
+		}, "m08-sip void: the bridge capture has 1 frames cut short; ringing: no CANCEL from ua-c after the 180"},
+		{"a 408, the 180 and the CANCEL in its sip.log alone", func(r *BesideRun) {
+			ringingLog(r)
+			r.edit(drop, "CANCEL ", "m08-ringing", "z9hG4bK1")
+			r.Calls[0].A.SIP = append(r.Calls[0].A.SIP, SIPLine{Sent: true, Start: "CANCEL sip:ua-b@10.77.0.24 SIP/2.0", CSeq: 1, Method: "CANCEL"})
+		}, "m08-sip fail: ringing: ua-c got 408 to INVITE 1, want 487; the bridge capture has"},
+		{"the same, and a 486 that the callee did not send", func(r *BesideRun) {
+			r.edit(drop, "CANCEL ", "m08-ringing", "z9hG4bK1")
+			r.Calls[0].A.SIP[1].Status = 486
+		}, "m08-sip fail: ringing: ua-c got 486 to INVITE 1, want 487"},
+		{"no 487 of ringing's callee", func(r *BesideRun) { r.edit(drop, "SIP/2.0 487", "m08-ringing", "z9hG4bK2") },
+			"m08-sip void: ringing: ua-d sent no final response to INVITE 1 after its CANCEL"},
+		{"no 486 of busy's callee", func(r *BesideRun) {
+			r.edit(drop, "SIP/2.0 486", "z9hG4bK2")
+			r.Calls[1].A.SIP[1].Status = 408
+		}, "m08-sip void: busy: ua-d sent no 486 to INVITE 1"},
+		{"the same, by its sip.log alone", func(r *BesideRun) {
+			r.edit(drop, "SIP/2.0 486", "z9hG4bK2")
+			r.Calls[1].A.SIP[1].Status = 408
+			cut(r)
+		}, "m08-sip void: the bridge capture has 1 frames cut short; busy: ua-d sent no 486 to INVITE 1"},
+		{"the same, lines missing in it", func(r *BesideRun) {
+			r.edit(drop, "SIP/2.0 486", "z9hG4bK2")
+			r.Calls[1].A.SIP[1].Status = 408
+			r.Calls[1].B.SIP[0].Missing = 1
+			cut(r)
+		}, "m08-sip fail: busy: ua-c got 408 to INVITE 1, want 486"},
+		{"a 500 of busy's callee", func(r *BesideRun) {
+			r.edit(replace("486", "500"), "SIP/2.0 486", "z9hG4bK2")
+			r.Calls[1].A.SIP[1].Status = 500
+		}, "m08-sip void: busy: ua-d sent no 486 to INVITE 1"},
+		{"no 486 of busy's callee, and a 500 to its caller", func(r *BesideRun) {
+			r.edit(drop, "SIP/2.0 486", "z9hG4bK2")
+			r.Calls[1].A.SIP[1].Status = 500
+		}, "m08-sip fail: busy: ua-c got 500 to INVITE 1, want 486"},
+		{"a 408 after the callee's 486", func(r *BesideRun) { r.Calls[1].A.SIP[1].Status = 408 }, "m08-sip fail: busy: ua-c got 408 to INVITE 1, want 486"},
+		{"the same, the 486 in its sip.log alone", func(r *BesideRun) {
+			r.edit(drop, "SIP/2.0 486", "z9hG4bK2")
+			r.Calls[1].A.SIP[1].Status = 408
+			r.Calls[1].B.SIP = append(r.Calls[1].B.SIP, SIPLine{Sent: true, Start: "SIP/2.0 486 x", Status: 486, CSeq: 1, Method: "INVITE"})
+			cut(r)
+		}, "m08-sip fail: busy: ua-c got 408 to INVITE 1, want 486; the bridge capture has"},
+		{"busy's callee got no INVITE", func(r *BesideRun) {
+			r.edit(drop, "INVITE ", "m08-busy", "z9hG4bK2")
+			r.edit(drop, "SIP/2.0 486", "z9hG4bK2")
+			r.Calls[1].A.SIP[1].Status = 408
+		}, "m08-sip fail: busy: no INVITE reached ua-d; busy: ua-c got 408 to INVITE 1, want 486"},
+		{"no response of early's callee", func(r *BesideRun) {
+			r.edit(drop, "SIP/2.0 180", "m08-early")
+			r.edit(drop, "SIP/2.0 487", "m08-early", "z9hG4bK2")
+		}, "m08-sip void: early: ua-d sent no response to INVITE 1"},
+		{"no sip.log of ua-c", func(r *BesideRun) { no486(r); r.Calls[1].Unread = []string{"sip.log: missing"} }, "m08-sip void: busy: sip.log: missing"},
+		{"the callee stopped", func(r *BesideRun) { r.Calls[1].B.Exit = "" }, `m08-sip void: busy: ua-d's sipua exited with ""`},
+		{"ringing got a 486, a frame cut short", func(r *BesideRun) { r.Calls[0].A.SIP[1].Status = 486; cut(r) }, "m08-sip fail: ringing: ua-c got 486 to INVITE 1, want 487; the bridge capture has"},
+		{"no CANCEL at the callee", func(r *BesideRun) { r.edit(drop, "CANCEL ", "m08-ringing", "z9hG4bK2") }, "m08-sip fail: ringing: no CANCEL reached ua-d"},
+		{"the same, a frame cut short", func(r *BesideRun) { r.edit(drop, "CANCEL ", "m08-ringing", "z9hG4bK2"); cut(r) },
+			"m08-sip void: the bridge capture has 1 frames cut short; ringing: no CANCEL reached"},
+		{"a CANCEL of another branch", func(r *BesideRun) { r.edit(replace("z9hG4bK2", "z9hG4bK3"), "CANCEL ", "m08-early", "z9hG4bK2") },
+			"m08-sip fail: early: the CANCEL to ua-d has Via"},
+		{"the same, which the callee did not answer", func(r *BesideRun) {
+			r.edit(replace("z9hG4bK2", "z9hG4bK3"), "CANCEL ", "m08-early", "z9hG4bK2")
+			r.edit(drop, "SIP/2.0 487", "m08-early", "z9hG4bK2")
+			r.Calls[3].A.SIP[1].Status = 408
+		}, "m08-sip fail: early: ua-c got 408 to INVITE 1, want 487"},
+		{"an early CANCEL after the 100", func(r *BesideRun) {
+			r.edit(func(u *capture.UDP) { u.At = u.At.Add(3 * time.Millisecond) }, "CANCEL ", "m08-early", "z9hG4bK1")
+		}, "m08-sip void: early: no CANCEL before Kamailio's first response"},
+		{"no early CANCEL", func(r *BesideRun) { r.edit(drop, "CANCEL ", "m08-early", "z9hG4bK1") }, "m08-sip void: early: no CANCEL before"},
+		{"timeout's callee answered", func(r *BesideRun) {
+			r.add(sipDatagram(0, netip.MustParseAddrPort("10.77.0.24:5060"), kamSIP, "SIP/2.0 180 Ringing", "1 INVITE", ""))
+			r.edit(replace("m13", "m08-timeout"), "180 Ringing", "m13")
+		}, `m08-sip void: timeout: ua-d answered 180`},
+		{"timeout's callee got no INVITE", func(r *BesideRun) { r.edit(drop, "INVITE ", "m08-timeout", "z9hG4bK2") },
+			"m08-sip fail: timeout: no INVITE reached ua-d"},
+		{"ringing began before the bystander's answer", func(r *BesideRun) {
+			r.edit(func(u *capture.UDP) { u.At = u.At.Add(-11 * time.Second) }, "INVITE ", "m08-ringing", "z9hG4bK1")
+		}, "m08-sip void: ringing: its INVITE came before the bystander's call stood"},
+		{"no early call", func(r *BesideRun) { r.Calls = r.Calls[:3] }, "m08-sip void: the run has 0 calls early, want one"},
+		{"two busy calls", func(r *BesideRun) { r.Calls = append(r.Calls, r.Calls[1]) }, "m08-sip void: the run has 2 calls busy, want one"},
+		{"a frame cut short", cut, "m08-sip void: the bridge capture has 1 frames cut short"},
+		{"no sip.log of ua-a", func(r *BesideRun) { r.A.SIP = nil }, "m08-sip holds"},
+		{"nowhere the bystander's 200", func(r *BesideRun) {
+			r.A.SIP, r.B.SIP = nil, nil
+			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool {
+				return u.Dst == uaASIP && bytes.HasPrefix(u.Payload, []byte("SIP/2.0 200"))
+			})
+		}, "m08-sip void: ringing: it is not known when the bystander's call stood"},
+	} {
+		r, _ := m08Run(t)
+		tc.edit(&r)
+		if got := said(M08(r)); !slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, tc.want) }) {
+			t.Errorf("%s: got %q, want %q in it", tc.name, got, tc.want)
+		}
+	}
+}
+
+// said writes each of obs as its kind, its result and, after a colon, its
+// reasons without their categories.
+func said(obs []g1.Observation) []string {
+	var out []string
+	for _, o := range obs {
+		s := o.Kind + " " + string(o.Result)
+		for i, reason := range o.Reasons {
+			_, why, _ := strings.Cut(string(reason), o.Kind+": ")
+			s += []string{": ", "; "}[min(i, 1)] + why
+		}
+		out = append(out, s)
+	}
+	return out
+}
