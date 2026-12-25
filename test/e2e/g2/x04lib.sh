@@ -57,11 +57,12 @@ cap=${X04_CAP:-120} up=()
 declare -A uids=() # g2_relay's
 
 # seen FILTER [JQ_ARGS...]: the jq condition FILTER holds for the events
-# dra-voip-node on worker-a logged so far, a list in boottime order.
+# dra-voip-node on worker-a logged so far, a list in boottime order. A
+# line that is cut short does not count.
 seen() {
   local f=$1
   shift
-  sed -n 's/^dravoip-event //p' "$out"/node-worker-a-*.log | jq -s -e "$@" "sort_by(.boottime) | $f" >/dev/null
+  sed -n 's/^dravoip-event //p' "$out"/node-worker-a-*.log | jq -R 'fromjson?' | jq -s -e "$@" "sort_by(.boottime) | $f" >/dev/null
 }
 
 # node_stream keeps the log of dra-voip-node's Pod on worker-a in
@@ -70,6 +71,17 @@ node_stream() {
   local p
   p=$(node_pod worker-a)
   bg kc_watch logs -f -n dra-voip-system "$p" >"$out/node-worker-a-${p#pod/}.log"
+}
+
+# node_seen FILTER [JQ_ARGS...] waits until seen holds, at most cap
+# seconds. After that it reads the node's log again, as node_stream's
+# may have ended early, and asks once more.
+node_seen() {
+  local p
+  ! try_await "$cap" seen "$@" || return 0
+  p=$(node_pod worker-a) || fail "worker-a has no Pod of dra-voip-node"
+  kc logs -n dra-voip-system "$p" >"$out/node-worker-a-${p#pod/}-again.log" || fail "the log of $p cannot be read"
+  seen "$@"
 }
 
 # guard CALL CLAIM EPOCH waits until x04 guard holds for CLAIM and EPOCH,
@@ -94,9 +106,11 @@ ua_done() { fail "no helper runs sipua yet"; }
 ua_get() { fail "no helper runs sipua yet"; }
 
 # epoch_of UID prints the epoch of claim UID; device_of NS POD the block
-# of POD's claim; pending NS POD holds while POD waits for a block.
+# of POD's claim; claimed NS POD holds once POD has a claim, pending NS POD
+# while POD waits for a block.
 epoch_of() { kc get relayepochs -o json | jq -er --arg c "$1" 'first(.items[] | select(.spec.claimUID == $c)) | .spec.epoch'; }
 device_of() { claim "$1" "$2" | jq -er '.status.allocation.devices.results[0].device'; }
+claimed() { claim "$1" "$2" | jq -e .metadata.uid >/dev/null; }
 pending() {
   kc get -n "$1" pod "$2" -o json | jq -e '.spec.nodeName == null and any(.status.conditions[]?;
     .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))' >/dev/null
@@ -125,6 +139,18 @@ x04_left() {
   for c in "${a_claim:-}" "${uids[relay-b]:-}" "${c_claim:-}"; do
     [[ -z $c || -e $out/journal-worker-a-$c.ng.journal ]] || journal "$c"
   done
+}
+
+# miss WHAT REASON ends the driver in order, with its evidence, when the
+# product did not do in time what a row waits for: missed.txt keeps WHAT,
+# cluster or call UA STEP, and REASON for the judges. With a node that is
+# not Ready, or no answer to that, the lab may be at fault, and the driver
+# fails.
+miss() {
+  kc wait node --all --for=condition=Ready --timeout=10s >/dev/null || fail "$2, and not every node is Ready"
+  log "missed $1: $2"
+  echo "$1: $2" >>"$out/missed.txt"
+  exit 0
 }
 
 # Row 0: the watches, the node's log, the lab's captures, the slices the
@@ -182,7 +208,7 @@ row_2() {
   guard a "$a_claim" "$a_epoch"
   ua_start a-callee ua-2 "" -ua ua-b -addr 10.77.0.22:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 1
   ua_start a-caller ua-1 "$s" -ua ua-a -addr 10.77.0.21:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 0
-  try_await "$cap" ua_done a-caller invite || fail "call a was not set up within $cap s"
+  try_await "$cap" ua_done a-caller invite || miss "call a-caller invite" "call a was not set up within $cap s"
 }
 
 # Row 3: relay B in voip-ns2, which takes block 2.
@@ -190,15 +216,16 @@ row_3() {
   g2_relay voip-ns2 relay-b "" || fail "relay-b did not start"
   x04_ids
   block2=$(device_of voip-ns2 relay-b) || fail "relay-b has no block"
-  [[ $block2 != "$block1" ]] || fail "relay-b took block 1, $block1"
+  [[ $block2 != "$block1" ]] || miss cluster "relay-b took block 1, $block1, which relay-a holds"
 }
 
 # Row 4: relay C in voip-ns2 waits Pending for a block.
 row_4() {
   g2_relay voip-ns2 relay-c "" nowait || fail "relay-c was not created"
-  try_await "$cap" pending voip-ns2 relay-c || fail "relay-c is not Pending for want of a block"
+  try_await "$cap" claimed voip-ns2 relay-c || fail "relay-c has no claim within $cap s"
   c_waits=$(claim voip-ns2 relay-c | jq -er .metadata.uid) || fail "relay-c has no claim"
   x04_ids
+  try_await "$cap" pending voip-ns2 relay-c || fail "relay-c is not Pending for want of a block"
 }
 
 # draining UID: the RelayEpoch of claim UID is Draining.
@@ -214,7 +241,7 @@ relay_drain() {
   jq -n --arg ns "$1" --arg name "$2" --arg uid "$pod" --arg user "$user" '{apiVersion: "dra.voip/v1alpha1", kind: "RelayDrain",
     metadata: {name: "x04-\($name)"}, spec: {target: {relay: {namespace: $ns, name: $name, uid: $uid}}, requester: $user}}' |
     kc create -f - || fail "the RelayDrain of $2 was not created"
-  try_await "$cap" draining "$3" || fail "$2 is not Draining within $cap s"
+  try_await "$cap" draining "$3" || miss cluster "$2 is not Draining within $cap s"
 }
 
 # Row 5: drain A.
@@ -228,14 +255,14 @@ row_6() {
   ua_start b-callee ua-2 "" -ua ua-d -addr 10.77.0.24:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 3
   ua_start b-caller ua-1 '[{"id": "invite", "action": "invite", "to": "sip:ua-d@10.77.0.24"},
     {"id": "bye", "action": "bye", "file": "bye-b", "timeout": "30m"}]' -ua ua-c -addr 10.77.0.23:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 2
-  try_await "$cap" ua_done b-caller invite || fail "call b was not set up within $cap s"
+  try_await "$cap" ua_done b-caller invite || miss "call b-caller invite" "call b was not set up within $cap s"
   up=(b "${up[@]}")
 }
 
 # Row 7: ua-a holds call a.
 row_7() {
   ua_file a-caller hold
-  try_await "$cap" ua_done a-caller hold || fail "call a was not held within $cap s"
+  try_await "$cap" ua_done a-caller hold || miss "call a-caller hold" "call a was not held within $cap s"
 }
 
 # Row 8: dra-voip-node on worker-a restarts in the same boot; the new
@@ -265,13 +292,13 @@ identity() {
 # Row 9: ua-a resumes call a.
 row_9() {
   ua_file a-caller resume
-  try_await "$cap" ua_done a-caller resume || fail "call a was not resumed within $cap s"
+  try_await "$cap" ua_done a-caller resume || miss "call a-caller resume" "call a was not resumed within $cap s"
 }
 
 # Row 10: ua-a ends call a.
 row_10() {
   ua_file a-caller bye-a
-  try_await "$cap" ua_done a-caller bye || fail "call a did not end within $cap s"
+  try_await "$cap" ua_done a-caller bye || miss "call a-caller bye" "call a did not end within $cap s"
 }
 
 # Row 11 does nothing yet: the driver takes no capture of call a's media.
@@ -279,31 +306,33 @@ row_11() { :; }
 
 # Row 12: A's drain ends and block 1 goes to Cleaning.
 row_12() {
-  try_await "$cap" seen 'any(.[]; .kind == "block-state" and .data.block == $b and .data.to == "Cleaning")' --arg b "$block1" ||
-    fail "$block1 did not go to Cleaning within $cap s"
+  node_seen 'any(.[]; .kind == "block-state" and .data.block == $b and .data.to == "Cleaning")' --arg b "$block1" ||
+    miss cluster "$block1 did not go to Cleaning within $cap s"
 }
 
 # Row 13: block 1 is Available again after its Cleaning.
 row_13() {
-  try_await "$cap" seen '[.[] | select(.kind == "block-state" and .data.block == $b) | .data.to] | index(["Cleaning"]) as $i |
-    $i != null and (.[$i:] | index(["Available"])) != null' --arg b "$block1" || fail "$block1 was not Available again within $cap s"
+  node_seen '[.[] | select(.kind == "block-state" and .data.block == $b) | .data.to] | index(["Cleaning"]) as $i |
+    $i != null and (.[$i:] | index(["Available"])) != null' --arg b "$block1" || miss cluster "$block1 was not Available again within $cap s"
 }
 
 # Row 14: A's relay ended, so A's gate journal is kept and its Pod is
 # deleted, which frees its claim.
 row_14() {
-  try_await "$cap" ended voip-ns1 relay-a || fail "relay-a did not end within $cap s"
+  try_await "$cap" ended voip-ns1 relay-a || miss cluster "relay-a did not end within $cap s"
   journal "$a_claim"
   kc delete -n voip-ns1 pod relay-a --wait=false || fail "relay-a's Pod was not deleted"
-  try_await "$cap" gone voip-ns1 relay-a || fail "relay-a's Pod is still there after $cap s"
+  try_await "$cap" gone voip-ns1 relay-a || miss cluster "relay-a's Pod is still there after $cap s"
 }
 ended() { [[ $(kc get -n "$1" pod "$2" -o jsonpath='{.status.phase}') == Succeeded ]]; }
 gone() { ! kc get -n "$1" pod "$2" -o name >/dev/null 2>&1; }
 
 # Row 15: C's claim gets block 1.
 row_15() {
-  try_await "$cap" took voip-ns2 relay-c || fail "relay-c has no block within $cap s"
-  [[ $(device_of voip-ns2 relay-c) == "$block1" ]] || fail "relay-c did not take block 1, $block1"
+  local got
+  try_await "$cap" took voip-ns2 relay-c || miss cluster "relay-c has no block within $cap s"
+  got=$(device_of voip-ns2 relay-c) || fail "relay-c's block cannot be read"
+  [[ $got == "$block1" ]] || miss cluster "relay-c did not take block 1, $block1"
   c_claim=$(claim voip-ns2 relay-c | jq -er .metadata.uid) || fail "relay-c has no claim"
   x04_ids
 }
@@ -312,13 +341,14 @@ took() { device_of "$1" "$2" >/dev/null; }
 # Row 16: C's Pod is Ready, after its Prepare, AuthorizeStart and
 # ConfirmStart.
 row_16() {
-  kc wait -n voip-ns2 --for=condition=Ready pod/relay-c --timeout="${cap}s" || fail "relay-c is not Ready within $cap s"
+  kc wait -n voip-ns2 --for=condition=Ready pod/relay-c --timeout="${cap}s" || miss cluster "relay-c is not Ready within $cap s"
 }
 
 # Row 17: C's set is a candidate.
 row_17() {
-  try_await "$cap" candidate "$c_claim" || fail "relay-c's set is not a candidate within $cap s"
-  c_epoch=$(epoch_of "$c_claim") || fail "relay-c has no RelayEpoch"
+  try_await "$cap" candidate "$c_claim" || miss cluster "relay-c's set is not a candidate within $cap s"
+  try_await "$cap" epoch_of "$c_claim" || miss cluster "relay-c has no RelayEpoch within $cap s"
+  c_epoch=$(epoch_of "$c_claim") || fail "relay-c's RelayEpoch cannot be read"
 }
 
 # Row 18: drain B.
@@ -331,7 +361,7 @@ row_19() {
   ua_start c-callee ua-2 "" -ua ua-b -addr 10.77.0.22:5060 -proxy 10.77.0.10:5060 -rtp 4100 -tone 1
   ua_start c-caller ua-1 '[{"id": "invite", "action": "invite", "to": "sip:ua-b@10.77.0.22"},
     {"id": "bye", "action": "bye", "file": "bye-c", "timeout": "30m"}]' -ua ua-a -addr 10.77.0.21:5060 -proxy 10.77.0.10:5060 -rtp 4100 -tone 0
-  try_await "$cap" ua_done c-caller invite || fail "call c was not set up within $cap s"
+  try_await "$cap" ua_done c-caller invite || miss "call c-caller invite" "call c was not set up within $cap s"
   up=(c "${up[@]}")
 }
 
@@ -342,7 +372,7 @@ row_20() {
   local c
   for c in "${up[@]}"; do
     ua_file "$c-caller" "bye-$c"
-    try_await "$cap" ua_done "$c-caller" bye || fail "call $c did not end within $cap s"
+    try_await "$cap" ua_done "$c-caller" bye || miss "call $c-caller bye" "call $c did not end within $cap s"
   done
   ua_get "$out/ua"
   journal "${uids[relay-b]}"
