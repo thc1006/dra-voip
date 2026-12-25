@@ -37,11 +37,11 @@ var stubs = map[string]string{
 	"nsenter": "#!/bin/sh\nwhile [ \"$1\" != -n ]; do shift; done\nshift\nexec \"$@\"\n",
 	// A background job ignores SIGINT, so bash could not trap it; tcpdump
 	// sets its own handler, as perl does here.
-	"tcpdump": "#!/usr/bin/perl\n\"@ARGV\" =~ / -B 16384 / or die \"no -B 16384: @ARGV\\n\";\n$| = 1;\n$SIG{INT} = sub { print STDERR \"0 packets captured\\n\"; exit 0 };\nprint STDERR \"listening on lo\\n\";\nsleep 1 while 1;\n",
+	"tcpdump": "#!/usr/bin/perl\n\"@ARGV\" =~ / -B 16384 / or die \"no -B 16384: @ARGV\\n\";\n$| = 1;\n$SIG{USR1} = sub { print STDERR \"tcpdump: 0 packets captured, 2 packets received by filter, 0 packets dropped by kernel\\n\" };\n$SIG{INT} = sub { select undef, undef, undef, 0.3; print STDERR \"0 packets captured\\n\"; exit 0 };\nprint STDERR \"listening on lo\\n\";\nsleep 1 while 1;\n",
 }
 
-// A run that fails after starting a capture stops its tcpdump on the way
-// out.
+// A run that fails after starting a capture, whose tcpdump then printed
+// its first counts, stops it on the way out.
 func TestCaptureStoppedOnExit(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
@@ -63,6 +63,9 @@ fail "an early way out"`
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 	if b, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(b), "an early way out") {
 		t.Fatalf("driver = %v, want the fail:\n%s", err, b)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "c.txt.stderr")); !strings.HasPrefix(string(b), "listening on lo\ntcpdump: 0 packets captured, 2 packets received") {
+		t.Errorf("tcpdump printed %q, %v; want its first counts", b, err)
 	}
 	b, err := os.ReadFile(filepath.Join(out, "tcpdump.pid"))
 	if err != nil {
@@ -165,8 +168,8 @@ printf '%s\n' "${drv_exits[@]}"`
 	}
 }
 
-// capture_stop ends tcpdump and removes its PID file, so that the exit
-// does not signal a PID another process may have by then.
+// capture_stop ends tcpdump, waits for its counts and removes its PID file,
+// so that the exit does not signal a PID another process may have by then.
 func TestCaptureStop(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
@@ -187,6 +190,9 @@ capture_stop c.txt`
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("driver: %v\n%s", err, b)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "c.txt.stderr")); !strings.HasSuffix(string(b), "\n0 packets captured\n") {
+		t.Errorf("tcpdump printed %q, %v; want its counts at the end", b, err)
 	}
 	if _, err := os.Stat(filepath.Join(out, "c.txt.pid")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("c.txt.pid after capture_stop: %v, want it removed", err)

@@ -109,9 +109,21 @@ capture() {
   # shellcheck disable=SC2016 # expanded by sh
   bg podman unshare sh -c 'echo $$ >"$1"; p=$2 i=$3; shift 3; exec nsenter -t "$p" -n tcpdump -i "$i" -l -U --immediate-mode -B 16384 -s 0 "$@"' _ \
     "$out/$1.pid" "$("$runtime" inspect --format '{{.State.Pid}}' "$worker")" "$2" "${@:3}" >"$out/$1" 2>"$out/$1.stderr"
+  capture_started "$1"
+}
+
+# capture_started NAME has the exit stop capture NAME, waits until its
+# tcpdump listens, and has it print its counts: the packets that it
+# received before its filter was set.
+capture_started() {
   at_exit "capture_kill $1"
   await 10 "capture $1" grep -q "listening on" "$out/$1.stderr"
+  capture_signal "$1" USR1
+  await 10 "the first counts of capture $1" grep -q "^tcpdump: .* captured, " "$out/$1.stderr"
 }
+
+# capture_signal NAME SIGNAL signals capture NAME's tcpdump.
+capture_signal() { kill "-$2" "$(<"$out/$1.pid")"; }
 
 # capture_kill NAME sends capture NAME's tcpdump SIGINT, which it answers
 # with its counts, and forgets its PID; podman unshare's own kill would be
@@ -125,7 +137,7 @@ capture_kill() {
 # capture_stop NAME stops capture NAME and waits for its counts.
 capture_stop() {
   capture_kill "$1"
-  await 10 "the end of capture $1" grep -q "packets captured" "$out/$1.stderr"
+  await 10 "the end of capture $1" grep -Eq "^[0-9]+ packets? captured" "$out/$1.stderr"
 }
 
 # disarm releases every hold of faults.json, then removes it, so that no
