@@ -38,23 +38,29 @@ type Through struct {
 	Unsent                    string
 	Replies                   map[string][]byte
 	Records                   []journal.Record
+	NoJournal                 string // why Records are not the whole journal
 }
 
 // ThroughGate judges ng03-through-gate: the sender got an ok reply to
 // the offer and to the delete, the gate journaled each with RTPengine's
 // ok reply, and the relays' user reached RTPengine's backend, as
-// backend-relay counted. A sender that could not send voids it.
+// backend-relay counted. A sender that could not send voids it, and so
+// does a journal that is not whole.
 func ThroughGate(t Through) g1.Observation {
 	if t.Unsent != "" {
 		return g1.NewObservation("ng03-through-gate", nil, []string{"the offer and the delete were not sent: " + t.Unsent})
 	}
-	var fails []string
+	var fails, voids []string
 	for _, name := range []string{"offer", "delete"} {
 		if r := t.Replies[name]; NGDict(r)["result"] != "ok" {
 			fails = append(fails, fmt.Sprintf("the sender got %q to the %s, not an ok reply", r, name))
 		}
 	}
-	for _, id := range []string{t.OfferID, t.DeleteID} {
+	ids := []string{t.OfferID, t.DeleteID}
+	if t.NoJournal != "" {
+		ids, voids = nil, []string{"relay-1's journal: " + t.NoJournal}
+	}
+	for _, id := range ids {
 		i := slices.IndexFunc(t.Records, func(r journal.Record) bool {
 			return r.Kind == journal.Request && r.ID == id && r.CallID == t.CallID
 		})
@@ -69,7 +75,7 @@ func ThroughGate(t Through) g1.Observation {
 	if d := t.delta(nftcount.BackendRelay); d < 1 {
 		fails = append(fails, fmt.Sprintf("counter %s counted %d packets of the relays' user to the backend", nftcount.BackendRelay, d))
 	}
-	return g1.NewObservation("ng03-through-gate", fails, nil)
+	return g1.NewObservation("ng03-through-gate", fails, voids)
 }
 
 // NG03 judges the run of NG03 in dir, which test/e2e/g2/m18.sh drives
@@ -97,9 +103,7 @@ func NG03(dir string) ([]g1.Observation, error) {
 		if t.Replies, err = readReplies(dir); err != nil {
 			return nil, err
 		}
-		if t.Records, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
-			return nil, err
-		}
+		t.Records, t.NoJournal = wholeJournal(filepath.Join(dir, "ng.journal"))
 	}
 	return []g1.Observation{BackendUID("ng03-direct-blocked", a), ThroughGate(t)}, nil
 }

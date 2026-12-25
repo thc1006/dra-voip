@@ -18,7 +18,9 @@ package g2
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -63,6 +65,14 @@ func TestKeysRefused(t *testing.T) {
 	}{
 		{"as it should", func(*Keys) {}, "holds"},
 		{"not sent", func(k *Keys) { k.Unsent = "no ngsend in the stage" }, "void"},
+		{"ended after it journaled the forged offer", func(k *Keys) {
+			k.Unsent, k.Replies = "ngsend exited 1", nil
+			k.Records = append(k.Records, journal.Record{Seq: 2, Kind: journal.Request, ID: "k4", CallID: "keys-forged"})
+		}, "fail"},
+		{"ended after the forged offer got ok", func(k *Keys) {
+			k.Unsent, k.Replies["forged"], k.Replies["stale"] = "ngsend exited 1", []byte("c1 d6:result2:oke"), nil
+		}, "fail"},
+		{"ended before the last offer", func(k *Keys) { k.Unsent, k.Replies["stale"] = "ngsend exited 1", nil }, "void"},
 		{"stale keys answered ok", func(k *Keys) { k.Replies["stale"] = []byte("c1 d6:result2:oke") }, "fail"},
 		{"no reply to the repeated key", func(k *Keys) { k.Replies["repeated"] = nil }, "void"},
 		{"no record of the proto offer", func(k *Keys) { delete(k.Replies, "proto") }, "void"},
@@ -110,20 +120,7 @@ func keysDir(t *testing.T, k Keys, unsent, call string) string {
 		files["ngsend.jsonl"] = sent.String()
 	}
 	dir := variantDir(t, "keys", files)
-	j, err := journal.Create(filepath.Join(dir, "ng.journal"), 1<<16)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Reserve(1); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Append(journal.Record{Kind: journal.Request, ID: "r0", CallID: call}); err != nil {
-		t.Fatal(err)
-	}
-	if err := j.Sync(); err != nil {
-		t.Fatal(err)
-	}
-	_ = j.Close()
+	writeJournal(t, filepath.Join(dir, "ng.journal"), journal.Record{Kind: journal.Request, ID: "r0", CallID: call})
 	return dir
 }
 
@@ -135,6 +132,7 @@ func TestM18Keys(t *testing.T) {
 		{"as it should", "", "other", "m18-keys holds"},
 		{"the journal holds the stale offer", "", "keys-stale", "m18-keys fail"},
 		{"not sent, no ngsend records", "no ngsend in the stage", "other", "m18-keys void"},
+		{"not all sent, the journal holds the forged offer", "ngsend exited 1", "keys-forged", "m18-keys fail"},
 	} {
 		obs, err := M18(keysDir(t, keysRun(), tc.unsent, tc.call))
 		if err != nil {
@@ -146,6 +144,48 @@ func TestM18Keys(t *testing.T) {
 		}
 		if want := []string{"m18-precondition holds", tc.want}; !slices.Equal(got, want) {
 			t.Errorf("%s: M18() = %v %v, want %v", tc.name, got, obs, want)
+		}
+	}
+}
+
+// ngsend ended early: in the record of the last offer, or before it wrote
+// one.
+func TestM18KeysEndedEarly(t *testing.T) {
+	ok := keysRun()
+	ok.Replies["forged"] = []byte("c1 d6:result2:oke")
+	for _, tc := range []struct {
+		name string
+		k    Keys
+		cut  func(path string, size int64) error
+		want runjson.JudgmentResult
+	}{
+		{"after the forged offer got ok", ok, func(p string, n int64) error { return os.Truncate(p, n-10) }, "fail"},
+		{"after four refusals", keysRun(), func(p string, n int64) error { return os.Truncate(p, n-10) }, "void"},
+		{"with no records", ok, func(p string, _ int64) error { return os.Remove(p) }, "void"},
+	} {
+		dir := keysDir(t, tc.k, "", "other")
+		sent := filepath.Join(dir, "ngsend.jsonl")
+		fi, err := os.Stat(sent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(tc.cut(sent, fi.Size()), os.WriteFile(filepath.Join(dir, "keys-unsent.txt"), []byte("ngsend exited 1\n"), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		if obs, err := M18(dir); err != nil || len(obs) != 2 || obs[1].Result != tc.want {
+			t.Errorf("%s: M18() = %v, %v; want m18-keys %s", tc.name, obs, err, tc.want)
+		}
+	}
+}
+
+func TestM18KeysCutJournal(t *testing.T) {
+	for name, cut := range journalCuts {
+		dir := keysDir(t, keysRun(), "", "other")
+		if err := cut(filepath.Join(dir, "ng.journal")); err != nil {
+			t.Fatal(err)
+		}
+		if obs, err := M18(dir); err != nil || len(obs) != 2 || obs[1].Result != "void" {
+			t.Errorf("%s: M18() = %v, %v; want m18-keys void", name, obs, err)
 		}
 	}
 }

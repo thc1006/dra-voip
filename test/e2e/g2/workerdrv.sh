@@ -51,6 +51,13 @@ if [[ -n ${STAGE:-} ]]; then
     # The VM's login shell is POSIX sh, which cannot read bash's $'...'.
     on "$ip" 'sudo bash -s' <<<"$2"
   }
+  # journal is test/e2e/g2/lib.sh's.
+  journal() {
+    rm -f "$out/$3"
+    node_sh "$1" "cat /var/lib/dra-voip/journal/$2/ng.journal" |
+      dd of="$out/$3.part" bs=64K iflag=fullblock conv=sparse status=none || { rm -f "$out/$3.part"; return 1; }
+    mv "$out/$3.part" "$out/$3"
+  }
   # node_put NODE FILE PATH copies FILE to PATH on NODE.
   node_put() { put "$(node_ip "$1")" "$2" "$3"; }
   # k's request timeout would end a watch.
@@ -323,6 +330,7 @@ if (select(my $w = $r, undef, undef, 3) > 0) { recv(S, my $b, 65536, 0); print "
 send() {
   local sender=$out/ngsend
   unsent=
+  rm -f "$out/ngsend.jsonl" # of an earlier run
   if [[ -n ${STAGE:-} ]]; then
     sender=$STAGE/bin/ngsend
   else

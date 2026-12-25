@@ -231,7 +231,7 @@ on() {
   *"/tmp/ngsend -ng"*) echo '{"name": "offer"}' ;;
   *"/tmp/injector forge"*) echo "$1 $s" >>"$T/injects"; printf 'sent 0 0 1\nsent 1 160 2\n' ;;
   *"/tmp/injector foreign"*) echo "$1 $s" >>"$T/injects"; printf 'sent 0 0 3\n' ;;
-  *"/var/lib/dra-voip/journal/"*) ;;
+  *"/var/lib/dra-voip/journal/"*) echo journal; [[ -z ${FAKE_JOURNAL_CUT:-} ]] ;;
   *"ss -Huanp"*) echo 'UNCONN 0 0 10.77.0.10:5060 0.0.0.0:* users:(("kamailio",pid=5,fd=7))' ;;
   *"ip -o route get"*) echo "${s##* } via 10.77.0.1 dev eth1 src 10.77.0.10" ;;
   *"/proc/9/stat"*"kill 9") echo "holder stopped" >>"$T/calls" ;;
@@ -865,13 +865,14 @@ grep -qx 'PROC_ROOT=/proc ss -Huanp | grep kamailio' "$T/scripts" || fail "m18: 
 # claim and epoch from Kamailio's node, through ngsend of the stage, and
 # a void reason when the stage has none.
 for sender in yes ""; do
-  rm -rf "$T/out" "$T/calls" "$T/scripts" "$T/stage/bin/ngsend" && mkdir "$T/out"
+  rm -rf "$T/out" "$T/calls" "$T/scripts" "$T/stage/bin/ngsend" && mkdir "$T/out" && touch "$T/out/ngsend.jsonl"
   [[ -z $sender ]] || { printf '#!/bin/sh\n' >"$T/stage/bin/ngsend" && chmod +x "$T/stage/bin/ngsend"; }
   env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" FAKE_RELAY2_NODE=worker-b M18_PART=ng03 "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1 ||
     fail "ng03 sender '$sender': exit $?"
   for f in ping-control.txt ping-foreign.txt listener.log; do [[ ! -e $T/out/$f ]] || fail "ng03: $f"; done
   call=$(jq -r .callID "$T/out/ng03.json")
   if [[ -z $sender ]]; then
+    [[ ! -e $T/out/ngsend.jsonl ]] || fail "ng03 without ngsend: an earlier run's ngsend.jsonl kept"
     [[ $(cat "$T/out/ng03-unsent.txt") == "no ngsend in the stage" ]] || fail "ng03 without ngsend: $(cat "$T/out/ng03-unsent.txt")"
     if grep -q /tmp/ngsend "$T/scripts"; then fail "ng03 ran an ngsend the stage does not have"; fi
     continue
@@ -913,6 +914,16 @@ jq -se 'def has($k; $v): any(.entries[]; . == [$k, $v]); def id: any(.entries[];
 grep -q "cat /var/lib/dra-voip/journal/uid-1/ng.journal" "$T/scripts" || fail "keys: the journal of uid-1 was not read"
 grep -qx "/tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/keys-requests.json -claim uid-1 -epoch e1" "$T/scripts" || fail "keys: ngsend: $(grep ngsend "$T/scripts")"
 [[ -z $(cat "$T/out/keys-unsent.txt") ]] || fail "keys: unsent $(cat "$T/out/keys-unsent.txt")"
+
+# A journal read that fails ends neither M18's keys variant nor M03, and
+# leaves no file, nor an earlier run's.
+for d in m18:keys:worker-b:ng.journal m03:::ng-relay-1.journal; do
+  IFS=: read -r d part relay2 earlier <<<"$d"
+  rm -rf "$T/out" "$T/calls" "$T/scripts" && mkdir "$T/out" && touch "$T/out/$earlier"
+  env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" FAKE_RELAY2_NODE="$relay2" FAKE_JOURNAL_CUT=1 M18_PART="$part" "$T/root/test/e2e/g2/$d.sh" "$T/out" >/dev/null 2>&1 ||
+    fail "$d with a cut journal: exit $?"
+  [[ -z $(find "$T/out" -name '*.journal*') ]] || fail "$d: a cut journal kept: $(ls "$T/out")"
+done
 
 # M18's bridge variant: ua-1 forges RTP from Kamailio's address to
 # relay-1's gate and sends a control from its own, between two listings

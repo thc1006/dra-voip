@@ -84,6 +84,7 @@ func TestNG03(t *testing.T) {
 	}{
 		{"as it should", func(*Through) {}, []runjson.JudgmentResult{"holds", "holds"}},
 		{"no ngsend in the stage", func(t *Through) { t.Unsent, t.Records = "no ngsend in the stage", nil }, []runjson.JudgmentResult{"holds", "void"}},
+		{"journal cut", func(t *Through) { t.NoJournal = "cut" }, []runjson.JudgmentResult{"holds", "void"}},
 		{"delete refused", func(t *Through) { t.Records[3].Result = "error" }, []runjson.JudgmentResult{"holds", "fail"}},
 		{"no reply to the sender's offer", func(t *Through) { t.Replies["offer"] = nil }, []runjson.JudgmentResult{"holds", "fail"}},
 		{"the offer's reply journaled first", func(t *Through) { t.Records[0], t.Records[1] = t.Records[1], t.Records[0] }, []runjson.JudgmentResult{"holds", "fail"}},
@@ -111,22 +112,12 @@ func TestNG03(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "ngsend.jsonl"), sent, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			j, err := journal.Create(filepath.Join(dir, "ng.journal"), 1<<16)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := j.Reserve(len(th.Records)); err != nil {
-				t.Fatal(err)
-			}
-			for _, r := range th.Records {
-				if err := j.Append(r); err != nil {
+			writeJournal(t, filepath.Join(dir, "ng.journal"), th.Records...)
+			if th.NoJournal != "" {
+				if err := os.Truncate(filepath.Join(dir, "ng.journal"), 16); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := j.Sync(); err != nil {
-				t.Fatal(err)
-			}
-			_ = j.Close()
 		}
 		obs, err := NG03(dir)
 		if err != nil {
