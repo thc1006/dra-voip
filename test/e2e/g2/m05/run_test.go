@@ -132,7 +132,7 @@ func TestM05Judge(t *testing.T) {
 		kinds = append(kinds, o.Kind)
 	}
 	if want := []string{"gatefault-precondition", "m05-captures", "m05-schedule-precondition", "m05-stall-precondition",
-		"m05-placement-precondition", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused",
+		"m05-placement-precondition", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-kept", "m05-c3-refused",
 		"m05-barrier", "m05-c5-dropped", "m05-drain", "gatefault-image", "gatefault-leak"}; !slices.Equal(kinds, want) {
 		t.Errorf("kinds %q, want %q", kinds, want)
 	}
