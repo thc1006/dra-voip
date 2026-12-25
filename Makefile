@@ -163,6 +163,7 @@ verify-hack: fetch-codegen
 		hack/ci-deps_test.sh \
 		hack/ci-stack_test.sh \
 		hack/ci-superseded_test.sh \
+		hack/upgrade-base_test.sh \
 		hack/golangci-lint_test.sh \
 		hack/shellcheck_test.sh \
 		hack/verify-boilerplate_test.sh \
