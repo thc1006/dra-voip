@@ -46,13 +46,20 @@ The first release, v0.1.0, is also the first run of either workflow.
 
    List the security fixes since the previous release, as `SECURITY.md` says.
 
-8. Publish the draft.
+8. From the second release on: in a cluster without a ControlTerm, install the previous
+   release's chart with `witness.source` kamailio, upgrade to this one and go back to the
+   install's revision, as
+   [the guide](docs/operations.md#upgrading-and-rolling-back-the-chart) says for a
+   revision that has the ControlTerm. The guide's way back was first run with one chart and
+   a change of values.
 
-9. Keep the release's state fixture for later releases to read, in a pull request:
+9. Publish the draft.
 
-   ```
-   mkdir internal/state/testdata/state/vX.Y.Z
-   git archive vX.Y.Z internal/state/testdata/state/HEAD |
-     tar -x --strip-components=5 -C internal/state/testdata/state/vX.Y.Z
-   go test ./internal/state -run TestReleaseFixtures
-   ```
+10. Keep the release's state fixture for later releases to read, in a pull request:
+
+    ```
+    mkdir internal/state/testdata/state/vX.Y.Z
+    git archive vX.Y.Z internal/state/testdata/state/HEAD |
+      tar -x --strip-components=5 -C internal/state/testdata/state/vX.Y.Z
+    go test ./internal/state -run TestReleaseFixtures
+    ```

@@ -617,9 +617,40 @@ release's source tree.
    kubectl get controlterm kamailio-0 -o json | jq 'del(.spec.recovery)' | kubectl replace -f -
    ```
 
+   With `witness.source` kamailio, first look for the ControlTerm in that revision. The
+   install's revision has it, unless the cluster already had one:
+
+   ```
+   helm get manifest dra-voip -n dra-voip-system --revision <revision> |
+     grep 'kind: ControlTerm'
+   ```
+
+   If this prints a line, do not use `helm rollback`: it fails with Helm 3, and with Helm 4
+   once voip-controller has raised the term. Upgrade to the older release's chart with that
+   revision's values instead. *Run with Helm v3.22.2 and v4.3.3 against an API server
+   without nodes, for a change of values and without `--wait`.*
+
+   ```
+   helm get values dra-voip -n dra-voip-system --revision <revision> -o yaml >old-values.yaml
+   helm upgrade dra-voip <older chart> -n dra-voip-system --reset-values \
+     -f old-values.yaml --wait
+   ```
+
+   Otherwise roll back:
+
    ```
    helm rollback dra-voip <revision> -n dra-voip-system --wait
    ```
+
+   A rollback that failed at the ControlTerm changed other objects, but neither the
+   ControlTerm nor its term, and it did not remove the objects that only the newer release
+   has. Helm 3 reports success when the same rollback runs again, and still leaves them.
+   Roll back to the last revision of the newer release, then upgrade to the older chart as
+   above.
+
+   `helm upgrade` with `--atomic`, or `--rollback-on-failure` in Helm 4, rolls back by
+   itself when the upgrade fails, and that fails the same way when the revision it returns
+   to has the ControlTerm. *The way out above was not tried after that.*
 
 A rollback does not finish when the older dra-voip-node does not read the schema of the
 state database that the newer one wrote, as for a release before schema 3. On the first
