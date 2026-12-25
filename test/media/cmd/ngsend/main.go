@@ -50,9 +50,9 @@ ngsend sends, in order, the NG requests of FILE, each a JSON object
 string or a list of values, the entries in the order given and repeated
 keys kept, each request no earlier than its "at" from the start. Each goes
 under a cookie of its own up to three times, waiting the timeout for a
-reply with that cookie. It writes a JSON line per request to stdout. Exit
-status: 0 when every request was sent, 1 when one could not be, 2 for a
-usage error.
+reply with that cookie; a request that the port refuses gets none. It
+writes a JSON line per request to stdout. Exit status: 0 when every request
+was sent, 1 when one could not be, 2 for a usage error.
 
 Before it sends anything, ngsend refuses a requests file with a request
 that could end the gate of Claim UID and epoch: one that is not an offer,
@@ -208,7 +208,11 @@ func exchange(ctx context.Context, c *net.UDPConn, r request, timeout time.Durat
 	buf := make([]byte, 65536)
 	for range tries {
 		rec.SentAt = append(rec.SentAt, time.Now())
-		if _, err := c.Write(msg); err != nil {
+		_, err := c.Write(msg)
+		if errors.Is(err, syscall.ECONNREFUSED) { // of the last one sent
+			_, err = c.Write(msg)
+		}
+		if err != nil {
 			return rec, err
 		}
 		if err := c.SetReadDeadline(time.Now().Add(timeout)); err != nil {
@@ -221,6 +225,9 @@ func exchange(ctx context.Context, c *net.UDPConn, r request, timeout time.Durat
 			}
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				break
+			}
+			if errors.Is(err, syscall.ECONNREFUSED) {
+				continue // sent, and no one listens
 			}
 			if err != nil {
 				return rec, err
