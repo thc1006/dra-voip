@@ -340,13 +340,17 @@ func (s claimSocket) ReportDrainComplete(ctx context.Context, c authority.Caller
 }
 
 // ReportStats adds to the gate metrics what the caller's epoch's totals
-// have above the largest it reported. It writes nothing to state.db.
+// have above the largest it reported, and sets its block's RTP metrics.
+// It writes nothing to state.db.
 func (s claimSocket) ReportStats(_ context.Context, c authority.Caller, req authority.Request) authority.Reply {
-	id, _, r := s.n.callerEpoch(s.uid, c, authority.OpReportStats, req.Epoch)
+	id, e, r := s.n.callerEpoch(s.uid, c, authority.OpReportStats, req.Epoch)
 	if r.Result != authority.OK {
 		return r
 	}
 	s.n.addStats(id, req.Stats)
+	if req.Stats.RTP != nil {
+		s.n.setRTP(e.Block, id, *req.Stats.RTP)
+	}
 	return authority.Reply{Result: authority.OK}
 }
 
@@ -473,7 +477,7 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller, v 
 	switch {
 	case authorized && held && e.CallerPID == uint32(id.PID) && e.CallerStart == id.StartTicks && e.BootID == id.BootID:
 		// The same process asks again, after a restart of this node, say.
-		n.watch(prev, id)
+		n.watch(block, prev, id)
 		return n.started(ctx, prev, b.PodUID)
 	case authorized:
 		return authority.Reply{Result: authority.AlreadyAuthorized}
@@ -510,7 +514,7 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller, v 
 	if err != nil {
 		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
 	}
-	n.watch(epoch, id)
+	n.watch(block, epoch, id)
 	return n.started(ctx, epoch, b.PodUID)
 }
 
@@ -545,7 +549,7 @@ func (n *Node) settleStart(ctx context.Context, in reconcile.Intent, id proc.Ide
 	if err != nil {
 		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
 	}
-	n.watch(b.Epoch, id)
+	n.watch(b.Block, b.Epoch, id)
 	return n.started(ctx, b.Epoch, b.PodUID)
 }
 

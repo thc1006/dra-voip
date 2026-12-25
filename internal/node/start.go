@@ -777,7 +777,7 @@ func (n *Node) rebuild(ctx context.Context) error {
 // the relay's PID namespace for the socket scan, and the relay's socket
 // is served again. A relay of an earlier boot has ended.
 func (n *Node) rewatch(ctx context.Context) error {
-	relays := map[ids.EpochID]proc.Identity{}
+	relays, blockOf := map[ids.EpochID]proc.Identity{}, map[ids.EpochID]string{}
 	var claims []string
 	var ended []ids.EpochID
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
@@ -799,6 +799,7 @@ func (n *Node) rewatch(ctx context.Context) error {
 				ended = append(ended, b.Epoch)
 			default:
 				relays[b.Epoch] = proc.Identity{PID: int(e.CallerPID), StartTicks: e.CallerStart, BootID: e.BootID}
+				blockOf[b.Epoch] = b.Name
 				claims = append(claims, e.ClaimUID)
 			}
 		}
@@ -807,7 +808,7 @@ func (n *Node) rewatch(ctx context.Context) error {
 	for epoch, id := range relays {
 		id, nserr := n.withPIDNamespace(id)
 		err = errors.Join(err, nserr)
-		n.watch(epoch, id)
+		n.watch(blockOf[epoch], epoch, id)
 	}
 	// Unprepare keeps the socket of a relay that runs, which may still
 	// report; rebuild serves only the held claims'.

@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"os"
 	"strings"
@@ -36,9 +37,11 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/metrics"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // blocksWant is the exposition of metrics.Blocks with one block, in
@@ -351,4 +354,171 @@ func TestReportStats(t *testing.T) {
 	if _, ok := tn.stats[epoch]; ok || gateMetrics(t) != got {
 		t.Errorf("report after the relay ended: stats kept %v, metrics %v; want none kept and %v", ok, gateMetrics(t), got)
 	}
+}
+
+// rtpMetrics returns the packets, lost packets, jitter sum and jitter
+// count of each block that metrics.RTP serves.
+func rtpMetrics(t *testing.T) map[string][4]float64 {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(metrics.RTP)
+	fs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][4]float64{}
+	for _, f := range fs {
+		for _, m := range f.GetMetric() {
+			v := got[m.GetLabel()[0].GetValue()]
+			switch f.GetName() {
+			case "dra_voip_node_rtp_packets_total":
+				v[0] = m.GetCounter().GetValue()
+			case "dra_voip_node_rtp_packets_lost_total":
+				v[1] = m.GetCounter().GetValue()
+			case "dra_voip_node_rtp_jitter_milliseconds":
+				v[2], v[3] = m.GetSummary().GetSampleSum(), float64(m.GetSummary().GetSampleCount())
+			}
+			got[m.GetLabel()[0].GetValue()] = v
+		}
+	}
+	return got
+}
+
+// wantRTP checks what metrics.RTP serves.
+func wantRTP(t *testing.T, when string, want map[string][4]float64) {
+	t.Helper()
+	if got := rtpMetrics(t); !maps.Equal(got, want) {
+		t.Errorf("%s: RTP metrics %v, want %v", when, got, want)
+	}
+}
+
+// relayOn has block served by the relay of a new epoch of protocol 2.
+func (tn *testNode) relayOn(t *testing.T, block string, epoch ids.EpochID) {
+	t.Helper()
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		e := state.Epoch{Block: block, ClaimUID: testUID, CallerPID: uint32(os.Getpid()), CallerStart: 7, BootID: tn.BootID, Proto: 2}
+		return errors.Join(tx.AddEpoch(testRecord, epoch, e),
+			tx.ChangeBlock(testRecord, block, func(b *state.BlockRecord) error { b.Epoch = epoch; return nil }))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.watch(block, epoch, proc.Identity{PID: os.Getpid(), StartTicks: 7, BootID: tn.BootID})
+}
+
+// rtpNode is newTestNode with its RTP metrics removed at the end.
+func rtpNode(t *testing.T) *testNode {
+	tn := newTestNode(t)
+	t.Cleanup(func() {
+		for block := range tn.rtp {
+			metrics.RTP.Delete(block)
+		}
+	})
+	return tn
+}
+
+// mustReport reports the RTP totals s, nil for a relay without them, of epoch.
+func (tn *testNode) mustReport(t *testing.T, epoch ids.EpochID, s *authority.RTPStats) {
+	t.Helper()
+	if r := tn.reportStats(os.Getpid(), epoch, authority.Stats{Writes: 1, RTP: s}); r.Result != authority.OK {
+		t.Fatalf("ReportStats of %v: %+v", s, r)
+	}
+}
+
+// Each block has the totals of its own relay, from the first report that
+// has them; a relay that reports none has no series.
+func TestReportStatsRTP(t *testing.T) {
+	tn := rtpNode(t)
+	other, old := addBlockOf(t, tn, endpoint.BuildAuthority, 2), addBlockOf(t, tn, endpoint.BuildAuthority, 3)
+	alive := true
+	epoch := tn.started(t, &alive)
+	tn.setProto(t, epoch, 2)
+	tn.relayOn(t, other, ids.EpochID{4})
+	tn.relayOn(t, old, ids.EpochID{5})
+	wantRTP(t, "before a report", map[string][4]float64{})
+
+	tn.mustReport(t, epoch, &authority.RTPStats{})
+	tn.mustReport(t, ids.EpochID{5}, nil)
+	wantRTP(t, "before a call ended", map[string][4]float64{testBlock: {}})
+
+	tn.mustReport(t, epoch, &authority.RTPStats{Packets: 1000, Lost: 8, JitterMs: 17, JitterReports: 5})
+	// An earlier one, late from a connection the relay gave up.
+	tn.mustReport(t, epoch, &authority.RTPStats{Packets: 800, Lost: 7, JitterMs: 12, JitterReports: 4})
+	tn.mustReport(t, ids.EpochID{4}, &authority.RTPStats{Packets: 50, Lost: 1, JitterMs: 2, JitterReports: 3})
+	wantRTP(t, "after calls", map[string][4]float64{testBlock: {1000, 8, 17, 5}, other: {50, 1, 2, 3}})
+}
+
+// A block's totals start again with its next relay, and a late report of
+// the one before does not reach them.
+func TestRTPNextRelay(t *testing.T) {
+	tn := rtpNode(t)
+	alive := true
+	epoch := tn.started(t, &alive)
+	tn.setProto(t, epoch, 2)
+	tn.mustReport(t, epoch, &authority.RTPStats{Packets: 1000, Lost: 8, JitterMs: 17, JitterReports: 5})
+	alive = false
+	if err := tn.WatchEpochs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wantRTP(t, "no relay", map[string][4]float64{})
+
+	alive = true
+	tn.relayOn(t, testBlock, ids.EpochID{4})
+	tn.mustReport(t, ids.EpochID{4}, &authority.RTPStats{})
+	tn.mustReport(t, epoch, &authority.RTPStats{Packets: 2000, Lost: 9, JitterMs: 18, JitterReports: 6})
+	wantRTP(t, "next relay", map[string][4]float64{testBlock: {}})
+	tn.mustReport(t, ids.EpochID{4}, &authority.RTPStats{Packets: 60})
+	wantRTP(t, "its first call", map[string][4]float64{testBlock: {60, 0, 0, 0}})
+}
+
+// After a restart of the node a block has no series until its relay
+// reports, and then the relay's totals, not those added to the ones before.
+func TestRTPNodeRestart(t *testing.T) {
+	tn := rtpNode(t)
+	alive := true
+	epoch := tn.started(t, &alive)
+	tn.setProto(t, epoch, 2)
+	tn.mustReport(t, epoch, &authority.RTPStats{Packets: 1000, Lost: 8, JitterMs: 17, JitterReports: 5})
+	// A new process has none of these.
+	tn.relays, tn.stats, tn.rtp = nil, nil, nil
+	metrics.RTP.Delete(testBlock)
+	if err := tn.rewatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wantRTP(t, "after the restart", map[string][4]float64{})
+	tn.mustReport(t, epoch, &authority.RTPStats{Packets: 1100, Lost: 8, JitterMs: 17, JitterReports: 5})
+	wantRTP(t, "after the next report", map[string][4]float64{testBlock: {1100, 8, 17, 5}})
+}
+
+// A start whose rewatch failed for one relay runs it again in the next
+// round; the totals that another relay reported in between stay.
+func TestRTPRewatchAgain(t *testing.T) {
+	tn := rtpNode(t)
+	other := addBlockOf(t, tn, endpoint.BuildAuthority, 2)
+	alive := true
+	epoch := tn.started(t, &alive)
+	tn.setProto(t, epoch, 2)
+	// The relay of an earlier boot on other, whose BlockQuarantine fails.
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		e := state.Epoch{Block: other, ClaimUID: otherUID, CallerPID: 1, CallerStart: 7, BootID: otherUID, Proto: 2}
+		return errors.Join(tx.AddEpoch(testRecord, ids.EpochID{4}, e),
+			tx.ChangeBlock(testRecord, other, func(b *state.BlockRecord) error {
+				b.State, b.ClaimUID, b.Epoch = "Starting", otherUID, ids.EpochID{4}
+				return nil
+			}))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.bqs.err = errors.New("refused")
+	tn.relays, tn.stats, tn.rtp = nil, nil, nil
+	if err := tn.rewatch(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("rewatch = %v, want a retry", err)
+	}
+	tn.mustReport(t, epoch, &authority.RTPStats{Packets: 1000})
+	tn.bqs.err = nil
+	if err := tn.rewatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wantRTP(t, "watched again", map[string][4]float64{testBlock: {1000}})
 }

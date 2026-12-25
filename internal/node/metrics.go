@@ -109,6 +109,53 @@ func (n *Node) addStats(epoch ids.EpochID, s authority.Stats) {
 	metrics.JournalWriteSeconds.Add(grew.Writes, float64(grew.WriteNs)/1e9, grew.Syncs, float64(grew.SyncNs)/1e9)
 }
 
+// blockRTP is the RTP totals of a block's relay, the largest it reported.
+type blockRTP struct {
+	epoch ids.EpochID
+	total authority.RTPStats
+}
+
+// newRTP starts block's RTP totals again for the relay of epoch. Totals of
+// that epoch stay, as when a start watches its relays a second time. n.mu
+// is held.
+func (n *Node) newRTP(block string, epoch ids.EpochID) {
+	if n.rtp[block].epoch == epoch {
+		return
+	}
+	if n.rtp == nil {
+		n.rtp = map[string]blockRTP{}
+	}
+	n.rtp[block] = blockRTP{epoch: epoch}
+	metrics.RTP.Delete(block)
+}
+
+// setRTP raises block's RTP metrics to the totals s of epoch, zeros
+// included, unless the relay of epoch is no longer the block's.
+func (n *Node) setRTP(block string, epoch ids.EpochID, s authority.RTPStats) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	r, ok := n.rtp[block]
+	if !ok || r.epoch != epoch {
+		return
+	}
+	t := &r.total
+	raise(&t.Packets, s.Packets)
+	raise(&t.Lost, s.Lost)
+	raise(&t.JitterMs, s.JitterMs)
+	raise(&t.JitterReports, s.JitterReports)
+	n.rtp[block] = r
+	metrics.RTP.Set(block, t.Packets, t.Lost, t.JitterMs, t.JitterReports)
+}
+
+// dropRTP removes block's RTP metrics once the relay of epoch has ended,
+// if it was the block's last. n.mu is held.
+func (n *Node) dropRTP(block string, epoch ids.EpochID) {
+	if n.rtp[block].epoch == epoch {
+		delete(n.rtp, block)
+		metrics.RTP.Delete(block)
+	}
+}
+
 // raise sets last to now if that is larger, and returns how far it rose.
 func raise(last *uint64, now uint64) uint64 {
 	rise := max(now, *last) - *last
