@@ -44,6 +44,28 @@ tar) exec tar -C "$LAB_EXIT_RAW" -cf - . ;;
 esac
 `
 
+// collected returns a directory with the files of d11.sh's OUT that every
+// run needs.
+func collected(t *testing.T) string {
+	t.Helper()
+	raw, files := t.TempDir(), ranOnFiles()
+	for _, step := range []string{"before", "after"} {
+		lab := labFiles()
+		lab["qdiscs.txt"] = "qdisc noqueue 0: dev lab-media root refcnt 2\n"
+		lab["nft-ruleset.txt"] = "table bridge dravoip_lab {\n}\n"
+		for name, s := range lab {
+			files[filepath.Join("lab", step, name)] = s
+		}
+	}
+	for name, s := range files {
+		p := filepath.Join(raw, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(s), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return raw
+}
+
 // TestLabCaseExit runs labCase in a child test with a fake ssh and wants
 // the child to fail unless the attempt is PASS, after it wrote the summary
 // and the variant's run.json. An empty file of the lab's or cluster's
@@ -62,22 +84,9 @@ func TestLabCaseExit(t *testing.T) {
 	} {
 		t.Run(tc.mode+" "+tc.empty, func(t *testing.T) {
 			dir := t.TempDir()
-			raw := filepath.Join(dir, "raw")
-			files := ranOnFiles()
-			for _, step := range []string{"before", "after"} {
-				lab := labFiles()
-				lab["qdiscs.txt"] = "qdisc noqueue 0: dev lab-media root refcnt 2\n"
-				lab["nft-ruleset.txt"] = "table bridge dravoip_lab {\n}\n"
-				for name, s := range lab {
-					files[filepath.Join("lab", step, name)] = s
-				}
-			}
+			raw := collected(t)
 			if tc.empty != "" {
-				files[tc.empty] = ""
-			}
-			for name, s := range files {
-				p := filepath.Join(raw, name)
-				if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(s), 0o644)); err != nil {
+				if err := os.WriteFile(filepath.Join(raw, tc.empty), nil, 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -127,7 +136,7 @@ func TestLabCaseExitChild(t *testing.T) {
 	if mode == "" {
 		t.Skip("run by TestLabCaseExit")
 	}
-	labCase(t, "D11-G1", []string{"prepared"}, func(t *testing.T, r *VariantRun, _ string) []Observation {
+	labCase(t, labSpec{caseID: "D11-G1", variants: []string{"prepared"}, judge: func(t *testing.T, r *VariantRun, _ string) []Observation {
 		switch mode {
 		case "pass":
 			r.Observations = []Observation{NewObservation("lab-exit", nil, nil)}
@@ -147,5 +156,5 @@ func TestLabCaseExitChild(t *testing.T) {
 		}
 		r.Judge()
 		return r.Observations
-	})
+	}})
 }

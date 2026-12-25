@@ -53,16 +53,29 @@ var d11Variants = []string{"starting", "prepared", "register-early"}
 
 // TestD11 runs D11-G1's variants on the lab.
 //
-//	LAB_HOST=host go test ./test/e2e/g1 -tags e2e -count=1 -timeout 120m -run TestD11 -args -env=lab -evidence=DIR -stage=STAGE -purpose=formal
-func TestD11(t *testing.T) { labCase(t, "D11-G1", d11Variants, judgeD11) }
+//	LAB_HOST=host go test ./test/e2e/g1 -tags e2e -count=1 -timeout 120m -run 'TestD11$' -args -env=lab -evidence=DIR -stage=STAGE -purpose=formal
+func TestD11(t *testing.T) {
+	labCase(t, labSpec{caseID: "D11-G1", variants: d11Variants, images: StageImages, judge: judgeD11})
+}
 
-// labCase runs the variants of caseID on the lab in the order the seed
+// labSpec is a case that d11.sh runs on the lab: its variants, the image
+// records of the stage that a formal run checks and the judge of a run.
+type labSpec struct {
+	caseID           string
+	variants, images []string
+	judge            func(*testing.T, *VariantRun, string) []Observation
+	// inputs, if set, copies to host what a run of the attempt in dir needs
+	// besides the stage and returns the variables d11.sh takes for it.
+	inputs func(t *testing.T, host, dir string, r *runjson.Run) []string
+}
+
+// labCase runs the variants of c on the lab in the order the seed
 // draws, each with hack/lab/d11.sh on the lab host LAB_HOST (ssh config
 // LAB_SSH_CONFIG, as hack/lab/lab.sh takes them) from the stage directory
 // STAGE there, judges each with judge, writes the attempt's summary and
 // fails t unless it is PASS. A formal run first checks the stage's image
-// records, StageImages, against HEAD.
-func labCase(t *testing.T, caseID string, variants []string, judge func(*testing.T, *VariantRun, string) []Observation) {
+// records against HEAD.
+func labCase(t *testing.T, c labSpec) {
 	host := os.Getenv("LAB_HOST")
 	if *env != "lab" || *evidence == "" || *stage == "" || host == "" {
 		t.Fatalf("needs -env=lab, -evidence, -stage and LAB_HOST, not %q, %q, %q and %q", *env, *evidence, *stage, host)
@@ -70,11 +83,11 @@ func labCase(t *testing.T, caseID string, variants []string, judge func(*testing
 	if *purpose != "formal" && *purpose != "check" {
 		t.Fatalf("-purpose is %q, want formal or check", *purpose)
 	}
-	dir := filepath.Join(*evidence, caseID)
+	dir := filepath.Join(*evidence, c.caseID)
 	if *purpose == "formal" {
-		formalImages(t, host, dir)
+		formalImages(t, host, dir, c.images)
 	}
-	a, s := plan(t, dir, caseID, variants)
+	a, s := plan(t, dir, c.caseID, c.variants)
 	r0, err := D11Run(runjson.Purpose(*purpose), a, "", s)
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +100,7 @@ func labCase(t *testing.T, caseID string, variants []string, judge func(*testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			vr := d11(t, host, filepath.Join(dir, v), r, judge)
+			vr := d11(t, host, filepath.Join(dir, v), r, c)
 			t.Logf("%s: %s %q", v, vr.Verdict.Value, vr.Verdict.Reasons)
 		})
 		if _, err := os.Stat(filepath.Join(dir, v, "run.json")); err == nil {
@@ -101,13 +114,13 @@ func labCase(t *testing.T, caseID string, variants []string, judge func(*testing
 	if err := sum.failure(); err != nil {
 		t.Error(err)
 	}
-	t.Logf("%s series %d attempt %d: %s %q", caseID, a.Series, a.Attempt, sum.Verdict, sum.Reasons)
+	t.Logf("%s series %d attempt %d: %s %q", c.caseID, a.Series, a.Attempt, sum.Verdict, sum.Reasons)
 }
 
 // formalImages refuses a formal run unless the tree is clean and the
 // images in the stage were built from HEAD, and keeps the stage's records
-// of them in dir/images.
-func formalImages(t *testing.T, host, dir string) {
+// of them, names, in dir/images.
+func formalImages(t *testing.T, host, dir string, names []string) {
 	head, err := CleanHead(".")
 	if err == nil {
 		err = os.MkdirAll(filepath.Join(dir, "images"), 0o755)
@@ -116,7 +129,7 @@ func formalImages(t *testing.T, host, dir string) {
 		t.Fatal(err)
 	}
 	records := map[string][]byte{}
-	for _, name := range StageImages {
+	for _, name := range names {
 		b, err := kind.Command(".", "ssh", append(sshArgs(host), "--", "cat", path.Join(*stage, name))...)
 		if err == nil {
 			err = os.WriteFile(filepath.Join(dir, "images", name), b, 0o644)
@@ -126,7 +139,7 @@ func formalImages(t *testing.T, host, dir string) {
 		}
 		records[name] = b
 	}
-	if err := FormalImages(records, head, StageImages); err != nil {
+	if err := FormalImages(records, head, names); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -142,8 +155,8 @@ func sshArgs(host string) []string {
 var stage = flag.String("stage", "", "the stage directory of d11.sh on the lab host")
 
 // d11 runs variant r.Variant with d11.sh on host, copies what it
-// collected to dir/raw and judges it with judge.
-func d11(t *testing.T, host, dir string, r0 runjson.Run, judge func(*testing.T, *VariantRun, string) []Observation) VariantRun {
+// collected to dir/raw and judges it as a run of c.
+func d11(t *testing.T, host, dir string, r0 runjson.Run, c labSpec) VariantRun {
 	r := VariantRun{Run: r0}
 	r.RunID, r.Start = runjson.RunID(lab.NewRunID()), time.Now().UTC()
 	head, err := kind.Command(".", "git", "rev-parse", "HEAD")
@@ -154,7 +167,12 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run, judge func(*testing.T, 
 	r.Commits.Analyzer = r.Commits.Test
 	ssh := sshArgs(host)
 	out := path.Join("dra-voip-d11", "runs", string(r.RunID))
-	log, err := kind.Command(".", "ssh", append(ssh, "--", "env", "LAB_PURPOSE="+string(r.Purpose), path.Join(*stage, "d11.sh"), string(r.Variant), *stage, out)...)
+	vars := []string{"LAB_PURPOSE=" + string(r.Purpose)}
+	if c.inputs != nil {
+		vars = append(vars, c.inputs(t, host, filepath.Dir(dir), &r.Run)...)
+	}
+	cmd := slices.Concat(ssh, []string{"--", "env"}, vars, []string{path.Join(*stage, "d11.sh"), string(r.Variant), *stage, out})
+	log, err := kind.Command(".", "ssh", cmd...)
 	if err := errors.Join(err, os.MkdirAll(filepath.Join(dir, "raw"), 0o755), os.WriteFile(filepath.Join(dir, "d11.log"), log, 0o644)); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +180,7 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run, judge func(*testing.T, 
 	if _, err := kind.Command(".", "sh", pull...); err != nil {
 		t.Fatal(err)
 	}
-	r.Observations = judge(t, &r, dir)
+	r.Observations = c.judge(t, &r, dir)
 	if err := errors.Join(RecordLab(&r, dir), RecordRanOn(&r, dir)); err != nil {
 		r.NotRecorded(err)
 	}

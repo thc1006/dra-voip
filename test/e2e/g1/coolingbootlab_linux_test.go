@@ -45,7 +45,7 @@ var coolingBootVariants = []string{"boot-quiet", "boot-inbound", "boot-table-lat
 //
 //	LAB_HOST=host go test ./test/e2e/g1 -tags e2e -count=1 -timeout 120m -run TestCoolingBootLab -args -env=lab -evidence=DIR -stage=STAGE -purpose=check
 func TestCoolingBootLab(t *testing.T) {
-	labCase(t, "COOLING", coolingBootVariants, judgeCoolingBoot)
+	labCase(t, labSpec{caseID: "COOLING", variants: coolingBootVariants, images: StageImages, judge: judgeCoolingBoot})
 }
 
 // judgeCoolingBoot reads what d11.sh collected in dir/raw for a boot

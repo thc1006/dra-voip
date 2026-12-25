@@ -19,21 +19,128 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
+
+var oracleSum = flag.String("oracle", "", "the SHA-256 of the approved oracle that judges D11's call 1")
+
+// d11Serving is D11, whose stage is of the G2 path.
+var d11Serving = labSpec{caseID: "D11", variants: []string{"serving"}, images: slices.Concat(StageImages, []string{"voip-kamailio-executor.json"}),
+	judge: judgeD11, inputs: servingInputs}
+
+// TestD11G2 runs D11 on the lab, with a Serving relay that carries a call.
+//
+//	LAB_HOST=host go test ./test/e2e/g1 -tags e2e -count=1 -timeout 60m -run 'TestD11G2$' -args -env=lab -evidence=DIR -stage=STAGE -oracle=SHA256 -purpose=formal
+func TestD11G2(t *testing.T) {
+	if _, err := oracle.LoadByHash(*oracleSum); err != nil {
+		t.Fatalf("-oracle: %v", err)
+	}
+	labCase(t, d11Serving)
+}
+
+// servingInputs copies the attempt's plan in dir and the approved oracle
+// to host, for call 1. A formal call has the netem of a cell that G0
+// judged; g0run gives a check none.
+func servingInputs(t *testing.T, host, dir string, r *runjson.Run) []string {
+	approved, err := filepath.Abs(filepath.Join("..", "..", "media", "oracle", "approved"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, file := path.Join("dra-voip-d11", "inputs", string(r.RunID)), *oracleSum+".json"
+	push := slices.Concat([]string{"-c", `d=$0 o=$1 f=$2; shift 2; tar -cf - -C "$d" plan.json -C "$o" "$f" | ssh "$@"`, dir, approved, file},
+		sshArgs(host), []string{"--", "mkdir", "-p", in, "&&", "tar", "-x", "-C", in})
+	if _, err := kind.Command(".", "sh", push...); err != nil {
+		t.Fatal(err)
+	}
+	// d11.sh gives the seed to the blocks and sets it installs too.
+	r.Seed.Controls = append(slices.Clone(r.Seed.Controls), "inventory")
+	words := fmt.Sprintf("-case M01 -purpose %s -oracle %s", r.Purpose, path.Join(in, file))
+	if r.Purpose == "formal" {
+		words += fmt.Sprintf(" -plan %s -series %d -attempt %d -netem-delay-ms 150 -netem-jitter-ms 70", path.Join(in, "plan.json"), r.Series, r.Attempt)
+	}
+	// ssh's remote shell splits the words.
+	return []string{fmt.Sprintf("DEMO_SEED=%d", r.Seed.Value), "G0RUN_VARIANT='" + words + "'"}
+}
+
+// remoteSSH runs its command with a shell in $LAB_REMOTE, as sshd does in
+// the user's home.
+const remoteSSH = `#!/bin/sh
+while [ "$1" != -- ]; do shift; done
+shift
+cd "$LAB_REMOTE" && exec sh -c "$*"
+`
+
+// servingScript is d11.sh of the stage: it keeps its words and variables,
+// and leaves what every run needs in OUT.
+const servingScript = `#!/bin/sh
+printf '%s\n' "$*" "$LAB_PURPOSE" "$DEMO_SEED" "$G0RUN_VARIANT" >got
+mkdir -p "$3" && cp -r "$LAB_RAW/." "$3"
+`
+
+func TestD11G2Inputs(t *testing.T) {
+	restore(t, stage)
+	restore(t, oracleSum)
+	*stage, *oracleSum = "stage", slices.Sorted(maps.Keys(oracle.Approved))[0]
+	pass := func(_ *testing.T, r *VariantRun, _ string) []Observation {
+		r.Observations = []Observation{NewObservation("lab-exit", nil, nil)}
+		r.Judge()
+		return r.Observations
+	}
+	for purpose, formal := range map[runjson.Purpose]string{"check": "", "formal": " -plan %[1]s/plan.json -series 2 -attempt 3 -netem-delay-ms 150 -netem-jitter-ms 70"} {
+		dir, remote, bin := t.TempDir(), t.TempDir(), t.TempDir()
+		if err := errors.Join(os.Mkdir(filepath.Join(remote, "stage"), 0o755), os.WriteFile(filepath.Join(bin, "ssh"), []byte(remoteSSH), 0o755),
+			os.WriteFile(filepath.Join(remote, "stage", "d11.sh"), []byte(servingScript), 0o755)); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Setenv("LAB_REMOTE", remote)
+		t.Setenv("LAB_RAW", collected(t))
+		a, s, err := WritePlan(dir, Attempt{CaseID: "D11", Series: 2, Attempt: 3, Variants: []string{"serving"}}, 7)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r0, err := D11Run(purpose, a, "serving", s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := d11(t, "lab.invalid", filepath.Join(dir, "serving"), r0, labSpec{judge: pass, inputs: servingInputs})
+		in, out := "dra-voip-d11/inputs/"+string(r.RunID), "dra-voip-d11/runs/"+string(r.RunID)
+		words := fmt.Sprintf("-case M01 -purpose %[2]s -oracle %[1]s/%[3]s.json"+formal, in, purpose, *oracleSum)
+		want := fmt.Sprintf("serving stage %s\n%s\n7\n%s\n", out, purpose, words)
+		if got, err := os.ReadFile(filepath.Join(remote, "got")); string(got) != want {
+			t.Errorf("%s: d11.sh got %q (%v), want %q", purpose, got, err, want)
+		}
+		for name, from := range map[string]string{"plan.json": filepath.Join(dir, "plan.json"),
+			*oracleSum + ".json": filepath.Join("..", "..", "media", "oracle", "approved", *oracleSum+".json")} {
+			b, err := os.ReadFile(filepath.Join(remote, in, name))
+			want, werr := os.ReadFile(from)
+			if err := errors.Join(err, werr); err != nil || !bytes.Equal(b, want) {
+				t.Errorf("%s: %s on the lab host is not %s: %v", purpose, name, from, err)
+			}
+		}
+		if c := r.Seed.Controls; !slices.Contains(c, "inventory") || !slices.Contains(c, "test-order") {
+			t.Errorf("%s: the seed controls %q, want the test order and the inventory", purpose, c)
+		}
+	}
+}
 
 // judgeServing judges what only D11's serving has: relay-1's device, whose
 // block is Serving at the reset, relay-1 after it, and the two calls. It

@@ -544,7 +544,7 @@ hash, and a path it would overwrite.
 
 ## The G1 lab run
 
-D11-G1 is the G1 case judged on the lab. `go test -run TestD11` on the development host
+D11-G1 is the G1 case judged on the lab. `go test -run 'TestD11$'` on the development host
 runs each variant with [hack/lab/d11.sh](../hack/lab/d11.sh) on the lab host, copies what
 the script collected and judges it; [docs/cases/g1.md](cases/g1.md#d11-g1) describes the
 case. For each variant, d11.sh reverts the lab, installs dra-voip from a stage directory
@@ -613,6 +613,14 @@ Each attempt needs an evidence directory of its own. The test writes
 `<dir>/D11-G1/series-<s>-attempt-<n>.json`. It logs a line such as `starting: PASS []`
 for each variant, and the attempt's verdict last. `LAB_SSH_CONFIG=FILE` gives ssh a config file, as for
 lab.sh.
+
+`-run 'TestD11G2$'` runs [D11](cases/g2.md#d11), whose one variant `serving` installs the G2 path
+and has a Serving relay that carries a call at the reset. It takes the same arguments and
+`-oracle=<sha256>`, the approved oracle in `test/media/oracle/approved/` that judges the first
+call, and a formal run also checks the executor's image record. A formal run's first call has
+netem delay and jitter: load `sch_netem` on the lab host before it, besides the `sch_htb` and
+`cls_u32` that `up` loads, or the call does not start. Unload it after the run, as after a
+suite. The run's evidence is in `<dir>/D11/`.
 
 ## Restoring the host
 
