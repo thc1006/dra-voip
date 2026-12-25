@@ -397,6 +397,8 @@ func TestLabLookG2(t *testing.T) {
 		{name: "another g2.cfg", script: `echo 0000 >"$r/g2/stage-g2.cfg.sha256"`, want: "g2.cfg has SHA-256 9b556819", noRecord: true},
 		{name: "an image without an ID", script: `rm "$r/images-worker-b.json"`, want: ".id: is required"},
 		{name: "image IDs that are not JSON", script: `echo x >"$r/images-worker-b.json"`, want: "images-worker-b.json: invalid character"},
+		{name: "a tag with another image on worker-b", script: `sed s/` + executorID + `/` + postgresID + `/ "$r/images-worker-a.json" >"$r/images-worker-b.json"`,
+			want: "images-worker-b.json: localhost/dra-voip/voip-kamailio-executor:5f57207c0f0c is " + postgresID + ", but " + executorID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, state, stage, dir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
