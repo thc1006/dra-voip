@@ -5,10 +5,12 @@ name: release-chart
 # release workflow of vA must have passed. The chart goes to
 # oci://ghcr.io/thc1006/dra-voip/charts and, as a file, to the GitHub
 # release vA. A chart tag gets no GitHub release of its own, since Zenodo
-# would archive one as another version.
+# would archive one as another version. A chart tag chart/X.Y.Z-rc.N
+# releases the chart as X.Y.Z-rc.N with the images of vA-rc.N, and
+# uploads it to that release.
 on:
   push:
-    tags: ['chart/[0-9]+.[0-9]+.[0-9]+']
+    tags: ['chart/[0-9]+.[0-9]+.[0-9]+', 'chart/[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+']
 
 permissions: {}
 
@@ -47,10 +49,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ ! $TAG =~ ^chart/[0-9]+\.[0-9]+\.[0-9]+(-rc\.(0|[1-9][0-9]*))?$ ]]; then
+            echo "::error::the tag $TAG is not chart/X.Y.Z or chart/X.Y.Z-rc.N"
+            exit 1
+          fi
           app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' deployments/helm/dra-voip/Chart.yaml)
-          echo "release=v$app" >>"$GITHUB_OUTPUT"
+          version=${TAG#chart/}
+          release=v$app${version#"${version%-rc.*}"}
+          echo "release=$release" >>"$GITHUB_OUTPUT"
           mkdir -p "$OUT"
-          gh release download "v$app" --pattern images.txt --dir "$OUT"
+          gh release download "$release" --pattern images.txt --dir "$OUT"
           while read -r image; do
             gh attestation verify "oci://$image" --repo "$GITHUB_REPOSITORY"
           done <"$OUT/images.txt"
