@@ -379,13 +379,13 @@ cp -R "` + g2 + `/record/g2" "$r/g2-start"
 // g3.sh record reads each worker's VM at its Node's address: after D13's
 // transfer Node worker-a is worker-c at 10.78.0.13, and worker-a's own VM
 // is off. A VM that does not answer, here cp's and worker-b's, is named
-// in skipped.txt once and not read.
+// in skipped.txt once and not read. A Pod list that previous-logs.sh
+// cannot read, here one without items, does not end the record.
 func TestLabRecordSkips(t *testing.T) {
 	kubectl := `case "$*" in
 *"get node worker-a -o jsonpath"*) echo 10.78.0.13 ;;
 *"get node worker-b -o jsonpath"*) echo 10.78.0.12 ;;
 *"get nodes -o jsonpath"*) printf 'cp 10.78.0.10\nworker-a 10.78.0.13\nworker-b 10.78.0.12\n' ;;
-*"get pods -A -o json"*) echo '{"items": []}' ;;
 *kube-apiserver*) echo '{"items": [{"spec": {"containers": [{"command": ["kube-apiserver"]}]}}]}' ;;
 *"get node "*) echo '{"metadata": {"labels": {}}, "status": {}}' ;;
 *"-o name"*) echo pod/node ;;

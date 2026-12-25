@@ -29,6 +29,8 @@ trap 'rm -rf "$T"' EXIT
 cat >"$T/kubectl" <<'SH'
 #!/bin/bash
 pod() { echo '{"metadata": {"namespace": "'"$1"'", "name": "'"$2"'"}, "status": {"containerStatuses": [{"name": "c", "restartCount": '"$3"'}]}}'; }
+# No file has its name before it is whole.
+[[ $1 != logs || ! -e $OUT/restarts.txt && ! -e $OUT/$3-$4-$6-1.log ]] || echo "$3-$4" >>"$OUT.early"
 case "$*" in
 "get pods -A -o json")
   [[ -z ${FAKE_DOWN:-} ]] || exit 1
@@ -42,6 +44,7 @@ case "$*" in
 esac
 SH
 chmod +x "$T/kubectl"
+export OUT=$T/out
 
 "$root/hack/lab/previous-logs.sh" "$T/out" "$T/kubectl"
 # A second call does not read, or lose, a log that the first one saved.
@@ -54,5 +57,6 @@ voip-ns1/empty c restarted 1 times: no log: it is empty'
 [[ $(cat "$T/out/restarts.txt") == "$want" ]] || { echo "FAIL restarts.txt: $(cat "$T/out/restarts.txt")"; exit 1; }
 files=("$T/out"/*)
 [[ $(cat "$T/out/dra-voip-system-once-c-1.log") == "the log before" && ${#files[@]} == 2 ]] || { echo "FAIL files: ${files[*]}"; exit 1; }
+[[ ! -e $OUT.early ]] || { echo "FAIL a file had its name too early, at: $(tr "\n" " " <"$OUT.early")"; exit 1; }
 if FAKE_DOWN=1 "$root/hack/lab/previous-logs.sh" "$T/down" "$T/kubectl" 2>/dev/null; then echo "FAIL no error when the Pods were not read"; exit 1; fi
 echo "previous-logs_test: ok"

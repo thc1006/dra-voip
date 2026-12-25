@@ -22,36 +22,41 @@
 # Init containers are left out.
 # OUT_DIR/restarts.txt has a line for each with the log's name, or why
 # there is none; it is empty when no container restarted. A second call
-# with the same OUT_DIR keeps the logs of the first.
+# with the same OUT_DIR keeps the logs of the first. A file gets its name
+# once it is whole, so a call that is killed leaves no restarts.txt.
 
 set -o errexit -o nounset -o pipefail
 
 out=$1
 shift
 mkdir -p "$out"
+rm -f "$out/restarts.txt"
 restarted=$("$@" get pods -A -o json | jq -r '.items[] | select(.metadata.namespace | startswith("kube-") | not) |
   .metadata as $m | .status.containerStatuses[]? | select(.restartCount > 0) |
   "\($m.namespace) \($m.name) \(.name) \(.restartCount)"')
 while read -r ns pod container n; do
   [[ -n $ns ]] || continue
   f=$ns-$pod-$container-$n.log
-  got=$f
+  got=$f tmp=$out/$f.tmp
   if [[ ! -e $out/$f ]]; then
-    if err=$("$@" logs -n "$ns" "$pod" -c "$container" --previous 2>&1 >"$out/$f" </dev/null); then
+    if err=$("$@" logs -n "$ns" "$pod" -c "$container" --previous 2>&1 >"$tmp" </dev/null); then
       # kubelet can end what it read with why it read no more, with exit
       # status 0. Only that lacks the newline of a log's last line.
       err=
-      if [[ $(tail -c 1 "$out/$f" | wc -l) == 0 ]]; then
-        err=$(tail -n 1 "$out/$f")
+      if [[ $(tail -c 1 "$tmp" | wc -l) == 0 ]]; then
+        err=$(tail -n 1 "$tmp")
         err=${err:-it is empty}
       fi
     else
       err=${err:-kubectl gave no reason}
     fi
     if [[ -n $err ]]; then
-      rm "$out/$f"
+      rm "$tmp"
       got="no log: ${err//$'\n'/ }"
+    else
+      mv "$tmp" "$out/$f"
     fi
   fi
   echo "$ns/$pod $container restarted $n times: $got"
-done <<<"$restarted" >"$out/restarts.txt"
+done <<<"$restarted" >"$out/restarts.txt.tmp"
+mv "$out/restarts.txt.tmp" "$out/restarts.txt"
