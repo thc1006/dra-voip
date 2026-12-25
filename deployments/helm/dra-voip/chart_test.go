@@ -166,6 +166,7 @@ func TestInstallGuards(t *testing.T) {
 		{[]string{"--set", "relay.protocol=2"}, "relay.protocol 2 needs relay.image: without it voip-controller creates no relays"},
 		{append(relays, "--set", "relay.protocol=3"), `relay.protocol must be 1 or 2, not "3"`},
 		{append(relays, "--set", "relay.protocol=2", "--set", "relay.demoMedia=true"), "relay.protocol 2 sends ConfirmStart, which relay.demoMedia skips"},
+		{append(relays, "--set-string", "relay.demoMedia=false"), `relay.demoMedia must be true or false, not the string "false"`},
 		{append(relays, "--set", "relay.protocol=2", "--set", "witness.source=none"), "relay.protocol 2 needs witness.source kamailio"},
 		{[]string{"--set", "node.updateStrategy.maxSurge=1", "--set", "node.updateStrategy.maxUnavailable=0"},
 			`node.updateStrategy.maxSurge must be 0, not "1": dra-voip-node has no lock handover; set node.updateStrategy.maxSurge=0 and node.updateStrategy.maxUnavailable=1`},
