@@ -191,7 +191,7 @@ if [[ $part == bridge ]]; then
   sudo -n nft -j list table bridge dravoip_lab >"$out/bridge-before.json"
   tap=
   if command -v tcpdump >/dev/null; then
-    bg sudo -n tcpdump -i lm-worker-a --immediate-mode -s 0 -U -w - >"$out/lm-worker-a.pcap" 2>"$out/tcpdump.err"
+    bg sudo -n tcpdump -i lm-worker-a --immediate-mode -B 16384 -s 0 -U -w - >"$out/lm-worker-a.pcap" 2>"$out/tcpdump.err"
     tap=${drv_pids[-1]}
     await 10 "tcpdump on lm-worker-a" grep -q "listening on" "$out/tcpdump.err"
   fi
