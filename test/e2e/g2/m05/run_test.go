@@ -921,6 +921,43 @@ func TestM05JudgeMissedTime(t *testing.T) {
 	}
 }
 
+// An epoch in phase Quarantined fails the run, also one that stopped early.
+func TestM05JudgeQuarantinedPhase(t *testing.T) {
+	for _, file := range []string{"relayepochs-watch.json", "relayepoch.json"} {
+		for _, stopped := range []bool{false, true} {
+			p, phase := passingRun(), `"Ended"`
+			if stopped {
+				p.steps, p.draining, p.unsealed, phase = 7, true, true, `"Draining"`
+			}
+			dir := p.write(t)
+			changeFile(t, filepath.Join(dir, file), func(b []byte) []byte {
+				if !bytes.Contains(b, []byte(phase)) {
+					t.Fatalf("%s has no phase %s", file, phase)
+				}
+				return bytes.ReplaceAll(b, []byte(phase), []byte(`"Quarantined"`))
+			})
+			if v, kinds := verdictOf(t, dir); v.Value != "FAIL" || !slices.Contains(kinds, "m05-drain") {
+				t.Errorf("%s, stopped %t: verdict %s by %q: %s, want FAIL by m05-drain", file, stopped, v.Value, kinds, v.Reasons)
+			}
+		}
+	}
+}
+
+// A watch of the RelayEpochs that was cut before R's end is no violation.
+func TestM05JudgeWatchCut(t *testing.T) {
+	for cleaning, verdict := range map[float64]runjson.VerdictValue{0: "INVALID", 80: "FAIL"} {
+		p := passingRun()
+		if cleaning > 0 {
+			p.cleaning = cleaning
+		}
+		dir := p.write(t)
+		changeFile(t, filepath.Join(dir, "relayepochs-watch.json"), func(b []byte) []byte { return b[:bytes.LastIndex(b, []byte("}{"))+1] })
+		if v, kinds := verdictOf(t, dir); v.Value != verdict || !slices.Contains(kinds, "m05-drain") {
+			t.Errorf("no Ended in the watch, block cleaned at %v s: verdict %s by %q: %s, want %s by m05-drain", cleaning, v.Value, kinds, v.Reasons, verdict)
+		}
+	}
+}
+
 // R's log cut short is no violation, wherever it ends. A run that shows
 // one all the same fails.
 func TestM05JudgeLogCut(t *testing.T) {

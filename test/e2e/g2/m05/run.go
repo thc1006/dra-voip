@@ -136,7 +136,7 @@ func Judge(dir string) ([]g1.Observation, error) {
 	for _, name := range []string{"c1", "c2", "c3", "c5"} {
 		waited = append(waited, owed(cs[name], l, gates["R"])...)
 	}
-	void, ended := errors.Join(unread, qerr), errors.Join(unsealed, g2.Drained(re, record, bqs.Items), g2.Ended(re, watch))
+	void, ended := errors.Join(unread, qerr, g2.Ended(re, watch)), errors.Join(unsealed, g2.Drained(re, record, bqs.Items))
 	if err := unended(trigger, l, waited); ended != nil && err != nil {
 		void, ended = errors.Join(void, err, ended), misdrained(re, record, bqs.Items, records, l.Drained, unsealed)
 	}
@@ -145,7 +145,7 @@ func Judge(dir string) ([]g1.Observation, error) {
 		files(dir, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l), answered(cs["c2"], after, gave, l), journaled(l, gates["R"]),
 		gatefault.UntilDelete("m05-kept", l, c2...), gatefault.Refused("m05-c3-refused", l),
 		gatefault.Barrier("m05-barrier", l, waited...), dropped(cs["c5"].on(records), relayLog, epoch, drained),
-		drain(errors.Join(cut, void), ended, ordered, served(cs, records, cleaned)),
+		drain(errors.Join(cut, void), ended, ordered, served(cs, records, cleaned), g2.PhaseQuarantined(re, watch)),
 	}
 	common, err := gatefault.Common(dir, gatefault.Installed(pod))
 	if err != nil {

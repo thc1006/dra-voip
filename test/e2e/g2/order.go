@@ -84,6 +84,16 @@ func Ended(re v1alpha1.RelayEpoch, watch []byte) error {
 	return err
 }
 
+// PhaseQuarantined returns an error if re, or its phase in watch, a watch of
+// RelayEpochs, shows it quarantined.
+func PhaseQuarantined(re v1alpha1.RelayEpoch, watch []byte) error {
+	seen, _ := watched(re.Name, watch) // Ended returns its error
+	if re.Status.Node.Phase == "Quarantined" || slices.Contains(seen, "Quarantined") {
+		return fmt.Errorf("RelayEpoch %s was in phase Quarantined", re.Name)
+	}
+	return nil
+}
+
 // WrongMove returns an error for a move of re's block that record, though
 // it may lack events, shows and no planned drain has: to Quarantined, or from
 // a state of the drain past the next. It looks from re's epoch-ready until
