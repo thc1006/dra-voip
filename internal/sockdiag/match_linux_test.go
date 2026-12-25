@@ -194,6 +194,13 @@ func TestPeriodicScanSkipsOrphans(t *testing.T) {
 	}
 }
 
+func TestOccupiedCountsInodeOnce(t *testing.T) {
+	d := Dump{Complete: true, Sockets: []Socket{live, orphan, live, orphan}}
+	if s := Occupied(d, loopback, TCP, 30000, 30001); len(s.Live) != 1 || len(s.Orphan) != 2 {
+		t.Errorf("live %+v, orphans %+v; want one live socket and two orphans", s.Live, s.Orphan)
+	}
+}
+
 func TestNetlinkErrorIsUnknown(t *testing.T) {
 	a := netip.MustParseAddrPort("10.77.0.5:30000")
 	eperm := int32(unix.EPERM)
