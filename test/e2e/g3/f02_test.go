@@ -529,6 +529,13 @@ func TestF02RecordNotWhole(t *testing.T) {
 			c.Record, c.NodePods[0].Type = c.Record[:freedAt], "DELETED"
 			c.Record[stopAt].Kind = "stop"
 		}, 24 * time.Minute, "fail"},
+		{"no Cleaning, the log cut, before its last event", func(c *Cut) { c.Record, c.Torn = c.Record[:freedAt], true }, 22 * time.Minute, "fail"},
+		{"no Cleaning, the log cut, after its last event", func(c *Cut) { c.Record, c.Torn = c.Record[:freedAt], true }, 24 * time.Minute, "void"},
+		{"the log cut after Cleaning", func(c *Cut) { c.Torn = true }, 25*time.Minute + 30*time.Second, "holds"},
+		{"the log empty, no Pod left, stopped", func(c *Cut) {
+			c.Record, c.NodePods[0].Type, c.Torn = c.Record[:freedAt], "DELETED", true
+			c.Record[stopAt].Kind = "stop"
+		}, 24 * time.Minute, "fail"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := cut(t)
@@ -870,6 +877,20 @@ func TestF02NodeRecord(t *testing.T) {
 		}
 		if err != nil || strings.Join(got, ", ") != tt.want {
 			t.Errorf("%s: nodeRecord() = %q, %v; want %s", tt.name, got, err, tt.want)
+		}
+	}
+}
+
+// An empty node-after.log is torn as one whose last line was cut is.
+func TestF02Torn(t *testing.T) {
+	for log, want := range map[string]bool{"": true, "a line\n": false, "a line\ncut": true} {
+		dir := t.TempDir()
+		writeCut(t, dir, cut(t))
+		if err := os.WriteFile(filepath.Join(dir, "node-after.log"), []byte(log), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if c, err := readCut(dir); err != nil || c.Torn != want {
+			t.Errorf("readCut() with node-after.log %q has Torn %v, %v; want %v", log, c.Torn, err, want)
 		}
 	}
 }

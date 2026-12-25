@@ -100,7 +100,8 @@ func seen[T any](file string) ([]Seen[T], error) {
 // when all ran throughout); the namespace's events; worker-a's heartbeat
 // and, on the lab, its probes of the API server; the event record of
 // dra-voip-node on worker-a, and each version of its Pods there that a
-// watch saw, when the driver watched them.
+// watch saw, when the driver watched them. Torn is whether that record's
+// last file, node-after.log, is empty or has a last line that was cut.
 type Cut struct {
 	Variant                string
 	Injections             []runjson.Injection
@@ -116,7 +117,7 @@ type Cut struct {
 	Connects               []Connect
 	Record                 []events.Event
 	NodePods               []Seen[corev1.Pod]
-	Whole                  bool
+	Whole, Torn            bool
 }
 
 // block is the pool and device that claim c has.
@@ -553,6 +554,9 @@ func (c Cut) whole(t time.Time) (until time.Time, lost string) {
 	if lost == "" && !left && !stopped {
 		complete, lost = last.Boottime, fmt.Sprintf("no Pod of dra-voip-node is left, and its last event is %s", last.Kind)
 	}
+	if lost == "" && left && c.Torn {
+		complete, lost = last.Boottime, "node-after.log is empty or its last line is cut"
+	}
 	until = t
 	for _, e := range record {
 		if at := time.Unix(0, e.Realtime).UTC(); e.Boottime <= complete && at.After(until) {
@@ -910,6 +914,11 @@ func readCut(dir string) (Cut, error) {
 	if c.Record, err = nodeRecord(dir); err != nil {
 		return c, err
 	}
+	log, err := os.ReadFile(filepath.Join(dir, "node-after.log"))
+	if err != nil {
+		return c, err
+	}
+	c.Torn = !bytes.HasSuffix(log, []byte("\n"))
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	c.Whole = err == nil
 	return c, nil
