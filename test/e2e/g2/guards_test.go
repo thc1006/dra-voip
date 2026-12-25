@@ -28,7 +28,10 @@ import (
 )
 
 func TestGuards(t *testing.T) {
-	const ready = "1(7) NOTICE: <script>: G2-READY\n"
+	const (
+		ready  = "1(7) NOTICE: <script>: G2-READY\n"
+		unread = `failed to open log file "/var/log/pods/kamailio/0.log": no such file or directory`
+	)
 	for _, tc := range []struct {
 		name, log string // "" leaves no log
 		result    runjson.JudgmentResult
@@ -40,6 +43,11 @@ func TestGuards(t *testing.T) {
 		{"a 403", ready + "1(7) WARNING: <script>: G2-FORBIDDEN src=udp:10.77.0.23:5060 ci=c3\n",
 			"fail", "content/path-kamailio-guards: the log has 1 G2-FORBIDDEN lines"},
 		{"an empty log", " ", "void", "observation-requirement/path-kamailio-guards: the log has no G2-READY line"},
+		{"a log not read whole", ready + unread, "void", "observation-requirement/path-kamailio-guards: kubelet did not read all of the log"},
+		{"a shared address in a log not read whole", ready + "1(7) WARNING: <script>: G2-SHARED-ADDRESS ea=10.89.0.3 ci=c1\n" + unread,
+			"fail", "content/path-kamailio-guards: the log has 1 G2-SHARED-ADDRESS lines"},
+		{"a 403 and no G2-READY", "1(7) WARNING: <script>: G2-FORBIDDEN src=udp:10.77.0.23:5060 ci=c3\n",
+			"fail", "content/path-kamailio-guards: the log has 1 G2-FORBIDDEN lines"},
 		{"no log", "", "void", "observation-requirement/path-kamailio-guards: open "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

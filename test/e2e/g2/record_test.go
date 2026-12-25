@@ -55,6 +55,8 @@ func TestRecord(t *testing.T) {
 		{name: "no Pod", imageID: digest, drop: kamailioPod, want: kamailioPod},
 		{name: "no Kamailio log", imageID: digest, drop: "summary/kamailio-kamailio.log", want: "kamailio-kamailio.log", counted: true},
 		{name: "an empty Kamailio log", imageID: digest, log: " ", want: "no G2-READY line", counted: true},
+		{name: "a Kamailio log not read whole", imageID: digest, log: "1(7) NOTICE: <script>: G2-READY\nfailed to open log file \"/var/log/pods/k/0.log\"",
+			want: "kubelet did not read all of the log", counted: true},
 		{name: "Kamailio restarted", imageID: digest, restarts: 1, want: "restarted 1 times"},
 		{name: "no executor status", imageID: "", want: "no image ID of container executor"},
 	} {

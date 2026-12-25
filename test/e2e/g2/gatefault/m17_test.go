@@ -76,6 +76,8 @@ func TestM17(t *testing.T) {
 		{"container running", "FAIL", "did not end", func(r *Replaced) { r.Relay.State.Terminated = nil }},
 		{"second RTPengine", "FAIL", "2 rtpengine started", func(r *Replaced) { r.Started = 2 }},
 		{"no RTPengine start in the log", "INVALID", "no rtpengine started line", func(r *Replaced) { r.Started = 0 }},
+		{"R's log cut", "INVALID", "relay-R.log: the log ends", func(r *Replaced) { r.Cut = g1.LogCut([]byte("time=x")) }},
+		{"second RTPengine in a log cut", "FAIL", "2 rtpengine started", func(r *Replaced) { r.Started, r.Cut = 2, g1.LogCut([]byte("time=x")) }},
 		{"no quarantine", "FAIL", "no BlockQuarantine", func(r *Replaced) { r.Quarantines = nil }},
 		{"no hit", "INVALID", "fault-hits.log has []", func(r *Replaced) { r.Hits, r.Started = nil, 2 }},
 	} {

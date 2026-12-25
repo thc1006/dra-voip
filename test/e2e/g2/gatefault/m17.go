@@ -88,8 +88,8 @@ func M17Replaced(r Replaced) g1.Observation {
 
 // M17Ends judges m17v2-ends: the journal ends with X's Request, Unknown
 // and TombstoneSet and the termination record, R's relay container ended,
-// and R started RTPengine once. A log without the start cannot show a
-// second.
+// and R started RTPengine once. A log without the start, or that was not
+// read whole, cannot show a second.
 func M17Ends(r Replaced) g1.Observation {
 	var fails, voids []string
 	want := []journal.Kind{journal.Request, journal.Unknown, journal.TombstoneSet, journal.Terminated}
@@ -107,6 +107,8 @@ func M17Ends(r Replaced) g1.Observation {
 		voids = append(voids, "R's log has no rtpengine started line")
 	case r.Started > 1:
 		fails = append(fails, fmt.Sprintf("R's log has %d rtpengine started lines, want 1", r.Started))
+	case r.Cut != nil:
+		voids = append(voids, "relay-R.log: "+r.Cut.Error())
 	}
 	return g1.NewObservation("m17v2-ends", fails, voids)
 }

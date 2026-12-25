@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -57,7 +58,7 @@ func judgeGuards(j *runjson.Judgment, dir, call string) ([]runjson.File, error) 
 		return nil, err
 	}
 	j.Evidence = []runjson.ID{f.ID}
-	if lines, forbidden, err := runjson.GuardLines(string(b)); err != nil {
+	if lines, forbidden, err := g1.CountGuards(b); err != nil {
 		j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-kamailio-guards", err)}
 	} else if err := Guards(lines, forbidden); err != nil {
 		j.Result, j.Reasons = "fail", []runjson.Reason{reason("content/path-kamailio-guards", err)}

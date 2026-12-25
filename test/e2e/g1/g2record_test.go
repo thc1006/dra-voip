@@ -188,6 +188,7 @@ func TestNoteG2GuardLines(t *testing.T) {
 		second   = uid + " 1 c2 c1"
 		ready    = " 1(8) NOTICE: <script>: G2-READY\n"
 		reply403 = " 9(16) WARNING: <script>: G2-FORBIDDEN src=udp:10.77.0.23:5060 ci=c3\n"
+		unread   = `failed to open log file "/var/log/pods/kamailio/1.log": no such file or directory`
 	)
 	restarts := func(before, after string) func(string) string {
 		return func(string) string { return before + "\n" + after + "\n" }
@@ -232,6 +233,16 @@ func TestNoteG2GuardLines(t *testing.T) {
 		{name: "a negative restart count", edits: map[string]func(string) string{counts: restarts(uid+" -1 c1 -", uid+" -1 c1 -")}},
 		// As g2_record keeps when kubectl logs fails.
 		{name: "no G2-READY", edits: map[string]func(string) string{log: replace("G2-READY", "")}},
+		{name: "a 403 and no G2-READY", edits: map[string]func(string) string{log: func(string) string { return reply403 }}, lines: []int64{0, 0, 0, 1}},
+		// As kubectl logs prints it, and exits 0.
+		{name: "kubelet's error after G2-READY", edits: map[string]func(string) string{log: appendLine(unread)}},
+		{name: "a log that ends inside a line", edits: map[string]func(string) string{log: appendLine(" 9(16) WARNING: <scr")}},
+		{name: "a guard line before kubelet's error", edits: map[string]func(string) string{log: appendLine(shared + unread)},
+			lines: []int64{0, 1, 0, 0}},
+		{name: "a 403 beside a log before the restart that was not read", edits: map[string]func(string) string{counts: restarts(second, second),
+			log: appendLine(reply403), previous: appendLine(unread)}, lines: []int64{0, 0, 0, 1}},
+		{name: "a log before the restart that was not read whole", edits: map[string]func(string) string{counts: restarts(second, second),
+			previous: appendLine(ready + unread)}},
 		{name: "no log", edits: map[string]func(string) string{log: nil}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
