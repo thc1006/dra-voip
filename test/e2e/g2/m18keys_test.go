@@ -144,7 +144,7 @@ func TestM18Keys(t *testing.T) {
 		for _, o := range obs {
 			got = append(got, o.Kind+" "+string(o.Result))
 		}
-		if want := []string{"m18-precondition holds", tc.want}; !slices.Equal(got, want) {
+		if want := []string{"m18-setup holds", tc.want}; !slices.Equal(got, want) {
 			t.Errorf("%s: M18() = %v %v, want %v", tc.name, got, obs, want)
 		}
 	}

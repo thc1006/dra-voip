@@ -75,14 +75,36 @@ type Access struct {
 	Quarantines     []v1alpha1.BlockQuarantine
 }
 
-// AccessSetup judges m18-precondition: Kamailio sends from the address
+// accessRules reports whether t has the access rules of nftrules.
+func (t NftTable) accessRules() bool {
+	_, ok := t.Counters[nftcount.BackendSyn]
+	return ok && slices.Contains(t.Chains, "input") && slices.Contains(t.Chains, "output")
+}
+
+// RulesInstalled judges m18-precondition: relay-1's worker had the access
+// rules, in one table, from before the requests to its gate and backend
+// until after them. Without the rules, no request tests them.
+func RulesInstalled(a Access) g1.Observation {
+	var voids []string
+	in, after := a.Tables[a.Worker][installed], a.Tables[a.Worker][tested]
+	if !in.accessRules() {
+		voids = append(voids, fmt.Sprintf("%s: the access rules were not installed: chains %v", a.Worker, in.Chains))
+	}
+	if !after.accessRules() || after.Handle != in.Handle {
+		voids = append(voids, fmt.Sprintf("%s: the access rules were not there all the time: table %d with chains %v, then %d with %v",
+			a.Worker, in.Handle, in.Chains, after.Handle, after.Chains))
+	}
+	return g1.NewObservation("m18-precondition", nil, voids)
+}
+
+// AccessSetup judges m18-setup: Kamailio sends from the address
 // of the release, as the control ping does: its sockets were listed, none
 // is bound to another address, and the routes to the gates take that
 // source. Both workers' tables were listed, each with media counters. The
 // access rules were listed once installed
 // and gone once removed, and each worker's table and media counters kept
 // their handles, with no counter reset quarantining a block. It only
-// voids.
+// voids, and hides no request that got through.
 func AccessSetup(a Access) g1.Observation {
 	var voids []string
 	if len(a.KamailioSockets) == 0 {
@@ -106,9 +128,8 @@ func AccessSetup(a Access) g1.Observation {
 	}
 	for _, w := range slices.Sorted(maps.Keys(a.Tables)) {
 		t := a.Tables[w]
-		in := t[installed]
-		if _, ok := in.Counters[nftcount.BackendSyn]; !ok || !slices.Contains(in.Chains, "input") || !slices.Contains(in.Chains, "output") {
-			voids = append(voids, fmt.Sprintf("%s: the access rules were not installed: chains %v", w, in.Chains))
+		if !t[installed].accessRules() {
+			voids = append(voids, fmt.Sprintf("%s: the access rules were not installed: chains %v", w, t[installed].Chains))
 		}
 		if slices.Contains(t[removed].Chains, "input") || slices.Contains(t[removed].Chains, "output") {
 			voids = append(voids, fmt.Sprintf("%s: the access chains are left after the removal: %v", w, t[removed].Chains))
@@ -130,7 +151,7 @@ func AccessSetup(a Access) g1.Observation {
 			voids = append(voids, fmt.Sprintf("block %s was quarantined for a counter reset", q.Spec.Block))
 		}
 	}
-	return g1.NewObservation("m18-precondition", nil, voids)
+	return g1.NewObservation("m18-setup", nil, voids)
 }
 
 // GateSource judges m18-gate-source: an NG ping from Kamailio's address
@@ -242,7 +263,7 @@ func M18(dir string) ([]g1.Observation, error) {
 	}
 	a.Pings = map[string]string{"control": text["ping-control"], "foreign": text["ping-foreign"]}
 	a.Echo = text["echo"]
-	return []g1.Observation{AccessSetup(a), GateSource(a), BackendUID("m18-backend-uid", a), BackendListener(a)}, nil
+	return []g1.Observation{RulesInstalled(a), AccessSetup(a), GateSource(a), BackendUID("m18-backend-uid", a), BackendListener(a)}, nil
 }
 
 // readAccess reads what test/e2e/g2/m18.sh left in dir.

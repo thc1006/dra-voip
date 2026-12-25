@@ -190,23 +190,52 @@ func TestM18(t *testing.T) {
 		name   string
 		change func(*Access)
 		want   []runjson.JudgmentResult
+		run    runjson.VerdictValue
 	}{
-		{"as it should", func(*Access) {}, []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
-		{"route from another source", func(a *Access) { a.RouteSources["10.77.0.12"] = "10.78.0.10" }, []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
-		{"a socket of Kamailio elsewhere", func(a *Access) { a.KamailioSockets = append(a.KamailioSockets, "10.77.0.99:41001") }, []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+		{"as it should", func(*Access) {}, []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}, "PASS"},
+		{"route from another source", func(a *Access) { a.RouteSources["10.77.0.12"] = "10.78.0.10" }, []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}, "INVALID"},
+		{"a socket of Kamailio elsewhere", func(a *Access) { a.KamailioSockets = append(a.KamailioSockets, "10.77.0.99:41001") }, []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}, "INVALID"},
 		{"counter reset quarantine", func(a *Access) {
 			a.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "b1", Reason: "CounterReset"}}}
-		}, []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+		}, []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}, "INVALID"},
 		{"table made again", func(a *Access) {
 			ts := a.Tables["worker-b"]
 			ts[removed].Handle = 2
 			a.Tables["worker-b"] = ts
-		}, []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
-		{"reply to another address", func(a *Access) { a.Pings["foreign"] = "c2 d6:result4:ponge" }, []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
-		{"connected as nobody", func(a *Access) { a.Connects["nobody"] = "connected c1 d6:result4:ponge" }, []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
-		{"connect not tried as root", func(a *Access) { a.Connects["root"] = "error 1" }, []runjson.JudgmentResult{"holds", "holds", "void", "holds"}},
-		{"echo came back", func(a *Access) { a.Echo = "connected c1 d7:command4:pinge" }, []runjson.JudgmentResult{"holds", "holds", "holds", "fail"}},
-		{"listener connected, no echo", func(a *Access) { a.Echo = "connected" }, []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
+		}, []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}, "INVALID"},
+		{"reply to another address", func(a *Access) { a.Pings["foreign"] = "c2 d6:result4:ponge" }, []runjson.JudgmentResult{"holds", "holds", "fail", "holds", "holds"}, "FAIL"},
+		{"connected as nobody", func(a *Access) { a.Connects["nobody"] = "connected c1 d6:result4:ponge" }, []runjson.JudgmentResult{"holds", "holds", "holds", "fail", "holds"}, "FAIL"},
+		{"connect not tried as root", func(a *Access) { a.Connects["root"] = "error 1" }, []runjson.JudgmentResult{"holds", "holds", "holds", "void", "holds"}, "INVALID"},
+		{"echo came back", func(a *Access) { a.Echo = "connected c1 d7:command4:pinge" }, []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "fail"}, "FAIL"},
+		{"listener connected, no echo", func(a *Access) { a.Echo = "connected" }, []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}, "PASS"},
+		{"connected as nobody, a socket of Kamailio elsewhere", func(a *Access) {
+			a.Connects["nobody"], a.KamailioSockets = "connected c1 d6:result4:ponge", []string{"10.77.0.99:5060"}
+		}, []runjson.JudgmentResult{"holds", "void", "holds", "fail", "holds"}, "FAIL"},
+		{"reply to another address, rules left on worker-b", func(a *Access) {
+			ts := a.Tables["worker-b"]
+			ts[removed].Chains = ts[installed].Chains
+			a.Tables["worker-b"], a.Pings["foreign"] = ts, "c2 d6:result4:ponge"
+		}, []runjson.JudgmentResult{"holds", "void", "fail", "holds", "holds"}, "FAIL"},
+		{"reply to another address, no rules on relay-1's worker", func(a *Access) {
+			ts := a.Tables["worker-a"]
+			ts[installed].Chains = ts[beforeAccess].Chains
+			a.Tables["worker-a"], a.Pings["foreign"] = ts, "c2 d6:result4:ponge"
+		}, []runjson.JudgmentResult{"void", "void", "fail", "holds", "holds"}, "INVALID"},
+		{"reply to another address, table of relay-1's worker made again", func(a *Access) {
+			ts := a.Tables["worker-a"]
+			ts[tested].Handle, ts[removed].Handle = 2, 2
+			a.Tables["worker-a"], a.Pings["foreign"] = ts, "c2 d6:result4:ponge"
+		}, []runjson.JudgmentResult{"void", "void", "fail", "holds", "holds"}, "INVALID"},
+		{"connected as nobody, rules of relay-1's worker gone", func(a *Access) {
+			ts := a.Tables["worker-a"]
+			ts[tested].Chains = ts[beforeAccess].Chains
+			a.Tables["worker-a"], a.Connects["nobody"] = ts, "connected c1 d6:result4:ponge"
+		}, []runjson.JudgmentResult{"void", "holds", "holds", "fail", "holds"}, "INVALID"},
+		{"reply to another address, table of worker-b made again", func(a *Access) {
+			ts := a.Tables["worker-b"]
+			ts[tested].Handle, ts[removed].Handle = 2, 2
+			a.Tables["worker-b"], a.Pings["foreign"] = ts, "c2 d6:result4:ponge"
+		}, []runjson.JudgmentResult{"holds", "void", "fail", "holds", "holds"}, "FAIL"},
 	} {
 		a := accessRun()
 		tc.change(&a)
@@ -220,6 +249,10 @@ func TestM18(t *testing.T) {
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: M18() = %v %v, want %v", tc.name, got, obs, tc.want)
+		}
+		r := g1.VariantRun{Observations: obs}
+		if r.Judge(); r.Verdict.Value != tc.run {
+			t.Errorf("%s: verdict %s, want %s", tc.name, r.Verdict.Value, tc.run)
 		}
 	}
 }
