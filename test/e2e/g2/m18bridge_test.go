@@ -178,6 +178,8 @@ func bridgeFiles(t *testing.T, b Bridge) map[string]any {
 	files["bridge-after.json"] = bridgeListing(3, 5, 5+b.Spoofed)
 	if b.Captured {
 		files["lm-worker-a.pcap"] = string(tapPCAP(t, b.Tap))
+		files["tcpdump.err"] = fmt.Sprintf("tcpdump: listening on lm-worker-a, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n"+
+			"%d packets captured\n%d packets received by filter\n0 packets dropped by kernel\n", len(b.Tap), len(b.Tap))
 	}
 	return files
 }
@@ -207,6 +209,34 @@ func TestM18Bridge(t *testing.T) {
 		}
 		if want := []string{"m18-precondition holds", "m18-bridge-spoof " + string(tc.want)}; !slices.Equal(got, want) {
 			t.Errorf("%s: M18() = %v %v, want %v", tc.name, got, obs, want)
+		}
+	}
+}
+
+// A capture that lost packets, or without its drop count, voids, but a
+// forged packet that it has still fails.
+func TestM18BridgeLoss(t *testing.T) {
+	forged := bridgeRun()
+	forged.Tap = append(forged.Tap, forgedPacket())
+	const drops = "3 packets dropped by kernel\n"
+	for _, tc := range []struct {
+		name    string
+		run     Bridge
+		dropped string
+		want    runjson.JudgmentResult
+	}{
+		{"a loss", bridgeRun(), drops, "void"},
+		{"no drop count", bridgeRun(), "", "void"},
+		{"a loss and a forged packet", forged, drops, "fail"},
+	} {
+		files := bridgeFiles(t, tc.run)
+		files["tcpdump.err"] = strings.Replace(files["tcpdump.err"].(string), "0 packets dropped by kernel\n", tc.dropped, 1)
+		obs, err := M18(variantDir(t, "bridge", files))
+		if err != nil {
+			t.Fatalf("%s: M18() = %v", tc.name, err)
+		}
+		if o := obs[len(obs)-1]; o.Kind != "m18-bridge-spoof" || o.Result != tc.want {
+			t.Errorf("%s: got %s %s %q, want m18-bridge-spoof %s", tc.name, o.Kind, o.Result, o.Reasons, tc.want)
 		}
 	}
 }

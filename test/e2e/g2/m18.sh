@@ -189,14 +189,20 @@ if [[ $part == bridge ]]; then
   step "forged and foreign RTP from ua-1 to relay-1's gate"
   [[ -x $STAGE/bin/injector ]] || fail "no injector in the stage"
   sudo -n nft -j list table bridge dravoip_lab >"$out/bridge-before.json"
+  tap=
   if command -v tcpdump >/dev/null; then
     bg sudo -n tcpdump -i lm-worker-a --immediate-mode -s 0 -U -w - >"$out/lm-worker-a.pcap" 2>"$out/tcpdump.err"
+    tap=${drv_pids[-1]}
     await 10 "tcpdump on lm-worker-a" grep -q "listening on" "$out/tcpdump.err"
   fi
   node_put ua-1 "$STAGE/bin/injector" /tmp/injector
   node_sh ua-1 "/tmp/injector forge -from $listen -to $gate:$gport -ssrc 24301 -seq 0 -ts 0 -duration 200ms" >"$out/injector-forge.txt"
   node_sh ua-1 "/tmp/injector foreign -from 10.77.0.21 -to $gate:$gport -duration 200ms" >"$out/injector-foreign.txt"
   sudo -n nft -j list table bridge dravoip_lab >"$out/bridge-after.json"
+  if [[ -n $tap ]]; then
+    stop "$tap"
+    await 10 "the counts of the capture on lm-worker-a" grep -q "dropped by kernel" "$out/tcpdump.err"
+  fi
 fi
 
 step "what the rules left"

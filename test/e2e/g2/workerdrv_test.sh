@@ -927,8 +927,10 @@ case $* in
   echo '{"nftables": [{"rule": {"comment": "dravoip:spoof-lm-ua-1", "expr": [{"counter": {"packets": '"$(cat "$T/injects" 2>/dev/null | wc -l)"'}}]}}]}' ;;
 "-n tcpdump "*)
   echo $$ >"$T/tcpdump.pid"
+  # tcpdump prints its counts once it is stopped.
+  trap 'sleep 1; echo "0 packets dropped by kernel" >&2; exit' TERM
   echo "listening on lm-worker-a" >&2
-  exec sleep 300 ;;
+  while :; do sleep 0.1; done ;;
 esac
 SH
 sed -i "1a T=$T" "$T/bin/sudo"
@@ -949,6 +951,7 @@ grep -qx "put 10.78.0.21 $T/stage/bin/injector /tmp/injector" "$T/calls" || fail
 [[ $(cat "$T/injects") == $'10.78.0.21 /tmp/injector forge -from 10.77.0.10:5060 -to 10.77.0.11:25001 -ssrc 24301 -seq 0 -ts 0 -duration 200ms\n10.78.0.21 /tmp/injector foreign -from 10.77.0.21 -to 10.77.0.11:25001 -duration 200ms' ]] ||
   fail "bridge: injections: $(cat "$T/injects")"
 [[ $(grep -c '^sent ' "$T/out/injector-forge.txt") == 2 && $(grep -c '^sent ' "$T/out/injector-foreign.txt") == 1 ]] || fail "bridge: injector output not kept"
+[[ $(cat "$T/out/tcpdump.err") == *"0 packets dropped by kernel" ]] || fail "bridge: the driver ended before the capture's counts"
 if running "$(cat "$T/tcpdump.pid")"; then
   fail "bridge: the capture was left running"
   kill "$(cat "$T/tcpdump.pid")"
