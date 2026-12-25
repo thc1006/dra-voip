@@ -57,6 +57,9 @@ type NAT struct {
 	DropReturn      netip.AddrPort
 }
 
+// Table is the nft table of Ruleset, in family ip.
+const Table = "dravoip_nat"
+
 // Ruleset returns the nft script that sets n up. It uses snat and not
 // masquerade, which forgets every mapping when a link goes down.
 func (n NAT) Ruleset() (string, error) {
@@ -76,13 +79,13 @@ func (n NAT) Ruleset() (string, error) {
 		ip daddr %s udp dport %d counter drop
 	}`, d.Addr(), d.Port())
 	}
-	return fmt.Sprintf(`table ip dravoip_nat {
+	return fmt.Sprintf(`table ip %[4]s {
 	chain post {
 		type nat hook postrouting priority srcnat; policy accept;
 		ip saddr %[1]s ip daddr != %[1]s meta l4proto udp snat to %[2]s
 	}%[3]s
 }
-`, n.Inside, to, drop), nil
+`, n.Inside, to, drop, Table), nil
 }
 
 // Check returns why n mapped inner to outer as its mode does not, or nil.
