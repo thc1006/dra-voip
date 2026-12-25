@@ -148,7 +148,8 @@ func (j *Journal) Seal(epoch string) (Record, error) {
 }
 
 // Terminate writes the termination record of epoch for cause from the
-// room kept for it and syncs the journal. As after the seal, nothing follows.
+// room kept for it, syncs the journal and returns the record as stored: a
+// cause over 127 bytes as its hash. As after the seal, nothing follows.
 func (j *Journal) Terminate(epoch, cause string) (Record, error) {
 	if err := j.ended(); err != nil {
 		return Record{}, err
@@ -174,7 +175,8 @@ func (j *Journal) ended() error {
 	return nil
 }
 
-// write writes r, numbered next, after the last record and returns it.
+// write writes r, numbered next, after the last record and returns it as
+// stored.
 func (j *Journal) write(r Record) (Record, error) {
 	r.Seq = j.seq + 1
 	b := appendRecord(nil, r)
@@ -186,7 +188,8 @@ func (j *Journal) write(r Record) (Record, error) {
 	}
 	j.sum.Write(b)
 	j.seq, j.end = r.Seq, j.end+int64(len(b))
-	return r, nil
+	stored, _, err := readRecord(b)
+	return stored, err
 }
 
 // Sync puts every record appended so far on disk.
