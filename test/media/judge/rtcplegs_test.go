@@ -55,7 +55,7 @@ func TestRTCPEveryLeg(t *testing.T) {
 	}{
 		{"four legs", facts(true), fourLegs(), []judge.Result{judge.Holds}, []judge.Kind{judge.RTCP}},
 		{"no RTCP from the relay to ua-b", facts(true), slices.Delete(fourLegs(), 1, 2), []judge.Result{judge.Fail}, []judge.Kind{judge.RTCP}},
-		{"a kernel drop", drop, slices.Delete(fourLegs(), 1, 2), []judge.Result{judge.Void}, []judge.Kind{judge.CaptureCompleteness}},
+		{"a kernel drop", drop, slices.Delete(fourLegs(), 1, 2), []judge.Result{judge.Void, judge.Void}, []judge.Kind{judge.RTCP, judge.CaptureCompleteness}},
 	} {
 		js := judge.RTCPLegs(dir, callLegs, []judge.RTCPPoint{rtcpPoint(tc.f, tc.udps)})
 		var res []judge.Result
@@ -71,6 +71,10 @@ func TestRTCPEveryLeg(t *testing.T) {
 	want := []string{"content/rtcp-missing: bridge: no RTCP from 10.77.10.11 to 10.77.10.22"}
 	if !slices.Equal(js[0].Reasons, want) || !slices.Equal(js[0].Evidence, []string{"bridge"}) {
 		t.Errorf("reasons %q evidence %q, want %q on bridge", js[0].Reasons, js[0].Evidence, want)
+	}
+	// run.json takes no failure without the time of its evidence.
+	if j := js[0]; !j.EvidenceFrom.Equal(callSpan.From) || !j.EvidenceTo.Equal(callSpan.To) {
+		t.Errorf("evidence from %v to %v, want the call, %v to %v", j.EvidenceFrom, j.EvidenceTo, callSpan.From, callSpan.To)
 	}
 }
 
