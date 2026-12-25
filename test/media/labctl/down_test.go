@@ -476,6 +476,7 @@ func TestDownConsumerAppearsMidway(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h, e := labHost(t, true, nil)
 			secrets(t, e, testBuild)
+			h.appArmor["libvirt-"+uuidOf("cp")+".files"] = "files\n"
 			dom := strings.TrimPrefix(name, "unreadable ")
 			dom = strings.TrimPrefix(dom, "shut off ")
 			h.before[sudoKey("nft", "delete", "table", "bridge", "dravoip_lab")] = func() { h.domains[dom] = add(h) }
@@ -725,7 +726,7 @@ func TestDownRemovesAppArmorFiles(t *testing.T) {
 	}
 
 	// A loaded profile may still use its .files, and without the list of
-	// loaded profiles none goes.
+	// loaded profiles none goes. A failed ls or rm is an error.
 	f := "libvirt-" + uuidOf("ua-1") + ".files"
 	for _, c := range []struct {
 		name    string
@@ -734,6 +735,8 @@ func TestDownRemovesAppArmorFiles(t *testing.T) {
 	}{
 		{"loaded", func(h *fakeHost) { h.profiles = "libvirt-" + strings.ToUpper(uuidOf("ua-1")) + " (enforce)\n" }, false},
 		{"unreadable", func(h *fakeHost) { h.fail[sudoKey("cat", "--", "/sys/kernel/security/apparmor/profiles")] = errExit }, true},
+		{"unlisted", func(h *fakeHost) { h.fail["ls -1A -- "+appArmorDir] = errExit }, true},
+		{"not removed", func(h *fakeHost) { h.fail[sudoKey("rm", "-f", "--", appArmorDir+"/"+f)] = errExit }, true},
 	} {
 		h, e := labHost(t, true, nil)
 		h.appArmor[f] = "files\n"
