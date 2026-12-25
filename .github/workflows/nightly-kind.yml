@@ -1,10 +1,10 @@
 name: nightly-kind
 
 # The handover demo with judge D08 and the shared address demo, one after
-# the other on a GitHub-hosted runner each, every night on main's newest
-# commit and by hand on any ref. They take none of the maintainers' runners
-# from a pull request. GitHub mails a failed scheduled run to whoever
-# last changed the cron line.
+# the other, and the tests that need a disk: every night on main's newest
+# commit and by hand on any ref. Each job has a GitHub-hosted runner and
+# takes none of the maintainers' from a pull request. GitHub mails a failed
+# scheduled run to whoever last changed the cron line.
 on:
   schedule:
     - cron: '43 20 * * *' # 04:43 in Taiwan
@@ -121,3 +121,50 @@ jobs:
             ${{ runner.temp }}/run/call*/smoke.txt
           if-no-files-found: warn
           retention-days: 14
+
+  # The unit job's runners may keep TMPDIR in memory, where fsync does
+  # nothing. These packages sync files, or test how state is opened on a disk.
+  disk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      TMPDIR: /var/tmp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Download the Go modules
+        run: hack/go-mod-download.sh
+      - name: Check that TMPDIR is on a disk
+        run: |
+          fs=$(findmnt -n -o FSTYPE -T "$TMPDIR")
+          echo "$TMPDIR is on $fs" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ $fs != ext4 ]]; then
+            echo "::error::$TMPDIR is on $fs, want ext4"
+            exit 1
+          fi
+      # With CI=true they run on a tmpfs too, so the check above counts.
+      - name: Check that the tests of state on a disk pass
+        run: |
+          names=(TestRefusalExitStatus TestStateDirChecks TestStateDirTrials TestCorruptRootPage)
+          pattern=$(IFS='|'; echo "${names[*]}")
+          for tags in '' dravoip_faults; do
+            rc=0
+            out=$(hack/fresh-tmp.sh go test -race -count=1 -v -tags "$tags" -run "^($pattern)\$" ./cmd/dra-voip-node ./internal/plan ./test/e2e/g1 2>&1) || rc=$?
+            printf '%s\n' "$out"
+            for n in "${names[@]}"; do
+              grep -q "^--- PASS: $n " <<<"$out" || { echo "::error::$n did not pass"; rc=1; }
+            done
+            ((rc == 0))
+          done
+      - name: Test the packages that need a disk
+        run: |
+          pkgs=(./cmd/dra-voip-node ./internal/{executor,files,journal,node,plan,relay,state})
+          hack/fresh-tmp.sh go test -race -count=1 -timeout=20m "${pkgs[@]}"
+          hack/fresh-tmp.sh go test -race -count=1 -timeout=20m -tags dravoip_faults "${pkgs[@]}"
