@@ -99,6 +99,7 @@ func TestCrash(t *testing.T) {
 		{"kubelet not restarted", func(c *Crash) { c.Kubelet[1] = "k1" }, "void", "holds", "holds"},
 		{"no kubelet invocation", func(c *Crash) { c.Kubelet = [2]string{} }, "void", "holds", "holds"},
 		{"first invocation unread", func(c *Crash) { c.Kubelet[0] = "" }, "void", "holds", "holds"},
+		{"second invocation unread", func(c *Crash) { c.Kubelet[1] = "" }, "void", "holds", "holds"},
 		{"no crictl answer", func(c *Crash) { c.CrictlStart = "" }, "void", "holds", "holds"},
 		{"relay-1 restarted instead", func(c *Crash) {
 			c.Failed.Status.Phase, c.Failed.Status.ContainerStatuses[0].RestartCount = corev1.PodRunning, 1
@@ -263,18 +264,35 @@ func TestNG07(t *testing.T) {
 	}
 }
 
-// A relay created again fails the run, also when a watch broke. A crash that
-// did not happen voids it.
+// A relay created again fails the run, also when a watch broke or a step
+// was missed. Without one, a missed step voids the run.
 func TestNG07Verdict(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		pods, live bool
-		want       runjson.VerdictValue
-	}{{"both watches whole", true, true, "FAIL"}, {"Pod watch broke", false, true, "FAIL"}, {"killed process gone", true, false, "INVALID"}} {
-		c := crashRun()
+	again := func(c *Crash) {
 		c.Added = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", UID: "p2"}}}
 		c.Failed.UID, c.Failed.Status.Phase = "p2", corev1.PodRunning
-		c.PodsWhole, c.Alive = tc.pods, tc.live
+	}
+	// probe: relay-1 ran on, as the kill took a probe.
+	probe := func(c *Crash) {
+		c.Failed, c.Last, c.Record, c.Quarantines, c.Slices = c.Before, c.Before, slices.Delete(c.Record, 1, 2), nil, c.Slices[:1]
+		c.Record[1].Seq = 2
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*Crash)
+		want   runjson.VerdictValue
+	}{
+		{"created again", again, "FAIL"},
+		{"created again, Pod watch broke", func(c *Crash) { again(c); c.PodsWhole = false }, "FAIL"},
+		{"created again, killed process gone", func(c *Crash) { again(c); c.Alive = false }, "FAIL"},
+		{"created again, kubelet invocation unread", func(c *Crash) { again(c); c.Kubelet[0] = "" }, "FAIL"},
+		{"created again, no crictl answer", func(c *Crash) { again(c); c.CrictlStart = "" }, "FAIL"},
+		{"created again, killed a probe", func(c *Crash) { probe(c); again(c) }, "FAIL"},
+		{"killed process gone", func(c *Crash) { c.Alive = false }, "INVALID"},
+		{"killed a probe", probe, "INVALID"},
+		{"kubelet invocation unread", func(c *Crash) { c.Kubelet[0] = "" }, "INVALID"},
+	} {
+		c := crashRun()
+		tc.change(&c)
 		obs, err := NG07(writeFiles(t, crashFiles(t, c)))
 		if err != nil {
 			t.Fatal(err)
@@ -311,9 +329,9 @@ func TestNG07NewestController(t *testing.T) {
 // A run with a file missing has nothing to judge, which voids it.
 func TestNG07MissingFile(t *testing.T) {
 	files := crashFiles(t, crashRun())
-	delete(files, "kubelet-invocation.txt")
-	if _, err := NG07(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), "kubelet-invocation.txt") {
-		t.Errorf("NG07() without kubelet-invocation.txt = %v, want an error naming it", err)
+	delete(files, "crash.json")
+	if _, err := NG07(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), "crash.json") {
+		t.Errorf("NG07() without crash.json = %v, want an error naming it", err)
 	}
 }
 
@@ -361,6 +379,8 @@ func TestNG07CutFile(t *testing.T) {
 		{"cut slices", crashRun(), "watch-slices.json", object, []string{"holds", "void", "holds"}},
 		{"cut Pods", crashRun(), "watch-pods-voip-ns1.json", object, []string{"holds", "holds", "void"}},
 		{"relay-1 created again, no record", recreated, "node-end.log", "", []string{"holds", "void", "fail"}},
+		{"relay-1 created again, no kubelet invocation", recreated, "kubelet-invocation.txt", "", []string{"void", "holds", "fail"}},
+		{"relay-1 created again, no crictl answer", recreated, "crictl-start.txt", "", []string{"void", "holds", "fail"}},
 		{"relay-1 created again, no samples", recreated, "samples-relay-1.tsv", "", []string{"holds", "void", "fail"}},
 		{"relay-1 created again, then the Pods cut", recreated, "watch-pods-voip-ns1.json", object, []string{"holds", "holds", "fail"}},
 		{"rtpengine started again, then the samples cut", restarted, "samples-relay-1.tsv", "400 4", []string{"holds", "fail", "holds"}},
