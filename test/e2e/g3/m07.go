@@ -41,8 +41,10 @@ import (
 // restart with the same dra variable, which starts with its set, Claim
 // UID and epoch, m07-media-unaffected when the call was not affected,
 // as D08's, and m07-delete-after when its relay got its delete after
-// the restart. A caller's BYE after that which got no 200 fails these
-// three, unless the callee did not answer it. They are otherwise void
+// the restart and its BYE. A delete between the kill and the BYE fails
+// that, whatever else is void. A caller's BYE after the restart which got
+// no 200 fails all three, unless the callee did not answer it. They are
+// otherwise void
 // unless the kill, the restart and that listing all came within the
 // call, by evidence that can be used.
 //
@@ -68,28 +70,30 @@ func M07(dir string) ([]g1.Observation, error) {
 	// got no 200.
 	waited := call
 	waited.Smoke = slices.DeleteFunc(slices.Clone(call.Smoke), waitedOut)
-	unshown := slices.Concat(lostEvidence(waited), duringCall(waited, at, "kill"), byeBefore(call, at["kill"]), pjsuaFailed(call))
+	// The call ends with its BYE: a delete before it is Kamailio's fault,
+	// and from it on Kamailio lists the dialog without its variables.
+	bye := firstBYE(call)
+	unshown := append(untilEnd(waited, bye, at, "kill"), pjsuaFailed(call)...)
 	obs = append(obs, m07CallKept(call, at["kill"], unshown))
 	// A BYE sent before Kamailio was Ready again says nothing about its
 	// dialogs.
 	var lost []string
-	if ready, ok := at["ready"]; ok && firstBYE(call).After(ready) && len(unshown) == 0 {
+	if ready, ok := at["ready"]; ok && bye.After(ready) && len(unshown) == 0 {
 		lost = byeLost(call)
 	}
 	if len(lost) > 0 {
 		call = waited
 	}
+	early := earlyDelete(call, at["kill"], bye)
 	voids := []string{"no listing after the restart"}
 	if _, ok := at["listed"]; ok {
-		voids = slices.Concat(lostEvidence(call), duringCall(call, at, "kill", "ready", "listed"), byeBefore(call, at["listed"]))
+		voids = untilEnd(call, bye, at, "kill", "ready", "listed")
 	}
 	if len(voids) > 0 {
-		for _, kind := range []string{"m07-dialogs-kept", "m07-media-unaffected", "m07-delete-after"} {
-			obs = append(obs, g1.NewObservation(kind, lost, voids))
-		}
-		return obs, nil
+		return append(obs, g1.NewObservation("m07-dialogs-kept", lost, voids), g1.NewObservation("m07-media-unaffected", lost, voids),
+			g1.NewObservation("m07-delete-after", append(early, lost...), voids)), nil
 	}
-	return append(obs, dialogsKept(dir, lost), lossless("m07-media-unaffected", call), deleteAfter(call, at["ready"], lost)), nil
+	return append(obs, dialogsKept(dir, lost), lossless("m07-media-unaffected", call), deleteAfter(call, bye, append(early, lost...))), nil
 }
 
 // m07Call is the length of the oracle call that m07lab.sh places.
@@ -245,18 +249,51 @@ func dialogsKept(dir string, byeLost []string) g1.Observation {
 }
 
 // deleteAfter judges m07-delete-after: the relay that answered call got
-// a delete after ready. It fails with byeLost.
-func deleteAfter(call runjson.Run, ready time.Time, byeLost []string) g1.Observation {
-	var relay string
+// a delete once its BYE came, which was after the restart. It fails with
+// fails too.
+func deleteAfter(call runjson.Run, bye time.Time, fails []string) g1.Observation {
+	relay, deletes := relayDeletes(call)
+	if !slices.ContainsFunc(deletes, func(t time.Time) bool { return !t.Before(bye) }) {
+		fails = append(fails, fmt.Sprintf("%q got no delete of the call after its BYE", relay))
+	}
+	return g1.NewObservation("m07-delete-after", fails, nil)
+}
+
+// earlyDelete says when the relay that answered call got a delete after
+// kill and before bye, both by the clock of one capture. A capture with a
+// failed check may have missed an earlier BYE.
+func earlyDelete(call runjson.Run, kill, bye time.Time) (early []string) {
+	if kill.IsZero() || len(call.Smoke) == 0 || slices.ContainsFunc(call.Smoke, func(c runjson.SmokeCheck) bool { return !c.OK && strings.HasPrefix(c.Name, "capture ") }) {
+		return nil
+	}
+	relay, deletes := relayDeletes(call)
+	for _, t := range deletes {
+		if t.After(kill) && t.Before(bye) {
+			early = append(early, fmt.Sprintf("%q got a delete at %s, before the call's BYE at %s", relay, t, bye))
+		}
+	}
+	return early
+}
+
+// relayDeletes returns the relay that answered call first and when it got
+// deletes after that.
+func relayDeletes(call runjson.Run) (relay string, deletes []time.Time) {
 	for _, n := range call.NGRequests {
 		switch {
 		case n.Command == "answer" && relay == "":
 			relay = n.Relay
-		case n.Command == "delete" && n.Relay == relay && n.At.After(ready):
-			return g1.NewObservation("m07-delete-after", byeLost, nil)
+		case n.Command == "delete" && n.Relay == relay:
+			deletes = append(deletes, n.At)
 		}
 	}
-	return g1.NewObservation("m07-delete-after", []string{fmt.Sprintf("%q got no delete of the call after Kamailio was Ready", relay)}, nil)
+	return relay, deletes
+}
+
+// untilEnd says why marks do not all fall between the call's NG answer
+// and end, or why the call's evidence cannot be used.
+func untilEnd(call runjson.Run, end time.Time, at map[string]time.Time, marks ...string) []string {
+	answer, _ := callTimes(call)
+	return append(lostEvidence(call), outside(answer, end, at, marks...)...)
 }
 
 // firstBYE is when a capture saw call's first BYE, zero when none did.
@@ -267,17 +304,6 @@ func firstBYE(call runjson.Run) (bye time.Time) {
 		}
 	}
 	return bye
-}
-
-// byeBefore says when call's first BYE did not come after t, or was not
-// seen. From then on Kamailio lists the dialog without its variables; the
-// relay gets the delete up to a second later.
-func byeBefore(call runjson.Run, t time.Time) []string {
-	bye := firstBYE(call)
-	if t.Before(bye) {
-		return nil
-	}
-	return []string{fmt.Sprintf("%s is not before the call's BYE at %s", t, bye)}
 }
 
 // dialogs reads kamcmd dlg.list in file: each dialog's Call-ID and its
