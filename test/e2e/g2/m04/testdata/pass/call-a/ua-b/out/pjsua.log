@@ -32,3 +32,14 @@ t=0 0
 m=audio 4002 RTP/AVP 0
 
 --end msg--
+12:02:31.001           pjsua_core.c  RX 400 bytes msg:
+BYE sip:ua-b@10.89.0.222 SIP/2.0
+Call-ID: a1
+CSeq: 3 BYE
+From: <sip:ua-a@10.89.0.221>;tag=f
+To: <sip:ua-b@10.89.0.222>
+Content-Type: application/sdp
+Content-Length: 0
+
+
+--end msg--

@@ -86,6 +86,13 @@ func TestSentAt(t *testing.T) {
 	if _, err := SentAt(log, ref, "BYE"); err == nil || err.Error() != "no BYE sent" {
 		t.Errorf("SentAt(BYE) = %v, want no BYE sent", err)
 	}
+	if HasBYE(log, ref, "c1") {
+		t.Error("HasBYE found one in a log without")
+	}
+	log = []byte(logged("RX", "BYE sip:ua-b@10.89.0.222 SIP/2.0", "c1", "4 BYE", "", 0))
+	if !HasBYE(log, ref, "c1") || HasBYE(log, ref, "c2") {
+		t.Error("HasBYE did not find c1's BYE alone")
+	}
 }
 
 func TestRefused(t *testing.T) {
