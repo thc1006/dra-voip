@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -63,6 +64,9 @@ func (e *Executor) Fence(ctx context.Context) error {
 	}
 	if a := ct.Status.FenceAck; !raised && a.Term >= r.Term && a.Incarnation == r.Incarnation {
 		return nil
+	}
+	if err := fault.Point(fault.ExecutorFenceBeforeAck); err != nil {
+		return err
 	}
 	ct.Status.FenceAck = v1alpha1.FenceAck{Term: r.Term, Incarnation: r.Incarnation, Time: time.Now().UTC().Format(time.RFC3339)}
 	ct.Status.Incarnation = r.Incarnation
