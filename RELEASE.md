@@ -22,6 +22,10 @@ Neither workflow has run yet.
    the binaries and images, scans and pushes the images to ghcr.io/thc1006/dra-voip,
    attests the files and images, and uploads the files to the draft.
 
+   Before it builds anything, it stops unless every core case in `docs/acceptance.md` is
+   PASS. This holds for every release, not only the first. It reads only the table of the
+   tagged commit, so it does not notice a PASS that was reached on an older commit.
+
 4. Read `image-vulnerabilities.json` in the draft and bring the section on the images in
    `docs/known-issues.md` up to date: which images have findings, and whether any has a
    fixed version.
