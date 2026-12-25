@@ -97,7 +97,8 @@ func reached(lines []SIPLine, cseq uint32) bool {
 var errNoBYE = errors.New("no BYE")
 
 // byeFirst returns an error unless the first BYE, CANCEL, 408 or 481 of
-// a UA's lines is a BYE it sent, as sent says, no earlier than end.
+// a UA's lines is a BYE it sent, as sent says, or the answer to that BYE,
+// no earlier than end. cut voids a log that lost the BYE itself.
 func byeFirst(lines []SIPLine, sent bool, end time.Time) error {
 	i := slices.IndexFunc(lines, func(l SIPLine) bool {
 		return l.Method == "BYE" || l.Method == "CANCEL" || l.Status == 408 || l.Status == 481
@@ -105,10 +106,14 @@ func byeFirst(lines []SIPLine, sent bool, end time.Time) error {
 	switch {
 	case i < 0:
 		return errNoBYE
-	case lines[i].Status != 0 || lines[i].Method != "BYE" || lines[i].Sent != sent:
+	case lines[i].Method != "BYE" || lines[i].Status == 408 || lines[i].Status == 481 || lines[i].Sent != (sent == (lines[i].Status == 0)):
 		return fmt.Errorf("%q (%d %s) came first", lines[i].Start, lines[i].CSeq, lines[i].Method)
 	case lines[i].At.Before(end):
-		return fmt.Errorf("the BYE at %s came before %s", lines[i].At.Format(time.TimeOnly), end.Format(time.TimeOnly))
+		what := "BYE"
+		if lines[i].Status != 0 {
+			what = "answer to the BYE"
+		}
+		return fmt.Errorf("the %s at %s came before %s", what, lines[i].At.Format(time.TimeOnly), end.Format(time.TimeOnly))
 	}
 	return nil
 }
