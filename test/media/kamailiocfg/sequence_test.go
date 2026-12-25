@@ -127,11 +127,14 @@ func (k *g2) logErrors(seen *int) []string {
 }
 
 // lockedAPI is api for a leader and an executor that use it at once. It
-// keeps the specs of set 7 that the executor read.
+// keeps the specs of set 7 that the executor read. The next lost fenceAck
+// writes fail, after the API took them when lostApplied is set.
 type lockedAPI struct {
-	mu   sync.Mutex
-	a    *api
-	read []v1alpha1.SetAuthoritySpec
+	mu          sync.Mutex
+	a           *api
+	read        []v1alpha1.SetAuthoritySpec
+	lost        int
+	lostApplied bool
 }
 
 // change runs f on the API.
@@ -157,6 +160,13 @@ func (l lockedTerms) Get(ctx context.Context, name string) (*v1alpha1.ControlTer
 func (l lockedTerms) UpdateStatus(ctx context.Context, ct *v1alpha1.ControlTerm) (*v1alpha1.ControlTerm, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.lost > 0 && ct.Status.FenceAck != l.a.term.Status.FenceAck {
+		l.lost--
+		if l.lostApplied {
+			l.a.term.Status = ct.Status
+		}
+		return nil, errors.New("the fenceAck's reply was lost")
+	}
 	return terms{l.a}.UpdateStatus(ctx, ct)
 }
 
