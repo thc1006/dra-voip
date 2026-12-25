@@ -32,7 +32,9 @@ set -o errexit -o nounset -o pipefail
 hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0 rc=0 err=
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/../lib/selftest.sh"
+rc=0 err=
 name=dravoip-g1-t
 export FAKE_LOG=$tmp/log FAKE_STATE=$tmp/state FAKE_FAIL='' FAKE_DELETE_FAILS=0 FAKE_RANGE='' FAKE_NETWORK=$name
 export FAKE_KIND=v0.33.0 FAKE_IMAGE_ID=id-1 FAKE_NODE_IMAGE_ID=id-1
@@ -246,18 +248,8 @@ run() { # ARGS...
   (cd / && PATH=$tmp/bin:$PATH "$hack/cluster.sh" "$@") >"$tmp/stdout" 2>"$tmp/err" || rc=$?
   err=$(<"$tmp/err")
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    printf '%s\n' "$err" | sed 's/^/    /'
-  fi
-}
+# detail: what check prints under a fail.
+detail() { echo "rc=$rc"; printf '%s\n' "$err"; }
 has() { grep -qF -- "$1" <<<"$err"; }
 lacks() { ! grep -qF -- "$1" <<<"$err"; }
 calls() { [[ $(grep -c -- "$2" "$tmp/log/$1" 2>/dev/null) -eq $3 ]]; }

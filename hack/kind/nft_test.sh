@@ -25,7 +25,9 @@ set -o errexit -o nounset -o pipefail
 hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0 rc=0 err=
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/../lib/selftest.sh"
+rc=0 err=
 export FAKE_LOG=$tmp/log
 # nft.sh would run it instead of the fake podman.
 unset CONTAINER_RUNTIME
@@ -83,18 +85,8 @@ run() { # MANIFESTS
   PATH=$tmp/bin:$PATH "$hack/nft.sh" dravoip-g1-demo-worker "$1" >"$tmp/out" 2>&1 || rc=$?
   err=$(<"$tmp/out")
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    printf '%s\n' "$err" | sed 's/^/    /'
-  fi
-}
+# detail: what check prints under a fail.
+detail() { echo "rc=$rc"; printf '%s\n' "$err"; }
 
 run "$tmp/eo.yaml"
 check "install: exit 0" test "$rc" = 0

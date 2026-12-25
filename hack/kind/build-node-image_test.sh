@@ -35,7 +35,9 @@ set -o errexit -o nounset -o pipefail
 script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/build-node-image.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0 rc=0 err=
+# shellcheck source=hack/lib/selftest.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/selftest.sh"
+rc=0 err=
 
 # shellcheck source=/dev/null
 pinned() { (source "$script" && echo "${!1}"); }
@@ -160,18 +162,8 @@ run() {
     bash "$tmp/driver.sh" "${1:-$tmp/out}" >/dev/null 2>"$tmp/err" || rc=$?
   err=$(<"$tmp/err")
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    printf '%s\n' "$err" | sed 's/^/    /'
-  fi
-}
+# detail: what check prints under a fail.
+detail() { echo "rc=$rc"; printf '%s\n' "$err"; }
 has() { grep -qF -- "$1" <<<"$err"; }
 called() { grep -qxF -- "$2" "$tmp/log/$1"; }
 tmpdir_empty() { [[ -z $(ls -A "$tmp/tmpdir") ]]; }
