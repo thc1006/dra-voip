@@ -64,7 +64,8 @@ hold; its message names the item.
   and `helm` on `PATH`.
 - A user in the groups `libvirt` and `kvm`, so that `virsh -c qemu:///system` works
   without sudo, and who may run with `sudo -n` the root commands that
-  [test/media/lab/sudo.go](../test/media/lab/sudo.go) allows.
+  [test/media/lab/sudo.go](../test/media/lab/sudo.go) allows. The G0b block also runs
+  `sudo modprobe` over ssh, where sudo cannot ask for a password.
 - `firewall_backend = "nftables"` in `/etc/libvirt/network.conf`
   (`precondition/firewall-backend`). libvirtd reads it when it starts, so restart libvirtd
   after the change while no libvirt network is active.
@@ -92,6 +93,9 @@ hold; its message names the item.
   refclock PHC /dev/ptp0 poll 2 dpoll -2 prefer trust
   ```
 
+  The first file loads the module from the next boot on. Run `sudo modprobe ptp_kvm` before
+  the restart of chrony, which does not start without `/dev/ptp0`.
+
   `trust` keeps chronyd from rejecting the device when public servers, read through the
   VM's own network, disagree with it. After a restart of chronyd, wait 10 minutes before a
   run: the VMs needed up to 7.5 minutes to converge again.
@@ -101,17 +105,48 @@ hold; its message names the item.
 - While no libvirt network is active, the tables `ip libvirt_network` and
   `ip6 libvirt_network` hold only libvirt's empty template,
   [hack/lab/libvirt-network-empty.nft](../hack/lab/libvirt-network-empty.nft)
-  (`precondition/libvirt-tables`). libvirtd makes both when it starts; while one is
-  missing, labctl waits up to 10 minutes for libvirtd to exit idle.
+  (`precondition/libvirt-tables`). On a clean host both can still be missing after a restart
+  of libvirtd. While one is, labctl waits up to 10 minutes for libvirtd to exit idle. Run no
+  `virsh` meanwhile: each call keeps libvirtd running.
 - In `MemAvailable`, the memory of the five VMs (24 GiB) and 256 MiB more for each, plus
   2 GiB for the host: 27.25 GiB (`precondition/memory`). The VMs can come to use all of
   their memory, and the host gets none of it back. `create-worker-c` checks nothing: D13
-  needs 6.25 GiB more while worker-c runs.
+  needs 6.25 GiB more while worker-c runs. When the lab host is itself a VM, its hypervisor
+  needs room for all of the VM's memory: a lab host VM that was partly swapped out stopped
+  with the kernel panic `Host injected async #PF in kernel mode` during `up`.
+- CPUs that no other load takes. A G0b run fails with `maintenance/steal-time` when steal
+  takes 10% or more of the lab host's CPU time in any second of it.
 - Free space on the file systems of `/var/lib/libvirt/images/dravoip-lab` (27 GiB),
   `dra-voip-lab` (5 GiB) and `dra-voip-evidence` (3 GiB), added up where they share one,
   with 100,000 free inodes on each (`precondition/disk-space`, `precondition/inodes`).
 - Outbound HTTPS: labctl downloads the Debian cloud image, and the VMs download their
   packages and images on their first boot.
+
+These commands install the packages, except `kubectl` and `helm`, and make the settings that
+every lab host needs, except the rule for `sudo -n`. When one of them fails, the ones after
+it do not run: fix the cause and run the block again. If `/etc/libvirt/network.conf` has a
+`firewall_backend` line without a `#`, set that line to `"nftables"` and leave the `echo`
+line out of the block, as libvirt takes the first. Log in again afterwards, so that the
+groups apply. A reboot sets `ip_forward` back.
+
+```
+sudo apt-get update &&
+sudo apt-get install -y libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-utils \
+  cloud-image-utils fdisk e2fsprogs nftables tcpdump iproute2 chrony curl openssh-client jq &&
+sudo apt-mark hold libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-utils &&
+sudo usermod -aG libvirt,kvm "$USER" &&
+echo 'firewall_backend = "nftables"' | sudo tee -a /etc/libvirt/network.conf &&
+sudo systemctl restart libvirtd &&
+sudo sysctl -w net.ipv4.ip_forward=1 &&
+printf 'local stratum 10 distance 0\nallow 10.78.0.0/24\n' | sudo tee /etc/chrony/conf.d/dra-voip-lab.conf &&
+sudo systemctl restart chrony
+```
+
+`kubectl` is at `https://dl.k8s.io/release/v1.38.0/bin/linux/amd64/kubectl`, with its SHA-256
+in `kubectl.sha256` beside it. [hack/fetch-helm.sh](../hack/fetch-helm.sh) downloads Helm
+v4.3.3 and v3.22.2 into `_output/helm/<version>/helm` of the clone; the D11-G1 run of
+2026-12-19 used v3.22.2. Put both tools on the lab host's `PATH`, for example in
+`/usr/local/bin`.
 
 Two settings that labctl does not check stopped, or would have stopped, the lab on a lab
 host that is a hardened cloud VM:
@@ -154,9 +189,10 @@ sudo nft list ruleset | grep -n -E 'policy drop|dport|lab-mgmt'
 
 `virsh version` names libvirt 11.3.0 and QEMU 10.0.13; `chronyc -c tracking` prints the
 reference `7F7F0101`, and one line of `chronyc -n sources` starts with `^*`, or with `#*`
-when the source is the PTP device. The port range is 32768 to 60999, or no rule that drops
-by destination port reaches into it, and a chain with `policy drop` has a `lab-mgmt`
-accept.
+when the source is the PTP device. On a host without Tailscale, `ip route show table 52`
+prints nothing or `Error: ipv4: FIB table does not exist.` The port range is 32768 to
+60999, or no rule that drops by destination port reaches into it, and a chain with
+`policy drop` has a `lab-mgmt` accept.
 
 ## Versions
 
@@ -550,7 +586,8 @@ below. *Not yet run from this guide.*
   `6e4b6a9b-0d6f-54e7-a025-1d5992e153b4` for `ua-2`, and
   `7cff7bb0-4e0f-5685-84ed-838df2b627c7` for D13's `worker-c` if a run made it.
 - Kernel modules loaded for a suite: `sudo modprobe -r` each, and compare `lsmod` with its
-  list from before.
-- The host settings made for the lab, in reverse: the chrony file and its restart,
-  `firewall_backend` and the libvirtd restart, the bridge netfilter settings, the sudo
-  rule, the group memberships and `apt-mark unhold`.
+  list from before. `up` also loads `cls_u32` and `sch_htb`, so a list saved after `up` has
+  them: after `down`, remove them too, unless the host had them before the lab.
+- The host settings made for the lab, in reverse: the chrony files and a restart,
+  `ptp_kvm`, `net.ipv4.ip_forward`, `firewall_backend` and the libvirtd restart, the bridge
+  netfilter settings, the sudo rule, the group memberships and `apt-mark unhold`.
