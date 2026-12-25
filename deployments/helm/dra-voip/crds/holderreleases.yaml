@@ -28,9 +28,9 @@ spec:
             - rule: self == oldSelf
               message: the spec of a HolderRelease never changes
             properties:
-              node: {type: string, maxLength: 253}
+              node: {type: string, minLength: 1, maxLength: 253}
               block: {type: string, maxLength: 27, pattern: '^ep-[0-9a-f]{24}$'}
-              claimUID: {type: string, maxLength: 36}
+              claimUID: {type: string, minLength: 1, maxLength: 36}
           status:
             type: object
             required: [result]

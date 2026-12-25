@@ -36,9 +36,9 @@ spec:
             - rule: '!has(oldSelf.drain) || has(self.drain)'
               message: spec.drain cannot be removed
             properties:
-              node: {type: string, maxLength: 253}
+              node: {type: string, minLength: 1, maxLength: 253}
               block: {type: string, maxLength: 27, pattern: '^ep-[0-9a-f]{24}$'}
-              claimUID: {type: string, maxLength: 36}
+              claimUID: {type: string, minLength: 1, maxLength: 36}
               podUID: {type: string, maxLength: 36}
               epoch: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
               setID: {type: integer, format: int32, minimum: 1, maximum: 2147483647}

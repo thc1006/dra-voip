@@ -42,9 +42,11 @@ func TestRelayEpochStructure(t *testing.T) {
 	checkFields(t, reCRD, relayEpoch, []fieldCase{
 		{"spec required", "spec", nil, field.ErrorTypeRequired, ""},
 		{"node 253", "spec.node", long(253), ok, ""},
+		{"empty node", "spec.node", "", field.ErrorTypeTooShort, ""},
 		{"node 254", "spec.node", long(254), tooLong, ""},
 		{"block 28", "spec.block", labBlock(0).Name + "0", tooLong, ""},
 		{"block not a device name", "spec.block", "ep-" + long(24)[:23] + "g", field.ErrorTypeInvalid, ""},
+		{"empty claim UID", "spec.claimUID", "", field.ErrorTypeTooShort, ""},
 		{"claim UID 37", "spec.claimUID", long(37), tooLong, ""},
 		{"pod UID 37", "spec.podUID", long(37), tooLong, ""},
 		{"epoch 33", "spec.epoch", long(33), tooLong, ""},
