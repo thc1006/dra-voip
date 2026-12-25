@@ -26,8 +26,8 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 )
 
-// maxGap is the longest time between two samples, which the driver takes
-// each second.
+// maxGap is the longest part of the drain between two samples, which the
+// driver takes each second.
 const maxGap = 3 * time.Second
 
 // held judges ng11-held: from admission closed to the end of the drain the
@@ -52,8 +52,12 @@ func held(variant, call string, samples []sample, l gatefault.Late) g1.Observati
 			voids = append(voids, fmt.Sprintf("the relay had established calls %q at %s", s.established, s.at.UTC().Format(time.TimeOnly)))
 			break
 		}
-		if k >= i && s.at.Sub(samples[k-1].at) > maxGap {
-			voids = append(voids, fmt.Sprintf("dialogs.log has no sample for %v before %s", s.at.Sub(samples[k-1].at), s.at.UTC().Format(time.TimeOnly)))
+		if k < i {
+			continue
+		}
+		// Samples missing before the close are no gap of the drain.
+		if gap := min(s.at.Sub(samples[k-1].at), s.at.Sub(from)); gap > maxGap {
+			voids = append(voids, fmt.Sprintf("dialogs.log has no sample of the drain for %v before %s", gap, s.at.UTC().Format(time.TimeOnly)))
 		}
 	}
 	for _, s := range samples[i-1 : i+1] {
