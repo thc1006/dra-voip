@@ -148,7 +148,8 @@ func TestX04Watch(t *testing.T) {
 func TestX04Lab(t *testing.T) {
 	calls, out, ok := driver(t, `X04_VARIANT=main test/e2e/g2/x04lab.sh "$out"`)
 	log, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
-	want := []string{"x04 steps main", "labcap -state ", "get resourceslices -o json", "get endpointownerships -o json", "labcap stopped"}
+	want := []string{"x04 steps main", "get endpointownerships -o json", "labcap -state /", " -out " + out + " -relays " + out + "/endpointownerships.json -ssh /",
+		"/builds/b1/ssh\n", "get resourceslices -o json", "labcap stopped"}
 	if _, err := os.Stat(filepath.Join(out, "node-worker-a-node-a.log")); !ok || err != nil || !labfake.InOrder(calls, want) ||
 		!labfake.InOrder(string(log), []string{"row 0", "done"}) {
 		t.Errorf("x04lab.sh main: ok %t, node log %v, calls\n%s\nsteps\n%s\nwant calls %q, steps row 0 and done", ok, err, calls, log, want)

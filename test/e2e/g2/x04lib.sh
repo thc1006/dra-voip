@@ -106,16 +106,17 @@ pending() {
 row_0() {
   x04_watch
   node_stream
-  lab_capture
-  kc get resourceslices -o json >"$out/slices.json"
   kc get endpointownerships -o json >"$out/endpointownerships.json"
+  # shellcheck disable=SC2154 # hack/lab/lib.sh sets build
+  lab_capture -relays "$out/endpointownerships.json" -ssh "$build/ssh"
+  kc get resourceslices -o json >"$out/slices.json"
 }
 
-# lab_capture starts labcap, which captures the lab's bridge and each
-# VM's tap in OUT_DIR/capture until the exit stops it, and returns once
-# every capture listens.
+# lab_capture [FLAGS...] starts labcap with FLAGS, which captures the
+# lab's bridge and each VM's tap in OUT_DIR/capture until the exit stops
+# it, and returns once every capture listens.
 lab_capture() {
-  "$STAGE/bin/labcap" -state "$state" -out "$out" 2>"$out/labcap.stderr" &
+  "$STAGE/bin/labcap" -state "$state" -out "$out" "$@" 2>"$out/labcap.stderr" &
   at_exit "labcap_stop $!"
   try_await "$cap" test -e "$out/capture/ready" || fail "labcap did not listen within $cap s"
 }
