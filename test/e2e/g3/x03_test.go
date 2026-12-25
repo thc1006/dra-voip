@@ -130,9 +130,9 @@ func TestX03Precondition(t *testing.T) {
 		{name: "sigterm makes a new Pod", r: term, want: "holds"},
 		{name: "no restart", r: kept, want: "void"},
 		{name: "ready after the delete, before run.json's end", r: late, want: "void"},
-		{name: "a capture check failed", r: smoke, want: "void"},
+		{name: "a capture check failed", r: smoke, want: "holds"},
 		{name: "the callee heard no tone", r: tone, want: "holds"},
-		{name: "no smoke check", r: unchecked, want: "void"},
+		{name: "no smoke check", r: unchecked, want: "holds"},
 		{name: "not Ready after the restart", r: looping, want: "fail"},
 		{name: "the new Pod is Pending", r: pending, want: "fail"},
 		{name: "no line of the new process at work", r: silent, want: "void"},
@@ -290,6 +290,10 @@ func TestX03(t *testing.T) {
 	r.Call.Smoke = append(r.Call.Smoke, runjson.SmokeCheck{Name: "ua-b tone"})
 	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "FAIL" {
 		t.Errorf("X03() of a call without the callee's tone = %s, %v, want FAIL", verdict(obs), err)
+	}
+	r.Call.Smoke = []runjson.SmokeCheck{{Name: "capture drops"}}
+	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "INVALID" {
+		t.Errorf("X03() of a capture with drops = %s, %v, want INVALID", verdict(obs), err)
 	}
 	r.After.Leases = lease("vc-b")
 	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "INVALID" {
