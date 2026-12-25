@@ -43,8 +43,8 @@
 # X. The run ends with R's epoch. Its control deletes the Pod after X
 # landed.
 #
-# M17 with GATEFAULT_VARIANT before-child, on kind only: faults.json goes
-# into R's journal directory as soon as Prepare made it, so R waits at
+# M17 with GATEFAULT_VARIANT before-child: faults.json goes into R's
+# journal directory as soon as Prepare made it, so R waits at
 # relay/before-child before it starts RTPengine. A socket that does not
 # listen then takes RTPengine's port, R is released and must end, and
 # the run goes on as M16's after X; no call X is placed. Its control
@@ -124,11 +124,11 @@ leaks() {
   done >"$out/leaked-faults"
 }
 
-# arm_new writes OUT_DIR/faults.json into the first journal directory
-# that appears on R's node from now on, within 300 s, and prints its
+# arm_new OLD writes OUT_DIR/faults.json into the first journal directory
+# on R's node that is not in the list OLD, within 300 s, and prints its
 # name, the claim's UID.
 arm_new() {
-  node_sh "$worker" 'j=/var/lib/dra-voip/journal end=$((SECONDS + 300)) old=" $(cd $j && echo *) "
+  node_sh "$worker" 'j=/var/lib/dra-voip/journal end=$((SECONDS + 300)) old=" '"$1"' "
 until ((SECONDS >= end)); do
   for n in $(cd $j && echo *); do
     [[ -d $j/$n && $old != *" $n "* ]] || continue
@@ -342,12 +342,14 @@ kind_r() {
   relays+=("$ns relay-3")
 }
 
-# held_r starts R armed for relay/before-child and waits for the hit.
+# held_r starts R armed for relay/before-child and waits for the hit. It
+# lists the journal directories before R can have one.
 held_r() {
-  local arming
+  local arming old
   leaks
   gatefault faults "$judged" >"$out/faults.json"
-  bg arm_new >"$out/armed-uid"
+  old=$(node_sh "$worker" 'cd /var/lib/dra-voip/journal && echo *')
+  bg arm_new "$old" >"$out/armed-uid"
   arming=$!
   add_relay "$ns" relay-3 "$worker"
   wait "$arming" || fail "no journal directory of R to arm"
