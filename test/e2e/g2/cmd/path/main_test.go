@@ -195,19 +195,20 @@ func readRun(t *testing.T, dir string) runjson.Run {
 	return r
 }
 
-// M02's, M21's and NG01's runs are written for an M01 run only: one that
-// did not start gives them its verdict and no judgment. An m02, m21 or
-// ng01 that is a file fails the judge.
+// M02's, M15-MVP's, M21's and NG01's runs are written for an M01 run
+// only: one that did not start gives them its verdict and no judgment. An
+// m02, m15, m21 or ng01 that is a file fails the judge.
 func TestJudgeFormalM02(t *testing.T) {
 	for _, tc := range []struct {
 		name, caseID string
-		file         string // m02, m21 or ng01, made a file
+		file         string // m02, m15, m21 or ng01, made a file
 		code         int
-		want         string // M02's, M21's and NG01's verdict; "" for no directories
+		want         string // the four runs' verdict; "" for no directories
 	}{
 		{name: "M01", caseID: "M01", code: 1, want: "BLOCKED"},
 		{name: "M20", caseID: "M20", code: 1},
 		{name: "m02 a file", caseID: "M01", file: "m02", code: 1},
+		{name: "m15 a file", caseID: "M01", file: "m15", code: 1},
 		{name: "m21 a file", caseID: "M01", file: "m21", code: 1},
 		{name: "ng01 a file", caseID: "M01", file: "ng01", code: 1},
 	} {
@@ -242,8 +243,8 @@ func TestJudgeFormalM02(t *testing.T) {
 			if !strings.HasPrefix(stdout.String(), "path: BLOCKED") {
 				t.Errorf("judge -formal: stdout %q, stderr %q; want the run's verdict BLOCKED", stdout.String(), stderr.String())
 			}
-			for _, c := range []string{"M02", "M21", "NG01"} {
-				sub := filepath.Join(dir, strings.ToLower(c))
+			for _, c := range []string{"M02", "M15-MVP", "M21", "NG01"} {
+				sub := filepath.Join(dir, strings.TrimSuffix(strings.ToLower(c), "-mvp"))
 				if tc.want == "" {
 					if _, err := os.Stat(sub); !errors.Is(err, fs.ErrNotExist) {
 						t.Errorf("%s: %v, want no such directory", sub, err)
@@ -283,6 +284,30 @@ func TestWriteM02(t *testing.T) {
 	m := readRun(t, filepath.Join(dir, "m02"))
 	if m.CaseID != "M02" || m.RunID != r.RunID || len(m.Judgments) != 1 || m.Judgments[0].ID != "rtcp-1" || m.Verdict.Value != "PASS" {
 		t.Errorf("m02/run.json: case %s, run %s, judgments %+v, verdict %+v; want M02, %s, rtcp-1 only, PASS", m.CaseID, m.RunID, m.Judgments, m.Verdict, r.RunID)
+	}
+}
+
+// M15-MVP's run of a judged M01 run on g2.cfg is written without that
+// run's G2 record.
+func TestWriteM15(t *testing.T) {
+	b, err := os.ReadFile("../../../../media/runjson/testdata/lab-formal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := r.Files[0]
+	f.ID, f.Kind, f.Path = "kamailio-cfg", "kamailio-cfg", "kamailio/g2.cfg"
+	r.Files = append(r.Files, f)
+	dir := t.TempDir()
+	if err := writeM15(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	m := readRun(t, filepath.Join(dir, "m15"))
+	if m.CaseID != "M15-MVP" || len(m.Judgments) != 1 || m.Judgments[0].Kind != "packets" || m.Verdict.Value != "INVALID" {
+		t.Errorf("m15/run.json: case %s, judgments %+v, verdict %+v; want M15-MVP, one of kind packets, INVALID without a capture", m.CaseID, m.Judgments, m.Verdict)
 	}
 }
 
@@ -446,6 +471,10 @@ func TestJudgeFormalUncounted(t *testing.T) {
 	i := slices.IndexFunc(m.Judgments, func(j runjson.Judgment) bool { return j.ID == "path-kamailio-guards" })
 	if m.CaseID != "M21" || m.G2 == nil || m.G2.GuardLines != nil || i < 0 || m.Judgments[i].Result != "void" || m.Verdict.Value != "INVALID" {
 		t.Errorf("m21/run.json: case %s, g2 %+v, verdict %+v; want M21 with g2 without counts, void path-kamailio-guards, INVALID", m.CaseID, m.G2, m.Verdict)
+	}
+	// The run has no bridge.pcap to read.
+	if m = readRun(t, filepath.Join(dir, "m15")); m.CaseID != "M15-MVP" || m.G2 != nil || len(m.Judgments) != 1 || m.Judgments[0].Result != "void" || m.Verdict.Value != "INVALID" {
+		t.Errorf("m15/run.json: case %s, g2 %+v, judgments %+v, verdict %+v; want M15-MVP without g2, one void judgment, INVALID", m.CaseID, m.G2, m.Judgments, m.Verdict)
 	}
 	if m = readRun(t, filepath.Join(dir, "ng01")); m.CaseID != "NG01" || m.G2 != nil {
 		t.Errorf("ng01/run.json: case %s, g2 %+v; want NG01 without g2", m.CaseID, m.G2)
