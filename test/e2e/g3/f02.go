@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -496,26 +497,98 @@ func (c Cut) unlisted(t time.Time) string {
 	return fmt.Sprintf("the last heartbeat, at %s, still listed relay-a's voip-relay", prev)
 }
 
+// nodeStarts returns how often the watch saw dra-voip-node's container on
+// relay-a's node start after t, and whether a Pod of it is left there.
+func (c Cut) nodeStarts(t time.Time) (starts int, left bool) {
+	node, _ := block(c.Claim)
+	at, live := map[int64]bool{}, map[types.UID]bool{}
+	for _, p := range c.NodePods {
+		if p.Object.Spec.NodeName != node || p.Object.Labels["app.kubernetes.io/name"] != "dra-voip-node" {
+			continue
+		}
+		live[p.Object.UID] = p.Type != "DELETED"
+		for _, s := range p.Object.Status.ContainerStatuses {
+			for _, st := range []corev1.ContainerState{s.State, s.LastTerminationState} {
+				if st.Running != nil && st.Running.StartedAt.After(t) {
+					at[st.Running.StartedAt.Unix()] = true
+				}
+				if st.Terminated != nil && st.Terminated.StartedAt.After(t) {
+					at[st.Terminated.StartedAt.Unix()] = true
+				}
+			}
+		}
+	}
+	return len(at), slices.Contains(slices.Collect(maps.Values(live)), true)
+}
+
+// whole returns until when from t on the record has every event of
+// dra-voip-node, and why not after that, or "".
+func (c Cut) whole(t time.Time) (until time.Time, lost string) {
+	first := -1 // the last event by t
+	for i, e := range c.Record {
+		if e.Realtime <= t.UnixNano() {
+			first = i
+		}
+	}
+	if first < 0 {
+		return t, fmt.Sprintf("it has no event by %s", t)
+	}
+	record := slices.Clone(c.Record[first:])
+	// What its process lost before that event does not count.
+	skipped, procs, firstEnd := record[0].Seq-1, map[string]bool{}, int64(0)
+	for i, e := range record {
+		if e.Process == record[0].Process {
+			record[i].Seq -= skipped
+			firstEnd = e.Boottime
+		}
+		procs[e.Process] = true
+	}
+	complete, lost := g1.Whole(record)
+	starts, left := c.nodeStarts(t)
+	last := record[len(record)-1]
+	stopped := slices.ContainsFunc(record, func(e events.Event) bool { return e.Process == last.Process && e.Kind == "stop" })
+	if starts >= len(procs) {
+		complete, lost = min(complete, firstEnd), fmt.Sprintf("dra-voip-node started %d times after %s, and it has %d processes from then", starts, t, len(procs)-1)
+	}
+	if lost == "" && !left && !stopped {
+		complete, lost = last.Boottime, fmt.Sprintf("no Pod of dra-voip-node is left, and its last event is %s", last.Kind)
+	}
+	until = t
+	for _, e := range record {
+		if at := time.Unix(0, e.Realtime).UTC(); e.Boottime <= complete && at.After(until) {
+			until = at
+		}
+	}
+	return until, lost
+}
+
 // window returns the span of the cut and when the block was freed, a zero
-// time when it was not, and why they cannot be told.
+// time when it was not, and why they cannot be told. When the record lacks
+// events before the block was freed, the window ends where they begin, or
+// at the last heartbeat that listed relay-a if that came later.
 func (c Cut) window() (start, release, end time.Time, voids []string) {
 	start, release, voids = span(c.Injections)
 	if why := c.unlisted(start); why != "" {
 		voids = append(voids, why)
 	}
-	return start, release, c.freed(start), voids
+	from := start
+	if last, _ := c.alive(start); last.After(from) {
+		from = last
+	}
+	end = c.freed(from)
+	if until, lost := c.whole(from); lost != "" && (end.IsZero() || end.After(until)) {
+		// The last event counts: end is the first time outside the window.
+		end, voids = until.Add(1), append(voids, "dra-voip-node's record is not whole: "+lost)
+	}
+	return start, release, end, voids
 }
 
 // freed returns when dra-voip-node first moved the block to Cleaning
-// after from and after the heartbeat last listed relay-a, or a zero time
-// when it did not, which leaves the window open to the run's end. A
-// Quarantined block is refused at Prepare, so the window goes on through
-// it.
+// after from, or a zero time when it did not, which leaves the window open
+// to the run's end. A Quarantined block is refused at Prepare, so the
+// window goes on through it.
 func (c Cut) freed(from time.Time) time.Time {
 	_, dev := block(c.Claim)
-	if last, _ := c.alive(from); last.After(from) {
-		from = last
-	}
 	for _, e := range c.Record {
 		var d struct{ Block, To string }
 		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == dev && d.To == "Cleaning" && e.Realtime > from.UnixNano() {

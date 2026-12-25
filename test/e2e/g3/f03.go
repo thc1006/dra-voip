@@ -137,6 +137,23 @@ func (d Deleted) endReason(block, state string) string {
 	return ""
 }
 
+// listedFrom returns when the heartbeat first listed the voip-relay that it
+// listed both before t and from t on, or t when there is none.
+func (c Cut) listedFrom(t time.Time) time.Time {
+	var after []string
+	for _, b := range c.Beats {
+		if !b.At.Before(t) {
+			after = append(after, b.Relays...)
+		}
+	}
+	for _, b := range c.Beats {
+		if b.At.Before(t) && slices.ContainsFunc(b.Relays, func(p string) bool { return slices.Contains(after, p) }) {
+			return b.At
+		}
+	}
+	return t
+}
+
 // OwnerNotStopped judges f03-owner-not-stopped: from the delete until
 // relay-a ended, its block stays Starting, Serving or Draining, moved to
 // Draining only from Serving, which only a drain report does, stays
@@ -149,6 +166,8 @@ func (d Deleted) endReason(block, state string) string {
 // again by the delete, and is void if none had. Without a move of the block
 // before the delete it is void too, and only what the record or the slices
 // show while relay-a ran, or a block Available without Cooling, fails it.
+// The same holds for what comes after events that the record lacks, from
+// relay-a's first heartbeat on.
 func OwnerNotStopped(d Deleted) g1.Observation {
 	del := d.deleteAt()
 	if del.IsZero() {
@@ -163,7 +182,13 @@ func OwnerNotStopped(d Deleted) g1.Observation {
 	var end time.Time
 	cleaned := false
 	s, left := d.stateBefore(dev, del)
-	known := func(at time.Time) bool { return s != "" || !at.After(last) }
+	until, lost := d.whole(d.listedFrom(del))
+	if lost != "" {
+		voids = append(voids, "dra-voip-node's record is not whole: "+lost)
+	}
+	known := func(at time.Time) bool {
+		return !at.After(last) || s != "" && (lost == "" || !at.After(until))
+	}
 	if s == "" {
 		voids = append(voids, fmt.Sprintf("the record has no move of %s before the delete", dev))
 	}
@@ -216,7 +241,7 @@ func OwnerNotStopped(d Deleted) g1.Observation {
 			}
 		}
 	}
-	if end.IsZero() && s != "" {
+	if end.IsZero() && s != "" && lost == "" {
 		voids = append(voids, fmt.Sprintf("the variant's delete was at %s, the record has no end of relay-a", del))
 	}
 	for _, s := range d.Slices {
