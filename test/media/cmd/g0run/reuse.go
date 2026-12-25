@@ -60,6 +60,7 @@ type reuseOut struct {
 }
 
 const reuseUsage = `usage: g0run reuse -out-root DIR [-offer FLAGS] [-answer FLAGS] [-max 80] [-nftclock PATH]
+       g0run reuse -dir DIR -g2 G2DIR
 
 reuse calls ua-b from ua-a through relay-1 for 10 s, while nftclock at
 PATH, _output/bin/nftclock by default, in ua-b's network namespace drops
@@ -72,7 +73,30 @@ writes reuse.json, also to stdout: the reuse, how many of ua-b's packets
 reached the port and were sent on to ua-c or ua-d while that call
 lasted, and the level of ua-b's tone in their recordings, but none when
 its capture is not whole, as send-gaps checks it. It holds the run lock
-as vad does. Exit status as for vad.`
+as vad does. With -dir it runs nothing and writes to stdout only, from
+the finished g0run lab-pair -later run in DIR, whose relay-1 G2DIR
+describes as for send-gaps, without FLAGS. Exit status as for vad.`
+
+// readReuse reads the run in dir on t, whose later calls are of ua-c and
+// ua-d while ua-b goes on sending to relay. Its Levels are nil when the
+// capture is not whole.
+func readReuse(dir string, t topology.Topology, relay topology.Relay) (reuseOut, error) {
+	udps, err := g0a.ReadBridgeCapture(dir)
+	if err != nil {
+		return reuseOut{}, err
+	}
+	b, _ := t.UA("ua-b")
+	c, _ := t.UA("ua-c")
+	d, _ := t.UA("ua-d")
+	out := reuseOut{PortReuseRun: faults.PortReuse(udps, relay, netip.AddrPortFrom(b.IP, b.RTPPort), []netip.Addr{c.IP, d.IP}), Levels: map[string]float64{}}
+	for _, ua := range []string{c.Name, d.Name} {
+		_, rec, rerr := wav.Read(filepath.Join(dir, ua, "out/rec.wav"))
+		_, out.Levels[ua] = faults.Loudest(rec, tone.Frequencies[b.Tone], g0a.ToneAmplitude)
+		out.Heard = out.Heard || out.Levels[ua] >= heardLevel
+		err = errors.Join(err, rerr)
+	}
+	return out, err
+}
 
 func reuseMain(args []string, stdout, stderr io.Writer) int {
 	f := flag.NewFlagSet("reuse", flag.ContinueOnError)
@@ -82,13 +106,16 @@ func reuseMain(args []string, stdout, stderr io.Writer) int {
 	answerFlags := f.String("answer", "", "")
 	calls := f.Int("max", 80, "")
 	nftclock := f.String("nftclock", "_output/bin/nftclock", "")
+	finished, g2dir := f.String("dir", "", ""), f.String("g2", "", "")
 	err := f.Parse(args)
 	switch {
 	case err != nil:
-	case *root == "":
-		err = errors.New("no -out-root")
+	case (*finished == "") == (*root == "") || (*finished == "") != (*g2dir == ""):
+		err = errors.New("needs -out-root, or -dir and -g2")
 	case f.NArg() > 0:
 		err = fmt.Errorf("unexpected %q", f.Args())
+	case *finished != "" && f.NFlag() > 2:
+		err = errors.New("-dir takes only -g2")
 	case *calls < 1:
 		err = fmt.Errorf("-max %d is under 1", *calls)
 	}
@@ -96,9 +123,24 @@ func reuseMain(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "g0run reuse: %v\n%s\n", err, reuseUsage)
 		return 2
 	}
+	warn := func(err error) { _, _ = fmt.Fprintf(stderr, "g0run reuse: %v\n", err) }
+	if *finished != "" {
+		relay, err := relay1(*g2dir)
+		var out reuseOut
+		if err == nil {
+			out, err = readReuse(*finished, topology.G0b(), relay)
+		}
+		if err == nil {
+			err = json.NewEncoder(stdout).Encode(out)
+		}
+		if err != nil {
+			warn(err)
+			return 1
+		}
+		return 0
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	warn := func(err error) { _, _ = fmt.Fprintf(stderr, "g0run reuse: %v\n", err) }
 	bin, err := filepath.Abs(*nftclock)
 	if err != nil {
 		warn(err)
@@ -124,11 +166,9 @@ func reuseMain(args []string, stdout, stderr io.Writer) int {
 	t := topology.G0a()
 	relay := t.Relays[0]
 	b, _ := t.UA("ua-b")
-	c, _ := t.UA("ua-c")
-	d, _ := t.UA("ua-d")
 	old := netip.AddrPortFrom(b.IP, b.RTPPort)
 	offer, answer := strings.Fields(*offerFlags), strings.Fields(*answerFlags)
-	first, later := g0a.Call{Caller: "ua-a", Callee: b.Name, Duration: 10 * time.Second}, g0a.Call{Caller: c.Name, Callee: d.Name, Duration: 5 * time.Second}
+	first, later := g0a.Call{Caller: "ua-a", Callee: b.Name, Duration: 10 * time.Second}, g0a.Call{Caller: "ua-c", Callee: "ua-d", Duration: 5 * time.Second}
 	_, runErr := reuseRun(ctx, rt, g0a.TcpdumpFor(rt), dir, runID, first, later, offer, answer, *calls, bin, func(udps []mediacapture.UDP) bool {
 		return faults.PortReuse(udps, relay, old, nil).Reuse != nil
 	})
@@ -137,18 +177,12 @@ func reuseMain(args []string, stdout, stderr io.Writer) int {
 		warn(errors.Join(runErr, errors.New("the run did not start")))
 		return 1
 	}
-	udps, err := g0a.ReadBridgeCapture(dir)
-	if err != nil {
+	out, err := readReuse(dir, t, relay)
+	if out.Levels == nil {
 		warn(errors.Join(runErr, err))
 		return 1
 	}
-	out := reuseOut{PortReuseRun: faults.PortReuse(udps, relay, old, []netip.Addr{c.IP, d.IP}), OfferFlags: offer, AnswerFlags: answer, Levels: map[string]float64{}}
-	for _, ua := range []string{c.Name, d.Name} {
-		_, rec, rerr := wav.Read(filepath.Join(dir, ua, "out/rec.wav"))
-		_, out.Levels[ua] = faults.Loudest(rec, tone.Frequencies[b.Tone], g0a.ToneAmplitude)
-		out.Heard = out.Heard || out.Levels[ua] >= heardLevel
-		err = errors.Join(err, rerr)
-	}
+	out.OfferFlags, out.AnswerFlags = offer, answer
 	js, jerr := json.Marshal(out)
 	js = append(js, '\n')
 	err = errors.Join(runErr, err, jerr, os.WriteFile(filepath.Join(dir, "reuse.json"), js, 0o644))
