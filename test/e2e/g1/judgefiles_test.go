@@ -84,6 +84,18 @@ func TestJudgeFilesNoObservation(t *testing.T) {
 	}
 }
 
+// What the judge observed beside its error still counts.
+func TestJudgeFilesFailBesideError(t *testing.T) {
+	dir := t.TempDir()
+	r := VariantRun{}
+	err := r.JudgeFiles("M16", dir, dir, func(string) ([]Observation, error) {
+		return []Observation{{Kind: "gatefault-calls", Result: "fail", Reasons: []runjson.Reason{"x"}}}, errors.New("no node.log")
+	})
+	if err != nil || r.Verdict.Value != "FAIL" || len(r.Observations) != 2 || r.Observations[1].Kind != "m16-evidence" {
+		t.Errorf("JudgeFiles = %v, %+v, verdict %+v; want FAIL with gatefault-calls and m16-evidence", err, r.Observations, r.Verdict)
+	}
+}
+
 func TestWatched(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "pods-watch.json")
 	watch := `{"type":"ADDED","object":{"name":"relay-1"}}` + "\n" + `{"type":"MODIFIED","object":{"name":"relay-2"}}` + "\n"
