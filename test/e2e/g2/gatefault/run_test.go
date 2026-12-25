@@ -482,6 +482,26 @@ func TestHits(t *testing.T) {
 // kindJudges are the judges of the kind runs in testdata.
 var kindJudges = map[string]func(string) ([]g1.Observation, error){"m16": M16}
 
+// R ended with a termination record. Without a quarantine the run fails,
+// also when neither fault-hits.log, hold.log nor ss shows the fault.
+func TestUnquarantined(t *testing.T) {
+	for run, judge := range kindJudges {
+		dir := kindRun(t, run)
+		for name, text := range map[string]string{"fault-hits.log": "", "hold.log": "", "ss-backend-squat.txt": "", "quarantines.json": `{"items":[]}`} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		obs, err := judge(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v, reasons := verdict(obs...); v != "FAIL" || !strings.Contains(strings.Join(reasons, "\n"), "has no BlockQuarantine") {
+			t.Errorf("%s: verdict %s %q, want FAIL with no BlockQuarantine", run, v, reasons)
+		}
+	}
+}
+
 // A lab run whose fault did not hit, or whose fault-hits.log is missing, is
 // INVALID, and a violation that needs no fault still fails it.
 func TestHitsBesideCalls(t *testing.T) {
