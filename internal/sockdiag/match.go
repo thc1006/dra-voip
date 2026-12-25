@@ -16,7 +16,12 @@ limitations under the License.
 
 package sockdiag
 
-import "net/netip"
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"slices"
+)
 
 // Scan is what a dump says about the sockets that collide with one
 // listener. Each use reads it by its own rule:
@@ -63,6 +68,46 @@ func Occupied(d Dump, bind netip.Addr, p Proto, first, last uint16) Scan {
 		}
 	}
 	return s
+}
+
+// Reader reads sockets: on the host, Read and ReadPorts.
+type Reader struct {
+	All   func(ctx context.Context, p Proto) (Dump, error)
+	Ports func(ctx context.Context, p Proto, bind netip.Addr, first, last uint16) (Dump, error)
+}
+
+// Occupied scans the sockets of p on ports first to last that a listener on
+// bind collides with, from a dump of those sockets only. An incomplete
+// answer without a live socket is asked again for each half of the range,
+// and one for a single port is completed by the full dump.
+func (r Reader) Occupied(ctx context.Context, bind netip.Addr, p Proto, first, last uint16) (Scan, error) {
+	d, err := r.Ports(ctx, p, bind, first, last)
+	if err != nil {
+		return Scan{}, fmt.Errorf("scan of ports %d to %d: %w", first, last, err)
+	}
+	s := Occupied(d, bind, p, first, last)
+	switch {
+	case s.Complete:
+		return s, nil
+	case first == last:
+		full, err := r.All(ctx, p)
+		if err != nil {
+			return Scan{}, fmt.Errorf("scan of port %d: %w", first, err)
+		}
+		// A socket that either dump shows counts.
+		d = Dump{Sockets: slices.Concat(d.Sockets, full.Sockets), Complete: full.Complete}
+		return Occupied(d, bind, p, first, last), nil
+	case len(s.Live) > 0:
+		return s, nil
+	}
+	mid := first + (last-first)/2
+	lo, err := r.Occupied(ctx, bind, p, first, mid)
+	if err != nil {
+		return lo, err
+	}
+	hi, err := r.Occupied(ctx, bind, p, mid+1, last)
+	return Scan{Live: append(lo.Live, hi.Live...), Orphan: append(lo.Orphan, hi.Orphan...),
+		Complete: lo.Complete && hi.Complete}, err
 }
 
 func collides(s Socket, bind netip.Addr) bool {

@@ -399,45 +399,13 @@ func (n *Node) scans(ctx context.Context, b endpoint.Block) (media, gate, backen
 }
 
 // occupied scans the sockets of p on ports first to last that a listener
-// on bind collides with, from a dump of those sockets only. An incomplete
-// answer without a live socket is asked again for each half of the range,
-// and one for a single port is completed by the full dump.
+// on bind collides with, from a dump of those sockets only.
 func (n *Node) occupied(ctx context.Context, bind netip.Addr, p sockdiag.Proto, first, last uint16) (sockdiag.Scan, error) {
-	var full *sockdiag.Dump
-	var scan func(first, last uint16) (sockdiag.Scan, error)
-	scan = func(first, last uint16) (sockdiag.Scan, error) {
-		d, err := n.DumpPorts(ctx, p, bind, first, last)
-		if err != nil {
-			return sockdiag.Scan{}, fmt.Errorf("%w: scan of ports %d to %d: %w", reconcile.ErrRetry, first, last, err)
-		}
-		s := sockdiag.Occupied(d, bind, p, first, last)
-		switch {
-		case s.Complete:
-			return s, nil
-		case first == last:
-			if full == nil {
-				f, err := n.Dump(ctx, p)
-				if err != nil {
-					return sockdiag.Scan{}, fmt.Errorf("%w: scan of port %d: %w", reconcile.ErrRetry, first, err)
-				}
-				full = &f
-			}
-			// A socket that either dump shows counts.
-			d = sockdiag.Dump{Sockets: slices.Concat(d.Sockets, full.Sockets), Complete: full.Complete}
-			return sockdiag.Occupied(d, bind, p, first, last), nil
-		case len(s.Live) > 0:
-			return s, nil
-		}
-		mid := first + (last-first)/2
-		lo, err := scan(first, mid)
-		if err != nil {
-			return lo, err
-		}
-		hi, err := scan(mid+1, last)
-		return sockdiag.Scan{Live: append(lo.Live, hi.Live...), Orphan: append(lo.Orphan, hi.Orphan...),
-			Complete: lo.Complete && hi.Complete}, err
+	s, err := sockdiag.Reader{All: n.Dump, Ports: n.DumpPorts}.Occupied(ctx, bind, p, first, last)
+	if err != nil {
+		return s, fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
 	}
-	return scan(first, last)
+	return s, nil
 }
 
 // dumps scans the host's UDP and TCP sockets.

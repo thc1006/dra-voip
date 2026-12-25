@@ -24,6 +24,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -38,6 +41,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
 
 const (
@@ -1230,4 +1234,61 @@ func TestReconnectWaitResets(t *testing.T) {
 			t.Errorf("waits between dials %v s, want %v", got, want)
 		}
 	})
+}
+
+// Only the process that listens on relayBackend's port passes, also when
+// many sockets that do not collide with it share the port.
+func TestHoldsBackend(t *testing.T) {
+	if os.Getenv("CI") != "true" {
+		for _, m := range []string{"inet_diag", "tcp_diag"} {
+			if _, err := os.Stat("/sys/module/" + m); err != nil {
+				t.Skipf("kernel module %s is not loaded: %v", m, err)
+			}
+		}
+	}
+	other := exec.Command("sleep", "300")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Process.Kill(); _ = other.Wait() }()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	port := l.Addr().(*net.TCPAddr).AddrPort().Port()
+	check := func(name string) {
+		t.Helper()
+		if err := holdsBackend(t.Context(), os.Getpid(), port); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if err := holdsBackend(t.Context(), other.Process.Pid, port); err == nil || !strings.Contains(err.Error(), "is not rtpengine's") {
+			t.Errorf("%s: %v for a process without the socket", name, err)
+		}
+	}
+	check("one socket")
+	for i := range 20 {
+		c, err := net.Listen("tcp4", netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 78, 0, byte(i)}), port).String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+	}
+	check("20 more on other addresses")
+	// The answer for the port decides.
+	old := sockets
+	defer func() { sockets = old }()
+	sockets.Ports = func(ctx context.Context, p sockdiag.Proto, bind netip.Addr, first, last uint16) (sockdiag.Dump, error) {
+		d, err := sockdiag.ReadPorts(ctx, p, bind, first, last)
+		d.Sockets = append(d.Sockets, sockdiag.Socket{Proto: p, Local: netip.AddrPortFrom(bind, port), Inode: 1 << 60})
+		return d, err
+	}
+	if err := holdsBackend(t.Context(), os.Getpid(), port); err == nil || !strings.Contains(err.Error(), "is not rtpengine's") {
+		t.Errorf("a socket of no process in the answer: %v", err)
+	}
+	sockets = old
+	_ = l.Close()
+	if err := holdsBackend(t.Context(), os.Getpid(), port); err == nil || !strings.Contains(err.Error(), "does not listen") {
+		t.Errorf("no listener: %v", err)
+	}
 }
