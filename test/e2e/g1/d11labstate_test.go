@@ -295,6 +295,31 @@ func TestRecordRanOn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, c := range []struct {
+		purpose runjson.Purpose
+		tag     string // the image of commit cc, none if empty
+		want    string
+	}{
+		{"formal", "", ""},
+		{"formal", "dra-voip-node:faults", "dra-voip-node@sha256:dd is of commit"},
+		{"formal", "voip-controller:93b4", "voip-controller@sha256:cc is of commit"},
+		{"check", "voip-controller:93b4", ""},
+	} {
+		var images strings.Builder
+		for l := range strings.Lines(files["images-worker-a.json"]) {
+			if c.tag != "" && strings.Contains(l, c.tag) {
+				l = strings.Replace(l, `commit":"aa"`, `commit":"cc"`, 1)
+			}
+			images.WriteString(l)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "raw", "images-worker-a.json"), []byte(images.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r := VariantRun{Run: runjson.Run{Purpose: c.purpose, Commits: runjson.Commits{Test: "aa"}}}
+		if err := RecordRanOn(&r, dir); (err != nil) != (c.want != "") || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s run at commit aa with %q of commit cc: err = %v, want %q", c.purpose, c.tag, err, c.want)
+		}
+	}
 	if err := os.Remove(filepath.Join(dir, "raw", "after", "snapshot.json")); err != nil {
 		t.Fatal(err)
 	}
