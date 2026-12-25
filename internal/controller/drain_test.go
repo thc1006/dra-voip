@@ -1186,6 +1186,17 @@ func TestDrainEndedReadsReport(t *testing.T) {
 	if got := conditions(reqs); !strings.Contains(got, "CallsEnded=True Done") || !strings.Contains(got, "Completed=True PlannedEnd") {
 		t.Errorf("set read again: conditions %q, want Completed and CallsEnded", got)
 	}
+
+	// The set of a block that another node owns has no report for it.
+	for phase, want := range map[string]string{"Ended": "Completed=True PlannedEnd", "Quarantined": "Completed=False Quarantined"} {
+		reqs.items[0].Status.Conditions = nil
+		epochs.items[0].Status.Node.Phase = phase
+		d.Owners = ownedBy("worker-a", "worker-b")
+		d.sync(t.Context(), 5)
+		if got := conditions(reqs); got != "Accepted=True RelayEpochFound, "+want {
+			t.Errorf("%s, not the owner: conditions %q, want %s and no CallsEnded", phase, got, want)
+		}
+	}
 }
 
 // A node's request that passes the deadline gets DeadlineReached, counting

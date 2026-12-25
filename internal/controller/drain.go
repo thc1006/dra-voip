@@ -364,13 +364,14 @@ func pastDeadline(re *v1alpha1.RelayEpoch) bool {
 // the request that asks for it, it only goes on with a drain that began.
 func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
 	asked := rd != nil
+	owned := kube.EpochOwned(d.records, re) == nil
 	switch n := re.Status.Node; n.Phase {
 	case "Ended", "Quarantined":
 		// The request is not read again once completed: the end of calls
 		// it asked for gets its last report now.
 		// A deleted set has no report.
 		ended := false
-		if asked && rd.Spec.EndCalls > 0 {
+		if asked && rd.Spec.EndCalls > 0 && owned {
 			sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
 			switch {
 			case err == nil:
@@ -389,7 +390,6 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 		}
 		return set(condCompleted, done, n.EndReason, "RelayEpoch %s ended with %s", re.Name, n.EndReason) || ended, nil
 	}
-	owned := kube.EpochOwned(d.records, re) == nil
 	if re.Spec.Drain.Requested {
 		if out, err := d.outOfCandidates(ctx, term, re, owned); !out || err != nil {
 			return false, err
