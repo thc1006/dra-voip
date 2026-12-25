@@ -262,7 +262,7 @@ func TestMedia(t *testing.T) {
 		noWAV        = "ua-b/relay-1/ua-a: ua-a/out/recv.wav: missing"
 		resumeAt     = "ua-b/relay-1/ua-a: ua-a sent ua-b a resume with a=sendrecv at 04:00:02.690"
 		lostFragment = "the bridge capture has 1 fragments not put together"
-		relayStops   = "ua-b/relay-1/ua-a: in the bridge capture, no packet for 420ms from 04:00:02.701; ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.705"
+		relayStops   = "ua-b/relay-1/ua-a: in the bridge capture, no packet for 420ms from 04:00:02.701; ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.705, and packets of the bridge capture that ua-b sent the relay then: 21"
 		unanswered   = resumeAt + ", and ua-b got it at 04:00:02.690 but the capture has no answer to it"
 		tookLong     = "ua-b/relay-1/ua-a: ua-a sent ua-b a resume with a=sendrecv at 04:00:02.370, and ua-b got it at 04:00:02.690, 320ms later"
 	)
@@ -490,7 +490,7 @@ func TestMedia(t *testing.T) {
 				r.A.In[i].At = r.A.In[120].At
 			}
 			r.BridgeStats.FragmentsDropped = 1
-		}, "ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045",
+		}, "ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045, and packets of the bridge capture that ua-b sent the relay then: 21",
 			"ua-a/relay-1/ua-b: the bridge capture has 1 fragments not put together; ua-b/relay-1/ua-a: the bridge capture has 1 fragments not put together",
 			"ua-b/relay-1/ua-a: from the UA's log to its peer's, packet 103 of SSRC 8 took 405ms, want 0 to 20.8735ms within 1ms"},
 		{"no ports known and no log", func(r *Run, c *call) {
@@ -599,7 +599,7 @@ func TestMedia(t *testing.T) {
 		{"the relay stops after a resume that took 320 ms", func(r *Run, c *call) {
 			lateB(r, c)
 			drop(r, c, t0.Add(2690*time.Millisecond), t0.Add(3010*time.Millisecond))
-		}, "ua-b/relay-1/ua-a: in the bridge capture, no packet for 331ms from 04:00:02.690; ua-b/relay-1/ua-a: no packet for 335ms from 04:00:02.690", noWAV + "; " + tookLong, ""},
+		}, "ua-b/relay-1/ua-a: in the bridge capture, no packet for 331ms from 04:00:02.690; ua-b/relay-1/ua-a: no packet for 335ms from 04:00:02.690, and packets of the bridge capture that ua-b sent the relay then: 17", noWAV + "; " + tookLong, ""},
 		{"ua-b did not answer the resume and sent nothing again", func(r *Run, c *call) {
 			neverB(r, c)
 			r.Bridge = slices.Delete(r.Bridge, len(r.Bridge)-6, len(r.Bridge)-5)
@@ -608,7 +608,7 @@ func TestMedia(t *testing.T) {
 		{"the same in a capture with a lost frame", func(r *Run, c *call) {
 			noAnswer(r, c)
 			r.BridgeStats.FragmentsDropped = 1
-		}, "ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.705", "ua-a/relay-1/ua-b: " + lostFragment + "; " + noWAV + "; " + unanswered + "; ua-b/relay-1/ua-a: in the bridge capture, no packet for 420ms from 04:00:02.701, but " + lostFragment + "; ua-b/relay-1/ua-a: " + lostFragment, ""},
+		}, "ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.705, and packets of the bridge capture that ua-b sent the relay then: 21", "ua-a/relay-1/ua-b: " + lostFragment + "; " + noWAV + "; " + unanswered + "; ua-b/relay-1/ua-a: in the bridge capture, no packet for 420ms from 04:00:02.701, but " + lostFragment + "; ua-b/relay-1/ua-a: " + lostFragment, ""},
 		{"the same, and a second resume that ua-b accepted", func(r *Run, c *call) {
 			noAnswer(r, c)
 			next := sdpToB(r, c, t0.Add(3500*time.Millisecond), "CSeq: 2 ", "CSeq: 5 ")
@@ -629,7 +629,7 @@ func TestMedia(t *testing.T) {
 			got := &r.Bridge[len(r.Bridge)-1]
 			got.Payload = bytes.Replace(got.Payload, []byte("Call-ID: "), []byte("Call-ID: x\r\nCall-ID: "), 1)
 		}, "", noWAV + "; " + resumeAt + ", and ua-b got a message at 04:00:02.690 that cannot be read: sip: repeated Call-ID header", ""},
-		{"ua-b accepted the resume and sent nothing again", neverB, "ua-b/relay-1/ua-a: in the bridge capture, no packet for 2.31s from 04:00:02.690; ua-b/relay-1/ua-a: no packet for 2.31s from 04:00:02.690", noWAV, ""},
+		{"ua-b accepted the resume and sent nothing again", neverB, "ua-b/relay-1/ua-a: in the bridge capture, no packet for 2.31s from 04:00:02.690; ua-b/relay-1/ua-a: no packet for 2.31s from 04:00:02.690, and the bridge capture does not show that ua-b stopped sending and went on", noWAV, ""},
 		{"a planned hold whose first resume changed on its way", func(r *Run, c *call) {
 			heldB(2350, 2690, "a=inactive")(r, c)
 			first := sdpToB(r, c, t0.Add(2356*time.Millisecond), "CSeq: 2 ", "CSeq: 3 ")
@@ -663,11 +663,11 @@ func TestMedia(t *testing.T) {
 		{"the relay stops after a planned hold", func(r *Run, c *call) {
 			heldB(2350, 2690, "a=inactive")(r, c)
 			drop(r, c, t0.Add(2690*time.Millisecond), t0.Add(3010*time.Millisecond))
-		}, "ua-b/relay-1/ua-a: in the bridge capture, no packet for 331ms from 04:00:02.690; ua-b/relay-1/ua-a: no packet for 335ms from 04:00:02.690", "ua-b/relay-1/ua-a: ua-a/out/recv.wav: missing", ""},
+		}, "ua-b/relay-1/ua-a: in the bridge capture, no packet for 331ms from 04:00:02.690; ua-b/relay-1/ua-a: no packet for 335ms from 04:00:02.690, and packets of the bridge capture that ua-b sent the relay then: 17", "ua-b/relay-1/ua-a: ua-a/out/recv.wav: missing", ""},
 		{"the relay stops before a planned hold", func(r *Run, c *call) {
 			heldB(2350, 2690, "a=inactive")(r, c)
 			drop(r, c, t0.Add(2000*time.Millisecond), t0.Add(2350*time.Millisecond))
-		}, "ua-b/relay-1/ua-a: in the bridge capture, no packet for 369ms from 04:00:01.981; ua-b/relay-1/ua-a: no packet for 365ms from 04:00:01.985", "ua-b/relay-1/ua-a: ua-a/out/recv.wav: missing", ""},
+		}, "ua-b/relay-1/ua-a: in the bridge capture, no packet for 369ms from 04:00:01.981; ua-b/relay-1/ua-a: no packet for 365ms from 04:00:01.985, and packets of the bridge capture that ua-b sent the relay then: 18", "ua-b/relay-1/ua-a: ua-a/out/recv.wav: missing", ""},
 		{"the same among other messages of ua-a", func(r *Run, c *call) {
 			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
 			i := len(r.Bridge) - 2
@@ -786,7 +786,7 @@ func TestMedia(t *testing.T) {
 				}
 			}
 			slices.SortStableFunc(r.Bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
-		}, "ua-b/relay-1/ua-a: in the bridge capture, no packet for 423ms from 04:00:02.041; ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045; " +
+		}, "ua-b/relay-1/ua-a: in the bridge capture, no packet for 423ms from 04:00:02.041; ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045, and packets of the bridge capture that ua-b sent the relay then: 21; " +
 			"ua-b/relay-1/ua-a: the relay took up to 404ms between the bridge capture's points, want at most 20.8735ms", "",
 			"ua-b/relay-1/ua-a: from the UA's log to its peer's, packet 103 of SSRC 8 took 405ms, want 0 to 20.8735ms within 1ms"},
 		{"a payload", func(r *Run, _ *call) { r.A.In[60].Sum = "x" },
@@ -824,7 +824,7 @@ func TestMedia(t *testing.T) {
 		{"nothing sent or received", func(r *Run, c *call) {
 			r.A.Out, r.B.In = nil, nil
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.RelayForCaller.RTP || u.Dst == c.Legs.Callee.RTP })
-		}, "ua-a/relay-1/ua-b: in the bridge capture, no packet for 4s from 04:00:01.000; ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000",
+		}, "ua-a/relay-1/ua-b: in the bridge capture, no packet for 4s from 04:00:01.000; ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000, and the bridge capture does not show that ua-a stopped sending and went on",
 			"ua-a/relay-1/ua-b: the bridge capture shows no packet both sent to the relay and relayed; ua-a/relay-1/ua-b: the sender logged no packet in the window", ""},
 		{"ua-b's log cut in the window", func(r *Run, _ *call) { r.B.In = r.B.In[:100] }, "",
 			"ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv ends at 04:00:02.045, and the bridge capture has a packet at 04:00:02.361", ""},
@@ -840,7 +840,7 @@ func TestMedia(t *testing.T) {
 		{"the same, ua-b exited with 1", func(r *Run, c *call) {
 			r.B.In, r.B.Exit = r.B.In[:100], "1"
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(r.B.In[99].At) })
-		}, "ua-a/relay-1/ua-b: in the bridge capture, no packet for 2.959s from 04:00:02.041; ua-a/relay-1/ua-b: no packet for 2.955s from 04:00:02.045", "", ""},
+		}, "ua-a/relay-1/ua-b: in the bridge capture, no packet for 2.959s from 04:00:02.041; ua-a/relay-1/ua-b: no packet for 2.955s from 04:00:02.045, and packets of the bridge capture that ua-a sent the relay then: 147", "", ""},
 		{"the same, no capture", func(r *Run, _ *call) {
 			r.B.In, r.B.Exit = r.B.In[:100], "1"
 			r.Bridge, r.BridgeStats.IncompleteTail = nil, true
@@ -860,7 +860,7 @@ func TestMedia(t *testing.T) {
 			stop := t0.Add(500 * time.Millisecond)
 			r.B.In = slices.DeleteFunc(r.B.In, func(p Packet) bool { return p.At.After(stop) })
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(stop) })
-		}, "ua-a/relay-1/ua-b: in the bridge capture, no packet for 4s from 04:00:01.000; ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000",
+		}, "ua-a/relay-1/ua-b: in the bridge capture, no packet for 4s from 04:00:01.000; ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000, and packets of the bridge capture that ua-a sent the relay then: 199",
 			"ua-a/relay-1/ua-b: the bridge capture shows no packet both sent to the relay and relayed",
 			"ua-a/relay-1/ua-b: from the UA's log to its peer's, no packet received was sent"},
 		{"no transit bound", func(r *Run, _ *call) {
