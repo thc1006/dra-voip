@@ -112,6 +112,39 @@ func TestWriteSummary(t *testing.T) {
 	}
 }
 
+// The summary reads the CPU model and the boot IDs from the keys that
+// VariantRun writes them to.
+func TestWriteSummaryReadsVariantRun(t *testing.T) {
+	root := t.TempDir()
+	run := func(variant runjson.Variant, id runjson.RunID) VariantRun {
+		return VariantRun{Run: runjson.Run{SchemaVersion: runSchema, CaseID: "K04", Variant: variant, RunID: id, Attempt: 2, Series: 1,
+			PlanSHA256: testPlan, Role: "formal", Purpose: "formal", Environment: "kind",
+			Injections: []runjson.Injection{{Kind: "vm-reset", Host: "worker-a"}}}}
+	}
+	full, empty := run("main", "20261208T100000Z-0a1b"), run("two-containers", "20261208T100100Z-0a1b")
+	full.CPUModel, full.BootIDs = "AMD EPYC 7763", map[string][2]string{"worker-a": {"b1", "b2"}}
+	var files []string
+	for _, r := range []VariantRun{full, empty} {
+		dir := filepath.Join(root, string(r.Variant))
+		if err := errors.Join(os.Mkdir(dir, 0o755), r.Write(dir)); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, filepath.Join(string(r.Variant), "run.json"))
+	}
+	if _, err := WriteSummary(root, testAttempt, files); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "series-1-attempt-2.json"))
+	var got struct{ Missing []string }
+	if err == nil {
+		err = json.Unmarshal(b, &got)
+	}
+	want := []string{"20261208T100100Z-0a1b lacks the host's CPU model, worker-a's boot IDs around the reset"}
+	if err != nil || !slices.Equal(got.Missing, want) {
+		t.Errorf("missing in the summary = %q (%v), want %q", got.Missing, err, want)
+	}
+}
+
 func TestWriteSummaryTimings(t *testing.T) {
 	root := t.TempDir()
 	writeAttempt(t, root)

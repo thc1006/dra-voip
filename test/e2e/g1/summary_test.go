@@ -107,7 +107,11 @@ func TestComposeMissing(t *testing.T) {
 		{"a platform without it", func(r *Run) { r.Build.Platform = &runjson.Platform{QEMU: "10.0.2"} }, cpu},
 		{"reset", func(r *Run) { reset(r, "b1", "b2") }, nil},
 		{"reset without boot IDs", func(r *Run) { reset(r) }, boots},
+		{"reset without the first", func(r *Run) { reset(r, "", "b2") }, boots},
 		{"reset without the second", func(r *Run) { reset(r, "b1", "") }, boots},
+		{"fault point", func(r *Run) {
+			r.CPUModel, r.Injections = "AMD EPYC 7763", []runjson.Injection{{Kind: "fault-point", Host: "worker-a"}}
+		}, nil},
 		{"version 0", func(r *Run) { r.SchemaVersion = new(0) }, nil},
 	} {
 		a := testAttempt
