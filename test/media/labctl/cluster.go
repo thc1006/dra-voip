@@ -242,7 +242,7 @@ func flannelManifest(ctx context.Context, e Env, v lab.Versions) ([]byte, error)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	// Missing, or left empty by a crash: download it again.
+	// Missing, or its SHA-256 is not the pinned one: download it again.
 	if err := download(ctx, e, v.FlannelManifestURL, p, lab.FileSHA256, v.FlannelManifestSHA256); err != nil {
 		return nil, err
 	}
