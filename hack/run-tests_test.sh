@@ -116,6 +116,12 @@ for sig in TERM HUP INT; do
     [[ -s $tmp/hang.pid ]] && break
     sleep 0.1
   done
+  if [[ ! -s $tmp/hang.pid ]]; then
+    fail "the hanging test did not start within 5 s, before $sig: $(<"$tmp/$sig.out")"
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" || true
+    continue
+  fi
   kill -s "$sig" "$pid"
   for _ in {1..50}; do
     kill -0 "$pid" 2>/dev/null || break
