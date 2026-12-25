@@ -57,7 +57,7 @@ case $1 in
     [[ -e $FAKE_STATE/network ]] || : >"$FAKE_STATE/network"
     printf 'container %s Up\n' "$4-control-plane" "$4-worker" >"$FAKE_STATE/containers"
     # The control plane's extraMounts path is relative to the working dir.
-    [[ -f hack/kind/pod-security.yaml && $FAKE_FAIL != create ]] ||
+    [[ -f hack/kind/pod-security.yaml && $FAKE_FAIL != create && $FAKE_FAIL != logs-hang ]] ||
       { echo 'create failed' >&2 && exit 1; }
     if [[ $FAKE_FAIL == hang ]]; then echo $$ >"$FAKE_LOG/kind.pid" && exec /bin/sleep 30; fi
     ;;
@@ -142,6 +142,13 @@ case "$1 $2" in
     [[ $FAKE_FAIL != record ]] || exit 1
     [[ $3 != install || $FAKE_FAIL != dirs ]] || exit 1
     case $3 in
+      journalctl | sh)
+        if [[ $3 == journalctl || $5 == tail* ]]; then
+          echo "$2" >>"$FAKE_LOG/node-logs"
+          [[ $FAKE_FAIL != logs-hang || $3 == sh ]] || { echo $$ >"$FAKE_LOG/exec.pid" && trap '' TERM && exec /bin/sleep 30; }
+          cat "$FAKE_STATE/node-log" && exit
+        fi
+        ;;&
       # The probe itself, on this host's sysctls and the node's fake kubelet files.
       sh) sh -c "${5//\/var\/lib\/kubelet/$FAKE_STATE/kubelet-$2}" ;;
       cat)
@@ -186,8 +193,10 @@ EOF
 cat >"$tmp/bin/timeout" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_LOG/timeout"
+if [[ $1 == -s ]]; then exec REAL -s "$2" "${FAKE_LOGS_WAIT:-$3}" "${@:4}"; fi
 "${@:2}"
 EOF
+sed -i "s|REAL|$(command -v timeout)|" "$tmp/bin/timeout"
 # The registry answers a HEAD for a manifest with a digest named after its tag.
 cat >"$tmp/bin/curl" <<'EOF'
 #!/usr/bin/env bash
@@ -253,9 +262,10 @@ root=$(cd "$hack/../.." && pwd)
 fresh
 run create "$name" "$tmp/out"
 check "create succeeds" test "$rc" -eq 0
+check "create saves no logs" test ! -e "$tmp/out/failed"
 check "create with podman leaves the network to kind" calls podman '^network create' 0
 check "create uses the G1 config, image and own kubeconfig" grep -qxF \
-  "create cluster --name $name --config hack/kind/cluster.yaml --image localhost/dra-voip/kind-node:v1.38.0 --kubeconfig $tmp/out/kubeconfig --wait 300s in $root with podman $name $name" \
+  "create cluster --name $name --config hack/kind/cluster.yaml --image localhost/dra-voip/kind-node:v1.38.0 --kubeconfig $tmp/out/kubeconfig --wait 300s --retain in $root with podman $name $name" \
   "$tmp/log/kind"
 
 check "create records the versions" json '[.kind, .podman, .image, .server.gitVersion] | join(" ")' \
@@ -413,6 +423,72 @@ check "failed create fails" test "$rc" -ne 0
 check "failed create deletes the cluster" calls kind "^delete cluster --name $name " 1
 check "failed create removes the network" test ! -e "$tmp/state/network"
 check "failed create runs nothing that holds the lock" test ! -e "$tmp/log/lock"
+
+# A failed create saves the logs before it deletes the nodes, without the
+# credentials in them, which are made up. leaks is what must not come out,
+# and keeps the lines that must stay as they are.
+fresh
+b=-----BEGIN e=-----END k=PRIVATE\ KEY-----
+key=() leaks=() hex=$(printf 'ab12%.0s' {1..16}) token=q1w2e3.0a1b2c3d4e5f6a7b
+for i in 1 2 3; do key+=("MIIEFAKEKEYBODY0$i$(printf 'xY%.0s' {1..23})"); done
+pem=$(printf '%s\n' "$b RSA $k" "${key[@]}" LASTLINE== "$e RSA $k")
+mapfile -t lines <<<"$pem"
+mapfile -t data < <(base64 -w 76 <<<"$pem")
+jwt=eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW06ZmFrZSJ9.c2lnbmF0dXJlLWZha2U
+config=$(printf 'apiVersion: v1\nusers:\n- user:\n    client-key-data: %s\n' "${data[*]}" | base64 -w 0)
+cri='2026-12-25T10:00:00.000000000Z stderr'
+leaks=("${key[@]}" LASTLINE "${data[@]}" "${config: -60}" "$token" 0a1b2c3d4e5f6a7b "$hex" "${jwt#*.}" "${jwt: -20}" "$(base64 -w 0 <<<"$jwt")" aHVudGVyMjI6aHVudGVy opaquetoken123456 urlpass12)
+keeps=('I1225 10:00:00.123456 1 kubelet.go:1] "Failed" err="dial tcp 172.18.0.2:6443: connect: connection refused" code=503'
+  "containerID=\"containerd://${hex//1/c}\" image=\"registry.k8s.io/etcd@sha256:${hex//2/d}\""
+  'verb="GET" URI="/containerLogs/dra-voip-system/dra-voip-node-774kl/node" configMapAndSecretChangeDetectionStrategy: Watch --authorization-mode=Node,RBAC'
+  'Get "https://172.18.0.2:6443/api/v1/nodes?limit=500": EOF user=a@b'
+  '/var/lib/kubelet/pods/0b1c2d3e-0000-4000-8000-000000000001/volumes/kubernetes.io~projected/kube-api-access-x2x4x'
+  "Event(v1.ObjectReference{Name:\"$name-worker.1884a3f9c0d2e1b4\"})"
+  '{"level":"warn","ts":"2026-12-25T10:00:00.000000Z","msg":"apply request took too long","took":"1.2s"}')
+{
+  printf '%s\n' "${keeps[0]}" "$pem" "one line ${pem//$'\n'/\\n} end" "${pem//$'\n'/ } $pem" "${keeps[1]}"
+  printf '%s\n' "${lines[@]/#/$cri F }"
+  printf '%s\n' "${lines[@]/#/Dec 25 10:00:00 NODE kubelet[1]: }" "${lines[@]/#/Dec  5 10:00:00 NODE containerd[12]: }"
+  printf '%s\n' "${key[@]}" LASTLINE== "${keeps[2]}" 'client-key-data: |' "${data[@]/#/  }"
+  printf '%s\n' "$cri P ${data[*]:0:2}" "$cri F ${data[2]}" "kubeconfig: $config" "$cri P ${jwt:0:30}" "$cri F ${jwt:30}"
+  printf '%s\n' "Authorization: Bearer $jwt" "token: $(base64 -w 0 <<<"$jwt")" 'Authorization: Basic aHVudGVyMjI6aHVudGVy'
+  printf '%s\n' 'Authorization: Bearer opaquetoken123456' '"Authorization":["Basic aHVudGVyMjI6aHVudGVy"] "token-secret":"0a1b2c3d4e5f6a7b"' \
+    '{\"Authorization\":[\"Bearer opaquetoken123456\"],\"token-secret\":\"0a1b2c3d4e5f6a7b\"}' \
+    'Get "https://admin:urlpass12@172.18.0.2:6443/api": EOF'
+  printf '%s\n' "join --token $token --x" "a_${token}_b \"x\\n$token\\n\"" 'token-secret: 0a1b2c3d4e5f6a7b'
+  printf '%s\n' "--certificate-key $hex" "certificateKey: \"$hex\"" 'Using certificate key:' "$hex" "${keeps[3]}" "${keeps[@]:4}"
+  printf '%s\n' "at $(hostname -s) in $HOME/dra-voip by $(id -un)."
+} >"$tmp/state/node-log"
+FAKE_FAIL=create run create "$name" "$tmp/out"
+check "failed create saves the load and the IO pressure" grep -qE '^[0-9.]+ [0-9.]+ [0-9.]+ ' "$tmp/out/failed/host.txt"
+for f in kubelet containerd etcd kube-apiserver; do
+  printf '%s\n' "${leaks[@]}" >"$tmp/leaks"
+  check "failed create keeps credentials out of $f's log" test "$(grep -cF -f "$tmp/leaks" "$tmp/out/failed/$f.log")" == 0
+  check "failed create names neither the host nor the user in $f's log" test \
+    "$(grep -ciwF -e "$(hostname -s)" -e "/home/$(id -un)" "$tmp/out/failed/$f.log")" == 0
+  check "failed create leaves the rest of $f's log as it is" test \
+    "$(printf '%s\n' "${keeps[@]}" | grep -cxF -f - "$tmp/out/failed/$f.log")" == "${#keeps[@]}"
+done
+check "failed create reads the control plane's logs" test "$(sort "$tmp/log/node-logs" | uniq -c | xargs)" == \
+  "4 $name-control-plane"
+check "failed create saves only these files" test "$(cd "$tmp/out/failed" && echo *)" == \
+  "containerd.log etcd.log host.txt kube-apiserver.log kubelet.log"
+fresh
+echo ok >"$tmp/state/node-log"
+FAKE_FAIL=logs-hang FAKE_LOGS_WAIT=1 run create "$name" "$tmp/out"
+check "logs that hang say so" has "$tmp/out/failed is not complete"
+check "a journal that hangs does not keep the other logs" test \
+  "$(cat "$tmp/out/failed/etcd.log" "$tmp/out/failed/kube-apiserver.log")" == $'ok\nok'
+check "logs that hang do not stop the delete" calls kind "^delete cluster --name $name " 1
+check "logs that hang leave no node" test ! -e "$tmp/state/containers"
+check "logs that hang leave no exec that ignores TERM" not_alive "$(<"$tmp/log/exec.pid")"
+fresh
+printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/perl"
+chmod +x "$tmp/bin/perl"
+FAKE_FAIL=create run create "$name" "$tmp/out"
+rm "$tmp/bin/perl"
+check "a log that cannot be redacted says so" test "$(cat "$tmp/out/failed/"*.log | sort -u)" == \
+  "cluster.sh: redact failed, so lines are missing"
 
 # TERM while kind creates stops kind and deletes the cluster.
 fresh
