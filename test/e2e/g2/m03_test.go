@@ -493,6 +493,32 @@ func TestM03SharedDevice(t *testing.T) {
 	}
 }
 
+// m03.sh keeps only the objects when relay-2 does not become Ready.
+func TestM03ObjectsOnly(t *testing.T) {
+	for want, claim := range map[runjson.VerdictValue]int{"FAIL": 0, "INVALID": 1} {
+		s := sharedRun()
+		s.Relays[1].Claim.Status.Allocation, s.Relays[1].Pod.Status.Conditions = s.Relays[claim].Claim.Status.Allocation, nil
+		dir := sharedDir(t, s, "", "ok")
+		for _, glob := range []string{"procs-*", "cmdline-*", "sockets-*", "offers.json", "ng-*", "ngsend-*"} {
+			lost, err := filepath.Glob(filepath.Join(dir, glob))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range lost {
+				if err := os.Remove(f); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		obs, err := M03(dir)
+		r := g1.VariantRun{Observations: obs}
+		r.Judge()
+		if err != nil || r.Verdict.Value != want {
+			t.Errorf("relay-2 with relay-%d's device: %+v, %v; want %s", claim+1, r.Verdict, err, want)
+		}
+	}
+}
+
 // Without a file of relay-2, or with a part of it, a good run is void and
 // one with a second rtpengine on relay-1 still fails.
 func TestM03LostFiles(t *testing.T) {

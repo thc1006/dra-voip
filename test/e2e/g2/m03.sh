@@ -75,25 +75,37 @@ request() {
     [["dra-proto", "2"], ["dra-claim-uid", $u], ["dra-relay-epoch", $e], ["dra-request-id", "m03-\($p)-\($c)"]])}' >"$out/$2-$1.json"
 }
 
+# objects keeps the Pods and claims of both relays and the blocks they have.
+objects() {
+  local r p
+  for r in voip-ns1/relay-1 voip-ns2/relay-2; do
+    p=${r#*/}
+    kc get -n "${r%/*}" pod "$p" -o json >"$out/$p.json"
+    kc get -n "${r%/*}" resourceclaim "$(jq -r '.status.resourceClaimStatuses[0].resourceClaimName' "$out/$p.json")" -o json >"$out/claim-$p.json"
+  done
+  kc get relayepochs -o json >"$out/relayepochs.json"
+  kc get endpointownerships -o json >"$out/endpointownerships.json"
+}
+
+# unready WHY ends the run with the objects, which may show why.
+unready() {
+  objects || true
+  fail "$1"
+}
+
 drv_up
 step "relay-1 and relay-2 on one worker"
 if [[ -n ${STAGE:-} ]]; then
   g2_relay voip-ns1 relay-1 worker-a || fail "relay-1 is not Ready with a candidate set"
-  g2_relay voip-ns2 relay-2 worker-a || fail "relay-2 is not Ready with a candidate set"
+  g2_relay voip-ns2 relay-2 worker-a || unready "relay-2 is not Ready with a candidate set"
 else
   add_relay voip-ns2 relay-2 "$worker"
   relays+=("voip-ns2 relay-2")
-  kc wait -n voip-ns2 --for=condition=Ready pod/relay-2 --timeout=300s || fail "relay-2 is not Ready"
-  await 120 "candidate set of relay-2 in Kamailio" candidate "$(claim voip-ns2 relay-2 | jq -r .metadata.uid)"
+  kc wait -n voip-ns2 --for=condition=Ready pod/relay-2 --timeout=300s || unready "relay-2 is not Ready"
+  try_await 120 candidate "$(claim voip-ns2 relay-2 | jq -r .metadata.uid)" || unready "no candidate set of relay-2 in Kamailio within 120 s"
 fi
 node=$(kc get -n voip-ns1 pod relay-1 -o json | jq -r .spec.nodeName)
-for r in voip-ns1/relay-1 voip-ns2/relay-2; do
-  p=${r#*/}
-  kc get -n "${r%/*}" pod "$p" -o json >"$out/$p.json"
-  kc get -n "${r%/*}" resourceclaim "$(jq -r '.status.resourceClaimStatuses[0].resourceClaimName' "$out/$p.json")" -o json >"$out/claim-$p.json"
-done
-kc get relayepochs -o json >"$out/relayepochs.json"
-kc get endpointownerships -o json >"$out/endpointownerships.json"
+objects
 knode=$(kc get pod -n kamailio -l app.kubernetes.io/name=kamailio -o json | jq -r '.items[0].spec.nodeName')
 
 step "the processes of both relays and RTPengine's argv"
