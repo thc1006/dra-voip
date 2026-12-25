@@ -146,8 +146,8 @@ func kamailioPod(snapshot []byte) (corev1.Pod, error) {
 func kamailioImage(p corev1.Pod, images []lab.ImageRef) (runjson.ImageID, error) {
 	ref, id := podImage(p, "kamailio")
 	i := slices.IndexFunc(images, func(im lab.ImageRef) bool { return im.Ref == ref })
-	if i < 0 {
-		return "", fmt.Errorf("the build has no record of Kamailio's image %s", ref)
+	if i < 0 || images[i].ConfigDigest == "" {
+		return "", fmt.Errorf("the build has no record of Kamailio's image %s with a config digest", ref)
 	}
 	if im := images[i]; id != im.ConfigDigest && !slices.Contains(im.RepoDigests, id) {
 		return "", fmt.Errorf("pod %s ran Kamailio's image %q, which the build's record of %s does not name", p.Name, id, ref)
