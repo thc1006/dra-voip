@@ -35,6 +35,9 @@ const (
 	IntentRelax     = "relax"     // any other relaxation
 )
 
+// IntentKinds are the kinds an intent can have.
+var IntentKinds = []string{IntentInit, IntentGrant, IntentAuthorize, IntentRelax}
+
 // How far an intent's CAS got.
 const (
 	IntentWritten   = "Written"   // not sent
@@ -74,7 +77,7 @@ type Intent struct {
 func (in *Intent) checkFields() error {
 	b := in.Body
 	switch {
-	case !slices.Contains([]string{IntentInit, IntentGrant, IntentAuthorize, IntentRelax}, in.Kind):
+	case !slices.Contains(IntentKinds, in.Kind):
 		return fmt.Errorf("intent kind %q", in.Kind)
 	case !slices.Contains([]string{IntentWritten, IntentSent, IntentConfirmed}, in.State):
 		return fmt.Errorf("intent state %q", in.State)
