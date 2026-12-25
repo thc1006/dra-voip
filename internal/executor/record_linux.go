@@ -70,13 +70,15 @@ func (r *Record) at(ct *v1alpha1.ControlTerm) bool {
 // Applied is the term, revision and content the executor applied to a set,
 // and whether the set is a candidate, which a withdrawal ends without a
 // change of the content. Pending marks an intent: Kamailio may or may not
-// hold it yet.
+// hold it yet. Unregistered says the set's tuple was never a candidate, so
+// had no call, and its RelayEpoch may not be registered.
 type Applied struct {
-	Term      int64  `json:"term"`
-	Revision  int64  `json:"revision"`
-	Content   string `json:"content"`
-	Candidate bool   `json:"candidate,omitzero"`
-	Pending   bool   `json:"pending,omitzero"`
+	Term         int64  `json:"term"`
+	Revision     int64  `json:"revision"`
+	Content      string `json:"content"`
+	Candidate    bool   `json:"candidate,omitzero"`
+	Pending      bool   `json:"pending,omitzero"`
+	Unregistered bool   `json:"unregistered,omitzero"`
 }
 
 // ErrRecordLost means the record is missing or unreadable; stay closed while Kamailio's token remains.

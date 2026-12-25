@@ -1,0 +1,271 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executor
+
+import (
+	"errors"
+	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// A relay that is registered and drained without ever being a candidate
+// gets evidence that it had no call.
+func TestRegisterNeverCandidate(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if k := api.epochs[0].Status.Kamailio; !k.Registered || k.Token != "tok-1" {
+		t.Fatalf("status.kamailio %+v, want registered under tok-1", k)
+	}
+	api.lists, ctl.calls = 0, nil
+	if err := e.Register(t.Context(), []v1alpha1.SetAuthority{*api.set}); err != nil || api.lists != 0 || len(ctl.calls) != 0 {
+		t.Errorf("once registered: %v, %d lists of RelayEpochs, calls %q; want none", err, api.lists, ctl.calls)
+	}
+
+	api.epochs[0].Status.Node = v1alpha1.RelayNodeStatus{Phase: "Draining", EvidenceRequest: nonce}
+	ctl.tables["evt"]["now"] = "1000000000000:1765560000"
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ev := api.epochs[0].Status.Kamailio.Evidence
+	ev.ReadTime = ""
+	if want := (v1alpha1.CleaningEvidence{Nonce: nonce, FirstToken: "tok-1", TokenStable: true, OutOfCandidates: true}); ev != want {
+		t.Errorf("evidence %+v, want %+v", ev, want)
+	}
+}
+
+// A tuple that may have had calls before its token was written, or whose
+// relay no longer registers, is never registered.
+func TestRegisterNot(t *testing.T) {
+	for name, edit := range map[string]func(*Executor, *fakeCtl, *fakeAPI){
+		"a record without the mark": func(e *Executor, _ *fakeCtl, _ *fakeAPI) {
+			if err := e.Apply(t.Context(), 7); err != nil {
+				t.Fatal(err)
+			}
+			r, err := e.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := r.Sets[7]
+			a.Unregistered = false
+			r.Sets[7] = a
+			store(t, e, r)
+		},
+		"not applied in this incarnation": func(e *Executor, _ *fakeCtl, a *fakeAPI) {
+			if err := e.Apply(t.Context(), 7); err != nil {
+				t.Fatal(err)
+			}
+			r, err := e.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := r.Sets[7]
+			s.Pending = true
+			r.Sets[7] = s
+			store(t, e, r)
+			delete(a.sets, "set-7")
+		},
+		"no record of an acknowledged set": func(_ *Executor, _ *fakeCtl, a *fakeAPI) { a.set.Status.Term = 2 },
+		"Serving":                          func(_ *Executor, _ *fakeCtl, a *fakeAPI) { a.epochs[0].Status.Node.Phase = "Serving" },
+		"evidence request":                 func(_ *Executor, _ *fakeCtl, a *fakeAPI) { a.epochs[0].Status.Node.EvidenceRequest = nonce },
+		"another node's block":             func(_ *Executor, _ *fakeCtl, a *fakeAPI) { a.epochs[0].Spec.Node = "worker-b" },
+		"another epoch":                    func(_ *Executor, _ *fakeCtl, a *fakeAPI) { a.epochs[0].Spec.Epoch = "f" + epoch[1:] },
+		"Kamailio restarted meanwhile": func(_ *Executor, c *fakeCtl, _ *fakeAPI) {
+			onCall(c, "htable.seti evo", func() { clear(c.tables["tok"]) })
+		},
+	} {
+		e, ctl, api := applier(t)
+		edit(e, ctl, api)
+		_ = e.Apply(t.Context(), 7)
+		_ = e.Register(t.Context(), []v1alpha1.SetAuthority{*api.set})
+		if k := api.epochs[0].Status.Kamailio; k.Registered || k.Token != "" {
+			t.Errorf("%s: status.kamailio %+v, want it not registered", name, k)
+		}
+	}
+}
+
+// Another node's RelayEpoch of the same tuple does not keep the owner's
+// from its registration.
+func TestRegisterOwnedEpoch(t *testing.T) {
+	e, _, api := applier(t)
+	other := api.epochs[0]
+	other.Name, other.Spec.Node, other.Status.Node.Phase = "re-0", "worker-b", "Ended"
+	api.epochs = []v1alpha1.RelayEpoch{other, api.epochs[0]}
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if api.epochs[0].Status.Kamailio.Registered || !api.epochs[1].Status.Kamailio.Registered {
+		t.Errorf("RelayEpochs %+v, want only re-1 registered", api.epochs)
+	}
+}
+
+// A write that fails leaves the set acknowledged, and is tried again.
+func TestRegisterRetried(t *testing.T) {
+	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "relayepochs"}, "re-1", nil)
+	for _, c := range []struct {
+		err     error
+		wantErr bool
+	}{{conflict, false}, {errors.New("etcdserver: request timed out"), true}} {
+		e, _, api := applier(t)
+		api.epochErr = c.err
+		if err := e.reconcile(t.Context()); (err != nil) != c.wantErr {
+			t.Errorf("%v: reconcile = %v, want an error: %t", c.err, err, c.wantErr)
+		}
+		checkAck(t, api, 4, "Matched")
+		api.epochErr = nil
+		if err := e.reconcile(t.Context()); err != nil || !api.epochs[0].Status.Kamailio.Registered {
+			t.Errorf("%v: then %v, status.kamailio %+v; want it registered", c.err, err, api.epochs[0].Status.Kamailio)
+		}
+	}
+}
+
+// A set first seen as a candidate, or not registered yet, is registered
+// before Kamailio gives it a call.
+func TestRegisterBeforeCandidate(t *testing.T) {
+	for _, seen := range []bool{false, true} {
+		e, ctl, api := applier(t)
+		api.epochErr = errors.New("etcdserver: request timed out")
+		if seen {
+			_ = e.reconcile(t.Context())
+			api.set.Spec.Revision++
+		}
+		api.set.Spec.Candidate = true
+		if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) || ctl.tables["cand"]["sets"] != "" {
+			t.Errorf("seen before %t: Apply = %v, cand sets %q; want a refusal and no candidate", seen, err, ctl.tables["cand"]["sets"])
+		}
+		api.epochErr = nil
+		onCall(ctl, "htable.sets cand 7", func() {
+			if !api.epochs[0].Status.Kamailio.Registered {
+				t.Errorf("seen before %t: a candidate before its registration", seen)
+			}
+		})
+		if err := e.Apply(t.Context(), 7); err != nil || ctl.tables["cand"]["sets"] != "7" {
+			t.Errorf("seen before %t: Apply = %v, cand sets %q; want set 7 a candidate", seen, err, ctl.tables["cand"]["sets"])
+		}
+	}
+}
+
+// A RelayEpoch that is gone for a while is registered once it is back,
+// before its set is a candidate.
+func TestRegisterEpochBack(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	epochs := api.epochs
+	api.epochs = nil
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	api.epochs = epochs
+	api.set.Spec.Candidate = true
+	api.set.Spec.Revision++
+	if err := e.Apply(t.Context(), 7); err != nil || ctl.tables["cand"]["sets"] != "7" || !api.epochs[0].Status.Kamailio.Registered {
+		t.Errorf("Apply = %v, cand sets %q, status.kamailio %+v; want a registered candidate",
+			err, ctl.tables["cand"]["sets"], api.epochs[0].Status.Kamailio)
+	}
+}
+
+// A candidate whose set may have had calls before the record began stays
+// a candidate, but is not registered. Its status says so before Kamailio
+// gives it a call, for the executor of another node.
+func TestRegisterNotCandidate(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Status.Term, api.set.Spec.Candidate = 2, true
+	api.ackErr = errors.New("etcdserver: request timed out")
+	if err := e.reconcile(t.Context()); !errors.Is(err, errRefused) || ctl.tables["cand"]["sets"] != "" {
+		t.Fatalf("no status write: reconcile = %v, cand sets %q; want a refusal and no candidate", err, ctl.tables["cand"]["sets"])
+	}
+	api.ackErr = nil
+	onCall(ctl, "htable.sets cand 7", func() {
+		if api.set.Status.Revision != 4 {
+			t.Errorf("a candidate before its status: %+v", api.set.Status)
+		}
+	})
+	if err := e.reconcile(t.Context()); err != nil || ctl.tables["cand"]["sets"] != "7" {
+		t.Fatalf("reconcile = %v, cand sets %q; want set 7 a candidate", err, ctl.tables["cand"]["sets"])
+	}
+	if k := api.epochs[0].Status.Kamailio; k.Registered || k.Token != "" {
+		t.Errorf("status.kamailio %+v, want it not registered", k)
+	}
+}
+
+// A set's next relay is registered too. But the record is the node's: once
+// Kamailio ran on another node, whose executor acknowledged a later
+// revision, the relay may have had a call there, and is not registered.
+func TestRegisterOldRecord(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		epoch string
+		acked int64
+		want  bool
+	}{
+		{"next relay", "f" + epoch[1:], 4, true},
+		{"next relay, after another node", "f" + epoch[1:], 5, false},
+		{"same relay", epoch, 4, true},
+		{"same relay, after another node", epoch, 5, false},
+	} {
+		e, ctl, api := applier(t)
+		if err := e.Apply(t.Context(), 7); err != nil {
+			t.Fatal(err)
+		}
+		api.set.Status.Revision = c.acked
+		api.set.Spec.Epoch, api.set.Spec.Revision, api.set.Spec.Candidate = c.epoch, 6, true
+		api.epochs[0].Spec.Epoch = c.epoch
+		if err := e.reconcile(t.Context()); err != nil || ctl.tables["cand"]["sets"] != "7" {
+			t.Fatalf("%s: reconcile = %v, cand sets %q; want set 7 a candidate", c.name, err, ctl.tables["cand"]["sets"])
+		}
+		if k := api.epochs[0].Status.Kamailio; k.Registered != c.want {
+			t.Errorf("%s: status.kamailio %+v, want registered: %t", c.name, k, c.want)
+		}
+	}
+}
+
+// Nor is it registered while the record stays the old one, because the
+// later revision is refused.
+func TestRegisterOldRecordRefused(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	api.set.Status.Revision, api.set.Status.Incarnation = 5, "tok-2"
+	api.set.Spec.Revision, api.set.Spec.Candidate = 5, true
+	ctl.fail["rtpengine.enable"] = errors.New("ctl: i/o timeout")
+	if err := e.reconcile(t.Context()); !errors.Is(err, errRefused) || api.epochs[0].Status.Kamailio.Registered {
+		t.Errorf("reconcile = %v, status.kamailio %+v; want a refusal and it not registered", err, api.epochs[0].Status.Kamailio)
+	}
+}
+
+// A relay without a token that Kamailio had as a candidate is one again
+// after a restart of Kamailio, even if a status write fails.
+func TestRegisterNotAfterRestart(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Status.Term, api.set.Spec.Candidate = 2, true
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	restart(ctl)
+	api.ackErr = errors.New("etcdserver: request timed out")
+	if err := e.reconcile(t.Context()); !errors.Is(err, api.ackErr) || ctl.tables["cand"]["sets"] != "7" {
+		t.Errorf("reconcile = %v, cand sets %q; want set 7 a candidate and the status not written", err, ctl.tables["cand"]["sets"])
+	}
+}
