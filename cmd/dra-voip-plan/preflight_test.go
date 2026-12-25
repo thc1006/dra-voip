@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -86,6 +87,47 @@ func TestMainPreflight(t *testing.T) {
 		if rc := Main(args, &stdout, &stderr); rc != 2 || !strings.Contains(stderr.String(), "usage:") {
 			t.Errorf("%q: exit %d, stderr %q", args, rc, stderr.String())
 		}
+	}
+}
+
+// With -inventory, preflight checks the inventory's metrics listeners
+// against -node-metrics-port before its last line, and says when there is no
+// port to check. -node-metrics-port needs -inventory, and an inventory that
+// cannot be read fails before the cluster is asked.
+func TestMainPreflightMetricsAddress(t *testing.T) {
+	fakeCluster(t, good)
+	newKube = func(string) (kubernetes.Interface, plan.Records, error) {
+		n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-a"},
+			Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "10.78.0.11"}}}}
+		return fake.NewClientset(n), noRecords{}, nil
+	}
+	inv := "../../internal/plan/testdata/base-lab.json"
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-node-metrics-port", "9401"}, "\nFAIL metrics-address worker-a: node.metricsPort binds TCP 10.78.0.11:9401, " +
+			"which the inventory does not list under the node's metrics\n" +
+			"FAIL metrics-address worker-b: the inventory names it, but the cluster has no such Node\nFAIL not-checked cluster: "},
+		{nil, "\nwarn metrics-address inventory: not checked: no node.metricsPort given\nFAIL not-checked cluster: "},
+	} {
+		var stdout, stderr bytes.Buffer
+		if rc := Main(append([]string{"preflight", "-exec", "podman", "-inventory", inv}, c.args...), &stdout, &stderr); rc != 1 || !strings.Contains(stdout.String(), c.want) {
+			t.Errorf("%q: exit %d, stdout %q; want 1 and %q", c.args, rc, stdout.String(), c.want)
+		}
+	}
+	for _, args := range [][]string{{"-node-metrics-port", "9400"}, {"-inventory", inv, "-node-metrics-port", "65536"}} {
+		var stdout, stderr bytes.Buffer
+		if rc := Main(append([]string{"preflight", "-exec", "podman"}, args...), &stdout, &stderr); rc != 2 || !strings.Contains(stderr.String(), "usage:") {
+			t.Errorf("%q: exit %d, stderr %q; want 2 and the usage", args, rc, stderr.String())
+		}
+	}
+	newKube = func(string) (kubernetes.Interface, plan.Records, error) {
+		return nil, nil, errors.New("the cluster was asked")
+	}
+	var stdout, stderr bytes.Buffer
+	if rc := Main([]string{"preflight", "-exec", "podman", "-inventory", "missing.json"}, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "missing.json") {
+		t.Errorf("missing inventory: exit %d, stderr %q; want 1 and the file's name", rc, stderr.String())
 	}
 }
 
