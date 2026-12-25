@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: M07_VARIANT=sigterm|sigkill KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/m07lab.sh OUT_DIR 3<LAB_LOCK
+# Usage: M07_VARIANT=sigterm|sigkill [M07_CALL=new] KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/m07lab.sh OUT_DIR 3<LAB_LOCK
 #
 # M07 on the lab, on the G2 path that hack/lab/g3.sh installed with one
 # block on each worker: Kamailio restarted while a call runs. relay-1 on
@@ -26,8 +26,12 @@
 # and keeps the Pod's database, and once the Pod is Ready again the
 # dialogs are listed again; marks.tsv has the times. A Pod that is not
 # Ready within M07_READY_WITHIN seconds, 120 by default, is recorded as it
-# is, without the second listing. OUT_DIR, named for the variant, gets
-# what go run ./test/e2e/g3/cmd/judge M07 OUT_DIR reads.
+# is, without the second listing. With M07_CALL=new, on an install with
+# load-uas and 256 media ports a block, no call runs at the kill. Once the
+# old process is gone, SIPp on ua-1 places 5 calls a second until the Pod
+# is Ready and a call has completed, whose time new-call.json has, and an
+# oracle call of 20 s follows on a Ready Pod. OUT_DIR, named for the
+# variant, gets what go run ./test/e2e/g3/cmd/judge M07 OUT_DIR reads.
 
 set -o errexit -o nounset -o pipefail
 
@@ -50,6 +54,21 @@ restarted() {
     ([.status.containerStatuses[].restartCount] | add) > $old and any(.status.conditions[]; .type == "Ready" and .status == "True"))'
 }
 
+# new_calls has SIPp place calls until it gets USR1. Its statistics have
+# a row a second.
+new_calls() {
+  sipp_ua "$ua1" uac-new 10.77.0.21 10.77.0.10:5060 -sf uac.xml -key callee 10.77.0.22:5070 -set media 0 \
+    -cid_str "m07-new-%u@%s" -r 5 -rp 1000 -l 200 -d 0 -trace_stat -stf new.csv -fd 1
+}
+new_csv() { on "$ua1" 'cat /tmp/load/new.csv' </dev/null >"$out/new.csv"; }
+# completed prints the time of new.csv's first row with a successful call.
+completed() {
+  awk -F';' 'NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; next }
+    !at && $c["SuccessfulCall(C)"] > 0 { split($c["CurrentTime"], t, "\t"); at = t[3] } END { if (!at) exit 1; print at }' "$out/new.csv"
+}
+# placed prints how many calls SIPp placed, by new.csv's last row.
+placed() { awk -F';' 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "TotalCallCreated") k = i } END { print $k + 0 }' "$out/new.csv"; }
+
 call=
 # g2_call runs in a subshell; its g0run holds the lab lock on fd 3.
 # shellcheck disable=SC2329 # the trap calls it
@@ -57,9 +76,13 @@ finish() { [[ -z $call ]] || { pkill -TERM -P "$call"; wait "$call"; } 2>/dev/nu
 trap finish EXIT
 
 g2_relay voip-ns1 relay-1 worker-a
-g2_call call 120s &
-call=$!
-wait_for 120 'relay_media voip-ns1 relay-1'
+if [[ ${M07_CALL:-} == new ]]; then
+  sipp_vms
+else
+  g2_call call 120s &
+  call=$!
+  wait_for 120 'relay_media voip-ns1 relay-1'
+fi
 g2_relay voip-ns2 relay-2 worker-b
 
 log "the restart of Kamailio, $variant"
@@ -70,16 +93,39 @@ old=$(jq '[.items[0].status.containerStatuses[].restartCount] | add' "$out/kamai
 node=$(jq -r '.items[0].spec.nodeName' "$out/kamailio-before.json")
 mark kill
 mark "$variant"
-# The oldest kamailio process is the container's first, which starts the others.
-on "$(node_ip "$node")" "sudo pkill -${variant^^} -o -x kamailio"
+# The oldest kamailio process is the container's first, which starts the
+# others. No call may complete before it is gone.
+signal=${variant#sig}
+on "$(node_ip "$node")" "sudo sh -s ${signal^^}" <<'EOS'
+pid=$(pgrep -o -x kamailio) && kill -s "$1" "$pid" || exit
+for _ in $(seq 300); do [ -e "/proc/$pid" ] || exit 0; sleep 0.1; done
+echo "kamailio $pid is still there 30 s after $1" >&2
+exit 1
+EOS
+[[ ${M07_CALL:-} != new ]] || new_calls
+back=
 # shellcheck disable=SC2016 # wait_for evaluates it
 if wait_for "${M07_READY_WITHIN:-120}" 'restarted "$old"'; then
   mark ready
+  back=1
   # Readiness can come before kamcmd's socket is up again.
   if wait_for 30 'dialogs after'; then mark listed; fi
 fi
 kamailio >"$out/kamailio-after.json"
 
-wait "$call"
-call=
+if [[ ${M07_CALL:-} == new ]]; then
+  [[ -z $back ]] || wait_for 120 'new_csv && completed' || true
+  sipp_answers
+  # This fails when SIPp ended before, and with it the run.
+  on "$ua1" 'sudo podman kill --signal USR1 dravoip-load-uac-new && sudo podman wait dravoip-load-uac-new' >/dev/null
+  new_csv
+  first=$(completed) || first=null
+  jq -Rn --argjson first "$first" --argjson placed "$(placed)" '[inputs / "\t" | {(.[0]): (.[1] | tonumber)}] | add |
+    {placed: $placed, firstCompleted: $first} + if $first and .ready then {secondsFromKill: ($first - .kill), secondsFromReady: ($first - .ready)} else {} end' \
+    "$out/marks.tsv" >"$out/new-call.json"
+  [[ -z $back ]] || g2_call call 20s
+else
+  wait "$call"
+  call=
+fi
 log "done"

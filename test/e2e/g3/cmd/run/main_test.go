@@ -192,7 +192,13 @@ func TestCasesAsDocumented(t *testing.T) {
 				}
 				delete(want, v.Name)
 			case "M07", "X03":
-				if w := c.ID + "_VARIANT=" + v.Name; !slices.Equal(v.Env, []string{w}) {
+				// M07's new-* variants differ from the others in the call.
+				signal, isNew := strings.CutPrefix(v.Name, "new-")
+				w := []string{c.ID + "_VARIANT=" + signal}
+				if isNew {
+					w = append(w, "M07_CALL=new")
+				}
+				if !slices.Equal(v.Env, w) {
 					t.Errorf("%s %s has %q, want %q", c.ID, v.Name, v.Env, w)
 				}
 			}

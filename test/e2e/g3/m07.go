@@ -42,6 +42,10 @@ import (
 // its delete after the restart. These three are void unless the kill, the
 // restart and that listing all came within the call, by evidence that can
 // be used.
+//
+// The new-* variants kill it with no call running. m07-new-call holds
+// when one of SIPp's calls then completed, whose time the driver
+// recorded, and m07-oracle-call when the oracle call after that is ok.
 func M07(dir string) ([]g1.Observation, error) {
 	at, err := marks(filepath.Join(dir, "marks.tsv"))
 	if err != nil {
@@ -50,6 +54,10 @@ func M07(dir string) ([]g1.Observation, error) {
 	pre, ready, err := kamailioBack(dir, at)
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(filepath.Base(dir), "new-") {
+		first, oracle, err := newCall(dir, at)
+		return []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready, first, oracle}, err
 	}
 	before, err := dialogs(filepath.Join(dir, "dialogs-before.txt"))
 	if err != nil {
@@ -77,6 +85,30 @@ func M07(dir string) ([]g1.Observation, error) {
 	return append(obs, kept, lossless("m07-media-unaffected", call), deleteAfter(call, at["ready"])), err
 }
 
+// newCall judges m07-new-call and m07-oracle-call of a new-* variant. The
+// driver places the oracle call only once Kamailio's Pod is Ready again.
+func newCall(dir string, at map[string]time.Time) (first, oracle g1.Observation, err error) {
+	var c struct {
+		Placed         int
+		FirstCompleted *float64
+	}
+	if err := readJSON(filepath.Join(dir, "new-call.json"), &c); err != nil {
+		return first, oracle, err
+	}
+	var fails, voids []string
+	switch {
+	case c.Placed == 0:
+		voids = []string{"SIPp placed no call"}
+	case c.FirstCompleted == nil:
+		fails = []string{fmt.Sprintf("none of SIPp's %d calls completed", c.Placed)}
+	}
+	first = g1.NewObservation("m07-new-call", fails, voids)
+	if _, ok := at["ready"]; !ok {
+		return first, g1.NewObservation("m07-oracle-call", nil, []string{"no oracle call without a Ready Kamailio"}), nil
+	}
+	return first, callOK("m07-oracle-call", filepath.Join(dir, "call")), nil
+}
+
 // kamailioBack judges m07-ready from Kamailio's Pods before the kill and
 // after the wait, and says why the run does not show a restart in one Pod
 // by the signal of its variant, dir's name.
@@ -97,7 +129,7 @@ func kamailioBack(dir string, at map[string]time.Time) (pre []string, ready g1.O
 	case restarts(after.Items[0]) <= restarts(before.Items[0]):
 		pre = []string{"Kamailio's containers did not restart"}
 	}
-	signal := filepath.Base(dir)
+	signal := strings.TrimPrefix(filepath.Base(dir), "new-")
 	if _, ok := at[signal]; !ok {
 		pre = append(pre, "the driver did not send "+signal)
 	}

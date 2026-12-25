@@ -119,16 +119,46 @@ func wantM07(t *testing.T, dir, want string) {
 	}
 }
 
+// A new-* run fails without a completed call, unless SIPp placed none.
+func TestM07NewCall(t *testing.T) {
+	last, verdict := okCall(t)
+	for _, tc := range []struct{ name, ready, call, want string }{
+		{"completed", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "holds holds holds holds"},
+		{"none completed", "True", `{"placed": 9, "firstCompleted": null}`, "holds holds fail holds"},
+		{"none placed", "True", `{"placed": 0, "firstCompleted": null}`, "holds holds void holds"},
+		{"never Ready again", "False", `{"placed": 9, "firstCompleted": null}`, "holds fail fail void"},
+	} {
+		dir := filepath.Join(t.TempDir(), "new-sigterm")
+		files := map[string]string{filepath.Join(dir, "kamailio-before.json"): m07Pods("p1", "True", 0),
+			filepath.Join(dir, "kamailio-after.json"): m07Pods("p1", tc.ready, 1), filepath.Join(dir, "new-call.json"): tc.call,
+			filepath.Join(dir, "marks.tsv"): "kill\t1010\nsigterm\t1010\n"}
+		if tc.ready == "True" {
+			files[filepath.Join(dir, "marks.tsv")] = "kill\t1010\nsigterm\t1010\nready\t1030\nlisted\t1031\n"
+			files[filepath.Join(dir, "call", "run.json")], files[filepath.Join(dir, "call", "lab", "verdict.json")] = string(last), string(verdict)
+		}
+		labfake.WriteFiles(t, files)
+		t.Run(tc.name, func(t *testing.T) { wantM07(t, dir, tc.want) })
+	}
+}
+
 // m07lab.sh kills Kamailio's oldest process on the VM of its node with
 // the variant's signal once relay-1 carries the call and relay-2 is
 // listed, and lists the dialogs before the kill and after the Pod is
 // Ready again. On the fake lab, Kamailio runs on cp, and its Pod has
-// restarted once after the kill, or is not Ready again.
+// restarted once after the kill, or is not Ready again. The new-* variant
+// times SIPp's first completed call and places the oracle call last.
 func TestM07Lab(t *testing.T) {
-	for _, tc := range []struct {
-		name, variant, ready, want string
-	}{{"sigterm", "sigterm", "True", "holds holds holds holds holds"}, {"sigkill", "sigkill", "True", "holds holds holds holds holds"},
-		{"never Ready", "sigkill", "False", "holds fail void void void"}} {
+	first, last := t.TempDir(), t.TempDir()
+	run, verdict := okCall(t)
+	labfake.WriteFiles(t, map[string]string{filepath.Join(first, "run.json"): m07Run(t, 0, 4e9, nil),
+		filepath.Join(last, "run.json"): string(run), filepath.Join(last, "lab", "verdict.json"): string(verdict)})
+	for _, tc := range []struct{ name, variant, call, ready, run, want string }{
+		{"sigterm", "sigterm", "", "True", first, "holds holds holds holds holds"},
+		{"sigkill", "sigkill", "", "True", first, "holds holds holds holds holds"},
+		{"never-ready", "sigkill", "", "False", first, "holds fail void void void"},
+		{"new-sigkill", "sigkill", "new", "True", last, "holds holds holds holds"},
+		{"new-never-ready", "sigkill", "new", "False", last, "holds fail holds void"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := t.TempDir()
 			env, calls := labfake.Lab(t, `case "$*" in
@@ -154,30 +184,53 @@ esac
 for x; do [ "$x" = -- ] && break; h=$x; done
 shift $(($# - 1))
 echo "ssh $h $1" >>` + calls + `
-case "$1" in *pkill*) touch ` + fake + `/killed ;; esac
+case "$1" in
+*"sudo sh -s"*) cat >/dev/null; touch ` + fake + `/killed ;;
+*"podman load"*) echo aa11 ;;
+*State.Running*) echo true ;;
+*new.csv*) printf 'CurrentTime;TotalCallCreated;SuccessfulCall(C)\nd\tt\t%s;1;0\nd\tt\t%s;5;2\nd\tt\t9;9;3\n' "$(date +%s)" "$(($(date +%s) + 100))" ;;
+esac
 `,
-				filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $1 $2\" >>" + calls + "\nmkdir -p \"$6\" && cat >\"$6/run.json\" <<'EOF'\n" +
-					m07Run(t, 0, 4e9, nil) + "\nEOF\n",
+				filepath.Join(stage, "bin", "g0run"):                 "#!/bin/sh\necho \"g0run $1 $2\" >>" + calls + "\ncp -r " + tc.run + " \"$6\"\n",
+				filepath.Join(stage, "sipp", "sipp.json"):            `{"image": "localhost/dra-voip/sipp:v1", "imageID": "aa11"}`,
 				filepath.Join(state, "builds", "b1", "needs-revert"): `{"runID": "g3-m07"}`,
 			})
 			out := filepath.Join(t.TempDir(), tc.variant)
+			if tc.call == "new" {
+				out = filepath.Join(t.TempDir(), "new-"+tc.variant)
+			}
 			if err := os.Mkdir(out, 0o755); err != nil {
 				t.Fatal(err)
 			}
 			cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "m07lab.sh"), out)
-			cmd.Env = append(append(os.Environ(), env...), "M07_VARIANT="+tc.variant, "M07_READY_WITHIN=1")
+			cmd.Env = append(append(os.Environ(), env...), "M07_VARIANT="+tc.variant, "M07_CALL="+tc.call, "M07_READY_WITHIN=1")
 			b, err := cmd.CombinedOutput()
 			c, _ := os.ReadFile(calls)
 			// g0run runs beside the driver, so its line may come later.
-			want := []string{"logs -n voip-ns1 relay-1 -c relay", "create -f -", "get pods -n kamailio", "kamcmd dlg.list",
-				"ssh dravoip@10.78.0.10 sudo pkill -" + strings.ToUpper(tc.variant) + " -o -x kamailio", "get pods -n kamailio"}
+			want := []string{"create -f -", "get pods -n kamailio", "kamcmd dlg.list", "ssh dravoip@10.78.0.10 sudo sh -s " + strings.ToUpper(strings.TrimPrefix(tc.variant, "sig"))}
+			if tc.call == "" {
+				want = append([]string{"logs -n voip-ns1 relay-1 -c relay"}, want...)
+			} else {
+				want = append(want, "ssh dravoip@10.78.0.21 sudo podman run -d --name dravoip-load-uac-new")
+			}
+			want = append(want, "get pods -n kamailio")
 			if tc.ready == "True" {
 				want = append(want, "kamcmd dlg.list")
 			}
-			if err != nil || !labfake.InOrder(string(c), want) || !strings.Contains(string(c), "g0run lab m01") {
-				t.Errorf("m07lab.sh: %v\n%s\ncalls:\n%s\nwant %q in order and the call", err, b, c, want)
+			if tc.call != "" {
+				want = append(want, "podman kill --signal USR1")
+			}
+			placed := strings.Contains(string(c), "g0run lab m01")
+			if err != nil || !labfake.InOrder(string(c), want) || placed != (tc.name != "new-never-ready") {
+				t.Errorf("m07lab.sh: %v\n%s\ncalls:\n%s\nwant %q in order, and the call unless it comes last on a Pod that is not Ready", err, b, c, want)
 			}
 			wantM07(t, out, tc.want)
+			var timed struct{ SecondsFromKill float64 }
+			if tc.name == "new-sigkill" {
+				if err := readJSON(filepath.Join(out, "new-call.json"), &timed); err != nil || timed.SecondsFromKill < 90 || timed.SecondsFromKill > 200 {
+					t.Errorf("new-call.json has %v s from the kill (%v), want about 100", timed.SecondsFromKill, err)
+				}
+			}
 		})
 	}
 }

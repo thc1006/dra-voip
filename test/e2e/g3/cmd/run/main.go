@@ -125,6 +125,8 @@ var cases = []g3.Case{
 	{ID: "M07", LabDriver: "test/e2e/g3/m07lab.sh", G2: true, Variants: []g3.Variant{
 		{Name: "sigterm", Env: []string{"M07_VARIANT=sigterm"}},
 		{Name: "sigkill", Env: []string{"M07_VARIANT=sigkill"}},
+		{Name: "new-sigterm", Env: []string{"M07_VARIANT=sigterm", "M07_CALL=new"}, Install: []string{"media-ports=256", "load-uas"}},
+		{Name: "new-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=new"}, Install: []string{"media-ports=256", "load-uas"}},
 	}},
 	// M10's driver starts the relays itself.
 	{ID: "M10", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, RelayFaults: true, Blocks: 2, Variants: []g3.Variant{
