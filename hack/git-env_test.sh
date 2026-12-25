@@ -37,20 +37,12 @@ unset "${git_local[@]}"
 hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0 n=0
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/lib/selftest.sh"
+n=0
 
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name"
-    printf '%s\n' "$err" | sed 's/^/    /'
-  fi
-}
+# detail: what check prints under a fail.
+detail() { printf '%s\n' "$err"; }
 
 # snap DIR: the path and sha256 of every file under DIR.
 snap() {

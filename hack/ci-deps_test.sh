@@ -26,24 +26,15 @@ hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script=$hack/ci-deps.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/lib/selftest.sh"
 
 run() { # ARGS...
   rc=0
   "$script" "$@" >"$tmp/out" 2>"$tmp/err" || rc=$?
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    sed 's/^/    /' "$tmp/err"
-  fi
-}
+# detail: what check prints under a fail.
+detail() { echo "rc=$rc"; cat "$tmp/err"; }
 has_err() { grep -qF "$1" "$tmp/err"; }
 listed() { grep -qx "$1" "$tmp/d/$2.txt"; }
 

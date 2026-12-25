@@ -26,7 +26,8 @@ script=$hack/diagrams.sh
 diagrams=$hack/../docs/diagrams
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/lib/selftest.sh"
 
 # The stub logs its arguments, reads the source and prints a fixed SVG, or
 # fails when STUB_FAIL is set.
@@ -45,18 +46,8 @@ run() { # ARGS...
   rc=0
   PATH=$tmp/bin:$PATH "$script" "$@" >"$tmp/out" 2>"$tmp/err" || rc=$?
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    sed 's/^/    /' "$tmp/err"
-  fi
-}
+# detail: what check prints under a fail.
+detail() { echo "rc=$rc"; cat "$tmp/err"; }
 copy() { # DIR: a fresh copy of docs/diagrams in DIR
   rm -rf "$1"
   mkdir -p "$1"
