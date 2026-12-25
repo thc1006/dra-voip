@@ -1302,8 +1302,8 @@ func Decode(r io.Reader) (Run, error) {
 	}
 	// Other versions may have other fields, so the version comes first.
 	// The key is matched exactly; json.Unmarshal would ignore case.
-	var v int
-	if json.Unmarshal(members("", data, new([]error))["schemaVersion"], &v) == nil && v > 0 && v != SchemaVersion {
+	root := readValue(data)
+	if v := version(root); v > 0 && v != SchemaVersion {
 		return Run{}, fmt.Errorf("run.json: schemaVersion is %d; read it with the commit that froze version %d", v, v)
 	}
 	strict := json.NewDecoder(bytes.NewReader(data))
@@ -1313,17 +1313,64 @@ func Decode(r io.Reader) (Run, error) {
 		return Run{}, fmt.Errorf("run.json: %w", err)
 	}
 	var errs []error
-	checkKeys("", reflect.TypeFor[Run](), data, &errs)
+	checkKeys("", reflect.TypeFor[Run](), root, &errs)
 	if len(errs) > 0 {
 		return Run{}, errors.Join(errs...)
 	}
 	return run, run.Validate()
 }
 
-// checkKeys reports keys of data, the JSON of a t, that are missing or
-// unknown, and nulls where t is not a pointer.
-func checkKeys(path string, t reflect.Type, data json.RawMessage, errs *[]error) {
-	if string(data) == "null" {
+// member is a member of a JSON object.
+type member struct {
+	key   string
+	value any
+}
+
+// readValue reads valid JSON in one pass: an object as its members in
+// order, repeated keys too, an array as []any, a number as json.Number.
+func readValue(data []byte) any {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return nextValue(dec)
+}
+
+func nextValue(dec *json.Decoder) any {
+	tok, _ := dec.Token()
+	switch tok {
+	case json.Delim('{'):
+		o := []member{}
+		for dec.More() {
+			k, _ := dec.Token()
+			key, _ := k.(string)
+			o = append(o, member{key, nextValue(dec)})
+		}
+		_, _ = dec.Token()
+		return o
+	case json.Delim('['):
+		a := []any{}
+		for dec.More() {
+			a = append(a, nextValue(dec))
+		}
+		_, _ = dec.Token()
+		return a
+	}
+	return tok
+}
+
+// version returns the schemaVersion of root, 0 if it is not an integer.
+func version(root any) int {
+	n, _ := members("", root, new([]error))["schemaVersion"].(json.Number)
+	v, err := strconv.Atoi(string(n))
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+// checkKeys reports keys of v, which readValue read as a t, that are
+// missing or unknown, and nulls where t is not a pointer.
+func checkKeys(path string, t reflect.Type, v any, errs *[]error) {
+	if v == nil {
 		if t.Kind() != reflect.Pointer {
 			*errs = append(*errs, &fieldError{path, "must not be null"})
 		}
@@ -1334,33 +1381,31 @@ func checkKeys(path string, t reflect.Type, data json.RawMessage, errs *[]error)
 	}
 	switch {
 	case t.Kind() == reflect.Slice:
-		var elems []json.RawMessage
-		_ = json.Unmarshal(data, &elems) // the decoder checked the shape
+		elems, _ := v.([]any) // the decoder checked the shape
 		for i, e := range elems {
 			checkKeys(index(path, i), t.Elem(), e, errs)
 		}
 	case t.Kind() == reflect.String && (formats[t] != nil || enums[t] != nil):
-		if string(data) == `""` {
+		if s, ok := v.(string); ok && s == "" {
 			*errs = append(*errs, &fieldError{path, "must not be an empty string"})
 		}
 	case t == reflect.TypeFor[time.Time]():
-		var s string
-		if json.Unmarshal(data, &s) == nil && !timePattern.MatchString(s) {
+		if s, ok := v.(string); ok && !timePattern.MatchString(s) {
 			*errs = append(*errs, &fieldError{path, s + " is not RFC 3339 in UTC ending in Z"})
 		}
 	case t.Kind() == reflect.Map:
-		m := members(path, data, errs)
+		m := members(path, v, errs)
 		for _, k := range slices.Sorted(maps.Keys(m)) {
 			checkKeys(join(path, k), t.Elem(), m[k], errs)
 		}
 	case t.Kind() == reflect.Struct:
-		m := members(path, data, errs)
+		m := members(path, v, errs)
 		known := map[string]bool{}
 		for f := range t.Fields() {
 			name, optional := jsonField(f)
 			known[name] = true
-			if v, ok := m[name]; ok {
-				checkKeys(join(path, name), f.Type, v, errs)
+			if e, ok := m[name]; ok {
+				checkKeys(join(path, name), f.Type, e, errs)
 			} else if !optional {
 				*errs = append(*errs, &fieldError{join(path, name), "missing"})
 			}
@@ -1374,23 +1419,16 @@ func checkKeys(path string, t reflect.Type, data json.RawMessage, errs *[]error)
 	}
 }
 
-// members returns the members of the object in data and reports repeated keys.
-func members(path string, data json.RawMessage, errs *[]error) map[string]json.RawMessage {
-	m := map[string]json.RawMessage{}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if tok, _ := dec.Token(); tok != json.Delim('{') {
-		return m // the decoder checked the shape
-	}
-	for dec.More() {
-		tok, _ := dec.Token()
-		k, _ := tok.(string)
-		var v json.RawMessage
-		_ = dec.Decode(&v) // data is valid JSON
-		if _, ok := m[k]; ok {
+// members returns the members of the object v and reports repeated keys.
+func members(path string, v any, errs *[]error) map[string]any {
+	m := map[string]any{}
+	o, _ := v.([]member) // the decoder checked the shape
+	for _, e := range o {
+		if _, ok := m[e.key]; ok {
 			// Readers in other languages may keep the first, not the last.
-			*errs = append(*errs, &fieldError{join(path, k), "appears twice"})
+			*errs = append(*errs, &fieldError{join(path, e.key), "appears twice"})
 		}
-		m[k] = v
+		m[e.key] = e.value
 	}
 	return m
 }
