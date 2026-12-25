@@ -113,7 +113,12 @@ ssh)
     echo "localhost/dra-voip/rtpengine:mr26.0.1.33 sha256:$d"
     ;;
   *"list table inet dravoip"*) echo "table inet dravoip {}" ;;
-  */ng.journal) j=${cmd#*journal/} && echo "journal of ${j%%/*} on ${*: -3:1}" ;;
+  # A journal is its first line and 1 MiB of zeros; a failed read ends
+  # after its first line.
+  */ng.journal)
+    j=${cmd#*journal/} && echo "journal of ${j%%/*} on ${*: -3:1}"
+    [[ -z ${FAKE_JOURNAL_FAIL:-} || $j != uid-relay-2/* ]] || exit 255
+    head -c 1M /dev/zero ;;
   # With FAKE_STATE_FAIL worker-a's copy fails and worker-b's state.db
   # changes after its copy.
   *"cat /var/lib/dra-voip/state.db"*) [[ -z ${FAKE_STATE_FAIL:-} || ${*: -3:1} != *.11 ]] || exit 1; printf db ;;
@@ -262,9 +267,14 @@ jq -e -s '[.[] | select(.kind == "Relay") | [.metadata.namespace, .metadata.name
   [["voip-ns1", "relay-1", "worker-a"], ["voip-ns2", "relay-2", "worker-b"]]' "$T/created" >/dev/null ||
   fail "relays: $(cat "$T/created")"
 # The drained relay's journal and the other relay's, each from its worker.
-[[ $(cat "$T/ok/ng.journal") == "journal of uid-relay-1 on dravoip@10.78.0.11" ]] || fail "ng.journal: $(cat "$T/ok/ng.journal")"
-[[ $(cat "$T/ok/ng-relay-2.journal") == "journal of uid-relay-2 on dravoip@10.78.0.12" ]] ||
-  fail "ng-relay-2.journal: $(cat "$T/ok/ng-relay-2.journal")"
+# Each is whole, and its zeros are holes.
+for j in "ng.journal uid-relay-1 10.78.0.11" "ng-relay-2.journal uid-relay-2 10.78.0.12"; do
+  read -r f u ip <<<"$j"
+  want="journal of $u on dravoip@$ip"
+  [[ $(head -1 "$T/ok/$f") == "$want" && $(stat -c %s "$T/ok/$f") == $((${#want} + 1 + 1048576)) ]] ||
+    fail "$f: $(head -1 "$T/ok/$f"), $(stat -c %s "$T/ok/$f") bytes"
+  (($(stat -c '%b * %B' "$T/ok/$f") < 1048576)) || fail "$f: $(stat -c '%b blocks of %B' "$T/ok/$f"), not sparse"
+done
 [[ ! -e $T/ok/ng-relay-1.journal ]] || fail "the drained relay's journal kept twice"
 jq -e '.metadata.name == "kamailio-0"' "$T/ok/kamailio-pod-at-call.json" >/dev/null || fail "kamailio-pod-at-call.json: $(cat "$T/ok/kamailio-pod-at-call.json")"
 jq -e '.runID == "g2path-7" and .schema == 1' "$T/state/builds/b1/needs-revert" >/dev/null || fail "no needs-revert mark"
@@ -340,6 +350,12 @@ for w in "m01 -state $T/state -out $T/m01/m01 -lock-fd 9 -g2 $T/m01 -g2-mark g2p
   "variant -case M01 -purpose formal -seed 12 -state $T/state -out $T/variant/m01 -lock-fd 9 -g2 $T/variant -g2-mark g2path-12"; do
   grep -qxF "lab $w" "$T/g0run.args" || fail "g0run lab $w: not in $(cat "$T/g0run.args")"
 done
+
+# A failed journal read leaves no file of it.
+DEMO_SEED=23 FAKE_JOURNAL_FAIL=1 g2path "$T/stage" "$T/jfail"
+((rc != 0)) || fail "a failed journal read: exit 0"
+[[ -s $T/jfail/ng.journal ]] || fail "a failed journal read: no ng.journal"
+if compgen -G "$T/jfail/ng-relay-2.journal*" >/dev/null; then fail "a failed journal read left $(cd "$T/jfail" && echo ng-relay-2.journal*)"; fi
 
 # A TERM while helm hangs: the lab was marked to revert before the
 # install, and the run's QUIET is gone within seconds.

@@ -67,7 +67,7 @@ kill "${watcher[@]}" 2>/dev/null || true
 watcher=()
 
 step "the verdict"
-"$runtime" exec "$node" cat "/var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng.journal"
+journal "$node" "$uid" ng.journal
 other_journals "$p"
 evidence
 path judge "$out" | tee "$out/verdict.txt"

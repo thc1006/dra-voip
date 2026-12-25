@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -203,6 +204,36 @@ func TestG2UpExtraUAs(t *testing.T) {
 		if err != nil || string(b) != tc.want {
 			t.Errorf("g2_up after %q called %q, %v; want %q", tc.vars, b, err, tc.want)
 		}
+	}
+}
+
+// journal keeps a journal's zero blocks as holes, and nothing of a read
+// that fails.
+func TestJournal(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	script := `set -o pipefail
+source "$1/test/e2e/g2/lib.sh" "$2"
+fake_exec() { echo "$2"; head -c 1M /dev/zero; [[ $2 != bad ]]; }
+runtime=fake_exec
+journal good u1 ng.journal
+if journal bad u2 ng-relay-2.journal; then echo "the failed read succeeded"; fi`
+	if b, err := exec.Command("bash", "-c", script, "journal", repo, out).CombinedOutput(); err != nil || len(b) > 0 {
+		t.Fatalf("journal: %v\n%s", err, b)
+	}
+	name := filepath.Join(out, "ng.journal")
+	b, err := os.ReadFile(name)
+	if want := append([]byte("good\n"), make([]byte, 1<<20)...); err != nil || !bytes.Equal(b, want) {
+		t.Errorf("ng.journal: %d bytes, %v; want %d", len(b), err, len(want))
+	}
+	if n := diskSpace(t, name); n >= 1<<20 {
+		t.Errorf("ng.journal takes %d bytes, want its zeros as holes", n)
+	}
+	if left, _ := filepath.Glob(filepath.Join(out, "ng-relay-2.journal*")); len(left) > 0 {
+		t.Errorf("a failed read left %q", left)
 	}
 }
 

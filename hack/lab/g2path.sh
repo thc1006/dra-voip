@@ -84,6 +84,14 @@ freed() {
       (map(.to) | index("Draining")) as $d | $d != null and any(.[$d:][]; .from == "Cooling" and .to == "Available")'
 }
 
+# journal IP UID FILE copies the gate journal of Claim UID UID from the VM
+# at IP to OUT/FILE, its zero blocks as holes; a failed read leaves no FILE.
+journal() {
+  on "$1" "sudo cat /var/lib/dra-voip/journal/$2/ng.journal" |
+    dd of="$out/$3.part" bs=64K iflag=fullblock conv=sparse status=none || { rm -f "$out/$3.part"; return 1; }
+  mv "$out/$3.part" "$out/$3"
+}
+
 # evidence writes the logs and objects that explain the run to OUT, and
 # last each worker's state.db.
 evidence() {
@@ -231,11 +239,11 @@ else
 fi
 ip=$a
 [[ $node == worker-b ]] && ip=$b
-on "$ip" "sudo cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng.journal"
+journal "$ip" "$uid" ng.journal
 # What the other relay's gate did with the call's offers.
 for r in "relay-1 $a" "relay-2 $b"; do
   read -r o ip <<<"$r"
-  [[ $o == "$p" ]] || on "$ip" "sudo cat /var/lib/dra-voip/journal/${uids[$o]}/ng.journal" >"$out/ng-$o.journal"
+  [[ $o == "$p" ]] || journal "$ip" "${uids[$o]}" "ng-$o.journal"
 done
 
 log "the verdict"
