@@ -245,7 +245,7 @@ func TestMedia(t *testing.T) {
 		{"a capture on the relay and no log of ua-a", func(r *Run, c *call) {
 			onRelay(r, c)
 			r.A.Out = r.A.Out[:40]
-		}, "", "ua-a/relay-1/ua-b: the sender logged no packet in the window",
+		}, "", "ua-a/relay-1/ua-b: ua-a/out/rtp-out.tsv ends at 04:00:00.780, and the bridge capture has a packet at 04:00:01.100",
 			"ua-a/relay-1/ua-b: on its own interface the relay took up to 500µs, over 200 packets; " +
 				"ua-b/relay-1/ua-a: on its own interface the relay took up to 500µs, over 200 packets"},
 		{"nothing relayed to ua-a", func(r *Run, c *call) {
@@ -304,19 +304,46 @@ func TestMedia(t *testing.T) {
 			}
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(stop) })
 		}, "ua-a/relay-1/ua-b: packet 100 of SSRC 9, timestamp 16000, was never sent", "", ""},
-		{"ua-a's log ends before the window", func(r *Run, _ *call) { r.A.Out = r.A.Out[:40] },
-			"", "ua-a/relay-1/ua-b: the sender logged no packet in the window", ""},
-		{"nothing sent or received", func(r *Run, _ *call) { r.A.Out, r.B.In = nil, nil },
-			"ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000", "ua-a/relay-1/ua-b: the sender logged no packet in the window", ""},
+		{"ua-a's log ends before the window", func(r *Run, _ *call) { r.A.Out = r.A.Out[:40] }, "", "ua-a/relay-1/ua-b: ua-a/out/rtp-out.tsv ends at 04:00:00.780, and the bridge capture has a packet at 04:00:01.100", ""},
+		{"ua-b's log ends before the window", func(r *Run, _ *call) { r.B.In = r.B.In[:30] }, "", "ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv ends at 04:00:00.645, and the bridge capture has a packet at 04:00:00.961", ""},
+		{"nothing logged", func(r *Run, _ *call) { r.A.Out, r.B.In = nil, nil }, "",
+			"ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv is empty, and the bridge capture has a packet at 04:00:01.321; " +
+				"ua-a/relay-1/ua-b: ua-a/out/rtp-out.tsv is empty, and the bridge capture has a packet at 04:00:01.320", ""},
+		{"nothing sent or received", func(r *Run, c *call) {
+			r.A.Out, r.B.In = nil, nil
+			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.RelayForCaller.RTP || u.Dst == c.Legs.Callee.RTP })
+		}, "ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000",
+			"ua-a/relay-1/ua-b: the bridge capture shows no packet both sent to the relay and relayed; ua-a/relay-1/ua-b: the sender logged no packet in the window", ""},
+		{"ua-b's log cut in the window", func(r *Run, _ *call) { r.B.In = r.B.In[:100] }, "",
+			"ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv ends at 04:00:02.045, and the bridge capture has a packet at 04:00:02.361", ""},
+		{"that and a gap before", func(r *Run, _ *call) { r.B.In = slices.Delete(r.B.In[:100], 60, 80) },
+			"ua-a/relay-1/ua-b: no packet for 420ms from 04:00:01.245",
+			"ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv ends at 04:00:02.045, and the bridge capture has a packet at 04:00:02.361", ""},
+		{"ua-a's log cut in the window", func(r *Run, _ *call) { r.A.Out = r.A.Out[:100] }, "",
+			"ua-a/relay-1/ua-b: ua-a/out/rtp-out.tsv ends at 04:00:01.980, and the bridge capture has a packet at 04:00:02.300", ""},
+		{"ua-b killed, no relayed packet captured after", func(r *Run, c *call) {
+			r.B.In, r.B.Exit = r.B.In[:100], "137"
+			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(r.B.In[99].At) })
+		}, "", `ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv ends at 04:00:02.045, and sipua exited with "137"`, ""},
+		{"the same, ua-b exited with 1", func(r *Run, c *call) {
+			r.B.In, r.B.Exit = r.B.In[:100], "1"
+			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(r.B.In[99].At) })
+		}, "ua-a/relay-1/ua-b: no packet for 2.955s from 04:00:02.045", "", ""},
+		{"the same, no capture", func(r *Run, _ *call) {
+			r.B.In, r.B.Exit = r.B.In[:100], "1"
+			r.Bridge, r.BridgeStats.IncompleteTail = nil, true
+		}, "", `ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv ends at 04:00:02.045, and sipua exited with "1"; ` +
+			"ua-a/relay-1/ua-b: the bridge capture ends inside a record; ua-b/relay-1/ua-a: the bridge capture ends inside a record", ""},
+		{"ua-b killed after the window", func(r *Run, _ *call) { r.B.In, r.B.Exit = r.B.In[:260], "137" }, "", "", ""},
 		{"no log and a late relayed packet", func(r *Run, c *call) {
 			relayLate(r, c, 100, 21*time.Millisecond)
 			r.A.Out = nil
 		}, "ua-a/relay-1/ua-b: the relay took up to 21ms between the bridge capture's points, want at most 17.776ms",
-			"ua-a/relay-1/ua-b: the sender logged no packet in the window", ""},
+			"ua-a/relay-1/ua-b: ua-a/out/rtp-out.tsv is empty, and the bridge capture has a packet at 04:00:01.320", ""},
 		{"one stray packet", func(r *Run, _ *call) {
 			r.B.In = []Packet{{At: t0.Add(1100 * time.Millisecond), SSRC: 9, Seq: 1, TS: 160, Sum: "1"}}
-		}, "ua-a/relay-1/ua-b: no packet for 3.9s from 04:00:01.100; ua-a/relay-1/ua-b: packet 1 of SSRC 9, timestamp 160, was never sent; " +
-			"ua-a/relay-1/ua-b: the first packet received is not one the peer sent", "", "ua-a/relay-1/ua-b: from the UA's log to its peer's, no packet received was sent"},
+		}, "ua-a/relay-1/ua-b: packet 1 of SSRC 9, timestamp 160, was never sent",
+			"ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv ends at 04:00:01.100, and the bridge capture has a packet at 04:00:01.421", ""},
 		{"the relay stops sending to ua-b", func(r *Run, c *call) {
 			stop := t0.Add(500 * time.Millisecond)
 			r.B.In = slices.DeleteFunc(r.B.In, func(p Packet) bool { return p.At.After(stop) })
