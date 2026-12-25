@@ -19,6 +19,7 @@ package g2
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,6 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // sharedRun is a run of M03 that holds: relay-1 and relay-2 on worker-a
@@ -379,6 +381,7 @@ func TestM03CutFiles(t *testing.T) {
 		{"an argv cut inside an argument", "cmdline-relay-1", "26003\x00end\n", "26"},
 		{"an argv cut between arguments", "cmdline-relay-1", "--listen-tcp-ng=127.0.0.1:26003\x00end\n", ""},
 		{"no argv", "cmdline-relay-1", "", ""},
+		{"a scan cut inside a line", "sockets-idle.txt", " 0.0.0.0:* users:((\"rtpengine\",pid=21,fd=3))\n# rc 0\n", ""},
 	} {
 		dir := sharedDir(t, sharedRun(), "", "ok")
 		file := filepath.Join(dir, tc.file)
@@ -443,15 +446,17 @@ func TestM03Refused(t *testing.T) {
 
 func TestM03ReplyNotRead(t *testing.T) {
 	dir := sharedDir(t, sharedRun(), "", "error")
-	if err := os.Truncate(filepath.Join(dir, "ngsend-offer-relay-1.jsonl"), 9); err != nil {
+	if err := errors.Join(os.Truncate(filepath.Join(dir, "ngsend-offer-relay-1.jsonl"), 9), os.Remove(filepath.Join(dir, "ngsend-offer-relay-2.jsonl"))); err != nil {
 		t.Fatal(err)
 	}
 	obs, err := M03(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := fmt.Sprint(obs[1].Reasons), "the reply was not read: ngsend-offer-relay-1.jsonl"; !strings.Contains(got, want) {
-		t.Errorf("m03-scan's reasons %s, want %q", got, want)
+	for _, want := range []string{"the reply was not read: ngsend-offer-relay-1.jsonl", "ngsend-offer-relay-2.jsonl: no such file"} {
+		if got := fmt.Sprint(obs[1].Reasons); !strings.Contains(got, want) {
+			t.Errorf("m03-scan's reasons %s, want %q", got, want)
+		}
 	}
 }
 
@@ -467,12 +472,38 @@ func TestM03CutJournal(t *testing.T) {
 	}
 }
 
-func TestM03NoExitStatus(t *testing.T) {
-	dir := sharedDir(t, sharedRun(), "", "ok")
-	if err := os.WriteFile(filepath.Join(dir, "sockets-idle.txt"), []byte("udp UNCONN 0 0 10.77.0.31:25003 0.0.0.0:*\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := M03(dir); err == nil || !strings.Contains(err.Error(), "no exit status") {
-		t.Errorf("M03 of a scan without its exit status: %v, want an error", err)
+// Without a file of relay-2, or with a part of it, a good run is void and
+// one with a second rtpengine on relay-1 still fails.
+func TestM03LostFiles(t *testing.T) {
+	second := sharedRun()
+	second.Relays[0].After = append(second.Relays[0].After, Process{PID: 13, Ticks: 12, Comm: "rtpengine"})
+	addSocket(&second, "offers", `udp UNCONN 0 0 0.0.0.0:2223 0.0.0.0:* users:(("rtpengine",pid=13,fd=6))`)
+	for _, name := range []string{"procs-relay-2-before.txt", "procs-relay-2-after.txt", "cmdline-relay-2", "sockets-idle.txt", "offers.json", "ng-relay-2.journal"} {
+		for how, change := range map[string]func(file string, b []byte) error{
+			"missing": func(file string, _ []byte) error { return os.Remove(file) },
+			"empty":   func(file string, _ []byte) error { return os.WriteFile(file, nil, 0o644) },
+			"cut":     func(file string, b []byte) error { return os.WriteFile(file, b[:len(b)-9], 0o644) },
+		} {
+			for want, s := range map[runjson.VerdictValue]Shared{"INVALID": sharedRun(), "FAIL": second} {
+				unsent := ""
+				if want == "FAIL" && !strings.HasSuffix(name, ".journal") {
+					unsent = "not sent" // M03 then skips the journals, slow to read with -race
+				}
+				file := filepath.Join(sharedDir(t, s, unsent, "ok"), name)
+				b, err := os.ReadFile(file)
+				if err == nil {
+					err = change(file, b)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				obs, err := M03(filepath.Dir(file))
+				r := g1.VariantRun{Observations: obs}
+				r.Judge()
+				if err != nil || r.Verdict.Value != want {
+					t.Errorf("%s %s: %+v, %v; want %s", name, how, r.Verdict, err, want)
+				}
+			}
+		}
 	}
 }

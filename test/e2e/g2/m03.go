@@ -17,7 +17,9 @@ limitations under the License.
 package g2
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -50,10 +52,12 @@ type SharedRelay struct {
 	Refused       string
 }
 
-// Scan is a listing of a worker's sockets and the exit status of ss.
+// Scan is a listing of a worker's sockets, the exit status of ss, and why
+// the listing is not whole, or "".
 type Scan struct {
 	Sockets []Socket
 	RC      int
+	Cut     string
 }
 
 // Shared is what M03's run left: its two relays and the scans of their
@@ -156,8 +160,8 @@ func SharedPlacement(s Shared) g1.Observation {
 // SharedScans judges m03-scan: each relay ran one voip-relay and one
 // RTPengine throughout and replied ok to its offer, and each scan shows
 // its RTPengine's sockets, with the offers open those of media too. It is
-// void when an offer was not sent, a scan failed or names no holder of a
-// socket, or when a listing, a journal or an argv was not read.
+// void when an offer was not sent, a scan failed, was cut or names no
+// holder of a socket, or when a listing, a journal or an argv was not read.
 func SharedScans(s Shared) g1.Observation {
 	var fails, voids []string
 	for _, r := range s.Relays {
@@ -185,6 +189,17 @@ func SharedScans(s Shared) g1.Observation {
 	}
 	for _, name := range m03Scans {
 		sc, ok := s.Scans[name]
+		for _, k := range sc.Sockets {
+			if slices.ContainsFunc(k.Holders, func(p Process) bool { return p.Comm == "rtpengine" }) &&
+				!s.Relays[0].holds(k, "rtpengine") && !s.Relays[1].holds(k, "rtpengine") &&
+				len(s.Relays[0].Unlisted)+len(s.Relays[1].Unlisted) == 0 {
+				fails = append(fails, fmt.Sprintf("scan %s shows %s %s of an rtpengine that neither relay's listings have", name, k.Netid, k.Local))
+			}
+		}
+		if sc.Cut != "" {
+			voids = append(voids, fmt.Sprintf("scan %s: %s", name, sc.Cut))
+			continue
+		}
 		if !ok || sc.RC != 0 {
 			voids = append(voids, fmt.Sprintf("scan %s did not run or ss exited %d", name, sc.RC))
 			continue
@@ -200,13 +215,6 @@ func SharedScans(s Shared) g1.Observation {
 			}
 			if name == "offers" && r.Unknown == "" && len(r.Unlisted) == 0 && !slices.ContainsFunc(held, r.inMedia) {
 				fails = append(fails, fmt.Sprintf("scan offers shows no media socket of %s", r.Pod.Name))
-			}
-		}
-		for _, k := range sc.Sockets {
-			if slices.ContainsFunc(k.Holders, func(p Process) bool { return p.Comm == "rtpengine" }) &&
-				!s.Relays[0].holds(k, "rtpengine") && !s.Relays[1].holds(k, "rtpengine") &&
-				len(s.Relays[0].Unlisted)+len(s.Relays[1].Unlisted) == 0 {
-				fails = append(fails, fmt.Sprintf("scan %s shows %s %s of an rtpengine that neither relay's listings have", name, k.Netid, k.Local))
 			}
 		}
 	}
@@ -304,9 +312,7 @@ func readShared(dir string) (Shared, error) {
 		return Shared{}, err
 	}
 	var offers map[string]struct{ OfferID, Unsent string }
-	if err := ReadJSON(dir, "offers.json", &offers); err != nil {
-		return Shared{}, err
-	}
+	oerr := ReadJSON(dir, "offers.json", &offers)
 	s := Shared{Scans: map[string]Scan{}}
 	for i, name := range []string{"relay-1", "relay-2"} {
 		r := &s.Relays[i]
@@ -330,24 +336,27 @@ func readShared(dir string) (Shared, error) {
 			ps := []*[]Process{&r.Before, &r.After}[i]
 			file := "procs-" + name + "-" + when + ".txt"
 			b, err := os.ReadFile(filepath.Join(dir, file))
+			if err == nil && !listingEnd.Match(b) {
+				err = errors.New(file + " does not end with an exit status of 0")
+			}
+			if err == nil {
+				*ps, _, err = readSamples(filepath.Join(dir, file))
+			}
 			if err != nil {
-				return s, err
-			}
-			if !listingEnd.Match(b) {
-				r.Unlisted = append(r.Unlisted, file+" does not end with an exit status of 0")
-				continue
-			}
-			if *ps, _, err = readSamples(filepath.Join(dir, file)); err != nil {
-				return s, err
+				r.Unlisted = append(r.Unlisted, err.Error())
 			}
 		}
 		b, err := os.ReadFile(filepath.Join(dir, "cmdline-"+name))
-		if err != nil {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return s, err
 		}
 		// The driver writes end after the argv, whose strings end with NUL.
 		if argv, whole := strings.CutSuffix(string(b), "\x00end\n"); whole {
 			r.Argv = strings.Split(argv, "\x00")
+		}
+		if oerr != nil {
+			r.Unknown = oerr.Error()
+			continue
 		}
 		r.Unknown, r.Refused = offered(filepath.Join(dir, "ng-"+name+".journal"), offers[name].OfferID, offers[name].Unsent)
 		if r.Refused == "" {
@@ -357,7 +366,7 @@ func readShared(dir string) (Shared, error) {
 		var unread string
 		replies, _, err := readReplies(filepath.Join(dir, "ngsend-offer-"+name+".jsonl"), &unread)
 		if err != nil {
-			return s, err
+			unread = err.Error()
 		}
 		switch reply := replies["offer"]; {
 		case reply != nil:
@@ -370,16 +379,19 @@ func readShared(dir string) (Shared, error) {
 	}
 	for _, name := range m03Scans {
 		b, err := os.ReadFile(filepath.Join(dir, "sockets-"+name+".txt"))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return s, err
 		}
 		var sc Scan
 		text, rc, _ := strings.Cut("\n"+string(b), "\n# rc ")
 		if _, err := fmt.Sscan(rc, &sc.RC); err != nil {
-			return s, fmt.Errorf("sockets-%s.txt has no exit status of ss", name)
+			sc.Cut = "no exit status of ss"
 		}
 		if sc.Sockets, err = parseSockets(text); err != nil {
-			return s, err
+			sc.Cut = err.Error()
 		}
 		s.Scans[name] = sc
 	}
