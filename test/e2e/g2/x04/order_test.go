@@ -139,6 +139,7 @@ func TestOrder(t *testing.T) {
 		// The block came back, C had it, and it was quarantined after C.
 		{"quarantined after C", record(slices.Concat(before, []ev{state("p2", 20, "b-1", "Available"), prepare("p2", 25, "c"), state("p2", 28, "b-1", "Cleaning")}, quarantined[len(before):])...), "void"},
 		{"what came after Cleaning lost", lose(record(slices.Concat(before, []ev{state("p2", 20, "b-1", "Available")}, quarantined[len(before):])...), len(before)), "void"},
+		{"what came after Cleaning lost, and prepared", lose(record(slices.Concat(before, []ev{state("p2", 20, "b-1", "Available")}, quarantined[len(before):], []ev{prepare("p2", 60, "c")})...), len(before)), "void"},
 		{"an event lost", lose(record(quarantined...), len(before)+1), "void"},
 		{"no event at all", nil, "void"},
 		{"the block never quarantined", record(unquarantined...), "void"},

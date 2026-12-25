@@ -17,11 +17,11 @@ limitations under the License.
 package x04
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -35,29 +35,28 @@ const stallGap = 5 * time.Second
 // file, the driver's CLOCK_REALTIME in ns after each list of the cluster,
 // one a line, or between the last beat and end. In such a window the
 // host, the driver or the API server stalled, so a deadline that ran out
-// in it says nothing of the product. A file with no beat is an error.
+// in it says nothing of the product. The first window is all the time
+// before the first beat, of which the file says nothing. A line that is
+// broken or cut short is no beat, and a file with no beat is an error.
 func Stalls(file string, end time.Time) ([]lab.Window, error) {
-	f, err := os.Open(file)
+	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }() // read-only
 	var out []lab.Window
 	var last time.Time
-	s := bufio.NewScanner(f)
-	for n := 1; s.Scan(); n++ {
-		ns, err := strconv.ParseInt(s.Text(), 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("%s line %d: %w", filepath.Base(file), n, err)
+	for l := range strings.Lines(string(b)) {
+		ns, err := strconv.ParseInt(strings.TrimSuffix(l, "\n"), 10, 64)
+		if err != nil || !strings.HasSuffix(l, "\n") {
+			continue
 		}
 		at := time.Unix(0, ns)
-		if !last.IsZero() && at.Sub(last) > stallGap {
+		if last.IsZero() {
+			out = append(out, lab.Window{To: at.Add(-stallGap)})
+		} else if at.Sub(last) > stallGap {
 			out = append(out, lab.Window{From: last, To: at})
 		}
 		last = at
-	}
-	if err := s.Err(); err != nil {
-		return nil, err
 	}
 	if last.IsZero() {
 		return nil, fmt.Errorf("%s has no beat", filepath.Base(file))

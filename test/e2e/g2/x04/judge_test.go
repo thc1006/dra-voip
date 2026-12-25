@@ -193,10 +193,16 @@ func TestJudgeX04Stopped(t *testing.T) {
 			}
 		})
 	}
+	// The driver stopped before call c.
+	noC := isolationRun(t, earlyPrepare, nil)
+	labfake.WriteFiles(t, map[string]string{filepath.Join(noC, "handover.json"): `{"block": "b-1", "new": "c"}`})
+	if obs, err := JudgeX04(noC, "main"); err != nil || !first(obs[1], "x04-order", "fail ") {
+		t.Errorf("JudgeX04() of a C prepared early, without call c's Call-ID = %+v, %v; want x04-order to fail", obs, err)
+	}
 	// Without two blocks, what the driver missed does not fail the run.
 	for want, rec := range map[string][]events.Event{"FAIL": quarantine, "INVALID": nil} {
 		dir := isolationRun(t, rec, nil)
-		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "slices.json"): `{"items": []}`, filepath.Join(dir, "missed.txt"): "cluster: relay-c has no block within 120 s\n"})
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "slices.json"): `{"items": []}`, filepath.Join(dir, "missed.txt"): "cluster: relay-c did not take block 1, b-1\n"})
 		var r g1.VariantRun
 		if err := r.JudgeFiles("X04", dir, dir, func(dir string) ([]g1.Observation, error) { return JudgeX04(dir, "main") }); err != nil {
 			t.Fatal(err)
@@ -207,17 +213,17 @@ func TestJudgeX04Stopped(t *testing.T) {
 	}
 	// Nor does it without slices.json, which may have shown that.
 	dir := isolationRun(t, nil, nil)
-	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "missed.txt"): "cluster: relay-c has no block within 120 s\n"})
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "missed.txt"): "cluster: relay-c did not take block 1, b-1\n"})
 	if err := os.Remove(filepath.Join(dir, "slices.json")); err != nil {
 		t.Fatal(err)
 	}
 	if obs, err := JudgeX04(dir, "main"); err != nil || obs[0].Result != "void" || obs[len(obs)-1].Kind != "x04-missed" || obs[len(obs)-1].Result != "void" {
-		t.Errorf("JudgeX04() of a run without slices.json whose C got no block = %+v, %v; want x04-topology and x04-missed void", obs, err)
+		t.Errorf("JudgeX04() of a run without slices.json whose C took another block = %+v, %v; want x04-topology and x04-missed void", obs, err)
 	}
-	// The driver ended in order as C got no block.
+	// The driver ended in order as C took another block.
 	dir = isolationRun(t, nil, nil)
-	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "missed.txt"): "cluster: relay-c has no block within 120 s\n"})
-	if obs, err := JudgeX04(dir, "main"); err != nil || !first(obs[len(obs)-1], "x04-missed", "fail relay-c has no block") {
-		t.Errorf("JudgeX04() of a run whose C got no block = %+v, %v; want x04-missed to fail", obs, err)
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "missed.txt"): "cluster: relay-c did not take block 1, b-1\n"})
+	if obs, err := JudgeX04(dir, "main"); err != nil || !first(obs[len(obs)-1], "x04-missed", "fail relay-c did not take block 1") {
+		t.Errorf("JudgeX04() of a run whose C took another block = %+v, %v; want x04-missed to fail", obs, err)
 	}
 }

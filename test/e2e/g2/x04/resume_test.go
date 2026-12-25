@@ -71,6 +71,9 @@ func TestResumeAudio(t *testing.T) {
 	bye := func(sec float64) capture.UDP {
 		return sipAt(sec, "10.77.0.21:5060", "10.77.0.10:5060", "BYE sip:ua-b@10.77.0.22 SIP/2.0", "4 BYE", ";tag=t", "")
 	}
+	fromB := func(status string) capture.UDP {
+		return sipAt(39, "10.77.0.22:5060", "10.77.0.10:5060", "SIP/2.0 "+status, "4 INFO", ";tag=t", "")
+	}
 	refused := slices.Clone(resume[:1])
 	refused = append(refused, sipAt(33.1, "10.77.0.10:5060", "10.77.0.21:5060", "SIP/2.0 481 Call/Transaction Does Not Exist", "3 INVITE", ";tag=t", ""))
 	drops := map[string]string{filepath.Join("capture", "bridge.json"): tapRecord(at(5), at(400), `{"KernelDrops": 2, "DropsKnown": true, "Signaled": true}`)}
@@ -137,6 +140,8 @@ func TestResumeAudio(t *testing.T) {
 		{"the resume timed out", "fail call a had a 408", slices.Concat(setUp, hold, resume[:1], []capture.UDP{timedOut}), nil, nil},
 		{"the resume refused, labcap exited 1", "fail call a had a 500", slices.Concat(setUp, hold, failed), map[string]string{"labcap.exit": "1\n"}, nil},
 		{"a broken row 10", "void steps.txt:", slices.Concat(setUp, hold, resume, []capture.UDP{bye(41)}), map[string]string{"steps.txt": strings.Replace(rows(14, 32, 40)["steps.txt"], "Z row 10", " row 10", 1)}, nil},
+		{"ua-b's 481", "fail call a had a 481", slices.Concat(setUp, hold, resume, []capture.UDP{fromB("481 Call/Transaction Does Not Exist")}), nil, nil},
+		{"ua-b's 408", "fail call a had a 408", slices.Concat(setUp, hold, resume, []capture.UDP{fromB("408 Request Timeout")}), nil, nil},
 		{"another call's BYE", "holds", slices.Concat(setUp, hold, resume, []capture.UDP{otherBYE}), nil, nil},
 		{"another address of ua-a after the resume", "fail an SDP of call a from 10.77.0.21:5060 to 10.77.0.10:5060 names 10.77.0.29:4000", slices.Concat(setUp, hold, otherIP), nil, nil},
 		{"no SIP of call a", "void call a's sip invite 1, with a hole in the capture or not sent by ua-a", nil, nil, nil},

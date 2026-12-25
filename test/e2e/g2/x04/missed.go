@@ -25,17 +25,22 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
 // Missed judges x04-missed on missed.txt, where the driver names what the
 // product did not do within the driver's limit, or returns false when
 // there is none. Such a state of the cluster fails it. So does a call
 // step that sipua says was refused or not answered; one without such a
-// record voids it, as the UA may not have sent it.
+// record voids it, as the UA may not have sent it. A state or an answer
+// that did not come while the driver may have stalled voids it too.
 func Missed(dir string) (g1.Observation, bool, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "missed.txt"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -48,16 +53,25 @@ func Missed(dir string) (g1.Observation, bool, error) {
 	if !bytes.HasSuffix(b, []byte("\n")) {
 		voids = append(voids, "missed.txt is empty or ends within a line")
 	}
+	stall, windows := missedInStall(dir)
 	for line := range strings.Lines(string(b)) {
 		what, why, _ := strings.Cut(strings.TrimSpace(line), ": ")
+		cut := !strings.HasSuffix(line, "\n") // maybe within the limit
+		stalled := stall != "" && (cut || ranOut.MatchString(why))
 		switch f := strings.Fields(what); {
+		case what == "cluster" && stalled:
+			voids = append(voids, why+", but "+stall)
 		case what == "cluster" && why != "":
 			fails = append(fails, why)
 		case len(f) == 3 && f[0] == "call":
-			result, err := stepResult(dir, f[1], f[2])
-			if strings.HasPrefix(result, "SIP/2.0 ") && !strings.HasPrefix(result, "SIP/2.0 2") {
+			step, err := readStep(dir, f[1], f[2])
+			result := step.Result
+			switch {
+			case stalled && strings.HasPrefix(result, "SIP/2.0 408") && step.in(windows):
+				voids = append(voids, fmt.Sprintf("%s: %s, but %s, or within the %v that the clocks may differ", why, result, stall, clockSlack))
+			case strings.HasPrefix(result, "SIP/2.0 ") && !strings.HasPrefix(result, "SIP/2.0 2"):
 				fails = append(fails, fmt.Sprintf("%s: %s", why, result))
-			} else {
+			default:
 				voids = append(voids, fmt.Sprintf("%s, and %s's %s ended with %q, error %v", why, f[1], f[2], result, err))
 			}
 		default:
@@ -83,19 +97,69 @@ func missedRow(dir string, topology g1.Observation) []g1.Observation {
 	return []g1.Observation{o}
 }
 
-// stepResult returns the result of step id in the steps.jsonl of UA name,
-// or "" when it has none.
-func stepResult(dir, name, id string) (string, error) {
+// ranOut matches a reason of the driver that names its limit.
+var ranOut = regexp.MustCompile(` (within|after) \d+ s$`)
+
+// missedInStall says why the time between the start of the row that the
+// driver missed and its limit may hold a stall of the driver, or "", and
+// gives the stalls it knows. wait_for writes "not within" when it has
+// waited for all of the limit.
+func missedInStall(dir string) (string, []lab.Window) {
+	steps, at, _ := stepTimes(dir) // a broken row line leaves an earlier start
+	end := slices.IndexFunc(steps, func(s string) bool { return strings.HasPrefix(s, "missed ") }) - 1
+	begin := end
+	for begin >= 0 && !strings.HasPrefix(steps[begin], "row ") {
+		begin--
+	}
+	switch {
+	case begin < 0:
+		return "steps.txt does not show when the driver began to wait", nil
+	case !strings.HasPrefix(steps[end], "not within "):
+		return "steps.txt does not show that the driver waited that long", nil
+	}
+	stalls, err := Stalls(filepath.Join(dir, "heartbeat.txt"), at[end])
+	if err != nil {
+		return "the driver's stalls are not known", nil
+	}
+	stalls = slices.DeleteFunc(stalls, func(w lab.Window) bool { return !w.From.Before(at[end]) || !w.To.After(at[begin]) })
+	if len(stalls) == 0 {
+		return "", nil
+	}
+	return "the driver may have stalled meanwhile", stalls
+}
+
+// A callStep is a line of a UA's steps.jsonl.
+type callStep struct {
+	ID, Result string
+	Start, End time.Time
+}
+
+// clockSlack is more than the clocks of a UA's VM, which times its steps,
+// and of the lab's host, which times the beats, differ: the VMs' chrony
+// follows the host.
+const clockSlack = time.Second
+
+// in reports whether s may have run in one of the stalls. It may if
+// there are none, as then they are not known, or if s has no end.
+func (s callStep) in(stalls []lab.Window) bool {
+	return len(stalls) == 0 || s.End.IsZero() || slices.ContainsFunc(stalls, func(w lab.Window) bool {
+		return w.From.Before(s.End.Add(clockSlack)) && w.To.After(s.Start.Add(-clockSlack))
+	})
+}
+
+// readStep returns step id of the steps.jsonl of UA name, or an empty one
+// when it has none.
+func readStep(dir, name, id string) (callStep, error) {
 	f, err := os.Open(filepath.Join(dir, "ua", name, "steps.jsonl"))
 	if err != nil {
-		return "", errors.Unwrap(err) // without the path
+		return callStep{}, errors.Unwrap(err) // without the path
 	}
 	defer func() { _ = f.Close() }() // read-only
 	for s := bufio.NewScanner(f); s.Scan(); {
-		var step struct{ ID, Result string }
+		var step callStep
 		if err := json.Unmarshal(s.Bytes(), &step); err == nil && step.ID == id {
-			return step.Result, nil
+			return step, nil
 		}
 	}
-	return "", nil
+	return callStep{}, nil
 }

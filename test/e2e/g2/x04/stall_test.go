@@ -37,6 +37,9 @@ func TestStalls(t *testing.T) {
 		{"a gap of 5 s", "1000000000000\n1005000000000\n", 5, nil},
 		{"a gap of 6 s", "1000000000000\n1001000000000\n1007000000000\n", 7, []lab.Window{{From: at(1), To: at(7)}}},
 		{"5 s after the last beat", "1000000000000\n", 5, nil},
+		{"a broken beat", "1000000000000\nnow\n1002000000000\n", 3, nil},
+		{"broken beats for 6 s", "1000000000000\nnow\n1006000000000\n", 7, []lab.Window{{From: at(0), To: at(6)}}},
+		{"the last beat cut short", "1000000000000\n1001000000000\n10020", 3, nil},
 		{"stalled at the end", "1000000000000\n1001000000000\n", 7, []lab.Window{{From: at(1), To: at(7)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -45,15 +48,16 @@ func TestStalls(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := Stalls(file, at(tc.end))
-			if err != nil || !slices.EqualFunc(got, tc.want, func(a, b lab.Window) bool { return a.From.Equal(b.From) && a.To.Equal(b.To) }) {
-				t.Errorf("Stalls() = %v, %v; want %v", got, err, tc.want)
+			want := append([]lab.Window{{To: at(-5)}}, tc.want...)
+			if err != nil || !slices.EqualFunc(got, want, func(a, b lab.Window) bool { return a.From.Equal(b.From) && a.To.Equal(b.To) }) {
+				t.Errorf("Stalls() = %v, %v; want %v", got, err, want)
 			}
 		})
 	}
 }
 
 func TestStallsBadFile(t *testing.T) {
-	for _, tc := range []struct{ name, beats string }{{"no beat", ""}, {"not a time", "1000000000000\nnow\n"}} {
+	for _, tc := range []struct{ name, beats string }{{"no beat", ""}, {"not a time", "now\n"}, {"cut short", "1000000000"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "heartbeat.txt")
 			if err := os.WriteFile(file, []byte(tc.beats), 0o644); err != nil {

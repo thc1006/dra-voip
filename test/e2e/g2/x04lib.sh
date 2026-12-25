@@ -383,7 +383,7 @@ took() { device_of "$1" "$2" >/dev/null; }
 # Row 16: C's Pod is Ready, after its Prepare, AuthorizeStart and
 # ConfirmStart.
 row_16() {
-  kc wait -n voip-ns2 --for=condition=Ready pod/relay-c --timeout="${cap}s" || miss cluster "relay-c is not Ready within $cap s"
+  try_await "$cap" kc wait -n voip-ns2 --for=condition=Ready pod/relay-c --timeout=5s || miss cluster "relay-c is not Ready within $cap s"
 }
 
 # Row 17: C's set is a candidate.
