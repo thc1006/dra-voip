@@ -28,6 +28,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -99,5 +100,24 @@ func TestNG06(t *testing.T) {
 	files["node-scratch-2-end.log"] = logFile(t, n.Record)
 	if obs, err = NG06(writeFiles(t, files)); err != nil || obs[0].Kind != "ng06-precondition" || obs[0].Result != "void" {
 		t.Errorf("NG06() with a 10 s window = %v, %v, want ng06-precondition void", obs, err)
+	}
+}
+
+// Without scratch-2's claim the run is void, but a second start that was
+// authorized still fails it.
+func TestNG06NoNewClaim(t *testing.T) {
+	for answer, want := range map[string]string{"AlreadyAuthorized": "INVALID", "OK": "FAIL"} {
+		s, n := secondStart(), newClaimRun()
+		s.Record[3].Data = json.RawMessage(`{"claim":"c1","result":"` + answer + `"}`)
+		files := secondStartFiles(t, setup(), s)
+		files["scratch-2.json"], files["mark-scratch-2.json"], files["node-scratch-2-end.log"] = n.Pod, n.Mark, logFile(t, n.Record)
+		obs, err := NG06(writeFiles(t, files))
+		if err != nil {
+			t.Fatalf("NG06() without claim-scratch-2.json = %v", err)
+		}
+		r := g1.VariantRun{Observations: obs}
+		if r.Judge(); string(r.Verdict.Value) != want || obs[len(obs)-1].Result != "void" {
+			t.Errorf("second start answered %s: verdict %s, %+v, want %s and ng06-new-claim-epoch void", answer, r.Verdict.Value, obs, want)
+		}
 	}
 }

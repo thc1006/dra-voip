@@ -23,7 +23,7 @@
 # is still denied. voip-controller's identity then creates scratch-1,
 # relay-2's spec on relay-2's node with that restart, and once it is
 # Ready the driver kills its RTPengine. It waits for the container's
-# restart and the first AlreadyAuthorized of the claim, and watches 70 s
+# restart and AuthorizeStart's first answer to it, and watches 70 s
 # more: CoolingTime, a periodic round and a margin. For NG06 it then
 # creates scratch-2, relay-2's spec on relay-1's node, whose new Claim
 # must get an epoch of its own. The binding is put back on every way
@@ -86,11 +86,11 @@ ready2() {
     jq -e 'any(.status.conditions[]?; .type == "Ready" and .status == "True")' "$out/scratch-2.json" >/dev/null
 }
 
-# refused: after the mark, AuthorizeStart of the claim answered
-# AlreadyAuthorized.
-refused() {
+# answered: after the mark, AuthorizeStart of the claim gave a result,
+# which SecondStartAs judges.
+answered() {
   node_log "$node" | sed -n 's/^dravoip-event //p' | jq -se --argjson seq "$(jq .seq "$out/mark.json")" --arg c "$uid" \
-    'any(.[]; .seq > $seq and .kind == "authorize-result" and .data.claim == $c and .data.result == "AlreadyAuthorized")' >/dev/null
+    'any(.[]; .seq > $seq and .kind == "authorize-result" and .data.claim == $c)' >/dev/null
 }
 
 drv_up
@@ -119,8 +119,9 @@ await 60 "a sample of scratch-1's rtpengine" grep -q ' rtpengine$' "$out/samples
 
 step "the kill of scratch-1's rtpengine"
 kill_listed "$node" procs-before.txt rtpengine kill.json
-await 300 "restart of scratch-1's relay container" restarted
-await 300 "AlreadyAuthorized for claim $uid" refused
+# A run without one of these goes on, for the judge.
+try_await 300 restarted || step "scratch-1's relay container did not start again within 300 s"
+try_await 300 answered || step "no answer to AuthorizeStart of claim $uid within 300 s"
 start=$SECONDS
 sleep 70
 # The samples' times come from the node's clock, and so does the end.

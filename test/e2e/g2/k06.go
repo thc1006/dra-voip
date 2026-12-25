@@ -70,14 +70,16 @@ type SecondStart struct {
 // Quarantined, with a BlockQuarantine for UnplannedEnd, and no later
 // event moves it; no RTPengine starts after the killed one; and once a
 // slice version taints the block's device Quarantined, every later one
-// does. No refusal, or a record with a gap, voids it.
+// does. No refusal, or a record that has a gap, or ends before the
+// BlockQuarantine or over 10 s before the window does, voids it; what is
+// there is judged with a gap too.
 func SecondStartAs(kind string, s SecondStart) g1.Observation {
 	var fails, voids []string
 	uid := string(s.Claim.UID)
 	pool, block := claimDevice(s.Claim)
-	after, ok := g1.Since(s.Record, s.Mark)
-	if !ok {
-		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", s.Mark.Seq)})
+	after, whole := sinceMark(s)
+	if !whole {
+		voids = append(voids, fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", s.Mark.Seq))
 	}
 	refused := 0
 	for _, e := range after {
@@ -97,10 +99,11 @@ func SecondStartAs(kind string, s SecondStart) g1.Observation {
 	if refused == 0 {
 		voids = append(voids, fmt.Sprintf("no AuthorizeStart of claim %s was refused with AlreadyAuthorized", uid))
 	}
-	if !quarantined {
-		fails = append(fails, fmt.Sprintf("dra-voip-node did not move %s to Quarantined", block))
+	if whole && !quarantined {
+		f, v := notQuarantined(s.Record, s.Quarantines, block)
+		fails, voids = append(fails, f...), append(voids, v...)
 	}
-	if !slices.ContainsFunc(s.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Block == block && q.Spec.Reason == "UnplannedEnd" }) {
+	if !slices.ContainsFunc(s.Quarantines, unplanned(block)) {
 		fails = append(fails, fmt.Sprintf("no BlockQuarantine names %s for UnplannedEnd", block))
 	}
 	if n := len(slices.DeleteFunc(slices.Clone(s.Epochs), func(e v1alpha1.RelayEpoch) bool { return e.Spec.ClaimUID != uid })); n != 1 {
@@ -115,8 +118,62 @@ func SecondStartAs(kind string, s SecondStart) g1.Observation {
 	if s.SampledUntil.Before(s.WindowEnd) {
 		voids = append(voids, fmt.Sprintf("the samples end at %s, before the window ends at %s", s.SampledUntil, s.WindowEnd))
 	}
+	var last int64
+	for _, e := range s.Record {
+		last = max(last, e.Realtime)
+	}
+	// dra-voip-node records an event each round of 5 s; two may be missing.
+	if end := time.Unix(0, last); end.Before(s.WindowEnd.Add(-10 * time.Second)) {
+		voids = append(voids, fmt.Sprintf("dra-voip-node's record ends at %s, before the window ends at %s", end, s.WindowEnd))
+	}
 	f, v := keptTaint(s.Slices, pool, block, s.Whole)
 	return g1.NewObservation(kind, append(fails, f...), append(voids, v...))
+}
+
+// sinceMark returns the events of s's record after its mark, and whether
+// the record is whole. If not, the events' times tell which are later.
+func sinceMark(s SecondStart) ([]events.Event, bool) {
+	after, whole := g1.Since(s.Record, s.Mark)
+	if !whole && s.Mark.Realtime > 0 {
+		after = slices.DeleteFunc(slices.Clone(s.Record), func(e events.Event) bool { return e.Realtime <= s.Mark.Realtime })
+	}
+	return after, whole
+}
+
+// letGo reports whether s shows what fails whatever the setup: the
+// second start went through (after the mark AuthorizeStart answered OK
+// for the claim, the claim has a second RelayEpoch, or an RTPengine
+// started after the killed one), or the block left Quarantined.
+func letGo(s SecondStart) bool {
+	uid := string(s.Claim.UID)
+	pool, block := claimDevice(s.Claim)
+	after, _ := sinceMark(s)
+	_, moved := stayedQuarantined(after, block)
+	untainted, _ := keptTaint(s.Slices, pool, block, false) // false: no fail for a taint not seen
+	if len(moved) > 0 || len(untainted) > 0 {
+		return true
+	}
+	epochs := 0
+	for _, e := range s.Epochs {
+		if e.Spec.ClaimUID == uid {
+			epochs++
+		}
+	}
+	return epochs > 1 || slices.ContainsFunc(after, func(e events.Event) bool {
+		var d struct{ Claim, Result string }
+		return e.Kind == "authorize-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == uid && d.Result == "OK"
+	}) || s.Killed.Comm == "rtpengine" && slices.ContainsFunc(s.Samples, func(p Process) bool { return p.Comm == "rtpengine" && p.Ticks > s.Killed.Ticks })
+}
+
+// judgeSecondStart judges case c's second start: c-precondition as
+// Restarted does, and kind as SecondStartAs does. The precondition is
+// left out when letGo has a reason to fail the run.
+func judgeSecondStart(c, kind string, setup Setup, s SecondStart) []g1.Observation {
+	second := SecondStartAs(kind, s)
+	if letGo(s) {
+		return []g1.Observation{second}
+	}
+	return []g1.Observation{Restarted(c+"-precondition", setup, s), second}
 }
 
 // Setup is how a second start was set up: the binding of relay-pods
@@ -124,7 +181,7 @@ func SecondStartAs(kind string, s SecondStart) g1.Observation {
 // (marker-ns2 and marker-ns1 while narrowed, marker-ns2-restored after),
 // relay-2 and the relay Pod scratch-1 with its sandbox before the kill
 // and at the end, whether the killed process was alive, and how long
-// the run watched after the first refusal.
+// the run watched after AuthorizeStart's first answer.
 type Setup struct {
 	Before, Narrowed, Restored admissionv1.ValidatingAdmissionPolicyBinding
 	Markers                    map[string]string
@@ -179,7 +236,7 @@ func Restarted(kind string, setup Setup, s SecondStart) g1.Observation {
 		voids = append(voids, "the relay container ended at its gateIngress bind, before AuthorizeStart: "+t.Message)
 	}
 	if setup.Window < minWindow {
-		voids = append(voids, fmt.Sprintf("the run watched %s after the first refusal, less than %s", setup.Window, minWindow))
+		voids = append(voids, fmt.Sprintf("the run watched %s after AuthorizeStart's first answer, less than %s", setup.Window, minWindow))
 	}
 	seen, _ := g1.Since(s.Record, s.Mark)
 	for _, e := range seen {
@@ -200,17 +257,35 @@ func claimDevice(cl resourceapi.ResourceClaim) (pool, device string) {
 	return "", ""
 }
 
+// unplanned returns whether a BlockQuarantine is block's for UnplannedEnd.
+func unplanned(block string) func(v1alpha1.BlockQuarantine) bool {
+	return func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Block == block && q.Spec.Reason == "UnplannedEnd" }
+}
+
+// notQuarantined judges a whole record that does not move block to
+// Quarantined. It fails, but a record that ends before block's
+// BlockQuarantine, or up to 5 s after it, as the two clocks may differ,
+// may lack its last events: a void.
+func notQuarantined(record []events.Event, qs []v1alpha1.BlockQuarantine, block string) (fails, voids []string) {
+	i := slices.IndexFunc(qs, unplanned(block))
+	if i >= 0 && !time.Unix(0, record[len(record)-1].Realtime).After(qs[i].CreationTimestamp.Add(5*time.Second)) {
+		return nil, []string{fmt.Sprintf("dra-voip-node's record ends before %s is Quarantined, which its BlockQuarantine of %s names", block, qs[i].CreationTimestamp)}
+	}
+	return []string{fmt.Sprintf("dra-voip-node did not move %s to Quarantined", block)}, nil
+}
+
 // stayedQuarantined reports whether seen moved block to Quarantined,
-// and why each later event of the block fails: it moved it out again.
+// and why each event of the block that is later, or from Quarantined,
+// fails: it moved it out again.
 func stayedQuarantined(seen []events.Event, block string) (bool, []string) {
 	var moved []string
 	quarantined := false
 	for _, e := range seen {
-		var d struct{ Block, To string }
+		var d struct{ Block, From, To string }
 		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.Block != block {
 			continue
 		}
-		if quarantined {
+		if quarantined || d.From == "Quarantined" {
 			moved = append(moved, fmt.Sprintf("event %d moved %s out of Quarantined to %s", e.Seq, block, d.To))
 		}
 		quarantined = quarantined || d.To == "Quarantined"
@@ -283,7 +358,7 @@ func K06(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []g1.Observation{Restarted("k06-precondition", setup, s), SecondStartAs("k06-second-start", s)}, nil
+	return judgeSecondStart("k06", "k06-second-start", setup, s), nil
 }
 
 // readSecondStart reads what test/e2e/g2/k06.sh left in dir.

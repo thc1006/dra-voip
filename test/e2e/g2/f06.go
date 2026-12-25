@@ -171,7 +171,7 @@ func F06(dir string) ([]g1.Observation, error) {
 		if err != nil {
 			return nil, err
 		}
-		return []g1.Observation{Restarted("f06-precondition", setup, s), SecondStartAs("f06-new-process-unauthorized", s)}, nil
+		return judgeSecondStart("f06", "f06-new-process-unauthorized", setup, s), nil
 	}
 	e, err := readExec(dir)
 	if err != nil {
