@@ -82,6 +82,11 @@ id=
 case "$1 $2" in
   'ps -a')
     [[ $FAKE_FAIL != list-containers ]] || exit 125
+    if [[ $4 == volume=* ]]; then
+      [[ $FAKE_FAIL != list-users ]] || exit 125
+      cat "$FAKE_STATE/users-${4#volume=}" 2>/dev/null || true
+      exit 0
+    fi
     if [[ $4 == label=dra-voip.kind-registry=* ]]; then f=registry; else f=containers; fi
     cat "$FAKE_STATE/$f" 2>/dev/null || true
     ;;
@@ -113,6 +118,7 @@ case "$1 $2" in
     [[ $FAKE_FAIL != list-volumes ]] || exit 125
     cat "$FAKE_STATE/volumes" 2>/dev/null || echo '[]'
     ;;
+  'volume inspect') echo "2026-12-25 08:10:11 +0800 CST" ;;
   # Like podman, refuses a volume that a container uses.
   'volume rm')
     [[ ! -e $FAKE_STATE/containers ]] &&
@@ -514,6 +520,22 @@ echo "container $name-registry Exited (0)" >"$tmp/state/registry"
 run create "$name" "$tmp/out"
 check "create over a registry left fails" has "container $name-registry Exited (0)"
 check "create over a registry left creates nothing" calls kind '^create' 0
+# An interrupted run can leave the volumes of nodes that are gone.
+cluster
+rm "$tmp/state/containers" "$tmp/state/registry" "$tmp/state/network"
+sed -i 's/"v2", "Labels": {}/"v2", "Labels": {"'"$name"'-control-plane": "true"}/' "$tmp/state/volumes"
+run create "$name" "$tmp/out"
+check "create over volumes left fails" test "$rc" -ne 0
+check "create over volumes left says when they were made and that none uses them" \
+  has "volume v1, made 2026-12-25 08:10:11 +0800 CST, used by no container"
+check "create over volumes left prints how to remove them" has "podman volume rm v1 v2"
+check "create over volumes left removes none" calls podman '^volume rm' 0
+printf '%s\n' c1 c2 >"$tmp/state/users-v1"
+run create "$name" "$tmp/out"
+check "a volume in use names its containers" has "used by c1, c2"
+check "a volume in use is not in the command" has "podman volume rm v2"
+FAKE_FAIL=list-users run create "$name" "$tmp/out"
+check "a volume whose users cannot be listed is not in a command" lacks "podman volume rm"
 for f in containers networks volumes; do
   fresh
   FAKE_FAIL=list-$f run create "$name" "$tmp/out"
