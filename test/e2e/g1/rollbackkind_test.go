@@ -35,12 +35,12 @@ import (
 var upgradeBase = flag.String("upgrade-base", "", "the commit whose chart and images TestUpgradeRollback installs first")
 
 // TestUpgradeRollback installs the chart and images of -upgrade-base on
-// kind with a relay on each worker, then upgrades to HEAD, rolls back
-// with helm rollback and upgrades again. After each step the relays are
-// the Pods they were, each block has the state it had, and dra-voip-node
-// and voip-controller run the step's images without having ended. A
-// failed run keeps its snapshots, logs and helm history in -evidence, if
-// set.
+// kind with a relay on each worker, then applies HEAD's CRDs, upgrades to
+// HEAD, rolls back with helm rollback and upgrades again. After each step
+// the relays are the Pods they were, each block has the state it had, and
+// dra-voip-node and voip-controller run the step's images without having
+// ended. A failed run keeps its snapshots, logs and helm history in
+// -evidence, if set.
 func TestUpgradeRollback(t *testing.T) {
 	if *upgradeBase == "" {
 		t.Fatal("no -upgrade-base")
@@ -110,6 +110,12 @@ func TestUpgradeRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Helm upgrades no CRDs, so the rollback keeps HEAD's.
+	out, err = kind.Command(root, "make", "apply-crds", "KUBECTL=kubectl --kubeconfig "+filepath.Join(c.Dir, "kubeconfig"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("make apply-crds: %s", out)
 	upgrade := []string{"upgrade", "dra-voip", filepath.Join(root, "deployments", "helm", "dra-voip"), "--reset-then-reuse-values",
 		"--wait", "--timeout", "5m", "--set", "images.node=" + d[0], "--set", "images.controller=" + d[1],
 		"--set", "relay.image=" + d[2], "--set", "relay.rtpengineImage=" + d[3]}
