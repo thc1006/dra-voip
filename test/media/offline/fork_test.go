@@ -17,6 +17,7 @@ limitations under the License.
 package offline
 
 import (
+	"fmt"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -49,6 +50,8 @@ func TestForked(t *testing.T) {
 	sight := sights{hosts: map[string]string{"ua-d": "tap-ua-2"}, first: "tap-cp"}
 	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
 	ok := runjson.CaptureHealth{Capture: "tap-ua-2", Ready: runjson.Ready{OK: true}, Stop: runjson.StopHealth{OK: true}, Drops: runjson.Drops{OK: true}}
+	cp := ok
+	cp.Capture = "tap-cp"
 	notReady := ok
 	notReady.Ready.OK = false
 	for _, tc := range []struct {
@@ -64,7 +67,7 @@ func TestForked(t *testing.T) {
 		{"no SIP from ua-d", ringing[:1], ok, "capture-completeness void observation-requirement/capture-ready: no SIP to and from ua-d"},
 		{"no SIP to ua-d", ringing[1:], ok, "capture-completeness void observation-requirement/capture-ready: no SIP to and from ua-d"},
 	} {
-		r := runjson.Run{Start: t0, End: t0.Add(time.Minute), CaptureHealth: []runjson.CaptureHealth{tc.health}}
+		r := runjson.Run{Start: t0, End: t0.Add(time.Minute), CaptureHealth: []runjson.CaptureHealth{cp, tc.health}}
 		pts := []seen{{Point: Point{ID: "tap-cp"}, udps: call}, {Point: Point{ID: "tap-ua-2"}, udps: tc.tap}}
 		var got []string
 		for i, j := range forked(r, topology.G0a(), c, "ua-d", pts, sight) {
@@ -96,7 +99,9 @@ func TestForked(t *testing.T) {
 func TestForkedNoInvite(t *testing.T) {
 	sipD := netip.MustParseAddrPort("10.77.10.24:5060")
 	ok := runjson.CaptureHealth{Capture: "tap-ua-2", Ready: runjson.Ready{OK: true}, Stop: runjson.StopHealth{OK: true}, Drops: runjson.Drops{OK: true}}
-	r := runjson.Run{Start: t0, End: t0.Add(time.Minute), CaptureHealth: []runjson.CaptureHealth{ok}}
+	cp := ok
+	cp.Capture = "tap-cp"
+	r := runjson.Run{Start: t0, End: t0.Add(time.Minute), CaptureHealth: []runjson.CaptureHealth{cp, ok}}
 	pts := []seen{{Point: Point{ID: "tap-cp"}}, {Point: Point{ID: "tap-ua-2"}, udps: []capture.UDP{{Src: sipKam, Dst: sipD}, {Src: sipD, Dst: sipKam}}}}
 	sight := sights{hosts: map[string]string{"ua-d": "tap-ua-2"}, first: "tap-cp"}
 	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
@@ -116,6 +121,75 @@ func TestForkedNoInvite(t *testing.T) {
 	}
 }
 
+// TestForkedCaptureNotWhole judges faults of the fork's SIP and NG with
+// tap-cp whole and with drops there. One that a lost message explains is
+// void with drops; one that tap-cp saw fails in both. The drops add a
+// void of their own.
+func TestForkedCaptureNotWhole(t *testing.T) {
+	sipD := netip.MustParseAddrPort("10.77.10.24:5060")
+	relay := topology.G0a().Relays[0]
+	ngKam, ngRelay := netip.MustParseAddrPort("10.77.10.5:34567"), netip.AddrPortFrom(relay.IP, relay.NGPort)
+	invite := "INVITE sip:ua-b@10.77.10.22 SIP/2.0"
+	msg := func(src, dst netip.AddrPort, start, cseq string) capture.UDP {
+		return capture.UDP{At: t0, Src: src, Dst: dst, Payload: sipMsg(start, cseq, "10.77.10.21:4000")}
+	}
+	cancel, ringing487 := msg(sipKam, sipD, "CANCEL sip:ua-b@10.77.10.22 SIP/2.0", "1 CANCEL"), msg(sipD, sipKam, "SIP/2.0 487 Request Terminated", "1 INVITE")
+	sip := func(end ...capture.UDP) []capture.UDP {
+		return append([]capture.UDP{msg(sipA, sipKam, invite, "1 INVITE"), msg(sipKam, sipD, invite, "1 INVITE"), msg(sipD, sipKam, "SIP/2.0 180 Ringing", "1 INVITE")}, end...)
+	}
+	// ng is an NG command naming via-branch via and the relay's reply to it.
+	ng := func(cookie, cmd, via, result string) []capture.UDP {
+		return []capture.UDP{
+			{At: t0, Src: ngKam, Dst: ngRelay, Payload: fmt.Appendf(nil, "%s d7:call-id2:c17:command%d:%s10:via-branch%d:%se", cookie, len(cmd), cmd, len(via), via)},
+			{At: t0, Src: ngRelay, Dst: ngKam, Payload: fmt.Appendf(nil, "%s d6:result%d:%se", cookie, len(result), result)},
+		}
+	}
+	offerB, offerD, answer := ng("o1", "offer", "z9b", "ok"), ng("o2", "offer", "z9d", "ok"), ng("a1", "answer", "z9b", "ok")
+	whole := runjson.CaptureHealth{Capture: "tap-cp", Ready: runjson.Ready{OK: true}, Stop: runjson.StopHealth{OK: true}, Drops: runjson.Drops{OK: true}}
+	drops := whole
+	drops.Drops.OK = false
+	sight := sights{hosts: map[string]string{"ua-d": "tap-ua-2"}, first: "tap-cp"}
+	const holds, fail, void = "holds", "fail content/fork", "void observation-requirement/input"
+	good := slices.Concat(sip(cancel, ringing487), offerB, offerD, answer, ng("b1", "delete", "z9d", "ok"))
+	for _, tc := range []struct {
+		name    string
+		cp      []capture.UDP
+		sip, ng [2]string // with tap-cp whole, with drops
+	}{
+		{"no fault", good, [2]string{holds, holds}, [2]string{holds, holds}},
+		{"no CANCEL", slices.Concat(sip(ringing487), good[5:]), [2]string{fail, void}, [2]string{holds, holds}},
+		{"ua-d answered", slices.Concat(sip(cancel, msg(sipD, sipKam, "SIP/2.0 200 OK", "1 INVITE")), good[5:]), [2]string{fail, fail}, [2]string{holds, holds}},
+		{"no branch delete", slices.Concat(good[:5], offerB, offerD, answer), [2]string{holds, holds}, [2]string{fail, void}},
+		{"branch delete refused", slices.Concat(good[:5], offerB, offerD, answer, ng("b1", "delete", "z9d", "error")), [2]string{holds, holds}, [2]string{fail, void}},
+		{"answered branch deleted", slices.Concat(good[:5], offerB, offerD, answer, ng("b1", "delete", "z9b", "ok")), [2]string{holds, holds}, [2]string{fail, fail}},
+		{"two offers with one via-branch", slices.Concat(good[:5], offerB, ng("o2", "offer", "z9b", "ok"), answer), [2]string{holds, holds}, [2]string{fail, void}},
+		{"third offer", slices.Concat(good, ng("o3", "offer", "z9x", "ok")), [2]string{holds, holds}, [2]string{fail, fail}},
+	} {
+		for i, health := range []runjson.CaptureHealth{whole, drops} {
+			r := runjson.Run{Start: t0, End: t0.Add(time.Minute), CaptureHealth: []runjson.CaptureHealth{health}}
+			pts := []seen{{Point: Point{ID: "tap-cp"}, udps: tc.cp}, {Point: Point{ID: "tap-ua-2"}}}
+			js := forked(r, topology.G0a(), g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}, "ua-d", pts, sight)
+			var got []string
+			for _, j := range js {
+				if slices.Contains(j.Evidence, "tap-cp") {
+					key := ""
+					if len(j.Reasons) > 0 {
+						key = " " + string(judge.KeyOf(j.Reasons[0]))
+					}
+					got = append(got, string(j.Result)+key)
+				}
+			}
+			want := []string{tc.sip[i], tc.ng[i]}
+			if i == 1 {
+				want = append(want, "void observation-requirement/capture-drops")
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s, tap-cp's drops ok %t: %q, want %q", tc.name, health.Drops.OK, got, want)
+			}
+		}
+	}
+}
+
 // TestAnalyzeFork adds the fork judgments to a run whose input names the
 // UA that only rang, and none to one that names none. The run's call is
 // ua-a's to ua-b; tap-cp, which sees ua-d here, has no health in run.json
@@ -131,7 +205,7 @@ func TestAnalyzeFork(t *testing.T) {
 	}{
 		{"", nil},
 		{"ua-d", []string{
-			"fork fail content/fork: fork sip canceled: no INVITE between 10.77.0.10:5060 and 10.77.0.24:5060",
+			"fork void observation-requirement/input: fork sip canceled: not in the capture: no INVITE between 10.77.0.10:5060 and 10.77.0.24:5060",
 			"fork void observation-requirement/input: fork ng deleted: no NG command of the call in the capture",
 			"capture-completeness void observation-requirement/capture-ready: run.json has no health of tap-cp; observation-requirement/capture-ready: no SIP to and from ua-d",
 		}},
