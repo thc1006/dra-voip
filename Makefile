@@ -288,9 +288,11 @@ test-clockprobe:
 	hack/lab/clockprobe/container_test.sh
 
 # Helm never upgrades the chart's crds/: run this before each helm upgrade.
+# Helm owns the fields of the CRDs it installed, so a changed schema
+# conflicts without --force-conflicts.
 KUBECTL ?= kubectl
 apply-crds:
-	$(KUBECTL) apply --server-side --field-manager=dra-voip-crds -f deployments/helm/dra-voip/crds/
+	$(KUBECTL) apply --server-side --force-conflicts --field-manager=dra-voip-crds -f deployments/helm/dra-voip/crds/
 
 # nftclock, static, for nft-helper containers to mount read-only.
 nftclock:
