@@ -480,7 +480,7 @@ func TestHits(t *testing.T) {
 }
 
 // kindJudges are the judges of the kind runs in testdata.
-var kindJudges = map[string]func(string) ([]g1.Observation, error){"m16": M16, "ng05": NG05, "m17": M17}
+var kindJudges = map[string]func(string) ([]g1.Observation, error){"m16": M16, "ng05": NG05, "m17": M17, "m17bc": M17BeforeChild}
 
 // R ended with a termination record. Without a quarantine the run fails,
 // also when neither fault-hits.log, hold.log nor ss shows the fault.

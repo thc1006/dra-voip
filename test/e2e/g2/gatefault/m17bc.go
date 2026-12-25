@@ -37,13 +37,12 @@ import (
 // checkedLine is what voip-relay logs once RTPengine passed its checks.
 var checkedLine = regexp.MustCompile(`^time=\S+ level=INFO msg="rtpengine passed its checks" epoch=(\S+)$`)
 
-// Squatted is what a run of M17's before-child variant left: the hits,
-// hold.log, RTPengine's port, the PID of the socket that took the port
-// before RTPengine started and the ss listing of the port taken then,
-// R's epoch, whether R's relay logged that RTPengine passed its checks,
-// R's journal, and what the reuse check kept.
+// Squatted is what a run of M17's before-child variant left: hold.log,
+// RTPengine's port, the PID of the socket that took the port before
+// RTPengine started and the ss listing of the port taken then, R's epoch,
+// whether R's relay logged that RTPengine passed its checks, R's journal,
+// and what the reuse check kept.
 type Squatted struct {
-	Hits     []string
 	Hold     []HoldEvent
 	Port     uint16
 	Squatter string
@@ -95,32 +94,33 @@ func M17Squatted(s Squatted) g1.Observation {
 // leaves the run void, and so does no termination when the node's socket
 // scan quarantined R's block first.
 func M17Refused(s Squatted) g1.Observation {
-	var fails, voids []string
+	var f findings
+	shown := s.hit() || s.held()
 	want := fmt.Sprintf("socket 127.0.0.1:%d of relayBackend is not rtpengine's", s.Port)
 	if s.JournalCut != nil {
-		voids = append(voids, s.JournalCut.Error())
+		f.voids = append(f.voids, s.JournalCut.Error())
 	}
 	for _, r := range s.Journal {
 		switch {
 		case r.Kind != journal.Terminated:
-			fails = append(fails, fmt.Sprintf("the journal has record %d of kind %v", r.Seq, r.Kind))
+			f.add(shown, fmt.Sprintf("the journal has record %d of kind %v", r.Seq, r.Kind))
 		case r.Result != want:
-			voids = append(voids, fmt.Sprintf("R ended for another cause: %q", r.Result))
+			f.voids = append(f.voids, fmt.Sprintf("R ended for another cause: %q", r.Result))
 		}
 	}
 	if s.Checked && s.held() {
-		fails = append(fails, fmt.Sprintf("RTPengine passed its checks with the squatter on port %d", s.Port))
+		f.fails = append(f.fails, fmt.Sprintf("RTPengine passed its checks with the squatter on port %d", s.Port))
 	} else if s.Cut != nil {
-		voids = append(voids, "relay-R.log: "+s.Cut.Error())
+		f.voids = append(f.voids, "relay-R.log: "+s.Cut.Error())
 	}
 	ready := slices.ContainsFunc(s.Events, func(e events.Event) bool {
 		var d struct{ Epoch string }
 		return e.Kind == "epoch-ready" && json.Unmarshal(e.Data, &d) == nil && d.Epoch == s.Epoch
 	})
 	if ready {
-		fails = append(fails, fmt.Sprintf("R's epoch %s was ready to register", s.Epoch))
+		f.add(shown, fmt.Sprintf("R's epoch %s was ready to register", s.Epoch))
 	} else if s.NodeCut != nil {
-		voids = append(voids, "node.log: "+s.NodeCut.Error())
+		f.voids = append(f.voids, "node.log: "+s.NodeCut.Error())
 	}
 	scanned := slices.ContainsFunc(s.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
 		return q.Spec.Node == s.Node && q.Spec.Block == s.Block && q.Spec.Reason == "ForeignSocket"
@@ -128,15 +128,15 @@ func M17Refused(s Squatted) g1.Observation {
 	switch {
 	case slices.ContainsFunc(s.Journal, func(r journal.Record) bool { return r.Kind == journal.Terminated }):
 	case scanned && !ready:
-		voids = append(voids, "the node's scan found the squatter first")
+		f.voids = append(f.voids, "the node's scan found the squatter first")
 	case s.JournalCut != nil: // void already
 	default:
-		fails = append(fails, "the journal has no termination")
+		f.add(shown, "the journal has no termination")
 	}
 	if s.Relay.State.Terminated == nil {
-		fails = append(fails, "R's relay container did not end")
+		f.add(shown, "R's relay container did not end")
 	}
-	return g1.NewObservation("m17bc-refused", fails, voids)
+	return g1.NewObservation("m17bc-refused", f.fails, f.voids)
 }
 
 // M17BeforeChild judges a run of M17's before-child variant from the
@@ -144,9 +144,6 @@ func M17Refused(s Squatted) g1.Observation {
 func M17BeforeChild(dir string) ([]g1.Observation, error) {
 	var s Squatted
 	var err error
-	if s.Hits, err = ReadHits(filepath.Join(dir, "fault-hits.log")); err != nil {
-		return nil, err
-	}
 	if s.Hold, err = ReadHold(filepath.Join(dir, "hold.log")); err != nil {
 		return nil, err
 	}
@@ -182,6 +179,15 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{Precondition(s.Hits, fault.RelayBeforeChild+" pause"), M17Squatted(s), M17Refused(s),
-		quarantined("m17bc-quarantined", s.Kept, true)}, obs...), nil
+	s.Hit = Hits(dir, fault.RelayBeforeChild+" pause")
+	return append(s.rows(), obs...), nil
+}
+
+// rows are the observations of M17's before-child variant but Common's. R
+// writes a termination only once ConfirmStart passed, and its block is
+// then Serving. An R that ended before leaves no record, and its block may
+// be cleaned.
+func (s Squatted) rows() []g1.Observation {
+	return []g1.Observation{s.Hit, M17Squatted(s), M17Refused(s),
+		quarantined("m17bc-quarantined", s.Kept, s.hit() || s.held() || hasKind(s.Journal, journal.Terminated))}
 }
