@@ -1275,6 +1275,7 @@ check "go image: compiled from the vendored export" grep -qxF 'vendored context'
 check "go image: compiled without a network or a layer cache" \
   grep -qF -- '--no-cache --network none --build-arg NAMES=voip-relay --output' "$FAKE_STORE.compile"
 check "go image: compiled with BuildKit" grep -qxF 'buildkit 1' "$FAKE_STORE.compile"
+check "go image: no image of a step kept" test "$(cat "$FAKE_STORE.compile" "$FAKE_STORE.build" | grep -c -- '--layers=false')" -eq 2
 check "go image: built from the compiled command" grep -qxF 'compiled context' "$FAKE_STORE.build"
 check "go image: log starts with the compile's" test "$(head -n 1 "$tmp/go/_output/images"/voip-relay.*.log)" == "compile goone"
 check "go image: version is the commit" grep -qF -- "--build-arg VERSION=${commit:0:12} " "$FAKE_STORE.build"
@@ -1306,6 +1307,7 @@ cp "$tmp/runtime" "$tmp/bin/docker"
 runtime=docker go_run voip-relay godocker
 check "go image on docker: exit 0" rc_is 0
 check "go image on docker: no --timestamp" not grep -qF -- --timestamp "$FAKE_STORE.build"
+check "go image on docker: no --layers" not grep -qF -- --layers "$FAKE_STORE.compile" "$FAKE_STORE.build"
 go_run "voip-relay voip-controller" goboth
 check "two go images: exit 0" rc_is 0
 check "two go images: one compile of both" test "$(grep -c -- '--output' "$FAKE_STORE.compile")" -eq 1 -a \
