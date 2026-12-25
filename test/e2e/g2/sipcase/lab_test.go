@@ -162,32 +162,48 @@ func TestLabSpec(t *testing.T) {
 
 // labFake plays podman and the UAs' sip.log on the UA VMs of lab.G0b().
 // It records each call as the VM and podman's verb and UA, or "bound"
-// and the UA for a read of its sip.log. The podman of VM left lists a
-// container; UA exit1 exits with 1; the wait for hang lasts until its
-// context ends; unbound never writes sip.log; the read of lost's fails.
+// and the UA for a read of its sip.log; not podman container's, and none
+// whose context has ended.
 type labFake struct {
-	ran                              []string
-	runs                             map[string]string // a UA's podman run arguments
-	left, exit1, hang, unbound, lost string
+	ran  []string
+	runs map[string]string // a UA's podman run arguments
+
+	left, noPs      string // the VMs with a container of a lab run, and whose podman ps fails
+	taken, down     string // the UAs whose name another run's container has, and whose podman's ssh fails
+	dropped         string // the verb and UA of the call whose ssh is lost
+	unbound, exited string // the UAs that never write sip.log, and that exit without
+	early           string // the UA that exits soon after it wrote sip.log
+	lost            string // the UA whose sip.log cannot be read
+	exit1, hang     string // the UAs that exit with 1, and that never exit
+
+	cut    string // the verb and UA of the call that cancel comes in
+	cancel context.CancelFunc
 }
 
 func (f *labFake) exec(ctx context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
 	vm := map[string]string{"dravoip@10.78.0.21": "ua-1", "dravoip@10.78.0.22": "ua-2"}[argv[len(argv)-3]]
 	w := strings.Split(strings.Trim(argv[len(argv)-1], "'"), "' '")[4:]
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	if out, ok := strings.CutSuffix(w[0], "/out/sip.log"); ok {
 		ua := path.Base(out)
 		f.ran = append(f.ran, vm+" bound "+ua)
 		switch ua {
-		case f.unbound:
+		case f.unbound, f.exited:
 			return nil, nil, &lab.ExitError{Code: 3}
 		case f.lost:
 			return nil, nil, &lab.ExitError{Code: 255}
 		}
 		return nil, nil, nil
 	}
+	args := strings.Join(w, " ")
 	if w[0] == "ps" || w[0] == "network" {
 		f.ran = append(f.ran, vm+" "+w[0])
-		if w[0] == "ps" && vm == f.left {
+		switch {
+		case w[0] == "ps" && vm == f.noPs:
+			return nil, nil, &lab.ExitError{Code: 255}
+		case vm == f.left && strings.HasPrefix(args, "ps -a --filter label=io.dravoip.tool=g0run "):
 			return []byte("dravoip-g0b-ua-a\n"), nil, nil
 		}
 		return nil, nil, nil
@@ -195,10 +211,31 @@ func (f *labFake) exec(ctx context.Context, argv []string, _ []byte) ([]byte, []
 	ua := strings.TrimPrefix(w[len(w)-1], "dravoip-g0b-")
 	if w[0] == "run" {
 		ua = strings.TrimPrefix(w[slices.Index(w, "--name")+1], "dravoip-g0b-")
-		f.runs[ua] = strings.Join(w, " ")
+		f.runs[ua] = args
 	}
-	f.ran = append(f.ran, vm+" "+w[0]+" "+ua)
+	if w[0] != "container" {
+		f.ran = append(f.ran, vm+" "+w[0]+" "+ua)
+	}
 	switch {
+	case ua == f.down:
+		return nil, nil, &lab.ExitError{Code: 255}
+	case w[0]+" "+ua == f.dropped:
+		return nil, nil, &lab.ExitError{Code: 255}
+	case w[0]+" "+ua == f.cut:
+		f.cancel()
+		return nil, nil, ctx.Err()
+	case w[0] == "run" && ua == f.taken:
+		return nil, nil, &lab.ExitError{Code: 125, Stderr: "the container name is already in use"}
+	case strings.HasPrefix(args, "container inspect") && strings.Contains(args, `"io.dravoip.run"`):
+		if ua == f.taken {
+			return []byte("r0\n"), nil, nil
+		}
+		return []byte("r1\n"), nil, nil
+	case strings.HasPrefix(args, "container inspect"):
+		if ua == f.exited || ua == f.early {
+			return []byte("exited\n"), nil, nil
+		}
+		return []byte("running\n"), nil, nil
 	case w[0] == "wait" && ua == f.hang:
 		<-ctx.Done()
 		return nil, nil, ctx.Err()
@@ -225,9 +262,20 @@ func TestLabRun(t *testing.T) {
 			err: "dravoip-g0b-ua-d did not exit within"},
 		{name: "callee not bound", f: labFake{unbound: "ua-c"}, want: slices.Concat(start[:9], []string{"ua-1 stop ua-a", "ua-1 stop ua-c", "ua-2 stop ua-b"}, end[:4]),
 			err: "ua-c did not bind its SIP socket"},
+		{name: "callee exits unbound", f: labFake{exited: "ua-c"}, want: slices.Concat(start[:9], []string{"ua-1 stop ua-a", "ua-1 stop ua-c", "ua-2 stop ua-b"}, end[:4]),
+			err: "ua-c exited before it bound its SIP socket"},
+		{name: "callee exits early", f: labFake{early: "ua-c"}, want: slices.Concat(start, waits, end)},
 		{name: "read fails", f: labFake{lost: "ua-b"}, want: slices.Concat(start[:7], []string{"ua-1 stop ua-c", "ua-2 stop ua-b"}, end[:3]),
 			err: "waiting for ua-b's sip.log"},
 		{name: "leftover", f: labFake{left: "ua-1"}, want: start[:4], err: "cannot start on ua-1"},
+		{name: "ps fails", f: labFake{noPs: "ua-1"}, want: start[:3], err: "cannot start on ua-1"},
+		{name: "name taken", f: labFake{taken: "ua-c"}, want: slices.Concat(start[:6], []string{"ua-2 stop ua-b"}, end[:2]), err: `ua-c is of run "r0", not r1`},
+		{name: "VM lost at a start", f: labFake{down: "ua-c"}, want: slices.Concat(start[:6], []string{"ua-2 stop ua-b"}, end[:2]), err: "container inspect"},
+		{name: "ssh lost in a start", f: labFake{dropped: "run ua-c"}, want: slices.Concat(start[:6], []string{"ua-1 stop ua-c", "ua-2 stop ua-b"}, end[:3]), err: "ssh to 10.78.0.21"},
+		{name: "ssh lost in a wait", f: labFake{dropped: "wait ua-d"}, want: slices.Concat(start, waits[:1], []string{"ua-2 stop ua-d"}, waits[1:], end), err: "ssh to 10.78.0.22"},
+		{name: "canceled at a start", f: labFake{cut: "run ua-b"}, want: slices.Concat(start[:5], []string{"ua-2 stop ua-b"}, end[:2]), err: "context canceled"},
+		{name: "canceled at a wait", f: labFake{cut: "wait ua-d"},
+			want: slices.Concat(start, waits[:1], []string{"ua-2 stop ua-d", "ua-1 stop ua-a", "ua-1 stop ua-c", "ua-2 stop ua-b"}, end), err: "context canceled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _ := fakeSSH(t, new([]string), "")
@@ -236,16 +284,28 @@ func TestLabRun(t *testing.T) {
 			dir := t.TempDir()
 			pull := pullOutputs
 			t.Cleanup(func() { pullOutputs = pull })
-			pullOutputs = func(_ context.Context, _ lab.Exec, _ lab.SSH, _ lab.Lab, d, runID string, calls ...g0a.Call) (map[string]lab.Manifest, error) {
+			pullOutputs = func(ctx context.Context, _ lab.Exec, _ lab.SSH, _ lab.Lab, d, runID string, calls ...g0a.Call) (map[string]lab.Manifest, error) {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
 				f.ran = append(f.ran, "pull")
 				if d != dir || runID != "r1" || !slices.Equal(calls, labCalls) {
 					t.Errorf("pulled %s, %s, %v; want %s, r1, %v", d, runID, calls, dir, labCalls)
 				}
 				return nil, nil
 			}
-			err := labRun(t.Context(), f.exec, s, lab.G0b(), topology.G0b(), dir, "r1", labCalls, []string{"ua-a", "ua-d"}, 100*time.Millisecond)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f.cancel = cancel
+			err := labRun(ctx, f.exec, s, lab.G0b(), topology.G0b(), dir, "r1", labCalls, []string{"ua-a", "ua-d"}, 100*time.Millisecond)
 			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("labRun() = %v, want %q", err, tc.err)
+			}
+			if err != nil && strings.Contains(err.Error(), "did not exit within") != (f.hang != "") {
+				t.Errorf("labRun() = %v, want the limit named only when a UA passed it", err)
+			}
+			if n := strings.Count(strings.Join(f.ran, "\n"), "bound "+f.exited); f.exited != "" && n != 1 {
+				t.Errorf("read %s's sip.log %d times, want once, as it had exited", f.exited, n)
 			}
 			// labBound reads sip.log as often as the time allows.
 			if got := slices.Compact(f.ran); !slices.Equal(got, tc.want) {

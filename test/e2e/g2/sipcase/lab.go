@@ -114,7 +114,8 @@ func labSpec(t topology.Topology, ua topology.UA, runID string, script bool) con
 // has not exited within limit of the wait for it, pulls every UA's
 // outputs into dir, also after a UA failed, and removes the containers.
 // It starts nothing on a VM that has a container of a G0b run or of
-// another lab run, running or not.
+// another lab run, running or not; the caller holds the lab lock, so no
+// other lab run starts one meanwhile.
 func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.Topology, dir, runID string, calls []g0a.Call, scripted []string, limit time.Duration) (err error) {
 	var callees, callers []string
 	for _, c := range calls {
@@ -138,9 +139,25 @@ func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.To
 		spec containers.Spec
 	}
 	var started []labUA
+	// end runs op, a stop or a removal, on u's container if it is this
+	// run's: a start may have found the name taken.
+	end := func(u labUA, op func(context.Context, string) error) error {
+		ctx := context.WithoutCancel(ctx)
+		run, err := u.rt.Label(ctx, u.spec.Name, "io.dravoip.run")
+		if err == nil && run != runID {
+			err = fmt.Errorf("%s is of run %q, not %s", u.spec.Name, run, runID)
+		}
+		if err != nil {
+			return err
+		}
+		return op(ctx, u.spec.Name)
+	}
+	stop := func(u labUA) error {
+		return end(u, func(ctx context.Context, name string) error { return u.rt.Stop(ctx, name, stopWait) })
+	}
 	defer func() {
 		for _, u := range started {
-			err = errors.Join(err, u.rt.Remove(context.WithoutCancel(ctx), u.spec.Name))
+			err = errors.Join(err, end(u, u.rt.Remove))
 		}
 	}()
 	start := func(name string) error {
@@ -164,7 +181,7 @@ func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.To
 			}
 		}
 		for _, c := range calls {
-			if err := labBound(ctx, e, s, l, runID, c.Callee, limit); err != nil {
+			if err := labBound(ctx, e, s, l, t, runID, c.Callee, limit); err != nil {
 				return err
 			}
 			if err := start(c.Caller); err != nil {
@@ -177,7 +194,7 @@ func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.To
 	// Callers first: a callee takes its caller's BYE.
 	for _, u := range slices.Backward(started) {
 		if err != nil {
-			errs = append(errs, u.rt.Stop(context.WithoutCancel(ctx), u.spec.Name, stopWait))
+			errs = append(errs, stop(u))
 			continue
 		}
 		wctx, cancel := context.WithTimeout(ctx, limit)
@@ -185,8 +202,10 @@ func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.To
 		cancel()
 		switch {
 		case werr != nil:
-			errs = append(errs, fmt.Errorf("%s did not exit within %v: %w", u.spec.Name, limit, werr),
-				u.rt.Stop(context.WithoutCancel(ctx), u.spec.Name, stopWait))
+			if errors.Is(wctx.Err(), context.DeadlineExceeded) {
+				werr = fmt.Errorf("%s did not exit within %v: %w", u.spec.Name, limit, werr)
+			}
+			errs = append(errs, werr, stop(u))
 		case code != 0:
 			errs = append(errs, fmt.Errorf("%s exited with %d", u.spec.Name, code))
 		}
@@ -196,19 +215,28 @@ func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.To
 }
 
 // labBound waits up to limit for ua of run runID to bind its SIP socket,
-// which sipua shows by creating sip.log.
-func labBound(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, runID, ua string, limit time.Duration) error {
+// which sipua shows by creating sip.log, or to exit without.
+func labBound(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.Topology, runID, ua string, limit time.Duration) error {
 	vm, err := l.HostOf(ua)
 	if err != nil {
 		return err
 	}
 	log := path.Join(g0b.RunsDir, runID, ua, "out/sip.log")
+	rt := g0b.RemoteRuntime(e, s, vm.Mgmt)
 	var serr error
+	var exited bool
 	_, ok := e2ekind.WaitFor(limit, func() bool {
+		// The state first: a UA that has exited writes no sip.log after. A
+		// state that cannot be read is read again.
+		state, _ := g0b.QueryUA(ctx, rt, t.Network+"-"+ua, runID)
 		_, serr = fs.Stat(s.FS(ctx, e, vm.Mgmt), log[1:])
-		return !errors.Is(serr, fs.ErrNotExist)
+		unbound := errors.Is(serr, fs.ErrNotExist)
+		exited = unbound && state == g0b.UAExited
+		return exited || !unbound
 	})
 	switch {
+	case exited:
+		return fmt.Errorf("%s exited before it bound its SIP socket: no %s on %s", ua, log, vm.Name)
 	case !ok:
 		return fmt.Errorf("%s did not bind its SIP socket within %v: no %s on %s", ua, limit, log, vm.Name)
 	case serr != nil:
