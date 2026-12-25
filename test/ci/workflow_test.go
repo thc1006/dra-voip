@@ -82,7 +82,7 @@ var (
 var kindJobs = []string{"kind", "demo", "g1-kind", "relay-rules", "upgrade-kind"}
 
 // kindLegs are the legs of g1-kind's matrix that the kind runners take.
-var kindLegs = []string{"K01 D05 K02", "K02 K03"}
+var kindLegs = []string{"K02 K03"}
 
 // Each leg of g1-kind goes where the list in its runs-on says: a leg
 // renamed in the matrix but not in the list would move to the hosted
