@@ -79,6 +79,7 @@ func TestThroughGate(t *testing.T) {
 }
 
 func TestNG03(t *testing.T) {
+	const cutName = "the port-forward's record cut"
 	for _, tc := range []struct {
 		name   string
 		change func(*Through)
@@ -93,6 +94,7 @@ func TestNG03(t *testing.T) {
 		{"one packet to the backend", func(t *Through) {
 			t.Tables["worker-a"][tested].Counters["backend-relay"] = NftCounter{Handle: 10, Packets: 1}
 		}, []runjson.JudgmentResult{"holds", "holds"}},
+		{cutName, func(*Through) {}, []runjson.JudgmentResult{"void", "holds"}},
 		{"connected as nobody", func(t *Through) { t.Connects["nobody"] = "connected c1 d6:result4:ponge" }, []runjson.JudgmentResult{"fail", "holds"}},
 		{"connected as nobody, no rules after the requests", func(t *Through) {
 			rulesLost(&t.Access)
@@ -107,6 +109,9 @@ func TestNG03(t *testing.T) {
 		}
 		files["ng03.json"] = map[string]string{"callID": th.CallID, "offerID": th.OfferID, "deleteID": th.DeleteID}
 		files["ng03-unsent.txt"] = th.Unsent + "\n"
+		if tc.name == cutName {
+			files["connect-port-forward.txt"] = "connected"
+		}
 		dir := writeFiles(t, files)
 		if th.Unsent == "" {
 			var sent []byte
