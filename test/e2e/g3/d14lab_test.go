@@ -37,8 +37,9 @@ import (
 // slices are tainted from their second read, and the quarantines after
 // the revert are there from their second read. voip-controller runs on
 // worker-b, or on FAKE_CONTROLLER_NODE. ssh fails the commands that match
-// FAKE_SSH_FAIL from match FAKE_SSH_FAIL_FROM on, 1 by default. It returns
-// the output directory, the lab's calls and the driver's error.
+// FAKE_SSH_FAIL from match FAKE_SSH_FAIL_FROM on, 1 by default, and else
+// logs what it reads. It returns the output directory, the lab's calls and
+// the driver's error.
 func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	fake := t.TempDir()
@@ -80,7 +81,8 @@ ${FAKE_SSH_FAIL:-""}) second "${FAKE_SSH_FAIL_FROM:-1}" sshfail && exit 1 ;;
 *"tee /var/lib/dra-voip/faults.json"*) cat >` + filepath.Join(fake, "faults.json") + `; exit ;;
 *"cat /var/lib/dra-voip/fault-hits.log"*) echo "$(jq -r '.[0].point' ` + filepath.Join(fake, "faults.json") + `) pause" ;;
 esac
-cat >/dev/null
+in=$(cat)
+[ -z "$in" ] || echo "stdin $in" >>` + calls + `
 `, filepath.Join(state, "bin", "current", "labctl"): `#!/bin/sh
 echo "labctl $*" >>` + calls + `
 [ "$1" = worker-revert ] && [ -n "${FAKE_REVERT_FAIL:-}" ] && exit 1
@@ -104,20 +106,23 @@ echo '{"vm": "worker-a", "name": "d14", "op": "x"}'
 // d14lab.sh snapshots worker-a before relay-1's grant, of its disk or
 // with relay-1's Prepare paused, reverts it after the grants, and leaves
 // what the D14 judge reads. A disk snapshot or revert boots worker-a, so
-// table inet dravoip is put back after each.
+// g3.sh's batch of table inet dravoip is loaded again after each; a memory
+// snapshot or revert keeps the table.
 func TestD14LabVariants(t *testing.T) {
 	// The driver waits for the taint, the watch's first event and the
 	// quarantines, which the fake gives late.
 	slices, bq := "get resourceslices -o json", "get blockquarantines -o json"
+	nft := "ssh dravoip@10.78.0.11 sudo nft -f -\nstdin add table inet dravoip\n"
 	for _, tc := range []struct {
 		variant string
 		want    []string
+		nfts    int
 		obs     int
 	}{
 		{variant: "disk", want: []string{"get relayepochs", "name=voip-controller", "labctl worker-snapshot -state", "-vm worker-a -name d14 -lock-fd 3\n",
-			"logs -n dra-voip-system", "ssh dravoip@10.78.0.11 sudo nft -f -", "create -f", slices, slices, "kubectl slice-event\n", "get blockquarantines",
-			"labctl worker-revert", "logs -n dra-voip-system", "ssh dravoip@10.78.0.11 sudo nft -f -", bq, bq,
-			"ssh dravoip@10.78.0.11 sudo crictl ps -q --label io.kubernetes.pod.namespace=voip-ns1 --label io.kubernetes.pod.name=relay-1", "labctl worker-snapshot-delete"}, obs: 4},
+			"logs -n dra-voip-system", nft, "create -f", slices, slices, "kubectl slice-event\n", "get blockquarantines",
+			"labctl worker-revert", "logs -n dra-voip-system", nft, bq, bq,
+			"ssh dravoip@10.78.0.11 sudo crictl ps -q --label io.kubernetes.pod.namespace=voip-ns1 --label io.kubernetes.pod.name=relay-1", "labctl worker-snapshot-delete"}, nfts: 2, obs: 4},
 		{variant: "memory-after-witness", want: []string{"ssh dravoip@10.78.0.11 sudo tee /var/lib/dra-voip/faults.json", "create -f", "fault-hits.log", "get relayepochs",
 			"name=voip-controller", "labctl worker-snapshot -state", "-lock-fd 3 -memory", "ssh dravoip@10.78.0.11 sudo touch /var/lib/dra-voip/d14-release", slices, slices, "create -f",
 			"pod/relay-2", "get -n voip-ns1 pod relay-2 -o json", "kubectl slice-event\n", "labctl worker-revert", "ssh dravoip@10.78.0.11 sudo ss -HKtnp dport = :443 && sudo touch /var/lib/dra-voip/d14-release\n",
@@ -130,6 +135,9 @@ func TestD14LabVariants(t *testing.T) {
 			}
 			if !labfake.InOrder(calls, tc.want) {
 				t.Errorf("d14lab.sh's calls are not %q in order:\n%s", tc.want, calls)
+			}
+			if n := strings.Count(calls, "nft -f"); n != tc.nfts {
+				t.Errorf("d14lab.sh ran nft -f %d times, want %d:\n%s", n, tc.nfts, calls)
 			}
 			if obs, err := D14(out); err != nil || len(obs) != tc.obs {
 				t.Errorf("D14() of d14lab.sh's run = %d observations, %v; want %d, nil", len(obs), err, tc.obs)
@@ -244,6 +252,15 @@ func TestD14LabCleanFails(t *testing.T) {
 		if armed := strings.Contains(calls, "sudo tee /var/lib/dra-voip/faults.json"); err == nil || armed != tc.armed {
 			t.Errorf("d14lab.sh with removal %s failing: error %v, armed %t; want an error, armed %t; calls\n%s", tc.from, err, armed, tc.armed, calls)
 		}
+	}
+}
+
+// A failed load of table inet dravoip stops the run before relay-1, and
+// the snapshot is still deleted.
+func TestD14LabNftFails(t *testing.T) {
+	_, calls, err := runD14Lab(t, "D14_VARIANT=disk", "FAKE_SSH_FAIL=*nft -f -*")
+	if err == nil || strings.Contains(calls, "create -f") || !strings.Contains(calls, "labctl worker-snapshot-delete") {
+		t.Errorf("d14lab.sh with a failed nft load: error %v, calls\n%s\nwant an error, no relay created and the snapshot deleted", err, calls)
 	}
 }
 
