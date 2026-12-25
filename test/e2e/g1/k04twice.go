@@ -96,7 +96,6 @@ func TwoContainers(w Twice) Observation {
 	after, ok := Since(w.Record, w.Mark)
 	if !ok {
 		c.voidf("observation-requirement", "dra-voip-node's record has a gap or is not the one of event %d", w.Mark.Seq)
-		return c.done()
 	}
 	proto, local := socketOf(w.Gate)
 	epochs, refused, quarantined := map[string]bool{}, false, false
@@ -135,7 +134,7 @@ func TwoContainers(w Twice) Observation {
 			}
 		}
 	}
-	if len(epochs) != 1 {
+	if len(epochs) > 1 || ok && len(epochs) == 0 {
 		c.fail("claim %s was authorized %d epochs", uid, len(epochs))
 	}
 	how := ""
@@ -148,17 +147,17 @@ func TwoContainers(w Twice) Observation {
 		slices.ContainsFunc(st, func(s corev1.ContainerStatus) bool { return s.Ready }) {
 		how = fmt.Sprintf("container %s ended with exit code %d and no epoch: %+q", st[i].Name, st[i].State.Terminated.ExitCode, st[i].State.Terminated.Message)
 	}
-	if how == "" {
+	if how == "" && ok {
 		c.voidf("observation-requirement", "no AuthorizeStart of claim %s was refused and no container of %s ended while the other was Ready", uid, w.Pod.Name)
 	}
 	bq := slices.ContainsFunc(w.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
 		return q.Spec.Block == block && q.Spec.Reason == "ForeignSocket"
 	})
-	if len(namespaces) > 1 && (!quarantined || !bq) {
+	if len(namespaces) > 1 && (ok && !quarantined || !bq) {
 		c.fail("sockets of %s were held from %d PID namespaces, but it was Quarantined %v and has a ForeignSocket BlockQuarantine %v", block, len(namespaces), quarantined, bq)
 	}
 	o := c.done()
-	if o.Result != "void" {
+	if o.Result != "void" && how != "" {
 		o.Reasons = append(o.Reasons, runjson.Reason("content/"+c.kind+": "+how))
 	}
 	return o
