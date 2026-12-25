@@ -20,6 +20,7 @@ package g711_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -30,13 +31,21 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g711"
 )
 
-const tableURL = "https://raw.githubusercontent.com/pjsip/pjproject/24abb0677caced2713848078e24611a7ce6d1692/pjmedia/src/pjmedia/alaw_ulaw_table.c"
+// tableURLs hold the same file: GitHub's copy, and a CDN's for when GitHub
+// refuses the download.
+var tableURLs = []string{
+	"https://raw.githubusercontent.com/pjsip/pjproject/24abb0677caced2713848078e24611a7ce6d1692/pjmedia/src/pjmedia/alaw_ulaw_table.c",
+	"https://cdn.jsdelivr.net/gh/pjsip/pjproject@24abb0677caced2713848078e24611a7ce6d1692/pjmedia/src/pjmedia/alaw_ulaw_table.c",
+}
+
+const tableSHA256 = "f260b1c4052592b45f04fb3b2ff6fc3f9b80fbe3b492b9dc50a2c4f2563dc973"
 
 var numRE = regexp.MustCompile(`-?(?:0[xX][0-9a-fA-F]+|[0-9]+)`)
 
@@ -63,23 +72,38 @@ func table(t *testing.T, src, name string, n int) []int64 {
 	return out
 }
 
-// retryWaits are fetch's waits between its tries, 97 s in all.
-var retryWaits = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second}
+// retryWaits are fetch's waits between its tries, 17 s in all.
+var retryWaits = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second}
 
 // maxRetryAfter bounds the wait that a reply's Retry-After asks for.
-const maxRetryAfter = 30 * time.Second
+const maxRetryAfter = 10 * time.Second
 
-// fetch returns the body of url. It tries again after a connection error, a
-// 403, a 429 or a 5xx, and waits longer if the reply's Retry-After says so.
-func fetch(t *testing.T, client *http.Client, url string) ([]byte, error) {
+// fetch returns the first body it gets from urls, which must have the given
+// SHA-256. If every url fails, it tries them all again after a connection
+// error, a 403, a 429 or a 5xx, and waits longer if a Retry-After says so.
+func fetch(t *testing.T, client *http.Client, sum string, urls ...string) ([]byte, error) {
 	t.Helper()
 	for i := 0; ; i++ {
-		b, after, again, err := get(t.Context(), client, url)
-		if err == nil || !again || i == len(retryWaits) {
-			return b, err
+		var errs []error
+		var wait time.Duration
+		retry := false
+		for _, url := range urls {
+			b, after, again, err := get(t.Context(), client, url)
+			if err == nil {
+				if got := fmt.Sprintf("%x", sha256.Sum256(b)); got != sum {
+					return nil, fmt.Errorf("GET %s: SHA-256 is %s, want %s", url, got, sum)
+				}
+				return b, nil
+			}
+			t.Logf("try %d: %v", i+1, err)
+			errs = append(errs, err)
+			wait = max(wait, after)
+			retry = retry || again
 		}
-		t.Logf("try %d: %v", i+1, err)
-		time.Sleep(max(retryWaits[i], min(after, maxRetryAfter))) //nolint:forbidigo // retry interval
+		if !retry || i == len(retryWaits) {
+			return nil, errors.Join(errs...)
+		}
+		time.Sleep(max(retryWaits[i], min(wait, maxRetryAfter))) //nolint:forbidigo // retry interval
 	}
 }
 
@@ -108,21 +132,25 @@ type roundTripper func(*http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func sumOf(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+
 func TestFetchRetries(t *testing.T) {
+	const noReply, cutShort = 0, 1 // a connection error, and a 200 whose body ends early
 	for _, tc := range []struct {
 		name    string
-		replies []int // 0 is a connection error; the last one repeats
+		replies []int // the last one repeats
 		after   string
 		ok      bool
 		tries   int
 		took    time.Duration
 	}{
 		{"403", []int{403, 200}, "", true, 2, 2 * time.Second},
-		{"429 and no connection", []int{429, 0, 200}, "", true, 3, 7 * time.Second},
-		{"503 five times", []int{503, 503, 503, 503, 503, 200}, "", true, 6, 67 * time.Second},
-		{"503 always", []int{503}, "", false, 7, 97 * time.Second},
+		{"429 and no connection", []int{429, noReply, 200}, "", true, 3, 7 * time.Second},
+		{"body cut short", []int{cutShort, 200}, "", true, 2, 2 * time.Second},
+		{"500, 502 and 503", []int{500, 502, 503, 200}, "", true, 4, 17 * time.Second},
+		{"503 always", []int{503}, "", false, 4, 17 * time.Second},
 		{"404", []int{404, 200}, "", false, 1, 0},
-		{"Retry-After", []int{429, 200}, "20", true, 2, 20 * time.Second},
+		{"Retry-After", []int{429, 200}, "8", true, 2, 8 * time.Second},
 		{"short Retry-After", []int{429, 200}, "0", true, 2, 2 * time.Second},
 		{"long Retry-After", []int{429, 200}, "3600", true, 2, maxRetryAfter},
 	} {
@@ -132,14 +160,18 @@ func TestFetchRetries(t *testing.T) {
 				client := &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
 					code := tc.replies[min(tries, len(tc.replies)-1)]
 					tries++
-					if code == 0 {
+					var body io.Reader = strings.NewReader("table")
+					switch code {
+					case noReply:
 						return nil, errors.New("connection reset")
+					case cutShort:
+						code, body = http.StatusOK, io.MultiReader(strings.NewReader("tab"), iotest.ErrReader(io.ErrUnexpectedEOF))
 					}
 					return &http.Response{StatusCode: code, Status: http.StatusText(code), Header: http.Header{"Retry-After": {tc.after}},
-						Body: io.NopCloser(strings.NewReader("table"))}, nil
+						Body: io.NopCloser(body)}, nil
 				})}
 				start := time.Now()
-				b, err := fetch(t, client, "http://upstream.test/table")
+				b, err := fetch(t, client, sumOf("table"), "http://upstream.test/table")
 				if (err == nil) != tc.ok || tc.ok && string(b) != "table" {
 					t.Errorf("fetch = %q, %v; want ok %v", b, err, tc.ok)
 				}
@@ -151,8 +183,52 @@ func TestFetchRetries(t *testing.T) {
 	}
 }
 
+func TestFetchSources(t *testing.T) {
+	const bad = "not the table"
+	for _, tc := range []struct {
+		name          string
+		first, second []string // each try's body, or "" for a 403; the last one repeats
+		asked         string
+		took          time.Duration
+		err           string
+	}{
+		{"first", []string{"table"}, []string{bad}, "a", 0, ""},
+		{"second", []string{""}, []string{"table"}, "ab", 0, ""},
+		{"second at the next try", []string{""}, []string{"", "table"}, "abab", 2 * time.Second, ""},
+		{"wrong first", []string{bad}, []string{"table"}, "a", 0, "http://a/: SHA-256 is " + sumOf(bad)},
+		{"wrong second", []string{""}, []string{bad}, "ab", 0, "http://b/: SHA-256 is " + sumOf(bad)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				asked := ""
+				client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+					bodies := map[string][]string{"a": tc.first, "b": tc.second}[r.URL.Host]
+					body := bodies[min(strings.Count(asked, r.URL.Host), len(bodies)-1)]
+					asked += r.URL.Host
+					code := http.StatusOK
+					if body == "" {
+						code = http.StatusForbidden
+					}
+					return &http.Response{StatusCode: code, Status: http.StatusText(code), Body: io.NopCloser(strings.NewReader(body))}, nil
+				})}
+				start := time.Now()
+				b, err := fetch(t, client, sumOf("table"), "http://a/", "http://b/")
+				switch {
+				case tc.err == "" && (err != nil || string(b) != "table"):
+					t.Errorf("fetch = %q, %v", b, err)
+				case tc.err != "" && (err == nil || b != nil || !strings.Contains(err.Error(), tc.err)):
+					t.Errorf("fetch = %q, %v; want %q", b, err, tc.err)
+				}
+				if took := time.Since(start); asked != tc.asked || took != tc.took {
+					t.Errorf("asked %q in %v, want %q in %v", asked, took, tc.asked, tc.took)
+				}
+			})
+		})
+	}
+}
+
 func TestUpstreamTables(t *testing.T) {
-	b, err := fetch(t, &http.Client{Timeout: 30 * time.Second}, tableURL)
+	b, err := fetch(t, &http.Client{Timeout: 15 * time.Second}, tableSHA256, tableURLs...)
 	if err != nil {
 		t.Fatal(err)
 	}
