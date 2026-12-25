@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -203,4 +204,14 @@ func TestG2UpExtraUAs(t *testing.T) {
 			t.Errorf("g2_up after %q called %q, %v; want %q", tc.vars, b, err, tc.want)
 		}
 	}
+}
+
+// diskSpace is the space file name takes on its file system.
+func diskSpace(t *testing.T, name string) int64 {
+	t.Helper()
+	fi, err := os.Stat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Sys().(*syscall.Stat_t).Blocks * 512
 }

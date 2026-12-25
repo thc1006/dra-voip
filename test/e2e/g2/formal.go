@@ -138,7 +138,7 @@ func keep(call string, p pathFile, b []byte) (runjson.File, error) {
 	rel := filepath.Join("g2", filepath.Base(p.path))
 	err := os.MkdirAll(filepath.Join(call, "g2"), 0o755)
 	if err == nil {
-		err = os.WriteFile(filepath.Join(call, rel), b, 0o644)
+		err = writeSparse(filepath.Join(call, rel), b)
 	}
 	if err != nil {
 		return runjson.File{}, err
@@ -169,4 +169,23 @@ func reason(key string, err error) runjson.Reason {
 		return r
 	}, err.Error())
 	return runjson.Reason(key + ": " + why)
+}
+
+// writeSparse writes b to file name, leaving its all-zero 64 KiB blocks as
+// holes: a gate journal is 64 MiB, mostly zeros.
+func writeSparse(name string, b []byte) error {
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	var zero [64 << 10]byte
+	for off := 0; off < len(b) && err == nil; off += len(zero) {
+		if block := b[off:min(off+len(zero), len(b))]; !bytes.Equal(block, zero[:len(block)]) {
+			_, err = f.WriteAt(block, int64(off))
+		}
+	}
+	if err == nil {
+		err = f.Truncate(int64(len(b)))
+	}
+	return errors.Join(err, f.Close())
 }
