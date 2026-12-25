@@ -186,6 +186,13 @@ on "$a" "sudo journalctl -u kubelet --no-pager --since @$start" >"$out/kubelet-w
 on "$a" 'sudo systemctl stop g3-heartbeat g3-api' || true
 serial_log >"$out/serial-worker-a.log"
 grep -aoE 'g3-api [^ ]+ [^ ]+ [0-9]+' "$out/serial-worker-a.log" >"$out/api.txt" || true
-log "$(awk '$4 != 0 { if (!n++) s = $2; e = $2; next } n > m { m = n; ms = s; me = e } { n = 0 }
-  END { if (!NR) { print "no API server probes in the serial log"; exit } if (n > m) { m = n; ms = s; me = e } print m ? "API server unreachable in " m " probes, " ms " to " me : "API server reachable in every probe" }' "$out/api.txt")"
+log "$(awk '
+  $4 != 0 { if (!n++) s = $2; e = $2; next }
+  n > m { m = n; ms = s; me = e }
+  { n = 0 }
+  END {
+    if (!NR) { print "no API server probes in the serial log"; exit }
+    if (n > m) { m = n; ms = s; me = e }
+    print m ? "API server unreachable in " m " probes, " ms " to " me : "API server reachable in every probe"
+  }' "$out/api.txt")"
 step "done"
