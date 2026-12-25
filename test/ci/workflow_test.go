@@ -1887,7 +1887,7 @@ func TestReleaseImageReport(t *testing.T) {
 	}
 	var built []string
 	for _, r := range runs {
-		for _, b := range regexp.MustCompile(`(?m)^hack/build-images\.sh ([^#\n]*)`).FindAllStringSubmatch(r, -1) {
+		for _, b := range regexp.MustCompile(`(?m)^(?:RELEASE_TAG=\$TAG )?hack/build-images\.sh ([^#\n]*)`).FindAllStringSubmatch(r, -1) {
 			built = append(built, strings.Fields(b[1])...)
 		}
 	}
@@ -1935,9 +1935,9 @@ func TestReleaseGoImages(t *testing.T) {
 	if loop == nil {
 		t.Fatal(`release.yml: the binaries step has no "for name in ...; do"`)
 	}
-	built, ok := strings.CutPrefix(step(t, j, "Build the images"), "hack/build-images.sh ")
+	built, ok := strings.CutPrefix(step(t, j, "Build the images"), "RELEASE_TAG=$TAG hack/build-images.sh ")
 	if !ok {
-		t.Fatal("release.yml: the images step does not run hack/build-images.sh")
+		t.Fatal("release.yml: the images step does not run hack/build-images.sh with the release's tag")
 	}
 	// The scan runs without the token that signs attestations.
 	scanned := regexp.MustCompile(`^env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL hack/scan-images\.sh (.*)$`).FindStringSubmatch(step(t, j, "Scan the images"))

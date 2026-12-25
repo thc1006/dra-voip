@@ -17,11 +17,11 @@
 # Usage: hack/release/push-images.sh DIR REPOSITORY TAG
 #
 # Pushes the Go images hack/build-images.sh built from HEAD with podman to
-# REPOSITORY/<name>:TAG, after checking that the binary and sbom.txt in each
-# are the files build-binary.sh wrote to DIR, so the release's binaries are
-# its images' binaries. It checks every image before it pushes any, and
-# writes each pushed image by digest, REPOSITORY/<name>@sha256:..., to
-# DIR/images.txt.
+# REPOSITORY/<name>:TAG, after checking that each is labeled with TAG as its
+# version, and that the binary and sbom.txt in it are the files
+# build-binary.sh wrote to DIR, so the release's binaries are its images'
+# binaries. It checks every image before it pushes any, and writes each
+# pushed image by digest, REPOSITORY/<name>@sha256:..., to DIR/images.txt.
 
 set -o errexit -o nounset -o pipefail
 
@@ -40,6 +40,11 @@ for name in "${names[@]}"; do
   record=_output/images/$name.json
   if [[ $(jq -r .upstream.commit "$record") != "$commit" ]]; then
     echo "push-images.sh: $record is not of HEAD $commit" >&2
+    exit 1
+  fi
+  version=$(jq -r .upstream.version "$record")
+  if [[ $version != "$tag" ]]; then
+    echo "push-images.sh: the image in $record is labeled version $version, not $tag" >&2
     exit 1
   fi
   ids[$name]=$(jq -r .imageID "$record")
