@@ -17,10 +17,16 @@ limitations under the License.
 package g3
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -53,6 +59,225 @@ func console(from, to time.Time, log ...string) string {
 		s += consoleLine(i+1, t)
 	}
 	return s
+}
+
+// podLogs is the log directory dir of a dra-voip-node container, which
+// nodelog.pl copies to out. ended gets the script's error when it ends.
+type podLogs struct {
+	pods, dir, out string
+	ended          chan error
+}
+
+// newPodLogs has a 0.log that holds first.
+func newPodLogs(t *testing.T, first string) podLogs {
+	t.Helper()
+	l := podLogs{pods: t.TempDir(), out: filepath.Join(t.TempDir(), "console"), ended: make(chan error, 1)}
+	l.dir = filepath.Join(l.pods, "dra-voip-system_dra-voip-node-x_u1", "node")
+	if err := os.MkdirAll(l.dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l.add(t, "0.log", first)
+	if err := os.WriteFile(l.out, []byte("worker-a login: "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// start runs nodelog.pl until the test ends.
+func (l podLogs) start(t *testing.T) {
+	t.Helper()
+	cmd := exec.Command("perl", "nodelog.pl", l.pods, l.out)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { l.ended <- cmd.Wait(); close(done) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+}
+
+// add writes cri to the end of the log name.
+func (l podLogs) add(t *testing.T, name, cri string) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(l.dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(cri)
+	if cerr := f.Close(); err != nil || cerr != nil {
+		t.Fatal(err, cerr)
+	}
+}
+
+// wait reads the copy until want is true of it.
+func (l podLogs) wait(t *testing.T, want func(NodeLog) bool) NodeLog {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) { //nolint:forbidigo // poll interval
+		got, err := readNodeLog(l.out)
+		if err == nil && want(got) {
+			return got
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("not on the console in 20 s: %+v, %v", got, err)
+		}
+	}
+}
+
+func has(process string, seq uint64) func(NodeLog) bool {
+	return func(l NodeLog) bool {
+		return slices.ContainsFunc(l.Events, func(e events.Event) bool { return e.Process == process && e.Seq == seq })
+	}
+}
+
+// criLine is an event of a container's log in the CRI's format.
+func criLine(process string, seq int, kind string) string {
+	return "T stdout F " + eventLine(process, seq, t0, kind, "{}") + "\n"
+}
+
+// nodelog.pl copies each container's log from its start, joins the parts
+// of a line, and goes on with a log that was renamed or removed.
+func TestNodeLogCopy(t *testing.T) {
+	l := newPodLogs(t, criLine("a", 1, "cas"))
+	l.start(t)
+	l.wait(t, has("a", 1))
+	line := eventLine("a", 2, t0, "cas", "{}")
+	l.add(t, "0.log", "T stdout P "+line[:20]+"\nT stderr F WARN x\nT stdout F "+line[20:]+"\n")
+	l.wait(t, has("a", 2))
+	log := filepath.Join(l.dir, "0.log")
+	if err := os.Rename(log, log+".1"); err != nil {
+		t.Fatal(err)
+	}
+	l.add(t, "0.log.1", criLine("a", 3, "stop"))
+	l.add(t, "0.log", criLine("b", 1, "cas"))
+	l.wait(t, has("a", 3))
+	l.wait(t, has("b", 1))
+	f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := os.RemoveAll(l.pods); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(criLine("b", 2, "cas")); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.wait(t, has("b", 2)); len(got.Events) != 5 || len(got.Voids) != 0 || got.From.IsZero() || got.To.Before(got.From) || got.To.After(time.Now()) {
+		t.Errorf("readNodeLog() = %+v; want five events in a whole copy", got)
+	}
+}
+
+// The time of a pass is from before it read the logs, also when the
+// console takes its lines slowly.
+func TestNodeLogCopyTime(t *testing.T) {
+	// More than a FIFO holds.
+	l := newPodLogs(t, strings.Repeat(criLine("a", 1, "cas"), 1000))
+	if err := errors.Join(os.Remove(l.out), syscall.Mkfifo(l.out, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(l.out, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	l.start(t)
+	s := bufio.NewScanner(f)
+	for s.Scan() && !strings.HasPrefix(s.Text(), "g3-nodelog 1 ") {
+	}
+	first := time.Now().Unix()
+	time.Sleep(2100 * time.Millisecond) //nolint:forbidigo // a slow console
+	for s.Scan() {
+		if _, at, ok := strings.Cut(s.Text(), " read "); ok {
+			if sec, err := strconv.ParseInt(at, 10, 64); err != nil || sec > first {
+				t.Errorf("the pass is at %s, %v; want at most %d, when its first line came", at, err, first)
+			}
+			return
+		}
+	}
+	t.Error(s.Err())
+}
+
+// Each line on the console has the restart count from its log's name.
+func TestNodeLogCopyRestarts(t *testing.T) {
+	l := newPodLogs(t, criLine("a", 1, "stop"))
+	l.add(t, "2.log", criLine("b", 1, "cas"))
+	l.start(t)
+	if got := l.wait(t, has("b", 1)); !slices.Equal(got.Voids, []string{"the copy has 0.log and 2.log of Pod u1 and none between"}) {
+		t.Errorf("readNodeLog() = %+v; want 1.log named only", got)
+	}
+}
+
+// nodelog.pl writes no time of a pass while a log ends in the middle of a
+// line, and goes on once the line is whole.
+func TestNodeLogCopyWaits(t *testing.T) {
+	line := eventLine("a", 2, t0, "authorize-result", `{"result":"OK"}`)
+	for name, parts := range map[string][2]string{
+		"half a line":       {"T stdout F " + line[:30], line[30:] + "\n"},
+		"a part of a line":  {"T stdout P " + line[:30] + "\n", "T stdout F " + line[30:] + "\n"},
+		"a part of another": {"T stderr P WARN\n", "T stderr F x\nT stdout F " + line + "\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newPodLogs(t, criLine("a", 1, "cas")+parts[0])
+			l.start(t)
+			l.wait(t, has("a", 1))
+			time.Sleep(time.Second) //nolint:forbidigo // time for five passes
+			if got, err := readNodeLog(l.out); err != nil || !got.To.IsZero() {
+				t.Errorf("readNodeLog() = %+v, %v; want no pass yet", got, err)
+			}
+			l.add(t, "0.log", parts[1])
+			l.wait(t, func(got NodeLog) bool { return has("a", 2)(got) && !got.To.IsZero() })
+		})
+	}
+}
+
+// nodelog.pl ends without the time of a pass in which it could not read
+// all of a log, so that its copy does not cover that pass.
+func TestNodeLogCopyEnds(t *testing.T) {
+	add := func(cri string) func(string) error {
+		return func(dir string) error {
+			return os.WriteFile(filepath.Join(dir, "0.log"), []byte(criLine("a", 1, "cas")+cri+criLine("a", 2, "cas")), 0o600)
+		}
+	}
+	for _, tt := range []struct {
+		name    string
+		running bool // change comes after event 1 was copied
+		change  func(dir string) error
+	}{
+		{name: "an unfinished line", change: add("T std")},
+		{name: "an empty line", change: add("\n")},
+		{name: "a log without a number", change: func(dir string) error { return os.WriteFile(filepath.Join(dir, "x.log"), nil, 0o600) }},
+		{name: "a directory", change: func(dir string) error { return os.Mkdir(filepath.Join(dir, "1.log"), 0o755) }},
+		{name: "a log it cannot open", change: func(dir string) error { return os.Symlink("1.log", filepath.Join(dir, "1.log")) }},
+		{name: "a new log it cannot open", running: true, change: func(dir string) error {
+			log := filepath.Join(dir, "0.log")
+			return errors.Join(os.Rename(log, log+".1"), os.Symlink("0.log", log))
+		}},
+		{name: "a log cut short", running: true, change: func(dir string) error { return os.Truncate(filepath.Join(dir, "0.log"), 0) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := newPodLogs(t, criLine("a", 1, "cas"))
+			if tt.running {
+				l.start(t)
+				l.wait(t, has("a", 1))
+			}
+			if err := tt.change(l.dir); err != nil {
+				t.Fatal(err)
+			}
+			if !tt.running {
+				l.start(t)
+			}
+			select {
+			case err := <-l.ended:
+				if err == nil {
+					t.Error("nodelog.pl ended without an error")
+				}
+			case <-time.After(20 * time.Second):
+				t.Error("nodelog.pl still runs after 20 s")
+			}
+			if got, err := readNodeLog(l.out); err != nil || !tt.running && !got.To.IsZero() {
+				t.Errorf("readNodeLog() = %+v, %v; want no pass", got, err)
+			}
+		})
+	}
 }
 
 func TestNodeLogCovers(t *testing.T) {

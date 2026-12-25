@@ -54,7 +54,7 @@ for f in "${files[@]}"; do
   case ${f##*/} in
     *.go) template=boilerplate.go.txt skip=gobuild ;;
     *.c | *.h) template=boilerplate.go.txt skip=none ;;
-    *.sh | Makefile | Containerfile | *.cfg) template=boilerplate.sh.txt skip=shebang ;;
+    *.sh | *.pl | Makefile | Containerfile | *.cfg) template=boilerplate.sh.txt skip=shebang ;;
     *) continue ;;
   esac
   header_ok "$f" "$hack/boilerplate/$template" "$skip" || bad+=("$f")
