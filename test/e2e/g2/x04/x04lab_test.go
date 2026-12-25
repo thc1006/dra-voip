@@ -360,6 +360,57 @@ relay_ident "$1"`, p, id)
 	}
 }
 
+// relay_ident finds a gate that only one of its three reads of the UDP
+// table lists.
+func TestX04IdentReads(t *testing.T) {
+	sh, err := os.ReadFile("../../../../hack/lab/relayident.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for listed := 1; listed <= 3; listed++ {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "7")
+		files := map[string]string{
+			"stat":            "7 (voip-relay) S" + strings.Repeat(" 0", 18) + " 99 0\n",
+			"task/7/children": "",
+		}
+		for i := 1; i <= 3; i++ {
+			inode := 5
+			if i == listed {
+				inode = 4242
+			}
+			files[fmt.Sprintf("net/udp.%d", i)] = fmt.Sprintf("1: 0100007F:61A9 00000000:0000 07 0:0 00:0 0 0 0 %d 2\n", inode)
+		}
+		for name, s := range files {
+			f := filepath.Join(p, name)
+			if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(f, []byte(s), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Mkdir(filepath.Join(p, "fd"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("socket:[4242]", filepath.Join(p, "fd/3")); err != nil {
+			t.Fatal(err)
+		}
+		// The table changes when the loop over one read of it ends.
+		cmd := exec.Command("bash", "-c", strings.ReplaceAll(string(sh), "/proc/", dir+"/")+`
+crictl() { echo 7; }
+n=1
+next() { if [[ -e $0/udp.$n ]]; then mv "$0/udp.$n" "$0/udp"; fi; n=$((n + 1)); }
+read() { builtin read "$@" || { next; return 1; }; }
+next
+relay_ident c1`, filepath.Join(p, "net"))
+		b, err := cmd.CombinedOutput()
+		if want := "relay 7 99\ngate 4242\n"; err != nil || string(b) != want {
+			t.Errorf("gate in read %d only: %q, %v, want %q", listed, b, err, want)
+		}
+	}
+}
+
 // TestX04IdentRelay is TestX04Ident's relay when X04_IDENT_RTPENGINE
 // names rtpengine: it holds a UDP socket and starts rtpengine from a
 // thread other than the main one, and sleep.
@@ -373,6 +424,12 @@ func TestX04IdentRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = gate.Close() }()
+	// A second descriptor of the socket gives no second gate line.
+	dup, err := gate.(*net.UDPConn).File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dup.Close() }()
 	errs := make(chan error, 2)
 	start := func(name string) { errs <- exec.Command(name, "60").Start() }
 	// No other goroutine runs on this thread while it is locked.
