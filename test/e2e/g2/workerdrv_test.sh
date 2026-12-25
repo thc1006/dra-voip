@@ -229,7 +229,8 @@ on() {
   # Only Kamailio's address gets a pong; no connection gets anything.
   *"d7:command4:pinge\", 0"*) if [[ $s == *"' 10.77.0.10 "* ]]; then echo "c1 d6:result4:ponge"; else echo timeout; fi ;;
   *"connect() {"*) echo "$1 ${s##*; }" >>"$T/connects"; echo timeout ;;
-  *"/tmp/ngsend -ng"*) echo '{"name": "offer"}' ;;
+  *"/tmp/ngsend -ng"*) [[ $s =~ requests\ /tmp/([^ ]+)\.json ]] && echo "{\"name\": \"${BASH_REMATCH[1]}\"}"
+    [[ ${BASH_REMATCH[1]} != "${FAKE_NGSEND_FAIL:-}" ]] || { echo "no route" >&2 && return 1; } ;;
   *"/tmp/injector forge"*) echo "$1 $s" >>"$T/injects"; printf 'sent 0 0 1\nsent 1 160 2\n' ;;
   *"/tmp/injector foreign"*) echo "$1 $s" >>"$T/injects"; printf 'sent 0 0 3\n' ;;
   *"/var/lib/dra-voip/journal/"*) echo "journal of $1"; [[ -z ${FAKE_JOURNAL_CUT:-} ]] ;;
@@ -991,14 +992,22 @@ rm -f "$T/bin/sudo" "$T/bin/tcpdump"
 # own keys between the idle scan and the scan with the offers open, and
 # the deletes after the second listing of the processes. A failed scan or
 # listing leaves its status in the file.
-printf '#!/bin/sh\n' >"$T/stage/bin/ngsend" && chmod +x "$T/stage/bin/ngsend"
 m03() {
   rm -rf "$T/out" "$T/calls" "$T/scripts" "$T/listings2" && mkdir "$T/out"
+  [[ -z ${old_file:-} ]] || touch "$T/out/$old_file"
   env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" "$@" "$T/root/test/e2e/g2/m03.sh" "$T/out" >/dev/null 2>&1
 }
+rm "$T/stage/bin/ngsend"
+old_file=ngsend-offer-relay-1.jsonl m03 || fail "m03 without ngsend: exit $?"
+[[ ! -e $T/out/ngsend-offer-relay-1.jsonl ]] || fail "m03 without ngsend: an earlier run's output kept"
+printf '#!/bin/sh\n' >"$T/stage/bin/ngsend" && chmod +x "$T/stage/bin/ngsend"
 m03 FAKE_SS_RC=3 FAKE_PROCS_RC=4 || fail "m03 with a failed scan: exit $?"
 [[ $(tail -n 1 "$T/out/sockets-idle.txt") == "# rc 3" ]] || fail "m03 with a failed scan: $(cat "$T/out/sockets-idle.txt")"
 grep -qx '# at [0-9]* rc 4' "$T/out/procs-relay-2-after.txt" || fail "m03 with a failed listing: $(cat "$T/out/procs-relay-2-after.txt")"
+m03 FAKE_NGSEND_FAIL=offer-relay-2 || fail "m03 with a failed offer: exit $?"
+[[ $(jq -r .name "$T/out/ngsend-offer-relay-2.jsonl") == offer-relay-2 ]] || fail "m03 with a failed offer: ngsend's output not kept"
+jq -e '.["relay-1"].unsent == "" and .["relay-2"].unsent == "ngsend exited 1: no route"' "$T/out/offers.json" >/dev/null ||
+  fail "m03 with a failed offer: $(cat "$T/out/offers.json")"
 if m03 FAKE_NO_EPOCH2=1; then fail "m03: went on without relay-2's epoch"; fi
 grep -qx "log no block of relay-2 in the RelayEpochs" "$T/calls" || fail "m03 without relay-2's epoch: $(grep '^log' "$T/calls")"
 m03 || fail "m03: exit $?"
@@ -1022,6 +1031,9 @@ order=$(grep -o -e '^PROC_ROOT=/proc ss -H' -e '^procs sb[12] | sed' -e '^/tmp/n
 /tmp/ngsend -ng 10.77.0.11:25003 -requests /tmp/offer-relay-2.json -claim uid-2 -epoch e2\nPROC_ROOT=/proc ss -H\nprocs sb1 | sed\nprocs sb2 | sed
 /tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/delete-relay-1.json -claim uid-1 -epoch e1 -known m03-relay-1
 /tmp/ngsend -ng 10.77.0.11:25003 -requests /tmp/delete-relay-2.json -claim uid-2 -epoch e2 -known m03-relay-2' ]] || fail "m03: node commands: $order"
+for f in {offer,delete}-relay-{1,2}; do
+  [[ $(<"$T/out/ngsend-$f.jsonl") == '{"name": "'"$f"'"}' ]] || fail "m03: ngsend-$f.jsonl: $(cat "$T/out/ngsend-$f.jsonl")"
+done
 jq -e '. == {"relay-1": {offerID: "m03-relay-1-offer", unsent: ""}, "relay-2": {offerID: "m03-relay-2-offer", unsent: ""}}' "$T/out/offers.json" >/dev/null ||
   fail "m03: offers.json: $(cat "$T/out/offers.json")"
 jq -se '(.[0].entries | map(.[0])) == ["command", "call-id", "from-tag", "sdp", "dra-proto", "dra-claim-uid", "dra-relay-epoch", "dra-request-id"] and
