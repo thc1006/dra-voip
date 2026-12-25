@@ -34,6 +34,10 @@ import (
 // forgedSSRC is the SSRC of the RTP that M18's bridge variant forges.
 const forgedSSRC = 24301
 
+// injected is how many packets m18.sh has each injector command send:
+// 200 ms of RTP, one packet for every 20 ms.
+const injected = 10
+
 // Bridge is what M18's bridge variant left beyond the worker rules:
 // Forged the packets injector forge sent from ua-1 with Kamailio's
 // source, Foreign those injector foreign sent from ua-1's own address,
@@ -54,15 +58,15 @@ type Bridge struct {
 // BridgeSpoof judges m18-bridge-spoof: the lab host's bridge dropped
 // every forged packet, none showed on worker-a's tap, and the control
 // packets from ua-1's own address crossed the bridge, as relay-1's gate
-// counter counted them. No forged or no control packet sent, a reloaded
-// spoof rule, control packets the gate counter did not count, or a
-// capture with no control packet voids it. Without a capture, other frames that the spoof rule
-// drops from ua-1's tap are counted too, and can hide a forged packet
-// that crossed.
+// counter counted them. Fewer than injected forged or control packets
+// in the injector's output, a reloaded spoof rule, control packets the
+// gate counter did not count, or a capture with no control packet voids
+// it. Without a capture, other frames that the spoof rule drops from
+// ua-1's tap are counted too, and can hide a forged packet that crossed.
 func BridgeSpoof(b Bridge) g1.Observation {
 	var fails, voids []string
-	if b.Forged == 0 || b.Foreign == 0 {
-		voids = append(voids, fmt.Sprintf("injector sent %d forged and %d control packets", b.Forged, b.Foreign))
+	if b.Forged < injected || b.Foreign < injected {
+		voids = append(voids, fmt.Sprintf("the injector's output shows %d forged and %d control packets, want %d of each", b.Forged, b.Foreign, injected))
 	}
 	if b.Reloaded {
 		voids = append(voids, "the lab host's bridge table was reloaded between its listings")
