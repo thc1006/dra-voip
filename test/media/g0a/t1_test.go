@@ -18,13 +18,17 @@ package g0a
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -51,7 +55,8 @@ func TestRunT1(t *testing.T) {
 		}
 		return "", "", nil
 	})
-	s, err := runT1(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", 200*time.Millisecond)
+	dir := runDir(t)
+	s, err := runT1(t.Context(), d, dir, "r1", m01, "/bin/nftclock", 200*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +80,18 @@ func TestRunT1(t *testing.T) {
 	}
 	if len(s.Problems) > 0 {
 		t.Errorf("problems %q", s.Problems)
+	}
+	// The release resets the hold's count, so run.json lists the readings
+	// that have it.
+	readings, err := os.ReadFile(filepath.Join(dir, "injections/unblock.readings.txt"))
+	if before, _, ok := strings.Cut(string(readings), "\ninject unblock "); err != nil || !ok || !strings.Contains(before, `counter packets 9 bytes 1800 drop comment "dravoip:unblock"`) {
+		t.Errorf("readings %v:\n%s\nwant the hold's count before its release", err, readings)
+	}
+	files, err := evidenceFiles(dir)
+	if err != nil || !slices.ContainsFunc(files, func(f runjson.File) bool {
+		return f.Path == "injections/unblock.readings.txt" && f.SHA256 == runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(readings)))
+	}) {
+		t.Errorf("evidence files %+v, %v; want the readings with their SHA-256", files, err)
 	}
 }
 
