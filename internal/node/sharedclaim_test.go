@@ -144,6 +144,7 @@ func TestSharedClaimEventAfterFailedCreate(t *testing.T) {
 // The node watches its namespaces' claims: a claim it prepared that gains
 // a second consumer quarantines the block (design L251).
 func TestRunQuarantinesSharedClaim(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
