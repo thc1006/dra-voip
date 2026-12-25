@@ -100,3 +100,15 @@ func TestReadRunStrict(t *testing.T) {
 		}
 	}
 }
+
+func TestVariantOf(t *testing.T) {
+	for _, tc := range []struct{ caseID, variant, want string }{
+		{"M01", "", "clean"},
+		{"T2", "", "pause"},
+		{"M20", "port-block", "port-block"},
+	} {
+		if got := calib.VariantOf(tc.caseID, tc.variant); got != tc.want {
+			t.Errorf("VariantOf(%q, %q) = %q, want %q", tc.caseID, tc.variant, got, tc.want)
+		}
+	}
+}
