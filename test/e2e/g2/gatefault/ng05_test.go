@@ -78,6 +78,16 @@ func (k *Killed) control() {
 	k.Hit, k.Hold, k.Journal[1].Kind = noHit(), k.Hold[1:len(k.Hold)-1], journal.Reply
 }
 
+// unkilled makes k a run whose helper released X's offer without the kill:
+// RTPengine answered it and R runs on.
+func (k *Killed) unkilled() {
+	k.Hold = slices.DeleteFunc(k.Hold, func(e HoldEvent) bool {
+		return strings.HasPrefix(e.What, "killed ") || strings.HasPrefix(e.What, "gone ")
+	})
+	k.Journal = []journal.Record{k.Journal[0], {Seq: 2, Kind: journal.Reply, ID: k.Journal[0].ID, CallID: k.Call, Result: "ok"}}
+	k.Relay.State.Terminated, k.Quarantines = nil, nil
+}
+
 func ng05(k Killed) []g1.Observation {
 	k.Hit = hitFirst(k.Hit, k.Journal, k.Call)
 	return k.rows()
@@ -127,6 +137,12 @@ func TestNG05(t *testing.T) {
 		{"R's log cut", "INVALID", "relay-R.log: the log ends", func(k *Killed) { k.Cut = g1.LogCut([]byte("time=x")) }},
 		{"second RTPengine in a log cut", "FAIL", "2 rtpengine started", func(k *Killed) { k.Started, k.Cut = 2, g1.LogCut([]byte("time=x")) }},
 		{"no quarantine", "FAIL", "no BlockQuarantine", func(k *Killed) { k.Quarantines = nil }},
+		{"released without the kill", "INVALID", "killed false", (*Killed).unkilled},
+		{"answered before RTPengine was gone", "INVALID", "not seen gone", func(k *Killed) {
+			k.Hold[2].At, k.Journal[1].Kind = ms(1300), journal.Reply
+		}},
+		{"hold.log cut after the hit, reply journaled", "INVALID", "killed false", func(k *Killed) { k.unkilled(); k.Hold = k.Hold[:1] }},
+		{"hold.log cut before the release, reply journaled", "FAIL", "Reply for x1", func(k *Killed) { k.Hold, k.Journal[1].Kind = k.Hold[:3], journal.Reply }},
 		{"no hit", "INVALID", "fault-hits.log has []", (*Killed).control},
 		{"no hit, block given out", "FAIL", "claim relay-4-claim got b1", func(k *Killed) { k.control(); k.given() }},
 		{"no hits file, block given out", "FAIL", "claim relay-4-claim got b1", func(k *Killed) { k.Hit = noHit(); k.given() }},

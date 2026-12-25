@@ -152,8 +152,14 @@ func (k Killed) killed() bool {
 
 // hit reports whether the point held X's first offer, by gatefault-hits or
 // by the hold helper, which waits for the hit. The helper's hit may be of a
-// later offer that a cut journal does not show.
+// later offer that a cut journal does not show. Without RTPengine gone
+// before the release, it could answer the offer.
 func (k Killed) hit() bool {
+	gone, dead := At(k.Hold, "gone")
+	released, ok := At(k.Hold, "released "+k.Point)
+	if !dead || ok && released.Before(gone) {
+		return false
+	}
 	_, held := At(k.Hold, "hit "+k.Point)
 	return k.Kept.hit() || held && g2.ReadToEnd(k.Journal, k.JournalCut) && answeredFirst(k.Journal, k.Call) == ""
 }
