@@ -252,8 +252,9 @@ Kamailio needs no archive: the build pulls it on `cp` by its digest.
 ### Build
 
 `labctl up` downloads the pinned Debian cloud image into `.cache/dra-voip-lab` on the lab
-host the first time and checks its SHA-512; `-base-image FILE` takes a copy already on the
-lab host instead, checked the same way. *Not yet run from this guide.*
+host, unless a copy with the pinned SHA-512 is there; `-base-image FILE` takes a copy
+already on the lab host instead, which must have the pinned SHA-512 too. *Not yet run from
+this guide.*
 
 ```
 LAB_HOST=<lab-host> hack/lab/lab.sh run up
@@ -332,7 +333,8 @@ labctl prints `labctl: ` and the error, and exits 1. A step that failed can be r
 | `precondition/not-clean: ... holds lab build ...; run labctl down first` | `lab.sh run down`, then `up` again. |
 | `precondition/not-clean: the host holds lab resources` | A domain, network, file or nftables table of a lab that this state directory does not hold. `virsh list --all`, `virsh net-list --all`, `ls /var/lib/libvirt/images/dravoip-lab` and `sudo nft list tables` show it. |
 | `precondition/<item>: ...` for another item | Set the item as [the lab host](#the-lab-host) describes; every failed item has its own line. |
-| `base image ... has SHA-512 ..., not the pinned ...` | The file is not the pinned image. Remove it from `.cache/dra-voip-lab`, or give the right one with `-base-image`. |
+| `base image ... has SHA-512 ..., not the pinned ...` | The file given with `-base-image` is not the pinned image. Give the right one, or leave the flag out: labctl then uses its cached copy, or downloads the image. |
+| `downloading <URL>: it has ..., not the pinned ...` | The URL sent another file than the pinned one, and labctl did not cache it. Try again later. For the base image, `-base-image` also takes a copy already on the lab host. |
 | `labctl was built without a full commit ID` | Build labctl with `make lab-tools`, as `lab.sh push` does. |
 | `the lab is locked (...)` | Another labctl or g0run holds the lab; the message names it. `lab.sh status` tells when a job ends. |
 | `needs-revert: run ... left the lab to revert` in a run's precheck | `lab.sh run revert`. |
