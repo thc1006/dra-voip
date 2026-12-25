@@ -162,11 +162,12 @@ node_mark() {
 # The node's shell function procs SANDBOX prints, for the running relay
 # container of pod sandbox SANDBOX, every process in its PID namespace,
 # also one that an exec started beside its first process, a line each:
-# PID, start time in clock ticks after boot, and comm. A failing crictl
-# is its status.
+# PID, start time in clock ticks after boot, and comm. It leaves out an
+# rtpengine --version, which voip-relay runs before it binds gateIngress.
+# A failing crictl is its status.
 # shellcheck disable=SC2016 # the node's shell expands it
 procs='procs() {
-  local c p q st f comm
+  local c p q st f comm args
   c=$(crictl ps --pod "$1" --name relay --state running -q | head -n 1) || return
   [[ -n $c ]] || return 0
   p=$(crictl inspect -o go-template --template "{{.info.pid}}" "$c") || return
@@ -175,6 +176,11 @@ procs='procs() {
   for q in /proc/[0-9]*; do
     [[ $q/ns/pid -ef /proc/$p/ns/pid ]] || continue
     { read -r st <"$q/stat" && read -r comm <"$q/comm"; } 2>/dev/null || continue
+    if [[ $comm == rtpengine ]]; then
+      args=()
+      { mapfile -d "" -t args <"$q/cmdline"; } 2>/dev/null || continue
+      [[ " ${args[*]} " != *" --version "* ]] || continue
+    fi
     read -ra f <<<"${st##*) }"
     echo "${q#/proc/} ${f[19]} $comm"
   done

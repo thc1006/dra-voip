@@ -629,27 +629,34 @@ fi
 false
 SH
 chmod +x "$T/helpers.sh"
-# The relay container: a first process with two children, in PID and
-# network namespaces of its own where the host allows them; CI must.
+# The relay container: a first process with four children, in PID and
+# network namespaces of its own where the host allows them; CI must. Two
+# are named rtpengine and wait on a FIFO, one of them with --version.
+mkdir "$T/rtpengine"
+ln -s "$(command -v bash)" "$T/rtpengine/rtpengine"
+mkfifo "$T/rtpengine/fifo"
 pidns=(unshare --user --map-root-user --pid --net --fork --mount-proc --kill-child)
 if ! "${pidns[@]}" ip link set lo up 2>/dev/null; then
   [[ ${CI:-} != true ]] || fail "no PID namespace from ${pidns[*]}"
   echo "workerdrv_test.sh: no PID namespace, its members are not checked" >&2
   pidns=()
 fi
-"${pidns[@]}" bash -c 'sleep 300 & sleep 300 & wait' &
+# shellcheck disable=SC2016 # the container's shell expands it
+"${pidns[@]}" bash -c 'sleep 300 & sleep 300 &
+for arg in --config-file=none --version; do "$0/rtpengine" -c "read -rt 300 _ <>\"\$0\"" "$0/fifo" "$arg" & done
+wait' "$T/rtpengine" &
 tree=$! first=$! kids=()
-# With both sleeps there, unshare has mapped the user, which it does only
+# With all four there, unshare has mapped the user, which it does only
 # after its fork: before that, ip has no rights in the namespace.
 for _ in {1..300}; do
   ((!${#pidns[@]})) || first=$(cat "/proc/$tree/task/$tree/children")
   first=${first// /}
   [[ -z $first ]] || read -ra kids <"/proc/$first/task/$first/children" || true
-  ((${#kids[@]} < 2)) || break
+  ((${#kids[@]} < 4)) || break
   sleep 0.1
 done
-if ((${#kids[@]} < 2)); then
-  fail "the relay container has ${#kids[@]} of its 2 children after 30 s"
+if ((${#kids[@]} < 4)); then
+  fail "the relay container has ${#kids[@]} of its 4 children after 30 s"
   exit 1
 fi
 echo "$first" >"$T/tree.pid"
@@ -681,6 +688,13 @@ for mode in STAGE= STAGE=stage; do
   read -ra st <<<"$(sed 's/.*) //' "/proc/$first/stat")"
   if ! grep -qE "^[0-9]+ $first ${st[19]} bash$" "$T/out/samples.tsv" || (($(grep -c ' sleep$' "$T/out/samples.tsv") < 2)); then
     fail "samples of $first: $(head -n 3 "$T/out/samples.tsv")"
+  fi
+  # The one rtpengine that is not there for its version.
+  if ((${#pidns[@]})); then
+    listed=$(awk '$4 == "rtpengine" {print $2}' "$T/out/samples.tsv" | sort -u)
+    if [[ ! $listed =~ ^[0-9]+$ ]] || grep -qzx -e --version "/proc/$listed/cmdline"; then
+      fail "samples list these rtpengines: $listed"
+    fi
   fi
   # Each process of the namespace, also one outside the first's tree, and
   # none outside the namespace.
