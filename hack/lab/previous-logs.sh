@@ -21,7 +21,8 @@
 # namespaces, as OUT_DIR/NAMESPACE-POD-CONTAINER-N.log for its restart N.
 # Init containers are left out.
 # OUT_DIR/restarts.txt has a line for each with the log's name, or why
-# there is none; it is empty when no container restarted. A second call
+# there is none; it is empty when no container restarted. The part of a
+# log that was read before an error is kept as LOG.part. A second call
 # with the same OUT_DIR keeps the logs of the first. A file gets its name
 # once it is whole, so a call that is killed leaves no restarts.txt.
 
@@ -41,7 +42,8 @@ while read -r ns pod container n; do
   if [[ ! -e $out/$f ]]; then
     if err=$("$@" logs -n "$ns" "$pod" -c "$container" --previous 2>&1 >"$tmp" </dev/null); then
       # kubelet can end what it read with why it read no more, with exit
-      # status 0. Only that lacks the newline of a log's last line.
+      # status 0. That has no newline, nor has a line that the container was
+      # killed in.
       err=
       if [[ $(tail -c 1 "$tmp" | wc -l) == 0 ]]; then
         err=$(tail -n 1 "$tmp")
@@ -51,8 +53,16 @@ while read -r ns pod container n; do
       err=${err:-kubectl gave no reason}
     fi
     if [[ -n $err ]]; then
-      rm "$tmp"
       got="no log: ${err//$'\n'/ }"
+      # An earlier call may have read more.
+      had=0
+      [[ ! -e $out/$f.part ]] || had=$(wc -l <"$out/$f.part")
+      if (($(wc -l <"$tmp") > had)); then
+        mv "$tmp" "$out/$f.part"
+      else
+        rm "$tmp"
+      fi
+      [[ ! -e $out/$f.part ]] || got+="; what came before is in $f.part"
     else
       mv "$tmp" "$out/$f"
     fi
