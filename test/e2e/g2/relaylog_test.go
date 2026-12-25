@@ -36,6 +36,7 @@ func TestRelayLog(t *testing.T) {
 			}), "")
 		}
 	}
+	const unread = `failed to open log file "/var/log/pods/x/0.log": open /var/log/pods/x/0.log: permission denied`
 	const callID = "PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi"
 	rec := func(k journal.Kind, id string) journal.Record { return journal.Record{Kind: k, ID: id, CallID: callID} }
 	// The offer, 1, with an unknown outcome and its tombstone; the delete, 2, accepted.
@@ -54,7 +55,7 @@ func TestRelayLog(t *testing.T) {
 		name      string
 		change    func(*run)
 		result    runjson.JudgmentResult
-		reason    string
+		reason    string // the start of each reason, one on a line
 		evidence  []runjson.ID
 		noCapture bool
 	}{
@@ -69,17 +70,23 @@ func TestRelayLog(t *testing.T) {
 			r.relayLogs["relay-1"] = strings.Replace(r.relayLogs["relay-1"], "[PZODb5GaK8rBClTtsWhQaAj8GMOc.xyi/nxPkcPxVuoGbTkgRjSFC8FjE2wZ6oK9V/1 port  2009]", "[c2/t2/1 port  2009]", 1)
 		}, "fail", "content/path-relay-log: the log of relay-1 confirms no peer 10.77.0.22:4001", nil, false},
 		{"no log", func(r *run) { delete(r.relayLogs, "relay-2") },
-			"void", "observation-requirement/path-relay-log: no log of relay-2", []runjson.ID{"bridge-pcap", "g2-relay-1-log"}, false},
+			"void", "observation-requirement/path-relay-log: no whole log of relay-2", []runjson.ID{"bridge-pcap", "g2-relay-1-log"}, false},
 		{"an empty log", func(r *run) { r.relayLogs["relay-2"] = "" },
-			"void", "observation-requirement/path-relay-log: no log of relay-2", nil, false},
+			"void", "observation-requirement/path-relay-log: no whole log of relay-2", nil, false},
+		{"kubelet's error after the other relay's log", func(r *run) { r.relayLogs["relay-2"] += unread },
+			"void", "observation-requirement/path-relay-log: no whole log of relay-2", []runjson.ID{"bridge-pcap", "g2-relay-2-log", "g2-relay-1-log"}, false},
+		{"the other relay names the call before kubelet's error", func(r *run) { r.relayLogs["relay-2"] += offer + unread },
+			"fail", "content/path-relay-log: the log of relay-2 names call " + callID + "\nobservation-requirement/path-relay-log: no whole log of relay-2", nil, false},
+		{"kubelet's error instead of the chosen relay's log", func(r *run) { r.relayLogs["relay-1"] = unread },
+			"void", "observation-requirement/path-relay-log: no whole log of relay-1", nil, false},
 		{"a failure and no log", func(r *run) { cut("relay-1", "Creating new call")(r); delete(r.relayLogs, "relay-2") },
-			"fail", "content/path-relay-log: the log of relay-1 has no new call", nil, false},
+			"fail", "content/path-relay-log: the log of relay-1 has no new call\nobservation-requirement/path-relay-log: no whole log of relay-2", nil, false},
 		{"the chosen relay has no log", func(r *run) { delete(r.relayLogs, "relay-1") },
-			"void", "observation-requirement/path-relay-log: no log of relay-1", []runjson.ID{"bridge-pcap", "g2-relay-2-log"}, false},
+			"void", "observation-requirement/path-relay-log: no whole log of relay-1", []runjson.ID{"bridge-pcap", "g2-relay-2-log"}, false},
 		{"the chosen relay's log is empty", func(r *run) { r.relayLogs["relay-1"] = "" },
-			"void", "observation-requirement/path-relay-log: no log of relay-1", nil, false},
+			"void", "observation-requirement/path-relay-log: no whole log of relay-1", nil, false},
 		{"the chosen relay has no log and relay-2 names the call", func(r *run) { delete(r.relayLogs, "relay-1"); r.relayLogs["relay-2"] += offer },
-			"fail", "content/path-relay-log: the log of relay-2 names call " + callID, nil, false},
+			"fail", "content/path-relay-log: the log of relay-2 names call " + callID + "\nobservation-requirement/path-relay-log: no whole log of relay-1", nil, false},
 		{"a longer Call-ID", func(r *run) {
 			r.relayLogs["relay-1"] = strings.ReplaceAll(r.relayLogs["relay-1"], "["+callID, "["+callID+"2")
 		},
@@ -92,7 +99,7 @@ func TestRelayLog(t *testing.T) {
 		{"no capture and two relays name the call", func(r *run) {
 			r.relayLogs["relay-2"] += strings.Replace(offer, callID, "c1", 1)
 			r.relayLogs["relay-1"] += strings.Replace(offer, callID, "c1", 1)
-		}, "fail", "content/path-relay-log: the log of relay-1 names call c1?the log of relay-2 names call c1", nil, true},
+		}, "fail", "content/path-relay-log: the log of relay-1 names call c1?the log of relay-2 names call c1\nobservation-requirement/path-relay-log: open ./capture/bridge.pcap: ", nil, true},
 		{"no capture and no INVITE", func(r *run) {
 			r.caller = ""
 			r.relayLogs["relay-2"] += strings.Replace(offer, callID, "", 1)
@@ -117,7 +124,9 @@ func TestRelayLog(t *testing.T) {
 			r, tp := lab5a(t)
 			tc.change(&r)
 			j := judged(t, r, tp, !tc.noCapture, "path-relay-log")
-			if j.Result != tc.result || len(j.Reasons) != min(len(tc.reason), 1) || tc.reason != "" && !strings.HasPrefix(string(j.Reasons[0]), tc.reason) {
+			if j.Result != tc.result || !slices.EqualFunc(j.Reasons, slices.Collect(strings.Lines(tc.reason)), func(why runjson.Reason, want string) bool {
+				return strings.HasPrefix(string(why), strings.TrimSuffix(want, "\n"))
+			}) {
 				t.Errorf("result %s, reasons %q; want %s and %q", j.Result, j.Reasons, tc.result, tc.reason)
 			}
 			if tc.evidence != nil && !slices.Equal(j.Evidence, tc.evidence) {
