@@ -87,6 +87,7 @@ func TestNG02TemplateUsage(t *testing.T) {
 		{"-template", "ng02", "-claim", "c", "-epoch", epoch, "-other-epoch", otherEpoch},
 		{"-template", "ng02", "-claim", "c", "-epoch", epoch, "-other-claim", "c2", "-other-epoch", "x"},
 		{"-template", "ng02", "-claim", "c", "-epoch", "x", "-other-claim", "c2", "-other-epoch", otherEpoch},
+		{"-template", "ng02", "-claim", "c", "-epoch", epoch, "-other-claim", "c", "-other-epoch", otherEpoch},
 		{"-template", "ng02", "-claim", "c", "-epoch", epoch, "-other-claim", "c2", "-other-epoch", epoch},
 		{"-template", "ng02", "-ng", "127.0.0.1:1", "-claim", "c", "-epoch", epoch, "-other-claim", "c2", "-other-epoch", otherEpoch},
 		{"-template", "ng02", "-requests", "r.jsonl", "-claim", "c", "-epoch", epoch, "-other-claim", "c2", "-other-epoch", otherEpoch},

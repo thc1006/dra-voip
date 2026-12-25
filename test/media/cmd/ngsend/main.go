@@ -127,7 +127,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		} else if ep, err = ids.ParseEpochID(*epoch); err == nil {
 			other, err = ids.ParseEpochID(*otherEpoch)
 		}
-		if err == nil && other == ep {
+		switch {
+		case err != nil:
+		case *otherClaim == *claim:
+			err = errors.New("-other-claim is -claim")
+		case other == ep:
 			err = errors.New("-other-epoch is -epoch")
 		}
 		b := make([]byte, 4)
