@@ -480,11 +480,13 @@ jobs:
       - name: Keep the restored caches
         if: runner.environment == 'github-hosted'
         run: for d in ~/.cache/go-build; do mkdir -p "$d" && date +%s >"$d/trim.txt"; done
-      # A push to main expires the restored test results, so every test runs at
-      # that commit.
+      # go test does not see which files a test's child processes read, so a
+      # result from another commit can be wrong for this one. PATH is printed
+      # because go test compares it for a test that has read it.
       - name: Clear cached test results
-        if: github.event_name != 'pull_request'
-        run: go clean -testcache
+        run: |
+          echo "PATH=$PATH"
+          go clean -testcache
       # The cache is saved before make test, which can run into the job's
       # timeout. go list compiles the packages and tests of make test's first
       # go test, without linking or running them.

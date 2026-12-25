@@ -1053,6 +1053,19 @@ func buildCaches(path any) []string {
 	return slices.DeleteFunc(strings.Fields(p), func(d string) bool { return d == "~/go/pkg/mod" })
 }
 
+// unit reuses no test result from the cache its runner starts with.
+func TestUnitClearsTestResults(t *testing.T) {
+	for _, s := range load(t, "ci.yml").Jobs["unit"].Steps {
+		if s.Name == "Run make test" {
+			break
+		}
+		if strings.Contains(s.Run, "go clean -testcache") && s.If == "" {
+			return
+		}
+	}
+	t.Error("unit: no step without an if runs go clean -testcache before make test")
+}
+
 var goRunTool = regexp.MustCompile(`go run (\S+@\S+)`)
 
 // A tool that a job runs with go run PACKAGE@VERSION is downloaded first by
