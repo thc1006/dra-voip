@@ -608,7 +608,7 @@ has none, which Helm's `lookup` tells it. `helm template` has no cluster to look
 renders the ControlTerm with term 0 every time, and so does a tool that renders the chart
 that way, such as Argo CD. Once voip-controller has raised the term, applying that object
 fails: only voip-controller may change `spec.term`, and only by adding 1. Leave the
-ControlTerm out of such a tool's syncs after the first one.
+ControlTerm out of such a tool's syncs after the first one. *Not yet run from this guide.*
 
 With `witness.source` kamailio and `kamailio.strictSource` true, the default, Kamailio
 sets the flag `strict-source` in every offer and answer. A relay whose gate predates the

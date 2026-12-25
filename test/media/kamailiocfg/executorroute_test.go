@@ -127,8 +127,10 @@ func (l registrable) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayE
 
 // drawSet returns a SetAuthority of set id whose member is addr, a
 // candidate with its revision, Claim UID and epoch drawn from r.
+// Revisions are above 1, so that a key with revision and candidate swapped
+// reads as no candidate.
 func drawSet(r *rand.Rand, id int32, addr string) v1alpha1.SetAuthority {
-	return v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("set-%d", id)}, Spec: v1alpha1.SetAuthoritySpec{
+	return v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.SetAuthorityName(id)}, Spec: v1alpha1.SetAuthoritySpec{
 		SetID: id, Member: "udp:" + addr, Revision: 2 + r.Int64N(1000), Term: 1, Registered: true, Available: true, Candidate: true,
 		ClaimUID: fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", r.Uint32(), r.IntN(1<<16), r.IntN(1<<16), r.IntN(1<<16), r.Uint64N(1<<48)),
 		Epoch:    fmt.Sprintf("%016x%016x", r.Uint64(), r.Uint64())}}
@@ -166,8 +168,6 @@ func TestG2InviteExecutorSets(t *testing.T) {
 		if i == 2 {
 			break
 		}
-		// Revisions above 1, so that a key with revision and candidate
-		// swapped reads as no candidate.
 		sas = append(sas, drawSet(r, ids[i], b.addr))
 		t.Logf("set %d: Claim UID %s, epoch %s", ids[i], sas[i].Spec.ClaimUID, sas[i].Spec.Epoch)
 	}
