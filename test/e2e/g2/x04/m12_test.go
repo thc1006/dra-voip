@@ -122,7 +122,7 @@ func TestJudgeM12(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obs, err := JudgeM12(writeRun(t, tc.record, callC))
-			if err != nil || len(obs) != 4 || obs[0].Kind != "m12-precondition" || string(obs[0].Result) != tc.want {
+			if err != nil || len(obs) != 5 || obs[0].Kind != "m12-precondition" || string(obs[0].Result) != tc.want {
 				t.Fatalf("JudgeM12() = %+v, %v; want m12-precondition %s", obs, err, tc.want)
 			}
 			if got := fmt.Sprint(obs[0].Reasons); !strings.Contains(got, tc.reason) {
@@ -138,7 +138,7 @@ func TestJudgeM12Topology(t *testing.T) {
 		t.Fatal(err)
 	}
 	obs, err := JudgeM12(dir)
-	if err != nil || len(obs) != 4 || obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), "x04-precondition: void") {
+	if err != nil || len(obs) != 5 || obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), "x04-precondition: void") {
 		t.Errorf("JudgeM12() with one block = %+v, %v; want m12-precondition void for x04-precondition", obs, err)
 	}
 }
@@ -207,7 +207,7 @@ func TestJudgeM12Replay(t *testing.T) {
 				t.Fatal(err)
 			}
 			obs, err := JudgeM12(dir)
-			if err != nil || len(obs) != 4 || obs[2].Kind != "m12-replay-sent" || string(obs[2].Result) != tc.sent ||
+			if err != nil || len(obs) != 5 || obs[2].Kind != "m12-replay-sent" || string(obs[2].Result) != tc.sent ||
 				obs[3].Kind != "m12-refused" || string(obs[3].Result) != tc.refused {
 				t.Errorf("JudgeM12() = %+v, %v; want m12-replay-sent %s, m12-refused %s", obs, err, tc.sent, tc.refused)
 			}
@@ -232,7 +232,7 @@ func TestJudgeM12Journal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obs, err := JudgeM12(writeRun(t, handedOver, tc.ng))
-			if err != nil || len(obs) != 4 || obs[1].Kind != "m12-journal-clean" || string(obs[1].Result) != tc.want {
+			if err != nil || len(obs) != 5 || obs[1].Kind != "m12-journal-clean" || string(obs[1].Result) != tc.want {
 				t.Errorf("JudgeM12() = %+v, %v; want m12-journal-clean %s", obs, err, tc.want)
 			}
 		})
