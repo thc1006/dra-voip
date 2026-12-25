@@ -254,7 +254,7 @@ func TestMedia(t *testing.T) {
 				"ua-b/relay-1/ua-a: on its own interface the relay took up to 500µs, over 200 packets"},
 		{"nothing relayed to ua-a", func(r *Run, c *call) {
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Caller.RTP })
-		}, "", "ua-b/relay-1/ua-a: the bridge capture shows no packet both sent to the relay and relayed", ""},
+		}, "", "ua-b/relay-1/ua-a: in the bridge capture, no packet for 4s from 04:00:01.000, but the UA logged packets there that the capture lacks; ua-b/relay-1/ua-a: the bridge capture shows no packet both sent to the relay and relayed", ""},
 		{"a broken relay.pcap", func(r *Run, _ *call) {
 			r.Unread = map[string]string{"capture/relay.pcap": "not a capture file"}
 		}, "", "", "capture/relay.pcap: not a capture file"},
@@ -298,6 +298,22 @@ func TestMedia(t *testing.T) {
 		}, "ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045",
 			"ua-a/relay-1/ua-b: the bridge capture has 1 fragments not put together; ua-b/relay-1/ua-a: the bridge capture has 1 fragments not put together",
 			"ua-b/relay-1/ua-a: from the UA's log to its peer's, packet 103 of SSRC 8 took 405ms, want 0 to 20.8735ms within 1ms"},
+		{"no ports known and no log", func(r *Run, c *call) {
+			c.Lacks, c.Legs = "no answer", judge.Legs{}
+			r.A.In, r.B.In = nil, nil
+			r.Unread = map[string]string{"ua-a/out/rtp-in.tsv": "missing", "ua-b/out/rtp-in.tsv": "missing"}
+		}, "", "ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv: missing; ua-a/relay-1/ua-b: the relay's address is not known; ua-a/relay-1/ua-b: no answer; " +
+			"ua-b/relay-1/ua-a: ua-a/out/rtp-in.tsv: missing; ua-b/relay-1/ua-a: the relay's address is not known; ua-b/relay-1/ua-a: no answer", ""},
+		{"no ports known", func(r *Run, c *call) {
+			c.Lacks, c.Legs = "no answer", judge.Legs{}
+		}, "", "ua-a/relay-1/ua-b: the relay's address is not known; ua-a/relay-1/ua-b: no answer; " +
+			"ua-b/relay-1/ua-a: the relay's address is not known; ua-b/relay-1/ua-a: no answer", ""},
+		{"no ports known and one log missing", func(r *Run, c *call) {
+			c.Lacks, c.Legs = "no answer", judge.Legs{}
+			r.A.In = nil
+			r.Unread = map[string]string{"ua-a/out/rtp-in.tsv": "missing"}
+		}, "", "ua-a/relay-1/ua-b: the relay's address is not known; ua-a/relay-1/ua-b: no answer; " +
+			"ua-b/relay-1/ua-a: ua-a/out/rtp-in.tsv: missing; ua-b/relay-1/ua-a: the relay's address is not known; ua-b/relay-1/ua-a: no answer", ""},
 		{"ua-b stops sending", func(r *Run, c *call) {
 			for i := 116; i < len(r.A.In); i++ {
 				r.A.In[i].At = r.A.In[i].At.Add(320 * time.Millisecond)
@@ -313,7 +329,7 @@ func TestMedia(t *testing.T) {
 					r.Bridge[i].At = u.At.Add(320 * time.Millisecond)
 				}
 			}
-		}, "", "ua-b/relay-1/ua-a: no packet for 340ms from 04:00:02.365, but ua-b sent the relay no packet for 340ms from 04:00:02.360", ""},
+		}, "", "ua-b/relay-1/ua-a: in the bridge capture, no packet for 340ms from 04:00:02.361, but ua-b sent the relay no packet for 340ms from 04:00:02.360; ua-b/relay-1/ua-a: no packet for 340ms from 04:00:02.365, but ua-b sent the relay no packet for 340ms from 04:00:02.360", ""},
 		{"packets read late, then the relay stops", func(r *Run, c *call) {
 			at := r.A.In[115].At.Add(50 * time.Millisecond)
 			for i := 100; i < 116; i++ {
@@ -325,8 +341,8 @@ func TestMedia(t *testing.T) {
 				return u.Dst == c.Legs.Caller.RTP && u.At.After(from) && u.At.Before(to)
 			})
 			r.A.WAV, r.Unread = nil, map[string]string{"ua-a/out/recv.wav": "missing"}
-		}, "ua-b/relay-1/ua-a: no packet for 370ms from 04:00:02.045, and in the bridge capture no packet for 340ms from 04:00:02.361",
-			"ua-b/relay-1/ua-a: ua-a/out/recv.wav: missing",
+		}, "ua-b/relay-1/ua-a: in the bridge capture, no packet for 340ms from 04:00:02.361",
+			"ua-b/relay-1/ua-a: ua-a/out/recv.wav: missing; ua-b/relay-1/ua-a: no packet for 370ms from 04:00:02.045, but at most 20ms without one in the bridge capture, 350ms less: the UA read them late",
 			"ua-b/relay-1/ua-a: from the UA's log to its peer's, packet 103 of SSRC 8 took 355ms, want 0 to 20.8735ms within 1ms"},
 		{"packets the relay held back", func(r *Run, c *call) {
 			at := r.A.In[120].At
@@ -339,7 +355,7 @@ func TestMedia(t *testing.T) {
 				}
 			}
 			slices.SortStableFunc(r.Bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
-		}, "ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045; " +
+		}, "ua-b/relay-1/ua-a: in the bridge capture, no packet for 423ms from 04:00:02.041; ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045; " +
 			"ua-b/relay-1/ua-a: the relay took up to 404ms between the bridge capture's points, want at most 20.8735ms", "",
 			"ua-b/relay-1/ua-a: from the UA's log to its peer's, packet 103 of SSRC 8 took 405ms, want 0 to 20.8735ms within 1ms"},
 		{"a payload", func(r *Run, _ *call) { r.A.In[60].Sum = "x" },
@@ -368,7 +384,7 @@ func TestMedia(t *testing.T) {
 				}
 			}
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(stop) })
-		}, "ua-a/relay-1/ua-b: packet 100 of SSRC 9, timestamp 16000, was never sent", "", ""},
+		}, "ua-a/relay-1/ua-b: packet 100 of SSRC 9, timestamp 16000, was never sent", "ua-a/relay-1/ua-b: in the bridge capture, no packet for 3.019s from 04:00:01.981, but the UA logged packets there that the capture lacks", ""},
 		{"ua-a's log ends before the window", func(r *Run, _ *call) { r.A.Out = r.A.Out[:40] }, "", "ua-a/relay-1/ua-b: ua-a/out/rtp-out.tsv ends at 04:00:00.780, and the bridge capture has a packet at 04:00:01.100", ""},
 		{"ua-b's log ends before the window", func(r *Run, _ *call) { r.B.In = r.B.In[:30] }, "", "ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv ends at 04:00:00.645, and the bridge capture has a packet at 04:00:00.961", ""},
 		{"nothing logged", func(r *Run, _ *call) { r.A.Out, r.B.In = nil, nil }, "",
@@ -377,7 +393,7 @@ func TestMedia(t *testing.T) {
 		{"nothing sent or received", func(r *Run, c *call) {
 			r.A.Out, r.B.In = nil, nil
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.RelayForCaller.RTP || u.Dst == c.Legs.Callee.RTP })
-		}, "ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000",
+		}, "ua-a/relay-1/ua-b: in the bridge capture, no packet for 4s from 04:00:01.000; ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000",
 			"ua-a/relay-1/ua-b: the bridge capture shows no packet both sent to the relay and relayed; ua-a/relay-1/ua-b: the sender logged no packet in the window", ""},
 		{"ua-b's log cut in the window", func(r *Run, _ *call) { r.B.In = r.B.In[:100] }, "",
 			"ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv ends at 04:00:02.045, and the bridge capture has a packet at 04:00:02.361", ""},
@@ -389,16 +405,16 @@ func TestMedia(t *testing.T) {
 		{"ua-b killed, no relayed packet captured after", func(r *Run, c *call) {
 			r.B.In, r.B.Exit = r.B.In[:100], "137"
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(r.B.In[99].At) })
-		}, "", `ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv ends at 04:00:02.045, and sipua exited with "137"`, ""},
+		}, "ua-a/relay-1/ua-b: in the bridge capture, no packet for 2.959s from 04:00:02.041", `ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv ends at 04:00:02.045, and sipua exited with "137"`, ""},
 		{"the same, ua-b exited with 1", func(r *Run, c *call) {
 			r.B.In, r.B.Exit = r.B.In[:100], "1"
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(r.B.In[99].At) })
-		}, "ua-a/relay-1/ua-b: no packet for 2.955s from 04:00:02.045", "", ""},
+		}, "ua-a/relay-1/ua-b: in the bridge capture, no packet for 2.959s from 04:00:02.041; ua-a/relay-1/ua-b: no packet for 2.955s from 04:00:02.045", "", ""},
 		{"the same, no capture", func(r *Run, _ *call) {
 			r.B.In, r.B.Exit = r.B.In[:100], "1"
 			r.Bridge, r.BridgeStats.IncompleteTail = nil, true
 		}, "", `ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv ends at 04:00:02.045, and sipua exited with "1"; ` +
-			"ua-a/relay-1/ua-b: the bridge capture ends inside a record; ua-b/relay-1/ua-a: the bridge capture ends inside a record", ""},
+			"ua-a/relay-1/ua-b: in the bridge capture, no packet for 4s from 04:00:01.000, but the bridge capture ends inside a record; ua-a/relay-1/ua-b: the bridge capture ends inside a record; ua-b/relay-1/ua-a: in the bridge capture, no packet for 4s from 04:00:01.000, but the bridge capture ends inside a record; ua-b/relay-1/ua-a: the bridge capture ends inside a record", ""},
 		{"ua-b killed after the window", func(r *Run, _ *call) { r.B.In, r.B.Exit = r.B.In[:260], "137" }, "", "", ""},
 		{"no log and a late relayed packet", func(r *Run, c *call) {
 			relayLate(r, c, 100, 21*time.Millisecond)
@@ -413,7 +429,7 @@ func TestMedia(t *testing.T) {
 			stop := t0.Add(500 * time.Millisecond)
 			r.B.In = slices.DeleteFunc(r.B.In, func(p Packet) bool { return p.At.After(stop) })
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(stop) })
-		}, "ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000",
+		}, "ua-a/relay-1/ua-b: in the bridge capture, no packet for 4s from 04:00:01.000; ua-a/relay-1/ua-b: no packet for 4s from 04:00:01.000",
 			"ua-a/relay-1/ua-b: the bridge capture shows no packet both sent to the relay and relayed",
 			"ua-a/relay-1/ua-b: from the UA's log to its peer's, no packet received was sent"},
 		{"no transit bound", func(r *Run, _ *call) {
