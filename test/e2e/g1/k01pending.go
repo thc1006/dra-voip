@@ -34,8 +34,7 @@ type Relay struct {
 // Waiter is what the watches saw of the relay that waits for a block:
 // each version of its Pod and of its claim. PodsWhole and ClaimsWhole say
 // that the watch ran from before the Pod was created to the end, without a
-// break. After is what the API held once both had stopped, as far as it
-// was read.
+// break. After is what the API held at the end, as far as it was read.
 type Waiter struct {
 	Pods        []corev1.Pod
 	Claims      []resourceapi.ResourceClaim
@@ -44,13 +43,17 @@ type Waiter struct {
 	After       Relay
 }
 
-// versions returns what the watches saw, with After as the last version.
+// versions returns what the watches saw, with After as the last version of
+// a watch that broke.
 func (w Waiter) versions() ([]corev1.Pod, []resourceapi.ResourceClaim) {
-	pods := slices.Clone(w.Pods)
-	if w.After.Pod.Name != "" {
+	pods, claims := slices.Clone(w.Pods), slices.Clone(w.Claims)
+	if !w.PodsWhole && w.After.Pod.Name != "" {
 		pods = append(pods, w.After.Pod)
 	}
-	return pods, append(slices.Clone(w.Claims), w.After.Claim)
+	if !w.ClaimsWhole {
+		claims = append(claims, w.After.Claim)
+	}
+	return pods, claims
 }
 
 // claimsOf returns the versions in claims of the claim made for the Pod
