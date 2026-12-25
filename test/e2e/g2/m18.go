@@ -81,20 +81,41 @@ func (t NftTable) accessRules() bool {
 	return ok && slices.Contains(t.Chains, "input") && slices.Contains(t.Chains, "output")
 }
 
-// RulesInstalled judges m18-precondition: relay-1's worker had the access
-// rules, in one table, from before the requests to its gate and backend
-// until after them. Without the rules, no request tests them.
-func RulesInstalled(a Access) g1.Observation {
-	var voids []string
+// rulesGone returns why relay-1's worker may have lacked the access rules
+// while the requests ran, or "" when the listings before and after them
+// both have the rules, in one table.
+func (a Access) rulesGone() string {
 	in, after := a.Tables[a.Worker][installed], a.Tables[a.Worker][tested]
-	if !in.accessRules() {
-		voids = append(voids, fmt.Sprintf("%s: the access rules were not installed: chains %v", a.Worker, in.Chains))
+	if in.accessRules() && after.accessRules() && in.Handle == after.Handle {
+		return ""
 	}
-	if !after.accessRules() || after.Handle != in.Handle {
-		voids = append(voids, fmt.Sprintf("%s: the access rules were not there all the time: table %d with chains %v, then %d with %v",
-			a.Worker, in.Handle, in.Chains, after.Handle, after.Chains))
+	seen := func(t NftTable) string {
+		if t.accessRules() {
+			return fmt.Sprintf("there, in table %d", t.Handle)
+		}
+		return fmt.Sprintf("not there: table %d with chains %v", t.Handle, t.Chains)
 	}
-	return g1.NewObservation("m18-precondition", nil, voids)
+	return fmt.Sprintf("%s: once installed, the access rules were %s; after the requests, they were %s", a.Worker, seen(in), seen(after))
+}
+
+// RulesHeld judges m18-rules: relay-1's worker had the access rules from
+// before the requests until after them. It only voids.
+func RulesHeld(a Access) g1.Observation {
+	var voids []string
+	if why := a.rulesGone(); why != "" {
+		voids = append(voids, why)
+	}
+	return g1.NewObservation("m18-rules", nil, voids)
+}
+
+// gotThrough judges kind, one of the rows below, from its voids and
+// through, what the access rules should have stopped. That fails only if
+// the worker had the rules, and voids otherwise.
+func (a Access) gotThrough(kind string, fails, through, voids []string) g1.Observation {
+	if a.rulesGone() == "" {
+		return g1.NewObservation(kind, append(fails, through...), voids)
+	}
+	return g1.NewObservation(kind, fails, append(voids, through...))
 }
 
 // AccessSetup judges m18-setup: Kamailio sends from the address
@@ -159,7 +180,7 @@ func AccessSetup(a Access) g1.Observation {
 // elsewhere got no reply, and the gate's counter dropped it. A ping with
 // no record voids it.
 func GateSource(a Access) g1.Observation {
-	var fails, voids []string
+	var fails, through, voids []string
 	for _, from := range []string{"control", "foreign"} {
 		if a.Pings[from] == "" {
 			voids = append(voids, fmt.Sprintf("no record of the %s ping", from))
@@ -169,12 +190,12 @@ func GateSource(a Access) g1.Observation {
 		fails = append(fails, fmt.Sprintf("the ping from Kamailio's address got %q, not a pong", r))
 	}
 	if r := a.Pings["foreign"]; r != "" && r != "timeout" {
-		fails = append(fails, fmt.Sprintf("the ping from another address got %q", r))
+		through = append(through, fmt.Sprintf("the ping from another address got %q", r))
 	}
 	if d := a.delta(a.Gate); d < 1 {
 		voids = append(voids, fmt.Sprintf("counter %s dropped %d packets", a.Gate, d))
 	}
-	return g1.NewObservation("m18-gate-source", fails, voids)
+	return a.gotThrough("m18-gate-source", fails, through, voids)
 }
 
 // BackendUID judges kind, such as m18-backend-uid: connections to relay-1's
@@ -185,7 +206,7 @@ func GateSource(a Access) g1.Observation {
 // port was not reached. A connection with no record, or one connect
 // could not try, voids it.
 func BackendUID(kind string, a Access) g1.Observation {
-	var fails, voids []string
+	var through, voids []string
 	for _, by := range []string{"root", "nobody", "port-forward"} {
 		switch r := a.Connects[by]; {
 		case r == "":
@@ -196,13 +217,13 @@ func BackendUID(kind string, a Access) g1.Observation {
 		case by == "port-forward" && r == "refused":
 			voids = append(voids, "kubectl port-forward refused the connection")
 		default:
-			fails = append(fails, fmt.Sprintf("the connection as %s ended with %q, not a timeout", by, r))
+			through = append(through, fmt.Sprintf("the connection as %s ended with %q, not a timeout", by, r))
 		}
 	}
 	if d := a.delta(nftcount.BackendSyn); d < 3 {
 		voids = append(voids, fmt.Sprintf("counter %s dropped %d packets, not one for each of 3 connections", nftcount.BackendSyn, d))
 	}
-	return g1.NewObservation(kind, fails, voids)
+	return a.gotThrough(kind, nil, through, voids)
 }
 
 // BackendListener judges m18-backend-listener: a listener of another
@@ -210,11 +231,11 @@ func BackendUID(kind string, a Access) g1.Observation {
 // backend-listener dropped what it sent. A connection that timed out
 // or got no reply holds; one with no record, refused or not tried voids.
 func BackendListener(a Access) g1.Observation {
-	var fails, voids []string
+	var through, voids []string
 	switch r := a.Echo; {
 	case r == "timeout" || r == "connected":
 	case strings.HasPrefix(r, "connected "):
-		fails = append(fails, fmt.Sprintf("the listener's echo %q came through", strings.TrimPrefix(r, "connected ")))
+		through = append(through, fmt.Sprintf("the listener's echo %q came through", strings.TrimPrefix(r, "connected ")))
 	case r == "":
 		voids = append(voids, "no record of the connection to the listener")
 	default:
@@ -223,7 +244,7 @@ func BackendListener(a Access) g1.Observation {
 	if d := a.delta(nftcount.BackendListener); d < 1 {
 		voids = append(voids, fmt.Sprintf("counter %s dropped %d packets", nftcount.BackendListener, d))
 	}
-	return g1.NewObservation("m18-backend-listener", fails, voids)
+	return a.gotThrough("m18-backend-listener", nil, through, voids)
 }
 
 // delta returns how many packets counter name on Worker counted while
@@ -263,7 +284,7 @@ func M18(dir string) ([]g1.Observation, error) {
 	}
 	a.Pings = map[string]string{"control": text["ping-control"], "foreign": text["ping-foreign"]}
 	a.Echo = text["echo"]
-	return []g1.Observation{RulesInstalled(a), AccessSetup(a), GateSource(a), BackendUID("m18-backend-uid", a), BackendListener(a)}, nil
+	return []g1.Observation{RulesHeld(a), AccessSetup(a), GateSource(a), BackendUID("m18-backend-uid", a), BackendListener(a)}, nil
 }
 
 // readAccess reads what test/e2e/g2/m18.sh left in dir.
