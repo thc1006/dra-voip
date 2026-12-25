@@ -63,6 +63,16 @@ func TestExec(t *testing.T) {
 	add := func(e *Exec, kind, data string) {
 		e.Record = append(e.Record, events.Event{Seq: uint64(len(e.Record) + 1), Realtime: int64(len(e.Record) + 1), Kind: kind, Data: json.RawMessage(data)})
 	}
+	// planned: relay-1 ended by plan before the kill, as in TestCrash.
+	planned := func(e *Exec) {
+		e.Alive, e.Quarantines, e.Record = false, nil, e.Record[:1]
+		add(e, "block-state", `{"block":"b1","from":"Serving","to":"Draining"}`)
+		add(e, "block-state", `{"block":"b1","from":"Draining","to":"Cleaning"}`)
+		add(e, "external-lock", `{}`)
+		e.Record[3].Realtime = e.SampledUntil.UnixNano()
+		e.After.DeletionTimestamp = &metav1.Time{Time: time.Unix(90, 0)}
+		e.After.Status.ContainerStatuses[0].State.Terminated.ExitCode = 0
+	}
 	for _, tc := range []struct {
 		name                      string
 		change                    func(*Exec)
@@ -72,6 +82,26 @@ func TestExec(t *testing.T) {
 		{"exec in another container", func(e *Exec) { e.ExecContainer = "c9" }, "void", "holds", "holds"},
 		{"no exec container", func(e *Exec) { e.ExecContainer = "" }, "void", "holds", "holds"},
 		{"killed process gone", func(e *Exec) { e.Alive = false }, "holds", "holds", "void"},
+		{"ended by plan before the kill", func(e *Exec) { planned(e) }, "holds", "holds", "void"},
+		{"ended by plan, neither deleted nor evicted", func(e *Exec) { planned(e); e.After.DeletionTimestamp = nil }, "holds", "holds", "fail"},
+		{"ended by plan, and a new rtpengine started", func(e *Exec) {
+			planned(e)
+			e.Samples = append(e.Samples, Process{50, 5001, "rtpengine"})
+		}, "holds", "holds", "fail"},
+		{"killed process gone, record cut, not Quarantined", func(e *Exec) { planned(e); e.Record, e.Cut = e.Record[:1], "cut" }, "holds", "holds", "void"},
+		{"killed process gone, record ends early, not Quarantined", func(e *Exec) {
+			planned(e)
+			e.Record = e.Record[:1]
+			e.Record[0].Realtime = e.SampledUntil.Add(-10*time.Second).UnixNano() - 1
+			e.Mark = e.Record[0]
+		}, "holds", "holds", "void"},
+		{"killed process gone, not Quarantined", func(e *Exec) {
+			planned(e)
+			e.Record = e.Record[:1]
+			e.Record[0].Realtime = e.SampledUntil.Add(-10 * time.Second).UnixNano()
+			e.Mark = e.Record[0]
+		}, "holds", "holds", "fail"},
+		{"ended by plan, but the kill hit", func(e *Exec) { planned(e); e.Alive = true }, "holds", "holds", "fail"},
 		{"killed another process", func(e *Exec) { e.Killed.Comm = "voip-relay" }, "holds", "void", "void"},
 		{"killed another process, container still running", func(e *Exec) { runsOn(e); e.Killed.Comm = "voip-relay" }, "holds", "void", "void"},
 		{"out of Quarantined after another process was killed", func(e *Exec) {
