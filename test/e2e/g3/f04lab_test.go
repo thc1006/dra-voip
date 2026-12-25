@@ -27,14 +27,20 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
 
+// quarantined is the taints of a Quarantined block in its slice.
+const quarantined = `[{"key": "dra.voip/state", "value": "Quarantined"}]`
+
 // runF04Lab runs f04lab.sh on a fake lab, whose call ends with status
 // callRC. The reads of the slice show the block Serving, then Cooling,
 // after relay-1's delete; after the injection the first read fails, and
-// the later ones show Cooling, then Quarantined.
-func runF04Lab(t *testing.T, callRC string) (out, calls string, err error) {
+// the later ones show Cooling, then the taints of end. worker-b's slice has
+// a block of the same name. The first read of the BlockQuarantines fails,
+// the second gets worker-b's and the third the block's. dra-voip-node's
+// log has the time of its read.
+func runF04Lab(t *testing.T, callRC, end string) (out, calls string, err error) {
 	t.Helper()
 	dir := t.TempDir()
-	deleted, injected := filepath.Join(dir, "deleted"), filepath.Join(dir, "injected")
+	deleted, injected, quarantines := filepath.Join(dir, "deleted"), filepath.Join(dir, "injected"), filepath.Join(dir, "quarantines")
 	kubectl := `case "$*" in
 *"create -f -") cat >/dev/null ;;
 *resourceClaimStatuses*) echo claim-1 ;;
@@ -42,17 +48,24 @@ func runF04Lab(t *testing.T, callRC string) (out, calls string, err error) {
 *setauthorities*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
 *"delete -n voip-ns1 pod/relay-1 --wait=false") touch ` + deleted + ` ;;
 *"get resourceslices -o json")
-  s=Serving
+  s='[{"key": "dra.voip/state", "value": "Serving"}]' cooling='[{"key": "dra.voip/state", "value": "Cooling"}]'
   if [ -e ` + injected + ` ]; then
     echo >>` + injected + `
-    case $(wc -l <` + injected + `) in 1) exit 1 ;; 2) s=Cooling ;; *) s=Quarantined ;; esac
+    case $(wc -l <` + injected + `) in 1) exit 1 ;; 2) s=$cooling ;; *) s='` + end + `' ;; esac
   elif [ -e ` + deleted + ` ]; then
     echo >>` + deleted + `
-    [ "$(wc -l <` + deleted + `)" = 1 ] || s=Cooling
+    [ "$(wc -l <` + deleted + `)" = 1 ] || s=$cooling
   fi
-  echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{"name": "b1", "taints": [{"key": "dra.voip/state", "value": "'$s'"}]}]}}]}' ;;
+  echo '{"items": [{"spec": {"nodeName": "worker-b", "devices": [{"name": "b1"}]}}, {"spec": {"nodeName": "worker-a", "devices": [{"name": "b1", "taints": '"$s"'}]}}]}' ;;
+*"get blockquarantines -o json")
+  echo >>` + quarantines + `
+  case $(wc -l <` + quarantines + `) in
+  1) exit 1 ;;
+  2) echo '{"items": [{"spec": {"node": "worker-b", "block": "b1", "reason": "CoolingInbound"}}]}' ;;
+  *) echo '{"items": [{"spec": {"node": "worker-a", "block": "b1", "reason": "CoolingInbound"}}]}' ;;
+  esac ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
-*"logs -n dra-voip-system pod/node-a --all-containers") echo "log of pod/node-a" ;;
+*"logs -n dra-voip-system pod/node-a --all-containers") echo "log of pod/node-a at $(date +%s%N)" ;;
 *) echo '{"items": []}' ;;
 esac
 `
@@ -88,38 +101,86 @@ exit ` + callRC + "\n",
 // point to ua-a's relay port once the block is Cooling, waits until a read
 // shows it in another state, and leaves what the F04 judge reads.
 func TestF04Lab(t *testing.T) {
-	out, calls, err := runF04Lab(t, "0")
+	out, calls, err := runF04Lab(t, "0", quarantined)
 	if err != nil {
 		t.Fatalf("f04lab.sh: %v", err)
 	}
-	const read, counter = "get resourceslices -o json\n", "ssh dravoip@10.78.0.11 sudo nft list counter inet dravoip media-b1\n"
+	const read, bqs, counter = "get resourceslices -o json\n", "get blockquarantines -o json\n", "ssh dravoip@10.78.0.11 sudo nft list counter inet dravoip media-b1\n"
 	want := []string{"g0run lab m01 -state ", " -out " + out + "/call -lock-fd 3 -g2 " + out + " -g2-mark g3-cooling -duration 20s\n",
 		"delete -n voip-ns1 pod/relay-1 --wait=false", read, read, counter,
-		"sudo -n ip netns exec dravoip-lab-injector ", "/bin/injector foreign -to 10.77.0.11:30002 -duration 2s -unconnected\n", counter, read, read, read, "get blockquarantines -o json", "logs -n dra-voip-system pod/node-a --all-containers"}
+		"sudo -n ip netns exec dravoip-lab-injector ", "/bin/injector foreign -to 10.77.0.11:30002 -duration 2s -unconnected\n", counter, read, read, read, bqs, bqs, bqs, "logs -n dra-voip-system pod/node-a --all-containers"}
 	if !labfake.InOrder(calls, want) {
 		t.Errorf("f04lab.sh's calls are not %q in order:\n%s", want, calls)
 	}
-	for f, want := range map[string]string{"counter-before.txt": "5\n", "counter-after.txt": "105\n", "summary/node-worker-a.log": "log of pod/node-a\n"} {
+	for f, want := range map[string]string{"counter-before.txt": "5\n", "counter-after.txt": "105\n", "blockquarantines.json": `{"items": [{"spec": {"node": "worker-a", "block": "b1", "reason": "CoolingInbound"}}]}` + "\n"} {
 		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || string(b) != want {
 			t.Errorf("%s = %q, %v; want %q", f, b, err, want)
 		}
 	}
-	// The record is read after the slice.
-	var from, to, record int64
+	// The times in the files are those of the slice's read, then one from
+	// before the log's read.
+	var from, to, record, logged int64
 	s, _ := os.ReadFile(filepath.Join(out, "last-state.txt"))
 	r, _ := os.ReadFile(filepath.Join(out, "record-read.txt"))
-	if _, err := fmt.Sscanf(string(s)+string(r), "Quarantined %d %d\n%d\n", &from, &to, &record); err != nil || from > to || to > record {
-		t.Errorf("last-state.txt = %q and record-read.txt = %q, %v; want Quarantined and times in order", s, r, err)
+	l, _ := os.ReadFile(filepath.Join(out, "summary", "node-worker-a.log"))
+	if _, err := fmt.Sscanf(string(s)+string(r)+string(l), "Quarantined %d %d\n%d\nlog of pod/node-a at %d\n", &from, &to, &record, &logged); err != nil || from > to || to > record || record > logged {
+		t.Errorf("last-state.txt = %q, record-read.txt = %q and the log %q, %v; want Quarantined and times in order", s, r, l, err)
 	}
 	if obs, err := F04(out); err != nil || len(obs) != 1 || obs[0].Kind != "cooling-inbound" {
 		t.Errorf("F04() of f04lab.sh's run = %+v, %v; want cooling-inbound", obs, err)
 	}
 }
 
+// left_cooling fails while the slice of relay-1's node shows the block
+// Cooling, and keeps that state. worker-b's block of the same name does
+// not count.
+func TestF04LibStaysCooling(t *testing.T) {
+	const slices = `{"items": [{"spec": {"nodeName": "worker-b", "devices": [{"name": "b1"}]}},
+		{"spec": {"nodeName": "worker-a", "devices": [{"name": "b1", "taints": [{"key": "dra.voip/state", "value": "Cooling"}]}]}}]}`
+	out := t.TempDir()
+	cmd := exec.Command("bash", "-c", `. ./f04lib.sh; get() { printf %s "$slices"; }; kubectl=(get); left_cooling b1`)
+	cmd.Env = append(os.Environ(), "out="+out, "worker=worker-a", "slices="+slices)
+	if b, err := cmd.CombinedOutput(); err == nil {
+		t.Errorf("left_cooling succeeded for a block that is Cooling: %s", b)
+	}
+	var from, to int64
+	b, _ := os.ReadFile(filepath.Join(out, "last-state.txt"))
+	if _, err := fmt.Sscanf(string(b), "Cooling %d %d\n", &from, &to); err != nil || from > to {
+		t.Errorf("last-state.txt = %q, %v; want Cooling and two times", b, err)
+	}
+}
+
 // A call that fails ends f04lab.sh before relay-1's delete, and the
 // runner voids a run whose driver failed.
 func TestF04LabCallFails(t *testing.T) {
-	if _, calls, err := runF04Lab(t, "1"); err == nil || !strings.Contains(calls, "g0run lab m01") || strings.Contains(calls, "delete -n voip-ns1 pod/relay-1") {
+	if _, calls, err := runF04Lab(t, "1", quarantined); err == nil || !strings.Contains(calls, "g0run lab m01") || strings.Contains(calls, "delete -n voip-ns1 pod/relay-1") {
 		t.Errorf("f04lab.sh with a failed call: %v, want an error after the call and relay-1 left; calls:\n%s", err, calls)
+	}
+}
+
+// f04lab.sh ends before it makes relay-1 when the stage has no injector.
+func TestF04LabNoInjector(t *testing.T) {
+	env, log := labfake.Lab(t, "")
+	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "f04lab.sh"), t.TempDir())
+	cmd.Env = append(os.Environ(), env...)
+	b, err := cmd.CombinedOutput()
+	calls, _ := os.ReadFile(log)
+	if err == nil || !strings.Contains(string(b), "no injector in the stage") || strings.Contains(string(calls), "create") {
+		t.Errorf("f04lab.sh without an injector: %v, calls %q\n%s", err, calls, b)
+	}
+}
+
+// A block whose slice has no taint is Available, and f04lab.sh then does
+// not wait for a BlockQuarantine.
+func TestF04LabAvailable(t *testing.T) {
+	out, calls, err := runF04Lab(t, "0", "[]")
+	if err != nil {
+		t.Fatalf("f04lab.sh: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "last-state.txt")); !strings.HasPrefix(string(b), "Available ") {
+		t.Errorf("last-state.txt = %q, %v; want Available", b, err)
+	}
+	if n := strings.Count(calls, "get blockquarantines"); n != 2 {
+		t.Errorf("f04lab.sh read the BlockQuarantines %d times, want 2, the first of which fails", n)
 	}
 }

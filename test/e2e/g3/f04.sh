@@ -72,7 +72,7 @@ for _ in {1..45}; do
   if left_cooling "$device"; then break; fi
   sleep 2
 done
-"${kubectl[@]}" get blockquarantines -o json >"$out/blockquarantines.json"
+read_quarantines "$device"
 snapshot 2-after "relay-1 gone, the injection made"
 read_record node_logs
 step "done"

@@ -41,6 +41,21 @@ left_cooling() {
   [[ $s != Cooling ]]
 }
 
+# read_quarantines DEVICE keeps the BlockQuarantines. While none is of
+# DEVICE on worker and the slice did not last show DEVICE Available, it
+# reads again for up to 30 s: dra-voip-node tries every 5 s to make one that
+# it could not.
+read_quarantines() {
+  local end=$((SECONDS + 30)) f=$out/blockquarantines.json
+  until "${kubectl[@]}" get blockquarantines -o json >"$f" &&
+    { grep -qs '^Available ' "$out/last-state.txt" ||
+      jq -e --arg n "$worker" --arg d "$1" 'any(.items[]; .spec.node == $n and .spec.block == $d)' "$f" >/dev/null; }; do
+    ((SECONDS < end)) || break
+    sleep 2
+  done
+  jq -e .items "$f" >/dev/null
+}
+
 # read_record COMMAND... reads dra-voip-node's log with COMMAND and keeps
 # the start of the read in record-read.txt, in ns.
 read_record() {

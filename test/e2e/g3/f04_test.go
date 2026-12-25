@@ -34,7 +34,8 @@ func moved(s int, from, to string) string {
 
 // writeF04 writes the files of a run of f04.sh in which b1 cooled from
 // 100 s, the injector sent from 105 s and the counter went from 3 to
-// after, with the node's later events of b1 in log.
+// after, with the node's later events of b1 in log. The slice last showed
+// b1 Quarantined, before the record was read.
 func writeF04(t *testing.T, after, log string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -45,6 +46,8 @@ func writeF04(t *testing.T, after, log string) string {
 		"counter-after.txt":     after + "\n",
 		"injector.txt":          "sent 1 160 105000000000\nsent 2 320 105020000000\n",
 		"summary/node-w.log":    moved(100, "Cleaning", "Cooling") + log,
+		"last-state.txt":        "Quarantined 132000000000 132500000000\n",
+		"record-read.txt":       "170000000000\n",
 	}
 	if err := os.Mkdir(filepath.Join(dir, "summary"), 0o755); err != nil {
 		t.Fatal(err)
@@ -64,6 +67,10 @@ func TestF04(t *testing.T) {
 	}{
 		{name: "quarantined", after: "103", log: moved(131, "Cooling", "Quarantined"), want: "holds"},
 		{name: "offered again", after: "103", log: moved(131, "Cooling", "Available"), want: "fail"},
+		{name: "offered again after Quarantined", after: "103", log: moved(131, "Cooling", "Quarantined") + moved(140, "Quarantined", "Available"), want: "fail"},
+		{name: "offered again after Quarantined, not counted", after: "3", log: moved(131, "Cooling", "Quarantined") + moved(140, "Quarantined", "Available"), want: "fail"},
+		{name: "quarantined, a later relay's end not counted", after: "3",
+			log: moved(131, "Cooling", "Available") + moved(140, "Serving", "Quarantined") + moved(150, "Quarantined", "Available"), want: "void"},
 		{name: "not counted", after: "3", log: moved(131, "Cooling", "Quarantined"), want: "void"},
 		{name: "left Cooling before the injection", after: "103", log: moved(104, "Cooling", "Quarantined"), want: "void"},
 	}
@@ -81,26 +88,40 @@ func TestF04(t *testing.T) {
 }
 
 // A block that the record leaves Cooling from 100 s fails the run only when
-// the slice showed it Available before the record was read, or Cooling a
-// minute after 100 s.
+// the slice showed it Available or in use before the record was read, or
+// Cooling a minute after 100 s. One that left Cooling is judged by where it
+// went, fails too when the slice last showed it Available or in use, and
+// holds only when the slice last showed it Quarantined.
 func TestF04StillCooling(t *testing.T) {
 	for _, tt := range []struct {
-		name, state, record string
-		want                runjson.JudgmentResult
+		name, state, record, log string
+		want                     runjson.JudgmentResult
 	}{
-		{"Cooling for a minute", "Cooling 160000000000 160000000001", "170000000000", "fail"},
-		{"Cooling for less", "Cooling 159999999999 161000000000", "170000000000", "void"},
-		{"Available, then the record", "Available 131000000000 131500000000", "131500000001", "fail"},
-		{"the record first", "Available 131000000000 131500000000", "130000000000", "void"},
-		{"the record during the slice's read", "Available 131000000000 131500000000", "131400000000", "void"},
-		{"no time of the record", "Available 131000000000 131500000000", "", "void"},
-		{"no end of the slice's read", "Available 131000000000", "170000000000", "void"},
-		{"no time of the slice", "Available", "170000000000", "void"},
-		{"Available before Cooling", "Available 99000000000 99500000000", "170000000000", "void"},
-		{"Quarantined", "Quarantined 131000000000 131500000000", "170000000000", "void"},
-		{"no state", "", "170000000000", "void"},
+		{"Cooling for a minute", "Cooling 160000000000 160000000001", "170000000000", "", "fail"},
+		{"Cooling for less", "Cooling 159999999999 161000000000", "170000000000", "", "void"},
+		{"Available, then the record", "Available 131000000000 131500000000", "131500000001", "", "fail"},
+		{"Serving, then the record", "Serving 131000000000 131500000000", "170000000000", "", "fail"},
+		{"the record first", "Available 131000000000 131500000000", "130000000000", "", "void"},
+		{"the record during the slice's read", "Available 131000000000 131500000000", "131400000000", "", "void"},
+		{"no time of the record", "Available 131000000000 131500000000", "", "", "void"},
+		{"no end of the slice's read", "Available 131000000000", "170000000000", "", "void"},
+		{"no time of the slice", "Available", "170000000000", "", "void"},
+		{"Available before Cooling", "Available 99000000000 99500000000", "170000000000", "", "void"},
+		{"Quarantined", "Quarantined 131000000000 131500000000", "170000000000", "", "void"},
+		{"no state", "", "170000000000", "", "void"},
+		{"quarantined, the slice Available", "Available 132000000000 132500000000", "170000000000", moved(131, "Cooling", "Quarantined"), "fail"},
+		{"quarantined, the slice Prepared", "Prepared 132000000000 132500000000", "170000000000", moved(131, "Cooling", "Quarantined"), "fail"},
+		{"quarantined, the slice Available without a time", "Available", "170000000000", moved(131, "Cooling", "Quarantined"), "void"},
+		{"quarantined, no state", "", "170000000000", moved(131, "Cooling", "Quarantined"), "void"},
+		{"quarantined, the state cut", "Avail", "170000000000", moved(131, "Cooling", "Quarantined"), "void"},
+		{"quarantined, the slice too, without a time", "Quarantined", "170000000000", moved(131, "Cooling", "Quarantined"), "void"},
+		{"quarantined, the slice too, before Cooling", "Quarantined 99000000000 99500000000", "170000000000", moved(131, "Cooling", "Quarantined"), "void"},
+		{"quarantined, the slice Cooling", "Cooling 110000000000 110500000000", "170000000000", moved(131, "Cooling", "Quarantined"), "void"},
+		{"another block left Cooling", "Cooling 110000000000 110500000000", "170000000000", strings.Replace(moved(105, "Cooling", "Available"), "b1", "b2", 1), "void"},
+		{"quarantined, the slice too", "Quarantined 132000000000 132500000000", "170000000000", moved(131, "Cooling", "Quarantined"), "holds"},
+		{"Available, then Cooling again", "Cooling 141000000000 141500000000", "170000000000", moved(131, "Cooling", "Available") + moved(140, "Available", "Cooling"), "fail"},
 	} {
-		dir := writeF04(t, "103", "")
+		dir := writeF04(t, "103", tt.log)
 		for f, s := range map[string]string{"last-state.txt": tt.state, "record-read.txt": tt.record} {
 			if err := os.WriteFile(filepath.Join(dir, f), []byte(s), 0o644); err != nil {
 				t.Fatal(err)
@@ -111,8 +132,32 @@ func TestF04StillCooling(t *testing.T) {
 			t.Errorf("%s: F04() = %+v, %v; want cooling-inbound that %s", tt.name, obs, err, tt.want)
 		}
 	}
-	if obs, err := F04(writeF04(t, "103", "")); err != nil || len(obs) != 1 || obs[0].Result != "void" {
-		t.Errorf("F04() without the files = %+v, %v; want void", obs, err)
+	// A slice that shows the block Available fails a run whose injection was
+	// not counted too, and a BlockQuarantine of another node does not count.
+	dir := writeF04(t, "3", moved(131, "Cooling", "Quarantined"))
+	if err := os.WriteFile(filepath.Join(dir, "last-state.txt"), []byte("Available 132000000000 132500000000\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := F04(dir); err != nil || len(obs) != 1 || obs[0].Result != "fail" || !strings.Contains(fmt.Sprint(obs[0].Reasons), "the counter of b1 went from 3 to 3") {
+		t.Errorf("F04() of a quarantined block that the slice shows Available, not counted = %+v, %v; want fail, also naming the counter", obs, err)
+	}
+	dir = writeF04(t, "103", moved(131, "Cooling", "Quarantined"))
+	if err := os.WriteFile(filepath.Join(dir, "blockquarantines.json"), []byte(`{"items":[{"spec":{"node":"w2","block":"b1","reason":"CoolingInbound"}}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := F04(dir); err != nil || len(obs) != 1 || obs[0].Result != "fail" {
+		t.Errorf("F04() with another node's BlockQuarantine = %+v, %v; want fail", obs, err)
+	}
+	for _, log := range []string{"", moved(131, "Cooling", "Quarantined")} {
+		dir := writeF04(t, "103", log)
+		for _, f := range []string{"last-state.txt", "record-read.txt"} {
+			if err := os.Remove(filepath.Join(dir, f)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if obs, err := F04(dir); err != nil || len(obs) != 1 || obs[0].Result != "void" {
+			t.Errorf("F04() with later events %q and without the files = %+v, %v; want void", log, obs, err)
+		}
 	}
 }
 
