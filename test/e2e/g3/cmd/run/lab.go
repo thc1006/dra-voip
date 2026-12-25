@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -40,6 +41,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
 // labRun is what a Runner needs on the lab of this host: the repository,
@@ -301,18 +303,28 @@ func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 }
 
 // noteCaptures lists labcap's captures names of dir in r. One that is
-// missing or may lack a packet is an error.
+// missing or may lack a packet is an error. The bridge's INVITEs say
+// which calls r had.
 func noteCaptures(r *g1.VariantRun, dir string, names []string) error {
 	var errs []error
 	for _, name := range names {
 		file := "capture/" + name
-		_, st, err := capture.ReadUDP(filepath.Join(dir, file+".pcap"))
+		udps, st, err := capture.ReadUDP(filepath.Join(dir, file+".pcap"))
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		if _, why := g2.CaptureHoles(dir, name, st); len(why) > 0 {
 			errs = append(errs, errors.New(strings.Join(why, "; ")))
+		}
+		if name == "bridge" {
+			ids := map[string]bool{}
+			for _, u := range udps {
+				if m, err := sipmsg.Parse(u.Payload); err == nil && m.Method == "INVITE" {
+					ids[m.CallID] = true
+				}
+			}
+			r.Resolved.CallIDs, r.Events.Calls = slices.Sorted(maps.Keys(ids)), len(ids)
 		}
 		for ext, k := range map[string]runjson.FileKind{".pcap": "pcap", ".json": "analysis"} {
 			b, err := os.ReadFile(filepath.Join(dir, file+ext))
