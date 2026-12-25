@@ -1103,8 +1103,9 @@ esac
 		bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 		out := filepath.Join(t.TempDir(), tc.variant)
 		pid := filepath.Join(state, "g0run.pid")
-		// The call outlasts the restart, so the driver must wait for it.
-		call := map[bool]string{true: "exec sleep 30\n", false: "sleep 10\necho g0run done >>" + calls + "\n"}[tc.fail != ""]
+		// The call outlasts the restart, so the driver must wait for it. The
+		// third read finds the new voip-controller Ready.
+		call := callUntil(`[ "$(wc -l <"$LAB_STATE/reads")" -gt 2 ]`) + "sleep 2\necho g0run done >>" + calls + "\n"
 		labfake.WriteFiles(t, map[string]string{
 			filepath.Join(state, "builds", "b1", "needs-revert"): `{"schema": 1, "runID": "g3-x03"}`,
 			filepath.Join(stage, "bin", "g0run"):                 "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\necho $$ >" + pid + "\n" + call,
@@ -1131,6 +1132,11 @@ esac
 			if n, _ := strconv.Atoi(strings.TrimSpace(string(p))); syscall.Kill(n, 0) == nil {
 				_ = syscall.Kill(n, syscall.SIGKILL)
 				t.Errorf("%s: g0run %d still runs after x03lab.sh exited", name, n)
+			}
+		}
+		if tc.fail != "" {
+			if b, _ := os.ReadFile(filepath.Join(out, "call.exit")); len(b) == 0 || string(b) == "0\n" {
+				t.Errorf("%s: call.exit is %q, want the call stopped", name, b)
 			}
 		}
 		if tc.rc != 0 {
@@ -1176,6 +1182,13 @@ esac
 	}
 }
 
+// callUntil is the shell code of a fake call that lasts until cond holds or
+// a signal stops it. After about five minutes it ends by itself with 0, so
+// that a driver that waits for it without stopping it does not hang.
+func callUntil(cond string) string {
+	return "i=0\nuntil " + cond + " || [ $((i += 1)) -gt 3000 ]; do sleep 0.1; done\n"
+}
+
 // d08Kubectl is the fake cluster of D08's lab driver: relay-a on block b1
 // of worker-a with claim u1, relay-b Pending in voip-ns2 until relay-a's
 // Pod is deleted, for want of a block from the second read on, and then
@@ -1218,11 +1231,11 @@ esac
 // d08Lab is a fake lab for D08's lab driver, with kubectl answering by the
 // shell code first, which exits for what it answers, and then as
 // d08Kubectl, where relay-a's media show from the second read of its log.
-// Its g0run's calls lose no packet, call-a's for 6 s, longer than the
-// steps after it; ssh reads relay-a's identity on worker-a. The files
-// lost-call-a, lost-call-b, nogate and changed of the state make that
-// call lose a packet, the identity lack its gate, and the identity after
-// the restart differ.
+// Its g0run's calls lose no packet, and call-a lasts until relay-a's
+// identity is read after the restart; ssh reads that identity on worker-a.
+// The files lost-call-a, lost-call-b, nogate and changed of the state make
+// that call lose a packet, the identity lack its gate, and the identity
+// after the restart differ.
 // It returns the driver's environment, the calls file and OUT.
 func d08Lab(t *testing.T, first string, files ...string) (env []string, calls, out string) {
 	t.Helper()
@@ -1238,11 +1251,11 @@ func d08Lab(t *testing.T, first string, files ...string) (env []string, calls, o
 		filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\nwhile [ $# -gt 0 ]; do [ \"$1\" != -out ] || o=$2; shift; done\n" +
 			"lost=0\n[ ! -e \"$LAB_STATE/lost-${o##*/}\" ] || lost=1\nmkdir -p \"$o\"\n" +
 			"echo '{\"directions\": [{\"loss\": {\"endToEnd\": {\"denominator\": 10, \"lost\": '$lost'}}}, {\"loss\": {\"endToEnd\": {\"denominator\": 10, \"lost\": 0}}}]}' >\"$o/run.json\"\n" +
-			"case $o in */call-a) exec sleep 6 ;; esac\n",
+			callUntil(`[ -e "$LAB_STATE/identity-after" ]`),
 		filepath.Join(out, "x"): "",
 		filepath.Join(bin, "ssh"): "#!/bin/bash\nfor a; do case $a in dravoip@*) h=$a ;; esac; done\necho \"ssh $h ${@: -1}\" >>" + calls + "\nin=$(cat)\n" +
 			"if [[ ${@: -1} == 'sudo bash -s' && $in == 'relay_ident ()'*$'\\n''relay_ident cid' ]]; then\n  pid=100\n  [ ! -e \"$LAB_STATE/deleted\" ] || [ ! -e \"$LAB_STATE/changed\" ] || pid=200\n" +
-			"  printf 'relay %s 5\\nrtpengine 101 6\\n' $pid\n  [ -e \"$LAB_STATE/nogate\" ] || echo 'gate 777'\nfi\n",
+			"  printf 'relay %s 5\\nrtpengine 101 6\\n' $pid\n  [ -e \"$LAB_STATE/nogate\" ] || echo 'gate 777'\n  [ ! -e \"$LAB_STATE/deleted\" ] || touch \"$LAB_STATE/identity-after\"\nfi\n",
 	})
 	return append(env, "D08_SETTLE=2"), calls, out
 }
