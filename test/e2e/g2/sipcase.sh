@@ -219,8 +219,8 @@ evidence
 verdict=0
 "$bin/sipcase" judge -oracle d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae -env g0a-podman "$kase" "$out" >"$out/verdict.txt.part" || verdict=$?
 cat "$out/verdict.txt.part"
-# A judge that cannot read the evidence prints no such line.
-if grep -q "^$kase-sip: " "$out/verdict.txt.part"; then
+# A run with no SIP judged and no failure was not judged.
+if grep -Eq "^$kase-(sip: holds|[a-z]+: fail)$" "$out/verdict.txt.part"; then
   mv "$out/verdict.txt.part" "$out/verdict.txt"
 else
   failed+=("sipcase judge could not judge the run")

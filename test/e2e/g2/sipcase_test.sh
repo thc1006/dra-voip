@@ -101,7 +101,7 @@ kind)
   ;;
 query) exit "${QUERY_EXIT:-0}" ;;
 judge)
-  echo "${*: -2:1}-${JUDGED:-sip}: holds"
+  echo "${*: -2:1}-${JUDGED:-sip: holds}"
   exit "${JUDGE_EXIT:-0}"
   ;;
 esac
@@ -277,8 +277,11 @@ drive m13-refuse JUDGE_EXIT=1
 ((rc == 1)) || fail "m13-refuse judged failing: exit $rc"
 drive m13-slow-refusal JUDGE_EXIT=1
 ((rc == 0)) || fail "m13-slow-refusal judged failing: exit $rc"
-drive m13-slow-refusal JUDGE_EXIT=1 JUDGED=precondition
+drive m13-slow-refusal JUDGE_EXIT=1 JUDGED="sip: void"
 if ((rc != 1)) || [[ -e $T/out/verdict.txt ]]; then fail "m13-slow-refusal not judged: exit $rc, $(ls "$T/out")"; fi
+# A failure is a judgment, whatever is void beside it.
+drive m13-slow-refusal JUDGE_EXIT=1 JUDGED="ng: fail"
+if ((rc != 0)) || [[ ! -e $T/out/verdict.txt ]]; then fail "m13-slow-refusal, a failure: exit $rc, $(ls "$T/out")"; fi
 # A copy that failed leaves no journal.
 drive m13-refuse JOURNAL_EXIT=1
 if ((rc != 0)) || [[ -e $T/out/journals/relay-1.journal ]] || ! grep -qx "no journal of relay-1" "$T/out/steps.txt"; then
