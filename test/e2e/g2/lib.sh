@@ -85,6 +85,14 @@ freed() {
       (map(.to) | index("Draining")) as $d | $d != null and any(.[$d:][]; .from == "Cooling" and .to == "Available")'
 }
 
+# journal NODE UID FILE copies the gate journal of Claim UID UID on NODE to
+# OUT_DIR/FILE, its zero blocks as holes; a failed read leaves no FILE.
+journal() {
+  "$runtime" exec "$1" cat "/var/lib/dra-voip/journal/$2/ng.journal" |
+    dd of="$out/$3.part" bs=64K iflag=fullblock conv=sparse status=none || { rm -f "$out/$3.part"; return 1; }
+  mv "$out/$3.part" "$out/$3"
+}
+
 # other_journals POD saves the gate journal of each relay but POD to
 # OUT_DIR/ng-RELAY.journal.
 other_journals() {
@@ -93,7 +101,7 @@ other_journals() {
     read -r n p <<<"$r"
     [[ $p != "$1" ]] || continue
     uid=$(claim "$n" "$p" | jq -r .metadata.uid)
-    "$runtime" exec "$(relay_epoch "$uid" | jq -r .spec.node)" cat "/var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng-$p.journal"
+    journal "$(relay_epoch "$uid" | jq -r .spec.node)" "$uid" "ng-$p.journal"
   done
 }
 
