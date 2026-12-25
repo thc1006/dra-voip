@@ -22,7 +22,7 @@ limitations under the License.
 // Usage: gatefault faults CASE | gatefault judge CASE DIR
 //
 // CASE is a case ID, or case/variant for a variant with its own faults
-// and judge: M17/before-child.
+// and judge: M17/before-child, NG11/delete-delay and NG11/early.
 package main
 
 import (
@@ -32,9 +32,23 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
+	"github.com/thc1006/dra-voip/test/e2e/g2/ng11"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+// judges are those of cases whose packages use gatefault.
+var judges = map[string]func(dir string) ([]g1.Observation, error){
+	"NG11/delete-delay": ng11.DeleteDelay,
+	"NG11/early":        ng11.Early,
+}
+
+func judgeOf(id string) func(dir string) ([]g1.Observation, error) {
+	if j := judges[id]; j != nil {
+		return j
+	}
+	return gatefault.Judges[id]
+}
 
 func run(args []string, stdout, stderr io.Writer) int {
 	switch {
@@ -46,9 +60,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		_, _ = fmt.Fprintf(stdout, "%s\n", b)
 		return 0
-	case len(args) == 3 && args[0] == "judge" && gatefault.Judges[args[1]] != nil:
+	case len(args) == 3 && args[0] == "judge" && judgeOf(args[1]) != nil:
 		var r g1.VariantRun
-		if err := r.JudgeFiles(args[1], args[2], args[2], gatefault.Judges[args[1]]); err != nil {
+		if err := r.JudgeFiles(args[1], args[2], args[2], judgeOf(args[1])); err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
 			return 2
 		}
