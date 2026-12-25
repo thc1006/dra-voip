@@ -101,7 +101,7 @@ func TestRelayEpochSpecBesideTransfer(t *testing.T) {
 		// The new record has no block until the isolation; only the
 		// reads matter here.
 		_ = tn.Ledger.view(func(tx *ledgerTx) error {
-			_, err := tn.relayEpochSpec(tx.tx, ids.EpochID{3}, e)
+			_, err := tn.relayEpochSpec(tx.tx, ids.EpochID{3}, e, testPod)
 			return err
 		})
 	}

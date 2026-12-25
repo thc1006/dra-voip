@@ -463,7 +463,7 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller, v 
 	case authorized && held && e.CallerPID == uint32(id.PID) && e.CallerStart == id.StartTicks && e.BootID == id.BootID:
 		// The same process asks again, after a restart of this node, say.
 		n.watch(prev, id)
-		return n.started(ctx, prev)
+		return n.started(ctx, prev, b.PodUID)
 	case authorized:
 		return authority.Reply{Result: authority.AlreadyAuthorized}
 	case revoked:
@@ -500,7 +500,7 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller, v 
 		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
 	}
 	n.watch(epoch, id)
-	return n.started(ctx, epoch)
+	return n.started(ctx, epoch, b.PodUID)
 }
 
 // settleStart settles in, the AuthorizeStart of an earlier request whose
@@ -535,7 +535,7 @@ func (n *Node) settleStart(ctx context.Context, in reconcile.Intent, id proc.Ide
 		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
 	}
 	n.watch(b.Epoch, id)
-	return n.started(ctx, b.Epoch)
+	return n.started(ctx, b.Epoch, b.PodUID)
 }
 
 // abandonEnded abandons AuthorizeStart intent in if its caller has ended,
@@ -580,10 +580,15 @@ func (n *Node) recheckStart(tx *state.LocalTx, body reconcile.Body) error {
 	return nil
 }
 
-// started answers a committed start once its RelayEpoch is there. A relay
-// that gets Unavailable asks again and gets row 1.
-func (n *Node) started(ctx context.Context, epoch ids.EpochID) authority.Reply {
-	if err := n.relayEpoch(ctx, epoch); err != nil {
+// started answers a committed start of Pod pod's relay once its RelayEpoch
+// is there. A relay that gets Unavailable asks again and gets row 1.
+func (n *Node) started(ctx context.Context, epoch ids.EpochID, pod string) authority.Reply {
+	err := n.relayEpoch(ctx, epoch, pod)
+	var r refusal
+	if errors.As(err, &r) {
+		return r.Reply
+	}
+	if err != nil {
 		return authority.Reply{Result: authority.Unavailable, Detail: "RelayEpoch: " + err.Error()}
 	}
 	return authority.Reply{Result: authority.OK, Epoch: epoch.String()}

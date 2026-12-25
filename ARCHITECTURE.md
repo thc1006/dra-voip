@@ -370,7 +370,8 @@ state says which one is current. The CRD lets its phase only move forward.
    gets `Revoked`, and a claim that does not hold a Prepared block gets
    `NotPrepared`. The relay retries only `Unavailable` and a failed connection,
    for up to 120 seconds in all.
-4. After the local commit it creates the `RelayEpoch` and returns the epoch.
+4. After the local commit it creates the `RelayEpoch` and returns the epoch. For
+   a claim that does not hold the block, it creates none and answers `Revoked`.
 5. When the relay's PID 1 exits, the node driver retires the epoch itself.
 
 The object carries the epoch out of the node. The controller reads it to

@@ -32,6 +32,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -162,6 +163,46 @@ func TestRelayEpochAfterLocalCommit(t *testing.T) {
 	}
 }
 
+// The RelayEpoch names the Pod the start was authorized for, on the first
+// request and on one that settles an earlier request's CAS.
+func TestRelayEpochNamesPod(t *testing.T) {
+	for _, lost := range []int{0, 1} {
+		tn := newTestNode(t)
+		tn.mustPrepare(t)
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+		tn.api.lostCAS = lost
+		r := tn.authorize(t)
+		if lost > 0 {
+			r = tn.authorize(t)
+		}
+		re := tn.res.objs[v1alpha1.RelayEpochName("worker-a", testBlock, r.Epoch, false)]
+		if r.Result != authority.OK || re == nil || re.Spec.PodUID != testPod {
+			t.Errorf("%d CAS answers lost: reply %+v, RelayEpoch %+v; want OK and Pod %s", lost, r, re, testPod)
+		}
+	}
+}
+
+// A start whose claim does not hold the block gets Revoked and no RelayEpoch,
+// and the block goes to Cleaning once the relay ends.
+func TestRelayEpochNeedsHolder(t *testing.T) {
+	tn := newTestNode(t)
+	tn.prepared(t)
+	epoch := tn.addEpoch(t, testUID)
+	tn.setBlock(t, "Starting", false)
+	tn.setHolder(t, "")
+	if r := tn.Node.started(t.Context(), epoch, testPod); r.Result != authority.Revoked {
+		t.Errorf("reply %+v, want %s", r, authority.Revoked)
+	}
+	for name, re := range tn.res.objs {
+		t.Errorf("RelayEpoch %s created: %+v", name, re.Spec)
+	}
+	tn.watch(epoch, proc.Identity{PID: 1})
+	tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
+	if err := tn.WatchEpochs(t.Context()); err != nil || tn.block(t).State != "Cleaning" {
+		t.Errorf("relay ended: %v, block %s, want Cleaning", err, tn.block(t).State)
+	}
+}
+
 // A name taken for the same node, block and epoch is reused; for another
 // the long name is used, and a second collision leaves no name recorded.
 func TestRelayEpochNameCollision(t *testing.T) {
@@ -192,13 +233,27 @@ func TestRelayEpochNameCollision(t *testing.T) {
 				tn.res.objs[name] = &v1alpha1.RelayEpoch{Spec: spec}
 			}
 		}
-		if err := tn.relayEpoch(context.Background(), epoch); err != nil {
+		if err := tn.relayEpoch(context.Background(), epoch, testPod); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		want := map[string]string{"short": short, "long": long}[c.want]
 		if got := tn.recorded(t, epoch); got != want || len(tn.res.objs) != c.objects {
 			t.Errorf("%s: recorded %q with %d objects, want %q with %d", c.name, got, len(tn.res.objs), want, c.objects)
 		}
+	}
+}
+
+// setHolder makes uid the claim that holds testBlock.
+func (tn *testNode) setHolder(t *testing.T, uid string) {
+	t.Helper()
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.ClaimUID = uid
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -228,14 +283,16 @@ func TestRelayEpochLost(t *testing.T) {
 		tn := newTestNode(t)
 		tn.prepared(t)
 		epoch := tn.addEpoch(t, c.claim)
+		tn.setHolder(t, c.claim)
 		tn.res.objs = map[string]*v1alpha1.RelayEpoch{}
 		if c.long {
 			taken := v1alpha1.RelayEpochSpec{Node: "worker-a", Block: testBlock, ClaimUID: testUID, PodUID: testPod, Epoch: other, SetID: 1, Incarnation: 1}
 			tn.res.objs[v1alpha1.RelayEpochName("worker-a", testBlock, epoch.String(), false)] = &v1alpha1.RelayEpoch{Spec: taken}
 		}
-		if err := tn.relayEpoch(t.Context(), epoch); err != nil {
+		if err := tn.relayEpoch(t.Context(), epoch, testPod); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
+		tn.setHolder(t, testUID)
 		name := tn.recorded(t, epoch)
 		created := tn.res.objs[name]
 		if want := v1alpha1.RelayEpochName("worker-a", testBlock, epoch.String(), c.long); name != want || created == nil {
