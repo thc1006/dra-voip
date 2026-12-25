@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -83,7 +84,7 @@ func topologyIP(t *testing.T, ua string) []byte {
 }
 
 // formalDir lays out a formal run of M01 whose tap of ua-1 was to stay
-// idle and holds a datagram of src, or none, with the lab's verdict v and
+// idle and holds a datagram of src, or of ua-d, with the lab's verdict v and
 // netem on both UAs' taps that dropped drops datagrams after its
 // calibration.
 func formalDir(t *testing.T, src, v string, drops int) string {
@@ -98,6 +99,18 @@ func formalDir(t *testing.T, src, v string, drops int) string {
 		t.Fatal(err)
 	}
 	r.CaptureHealth[0].Expect = "idle"
+	// As on an idle tap, no packet came after the BYE.
+	r.Captures[0].LastPacketAt = r.CaptureHealth[0].Ready.ConnectAt
+	r.CaptureHealth[0].Stop.OK = false
+	for i := range r.Directions {
+		l := &r.Directions[i].Loss
+		for _, res := range []*runjson.LossResult{&l.SenderToRelay, &l.RelayToReceiver, &l.EndToEnd} {
+			res.CaptureIncomplete = []runjson.ID{r.Captures[0].ID}
+		}
+	}
+	r.Captures[0].DroppedByInterface = nil
+	r.Captures[0].Stderr = "tcpdump: listening on lm-ua-1, link-type EN10MB, snapshot length 262144 bytes\n" +
+		"1 packet captured\n1 packet received by filter\n0 packets dropped by kernel\n"
 	var out bytes.Buffer
 	if err := r.Encode(&out); err != nil {
 		t.Fatal(err)
@@ -116,7 +129,7 @@ func formalDir(t *testing.T, src, v string, drops int) string {
 		t.Fatal(err)
 	}
 	for name, body := range map[string][]byte{"run.json": out.Bytes(), topologyFile: top, "lab/verdict.json": []byte(v),
-		"capture/tap-lm-ua-1.pcap": udpPCAP(t, src), "g2/relayepoch.json": []byte("{}"),
+		"capture/tap-lm-ua-1.pcap": udpPCAP(t, cmp.Or(src, "ua-d")), "g2/relayepoch.json": []byte("{}"),
 		"call.json": []byte(`{"caller":"ua-a","callee":"ua-b","duration":"20s"}`), tcQdiscFile: tc,
 		netemCalibrationFile: []byte(`{"delayMs":150,"jitterMs":70,"taps":[{"tap":"lm-ua-2","ua":"ua-b"},{"tap":"lm-ua-1","ua":"ua-a"}],"accepted":true}`)} {
 		writeFile(t, filepath.Join(dir, name), string(body))
@@ -209,6 +222,56 @@ func TestJudgeFormal(t *testing.T) {
 		b, err := os.ReadFile(filepath.Join(dir, "run.json"))
 		if err != nil || !bytes.Contains(b, []byte(`"path-idle-ua-1"`)) {
 			t.Errorf("%s: run.json has no path-idle-ua-1 judgment: %v", tc.name, err)
+		}
+	}
+}
+
+// An idle tap that may have missed a datagram does not show that the
+// call went by the other relay.
+func TestJudgeFormalIdleTap(t *testing.T) {
+	whole := string(udpPCAP(t, "ua-d"))
+	// The first record without the last byte of its payload. Its frame is
+	// padded to 60 bytes.
+	const n = 14 + 20 + 8 + len("rtp") - 1
+	short := []byte(whole[:24+16+n])
+	short[24+8] = byte(n)
+	fragment := whole[:24+16+14+6] + "\x20" + whole[24+16+14+7:] // more fragments
+	stderr := func(from, to string) func(*runjson.Run) {
+		return func(r *runjson.Run) {
+			r.Captures[0].Stderr = runjson.Text(strings.ReplaceAll(string(r.Captures[0].Stderr), from, to))
+		}
+	}
+	asIs := func(*runjson.Run) {}
+	for _, tc := range []struct {
+		name, pcap string
+		edit       func(*runjson.Run)
+		want       string
+	}{
+		{"empty", string(udpPCAP(t, "")), asIs, "is empty"},
+		{"no pcap header", "", asIs, "cannot be read"},
+		{"cut inside its record", whole[:len(whole)-1], asIs, "is empty"},
+		{"a frame cut short", string(short), asIs, "cut short"},
+		{"a frame lost", whole, stderr("1 packet ", "2 packets "), "holds 1 frames of the 2 tcpdump captured"},
+		{"a fragment without the rest", fragment, asIs, "fragments not put together"},
+		{"no counts", whole, stderr("1 packet captured\n", ""), "no usable packet counts"},
+		{"stopped before the BYE", whole, func(r *runjson.Run) { r.Captures[0].Stop.At = r.CaptureHealth[0].Ready.ConnectAt }, "did not run until the BYE"},
+		{"tcpdump failed", whole, func(r *runjson.Run) { r.Captures[0].Stop.ExitCode = 1 }, "did not run until the BYE"},
+		{"drops", whole, func(r *runjson.Run) { r.CaptureHealth[0].Drops.OK = false }, "dropped packets"},
+	} {
+		dir := formalDir(t, "", "{}", 0)
+		writeFile(t, filepath.Join(dir, "capture/tap-lm-ua-1.pcap"), tc.pcap)
+		b, err := os.ReadFile(filepath.Join(dir, "run.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := runjson.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tc.edit(&r)
+		js, err := idleJudgments(dir, r)
+		if err != nil || len(js) != 1 || js[0].Result != "void" || !strings.Contains(string(js[0].Reasons[0]), tc.want) {
+			t.Errorf("%s: %+v, %v; want void, %s", tc.name, js, err, tc.want)
 		}
 	}
 }
