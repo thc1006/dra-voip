@@ -68,8 +68,8 @@ func docPerms(doc string, resources map[string]string) map[string]map[string]boo
 		var first string
 		for cmd := range strings.FieldsFuncSeq(strings.ReplaceAll(pipeline, "$(", "|"), func(r rune) bool { return r == '|' }) {
 			f := shellFields(cmd)
-			// What follows -- runs in the container.
-			if i := slices.Index(f, "--"); i >= 0 {
+			// The rest of an exec runs in the container. With an & or ; in it, even quoted, it is not read.
+			if i := slices.Index(f, "--"); i > 1 && f[1] == "exec" && !strings.ContainsAny(strings.Join(f[i:], ""), "&;") {
 				f = f[:i]
 			}
 			if len(f) < 3 || f[0] != "kubectl" {
@@ -238,6 +238,12 @@ func TestDocPerms(t *testing.T) {
 			"dra.voip/controlterms list a,dra.voip/controlterms watch a,dra.voip/relaydrains get a,dra.voip/relaydrains watch a," +
 				"dra.voip/relays list a,dra.voip/relays watch a"},
 		{"exec", "## A\n```\nkubectl exec -n ns deploy/x -c y -- cmd --flag relays\n```\n", ""},
+		{"get --", "## A\n```\nkubectl get -- relays\n```\n", "unread: kubectl get -- relays a"},
+		{"delete --", "## A\n```\nkubectl delete -- relaydrain r\n```\n", "unread: kubectl delete -- relaydrain r a"},
+		{"exec, then &&", "## A\n```\nkubectl exec deploy/x -- cmd && kubectl delete relaydrain r\n```\n",
+			"unread: kubectl exec deploy/x -- cmd && kubectl delete relaydrain r a"},
+		{"exec, then ;", "## A\n```\nkubectl exec deploy/x -- cmd; kubectl delete relaydrain r\n```\n",
+			"unread: kubectl exec deploy/x -- cmd; kubectl delete relaydrain r a"},
 		{"other commands", "## A\n```\nkubectl describe relay r\nkubectl wait --for=condition=Done relaydrain/r\nkubectl logs deploy/x\n```\n",
 			"dra.voip/relaydrains wait a,dra.voip/relays describe a"},
 	} {
