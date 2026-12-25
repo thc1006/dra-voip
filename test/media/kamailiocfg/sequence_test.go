@@ -68,7 +68,7 @@ func seqRuns(t *testing.T) (int, uint64) {
 		}
 		seed = n
 	}
-	t.Logf("%d runs, DRAVOIP_SEQ_SEED=%d", runs, seed)
+	t.Logf("repeat this timing with DRAVOIP_SEQ_RUNS=%d DRAVOIP_SEQ_SEED=%d", runs, seed)
 	return runs, seed
 }
 
@@ -127,9 +127,13 @@ func seqKamailio(t *testing.T, rows string) (*g2, *binrpc.Client, executor.Postg
 }
 
 // logErrors returns the ERROR, CRITICAL and ALERT lines of Kamailio's log
-// past the first seen lines, and moves seen past them.
-func (k *g2) logErrors(seen *int) []string {
+// past the first seen lines, and moves seen past them. After the last run
+// it first waits for late lines, which an earlier run leaves to the next.
+func (k *g2) logErrors(seen *int, last bool) []string {
 	k.t.Helper()
+	if last {
+		time.Sleep(500 * time.Millisecond) //nolint:forbidigo // nothing tells that the log is complete
+	}
 	b, ok := k.rt.Followed(k.name)
 	if !ok {
 		k.t.Fatalf("no log stream of %s", k.name)
@@ -299,7 +303,7 @@ func TestSequenceStaleSpec(t *testing.T) {
 	ctl := &tracedCtl{Ctl: c, l: l}
 	e := seqExecutor(t, t.TempDir(), ctl, db, l.kube(), l)
 	seen := 0
-	k.logErrors(&seen)
+	k.logErrors(&seen, false)
 
 	for run := range runs {
 		rng := rand.New(rand.NewPCG(seed, uint64(run)))
@@ -360,7 +364,7 @@ func TestSequenceStaleSpec(t *testing.T) {
 				seed, run, got, err, ctl.wrote, k.value("cand", 7), a.set.Status, newest.Revision, want)
 		}
 		wantDelays(t, dir, fault.ExecutorApplyBeforeWrite, fault.ExecutorApplyBeforeAck)
-		if errs := k.logErrors(&seen); len(errs) > 0 {
+		if errs := k.logErrors(&seen, run == runs-1); len(errs) > 0 {
 			t.Errorf("seed %d run %d: kamailio logged %q", seed, run, errs)
 		}
 		if t.Failed() {

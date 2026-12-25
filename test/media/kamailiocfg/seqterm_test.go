@@ -101,7 +101,7 @@ func seqTerm(t *testing.T, stale, lose bool) {
 	ctl := &tracedCtl{Ctl: c, l: l}
 	e := seqExecutor(t, t.TempDir(), ctl, db, l.kube(), l)
 	seen := 0
-	k.logErrors(&seen)
+	k.logErrors(&seen, false)
 
 	for run := range runs {
 		rng := rand.New(rand.NewPCG(seed, uint64(run)))
@@ -135,7 +135,7 @@ func seqTerm(t *testing.T, stale, lose bool) {
 				seed, run, r, err, k.value("cand", 7), a.term.Status.FenceAck, newest.Term, newest.Revision)
 		}
 		wantDelays(t, dir, fault.ExecutorFenceBeforeAck, fault.ExecutorApplyBeforeWrite, fault.ExecutorApplyBeforeAck)
-		if errs := k.logErrors(&seen); len(errs) > 0 {
+		if errs := k.logErrors(&seen, run == runs-1); len(errs) > 0 {
 			t.Errorf("seed %d run %d: kamailio logged %q", seed, run, errs)
 		}
 		if t.Failed() {
