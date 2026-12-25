@@ -37,7 +37,7 @@ func g2Record(t *testing.T, edits map[string]func(string) string) (string, []byt
 	t.Helper()
 	dir := t.TempDir()
 	rec := filepath.Join("testdata", "g2record")
-	// Kamailio's config was the same at the start.
+	// Kamailio's config and Pod were the same at the start.
 	if err := errors.Join(os.CopyFS(dir, os.DirFS(rec)), os.CopyFS(filepath.Join(dir, "record", "g2-start"), os.DirFS(filepath.Join(rec, "record", "g2")))); err != nil {
 		t.Fatal(err)
 	}
@@ -207,6 +207,8 @@ func TestNoteG2GuardLines(t *testing.T) {
 			previous: appendLine(ready)}},
 		{name: "a new Pod during the logs", edits: map[string]func(string) string{counts: restarts(first, "u2 0 c1 -")}},
 		{name: "a new Pod before the logs", edits: map[string]func(string) string{counts: restarts("u2 0 c1 -", "u2 0 c1 -")}},
+		{name: "a new Pod after the install", edits: map[string]func(string) string{"record/g2-start/logs/kamailio-restarts.txt": func(string) string { return "u0 0 c0 -\n" }}},
+		{name: "no Pod read at the install", edits: map[string]func(string) string{"record/g2-start/logs/kamailio-restarts.txt": nil}},
 		// As g2_record writes when neither read finds one Pod's status.
 		{name: "no restart count read", edits: map[string]func(string) string{counts: restarts("", "")}},
 		{name: "no count after the logs", edits: map[string]func(string) string{counts: restarts(first, "")}},
