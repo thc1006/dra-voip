@@ -262,9 +262,13 @@ func (r *VariantRun) Judge() {
 
 // JudgeFiles adds to r the observations of judge on the files a run of
 // caseID left in dir, sets r's verdict, and writes them to
-// out/verdict.json. A file judge cannot read voids the run.
+// out/verdict.json. A file judge cannot read voids the run, and so does
+// a judge that made no observation.
 func (r *VariantRun) JudgeFiles(caseID, dir, out string, judge func(dir string) ([]Observation, error)) error {
 	obs, err := judge(dir)
+	if err == nil && len(obs) == 0 {
+		err = errors.New("the judge made no observation")
+	}
 	if err != nil {
 		kind := strings.ToLower(caseID) + "-evidence"
 		obs = []Observation{{Kind: kind, Result: "void", Reasons: []runjson.Reason{runjson.Reason("observation-requirement/" + kind + ": " + err.Error())}}}

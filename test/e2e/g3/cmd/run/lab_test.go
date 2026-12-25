@@ -108,7 +108,7 @@ func TestLabRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g3.Judges["T99"] = func(string) ([]g1.Observation, error) { return nil, nil }
+	g3.Judges["T99"] = func(string) ([]g1.Observation, error) { return []g1.Observation{{Kind: "t99", Result: "holds"}}, nil }
 	t.Cleanup(func() { delete(g3.Judges, "T99") })
 	rn := &g3.Runner{Root: root, Head: "c0ffee", Env: []string{"KUBECONFIG=" + kc}, Setup: l.setup, Look: l.look, Files: l.files}
 	c := g3.Case{ID: "T99", Driver: "driver.sh", Variants: []g3.Variant{{Name: "one"}}}

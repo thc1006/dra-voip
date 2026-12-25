@@ -70,6 +70,20 @@ func TestJudgeFiles(t *testing.T) {
 	}
 }
 
+// A judge that returns no observation voids the run, also when the runner's
+// own checks hold.
+func TestJudgeFilesNoObservation(t *testing.T) {
+	dir := t.TempDir()
+	r := VariantRun{Observations: []Observation{{Kind: "runner-check", Result: "holds"}}}
+	if err := r.JudgeFiles("D12", dir, dir, func(string) ([]Observation, error) { return nil, nil }); err != nil {
+		t.Fatal(err)
+	}
+	want := runjson.Reason("observation-requirement/d12-evidence: the judge made no observation")
+	if r.Verdict.Value != "INVALID" || !slices.Equal(r.Verdict.Reasons, []runjson.Reason{want}) {
+		t.Errorf("verdict = %s %q, want INVALID %q", r.Verdict.Value, r.Verdict.Reasons, want)
+	}
+}
+
 func TestWatched(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "pods-watch.json")
 	watch := `{"type":"ADDED","object":{"name":"relay-1"}}` + "\n" + `{"type":"MODIFIED","object":{"name":"relay-2"}}` + "\n"
