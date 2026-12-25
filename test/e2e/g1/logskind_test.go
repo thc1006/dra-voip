@@ -43,7 +43,7 @@ case "$*" in
 *"get pods -A -o json")
   [ ! -e "$d/no-pods" ] && echo "{\"items\": [$(cat "$d/pod")]}" ;;
 *"get -o json -n dra-voip-system pods") echo "{\"items\": [$(cat "$d/pod")]}" ;;
-*" --previous") cat "$d/previous" ;;
+*" --previous") [ ! -e "$d/unknown" ] && cat "$d/previous" ;;
 *" --all-containers")
   if [ -e "$d/fails" ]; then cat "$d/log"; exit 1; fi
   if [ -e "$d/unknown" ]; then
@@ -196,11 +196,44 @@ func TestLogsAgain(t *testing.T) {
 	}
 }
 
-// A kubelet that just restarted does not know its Pods yet.
+// The API may show no restart yet at the read that a judge took.
+func TestLogsRestartShownLate(t *testing.T) {
+	const before, after = "2026-01-01T00:00:00Z", "2100-01-01T00:00:00Z"
+	for _, tc := range []struct {
+		name  string
+		shown int // the restarts at the judge's read
+		ended string
+		lost  bool
+	}{
+		{"a restart before the judge's read", 0, before, true},
+		{"a restart after the judge's read", 0, after, false},
+		{"a restart that the judge's read had", 1, before, false},
+	} {
+		pod := func(restarts int) string {
+			return strings.Replace(fmt.Sprintf(logsPod, restarts), `"state"`, `"lastState": {"terminated": {"finishedAt": "`+tc.ended+`"}}, "state"`, 1)
+		}
+		k, dir := logsRun(t, map[string]string{"pod": pod(tc.shown), "log": logsLog, "again": pod(tc.shown), "previous": logsPrevious})
+		k.logs()
+		for _, name := range []string{"pod", "again"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(pod(1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		k.logs()
+		if why := strings.Join(k.lostLogs, "; "); (why != "") != tc.lost || tc.lost && !strings.Contains(why, "before a judge's read of its log") {
+			t.Errorf("%s: lost %q, want lost %t", tc.name, why, tc.lost)
+		}
+	}
+}
+
+// A kubelet that just restarted does not know its Pods yet, nor the
+// containers that ended before.
 func TestLogsKubeletRestarted(t *testing.T) {
-	pod := fmt.Sprintf(logsPod, 0)
-	k, _ := logsRun(t, map[string]string{"pod": pod, "log": logsLog, "again": pod, "unknown": ""})
-	if n := len(k.logs()["a"]); n != 1 || len(k.lostLogs) > 0 {
-		t.Errorf("%d events, lost %q; want the 1 of the second read", n, k.lostLogs)
+	for restarts, want := range []int{1, 2} {
+		pod := fmt.Sprintf(logsPod, restarts)
+		k, _ := logsRun(t, map[string]string{"pod": pod, "previous": logsPrevious, "log": logsLog, "again": pod, "unknown": ""})
+		if n := len(k.logs()["a"]); n != want || len(k.lostLogs) > 0 {
+			t.Errorf("%d restarts: %d events, lost %q; want %d", restarts, n, k.lostLogs, want)
+		}
 	}
 }
