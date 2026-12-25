@@ -96,6 +96,26 @@ func TestRelayEpochWriters(t *testing.T) {
 		denied(t, c, http.MethodPut, path+"/status", kamailio, "only the Kamailio executor writes status.kamailio")
 	}
 	allowed(t, exec, http.MethodPut, path+"/status", kamailio)
+	// The first registration and its token stay as they were written.
+	for _, c := range []struct {
+		kamailio map[string]any
+		msg      string
+	}{
+		{map[string]any{"registered": true, "token": "tok-1"}, ""},
+		{map[string]any{"registered": true, "token": "tok-1", "candidate": true}, ""},
+		{map[string]any{"registered": true, "token": "tok-2"}, "the token of a RelayEpoch's first registration never changes"},
+		{map[string]any{"registered": true}, "the token of a RelayEpoch's first registration never changes"},
+		{map[string]any{"token": "tok-1"}, "a registered RelayEpoch stays registered"},
+		{map[string]any{}, "a registered RelayEpoch stays registered"},
+	} {
+		re := getObject(t, admin, path)
+		re["status"].(map[string]any)["kamailio"] = c.kamailio
+		if c.msg == "" {
+			allowed(t, exec, http.MethodPut, path+"/status", re)
+			continue
+		}
+		denied(t, exec, http.MethodPut, path+"/status", re, c.msg)
+	}
 	ended := getObject(t, admin, path)
 	ended["status"].(map[string]any)["node"] = map[string]any{"phase": "Ended"}
 	denied(t, exec, http.MethodPut, path+"/status", ended, ofNode+" writes status.node")
