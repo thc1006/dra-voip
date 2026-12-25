@@ -69,7 +69,7 @@ func TestG2ExecutorEndCalls(t *testing.T) {
 	k := startG2(t, m7.sock(7)+m8.sock(8))
 	sas := authorities{endSet(7, m7, "claim-7", testEpoch), endSet(8, m8, "claim-8", strings.Repeat("b", 32))}
 	sas[0].Spec.Candidate = true
-	e := k.executor(executor.Kube{SetAuthorities: sas, RelayEpochs: registrable(sas), Warn: event, Note: event})
+	e := k.executor(executor.Kube{SetAuthorities: sas, RelayEpochs: registrable(sas...), Warn: event, Note: event})
 
 	ringCaller, ringCallee := newUA(t, "", ""), newRawUA(t)
 	inv := ringing(t, k, "end-ringing", ringCaller, ringCallee)

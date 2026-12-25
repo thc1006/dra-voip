@@ -79,14 +79,6 @@ func (a sets) UpdateStatus(_ context.Context, sa *v1alpha1.SetAuthority) (*v1alp
 
 func event(context.Context, string, string) error { return nil }
 
-type epochs struct{}
-
-func (epochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
-	return &v1alpha1.RelayEpochList{Items: []v1alpha1.RelayEpoch{{
-		Spec:   v1alpha1.RelayEpochSpec{SetID: 7, ClaimUID: "claim-1", Epoch: testEpoch},
-		Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}}}, nil
-}
-
 // waitRTPEngine waits until rtpengine's RPCs answer: they fault until every
 // Kamailio process has started, which is later than G2-READY.
 func waitRTPEngine(t *testing.T, c *binrpc.Client) {
@@ -165,7 +157,7 @@ func TestExecutor(t *testing.T) {
 	}
 	dir := t.TempDir()
 	e, err := executor.Open(dir, c, db, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
-		RelayEpochs: epochs{}, Warn: event, Note: event})
+		RelayEpochs: registrable(v1alpha1.SetAuthority{Spec: v1alpha1.SetAuthoritySpec{SetID: 7, ClaimUID: "claim-1", Epoch: testEpoch}}), Warn: event, Note: event})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +279,7 @@ func TestExecutorRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		e, err := executor.Open(dir, c, db, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
-			RelayEpochs: epochs{}, Warn: event, Note: event})
+			RelayEpochs: registrable(v1alpha1.SetAuthority{Spec: v1alpha1.SetAuthoritySpec{SetID: 7, ClaimUID: "claim-1", Epoch: testEpoch}}), Warn: event, Note: event})
 		if err != nil {
 			t.Fatal(err)
 		}
