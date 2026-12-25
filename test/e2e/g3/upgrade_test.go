@@ -17,7 +17,6 @@ limitations under the License.
 package g3
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -471,11 +470,7 @@ func writeUpgrade(t *testing.T, u Upgrade) string {
 		"digests.txt":      u.Head[0] + "\n" + u.Head[1] + "\nrelay@sha256:h\nrtpengine@sha256:r\n"}
 	for name, call := range u.Calls {
 		writeCluster(t, dir, name, u.After[name])
-		b, err := json.Marshal(call)
-		if err != nil {
-			t.Fatal(err)
-		}
-		files["call-"+name+"/run.json"] = string(b)
+		files["call-"+name+"/run.json"] = string(wholeRun(t, call))
 		files["helm-"+name+"-rc.txt"], files["helm-"+name+".log"] = "0\n", ""
 		if u.Failed[name] != "" {
 			files["helm-"+name+"-rc.txt"], files["helm-"+name+".log"] = "1\n", "Error: release dra-voip failed\ncontext deadline exceeded\n"
@@ -620,11 +615,23 @@ func TestJudgeUpgrade(t *testing.T) {
 		t.Errorf("JudgeUpgrade() without the rollback's helm exit code = %v, want %v", err, fs.ErrNotExist)
 	}
 	dir = writeUpgrade(t, upgraded(baseImages, headImages))
-	if err := os.Remove(filepath.Join(dir, "call-upgrade-2", "run.json")); err != nil {
+	call := filepath.Join(dir, "call-upgrade-2", "run.json")
+	withoutLost(t, call)
+	if obs, err := JudgeUpgrade(dir); err != nil || verdict(obs) != "INVALID" {
+		t.Errorf("JudgeUpgrade() with a second call without lost = %s %+v, %v, want INVALID", verdict(obs), obs, err)
+	}
+	if err := os.Remove(call); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := JudgeUpgrade(dir); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("JudgeUpgrade() without the second upgrade's call = %v, want %v", err, fs.ErrNotExist)
+	if obs, err := JudgeUpgrade(dir); err != nil || verdict(obs) != "INVALID" {
+		t.Errorf("JudgeUpgrade() without the second upgrade's call = %s %+v, %v, want INVALID", verdict(obs), obs, err)
+	}
+	lossy := upgraded(baseImages, headImages)
+	lossy.Calls["upgrade"].Directions[0].Loss.EndToEnd.Lost = 1
+	dir = writeUpgrade(t, lossy)
+	withoutLost(t, filepath.Join(dir, "call-upgrade-2", "run.json"))
+	if obs, err := JudgeUpgrade(dir); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("JudgeUpgrade() with a loss in the first call and none read of the second = %s %+v, %v, want FAIL", verdict(obs), obs, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "digests.txt"), []byte("node@sha256:h\n"), 0o644); err != nil {
 		t.Fatal(err)

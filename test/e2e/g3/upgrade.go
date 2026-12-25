@@ -352,10 +352,7 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 	}
 	var kept []g1.Observation
 	for _, s := range upgradeSteps {
-		var call runjson.Run
-		if err := readJSON(filepath.Join(dir, "call-"+s.name, "run.json"), &call); err != nil {
-			return nil, err
-		}
+		call := callRun(filepath.Join(dir, "call-"+s.name, "run.json"))
 		u.Calls[s.name] = call
 		if u.Failed[s.name], err = helmFailed(dir, s.name); err != nil {
 			return nil, err
