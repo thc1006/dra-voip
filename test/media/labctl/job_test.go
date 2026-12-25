@@ -28,6 +28,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/internal/proc/proctest"
 )
 
 // superviseG0run writes a job of g0run lab m01 with script as g0run and
@@ -119,6 +121,10 @@ func jobLab(t *testing.T, script string) string {
 	return filepath.Join(home, "state")
 }
 
+// groupWait is how long stopJobs waits for a killed g0run. It is far shorter
+// than the sleeps of the g0runs below, so none ends by itself meanwhile.
+const groupWait = 20 * time.Second
+
 // stopJobs kills the supervisors of home's jobs that still run, then the
 // process groups of home's g0runs, and waits for each to end: a g0run
 // whose sh dropped the cancel's SIGINT loops on after its supervisor is
@@ -153,7 +159,9 @@ func stopJobs(t *testing.T, home string) {
 		}
 		// g0run leads a process group of its own.
 		_ = syscall.Kill(-g.PID, syscall.SIGKILL)
-		wait(fmt.Sprintf("process group %d", g.PID), func() bool { return syscall.Kill(-g.PID, 0) == nil })
+		if left := proctest.WaitGroup(t, g.PID, groupWait); len(left) > 0 {
+			t.Errorf("process group %d still runs %v after SIGKILL: %q", g.PID, groupWait, left)
+		}
 	}
 }
 
@@ -203,9 +211,12 @@ func waitG0run(t *testing.T) int {
 func TestJobLeavesNoG0run(t *testing.T) {
 	for _, c := range []struct{ name, script string }{
 		// The cancel never reaches it, as when sh drops an early SIGINT.
-		{"ignored cancel", "trap '' INT\nwhile :; do sleep 0.05; done\n"},
+		{"ignored cancel", "trap '' INT\ntouch \"$HOME/started\"\nwhile :; do sleep 0.05; done\n"},
 		// exec gives it another command line.
-		{"exec", "exec sleep 30\n"},
+		{"exec", "touch \"$HOME/started\"\nexec sleep 120\n"},
+		// SIGTERM starts a second sleep, and killing only the leader leaves
+		// the first.
+		{"children", "sleep 120 &\ntrap 'sleep 120 & exit' TERM\ntouch \"$HOME/started\"\nwhile :; do sleep 0.05; done\n"},
 	} {
 		var rec JobRecord
 		var pid int
@@ -218,6 +229,7 @@ func TestJobLeavesNoG0run(t *testing.T) {
 			if err := readJSON(filepath.Join(jobDir(state, id), "job.json"), &rec); err != nil {
 				t.Fatal(err)
 			}
+			waitFile(t, state, id, filepath.Join(os.Getenv("HOME"), "started"))
 			pid = waitG0run(t)
 		})
 		if !ok {
@@ -228,9 +240,9 @@ func TestJobLeavesNoG0run(t *testing.T) {
 			t.Errorf("%s: supervisor %d outlived its test", c.name, rec.PID)
 		}
 		// g0run leads a process group of its own.
-		if syscall.Kill(-pid, 0) == nil {
+		if left := proctest.WaitGroup(t, pid, time.Second); len(left) > 0 {
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			t.Errorf("%s: g0run %d or a process it started outlived its test", c.name, pid)
+			t.Errorf("%s: g0run %d or a process it started outlived its test: %q", c.name, pid, left)
 		}
 	}
 }
@@ -283,7 +295,7 @@ func TestJobStartNeedsG0run(t *testing.T) {
 }
 
 func TestJobKilledIsUnknown(t *testing.T) {
-	state := jobLab(t, "exec sleep 30\n")
+	state := jobLab(t, "exec sleep 120\n")
 	if err := os.Mkdir(state, 0o700); err != nil {
 		t.Fatal(err)
 	}

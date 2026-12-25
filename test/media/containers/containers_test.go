@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/proc/proctest"
 	"github.com/thc1006/dra-voip/test/media/containers"
 )
 
@@ -378,7 +379,7 @@ func TestDefaultCmdKillsGroup(t *testing.T) {
 			time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
 		}
 	}()
-	_, _, err = rt.Cmd(ctx, "-c", `sleep 30 & echo $$ > "$PGID_FILE"; wait`)
+	_, _, err = rt.Cmd(ctx, "-c", `sleep 120 & echo $$ > "$PGID_FILE"; wait`)
 	at := canceled.Load()
 	if at == 0 {
 		t.Fatalf("the fake did not start its child within 10s: %v", err)
@@ -386,41 +387,9 @@ func TestDefaultCmdKillsGroup(t *testing.T) {
 	if took := time.Since(time.Unix(0, at)); err == nil || took > 500*time.Millisecond {
 		t.Errorf("canceled Cmd = %v after %v, want an error at once", err, took)
 	}
-	var alive []string
-	for range 100 {
-		if alive = running(t, readPgid()); len(alive) == 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // poll interval
+	if left := proctest.WaitGroup(t, readPgid(), 20*time.Second); len(left) > 0 {
+		t.Errorf("group %d still runs %q: the child outlived the call", readPgid(), left)
 	}
-	if len(alive) != 0 {
-		t.Errorf("group %d still runs %v: the child outlived the call", readPgid(), alive)
-	}
-}
-
-// running returns the /proc stat files of group pgid's processes that are
-// not zombies: a killed child that the shell left stays one until the
-// process that adopted it reaps it.
-func running(t *testing.T, pgid int) []string {
-	t.Helper()
-	stats, err := filepath.Glob("/proc/[0-9]*/stat")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var alive []string
-	for _, f := range stats {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			continue // ended since the glob
-		}
-		// State and pgrp are the first and third fields after the name.
-		s := string(b)
-		fields := strings.Fields(s[strings.LastIndex(s, ")")+1:])
-		if len(fields) > 2 && fields[2] == strconv.Itoa(pgid) && fields[0] != "Z" && fields[0] != "X" {
-			alive = append(alive, f)
-		}
-	}
-	return alive
 }
 
 func TestDefaultCmdTermsGroup(t *testing.T) {
