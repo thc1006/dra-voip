@@ -53,10 +53,13 @@ func Drawn(eos []v1alpha1.EndpointOwnership) error {
 // Relays returns t with a relay for each of epochs in place of its own:
 // at its block's address in eos, with the gate's port as its NG port and
 // the block's media ports, backend port and set and the epoch's Pod UID,
-// named as t's relay of that address.
+// named as t's relay of that address, the oldest epoch's first; each later
+// one there has "-set-" and its set after the name, as in relay-1-set-1101.
 // Each UA keeps the relay of its name, with the new set, until a run's
 // capture shows the relay Kamailio picked.
 func Relays(t topology.Topology, eos []v1alpha1.EndpointOwnership, epochs []v1alpha1.RelayEpoch) (topology.Topology, error) {
+	epochs = slices.Clone(epochs)
+	slices.SortStableFunc(epochs, func(a, b v1alpha1.RelayEpoch) int { return a.CreationTimestamp.Compare(b.CreationTimestamp.Time) })
 	var relays []topology.Relay
 	for _, re := range epochs {
 		b, err := BlockOf(eos, re)
@@ -71,7 +74,11 @@ func Relays(t topology.Topology, eos []v1alpha1.EndpointOwnership, epochs []v1al
 		if i < 0 {
 			return topology.Topology{}, fmt.Errorf("block %s is on %v, where %s has no relay", b.Name, ip, t.Network)
 		}
-		relays = append(relays, topology.Relay{Host: topology.Host{Name: t.Relays[i].Name, IP: ip}, SetID: int(b.KamailioSetID),
+		name := t.Relays[i].Name
+		if slices.ContainsFunc(relays, func(r topology.Relay) bool { return r.Name == name }) {
+			name = fmt.Sprintf("%s-set-%d", name, b.KamailioSetID)
+		}
+		relays = append(relays, topology.Relay{Host: topology.Host{Name: name, IP: ip}, SetID: int(b.KamailioSetID),
 			NGPort: uint16(b.GateIngress.Port), MediaMin: uint16(b.MediaFirst), MediaMax: uint16(b.MediaLast), Backend: uint16(b.RelayBackend.Port), PodUID: re.Spec.PodUID})
 	}
 	sets := map[string]int{}

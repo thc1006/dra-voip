@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -97,5 +98,34 @@ func TestRelays(t *testing.T) {
 	eos[0].Spec.Blocks[0] = b0
 	if _, err := Relays(topology.G0b(), eos, []v1alpha1.RelayEpoch{epoch("b0")}); err == nil || !strings.Contains(err.Error(), "has no relay") {
 		t.Errorf("Relays() of a block on another address = %v", err)
+	}
+}
+
+// Two relays on one worker, as in M04, share its address. The older one
+// keeps the name, wherever it is in the list.
+func TestRelaysOneAddress(t *testing.T) {
+	b0, b1 := block("b0", 1000, 16400, 1024), block("b1", 1101, 16401, 1088)
+	b0.AdvertisedIP, b1.AdvertisedIP = "10.77.0.11", "10.77.0.11"
+	eos := []v1alpha1.EndpointOwnership{{Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{b0, b1}}}}
+	epoch := func(block string, created int64) v1alpha1.RelayEpoch {
+		return v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.Unix(created, 0)}, Spec: v1alpha1.RelayEpochSpec{Block: block}}
+	}
+	epochs := []v1alpha1.RelayEpoch{epoch("b0", 2), epoch("b1", 1)}
+	got, err := Relays(topology.G0b(), eos, epochs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, r := range got.Relays {
+		names = append(names, r.Name)
+		if vm, err := lab.G0b().HostOf(r.Name); err != nil || vm.Name != "worker-a" {
+			t.Errorf("HostOf(%q) = %s, %v; want worker-a", r.Name, vm.Name, err)
+		}
+	}
+	if want := []string{"relay-1", "relay-1-set-1000"}; !slices.Equal(names, want) {
+		t.Errorf("Relays() named %q, want %q", names, want)
+	}
+	if want := map[string]int{"ua-a": 1101, "ua-b": 1101}; !maps.Equal(got.Sets, want) {
+		t.Errorf("Relays() sets %v, want %v", got.Sets, want)
 	}
 }

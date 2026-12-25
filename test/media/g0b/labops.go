@@ -567,29 +567,27 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		}
 	}
 	tools := path.Join(RunsDir, rc.RunID+"-tools")
-	var hosts []string
+	var relays []topology.Relay
 	switch {
 	case su.tool == "ngquery" && o.d.G2:
 		// Kamailio picks the relay during the call: any relay's VM may
 		// run the query.
-		for _, r := range t.Relays {
-			if !slices.Contains(hosts, r.Name) {
-				hosts = append(hosts, r.Name)
-			}
-		}
+		relays = t.Relays
 	case su.tool == "ngquery":
 		for _, b := range rc.Item.calls(c) {
 			relay, err := t.Relay(t.Sets[b.Caller])
 			if err != nil {
 				return time.Time{}, err
 			}
-			if !slices.Contains(hosts, relay.Name) {
-				hosts = append(hosts, relay.Name)
-			}
+			relays = append(relays, relay)
 		}
 	}
-	for _, host := range hosts {
-		vm, _ := o.d.Lab.HostOf(host)
+	vms, err := relayVMs(o.d.Lab, topology.Topology{Relays: relays})
+	if err != nil {
+		return time.Time{}, err
+	}
+	for _, name := range vms {
+		vm, _ := o.d.Lab.VM(name)
 		defer func() {
 			sctx, cancel := stopContext(ctx)
 			defer cancel()

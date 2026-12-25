@@ -578,7 +578,7 @@ func TestTermIfStarted(t *testing.T) {
 	}
 }
 
-// On the G2 path ngquery goes to every relay's VM: the relay is known only
+// On the G2 path ngquery goes once to every relay's VM: the relay is known only
 // once Kamailio sent the call's offer.
 func TestQueryToolsG2(t *testing.T) {
 	exe, err := os.Executable()
@@ -601,6 +601,8 @@ func TestQueryToolsG2(t *testing.T) {
 		want := []string{"10.78.0.11"}
 		if g2 {
 			d.Topology, want = g2Topology(), []string{"10.78.0.11", "10.78.0.12"}
+			// A second relay on worker-a.
+			d.Topology.Relays = append(d.Topology.Relays, topology.Relay{Host: topology.Host{Name: "relay-1-set-391061"}})
 		}
 		rc := RunContext{RunID: "r1", Dir: t.TempDir(), Item: &Item{Item: it}}
 		if _, err := (labOps{d}).call(t.Context(), rc, m01, nil); !errors.Is(err, errUA) {
