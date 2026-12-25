@@ -1609,11 +1609,13 @@ func TestReleaseImageReport(t *testing.T) {
 	}
 	runs := []string{run[:strings.Index(run, m[0])]}
 	for _, s := range j.Steps[:report] {
-		runs = append(runs, s.Run)
+		if s.If == "" { // a step with a condition may not run
+			runs = append(runs, s.Run)
+		}
 	}
 	var built []string
 	for _, r := range runs {
-		for _, b := range regexp.MustCompile(`(?m)^hack/build-images\.sh (.*)$`).FindAllStringSubmatch(r, -1) {
+		for _, b := range regexp.MustCompile(`(?m)^hack/build-images\.sh ([^#\n]*)`).FindAllStringSubmatch(r, -1) {
 			built = append(built, strings.Fields(b[1])...)
 		}
 	}
