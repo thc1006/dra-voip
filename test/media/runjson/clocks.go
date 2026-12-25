@@ -34,9 +34,9 @@ var labMachines = []Name{"cp", "lab-host", "ua-1", "ua-2", "worker-a", "worker-b
 func (c *checker) clocks(r *Run) {
 	k := r.Clocks
 	switch {
-	case k == nil && r.libvirt():
+	case k == nil && r.Libvirt():
 		c.add("clocks", "is required in %s", r.Environment)
-	case k != nil && !r.libvirt():
+	case k != nil && !r.Libvirt():
 		c.add("clocks", "is only for g0b and lab runs")
 	}
 	if k == nil {
