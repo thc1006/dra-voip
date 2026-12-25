@@ -37,7 +37,7 @@ type clientTxn struct {
 	at    time.Time     // the next copy: Timer A or E
 	wait  time.Duration // the interval after that copy
 	end   time.Time     // Timer B or F
-	final Msg           // the first final response
+	final Msg           // the first final response, or a note that none came
 }
 
 func newClientTxn(req Msg, t1 time.Duration, now time.Time) *clientTxn {
@@ -53,7 +53,7 @@ func (c *clientTxn) tick(now time.Time) (resend, timedOut bool) {
 		return false, false
 	}
 	if !c.end.IsZero() && !now.Before(c.end) {
-		c.final = Msg{Start: "SIP/2.0 408 Request Timeout"}
+		c.final = Msg{Start: "no final response"}
 		return false, true
 	}
 	if c.at.IsZero() || now.Before(c.at) {

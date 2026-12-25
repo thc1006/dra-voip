@@ -402,6 +402,10 @@ func (r *runner) final(req, resp Msg) {
 	if !r.running {
 		return
 	}
+	if r.dlg == nil {
+		// The first INVITE was refused, so no call goes on.
+		r.ending, r.done = true, true
+	}
 	want := "SIP/2.0 2"
 	if code := r.Steps[r.step].Code; code != 0 {
 		want = fmt.Sprintf("SIP/2.0 %d ", code)
