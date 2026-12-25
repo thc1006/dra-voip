@@ -18,6 +18,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -122,6 +124,21 @@ func TestKindPlacesBoth(t *testing.T) {
 		if err != nil || string(got) != want || serr != nil || st.Mode().Perm() != 0o755 {
 			t.Errorf("%s: ua-a's script %s (%v), want %s; ua-b's sipua %v (%v), want mode 0755", c.name, got, err, want, st, serr)
 		}
+	}
+}
+
+// TestKindUsedOut: triggers of an earlier call stop a call before podman.
+func TestKindUsedOut(t *testing.T) {
+	top, err := g2.CallTopology("dravoip-sipcase", netip.MustParsePrefix("10.89.0.0/24"), netip.MustParseAddr("10.89.0.4"), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	newTriggers(t, dir, "bye")
+	var calls []string
+	rt := fakeRuntime(&calls, map[string]string{}, "", "", filepath.Join(dir, "ua-b", "out", "sip.log"))
+	if err := kind(t.Context(), rt, top, dir, os.DevNull, "ua-a", "ua-b", nil, time.Second); !errors.Is(err, fs.ErrExist) || len(calls) != 0 {
+		t.Errorf("kind() = %v after %q, want an error that triggers exists and no podman call", err, calls)
 	}
 }
 

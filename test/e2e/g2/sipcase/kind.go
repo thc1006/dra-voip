@@ -42,15 +42,19 @@ const stopWait = 40 * time.Second
 // once it has bound its SIP socket, the caller, each in G0a's pjsua
 // container running sipua with its script, empty for none. It lays out
 // dir, absolute: each UA's in and out, and triggers, where the driver
-// creates the files the scripts wait for. It fails if the callee has not
-// bound within limit, stops a UA that has not exited within limit of the
-// wait for it, and removes both containers.
+// creates the files the scripts wait for. It fails if dir has triggers
+// already or the callee has not bound within limit, stops a UA that has
+// not exited within limit of the wait for it, and removes both containers.
 func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir, sipua, caller, callee string, scripts map[string]string, limit time.Duration) (err error) {
 	bin, err := os.ReadFile(sipua)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "triggers"), 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	// Not MkdirAll: the scripts would not wait for an earlier call's triggers.
+	if err := os.Mkdir(filepath.Join(dir, "triggers"), 0o755); err != nil {
 		return err
 	}
 	to, err := t.UA(callee)
