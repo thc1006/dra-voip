@@ -39,9 +39,9 @@ var mountDir, journalDir = files.MountDir, files.JournalDir
 
 // runRelay checks RTPengine's release if it will run RTPengine, reads
 // endpoint.json, binds the gate and gets an epoch. Under protocol 1 it
-// holds the epoch until SIGTERM, which ends the relay before ConfirmStart;
-// under protocol 2 it makes the gate's journal, and relay.Serve runs the
-// epoch.
+// is ready and holds the epoch until SIGTERM, which ends the relay before
+// ConfirmStart; under protocol 2 it makes the gate's journal, and
+// relay.Serve runs the epoch and says when the relay is ready.
 func runRelay(demoMedia bool, protocol int, grace time.Duration, acceptRTPengine string, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
@@ -69,6 +69,16 @@ func runRelay(demoMedia bool, protocol int, grace time.Duration, acceptRTPengine
 		return fmt.Errorf("AuthorizeStart: %w", err)
 	}
 	log.Info("holding an epoch", "claim", e.ClaimUID, "device", e.DeviceName, "epoch", epoch)
+	if protocol == 2 && !demoMedia {
+		// A test build's faults.json is written into the claim's own directory.
+		fault.SetDir(journalDir)
+		j, err := journal.Create(filepath.Join(journalDir, files.JournalName), journal.Size)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = j.Close() }()
+		return relay.Serve(ctx, e, gate, j, node, epoch, grace, readySocket, log)
+	}
 	l, err := relay.ServeReady(readySocket)
 	if err != nil {
 		return err
@@ -77,16 +87,6 @@ func runRelay(demoMedia bool, protocol int, grace time.Duration, acceptRTPengine
 	if demoMedia {
 		log.Warn("demo media: RTPengine runs without ConfirmStart, for the demo only")
 		return relay.DemoMedia(ctx, e, gate, log)
-	}
-	if protocol == 2 {
-		// A test build's faults.json is written into the claim's own directory.
-		fault.SetDir(journalDir)
-		j, err := journal.Create(filepath.Join(journalDir, files.JournalName), journal.Size)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = j.Close() }()
-		return relay.Serve(ctx, e, gate, j, node, epoch, grace, log)
 	}
 	<-ctx.Done()
 	return nil
