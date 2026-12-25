@@ -25,7 +25,7 @@ limitations under the License.
 // call UA answered in ua-b's place, with -drain of the active-drain case,
 // or with -transfer of the transfer case, and exits 1 unless it passes.
 // lab-ualist and lab-call do the same in the lab, where SSH is the build's
-// ssh directory.
+// ssh directory; -load adds SIPp's UAs.
 // judge -formal judges DIR/call, a formal G0b-format run, by the oracle
 // its run.json names and by the checks of the run but heard, which go
 // into its run.json with their files, copied to DIR/call/g2, and for an
@@ -38,7 +38,7 @@ limitations under the License.
 //
 //	path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAST_OCTET:PORT]...
 //	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
-//	path lab-ualist
+//	path lab-ualist [-load]
 //	path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
 //	path judge [-drain|-transfer|-stopped|-blocked|-formal|-callee UA] DIR
 package main
@@ -71,7 +71,7 @@ import (
 
 const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAST_OCTET:PORT]...
        path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
-       path lab-ualist
+       path lab-ualist [-load]
        path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
        path judge [-drain|-transfer|-stopped|-blocked|-formal|-callee UA] DIR`
 
@@ -110,8 +110,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stdout, "%s: PASS\n", name)
 		return 0
 	}
-	if len(args) == 1 && args[0] == "lab-ualist" {
+	if len(args) == 1 && args[0] == "lab-ualist" || len(args) == 2 && args[0] == "lab-ualist" && args[1] == "-load" {
 		_, _ = io.WriteString(stdout, g2.UAList(topology.G0b()))
+		if len(args) == 2 {
+			_, _ = io.WriteString(stdout, g2.LabLoadUAs)
+		}
 		return 0
 	}
 	if len(args) > 0 && args[0] == "lab-call" {
