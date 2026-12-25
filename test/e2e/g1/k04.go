@@ -73,7 +73,8 @@ func RejectsAs(kind string, requests []Request) Observation {
 // the policy that denies it deleted (Unbound), a second Pod names
 // relay-1's claim and runs on relay-1's node. Before is the claim before
 // the second Pod, and Claims its versions that a watch saw from then
-// until End, without a break if Whole. Journal is kubelet's journal of
+// until End, without a break if Whole. After is the claim at End, if it
+// was read. Journal is kubelet's journal of
 // the node in journalctl's short-iso-precise form, and Record the record
 // of the node's dra-voip-node at End, whose last event before the second
 // Pod was made is Mark. Gate is relay-1's gateIngress, and Slices,
@@ -85,6 +86,7 @@ type Shared struct {
 	Before      resourceapi.ResourceClaim
 	Claims      []resourceapi.ResourceClaim
 	Whole       bool
+	After       resourceapi.ResourceClaim
 	Journal     string
 	Record      []events.Event
 	Mark        events.Event
@@ -93,6 +95,15 @@ type Shared struct {
 	Slices      []resourceapi.ResourceSlice
 	Quarantines []v1alpha1.BlockQuarantine
 	Events      []corev1.Event
+}
+
+// versions returns the versions of the claim that the watch saw, with
+// After as the last one when it broke.
+func (s Shared) versions() []resourceapi.ResourceClaim {
+	if s.Whole {
+		return s.Claims
+	}
+	return append(slices.Clone(s.Claims), s.After)
 }
 
 // NoSecondPrepare judges k04-no-second-prepare: a version of the claim
@@ -110,7 +121,7 @@ func NoSecondPrepare(s Shared) Observation {
 		return c.done()
 	}
 	watchBroke(&c, "claim "+uid, s.Claims, s.Whole)
-	for _, cl := range s.Claims {
+	for _, cl := range s.versions() {
 		// Skip another claim of relay-1, and this one once its last
 		// consumer ended and it was deallocated.
 		if cl.UID != s.Before.UID || cl.Status.Allocation == nil {
@@ -154,7 +165,7 @@ func (c *check) shared(s Shared) bool {
 	if s.Second.Spec.NodeName != s.Node {
 		c.voidf("precondition", "the second Pod is on %q, not on %s", s.Second.Spec.NodeName, s.Node)
 	}
-	reserved := slices.ContainsFunc(s.Claims, func(cl resourceapi.ResourceClaim) bool {
+	reserved := slices.ContainsFunc(s.versions(), func(cl resourceapi.ResourceClaim) bool {
 		return slices.ContainsFunc(cl.Status.ReservedFor, func(r resourceapi.ResourceClaimConsumerReference) bool { return r.UID == s.Second.UID })
 	})
 	if s.Whole && !reserved {

@@ -58,8 +58,8 @@ func TestReadJudged(t *testing.T) {
 	good := string(b)
 	for _, tc := range []struct{ name, old, new, want string }{
 		{"as written", "", "", ""},
-		{"no version", `"version":1,`, "", "has version 0, not 1"},
-		{"another version", `"version":1`, `"version":2`, "has version 2, not 1"},
+		{"no version", `"version":2,`, "", "has version 0, not 2"},
+		{"another version", `"version":2`, `"version":1`, "has version 1, not 2"},
 		{"no Whole", `"Whole":true,`, "", "lacks a field"},
 		{"Whole renamed", `"Whole":`, `"Complete":`, `unknown field "Complete"`},
 		{"a field of an event gone", `"seq":1,`, "", "lacks a field"},
