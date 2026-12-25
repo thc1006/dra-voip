@@ -35,10 +35,12 @@ type RTCPPoint struct {
 
 // RTCPLegs judges, for M01 alone, that every leg of the call d with legs
 // l carries RTCP at each capture point. A point not whole over its
-// interval gives a void capture-completeness judgment instead; a missing
-// leg at a whole point fails under content/rtcp-missing; no point at all
-// is void too. Which ports the RTCP used is RTCPSeen's to judge, so a leg
-// here is its two hosts.
+// interval gives a void capture-completeness judgment, and voids the rtcp
+// judgment, which is all that M02 keeps, unless a whole point fails it; a
+// missing leg at a whole point fails under content/rtcp-missing; no point
+// at all is void too. A failure's evidence is the whole interval. Which
+// ports the RTCP used is RTCPSeen's to judge, so a leg here is its two
+// hosts.
 func RTCPLegs(d Direction, l Legs, points []RTCPPoint) []Judgment {
 	j := Judgment{Direction: d, Kind: RTCP, Result: Holds}
 	var voids []Judgment
@@ -59,13 +61,17 @@ func RTCPLegs(d Direction, l Legs, points []RTCPPoint) []Judgment {
 			for _, leg := range [][2]netip.Addr{{ua[i], relay[i]}, {relay[i], ua[i]}} {
 				if !slices.ContainsFunc(p.RTCP, func(u capture.UDP) bool { return u.Src.Addr() == leg[0] && u.Dst.Addr() == leg[1] }) {
 					j.Result = Fail
+					j.EvidenceFrom, j.EvidenceTo = p.Point.Need.From, p.Point.Need.To
 					j.Reasons = append(j.Reasons, ContentRTCPMissing.Reason(fmt.Sprintf("%s: no RTCP from %v to %v", p.Point.ID, leg[0], leg[1])))
 				}
 			}
 		}
 	}
 	if j.Result == Holds && voids != nil {
-		return voids
+		j.Result = Void
+		for _, v := range voids {
+			j.Reasons = append(j.Reasons, v.Reasons...)
+		}
 	}
 	return append([]Judgment{j}, voids...)
 }
