@@ -233,7 +233,7 @@ func readCrash(dir string) (Crash, error) {
 	if c.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "watch-slices.json")); err != nil {
 		return c, err
 	}
-	c.PodsWhole, c.SlicesWhole = whole(dir, "watch-pods-voip-ns1"), whole(dir, "watch-slices")
+	c.PodsWhole, c.SlicesWhole = Whole(dir, "watch-pods-voip-ns1"), Whole(dir, "watch-slices")
 	return c, nil
 }
 

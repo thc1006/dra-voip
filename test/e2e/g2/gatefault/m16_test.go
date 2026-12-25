@@ -42,14 +42,14 @@ var t0 = time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 // lost returns an M16 run that passes.
 func lost() Lost {
 	worker := "worker-a"
-	state := func(to string) events.Event {
-		d, _ := json.Marshal(map[string]string{"block": "b1", "from": "Serving", "to": to})
-		return events.Event{Seq: 7, Kind: "block-state", Data: d}
+	state := func(seq uint64, block, to string) events.Event {
+		d, _ := json.Marshal(map[string]string{"block": block, "to": to})
+		return events.Event{Seq: seq, Kind: "block-state", Realtime: t0.Add(time.Duration(seq) * time.Second).UnixNano(), Data: d}
 	}
-	slice := func(taint string) resourceapi.ResourceSlice {
-		d := resourceapi.Device{Name: "b1"}
+	slice := func(block, taint string) resourceapi.ResourceSlice {
+		d := resourceapi.Device{Name: block}
 		if taint != "" {
-			d.Taints = []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: taint}}
+			d.Taints = []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: taint, Effect: resourceapi.DeviceTaintEffectNoSchedule}}
 		}
 		return resourceapi.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "worker-a-1", ResourceVersion: "90"},
 			Spec: resourceapi.ResourceSliceSpec{NodeName: &worker, Devices: []resourceapi.Device{d}}}
@@ -59,6 +59,7 @@ func lost() Lost {
 			Allocation: &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{Results: []resourceapi.DeviceRequestAllocationResult{
 				{Pool: worker, Device: device}}}}}}
 	}
+	waiting := resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "relay-5-claim"}}
 	return Lost{
 		Hits: []string{"gate/offer-reply-lost drop"},
 		Call: "x1",
@@ -70,14 +71,16 @@ func lost() Lost {
 			{Seq: 3, Kind: journal.TombstoneSet, CallID: "x1"},
 			{Seq: 4, Kind: journal.Terminated, Result: "gate: NG backend: read tcp 127.0.0.1:40000->127.0.0.1:2223: i/o timeout"}},
 		Kept: Kept{
-			Relay:       corev1.ContainerStatus{Name: "relay", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(t0.Add(3 * time.Second))}}},
-			Claim:       "relay-3-claim",
-			Node:        worker,
-			Block:       "b1",
-			Events:      []events.Event{state("Quarantined")},
+			Relay: corev1.ContainerStatus{Name: "relay", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(t0.Add(3 * time.Second))}}},
+			Claim: "relay-3-claim",
+			Node:  worker,
+			Block: "b1",
+			Events: []events.Event{state(1, "b1", "Quarantined"), state(2, "b2", "Serving"),
+				{Seq: 3, Kind: "reconcile", Realtime: t0.Add(180 * time.Second).UnixNano()}},
 			Quarantines: []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: worker, Block: "b1"}}},
-			Slices:      []resourceapi.ResourceSlice{slice("Quarantined")},
-			Claims:      []resourceapi.ResourceClaim{claim("relay-3-claim", "b1"), claim("relay-4-claim", "b2")},
+			Slices:      []resourceapi.ResourceSlice{slice("b1", "Quarantined"), slice("b2", "Serving")},
+			Claims:      []resourceapi.ResourceClaim{claim("relay-3-claim", "b1"), claim("relay-4-claim", "b2"), waiting},
+			Whole:       true,
 		},
 	}
 }
@@ -100,7 +103,7 @@ func m16(l Lost) []g1.Observation {
 func TestM16(t *testing.T) {
 	state := func(to string) events.Event {
 		d, _ := json.Marshal(map[string]string{"block": "b1", "to": to})
-		return events.Event{Seq: 9, Kind: "block-state", Data: d}
+		return events.Event{Seq: 3, Kind: "block-state", Data: d}
 	}
 	for _, tc := range []struct {
 		name, verdict, reason string
@@ -128,11 +131,36 @@ func TestM16(t *testing.T) {
 			l.Slices = append(l.Slices, resourceapi.ResourceSlice{Spec: resourceapi.ResourceSliceSpec{NodeName: &other, Devices: []resourceapi.Device{{Name: "b1"}}}})
 		}},
 		{"b1 of another pool", "PASS", "", func(l *Lost) {
-			l.Claims[1].Status.Allocation.Devices.Results[0] = resourceapi.DeviceRequestAllocationResult{Pool: "worker-b", Device: "b1"}
+			other := *l.Claims[1].DeepCopy()
+			other.Name = "relay-6-claim"
+			other.Status.Allocation.Devices.Results[0] = resourceapi.DeviceRequestAllocationResult{Pool: "worker-b", Device: "b1"}
+			l.Claims = append(l.Claims, other)
 		}},
 		{"cleaned", "FAIL", "went to Cleaning", func(l *Lost) { l.Events = append(l.Events, state("Cleaning")) }},
 		{"untainted", "FAIL", "without its Quarantined taint", func(l *Lost) { l.Slices[0].Spec.Devices[0].Taints = nil }},
 		{"reused", "FAIL", "claim relay-4-claim got b1", func(l *Lost) { l.Claims[1].Status.Allocation.Devices.Results[0].Device = "b1" }},
+		{"reused, the check missed", "FAIL", "claim relay-4-claim got b1", func(l *Lost) {
+			l.Claims[1].Status.Allocation.Devices.Results[0].Device = "b1"
+			l.Missed = "relay-4 is not Ready"
+		}},
+		{"reused, a watch broke", "FAIL", "claim relay-4-claim got b1", func(l *Lost) {
+			l.Claims[1].Status.Allocation.Devices.Results[0].Device = "b1"
+			l.Whole = false
+		}},
+		{"cleaned, a record with a gap", "FAIL", "went to Cleaning", func(l *Lost) { l.Events = append(l.Events[1:], state("Cleaning")) }},
+		{"a watch broke", "INVALID", "broke before its end", func(l *Lost) { l.Whole = false }},
+		{"no claim seen", "INVALID", "no claim of relay-5", func(l *Lost) { l.Claims = nil }},
+		{"last claim not seen", "INVALID", "no claim of relay-5", func(l *Lost) { l.Claims = l.Claims[:2] }},
+		{"no slice seen", "INVALID", "do not show relay-4's block Serving", func(l *Lost) { l.Slices = nil }},
+		{"last slice not seen", "INVALID", "do not show relay-4's block Serving", func(l *Lost) { l.Slices = l.Slices[:1] }},
+		{"no event", "INVALID", "record does not show relay-4's block", func(l *Lost) { l.Events = nil }},
+		{"record cut at R's quarantine", "INVALID", "record does not show relay-4's block", func(l *Lost) { l.Events = l.Events[:1] }},
+		{"relay-4's block served only before", "INVALID", "record does not show relay-4's block", func(l *Lost) {
+			l.Events[0].Data, l.Events[1].Data = l.Events[1].Data, l.Events[0].Data
+		}},
+		{"record cut in relay-5's wait", "INVALID", "record ends 0s after", func(l *Lost) { l.Events = l.Events[:2] }},
+		{"record with a gap", "INVALID", "record has no event 1", func(l *Lost) { l.Events = l.Events[1:] }},
+		{"reuse check missed", "INVALID", "relay-4 is not Ready", func(l *Lost) { l.Missed = "relay-4 is not Ready" }},
 		{"restarted", "FAIL", "restarted 1 times", func(l *Lost) { l.Relay.RestartCount = 1 }},
 		// The control: the reply came, so the gate went on; only the
 		// precondition decides.
@@ -166,7 +194,7 @@ func TestKeptImage(t *testing.T) {
   "initContainerStatuses": [{"name": "install", "imageID": "localhost:43747/dra-voip/voip-relay-faults@sha256:2c86"}],
   "containerStatuses": [{"name": "relay", "imageID": "localhost:43747/dra-voip/rtpengine@sha256:f4ca"}]}}`
 	for name, b := range map[string]string{"relay-pod.json": pod, "r-block": "b1\n", "node.log": "", "quarantines.json": `{"items": []}`,
-		"slices-watch.json": "", "claims-watch.json": "", "image/voip-relay": string(bin), "image/sbom.txt": "",
+		"slices-watch.json": "", "claims-watch.json": "", "reuse-missed.txt": "none\n", "image/voip-relay": string(bin), "image/sbom.txt": "",
 		"image/digest": "sha256:2c86\n", "commit": "eafcf2f30c1d\n", "leaked-faults": ""} {
 		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
 			t.Fatal(err)
@@ -191,15 +219,16 @@ func TestKeptImage(t *testing.T) {
 // A kind run of M16 that passed, in testdata/m16: every observation
 // holds but gatefault-image, which the test binary voids. With R's
 // BlockQuarantine on another node, or R's block cleaned instead of
-// quarantined in the node's events, m16-quarantined fails. Without one
-// of the files M16 reads, or with an event in node.log that is not JSON,
-// it returns an error.
+// quarantined in the node's events, m16-quarantined fails; an empty
+// reuse-missed.txt voids it. Without one of the files M16 reads, or with
+// an event in node.log that is not JSON, it returns an error.
 func TestM16KindRun(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, old, new, quarantined string
 	}{
 		{"passed", "", "", "", "m16-quarantined holds"},
 		{"quarantined on another node", "quarantines.json", `"node": "dravoip-g1-g2-gatefault-worker"`, `"node": "dravoip-g1-g2-gatefault-worker2"`, "m16-quarantined fail"},
+		{"reuse-missed.txt empty", "reuse-missed.txt", "none\n", "", "m16-quarantined void"},
 		{"cleaned", "node.log", `"from":"Serving","to":"Quarantined"`, `"from":"Serving","to":"Cleaning"`, "m16-quarantined fail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -228,7 +257,7 @@ func TestM16KindRun(t *testing.T) {
 		})
 	}
 	for _, f := range []string{"fault-hits.log", "x-call-id", "ng.journal", "relay-pod.json", "r-block", "node.log", "quarantines.json", "slices-watch.json", "claims-watch.json",
-		"leaked-faults"} {
+		"reuse-missed.txt", "leaked-faults"} {
 		dir := kindRun(t, "m16")
 		if err := os.Remove(filepath.Join(dir, f)); err != nil {
 			t.Fatal(err)
