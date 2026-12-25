@@ -17,11 +17,16 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -29,16 +34,18 @@ import (
 
 func TestT01(t *testing.T) {
 	const ready = `{"spec": {"nodeName": "worker-a"}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}`
-	// testdata/t01-m01 holds run.json and lab/verdict.json of a lab m01
-	// call that g0run placed for T01 on the lab.
-	run, err := os.ReadFile(filepath.Join("testdata", "t01-m01", "run.json"))
+	run := wholeRun(t, runjson.Run{Environment: "g0b", Start: time.Date(2026, 12, 17, 3, 47, 41, 0, time.UTC)})
+	r, err := runjson.Decode(bytes.NewReader(run))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok, err := os.ReadFile(filepath.Join("testdata", "t01-m01", "lab", "verdict.json"))
+	// testdata/t01-m01 holds lab/verdict.json of a lab m01 call that g0run
+	// placed for T01 on the lab.
+	b, err := os.ReadFile(filepath.Join("testdata", "t01-m01", "lab", "verdict.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	ok := bytes.ReplaceAll(b, []byte("20261217T034741Z-45ec"), []byte(r.RunID))
 	// verdict is the lab verdict with edit made to it.
 	verdict := func(edit func(v *lab.FinalVerdict)) string {
 		var v lab.FinalVerdict
@@ -85,19 +92,51 @@ func TestT01(t *testing.T) {
 			}
 		})
 	}
-	for name, files := range map[string][]string{"no pod.json": nil, "no lab verdict": {"pod.json", "call/run.json"},
-		"no call run.json": {"pod.json", "call/lab/verdict.json"}} {
+	const pending = `{"spec": {"nodeName": "worker-a"}}`
+	for _, tc := range []struct {
+		name      string
+		pod       string
+		run       []byte
+		noVerdict bool
+		ready     runjson.JudgmentResult
+	}{
+		{"another schema", ready, bytes.Replace(run, fmt.Appendf(nil, `"schemaVersion": %d`, runjson.SchemaVersion), []byte(`"schemaVersion": 5`), 1), false, "holds"},
+		{"no run.json", ready, nil, false, "holds"},
+		{"no run.json, not ready", pending, nil, false, "fail"},
+		{"no lab verdict, not ready", pending, run, true, "fail"},
+	} {
 		dir := t.TempDir()
+		files := map[string][]byte{"pod.json": []byte(tc.pod), "call/lab/verdict.json": ok}
+		if tc.run != nil {
+			files["call/run.json"] = tc.run
+		}
+		if tc.noVerdict {
+			delete(files, "call/lab/verdict.json")
+		}
 		if err := os.MkdirAll(filepath.Join(dir, "call", "lab"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		for _, f := range files {
-			if err := os.WriteFile(filepath.Join(dir, f), map[string][]byte{"pod.json": []byte(ready), "call/run.json": run, "call/lab/verdict.json": ok}[f], 0o644); err != nil {
+		for name, b := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if _, err := T01(dir); err == nil {
-			t.Errorf("T01() with %s = nil error, want one, which voids the run", name)
+		obs, err := T01(dir)
+		if err != nil || len(obs) != 2 || obs[0].Result != tc.ready || obs[1].Result != "void" {
+			t.Errorf("T01() with %s = %+v, %v, want t01-ready %s and t01-call void", tc.name, obs, err, tc.ready)
 		}
+	}
+	// t01.sh places no call then, and leaves relay.exit.
+	dir := t.TempDir()
+	for name, text := range map[string]string{"pod.json": pending, "relay.exit": "1\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if obs, err := T01(dir); err != nil || len(obs) != 2 || obs[0].Result != "fail" || obs[1].Result != "fail" {
+		t.Errorf("T01() of a relay-1 that never became a candidate = %+v, %v, want both to fail", obs, err)
+	}
+	if _, err := T01(t.TempDir()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("T01() without pod.json = %v, want %v", err, fs.ErrNotExist)
 	}
 }
