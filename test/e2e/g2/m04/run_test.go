@@ -172,6 +172,9 @@ func TestJudge(t *testing.T) {
 		{name: "call A's g0run exited 1", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"call-a.exit": "1\n"})
 		}, result: Invalid, reason: "m04-kept: call-a: g0run exited 1", more: true},
+		{name: "call A's exit status empty", change: func(t *testing.T, dir string) {
+			write(t, dir, map[string]string{"call-a.exit": ""})
+		}, result: Invalid, reason: "m04-kept: call-a: g0run exited", more: true},
 		{name: "counts stop and call A's g0run exited 1", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"call-a.exit": "1\n"})
 			edit(t, dir, "counts.txt", func(s string) string { return s[:strings.Index(s, "179779496")] })
@@ -191,6 +194,18 @@ func TestJudge(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, result: Invalid, reason: "m04-kept: ", more: true},
+		{name: "no new call placed, admission Unknown", change: func(t *testing.T, dir string) {
+			if err := os.RemoveAll(filepath.Join(dir, "call-n1")); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 4 {
+				n := fmt.Sprintf("call-n%d", i+1)
+				write(t, dir, map[string]string{n + ".exit": "1\n", n + ".log": "", n + "-controlterms.json": `{"items": [{"status": {"admission": "Unknown"}}]}`})
+			}
+		}, result: Fail, reason: "m04-new-call: call-n1: not placed: "},
+		{name: "a g0run without a directory before call N1", change: func(t *testing.T, dir string) {
+			write(t, dir, map[string]string{"call-n0.exit": "1\n"})
+		}, result: Invalid, reason: "m04-new-call: UA logs missing: open "},
 		{name: "marked worker-b", change: func(t *testing.T, dir string) {
 			if err := os.WriteFile(filepath.Join(dir, "variant.txt"), []byte(WorkerB+"\n"), 0o644); err != nil {
 				t.Fatal(err)

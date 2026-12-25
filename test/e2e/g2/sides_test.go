@@ -88,6 +88,24 @@ func TestSentAt(t *testing.T) {
 	}
 }
 
+func TestRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name, log, want string
+	}{
+		{"refused", logged("RX", "SIP/2.0 100 Trying", "c1", "1 INVITE", "", 0) + logged("RX", "SIP/2.0 503 Service Unavailable", "c1", "1 INVITE", "", 0), "INVITE refused with 503"},
+		{"refused by the callee", logged("TX", "SIP/2.0 300 Multiple Choices", "c1", "1 INVITE", "", 0), "INVITE refused with 300"},
+		{"answered", logged("RX", "SIP/2.0 200 OK", "c1", "1 INVITE", "10.89.0.3", 1100), ""},
+		{"another request refused", logged("RX", "SIP/2.0 481 Call Does Not Exist", "c1", "2 BYE", "", 0), ""},
+		{"no log", "", ""},
+		{"bad log", "no time\n", ""},
+	} {
+		err := Refused([]byte(tc.log))
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || err.Error() != tc.want) {
+			t.Errorf("%s: Refused() = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
 // sipAt is message of logged at hh:mm:ss.
 func sipAt(hms, message string) string {
 	return strings.Replace(message, "12:00:01.000", hms+".000", 1)

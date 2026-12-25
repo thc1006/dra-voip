@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	resourceapi "k8s.io/api/resource/v1"
 
@@ -73,6 +74,14 @@ func Judge(dir string) (Result, []string) {
 	calls, _ := filepath.Glob(filepath.Join(dir, "call-n*"))
 	// The lab's g2_call writes call-nK.exit, .log and -*.json beside each call.
 	calls = slices.DeleteFunc(calls, func(p string) bool { fi, err := os.Stat(p); return err != nil || !fi.IsDir() })
+	// A g0run that stops early may leave only its .exit.
+	exits, _ := filepath.Glob(filepath.Join(dir, "call-n*.exit"))
+	for _, p := range exits {
+		if p = strings.TrimSuffix(p, ".exit"); !slices.Contains(calls, p) {
+			calls = append(calls, p)
+		}
+	}
+	slices.Sort(calls)
 	if err := errors.Join(err, werr, serr, cerr, jerr, berr); err != nil {
 		return Invalid, []string{"setup: " + err.Error()}
 	}
