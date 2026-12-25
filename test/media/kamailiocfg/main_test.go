@@ -111,7 +111,7 @@ func removeLeftovers(pid string) {
 // fakePodman puts a podman first on the PATH of env that lists the
 // containers in the file DRAVOIP_LEFTOVERS_CHILD names, which starts as
 // names, and removes them from it. Its first remove adds the names in the
-// file list.late, if there is one.
+// file list.late, if there is one. It fails to remove a name in list.stuck.
 func fakePodman(t *testing.T, names string) (env []string, list string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -120,7 +120,8 @@ func fakePodman(t *testing.T, names string) (env []string, list string) {
 c=$DRAVOIP_LEFTOVERS_CHILD
 case $1 in
 ps) cat "$c" ;;
-rm) grep -Fvx "$3" "$c" >"$c.new"; mv "$c.new" "$c"; [ ! -e "$c.late" ] || { cat "$c.late" >>"$c"; rm "$c.late"; } ;;
+rm) if grep -Fqx "$3" "$c.stuck" 2>/dev/null; then exit 1; fi
+    grep -Fvx "$3" "$c" >"$c.new"; mv "$c.new" "$c"; [ ! -e "$c.late" ] || { cat "$c.late" >>"$c"; rm "$c.late"; } ;;
 esac
 `
 	err := os.WriteFile(list, []byte(names), 0o644)
@@ -188,6 +189,23 @@ func TestLateLeftovers(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if b, rerr := os.ReadFile(list); err != nil || rerr != nil || string(b) != "dravoip-c-4243\n" {
 		t.Errorf("copy ended with %v, output:\n%s\ncontainers after it: %q, %v; want only dravoip-c-4243", err, out, b, rerr)
+	}
+}
+
+// TestStuckLeftover checks that the copy ends when it cannot remove a
+// leftover, and leaves that one listed.
+func TestStuckLeftover(t *testing.T) {
+	env, list := fakePodman(t, "dravoip-a-4242\ndravoip-b-4242\n")
+	if err := os.WriteFile(list+".stuck", []byte("dravoip-a-4242\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0])
+	cmd.Env = append(env, "DRAVOIP_LEFTOVERS_OF=4242")
+	out, err := cmd.CombinedOutput()
+	if b, rerr := os.ReadFile(list); err != nil || rerr != nil || string(b) != "dravoip-a-4242\n" {
+		t.Errorf("copy ended with %v, output:\n%s\ncontainers after it: %q, %v; want exit 0 and only dravoip-a-4242", err, out, b, rerr)
 	}
 }
 
