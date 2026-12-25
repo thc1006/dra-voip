@@ -57,6 +57,18 @@ func TestReadSides(t *testing.T) {
 		t.Errorf("sides %+v, want Call-ID c1, caller port 1100 and callee port 1102", s)
 	}
 
+	// One side's SDP is read without the other's.
+	s, err = ReadSides(strings.NewReader(logged("TX", invite, "c1", "2 INVITE", "10.89.0.221", 4000)), strings.NewReader(callee))
+	if err == nil || s.Callee.Audio == nil || s.Callee.Audio.Port != 1102 {
+		t.Errorf("sides without the 200 %+v, %v, want an error and callee port 1102", s, err)
+	}
+
+	// Without the caller's INVITE the callee's names the call.
+	s, err = ReadSides(strings.NewReader(""), strings.NewReader(logged("RX", invite, "c1", "5 INVITE", "10.89.0.3", 1102)))
+	if err == nil || s.CallID != "c1" || s.Callee.Audio == nil || s.Callee.Audio.Port != 1102 {
+		t.Errorf("sides without the caller's log %+v, %v, want an error, Call-ID c1 and callee port 1102", s, err)
+	}
+
 	for _, tc := range []struct {
 		name, caller, callee, want string
 	}{
