@@ -101,15 +101,17 @@ main() {
     "$runtime" save -o "$tmp/image.tar" "$id" >/dev/null
     echo "$name, image $id:"
     if [[ -n $report ]]; then
+      # No trivy.yaml or .trivyignore from the working directory.
       if "$bin" image --input "$tmp/image.tar" --cache-dir "$tmp/cache" --skip-db-update \
-        --scanners vuln --format json --output "$tmp/scan.json" --quiet "${quiet[@]}"; then
+        --scanners vuln --config '' --ignorefile '' \
+        --format json --output "$tmp/scan.json" --quiet "${quiet[@]}"; then
         jq --arg name "$name" --arg id "$id" '{name: $name, imageID: $id, report: .}' "$tmp/scan.json" >>"$tmp/reports.jsonl"
         jq -r '"vulnerabilities: \([.Results[]?.Vulnerabilities[]?] | length)"' "$tmp/scan.json"
       else
         failed+=("$name")
       fi
     elif ! "$bin" image --input "$tmp/image.tar" --cache-dir "$tmp/cache" --skip-db-update \
-      --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+      --scanners vuln --config '' --severity HIGH,CRITICAL --ignore-unfixed \
       --ignorefile "$root/.trivyignore.yaml" --exit-code 1 --quiet "${quiet[@]}"; then
       failed+=("$name")
     fi
