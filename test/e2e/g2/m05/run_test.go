@@ -61,7 +61,7 @@ func unarmed(t *testing.T) string {
 	}
 	pcap := pcapOf(t, nil)
 	files := map[string][]byte{"topology.json": topo, "gates.json": gates, "relayepoch.json": []byte("{}"), "blockquarantines.json": []byte("{}"),
-		"relay-pod.json": []byte("{}"), "relay-R.log": nil, "kamailio.log": nil, "relayepochs-watch.json": nil, "fault-hits.log": nil,
+		"relay-pod.json": []byte("{}"), "relay-R.log": nil, "kamailio.log": nil, "kamailio.log.whole": nil, "relayepochs-watch.json": nil, "fault-hits.log": nil,
 		"hold.log": nil, "trigger.log": nil, "r-epoch": []byte("e1\n"), "node-events.jsonl": nil, "bridge.pcap": pcap,
 		"backend.pcap": pcap, "bridge.pcap.stderr": captured(0), "backend.pcap.stderr": captured(0),
 		"image/sbom.txt": nil, "image/digest": []byte("sha256:4c2c\n"),
@@ -218,6 +218,7 @@ func passingRun() passing {
 		return u
 	}
 	p := passing{
+		kamailio: "NOTICE: <core> [main.c:845]: main_loop(): ready\n",
 		bridge: []capture.UDP{sipDatagram(1, "INVITE", "m05c1-a", 0), ng(1, "1_1", "offer", "m05c1-a", "r1"),
 			sipDatagram(7, "INVITE", "m05c2-a", 0), ng(7, "2_1", "offer", "m05c2-a", "r3"), sipDatagram(7, "INVITE", "m05c5-a", 0),
 			ng(7, "5_1", "offer", "m05c5-a", "r2"), sipDatagram(8, "INVITE", "m05c2-a", 180), sipDatagram(26, "BYE", "m05c5-a", 0),
@@ -359,7 +360,7 @@ func (p passing) write(t *testing.T) string {
 	}
 	for name, b := range map[string][]byte{"bridge.pcap": pcapOf(t, bridge), "backend.pcap": backendPcapOf(t, p.backend), "trigger.log": []byte(trigger.String()),
 		"bridge.pcap.stderr": captured(len(bridge)), "backend.pcap.stderr": captured(len(p.backend)),
-		"hold.log": []byte(p.hold), "fault-hits.log": []byte(p.hits), "kamailio.log": []byte(p.kamailio), "relay-R.log": []byte(relayLog.String()),
+		"hold.log": []byte(p.hold), "fault-hits.log": []byte(p.hits), "kamailio.log": []byte(p.kamailio), "kamailio.log.whole": nil, "relay-R.log": []byte(relayLog.String()),
 		"node-events.jsonl": []byte(record.String()), "relayepoch.json": epoch, "relayepochs-watch.json": watch, "blockquarantines.json": []byte(p.bqs),
 		"relay-pod.json": []byte(`{"status":{"initContainerStatuses":[{"name":"install","imageID":"sha256:4c2c"}]}}`)} {
 		must(os.WriteFile(filepath.Join(dir, name), b, 0o600))
@@ -1221,6 +1222,55 @@ func TestM05JudgeMissingFile(t *testing.T) {
 			if v, kinds := run(change); v.Value != "FAIL" || !slices.Equal(kinds, []string{kind}) {
 				t.Errorf("no %s, %s: verdict %s by %q: %s, want FAIL by it", file, kind, v.Value, kinds, v.Reasons)
 			}
+		}
+	}
+}
+
+// A kamailio.log that is not whole may lack a time-out. That voids a run
+// and hides no violation.
+func TestM05JudgeKamailioLogCut(t *testing.T) {
+	ready := passingRun().kamailio
+	for _, tc := range []struct{ log, remove, reason string }{
+		{"", "", "kamailio.log is not whole: the log is empty"},
+		{ready + "ERROR: rtpengine", "", "without a newline"},
+		{ready + `failed to read log file "/var/log/pods/0.log": EOF` + "\n", "", "kubelet did not read all"},
+		{ready, "kamailio.log.whole", "kamailio.log.whole: no such file"},
+	} {
+		for _, change := range []func(*passing){nil, violations["m05-n1"]} {
+			p := passingRun()
+			want, kinds := runjson.VerdictValue("INVALID"), []string{"gatefault-image", "m05-files", "m05-stall"}
+			if change != nil {
+				change(&p)
+				want, kinds = "FAIL", []string{"m05-n1"}
+			}
+			p.kamailio = tc.log
+			dir := p.write(t)
+			if tc.remove != "" {
+				if err := os.Remove(filepath.Join(dir, tc.remove)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			v, got := verdictOf(t, dir)
+			if v.Value != want || !slices.Equal(got, kinds) || change == nil && !strings.Contains(fmt.Sprint(v.Reasons), tc.reason) {
+				t.Errorf("%q: verdict %s by %q: %s, want %s by %q", tc.reason, v.Value, got, v.Reasons, want, kinds)
+			}
+		}
+	}
+	// The time-outs that such a log does have are named.
+	p := passingRun()
+	p.kamailio = `ERROR: rtpengine: send_rtpp_command(): timeout waiting reply for command "offer" from RTPEngine <udp:10.77.0.11:16450>` + "\nERR"
+	if v, _ := verdictOf(t, p.write(t)); !strings.Contains(fmt.Sprint(v.Reasons), "Kamailio gave up on the offer of m05c3-b") {
+		t.Errorf("a time-out in a cut log: %s, want c3's offer named", v.Reasons)
+	}
+	// With more time-outs than unanswered requests, any may have been the first.
+	line, _, _ := strings.Cut(p.kamailio, "\n")
+	for _, end := range []string{"", "ERR"} {
+		p := passingRun()
+		p.kamailio = line + "\n" + line + "\n" + end
+		p.bridge = append(p.bridge, ngDatagram(20, "R2", "1_9", "offer", "m05c1-a"))
+		slices.SortStableFunc(p.bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+		if v, kinds := verdictOf(t, p.write(t)); v.Value != "INVALID" || !slices.Contains(kinds, "m05-c1-dialog") {
+			t.Errorf("two time-outs, log ends in %q, c1 on R2 before c3's offer: verdict %s by %q: %s, want INVALID by m05-c1-dialog too", end, v.Value, kinds, v.Reasons)
 		}
 	}
 }
