@@ -16,7 +16,7 @@
 
 # fake_probes SLEEP PROBE LOG writes a fake sleep to SLEEP and a fake clock
 # probe to PROBE for tests of lib.sh's clock_probes. A probe appends its
-# arguments to LOG and runs until TERM. A sleep 10 waits until three
+# arguments to LOG and runs until TERM. A sleep 10 waits until five
 # probes have started since the last one, or about 5 s, and appends 10 to
 # LOG; any other sleep is the real one.
 fake_probes() {
@@ -33,7 +33,7 @@ SH
 #!/bin/sh
 [ "\$*" = 10 ] || exec $s "\$@"
 for _ in \$(seq 100); do
-  awk '\$0 == "10" {n = 0; next} {n++} END {exit n < 3}' "$3" && break
+  awk '\$0 == "10" {n = 0; next} {n++} END {exit n < 5}' "$3" && break
   $s 0.05
 done
 echo 10 >>"$3"

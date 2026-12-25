@@ -32,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	planner "github.com/thc1006/dra-voip/internal/plan"
+	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -126,6 +127,34 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 			continue
 		}
 		*o.to = o.id
+	}
+	return errors.Join(append(errs, r.noteClocks(dir))...)
+}
+
+// noteClocks lists in r the clock probes of the lab's VMs that g2_record
+// left in dir. It returns an error that names each VM without one, but
+// for those in skipped.txt, whose VMs did not answer.
+func (r *VariantRun) noteClocks(dir string) error {
+	skipped, _ := os.ReadFile(filepath.Join(dir, "record", "skipped.txt"))
+	var errs []error
+	for _, vm := range lab.G0b().VMs {
+		if strings.Contains("\n"+string(skipped), "\n"+vm.Name+" ") {
+			continue
+		}
+		file := "record/g2/clock/probe-" + vm.Name + ".txt"
+		b, err := os.ReadFile(filepath.Join(dir, file))
+		var p clock.Record
+		if err == nil {
+			p, err = clock.ParseProbes(bytes.NewReader(b))
+		}
+		if err == nil && (len(p.Probes) == 0 || p.Final == nil) {
+			err = errors.New("no probe or no final line")
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the clock probe of %s: %w", vm.Name, err))
+			continue
+		}
+		errs = append(errs, r.Save(dir, runjson.ID("clock-"+vm.Name), "clock-probes", file, b))
 	}
 	return errors.Join(errs...)
 }

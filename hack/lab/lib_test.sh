@@ -223,7 +223,7 @@ stage=$T/stage bash -c 'set -o errexit; LAB_STATE=$T/state out=$T/out; . "$1"; g
   fail "g2_call returned 0 when a read failed"
 [[ $(cat "$T/out/call-x.exit" 2>/dev/null) == 3 ]] || fail "g2_call kept no exit status 3 of g0run"
 
-# The probes ignore TERM, and the measurement ends once all three do.
+# The probes ignore TERM, and the measurement ends once all five do.
 cat >"$T/stage/bin/probe" <<'SH'
 #!/bin/bash
 trap '' TERM
@@ -235,7 +235,7 @@ chmod +x "$T/stage/bin/probe"
 rc=0
 # shellcheck disable=SC2016 # the child shell expands them
 LAB_STATE=$T/state out=$T/out stage=$T/stage timeout -k 5 60 bash -c '. "$1"
-  sleep() { while (($(wc -l <"$T/probes") < 3)); do command sleep 0.1; done; }
+  sleep() { while (($(wc -l <"$T/probes") < 5)); do command sleep 0.1; done; }
   clock_probes "$T/out" /dev/null' _ "$root/hack/lab/lib.sh" || rc=$?
 ((rc == 1)) || fail "clock_probes with probes that ignore TERM: exit $rc, want 1"
 while read -r p; do
@@ -260,7 +260,7 @@ for want in 0 1; do
   # shellcheck disable=SC2016 # the child shell expands them
   LAB_STATE=$T/state out=$T/out stage=$T/stage timeout -k 5 60 bash -c '. "$1"
     PATH=$T/uutils:$PATH
-    sleep() { [[ $1 != 10 ]] || while (($(wc -l <"$T/probes") < 3)); do command sleep 0.1; done; }
+    sleep() { [[ $1 != 10 ]] || while (($(wc -l <"$T/probes") < 5)); do command sleep 0.1; done; }
     clock_probes "$T/out" /dev/null' _ "$root/hack/lab/lib.sh" || rc=$?
   ((rc == want)) || fail "clock_probes with uutils' timeout and probes that exit $want: exit $rc"
 done
@@ -278,7 +278,7 @@ SH
 rc=0
 # shellcheck disable=SC2016 # the child shell expands them
 LAB_STATE=$T/state out=$T/out stage=$T/stage timeout -k 5 60 bash -c '. "$1"
-  sleep() { [[ $1 != 10 ]] || while (($(wc -l <"$T/probes") < 2 || $(jobs -r | wc -l) > 2)); do command sleep 0.1; done; }
+  sleep() { [[ $1 != 10 ]] || while (($(wc -l <"$T/probes") < 4 || $(jobs -r | wc -l) > 4)); do command sleep 0.1; done; }
   clock_probes "$T/out" /dev/null' _ "$root/hack/lab/lib.sh" || rc=$?
 ((rc == 1)) || fail "clock_probes with a probe that ends early: exit $rc, want 1"
 
@@ -298,8 +298,8 @@ LAB_STATE=$T/state stage=$T/stage timeout -k 5 5 bash -c '. "$1"
   clock_probes "$T/out" /dev/null' _ "$root/hack/lab/lib.sh" || rc=$?
 ((rc == 124)) || fail "the stopped run: exit $rc, want 124"
 sleep 1
-(($(wc -l <"$T/probes") == 3)) || fail "the stopped run started $(wc -l <"$T/probes") probes, want 3"
-(($(grep -c -- ' -k 5 60 ' "$T/limits") == 3)) || fail "the probes do not run under a limit of 60 s: $(cat "$T/limits")"
+(($(wc -l <"$T/probes") == 5)) || fail "the stopped run started $(wc -l <"$T/probes") probes, want 5"
+(($(grep -c -- ' -k 5 60 ' "$T/limits") == 5)) || fail "the probes do not run under a limit of 60 s: $(cat "$T/limits")"
 while read -r p; do
   if kill -KILL "$p" 2>/dev/null; then fail "probe $p ran on after its run was stopped"; fi
 done <"$T/probes"
