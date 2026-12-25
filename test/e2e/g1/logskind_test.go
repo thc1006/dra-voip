@@ -203,11 +203,13 @@ func TestLogsRestartShownLate(t *testing.T) {
 		name  string
 		shown int // the restarts at the judge's read
 		ended string
+		later string // metadata that the Pod has at the next read
 		lost  bool
 	}{
-		{"a restart before the judge's read", 0, before, true},
-		{"a restart after the judge's read", 0, after, false},
-		{"a restart that the judge's read had", 1, before, false},
+		{"a restart before the judge's read", 0, before, "", true},
+		{"a restart before the judge's read, the Pod being deleted then", 0, before, `"deletionTimestamp": "2026-01-01T00:01:00Z", `, true},
+		{"a restart after the judge's read", 0, after, "", false},
+		{"a restart that the judge's read had", 1, before, "", false},
 	} {
 		pod := func(restarts int) string {
 			return strings.Replace(fmt.Sprintf(logsPod, restarts), `"state"`, `"lastState": {"terminated": {"finishedAt": "`+tc.ended+`"}}, "state"`, 1)
@@ -215,7 +217,7 @@ func TestLogsRestartShownLate(t *testing.T) {
 		k, dir := logsRun(t, map[string]string{"pod": pod(tc.shown), "log": logsLog, "again": pod(tc.shown), "previous": logsPrevious})
 		k.logs()
 		for _, name := range []string{"pod", "again"} {
-			if err := os.WriteFile(filepath.Join(dir, name), []byte(pod(1)), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(strings.Replace(pod(1), `"uid"`, tc.later+`"uid"`, 1)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
