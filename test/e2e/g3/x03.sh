@@ -81,6 +81,7 @@ add_relay "$ns" relay-3 ""
 wait_for 60 "PodScheduled condition of relay-3 that no node can allocate its claim" unschedulable "$ns" relay-3
 
 step "the call through relay-1 and the restart of voip-controller"
+nodes_watch "$(controller | jq -r '.items[0].spec.containers[0].image')"
 restart &
 watcher=("$!")
 # A call that fails its checks is judged, so the after state is written.
@@ -93,6 +94,7 @@ watcher=()
 # its first sync; the judge reads the cluster after that window.
 sleep 20
 cluster_state after
+nodes_unwatch
 # The new process's log; a Pod that never started has none.
 "${kubectl[@]}" logs -n dra-voip-system -l app.kubernetes.io/name=voip-controller --tail=-1 >"$out/controller-after.log" || true
 node_logs
