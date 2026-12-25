@@ -30,6 +30,13 @@ var AllocationToReadySeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 var RelayStartsTimedOut = prometheus.NewCounter(prometheus.CounterOpts{Namespace: namespace, Subsystem: "controller", Name: "relay_starts_timed_out_total",
 	Help: "Aborts of relay Pods not prepared within the start deadline, counted when the Relay's status write succeeds."})
 
+// DrainSeconds is the time from voip-controller's write of a RelayEpoch's
+// spec.drain to the first pass that finds the RelayEpoch Ended. The bucket
+// 14734 is the drain deadline.
+var DrainSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: namespace, Subsystem: "controller", Name: "drain_duration_seconds",
+	Help:    "Time from the write of a RelayEpoch's spec.drain to the first pass that finds the RelayEpoch Ended.",
+	Buckets: []float64{1, 5, 15, 30, 60, 300, 600, 1800, 3600, 7200, 14400, 14734, 18000}})
+
 // ControllerClockOffsetSeconds is how far voip-controller's clock is ahead
 // of the API server's.
 var ControllerClockOffsetSeconds = prometheus.NewGauge(prometheus.GaugeOpts{Namespace: namespace, Subsystem: "controller", Name: "clock_offset_seconds",
@@ -37,5 +44,5 @@ var ControllerClockOffsetSeconds = prometheus.NewGauge(prometheus.GaugeOpts{Name
 
 // Controller returns voip-controller's metrics.
 func Controller() []prometheus.Collector {
-	return []prometheus.Collector{AllocationToReadySeconds, RelayStartsTimedOut, ControllerClockOffsetSeconds}
+	return []prometheus.Collector{AllocationToReadySeconds, RelayStartsTimedOut, DrainSeconds, ControllerClockOffsetSeconds}
 }
