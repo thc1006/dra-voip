@@ -71,7 +71,7 @@ func (k *caseRun) d06(variant string) []Observation {
 			k.t.Fatal(err)
 		}
 	}
-	b, err := k.c.Exec(worker, "timeout", "60", "dravoip-prepare", "-unprepare",
+	b, err := k.c.Exec(worker, "timeout", "90", "dravoip-prepare", "-unprepare",
 		"-namespace", "voip-ns1", "-name", "d06-unknown", "-uid", u.UID)
 	if err != nil {
 		k.t.Log(err)

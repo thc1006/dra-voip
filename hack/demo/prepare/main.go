@@ -18,8 +18,9 @@ limitations under the License.
 // to dra-voip-node's plugin socket on this node and prints the reply as
 // JSON. It exits 1 when the reply gives the claim no devices. With
 // -unprepare it sends NodeUnprepareResources and exits 1 when the reply
-// has an error for the claim. It is for the demo and the G1 e2e, which
-// run it in a kind node.
+// has an error for the claim; an Unprepare whose RPC fails prints that
+// error as {"rpcError": "..."}. Each RPC has 60 s. It is for the demo and
+// the G1 e2e, which run it in a kind node.
 //
 // Usage: prepare [-unprepare] -namespace NS -name NAME -uid UID
 package main
@@ -27,10 +28,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -41,6 +44,9 @@ import (
 
 // socket is where kubeletplugin serves the driver's DRA service.
 const socket = "/var/lib/kubelet/plugins/" + endpoint.DriverName + "/dra.sock"
+
+// timeout is how long an RPC may take; kubelet gives up after 45 s.
+var timeout = 60 * time.Second
 
 func main() { os.Exit(cli(os.Args[1:], socket, os.Stdout, os.Stderr)) }
 
@@ -74,17 +80,19 @@ func prepare(socket string, claim *drapb.Claim, unprepare bool, w io.Writer) err
 	}
 	defer func() { _ = conn.Close() }()
 	c := drapb.NewDRAPluginClient(conn)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	var reply any
 	var done bool
 	if unprepare {
-		r, err := c.NodeUnprepareResources(context.Background(), &drapb.NodeUnprepareResourcesRequest{Claims: []*drapb.Claim{claim}})
+		r, err := c.NodeUnprepareResources(ctx, &drapb.NodeUnprepareResourcesRequest{Claims: []*drapb.Claim{claim}})
 		if err != nil {
-			return err
+			return errors.Join(err, json.NewEncoder(w).Encode(map[string]string{"rpcError": err.Error()}))
 		}
 		u := r.Claims[claim.Uid]
 		reply, done = r, u != nil && u.Error == ""
 	} else {
-		r, err := c.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{Claims: []*drapb.Claim{claim}})
+		r, err := c.NodePrepareResources(ctx, &drapb.NodePrepareResourcesRequest{Claims: []*drapb.Claim{claim}})
 		if err != nil {
 			return err
 		}

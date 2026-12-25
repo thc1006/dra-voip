@@ -109,16 +109,19 @@ func RetryableUnprepare(u Unknown) Observation {
 	if !u.measured(&c) {
 		return c.done()
 	}
-	if u.Hits == 0 {
+	switch rpc := u.rpcError(); {
+	case u.Hits == 0:
 		c.voidf("precondition", "the fault at %s did not fire", "unprepare/revoke-write")
-	} else if u.failed() == "" {
+	case rpc != "":
+		c.voidf("observation-requirement", "dra-voip-node gave no answer for the claim: %s", rpc)
+	case u.failed() == "":
 		c.fail("the Unprepare of %s succeeded, though its revocation could not be written", u.UID)
 	}
 	return c.done()
 }
 
 // measured voids c, and reports false, when the UID was known or the
-// reply or a state.db read is missing.
+// reply is missing or cut or a state.db read is missing.
 func (u Unknown) measured(c *check) bool {
 	key, err := state.UIDKey(u.UID)
 	known := u.Known || err != nil
@@ -129,14 +132,25 @@ func (u Unknown) measured(c *check) bool {
 	if known {
 		c.voidf("precondition", "claim UID %s was known before its Unprepare", u.UID)
 	}
-	if len(u.Reply) == 0 || len(u.State[0]) == 0 || len(u.State[1]) == 0 {
-		c.voidf("observation-requirement", "a reply of %d bytes, state.db of %d and %d values", len(u.Reply), len(u.State[0]), len(u.State[1]))
+	if !json.Valid(u.Reply) || len(u.State[0]) == 0 || len(u.State[1]) == 0 {
+		c.voidf("observation-requirement", "the reply %q, state.db of %d and %d values", u.Reply, len(u.State[0]), len(u.State[1]))
 	}
 	return len(c.void) == 0
 }
 
+// rpcError is the error of the Unprepare's RPC that the tool printed in
+// place of a reply, or "".
+func (u Unknown) rpcError() string {
+	var r struct{ RPCError string }
+	_ = json.Unmarshal(u.Reply, &r)
+	return r.RPCError
+}
+
 // failed says why the reply is not a success for the UID, or "".
 func (u Unknown) failed() string {
+	if rpc := u.rpcError(); rpc != "" {
+		return "failed: " + rpc
+	}
 	var r drapb.NodeUnprepareResourcesResponse
 	if err := json.Unmarshal(u.Reply, &r); err != nil {
 		return "has no reply: " + err.Error()
