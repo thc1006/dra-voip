@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -170,6 +171,70 @@ func TestReconcileRoundIsolates(t *testing.T) {
 		if n := len(tn.api.eo.Status.Conflicts); len(tn.bqs.objs) != 1 || n != c.conflicts {
 			t.Errorf("row %d: %d BlockQuarantines and %d conflicts, want 1 and %d", c.row, len(tn.bqs.objs), n, c.conflicts)
 		}
+	}
+}
+
+// Another copy of this node writes a heartbeat, which changes no
+// generation: a round quarantines the block (row 10).
+func TestReconcileRoundHeartbeatOfCopy(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	alive := true
+	tn.serving(t, &alive)
+	if err := tn.Reconcile.SyncTightenings(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	own, path := tn.Ledger.DB, filepath.Join(t.TempDir(), "copy.db")
+	if err := own.View(func(tx *bolt.Tx) error { return tx.CopyFile(path, 0o600) }); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	before := tn.api.eo.Status
+
+	// The copy writes the heartbeat after its first round; the second one
+	// ends the loop.
+	tn.Ledger.DB = db
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rounds := 0
+	_ = tn.Reconcile.Periodic(ctx, time.Millisecond, func(context.Context) error {
+		if rounds++; rounds == 2 {
+			cancel()
+		}
+		return nil
+	})
+	if tn.api.eo.Status.WriteID == before.WriteID {
+		t.Fatal("the heartbeat did not change the writeID")
+	}
+	if g := tn.api.eo.Status.Generation; g != before.Generation {
+		t.Fatalf("generation %d after the heartbeat, want %d", g, before.Generation)
+	}
+
+	tn.Ledger.DB = own
+	// The gate's socket is this process's, and the round kills its holder.
+	tn.setDumps(nil)
+	if b := tn.block(t); b.State != "Serving" {
+		t.Fatalf("block %s is %q before the round, want Serving", testBlock, b.State)
+	}
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Quarantined" {
+		t.Errorf("block %s is %q, want Quarantined", testBlock, b.State)
+	}
+	for _, bq := range tn.bqs.objs {
+		if bq.Spec.Reason != "DuplicateIdentity" {
+			t.Errorf("BlockQuarantine for %s, want DuplicateIdentity", bq.Spec.Reason)
+		}
+	}
+	if len(tn.bqs.objs) != 1 {
+		t.Errorf("%d BlockQuarantines, want 1", len(tn.bqs.objs))
 	}
 }
 
