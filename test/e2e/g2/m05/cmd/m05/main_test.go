@@ -26,11 +26,14 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2/m05"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 )
 
 func TestRun(t *testing.T) {
 	var out, errOut bytes.Buffer
-	for _, args := range [][]string{nil, {"a", "b"}} {
+	const approved = "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae"
+	flags := []string{"-oracle", approved, "-env", "g0a-podman"}
+	for _, args := range [][]string{nil, {"a"}, append(flags[:4:4], "a", "b"), {"-oracle", "x", "-env", "g0b", "a"}, {"-oracle", approved, "-env", "x", "a"}} {
 		if code := run(args, m05.Judge, &out, &errOut); code != 2 {
 			t.Errorf("run(%q) = %d, want 2", args, code)
 		}
@@ -38,7 +41,7 @@ func TestRun(t *testing.T) {
 	// A run that left nothing is INVALID.
 	dir := t.TempDir()
 	out.Reset()
-	if code := run([]string{dir}, m05.Judge, &out, &errOut); code != 1 || !strings.HasPrefix(out.String(), "M05: INVALID") {
+	if code := run(append(flags[:4:4], dir), m05.Judge, &out, &errOut); code != 1 || !strings.HasPrefix(out.String(), "M05: INVALID") {
 		t.Errorf("m05 of an empty directory = %d, %q", code, out.String())
 	}
 	var v struct {
@@ -59,11 +62,11 @@ func TestRun(t *testing.T) {
 	}
 	// m05.Judge cannot pass a test binary's image, so a judge whose one
 	// row holds stands in for it.
-	holds := func(string) ([]g1.Observation, error) {
+	holds := func(string, oracle.Batch) ([]g1.Observation, error) {
 		return []g1.Observation{g1.NewObservation("m05-drain", nil, nil)}, nil
 	}
 	out.Reset()
-	if code := run([]string{t.TempDir()}, holds, &out, &errOut); code != 0 || !strings.HasPrefix(out.String(), "M05: PASS") {
+	if code := run(append(flags[:4:4], t.TempDir()), holds, &out, &errOut); code != 0 || !strings.HasPrefix(out.String(), "M05: PASS") {
 		t.Errorf("m05 of a run that holds = %d, %q", code, out.String())
 	}
 }

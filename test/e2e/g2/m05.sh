@@ -246,12 +246,14 @@ steps_5_on() {
 }
 
 # verdict judges the run. verdict.txt starts with late, from steps_5_on or
-# m05_files, which fails the run also when the judge passes it.
+# m05_files, which fails the run also when the judge passes it. The oracle
+# is the approved one with the batch of G0a's UAs on podman, as here.
 verdict() {
   # A control run must be INVALID.
   {
     [[ -z $late ]] || echo "the driver failed: $late"
-    (cd "$root" && go run ./test/e2e/g2/m05/cmd/m05 "$out")
+    (cd "$root" && go run ./test/e2e/g2/m05/cmd/m05 \
+      -oracle d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae -env g0a-podman "$out")
   } | tee "$out/verdict.txt" || ((arm == 0))
   [[ -z $late ]] || fail "$late"
 }

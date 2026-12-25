@@ -36,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -46,8 +47,9 @@ import (
 // kamailio.log.whole, trigger.log, topology.json, gates.json (each relay's
 // gate by relay), relayepoch.json (R's), relayepochs-watch.json,
 // blockquarantines.json and node-events.jsonl (R's node). Each capture has
-// its tcpdump's stderr in FILE.stderr.
-func Judge(dir string) ([]g1.Observation, error) {
+// its tcpdump's stderr in FILE.stderr. c1's media are in rtp.pcap and in the
+// UAs' directories under c1-1; b's transit bounds apply to them.
+func Judge(dir string, b oracle.Batch) ([]g1.Observation, error) {
 	path := func(name string) string { return filepath.Join(dir, name) }
 	var t topology.Topology
 	var gates map[string]netip.AddrPort
@@ -103,7 +105,8 @@ func Judge(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	// The rows of M10 judge one relay's gate, here R's.
-	l.Gate = slices.DeleteFunc(l.Gate, func(u capture.UDP) bool { return u.Src != gates["R"] && u.Dst != gates["R"] })
+	bridge := l.Gate
+	l.Gate = slices.DeleteFunc(slices.Clone(bridge), func(u capture.UDP) bool { return u.Src != gates["R"] && u.Dst != gates["R"] })
 	if !g2.ReadToEnd(records, cut) {
 		for name, c := range cs {
 			c.taken = answeredOK(c, l.Gate, gates["R"])
@@ -165,7 +168,8 @@ func Judge(dir string) ([]g1.Observation, error) {
 	}
 	obs := []g1.Observation{
 		gatefault.Hits(dir, fault.GateRequestRead+" pause"), captures(l), schedule(steps(trigger), cs, records, after, lost),
-		files(dir, perr, xerr, rerr, werr, eerr, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l), answered(cs["c2"], after, gave, l), journaled(l, gates["R"]),
+		files(dir, perr, xerr, rerr, werr, eerr, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l),
+		c1Media(dir, t, bridge, l.GateErr, cs["c1"].ids, b), answered(cs["c2"], after, gave, l), journaled(l, gates["R"]),
 		gatefault.UntilDelete("m05-kept", l, c2...), gatefault.Refused("m05-c3-refused", l),
 		gatefault.Barrier("m05-barrier", l, waited...), dropped(cs["c5"].on(records), relayLog, epoch, drained),
 		drain(errors.Join(cut, void), ended, ordered, served(cs, records, cleaned), g2.PhaseQuarantined(re, watch)),
