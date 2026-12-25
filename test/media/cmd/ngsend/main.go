@@ -64,8 +64,13 @@ refuse.
 
 With -replay, ngsend sends instead each datagram of the capture PCAP that
 carries the Claim UID and epoch, unchanged, in the order captured, one
-after the other. The guard passes them, as each went once to the gate of
-those keys.
+after the other. The guard passes them, as each has already gone to the
+gate of those keys. ngsend refuses, with exit status 2, a capture with
+frames cut short or that ends inside a record. It cannot tell that whole
+records are missing at the end, as a stopped tcpdump -U can leave a
+capture. It does not send a request whose fragments could not be put
+together; stderr says how many fragments, of requests or not, were left
+out.
 
 With -template ng02, ngsend writes to stdout, as a requests file, the
 offers of the NG02 case that the gate of Claim UID and epoch refuses at its
@@ -142,7 +147,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			addr, err = netip.ParseAddrPort(*ng)
 		}
 		if err == nil && *replay != "" {
-			reqs, err = captured(*replay, *claim, ep)
+			reqs, err = captured(*replay, *claim, ep, stderr)
 		} else if err == nil {
 			var b []byte
 			if b, err = os.ReadFile(*file); err == nil {
@@ -239,11 +244,19 @@ func exchange(ctx context.Context, c *net.UDPConn, r request, timeout time.Durat
 }
 
 // captured returns the requests of the capture at path that carry claim and
-// epoch, each a datagram as captured.
-func captured(path, claim string, epoch ids.EpochID) ([]request, error) {
-	udps, _, err := capture.ReadUDP(path)
+// epoch, each a datagram as captured, and says on stderr if it has fragments
+// that were not put together.
+func captured(path, claim string, epoch ids.EpochID, stderr io.Writer) ([]request, error) {
+	udps, st, err := capture.ReadUDP(path)
 	if err != nil {
 		return nil, err
+	}
+	if st.Truncated > 0 || st.IncompleteTail {
+		return nil, fmt.Errorf("%s is incomplete: %d frames cut short, ends inside a record: %t", path, st.Truncated, st.IncompleteTail)
+	}
+	if st.FragmentsDropped > 0 {
+		// They may all be a long reply's, so the replay goes on.
+		_, _ = fmt.Fprintf(stderr, "ngsend: %s has %d fragments not put together; a request among them is not sent\n", path, st.FragmentsDropped)
 	}
 	keys := [][]byte{appendValue(appendValue(nil, "dra-claim-uid"), claim), appendValue(appendValue(nil, "dra-relay-epoch"), epoch.String())}
 	var reqs []request
