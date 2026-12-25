@@ -62,7 +62,8 @@ func q01Audit(dir string) ([]g1.Observation, error) {
 
 // q01Reset judges the variant reset: q01-reset holds when worker-a's
 // counters were reset after dra-voip-node logged the quiet window of the
-// block and before the block left Cleaning, and the log shows its end,
+// block and before the block left Cleaning, the window's base was not 0,
+// at which a reset changes nothing, and the log shows the block's end,
 // Available or Quarantined. Which end it was is the check's result.
 func q01Reset(dir string) ([]g1.Observation, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "block"))
@@ -78,16 +79,28 @@ func q01Reset(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
+	var from, to int64
+	r, err := os.ReadFile(filepath.Join(dir, "reset.txt"))
+	if err == nil {
+		_, err = fmt.Sscan(string(r), &from, &to)
+	}
 	// Realtimes of worker-a: the window's start, the block's move out of Cleaning.
 	var window, left int64
+	var base uint64 // of the last window before the reset
 	var end string
 	for _, e := range record {
-		var d struct{ Block, From, To string }
+		var d struct {
+			Block, From, To string
+			Base            uint64
+		}
 		if json.Unmarshal(e.Data, &d) != nil || d.Block != block {
 			continue
 		}
 		if e.Kind == "quiet-window" && window == 0 {
 			window = e.Realtime
+		}
+		if e.Kind == "quiet-window" && e.Realtime <= from {
+			base = d.Base
 		}
 		if e.Kind == "block-state" && d.From == "Cleaning" && left == 0 {
 			left = e.Realtime
@@ -95,11 +108,6 @@ func q01Reset(dir string) ([]g1.Observation, error) {
 		if e.Kind == "block-state" && d.From != "" && (d.To == "Available" || d.To == "Quarantined") {
 			end = d.To
 		}
-	}
-	var from, to int64
-	r, err := os.ReadFile(filepath.Join(dir, "reset.txt"))
-	if err == nil {
-		_, err = fmt.Sscan(string(r), &from, &to)
 	}
 	o := g1.Observation{Kind: "q01-reset", Result: "holds"}
 	var why string
@@ -110,6 +118,8 @@ func q01Reset(dir string) ([]g1.Observation, error) {
 		why = "no reset: " + err.Error()
 	case from < window || left != 0 && left < to:
 		why = fmt.Sprintf("the reset, %d to %d, was not inside the quiet window, %d to %d", from, to, window, left)
+	case base == 0:
+		why = "the quiet window's base was 0, which a reset does not change"
 	case end == "":
 		why = "the log shows no end of " + block
 	}
