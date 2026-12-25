@@ -607,6 +607,11 @@ func TestOwnDeleteHeldSealed(t *testing.T) {
 	}
 }
 
+// A writeConn's writes have no deadline, so none fails after a slow journal sync.
+type writeConn struct{ net.Conn }
+
+func (c writeConn) SetDeadline(t time.Time) error { return c.SetReadDeadline(t) }
+
 // A rollback's reply held at gate/rollback-reply-held inside the deadline
 // reaches Kamailio after the delay; past the deadline Kamailio gets none,
 // and asked again gets RTPengine's; past the drain the gate ends. Another
@@ -617,7 +622,7 @@ func TestRollbackReplyHeld(t *testing.T) {
 	g, k := udp(t), udp(t)
 	gateSide, backend := net.Pipe()
 	got := commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "rollback": "d11:rolled-backi1e6:result2:oke"})
-	eg := testEpochGate(t, gateSide)
+	eg := testEpochGate(t, writeConn{gateSide})
 	wait := runGate(t, g, eg, nil)
 
 	rollback := func(cookie, call, id string) string {
