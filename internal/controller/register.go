@@ -257,9 +257,7 @@ func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.Relay
 	if err != nil {
 		return err
 	}
-	if waits && slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
-		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-	}) {
+	if waits && podReady(pod) {
 		want.Candidate = true
 	}
 	if want == sa.Spec {
@@ -275,8 +273,5 @@ func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.Relay
 	want.Revision++
 	sa.Spec = want
 	_, err = r.Sets.Update(ctx, sa)
-	if err == nil && waits && want.Candidate {
-		observeReady(pod)
-	}
 	return err
 }
