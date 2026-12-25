@@ -37,6 +37,7 @@ func TestReadSIPLog(t *testing.T) {
 		"2026-12-19T04:00:00Z send BYE sip:ua-b@10.77.0.10 SIP/2.0 (BYE)",
 		"2026-12-19T04:00:00Z recv SIP/2.0 2xx OK (4 BYE)",
 		"04:00:00 send BYE sip:ua-b@10.77.0.10 SIP/2.0 (4 BYE)",
+		"2 lines lost", // sipua's own
 	} {
 		path := filepath.Join(t.TempDir(), "sip.log")
 		if err := os.WriteFile(path, []byte(bad+"\n"), 0o644); err != nil {
