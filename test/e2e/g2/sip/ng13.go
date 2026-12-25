@@ -39,18 +39,29 @@ var ng13Reasons = []string{"Codec Change", "Outside Profile"}
 // ng13SIP returns why a and b, ua-a's and ua-b's sip.log, do not show
 // each of ua-a's re-INVITEs cs refused with 488 for its reason of
 // ng13Reasons, without reaching ua-b, and the call up until ua-a's BYE
-// at t0 plus 30 s, by clocks at most eps apart.
-func ng13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, eps time.Duration) []string {
-	var fails []string
-	if len(cs) != len(ng13Reasons) {
-		fails = append(fails, fmt.Sprintf("ua-a sent re-INVITEs %v, want %d", cs, len(ng13Reasons)))
+// at t0 plus 30 s, by clocks at most eps apart; lacks says what is not in
+// a.
+func ng13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, eps time.Duration) (fails, lacks []string) {
+	switch why := fmt.Sprintf("ua-a sent re-INVITEs %v, want %d", cs, len(ng13Reasons)); {
+	case len(cs) < len(ng13Reasons):
+		lacks = append(lacks, why)
+	case len(cs) > len(ng13Reasons):
+		fails = append(fails, why)
 	}
 	for i, c := range cs[:min(len(cs), len(ng13Reasons))] {
-		if got := final(a, false, c); got.Start != "SIP/2.0 488 "+ng13Reasons[i] {
-			fails = append(fails, fmt.Sprintf("ua-a got %q to re-INVITE %d, want 488 %s", got.Start, c, ng13Reasons[i]))
-		}
 		if reached(b, c) {
 			fails = append(fails, fmt.Sprintf("re-INVITE %d reached ua-b", c))
+		}
+		// Without both re-INVITEs it is not known which reason is this one's.
+		if len(cs) < len(ng13Reasons) {
+			continue
+		}
+		switch got := final(a, false, c); got.Start {
+		case "SIP/2.0 488 " + ng13Reasons[i]:
+		case "":
+			lacks = append(lacks, fmt.Sprintf("ua-a got no final response to re-INVITE %d", c))
+		default:
+			fails = append(fails, fmt.Sprintf("ua-a got %q to re-INVITE %d, want 488 %s", got.Start, c, ng13Reasons[i]))
 		}
 	}
 	// A log without a BYE may be cut short, which cut voids.
@@ -60,7 +71,7 @@ func ng13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, eps time.Duration) []str
 	if err := byeFirst(b, false, t0.Add(ng13Length-eps)); err != nil && !errors.Is(err, errNoBYE) {
 		fails = append(fails, "ua-b: "+err.Error())
 	}
-	return fails
+	return fails, lacks
 }
 
 // passedOn returns which re-INVITEs cs of call callID Kamailio, kam, sent
@@ -137,11 +148,10 @@ const ng13Length = 30 * time.Second
 // the call and its media stay, and no session timer appears. notes are
 // what the case records and does not judge.
 func NG13(r Run) (obs []g1.Observation, notes []string) {
-	t0, first, c, voids := r.setUp(ng13Length)
+	t0, cs, c, voids := r.setUp(ng13Length)
 	if len(voids) > 0 {
 		return []g1.Observation{g1.NewObservation("ng13-precondition", nil, voids)}, nil
 	}
-	cs := reinvites(r.A.SIP, first)
 	t := r.Topology
 	a, _ := t.UA(r.A.Name)
 	b, _ := t.UA(r.B.Name)
@@ -152,7 +162,9 @@ func NG13(r Run) (obs []g1.Observation, notes []string) {
 	}
 	ng, ngVoids := unsent(r.Bridge, kam, aSIP, relays, c.ID, cs)
 	// A message the capture lost may be an NG request or a session timer.
-	sipVoids := cut(r.A, r.B)
+	sip, lacks := ng13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock)
+	sip, sipVoids := r.logged(sip, lacks, nil)
+	sip = slices.Concat(sip, passedOn(r.Bridge, kam, bSIP, c.ID, cs), timerFree(r.Bridge, c.ID))
 	lost := c.Lost
 	if _, ok := firstSIP(r.Bridge, aSIP, kam, c.ID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "BYE" }); !ok {
 		lost = cmp.Or(lost, "the bridge capture has no BYE from ua-a")
@@ -160,8 +172,7 @@ func NG13(r Run) (obs []g1.Observation, notes []string) {
 	if lost != "" {
 		ngVoids, sipVoids = append(ngVoids, lost), append(sipVoids, lost)
 	}
-	media, mediaVoids, notes := r.media(c, t0.Add(time.Second), t0.Add(ng13Length-time.Second))
-	sip := slices.Concat(ng13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock), passedOn(r.Bridge, kam, bSIP, c.ID, cs), timerFree(r.Bridge, c.ID))
+	media, mediaVoids, notes := r.callMedia(c, t0, ng13Length)
 	block, blockVoids := r.kept(c)
 	return []g1.Observation{
 		g1.NewObservation("ng13-sip", sip, sipVoids),

@@ -59,6 +59,9 @@ func TestM13SIP(t *testing.T) {
 	if _, _, ok := established(slices.Delete(slices.Clone(a), 3, 4)); ok {
 		t.Error("no 200 at ua-a: the call was established")
 	}
+	if _, _, ok := established(a[1:]); ok {
+		t.Error("the 200 before the first INVITE of ua-a's log: the call was established")
+	}
 	at := func(lines []SIPLine, start string, cseq uint32) int {
 		return slices.IndexFunc(lines, func(l SIPLine) bool { return strings.HasPrefix(l.Start, start) && l.CSeq == cseq })
 	}
@@ -78,10 +81,19 @@ func TestM13SIP(t *testing.T) {
 		{"a 500 at ua-a", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			a[at(a, "SIP/2.0 491", 3)].Status = 500
 			return a, b
-		}, "ua-a got 500 to re-INVITE 3, ua-b sent 491"},
+		}, "ua-a got 500 to re-INVITE 3, want 491"},
+		{"no response of ua-b's", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			return a, slices.Delete(b, at(b, "SIP/2.0 491", 3), at(b, "SIP/2.0 491", 3)+1)
+		}, "ua-b sent no final response to re-INVITE 3"},
+		{"no response at ua-a", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			return slices.Delete(a, at(a, "SIP/2.0 491", 3), at(a, "SIP/2.0 491", 3)+1), b
+		}, "ua-a got no final response to re-INVITE 3"},
 		{"one re-INVITE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			return slices.Delete(a, at(a, "INVITE", 3), at(a, "ACK", 3)+1), b
 		}, "ua-a sent re-INVITEs [2], want 2"},
+		{"only the other re-INVITE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			return slices.Delete(a, at(a, "INVITE", 2), at(a, "ACK", 2)+1), b
+		}, "ua-a sent re-INVITEs [3], want 2"},
 		{"an early BYE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			a[at(a, "BYE", 4)].At = t0.Add(29 * time.Second)
 			return a, b
@@ -112,10 +124,11 @@ func TestM13SIP(t *testing.T) {
 		}, `ua-b: "BYE sip:ua-b@10.77.0.22:5060 SIP/2.0" (4 BYE) came first`},
 		{"no BYE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			return a[:at(a, "BYE", 4)], b
-		}, "ua-a: no BYE"},
+		}, ""}, // cut voids it
 	} {
 		ca, cb := c.edit(slices.Clone(a), slices.Clone(b))
-		if got := strings.Join(m13SIP(ca, cb, t0, reinvites(ca, first), time.Millisecond), "; "); got != c.want {
+		fails, lacksA, lacksB := m13SIP(ca, cb, t0, reinvites(ca, first), time.Millisecond)
+		if got := strings.Join(slices.Concat(fails, lacksA, lacksB), "; "); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -402,6 +415,11 @@ func TestM13(t *testing.T) {
 	busy := unread(r)
 	busy.B.SIP = slices.Clone(r.B.SIP)
 	busy.B.SIP[slices.IndexFunc(busy.B.SIP, func(l SIPLine) bool { return l.Status == 488 })].Status = 486
+	short := r
+	short.B.SIP = r.B.SIP[:1]
+	odd := short
+	odd.A.SIP = slices.Clone(r.A.SIP)
+	odd.A.SIP[slices.IndexFunc(odd.A.SIP, func(l SIPLine) bool { return l.Status == 491 })].Status = 500
 	noEpoch := without(early, "SIP/2.0 200 OK")
 	noEpoch.Epochs = nil
 	for _, u := range []struct {
@@ -415,6 +433,8 @@ func TestM13(t *testing.T) {
 		{"no 200 captured, a delete before the BYE, no RelayEpoch", noEpoch, "fail fail void void fail"},
 		{"a garbled NG datagram and a delete before the BYE", garbledEarly, "fail fail holds holds holds"},
 		{"no BYE captured and a delete before it", cutEarly, "fail fail void holds holds"},
+		{"ua-b's log cut after its first line", short, "void fail holds holds holds"},
+		{"that and a 500 at ua-a", odd, "fail fail holds holds holds"},
 	} {
 		if obs, _ := M13(u.run, query); resultsOf(obs) != u.want {
 			t.Errorf("%s: M13 %s, want %s: %q", u.name, resultsOf(obs), u.want, obs)
