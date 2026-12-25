@@ -180,10 +180,13 @@ func (d *Drainer) deleteEnded(ctx context.Context, epochs []v1alpha1.RelayEpoch)
 		return nil
 	}
 	var errs []error
+	unread := false
 	for _, ns := range d.Namespaces {
 		l, err := d.Pods.Pods(ns).List(ctx, metav1.ListOptions{})
 		if err != nil {
-			return errors.Join(append(errs, err)...)
+			unread = true
+			errs = append(errs, fmt.Errorf("relay Pods in %s: %w", ns, err))
+			continue
 		}
 		for _, p := range l.Items {
 			k := nodePod{p.Spec.NodeName, string(p.UID)}
@@ -202,6 +205,10 @@ func (d *Drainer) deleteEnded(ctx context.Context, epochs []v1alpha1.RelayEpoch)
 			}
 			d.Log.Info("relay Pod of an ended epoch deleted", "namespace", ns, "pod", p.Name, "uid", p.UID)
 		}
+	}
+	// A Pod may be in a namespace that was not read.
+	if unread {
+		return errors.Join(errs...)
 	}
 	if d.cleared == nil {
 		d.cleared = map[nodePod]bool{}
