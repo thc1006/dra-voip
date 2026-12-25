@@ -32,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -521,6 +522,65 @@ func TestEpochGateBackendCloses(t *testing.T) {
 		if !slices.Equal(kinds, c.kinds) {
 			t.Errorf("%s: journal holds kinds %v, want %v", c.name, kinds, c.kinds)
 		}
+	}
+}
+
+// failingJournal fails its Append number failAppend, from 1, and with
+// failSync each Sync.
+type failingJournal struct {
+	*journal.Journal
+	failAppend int
+	failSync   bool
+}
+
+func (j *failingJournal) Append(r journal.Record) error {
+	if j.failAppend--; j.failAppend == 0 {
+		return syscall.ENOSPC
+	}
+	return j.Journal.Append(r)
+}
+
+func (j *failingJournal) Sync() error {
+	if j.failSync {
+		return syscall.EIO
+	}
+	return j.Journal.Sync()
+}
+
+// Kamailio gets an error at once for the offer that ends the gate, also
+// when the failure is not in the exchange with RTPengine.
+func TestEpochGateAnswersAtEnd(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		failAppend int
+		failSync   bool
+		closed     bool // the connection to RTPengine
+		want       error
+	}{
+		{name: "request not written", failAppend: 1, want: syscall.ENOSPC},
+		{name: "request not synced", failSync: true, want: syscall.EIO},
+		{name: "no deadline set", closed: true, want: io.ErrClosedPipe},
+		{name: "reply not written", failAppend: 2, want: syscall.ENOSPC},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g, k := udp(t), udp(t)
+			gateSide, backend := net.Pipe()
+			pipeBackend(t, backend, make(chan string, 1))
+			if c.closed {
+				_ = gateSide.Close()
+			}
+			eg := testEpochGate(t, gateSide)
+			eg.journal = &failingJournal{eg.journal.(*journal.Journal), c.failAppend, c.failSync}
+			done := make(chan error, 1)
+			go func() { done <- serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+			reply, want := ask(t, k, g, string(encodeNG("k1", testOffer))), "NG backend: "+c.want.Error()
+			if !strings.HasPrefix(reply, "k1 ") || !strings.Contains(reply, want) || !strings.Contains(reply, "outcome unknown") {
+				t.Errorf("reply %q, want an error with %q and an unknown outcome", reply, want)
+			}
+			if err := receive(t, done); !errors.Is(err, c.want) {
+				t.Errorf("gate ended with %v, want %v", err, c.want)
+			}
+		})
 	}
 }
 

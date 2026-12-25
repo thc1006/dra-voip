@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -76,7 +77,7 @@ func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
 type ngRequest struct {
 	cookie string
 	v      any
-	send   func(any) // sends Kamailio a reply
+	send   func(any) // sends Kamailio its first reply only
 	at     time.Time // when the gate read it
 	timer  *time.Timer
 	taken  atomic.Bool // by the gate to send it, or by the timer
@@ -113,7 +114,8 @@ func (req *ngRequest) reply(v any) {
 
 // serveNG has handle answer the NG requests that come to udp, one at a time
 // in the order read, until either fails. A request still queued at its
-// deadline, if it has one (deadline > 0), is answered with an error then.
+// deadline, if it has one (deadline > 0), is answered with an error then,
+// and so is the request that handle failed on, unless it was answered.
 func serveNG(udp *net.UDPConn, log *slog.Logger, deadline time.Duration, handle func(*ngRequest) error) error {
 	reqs, read := make(chan *ngRequest, maxQueued), make(chan error, 1)
 	go func() { read <- readRequests(udp, log, deadline, reqs) }()
@@ -126,7 +128,12 @@ func serveNG(udp *net.UDPConn, log *slog.Logger, deadline time.Duration, handle 
 		}
 		err := handle(req)
 		if err != nil && !errors.Is(err, errOverRequest) {
-			return fmt.Errorf("NG backend: %w", err)
+			err = fmt.Errorf("NG backend: %w", err)
+			// As expire does, this leaves a rollback without a reply.
+			if !req.quiet {
+				req.send(errorReply(fmt.Errorf("%w, outcome unknown", err)))
+			}
+			return err
 		}
 		if err != nil {
 			log.Warn("NG request refused", "cookie", req.cookie, "err", err)
@@ -171,7 +178,10 @@ func readRequests(udp *net.UDPConn, log *slog.Logger, deadline time.Duration, re
 			if err := fault.PointCall(fault.GateRequestRead, value(d, "command"), value(d, "call-id")); err != nil {
 				return err
 			}
-			r := &ngRequest{cookie: cookie, v: v, send: reply, at: time.Now(), quiet: get(d, "dra-op") != nil}
+			var once sync.Once
+			first := reply // reply itself becomes r.reply below
+			send := func(v any) { once.Do(func() { first(v) }) }
+			r := &ngRequest{cookie: cookie, v: v, send: send, at: time.Now(), quiet: get(d, "dra-op") != nil}
 			if deadline > 0 {
 				r.timer = time.AfterFunc(deadline, func() { r.expire(deadline) })
 			}
