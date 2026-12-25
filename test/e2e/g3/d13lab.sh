@@ -70,8 +70,8 @@ sleep_until() {
   local d=$(($1 - $(date +%s)))
   if ((d > 0)); then sleep "$d"; fi
 }
-# node_logs IP prints the logs of every dra-voip-node container on the VM
-# at IP, and fails when it finds none.
+# node_logs IP writes the log of each dra-voip-node container ID on the VM
+# at IP to node-c.ID.log, and fails when it finds none.
 node_logs() {
   local ids id
   ids=$(on "$1" 'sudo crictl ps -a -q --label io.kubernetes.pod.namespace=dra-voip-system --label io.kubernetes.container.name=node')
@@ -80,7 +80,7 @@ node_logs() {
     return 1
   fi
   for id in $ids; do
-    on "$1" "sudo crictl logs $id 2>&1" 2>&1
+    on "$1" "sudo crictl logs $id 2>&1" >"$out/node-c.$id.log" 2>&1
   done
 }
 # copy_logs VM IP makes VM at IP copy its dra-voip-node logs to its
@@ -207,7 +207,7 @@ log "worker-a back"
 sleep_until $((t0 + 600))
 wait_for 120 'on "$a" true'
 k get -n dra-voip-system pod "$old" -o json --ignore-not-found >"$out/old-node-pod.json"
-# The old machine's logs go to old-node-UID.log. kubelet soon removes
+# The old machine's logs go to old-node-UID.ID.log. kubelet soon removes
 # the containers of a deleted Pod, while dra-voip-node gets its 401
 # answers only some seconds after it reconnects, so they are followed
 # from now until 720 s.
@@ -249,7 +249,7 @@ for x in $followed; do
     fi
     mv "$r" "$f"
   fi
-  cat "$f" >>"$out/old-node-${x#*:}.log"
+  cp "$f" "$out/old-node-${x#*:}.${x%%:*}.log"
 done
 follows=()
 sleep_until $((t0 + 720))
@@ -257,7 +257,7 @@ eo >"$out/eo-after-reconnect.json"
 on "$a" 'sudo crictl ps -a' >"$out/old-node-ps.txt"
 # A container started since, such as one of a new Pod, is read once.
 for x in $(old_containers); do
-  grep -qxF "$x" <<<"$followed" || on "$a" "sudo crictl logs ${x%%:*} 2>&1" >>"$out/old-node-${x#*:}.log" 2>&1
+  grep -qxF "$x" <<<"$followed" || on "$a" "sudo crictl logs ${x%%:*} 2>&1" >"$out/old-node-${x#*:}.${x%%:*}.log" 2>&1
 done
 
 log "the fence"
@@ -291,6 +291,6 @@ k get blockquarantines -o json >"$out/bq-end.json"
 k get relayepochs -o json >"$out/relayepochs-end.json"
 k get -n "$ns" events -o json >"$out/events-end.json"
 eo >"$out/eo-end.json"
-node_logs "$c" >"$out/node-c.log"
+node_logs "$c"
 console worker-c >"$out/console-worker-c.log"
 log "done"

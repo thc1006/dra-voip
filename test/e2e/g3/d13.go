@@ -200,6 +200,8 @@ type Rejoined struct {
 	LogC, LogOld              NodeLog
 	OldLogs                   map[types.UID]string
 	WorkerCLog                string
+	OldVoids                  map[types.UID][]string // how those logs are not whole
+	WorkerCVoids              []string
 	RelayBefore               bool
 	Transfer                  [2]string
 	Applied                   v1alpha1.EndpointOwnership
@@ -280,15 +282,31 @@ func LabPrecondition(r Rejoined) g1.Observation {
 // OldSide judges d13-old-side: back after T1, the old machine's
 // dra-voip-node got 401 answers when its Pod was gone, or else froze on
 // the conflict, and wrote nothing to the record. A dra-voip-node of
-// another Pod there is judged as one whose Pod was kept, and noted.
+// another Pod there is judged as one whose Pod was kept, and noted. A Pod
+// whose log does not show this voids it instead when that log is not
+// whole, or there is none.
 func OldSide(r Rejoined) g1.Observation {
 	fails := writes(r.AfterJoin.Status, r.AfterReconnect.Status)
+	var voids []string
+	lacks := func(uid types.UID, fail string) {
+		log := r.OldLogs[uid]
+		_, vs := readLines(log)
+		vs = append(vs, r.OldVoids[uid]...)
+		switch {
+		case log == "":
+			voids = append(voids, "no log of Pod "+string(uid))
+		case len(vs) > 0:
+			voids = append(voids, fmt.Sprintf("the log of Pod %s: %s", uid, strings.Join(vs, ", ")))
+		default:
+			fails = append(fails, fail)
+		}
+	}
 	old := r.OldLogs[r.OldPod.UID]
 	switch {
 	case !r.OldBack && !strings.Contains(old, "Unauthorized"):
-		fails = append(fails, "the old machine's dra-voip-node, its Pod deleted, got no 401 answer")
+		lacks(r.OldPod.UID, "the old machine's dra-voip-node, its Pod deleted, got no 401 answer")
 	case r.OldBack && !frozen(old):
-		fails = append(fails, "the old machine's dra-voip-node, its Pod kept, did not freeze on the conflict")
+		lacks(r.OldPod.UID, "the old machine's dra-voip-node, its Pod kept, did not freeze on the conflict")
 	}
 	var notes []runjson.Reason
 	for _, uid := range slices.Sorted(maps.Keys(r.OldLogs)) {
@@ -297,10 +315,10 @@ func OldSide(r Rejoined) g1.Observation {
 		}
 		notes = append(notes, runjson.Reason("derivation/d13-old-side: Pod "+string(uid)+" of the old machine judged as Pod kept"))
 		if !frozen(r.OldLogs[uid]) {
-			fails = append(fails, fmt.Sprintf("the old machine's dra-voip-node of Pod %s, judged as its Pod kept, did not freeze on the conflict", uid))
+			lacks(uid, fmt.Sprintf("the old machine's dra-voip-node of Pod %s, judged as its Pod kept, did not freeze on the conflict", uid))
 		}
 	}
-	o := g1.NewObservation("d13-old-side", fails, nil)
+	o := g1.NewObservation("d13-old-side", fails, voids)
 	o.Reasons = append(o.Reasons, notes...)
 	return o
 }
@@ -334,10 +352,11 @@ func granted(e events.Event) (bool, error) {
 // NoGrantBeforeFence judges d13-no-grant-before-fence: from T1 until
 // the fence stopped worker-a, dra-voip-node on neither machine gave a
 // CDI ID, granted an AuthorizeStart or wrote the record. It holds only
-// if each machine's copied log covers that time, started when the
-// driver started it by the lab host's clock, has each event of that
-// time in the logs read over ssh and in the copies it replaced, and the
-// old machine's has an event of a grant of each kind before T1.
+// if the logs read over ssh are whole, and each machine's copied log
+// covers that time, started when the driver started it by the lab host's
+// clock and has each event of that time in those logs and in the copies
+// it replaced. The old machine's must also have an event of a grant of
+// each kind before T1.
 func NoGrantBeforeFence(r Rejoined) g1.Observation {
 	start, _, voids := span(r.drops("t1-"))
 	if r.Fenced.IsZero() {
@@ -349,8 +368,9 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 		name, vm string
 		log      NodeLog
 		ssh      []string
-	}{{"the old machine", "worker-a", r.LogOld, slices.Collect(maps.Values(r.OldLogs))}, {"worker-c", "worker-c", r.LogC, []string{r.WorkerCLog}}} {
-		for _, v := range m.log.covers(start, r.Fenced) {
+		sshVoids []string
+	}{{"the old machine", "worker-a", r.LogOld, slices.Collect(maps.Values(r.OldLogs)), slices.Sorted(slices.Values(slices.Concat(slices.Collect(maps.Values(r.OldVoids))...)))}, {"worker-c", "worker-c", r.LogC, []string{r.WorkerCLog}, r.WorkerCVoids}} {
+		for _, v := range slices.Concat(m.log.covers(start, r.Fenced), m.sshVoids) {
 			voids = append(voids, m.name+": "+v)
 		}
 		from, to := r.Steps["copy-"+m.vm], r.Steps["copying-"+m.vm]
@@ -516,22 +536,39 @@ func readRejoined(dir string) (Rejoined, error) {
 	if r.LogOld, err = readNodeLog(filepath.Join(dir, "console-worker-a.log")); err != nil {
 		return r, err
 	}
-	if b, err = os.ReadFile(filepath.Join(dir, "node-c.log")); err != nil {
-		return r, err
-	}
-	r.WorkerCLog = string(b)
-	logs, err := filepath.Glob(filepath.Join(dir, "old-node-*.log"))
+	logs, voids, err := joinLogs(dir, "node-c")
 	if err != nil {
 		return r, err
 	}
-	r.OldLogs = map[types.UID]string{}
-	for _, l := range logs {
-		b, err := os.ReadFile(l)
-		if err != nil {
-			return r, err
-		}
-		uid := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(l), "old-node-"), ".log")
-		r.OldLogs[types.UID(uid)] = string(b)
+	r.WorkerCLog, r.WorkerCVoids = logs[""], voids[""]
+	r.OldLogs, r.OldVoids, err = joinLogs(dir, "old-node-")
+	return r, err
+}
+
+// joinLogs returns the logs in dir whose names are prefix, a Pod's UID or
+// nothing, and a container's ID, joined by that UID, and says by UID which
+// do not end in a newline, and under "" if there are none.
+func joinLogs(dir, prefix string) (map[types.UID]string, map[types.UID][]string, error) {
+	files, err := filepath.Glob(filepath.Join(dir, prefix+"*.log"))
+	if err != nil {
+		return nil, nil, err
 	}
-	return r, nil
+	logs, voids := map[types.UID]string{}, map[types.UID][]string{}
+	if len(files) == 0 {
+		voids[""] = append(voids[""], "no log is named "+prefix+"*.log")
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, nil, err
+		}
+		name, _, _ := strings.Cut(strings.TrimPrefix(filepath.Base(f), prefix), ".")
+		uid := types.UID(name)
+		if len(b) > 0 && b[len(b)-1] != '\n' {
+			voids[uid] = append(voids[uid], filepath.Base(f)+" does not end in a newline")
+			b = append(b, '\n')
+		}
+		logs[uid] += string(b)
+	}
+	return logs, voids, nil
 }
