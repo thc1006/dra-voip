@@ -1,3 +1,38 @@
+{{- /*
+deviceclasses.dra.voip sees only the writes after it, so an install or
+upgrade first checks the existing classes by the same rules. A
+client-side dry run, the default of helm template, looks up nothing and
+checks none.
+*/}}
+{{- $any := include "dra-voip.driverFirst" "" }}
+{{- $voip := include "dra-voip.driverFirst" "dra[.]voip" }}
+{{- range (dig "items" list (lookup "resource.k8s.io/v1" "DeviceClass" "" "")) }}
+{{- $exprs := list }}
+{{- range (dig "spec" "selectors" list .) }}
+{{- with (dig "cel" "expression" "" .) }}
+{{- $exprs = append $exprs . }}
+{{- end }}
+{{- end }}
+{{- if eq .metadata.name "dra.voip" }}
+{{- /* If another client changed this class's selector, Helm stops with
+server-side apply and writes it back with client-side apply. */}}
+{{- if dig "spec" "extendedResourceName" "" . }}
+{{- fail "DeviceClass dra.voip has an extendedResourceName; remove it" }}
+{{- end }}
+{{- else if not (has .metadata.name $.Values.uncheckedDeviceClasses) }}
+{{- $pinned := false }}
+{{- range $exprs }}
+{{- if not (or (contains "//" .) (contains `\` .) (contains `'''` .) (contains `"""` .)) }}
+{{- if and (regexMatch $any .) (not (regexMatch $voip .)) }}
+{{- $pinned = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not $pinned }}
+{{- fail (printf "DeviceClass %s: none of its selectors starts with device.driver == and the quoted name of another driver, then only && terms, as the README describes. Start one selector that way, or list the class in uncheckedDeviceClasses" .metadata.name) }}
+{{- end }}
+{{- end }}
+{{- end }}
 apiVersion: resource.k8s.io/v1
 kind: DeviceClass
 metadata:

@@ -3,11 +3,11 @@
 # another name, would let any namespace's Claim take a block (design 7.5).
 # This chart's class selects dra.voip and has no extended resource; every
 # other class has a selector that starts with the test of one other
-# driver and adds only && terms, as NVIDIA's classes do. Such a selector
-# has no comment, backslash or triple quote, no ? outside parentheses and
-# no parentheses more than four deep. The policy does not check classes
-# that exist before it. Requests of other versions are converted to v1
-# first.
+# driver and adds only && terms, as NVIDIA's classes do, or is listed in
+# uncheckedDeviceClasses. Such a selector has no comment, backslash or
+# triple quote, no ? outside parentheses and no parentheses more than four
+# deep. deviceclass.yaml checks the classes that exist before the policy.
+# Requests of other versions are converted to v1 first.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -29,13 +29,14 @@ spec:
         ('device.driver == "dra.voip"' in variables.expressions && !has(object.spec.extendedResourceName))
       message: the class dra.voip keeps its selector of the driver dra.voip and has no extendedResourceName
     - expression: >-
-        object.metadata.name == 'dra.voip' || variables.expressions.exists(x,
+        object.metadata.name == 'dra.voip' || object.metadata.name in {{ toJson (default list .Values.uncheckedDeviceClasses) }} ||
+        variables.expressions.exists(x,
         !x.contains('//') && !x.contains('\\') && !x.contains("'''") && !x.contains('"""') &&
         x.matches('''{{ include "dra-voip.driverFirst" "" }}''') &&
         !x.matches('''{{ include "dra-voip.driverFirst" "dra[.]voip" }}'''))
       message: >-
         a device class other than dra.voip has a selector that starts with device.driver == and the
-        quoted name of another driver, and adds only && terms
+        quoted name of another driver, and adds only && terms, as the README describes
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

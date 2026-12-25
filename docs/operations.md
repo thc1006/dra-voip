@@ -615,6 +615,10 @@ release's source tree.
    `witness.source` kamailio. `images.kamailio` and `images.postgres`, when the install
    left them at their defaults, take the new chart's.
 
+   Before it changes anything, `helm upgrade` stops at a DeviceClass other than
+   `dra.voip` that the chart's policy would refuse, and names the class. Change the
+   class, or list it in `uncheckedDeviceClasses`.
+
    A relay that runs RTPengine, with `relay.protocol` 2 or `relay.demoMedia`, first reads
    `rtpengine --version`. It ends, and its termination message names the version, unless
    the release is mr13.4.1.1 or later, the first with the whole fix for

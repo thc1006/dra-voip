@@ -181,3 +181,11 @@ controller:
 # group that is not cluster-admin needs the two bindings that
 # docs/operations.md names, for dra-voip-plan and the dra.voip steps.
 adminGroup: kubeadm:cluster-admins
+
+# DeviceClasses other than dra.voip that the chart does not check. Every
+# other class needs a selector that starts with device.driver == and the
+# quoted name of another driver, then only && terms, as the README
+# describes; helm install and helm upgrade stop at an existing class
+# without one, and the admission policy refuses such a class. A class
+# listed here passes both; list only one that selects no dra.voip device.
+uncheckedDeviceClasses: []
