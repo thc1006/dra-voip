@@ -29,6 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -148,6 +149,44 @@ func TestM05Owed(t *testing.T) {
 	} {
 		if got := owed(c1, tc.late, testGates["R"]); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: owed = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Only a message first sent after the cutoff asks for a request after it:
+// no response, no other method and no copy of an earlier message does.
+func TestM05Asked(t *testing.T) {
+	for _, tc := range []struct {
+		command, method string
+		status          int
+		sent            []int
+		want            float64 // 0 for never
+	}{
+		{"offer", "INVITE", 0, []int{41}, 41},
+		{"offer", "INVITE", 0, []int{39}, 0},
+		{"offer", "INVITE", 0, []int{39, 41}, 0},
+		{"offer", "INVITE", 200, []int{41}, 0},
+		{"answer", "INVITE", 200, []int{41}, 41},
+		{"answer", "INVITE", 180, []int{41}, 0},
+		{"answer", "BYE", 200, []int{41}, 0},
+		{"delete", "BYE", 0, []int{41}, 41},
+		{"delete", "BYE", 0, []int{39, 41}, 0},
+		{"delete", "INVITE", 0, []int{41}, 0},
+	} {
+		var c call
+		for _, at := range tc.sent {
+			m, err := sipmsg.Parse(sipDatagram(at, tc.method, "m05c1-a", tc.status).Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.sip = append(c.sip, sipPacket{sec(float64(at)), m})
+		}
+		var want time.Time
+		if tc.want > 0 {
+			want = sec(tc.want)
+		}
+		if got := c.asked(tc.command, sec(40)); !got.Equal(want) {
+			t.Errorf("%s, %s %d at %v: asked = %v, want %v", tc.command, tc.method, tc.status, tc.sent, got, want)
 		}
 	}
 }

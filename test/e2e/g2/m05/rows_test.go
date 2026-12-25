@@ -26,6 +26,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // late returns what the rows read of a run whose captures are whole.
@@ -89,7 +90,43 @@ func TestM05C2Answer(t *testing.T) {
 		if tc.change != nil {
 			records, sent = tc.change(&c2, records, sent)
 		}
-		want(t, tc.name, "m05-c2-answer", answered(c2, sec(40), late(records, sent)), "fail", tc.fail)
+		want(t, tc.name, "m05-c2-answer", answered(c2, sec(40), giveUp{}, late(records, sent)), "fail", tc.fail)
+	}
+}
+
+// c2's answer did not reach R, and Kamailio gave up on R at 50 s, after it
+// had waited for R from 45 s on.
+func TestM05C2AnswerGaveUp(t *testing.T) {
+	gave := giveUp{true, sec(45), sec(50)}
+	for _, tc := range []struct {
+		name   string
+		asked  float64 // when c2's UA answered, if it did
+		toR2   float64 // when Kamailio sent R2 the answer, if it did
+		offer  float64 // and when an offer of c2
+		gave   giveUp
+		result runjson.JudgmentResult
+	}{
+		{"answered before the wait", 44, 0, 0, gave, "fail"},
+		{"answered during the wait", 45, 0, 0, gave, "void"},
+		{"never answered", 0, 0, 0, gave, "void"},
+		{"answered, R given up at an unknown time", 44, 0, 0, giveUp{yes: true}, "void"},
+		{"answered, R not given up", 45, 0, 0, giveUp{}, "fail"},
+		{"sent R2 before R was given up", 46, 47, 0, gave, "fail"},
+		{"sent R2 as R was given up", 46, 50, 0, gave, "void"},
+		{"sent R2 before the cutoff", 46, 39, 0, gave, "void"},
+		{"only an offer sent R2 before R was given up", 46, 0, 47, gave, "void"},
+	} {
+		c2, records, sent := answeredC2()
+		c2.ng["R"] = c2.ng["R"][:1]
+		if tc.asked > 0 {
+			c2.sip = append(c2.sip, response(tc.asked, 200, "m05c2-a"))
+		}
+		for command, at := range map[string]float64{"answer": tc.toR2, "offer": tc.offer} {
+			if at > 0 {
+				c2.ng["R2"] = append(c2.ng["R2"], ngstream.Message{At: sec(at), Cookie: "2_2", Value: map[string]any{"command": command, "call-id": "m05c2-a"}})
+			}
+		}
+		want(t, tc.name, "m05-c2-answer", answered(c2, sec(40), tc.gave, late(records, sent)), tc.result, "no answer")
 	}
 }
 
@@ -138,13 +175,24 @@ func TestM05C1Dialog(t *testing.T) {
 		records = append(records, journal.Record{Kind: journal.Request, ID: id, CallID: "m05c1-a"}, journal.Record{Kind: journal.Reply, ID: id, CallID: "m05c1-a", Result: "ok"})
 		sent = append(sent, ngstream.Message{At: sec(at[i]), Cookie: "g-" + id, Value: v})
 	}
-	want(t, "held, resumed and ended on R", "m05-c1-dialog", dialog(c1, sec(40), late(records, sent)), "fail", "")
+	want(t, "held, resumed and ended on R", "m05-c1-dialog", dialog(c1, sec(40), giveUp{}, late(records, sent)), "fail", "")
 	for i, reason := range map[int]string{4: "the offer under cookie 4_1", 5: "the answer under cookie 5_1", 6: "the delete under cookie 6_1"} {
 		refused := slices.Clone(records)
 		refused[2*i+1].Result = "error"
-		want(t, reason+" refused", "m05-c1-dialog", dialog(c1, sec(40), late(refused, sent)), "fail", reason)
+		want(t, reason+" refused", "m05-c1-dialog", dialog(c1, sec(40), giveUp{}, late(refused, sent)), "fail", reason)
 	}
 	withR2 := c1
 	withR2.ng = map[string][]ngstream.Message{"R": c1.ng["R"], "R2": c1.ng["R"][6:]}
-	want(t, "a delete to R2 too", "m05-c1-dialog", dialog(withR2, sec(40), late(records, sent)), "fail", "Kamailio sent R2 c1's delete")
+	want(t, "a delete to R2 too", "m05-c1-dialog", dialog(withR2, sec(40), giveUp{}, late(records, sent)), "fail", "Kamailio sent R2 c1's delete")
+	for _, tc := range []struct {
+		name   string
+		gave   giveUp
+		result runjson.JudgmentResult
+	}{
+		{"as Kamailio gave up on R", giveUp{true, sec(75), sec(80)}, "void"},
+		{"before it gave up", giveUp{true, sec(76), sec(81)}, "fail"},
+		{"gave up at an unknown time", giveUp{yes: true}, "void"},
+	} {
+		want(t, "a delete to R2 too, "+tc.name, "m05-c1-dialog", dialog(withR2, sec(40), tc.gave, late(records, sent)), tc.result, "Kamailio sent R2 c1's delete")
+	}
 }
