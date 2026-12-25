@@ -129,17 +129,24 @@ x04_ids() {
   mv "$out/handover.json.part" "$out/handover.json"
 }
 
-# x04_left keeps, when a step ended the driver before row 20, what the run
-# left by then: the watches, the UAs' files and the gate journals.
+# x04_left keeps, when a step ended the driver before the end of row 20,
+# what the run left by then: the watches, the UAs' files, call c's Call-ID
+# and the gate journals.
 x04_left() {
   local c
   [[ -z ${x04_whole:-} ]] || return 0
   end_watches
   (ua_get "$out/ua") || true
+  # A last line cut short fails jq after it gave the Call-ID.
+  [[ -z ${c_claim:-} ]] || call_c || true
+  [[ -z ${c_call:-} ]] || x04_ids
   for c in "${a_claim:-}" "${uids[relay-b]:-}" "${c_claim:-}"; do
     [[ -z $c || -e $out/journal-worker-a-$c.ng.journal ]] || journal "$c"
   done
 }
+
+# call_c sets c_call to call c's Call-ID in the UAs' files.
+call_c() { c_call=$(jq -er 'select(.id == "invite") | .callID | strings | select(. != "")' "$out/ua/c-caller/steps.jsonl"); }
 
 # miss WHAT REASON ends the driver in order, with its evidence, when the
 # product did not do in time what a row waits for: missed.txt keeps WHAT,
@@ -379,7 +386,7 @@ row_20() {
   ua_get "$out/ua"
   journal "${uids[relay-b]}"
   journal "$c_claim"
-  c_call=$(jq -er 'select(.id == "invite") | .callID | strings | select(. != "")' "$out/ua/c-caller/steps.jsonl") || fail "call c has no Call-ID in its steps.jsonl"
+  call_c || fail "call c has no Call-ID in its steps.jsonl"
   x04_ids
   # The node's record must go on past this row's start.
   (node_seen 'any(.[]; .realtime > ($t | tonumber))' --arg t "$now") || step "worker-a logged no event after row 20 began within $cap s"
