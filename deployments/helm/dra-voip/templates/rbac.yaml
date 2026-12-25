@@ -73,7 +73,7 @@ rules:
     verbs: [get, create, delete]
   - apiGroups: [dra.voip]
     resources: [relaydrains]
-    verbs: [get, list, create, delete]
+    verbs: [get, list, create, update, delete]
   # The relays of the managed namespaces, one Relay each.
   - apiGroups: [dra.voip]
     resources: [relays]

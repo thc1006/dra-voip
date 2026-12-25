@@ -42,6 +42,7 @@ var AdminUses = []AdminUse{
 	{"dra.voip/relaydrains list", "doc:maintenance-of-a-node-with-relays"},
 	{"dra.voip/relaydrains get", "cli:drain"},
 	{"dra.voip/relaydrains create", "cli:drain"},
+	{"dra.voip/relaydrains update", "cli:end-calls"},
 	{"dra.voip/relaydrains delete", "doc:maintenance-of-a-node-with-relays"},
 	{"dra.voip/relays list", "doc:upgrading-from-voip-relays"},
 	{"dra.voip/relays create", "doc:upgrading-from-voip-relays"},
