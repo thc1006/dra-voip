@@ -19,7 +19,6 @@ package x04
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"slices"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -32,37 +31,6 @@ type Handover struct {
 	Record []events.Event `json:"-"`
 	Block  string         `json:"block"`
 	New    string         `json:"new"`
-}
-
-// whole returns the boottime up to which no process of record lost an
-// event, and why: a gap in a process's sequence numbers, or a process,
-// not the last, that wrote no stop. A record of two boots is whole
-// nowhere.
-func whole(record []events.Event) (int64, string) {
-	complete, lost := int64(math.MaxInt64), ""
-	seq, last, stopped := map[string]uint64{}, map[string]int64{}, map[string]bool{}
-	var procs []string
-	for _, e := range record {
-		if e.BootID != record[0].BootID {
-			return math.MinInt64, fmt.Sprintf("the record holds boots %s and %s", record[0].BootID, e.BootID)
-		}
-		if e.Seq != seq[e.Process]+1 && last[e.Process] < complete {
-			complete, lost = last[e.Process], fmt.Sprintf("process %s lost the events before its event %d", e.Process, e.Seq)
-		}
-		if seq[e.Process] == 0 {
-			procs = append(procs, e.Process)
-		}
-		seq[e.Process], last[e.Process] = e.Seq, e.Boottime
-		stopped[e.Process] = stopped[e.Process] || e.Kind == "stop"
-	}
-	// The log of a process that wrote no stop may have ended before the
-	// process did; the last process still runs.
-	for i, p := range procs[:max(len(procs)-1, 0)] {
-		if !stopped[p] && last[p] < complete {
-			complete, lost = last[p], fmt.Sprintf("process %s wrote no stop event before process %s", p, procs[i+1])
-		}
-	}
-	return complete, lost
 }
 
 // Order judges x04-order: New's first successful Prepare and its first
@@ -97,7 +65,7 @@ func Order(h Handover) g1.Observation {
 			authorized = e.Boottime
 		}
 	}
-	complete, lost := whole(h.Record)
+	complete, lost := g1.Whole(h.Record)
 	var available int64
 	if len(cleanings) > 0 {
 		if i := slices.IndexFunc(availables, func(at int64) bool { return at > cleanings[0] }); i >= 0 {

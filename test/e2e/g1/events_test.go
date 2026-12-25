@@ -17,8 +17,11 @@ limitations under the License.
 package g1
 
 import (
+	"math"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/internal/events"
 )
 
 func TestReadEvents(t *testing.T) {
@@ -39,5 +42,29 @@ dravoip-event {"seq":2,"bootID":"b","boottime":7,"realtime":8,"kind":"block-stat
 		"dravoip-event {\"seq\":1,\"bootID\":\"new\",\"kind\":\"start\",\"data\":{}}\n"
 	if got, err := ReadEvents(strings.NewReader(reset)); err != nil || len(got) != 2 || got[1].BootID != "new" || got[1].Seq != 1 {
 		t.Errorf("ReadEvents after zeros: got %+v, %v", got, err)
+	}
+}
+
+func TestWhole(t *testing.T) {
+	ev := func(boot, process string, seq uint64, boottime int64, kind string) events.Event {
+		return events.Event{BootID: boot, Process: process, Seq: seq, Boottime: boottime, Kind: kind}
+	}
+	for _, tc := range []struct {
+		name   string
+		record []events.Event
+		until  int64
+		why    string
+	}{
+		{"one process", []events.Event{ev("b", "p", 1, 10, "register"), ev("b", "p", 2, 20, "socket-set")}, math.MaxInt64, ""},
+		{"stopped, then another", []events.Event{ev("b", "p", 1, 10, "stop"), ev("b", "q", 1, 20, "register")}, math.MaxInt64, ""},
+		{"no events", nil, math.MinInt64, "no events"},
+		{"first event lost", []events.Event{ev("b", "p", 2, 20, "socket-set")}, 0, "before its event 2"},
+		{"event 2 lost", []events.Event{ev("b", "p", 1, 10, "register"), ev("b", "p", 3, 30, "socket-set")}, 10, "before its event 3"},
+		{"no stop, then another", []events.Event{ev("b", "p", 1, 10, "register"), ev("b", "q", 1, 20, "register")}, 10, "no stop event"},
+		{"two boots", []events.Event{ev("b", "p", 1, 10, "stop"), ev("c", "q", 1, 5, "register")}, math.MinInt64, "boots b and c"},
+	} {
+		if until, why := Whole(tc.record); until != tc.until || !strings.Contains(why, tc.why) || (why == "") != (tc.why == "") {
+			t.Errorf("%s: Whole = %d, %q; want %d and %q", tc.name, until, why, tc.until, tc.why)
+		}
 	}
 }
