@@ -156,7 +156,7 @@ record() {
   host_platform "$out" || log "the lab host's platform not read"
   record_cluster
   k get pods -A -o json >"$out/pods.json"
-  previous_logs
+  previous_logs || log "the logs before a restart were not saved"
   for w in worker-a worker-b; do
     # record_cluster named a VM that does not answer.
     if grep -q "^$w " "$out/skipped.txt" 2>/dev/null; then continue; fi
