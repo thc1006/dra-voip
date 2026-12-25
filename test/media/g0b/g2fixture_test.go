@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/offline"
@@ -71,6 +72,25 @@ func TestChosenTopology(t *testing.T) {
 	kept, ok, err := runTopology(dir)
 	if !ok || err != nil || kept.Sets["ua-a"] != 390960 {
 		t.Errorf("topology.json: sets %v, %v, %v; want the pick", kept.Sets, ok, err)
+	}
+}
+
+// A run of two calls keeps the pick for each caller. The capture has one
+// call, so both callers have its caller's address here.
+func TestChooseRelayOfEachCall(t *testing.T) {
+	d := Deps{Topology: g2Topology(), G2: true}
+	d.Topology.Sets["ua-c"] = 399761
+	a, _ := d.Topology.UA("ua-a")
+	for i, ua := range d.Topology.UAs {
+		if ua.Name == "ua-c" {
+			d.Topology.UAs[i].IP = a.IP
+		}
+	}
+	rc := RunContext{Dir: g2RunDir(t), Item: &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: "same-relay"}}}
+	err := labOps{d}.chooseRelay(rc, m01)
+	got, _, rerr := runTopology(rc.Dir)
+	if err != nil || rerr != nil || got.Sets["ua-a"] != 390960 || got.Sets["ua-c"] != 390960 {
+		t.Errorf("chooseRelay() keeps sets %v, %v, %v; want ua-a and ua-c in relay-1's set 390960", got.Sets, err, rerr)
 	}
 }
 

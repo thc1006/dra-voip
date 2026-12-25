@@ -199,12 +199,12 @@ func (o labOps) analyze(rc RunContext, c g0a.Call) []g0a.Check {
 }
 
 // chooseRelay writes, on the G2 path, the topology with the relay
-// Kamailio chose for c.
+// Kamailio chose for each call of the run.
 func (o labOps) chooseRelay(rc RunContext, c g0a.Call) error {
 	if !o.d.G2 {
 		return nil
 	}
-	_, err := chosenTopology(rc.Dir, o.d.Topology, c)
+	_, err := chosenTopology(rc.Dir, o.d.Topology, rc.Item.calls(c)...)
 	return err
 }
 
@@ -225,20 +225,22 @@ func (o labOps) blockOnPick(rc RunContext, c g0a.Call, tm g0a.Timed) (g0a.Timed,
 // topologyFile is where a G2 run keeps its topology for the analysis.
 const topologyFile = "topology.json"
 
-// chosenTopology is t with c's caller in the set of the relay that
-// Kamailio sent c's offer to, as the bridge capture in dir shows; it
-// writes it to dir's topologyFile.
-func chosenTopology(dir string, t topology.Topology, c g0a.Call) (topology.Topology, error) {
+// chosenTopology is t with the caller of each of calls in the set of the
+// relay that Kamailio sent the call's offer to, as the bridge capture in
+// dir shows; it writes it to dir's topologyFile.
+func chosenTopology(dir string, t topology.Topology, calls ...g0a.Call) (topology.Topology, error) {
 	udps, _, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
 	if err != nil {
 		return t, err
 	}
-	r, _, err := g0a.ChosenRelay(udps, t, c)
-	if err != nil {
-		return t, err
-	}
 	t.Sets = maps.Clone(t.Sets)
-	t.Sets[c.Caller] = r.SetID
+	for _, c := range calls {
+		r, _, err := g0a.ChosenRelay(udps, t, c)
+		if err != nil {
+			return t, err
+		}
+		t.Sets[c.Caller] = r.SetID
+	}
 	b, err := json.Marshal(t)
 	if err != nil {
 		return t, err
