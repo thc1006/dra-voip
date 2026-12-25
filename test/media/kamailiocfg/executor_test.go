@@ -23,11 +23,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,7 +47,8 @@ import (
 const testEpoch = "0123456789abcdef0123456789abcdef"
 
 // api is the API of the executor in TestExecutor: one ControlTerm and the
-// SetAuthority of set 7; epochs lists set 7's Registrable RelayEpoch.
+// SetAuthority of set 7; epochs lists set 7's Registrable RelayEpochs, of
+// claim-1 and claim-2.
 type api struct {
 	term v1alpha1.ControlTerm
 	set  v1alpha1.SetAuthority
@@ -82,9 +85,13 @@ func event(context.Context, string, string) error { return nil }
 type epochs struct{}
 
 func (epochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
-	return &v1alpha1.RelayEpochList{Items: []v1alpha1.RelayEpoch{{
-		Spec:   v1alpha1.RelayEpochSpec{SetID: 7, ClaimUID: "claim-1", Epoch: testEpoch},
-		Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}}}, nil
+	l := &v1alpha1.RelayEpochList{}
+	for _, claim := range []string{"claim-1", "claim-2"} {
+		l.Items = append(l.Items, v1alpha1.RelayEpoch{
+			Spec:   v1alpha1.RelayEpochSpec{SetID: 7, ClaimUID: claim, Epoch: testEpoch},
+			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}})
+	}
+	return l, nil
 }
 
 // waitRTPEngine waits until rtpengine's RPCs answer: they fault until every
@@ -103,7 +110,8 @@ func waitRTPEngine(t *testing.T, c *binrpc.Client) {
 
 // TestExecutor applies a set to g2.cfg in the pinned image over its ctl
 // socket, starts a record when there is none and no token, fences it to
-// term 1, closes the gate for good once the ControlTerm's term went below
+// term 1, removes the evidence counters of the set's ended relays, closes
+// the gate for good once the ControlTerm's term went below
 // 1, and closes it when the record is lost while the token remains.
 func TestExecutor(t *testing.T) {
 	t.Parallel()
@@ -209,6 +217,11 @@ func TestExecutor(t *testing.T) {
 		}
 	}
 
+	dropsEvidence(t, c, func() error {
+		a.set.Spec.Revision, a.set.Spec.ClaimUID, a.set.Spec.Candidate = 3, "claim-2", true
+		return e.Apply(t.Context(), 7)
+	})
+
 	// A ControlTerm term below the committed one closes the gate, which
 	// stays closed when the term is back.
 	for _, term := range []int64{0, 1} {
@@ -238,6 +251,56 @@ func TestExecutor(t *testing.T) {
 	}
 	if v := get("pv.shvGet", "auth_ready"); v.Int != 0 || a.term.Status.Admission != "Closed" {
 		t.Errorf("auth_ready %+v, ControlTerm status %+v; want 0 and Closed", v, a.term.Status)
+	}
+}
+
+// dropsEvidence checks the evidence counters in Kamailio around apply,
+// which makes claim-2 the candidate of set 7 after claim-1.
+func dropsEvidence(t *testing.T, c *binrpc.Client, apply func() error) {
+	t.Helper()
+	counters := func() map[string]int {
+		got := map[string]int{}
+		for _, table := range []string{"evo", "evt"} {
+			slots, err := c.Call(t.Context(), "htable.dump", table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range dump(t, slots) {
+				// Kamailio writes evt's now itself, each second.
+				if k == "now" {
+					continue
+				}
+				if v.Kind != binrpc.Int {
+					t.Fatalf("%s %s: %+v, want an int", table, k, v)
+				}
+				got[table+" "+k] = int(v.Int)
+			}
+		}
+		return got
+	}
+	ended, next := "7:claim-1:"+testEpoch, "7:claim-2:"+testEpoch
+	if got, want := counters(), map[string]int{"evo " + ended: 0, "evt " + ended + ":b": 0, "evt " + ended + ":r": 0}; !maps.Equal(got, want) {
+		t.Fatalf("counters %v, want %v", got, want)
+	}
+	// claim-0 owes evidence of one call. partial has a count without times.
+	// Set 77 is another set.
+	owes, partial, other := "7:claim-0:"+testEpoch, "7:claim-9:"+testEpoch, "77:claim-0:"+testEpoch
+	want := map[string]int{"evo " + owes: 1, "evt " + owes + ":b": 5, "evt " + owes + ":r": 6,
+		"evo " + other: 0, "evt " + other + ":b": 0, "evt " + other + ":r": 0}
+	set := maps.Clone(want)
+	set["evo "+partial] = 0
+	for k, v := range set {
+		table, key, _ := strings.Cut(k, " ")
+		if _, err := c.Call(t.Context(), "htable.seti", table, key, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := apply(); err != nil {
+		t.Fatal(err)
+	}
+	want["evo "+next], want["evt "+next+":b"], want["evt "+next+":r"] = 0, 0, 0
+	if got := counters(); !maps.Equal(got, want) {
+		t.Errorf("counters %v, want %v", got, want)
 	}
 }
 
