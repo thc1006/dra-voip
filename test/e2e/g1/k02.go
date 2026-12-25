@@ -102,12 +102,13 @@ func WrongNode(m Made, w Waiter, events []corev1.Event, held map[string]int, a, 
 	if len(events) == 0 {
 		c.voidf("observation-requirement", "the scheduler recorded no FailedScheduling event of %s", m.Name)
 	}
-	for _, p := range w.Pods {
+	pods, claims := w.versions()
+	for _, p := range pods {
 		if p.Spec.NodeName != "" || p.Status.Phase != corev1.PodPending {
 			c.fail("%s was %s on node %q at resourceVersion %s", p.Name, p.Status.Phase, p.Spec.NodeName, p.ResourceVersion)
 		}
 	}
-	for _, cl := range w.Claims {
+	for _, cl := range claims {
 		if cl.Status.Allocation != nil || len(cl.Status.ReservedFor) > 0 {
 			c.fail("claim %s was allocated or reserved at resourceVersion %s", cl.UID, cl.ResourceVersion)
 		}

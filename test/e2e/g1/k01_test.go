@@ -494,6 +494,7 @@ func (k *caseRun) watchRelays(ns string) (pods, claims *kind.Watch) {
 // they saw of Pod name and its claim.
 func (k *caseRun) waited(pods, claims *kind.Watch, name string) Waiter {
 	w := Waiter{PodsWhole: pods.Stop(), ClaimsWhole: claims.Stop()}
+	w.After, _ = k.relay("voip-ns1", name)
 	allPods, err := kind.Objects[corev1.Pod](pods.File)
 	if err != nil {
 		k.t.Fatal(err)

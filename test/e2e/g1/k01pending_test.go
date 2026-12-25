@@ -50,6 +50,10 @@ func running(name, pool, device string) Relay {
 	return r
 }
 
+func waiter(pods []corev1.Pod, claims []resourceapi.ResourceClaim, podsWhole, claimsWhole bool) Waiter {
+	return Waiter{Pods: pods, Claims: claims, PodsWhole: podsWhole, ClaimsWhole: claimsWhole}
+}
+
 func TestPendingReason(t *testing.T) {
 	scheduled := pending(x2)
 	scheduled.Spec.NodeName = "worker"
@@ -62,23 +66,46 @@ func TestPendingReason(t *testing.T) {
 		running []Relay
 		want    runjson.JudgmentResult
 	}{
-		{"pending for DRA", Waiter{[]corev1.Pod{pending(""), pending(x2)}, make([]resourceapi.ResourceClaim, 2), true, true},
+		{"pending for DRA", waiter([]corev1.Pod{pending(""), pending(x2)}, make([]resourceapi.ResourceClaim, 2), true, true),
 			[]Relay{running("relay-1", "pool-a", "a0"), running("relay-2", "pool-b", "b0")}, "holds"},
-		{"watch broke", Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), false, true}, nil, "void"},
-		{"claim watch broke", Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), true, false}, nil, "void"},
-		{"watch broke before the scheduler", Waiter{[]corev1.Pod{pending("")}, make([]resourceapi.ResourceClaim, 1), false, true}, nil, "void"},
-		{"scheduled before the watch broke", Waiter{[]corev1.Pod{pending(x2), scheduled}, make([]resourceapi.ResourceClaim, 1), false, true}, nil, "fail"},
-		{"claim watch broke, no reason", Waiter{[]corev1.Pod{pending("")}, make([]resourceapi.ResourceClaim, 1), true, false}, nil, "fail"},
-		{"scheduled", Waiter{[]corev1.Pod{pending(x2), scheduled}, make([]resourceapi.ResourceClaim, 1), true, true}, nil, "fail"},
-		{"watch broke before the Pod, claim allocated", Waiter{nil, []resourceapi.ResourceClaim{allocated}, false, true}, nil, "fail"},
-		{"claim allocated", Waiter{[]corev1.Pod{pending(x2)}, []resourceapi.ResourceClaim{allocated}, true, true}, nil, "fail"},
-		{"short of CPU", Waiter{[]corev1.Pod{pending("0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 cannot allocate all claims, 1 Insufficient cpu.")},
-			make([]resourceapi.ResourceClaim, 1), true, true}, nil, "fail"},
-		{"one device twice", Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), true, true},
+		{"watch broke", waiter([]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), false, true), nil, "void"},
+		{"claim watch broke", waiter([]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), true, false), nil, "void"},
+		{"watch broke before the scheduler", waiter([]corev1.Pod{pending("")}, make([]resourceapi.ResourceClaim, 1), false, true), nil, "void"},
+		{"scheduled before the watch broke", waiter([]corev1.Pod{pending(x2), scheduled}, make([]resourceapi.ResourceClaim, 1), false, true), nil, "fail"},
+		{"claim watch broke, no reason", waiter([]corev1.Pod{pending("")}, make([]resourceapi.ResourceClaim, 1), true, false), nil, "fail"},
+		{"scheduled", waiter([]corev1.Pod{pending(x2), scheduled}, make([]resourceapi.ResourceClaim, 1), true, true), nil, "fail"},
+		{"watch broke before the Pod, claim allocated", waiter(nil, []resourceapi.ResourceClaim{allocated}, false, true), nil, "fail"},
+		{"claim allocated", waiter([]corev1.Pod{pending(x2)}, []resourceapi.ResourceClaim{allocated}, true, true), nil, "fail"},
+		{"short of CPU", waiter([]corev1.Pod{pending("0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 cannot allocate all claims, 1 Insufficient cpu.")},
+			make([]resourceapi.ResourceClaim, 1), true, true), nil, "fail"},
+		{"one device twice", waiter([]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), true, true),
 			[]Relay{running("relay-1", "pool-a", "a0"), running("relay-2", "pool-a", "a0")}, "fail"},
-		{"reserved for another Pod", Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), true, true}, []Relay{other}, "fail"},
+		{"reserved for another Pod", waiter([]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), true, true), []Relay{other}, "fail"},
 	} {
 		if o := PendingReason(tc.w, tc.running, 2, 1); o.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+// What was there once a broken watch had stopped can still fail the run.
+func TestPendingReasonAfter(t *testing.T) {
+	scheduled, allocated := pending(x2), running("relay-3", "pool-a", "a1").Claim
+	scheduled.Spec.NodeName, allocated.Name = "worker", "relay-3-endpoint"
+	for _, tc := range []struct {
+		name  string
+		after Relay
+		want  runjson.JudgmentResult
+	}{
+		{"not read", Relay{}, "void"},
+		{"still waiting", Relay{Pod: pending(x2)}, "void"},
+		{"scheduled", Relay{Pod: scheduled}, "fail"},
+		{"no reason", Relay{Pod: pending("")}, "fail"},
+		{"claim allocated", Relay{Pod: pending(x2), Claim: allocated}, "fail"},
+	} {
+		w := waiter([]corev1.Pod{pending("")}, make([]resourceapi.ResourceClaim, 1), false, false)
+		w.After = tc.after
+		if o := PendingReason(w, nil, 2, 1); o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
 		}
 	}
@@ -117,7 +144,7 @@ func TestWhichWatchBroke(t *testing.T) {
 		{false, true, "Pod", "claim"},
 		{true, false, "claim", "Pod"},
 	} {
-		w := Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), tc.podsWhole, tc.claimsWhole}
+		w := waiter([]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), tc.podsWhole, tc.claimsWhole)
 		event := []corev1.Event{{Message: k02Message}}
 		for _, o := range []Observation{PendingReason(w, nil, 2, 1), WrongNode(made("relay-b", "worker2"), w, event, map[string]int{"worker2": 1}, "worker", "worker2", 3)} {
 			got := fmt.Sprint(o.Reasons)

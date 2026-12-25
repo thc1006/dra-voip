@@ -79,6 +79,9 @@ func TestWrongNode(t *testing.T) {
 			w.Pods = append(w.Pods, scheduled)
 		}, "void"},
 		{"watch broke", func(_ *Made, w *Waiter, _ *[]corev1.Event, _ map[string]int) { w.PodsWhole = false }, "void"},
+		{"watch broke, scheduled after", func(_ *Made, w *Waiter, _ *[]corev1.Event, _ map[string]int) {
+			w.PodsWhole, w.After = false, running("relay-b", "pool-b", "b0")
+		}, "fail"},
 		{"claim watch broke", func(_ *Made, w *Waiter, _ *[]corev1.Event, _ map[string]int) { w.ClaimsWhole = false }, "void"},
 		{"no scheduling event", func(_ *Made, _ *Waiter, e *[]corev1.Event, _ map[string]int) { *e = nil }, "void"},
 		{"scheduled on a", func(_ *Made, w *Waiter, _ *[]corev1.Event, _ map[string]int) {
