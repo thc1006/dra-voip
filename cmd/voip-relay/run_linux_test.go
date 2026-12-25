@@ -461,7 +461,7 @@ func TestProtocol2Drains(t *testing.T) {
 }
 
 // The log shows each connection to dra-voip-node: after a restart, one
-// more.
+// more, and none for a dial that fails.
 func TestLogsConnections(t *testing.T) {
 	b := hostBlock(t)
 	b.RelayBackend.Port = relaytest.Reserve(t)
@@ -499,6 +499,9 @@ func TestLogsConnections(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// Long enough for a dial that fails, 500 ms after the end.
+	time.Sleep(time.Second)
+	connected(1)
 	s, err := authority.Listen(mountDir, node{reply, make(chan string, 100)}, func(string, int, int) error { return nil })
 	if err != nil {
 		t.Fatal(err)
