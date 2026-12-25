@@ -112,6 +112,9 @@ func TestM10(t *testing.T) {
 		{"another call ended before the cutoff", "PASS", "", func(l *Late) {
 			l.Gate = slices.Insert(l.Gate, 3, capture.UDP{At: ms(1500), Payload: ng("k15", "command", "delete", "call-id", "b1")})
 		}},
+		{"A's delete by the gate", "PASS", "", func(l *Late) { l.Journal[0].ID, l.Journal[1].ID = "", "" }},
+		{"another call's delete by the gate", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].ID, l.Journal[1].CallID = "", "c9" }},
+		{"A's delete by the gate, warned", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].ID, l.Journal[1].Warning = "", true }},
 		{"gate.pcap unreadable", "INVALID", "captures: gate", func(l *Late) { l.Gate, l.GateErr = nil, errors.New("gate.pcap: cut") }},
 		{"forwarded", "FAIL", "carries x1 under cookie e-12", forwarded},
 		{"forwarded, a packet lost", "FAIL", "carries x1 under cookie e-12", func(l *Late) { forwarded(l); l.BackendErr = errors.New("1 dropped") }},

@@ -159,6 +159,18 @@ func TestM11(t *testing.T) {
 		{"X's delete lost", "INVALID", "1 dropped", func(r *Raced) { r.Journal[0].ID, r.GateErr = "r0", errors.New("1 dropped") }},
 		{"sealed early", "FAIL", "sealed before x1", func(r *Raced) { r.Journal[0].Kind, r.Journal[1].Kind = journal.Seal, journal.Reply }},
 		{"not held, new call after the close", "FAIL", "first offer of c9", func(r *Raced) { r.Hold = nil; newOffer("c9", "e-9")(r) }},
+		// Held past the deadline, the gate deletes X itself.
+		{"X's tombstone cleared", "INVALID", "outcome unknown", func(r *Raced) {
+			r.Gate[1].Payload = ng("k3", "result", "error", "error-reason", "no NG reply within 500ms, outcome unknown")
+			r.Journal = []journal.Record{{Kind: journal.Request, ID: "o3", CallID: "x1"}, {Kind: journal.Unknown, ID: "o3", CallID: "x1"},
+				{Kind: journal.TombstoneSet, CallID: "x1"}, {Kind: journal.TombstoneClear, CallID: "x1"}, {Kind: journal.Seal}}
+		}},
+		{"X's tombstone cleared after the seal", "FAIL", "sealed before x1", func(r *Raced) {
+			r.Journal = []journal.Record{{Kind: journal.TombstoneSet, CallID: "x1"}, {Kind: journal.Seal}, {Kind: journal.TombstoneClear, CallID: "x1"}}
+		}},
+		{"another tombstone cleared", "FAIL", "sealed before x1", func(r *Raced) {
+			r.Journal = []journal.Record{{Kind: journal.TombstoneSet, CallID: "x1"}, {Kind: journal.TombstoneClear, CallID: "c0"}, {Kind: journal.Seal}}
+		}},
 		{"X not held and refused", "INVALID", "not between", func(r *Raced) {
 			r.Hold, r.Gate, r.Journal = nil, r.Gate[:1], r.Journal[1:]
 			r.Backend[0].Messages, r.Backend[1].Messages = r.Backend[0].Messages[:1], nil
