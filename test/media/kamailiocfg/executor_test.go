@@ -164,7 +164,8 @@ func TestExecutor(t *testing.T) {
 	}
 	dir := t.TempDir()
 	e, err := executor.Open(dir, c, db, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
-		RelayEpochs: registrable(relay("claim-1"), relay("claim-2")), Warn: event, Note: event})
+		RelayEpochs:        registrable(relay("claim-1"), relay("claim-2")),
+		EndpointOwnerships: owned("127.0.0.1", authorities{a.set}), Warn: event, Note: event})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +342,8 @@ func TestExecutorRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		e, err := executor.Open(dir, c, db, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
-			RelayEpochs: registrable(v1alpha1.SetAuthority{Spec: v1alpha1.SetAuthoritySpec{SetID: 7, ClaimUID: "claim-1", Epoch: testEpoch}}), Warn: event, Note: event})
+			RelayEpochs:        registrable(v1alpha1.SetAuthority{Spec: v1alpha1.SetAuthoritySpec{SetID: 7, ClaimUID: "claim-1", Epoch: testEpoch}}),
+			EndpointOwnerships: owned("127.0.0.1", authorities{a.set}), Warn: event, Note: event})
 		if err != nil {
 			t.Fatal(err)
 		}

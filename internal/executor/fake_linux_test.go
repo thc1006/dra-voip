@@ -237,6 +237,7 @@ type fakeAPI struct {
 	set      *v1alpha1.SetAuthority
 	epochs   []v1alpha1.RelayEpoch
 	eos      []v1alpha1.EndpointOwnership
+	eosErr   error // of a List of eos
 	listErr  error
 	termGets int
 	setLists int
@@ -358,6 +359,9 @@ func (f fakeEpochs) UpdateStatus(_ context.Context, re *v1alpha1.RelayEpoch) (*v
 type fakeEOs struct{ *fakeAPI }
 
 func (f fakeEOs) List(context.Context, metav1.ListOptions) (*v1alpha1.EndpointOwnershipList, error) {
+	if f.eosErr != nil {
+		return nil, f.eosErr
+	}
 	l := &v1alpha1.EndpointOwnershipList{}
 	for _, eo := range f.eos {
 		l.Items = append(l.Items, *eo.DeepCopy())
