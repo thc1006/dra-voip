@@ -70,7 +70,7 @@ case $* in
   exit 1 ;;
 # relay-1's relay container has ended from the second read after a kill.
 *"get -n voip-ns1 pod relay-1 -o json"*)
-  [[ -e $T/killed ]] || { cat "$T/relay-1.json"; exit 0; }
+  [[ -e $T/killed && -z ${FAKE_RUNS_ON:-} ]] || { cat "$T/relay-1.json"; exit 0; }
   echo >>"$T/reads"
   (($(wc -l <"$T/reads") >= 2)) || { cat "$T/relay-1.json"; exit 0; }
   # Once voip-controller is new, relay-1 reads as another Pod.
@@ -141,7 +141,7 @@ case $* in
   # The answer shows once the driver saw the restart.
   [[ ! -e $T/restart-seen || ${FAKE_ANSWER:-} == none ]] || echo 'dravoip-event {"seq":3,"kind":"authorize-result","data":{"claim":"uid-s1","result":"'"${FAKE_ANSWER:-AlreadyAuthorized}"'"}}'
   # Quarantined shows from the second log read after a kill.
-  if [[ -e $T/killed ]]; then
+  if [[ -e $T/killed && -z ${FAKE_RUNS_ON:-} ]]; then
     echo >>"$T/logreads"
     if (($(wc -l <"$T/logreads") >= 2)); then
       echo 'dravoip-event {"seq":4,"kind":"block-state","data":{"block":"b1","from":"Serving","to":"Quarantined"}}'
@@ -737,6 +737,10 @@ rm -f "$T/killed" "$T/scripts" "$T/listings" "$T/reads" "$T/logreads" "$T/exec.a
 bash -c 'exec -a /opt/voip-relay/voip-relay /bin/sleep 300' &
 argv=$!
 echo "$argv" >"$T/tree.pid"
+# A relay that runs on after the kill is left for the judge.
+drive "$T/root/test/e2e/g2/f06.sh" STAGE=stage FAKE_RUNS_ON=1
+[[ -s $T/out/relay-1.json && -s $T/out/node-end.log && -s $T/out/objects/blockquarantines.json ]] || fail "f06, relay-1 runs on: $(ls "$T/out")"
+rm -f "$T/killed" "$T/scripts" "$T/listings" "$T/reads" "$T/logreads" "$T/exec.args"
 drive "$T/root/test/e2e/g2/f06.sh" STAGE=stage
 kill "$argv"
 [[ $(cat "$T/exec.args" 2>/dev/null) == "c1 /opt/voip-relay/voip-relay 300" ]] ||

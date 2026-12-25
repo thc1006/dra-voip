@@ -20,8 +20,8 @@
 # workerdrv.sh picks. A second voip-relay starts in relay-1's running
 # relay container with the argv of its first process, and its exit and
 # output go to exec.json. Then relay-1's RTPengine is killed, and the
-# driver waits until the container ends and dra-voip-node quarantines
-# the block. OUT_DIR gets what F06 in test/e2e/g2 reads.
+# driver waits up to 300 s for the container's end and up to 120 s for
+# dra-voip-node to quarantine the block. OUT_DIR gets what F06 in test/e2e/g2 reads.
 
 set -o errexit -o nounset -o pipefail
 
@@ -77,8 +77,8 @@ jq -n --arg c "$container" --argjson rc "$rc" --arg out "$output" '{container: $
 
 step "the kill of relay-1's rtpengine"
 kill_listed "$node" procs-before.txt rtpengine kill.json
-await 300 "the end of relay-1's relay container" ended
-await 120 "Quarantined $block" quarantined
+try_await 300 ended || step "relay-1's relay container did not end within 300 s"
+try_await 120 quarantined || step "$block not Quarantined within 120 s"
 
 step "what the run left"
 kc get -n voip-ns1 pod relay-1 -o json >"$out/relay-1.json"

@@ -18,6 +18,7 @@ package g2
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,10 +47,16 @@ func execRun() Exec {
 	r := numbered("block-state", `{"block":"b1","from":"Starting","to":"Serving"}`, "block-state", `{"block":"b1","from":"Serving","to":"Quarantined"}`)
 	return Exec{Before: running, After: ended, Claim: secondStart().Claim,
 		ExecContainer: "c1", ExecRC: 1, ExecOutput: "voip-relay run: gateIngress: listen udp 10.0.0.1:20000: bind: address already in use",
-		Killed: Process{PID: 40, Ticks: 100, Comm: "rtpengine"}, KillTicks: 5000, Alive: true,
+		Killed: Process{PID: 40, Ticks: 100, Comm: "rtpengine"}, KillTicks: 5000, KilledAt: time.Unix(99, 0), Alive: true,
 		Samples:      []Process{{30, 90, "voip-relay"}, {40, 100, "rtpengine"}, {40, 100, "rtpengine"}},
-		SampledUntil: time.Unix(101, 0), Record: r, Mark: r[0],
+		SampledUntil: time.Unix(101, 0), ListedAt: time.Unix(99, 0), Record: r, Mark: r[0],
 		Quarantines: []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "b1", Reason: "UnplannedEnd"}}}}
+}
+
+// runsOn makes relay-1's container of e run on until the samples end,
+// 300 s after the kill.
+func runsOn(e *Exec) {
+	e.After, e.SampledUntil, e.ListedAt = e.Before, time.Unix(399, 0), time.Unix(399, 0)
 }
 
 func TestExec(t *testing.T) {
@@ -66,7 +73,11 @@ func TestExec(t *testing.T) {
 		{"no exec container", func(e *Exec) { e.ExecContainer = "" }, "void", "holds", "holds"},
 		{"killed process gone", func(e *Exec) { e.Alive = false }, "void", "holds", "holds"},
 		{"killed another process", func(e *Exec) { e.Killed.Comm = "voip-relay" }, "void", "void", "holds"},
-		{"container still running", func(e *Exec) { e.After = e.Before }, "void", "holds", "holds"},
+		{"container still running", runsOn, "holds", "holds", "fail"},
+		{"container still running, killed process gone", func(e *Exec) { runsOn(e); e.Alive = false }, "void", "holds", "fail"},
+		{"container still running, record with a gap", func(e *Exec) { runsOn(e); e.Record = e.Record[1:] }, "holds", "holds", "fail"},
+		{"container gone, not yet in the API", func(e *Exec) { runsOn(e); e.ListedAt = time.Unix(99, 0) }, "holds", "holds", "void"},
+		{"container running when the samples end early", func(e *Exec) { runsOn(e); e.SampledUntil, e.ListedAt = time.Unix(100, 0), time.Unix(100, 0) }, "holds", "holds", "void"},
 		{"relay-1 not Ready", func(e *Exec) { e.Before.Status.Conditions = nil }, "void", "holds", "holds"},
 		{"second voip-relay exited 0", func(e *Exec) { e.ExecRC, e.ExecOutput = 0, "" }, "holds", "fail", "holds"},
 		{"still running at the timeout", func(e *Exec) { e.ExecRC, e.ExecOutput = 124, "" }, "holds", "fail", "holds"},
@@ -100,7 +111,10 @@ func TestExec(t *testing.T) {
 		{"container ended 0", func(e *Exec) { e.After.Status.ContainerStatuses[0].State.Terminated.ExitCode = 0 }, "holds", "holds", "fail"},
 		{"samples end early", func(e *Exec) { e.SampledUntil = time.Unix(90, 0) }, "holds", "holds", "void"},
 		{"record with a gap", func(e *Exec) { e.Record = e.Record[1:] }, "holds", "holds", "void"},
-		{"never quarantined", func(e *Exec) { e.Record = e.Record[:1] }, "holds", "holds", "fail"},
+		{"never quarantined", func(e *Exec) { e.Record, e.Quarantines = e.Record[:1], nil }, "holds", "holds", "fail"},
+		{"record ends before the BlockQuarantine", func(e *Exec) {
+			e.Record, e.Quarantines[0].CreationTimestamp = e.Record[:1], metav1.NewTime(time.Unix(100, 0))
+		}, "holds", "holds", "void"},
 		{"out of Quarantined", func(e *Exec) { add(e, "block-state", `{"block":"b1","from":"Quarantined","to":"Cleaning"}`) }, "holds", "holds", "fail"},
 		{"another block leaves Quarantined", func(e *Exec) { add(e, "block-state", `{"block":"b0","from":"Quarantined","to":"Cleaning"}`) }, "holds", "holds", "holds"},
 		{"no BlockQuarantine", func(e *Exec) { e.Quarantines = nil }, "holds", "holds", "fail"},
@@ -124,7 +138,7 @@ func execFiles(t *testing.T, e Exec) map[string]any {
 	t.Helper()
 	return map[string]any{"relay-1-before.json": e.Before, "relay-1.json": e.After, "claim-relay-1.json": e.Claim,
 		"exec.json": map[string]any{"container": e.ExecContainer, "rc": e.ExecRC, "output": e.ExecOutput},
-		"kill.json": map[string]any{"pid": e.Killed.PID, "startTicks": e.Killed.Ticks, "comm": e.Killed.Comm, "alive": e.Alive, "atTicks": e.KillTicks},
+		"kill.json": map[string]any{"pid": e.Killed.PID, "startTicks": e.Killed.Ticks, "comm": e.Killed.Comm, "alive": e.Alive, "at": e.KilledAt.UnixNano(), "atTicks": e.KillTicks},
 		"mark.json": e.Mark, "objects/blockquarantines.json": v1alpha1.BlockQuarantineList{Items: e.Quarantines},
 		"samples-relay-1.tsv": samplesFile(e.Samples, e.SampledUntil), "node-end.log": logFile(t, e.Record)}
 }
@@ -151,6 +165,25 @@ func TestF06(t *testing.T) {
 			e.Samples = append(e.Samples, Process{41, e.KillTicks, "rtpengine"})
 			return execFiles(t, e)
 		}(), []string{"f06-precondition holds", "f06-exec-refused holds", "f06-no-child-restart fail"}},
+		{"exec, child restarted in a container that runs on", "exec", func() map[string]any {
+			e := execRun()
+			e.After, e.Record, e.Quarantines = e.Before, e.Record[:1], nil
+			e.Samples = append(e.Samples, Process{41, e.KillTicks + 1, "rtpengine"})
+			return execFiles(t, e)
+		}(), []string{"f06-precondition holds", "f06-exec-refused holds", "f06-no-child-restart fail"}},
+		{"exec, container runs on", "exec", func() map[string]any {
+			e := execRun()
+			runsOn(&e)
+			files := execFiles(t, e)
+			at := e.ListedAt.UnixNano()
+			files["samples-relay-1.tsv"] = fmt.Sprintf("%s%d 30 90 voip-relay\n# at %d rc 0\n", samplesFile(e.Samples, e.SampledUntil), at, at)
+			return files
+		}(), []string{"f06-precondition holds", "f06-exec-refused holds", "f06-no-child-restart fail"}},
+		{"exec, container gone, not yet in the API", "exec", func() map[string]any {
+			e := execRun()
+			runsOn(&e)
+			return execFiles(t, e)
+		}(), []string{"f06-precondition holds", "f06-exec-refused holds", "f06-no-child-restart void"}},
 		{"exec could not start", "exec", func() map[string]any {
 			e := execRun()
 			e.ExecRC, e.ExecOutput = 125, "Error: no container"
