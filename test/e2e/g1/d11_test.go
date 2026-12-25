@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 	"strings"
@@ -147,6 +148,27 @@ func TestRebuildBeforeRegister(t *testing.T) {
 		{"the socket made before the spec", func(r *Reset) { r.Observer[5].Data, r.Observer[7].Data = r.Observer[7].Data, r.Observer[5].Data }, "fail"},
 		{"the spec never written back", func(r *Reset) { unwritten(r, true) }, "fail"},
 		{"the spec written back, the observer did not see it", func(r *Reset) { unwritten(r, false) }, "void"},
+		{"the spec kept and read back", func(r *Reset) {
+			unwritten(r, false)
+			r.Node[1].Data = []byte(`{"path":"other"}`)
+		}, "void"},
+		{"the spec written back only by the second process, unseen", func(r *Reset) {
+			restarted(r)
+			for _, i := range []int{1, 3} {
+				r.Node[i].Data = []byte(`{"path":"other"}`)
+			}
+			for i := range r.Observer {
+				if r.Observer[i].Kind == "inotify" {
+					r.Observer[i].Data = bytes.ReplaceAll(r.Observer[i].Data, []byte("claim-c1"), []byte("claim-x"))
+				}
+			}
+		}, "void"},
+		{"only another claim's spec written back", func(r *Reset) {
+			unwritten(r, false)
+			for i := range r.Node[1:4] {
+				r.Node[i+1].Data = []byte(`{"path":"/var/run/cdi/dra.voip-claim-x.json"}`)
+			}
+		}, "fail"},
 		{"the observer ready late", func(r *Reset) { r.Observer = stamp(r.Observer, 1000) }, "void"},
 		{"no ready line", func(r *Reset) { r.Observer[3].Kind = "watch" }, "void"},
 		{"an overflow", func(r *Reset) { r.Observer[4].Data = []byte(`{"mask":["IN_Q_OVERFLOW"]}`) }, "void"},
