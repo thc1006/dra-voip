@@ -163,6 +163,10 @@ func TestQuarantine(t *testing.T) {
 			*s = shared()
 			s.Whole, s.Claims = false, s.Claims[:1]
 		}, "void"},
+		{"claim not reserved for the second Pod by the end, nothing happens", func(s *Shared) {
+			*s = shared()
+			s.Claims, s.After = s.Claims[:1], s.Claims[1]
+		}, "void"},
 		{"the second Pod started, nothing happens", func(s *Shared) {
 			*s = shared()
 			s.Second.Status.ContainerStatuses = []corev1.ContainerStatus{{ContainerID: "containerd://c"}}
@@ -179,6 +183,10 @@ func TestQuarantine(t *testing.T) {
 		}, "fail"},
 		{"claim watch broke before the second Pod, quarantined without a BlockQuarantine", func(s *Shared) {
 			s.Whole, s.Claims, s.Quarantines = false, s.Claims[:1], nil
+		}, "fail"},
+		{"claim watch broke before the second Pod, which has the claim after, nothing happens", func(s *Shared) {
+			*s = shared()
+			s.Whole, s.Claims, s.After = false, s.Claims[:1], s.Claims[1]
 		}, "fail"},
 		{"claim watch broke before the second Pod, second bind", func(s *Shared) {
 			s.Whole, s.Claims = false, s.Claims[:1]
@@ -249,9 +257,16 @@ func TestNoSecondPrepare(t *testing.T) {
 		{"binding still there", func(s *Shared) { s.Unbound = false }, "void"},
 		{"second Pod on another node", func(s *Shared) { s.Second.Spec.NodeName = "worker2" }, "void"},
 		{"claim not reserved for the second Pod", func(s *Shared) { s.Claims = s.Claims[:1] }, "void"},
+		{"claim not reserved for the second Pod by the end", func(s *Shared) {
+			s.Claims, s.After = s.Claims[:1], s.Claims[1]
+		}, "void"},
 		{"claim watch broke", func(s *Shared) { s.Whole = false }, "void"},
 		{"claim watch broke, another device before", func(s *Shared) {
 			s.Whole, s.Claims[1].Status.Allocation.Devices.Results[0].Device = false, "a1"
+		}, "fail"},
+		{"claim watch broke, another device after", func(s *Shared) {
+			s.Whole, s.After = false, *s.Claims[1].DeepCopy()
+			s.After.Status.Allocation.Devices.Results[0].Device = "a1"
 		}, "fail"},
 		{"claim watch broke before the second Pod, dra-voip-node gets a Prepare", func(s *Shared) {
 			s.Whole, s.Claims = false, s.Claims[:1]

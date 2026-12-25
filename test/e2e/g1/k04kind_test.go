@@ -155,7 +155,7 @@ func (k *caseRun) watchNegative(rl Relay) []Observation {
 	k.t.Logf("Quarantined taint seen %v, %s after the BlockQuarantine's time %s", tainted, time.Since(at).Round(time.Millisecond), at)
 	s.End = time.Now()
 	w := k.waited(pw, cw, "relay-1")
-	s.Claims, s.Whole = w.Claims, w.ClaimsWhole
+	s.Claims, s.Whole, s.After = w.Claims, w.ClaimsWhole, w.After.Claim
 	var published resourceapi.ResourceSliceList
 	var bqs v1alpha1.BlockQuarantineList
 	var evs corev1.EventList
