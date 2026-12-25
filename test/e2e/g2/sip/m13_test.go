@@ -446,8 +446,8 @@ func TestM13(t *testing.T) {
 		t.Errorf("ua-b exited with 1: m13-sip %s, want void", obs[0].Result)
 	}
 	r.A.SIP = slices.DeleteFunc(slices.Clone(r.A.SIP), func(l SIPLine) bool { return l.Status == 200 && l.CSeq == 1 })
-	if obs, _ := M13(r, query); kinds(obs) != "m13-precondition void" {
-		t.Errorf("no 200 at ua-a: got %s, want m13-precondition void", kinds(obs))
+	if obs, _ := M13(r, query); !strings.Contains(fmt.Sprint(obs[0].Reasons), "requirement/m13-sip: ua-a's sip.log has no final response to its first INVITE") {
+		t.Errorf("no 200 at ua-a: m13-sip %s %q, want it void for that", obs[0].Result, obs[0].Reasons)
 	}
 }
 

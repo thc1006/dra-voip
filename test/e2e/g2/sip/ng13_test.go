@@ -216,8 +216,43 @@ func TestNG13(t *testing.T) {
 		t.Errorf("quiet first and last seconds: got %s, ng13-media %q; want ng13-media holds", kinds(obs), obs[2].Reasons)
 	}
 	r.A.SIP = slices.DeleteFunc(slices.Clone(r.A.SIP), func(l SIPLine) bool { return l.Status == 200 && l.CSeq == 1 })
-	if obs, _ := NG13(r); kinds(obs) != "ng13-precondition void" {
-		t.Errorf("no 200 at ua-a: got %s, want ng13-precondition void", kinds(obs))
+	if obs, _ := NG13(r); !strings.Contains(fmt.Sprint(obs[0].Reasons), "requirement/ng13-sip: ua-a's sip.log has no final response to its first INVITE") {
+		t.Errorf("no 200 at ua-a: ng13-sip %s %q, want it void for that", obs[0].Result, obs[0].Reasons)
+	}
+}
+
+// TestRefused has Kamailio answer ua-a's INVITE with 500 after the relay
+// took the offer.
+func TestRefused(t *testing.T) {
+	r, _ := ng13Run(t)
+	r.Bridge = slices.Clone(r.Bridge)
+	for i, u := range r.Bridge {
+		p := bytes.Replace(u.Payload, []byte("SIP/2.0 200 OK"), []byte("SIP/2.0 500 Error"), 1)
+		r.Bridge[i].Payload = bytes.Replace(p, []byte("CSeq: 1812 "), []byte("CSeq: 1 "), 1)
+	}
+	r.A.SIP = []SIPLine{r.A.SIP[0], {At: r.A.SIP[2].At, Start: "SIP/2.0 500 Error", Status: 500, CSeq: 1, Method: "INVITE"}}
+	r.B.SIP, r.A.Exit, r.B.Exit = r.B.SIP[:1], "1", "1"
+	r.A.In, r.A.Out, r.B.In, r.B.Out = nil, nil, nil, nil
+	nolog := r
+	nolog.A.SIP = nil
+	reinvite := r
+	reinvite.A.SIP = []SIPLine{{Sent: true, CSeq: 2, Method: "INVITE"}, {CSeq: 2, Status: 488, Method: "INVITE"}}
+	for _, c := range []struct {
+		name      string
+		run       Run
+		ng13, m13 string
+	}{
+		{"whole evidence", r, "fail holds void holds", "fail void void void holds"},
+		{"no capture", unread(r), "fail void void void", "fail void void void void"},
+		{"no sip.log of ua-a", nolog, "fail holds void holds", "fail void void void holds"},
+		{"neither", unread(nolog), "void void void void", "void void void void void"},
+		{"only a re-INVITE's 488 in ua-a's log", unread(reinvite), "void void void void", "void void void void void"},
+	} {
+		n, _ := NG13(c.run)
+		m, _ := M13(c.run, nil)
+		if resultsOf(n) != c.ng13 || resultsOf(m) != c.m13 {
+			t.Errorf("%s: NG13 %s, M13 %s; want %s and %s", c.name, resultsOf(n), resultsOf(m), c.ng13, c.m13)
+		}
 	}
 }
 
@@ -245,7 +280,7 @@ func TestNG13CutLog(t *testing.T) {
 		{"that and re-INVITE 2 at ua-b", odd, "fail [acceptance-limit/ng13-sip: re-INVITE 2 reached ua-b observation-requirement/ng13-sip: ua-a's sip.log has no BYE]"},
 		{"ua-b exited with 1", failed, `void [observation-requirement/ng13-sip: ua-b's sipua exited with "1", want 0]`},
 		{"an empty log of ua-b", empty, "void [observation-requirement/ng13-sip: ua-b's sip.log has no INVITE observation-requirement/ng13-sip: ua-b's sip.log has no BYE]"},
-		{"only the first line of ua-b's log", first, "void [observation-requirement/ng13-sip: ua-b's sip.log has no BYE]"},
+		{"only the first line of ua-b's log", first, "void [observation-requirement/ng13-sip: ua-b's sip.log has no BYE observation-requirement/ng13-sip: ua-b's sip.log has no final response to its first INVITE]"},
 		{"ua-b's log without its first line", replies, "void [observation-requirement/ng13-sip: ua-b's sip.log has no INVITE]"},
 	} {
 		obs, _ := NG13(c.run)
