@@ -214,7 +214,7 @@ case \$* in
 esac
 SH
 chmod +x "$F"/* "$T/stage2/bin"/*
-for v in starting boot-quiet; do
+for v in starting boot-quiet register-early; do
   rm -f "$T/reset"
   rc=0
   HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH "$root/hack/lab/d11.sh" "$v" "$T/stage2" "$T/$v" >"$T/out" 2>&1 </dev/null || rc=$?
@@ -224,10 +224,13 @@ for f in starting/before/state starting/after/state-relay-r starting/after/state
   boot-quiet/cooling/state boot-quiet/after/state-boot; do
   [[ $(cat "$T/$f.db" 2>/dev/null) == db ]] || { echo "FAIL: no $f.db" >&2; fails=$((fails + 1)); }
 done
-# Both installs run voip-controller on cp, from the image cp imported.
+# register-early renames faults.json into place.
+grep -q -F 'sudo tee /var/lib/dra-voip/faults.json.tmp && sudo mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json &&' "$T/calls" ||
+  { echo "FAIL: register-early: faults.json not renamed into place" >&2; fails=$((fails + 1)); }
+# Each install runs voip-controller on cp, from the image cp imported.
 want='--set images.controller=c@sha256:c0c0 --set-json controller.nodeSelector={"node-role.kubernetes.io/control-plane": ""}'
 want+=' --set-json controller.tolerations=[{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}]'
-if [[ $(grep -c -F -- "$want" "$T/helm.args") != 2 ]]; then
+if [[ $(grep -c -F -- "$want" "$T/helm.args") != 3 ]]; then
   echo "FAIL: voip-controller not on cp: $(cat "$T/helm.args")" >&2
   fails=$((fails + 1))
 fi

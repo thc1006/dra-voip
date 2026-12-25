@@ -23,9 +23,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"testing"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -136,6 +139,32 @@ func (k *caseRun) faults(node, entries string) {
 		k.t.Fatal(err)
 	}
 	k.save("faults", "harness-log", "faults.json", []byte(entries))
+}
+
+// TestFaultsRename wants faults to leave alone the file that a reader
+// opened before. It needs no cluster.
+func TestFaultsRename(t *testing.T) {
+	dir := t.TempDir()
+	node := filepath.Join(dir, "node")
+	// The runtime runs exec's command here, with node as /var/lib/dra-voip.
+	runtime := "#!/bin/sh\nshift 4\nscript=$(echo \"$1\" | sed 's,/var/lib/dra-voip,node,')\nshift\nexec sh -c \"$script\" \"$@\"\n"
+	if err := errors.Join(os.Mkdir(node, 0o755), os.WriteFile(filepath.Join(dir, "runtime"), []byte(runtime), 0o755),
+		os.WriteFile(filepath.Join(node, "faults.json"), []byte("old"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	open, err := os.Open(filepath.Join(node, "faults.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = open.Close() }()
+	k := &caseRun{t: t, c: &kind.Cluster{Root: dir, Runtime: filepath.Join(dir, "runtime")}, r: &VariantRun{}, dir: dir}
+	k.faults("worker", revokeFault)
+	if b, err := os.ReadFile(filepath.Join(node, "faults.json")); err != nil || string(b) != revokeFault {
+		t.Errorf("faults.json: %q, %v, want %q", b, err, revokeFault)
+	}
+	if b, err := io.ReadAll(open); err != nil || string(b) != "old" {
+		t.Errorf("the file open before: %q, %v, want it unchanged", b, err)
+	}
 }
 
 // installPrepare builds hack/demo/prepare static and copies it into
