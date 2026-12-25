@@ -18,17 +18,34 @@ package g0a
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // MediaSockets returns how many UDP sockets of this network namespace are
-// bound to r's address and media ports.
+// bound to r's address and media ports. Sockets that close during a longer
+// answer can make the count wrong, so MediaSockets asks for fewer ports at a
+// time until each answer fits in one short datagram.
 func MediaSockets(ctx context.Context, r topology.Relay) (int, error) {
-	d, err := sockdiag.Read(ctx, sockdiag.UDP)
+	d, err := sockdiag.ReadBound(ctx, sockdiag.UDP, r.IP, r.MediaMin, r.MediaMax)
 	if err != nil {
 		return 0, err
+	}
+	if !d.Complete {
+		if r.MediaMin == r.MediaMax {
+			return 0, fmt.Errorf("too many sockets on port %d to count", r.MediaMin)
+		}
+		lo, hi := r, r
+		lo.MediaMax = r.MediaMin + (r.MediaMax-r.MediaMin)/2
+		hi.MediaMin = lo.MediaMax + 1
+		n, err := MediaSockets(ctx, lo)
+		if err != nil {
+			return 0, err
+		}
+		m, err := MediaSockets(ctx, hi)
+		return n + m, err
 	}
 	n := 0
 	for _, s := range d.Sockets {
