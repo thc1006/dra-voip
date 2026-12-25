@@ -37,17 +37,18 @@ check() { # NAME COMMAND...
   else
     fails=$((fails + 1))
     echo "FAIL $name"
+    sed 's/^/  /' "$tmp/log"
   fi
 }
 
 # b02 DRIVER SCRIPT runs SCRIPT after sourcing DRIVER, in a new OUT_DIR,
-# and sets rc to its exit status.
+# sets rc to its exit status, and keeps its output for check.
 b02() {
   rm -rf "$tmp/out" && mkdir "$tmp/out"
   rc=0
   # shellcheck disable=SC2016 # expanded by the inner shell
   env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER bash -c '. "$1" "$2" || exit; '"$2" b02 "$here/$1" "$tmp/out" \
-    >/dev/null 2>&1 || rc=$?
+    >"$tmp/log" 2>&1 || rc=$?
 }
 
 # driver DRIVER ARGS ALL SOME checks expansion and last_look of DRIVER,
