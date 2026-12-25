@@ -345,7 +345,10 @@ func readShared(dir string) (Shared, error) {
 		if err != nil {
 			return s, err
 		}
-		r.Argv = strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
+		// The driver writes end after the argv, whose strings end with NUL.
+		if argv, whole := strings.CutSuffix(string(b), "\x00end\n"); whole {
+			r.Argv = strings.Split(argv, "\x00")
+		}
 		r.Unknown, r.Refused = offered(filepath.Join(dir, "ng-"+name+".journal"), offers[name].OfferID, offers[name].Unsent)
 	}
 	for _, name := range m03Scans {
