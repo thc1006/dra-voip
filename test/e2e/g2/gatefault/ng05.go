@@ -31,13 +31,11 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
-// Killed is what an NG05 run left: the hits, the point that held X's
-// offer, X's Call-ID, the segments of
-// the gate's connection to RTPengine on Port, the hold helper's events,
-// R's journal, the "rtpengine started" lines in R's log, and what became
-// of R and its block.
+// Killed is what an NG05 run left: the point that held X's offer, X's
+// Call-ID, the segments of the gate's connection to RTPengine on Port, the
+// hold helper's events, R's journal, the "rtpengine started" lines in R's
+// log, and what became of R and its block.
 type Killed struct {
-	Hits        []string
 	Point       string
 	Call        string
 	Segments    []capture.TCP
@@ -144,32 +142,56 @@ func noStale(kind string, k Killed) g1.Observation {
 	return g1.NewObservation(kind, fails, voids)
 }
 
-// replied says that R's journal has a Reply for X.
-func (k Killed) replied() bool {
-	return slices.ContainsFunc(k.Journal, func(r journal.Record) bool { return r.Kind == journal.Reply && r.CallID == k.Call })
+// killed reports whether hold.log shows RTPengine killed and gone. R must
+// then end without a seal.
+func (k Killed) killed() bool {
+	_, killed := At(k.Hold, "killed")
+	_, gone := At(k.Hold, "gone")
+	return killed && gone
+}
+
+// hit reports whether the point held X's first offer, by gatefault-hits or
+// by the hold helper, which waits for the hit. The helper's hit may be of a
+// later offer that a cut journal does not show.
+func (k Killed) hit() bool {
+	_, held := At(k.Hold, "hit "+k.Point)
+	return k.Kept.hit() || held && g2.ReadToEnd(k.Journal, k.JournalCut) && answeredFirst(k.Journal, k.Call) == ""
+}
+
+// replied adds a Reply for X in R's journal to f, and why the journal may
+// lack one. After a request with an unknown outcome and no reply the gate
+// ends, so none may follow.
+func (k Killed) replied(f *findings) {
+	if k.JournalCut != nil {
+		f.voids = append(f.voids, k.JournalCut.Error())
+	}
+	if slices.ContainsFunc(k.Journal, func(r journal.Record) bool { return r.Kind == journal.Reply && r.CallID == k.Call }) {
+		f.add(k.hit() || slices.Contains(unanswered(k.Journal, k.JournalCut), firstOfferID(k.Journal, k.Call)), "the journal has a Reply for "+k.Call)
+	}
+}
+
+// startedOnce adds to f that R did not start RTPengine once, or why its log
+// may lack a second start.
+func (k Killed) startedOnce(f *findings) {
+	switch {
+	case k.Started == 0:
+		f.voids = append(f.voids, "R's log has no rtpengine started line")
+	case k.Started > 1:
+		f.fails = append(f.fails, fmt.Sprintf("R's log has %d rtpengine started lines, want 1", k.Started))
+	}
+	if k.Cut != nil {
+		f.voids = append(f.voids, "relay-R.log: "+k.Cut.Error())
+	}
 }
 
 // NG05Ended judges ng05-ended: the gate journaled no reply for X, and R
 // started RTPengine once. One start, or none, in a log that was not read
 // whole does not show that there was no second.
 func NG05Ended(k Killed) g1.Observation {
-	var fails, voids []string
-	if k.replied() {
-		fails = append(fails, "the journal has a Reply for "+k.Call)
-	}
-	if k.JournalCut != nil {
-		voids = append(voids, k.JournalCut.Error())
-	}
-	switch {
-	case k.Started == 0:
-		voids = append(voids, "R's log has no rtpengine started line")
-	case k.Started > 1:
-		fails = append(fails, fmt.Sprintf("R's log has %d rtpengine started lines, want 1", k.Started))
-	}
-	if k.Cut != nil {
-		voids = append(voids, "relay-R.log: "+k.Cut.Error())
-	}
-	return g1.NewObservation("ng05-ended", fails, voids)
+	var f findings
+	k.replied(&f)
+	k.startedOnce(&f)
+	return g1.NewObservation("ng05-ended", f.fails, f.voids)
 }
 
 // NG05 judges an NG05 run from the files in dir. It does not judge what
@@ -184,8 +206,13 @@ func NG05(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{hitFirst(Precondition(k.Hits, k.Point+" pause"), k.Journal, k.Call), held("ng05-held", k), written("ng05-written", k),
-		noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept, true)}, obs...), nil
+	return append(k.rows(), obs...), nil
+}
+
+// rows are the observations of NG05 but Common's.
+func (k Killed) rows() []g1.Observation {
+	return []g1.Observation{k.Hit, held("ng05-held", k), written("ng05-written", k),
+		noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept, k.hit() || k.killed() || k.ended(k.Journal, k.JournalCut))}
 }
 
 // readKilled reads what a run left in dir whose helper killed RTPengine
@@ -193,9 +220,6 @@ func NG05(dir string) ([]g1.Observation, error) {
 func readKilled(dir, point string) (Killed, error) {
 	k := Killed{Point: point}
 	var err error
-	if k.Hits, err = ReadHits(filepath.Join(dir, "fault-hits.log")); err != nil {
-		return Killed{}, err
-	}
 	if k.Call, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
 		return Killed{}, err
 	}
@@ -215,5 +239,6 @@ func readKilled(dir, point string) (Killed, error) {
 	if k.Kept, err = readKept(dir); err != nil {
 		return Killed{}, err
 	}
+	k.Hit = hitFirst(Hits(dir, point+" pause"), k.Journal, k.Call)
 	return k, nil
 }

@@ -22,6 +22,8 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
@@ -31,7 +33,7 @@ import (
 // RTPengine's port from 1150 ms.
 func replaced() Replaced {
 	k := killed()
-	k.Point, k.Hits = "gate/offer-before-exchange", []string{"gate/offer-before-exchange pause"}
+	k.Point = "gate/offer-before-exchange"
 	k.Hold = []HoldEvent{{t0, "hit gate/offer-before-exchange"}, {ms(1000), "killed 4242"}, {ms(1100), "gone 4242"},
 		{ms(1120), "squat"}, {ms(1150), "listening"}, {ms(1199), "released gate/offer-before-exchange"}}
 	return Replaced{
@@ -42,9 +44,8 @@ func replaced() Replaced {
 }
 
 func m17(r Replaced) []g1.Observation {
-	return []g1.Observation{hitFirst(Precondition(r.Hits, "gate/offer-before-exchange pause"), r.Journal, r.Call), held("m17v2-held", r.Killed), M17Replaced(r),
-		written("m17v2-written", r.Killed), noStale("m17v2-no-stale", r.Killed), M17NoAccept(r), M17Ends(r),
-		quarantined("m17v2-quarantined", r.Kept, true)}
+	r.Hit = hitFirst(r.Hit, r.Journal, r.Call)
+	return r.rows()
 }
 
 func TestM17(t *testing.T) {
@@ -82,7 +83,29 @@ func TestM17(t *testing.T) {
 		{"R's log cut", "INVALID", "relay-R.log: the log ends", func(r *Replaced) { r.Cut = g1.LogCut([]byte("time=x")) }},
 		{"second RTPengine in a log cut", "FAIL", "2 rtpengine started", func(r *Replaced) { r.Started, r.Cut = 2, g1.LogCut([]byte("time=x")) }},
 		{"no quarantine", "FAIL", "no BlockQuarantine", func(r *Replaced) { r.Quarantines = nil }},
-		{"no hit", "INVALID", "fault-hits.log has []", func(r *Replaced) { r.Hits, r.Started = nil, 2 }},
+		{"no hit", "INVALID", "fault-hits.log has []", func(r *Replaced) { r.control() }},
+		{"no hit, block given out", "FAIL", "claim relay-4-claim got b1", func(r *Replaced) { r.control(); r.given() }},
+		{"no hit, R runs on", "FAIL", "does not end with", func(r *Replaced) {
+			r.control()
+			r.Journal, r.Relay.State = r.Journal[:2], corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+		}},
+		{"no hit, container running", "FAIL", "R's relay container did not end", func(r *Replaced) { r.control(); r.Relay.State.Terminated = nil }},
+		// Without the kill R may run on.
+		{"no hit, no kill", "INVALID", "nothing shows the fault", func(r *Replaced) {
+			r.control()
+			r.Hold, r.Journal, r.Relay.State.Terminated, r.Quarantines = nil, r.Journal[:2], nil, nil
+		}},
+		{"no hits file, no Unknown", "FAIL", "does not end with", func(r *Replaced) { r.Hit, r.Journal[1].Kind = noHit(), journal.Request }},
+		{"no hits file, reply journaled", "FAIL", "Reply for x1", func(r *Replaced) { r.Hit, r.Journal[1].Kind = noHit(), journal.Reply }},
+		{"no hits file, reply journaled, journal cut", "INVALID", "nothing shows the fault", func(r *Replaced) {
+			r.Hit, r.Journal[1].Kind, r.Journal, r.JournalCut = noHit(), journal.Reply, r.Journal[:2], errJournalCut
+		}},
+		{"no hits file, journal cut, block given out", "FAIL", "claim relay-4-claim got b1", func(r *Replaced) {
+			r.Hit, r.Journal, r.JournalCut = noHit(), r.Journal[:2], errJournalCut
+			r.given()
+		}},
+		{"no hit, second RTPengine", "FAIL", "2 rtpengine started", func(r *Replaced) { r.Hit, r.Started = noHit(), 2 }},
+		{"no hit, accepted", "FAIL", "got a connection", func(r *Replaced) { r.Hit, r.Accepts = noHit(), []string{"accept 1797740502 127.0.0.1:40001 0"} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := replaced()
@@ -119,7 +142,7 @@ func TestM17KindRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"gatefault-precondition holds", "m17v2-held holds", "m17v2-replaced holds", "m17v2-written holds",
+	want := []string{"gatefault-hits holds", "m17v2-held holds", "m17v2-replaced holds", "m17v2-written holds",
 		"m17v2-no-stale holds", "m17v2-no-accept holds", "m17v2-ends holds", "m17v2-quarantined holds", "gatefault-image void",
 		"gatefault-leak holds"}
 	if got := kinds(obs); !slices.Equal(got, want) {

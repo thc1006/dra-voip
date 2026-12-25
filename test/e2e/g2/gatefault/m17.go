@@ -92,33 +92,20 @@ func M17Replaced(r Replaced) g1.Observation {
 // relay container ended, and R started RTPengine once. One start, or none,
 // in a log that was not read whole does not show that there was no second.
 func M17Ends(r Replaced) g1.Observation {
-	var fails, voids []string
+	var f findings
 	want := []journal.Kind{journal.Request, journal.Unknown, journal.TombstoneSet, journal.Terminated}
-	if r.JournalCut != nil {
-		voids = append(voids, r.JournalCut.Error())
-	}
 	n := len(r.Journal)
 	if g2.ReadToEnd(r.Journal, r.JournalCut) && (n < len(want) || !slices.EqualFunc(r.Journal[n-len(want):], want, func(rec journal.Record, k journal.Kind) bool {
 		return rec.Kind == k && (k == journal.Terminated || rec.CallID == r.Call)
 	})) {
-		fails = append(fails, fmt.Sprintf("the journal does not end with %v of %s", want, r.Call))
+		f.add(r.hit() || r.killed() && !hasKind(r.Journal, journal.Terminated), fmt.Sprintf("the journal does not end with %v of %s", want, r.Call))
 	}
-	if r.replied() {
-		fails = append(fails, "the journal has a Reply for "+r.Call)
-	}
+	r.replied(&f)
 	if r.Relay.State.Terminated == nil {
-		fails = append(fails, "R's relay container did not end")
+		f.add(r.hit() || r.killed() || hasKind(r.Journal, journal.Terminated), "R's relay container did not end")
 	}
-	switch {
-	case r.Started == 0:
-		voids = append(voids, "R's log has no rtpengine started line")
-	case r.Started > 1:
-		fails = append(fails, fmt.Sprintf("R's log has %d rtpengine started lines, want 1", r.Started))
-	}
-	if r.Cut != nil {
-		voids = append(voids, "relay-R.log: "+r.Cut.Error())
-	}
-	return g1.NewObservation("m17v2-ends", fails, voids)
+	r.startedOnce(&f)
+	return g1.NewObservation("m17v2-ends", f.fails, f.voids)
 }
 
 // M17NoAccept judges m17v2-no-accept: the listener on RTPengine's port
@@ -152,7 +139,12 @@ func M17(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{hitFirst(Precondition(k.Hits, k.Point+" pause"), k.Journal, k.Call), held("m17v2-held", k), M17Replaced(r),
-		written("m17v2-written", k), noStale("m17v2-no-stale", k), M17NoAccept(r), M17Ends(r),
-		quarantined("m17v2-quarantined", k.Kept, true)}, obs...), nil
+	return append(r.rows(), obs...), nil
+}
+
+// rows are the observations of M17's replaced variant but Common's.
+func (r Replaced) rows() []g1.Observation {
+	return []g1.Observation{r.Hit, held("m17v2-held", r.Killed), M17Replaced(r),
+		written("m17v2-written", r.Killed), noStale("m17v2-no-stale", r.Killed), M17NoAccept(r), M17Ends(r),
+		quarantined("m17v2-quarantined", r.Kept, r.hit() || r.killed() || r.ended(r.Journal, r.JournalCut))}
 }
