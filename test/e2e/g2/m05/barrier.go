@@ -38,7 +38,7 @@ var rtpengineLine = regexp.MustCompile(`^\[(\d+)\.(\d{6})\] \w+: (?:\[([^\]]+)\]
 // not shut down before that line. The gate seals R's journal only after a
 // list in which RTPengine has no call.
 func dropped(c5 call, relayLog []byte, epoch string) g1.Observation {
-	var fails []string
+	var fails, voids []string
 	var drained, statsAt, listAt time.Time
 	var down []string
 	for line := range bytes.Lines(relayLog) {
@@ -66,13 +66,15 @@ func dropped(c5 call, relayLog []byte, epoch string) g1.Observation {
 	switch {
 	case drained.IsZero():
 		fails = append(fails, "R's log has no drained line of epoch "+epoch)
+	case len(c5.ids) == 0:
+		voids = append(voids, "the bridge capture has no message of c5")
 	case statsAt.IsZero() || !statsAt.Before(listAt):
 		fails = append(fails, fmt.Sprintf("RTPengine dropped c5 at %v, not before the gate's last list at %v", statsAt, listAt))
 	}
 	for _, l := range down {
 		fails = append(fails, "RTPengine shut down before the drain ended: "+l)
 	}
-	return g1.NewObservation("m05-c5-dropped", fails, nil)
+	return g1.NewObservation("m05-c5-dropped", fails, voids)
 }
 
 // drain judges m05-drain from what g2.Drained and g2.Ordered say of R's

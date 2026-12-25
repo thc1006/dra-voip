@@ -23,8 +23,14 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
+
+// late returns what the rows read of a run whose captures are whole.
+func late(records []journal.Record, sent []ngstream.Message) gatefault.Late {
+	return gatefault.Late{Journal: records, Backend: []ngstream.Direction{{Messages: sent}}}
+}
 
 // answeredC2 returns c2 with an offer before the cutoff at 40 s and its
 // answer after it, R's journal records with both accepted, and the
@@ -82,7 +88,7 @@ func TestM05C2Answer(t *testing.T) {
 		if tc.change != nil {
 			records, sent = tc.change(&c2, records, sent)
 		}
-		want(t, tc.name, "m05-c2-answer", answered(c2, sec(40), records, nil, sent), "fail", tc.fail)
+		want(t, tc.name, "m05-c2-answer", answered(c2, sec(40), late(records, sent)), "fail", tc.fail)
 	}
 }
 
@@ -112,7 +118,7 @@ func TestM05C1Dialog(t *testing.T) {
 	// its resume and its delete.
 	commands := []string{"offer", "answer", "offer", "answer", "offer", "answer", "delete"}
 	at := []float64{1, 2, 45, 45.1, 50, 50.1, 80}
-	var c1 call
+	c1 := call{ids: []string{"m05c1-a"}}
 	var records []journal.Record
 	var sent []ngstream.Message
 	c1.ng = map[string][]ngstream.Message{}
@@ -124,13 +130,13 @@ func TestM05C1Dialog(t *testing.T) {
 		records = append(records, journal.Record{Kind: journal.Request, ID: id, CallID: "m05c1-a"}, journal.Record{Kind: journal.Reply, ID: id, CallID: "m05c1-a", Result: "ok"})
 		sent = append(sent, ngstream.Message{At: sec(at[i]), Cookie: "g-" + id, Value: v})
 	}
-	want(t, "held, resumed and ended on R", "m05-c1-dialog", dialog(c1, sec(40), records, nil, sent), "fail", "")
+	want(t, "held, resumed and ended on R", "m05-c1-dialog", dialog(c1, sec(40), late(records, sent)), "fail", "")
 	for i, reason := range map[int]string{4: "the offer under cookie 4_1", 5: "the answer under cookie 5_1", 6: "the delete under cookie 6_1"} {
 		refused := slices.Clone(records)
 		refused[2*i+1].Result = "error"
-		want(t, reason+" refused", "m05-c1-dialog", dialog(c1, sec(40), refused, nil, sent), "fail", reason)
+		want(t, reason+" refused", "m05-c1-dialog", dialog(c1, sec(40), late(refused, sent)), "fail", reason)
 	}
 	withR2 := c1
 	withR2.ng = map[string][]ngstream.Message{"R": c1.ng["R"], "R2": c1.ng["R"][6:]}
-	want(t, "a delete to R2 too", "m05-c1-dialog", dialog(withR2, sec(40), records, nil, sent), "fail", "Kamailio sent R2 c1's delete")
+	want(t, "a delete to R2 too", "m05-c1-dialog", dialog(withR2, sec(40), late(records, sent)), "fail", "Kamailio sent R2 c1's delete")
 }

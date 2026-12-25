@@ -96,8 +96,10 @@ func timed(o g1.Observation, missed, late []string) g1.Observation {
 // timeC2 returns, for timed, whether c2 had no answer after td, the
 // cutoff, or was ended by the INVITE timer, and whether it was answered
 // but did not ring at td or got the answer c2Bound or more after its
-// INVITE. Another refusal is neither.
-func timeC2(c2 call, td time.Time) (missed, late []string) {
+// INVITE. Another refusal is neither. With lost, the capture is not
+// whole, and a message that it lacks is neither, also in timeC3 and
+// timeC5: captures voids the run.
+func timeC2(c2 call, td time.Time, lost bool) (missed, late []string) {
 	var ringing, final, answered bool
 	invite := sent(c2, "INVITE", "")
 	for _, p := range c2.sip {
@@ -120,7 +122,7 @@ func timeC2(c2 call, td time.Time) (missed, late []string) {
 		}
 	}
 	switch why := "c2 was not ringing at the cutoff: no 180"; {
-	case ringing:
+	case ringing || lost:
 	case answered:
 		late = append(late, why)
 	default:
@@ -133,12 +135,9 @@ func timeC2(c2 call, td time.Time) (missed, late []string) {
 // td: it did not land on R, or the hold helper released its offer before
 // td; and whether it landed after c3Tries, or its offer came after td,
 // when R must refuse it too.
-func timeC3(c3 call, hold []gatefault.HoldEvent, td time.Time) (missed, late []string) {
-	landed := len(c3.ids) > 0 && slices.ContainsFunc(c3.ng["R"], func(m ngstream.Message) bool {
-		return m.Value["command"] == "offer" && m.Value["call-id"] == c3.ids[len(c3.ids)-1]
-	})
+func timeC3(c3 call, hold []gatefault.HoldEvent, td time.Time, lost bool) (missed, late []string) {
 	switch {
-	case !landed:
+	case !c3.landed() && !lost:
 		missed = append(missed, fmt.Sprintf("c3 did not land on R: Call-IDs %q", c3.ids))
 	case len(c3.ids) > c3Tries:
 		late = append(late, fmt.Sprintf("c3 did not land on R in %d tries: Call-IDs %q", c3Tries, c3.ids))
@@ -159,14 +158,34 @@ func timeC3(c3 call, hold []gatefault.HoldEvent, td time.Time) (missed, late []s
 // timeC5 returns, for timed, whether c5 sent no BYE, and whether the BYE
 // came more than byeBound before td, the cutoff, so that RTPengine may
 // have dropped c5 before the drain.
-func timeC5(c5 call, td time.Time) (missed, late []string) {
+func timeC5(c5 call, td time.Time, lost bool) (missed, late []string) {
 	switch bye := sent(c5, "BYE", ""); {
+	case bye.IsZero() && lost:
 	case bye.IsZero():
 		missed = append(missed, "c5's BYE is not in the bridge capture")
 	case bye.Before(td.Add(-byeBound)):
 		late = append(late, fmt.Sprintf("c5's BYE at %s is not within %v before the cutoff at %s", bye.Format(time.RFC3339Nano), byeBound, td.Format(time.RFC3339Nano)))
 	}
 	return missed, late
+}
+
+// landed reports whether Kamailio offered the last try of c to R.
+func (c call) landed() bool {
+	return slices.ContainsFunc(c.ng["R"], func(m ngstream.Message) bool {
+		return m.Value["command"] == "offer" && m.Value["call-id"] == c.ids[len(c.ids)-1]
+	})
+}
+
+// captures judges m05-captures: the captures of l are whole. Its void
+// does not decide the run alone, for what they do show may fail it.
+func captures(l gatefault.Late) g1.Observation {
+	var voids []string
+	for _, err := range []error{l.GateErr, l.BackendErr} {
+		if err != nil {
+			voids = append(voids, "captures: "+err.Error())
+		}
+	}
+	return g1.NewObservation("m05-captures", nil, voids)
 }
 
 // sent returns when c's first request of method was captured, of Call-ID
@@ -198,10 +217,14 @@ func stall(kamailioLog []byte, gate netip.AddrPort) g1.Observation {
 // placement judges m05-placement-precondition: R's journal has the
 // initial offer of c1, c2 and c5 with RTPengine's ok reply. For a journal
 // that cut kept from being read to its end, a missing offer voids the
-// plain row m05-placement, which hides no failure.
-func placement(records []journal.Record, cut error, cs map[string]call) g1.Observation {
+// plain row m05-placement, which hides no failure. With lost, as in
+// timeC2, a call that the capture does not show is no void.
+func placement(records []journal.Record, cut error, cs map[string]call, lost bool) g1.Observation {
 	var voids []string
 	for _, name := range []string{"c1", "c2", "c5"} {
+		if lost && len(cs[name].ids) == 0 {
+			continue
+		}
 		if !slices.ContainsFunc(cs[name].ids, func(id string) bool { return g2.OfferedUnsealed(records, id) == nil }) {
 			voids = append(voids, fmt.Sprintf("R's journal has no accepted offer of %s, Call-IDs %q", name, cs[name].ids))
 		}

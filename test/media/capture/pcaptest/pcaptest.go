@@ -19,6 +19,7 @@ package pcaptest
 
 import (
 	"bytes"
+	"encoding/binary"
 	"os"
 	"testing"
 	"time"
@@ -86,4 +87,16 @@ func write(t testing.TB, file string, n int, packet func(int) (time.Time, *layer
 	if err := os.WriteFile(file, b.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// SnapLast returns the little-endian pcap b with its last frame 5 bytes
+// short, as a snaplen leaves it.
+func SnapLast(b []byte) []byte {
+	last := 0
+	for at := 24; at < len(b); at += 16 + int(binary.LittleEndian.Uint32(b[at+8:])) {
+		last = at
+	}
+	b = bytes.Clone(b[:len(b)-5])
+	binary.LittleEndian.PutUint32(b[last+8:], uint32(len(b)-last-16))
+	return b
 }

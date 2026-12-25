@@ -18,6 +18,7 @@ package m05
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -74,22 +75,16 @@ func Judge(dir string) ([]g1.Observation, error) {
 	l := gatefault.Late{Hold: hold, Closed: closed, Drained: gatefault.DrainedAt(relayLog, epoch), Journal: records, JournalCut: cut}
 	var st capture.Stats
 	l.Gate, st, l.GateErr = capture.ReadUDP(path("bridge.pcap"))
-	if l.GateErr == nil && st.IncompleteTail {
-		l.GateErr = errors.New("bridge.pcap ends inside a record")
+	if lost := st.Lost(); l.GateErr == nil && lost != nil {
+		l.GateErr = fmt.Errorf("bridge.pcap %w", lost)
 	}
 	l.Backend, l.BackendErr = gatefault.ReadBackend(dir)
-	var voids []string
-	for _, err := range []error{l.GateErr, l.BackendErr} {
-		if err != nil {
-			voids = append(voids, "captures: "+err.Error())
-		}
-	}
 	cs, err := calls(l.Gate, t, gates)
 	if err != nil {
 		return nil, err
 	}
-	if ids := cs["c3"].ids; len(ids) > 0 {
-		l.X = ids[len(ids)-1]
+	if c3 := cs["c3"]; c3.landed() {
+		l.X = c3.ids[len(c3.ids)-1]
 	}
 	seal, ordered := journal.Sealed(path("ng.journal"))
 	if _, err := journal.Records(path("ng.journal")); err != nil || !g2.ReadToEnd(records, cut) {
@@ -101,16 +96,14 @@ func Judge(dir string) ([]g1.Observation, error) {
 	if ordered == nil {
 		ordered = g2.Ordered(re, seal, relayLog, record, watch)
 	}
-	td, sched := closed.At, steps(trigger)
-	missed2, late2 := timeC2(cs["c2"], td)
-	missed3, late3 := timeC3(cs["c3"], hold, td)
-	missed5, late5 := timeC5(cs["c5"], td)
+	td, lost := closed.At, l.GateErr != nil
+	missed2, late2 := timeC2(cs["c2"], td, lost)
+	missed3, late3 := timeC3(cs["c3"], hold, td, lost)
+	missed5, late5 := timeC5(cs["c5"], td, lost)
 	obs := []g1.Observation{
-		gatefault.Precondition(hits, fault.GateRequestRead+" pause"), g1.NewObservation("m05-captures-precondition", nil, voids),
-		schedule(sched), stall(kamailioLog, gates["R"]), placement(records, cut, cs),
-		refusedN1(cs["n1"], records, cut, l.Backend), dialog(cs["c1"], td, records, cut, backendOf(l.Backend, cs["c1"].ids)),
-		timed(answered(cs["c2"], td, records, cut, backendOf(l.Backend, cs["c2"].ids)), missed2, late2),
-		timed(gatefault.Refused("m05-c3-refused", l), missed3, late3),
+		gatefault.Precondition(hits, fault.GateRequestRead+" pause"), captures(l), schedule(steps(trigger)),
+		stall(kamailioLog, gates["R"]), placement(records, cut, cs, lost), refusedN1(cs["n1"], records, cut, l.Backend), dialog(cs["c1"], td, l),
+		timed(answered(cs["c2"], td, l), missed2, late2), timed(gatefault.Refused("m05-c3-refused", l), missed3, late3),
 		gatefault.Barrier("m05-barrier", l, slices.Concat(cs["c1"].ids, cs["c2"].ids)...),
 		timed(dropped(cs["c5"], relayLog, epoch), missed5, late5),
 		drain(cut, g2.Drained(re, record, bqs.Items), ordered),
