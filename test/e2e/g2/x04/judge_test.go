@@ -101,3 +101,20 @@ func TestJudgeX04(t *testing.T) {
 		t.Errorf("JudgeX04() without handover.json = %+v, %v; want %v", obs, err, fs.ErrNotExist)
 	}
 }
+
+// TestJudgeX04Missing wants an error for each file that JudgeX04 cannot do
+// without.
+func TestJudgeX04Missing(t *testing.T) {
+	for _, f := range []string{"slices.json", "steps.txt", "claims.json"} {
+		t.Run(f, func(t *testing.T) {
+			dir := writeRun(t, nil, nil)
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "steps.txt"): stepsLog(rows(0, 20)...)})
+			if err := os.Remove(filepath.Join(dir, f)); err != nil {
+				t.Fatal(err)
+			}
+			if obs, err := JudgeX04(dir, "main"); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("JudgeX04() = %+v, %v; want %v", obs, err, fs.ErrNotExist)
+			}
+		})
+	}
+}
