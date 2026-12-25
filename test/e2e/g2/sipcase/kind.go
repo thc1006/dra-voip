@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -86,6 +87,10 @@ func kind(ctx context.Context, rt *containers.Runtime, t topology.Topology, dir,
 		}
 		s := g0a.UASpec(t, dir, nil, ua, nil)
 		s.Args = sipuaArgs(t, ua, scripts[name] != "")
+		// The next container at this IP gets the same MAC: a node may still
+		// have the old one, and a callee that sends nothing does not correct it.
+		ip := ua.IP.As4()
+		s.MAC = append(net.HardwareAddr{0x0a, 0x64}, ip[:]...)
 		s.Mounts = append(s.Mounts, containers.Mount{Host: filepath.Join(dir, "triggers"), Container: "/triggers", ReadOnly: true})
 		// Recorded first: a start that fails may leave the container.
 		started[name] = s.Name

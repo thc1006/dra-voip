@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -149,8 +150,9 @@ type Spec struct {
 	NetnsOf     string // a container whose network namespace to join
 	HostNetwork bool   // --network host; excludes Network, NetnsOf, IP and KeepID
 	IP          netip.Addr
-	KeepID      bool // map the host user to uid and gid 10001
-	AsCaller    bool // run as the user that runs the runtime
+	MAC         net.HardwareAddr // with IP; empty for one of podman's
+	KeepID      bool             // map the host user to uid and gid 10001
+	AsCaller    bool             // run as the user that runs the runtime
 	Tmpfs       []string
 	Mounts      []Mount
 	Workdir     string
@@ -288,6 +290,9 @@ func runArgs(s Spec, docker bool, modes ...string) ([]string, error) {
 	}
 	if s.Network != "" && s.IP.IsValid() {
 		args = append(args, "--ip", s.IP.String())
+		if len(s.MAC) > 0 {
+			args = append(args, "--mac-address", s.MAC.String())
+		}
 	}
 	for _, c := range s.CapAdd {
 		args = append(args, "--cap-add", c)

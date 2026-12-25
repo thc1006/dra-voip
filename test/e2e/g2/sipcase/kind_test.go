@@ -166,7 +166,10 @@ func TestKindPlacesPair(t *testing.T) {
 	if got := calls[:len(calls)-2]; !slices.Equal(got, want) {
 		t.Errorf("podman calls %q, want %q then both removed", calls, want)
 	}
-	if e := runs["dravoip-sipcase-ua-e"]; !strings.Contains(e, "-ua ua-e -addr 10.89.0.225:5060 ") || !strings.Contains(e, "-script /in/script.json") {
+	if f := runs["dravoip-sipcase-ua-f"]; !strings.Contains(f, "--ip 10.89.0.226 --mac-address 0a:64:0a:59:00:e2 ") {
+		t.Errorf("ua-f's run %q, want the MAC made from its IP", f)
+	}
+	if e := runs["dravoip-sipcase-ua-e"]; !strings.Contains(e, "--ip 10.89.0.225 --mac-address 0a:64:0a:59:00:e1 ") || !strings.Contains(e, "-ua ua-e -addr 10.89.0.225:5060 ") || !strings.Contains(e, "-script /in/script.json") {
 		t.Errorf("ua-e's run %q, want ua-e at .225 with its script", e)
 	}
 	got, err := os.ReadFile(filepath.Join(dir, "ua-e", "in", "script.json"))
