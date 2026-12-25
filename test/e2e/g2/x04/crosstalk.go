@@ -100,7 +100,8 @@ func inMedia(b v1alpha1.BlockEntry, a netip.AddrPort) bool {
 }
 
 // Crosstalk judges x04-crosstalk: no call's media crossed to another call
-// or block, by strayMedia.
+// or block, by strayMedia, and no UA recorded a tone other than
+// its peer's, by strayTones.
 func Crosstalk(dir, variant string) (g1.Observation, error) {
 	calls, err := placedCalls(dir, variant)
 	var fails, voids []string
@@ -110,9 +111,11 @@ func Crosstalk(dir, variant string) (g1.Observation, error) {
 		}
 	}
 	void(err)
-	f, v, err := strayMedia(dir, calls)
-	fails, voids = append(fails, f...), append(voids, v...)
-	void(err)
+	for _, judge := range []func(string, []placed) ([]string, []string, error){strayMedia, strayTones} {
+		f, v, err := judge(dir, calls)
+		fails, voids = append(fails, f...), append(voids, v...)
+		void(err)
+	}
 	return g1.NewObservation("x04-crosstalk", fails, voids), nil
 }
 

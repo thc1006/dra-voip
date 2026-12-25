@@ -36,7 +36,7 @@ import (
 // crosstalkRun writes a run whose bridge capture runs from 5 s to 400 s
 // and holds udps, with call a placed at 10 s and the last step at 300 s.
 // Block b1 has media ports 20000 to 20003, block b2 20004 to 20007. files
-// take the place of the run's.
+// take the place of the run's. In each call each UA heard its peer.
 func crosstalkRun(t *testing.T, udps []capture.UDP, files map[string]string) string {
 	t.Helper()
 	dir := routeRun(t, nil, nil)
@@ -54,6 +54,10 @@ func crosstalkRun(t *testing.T, udps []capture.UDP, files map[string]string) str
 	udps = slices.Clone(udps)
 	slices.SortStableFunc(udps, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
 	pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), udps)
+	for _, call := range []string{"a", "b", "c"} {
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "calls", call, "exit"): "0\n"})
+		writeCall(t, dir, call, 400)
+	}
 	return dir
 }
 
@@ -124,7 +128,7 @@ func TestCrosstalkMedia(t *testing.T) {
 	}
 	stillFails(t, func() string {
 		return crosstalkRun(t, append(threeCalls(), udp(30, "10.77.0.11:20000", "10.77.0.23:4000")), nil)
-	}, func(dir string) (g1.Observation, error) { return Crosstalk(dir, "main") }, "capture/bridge.json", "labcap.exit", "steps.txt")
+	}, func(dir string) (g1.Observation, error) { return Crosstalk(dir, "main") }, "capture/bridge.json", "labcap.exit", "steps.txt", "ua/a-caller/recv.wav")
 	lackingFiles(t, func() string { return crosstalkRun(t, threeCalls(), nil) }, func(dir string) (g1.Observation, error) { return Crosstalk(dir, "main") },
 		"capture/bridge.pcap", "capture/bridge.json", "labcap.exit", "steps.txt", "claims.json", "watch-relayepochs.json", "endpointownerships.json")
 }
