@@ -356,9 +356,11 @@ g2_relay() {
   wait_for 120 'candidate "${uids[$p]}"'
 }
 
-# take_block NS POD NEW makes Pod NEW in NS as voip-controller, with
-# POD's spec on POD's node, and gives NEW's claim the allocation of POD's,
-# which D02's test identity writes. OUT keeps NEW.json and NEW-patch.json.
+# take_block NS POD NEW [PODFILE CLAIMFILE] makes Pod NEW in NS as
+# voip-controller, with POD's spec on POD's node, and gives NEW's claim the
+# allocation of POD's, which D02's test identity writes. POD and its claim
+# are read from the files if given, as both may be gone, else from the API
+# server. OUT keeps NEW.json and NEW-patch.json.
 # What kubectl prints stays out of steps.txt, whose lines X04's judges read.
 take_block() {
   local n=$1 p=$2 new=$3 writer=system:serviceaccount:default:e2e-allocation-writer uid
@@ -380,12 +382,12 @@ metadata: {name: e2e-allocation-writer}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: e2e-allocation-writer}
 subjects: [{kind: ServiceAccount, name: e2e-allocation-writer, namespace: default}]
 EOF
-  k get pod -n "$n" "$p" -o json |
+  if (($# > 3)); then cat "$4"; else k get pod -n "$n" "$p" -o json; fi |
     jq --arg new "$new" '{apiVersion, kind, metadata: {name: $new, namespace: .metadata.namespace}, spec}' >"$out/$new.json" || return
   k --as system:serviceaccount:dra-voip-system:voip-controller create -f "$out/$new.json" || return
   wait_for 60 'claim "$n" "$new" | jq -e .metadata.uid' || return
   uid=$(k get pod -n "$n" "$new" -o jsonpath='{.metadata.uid}') || return
-  claim "$n" "$p" | jq --arg new "$new" --arg uid "$uid" \
+  if (($# > 3)); then cat "$5"; else claim "$n" "$p"; fi | jq --arg new "$new" --arg uid "$uid" \
     '{status: {allocation: .status.allocation, reservedFor: [{resource: "pods", name: $new, uid: $uid}]}}' >"$out/$new-patch.json" || return
   # RBAC applies the binding a moment after its create.
   wait_for 30 'k auth can-i patch resourceclaims.resource.k8s.io --subresource status -n "$n" --as "$writer"' || return
