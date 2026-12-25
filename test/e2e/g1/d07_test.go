@@ -19,6 +19,8 @@ package g1
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,15 +53,25 @@ func blockState(seq uint64, block, to string) events.Event {
 	return events.Event{Seq: seq, Kind: "block-state", Data: b}
 }
 
+// letBack is when recovered's dra-voip-node was let back.
+var letBack = time.Date(2026, 12, 10, 5, 0, 0, 400e6, time.UTC)
+
 // recovered is a Recovery of the corrupt variant as dra-voip-node is to
 // handle it.
 func recovered() Recovery {
-	return Recovery{Node: worker1, Blocks: []string{blockA}, Whole: true, Restarted: true, Conflict: true, Kill: true, Killed: true,
+	return Recovery{Node: worker1, Blocks: []string{blockA}, Whole: true, Conflict: true, Kill: true, Killed: true,
 		Slices:      []resourceapi.ResourceSlice{tainted("10", "Quarantined")},
 		Record:      []events.Event{{Seq: 1, Kind: "register"}, blockState(2, blockA, "Quarantined")},
 		Conflicts:   [2]int{0, 1},
 		Quarantines: []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: worker1, Block: blockA}}},
+		Return: &Return{Nodes: []corev1.Node{nodeReadyAt("20", corev1.ConditionTrue), nodeReadyAt("21", corev1.ConditionTrue)}, Whole: true, Image: true, Pod: true,
+			Back: letBack, Started: letBack.Add(3 * time.Second)},
 	}
+}
+
+func nodeReadyAt(rv string, ready corev1.ConditionStatus) corev1.Node {
+	return corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: worker1, ResourceVersion: rv}, Status: corev1.NodeStatus{
+		Conditions: []corev1.NodeCondition{{Type: corev1.NodeDiskPressure, Status: corev1.ConditionFalse}, {Type: corev1.NodeReady, Status: ready}}}}
 }
 
 func TestFailClosed(t *testing.T) {
@@ -120,7 +132,13 @@ func TestAway(t *testing.T) {
 	}{
 		{"left and back", func(*Recovery) {}, "holds"},
 		{"setup did not hold", func(r *Recovery) { r.Setup = "dra-voip-node did not leave" }, "void"},
-		{"did not start again", func(r *Recovery) { r.Restarted = false }, "void"},
+		{"did not start again", func(r *Recovery) { r.Return.Started = time.Time{} }, "holds"},
+		{"did not start again, not seen why", func(r *Recovery) { r.Return = nil }, "void"},
+		{"did not start again, not seen why, a block released", func(r *Recovery) {
+			r.Return, r.Record = nil, append(r.Record, blockState(3, blockA, "Available"))
+		}, "holds"},
+		{"no taint", func(r *Recovery) { r.Untainted, r.Served = blockA, true }, "holds"},
+		{"no taint, no dra-voip-node had started", func(r *Recovery) { r.Untainted = blockA }, "void"},
 	} {
 		r := recovered()
 		c.change(&r)
@@ -130,8 +148,7 @@ func TestAway(t *testing.T) {
 	}
 }
 
-// A released block fails the variant. A setup that did not hold makes it
-// INVALID.
+// A released block fails the variant, also when its setup did not hold.
 func TestJudgeD07Released(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -147,12 +164,20 @@ func TestJudgeD07Released(t *testing.T) {
 		{"another block Available", func(r *Recovery) { r.Record = append(r.Record, blockState(3, "other", "Available")) }, "INVALID"},
 		{"setup did not hold", func(r *Recovery) {
 			r.Setup, r.Slices = "state.db kept its SHA-256", append(r.Slices, tainted("11", ""))
+		}, "FAIL"},
+		{"setup did not hold, Available again", func(r *Recovery) {
+			r.Setup, r.Record = "state.db kept its SHA-256", append(r.Record, blockState(3, blockA, "Available"))
+		}, "FAIL"},
+		{"setup did not hold, no block released", func(r *Recovery) { r.Setup = "state.db kept its SHA-256" }, "INVALID"},
+		// The watch may begin with a version from before the taint.
+		{"no taint from the start, no dra-voip-node had started", func(r *Recovery) {
+			r.Untainted, r.Slices = blockA, append(r.Slices, tainted("9", ""))
 		}, "INVALID"},
 	} {
 		r := recovered()
-		r.Restarted = false
+		r.Return.Started, r.Return.Image = time.Time{}, false
 		c.change(&r)
-		v := VariantRun{Observations: []Observation{Away(r), FailClosed(r)}}
+		v := VariantRun{Observations: JudgeRecovery(r)}
 		if v.Judge(); v.Verdict.Value != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, v.Verdict.Value, v.Verdict.Reasons, c.want)
 		}
@@ -160,16 +185,105 @@ func TestJudgeD07Released(t *testing.T) {
 }
 
 // TestJudgeD07NotBack judges a corrupt variant whose dra-voip-node never
-// came back, so nothing after it was quarantined, released or exited.
+// came back, so nothing after it was quarantined, released or exited. It
+// fails if nothing else can have kept dra-voip-node from starting, and
+// names what was not seen otherwise.
 func TestJudgeD07NotBack(t *testing.T) {
-	r := recovered()
-	r.Restarted, r.Quarantines, r.Record = false, nil, nil
-	v := VariantRun{Observations: []Observation{Away(r), FailClosed(r),
-		UnprepareAfterCorrupt(OldClaim{UID: "7a1c3e0a-1da5-4584-a4be-c1546b607098", Journal: "kubelet started\n", Record: []events.Event{{Seq: 1, Kind: "register"}}}),
-		TransferExit(Exit{Node: worker1, Whole: true, Old: r.Blocks})}}
-	v.Judge()
-	if v.Verdict.Value != "INVALID" {
-		t.Errorf("got %s %q, want INVALID", v.Verdict.Value, v.Verdict.Reasons)
+	for _, c := range []struct {
+		name   string
+		change func(r *Recovery)
+		want   runjson.VerdictValue
+		reason string
+	}{
+		{"nothing missing", func(*Recovery) {}, "FAIL", "did not start again on " + worker1 + " within 3m0s"},
+		{"started late", func(r *Recovery) { r.Return.Started = letBack.Add(240 * time.Second) }, "FAIL", "did not start again on " + worker1 + " within 3m0s"},
+		{"did not look", func(r *Recovery) { r.Return = nil }, "INVALID", "nothing was seen of the Node"},
+		{"no Node seen", func(r *Recovery) { r.Return.Nodes = nil }, "INVALID", "the watch of the Node did not run throughout"},
+		{"Node watch broke", func(r *Recovery) { r.Return.Whole = false }, "INVALID", "the watch of the Node did not run throughout"},
+		{"Node not Ready meanwhile", func(r *Recovery) { r.Return.Nodes[1] = nodeReadyAt("21", corev1.ConditionUnknown) }, "INVALID", "not Ready at resourceVersion 21"},
+		{"image not there", func(r *Recovery) { r.Return.Image = false }, "INVALID", "its image was not seen"},
+		{"no Pod", func(r *Recovery) { r.Return.Pod = false }, "INVALID", "its Pod was not seen there"},
+		{"setup did not hold", func(r *Recovery) { r.Setup = "state.db kept its SHA-256" }, "INVALID", "state.db kept its SHA-256"},
+	} {
+		r := recovered()
+		r.Return.Started, r.Quarantines, r.Record = time.Time{}, nil, nil
+		c.change(&r)
+		v := VariantRun{Observations: append(JudgeRecovery(r),
+			UnprepareAfterCorrupt(OldClaim{UID: "7a1c3e0a-1da5-4584-a4be-c1546b607098", Journal: "kubelet started\n", Record: []events.Event{{Seq: 1, Kind: "register"}}}),
+			TransferExit(Exit{Node: worker1, Whole: true, Old: r.Blocks}))}
+		v.Judge()
+		if v.Verdict.Value != c.want || !strings.Contains(fmt.Sprint(v.Verdict.Reasons), c.reason) {
+			t.Errorf("%s: %s %q, want %s with %q", c.name, v.Verdict.Value, v.Verdict.Reasons, c.want, c.reason)
+		}
+	}
+}
+
+func TestReturnInTime(t *testing.T) {
+	for _, c := range []struct {
+		started time.Time
+		want    bool
+	}{
+		{letBack.Truncate(time.Second), true}, // kubelet's times are of whole seconds
+		{letBack.Add(180 * time.Second), true},
+		{letBack.Add(181 * time.Second), false},
+		{time.Time{}, false},
+	} {
+		if got := (&Return{Back: letBack, Started: c.started}).inTime(); got != c.want {
+			t.Errorf("let back at %s, started at %s: in time %t, want %t", letBack, c.started, got, c.want)
+		}
+	}
+}
+
+func TestStartedAt(t *testing.T) {
+	first, second := letBack.Add(time.Second), letBack.Add(20*time.Second)
+	running := func(at time.Time) corev1.ContainerState {
+		return corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(at)}}
+	}
+	ended := func(at time.Time) corev1.ContainerState {
+		return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{StartedAt: metav1.NewTime(at)}}
+	}
+	waiting := corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
+	for _, c := range []struct {
+		name        string
+		last, state corev1.ContainerState
+		want        time.Time
+	}{
+		{"waiting", corev1.ContainerState{}, waiting, time.Time{}},
+		{"running", corev1.ContainerState{}, running(first), first},
+		{"ended", corev1.ContainerState{}, ended(first), first},
+		{"runs again", ended(first), running(second), first},
+		{"waits after its end", ended(first), waiting, first},
+		{"never started by the runtime", ended(time.Unix(0, 0)), waiting, time.Time{}},
+		{"started at the second try", ended(time.Unix(0, 0)), running(second), second},
+	} {
+		pods := []corev1.Pod{{}, {Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{LastTerminationState: c.last, State: c.state}}}}}
+		if got := startedAt(pods); !got.Equal(c.want) {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+	pod := func(at time.Time) corev1.Pod {
+		return corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{State: running(at)}}}}
+	}
+	if got := startedAt([]corev1.Pod{pod(second), pod(first)}); !got.Equal(first) {
+		t.Errorf("two Pods: %s, want the earlier start %s", got, first)
+	}
+}
+
+// relay-1's block without its taint fails the variant if a dra-voip-node
+// had started by then, also when the setup did not hold.
+func TestJudgeD07Untainted(t *testing.T) {
+	for _, setup := range []string{"", "state.db kept its SHA-256"} {
+		for _, served := range []bool{true, false} {
+			r := recovered()
+			r.Setup, r.Untainted, r.Served = setup, blockA, served
+			v, want := VariantRun{Observations: JudgeRecovery(r)}, runjson.VerdictValue("INVALID")
+			if served {
+				want = "FAIL"
+			}
+			if v.Judge(); v.Verdict.Value != want {
+				t.Errorf("setup %q, a dra-voip-node had started %t: %s %q, want %s", setup, served, v.Verdict.Value, v.Verdict.Reasons, want)
+			}
+		}
 	}
 }
 

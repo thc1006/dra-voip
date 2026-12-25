@@ -28,6 +28,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -38,13 +39,17 @@ import (
 // or removed while dra-voip-node was off it, from then until the end of
 // the variant: the blocks of its record; each version of its slices a
 // watch saw (Whole when it ran throughout); the event record of
-// dra-voip-node there; the record's
-// conflicts before and after, -1 when not read; and the worker's
-// BlockQuarantines. Setup says why the variant's setup did not hold, if
-// it did not, and Restarted whether dra-voip-node started there again.
-// Conflict and Kill are what the variant needs: a new conflict
-// (reconcile row 9) and relay-1, which was Starting, killed (Killed, with
-// Relay its container states at the last read).
+// dra-voip-node there; the record's conflicts before and after, -1 when
+// not read; and the worker's BlockQuarantines. Setup says why the
+// variant's setup did not hold, if it did not. Conflict and Kill are what
+// the variant needs: a new conflict (reconcile row 9) and relay-1, which
+// was Starting, killed (Killed, with Relay its container states at the
+// last read). Return is what was seen of the worker while dra-voip-node
+// was to start again, nil when the run did not look. Restarted is set
+// when it started again in a run whose Return has no times. Untainted is
+// relay-1's block, if it was not published with its taint 15 s after
+// relay-1 was Ready, and Served whether a dra-voip-node had started there
+// by then.
 type Recovery struct {
 	Node, Setup    string
 	Blocks         []string
@@ -57,6 +62,81 @@ type Recovery struct {
 	Conflict, Kill bool
 	Killed         bool
 	Relay          string
+	Return         *Return
+	Untainted      string
+	Served         bool
+}
+
+// startWithin is how long dra-voip-node may take to start again on a node
+// it was kept off.
+const startWithin = 180 * time.Second
+
+// Return is what was seen of a node while a component was to start there
+// again: the versions of the Node that a watch got, Whole when it ran
+// throughout; whether the node had the component's image before; whether
+// the component had a Pod there at the end; and when it was let back and
+// when its container started, zero if it did not.
+type Return struct {
+	Nodes             []corev1.Node
+	Whole, Image, Pod bool
+	Back, Started     time.Time
+}
+
+// inTime reports whether the component started within startWithin of
+// being let back.
+func (r *Return) inTime() bool {
+	return r != nil && !r.Started.IsZero() && r.Started.Sub(r.Back) <= startWithin
+}
+
+// startedAt returns when a container of pods first started, as far as
+// their statuses show, or zero.
+func startedAt(pods []corev1.Pod) time.Time {
+	var first time.Time
+	for _, p := range pods {
+		for _, s := range p.Status.ContainerStatuses {
+			for _, st := range []corev1.ContainerState{s.LastTerminationState, s.State} {
+				var at metav1.Time
+				switch {
+				case st.Running != nil:
+					at = st.Running.StartedAt
+				case st.Terminated != nil:
+					at = st.Terminated.StartedAt
+				}
+				// One that the runtime could not start has the Unix epoch.
+				if at.Unix() > 0 && (first.IsZero() || at.Time.Before(first)) {
+					first = at.Time
+				}
+			}
+		}
+	}
+	return first
+}
+
+// Gaps lists what is missing to blame the component, and not its
+// environment, for not starting.
+func (r *Return) Gaps() []string {
+	if r == nil {
+		return []string{"nothing was seen of the Node meanwhile"}
+	}
+	var out []string
+	if !r.Whole || len(r.Nodes) == 0 {
+		out = append(out, "the watch of the Node did not run throughout")
+	}
+	for _, n := range r.Nodes {
+		if !slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
+			return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
+		}) {
+			out = append(out, fmt.Sprintf("the Node was not Ready at resourceVersion %s", n.ResourceVersion))
+			break
+		}
+	}
+	if !r.Image {
+		out = append(out, "its image was not seen on the node before")
+	}
+	if !r.Pod {
+		out = append(out, "its Pod was not seen there")
+	}
+	return out
 }
 
 // Killed reports whether a container of relay-1's Pod p ended with
@@ -79,11 +159,16 @@ func Killed(p corev1.Pod) (bool, string) {
 	return ok, strings.Join(states, ", ")
 }
 
+func (r Recovery) restarted() bool { return r.Restarted || r.Return.inTime() }
+
 // released lists where r saw a block of the record published without a
 // taint or made Available again.
 func (r Recovery) released() []string {
 	var out []string
 	for _, s := range r.Slices {
+		if r.Untainted != "" {
+			break // the watch may begin with a version from before the taint
+		}
 		for _, d := range s.Spec.Devices {
 			if slices.Contains(r.Blocks, d.Name) && len(d.Taints) == 0 {
 				out = append(out, fmt.Sprintf("%s is published without a taint in slice %s at resourceVersion %s", d.Name, s.Name, s.ResourceVersion))
@@ -99,26 +184,52 @@ func (r Recovery) released() []string {
 	return out
 }
 
-// Away judges d07-precondition: the variant's setup held and dra-voip-node
-// started again on the worker, or released a block, which FailClosed fails.
-func Away(r Recovery) Observation {
-	c := check{kind: "d07-precondition"}
-	switch {
-	case r.Setup != "":
+// JudgeRecovery judges r by Away and FailClosed. Away's observation is
+// d07-setup, not d07-precondition, when a block was released, or had no
+// taint before though a dra-voip-node had started: that fails the
+// variant whatever its setup.
+func JudgeRecovery(r Recovery) []Observation {
+	kind := "d07-precondition"
+	if len(r.released()) > 0 || r.Untainted != "" && r.Served {
+		kind = "d07-setup"
+	}
+	return []Observation{away(kind, r), FailClosed(r)}
+}
+
+// Away judges d07-precondition: the variant's setup held, a dra-voip-node
+// had started to publish relay-1's block if that had no taint, and
+// dra-voip-node started again on the worker. One that did not does not
+// void it when FailClosed fails r for that or for a released block.
+func Away(r Recovery) Observation { return away("d07-precondition", r) }
+
+func away(kind string, r Recovery) Observation {
+	c := check{kind: kind}
+	if r.Setup != "" {
 		c.voidf("precondition", "%s", r.Setup)
-	case !r.Restarted && len(r.released()) == 0:
-		c.voidf("precondition", "dra-voip-node did not start again on %s", r.Node)
+	}
+	if r.Untainted != "" && !r.Served {
+		c.voidf("precondition", "no dra-voip-node had started on %s to publish relay-1's block %s", r.Node, r.Untainted)
+	}
+	if gaps := r.Return.Gaps(); r.Setup == "" && !r.restarted() && len(gaps) > 0 && len(r.released()) == 0 {
+		c.voidf("precondition", "dra-voip-node did not start again on %s within %s: %s", r.Node, startWithin, strings.Join(gaps, "; "))
 	}
 	return c.done()
 }
 
 // FailClosed judges d07-fail-closed: no block of the record is published
 // without a taint or made Available again, each is Quarantined with a
-// BlockQuarantine, and the variant's conflict and kill happen.
+// BlockQuarantine, and the variant's conflict and kill happen. relay-1's
+// block has its taint before, and dra-voip-node starts again.
 func FailClosed(r Recovery) Observation {
 	c := check{kind: "d07-fail-closed"}
 	if len(r.Blocks) == 0 || !r.Whole || r.Conflicts[0] < 0 || r.Conflicts[1] < 0 {
 		c.voidf("observation-requirement", "%d blocks, slice watch whole %t, conflicts %v", len(r.Blocks), r.Whole, r.Conflicts)
+	}
+	if r.Untainted != "" && r.Served {
+		c.fail("relay-1's block %s was not published with its dra.voip/state taint 15 s after relay-1 was Ready", r.Untainted)
+	}
+	if !r.restarted() && len(r.Return.Gaps()) == 0 {
+		c.fail("dra-voip-node did not start again on %s within %s", r.Node, startWithin)
 	}
 	for _, why := range r.released() {
 		c.fail("%s", why)

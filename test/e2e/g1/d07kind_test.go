@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
@@ -80,7 +81,7 @@ func (k *caseRun) d07(variant string) []Observation {
 	// keeps the watch from starting on a version from before relay-1.
 	block := rl.Claim.Status.Allocation.Devices.Results[0].Device
 	if _, ok := kind.WaitFor(15*time.Second, func() bool { return k.taint(worker, block) != "" }); !ok {
-		r.Setup = block + " had no taint in the worker's slices 15 s after relay-1 was Ready"
+		r.Untainted, r.Served = block, !startedAt(k.nodePods(worker)).IsZero()
 	}
 	file := filepath.Join(k.dir, "watches", "slices.json")
 	sw, err := k.c.Watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
@@ -111,8 +112,7 @@ func (k *caseRun) d07(variant string) []Observation {
 	}
 	k.snapshot("2-away")
 	back := time.Now()
-	k.nodeAway(worker, false)
-	_, r.Restarted = kind.WaitFor(180*time.Second, func() bool { return k.nodeStarted(worker) })
+	r.Return = k.nodeBack(worker)
 	kind.WaitFor(120*time.Second, func() bool { r.Quarantines = k.quarantines(); return len(r.Quarantines) >= len(r.Blocks) })
 	exitFile := filepath.Join(k.dir, "watches", "slices-exit.json")
 	xw, err := k.c.Watch(exitFile, "resourceslices", "--field-selector", "spec.nodeName="+worker)
@@ -139,7 +139,7 @@ func (k *caseRun) d07(variant string) []Observation {
 	})
 	k.snapshot("3-back")
 	r.Record = k.saveLogs("back-")[worker]
-	obs := []Observation{Away(r), FailClosed(r)}
+	obs := JudgeRecovery(r)
 	if variant == "corrupt" {
 		obs = append(obs, RecoveryEvidence(k.archived(worker, corrupted, string(rl.Claim.UID))))
 	}
@@ -255,7 +255,7 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 				k.t.Fatal(err)
 			}
 		}
-		kind.WaitFor(180*time.Second, func() bool { return k.nodeStarted(node) })
+		kind.WaitFor(180*time.Second, func() bool { return !startedAt(k.nodePods(node)).IsZero() })
 		kind.WaitFor(120*time.Second, inits)
 	}
 	k.snapshot("5-transferred")
@@ -410,9 +410,14 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 		k.t.Fatal(err)
 	}
 	k.save("faults", "harness-log", "faults.json", []byte(unprepareFault))
-	k.nodeAway(node, false)
-	if _, ok := kind.WaitFor(180*time.Second, func() bool { return k.nodeStarted(node) }); !ok {
-		c.voidf("precondition", "dra-voip-node did not start again on %s", node)
+	if back := k.nodeBack(node); !back.inTime() {
+		k.snapshot("3-not-back")
+		k.logs()
+		if gaps := back.Gaps(); len(gaps) > 0 {
+			c.voidf("precondition", "dra-voip-node did not start again on %s within %s: %s", node, startWithin, strings.Join(gaps, "; "))
+		} else {
+			c.fail("dra-voip-node did not start again on %s within %s", node, startWithin)
+		}
 		return c.done()
 	}
 	kind.WaitFor(300*time.Second, func() bool { return k.seen(node, "prepare-result", string(taker.Claim.UID), true) })
@@ -488,8 +493,46 @@ func (k *caseRun) nodeAway(node string, away bool) bool {
 	if _, err := k.c.Kubectl("patch", "-n", "dra-voip-system", "daemonset", "dra-voip-node", "--type", "merge", "-p", patch); err != nil {
 		k.t.Fatal(err)
 	}
+	if !away {
+		return true
+	}
 	_, gone := kind.WaitFor(120*time.Second, func() bool { return len(k.nodePods(node)) == 0 })
-	return !away || gone
+	return gone
+}
+
+// nodeBack lets dra-voip-node back on node and returns what was seen of
+// the node until it started there, or until 10 s after startWithin, as
+// kubelet reports a start later.
+func (k *caseRun) nodeBack(node string) *Return {
+	var ds appsv1.DaemonSet
+	if err := k.get(&ds, "-n", "dra-voip-system", "daemonset", "dra-voip-node"); err != nil {
+		k.t.Fatal(err)
+	}
+	r := &Return{}
+	_, err := k.c.Exec(node, "crictl", "inspecti", "-q", ds.Spec.Template.Spec.Containers[0].Image)
+	r.Image = err == nil
+	file := filepath.Join(k.dir, "watches", "node.json")
+	w, err := k.c.Watch(file, "nodes", "--field-selector", "metadata.name="+node)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	r.Back = time.Now()
+	k.nodeAway(node, false)
+	kind.WaitFor(startWithin+10*time.Second, func() bool {
+		pods := k.nodePods(node)
+		r.Pod, r.Started = len(pods) > 0, startedAt(pods)
+		return !r.Started.IsZero()
+	})
+	r.Whole = w.Stop()
+	if r.Nodes, err = kind.Objects[corev1.Node](file); err != nil {
+		k.t.Fatal(err)
+	}
+	b, err := json.Marshal(map[string]any{"image": r.Image, "pod": r.Pod, "watchWhole": r.Whole, "back": r.Back, "started": r.Started, "gaps": r.Gaps()})
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("node-back", "harness-log", "node-back.json", b)
+	return r
 }
 
 // nodePods returns the dra-voip-node Pods on node.
@@ -500,19 +543,6 @@ func (k *caseRun) nodePods(node string) []corev1.Pod {
 		k.t.Fatal(err)
 	}
 	return pods.Items
-}
-
-// nodeStarted reports whether the container of a dra-voip-node Pod on
-// node has started, whether it is still running or not.
-func (k *caseRun) nodeStarted(node string) bool {
-	for _, p := range k.nodePods(node) {
-		for _, s := range p.Status.ContainerStatuses {
-			if s.State.Running != nil || s.State.Terminated != nil || s.RestartCount > 0 {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // quarantines lists the BlockQuarantines.
