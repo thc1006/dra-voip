@@ -38,6 +38,7 @@ mkdir -p "$T/root/test/media/sipua"
 ln -s "$T/scripts" "$T/root/test/media/sipua/testdata"
 cat >"$T/root/test/e2e/g2/lib.sh" <<'SH'
 root=$T/root runtime=${RT:-podman} name=dravoip-g1-g2-sipcase subnet=10.89.0.0/24 cp_ip=10.89.0.4
+cgroupfs=$T/cg
 pjsua=localhost/dra-voip/pjsua:x
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
@@ -99,6 +100,7 @@ out=$(sed -n 's/.* -out \([^ ]*\).*/\1/p' <<<"$*")
 case $1 in
 kind)
   mkdir -p "$out/ua-a/out"
+  if [[ -n ${CGROUP_GONE:-} ]]; then mv "$T/cg/node/kubelet.slice" "$T/cg/gone"; fi
   echo '{"Network": "n", "Relays": null}' >"$out/topology.json"
   ns=$(($(date +%s%N) - T0_AGO * 1000000000))
   jq -cn --arg end "$(date -u -d "@${ns:0:-9}.${ns: -9}" +%FT%T.%NZ)" '{id: "call", end: $end, callID: "call-1"}' >"$out/ua-a/out/steps.jsonl"
@@ -118,7 +120,10 @@ SH
 cat >"$T/bin/kubectl" <<'SH'
 #!/bin/bash
 echo "kubectl $*" >>"$T/calls"
-echo "{\"kind\": \"$2\"}"
+case $2 in
+-n) if [[ -z ${NO_CONTAINER:-} ]]; then echo containerd://abc123; fi ;;
+*) echo "{\"kind\": \"$2\"}" ;;
+esac
 SH
 cat >"$T/bin/podman" <<'SH'
 #!/bin/bash
@@ -130,7 +135,7 @@ exec)
   echo "$4"
   exit "${JOURNAL_EXIT:-0}"
   ;;
-inspect) echo 4242 ;;
+inspect) if [[ $* == *CgroupPath* ]]; then echo /node; else echo 4242; fi ;;
 unshare)
   shift
   if [[ $1 == --rootless-netns ]]; then shift; fi
@@ -138,6 +143,17 @@ unshare)
   ;;
 esac
 SH
+# The fake kubectl gives the relay's container the ID abc123, or none
+# with NO_CONTAINER.
+# The cgroups of the relay's node and, inside it, its container.
+relay_cg=$T/cg/node/kubelet.slice/kubelet-kubepods.slice/cri-containerd-abc123.scope
+mkdir -p "$relay_cg"
+for d in "$T/cg/node" "$relay_cg"; do
+  n=1
+  [[ $d == "$relay_cg" ]] && n=2
+  printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=%d1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=%d2\n' "$n" "$n" >"$d/cpu.pressure"
+  printf 'usage_usec %d3\nuser_usec 5\nnr_periods %d4\nnr_throttled %d5\nthrottled_usec %d6\n' "$n" "$n" "$n" "$n" >"$d/cpu.stat"
+done
 cat >"$T/bin/nsenter" <<'SH'
 #!/bin/bash
 echo "nsenter ${*:1:3}" >>"$T/calls"
@@ -177,10 +193,10 @@ while True:
 PY
 # The fake sleep keeps how long it was asked to sleep, the triggers there
 # were, and when the sleep would end, in seconds after the call step, but
-# for the sampler's 1 s, which it sleeps.
+# for the samplers' 1 s and 0.1 s, which it sleeps.
 cat >"$T/bin/sleep" <<'SH'
 #!/bin/bash
-if [[ $1 == 1 ]]; then exec /bin/sleep 1; fi
+if [[ $1 == 1 || $1 == 0.1 ]]; then exec /bin/sleep "$1"; fi
 now=$(date +%s.%N)
 end=$(date -d "$(jq -r .end "$T/out/ua-a/out/steps.jsonl")" +%s.%N)
 due=$(awk -v now="$now" -v s="$1" -v end="$end" 'BEGIN { printf "%.3f", now + s - end }')
@@ -260,6 +276,18 @@ n=$(wc -l <"$T/out/host.tsv")
 if ((n == 0 || n != $(wc -l <"$T/out/host.tsv"))) || grep -qvP '^\d+\.\d{9}\t\d+\.\d\d\t\d+\.\d\d$' "$T/out/host.tsv"; then
   fail "host.tsv: $n lines, then $(wc -l <"$T/out/host.tsv"): $(cat "$T/out/host.tsv")"
 fi
+# cgroup.tsv has its header, then rows of the host's totals and the fake
+# cgroups' counters, and stopped with the captures too.
+n=$(wc -l <"$T/out/capture/cgroup.tsv")
+/bin/sleep 0.5
+if ((n < 3 || n != $(wc -l <"$T/out/capture/cgroup.tsv"))) ||
+  [[ $(head -n1 "$T/out/capture/cgroup.tsv") != "$(printf '%s\t' time host_some host_full relay_some relay_full relay_usage_usec relay_nr_periods \
+    relay_nr_throttled relay_throttled_usec node_some node_full node_usage_usec node_nr_periods node_nr_throttled node_throttled_usec | sed 's/\t$//')" ]] ||
+  grep -vxP '\d+\.\d{6}\t\d+\t\d+\t21\t22\t23\t24\t25\t26\t11\t12\t13\t14\t15\t16' <(tail -n +2 "$T/out/capture/cgroup.tsv") >/dev/null; then
+  fail "cgroup.tsv: $n lines, then $(wc -l <"$T/out/capture/cgroup.tsv"): $(head -n3 "$T/out/capture/cgroup.tsv")"
+fi
+grep -qx "kubectl get -n voip-ns1 pod relay-1 -o jsonpath={.status.containerStatuses\[?(@.name==\"relay\")\].containerID}" "$T/calls" ||
+  fail "the relay's container: $(grep '^kubectl' "$T/calls")"
 # load1 moves little within seconds.
 read -r load _ </proc/loadavg
 awk -v l="$load" -F'\t' '{ d = $3 - l } d > 1 + l / 2 || -d > 1 + l / 2 { exit 1 }' "$T/out/host.tsv" ||
@@ -363,6 +391,21 @@ drive m13-refuse
 rm "$T/ps"
 ((rc == 1)) || fail "a pjsua container left: exit $rc"
 if grep -q '^sipcase kind' "$T/calls"; then fail "a pjsua container left: kind ran"; fi
+
+# A cgroup that goes during the call ends its sampler, which leaves no
+# cgroup.tsv and no row that lacks a column.
+drive m13-refuse CGROUP_GONE=1
+mv "$T/cg/gone" "$T/cg/node/kubelet.slice"
+if ((rc != 0)) || [[ -e $T/out/capture/cgroup.tsv ]] || [[ $(awk -F'\t' '{print NF}' "$T/out/capture/cgroup.tsv.part" | sort -u) != 15 ]]; then
+  fail "a cgroup gone: exit $rc, $(ls "$T/out/capture"), $(awk -F'\t' '{print NF}' "$T/out/capture/cgroup.tsv.part" | sort | uniq -c)"
+fi
+
+# Without the cgroup of the relay's container the run stops before the
+# call.
+drive m13-refuse NO_CONTAINER=1
+if ((rc != 1)) || ! grep -qx "fail the relay's container () has no cgroup under $T/cg/node" "$T/out/steps.txt" || grep -q '^sipcase kind' "$T/calls"; then
+  fail "no container: exit $rc, $(cat "$T/out/steps.txt")"
+fi
 
 # A capture that never listens stops the run, and the trap stops it.
 drive m13-refuse TCPDUMP_DEAF=1
