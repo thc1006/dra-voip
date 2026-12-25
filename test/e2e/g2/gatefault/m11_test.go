@@ -210,7 +210,7 @@ func TestM11KindRun(t *testing.T) {
 	closedAs := func(from, to string) func(string) error {
 		return func(dir string) error {
 			rewrite(t, filepath.Join(dir, "relay-R.log"), from, to)
-			return os.Truncate(filepath.Join(dir, "backend.pcap"), 26817)
+			return os.Truncate(filepath.Join(dir, "backend.pcap"), 26954)
 		}
 	}
 	for _, tc := range []struct {
@@ -219,19 +219,19 @@ func TestM11KindRun(t *testing.T) {
 		held, onePoint string
 	}{
 		{"passed", func(string) error { return nil }, "m11-held holds", "m11-one-point holds"},
-		{"quarantined", write("quarantines.json", `{"items": [{"spec": {"node": "dravoip-g1-g2-gatefault-worker", "block": "ep-f3884040f44b890bba8068b5"}}]}`),
+		{"quarantined", write("quarantines.json", `{"items": [{"spec": {"node": "dravoip-g1-g2-gatefault-worker", "block": "ep-8ba580594128211b027558a1"}}]}`),
 			"m11-held void", "m11-one-point holds"},
 		{"session limit", write("rtpengine-argv", "rtpengine --max-sessions=10\n"), "m11-held holds", "m11-one-point fail"},
 		{"no gate.pcap", remove("gate.pcap"), "m11-held void", "m11-one-point holds"},
-		// 3 bytes short of the capture's 4594.
-		{"gate.pcap cut", func(dir string) error { return os.Truncate(filepath.Join(dir, "gate.pcap"), 4591) }, "m11-held void", "m11-one-point holds"},
+		// 3 bytes short of the capture's 9887.
+		{"gate.pcap cut", func(dir string) error { return os.Truncate(filepath.Join(dir, "gate.pcap"), 9884) }, "m11-held void", "m11-one-point holds"},
 		{"no gate.pcap.stderr", remove("gate.pcap.stderr"), "m11-held void", "m11-one-point holds"},
-		{"gate.pcap dropped packets", counted("gate.pcap", 6, 2), "m11-held void", "m11-one-point holds"},
-		{"gate.pcap lost its last record", counted("gate.pcap", 7, 0), "m11-held void", "m11-one-point holds"},
+		{"gate.pcap dropped packets", counted("gate.pcap", 10, 2), "m11-held void", "m11-one-point holds"},
+		{"gate.pcap lost its last record", counted("gate.pcap", 11, 0), "m11-held void", "m11-one-point holds"},
 		{"no backend.pcap", remove("backend.pcap"), "m11-held void", "m11-one-point holds"},
-		{"backend.pcap dropped packets", counted("backend.pcap", 139, 2), "m11-held void", "m11-one-point holds"},
+		{"backend.pcap dropped packets", counted("backend.pcap", 141, 2), "m11-held void", "m11-one-point holds"},
 		{"new call after the close, backend.pcap cut", closedAs("sent=1 ", "sent=0 "), "m11-held void", "m11-one-point fail"},
-		{"closed before the reply, backend.pcap cut", closedAs("at=2026-12-21T21:10:15.180651Z", "at=2026-12-21T21:10:15.090000Z"), "m11-held void", "m11-one-point fail"},
+		{"closed before the reply, backend.pcap cut", closedAs("at=2026-12-25T09:01:54.542354Z", "at=2026-12-25T09:01:54.463000Z"), "m11-held void", "m11-one-point fail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := kindRun(t, "m11")
@@ -261,10 +261,10 @@ func TestM11KindRun(t *testing.T) {
 	dir := kindRun(t, "m11")
 	name := filepath.Join(dir, "relay-R.log")
 	b, err := os.ReadFile(name)
-	if err != nil || !strings.Contains(string(b), "waited=92.942116ms") {
+	if err != nil || !strings.Contains(string(b), "waited=81.671187ms") {
 		t.Fatalf("relay-R.log: %v, want R's admission closed line", err)
 	}
-	if err := os.WriteFile(name, []byte(strings.Replace(string(b), "waited=92.942116ms", "waited=92.9x", 1)), 0o644); err != nil {
+	if err := os.WriteFile(name, []byte(strings.Replace(string(b), "waited=81.671187ms", "waited=81.6x", 1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := M11(dir); err == nil {

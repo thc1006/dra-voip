@@ -18,6 +18,7 @@ package gatefault
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -224,7 +225,7 @@ func TestM10KindRun(t *testing.T) {
 			heard(dir)
 			// The log's millisecond is in the hold; the record's own time,
 			// 24 µs after the release, is not.
-			rewrite(t, filepath.Join(dir, "relay-R.log"), " waited=1.35µs\n", " waited=1.35µs at=2026-12-21T06:53:13.361500Z\n")
+			rewrite(t, filepath.Join(dir, "relay-R.log"), " at=2026-12-25T13:54:21.232797Z\n", " at=2026-12-25T13:54:21.240067Z\n")
 		}, "m10-held void", "m10-refused holds", "m10-barrier holds"},
 		{"no backend.pcap", func(dir string) {
 			heard(dir)
@@ -234,11 +235,11 @@ func TestM10KindRun(t *testing.T) {
 		}, "m10-held void", "m10-refused holds", "m10-barrier holds"},
 		{"drained before the refusal", func(dir string) {
 			heard(dir)
-			rewrite(t, filepath.Join(dir, "relay-R.log"), "time=2026-12-21T06:55:31.726Z level=INFO msg=drained ", "time=2026-12-21T06:53:13.000Z level=INFO msg=drained ")
+			rewrite(t, filepath.Join(dir, "relay-R.log"), "time=2026-12-25T13:55:35.406Z level=INFO msg=drained ", "time=2026-12-25T13:54:21.000Z level=INFO msg=drained ")
 		}, "m10-held holds", "m10-refused holds", "m10-barrier fail"},
 		{"A's delete unknown to the journal", func(dir string) {
 			heard(dir)
-			rewrite(t, filepath.Join(dir, "gate.pcap"), "-684-2-d13:", "-684-2-x13:")
+			rewrite(t, filepath.Join(dir, "gate.pcap"), "-18626-2-d13:", "-18626-2-x13:")
 		}, "m10-held holds", "m10-refused holds", "m10-barrier fail"},
 		{"a packet dropped", func(dir string) {
 			heard(dir)
@@ -247,6 +248,10 @@ func TestM10KindRun(t *testing.T) {
 		{"a packet to RTPengine dropped", func(dir string) {
 			heard(dir)
 			rewrite(t, filepath.Join(dir, "backend.pcap.stderr"), "0 packets dropped", "1 packets dropped")
+		}, "m10-held void", "m10-refused holds", "m10-barrier holds"},
+		{"a later fragment missing", func(dir string) {
+			heard(dir)
+			dropFragment(t, dir)
 		}, "m10-held void", "m10-refused holds", "m10-barrier holds"},
 		{"another answer and a packet dropped", func(dir string) {
 			heard(dir)
@@ -269,6 +274,30 @@ func TestM10KindRun(t *testing.T) {
 	}
 }
 
+// dropFragment takes the first later fragment out of dir's gate.pcap, and
+// off its tcpdump's count.
+func dropFragment(t *testing.T, dir string) {
+	t.Helper()
+	name := filepath.Join(dir, "gate.pcap")
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for at := 24; at < len(b); {
+		ip := at + 16 + 20 // after the record's and SLL2's header
+		end := at + 16 + int(binary.LittleEndian.Uint32(b[at+8:]))
+		if binary.BigEndian.Uint16(b[ip+6:])&0x1fff != 0 {
+			if err := os.WriteFile(name, slices.Delete(b, at, end), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rewrite(t, name+".stderr", "17 packets captured", "16 packets captured")
+			return
+		}
+		at = end
+	}
+	t.Fatal("gate.pcap has no later fragment")
+}
+
 // The kind run's drained line, moved before X's refusal under another
 // epoch than R's, leaves m10-barrier holding.
 func TestM10KindRunOtherEpoch(t *testing.T) {
@@ -280,11 +309,11 @@ func TestM10KindRunOtherEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	line := []byte("time=2026-12-21T06:55:31.726Z level=INFO msg=drained epoch=a5e34bc64d8e4e2f9a263691a88d329e seq=7\n")
+	line := []byte("time=2026-12-25T13:55:35.406Z level=INFO msg=drained epoch=2b6bc197e7b27b383c9df26735c805e2 seq=7\n")
 	if !bytes.Contains(b, line) {
 		t.Fatal("relay-R.log has no drained line to move")
 	}
-	b = bytes.Replace(b, line, []byte("time=2026-12-21T06:53:13Z level=INFO msg=drained epoch=0b2c0b2c0b2c0b2c0b2c0b2c0b2c0b2c seq=7\n"), 1)
+	b = bytes.Replace(b, line, []byte("time=2026-12-25T13:54:21Z level=INFO msg=drained epoch=0b2c0b2c0b2c0b2c0b2c0b2c0b2c0b2c seq=7\n"), 1)
 	if err := os.WriteFile(name, b, 0o644); err != nil {
 		t.Fatal(err)
 	}

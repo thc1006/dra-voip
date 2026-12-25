@@ -3,14 +3,16 @@
     "kind": "Pod",
     "metadata": {
         "annotations": {
-            "dra.voip/admitted-by-ledger": "48d916b6-6724-4790-abb0-a435d9bd417b/2370"
+            "cluster-autoscaler.kubernetes.io/safe-to-evict": "false",
+            "dra.voip/admitted-by-ledger": "2de7109c-4628-47b2-b4c3-2f0404598719/2138",
+            "karpenter.sh/do-not-disrupt": "true"
         },
-        "creationTimestamp": "2026-12-21T21:09:45Z",
+        "creationTimestamp": "2026-12-25T09:01:06Z",
         "generation": 1,
         "name": "relay-3",
         "namespace": "voip-ns1",
-        "resourceVersion": "2411",
-        "uid": "fb0d5ae1-b25c-4beb-950e-f4da6600de8b"
+        "resourceVersion": "2187",
+        "uid": "b06fe318-1f81-43a9-af50-042eb43ccdb3"
     },
     "spec": {
         "affinity": {
@@ -40,7 +42,7 @@
                     "--protocol=2",
                     "--termination-grace-period=600"
                 ],
-                "image": "localhost:14179/dra-voip/rtpengine@sha256:ab966fb28abc6fd9148b0fb978e17e9e4f5fc7d4adfd073ba6e61a3abc315255",
+                "image": "localhost:26801/dra-voip/rtpengine@sha256:eab8a67c47789f6f5003c337531d2273f33b052c258006b00adc3cc12653bebb",
                 "imagePullPolicy": "IfNotPresent",
                 "name": "relay",
                 "readinessProbe": {
@@ -83,7 +85,7 @@
                     },
                     {
                         "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
-                        "name": "kube-api-access-8l7rw",
+                        "name": "kube-api-access-vmgcz",
                         "readOnly": true
                     }
                 ]
@@ -99,7 +101,7 @@
                     "install",
                     "/opt/voip-relay/voip-relay"
                 ],
-                "image": "localhost:14179/dra-voip/voip-relay-faults@sha256:aa8e2850038623e6108db37ac713719992c93e00ba7a27dedd6627df99c3c935",
+                "image": "localhost:26801/dra-voip/voip-relay-faults@sha256:8dc18797678cf9427057c36e51e9b26c50a31de959a3e9744e64ff90e97c702d",
                 "imagePullPolicy": "IfNotPresent",
                 "name": "install",
                 "resources": {},
@@ -120,7 +122,7 @@
                     },
                     {
                         "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
-                        "name": "kube-api-access-8l7rw",
+                        "name": "kube-api-access-vmgcz",
                         "readOnly": true
                     }
                 ]
@@ -172,7 +174,7 @@
                 "name": "run"
             },
             {
-                "name": "kube-api-access-8l7rw",
+                "name": "kube-api-access-vmgcz",
                 "projected": {
                     "defaultMode": 420,
                     "sources": [
@@ -215,35 +217,35 @@
         "conditions": [
             {
                 "lastProbeTime": null,
-                "lastTransitionTime": "2026-12-21T21:09:46Z",
+                "lastTransitionTime": "2026-12-25T09:01:07Z",
                 "observedGeneration": 1,
                 "status": "True",
                 "type": "PodReadyToStartContainers"
             },
             {
                 "lastProbeTime": null,
-                "lastTransitionTime": "2026-12-21T21:09:47Z",
+                "lastTransitionTime": "2026-12-25T09:01:09Z",
                 "observedGeneration": 1,
                 "status": "True",
                 "type": "Initialized"
             },
             {
                 "lastProbeTime": null,
-                "lastTransitionTime": "2026-12-21T21:09:48Z",
+                "lastTransitionTime": "2026-12-25T09:01:11Z",
                 "observedGeneration": 1,
                 "status": "True",
                 "type": "Ready"
             },
             {
                 "lastProbeTime": null,
-                "lastTransitionTime": "2026-12-21T21:09:48Z",
+                "lastTransitionTime": "2026-12-25T09:01:11Z",
                 "observedGeneration": 1,
                 "status": "True",
                 "type": "ContainersReady"
             },
             {
                 "lastProbeTime": null,
-                "lastTransitionTime": "2026-12-21T21:09:45Z",
+                "lastTransitionTime": "2026-12-25T09:01:06Z",
                 "observedGeneration": 1,
                 "status": "True",
                 "type": "PodScheduled"
@@ -257,14 +259,14 @@
                         "resources": [
                             {
                                 "health": "Unknown",
-                                "resourceID": "dra.voip/endpoint=claim-a902f864-0a7b-4220-874f-99633beb7cf4"
+                                "resourceID": "dra.voip/endpoint=claim-a06511de-2a7a-40b6-afa2-fa7c19680cdf"
                             }
                         ]
                     }
                 ],
-                "containerID": "containerd://f7bf8897388d5a4d6ec16de04c3449ce1e5b317c00251e130404682c6da4b55b",
-                "image": "sha256:8ebba923ea49fdf3f4ff2cbca463bbb072674985d631e9c7e3010304a8515c69",
-                "imageID": "localhost:14179/dra-voip/rtpengine@sha256:ab966fb28abc6fd9148b0fb978e17e9e4f5fc7d4adfd073ba6e61a3abc315255",
+                "containerID": "containerd://843546067259ca3cdbf26cf68b187ea3273535f7a4e9e2580c0fea7753fe8f69",
+                "image": "sha256:972bc35ccbc8e0629b6d4921127efc97dee2fb692901990ad97a798778d2aea9",
+                "imageID": "localhost:26801/dra-voip/rtpengine@sha256:eab8a67c47789f6f5003c337531d2273f33b052c258006b00adc3cc12653bebb",
                 "lastState": {},
                 "name": "relay",
                 "ready": true,
@@ -279,7 +281,7 @@
                 "started": true,
                 "state": {
                     "running": {
-                        "startedAt": "2026-12-21T21:09:47Z"
+                        "startedAt": "2026-12-25T09:01:09Z"
                     }
                 },
                 "stopSignal": "SIGTERM",
@@ -303,24 +305,24 @@
                     },
                     {
                         "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
-                        "name": "kube-api-access-8l7rw",
+                        "name": "kube-api-access-vmgcz",
                         "readOnly": true,
                         "recursiveReadOnly": "Disabled"
                     }
                 ]
             }
         ],
-        "hostIP": "10.89.0.126",
+        "hostIP": "10.89.0.180",
         "hostIPs": [
             {
-                "ip": "10.89.0.126"
+                "ip": "10.89.0.180"
             }
         ],
         "initContainerStatuses": [
             {
-                "containerID": "containerd://c20aa2acdc7d955733c8b8bd44c570e411bb7d5acffbd0b57de7c474836dff21",
-                "image": "sha256:61bba88683bdcdfd37e5924ff1d45c82117697b6c87900944573fcd9c95c3ce6",
-                "imageID": "localhost:14179/dra-voip/voip-relay-faults@sha256:aa8e2850038623e6108db37ac713719992c93e00ba7a27dedd6627df99c3c935",
+                "containerID": "containerd://78f349004bd2907307ef3a1e92b3b8308ce6b2440f2ac995f6da04f06033390c",
+                "image": "sha256:d2a455ec31edcf2469e5bd3f988714288f36e8ca90710d0465a97bae8dac96d7",
+                "imageID": "localhost:26801/dra-voip/voip-relay-faults@sha256:8dc18797678cf9427057c36e51e9b26c50a31de959a3e9744e64ff90e97c702d",
                 "lastState": {},
                 "name": "install",
                 "ready": true,
@@ -329,11 +331,11 @@
                 "started": false,
                 "state": {
                     "terminated": {
-                        "containerID": "containerd://c20aa2acdc7d955733c8b8bd44c570e411bb7d5acffbd0b57de7c474836dff21",
+                        "containerID": "containerd://78f349004bd2907307ef3a1e92b3b8308ce6b2440f2ac995f6da04f06033390c",
                         "exitCode": 0,
-                        "finishedAt": "2026-12-21T21:09:46Z",
+                        "finishedAt": "2026-12-25T09:01:07Z",
                         "reason": "Completed",
-                        "startedAt": "2026-12-21T21:09:46Z"
+                        "startedAt": "2026-12-25T09:01:07Z"
                     }
                 },
                 "stopSignal": "SIGTERM",
@@ -353,7 +355,7 @@
                     },
                     {
                         "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
-                        "name": "kube-api-access-8l7rw",
+                        "name": "kube-api-access-vmgcz",
                         "readOnly": true,
                         "recursiveReadOnly": "Disabled"
                     }
@@ -362,20 +364,20 @@
         ],
         "observedGeneration": 1,
         "phase": "Running",
-        "podIP": "10.89.0.126",
+        "podIP": "10.89.0.180",
         "podIPs": [
             {
-                "ip": "10.89.0.126"
+                "ip": "10.89.0.180"
             }
         ],
         "qosClass": "BestEffort",
         "resourceClaimStatuses": [
             {
                 "name": "endpoint",
-                "resourceClaimName": "relay-3-endpoint-wmr6h"
+                "resourceClaimName": "relay-3-endpoint-t6g2p"
             }
         ],
         "resources": {},
-        "startTime": "2026-12-21T21:09:45Z"
+        "startTime": "2026-12-25T09:01:06Z"
     }
 }

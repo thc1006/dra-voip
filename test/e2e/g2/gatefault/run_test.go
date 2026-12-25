@@ -128,7 +128,7 @@ func TestCountedBackend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	counts := "tcpdump: listening on lo\n139 packets captured\n141 packets received by filter\n2 packets dropped by kernel\n"
+	counts := "tcpdump: listening on lo\n141 packets captured\n143 packets received by filter\n2 packets dropped by kernel\n"
 	if err := os.WriteFile(filepath.Join(dir, "backend.pcap.stderr"), []byte(counts), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestBackendGap(t *testing.T) {
 	if err := os.WriteFile(name, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rewrite(t, name+".stderr", "139 packets captured", "138 packets captured")
+	rewrite(t, name+".stderr", "141 packets captured", "140 packets captured")
 	dirs, err := CountedBackend(dir)
 	if err == nil {
 		t.Error("CountedBackend = nil error, want the missed bytes")
@@ -179,9 +179,9 @@ func TestBackendGap(t *testing.T) {
 	}
 }
 
-// kindRun copies testdata/name, the files a kind run of the driver left but
-// for backend.pcap.stderr, written by hand for backend.pcap, into a new
-// directory, with the test binary in place of the faults image's
+// kindRun copies testdata/name, the files a kind run of the driver left,
+// into a new directory. All but m10 and m11 have a backend.pcap.stderr
+// written by hand. It puts the test binary in place of the faults image's
 // voip-relay, and returns the directory.
 func kindRun(t *testing.T, name string) string {
 	t.Helper()
