@@ -296,8 +296,10 @@ blocks with the reason `ForeignMachine` at each start. It adds a conflict to the
 the first such start after the node boots, and again when the record's last owner
 changes, when the record no longer holds a `ForeignMachine` conflict of this machine from
 this boot, or when a start does not complete the quarantine. Unless it also has a record
-of its own to serve, it then stops. The record stays frozen until its conflicts are
-acknowledged:
+of its own to serve, it then stops. When it has one, it serves that record only once
+these steps succeed, and tries them again at each round until then, with a Warning Event
+`RecordNotRefused` on the node at most once a minute for each such record. The other
+machine's record stays frozen until its conflicts are acknowledged:
 
 1. Find the conflict in `status.conflicts` of the record. It names the node and the
    machine that added it.
