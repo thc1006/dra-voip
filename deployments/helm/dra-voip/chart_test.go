@@ -162,6 +162,8 @@ func TestInstallGuards(t *testing.T) {
 		{[]string{"--set", "relay.image=" + relayImage, "--set", "relay.protocol=1"}, `relayContainers: image must be NAME@sha256:<64 hex>, not ""`},
 		{[]string{"--set-json", `relayContainers=[{"image": "r:dev", "command": ["r"]}]`}, `relayContainers: image must be NAME@sha256:<64 hex>, not "r:dev"`},
 		{[]string{"--set-json", `relayContainers=[{"image": "` + nodeImage + `"}]`}, "relayContainers: " + nodeImage + " has no command"},
+		{[]string{"--set-json", `relayContainers=[{"image": "` + nodeImage + `", "command": ["r"], "init": "false"}]`},
+			"relayContainers: init of " + nodeImage + ` must be true or false, not the string "false"`},
 		{images, "relay.image needs relay.protocol: 2 for relays that carry calls' media, or 1 for relays that carry none, or the demo's with relay.demoMedia"},
 		{[]string{"--set", "relay.protocol=2"}, "relay.protocol 2 needs relay.image: without it voip-controller creates no relays"},
 		{append(relays, "--set", "relay.protocol=3"), `relay.protocol must be 1 or 2, not "3"`},

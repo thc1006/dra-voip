@@ -156,6 +156,8 @@ literal whose values have two types.
 {{- fail (printf "relayContainers: image must be NAME@sha256:<64 hex>, not %q" (toString .image)) -}}
 {{- else if not .command -}}
 {{- fail (printf "relayContainers: %s has no command" .image) -}}
+{{- else if not (or (kindIs "bool" .init) (kindIs "invalid" .init)) -}}
+{{- fail (printf "relayContainers: init of %s must be true or false, not the %s %q" .image (kindOf .init) (toString .init)) -}}
 {{- end -}}
 {{- $init := list -}}
 {{- if .init -}}
