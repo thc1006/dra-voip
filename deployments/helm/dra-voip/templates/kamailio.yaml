@@ -188,6 +188,10 @@ spec:
             - -A
             - WITH_ROLLBACK
             {{- end }}
+            {{- if .Values.kamailio.codecChange }}
+            - -A
+            - WITH_CODEC_CHANGE
+            {{- end }}
             {{- if .Values.kamailio.fork }}
             - -A
             - WITH_FORK

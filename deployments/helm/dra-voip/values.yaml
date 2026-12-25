@@ -113,6 +113,10 @@ kamailio:
   # rollback: relay.rtpengineImage must be 26.3 for one to succeed. The
   # define also lowers the largest re-INVITE offer Kamailio takes by 5 bytes.
   rollback: false
+  # g2.cfg's WITH_CODEC_CHANGE: a re-INVITE may change the call's audio
+  # formats. Without it, Kamailio answers 488 to one that does. A new media
+  # address or port gets 488 either way.
+  codecChange: false
   # g2.cfg's WITH_FORK, for tests: an initial INVITE whose R-URI has an
   # entry in the htable fork goes to that second user agent too. Nothing in
   # the chart writes fork; a test writes it over RPC. The define also lowers
@@ -126,7 +130,8 @@ kamailio:
   # define also lowers the largest offer Kamailio takes by 48 bytes.
   srtp: false
   # g2.cfg's WITH_UPDATE_REFRESH: an UPDATE without a body, a session
-  # refresh, goes on. Without it, Kamailio answers 488 to every UPDATE.
+  # refresh, goes on. Without it, Kamailio answers 488 to every in-dialog
+  # UPDATE; one outside a dialog gets 405.
   updateRefresh: false
   # g2.cfg's HASH_TABLE_TOUT: after how long, in s, the rtpengine
   # module's entry for a call expires. Unset or 0, g2.cfg's 16200.
