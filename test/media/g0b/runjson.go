@@ -78,6 +78,10 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 			r.Environment, r.Role, r.OracleSHA256 = "lab", "formal", runjson.SHA256(s.Item.OracleSHA256)
 			r.Series, r.Attempt, r.PlanSHA256 = s.Item.Series, s.Item.Attempt, runjson.SHA256(s.Item.PlanSHA256)
 			r.Verdict = unjudged(r.NotStarted)
+			// Its call left no UAs, and run.json takes no oracle without.
+			if v := Unprepared(rc.Dir, r); v != nil {
+				r.Verdict, r.OracleSHA256 = v, ""
+			}
 		default:
 			r.Outcome, r.OracleSHA256 = notJudged(s.Item, rc.Dir, c, r.NotStarted), runjson.SHA256(s.Item.OracleSHA256)
 		}

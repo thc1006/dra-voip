@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,6 +46,16 @@ import (
 type formalOps struct {
 	gatedOps
 	bridge bool // the bridge captured, but no call shows there either
+	tries  int  // of the second call, all on the first's relay, if the call fails
+}
+
+func (o formalOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error) {
+	if o.tries == 0 {
+		return o.fakeOps.call(ctx, rc, c, ended)
+	}
+	at := o.t0.Add(time.Second)
+	s := secondCall{First: pick{"a", "relay-1", at}, Tries: slices.Repeat([]pick{{"c", "relay-1", at}}, o.tries)}
+	return time.Time{}, errors.Join(lab.WriteRecord(filepath.Join(rc.Dir, secondCallFile), s), s.failed())
 }
 
 func (o formalOps) startMonitors(_ context.Context, rc RunContext) (monitorSet, error) {
@@ -142,15 +153,18 @@ func lossOf() runjson.DirectionLoss {
 }
 
 // A fake formal run over the G2 path writes a run.json that Encode takes,
-// also when no call shows at the bridge either.
+// also when no call shows at the bridge either, or when M20's second call
+// got no relay of its own.
 func TestRunM01FormalG2RunJSON(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		bridge bool // an empty bridge capture, which RecordBridgeCalls judges
+		tries  int  // of the second call
 		health []string
 	}{
-		{"no call at Kamailio's tap", false, []string{"relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
-		{"no call at the bridge", true, []string{"bridge  ready false", "relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
+		{"no call at Kamailio's tap", false, 0, []string{"relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
+		{"no call at the bridge", true, 0, []string{"bridge  ready false", "relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
+		{"no relay of its own", true, 8, []string{"bridge  ready false", "relay-worker-a ng-backend ready false", "relay-worker-b ng-backend ready false"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			oldRules, oldLoaded := checkModules, checkLoaded
@@ -180,7 +194,7 @@ func TestRunM01FormalG2RunJSON(t *testing.T) {
 					Last: clock.Tracking{RefID: "0A4E0001", Leap: "Normal", Skew: 1.5, SystemTime: 0.0002}}
 				g.VMs[vm] = f
 			}
-			o := formalOps{gatedOps: gatedOps{fakeOps: &fakeOps{t: t, t0: s.Start}, d: d, gates: g}, bridge: tc.bridge}
+			o := formalOps{gatedOps: gatedOps{fakeOps: &fakeOps{t: t, t0: s.Start}, d: d, gates: g}, bridge: tc.bridge, tries: tc.tries}
 			if !tc.bridge {
 				var calls []string
 				fakeBridgeCalls(t, &calls)
@@ -197,6 +211,11 @@ func TestRunM01FormalG2RunJSON(t *testing.T) {
 			rc.Dir = filepath.Join(t.TempDir(), "run")
 			rc.Item = &Item{Item: baseline.Item{CaseID: "M01", Declared: "pass"}, Oracle: testOracle, Purpose: "formal", Series: 1, Attempt: 1,
 				PlanSHA256: strings.Repeat("a", 64), OracleSHA256: strings.Repeat("b", 64), Netem: &nm}
+			uas, why := 2, "path judge has not judged the run"
+			if tc.tries > 0 {
+				rc.Item.CaseID, rc.Item.Variant = "M20", "stop-relay"
+				uas, why = 0, "each of 8 tries of the second"
+			}
 			if _, err := runM01(t.Context(), o, d, rc, evidenceCall); err != nil {
 				t.Fatal(err)
 			}
@@ -220,8 +239,8 @@ func TestRunM01FormalG2RunJSON(t *testing.T) {
 			if len(r.Captures) != len(tc.health) || !slices.Equal(relays, tc.health) {
 				t.Errorf("run.json: %d captures, health %q; want %q", len(r.Captures), relays, tc.health)
 			}
-			if r.Purpose != "formal" || r.Environment != "lab" || len(r.NotStarted) > 0 || len(r.UAs) != 2 || r.Kamailio == nil ||
-				r.Kamailio.CfgSHA256 != runjson.SHA256(cfg) || r.Lab.NetemCalibration == "" || r.Verdict.Value != "INVALID" {
+			if r.Purpose != "formal" || r.Environment != "lab" || len(r.NotStarted) > 0 || len(r.UAs) != uas || r.Kamailio == nil ||
+				r.Kamailio.CfgSHA256 != runjson.SHA256(cfg) || r.Lab.NetemCalibration == "" || r.Verdict.Value != "INVALID" || !strings.Contains(string(r.Verdict.Reasons[0]), why) {
 				t.Errorf("run.json: %s %s, not started %q, %d UAs, kamailio %+v, netem %q, verdict %+v", r.Purpose, r.Environment,
 					r.NotStarted, len(r.UAs), r.Kamailio, r.Lab.NetemCalibration, r.Verdict)
 			}

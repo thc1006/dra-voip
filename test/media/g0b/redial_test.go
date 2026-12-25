@@ -81,6 +81,39 @@ func TestPlaceApart(t *testing.T) {
 	}
 }
 
+func TestUnprepared(t *testing.T) {
+	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	try := func(relay string, after time.Duration) pick { return pick{"c", relay, t0.Add(after)} }
+	for _, tc := range []struct {
+		name, variant string
+		tries         []pick
+		tag           string // of the answer to the last
+		want          string // in the reason, none for no verdict
+	}{
+		{"same relay", "stop-relay", slices.Repeat([]pick{try("relay-1", time.Second)}, 8), "", "relay-1 for the first call and for each of 8 tries"},
+		{"late", "stop-relay", []pick{try("relay-1", time.Second), try("relay-2", 51*time.Second)}, "", "try 2 came 51s after"},
+		{"answered", "stop-relay", []pick{try("relay-1", time.Second), try("relay-2", 9*time.Second)}, "d", ""},
+		{"ended before the answer", "stop-relay", []pick{try("relay-1", time.Second), try("relay-2", 9*time.Second)}, "", "ended after try 2 of the second call, before it was answered"},
+		{"ended between tries", "stop-relay", []pick{try("relay-1", time.Second)}, "", "ended after try 1 of the second call"},
+		{"no tries", "stop-relay", nil, "", ""},
+		{"port-block", "port-block", []pick{try("relay-1", time.Second)}, "", ""},
+	} {
+		dir := t.TempDir()
+		b, err := json.Marshal(secondCall{First: pick{"a", "relay-1", t0}, Tries: tc.tries, ToTag: tc.tag})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, secondCallFile), string(b))
+		v := Unprepared(dir, runjson.Run{CaseID: "M20", Variant: runjson.Variant(tc.variant)})
+		if (v == nil) != (tc.want == "") || v != nil && (v.Value != "INVALID" || !strings.Contains(string(v.Reasons[0]), tc.want)) {
+			t.Errorf("%s: %+v, want %q", tc.name, v, tc.want)
+		}
+	}
+	if v := Unprepared(t.TempDir(), runjson.Run{CaseID: "M20", Variant: "stop-relay"}); v != nil {
+		t.Errorf("without a record: %+v", v)
+	}
+}
+
 // ua-c places its call until Kamailio picks relay-2 for it, and only then
 // is ua-d, which rings for each try, told to answer. Each try has its own
 // UAs and output.

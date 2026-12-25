@@ -163,6 +163,25 @@ func TestLabCall(t *testing.T) {
 	}
 }
 
+// A run of M20's stop-relay whose second call got no relay of its own has
+// no files of the path, as g2path.sh waits in vain for the relay's end.
+func TestJudgeFormalUnprepared(t *testing.T) {
+	b, err := os.ReadFile("../../../../media/runjson/testdata/lab-formal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = bytes.Replace(b, []byte(`"caseID": "M01",`), []byte(`"caseID": "M20", "variant": "stop-relay",`), 1)
+	dir := t.TempDir()
+	if err := errors.Join(os.MkdirAll(filepath.Join(dir, "call", "lab"), 0o755), os.WriteFile(filepath.Join(dir, "call", "run.json"), b, 0o644),
+		os.WriteFile(filepath.Join(dir, "call", "lab", "second-call.json"), []byte(`{"first": {"relay": "relay-1"}, "tries": [{"relay": "relay-1"}]}`), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); code != 1 || !strings.HasPrefix(stdout.String(), "path: INVALID\nexecution/premise: the run ended after try 1 of the second call") {
+		t.Errorf("run = %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
 // A held-back run that is not formal, as g2path.sh's default smoke call
 // may leave, is refused, not judged as a formal one.
 func TestJudgeFormalNotFormal(t *testing.T) {
