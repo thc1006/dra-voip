@@ -18,6 +18,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -79,29 +80,35 @@ func (e *Executor) Fence(ctx context.Context) error {
 // checkTerm keeps Kamailio closed to new calls once the ControlTerm is
 // behind the committed term, as after a restore of the API from an old
 // snapshot. The record keeps the state, and the ControlTerm's status shows
-// the committed term for the administrator's recovery, which alone ends
-// it.
+// the committed term for the administrator's recovery.
 func (e *Executor) checkTerm(ctx context.Context, r *Record, ct *v1alpha1.ControlTerm) error {
-	if !r.behind(ct) && !r.TermBehind {
+	if !r.behind(ct) && !r.TermBehind && e.behind == nil {
 		return nil
 	}
+	var err error
 	if !r.TermBehind {
-		r.TermBehind, r.BehindTerm = true, ct.Spec.Term
-		if err := e.save(*r); err != nil {
-			return err
+		if e.behind == nil {
+			e.behind = &ct.Spec.Term
 		}
-	}
-	if ct.Status.CommittedTerm != r.Term {
-		ct.Status.CommittedTerm = r.Term
-		if _, err := e.kube.ControlTerms.UpdateStatus(ctx, ct); err != nil {
-			return err
-		}
+		r.TermBehind, r.BehindTerm = true, *e.behind
+		err = e.save(*r)
 	}
 	why, now := fmt.Sprintf("the ControlTerm's term went below the committed %d", r.Term), "it"
 	if r.TermUID != "" && ct.UID != r.TermUID {
 		why, now = fmt.Sprintf("the ControlTerm is not the one of the committed term %d", r.Term), "its term"
 	}
-	return e.closeAdmission(ctx, fmt.Errorf("%s; %s is %d now", why, now, ct.Spec.Term), "TermBehind",
+	err = errors.Join(err, e.closeAdmission(ctx, fmt.Errorf("%s; %s is %d now", why, now, ct.Spec.Term), "TermBehind",
 		why+"; new calls get 503 until an administrator recovers it",
-		why+" and auth_ready 0 is not confirmed; sets that are candidates may still admit new calls")
+		why+" and auth_ready 0 is not confirmed; sets that are candidates may still admit new calls"))
+	if ct.Status.CommittedTerm == r.Term {
+		return err
+	}
+	// closeAdmission may have written the status.
+	ct, gerr := e.kube.ControlTerms.Get(ctx, e.kube.Term)
+	if gerr != nil {
+		return errors.Join(err, gerr)
+	}
+	ct.Status.CommittedTerm = r.Term
+	_, uerr := e.kube.ControlTerms.UpdateStatus(ctx, ct)
+	return errors.Join(err, uerr)
 }

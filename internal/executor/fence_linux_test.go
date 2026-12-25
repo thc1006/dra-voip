@@ -19,6 +19,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -213,6 +214,144 @@ func TestFenceOlderTermUnconfirmed(t *testing.T) {
 	_ = e.Fence(t.Context())
 	if api.term.Status.Admission != "ClosedUnconfirmed" || !slices.Equal(api.warnings, []string{"TermBehind"}) {
 		t.Errorf("ControlTerm status %+v, warnings %q; want ClosedUnconfirmed and one TermBehind", api.term.Status, api.warnings)
+	}
+}
+
+// A ControlTerm behind the committed term closes Kamailio, and its status
+// says so once it can be written.
+func TestFenceBehindNotWritten(t *testing.T) {
+	for _, ct := range []v1alpha1.ControlTerm{controlTerm("uid-1", 2), controlTerm("uid-2", 3)} {
+		for _, unsaved := range []bool{false, true} {
+			e, ctl, api := applier(t)
+			if err := e.reconcile(t.Context()); err != nil || ctl.shv["auth_ready"] != 1 {
+				t.Fatalf("reconcile: %v, auth_ready %d; want it open", err, ctl.shv["auth_ready"])
+			}
+			api.term = ct
+			fail := 100
+			e.kube.ControlTerms = failedStatus{fakeTerms{api}, &fail, errDenied}
+			if unsaved {
+				if err := os.Chmod(e.dir, 0o500); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 3 {
+				_ = e.reconcile(t.Context())
+				if ctl.shv["auth_ready"] != 0 {
+					t.Errorf("term %d of %s, unsaved %t: auth_ready 1, want 0", ct.Spec.Term, ct.UID, unsaved)
+				}
+			}
+			if err := os.Chmod(e.dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			e.kube.ControlTerms = fakeTerms{api}
+			_ = e.reconcile(t.Context())
+			if st := api.term.Status; st.CommittedTerm != 3 || st.Admission != "Closed" || ctl.shv["auth_ready"] != 0 {
+				t.Errorf("term %d of %s, unsaved %t: auth_ready %d, status %+v; want 0, Closed, committed 3", ct.Spec.Term, ct.UID, unsaved, ctl.shv["auth_ready"], st)
+			}
+		}
+	}
+}
+
+// TestFenceBehindUnsaved checks that a term above the committed one again
+// does not open Kamailio, and that a recovery does.
+func TestFenceBehindUnsaved(t *testing.T) {
+	for _, recovered := range []v1alpha1.ControlTerm{controlTerm("uid-1", 5), controlTerm("uid-2", 3)} {
+		e, ctl, api := applier(t)
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(e.dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		for _, term := range []int64{2, 1, 4} {
+			api.term.Spec.Term = term
+			if err := e.reconcile(t.Context()); !errors.Is(err, os.ErrPermission) {
+				t.Errorf("term %d: %v, want the error of the write", term, err)
+			}
+		}
+		if err := os.Chmod(e.dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_ = e.reconcile(t.Context())
+		if r, err := e.Load(); err != nil || !r.TermBehind || r.BehindTerm != 2 || r.Term != 3 || ctl.shv["auth_ready"] != 0 {
+			t.Fatalf("record %+v, %v, auth_ready %d; want it behind the committed 3 since term 2, and 0", r, err, ctl.shv["auth_ready"])
+		}
+		api.term = recovered
+		api.term.Spec.Recovery = v1alpha1.Recovery{UID: string(recovered.UID), Term: recovered.Spec.Term - 1, Nonce: "n-1"}
+		for range 2 {
+			_ = e.reconcile(t.Context())
+		}
+		if err := e.reconcile(t.Context()); err != nil || ctl.shv["auth_ready"] != 1 || api.term.Status.Admission != "Open" {
+			t.Errorf("recovered at term %d of %s: %v, auth_ready %d, status %+v; want 1, Open",
+				recovered.Spec.Term, recovered.UID, err, ctl.shv["auth_ready"], api.term.Status)
+		}
+	}
+}
+
+// TestFenceBehindRestart checks that a restarted executor does not open
+// Kamailio either, and that Kamailio opens once it is restarted too.
+func TestFenceBehindRestart(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(e.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	api.term.Spec.Term = 2
+	_ = e.reconcile(t.Context())
+	if err := os.Chmod(e.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e = reopen(t, e, ctl)
+	for _, term := range []int64{3, 4, 4} {
+		api.term.Spec.Term = term
+		_ = e.reconcile(t.Context())
+		if ctl.shv["auth_ready"] != 0 || api.term.Status.Admission != "Closed" {
+			t.Errorf("term %d: auth_ready %d, status %+v; want 0, Closed", term, ctl.shv["auth_ready"], api.term.Status)
+		}
+	}
+	restart(ctl)
+	for range 3 {
+		_ = e.reconcile(t.Context())
+	}
+	if ctl.shv["auth_ready"] != 1 || api.term.Status.Admission != "Open" {
+		t.Errorf("Kamailio restarted: auth_ready %d, status %+v; want 1, Open", ctl.shv["auth_ready"], api.term.Status)
+	}
+}
+
+// TestFenceBehindLost loses the record while the ControlTerm is behind: a
+// new record, at the same term, opens Kamailio.
+func TestFenceBehindLost(t *testing.T) {
+	for _, c := range []struct{ unsaved, restarted bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
+		e, ctl, api := applier(t)
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if c.unsaved {
+			if err := os.Chmod(e.dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+		}
+		api.term.Spec.Term = 2
+		_ = e.reconcile(t.Context())
+		if err := os.Chmod(e.dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		lose(t, e)
+		if c.restarted {
+			restart(ctl)
+		} else {
+			api.term.Spec.Recovery = v1alpha1.Recovery{UID: string(api.term.UID), Term: 2, Nonce: "n-1"}
+		}
+		_ = e.reconcile(t.Context())
+		api.term.Spec.Term = 3
+		for range 3 {
+			_ = e.reconcile(t.Context())
+		}
+		if err := e.reconcile(t.Context()); err != nil || ctl.shv["auth_ready"] != 1 || api.term.Status.Admission != "Open" {
+			t.Errorf("%+v: %v, auth_ready %d, status %+v; want 1, Open", c, err, ctl.shv["auth_ready"], api.term.Status)
+		}
 	}
 }
 

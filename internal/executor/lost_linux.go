@@ -53,7 +53,7 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 		if errors.Is(err, ErrRecordLost) && inc == "" {
 			var ct *v1alpha1.ControlTerm
 			if ct, err = e.kube.ControlTerms.Get(ctx, e.kube.Term); err == nil {
-				r = Record{FenceAbove: ct.Spec.Term}
+				r, e.behind = Record{FenceAbove: ct.Spec.Term}, nil
 			}
 		}
 		if err == nil && inc != "" && inc != r.Incarnation {
