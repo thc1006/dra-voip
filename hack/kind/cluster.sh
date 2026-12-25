@@ -189,7 +189,8 @@ create() { # NAME DIR
     return 1
   fi
   if [[ -n $left ]]; then
-    printf 'cluster.sh: %s exists; not creating it:\n%s\n' "$1" "$left" >&2
+    echo "cluster.sh: $1 exists; not creating it:" >&2
+    explain "$left" 7>&- >&2
     return 1
   fi
   node_image 7>&- || return 1
@@ -368,6 +369,30 @@ residue() {
       '.[] | select(.Labels // {} | keys | any(test($re))) | "volume \(.Name)"' || rc=1
   fi
   return "$rc"
+}
+
+# explain RESIDUE prints what residue printed, with when each volume was made
+# and which containers use it, and how to remove the volumes none uses.
+explain() {
+  local kind name made users unused=()
+  while read -r kind name; do
+    if [[ $kind != volume ]]; then
+      echo "$kind $name"
+      continue
+    fi
+    made=$(podman volume inspect --format '{{.CreatedAt}}' "$name") || made='at an unknown time'
+    if ! users=$(podman ps -a --filter "volume=$name" --format '{{.Names}}'); then
+      users='unknown containers'
+    elif [[ -z $users ]]; then
+      users='no container'
+      unused+=("$name")
+    fi
+    echo "volume $name, made $made, used by ${users//$'\n'/, }"
+  done <<<"$1"
+  if ((${#unused[@]})); then
+    echo "A volume holds a node's /var, with its journal and Pod logs. If no kind still makes this cluster, remove those that no container uses with:"
+    echo "podman volume rm ${unused[*]}"
+  fi
 }
 
 delete() { # NAME DIR
