@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -177,7 +178,40 @@ func TestJudgeD07Released(t *testing.T) {
 		r := recovered()
 		r.Return.Started, r.Return.Image = time.Time{}, false
 		c.change(&r)
-		v := VariantRun{Observations: JudgeRecovery(r)}
+		v := VariantRun{Observations: JudgeRecovery(r, Exit{})}
+		if v.Judge(); v.Verdict.Value != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, v.Verdict.Value, v.Verdict.Reasons, c.want)
+		}
+	}
+}
+
+// A block released in the exit fails the variant when its setup held,
+// also when dra-voip-node started late and its Node was not watched.
+func TestJudgeD07ReleasedInExit(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(r *Recovery, x *Exit)
+		want   runjson.VerdictValue
+	}{
+		{"nothing released", func(*Recovery, *Exit) {}, "INVALID"},
+		{"Available again", func(_ *Recovery, x *Exit) { x.Record = append(x.Record, blockState(9, blockA, "Available")) }, "FAIL"},
+		{"published without a taint", func(_ *Recovery, x *Exit) { x.Slices = append(x.Slices, tainted("30", "")) }, "FAIL"},
+		{"Available again, relay-1 not gone", func(_ *Recovery, x *Exit) {
+			x.Setup, x.Record = "relay-1's Pod was still there", append(x.Record, blockState(9, blockA, "Available"))
+		}, "FAIL"},
+		{"another block Available", func(_ *Recovery, x *Exit) { x.Record = append(x.Record, blockState(9, "other", "Available")) }, "INVALID"},
+		{"setup did not hold, Available again", func(r *Recovery, x *Exit) {
+			r.Setup, x.Record = "state.db kept its SHA-256", append(x.Record, blockState(9, blockA, "Available"))
+		}, "INVALID"},
+		{"no taint from the start, no dra-voip-node had started", func(r *Recovery, x *Exit) {
+			r.Untainted, x.Slices = blockA, append(x.Slices, tainted("30", ""))
+		}, "INVALID"},
+	} {
+		r := recovered()
+		r.Return.Started, r.Return.Whole = letBack.Add(200*time.Second), false
+		x := Exit{Node: worker1, Whole: true, Old: r.Blocks, Record: slices.Clone(r.Record)}
+		c.change(&r, &x)
+		v := VariantRun{Observations: append(JudgeRecovery(r, x), TransferExit(x))}
 		if v.Judge(); v.Verdict.Value != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, v.Verdict.Value, v.Verdict.Reasons, c.want)
 		}
@@ -208,9 +242,10 @@ func TestJudgeD07NotBack(t *testing.T) {
 		r := recovered()
 		r.Return.Started, r.Quarantines, r.Record = time.Time{}, nil, nil
 		c.change(&r)
-		v := VariantRun{Observations: append(JudgeRecovery(r),
+		x := Exit{Node: worker1, Whole: true, Old: r.Blocks}
+		v := VariantRun{Observations: append(JudgeRecovery(r, x),
 			UnprepareAfterCorrupt(OldClaim{UID: "7a1c3e0a-1da5-4584-a4be-c1546b607098", Journal: "kubelet started\n", Record: []events.Event{{Seq: 1, Kind: "register"}}}),
-			TransferExit(Exit{Node: worker1, Whole: true, Old: r.Blocks}))}
+			TransferExit(x))}
 		v.Judge()
 		if v.Verdict.Value != c.want || !strings.Contains(fmt.Sprint(v.Verdict.Reasons), c.reason) {
 			t.Errorf("%s: %s %q, want %s with %q", c.name, v.Verdict.Value, v.Verdict.Reasons, c.want, c.reason)
@@ -276,7 +311,7 @@ func TestJudgeD07Untainted(t *testing.T) {
 		for _, served := range []bool{true, false} {
 			r := recovered()
 			r.Setup, r.Untainted, r.Served = setup, blockA, served
-			v, want := VariantRun{Observations: JudgeRecovery(r)}, runjson.VerdictValue("INVALID")
+			v, want := VariantRun{Observations: JudgeRecovery(r, Exit{})}, runjson.VerdictValue("INVALID")
 			if served {
 				want = "FAIL"
 			}

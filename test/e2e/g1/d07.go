@@ -161,36 +161,48 @@ func Killed(p corev1.Pod) (bool, string) {
 
 func (r Recovery) restarted() bool { return r.Restarted || r.Return.inTime() }
 
-// released lists where r saw a block of the record published without a
-// taint or made Available again.
-func (r Recovery) released() []string {
+// freed lists where one of blocks is published without a taint in
+// versions, or made Available again in record.
+func freed(blocks []string, versions []resourceapi.ResourceSlice, record []events.Event) []string {
 	var out []string
-	for _, s := range r.Slices {
-		if r.Untainted != "" {
-			break // the watch may begin with a version from before the taint
-		}
+	for _, s := range versions {
 		for _, d := range s.Spec.Devices {
-			if slices.Contains(r.Blocks, d.Name) && len(d.Taints) == 0 {
+			if slices.Contains(blocks, d.Name) && len(d.Taints) == 0 {
 				out = append(out, fmt.Sprintf("%s is published without a taint in slice %s at resourceVersion %s", d.Name, s.Name, s.ResourceVersion))
 			}
 		}
 	}
-	for _, e := range r.Record {
+	for _, e := range record {
 		var d struct{ Block, To string }
-		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && slices.Contains(r.Blocks, d.Block) && d.To == "Available" {
+		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && slices.Contains(blocks, d.Block) && d.To == "Available" {
 			out = append(out, fmt.Sprintf("%s was Available again in event %d", d.Block, e.Seq))
 		}
 	}
 	return out
 }
 
-// JudgeRecovery judges r by Away and FailClosed. Away's observation is
-// d07-setup, not d07-precondition, when a block was released, or had no
-// taint before though a dra-voip-node had started: that fails the
-// variant whatever its setup.
-func JudgeRecovery(r Recovery) []Observation {
+// released lists where r saw a block of the record released.
+func (r Recovery) released() []string {
+	if r.Untainted != "" {
+		// The watch may begin with a version from before the taint.
+		return freed(r.Blocks, nil, r.Record)
+	}
+	return freed(r.Blocks, r.Slices, r.Record)
+}
+
+// JudgeRecovery judges r by Away and FailClosed; x is the exit that
+// followed, which TransferExit judges. Away's observation is d07-setup,
+// not d07-precondition, when a block was released, or had no taint before
+// though a dra-voip-node had started: that fails the variant whatever its
+// setup. In x a release counts only when the setup held: with its state.db
+// kept, dra-voip-node may free relay-1's block after relay-1's delete.
+func JudgeRecovery(r Recovery, x Exit) []Observation {
+	all := r
+	if r.Setup == "" {
+		all.Slices, all.Record = slices.Concat(r.Slices, x.Slices), slices.Concat(r.Record, x.Record)
+	}
 	kind := "d07-precondition"
-	if len(r.released()) > 0 || r.Untainted != "" && r.Served {
+	if len(all.released()) > 0 || r.Untainted != "" && r.Served {
 		kind = "d07-setup"
 	}
 	return []Observation{away(kind, r), FailClosed(r)}
@@ -295,6 +307,9 @@ type Exit struct {
 // taint.
 func TransferExit(x Exit) Observation {
 	c := check{kind: "d07-transfer-exit"}
+	for _, why := range freed(x.Old, x.Slices, x.Record) {
+		c.fail("%s", why)
+	}
 	if x.Setup != "" {
 		c.voidf("precondition", "%s", x.Setup)
 		return c.done()
@@ -317,19 +332,6 @@ func TransferExit(x Exit) Observation {
 	for _, b := range x.Old {
 		if !slices.Contains(x.Inits, b) {
 			c.fail("%s has no TransferInit BlockQuarantine of %s", b, x.Node)
-		}
-	}
-	for _, e := range x.Record {
-		var d struct{ Block, To string }
-		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && slices.Contains(x.Old, d.Block) && d.To == "Available" {
-			c.fail("%s was Available again in event %d", d.Block, e.Seq)
-		}
-	}
-	for _, s := range x.Slices {
-		for _, d := range s.Spec.Devices {
-			if slices.Contains(x.Old, d.Name) && len(d.Taints) == 0 {
-				c.fail("%s is published without a taint in slice %s at resourceVersion %s", d.Name, s.Name, s.ResourceVersion)
-			}
 		}
 	}
 	switch got := device(x.Relay.Claim); {
