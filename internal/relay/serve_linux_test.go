@@ -927,8 +927,7 @@ func send(t *testing.T, gate *net.UDPConn, req dict) {
 
 func TestServeEnds(t *testing.T) {
 	kill := func(t *testing.T, starts string, _ *net.UDPConn) {
-		pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
-		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		if err := syscall.Kill(startedPID(t, starts), syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1021,8 +1020,7 @@ func TestSIGTERMAfterAnotherCause(t *testing.T) {
 	if _, err := io.ReadFull(d.conn, first); err != nil {
 		t.Fatal(err)
 	}
-	pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+	if err := syscall.Kill(startedPID(t, starts), syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	receive(t, d.ended)
@@ -1055,8 +1053,7 @@ func TestRTPengineExitsInSIGTERMDrain(t *testing.T) {
 	if line, err := r.ReadString('\n'); line != drainingLine {
 		t.Fatalf("request %q, %v; want ReportDraining", line, err)
 	}
-	pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+	if err := syscall.Kill(startedPID(t, starts), syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	err := receive(t, done)
@@ -1108,8 +1105,7 @@ func TestNoTerminationAfterSeal(t *testing.T) {
 		}
 	}
 	// The journal is sealed before ReportDrainComplete goes; RTPengine then exits.
-	pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+	if err := syscall.Kill(startedPID(t, starts), syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	if err := receive(t, done); err == nil || err.Error() != "rtpengine exited: signal: killed" {

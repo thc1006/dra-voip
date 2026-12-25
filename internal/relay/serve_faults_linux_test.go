@@ -28,7 +28,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -55,8 +54,7 @@ func TestServeTerminationSyncFails(t *testing.T) {
 	answer(t, conn, r, authority.OK)
 	answer(t, conn, r, authority.OK)
 	// Nothing synced the journal before the termination.
-	pid, _ := strconv.Atoi(strings.Fields(started(t, starts)[0])[0])
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+	if err := syscall.Kill(startedPID(t, starts), syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	if err := receive(t, done); err == nil || !strings.HasPrefix(err.Error(), "rtpengine exited") || !strings.Contains(err.Error(), "termination record: journal: ") {
