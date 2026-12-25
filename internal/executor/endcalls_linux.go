@@ -235,7 +235,7 @@ func (e *Executor) EndCalls(ctx context.Context) error {
 		return err
 	}
 	ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
-	if err != nil || ct.Spec.Term != r.Term {
+	if err != nil || !r.at(ct) {
 		return err
 	}
 	var errs []error

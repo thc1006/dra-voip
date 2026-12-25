@@ -94,7 +94,7 @@ func TestOneAtATime(t *testing.T) {
 	call(e.Reopen)
 	lose(t, e)
 	call(apply)
-	api.term.Spec.Recovery = v1alpha1.Recovery{Term: 4, Nonce: "n-1"}
+	api.term.Spec.Recovery = v1alpha1.Recovery{UID: string(api.term.UID), Term: 4, Nonce: "n-1"}
 	call(e.Recover)
 	api.term.Spec.Term = 5
 	call(e.Recover)

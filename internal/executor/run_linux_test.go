@@ -299,7 +299,7 @@ func TestReconcileReopens(t *testing.T) {
 // voip-controller raised the term, and opens Kamailio again.
 func TestReconcileRecovers(t *testing.T) {
 	e, ctl, api := lostCandidate(t)
-	api.term.Spec.Recovery = v1alpha1.Recovery{Term: 3, Nonce: "n-1"}
+	api.term.Spec.Recovery = v1alpha1.Recovery{UID: string(api.term.UID), Term: 3, Nonce: "n-1"}
 	api.term.Spec.Term = 4
 	api.set.Spec.Term, api.set.Spec.Revision = 4, 5
 	if err := e.reconcile(t.Context()); err != nil {

@@ -726,7 +726,8 @@ func TestEndCallsUnackedTimedOut(t *testing.T) {
 }
 
 // A tick runs no round while the record is behind the ControlTerm's term
-// or the set's spec is of another term than the record's.
+// or the set's spec is of another term than the record's, or for another
+// ControlTerm.
 func TestEndCallsOtherTerm(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -740,6 +741,7 @@ func TestEndCallsOtherTerm(t *testing.T) {
 		{"spec of another term", func(_ *Executor, api *fakeAPI) {
 			api.set.Spec.Term, api.set.Status.Term = 4, 4
 		}},
+		{"another ControlTerm", func(_ *Executor, api *fakeAPI) { api.term.UID = "uid-2" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, ctl := answeredLater(t)

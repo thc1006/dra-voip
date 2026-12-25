@@ -106,7 +106,7 @@ func TestRestrictedAdminRecovery(t *testing.T) {
 
 	obj := getObject(t, ops, path)
 	spec := obj["spec"].(map[string]any)
-	spec["recovery"] = map[string]any{"term": spec["term"], "nonce": "20261224T000000Z"}
+	spec["recovery"] = map[string]any{"uid": obj["metadata"].(map[string]any)["uid"], "term": spec["term"], "nonce": "20261224T000000Z"}
 	allowed(t, ops, http.MethodPut, path, obj)
 	// The object changed since obj was read.
 	if code, body := ops.Do(t, http.MethodPut, path, obj); code != http.StatusConflict {
@@ -114,7 +114,7 @@ func TestRestrictedAdminRecovery(t *testing.T) {
 	}
 	var got v1alpha1.ControlTerm
 	fromObject(t, getObject(t, ops, path), &got)
-	if want := (v1alpha1.Recovery{Term: 3, Nonce: "20261224T000000Z"}); got.Spec.Recovery != want {
+	if want := (v1alpha1.Recovery{UID: string(got.UID), Term: 3, Nonce: "20261224T000000Z"}); got.Spec.Recovery != want {
 		t.Errorf("spec.recovery = %+v, want %+v", got.Spec.Recovery, want)
 	}
 }

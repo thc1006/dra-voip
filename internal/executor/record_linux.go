@@ -22,20 +22,26 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// Record is the executor's local record: the term it committed to,
-// Kamailio's lifecycle token, and what it applied to each set by set ID.
-// Counted lists the sets whose admission counters it created in this
-// incarnation of Kamailio. Closed says that Kamailio stays closed until
-// each set is applied in this incarnation. TermBehind says that the
-// ControlTerm's term went below Term, to BehindTerm, which keeps Kamailio
-// closed. A record started anew commits to no term until the ControlTerm's
-// passes FenceAbove, the one it read then. A record with Lost holds only
-// LostTerm, the ControlTerm's term when the executor found its record lost.
-// Ends holds the last end of calls of each set.
+// Record is the executor's local record: the term it committed to and the
+// UID of that ControlTerm, Kamailio's lifecycle token, and what it applied
+// to each set by set ID. Counted lists the sets whose admission counters
+// it created in this incarnation of Kamailio. Closed says that Kamailio
+// stays closed until each set is applied in this incarnation. TermBehind
+// says that the ControlTerm was behind Term, at BehindTerm, which keeps
+// Kamailio closed. A record started anew commits to no term until the
+// ControlTerm's passes FenceAbove, the one it read then. A record with
+// Lost holds only LostTerm and TermUID, the ControlTerm's term and UID
+// when the executor found its record lost. Ends holds the last end of
+// calls of each set.
 type Record struct {
 	Term        int64             `json:"term"`
+	TermUID     types.UID         `json:"termUID,omitempty"`
 	Incarnation string            `json:"incarnation"`
 	Sets        map[int32]Applied `json:"sets"`
 	Counted     []int32           `json:"counted,omitempty"`
@@ -46,6 +52,19 @@ type Record struct {
 	Lost        bool              `json:"lost,omitzero"`
 	LostTerm    int64             `json:"lostTerm,omitzero"`
 	Ends        map[int32]End     `json:"ends,omitempty"`
+}
+
+// behind reports whether ct is behind the committed term: its term is
+// lower, or it is another ControlTerm and its term is not higher. A record
+// without a UID, as an older executor wrote it, takes any ControlTerm
+// whose term is not lower.
+func (r *Record) behind(ct *v1alpha1.ControlTerm) bool {
+	return ct.Spec.Term < r.Term || ct.Spec.Term == r.Term && r.TermUID != "" && ct.UID != r.TermUID
+}
+
+// at reports whether ct is the ControlTerm of the committed term, at it.
+func (r *Record) at(ct *v1alpha1.ControlTerm) bool {
+	return ct.Spec.Term == r.Term && ct.UID == r.TermUID
 }
 
 // Applied is the term, revision and content the executor applied to a set,

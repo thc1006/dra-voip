@@ -48,6 +48,7 @@ var AdminUses = []AdminUse{
 	{"dra.voip/relays create", "doc:upgrading-from-voip-relays"},
 	{"dra.voip/setauthorities get", "cli:add-block"},
 	{"dra.voip/setauthorities list", "cli:add-block"},
+	{"dra.voip/setauthorities list", "doc:reopening-kamailio-after-its-executor-closed-it"},
 	{"dra.voip/setauthorities create", "cli:add-block"},
 	{"dra.voip/setauthorities update", "cli:retire"},
 	{"dra.voip/setauthorities delete", "doc:retiring-a-block"},

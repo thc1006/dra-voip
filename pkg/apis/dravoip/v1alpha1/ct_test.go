@@ -30,7 +30,7 @@ func controlTerm() ControlTerm {
 	return ControlTerm{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "ControlTerm"},
 		ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"},
-		Spec:       ControlTermSpec{Term: 2, Recovery: Recovery{Term: 1, Nonce: "n-1"}},
+		Spec:       ControlTermSpec{Term: 2, Recovery: Recovery{UID: "uid-1", Term: 1, Nonce: "n-1"}},
 		Status: ControlTermStatus{FenceAck: FenceAck{Term: 2, Incarnation: hex32, Time: "2026-12-12T00:00:00Z"},
 			Admission: "Closed", AdmissionReason: "the local record is lost", CommittedTerm: 3, Incarnation: hex32},
 	}
@@ -45,6 +45,10 @@ func TestControlTermStructure(t *testing.T) {
 		{"term -1", "spec.term", int64(-1), invalid, ""},
 		{"term 2^53", "spec.term", int64(1) << 53, invalid, ""},
 		{"no recovery", "spec.recovery", nil, ok, ""},
+		{"recovery without uid", "spec.recovery.uid", nil, ok, ""},
+		{"recovery uid empty", "spec.recovery.uid", "", field.ErrorTypeTooShort, ""},
+		{"recovery uid 36", "spec.recovery.uid", strings.Repeat("a", 36), ok, ""},
+		{"recovery uid 37", "spec.recovery.uid", strings.Repeat("a", 37), field.ErrorTypeTooLong, ""},
 		{"recovery without nonce", "spec.recovery.nonce", nil, field.ErrorTypeRequired, ""},
 		{"recovery without term", "spec.recovery.term", nil, field.ErrorTypeRequired, ""},
 		{"nonce empty", "spec.recovery.nonce", "", field.ErrorTypeTooShort, ""},

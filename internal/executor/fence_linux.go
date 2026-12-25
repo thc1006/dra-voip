@@ -27,9 +27,9 @@ import (
 // Fence commits the executor to its ControlTerm's term when that is newer,
 // first in the record, then in the ControlTerm's fenceAck with Kamailio's
 // lifecycle token. It writes a fenceAck of an older term or of another
-// incarnation again, as a crash or a Kamailio restart leaves it. A term
-// below the committed one keeps Kamailio closed, with no fenceAck. A
-// record started anew waits for a term above its FenceAbove.
+// incarnation again, as a crash or a Kamailio restart leaves it. A
+// ControlTerm behind the committed term keeps Kamailio closed, with no
+// fenceAck. A record started anew waits for a term above its FenceAbove.
 func (e *Executor) Fence(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -54,13 +54,14 @@ func (e *Executor) Fence(ctx context.Context) error {
 		}
 		return fmt.Errorf("incarnation %s waits for a fence above term %d", r.Incarnation, r.FenceAbove)
 	}
-	switch {
-	case ct.Spec.Term > r.Term:
-		r.Term = ct.Spec.Term
+	raised := ct.Spec.Term > r.Term
+	if raised || r.TermUID == "" {
+		r.Term, r.TermUID = ct.Spec.Term, ct.UID
 		if err := e.save(r); err != nil {
 			return err
 		}
-	case ct.Status.FenceAck.Term >= r.Term && ct.Status.FenceAck.Incarnation == r.Incarnation:
+	}
+	if a := ct.Status.FenceAck; !raised && a.Term >= r.Term && a.Incarnation == r.Incarnation {
 		return nil
 	}
 	ct.Status.FenceAck = v1alpha1.FenceAck{Term: r.Term, Incarnation: r.Incarnation, Time: time.Now().UTC().Format(time.RFC3339)}
@@ -71,13 +72,13 @@ func (e *Executor) Fence(ctx context.Context) error {
 	return err
 }
 
-// checkTerm keeps Kamailio closed to new calls once the ControlTerm's term
-// went below the committed one, as after a restore of the API from an old
-// snapshot: a term of that number may be another leader's. The record
-// keeps the state, and the ControlTerm's status shows the committed term
-// for the administrator's recovery, which alone ends it.
+// checkTerm keeps Kamailio closed to new calls once the ControlTerm is
+// behind the committed term, as after a restore of the API from an old
+// snapshot. The record keeps the state, and the ControlTerm's status shows
+// the committed term for the administrator's recovery, which alone ends
+// it.
 func (e *Executor) checkTerm(ctx context.Context, r *Record, ct *v1alpha1.ControlTerm) error {
-	if ct.Spec.Term >= r.Term && !r.TermBehind {
+	if !r.behind(ct) && !r.TermBehind {
 		return nil
 	}
 	if !r.TermBehind {
@@ -92,8 +93,11 @@ func (e *Executor) checkTerm(ctx context.Context, r *Record, ct *v1alpha1.Contro
 			return err
 		}
 	}
-	why := fmt.Sprintf("the ControlTerm's term went below the committed %d", r.Term)
-	return e.closeAdmission(ctx, fmt.Errorf("%s; it is %d now", why, ct.Spec.Term), "TermBehind",
+	why, now := fmt.Sprintf("the ControlTerm's term went below the committed %d", r.Term), "it"
+	if r.TermUID != "" && ct.UID != r.TermUID {
+		why, now = fmt.Sprintf("the ControlTerm is not the one of the committed term %d", r.Term), "its term"
+	}
+	return e.closeAdmission(ctx, fmt.Errorf("%s; %s is %d now", why, now, ct.Spec.Term), "TermBehind",
 		why+"; new calls get 503 until an administrator recovers it",
 		why+" and auth_ready 0 is not confirmed; sets that are candidates may still admit new calls")
 }

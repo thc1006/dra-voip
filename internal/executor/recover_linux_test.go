@@ -43,7 +43,7 @@ func lostCandidate(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 
 func TestRecoverRecordLost(t *testing.T) {
 	e, ctl, api := lostCandidate(t)
-	api.term.Spec.Recovery = v1alpha1.Recovery{Term: 3, Nonce: "n-1"}
+	api.term.Spec.Recovery = v1alpha1.Recovery{UID: string(api.term.UID), Term: 3, Nonce: "n-1"}
 	if err := e.Recover(t.Context()); err == nil {
 		t.Error("Recover at the request's term 3")
 	}
@@ -81,7 +81,7 @@ func TestRecoverRecordLost(t *testing.T) {
 // A record lost again after a recovery opened Kamailio is said again.
 func TestRecoverThenLostAgain(t *testing.T) {
 	e, _, api := lostCandidate(t)
-	api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{Term: 3, Nonce: "n-1"}
+	api.term.Spec.Term, api.term.Spec.Recovery = 4, v1alpha1.Recovery{UID: string(api.term.UID), Term: 3, Nonce: "n-1"}
 	api.set.Spec.Term, api.set.Spec.Revision = 4, 5
 	if err := errors.Join(e.Recover(t.Context()), e.Fence(t.Context()), e.Reopen(t.Context())); err != nil {
 		t.Fatal(err)
@@ -100,7 +100,7 @@ func TestRecoverThenLostAgain(t *testing.T) {
 func TestRecoverLater(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		e, ctl, api := lostCandidate(t)
-		api.term.Spec.Recovery = v1alpha1.Recovery{Term: 3, Nonce: "n-1"}
+		api.term.Spec.Recovery = v1alpha1.Recovery{UID: string(api.term.UID), Term: 3, Nonce: "n-1"}
 		api.term.Spec.Term = 4
 		if restart {
 			e = reopen(t, e, ctl)
@@ -110,6 +110,56 @@ func TestRecoverLater(t *testing.T) {
 		}
 		if r, err := e.Load(); err != nil || r.Term != 4 || !r.Closed {
 			t.Errorf("executor restarted %t: record %+v, %v; want term 4, closed", restart, r, err)
+		}
+	}
+}
+
+// Another ControlTerm may hold a request that names the record's one.
+// Only a request that names it ends the state, and then neither the term
+// the state began at nor the committed one counts.
+func TestRecoverOtherControlTerm(t *testing.T) {
+	behind := func(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
+		e, ctl, api := applier(t)
+		api.term = controlTerm("uid-2", 3)
+		_ = e.reconcile(t.Context())
+		return e, ctl, api
+	}
+	for _, c := range []struct {
+		name      string
+		state     func(*testing.T) (*Executor, *fakeCtl, *fakeAPI)
+		term, old int64
+		restart   bool
+	}{
+		{"record lost", lostCandidate, 1, 1, false},
+		{"record lost, old request below the term", lostCandidate, 3, 1, false},
+		{"record lost, old request at the term", lostCandidate, 3, 3, true},
+		{"behind", behind, 1, 1, true},
+		{"behind, old request below the term", behind, 3, 1, false},
+		{"behind, old request at the term", behind, 3, 3, true},
+	} {
+		e, ctl, api := c.state(t)
+		api.term = controlTerm("uid-3", c.term)
+		api.term.Spec.Recovery = v1alpha1.Recovery{UID: "uid-1", Term: c.old, Nonce: "n-0"}
+		if c.restart {
+			e = reopen(t, e, ctl)
+		}
+		step := func(term int64, open bool) {
+			t.Helper()
+			api.term.Spec.Term, api.set.Spec.Term = term, term
+			api.set.Spec.Revision++
+			_ = e.reconcile(t.Context())
+			if (ctl.shv["auth_ready"] == 1) != open {
+				t.Errorf("%s, term %d: auth_ready %d; want it open: %t", c.name, term, ctl.shv["auth_ready"], open)
+			}
+		}
+		step(c.term, false)
+		// A new leader raises the term, with the old request there.
+		step(c.term+1, false)
+		api.term.Spec.Recovery = v1alpha1.Recovery{UID: "uid-3", Term: c.term + 1, Nonce: "n-1"}
+		step(c.term+1, false)
+		step(c.term+2, true)
+		if r, err := e.Load(); err != nil || r.Term != c.term+2 || r.TermUID != "uid-3" || r.TermBehind || r.Closed {
+			t.Errorf("%s: record %+v, %v; want term %d of uid-3", c.name, r, err, c.term+2)
 		}
 	}
 }
@@ -130,10 +180,12 @@ func TestRecoverRefused(t *testing.T) {
 		req   v1alpha1.Recovery
 	}{
 		{"no request", lostCandidate, 5, v1alpha1.Recovery{}},
-		{"stale request", lostCandidate, 3, v1alpha1.Recovery{Term: 2, Nonce: "n-0"}},
-		{"term not above the request's", lostCandidate, 3, v1alpha1.Recovery{Term: 3, Nonce: "n-1"}},
-		{"behind, stale request", behind, 4, v1alpha1.Recovery{Term: 1, Nonce: "n-0"}},
-		{"behind, term not above the committed", behind, 3, v1alpha1.Recovery{Term: 2, Nonce: "n-1"}},
+		{"stale request", lostCandidate, 3, v1alpha1.Recovery{UID: "uid-1", Term: 2, Nonce: "n-0"}},
+		{"term not above the request's", lostCandidate, 3, v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}},
+		{"request for another ControlTerm", lostCandidate, 4, v1alpha1.Recovery{UID: "uid-0", Term: 3, Nonce: "n-1"}},
+		{"request without a UID", lostCandidate, 4, v1alpha1.Recovery{Term: 3, Nonce: "n-1"}},
+		{"behind, stale request", behind, 4, v1alpha1.Recovery{UID: "uid-1", Term: 1, Nonce: "n-0"}},
+		{"behind, term not above the committed", behind, 3, v1alpha1.Recovery{UID: "uid-1", Term: 2, Nonce: "n-1"}},
 	} {
 		e, ctl, api := c.state(t)
 		// The state began at the ControlTerm's term 3 or 2.
@@ -159,7 +211,7 @@ func TestRecoverReadBackMissing(t *testing.T) {
 		"flush lost": func(c *fakeCtl) { c.reply["htable.flush"] = nil },
 	} {
 		e, ctl, api := lostCandidate(t)
-		api.term.Spec.Recovery = v1alpha1.Recovery{Term: 3, Nonce: "n-1"}
+		api.term.Spec.Recovery = v1alpha1.Recovery{UID: string(api.term.UID), Term: 3, Nonce: "n-1"}
 		_ = e.Recover(t.Context())
 		api.term.Spec.Term = 4
 		fail(ctl)
@@ -178,7 +230,7 @@ func TestRecoverAfterCrash(t *testing.T) {
 	e, ctl, api := applier(t)
 	api.term.Spec.Term = 2
 	_ = e.Fence(t.Context())
-	api.term.Spec.Recovery = v1alpha1.Recovery{Term: 2, Nonce: "n-1"}
+	api.term.Spec.Recovery = v1alpha1.Recovery{UID: string(api.term.UID), Term: 2, Nonce: "n-1"}
 	api.term.Spec.Term = 4
 	if err := e.Recover(t.Context()); err != nil {
 		t.Fatal(err)

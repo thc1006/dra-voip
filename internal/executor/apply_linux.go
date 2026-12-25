@@ -40,8 +40,8 @@ import (
 // another content, or of a set that Kamailio does not show with the
 // spec's member and disabled once it wrote the set database and
 // reloaded. Once it finds the record lost while Kamailio's token remains,
-// or the ControlTerm's term below the committed one, it applies nothing
-// and keeps Kamailio closed to new calls instead.
+// or the ControlTerm behind the committed term, it applies nothing and
+// keeps Kamailio closed to new calls instead.
 func (e *Executor) Apply(ctx context.Context, id int32) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
