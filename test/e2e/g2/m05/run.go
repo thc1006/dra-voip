@@ -34,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -44,7 +45,7 @@ import (
 // are bridge.pcap, kamailio.log, trigger.log, topology.json, gates.json
 // (each relay's gate by relay), relayepoch.json (R's),
 // relayepochs-watch.json, blockquarantines.json and node-events.jsonl
-// (R's node).
+// (R's node). Each capture has its tcpdump's stderr in FILE.stderr.
 func Judge(dir string) ([]g1.Observation, error) {
 	path := func(name string) string { return filepath.Join(dir, name) }
 	var t topology.Topology
@@ -79,9 +80,11 @@ func Judge(dir string) ([]g1.Observation, error) {
 	if l.GateErr == nil {
 		if lost := cmp.Or(st.Lost(), unseen(l.Gate, t.Kamailio.IP, gates["R"], records)); lost != nil {
 			l.GateErr = fmt.Errorf("bridge.pcap %w", lost)
+		} else {
+			l.GateErr = g2.AllFrames(dir, "bridge.pcap", "bridge.pcap.stderr", st.Frames, g0a.TcpdumpLoopbackStats)
 		}
 	}
-	l.Backend, l.BackendErr = gatefault.ReadBackend(dir)
+	l.Backend, l.BackendErr = gatefault.CountedBackend(dir)
 	cs, err := calls(l.Gate, t, gates)
 	if err != nil {
 		return nil, err

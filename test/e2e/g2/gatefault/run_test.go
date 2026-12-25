@@ -119,9 +119,6 @@ func TestReadSegmentsCut(t *testing.T) {
 	if _, err := readSegments(dir); err == nil || !strings.Contains(err.Error(), "ends inside a record") {
 		t.Errorf("readSegments = %v, want the cut record", err)
 	}
-	if _, err := ReadBackend(dir); err == nil {
-		t.Error("ReadBackend read a cut capture without an error")
-	}
 }
 
 // A count of dropped packets is an error beside all the messages.
@@ -165,21 +162,19 @@ func TestBackendGap(t *testing.T) {
 		t.Fatal(err)
 	}
 	rewrite(t, name+".stderr", "139 packets captured", "138 packets captured")
-	for name, read := range map[string]func(string) ([]ngstream.Direction, error){"ReadBackend": ReadBackend, "CountedBackend": CountedBackend} {
-		dirs, err := read(dir)
-		if err == nil {
-			t.Errorf("%s = nil error, want the missed bytes", name)
+	dirs, err := CountedBackend(dir)
+	if err == nil {
+		t.Error("CountedBackend = nil error, want the missed bytes")
+	}
+	var sent []any
+	for _, d := range dirs {
+		for _, m := range d.Messages {
+			sent = append(sent, m.Value["command"])
 		}
-		var sent []any
-		for _, d := range dirs {
-			for _, m := range d.Messages {
-				sent = append(sent, m.Value["command"])
-			}
-		}
-		for _, want := range []any{"offer", "delete"} {
-			if !slices.Contains(sent, want) {
-				t.Errorf("%s gives no %s, which the capture has", name, want)
-			}
+	}
+	for _, want := range []any{"offer", "delete"} {
+		if !slices.Contains(sent, want) {
+			t.Errorf("CountedBackend gives no %s, which the capture has", want)
 		}
 	}
 }
