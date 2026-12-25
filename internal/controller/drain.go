@@ -262,7 +262,7 @@ func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain,
 	switch {
 	case !found && accepted:
 		return set(condCompleted, metav1.ConditionUnknown, "RelayNodeUnknown", "Pod %s/%s is gone and its node was not recorded: "+
-			"check the calls on the node it ran on, then ask to drain that node", relay.Namespace, relay.Name), nil
+			"check the calls on the node it ran on, then ask to drain that node, which drains every relay on it", relay.Namespace, relay.Name), nil
 	case !found:
 		return set(condRefused, metav1.ConditionTrue, "TargetGone", "no Pod %s/%s of UID %s", relay.Namespace, relay.Name, relay.UID), nil
 	case i < 0 && accepted:
