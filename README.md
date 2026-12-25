@@ -299,11 +299,15 @@ a control plane node, and gives voip-controller `--control-term`; it needs
 `witness.source=none`, whose witnesses cover no Kamailio dialogs.
 The chart's RBAC rules let dra-voip-node write the ResourceSlices of any node;
 its admission policies limit it to the `dra.voip` slices of its own node.
-The policies do not check DeviceClasses created before the chart is
-installed until they are updated. If every selector of such a class holds for a `dra.voip`
-device, as in a class with no selectors, a Pod in any namespace can be
-allocated a block through it. dra-voip-node refuses to prepare that Pod's
-claim, but the block stays allocated until the Pod is deleted.
+Every DeviceClass other than `dra.voip` needs a selector that starts with
+`device.driver ==` and the quoted name of another driver and adds only `&&`
+terms. Such a selector has no comment, backslash or triple quote, no `?`
+outside parentheses, and no parentheses more than four deep. The policies
+check a class when it is written, and `helm install` and `helm upgrade` check
+the classes that already exist; a client-side dry run, which is what
+`helm template` does by default, checks none. Classes listed in the value
+`uncheckedDeviceClasses` are not checked, so list only classes that select no
+`dra.voip` device.
 
 ## Running the media test
 

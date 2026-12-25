@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,18 +66,22 @@ var withRelayImage = []string{"--set", "relay.image=relay@sha256:" + strings.Rep
 // identity the chart lets create relay Pods and their claim templates.
 func ctlClient(e *env) *client { return e.As(ctlUser, []string{"system:serviceaccounts"}, nil) }
 
+// chartDir is the chart's directory.
+var chartDir = filepath.Join("..", "..", "deployments", "helm", "dra-voip")
+
+// chartValues are the values install renders the chart with.
+var chartValues = []string{"--set", "witness.source=none", "--set", "managedNamespaces={" + managed + "}",
+	"--set", "images.node=node@sha256:" + strings.Repeat("0", 64), "--set", "images.controller=controller@sha256:" + strings.Repeat("0", 64),
+	"--set-json", "relayContainers=" + relayContainersJSON}
+
 // install creates the four namespaces, adminGroup's binding and the
 // chart's CRDs and objects in e, as helm install with witness.source none
 // and args would.
 func install(t *testing.T, e *env, args ...string) {
 	t.Helper()
 	helm := helmtest.Bin(t, filepath.Join("..", "..", "_output", "helm"), helmtest.Version)
-	digest := "@sha256:" + strings.Repeat("0", 64)
-	cmd := exec.CommandContext(t.Context(), helm, "template", "dra-voip", filepath.Join("..", "..", "deployments", "helm", "dra-voip"),
-		"--namespace", system, "--kube-version", kubeVersion, "--include-crds", "--set", "witness.source=none",
-		"--set", "managedNamespaces={"+managed+"}", "--set", "images.node=node"+digest, "--set", "images.controller=controller"+digest,
-		"--set-json", "relayContainers="+relayContainersJSON)
-	cmd.Args = append(cmd.Args, args...)
+	cmd := exec.CommandContext(t.Context(), helm, slices.Concat([]string{"template", "dra-voip", chartDir,
+		"--namespace", system, "--kube-version", kubeVersion, "--include-crds"}, chartValues, args)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

@@ -18,7 +18,14 @@ package admission
 
 import (
 	"net/http"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/deployments/helm/dra-voip/helmtest"
 )
 
 // deviceClass returns a DeviceClass named name with one selector per
@@ -89,7 +96,7 @@ var refusedClasses = map[string][]string{
 
 func TestDeviceClassRegex(t *testing.T) {
 	e := startEnv(t)
-	install(t, e)
+	install(t, e, "--set", "uncheckedDeviceClasses={unchecked}")
 	admin := kubeadmAdmin(e)
 	list := collection("resource.k8s.io/v1", "DeviceClass", "")
 	const (
@@ -107,6 +114,7 @@ func TestDeviceClassRegex(t *testing.T) {
 	for name, expressions := range driverClasses {
 		allowed(t, admin, http.MethodPost, list, deviceClass(name, expressions...))
 	}
+	allowed(t, admin, http.MethodPost, list, deviceClass("unchecked"))
 	allowed(t, admin, http.MethodPost, list, deviceClass("gpu-2", `device.attributes["gpu.example.com"].model == "a"`, `device.driver == 'gpu.example.com'`))
 	allowed(t, admin, http.MethodPost, list, deviceClass("four-deep", `device.driver == 'gpu.example.com' && ((((true || false))))`))
 
@@ -119,4 +127,78 @@ func TestDeviceClassRegex(t *testing.T) {
 	extended["spec"].(map[string]any)["extendedResourceName"] = "example.com/endpoint"
 	denied(t, admin, http.MethodPut, path, extended, ours)
 	denied(t, admin, http.MethodPut, path, deviceClass("dra.voip", `device.driver == 'dra.voip'`), ours)
+}
+
+// TestInstallChecksClasses checks that helm install and helm upgrade stop
+// at an existing DeviceClass that deviceclasses.dra.voip would deny, and
+// that helm rollback does not.
+func TestInstallChecksClasses(t *testing.T) {
+	e := startEnv(t)
+	for _, ns := range []string{system, managed} {
+		mustCreate(t, e.Admin(), map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": ns}})
+	}
+	bin := helmtest.Bin(t, filepath.Join("..", "..", "_output", "helm"), helmtest.Version)
+	config := kubeconfig(t, e, "")
+	helm := func(args ...string) (string, error) {
+		out, err := exec.CommandContext(t.Context(), bin, append(args, "--kubeconfig", config, "--namespace", system)...).CombinedOutput()
+		return string(out), err
+	}
+	install := slices.Concat([]string{"install", "dra-voip", chartDir}, chartValues)
+	dryRun := append(slices.Clip(install), "--dry-run=server")
+	for name, expressions := range driverClasses {
+		mustCreate(t, e.Admin(), deviceClass(name, expressions...))
+	}
+	if out, err := helm(dryRun...); err != nil {
+		t.Fatalf("install with the drivers' classes: %v: %s", err, out)
+	}
+	for name, expressions := range refusedClasses {
+		class := deviceClass(name, expressions...)
+		mustCreate(t, e.Admin(), class)
+		want := "DeviceClass " + name + ": none of its selectors starts with"
+		if out, err := helm(dryRun...); err == nil || !strings.Contains(out, want) {
+			t.Errorf("install with class %s: %v, %s; want an error with %q", name, err, out, want)
+		}
+		if out, err := helm(append(slices.Clip(dryRun), "--set", "uncheckedDeviceClasses={"+name+"}")...); err != nil {
+			t.Errorf("install with class %s unchecked: %v: %s", name, err, out)
+		}
+		allowed(t, e.Admin(), http.MethodDelete, objectPath(class), nil)
+	}
+	ours := deviceClass("dra.voip", `device.driver == "dra.voip"`)
+	ours["spec"].(map[string]any)["extendedResourceName"] = "example.com/endpoint"
+	mustCreate(t, e.Admin(), ours)
+	if out, err := helm(dryRun...); err == nil || !strings.Contains(out, "DeviceClass dra.voip has an extendedResourceName") {
+		t.Errorf("install with class dra.voip: %v, %s; want an error on its extendedResourceName", err, out)
+	}
+	allowed(t, e.Admin(), http.MethodDelete, objectPath(ours), nil)
+
+	mustCreate(t, e.Admin(), deviceClass("empty"))
+	if out, err := helm(append(slices.Clip(install), "--set", "uncheckedDeviceClasses={empty}")...); err != nil {
+		t.Fatalf("install: %v: %s", err, out)
+	}
+	upgrade := slices.Concat([]string{"upgrade", "dra-voip", chartDir}, chartValues)
+	if out, err := helm(upgrade...); err == nil || !strings.Contains(out, "DeviceClass empty: ") {
+		t.Errorf("upgrade with class empty: %v, %s; want an error that names it", err, out)
+	}
+	if out, err := helm("upgrade", "dra-voip", chartDir, "--reset-then-reuse-values"); err != nil {
+		t.Errorf("upgrade with class empty unchecked: %v: %s", err, out)
+	}
+	// Revision 1 does not list or, but a rollback to it checks no class.
+	if out, err := helm("upgrade", "dra-voip", chartDir, "--reset-then-reuse-values", "--set", "uncheckedDeviceClasses={empty,or}"); err != nil {
+		t.Errorf("upgrade that lists class or: %v: %s", err, out)
+	}
+	or := deviceClass("or", refusedClasses["or"]...)
+	list := collection("resource.k8s.io/v1", "DeviceClass", "")
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		code, body := e.Admin().Do(t, http.MethodPost, list, or)
+		if code == http.StatusCreated {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("create class or, which the release lists: %d %s", code, body)
+		}
+	}
+	if out, err := helm("rollback", "dra-voip", "1"); err != nil {
+		t.Errorf("rollback with class or: %v: %s", err, out)
+	}
+	untilDenied(t, e.Admin(), http.MethodPost, list, or, "a device class other than dra.voip")
 }

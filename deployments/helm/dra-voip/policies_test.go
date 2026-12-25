@@ -18,6 +18,7 @@ package chart
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
@@ -125,5 +126,16 @@ func TestCreatorRuleNeedsRelayImage(t *testing.T) {
 				t.Errorf("args %q: %s has %d validations %q, want %d", c.args, name, n, msg, c.want)
 			}
 		}
+	}
+}
+
+// A release from before uncheckedDeviceClasses, upgraded with
+// --reuse-values, has no such key, and its policy checks every class.
+func TestUncheckedDeviceClassesMissing(t *testing.T) {
+	var p admissionv1.ValidatingAdmissionPolicy
+	get(t, mustRender(t, "--set", "uncheckedDeviceClasses=null"), "ValidatingAdmissionPolicy", "deviceclasses.dra.voip", &p)
+	const want = "object.metadata.name in [] ||"
+	if x := p.Spec.Validations[1].Expression; !strings.Contains(x, want) {
+		t.Errorf("rule on other classes is %q, want it to contain %q", x, want)
 	}
 }

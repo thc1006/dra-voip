@@ -38,9 +38,9 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// oncallKubeconfig writes a kubeconfig in which the env's admin
-// impersonates oncall in group ops, and returns its path.
-func oncallKubeconfig(t *testing.T, e *env) string {
+// kubeconfig writes a kubeconfig of the env's admin, who impersonates user
+// in groups unless user is "", and returns its path.
+func kubeconfig(t *testing.T, e *env, user string, groups ...string) string {
 	t.Helper()
 	pair := e.admin.Transport.(*http.Transport).TLSClientConfig.Certificates[0]
 	key, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
@@ -49,12 +49,12 @@ func oncallKubeconfig(t *testing.T, e *env) string {
 	}
 	cfg := clientcmdapi.NewConfig()
 	cfg.Clusters["env"] = &clientcmdapi.Cluster{Server: e.url, InsecureSkipTLSVerify: true}
-	cfg.AuthInfos["oncall"] = &clientcmdapi.AuthInfo{
+	cfg.AuthInfos["admin"] = &clientcmdapi.AuthInfo{
 		ClientCertificateData: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pair.Certificate[0]}),
 		ClientKeyData:         pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}),
-		Impersonate:           "oncall", ImpersonateGroups: []string{"ops"},
+		Impersonate:           user, ImpersonateGroups: groups,
 	}
-	cfg.Contexts["env"] = &clientcmdapi.Context{Cluster: "env", AuthInfo: "oncall"}
+	cfg.Contexts["env"] = &clientcmdapi.Context{Cluster: "env", AuthInfo: "admin"}
 	cfg.CurrentContext = "env"
 	path := filepath.Join(t.TempDir(), "kubeconfig")
 	if err := clientcmd.WriteToFile(*cfg, path); err != nil {
@@ -111,7 +111,7 @@ func TestRestrictedAdminPlan(t *testing.T) {
 	events["roleRef"].(map[string]any)["kind"] = "Role"
 	mustCreate(t, e.Admin(), events)
 	untilAuthorized(t, e.As("oncall", []string{"ops"}, nil), collection("v1", "Event", "default"))
-	kubeconfig := oncallKubeconfig(t, e)
+	kubeconfig := kubeconfig(t, e, "oncall", "ops")
 
 	// Requests before the first run are the setup's.
 	seen := len(audited(t, e, log, "oncall"))
