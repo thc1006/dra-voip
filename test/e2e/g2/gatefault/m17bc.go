@@ -49,7 +49,9 @@ type Squatted struct {
 	Listing  string
 	Epoch    string
 	Checked  bool
-	Journal  []journal.Record
+	// Cut is why R's log is not whole.
+	Cut     error
+	Journal []journal.Record
 	Kept
 }
 
@@ -102,6 +104,8 @@ func M17Refused(s Squatted) g1.Observation {
 	}
 	if s.Checked && s.held() {
 		fails = append(fails, fmt.Sprintf("RTPengine passed its checks with the squatter on port %d", s.Port))
+	} else if s.Cut != nil {
+		voids = append(voids, "relay-R.log: "+s.Cut.Error())
 	}
 	ready := slices.ContainsFunc(s.Events, func(e events.Event) bool {
 		var d struct{ Epoch string }
@@ -150,6 +154,7 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.Cut = g1.LogCut(relayLog)
 	for line := range bytes.Lines(relayLog) {
 		if m := checkedLine.FindSubmatch(bytes.TrimSpace(line)); m != nil && string(m[1]) == s.Epoch {
 			s.Checked = true

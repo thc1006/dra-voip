@@ -17,8 +17,11 @@ limitations under the License.
 package gatefault
 
 import (
+	"bytes"
 	"errors"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -105,6 +108,8 @@ func TestNG05(t *testing.T) {
 		{"acknowledged nothing new", "PASS", "", func(k *Killed) { k.Segments[4].ACK, k.Segments[4].Ack = true, 110 }},
 		{"gate sequence past 2^31", "PASS", "", pastHalf},
 		{"no RTPengine start in the log", "INVALID", "no rtpengine started line", func(k *Killed) { k.Started = 0 }},
+		{"R's log cut", "INVALID", "relay-R.log: the log ends", func(k *Killed) { k.Cut = g1.LogCut([]byte("time=x")) }},
+		{"second RTPengine in a log cut", "FAIL", "2 rtpengine started", func(k *Killed) { k.Started, k.Cut = 2, g1.LogCut([]byte("time=x")) }},
 		{"no quarantine", "FAIL", "no BlockQuarantine", func(k *Killed) { k.Quarantines = nil }},
 		{"no hit", "INVALID", "fault-hits.log has []", func(k *Killed) { k.Hits, k.Started = nil, 2 }},
 	} {
@@ -148,15 +153,28 @@ func TestNG05WrittenUnjudged(t *testing.T) {
 }
 
 // A kind run of NG05 that passed: every observation holds from its files,
-// but gatefault-image, which the test binary voids.
+// but gatefault-image, which the test binary voids. With kubelet's error in
+// place of R's log's last line, ng05-ended is void too.
 func TestNG05KindRun(t *testing.T) {
-	obs, err := NG05(kindRun(t, "ng05"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"gatefault-precondition holds", "ng05-held holds", "ng05-written holds", "ng05-no-stale-command holds",
-		"ng05-ended holds", "ng05-quarantined holds", "gatefault-image void", "gatefault-leak holds"}
-	if got := kinds(obs); !slices.Equal(got, want) {
-		t.Errorf("observations %q, want %q", got, want)
+	dir := kindRun(t, "ng05")
+	for _, ended := range []string{"holds", "void"} {
+		obs, err := NG05(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"gatefault-precondition holds", "ng05-held holds", "ng05-written holds", "ng05-no-stale-command holds",
+			"ng05-ended " + ended, "ng05-quarantined holds", "gatefault-image void", "gatefault-leak holds"}
+		if got := kinds(obs); !slices.Equal(got, want) {
+			t.Errorf("observations %q, want %q", got, want)
+		}
+		log := filepath.Join(dir, "relay-R.log")
+		b, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b = append(b[:bytes.LastIndexByte(b[:len(b)-1], '\n')+1], `failed to read log file "0.log": input/output error`...)
+		if err := os.WriteFile(log, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
