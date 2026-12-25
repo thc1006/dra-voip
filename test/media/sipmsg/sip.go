@@ -42,6 +42,7 @@ type Message struct {
 	ToTag       string
 	CSeqNum     uint32
 	CSeqMethod  string
+	Via         string // the topmost
 	ContentType string
 	Body        []byte
 }
@@ -126,6 +127,8 @@ func Parse(b []byte) (Message, error) {
 		return Message{}, fmt.Errorf("sip: bad CSeq %q", hdr["cseq"])
 	}
 	m.CSeqNum, m.CSeqMethod = uint32(n), cseq[1]
+	via, _, _ := strings.Cut(hdr["via"], ",")
+	m.Via = strings.TrimSpace(via)
 	m.ContentType = hdr["content-type"]
 	if m.FromUser, m.FromTag, err = addrUserTag(hdr["from"]); err != nil {
 		return Message{}, fmt.Errorf("sip: From: %w", err)
