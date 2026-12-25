@@ -459,3 +459,49 @@ func TestProtocol2Drains(t *testing.T) {
 		t.Error("termination message after a planned end")
 	}
 }
+
+// The log shows each connection to dra-voip-node: after a restart, one
+// more.
+func TestLogsConnections(t *testing.T) {
+	b := hostBlock(t)
+	b.RelayBackend.Port = relaytest.Reserve(t)
+	if l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", b.RelayBackend.Port)); err == nil {
+		defer func() { _ = l.Close() }()
+	}
+	reply := authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"}
+	asked, s := fakeNode(t, b, reply)
+	// Closed after startRun's cleanup, whose drain reports to it.
+	t.Cleanup(func() { _ = s.Close() })
+	useFakeRTPengine(t)
+	t.Setenv("FAKE_RTPENGINE", "ng")
+	var stderr syncBuffer
+	startRun(t, []string{"run", "--protocol=2"}, &stderr)
+	connected := func(want int) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			got := strings.Count(stderr.String(), `msg="connected to dra-voip-node"`)
+			if got == want {
+				return
+			}
+			if got > want || time.Now().After(end) {
+				t.Fatalf("%d connections logged, want %d; stderr: %s", got, want, stderr.String())
+			}
+		}
+	}
+	for op := ""; op != authority.OpReadyToRegister; {
+		select {
+		case op = <-asked:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no %s; stderr: %s", authority.OpReadyToRegister, stderr.String())
+		}
+	}
+	connected(1)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := authority.Listen(mountDir, node{reply, make(chan string, 100)}, func(string, int, int) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	connected(2)
+}

@@ -59,7 +59,13 @@ func runRelay(demoMedia bool, protocol int, grace time.Duration, acceptRTPengine
 		return fmt.Errorf("gateIngress: %w", err)
 	}
 	defer func() { _ = gate.Close() }()
-	node := relay.NewClient(dialNode, protocol)
+	node := relay.NewClient(func(ctx context.Context) (net.Conn, error) {
+		conn, err := dialNode(ctx)
+		if err == nil {
+			log.Info("connected to dra-voip-node")
+		}
+		return conn, err
+	}, protocol)
 	defer func() { _ = node.Close() }()
 	epoch, err := relay.Authorize(ctx, node)
 	if errors.Is(err, context.Canceled) {
