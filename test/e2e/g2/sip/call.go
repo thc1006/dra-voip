@@ -387,37 +387,6 @@ func BridgeLost(st capture.Stats, stderr string) string {
 	return ""
 }
 
-// ended returns why the packet log ps of u may be cut before to: it ends
-// before, and sipua did not exit with 0 or 1, or the bridge capture has a
-// later packet to dst. With 1 the log may be cut unless the capture is
-// whole.
-func (r Run) ended(u UA, ps []Packet, dst netip.AddrPort, from, to time.Time) string {
-	last := from
-	if len(ps) > 0 {
-		last = ps[len(ps)-1].At
-	}
-	if !last.Before(to) {
-		return ""
-	}
-	why := "ends at " + last.Format("15:04:05.000")
-	if len(ps) == 0 {
-		why = "is empty"
-	}
-	if u.Exit != "0" && (u.Exit != "1" || r.bridgeLost() != "") {
-		return fmt.Sprintf("%s, and sipua exited with %q", why, u.Exit)
-	}
-	seen := last.Add(r.Clock)
-	if r.unclocked() != nil {
-		seen = r.lastSeen(ps, dst)
-	}
-	for _, p := range r.Bridge {
-		if p.Dst == dst && p.At.After(seen.Add(MaxGap)) {
-			return fmt.Sprintf("%s, and the bridge capture has a packet at %s", why, p.At.Format("15:04:05.000"))
-		}
-	}
-	return ""
-}
-
 // byeKept returns that Kamailio did not send ua-a's BYE on to ua-b, if a
 // whole bridge capture goes on for a second after it and shows none. A stop
 // of ua-b after that second shows that it went on, as the driver stops the
@@ -539,27 +508,27 @@ func (r Run) media(c call, w windows) (fails, voids, notes []string) {
 		for _, why := range r.unread(inFile, outFile, wavFile) {
 			voids = append(voids, key+": "+why)
 		}
+		ms, ok := r.Batch.DDirMs[key]
+		bound := time.Duration(ms * float64(time.Millisecond))
+		ua, _ := r.Topology.UA(s.Name)
+		peer, _ := r.Topology.UA(h.Name)
+		way := Way{Sender: s.Name, SIP: netip.AddrPortFrom(ua.IP, r.Topology.SIPPort), Peer: h.Name, PeerSIP: netip.AddrPortFrom(peer.IP, r.Topology.SIPPort), Call: c.ID, Holds: c.Holds, Up: d.up, Down: d.down, Bridge: r.Bridge, Lost: lost, Bound: bound, Clock: r.Clock, apart: unclocked}
 		inCut, outCut := r.Unread[inFile] != "", r.Unread[outFile] != ""
 		end := hw.to
-		if why := r.ended(h, h.In, d.down, hw.from, hw.to); why != "" && !inCut {
+		if why := way.Ended(h.In, h.Exit, d.down, hw.from, hw.to); why != "" && !inCut {
 			voids, inCut = append(voids, key+": "+inFile+" "+why), true
 			end = hw.from
 			if len(h.In) > 0 {
 				end = h.In[len(h.In)-1].At
 			}
 		}
-		if why := r.ended(s, s.Out, d.up, d.sw.from, d.sw.to); why != "" && !outCut {
+		if why := way.Ended(s.Out, s.Exit, d.up, d.sw.from, d.sw.to); why != "" && !outCut {
 			voids, outCut = append(voids, key+": "+outFile+" "+why), true
 		}
-		ms, ok := r.Batch.DDirMs[key]
-		bound := time.Duration(ms * float64(time.Millisecond))
 		// A gap before the end of a cut log is one.
 		if r.Unread[inFile] != "" {
 			end = hw.from
 		}
-		ua, _ := r.Topology.UA(s.Name)
-		peer, _ := r.Topology.UA(h.Name)
-		way := Way{Sender: s.Name, SIP: netip.AddrPortFrom(ua.IP, r.Topology.SIPPort), Peer: h.Name, PeerSIP: netip.AddrPortFrom(peer.IP, r.Topology.SIPPort), Call: c.ID, Holds: c.Holds, Up: d.up, Down: d.down, Bridge: r.Bridge, Lost: lost, Bound: bound}
 		var gapFails, gapVoids []string
 		if unclocked {
 			gapFails, gapVoids = way.apartGaps(h.In, hw.from, end, w.bridge)
