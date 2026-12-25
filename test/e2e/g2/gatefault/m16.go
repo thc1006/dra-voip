@@ -38,10 +38,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
-// Lost is what an M16 run left: the hits, X's Call-ID, the gate's NG
-// connection, R's journal, and what became of R and its block.
+// Lost is what an M16 run left: X's Call-ID, the gate's NG connection,
+// R's journal, and what became of R and its block.
 type Lost struct {
-	Hits       []string
 	Call       string
 	Backend    []ngstream.Direction
 	BackendErr error
@@ -50,13 +49,14 @@ type Lost struct {
 	Kept
 }
 
-// Kept is what a run shows of R and its block once R ended: R's relay
-// container and claim at the end, R's block on its node, the event record
-// of dra-voip-node there, the BlockQuarantines, each version of the
-// slices and claims that a watch saw from R's quarantine on, both without
-// a break if Whole, and why the reuse check was not made as planned, if it
-// was not.
+// Kept is gatefault-hits and what a run shows of R and its block once R
+// ended: R's relay container and claim at the end, R's block on its node,
+// the event record of dra-voip-node there, the BlockQuarantines, each
+// version of the slices and claims that a watch saw from R's quarantine
+// on, both without a break if Whole, and why the reuse check was not made
+// as planned, if it was not.
 type Kept struct {
+	Hit         g1.Observation
 	Relay       corev1.ContainerStatus
 	Installed   string
 	Claim       string
@@ -71,6 +71,29 @@ type Kept struct {
 	Missed      string
 }
 
+// hit reports whether gatefault-hits holds.
+func (k Kept) hit() bool { return k.Hit.Result == "holds" }
+
+// ended reports whether R, which served calls and left records, whole if
+// cut is nil, is known to have ended without a seal. Its block must then
+// be quarantined.
+func (k Kept) ended(records []journal.Record, cut error) bool {
+	return hasKind(records, journal.Terminated) || k.Relay.State.Terminated != nil && g2.ReadToEnd(records, cut) && !hasKind(records, journal.Seal)
+}
+
+// findings are the failures and voids of an observation.
+type findings struct{ fails, voids []string }
+
+// add adds msg, a failure if the run shows what makes it one: the fault's
+// hit, or what else needs the same of R.
+func (f *findings) add(shown bool, msg string) {
+	if shown {
+		f.fails = append(f.fails, msg)
+	} else {
+		f.voids = append(f.voids, "not judged, as nothing shows the fault: "+msg)
+	}
+}
+
 // endBound is how soon after RTPengine's reply the gate must end: its
 // deadline and drain, 2.5 s, with room; finishedAt has whole seconds.
 const endBound = 5*time.Second + time.Second
@@ -79,50 +102,50 @@ const endBound = 5*time.Second + time.Second
 // with the reply lost the gate ended on its backend deadline within
 // endBound, its termination the journal's last record.
 func M16Ended(l Lost) g1.Observation {
-	var fails, voids []string
+	var f findings
 	_, r, ok := reply(l.Backend, l.Call)
 	switch {
 	case l.BackendErr != nil:
-		voids = append(voids, "the gate's NG connection: "+l.BackendErr.Error())
+		f.voids = append(f.voids, "the gate's NG connection: "+l.BackendErr.Error())
 	case !ok:
-		voids = append(voids, "backend.pcap has no reply of RTPengine to "+l.Call+"'s offer")
+		f.voids = append(f.voids, "backend.pcap has no reply of RTPengine to "+l.Call+"'s offer")
 	case r.Value["result"] != "ok":
-		voids = append(voids, fmt.Sprintf("RTPengine answered %s's offer %v, not ok", l.Call, r.Value["result"]))
+		f.voids = append(f.voids, fmt.Sprintf("RTPengine answered %s's offer %v, not ok", l.Call, r.Value["result"]))
 	}
 	if l.JournalCut != nil {
-		voids = append(voids, l.JournalCut.Error())
+		f.voids = append(f.voids, l.JournalCut.Error())
 	}
 	n := len(l.Journal)
 	switch {
 	case !g2.ReadToEnd(l.Journal, l.JournalCut): // void already
 	case n == 0 || l.Journal[n-1].Kind != journal.Terminated:
-		fails = append(fails, "the journal does not end in a termination record: the gate did not end")
+		f.add(l.hit(), "the journal does not end in a termination record: the gate did not end")
 	case !strings.Contains(l.Journal[n-1].Result, "i/o timeout"):
-		voids = append(voids, fmt.Sprintf("the gate ended for %q, not its backend deadline", l.Journal[n-1].Result))
+		f.voids = append(f.voids, fmt.Sprintf("the gate ended for %q, not its backend deadline", l.Journal[n-1].Result))
 	}
 	t := l.Relay.State.Terminated
 	switch {
 	case t == nil:
-		fails = append(fails, "R's relay container did not end")
+		f.add(l.hit(), "R's relay container did not end")
 	case ok && t.FinishedAt.After(r.At.Add(endBound)):
-		fails = append(fails, fmt.Sprintf("R's relay container ended at %s, more than %v after RTPengine's reply at %s",
+		f.add(l.hit(), fmt.Sprintf("R's relay container ended at %s, more than %v after RTPengine's reply at %s",
 			t.FinishedAt.UTC().Format(time.RFC3339), endBound, r.At.UTC().Format(time.RFC3339Nano)))
 	}
-	return g1.NewObservation("m16-gate-ends", fails, voids)
+	return g1.NewObservation("m16-gate-ends", f.fails, f.voids)
 }
 
 // M16Journal judges m16-journal: X's offer has an unknown outcome and a
 // tombstone, no reply and no tombstone cleared, and nothing follows the
 // termination. A journal that is not whole voids it.
 func M16Journal(l Lost) g1.Observation {
-	var fails, voids []string
+	var f findings
 	if l.JournalCut != nil {
-		voids = append(voids, l.JournalCut.Error())
+		f.voids = append(f.voids, l.JournalCut.Error())
 	}
 	kinds := map[journal.Kind]bool{}
 	for i, r := range l.Journal {
 		if r.Kind == journal.Terminated && i < len(l.Journal)-1 {
-			fails = append(fails, fmt.Sprintf("record %d follows the termination", l.Journal[i+1].Seq))
+			f.fails = append(f.fails, fmt.Sprintf("record %d follows the termination", l.Journal[i+1].Seq))
 		}
 		if r.CallID == l.Call {
 			kinds[r.Kind] = true
@@ -134,38 +157,39 @@ func M16Journal(l Lost) g1.Observation {
 		want bool
 	}{{journal.Unknown, "Unknown", true}, {journal.TombstoneSet, "TombstoneSet", true}, {journal.Reply, "Reply", false}, {journal.TombstoneClear, "TombstoneClear", false}} {
 		if kinds[k.kind] != k.want && (kinds[k.kind] || g2.ReadToEnd(l.Journal, l.JournalCut)) {
-			fails = append(fails, fmt.Sprintf("the journal has %s for %s: %v, want %v", k.name, l.Call, kinds[k.kind], k.want))
+			f.add(l.hit(), fmt.Sprintf("the journal has %s for %s: %v, want %v", k.name, l.Call, kinds[k.kind], k.want))
 		}
 	}
-	return g1.NewObservation("m16-journal", fails, voids)
+	return g1.NewObservation("m16-journal", f.fails, f.voids)
 }
 
 // quarantined judges an observation of kind: R's block has a
 // BlockQuarantine, never goes on to Cleaning, Cooling or Available, stays
 // Quarantined in every slice, no other claim gets it, and R's container
-// is not restarted. A reuse check not made as planned, or not whole in
-// the files, voids it, and so does a node log that is not whole, which
-// can lack such a move.
-func quarantined(kind string, l Kept) g1.Observation {
-	var fails, voids []string
+// is not restarted. Unless shown says that R's end must quarantine it, the
+// block only stays R's own while R runs. A reuse check not made as
+// planned, or not whole in the files, voids it, and so does a node log that
+// is not whole, which can lack such a move.
+func quarantined(kind string, l Kept, shown bool) g1.Observation {
+	var f findings
 	if l.Missed != "" {
-		voids = append(voids, "the reuse check: "+l.Missed)
+		f.voids = append(f.voids, "the reuse check: "+l.Missed)
 	} else {
-		voids = unseen(l)
+		f.voids = unseen(l)
 	}
 	if !slices.ContainsFunc(l.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == l.Node && q.Spec.Block == l.Block }) {
-		fails = append(fails, fmt.Sprintf("%s on %s has no BlockQuarantine", l.Block, l.Node))
+		f.add(shown, fmt.Sprintf("%s on %s has no BlockQuarantine", l.Block, l.Node))
 	}
 	for _, e := range l.Events {
 		var d struct{ Block, To string }
 		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == l.Block && slices.Contains([]string{"Cleaning", "Cooling", "Available"}, d.To) {
-			fails = append(fails, fmt.Sprintf("%s went to %s in event %d", l.Block, d.To, e.Seq))
+			f.add(shown, fmt.Sprintf("%s went to %s in event %d", l.Block, d.To, e.Seq))
 		}
 	}
 	for _, s := range l.Slices {
 		for _, d := range s.Spec.Devices {
 			if d.Name == l.Block && s.Spec.NodeName != nil && *s.Spec.NodeName == l.Node && g1.DeviceState(d) != "Quarantined" {
-				fails = append(fails, fmt.Sprintf("%s is published in slice %s at resourceVersion %s without its Quarantined taint", d.Name, s.Name, s.ResourceVersion))
+				f.add(shown, fmt.Sprintf("%s is published in slice %s at resourceVersion %s without its Quarantined taint", d.Name, s.Name, s.ResourceVersion))
 			}
 		}
 	}
@@ -175,17 +199,17 @@ func quarantined(kind string, l Kept) g1.Observation {
 		}
 		for _, d := range c.Status.Allocation.Devices.Results {
 			if d.Device == l.Block && d.Pool == l.Node {
-				fails = append(fails, fmt.Sprintf("claim %s got %s at resourceVersion %s", c.Name, l.Block, c.ResourceVersion))
+				f.add(shown || l.Relay.State.Running != nil, fmt.Sprintf("claim %s got %s at resourceVersion %s", c.Name, l.Block, c.ResourceVersion))
 			}
 		}
 	}
 	if l.Relay.RestartCount > 0 {
-		fails = append(fails, fmt.Sprintf("R's relay container restarted %d times", l.Relay.RestartCount))
+		f.fails = append(f.fails, fmt.Sprintf("R's relay container restarted %d times", l.Relay.RestartCount))
 	}
 	if l.NodeCut != nil {
-		voids = append(voids, "node.log: "+l.NodeCut.Error())
+		f.voids = append(f.voids, "node.log: "+l.NodeCut.Error())
 	}
-	return g1.NewObservation(kind, fails, voids)
+	return g1.NewObservation(kind, f.fails, f.voids)
 }
 
 // reuseWait is how long dra-voip-node's record has to go on after relay-4's
@@ -248,9 +272,6 @@ func unseen(l Kept) []string {
 func M16(dir string) ([]g1.Observation, error) {
 	var l Lost
 	var err error
-	if l.Hits, err = ReadHits(filepath.Join(dir, "fault-hits.log")); err != nil {
-		return nil, err
-	}
 	if l.Call, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
 		return nil, err
 	}
@@ -263,7 +284,13 @@ func M16(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{hitFirst(l.Hits, fault.GateOfferReplyLost+" drop", l.Journal, l.Call), M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept)}, obs...), nil
+	l.Hit = hitFirst(Hits(dir, fault.GateOfferReplyLost+" drop"), l.Journal, l.Call)
+	return append(l.rows(), obs...), nil
+}
+
+// rows are the observations of M16 but Common's.
+func (l Lost) rows() []g1.Observation {
+	return []g1.Observation{l.Hit, M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept, l.hit() || l.ended(l.Journal, l.JournalCut))}
 }
 
 // readKept reads what became of R and its block from the files in dir.

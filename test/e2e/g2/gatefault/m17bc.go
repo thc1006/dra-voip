@@ -183,5 +183,5 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	return append([]g1.Observation{Precondition(s.Hits, fault.RelayBeforeChild+" pause"), M17Squatted(s), M17Refused(s),
-		quarantined("m17bc-quarantined", s.Kept)}, obs...), nil
+		quarantined("m17bc-quarantined", s.Kept, true)}, obs...), nil
 }

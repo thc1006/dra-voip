@@ -62,16 +62,16 @@ func lost() Lost {
 	}
 	waiting := resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "relay-5-claim"}}
 	return Lost{
-		Hits: []string{"gate/offer-reply-lost drop"},
 		Call: "x1",
 		Backend: []ngstream.Direction{
 			{Messages: []ngstream.Message{{At: t0, Cookie: "e-1", Value: map[string]any{"command": "offer", "call-id": "x1"}}}},
 			{Messages: []ngstream.Message{{At: t0.Add(time.Millisecond), Cookie: "e-1", Value: map[string]any{"result": "ok"}}}},
 		},
-		Journal: []journal.Record{{Seq: 1, Kind: journal.Request, CallID: "x1"}, {Seq: 2, Kind: journal.Unknown, CallID: "x1"},
-			{Seq: 3, Kind: journal.TombstoneSet, CallID: "x1"},
+		Journal: []journal.Record{{Seq: 1, Kind: journal.Request, ID: "h-2-11-o", CallID: "x1"}, {Seq: 2, Kind: journal.Unknown, ID: "h-2-11-o", CallID: "x1"},
+			{Seq: 3, Kind: journal.TombstoneSet, ID: "h-2-11-o", CallID: "x1"},
 			{Seq: 4, Kind: journal.Terminated, Result: "gate: NG backend: read tcp 127.0.0.1:40000->127.0.0.1:2223: i/o timeout"}},
 		Kept: Kept{
+			Hit:   g1.NewObservation("gatefault-hits", nil, nil),
 			Relay: corev1.ContainerStatus{Name: "relay", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(t0.Add(3 * time.Second))}}},
 			Claim: "relay-3-claim",
 			Node:  worker,
@@ -86,19 +86,38 @@ func lost() Lost {
 	}
 }
 
-// verdict returns the verdict of obs, as g1 sets it, and its reasons.
+// verdict returns the verdict of obs, as g1 sets it, and its reasons. Of a
+// FAIL it leaves out what was not judged.
 func verdict(obs ...g1.Observation) (string, []string) {
 	r := g1.VariantRun{Observations: obs}
 	r.Judge()
 	var reasons []string
 	for _, n := range r.Verdict.Reasons {
-		reasons = append(reasons, string(n))
+		if s := string(n); r.Verdict.Value != "FAIL" || !strings.Contains(s, "not judged") {
+			reasons = append(reasons, s)
+		}
 	}
 	return string(r.Verdict.Value), reasons
 }
 
+// noHit is gatefault-hits of a run whose fault did not fire.
+func noHit() g1.Observation {
+	return g1.NewObservation("gatefault-hits", nil, misfired(nil, []string{"the fault"}))
+}
+
+// given makes R's block go through Cleaning and to another relay's claim.
+func (k *Kept) given() {
+	state := func(to string) events.Event {
+		return events.Event{Kind: "block-state", Data: []byte(`{"block":"b1","to":"` + to + `"}`)}
+	}
+	k.Events, k.Quarantines = []events.Event{state("Cleaning"), state("Available")}, nil
+	k.Slices[0].Spec.Devices[0].Taints = nil
+	k.Claims[1].Status.Allocation.Devices.Results[0].Device = "b1"
+}
+
 func m16(l Lost) []g1.Observation {
-	return []g1.Observation{hitFirst(l.Hits, "gate/offer-reply-lost drop", l.Journal, l.Call), M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept)}
+	l.Hit = hitFirst(l.Hit, l.Journal, l.Call)
+	return l.rows()
 }
 
 func TestM16(t *testing.T) {
@@ -174,11 +193,53 @@ func TestM16(t *testing.T) {
 		{"record with a gap", "INVALID", "record has no event 1", func(l *Lost) { l.Events = l.Events[1:] }},
 		{"reuse check missed", "INVALID", "relay-4 is not Ready", func(l *Lost) { l.Missed = "relay-4 is not Ready" }},
 		{"restarted", "FAIL", "restarted 1 times", func(l *Lost) { l.Relay.RestartCount = 1 }},
-		// The control: the reply came, so the gate went on; only the
-		// precondition decides.
+		// The control: the reply came, so the gate went on, and R drained and
+		// its block was cleaned as any relay's.
 		{"no hit", "INVALID", "fault-hits.log has []", func(l *Lost) {
-			l.Hits, l.Journal, l.Relay.State.Terminated = nil, l.Journal[:1], nil
+			l.Hit, l.Journal[1].Kind, l.Journal[2] = noHit(), journal.Reply, journal.Record{Seq: 3, Kind: journal.Seal}
+			l.Journal = l.Journal[:3]
+			l.given()
 		}},
+		// RTPengine was slow: the gate recorded its reply after the deadline
+		// and went on, and the call's delete cleared the tombstone.
+		{"no hit, late reply", "INVALID", "nothing shows the fault", func(l *Lost) {
+			l.Hit, l.Relay.State = noHit(), corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+			l.Journal[3] = journal.Record{Seq: 4, Kind: journal.TombstoneClear, CallID: "x1"}
+			l.Journal = slices.Insert(l.Journal, 2, journal.Record{Kind: journal.Reply, ID: "h-2-11-o", CallID: "x1", Result: "ok"})
+			l.Quarantines = nil
+		}},
+		{"no hit, block given out", "FAIL", "claim relay-4-claim got b1", func(l *Lost) { l.Hit = noHit(); l.given() }},
+		{"no hit, no quarantine", "FAIL", "no BlockQuarantine", func(l *Lost) { l.Hit, l.Quarantines = noHit(), nil }},
+		{"no hit, ended without a seal", "FAIL", "claim relay-4-claim got b1", func(l *Lost) {
+			l.Hit, l.Journal[1].Kind, l.Journal = noHit(), journal.Reply, l.Journal[:2]
+			l.given()
+		}},
+		{"no hit, ended, journal cut", "INVALID", "nothing shows the fault", func(l *Lost) {
+			l.Hit, l.Journal[1].Kind, l.Journal, l.JournalCut = noHit(), journal.Reply, l.Journal[:2], errJournalCut
+			l.given()
+		}},
+		{"no hit, terminated, journal cut after its end", "FAIL", "claim relay-4-claim got b1", func(l *Lost) {
+			l.Hit, l.JournalCut = noHit(), errJournalCut
+			l.given()
+		}},
+		{"no hit, terminated, Pod without its end", "FAIL", "claim relay-4-claim got b1", func(l *Lost) {
+			l.Hit, l.Relay.State = noHit(), corev1.ContainerState{}
+			l.given()
+		}},
+		// R answered X, and the fault hit a later offer.
+		{"answered, block given out", "FAIL", "claim relay-4-claim got b1", func(l *Lost) {
+			l.Journal = append([]journal.Record{l.Journal[0], {Kind: journal.Reply, ID: "h-2-11-o", CallID: "x1", Result: "ok"}},
+				journal.Record{Kind: journal.Unknown, ID: "i-2-11-o", CallID: "x2"}, l.Journal[3])
+			l.given()
+		}},
+		{"no hit, record after termination", "FAIL", "follows the termination", func(l *Lost) {
+			l.Hit, l.Journal = noHit(), append(l.Journal, journal.Record{Seq: 5, Kind: journal.Request, CallID: "x2"})
+		}},
+		{"no hit, block given out while R runs", "FAIL", "claim relay-4-claim got b1", func(l *Lost) {
+			l.Hit, l.Journal, l.Relay.State = noHit(), l.Journal[:1], corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+			l.Claims[1].Status.Allocation.Devices.Results[0].Device = "b1"
+		}},
+		{"no hit, restarted", "FAIL", "restarted 1 times", func(l *Lost) { l.Hit, l.Relay.RestartCount = noHit(), 1 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := lost()
@@ -186,9 +247,6 @@ func TestM16(t *testing.T) {
 			v, reasons := verdict(m16(l)...)
 			if v != tc.verdict || tc.reason != "" && (len(reasons) == 0 || !strings.Contains(strings.Join(reasons, "\n"), tc.reason)) {
 				t.Errorf("verdict %s %q, want %s with %q", v, reasons, tc.verdict, tc.reason)
-			}
-			if tc.name == "no hit" && len(reasons) != 1 {
-				t.Errorf("reasons %q, want the precondition's alone", reasons)
 			}
 		})
 	}
@@ -260,13 +318,13 @@ func TestM16KindRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"gatefault-precondition holds", tc.ends, "m16-journal holds", tc.quarantined, "gatefault-image void", "gatefault-leak holds"}
+			want := []string{"gatefault-hits holds", tc.ends, "m16-journal holds", tc.quarantined, "gatefault-image void", "gatefault-leak holds"}
 			if got := kinds(obs); !slices.Equal(got, want) {
 				t.Errorf("observations %q, want %q", got, want)
 			}
 		})
 	}
-	for _, f := range []string{"fault-hits.log", "x-call-id", "relay-pod.json", "r-block", "node.log", "quarantines.json", "slices-watch.json", "claims-watch.json",
+	for _, f := range []string{"x-call-id", "relay-pod.json", "r-block", "node.log", "quarantines.json", "slices-watch.json", "claims-watch.json",
 		"reuse-missed.txt", "leaked-faults"} {
 		dir := kindRun(t, "m16")
 		if err := os.Remove(filepath.Join(dir, f)); err != nil {
