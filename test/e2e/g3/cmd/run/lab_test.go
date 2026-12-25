@@ -1173,7 +1173,10 @@ esac
 			t.Fatalf("%s: x03lab.sh exit %d, want %d: %v\n%s", name, rc, tc.rc, err, b)
 		}
 		if p, err := os.ReadFile(pid); err == nil {
-			if n, _ := strconv.Atoi(strings.TrimSpace(string(p))); syscall.Kill(n, 0) == nil {
+			// A signal to PID 0 would reach the test's own process group.
+			if n, err := strconv.Atoi(strings.TrimSpace(string(p))); err != nil || n <= 1 {
+				t.Errorf("%s: g0run.pid holds %q, not a PID", name, p)
+			} else if syscall.Kill(n, 0) == nil {
 				_ = syscall.Kill(n, syscall.SIGKILL)
 				t.Errorf("%s: g0run %d still runs after x03lab.sh exited", name, n)
 			}
