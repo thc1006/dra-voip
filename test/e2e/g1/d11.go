@@ -99,7 +99,12 @@ func RebuildBeforeRegister(r Reset) Observation {
 		}
 	}
 	voids := len(c.void)
-	if watched(&c, inBoot(r.Observer, r.Boots[1]), procs[0][0].Boottime, files.CDIFileName(r.UID), len(procs)); len(c.void) > voids {
+	spec := files.CDIFileName(r.UID)
+	wrote := slices.ContainsFunc(slices.Concat(procs...), func(e events.Event) bool {
+		var d struct{ Path string }
+		return e.Kind == "rename" && json.Unmarshal(e.Data, &d) == nil && d.Path == path.Join(files.CDIDir, spec)
+	})
+	if watched(&c, inBoot(r.Observer, r.Boots[1]), procs[0][0].Boottime, spec, wrote, len(procs)); len(c.void) > voids {
 		return c.done()
 	}
 	if len(r.Files) != 2 {
@@ -137,9 +142,10 @@ func byProcess(record []events.Event) [][]events.Event {
 // watched checks the observer's record of the boot: ready before
 // dra-voip-node's first event, no lost watch or events, no restart, and
 // the registrar socket made once for each of the n processes, each time
-// with spec renamed into the CDI directory and not removed since. It
-// voids or fails c, never both.
-func watched(c *check, record []events.Event, first int64, spec string, n int) {
+// with spec renamed into the CDI directory and not removed since. A
+// rename it did not see voids c if dra-voip-node recorded one (wrote),
+// and fails it if not. It voids or fails c, never both.
+func watched(c *check, record []events.Event, first int64, spec string, wrote bool, n int) {
 	var ready, specIn, removed, early, earlyRemoved uint64
 	var sockets int
 	for i, e := range record {
@@ -184,15 +190,21 @@ func watched(c *check, record []events.Event, first int64, spec string, n int) {
 	switch {
 	case ready == 0:
 		c.voidf("observation-requirement", "the observer's record of the boot has no ready line")
-	case specIn == 0 || sockets != n:
+	case specIn == 0 && wrote || sockets != n:
 		c.voidf("observation-requirement", "the observer saw %s renamed in first at line %d (0: not seen) and %s made %d times, for %d processes of dra-voip-node",
 			spec, specIn, registrar, sockets, n)
+	case specIn == 0:
+		c.fail("the observer saw %s made at line %d and %s %s", registrar, early, spec, neverIn)
 	case early != 0 && earlyRemoved == 0:
 		c.fail("the observer saw %s made at line %d, before %s was renamed in at line %d", registrar, early, spec, specIn)
 	case early != 0:
 		c.fail("the observer saw %s made at line %d, after %s was removed at line %d", registrar, early, spec, earlyRemoved)
 	}
 }
+
+// neverIn is in the reason for a spec that was not written back, which
+// says nothing of the order that register-early is to show.
+const neverIn = "never renamed in"
 
 // registrar is dra-voip-node's socket in the kubelet's plugin registry.
 const registrar = endpoint.DriverName + "-reg.sock"
@@ -435,8 +447,9 @@ func (r *VariantRun) JudgeD11() {
 // JudgeRegisterEarly sets the verdict of D11-G1's register-early, whose
 // fault point, if hit, makes dra-voip-node register before the rebuild:
 // PASS when d11-rebuild-before-register fails. It is INVALID when the
-// point was not hit, when the observation holds, as the check then cannot
-// see the order, or for the voids of JudgeD11. The other observations
+// point was not hit, when the observation holds or fails for a spec never
+// written back, as the check then did not see the order, or for the voids
+// of JudgeD11. The other observations
 // are recorded only.
 func (r *VariantRun) JudgeRegisterEarly(hit bool) {
 	voids := d11Voids(r.Observations)
@@ -444,7 +457,10 @@ func (r *VariantRun) JudgeRegisterEarly(hit bool) {
 		voids = append(voids, "environment-assumption/d11-rebuild-before-register: the fault point start/register-early was not hit")
 	}
 	for _, o := range r.Observations {
-		if o.Kind == "d11-rebuild-before-register" && o.Result == "holds" {
+		if o.Kind != "d11-rebuild-before-register" {
+			continue
+		}
+		if o.Result == "holds" || slices.ContainsFunc(o.Reasons, func(r runjson.Reason) bool { return strings.Contains(string(r), neverIn) }) {
 			voids = append(voids, "observation-requirement/d11-rebuild-before-register: the check did not see dra-voip-node register before the rebuild")
 		}
 	}
