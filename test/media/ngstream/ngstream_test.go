@@ -149,8 +149,8 @@ func TestSplitErrors(t *testing.T) {
 		{"before the start", []capture.TCP{seg(1, 200, ping), seg(2, 150, offer)}, "before the stream's start at 200", []string{"-1@1ms"}},
 	} {
 		ds, err := Split(tc.segs, GateCookie)
-		if !errors.Is(err, ErrMissed) || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: Split = %v, want ErrMissed and %q", tc.name, err, tc.want)
+		if !errors.Is(err, errMissed) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Split = %v, want errMissed and %q", tc.name, err, tc.want)
 		}
 		var got []string
 		for _, d := range ds {
