@@ -36,8 +36,14 @@ import (
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/internal/executor"
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
+
+// noFaults holds no faults.json: the executor's points stay quiet.
+const noFaults = "/nonexistent/dravoip-kamailiocfg-test"
+
+func init() { fault.SetDir(noFaults) }
 
 // seqRuns returns how many runs a sequence makes, DRAVOIP_SEQ_RUNS or 3,
 // and the seed of their timing, DRAVOIP_SEQ_SEED or the clock's.
@@ -67,8 +73,28 @@ func pause(rng *rand.Rand, limit time.Duration) time.Duration {
 	return time.Duration(rng.Int64N(int64(limit)))
 }
 
-// seqKamailio starts g2.cfg with rows in its set database, not in parallel.
-// It returns Kamailio, a ctl client for the executor and the set database.
+// delays writes a faults.json that delays each of the executor's points by
+// up to 20 ms, drawn from rng, for the rest of the run. Without the
+// dravoip_faults tag the points do nothing. It returns the directory of
+// the faults.json.
+func delays(t *testing.T, rng *rand.Rand) string {
+	t.Helper()
+	var entries []string
+	for _, p := range []string{fault.ExecutorApplyBeforeWrite, fault.ExecutorApplyBeforeAck, fault.ExecutorFenceBeforeAck} {
+		entries = append(entries, fmt.Sprintf(`{"point":%q,"action":"delay","delay":%q,"count":1000000}`, p, pause(rng, 20*time.Millisecond)))
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "faults.json"), []byte("["+strings.Join(entries, ",")+"]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fault.SetDir(dir)
+	t.Cleanup(func() { fault.SetDir(noFaults) })
+	return dir
+}
+
+// seqKamailio starts g2.cfg with rows in its set database, not in parallel:
+// a sequence sets the process's fault directory. It returns Kamailio, a
+// ctl client for the executor and the set database.
 func seqKamailio(t *testing.T, rows string) (*g2, *binrpc.Client, executor.Postgres) {
 	t.Helper()
 	k := startSerial(t, kamailio.G2, uaList, rows)
@@ -227,6 +253,7 @@ func TestSequenceStaleSpec(t *testing.T) {
 	stale := map[string]int{}
 	for run := range runs {
 		rng := rand.New(rand.NewPCG(seed, uint64(run)))
+		delays(t, rng)
 		var newest, old v1alpha1.SetAuthoritySpec
 		l.change(func(a *api) {
 			old = a.set.Spec
