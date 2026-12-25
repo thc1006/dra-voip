@@ -41,6 +41,8 @@ running() {
   done
 }
 
+trap 'echo "FAIL: line $LINENO: exit $?: $BASH_COMMAND" >&2' ERR
+
 mkdir -p "$T/root/test/e2e/g2" "$T/root/hack/lab" "$T/bin"
 cp "$here/workerdrv.sh" "$here/k05.sh" "$here/k06.sh" "$here/f06.sh" "$here/ng07.sh" "$here/m17.sh" "$here/m18.sh" "$here/m03.sh" "$T/root/test/e2e/g2/"
 # The fake kubectl logs its argument count and arguments. It prints
@@ -621,19 +623,26 @@ if ! "${pidns[@]}" ip link set lo up 2>/dev/null; then
   pidns=()
 fi
 "${pidns[@]}" bash -c 'sleep 300 & sleep 300 & wait' &
-tree=$! first=$!
-for _ in {1..50}; do
-  ((${#pidns[@]})) || break
-  first=$(cat "/proc/$tree/task/$tree/children")
-  [[ -z ${first// /} ]] || break
+tree=$! first=$! kids=()
+# With both sleeps there, unshare has mapped the user, which it does only
+# after its fork: before that, ip has no rights in the namespace.
+for _ in {1..300}; do
+  ((!${#pidns[@]})) || first=$(cat "/proc/$tree/task/$tree/children")
+  first=${first// /}
+  [[ -z $first ]] || read -ra kids <"/proc/$first/task/$first/children" || true
+  ((${#kids[@]} < 2)) || break
   sleep 0.1
 done
-echo "${first// /}" >"$T/tree.pid"
+if ((${#kids[@]} < 2)); then
+  fail "the relay container has ${#kids[@]} of its 2 children after 30 s"
+  exit 1
+fi
+echo "$first" >"$T/tree.pid"
 # The helpers run in the first's network namespace: no other job on the
 # host holds their ports there.
 netns=()
 if ((${#pidns[@]})); then
-  netns=(nsenter -t "${first// /}" -U -n --preserve-credentials)
+  netns=(nsenter -t "$first" -U -n --preserve-credentials)
   "${netns[@]}" ip link set lo up
 fi
 for mode in STAGE= STAGE=stage; do
