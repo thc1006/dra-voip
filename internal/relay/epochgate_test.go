@@ -837,16 +837,19 @@ func TestEpochGateDrainEnds(t *testing.T) {
 	}
 }
 
-// A slowJournal's sync of the request with ID id takes wait.
+// A slowJournal's sync of the request with ID id takes wait. It keeps the
+// kinds of each ID's records.
 type slowJournal struct {
 	ngJournal
-	id   string
-	wait time.Duration
-	last journal.Record
+	id    string
+	wait  time.Duration
+	last  journal.Record
+	kinds map[string][]journal.Kind
 }
 
 func (j *slowJournal) Append(r journal.Record) error {
 	j.last = r
+	j.kinds[r.ID] = append(j.kinds[r.ID], r.Kind)
 	return j.ngJournal.Append(r)
 }
 
@@ -860,15 +863,17 @@ func (j *slowJournal) Sync() error {
 // slowGate runs a gate with the default bounds, whose sync of the request
 // with ID id takes wait, for a test in a synctest bubble. ask gives it a
 // request as readRequests does and returns the reply Kamailio gets within
-// its 1000 ms, or nil. RTPengine's requests are on got.
-func slowGate(t *testing.T, id string, wait time.Duration) (ask func(dict) any, got <-chan dict) {
+// its 1000 ms, or nil; a reply past the deadline fails the test. RTPengine's
+// requests are on got.
+func slowGate(t *testing.T, id string, wait time.Duration) (ask func(dict) any, got <-chan dict, j *slowJournal) {
 	t.Helper()
 	gateSide, backend := net.Pipe()
 	got = commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "answer": "d6:result2:oke",
 		"delete": "d6:result2:oke", "rollback": "d11:rolled-backi1e6:result2:oke"})
 	eg := testEpochGate(t, gateSide)
 	eg.deadline = ngDeadline
-	eg.journal = &slowJournal{ngJournal: eg.journal, id: id, wait: wait}
+	j = &slowJournal{ngJournal: eg.journal, id: id, wait: wait, kinds: map[string][]journal.Kind{}}
+	eg.journal = j
 	reqs := make(chan *ngRequest, maxQueued)
 	t.Cleanup(func() { close(reqs) })
 	go func() {
@@ -880,15 +885,20 @@ func slowGate(t *testing.T, id string, wait time.Duration) (ask func(dict) any, 
 		}
 	}()
 	return func(d dict) any {
-		replies := make(chan any, 1)
-		reqs <- newRequest("", d, func(v any) { replies <- v }, eg.deadline)
+		replies, read := make(chan any, 1), time.Now()
+		reqs <- newRequest("", d, func(v any) {
+			if took := time.Since(read); took > ngDeadline {
+				t.Errorf("reply %v after %v", v, took)
+			}
+			replies <- v
+		}, eg.deadline)
 		select {
 		case v := <-replies:
 			return v
 		case <-time.After(time.Second):
 			return nil
 		}
-	}, got
+	}, got, j
 }
 
 // commands returns the commands and call-ids of the requests on got.
@@ -911,7 +921,7 @@ var (
 // sends the request after the sync and goes on with the other calls.
 func TestEpochGateSlowSync(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ask, got := slowGate(t, "r2", 2600*time.Millisecond)
+		ask, got, _ := slowGate(t, "r2", 2600*time.Millisecond)
 		if r := ask(testOffer); !reflect.DeepEqual(r, ngOK) {
 			t.Fatalf("c1's offer: reply %v", r)
 		}
@@ -952,7 +962,7 @@ func TestEpochGateSlowSyncOrder(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				ask, got := slowGate(t, "slow", 1500*time.Millisecond)
+				ask, got, _ := slowGate(t, "slow", 1500*time.Millisecond)
 				ask(testOffer)
 				if r := ask(c.slow); !reflect.DeepEqual(r, c.reply) {
 					t.Errorf("reply %v, want %v", r, c.reply)
@@ -970,6 +980,111 @@ func TestEpochGateSlowSyncOrder(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A rollback that waits in the queue past its deadline still goes to
+// RTPengine, once, in its turn.
+func TestEpochGateQueuedRollback(t *testing.T) {
+	reinvite := withKey(testOffer, "dra-request-id", "re")
+	other := withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "slow")
+	for _, c := range []struct {
+		name   string
+		before []dict
+		slow   dict
+		want   []string
+	}{
+		{"behind its call's offer", nil, withKey(testOffer, "dra-request-id", "slow"),
+			[]string{"offer c1", "offer c1", "rollback c1", "delete c1"}},
+		{"behind another call's offer", []dict{reinvite}, other,
+			[]string{"offer c1", "offer c1", "offer c2", "delete c2", "rollback c1", "delete c1"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ask, got, j := slowGate(t, "slow", 5800*time.Millisecond)
+				ask(testOffer)
+				for _, d := range c.before {
+					ask(d)
+				}
+				ask(c.slow)
+				for range 5 {
+					if r := ask(testRollback); r != nil {
+						t.Errorf("rollback in the queue: reply %v, want none", r)
+					}
+				}
+				ask(withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r3"))
+				time.Sleep(time.Second)
+				if r := ask(testRollback); !reflect.DeepEqual(r, ngOK) {
+					t.Errorf("rollback asked again: reply %v, want %v", r, ngOK)
+				}
+				if k, want := j.kinds[value(testRollback, "dra-request-id")], []journal.Kind{journal.Request, journal.Unknown, journal.Reply}; !slices.Equal(k, want) {
+					t.Errorf("the rollback's journal records are of kinds %v, want %v", k, want)
+				}
+				if c, want := commands(got), c.want; !slices.Equal(c, want) {
+					t.Errorf("RTPengine got %q, want %q", c, want)
+				}
+			})
+		})
+	}
+}
+
+// A rollback that expired in the queue is not sent while the other side's
+// offer waits for its answer, whichever side offered last. One in time is.
+func TestEpochGateQueuedRollbackCrossing(t *testing.T) {
+	mine := withKey(testOffer, "dra-request-id", "mine")
+	theirs := withKey(withKey(testOffer, "from-tag", "t1"), "dra-request-id", "theirs")
+	theirRollback := withKey(withKey(withKey(testRollback, "from-tag", "t1"), "to-tag", "f1"), "dra-request-id", "their-rollback")
+	answer := withKey(withKey(testOffer, "command", "answer"), "to-tag", "t1")
+	for _, c := range []struct {
+		name   string
+		before []dict
+		want   []string // after the offers and answers of before
+	}{
+		{"theirs alone", []dict{theirs}, []string{"rollback c1"}},
+		{"theirs last", []dict{mine, theirs}, []string{"rollback c1"}},
+		{"mine last", []dict{theirs, mine}, []string{"rollback c1"}},
+		{"theirs answered", []dict{theirs, withKey(answer, "dra-request-id", "a2"), mine}, []string{"rollback c1", "rollback c1"}},
+		{"theirs refused its answer", []dict{theirs, withKey(withKey(answer, "dra-request-id", "a2"), "sdp", "refused"), mine}, []string{"rollback c1"}},
+		{"theirs rolled back", []dict{theirs, theirRollback, mine}, []string{"rollback c1", "rollback c1"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ask, got, _ := slowGate(t, "slow", 2*time.Second)
+				for _, d := range append([]dict{testOffer, withKey(answer, "dra-request-id", "a1")}, c.before...) {
+					if r := ask(d); !reflect.DeepEqual(r, ngOK) && value(d, "sdp") != "refused" {
+						t.Fatalf("%s %s: reply %v", value(d, "command"), value(d, "dra-request-id"), r)
+					}
+				}
+				commands(got)
+				ask(withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "slow"))
+				if r := ask(withKey(testRollback, "dra-request-id", "late")); r != nil {
+					t.Errorf("rollback in the queue: reply %v, want none", r)
+				}
+				time.Sleep(time.Second)
+				if r := ask(testRollback); !reflect.DeepEqual(r, ngOK) {
+					t.Errorf("rollback in time: reply %v, want %v", r, ngOK)
+				}
+				if c, want := commands(got), append([]string{"offer c2", "delete c2"}, c.want...); !slices.Equal(c, want) {
+					t.Errorf("RTPengine got %q, want %q", c, want)
+				}
+			})
+		})
+	}
+}
+
+// A gate that has not seen the call ends on an expired rollback and sends
+// nothing.
+func TestEpochGateQueuedRollbackUnknownCall(t *testing.T) {
+	gateSide, backend := net.Pipe()
+	got := commandBackend(t, backend, nil)
+	eg := testEpochGate(t, gateSide)
+	req := newRequest("", testRollback, func(v any) { t.Errorf("reply %v, want none", v) }, 0)
+	req.expire(ngDeadline)
+	if err := eg.handle(req); err == nil || !strings.Contains(err.Error(), "the gate's state is lost") {
+		t.Errorf("the gate went on with %v, want its state lost", err)
+	}
+	if c := commands(got); len(c) != 0 {
+		t.Errorf("RTPengine got %q, want nothing", c)
 	}
 }
 
@@ -1060,8 +1175,8 @@ func TestEpochGateJournal(t *testing.T) {
 }
 
 // commandBackend is RTPengine's end of the TCP NG connection; it answers
-// each request with replies[command], a bencoded dictionary. It returns
-// the first 16 requests.
+// each request with replies[command], a bencoded dictionary, or with an
+// error if its SDP is "refused". It returns the first 16 requests.
 func commandBackend(t *testing.T, backend net.Conn, replies map[string]string) <-chan dict {
 	t.Helper()
 	t.Cleanup(func() { _ = backend.Close() })
@@ -1078,7 +1193,11 @@ func commandBackend(t *testing.T, backend net.Conn, replies map[string]string) <
 			case got <- d:
 			default:
 			}
-			if _, err := io.WriteString(backend, cookie+" "+replies[value(d, "command")]); err != nil {
+			reply := replies[value(d, "command")]
+			if value(d, "sdp") == "refused" {
+				reply = "d6:result5:errore"
+			}
+			if _, err := io.WriteString(backend, cookie+" "+reply); err != nil {
 				return
 			}
 		}
