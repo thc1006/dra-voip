@@ -38,7 +38,7 @@ func TestRun(t *testing.T) {
 	}
 	// A run that left nothing is INVALID, for M16, for NG10, which is
 	// judged from M16's run, and for each variant of M17 and NG11.
-	for _, c := range []string{"M16", "NG10", "M17", "M17/before-child", "NG11/delete-delay", "NG11/early"} {
+	for _, c := range []string{"M16", "NG10", "M17", "M17/before-child", "NG11/delete-delay", "NG11/early", "NG11/tombstone"} {
 		dir := t.TempDir()
 		out.Reset()
 		if code := run([]string{"judge", c, dir}, &out, &errOut); code != 1 || !strings.HasPrefix(out.String(), c+": INVALID") {

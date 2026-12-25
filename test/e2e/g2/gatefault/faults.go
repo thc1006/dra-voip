@@ -16,7 +16,8 @@ limitations under the License.
 
 // Package gatefault holds the faults.json and the judges of the gate's
 // fault cases: M10, M11, M16 and NG05, and NG09 and NG10 from the same runs.
-// It also holds M05's faults.json; M05's judge is in its own package.
+// It also holds the faults.json of M05 and NG11, whose judges are in their
+// own packages.
 package gatefault
 
 import (
@@ -38,6 +39,7 @@ type entry struct {
 	Call    string `json:"call,omitempty"`
 	Action  string `json:"action"`
 	File    string `json:"file,omitempty"`
+	Delay   string `json:"delay,omitempty"`
 	Count   int    `json:"count"`
 }
 
@@ -60,6 +62,13 @@ var faults = map[string][]entry{
 	"NG05": {pause(fault.GateOfferAdmitted, "")},
 
 	"M17/before-child": {pause(fault.RelayBeforeChild, "")},
+	// The reply comes after the gate's deadline, so the gate owes a delete.
+	// Kamailio's delete would clear the tombstone too, so it is held as well.
+	"NG11/tombstone": {
+		{Point: fault.GateOfferReplyHeld, Action: "delay", Delay: "1s", Count: 1},
+		{Point: fault.GateOwnDeleteHeld, Action: "hold", File: Release(fault.GateOwnDeleteHeld), Count: 1},
+		pause(fault.GateRequestRead, "delete"),
+	},
 }
 
 // Faults returns the faults.json that arms the relay for the case, or for
