@@ -242,6 +242,7 @@ func (r *runner) begin() {
 	case r.dlg == nil:
 		r.end("no call", false)
 	case s.Action == "reinvite":
+		r.cancel = nil
 		m := r.dlg.request("INVITE", newBranch())
 		m.Body = r.offer(s)
 		r.request(m)
@@ -510,6 +511,13 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 	if r.running && r.Steps[r.step].Action == refuses {
 		s := r.Steps[r.step]
 		r.server.held, _ = refusal(m, s.Code, tag)
+		if s.Code == 487 {
+			// Kamailio passes on a CANCEL only after a provisional response.
+			trying := Reply(m, "100 Trying", "", "", "")
+			r.server.respond(trying, now)
+			_ = r.ua.Send(trying, from)
+			return
+		}
 		r.refuse = now.Add(s.Delay)
 		return
 	}
@@ -565,7 +573,8 @@ func (r *runner) canceled(m Msg, from *net.UDPAddr) {
 	r.server.held, r.refuse = Msg{}, time.Time{}
 	_ = r.ua.Send(toInvite, r.peer)
 	if r.running {
-		r.end("canceled", r.Steps[r.step].Action == "ring")
+		s := r.Steps[r.step]
+		r.end("canceled", s.Action == "ring" || s.Code == 487)
 	}
 }
 
@@ -588,6 +597,9 @@ func (r *runner) tick(now time.Time) {
 		r.ending, r.done = true, true
 		r.end("silent", true)
 		return
+	}
+	if r.running && r.Steps[r.step].Cancel == "pending" && r.cancel == nil && !now.Before(r.start.Add(r.Steps[r.step].Delay)) {
+		r.cancelInvite()
 	}
 	if r.client != nil {
 		if r.canceling() && r.client.end.IsZero() {

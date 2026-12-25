@@ -42,7 +42,9 @@ import (
 // and one whose Cancel is "early" at once, before any response; both
 // expect 487, but a ringing one without a Code gets the 200 that crossed
 // its CANCEL. One whose Cancel is "answered" is canceled at its 200,
-// before the ACK. A reinvite offers audio of payload type Payload, and video
+// before the ACK. A reinvite whose Cancel is "pending" is canceled once
+// Delay has passed and it has a provisional response. A refuse with Code
+// 487 waits for that CANCEL. A reinvite offers audio of payload type Payload, and video
 // on port Video if set; the UA sends PCMU in any case.
 type Step struct {
 	ID      string
@@ -110,17 +112,20 @@ func check(steps []Step) error {
 		return fmt.Errorf("%s waits for file %q", s.Action, s.File)
 	case s.CallID != "" && s.Action != "invite":
 		return fmt.Errorf("Call-ID %q of action %q", s.CallID, s.Action)
-	case s.Cancel != "" && (s.Action != "invite" || !slices.Contains([]string{"ringing 487", "ringing 0", "early 487", "answered 0"}, fmt.Sprint(s.Cancel, " ", s.Code))):
+	case s.Cancel != "" && !slices.Contains([]string{"invite ringing 487", "invite ringing 0", "invite early 487", "invite answered 0", "reinvite pending 487"},
+		fmt.Sprint(s.Action, " ", s.Cancel, " ", s.Code)):
 		return fmt.Errorf("cancel %q of action %q with code %d", s.Cancel, s.Action, s.Code)
 	case s.Action == "reinvite" && !slices.Contains([]string{"sendrecv", "sendonly", "recvonly", "inactive"}, s.Dir):
 		return fmt.Errorf("reinvite in direction %q", s.Dir)
 	case s.Action != "reinvite" && s.Dir != "":
 		return fmt.Errorf("direction %q of action %q", s.Dir, s.Action)
-	case (s.Action == "refuse" || s.Action == "reject") && reasons[s.Code] == "":
+	case (s.Action == "refuse" || s.Action == "reject") && reasons[s.Code] == "", s.Action == "reject" && s.Code == 487:
 		return fmt.Errorf("refusal %d", s.Code)
 	case s.Code != 0 && s.Action != "refuse" && s.Action != "reject" && (s.Action != "invite" && s.Action != "reinvite" || s.Code < 300 || s.Code > 699):
 		return fmt.Errorf("code %d of action %q", s.Code, s.Action)
-	case s.Delay < 0 || s.Delay > 0 && !slices.Contains([]string{"refuse", "reject", "silent", "answer"}, s.Action) || s.Delay == 0 && s.Action == "silent" || s.Delay > 0 && s.Action == "answer" && s.File != "":
+	case s.Delay > 0 && (s.Action == "refuse" && s.Code == 487 || s.Action == "reinvite" && s.Cancel == ""):
+		return fmt.Errorf("delay %v of a %s with code %d and cancel %q", s.Delay, s.Action, s.Code, s.Cancel)
+	case s.Delay < 0 || s.Delay > 0 && !slices.Contains([]string{"refuse", "reject", "silent", "answer", "reinvite"}, s.Action) || s.Delay == 0 && s.Action == "silent" || s.Delay > 0 && s.Action == "answer" && s.File != "":
 		return fmt.Errorf("delay %v of action %q", s.Delay, s.Action)
 	case (s.Payload != 0 || s.Video != 0) && s.Action != "reinvite":
 		return fmt.Errorf("payload type %d or video port %d of action %q", s.Payload, s.Video, s.Action)
