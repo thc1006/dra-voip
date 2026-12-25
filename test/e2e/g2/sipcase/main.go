@@ -24,8 +24,9 @@ limitations under the License.
 // the callee at its address on NAME, whatever the script names. A
 // UA without a script only answers. OUT gets each UA's in and out
 // directories and triggers, which the UAs see as /triggers: the driver
-// creates there the files the scripts wait for. It stops a UA still
-// running after -limit, and exits 1 unless both UAs exited with 0.
+// creates there the files the scripts wait for. An OUT that has triggers is
+// refused. kind stops a UA still running after -limit, and exits 1 unless
+// both UAs exited with 0.
 //
 // query sends the RTPengine query of call -call to the relay whose gate
 // listens at -relay, with the gate's keys -claim and -epoch, by running
