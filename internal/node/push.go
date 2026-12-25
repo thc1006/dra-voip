@@ -30,7 +30,7 @@ import (
 )
 
 // Pushes returns what is due to the relay of the claim's epoch as it
-// connects.
+// connects, and records that it did.
 func (s claimSocket) Pushes(c authority.Caller) []authority.Push {
 	var epochs []ids.EpochID
 	err := s.n.Ledger.view(func(tx *ledgerTx) (err error) {
@@ -41,9 +41,10 @@ func (s claimSocket) Pushes(c authority.Caller) []authority.Push {
 		return nil
 	}
 	e, ps, err := s.n.pushes(epochs[0])
-	if err != nil || len(ps) == 0 || s.n.sameCaller(c, e).Result != authority.OK {
+	if err != nil || s.n.sameCaller(c, e).Result != authority.OK {
 		return nil
 	}
+	_ = s.n.Events.Record("relay-connected", map[string]string{"claim": s.uid, "epoch": epochs[0].String()})
 	return ps
 }
 
