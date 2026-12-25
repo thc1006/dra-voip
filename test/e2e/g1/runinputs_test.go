@@ -30,6 +30,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // named gives r's Pod and claim the names they have in namespace ns, and
@@ -153,4 +154,63 @@ func TestSharedInput(t *testing.T) {
 	want.Unbound = false
 	content["bindings-left.txt"] += "validatingadmissionpolicybinding.admissionregistration.k8s.io/relay-pods.dra.voip\n"
 	readsBack(t, content, sharedInput, want)
+}
+
+func TestAdminInput(t *testing.T) {
+	want := admin()
+	relay := named(running("admin", "", ""), "voip-ns1", "worker2")
+	want.Claim.ObjectMeta = relay.Claim.ObjectMeta
+	want.Claim.UID = "c2"
+	content := map[string]string{
+		"bindings-left.txt":                   "validatingadmissionpolicybinding.admissionregistration.k8s.io/other.dra.voip\n",
+		"namespace.json":                      `{"metadata":{"labels":{"resource.kubernetes.io/admin-access":"true"}}}`,
+		"rolebinding.json":                    `{"subjects":[{"kind":"ServiceAccount","namespace":"dra-voip-system","name":"dra-voip-node"}]}`,
+		"snapshots/2-admin.json":              list(t, relay.Pod, want.Claim),
+		"logs/dra-voip-node-worker2.log":      logOf(t, want.Record),
+		"logs/dra-voip-node-before-admin.log": logOf(t, want.Record[:want.Mark.Seq]),
+	}
+	readsBack(t, content, adminInput, want)
+	content["namespace.json"], content["rolebinding.json"] = "{}", "{}"
+	want.Labeled, want.Bound = false, false
+	readsBack(t, content, adminInput, want)
+}
+
+// TestAdminInputNoNode has an admin Pod that was never scheduled, while a
+// block of the node that has its claim's pool went to Prepared.
+func TestAdminInputNoNode(t *testing.T) {
+	a := admin()
+	relay := named(Relay{Pod: running("admin", "", "").Pod, Claim: a.Claim}, "voip-ns1", "")
+	a.Record = append(a.Record, record("a", "", "b", "", "c", "", "block-state", `{"block":"b0","from":"Available","to":"Prepared"}`)[3])
+	for name, want := range map[string]runjson.JudgmentResult{"allocated": "fail", "not allocated": "void"} {
+		cl := *relay.Claim.DeepCopy()
+		if want == "void" {
+			cl.Status.Allocation = nil
+		}
+		f := &runFiles{dir: saveAll(t, map[string]string{
+			"bindings-left.txt":                   "x/other.dra.voip\n",
+			"namespace.json":                      `{"metadata":{"labels":{"resource.kubernetes.io/admin-access":"true"}}}`,
+			"rolebinding.json":                    `{"subjects":[{"kind":"ServiceAccount","namespace":"dra-voip-system","name":"dra-voip-node"}]}`,
+			"snapshots/2-admin.json":              list(t, relay.Pod, cl, slice("worker2", "worker2", "b0"), slice("worker", "worker", "a0")),
+			"logs/dra-voip-node-worker2.log":      logOf(t, a.Record),
+			"logs/dra-voip-node-before-admin.log": logOf(t, a.Record[:a.Mark.Seq]),
+		})}
+		if o := AdminPrepare(adminInput(f)); f.err != nil || o.Result != want {
+			t.Errorf("%s: got %v and %s %q, want %s", name, f.err, o.Result, o.Reasons, want)
+		}
+	}
+}
+
+func TestTwiceInput(t *testing.T) {
+	want := twice()
+	want.Pod.UID = "twice-uid"
+	relay := named(Relay{Pod: want.Pod, Claim: want.Claim}, "voip-ns1", "worker2")
+	want.Pod, want.Claim, want.Gate = relay.Pod, relay.Claim, gate
+	want.Quarantines = quarantined().Quarantines
+	readsBack(t, map[string]string{
+		"bindings-left.txt":                   "validatingadmissionpolicybinding.admissionregistration.k8s.io/other.dra.voip\n",
+		"snapshots/2-twice.json":              list(t, want.Pod, want.Claim, want.Epochs, want.Quarantines),
+		"logs/dra-voip-node-worker2.log":      logOf(t, want.Record),
+		"logs/dra-voip-node-before-twice.log": logOf(t, want.Record[:want.Mark.Seq]),
+		"containers/twice-endpoint.json":      endpointJSON,
+	}, twiceInput, want)
 }

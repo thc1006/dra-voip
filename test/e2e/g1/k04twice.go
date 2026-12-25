@@ -49,6 +49,22 @@ type Twice struct {
 	Mark        events.Event
 }
 
+// twiceInput returns what the files of a two-containers run hold.
+func twiceInput(f *runFiles) Twice {
+	end := f.snapshot("2-twice")
+	relay := end.relay("voip-ns1", "twice")
+	return Twice{
+		Unbound:     f.unbound("relay-pods.dra.voip"),
+		Pod:         relay.Pod,
+		Claim:       relay.Claim,
+		Gate:        f.gate("twice"),
+		Epochs:      end.epochs,
+		Quarantines: end.quarantines,
+		Record:      f.record("dra-voip-node-" + f.node(relay.Pod)),
+		Mark:        f.last("dra-voip-node-before-twice"),
+	}
+}
+
 // TwoContainers judges k04-two-containers: the claim has one epoch, in
 // the record and as a RelayEpoch; the second process was stopped, by
 // AuthorizeStart's AlreadyAuthorized or by its container's end while

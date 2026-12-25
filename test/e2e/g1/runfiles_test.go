@@ -76,4 +76,8 @@ func TestRunFiles(t *testing.T) {
 	if f.snapshot("2"); !os.IsNotExist(f.err) {
 		t.Errorf("no snapshot: got %v", f.err)
 	}
+	f = &runFiles{dir: f.dir}
+	if f.node(s.pods[0]); f.err == nil {
+		t.Error("a Pod on no node is not an error")
+	}
 }

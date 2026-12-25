@@ -24,6 +24,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -110,7 +111,7 @@ func (s Shared) versions() []resourceapi.ResourceClaim {
 func sharedInput(f *runFiles) Shared {
 	end := f.snapshot("2-shared")
 	relay := f.snapshot("1-running").relay("voip-ns1", "relay-1")
-	node := relay.Pod.Spec.NodeName
+	node := f.node(relay.Pod)
 	s := Shared{
 		Unbound:     f.unbound("relay-pods.dra.voip"),
 		Node:        node,
@@ -375,6 +376,39 @@ type Admin struct {
 	Claim                   resourceapi.ResourceClaim
 	Record                  []events.Event
 	Mark                    events.Event
+}
+
+// adminInput returns what the files of an adminaccess-prepare run hold.
+func adminInput(f *runFiles) Admin {
+	end := f.snapshot("2-admin")
+	relay := end.relay("voip-ns1", "admin")
+	var ns corev1.Namespace
+	var rb rbacv1.RoleBinding
+	f.decode("namespace.json", &ns)
+	f.decode("rolebinding.json", &rb)
+	a := Admin{
+		Unbound: f.unbound("resourceclaimtemplates.dra.voip"),
+		Labeled: ns.Labels["resource.kubernetes.io/admin-access"] == "true",
+		Bound: slices.ContainsFunc(rb.Subjects, func(s rbacv1.Subject) bool {
+			return s.Kind == "ServiceAccount" && s.Namespace == "dra-voip-system" && s.Name == "dra-voip-node"
+		}),
+		Claim: relay.Claim,
+		Mark:  f.last("dra-voip-node-before-admin"),
+	}
+	node := relay.Pod.Spec.NodeName
+	if al := a.Claim.Status.Allocation; node == "" && al != nil {
+		// The Pod was not scheduled: take the node of the claim's pool.
+		for _, s := range end.slices {
+			if s.Spec.NodeName != nil && slices.ContainsFunc(al.Devices.Results, func(r resourceapi.DeviceRequestAllocationResult) bool { return r.Pool == s.Spec.Pool.Name }) {
+				node = *s.Spec.NodeName
+			}
+		}
+	}
+	// Without a node there is no record, which AdminPrepare voids.
+	if node != "" {
+		a.Record = f.record("dra-voip-node-" + node)
+	}
+	return a
 }
 
 // AdminPrepare judges k04-adminaccess-prepare-reject: Prepare refuses the
