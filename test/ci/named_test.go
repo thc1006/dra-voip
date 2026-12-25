@@ -17,6 +17,7 @@ limitations under the License.
 package ci
 
 import (
+	"cmp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,8 +51,21 @@ func TestNamedRunsPass(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// step is the script of the media job's step name, as the runner runs it.
+	step := func(name string) []string {
+		for _, s := range load(t, "ci.yml").Jobs["media"].Steps {
+			if s.Name == name {
+				return []string{"bash", "-eo", "pipefail", "-c", s.Run}
+			}
+		}
+		t.Fatalf("no step %q in the media job", name)
+		return nil
+	}
+	fakePath := "PATH=" + dir + ":" + os.Getenv("PATH")
+	// pkg is the package of a run that does not select its test by name.
 	runs := []struct {
 		tests []string
+		pkg   string
 		cmd   []string
 		env   []string
 	}{
@@ -63,6 +77,18 @@ func TestNamedRunsPass(t *testing.T) {
 			tests: []string{"TestContainerProbes"},
 			cmd:   []string{"../../hack/lab/clockprobe/container_test.sh"},
 			env:   []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "GO=" + fake},
+		},
+		{
+			tests: []string{"TestG2RejectedReinviteKeepsNoPorts"},
+			pkg:   "./test/media/kamailiocfg/",
+			cmd:   step("Test the Kamailio configs"),
+			env:   []string{fakePath, "RUNNER_TEMP=" + dir},
+		},
+		{
+			tests: []string{"TestMarkerDistinctAll"},
+			pkg:   "./test/media/playfile/",
+			cmd:   step("Compare every pair of markers"),
+			env:   []string{fakePath, "RUNNER_TEMP=" + dir},
 		},
 	}
 	// Each test of a run gets line, with NAME replaced, before end.
@@ -84,7 +110,7 @@ func TestNamedRunsPass(t *testing.T) {
 			}
 			printed.WriteString(r.end)
 			cmd := exec.Command(run.cmd[0], run.cmd[1:]...)
-			cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MAKELEVEL=", "FAKE_TEST="+run.tests[0],
+			cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MAKELEVEL=", "FAKE_TEST="+cmp.Or(run.pkg, run.tests[0]),
 				"FAKE_OUT="+printed.String(), "FAKE_RC="+strconv.Itoa(r.rc))
 			cmd.Env = append(cmd.Env, run.env...)
 			out, err := cmd.CombinedOutput()
