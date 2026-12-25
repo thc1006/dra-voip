@@ -28,6 +28,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -232,8 +233,8 @@ func (r *runner) begin() {
 			// RFC 3261 section 9.1 has a UA wait for a provisional response.
 			r.sendCancel(cancel(r.client.req))
 		}
-	case s.Action == "refuse" || s.Action == "reject":
-		// It waits for the INVITE it refuses.
+	case slices.Contains([]string{"refuse", "reject", "ring", "silent"}, s.Action):
+		// It waits for an INVITE, a CANCEL or its delay.
 	case s.Action == "answer":
 		// The first INVITE's 200, now or once it comes.
 		r.refuse = r.start
@@ -339,6 +340,9 @@ func (r *runner) contact() string { return "<sip:" + r.User + "@" + r.self.Strin
 
 // take handles a message that came from from.
 func (r *runner) take(m Msg, from *net.UDPAddr) {
+	if r.running && r.Steps[r.step].Action == "silent" {
+		return
+	}
 	method, _, _ := strings.Cut(m.Start, " ")
 	switch method {
 	case "SIP/2.0":
@@ -516,7 +520,7 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 	}
 	sdp, _ := r.sdp.next(sdpMedia{"audio", r.media.port(), []int{0}, dir}) // PCMU has an rtpmap
 	ok := Reply(m, "200 OK", tag, r.contact(), sdp)
-	if tag != "" && len(r.Steps) > 0 && r.Steps[0].Action == "answer" {
+	if tag != "" && len(r.Steps) > 0 && (r.Steps[0].Action == "answer" || r.Steps[0].Action == "ring") {
 		r.server.held = ok
 		return
 	}
@@ -549,7 +553,7 @@ func (r *runner) canceled(m Msg, from *net.UDPAddr) {
 	r.server.held, r.refuse = Msg{}, time.Time{}
 	_ = r.ua.Send(toInvite, r.peer)
 	if r.running {
-		r.end("canceled", false)
+		r.end("canceled", r.Steps[r.step].Action == "ring")
 	}
 }
 
@@ -565,9 +569,14 @@ func (r *runner) answered(sdp string) {
 }
 
 // tick sends our request or the last INVITE's final response again when
-// their timers say so, and a held response when its time has come, and
-// fails the step whose request timed out.
+// their timers say so, and a held response when its time has come, fails
+// the step whose request timed out, and ends a silent step.
 func (r *runner) tick(now time.Time) {
+	if r.running && r.Steps[r.step].Action == "silent" && !now.Before(r.start.Add(r.Steps[r.step].Delay)) {
+		r.ending, r.done = true, true
+		r.end("silent", true)
+		return
+	}
 	if r.client != nil {
 		if r.canceling() && r.client.end.IsZero() {
 			// The INVITE's first provisional response came after an early

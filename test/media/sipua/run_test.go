@@ -766,6 +766,34 @@ func TestRejectStep(t *testing.T) {
 	}
 }
 
+func TestRingStep(t *testing.T) {
+	c := startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", Code: 487, Cancel: "ringing"}},
+		[]Step{{ID: "ring", Action: "ring"}}, func(Msg) string { return "" })
+	errA, errB := c.wait(t)
+	a, b := steps(t, c.outA), steps(t, c.outB)
+	if errA != nil || errB != nil || len(a) != 1 || len(b) != 1 || a[0].Result != "SIP/2.0 487 Request Terminated" || b[0].Result != "canceled" {
+		t.Errorf("run = %v at the caller, %v at the callee, steps %+v and %+v; want the call canceled as it rang", errA, errB, a, b)
+	}
+}
+
+func TestSilentStep(t *testing.T) {
+	c := startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}},
+		[]Step{{ID: "none", Action: "silent", Delay: 700 * time.Millisecond}}, func(Msg) string { return "" })
+	select {
+	case err := <-c.doneB:
+		if got := steps(t, c.outB); err != nil || len(got) != 1 || got[0].Result != "silent" || got[0].End.Sub(got[0].Start) < 700*time.Millisecond {
+			t.Errorf("run = %v, steps %+v; want the silent step met after 700 ms", err, got)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the callee still runs after 30 s")
+	}
+	log := strings.Join(fileLines(t, filepath.Join(c.outB, "sip.log")), "\n")
+	if !strings.Contains(log, " recv INVITE ") || strings.Contains(log, " send ") {
+		t.Errorf("the callee's sip.log\n%s\nwant the INVITE and no answer", log)
+	}
+	c.stopCaller()
+}
+
 func TestCancelStep(t *testing.T) {
 	p := startCaller(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", Code: 487, Cancel: "ringing"}}, 0)
 	inv := p.next(t, "INVITE ", "1 INVITE")
