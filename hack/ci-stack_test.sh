@@ -125,7 +125,7 @@ if grep -q 'in no stack' "$tmp/err"; then
   echo "FAIL gh fails every time: the script says the pull request is in no stack: $(cat "$tmp/err")"
 fi
 # slow NAME GH_SLEEP CALLS: when each call takes GH_SLEEP seconds, the
-# script stops at its 5 s deadline after at most CALLS calls, and stops each
+# script stops at its 5 s deadline after one to CALLS calls, and stops each
 # call of over 10 s within 11 s of the fake's steps. A host that stops the
 # test stops the steps too, and the clock is not read.
 slow() {
@@ -136,12 +136,12 @@ slow() {
   calls=$(wc -l <"$GH_ARGV")
   stopped=$(wc -l <"$GH_STOPPED")
   late=$(awk '$1 > 110' "$GH_STOPPED" | wc -l)
-  if ((calls <= $3 && late == 0 && (stopped == calls || $2 <= 10))); then
+  if ((calls >= 1 && calls <= $3 && late == 0 && (stopped == calls || $2 <= 10))); then
     passes=$((passes + 1))
     if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $1"; fi
   else
     fails=$((fails + 1))
-    echo "FAIL $1: $calls gh calls, $stopped stopped by timeout, $late of them late; want at most $3, each call over 10 s stopped within 11 s"
+    echo "FAIL $1: $calls gh calls, $stopped stopped by timeout, $late of them late; want 1 to $3, each call over 10 s stopped within 11 s"
   fi
 }
 answers null
