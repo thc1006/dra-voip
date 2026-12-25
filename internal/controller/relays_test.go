@@ -669,6 +669,64 @@ func TestRefusedRelayNotStopped(t *testing.T) {
 	}
 }
 
+// TestRefusedCreateAfterUpgrade refuses the old controller's Create, as
+// relay-images does once an upgrade changes the rules, and ends it. The new
+// controller creates the relay, unless the ledger was replaced meanwhile.
+func TestRefusedCreateAfterUpgrade(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		objs := relaysOf(map[string]string{"relay-1": ""})
+		c := cluster(ledger(nil))
+		var old atomic.Bool
+		old.Store(true)
+		refused := make(chan struct{}, 1)
+		c.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if !old.Load() {
+				return false, nil, nil
+			}
+			select {
+			case refused <- struct{}{}:
+			default:
+			}
+			return true, nil, apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), "relay-1", nil)
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		wait, err := NewRelays(c, objs, images, new(events).warn, quiet).Start(ctx, []string{"voip-ns1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-refused:
+		case <-time.After(relayResync / 2):
+			t.Fatal("no Create in half a resync period")
+		}
+		if replaced {
+			edit(t, c, ledgerName, func(l *corev1.ConfigMap) { l.UID = "ledger-2" })
+		}
+		cancel()
+		wait()
+		old.Store(false)
+		want := map[string]string{"relay-1": createRefused}
+		if replaced {
+			want["relay-1"] = ""
+		}
+		if got := ledgerData(t, c); got["relay-1"] != want["relay-1"] {
+			t.Errorf("replaced %v: relay-1 %q in the ledger after the old controller, want %q", replaced, got["relay-1"], want["relay-1"])
+		}
+		if replaced {
+			continue
+		}
+		upgraded := images
+		upgraded.Rules = "rules-2"
+		var ev events
+		if err := NewRelays(c, objs, upgraded, ev.warn, quiet).sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+		if got := pods(t, c); len(got) != 1 || got["relay-1"] == "" || len(ev) > 0 {
+			t.Errorf("Pods %q and events %q after the upgrade, want relay-1 and none", got, ev)
+		}
+	}
+}
+
 func TestUIDsRecordedWhenOnePodFails(t *testing.T) {
 	objs := relaysOf(map[string]string{"relay-1": "", "relay-2": ""})
 	c := cluster(ledger(nil))
