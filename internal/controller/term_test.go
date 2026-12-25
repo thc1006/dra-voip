@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -125,6 +126,61 @@ func ackAt(n int) func(int, *v1alpha1.ControlTerm) error {
 			change(ct, func(c *v1alpha1.ControlTerm) { c.Status.FenceAck.Term = c.Spec.Term })
 		}
 		return nil
+	}
+}
+
+// createdAt has the ControlTerm exist from the nth Get on, acknowledged
+// at the next.
+func createdAt(n int) func(int, *v1alpha1.ControlTerm) error {
+	return func(i int, ct *v1alpha1.ControlTerm) error {
+		if i < n {
+			return apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "controlterms"}, "kamailio-0")
+		}
+		return ackAt(n+1)(i, ct)
+	}
+}
+
+// Fence waits for a ControlTerm that does not exist yet and logs so at
+// once and then every minute. The wait ends with ctx, and any other error
+// of a read ends it.
+func TestFenceBeforeControlTerm(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		onGet  func(int, *v1alpha1.ControlTerm) error
+		want   int64
+		err    string
+		took   time.Duration
+		writes []int64
+		logged int
+	}{
+		{name: "created", onGet: createdAt(3), want: 5, took: 3 * time.Second, writes: []int64{5}, logged: 1},
+		{name: "never created", onGet: createdAt(1000), err: context.DeadlineExceeded.Error(), took: 150500 * time.Millisecond, logged: 3},
+		{name: "not readable", onGet: func(int, *v1alpha1.ControlTerm) error { return errors.New("forbidden") }, err: "forbidden"},
+		{name: "not readable while it waits", onGet: func(i int, ct *v1alpha1.ControlTerm) error {
+			if i == 3 {
+				return errors.New("forbidden")
+			}
+			return createdAt(1000)(i, ct)
+		}, err: "forbidden", took: 2 * time.Second, logged: 1},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 150500*time.Millisecond)
+			defer cancel()
+			f := newFakeTerms(4)
+			f.onGet = c.onGet
+			var out strings.Builder
+			start := time.Now()
+			got, err := Fence(ctx, f, "kamailio-0", slog.New(slog.NewTextHandler(&out, nil)))
+			if got != c.want || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
+				t.Errorf("%s: Fence = %d, %v; want %d, %q", c.name, got, err, c.want, c.err)
+			}
+			if took := time.Since(start); took != c.took || !slices.Equal(f.writes, c.writes) {
+				t.Errorf("%s: took %v, writes %v; want %v, writes %v", c.name, took, f.writes, c.took, c.writes)
+			}
+			if n := strings.Count(out.String(), "waiting for the ControlTerm to be created"); n != c.logged {
+				t.Errorf("%s: %d log lines of the wait, want %d:\n%s", c.name, n, c.logged, out.String())
+			}
+		})
 	}
 }
 

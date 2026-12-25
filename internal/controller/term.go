@@ -86,9 +86,22 @@ const fencePoll = time.Second
 // has not committed to. An executor whose record started anew after the
 // raise waits for a term above the one it read, and names its incarnation
 // in the status: Fence raises the term for it once more, and only once.
-// Fence fails once the term changed.
+// Fence fails once the term changed. Helm creates the ControlTerm after
+// voip-controller's Deployment, so Fence first waits until it exists.
 func Fence(ctx context.Context, terms ControlTerms, name string, log *slog.Logger) (int64, error) {
 	raised, err := raiseTerm(ctx, terms, name)
+	// Logged at once and then once a minute: a wrong name lasts.
+	for logged := (time.Time{}); apierrors.IsNotFound(err); raised, err = raiseTerm(ctx, terms, name) {
+		if time.Since(logged) >= time.Minute {
+			log.Warn("waiting for the ControlTerm to be created", "controlTerm", name, "err", err)
+			logged = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(fencePoll):
+		}
+	}
 	if err != nil {
 		return 0, err
 	}
