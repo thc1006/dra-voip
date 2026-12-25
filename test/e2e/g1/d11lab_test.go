@@ -38,6 +38,7 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -177,21 +178,24 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run, judge func(*testing.T, 
 func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 	raw := labRaw{t, r, dir}
 	read, field, record, stateDB := raw.read, raw.field, raw.record, raw.stateDB
-	x := Reset{UID: field("harness-log", "relay-1.txt", 1), Files: sums(read("files-before", "cdi-spec", "before/files.txt")),
+	uid := field("harness-log", "relay-1.txt", 1)
+	x := Reset{UID: uid, Files: claimSums(read("files-before", "cdi-spec", "before/files.txt"), uid),
 		Boots:     [2]string{field("kernel-state", "before/boot-id.txt", 0), field("kernel-state", "after/boot-id.txt", 0)},
 		NodeBoots: [2]string{field("harness-log", "before/node-boot-id.txt", 0), field("harness-log", "after/node-boot-id.txt", 0)},
 		Node: append(record("dra-voip-node-previous", "component-log", "after/dra-voip-node-previous.log"),
 			record("dra-voip-node-after", "component-log", "after/dra-voip-node.log")...),
 		Observer:  record("observer-readings", "observer-readings", "after/observer.txt"),
 		Journal:   string(read("journal-after", "component-log", "after/journal.txt")),
-		Container: field("harness-log", "after/container-endpoint-sha256.txt", 0)}
+		Container: containerSum(field("harness-log", "after/container-endpoint-sha256.txt", 0))}
 	n, err := strconv.Atoi(field("harness-log", "before/relay-1-containers.txt", 0))
 	if err != nil {
 		n = -1
 	}
 	x.Containers = n
 	for i, step := range []string{"before", "after"} {
-		x.Checkpoint[i] = checkpointCDI(read(runjson.ID("kubelet-checkpoint-"+step), "kubelet-checkpoint", step+"/checkpoint.json"), x.UID)
+		var whole bool
+		x.Checkpoint[i], whole = checkpointCDI(read(runjson.ID("kubelet-checkpoint-"+step), "kubelet-checkpoint", step+"/checkpoint.json"), x.UID)
+		x.Unread = !whole
 		x.Claims[i] = allocated(t, read(runjson.ID("claims-"+step), "api-snapshot", step+"/claims.json"))
 	}
 	read("timeline", "timeline", "steps.txt")
@@ -355,6 +359,63 @@ func TestJudgeD11StateDB(t *testing.T) {
 	}
 }
 
+// TestJudgeD11Cut cuts the hashes from before the reset, the checkpoints
+// and the container's hash after each byte: neither
+// d11-rebuild-before-register nor d11-same-cdi fails for it.
+func TestJudgeD11Cut(t *testing.T) {
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("e")))
+	log := func(record []events.Event) string {
+		var b strings.Builder
+		for _, e := range record {
+			line, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&b, "%s%s\n", events.Prefix, line)
+		}
+		return strings.NewReplacer(`"s1"`, `"`+sum+`"`, `"e1"`, `"`+sum+`"`).Replace(b.String())
+	}
+	node := append(rebuildRecord(), stamp(record("prepare-result", `{"claim":"c1","cdiID":"dra.voip/endpoint=claim-c1"}`), 2000)...)
+	node[7].Seq = 8
+	checkpoint := `{"Data":"{\"ClaimInfoStateList\":[{\"ClaimUID\":\"c1\",\"DriverState\":{\"dra.voip\":{\"Devices\":[{\"CDIDeviceIDs\":[\"dra.voip/endpoint=claim-c1\"]}]}}}]}","Checksum":1}`
+	whole := map[string]string{"relay-1.txt": "relay-1-claim c1\n", "before/boot-id.txt": "old\n", "after/boot-id.txt": "new\n",
+		"before/files.txt": sum + "  " + d11Spec + "\n" + sum + "  " + d11Endpoint + "\n", "before/relay-1-containers.txt": "0\n",
+		"before/checkpoint.json": checkpoint, "after/checkpoint.json": checkpoint, "after/container-endpoint-sha256.txt": sum + "\n",
+		"after/dra-voip-node.log": log(node), "after/observer.txt": log(observerRecord()), "after/journal.txt": started(51)}
+	judge := func(name, content string) []Observation {
+		dir := t.TempDir()
+		for n, c := range whole {
+			if n == name {
+				c = content
+			}
+			p := filepath.Join(dir, "raw", n)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(c), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return judgeD11(t, &VariantRun{Run: runjson.Run{Variant: "prepared"}}, dir)[:2]
+	}
+	for _, o := range judge("", "") {
+		if o.Result != "holds" {
+			t.Errorf("whole files: %s %s %q, want holds", o.Kind, o.Result, o.Reasons)
+		}
+	}
+	none := fmt.Sprintf("%x\n", sha256.Sum256(nil))
+	for _, name := range []string{"before/files.txt", "before/checkpoint.json", "after/checkpoint.json", "after/container-endpoint-sha256.txt"} {
+		cuts := []string{none}
+		for n := range whole[name] {
+			cuts = append(cuts, whole[name][:n])
+		}
+		for _, c := range cuts {
+			for _, o := range judge(name, c) {
+				if o.Result == "fail" {
+					t.Errorf("%s is %q: %s fails: %q", name, c, o.Kind, o.Reasons)
+				}
+			}
+		}
+	}
+}
+
 // d11Record is worker-a's record, as hack/demo/manifests names it.
 const d11Record = "demo.10.78.0.11"
 
@@ -367,6 +428,27 @@ func sums(b []byte) map[string]string {
 		}
 	}
 	return out
+}
+
+// claimSums returns the SHA-256 by path of claim uid's CDI spec and
+// endpoint.json in b, sha256sum's output, without a path cut short.
+func claimSums(b []byte, uid string) map[string]string {
+	all, out := sums(b), map[string]string{}
+	for _, p := range []string{path.Join(files.CDIDir, files.CDIFileName(uid)), path.Join(files.ClaimsDir, uid, files.EndpointName)} {
+		if sum, ok := all[p]; ok {
+			out[p] = sum
+		}
+	}
+	return out
+}
+
+// containerSum returns sum, or "" when it is cut short or is that of no
+// bytes, which sha256sum gives when the read before it failed.
+func containerSum(sum string) string {
+	if len(sum) != 2*sha256.Size || sum == fmt.Sprintf("%x", sha256.Sum256(nil)) {
+		return ""
+	}
+	return sum
 }
 
 // allocated returns each claim's UID in the ResourceClaimList b with the

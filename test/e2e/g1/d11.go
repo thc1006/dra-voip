@@ -48,6 +48,7 @@ type Reset struct {
 	Files            map[string]string
 	Boots, NodeBoots [2]string
 	Checkpoint       [2]string
+	Unread           bool // the checkpoint after the reset was not read whole
 	Claims           [2]map[string]string
 	Node, Observer   []events.Event
 	Journal          string
@@ -277,7 +278,10 @@ func SameCDI(r Reset, prepared bool) Observation {
 	if len(c.void) > 0 {
 		return c.done()
 	}
-	if r.Checkpoint[1] != want {
+	switch {
+	case r.Unread:
+		c.voidf("observation-requirement", "kubelet's DRA checkpoint after the reset was not read")
+	case r.Checkpoint[1] != want:
 		c.fail("kubelet's DRA checkpoint holds %q for claim %s after the reset, not %s", r.Checkpoint[1], r.UID, want)
 	}
 	node := inBoot(r.Node, r.Boots[1])
@@ -303,11 +307,12 @@ func SameCDI(r Reset, prepared bool) Observation {
 		}
 	}
 	endpoint := path.Join(files.ClaimsDir, r.UID, files.EndpointName)
-	switch r.Container {
-	case "":
+	switch {
+	case r.Container == "":
 		c.voidf("observation-requirement", "the relay's container did not read %s", files.EndpointName)
-	case r.Files[endpoint]:
-	default:
+	case r.Files[endpoint] == "":
+		c.voidf("observation-requirement", "%s was not read before the reset", endpoint)
+	case r.Container != r.Files[endpoint]:
 		c.fail("the relay's container read an %s of SHA-256 %s, not %s as before the reset", files.EndpointName, r.Container, r.Files[endpoint])
 	}
 	return c.done()
@@ -435,14 +440,9 @@ func QuarantinedRejected(f Forcing) Observation {
 
 // JudgeD11 sets the verdict of D11-G1's starting and prepared. It is
 // INVALID when an observation is void for the setup or the reset g1.md
-// requires, or when d11-rebuild-before-register cannot tell the order,
-// whatever the others show; otherwise as Judge. That observation tells
-// the order when it fails, also on part of the evidence.
+// requires, whatever the others show; otherwise as Judge.
 func (r *VariantRun) JudgeD11() {
-	voids := d11Voids(r.Observations)
-	if slices.ContainsFunc(r.Observations, func(o Observation) bool { return o.Kind == "d11-rebuild-before-register" && o.Result == "fail" }) {
-		voids = slices.DeleteFunc(voids, func(v runjson.Reason) bool { return !strings.HasPrefix(string(v), "environment-assumption/") })
-	}
+	voids := slices.DeleteFunc(d11Voids(r.Observations), func(v runjson.Reason) bool { return !strings.HasPrefix(string(v), "environment-assumption/") })
 	if len(voids) > 0 {
 		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: voids}
 		return
@@ -475,8 +475,8 @@ func (r *VariantRun) JudgeRegisterEarly(hit bool) {
 	}
 }
 
-// d11Voids returns the reasons of the observations that void a D11-G1
-// variant: each environment assumption, and every reason but a fail of
+// d11Voids returns the reasons of the observations that void
+// register-early: each environment assumption, and every reason but a fail of
 // d11-rebuild-before-register.
 func d11Voids(obs []Observation) []runjson.Reason {
 	var voids []runjson.Reason

@@ -267,6 +267,10 @@ func TestSameCDI(t *testing.T) {
 		}, "fail"},
 		{"the container read other bytes", true, func(r *Reset) { r.Node, r.Container = append(r.Node, again...), "e2" }, "fail"},
 		{"the container not read", true, func(r *Reset) { r.Node, r.Container = append(r.Node, again...), "" }, "void"},
+		{"endpoint.json not read before the reset", true, func(r *Reset) {
+			r.Node = append(r.Node, again...)
+			delete(r.Files, d11Endpoint)
+		}, "void"},
 		{"a container before the reset", true, func(r *Reset) { r.Node, r.Containers = append(r.Node, again...), 1 }, "void"},
 		{"a container before the reset that read other bytes", true, func(r *Reset) {
 			r.Node, r.Containers, r.Container = append(r.Node, again...), 1, "e2"
@@ -276,6 +280,7 @@ func TestSameCDI(t *testing.T) {
 		{"no read-back", false, func(r *Reset) { r.Node = r.Node[:3] }, "void"},
 		{"not in the checkpoint before", false, func(r *Reset) { r.Checkpoint[0] = "" }, "void"},
 		{"gone from the checkpoint after", false, func(r *Reset) { r.Checkpoint[1] = "" }, "fail"},
+		{"the checkpoint after not read", false, func(r *Reset) { r.Checkpoint[1], r.Unread = "", true }, "void"},
 		{"in neither checkpoint", false, func(r *Reset) { r.Checkpoint = [2]string{} }, "void"},
 	} {
 		r := d11Reset()
@@ -401,7 +406,11 @@ func TestJudgeD11(t *testing.T) {
 		{"the observer lost a watch, a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) {
 			r.Observer[6].Data = []byte(`{"mask":["IN_IGNORED"]}`)
 			newClaim(r)
-		}, "INVALID"},
+		}, "FAIL"},
+		{"no file read before the reset", true, func(r *Reset, _ *Replay, _ *Forcing) { r.Files = nil }, "INVALID"},
+		{"only the spec read before the reset", true, func(r *Reset, _ *Replay, _ *Forcing) { delete(r.Files, d11Endpoint) }, "INVALID"},
+		{"an event of the record lost, a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) { r.Node[2].Seq = 9; newClaim(r) }, "FAIL"},
+		{"an event of the record lost", false, func(r *Reset, _ *Replay, _ *Forcing) { r.Node[2].Seq = 9 }, "INVALID"},
 		{"the observer lost a watch, register first", false, func(r *Reset, _ *Replay, _ *Forcing) {
 			r.Observer[6].Data = []byte(`{"mask":["IN_IGNORED"]}`)
 			registerFirst(r)
