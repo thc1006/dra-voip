@@ -52,7 +52,7 @@ func m01Run(t *testing.T) (Run, call) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := Run{Topology: topology.G0b(), A: UA{Name: "ua-a"}, B: UA{Name: "ua-b"}, Bridge: udps, BridgeStats: st,
+	r := Run{Topology: topology.G0b(), A: UA{Name: "ua-a", Exit: "0"}, B: UA{Name: "ua-b", Exit: "0"}, Bridge: udps, BridgeStats: st,
 		BridgeStderr: tcpdumpStderr(st.Frames, st.Frames, 0), Params: p, Batch: b}
 	c, err := r.open(m13Length)
 	if err != nil {
