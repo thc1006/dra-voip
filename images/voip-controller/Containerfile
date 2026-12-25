@@ -40,7 +40,8 @@ ARG VERSION
 LABEL dra-voip.base="${BASE}" \
       dra-voip.sbom.sha256="${SBOM_SHA256}" \
       dra-voip.upstream.version="${VERSION}" \
-      dra-voip.upstream.commit="${COMMIT}"
+      dra-voip.upstream.commit="${COMMIT}" \
+      org.opencontainers.image.source="https://github.com/thc1006/dra-voip"
 COPY --from=build /out/sbom.txt /usr/share/dra-voip/build-inputs/sbom.txt
 COPY --from=build /out/voip-controller /usr/local/bin/voip-controller
 ENTRYPOINT ["/usr/local/bin/voip-controller"]

@@ -1196,13 +1196,15 @@ else
   echo "SKIP temp root: no user namespace for a noexec mount"
 fi
 
-# The Go images build with go.mod's toolchain, from bases pinned by digest.
+# The Go images build with go.mod's toolchain, from bases pinned by digest,
+# and name the repository, which GHCR links a pushed package to.
 toolchain=$(sed -n 's/^toolchain go//p' "$hack/../go.mod")
 for f in "$hack"/../images/{dra-voip-node,voip-controller,voip-relay,voip-kamailio-executor}/Containerfile; do
   name=$(basename "$(dirname "$f")")
   check "$name: golang is go.mod's toolchain $toolchain" \
     grep -qE "^ARG GO_IMAGE=docker.io/library/golang:$toolchain@sha256:[0-9a-f]{64}\$" "$f"
   check "$name: base pinned by digest" grep -qE '^ARG BASE=[^@]+@sha256:[0-9a-f]{64}$' "$f"
+  check "$name: source label" grep -qF 'org.opencontainers.image.source="https://github.com/thc1006/dra-voip"' "$f"
 done
 
 # A Go image builds from an export of HEAD with vendored modules, without a
