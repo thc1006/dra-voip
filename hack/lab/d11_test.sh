@@ -226,6 +226,7 @@ case \$* in
   [[ ! -e $T/reset ]] || printf '%s\n' 'dravoip-event {"bootID":"b2","kind":"register"}' \
     'dravoip-event {"bootID":"b2","kind":"block-state","data":{"block":"allocated","from":"Cooling","to":"Available"}}' \
     'dravoip-event {"bootID":"b2","kind":"prepare-result","data":{"claim":"uid"}}' ;;
+*"get pods -n kamailio"*) echo '{"items": [{"metadata": {"uid": "u1"}, "status": {"containerStatuses": [{"name": "kamailio", "restartCount": 0, "containerID": "c1"}]}}]}' ;;
 *"-o name") echo pod/node ;;
 *resourceClaimStatuses*) [[ \$* =~ relay-[a-z0-9]+ ]] && echo "claim-\${BASH_REMATCH[0]}" ;;
 *allocation*) echo allocated ;;
@@ -400,6 +401,10 @@ order=$(grep -E -o '^(g0run lab variant|g0run lab m01|media|create relay-r|virsh
 [[ $order == "g0run lab variant|g0run lab m01|media|create relay-r|virsh|record/g2, call 2 ended|" ]] || { echo "FAIL: serving: steps $order" >&2; fails=$((fails + 1)); }
 [[ $(cat "$T/serving/before/call-2.txt" 2>/dev/null) == running ]] || { echo "FAIL: serving: call 2 not in progress at the reset" >&2; fails=$((fails + 1)); }
 [[ -e $T/serving/record/g2/kamailio/g2.cfg ]] || { echo "FAIL: serving: no record/g2" >&2; fails=$((fails + 1)); }
+# Kamailio's g2.cfg and Pod as installed, which NoteG2 needs.
+got=$(cat "$T/serving/record/g2-start/logs/kamailio-restarts.txt" 2>/dev/null || true)
+[[ $got == "u1 0 c1 -" && -e $T/serving/record/g2-start/kamailio/g2.cfg ]] ||
+  { echo "FAIL: serving: no g2.cfg in record/g2-start, or its Pod is ${got@Q}" >&2; fails=$((fails + 1)); }
 # record/g2's clock probes to each VM, then their sleep 10.
 want="10.78.0.11 9500 2000 $T/serving/record/g2/clock/probe-cp.txt
 10.78.0.11 9500 2000 $T/serving/record/g2/clock/probe-worker-a.txt
