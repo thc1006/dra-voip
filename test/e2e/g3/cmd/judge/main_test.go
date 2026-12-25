@@ -26,9 +26,13 @@ import (
 )
 
 func TestUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"D14"}, {"D99", t.TempDir()}} {
-		if got := run(args, io.Discard, io.Discard); got != 2 {
-			t.Errorf("run(%q) = %d, want 2", args, got)
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{{nil, "usage"}, {[]string{"D14"}, "usage"}, {[]string{"D11-G1", t.TempDir()}, `no judge for case "D11-G1"`}} {
+		var stderr strings.Builder
+		if got := run(tt.args, io.Discard, &stderr); got != 2 || !strings.Contains(stderr.String(), tt.want) {
+			t.Errorf("run(%q) = %d with %q, want 2 with %q", tt.args, got, stderr.String(), tt.want)
 		}
 	}
 }
