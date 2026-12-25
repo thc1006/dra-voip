@@ -24,6 +24,35 @@ before the relays go, with `relay.protocol` 2 and `relay.image` set. A relay of 
 starts no RTPengine unless `relay.demoMedia` is set and is never registered with Kamailio,
 so Kamailio sends it no calls.
 
+## A call lasts at most four hours
+
+Four hours (14,400 seconds) after a call's ACK, Kamailio sends a BYE to each side.
+Re-INVITEs and session refreshes do not extend this. A call whose dialog is lost with the
+Kamailio Pod gets no such BYE.
+
+## An answer after 408 is dropped
+
+A callee can answer after Kamailio has already answered the caller's first INVITE with 408
+(Request Timeout). Kamailio then drops the callee's 2xx, and the caller never gets it. By
+the time the 2xx arrives, Kamailio has already queued the delete of the call's session on
+the relay. Dropping the 2xx departs from
+[RFC 3261 section 16.7](https://www.rfc-editor.org/rfc/rfc3261#section-16.7), which has a
+proxy forward such a 2xx.
+
+## A re-INVITE cannot move the media
+
+A re-INVITE must keep the media address and port that its side used before. Its list of
+formats must be the one in that side's last SDP or in the answer to it. Kamailio answers
+488 to a re-INVITE that breaks either rule, and accepts a hold to the address 0.0.0.0.
+
+## A full journal drains the relay
+
+A relay records the requests of its calls in a journal of fixed size. When a new call no
+longer fits, the relay stops taking calls and drains. A re-INVITE that finds no room left
+can fail: Kamailio answers 500, and the call keeps the media it had, so a call on hold
+stays on hold. Under [RFC 5057](https://www.rfc-editor.org/rfc/rfc5057) such a 500
+affects only that request; the user agent may try again later or end the call.
+
 ## Kamailio's dialogs live in one Pod's emptyDir
 
 With `witness.source` kamailio, the chart's default, Kamailio, its PostgreSQL and the
