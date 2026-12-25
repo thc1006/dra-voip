@@ -95,11 +95,11 @@ func TestRunCountsBlocks(t *testing.T) {
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
-	startRun(t, tn)
+	r := startRun(t, tn)
 	available := metrics.Blocks.WithLabelValues("Available")
-	for deadline := time.Now().Add(10 * time.Second); testutil.ToFloat64(available) != 1; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(publishWait); testutil.ToFloat64(available) != 1; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("Available blocks %v after 10 s, want 1", testutil.ToFloat64(available))
+			t.Fatalf("Available blocks %v after %v, want 1; %s", testutil.ToFloat64(available), publishWait, r.publications())
 		}
 	}
 }

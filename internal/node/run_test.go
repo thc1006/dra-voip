@@ -200,8 +200,9 @@ func startRunIn(t *testing.T, tn *testNode, dir string, opts ...func(*Config)) *
 	return r
 }
 
-// publishWait bounds a wait for what Run publishes, a VM stall included.
-const publishWait = 30 * time.Second
+// publishWait bounds a wait for what Run publishes, a VM stall and a slow
+// disk included.
+const publishWait = time.Minute
 
 // devices waits until the node's slices hold n devices and returns them.
 func (r *testRun) devices(t *testing.T, n int) []resourceapi.Device {

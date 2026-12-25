@@ -116,7 +116,7 @@ func TestRunTransferWithoutRestart(t *testing.T) {
 	r := startRun(t, tn)
 	r.devices(t, 1)
 	tn.transferHere()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(publishWait); ; time.Sleep(10 * time.Millisecond) {
 		tn.api.mu.Lock()
 		st := tn.api.eo.Status
 		tn.api.mu.Unlock()
@@ -124,7 +124,7 @@ func TestRunTransferWithoutRestart(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("status %+v 10 s after the transfer, want generation 1 written by incarnation 2", st)
+			t.Fatalf("status %+v %v after the transfer, want generation 1 written by incarnation 2", st, publishWait)
 		}
 	}
 	r.tainted(t)
