@@ -642,8 +642,8 @@ func (k *caseRun) del(first string) []Observation {
 }
 
 // metrics keeps a scrape of each dra-voip-node and voip-controller in
-// metrics/, and notes each node's Cooling read to CAS. A Pod that a case
-// stopped has none.
+// metrics/, and judges cooling-read-to-cas. A failed scrape is only
+// logged.
 func (k *caseRun) metrics() {
 	m, err := k.c.Metrics()
 	if err != nil {
@@ -651,12 +651,8 @@ func (k *caseRun) metrics() {
 	}
 	for _, name := range slices.Sorted(maps.Keys(m)) {
 		k.save(runjson.ID("metrics-"+name), "component-log", "metrics/"+name+".txt", m[name])
-		if node, ok := strings.CutPrefix(name, "dra-voip-node-"); ok {
-			if err := k.r.NoteCooling(node, m[name]); err != nil {
-				k.t.Error(err)
-			}
-		}
 	}
+	k.r.JudgeCooling(m)
 }
 
 // endedLogs saves what previous-logs.sh writes about the containers that

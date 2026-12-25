@@ -110,7 +110,8 @@ func TestJudgeResults(t *testing.T) {
 func TestJudgeNoneHolds(t *testing.T) {
 	second := Observation{Kind: "d10-second-layer", Result: "void", Reasons: []runjson.Reason{notReached}}
 	logs := Observation{Kind: nodeLogs, Result: "holds"}
-	for _, obs := range [][]Observation{nil, {second}, {logs}, {second, logs}} {
+	cooling := Observation{Kind: coolingRead, Result: "holds"}
+	for _, obs := range [][]Observation{nil, {second}, {logs}, {cooling}, {second, logs, cooling}} {
 		r := VariantRun{Observations: obs}
 		want := []runjson.Reason{"observation-requirement/verdict: no observation holds"}
 		if r.Judge(); r.Verdict.Value != "INVALID" || !slices.Equal(r.Verdict.Reasons, want) {
@@ -495,6 +496,34 @@ func TestNoteSpecs(t *testing.T) {
 	}
 	if err := r.NoteSpecs([]byte("{")); err == nil {
 		t.Error("NoteSpecs of a cut spec succeeded")
+	}
+}
+
+func TestJudgeCooling(t *testing.T) {
+	const whole = `dra_voip_node_cooling_read_to_cas_seconds_bucket{le="+Inf"} 0
+dra_voip_node_cooling_read_to_cas_seconds_sum 0
+dra_voip_node_cooling_read_to_cas_seconds_count 0
+`
+	for _, tc := range []struct {
+		name    string
+		scrapes map[string][]byte
+		want    []runjson.JudgmentResult
+		verdict runjson.VerdictValue
+	}{
+		{"both workers", map[string][]byte{"dra-voip-node-w": []byte(whole), "dra-voip-node-w2": []byte(whole)}, []runjson.JudgmentResult{"holds"}, "PASS"},
+		{"one without the histogram", map[string][]byte{"dra-voip-node-w": []byte(whole), "dra-voip-node-w2": []byte("up 1\n")}, []runjson.JudgmentResult{"fail"}, "FAIL"},
+		{"only voip-controller answered", map[string][]byte{"voip-controller-w": []byte("up 1\n")}, nil, "PASS"},
+	} {
+		r := VariantRun{Observations: []Observation{NewObservation("cooling-inbound", nil, nil)}}
+		r.JudgeCooling(tc.scrapes)
+		r.Judge()
+		var got []runjson.JudgmentResult
+		for _, o := range r.Observations[1:] {
+			got = append(got, o.Result)
+		}
+		if !slices.Equal(got, tc.want) || r.Verdict.Value != tc.verdict {
+			t.Errorf("%s: got %q and %s, want %q and %s", tc.name, got, r.Verdict.Value, tc.want, tc.verdict)
+		}
 	}
 }
 
