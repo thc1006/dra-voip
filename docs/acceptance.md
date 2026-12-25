@@ -58,7 +58,7 @@ describes.
 | [D05](cases/g1.md#d05) | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d05) | |
 | [D06](cases/g1.md#d06) | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d06) | |
 | [D07](cases/g1.md#d07) | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d07) | |
-| [D09-MVP](cases/g1.md#d09-mvp) | G1 | No | kind | PASS | [G1 baseline](baselines/g1.md#d09-mvp) | |
+| [D09-MVP](cases/g1.md#d09-mvp) | G1 | No | kind | PENDING | | |
 | [D10](cases/g1.md#d10) | G1 | No | kind | PASS | [G1 baseline](baselines/g1.md#d10) | |
 | [D11-G1](cases/g1.md#d11-g1) | G1 | Yes | lab | PASS | [G1 baseline](baselines/g1.md#d11-g1) | |
 | [M01](cases/g2.md#m01) | G2 | Yes | lab | PENDING | | |
