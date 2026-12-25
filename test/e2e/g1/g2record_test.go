@@ -78,7 +78,8 @@ func replace(old, new string) func(string) string {
 // testdata/g2record holds a lab run's record/g2, plus
 // kamailio-restarts.txt, which the run predates, and its Kamailio Pod with
 // another Pod and a ResourceSlice in pods.json. The SetAuthorities, the
-// ControlTerm and the voip-controller Pod are of a later run. kubectl exec cat of the
+// ControlTerm, the voip-controller Pod and the clock probes, cut to two
+// probes each, are of a later run; those of the UAs' VMs are cp's. kubectl exec cat of the
 // Pod's g2.cfg has no final newline, and stage-g2.cfg.sha256 is
 // g2cfg_sha256 of the stage's file, which has one.
 func TestNoteG2(t *testing.T) {
@@ -86,6 +87,7 @@ func TestNoteG2(t *testing.T) {
 		cfg       = "record/g2/kamailio/g2.cfg"
 		sets      = "record/g2/setauthorities.json"
 		term      = "record/g2/controlterms.json"
+		probe     = "record/g2/clock/probe-"
 		forbidden = "\t\txlog(\"L_WARN\", \"G2-FORBIDDEN src=$proto:$si:$sp ci=$ci\\n\");\n"
 		kamailio  = "sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4"
 		config    = "sha256:2bf345ca641c467474ec150d7d7d6ee22490220b3c0ba453dce636f6bd58d436"
@@ -138,6 +140,11 @@ func TestNoteG2(t *testing.T) {
 			want: `the voip-controller Pods have --witness-source ["none"], want kamailio`},
 		{name: "no voip-controller Pod", edits: map[string]func(string) string{"pods.json": replace(`"app.kubernetes.io/name": "voip-controller"`, `"app.kubernetes.io/name": "other"`)},
 			want: "the voip-controller Pods have --witness-source [], want kamailio"},
+		{name: "no probe of a UA's VM", edits: map[string]func(string) string{probe + "ua-2.txt": nil}, want: "the clock probe of ua-2: open "},
+		{name: "a probe with no final line", edits: map[string]func(string) string{probe + "cp.txt": func(s string) string { return s[:strings.Index(s, "final")] }},
+			want: "the clock probe of cp: no probe or no final line"},
+		{name: "a worker whose VM did not answer", edits: map[string]func(string) string{probe + "worker-b.txt": nil,
+			"record/skipped.txt": func(string) string { return "worker-b 10.78.0.12\n" }}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, pods := g2Record(t, tc.edits)

@@ -511,9 +511,9 @@ esac
 			sum := fmt.Sprintf("%x", sha256.Sum256([]byte("db")))
 			// sleep waits for the probes that start: cp's needs its address.
 			noCP := tc.fail == "get node cp -o jsonpath" || tc.cpNoIP
-			started := 2
+			started := 4
 			if noCP {
-				started = 1
+				started = 3
 			}
 			sshFail := ""
 			if tc.sshFail != "" {
@@ -556,6 +556,7 @@ esac
 				"journal-worker-a-" + uid + ".ng.journal": "journal -F none",
 				"state-worker-a.db":                       "db", "state-worker-a.db.sha256": sum + "\n",
 				"clock/probe-cp.txt": "host\nfinal\n", "clock/probe-worker-a.txt": "host\nfinal\n",
+				"clock/probe-ua-1.txt": "host\nfinal\n", "clock/probe-ua-2.txt": "host\nfinal\n",
 			}
 			if strings.HasPrefix(tc.kamailio.counts, "u1 1") {
 				want["logs/kamailio-previous.log"] = "previous\n"
@@ -572,7 +573,9 @@ esac
 				delete(want, "state-worker-a.db.sha256")
 			}
 			probes := []string{"probe 10.78.0.10 9500 2000 " + filepath.Join(g2, "clock", "probe-cp.txt"),
-				"probe 10.78.0.13 9500 2000 " + filepath.Join(g2, "clock", "probe-worker-a.txt")}
+				"probe 10.78.0.13 9500 2000 " + filepath.Join(g2, "clock", "probe-worker-a.txt"),
+				"probe 10.78.0.21 9500 2000 " + filepath.Join(g2, "clock", "probe-ua-1.txt"),
+				"probe 10.78.0.22 9500 2000 " + filepath.Join(g2, "clock", "probe-ua-2.txt")}
 			if noCP {
 				delete(want, "clock/probe-cp.txt")
 				probes = probes[1:]

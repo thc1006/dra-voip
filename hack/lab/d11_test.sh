@@ -299,12 +299,14 @@ order=$(grep -E -o '^(g0run lab variant|g0run lab m01|media|create relay-r|virsh
 [[ $order == "g0run lab variant|g0run lab m01|media|create relay-r|virsh|record/g2, call 2 ended|" ]] || { echo "FAIL: serving: steps $order" >&2; fails=$((fails + 1)); }
 [[ $(cat "$T/serving/before/call-2.txt" 2>/dev/null) == running ]] || { echo "FAIL: serving: call 2 not in progress at the reset" >&2; fails=$((fails + 1)); }
 [[ -e $T/serving/record/g2/kamailio/g2.cfg ]] || { echo "FAIL: serving: no record/g2" >&2; fails=$((fails + 1)); }
-# record/g2's clock probes to cp and each worker, then their sleep 10.
+# record/g2's clock probes to each VM, then their sleep 10.
 want="10.78.0.11 9500 2000 $T/serving/record/g2/clock/probe-cp.txt
 10.78.0.11 9500 2000 $T/serving/record/g2/clock/probe-worker-a.txt
 10.78.0.11 9500 2000 $T/serving/record/g2/clock/probe-worker-b.txt
+10.78.0.21 9500 2000 $T/serving/record/g2/clock/probe-ua-1.txt
+10.78.0.22 9500 2000 $T/serving/record/g2/clock/probe-ua-2.txt
 10"
-[[ $(head -3 "$T/probe.args" | sort; tail -n +4 "$T/probe.args") == "$want" ]] ||
+[[ $(head -5 "$T/probe.args" | sort; tail -n +6 "$T/probe.args") == "$want" ]] ||
   { echo "FAIL: serving: clock probes $(cat "$T/probe.args")" >&2; fails=$((fails + 1)); }
 n=$(cat "$T/serving/after/relay-1-containers.txt" 2>/dev/null)
 [[ $n == 1 ]] || { echo "FAIL: serving: relay-1's containers of this boot: got '$n', want 1" >&2; fails=$((fails + 1)); }
