@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -60,6 +61,7 @@ type caseRun struct {
 	// dra-voip-node, if they do, and unread why the last read of a Pod does.
 	lostLogs []string
 	unread   map[types.UID]string
+	first    firstPods
 }
 
 // k01 runs a variant of K01.
@@ -732,6 +734,14 @@ func (k *caseRun) saveLogs(prefix string) map[string][]events.Event {
 	if err := k.get(&pods, "-n", "dra-voip-system", "pods"); err != nil {
 		k.t.Fatal(err)
 	}
+	var ds appsv1.DaemonSet
+	if err := k.get(&ds, "-n", "dra-voip-system", "daemonset", "dra-voip-node"); err != nil {
+		k.lost(fmt.Sprintf("DaemonSet dra-voip-node was not read: %v", err))
+	} else {
+		for _, why := range k.first.lost(ds, pods.Items) {
+			k.lost(why)
+		}
+	}
 	logs, errs := make([][]byte, len(pods.Items)), make([]error, len(pods.Items))
 	for i, p := range pods.Items {
 		logs[i], errs[i] = k.podLog(p.Name, "--all-containers")
@@ -745,6 +755,7 @@ func (k *caseRun) saveLogs(prefix string) map[string][]events.Event {
 			k.t.Log(err)
 		}
 		if p.Labels["app.kubernetes.io/name"] == "dra-voip-node" {
+			k.first.see(p)
 			var before []byte
 			var n int32
 			for _, c := range p.Status.ContainerStatuses {

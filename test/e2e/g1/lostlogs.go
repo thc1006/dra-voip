@@ -18,9 +18,46 @@ package g1
 
 import (
 	"fmt"
+	"slices"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
+
+// podKey is a node and a generation of the template of dra-voip-node's
+// DaemonSet.
+type podKey struct{ node, generation string }
+
+// firstPods are the first Pods of dra-voip-node that a run saw. A case that
+// replaces them changes the template, or forgets the Pod. Any other new Pod
+// means that the log of the one before is gone.
+type firstPods map[podKey]types.UID
+
+func (f *firstPods) see(pods ...corev1.Pod) {
+	if *f == nil {
+		*f = firstPods{}
+	}
+	for _, p := range pods {
+		key := podKey{p.Spec.NodeName, p.Labels["pod-template-generation"]}
+		if _, ok := (*f)[key]; !ok && key.node != "" {
+			(*f)[key] = p.UID
+		}
+	}
+}
+
+// lost returns why logs are missing from pods, the Pods that ds has now.
+func (f firstPods) lost(ds appsv1.DaemonSet, pods []corev1.Pod) []string {
+	var why []string
+	for key, uid := range f {
+		if key.generation == ds.Annotations[appsv1.DeprecatedTemplateGeneration] &&
+			!slices.ContainsFunc(pods, func(p corev1.Pod) bool { return p.UID == uid }) {
+			why = append(why, fmt.Sprintf("the Pod %s of dra-voip-node on %s is gone, and its log with it", uid, key.node))
+		}
+	}
+	slices.Sort(why)
+	return why
+}
 
 // LostLogs returns why the logs read of a Pod lack a container: pod is the
 // Pod read after them, log what kubectl logs gave without --previous, and
