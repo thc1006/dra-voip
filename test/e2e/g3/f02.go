@@ -95,9 +95,10 @@ func seen[T any](file string) ([]Seen[T], error) {
 // driver's steps; relay-a's Pod and claim before the cut, and the
 // control's and f02-target's claims; each version of the Node, of the
 // namespace's Pods and claims and of the slices that a watch saw (Whole
-// when all ran throughout); the namespace's events; worker-a's heartbeat;
-// the event record of dra-voip-node on worker-a, and each version of its
-// Pods there that a watch saw, when the driver watched them.
+// when all ran throughout); the namespace's events; worker-a's heartbeat
+// and, on the lab, its probes of the API server; the event record of
+// dra-voip-node on worker-a, and each version of its Pods there that a
+// watch saw, when the driver watched them.
 type Cut struct {
 	Variant                string
 	Injections             []runjson.Injection
@@ -110,6 +111,7 @@ type Cut struct {
 	Slices                 []Seen[resourceapi.ResourceSlice]
 	Events                 []corev1.Event
 	Beats                  []Beat
+	Connects               []Connect
 	Record                 []events.Event
 	NodePods               []Seen[corev1.Pod]
 	Whole                  bool
@@ -273,9 +275,11 @@ func (c Cut) stepDone(node string, start, release time.Time) string {
 
 // held returns the cut's span and why F02's run cannot be judged: the
 // cut did not hold or the control plane did not see worker-a not Ready
-// for more than 50 s inside it; relay-a's claim did not hold the block,
-// published with a taint, at the cut; or the control did not get the
-// block, was prepared, or worker-a was not Ready through the freeze.
+// for more than 50 s inside it; on the lab, worker-a's connects do not
+// show its API server out of reach for as long; relay-a's claim did not
+// hold the block, published with a taint, at the cut; or the control did
+// not get the block, was prepared, or worker-a was not Ready through the
+// freeze.
 func (c Cut) held() (start, release time.Time, voids []string) {
 	start, release, voids = span(c.Injections)
 	node, dev := block(c.Claim)
@@ -284,6 +288,10 @@ func (c Cut) held() (start, release time.Time, voids []string) {
 	}
 	if since := notReady(c.Nodes, node, start, release); since.IsZero() || release.Sub(since) <= 50*time.Second {
 		voids = append(voids, fmt.Sprintf("%s was not seen not Ready for more than 50 s before the release at %s", node, release))
+	}
+	onLab := slices.ContainsFunc(c.Injections, func(in runjson.Injection) bool { return in.Host == "lab-host" })
+	if d := c.unreachable(start, release); onLab && d <= 50*time.Second {
+		voids = append(voids, fmt.Sprintf("api.txt shows %s without its API server for %s inside the cut, not more than 50 s", node, d))
 	}
 	if len(c.Claim.Status.ReservedFor) == 0 || dev == "" {
 		voids = append(voids, "relay-a's claim did not hold a block at the cut")
@@ -332,6 +340,36 @@ func F02Precondition(c Cut) g1.Observation {
 type Beat struct {
 	At     time.Time
 	Relays []string
+}
+
+// Connect is a TCP connect that worker-a tried to its API server: when it
+// ended, and its exit status, 0 when it connected.
+type Connect struct {
+	At     time.Time
+	Status int
+}
+
+// unreachable returns the longest time inside the cut from the first to
+// the last of connects that all failed, each at most 10 s after the one
+// before it: worker-a tries one every 1 to 2 s, so a longer gap shows
+// nothing. Nor do failures before the first connect that got through.
+func (c Cut) unreachable(start, release time.Time) time.Duration {
+	var longest time.Duration
+	var first, last time.Time
+	reached := false
+	for _, t := range c.Connects {
+		reached = reached || t.Status == 0
+		if !reached || t.Status == 0 || !within(t.At, start, release) {
+			first = time.Time{}
+			continue
+		}
+		if first.IsZero() || t.At.Sub(last) > 10*time.Second {
+			first = t.At
+		}
+		last = t.At
+		longest = max(longest, last.Sub(first))
+	}
+	return longest
 }
 
 // alive returns the last time the heartbeat listed a voip-relay PID that
@@ -579,6 +617,28 @@ func heartbeats(file string) ([]Beat, error) {
 	return out, s.Err()
 }
 
+// connects reads f02lab.sh's api.txt, lines "g3-api TIME HOST:PORT
+// STATUS". On kind there is none.
+func connects(file string) ([]Connect, error) {
+	b, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	var out []Connect
+	for l := range strings.Lines(string(b)) {
+		var at, server string
+		var c Connect
+		if _, err := fmt.Sscanf(l, "g3-api %s %s %d\n", &at, &server, &c.Status); err != nil {
+			return out, fmt.Errorf("%s: %q: %w", file, l, err)
+		}
+		if c.At, err = time.Parse(time.RFC3339Nano, at); err != nil {
+			return out, fmt.Errorf("%s: %w", file, err)
+		}
+		out = append(out, c)
+	}
+	return out, err
+}
+
 // readCut reads what F02's driver left in dir.
 func readCut(dir string) (Cut, error) {
 	var c Cut
@@ -611,6 +671,9 @@ func readCut(dir string) (Cut, error) {
 		return c, err
 	}
 	if c.Beats, err = heartbeats(filepath.Join(dir, "serial-worker-a.log")); err != nil {
+		return c, err
+	}
+	if c.Connects, err = connects(filepath.Join(dir, "api.txt")); err != nil {
 		return c, err
 	}
 	if c.NodePods, err = seen[corev1.Pod](filepath.Join(dir, "node-pods-watch.json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
