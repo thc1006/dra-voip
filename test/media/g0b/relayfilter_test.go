@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,7 +37,8 @@ import (
 )
 
 // fakeFilter is tcpdump -r - -w - of filter, terms "tcp port N", "udp
-// port N" and "udp portrange A-B" joined by " or ", on in. A broken filter
+// port N", "udp portrange A-B" and relayFilter's for the later fragments
+// of a host joined by " or ", on in. A broken filter
 // keeps every packet with "all", or only those to the ports with "dst".
 func fakeFilter(t *testing.T, in []byte, filter, broken string) []byte {
 	type term struct {
@@ -44,7 +46,16 @@ func fakeFilter(t *testing.T, in []byte, filter, broken string) []byte {
 		lo, hi int
 	}
 	var terms []term
+	hosts := map[string]bool{}
 	for _, s := range strings.Split(filter, " or ") {
+		if h, ok := strings.CutPrefix(s, "(udp and host "); ok {
+			h, ok = strings.CutSuffix(h, " and ip[6:2] & 0x1fff != 0)")
+			if !ok {
+				t.Fatalf("filter %q", filter)
+			}
+			hosts[h] = true
+			continue
+		}
 		var tm term
 		if n, _ := fmt.Sscanf(s, "%s portrange %d-%d", &tm.proto, &tm.lo, &tm.hi); n != 3 {
 			if n, _ := fmt.Sscanf(s, "%s port %d", &tm.proto, &tm.lo); n != 2 {
@@ -75,13 +86,15 @@ func fakeFilter(t *testing.T, in []byte, filter, broken string) []byte {
 			t.Fatal(err)
 		}
 		p := gopacket.NewPacket(data, layers.LinkTypeEthernet, gopacket.Default)
+		ip, _ := p.Layer(layers.LayerTypeIPv4).(*layers.IPv4)
+		later := ip.FragOffset > 0 && (hosts[ip.DstIP.String()] || hosts[ip.SrcIP.String()] && broken != "dst")
 		proto, src, dst := "", 0, 0
 		if l, ok := p.Layer(layers.LayerTypeTCP).(*layers.TCP); ok {
 			proto, src, dst = "tcp", int(l.SrcPort), int(l.DstPort)
 		} else if l, ok := p.Layer(layers.LayerTypeUDP).(*layers.UDP); ok {
 			proto, src, dst = "udp", int(l.SrcPort), int(l.DstPort)
 		}
-		if broken == "all" || match(proto, dst) || match(proto, src) && broken != "dst" {
+		if broken == "all" || later || match(proto, dst) || match(proto, src) && broken != "dst" {
 			if err := w.WritePacket(ci, data); err != nil {
 				t.Fatal(err)
 			}
@@ -92,7 +105,8 @@ func fakeFilter(t *testing.T, in []byte, filter, broken string) []byte {
 
 // The VM's tcpdump runs the filter on the labeled samples: it must keep
 // the gate's TCP to and from each backend port and nothing else, and with
-// media also the UDP of each media range and gate ingress.
+// media also the UDP of each media range and gate ingress, and the later
+// fragments of the relays' address.
 func TestCheckFilter(t *testing.T) {
 	broken := ""
 	vms := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) {
@@ -107,8 +121,9 @@ func TestCheckFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The second range starts right after the first.
-	rs := []topology.Relay{{NGPort: 25001, MediaMin: 20000, MediaMax: 20003, Backend: 26450},
-		{NGPort: 25002, MediaMin: 20004, MediaMax: 20007, Backend: 26439}}
+	host := topology.Host{IP: netip.MustParseAddr("10.77.0.11")}
+	rs := []topology.Relay{{Host: host, NGPort: 25001, MediaMin: 20000, MediaMax: 20003, Backend: 26450},
+		{Host: host, NGPort: 25002, MediaMin: 20004, MediaMax: 20007, Backend: 26439}}
 	file := filepath.Join(t.TempDir(), "filter.txt")
 	for _, tc := range []struct {
 		media      bool
@@ -116,7 +131,8 @@ func TestCheckFilter(t *testing.T) {
 		keep, drop int
 	}{
 		{false, "tcp port 26450 or tcp port 26439", 4, 3},
-		{true, "tcp port 26450 or udp portrange 20000-20003 or udp port 25001 or tcp port 26439 or udp portrange 20004-20007 or udp port 25002", 12, 7},
+		{true, "tcp port 26450 or udp portrange 20000-20003 or udp port 25001 or (udp and host 10.77.0.11 and ip[6:2] & 0x1fff != 0)" +
+			" or tcp port 26439 or udp portrange 20004-20007 or udp port 25002", 16, 8},
 	} {
 		vms.calls = nil
 		if err := checkFilter(t.Context(), d, vm, rs, tc.media, file); err != nil {
