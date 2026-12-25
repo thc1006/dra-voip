@@ -61,6 +61,8 @@ jobs:
             echo "::error::the GitHub release $TAG is published; this workflow uploads only to a draft"
             exit 1
           fi
+      - name: Check the core acceptance cases
+        run: hack/release/core-cases.sh "$TAG" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Download the Go modules
         run: hack/go-mod-download.sh
       # The state fixture of this release is testdata/state/HEAD, which this
