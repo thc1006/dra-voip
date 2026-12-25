@@ -68,8 +68,8 @@ Exit status: 0 when every step was met, 1 when one was not, 2 for a
 usage error, 3 when a log lacks a line, whatever the steps did.`
 
 // playSeconds is the length of the play file, longer than any call of a
-// case.
-const playSeconds = 1800
+// case: M06's lasts 3,700 s.
+const playSeconds = 3900
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

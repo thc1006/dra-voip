@@ -1,0 +1,6 @@
+[
+  {"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22"},
+  {"id": "hold", "file": "/triggers/m06-hold", "timeout": "10m", "action": "reinvite", "dir": "sendonly"},
+  {"id": "resume", "file": "/triggers/m06-resume", "timeout": "10m", "action": "reinvite", "dir": "sendrecv"},
+  {"id": "end", "file": "/triggers/m06-bye", "timeout": "10m", "action": "bye"}
+]

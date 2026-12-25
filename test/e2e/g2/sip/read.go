@@ -38,7 +38,7 @@ import (
 )
 
 // playSeconds is the length of sipua's play file.
-const playSeconds = 1800
+const playSeconds = 3900
 
 // ReadM13 judges M13 by the run in dir, with the batch of environment env
 // of the approved oracle sha.
