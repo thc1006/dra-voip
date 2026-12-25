@@ -76,6 +76,14 @@ func TestM11(t *testing.T) {
 		}
 		r.Backend[1].Messages[0].Cookie, r.Closed.sent, r.BackendErr = "e-2", 2, errors.New("1 missed")
 	}
+	// gone gives the journal, in place of X's delete, a record of kind.
+	gone := func(r *Raced, kind journal.Kind) {
+		r.Journal = []journal.Record{{Kind: kind, CallID: "x1", Result: "error"}, {Kind: journal.Seal}}
+	}
+	queried := func(r *Raced, call string) {
+		r.Backend[0].Messages = append(r.Backend[0].Messages, ngstream.Message{Cookie: "e-20", Value: map[string]any{"command": "query", "call-id": call}})
+		r.Backend[1].Messages = append(r.Backend[1].Messages, ngstream.Message{Cookie: "e-20", Value: map[string]any{"result": "error", "error-reason": "Unknown call-id"}})
+	}
 	for _, tc := range []struct {
 		name, verdict, reason string
 		mod                   func(r *Raced)
@@ -172,6 +180,12 @@ func TestM11(t *testing.T) {
 		{"another tombstone cleared", "FAIL", "sealed before x1", func(r *Raced) {
 			r.Journal = []journal.Record{{Kind: journal.TombstoneSet, CallID: "x1"}, {Kind: journal.TombstoneClear, CallID: "c0"}, {Kind: journal.Seal}}
 		}},
+		{"X dropped by RTPengine", "PASS", "", func(r *Raced) { gone(r, journal.Dropped); queried(r, "x1") }},
+		{"X gone after its delete", "PASS", "", func(r *Raced) { gone(r, journal.Gone); queried(r, "x1") }},
+		{"X dropped, no query for it", "FAIL", "never answered that to a query", func(r *Raced) { gone(r, journal.Dropped) }},
+		{"X gone, no query for it", "FAIL", "never answered that to a query", func(r *Raced) { gone(r, journal.Gone) }},
+		{"X dropped, only another call queried", "FAIL", "never answered that to a query", func(r *Raced) { gone(r, journal.Dropped); queried(r, "c0") }},
+		{"X dropped, the query lost", "INVALID", "backend 1 dropped", func(r *Raced) { gone(r, journal.Dropped); r.BackendErr = errors.New("1 dropped") }},
 		{"X not held and refused", "INVALID", "not between", func(r *Raced) {
 			r.Hold, r.Gate, r.Journal = nil, r.Gate[:1], r.Journal[1:]
 			r.Backend[0].Messages, r.Backend[1].Messages = r.Backend[0].Messages[:1], nil
