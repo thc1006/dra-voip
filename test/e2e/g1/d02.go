@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"cmp"
 	"encoding/json"
 	"path"
 	"slices"
@@ -29,12 +30,14 @@ import (
 // of the claim ep before it was deleted (Old) and after it was made again
 // (New), what the node held once the new claim's relay was Ready, and the
 // node's event record. Unseen is why the old claim and its spec were not
-// seen gone.
+// seen gone; Left is what was still there 300 s after the claim's delete,
+// and there is then no new claim.
 type Renamed struct {
 	Old, New string
 	After    Held
 	Record   []events.Event
 	Unseen   error
+	Left     string
 }
 
 // NoInherit judges d02-no-inherit: the old claim was unprepared, and the
@@ -46,12 +49,13 @@ func NoInherit(r Renamed) Observation {
 		c.voidf("observation-requirement", "claim %s and its spec were not seen gone: %v", r.Old, r.Unseen)
 		return c.done()
 	}
-	if r.Old == "" || r.New == "" || r.Old == r.New {
+	if r.Old == "" || r.New == "" && r.Left == "" || r.Old == r.New {
 		c.voidf("environment-assumption", "claim ep was %q, then %q: not a new UID", r.Old, r.New)
 		return c.done()
 	}
 	cdi, epoch := map[string]string{}, map[string]string{}
 	var unprepared bool
+	var failed string
 	for i, e := range r.Record {
 		if e.Seq != uint64(i+1) {
 			c.voidf("observation-requirement", "event %d is missing from the record", i+1)
@@ -66,9 +70,20 @@ func NoInherit(r Renamed) Observation {
 			cdi[d.Claim] = d.CDIID
 		case e.Kind == "authorize-result" && d.Result == "OK" && epoch[d.Claim] == "":
 			epoch[d.Claim] = d.Epoch
-		case e.Kind == "unprepare-result" && d.Claim == r.Old && d.Error == "":
-			unprepared = true
+		case e.Kind == "unprepare-result" && d.Claim == r.Old:
+			unprepared, failed = unprepared || d.Error == "", cmp.Or(d.Error, failed)
 		}
+	}
+	switch {
+	case !unprepared && failed != "":
+		c.fail("no Unprepare of claim %s succeeded, the last got %q", r.Old, failed)
+		return c.done()
+	case unprepared && r.Left == path.Join(files.CDIDir, files.CDIFileName(r.Old)):
+		c.fail("%s was left 300 s after the delete of claim %s, whose Unprepare succeeded", r.Left, r.Old)
+		return c.done()
+	case r.Left != "":
+		c.voidf("environment-assumption", "%s was still there 300 s after the delete of claim %s", r.Left, r.Old)
+		return c.done()
 	}
 	if !unprepared || cdi[r.Old] == "" || cdi[r.New] == "" || epoch[r.Old] == "" || epoch[r.New] == "" {
 		c.voidf("observation-requirement", "the record lacks an Unprepare of %s, a Prepare or an epoch of each UID: CDI IDs %v, epochs %v",

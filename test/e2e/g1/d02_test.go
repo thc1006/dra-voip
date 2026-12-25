@@ -44,6 +44,22 @@ func renamed() Renamed {
 		Revoked: map[string]state.ClaimEntry{"o": {Block: "b"}}}}
 }
 
+func unprepareOldFails(r *Renamed) {
+	r.Record[2].Data = []byte(`{"claim":"o","error":"busy"}`)
+}
+
+func TestD02SequentialVerdict(t *testing.T) {
+	r := renamed()
+	unprepareOldFails(&r)
+	if got := verdict(NoInherit(r)); got != "FAIL" {
+		t.Errorf("every Unprepare of the old claim failed: %s, want FAIL", got)
+	}
+	r.New = r.Old
+	if got := verdict(NoInherit(r)); got != "INVALID" {
+		t.Errorf("every Unprepare failed, no new UID: %s, want INVALID", got)
+	}
+}
+
 func TestNoInherit(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -58,7 +74,20 @@ func TestNoInherit(t *testing.T) {
 		{"no new spec", func(r *Renamed) { delete(r.After.Files, "/var/run/cdi/dra.voip-claim-n.json") }, "fail"},
 		{"old UID not revoked", func(r *Renamed) { r.After.Revoked = nil }, "fail"},
 		{"the same UID", func(r *Renamed) { r.New = "o" }, "void"},
-		{"no Unprepare of the old UID", func(r *Renamed) { r.Record[2].Data = []byte(`{"claim":"o","error":"busy"}`) }, "void"},
+		{"every Unprepare of the old UID failed", unprepareOldFails, "fail"},
+		{"no Unprepare of the old UID", func(r *Renamed) { r.Record[2].Kind = "unprepare" }, "void"},
+		{"the old spec still there, every Unprepare failed", func(r *Renamed) {
+			unprepareOldFails(r)
+			r.New, r.Left = "", "/var/run/cdi/dra.voip-claim-o.json"
+		}, "fail"},
+		{"the old spec still there after its Unprepare", func(r *Renamed) { r.New, r.Left = "", "/var/run/cdi/dra.voip-claim-o.json" }, "fail"},
+		{"the old spec gone late, every Unprepare failed", func(r *Renamed) {
+			unprepareOldFails(r)
+			r.New, r.Left = "", "the spec, gone since,"
+		}, "fail"},
+		{"the old spec gone late", func(r *Renamed) { r.New, r.Left = "", "the spec, gone since," }, "void"},
+		{"the old claim still there after its Unprepare", func(r *Renamed) { r.New, r.Left = "", "claim ep" }, "void"},
+		{"the old claim still there, no Unprepare", func(r *Renamed) { r.New, r.Left, r.Record = "", "the claim", r.Record[:2] }, "void"},
 		{"no epoch of the new UID", func(r *Renamed) { r.Record[5].Data = []byte(`{"claim":"n","result":"Revoked"}`) }, "void"},
 		{"an event lost", func(r *Renamed) { r.Record = append(r.Record[:1], r.Record[2:]...) }, "void"},
 		{"old claim not seen gone", func(r *Renamed) { r.Unseen = errors.New("connection refused") }, "void"},
