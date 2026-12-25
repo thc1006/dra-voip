@@ -162,7 +162,7 @@ case \$* in
 *boot_id) if [[ -e $T/reset ]]; then echo b2; else echo b1; fi ;;
 *state.db) echo db ;;
 *journalctl*) touch "$T/journal" ;;
-*"crictl inspecti"* | *"crictl pods"* | *"nft list counter"*) PATH=$T/vm:\$PATH bash -c "\${@: -1}" ;;
+*"crictl inspecti"* | *"crictl pods"* | *"nft list counter"*) PATH=$T/vm:\$PATH bash -c "\${@: -1}" || exit ;;
 esac
 cat >/dev/null
 SH
@@ -174,7 +174,7 @@ b=$(awk '/^btime /{print $2}' /proc/stat)
 cat >"$T/vm/crictl" <<SH
 #!/bin/bash
 case \$* in
-inspecti*) echo "\$*" ;;
+inspecti*) [[ ! -e $T/noinspect || \$* != *one:1 ]] || exit 4; echo "\$*" ;;
 pods*) echo p1 ;;
 *-q) printf 'c1\\nc2\\n' ;;
 *) printf '{\\n  "containers": [\\n'
@@ -355,6 +355,16 @@ if ((rc == 0)) || [[ ! -s $T/c6stopped/after/claims.json || ! -s $T/c6stopped/af
   fails=$((fails + 1))
 fi
 rm "$T/c6"
+# An image that cannot be inspected, not the last one, stops the run.
+rm -f "$T/reset"
+touch "$T/noinspect"
+rc=0
+HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH "$root/hack/lab/d11.sh" starting "$T/stage2" "$T/uninspected" >"$T/out" 2>&1 </dev/null || rc=$?
+rm "$T/noinspect"
+if ((rc != 4)) || [[ -e $T/uninspected/helm.txt ]]; then
+  echo "FAIL: an image not inspected: exit $rc, $(tail -2 "$T/uninspected/steps.txt")" >&2
+  fails=$((fails + 1))
+fi
 # boot-quiet with a block that stays in Cooling goes on to its end. Each
 # wait takes 1 s at most here.
 mkdir "$T/quick"
