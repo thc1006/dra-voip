@@ -435,40 +435,48 @@ func talk(a, b []Packet) window {
 	return w
 }
 
-// callMedia is media from a second after t0 and c's Slack to a second
-// before the end of a call of length. It starts earlier if both UAs had
-// sent media by then, and without t0 it is media while both sent. Without
-// t0, or with a Slack, it is void too. So is an unclocked run, or one with
-// no time of its stop, which is judged in its ownWindows. A Stopped run is
-// void too, and judged up to a second before the Stop.
-func (r Run) callMedia(c call, t0 time.Time, length time.Duration) (fails, voids, notes []string) {
+// span returns the parts of a call of length to judge media in: from a second
+// after t0 and c's Slack to a second before the end. They start earlier if
+// both UAs had sent media by then, and without t0 they are while both sent.
+// Those of an unclocked run, or of one with no time of its stop, are its
+// ownWindows, and a Stopped run is judged up to a second before the Stop.
+// unsure says why another part of the call may have to be judged.
+func (r Run) span(c call, t0 time.Time, length time.Duration) (w windows, unsure []string) {
+	if own := r.own(); own != nil {
+		return r.ownWindows(c, length), own
+	}
+	both := window{t0.Add(c.Slack + time.Second), t0.Add(length - time.Second)}
+	switch sent := talk(r.A.Out, r.B.Out); {
+	case t0.IsZero():
+		both = sent
+	case c.Slack > 0 && !sent.from.IsZero() && sent.from.Before(both.from):
+		both.from = sent.from
+	}
+	if r.Stopped != "" {
+		both, unsure = both.until(r.Stop), append(unsure, r.Stopped)
+	}
+	if t0.IsZero() || c.Slack > 0 {
+		unsure = append(unsure, "neither ua-a's sip.log nor the bridge capture has the first 200 to its INVITE")
+	}
+	return windows{both, both, both}, unsure
+}
+
+// own returns why each UA and the bridge capture of r need windows of their
+// own, or nil.
+func (r Run) own() []string {
 	why := r.unclocked()
 	if r.Stopped != "" && r.Stop.IsZero() {
 		why = append(why, r.Stopped)
 	}
-	if why != nil {
-		fails, voids, notes = r.media(c, r.ownWindows(c, length))
-		return fails, append(voids, why...), notes
-	}
-	const no200 = "neither ua-a's sip.log nor the bridge capture has the first 200 to its INVITE"
-	w := window{t0.Add(c.Slack + time.Second), t0.Add(length - time.Second)}
-	switch both := talk(r.A.Out, r.B.Out); {
-	case t0.IsZero():
-		w = both
-	case c.Slack > 0 && !both.from.IsZero() && both.from.Before(w.from):
-		w.from = both.from
-	}
-	if r.Stopped != "" {
-		w = w.until(r.Stop)
-	}
-	fails, voids, notes = r.media(c, windows{w, w, w})
-	if r.Stopped != "" {
-		voids = append(voids, r.Stopped)
-	}
-	if t0.IsZero() || c.Slack > 0 {
-		voids = append(voids, no200)
-	}
-	return fails, voids, notes
+	return why
+}
+
+// callMedia is media in the span of a call of length, and void if that is
+// unsure.
+func (r Run) callMedia(c call, t0 time.Time, length time.Duration) (fails, voids, notes []string) {
+	w, unsure := r.span(c, t0, length)
+	fails, voids, notes = r.media(c, w)
+	return fails, append(voids, unsure...), notes
 }
 
 // direction is when the peer of the UA sender should hear it.
