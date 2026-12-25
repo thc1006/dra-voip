@@ -1,10 +1,8 @@
 name: nightly-kind
 
-# The handover demo with judge D08 on the kind runners, started by hand
-# for now. A manual run takes the ref it is started on, which only a
-# maintainer can push to, and never reaches a fork, so the job may take a
-# self-hosted runner. TestOwnRunnerJobs keeps the triggers to
-# workflow_dispatch and schedule.
+# The handover demo with judge D08 on a GitHub-hosted runner, started by
+# hand for now. It takes none of the maintainers' runners from a pull
+# request.
 on:
   workflow_dispatch:
     inputs:
@@ -15,7 +13,6 @@ on:
 
 permissions: {}
 
-# One run at a time; the runs share the kind runners with pull requests.
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
@@ -25,14 +22,11 @@ defaults:
     shell: bash
 
 jobs:
-  # Green only when handover.sh exits 0 and the judge says PASS. A red run
-  # is not retried here; nothing falls back to a hosted runner, whose
-  # docker the demo cannot use.
+  # Green only when handover.sh exits 0 and the judge says PASS.
+  # A red run is not retried here. The demo runs on podman, its default.
   handover:
-    if: vars.CI_RUNNER_KIND != ''
-    runs-on: ${{ vars.CI_RUNNER_KIND }}
-    # A handover took 911 s on the slowest host so far; the rest is for the
-    # node image, the Go images and the pulls.
+    runs-on: ubuntu-24.04
+    # The job took 15 minutes here, twice.
     timeout-minutes: 30
     permissions:
       contents: read
@@ -54,17 +48,6 @@ jobs:
             sha256sum --check
           chmod +x "$RUNNER_TEMP/bin/kind"
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
-      # As in ci.yml's g1-kind; the demo builds what is not taken.
-      - name: Take the images the host keeps
-        run: |
-          took=
-          if [[ -n ${DRAVOIP_KIND_IMAGES:-} ]]; then
-            took=$(hack/kind/kept-images.sh take "$DRAVOIP_KIND_IMAGES" | xargs)
-          fi
-          echo "took: $took"
-          if [[ " $took " == *" kind-node "* ]]; then
-            echo "KIND_NODE_IMAGE_RECORD=$DRAVOIP_KIND_IMAGES/kind-node/node-image.json" >>"$GITHUB_ENV"
-          fi
       - name: Pull the Kamailio image
         run: hack/pull-image.sh podman "$(sed -n 's/^kamailio=//p' hack/demo/demo.sh)"
       - name: Pick the seed
@@ -77,6 +60,14 @@ jobs:
             exit 1
           fi
           echo "DEMO_SEED=$SEED" | tee -a "$GITHUB_ENV"
+      # The demo fails a run during which the host loaded kernel modules, and
+      # a runner has not loaded these yet. ib_core and xt_tcpudp are for the
+      # runners on AWS. The demo's failure names a module missing here.
+      - name: Load the kernel modules the demo needs
+        run: |
+          sudo modprobe -a ib_core inet_diag ipt_REJECT iptable_filter iptable_mangle iptable_nat \
+            nf_conntrack_netlink nf_reject_ipv4 nfnetlink_acct nfnetlink_queue nft_ct nft_queue \
+            tcp_diag udp_diag veth xt_comment xt_mark xt_nat xt_nfacct xt_statistic xt_tcpudp
       - name: Run the handover demo
         id: demo
         run: hack/demo/handover.sh "$RUNNER_TEMP/handover"
@@ -109,7 +100,3 @@ jobs:
             ${{ runner.temp }}/handover/call-*/smoke.txt
           if-no-files-found: warn
           retention-days: 14
-      # handover.sh deletes it when it ends on its own.
-      - name: Delete the handover cluster
-        if: always()
-        run: hack/kind/cluster.sh delete dravoip-g1-handover "$RUNNER_TEMP/handover/cluster"

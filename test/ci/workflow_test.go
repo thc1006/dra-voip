@@ -69,14 +69,13 @@ var (
 		"media":   "CI_RUNNER_CONTAINER", "rollback": "CI_RUNNER_CONTAINER",
 		"images": "CI_RUNNER_IMAGES",
 	}
-	// nightlyJobs maps a job of nightly-kind.yml, and flakeJobs one of
-	// flake-hunt.yml, to the variable naming its runner. ownWorkflows names
-	// every file with such jobs; outside ci.yml and e2e-kind.yml, which it
-	// calls, they start only by hand or on a schedule.
-	nightlyJobs  = map[string]string{"handover": "CI_RUNNER_KIND"}
+	// flakeJobs maps a job of flake-hunt.yml to the variable naming its
+	// runner. ownWorkflows names every file with such jobs; outside ci.yml
+	// and e2e-kind.yml, which it calls, they start only by hand or on a
+	// schedule.
 	flakeJobs    = map[string]string{"hunt": "CI_RUNNER_UNIT"}
 	ownTriggers  = []string{"schedule", "workflow_dispatch"}
-	ownWorkflows = map[string]map[string]string{"ci.yml": ownJobs, "e2e-kind.yml": ownJobs, "nightly-kind.yml": nightlyJobs, "flake-hunt.yml": flakeJobs}
+	ownWorkflows = map[string]map[string]string{"ci.yml": ownJobs, "e2e-kind.yml": ownJobs, "flake-hunt.yml": flakeJobs}
 )
 
 // kindJobs need kind clusters: ci.yml runs them for a pull request, through
@@ -877,20 +876,12 @@ func TestOwnRunnerJobs(t *testing.T) {
 			}
 		}
 		for job, j := range wf.Jobs {
-			v, ok := own[job]
+			_, ok := own[job]
 			if !ok {
 				if got := string(j.RunsOn); !held[name] && j.Uses == "" && got != strconv.Quote(hosted) {
 					t.Errorf("%s, job %s: runs-on %s, want %q: only the jobs of %v may leave the hosted runner", name, job, got, hosted, ownWorkflows)
 				}
 				continue
-			}
-			if name == "nightly-kind.yml" {
-				if got, want := string(j.RunsOn), strconv.Quote("${{ vars."+v+" }}"); got != want {
-					t.Errorf("%s, job %s: runs-on %s, want %s", name, job, got, want)
-				}
-				if want := "vars." + v + " != ''"; j.If != want {
-					t.Errorf("%s, job %s: if %q, want %q: with the variable unset the job would wait for a runner", name, job, j.If, want)
-				}
 			}
 			for scope, access := range j.Permissions {
 				if access != "read" {
@@ -1791,27 +1782,22 @@ func TestRollbackJobTests(t *testing.T) {
 	}
 }
 
-// A run that times out or is canceled still uploads its evidence and
-// deletes its cluster.
-func TestNightlyCleanup(t *testing.T) {
-	steps := load(t, "nightly-kind.yml").Jobs["handover"].Steps
-	for _, want := range []struct{ name, run string }{
-		{"Upload the text evidence", ""},
-		{"Delete the handover cluster", `hack/kind/cluster.sh delete dravoip-g1-handover "$RUNNER_TEMP/handover/cluster"`},
-	} {
-		found := false
-		for _, s := range steps {
-			if s.Name != want.name {
-				continue
-			}
-			found = true
-			if s.If != "always()" || !strings.Contains(s.Run, want.run) {
-				t.Errorf("handover, step %q: if %q, run %q; want if always() and %q", want.name, s.If, s.Run, want.run)
-			}
+// The modules are loaded before the demo lists them, and a run that times out
+// or is canceled still uploads its evidence.
+func TestNightlyHandover(t *testing.T) {
+	modules, demo, upload := -1, -1, -1
+	for i, s := range load(t, "nightly-kind.yml").Jobs["handover"].Steps {
+		switch {
+		case strings.HasPrefix(s.Run, "sudo modprobe -a "):
+			modules = i
+		case s.Name == "Run the handover demo":
+			demo = i
+		case s.Name == "Upload the text evidence" && s.If == "always()":
+			upload = i
 		}
-		if !found {
-			t.Errorf("handover: no step %q", want.name)
-		}
+	}
+	if modules < 0 || demo < modules || upload < demo {
+		t.Errorf("modprobe, the demo and the upload with if always() are steps %d, %d and %d, want all three in this order", modules, demo, upload)
 	}
 }
 
