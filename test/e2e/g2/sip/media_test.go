@@ -19,6 +19,7 @@ package sip
 import (
 	"errors"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -53,6 +54,35 @@ func TestReadPackets(t *testing.T) {
 	}
 	if len(out) != 6 || len(in) != 6 || in[1] != want || !in[0].Marker || in[2].TS != 160 {
 		t.Errorf("got %d and %d packets, the second received %+v; want 6, 6 and %+v", len(out), len(in), in[1], want)
+	}
+}
+
+// TestReadCut reads logs with a broken line and a last one cut short.
+func TestReadCut(t *testing.T) {
+	for _, name := range []string{"media/rtp-in.tsv", "m13/ua-a/sip.log"} {
+		b, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.SplitAfter(strings.TrimSuffix(string(b), "\n"), "\n")
+		lines[1] = "broken\n"
+		path := filepath.Join(t.TempDir(), "log")
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if strings.HasSuffix(name, ".tsv") {
+			var ps []Packet
+			ps, err = ReadPackets(path)
+			n = len(ps)
+		} else {
+			var ls []SIPLine
+			ls, err = ReadSIPLog(path)
+			n = len(ls)
+		}
+		if want := len(lines) - 2; n != want || err == nil || !strings.Contains(err.Error(), "line 2: ") || !strings.Contains(err.Error(), "is cut short") {
+			t.Errorf("%s: read %d lines, error %v; want %d, and lines 2 and %d named", name, n, err, want, len(lines))
+		}
 	}
 }
 
