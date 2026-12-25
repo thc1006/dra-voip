@@ -26,7 +26,9 @@
 # EndpointOwnership at the copy, after the grant and at the end, the
 # RelayEpochs at the copy, the BlockQuarantines before the return and at
 # the end, a watch of the worker's slices from before the return, relay-1
-# and the log of the node's new dra-voip-node.
+# and the log of the node's new dra-voip-node. What nodes_watch records of
+# the worker, and dra-voip-node's Pods there once the wait for the return
+# ends, show whether the worker could have kept it from coming back.
 
 set -o errexit -o nounset -o pipefail
 
@@ -101,12 +103,15 @@ step "the old state.db"
   >"$out/slices-watch.json" &
 watcher=("$!")
 wait_for 30 "watch of the slices" test -s "$out/slices-watch.json"
+nodes_watch "$(node_pods | jq -r '.items[0].spec.containers[0].image')" "$worker"
 away
 "${kubectl[@]}" get blockquarantines -o json >"$out/blockquarantines-before.json"
 "$runtime" exec "$worker" cp -p /root/state.db.d14 /var/lib/dra-voip/state.db
 back
-wait_for 180 "dra-voip-node back on $worker" started
-touch "$out/node-back"
+# A run whose dra-voip-node did not come back goes on, for the judge.
+if (wait_for 180 "dra-voip-node back on $worker" started); then touch "$out/node-back"; fi
+node_pods >"$out/node-pods.json"
+nodes_unwatch
 
 # What follows is judged, so a wait that ends without it does not stop the run.
 blocks=$(jq '.spec.blocks | length' "$out/eo-granted.json")
@@ -127,7 +132,8 @@ kill "${watcher[@]}" 2>/dev/null || true
 watcher=()
 "${kubectl[@]}" get blockquarantines -o json >"$out/blockquarantines-after.json"
 eo >"$out/eo-after.json"
-"${kubectl[@]}" logs -n dra-voip-system "$(node_pods | jq -r '.items[0].metadata.name')" --all-containers >"$out/node-after.log"
+"${kubectl[@]}" logs -n dra-voip-system "$(node_pods | jq -r '.items[0].metadata.name')" --all-containers >"$out/node-after.log" || [[ ! -e $out/node-back ]]
 snapshot 3-back "the old state.db back"
-node_logs
+# dra-voip-node that did not come back may have no log.
+if [[ -e $out/node-back ]]; then node_logs; else node_logs || true; fi
 step "done"

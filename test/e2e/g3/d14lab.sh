@@ -31,7 +31,14 @@
 # controller-node.txt lists the nodes of voip-controller's Pods just
 # before the snapshot. The run then waits D14_SETTLE seconds, 20 by
 # default, for the slices, and deletes the snapshot. OUT_DIR gets what go
-# run ./test/e2e/g3/cmd/judge D14 OUT_DIR reads.
+# run ./test/e2e/g3/cmd/judge D14 OUT_DIR reads. In the disk variant that
+# has what nodes_watch records of worker-a from before the revert, its
+# boot ID then, dra-voip-node's Pods there once the wait for the return
+# ends, and in marks.tsv when the revert began, worker-a was first Ready
+# in its new boot, and that wait ended. D14_BACK is the seconds that wait
+# may take, 300 by default.
+# relay-1-crictl.txt is missing when dra-voip-node did not come back and
+# worker-a could not be asked for relay-1's containers.
 
 # wait_for evaluates its commands.
 # shellcheck disable=SC2016
@@ -41,7 +48,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 out=$(realpath -e "$1")
 # shellcheck source=hack/lab/lib.sh
 . "$root/hack/lab/lib.sh"
-variant=${D14_VARIANT:-} settle=${D14_SETTLE:-20}
+variant=${D14_VARIANT:-} settle=${D14_SETTLE:-20} wait=${D14_BACK:-300}
 case $variant in
 disk) ;;
 memory-after-witness | memory-after-base-read | memory-after-cas) point=prepare/${variant#memory-} ;;
@@ -58,6 +65,13 @@ back() {
   local b
   b=$(boot)
   [[ -n $b && $b != "$1" ]] && registered worker-a "$b" ""
+}
+mark() { printf '%s\t%s\n' "$1" "$(date +%s.%N)" >>"$out/marks.tsv"; }
+# ready BOOT: worker-a is Ready in a boot after BOOT; the first time is marked.
+ready() {
+  k get node worker-a -o json | jq -e --arg b "$1" '.status.nodeInfo.bootID != $b and
+    any(.status.conditions[]; .type == "Ready" and .status == "True")' || return
+  grep -q ^node-ready "$out/marks.tsv" || mark node-ready
 }
 # g3.sh's table inet dravoip, whose counters Prepare reads, is gone after a boot.
 nft_table() { on "$a" 'sudo nft -f -' <"$out/nft-worker-a.batch"; }
@@ -79,6 +93,7 @@ armed=
 # shellcheck disable=SC2329 # the trap calls it
 finish() {
   if ((${#watcher[@]})); then kill "${watcher[@]}" 2>/dev/null || true; fi
+  if [[ -n ${nodes_pid:-} ]]; then kill "$nodes_pid" 2>/dev/null || true; fi
   # Without the release file a paused Prepare never goes on.
   if [[ -n $armed ]]; then on "$a" "sudo touch $release; sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/fault-hits.log" || true; fi
   if [[ -n $snapshot ]]; then worker worker-snapshot-delete >"$out/snapshot-delete.json" || true; fi
@@ -137,11 +152,22 @@ watcher=("$!")
 wait_for 30 '[[ -s $out/slices-watch.json ]]'
 k get blockquarantines -o json >"$out/blockquarantines-before.json"
 b=$(boot)
+if [[ $variant == disk ]]; then
+  echo "$b" >"$out/boot-before.txt"
+  : >"$out/marks.tsv"
+  nodes_watch "$(k get -n dra-voip-system "$(node_pod worker-a)" -o 'jsonpath={.spec.containers[0].image}')" worker-a
+  mark revert
+fi
 worker worker-revert >"$out/revert.json"
 if [[ $variant == disk ]]; then
-  wait_for 300 'back "$b"'
-  nft_table
-  touch "$out/node-back"
+  # A run whose dra-voip-node did not come back goes on, for the judge.
+  if wait_for "$wait" 'ready "$b" && back "$b"'; then
+    nft_table
+    touch "$out/node-back"
+  fi
+  mark wait-end
+  k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json >"$out/node-pods.json"
+  nodes_unwatch
 else
   # The reverted disk has no release file.
   on "$a" "sudo ss -HKtnp dport = :443 && sudo touch $release" >"$out/connections-closed.txt"
@@ -156,7 +182,12 @@ for _ in {1..60}; do
   (($(jq '.items | length' "$out/blockquarantines-after.json") >= want)) && break
   sleep 2
 done
-on "$a" "sudo crictl ps -q --label io.kubernetes.pod.namespace=$ns --label io.kubernetes.pod.name=relay-1" >"$out/relay-1-crictl.txt"
+if ! on "$a" "sudo crictl ps -q --label io.kubernetes.pod.namespace=$ns --label io.kubernetes.pod.name=relay-1" >"$out/relay-1-crictl.txt"; then
+  # worker-a may not have booted again. The judge takes a missing file as
+  # not read.
+  [[ $variant == disk && ! -e $out/node-back ]]
+  rm "$out/relay-1-crictl.txt"
+fi
 # Two more slice updates of 10 s each may follow the quarantine.
 sleep "$settle"
 if kill -0 "${watcher[0]}" 2>/dev/null; then touch "$out/watch-whole"; fi
@@ -165,7 +196,7 @@ watcher=()
 k get -n "$ns" pod relay-1 -o json >"$out/relay-1-after.json"
 k get blockquarantines -o json >"$out/blockquarantines-after.json"
 eo >"$out/eo-after.json"
-node_log worker-a --all-containers >"$out/node-after.log"
+node_log worker-a --all-containers >"$out/node-after.log" || [[ $variant == disk && ! -e $out/node-back ]]
 if [[ $variant != disk ]]; then
   on "$a" "sudo journalctl -u kubelet --no-pager --since @$since" >"$out/kubelet-worker-a.log" || true
   # A later run's Prepare is to pause again, and its wait to see its own hit.
