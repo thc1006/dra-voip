@@ -28,7 +28,8 @@ import (
 )
 
 // The ledger of a managed namespace maps each relay name the controller
-// admitted to its Pod's UID, "" until known. The chart creates it, and the
+// admitted to its Pod's UID, "" until known, or createRefused once its
+// Create was refused and no process sends it. The chart creates it, and the
 // controller sets markerKey to its UID before the first template. On a
 // ledger replaced since, the controller writes a token under tokenKey,
 // which the administrator confirms in the annotation replacesAnnotation.
@@ -39,6 +40,7 @@ const (
 	tokenKey           = "ledger_replaced_token"
 	replacesAnnotation = "dra.voip/replaces-ledger"
 	rulesAnnotation    = "dra.voip/relay-rules"
+	createRefused      = "create-refused"
 )
 
 // writeLedger sets a key of the ledger as read, at its resourceVersion, and
