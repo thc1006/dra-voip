@@ -236,7 +236,8 @@ func (r *runner) begin() {
 	case slices.Contains([]string{"refuse", "reject", "ring", "silent"}, s.Action):
 		// It waits for an INVITE, a CANCEL or its delay.
 	case s.Action == "answer":
-		// The first INVITE's 200, now or once it comes.
+		// The first INVITE's 200, now or once it comes, or a delay after
+		// the INVITE.
 		r.refuse = r.start
 	case r.dlg == nil:
 		r.end("no call", false)
@@ -522,6 +523,9 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 	ok := Reply(m, "200 OK", tag, r.contact(), sdp)
 	if tag != "" && len(r.Steps) > 0 && (r.Steps[0].Action == "answer" || r.Steps[0].Action == "ring") {
 		r.server.held = ok
+		if s := r.Steps[0]; s.Delay > 0 {
+			r.refuse = now.Add(s.Delay)
+		}
 		return
 	}
 	// A hold stops the media before its 200.

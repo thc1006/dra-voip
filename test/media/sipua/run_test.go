@@ -1344,6 +1344,20 @@ func TestAnswerStep(t *testing.T) {
 	}
 }
 
+func TestAnswerDelay(t *testing.T) {
+	const delay = 500 * time.Millisecond
+	c := startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}, {ID: "end", Action: "bye"}},
+		[]Step{{ID: "answer", Action: "answer", Delay: delay}}, func(Msg) string { return "" })
+	errA, errB := c.wait(t)
+	a, b := steps(t, c.outA), steps(t, c.outB)
+	if errA != nil || errB != nil || len(a) != 2 || len(b) != 1 || b[0].Result != "SIP/2.0 200 OK" {
+		t.Fatalf("run = %v at the caller, %v at the callee, steps %+v and %+v; want the call answered", errA, errB, a, b)
+	}
+	if d := a[0].End.Sub(a[0].Start); d < delay {
+		t.Errorf("answered after %v, want at least %v", d, delay)
+	}
+}
+
 func TestOfferCodecAndVideo(t *testing.T) {
 	c := startCall(t, []Step{
 		{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
