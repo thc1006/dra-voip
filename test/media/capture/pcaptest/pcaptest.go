@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
@@ -29,28 +30,55 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
+// transport is a UDP or TCP layer, whose checksum covers the IPv4 header.
+type transport interface {
+	gopacket.SerializableLayer
+	SetNetworkLayerForChecksum(gopacket.NetworkLayer) error
+}
+
 // WriteUDP writes udps to file as a pcap of Ethernet frames, each an IPv4
 // UDP datagram stamped with its At.
 func WriteUDP(t testing.TB, file string, udps []capture.UDP) {
+	t.Helper()
+	write(t, file, len(udps), func(i int) (time.Time, *layers.IPv4, transport, []byte) {
+		u := udps[i]
+		return u.At, &layers.IPv4{Protocol: layers.IPProtocolUDP, SrcIP: u.Src.Addr().AsSlice(), DstIP: u.Dst.Addr().AsSlice()},
+			&layers.UDP{SrcPort: layers.UDPPort(u.Src.Port()), DstPort: layers.UDPPort(u.Dst.Port())}, u.Payload
+	})
+}
+
+// WriteTCP writes segs to file as WriteUDP does its datagrams.
+func WriteTCP(t testing.TB, file string, segs []capture.TCP) {
+	t.Helper()
+	write(t, file, len(segs), func(i int) (time.Time, *layers.IPv4, transport, []byte) {
+		s := segs[i]
+		return s.At, &layers.IPv4{Protocol: layers.IPProtocolTCP, SrcIP: s.Src.Addr().AsSlice(), DstIP: s.Dst.Addr().AsSlice()},
+			&layers.TCP{SrcPort: layers.TCPPort(s.Src.Port()), DstPort: layers.TCPPort(s.Dst.Port()), Seq: s.Seq, Ack: s.Ack,
+				SYN: s.SYN, ACK: s.ACK, FIN: s.FIN, RST: s.RST, Window: 65535}, s.Payload
+	})
+}
+
+// write writes the n packets that packet returns to file.
+func write(t testing.TB, file string, n int, packet func(int) (time.Time, *layers.IPv4, transport, []byte)) {
 	t.Helper()
 	var b bytes.Buffer
 	w := pcapgo.NewWriter(&b)
 	if err := w.WriteFileHeader(65535, layers.LinkTypeEthernet); err != nil {
 		t.Fatal(err)
 	}
-	for _, u := range udps {
+	for i := range n {
+		at, ip, l4, payload := packet(i)
+		ip.Version, ip.TTL = 4, 64
 		eth := &layers.Ethernet{SrcMAC: make([]byte, 6), DstMAC: make([]byte, 6), EthernetType: layers.EthernetTypeIPv4}
-		ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: u.Src.Addr().AsSlice(), DstIP: u.Dst.Addr().AsSlice()}
-		udp := &layers.UDP{SrcPort: layers.UDPPort(u.Src.Port()), DstPort: layers.UDPPort(u.Dst.Port())}
-		if err := udp.SetNetworkLayerForChecksum(ip); err != nil {
+		if err := l4.SetNetworkLayerForChecksum(ip); err != nil {
 			t.Fatal(err)
 		}
 		buf := gopacket.NewSerializeBuffer()
 		opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
-		if err := gopacket.SerializeLayers(buf, opts, eth, ip, udp, gopacket.Payload(u.Payload)); err != nil {
+		if err := gopacket.SerializeLayers(buf, opts, eth, ip, l4, gopacket.Payload(payload)); err != nil {
 			t.Fatal(err)
 		}
-		ci := gopacket.CaptureInfo{Timestamp: u.At, CaptureLength: len(buf.Bytes()), Length: len(buf.Bytes())}
+		ci := gopacket.CaptureInfo{Timestamp: at, CaptureLength: len(buf.Bytes()), Length: len(buf.Bytes())}
 		if err := w.WritePacket(ci, buf.Bytes()); err != nil {
 			t.Fatal(err)
 		}

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"net/netip"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -44,5 +45,27 @@ func TestWriteUDP(t *testing.T) {
 		if !g.At.Equal(w.At) || g.Src != w.Src || g.Dst != w.Dst || !bytes.Equal(g.Payload, w.Payload) {
 			t.Errorf("datagram %d: got %v %v to %v %q, want %v %v to %v %q", i, g.At, g.Src, g.Dst, g.Payload, w.At, w.Src, w.Dst, w.Payload)
 		}
+	}
+}
+
+func TestWriteTCP(t *testing.T) {
+	at := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	src, dst := netip.MustParseAddrPort("127.0.0.1:40000"), netip.MustParseAddrPort("127.0.0.1:26400")
+	want := []capture.TCP{
+		{At: at, Src: src, Dst: dst, Seq: 100, SYN: true, Payload: []byte{}},
+		{At: at.Add(time.Millisecond), Src: src, Dst: dst, Seq: 101, Ack: 7, ACK: true, FIN: true, Payload: []byte("first")},
+		{At: at.Add(2 * time.Millisecond), Src: dst, Dst: src, Seq: 7, RST: true, Payload: []byte{}},
+	}
+	file := filepath.Join(t.TempDir(), "a.pcap")
+	WriteTCP(t, file, want)
+	got, _, err := capture.ReadTCP(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range got {
+		got[i].At, got[i].Payload = got[i].At.UTC(), append([]byte{}, got[i].Payload...)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ReadTCP of WriteTCP's file = %+v, want %+v", got, want)
 	}
 }
