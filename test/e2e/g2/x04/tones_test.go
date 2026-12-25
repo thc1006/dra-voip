@@ -39,11 +39,15 @@ func spoken(name string) []int16 {
 }
 
 // packets are the lines of n packets of 20 ms, as in rtp-out.tsv and
-// rtp-in.tsv.
+// rtp-in.tsv, with a hold of 20 s after the first 100.
 func packets(n int) string {
 	var b strings.Builder
 	for i := range n {
-		fmt.Fprintf(&b, "%s\t10.77.0.21:4000\t10.77.0.11:20000\t7\t%d\t%d\t0\tfalse\tsum%d\n", at(11+0.02*float64(i)).Format(time.RFC3339Nano), i, 160*i, i)
+		sec := 11 + 0.02*float64(i)
+		if i >= 100 {
+			sec += 20
+		}
+		fmt.Fprintf(&b, "%s\t10.77.0.21:4000\t10.77.0.11:20000\t7\t%d\t%d\t0\tfalse\tsum%d\n", at(sec).Format(time.RFC3339Nano), i, 160*i, i)
 	}
 	return b.String()
 }

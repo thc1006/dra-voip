@@ -30,8 +30,8 @@ import (
 // JudgeM12: x04-precondition, which decides alone when it does not hold,
 // x04-order on the handover that handover.json names, x04-records,
 // x04-route, x04-a-planned-end, x04-a-c-isolation, x04-crosstalk and, in
-// a variant with the node's restart, row 8, x04-a-restart-identity and
-// x04-b-control.
+// a variant with the node's restart, row 8, x04-a-restart-identity,
+// x04-b-control and x04-a-resume-audio.
 func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	h, _, err := readHandover(dir)
 	if err != nil {
@@ -73,7 +73,11 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(obs, a, b), nil
+	resume, err := ResumeAudio(dir, variant)
+	if err != nil {
+		return nil, err
+	}
+	return append(obs, a, b, resume), nil
 }
 
 // readHandover reads the handover that dir's handover.json names, with
