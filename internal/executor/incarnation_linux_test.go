@@ -93,6 +93,27 @@ func restarted(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 	return e, ctl, api
 }
 
+// Reopen does not open Kamailio when a withdrawal fails.
+func TestReopenWaitsForWithdrawal(t *testing.T) {
+	e, ctl, api := restarted(t)
+	if err := e.Fence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	onCall(ctl, "htable.sets cand sets", func() { ctl.fail["htable.get"] = errors.New("ctl: i/o timeout") })
+	_ = e.Reopen(t.Context())
+	ctl.hook = nil
+	delete(ctl.fail, "htable.get")
+	api.epochs[0].Status.Node.EvidenceRequest = nonce
+	ctl.fail["htable.sets"] = errors.New("ctl: i/o timeout")
+	if err := e.Reopen(t.Context()); err == nil || ctl.shv["auth_ready"] != 0 {
+		t.Errorf("Reopen: %v, auth_ready %d; want an error and Kamailio closed", err, ctl.shv["auth_ready"])
+	}
+	delete(ctl.fail, "htable.sets")
+	if err := e.Reopen(t.Context()); err != nil || ctl.shv["auth_ready"] != 1 || ctl.tables["cand"]["sets"] != "" {
+		t.Errorf("the next Reopen: %v, auth_ready %d, cand sets %q; want it open without set 7", err, ctl.shv["auth_ready"], ctl.tables["cand"]["sets"])
+	}
+}
+
 func TestReopen(t *testing.T) {
 	e, ctl, api := restarted(t)
 	if err := e.Reopen(t.Context()); err == nil || ctl.shv["auth_ready"] != 0 {

@@ -108,18 +108,22 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 		return e.ack(ctx, sa, r, "Matched")
 	}
 
-	// A record without content reads as no candidate.
+	// After a withdrawal prev is still a candidate and old is not.
 	var prev v1alpha1.SetAuthoritySpec
 	_ = json.Unmarshal([]byte(old.Content), &prev)
-	if s.Candidate && (old.Pending || !prev.Candidate || prev.ClaimUID != s.ClaimUID || prev.Epoch != s.Epoch) {
+	if s.Candidate && (old.Pending || !old.Candidate || prev.ClaimUID != s.ClaimUID || prev.Epoch != s.Epoch) {
 		err := e.registrable(ctx, s)
 		if err == nil {
 			err = e.enable(ctx, s)
 		}
 		if err != nil {
 			err = fmt.Errorf("set %d: %w candidate: %w", id, errRefused, err)
-			if old.Candidate {
-				return errors.Join(err, e.withdraw(ctx, &r, id, old, prev))
+			// Pending: Kamailio may not hold the withdrawal yet.
+			if old.Candidate || old.Pending {
+				// Without errRefused, so that Reopen does not open Kamailio.
+				if werr := e.withdraw(ctx, &r, id, old, prev); werr != nil {
+					return fmt.Errorf("%v; not withdrawn: %w", err, werr)
+				}
 			}
 			return err
 		}
@@ -170,24 +174,20 @@ func inventory(s v1alpha1.SetAuthoritySpec) bool {
 
 // withdraw takes set id, whose next state was refused, out of the
 // candidates at its applied revision, rather than leave its old tuple a
-// candidate.
+// candidate. The record keeps the content, so that Apply may try the same
+// revision again.
 func (e *Executor) withdraw(ctx context.Context, r *Record, id int32, old Applied, prev v1alpha1.SetAuthoritySpec) error {
-	prev.Candidate = false
-	content, err := json.Marshal(prev)
-	if err != nil {
-		return err
-	}
-	a := Applied{Term: old.Term, Revision: old.Revision, Content: string(content), Pending: true}
-	r.Sets[id] = a
+	old.Candidate, old.Pending = false, true
+	r.Sets[id] = old
 	if err := e.save(*r); err != nil {
 		return err
 	}
-	prev.Revision = old.Revision
+	prev.Candidate, prev.Revision = false, old.Revision
 	if err := e.put(ctx, r, id, prev); err != nil {
 		return err
 	}
-	a.Pending = false
-	r.Sets[id] = a
+	old.Pending = false
+	r.Sets[id] = old
 	return e.save(*r)
 }
 

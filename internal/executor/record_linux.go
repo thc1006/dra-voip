@@ -68,8 +68,9 @@ func (r *Record) at(ct *v1alpha1.ControlTerm) bool {
 }
 
 // Applied is the term, revision and content the executor applied to a set,
-// and whether the set is a candidate. Pending marks an intent: Kamailio
-// may or may not hold it yet.
+// and whether the set is a candidate, which a withdrawal ends without a
+// change of the content. Pending marks an intent: Kamailio may or may not
+// hold it yet.
 type Applied struct {
 	Term      int64  `json:"term"`
 	Revision  int64  `json:"revision"`
