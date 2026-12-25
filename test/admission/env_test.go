@@ -33,6 +33,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -155,11 +156,28 @@ func startEnv(t *testing.T, apiArgs ...string) *env {
 	}
 }
 
+// readyWait returns how long kube-apiserver has to get ready: s, the value
+// of DRAVOIP_APISERVER_WAIT, in seconds, or 180 s if it is empty.
+func readyWait(s string) (time.Duration, error) {
+	if s == "" {
+		return 180 * time.Second, nil
+	}
+	n, err := strconv.ParseUint(s, 10, 16)
+	if err != nil {
+		return 0, fmt.Errorf("DRAVOIP_APISERVER_WAIT must be a number of seconds, 65535 at most, not %q", s)
+	}
+	return time.Duration(n) * time.Second, nil
+}
+
 // startOnce runs etcd and kube-apiserver from bin on ports, with the PKI in
 // dir, and waits until the apiserver is ready. If either exits first, it
 // stops the other and returns why.
 func startOnce(t *testing.T, bin, dir string, admin, anon *tls.Config, ports []int, apiArgs ...string) (*env, error) {
 	t.Helper()
+	wait, err := readyWait(os.Getenv("DRAVOIP_APISERVER_WAIT"))
+	if err != nil {
+		return nil, err
+	}
 	run := t.TempDir()
 	etcdURL := fmt.Sprintf("http://127.0.0.1:%d", ports[0])
 	peerURL := fmt.Sprintf("http://127.0.0.1:%d", ports[1])
@@ -186,7 +204,7 @@ func startOnce(t *testing.T, bin, dir string, admin, anon *tls.Config, ports []i
 		admin: &http.Client{Transport: &http.Transport{TLSClientConfig: admin}, Timeout: 30 * time.Second},
 		anon:  &http.Client{Transport: &http.Transport{TLSClientConfig: anon}, Timeout: 30 * time.Second},
 	}
-	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+	for deadline := time.Now().Add(wait); ; time.Sleep(200 * time.Millisecond) {
 		select {
 		case <-etcd:
 			stopAPI()
@@ -201,7 +219,7 @@ func startOnce(t *testing.T, bin, dir string, admin, anon *tls.Config, ports []i
 			return e, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("kube-apiserver not ready after 90s: %d %s", code, body)
+			return nil, fmt.Errorf("kube-apiserver not ready after %s (DRAVOIP_APISERVER_WAIT sets the wait): %d %s", wait, code, body)
 		}
 	}
 }
@@ -341,6 +359,19 @@ func TestExitedAfterEtcdLostPort(t *testing.T) {
 	}
 	if err := exited(dir, "kube-apiserver"); !errors.Is(err, errPortTaken) {
 		t.Errorf("exited(kube-apiserver) = %v, want %v", err, errPortTaken)
+	}
+}
+
+func TestReadyWait(t *testing.T) {
+	for s, want := range map[string]time.Duration{"": 180 * time.Second, "300": 5 * time.Minute} {
+		if got, err := readyWait(s); err != nil || got != want {
+			t.Errorf("readyWait(%q) = %s, %v; want %s", s, got, err, want)
+		}
+	}
+	for _, s := range []string{"5m", "-1", "99999999"} {
+		if got, err := readyWait(s); err == nil {
+			t.Errorf("readyWait(%q) = %s, want an error", s, got)
+		}
 	}
 }
 
