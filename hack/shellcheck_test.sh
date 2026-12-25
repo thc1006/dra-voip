@@ -32,7 +32,7 @@ version=$(sed -n 's/^version=//p' "$hack/shellcheck.sh")
 # A release whose shellcheck records its arguments, and a curl that logs
 # the URL and writes that release to its -o file. While $tmp/403 exists,
 # its first try gets HTTP 403, which curl retries only with --retry N and
-# --retry-all-errors.
+# --retry-all-errors; the tries are to be 10 s apart.
 mkdir -p "$tmp/rel/shellcheck-$version" "$tmp/stub" "$tmp/good/hack" "$tmp/real/hack"
 printf '#!/usr/bin/env bash\necho "$*" >%q\n' "$tmp/args" >"$tmp/rel/shellcheck-$version/shellcheck"
 chmod +x "$tmp/rel/shellcheck-$version/shellcheck"
@@ -42,7 +42,7 @@ cat >"$tmp/stub/curl" <<EOS
 echo "\${*: -1}" >>"$tmp/fetches"
 if [[ -e "$tmp/403" ]]; then
   rm "$tmp/403"
-  if [[ " \$* " != *" --retry-all-errors "* || " \$* " != *" --retry "[1-9]* ]]; then
+  if [[ " \$* " != *" --retry-all-errors "* || " \$* " != *" --retry "[1-9]* || " \$* " != *" --retry-delay 10 "* ]]; then
     echo "curl: (22) The requested URL returned error: 403" >&2
     exit 22
   fi

@@ -199,7 +199,7 @@ FAKE_SUMS=1 run
 check "build succeeds" test "$rc" -eq 0
 check "tarball fetched over https from dl.k8s.io" grep -qE -- \
   "^--proto =https --proto-redir =https .* https://dl.k8s.io/release/v1.38.0/$tarball\$" "$tmp/log/curl"
-check "the download retries HTTP errors" grep -qF -- " --retry 2 --retry-all-errors " "$tmp/log/curl"
+check "the download retries HTTP errors 10 s apart" grep -qF -- " --retry 2 --retry-delay 10 --retry-all-errors " "$tmp/log/curl"
 check "base pulled by digest" called podman "pull --platform linux/amd64 $base"
 check "kind builds the tarball on the base" called kind \
   "build node-image --arch amd64 --type file --image $(built) --base-image $base $(kind_tmpdir)/$tarball"
