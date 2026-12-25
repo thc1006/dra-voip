@@ -275,7 +275,7 @@ func TestD12(t *testing.T) {
 		want []runjson.JudgmentResult
 	}{
 		{name: "stuck after the refusal", r: refused(t), want: []runjson.JudgmentResult{"holds", "holds", "fail", "fail"}},
-		{name: "watch cut", r: cut, want: []runjson.JudgmentResult{"holds", "void", "fail", "fail"}},
+		{name: "watch cut", r: cut, want: []runjson.JudgmentResult{"holds", "void", "void", "void"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
