@@ -15,8 +15,8 @@
 # limitations under the License.
 
 # sipcase_test.sh runs sipcase.sh against a fake lib.sh, go, podman,
-# sleep and sipcase, and checks what it gives sipcase kind, its scripts
-# and when it creates the trigger files.
+# tcpdump, sleep and sipcase, and checks what it gives sipcase kind, its
+# scripts, when it creates the trigger files and how it captures.
 
 set -o errexit -o nounset -o pipefail
 
@@ -36,14 +36,22 @@ cp -r "$root/test/media/sipua/testdata" "$T/scripts"
 mkdir -p "$T/root/test/media/sipua"
 ln -s "$T/scripts" "$T/root/test/media/sipua/testdata"
 cat >"$T/root/test/e2e/g2/lib.sh" <<'SH'
-root=$T/root runtime=podman name=dravoip-g1-g2-sipcase subnet=10.89.0.0/24 cp_ip=10.89.0.4
+root=$T/root runtime=${RT:-podman} name=dravoip-g1-g2-sipcase subnet=10.89.0.0/24 cp_ip=10.89.0.4
 pjsua=localhost/dra-voip/pjsua:x
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 g2_up() {
   echo "g2_up $* relays ${g2_relays:-2}" >>"$T/calls"
   printf '1 10.89.0.221 32 5060\n1 10.89.0.222 32 5060\n' >"$out/ua.list"
+  jq -n '{items: [{spec: {blocks: [{name: "b1", advertisedIP: "10.89.0.2", gateIngress: {port: 25101},
+    mediaFirst: 30000, mediaLast: 30099, kamailioSetID: 7}]}}, {spec: {blocks: [{name: "b2", advertisedIP: "10.89.0.3",
+    gateIngress: {port: 25202}, mediaFirst: 31000, mediaLast: 31099, kamailioSetID: 8}]}}]}' >"$out/endpointownerships.json"
   placing=()
+}
+finish() {
+  local rc=$?
+  echo "finish $rc" >>"$T/calls"
+  exit "$rc"
 }
 step() { echo "step $*" >>"$out/steps.txt"; }
 fail() {
@@ -53,7 +61,7 @@ fail() {
 # The polls do not wait on the fake sleep.
 wait_for() {
   local i
-  for i in {1..200}; do
+  for i in {1..40}; do
     "${@:3}" >/dev/null 2>&1 && return
     /bin/sleep 0.05
   done
@@ -89,8 +97,46 @@ SH
 cat >"$T/bin/podman" <<'SH'
 #!/bin/bash
 echo "podman $*" >>"$T/calls"
-cat "$T/ps" 2>/dev/null || true
+case $1 in
+ps) cat "$T/ps" 2>/dev/null || true ;;
+network) echo podman9 ;;
+unshare)
+  shift 2
+  exec "$@"
+  ;;
+esac
 SH
+# The fake tcpdump reads Kamailio's delete from a capture, unless
+# NO_DELETE. It sets its own SIGINT handler, as tcpdump does: bash cannot
+# trap a signal that a background job ignores from its start. The NG
+# capture ignores SIGINT with TCPDUMP_STUCK, and the bridge's exits with
+# TCPDUMP_EXIT.
+cat >"$T/bin/tcpdump" <<'PY'
+#!/usr/bin/env python3
+import os, signal, sys, time
+def log(line):
+    with open(os.environ["T"] + "/calls", "a") as f:
+        f.write(line + "\n")
+def stop(*_):
+    log("tcpdump stopped")
+    sys.stderr.write("0 packets captured\n")
+    sys.exit(0 if ng else int(os.environ.get("TCPDUMP_EXIT", "0")))
+if "-r" in sys.argv:
+    if not os.environ.get("NO_DELETE"):
+        print("....d7:command6:delete7:call-id")
+    sys.exit(0)
+ng = "10.89.0.221" not in sys.argv[-1]
+log("tcpdump " + " ".join(sys.argv[1:]))
+signal.signal(signal.SIGINT, signal.SIG_IGN if ng and os.environ.get("TCPDUMP_STUCK") else stop)
+with open(os.environ["T"] + "/pid", "w") as f:
+    f.write(str(os.getpid()))
+print("packets", flush=True)
+if not os.environ.get("TCPDUMP_DEAF"):
+    sys.stderr.write("listening on " + sys.argv[2] + "\n")
+    sys.stderr.flush()
+while True:
+    time.sleep(0.05)
+PY
 # The fake sleep keeps how long it was asked to sleep, the triggers there
 # were, and when the sleep would end, in seconds after the call step.
 cat >"$T/bin/sleep" <<'SH'
@@ -146,6 +192,42 @@ grep -qx "go CGO_ENABLED=0 build -o $T/out/bin/sipua ./test/media/cmd/sipua" "$T
 grep -qx "podman ps --filter network=dravoip-g1-g2-sipcase --filter ancestor=localhost/dra-voip/pjsua:x --format {{.Names}}" \
   "$T/calls" || fail "no check for pjsua containers: $(cat "$T/calls")"
 
+# Both captures listen before sipcase kind and get SIGINT after it.
+for f in bridge ng; do
+  if [[ $(cat "$T/out/capture/$f.pcap") != packets || $(ls "$T/out/capture") == *.p[ai]* ]] || ! grep -qx "0 packets captured" "$T/out/capture/$f.stderr"; then
+    fail "capture $f: $(ls "$T/out/capture")"
+  fi
+done
+g='port 25101 or port 25202 or ip[6:2] & 0x1fff != 0'
+order=$(grep -n -e '^tcpdump' -e '^sipcase kind' "$T/calls" | cut -d: -f2- | sed 's/^sipcase kind.*/sipcase kind/' | paste -sd'|')
+[[ $order == "tcpdump -i podman9 --immediate-mode -B 16384 -s 0 -U -w - udp and (host 10.89.0.221 or host 10.89.0.222 or (host 10.89.0.4 and ($g)))|tcpdump -i podman9 --immediate-mode -B 16384 -s 0 -U -w - udp and host 10.89.0.4 and ($g)|sipcase kind|tcpdump stopped|tcpdump stopped" ]] ||
+  fail "captures and kind: $order"
+# Each filter, read by the real tcpdump, takes from a capture of six
+# packets only those of its own: SIP, RTP, NG and both fragments of an
+# NG reply on the bridge, the NG alone on the NG capture.
+python3 - "$T/six.pcap" <<'PY'
+import struct, sys
+def udp(src, dst, sport, dport, frag=0):
+    ip = lambda a: bytes(int(x) for x in a.split("."))
+    u = struct.pack("!HHHH", sport, dport, 16, 0) + b"datadata"
+    h = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(u), 1, frag, 64, 17, 0, ip(src), ip(dst))
+    f = b"\x02" * 12 + b"\x08\x00" + h + u
+    return struct.pack("<IIII", 0, 0, len(f), len(f)) + f
+with open(sys.argv[1], "wb") as f:
+    f.write(struct.pack("<IHHiIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+    for d in [("10.89.0.221", "10.89.0.4", 5060, 5060), ("10.89.0.2", "10.89.0.222", 30000, 4000),
+              ("10.89.0.4", "10.89.0.2", 40000, 25101), ("10.89.0.4", "10.89.0.3", 53, 53),
+              ("10.89.0.2", "10.89.0.4", 25101, 40000, 0x2000), ("10.89.0.2", "10.89.0.4", 0, 0, 2)]:
+        f.write(udp(*d))
+PY
+mapfile -t filters < <(sed -n 's/^tcpdump .* -w - //p' "$T/calls")
+want=(5 3)
+for i in 0 1; do
+  # tcpdump reads standard input, which AppArmor allows anywhere.
+  n=$(tcpdump -nn -r - "${filters[i]}" <"$T/six.pcap" 2>/dev/null | wc -l)
+  ((n == want[i])) || fail "filter ${filters[i]} takes $n of the six packets, want ${want[i]}"
+done
+
 drive ng13-refused T0_AGO=40
 ((rc == 0)) || fail "ng13: exit $rc: $(cat "$T/out/steps.txt")"
 grep -qx "sipcase $kind -a $T/out/scripts/ua-a.json" "$T/calls" || fail "ng13: kind: $(cat "$T/calls")"
@@ -179,6 +261,38 @@ drive m13-refuse
 rm "$T/ps"
 ((rc == 1)) || fail "a pjsua container left: exit $rc"
 if grep -q '^sipcase kind' "$T/calls"; then fail "a pjsua container left: kind ran"; fi
+
+# A capture that never listens stops the run, and the trap stops it.
+drive m13-refuse TCPDUMP_DEAF=1
+((rc == 1)) || fail "a deaf capture: exit $rc"
+if [[ $(grep -c -e '^tcpdump stopped' "$T/calls") != 1 ]] || ! grep -qx 'finish 1' "$T/calls"; then
+  fail "a deaf capture: $(cat "$T/calls")"
+fi
+if grep -q '^sipcase kind' "$T/calls"; then fail "a deaf capture: kind ran"; fi
+
+# Without Kamailio's delete in the NG capture the captures run 10 s more,
+# then the run goes on.
+drive m13-refuse NO_DELETE=1
+if ((rc != 0)) || [[ $(grep -c '^0.5 ' "$T/sleeps") != 20 ]]; then
+  fail "no delete: exit $rc, slept $(paste -s "$T/sleeps")"
+fi
+
+# A tcpdump that fails, or that SIGINT does not end, leaves no capture
+# and fails the run, also of the slow refusal.
+drive m13-slow-refusal TCPDUMP_EXIT=3
+if ((rc != 1)) || [[ -e $T/out/capture/bridge.pcap || ! -e $T/out/capture/ng.pcap ]] ||
+  ! grep -q "the bridge capture's tcpdump exited with 3" "$T/out/steps.txt"; then
+  fail "a failed tcpdump: exit $rc, $(ls "$T/out/capture"), $(cat "$T/out/steps.txt")"
+fi
+drive m13-slow-refusal TCPDUMP_STUCK=1
+if ((rc != 1)) || [[ -e $T/out/capture/ng.pcap || ! -e $T/out/capture/bridge.pcap ]] || kill -0 "$(cat "$T/pid")" 2>/dev/null ||
+  ! grep -q "the ng capture's tcpdump exited with 137" "$T/out/steps.txt"; then
+  fail "a stuck tcpdump: exit $rc, $(ls "$T/out/capture"), $(cat "$T/out/steps.txt")"
+fi
+
+drive m13-refuse RT=docker
+((rc == 1)) || fail "docker: exit $rc, want 1"
+if [[ -e $T/calls ]]; then fail "docker: $(cat "$T/calls")"; fi
 
 drive m13
 ((rc == 2)) || fail "variant m13: exit $rc, want 2"
