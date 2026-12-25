@@ -65,18 +65,26 @@ func TestReplyByCookie(t *testing.T) {
 	// A late reply to another request comes first.
 	addr := gate(t, func(cookie string) []string { return []string{"other d6:result2:oke", cookie + " d6:result2:oke"} })
 	silent := gate(t, func(string) []string { return nil })
+	c, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := c.LocalAddr().String()
+	_ = c.Close()
 	file := filepath.Join(t.TempDir(), "requests.jsonl")
 	reqs := `{"name": "a", "entries": [["dra-request-id", "r1"], ["command", "offer"], ["dra-request-id", "r2"]]}
 {"name": "b", "at": "300ms", "entries": [["command", "ping"]]}`
 	if err := os.WriteFile(file, []byte(reqs), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Only the silent gate's timeout is short: a stalled host must not
-	// make a reply from the other look lost.
+	// Only a gate that gives no reply has a short timeout: a stalled host
+	// must not make a reply from the other look lost.
 	for _, tc := range []struct {
 		addr, timeout, reply string
 		sends                int
-	}{{addr, "30s", " d6:result2:oke", 1}, {silent, "50ms", "", tries}} {
+	}{{addr, "30s", " d6:result2:oke", 1}, {silent, "50ms", "", tries}, {refused, "50ms", "", tries},
+		// The refusal is read by the next send.
+		{refused, "1ns", "", tries}} {
 		var out, errOut strings.Builder
 		start := time.Now()
 		if code := run(t.Context(), []string{"-ng", tc.addr, "-requests", file, "-claim", "u", "-epoch", epoch, "-timeout", tc.timeout}, &out, &errOut); code != 0 {
