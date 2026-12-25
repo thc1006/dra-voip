@@ -179,9 +179,12 @@ func NoNewGrant(m Reverted) g1.Observation {
 
 // Placement judges d14-placement: nodes, those of voip-controller's Pods,
 // are recorded and none is vm, the VM the snapshot and the revert act on.
-func Placement(nodes []string, vm string) g1.Observation {
+// err says that the record is not whole.
+func Placement(nodes []string, err error, vm string) g1.Observation {
 	var voids []string
 	switch {
+	case err != nil:
+		voids = append(voids, err.Error())
 	case len(nodes) == 0:
 		voids = append(voids, "no node of voip-controller was recorded before the snapshot")
 	case slices.Contains(nodes, vm):
@@ -191,14 +194,31 @@ func Placement(nodes []string, vm string) g1.Observation {
 }
 
 // RelayGone judges d14-relay-gone: containers, those of relay-1 that
-// crictl listed on the worker after the revert, are none. Else it is void,
-// and what fails in the run still fails it.
-func RelayGone(containers string) g1.Observation {
+// crictl listed on the worker after the revert, are none. Else, or when
+// err says that the list is not whole, it is void.
+func RelayGone(containers []string, err error) g1.Observation {
 	var voids []string
-	if c := strings.TrimSpace(containers); c != "" {
-		voids = append(voids, "relay-1 runs on the worker after the revert: "+c)
+	switch {
+	case err != nil:
+		voids = append(voids, err.Error())
+	case len(containers) > 0:
+		voids = append(voids, "relay-1 runs on the worker after the revert: "+strings.Join(containers, " "))
 	}
 	return g1.NewObservation("d14-relay-gone", nil, voids)
+}
+
+// listed returns the words of dir's file name before its last line, which
+// d14lab.sh writes as "listed" once it has them all.
+func listed(dir, name string) ([]string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return nil, err
+	}
+	words, whole := strings.CutSuffix(string(b), "listed\n")
+	if !whole {
+		return nil, fmt.Errorf("%s does not end with the line listed", name)
+	}
+	return strings.Fields(words), nil
 }
 
 // reverted reads what a memory variant of D14 left in dir.
@@ -268,7 +288,7 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 		}
 		return nil
 	}
-	if _, err := os.Stat(filepath.Join(dir, "relay-1-crictl.txt")); err != nil {
+	if _, err := listed(dir, "relay-1-crictl.txt"); err != nil {
 		ret.Lacks = append(ret.Lacks, "relay-1's containers there were not read")
 	}
 	if !started.IsZero() && len(r.Record) == 0 && !bytes.Contains(log, []byte("dra-voip-node: ")) {
@@ -304,14 +324,14 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 
 // D14 judges the run of test/e2e/g3/d14.sh, or of a lab variant, in dir
 // with D07's checks of the node's return and StaleReason; a lab variant
-// first by Placement, and by Placement alone when it is void.
+// first by Placement, and by Placement alone when it is void, then by
+// RelayGone. The file variant names the variant.
 func D14(dir string) ([]g1.Observation, error) {
-	variant := "before-grant"
-	if b, err := os.ReadFile(filepath.Join(dir, "variant")); err == nil {
-		variant = strings.TrimSpace(string(b))
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	b, err := os.ReadFile(filepath.Join(dir, "variant"))
+	if err != nil {
 		return nil, err
 	}
+	variant := strings.TrimSpace(string(b))
 	point, memory := memoryPoints[variant]
 	if !memory && variant != "before-grant" && variant != "disk" {
 		return nil, fmt.Errorf("variant %q", variant)
@@ -322,12 +342,9 @@ func D14(dir string) ([]g1.Observation, error) {
 		if err := readJSON(filepath.Join(dir, "snapshot.json"), &snapshot); err != nil {
 			return nil, err
 		}
-		nodes, err := os.ReadFile(filepath.Join(dir, "controller-node.txt"))
-		if err != nil {
-			return nil, err
-		}
+		nodes, err := listed(dir, "controller-node.txt")
 		// A run that Placement voids may lack the files below.
-		p := Placement(strings.Fields(string(nodes)), snapshot.VM)
+		p := Placement(nodes, err, snapshot.VM)
 		if p.Result == "void" {
 			return []g1.Observation{p}, nil
 		}
@@ -360,14 +377,7 @@ func D14(dir string) ([]g1.Observation, error) {
 	_, err = os.Stat(filepath.Join(dir, "node-back"))
 	r.Restarted = err == nil
 	if variant != "before-grant" {
-		relay1, err := os.ReadFile(filepath.Join(dir, "relay-1-crictl.txt"))
-		switch {
-		case err == nil:
-			obs = append(obs, RelayGone(string(relay1)))
-		// d14Return notes one that was not written.
-		case memory || r.Restarted || !errors.Is(err, fs.ErrNotExist):
-			return nil, err
-		}
+		obs = append(obs, RelayGone(listed(dir, "relay-1-crictl.txt")))
 	}
 	switch {
 	case len(epochs.Items) > 0:
@@ -387,7 +397,7 @@ func D14(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
-	r.Whole = err == nil
+	r.Whole = err == nil && len(r.Slices) > 0
 	r.Quarantines = quarantines.Items
 	r.Killed, r.Relay = g1.Killed(relay)
 	stale := StaleReason(node, r.Blocks, before.Items, quarantines.Items)
