@@ -144,19 +144,31 @@ func TestOpen(t *testing.T) {
 
 func TestSetUpVoid(t *testing.T) {
 	r, _ := m01Run(t)
-	r.Bridge = nil
 	for _, c := range []struct {
 		voids []string
 		want  string
 	}{
 		{[]string{"topology.json missing", "sip.log missing"}, "topology.json missing; sip.log missing"},
-		{nil, "ua-a got no 200 to its INVITE; the bridge capture: no INVITE from 10.77.0.21:5060 to 10.77.0.10:5060"},
+		{nil, "ua-a got no 200 to its INVITE"},
 	} {
 		r.Voids = c.voids
 		if _, _, _, voids := r.setUp(m13Length); strings.Join(voids, "; ") != c.want {
 			t.Errorf("setUp() with Voids %q: voids %q, want %q", c.voids, voids, c.want)
 		}
 	}
+}
+
+// unread returns r without its bridge capture.
+func unread(r Run) Run {
+	r.Bridge, r.BridgeStats, r.BridgeStderr = nil, capture.Stats{}, ""
+	return r
+}
+
+// without returns r whose bridge capture lacks each datagram that starts
+// with prefix.
+func without(r Run, prefix string) Run {
+	r.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte(prefix)) })
+	return r
 }
 
 func TestMedia(t *testing.T) {
@@ -371,8 +383,9 @@ func TestKept(t *testing.T) {
 			"BlockQuarantine q-1 holds block block-1 for UnplannedEnd"},
 	} {
 		r.Epochs, r.Quarantines = tc.epochs, tc.quarantines
-		if got := strings.Join(r.kept(c), "; "); got != tc.want {
-			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		fails, voids := r.kept(c)
+		if got := strings.Join(fails, "; "); got != tc.want || voids != nil {
+			t.Errorf("%s: got %q, void %q; want %q", tc.name, got, voids, tc.want)
 		}
 	}
 }

@@ -17,6 +17,7 @@ limitations under the License.
 package sip
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -30,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/rtp"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -79,18 +81,39 @@ type call struct {
 	Keys     map[string]string // of its first offer to Relay
 	Legs     judge.Legs
 	Captured []judge.Judgment
+	// Lacks says why the relay or the legs are not known. Lost says why
+	// the capture may have lost a packet of the call. Both are "" if not.
+	Lacks, Lost string
 }
 
 // open finds r's call, planned to last length, in the bridge capture.
+// With an error the call holds what was found of it.
 func (r Run) open(length time.Duration) (call, error) {
+	id := r.callID()
+	if id == "" {
+		return call{}, fmt.Errorf("no INVITE of %s that starts a call", r.A.Name)
+	}
 	relay, keys, err := g0a.ChosenRelay(r.Bridge, r.Topology, g0a.Call{Caller: r.A.Name, Callee: r.B.Name, Duration: length})
 	if err != nil {
-		return call{}, err
+		return call{ID: id}, err
 	}
 	c := call{ID: keys["call-id"], Relay: relay, Keys: keys}
 	d := judge.Direction{CallID: c.ID, From: r.A.Name, To: r.B.Name}
 	c.Captured, c.Legs, err = CaptureJudges(r.Bridge, "bridge", r.Topology, d, length, relay)
 	return c, err
+}
+
+// callID returns the Call-ID of the INVITE with which ua-a starts a call,
+// one without a To tag, in the bridge capture, or "".
+func (r Run) callID() string {
+	a, _ := r.Topology.UA(r.A.Name)
+	kam := netip.AddrPortFrom(r.Topology.Kamailio.IP, r.Topology.SIPPort)
+	for _, u := range r.Bridge {
+		if m, err := sipmsg.Parse(u.Payload); err == nil && m.IsRequest && m.Method == "INVITE" && m.ToTag == "" && u.Dst == kam && u.Src.Addr() == a.IP {
+			return m.CallID
+		}
+	}
+	return ""
 }
 
 // setUp returns t0 and the CSeq of ua-a's INVITE from its sip.log, and
@@ -100,14 +123,22 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, first uint32, c call, vo
 		return t0, first, c, r.Voids
 	}
 	t0, first, ok := established(r.A.SIP)
-	c, err := r.open(length)
 	if !ok {
-		voids = append(voids, "ua-a got no 200 to its INVITE")
+		return t0, first, c, []string{"ua-a got no 200 to its INVITE"}
 	}
-	if err != nil {
-		voids = append(voids, "the bridge capture: "+err.Error())
+	c, err := r.open(length)
+	c.Lost = r.bridgeLost()
+	switch {
+	case err == nil:
+	case c.Lost != "":
+		c.Lacks = c.Lost
+	default:
+		c.Lacks = "the bridge capture: " + err.Error()
 	}
-	return t0, first, c, voids
+	if c.ID == "" {
+		c.Lost = c.Lacks
+	}
+	return t0, first, c, nil
 }
 
 // bridgeLost returns why r's bridge capture may have lost a packet, or ""
@@ -160,13 +191,15 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 		up, down netip.AddrPort
 	}{{r.A, r.B, c.Legs.RelayForCaller.RTP, c.Legs.Callee.RTP}, {r.B, r.A, c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP}} {
 		s, h := d.s, d.h
-		key := judge.DirKey(s.Name, c.Relay.Name, h.Name)
+		key := judge.DirKey(s.Name, cmp.Or(c.Relay.Name, "?"), h.Name)
 		if err := ArrivalGap(h.In, from, to); err != nil {
 			fails = append(fails, key+": "+err.Error())
 		}
 		ms, ok := r.Batch.DDirMs[key]
 		bound := time.Duration(ms * float64(time.Millisecond))
 		switch tr := judge.DirTransit(key, legs, "bridge", d.up, "bridge", d.down); {
+		case c.Lacks != "":
+			voids = append(voids, key+": "+c.Lacks)
 		case !ok:
 			voids = append(voids, "the oracle has no transit bound for "+key)
 		case len(tr.Times) > 0 && tr.Max > bound:
@@ -207,20 +240,26 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 }
 
 // kept returns why the relay of c no longer has the Claim UID and epoch
-// of its first offer at the end of r, or why its block is quarantined.
-func (r Run) kept(c call) []string {
+// of its first offer at the end of r, or why its block is quarantined;
+// and why the bridge capture may have lost that offer.
+func (r Run) kept(c call) (fails, voids []string) {
+	switch {
+	case c.Keys == nil && c.Lost != "":
+		return nil, []string{c.Lost}
+	case c.Keys == nil:
+		return []string{c.Lacks}, nil
+	}
 	claim, epoch := c.Keys["dra-claim-uid"], c.Keys["dra-relay-epoch"]
 	i := slices.IndexFunc(r.Epochs, func(re v1alpha1.RelayEpoch) bool { return re.Spec.ClaimUID == claim && re.Spec.Epoch == epoch })
 	if i < 0 {
-		return []string{fmt.Sprintf("no RelayEpoch has Claim UID %s and epoch %s at the end", claim, epoch)}
+		return []string{fmt.Sprintf("no RelayEpoch has Claim UID %s and epoch %s at the end", claim, epoch)}, nil
 	}
-	var fails []string
 	for _, q := range r.Quarantines {
 		if q.Spec.Block == r.Epochs[i].Spec.Block {
 			fails = append(fails, fmt.Sprintf("BlockQuarantine %s holds block %s for %s", q.Name, q.Spec.Block, q.Spec.Reason))
 		}
 	}
-	return fails
+	return fails, nil
 }
 
 // cut returns why the sip.log of one of uas may lack messages: its sipua

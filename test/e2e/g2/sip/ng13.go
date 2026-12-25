@@ -17,6 +17,7 @@ limitations under the License.
 package sip
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -25,7 +26,6 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
-	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
@@ -83,9 +83,9 @@ func passedOn(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uin
 func unsent(udps []capture.UDP, kam, a netip.AddrPort, relays []netip.AddrPort, callID string, cs []uint32) (fails, voids []string) {
 	var reqs []ngstream.Message
 	for _, relay := range relays {
-		rs, err := g2.KamailioRequests(udps, kam.Addr(), relay, callID)
+		rs, err := requests(udps, kam.Addr(), relay, callID)
 		if err != nil {
-			return nil, []string{"the bridge capture: " + err.Error()}
+			voids = append(voids, "the bridge capture: "+err.Error())
 		}
 		reqs = append(reqs, rs...)
 	}
@@ -153,15 +153,20 @@ func NG13(r Run) (obs []g1.Observation, notes []string) {
 	ng, ngVoids := unsent(r.Bridge, kam, aSIP, relays, c.ID, cs)
 	// A message the capture lost may be an NG request or a session timer.
 	sipVoids := cut(r.A, r.B)
-	if lost := r.bridgeLost(); lost != "" {
+	lost := c.Lost
+	if _, ok := firstSIP(r.Bridge, aSIP, kam, c.ID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "BYE" }); !ok {
+		lost = cmp.Or(lost, "the bridge capture has no BYE from ua-a")
+	}
+	if lost != "" {
 		ngVoids, sipVoids = append(ngVoids, lost), append(sipVoids, lost)
 	}
 	media, mediaVoids, notes := r.media(c, t0.Add(time.Second), t0.Add(ng13Length-time.Second))
 	sip := slices.Concat(ng13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock), passedOn(r.Bridge, kam, bSIP, c.ID, cs), timerFree(r.Bridge, c.ID))
+	block, blockVoids := r.kept(c)
 	return []g1.Observation{
 		g1.NewObservation("ng13-sip", sip, sipVoids),
 		g1.NewObservation("ng13-ng", ng, ngVoids),
 		g1.NewObservation("ng13-media", media, mediaVoids),
-		g1.NewObservation("ng13-block", r.kept(c), nil),
+		g1.NewObservation("ng13-block", block, blockVoids),
 	}, notes
 }
