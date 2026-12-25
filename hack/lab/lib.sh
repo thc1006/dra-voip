@@ -449,14 +449,14 @@ clock_probes() {
 
 # g2_record writes the record of the G2 path into $1, its log lines
 # too: Kamailio's g2.cfg, UA list, kamailio -c log, logs and restart
-# counts, the stage's g2.cfg hash, the executor's log, the SetAuthorities,
-# ControlTerms and RelayEpochs, each epoch's NG journal, 10 s of clock
-# probes to each VM, and last each worker's state.db. It reads
-# no VM that OUT/skipped.txt names, and no journal of a claim UID that is
-# not a UID.
+# counts, the stage's g2.cfg hash, the executor's log and Events, the log
+# of each relay whose container ran, the SetAuthorities, ControlTerms and
+# RelayEpochs, each epoch's NG journal, 10 s of clock probes to each VM,
+# and last each worker's state.db. It reads no VM that OUT/skipped.txt
+# names, and no journal of a claim UID that is not a UID.
 # A failed step does not stop the others; then it returns 1.
 g2_record() {
-  local skipped=$out/skipped.txt out=$1 rc=0 n m c node uid w
+  local skipped=$out/skipped.txt out=$1 rc=0 n m c node uid w pods
   g2_config "$out" || rc=1
   k exec -n kamailio deploy/kamailio -c kamailio -- cat /etc/kamailio/dra-voip/ua.list >"$out/kamailio/ua.list" || rc=1
   g2cfg_sha256 "$stage/chart/files/g2.cfg" >"$out/stage-g2.cfg.sha256" || rc=1
@@ -468,6 +468,13 @@ g2_record() {
   m=$(kamailio_restarts) || rc=1
   printf '%s\n' "$n" "$m" >"$out/logs/kamailio-restarts.txt" || rc=1
   k logs -n kamailio deploy/kamailio -c executor >"$out/logs/executor.log" || rc=1
+  k get events -n kamailio -o json >"$out/events.json" || rc=1
+  pods=$(k get pods -A -o json) || rc=1
+  while read -r node n c; do
+    grep -q "^$node " "$skipped" 2>/dev/null && continue
+    k logs -n "$n" "$c" -c relay >"$out/logs/relay-$n-$c.log" || rc=1
+  done < <(jq -r '.items[] | select(any(.status.containerStatuses[]?; .name == "relay" and .containerID)) |
+    "\(.spec.nodeName) \(.metadata.namespace) \(.metadata.name)"' <<<"$pods")
   for c in setauthorities controlterms relayepochs; do k get "$c" -o json >"$out/$c.json" || rc=1; done
   while read -r node uid; do
     grep -q "^$node " "$skipped" 2>/dev/null && continue

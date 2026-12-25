@@ -79,15 +79,20 @@ func replace(old, new string) func(string) string {
 // kamailio-restarts.txt, which the run predates, and its Kamailio Pod with
 // another Pod and a ResourceSlice in pods.json. The SetAuthorities, the
 // ControlTerm, the voip-controller Pod and the clock probes, cut to two
-// probes each, are of a later run; those of the UAs' VMs are cp's. kubectl exec cat of the
-// Pod's g2.cfg has no final newline, and stage-g2.cfg.sha256 is
-// g2cfg_sha256 of the stage's file, which has one.
+// probes each, are of a later run; those of the UAs' VMs are cp's.
+// relay-1's log is the first lines of a relay's, and events.json has the
+// Events of a Kamailio Pod on kind. kubectl exec cat of the Pod's g2.cfg
+// has no final newline, and stage-g2.cfg.sha256 is g2cfg_sha256 of the
+// stage's file, which has one.
 func TestNoteG2(t *testing.T) {
 	const (
 		cfg       = "record/g2/kamailio/g2.cfg"
 		sets      = "record/g2/setauthorities.json"
 		term      = "record/g2/controlterms.json"
 		probe     = "record/g2/clock/probe-"
+		events    = "record/g2/events.json"
+		relayLog  = "record/g2/logs/relay-voip-ns1-relay-1.log"
+		relayID   = "containerd://4cbc4809552eff3657bd5eca93855e7e56aa4f6c4dad9d92da9cf3e9e80db86f"
 		forbidden = "\t\txlog(\"L_WARN\", \"G2-FORBIDDEN src=$proto:$si:$sp ci=$ci\\n\");\n"
 		kamailio  = "sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4"
 		config    = "sha256:2bf345ca641c467474ec150d7d7d6ee22490220b3c0ba453dce636f6bd58d436"
@@ -95,6 +100,7 @@ func TestNoteG2(t *testing.T) {
 		labID     = `"imageID": "ghcr.io/kamailio/kamailio-ci@` + kamailio + `"`
 	)
 	none := func(string) string { return `{"items": []}` }
+	skipped := func(string) string { return "worker-a 10.78.0.11\n" }
 	for _, tc := range []struct {
 		name  string
 		edits map[string]func(string) string
@@ -145,6 +151,14 @@ func TestNoteG2(t *testing.T) {
 			want: "the clock probe of cp: no probe or no final line"},
 		{name: "a worker whose VM did not answer", edits: map[string]func(string) string{probe + "worker-b.txt": nil,
 			"record/skipped.txt": func(string) string { return "worker-b 10.78.0.12\n" }}},
+		{name: "no Events", edits: map[string]func(string) string{events: nil}, want: "events.json: open "},
+		{name: "no Event of the executor", edits: map[string]func(string) string{events: replace(`"component": "voip-kamailio-executor"`, `"component": "kubelet"`)},
+			want: "events.json has no Event of the executor"},
+		{name: "no log of a relay", edits: map[string]func(string) string{relayLog: nil}, want: "relay-voip-ns1-relay-1.log: no such file"},
+		{name: "a relay whose VM did not answer", edits: map[string]func(string) string{relayLog: nil, probe + "worker-a.txt": nil, "record/skipped.txt": skipped}},
+		// As in a case that places no call.
+		{name: "a relay whose container never ran", edits: map[string]func(string) string{relayLog: nil,
+			"pods.json": replace(relayID, "")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, pods := g2Record(t, tc.edits)
@@ -178,10 +192,14 @@ func TestNoteG2(t *testing.T) {
 			if g := r.G2; g == nil || g.WitnessSource != wantG2.WitnessSource || g.UAListSHA256 != wantG2.UAListSHA256 || g.ExecutorImage != wantG2.ExecutorImage {
 				t.Errorf("g2 = %+v, want %+v", g, wantG2)
 			}
-			for id, path := range map[runjson.ID]runjson.RelPath{r.G2.SetAuthority: sets, r.G2.ControlTerm: term} {
+			for id, path := range map[runjson.ID]runjson.RelPath{r.G2.SetAuthority: sets, r.G2.ControlTerm: term, "g2-events": events} {
 				if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == id && f.Path == path && f.Kind == "api-snapshot" }) {
 					t.Errorf("files %+v, want %s as %q", r.Files, path, id)
 				}
+			}
+			_, removed := tc.edits[relayLog]
+			if listed := slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.Path == relayLog }); listed == removed {
+				t.Errorf("run.json lists relay-1's log: %t", listed)
 			}
 		})
 	}

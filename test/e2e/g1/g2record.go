@@ -128,17 +128,66 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 		}
 		*o.to = o.id
 	}
-	return errors.Join(append(errs, r.noteClocks(dir))...)
+	return errors.Join(append(errs, r.noteClocks(dir), r.noteEvents(dir), r.noteRelayLogs(dir, pods))...)
+}
+
+// noteEvents lists in r the Events of Kamailio's namespace. The executor
+// records one when it first admits calls, so none of its own is an error.
+func (r *VariantRun) noteEvents(dir string) error {
+	const file = "record/g2/events.json"
+	b, err := os.ReadFile(filepath.Join(dir, file))
+	var l corev1.EventList
+	if err == nil {
+		err = json.Unmarshal(b, &l)
+	}
+	if err != nil {
+		return fmt.Errorf("events.json: %w", err)
+	}
+	if !slices.ContainsFunc(l.Items, func(e corev1.Event) bool { return e.Source.Component == "voip-kamailio-executor" }) {
+		return errors.New("events.json has no Event of the executor")
+	}
+	return r.Save(dir, "g2-events", "api-snapshot", file, b)
+}
+
+// noteRelayLogs lists in r the log of each relay in the API snapshot pods
+// whose container ran on a VM that answered; one that is missing is an
+// error.
+func (r *VariantRun) noteRelayLogs(dir string, pods []byte) error {
+	var l struct{ Items []corev1.Pod }
+	if err := json.Unmarshal(pods, &l); err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range l.Items {
+		if vmSkipped(dir, p.Spec.NodeName) || !slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
+			return s.Name == "relay" && s.ContainerID != ""
+		}) {
+			continue
+		}
+		name := "relay-" + p.Namespace + "-" + p.Name
+		file := "record/g2/logs/" + name + ".log"
+		b, err := os.ReadFile(filepath.Join(dir, file))
+		if err == nil {
+			err = r.Save(dir, runjson.ID(name+"-log"), "container-log", file, b)
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// vmSkipped says whether g3.sh's record skipped vm, which did not answer.
+func vmSkipped(dir, vm string) bool {
+	skipped, _ := os.ReadFile(filepath.Join(dir, "record", "skipped.txt"))
+	return strings.Contains("\n"+string(skipped), "\n"+vm+" ")
 }
 
 // noteClocks lists in r the clock probes of the lab's VMs that g2_record
 // left in dir. It returns an error that names each VM without one, but
 // for those in skipped.txt, whose VMs did not answer.
 func (r *VariantRun) noteClocks(dir string) error {
-	skipped, _ := os.ReadFile(filepath.Join(dir, "record", "skipped.txt"))
 	var errs []error
 	for _, vm := range lab.G0b().VMs {
-		if strings.Contains("\n"+string(skipped), "\n"+vm.Name+" ") {
+		if vmSkipped(dir, vm.Name) {
 			continue
 		}
 		file := "record/g2/clock/probe-" + vm.Name + ".txt"

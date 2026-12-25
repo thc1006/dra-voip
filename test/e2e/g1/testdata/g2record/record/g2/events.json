@@ -1,0 +1,39 @@
+{
+  "apiVersion": "v1",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "count": 1,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-25T09:14:20Z",
+      "involvedObject": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "name": "kamailio-7966656f7c-knwn6",
+        "namespace": "kamailio"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-25T09:14:20Z",
+      "message": "Kamailio admits new calls: every set is applied in incarnation WBQLSOWXGQTX6F2YMAPD5MZU4L",
+      "metadata": {
+        "creationTimestamp": "2026-12-25T09:14:20Z",
+        "generateName": "kamailio-7966656f7c-knwn6.",
+        "name": "kamailio-7966656f7c-knwn6.x2jrx",
+        "namespace": "kamailio",
+        "resourceVersion": "1682",
+        "uid": "06874a37-6182-4d08-95d8-c85ede789b28"
+      },
+      "reason": "Opened",
+      "reportingComponent": "",
+      "reportingInstance": "",
+      "source": {
+        "component": "voip-kamailio-executor"
+      },
+      "type": "Normal"
+    }
+  ],
+  "kind": "List",
+  "metadata": {
+    "resourceVersion": ""
+  }
+}
