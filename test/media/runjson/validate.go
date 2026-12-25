@@ -1281,11 +1281,11 @@ var G2Guards = []string{"G2-EVIDENCE-SOURCE", "G2-SHARED-ADDRESS", "G2-UNLISTED-
 
 // GuardLines counts, in log, a Kamailio log of g2.cfg, the lines of
 // each of g2.cfg's guards and its G2-FORBIDDEN lines, one per 403 reply.
-// A log without G2-READY, as g2path.sh keeps when kubectl logs fails,
-// cannot be counted.
+// A log without G2-READY, as g2path.sh and g2_record keep when kubectl
+// logs fails, cannot be counted.
 func GuardLines(log string) (map[string]int64, int64, error) {
 	if !strings.Contains(log, "<script>: G2-READY") {
-		return nil, 0, errors.New("kamailio-kamailio.log has no G2-READY line, so its guard lines cannot be counted")
+		return nil, 0, errors.New("the log has no G2-READY line, so its guard lines cannot be counted")
 	}
 	lines := map[string]int64{}
 	for _, k := range G2Guards {
