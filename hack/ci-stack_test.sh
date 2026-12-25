@@ -56,7 +56,7 @@ FAKE
 chmod +x "$tmp/bin/gh" "$tmp/bin/sleep"
 export PATH="$tmp/bin:$PATH" GH_ARGV=$tmp/argv GH_FIXTURES=$tmp/fixtures GH_STOPPED=$tmp/stopped
 export GH_TOKEN=token DEFAULT_BRANCH=main GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH=$tmp/event.json \
-  GITHUB_REPOSITORY=o/r GITHUB_BASE_REF=layer-1 CI_STACK_TRIES=3
+  GITHUB_REPOSITORY=o/r GITHUB_BASE_REF=layer-1 GITHUB_RUN_ATTEMPT=1 CI_STACK_TRIES=3
 
 # event STACK [ACTION]: writes pull request 7's event, with STACK as its
 # stack.
@@ -105,6 +105,11 @@ lower='{"position": 1, "size": 3, "base": {"ref": "main", "sha": null}}'
 event "$top"
 answers null
 check "the stack in the event" "3 3 abc" 0
+event "$lower"
+answers "$top"
+GITHUB_RUN_ATTEMPT=2 check "a rerun after the stack changed" "3 3 abc" 1
+answers fail
+GITHUB_RUN_ATTEMPT=2 check "a rerun when gh fails" "" 3
 event null
 answers "$lower"
 check "the stack from the pull request" "1 3 " 1
