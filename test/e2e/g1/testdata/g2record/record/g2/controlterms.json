@@ -1,0 +1,41 @@
+{
+    "apiVersion": "v1",
+    "items": [
+        {
+            "apiVersion": "dra.voip/v1alpha1",
+            "kind": "ControlTerm",
+            "metadata": {
+                "annotations": {
+                    "helm.sh/resource-policy": "keep",
+                    "meta.helm.sh/release-name": "dra-voip",
+                    "meta.helm.sh/release-namespace": "dra-voip-system"
+                },
+                "creationTimestamp": "2026-12-25T12:04:34Z",
+                "generation": 3,
+                "labels": {
+                    "app.kubernetes.io/managed-by": "Helm"
+                },
+                "name": "kamailio-0",
+                "resourceVersion": "1629",
+                "uid": "c0866cac-62eb-4891-b7ee-dbbe08d404d3"
+            },
+            "spec": {
+                "term": 2
+            },
+            "status": {
+                "admission": "Open",
+                "admissionReason": "every set is applied in incarnation N5DBRSRQ54YPZVWWSCHKAAKPRV",
+                "fenceAck": {
+                    "incarnation": "N5DBRSRQ54YPZVWWSCHKAAKPRV",
+                    "term": 2,
+                    "time": "2026-12-25T12:04:48Z"
+                },
+                "incarnation": "N5DBRSRQ54YPZVWWSCHKAAKPRV"
+            }
+        }
+    ],
+    "kind": "List",
+    "metadata": {
+        "resourceVersion": ""
+    }
+}
