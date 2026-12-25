@@ -786,7 +786,8 @@ func TestCoolingFromEarlierBoot(t *testing.T) {
 		tn.Media = func(context.Context, string) (MediaCount, error) { return MediaCount{Handle: 1, Table: 5}, c.first }
 		ctx := context.Background()
 		tn.Boottime = func() int64 { return int64(time.Hour) }
-		err = tn.FinishCooling(ctx)
+		// As in each round of the node, Clean goes first.
+		err = errors.Join(tn.Clean(ctx), tn.FinishCooling(ctx))
 		if b := tn.block(t); err != nil || b.State != "Cooling" || b.StateBootID != tn.BootID || b.StateBoottime != int64(time.Hour) || b.CoolingBase != 0 || b.CoolingTable != c.handles {
 			t.Errorf("%s: first round %v, block %+v; want Cooling since now in this boot from base 0 in table %d", c.name, err, b, c.handles)
 		}
