@@ -447,6 +447,12 @@ func TestM13(t *testing.T) {
 		r.A.SIP, r.Unread = nil, map[string]string{"capture/bridge.pcap": "missing or empty", "ua-a/out/sip.log": "missing or empty"}
 		return r
 	}
+	noLog := func(r Run) Run {
+		r.A.SIP, r.Unread = nil, map[string]string{"ua-a/out/sip.log": "missing or empty"}
+		return r
+	}
+	ends := cut
+	ends.A.SIP = r.A.SIP
 	short, noJournal, noQuery := r, held, held
 	short.B.SIP = r.B.SIP[:1]
 	odd := short
@@ -470,6 +476,8 @@ func TestM13(t *testing.T) {
 		{"no 200 captured, a delete before the BYE, no RelayEpoch", noEpoch, "fail fail void void fail"},
 		{"a garbled NG datagram and a delete before the BYE", garbledEarly, "fail fail holds holds holds"},
 		{"no BYE captured and a delete before it", cutEarly, "fail fail void holds holds"},
+		{"a capture that ends before the re-INVITEs", ends, "holds void void holds holds"},
+		{"no BYE captured, nor a 200, no sip.log of ua-a", noLog(without(without(r, "BYE "), "SIP/2.0 200 OK")), "void void void void holds"},
 		{"no topology.json", noTopology(r), "holds void void void void"},
 		{"no topology.json, a 486 of ua-b's", noTopology(busy), "fail void void void void"},
 		{"no topology.json, a silent second at ua-b", noTopology(silent), "holds void void void void"},

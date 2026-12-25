@@ -393,6 +393,17 @@ func TestNG13Unread(t *testing.T) {
 		r.B.SIP = slices.Clone(r.B.SIP)
 		edit(&r.B.SIP[slices.IndexFunc(r.B.SIP, func(l SIPLine) bool { return !l.Sent && l.Method == method })])
 	}
+	// until ends the capture 15 s after t0, or, with a dst, only what goes
+	// there, and drops ua-b's rtp-in.tsv.
+	until := func(dst netip.AddrPort) func(r *Run) {
+		return func(r *Run) {
+			end := r.A.SIP[2].At.Add(15 * time.Second)
+			r.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), func(u capture.UDP) bool {
+				return u.At.After(end) && (!dst.IsValid() || u.Dst == dst)
+			})
+			r.B.In, r.Unread = nil, map[string]string{"ua-b/out/rtp-in.tsv": "missing"}
+		}
+	}
 	for _, tc := range []struct {
 		name string
 		run  Run
@@ -466,6 +477,8 @@ func TestNG13Unread(t *testing.T) {
 		{"no BYE to ua-b", byeKept(r), nil, "fail holds holds holds"},
 		{"no BYE to ua-b, a fragment lost", lost, nil, "void void void holds"},
 		{"no BYE to ua-b, a capture that ends with ua-a's", ends, nil, "void void void holds"},
+		{"a capture that ends after 15 s, no rtp-in.tsv of ua-b", r, until(netip.AddrPort{}), "holds void void holds"},
+		{"that, but only the relay's packets to ua-b end", r, until(c.Legs.Callee.RTP), "holds holds fail holds"},
 		{"no BYE captured", without(r, "BYE "), nil, "void void holds holds"},
 		{"no BYE captured, a query", without(r, "BYE "), query, "void fail holds holds"},
 		{"a capture that starts at re-INVITE 2", started, nil, "void void void void"},
