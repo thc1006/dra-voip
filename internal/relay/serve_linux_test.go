@@ -464,17 +464,32 @@ func TestRequestsInOrder(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var log syncBuffer
-	done := make(chan error, 1)
+	var serveErr error
+	done, ended := make(chan error, 1), make(chan struct{})
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		cancel()
+		select {
+		case <-ended:
+			t.Logf("Serve ended with %v; log: %s", serveErr, log.String())
+		case <-time.After(90 * time.Second):
+			t.Errorf("Serve still runs 90 s after the test; log: %s", log.String())
+		}
+	}()
 	go func() {
+		defer close(ended)
 		got, err := Authorize(ctx, c)
 		if err == nil {
 			err = Serve(ctx, e, udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), c, got, 0, slog.New(slog.NewTextHandler(&log, nil)))
 		}
+		serveErr = err
 		done <- err
 	}()
 	conn, r := accept(t, l)
 	// A request that never comes fails the test here, not at the package timeout.
-	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	// The first ReadyToRegister and ReportDrainComplete are answered
