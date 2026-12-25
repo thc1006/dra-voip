@@ -150,10 +150,10 @@ func UpgradeRelaysKept(u Upgrade) g1.Observation {
 }
 
 // UpgradeBlocksKept judges upgrade-blocks-kept: after each step the
-// claims' allocations are those before the first step, when no device was
-// allocated to two claims, and so are the RelayEpochs, the devices' taints
-// and the BlockQuarantines, except after a rollback past HEAD's schema. It
-// is void without two allocated claims before the first step to compare.
+// claims' allocations are those before the first step, and so are the
+// RelayEpochs, the devices' taints and the BlockQuarantines, except after a
+// rollback past HEAD's schema. No device is allocated to two claims. It is
+// void without two allocated claims before the first step to compare.
 func UpgradeBlocksKept(u Upgrade) g1.Observation {
 	fails := doubled("before the first step", u.Before.Claims)
 	var voids []string
@@ -167,6 +167,7 @@ func UpgradeBlocksKept(u Upgrade) g1.Observation {
 			f, v := blocksKept(u.Before, u.After[s.name], "the steps up to the "+s.name)
 			fails, voids = append(fails, f...), append(voids, v...)
 		}
+		fails = append(fails, doubled("after the "+s.name, u.After[s.name].Claims)...)
 		if after := allocations(u.After[s.name].Claims); bothRead(u.Before, u.After[s.name], "resourceclaims") && !maps.Equal(before, after) {
 			fails = append(fails, fmt.Sprintf("claims allocated %v before the first step, %v after the %s", before, after, s.name))
 		}
