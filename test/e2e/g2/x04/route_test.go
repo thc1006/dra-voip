@@ -145,6 +145,8 @@ func TestRouteCapture(t *testing.T) {
 		{"whole", "holds", nil, false, nil},
 		{"a wrong request cut short", "void", []capture.UDP{ngRequestKeys("b", "offer", "a", "b", "b")}, true, nil},
 		{"labcap failed", "void", nil, false, map[string]string{"labcap.exit": "1\n"}},
+		{"labcap killed by SIGTERM", "void", nil, false, map[string]string{"labcap.exit": "143\n"}},
+		{"a wrong request beside a hole", "fail", []capture.UDP{ngRequestKeys("b", "offer", "a", "b", "b")}, false, map[string]string{"labcap.exit": "1\n"}},
 		{"no labcap.exit", "void", nil, false, map[string]string{"labcap.exit": ""}},
 		{"tcpdump failed", "void", nil, false, map[string]string{"capture/bridge.json": stop(1, 0, true, true)}},
 		{"tcpdump not signaled", "void", nil, false, map[string]string{"capture/bridge.json": stop(0, 0, true, false)}},
