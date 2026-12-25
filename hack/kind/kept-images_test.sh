@@ -21,7 +21,9 @@
 # gives an image the ID FAKE_ID, or else the ID its record has, and whose
 # image inspect fails when FAKE_ID is none. docker prints sha256: before an
 # ID and its node image build keeps no archive. The RTPengine build fails
-# when FAKE_BUILD_FAIL is set. Set VERBOSE=1 to print passing checks too.
+# when FAKE_BUILD_FAIL is set, and git ls-tree fails when FAKE_GIT is fail
+# and lists nothing when it is empty. Set VERBOSE=1 to print passing checks
+# too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -71,6 +73,14 @@ case $1 in
 esac
 FAKE
 cp "$tmp/bin/podman" "$tmp/bin/docker"
+cat >"$tmp/bin/git" <<FAKE
+#!/usr/bin/env bash
+if [[ \${FAKE_GIT:-} && \$* == *ls-tree* ]]; then
+  [[ \$FAKE_GIT == empty ]]
+  exit
+fi
+exec $(command -v git) "\$@"
+FAKE
 chmod +x "$tmp"/bin/* "$tree"/hack/*.sh "$tree"/hack/kind/*.sh
 echo _output >"$tree/.gitignore"
 git -C "$tree" init -q
@@ -193,6 +203,16 @@ run keep "$kept"
 FAKE_BUILD_FAIL=1 run keep "$kept"
 check "keep fails when a build fails" test "$rc" -ne 0
 check "keep that fails in a build leaves no older inputs" test ! -e "$kept/inputs"
+
+# Lines that match the hash of no file and of an empty listing.
+run keep "$kept"
+empty=$(sha256sum <<<'' | cut -d' ' -f1)
+printf '%s\n' "kind-node  podman" "kind-node $empty podman" "rtpengine  podman" "rtpengine $empty podman" >"$kept/inputs"
+for g in fail empty; do
+  FAKE_GIT=$g run take "$kept"
+  check "take with FAKE_GIT=$g takes nothing" took ""
+  check "take with FAKE_GIT=$g is told why" has "$kept has no kind-node that podman built from the files of HEAD"
+done
 
 # A git that cannot list HEAD's files.
 run keep "$kept"
