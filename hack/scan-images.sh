@@ -93,8 +93,9 @@ main() {
   # Global: the EXIT trap runs after main has returned.
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
-  "$bin" image --download-db-only --cache-dir "$tmp/cache" "${quiet[@]}"
-  "$bin" version --cache-dir "$tmp/cache" --format json >"$tmp/version.json"
+  # Without --config '', Trivy reads trivy.yaml from the working directory.
+  "$bin" image --download-db-only --cache-dir "$tmp/cache" --config '' "${quiet[@]}"
+  "$bin" version --cache-dir "$tmp/cache" --config '' --format json >"$tmp/version.json"
   jq -r '"Trivy \(.Version), vulnerability database of \(.VulnerabilityDB.UpdatedAt)"' "$tmp/version.json"
   for name; do
     id=$(jq -er .imageID "$root/_output/images/$name.json")

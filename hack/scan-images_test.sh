@@ -153,6 +153,7 @@ check "trivy is installed" test -x "$root/_output/bin/trivy-0.77.0"
 check "version and database time are printed" has "Trivy 0.77.0, vulnerability database of 2026-12-21T19:15:13Z" "$out"
 scans=$(grep -c -- '--input' "$tmp/trivy.log" || true)
 check "each image is scanned" test "$scans" -eq 2
+check "every command sets --config ''" test "$(grep -vc -- "--config ''" "$tmp/trivy.log")" -eq 0
 both=(--skip-db-update "--scanners vuln" --cache-dir --disable-telemetry "--config ''")
 for flag in "--severity HIGH,CRITICAL" --ignore-unfixed "--ignorefile $root/.trivyignore.yaml" "--exit-code 1" "${both[@]}"; do
   check "scan sets $flag" has "$flag" "$(grep -- --input "$tmp/trivy.log")"
