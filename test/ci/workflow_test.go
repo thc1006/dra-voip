@@ -1024,8 +1024,8 @@ func TestModulesDownloadedFirst(t *testing.T) {
 
 // curl --retry alone does not retry the 403 that GitHub's downloads
 // sometimes return, and its default waits of 1, 2 and 4 s were too short
-// for it in three runs (#2924). A POST keeps --retry alone: a 4xx there
-// means the request is wrong.
+// for it in three runs (#2924). A POST goes without --retry-all-errors: a
+// 4xx there means the request is wrong.
 func TestCurlRetriesAllErrors(t *testing.T) {
 	for name, j := range ciJobs(t) {
 		for _, s := range j.Steps {
@@ -1033,9 +1033,9 @@ func TestCurlRetriesAllErrors(t *testing.T) {
 				if !strings.Contains(line, "curl ") || !strings.Contains(line, "--retry ") || strings.Contains(line, "--data") {
 					continue
 				}
-				for _, flag := range []string{"--retry-all-errors", "--retry-delay "} {
-					if !strings.Contains(line, flag) {
-						t.Errorf("job %s: add %s to %s", name, strings.TrimSpace(flag), strings.TrimSpace(line))
+				for _, flag := range []string{"--retry-all-errors", "--retry-delay 10"} {
+					if !strings.Contains(strings.TrimSpace(line)+" ", flag+" ") {
+						t.Errorf("job %s: add %s to %s", name, flag, strings.TrimSpace(line))
 					}
 				}
 			}
