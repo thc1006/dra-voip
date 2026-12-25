@@ -36,7 +36,7 @@ import (
 // of the worker that a watch saw (Whole when the first two ran
 // throughout). Early is fault-hits.log just before relay-1 was deleted.
 // Unread says why Early or Nodes is not wholly known; only a relay-1 that
-// was never Ready needs them.
+// was never Ready or that died needs them.
 type Crashed struct {
 	Points   []string
 	Hits     []string
@@ -99,8 +99,7 @@ func (c Crashed) placed(name string, end uint64) (corev1.Pod, bool) {
 // D03Precondition judges d03-precondition: every fault point killed
 // dra-voip-node once, it restarted at least as often, the watches ran
 // throughout, and relay-1 was deleted. A point that was not hit does not
-// count when d03-relay-ready fails: a start that ends at one point does
-// not reach the next.
+// count when d03-relay-ready fails: a relay-1 that stops may not reach it.
 func D03Precondition(c Crashed) g1.Observation {
 	var voids []string
 	if len(c.Points) == 0 {
@@ -125,22 +124,23 @@ func D03Precondition(c Crashed) g1.Observation {
 }
 
 // RelayReady judges d03-relay-ready: relay-1 was Ready, and did not end
-// before it was deleted; one that did voids it. A relay-1 that was never
-// Ready fails it when a kill hit its start: it was on the worker, relay-2
-// was not, and a prepare, files or authorize point was hit, all before
-// relay-1 was deleted; sync and heartbeat need no grant. dra-voip-node must
-// have restarted at least as often as it was killed, and the watches run
-// throughout, with the worker Ready and holding relay-1's images. What is
-// missing voids it, as does an eviction or an image that kubelet does not
-// get.
+// before it was deleted. Another relay-1 fails it when a kill hit its
+// start: it was on the worker, relay-2 was not, and a prepare, files or
+// authorize point was hit, all before relay-1 was deleted; sync and
+// heartbeat need no grant. dra-voip-node must have restarted at least as
+// often as it was killed, and the watches run throughout, with the worker
+// Ready and holding relay-1's images. What is missing voids it, as does a
+// reason for which the Pod Failed, such as an eviction, or an image that
+// kubelet does not get.
 func RelayReady(c Crashed) g1.Observation {
 	const kind = "d03-relay-ready"
 	state, other := c.lastState()
+	unready := "no watched version of relay-1 was Ready" + state
 	switch {
 	case c.wasReady() && !c.died():
 		return g1.NewObservation(kind, nil, nil)
 	case c.wasReady():
-		return g1.NewObservation(kind, nil, []string{"relay-1 was Ready, but ended before it was deleted" + state})
+		unready = "relay-1 was Ready, but ended before it was deleted" + state
 	}
 	missing := slices.Concat(c.Unread, other)
 	if c.Restarts < len(c.Hits) {
@@ -167,7 +167,6 @@ func RelayReady(c Crashed) g1.Observation {
 	}) {
 		missing = append(missing, "no fault point of prepare, files or authorize was hit before relay-1 was deleted")
 	}
-	unready := "no watched version of relay-1 was Ready" + state
 	if len(missing) > 0 {
 		return g1.NewObservation(kind, nil, append([]string{unready}, missing...))
 	}
@@ -175,16 +174,16 @@ func RelayReady(c Crashed) g1.Observation {
 }
 
 // lastState describes relay-1 as it was at its end, and returns what
-// then kept it from running that no kill causes: an eviction, or an image
-// that a container waits for.
+// then kept it from running that no kill causes: a reason of the whole Pod,
+// such as an eviction, or an image that a container waits for.
 func (c Crashed) lastState() (state string, other []string) {
 	if c.ended() == 0 {
 		return "", nil
 	}
 	st := c.last().Status
 	state = strings.TrimRight(fmt.Sprintf("; it ended %s %s %s", st.Phase, st.Reason, st.Message), " ")
-	if st.Reason == "Evicted" {
-		other = append(other, "relay-1 was evicted")
+	if st.Phase == corev1.PodFailed && st.Reason != "" {
+		other = append(other, "relay-1 Failed as a Pod: "+st.Reason)
 	}
 	for _, cs := range slices.Concat(st.InitContainerStatuses, st.ContainerStatuses) {
 		if w := cs.State.Waiting; w != nil {
