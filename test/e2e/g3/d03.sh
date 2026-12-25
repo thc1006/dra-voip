@@ -42,7 +42,7 @@ ready() {
 }
 
 # until_ready SECONDS NS POD waits for POD to be Ready, and does not stop
-# the run when it is not: that is judged.
+# the run when it is not: the judge voids a run whose relay-1 never was.
 until_ready() {
   local end=$((SECONDS + $1))
   until ready "$2" "$3" || ((SECONDS >= end)); do sleep 2; done
