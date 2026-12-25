@@ -267,7 +267,7 @@ check "create records each node" json '[.nodes[] | .name + " " + .imageID + " " 
 check "create records etcd's data dir on tmpfs" json '.etcdDataDir + " " + .etcdDataFS' "/tmp/etcd tmpfs"
 check "create records the node image it used" json \
   '.nodeImage | [.record, .imageID, .digest, .archivePath, .archiveSHA256, .usedDigest] | join(" ")' \
-  "$KIND_NODE_IMAGE_RECORD id-1 sha256:built $tmp/kind-node-v1.38.0.tar $a256 sha256:used"
+  "node-image.json id-1 sha256:built kind-node-v1.38.0.tar $a256 sha256:used"
 configs=$(cd "$root" && sha256sum hack/kind/cluster.yaml hack/kind/pod-security.yaml | awk '{print $1}' | tr '\n' ' ')
 check "create records no state root without one" json .stateRoot null
 check "create records its config files" json \
@@ -302,7 +302,8 @@ check "with a state root: create uses the config it wrote" grep -qF -- "--config
 check "with a state root: create makes a directory a node" \
   test "$(cd "$tmp/sr/$name" && echo *)" == "control-plane worker worker2"
 check "with a state root: the directories are 0700" test "$(stat -c %a "$tmp/sr/$name/worker2")" == 700
-check "with a state root: create records it" json .stateRoot "$tmp/sr"
+check "with a state root: create records it" json .stateRoot sr
+check "with a state root: create records no path of the host" test "$(grep -cF "$tmp" "$tmp/out/cluster.json")" -eq 0
 # The node plugin's journal, which the host user cannot remove by itself.
 mkdir -p "$tmp/sr/$name/worker/journal/10001" && chmod 0500 "$tmp/sr/$name/worker/journal"
 DRAVOIP_KIND_STATE_ROOT=$tmp/sr run delete "$name" "$tmp/out"
@@ -375,7 +376,7 @@ rc=0
   "$(realpath --relative-to="$tmp" "$hack")/cluster.sh" create "$name" out) >/dev/null 2>"$tmp/err" || rc=$?
 err=$(<"$tmp/err")
 check "create by relative paths succeeds" test "$rc" -eq 0
-check "create by relative paths records the record's full path" json .nodeImage.record "$KIND_NODE_IMAGE_RECORD"
+check "create by relative paths records the record's name" json .nodeImage.record node-image.json
 fresh
 FAKE_RANGE=31000-31999 run create "$name" "$tmp/out"
 check "create records the NodePort range flag" json \
