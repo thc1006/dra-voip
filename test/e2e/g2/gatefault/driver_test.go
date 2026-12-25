@@ -456,7 +456,7 @@ func TestRunCase(t *testing.T) {
 	}
 	const (
 		captures = `capture backend.pcap lo -w - tcp port 2223
-capture gate.pcap any -w - udp port 2224
+capture gate.pcap any -w - udp port 2224 or (udp and ip[6:2] & 0x1fff != 0 and host 10.0.0.2 and host 10.0.0.1)
 capture gate-live.txt any -A udp port 2224
 `
 		left = `capture_stop backend.pcap
@@ -496,7 +496,7 @@ samples_stop w squatter.log
 		t.Run(tc.name, func(t *testing.T) {
 			out := t.TempDir()
 			script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
-j=$out/journal/u9 worker=w ns=ns tries=0 judged_rc=0
+j=$out/journal/u9 worker=w ns=ns cp_ip=10.0.0.1 tries=0 judged_rc=0
 mkdir -p "$j"
 echo hit >"$j/fault-hits.log"
 echo journal >"$j/ng.journal"
@@ -515,7 +515,7 @@ kc() {
   *metadata.uid*) echo p1 ;;
   *resourceclaim*) echo '{"metadata": {"uid": "u9"}, "status": {"allocation": {"devices": {"results": [{"device": "b1"}]}}}}' ;;
   *resourceslices*) echo '{"items": [{"spec": {"nodeName": "w", "devices": [{"name": "b1",
-    "attributes": {"gateIngressPort": {"int": 2224}, "relayBackendPort": {"int": 2223}}}]}}]}' ;;
+    "attributes": {"localIP": {"string": "10.0.0.2"}, "gateIngressPort": {"int": 2224}, "relayBackendPort": {"int": 2223}}}]}}]}' ;;
   *) echo '{}' ;;
   esac
 }

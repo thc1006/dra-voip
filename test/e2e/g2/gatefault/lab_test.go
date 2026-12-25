@@ -206,12 +206,12 @@ GATEFAULT_VARIANT=sigterm m10_drain`
 }
 
 // A lab run that fails after starting a capture stops tcpdump on R's VM
-// by its PID file there.
+// by its PID file there. Its filter reaches tcpdump in one piece.
 func TestLabCaptureStoppedOnExit(t *testing.T) {
 	out := t.TempDir()
 	script := `trap drv_exit EXIT
 pid_dir=$out
-capture c.txt lo -A udp
+capture c.txt lo -A "udp port 1 or (udp and ip[6:2] & 0x1fff != 0)"
 cp "$out/gatefault-c.txt.pid" "$out/tcpdump.pid"
 fail "an early way out"`
 	if b, _, err := labRun(t, out, script); err == nil || !strings.Contains(b, "an early way out") {

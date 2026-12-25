@@ -482,7 +482,10 @@ r_files() {
   step "the leak check and the captures"
   [[ -e $out/leaked-faults ]] || leaks
   capture backend.pcap lo -w - tcp port "$backend"
-  capture gate.pcap any -w - udp port "$gate"
+  # Only a datagram's first fragment has its ports. The gate answers a long
+  # reply in fragments.
+  gate_ip=$(jq -r .localIP.string "$out/r-attributes.json")
+  capture gate.pcap any -w - "udp port $gate or (udp and ip[6:2] & 0x1fff != 0 and host $gate_ip and host $cp_ip)"
   capture gate-live.txt any -A udp port "$gate"
 }
 
