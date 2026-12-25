@@ -24,56 +24,59 @@ import (
 	"slices"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
 // JudgeX04 judges the run of variant in dir, which x04lab.sh left as for
-// JudgeM12: x04-precondition, which decides alone when it does not hold,
+// JudgeM12: x04-precondition, which decides alone when it does not hold
+// and nothing else fails,
 // x04-order on the handover that handover.json names, x04-records,
 // x04-route, x04-a-planned-end, x04-a-c-isolation and, in a variant with
-// the node's restart, row 8,
-// x04-a-restart-identity and x04-b-control.
+// the node's restart, row 8, x04-a-restart-identity and x04-b-control. A
+// file that is missing or does not parse voids only the observations
+// that need it, so that what the others show of a driver that stopped
+// early still fails.
 func JudgeX04(dir, variant string) ([]g1.Observation, error) {
-	h, _, err := readHandover(dir)
+	steps, err := Steps(variant)
 	if err != nil {
 		return nil, err
 	}
-	pre, err := Precondition(dir)
-	if err != nil {
-		return nil, err
+	var obs []g1.Observation
+	add := func(kind string, judge func() (g1.Observation, error)) {
+		o, err := judge()
+		if err != nil {
+			o = g1.NewObservation(kind, nil, []string{g0a.MaskText(dir, err.Error())})
+		}
+		obs = append(obs, o)
 	}
-	rec, err := Records(dir, variant)
-	if err != nil {
-		return nil, err
+	// A void x04-precondition would hide what the others show.
+	add("x04-evidence", func() (g1.Observation, error) { return Precondition(dir) })
+	add("x04-order", func() (g1.Observation, error) {
+		h, _, err := readHandover(dir)
+		return Order(h), err
+	})
+	add("x04-records", func() (g1.Observation, error) { return Records(dir, variant) })
+	add("x04-route", func() (g1.Observation, error) { return Route(dir) })
+	add("x04-a-planned-end", func() (g1.Observation, error) { return PlannedEnd(dir, variant) })
+	add("x04-a-c-isolation", func() (g1.Observation, error) { return Isolation(dir, variant) })
+	if slices.Contains(steps, "8") {
+		add("x04-a-restart-identity", func() (g1.Observation, error) { return RestartIdentity(dir) })
+		add("x04-b-control", func() (g1.Observation, error) { return BControl(dir) })
 	}
-	route, err := Route(dir)
-	if err != nil {
-		return nil, err
+	return besideFails(obs, "x04-evidence"), nil
+}
+
+// besideFails gives obs' first, a precondition that does not hold, kind
+// if another of obs fails, as it would hide that.
+func besideFails(obs []g1.Observation, kind string) []g1.Observation {
+	if obs[0].Result != "holds" && slices.ContainsFunc(obs, func(o g1.Observation) bool { return o.Result == "fail" }) {
+		obs[0].Kind = kind
 	}
-	planned, err := PlannedEnd(dir, variant)
-	if err != nil {
-		return nil, err
-	}
-	iso, err := Isolation(dir, variant)
-	if err != nil {
-		return nil, err
-	}
-	obs := []g1.Observation{pre, Order(h), rec, route, planned, iso}
-	if steps, _ := Steps(variant); !slices.Contains(steps, "8") { // Records returned Steps' error
-		return obs, nil
-	}
-	a, err := RestartIdentity(dir)
-	if err != nil {
-		return nil, err
-	}
-	b, err := BControl(dir)
-	if err != nil {
-		return nil, err
-	}
-	return append(obs, a, b), nil
+	return obs
 }
 
 // readHandover reads the handover that dir's handover.json names, with
-// worker-a's event record, and the new relay's call.
+// worker-a's event record, and the new relay's call, or "" if it has none.
 func readHandover(dir string) (Handover, string, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "handover.json"))
 	if err != nil {
@@ -86,8 +89,8 @@ func readHandover(dir string) (Handover, string, error) {
 	if err := json.Unmarshal(b, &h); err != nil {
 		return Handover{}, "", fmt.Errorf("handover.json: %w", err)
 	}
-	if h.Block == "" || h.New == "" || h.Call == "" {
-		return Handover{}, "", fmt.Errorf("handover.json names no block, claim or call: %s", b)
+	if h.Block == "" || h.New == "" {
+		return Handover{}, "", fmt.Errorf("handover.json names no block or claim: %s", b)
 	}
 	h.Record, err = workerRecord(dir)
 	return h.Handover, h.Call, err

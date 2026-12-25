@@ -47,8 +47,8 @@ const stateDB = "record/g2/state-worker-a.db"
 // Quarantined for CleaningEvidenceConflict instead. A state.db that
 // does not match its .sha256 or lacks the epoch of A's claim, a
 // BlockQuarantine watch that did not run to the end, or a stale-sender
-// run without that BlockQuarantine voids it; a fail the watch shows
-// stands.
+// run without that BlockQuarantine voids it, as does a missing record; a
+// fail that the others show stands.
 func PlannedEnd(dir, variant string) (g1.Observation, error) {
 	var h struct{ Block, Old, OldEpoch string }
 	if err := g2.ReadJSON(dir, "handover.json", &h); err != nil {
@@ -57,11 +57,11 @@ func PlannedEnd(dir, variant string) (g1.Observation, error) {
 	if h.Block == "" || h.Old == "" || h.OldEpoch == "" {
 		return g1.Observation{}, fmt.Errorf("handover.json names no block, or no claim or epoch of A")
 	}
+	var fails, voids []string
 	record, err := workerRecord(dir)
 	if err != nil {
-		return g1.Observation{}, err
+		voids = append(voids, g0a.MaskText(dir, err.Error()))
 	}
-	var fails, voids []string
 	ep, err := stateEpoch(filepath.Join(dir, stateDB), h.OldEpoch)
 	switch {
 	case err != nil:

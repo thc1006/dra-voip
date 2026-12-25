@@ -17,12 +17,14 @@ limitations under the License.
 package x04
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
 
 func TestRestartIdentity(t *testing.T) {
@@ -76,15 +78,21 @@ func TestRestartIdentity(t *testing.T) {
 			}
 		})
 	}
-	dir := writeRun(t, otherBoot, nil)
-	if o, err := RestartIdentity(dir); err != nil || !first(o, "x04-a-restart-identity", "void worker-a's record has boots b1 and b2") {
-		t.Errorf("RestartIdentity() over two boots = %+v, %v; want void", o, err)
-	}
+	// Without the node's log, a change still fails.
+	dir := writeRun(t, restarted, nil)
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "identity-before-relay-a.txt"): a, filepath.Join(dir, "identity-after-relay-a.txt"): "relay exited\n"})
 	if err := os.Remove(filepath.Join(dir, "node-worker-a-node-1.log")); err != nil {
 		t.Fatal(err)
 	}
-	if o, err := BControl(dir); err == nil {
-		t.Errorf("BControl() without the node's log = %+v, nil; want an error", o)
+	if o, err := RestartIdentity(dir); err != nil || !first(o, "x04-a-restart-identity", "fail relay-a was") || !strings.Contains(fmt.Sprint(o.Reasons), "observation-requirement/") {
+		t.Errorf("RestartIdentity() of an A that exited, without the node's log = %+v, %v; want fail, with a void reason", o, err)
+	}
+	if o, err := BControl(dir); err != nil || !first(o, "x04-b-control", "void no node-worker-a-*.log") {
+		t.Errorf("BControl() without the node's log = %+v, %v; want void", o, err)
+	}
+	dir = writeRun(t, otherBoot, nil)
+	if o, err := RestartIdentity(dir); err != nil || !first(o, "x04-a-restart-identity", "void worker-a's record has boots b1 and b2") {
+		t.Errorf("RestartIdentity() over two boots = %+v, %v; want void", o, err)
 	}
 }
 

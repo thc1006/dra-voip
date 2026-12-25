@@ -40,6 +40,9 @@ import (
 // nothing to judge: its precondition is void.
 func JudgeM12(dir string) ([]g1.Observation, error) {
 	h, call, err := readHandover(dir)
+	if err == nil && call == "" {
+		err = errors.New("handover.json names no call")
+	}
 	if err != nil {
 		return nil, err
 	}
