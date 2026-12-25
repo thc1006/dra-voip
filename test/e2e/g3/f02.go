@@ -276,22 +276,18 @@ func (c Cut) stepDone(node string, start, release time.Time) string {
 
 // held returns the cut's span and why F02's run cannot be judged: the
 // cut did not hold or the control plane did not see worker-a not Ready
-// for more than 50 s inside it; on the lab, worker-a's connects do not
-// show its API server out of reach for as long; relay-a's claim did not
+// for more than 50 s inside it; on the lab, worker-a's connects show its
+// API server out of reach for no longer; relay-a's claim did not
 // hold the block, published with a taint, at the cut; or the control did
 // not get the block, was prepared, or worker-a was not Ready through the
 // freeze.
 func (c Cut) held() (start, release time.Time, voids []string) {
 	start, release, voids = span(c.Injections)
 	node, dev := block(c.Claim)
-	if !c.Whole {
-		voids = append(voids, "a watch did not run throughout")
-	}
 	if since := notReady(c.Nodes, node, start, release); since.IsZero() || release.Sub(since) <= 50*time.Second {
 		voids = append(voids, fmt.Sprintf("%s was not seen not Ready for more than 50 s before the release at %s", node, release))
 	}
-	onLab := slices.ContainsFunc(c.Injections, func(in runjson.Injection) bool { return in.Host == "lab-host" })
-	if d := c.unreachable(start, release); onLab && d <= 50*time.Second {
+	if d, unsure := c.unreachable(start, release); c.onLab() && d <= 50*time.Second && !unsure {
 		voids = append(voids, fmt.Sprintf("api.txt shows %s without its API server for %s inside the cut, not more than 50 s", node, d))
 	}
 	if len(c.Claim.Status.ReservedFor) == 0 || dev == "" {
@@ -345,33 +341,73 @@ type Beat struct {
 }
 
 // Connect is a TCP connect that worker-a tried to its API server: when it
-// ended, and its exit status, 0 when it connected.
+// ended, and its exit status, 0 when it connected. Broken is a line that
+// cannot be read, with the time of the connect before it.
 type Connect struct {
 	At     time.Time
 	Status int
+	Broken bool
+}
+
+func (c Cut) onLab() bool {
+	return slices.ContainsFunc(c.Injections, func(in runjson.Injection) bool { return in.Host == "lab-host" })
+}
+
+// WholeRecords judges kind: the watches ran throughout and, on the lab,
+// worker-a's connects tell whether its API server was out of reach for
+// more than 50 s in the cut.
+func WholeRecords(kind string, c Cut) g1.Observation {
+	start, release, _ := span(c.Injections)
+	var voids []string
+	if !c.Whole {
+		voids = append(voids, "a watch did not run throughout")
+	}
+	if d, unsure := c.unreachable(start, release); c.onLab() && d <= 50*time.Second && unsure {
+		node, _ := block(c.Claim)
+		voids = append(voids, fmt.Sprintf("api.txt does not show whether %s was without its API server for more than 50 s inside the cut", node))
+	}
+	return g1.NewObservation(kind, nil, voids)
 }
 
 // unreachable returns the longest time inside the cut from the first to
 // the last of connects that all failed, each at most 10 s after the one
 // before it: worker-a tries one every 1 to 2 s, so a longer gap shows
-// nothing. Nor do failures before the first connect that got through.
-func (c Cut) unreachable(start, release time.Time) time.Duration {
-	var longest time.Duration
-	var first, last time.Time
+// nothing. Nor does a broken line, whose connect may have got through, or
+// a failure before the first connect that did. unsure reports more than
+// 50 s without a connect that got through where one of these leaves open
+// whether the API server was out of reach.
+func (c Cut) unreachable(start, release time.Time) (longest time.Duration, unsure bool) {
+	var inside []Connect
 	reached := false
 	for _, t := range c.Connects {
-		reached = reached || t.Status == 0
-		if !reached || t.Status == 0 || !within(t.At, start, release) {
-			first = time.Time{}
-			continue
+		if within(t.At, start, release) {
+			inside = append(inside, t)
 		}
-		if first.IsZero() || t.At.Sub(last) > 10*time.Second {
-			first = t.At
+		reached = reached || !t.Broken && t.Status == 0 && t.At.Before(start)
+	}
+	var first time.Time
+	through, last, gap := start, start, !reached
+	for _, t := range append(inside, Connect{At: release}) {
+		if t.Broken || t.At.Sub(last) > 10*time.Second {
+			first, gap = time.Time{}, true
 		}
 		last = t.At
-		longest = max(longest, last.Sub(first))
+		if t.Broken {
+			continue
+		}
+		if t.Status == 0 {
+			unsure = unsure || gap && t.At.Sub(through) > 50*time.Second
+			first, through, gap, reached = time.Time{}, t.At, false, true
+			continue
+		}
+		if first.IsZero() {
+			first = t.At
+		}
+		if reached {
+			longest = max(longest, t.At.Sub(first))
+		}
 	}
-	return longest
+	return longest, unsure
 }
 
 // alive returns the last time the heartbeat listed a voip-relay PID that
@@ -670,14 +706,18 @@ func connects(file string) ([]Connect, error) {
 	var out []Connect
 	for l := range strings.Lines(string(b)) {
 		var at, server string
-		var c Connect
-		if _, err := fmt.Sscanf(l, "g3-api %s %s %d\n", &at, &server, &c.Status); err != nil {
-			return out, fmt.Errorf("%s: %q: %w", file, l, err)
+		var status int
+		_, err := fmt.Sscanf(l, "g3-api %s %s %d\n", &at, &server, &status)
+		t, bad := time.Parse(time.RFC3339Nano, at)
+		if err != nil || bad != nil {
+			t = time.Time{}
+			if len(out) > 0 {
+				t = out[len(out)-1].At
+			}
+			out = append(out, Connect{At: t, Broken: true})
+			continue
 		}
-		if c.At, err = time.Parse(time.RFC3339Nano, at); err != nil {
-			return out, fmt.Errorf("%s: %w", file, err)
-		}
-		out = append(out, c)
+		out = append(out, Connect{At: t, Status: status})
 	}
 	return out, err
 }
@@ -743,5 +783,5 @@ func F02(dir string) ([]g1.Observation, error) {
 	if c.Variant == "cut" {
 		obs = append(obs, AllocationKept(c))
 	}
-	return append(obs, DriverLayer("f02-driver-layer", c)), nil
+	return append(obs, DriverLayer("f02-driver-layer", c), WholeRecords("f02-records", c)), nil
 }

@@ -83,7 +83,7 @@ func TestF03Precondition(t *testing.T) {
 		{name: "pod without the forced delete", change: func(d *Deleted) { d.Pods = d.Pods[:1] }, want: "void"},
 		{name: "claim needs no Pod delete", change: func(d *Deleted) { d.Variant, d.Pods = "claim", d.Pods[:1] }, want: "holds"},
 		{name: "an unknown variant", change: func(d *Deleted) { d.Variant = "cut" }, want: "void"},
-		{name: "the cut not held", change: func(d *Deleted) { d.Whole = false }, want: "void"},
+		{name: "the cut not held", change: func(d *Deleted) { d.Injections = d.Injections[:2] }, want: "void"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := deleted(t)
@@ -97,6 +97,7 @@ func TestF03Precondition(t *testing.T) {
 
 func TestF03(t *testing.T) {
 	d := deleted(t)
+	d.Whole = false
 	dir := t.TempDir()
 	writeCut(t, dir, d.Cut)
 	b, err := json.Marshal(v1alpha1.BlockQuarantineList{Items: d.Quarantines})
@@ -112,7 +113,8 @@ func TestF03(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []g1.Observation{F03Precondition(d), OwnerNotStopped(d), SchedulerLayer("f03-scheduler-layer", d.Cut), DriverLayer("f03-driver-layer", d.Cut)}
+	want := []g1.Observation{F03Precondition(d), OwnerNotStopped(d), SchedulerLayer("f03-scheduler-layer", d.Cut), DriverLayer("f03-driver-layer", d.Cut),
+		WholeRecords("f03-records", d.Cut)}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("F03() = %+v, want %+v", got, want)
 	}
