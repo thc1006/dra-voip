@@ -21,7 +21,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -73,9 +72,10 @@ func replace(old, new string) func(string) string {
 	return func(s string) string { return strings.Replace(s, old, new, 1) }
 }
 
-// testdata/g2record holds a lab run's record/g2, and its Kamailio Pod
-// with another Pod and a ResourceSlice in pods.json. kubectl exec cat of
-// the Pod's g2.cfg has no final newline, and stage-g2.cfg.sha256 is
+// testdata/g2record holds a lab run's record/g2, plus
+// kamailio-restarts.txt, which the run predates, and its Kamailio Pod with
+// another Pod and a ResourceSlice in pods.json. kubectl exec cat of the
+// Pod's g2.cfg has no final newline, and stage-g2.cfg.sha256 is
 // g2cfg_sha256 of the stage's file, which has one.
 func TestNoteG2(t *testing.T) {
 	const (
@@ -142,18 +142,27 @@ func TestNoteG2(t *testing.T) {
 	}
 }
 
-// The lab's Kamailio log has G2-READY and no guard or 403 line.
+// The lab's Kamailio log has G2-READY and no guard or 403 line. The
+// restart counts that g2_record read before and after the logs, not
+// those in pods.json, which g3.sh record writes earlier, say which logs
+// there are.
 func TestNoteG2GuardLines(t *testing.T) {
 	const (
 		log      = "record/g2/logs/kamailio.log"
 		previous = "record/g2/logs/kamailio-previous.log"
+		counts   = "record/g2/logs/kamailio-restarts.txt"
+		uid      = "d625b2ff-bbae-46b9-8714-21c68ff9ef8c" // the Pod in pods.json
+		first    = uid + " 0 c1 -"
+		second   = uid + " 1 c2 c1"
 		ready    = " 1(8) NOTICE: <script>: G2-READY\n"
 		reply403 = " 9(16) WARNING: <script>: G2-FORBIDDEN src=udp:10.77.0.23:5060 ci=c3\n"
 	)
-	// The first imageID of pods.json is that of container kamailio's status.
-	status := regexp.MustCompile(`(?s)("imageID": "ghcr.io/kamailio/kamailio-ci@.*?"restartCount": )0`)
-	restarts := func(n string) func(string) string {
-		return func(s string) string { return status.ReplaceAllString(s, "${1}"+n) }
+	restarts := func(before, after string) func(string) string {
+		return func(string) string { return before + "\n" + after + "\n" }
+	}
+	podsRestarted := func(s string) string {
+		i := strings.Index(s, "\"name\": \"kamailio\",\n            \"ready\"")
+		return s[:i] + strings.Replace(s[i:], "\"restartCount\": 0", "\"restartCount\": 1", 1)
 	}
 	appendLine := func(l string) func(string) string { return func(s string) string { return s + l } }
 	shared := " 9(16) WARNING: <script>: G2-SHARED-ADDRESS ea=10.77.0.12 ci=c1\n"
@@ -165,12 +174,29 @@ func TestNoteG2GuardLines(t *testing.T) {
 		{name: "the lab's log", lines: []int64{0, 0, 0, 0}},
 		{name: "a guard line and a 403", edits: map[string]func(string) string{log: appendLine(shared + reply403)},
 			lines: []int64{0, 1, 0, 1}},
-		{name: "a restart", edits: map[string]func(string) string{"pods.json": restarts("1"),
+		{name: "a restart", edits: map[string]func(string) string{counts: restarts(second, second),
 			log: appendLine(shared + reply403), previous: appendLine(ready + shared + reply403)},
 			lines: []int64{0, 2, 0, 2}},
-		{name: "a restart without the log before", edits: map[string]func(string) string{"pods.json": restarts("1")}},
-		{name: "two restarts", edits: map[string]func(string) string{"pods.json": restarts("2"), previous: appendLine(ready)}},
-		// As g2path.sh keeps when kubectl logs fails.
+		{name: "a restart before pods.json too", edits: map[string]func(string) string{"pods.json": podsRestarted, counts: restarts(second, second),
+			previous: appendLine(ready + shared)}, lines: []int64{0, 1, 0, 0}},
+		{name: "a restart in pods.json only", edits: map[string]func(string) string{"pods.json": podsRestarted, previous: appendLine(ready + shared)}},
+		{name: "a restart without the log before", edits: map[string]func(string) string{counts: restarts(second, second)}},
+		{name: "two restarts", edits: map[string]func(string) string{counts: restarts(uid+" 2 c3 c2", uid+" 2 c3 c2"), previous: appendLine(ready)}},
+		{name: "a restart during the logs", edits: map[string]func(string) string{counts: restarts(first, second)}},
+		{name: "both logs from a container that waits to restart", edits: map[string]func(string) string{counts: restarts(uid+" 1 c2 c2", uid+" 1 c2 c2"),
+			previous: appendLine(ready)}},
+		{name: "a container that ended during the logs", edits: map[string]func(string) string{counts: restarts(second, uid+" 1 c2 c2"),
+			previous: appendLine(ready)}},
+		{name: "a new Pod during the logs", edits: map[string]func(string) string{counts: restarts(first, "u2 0 c1 -")}},
+		{name: "a new Pod before the logs", edits: map[string]func(string) string{counts: restarts("u2 0 c1 -", "u2 0 c1 -")}},
+		// As g2_record writes when neither read finds one Pod's status.
+		{name: "no restart count read", edits: map[string]func(string) string{counts: restarts("", "")}},
+		{name: "no count after the logs", edits: map[string]func(string) string{counts: restarts(first, "")}},
+		{name: "a count that is no number", edits: map[string]func(string) string{counts: restarts(uid+" null c1 -", uid+" null c1 -")}},
+		{name: "no container IDs", edits: map[string]func(string) string{counts: restarts(uid+" 0", uid+" 0")}},
+		{name: "no restart counts", edits: map[string]func(string) string{counts: nil}},
+		{name: "a negative restart count", edits: map[string]func(string) string{counts: restarts(uid+" -1 c1 -", uid+" -1 c1 -")}},
+		// As g2_record keeps when kubectl logs fails.
 		{name: "no G2-READY", edits: map[string]func(string) string{log: replace("G2-READY", "")}},
 		{name: "no log", edits: map[string]func(string) string{log: nil}},
 	} {
