@@ -71,7 +71,8 @@ const (
 // and for nodes, and refuses the others. It takes the relay's set out of
 // the candidates, marked drained, waits until the executor applied that,
 // and only then writes the RelayEpoch's spec.drain, so that no new call
-// is sent to a draining relay. It reports in each request's conditions.
+// is sent to a draining relay. A forced drain does not wait for the
+// executor. It reports in each request's conditions.
 // Deleting a request does not cancel a drain that began.
 type Drainer struct {
 	Requests   RelayDrains
@@ -306,17 +307,22 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 		ended, err := d.escalate(ctx, term, rd, re, set)
 		return changed || ended, err
 	}
+	// The node stops no relay before its block is Serving.
+	force := asked && rd.Spec.Force && re.Status.Node.Phase != "" && re.Status.Node.Phase != "Starting"
 	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
+	if force && apierrors.IsNotFound(err) {
+		sa, err = &v1alpha1.SetAuthority{}, nil
+	}
 	if err != nil {
 		return false, err
 	}
 	changed := false
 	switch s, st := sa.Spec, sa.Status; {
 	// Only a registered set can be a candidate. The Registrar registers
-	// a Registrable epoch, so until then the drain waits. A Draining
-	// epoch whose tuple is not in the set was never registered.
+	// a Registrable epoch, so until then a drain without force waits. A
+	// Draining epoch whose tuple is not in the set was never registered.
 	case s.ClaimUID != re.Spec.ClaimUID || s.Epoch != re.Spec.Epoch:
-		if !asked || re.Status.Node.Phase != "Draining" {
+		if !force && (!asked || re.Status.Node.Phase != "Draining") {
 			return false, nil
 		}
 	// Only the drained mark shows that a drain began.
@@ -329,17 +335,25 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 	case s.Candidate || !s.Drained || s.Term != term:
 		sa.Spec.Candidate, sa.Spec.Drained, sa.Spec.Term = false, true, term
 		sa.Spec.Revision++
-		_, err = d.Sets.Update(ctx, sa)
-		return false, err
+		if _, err = d.Sets.Update(ctx, sa); err != nil || !force {
+			return false, err
+		}
+		changed = set(condCandidateRemoved, metav1.ConditionFalse, "NotApplied", "the executor has not applied revision %d of set %d", s.Revision+1, s.SetID)
 	case st.Term != s.Term || st.Revision != s.Revision:
-		return set(condCandidateRemoved, metav1.ConditionFalse, "NotApplied", "the executor has not applied revision %d of set %d", s.Revision, s.SetID), nil
+		changed = set(condCandidateRemoved, metav1.ConditionFalse, "NotApplied", "the executor has not applied revision %d of set %d", s.Revision, s.SetID)
+		if !force {
+			return changed, nil
+		}
 	// Only Matched says that Kamailio holds that revision.
 	case st.ReadBack != "Matched":
-		return set(condCandidateRemoved, metav1.ConditionFalse, st.ReadBack, "the read-back of revision %d of set %d is %s", s.Revision, s.SetID, st.ReadBack), nil
+		changed = set(condCandidateRemoved, metav1.ConditionFalse, st.ReadBack, "the read-back of revision %d of set %d is %s", s.Revision, s.SetID, st.ReadBack)
+		if !force {
+			return changed, nil
+		}
 	default:
 		changed = set(condCandidateRemoved, metav1.ConditionTrue, "Applied", "the executor applied revision %d of set %d", s.Revision, s.SetID)
 	}
-	drain := v1alpha1.Drain{Requested: true, Deadline: time.Now().Add(drainBudget).UTC().Format(time.RFC3339)}
+	drain := v1alpha1.Drain{Requested: true, Deadline: time.Now().Add(drainBudget).UTC().Format(time.RFC3339), Force: force}
 	if _, err := d.Drains.Patch(ctx, re.Name, drain); err != nil {
 		return changed, err
 	}

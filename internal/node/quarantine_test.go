@@ -465,3 +465,58 @@ func TestForcedStop(t *testing.T) {
 		}
 	}
 }
+
+// A relay registered in Kamailio whose drain is forced at once, with no
+// executor to answer for its calls: its block is Quarantined before the
+// SIGKILL, and cleaning and cooling leave it so after the relay's end.
+func TestForcedStopKeepsBlock(t *testing.T) {
+	tn := newTestNode(t)
+	relay := sleeper(t)
+	pid := relay.Process.Pid
+	tn.Caller = func(int, int, string) (proc.Identity, error) {
+		return proc.Identity{PID: pid, StartTicks: 7, BootID: testUID}, nil
+	}
+	alive := true
+	epoch := tn.started(t, &alive)
+	tn.setProto(t, epoch, 2)
+	if r := tn.confirm(pid, epoch); r.Result != authority.OK {
+		t.Fatalf("confirm: %+v", r)
+	}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeEpoch(testRecord, epoch, func(e *state.Epoch) error { e.RegisteredToken = "t1"; return nil })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// killRelay looks whether the relay runs right before the SIGKILL.
+	var killed []string
+	tn.Alive = func(proc.Identity) (bool, error) {
+		killed = append(killed, tn.block(t).State)
+		return true, nil
+	}
+	tn.askDrain(t, epoch, v1alpha1.Drain{Requested: true, Force: true})
+	if err := tn.SyncEpochStatus(t.Context()); err != nil || !slices.Equal(killed, []string{"Quarantined"}) {
+		t.Fatalf("%v, block at the kill %q; want Quarantined once", err, killed)
+	}
+	_ = relay.Wait()
+	tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
+	tn.dumps, tn.Media = nil, media(5)
+	boot := int64(42)
+	tn.Boottime = func() int64 { return boot }
+	tn.Monotonic = tn.Boottime
+	if err := tn.WatchEpochs(t.Context()); err != nil || tn.ended(t, epoch) != "ForcedStop" {
+		t.Fatalf("end %q, %v; want ForcedStop", tn.ended(t, epoch), err)
+	}
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		boot += int64(CleaningDeadline)
+		if err := errors.Join(tn.SyncEpochStatus(t.Context()), tn.Clean(t.Context()), tn.FinishCooling(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+		if b := tn.block(t); b.State != "Quarantined" {
+			t.Fatalf("block %s after the forced stop, want Quarantined", b.State)
+		}
+	}
+}

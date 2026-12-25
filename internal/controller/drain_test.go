@@ -149,15 +149,16 @@ func TestDrainWritesSet(t *testing.T) {
 // A deposed leader that still runs leaves a set of the newer leader's
 // term alone, whether or not that leader took it out of the candidates.
 func TestDrainDeposed(t *testing.T) {
-	for _, drained := range []bool{false, true} {
-		d, _, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+	for _, c := range []struct{ drained, force bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
 			*s = registered(5, 4)
-			s.Candidate, s.Drained = !drained, drained
+			s.Candidate, s.Drained = !c.drained, c.drained
 		})
+		reqs.items[0].Spec.Force = c.force
 		sets.sets["set-7"].Status = v1alpha1.SetAuthorityStatus{Term: 5, Revision: 4, ReadBack: "Matched"}
 		d.sync(t.Context(), 4)
 		if len(sets.writes) > 0 || epochs.items[0].Spec.Drain.Requested {
-			t.Errorf("drained %v: set writes %+v, spec.drain %+v at term 4; want none for a set of term 5", drained, sets.writes, epochs.items[0].Spec.Drain)
+			t.Errorf("%+v: set writes %+v, spec.drain %+v at term 4; want none for a set of term 5", c, sets.writes, epochs.items[0].Spec.Drain)
 		}
 	}
 }
@@ -900,5 +901,113 @@ func TestDrainForce(t *testing.T) {
 				t.Errorf("spec.drain written %d times: %+v; want %d times, each %+v", got, epochs.items, len(epochs.items), want)
 			}
 		})
+	}
+}
+
+// drainsAfter fails the test when spec.drain is written while the set is a
+// candidate.
+type drainsAfter struct {
+	*fakeDrains
+	t    *testing.T
+	sets *fakeSets
+}
+
+func (f *drainsAfter) Patch(ctx context.Context, name string, d v1alpha1.Drain) (*v1alpha1.RelayEpoch, error) {
+	if sa := f.sets.sets["set-7"]; sa != nil && sa.Spec.Candidate {
+		f.t.Errorf("spec.drain %+v written while the set is a candidate", d)
+	}
+	return f.fakeDrains.Patch(ctx, name, d)
+}
+
+// Without an executor that applies the set, a forced drain takes the set
+// out of the candidates and goes to the relay in the same pass, once. The
+// Registrar then makes no candidate of it.
+func TestDrainForceExecutorDown(t *testing.T) {
+	const noAck = "CandidateRemoved=False NotApplied, "
+	for _, c := range []struct {
+		name string
+		set  func(*v1alpha1.SetAuthoritySpec)
+		ack  v1alpha1.SetAuthorityStatus
+		want string // the condition before Draining
+	}{
+		{name: "candidate", want: noAck, set: func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 3)
+			s.Candidate = true
+		}},
+		{name: "drain waits for the executor", want: noAck, set: func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 3)
+			s.Drained = true
+		}},
+		{name: "read back Mismatched", want: "CandidateRemoved=False Mismatched, ", set: func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 3)
+			s.Drained = true
+		}, ack: v1alpha1.SetAuthorityStatus{Term: 5, Revision: 3, ReadBack: "Mismatched"}},
+		{name: "not registered"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d, reqs, epochs, sets := newDrainer("Registrable", c.set)
+				reqs.items[0].Spec.Force = true
+				sets.sets["set-7"].Status = c.ack
+				drains := &drainsAfter{&fakeDrains{epochs: epochs}, t, sets}
+				d.Drains = drains
+				d.sync(t.Context(), 5)
+				want := v1alpha1.Drain{Requested: true, Deadline: "2000-01-01T04:05:34Z", Force: true}
+				if got := epochs.items[0].Spec.Drain; got != want {
+					t.Fatalf("spec.drain %+v after one pass, want %+v", got, want)
+				}
+				if got, want := conditions(reqs), "Accepted=True RelayEpochFound, "+c.want+"Draining=True DrainRequested"; got != want {
+					t.Errorf("conditions %q, want %q", got, want)
+				}
+				kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue)).CoreV1()
+				r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc, Nodes: kc, Namespaces: []string{"voip-ns1"}, Log: d.Log}
+				for range 3 {
+					r.sync(t.Context(), 5)
+					d.sync(t.Context(), 5)
+				}
+				if s := sets.sets["set-7"].Spec; s.Candidate || c.set != nil && !s.Drained || drains.patches != 1 {
+					t.Errorf("set %+v, spec.drain written %d times; want no candidate, once", s, drains.patches)
+				}
+			})
+		})
+	}
+}
+
+// The node stops no relay that is Starting, as one of protocol 1 always
+// is, so a forced drain waits until the relay is Serving.
+func TestDrainForceStarting(t *testing.T) {
+	d, reqs, epochs, _ := newDrainer("", nil)
+	reqs.items[0].Spec.Force = true
+	for _, phase := range []string{"", "Starting", "Serving"} {
+		epochs.items[0].Status.Node.Phase = phase
+		d.sync(t.Context(), 5)
+		if got, want := epochs.items[0].Spec.Drain.Force, phase == "Serving"; got != want {
+			t.Errorf("phase %q: spec.drain.force %v, want %v", phase, got, want)
+		}
+	}
+}
+
+// A forced drain needs no set, and one that another writer changed is
+// taken out of the candidates in the next pass, before the drain.
+func TestDrainForceSetNotWritten(t *testing.T) {
+	d, reqs, epochs, sets := newDrainer("Registrable", nil)
+	reqs.items[0].Spec.Force = true
+	delete(sets.sets, "set-7")
+	d.sync(t.Context(), 5)
+	if got := epochs.items[0].Spec.Drain; !got.Force {
+		t.Errorf("no set: spec.drain %+v, want force", got)
+	}
+
+	d, reqs, epochs, sets = newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(5, 3)
+		s.Candidate = true
+	})
+	reqs.items[0].Spec.Force = true
+	sets.before = func(sa *v1alpha1.SetAuthority) { sa.ResourceVersion += "1" }
+	for _, force := range []bool{false, true} {
+		d.sync(t.Context(), 5)
+		if got, s := epochs.items[0].Spec.Drain, sets.sets["set-7"].Spec; got.Force != force || s.Candidate == force {
+			t.Errorf("spec.drain %+v, set %+v; want force %v, candidate %v", got, s, force, !force)
+		}
 	}
 }

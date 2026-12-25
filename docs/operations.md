@@ -337,6 +337,14 @@ it got.
 `dra-voip-plan end-calls` with the same target asks to end the calls still on the
 draining relays, once more each time it runs, and `dra-voip-plan force-stop` stops them.
 
+A forced stop does not wait for the calls or for the executor. voip-controller takes the
+relay's set out of the candidates and at once asks the relay's node to stop the relay. A
+relay that is still Starting is stopped once it is Serving, so one of protocol 1 is never
+stopped this way. dra-voip-node moves the block to Quarantined, with the reason
+`ForcedStop`, before it kills the relay, so each forced stop costs a block. While the
+executor is down, Kamailio can still pick that relay for new calls, and they can fail
+until the executor runs again and has applied the change.
+
 The steps below end the relays by deleting their Pods, and have not been followed with a
 RelayDrain request. With `relay.protocol` 1, a relay ends its calls at once, and
 without demo media voip-relay does not start RTPengine, so it carries none. A relay of
