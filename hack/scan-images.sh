@@ -101,6 +101,7 @@ main() {
     "$runtime" save -o "$tmp/image.tar" "$id" >/dev/null
     echo "$name, image $id:"
     if [[ -n $report ]]; then
+      rm -f "$tmp/scan.json"
       # No trivy.yaml or .trivyignore from the working directory.
       if "$bin" image --input "$tmp/image.tar" --cache-dir "$tmp/cache" --skip-db-update \
         --scanners vuln --config '' --ignorefile '' \
