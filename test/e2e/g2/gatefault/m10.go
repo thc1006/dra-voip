@@ -139,7 +139,7 @@ func Refused(kind string, l Late) g1.Observation {
 		}
 		return g1.NewObservation(kind, fails, append(voids, l.X+"'s offer was not held until after the cutoff"))
 	}
-	_, cookie, _ := firstOffer(l.Gate, l.X)
+	_, cookie, sent := firstOffer(l.Gate, l.X)
 	n := 0
 	for _, u := range l.Gate {
 		c, d, ok := datagram(u.Payload)
@@ -153,7 +153,11 @@ func Refused(kind string, l Late) g1.Observation {
 			n++
 		}
 	}
-	if n == 0 && l.GateErr == nil {
+	switch {
+	case n > 0 || l.GateErr != nil:
+	case !sent:
+		voids = append(voids, "gate.pcap has no offer of "+l.X)
+	default:
 		fails = append(fails, fmt.Sprintf("the gate did not refuse %s's offer with %q after the release", l.X, refused))
 	}
 	for _, d := range l.Backend {
@@ -170,10 +174,10 @@ func Refused(kind string, l Late) g1.Observation {
 }
 
 // Barrier judges kind, m10-barrier in M10: the journal is sealed only
-// after the accepted delete of each of calls, and the drain ends only
-// after X's refusal, if X was held over the cutoff. Without a whole
-// capture of the gate's traffic, only a delete accepted after the seal
-// fails it, as another row voids the run. A journal that is not whole
+// after the accepted delete of each of calls that R had, and the drain
+// ends only after X's refusal, if X was held over the cutoff. Without a
+// whole capture of the gate's traffic, a delete that it may have lost does
+// not fail it, as another row voids the run. A journal that is not whole
 // voids it.
 func Barrier(kind string, l Late, calls ...string) g1.Observation {
 	var fails, voids []string
@@ -181,7 +185,10 @@ func Barrier(kind string, l Late, calls ...string) g1.Observation {
 		voids = append(voids, l.JournalCut.Error())
 	}
 	for _, call := range calls {
-		if sealedEarly(l.Gate, l.GateErr == nil, l.Journal, call) {
+		_, _, offered := firstOffer(l.Gate, call)
+		sent, _, _ := reply(l.Backend, call)
+		had := offered || sent.Value != nil || slices.ContainsFunc(l.Journal, func(r journal.Record) bool { return r.CallID == call })
+		if had && sealedEarly(l.Gate, l.GateErr == nil, l.Journal, call) {
 			fails = append(fails, "the journal is sealed before "+call+"'s accepted delete")
 		}
 	}
