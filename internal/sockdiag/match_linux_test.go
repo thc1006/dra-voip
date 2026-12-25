@@ -176,6 +176,7 @@ func TestGrantRetriesOnOrphans(t *testing.T) {
 		{Dump{Complete: true, Sockets: []Socket{orphan}}, false, true},
 		{Dump{Complete: true, Sockets: []Socket{orphan, live}}, false, false},
 		{Dump{Complete: false}, false, true},
+		{Dump{Complete: false, Sockets: []Socket{orphan, live}}, false, false},
 	} {
 		if ok, retry := Occupied(tc.d, loopback, TCP, 30000, 30001).Grantable(); ok != tc.ok || retry != tc.retry {
 			t.Errorf("%+v: ok %t retry %t", tc.d, ok, retry)
@@ -215,12 +216,12 @@ func TestNetlinkErrorIsUnknown(t *testing.T) {
 		"malformed attribute": {replies: [][]byte{nlmsg(unix.SOCK_DIAG_BY_FAMILY, unix.NLM_F_MULTI, 1, diagMsg(a, 7, 99, 200, 0, 11, 0))}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			d, err := read(t.Context(), c, UDP)
+			d, err := read(t.Context(), c, UDP, nil)
 			if err == nil || d.Complete {
 				t.Fatalf("complete %t, err %v", d.Complete, err)
 			}
 			s := Occupied(d, localIP, UDP, 30000, 30000)
-			if ok, retry := s.Grantable(); s.Clear() || ok || !retry {
+			if ok, _ := s.Grantable(); s.Clear() || ok {
 				t.Fatalf("scan of a failed dump: %+v", s)
 			}
 		})

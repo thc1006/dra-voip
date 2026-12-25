@@ -17,13 +17,17 @@ limitations under the License.
 package sockdiag
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -119,15 +123,52 @@ func TestTruncatedDumpUnknown(t *testing.T) {
 		"not from the kernel":  {replies: [][]byte{sockMsg, done(1, 0), done(2, 0)}, sender: 4242},
 	} {
 		t.Run(name, func(t *testing.T) {
-			d, err := read(t.Context(), c, UDP)
+			d, err := read(t.Context(), c, UDP, nil)
 			if err == nil || d.Complete {
 				t.Fatalf("complete %t, err %v", d.Complete, err)
 			}
 		})
 	}
 	whole := &fakeConn{replies: [][]byte{sockMsg, done(1, 0), done(2, 0)}}
-	if d, err := read(t.Context(), whole, UDP); err != nil || !d.Complete || len(d.Sockets) != 1 {
+	if d, err := read(t.Context(), whole, UDP, nil); err != nil || !d.Complete || len(d.Sockets) != 1 {
 		t.Fatalf("whole dump: %+v, %v", d, err)
+	}
+}
+
+// The bytecode ss 6.15 sends for "sport >= :20000 and sport <= :20099 and
+// (src 10.77.0.11 or src 0.0.0.0 or src [::])", on a little-endian host.
+func TestFilter(t *testing.T) {
+	if native.Uint16([]byte{1, 0}) != 1 {
+		t.Skip("big-endian host")
+	}
+	want, err := hex.DecodeString("02085800" + "0000204e" + "03085000" + "0000834e" +
+		"07101400" + "02200000" + "ffffffff" + "0a4d000b" + "01041400" +
+		"07101400" + "02200000" + "ffffffff" + "00000000" + "01042000" +
+		"071c2000" + "0a800000" + "ffffffff" + strings.Repeat("00", 16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := filter(netip.MustParseAddr("10.77.0.11"), 20000, 20099); !bytes.Equal(got, want) {
+		t.Errorf("got  %x\nwant %x", got, want)
+	}
+}
+
+func TestFilteredDumpFitsOneDatagram(t *testing.T) {
+	long := bytes.Repeat(sockMsg, maxFiltered/len(sockMsg)+1)
+	for _, tc := range []struct {
+		name    string
+		replies [][]byte
+		bc      []byte
+		want    bool
+	}{
+		{"short", [][]byte{sockMsg, done(1, 0), done(2, 0)}, filter(loopback, 1, 2), true},
+		{"long", [][]byte{long, done(1, 0), done(2, 0)}, filter(loopback, 1, 2), false},
+		{"long, not filtered", [][]byte{long, done(1, 0), done(2, 0)}, nil, true},
+	} {
+		d, err := read(t.Context(), &fakeConn{replies: tc.replies}, UDP, tc.bc)
+		if err != nil || d.Complete != tc.want || len(d.Sockets) == 0 {
+			t.Errorf("%s: complete %t, want %t, %d sockets, err %v", tc.name, d.Complete, tc.want, len(d.Sockets), err)
+		}
 	}
 }
 
@@ -216,6 +257,79 @@ func TestUDPSocketSeen(t *testing.T) {
 				t.Fatalf("got %+v, want %v family %d", s, want, tc.family)
 			}
 		})
+	}
+}
+
+// udpRow binds a UDP socket on each of addrs, on ports in a row below the
+// ephemeral range, and returns the first port and the inodes.
+func udpRow(t *testing.T, addrs ...string) (uint16, []uint64) {
+	t.Helper()
+	var err error
+	for range 100 {
+		first := uint16(10000 + rand.IntN(10000))
+		var inodes []uint64
+		for i, a := range addrs {
+			ip, network := netip.MustParseAddr(a), "udp4"
+			if ip.Is6() {
+				network = "udp" // dual stack
+			}
+			var c *net.UDPConn
+			if c, err = net.ListenUDP(network, net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, first+uint16(i)))); err != nil {
+				break
+			}
+			t.Cleanup(func() { _ = c.Close() })
+			inodes = append(inodes, inode(t, c))
+		}
+		if len(inodes) == len(addrs) {
+			return first, inodes
+		}
+	}
+	t.Fatalf("no free ports in a row: %v", err)
+	return 0, nil
+}
+
+var row = netip.MustParseAddr("127.77.0.1")
+
+// ReadPorts sees the sockets on both ends of the range and no others. Its
+// answer for twelve sockets is too long to be Complete, but still holds
+// the range.
+func TestReadPortsKeepsRange(t *testing.T) {
+	requireModules(t, "inet_diag", "udp_diag")
+	first, inodes := udpRow(t, slices.Repeat([]string{row.String()}, 12)...)
+	d, err := ReadPorts(t.Context(), UDP, row, first+1, first+2)
+	if err != nil || !d.Complete {
+		t.Fatalf("ReadPorts: complete %t, %v", d.Complete, err)
+	}
+	for i, ino := range inodes {
+		seen := slices.ContainsFunc(d.Sockets, func(s Socket) bool { return s.Inode == ino })
+		if want := i == 1 || i == 2; seen != want {
+			t.Errorf("port %d: seen %t, want %t", first+uint16(i), seen, want)
+		}
+	}
+	d, err = ReadPorts(t.Context(), UDP, row, first, first+11)
+	if ok, retry := Occupied(d, row, UDP, first, first+11).Grantable(); err != nil || d.Complete || ok || retry {
+		t.Errorf("twelve sockets: complete %t, ok %t, retry %t, %v", d.Complete, ok, retry, err)
+	}
+	if _, err := ReadPorts(t.Context(), UDP, netip.IPv4Unspecified(), first, first+11); err == nil {
+		t.Error("ReadPorts for 0.0.0.0: no error")
+	}
+}
+
+// ReadPorts leaves out sockets bound to another address, however many,
+// and keeps those bound to 0.0.0.0 or ::.
+func TestReadPortsKeepsAddresses(t *testing.T) {
+	requireModules(t, "inet_diag", "udp_diag")
+	addrs := append(slices.Repeat([]string{"127.77.0.2"}, 12), "0.0.0.0", "::")
+	first, inodes := udpRow(t, addrs...)
+	d, err := ReadPorts(t.Context(), UDP, row, first, first+13)
+	if err != nil || !d.Complete {
+		t.Fatalf("ReadPorts: complete %t, %v", d.Complete, err)
+	}
+	for i, ino := range inodes {
+		seen := slices.ContainsFunc(d.Sockets, func(s Socket) bool { return s.Inode == ino })
+		if want := i >= 12; seen != want {
+			t.Errorf("%s:%d: seen %t, want %t", addrs[i], first+uint16(i), seen, want)
+		}
 	}
 }
 
