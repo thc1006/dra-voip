@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"github.com/gopacket/gopacket/layers"
 	"github.com/gopacket/gopacket/pcapgo"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/nat"
@@ -362,5 +364,89 @@ func TestNetemBatch(t *testing.T) {
 	}
 	if got := netemBatch(b, in, cs, back, cs[1]); !maps.Equal(got.DDirMs, b.DDirMs) || got.Derivation != b.Derivation {
 		t.Errorf("directions without netem: %v, %+v", got.DDirMs, got.Derivation)
+	}
+}
+
+// TestAnalyzeRTCPLegs judges a run directory of a G0b call by its RTCP at
+// relay-1's tap: M01 needs it on each of the four legs.
+func TestAnalyzeRTCPLegs(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const uaA, uaB, forA, forB = "10.77.0.21:4001", "10.77.0.22:4001", "10.77.0.11:20001", "10.77.0.11:20003"
+	legs := [][2]string{{uaA, forA}, {forA, uaA}, {uaB, forB}, {forB, uaB}}
+	const missing = "rtcp fail content/rtcp-missing: tap-worker-a: no RTCP from "
+	none := []string{missing + "10.77.0.21 to 10.77.0.11", missing + "10.77.0.11 to 10.77.0.21",
+		missing + "10.77.0.22 to 10.77.0.11", missing + "10.77.0.11 to 10.77.0.22"}
+	const drops = "observation-requirement/capture-drops: not ok in run.json"
+	for _, tc := range []struct {
+		name, caseID string
+		legs         [][2]string // with RTCP at relay-1's tap
+		at           time.Duration
+		dropped      int // packets the kernel dropped there
+		noACK        bool
+		want         []string
+	}{
+		{"four legs", "M01", legs, 25 * time.Second, 0, false, nil},
+		{"no RTCP from the relay to ua-b", "M01", legs[:3], 25 * time.Second, 0, false, none[3:]},
+		{"no RTCP", "M01", nil, 0, 0, false, none},
+		{"RTCP before the ACK only", "M01", legs, 1050 * time.Millisecond, 0, false, none},
+		{"RTCP after the BYE only", "M01", legs, 31 * time.Second, 0, false, none},
+		{"no RTCP from the relay to ua-b, and no ACK", "M01", legs[:3], 25 * time.Second, 0, true, none[3:]},
+		{"no RTCP in a capture with a drop", "M01", nil, 0, 1, false, []string{"rtcp void " + drops, "capture-completeness void " + drops}},
+		{"no RTCP in crosstalk", "crosstalk", nil, 0, 0, false, nil},
+	} {
+		run, pcaps, udps := portBlockG0b(t)
+		run.CaseID, run.Variant, run.Injections, run.Outcome.Declared = "M01", "", nil, "pass"
+		run.Events.FaultInjections = 0
+		c, h := run.Captures[0], run.CaptureHealth[0]
+		c.ID, h.Capture = "tap-worker-a", "tap-worker-a"
+		c.KernelDrops, h.Drops.OK = &tc.dropped, tc.dropped == 0
+		run.Captures, run.CaptureHealth = append(run.Captures, c), append(run.CaptureHealth, h)
+		for i := range run.Directions {
+			if l := &run.Directions[i].Loss; tc.dropped > 0 {
+				for _, x := range []*runjson.LossResult{&l.SenderToRelay, &l.RelayToReceiver, &l.EndToEnd} {
+					x.CaptureIncomplete = append(x.CaptureIncomplete, "tap-worker-a")
+				}
+			}
+		}
+
+		sip := udps["tap-cp"]
+		msg := func(start, cseq string, at time.Duration) {
+			head, _, _ := strings.Cut(string(g0bSIP(start+" sip:ua-b@10.77.0.22 SIP/2.0", "10.77.0.21:4000")), "Content-Type")
+			head = strings.Replace(head, "1 INVITE", cseq, 1)
+			sip = append(sip, capture.UDP{At: sip[0].At.Add(at), Src: sip[1].Src, Dst: sip[1].Dst, Payload: []byte(head + "Content-Length: 0\r\n\r\n")})
+		}
+		if !tc.noACK {
+			msg("ACK", "1 ACK", 1100*time.Millisecond)
+		}
+		msg("BYE", "2 BYE", 30*time.Second)
+		udps["tap-cp"] = sip
+		for _, l := range tc.legs {
+			udps["tap-worker-a"] = append(udps["tap-worker-a"], capture.UDP{At: sip[0].At.Add(tc.at),
+				Src: netip.MustParseAddrPort(l[0]), Dst: netip.MustParseAddrPort(l[1]), Payload: []byte{0x80, 201, 0, 1, 0, 0, 0, 7}})
+		}
+		in := g0bRunDir(t, run, pcaps, udps)
+		in.Oracle, in.Item = p, baseline.Item{CaseID: tc.caseID}
+		res, err := Analyze(in)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var got []string
+		for _, j := range res.Analysis.Judgments {
+			for _, r := range j.Reasons {
+				k := judge.KeyOf(r)
+				if k == judge.ContentRTCPMissing && j.EvidenceFrom.IsZero() {
+					t.Errorf("%s: %s has no start of its evidence", tc.name, j.ID)
+				}
+				if k == judge.ContentRTCPMissing || k == judge.ObservationCaptureDrops {
+					got = append(got, fmt.Sprintf("%s %s %s", j.Kind, j.Result, r))
+				}
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: judgments %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
