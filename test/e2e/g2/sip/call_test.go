@@ -144,16 +144,19 @@ func TestOpen(t *testing.T) {
 
 func TestSetUpVoid(t *testing.T) {
 	r, _ := m01Run(t)
+	r.A.SIP = []SIPLine{{Sent: true, CSeq: 1, Method: "INVITE"}, {Sent: true, CSeq: 2, Method: "BYE"}}
 	for _, c := range []struct {
 		voids []string
+		exit  string
 		want  string
 	}{
-		{[]string{"topology.json missing", "sip.log missing"}, "topology.json missing; sip.log missing"},
-		{nil, "ua-a got no 200 to its INVITE"},
+		{[]string{"topology.json missing", "sip.log missing"}, "0", "topology.json missing; sip.log missing"},
+		{nil, "0", "ua-a got no 200 to its INVITE"},
+		{nil, "1", ""},
 	} {
-		r.Voids = c.voids
+		r.Voids, r.A.Exit = c.voids, c.exit
 		if _, _, _, voids := r.setUp(m13Length); strings.Join(voids, "; ") != c.want {
-			t.Errorf("setUp() with Voids %q: voids %q, want %q", c.voids, voids, c.want)
+			t.Errorf("setUp() with Voids %q and exit status %s: voids %q, want %q", c.voids, c.exit, voids, c.want)
 		}
 	}
 }
