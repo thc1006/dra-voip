@@ -26,13 +26,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -225,7 +226,7 @@ const signalHelper = "LABCAP_SIGNAL_HELPER"
 func TestSignals(t *testing.T) {
 	if os.Getenv(signalHelper) != "" {
 		os.Args = []string{"labcap", "-state", "s", "-out", "o"}
-		os.Exit(mainWith(func(ctx context.Context, _, _ string) error {
+		os.Exit(mainWith(func(ctx context.Context, _ options) error {
 			fmt.Println("capturing")
 			<-ctx.Done()
 			fmt.Println("stopped")
@@ -258,30 +259,156 @@ func TestSignals(t *testing.T) {
 }
 
 func TestRun(t *testing.T) {
-	for _, capErr := range []error{nil, errors.New("no tap")} {
-		var got []string
-		capt := func(_ context.Context, state, out string) error {
-			got = append(got, state, out)
-			return capErr
+	noTap := errors.New("no tap")
+	for _, tc := range []struct {
+		args   string
+		capErr error
+		code   int
+		want   options // zero when nothing is captured
+	}{
+		{"-state s -out o", nil, 0, options{state: "s", out: "o"}},
+		{"-state s -out o", noTap, 1, options{state: "s", out: "o"}},
+		{"-state s -out o -relays f -ssh k", nil, 0, options{"s", "o", "f", "k"}},
+		{"-state s -out o -relays f", nil, 2, options{}},
+		{"-state s -out o -ssh k", nil, 2, options{}},
+		{"-state s", nil, 2, options{}},
+	} {
+		var got options
+		capt := func(_ context.Context, o options) error {
+			got = o
+			return tc.capErr
 		}
-		want := 0
-		if capErr != nil {
-			want = 1
-		}
-		if code := run(t.Context(), []string{"-state", "s", "-out", "o"}, io.Discard, capt); code != want || !slices.Equal(got, []string{"s", "o"}) {
-			t.Errorf("with capture error %v: run() = %d, captured %q; want %d, [s o]", capErr, code, got, want)
+		if code := run(t.Context(), strings.Fields(tc.args), io.Discard, capt); code != tc.code || got != tc.want {
+			t.Errorf("run(%s) with capture error %v = %d, captured %+v; want %d, %+v", tc.args, tc.capErr, code, got, tc.code, tc.want)
 		}
 	}
 }
 
-func TestRunUsage(t *testing.T) {
-	capt := func(context.Context, string, string) error {
-		t.Error("capture started on a usage error")
-		return nil
+// writeBlocks writes a list of an EndpointOwnership with blocks and
+// returns its file.
+func writeBlocks(t *testing.T, blocks ...v1alpha1.BlockEntry) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "eos.json")
+	b, err := json.Marshal(v1alpha1.EndpointOwnershipList{Items: []v1alpha1.EndpointOwnership{{Spec: v1alpha1.EndpointOwnershipSpec{Blocks: blocks}}}})
+	if err == nil {
+		err = os.WriteFile(file, b, 0o644)
 	}
-	for _, args := range [][]string{nil, {"-state", "s"}, {"-out", "o"}, {"-state", "s", "-out", "o", "x"}, {"-x"}} {
-		if got := run(t.Context(), args, io.Discard, capt); got != 2 {
-			t.Errorf("run(%q) = %d, want 2", args, got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func block(name, ip string, gate int32, media int64, backend int32) v1alpha1.BlockEntry {
+	b := v1alpha1.BlockEntry{Name: name, AdvertisedIP: ip, MediaFirst: media, MediaLast: media + 3}
+	b.GateIngress.Port, b.RelayBackend.Port = gate, backend
+	return b
+}
+
+// TestLabCaptureRelays runs labcap's own capture with stand-ins for sudo,
+// ip and ssh, up to the check of the filter on the VM of the two blocks,
+// which fails here: the taps started before it are stopped.
+func TestLabCaptureRelays(t *testing.T) {
+	bin, dir, keys := t.TempDir(), t.TempDir(), t.TempDir()
+	log := filepath.Join(bin, "ssh.log")
+	for name, script := range map[string]string{
+		"sudo": `trap 'echo "0 packets captured" >&2; exit 0' INT
+printf pcap; echo "listening on tap" >&2
+while kill -0 $PPID 2>/dev/null; do sleep 0.01; done`,
+		"ip": `echo '[{"ifname":"lab-media","stats64":{"tx":{"dropped":0}}}]'`,
+		"ssh": `echo "$*" >>"` + log + `"
+case "$*" in
+*--version*) echo "tcpdump version 4.99.5"; echo "libpcap version 1.10.5" ;;
+*) echo "bad filter" >&2; exit 1 ;;
+esac`,
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(keys, "id_ed25519"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	file := writeBlocks(t, block("b-1", "10.77.0.11", 16400, 1024, 26400), block("b-2", "10.77.0.11", 16401, 1028, 26401))
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	err := labCapture(ctx, options{t.TempDir(), dir, file, keys})
+	if err == nil || !strings.Contains(err.Error(), "capture on worker-a") || !strings.Contains(err.Error(), "bad filter") {
+		t.Errorf("labCapture() = %v, want the filter check's failure on worker-a", err)
+	}
+	b, err := os.ReadFile(log)
+	calls := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if err != nil || len(calls) != 2 {
+		t.Fatalf("ssh ran with %q, %v; want the version, then the filter", calls, err)
+	}
+	for _, want := range []string{filepath.Join(keys, "id_ed25519"), filepath.Join(keys, "known_hosts"), "dravoip@", "tcp port 26400", "udp portrange 1024-1027", "udp port 16400",
+		"tcp port 26401", "udp portrange 1028-1031", "udp port 16401"} {
+		if !strings.Contains(calls[1], want) {
+			t.Errorf("the filter's check ran %q, want %q in it", calls[1], want)
+		}
+	}
+	for _, f := range captureFiles() {
+		if b, err := os.ReadFile(filepath.Join(dir, "capture", f[2])); string(b) != "0\n" {
+			t.Errorf("%s = %q, %v; want 0", f[2], b, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "capture", "ready")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("capture/ready without the relays' capture: %v", err)
+	}
+}
+
+// TestCaptureMore checks that a further capture listens before ready and
+// is stopped with the others, also when one after it cannot start.
+func TestCaptureMore(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		dir, dir2 := t.TempDir(), t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir2, "capture"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		more := []start{func(ctx context.Context) (*g0b.Captures, error) {
+			if _, err := os.Stat(filepath.Join(dir, "capture", "ready")); err == nil {
+				t.Error("ready before the further capture")
+			}
+			return g0b.StartCaptures(ctx, fakeTcpdump("", "0", ""), stats(t), lab.G0b(), dir2)
+		}}
+		if fail {
+			more = append(more, func(context.Context) (*g0b.Captures, error) { return nil, errors.New("no relay") })
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- capture(ctx, fakeTcpdump("", "0", ""), stats(t), lab.G0b(), dir, more...) }()
+		if !fail {
+			waitReady(t, dir)
+			cancel()
+		}
+		if err := <-done; fail != (err != nil && strings.Contains(err.Error(), "no relay")) {
+			t.Errorf("with a failing start %v: capture() = %v", fail, err)
+		}
+		for _, d := range []string{dir, dir2} {
+			for _, f := range captureFiles() {
+				if b, err := os.ReadFile(filepath.Join(d, "capture", f[2])); string(b) != "0\n" {
+					t.Errorf("with a failing start %v: %s = %q, %v; want 0", fail, f[2], b, err)
+				}
+			}
+		}
+	}
+}
+
+func TestReadRelaysErrors(t *testing.T) {
+	notJSON := filepath.Join(t.TempDir(), "eos.json")
+	if err := os.WriteFile(notJSON, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{
+		notJSON:             "unexpected end",
+		notJSON + ".absent": "no such file",
+		writeBlocks(t):      "has no block",
+		writeBlocks(t, block("b-1", "10.77.0.99", 16400, 1024, 26400)): "has no relay",
+	} {
+		if relays, err := readRelays(file); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("readRelays() = %v, %v; want an error with %q", relays, err, want)
 		}
 	}
 }
