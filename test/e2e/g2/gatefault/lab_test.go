@@ -277,6 +277,7 @@ func TestLabUnschedulable(t *testing.T) {
 		{`{"spec": {}, "status": {"conditions": [{"type": "PodScheduled", "reason": "Unschedulable", "message": "2 cannot allocate all claims"}]}}`, true},
 		{`{"spec": {"nodeName": "worker-a"}, "status": {"conditions": [{"type": "PodScheduled", "reason": "Unschedulable", "message": "2 cannot allocate all claims"}]}}`, false},
 		{`{"spec": {}, "status": {"conditions": [{"type": "PodScheduled", "reason": "Unschedulable", "message": "3 Insufficient cpu"}]}}`, false},
+		{`{"spec": {}, "status": {"conditions": [{"type": "PodScheduled", "reason": "SchedulerError", "message": "2 cannot allocate all claims"}]}}`, false},
 	} {
 		script := "kubectl() { [[ \" $* \" != *\" get -n voip-ns1 pod relay-5 -o json \"* ]] || echo \"$POD\"; }\nunschedulable voip-ns1 relay-5"
 		if b, _, err := labRun(t, t.TempDir(), script, "POD="+tc.pod); (err == nil) != tc.want {
