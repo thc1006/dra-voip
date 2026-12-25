@@ -116,16 +116,26 @@ func OnePublisher(p Publishers) Observation {
 }
 
 // overlap checks that no other dra-voip-node registered, and so began to
-// publish, before the old one's container finished. A Pod the watch
+// publish, before the old one's last container finished. A Pod the watch
 // first saw after that was created after it. finishedAt has whole
 // seconds, so a register within that second cannot be ordered.
 func (u *Upgrade) overlap(c *check) {
-	end := slices.IndexFunc(u.Pods, func(p corev1.Pod) bool { return string(p.UID) == u.Old && !finished(p).IsZero() })
-	if !u.Whole || end < 0 {
-		c.voidf("observation-requirement", "Pod watch whole %t, the end of the old Pod %s seen %t", u.Whole, u.Old, end >= 0)
-		return
+	var f time.Time // the old Pod's last end that the watch saw, first in version end
+	end, ended := len(u.Pods), false
+	for i, p := range u.Pods {
+		if string(p.UID) != u.Old {
+			continue
+		}
+		t := finished(p)
+		ended = !t.IsZero()
+		if t.After(f) {
+			f, end = t, i
+		}
 	}
-	f := finished(u.Pods[end])
+	if !u.Whole || !ended {
+		c.voidf("observation-requirement", "Pod watch whole %t, the end of the old Pod %s seen %t", u.Whole, u.Old, ended)
+		end = len(u.Pods) // each new Pod may have been beside the old one
+	}
 	seen := map[string]bool{u.Old: true}
 	for _, p := range u.Pods[:end] {
 		uid := string(p.UID)
