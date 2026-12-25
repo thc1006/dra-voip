@@ -37,9 +37,10 @@ var upgradeBase = flag.String("upgrade-base", "", "the commit whose chart and im
 // TestUpgradeRollback installs the chart and images of -upgrade-base on
 // kind with a relay on each worker, then upgrades to HEAD, rolls back
 // with helm rollback and upgrades again. After each step the relays are
-// the Pods they were, each block has the state it had, and every
-// dra-voip-node container runs without having ended. A failed run keeps
-// its snapshots, logs and helm history in -evidence, if set.
+// the Pods they were, each block has the state it had, and dra-voip-node
+// and voip-controller run the step's images without having ended. A
+// failed run keeps its snapshots, logs and helm history in -evidence, if
+// set.
 func TestUpgradeRollback(t *testing.T) {
 	if *upgradeBase == "" {
 		t.Fatal("no -upgrade-base")
@@ -120,12 +121,13 @@ func TestUpgradeRollback(t *testing.T) {
 		"--wait", "--timeout", "5m", "--set", "images.node=" + d[0], "--set", "images.controller=" + d[1],
 		"--set", "relay.image=" + d[2], "--set", "relay.rtpengineImage=" + d[3]}
 	for _, s := range []struct {
-		name string
-		args []string
+		name   string
+		args   []string
+		images []string
 	}{
-		{"upgrade", upgrade},
-		{"rollback", []string{"rollback", "dra-voip", "1", "--wait", "--timeout", "5m"}},
-		{"second upgrade", upgrade},
+		{"upgrade", upgrade, d},
+		{"rollback", []string{"rollback", "dra-voip", "1", "--wait", "--timeout", "5m"}, c.Images},
+		{"second upgrade", upgrade, d},
 	} {
 		if out, err := c.Helm(s.args...); err != nil {
 			t.Fatalf("%s: %v: %s", s.name, err, out)
@@ -135,7 +137,7 @@ func TestUpgradeRollback(t *testing.T) {
 			k.snapshot(s.name)
 			t.Errorf("after the %s: relays %v and blocks %v, want %v and %v", s.name, got.relays, got.blocks, want.relays, want.blocks)
 		}
-		k.nodesRan(s.name)
+		k.podsRan(s.name, s.images)
 	}
 }
 
@@ -177,20 +179,24 @@ func (k *caseRun) serving() served {
 	return s
 }
 
-// nodesRan fails the test unless each dra-voip-node container runs and
-// never ended, as one that refused its state database would have.
-func (k *caseRun) nodesRan(step string) {
-	var pods corev1.PodList
-	if err := k.get(&pods, "pods", "-n", "dra-voip-system", "-l", "app.kubernetes.io/name=dra-voip-node"); err != nil {
-		k.t.Fatal(err)
-	}
-	if len(pods.Items) != len(k.c.Workers) {
-		k.t.Errorf("after the %s: %d dra-voip-node Pods, want %d", step, len(pods.Items), len(k.c.Workers))
-	}
-	for _, p := range pods.Items {
-		for _, cs := range p.Status.ContainerStatuses {
-			if cs.State.Running == nil || cs.RestartCount > 0 {
-				k.t.Errorf("after the %s: %s on %s: state %+v, %d restarts, last %+v", step, p.Name, p.Spec.NodeName, cs.State, cs.RestartCount, cs.LastTerminationState)
+// podsRan fails the test unless dra-voip-node on each worker and
+// voip-controller run images' first two without having ended, as a node
+// that refused its state database would have.
+func (k *caseRun) podsRan(step string, images []string) {
+	for i, app := range []struct {
+		name string
+		pods int
+	}{{"dra-voip-node", len(k.c.Workers)}, {"voip-controller", 1}} {
+		var pods corev1.PodList
+		if err := k.get(&pods, "pods", "-n", "dra-voip-system", "-l", "app.kubernetes.io/name="+app.name); err != nil {
+			k.t.Fatal(err)
+		}
+		if len(pods.Items) != app.pods {
+			k.t.Errorf("after the %s: %d %s Pods, want %d", step, len(pods.Items), app.name, app.pods)
+		}
+		for _, p := range pods.Items {
+			if err := ran(p, images[i]); err != nil {
+				k.t.Errorf("after the %s: %s on %s: %v", step, p.Name, p.Spec.NodeName, err)
 			}
 		}
 	}
