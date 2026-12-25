@@ -43,17 +43,23 @@ type retry struct {
 // Reenable enables again the member of each set of list that the record
 // makes available and that Kamailio disabled for a while because it did
 // not answer a command: with ping_interval 0 nothing else enables it for
-// the calls it already carries. While the record is lost it does nothing.
+// the calls it already carries. It first writes the rows of the set
+// database. While the record is lost it does only that, with no set
+// available.
 func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	rec, err := e.record(ctx)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrRecordLost) {
 		return err
+	}
+	_, rowsErr := e.writeRows(ctx, rec, list)
+	if err != nil {
+		return errors.Join(err, rowsErr)
 	}
 	nodes, err := e.show(ctx)
 	if err != nil {
-		return err
+		return errors.Join(rowsErr, err)
 	}
 	inactive, sets := map[string]bool{}, map[string]int{}
 	for _, n := range nodes {
@@ -62,10 +68,10 @@ func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) e
 			inactive[n.URL] = true
 		}
 	}
-	var errs []error
+	errs := []error{rowsErr}
 	for _, sa := range list {
 		url := sa.Spec.Member
-		if !available(rec, sa.Spec.SetID) || sa.Spec.Disabled || !inactive[url] {
+		if !available(rec, sa.Spec.SetID, url) || sa.Spec.Disabled || !inactive[url] {
 			delete(e.retries, url)
 			continue
 		}

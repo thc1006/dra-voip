@@ -31,42 +31,21 @@ import (
 // loadSet makes Kamailio of incarnation r.Incarnation hold set s.SetID:
 // its member alone, disabled for good when s retires the set; the
 // availability waits for the term check. When Kamailio does not hold the
-// set, it writes the row of each SetAuthority that the set database
-// lacks, or holds enabled while the spec disables it, and reloads, so
-// that a reload never drops a set the database lost. Without a write it
-// reloads at most once in an incarnation, as for a Kamailio that started
-// before its database. After a reload it disables again the member of
-// each set that the record does not make available. A disabled row is
-// never enabled again: the inventory only retires a set.
+// set, it writes the rows and then reloads. Without a write it reloads at
+// most once in an incarnation, as for a Kamailio that started before its
+// database.
 func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthoritySpec) error {
 	notShown := e.shown(ctx, s)
 	if !errors.Is(notShown, errRefused) {
 		return notShown
 	}
-	rows, err := e.db.Rows(ctx)
-	if err != nil {
-		return err
-	}
-	// The keys have Disabled false.
-	disabled := map[Row]bool{}
-	for _, row := range rows {
-		disabled[Row{SetID: row.SetID, URL: row.URL}] = row.Disabled
-	}
 	l, err := e.kube.SetAuthorities.List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return err
 	}
-	written := false
-	for _, sa := range l.Items {
-		row := Row{SetID: sa.Spec.SetID, URL: sa.Spec.Member}
-		if d, ok := disabled[row]; ok && (d || !sa.Spec.Disabled) {
-			continue
-		}
-		e.loaded, written = "", true
-		row.Disabled = sa.Spec.Disabled
-		if err := e.db.Put(ctx, row); err != nil {
-			return err
-		}
+	written, err := e.writeRows(ctx, r, l.Items)
+	if err != nil {
+		return err
 	}
 	if !written && e.loaded == r.Incarnation {
 		return notShown
@@ -75,38 +54,57 @@ func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthorit
 		return err
 	}
 	e.loaded = r.Incarnation
-	// The record, not the API, says which sets are available: a spec
-	// may be an older leader's.
-	members := map[string]int{}
-	for _, sa := range l.Items {
-		members[sa.Spec.Member]++
+	return e.shown(ctx, s)
+}
+
+// writeRows adds the row of each SetAuthority of list that the set
+// database lacks, and disables each row but those of the members that r
+// makes available, so that Kamailio loads every set, and the member of an
+// unavailable one disabled. It reports whether it wrote any row.
+func (e *Executor) writeRows(ctx context.Context, r Record, list []v1alpha1.SetAuthority) (bool, error) {
+	old, err := e.db.Rows(ctx)
+	if err != nil {
+		return false, err
 	}
-	var errs []error
-	for _, sa := range l.Items {
-		switch {
-		case available(r, sa.Spec.SetID):
-		case members[sa.Spec.Member] > 1:
-			errs = append(errs, fmt.Errorf("member %s of set %d is in another set too", sa.Spec.Member, sa.Spec.SetID))
-		default:
-			_, err := e.ctl.Call(ctx, "rtpengine.enable", sa.Spec.Member, 0)
-			errs = append(errs, err)
+	rows := slices.Clone(old)
+	for i := range rows {
+		rows[i].Disabled = false
+	}
+	retired := map[Row]bool{}
+	for _, sa := range list {
+		row := Row{SetID: sa.Spec.SetID, URL: sa.Spec.Member}
+		retired[row] = sa.Spec.Disabled
+		if !slices.Contains(rows, row) {
+			rows = append(rows, row)
 		}
 	}
-	return errors.Join(append(errs, e.shown(ctx, s))...)
+	written := false
+	for _, row := range rows {
+		// The record, not the API, says which sets are available: a spec
+		// may be an older leader's.
+		row.Disabled = retired[row] || !available(r, row.SetID, row.URL)
+		if slices.Contains(old, row) {
+			continue
+		}
+		e.loaded, written = "", true
+		if err := e.db.Put(ctx, row); err != nil {
+			return written, err
+		}
+	}
+	return written, nil
 }
 
 // available reports whether the state the executor applied to set id, at
-// a term it was fenced to, makes the set's member available.
-func available(r Record, id int32) bool {
+// a term it was fenced to, makes member available.
+func available(r Record, id int32, member string) bool {
 	var s v1alpha1.SetAuthoritySpec
 	_ = json.Unmarshal([]byte(r.Sets[id].Content), &s)
-	return s.Available
+	return s.Available && !s.Disabled && s.Member == member
 }
 
 // setAvailable disables the member of set s for good unless s makes it
 // available, and enables it otherwise. rtpengine.enable changes every node
-// of the URL, so a URL that another set lists is an error, and the member
-// of a set whose row the database disables is never enabled.
+// of the URL, so a URL that another set lists is an error.
 func (e *Executor) setAvailable(ctx context.Context, s v1alpha1.SetAuthoritySpec) error {
 	off := s.Disabled || !s.Available
 	// state returns whether Kamailio disables the member, and the other
@@ -136,12 +134,8 @@ func (e *Executor) setAvailable(ctx context.Context, s v1alpha1.SetAuthoritySpec
 	enable := 0
 	if !off {
 		enable = 1
-		rows, err := e.db.Rows(ctx)
-		if err != nil {
+		if err := e.db.Put(ctx, Row{SetID: s.SetID, URL: s.Member}); err != nil {
 			return err
-		}
-		if slices.Contains(rows, Row{SetID: s.SetID, URL: s.Member, Disabled: true}) {
-			return fmt.Errorf("%w: the set database disables the set for good", errRefused)
 		}
 	}
 	if _, err := e.ctl.Call(ctx, "rtpengine.enable", s.Member, enable); err != nil {

@@ -18,6 +18,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -33,24 +34,23 @@ import (
 )
 
 // fakeCtl answers the RPCs of the executor as Kamailio does, from tables
-// of string values and the nodes of its sets, which it loads from db but
-// for the unloaded URLs; a node whose URL is down answers no ping, and one
-// that is idle Kamailio disabled for a while. fail makes a method fail,
-// reply replaces its answer, lose makes writes succeed without a change,
-// calls lists each call, and hook runs before each.
+// of string values and the nodes of its sets, which it loads from db; a
+// node whose URL is down answers no ping, and one that is idle Kamailio
+// disabled for a while. fail makes a method fail, reply replaces its
+// answer, lose makes writes succeed without a change, calls lists each
+// call, and hook runs before each.
 type fakeCtl struct {
-	tables   map[string]map[string]string
-	shv      map[string]int
-	db       *fakeDB
-	nodes    []Row
-	down     map[string]bool
-	unloaded map[string]bool
-	idle     map[string]bool
-	fail     map[string]error
-	reply    map[string][]binrpc.Value
-	lose     bool
-	calls    []string
-	hook     func()
+	tables map[string]map[string]string
+	shv    map[string]int
+	db     *fakeDB
+	nodes  []Row
+	down   map[string]bool
+	idle   map[string]bool
+	fail   map[string]error
+	reply  map[string][]binrpc.Value
+	lose   bool
+	calls  []string
+	hook   func()
 }
 
 func newCtl() *fakeCtl {
@@ -59,12 +59,18 @@ func newCtl() *fakeCtl {
 		db: db, nodes: slices.Clone(db.rows), idle: map[string]bool{}, fail: map[string]error{}, reply: map[string][]binrpc.Value{}}
 }
 
-// fakeDB is the set database of the tests.
-type fakeDB struct{ rows []Row }
+// fakeDB is the set database of the tests; Put fails for the URL fail.
+type fakeDB struct {
+	rows []Row
+	fail string
+}
 
 func (d *fakeDB) Rows(context.Context) ([]Row, error) { return slices.Clone(d.rows), nil }
 
 func (d *fakeDB) Put(_ context.Context, row Row) error {
+	if row.URL == d.fail {
+		return errors.New("the set database is down")
+	}
 	for i, r := range d.rows {
 		if r.SetID == row.SetID && r.URL == row.URL {
 			d.rows[i] = row
@@ -139,7 +145,7 @@ func (f *fakeCtl) Call(_ context.Context, method string, params ...any) ([]binrp
 		}
 		return nil, nil
 	case "rtpengine.reload":
-		f.nodes = slices.DeleteFunc(slices.Clone(f.db.rows), func(r Row) bool { return f.unloaded[r.URL] })
+		f.nodes = slices.Clone(f.db.rows)
 		return nil, nil
 	case "rtpengine.enable":
 		// Every node of the URL changes, in any set. With 1, a member that

@@ -31,14 +31,19 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
+// serving is the applied state of a set that is available on member.
+func serving(member string) Applied {
+	return Applied{Term: 3, Revision: 1, Content: fmt.Sprintf(`{"member":%q,"available":true}`, member)}
+}
+
 func TestReenable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, ctl, api := applier(t)
 		// The record makes sets 7, 9 and 10 available. Set 8 is available
 		// only in an older leader's spec, and set 9 is retired, so their
 		// members stay as they are.
-		store(t, e, Record{Term: 3, Incarnation: "tok-1", Sets: map[int32]Applied{7: {Content: `{"available":true}`},
-			9: {Content: `{"available":true}`}, 10: {Content: `{"available":true}`}}})
+		store(t, e, Record{Term: 3, Incarnation: "tok-1", Sets: map[int32]Applied{7: serving("udp:10.0.0.1:2223"),
+			9: serving("udp:10.0.0.9:2223"), 10: serving("udp:10.0.0.10:2223")}})
 		ctl.down = map[string]bool{"udp:10.0.0.1:2223": true}
 		for id, d := range map[int32]bool{8: false, 9: true} {
 			name, url := fmt.Sprintf("set-%d", id), fmt.Sprintf("udp:10.0.0.%d:2223", id)
@@ -91,7 +96,7 @@ func TestReenable(t *testing.T) {
 
 func TestReenableRefused(t *testing.T) {
 	e, ctl, api := applier(t)
-	store(t, e, Record{Term: 3, Incarnation: "tok-1", Sets: map[int32]Applied{7: {Content: `{"available":true}`}}})
+	store(t, e, Record{Term: 3, Incarnation: "tok-1", Sets: map[int32]Applied{7: serving("udp:10.0.0.1:2223")}})
 	ctl.idle = map[string]bool{"udp:10.0.0.1:2223": true}
 	// Set 8 lists the same URL.
 	ctl.nodes = append(ctl.nodes, Row{SetID: 8, URL: "udp:10.0.0.1:2223"})
