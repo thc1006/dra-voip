@@ -33,14 +33,14 @@ import (
 )
 
 // m09Logs returns ua-a's and ua-b's sip.log of an M09-MVP call: the
-// first INVITE of NG13's, then a re-INVITE every 10 s and the BYE.
-func m09Logs(t *testing.T) (a, b []SIPLine) {
+// first INVITE of NG13's, then a re-INVITE every step and the BYE.
+func m09Logs(t *testing.T, step time.Duration) (a, b []SIPLine) {
 	t.Helper()
 	a, b = ng13Logs(t)
 	a, b = a[:5:5], b[:4:4]
 	t0, _, _ := established(a)
 	for i, answer := range []string{"200 OK", "200 OK", "488 Codec Change", "488 Outside Profile"} {
-		at, c := t0.Add(time.Duration(i+1)*10*time.Second), uint32(i+2)
+		at, c := t0.Add(time.Duration(i+1)*step), uint32(i+2)
 		status := 488
 		invite := SIPLine{At: at, Sent: true, Start: "INVITE sip:ua-b@10.77.0.22:5060 SIP/2.0", CSeq: c, Method: "INVITE"}
 		if i < 2 {
@@ -51,14 +51,14 @@ func m09Logs(t *testing.T) (a, b []SIPLine) {
 		}
 		a = append(a, invite, SIPLine{At: at.Add(5 * time.Millisecond), Start: "SIP/2.0 " + answer, Status: status, CSeq: c, Method: "INVITE"})
 	}
-	bye := SIPLine{At: t0.Add(m09Length), Sent: true, Start: "BYE sip:ua-b@10.77.0.22:5060 SIP/2.0", CSeq: 6, Method: "BYE"}
+	bye := SIPLine{At: t0.Add(5 * step), Sent: true, Start: "BYE sip:ua-b@10.77.0.22:5060 SIP/2.0", CSeq: 6, Method: "BYE"}
 	got := bye
 	got.At, got.Sent = bye.At.Add(time.Millisecond), false
 	return append(a, bye), append(b, got)
 }
 
 func TestRedirected(t *testing.T) {
-	a, b := m09Logs(t)
+	a, b := m09Logs(t, 10*time.Second)
 	for _, c := range []struct {
 		name string
 		edit func(a, b []SIPLine) ([]SIPLine, []SIPLine)
@@ -134,14 +134,14 @@ func TestExchanged(t *testing.T) {
 
 // m09Run returns m01's run as an M09-MVP call that holds: with m09Logs'
 // re-INVITEs in the bridge capture, an offer and an answer that the relay
-// accepted for the hold and for the resume, and 50 s of media in which
+// accepted for the hold and for the resume, and media for seconds in which
 // ua-b's stops for the hold and goes on after it.
-func m09Run(t *testing.T) (Run, call) {
+func m09Run(t *testing.T, step time.Duration, seconds int) (Run, call) {
 	t.Helper()
 	r, c := m01Run(t)
-	r.A.SIP, r.B.SIP = m09Logs(t)
+	r.A.SIP, r.B.SIP = m09Logs(t, step)
 	// The capture's call is m01's, a week before.
-	r = byeAfter(answeredAt(r, r.A.SIP[3].At), m09Length)
+	r = byeAfter(answeredAt(r, r.A.SIP[3].At), 5*step)
 	// m01 ran without gates, so its offer has no dra-* keys.
 	r.Epochs = []v1alpha1.RelayEpoch{{}}
 	gate := netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort)
@@ -171,14 +171,14 @@ func m09Run(t *testing.T) (Run, call) {
 
 	t0, _, _ := established(r.A.SIP)
 	r.Clock = time.Millisecond
-	scripted(&r, t0, 50)
+	scripted(&r, t0, seconds)
 	for _, ps := range []*[]Packet{&r.B.Out, &r.A.In} {
 		for i, p := range *ps {
-			if !p.At.Before(t0.Add(10 * time.Second)) {
-				(*ps)[i].At = p.At.Add(10010 * time.Millisecond)
+			if !p.At.Before(t0.Add(step)) {
+				(*ps)[i].At = p.At.Add(step + 10*time.Millisecond)
 			}
 		}
-		*ps = slices.DeleteFunc(*ps, func(p Packet) bool { return p.At.After(t0.Add(50 * time.Second)) })
+		*ps = slices.DeleteFunc(*ps, func(p Packet) bool { return p.At.After(t0.Add(time.Duration(seconds) * time.Second)) })
 	}
 	bridged(&r, c.Legs)
 	return r, c
@@ -197,7 +197,8 @@ func (r *Run) dropNG(cmd string) {
 }
 
 func TestM09(t *testing.T) {
-	r, c := m09Run(t)
+	t.Parallel()
+	r, c := m09Run(t, 10*time.Second, 50)
 	codec := r.A.SIP[9].At // when ua-a sent the codec change
 	t0, _, _ := established(r.A.SIP)
 	offer := func(r *Run) {

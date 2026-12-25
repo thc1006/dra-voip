@@ -27,7 +27,6 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
-	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
 // m09Length is how long M09-MVP's call lasts from t0.
@@ -143,12 +142,12 @@ func aroundHold(w window, a []SIPLine, known bool, early time.Duration) (until, 
 	return until, after, why
 }
 
-// m09Media returns why the media of r's call c, from t0 on, did not
-// follow the hold and the resume: ua-b hears ua-a throughout, and ua-a
-// hears ua-b but for the hold.
-func (r Run) m09Media(c call, t0 time.Time) (fails, voids, notes []string) {
+// heldMedia returns why the media of r's call c, for length from t0 on,
+// did not follow the hold and the resume: ua-b hears ua-a throughout, and
+// ua-a hears ua-b but for the hold.
+func (r Run) heldMedia(c call, t0 time.Time, length time.Duration) (fails, voids, notes []string) {
 	fails, voids = quiet(r.B.SIP, r.B.Out)
-	w, unsure := r.span(c, t0, m09Length)
+	w, unsure := r.span(c, t0, length)
 	voids = append(voids, unsure...)
 	var until, after windows
 	bridge, aLog, bLog := r.bridgeLost() == "", r.Unread[r.A.Name+"/out/sip.log"] == "", r.Unread[r.B.Name+"/out/sip.log"] == ""
@@ -200,28 +199,17 @@ func (r Run) m09Media(c call, t0 time.Time) (fails, voids, notes []string) {
 	return append(fails, f...), append(voids, v...), notes
 }
 
-// M09 judges a run of M09-MVP: ua-a's hold and resume succeed, each with
-// an offer and an answer at the relay, and its codec change and added
-// video get 488 before any NG request. The media follows the hold and
-// stays on the relay the call started with. notes are what the case
-// records and does not judge.
-func M09(r Run) (obs []g1.Observation, notes []string) {
-	t0, cs, c := r.setUp(m09Length)
-	t := r.Topology
-	a, _ := t.UA(r.A.Name)
-	b, _ := t.UA(r.B.Name)
-	kam, aSIP, bSIP := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort), netip.AddrPortFrom(a.IP, t.SIPPort), netip.AddrPortFrom(b.IP, t.SIPPort)
-	lost := c.Lost
-	if _, ok := firstSIP(r.Bridge, aSIP, kam, c.ID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "BYE" }); !ok {
-		lost = cmp.Or(lost, "the bridge capture has no BYE from ua-a")
-	}
-
+// moved returns why ua-a's hold and resume in r's call c, for length from t0
+// on, did not succeed, each with an offer and an answer at the call's relay,
+// or how the call ended wrongly; or why that is not known. lost says why the
+// bridge capture may lack a message, or is "".
+func (r Run) moved(c call, t0 time.Time, length time.Duration, lost string) (fails, voids []string) {
 	fails, lacksA, lacksB := redirected(r.answers(c.ID, m09Moved), r.B.SIP, m09Moved)
-	fails, voids := r.logged(fails, lacksA, lacksB)
-	reqs, err := requests(r.Bridge, kam.Addr(), netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort), c.ID)
+	fails, voids = r.logged(fails, lacksA, lacksB)
+	reqs, err := requests(r.Bridge, r.Topology.Kamailio.IP, netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort), c.ID)
 	records, kept := r.Journals[c.Relay.Name]
 	more, missing := exchanged(reqs, records, kept, c.ID, m09Moved)
-	fails = slices.Concat(fails, r.wrongEnd(c, t0, m09Length), more, r.byeKept(c))
+	fails = slices.Concat(fails, r.wrongEnd(c, t0, length), more, r.byeKept(c))
 	if !kept {
 		voids = append(voids, "no journal of "+cmp.Or(c.Relay.Name, "the call's relay"))
 		voids = append(voids, r.unread("journals/"+c.Relay.Name+".journal")...)
@@ -238,7 +226,22 @@ func M09(r Run) (obs []g1.Observation, notes []string) {
 	} else {
 		fails = append(fails, missing...)
 	}
+	return fails, voids
+}
 
+// M09 judges a run of M09-MVP: ua-a's hold and resume succeed, each with
+// an offer and an answer at the relay, and its codec change and added
+// video get 488 before any NG request. The media follows the hold and
+// stays on the relay the call started with. notes are what the case
+// records and does not judge.
+func M09(r Run) (obs []g1.Observation, notes []string) {
+	t0, cs, c := r.setUp(m09Length)
+	t := r.Topology
+	a, _ := t.UA(r.A.Name)
+	b, _ := t.UA(r.B.Name)
+	kam, aSIP, bSIP := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort), netip.AddrPortFrom(a.IP, t.SIPPort), netip.AddrPortFrom(b.IP, t.SIPPort)
+	lost := r.besideLost(c)
+	fails, voids := r.moved(c, t0, m09Length, lost)
 	refusals, lacks := refused488(r.answers(c.ID, m09Refused), r.B.SIP, m09Refused, m09Refused[0])
 	refusals, refusedVoids := r.logged(refusals, lacks, nil)
 	if n := len(m09Moved) + len(m09Refused); len(cs) > n {
@@ -249,7 +252,7 @@ func M09(r Run) (obs []g1.Observation, notes []string) {
 	if lost != "" {
 		refusedVoids, ngVoids = append(refusedVoids, lost), append(ngVoids, lost)
 	}
-	media, mediaVoids, notes := r.m09Media(c, t0)
+	media, mediaVoids, notes := r.heldMedia(c, t0, m09Length)
 	block, blockVoids := r.kept(c)
 	return []g1.Observation{
 		g1.NewObservation("m09-direction", fails, voids),
