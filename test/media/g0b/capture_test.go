@@ -50,7 +50,7 @@ func TestHostTcpdumpCommand(t *testing.T) {
 		t.Errorf("HostTcpdump is not ReadyListening with no Interrupt: %+v", td)
 	}
 	c := td.Command("lm-ua-1")
-	want := []string{"sudo", "-n", "--", "tcpdump", "-i", "lm-ua-1", "--immediate-mode", "-s", "0", "-U", "-w", "-"}
+	want := []string{"sudo", "-n", "--", "tcpdump", "-i", "lm-ua-1", "--immediate-mode", "-B", "16384", "-s", "0", "-U", "-w", "-"}
 	if c.Err != nil || !slices.Equal(c.Args, want) {
 		t.Errorf("command %q, %v; want %q", c.Args, c.Err, want)
 	}
@@ -108,7 +108,7 @@ func TestHostCaptureFirstLineIsListening(t *testing.T) {
 		t.Errorf("%s: %d bytes, %v", pcap, len(b), err)
 	}
 	b, err := os.ReadFile(log)
-	if err != nil || strings.TrimSpace(string(b)) != "-n -- tcpdump -i lm-ua-1 --immediate-mode -s 0 -U -w -" {
+	if err != nil || strings.TrimSpace(string(b)) != "-n -- tcpdump -i lm-ua-1 --immediate-mode -B 16384 -s 0 -U -w -" {
 		t.Errorf("sudo ran %q, %v", b, err)
 	}
 	if strings.Contains(string(b), "kill") {
@@ -263,7 +263,7 @@ while :; do sleep 0.01; done
 	}
 	b, err := os.ReadFile(log)
 	pid, args, _ := strings.Cut(strings.TrimSpace(string(b)), " ")
-	if err != nil || args != "-i lo --immediate-mode -s 0 -U -w - tcp port 1" {
+	if err != nil || args != "-i lo --immediate-mode -B 16384 -s 0 -U -w - tcp port 1" {
 		t.Errorf("tcpdump ran with %q, %v", args, err)
 	}
 	if _, err := os.Stat(gotINT); err != nil {

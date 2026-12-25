@@ -45,10 +45,10 @@ func CaptureIfaces(l lab.Lab) []string {
 // HostTcpdump captures on the lab host as sudo -n -- tcpdump, from the root
 // allowlist. The capture holds that sudo process and stops it with SIGINT,
 // which sudo passes on to tcpdump. No -p: a bridge hands the host the
-// unicast it forwards between ports only in promiscuous mode.
+// unicast it forwards between ports only in promiscuous mode. -B is in KiB.
 func HostTcpdump(stateDir string) g0a.Tcpdump {
 	return g0a.Tcpdump{Ready: g0a.ReadyListening, Command: func(iface string) *exec.Cmd {
-		c, err := lab.Sudo(lab.SudoCall{Argv: []string{"tcpdump", "-i", iface, "--immediate-mode", "-s", "0", "-U", "-w", "-"}}, stateDir)
+		c, err := lab.Sudo(lab.SudoCall{Argv: []string{"tcpdump", "-i", iface, "--immediate-mode", "-B", "16384", "-s", "0", "-U", "-w", "-"}}, stateDir)
 		if err != nil {
 			cmd := exec.Command("sudo")
 			cmd.Err = err // Start fails with it
@@ -62,10 +62,12 @@ func HostTcpdump(stateDir string) g0a.Tcpdump {
 // where the gate reaches its relay's NG backend, or any. The background reader
 // keeps the ssh session's stdin as fd 3, since sh gives an asynchronous
 // list /dev/null, and sends tcpdump SIGINT when it ends; it holds neither
-// stdout nor stderr, so the session ends with tcpdump.
+// stdout nor stderr, so the session ends with tcpdump. On any, tcpdump's
+// default buffer of 2 MiB has room for only eight packets, so -B, in KiB,
+// makes it 16 MiB.
 func relayTcpdump(iface, filter string) []string {
 	return []string{"sudo", "-n", "--", "sh", "-c",
-		`exec 3<&0; (cat <&3 >/dev/null; kill -INT $$) >/dev/null 2>&1 & i=$1; shift; exec tcpdump -i "$i" --immediate-mode -s 0 -U -w - "$@"`,
+		`exec 3<&0; (cat <&3 >/dev/null; kill -INT $$) >/dev/null 2>&1 & i=$1; shift; exec tcpdump -i "$i" --immediate-mode -B 16384 -s 0 -U -w - "$@"`,
 		"sh", iface, filter}
 }
 
