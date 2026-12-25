@@ -284,8 +284,8 @@ func TestGateForwards(t *testing.T) {
 		}
 	}
 	_ = backend.Close()
-	if _, err := a.WriteTo([]byte(req), g.LocalAddr()); err != nil {
-		t.Fatal(err)
+	if reply, want := ask(t, a, g, req), refusal("a1", "NG backend: io: read/write on closed pipe, outcome unknown"); reply != want {
+		t.Errorf("without a backend: reply %q, want %q", reply, want)
 	}
 	select {
 	case err := <-done:
