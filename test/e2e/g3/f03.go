@@ -212,7 +212,7 @@ func (c Cut) endFrom(last time.Time) (from time.Time, twice bool) {
 	node, _ := block(c.Claim)
 	_, release, _ := span(c.Injections)
 	ready := slices.IndexFunc(c.Nodes, func(n Seen[corev1.Node]) bool {
-		return n.Object.Name == node && n.At.After(release) && isReady(n.Object)
+		return n.Object.Name == node && n.At.After(release) && g1.NodeReady(n.Object)
 	})
 	if ready >= 0 && c.Nodes[ready].At.After(from) {
 		from = c.Nodes[ready].At
