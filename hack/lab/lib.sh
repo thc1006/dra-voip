@@ -334,6 +334,7 @@ g2_relay() {
 # take_block NS POD NEW makes Pod NEW in NS as voip-controller, with
 # POD's spec on POD's node, and gives NEW's claim the allocation of POD's,
 # which D02's test identity writes. OUT keeps NEW.json and NEW-patch.json.
+# What kubectl prints stays out of steps.txt, whose lines X04's judges read.
 take_block() {
   local n=$1 p=$2 new=$3 writer=system:serviceaccount:default:e2e-allocation-writer uid
   k apply -f - <<'EOF' || return
