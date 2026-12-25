@@ -1578,6 +1578,7 @@ func TestNightlyCleanup(t *testing.T) {
 
 // The release reports the vulnerabilities of every image in a file written
 // before SHA256SUMS, so the report is attested and uploaded with the others.
+// Each image it scans is built first, by that release.
 func TestReleaseImageReport(t *testing.T) {
 	j := load(t, "release.yml").Jobs["release"]
 	run := step(t, j, "Report the vulnerabilities of every image")
@@ -1605,6 +1606,21 @@ func TestReleaseImageReport(t *testing.T) {
 	}
 	if report > sums {
 		t.Errorf("release.yml: the report step is step %d, after SHA256SUMS at step %d", report, sums)
+	}
+	runs := []string{run[:strings.Index(run, m[0])]}
+	for _, s := range j.Steps[:report] {
+		runs = append(runs, s.Run)
+	}
+	var built []string
+	for _, r := range runs {
+		for _, b := range regexp.MustCompile(`(?m)^hack/build-images\.sh (.*)$`).FindAllStringSubmatch(r, -1) {
+			built = append(built, strings.Fields(b[1])...)
+		}
+	}
+	for _, name := range strings.Fields(m[1]) {
+		if !slices.Contains(built, name) {
+			t.Errorf("release.yml: the report scans %s, which no step builds before it", name)
+		}
 	}
 }
 
