@@ -295,6 +295,66 @@ func TestD12(t *testing.T) {
 	}
 }
 
+// A file that cannot be read voids what needs it, and the rest is judged.
+func TestD12Unread(t *testing.T) {
+	granted := refused(t)
+	granted.Record = append(granted.Record, result(t, "u1", "dra.voip/block=b1", ""))
+	type results = [4]runjson.JudgmentResult
+	for _, tc := range []struct {
+		name, file    string
+		r             Refused
+		want          results
+		verdict, kind string
+	}{
+		{"stuck, no Pod", "pod-before.json", refused(t), results{"void", "void", "void", "void"}, "INVALID", "d12-precondition"},
+		{"stuck, no claim", "claim-before.json", refused(t), results{"void", "void", "void", "void"}, "INVALID", "d12-precondition"},
+		{"stuck, no log", "node-after.log", refused(t), results{"void", "void", "fail", "fail"}, "INVALID", "d12-precondition"},
+		{"stuck, no watch", "pods-watch.json", refused(t), results{"holds", "void", "void", "void"}, "INVALID", "d12-precondition"},
+		{"granted, no Pod", "pod-before.json", granted, results{"void", "fail", "void", "void"}, "FAIL", "d12-setup"},
+		{"granted, no watch", "pods-watch.json", granted, results{"holds", "fail", "void", "void"}, "FAIL", "d12-precondition"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeD12(t, tc.r)
+			if err := os.Remove(filepath.Join(dir, tc.file)); err != nil {
+				t.Fatal(err)
+			}
+			obs, err := D12(dir)
+			if err != nil || len(obs) != len(tc.want) {
+				t.Fatalf("D12() = %q, %v, want %d observations", obs, err, len(tc.want))
+			}
+			for i, o := range obs {
+				if o.Result != tc.want[i] {
+					t.Errorf("%s = %s %q, want %s", o.Kind, o.Result, o.Reasons, tc.want[i])
+				}
+			}
+			if got := verdict(obs); got != tc.verdict || obs[0].Kind != tc.kind {
+				t.Errorf("D12() = %s with %s, want %s with %s", got, obs[0].Kind, tc.verdict, tc.kind)
+			}
+		})
+	}
+}
+
+// A log that kubelet did not read to its end can still show that the claim
+// was given a device.
+func TestD12CutLog(t *testing.T) {
+	granted := refused(t)
+	granted.Record = append(granted.Record, result(t, "u1", "dra.voip/block=b1", ""))
+	for name, tc := range map[string]struct {
+		r    Refused
+		want string
+	}{"refused": {refused(t), "INVALID"}, "granted": {granted, "FAIL"}} {
+		dir := writeD12(t, tc.r)
+		log, err := os.ReadFile(filepath.Join(dir, "node-after.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(t, dir, "node-after.log", string(log)+`failed to open log file "0.log"`)
+		if obs, err := D12(dir); err != nil || verdict(obs) != tc.want {
+			t.Errorf("%s: D12() = %+v, %v, want %s", name, obs, err, tc.want)
+		}
+	}
+}
+
 // A failed observation keeps why it is also void, as in G1.
 func TestSafeRefusalFailedAndCut(t *testing.T) {
 	r := refused(t)
@@ -309,15 +369,97 @@ func TestSafeRefusalFailedAndCut(t *testing.T) {
 
 // On the G2 path of the lab D12 is judged by the call after the window too,
 // whose files say which set was a candidate and what the call lost.
+const (
+	d12Call = `{"start": "%s", "smoke": [{"name": "tone", "ok": true}], "directions": [{"loss": {"endToEnd": {"denominator": 10, "lost": %d}}}, {"loss": {"endToEnd": {"denominator": 10, "lost": 0}}}]}`
+	d12Set  = `{"spec": {"setID": %d, "claimUID": "%s", "candidate": %t}}`
+)
+
+func d12Sets(items ...string) string { return `{"items": [` + strings.Join(items, ",") + `]}` }
+
+// writeD12Call writes a run of d12lab.sh with r, and with a call through
+// relay-x.2 that lost nothing, but for files.
+func writeD12Call(t *testing.T, r Refused, files map[string]string) string {
+	t.Helper()
+	c2, c3 := "c2", "c3"
+	next := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-x.2", UID: "p2"}}
+	next.Status.ResourceClaimStatuses = []corev1.PodResourceClaimStatus{{ResourceClaimName: &c2}}
+	next.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	// A Pod made later that never was Ready is not the new relay.
+	waiting := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-x.3", UID: "p3"}}
+	waiting.Status.ResourceClaimStatuses = []corev1.PodResourceClaimStatus{{ResourceClaimName: &c3}}
+	r.Pods = append(r.Pods, next, waiting)
+	dir := writeD12(t, r)
+	all := map[string]string{"install.txt": "g2 blocks=1 seed=7\n", "marks.tsv": "window-end\t240.5\n", "claims-after.json": `{"items": [{"metadata": {"name": "c2", "uid": "u2"}}]}`,
+		"call-setauthorities.json": d12Sets(fmt.Sprintf(d12Set, 1, "u2", true), fmt.Sprintf(d12Set, 2, "", false)),
+		"call/run.json":            fmt.Sprintf(d12Call, "1970-01-01T00:05:00Z", 0), "call/topology.json": `{"Sets": {"ua-a": 1}}`}
+	maps.Copy(all, files)
+	writeD12Files(t, dir, all)
+	return dir
+}
+
+// A set that the revoked claim was given fails the run, whatever else is
+// missing.
+func TestD12RefusedSet(t *testing.T) {
+	unprepared := refused(t) // its log ends before the Prepare's answer
+	unprepared.Record = unprepared.Record[:len(unprepared.Record)-1]
+	held := refused(t)
+	held.Record[len(held.Record)-1] = result(t, "u1", "", "BlockHeld: b1")
+	refusedSet := d12Sets(fmt.Sprintf(d12Set, 1, "u2", true), fmt.Sprintf(d12Set, 2, "u1", false))
+	otherSet := map[string]string{"call/topology.json": `{"Sets": {"ua-a": 2}}`}
+	for _, tc := range []struct {
+		name  string
+		r     Refused
+		gone  string // a file that is not there
+		files map[string]string
+		want  string
+	}{
+		{"whole", refused(t), "", nil, "FAIL"},
+		{"no answer of the Prepare", unprepared, "", nil, "FAIL"},
+		{"refused as held", held, "", nil, "FAIL"},
+		{"no Pod", refused(t), "pod-before.json", nil, "FAIL"},
+		{"no watch", refused(t), "pods-watch.json", nil, "FAIL"},
+		{"no log", refused(t), "node-after.log", nil, "INVALID"},
+		{"no claim", refused(t), "claim-before.json", nil, "INVALID"},
+		{"a call to another set, no answer of the Prepare", unprepared, "", otherSet, "INVALID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := tc.files
+			if files == nil {
+				files = map[string]string{"call-setauthorities.json": refusedSet}
+			}
+			dir := writeD12Call(t, tc.r, files)
+			if tc.gone != "" {
+				if err := os.Remove(filepath.Join(dir, tc.gone)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if obs, err := D12(dir); err != nil || verdict(obs) != tc.want {
+				t.Errorf("D12() = %+v, %v, want %s", obs, err, tc.want)
+			}
+		})
+	}
+}
+
+// A watch that was cut may lack a relay that was Ready later.
+func TestD12ServedCutWatch(t *testing.T) {
+	dir := writeD12Call(t, refused(t), map[string]string{"call/topology.json": `{"Sets": {"ua-a": 2}}`})
+	name := filepath.Join(dir, "pods-watch.json")
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, b[:len(b)-3], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := callResults(t, dir); !slices.Equal(got, []runjson.JudgmentResult{"void", "holds"}) {
+		t.Errorf("d12-served and d12-call are %q, want void and holds", got)
+	}
+}
+
 func TestD12Call(t *testing.T) {
-	const (
-		call    = `{"start": "%s", "smoke": [{"name": "tone", "ok": true}], "directions": [{"loss": {"endToEnd": {"denominator": 10, "lost": %d}}}, {"loss": {"endToEnd": {"denominator": 10, "lost": 0}}}]}`
-		set     = `{"spec": {"setID": %d, "claimUID": "%s", "candidate": %t}}`
-		install = "g2 blocks=1 seed=7\n"
-		after   = "1970-01-01T00:05:00Z"
-	)
+	const call, set, after = d12Call, d12Set, "1970-01-01T00:05:00Z"
 	whole, lossy := fmt.Sprintf(call, after, 0), fmt.Sprintf(call, after, 1)
-	sets := func(items ...string) string { return `{"items": [` + strings.Join(items, ",") + `]}` }
+	sets := d12Sets
 	served := sets(fmt.Sprintf(set, 1, "u2", true), fmt.Sprintf(set, 2, "", false))
 	refusedSet := sets(fmt.Sprintf(set, 1, "u2", true), fmt.Sprintf(set, 2, "u1", false))
 	const no = "-" // no such file
@@ -352,23 +494,12 @@ func TestD12Call(t *testing.T) {
 		{"a lost packet, no install.txt", map[string]string{"install.txt": no, "call/run.json": lossy}, results{"holds", "fail"}},
 		{"a lost packet, install.txt empty", map[string]string{"install.txt": "", "call/run.json": lossy}, results{"void", "fail"}},
 		{"install.txt cut", map[string]string{"install.txt": "g2 blocks"}, results{"void", "holds"}},
+		{"the watch cut", map[string]string{"pods-watch.json": "{"}, results{"void", "holds"}},
+		{"a set of the refused claim, the watch cut", map[string]string{"call-setauthorities.json": refusedSet, "pods-watch.json": "{"}, results{"fail", "holds"}},
+		{"a lost packet, no claim read", map[string]string{"claim-before.json": "{", "call/run.json": lossy}, results{"void", "fail"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r := refused(t)
-			c2 := "c2"
-			next := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-x.2", UID: "p2"}}
-			next.Status.ResourceClaimStatuses = []corev1.PodResourceClaimStatus{{ResourceClaimName: &c2}}
-			next.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
-			// A Pod made later that never was Ready is not the new relay.
-			c3 := "c3"
-			waiting := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-x.3", UID: "p3"}}
-			waiting.Status.ResourceClaimStatuses = []corev1.PodResourceClaimStatus{{ResourceClaimName: &c3}}
-			r.Pods = append(r.Pods, next, waiting)
-			dir := writeD12(t, r)
-			files := map[string]string{"install.txt": install, "marks.tsv": "window-end\t240.5\n", "claims-after.json": `{"items": [{"metadata": {"name": "c2", "uid": "u2"}}]}`,
-				"call-setauthorities.json": served, "call/run.json": whole, "call/topology.json": `{"Sets": {"ua-a": 1}}`}
-			maps.Copy(files, tt.files)
-			writeD12Files(t, dir, files)
+			dir := writeD12Call(t, refused(t), tt.files)
 			if got := callResults(t, dir); !slices.Equal(got, tt.want) {
 				t.Errorf("d12-served and d12-call are %q, want %q", got, tt.want)
 			}

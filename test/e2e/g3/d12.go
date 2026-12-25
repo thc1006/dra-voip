@@ -192,8 +192,8 @@ func (r Refused) newClaim() string {
 
 // servedSet returns the set that call-setauthorities.json in dir has under
 // the UID of the claim called name, and says why there is none or why it was
-// not the only candidate. A set of the refused claim is a fail.
-func servedSet(dir, name, refused string) (set int, fails, voids []string) {
+// not the only candidate.
+func servedSet(dir, name string) (set int, voids []string) {
 	var claims resourceapi.ResourceClaimList
 	var sets v1alpha1.SetAuthorityList
 	for f, v := range map[string]any{"claims-after.json": &claims, "call-setauthorities.json": &sets} {
@@ -209,9 +209,6 @@ func servedSet(dir, name, refused string) (set int, fails, voids []string) {
 	}
 	candidates := 0
 	for _, s := range sets.Items {
-		if s.Spec.ClaimUID == refused {
-			fails = append(fails, fmt.Sprintf("set %d has the refused claim", s.Spec.SetID))
-		}
 		if s.Spec.Candidate {
 			candidates++
 		}
@@ -225,7 +222,23 @@ func servedSet(dir, name, refused string) (set int, fails, voids []string) {
 	if candidates != 1 {
 		voids = append(voids, fmt.Sprintf("%d sets were candidates after the call, not 1", candidates))
 	}
-	return set, fails, voids
+	return set, voids
+}
+
+// refusedSets returns a fail for each set that call-setauthorities.json in
+// dir has with the refused claim.
+func refusedSets(dir string, r Refused) []string {
+	var sets v1alpha1.SetAuthorityList
+	if r.Claim.UID == "" || readJSON(filepath.Join(dir, "call-setauthorities.json"), &sets) != nil {
+		return nil
+	}
+	var fails []string
+	for _, s := range sets.Items {
+		if s.Spec.ClaimUID == string(r.Claim.UID) {
+			fails = append(fails, fmt.Sprintf("set %d has the refused claim", s.Spec.SetID))
+		}
+	}
+	return fails
 }
 
 // callSet returns the set that Kamailio sent the call in dir's directory
@@ -250,12 +263,18 @@ func NewRelayCall(r Refused, dir string, voids []string) []g1.Observation {
 	if _, err := os.Stat(filepath.Join(dir, "relay.exit")); err == nil {
 		return []g1.Observation{g1.NewObservation("d12-served", []string{"no relay with a new claim became a candidate"}, voids)}
 	}
-	set, fails, why := servedSet(dir, r.newClaim(), string(r.Claim.UID))
+	fails := refusedSets(dir, r)
+	set, why := servedSet(dir, r.newClaim())
 	voids = append(voids, why...)
 	if to, err := callSet(dir, "call"); err != nil {
 		voids = append(voids, err.Error())
 	} else if set != 0 && to != set {
-		fails = append(fails, fmt.Sprintf("the call went to set %d, not to set %d of the new relay", to, set))
+		why := fmt.Sprintf("the call went to set %d, not to set %d of the new relay", to, set)
+		if r.Whole {
+			fails = append(fails, why)
+		} else { // a later relay may have been Ready
+			voids = append(voids, why+", in a watch that is not whole")
+		}
 	}
 	at, merr := marks(filepath.Join(dir, "marks.tsv"))
 	var call runjson.Run
@@ -295,31 +314,44 @@ func callDue(dir string) (due bool, voids []string) {
 	return due || len(voids) > 0, voids
 }
 
+// d12Files are the files that each observation of D12 is judged from.
+var d12Files = map[string]g1.Files{
+	"d12-precondition":  {Needs: []string{"pod-before.json", "claim-before.json", "node-after.log"}},
+	"d12-safe-refusal":  {Reads: []string{"pod-before.json", "claim-before.json", "node-after.log", "pods-watch.json"}},
+	"d12-bounded-abort": {Needs: []string{"pod-before.json", "claim-before.json", "pods-watch.json"}},
+	"d12-alternative":   {Needs: []string{"pod-before.json", "claim-before.json", "pods-watch.json"}},
+	"d12-served":        {Reads: []string{"pod-before.json", "claim-before.json", "pods-watch.json"}},
+	"d12-call":          {},
+}
+
 // D12 judges the run of test/e2e/g3/d12.sh or d12lab.sh in dir; that of
 // d12lab.sh also by its call.
 func D12(dir string) ([]g1.Observation, error) {
 	var r Refused
-	if err := readJSON(filepath.Join(dir, "pod-before.json"), &r.Pod); err != nil {
-		return nil, err
-	}
-	if err := readJSON(filepath.Join(dir, "claim-before.json"), &r.Claim); err != nil {
-		return nil, err
-	}
+	unread := g1.Unread{}
+	unread.Note("pod-before.json", readJSON(filepath.Join(dir, "pod-before.json"), &r.Pod))
+	unread.Note("claim-before.json", readJSON(filepath.Join(dir, "claim-before.json"), &r.Claim))
 	log, err := os.ReadFile(filepath.Join(dir, "node-after.log"))
-	if err != nil {
-		return nil, err
+	if err == nil {
+		r.Record, err = g1.ReadEvents(bytes.NewReader(log))
 	}
-	if r.Record, err = g1.ReadEvents(bytes.NewReader(log)); err != nil {
-		return nil, err
-	}
-	if r.Pods, err = g1.Watched[corev1.Pod](filepath.Join(dir, "pods-watch.json")); err != nil {
-		return nil, err
-	}
-	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
-	r.Whole = err == nil
+	unread.Note("node-after.log", err)
+	r.Pods, err = g1.Watched[corev1.Pod](filepath.Join(dir, "pods-watch.json"))
+	unread.Note("pods-watch.json", err)
+	_, werr := os.Stat(filepath.Join(dir, "watch-whole"))
+	r.Whole = err == nil && werr == nil
 	obs := append([]g1.Observation{D12Precondition(r), SafeRefusal(r)}, Replaced(r)...)
 	if due, voids := callDue(dir); due {
 		obs = append(obs, NewRelayCall(r, dir, voids)...)
+	}
+	obs = unread.Judge(d12Files, obs...)
+	// What a revoked claim was given fails the run, whatever else is missing.
+	if r.revoked() {
+		given := []g1.Observation{obs[1]}
+		if len(refusedSets(dir, r)) > 0 {
+			given = append(given, obs[4]) // d12-served
+		}
+		obs[0] = besideFail(obs[0], "d12-setup", given)
 	}
 	return obs, nil
 }
