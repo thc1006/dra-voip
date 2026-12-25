@@ -18,6 +18,7 @@ package gatefault
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -123,6 +124,10 @@ func TestM11(t *testing.T) {
 		}},
 		{"re-offer after the close", "PASS", "", newOffer("x1", "e-9")},
 		{"gate.pcap unreadable", "INVALID", "captures: gate", func(r *Raced) { r.Gate, r.GateErr = nil, errors.New("gate.pcap: cut") }},
+		{"sealed early, a packet lost", "FAIL", "sealed before x1", func(r *Raced) {
+			r.Journal[0], r.Journal[1], r.GateErr = r.Journal[1], r.Journal[0], errors.New("1 dropped")
+		}},
+		{"X's delete lost", "INVALID", "1 dropped", func(r *Raced) { r.Journal[0].ID, r.GateErr = "r0", errors.New("1 dropped") }},
 		{"sealed early", "FAIL", "sealed before x1", func(r *Raced) { r.Journal[0].Kind, r.Journal[1].Kind = journal.Seal, journal.Reply }},
 		{"no hit", "INVALID", "fault-hits.log has []", func(r *Raced) { r.Hits = nil; newOffer("c9", "e-9")(r) }},
 		{"hits out of order", "INVALID", "want [", func(r *Raced) { r.Hits[0], r.Hits[1] = r.Hits[1], r.Hits[0] }},
@@ -152,11 +157,11 @@ func TestM11NoClose(t *testing.T) {
 	}
 }
 
-// A kind run of M11 that passed, in testdata/m11: every observation
-// holds but gatefault-image, which the test binary voids. R's block
-// quarantined voids m11-held, and RTPengine with a session limit fails
-// m11-one-point. Without gate.pcap or backend.pcap, or with gate.pcap
-// cut inside a record, m11-held voids. Without another file M11 reads,
+// A kind run of M11 that passed, in testdata/m11: every observation holds
+// but gatefault-image, which the test binary voids. R's block quarantined
+// voids m11-held, and RTPengine with a session limit fails m11-one-point.
+// Without gate.pcap, its counts or backend.pcap, or with a gate.pcap that
+// is cut or lost packets, m11-held voids. Without another file M11 reads,
 // or with R's admission closed line unreadable, it returns an error.
 func TestM11KindRun(t *testing.T) {
 	write := func(name, s string) func(string) error {
@@ -164,6 +169,11 @@ func TestM11KindRun(t *testing.T) {
 	}
 	remove := func(name string) func(string) error {
 		return func(dir string) error { return os.Remove(filepath.Join(dir, name)) }
+	}
+	// counted gives the capture's tcpdump other counts.
+	counted := func(name string, captured, dropped int) func(string) error {
+		return write(name+".stderr", fmt.Sprintf("tcpdump: listening on any\n%d packets captured\n%d packets received by filter\n%d packets dropped by kernel\n",
+			captured, captured+dropped, dropped))
 	}
 	for _, tc := range []struct {
 		name           string
@@ -177,6 +187,9 @@ func TestM11KindRun(t *testing.T) {
 		{"no gate.pcap", remove("gate.pcap"), "m11-held void", "m11-one-point holds"},
 		// 3 bytes short of the capture's 4594.
 		{"gate.pcap cut", func(dir string) error { return os.Truncate(filepath.Join(dir, "gate.pcap"), 4591) }, "m11-held void", "m11-one-point holds"},
+		{"no gate.pcap.stderr", remove("gate.pcap.stderr"), "m11-held void", "m11-one-point holds"},
+		{"gate.pcap dropped packets", counted("gate.pcap", 6, 2), "m11-held void", "m11-one-point holds"},
+		{"gate.pcap lost its last record", counted("gate.pcap", 7, 0), "m11-held void", "m11-one-point holds"},
 		{"no backend.pcap", remove("backend.pcap"), "m11-held void", "m11-one-point holds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

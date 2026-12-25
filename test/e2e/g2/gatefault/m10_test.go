@@ -119,6 +119,10 @@ func TestM10(t *testing.T) {
 			l.Gate[3].Payload = ng("k9", "result", "error", "error-reason", "NG request not sent within 500ms")
 		}},
 		{"sealed first", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].Kind, l.Journal[2].Kind = journal.Seal, journal.Reply }},
+		{"sealed first, a packet lost", "FAIL", "sealed before a1", func(l *Late) {
+			l.Journal[1], l.Journal[2], l.GateErr = l.Journal[2], l.Journal[1], errors.New("1 dropped")
+		}},
+		{"A's delete lost", "INVALID", "1 dropped", func(l *Late) { l.Journal[1].ID, l.GateErr = "r0", errors.New("1 dropped") }},
 		{"A's delete failed", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].Result = "error" }},
 		{"A's delete warned", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].Warning = true }},
 		// As in kind runs, A's offer has a request ID and its reply comes
@@ -138,6 +142,7 @@ func TestM10(t *testing.T) {
 			again.At = ms(2700)
 			l.Gate = slices.Insert(l.Gate, 4, again)
 		}},
+		{"drained first, a packet lost", "INVALID", "1 dropped", func(l *Late) { l.Drained, l.GateErr = t0.Add(2550*time.Millisecond), errors.New("1 dropped") }},
 		{"no hit", "INVALID", "fault-hits.log has []", func(l *Late) { l.Hits = nil; forwarded(l) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -190,37 +195,48 @@ func rewrite(t *testing.T, name, from, to string) {
 // call A's recordings written by the test: every observation holds but
 // gatefault-image, which the test binary voids. Without ua-b's recording,
 // or with one of 30 s of A's 120 s, or without backend.pcap, m10-held
-// voids; a drain logged before X's refusal fails m10-barrier.
+// voids; a drain logged before X's refusal fails m10-barrier. A packet
+// that gate.pcap lost voids m10-held too, but does not hide an answer that
+// it has.
 func TestM10KindRun(t *testing.T) {
 	heard := func(dir string) { record(t, dir, "ua-a", "ua-b", 120); record(t, dir, "ua-b", "ua-a", 120) }
 	for _, tc := range []struct {
-		name          string
-		mod           func(dir string)
-		held, barrier string
+		name                   string
+		mod                    func(dir string)
+		held, refused, barrier string
 	}{
-		{"heard", heard, "m10-held holds", "m10-barrier holds"},
-		{"no recording of ua-b", func(dir string) { record(t, dir, "ua-a", "ua-b", 120) }, "m10-held void", "m10-barrier holds"},
-		{"short recording", func(dir string) { record(t, dir, "ua-a", "ua-b", 120); record(t, dir, "ua-b", "ua-a", 30) }, "m10-held void", "m10-barrier holds"},
+		{"heard", heard, "m10-held holds", "m10-refused holds", "m10-barrier holds"},
+		{"no recording of ua-b", func(dir string) { record(t, dir, "ua-a", "ua-b", 120) }, "m10-held void", "m10-refused holds", "m10-barrier holds"},
+		{"short recording", func(dir string) { record(t, dir, "ua-a", "ua-b", 120); record(t, dir, "ua-b", "ua-a", 30) }, "m10-held void", "m10-refused holds", "m10-barrier holds"},
 		{"exact close after the release", func(dir string) {
 			heard(dir)
 			// The log's millisecond is in the hold; the record's own time,
 			// 24 µs after the release, is not.
 			rewrite(t, filepath.Join(dir, "relay-R.log"), " waited=1.35µs\n", " waited=1.35µs at=2026-12-21T06:53:13.361500Z\n")
-		}, "m10-held void", "m10-barrier holds"},
+		}, "m10-held void", "m10-refused holds", "m10-barrier holds"},
 		{"no backend.pcap", func(dir string) {
 			heard(dir)
 			if err := os.Remove(filepath.Join(dir, "backend.pcap")); err != nil {
 				t.Fatal(err)
 			}
-		}, "m10-held void", "m10-barrier holds"},
+		}, "m10-held void", "m10-refused holds", "m10-barrier holds"},
 		{"drained before the refusal", func(dir string) {
 			heard(dir)
 			rewrite(t, filepath.Join(dir, "relay-R.log"), "time=2026-12-21T06:55:31.726Z level=INFO msg=drained ", "time=2026-12-21T06:53:13.000Z level=INFO msg=drained ")
-		}, "m10-held holds", "m10-barrier fail"},
+		}, "m10-held holds", "m10-refused holds", "m10-barrier fail"},
 		{"A's delete unknown to the journal", func(dir string) {
 			heard(dir)
 			rewrite(t, filepath.Join(dir, "gate.pcap"), "-684-2-d13:", "-684-2-x13:")
-		}, "m10-held holds", "m10-barrier fail"},
+		}, "m10-held holds", "m10-refused holds", "m10-barrier fail"},
+		{"a packet dropped", func(dir string) {
+			heard(dir)
+			rewrite(t, filepath.Join(dir, "gate.pcap.stderr"), "0 packets dropped", "1 packets dropped")
+		}, "m10-held void", "m10-refused holds", "m10-barrier holds"},
+		{"another answer and a packet dropped", func(dir string) {
+			heard(dir)
+			rewrite(t, filepath.Join(dir, "gate.pcap"), "the relay drains", "the relay drain?")
+			rewrite(t, filepath.Join(dir, "gate.pcap.stderr"), "0 packets dropped", "1 packets dropped")
+		}, "m10-held void", "m10-refused fail", "m10-barrier holds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := kindRun(t, "m10")
@@ -229,7 +245,7 @@ func TestM10KindRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"gatefault-precondition holds", tc.held, "m10-refused holds", tc.barrier, "gatefault-image void", "gatefault-leak holds"}
+			want := []string{"gatefault-precondition holds", tc.held, tc.refused, tc.barrier, "gatefault-image void", "gatefault-leak holds"}
 			if got := kinds(obs); !slices.Equal(got, want) {
 				t.Errorf("observations %q, want %q", got, want)
 			}

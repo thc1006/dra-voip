@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -104,29 +105,28 @@ func M10Held(l Late) g1.Observation {
 
 // Refused judges kind, m10-refused in M10: the gate refused X, as a new
 // call after the cutoff, and for that reason only, and X never reached
-// RTPengine or the journal. A run without a whole capture of the gate's
-// traffic is voided by another row of the case, m10-held in M10.
+// RTPengine or the journal. Without a whole capture of the gate's
+// traffic, a missing refusal is no failure: another row of the case,
+// m10-held in M10, voids the run.
 func Refused(kind string, l Late) g1.Observation {
 	var fails []string
-	if l.GateErr == nil {
-		_, cookie, _ := firstOffer(l.Gate, l.X)
-		released, _ := At(l.Hold, "released "+fault.GateRequestRead)
-		n := 0
-		for _, u := range l.Gate {
-			c, d, ok := datagram(u.Payload)
-			if !ok || c != cookie || d["command"] != nil {
-				continue
-			}
-			switch r := d["error-reason"]; {
-			case r != refused:
-				fails = append(fails, fmt.Sprintf("the gate answered %s's offer %v at %s", l.X, d, u.At.Format(time.RFC3339Nano)))
-			case u.At.After(released):
-				n++
-			}
+	_, cookie, _ := firstOffer(l.Gate, l.X)
+	released, _ := At(l.Hold, "released "+fault.GateRequestRead)
+	n := 0
+	for _, u := range l.Gate {
+		c, d, ok := datagram(u.Payload)
+		if !ok || c != cookie || d["command"] != nil {
+			continue
 		}
-		if n == 0 {
-			fails = append(fails, fmt.Sprintf("the gate did not refuse %s's offer with %q after the release", l.X, refused))
+		switch r := d["error-reason"]; {
+		case r != refused:
+			fails = append(fails, fmt.Sprintf("the gate answered %s's offer %v at %s", l.X, d, u.At.Format(time.RFC3339Nano)))
+		case u.At.After(released):
+			n++
 		}
+	}
+	if n == 0 && l.GateErr == nil {
+		fails = append(fails, fmt.Sprintf("the gate did not refuse %s's offer with %q after the release", l.X, refused))
 	}
 	for _, d := range l.Backend {
 		for _, m := range d.Messages {
@@ -143,16 +143,17 @@ func Refused(kind string, l Late) g1.Observation {
 
 // Barrier judges kind, m10-barrier in M10: the journal is sealed only
 // after the accepted delete of each of calls, and the drain ends only
-// after X's refusal. A run without a whole capture of the gate's traffic
-// is voided by another row, as for Refused.
+// after X's refusal. Without a whole capture of the gate's traffic, only
+// a delete accepted after the seal fails it, as another row voids the run.
 func Barrier(kind string, l Late, calls ...string) g1.Observation {
 	var fails []string
-	if l.GateErr == nil {
-		for _, call := range calls {
-			if sealedEarly(l.Gate, l.Journal, call) {
-				fails = append(fails, "the journal is sealed before "+call+"'s accepted delete")
-			}
+	for _, call := range calls {
+		if sealedEarly(l.Gate, l.GateErr == nil, l.Journal, call) {
+			fails = append(fails, "the journal is sealed before "+call+"'s accepted delete")
 		}
+	}
+	// An earlier refusal may be among the packets that gate.pcap lost.
+	if l.GateErr == nil {
 		_, cookie, _ := firstOffer(l.Gate, l.X)
 		for _, u := range l.Gate {
 			if c, d, ok := datagram(u.Payload); ok && c == cookie && d["error-reason"] == refused && !l.Drained.IsZero() && l.Drained.Before(u.At) {
@@ -167,7 +168,8 @@ func Barrier(kind string, l Late, calls ...string) g1.Observation {
 // sealedEarly reports whether journal j has a seal but not before it the
 // accepted reply to a delete of call that Kamailio sent through gate. The
 // journal does not name commands: the delete is found by its request ID.
-func sealedEarly(gate []capture.UDP, j []journal.Record, call string) bool {
+// When gate is not whole, no such reply at all is no sign of that.
+func sealedEarly(gate []capture.UDP, whole bool, j []journal.Record, call string) bool {
 	var ids []any
 	for _, u := range gate {
 		if _, d, ok := datagram(u.Payload); ok && d["command"] == "delete" && d["call-id"] == call {
@@ -178,7 +180,7 @@ func sealedEarly(gate []capture.UDP, j []journal.Record, call string) bool {
 		return r.Kind == journal.Reply && r.Result == "ok" && !r.Warning && slices.Contains(ids, any(r.ID))
 	})
 	s := slices.IndexFunc(j, func(r journal.Record) bool { return r.Kind == journal.Seal })
-	return s >= 0 && (deleted < 0 || s < deleted)
+	return s >= 0 && (whole && deleted < 0 || deleted >= 0 && s < deleted)
 }
 
 // M10 judges an M10 run, of either variant, and NG09 from the same run,
@@ -211,11 +213,7 @@ func M10(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	l.Drained = DrainedAt(relayLog, epoch)
-	var st capture.Stats
-	l.Gate, st, l.GateErr = capture.ReadUDP(filepath.Join(dir, "gate.pcap"))
-	if l.GateErr == nil && st.IncompleteTail {
-		l.GateErr = fmt.Errorf("gate.pcap ends inside a record")
-	}
+	l.Gate, l.GateErr = g2.ReadCapture(dir, "gate.pcap", "gate.pcap.stderr", g0a.TcpdumpLoopbackStats)
 	l.Backend, l.BackendErr = ReadBackend(dir)
 	if l.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
 		return nil, err

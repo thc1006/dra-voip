@@ -78,6 +78,17 @@ func TestTcpdumpFrames(t *testing.T) {
 	}
 }
 
+// The counts of a capture on lo, whose filter receives each packet twice.
+func TestTcpdumpLoopbackStats(t *testing.T) {
+	const lo = "tcpdump: listening on lo, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n139 packets captured\n278 packets received by filter\n"
+	if n, err := TcpdumpLoopbackStats(lo + "0 packets dropped by kernel\n"); err != nil || n != 139 {
+		t.Errorf("TcpdumpLoopbackStats() = %d, %v; want 139 frames", n, err)
+	}
+	if _, err := TcpdumpLoopbackStats(lo + "2 packets dropped by kernel\n"); err == nil || !strings.Contains(err.Error(), "drop count is 2") {
+		t.Errorf("TcpdumpLoopbackStats() with drops: %v", err)
+	}
+}
+
 // ngSizesRun lays out the capture directory of a run whose tcpdump
 // captured frames frames.
 func ngSizesRun(t *testing.T, frames int) (string, *pcapFile) {

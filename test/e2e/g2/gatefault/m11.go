@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -114,7 +115,8 @@ var okCommands = []any{"offer", "answer", "delete", "query", "list", "ping"}
 // call went to RTPengine under a cookie after the last one before the
 // close, admission closed only after RTPengine answered X, and nothing
 // else could refuse X: no other command, no load limit, no session limit
-// and no CLI listener. Without a whole gate.pcap, m11-held voids the run.
+// and no CLI listener. Without a whole gate.pcap, a delete that it lacks
+// is no failure: m11-held voids the run.
 func M11OnePoint(r Raced) g1.Observation {
 	var fails, voids []string
 	// Without the close, its cookie and time are unknown.
@@ -159,7 +161,7 @@ func M11OnePoint(r Raced) g1.Observation {
 			fails = append(fails, "RTPengine runs with "+a)
 		}
 	}
-	if r.GateErr == nil && sealedEarly(r.Gate, r.Journal, r.X) {
+	if sealedEarly(r.Gate, r.GateErr == nil, r.Journal, r.X) {
 		fails = append(fails, "the journal is sealed before "+r.X+"'s accepted delete")
 	}
 	return g1.NewObservation("m11-one-point", fails, voids)
@@ -189,11 +191,7 @@ func M11(dir string) ([]g1.Observation, error) {
 	if r.Closed, err = ReadClosed(relayLog, epoch); err != nil {
 		return nil, err
 	}
-	var st capture.Stats
-	r.Gate, st, r.GateErr = capture.ReadUDP(filepath.Join(dir, "gate.pcap"))
-	if r.GateErr == nil && st.IncompleteTail {
-		r.GateErr = fmt.Errorf("gate.pcap ends inside a record")
-	}
+	r.Gate, r.GateErr = g2.ReadCapture(dir, "gate.pcap", "gate.pcap.stderr", g0a.TcpdumpLoopbackStats)
 	r.Backend, r.BackendErr = ReadBackend(dir)
 	if r.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
 		return nil, err
