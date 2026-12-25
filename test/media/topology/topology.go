@@ -54,6 +54,15 @@ type UA struct {
 	RTPPort uint16
 	// Tone indexes tone.Frequencies.
 	Tone int
+	// Auth, if set, is the UA's login at the topology's Registrar.
+	Auth *Auth
+}
+
+// Auth is a SIP user's digest credentials. A pointer to it prints as
+// an address, so a UA prints without the password. JSON leaves it out.
+type Auth struct {
+	User     string
+	Password string `json:"-"`
 }
 
 // Topology is one lab network.
@@ -71,6 +80,11 @@ type Topology struct {
 	RelaysOutside bool
 	// G2 says Kamailio runs g2.cfg, the chart's, not g0.cfg.
 	G2 bool
+	// Registrar, if valid, is the SIP server where each UA registers and
+	// sends its calls, in place of Kamailio. Realm is its digest realm and
+	// the domain of the UAs' URIs.
+	Registrar netip.Addr
+	Realm     string
 }
 
 // G0a is the single-host podman network of stage G0a.

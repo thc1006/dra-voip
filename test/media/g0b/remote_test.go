@@ -19,6 +19,7 @@ package g0b
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -36,6 +37,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -103,6 +105,59 @@ func TestRemoteUAArgvSurvivesShell(t *testing.T) {
 	for _, a := range []string{"--dis-codec=*", "--outbound=sip:10.77.0.10;lr"} {
 		if !slices.Contains(got, a) {
 			t.Errorf("remote argv lacks %q: %q", a, got)
+		}
+	}
+}
+
+// pjsua gets a UA's password on its VM; run.json, topology.json and the
+// error of a UA that does not start do not.
+func TestPasswordsNotRecorded(t *testing.T) {
+	const secret = "zq-secret-7f3a"
+	out := filepath.Join(t.TempDir(), "argv")
+	t.Setenv("OUT", out)
+	tp := g2Topology()
+	tp.Registrar, tp.Realm = netip.MustParseAddr("10.77.0.40"), "voip.test"
+	for i := range tp.UAs {
+		tp.UAs[i].Auth = &topology.Auth{User: tp.UAs[i].Name, Password: secret}
+	}
+	it := &Item{Item: baseline.Item{CaseID: "M01"}}
+	uas, err := uaRuns(tp, RunContext{RunID: testRunID, Item: it}, m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := uas[slices.IndexFunc(uas, func(u uaRun) bool { return u.name == "ua-a" })].spec
+	vm, _ := lab.G0b().HostOf("ua-a")
+	err = RemoteRuntime(localVM(t, echoSudo+"exit 125\n"), testSSH(t), vm.Mgmt).Start(t.Context(), caller)
+	if err == nil {
+		t.Fatal("no error from a UA that does not start")
+	}
+	if b, rerr := os.ReadFile(out); rerr != nil || !strings.Contains(string(b), "\x00--password="+secret+"\x00") {
+		t.Errorf("command run by sudo %q, %v; want the password", b, rerr)
+	}
+	d := testDeps(t, newLabFake(t))
+	d.Topology = tp
+	ps, _, perr := processes(d, m01, it, func(id string) runjson.ID { return runjson.ID(id) })
+	if perr != nil || len(ps) != 2 {
+		t.Fatalf("processes %+v, %v; want two UAs", ps, perr)
+	}
+	argv, perr := json.Marshal(ps)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	dir := g2RunDir(t)
+	if _, err := chosenTopology(dir, tp, m01); err != nil {
+		t.Fatal(err)
+	}
+	top, rerr := os.ReadFile(filepath.Join(dir, topologyFile))
+	if rerr != nil || !strings.Contains(string(top), "voip.test") {
+		t.Fatalf("topology.json %s, %v; want the realm", top, rerr)
+	}
+	for name, text := range map[string]string{"error": err.Error(), "run.json's UAs": string(argv), "topology.json": string(top)} {
+		if strings.Contains(text, secret) {
+			t.Errorf("%s has the password", name)
+		}
+		if name != "topology.json" && !strings.Contains(text, "--password=***") {
+			t.Errorf("%s has no masked password: %s", name, text)
 		}
 	}
 }

@@ -158,6 +158,9 @@ type Spec struct {
 	Sysctls     map[string]string // of the container's own namespaces
 	Env         map[string]string
 	Args        []string
+	// Secrets maps an argument in Args to the one the container gets in
+	// its place, which no error names.
+	Secrets map[string]string
 	// FollowLogs has Start, of a Runtime from New, keep a logs -f stream
 	// of the container until Remove, for Followed.
 	FollowLogs bool
@@ -192,17 +195,31 @@ func (r *Runtime) runSpec(ctx context.Context, s Spec, modes ...string) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	stdout, stderr, err := r.run(ctx, args...)
+	stdout, stderr, err := r.runWith(ctx, s.Secrets, args)
 	return append(stdout, stderr...), err
 }
 
 func (r *Runtime) run(ctx context.Context, args ...string) ([]byte, []byte, error) {
+	return r.runWith(ctx, nil, args)
+}
+
+// runWith runs args with secrets in place; its error has args as given.
+func (r *Runtime) runWith(ctx context.Context, secrets map[string]string, args []string) ([]byte, []byte, error) {
 	args = append(r.Global(), args...)
-	stdout, stderr, err := r.Cmd(ctx, args...)
+	stdout, stderr, err := r.Cmd(ctx, withSecrets(args, secrets)...)
 	if err != nil {
 		err = fmt.Errorf("%s %s: %w", r.Name, strings.Join(args, " "), err)
 	}
 	return stdout, stderr, err
+}
+
+// withSecrets is args as the command gets them.
+func withSecrets(args []string, secrets map[string]string) []string {
+	args = slices.Clone(args)
+	for i, a := range args {
+		args[i] = cmp.Or(secrets[a], a)
+	}
+	return args
 }
 
 func checkName(name string) error {

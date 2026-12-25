@@ -86,8 +86,9 @@ func UASpec(t topology.Topology, ua topology.UA, runID string, args []string) co
 			{Host: path.Join(dir, "out"), Container: "/out"},
 			{Host: path.Join(dir, "in"), Container: "/in", ReadOnly: true},
 		},
-		CapAdd: []string{"SYS_NICE"},
-		Args:   append([]string{"chrt", "-f", strconv.Itoa(MediaPriority), "pjsua-wrapper", "/out"}, args...)}
+		CapAdd:  []string{"SYS_NICE"},
+		Args:    append([]string{"chrt", "-f", strconv.Itoa(MediaPriority), "pjsua-wrapper", "/out"}, args...),
+		Secrets: g0a.Secrets(ua)}
 }
 
 // MediaPriority is the SCHED_FIFO priority of G0b's media processes, pjsua
