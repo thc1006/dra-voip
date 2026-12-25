@@ -78,7 +78,8 @@ func TestWrongNode(t *testing.T) {
 			h["worker2"] = 0
 			w.Pods = append(w.Pods, scheduled)
 		}, "void"},
-		{"watch broke", func(_ *Made, w *Waiter, _ *[]corev1.Event, _ map[string]int) { w.Whole = false }, "void"},
+		{"watch broke", func(_ *Made, w *Waiter, _ *[]corev1.Event, _ map[string]int) { w.PodsWhole = false }, "void"},
+		{"claim watch broke", func(_ *Made, w *Waiter, _ *[]corev1.Event, _ map[string]int) { w.ClaimsWhole = false }, "void"},
 		{"no scheduling event", func(_ *Made, _ *Waiter, e *[]corev1.Event, _ map[string]int) { *e = nil }, "void"},
 		{"scheduled on a", func(_ *Made, w *Waiter, _ *[]corev1.Event, _ map[string]int) {
 			w.Pods = append(w.Pods, scheduled)
@@ -94,7 +95,7 @@ func TestWrongNode(t *testing.T) {
 		}, "fail"},
 	} {
 		m := made("relay-b", "worker2")
-		w := Waiter{Pods: []corev1.Pod{pending(""), pending(k02Message)}, Claims: make([]resourceapi.ResourceClaim, 2), Whole: true}
+		w := Waiter{Pods: []corev1.Pod{pending(""), pending(k02Message)}, Claims: make([]resourceapi.ResourceClaim, 2), PodsWhole: true, ClaimsWhole: true}
 		events := []corev1.Event{{Reason: "FailedScheduling", Message: k02Message}}
 		h := map[string]int{"worker2": 1}
 		tc.change(&m, &w, &events, h)

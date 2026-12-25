@@ -493,8 +493,7 @@ func (k *caseRun) watchRelays(ns string) (pods, claims *kind.Watch) {
 // waited stops the watches of watchRelays, saves them and returns what
 // they saw of Pod name and its claim.
 func (k *caseRun) waited(pods, claims *kind.Watch, name string) Waiter {
-	podsWhole, claimsWhole := pods.Stop(), claims.Stop()
-	w := Waiter{Whole: podsWhole && claimsWhole}
+	w := Waiter{PodsWhole: pods.Stop(), ClaimsWhole: claims.Stop()}
 	allPods, err := kind.Objects[corev1.Pod](pods.File)
 	if err != nil {
 		k.t.Fatal(err)
@@ -508,11 +507,7 @@ func (k *caseRun) waited(pods, claims *kind.Watch, name string) Waiter {
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	for _, cl := range allClaims {
-		if len(w.Pods) > 0 && len(cl.OwnerReferences) > 0 && cl.OwnerReferences[0].UID == w.Pods[0].UID {
-			w.Claims = append(w.Claims, cl)
-		}
-	}
+	w.Claims = claimsOf(allClaims, w.Pods, name)
 	for i, f := range []string{pods.File, claims.File} {
 		b, err := os.ReadFile(f)
 		if err != nil {

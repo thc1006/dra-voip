@@ -17,6 +17,10 @@ limitations under the License.
 package g1
 
 import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -58,19 +62,85 @@ func TestPendingReason(t *testing.T) {
 		running []Relay
 		want    runjson.JudgmentResult
 	}{
-		{"pending for DRA", Waiter{[]corev1.Pod{pending(""), pending(x2)}, make([]resourceapi.ResourceClaim, 2), true},
+		{"pending for DRA", Waiter{[]corev1.Pod{pending(""), pending(x2)}, make([]resourceapi.ResourceClaim, 2), true, true},
 			[]Relay{running("relay-1", "pool-a", "a0"), running("relay-2", "pool-b", "b0")}, "holds"},
-		{"watch broke", Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), false}, nil, "void"},
-		{"scheduled", Waiter{[]corev1.Pod{pending(x2), scheduled}, make([]resourceapi.ResourceClaim, 1), true}, nil, "fail"},
-		{"claim allocated", Waiter{[]corev1.Pod{pending(x2)}, []resourceapi.ResourceClaim{allocated}, true}, nil, "fail"},
+		{"watch broke", Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), false, true}, nil, "void"},
+		{"claim watch broke", Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), true, false}, nil, "void"},
+		{"scheduled", Waiter{[]corev1.Pod{pending(x2), scheduled}, make([]resourceapi.ResourceClaim, 1), true, true}, nil, "fail"},
+		{"watch broke before the Pod, claim allocated", Waiter{nil, []resourceapi.ResourceClaim{allocated}, false, true}, nil, "fail"},
+		{"claim allocated", Waiter{[]corev1.Pod{pending(x2)}, []resourceapi.ResourceClaim{allocated}, true, true}, nil, "fail"},
 		{"short of CPU", Waiter{[]corev1.Pod{pending("0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 cannot allocate all claims, 1 Insufficient cpu.")},
-			make([]resourceapi.ResourceClaim, 1), true}, nil, "fail"},
-		{"one device twice", Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), true},
+			make([]resourceapi.ResourceClaim, 1), true, true}, nil, "fail"},
+		{"one device twice", Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), true, true},
 			[]Relay{running("relay-1", "pool-a", "a0"), running("relay-2", "pool-a", "a0")}, "fail"},
-		{"reserved for another Pod", Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), true}, []Relay{other}, "fail"},
+		{"reserved for another Pod", Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), true, true}, []Relay{other}, "fail"},
 	} {
 		if o := PendingReason(tc.w, tc.running, 2, 1); o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestClaimsOf(t *testing.T) {
+	claim := func(version, pod string, uid types.UID) resourceapi.ResourceClaim {
+		return resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{ResourceVersion: version, OwnerReferences: []metav1.OwnerReference{{Name: pod, UID: uid}}}}
+	}
+	claims := []resourceapi.ResourceClaim{claim("1", "relay-3", "u3"), claim("2", "relay-1", "u1"), claim("3", "relay-3", "u3"), claim("4", "relay-3", "u4"), {}}
+	seen := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-3", UID: "u3"}}
+	for _, tc := range []struct {
+		name string
+		pods []corev1.Pod
+		want []string
+	}{
+		{"by UID", []corev1.Pod{seen}, []string{"1", "3"}},
+		{"no Pod seen", nil, []string{"1", "3", "4"}},
+	} {
+		var got []string
+		for _, cl := range claimsOf(claims, tc.pods, "relay-3") {
+			got = append(got, cl.ResourceVersion)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got versions %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A reason names the watch that broke, and not the other one.
+func TestWhichWatchBroke(t *testing.T) {
+	for _, tc := range []struct {
+		podsWhole, claimsWhole bool
+		broke, whole           string
+	}{
+		{false, true, "Pod", "claim"},
+		{true, false, "claim", "Pod"},
+	} {
+		w := Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), tc.podsWhole, tc.claimsWhole}
+		event := []corev1.Event{{Message: k02Message}}
+		for _, o := range []Observation{PendingReason(w, nil, 2, 1), WrongNode(made("relay-b", "worker2"), w, event, map[string]int{"worker2": 1}, "worker", "worker2", 3)} {
+			got := fmt.Sprint(o.Reasons)
+			if o.Result != "void" || !regexp.MustCompile("the watch of the .*"+tc.broke+".* broke").MatchString(got) || strings.Contains(got, tc.whole) {
+				t.Errorf("%s: got %s %s, want only the watch of the %s", o.Kind, o.Result, got, tc.broke)
+			}
+		}
+	}
+}
+
+func TestWatchBroke(t *testing.T) {
+	seen := make([]corev1.Pod, 2)
+	seen[1].ResourceVersion = "42"
+	for _, tc := range []struct {
+		seen  []corev1.Pod
+		whole bool
+		want  []runjson.Reason
+	}{
+		{seen, true, nil},
+		{seen, false, []runjson.Reason{"observation-requirement/k: the watch of x broke after 2 versions, the last at resourceVersion 42"}},
+		{nil, true, []runjson.Reason{"observation-requirement/k: the watch of x saw no version, whole true"}},
+	} {
+		c := check{kind: "k"}
+		watchBroke(&c, "x", tc.seen, tc.whole)
+		if !slices.Equal(c.void, tc.want) {
+			t.Errorf("%d versions, whole %t: got %q, want %q", len(tc.seen), tc.whole, c.void, tc.want)
 		}
 	}
 }
