@@ -65,7 +65,7 @@ func HostTcpdump(stateDir string) g0a.Tcpdump {
 // stdout nor stderr, so the session ends with tcpdump.
 func relayTcpdump(iface, filter string) []string {
 	return []string{"sudo", "-n", "--", "sh", "-c",
-		`exec 3<&0; (cat <&3 >/dev/null; kill -INT $$) >/dev/null 2>&1 & i=$1; shift; exec tcpdump -i "$i" --immediate-mode -s 0 -U -w - "$@"`,
+		`exec 3<&0; (cat <&3 >/dev/null; kill -INT $$) >/dev/null 2>&1 & i=$1; shift; exec tcpdump -i "$i" --immediate-mode -B 16384 -s 0 -U -w - "$@"`,
 		"sh", iface, filter}
 }
 

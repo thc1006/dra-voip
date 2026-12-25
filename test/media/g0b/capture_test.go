@@ -263,7 +263,7 @@ while :; do sleep 0.01; done
 	}
 	b, err := os.ReadFile(log)
 	pid, args, _ := strings.Cut(strings.TrimSpace(string(b)), " ")
-	if err != nil || args != "-i lo --immediate-mode -s 0 -U -w - tcp port 1" {
+	if err != nil || args != "-i lo --immediate-mode -B 16384 -s 0 -U -w - tcp port 1" {
 		t.Errorf("tcpdump ran with %q, %v", args, err)
 	}
 	if _, err := os.Stat(gotINT); err != nil {
