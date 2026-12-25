@@ -257,9 +257,15 @@ func TestCheckSIPNoInvite(t *testing.T) {
 	}
 }
 
+// Kamailio kept the callee's 200, did not relay the BYE, or relayed it to
+// a callee that did not answer.
 func TestCheckSIPNoByeResponse(t *testing.T) {
-	_, f := checkSIP(t, sipSteps()[:len(sipSteps())-1])
-	wantFailed(t, f, "sip bye answered")
+	_, f := checkSIP(t, sipSteps()[:stepByeOKToA])
+	wantFailed(t, f, "sip bye answered", "no 200 from 10.77.10.5:5060")
+	_, f = checkSIP(t, sipSteps()[:stepByeB])
+	wantFailed(t, f, "sip bye answered", "no 200 from 10.77.10.5:5060")
+	_, f = checkSIP(t, sipSteps()[:stepByeOKFromB])
+	wantFailed(t, f, "sip bye answered", "the callee did not answer")
 }
 
 func TestCheckSIPByeOfThisCall(t *testing.T) {

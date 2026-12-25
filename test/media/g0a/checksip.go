@@ -91,6 +91,7 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 
 	var offer, calleeAnswer, answer, byeOK, failure, early *SIPPacket
 	byes := map[uint32]bool{} // CSeq numbers of the caller's BYEs
+	var byeRelayed, byeReplied bool
 	// Both hops carry the INVITE's CSeq: a proxy does not change it (RFC
 	// 3261 table 2), while the Via branch differs between hops.
 	cseq := invite.m.CSeqNum
@@ -102,6 +103,10 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		switch {
 		case m.IsRequest && m.Method == "BYE" && p.on(callerSIP, kamSIP):
 			byes[m.CSeqNum] = true
+		case m.IsRequest && m.Method == "BYE" && p.on(kamSIP, calleeSIP):
+			byeRelayed = byeRelayed || byes[m.CSeqNum]
+		case !m.IsRequest && m.CSeqMethod == "BYE" && p.on(calleeSIP, kamSIP):
+			byeReplied = byeReplied || byes[m.CSeqNum]
 		case m.IsRequest && m.Method == "INVITE" && m.CSeqNum == cseq && p.on(kamSIP, calleeSIP) && offer == nil:
 			offer = p
 		case !m.IsRequest && m.CSeqMethod == "INVITE" && m.CSeqNum == cseq && m.Status/100 == 2 &&
@@ -119,8 +124,11 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		}
 	}
 	byeMsg := fmt.Sprintf("no 200 from %s to %s for the caller's BYE", kamSIP, callerSIP)
-	if len(byes) == 0 {
+	switch {
+	case len(byes) == 0:
 		byeMsg = fmt.Sprintf("no BYE from %s to %s", callerSIP, kamSIP)
+	case byeRelayed && !byeReplied:
+		byeMsg = fmt.Sprintf("the callee did not answer the caller's BYE that %s relayed", kamSIP)
 	}
 	var userErr error
 	if invite.m.FromUser != c.Caller {
