@@ -43,7 +43,7 @@ if [[ ! -x $bin ]]; then
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   # --retry alone does not retry the 403 that GitHub's downloads sometimes return.
-  curl -fsSL --proto '=https' --retry 3 --retry-all-errors -o "$tmp/$name" \
+  curl -fsSL --proto '=https' --retry 3 --retry-delay 10 --retry-all-errors -o "$tmp/$name" \
     "https://github.com/koalaman/shellcheck/releases/download/$version/$name"
   got=$(sha256sum "$tmp/$name")
   if [[ ${got%% *} != "${sums[$p]}" ]]; then

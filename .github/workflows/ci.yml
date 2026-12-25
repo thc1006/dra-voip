@@ -414,7 +414,7 @@ jobs:
           jq -R -s 'split("\n") | map(select(length > 0) | split(" ") |
             {package: {ecosystem: "Go", name: .[0]}, version: (.[1] | ltrimstr("v"))}) |
             {queries: .}' "$dir/modules" >"$dir/query.json"
-          curl -fsS --proto '=https' --connect-timeout 10 --max-time 60 --retry 3 \
+          curl -fsS --proto '=https' --connect-timeout 10 --max-time 60 --retry 3 --retry-delay 10 \
             -H 'Content-Type: application/json' --data-binary @"$dir/query.json" \
             -o "$dir/osv.json" https://api.osv.dev/v1/querybatch
           jq -r --slurpfile q "$dir/query.json" '$q[0].queries as $qs |
