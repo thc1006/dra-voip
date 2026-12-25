@@ -154,7 +154,9 @@ func TestNotFreed(t *testing.T) {
 
 func TestOneHolder(t *testing.T) {
 	twice := crashed()
-	twice.Pods = append(twice.Pods, pod("relay-2", "30", "w", false))
+	twice.Pods[1].Spec.NodeName = "w"
+	alone := crashed()
+	alone.Pods = []corev1.Pod{pod("relay-1", "15", "", false), pod("relay-2", "20", "w", false), pod("relay-1", "50", "", true)}
 	tests := []struct {
 		name string
 		c    Crashed
@@ -162,6 +164,7 @@ func TestOneHolder(t *testing.T) {
 	}{
 		{name: "relay-2 placed after relay-1's end", c: crashed(), want: "holds"},
 		{name: "relay-2 placed before relay-1's end", c: twice, want: "fail"},
+		{name: "relay-2 placed, relay-1 never", c: alone, want: "holds"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

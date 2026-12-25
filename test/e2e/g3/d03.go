@@ -61,6 +61,18 @@ func (c Crashed) ended() uint64 {
 	return 0
 }
 
+// placed returns the first watched version of the Pod named name that was
+// on a node before the resourceVersion end.
+func (c Crashed) placed(name string, end uint64) (corev1.Pod, bool) {
+	i := slices.IndexFunc(c.Pods, func(p corev1.Pod) bool {
+		return p.Name == name && p.Spec.NodeName != "" && rv(p.ResourceVersion) < end
+	})
+	if i < 0 {
+		return corev1.Pod{}, false
+	}
+	return c.Pods[i], true
+}
+
 // D03Precondition judges d03-precondition: every fault point killed
 // dra-voip-node once, it restarted as often, and relay-1 was Ready and
 // then deleted.
@@ -138,15 +150,13 @@ func (c Crashed) wasReady() bool {
 }
 
 // OneHolder judges d03-one-holder: relay-2, which waits for relay-1's
-// block, is not placed on a node before relay-1 is deleted.
+// block, is not placed on a node before relay-1 is deleted, unless
+// relay-1 was on none until then.
 func OneHolder(c Crashed) g1.Observation {
-	end := c.ended()
 	var fails []string
-	for _, p := range c.Pods {
-		if p.Name == "relay-2" && p.Spec.NodeName != "" && end > 0 && rv(p.ResourceVersion) < end {
-			fails = append(fails, fmt.Sprintf("relay-2 is on %s at resourceVersion %s, before relay-1's end at %d", p.Spec.NodeName, p.ResourceVersion, end))
-			break
-		}
+	_, both := c.placed("relay-1", c.ended())
+	if p, ok := c.placed("relay-2", c.ended()); ok && both {
+		fails = append(fails, fmt.Sprintf("relay-2 is on %s at resourceVersion %s, before relay-1's end at %d", p.Spec.NodeName, p.ResourceVersion, c.ended()))
 	}
 	return g1.NewObservation("d03-one-holder", fails, nil)
 }
