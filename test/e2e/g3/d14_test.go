@@ -73,7 +73,7 @@ func writeD14(t *testing.T, epochs string) string {
 	t.Helper()
 	dir := t.TempDir()
 	eo := func(gen int) string {
-		return fmt.Sprintf(`{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":%d}}`, gen)
+		return fmt.Sprintf(`{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":%d,"txnID":"t%[1]d"}}`, gen)
 	}
 	files := map[string]string{
 		"eo-copy.json": eo(1), "eo-granted.json": eo(3), "eo-after.json": eo(3),
@@ -792,6 +792,52 @@ func TestD14LogNotRead(t *testing.T) {
 			if obs, err := D14(dir); err != nil || verdict(obs) != "FAIL" {
 				t.Errorf("%s, %s and a block without a taint: %s, %v, want FAIL", variant, name, verdict(obs), err)
 			}
+		}
+	}
+}
+
+// A relaxation after the revert sets a new txnID, which fails the run
+// whatever the log shows or lacks.
+func TestD14NewTxn(t *testing.T) {
+	record := func(txn string) string {
+		return `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3` + txn + `}}`
+	}
+	const other = `,"txnID":"t4"`
+	for _, variant := range []string{"before-grant", "disk", "memory-after-witness", "memory-after-cas", "memory-after-base-read"} {
+		for _, tt := range []struct{ name, file, txn, end, want string }{
+			{"a new one", "eo-after.json", other, "", "FAIL"},
+			{"a new one and a cut log", "eo-after.json", other, "dravoip-ev", "FAIL"},
+			{"none at the end", "eo-after.json", "", "", "INVALID"},
+			{"none before the revert", "eo-granted.json", "", "", "INVALID"},
+			{"none beside a grant", "eo-after.json", "", `dravoip-event {"seq":9,"kind":"authorize-result","data":{"claim":"c1","result":"OK"}}` + "\n", "FAIL"},
+		} {
+			dir := writeD14(t, "")
+			if variant != "before-grant" {
+				dir = writeLab(t, variant)
+			}
+			log, err := os.ReadFile(filepath.Join(dir, "node-after.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit(t, dir, "node-after.log", string(log)+tt.end)
+			edit(t, dir, tt.file, record(tt.txn))
+			obs, err := D14(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o := obs[len(obs)-1]; verdict(obs) != tt.want || !strings.Contains(fmt.Sprint(o.Reasons), "txnID") {
+				t.Errorf("%s, %s: %s with %s %s %q, want %s", variant, tt.name, verdict(obs), o.Kind, o.Result, o.Reasons, tt.want)
+			}
+		}
+	}
+
+	// Nor does it need the events from before the snapshot, or the revert's time.
+	for variant, file := range map[string]string{"memory-after-cas": "node-before-snapshot.log", "disk": "marks.tsv"} {
+		dir := writeLab(t, variant)
+		edit(t, dir, file, "\n")
+		edit(t, dir, "eo-after.json", record(other))
+		if obs, err := D14(dir); err != nil || verdict(obs) != "FAIL" {
+			t.Errorf("%s, %s empty: %v, %v, want FAIL", variant, file, obs, err)
 		}
 	}
 }

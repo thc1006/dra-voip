@@ -203,6 +203,25 @@ func NoGrantBack(record []events.Event, boot string, err error) g1.Observation {
 	return g1.NewObservation("d14-no-new-grant", grants(record, ""), voids)
 }
 
+// newTxn adds to row, a d14-no-new-grant, what the record's txnID before
+// the revert and at the end says. Only a relaxation that took effect sets a
+// new one.
+func newTxn(row g1.Observation, before, after string) g1.Observation {
+	var fails, voids []string
+	switch {
+	case before == "" || after == "":
+		voids = append(voids, "eo-granted.json or eo-after.json has no txnID")
+	case before != after:
+		fails = append(fails, fmt.Sprintf("a relaxation took effect after the revert: the record's txnID went from %s to %s", before, after))
+	}
+	txn := g1.NewObservation(row.Kind, fails, voids)
+	if txn.Result == "fail" || row.Result == "holds" {
+		row.Result = txn.Result
+	}
+	row.Reasons = slices.Concat(txn.Reasons, row.Reasons)
+	return row
+}
+
 // nodeLog returns dir's file name, a log of dra-voip-node, and its events.
 // err says why they may not be all. An empty log has no events and no err.
 func nodeLog(dir, name string) (log []byte, record []events.Event, err error) {
@@ -519,12 +538,13 @@ func D14(dir string) ([]g1.Observation, error) {
 				record = nil // a grant in it may be from before the revert
 			}
 		}
-		return append(obs, g1.Away(r), g1.FailClosed(r), stale, NoGrantBack(record, boot, errors.Join(logErr, unknown))), nil
+		grant := newTxn(NoGrantBack(record, boot, errors.Join(logErr, unknown)), granted.Status.TxnID, after.Status.TxnID)
+		return append(obs, g1.Away(r), g1.FailClosed(r), stale, grant), nil
 	}
 	m := Reverted{Variant: variant, Point: point, Generations: [2]int64{copied.Status.Generation, granted.Status.Generation},
 		Record: record, RecordErr: logErr}
 	if err := reverted(dir, &m); err != nil {
 		return nil, err
 	}
-	return append(obs, D14Precondition(m), g1.FailClosed(r), stale, NoNewGrant(m)), nil
+	return append(obs, D14Precondition(m), g1.FailClosed(r), stale, newTxn(NoNewGrant(m), granted.Status.TxnID, after.Status.TxnID)), nil
 }
