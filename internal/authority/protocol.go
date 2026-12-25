@@ -60,11 +60,12 @@ const (
 	OpReadyToRegister     = "ReadyToRegister"
 	OpReportDraining      = "ReportDraining"
 	OpReportDrainComplete = "ReportDrainComplete"
+	OpReportStats         = "ReportStats"
 )
 
 // since is the first v of each op.
 var since = map[string]int{OpAuthorizeStart: 1, OpConfirmStart: 1, OpRetireEpoch: 1,
-	OpReadyToRegister: 2, OpReportDraining: 2, OpReportDrainComplete: 2}
+	OpReadyToRegister: 2, OpReportDraining: 2, OpReportDrainComplete: 2, OpReportStats: 2}
 
 // Takes reports whether an epoch authorized under protocol proto takes op.
 // An epoch of v 1 never takes an op of v 2, whatever v asks for it.
@@ -94,7 +95,8 @@ func Retryable(code string) bool { return code == Unavailable }
 // Request is a message from the relay. AuthorizeStart has no epoch; the
 // other ops name one. ReportDrainComplete alone carries the sequence
 // number and SHA-256 digest of the journal's archive record, and
-// RTPengine's answer to the barrier's last list.
+// RTPengine's answer to the barrier's last list; ReportStats alone
+// carries Stats.
 type Request struct {
 	V      int    `json:"v"`
 	Op     string `json:"op"`
@@ -102,6 +104,17 @@ type Request struct {
 	Seq    uint64 `json:"seq,omitempty"`
 	Digest string `json:"digest,omitempty"`
 	Answer string `json:"answer,omitempty"`
+	Stats  Stats  `json:"stats,omitzero"`
+}
+
+// Stats are the epoch's totals so far: the gate's requests whose outcome
+// was unknown, and its journal's writes and syncs with their time.
+type Stats struct {
+	Unknown uint64 `json:"unknown,omitzero"`
+	Writes  uint64 `json:"writes,omitzero"`
+	WriteNs uint64 `json:"writeNs,omitzero"`
+	Syncs   uint64 `json:"syncs,omitzero"`
+	SyncNs  uint64 `json:"syncNs,omitzero"`
 }
 
 // Reply answers a Request with its op.
@@ -186,6 +199,12 @@ type CallerChecker interface {
 	CheckCaller(c Caller) error
 }
 
+// StatsReporter is a Handler that takes ReportStats; a Handler without
+// it answers BadRequest.
+type StatsReporter interface {
+	ReportStats(ctx context.Context, c Caller, req Request) Reply
+}
+
 // Pusher is a Handler that pushes: Pushes returns what is due to a caller
 // as it connects.
 type Pusher interface {
@@ -250,6 +269,8 @@ func DecodeRequest(b []byte) (Request, error) {
 	case r.Op != OpReportDrainComplete && has(b, "seq", "digest", "answer"):
 		// Their zero values, or null, decode as if they were absent.
 		return op, fmt.Errorf("%s with a drain report", r.Op)
+	case r.Op != OpReportStats && has(b, "stats"):
+		return op, fmt.Errorf("%s with stats", r.Op)
 	}
 	if r.Epoch != "" {
 		if _, err := ids.ParseEpochID(r.Epoch); err != nil {
@@ -292,6 +313,7 @@ func answer(ctx context.Context, h Handler, c Caller, b []byte) Reply {
 	if ck, ok := h.(CallerChecker); ok && err == nil {
 		refused = ck.CheckCaller(c)
 	}
+	sr, reports := h.(StatsReporter)
 	var r Reply
 	switch {
 	case err != nil:
@@ -310,6 +332,8 @@ func answer(ctx context.Context, h Handler, c Caller, b []byte) Reply {
 		r = h.ReportDraining(ctx, c, req.Epoch)
 	case req.Op == OpReportDrainComplete:
 		r = h.ReportDrainComplete(ctx, c, req)
+	case req.Op == OpReportStats && reports:
+		r = sr.ReportStats(ctx, c, req)
 	default:
 		r = Reply{Result: BadRequest, Detail: req.Op + " is not served"}
 	}

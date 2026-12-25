@@ -66,6 +66,14 @@ func (h *fakeHandler) ReportDrainComplete(_ context.Context, _ Caller, req Reque
 	return Reply{Result: OK, Epoch: req.Epoch}
 }
 
+func (h *fakeHandler) ReportStats(_ context.Context, _ Caller, req Request) Reply {
+	h.ops = append(h.ops, OpReportStats)
+	return Reply{Result: OK, Epoch: req.Epoch}
+}
+
+// testStats is a v 2 ReportStats.
+var testStats = Request{V: 2, Op: OpReportStats, Epoch: testEpoch, Stats: Stats{Unknown: 1, Writes: 2, WriteNs: 3, Syncs: 4, SyncNs: 5}}
+
 func TestProtocolRoundTrip(t *testing.T) {
 	for _, req := range []Request{
 		{V: 1, Op: OpAuthorizeStart},
@@ -75,6 +83,8 @@ func TestProtocolRoundTrip(t *testing.T) {
 		{V: 2, Op: OpReadyToRegister, Epoch: testEpoch},
 		{V: 2, Op: OpReportDraining, Epoch: testEpoch},
 		testDrainComplete,
+		testStats,
+		{V: 2, Op: OpReportStats, Epoch: testEpoch},
 	} {
 		b := EncodeRequest(req)
 		got, err := DecodeRequest(b[:len(b)-1])
@@ -122,6 +132,13 @@ func TestDecodeRequestStrict(t *testing.T) {
 		`{"v":1,"op":"ConfirmStart","epoch":"` + testEpoch + `","seq":null}`,
 		`{"v":1,"op":"ConfirmStart","epoch":"` + testEpoch + `","answer":""}`,
 		`{"v":1,"op":"AuthorizeStart","digest":""}`,
+		`{"v":1,"op":"ReportStats","epoch":"` + testEpoch + `"}`,
+		`{"v":2,"op":"ReportStats"}`,
+		`{"v":2,"op":"ReportStats","epoch":"` + testEpoch + `","stats":{"lost":1}}`,
+		`{"v":2,"op":"ReportStats","epoch":"` + testEpoch + `","stats":{"unknown":-1}}`,
+		`{"v":2,"op":"ReportStats","epoch":"` + testEpoch + `","seq":1}`,
+		`{"v":2,"op":"ReportDraining","epoch":"` + testEpoch + `","stats":{}}`,
+		`{"v":2,"op":"ReportDraining","epoch":"` + testEpoch + `","stats":null}`,
 	} {
 		if _, err := DecodeRequest([]byte(in)); err == nil {
 			t.Errorf("DecodeRequest(%q) = nil error", in)
@@ -184,6 +201,7 @@ func TestReplyEchoesOp(t *testing.T) {
 		{V: 1, Op: OpRetireEpoch, Epoch: testEpoch},
 		{V: 2, Op: OpReportDraining, Epoch: testEpoch},
 		testDrainComplete,
+		testStats,
 	} {
 		h := &fakeHandler{}
 		b := EncodeRequest(req)
@@ -191,6 +209,24 @@ func TestReplyEchoesOp(t *testing.T) {
 		if got.V != req.V || got.Op != req.Op || got.Result != OK || len(h.ops) != 1 || h.ops[0] != req.Op {
 			t.Errorf("answer(%+v) = %+v, handler saw %v", req, got, h.ops)
 		}
+	}
+}
+
+// A relay and a node of different releases read the same keys.
+func TestReportStatsKeys(t *testing.T) {
+	want := `{"v":2,"op":"ReportStats","epoch":"` + testEpoch + `","stats":{"unknown":1,"writes":2,"writeNs":3,"syncs":4,"syncNs":5}}` + "\n"
+	if got := string(EncodeRequest(testStats)); got != want {
+		t.Errorf("EncodeRequest(%+v) = %q, want %q", testStats, got, want)
+	}
+}
+
+// A Handler that is no StatsReporter answers ReportStats with BadRequest.
+func TestReportStatsNotServed(t *testing.T) {
+	h := &fakeHandler{}
+	b := EncodeRequest(testStats)
+	got := answer(context.Background(), struct{ Handler }{h}, Caller{}, b[:len(b)-1])
+	if got.V != 2 || got.Op != OpReportStats || got.Result != BadRequest || len(h.ops) != 0 {
+		t.Errorf("answer(%+v) = %+v, handler saw %v; want BadRequest of v 2 and no call", testStats, got, h.ops)
 	}
 }
 
@@ -257,8 +293,10 @@ func TestTakes(t *testing.T) {
 		{1, OpReadyToRegister, false},
 		{1, OpReportDraining, false},
 		{1, OpReportDrainComplete, false},
+		{1, OpReportStats, false},
 		{2, OpConfirmStart, true},
 		{2, OpReportDrainComplete, true},
+		{2, OpReportStats, true},
 		{2, "Drain", false},
 	} {
 		if got := Takes(c.proto, c.op); got != c.want {
