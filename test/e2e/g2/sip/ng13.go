@@ -48,20 +48,17 @@ func ng13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, eps time.Duration) (fail
 	case len(cs) > len(ng13Reasons):
 		fails = append(fails, why)
 	}
-	for i, c := range cs[:min(len(cs), len(ng13Reasons))] {
+	for _, c := range cs[:min(len(cs), len(ng13Reasons))] {
 		if reached(b, c) {
 			fails = append(fails, fmt.Sprintf("re-INVITE %d reached ua-b", c))
 		}
-		// Without both re-INVITEs it is not known which reason is this one's.
-		if len(cs) < len(ng13Reasons) {
-			continue
-		}
+		want := ng13Reasons[nth(c, len(ng13Reasons))]
 		switch got := final(a, false, c); got.Start {
-		case "SIP/2.0 488 " + ng13Reasons[i]:
+		case "SIP/2.0 488 " + want:
 		case "":
 			lacks = append(lacks, fmt.Sprintf("ua-a got no final response to re-INVITE %d", c))
 		default:
-			fails = append(fails, fmt.Sprintf("ua-a got %q to re-INVITE %d, want 488 %s", got.Start, c, ng13Reasons[i]))
+			fails = append(fails, fmt.Sprintf("ua-a got %q to re-INVITE %d, want 488 %s", got.Start, c, want))
 		}
 	}
 	// A log without a BYE may be cut short, which cut voids.
@@ -88,7 +85,7 @@ func passedOn(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uin
 
 // unsent returns why udps show Kamailio, kam, sending any of relays an
 // NG request of call callID while it held each re-INVITE cs from ua-a,
-// a, until its final response, or an offer for one of them at any time;
+// a, until its final response, or an offer for any re-INVITE at any time;
 // and why the capture lacks a re-INVITE or its final response, or holds
 // a datagram from Kamailio to a relay that is not an NG request.
 func unsent(udps []capture.UDP, kam, a netip.AddrPort, relays []netip.AddrPort, callID string, cs []uint32) (fails, voids []string) {
@@ -107,15 +104,18 @@ func unsent(udps []capture.UDP, kam, a netip.AddrPort, relays []netip.AddrPort, 
 		})
 		if !ok || !done {
 			voids = append(voids, fmt.Sprintf("the bridge capture lacks re-INVITE %d or its final response", c))
-			continue
 		}
 		for _, r := range reqs {
-			switch {
-			case !r.At.Before(in.At) && !r.At.After(out.At):
+			if ok && done && !r.At.Before(in.At) && !r.At.After(out.At) {
 				fails = append(fails, fmt.Sprintf("a %s at %s, while Kamailio held re-INVITE %d", ngString(r, "command"), r.At.Format("15:04:05.000"), c))
-			case ngString(r, "command") == "offer" && strings.HasPrefix(ngString(r, "dra-request-id"), requestPrefix(callID, c)):
-				fails = append(fails, fmt.Sprintf("an offer %s for re-INVITE %d", ngString(r, "dra-request-id"), c))
 			}
+		}
+	}
+	for _, r := range reqs {
+		id := ngString(r, "dra-request-id")
+		// sipua's first INVITE has CSeq 1.
+		if ngString(r, "command") == "offer" && id != "" && !strings.HasPrefix(id, requestPrefix(callID, 1)) {
+			fails = append(fails, fmt.Sprintf("an offer %s for a re-INVITE", id))
 		}
 	}
 	return fails, voids
