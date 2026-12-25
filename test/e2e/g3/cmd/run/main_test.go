@@ -129,7 +129,7 @@ func TestL5Judges(t *testing.T) {
 		}
 	}
 	if want := map[string][]string{"M17 listen": {"NG04"}, "M17 bound": {"NG04"}, "K06 second-start": {"NG06"}, "M16 run": {"NG10"},
-		"lab M17 listen": {"NG04"}, "lab M17 bound": {"NG04"}}; !maps.EqualFunc(also, want, slices.Equal) {
+		"M10 sigterm": {"NG09"}, "M10 planned": {"NG09"}, "lab M17 listen": {"NG04"}, "lab M17 bound": {"NG04"}}; !maps.EqualFunc(also, want, slices.Equal) {
 		t.Errorf("variants judged for other cases too: %q, want %q", also, want)
 	}
 	// L5's drivers run on kind as on the lab.
@@ -141,13 +141,14 @@ func TestL5Judges(t *testing.T) {
 	}
 }
 
-// M16 and NG05 are judged by the gate fault judges, and NG10, from M16's
-// run, by M16's.
+// M10, M16 and NG05 are judged by the gate fault judges, NG09, from M10's
+// run, by M10's and NG10, from M16's, by M16's.
 func TestGateFaultJudges(t *testing.T) {
 	for id, want := range map[string]struct {
 		name  string
 		judge func(string) ([]g1.Observation, error)
-	}{"M16": {"M16", gatefault.M16}, "NG05": {"NG05", gatefault.NG05}, "NG10": {"M16", gatefault.M16}} {
+	}{"M10": {"M10", gatefault.M10}, "NG09": {"M10", gatefault.M10},
+		"M16": {"M16", gatefault.M16}, "NG05": {"NG05", gatefault.NG05}, "NG10": {"M16", gatefault.M16}} {
 		if reflect.ValueOf(g3.Judges[id]).Pointer() != reflect.ValueOf(want.judge).Pointer() {
 			t.Errorf("g3.Judges[%q] is not gatefault.%s", id, want.name)
 		}
