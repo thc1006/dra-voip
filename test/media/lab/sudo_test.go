@@ -200,6 +200,7 @@ func TestSudoRefused(t *testing.T) {
 		call("rm -f -- " + img + "/cp-serial.log.10"),
 		call("rm -f -- /etc/apparmor.d/libvirt/libvirt-d53e25a8-fc83-5525-bf5a-1a69f1c9fc22"),
 		call("rm -f -- /etc/apparmor.d/libvirt/libvirt-11111111-2222-5333-8444-555555555555.files"),
+		call("rm -f -- /etc/apparmor.d/libvirt/libvirt-d53e25a8-fc83-5525-bf5a-1a69f1c9fc22/../x.files"),
 		call("rm -f -- " + img + "/cp-serial.log.x"),
 		{Argv: []string{"rm", "-f", "--", img + "/boot/vmlinuz-a b"}},
 		call("rm -f -- " + img + "/boot/vmlinuz-x;y"),
