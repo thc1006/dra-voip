@@ -76,6 +76,13 @@ func unprepareFails(u *Unprepared) {
 	}
 }
 
+// unprepareStuck leaves relay-1's Unprepare, taken at 100 s, without an
+// answer until the last step at 160 s, and everything as it was.
+func unprepareStuck(u *Unprepared) {
+	u.Record[1].Kind, u.Record[1].Realtime, u.Record[1].Data = "publish-resources", int64(160*time.Second), []byte("{}")
+	u.Steps, u.Last = []Held{u.Before, u.Before}, time.Unix(160, 0)
+}
+
 func TestD05Verdict(t *testing.T) {
 	u := unprepared1()
 	unprepareFails(&u)
@@ -86,6 +93,11 @@ func TestD05Verdict(t *testing.T) {
 	u.Record[2].Seq, u.Record[2].Data = 3, []byte(`{"claim":"u1","error":"later"}`)
 	if r := OwnEffects(u).Reasons; len(r) != 1 || !strings.Contains(string(r[0]), `the last got "later"`) {
 		t.Errorf("every Unprepare failed: reasons %q", r)
+	}
+	stuck := unprepared1()
+	unprepareStuck(&stuck)
+	if got := verdict(OwnEffects(stuck)); got != "FAIL" {
+		t.Errorf("the Unprepare not answered: %s, want FAIL", got)
 	}
 	u.Last = time.Unix(100, 1)
 	if got := verdict(OwnEffects(u)); got != "INVALID" {
@@ -125,6 +137,19 @@ func TestOwnEffects(t *testing.T) {
 		}, "holds"},
 		{"Unprepare failed before the claim was seen gone", func(u *Unprepared) {
 			unprepareFails(u)
+			u.Variant, u.Deleted = "claim-deleted", time.Unix(100, 500)
+		}, "void"},
+		{"Unprepare not answered", unprepareStuck, "fail"},
+		{"Unprepare not answered yet", func(u *Unprepared) {
+			unprepareStuck(u)
+			u.Record[0].Realtime++
+		}, "void"},
+		{"Unprepare not answered, in a record that ends early", func(u *Unprepared) {
+			unprepareStuck(u)
+			u.Record = u.Record[:1]
+		}, "void"},
+		{"Unprepare not answered, before the claim was seen gone", func(u *Unprepared) {
+			unprepareStuck(u)
 			u.Variant, u.Deleted = "claim-deleted", time.Unix(100, 500)
 		}, "void"},
 		{"no Unprepare answered", func(u *Unprepared) { u.Record = u.Record[:1] }, "void"},

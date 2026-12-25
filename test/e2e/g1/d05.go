@@ -93,10 +93,14 @@ func OwnEffects(u Unprepared) Observation {
 	}
 	at, done, failed := unprepared(&c, u.Record, u.UID)
 	switch {
-	case !done && failed == "": // void already
+	case len(c.void) > 0: // the record is not whole
+	case at == 0 && !done && failed == "":
+		c.unanswered(u.Record, u.UID, u.Last)
 	case u.Variant == "claim-deleted" && (u.Deleted.IsZero() || at <= u.Deleted.UnixNano()):
 		c.voidf("environment-assumption", "claim %s was unprepared at %s, not after it was seen gone (%s)",
 			u.UID, time.Unix(0, at).UTC().Format(time.RFC3339Nano), u.Deleted.UTC().Format(time.RFC3339Nano))
+	case !done && failed == "":
+		c.unanswered(u.Record, u.UID, u.Last)
 	case !done && c.covers(u.Record, u.Last):
 		c.fail("no Unprepare of claim %s succeeded, the last got %q", u.UID, failed)
 	}
@@ -133,7 +137,7 @@ func OwnEffects(u Unprepared) Observation {
 
 // unprepared returns when the node's first Unprepare of uid started,
 // whether one of uid succeeded, and the error of the last that did not; c
-// is void when none was answered, or when the record is not whole.
+// is void when the record is not whole.
 func unprepared(c *check, record []events.Event, uid string) (at int64, done bool, failed string) {
 	for i, e := range record {
 		if e.Seq != uint64(i+1) {
@@ -153,9 +157,6 @@ func unprepared(c *check, record []events.Event, uid string) (at int64, done boo
 		case e.Kind == "unprepare-result" && d.Claim == uid:
 			done, failed = done || d.Error == "", cmp.Or(d.Error, failed)
 		}
-	}
-	if !done && failed == "" {
-		c.voidf("observation-requirement", "dra-voip-node recorded no answered Unprepare of claim %s", uid)
 	}
 	return at, done, failed
 }
