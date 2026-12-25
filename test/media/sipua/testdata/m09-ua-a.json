@@ -1,0 +1,8 @@
+[
+  {"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22"},
+  {"id": "hold", "file": "/triggers/m09-hold", "timeout": "2m", "action": "reinvite", "dir": "sendonly"},
+  {"id": "resume", "file": "/triggers/m09-resume", "timeout": "2m", "action": "reinvite", "dir": "sendrecv"},
+  {"id": "reinvite-pcma", "file": "/triggers/m09-reinvite-1", "timeout": "2m", "action": "reinvite", "dir": "sendrecv", "payload": 8, "code": 488},
+  {"id": "reinvite-video", "file": "/triggers/m09-reinvite-2", "timeout": "2m", "action": "reinvite", "dir": "sendrecv", "video": 4002, "code": 488},
+  {"id": "end", "file": "/triggers/m09-bye", "timeout": "2m", "action": "bye"}
+]

@@ -56,9 +56,18 @@ func readTestdata(t *testing.T, dir, name string) []Step {
 	return steps
 }
 
-// TestScripts runs the scripts in testdata that the cases M08, M13 and
-// NG13 give the UAs, across the fake proxy, with every trigger file there
-// from the start.
+// outside488 refuses with 488 each re-INVITE that offers PCMA or video, as
+// Kamailio does one outside its profile.
+func outside488(m Msg) string {
+	if strings.Contains(m.Body, "PCMA") || strings.Contains(m.Body, "m=video") {
+		return "488 Not Acceptable Here"
+	}
+	return ""
+}
+
+// TestScripts runs the scripts in testdata that the cases M08, M09-MVP,
+// M13 and NG13 give the UAs, across the fake proxy, with every trigger file
+// there from the start.
 func TestScripts(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -68,6 +77,7 @@ func TestScripts(t *testing.T) {
 		calleeResults  []string
 		offers         []string      // in the SDP of each re-INVITE
 		late           time.Duration // from each re-INVITE to its refusal, at least
+		answered       int           // the re-INVITEs that the callee answers with 200
 	}{
 		{
 			name: "m13 refuse", caller: "m13-ua-a.json", callee: "m13-refuse-ua-b.json", refuse: func(Msg) string { return "" },
@@ -96,6 +106,12 @@ func TestScripts(t *testing.T) {
 			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 487 Request Terminated", "SIP/2.0 487 Request Terminated", "SIP/2.0 200 OK"},
 			calleeResults: []string{"canceled", "canceled"},
 			offers:        []string{"a=sendonly", "a=sendonly"},
+		},
+		{
+			name: "m09", caller: "m09-ua-a.json", refuse: outside488,
+			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 200 OK", "SIP/2.0 200 OK", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 200 OK"},
+			offers:        []string{"a=sendonly", "a=sendrecv", "RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\n", "m=video 4002 RTP/AVP 96\r\n"},
+			answered:      2,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,15 +164,15 @@ func TestScripts(t *testing.T) {
 					t.Errorf("re-INVITE %d offers\n%s\nwant %q in it", i+1, offers[i+1], want)
 				}
 			}
-			// The callee gets only the re-INVITEs it refuses.
+			// The callee gets only the re-INVITEs it answers.
 			reached := map[string]bool{}
 			for _, l := range fileLines(t, filepath.Join(c.outB, "sip.log")) {
 				if _, m, ok := strings.Cut(l, " recv INVITE "); ok && !strings.HasSuffix(m, "(1 INVITE)") {
 					reached[m[strings.LastIndex(m, "("):]] = true
 				}
 			}
-			if len(reached) != len(tc.calleeResults) {
-				t.Errorf("re-INVITEs at the callee %v, want %d", reached, len(tc.calleeResults))
+			if want := len(tc.calleeResults) + tc.answered; len(reached) != want {
+				t.Errorf("re-INVITEs at the callee %v, want %d", reached, want)
 			}
 			for _, m := range c.proxy.seen() {
 				if m.Get("session-expires") != "" || m.Get("min-se") != "" || strings.Contains(m.Get("supported")+m.Get("require"), "timer") {
