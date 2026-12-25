@@ -19,6 +19,7 @@ package g3
 import (
 	"errors"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -28,6 +29,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
@@ -48,7 +50,8 @@ import (
 // kubelet.conf names the API server FAKE_API_SERVER, else
 // 10.78.0.10:6443. The serial log has one probe of it a second, with the
 // statuses in FAKE_PROBES, or 0 124 124 0 1 when that is unset, and a NUL
-// byte before the third. The API
+// byte before the third. FAKE_API_SH names a file that gets the probe
+// script sent to worker-a. The API
 // server never answers the cleanup's taint and delete: kubectl gives up
 // with its timeout flags, and without them it logs "kubectl hung". With
 // FAKE_BINDER_DELETES set the delete works, and kubectl names each object
@@ -116,7 +119,7 @@ for rc in ${FAKE_PROBES-0 124 124 0 1}; do
 done
 `,
 		filepath.Join(bin, "ssh"): "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + `
-cat >/dev/null
+case $1 in "cat >/tmp/g3-api.sh") cat >"${FAKE_API_SH:-/dev/null}" ;; *) cat >/dev/null ;; esac
 case $1 in
 *"crictl ps -q"*) printf '%s\n' "${FAKE_NODE_CONTAINERS-c0ffee}" ;;
 *kubelet.conf) printf '%s\n' "${FAKE_API_SERVER-10.78.0.10:6443}" ;;
@@ -279,6 +282,72 @@ func TestF02LabProbes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// What f02lab.sh sends worker-a reads the API server from a kubelet.conf
+// and writes a probe's status to the console: 0 when it connected, 124
+// when nothing answered, as in the cut, and another when it was refused.
+func TestF02LabProbeScript(t *testing.T) {
+	dir := t.TempDir()
+	script, console, conf := filepath.Join(dir, "g3-api.sh"), filepath.Join(dir, "console"), filepath.Join(dir, "kubelet.conf")
+	_, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_API_SH="+script)
+	if err != nil {
+		t.Fatalf("f02lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	// With this backlog, and nothing accepted, the kernel completes the
+	// first connect and drops the SYNs after it.
+	raw, err := l.(*net.TCPListener).SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lerr error
+	err = raw.Control(func(fd uintptr) { lerr = syscall.Listen(int(fd), 0) })
+	if err := errors.Join(err, lerr); err != nil {
+		t.Fatal(err)
+	}
+	server := l.Addr().String()
+
+	labfake.WriteFiles(t, map[string]string{conf: "clusters:\n- cluster:\n    server: https://" + server + "\n  name: kubernetes\n"})
+	read := regexp.MustCompile(`(?m)^ssh sudo (sed .*) /etc/kubernetes/kubelet\.conf$`).FindStringSubmatch(calls)
+	if read == nil {
+		t.Fatalf("f02lab.sh did not read kubelet.conf with sed, calls\n%s", calls)
+	}
+	if b, err := exec.Command("sh", "-c", read[1]+" "+conf).CombinedOutput(); err != nil || string(b) != server+"\n" {
+		t.Errorf("%s printed %q, %v; want %s", read[1], b, err, server)
+	}
+
+	b, err := os.ReadFile(script)
+	if err != nil || strings.Count(string(b), " >/dev/ttyS0") != 1 {
+		t.Fatalf("the probe script = %q, %v; want one write to /dev/ttyS0", b, err)
+	}
+	labfake.WriteFiles(t, map[string]string{script: strings.Replace(string(b), " >/dev/ttyS0", " >>"+console, 1)})
+	cmd := exec.Command("bash", script, server)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	wait := func(status string) {
+		t.Helper()
+		want := regexp.MustCompile(`(?m)^g3-api \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z ` + regexp.QuoteMeta(server) + " " + status + "$")
+		var got []byte
+		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) { //nolint:forbidigo // poll interval
+			if got, _ = os.ReadFile(console); want.Match(got) {
+				return
+			}
+		}
+		t.Fatalf("the console has\n%s\nwant a line %s", got, want)
+	}
+	wait("0")
+	wait("124")
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wait("1")
 }
 
 // f02lab.sh stops before the cut when kubelet's kubeconfig on worker-a
