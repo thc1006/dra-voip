@@ -648,25 +648,30 @@ func TestStateCompatApplicable(t *testing.T) {
 
 var nodeDeadline = regexp.MustCompile(`^echo "KIND_NODE_DEADLINE=\$\(\(\$\(date \+%s\) \+ ([0-9]+) \* 60\)\)" >>"\$GITHUB_ENV"$`)
 
+var goTestTimeout = regexp.MustCompile(`go test .*-timeout ([0-9]+)m`)
+
 // A job that builds the kind node image sets KIND_NODE_DEADLINE before
-// the build to a time before its own timeout, so that the build's tries
-// leave the job time for the steps after it.
+// the build, early enough that the deadline, the -timeout of each later
+// go test and afterBuild minutes for images and cleanup end before the
+// job's timeout.
 func TestNodeImageDeadline(t *testing.T) {
+	const afterBuild = 6
 	for _, f := range []string{"ci.yml", "e2e-kind.yml", "release-upgrade.yml"} {
 		for name, j := range load(t, f).Jobs {
-			minutes := 0
+			deadline, built, later := 0, false, 0
 			for _, s := range j.Steps {
-				if m := nodeDeadline.FindStringSubmatch(strings.TrimSpace(s.Run)); m != nil {
-					minutes, _ = strconv.Atoi(m[1])
+				if m := nodeDeadline.FindStringSubmatch(strings.TrimSpace(s.Run)); m != nil && !built {
+					deadline, _ = strconv.Atoi(m[1])
 				}
-				if !strings.Contains(s.Run, "hack/kind/build-node-image.sh") {
-					continue
+				built = built || strings.Contains(s.Run, "hack/kind/build-node-image.sh")
+				if m := goTestTimeout.FindStringSubmatch(s.Run); m != nil && built {
+					n, _ := strconv.Atoi(m[1])
+					later += n
 				}
-				if minutes == 0 || minutes >= j.Timeout {
-					t.Errorf("%s, job %s, step %q: KIND_NODE_DEADLINE %d minutes after it is set, want a step before it that sets it as %s, to fewer minutes than the timeout of %d",
-						f, name, s.Name, minutes, nodeDeadline, j.Timeout)
-				}
-				break
+			}
+			if built && (deadline == 0 || deadline+later+afterBuild >= j.Timeout) {
+				t.Errorf("%s, job %s: KIND_NODE_DEADLINE at minute %d, then go test for %d and %d for the rest; want a deadline set before the build and the sum under the timeout of %d",
+					f, name, deadline, later, afterBuild, j.Timeout)
 			}
 		}
 	}

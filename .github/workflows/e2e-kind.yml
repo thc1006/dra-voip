@@ -24,14 +24,14 @@ jobs:
     # The download's 15 minute limit, 30 for a build try, and 40 for the
     # rest: the waits between the base's seven pulls and between the
     # build's seven tries, 13 minutes each, and the kubectl check. The
-    # build ends by minute 80, which leaves its cleanup 5.
+    # build ends by minute 78, which leaves its cleanup 7.
     timeout-minutes: 85
     permissions:
       contents: read
     steps:
       # hack/kind/build-node-image.sh ends its tries by then.
       - name: Set the node image's deadline
-        run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 80 * 60))" >>"$GITHUB_ENV"
+        run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 78 * 60))" >>"$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -189,7 +189,8 @@ jobs:
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["K02 K03"]'), matrix.cases) && vars.CI_RUNNER_KIND || 'ubuntu-24.04' }}
     # go test's 45 minute -timeout, 6 minutes for the images, and 15 each
     # for the tries to pull the node image's base and to build it: the
-    # build ends by minute 34. A leg that pulls its node image builds none.
+    # build ends by minute 30, which leaves the images and cleanup 10. A
+    # leg that pulls its node image builds none.
     timeout-minutes: 85
     permissions:
       actions: read
@@ -227,7 +228,7 @@ jobs:
           fi
       # hack/kind/build-node-image.sh ends its tries by then.
       - name: Set the node image's deadline
-        run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 34 * 60))" >>"$GITHUB_ENV"
+        run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 30 * 60))" >>"$GITHUB_ENV"
       # A run that a newer one superseded after its changes job counts for
       # nothing, so this job skips its work.
       - name: Check for a newer run of this pull request
@@ -358,14 +359,14 @@ jobs:
     runs-on: ubuntu-24.04
     # 15 each for the tries to pull the node image's base and to build it,
     # 6 for the images and go test's 20 minute -timeout: the build ends by
-    # minute 34.
+    # minute 30, which leaves the images and cleanup 10.
     timeout-minutes: 60
     permissions:
       contents: read
     steps:
       # hack/kind/build-node-image.sh ends its tries by then.
       - name: Set the node image's deadline
-        run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 34 * 60))" >>"$GITHUB_ENV"
+        run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 30 * 60))" >>"$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
