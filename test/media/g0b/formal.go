@@ -44,10 +44,9 @@ import (
 // netem that did not hold and a missing Kamailio record make a run without
 // failures INVALID, as does a judgment that the item needs and the analyzer
 // did not make. M20's stop-relay is also judged on its second call's
-// preparation. In a run of M20, a failed judgment of the path, or of an idle
-// tap, voids: the run does not show that the oracle judged the call the case
-// needs. RTCP missing on a leg counts for M01 alone, as in baseline.Outcome.
-// A run that did not start keeps its verdict.
+// preparation. In a run of M20, premises voids two kinds of failures. RTCP
+// missing on a leg counts for M01 alone, as in baseline.Outcome. A run that
+// did not start keeps its verdict.
 func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []runjson.File, rec *runjson.G2) (runjson.Run, error) {
 	f, err := os.Open(filepath.Join(dir, "run.json"))
 	if err != nil {
@@ -133,11 +132,12 @@ func Answered(r runjson.Run, c g0a.Call) g0a.Call {
 	return c
 }
 
-// premises are js with each failure as a void of its premise.
+// premises are js, whose failures of the inventory and of an idle tap are
+// voids: they do not show that the oracle judged the call the case needs.
 func premises(js []runjson.Judgment) []runjson.Judgment {
 	js = slices.Clone(js)
 	for i, j := range js {
-		if j.Result != "fail" {
+		if j.Result != "fail" || j.ID != "path-drawn" && !strings.HasPrefix(string(j.ID), "path-idle-") {
 			continue
 		}
 		js[i].Result, js[i].Reasons = "void", nil
