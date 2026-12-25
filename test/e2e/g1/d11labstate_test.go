@@ -109,6 +109,13 @@ func TestReadLabStateFails(t *testing.T) {
 			t.Errorf("without %s: no error", name)
 		}
 	}
+	for _, name := range []string{"kernel-release.txt", "libvirt-version.txt", "qemu-version.txt", "cpu-model.txt"} {
+		files := labFiles()
+		files[name] = "\n"
+		if _, err := readLab(t, files); err == nil {
+			t.Errorf("an empty %s: no error", name)
+		}
+	}
 	files := labFiles()
 	files["link-lab-mgmt.json"] = `[{"ifname":"lab-mgmt","linkinfo":{"info_kind":"veth"}}]`
 	if _, err := readLab(t, files); err == nil {
