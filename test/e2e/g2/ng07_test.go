@@ -163,6 +163,45 @@ func TestCrash(t *testing.T) {
 			c.Record[1].Realtime = c.WindowEnd.UnixNano()
 		}, "void", "fail", "holds"},
 		{"ended by plan, but the kill hit", func(c *Crash) { planned(c); c.Alive = true }, "holds", "fail", "holds"},
+		{"killed a probe, taint lost", func(c *Crash) {
+			probe(c)
+			c.Slices = []resourceapi.ResourceSlice{slicePool("w1", "1", "Quarantined"), slicePool("w1", "2", "")}
+		}, "void", "fail", "holds"},
+		{"killed a probe, another pool tainted", func(c *Crash) {
+			probe(c)
+			c.Slices = append(c.Slices, slicePool("w2", "2", "Quarantined"))
+		}, "void", "void", "holds"},
+		{"killed a probe, another block tainted", func(c *Crash) {
+			probe(c)
+			sl := slicePool("w1", "2", "Quarantined")
+			sl.Spec.Devices[0].Name = "b0"
+			c.Slices = append(c.Slices, sl)
+		}, "void", "void", "holds"},
+		{"not Quarantined, relay container restarted", func(c *Crash) {
+			probe(c)
+			c.Last.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "relay", RestartCount: 1}}
+		}, "void", "fail", "fail"},
+		{"not Quarantined, relay container ended", func(c *Crash) {
+			probe(c)
+			c.Last.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "relay",
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137}}}}
+		}, "void", "fail", "holds"},
+		{"ended by plan, relay-1 created again", func(c *Crash) {
+			planned(c)
+			c.Failed.UID, c.Failed.DeletionTimestamp = "p2", nil
+		}, "void", "void", "fail"},
+		{"another block ended by plan", func(c *Crash) {
+			planned(c)
+			c.Record[2].Data = json.RawMessage(`{"block":"b0","from":"Draining","to":"Cleaning"}`)
+		}, "void", "fail", "holds"},
+		{"to Cleaning, not drained", func(c *Crash) {
+			planned(c)
+			c.Record[2].Data = json.RawMessage(`{"block":"b1","from":"Serving","to":"Cleaning"}`)
+		}, "void", "fail", "holds"},
+		{"drained, not to Cleaning", func(c *Crash) {
+			planned(c)
+			c.Record[2].Data = json.RawMessage(`{"block":"b1","from":"Draining","to":"Serving"}`)
+		}, "void", "fail", "holds"},
 		{"no BlockQuarantine", func(c *Crash) { c.Quarantines = nil }, "holds", "fail", "holds"},
 		{"authorized after the crash", func(c *Crash) { add(c, "authorize-result", `{"claim":"c1","result":"OK","epoch":"e2"}`) }, "holds", "fail", "holds"},
 		{"another claim authorized", func(c *Crash) { add(c, "authorize-result", `{"claim":"c2","result":"OK"}`) }, "holds", "holds", "holds"},
