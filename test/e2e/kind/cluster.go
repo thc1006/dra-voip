@@ -282,7 +282,7 @@ func (c *Cluster) install(t *testing.T, seed uint64) {
 // Snapshot is the objects of every case at one step, for the evidence.
 func (c *Cluster) Snapshot() ([]byte, error) {
 	return c.Kubectl("get", "-A", "-o", "json",
-		"pods,resourceclaims,events,resourceslices,endpointownerships,relayepochs,blockquarantines,nodes,configmaps")
+		"pods,resourceclaims,events,resourceslices,endpointownerships,relayepochs,blockquarantines,relays.dra.voip,nodes,configmaps")
 }
 
 // Watch is kubectl get --watch of some objects, written to file.
