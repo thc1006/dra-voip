@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# lib_test.sh checks lib.sh's node_restart against a fake kubectl,
+# lib_test.sh checks lib.sh's log, node_restart against a fake kubectl,
 # state_db against a fake ssh, g2cfg_sha256, take_block, and g2_call's exit
 # status.
 
@@ -76,6 +76,13 @@ export T PATH=$T/bin:$PATH
 LAB_STATE=$T/state out=$T/out
 # shellcheck source=hack/lab/lib.sh
 source "$root/hack/lab/lib.sh"
+
+# The date of uutils 0.10.0 prints 45 ms as .450 for %3N.
+line=$(
+  date() { case $* in *%3N*) echo 2026-12-25T10:00:01.450Z ;; *) echo 2026-12-25T10:00:01.045000716 ;; esac }
+  log hello 2>&1 >/dev/null
+)
+[[ $line == "2026-12-25T10:00:01.045Z hello" ]] || fail "log printed $line"
 
 # event KIND BOOT DATA prints an event line of dra-voip-node.
 event() { echo "dravoip-event {\"seq\":1,\"process\":\"P\",\"bootID\":\"$2\",\"kind\":\"$1\",\"data\":$3}"; }
