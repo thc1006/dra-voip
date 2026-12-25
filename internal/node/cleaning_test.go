@@ -441,6 +441,24 @@ func TestCleaningDeadline120s(t *testing.T) {
 	}
 }
 
+// In a later boot the deadline starts again from the first look.
+func TestCleaningDeadlineNewBoot(t *testing.T) {
+	tn := newTestNode(t)
+	tn.unprepared(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", 9)}
+	tn.reboot(t)
+	first := int64(time.Hour)
+	for _, c := range []struct {
+		after time.Duration
+		want  string
+	}{{0, "Cleaning"}, {CleaningDeadline, "Cleaning"}, {CleaningDeadline + time.Nanosecond, "Quarantined"}} {
+		tn.Boottime = func() int64 { return first + int64(c.after) }
+		if err := tn.Clean(t.Context()); err != nil || tn.block(t).State != c.want {
+			t.Errorf("%v after the first look: %v, block %s, want %s", c.after, err, tn.block(t).State, c.want)
+		}
+	}
+}
+
 // media reads packets from counter 9 in table 3.
 func media(packets uint64) func(context.Context, string) (MediaCount, error) {
 	return func(context.Context, string) (MediaCount, error) {
