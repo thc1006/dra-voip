@@ -526,6 +526,10 @@ func TestDrainLogsOnce(t *testing.T) {
 	var log bytes.Buffer
 	d.Log = slog.New(slog.NewTextHandler(&log, nil))
 	set := sets.sets["set-7"]
+	// Listed as drained for the relay, the set gets no second step in a
+	// pass.
+	sets.listed = []v1alpha1.SetAuthority{{Spec: registered(5, 4)}}
+	sets.listed[0].Spec.Drained = true
 	for _, missing := range []bool{true, true, false, true} {
 		sets.sets = map[string]*v1alpha1.SetAuthority{"set-7": set}
 		if missing {
