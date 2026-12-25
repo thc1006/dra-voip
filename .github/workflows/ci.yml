@@ -50,6 +50,7 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      g2-path: ${{ steps.filter.outputs.g2-path }}
       images: ${{ steps.filter.outputs.images }}
       image-names: ${{ steps.filter.outputs.image-names }}
       kind: ${{ steps.filter.outputs.kind }}
@@ -76,7 +77,7 @@ jobs:
         run: |
           # all is the G0 images; the Go images are named.
           every='all dra-voip-node voip-controller voip-relay voip-kamailio-executor'
-          code=true images=true kind=true media=true rollback=true smoke=true workflows=true image_names=$every
+          code=true g2_path=true images=true kind=true media=true rollback=true smoke=true workflows=true image_names=$every
           changed=$RUNNER_TEMP/changed
           # HEAD is the pull request merge commit. Its files are taken from
           # where it leaves main, with any layers below it, also when its
@@ -99,7 +100,7 @@ jobs:
           fi
           if [[ $GITHUB_EVENT_NAME == pull_request && -n $from ]] &&
             git -c core.quotePath=false diff -z --no-renames --name-only "$from" HEAD >"$changed"; then
-            code=false images=false kind=false media=false rollback=false smoke=false workflows=false image_names=''
+            code=false g2_path=false images=false kind=false media=false rollback=false smoke=false workflows=false image_names=''
             all_images=false
             count=0
             mapfile -t kind_dirs <hack/ci-deps/kind.txt
@@ -121,12 +122,19 @@ jobs:
               # the kind, demo and g1-kind jobs, stays false also for the case
               # table, for hack/lab files other than Go, and for Go files below.
               case $f in
+                go.mod | go.sum | go.work* | */go.mod | */go.sum | */go.work*) code=true kind=true ;;
+                # The kind jobs use no testdata of test/media, G2 or G3.
+                test/media/*/testdata/* | test/e2e/g[23]/testdata/* | test/e2e/g[23]/*/testdata/*) code=true ;;
                 */testdata/* | testdata/*) code=true kind=true ;;
                 *.go) code=true ;;
-                go.mod | go.sum | go.work* | */go.mod | */go.sum | */go.work*) code=true kind=true ;;
                 docs/acceptance.md | docs/cases/*) code=true ;; # Go tests read the case table and its links
                 *.md | LICENSE | docs/*) ;;
                 hack/lab/*) code=true ;;
+                # They use no scripts of G2 or G3 and no scripts' tests but the
+                # one that build-images.sh runs.
+                test/e2e/g[23]/*) code=true ;;
+                hack/build-inputs_test.sh) code=true kind=true ;;
+                hack/*_test.sh) code=true ;;
                 *) code=true kind=true ;;
               esac
               names=()
@@ -185,17 +193,21 @@ jobs:
                   hack/build-images.sh | hack/build-inputs_test.sh | hack/pull-image.sh | hack/verify-evidence-mask.sh) smoke=true ;;
               esac
               # A Go file runs these jobs only when they build its package, as
-              # hack/ci-deps lists them.
+              # hack/ci-deps lists them. The kind jobs run no tests but G1's.
               case $f in
                 */testdata/* | testdata/*) ;;
                 *.go)
                   d=.
                   [[ $f != */* ]] || d=${f%/*}
-                  if listed "$d" "${kind_dirs[@]}"; then kind=true; fi
+                  if [[ $f != *_test.go || $f == test/e2e/g1/* ]] && listed "$d" "${kind_dirs[@]}"; then kind=true; fi
                   if listed "$d" "${media_dirs[@]}"; then media=true; fi
                   if listed "$d" "${rollback_dirs[@]}"; then rollback=true; fi
                   if listed "$d" "${smoke_dirs[@]}"; then smoke=true; fi
                   ;;
+              esac
+              # The G2 path check runs these on top of what the kind jobs run.
+              case $f in
+                test/e2e/g2/path.sh | test/e2e/g2/lib.sh | test/e2e/g2/cmd/path/*) g2_path=true ;;
               esac
               case $f in
                 .github/*) workflows=true ;;
@@ -204,6 +216,7 @@ jobs:
                 .github/workflows/ci.yml) code=true images=true kind=true media=true rollback=true smoke=true workflows=true all_images=true ;;
               esac
             done <"$changed"
+            if [[ $kind == true ]]; then g2_path=true; fi
             if [[ $all_images == true ]]; then
               image_names=$every
             fi
@@ -211,7 +224,7 @@ jobs:
           elif [[ $GITHUB_EVENT_NAME == pull_request ]]; then
             echo "::warning::cannot list the changed files; running every gate"
           fi
-          printf '%s\n' "code=$code" "images=$images" "image-names=${image_names# }" \
+          printf '%s\n' "code=$code" "g2-path=$g2_path" "images=$images" "image-names=${image_names# }" \
             "kind=$kind" "media=$media" "rollback=$rollback" "smoke=$smoke" "stack-top=$stack_top" "workflows=$workflows" |
             tee -a "$GITHUB_OUTPUT"
       # A merge counts only the newest run's checks for the head, so an
@@ -1041,7 +1054,7 @@ jobs:
   # until 2027-01-01, when its results decide whether it must pass.
   g2-path:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
+    if: github.event_name == 'pull_request' && needs.changes.outputs.g2-path == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
     permissions:
       contents: read
     # zizmor asks for the self-repository form $/..., which actionlint

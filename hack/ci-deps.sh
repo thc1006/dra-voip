@@ -22,8 +22,9 @@
 # DIR/smoke.txt for the g0a-docker job.
 # go list -deps -test reads them without build tags and with each TAGS set.
 # The changes job in ci.yml runs a job for a changed .go file only when the
-# file's directory is in the job's list. With -check it writes nothing and
-# fails if a list is not what it would write.
+# file's directory is in the job's list, and the kind jobs for a _test.go
+# file only in test/e2e/g1. With -check it writes nothing and fails if a
+# list is not what it would write.
 
 set -o errexit -o nounset -o pipefail
 
@@ -58,7 +59,7 @@ list() {
 
 # The Go images build ./cmd/...; the demo and TestG1 also run programs of
 # hack/demo, hack/kind and g0run.
-list kind ./cmd/... ./hack/demo/... ./hack/kind/... ./test/e2e/... ./test/media/cmd/g0run
+list kind ./cmd/... ./hack/demo/... ./hack/kind/... ./test/e2e/g1/... ./test/media/cmd/g0run
 list media ./test/media/g711 ./test/media/kamailiocfg ./test/media/playfile ./test/media/g0a
 list rollback ./internal/relay ./test/media/kamailiocfg ./test/media/cmd/ngsend
 list smoke ./test/media/g0a/cli

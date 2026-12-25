@@ -43,6 +43,7 @@ run "$tmp/d" g0a
 check "write: exit 0" [ "$rc" -eq 0 ]
 check "kind lists the G1 test" listed test/e2e/g1 kind
 check "kind lists the node's command" listed cmd/dra-voip-node kind
+check "kind does not list the G3 cases" bash -c "! grep -q '^test/e2e/g3' '$tmp/d/kind.txt'"
 check "media lists a package kamailiocfg imports" listed internal/binrpc media
 check "smoke lists the smoke test" listed test/media/g0a/cli smoke
 check "rollback lists the journal the gate writes" listed internal/journal rollback
