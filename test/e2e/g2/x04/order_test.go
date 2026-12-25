@@ -18,7 +18,9 @@ package x04
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -39,7 +41,7 @@ func record(evs ...ev) []events.Event {
 	for _, e := range evs {
 		seq[e.process]++
 		d, _ := json.Marshal(e.data)
-		out = append(out, events.Event{Seq: seq[e.process], Process: e.process, BootID: "b1", Boottime: e.boottime, Kind: e.kind, Data: d})
+		out = append(out, events.Event{Seq: seq[e.process], Process: e.process, BootID: "b1", Boottime: e.boottime, Realtime: e.boottime, Kind: e.kind, Data: d})
 	}
 	return out
 }
@@ -114,5 +116,31 @@ func TestOrder(t *testing.T) {
 				t.Errorf("Order() = %s %s %q, want x04-order %s", o.Kind, o.Result, o.Reasons, tc.want)
 			}
 		})
+	}
+}
+
+// TestOrderUnread has a record that may lack a process. A step is too
+// early only if that process cannot have made the block Available.
+func TestOrderUnread(t *testing.T) {
+	cleaning := ev{"p1", 10, "block-state", map[string]string{"block": "b-1", "to": "Cleaning"}}
+	available := ev{"p1", 20, "block-state", map[string]string{"block": "b-1", "to": "Available"}}
+	taken := func(p string, at int64) []ev {
+		return []ev{{p, at, "prepare-result", map[string]string{"claim": "c", "cdiID": "x"}}, {p, at + 1, "authorize-result", map[string]string{"claim": "c", "result": "OK"}}}
+	}
+	for _, tc := range []struct {
+		name, want string
+		record     []ev
+	}{
+		{"in Cleaning", "fail", append([]ev{cleaning}, taken("p1", 15)...)},
+		{"in Cleaning, by the next process", "void", append([]ev{cleaning, {"p1", 12, "stop", nil}}, taken("p2", 15)...)},
+		{"no Cleaning", "void", taken("p1", 15)},
+		{"in another block's Cleaning", "void", append([]ev{{"p1", 10, "block-state", map[string]string{"block": "b-2", "to": "Cleaning"}}}, taken("p1", 15)...)},
+		{"before a Cleaning", "void", append(taken("p1", 5), cleaning)},
+		{"handed over", "void", append([]ev{cleaning, available}, taken("p1", 25)...)},
+	} {
+		o := Order(Handover{Record: record(tc.record...), Unread: "a log has no event", Block: "b-1", New: "c"})
+		if string(o.Result) != tc.want || !strings.Contains(fmt.Sprint(o.Reasons), "a log has no event") {
+			t.Errorf("Order() of a step %s = %+v; want %s beside the unread log", tc.name, o, tc.want)
+		}
 	}
 }

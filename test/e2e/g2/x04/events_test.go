@@ -21,12 +21,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
 func TestWorkerRecord(t *testing.T) {
@@ -81,5 +83,42 @@ func TestWorkerRecord(t *testing.T) {
 func TestWorkerRecordNoLog(t *testing.T) {
 	if _, err := workerRecord(t.TempDir()); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("workerRecord() error = %v, want %v", err, fs.ErrNotExist)
+	}
+}
+
+// TestWorkerRecordBadLine has the middle and the last line of a Pod's log
+// cut, with and without a second log that has them whole.
+func TestWorkerRecordBadLine(t *testing.T) {
+	var lines []string
+	for _, e := range record(ev{"p1", 10, "start", nil}, ev{"p1", 20, "block-state", nil}, ev{"p1", 30, "block-state", nil}, ev{"p1", 40, "block-state", nil}) {
+		j, _ := json.Marshal(e)
+		lines = append(lines, events.Prefix+string(j)+"\n")
+	}
+	cut := lines[1][:len(lines[1])/2] + "\n"
+	for _, tc := range []struct {
+		name  string
+		logs  []string
+		n     int   // events, or 0 for an error
+		until int64 // to which the record is whole
+	}{
+		{"one log", []string{lines[0] + cut + lines[2] + lines[3][:20]}, 2, 10},
+		{"another has the lines", []string{lines[0] + cut + lines[2] + lines[3][:20], strings.Join(lines, "")}, 4, math.MaxInt64},
+		{"nothing else", []string{cut}, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for i, l := range tc.logs {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("node-worker-a-node-%d.log", i)), []byte(l), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rec, err := workerRecord(dir)
+			if len(rec) != tc.n || (err != nil) != (tc.n == 0) {
+				t.Fatalf("workerRecord() = %v, %v; want %d events, or an error if none", rec, err, tc.n)
+			}
+			if until, why := g1.Whole(rec); tc.n > 0 && until != tc.until {
+				t.Errorf("g1.Whole() = %d, %q; want %d", until, why, tc.until)
+			}
+		})
 	}
 }

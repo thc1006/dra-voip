@@ -143,12 +143,29 @@ func TestJudgeM12Topology(t *testing.T) {
 	}
 }
 
+// TestJudgeM12NoRecord has no event of the node, in its only log or in a
+// second one, and a journal with another call.
+func TestJudgeM12NoRecord(t *testing.T) {
+	ng := append(slices.Clone(callC), journal.Record{Kind: journal.Request, ID: "r2", CallID: "call-a", FromTag: "f"})
+	for _, file := range []string{"node-worker-a-node-1.log", "node-worker-a-node-2.log"} {
+		for _, log := range []string{"", events.Prefix + "{\n"} {
+			dir := writeRun(t, nil, ng)
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(log), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			obs, err := JudgeM12(dir)
+			if err != nil || obs[0].Result != "void" || obs[1].Kind != "m12-journal-clean" || obs[1].Result != "fail" {
+				t.Errorf("JudgeM12() with %s %q = %+v, %v; want m12-precondition void and m12-journal-clean fail", file, log, obs, err)
+			}
+		}
+	}
+}
+
 func TestJudgeM12BadFiles(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, content string
 	}{
 		{"no handover", "handover.json", ""},
-		{"no log", "node-worker-a-node-1.log", ""},
 		{"no journal", "journal-worker-a-c.ng.journal", ""},
 		{"handover not JSON", "handover.json", "{"},
 		{"handover without block", "handover.json", `{"new": "c", "call": "call-c"}`},
@@ -158,7 +175,6 @@ func TestJudgeM12BadFiles(t *testing.T) {
 		{"handover without A's epoch", "handover.json", `{"block": "b-1", "new": "c", "call": "call-c", "old": "a"}`},
 		{"no slices", "slices.json", ""},
 		{"slices not JSON", "slices.json", "{"},
-		{"event not JSON", "node-worker-a-node-1.log", events.Prefix + "{\n"},
 		{"reply not JSON", "replies.jsonl", "{\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
