@@ -357,10 +357,42 @@ func (t *teardown) noNewConsumers(ctx context.Context) error {
 	return nil
 }
 
+// removeAppArmorFiles removes the libvirt-<uuid>.files of each lab VM,
+// which libvirt leaves when the lab host crashed under a running VM. One
+// whose profile is loaded may still be in use and stays.
+func (t *teardown) removeAppArmorFiles(ctx context.Context) error {
+	out, _, err := t.e.Exec(ctx, []string{"ls", "-1A", "--", appArmorDir}, nil)
+	if err != nil {
+		return fmt.Errorf("ls %s: %w", appArmorDir, err)
+	}
+	loaded, err := t.e.sudo(ctx, "cat", "--", "/sys/kernel/security/apparmor/profiles")
+	if err != nil {
+		return err
+	}
+	names := strings.Split(string(out), "\n")
+	// A lab UUID written in upper case counts too, as in the residue check.
+	held := strings.ToLower(string(loaded))
+	for _, vm := range append(t.e.Lab.Names(), lab.WorkerC().Name) {
+		u, err := lab.VMUUID(vm)
+		if err != nil {
+			return err
+		}
+		f := "libvirt-" + u + ".files"
+		if !slices.Contains(names, f) || strings.Contains(held, u) {
+			continue
+		}
+		if _, err := t.e.sudo(ctx, "rm", "-f", "--", appArmorDir+"/"+f); err != nil {
+			return err
+		}
+		t.logf("removed %s/%s, left by a VM that did not stop", appArmorDir, f)
+	}
+	return nil
+}
+
 // remove removes what prepareDown proved the build's from the host.
 func (t *teardown) remove(ctx context.Context) error {
 	err := t.saveSerialLogs(ctx)
-	for _, step := range []func(context.Context) error{t.stopDomains, t.removeInjector, t.removeNetworks, t.removeTable, t.noNewConsumers, t.removeFiles} {
+	for _, step := range []func(context.Context) error{t.stopDomains, t.removeInjector, t.removeNetworks, t.removeTable, t.noNewConsumers, t.removeAppArmorFiles, t.removeFiles} {
 		if err != nil {
 			break
 		}

@@ -104,6 +104,15 @@ func labFile(p string) string {
 	return ""
 }
 
+// appArmorFiles reports whether p is the list of files that libvirt keeps
+// beside a lab VM's AppArmor profile.
+func appArmorFiles(p string) bool {
+	return slices.ContainsFunc(vmNames(), func(vm string) bool {
+		u, err := VMUUID(vm)
+		return err == nil && p == "/etc/apparmor.d/libvirt/libvirt-"+u+".files"
+	})
+}
+
 // labDir reports whether p is ImageDir or ImageDir/boot.
 func labDir(p string) bool {
 	return p == ImageDir || p == ImageDir+"/boot"
@@ -148,7 +157,7 @@ func allowed(c SudoCall, stateDir string) error {
 		return installFile(a[2], a[7], a[8], stateDir)
 	case n == 4 && slices.Equal(a[:3], []string{"ls", "-1A", "--"}) && labDir(a[3]):
 		return nil
-	case n == 4 && slices.Equal(a[:3], []string{"rm", "-f", "--"}) && labFile(a[3]) != "":
+	case n == 4 && slices.Equal(a[:3], []string{"rm", "-f", "--"}) && (labFile(a[3]) != "" || appArmorFiles(a[3])):
 		return nil
 	case n == 3 && slices.Equal(a[:2], []string{"rmdir", "--"}) && labDir(a[2]):
 		return nil

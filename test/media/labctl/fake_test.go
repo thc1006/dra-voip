@@ -306,6 +306,10 @@ func (h *fakeHost) sudo(cmd string) ([]byte, []byte, error) {
 	if p, ok := strings.CutPrefix(cmd, "cat -- "+lab.ImageDir+"/"); ok {
 		return []byte("serial of " + p + "\n"), nil, nil
 	}
+	if p, ok := strings.CutPrefix(cmd, "rm -f -- "+appArmorDir+"/"); ok {
+		delete(h.appArmor, p)
+		return nil, nil, nil
+	}
 	if p, ok := strings.CutPrefix(cmd, "rm -f -- "); ok {
 		if h.files[p].mode.IsDir() {
 			return nil, nil, &lab.ExitError{Code: 1, Stderr: "rm: cannot remove: Is a directory"}
