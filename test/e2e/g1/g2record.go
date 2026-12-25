@@ -46,8 +46,8 @@ import (
 // and accepted by kamailio -c at the start and at the end, and g2.cfg logs a
 // G2-FORBIDDEN line, without which the 403 replies cannot be counted. It
 // needs the SetAuthorities, the ControlTerm and voip-controller's witness
-// source too, and no field of r's Kamailio and G2 that run.json's schema
-// requires may be empty.
+// source too, and no field of r's Kamailio, G2 and images that run.json's
+// schema requires may be empty.
 func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) error {
 	rec := filepath.Join(dir, "record", "g2")
 	stage, err := os.ReadFile(filepath.Join(rec, "stage-g2.cfg.sha256"))
@@ -132,7 +132,8 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 			r.Kamailio.SetsSHA256 = runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b)))
 		}
 	}
-	errs = append(errs, runjson.CheckFields("kamailio", r.Kamailio), runjson.CheckFields("g2", r.G2))
+	errs = append(errs, runjson.CheckFields("kamailio", r.Kamailio), runjson.CheckFields("g2", r.G2),
+		runjson.CheckFields("build.images", r.Build.Images))
 	return errors.Join(append(errs, r.noteClocks(dir), r.noteEvents(dir), r.noteRelayLogs(dir, pods))...)
 }
 

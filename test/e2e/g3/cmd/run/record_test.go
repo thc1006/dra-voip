@@ -34,7 +34,7 @@ func TestNotePods(t *testing.T) {
 	for _, holds := range []bool{false, true} {
 		dir := t.TempDir()
 		var r g1.VariantRun
-		if _, err := notePods(&r, dir, []byte(pods), nil, holds); err != nil {
+		if _, err := notePods(&r, dir, []byte(pods), nil, nil, holds); err != nil {
 			t.Fatal(err)
 		}
 		if b, err := os.ReadFile(filepath.Join(dir, "record", "pods.json")); err != nil || string(b) != pods {

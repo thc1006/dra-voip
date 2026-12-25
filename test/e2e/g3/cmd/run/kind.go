@@ -93,7 +93,7 @@ func (k kindRun) record(ctx context.Context, r *g1.VariantRun, dir string) error
 	if err != nil {
 		return err
 	}
-	pods, err := notePods(r, dir, b, recs, k.holdsRelay)
+	pods, err := notePods(r, dir, b, recs, nil, k.holdsRelay)
 	if err != nil {
 		return err
 	}
