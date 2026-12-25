@@ -120,11 +120,12 @@ func (e *Executor) reconcile(ctx context.Context) error {
 // steps recover, fence and reopen Kamailio, apply each set whose status
 // does not acknowledge its spec in this incarnation, write the set
 // database's rows, enable again the members that Kamailio disabled for a
-// while, and carry the ends of calls on. A step that fails stops none of
-// the others, but without the list of SetAuthorities no set is applied,
-// written or enabled again. They skip the sets Apply can only refuse: all
-// while the record is lost or behind, and before the first fence those of
-// more than the inventory's fields.
+// while, disable those of sets that are not available, and carry the ends
+// of calls on. A step that fails stops none of the others, but without the
+// list of SetAuthorities no set is applied, written or enabled again. They
+// skip the sets Apply can only refuse: all while the record is lost or
+// behind, and before the first fence those of more than the inventory's
+// fields.
 func (e *Executor) steps(ctx context.Context) error {
 	errs := []error{e.Recover(ctx), e.Fence(ctx), e.Reopen(ctx)}
 	r, err := e.Load()
