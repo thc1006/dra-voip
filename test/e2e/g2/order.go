@@ -142,17 +142,47 @@ func Moved(re v1alpha1.RelayEpoch, record []events.Event, from, to string) time.
 // kubectl get --watch --output-watch-events -o json, without repeats.
 func watched(name string, watch []byte) ([]string, error) {
 	var seen []string
+	res, err := epochVersions(watch)
+	for _, re := range res {
+		if p := re.Status.Node.Phase; re.Name == name && p != "" && (len(seen) == 0 || seen[len(seen)-1] != p) {
+			seen = append(seen, p)
+		}
+	}
+	return seen, err
+}
+
+// epochVersions returns the RelayEpochs of watch, one for each event.
+func epochVersions(watch []byte) ([]v1alpha1.RelayEpoch, error) {
+	var res []v1alpha1.RelayEpoch
 	dec := json.NewDecoder(bytes.NewReader(watch))
 	for {
 		var ev struct{ Object v1alpha1.RelayEpoch }
 		// The watch was stopped, perhaps in an object.
 		if err := dec.Decode(&ev); err == io.EOF || err == io.ErrUnexpectedEOF {
-			return seen, nil
+			return res, nil
 		} else if err != nil {
-			return seen, fmt.Errorf("the watch of RelayEpochs: %w", err)
+			return res, fmt.Errorf("the watch of RelayEpochs: %w", err)
 		}
-		if p := ev.Object.Status.Node.Phase; ev.Object.Name == name && p != "" && (len(seen) == 0 || seen[len(seen)-1] != p) {
-			seen = append(seen, p)
+		res = append(res, ev.Object)
+	}
+}
+
+// LastSeen returns the last RelayEpoch of epoch in watch, a watch of
+// RelayEpochs, or else one with only its block, from epoch's epoch-ready in
+// record. It has no block when neither names one.
+func LastSeen(epoch string, watch []byte, record []events.Event) v1alpha1.RelayEpoch {
+	res, _ := epochVersions(watch)
+	for _, re := range slices.Backward(res) {
+		if re.Spec.Epoch == epoch {
+			return re
 		}
 	}
+	re := v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Epoch: epoch}}
+	for _, e := range record {
+		var d struct{ Epoch, Block string }
+		if e.Kind == "epoch-ready" && json.Unmarshal(e.Data, &d) == nil && d.Epoch == epoch {
+			re.Spec.Block = d.Block
+		}
+	}
+	return re
 }
