@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -50,7 +51,8 @@ func (l records) UpdateStatus(_ context.Context, eo *v1alpha1.EndpointOwnership)
 // TestG2Witness reads witnesses of a call that the executor's set admits,
 // with the set, its relay's IP address, the Claim UID, the epoch and the
 // revision drawn from the seed: while the set is a candidate, once it
-// left the candidates, and once the call ended.
+// left the candidates, and once the call ended. Then the executor answers
+// a request for the cleaning evidence of the epoch.
 func TestG2Witness(t *testing.T) {
 	s := *seed
 	if s == 0 {
@@ -66,7 +68,8 @@ func TestG2Witness(t *testing.T) {
 	k := startG2(t, fmt.Sprintf("INSERT INTO rtpengine (setid, url) VALUES (%d, 'udp:%s');\n", id, b.addr))
 	recs := records{{ObjectMeta: metav1.ObjectMeta{Name: "eo-a"}, Spec: v1alpha1.EndpointOwnershipSpec{LocalIP: b.ip,
 		Blocks: []v1alpha1.BlockEntry{{Name: "b0", KamailioSetID: id}}}}}
-	e := k.executor(executor.Kube{SetAuthorities: sas, RelayEpochs: registrable(sas...), EndpointOwnerships: recs, Warn: event, Note: event})
+	res := registrable(sas...)
+	e := k.executor(executor.Kube{SetAuthorities: sas, RelayEpochs: res, EndpointOwnerships: recs, Warn: event, Note: event})
 
 	callee := newUA(t, "callee", answerSDP)
 	k.dialFrom(newUA(t, "", ""), "witness", callee).ack()
@@ -103,4 +106,22 @@ func TestG2Witness(t *testing.T) {
 	k.kamcmd("dlg.terminate_dlg", "s:witness", "s:f-witness", "s:callee")
 	k.settled("witness")
 	witness("after the call", []int32{id})
+
+	// Kamailio writes evt's now for the first time a second after its start.
+	if !eventually(func() bool { _, err := k.call("htable.get", "evt", "s:now"); return err == nil }) {
+		t.Fatal("evt has no now")
+	}
+	nonce := strings.Repeat("c", 32)
+	res[0].Status.Node.EvidenceRequest, res[0].Status.Kamailio.Token = nonce, token
+	if err := e.Evidence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// The wait is 5 s from the last reply to a BYE, plus up to 1 s for its
+	// time, 1 s for evt's now, and 3 s for a busy host.
+	ev := res[0].Status.Kamailio.Evidence
+	left := ev.RemainingWaitMillis
+	ev.ReadTime, ev.RemainingWaitMillis = "", 0
+	if want := (v1alpha1.CleaningEvidence{Nonce: nonce, FirstToken: token, TokenStable: true, OutOfCandidates: true}); ev != want || left > 10000 {
+		t.Errorf("evidence %+v with %d ms left, want %+v and at most 10000 ms", ev, left, want)
+	}
 }

@@ -1,0 +1,124 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executor
+
+import (
+	"strconv"
+	"testing"
+
+	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// asker is an applier whose RelayEpoch of set 7 was registered under
+// tok-1 and asks for evidence, with set 7 closed, Kamailio's clock at
+// 1000 s and no BYE or answer of its calls yet.
+func asker(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
+	e, ctl, api := applier(t)
+	api.epochs[0].Status.Node.EvidenceRequest = nonce
+	api.epochs[0].Status.Kamailio.Token = "tok-1"
+	k := "7:claim-1:" + epoch
+	evidence(ctl, k, 0)
+	ctl.tables["evt"][k+":r"] = "0"
+	ctl.tables["evt"]["now"] = "1000000000000:1765560000"
+	return e, ctl, api
+}
+
+func TestEvidence(t *testing.T) {
+	k := "7:claim-1:" + epoch
+	at := func(key string, s int) func(*fakeCtl, *fakeAPI) {
+		return func(c *fakeCtl, _ *fakeAPI) { c.tables["evt"][k+key] = strconv.Itoa(s) }
+	}
+	ok := v1alpha1.CleaningEvidence{Nonce: nonce, FirstToken: "tok-1", TokenStable: true, OutOfCandidates: true}
+	wait := func(ms int64) v1alpha1.CleaningEvidence { ev := ok; ev.RemainingWaitMillis = ms; return ev }
+	for _, c := range []struct {
+		name string
+		edit func(*fakeCtl, *fakeAPI)
+		want v1alpha1.CleaningEvidence
+	}{
+		{"no call", func(*fakeCtl, *fakeAPI) {}, ok},
+		// 32 s / 0.891 + 5 s; each second passed counts as 1/1.01 s.
+		{"BYE now", at(":b", 1000), wait(40915)},
+		{"BYE 10 s ago", at(":b", 990), wait(31014)},
+		{"BYE 42 s ago", at(":b", 958), ok},
+		{"answer now", at(":r", 1000), wait(5000)},
+		{"answer 6 s ago", at(":r", 994), ok},
+		// evt's now is from the start of the last round, so an answer can be
+		// later.
+		{"answer after now", at(":r", 1001), wait(6000)},
+		{"later one counts", func(c *fakeCtl, a *fakeAPI) { at(":b", 970)(c, a); at(":r", 999)(c, a) }, wait(11212)},
+		{"a live call", func(c *fakeCtl, _ *fakeAPI) {
+			c.reply["dlg.list"] = []binrpc.Value{dialog(4, "dra", call(7)), dialog(4, "dra", call(8))}
+		}, func() v1alpha1.CleaningEvidence { ev := ok; ev.Profiles = 1; return ev }()},
+		{"a call without its tuple", func(c *fakeCtl, _ *fakeAPI) { c.reply["dlg.list"] = []binrpc.Value{dialog(4)} },
+			func() v1alpha1.CleaningEvidence { ev := ok; ev.Profiles = 1; return ev }()},
+		{"an end unproven", func(c *fakeCtl, _ *fakeAPI) { c.tables["evo"][k] = "2" },
+			func() v1alpha1.CleaningEvidence { ev := ok; ev.Unterminated = 2; return ev }()},
+		{"a candidate", func(c *fakeCtl, _ *fakeAPI) { c.tables["cand"]["7"] = "4:1:claim-1:" + epoch },
+			func() v1alpha1.CleaningEvidence { ev := ok; ev.OutOfCandidates = false; return ev }()},
+		{"admission fault", func(c *fakeCtl, _ *fakeAPI) { c.shv["admfault"] = 1 },
+			func() v1alpha1.CleaningEvidence { ev := ok; ev.OutOfCandidates = false; return ev }()},
+		// A restart also empties evt.
+		{"restarted", func(c *fakeCtl, a *fakeAPI) {
+			a.epochs[0].Status.Kamailio.Token = "tok-0"
+			clear(c.tables["evo"])
+			clear(c.tables["evt"])
+		}, v1alpha1.CleaningEvidence{Nonce: nonce, FirstToken: "tok-0", Untrusted: true}},
+		{"no first token", func(_ *fakeCtl, a *fakeAPI) { a.epochs[0].Status.Kamailio.Token = "" },
+			v1alpha1.CleaningEvidence{Nonce: nonce, Untrusted: true}},
+	} {
+		e, ctl, api := asker(t)
+		c.edit(ctl, api)
+		if err := e.Evidence(t.Context()); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		st := api.epochs[0].Status
+		read := st.Kamailio.Evidence.ReadTime
+		st.Kamailio.Evidence.ReadTime = ""
+		if st.Kamailio.Evidence != c.want || read == "" || st.Node.Phase != "Registrable" {
+			t.Errorf("%s: evidence %+v read at %q, want %+v", c.name, st.Kamailio.Evidence, read, c.want)
+		}
+	}
+}
+
+// A tick answers a request once, and without one does not read Kamailio.
+func TestEvidenceOnce(t *testing.T) {
+	e, ctl, api := asker(t)
+	for range 2 {
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	api.epochs[0].Status.Node.EvidenceRequest = ""
+	ctl.calls = nil
+	if err := e.Evidence(t.Context()); err != nil || len(ctl.calls) != 0 || api.answers != 1 {
+		t.Errorf("without a request: %v after %q; %d answers in all, want 1", err, ctl.calls, api.answers)
+	}
+}
+
+// Without the read time, the tuple's count or one of its times there is no
+// answer.
+func TestEvidenceKeyMissing(t *testing.T) {
+	k := "7:claim-1:" + epoch
+	for _, key := range [][2]string{{"evt", "now"}, {"evo", k}, {"evt", k + ":b"}, {"evt", k + ":r"}} {
+		e, ctl, api := asker(t)
+		delete(ctl.tables[key[0]], key[1])
+		if err := e.Evidence(t.Context()); err == nil || api.answers != 0 {
+			t.Errorf("without %s %s: %v and %d answers, want an error and none", key[0], key[1], err, api.answers)
+		}
+	}
+}

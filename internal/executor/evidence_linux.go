@@ -1,0 +1,141 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// A UA is taken to stop its media within stopMargin, not measured yet, of
+// a reply that ends its call, and within byeTime and stopMargin of a BYE
+// it sent: that transaction lasts at most 32 s of a clock that runs at 0.9
+// times 0.99 of real time or faster.
+const (
+	stopMargin = 5 * time.Second
+	byeTime    = 32 * time.Second * 1000 / 891
+)
+
+// Evidence answers, in status.kamailio, each evidence request that a node
+// wrote for a RelayEpoch and that has no answer yet, from one read of
+// Kamailio after them.
+func (e *Executor) Evidence(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	l, err := e.kube.RelayEpochs.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	var asked []v1alpha1.RelayEpoch
+	var sets []int32
+	for _, re := range l.Items {
+		if n := re.Status.Node.EvidenceRequest; n != "" && n != re.Status.Kamailio.Evidence.Nonce {
+			asked = append(asked, re)
+			sets = append(sets, re.Spec.SetID)
+		}
+	}
+	if len(asked) == 0 {
+		return nil
+	}
+	// As for a witness, a lost record gives no answer.
+	if _, err := e.record(ctx); err != nil {
+		return err
+	}
+	r, err := e.read(ctx, sets)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, re := range asked {
+		ev, err := r.evidence(&re)
+		if err == nil {
+			re.Status.Kamailio.Evidence = ev
+			_, err = e.kube.RelayEpochs.UpdateStatus(ctx, &re)
+		}
+		// The node wrote its status meanwhile: the next tick answers.
+		if err != nil && !apierrors.IsConflict(err) {
+			errs = append(errs, fmt.Errorf("evidence of RelayEpoch %s: %w", re.Name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// evidence is what r says of the calls of re. A dialog without its tuple
+// may be one of them. Without the token of re's first registration in r,
+// Kamailio restarted since and lost evidence, or the token is not known:
+// the node must not trust the answer, and r's evo and evt are not read.
+func (r reading) evidence(re *v1alpha1.RelayEpoch) (v1alpha1.CleaningEvidence, error) {
+	first := re.Status.Kamailio.Token
+	ev := v1alpha1.CleaningEvidence{Nonce: re.Status.Node.EvidenceRequest, FirstToken: first, ReadTime: r.time.UTC().Format(time.RFC3339Nano)}
+	if first == "" || r.token != first {
+		ev.Untrusted = true
+		return ev, nil
+	}
+	t := tuple{re.Spec.SetID, re.Spec.ClaimUID, re.Spec.Epoch}
+	left, err := r.waitLeft(t)
+	if err != nil {
+		return ev, err
+	}
+	ev.TokenStable, ev.RemainingWaitMillis = true, left.Milliseconds()
+	ev.OutOfCandidates, ev.Profiles = slices.Contains(r.closed, t.set), r.unattributed
+	if c := r.counts[t]; c != nil {
+		ev.Profiles += c.Dialogs
+		ev.Unterminated = c.TerminalOutstanding
+	}
+	return ev, nil
+}
+
+// waitLeft is how long, in whole milliseconds rounded up, until each UA of
+// t's calls has stopped its media: from the last BYE that a UA sent and
+// the last reply that ended a call, both in seconds of the clock that
+// evt's now has in nanoseconds. That clock runs at most 1% fast. A missing
+// key of t in evo or evt gives an error, not 0.
+func (r reading) waitLeft(t tuple) (time.Duration, error) {
+	ns, _, _ := strings.Cut(r.evt["now"].Str, ":")
+	now, err := strconv.ParseInt(ns, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("evt now is %+v", r.evt["now"])
+	}
+	key := fmt.Sprintf("%d:%s:%s", t.set, t.claim, t.epoch)
+	if _, ok := r.evo[key]; !ok {
+		return 0, fmt.Errorf("evo has no %s", key)
+	}
+	var left time.Duration
+	for k, bound := range map[string]time.Duration{":b": byeTime + stopMargin, ":r": stopMargin} {
+		v, ok := r.evt[key+k]
+		if !ok || v.Kind != binrpc.Int {
+			return 0, fmt.Errorf("evt %s is %+v", key+k, v)
+		}
+		if v.Int == 0 {
+			continue
+		}
+		passed := time.Duration(now) - time.Duration(v.Int)*time.Second
+		left = max(left, bound-passed+max(passed, 0)/101+time.Millisecond-1)
+	}
+	return left.Truncate(time.Millisecond), nil
+}
