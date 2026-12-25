@@ -144,9 +144,15 @@ case \$* in
 *) echo virsh >>"$T/calls"; touch "$T/reset"; rm -f "$T/hold" ;;
 esac
 SH
+# With $T/copies, worker-a is gone from the fourth copy of state.db after
+# the reset on: capture's second.
 cat >"$F/ssh" <<SH
 #!/bin/bash
 echo "ssh \$*" >>"$T/calls"
+if [[ -e $T/copies && -e $T/reset ]]; then
+  [[ \$* != *state.db ]] || echo >>"$T/copies"
+  ((\$(wc -l <"$T/copies") < 4)) || exit 255
+fi
 case \$* in
 *dravoip@10.78.0.10*"images import"*) echo "c sha256:c0c0" ;;
 *"images import"*) printf '%s sha256:0123\\n' c one:1 two:2 ;;
@@ -183,9 +189,23 @@ esac
 SH
 chmod +x "$T/vm/sudo" "$T/vm/crictl"
 # After the reset relay-1's Pod cannot be read and the claims have b1.
+# With $T/dies, the API server is gone from the first call after the reset
+# that has its words: that call prints a part and fails, and so do the
+# others without a part, but kubectl logs prints an error and exits 0.
+# With $T/c6, relay-new's claim cannot be patched and is then in the list.
 cat >"$F/kubectl" <<SH
 #!/bin/bash
+if [[ -e $T/dead ]]; then
+  [[ \$* != *" logs "* ]] || { echo lost; exit 0; }
+  exit 1
+elif [[ -e $T/reset && -s $T/dies && \$* == *"\$(cat "$T/dies")"* ]]; then
+  touch "$T/dead"
+  echo part
+  exit 1
+fi
 case \$* in
+*"patch -n voip-ns1 resourceclaim"*) [[ ! -e $T/c6 ]] || { echo relay-new >"$T/c6"; exit 1; } ;;
+*"get resourceclaims -A -o json") echo "{\$(cat "$T/c6" 2>/dev/null)}" ;;
 *"get pod -n voip-ns1 relay-1 -o json")
   [[ ! -e $T/reset ]] && echo '{"apiVersion": "v1", "kind": "Pod", "metadata": {"namespace": "voip-ns1", "name": "relay-1"}, "spec": {"nodeName": "worker-a"}}' ;;
 *"cat /cfg/g2.cfg") echo "record/g2, call 2 \$([[ -e $T/\$(cat "$T/run")/call-2.exit ]] && echo ended || echo running)" >>"$T/calls" ;;
@@ -262,6 +282,60 @@ if grep 'state.db' "$T/calls" | grep -v -q 'dravoip@10.78.0.11 '; then
   echo "FAIL: a state.db read not on worker-a: $(grep 'state.db' "$T/calls" | grep -v 'dravoip@10.78.0.11 ')" >&2
   fails=$((fails + 1))
 fi
+# A run that stops in the new boot, here at its first scp, collects its
+# records, keeps the exit status and says where it stopped.
+rm -f "$T/reset"
+printf '#!/bin/sh\n[ ! -e "%s" ] || exit 7\n' "$T/reset" >"$F/scp"
+rc=0
+HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH "$root/hack/lab/d11.sh" starting "$T/stage2" "$T/stopped" >"$T/out" 2>&1 </dev/null || rc=$?
+printf '#!/bin/sh\n' >"$F/scp"
+if ((rc != 7)) || [[ $(tail -1 "$T/stopped/steps.txt") != *"Z stopped, exit 7, after: relay-r's Prepare again" ]] ||
+  [[ ! -s $T/stopped/after/dra-voip-node.log || ! -s $T/stopped/after/claims.json || ! -e $T/stopped/after/observer.txt || ! -e $T/stopped/after/journal.txt ]]; then
+  echo "FAIL: a run stopped in the new boot: exit $rc, $(tail -2 "$T/stopped/steps.txt"), $(ls "$T/stopped/after")" >&2
+  fails=$((fails + 1))
+fi
+# When the API server goes away in the new boot, at capture's snapshot, at
+# worker-b's log or at the events, what was read before is kept, and so is
+# the part that the failed read gave.
+n=0
+while IFS=: read -r dies kept; do
+  n=$((n + 1))
+  rm -f "$T/reset" "$T/dead"
+  echo "$dies" >"$T/dies"
+  rc=0
+  HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH "$root/hack/lab/d11.sh" starting "$T/stage2" "$T/gone$n" >"$T/out" 2>&1 </dev/null || rc=$?
+  ((rc == 1)) || { echo "FAIL: the API gone at $dies: exit $rc, $(tail -2 "$T/out")" >&2; fails=$((fails + 1)); }
+  for f in $kept; do
+    [[ -s $T/gone$n/after/$f && $(cat "$T/gone$n/after/$f") != lost ]] || { echo "FAIL: the API gone at $dies: $f is lost" >&2; fails=$((fails + 1)); }
+  done
+done <<'EOF'
+blockquarantines:claims.json node-boot-id.txt snapshot.json
+spec.nodeName=worker-b:claims.json snapshot.json dra-voip-node.log dra-voip-node-previous.log
+get events:claims.json snapshot.json dra-voip-node.log dra-voip-node-previous.log dra-voip-node-worker-b.log events.json
+EOF
+rm -f "$T/dies" "$T/dead"
+# When worker-a goes away between capture's two copies of state.db, the
+# first is kept, and what was read before it.
+rm -f "$T/reset"
+: >"$T/copies"
+rc=0
+HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH "$root/hack/lab/d11.sh" starting "$T/stage2" "$T/nossh" >"$T/out" 2>&1 </dev/null || rc=$?
+rm "$T/copies"
+if ((rc != 255)) || [[ ! -s $T/nossh/after/state.db || ! -s $T/nossh/after/boot-id.txt || ! -s $T/nossh/after/claims.json ]]; then
+  echo "FAIL: worker-a gone at the second copy of state.db: exit $rc, $(cd "$T/nossh/after" && wc -c state.db boot-id.txt claims.json)" >&2
+  fails=$((fails + 1))
+fi
+# A run that stops after capture does not read the claims again, which
+# would then have relay-new's.
+rm -f "$T/reset"
+touch "$T/c6"
+rc=0
+HOME=$T/h2 LAB_STATE=$T/s2 PATH=$F:$PATH "$root/hack/lab/d11.sh" starting "$T/stage2" "$T/c6stopped" >"$T/out" 2>&1 </dev/null || rc=$?
+if ((rc == 0)) || [[ ! -s $T/c6stopped/after/claims.json || ! -s $T/c6stopped/after/dra-voip-node.log ]] || grep -q relay-new "$T/c6stopped/after/claims.json"; then
+  echo "FAIL: a run stopped at C6: exit $rc, claims.json $(cat "$T/c6stopped/after/claims.json")" >&2
+  fails=$((fails + 1))
+fi
+rm "$T/c6"
 # A remote job of this home holds the run back, and QUIET removed
 # meanwhile comes back, twice; once the job ends, the run goes on.
 mkdir -p "$T/h2/dra-voip-remote/jobs/j"
