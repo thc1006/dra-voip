@@ -26,13 +26,14 @@
 # bridge: SIP, RTP and Kamailio's NG to the gates in
 # capture/bridge.pcap, the NG alone in capture/ng.pcap, and the UAs'
 # packets on the relay's interface, in the network namespace its Pod
-# shares with its node, in capture/relay.pcap. Evidence has the name
-# .part until the command that wrote it succeeded. For M13 the driver
-# queries the call's relay at 25 s through sipcase query. Then it keeps
-# the relay's journal, the cluster's objects and logs, and sipcase
-# judge's observations in verdict.txt, and exits 1 unless the UAs met
-# every step and all hold, or for m13-slow-refusal unless the run could
-# be judged. The capture runs through podman unshare, so
+# shares with its node, in capture/relay.pcap. Meanwhile host.tsv gets
+# the host's CPU pressure (some avg10) and load1 every second. Evidence
+# has the name .part until the command that wrote it succeeded. For M13
+# the driver queries the call's relay at 25 s through sipcase query.
+# Then it keeps the relay's journal, the cluster's objects and logs, and
+# sipcase judge's observations in verdict.txt, and exits 1 unless the
+# UAs met every step and all hold, or for m13-slow-refusal unless the
+# run could be judged. The capture runs through podman unshare, so
 # CONTAINER_RUNTIME must be podman.
 
 set -o errexit -o nounset -o pipefail
@@ -102,6 +103,36 @@ capture() {
   wait_for 10 "$1 capture" grep -q "listening on" "$out/capture/$1.stderr"
 }
 
+# sample writes the time, the host's CPU pressure (some avg10) and load1
+# every second.
+sample() {
+  local psi load _
+  while :; do
+    read -r _ psi _ </proc/pressure/cpu
+    read -r load _ </proc/loadavg
+    printf '%s\t%s\t%s\n' "$(date +%s.%N)" "${psi#avg10=}" "$load"
+    sleep 1
+  done
+}
+
+# start_sampler FILE COMMAND runs the sampler COMMAND into FILE.part.
+start_sampler() {
+  "$2" >"$1.part" &
+  samplers+=("$! $1")
+}
+
+# stop_samplers stops the samplers and names the files of those that ran
+# until now.
+stop_samplers() {
+  local s p f
+  for s in "${samplers[@]}"; do
+    read -r p f <<<"$s"
+    if kill "$p" 2>/dev/null; then mv "$f.part" "$f"; fi
+    wait "$p" 2>/dev/null || true
+  done
+  samplers=()
+}
+
 # stop_captures sends each tcpdump that runs SIGINT itself, as sharedip.sh
 # does, and SIGKILL if it runs on for 10 s. One that exited with 0 leaves
 # capture/NAME.pcap; any other goes to failed.
@@ -131,6 +162,7 @@ stop_captures() {
 end_run() {
   local rc=$?
   set +o errexit
+  stop_samplers
   stop_captures
   (exit "$rc")
   finish
@@ -168,7 +200,7 @@ ua_a=$(awk 'NR == 1 {print $2}' "$out/ua.list")
 ua_b=$(awk 'NR == 2 {print $2}' "$out/ua.list")
 # Only the first fragment of a datagram has its ports.
 gates=$(jq -r '[.items[].spec.blocks[].gateIngress.port | "port \(.)"] + ["ip[6:2] & 0x1fff != 0"] | join(" or ")' "$out/endpointownerships.json")
-captures=() failed=()
+captures=() samplers=() failed=()
 trap end_run EXIT
 # pcap filters give "and" and "or" the same precedence, left to right.
 capture bridge "udp and (host $ua_a or host $ua_b or (host $cp_ip and ($gates)))"
@@ -176,6 +208,7 @@ capture ng "udp and host $cp_ip and ($gates)"
 # A relay Pod uses its node's network.
 node=$(jq -r .node "$out/relay.json")
 capture relay "udp and (host $ua_a or host $ua_b)" "$("$runtime" inspect --format '{{.State.Pid}}' "$node")"
+start_sampler "$out/host.tsv" sample
 
 step "the call"
 # A pjsua container left on the network would take the UAs' addresses.
@@ -202,6 +235,7 @@ for _ in {1..20}; do
   [[ $(tcpdump -nn -A -r - <"$out/capture/ng.pcap.part" 2>/dev/null | grep -ac 'command6:delete') -gt 0 ]] && break
   sleep 0.5
 done
+stop_samplers
 stop_captures
 echo "sipcase kind exited with $kind; see $out/kind.log" | tee -a "$out/steps.txt"
 # The slow refusal is only recorded, whatever its UAs meet.
