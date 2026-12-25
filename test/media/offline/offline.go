@@ -37,10 +37,14 @@ import (
 // the topology, such as its VM's tap; the first point for a host not
 // listed.
 type Input struct {
-	Dir        string
-	Item       baseline.Item
-	Oracle     oracle.Params
-	Topology   topology.Topology
+	Dir      string
+	Item     baseline.Item
+	Oracle   oracle.Params
+	Topology topology.Topology
+	// NoPick are the callers of the calls whose relay Kamailio chose
+	// without the run knowing it: that of their set in Topology may be
+	// another.
+	NoPick     []string
 	Points     []Point
 	HostPoints map[string]string
 	// Netem is the delay netem may add on the way to each UA, by name.

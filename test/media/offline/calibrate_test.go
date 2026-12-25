@@ -17,6 +17,7 @@ limitations under the License.
 package offline
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/align"
 	"github.com/thc1006/dra-voip/test/media/anchors"
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/calib"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -423,6 +425,43 @@ func portBlockG0b(t *testing.T) (runjson.Run, []Point, map[string][]capture.UDP)
 	pcaps := []Point{{ID: "tap-cp", Path: "capture/cp.pcap"}, {ID: "tap-ua-1", Path: "capture/ua-1.pcap"},
 		{ID: "tap-ua-2", Path: "capture/ua-2.pcap"}, {ID: "tap-worker-a", Path: "capture/worker-a.pcap"}}
 	return run, pcaps, udps
+}
+
+// TestNoPick analyzes the call of portBlockG0b when its relay may not be
+// the topology's. What is read at the relay's tap or by its delay bound is
+// void, the sender's own packets are judged, and Calibrate leaves it out.
+func TestNoPick(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, pcaps, udps := portBlockG0b(t)
+	sip := udps["tap-cp"]
+	bye := capture.UDP{At: run.Injections[0].EMaxMain.Add(10 * time.Second), Src: sip[0].Src, Dst: sip[0].Dst,
+		Payload: bytes.Replace(g0bSIP("BYE sip:ua-b@10.77.0.22 SIP/2.0", "10.77.0.21:4000"), []byte("1 INVITE"), []byte("2 BYE"), 1)}
+	udps["tap-cp"] = append(sip, bye)
+	udps["tap-ua-2"][1].At = udps["tap-ua-2"][1].At.Add(time.Second) // breaks the arrival rule
+	in := g0bRunDir(t, run, pcaps, udps)
+	in.Oracle, in.NoPick = p, []string{"ua-a"}
+	in.Item = baseline.Item{CaseID: "M20", Variant: "port-block", Query: true}
+	res, err := Analyze(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	void := map[judge.Kind]bool{}
+	for _, j := range res.Seen.Judgments {
+		void[j.Kind] = void[j.Kind] || slices.Contains(j.Reasons, noPick)
+	}
+	for k, want := range map[judge.Kind]bool{judge.SDP: true, judge.InjectionPreconditions: true, judge.NegativeArrival: true, judge.NegativeDelivery: true,
+		judge.NoTranscoding: true, judge.NegativeAudio: true, judge.SenderEvidence: false, judge.Packets: false} {
+		if got, ok := void[k]; !ok || got != want {
+			t.Errorf("%s: judged %v, void for the pick %v; want %v", k, ok, got, want)
+		}
+	}
+	r, _, err := Calibrate(in, nil, calib.Gate{})
+	if err != nil || r.Included || !slices.Contains(r.Reasons, noPick) {
+		t.Errorf("Calibrate() reasons %q, %v; want the run left out for the pick", r.Reasons, err)
+	}
 }
 
 // TestCalibrateG0bPackets measures a G0b port block from the VMs' taps:
