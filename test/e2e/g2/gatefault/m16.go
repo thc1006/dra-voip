@@ -250,7 +250,7 @@ func M16(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{Precondition(l.Hits, fault.GateOfferReplyLost+" drop"), M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept)}, obs...), nil
+	return append([]g1.Observation{hitFirst(l.Hits, fault.GateOfferReplyLost+" drop", l.Journal, l.Call), M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept)}, obs...), nil
 }
 
 // readKept reads what became of R and its block from the files in dir.

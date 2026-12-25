@@ -142,12 +142,17 @@ func noStale(kind string, k Killed) g1.Observation {
 	return g1.NewObservation(kind, fails, voids)
 }
 
+// replied says that R's journal has a Reply for X.
+func (k Killed) replied() bool {
+	return slices.ContainsFunc(k.Journal, func(r journal.Record) bool { return r.Kind == journal.Reply && r.CallID == k.Call })
+}
+
 // NG05Ended judges ng05-ended: the gate journaled no reply for X, and R
 // started RTPengine once. A log without the start, or that was not read
 // whole, cannot show a second.
 func NG05Ended(k Killed) g1.Observation {
 	var fails, voids []string
-	if slices.ContainsFunc(k.Journal, func(r journal.Record) bool { return r.Kind == journal.Reply && r.CallID == k.Call }) {
+	if k.replied() {
 		fails = append(fails, "the journal has a Reply for "+k.Call)
 	}
 	switch {
@@ -173,7 +178,7 @@ func NG05(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{Precondition(k.Hits, k.Point+" pause"), held("ng05-held", k), written("ng05-written", k),
+	return append([]g1.Observation{hitFirst(k.Hits, k.Point+" pause", k.Journal, k.Call), held("ng05-held", k), written("ng05-written", k),
 		noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept)}, obs...), nil
 }
 
