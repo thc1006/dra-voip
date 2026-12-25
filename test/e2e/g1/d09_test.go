@@ -43,7 +43,7 @@ func TestOnePublisher(t *testing.T) {
 		return s
 	}
 	upgraded := func() Publishers {
-		return Publishers{Polls: [][]string{{"old"}, {}, {"new"}}, Whole: true, Block: blockA, Kept: true,
+		return Publishers{Polls: [][]string{{"old"}, {}, {"new"}}, Whole: true, Block: blockA, Tainted: true, Started: true, Kept: true,
 			Slices: []resourceapi.ResourceSlice{tainted("10", "Starting"), tainted("11", "Starting")},
 			Before: []resourceapi.ResourceSlice{owned(tainted("10", "Starting"), "1")},
 			After:  []resourceapi.ResourceSlice{owned(tainted("11", "Starting"), "2")}}
@@ -59,8 +59,14 @@ func TestOnePublisher(t *testing.T) {
 		{"not yet tainted before", func(p *Publishers) {
 			p.Before = []resourceapi.ResourceSlice{owned(tainted("9", ""), "1")}
 			p.Slices = append([]resourceapi.ResourceSlice{tainted("9", "")}, p.Slices...)
-		}, "precondition"},
-		{"only an unrelated taint before", func(p *Publishers) { p.Before[0].Spec.Devices[0].Taints[0].Key = "example.com/x" }, "precondition"},
+		}, "acceptance-limit"},
+		{"only an unrelated taint before", func(p *Publishers) { p.Before[0].Spec.Devices[0].Taints[0].Key = "example.com/x" }, "acceptance-limit"},
+		{"tainted too late", func(p *Publishers) { p.Tainted = false }, "acceptance-limit"},
+		{"no dra-voip-node to taint it", func(p *Publishers) { p.Tainted, p.Started = false, false }, "precondition"},
+		{"no dra-voip-node to taint it, two at once", func(p *Publishers) {
+			p.Tainted, p.Started, p.Polls[1] = false, false, []string{"old", "new"}
+		}, "acceptance-limit"},
+		{"no dra-voip-node to taint it, relay not kept", func(p *Publishers) { p.Tainted, p.Started, p.Kept = false, false, false }, "acceptance-limit"},
 		{"relay not kept", func(p *Publishers) { p.Kept = false }, "acceptance-limit"},
 		{"published again", func(p *Publishers) { p.After[0].Spec.Devices[0].Taints[0].TimeAdded = &metav1.Time{} }, "holds"},
 		{"taint gone after", func(p *Publishers) {
@@ -69,17 +75,6 @@ func TestOnePublisher(t *testing.T) {
 		{"owner changed", func(p *Publishers) { p.Same, p.After[0].OwnerReferences[0].UID = true, "n2" }, "acceptance-limit"},
 		{"no relay, slices kept", func(p *Publishers) { p.Same, p.Block, p.Kept = true, "", false }, "holds"},
 		{"slices not read", func(p *Publishers) { p.Same, p.Block, p.Before = true, "", nil }, "observation-requirement"},
-		{"not upgraded", func(p *Publishers) { p.Setup = "no new Pod was Ready" }, "precondition"},
-		{"not upgraded, two at once", func(p *Publishers) {
-			p.Setup, p.Polls[1] = "no new Pod was Ready", []string{"old", "new"}
-		}, "acceptance-limit"},
-		{"not upgraded, untainted", func(p *Publishers) {
-			p.Setup, p.Slices = "no new Pod was Ready", append(p.Slices, tainted("12", ""))
-		}, "acceptance-limit"},
-		{"not yet tainted before, two at once", func(p *Publishers) {
-			p.Before, p.Polls[1] = nil, []string{"old", "new"}
-		}, "acceptance-limit"},
-		{"not yet tainted before, relay not kept", func(p *Publishers) { p.Before, p.Kept = nil, false }, "acceptance-limit"},
 		{"watch broke", func(p *Publishers) { p.Whole = false }, "observation-requirement"},
 		{"no polls", func(p *Publishers) { p.Polls = nil }, "observation-requirement"},
 	} {
@@ -132,7 +127,7 @@ func TestOnePublisherFirstPublication(t *testing.T) {
 		{"no publication in the logs", map[string][]events.Event{"new": in("p", record("register", `{}`))}, "observation-requirement"},
 		{"only the old Pod's", map[string][]events.Event{"old": in("p", record("publish-resources", taint))}, "observation-requirement"},
 	} {
-		p := Publishers{Polls: [][]string{{"old"}, {"new"}}, Whole: true, Block: blockA, Kept: true,
+		p := Publishers{Polls: [][]string{{"old"}, {"new"}}, Whole: true, Block: blockA, Tainted: true, Started: true, Kept: true,
 			Slices:  []resourceapi.ResourceSlice{tainted("10", "Starting")},
 			Before:  []resourceapi.ResourceSlice{tainted("10", "Starting")},
 			Upgrade: &Upgrade{Ready: true, Pods: []corev1.Pod{old, created}, Whole: true, Old: "old", Records: c.records}}
