@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -128,53 +129,79 @@ func D14Precondition(m Reverted) g1.Observation {
 // take effect then, and the run is void unless one was refused with a
 // conflict. Any other error shows no refusal.
 func NoNewGrant(m Reverted) g1.Observation {
-	var voids, fails []string
-	from := -1
-	if n := len(m.Before); n > 0 {
-		last := m.Before[n-1]
-		from = slices.IndexFunc(m.Record, func(e events.Event) bool { return e.Process == last.Process && e.Seq == last.Seq })
+	const kind = "d14-no-new-grant"
+	if len(m.Before) == 0 {
+		return g1.NewObservation(kind, nil, []string{"no event from before the snapshot was read"})
 	}
+	resumed := ""
+	if m.Variant == "memory-after-cas" {
+		resumed = m.Paused
+		i := slices.IndexFunc(m.Before, func(e events.Event) bool {
+			return e.Kind == "prepare" && bytes.Contains(e.Data, []byte(strconv.Quote(resumed)))
+		})
+		if i < 0 || !slices.ContainsFunc(m.Before[i:], func(e events.Event) bool { ok, _ := grantCAS(e); return ok }) {
+			return g1.NewObservation(kind, nil, []string{"the paused Prepare's CAS is not in the record before the snapshot"})
+		}
+	}
+	var voids, fails []string
+	last := m.Before[len(m.Before)-1]
+	from := slices.IndexFunc(m.Record, func(e events.Event) bool { return e.Process == last.Process && e.Seq == last.Seq })
+	record := m.Record[from+1:]
 	if from < 0 {
 		voids = append(voids, "the record at the end does not hold the last event before the snapshot")
+		seen := map[string]uint64{}
+		for _, e := range m.Before {
+			seen[e.Process] = e.Seq
+		}
+		record = slices.DeleteFunc(slices.Clone(record), func(e events.Event) bool { return e.Seq <= seen[e.Process] })
+	}
+	if _, lost := g1.Whole(m.Record); lost != "" {
+		voids = append(voids, lost)
 	}
 	if m.Variant == "memory-after-base-read" {
 		refused := false
-		for _, e := range m.Record[from+1:] {
-			var d struct {
-				Kind         string
-				OK, Conflict bool
-			}
-			if e.Kind != "cas" || json.Unmarshal(e.Data, &d) != nil || d.Kind != "Grant" {
-				continue
-			}
-			if d.OK {
+		for _, e := range record {
+			ok, conflict := grantCAS(e)
+			if ok {
 				fails = append(fails, fmt.Sprintf("a Grant CAS took effect in event %d", e.Seq))
 			}
-			refused = refused || d.Conflict
+			refused = refused || conflict
 		}
 		// A Prepare that resumes too late abandons its intent and sends no CAS.
 		if !refused {
 			voids = append(voids, "no Grant CAS was refused with a conflict after the snapshot")
 		}
 	}
-	resumed := m.Variant == "memory-after-cas"
-	for _, e := range m.Record[from+1:] {
+	for _, e := range record {
 		var d struct{ Claim, CDIID, Result, To string }
 		if json.Unmarshal(e.Data, &d) != nil {
 			continue
 		}
 		switch {
 		case e.Kind == "block-state" && d.To == "Quarantined":
-			return g1.NewObservation("d14-no-new-grant", fails, voids)
-		case e.Kind == "prepare-result" && d.CDIID != "" && resumed && d.Claim == m.Paused:
-			resumed = false
+			return g1.NewObservation(kind, fails, voids)
+		case e.Kind == "prepare-result" && d.CDIID != "" && resumed != "" && d.Claim == resumed:
+			resumed = ""
 		case e.Kind == "prepare-result" && d.CDIID != "":
 			fails = append(fails, fmt.Sprintf("claim %s was prepared in event %d", d.Claim, e.Seq))
 		case e.Kind == "authorize-result" && d.Result == "OK":
 			fails = append(fails, fmt.Sprintf("claim %s was authorized in event %d", d.Claim, e.Seq))
 		}
 	}
-	return g1.NewObservation("d14-no-new-grant", fails, voids)
+	return g1.NewObservation(kind, fails, voids)
+}
+
+// grantCAS reports whether e is a Grant CAS that took effect, or one
+// refused with a conflict.
+func grantCAS(e events.Event) (ok, conflict bool) {
+	var d struct {
+		Kind         string
+		OK, Conflict bool
+	}
+	if e.Kind != "cas" || json.Unmarshal(e.Data, &d) != nil || d.Kind != "Grant" {
+		return false, false
+	}
+	return d.OK, d.Conflict
 }
 
 // Placement judges d14-placement: nodes, those of voip-controller's Pods,
