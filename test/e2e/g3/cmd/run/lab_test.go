@@ -1491,8 +1491,8 @@ func TestLabDryRunD03(t *testing.T) {
 	}
 }
 
-// D13 runs node-kept on the lab, with one block on each worker and no
-// faults build; new-machine runs on kind only.
+// D13 runs node-kept and node-deleted on the lab, with one block on each
+// worker and no faults build; new-machine runs on kind only.
 func TestLabDryRunD13(t *testing.T) {
 	ev, state := t.TempDir(), t.TempDir()
 	var out bytes.Buffer
@@ -1500,10 +1500,12 @@ func TestLabDryRunD13(t *testing.T) {
 	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
 		t.Fatalf("run(%q) = %d, want 0", args, got)
 	}
-	dir := filepath.Join(ev, "D13", "node-kept")
-	for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " blocks=1\n", "\nD13_VARIANT=node-kept test/e2e/g3/d13lab.sh " + dir + "\n"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+	for _, v := range []string{"node-kept", "node-deleted"} {
+		dir := filepath.Join(ev, "D13", v)
+		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " blocks=1\n", "\nD13_VARIANT=" + v + " test/e2e/g3/d13lab.sh " + dir + "\n"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+			}
 		}
 	}
 	if strings.Contains(out.String(), "new-machine") {
