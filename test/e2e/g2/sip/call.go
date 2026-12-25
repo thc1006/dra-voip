@@ -206,6 +206,33 @@ func (r Run) bridgeLost() string {
 	return ""
 }
 
+// ended returns why the packet log ps of u may be cut before to: it ends
+// before, and sipua did not exit with 0 or 1, or the bridge capture has a
+// later packet to dst. With 1 the log may be cut unless the capture is
+// whole.
+func (r Run) ended(u UA, ps []Packet, dst netip.AddrPort, from, to time.Time) string {
+	last := from
+	if len(ps) > 0 {
+		last = ps[len(ps)-1].At
+	}
+	if !last.Before(to) {
+		return ""
+	}
+	why := "ends at " + last.Format("15:04:05.000")
+	if len(ps) == 0 {
+		why = "is empty"
+	}
+	if u.Exit != "0" && (u.Exit != "1" || r.bridgeLost() != "") {
+		return fmt.Sprintf("%s, and sipua exited with %q", why, u.Exit)
+	}
+	for _, p := range r.Bridge {
+		if p.Dst == dst && p.At.After(last.Add(MaxGap+r.Clock)) {
+			return fmt.Sprintf("%s, and the bridge capture has a packet at %s", why, p.At.Format("15:04:05.000"))
+		}
+	}
+	return ""
+}
+
 // callMedia is media from a second after t0 to a second before the end
 // of a call of length.
 func (r Run) callMedia(c call, t0 time.Time, length time.Duration) (fails, voids, notes []string) {
@@ -254,7 +281,20 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 		for _, why := range r.unread(inFile, outFile, wavFile) {
 			voids = append(voids, key+": "+why)
 		}
-		if err := ArrivalGap(h.In, from, to); err != nil && r.Unread[inFile] == "" {
+		inCut, outCut := r.Unread[inFile] != "", r.Unread[outFile] != ""
+		end := to
+		if why := r.ended(h, h.In, d.down, from, to); why != "" && !inCut {
+			voids, inCut = append(voids, key+": "+inFile+" "+why), true
+			end = from
+			if len(h.In) > 0 {
+				end = h.In[len(h.In)-1].At
+			}
+		}
+		if why := r.ended(s, s.Out, d.up, from, to); why != "" && !outCut {
+			voids, outCut = append(voids, key+": "+outFile+" "+why), true
+		}
+		// A gap before the end of a cut log is one.
+		if err := ArrivalGap(h.In, from, end); err != nil && end.After(from) && r.Unread[inFile] == "" {
 			fails = append(fails, key+": "+err.Error())
 		}
 		ms, ok := r.Batch.DDirMs[key]
@@ -276,7 +316,7 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 			notes = append(notes, fmt.Sprintf("%s: on its own interface the relay took up to %v, over %d packets", key, tr.Max, len(tr.Times)))
 		}
 		// The other rules judge what arrived by what the sender logged.
-		if r.Unread[outFile] != "" {
+		if outCut {
 			continue
 		}
 		if !slices.ContainsFunc(s.Out, func(p Packet) bool { return !outside(p.At) }) {
@@ -284,14 +324,14 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 			continue
 		}
 		in := slices.DeleteFunc(slices.Clone(h.In), func(p Packet) bool { return outside(p.At) })
-		if err := Transit(s.Out, in, bound, r.Clock); ok && err != nil && r.Unread[inFile] == "" {
+		if err := Transit(s.Out, in, bound, r.Clock); ok && err != nil && !inCut {
 			notes = append(notes, key+": from the UA's log to its peer's, "+err.Error())
 		}
 		if err := Payloads(s.Out, in); err != nil {
 			fails = append(fails, key+": "+err.Error())
 		}
 		// The topology has the tone each UA plays.
-		if r.unread("topology.json", inFile, wavFile) != nil {
+		if inCut || r.unread("topology.json", wavFile) != nil {
 			continue
 		}
 		res, err := Heard{WAV: h.WAV, In: h.In, Out: s.Out, Play: s.Play}.Pass(from, to, r.Params, r.Batch)
