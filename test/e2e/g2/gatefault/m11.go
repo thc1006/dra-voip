@@ -33,7 +33,6 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
-	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -204,7 +203,7 @@ func M11(dir string) ([]g1.Observation, error) {
 	if r.Closed, err = ReadClosed(relayLog, epoch); err != nil {
 		return nil, err
 	}
-	r.Gate, r.GateErr = g2.ReadCapture(dir, "gate.pcap", "gate.pcap.stderr", g0a.TcpdumpLoopbackStats)
+	r.Gate, r.GateErr = g2.ReadCapture(dir, "gate.pcap", "gate.pcap.stderr")
 	r.Backend, r.BackendErr = CountedBackend(dir)
 	r.Journal, r.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
 	argv, err := os.ReadFile(filepath.Join(dir, "rtpengine-argv"))

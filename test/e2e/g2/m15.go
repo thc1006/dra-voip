@@ -138,7 +138,7 @@ func bridgeWhole(r runjson.Run, frames int) error {
 	if h := r.CaptureHealth[k]; !h.Ready.OK || !h.Stop.OK || !h.Drops.OK {
 		return errors.New("the bridge capture was not ready, stopped early or dropped packets")
 	}
-	captured, err := g0a.TcpdumpStats(string(r.Captures[i].Stderr))
+	captured, err := g0a.TcpdumpStats(string(r.Captures[i].Stderr), nil)
 	if err == nil && captured != frames {
 		err = fmt.Errorf("tcpdump captured %d frames, bridge.pcap holds %d", captured, frames)
 	}

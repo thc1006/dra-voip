@@ -205,7 +205,7 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 // need not see. Each VM broadcasts ARP during a call, so a capture
 // without a frame saw nothing.
 func idleLost(h runjson.CaptureHealth, c runjson.Capture, st capture.Stats, rerr error) string {
-	captured, err := g0a.TcpdumpStats(string(c.Stderr))
+	captured, err := g0a.TcpdumpStats(string(c.Stderr), nil)
 	switch {
 	case rerr != nil:
 		return "cannot be read: " + rerr.Error()

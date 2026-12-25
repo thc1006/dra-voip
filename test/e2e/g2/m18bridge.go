@@ -28,7 +28,6 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
-	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
 // forgedSSRC is the SSRC of the RTP that M18's bridge variant forges.
@@ -129,7 +128,7 @@ func readBridge(dir string, a Access) (Bridge, error) {
 	}
 	b.Spoofed = int64(spoof[1].Packets) - int64(spoof[0].Packets)
 	b.Reloaded = table[1] != table[0] || spoof[1].Handle != spoof[0].Handle
-	if b.Tap, b.TapErr = ReadCapture(dir, "lm-worker-a.pcap", "tcpdump.err", g0a.TcpdumpStats); b.TapErr != nil {
+	if b.Tap, b.TapErr = ReadCapture(dir, "lm-worker-a.pcap", "tcpdump.err"); b.TapErr != nil {
 		b.TapErr = errors.New(inRun(dir, b.TapErr))
 	}
 	return b, nil

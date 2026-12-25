@@ -22,14 +22,13 @@ import (
 	"path/filepath"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
 // ReadCapture returns the datagrams of dir's capture pcap. It also returns
 // an error when the capture may have lost a datagram, as capture.Stats.Lost
-// says, or has not as many frames as tcpdump captured, or when counts,
-// which is g0a.TcpdumpStats or, on lo and any, g0a.TcpdumpLoopbackStats,
-// refuses what tcpdump printed, in dir's file stderr.
-func ReadCapture(dir, pcap, stderr string, counts func(string) (int, error)) ([]capture.UDP, error) {
+// says, or by what its tcpdump printed, in dir's file stderr.
+func ReadCapture(dir, pcap, stderr string) ([]capture.UDP, error) {
 	udps, st, err := capture.ReadUDP(filepath.Join(dir, pcap))
 	if err != nil {
 		return udps, err
@@ -37,22 +36,23 @@ func ReadCapture(dir, pcap, stderr string, counts func(string) (int, error)) ([]
 	if lost := st.Lost(); lost != nil {
 		return udps, fmt.Errorf("%s %w", pcap, lost)
 	}
-	return udps, AllFrames(dir, pcap, stderr, st.Frames, counts)
+	return udps, AllFrames(dir, pcap, stderr, st)
 }
 
-// AllFrames returns an error when counts refuses what tcpdump printed, in
-// dir's file stderr, or when tcpdump captured other than frames frames.
-func AllFrames(dir, pcap, stderr string, frames int, counts func(string) (int, error)) error {
+// AllFrames returns an error unless what tcpdump printed, in dir's file
+// stderr, says that it lost no packet and captured the frames of st, which
+// a read of dir's capture pcap gave.
+func AllFrames(dir, pcap, stderr string, st capture.Stats) error {
 	b, err := os.ReadFile(filepath.Join(dir, stderr))
 	if err != nil {
 		return err
 	}
-	captured, err := counts(string(b))
+	captured, err := g0a.TcpdumpStats(string(b), st.Loopback)
 	if err != nil {
 		return fmt.Errorf("%s: %w", pcap, err)
 	}
-	if captured != frames {
-		return fmt.Errorf("tcpdump captured %d frames, %s holds %d", captured, pcap, frames)
+	if captured != st.Frames {
+		return fmt.Errorf("tcpdump captured %d frames, %s holds %d", captured, pcap, st.Frames)
 	}
 	return nil
 }

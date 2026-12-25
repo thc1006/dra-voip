@@ -34,7 +34,6 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/capture"
-	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -81,7 +80,7 @@ func Judge(dir string) ([]g1.Observation, error) {
 		if lost := cmp.Or(st.Lost(), unseen(l.Gate, t.Kamailio.IP, gates["R"], records)); lost != nil {
 			l.GateErr = fmt.Errorf("bridge.pcap %w", lost)
 		} else {
-			l.GateErr = g2.AllFrames(dir, "bridge.pcap", "bridge.pcap.stderr", st.Frames, g0a.TcpdumpLoopbackStats)
+			l.GateErr = g2.AllFrames(dir, "bridge.pcap", "bridge.pcap.stderr", st)
 		}
 	}
 	l.Backend, l.BackendErr = gatefault.CountedBackend(dir)

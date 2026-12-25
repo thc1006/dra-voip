@@ -58,7 +58,10 @@ type Stats struct {
 	// interface (pcapng); 0 means no limit.
 	Snaplen uint32
 	Frames  int
-	UDP     int
+	// Loopback has the places, from 0, of a loopback interface's frames in a
+	// capture on any, whose link type names the interface's type.
+	Loopback []int
+	UDP      int
 	// SkippedNonUDP counts frames, and reassembled packets, that are not
 	// IPv4 UDP or whose UDP header is malformed.
 	SkippedNonUDP int
@@ -311,6 +314,9 @@ func checkLinkType(lt layers.LinkType) error {
 }
 
 func decode(out []UDP, st *Stats, re *reassembler, lt layers.LinkType, ci gopacket.CaptureInfo, data []byte, capIf int) []UDP {
+	if loopback(lt, data) {
+		st.Loopback = append(st.Loopback, st.Frames)
+	}
 	st.Frames++
 	cut := ci.CaptureLength < ci.Length
 	ip, ifindex, ok, short := ipv4Payload(lt, data)
@@ -415,6 +421,17 @@ func decodeIPv4(out []UDP, st *Stats, ip []byte, ihl int, at time.Time, ifindex,
 		IfIndex:          ifindex,
 		CaptureInterface: capIf,
 	})
+}
+
+// loopback reports whether the cooked header of d has ARPHRD_LOOPBACK.
+func loopback(lt layers.LinkType, d []byte) bool {
+	switch {
+	case lt == layers.LinkTypeLinuxSLL && len(d) >= 4:
+		return binary.BigEndian.Uint16(d[2:]) == 772
+	case lt == layers.LinkTypeLinuxSLL2 && len(d) >= 10:
+		return binary.BigEndian.Uint16(d[8:]) == 772
+	}
+	return false
 }
 
 // ipv4Payload strips the link header and returns the bytes after it when the
