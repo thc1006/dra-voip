@@ -1375,8 +1375,6 @@ func TestT01LabDriver(t *testing.T) {
 		ready           runjson.JudgmentResult // t01-ready without a call
 	}{{"ready", "0", "0", true, ""}, {"a failed call", "0", "1", true, ""}, {"never Ready", "1", "0", true, "fail"}, {"never a candidate", "0", "0", false, "holds"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The case without a candidate waits out g2_relay's 120 s.
-			t.Parallel()
 			// A Pod that never became Ready is not read either.
 			pod := `echo '{"spec": {"nodeName": "worker-a"}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}'`
 			if tc.waitRC != "0" {
@@ -1401,8 +1399,12 @@ esac
 				filepath.Join(stage, "bin", "g0run"):                 "#!/bin/sh\necho \"g0run $*\" >>" + calls + "\nls " + out + " >>" + calls + "\nexit " + tc.g0runRC + "\n",
 				filepath.Join(out, "x"):                              "",
 			})
+			// The clock of the driver's shell moves only when it sleeps, so
+			// the case without a candidate waits out g2_relay's 120 s at once.
+			clock := filepath.Join(t.TempDir(), "clock.sh")
+			labfake.WriteFiles(t, map[string]string{clock: "unset SECONDS\nSECONDS=0\nsleep() { SECONDS=$((SECONDS + $1)); }\n"})
 			cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "t01.sh"), out)
-			cmd.Env = append(os.Environ(), env...)
+			cmd.Env = append(append(os.Environ(), env...), "BASH_ENV="+clock)
 			if b, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("t01.sh: %v\n%s", err, b)
 			}
@@ -1410,6 +1412,12 @@ esac
 				t.Errorf("t01.sh left no pod.json: %v", err)
 			}
 			b, _ := os.ReadFile(calls)
+			if n := strings.Count(string(b), "get setauthorities"); !tc.candidate && n != 61 {
+				t.Errorf("t01.sh read SetAuthorities %d times, want 61: every 2 s for 120 s", n)
+			}
+			if steps, _ := os.ReadFile(filepath.Join(out, "steps.txt")); !tc.candidate && !strings.Contains(string(steps), "not within 120 s: ") {
+				t.Errorf("steps.txt is %q, want a wait of 120 s that ended without a candidate", steps)
+			}
 			if tc.ready != "" {
 				obs, err := g3.T01(out)
 				if pod, _ := os.ReadFile(filepath.Join(out, "pod.json")); !json.Valid(pod) {
