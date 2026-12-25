@@ -101,8 +101,11 @@ esac
 	stage := strings.TrimPrefix(env[2], "STAGE=")
 	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(bin, "sleep"): "#!/bin/sh\n[ -z \"${FAKE_GROUP_TERM:-}\" ] || [ \"$1\" != 50 ] || { echo \"sleep 50\" >>" + calls + "; exec /bin/sleep 60; }\n",
-		filepath.Join(bin, "sudo"): "#!/bin/sh\necho \"sudo $*\" >>" + calls + "\necho 'g3-heartbeat 2026-12-21T00:00:00Z voip-relay=1 rtpengine=2'\n" +
-			`[ "$(grep -c "^sudo -n cat" ` + calls + `)" -lt 2 ] && relay= || relay=3
+		filepath.Join(bin, "sudo"): "#!/bin/sh\necho \"sudo $*\" >>" + calls + "\n" +
+			`echo 'g3-heartbeat 2026-12-21T00:09:59Z voip-relay=1 rtpengine=2'
+echo 'g3-heartbeat 2026-12-21T00:10:01Z voip-relay=1 rtpengine=2'
+echo 'g3-heartbeat 2026-12-21T00:10:03Z voip-relay= rtpengine='
+[ "$(grep -c "^sudo -n cat" ` + calls + `)" -lt 2 ] && relay= || relay=3
 echo "g3-heartbeat $(date -u +%FT%T.%NZ) voip-relay=$relay rtpengine=4"
 ` +
 			`[ -n "${FAKE_NO_PROBES:-}" ] && exit

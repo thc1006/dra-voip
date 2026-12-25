@@ -128,6 +128,9 @@ func OwnerNotStopped(d Deleted) g1.Observation {
 		return g1.NewObservation("f03-owner-not-stopped", nil, []string{"the variant's delete was not seen"})
 	}
 	var fails, voids []string
+	if why := d.unlisted(del); why != "" {
+		voids = append(voids, why)
+	}
 	last, _ := d.alive(del)
 	_, dev := block(d.Claim)
 	var end time.Time

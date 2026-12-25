@@ -152,10 +152,11 @@ tainted() {
     'any(.items[].spec.devices[]?; .name == $d and (.taints // [] | length > 0))'
 }
 
-# f02_listed SINCE: the heartbeat, read with the driver's serial_log,
-# listed a voip-relay after SINCE, a UTC time as the heartbeat has it.
+# f02_listed SINCE [PIDS]: the heartbeat, read with the driver's serial_log,
+# listed a voip-relay after SINCE, a UTC time as the heartbeat has it, or
+# what the regular expression PIDS matches.
 f02_listed() {
-  serial_log | awk -v since="$1" '$1 == "g3-heartbeat" && $2 > since && $3 ~ /=[0-9]/ { n++ } END { exit !n }'
+  serial_log | awk -v since="$1" -v pids="${2:-=[0-9]}" '$1 == "g3-heartbeat" && $2 > since && $3 ~ pids { n++ } END { exit !n }'
 }
 
 # f02_probes lists relay-n for worker-a and the probe PROBE, a Pod with

@@ -64,12 +64,16 @@ last_look() {
   f02_restore
 }
 
+# pids PROCESS lists its PIDs on worker-a, or says error when it could not
+# look: pgrep ends with 1 when none runs.
+pids() { "$runtime" exec "$worker" sh -c "pgrep -d, -x $1 || [ \$? = 1 ]" || echo error; }
+
 # heartbeat writes worker-a's voip-relay and rtpengine PIDs every 2 s, as
 # the lab's serial console does.
 heartbeat() {
   while :; do
     printf 'g3-heartbeat %s voip-relay=%s rtpengine=%s\n' "$(date -u +%FT%T.%NZ)" \
-      "$("$runtime" exec "$worker" pgrep -d, -x voip-relay || true)" "$("$runtime" exec "$worker" pgrep -d, -x rtpengine || true)"
+      "$(pids voip-relay)" "$(pids rtpengine)"
     sleep 2
   done >>"$out/serial-worker-a.log"
 }
@@ -121,6 +125,8 @@ sleep "$window"
 if [[ $variant == claim ]]; then
   "${kubectl[@]}" delete -n "$ns" pod relay-a --wait=false
   wait_for 600 "relay-a's end on record" f02_ended
+  since=$(date -u +%FT%T.%NZ)
+  wait_for 60 "a heartbeat after relay-a's end" f02_listed "$since" '=[0-9,]*$'
 fi
 f02_unwatch
 kill "$beat" 2>/dev/null || true

@@ -25,6 +25,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -336,10 +337,11 @@ func F02Precondition(c Cut) g1.Observation {
 }
 
 // Beat is a line of worker-a's heartbeat: when it was written and the
-// PIDs of voip-relay then.
+// PIDs of voip-relay then, or Failed when they could not be listed.
 type Beat struct {
 	At     time.Time
 	Relays []string
+	Failed bool
 }
 
 // Connect is a TCP connect that worker-a tried to its API server: when it
@@ -389,6 +391,41 @@ func (c Cut) alive(t time.Time) (last time.Time, after bool) {
 	return last, after
 }
 
+// unlisted says why the heartbeats do not show how long relay-a ran after
+// t, or "" if they do: one before t and one from t on list it, from the
+// last before t until the first after its end they came at most 10 s
+// apart, and each from t on has the PIDs. The drivers write one every 2 s.
+func (c Cut) unlisted(t time.Time) string {
+	last, after := c.alive(t)
+	if !after {
+		return fmt.Sprintf("no heartbeat before %s listed a voip-relay that one after it listed", t)
+	}
+	var prev time.Time
+	for _, b := range c.Beats {
+		switch {
+		case b.At.Before(t):
+		case b.At.Sub(prev) > 10*time.Second:
+			return fmt.Sprintf("no heartbeat from %s to %s", prev, b.At)
+		case b.Failed:
+			return fmt.Sprintf("the heartbeat at %s could not list the processes", b.At)
+		case b.At.After(last):
+			return ""
+		}
+		prev = b.At
+	}
+	return fmt.Sprintf("the last heartbeat, at %s, still listed relay-a's voip-relay", prev)
+}
+
+// window returns the span of the cut and when the block was freed, a zero
+// time when it was not, and why they cannot be told.
+func (c Cut) window() (start, release, end time.Time, voids []string) {
+	start, release, voids = span(c.Injections)
+	if why := c.unlisted(start); why != "" {
+		voids = append(voids, why)
+	}
+	return start, release, c.freed(start), voids
+}
+
 // freed returns when dra-voip-node first moved the block to Cleaning
 // after from and after the heartbeat last listed relay-a, or a zero time
 // when it did not, which leaves the window open to the run's end. A
@@ -423,8 +460,7 @@ var probes = []string{"relay-n", "f02-probe", "f02-probe2"}
 // taint inside the window, and the probes are never bound and each has
 // a FailedScheduling event.
 func SchedulerLayer(kind string, c Cut) g1.Observation {
-	start, release, voids := span(c.Injections)
-	end := c.freed(start)
+	start, release, end, voids := c.window()
 	node, dev := block(c.Claim)
 	var fails []string
 	for _, cl := range c.Claims {
@@ -483,9 +519,8 @@ func blockRefusal(err string) bool {
 // where kubelet may end relay-a first, a first result after the window
 // that is BlockHeld by relay-a's claim counts as the refusal.
 func DriverLayer(kind string, c Cut) g1.Observation {
-	start, _, voids := span(c.Injections)
+	start, _, end, voids := c.window()
 	cutVoids := len(voids)
-	end := c.freed(start)
 	var fails []string
 	n, inWindow := 0, 0
 	for _, e := range c.Record {
@@ -594,8 +629,11 @@ func (c Cut) lateTarget() (first, left uint64, held bool) {
 	return 0, 0, false
 }
 
-// heartbeats reads the lines "g3-heartbeat TIME voip-relay=PID,..." of
-// worker-a's serial log; the console writes other lines too.
+var beatLine = regexp.MustCompile(`g3-heartbeat (\S+) voip-relay=([0-9,]*|error) rtpengine=`)
+
+// heartbeats reads the lines "g3-heartbeat TIME voip-relay=PID,...
+// rtpengine=PID,..." of worker-a's serial log, with error for PIDs that
+// could not be listed; the console writes other lines too.
 func heartbeats(file string) ([]Beat, error) {
 	f, err := os.Open(file)
 	if err != nil {
@@ -605,14 +643,19 @@ func heartbeats(file string) ([]Beat, error) {
 	var out []Beat
 	s := bufio.NewScanner(f)
 	for s.Scan() {
-		_, l, ok := strings.Cut(s.Text(), "g3-heartbeat ")
-		at, relays, _ := strings.Cut(l, " voip-relay=")
-		t, err := time.Parse(time.RFC3339Nano, at)
-		if !ok || err != nil {
+		m := beatLine.FindStringSubmatch(s.Text())
+		if m == nil {
 			continue
 		}
-		relays, _, _ = strings.Cut(relays, " ")
-		out = append(out, Beat{At: t.UTC(), Relays: slices.DeleteFunc(strings.Split(relays, ","), func(p string) bool { return p == "" })})
+		t, err := time.Parse(time.RFC3339Nano, m[1])
+		if err != nil {
+			continue
+		}
+		b := Beat{At: t.UTC(), Failed: m[2] == "error"}
+		if !b.Failed {
+			b.Relays = slices.DeleteFunc(strings.Split(m[2], ","), func(p string) bool { return p == "" })
+		}
+		out = append(out, b)
 	}
 	return out, s.Err()
 }
@@ -670,7 +713,7 @@ func readCut(dir string) (Cut, error) {
 	if c.Slices, err = seen[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json")); err != nil {
 		return c, err
 	}
-	if c.Beats, err = heartbeats(filepath.Join(dir, "serial-worker-a.log")); err != nil {
+	if c.Beats, err = heartbeats(filepath.Join(dir, "serial-worker-a.log")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return c, err
 	}
 	if c.Connects, err = connects(filepath.Join(dir, "api.txt")); err != nil {

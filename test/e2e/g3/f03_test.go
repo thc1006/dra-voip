@@ -82,8 +82,11 @@ func TestF03Precondition(t *testing.T) {
 		{name: "pod without the forced delete", change: func(d *Deleted) { d.Pods = d.Pods[:1] }, want: "void"},
 		{name: "claim needs no Pod delete", change: func(d *Deleted) { d.Variant, d.Pods = "claim", d.Pods[:1] }, want: "holds"},
 		{name: "an unknown variant", change: func(d *Deleted) { d.Variant = "cut" }, want: "void"},
-		{name: "relay-a ended before the delete", change: func(d *Deleted) { d.Beats = d.Beats[:1] }, want: "void"},
-		{name: "another voip-relay after the delete", change: func(d *Deleted) { d.Beats[1].Relays = []string{"77"} }, want: "void"},
+		{name: "relay-a ended before the delete", change: func(d *Deleted) { d.Beats = beating(11 * time.Minute) }, want: "void"},
+		{name: "another voip-relay after the delete", change: func(d *Deleted) {
+			d.Beats = beating(11 * time.Minute)
+			d.Beats[len(d.Beats)-1].Relays = []string{"77"}
+		}, want: "void"},
 		{name: "the cut not held", change: func(d *Deleted) { d.Whole = false }, want: "void"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
