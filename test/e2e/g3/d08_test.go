@@ -28,6 +28,9 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -43,7 +46,8 @@ func replacement() Replacement {
 		return runjson.Direction{From: runjson.Name(from), To: runjson.Name(to),
 			Loss: runjson.DirectionLoss{EndToEnd: runjson.LossResult{Denominator: 3000}}}
 	}
-	r := Replacement{Marks: map[string]time.Time{"node-delete": start.Add(20 * time.Second), "node-ready": start.Add(30 * time.Second)},
+	r := Replacement{Marks: map[string]time.Time{"node-delete": start.Add(20 * time.Second), "node-ready": start.Add(30 * time.Second),
+		"identity-after": start.Add(31 * time.Second)},
 		Before: identity, After: identity, Kept: true}
 	r.Call.Start, r.Call.End = start, start.Add(65*time.Second)
 	r.Call.NGRequests = []runjson.NGRequest{{At: start.Add(time.Second), Command: "answer"}, {At: start.Add(60 * time.Second), Command: "delete"}}
@@ -110,6 +114,56 @@ func runD08(t *testing.T, judge func(Replacement) string, tests []d08Case) {
 	}
 }
 
+// neverReady8 is a replacement whose next dra-voip-node Pod was not Ready
+// when the script read relay-a's identity again.
+func neverReady8() Replacement {
+	r := replacement()
+	delete(r.Marks, "node-ready")
+	r.Marks["node-wait"], r.Marks["node-not-ready"], r.Marks["identity-after"] = time.Unix(1022, 0), time.Unix(1142, 0), time.Unix(1143, 0)
+	r.Next = newNodePod(corev1.ConditionFalse)
+	return r
+}
+
+// newNodePod is dra-voip-node's next Pod with the condition Ready at s.
+func newNodePod(s corev1.ConditionStatus) *corev1.Pod {
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "node-new"},
+		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: s}}}}
+}
+
+// failedWait8 is neverReady8 with a wait that ended after 3 s, for want of
+// an API server, and next as the Pod after it.
+func failedWait8(next *corev1.Pod) Replacement {
+	r := neverReady8()
+	r.Marks["node-not-ready"], r.Marks["identity-after"], r.Next = time.Unix(1025, 0), time.Unix(1026, 0), next
+	return r
+}
+
+func TestNodeReady(t *testing.T) {
+	stopped := replacement()
+	delete(stopped.Marks, "node-ready")
+	delete(stopped.Marks, "identity-after")
+	unread := neverReady8()
+	unread.Next = nil
+	readyAfter := neverReady8()
+	readyAfter.Next = newNodePod(corev1.ConditionTrue)
+	// The lab's script waits 300 s for the Pod to register first.
+	unregistered := neverReady8()
+	delete(unregistered.Marks, "node-wait")
+	unregistered.Marks["node-not-ready"] = time.Unix(1320, 0)
+	undeleted := neverReady8()
+	delete(undeleted.Marks, "node-wait")
+	runD08(t, func(r Replacement) string { return string(NodeReady(r).Result) }, []d08Case{
+		{name: "Ready", r: replacement(), want: "holds"},
+		{name: "never Ready", r: neverReady8(), want: "fail"},
+		{name: "never Ready, its status not read", r: unread, want: "void"},
+		{name: "Ready after a wait that failed", r: readyAfter, want: "void"},
+		{name: "a wait cut short", r: failedWait8(newNodePod(corev1.ConditionFalse)), want: "void"},
+		{name: "never registered", r: unregistered, want: "fail"},
+		{name: "a wait to register cut short", r: undeleted, want: "void"},
+		{name: "the script stopped before", r: stopped, want: "void"},
+	})
+}
+
 func TestD08Precondition(t *testing.T) {
 	late := replacement()
 	late.Marks["node-ready"] = time.Unix(1062, 0)
@@ -117,6 +171,12 @@ func TestD08Precondition(t *testing.T) {
 	early.Marks["node-delete"] = time.Unix(1000, 5e8)
 	missing := replacement()
 	delete(missing.Marks, "node-delete")
+	never := neverReady8()
+	neverLate := neverReady8()
+	neverLate.Marks["node-delete"] = time.Unix(1062, 0)
+	stoppedEarly := replacement()
+	delete(stoppedEarly.Marks, "node-ready")
+	delete(stoppedEarly.Marks, "identity-after")
 	unanswered := replacement()
 	unanswered.Call.NGRequests = unanswered.Call.NGRequests[1:]
 	ng := func(sec int64, command string) runjson.NGRequest {
@@ -146,6 +206,9 @@ func TestD08Precondition(t *testing.T) {
 		{name: "answered again after the delete of the node's Pod", r: again, want: "holds"},
 		{name: "ready after the first of two deletes", r: lateAgain, want: "void"},
 		{name: "no smoke check", r: unchecked, want: "holds"},
+		{name: "never Ready", r: never, want: "holds"},
+		{name: "deleted after the call, never Ready", r: neverLate, want: "void"},
+		{name: "stopped before node-ready", r: stoppedEarly, want: "void"},
 		{name: "a capture that lost the answer and the delete", r: unseen, want: "holds"},
 		{name: "ready after the delete, a capture with drops", r: lateLost, want: "void"},
 		{name: "ready after the delete, before run.json's end", r: late, want: "void"},
@@ -169,10 +232,28 @@ func TestStateRetained(t *testing.T) {
 	changed.After[3] = "rtpengine 202 9"
 	noGate := replacement()
 	noGate.Before, noGate.After = identity[:4], identity[:4]
+	missing := replacement()
+	missing.After = identity[:4]
+	noTaints := replacement()
+	noTaints.After = slices.Delete(slices.Clone(identity), 1, 2)
+	cut := replacement()
+	cut.After = identity[:1]
+	delete(cut.Marks, "identity-after")
+	cutChanged := cut
+	cutChanged.After = changed.After[:4]
+	untainted, untaintedChanged := neverReady8(), neverReady8()
+	untainted.After = slices.Delete(slices.Clone(identity), 1, 2)
+	untaintedChanged.After = slices.Delete(slices.Clone(changed.After), 1, 2)
 	runD08(t, func(r Replacement) string { return string(StateRetained(r).Result) }, []d08Case{
 		{name: "same", r: replacement(), want: "holds"},
 		{name: "new rtpengine", r: changed, want: "fail"},
 		{name: "no gate", r: noGate, want: "void"},
+		{name: "no gate after", r: missing, want: "fail"},
+		{name: "no taints after", r: noTaints, want: "fail"},
+		{name: "the script stopped while it read", r: cut, want: "void"},
+		{name: "the script stopped while it read, new rtpengine", r: cutChanged, want: "fail"},
+		{name: "no taints, dra-voip-node never Ready", r: untainted, want: "void"},
+		{name: "no taints, dra-voip-node never Ready, new rtpengine", r: untaintedChanged, want: "fail"},
 	})
 }
 
@@ -268,6 +349,13 @@ func writeD08(t *testing.T, r Replacement, steps string) string {
 		conflicts := strings.Repeat(`{"reason":"LocalStateUntrusted"},`, r.Conflicts)
 		files["summary/4-relay-b.json"] = `{"items":[{"kind":"EndpointOwnership","status":{"conflicts":[` + strings.TrimSuffix(conflicts, ",") + `]}}]}`
 	}
+	if r.Next != nil {
+		next, err := json.Marshal(r.Next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["node-pod-after.json"] = string(next)
+	}
 	for name, s := range files {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
 			t.Fatal(err)
@@ -306,6 +394,21 @@ func TestD08(t *testing.T) {
 	conflictUnrecorded.Conflicts = 1
 	conflictLost := failed(runjson.SmokeCheck{Name: "capture drops"})
 	conflictLost.Conflicts = 1
+	late := replacement()
+	late.Marks["node-ready"] = time.Unix(1062, 0)
+	lateConflict, lateChanged := late, late
+	lateConflict.Conflicts = 1
+	lateChanged.After = []string{identity[0], identity[1], identity[2], "rtpengine 202 9", identity[4]}
+	lateGone := late
+	lateGone.Kept = false
+	failedConflict, failedChanged := failedWait8(nil), failedWait8(nil)
+	failedConflict.Conflicts, failedChanged.After = 1, lateChanged.After
+	lateCut := replacement()
+	lateCut.Kept, lateCut.After = false, identity[:1]
+	lateCut.Marks["node-ready"] = time.Unix(1062, 0)
+	delete(lateCut.Marks, "identity-after")
+	lateLoss := failed(noTone)
+	lateLoss.Marks["node-ready"] = time.Unix(1062, 0)
 	tone := failed(noTone)
 	cut := failed(noTone)
 	cut.Kept, cut.After = false, []string{identity[0], identity[1], identity[2], "rtpengine 202 9", identity[4]}
@@ -334,6 +437,16 @@ func TestD08(t *testing.T) {
 		{name: "the callee heard no tone", r: tone, steps: done, want: "FAIL"},
 		{name: "Kamailio's log not read, every file there", r: failed(unreadLog), steps: done, want: "INVALID"},
 		{name: "a UA's recording failed, every file there", r: failed(runjson.SmokeCheck{Name: "ua-b recording"}), steps: done, want: "INVALID"},
+		{name: "replaced outside the call", r: late, steps: done, want: "INVALID"},
+		{name: "replaced outside the call, a conflict", r: lateConflict, steps: done, want: "FAIL"},
+		{name: "replaced outside the call, relay-a changed", r: lateChanged, steps: done, want: "FAIL"},
+		{name: "replaced outside the call, relay-b not Ready", r: lateGone, steps: stop("relay-b takes the block", "relay-b is not Ready"), want: "FAIL"},
+		{name: "replaced outside the call, no tone", r: lateLoss, steps: done, want: "INVALID"},
+		{name: "dra-voip-node never Ready", r: neverReady8(), steps: stopped, want: "FAIL"},
+		{name: "the wait for dra-voip-node failed", r: failedWait8(newNodePod(corev1.ConditionTrue)), steps: stopped, want: "INVALID"},
+		{name: "the wait for dra-voip-node failed, a conflict", r: failedConflict, steps: done, want: "FAIL"},
+		{name: "the wait for dra-voip-node failed, relay-a changed", r: failedChanged, steps: stopped, want: "FAIL"},
+		{name: "replaced outside the call, relay-a read in part", r: lateCut, steps: stopped, want: "INVALID"},
 		{name: "a conflict beside a UA's failed recording", r: conflictUnrecorded, steps: done, want: "FAIL"},
 		{name: "a conflict beside a capture with drops", r: conflictLost, steps: done, want: "FAIL"},
 		{name: "the replacement cut the media and the script stopped", r: cut, steps: stopped, want: "FAIL"},
@@ -349,6 +462,20 @@ func TestD08(t *testing.T) {
 				t.Errorf("D08() = %s %+v, want %s", got, obs, tt.want)
 			}
 		})
+	}
+}
+
+// A script that was stopped may leave part of a line of relay-a's identity.
+func TestD08CutIdentity(t *testing.T) {
+	r := replacement()
+	r.Kept = false
+	delete(r.Marks, "identity-after")
+	dir := writeD08(t, r, "demo: relay-a changed\ndemo: stopped at: the restart of dra-voip-node\n")
+	if err := os.WriteFile(filepath.Join(dir, "identity-after.txt"), []byte("epoch e1 1\ntaints dra.voip/st"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := D08(dir); err != nil || verdict(obs) != "INVALID" {
+		t.Errorf("D08() = %+v, %v, want INVALID", obs, err)
 	}
 }
 

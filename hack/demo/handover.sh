@@ -70,9 +70,11 @@ confirmed() {
 
 # restart OLD runs during the call through relay-a: once both sides'
 # media reach it, it deletes OLD, dra-voip-node's Pod on the first worker,
-# and waits for the DaemonSet's next one to be Ready, and reads relay-a's
-# identity before and after.
+# and waits up to 120 s for the DaemonSet's next one to be Ready, and reads
+# relay-a's identity before and after. The new Pod's status after the wait
+# goes to node-pod-after.json: the wait also fails when it cannot be made.
 restart() {
+  local next
   wait_for 120 "media of both sides at relay-a" confirmed
   identity "$ns" relay-a >"$out/identity-before.txt"
   mark identity-before
@@ -80,8 +82,10 @@ restart() {
   mark node-delete
   "${kubectl[@]}" delete -n dra-voip-system pod "$1" --wait=false
   wait_for 120 "a dra-voip-node Pod on $worker after $1" new_node_pod "$1"
-  "${kubectl[@]}" wait -n dra-voip-system --for=condition=Ready "pod/$(node_pod)" --timeout=120s
-  mark node-ready
+  next=$(node_pod)
+  mark node-wait
+  if "${kubectl[@]}" wait -n dra-voip-system --for=condition=Ready "pod/$next" --timeout=120s; then mark node-ready; else mark node-not-ready; fi
+  "${kubectl[@]}" get -n dra-voip-system pod "$next" -o json >"$out/node-pod-after.json" || true
   identity "$ns" relay-a >"$out/identity-after.txt"
   mark identity-after
 }
@@ -153,6 +157,7 @@ restart "$old" &
 watcher+=("$!")
 call "$ns" relay-a "$out/call-a" -duration 60s
 wait "${watcher[1]}" || fail "the restart of dra-voip-node during the call failed"
+grep -q ^node-ready "$out/marks.tsv" || fail "dra-voip-node's new Pod on $worker is not Ready"
 wait "${watcher[0]}" || fail "the log of $old did not end with its container"
 watcher=()
 heard "$out/call-a/run.json" || fail "packets of the call through relay-a were lost; see $out/call-a/run.json"

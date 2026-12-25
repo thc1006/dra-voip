@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,8 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -38,6 +41,7 @@ import (
 // before and after. Kept says whether relay-b then got relay-a's block,
 // and Conflicts are the conflicts of the records at that time. Stopped is
 // the step the script stopped at, or "", and Failed the line before it.
+// Next is dra-voip-node's next Pod after the wait for it, nil if not read.
 type Replacement struct {
 	Call            runjson.Run
 	Marks           map[string]time.Time
@@ -45,6 +49,7 @@ type Replacement struct {
 	Kept            bool
 	Conflicts       int
 	Stopped, Failed string
+	Next            *corev1.Pod
 }
 
 // identityKinds are the first words of handover.sh's identity lines.
@@ -82,8 +87,64 @@ func smokeFailed(c runjson.SmokeCheck) string {
 
 // D08Precondition judges d08-precondition: dra-voip-node's Pod was deleted
 // and its next one was Ready between the call's NG answer and NG delete.
+// One that never was Ready is NodeReady's to judge.
 func D08Precondition(r Replacement) g1.Observation {
-	return g1.NewObservation("d08-precondition", nil, duringCall(r.Call, r.Marks, "node-delete", "node-ready"))
+	marks := []string{"node-delete", "node-ready"}
+	if r.neverReady() {
+		marks = marks[:1]
+	}
+	return g1.NewObservation("d08-precondition", nil, duringCall(r.Call, r.Marks, marks...))
+}
+
+// neverReady reports whether the script gave up waiting for the next
+// dra-voip-node Pod to be Ready and went on.
+func (r Replacement) neverReady() bool {
+	_, ready := r.Marks["node-ready"]
+	_, on := r.Marks["identity-after"]
+	return on && !ready
+}
+
+// The scripts wait readyWait for the next Pod to be Ready. Before that,
+// d08lab.sh waits 300 s for it to register, by a clock of whole seconds.
+const (
+	readyWait    = 120 * time.Second
+	registerWait = 299 * time.Second
+)
+
+// waited reports whether the wait that found no Ready Pod ran its whole
+// time. kubectl wait can end early when it loses the API server.
+func (r Replacement) waited() bool {
+	end := r.Marks["node-not-ready"]
+	if from, ok := r.Marks["node-wait"]; ok {
+		return end.Sub(from) >= readyWait
+	}
+	from, ok := r.Marks["node-delete"]
+	return ok && end.Sub(from) >= registerWait
+}
+
+// NodeReady judges d08-node-ready: dra-voip-node's next Pod was Ready. It
+// fails only when the wait ran its whole time and the Pod's status after it
+// is not Ready.
+func NodeReady(r Replacement) g1.Observation {
+	const kind = "d08-node-ready"
+	if r.neverReady() {
+		var voids []string
+		switch {
+		case r.Next == nil:
+			voids = append(voids, "the status of dra-voip-node's next Pod after the wait for it was not read")
+		case podReady(*r.Next) == corev1.ConditionTrue:
+			voids = append(voids, "dra-voip-node's next Pod "+r.Next.Name+" is Ready, though the wait for it failed")
+		case !r.waited():
+			voids = append(voids, "the wait for dra-voip-node's next Pod ended before its time")
+		default:
+			return g1.NewObservation(kind, []string{"dra-voip-node's next Pod " + r.Next.Name + " was not Ready when the wait for it ended"}, nil)
+		}
+		return g1.NewObservation(kind, nil, voids)
+	}
+	if _, ok := r.Marks["node-ready"]; !ok {
+		return g1.NewObservation(kind, nil, []string{"the script did not get to dra-voip-node's next Pod"})
+	}
+	return g1.NewObservation(kind, nil, nil)
 }
 
 // lostEvidence says why call's evidence cannot be used.
@@ -141,22 +202,25 @@ func callTimes(call runjson.Run) (answer, bye time.Time) {
 }
 
 // StateRetained judges d08-state-retained: relay-a had one line of each
-// identity kind before the replacement, and the same lines after it.
+// identity kind before the replacement, and the same lines after it. A
+// line that is missing after it is no failure when the script stopped
+// before it had read them all, or, of the taints, without a Ready
+// dra-voip-node to publish them.
 func StateRetained(r Replacement) g1.Observation {
 	var fails, voids []string
+	_, whole := r.Marks["identity-after"]
 	for _, k := range identityKinds {
-		n := 0
-		for _, l := range r.Before {
-			if strings.HasPrefix(l, k+" ") {
-				n++
-			}
+		other := func(l string) bool { return !strings.HasPrefix(l, k+" ") }
+		before, after := slices.DeleteFunc(slices.Clone(r.Before), other), slices.DeleteFunc(slices.Clone(r.After), other)
+		if len(before) != 1 {
+			voids = append(voids, fmt.Sprintf("%d %s lines before the replacement", len(before), k))
 		}
-		if n != 1 {
-			voids = append(voids, fmt.Sprintf("%d %s lines before the replacement", n, k))
+		switch {
+		case len(after) == 0 && (!whole || k == "taints" && r.neverReady()):
+			voids = append(voids, fmt.Sprintf("no %s line was read after the replacement", k))
+		case !slices.Equal(before, after):
+			fails = append(fails, fmt.Sprintf("relay-a had %q before the replacement and %q after", before, after))
 		}
-	}
-	if strings.Join(r.Before, "\n") != strings.Join(r.After, "\n") {
-		fails = append(fails, fmt.Sprintf("relay-a was %q before the replacement and %q after", r.Before, r.After))
 	}
 	return g1.NewObservation("d08-state-retained", fails, voids)
 }
@@ -244,7 +308,12 @@ func D08(dir string) ([]g1.Observation, error) {
 		if err != nil {
 			return nil, err
 		}
-		*f.lines = strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+		// A script that was stopped may leave part of a line.
+		*f.lines = strings.Split(string(b[:bytes.LastIndexByte(b, '\n')+1]), "\n")
+	}
+	var next corev1.Pod
+	if err := readJSON(filepath.Join(dir, "node-pod-after.json"), &next); err == nil && next.Name != "" {
+		r.Next = &next
 	}
 	// handover.sh takes this snapshot once relay-b is Ready on the block.
 	var objects struct {
@@ -275,7 +344,9 @@ func D08(dir string) ([]g1.Observation, error) {
 		}
 		last = l
 	}
-	return []g1.Observation{D08Precondition(r), StateRetained(r), MediaUnaffected(r), BlockKept(r)}, nil
+	// None of these depends on the call.
+	kept := []g1.Observation{NodeReady(r), StateRetained(r), BlockKept(r)}
+	return append([]g1.Observation{besideFail(D08Precondition(r), "d08-during-call", kept), MediaUnaffected(r)}, kept...), nil
 }
 
 // marks reads handover.sh's marks.tsv: a name and seconds since the
