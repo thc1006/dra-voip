@@ -36,6 +36,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -55,6 +56,10 @@ type caseRun struct {
 	slices []resourceapi.ResourceSlice
 	// records are the event records of dra-voip-node by node, at the end.
 	records map[string][]events.Event
+	// lostLogs say why the records that logs returned lack events of
+	// dra-voip-node, if they do, and unread why the last read of a Pod does.
+	lostLogs []string
+	unread   map[types.UID]string
 }
 
 // k01 runs a variant of K01.
@@ -649,33 +654,124 @@ func (k *caseRun) metrics() {
 	}
 }
 
-// logs saves the logs that a judge reads and returns the event records of
-// dra-voip-node by node.
-func (k *caseRun) logs() map[string][]events.Event { return k.saveLogs("") }
+// endedLogs saves what previous-logs.sh writes about the containers that
+// ended before a restart, and returns it by file name. When that fails the
+// run is void, and the logs that can be read are still saved.
+func (k *caseRun) endedLogs() map[string][]byte {
+	dir := filepath.Join(k.dir, "logs", "previous")
+	_, err := kind.Command(k.c.Root, "hack/lab/previous-logs.sh", dir, "kubectl", "--kubeconfig", filepath.Join(k.c.Dir, "kubeconfig"))
+	files, readErr := os.ReadDir(dir)
+	if err = errors.Join(err, readErr); err != nil {
+		k.lost(fmt.Sprintf("the logs of ended containers: %v", err))
+	}
+	logs := map[string][]byte{}
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(dir, f.Name()))
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		k.save(runjson.ID("previous-"+strings.TrimSuffix(f.Name(), filepath.Ext(f.Name()))), "component-log", "logs/previous/"+f.Name(), b)
+		logs[f.Name()] = b
+	}
+	return logs
+}
+
+// lost adds why to lostLogs, unless it is empty or there already.
+func (k *caseRun) lost(why string) {
+	if why != "" && !slices.Contains(k.lostLogs, why) {
+		k.lostLogs = append(k.lostLogs, why)
+	}
+}
+
+// lostLog reads dra-voip-node's Pod p again after its logs, and returns
+// why a container's log is missing, if one is. ended is the number of
+// logs read of ended containers.
+func (k *caseRun) lostLog(p corev1.Pod, log []byte, ended int32) string {
+	// kubelet restarts no container of a Pod being deleted, which may be
+	// gone by now.
+	if p.DeletionTimestamp != nil {
+		return LostLogs(p, log, ended)
+	}
+	var now corev1.Pod
+	if err := k.get(&now, "-n", p.Namespace, "pod", p.Name); err != nil {
+		return fmt.Sprintf("Pod %s was not read again after its logs: %v", p.Name, err)
+	}
+	return LostLogs(now, log, ended)
+}
+
+// podLog returns what kubectl logs gives of Pod name of dra-voip-system. A
+// restarted kubelet can register plugins before it knows its Pods.
+func (k *caseRun) podLog(name string, args ...string) (b []byte, err error) {
+	kind.WaitFor(60*time.Second, func() bool {
+		b, err = k.c.Kubectl(append([]string{"logs", "-n", "dra-voip-system", name}, args...)...)
+		return !kubeletMissesPod(err)
+	})
+	return b, err
+}
+
+// logs saves the logs, and returns the event records of dra-voip-node by
+// node for a judge.
+func (k *caseRun) logs() map[string][]events.Event { return k.logsAs("") }
+
+// logsAs does what logs does, and saves with saveLogs' prefix: a later read
+// does not make up for what these records lack.
+func (k *caseRun) logsAs(prefix string) map[string][]events.Event {
+	records := k.saveLogs(prefix)
+	for _, uid := range slices.Sorted(maps.Keys(k.unread)) {
+		k.lost(k.unread[uid])
+	}
+	return records
+}
 
 // saveLogs saves the logs of voip-controller, of dra-voip-node and kubelet
-// on each worker as logs/PREFIXname-node.log, and returns the event records
-// of dra-voip-node by node.
+// on each worker as logs/PREFIXname-node.log, and those of the containers
+// outside kube-* that ended before a restart. dra-voip-node's log has them
+// first. It returns what logs does.
 func (k *caseRun) saveLogs(prefix string) map[string][]events.Event {
 	var pods corev1.PodList
 	if err := k.get(&pods, "-n", "dra-voip-system", "pods"); err != nil {
 		k.t.Fatal(err)
 	}
+	logs, errs := make([][]byte, len(pods.Items)), make([]error, len(pods.Items))
+	for i, p := range pods.Items {
+		logs[i], errs[i] = k.podLog(p.Name, "--all-containers")
+	}
+	ended := k.endedLogs()
 	records := map[string][]events.Event{}
-	for _, p := range pods.Items {
+	for i, p := range pods.Items {
 		// A container that never ran has no log; its record stays empty.
-		b, err := k.c.Kubectl("logs", "-n", "dra-voip-system", p.Name, "--all-containers")
+		b, err := logs[i], errs[i]
 		if err != nil {
 			k.t.Log(err)
 		}
-		name := prefix + p.Labels["app.kubernetes.io/name"] + "-" + p.Spec.NodeName
-		k.save(runjson.ID(name), "component-log", "logs/"+name+".log", b)
 		if p.Labels["app.kubernetes.io/name"] == "dra-voip-node" {
-			if records[p.Spec.NodeName], err = ReadEvents(bytes.NewReader(b)); err != nil {
-				k.t.Fatal(err)
+			var before []byte
+			var n int32
+			for _, c := range p.Status.ContainerStatuses {
+				for i := range c.RestartCount {
+					if l, ok := ended[fmt.Sprintf("%s-%s-%s-%d.log", p.Namespace, p.Name, c.Name, i+1)]; ok {
+						before, n = append(before, l...), n+1
+					}
+				}
 			}
+			read := b
+			if err != nil {
+				read = nil // what kubectl gave may be cut
+			}
+			why := k.lostLog(p, read, n)
+			// Some judges read the record from the file.
+			b = slices.Concat(before, b)
+			if records[p.Spec.NodeName], err = ReadEvents(bytes.NewReader(b)); err != nil {
+				why = strings.TrimPrefix(fmt.Sprintf("%s; the log of Pod %s: %v", why, p.Name, err), "; ")
+			}
+			if k.unread == nil {
+				k.unread = map[types.UID]string{}
+			}
+			k.unread[p.UID] = why
 			k.r.NoteSelfChecks(p.Spec.NodeName, records[p.Spec.NodeName])
 		}
+		name := prefix + p.Labels["app.kubernetes.io/name"] + "-" + p.Spec.NodeName
+		k.save(runjson.ID(name), "component-log", "logs/"+name+".log", b)
 	}
 	for _, w := range k.c.Workers {
 		b, err := k.c.Exec(w, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-precise")

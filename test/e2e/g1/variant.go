@@ -324,13 +324,17 @@ func (r *VariantRun) SaveWaitError(dir string, id runjson.ID, err error) error {
 	return r.Save(dir, id, "harness-log", string(id)+".txt", []byte(err.Error()+"\n"))
 }
 
+// nodeLogs is the kind of the observation that every kind run of a G1 case
+// has of the logs of dra-voip-node.
+const nodeLogs = "dra-voip-node-logs"
+
 // Judge sets the verdict from the observations. A case's precondition,
 // the observation whose kind ends in -precondition, decides it when it is
 // a fail or void; otherwise a fail makes it FAIL and a void INVALID, but
 // for one of unreached. A result that is not a known one counts as a void,
 // and a fail or void without a reason counts too. A run in which nothing
-// holds does not pass. The cause of a FAIL or an INVALID is unknown until
-// looked into.
+// holds, or only nodeLogs, does not pass. The cause of a FAIL or an INVALID
+// is unknown until looked into.
 func (r *VariantRun) Judge() {
 	obs := r.Observations
 	if i := slices.IndexFunc(obs, func(o Observation) bool {
@@ -347,7 +351,7 @@ func (r *VariantRun) Judge() {
 		}
 		switch o.Result {
 		case "holds":
-			held = true
+			held = held || o.Kind != nodeLogs
 		case "fail":
 			fails = append(fails, why...)
 		case "void":
