@@ -23,7 +23,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -157,7 +156,7 @@ func readKeys(dir string) (Keys, error) {
 func readJournal(dir string) ([]journal.Record, string) {
 	rs, err := journal.Records(filepath.Join(dir, "ng.journal"))
 	if err != nil {
-		return rs, "ng.journal: " + strings.ReplaceAll(err.Error(), dir+"/", "")
+		return rs, "ng.journal: " + inRun(dir, err)
 	}
 	return rs, ""
 }

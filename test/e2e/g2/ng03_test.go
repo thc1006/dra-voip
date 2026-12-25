@@ -182,6 +182,8 @@ func TestNG03CutFile(t *testing.T) {
 		want   []runjson.JudgmentResult
 	}{
 		{"the port-forward's record", func(*Through) {}, func(t *testing.T, dir string) { cutBytes(t, dir, "connect-port-forward.txt", 1) }, []runjson.JudgmentResult{"void", "holds"}},
+		{"no Deployment of Kamailio", func(*Through) {}, missing("kamailio.json"), []runjson.JudgmentResult{"holds", "holds"}},
+		{"no sockets, the offer refused", offerRefused, missing("kamailio-sockets.txt"), []runjson.JudgmentResult{"holds", "fail"}},
 		{"no replies", func(*Through) {}, missing("ngsend.jsonl"), []runjson.JudgmentResult{"holds", "void"}},
 		{"empty replies", func(*Through) {}, empty("ngsend.jsonl"), []runjson.JudgmentResult{"holds", "void"}},
 		{"the delete's reply cut", func(*Through) {}, func(t *testing.T, dir string) { cutBytes(t, dir, "ngsend.jsonl", 9) }, []runjson.JudgmentResult{"holds", "void"}},
