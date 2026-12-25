@@ -20,8 +20,8 @@
 # scripts that only write records and a fake podman and docker, whose load
 # gives an image the ID FAKE_ID, or else the ID its record has, and whose
 # image inspect fails when FAKE_ID is none. docker prints sha256: before an
-# ID and its node image build keeps no archive. Set VERBOSE=1 to print
-# passing checks too.
+# ID and its node image build keeps no archive. The RTPengine build fails
+# when FAKE_BUILD_FAIL is set. Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -48,6 +48,7 @@ jq -n --arg sum "${sum%% *}" '{image: "localhost/dra-voip/kind-node:v1", imageID
 FAKE
 cat >"$tree/hack/build-images.sh" <<'FAKE'
 #!/usr/bin/env bash
+[[ -z ${FAKE_BUILD_FAIL:-} ]] || exit 1
 mkdir -p "$(dirname "$0")/../_output/images"
 echo '{"image": "localhost/dra-voip/rtpengine:mr1", "imageID": "id-rtpengine"}' >"$(dirname "$0")/../_output/images/$1.json"
 FAKE
@@ -188,6 +189,10 @@ run keep "$kept"
 check "keep refuses an untracked build file" has "?? images/rtpengine/new.patch"
 check "keep of an untracked file writes no inputs" test ! -e "$kept/inputs"
 rm "$tree/images/rtpengine/new.patch"
+run keep "$kept"
+FAKE_BUILD_FAIL=1 run keep "$kept"
+check "keep fails when a build fails" test "$rc" -ne 0
+check "keep that fails in a build leaves no older inputs" test ! -e "$kept/inputs"
 
 # A git that cannot list HEAD's files.
 run keep "$kept"

@@ -74,6 +74,8 @@ keep() {
     fi
     lines+=("$name $(inputs "$name") $runtime")
   done
+  # The builds below replace the images an older inputs line vouches for.
+  rm -f "$1/inputs"
   mkdir -p "$1/kind-node" "$1/rtpengine"
   "$root/hack/kind/build-node-image.sh" "$1/kind-node"
   # With docker the build keeps no archive.
