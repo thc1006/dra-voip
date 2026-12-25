@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,9 +39,11 @@ const coolingLimit = time.Minute
 // F04 judges the cooling variant of test/e2e/g3/f04.sh in dir with G1's
 // cooling-inbound: the injector's RTP to relay-1's old port is the
 // injection, made while relay-1's block cooled. A block that the record
-// leaves Cooling fails the run only if the slice showed it Available before
-// the record was read, or still Cooling after coolingLimit, and voids it
-// otherwise.
+// leaves Cooling fails the run only if the slice showed it Available or in
+// use before the record was read, or still Cooling after coolingLimit, and
+// voids it otherwise. One that the record quarantines fails it if the
+// record or the slice then shows it Available or in use, whatever the
+// injection did, and holds only if the slice last showed it Quarantined.
 func F04(dir string) ([]g1.Observation, error) {
 	var claim resourceapi.ResourceClaim
 	var quarantines v1alpha1.BlockQuarantineList
@@ -53,7 +56,13 @@ func F04(dir string) ([]g1.Observation, error) {
 		return nil, errors.New("claim-1.json: the claim has not one allocated device")
 	}
 	r := claim.Status.Allocation.Devices.Results[0]
-	c := g1.Cooled{Block: r.Device, Reason: "CoolingInbound", Quarantines: quarantines.Items}
+	c := g1.Cooled{Block: r.Device, Reason: "CoolingInbound"}
+	// The pool of a block is its node.
+	for _, q := range quarantines.Items {
+		if q.Spec.Node == r.Pool {
+			c.Quarantines = append(c.Quarantines, q)
+		}
+	}
 	for name, n := range map[string]*uint64{"counter-before.txt": &c.Before, "counter-after.txt": &c.After} {
 		b, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
@@ -77,7 +86,6 @@ func F04(dir string) ([]g1.Observation, error) {
 		return nil, fmt.Errorf("injector.txt: %w", err)
 	}
 	c.Sent = time.Unix(0, ns)
-	// The pool of a block is its node.
 	log, err := os.ReadFile(filepath.Join(dir, "summary", "node-"+r.Pool+".log"))
 	if err != nil {
 		return nil, err
@@ -85,36 +93,63 @@ func F04(dir string) ([]g1.Observation, error) {
 	if c.Record, err = g1.ReadEvents(bytes.NewReader(log)); err != nil {
 		return nil, err
 	}
+	var state string
+	var from, to, record int64
+	b, _ := os.ReadFile(filepath.Join(dir, "last-state.txt"))
+	read, _ := os.ReadFile(filepath.Join(dir, "record-read.txt"))
+	_, _ = fmt.Sscan(string(b), &state, &from, &to)
+	_, _ = fmt.Sscan(string(read), &record)
+	h := historyOf(c)
+	after := h.cooling.UnixNano() < from && from <= to
+	offered := after && slices.Contains([]string{"Available", "Prepared", "Starting", "Serving", "Draining"}, state)
+	last := strings.TrimSpace(string(b))
 	o := g1.CoolingInbound(c)
-	if since := stillCooling(c); o.Result == "fail" && !since.IsZero() {
-		var state string
-		var from, to, record int64
-		b, _ := os.ReadFile(filepath.Join(dir, "last-state.txt"))
-		r, _ := os.ReadFile(filepath.Join(dir, "record-read.txt"))
-		_, _ = fmt.Sscan(string(b), &state, &from, &to)
-		_, _ = fmt.Sscan(string(r), &record)
-		offered := state == "Available" && since.UnixNano() < from && from <= to && to < record
-		if !offered && (state != "Cooling" || time.Unix(0, from).Before(since.Add(coolingLimit))) {
-			o = g1.NewObservation(o.Kind, nil, []string{fmt.Sprintf("the record leaves %s Cooling since %s, and the slice showed it neither Available before the record's read at %q nor so %s later: last state %q",
-				c.Block, since.UTC(), strings.TrimSpace(string(r)), coolingLimit, strings.TrimSpace(string(b)))})
-		}
+	var fails, voids []string
+	if h.released != "" {
+		fails = append(fails, fmt.Sprintf("the record has %s Quarantined, then %s", c.Block, h.released))
+	}
+	switch {
+	case h.quarantined && offered:
+		fails = append(fails, fmt.Sprintf("the record has %s Quarantined, and the slice showed it in use or Available: %q", c.Block, last))
+	case o.Result == "holds" && (state != "Quarantined" || !after):
+		voids = append(voids, fmt.Sprintf("the slice did not show %s Quarantined after Cooling began at %s: last state %q", c.Block, h.cooling.UTC(), last))
+	case o.Result == "fail" && !h.left && (!offered || to >= record) && (state != "Cooling" || time.Unix(0, from).Before(h.cooling.Add(coolingLimit))):
+		o = g1.NewObservation(o.Kind, nil, []string{fmt.Sprintf("the record leaves %s Cooling since %s, and the slice did not show it Available or in use before the record's read at %q, nor Cooling %s later: last state %q",
+			c.Block, h.cooling.UTC(), strings.TrimSpace(string(read)), coolingLimit, last)})
+	}
+	if len(fails)+len(voids) > 0 {
+		reasons := o.Reasons
+		o = g1.NewObservation(o.Kind, fails, voids)
+		o.Reasons = append(o.Reasons, reasons...)
 	}
 	return []g1.Observation{o}, nil
 }
 
-// stillCooling returns when c's block went to Cooling, if that is the last
-// change of its state in the record.
-func stillCooling(c g1.Cooled) time.Time {
-	var since time.Time
+// history is what a record shows of a block from its first Cooling on:
+// when that began, whether the block left it, whether it left it for
+// Quarantined, and the state that it then left Quarantined for.
+type history struct {
+	cooling           time.Time
+	left, quarantined bool
+	released          string
+}
+
+func historyOf(c g1.Cooled) (h history) {
 	for _, e := range c.Record {
-		var d struct{ Block, To string }
+		var d struct{ Block, From, To string }
 		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.Block != c.Block {
 			continue
 		}
-		since = time.Time{}
-		if d.To == "Cooling" {
-			since = time.Unix(0, e.Realtime)
+		switch {
+		case h.cooling.IsZero():
+			if d.To == "Cooling" {
+				h.cooling = time.Unix(0, e.Realtime)
+			}
+		case !h.left:
+			h.left, h.quarantined = d.From == "Cooling", d.From == "Cooling" && d.To == "Quarantined"
+		case h.quarantined && h.released == "" && d.From == "Quarantined" && d.To != "Quarantined":
+			h.released = d.To
 		}
 	}
-	return since
+	return h
 }

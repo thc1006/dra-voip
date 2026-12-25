@@ -67,7 +67,7 @@ packets "$device" >"$out/counter-after.txt"
 log "the end of Cooling"
 # What follows is judged, so a block that stays Cooling does not stop the run.
 wait_for 90 'left_cooling "$device"' || true
-k get blockquarantines -o json >"$out/blockquarantines.json"
+read_quarantines "$device"
 mkdir -p "$out/summary"
 read_record node_log worker-a --all-containers >"$out/summary/node-worker-a.log"
 log "done"
