@@ -248,7 +248,7 @@ func TestM11KindRun(t *testing.T) {
 			}
 		})
 	}
-	for _, f := range []string{"fault-hits.log", "x-call-id", "hold.log", "r-epoch", "relay-R.log", "ng.journal", "rtpengine-argv", "r-block", "relay-pod.json", "quarantines.json",
+	for _, f := range []string{"fault-hits.log", "x-call-id", "hold.log", "r-epoch", "relay-R.log", "rtpengine-argv", "r-block", "relay-pod.json", "quarantines.json",
 		"leaked-faults"} {
 		dir := kindRun(t, "m11")
 		if err := os.Remove(filepath.Join(dir, f)); err != nil {

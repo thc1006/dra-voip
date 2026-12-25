@@ -26,6 +26,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 )
 
 // Replaced is what a run of M17's replaced variant left: NG05's evidence,
@@ -93,10 +94,13 @@ func M17Replaced(r Replaced) g1.Observation {
 func M17Ends(r Replaced) g1.Observation {
 	var fails, voids []string
 	want := []journal.Kind{journal.Request, journal.Unknown, journal.TombstoneSet, journal.Terminated}
+	if r.JournalCut != nil {
+		voids = append(voids, r.JournalCut.Error())
+	}
 	n := len(r.Journal)
-	if n < len(want) || !slices.EqualFunc(r.Journal[n-len(want):], want, func(rec journal.Record, k journal.Kind) bool {
+	if g2.ReadToEnd(r.Journal, r.JournalCut) && (n < len(want) || !slices.EqualFunc(r.Journal[n-len(want):], want, func(rec journal.Record, k journal.Kind) bool {
 		return rec.Kind == k && (k == journal.Terminated || rec.CallID == r.Call)
-	}) {
+	})) {
 		fails = append(fails, fmt.Sprintf("the journal does not end with %v of %s", want, r.Call))
 	}
 	if r.Relay.State.Terminated == nil {

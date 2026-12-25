@@ -27,6 +27,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
@@ -44,6 +45,7 @@ type Killed struct {
 	Port        uint16
 	Hold        []HoldEvent
 	Journal     []journal.Record
+	JournalCut  error // why Journal is not whole
 	Started     int
 	// Cut is why R's log is not whole.
 	Cut error
@@ -150,6 +152,9 @@ func NG05Ended(k Killed) g1.Observation {
 	if slices.ContainsFunc(k.Journal, func(r journal.Record) bool { return r.Kind == journal.Reply && r.CallID == k.Call }) {
 		fails = append(fails, "the journal has a Reply for "+k.Call)
 	}
+	if k.JournalCut != nil {
+		voids = append(voids, k.JournalCut.Error())
+	}
 	switch {
 	case k.Started == 0:
 		voids = append(voids, "R's log has no rtpengine started line")
@@ -196,9 +201,7 @@ func readKilled(dir, point string) (Killed, error) {
 	if k.Hold, err = ReadHold(filepath.Join(dir, "hold.log")); err != nil {
 		return Killed{}, err
 	}
-	if k.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
-		return Killed{}, err
-	}
+	k.Journal, k.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
 	relayLog, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
 	if err != nil {
 		return Killed{}, err

@@ -21,6 +21,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/internal/journal"
 )
 
 // M17's replaced and before-child variants are each judged by their gate
@@ -34,6 +36,10 @@ func TestM17ByVariant(t *testing.T) {
 	}{{"replaced", "m17", true}, {"before-child", "m17bc", true}, {"listen", "m17", false}} {
 		dir := filepath.Join(t.TempDir(), tc.variant)
 		if err := os.CopyFS(dir, os.DirFS(filepath.Join("..", "g2", "gatefault", "testdata", tc.fixture))); err != nil {
+			t.Fatal(err)
+		}
+		// testdata keeps only the journal's start, before its zeros.
+		if err := os.Truncate(filepath.Join(dir, "ng.journal"), journal.Size); err != nil {
 			t.Fatal(err)
 		}
 		obs, err := Judges["M17"](dir)

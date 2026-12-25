@@ -109,6 +109,8 @@ func TestNG05(t *testing.T) {
 		{"acknowledged", "FAIL", "acknowledged the gate's bytes", func(k *Killed) { k.Segments[4].ACK, k.Segments[4].Ack = true, 140 }},
 		{"other connection", "FAIL", "another connection", func(k *Killed) { k.Segments[3].Src = netip.MustParseAddrPort("127.0.0.1:40001") }},
 		{"reply journaled", "FAIL", "Reply for x1", func(k *Killed) { k.Journal[1].Kind = journal.Reply }},
+		{"journal cut", "INVALID", "journal cut", func(k *Killed) { k.JournalCut = errJournalCut }},
+		{"reply journaled, journal cut", "FAIL", "Reply for x1", func(k *Killed) { k.Journal[1].Kind, k.JournalCut = journal.Reply, errJournalCut }},
 		{"second RTPengine", "FAIL", "2 rtpengine started", func(k *Killed) { k.Started = 2 }},
 		{"backend.pcap unreadable", "INVALID", "backend.pcap ends inside a record", func(k *Killed) {
 			k.Segments, k.SegmentsErr = nil, errors.New("backend.pcap ends inside a record")

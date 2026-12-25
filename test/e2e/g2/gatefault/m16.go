@@ -46,6 +46,7 @@ type Lost struct {
 	Backend    []ngstream.Direction
 	BackendErr error
 	Journal    []journal.Record
+	JournalCut error // why Journal is not whole
 	Kept
 }
 
@@ -88,8 +89,12 @@ func M16Ended(l Lost) g1.Observation {
 	case r.Value["result"] != "ok":
 		voids = append(voids, fmt.Sprintf("RTPengine answered %s's offer %v, not ok", l.Call, r.Value["result"]))
 	}
+	if l.JournalCut != nil {
+		voids = append(voids, l.JournalCut.Error())
+	}
 	n := len(l.Journal)
 	switch {
+	case !g2.ReadToEnd(l.Journal, l.JournalCut): // void already
 	case n == 0 || l.Journal[n-1].Kind != journal.Terminated:
 		fails = append(fails, "the journal does not end in a termination record: the gate did not end")
 	case !strings.Contains(l.Journal[n-1].Result, "i/o timeout"):
@@ -108,9 +113,12 @@ func M16Ended(l Lost) g1.Observation {
 
 // M16Journal judges m16-journal: X's offer has an unknown outcome and a
 // tombstone, no reply and no tombstone cleared, and nothing follows the
-// termination.
+// termination. A journal that is not whole voids it.
 func M16Journal(l Lost) g1.Observation {
-	var fails []string
+	var fails, voids []string
+	if l.JournalCut != nil {
+		voids = append(voids, l.JournalCut.Error())
+	}
 	kinds := map[journal.Kind]bool{}
 	for i, r := range l.Journal {
 		if r.Kind == journal.Terminated && i < len(l.Journal)-1 {
@@ -125,11 +133,11 @@ func M16Journal(l Lost) g1.Observation {
 		name string
 		want bool
 	}{{journal.Unknown, "Unknown", true}, {journal.TombstoneSet, "TombstoneSet", true}, {journal.Reply, "Reply", false}, {journal.TombstoneClear, "TombstoneClear", false}} {
-		if kinds[k.kind] != k.want {
+		if kinds[k.kind] != k.want && (kinds[k.kind] || g2.ReadToEnd(l.Journal, l.JournalCut)) {
 			fails = append(fails, fmt.Sprintf("the journal has %s for %s: %v, want %v", k.name, l.Call, kinds[k.kind], k.want))
 		}
 	}
-	return g1.NewObservation("m16-journal", fails, nil)
+	return g1.NewObservation("m16-journal", fails, voids)
 }
 
 // quarantined judges an observation of kind: R's block has a
@@ -247,9 +255,7 @@ func M16(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	l.Backend, l.BackendErr = CountedBackend(dir)
-	if l.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
-		return nil, err
-	}
+	l.Journal, l.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
 	if l.Kept, err = readKept(dir); err != nil {
 		return nil, err
 	}

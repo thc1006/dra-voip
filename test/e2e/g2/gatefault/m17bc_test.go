@@ -77,6 +77,10 @@ func TestM17BeforeChild(t *testing.T) {
 			s.Journal = append([]journal.Record{{Seq: 1, Kind: journal.Request, CallID: "x1"}}, s.Journal...)
 		}},
 		{"no termination", "FAIL", "no termination", func(s *Squatted) { s.Journal = nil }},
+		{"journal cut", "INVALID", "journal cut", func(s *Squatted) { s.Journal, s.JournalCut = nil, errJournalCut }},
+		{"served a call, journal cut", "FAIL", "of kind", func(s *Squatted) {
+			s.Journal, s.JournalCut = []journal.Record{{Seq: 1, Kind: journal.Request, CallID: "x1"}}, errJournalCut
+		}},
 		{"the node's scan first", "INVALID", "scan found the squatter first", func(s *Squatted) {
 			s.Journal, s.Quarantines[0].Spec.Reason = nil, "ForeignSocket"
 			s.Events = append(s.Events, epochReady("e2"))

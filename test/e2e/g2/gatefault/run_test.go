@@ -19,6 +19,7 @@ package gatefault
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
@@ -192,6 +194,10 @@ func kindRun(t *testing.T, name string) string {
 	if err := os.CopyFS(dir, os.DirFS(filepath.Join("testdata", name))); err != nil {
 		t.Fatal(err)
 	}
+	// testdata keeps only the journal's start, before its zeros.
+	if err := os.Truncate(filepath.Join(dir, "ng.journal"), journal.Size); err != nil {
+		t.Fatal(err)
+	}
 	var pod corev1.Pod
 	if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
 		t.Fatal(err)
@@ -229,4 +235,80 @@ func kinds(obs []g1.Observation) []string {
 		s = append(s, o.Kind+" "+string(o.Result))
 	}
 	return s
+}
+
+var errJournalCut = errors.New("journal cut")
+
+// A journal that is missing or cut voids the rows that read it, but hides
+// no violation that another file shows, in tc.file with text.
+func TestCutJournal(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		judge      func(string) ([]g1.Observation, error)
+		rows       []string // that read the journal
+		file, text string
+		failed     string // the row that text fails
+	}{
+		{"m10", M10, []string{"m10-refused", "m10-barrier"}, "gate.pcap", "the relay drain?", "m10-refused"},
+		{"m11", M11, []string{"m11-held", "m11-one-point"}, "rtpengine-argv", "rtpengine --max-sessions=1", "m11-one-point"},
+		{"m16", M16, []string{"m16-gate-ends", "m16-journal"}, "quarantines.json", "{}", "m16-quarantined"},
+		{"m17", M17, []string{"m17v2-ends"}, "quarantines.json", "{}", "m17v2-quarantined"},
+		{"m17bc", M17BeforeChild, []string{"m17bc-refused"}, "quarantines.json", "{}", "m17bc-quarantined"},
+		{"ng05", NG05, []string{"ng05-ended"}, "quarantines.json", "{}", "ng05-quarantined"},
+	} {
+		dir := kindRun(t, tc.name)
+		file := filepath.Join(dir, "ng.journal")
+		judged := func(name string) []string {
+			t.Helper()
+			obs, err := tc.judge(dir)
+			if err != nil {
+				t.Fatalf("%s, %s: %v", tc.name, name, err)
+			}
+			return kinds(obs)
+		}
+		check := func(name string) []string {
+			t.Helper()
+			if err := os.Truncate(file, journal.Size); err != nil {
+				t.Fatal(err)
+			}
+			whole := judged(name)
+			want := slices.Clone(whole)
+			for i, w := range want {
+				if kind, ok := strings.CutSuffix(w, " holds"); ok && slices.Contains(tc.rows, kind) {
+					want[i] = kind + " void"
+				}
+			}
+			// 4096 bytes have all the records, 100 not the first.
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range []int64{4096, 100, 0, -1} {
+				if n < 0 {
+					err = os.Remove(file)
+				} else {
+					err = os.Truncate(file, n)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := judged(name); !slices.Equal(got, want) {
+					t.Errorf("%s, %s, %d bytes of the journal: %q, want %q", tc.name, name, n, got, want)
+				}
+			}
+			if err := os.WriteFile(file, b[:4096], 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return whole
+		}
+		check("as run")
+		if tc.name == "m10" {
+			rewrite(t, filepath.Join(dir, tc.file), "the relay drains", tc.text)
+		} else if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if whole := check(tc.failed + " failed"); !slices.Contains(whole, tc.failed+" fail") {
+			t.Errorf("%s with %s changed: %q, want %s fail", tc.name, tc.file, whole, tc.failed)
+		}
+	}
 }

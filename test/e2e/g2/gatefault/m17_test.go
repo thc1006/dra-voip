@@ -74,6 +74,8 @@ func TestM17(t *testing.T) {
 		{"no Unknown", "FAIL", "does not end with", func(r *Replaced) { r.Journal[1].Kind = journal.Request }},
 		{"not ended", "FAIL", "does not end with", func(r *Replaced) { r.Journal = r.Journal[:3] }},
 		{"another call", "FAIL", "does not end with", func(r *Replaced) { r.Journal[2].CallID = "x2" }},
+		{"journal cut", "INVALID", "journal cut", func(r *Replaced) { r.Journal, r.JournalCut = r.Journal[:3], errJournalCut }},
+		{"another call, journal cut after its end", "FAIL", "does not end with", func(r *Replaced) { r.Journal[2].CallID, r.JournalCut = "x2", errJournalCut }},
 		{"container running", "FAIL", "did not end", func(r *Replaced) { r.Relay.State.Terminated = nil }},
 		{"second RTPengine", "FAIL", "2 rtpengine started", func(r *Replaced) { r.Started = 2 }},
 		{"no RTPengine start in the log", "INVALID", "no rtpengine started line", func(r *Replaced) { r.Started = 0 }},
