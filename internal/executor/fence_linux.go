@@ -98,7 +98,7 @@ func (e *Executor) checkTerm(ctx context.Context, r *Record, ct *v1alpha1.Contro
 		why, now = fmt.Sprintf("the ControlTerm is not the one of the committed term %d", r.Term), "its term"
 	}
 	err = errors.Join(err, e.closeAdmission(ctx, fmt.Errorf("%s; %s is %d now", why, now, ct.Spec.Term), "TermBehind",
-		why+"; new calls get 503 until an administrator recovers it",
+		why+"; new calls get 503 until an administrator recovers it; if it then stays Closed, restart Kamailio's container",
 		why+" and auth_ready 0 is not confirmed; sets that are candidates may still admit new calls"))
 	if ct.Status.CommittedTerm == r.Term {
 		return err
