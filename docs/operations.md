@@ -231,9 +231,42 @@ Cooling.
    YAML or JSON on its input. *Not yet run from this guide.*
 
    When `add-block` refuses after it created the new blocks' SetAuthorities, after its wait
-   for them for example, those sets stay behind, with no block and no candidate. Delete
-   each with `kubectl delete setauthority set-<id>` before a plan uses its set id for
-   another member: `add-block` refuses a set whose member differs.
+   for them for example, those sets stay behind, with no block and no candidate. For
+   now, do not use the set id of one for another member, not even after a delete. To delete
+   one, disable the set first, and delete it once its status has the new revision and
+   `Matched`. *Not yet run from this guide.*
+
+   ```
+   kubectl get setauthority set-<id> -o json |
+     jq '.spec.disabled = true | .spec.revision += 1' | kubectl replace -f -
+   kubectl get setauthority set-<id> -o json | jq -c '[.spec.revision, .status.revision, .status.readBack]'
+   kubectl delete setauthority set-<id>
+   ```
+
+   Keep the SetAuthority of every other set, also once its block is retired: `retire` and
+   `add-block` read it. The API server refuses to delete one once the set had a relay. To
+   take a set out of use while it has one, find its block and its relay Pod:
+
+   ```
+   kubectl get relayepochs -o json |
+     jq -r '.items[] | select(.spec.setID == <id>) | [.spec.node, .spec.block, .spec.podUID, .status.node.phase] | @tsv'
+   kubectl get pods -A -o json |
+     jq -r '.items[] | select(.metadata.uid == "<podUID>") | [.metadata.namespace, .metadata.name] | @tsv'
+   ```
+
+   The first command also lists relays that ended: the set's present one has the phase
+   `Registrable` or `Draining`. Mark its block retired as in step 1, then delete its Pod. A
+   relay of protocol 2 drains for up to 570 seconds, then ends the calls that are left.
+   Once its phase is another, voip-controller clears both fields, and this prints `false`
+   or `null` for each:
+
+   ```
+   kubectl get setauthority set-<id> -o json | jq '.spec | {available, candidate}'
+   ```
+
+   If a field stays `true`, check that voip-controller runs and read its log. Once both are
+   `false` or `null`, and the node reports the block Retired, run `retire` again as in
+   step 2. *Not yet run from this guide.*
 
 If the API server goes away while `retire` runs, the command fails and the write may or
 may not have taken effect. Run it again once the API server answers: it prints that the

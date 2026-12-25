@@ -11,7 +11,7 @@ spec:
     resourceRules:
       - apiGroups: [dra.voip]
         apiVersions: ["*"]
-        operations: [CREATE, UPDATE]
+        operations: [CREATE, UPDATE, DELETE]
         resources: [setauthorities, setauthorities/status]
   variables:
     - name: isAdmin
@@ -35,6 +35,9 @@ spec:
       message: only an administrator retires a set
     - expression: request.operation != 'UPDATE' || object.?status == oldObject.?status || {{ include "dra-voip.isExecutor" . }}
       message: only the Kamailio executor writes the status of a SetAuthority
+    # The CRD keeps spec.epoch once a relay set it.
+    - expression: request.operation != 'DELETE' || !has(oldObject.spec.epoch)
+      message: the SetAuthority of a set that had a relay cannot be deleted
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
