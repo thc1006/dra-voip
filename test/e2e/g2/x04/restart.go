@@ -18,16 +18,21 @@ package x04
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
 // identityKinds are the first words of the lines of the driver's
@@ -36,20 +41,139 @@ var identityKinds = []string{"relay", "rtpengine", "gate"}
 
 // RestartIdentity judges x04-a-restart-identity: relay A kept its
 // voip-relay, RTPengine and gate socket while dra-voip-node on worker-a
-// restarted in one boot, and A's epoch did not end or change to or from
-// Draining. A changed item fails it. It is void without a second node
-// process in that boot, a readable identity or a state.db after the
-// restart, and until the relays' connections to the new process are
-// judged.
+// restarted in one boot, both relays connected to the new process before
+// row 9, and A's epoch did not end or change to or from Draining. It is
+// void without a second node process in that boot, a readable identity,
+// the relays' logs or a state.db after the restart; a fail that the
+// others show stands.
 func RestartIdentity(dir, variant string) (g1.Observation, error) {
 	fails, voids := keptAcrossRestart(dir, "relay-a")
-	f, v, err := epochKept(dir, variant)
-	if err != nil {
-		v = append(v, g0a.MaskText(dir, err.Error()))
+	record, _ := workerRecord(dir) // its error is in voids
+	for _, judge := range []func() ([]string, []string, error){
+		func() ([]string, []string, error) { return reconnected(dir, record) },
+		func() ([]string, []string, error) { return epochKept(dir, variant) },
+	} {
+		f, v, err := judge()
+		if err != nil {
+			v = append(v, g0a.MaskText(dir, err.Error()))
+		}
+		fails, voids = append(fails, f...), append(voids, v...)
 	}
-	fails, voids = append(fails, f...), append(voids, v...)
-	voids = append(voids, "whether the relays connected to the new node process is not judged yet")
 	return g1.NewObservation("x04-a-restart-identity", fails, voids), nil
+}
+
+// reconnected judges that each relay was back before row 9 at the last
+// node process that began by then, in row 8: the relay's log has a
+// connection since that process's first event, and record has one of the
+// relay's claim and epoch. A relay fails only if its log has no broken
+// line, goes on past row 9, names that epoch and has no connection,
+// record has none, and the driver did not stall. The rest is void: the
+// relay logs a connection also when the node never accepts it, and the
+// node records none that it could not check.
+func reconnected(dir string, record []events.Event) (fails, voids []string, err error) {
+	if len(record) == 0 {
+		return nil, nil, errors.New("worker-a's record has no event")
+	}
+	steps, at, errSteps := stepTimes(dir)
+	i := slices.Index(steps, "row 9")
+	if i < 0 {
+		return nil, nil, errors.Join(errSteps, errors.New("steps.txt has no row 9"))
+	}
+	first := 0
+	for j, e := range record[1:] {
+		if e.Process != record[j].Process && !time.Unix(0, e.Realtime).After(at[i]) {
+			first = j + 1
+		}
+	}
+	if first == 0 {
+		return nil, nil, errors.New("no relay can be back without a second node process before row 9")
+	}
+	// The relays log milliseconds.
+	in := lab.Window{From: time.Unix(0, record[first].Realtime).Truncate(time.Millisecond), To: at[i]}
+	if j := slices.Index(steps, "row 8"); j < 0 || in.From.Before(at[j]) {
+		voids = append(voids, "worker-a's record or steps.txt does not show that a node process began in row 8")
+	}
+	var claims map[string]string
+	if err := g2.ReadJSON(dir, "claims.json", &claims); err != nil {
+		return nil, nil, err
+	}
+	stalls, err := Stalls(filepath.Join(dir, "heartbeat.txt"), in.To)
+	if err != nil {
+		return nil, nil, err
+	}
+	stalled := slices.ContainsFunc(stalls, func(w lab.Window) bool { return w.From.Before(in.To) && w.To.After(in.From) })
+	for _, r := range []string{"a", "b"} {
+		relay := "relay-" + r
+		if claims[r] == "" {
+			voids = append(voids, "claims.json has no claim of "+relay)
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "log-"+relay+".log"))
+		if err != nil {
+			voids = append(voids, g0a.MaskText(dir, err.Error()))
+			continue
+		}
+		at, epoch, end, broken := connections(b, claims[r])
+		dialed := slices.ContainsFunc(at, func(t time.Time) bool { return !t.Before(in.From) && !t.After(in.To) })
+		recorded := slices.ContainsFunc(record[first:], func(e events.Event) bool {
+			return accepted(e, claims[r], epoch) && !time.Unix(0, e.Realtime).After(in.To)
+		})
+		why := relay + " did not connect to the new node process before row 9"
+		switch {
+		case dialed && recorded:
+		case recorded:
+			voids = append(voids, fmt.Sprintf("the new node process recorded a connection of %s before row 9, but its log has none", relay))
+		case epoch == "": // so recorded says nothing
+			voids = append(voids, fmt.Sprintf("%s's log does not name the epoch of its claim", relay))
+		case dialed:
+			voids = append(voids, fmt.Sprintf("the new node process recorded no connection of %s's epoch before row 9", relay))
+		case !end.After(in.To):
+			voids = append(voids, why+", but its log ends before that")
+		case broken:
+			voids = append(voids, why+", but its log has a broken line")
+		case stalled:
+			voids = append(voids, why+", but the driver stalled")
+		default:
+			fails = append(fails, why)
+		}
+	}
+	return fails, voids, errSteps
+}
+
+// accepted reports whether e is dra-voip-node's record that the relay that
+// holds epoch for claim connected.
+func accepted(e events.Event, claim, epoch string) bool {
+	var d struct{ Claim, Epoch string }
+	return e.Kind == "relay-connected" && json.Unmarshal(e.Data, &d) == nil && d.Claim == claim && d.Epoch == epoch && epoch != ""
+}
+
+// otherLine is a whole line of RTPengine's, or of voip-relay's exit error.
+var otherLine = regexp.MustCompile(`^(\[\d+\.\d{6}\] \w+: |voip-relay run: ).*\n$`)
+
+// connections returns when voip-relay's log says it connected to
+// dra-voip-node, the epoch it says it holds for claim, the time of its
+// last line, and whether a line is broken: with an open quote, or without
+// a time or msg= and not an otherLine.
+func connections(log []byte, claim string) (at []time.Time, epoch string, end time.Time, broken bool) {
+	for l := range bytes.Lines(log) {
+		ts, rest, _ := strings.Cut(strings.TrimPrefix(string(l), "time="), " ")
+		t, err := time.Parse(time.RFC3339Nano, ts)
+		if err != nil {
+			broken = broken || !otherLine.Match(l)
+			continue
+		}
+		broken = broken || !strings.Contains(rest, " msg=") || (strings.Count(rest, `"`)-strings.Count(rest, `\"`))%2 != 0
+		end = t
+		if strings.Contains(rest, `msg="connected to dra-voip-node"`) {
+			at = append(at, t)
+		}
+		if f := strings.Fields(rest); strings.Contains(rest, `msg="holding an epoch"`) && slices.Contains(f, "claim="+claim) {
+			if i := slices.IndexFunc(f, func(w string) bool { return strings.HasPrefix(w, "epoch=") }); i >= 0 {
+				epoch = strings.TrimPrefix(f[i], "epoch=")
+			}
+		}
+	}
+	return at, epoch, end, broken
 }
 
 // epochKept judges A's epoch in state-restarted.db, worker-a's state.db
