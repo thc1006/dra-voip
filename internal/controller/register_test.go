@@ -153,6 +153,7 @@ func TestRegister(t *testing.T) {
 		listed string // the phase in the list, when it differs from the read
 		phase  string
 		pod    *corev1.Pod
+		drain  bool
 		set    func(*v1alpha1.SetAuthoritySpec)
 		writes []v1alpha1.SetAuthoritySpec
 		log    string
@@ -199,6 +200,7 @@ func TestRegister(t *testing.T) {
 			*s = registered(5, 3)
 			s.Drained = true
 		}},
+		{name: "asked to drain", phase: "Registrable", pod: readyPod(), drain: true, set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) }},
 		{name: "Ready, ended since the list", listed: "Registrable", phase: "Ended", pod: readyPod(),
 			set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) }, log: `RelayEpoch re-1 is \"Ended\" now`},
 		{name: "no Pod", phase: "Registrable", log: "no Pod of UID " + podUID + " on node worker-a"},
@@ -208,6 +210,7 @@ func TestRegister(t *testing.T) {
 		{name: "ended since the list", listed: "Registrable", phase: "Ended", pod: runningPod(), log: `RelayEpoch re-1 is \"Ended\" now`},
 	} {
 		epochs := &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(c.phase)}}
+		epochs.items[0].Spec.Drain.Requested = c.drain
 		if c.listed != "" {
 			epochs.listed = []v1alpha1.RelayEpoch{relayEpoch(c.listed)}
 		}

@@ -638,7 +638,7 @@ func TestDrainNode(t *testing.T) {
 			t.Fatalf("%s: conditions %q, drained %q, set writes %+v; want %q, %q and one write", c.name, got, drained(epochs), sets.writes, want, c.drained)
 		}
 	}
-	if got, want := reqs.items[0].Status.Conditions[2].Message, "4 of 4 relays on node worker-a were asked to drain"; got != want {
+	if got, want := reqs.items[0].Status.Conditions[2].Message, "4 of 4 relays on node worker-a drain"; got != want {
 		t.Errorf("Draining says %q, want %q", got, want)
 	}
 }
@@ -651,9 +651,9 @@ func TestDrainNodeConditions(t *testing.T) {
 		cordoned, noNode     bool
 	}{
 		{name: "cordoned", cordoned: true, conds: "Accepted=True NodeFound, NodeNotCordoned=False Cordoned, Draining=False DrainRequested",
-			message: "0 of 1 relays on node worker-a were asked to drain"},
+			message: "0 of 1 relays on node worker-a drain"},
 		{name: "not cordoned", conds: "Accepted=True NodeFound, NodeNotCordoned=True Schedulable, Draining=False DrainRequested",
-			message: "0 of 1 relays on node worker-a were asked to drain"},
+			message: "0 of 1 relays on node worker-a drain"},
 		{name: "no node", noNode: true, conds: "Refused=True TargetGone", message: "no node worker-a"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -688,6 +688,48 @@ func TestDrainNodeNoRelays(t *testing.T) {
 		if got, msg := conditions(reqs), conds[len(conds)-1].Message; got != want || msg != "no relay runs on node worker-a" {
 			t.Errorf("conditions %q, last %q; want %q, %q", got, msg, want, "no relay runs on node worker-a")
 		}
+	}
+}
+
+// A node's request that reports its relays as draining goes on doing so
+// while a relay's set cannot be read.
+func TestDrainNodeSetUnread(t *testing.T) {
+	d, reqs, epochs, sets := nodeDrainer(true, "Draining")
+	epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+	sets.sets["set-7"].Spec.Candidate = false
+	failing := &failingSets{fakeSets: sets}
+	d.Sets = failing
+	for _, err := range []error{nil, errors.New("etcdserver: request timed out"), nil} {
+		failing.err = err
+		d.sync(t.Context(), 5)
+		want := "Accepted=True NodeFound, NodeNotCordoned=False Cordoned, Draining=True DrainRequested"
+		if got := conditions(reqs); got != want {
+			t.Errorf("set read with %v: conditions %q, want %q", err, got, want)
+		}
+	}
+	// A later relay whose set cannot be read was not asked to drain.
+	later := unregistered(2, "worker-a", "Draining")
+	later.Spec.SetID = 8
+	epochs.items = append(epochs.items, later)
+	failing.err, failing.only = errors.New("etcdserver: request timed out"), "set-8"
+	d.sync(t.Context(), 5)
+	conds := reqs.items[0].Status.Conditions
+	if got := conds[len(conds)-1]; got.Status != metav1.ConditionFalse || got.Message != "1 of 2 relays on node worker-a drain" {
+		t.Errorf("with a later relay: %s=%s %q, want 1 of 2", got.Type, got.Status, got.Message)
+	}
+}
+
+// A deposed leader does not take the set of a relay asked to drain out of
+// the candidates, nor report the drain, once the set has a newer term.
+func TestDrainAskedDeposed(t *testing.T) {
+	d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(6, 4)
+		s.Candidate = true
+	})
+	epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+	d.sync(t.Context(), 5)
+	if got, want := conditions(reqs), "Accepted=True RelayEpochFound"; got != want || len(sets.writes) != 0 {
+		t.Errorf("conditions %q, set writes %+v; want %q and none", got, sets.writes, want)
 	}
 }
 
@@ -748,7 +790,7 @@ func TestDrainEndCalls(t *testing.T) {
 		{name: "written by a newer leader", set: out(6, 6, 0), asks: []int64{1}},
 		// A request that asks no end of calls writes no set.
 		{name: "none asked, set of a deposed leader", set: out(4, 6, 0), asks: []int64{0}},
-		{name: "a candidate", set: candidate, asks: []int64{1}},
+		{name: "a candidate", set: candidate, asks: []int64{1, 1}, writes: []v1alpha1.SetAuthoritySpec{out(5, 6, 0), out(5, 7, 1)}},
 		{name: "the set of another epoch", set: epoch2, asks: []int64{1}},
 		{name: "the set of another claim", set: claim2, asks: []int64{1}},
 	} {
@@ -985,14 +1027,54 @@ func TestDrainRecordsNodeUpgrade(t *testing.T) {
 	}
 }
 
+// The set of a relay asked to drain leaves the candidates before the
+// drain is reported, with a request and without one.
+func TestDrainAskedLeavesCandidates(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		target v1alpha1.DrainTarget // none: no request
+		conds  []string             // after each pass
+	}{
+		{"a relay", v1alpha1.DrainTarget{Relay: v1alpha1.RelayRef{Namespace: "voip-ns1", Name: "relay-1", UID: podUID}},
+			[]string{"Accepted=True RelayEpochFound", "Accepted=True RelayEpochFound, Draining=True DrainRequested"}},
+		{"a node", v1alpha1.DrainTarget{Node: "worker-a"},
+			[]string{"Accepted=True NodeFound, NodeNotCordoned=True Schedulable, Draining=False DrainRequested",
+				"Accepted=True NodeFound, NodeNotCordoned=True Schedulable, Draining=True DrainRequested"}},
+		{"no request", v1alpha1.DrainTarget{}, []string{"", ""}},
+	} {
+		d, reqs, epochs, sets := newDrainer("Registrable", func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 4)
+			s.Candidate = true
+		})
+		epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+		d.Nodes = fake.NewClientset(workerA(corev1.ConditionTrue)).CoreV1()
+		reqs.items[0].Spec.Target = c.target
+		if c.target == (v1alpha1.DrainTarget{}) {
+			reqs.items = nil
+		}
+		want := registered(5, 5)
+		want.Drained = true
+		for i, conds := range c.conds {
+			d.sync(t.Context(), 5)
+			if !slices.Equal(sets.writes, []v1alpha1.SetAuthoritySpec{want}) {
+				t.Errorf("%s, pass %d: set writes %+v, want %+v", c.name, i+1, sets.writes, want)
+			}
+			if reqs.items != nil && conditions(reqs) != conds {
+				t.Errorf("%s, pass %d: conditions %q, want %q", c.name, i+1, conditions(reqs), conds)
+			}
+		}
+	}
+}
+
 // failingSets fails each Get with err while it is set.
 type failingSets struct {
 	*fakeSets
-	err error
+	err  error
+	only string // the set to fail for, all if empty
 }
 
 func (f *failingSets) Get(ctx context.Context, name string) (*v1alpha1.SetAuthority, error) {
-	if f.err != nil {
+	if f.err != nil && (f.only == "" || f.only == name) {
 		return nil, f.err
 	}
 	return f.fakeSets.Get(ctx, name)
@@ -1005,7 +1087,7 @@ func TestDrainEndedReadsReport(t *testing.T) {
 	timeout := errors.New("etcdserver: request timed out")
 	d, reqs, epochs, sets := newDrainer("Ended", nil)
 	epochs.items[0].Status.Node.EndReason = "PlannedEnd"
-	d.Sets = &failingSets{sets, timeout}
+	d.Sets = &failingSets{fakeSets: sets, err: timeout}
 	d.sync(t.Context(), 5)
 	if got := conditions(reqs); got != "Accepted=True RelayEpochFound, Completed=True PlannedEnd" {
 		t.Errorf("not asked: conditions %q, want Completed without a read of the set", got)
@@ -1015,7 +1097,7 @@ func TestDrainEndedReadsReport(t *testing.T) {
 	epochs.items[0].Status.Node.EndReason = "PlannedEnd"
 	reqs.items[0].Spec.EndCalls = 1
 	sets.sets["set-7"].Status.EndCalls = v1alpha1.EndCallsStatus{EndCalls: 1, Epoch: epoch, Result: "Done", Ended: 2}
-	fs := &failingSets{sets, timeout}
+	fs := &failingSets{fakeSets: sets, err: timeout}
 	d.Sets = fs
 	d.sync(t.Context(), 5)
 	if got := conditions(reqs); got != "Accepted=True RelayEpochFound" || d.failed["relayDrain/rd-1"] == "" {
