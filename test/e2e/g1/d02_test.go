@@ -43,9 +43,9 @@ func renamed() Renamed {
 		{"prepare-result", `{"claim":"n","cdiID":"dra.voip/endpoint=claim-n"}`},
 		{"authorize-result", `{"claim":"n","result":"OK","epoch":"e2"}`},
 	} {
-		record = append(record, events.Event{Seq: uint64(i + 1), Kind: d.kind, Data: []byte(d.data)})
+		record = append(record, events.Event{Seq: uint64(i + 1), Realtime: int64(i+1) * int64(time.Second), Kind: d.kind, Data: []byte(d.data)})
 	}
-	return Renamed{Old: "o", New: "n", Record: record, After: Held{
+	return Renamed{Old: "o", New: "n", Record: record, Last: time.Unix(4, 0), After: Held{
 		Files:   map[string]string{"/var/run/cdi/dra.voip-claim-n.json": "s", "/var/lib/dra-voip/claims/n/endpoint.json": "e"},
 		Revoked: map[string]state.ClaimEntry{"o": {Block: "b"}}}}
 }
@@ -59,6 +59,10 @@ func TestD02SequentialVerdict(t *testing.T) {
 	unprepareOldFails(&r)
 	if got := verdict(NoInherit(r)); got != "FAIL" {
 		t.Errorf("every Unprepare of the old claim failed: %s, want FAIL", got)
+	}
+	r.Record = r.Record[:3]
+	if got := verdict(NoInherit(r)); got != "INVALID" {
+		t.Errorf("every Unprepare failed, in a record that ends early: %s, want INVALID", got)
 	}
 	r.New = r.Old
 	if got := verdict(NoInherit(r)); got != "INVALID" {
@@ -81,12 +85,20 @@ func TestNoInherit(t *testing.T) {
 		{"old UID not revoked", func(r *Renamed) { r.After.Revoked = nil }, "fail"},
 		{"the same UID", func(r *Renamed) { r.New = "o" }, "void"},
 		{"every Unprepare of the old UID failed", unprepareOldFails, "fail"},
+		{"Unprepare of the old UID succeeded, then failed", func(r *Renamed) {
+			r.Record = append(r.Record, events.Event{Seq: 7, Kind: "unprepare-result", Data: []byte(`{"claim":"o","error":"busy"}`)})
+		}, "holds"},
+		{"only the new UID's Unprepare failed", func(r *Renamed) { r.Record[2].Data = []byte(`{"claim":"n","error":"busy"}`) }, "void"},
 		{"no Unprepare of the old UID", func(r *Renamed) { r.Record[2].Kind = "unprepare" }, "void"},
 		{"the old spec still there, every Unprepare failed", func(r *Renamed) {
 			unprepareOldFails(r)
 			r.New, r.Left = "", "/var/run/cdi/dra.voip-claim-o.json"
 		}, "fail"},
 		{"the old spec still there after its Unprepare", func(r *Renamed) { r.New, r.Left = "", "/var/run/cdi/dra.voip-claim-o.json" }, "fail"},
+		{"the old spec still there, no Unprepare answered", func(r *Renamed) {
+			r.Record[2].Kind = "unprepare"
+			r.New, r.Left = "", "/var/run/cdi/dra.voip-claim-o.json"
+		}, "void"},
 		{"the old spec gone late, every Unprepare failed", func(r *Renamed) {
 			unprepareOldFails(r)
 			r.New, r.Left = "", "the spec, gone since,"

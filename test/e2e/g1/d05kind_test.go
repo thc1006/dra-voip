@@ -94,7 +94,11 @@ func (k *caseRun) d05(variant string) []Observation {
 	} else {
 		u.Alive, u.Ended, u.Steps, u.Unseen = k.unprepareAlive(node, record, rl[0], uids)
 	}
+	u.Last = time.Now()
 	k.snapshot("2-unprepared")
+	if !k.seen(node, "unprepare-result", u.UID, false) {
+		k.waitRecord(node, u.Last)
+	}
 	u.Record = k.logs()[node]
 	if variant == "claim-deleted" {
 		return []Observation{OwnEffects(u)}

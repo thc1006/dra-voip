@@ -80,7 +80,9 @@ func (k *caseRun) d02(variant string) []Observation {
 	}
 	var noSpec, noClaim bool
 	var unseen error
+	var last time.Time
 	if _, ok := kind.WaitFor(300*time.Second, func() bool {
+		last = time.Now()
 		var err1, err2 error
 		noSpec, err1 = k.absent(node, spec)
 		noClaim, err2 = gone(k.get(&resourceapi.ResourceClaim{}, "-n", "voip-ns1", "resourceclaim", "ep"), "ep")
@@ -88,7 +90,8 @@ func (k *caseRun) d02(variant string) []Observation {
 		return noSpec && noClaim
 	}); !ok {
 		k.snapshot("2-not-deleted")
-		r := Renamed{Old: string(old.Claim.UID), Record: k.logs()[node]}
+		k.waitRecord(node, last)
+		r := Renamed{Old: string(old.Claim.UID), Record: k.logs()[node], Last: last}
 		// Again after the record, whose last Unprepare may have removed it.
 		noSpec, err := k.absent(node, spec)
 		r.Unseen = errors.Join(unseen, err)
@@ -103,7 +106,7 @@ func (k *caseRun) d02(variant string) []Observation {
 		return []Observation{NoInherit(r)}
 	}
 	k.snapshot("2-deleted")
-	r := Renamed{Old: string(old.Claim.UID), New: string(k.claimEP(node, x.Pod.Spec, "relay-ep-2").Claim.UID)}
+	r := Renamed{Old: string(old.Claim.UID), New: string(k.claimEP(node, x.Pod.Spec, "relay-ep-2").Claim.UID), Last: last}
 	r.After = k.measure(node, eos.Items[i].Name, "after", []string{r.Old, r.New})
 	k.snapshot("3-made-again")
 	r.Record = k.logs()[node]

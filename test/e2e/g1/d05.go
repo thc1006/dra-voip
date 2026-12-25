@@ -61,7 +61,7 @@ done`
 // claim gone from the API, so after its delete. Alive is whether
 // relay-1's container ran, the same one, until Steps[0] was measured,
 // and Ended whether relay-1 had ended by the last step; Unseen is why
-// relay-1's end was not seen.
+// relay-1's end was not seen, and Last when the last step was measured.
 type Unprepared struct {
 	Variant      string
 	UID, Other   string
@@ -69,6 +69,7 @@ type Unprepared struct {
 	Steps        []Held
 	Record       []events.Event
 	Deleted      time.Time
+	Last         time.Time
 	Alive, Ended bool
 	Unseen       error
 }
@@ -96,7 +97,7 @@ func OwnEffects(u Unprepared) Observation {
 	case u.Variant == "claim-deleted" && (u.Deleted.IsZero() || at <= u.Deleted.UnixNano()):
 		c.voidf("environment-assumption", "claim %s was unprepared at %s, not after it was seen gone (%s)",
 			u.UID, time.Unix(0, at).UTC().Format(time.RFC3339Nano), u.Deleted.UTC().Format(time.RFC3339Nano))
-	case !done:
+	case !done && c.covers(u.Record, u.Last):
 		c.fail("no Unprepare of claim %s succeeded, the last got %q", u.UID, failed)
 	}
 	var dev resourceapi.Device
