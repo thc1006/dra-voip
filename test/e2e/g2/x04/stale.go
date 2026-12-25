@@ -63,48 +63,38 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 	}
 	record, errR := workerRecord(dir)
 	var fails, voids, got []string // got is what C got
-	var window, moved, left time.Time
+	var moved time.Time
 	var after []string // the block's states after its first Cleaning
 	cleaned := false
 	for _, e := range record {
 		var d struct {
 			Block, Epoch, Claim, To string
-			Start                   int64
 		}
 		if json.Unmarshal(e.Data, &d) != nil {
 			continue
 		}
-		at := time.Unix(0, e.Realtime)
 		switch {
 		case e.Kind == "prepare-result" && d.Claim == h.New:
 			got = append(got, fmt.Sprintf("worker-a had a Prepare of claim %s in event %d of process %s", h.New, e.Seq, e.Process))
 		case d.Block != h.Block:
-		case e.Kind == "quiet-window" && d.Epoch == h.OldEpoch && window.IsZero():
-			window = time.Unix(0, windowStart(e, d.Start))
 		case e.Kind == "quiet-moved" && d.Epoch == h.OldEpoch && moved.IsZero():
-			moved = at
+			moved = time.Unix(0, e.Realtime)
 		case e.Kind == "block-state" && d.To == "Cleaning" && !cleaned:
 			cleaned = true
 		case e.Kind == "block-state" && cleaned:
 			after = append(after, d.To)
-			if left.IsZero() {
-				left = at
-			}
 		}
 	}
-	end := window.Add(staleWatch)
+	window, left := quietWindow(record, h.Block, h.OldEpoch)
 	_, lost := g1.Whole(record)
 	if errR != nil {
 		lost = g0a.MaskText(dir, errR.Error())
 		voids = append(voids, lost)
 	} else if lost != "" {
 		voids = append(voids, "the record may lack an event: "+lost)
-	} else if endedBefore(record, end) {
+	} else if endedBefore(record, window.Add(staleWatch)) {
 		lost = fmt.Sprintf("it has no event later than %s after the start of A's quiet window", staleWatch)
 		voids = append(voids, "the record ended too early: "+lost)
-	}
-	if left.IsZero() {
-		left = end
 	}
 	if sure := sureUntil(record, h.Block, h.OldEpoch); lost != "" && sure.Before(left) {
 		left = sure
@@ -133,6 +123,34 @@ func StaleQuarantine(dir string) (g1.Observation, error) {
 		fails = slices.Concat(fails, got, f)
 	}
 	return g1.NewObservation(kind, fails, voids), nil
+}
+
+// quietWindow returns when the first quiet window of epoch in record
+// began and when block then left Cleaning, or staleWatch later if record
+// does not show that; from is zero without a window.
+func quietWindow(record []events.Event, block, epoch string) (from, to time.Time) {
+	cleaned := false
+	for _, e := range record {
+		var d struct {
+			Block, Epoch, To string
+			Start            int64
+		}
+		if json.Unmarshal(e.Data, &d) != nil || d.Block != block {
+			continue
+		}
+		switch {
+		case e.Kind == "quiet-window" && d.Epoch == epoch && from.IsZero():
+			from = time.Unix(0, windowStart(e, d.Start))
+		case e.Kind == "block-state" && cleaned && to.IsZero():
+			to = time.Unix(0, e.Realtime)
+		case e.Kind == "block-state" && d.To == "Cleaning":
+			cleaned = true
+		}
+	}
+	if to.IsZero() {
+		to = from.Add(staleWatch)
+	}
+	return from, to
 }
 
 // sureUntil returns the time of the last event, before any gap, of the
