@@ -61,7 +61,9 @@ if [[ ${BUILD_IMAGES_TEST_TMP:-} == print ]]; then
   echo "$tmp"
   exit
 fi
-fails=0 passes=0 rc=0 err=
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/lib/selftest.sh"
+rc=0 err=
 
 # copy DIR: a copy of the script and the Containerfiles under DIR, so the
 # records land there and not in this worktree.
@@ -471,18 +473,11 @@ run() { # ATTEMPT FAIL [ROOT]
     "${3:-$root}/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 || rc=$?
   err=$(<"$tmp/out")
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    printf 'output:\n%s\nfiles:\n%s\n' "$err" "$(ls -lA "$out" 2>&1)" | sed 's/^/    /'
-    if [[ -s $FAKE_EVENTS ]]; then printf 'events:\n%s\n' "$(<"$FAKE_EVENTS")" | sed 's/^/    /'; fi
-  fi
+# detail: what check prints under a fail.
+detail() {
+  echo "rc=$rc"
+  printf 'output:\n%s\nfiles:\n%s\n' "$err" "$(ls -lA "$out" 2>&1)"
+  if [[ -s $FAKE_EVENTS ]]; then printf 'events:\n%s\n' "$(<"$FAKE_EVENTS")"; fi
 }
 rc_is() { [[ $rc == "$1" ]]; }
 no_failed() { ! grep -q failed <<<"$err"; }

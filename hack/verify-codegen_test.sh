@@ -36,7 +36,8 @@ pkg=pkg/apis/dravoip/v1alpha1
 gen=$pkg/zz_generated.deepcopy.go
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/lib/selftest.sh"
 
 # run ARGS...: runs the script in the copy and sets rc and out.
 run() {
@@ -44,18 +45,8 @@ run() {
   (cd "$repo" && hack/verify-codegen.sh "$@") >"$tmp/out" 2>&1 || rc=$?
   out=$(<"$tmp/out")
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    printf '%s\n' "$out" | sed 's/^/    /'
-  fi
-}
+# detail: what check prints under a fail.
+detail() { echo "rc=$rc"; printf '%s\n' "$out"; }
 has() { grep -qF -- "$1" <<<"$out"; }
 lacks() { ! grep -q -- "$1" "$2"; }
 
