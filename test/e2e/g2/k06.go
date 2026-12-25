@@ -425,7 +425,8 @@ func Whole(dir, name string) bool {
 // readSamples reads what samples wrote to file. Each line: the time in
 // ns, PID, start ticks and comm. Each pass ends with "# at TIME rc
 // STATUS"; other comments are skipped. Both move until, and a pass that
-// failed ends what they show.
+// failed ends what they show. With an error come the processes before the
+// line that it is about.
 func readSamples(file string) (ps []Process, until time.Time, err error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -446,7 +447,7 @@ func readSamples(file string) (ps []Process, until time.Time, err error) {
 			continue
 		}
 		if _, err := fmt.Sscan(l, &at, &p.PID, &p.Ticks, &p.Comm); err != nil {
-			return nil, until, fmt.Errorf("%s: %q: %w", filepath.Base(file), l, err)
+			return ps, until, fmt.Errorf("%s: %q: %w", filepath.Base(file), l, err)
 		}
 		ps, until = append(ps, p), time.Unix(0, at)
 	}

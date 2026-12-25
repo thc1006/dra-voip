@@ -41,7 +41,8 @@ import (
 // every process of the container's PID namespace but an rtpengine
 // --version until SampledUntil, the last of them listed at ListedAt,
 // Record dra-voip-node's record from Mark, its last event before the
-// faults, and Quarantines the BlockQuarantines at the end.
+// faults, and Quarantines the BlockQuarantines at the end. Cut says why
+// Record is not whole, and NoSamples why Samples is not.
 type Exec struct {
 	Before, After corev1.Pod
 	Claim         resourceapi.ResourceClaim
@@ -58,10 +59,12 @@ type Exec struct {
 	Record        []events.Event
 	Mark          events.Event
 	Quarantines   []v1alpha1.BlockQuarantine
+
+	Cut, NoSamples string
 }
 
-// ExecSetup judges f06-precondition: relay-1 was Ready, the exec ran in
-// its relay container, and the kill hit a live RTPengine. It only voids.
+// ExecSetup judges f06-precondition: relay-1 was Ready, and the exec ran
+// in its relay container. It only voids.
 func ExecSetup(e Exec) g1.Observation {
 	var voids []string
 	if !podReady(e.Before) {
@@ -69,9 +72,6 @@ func ExecSetup(e Exec) g1.Observation {
 	}
 	if id := relayStatus(e.Before).ContainerID; !strings.HasSuffix(id, "://"+e.ExecContainer) {
 		voids = append(voids, fmt.Sprintf("the exec ran in container %q, not in relay-1's relay container %q", e.ExecContainer, id))
-	}
-	if !e.Alive || e.Killed.Comm != "rtpengine" {
-		voids = append(voids, fmt.Sprintf("the kill did not hit a live rtpengine: alive %v, %q", e.Alive, e.Killed.Comm))
 	}
 	return g1.NewObservation("f06-precondition", nil, voids)
 }
@@ -89,11 +89,19 @@ func ExecRefused(e Exec) g1.Observation {
 	var fails, voids []string
 	switch {
 	case strings.Contains(e.ExecOutput, gateRefused) && strings.Contains(e.ExecOutput, "address already in use"):
+	// Exit 124 is the exec's timeout: the second voip-relay still ran.
+	case e.ExecRC == 124 || strings.Contains(e.ExecOutput, "holding an epoch"):
+		fails = append(fails, fmt.Sprintf("the second voip-relay got past its gateIngress bind: exit %d: %s", e.ExecRC, e.ExecOutput))
 	// 125 is podman exec's own failure on kind, 255 ssh's on the lab.
 	case slices.Contains([]int{125, 126, 127, 255}, e.ExecRC) || strings.Contains(e.ExecOutput, "OCI runtime exec failed"):
 		voids = append(voids, fmt.Sprintf("the second voip-relay did not start: exit %d: %s", e.ExecRC, e.ExecOutput))
+	// The end of relay-1's container kills the exec too.
+	case !e.Alive && (e.ExecRC == 137 || strings.Contains(e.ExecOutput, "exit code 137")):
+		voids = append(voids, fmt.Sprintf("the second voip-relay was killed, and relay-1's RTPengine was gone: exit %d: %s", e.ExecRC, e.ExecOutput))
+	// crictl reports a command that ran as "command terminated".
+	case strings.Contains(e.ExecOutput, "execing command in container") && !strings.Contains(e.ExecOutput, "command terminated with exit code"):
+		voids = append(voids, fmt.Sprintf("crictl did not see how the second voip-relay ended: exit %d: %s", e.ExecRC, e.ExecOutput))
 	default:
-		// Exit 124 is the exec's timeout: the second voip-relay still ran.
 		fails = append(fails, fmt.Sprintf("the second voip-relay got past its gateIngress bind: exit %d: %s", e.ExecRC, e.ExecOutput))
 	}
 	if e.Killed.Comm != "rtpengine" {
@@ -110,7 +118,10 @@ func ExecRefused(e Exec) g1.Observation {
 			fails = append(fails, fmt.Sprintf("rtpengine %d started at tick %d beside the killed one, before the kill at tick %d", p.PID, p.Ticks, e.KillTicks))
 		}
 	}
-	if !killed {
+	switch {
+	case e.NoSamples != "":
+		voids = append(voids, e.NoSamples)
+	case !killed:
 		voids = append(voids, "no sample of the killed rtpengine")
 	}
 	return g1.NewObservation("f06-exec-refused", fails, voids)
@@ -126,11 +137,22 @@ const exitWait = 290 * time.Second
 // for UnplannedEnd, and stayed there. A container whose end the API does
 // not show ran on only if the last sample, exitWait after the kill or
 // later, lists it. A record with a gap or that ends before the
-// BlockQuarantine, or samples that end before the container did, void it.
+// BlockQuarantine, samples that end before the container did, or a kill
+// that hit no live RTPengine void it. When the kill named another process,
+// neither the container nor the block had to end.
 func NoChildRestart(e Exec) g1.Observation {
 	var voids []string
 	_, block := claimDevice(e.Claim)
 	fails := startedAfter(e.Samples, e.KillTicks, "kill")
+	after, ok := g1.Since(e.Record, e.Mark)
+	quarantined, moved := stayedQuarantined(after, block)
+	fails = append(fails, moved...)
+	if !e.Alive || e.Killed.Comm != "rtpengine" {
+		voids = append(voids, fmt.Sprintf("the kill did not hit a live rtpengine: alive %v, %q", e.Alive, e.Killed.Comm))
+	}
+	if e.Killed.Comm != "rtpengine" {
+		return g1.NewObservation("f06-no-child-restart", fails, voids)
+	}
 	if t := relayStatus(e.After).State.Terminated; t == nil {
 		if e.ListedAt.Before(e.SampledUntil) || e.SampledUntil.Before(e.KilledAt.Add(exitWait)) {
 			voids = append(voids, fmt.Sprintf("the API does not show the end of relay-1's relay container, and the samples, which end at %s, do not show it running %s after the kill", e.SampledUntil, exitWait))
@@ -141,17 +163,19 @@ func NoChildRestart(e Exec) g1.Observation {
 		if t.ExitCode == 0 {
 			fails = append(fails, "relay-1's relay container ended with exit code 0")
 		}
-		if e.SampledUntil.Before(t.FinishedAt.Time) {
+		if e.NoSamples != "" {
+			voids = append(voids, e.NoSamples)
+		} else if e.SampledUntil.Before(t.FinishedAt.Time) {
 			voids = append(voids, fmt.Sprintf("the samples end at %s, before the container ended at %s", e.SampledUntil, t.FinishedAt))
 		}
 	}
-	after, ok := g1.Since(e.Record, e.Mark)
 	if !ok {
 		voids = append(voids, fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", e.Mark.Seq))
 	}
-	quarantined, moved := stayedQuarantined(after, block)
-	fails = append(fails, moved...)
-	if ok && !quarantined {
+	if e.Cut != "" {
+		voids = append(voids, e.Cut)
+	}
+	if ok && !quarantined && e.Cut == "" {
 		f, v := notQuarantined(e.Record, e.Quarantines, block)
 		fails, voids = append(fails, f...), append(voids, v...)
 	}
@@ -168,7 +192,12 @@ func lastListed(file string) (time.Time, error) {
 	var at int64
 	for l := range strings.Lines(string(b)) {
 		if !strings.HasPrefix(l, "#") {
-			_, _ = fmt.Sscan(l, &at) // readSamples reports a bad line.
+			// readSamples reports a bad line.
+			var p Process
+			var t int64
+			if _, err := fmt.Sscan(l, &t, &p.PID, &p.Ticks, &p.Comm); err == nil {
+				at = t
+			}
 		}
 	}
 	return time.Unix(0, at), err
@@ -232,11 +261,11 @@ func readExec(dir string) (Exec, error) {
 	var err error
 	samples := filepath.Join(dir, "samples-relay-1.tsv")
 	if e.Samples, e.SampledUntil, err = readSamples(samples); err != nil {
-		return e, err
+		e.NoSamples = strings.ReplaceAll(err.Error(), dir+"/", "")
 	}
-	if e.ListedAt, err = lastListed(samples); err != nil {
-		return e, err
+	e.ListedAt, _ = lastListed(samples)
+	if e.Record, err = readRecord(dir, "node-end.log"); err != nil {
+		e.Cut = "dra-voip-node's record: " + strings.ReplaceAll(err.Error(), dir+"/", "")
 	}
-	e.Record, err = readRecord(dir, "node-end.log")
-	return e, err
+	return e, nil
 }
