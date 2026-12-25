@@ -83,6 +83,20 @@ type Stats struct {
 	IncompleteTail bool
 }
 
+// Lost says how the capture may have lost a datagram, or returns nil. A
+// file that lost whole records at its end shows none.
+func (s Stats) Lost() error {
+	switch {
+	case s.IncompleteTail:
+		return errors.New("ends inside a record")
+	case s.Truncated > 0:
+		return fmt.Errorf("has %d frames cut short", s.Truncated)
+	case s.FragmentsDropped > 0:
+		return fmt.Errorf("has %d fragments not put together", s.FragmentsDropped)
+	}
+	return nil
+}
+
 var pcapngMagic = []byte{0x0a, 0x0d, 0x0d, 0x0a}
 
 // Bounds on one read. A G0 call of 30 minutes with four RTP legs at 50

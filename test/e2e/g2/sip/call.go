@@ -112,12 +112,8 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, first uint32, c call, vo
 func (r Run) bridgeLost() string {
 	captured, err := g0a.TcpdumpStats(r.BridgeStderr)
 	switch st := r.BridgeStats; {
-	case st.IncompleteTail:
-		return "the bridge capture ends inside a record"
-	case st.Truncated > 0:
-		return fmt.Sprintf("the bridge capture has %d frames cut short", st.Truncated)
-	case st.FragmentsDropped > 0:
-		return fmt.Sprintf("the bridge capture has %d fragments not put together", st.FragmentsDropped)
+	case st.Lost() != nil:
+		return "the bridge capture " + st.Lost().Error()
 	case err != nil:
 		return "the bridge capture: " + err.Error()
 	// A file that lost whole records at its end still reads cleanly.
