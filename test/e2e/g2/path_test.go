@@ -214,7 +214,7 @@ func TestJudgments(t *testing.T) {
 	r.journal[0].CallID, r.journal[1].CallID = "c2", "c2"
 	dir := r.write(t)
 	// relay-1 drained; g2path.sh kept relay-2's journal and Kamailio's Pod.
-	for name, b := range map[string]string{"ng-relay-2.journal": "j2", "kamailio-pod-at-call.json": "{}"} {
+	for name, b := range map[string]string{"ng-relay-2.journal": "j2" + strings.Repeat("\x00", 1<<20), "kamailio-pod-at-call.json": "{}"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -249,6 +249,10 @@ func TestJudgments(t *testing.T) {
 	}
 	if want := []string{"g2-kamailio-pod api-snapshot g2/kamailio-pod-at-call.json", "g2-relay-2-ng-journal state-db g2/ng-relay-2.journal"}; len(files) != 7 || !slices.Equal(kept, want) {
 		t.Errorf("%d files, the last %q; want 7, the last %q", len(files), kept, want)
+	}
+	// A journal's zeros stay holes beside the call.
+	if n := diskSpace(t, filepath.Join(call, "g2/ng-relay-2.journal")); n >= 1<<20 {
+		t.Errorf("g2/ng-relay-2.journal takes %d bytes, want its zeros as holes", n)
 	}
 	// Two fixed blocks make a reason of two lines, which run.json takes as one.
 	r = passing()
