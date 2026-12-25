@@ -821,7 +821,8 @@ grep -qx 'g2_up 2 --set relay.startDeadlineSeconds=0' "$T/calls" || fail "m17 on
 # M18: on both workers the access batch is checked, then loaded, and
 # the removal is loaded on every way out.
 mkdir -p "$T/stage/bin"
-printf '#!/bin/sh\necho "batch $*"\n' >"$T/stage/bin/nftrules"
+# shellcheck disable=SC2016 # the fake's own expansion
+printf '#!/bin/sh\njq -e ".kind == \\"EndpointOwnership\\"" >/dev/null || exit 1\necho "batch $*"\n' >"$T/stage/bin/nftrules"
 chmod +x "$T/stage/bin/nftrules"
 for failing in "" yes; do
   rm -rf "$T/out" "$T/calls" "$T/scripts" "$T/connects" && mkdir "$T/out"
@@ -837,6 +838,8 @@ for failing in "" yes; do
       [[ -e $T/out/$f ]] || fail "m18 failing '$failing': no $f"
     done
   done
+  # A list, as the setup leaves it.
+  jq -e '.items | length == 1' "$T/out/endpointownerships.json" >/dev/null || fail "m18 failing '$failing': endpointownerships.json is no list"
   # Each batch is checked before it is loaded.
   [[ $(grep -o -e "^nft -c -f -" -e "^nft  -f -" "$T/scripts" | head -n 2 | tr '\n' '|') == "nft -c -f -|nft  -f -|" ]] ||
     fail "m18: not checked before loaded: $(grep '^nft' "$T/scripts")"
