@@ -92,6 +92,10 @@ type call struct {
 	Holds []uint32
 	// Refused says how ua-a's INVITE was refused, or is "".
 	Refused string
+	// Slack is how much later than t0 ua-a may have got its 200. It is 0
+	// if ua-a's sip.log or the capture has that, and the length of the
+	// call if ua-b's sip.log has no ACK either.
+	Slack time.Duration
 }
 
 // open finds r's call, planned to last length, in the bridge capture.
@@ -126,8 +130,9 @@ func (r Run) callID() string {
 
 // setUp returns t0 and the CSeqs of ua-a's re-INVITEs from its sip.log,
 // and r's call, planned to last length. What ua-a's sip.log lacks when it
-// is not whole comes from the bridge capture, less r.Clock for t0, which
-// is zero if that lacks it too.
+// is not whole comes from the bridge capture, less r.Clock for t0, and from
+// ua-b's sip.log. If neither ua-a's sip.log nor the capture has the 200, t0
+// is the earliest that ua-b's allows, or zero if that is broken or has none.
 func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call) {
 	c, err := r.open(length)
 	t0, first, ok := established(r.A.SIP)
@@ -145,6 +150,18 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call) {
 			}
 		}
 		c.Refused = cmp.Or(c.Refused, refused(seen))
+		peer := peerOf(r.B.SIP)
+		if i := slices.IndexFunc(peer, func(l SIPLine) bool { return l.Sent && l.Status == 0 && l.Method == "INVITE" }); i >= 0 {
+			cs = append(cs, reinvites(peer, peer[i].CSeq)...)
+		}
+		// A broken log may have only a later copy of the 200.
+		if at, _, ok := established(peer); ok && t0.IsZero() && r.Unread["ua-b/out/sip.log"] == "" {
+			t0, c.Slack = at.Add(-r.Clock), length
+			// ua-a had the 200 before it sent the ACK.
+			if i := slices.IndexFunc(peer, func(l SIPLine) bool { return l.Sent && l.Method == "ACK" }); i >= 0 {
+				c.Slack = peer[i].At.Sub(at) + 2*r.Clock
+			}
+		}
 		slices.Sort(cs)
 		cs = slices.Compact(cs)
 	}
@@ -178,6 +195,16 @@ func (r Run) onBridge(callID string) []SIPLine {
 		}
 	}
 	return ls
+}
+
+// peerOf returns lines, a UA's sip.log, with what it got as sent and what
+// it sent as got.
+func peerOf(lines []SIPLine) []SIPLine {
+	lines = slices.Clone(lines)
+	for i := range lines {
+		lines[i].Sent = !lines[i].Sent
+	}
+	return lines
 }
 
 // unread returns which of names r could not read, and why.
@@ -255,13 +282,19 @@ func (r Run) byeKept(c call) []string {
 	return []string{"Kamailio got ua-a's BYE and sent ua-b none"}
 }
 
-// callMedia is media from a second after t0 to a second before the end
-// of a call of length.
+// callMedia is media from a second after t0 and c's Slack to a second
+// before the end of a call of length, and void too with a Slack.
 func (r Run) callMedia(c call, t0 time.Time, length time.Duration) (fails, voids, notes []string) {
-	if t0.IsZero() {
-		return nil, []string{"neither ua-a's sip.log nor the bridge capture has a 200 to its INVITE"}, nil
+	const no200 = "neither ua-a's sip.log nor the bridge capture has a 200 to its INVITE"
+	from, to := t0.Add(c.Slack+time.Second), t0.Add(length-time.Second)
+	if t0.IsZero() || !from.Before(to) {
+		return nil, []string{no200}, nil
 	}
-	return r.media(c, t0.Add(time.Second), t0.Add(length-time.Second))
+	fails, voids, notes = r.media(c, from, to)
+	if c.Slack > 0 {
+		voids = append(voids, no200)
+	}
+	return fails, voids, notes
 }
 
 // media returns why the UAs of r did not hear each other from from to
