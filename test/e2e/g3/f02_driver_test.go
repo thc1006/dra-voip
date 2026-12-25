@@ -245,7 +245,10 @@ func TestF02NodeLog(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			calls, ok := driverShell(t, tt.before+`
 f02_node_log
-until [ -s "$out/node-stream.log" ]; do :; done
+for _ in {1..1000}; do
+  [ -s "$out/node-stream.log" ] && grep -q -- --watch "$out/calls" && break
+  sleep 0.01
+done
 `+tt.after+`
 f02_node_after
 cat "$out/node-after.log" >>"$out/calls"
