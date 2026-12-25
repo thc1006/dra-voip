@@ -205,6 +205,10 @@ func TestReplay(t *testing.T) {
 	if code := run(t.Context(), args, &out, &errOut); code != 0 {
 		t.Fatalf("exit status %d, stderr %q", code, errOut.String())
 	}
+	// The capture has only the first fragment of the gate's last reply.
+	if !strings.Contains(errOut.String(), "has 1 fragments not put together") {
+		t.Errorf("stderr %q, want the fragment that the capture lacks the rest of", errOut.String())
+	}
 	var got []string
 	for l := range strings.Lines(out.String()) {
 		var r record
@@ -225,6 +229,33 @@ func TestReplay(t *testing.T) {
 		keys[i] = other
 		if code := run(t.Context(), keys, &out, &errOut); code != 2 {
 			t.Errorf("replay of %s %s, which the capture lacks: exit status %d, want 2", keys[i-1], other, code)
+		}
+	}
+
+	b, err := os.ReadFile(g2Capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args[3] = filepath.Join(t.TempDir(), "changed.pcap")
+	// again is the capture with its first record, a 16-byte header and a
+	// 967-byte frame, once more at the end, and its IPv4 total length over
+	// the frame's.
+	again := slices.Concat(b, b[24:24+16+967])
+	again[len(b)+16+16] = 0xff
+	for _, tc := range []struct {
+		b    []byte
+		want string
+	}{
+		{b[:len(b)-1550], "0 frames cut short, ends inside a record: true"},
+		{again, "1 frames cut short, ends inside a record: false"},
+	} {
+		if err := os.WriteFile(args[3], tc.b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		errOut.Reset()
+		if code := run(t.Context(), args, &out, &errOut); code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), tc.want) {
+			t.Errorf("replay of an incomplete capture: exit status %d, records %q, stderr %q; want 2, none and %q", code, out.String(), errOut.String(), tc.want)
 		}
 	}
 }
