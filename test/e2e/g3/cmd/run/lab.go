@@ -378,6 +378,20 @@ func noteNG(r *g1.VariantRun, dir string, udps []capture.UDP) error {
 	return nil
 }
 
+// noteTcpdump adds to r the versions of the host's tcpdump and libpcap,
+// which labcap read.
+func noteTcpdump(r *g1.VariantRun, dir string) error {
+	const name = "capture/tcpdump-version.txt"
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return err
+	}
+	if r.Build.Tools.Tcpdump, r.Build.Tools.Libpcap, err = g0a.ParseTcpdumpVersion(b); err != nil {
+		return err
+	}
+	return r.Save(dir, "tcpdump-version", "harness-log", name, b)
+}
+
 // noteCaptures lists labcap's captures names of dir in r. One that is
 // missing or may lack a packet is an error. The bridge's INVITEs say
 // which calls r had, and its NG requests how many commands.
@@ -401,7 +415,7 @@ func noteCaptures(r *g1.VariantRun, dir string, names []string) error {
 				}
 			}
 			r.Resolved.CallIDs, r.Events.Calls = slices.Sorted(maps.Keys(ids)), len(ids)
-			errs = append(errs, noteNG(r, dir, udps))
+			errs = append(errs, noteNG(r, dir, udps), noteTcpdump(r, dir))
 		}
 		for ext, k := range map[string]runjson.FileKind{".pcap": "pcap", ".json": "analysis"} {
 			b, err := os.ReadFile(filepath.Join(dir, file+ext))

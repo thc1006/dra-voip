@@ -48,8 +48,9 @@ into DIR/capture. With -relays it also captures, over ssh with the key
 and known_hosts of SSH_DIR, the media, gate and backend packets of the
 blocks of FILE, a list of EndpointOwnerships, on each block's VM, as
 DIR/capture/relay-VM.pcap. With -netem it first puts the netem of the formal
-runs on the taps of those UAs and calibrates it, about 20 s for two. Once
-every capture listens it creates DIR/capture/ready.
+runs on the taps of those UAs and calibrates it, about 20 s for two.
+DIR/capture/tcpdump-version.txt has what the host's tcpdump --version
+printed. Once every capture listens it creates DIR/capture/ready.
 On SIGTERM, SIGINT or SIGHUP it stops the captures, takes the netem off and
 writes their records, the netem's into DIR/lab/netem.
 Exit status: 0 when every capture stopped, its record was written and any
@@ -146,6 +147,17 @@ func capture(ctx context.Context, td g0a.Tcpdump, host func(context.Context, ...
 	// A ready file left by an earlier run must not mark this one.
 	if err := os.Remove(ready); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
+	}
+	version, err := lab.Sudo(lab.SudoCall{Argv: []string{"tcpdump", "--version"}}, "")
+	if err != nil {
+		return err
+	}
+	out, err := host(ctx, version.Argv...)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, "capture", "tcpdump-version.txt"), out, 0o644)
+	}
+	if err != nil {
+		return fmt.Errorf("the version of tcpdump: %w", err)
 	}
 	cs, err := g0b.StartCaptures(ctx, td, host, l, dir)
 	if err != nil {

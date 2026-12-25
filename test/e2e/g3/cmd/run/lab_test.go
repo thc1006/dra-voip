@@ -471,6 +471,8 @@ func TestLabLookCaptures(t *testing.T) {
 		{name: "a call with a datagram that is no NG command", ng: []string{"1_1 x"}, want: "calls and no NG command"},
 		// M18's keys variant sends a gate such a command, and places no call.
 		{name: "commands with a key twice, without calls", noINVITE: true, ng: []string{"1_1 d1:a1:b1:a1:ce", "1_2 d1:a1:b1:a1:ce"}},
+		{name: "no tcpdump version", file: "capture/tcpdump-version.txt", want: "tcpdump-version.txt: no such file"},
+		{name: "a tcpdump version that cannot be read", file: "capture/tcpdump-version.txt", content: "x", want: "no tcpdump or libpcap version"},
 		{name: "no EndpointOwnerships", file: "endpointownerships.json", want: "endpointownerships.json: no such file"},
 		{name: "no capture on worker-b", file: "capture/relay-worker-b.pcap", want: "relay-worker-b.pcap: no such file"},
 		{name: "a lost packet", file: "capture/relay-worker-a.json", content: `{"Stop": {"Signaled": true, "DropsKnown": true, "KernelDrops": 1}}`,
@@ -485,7 +487,9 @@ func TestLabLookCaptures(t *testing.T) {
 				root, state, stage, dir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 				labfake.WriteFiles(t, labBuild(t, state, stage))
 				labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(`{"items": []}`) + "\n",
-					filepath.Join(dir, "labcap.exit"): "0\n", filepath.Join(dir, "endpointownerships.json"): `{"items": [{"spec": {"blocks": [
+					filepath.Join(dir, "labcap.exit"):                    "0\n",
+					filepath.Join(dir, "capture", "tcpdump-version.txt"): "tcpdump version 4.99.5\nlibpcap version 1.10.5 (with TPACKET_V3)\n",
+					filepath.Join(dir, "endpointownerships.json"): `{"items": [{"spec": {"blocks": [
 						{"name": "b-1", "advertisedIP": "10.77.0.11", "gateIngress": {"port": 16400}}]}}]}`})
 				var udps []capture.UDP
 				// The second is the first sent again, as Kamailio does.
@@ -546,6 +550,13 @@ func TestLabLookCaptures(t *testing.T) {
 				var calls []string
 				if v.Driver == "" && !tc.noINVITE {
 					calls = []string{"c1", "c2"}
+				}
+				tools := runjson.Tools{Go: r.Build.Tools.Go, ContainerRuntime: r.Build.Tools.ContainerRuntime}
+				if v.Driver == "" {
+					tools.Tcpdump, tools.Libpcap = "4.99.5", "1.10.5"
+				}
+				if err == nil && r.Build.Tools != tools {
+					t.Errorf("run.json has tools %+v, want %+v", r.Build.Tools, tools)
 				}
 				if err == nil && (!slices.Equal(r.Resolved.CallIDs, calls) || r.Events.Calls != len(calls)) {
 					t.Errorf("run.json has calls %v (%d), want %v", r.Resolved.CallIDs, r.Events.Calls, calls)
