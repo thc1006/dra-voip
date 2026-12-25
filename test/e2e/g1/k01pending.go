@@ -31,12 +31,27 @@ type Relay struct {
 }
 
 // Waiter is what the watches saw of the relay that waits for a block:
-// each version of its Pod and of its claim. Whole says that both watches
-// ran from before the Pod was created to the end, without a break.
+// each version of its Pod and of its claim. PodsWhole and ClaimsWhole say
+// that the watch ran from before the Pod was created to the end, without a
+// break.
 type Waiter struct {
-	Pods   []corev1.Pod
-	Claims []resourceapi.ResourceClaim
-	Whole  bool
+	Pods        []corev1.Pod
+	Claims      []resourceapi.ResourceClaim
+	PodsWhole   bool
+	ClaimsWhole bool
+}
+
+// claimsOf returns the versions in claims of the claim made for the Pod
+// name, by its UID in pods, or by its name when the watch saw no Pod.
+func claimsOf(claims []resourceapi.ResourceClaim, pods []corev1.Pod, name string) []resourceapi.ResourceClaim {
+	var out []resourceapi.ResourceClaim
+	for _, cl := range claims {
+		o := cl.OwnerReferences
+		if len(o) > 0 && (len(pods) > 0 && o[0].UID == pods[0].UID || len(pods) == 0 && o[0].Name == name) {
+			out = append(out, cl)
+		}
+	}
+	return out
 }
 
 // PendingReason judges k01-pending-reason: the waiter stays Pending on no
@@ -45,9 +60,8 @@ type Waiter struct {
 // device each, reserved for their own Pods.
 func PendingReason(w Waiter, running []Relay, workers, controlPlanes int) Observation {
 	c := check{kind: "k01-pending-reason"}
-	if !w.Whole || len(w.Pods) == 0 || len(w.Claims) == 0 {
-		c.voidf("observation-requirement", "the watches of the waiter broke or saw %d Pod and %d claim versions", len(w.Pods), len(w.Claims))
-	}
+	watchBroke(&c, "the waiter's Pod", w.Pods, w.PodsWhole)
+	watchBroke(&c, "the waiter's claim", w.Claims, w.ClaimsWhole)
 	for _, p := range w.Pods {
 		if p.Spec.NodeName != "" || p.Status.Phase != corev1.PodPending {
 			c.fail("%s was %s on node %q at resourceVersion %s", p.Name, p.Status.Phase, p.Spec.NodeName, p.ResourceVersion)

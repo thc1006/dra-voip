@@ -43,3 +43,17 @@ func Watched[T any](file string) ([]T, error) {
 		out = append(out, e.Object)
 	}
 }
+
+// watchBroke voids c when the watch of what broke, or saw nothing.
+func watchBroke[T any, P interface {
+	*T
+	GetResourceVersion() string
+}](c *check, what string, seen []T, whole bool) {
+	switch {
+	case len(seen) == 0:
+		c.voidf("observation-requirement", "the watch of %s saw no version, whole %t", what, whole)
+	case !whole:
+		c.voidf("observation-requirement", "the watch of %s broke after %d versions, the last at resourceVersion %s",
+			what, len(seen), P(&seen[len(seen)-1]).GetResourceVersion())
+	}
+}

@@ -97,9 +97,8 @@ func WrongNode(m Made, w Waiter, events []corev1.Event, held map[string]int, a, 
 	if len(c.void) > 0 {
 		return c.done()
 	}
-	if !w.Whole || len(w.Pods) == 0 || len(w.Claims) == 0 {
-		c.voidf("observation-requirement", "the watches of %s broke or saw %d Pod and %d claim versions", m.Name, len(w.Pods), len(w.Claims))
-	}
+	watchBroke(&c, "the Pod of "+m.Name, w.Pods, w.PodsWhole)
+	watchBroke(&c, "the claim of "+m.Name, w.Claims, w.ClaimsWhole)
 	if len(events) == 0 {
 		c.voidf("observation-requirement", "the scheduler recorded no FailedScheduling event of %s", m.Name)
 	}
