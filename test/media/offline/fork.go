@@ -17,6 +17,7 @@ limitations under the License.
 package offline
 
 import (
+	"cmp"
 	"errors"
 	"net/netip"
 	"slices"
@@ -28,17 +29,25 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// forked judges, by g0a.ForkBranch, the branch of call c to ring that only
-// rang: on the first point, which sees Kamailio's SIP and NG, and on the
-// point that sees ring. A check with no call to check, or that found no NG
-// of the call, is void.
-func forked(r runjson.Run, t topology.Topology, c g0a.Call, ring string, pts []seen, sight sights) []judge.Judgment {
+// forked judges, by g0a.ForkBranch, the branch of call c to in.Fork that
+// only rang: on the first point, which sees Kamailio's SIP and NG, and on
+// the point that sees in.Fork. A check with no call to check, or that found
+// no NG of the call, is void. Without Kamailio's pick that of the NG delete
+// can only fail; see notDeleted.
+func forked(r runjson.Run, in Input, c g0a.Call, pts []seen, sight sights) []judge.Judgment {
+	t, ring := in.Topology, in.Fork
 	i := slices.IndexFunc(pts, func(p seen) bool { return p.ID == sight.point(ring) })
 	ev := slices.Compact([]string{pts[0].ID, pts[i].ID})
 	var js []judge.Judgment
 	for _, ch := range g0a.ForkBranch(pts[0].udps, pts[i].udps, t, c, ring) {
 		j := judge.Judgment{Kind: judge.Fork, Result: judge.Holds, Evidence: ev, EvidenceFrom: r.Start, EvidenceTo: r.End}
+		noRelay := ch.Name == ngDeleted && slices.Contains(in.NoPick, c.Caller)
+		if noRelay && !errors.Is(ch.Err, g0a.ErrForkInput) {
+			ch.Err = notDeleted(pts[0].udps, t, c, ring)
+		}
 		switch {
+		case noRelay && ch.Err == nil:
+			j.Result, j.Reasons = judge.Void, []string{noPick}
 		case errors.Is(ch.Err, g0a.ErrForkInput), errors.Is(ch.Err, g0a.ErrForkUnseen):
 			j.Result, j.Reasons = judge.Void, []string{judge.ObservationInput.Reason(ch.Name + ": " + ch.Err.Error())}
 		case ch.Name == "fork no media":
@@ -50,6 +59,29 @@ func forked(r runjson.Run, t topology.Topology, c g0a.Call, ring string, pts []s
 		js = append(js, j)
 	}
 	return js
+}
+
+// ngDeleted is ForkBranch's one check that reads the NG of the relay in the
+// caller's set.
+const ngDeleted = "fork ng deleted"
+
+// notDeleted is the error of ngDeleted without Kamailio's pick: nil unless
+// udps show relays that took an offer of c and it holds on none of them.
+func notDeleted(udps []capture.UDP, t topology.Topology, c g0a.Call, ring string) error {
+	var first error
+	for _, relay := range t.Relays {
+		t.Relays, t.Sets = []topology.Relay{relay}, map[string]int{c.Caller: relay.SetID}
+		if _, _, err := g0a.ChosenRelay(udps, t, c); err != nil {
+			continue
+		}
+		checks := g0a.ForkBranch(udps, nil, t, c, ring)
+		i := slices.IndexFunc(checks, func(ch g0a.Check) bool { return ch.Name == ngDeleted })
+		if checks[i].Err == nil {
+			return nil
+		}
+		first = cmp.Or(first, checks[i].Err)
+	}
+	return first
 }
 
 // unheard judges ForkBranch's media check, whose error is err, as nothing
