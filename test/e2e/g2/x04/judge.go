@@ -73,7 +73,7 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 		add("x04-c-audio", func() (g1.Observation, error) { return CallCAudio(dir, variant) })
 	}
 	if slices.Contains(steps, "8") {
-		add("x04-a-restart-identity", func() (g1.Observation, error) { return RestartIdentity(dir) })
+		add("x04-a-restart-identity", func() (g1.Observation, error) { return RestartIdentity(dir, variant) })
 		add("x04-b-control", func() (g1.Observation, error) { return BControl(dir) })
 		add("x04-a-resume-audio", func() (g1.Observation, error) { return ResumeAudio(dir, variant) })
 	}

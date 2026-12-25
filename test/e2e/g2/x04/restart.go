@@ -17,6 +17,8 @@ limitations under the License.
 package x04
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +26,7 @@ import (
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
@@ -33,13 +36,60 @@ var identityKinds = []string{"relay", "rtpengine", "gate"}
 
 // RestartIdentity judges x04-a-restart-identity: relay A kept its
 // voip-relay, RTPengine and gate socket while dra-voip-node on worker-a
-// restarted in one boot. A changed item fails it. It is void without a
-// second node process in that boot or a readable identity, and until the
-// driver records the relays reconnecting and A's epoch's state.
-func RestartIdentity(dir string) (g1.Observation, error) {
+// restarted in one boot, and A's epoch did not end or change to or from
+// Draining. A changed item fails it. It is void without a second node
+// process in that boot, a readable identity or a state.db after the
+// restart, and until the relays' connections to the new process are
+// judged.
+func RestartIdentity(dir, variant string) (g1.Observation, error) {
 	fails, voids := keptAcrossRestart(dir, "relay-a")
-	voids = append(voids, "the driver does not record yet that the relays reconnected to the new node process, or A's epoch's state")
+	f, v, err := epochKept(dir, variant)
+	if err != nil {
+		v = append(v, g0a.MaskText(dir, err.Error()))
+	}
+	fails, voids = append(fails, f...), append(voids, v...)
+	voids = append(voids, "whether the relays connected to the new node process is not judged yet")
 	return g1.NewObservation("x04-a-restart-identity", fails, voids), nil
+}
+
+// epochKept judges A's epoch in state-restarted.db, worker-a's state.db
+// copied after the restart: not ended, and Draining only if variant
+// drains A before.
+func epochKept(dir, variant string) (fails, voids []string, err error) {
+	steps, err := Steps(variant)
+	if err != nil {
+		return nil, nil, err
+	}
+	var h struct{ Old, OldEpoch string }
+	if err := g2.ReadJSON(dir, "handover.json", &h); err != nil {
+		return nil, nil, err
+	}
+	db := filepath.Join(dir, "state-restarted.db")
+	b, err := os.ReadFile(db)
+	if err != nil {
+		return nil, nil, err
+	}
+	again, err := os.ReadFile(filepath.Join(dir, "state-restarted-again.db"))
+	if err != nil {
+		return nil, nil, err
+	}
+	if !bytes.Equal(b, again) {
+		return nil, nil, errors.New("state-restarted.db changed while it was copied")
+	}
+	ep, err := readEpoch(db, h.OldEpoch)
+	if err != nil {
+		return nil, nil, err
+	}
+	drained := slices.Index(steps, "5") < slices.Index(steps, "8")
+	switch draining := ep.Draining.Boottime != 0; {
+	case ep.ClaimUID != h.Old:
+		voids = append(voids, fmt.Sprintf("epoch %s is of claim %s, not of A's %s", h.OldEpoch, ep.ClaimUID, h.Old))
+	case ep.End != "":
+		fails = append(fails, fmt.Sprintf("A's epoch ended %q by the end of the restart", ep.End))
+	case draining != drained:
+		fails = append(fails, fmt.Sprintf("A's epoch after the restart: draining %t, want %t", draining, drained))
+	}
+	return fails, voids, nil
 }
 
 // BControl judges x04-b-control as RestartIdentity judges A, on relay B.

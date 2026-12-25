@@ -45,6 +45,14 @@ const (
 // a, ended as end.
 func writeState(t *testing.T, dir, epoch, end string) {
 	t.Helper()
+	writeEpoch(t, filepath.Join(dir, stateDB), epoch, state.Epoch{ClaimUID: claimA, End: end})
+	writeSum(t, dir)
+}
+
+// writeEpoch writes a state.db at path with epoch as ep.
+func writeEpoch(t *testing.T, path, epoch string, ep state.Epoch) {
+	t.Helper()
+	ep.Block, ep.BootID = "ep-0123456789abcdef01234567", "3f1d2c4b-5a69-4e7f-8a9b-0c1d2e3f4a5b"
 	id, err := ids.ParseEpochID(epoch)
 	if err != nil {
 		t.Fatal(err)
@@ -62,13 +70,12 @@ func writeState(t *testing.T, dir, epoch, end string) {
 		if err := tx.CreateRecord(r, state.Gen{Incarnation: 1}); err != nil {
 			return err
 		}
-		return tx.AddEpoch(r, id, state.Epoch{Block: "ep-0123456789abcdef01234567", ClaimUID: claimA, BootID: "3f1d2c4b-5a69-4e7f-8a9b-0c1d2e3f4a5b", End: end})
+		return tx.AddEpoch(r, id, ep)
 	})
-	if err := errors.Join(err, db.Close(), os.MkdirAll(filepath.Dir(filepath.Join(dir, stateDB)), 0o755),
-		os.Rename(filepath.Join(node, state.DBName), filepath.Join(dir, stateDB))); err != nil {
+	if err := errors.Join(err, db.Close(), os.MkdirAll(filepath.Dir(path), 0o755),
+		os.Rename(filepath.Join(node, state.DBName), path)); err != nil {
 		t.Fatal(err)
 	}
-	writeSum(t, dir)
 }
 
 // writeSum writes the SHA-256 of dir's stateDB beside it.
