@@ -85,7 +85,7 @@ func (k *caseRun) d04(variant string) []Observation {
 		k.t.Fatal(err)
 	}
 	k.save("kubelet-dra-checkpoint", "component-log", "kubelet-dra-checkpoint.json", b)
-	f.Checkpoint = checkpointCDI(b, f.UID)
+	f.Checkpoint, f.Last = checkpointCDI(b, f.UID), time.Now()
 	f.Hits, f.Pauses = k.faultHits(worker, f.Point, f.Action), k.faultHits(worker, fault.PrepareBeforeCommit, "pause")
 	var failed corev1.EventList
 	if err := k.get(&failed, "-n", "voip-ns1", "events", "--field-selector", "involvedObject.name=relay-1,reason=FailedPrepareDynamicResources"); err != nil {
@@ -93,6 +93,9 @@ func (k *caseRun) d04(variant string) []Observation {
 	}
 	f.Failed = len(failed.Items)
 	k.snapshot("2-prepared")
+	if !k.seen(worker, "prepare-result", f.UID, false) {
+		k.waitRecord(worker, f.Last)
+	}
 	f.Record = k.logs()[worker]
 	return FilesFirst(f)
 }
