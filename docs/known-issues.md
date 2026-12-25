@@ -88,14 +88,16 @@ default, [g2.cfg](../config/kamailio/g2.cfg)'s `WITH_NAT_ALIAS` gives the Contac
 such a user agent an alias of the address it sent from, and Kamailio sends those requests
 there.
 
-## No call quality figures
+## No quality figures of a single call
 
 dra-voip-node, voip-controller and voip-kamailio-executor export the metrics in
 [metrics.md](metrics.md) once `node.metricsPort`, `controller.metricsPort` and
-`kamailio.metricsPort` are set. They cover blocks, relays and clock offsets, not calls.
-No metric reports loss, jitter or a MOS for a call. RTPengine logs each call's packet
-counts when the call ends, to the relay container's log; anything more has to come from
-the endpoints.
+`kamailio.metricsPort` are set. They cover blocks, relays and clock offsets, and for
+relays of protocol 2 each block's total of RTP packets, loss and jitter over the calls
+that have ended ([what they leave out](metrics.md#rtp-figures)). No metric reports loss,
+jitter or a MOS for one call, and none of these figures covers a call in progress.
+RTPengine logs each call's packet counts when the call ends, to the relay container's
+log; anything more has to come from the endpoints.
 
 ## RTPengine forwards in user space
 

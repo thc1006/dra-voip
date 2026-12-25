@@ -89,6 +89,52 @@ network plugin's host firewall.
 | `dra_voip_node_rtp_packets_lost_total` | counter; `block` | RTP packets that endpoints of the block's relay reported lost over RTCP, for the calls that have ended | A higher rate of it over the rate of `dra_voip_node_rtp_packets_total` after an upgrade of the relay image is a rollback signal. |
 | `dra_voip_node_rtp_jitter_milliseconds` | summary; `block` | Number and total of the jitter values in the RTCP reports that RTPengine kept, in its whole milliseconds | A rising mean, the rate of the sum over the rate of the count, means that the block's relay or the network delays packets unevenly. |
 
+### RTP figures
+
+The three `dra_voip_node_rtp_` metrics add up what RTPengine tells a relay of
+protocol 2 in its reply to the delete of a call. Each relay reports them with
+its gate's totals, so what the row of `dra_voip_node_gate_unknown_total` says
+about a relay's last report holds for them too.
+
+- A block's series are the totals of its last relay, from that relay's first
+  report on. They stay for 5 minutes after the relay has ended, so they do not
+  show whether it still runs. No metric shows that for one block:
+  `dra_voip_node_blocks` counts the node's blocks in each state, without their
+  names. If the next relay on the block is authorized within the 5 minutes, the
+  series go at once, and that relay counts from 0.
+- After a restart of dra-voip-node a block has no series until its relay
+  reports again, with the same totals or higher ones. A relay that had ended
+  before the restart gets none.
+- When the next relay has passed the old total before Prometheus reads it,
+  `increase()` takes the two for one relay and comes out too low. It also misses
+  what a relay had counted before Prometheus first read a new series.
+- A call counts when it ends, not while it lasts. One that RTPengine dropped
+  without a delete, or whose delete it did not accept, never counts. Nor does
+  a call still open when its relay ends.
+- The received packets are those from the endpoints to the relay. Loss and
+  jitter are what the endpoints' RTCP receiver reports say of the RTP they got
+  from the relay. In a call without transcoding RTPengine leaves the sequence
+  numbers as they are, as a run of mr26.0.1.33 with PCMU showed, so packets lost
+  on the way to the relay count too. With transcoding this was not tested. Loss
+  over received packets is a rough rate, and only over many calls.
+- The loss is too low when an endpoint hears more than one SSRC in turn, as with
+  the early media of a forked call. RTPengine keeps only what the endpoint
+  reported last, so all that it reported lost of the earlier ones is missing.
+- The loss may be too high when the RTP that an endpoint sends has gaps shortly
+  before or after its last RTCP report. RTPengine counts a missing packet only
+  when the stream is 32 packets past it, and adds it to the loss that the
+  endpoint reported last. If the other endpoint reports it too, it counts twice.
+  The error is at most about the sequence numbers missing from 32 packets before
+  that report on.
+- RTPengine gives loss and jitter only once it knows the round-trip times to
+  both endpoints, which takes RTCP from both. A call in which either endpoint
+  sends none counts in the packets alone, which makes that rate look better than
+  it is.
+- RTPengine cuts the jitter of each report to a whole millisecond, so the mean
+  here reads up to 1 ms low. For a stream with more than about ten reports, or
+  with fewer that came unevenly, it is an estimate: RTPengine then lists only
+  some of them, spread over the stream's time.
+
 ## voip-controller
 
 | Metric | Type and labels | Shows | Alert or rollback signal |
