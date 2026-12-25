@@ -24,6 +24,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -221,6 +222,8 @@ func TestD14NotBack(t *testing.T) {
 		{name: "disk, no image", variant: "disk", files: map[string]string{"image-nodes.txt": "other\n"}, void: "its image was not seen"},
 		{name: "disk, the wait's end not marked", variant: "disk", files: map[string]string{"marks.tsv": "revert\t950.0\nnode-ready\t1000.0\n"}, void: "was not marked"},
 		{name: "disk, relay-1's containers not read", variant: "disk", files: map[string]string{"relay-1-crictl.txt": ""}, void: "relay-1's containers there were not read"},
+		{name: "disk, relay-1 runs there", variant: "disk", files: map[string]string{"relay-1-crictl.txt": "3f2a\n"}},
+		{name: "disk, relay-1 runs there, no image", variant: "disk", files: map[string]string{"relay-1-crictl.txt": "3f2a\n", "image-nodes.txt": "other\n"}, void: "its image was not seen"},
 		{name: "disk, the revert not marked", variant: "disk", files: map[string]string{"marks.tsv": "node-ready\t1000.0\nwait-end\t1250.0\n"}, void: "was not marked"},
 		{name: "disk, nothing marked", variant: "disk", files: map[string]string{"marks.tsv": ""}, void: "was not marked"},
 		{name: "disk, runs without registering", variant: "disk", files: map[string]string{"node-pods.json": running, "node-after.log": registered("b2", 1100, `{"attempt":1,"error":"x"}`)}},
@@ -268,6 +271,10 @@ func TestD14NotBack(t *testing.T) {
 			if string(r.Verdict.Value) != want || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), reason) {
 				t.Errorf("D14() = %s %q, want %s with %q", r.Verdict.Value, r.Verdict.Reasons, want, reason)
 			}
+			gone := slices.ContainsFunc(obs, func(o g1.Observation) bool { return o.Kind == "d14-relay-gone" && o.Result == "void" })
+			if want := tt.files["relay-1-crictl.txt"] != ""; gone != want {
+				t.Errorf("d14-relay-gone of %v is void: %t, want %t", obs, gone, want)
+			}
 		})
 	}
 }
@@ -296,29 +303,29 @@ func TestD14Variants(t *testing.T) {
 		edit    func(t *testing.T, dir string)
 		want    []runjson.JudgmentResult
 	}{
-		{name: "disk, relay-1 not killed", variant: "disk", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
+		{name: "disk, relay-1 not killed", variant: "disk", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}},
 		{name: "disk, relay-1 runs after the revert", variant: "disk", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "relay-1-crictl.txt", "3f2a\n")
-		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
 		{name: "disk, controller on the snapshot's VM", variant: "disk", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "controller-node.txt", "worker-a\n")
 		}, want: []runjson.JudgmentResult{"void"}},
-		{name: "memory", variant: "memory-after-cas", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}},
+		{name: "memory", variant: "memory-after-cas", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds", "holds"}},
 		{name: "memory, copy with RelayEpochs", variant: "memory-after-witness", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "relayepochs-copy.json", `{"items":[{"metadata":{"name":"e1"}}]}`)
-		}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds", "holds"}},
 		{name: "memory, relay-2 not Ready", variant: "memory-after-cas", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "relay-2.json", `{"status":{"phase":"Pending"}}`)
-		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "holds", "void", "holds", "holds", "holds"}},
 		{name: "memory, point not hit", variant: "memory-after-base-read", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "fault-hits.log", fault.PrepareAfterWitness+" pause\n")
-		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "void"}},
+		}, want: []runjson.JudgmentResult{"holds", "holds", "void", "holds", "holds", "void"}},
 		{name: "memory, disk snapshot", variant: "memory-after-cas", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "snapshot.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"shutoff"}`)
-		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "holds", "void", "holds", "holds", "holds"}},
 		{name: "memory, generation did not move on", variant: "memory-after-cas", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "eo-copy.json", `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3}}`)
-		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "holds", "void", "holds", "holds", "holds"}},
 		// The driver stopped waiting for relay-1, before the files of the grant.
 		{name: "memory, controller on the snapshot's VM", variant: "memory-after-witness", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "controller-node.txt", "worker-b\nworker-a\n")
@@ -458,5 +465,32 @@ func TestD14BaseReadVerdict(t *testing.T) {
 				t.Errorf("verdict of %v = %s, want %s", obs, got, tt.want)
 			}
 		})
+	}
+}
+
+// relay-1 still on the worker voids its own row: the run is INVALID, or
+// FAIL when another row fails.
+func TestD14RelayGoneVerdict(t *testing.T) {
+	snapshot := `dravoip-event {"seq":1,"kind":"block-state","data":{"block":"b1","from":"Starting","to":"Quarantined"}}` + "\n"
+	const granted = `dravoip-event {"seq":2,"kind":"authorize-result","data":{"claim":"c1","result":"OK"}}` + "\n"
+	free := `{"type":"ADDED","object":{"spec":{"devices":[{"name":"b1"}]}}}` + "\n"
+	for _, tt := range []struct {
+		variant, file, content, want string
+	}{
+		{"memory-after-witness", "node-after.log", snapshot, "INVALID"},
+		{"memory-after-witness", "node-after.log", snapshot + granted, "FAIL"},
+		{"disk", "node-after.log", snapshot, "INVALID"},
+		{"disk", "slices-watch.json", free, "FAIL"},
+	} {
+		dir := writeLab(t, tt.variant)
+		edit(t, dir, "relay-1-crictl.txt", "3f2a\n")
+		edit(t, dir, tt.file, tt.content)
+		obs, err := D14(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := verdict(obs); got != tt.want {
+			t.Errorf("%s with %s %q: verdict of %v = %s, want %s", tt.variant, tt.file, tt.content, obs, got, tt.want)
+		}
 	}
 }

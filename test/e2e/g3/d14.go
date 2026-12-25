@@ -84,7 +84,6 @@ var memoryPoints = map[string]string{
 // point the paused Prepare waits at and the lines of fault-hits.log after
 // the revert, the snapshot and revert steps, the record's generation at
 // the snapshot and before the revert, relay-2's Pod before the revert,
-// the containers of relay-1 that crictl listed on the worker after it,
 // the UID of relay-1's claim, which is the paused one, and dra-voip-node's
 // event record just before the snapshot and at the end.
 type Reverted struct {
@@ -93,15 +92,14 @@ type Reverted struct {
 	Snapshot, Revert labctl.WorkerStep
 	Generations      [2]int64
 	Relay2           corev1.Pod
-	Relay1           string
 	Paused           string
 	Before, Record   []events.Event
 }
 
 // D14Precondition judges d14-precondition: the paused Prepare hit its
 // point before the memory snapshot, the revert went back to that
-// snapshot, the record's generation moved on between them, relay-2 was
-// Ready before the revert, and relay-1 did not run after it.
+// snapshot, the record's generation moved on between them, and relay-2
+// was Ready before the revert.
 func D14Precondition(m Reverted) g1.Observation {
 	var voids []string
 	if !slices.Contains(m.Hits, m.Point+" pause") {
@@ -117,9 +115,6 @@ func D14Precondition(m Reverted) g1.Observation {
 		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
 	}) {
 		voids = append(voids, "relay-2 was not Ready before the revert")
-	}
-	if m.Relay1 != "" {
-		voids = append(voids, "relay-1 runs on the worker after the revert: "+m.Relay1)
 	}
 	return g1.NewObservation("d14-precondition", nil, voids)
 }
@@ -193,6 +188,17 @@ func Placement(nodes []string, vm string) g1.Observation {
 		voids = append(voids, "voip-controller ran on "+vm+", the VM of the snapshot")
 	}
 	return g1.NewObservation("d14-placement", nil, voids)
+}
+
+// RelayGone judges d14-relay-gone: containers, those of relay-1 that
+// crictl listed on the worker after the revert, are none. Else it is void,
+// and what fails in the run still fails it.
+func RelayGone(containers string) g1.Observation {
+	var voids []string
+	if c := strings.TrimSpace(containers); c != "" {
+		voids = append(voids, "relay-1 runs on the worker after the revert: "+c)
+	}
+	return g1.NewObservation("d14-relay-gone", nil, voids)
 }
 
 // reverted reads what a memory variant of D14 left in dir.
@@ -353,11 +359,13 @@ func D14(dir string) ([]g1.Observation, error) {
 	}
 	_, err = os.Stat(filepath.Join(dir, "node-back"))
 	r.Restarted = err == nil
-	var relay1 []byte
 	if variant != "before-grant" {
-		relay1, err = os.ReadFile(filepath.Join(dir, "relay-1-crictl.txt"))
+		relay1, err := os.ReadFile(filepath.Join(dir, "relay-1-crictl.txt"))
+		switch {
+		case err == nil:
+			obs = append(obs, RelayGone(string(relay1)))
 		// d14Return notes one that was not written.
-		if err != nil && (memory || r.Restarted || !errors.Is(err, fs.ErrNotExist)) {
+		case memory || r.Restarted || !errors.Is(err, fs.ErrNotExist):
 			return nil, err
 		}
 	}
@@ -366,8 +374,6 @@ func D14(dir string) ([]g1.Observation, error) {
 		r.Setup = fmt.Sprintf("the copy was taken with %d RelayEpochs", len(epochs.Items))
 	case granted.Status.Generation <= copied.Status.Generation:
 		r.Setup = fmt.Sprintf("the record's generation went from %d to %d, not on", copied.Status.Generation, granted.Status.Generation)
-	case len(bytes.TrimSpace(relay1)) > 0:
-		r.Setup = "relay-1 runs on the worker after the revert: " + string(bytes.TrimSpace(relay1))
 	}
 	if r.Record, err = g1.ReadEvents(bytes.NewReader(log)); err != nil {
 		return nil, err
@@ -389,7 +395,7 @@ func D14(dir string) ([]g1.Observation, error) {
 		return append(obs, g1.Away(r), g1.FailClosed(r), stale), nil
 	}
 	m := Reverted{Variant: variant, Point: point, Generations: [2]int64{copied.Status.Generation, granted.Status.Generation},
-		Relay1: string(bytes.TrimSpace(relay1)), Record: r.Record}
+		Record: r.Record}
 	if err := reverted(dir, &m); err != nil {
 		return nil, err
 	}
