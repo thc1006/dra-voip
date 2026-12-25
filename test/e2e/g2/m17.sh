@@ -17,7 +17,7 @@
 # Usage: [M17_HOLD=listen|bound] test/e2e/g2/m17.sh OUT_DIR
 #
 # M17's first variant of docs/cases/g2.md, on kind or on the lab as
-# workerdrv.sh picks. A holder takes the backend port of the free block
+# workerdrv.sh picks. A holder takes the backend port of the one free block
 # of relay-1's node, listening or only bound as M17_HOLD says (listen if
 # unset), before Relay relay-m17 asks for a relay on that node. The
 # driver waits for two FailedPrepareDynamicResources events of its Pod or
@@ -51,8 +51,8 @@ kc get resourceclaims -A -o json >"$out/claims-before.json"
 read -r block port < <(jq -r --arg n "$node" --slurpfile c "$out/claims-before.json" '
   [$c[0].items[].status.allocation.devices.results[]?.device] as $used |
   [.items[] | select(.spec.nodeName == $n) | .spec.devices[] | select(.name | IN($used[]) | not)] |
-  first | "\(.name) \(.attributes.relayBackendPort.int)"' "$out/slices-before.json")
-[[ $port =~ ^[0-9]+$ ]] || fail "no free block on $node"
+  if length == 1 then "\(.[0].name) \(.[0].attributes.relayBackendPort.int)" else "- -" end' "$out/slices-before.json")
+[[ $port =~ ^[0-9]+$ ]] || fail "not one free block on $node"
 
 step "the holder of port $port"
 hold "$node" "$mode" "$port" holder.log
