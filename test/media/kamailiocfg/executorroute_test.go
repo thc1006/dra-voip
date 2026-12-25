@@ -119,10 +119,24 @@ type registrable []v1alpha1.SetAuthority
 func (l registrable) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
 	el := &v1alpha1.RelayEpochList{}
 	for _, sa := range l {
-		el.Items = append(el.Items, v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{SetID: sa.Spec.SetID, ClaimUID: sa.Spec.ClaimUID, Epoch: sa.Spec.Epoch},
+		el.Items = append(el.Items, v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Node: "worker-a", Block: blockOf(sa.Spec.SetID), Incarnation: 1,
+			SetID: sa.Spec.SetID, ClaimUID: sa.Spec.ClaimUID, Epoch: sa.Spec.Epoch},
 			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}})
 	}
 	return el, nil
+}
+
+// blockOf is the name of the block of set id.
+func blockOf(id int32) string { return fmt.Sprintf("ep-%d", id) }
+
+// owned is the record of the blocks of sas on ip, which worker-a owns.
+func owned(ip string, sas authorities) records {
+	eo := v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: "eo-a"}, Spec: v1alpha1.EndpointOwnershipSpec{
+		LocalIP: ip, Owners: []v1alpha1.Owner{{NodeName: "worker-a", Incarnation: 1}}}}
+	for _, sa := range sas {
+		eo.Spec.Blocks = append(eo.Spec.Blocks, v1alpha1.BlockEntry{Name: blockOf(sa.Spec.SetID), KamailioSetID: sa.Spec.SetID})
+	}
+	return records{eo}
 }
 
 // drawSet returns a SetAuthority of set id whose member is addr, a
@@ -172,7 +186,7 @@ func TestG2InviteExecutorSets(t *testing.T) {
 		t.Logf("set %d: Claim UID %s, epoch %s", ids[i], sas[i].Spec.ClaimUID, sas[i].Spec.Epoch)
 	}
 	k := startG2(t, rows)
-	k.executor(executor.Kube{SetAuthorities: sas, RelayEpochs: registrable(sas), Warn: event, Note: event})
+	k.executor(executor.Kube{SetAuthorities: sas, RelayEpochs: registrable(sas), EndpointOwnerships: owned("127.0.0.1", sas), Warn: event, Note: event})
 
 	for _, sa := range sas {
 		if sa.Status.ReadBack != "Matched" {

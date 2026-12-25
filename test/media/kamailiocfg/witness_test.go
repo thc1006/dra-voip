@@ -64,8 +64,7 @@ func TestG2Witness(t *testing.T) {
 	want := sas[0].Spec
 	t.Logf("set %d: relay %s, Claim UID %s, epoch %s", id, b.addr, want.ClaimUID, want.Epoch)
 	k := startG2(t, fmt.Sprintf("INSERT INTO rtpengine (setid, url) VALUES (%d, 'udp:%s');\n", id, b.addr))
-	recs := records{{ObjectMeta: metav1.ObjectMeta{Name: "eo-a"}, Spec: v1alpha1.EndpointOwnershipSpec{LocalIP: b.ip,
-		Blocks: []v1alpha1.BlockEntry{{Name: "b0", KamailioSetID: id}}}}}
+	recs := owned(b.ip, sas)
 	e := k.executor(executor.Kube{SetAuthorities: sas, RelayEpochs: registrable(sas), EndpointOwnerships: recs, Warn: event, Note: event})
 
 	callee := newUA(t, "callee", answerSDP)

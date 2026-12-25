@@ -83,7 +83,7 @@ type epochs struct{}
 
 func (epochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
 	return &v1alpha1.RelayEpochList{Items: []v1alpha1.RelayEpoch{{
-		Spec:   v1alpha1.RelayEpochSpec{SetID: 7, ClaimUID: "claim-1", Epoch: testEpoch},
+		Spec:   v1alpha1.RelayEpochSpec{Node: "worker-a", Block: blockOf(7), Incarnation: 1, SetID: 7, ClaimUID: "claim-1", Epoch: testEpoch},
 		Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}}}, nil
 }
 
@@ -158,7 +158,7 @@ func TestExecutor(t *testing.T) {
 	}
 	dir := t.TempDir()
 	e, err := executor.Open(dir, c, db, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
-		RelayEpochs: epochs{}, Warn: event, Note: event})
+		RelayEpochs: epochs{}, EndpointOwnerships: owned("127.0.0.1", authorities{a.set}), Warn: event, Note: event})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestExecutorRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		e, err := executor.Open(dir, c, db, executor.Kube{Term: "kamailio-0", ControlTerms: terms{a}, SetAuthorities: sets{a},
-			RelayEpochs: epochs{}, Warn: event, Note: event})
+			RelayEpochs: epochs{}, EndpointOwnerships: owned("127.0.0.1", authorities{a.set}), Warn: event, Note: event})
 		if err != nil {
 			t.Fatal(err)
 		}
