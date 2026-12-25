@@ -337,6 +337,11 @@ func TestWorkflowContract(t *testing.T) {
 		t.Errorf("the changes step must start from stack_top=true, so that a pull request outside a stack runs the e2e jobs")
 	}
 
+	for out, v := range wf.Jobs["changes"].Outputs {
+		if want := "${{ steps.filter.outputs." + out + " }}"; out != "superseded" && v != want {
+			t.Errorf("the changes job's output %s is %q, want %q", out, v, want)
+		}
+	}
 	for name, j := range wf.Jobs {
 		if name != "ci-ok" && !slices.Contains(needs, name) && reportOnly[name] == "" {
 			t.Errorf("job %s: add it to ci-ok's needs, or ci-ok passes without it", name)
@@ -375,6 +380,9 @@ func TestWorkflowContract(t *testing.T) {
 			continue
 		}
 		if _, ok := reportOnly[name]; ok {
+			if _, ok := wf.Jobs["changes"].Outputs["g2-path"]; !ok {
+				t.Errorf("job %s: the changes job has no output g2-path", name)
+			}
 			const want = "github.event_name == 'pull_request' && needs.changes.outputs.g2-path == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'"
 			if j.If != want {
 				t.Errorf("job %s: if %q, want %q", name, j.If, want)
@@ -1211,14 +1219,14 @@ func TestPinsMatchCI(t *testing.T) {
 }
 
 // changedAreas returns the outputs, NAME=VALUE, of the changes step for a pull
-// request that changes only FILE.
+// request that changes only FILE, or whose diff git cannot list if FILE is empty.
 func changedAreas(t *testing.T, file string) []string {
 	filter := step(t, load(t, "ci.yml").Jobs["changes"], "Detect changed areas")
 	// git gives the filter a diff of FILE alone.
 	const git = `git() {
   case $1 in
     merge-base) echo base ;;
-    -c) printf '%s\0' "$FILE" ;;
+    -c) [[ -n $FILE ]] && printf '%s\0' "$FILE" ;;
     *) echo "unexpected git $*" >&2; return 1 ;;
   esac
 }
@@ -1234,7 +1242,11 @@ func changedAreas(t *testing.T, file string) []string {
 	cmd.Env = append(os.Environ(), "GITHUB_EVENT_NAME=pull_request", "GITHUB_EVENT_PATH="+event, "GH_TOKEN=",
 		"DEFAULT_BRANCH=main", "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+output, "FILE="+file)
 	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "1 changed files") {
+	want := "1 changed files"
+	if file == "" {
+		want = "cannot list the changed files"
+	}
+	if err != nil || !strings.Contains(string(out), want) {
 		t.Fatalf("%s: the filter did not read a one-file diff: %v; output: %s", file, err, out)
 	}
 	got, err := os.ReadFile(output)
@@ -1296,12 +1308,21 @@ var kindFiles = []string{
 	"test/media/oracle/approved/d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae.json",
 }
 
+// Every output but image-names is true when the changed files are not known.
+func TestUnknownChanges(t *testing.T) {
+	for _, l := range changedAreas(t, "") {
+		if name, v, ok := strings.Cut(l, "="); ok && v != "true" && name != "image-names" {
+			t.Errorf("%s: want true", l)
+		}
+	}
+}
+
 // The kind jobs run for a pull request that changes a file they use, or one
 // that no rule names, but not for the files that the rules leave out.
 func TestKindPaths(t *testing.T) {
 	tests := map[string][]string{
 		// A module file there would take the directory out of the repository's module.
-		"true": append([]string{"test/e2e/g2/go.mod", "test/media/runjson/testdata/go.mod", "newdir/x.sh", "newdir/testdata/x", "test/e2e/g1/newdir/x.sh"}, kindFiles...),
+		"true": append([]string{"test/e2e/g2/go.mod", "test/media/runjson/testdata/go.mod", "go.work", "test/e2e/g2/go.work", "newdir/x.sh", "newdir/testdata/x", "test/e2e/g1/newdir/x.sh"}, kindFiles...),
 		"false": {
 			"internal/node/node_test.go", "cmd/voip-relay/main_test.go", "hack/demo/manifests/main_test.go", "test/e2e/kind/pool_test.go",
 			"test/e2e/g2/load/cmd/offers/main.go", "test/e2e/g2/path.sh", "test/e2e/g2/x04/x04lab.sh", "test/e2e/g2/testdata/x.json", "test/e2e/g2/m04/testdata/x.json",
@@ -1320,31 +1341,52 @@ func TestKindPaths(t *testing.T) {
 	}
 }
 
-// The kind jobs also run for a change to a file in these directories that
-// e2e-kind.yml or cluster.go names, or a script that these name.
+// The kind jobs also run for a change to a file or package in these
+// directories that e2e-kind.yml, cluster.go or test/e2e/g1 names, or a script
+// that these name.
 func TestKindFiles(t *testing.T) {
-	named := regexp.MustCompile(`\b(config|deployments|hack|images|test)/[\w./-]+\.\w+`)
+	list, err := os.ReadFile("../../hack/ci-deps/kind.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs := strings.Split(string(list), "\n")
+	g1, err := filepath.Glob("../../test/e2e/g1/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
 	files := slices.Clone(kindFiles)
+	for _, f := range g1 {
+		files = append(files, strings.TrimPrefix(f, "../../"))
+	}
+	named := regexp.MustCompile(`\b(cmd|config|deployments|hack|images|test)/[\w./-]*\w`)
 	for i := 0; i < len(files); i++ { // files grows
 		f := files[i]
 		b, err := os.ReadFile("../../" + f)
 		if err != nil {
 			t.Error(err)
 		}
-		if !strings.HasSuffix(f, ".sh") && f != ".github/workflows/e2e-kind.yml" && f != "test/e2e/kind/cluster.go" {
+		if !strings.HasSuffix(f, ".sh") && f != ".github/workflows/e2e-kind.yml" && f != "test/e2e/kind/cluster.go" && !slices.Contains(g1, "../../"+f) {
 			continue
 		}
 		for line := range strings.Lines(string(b)) {
-			if l := strings.TrimSpace(line); strings.HasPrefix(l, "#") || strings.HasPrefix(l, "//") {
+			// An import is in kind.txt through go list.
+			if l := strings.TrimSpace(line); strings.HasPrefix(l, "#") || strings.HasPrefix(l, "//") || strings.Contains(l, "github.com/thc1006/dra-voip/") {
 				continue
 			}
 			for _, m := range named.FindAllString(line, -1) {
-				if _, err := os.Stat("../../" + m); err != nil || slices.Contains(files, m) {
+				fi, err := os.Stat("../../" + m)
+				if err != nil || slices.Contains(files, m) {
 					continue
 				}
-				files = append(files, m)
-				if !slices.Contains(changedAreas(t, m), "kind=true") {
-					t.Errorf("%s names %s, but a change to it does not run the kind jobs", f, m)
+				if !fi.IsDir() {
+					files = append(files, m)
+					if !slices.Contains(changedAreas(t, m), "kind=true") {
+						t.Errorf("%s names %s, but a change to it does not run the kind jobs", f, m)
+					}
+				}
+				src, _ := filepath.Glob("../../" + m + "/*.go")
+				if slices.ContainsFunc(src, func(f string) bool { return !strings.HasSuffix(f, "_test.go") }) && !slices.Contains(dirs, m) {
+					t.Errorf("%s names the package %s, which is not in hack/ci-deps/kind.txt", f, m)
 				}
 			}
 		}
