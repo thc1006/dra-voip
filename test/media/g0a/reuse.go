@@ -33,9 +33,9 @@ import (
 // ByeDropID names the drop of every BYE to the first call's callee.
 const ByeDropID = "bye-drop"
 
-// reusePace is how often a later call is placed: its length and 3 s for
+// ReusePace is how often a later call is placed: its length and 3 s for
 // its setup and BYE.
-func reusePace(later Call) time.Duration { return later.Duration + 3*time.Second }
+func ReusePace(later Call) time.Duration { return later.Duration + 3*time.Second }
 
 // RunReuse runs first call c through relay-1, while nftclock, a host
 // path, drops in c's callee every BYE to it, so that the callee keeps
@@ -50,7 +50,7 @@ func RunReuse(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runI
 func runReuse(ctx context.Context, d deps, dir, runID string, c, later Call, offer, answer []string, calls int, nftclock string, done func([]capture.UDP) bool) (Session, error) {
 	v := kamailiocfg.Variant{SameRelay: true, OfferFlags: offer, AnswerFlags: answer}
 	t := v.Topology(topology.G0a())
-	pace := reusePace(later)
+	pace := ReusePace(later)
 	// The callees outlive every call placed.
 	calleeArgs, err := CalleeArgs(t, Call{c.Caller, c.Callee, c.Duration + time.Duration(calls+2)*pace})
 	if err != nil {
@@ -97,7 +97,7 @@ func runReuse(ctx context.Context, d deps, dir, runID string, c, later Call, off
 }
 
 // later waits until c's caller has hung up, then has later's caller call
-// its callee every reusePace until done or calls of them.
+// its callee every ReusePace until done or calls of them.
 func (r *runner) later(ctx context.Context, c, later Call, calleeArgs, callerArgs []string, calls int, done func([]capture.UDP) bool) error {
 	at, err := r.connect(ctx, c)
 	if err != nil {
@@ -113,17 +113,22 @@ func (r *runner) later(ctx context.Context, c, later Call, calleeArgs, callerArg
 	}
 	start, callee := r.d.now(), callerArgs[len(callerArgs)-1]
 	for i := 1; ; i++ {
-		r.until(start.Add(time.Duration(i) * reusePace(later)))
+		r.until(start.Add(time.Duration(i) * ReusePace(later)))
 		udps, _, err := capture.ReadUDP(filepath.Join(r.dir, "capture/bridge.pcap"))
 		if err != nil || done(udps) || i == calls {
 			r.logf("%d later calls placed", i)
 			return r.step("read capture", err)
 		}
-		err = r.rt.Exec(ctx, containerName(r.t, later.Caller), "sh", "-c", `printf 'm\n%s\n' "$1" > /run/pjsua/stdin`, "sh", callee)
+		err = PlaceCall(ctx, r.rt, containerName(r.t, later.Caller), callee)
 		if err := r.step(fmt.Sprintf("place later call %d", i+1), err); err != nil {
 			return err
 		}
 	}
+}
+
+// PlaceCall has the pjsua in container name call uri.
+func PlaceCall(ctx context.Context, rt *containers.Runtime, name, uri string) error {
+	return rt.Exec(ctx, name, "sh", "-c", `printf 'm\n%s\n' "$1" > /run/pjsua/stdin`, "sh", uri)
 }
 
 // startUA starts UA name with pjsua arguments args and waits for its menu.

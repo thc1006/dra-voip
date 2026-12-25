@@ -89,6 +89,42 @@ func TestRunPair(t *testing.T) {
 	}
 }
 
+// The later calls go on until Done, from a caller started once, and end
+// with the first call's callee at Hold.
+func TestRunPairLater(t *testing.T) {
+	for _, tc := range []struct{ done, max, placed int }{{3, 9, 2}, {9, 2, 1}} {
+		f, d := pairLab(t, "")
+		f.outputs = t.TempDir()
+		for _, ua := range []string{"ua-a", "ua-b", "ua-c", "ua-d"} {
+			if err := os.CopyFS(filepath.Join(f.outputs, ua, "out"), os.DirFS(filepath.Join(recordedM01, "ua-a", "out"))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		asked := 0
+		dir := t.TempDir()
+		later := &LaterCalls{Call: g0a.Call{Caller: "ua-c", Callee: "ua-d", Duration: 5 * time.Second}, Max: tc.max,
+			Done: func(pcap string) (bool, error) {
+				asked++
+				if pcap != filepath.Join(dir, "capture", "bridge.pcap") || len(f.called("/run/pjsua/stdin")) != asked-1 {
+					t.Errorf("look %d is at %s after %q", asked, pcap, f.called("/run/pjsua/stdin"))
+				}
+				return asked == tc.done, nil
+			}}
+		if err := RunPair(t.Context(), d, dir, testRunID, Pair{Call: m01, Hold: 100 * time.Second, Later: later}); err != nil {
+			t.Fatal(err)
+		}
+		if runs := f.called(" run -d "); len(runs) != 4 || !strings.HasPrefix(runs[2], "ua-2") || !strings.HasPrefix(runs[3], "ua-1") {
+			t.Errorf("started %q; want ua-d and ua-c after ua-b and ua-a", runs)
+		}
+		if in := f.called("/run/pjsua/stdin"); len(in) != tc.placed+4 || !strings.Contains(in[0], "sip:ua-d@") {
+			t.Errorf("done %d of %d: pjsua's stdin got %q; want %d more calls of ua-d and four quits", tc.done, tc.max, in, tc.placed)
+		}
+		if d.Mono() != 100*time.Second || len(f.called(" rm -f ")) != 4 {
+			t.Errorf("after %v: removed %q; want every UA at 100s", d.Mono(), f.called(" rm -f "))
+		}
+	}
+}
+
 // A pair that is stopped during its hold leaves no UA behind.
 func TestRunPairStopped(t *testing.T) {
 	f, d := pairLab(t, "")
@@ -100,15 +136,17 @@ func TestRunPairStopped(t *testing.T) {
 
 func TestRunPairRefuses(t *testing.T) {
 	for name, tc := range map[string]struct {
-		left string
-		hold time.Duration
-		want string
+		left  string
+		hold  time.Duration
+		later *LaterCalls
+		want  string
 	}{
-		"a UA of another run": {"dravoip-g0b-ua-b\n", 90 * time.Second, "dravoip-g0b-ua-b"},
-		"a hold too short":    {"", 10 * time.Second, "shorter"},
+		"a UA of another run":              {"dravoip-g0b-ua-b\n", 90 * time.Second, nil, "dravoip-g0b-ua-b"},
+		"a hold too short":                 {"", 10 * time.Second, nil, "shorter"},
+		"a hold short for the later calls": {"", 90 * time.Second, &LaterCalls{Call: g0a.Call{Caller: "ua-c", Callee: "ua-d", Duration: 5 * time.Second}, Max: 9}, "shorter"},
 	} {
 		f, d := pairLab(t, tc.left)
-		err := RunPair(t.Context(), d, t.TempDir(), testRunID, Pair{Call: m01, Hold: tc.hold})
+		err := RunPair(t.Context(), d, t.TempDir(), testRunID, Pair{Call: m01, Hold: tc.hold, Later: tc.later})
 		if err == nil || !strings.Contains(err.Error(), tc.want) || len(f.called(" run -d ")) > 0 {
 			t.Errorf("%s: RunPair() = %v after %q; want an error with %q and no UA", name, err, f.called(" run -d "), tc.want)
 		}
