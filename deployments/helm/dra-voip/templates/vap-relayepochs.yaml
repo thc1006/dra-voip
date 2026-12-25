@@ -24,6 +24,8 @@ spec:
   validations:
     - expression: request.operation != 'CREATE' || variables.ofNode
       message: a dra-voip-node creates the RelayEpochs of its own node only
+    - expression: request.operation != 'CREATE' || !has(object.spec.drain)
+      message: a RelayEpoch is created without spec.drain
     - expression: >-
         request.operation != 'UPDATE' || object.spec.?drain == oldObject.spec.?drain ||
         {{ include "dra-voip.isCtl" . }}

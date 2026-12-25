@@ -56,6 +56,9 @@ func TestRelayEpochWriters(t *testing.T) {
 
 	untilDenied(t, nodeB, http.MethodPost, list, re, "a dra-voip-node creates the RelayEpochs of its own node only")
 	denied(t, ctl, http.MethodPost, list, re, "a dra-voip-node creates the RelayEpochs of its own node only")
+	asked := record("RelayEpoch", "re-1", "worker-a")
+	asked["spec"].(map[string]any)["drain"] = map[string]any{"requested": true}
+	denied(t, nodeA, http.MethodPost, list, asked, "a RelayEpoch is created without spec.drain")
 	allowed(t, nodeA, http.MethodPost, list, re)
 
 	drain := getObject(t, admin, path)
