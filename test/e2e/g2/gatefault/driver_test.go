@@ -343,6 +343,41 @@ func exited(pid int) bool {
 	return strings.HasPrefix(state, "Z")
 }
 
+// The reuse check goes on to the watches' end when relay-4 or relay-5
+// does not do as it should, and keeps the first reason for the judge.
+func TestKeptMissed(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, relay4, relay5, want string }{
+		{"as it should", "true", "true", "none"},
+		{"relay-4 not Ready", "false", "true", "relay-4 is not Ready"},
+		{"relay-5 allocated", "true", "false", "relay-5 did not stay without a block"},
+		{"both", "false", "false", "relay-4 is not Ready"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+quarantined() { :; }
+tainted() { :; }
+watch_to() { :; }
+add_relay() { :; }
+sleep() { :; }
+kc() { "$relay4"; }
+unschedulable() { "$relay5"; }
+end_watches() { echo "watched to the end"; }
+try_await() { unschedulable; }
+relay4=$3 relay5=$4 worker=w ns=voip-ns1
+kept
+cat "$out/reuse-missed.txt"`
+			b, err := exec.Command("bash", "-c", script, "kept", repo, t.TempDir(), tc.relay4, tc.relay5).CombinedOutput()
+			if want := "watched to the end\n" + tc.want + "\n"; err != nil || string(b) != want {
+				t.Errorf("kept printed %q, %v; want %q", b, err, want)
+			}
+		})
+	}
+}
+
 // landed takes X's Call-ID from R's gate, skipping call A's.
 func TestLanded(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))

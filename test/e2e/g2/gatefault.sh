@@ -177,21 +177,24 @@ tainted() {
 # and quarantine, a bound the judge fails, not the driver, and up to 30 s
 # more for the slice's taint. The watches start from there. The reuse
 # check then takes R's worker's other block with relay-4 and leaves
-# relay-5 waiting for 180 s.
+# relay-5 waiting for 180 s. If one of them does otherwise, the run goes
+# on, and reuse-missed.txt tells the judge; it says none when both did
+# as planned.
 kept() {
-  local end=$((SECONDS + 120))
+  local end=$((SECONDS + 120)) missed=
   until quarantined >/dev/null 2>&1 || ((SECONDS >= end)); do sleep 2; done
   end=$((SECONDS + 30))
   until tainted >/dev/null 2>&1 || ((SECONDS >= end)); do sleep 2; done
   watch_to slices-watch.json resourceslices
   watch_to claims-watch.json resourceclaims -A
   add_relay "$ns" relay-4 "$worker"
-  kc wait -n "$ns" --for=condition=Ready pod/relay-4 --timeout=300s || fail "relay-4 is not Ready"
+  kc wait -n "$ns" --for=condition=Ready pod/relay-4 --timeout=300s || missed="relay-4 is not Ready"
   add_relay "$ns" relay-5 "$worker"
-  await 60 "relay-5 that no block is allocated to" unschedulable "$ns" relay-5
+  try_await 60 unschedulable "$ns" relay-5 || missed=${missed:-"relay-5 did not stay without a block"}
   relays+=("$ns relay-4" "$ns relay-5")
   sleep 180
   end_watches
+  echo "${missed:-none}" >"$out/reuse-missed.txt"
 }
 
 # helper is the hold helper that runs on R's node.

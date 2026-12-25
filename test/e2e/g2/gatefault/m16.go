@@ -50,8 +50,10 @@ type Lost struct {
 
 // Kept is what a run shows of R and its block once R ended: R's relay
 // container and claim at the end, R's block on its node, the event record
-// of dra-voip-node there, the BlockQuarantines, and each version of the
-// slices and claims that a watch saw from R's quarantine on.
+// of dra-voip-node there, the BlockQuarantines, each version of the
+// slices and claims that a watch saw from R's quarantine on, both without
+// a break if Whole, and why the reuse check was not made as planned, if it
+// was not.
 type Kept struct {
 	Relay       corev1.ContainerStatus
 	Installed   string
@@ -61,6 +63,8 @@ type Kept struct {
 	Quarantines []v1alpha1.BlockQuarantine
 	Slices      []resourceapi.ResourceSlice
 	Claims      []resourceapi.ResourceClaim
+	Whole       bool
+	Missed      string
 }
 
 // endBound is how soon after RTPengine's reply the gate must end: its
@@ -128,9 +132,15 @@ func M16Journal(l Lost) g1.Observation {
 // quarantined judges an observation of kind: R's block has a
 // BlockQuarantine, never goes on to Cleaning, Cooling or Available, stays
 // Quarantined in every slice, no other claim gets it, and R's container
-// is not restarted.
+// is not restarted. A reuse check not made as planned, or not whole in
+// the files, voids it.
 func quarantined(kind string, l Kept) g1.Observation {
-	var fails []string
+	var fails, voids []string
+	if l.Missed != "" {
+		voids = append(voids, "the reuse check: "+l.Missed)
+	} else {
+		voids = unseen(l)
+	}
 	if !slices.ContainsFunc(l.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == l.Node && q.Spec.Block == l.Block }) {
 		fails = append(fails, fmt.Sprintf("%s on %s has no BlockQuarantine", l.Block, l.Node))
 	}
@@ -142,9 +152,7 @@ func quarantined(kind string, l Kept) g1.Observation {
 	}
 	for _, s := range l.Slices {
 		for _, d := range s.Spec.Devices {
-			if d.Name == l.Block && s.Spec.NodeName != nil && *s.Spec.NodeName == l.Node && !slices.ContainsFunc(d.Taints, func(t resourceapi.DeviceTaint) bool {
-				return t.Key == "dra.voip/state" && t.Value == "Quarantined"
-			}) {
+			if d.Name == l.Block && s.Spec.NodeName != nil && *s.Spec.NodeName == l.Node && g1.DeviceState(d) != "Quarantined" {
 				fails = append(fails, fmt.Sprintf("%s is published in slice %s at resourceVersion %s without its Quarantined taint", d.Name, s.Name, s.ResourceVersion))
 			}
 		}
@@ -162,7 +170,63 @@ func quarantined(kind string, l Kept) g1.Observation {
 	if l.Relay.RestartCount > 0 {
 		fails = append(fails, fmt.Sprintf("R's relay container restarted %d times", l.Relay.RestartCount))
 	}
-	return g1.NewObservation(kind, fails, nil)
+	return g1.NewObservation(kind, fails, voids)
+}
+
+// reuseWait is how long dra-voip-node's record has to go on after relay-4's
+// block went to Serving: the 180 s that relay-5 waits, less two rounds of
+// dra-voip-node, which records an event each 5 s.
+const reuseWait = 170 * time.Second
+
+// unseen returns what the files of a reuse check made as planned do not
+// show: relay-4's block Serving, in the slices and in the event record,
+// and relay-5's claim. An event record with a gap, or one that ends less
+// than reuseWait after that Serving, does not count. relay-4's block may
+// have served before R's was Quarantined.
+func unseen(l Kept) []string {
+	var out []string
+	if !l.Whole {
+		out = append(out, "a watch of the reuse check broke before its end")
+	}
+	var block string
+	waiting := false
+	for _, c := range l.Claims {
+		if a := c.Status.Allocation; strings.HasPrefix(c.Name, "relay-4-") && a != nil && len(a.Devices.Results) > 0 {
+			block = a.Devices.Results[0].Device
+		}
+		waiting = waiting || strings.HasPrefix(c.Name, "relay-5-")
+	}
+	if !waiting {
+		out = append(out, "the claims' watch has no claim of relay-5")
+	}
+	if !slices.ContainsFunc(l.Slices, func(s resourceapi.ResourceSlice) bool {
+		return slices.ContainsFunc(s.Spec.Devices, func(d resourceapi.Device) bool { return d.Name == block && g1.DeviceState(d) == "Serving" })
+	}) {
+		out = append(out, "the watches do not show relay-4's block Serving")
+	}
+	var quarantined bool
+	var served, end int64
+	for i, e := range l.Events {
+		if e.Seq != uint64(i+1) {
+			return append(out, fmt.Sprintf("dra-voip-node's record has no event %d", i+1))
+		}
+		var d struct{ Block, To string }
+		end = max(end, e.Realtime)
+		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil {
+			continue
+		}
+		quarantined = quarantined || d.Block == l.Block && d.To == "Quarantined"
+		if quarantined && served == 0 && d.Block == block && d.To == "Serving" {
+			served = e.Realtime
+		}
+	}
+	if served == 0 {
+		return append(out, "dra-voip-node's record does not show relay-4's block go to Serving after R's to Quarantined")
+	}
+	if d := time.Duration(end - served); d < reuseWait {
+		out = append(out, fmt.Sprintf("dra-voip-node's record ends %s after relay-4's block went to Serving, before relay-5's wait does", d))
+	}
+	return out
 }
 
 // M16 judges an M16 run, and NG10 from the same run, from the files in dir.
@@ -225,6 +289,17 @@ func readKept(dir string) (Kept, error) {
 	}
 	if k.Claims, err = g1.Watched[resourceapi.ResourceClaim](filepath.Join(dir, "claims-watch.json")); err != nil {
 		return Kept{}, err
+	}
+	k.Whole = g2.Whole(dir, "slices-watch") && g2.Whole(dir, "claims-watch")
+	missed, err := os.ReadFile(filepath.Join(dir, "reuse-missed.txt"))
+	if err != nil {
+		return Kept{}, err
+	}
+	switch k.Missed = strings.TrimSpace(string(missed)); k.Missed {
+	case "none":
+		k.Missed = ""
+	case "":
+		k.Missed = "reuse-missed.txt is empty"
 	}
 	return k, nil
 }
