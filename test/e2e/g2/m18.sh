@@ -28,9 +28,8 @@
 # keys to relay-1's gate, one with those of relay-s, a relay drained
 # before. With M18_PART=bridge, on the lab only, M18's bridge variant:
 # RTP from ua-1 to relay-1's gate, forged with Kamailio's source and then
-# from ua-1's own address, read at the lab host's bridge table and, when
-# the lab host has tcpdump, on worker-a's tap. OUT_DIR gets what M18, or
-# NG03, in test/e2e/g2 reads.
+# from ua-1's own address, read at the lab host's bridge table and on
+# worker-a's tap. OUT_DIR gets what M18, or NG03, in test/e2e/g2 reads.
 
 set -o errexit -o nounset -o pipefail
 
@@ -38,6 +37,7 @@ set -o errexit -o nounset -o pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/workerdrv.sh"
 part=${M18_PART:-worker}
 [[ $part != bridge || -n ${STAGE:-} ]] || fail "M18's bridge variant needs the lab's bridge"
+[[ $part != bridge ]] || command -v tcpdump >/dev/null || fail "M18's bridge variant needs tcpdump on the lab host"
 
 # nftrules runs the stage's build on the lab, the source on kind.
 nftrules() {
@@ -189,20 +189,15 @@ if [[ $part == bridge ]]; then
   step "forged and foreign RTP from ua-1 to relay-1's gate"
   [[ -x $STAGE/bin/injector ]] || fail "no injector in the stage"
   sudo -n nft -j list table bridge dravoip_lab >"$out/bridge-before.json"
-  tap=
-  if command -v tcpdump >/dev/null; then
-    bg sudo -n tcpdump -i lm-worker-a --immediate-mode -s 0 -U -w - >"$out/lm-worker-a.pcap" 2>"$out/tcpdump.err"
-    tap=${drv_pids[-1]}
-    await 10 "tcpdump on lm-worker-a" grep -q "listening on" "$out/tcpdump.err"
-  fi
+  bg sudo -n tcpdump -i lm-worker-a --immediate-mode -s 0 -U -w - >"$out/lm-worker-a.pcap" 2>"$out/tcpdump.err"
+  tap=${drv_pids[-1]}
+  await 10 "tcpdump on lm-worker-a" grep -q "listening on" "$out/tcpdump.err"
   node_put ua-1 "$STAGE/bin/injector" /tmp/injector
   node_sh ua-1 "/tmp/injector forge -from $listen -to $gate:$gport -ssrc 24301 -seq 0 -ts 0 -duration 200ms" >"$out/injector-forge.txt"
   node_sh ua-1 "/tmp/injector foreign -from 10.77.0.21 -to $gate:$gport -duration 200ms" >"$out/injector-foreign.txt"
   sudo -n nft -j list table bridge dravoip_lab >"$out/bridge-after.json"
-  if [[ -n $tap ]]; then
-    stop "$tap"
-    await 10 "the counts of the capture on lm-worker-a" grep -q "dropped by kernel" "$out/tcpdump.err"
-  fi
+  stop "$tap"
+  await 10 "the counts of the capture on lm-worker-a" grep -q "dropped by kernel" "$out/tcpdump.err"
 fi
 
 step "what the rules left"

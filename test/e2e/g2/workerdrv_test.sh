@@ -970,7 +970,8 @@ done
 # M18's bridge variant: ua-1 forges RTP from Kamailio's address to
 # relay-1's gate and sends a control from its own, between two listings
 # of the lab host's bridge table and inside a capture of worker-a's tap;
-# no connection or ping. On kind it stops before the rules.
+# no connection or ping. On kind, or without tcpdump, it stops before the
+# rules.
 cat >"$T/bin/sudo" <<'SH'
 #!/bin/bash
 echo "sudo $*" >>"$T/sudo"
@@ -1012,6 +1013,14 @@ fi
 rm -rf "$T/out" "$T/calls" "$T/scripts" && mkdir "$T/out"
 if env T="$T" PATH="$T/bin:$PATH" STAGE= M18_PART=bridge "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1; then fail "bridge ran on kind"; fi
 [[ $(cat "$T/calls") == "fail M18's bridge variant needs the lab's bridge" ]] || fail "bridge on kind: $(cat "$T/calls")"
+rm -f "$T/calls"
+if (
+  # shellcheck disable=SC2317 # m18.sh calls it
+  command() { [[ $* != "-v tcpdump" ]] && builtin command "$@"; }
+  export -f command
+  env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" M18_PART=bridge "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1
+); then fail "bridge ran without tcpdump"; fi
+[[ $(cat "$T/calls") == "log M18's bridge variant needs tcpdump on the lab host" ]] || fail "bridge without tcpdump: $(cat "$T/calls")"
 rm -f "$T/bin/sudo" "$T/bin/tcpdump"
 
 # M03: relay-1 and relay-2 on worker-a; each rtpengine's argv read while

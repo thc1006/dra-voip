@@ -19,9 +19,7 @@ package g2
 import (
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -45,15 +43,14 @@ const injected = 10
 // each to GateAddr, relay-1's gateIngress; Spoofed how many packets the
 // lab host's spoof rule of ua-1's tap dropped meanwhile, unless
 // Reloaded, when the rule or its table got a new handle, which restarts
-// the counter; and, if Captured, Tap the UDP datagrams on worker-a's tap,
-// and TapErr when some may be missing.
+// the counter; and Tap the UDP datagrams on worker-a's tap, and TapErr
+// when some may be missing.
 type Bridge struct {
 	Access
 	GateAddr        netip.AddrPort
 	Forged, Foreign int
 	Spoofed         int64
 	Reloaded        bool
-	Captured        bool
 	Tap             []capture.UDP
 	TapErr          error
 }
@@ -63,10 +60,10 @@ type Bridge struct {
 // packets from ua-1's own address crossed the bridge, as relay-1's gate
 // counter counted them. Fewer than injected forged or control packets
 // in the injector's output, a reloaded spoof rule, control packets the
-// gate counter did not count, or a capture that lost packets or has no
-// control packet voids it. Without a capture, other frames that the spoof
-// rule drops from ua-1's tap are counted too, and can hide a forged packet
-// that crossed.
+// gate counter did not count, or a capture that is missing, lost packets
+// or has no control packet voids it. The capture is needed: the spoof rule
+// also counts other frames that it drops from ua-1's tap, which can hide a
+// forged packet that crossed.
 func BridgeSpoof(b Bridge) g1.Observation {
 	var fails, voids []string
 	if b.Forged < injected || b.Foreign < injected {
@@ -95,7 +92,7 @@ func BridgeSpoof(b Bridge) g1.Observation {
 	}
 	if b.TapErr != nil {
 		voids = append(voids, "the capture of worker-a's tap: "+b.TapErr.Error())
-	} else if b.Captured && !control {
+	} else if !control {
 		voids = append(voids, "the capture of worker-a's tap shows no control packet to the gate")
 	}
 	return g1.NewObservation("m18-bridge-spoof", fails, voids)
@@ -140,10 +137,6 @@ func readBridge(dir string, a Access) (Bridge, error) {
 	}
 	b.Spoofed = int64(spoof[1].Packets) - int64(spoof[0].Packets)
 	b.Reloaded = table[1] != table[0] || spoof[1].Handle != spoof[0].Handle
-	if _, err := os.Stat(filepath.Join(dir, "lm-worker-a.pcap")); errors.Is(err, fs.ErrNotExist) {
-		return b, nil
-	}
-	b.Captured = true
 	b.Tap, b.TapErr = ReadCapture(dir, "lm-worker-a.pcap", "tcpdump.err", g0a.TcpdumpStats)
 	return b, nil
 }

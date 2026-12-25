@@ -56,7 +56,7 @@ func bridgeRun() Bridge {
 	ts[tested].Counters["gate-b1"] = NftCounter{Handle: 8, Packets: 12}
 	a.Tables["worker-a"] = ts
 	gate := netip.MustParseAddrPort("10.77.0.11:25001")
-	return Bridge{Access: a, GateAddr: gate, Forged: 10, Foreign: 10, Spoofed: 10, Captured: true,
+	return Bridge{Access: a, GateAddr: gate, Forged: 10, Foreign: 10, Spoofed: 10,
 		Tap: []capture.UDP{{At: time.Unix(1, 0), Src: netip.MustParseAddrPort("10.77.0.21:40000"), Dst: gate, Payload: rtp(7)}}}
 }
 
@@ -73,7 +73,6 @@ func TestBridgeSpoof(t *testing.T) {
 		want   runjson.JudgmentResult
 	}{
 		{"as it should", func(*Bridge) {}, "holds"},
-		{"no capture", func(b *Bridge) { b.Captured, b.Tap = false, nil }, "holds"},
 		{"one forged packet not dropped", func(b *Bridge) { b.Spoofed = 9 }, "fail"},
 		{"the bridge reloaded", func(b *Bridge) { b.Reloaded, b.Spoofed = true, -3 }, "void"},
 		{"a forged packet on the tap", func(b *Bridge) { b.Tap = append(b.Tap, forgedPacket()) }, "fail"},
@@ -185,11 +184,9 @@ func bridgeFiles(t *testing.T, b Bridge) map[string]any {
 	files["injector-forge.txt"], files["injector-foreign.txt"] = sent(b.Forged), sent(b.Foreign)
 	files["bridge-before.json"] = bridgeListing(3, 5, 5)
 	files["bridge-after.json"] = bridgeListing(3, 5, 5+b.Spoofed)
-	if b.Captured {
-		files["lm-worker-a.pcap"] = string(tapPCAP(t, b.Tap))
-		files["tcpdump.err"] = fmt.Sprintf("tcpdump: listening on lm-worker-a, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n"+
-			"%d packets captured\n%d packets received by filter\n0 packets dropped by kernel\n", len(b.Tap), len(b.Tap))
-	}
+	files["lm-worker-a.pcap"] = string(tapPCAP(t, b.Tap))
+	files["tcpdump.err"] = fmt.Sprintf("tcpdump: listening on lm-worker-a, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n"+
+		"%d packets captured\n%d packets received by filter\n0 packets dropped by kernel\n", len(b.Tap), len(b.Tap))
 	return files
 }
 
@@ -200,7 +197,6 @@ func TestM18Bridge(t *testing.T) {
 		want   runjson.JudgmentResult
 	}{
 		{"as it should", func(*Bridge) {}, "holds"},
-		{"no capture", func(b *Bridge) { b.Captured, b.Tap = false, nil }, "holds"},
 		{"a forged packet on the tap", func(b *Bridge) { b.Tap = append(b.Tap, forgedPacket()) }, "fail"},
 		{"one forged packet not dropped", func(b *Bridge) { b.Spoofed = 9 }, "fail"},
 		{"no control sent", func(b *Bridge) { b.Foreign = 0 }, "void"},
@@ -281,6 +277,34 @@ func TestM18BridgeCutInjector(t *testing.T) {
 		}
 		if !strings.Contains(fmt.Sprint(o.Reasons), "injector's output") {
 			t.Errorf("%s: reasons %q do not name the injector's output", tc.name, o.Reasons)
+		}
+	}
+}
+
+// Without the capture, or with an empty one, nothing shows that no forged
+// packet crossed: a run whose count fits is void. A count that is short
+// still fails.
+func TestM18BridgeNoCapture(t *testing.T) {
+	for _, how := range []string{"missing", "empty"} {
+		for spoofed, want := range map[int64]runjson.JudgmentResult{10: "void", 9: "fail"} {
+			b := bridgeRun()
+			b.Spoofed = spoofed
+			files := bridgeFiles(t, b)
+			delete(files, "lm-worker-a.pcap")
+			if how == "empty" {
+				files["lm-worker-a.pcap"] = ""
+			}
+			obs, err := M18(variantDir(t, "bridge", files))
+			if err != nil {
+				t.Fatalf("%s: M18() = %v", how, err)
+			}
+			o := obs[len(obs)-1]
+			if o.Kind != "m18-bridge-spoof" || o.Result != want {
+				t.Errorf("%s, %d dropped: got %s %s %q, want m18-bridge-spoof %s", how, spoofed, o.Kind, o.Result, o.Reasons, want)
+			}
+			if !strings.Contains(fmt.Sprint(o.Reasons), "the capture of worker-a's tap") {
+				t.Errorf("%s: reasons %q do not name the capture", how, o.Reasons)
+			}
 		}
 	}
 }
