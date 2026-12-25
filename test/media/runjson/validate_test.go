@@ -1124,6 +1124,8 @@ func TestCaptureFilter(t *testing.T) {
 		{"G0b tap filter without health", func(r *Run) { validated(r); failedSmoke(r) }, "captures[0].filter", "only a G0b capture of the NG backend"},
 		{"G0b tap expecting ng-backend", func(r *Run) { validated(r); r.CaptureHealth[0].Expect = "ng-backend" }, "captures[0].filter", "only a G0b capture of the NG backend"},
 		{"G0b VM tap expecting ng-backend", func(r *Run) { backend(r); r.Captures[0].Interface = "lm-worker-a" }, "captures[0].filter", "only a G0b capture of the NG backend"},
+		{"G0b relay VM filter of eth0", func(r *Run) { backend(r); r.Captures[0].Interface, r.CaptureHealth[0].Expect = "eth0", "" },
+			"captures[0].filter", "only a G0b capture of the NG backend"},
 		{"G0b lab-host lo expecting ng-backend", func(r *Run) { validated(r); r.Captures[0].Interface, r.CaptureHealth[0].Expect = "lo", "ng-backend" },
 			"captures[0].filter", "only a G0b capture of the NG backend"},
 		{"G0b lo filter expecting another", func(r *Run) { backend(r); r.CaptureHealth[0].Expect = "" }, "captures[0].filter", "only a G0b capture of the NG backend"},
