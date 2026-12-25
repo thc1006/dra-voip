@@ -34,8 +34,8 @@ func moved(s int, from, to string) string {
 
 // writeF04 writes the files of a run of f04.sh in which b1 cooled from
 // 100 s, the injector sent from 105 s and the counter went from 3 to
-// after, with the node's later events of b1 in log. The slice last showed
-// b1 Quarantined, before the record was read.
+// after, with the node's later events of b1 in log. node-seen.txt has 0,
+// and the slice last showed b1 Quarantined, before the record was read.
 func writeF04(t *testing.T, after, log string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -44,6 +44,7 @@ func writeF04(t *testing.T, after, log string) string {
 		"blockquarantines.json": `{"items":[{"spec":{"node":"w","block":"b1","reason":"CoolingInbound"}}]}`,
 		"counter-before.txt":    "3\n",
 		"counter-after.txt":     after + "\n",
+		"node-seen.txt":         "0\n",
 		"injector.txt":          "sent 1 160 105000000000\nsent 2 320 105020000000\n",
 		"summary/node-w.log":    moved(100, "Cleaning", "Cooling") + log,
 		"last-state.txt":        "Quarantined 132000000000 132500000000\n",
@@ -161,6 +162,31 @@ func TestF04StillCooling(t *testing.T) {
 	}
 }
 
+// Packets that the node saw fail the run when the block's counter did not
+// move, wherever the block went, unless it was not Cooling when they were
+// sent.
+func TestF04NotCounted(t *testing.T) {
+	for _, tt := range []struct {
+		name, after, seen, log string
+		want                   runjson.JudgmentResult
+	}{
+		{"seen, then Available", "3", "100", moved(131, "Cooling", "Available"), "fail"},
+		{"seen, still Cooling", "3", "100", "", "fail"},
+		{"seen, not Cooling", "3", "100", moved(104, "Cooling", "Available"), "void"},
+		{"seen, the counter smaller", "0", "100", moved(131, "Cooling", "Available"), "void"},
+		{"seen and counted", "103", "100", moved(131, "Cooling", "Quarantined"), "holds"},
+		{"not seen", "3", "0", moved(131, "Cooling", "Available"), "void"},
+	} {
+		dir := writeF04(t, tt.after, tt.log)
+		if err := os.WriteFile(filepath.Join(dir, "node-seen.txt"), []byte(tt.seen), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if obs, err := F04(dir); err != nil || len(obs) != 1 || obs[0].Result != tt.want {
+			t.Errorf("%s: F04() = %+v, %v; want %s", tt.name, obs, err, tt.want)
+		}
+	}
+}
+
 func TestF04Files(t *testing.T) {
 	tests := []struct {
 		name, file, content string
@@ -168,6 +194,7 @@ func TestF04Files(t *testing.T) {
 		want                string
 	}{
 		{name: "no counter after", file: "counter-after.txt", remove: true, want: "no such file or directory"},
+		{name: "no count of the node", file: "node-seen.txt", remove: true, want: "node-seen.txt"},
 		{name: "a counter that is no number", file: "counter-before.txt", content: "packets\n", want: "counter-before.txt"},
 		{name: "nothing sent", file: "injector.txt", content: "", want: "no packet sent"},
 		{name: "no device", file: "claim-1.json", content: `{"status":{}}`, want: "not one allocated device"},

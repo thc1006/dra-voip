@@ -15,10 +15,35 @@
 # limitations under the License.
 
 # The Cooling steps of F04, sourced by test/e2e/g3/f04.sh on kind and by
-# its lab driver, f04lab.sh. The driver gives kubectl, out and worker,
-# the node of relay-1.
+# its lab driver, f04lab.sh. The driver gives kubectl, out, worker (the
+# node of relay-1), device (its block) and node_nft, which runs nft with
+# its arguments on that node.
 
 # shellcheck disable=SC2154 # the driver sets them
+
+# packets TABLE COUNTER prints the count of an nft counter on the node.
+packets() { node_nft list counter inet "$1" "$2" | sed -n 's/^[[:space:]]*packets \([0-9]*\) bytes.*/\1/p'; }
+
+# inject IP PORT COMMAND... runs COMMAND, which sends to IP:PORT, and keeps
+# its output, the block's media counter before and after it, and in
+# node-seen.txt what a counter ahead of the media counter's rule saw. That
+# counter's table is deleted also when COMMAND failed.
+inject() {
+  local to="ip daddr $1 udp dport $2" rc=0
+  shift 2
+  node_nft -f - <<<"add table inet f04
+delete table inet f04
+add table inet f04
+add counter inet f04 seen
+add chain inet f04 prerouting { type filter hook prerouting priority raw - 2; policy accept; }
+add rule inet f04 prerouting $to counter name seen"
+  packets dravoip "media-$device" >"$out/counter-before.txt" &&
+    "$@" >"$out/injector.txt" &&
+    packets dravoip "media-$device" >"$out/counter-after.txt" &&
+    packets f04 seen >"$out/node-seen.txt" || rc=$?
+  node_nft delete table inet f04
+  return "$rc"
+}
 
 # state DEVICE prints the state that worker's slice gives DEVICE in its
 # taint, or Available without one. It fails when it read no such device.

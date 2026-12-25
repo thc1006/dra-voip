@@ -23,9 +23,9 @@
 # Cooling, the injector, in a container on the kind network, sends RTP for
 # 2 s to the port of relay-1 that the caller's media went to. OUT_DIR gets
 # what go run ./test/e2e/g3/cmd/judge F04 OUT_DIR reads: relay-1's claim,
-# the block's media counter before and after the injection, the
-# injector's output, the last state of the block that the slice showed,
-# the BlockQuarantines and the nodes' logs.
+# the block's media counter before and after the injection, the packets
+# that the node saw, the injector's output, the last state of the block
+# that the slice showed, the BlockQuarantines and the nodes' logs.
 
 set -o errexit -o nounset -o pipefail
 
@@ -36,11 +36,7 @@ source "$root/hack/demo/demo.sh"
 # shellcheck source=test/e2e/g3/f04lib.sh
 source "$root/test/e2e/g3/f04lib.sh"
 
-# packets DEVICE prints the count of DEVICE's media counter on the first
-# worker.
-packets() {
-  "$runtime" exec "$worker" nft list counter inet dravoip "media-$1" | sed -n 's/^[[:space:]]*packets \([0-9]*\) bytes.*/\1/p'
-}
+node_nft() { "$runtime" exec -i "$worker" nft "$@"; }
 
 up 1
 (cd "$root" && CGO_ENABLED=0 go build -o "$out/bin/injector" ./test/media/cmd/injector)
@@ -61,10 +57,8 @@ step "relay-1's end"
 wait_for 120 "$device Cooling in the slice" cooling "$device"
 
 step "the injection"
-packets "$device" >"$out/counter-before.txt"
-"$runtime" run --rm --network "$name" -v "$out/bin/injector:/injector:ro" --entrypoint /injector "$pjsua" \
-  foreign -to "$ip:$port" -duration 2s -unconnected >"$out/injector.txt"
-packets "$device" >"$out/counter-after.txt"
+inject "$ip" "$port" "$runtime" run --rm --network "$name" -v "$out/bin/injector:/injector:ro" --entrypoint /injector "$pjsua" \
+  foreign -to "$ip:$port" -duration 2s -unconnected
 
 step "the end of Cooling"
 # What follows is judged, so a block that stays Cooling does not stop the run.
