@@ -110,6 +110,18 @@ func SentAt(log []byte, ref time.Time, method string) (time.Time, error) {
 	return m.at, err
 }
 
+// Refused returns an error when the pjsua log of a call's caller or
+// callee shows a final response of 300 or more to an INVITE. A log that
+// does not parse shows none.
+func Refused(log []byte) error {
+	ms, _ := messages(bytes.NewReader(log), time.Now())
+	m, err := first(ms, "", func(m message) bool { return m.CSeqMethod == "INVITE" && m.Status >= 300 })
+	if err != nil {
+		return nil
+	}
+	return fmt.Errorf("INVITE refused with %d", m.Status)
+}
+
 // first returns the first of ms that match takes, or the error none.
 func first(ms []message, none string, match func(message) bool) (message, error) {
 	for _, m := range ms {

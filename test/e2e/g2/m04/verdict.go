@@ -32,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -67,6 +68,37 @@ func g0runExit(dir string) error {
 		return fmt.Errorf("%s: g0run exited %s: %w", filepath.Base(dir), s, ErrVoid)
 	}
 	return nil
+}
+
+// notStarted returns why the call in dir lacks a UA log: a failure when
+// the ControlTerm's admission is not Open or a relay's Pod is gone, else
+// exit, an ErrVoid, with g0run's reasons or the missing files.
+func notStarted(dir string, exit error) error {
+	var terms v1alpha1.ControlTermList
+	var v lab.FinalVerdict
+	var why []string
+	if err := g2.ReadJSON(filepath.Dir(dir), filepath.Base(dir)+"-controlterms.json", &terms); err != nil {
+		why = append(why, err.Error())
+	} else if len(terms.Items) != 1 || terms.Items[0].Status.Admission != "Open" {
+		var got []string
+		for _, t := range terms.Items {
+			got = append(got, t.Name+" "+t.Status.Admission)
+		}
+		return fmt.Errorf("not placed: the ControlTerms' admission after it is %q, want one Open", got)
+	}
+	if err := g2.ReadJSON(dir, "lab/verdict.json", &v); err != nil {
+		why = append(why, err.Error())
+	}
+	for _, p := range v.Parts {
+		for _, r := range p.Reasons {
+			// The texts of startWorkload and runPods in test/media/g0b.
+			if strings.Contains(r, "has admission") || strings.Contains(r, "no Pod of relay") {
+				return errors.New("not placed: " + r)
+			}
+			why = append(why, r)
+		}
+	}
+	return fmt.Errorf("UA logs missing: %s: %w", strings.Join(why, "; "), exit)
 }
 
 // Result is a run's verdict.
@@ -122,7 +154,8 @@ type Served struct {
 // its journal j3 has, both SDPs in block2 and both sides heard. A call
 // before it must be on a served block, by its journal, and pass the same
 // there. No call on block2 is ErrVoid, as is, when no call fails, a call
-// whose g0run did not exit 0.
+// whose g0run did not exit 0, but without both UA logs only when neither
+// the other log nor notStarted finds a failure.
 func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, j3 []journal.Record, block2 v1alpha1.BlockEntry, served ...Served) error {
 	if relay3.Spec.Block != block2.Name || relay3.Status.Node.Phase != "Registrable" {
 		return fmt.Errorf("relay-3's RelayEpoch is on block %s and %q, want %s and Registrable", relay3.Spec.Block, relay3.Status.Node.Phase, block2.Name)
@@ -133,7 +166,16 @@ func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, j3 []journal.Record, bl
 		caller, cerr := os.ReadFile(filepath.Join(dir, c.Caller, "out", "pjsua.log"))
 		callee, eerr := os.ReadFile(filepath.Join(dir, c.Callee, "out", "pjsua.log"))
 		if err := errors.Join(cerr, eerr); err != nil {
-			return err
+			exit := g0runExit(dir)
+			if exit == nil {
+				return err
+			}
+			err := cmp.Or(g2.Refused(caller), g2.Refused(callee), notStarted(dir, exit))
+			if !errors.Is(err, ErrVoid) {
+				return fmt.Errorf("%s: %w", filepath.Base(dir), err)
+			}
+			void = cmp.Or(void, err)
+			continue
 		}
 		sides, err := g2.ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
 		if err != nil {
@@ -157,7 +199,7 @@ func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, j3 []journal.Record, bl
 		}
 		void = cmp.Or(void, g0runExit(dir))
 	}
-	return fmt.Errorf("none of %d new calls went to block 2: %w", len(calls), ErrVoid)
+	return cmp.Or(void, fmt.Errorf("none of %d new calls went to block 2: %w", len(calls), ErrVoid))
 }
 
 // Media returns an error unless both sides of call A, in dir, heard each

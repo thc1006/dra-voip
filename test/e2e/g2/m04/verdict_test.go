@@ -77,15 +77,41 @@ func TestNewCall(t *testing.T) {
 		}
 	}
 	record(t, lab, byA)
-	// failed is lab and served is n1, each with g0run's exit 1; lab2's call
-	// fails, and its g0run too.
-	failed, served := filepath.Join(dir, "call-failed"), filepath.Join(dir, "call-served")
-	for d, from := range map[string]string{failed: lab, served: n1} {
+	// failed is lab and served is n1, each with g0run's exit 1; killed is
+	// lab with exit 143; lab2's call fails, and its g0run too.
+	failed, served, killed := filepath.Join(dir, "call-failed"), filepath.Join(dir, "call-served"), filepath.Join(dir, "call-killed")
+	for d, from := range map[string]string{failed: lab, served: n1, killed: lab} {
 		if err := os.CopyFS(d, os.DirFS(from)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write(t, dir, map[string]string{"call-lab.exit": "0\n", "call-failed.exit": "1\n", "call-lab2.exit": "1\n", "call-served.exit": "1\n"})
+	write(t, dir, map[string]string{"call-lab.exit": "0\n", "call-failed.exit": "1\n", "call-lab2.exit": "1\n", "call-served.exit": "1\n",
+		"call-killed.exit": "143\n", "call-nologs.exit": "1\n", "call-lost.exit": "0\n"})
+	// stopped adds a call without UA logs whose g0run exited 1, with the
+	// ControlTerm's admission after it and g0run's reason.
+	stopped := func(name, admission, reason string) string {
+		d := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Join(d, "lab"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, map[string]string{name + ".exit": "1\n", name + "/lab/verdict.json": fmt.Sprintf(`{"parts": [{"name": "smoke", "reasons": [%q]}]}`, reason),
+			name + "-controlterms.json": fmt.Sprintf(`{"items": [{"metadata": {"name": "kamailio-0"}, "status": {"admission": %q}}]}`, admission)})
+		return d
+	}
+	const ssh = "execution/push-inputs: ssh 192.168.130.14: exit status 255"
+	closed := stopped("call-closed", "Closed", ssh)
+	reopened := stopped("call-reopened", "Open", `execution/workload: ControlTerm kamailio-0 has admission "Unknown", want Open`)
+	noPod := stopped("call-nopod", "Open", "precondition/image-id: no Pod of relay relay-1")
+	noTerm := stopped("call-noterm", "Open", ssh)
+	write(t, dir, map[string]string{"call-noterm-controlterms.json": `{"items": []}`})
+	byLab := stopped("call-bylab", "Open", ssh)
+	// oneLog has only the caller's log, with a 503.
+	oneLog := stopped("call-onelog", "Open", "execution/pull-outputs: ssh 192.168.130.15: exit status 255")
+	if err := os.MkdirAll(filepath.Join(oneLog, CallA.Caller, "out"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, oneLog, map[string]string{CallA.Caller + "/out/pjsua.log": fmt.Sprintf("12:00:01.000 %22s  RX 400 bytes msg:\n", "pjsua_core.c") + "SIP/2.0 503 Service Unavailable\r\n" +
+		"Call-ID: c1\r\nCSeq: 1 INVITE\r\nFrom: <sip:ua-a@10.89.0.221>;tag=f\r\nTo: <sip:ua-b@10.89.0.222>\r\nContent-Length: 0\r\n\r\n\n--end msg--\n"})
 	offer := func(call string) []journal.Record {
 		return []journal.Record{{Kind: journal.Request, ID: "k", CallID: call}, {Kind: journal.Reply, ID: "k", CallID: call, Result: "ok"}}
 	}
@@ -116,6 +142,19 @@ func TestNewCall(t *testing.T) {
 		{name: "the lab's call between ua-a and ua-b", calls: []string{lab}, relay3: relay3, j3: offer("n2")},
 		{name: "the lab's call, g0run exited 1", calls: []string{failed}, relay3: relay3, j3: offer("n2"),
 			want: "call-failed: g0run exited 1", void: true},
+		{name: "the lab's call, g0run ended by SIGTERM", calls: []string{killed}, relay3: relay3, j3: offer("n2"),
+			want: "call-killed: g0run exited 143", void: true},
+		{name: "no UA logs, g0run exited 1", calls: []string{filepath.Join(dir, "call-nologs")}, relay3: relay3,
+			want: "UA logs missing: open " + filepath.Join(dir, "call-nologs-controlterms.json"), void: true},
+		{name: "no UA logs, admission Closed", calls: []string{closed, n2}, relay3: relay3, j3: offer("n2"), want: `call-closed: not placed: the ControlTerms' admission after it is ["kamailio-0 Closed"]`},
+		{name: "no UA logs, admission Unknown when g0run read it", calls: []string{reopened}, relay3: relay3, want: `call-reopened: not placed: execution/workload: ControlTerm kamailio-0 has admission "Unknown"`},
+		{name: "no UA logs, no ControlTerm", calls: []string{noTerm}, relay3: relay3, want: "call-noterm: not placed: the ControlTerms' admission after it is []"},
+		{name: "no UA logs, no Pod of relay-1", calls: []string{noPod}, relay3: relay3, want: "call-nopod: not placed: precondition/image-id: no Pod"},
+		{name: "no UA logs, stopped by the lab", calls: []string{byLab}, relay3: relay3, want: "UA logs missing: " + ssh + ": call-bylab: g0run exited 1: void", void: true},
+		{name: "one UA log, with a 503", calls: []string{oneLog}, relay3: relay3, want: "call-onelog: INVITE refused with 503"},
+		{name: "no UA logs, g0run exited 1, then a failing call on block 2", calls: []string{filepath.Join(dir, "call-nologs"), lab2}, relay3: relay3,
+			j3: offer("n2"), want: "does not hear"},
+		{name: "no UA logs, g0run exited 0", calls: []string{filepath.Join(dir, "call-lost")}, relay3: relay3, want: "pjsua.log: no such file"},
 		{name: "a call on block 1 with g0run's exit 1, then one on block 2", calls: []string{served, n2}, relay3: relay3,
 			j1: offer("n1"), j3: offer("n2"), want: "call-served: g0run exited 1", void: true},
 		{name: "a call on block 1 with g0run's exit 1, then a failing one on block 2", calls: []string{served, lab2}, relay3: relay3,
