@@ -376,6 +376,32 @@ func TestFormalRecord(t *testing.T) {
 	}
 }
 
+// Only M20's stop-relay is judged as a run whose relay was stopped.
+func TestFormalStopped(t *testing.T) {
+	for _, tc := range []struct{ caseID, variant, want, not string }{
+		{"M20", "stop-relay", "path-quarantined", "path-drained"},
+		{"M20", "port-block", "path-drained", "path-quarantined"},
+		{"M01", "", "path-drained", "path-quarantined"},
+	} {
+		dir, call := recordRun(t, "sha256:"+strings.Repeat("7", 64), "1(7) NOTICE: <script>: G2-READY\n")
+		r := readRun(t, call)
+		r.CaseID, r.Variant = tc.caseID, runjson.Variant(tc.variant)
+		if err := g0a.WriteRunJSON(call, r); err != nil {
+			t.Fatal(err)
+		}
+		js, _, _ := judged(t)
+		if _, err := formal(dir, call); err != nil {
+			t.Fatal(err)
+		}
+		has := func(id string) bool {
+			return slices.ContainsFunc(*js, func(j runjson.Judgment) bool { return string(j.ID) == id })
+		}
+		if !has(tc.want) || has(tc.not) {
+			t.Errorf("%s %s: judgments %+v; want %s, not %s", tc.caseID, tc.variant, *js, tc.want, tc.not)
+		}
+	}
+}
+
 // With an empty Kamailio log, as g2path.sh keeps when kubectl logs fails,
 // or none, the run is judged with the record but its guard counts, and
 // path-kamailio-guards is void, so the attempt ends INVALID, not
