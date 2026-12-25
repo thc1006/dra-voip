@@ -228,42 +228,40 @@ func (c *cluster) flannel(ctx context.Context) error {
 func flannelFile(v lab.Versions) string { return "kube-flannel-" + v.Flannel + ".yml" }
 
 // flannelManifest returns the release's kube-flannel.yml from the cache in
-// ~/.cache/dra-voip-lab, downloaded first if it is not there. Either way
-// its SHA-256 must be the pinned one.
+// ~/.cache/dra-voip-lab, downloaded first if it is not there or its SHA-256
+// is not the pinned one. Only the pinned bytes are returned or cached.
 func flannelManifest(ctx context.Context, e Env, v lab.Versions) ([]byte, error) {
 	p, err := cacheFile(flannelFile(v))
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			return nil, err
-		}
-		tmp := p + ".download"
-		_, _, err := e.Exec(ctx, curl(tmp, v.FlannelManifestURL), nil)
-		if err == nil {
-			err = checkSHA256(tmp, v.FlannelManifestSHA256)
-		}
-		if err == nil {
-			err = os.Rename(tmp, p)
-		}
-		if err != nil {
-			_ = os.Remove(tmp)
-			return nil, fmt.Errorf("downloading %s: %w", v.FlannelManifestURL, err)
-		}
+	b, err := os.ReadFile(p)
+	if err == nil && hexSHA256(b) == v.FlannelManifestSHA256 {
+		return b, nil
 	}
-	if err := checkSHA256(p, v.FlannelManifestSHA256); err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	return os.ReadFile(p)
-}
-
-func checkSHA256(p, want string) error {
-	got, err := lab.FileSHA256(p)
-	if err == nil && got != want {
-		err = fmt.Errorf("%s has SHA-256 %s, not the pinned %s", p, got, want)
+	// Missing, or left empty by a crash: download it again.
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return nil, err
 	}
-	return err
+	tmp := p + ".download"
+	_, _, err = e.Exec(ctx, curl(tmp, v.FlannelManifestURL), nil)
+	if err == nil {
+		b, err = os.ReadFile(tmp)
+	}
+	_ = os.Remove(tmp)
+	if err == nil && hexSHA256(b) != v.FlannelManifestSHA256 {
+		err = fmt.Errorf("it has SHA-256 %s, not the pinned %s", hexSHA256(b), v.FlannelManifestSHA256)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("downloading %s: %w", v.FlannelManifestURL, err)
+	}
+	if err := writeFile(p, b); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 func (c *cluster) on(ctx context.Context, vm lab.VM, remote ...string) ([]byte, error) {
