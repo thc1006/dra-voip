@@ -774,7 +774,8 @@ kubectl get setauthorities -o jsonpath='{range .items[*]}{.metadata.name} {.stat
 ```
 
 1. Write the request in `spec.recovery`, with the ControlTerm's UID, the term it has now
-   and a nonce not used before. The executor refuses a request with another UID.
+   and a nonce not used before. The executor refuses a request with another UID, or with
+   the nonce that `spec.recovery` had when the executor closed Kamailio.
    *Followed on kind with `kamailio`, for a lost record.*
 
    ```

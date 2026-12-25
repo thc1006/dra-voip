@@ -387,7 +387,9 @@ type ControlTermSpec struct {
 // after its record was lost or the ControlTerm was behind the committed
 // term. The executor refuses a request whose UID is not the ControlTerm's.
 // UID is optional so that a ControlTerm whose stored request has none can
-// still be updated. Nonce tells one request from another.
+// still be updated. Nonce tells one request from another. The executor
+// refuses a request with the nonce that Recovery had when the executor
+// closed Kamailio.
 type Recovery struct {
 	UID   string `json:"uid,omitempty"`
 	Term  int64  `json:"term"`

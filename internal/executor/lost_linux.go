@@ -62,6 +62,7 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 			err = fmt.Errorf("%w: Kamailio holds token %s, the record %q", ErrRecordLost, inc, r.Incarnation)
 		}
 		if !errors.Is(err, ErrRecordLost) {
+			e.foundLost = nil
 			if err == nil && inc == "" {
 				err = e.startIncarnation(ctx, &r)
 			}
@@ -73,7 +74,7 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 		}
 		cause = errors.Join(err, markErr)
 		if markErr == nil {
-			e.lost, e.lostTerm, e.lostUID = err, r.LostTerm, r.TermUID
+			e.lost, e.lostTerm, e.lostUID, e.lostNonce = err, r.LostTerm, r.TermUID, r.OldNonce
 		}
 	}
 	return Record{}, e.closeAdmission(ctx, cause, "RecordLost",
@@ -83,13 +84,21 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 
 // markLost replaces the record by one that says it is lost at the
 // ControlTerm's term, so that a restarted executor knows that term too,
-// and returns it.
+// and returns it. When the save fails, the next try writes the same.
 func (e *Executor) markLost(ctx context.Context) (Record, error) {
-	ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
-	if err != nil {
-		return Record{}, err
+	if e.foundLost == nil {
+		ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
+		if err != nil {
+			return Record{}, err
+		}
+		e.foundLost = ct
 	}
-	r := Record{TermUID: ct.UID, Lost: true, LostTerm: ct.Spec.Term}
+	ct := e.foundLost
+	r := Record{TermUID: ct.UID, Lost: true, LostTerm: ct.Spec.Term, OldNonce: ct.Spec.Recovery.Nonce}
+	// Kamailio closed when the ControlTerm was found behind, not now.
+	if e.behind != nil {
+		r.OldNonce = e.behind.Spec.Recovery.Nonce
+	}
 	return r, e.save(r)
 }
 

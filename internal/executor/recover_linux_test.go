@@ -18,6 +18,7 @@ package executor
 
 import (
 	"errors"
+	"os"
 	"slices"
 	"testing"
 
@@ -168,6 +169,85 @@ func TestRecoverOtherControlTerm(t *testing.T) {
 		if r, err := e.Load(); err != nil || r.Term != c.term+2 || r.TermUID != "uid-3" || r.TermBehind || r.Closed {
 			t.Errorf("%s: record %+v, %v; want term %d of uid-3", c.name, r, err, c.term+2)
 		}
+	}
+}
+
+// TestRecoverNonce asks for a recovery with the nonce that the ControlTerm
+// had when the state began, and then with another. Only the second ends it.
+func TestRecoverNonce(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		term    int64       // when the state begins
+		mode    os.FileMode // of the record's directory
+		restart bool
+	}{
+		{"record lost", 3, 0o700, false},
+		{"record lost, executor restarted", 3, 0o700, true},
+		{"record lost, not saved", 3, 0o500, false},
+		{"behind", 2, 0o700, false},
+		{"behind, executor restarted", 2, 0o700, true},
+		{"behind, not saved", 2, 0o500, false},
+	} {
+		for nonce, open := range map[string]bool{"n-0": false, "n-1": true} {
+			e, ctl, api := applier(t)
+			if c.term == 3 {
+				lose(t, e)
+			}
+			if err := os.Chmod(e.dir, c.mode); err != nil {
+				t.Fatal(err)
+			}
+			api.term.Spec.Term = c.term
+			api.term.Spec.Recovery = v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-0"}
+			_ = e.reconcile(t.Context())
+			api.term.Spec.Recovery.Nonce = nonce
+			_ = e.reconcile(t.Context())
+			if err := os.Chmod(e.dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if c.restart {
+				e = reopen(t, e, ctl)
+			}
+			_ = e.reconcile(t.Context())
+			api.term.Spec.Term, api.set.Spec.Term, api.set.Spec.Revision = 4, 4, 5
+			_ = e.reconcile(t.Context())
+			if (ctl.shv["auth_ready"] == 1) != open {
+				t.Errorf("%s, request %s: auth_ready %d; want it open: %t", c.name, nonce, ctl.shv["auth_ready"], open)
+			}
+		}
+	}
+}
+
+// TestRecoverNonceLostAgain loses the record twice. The nonce kept is the
+// one of the second loss.
+func TestRecoverNonceLostAgain(t *testing.T) {
+	e, ctl, api := applier(t)
+	lose(t, e)
+	if err := os.Chmod(e.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	_ = e.reconcile(t.Context())
+	if err := os.Chmod(e.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	restart(ctl)
+	_ = e.reconcile(t.Context())
+	step := func(term int64) {
+		api.term.Spec.Term, api.set.Spec.Term = term, term
+		api.set.Spec.Revision++
+		for range 2 {
+			_ = e.reconcile(t.Context())
+		}
+	}
+	step(4)
+	if ctl.shv["auth_ready"] != 1 {
+		t.Fatalf("Kamailio restarted: auth_ready %d, want 1", ctl.shv["auth_ready"])
+	}
+	api.term.Spec.Recovery = v1alpha1.Recovery{UID: "uid-1", Term: 4, Nonce: "n-1"}
+	lose(t, e)
+	_ = e.reconcile(t.Context())
+	step(5)
+	if ctl.shv["auth_ready"] != 0 {
+		t.Errorf("recovery with the nonce of the second loss: auth_ready %d, want 0", ctl.shv["auth_ready"])
 	}
 }
 

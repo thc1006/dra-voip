@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // Executor holds the executor's flock on its directory, so that one
@@ -40,14 +41,19 @@ type Executor struct {
 	db   Database
 	kube Kube
 	// lost is the error that found the record lost, at term lostTerm of the
-	// ControlTerm lostUID. Once set, the executor applies nothing until
-	// Kamailio restarts or an administrator recovers it.
-	lost     error
-	lostTerm int64
-	lostUID  types.UID
-	// behind is the ControlTerm's term when checkTerm first found it behind
-	// this record.
-	behind *int64
+	// ControlTerm lostUID, whose recovery nonce was lostNonce, if any. Once
+	// set, the executor applies nothing until Kamailio restarts or an
+	// administrator recovers it.
+	lost      error
+	lostTerm  int64
+	lostUID   types.UID
+	lostNonce string
+	// foundLost is the ControlTerm that markLost first read for this loss,
+	// or nil.
+	foundLost *v1alpha1.ControlTerm
+	// behind is the ControlTerm when checkTerm first found it behind this
+	// record.
+	behind *v1alpha1.ControlTerm
 	// admission is the reason the ControlTerm's status last gave, and
 	// warned the reason of the last Warning Event.
 	admission, warned string

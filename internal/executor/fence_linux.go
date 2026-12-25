@@ -88,9 +88,9 @@ func (e *Executor) checkTerm(ctx context.Context, r *Record, ct *v1alpha1.Contro
 	var err error
 	if !r.TermBehind {
 		if e.behind == nil {
-			e.behind = &ct.Spec.Term
+			e.behind = ct
 		}
-		r.TermBehind, r.BehindTerm = true, *e.behind
+		r.TermBehind, r.BehindTerm, r.OldNonce = true, e.behind.Spec.Term, e.behind.Spec.Recovery.Nonce
 		err = e.save(*r)
 	}
 	why, now := fmt.Sprintf("the ControlTerm's term went below the committed %d", r.Term), "it"
