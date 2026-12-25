@@ -19,12 +19,15 @@ limitations under the License.
 package m05
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
@@ -87,6 +90,55 @@ func calls(udps []capture.UDP, t topology.Topology, gates map[string]netip.AddrP
 		byName[name] = c
 	}
 	return byName, nil
+}
+
+// unseen returns an error that names the requests of the run's calls that
+// R's journal records have but not udps, what Kamailio at kamailio sent
+// R's gate, or nil: the capture missed those, whole as it may look. The
+// gate's own deletes have no request ID.
+func unseen(udps []capture.UDP, kamailio netip.Addr, gate netip.AddrPort, records []journal.Record) error {
+	var missed []string
+	for _, r := range records {
+		if r.Kind != journal.Request || r.ID == "" || !strings.HasPrefix(r.CallID, "m05") {
+			continue
+		}
+		reqs, err := g2.KamailioRequests(udps, kamailio, gate, r.CallID)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(reqs, func(m ngstream.Message) bool { return m.Value["dra-request-id"] == r.ID }) {
+			missed = append(missed, r.ID+" of "+r.CallID)
+		}
+	}
+	if len(missed) == 0 {
+		return nil
+	}
+	return fmt.Errorf("lacks %d requests that R's journal has: %s", len(missed), strings.Join(missed, ", "))
+}
+
+// accepted returns the Call-IDs of the tries of call name that R's journal
+// or its gate's connections to RTPengine have, which the bridge capture
+// may lack.
+func accepted(l gatefault.Late, name string) []string {
+	var ids []string
+	add := func(id any) {
+		if s, ok := id.(string); ok && strings.HasPrefix(s, "m05"+name+"-") && !slices.Contains(ids, s) {
+			ids = append(ids, s)
+		}
+	}
+	for _, r := range l.Journal {
+		add(r.CallID)
+	}
+	for _, d := range l.Backend {
+		for _, m := range d.Messages {
+			add(m.Value["call-id"])
+			calls, _ := m.Value["calls"].([]any)
+			for _, id := range calls {
+				add(id)
+			}
+		}
+	}
+	return ids
 }
 
 // backendOf returns the messages of dirs, a gate's connections to
