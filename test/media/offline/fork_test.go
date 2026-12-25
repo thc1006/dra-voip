@@ -17,6 +17,7 @@ limitations under the License.
 package offline
 
 import (
+	"bytes"
 	"fmt"
 	"net/netip"
 	"reflect"
@@ -70,7 +71,7 @@ func TestForked(t *testing.T) {
 		r := runjson.Run{Start: t0, End: t0.Add(time.Minute), CaptureHealth: []runjson.CaptureHealth{cp, tc.health}}
 		pts := []seen{{Point: Point{ID: "tap-cp"}, udps: call}, {Point: Point{ID: "tap-ua-2"}, udps: tc.tap}}
 		var got []string
-		for i, j := range forked(r, topology.G0a(), c, "ua-d", pts, sight) {
+		for i, j := range forked(r, Input{Topology: topology.G0a(), Fork: "ua-d"}, c, pts, sight) {
 			want, from, to := []string{"tap-cp", "tap-ua-2"}, r.Start, r.End
 			if i < 2 {
 				key := ""
@@ -94,8 +95,8 @@ func TestForked(t *testing.T) {
 
 // TestForkedNoInvite judges a call whose capture at tap-cp lacks the
 // caller's INVITE: ForkBranch has no call to check, so all three checks
-// are void. Media at ua-d still fails the third, over the run's time, as
-// tap-cp has none of the call's.
+// are void, with or without Kamailio's pick. Media at ua-d still fails the
+// third, over the run's time, as tap-cp has none of the call's.
 func TestForkedNoInvite(t *testing.T) {
 	sipD := netip.MustParseAddrPort("10.77.10.24:5060")
 	ok := runjson.CaptureHealth{Capture: "tap-ua-2", Ready: runjson.Ready{OK: true}, Stop: runjson.StopHealth{OK: true}, Drops: runjson.Drops{OK: true}}
@@ -110,13 +111,16 @@ func TestForkedNoInvite(t *testing.T) {
 		want = append(want, judge.Judgment{Kind: judge.Fork, Result: judge.Void, Evidence: []string{"tap-cp", "tap-ua-2"}, EvidenceFrom: r.Start, EvidenceTo: r.End,
 			Reasons: []string{judge.ObservationInput.Reason(name + ": no call to check: no INVITE from 10.77.10.21:5060 to 10.77.10.5:5060")}})
 	}
-	if got := forked(r, topology.G0a(), c, "ua-d", pts, sight); !reflect.DeepEqual(got, want) {
-		t.Errorf("judgments %+v, want %+v", got, want)
+	in := Input{Topology: topology.G0a(), Fork: "ua-d"}
+	for _, in.NoPick = range [][]string{nil, {"ua-a"}} {
+		if got := forked(r, in, c, pts, sight); !reflect.DeepEqual(got, want) {
+			t.Errorf("no pick %q: judgments %+v, want %+v", in.NoPick, got, want)
+		}
 	}
 	pts[1].udps = append(pts[1].udps, capture.UDP{Src: netip.MustParseAddrPort("10.77.10.11:20004"), Dst: netip.MustParseAddrPort("10.77.10.24:4000")})
 	want[2] = judge.Judgment{Kind: judge.Fork, Result: judge.Fail, Evidence: []string{"tap-ua-2"}, EvidenceFrom: r.Start, EvidenceTo: r.End, Parse: make([]judge.Parse, 1),
 		Reasons: []string{judge.Content(judge.Fork).Reason("fork no media: 1 datagrams to or from ua-d off the SIP port")}}
-	if got := forked(r, topology.G0a(), c, "ua-d", pts, sight); !reflect.DeepEqual(got, want) {
+	if got := forked(r, in, c, pts, sight); !reflect.DeepEqual(got, want) {
 		t.Errorf("with media at ua-d: judgments %+v, want %+v", got, want)
 	}
 }
@@ -169,7 +173,7 @@ func TestForkedCaptureNotWhole(t *testing.T) {
 		for i, health := range []runjson.CaptureHealth{whole, drops} {
 			r := runjson.Run{Start: t0, End: t0.Add(time.Minute), CaptureHealth: []runjson.CaptureHealth{health}}
 			pts := []seen{{Point: Point{ID: "tap-cp"}, udps: tc.cp}, {Point: Point{ID: "tap-ua-2"}}}
-			js := forked(r, topology.G0a(), g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}, "ua-d", pts, sight)
+			js := forked(r, Input{Topology: topology.G0a(), Fork: "ua-d"}, g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}, pts, sight)
 			var got []string
 			for _, j := range js {
 				if slices.Contains(j.Evidence, "tap-cp") {
@@ -188,6 +192,118 @@ func TestForkedCaptureNotWhole(t *testing.T) {
 				t.Errorf("%s, tap-cp's drops ok %t: %q, want %q", tc.name, health.Drops.OK, got, want)
 			}
 		}
+	}
+}
+
+// TestForkedNoPick judges a call that relay-1, of the caller's set, refused
+// and relay-2 took. Without Kamailio's pick the check of the branch's delete
+// is made with each relay as the pick: it fails if it fails with every one,
+// and is void otherwise. The checks of ua-d's SIP and media need no pick.
+func TestForkedNoPick(t *testing.T) {
+	sipB, sipD := netip.MustParseAddrPort("10.77.10.22:5060"), netip.MustParseAddrPort("10.77.10.24:5060")
+	invite, connect, bye := t0, t0.Add(time.Second), t0.Add(21*time.Second)
+	sip := func(at time.Time, src, dst netip.AddrPort, start, cseq string) capture.UDP {
+		return capture.UDP{At: at, Src: src, Dst: dst, Payload: sipMsg(start, cseq, "10.77.10.21:4000")}
+	}
+	call := []capture.UDP{
+		sip(invite, sipA, sipKam, "INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE"),
+		sip(invite, sipKam, sipD, "INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE"),
+		sip(invite, sipD, sipKam, "SIP/2.0 180 Ringing", "1 INVITE"),
+		sip(connect, sipKam, sipD, "CANCEL sip:ua-b@10.77.10.22 SIP/2.0", "1 CANCEL"),
+		sip(connect, sipD, sipKam, "SIP/2.0 487 Request Terminated", "1 INVITE"),
+		sip(connect, sipKam, sipB, "ACK sip:ua-b@10.77.10.22 SIP/2.0", "1 ACK"),
+		sip(bye, sipA, sipKam, "BYE sip:ua-b@10.77.10.22 SIP/2.0", "2 BYE"),
+	}
+	top := topology.G0a()
+	ng := func(relay int, cmd, via, result string) []capture.UDP {
+		kam, r := netip.AddrPortFrom(top.Kamailio.IP, 30000), netip.AddrPortFrom(top.Relays[relay].IP, top.Relays[relay].NGPort)
+		cookie := fmt.Sprintf("%d%s%s ", relay, cmd, via)
+		return []capture.UDP{{Src: kam, Dst: r, Payload: fmt.Appendf(nil, "%sd7:call-id2:c17:command%d:%s10:via-branch%d:%se", cookie, len(cmd), cmd, len(via), via)},
+			{Src: r, Dst: kam, Payload: fmt.Appendf(nil, "%sd6:result%d:%se", cookie, len(result), result)}}
+	}
+	refused := slices.Concat(call, ng(0, "offer", "z9b", "error"), ng(1, "offer", "z9b", "ok"), ng(1, "offer", "z9d", "ok"), ng(1, "answer", "z9b", "ok"))
+	deleted := slices.Concat(refused, ng(1, "delete", "z9d", "ok"))
+	late := slices.Concat(deleted, ng(0, "offer", "z9b", "ok"))
+	noCancel := slices.DeleteFunc(slices.Clone(deleted), func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("CANCEL")) })
+	ringing := call[1:3]
+	media := append(slices.Clone(ringing), capture.UDP{At: connect, Src: netip.MustParseAddrPort("10.77.10.11:20004"), Dst: netip.MustParseAddrPort("10.77.10.24:4000")})
+	noCanceled := "fail content/fork: fork sip canceled: not in the capture: no CANCEL between 10.77.10.5:5060 and 10.77.10.24:5060"
+	noNG := "fail content/fork: fork ng deleted: relay-1: not in the capture: no NG command of the call; relay-2: not in the capture: no NG command of the call"
+	noMedia := "fail content/fork: fork no media: 1 datagrams to or from ua-d off the SIP port"
+	// run returns forked's judgments, with drops at tap-cp or a whole capture.
+	run := func(set int, noPick []string, udps, tap []capture.UDP, drops bool) []string {
+		top.Sets = map[string]int{"ua-a": set}
+		ok := runjson.CaptureHealth{Capture: "tap-ua-2", Ready: runjson.Ready{OK: true}, Stop: runjson.StopHealth{OK: true}, Drops: runjson.Drops{OK: true}}
+		cp := ok
+		cp.Capture, cp.Drops.OK = "tap-cp", !drops
+		r := runjson.Run{Start: t0, End: t0.Add(time.Minute), CaptureHealth: []runjson.CaptureHealth{cp, ok}}
+		pts := []seen{{Point: Point{ID: "tap-cp"}, udps: udps}, {Point: Point{ID: "tap-ua-2"}, udps: tap}}
+		var got []string
+		for _, j := range forked(r, Input{Topology: top, NoPick: noPick, Fork: "ua-d"}, g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}, pts,
+			sights{hosts: map[string]string{"ua-d": "tap-ua-2"}, first: "tap-cp"}) {
+			got = append(got, string(j.Result)+" "+strings.Join(j.Reasons, "; "))
+		}
+		return got
+	}
+	for _, tc := range []struct {
+		name     string
+		set      int
+		noPick   []string
+		udps     []capture.UDP
+		tap      []capture.UDP
+		sip, ngs string
+		media    string
+	}{
+		{"pick known", 2, []string{"ua-c"}, deleted, ringing, "holds ", "holds ", "holds "},
+		{"no pick, on relay-1's set", 1, []string{"ua-a"}, deleted, ringing, "holds ", "void " + noPick, "holds "},
+		{"no pick, on relay-2's set", 2, []string{"ua-a"}, deleted, ringing, "holds ", "void " + noPick, "holds "},
+		{"no pick, a late ok of relay-1", 1, []string{"ua-a"}, late, ringing, "holds ", "void " + noPick, "holds "},
+		{"no pick, no set", 0, []string{"ua-a"}, deleted, ringing, "holds ", "void " + noPick, "holds "},
+		{"no pick, no set, not canceled, media, no NG", 0, []string{"ua-a"}, slices.Concat(call[:3], call[4:]), media, noCanceled, noNG, noMedia},
+		{"no pick, not canceled", 1, []string{"ua-a"}, noCancel, ringing, noCanceled, "void " + noPick, "holds "},
+		{"no pick, media", 1, []string{"ua-a"}, deleted, media, "holds ", "void " + noPick, noMedia},
+	} {
+		got := run(tc.set, tc.noPick, tc.udps, tc.tap, false)
+		if want := []string{tc.sip, tc.ngs, tc.media}; !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, want)
+		}
+	}
+	took := func(relay int, more ...capture.UDP) []capture.UDP {
+		return slices.Concat(ng(relay, "offer", "z9b", "ok"), ng(relay, "offer", "z9d", "ok"), ng(relay, "answer", "z9b", "ok"), more)
+	}
+	right := func(relay int) []capture.UDP { return ng(relay, "delete", "z9d", "ok") }
+	wrong := func(relay int) []capture.UDP { return ng(relay, "delete", "z9b", "ok") }
+	noReply := slices.DeleteFunc(took(1, right(1)...), func(u capture.UDP) bool { return u.Dst.Addr() == top.Kamailio.IP })
+	const fail, missing = "fail content/fork: fork ng deleted: ", "void observation-requirement/input: fork ng deleted: "
+	relays := top.Relays
+	for _, tc := range []struct {
+		name   string
+		relays int
+		ng     []capture.UDP
+		want   [2]string // with tap-cp whole, with drops
+	}{
+		{"no NG command", 2, nil, [2]string{fail, missing}},
+		{"no reply of a relay", 2, noReply, [2]string{fail, missing}},
+		{"both refused", 2, slices.Concat(ng(0, "offer", "z9b", "error"), ng(1, "offer", "z9b", "error")), [2]string{fail, missing}},
+		{"relay-2 deleted the answered branch", 2, took(1, wrong(1)...), [2]string{fail, missing}},
+		{"relay-2 got a third offer", 2, took(1, slices.Concat(ng(1, "offer", "z9x", "ok"), right(1))...), [2]string{fail, missing}},
+		{"relay-2 deleted no branch", 2, took(1), [2]string{fail, missing}},
+		{"relay-1 deleted none, relay-2 the answered one", 2, slices.Concat(took(0), took(1, wrong(1)...)), [2]string{fail, missing}},
+		{"relay-1 deleted the answered one, relay-2 none", 2, slices.Concat(took(0, wrong(0)...), took(1)), [2]string{fail, missing}},
+		{"relay-1 deleted the right one, relay-2 the answered one", 2, slices.Concat(took(0, right(0)...), took(1, wrong(1)...)), [2]string{"void " + noPick, "void " + noPick}},
+		{"both deleted the answered branch", 2, slices.Concat(took(0, wrong(0)...), took(1, wrong(1)...)), [2]string{fail, fail}},
+		{"the only relay deleted the answered branch", 1, took(0, wrong(0)...), [2]string{fail, fail}},
+	} {
+		top.Relays = relays[:tc.relays]
+		for i, drops := range []bool{false, true} {
+			if got := run(1, []string{"ua-a"}, slices.Concat(call, tc.ng), ringing, drops); !strings.HasPrefix(got[1], tc.want[i]) {
+				t.Errorf("no pick, %s, drops %t: %q, want %q", tc.name, drops, got[1], tc.want[i])
+			}
+		}
+	}
+	top.Relays = nil
+	if got := run(1, []string{"ua-a"}, call, ringing, false); !strings.HasPrefix(got[1], missing+"no call to check") {
+		t.Errorf("no pick, no relay: %q, want no call to check", got[1])
 	}
 }
 
