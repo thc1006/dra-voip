@@ -92,7 +92,7 @@ func TestRestartIdentity(t *testing.T) {
 // without the reason's category, start with want.
 func first(o g1.Observation, kind, want string) bool {
 	if o.Kind != kind || len(o.Reasons) == 0 {
-		return false
+		return o.Kind == kind && string(o.Result) == want
 	}
 	_, r, _ := strings.Cut(string(o.Reasons[0]), ": ")
 	return strings.HasPrefix(string(o.Result)+" "+r, want)
