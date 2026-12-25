@@ -510,8 +510,12 @@ func TestHolds(t *testing.T) {
 		{"a resume of another call with that number", [][]capture.UDP{hold, held, other, resume, resumed}, "110-910", "100-900", "", ""},
 		{"a resume that was sent unreadable", [][]capture.UDP{hold, held, {badSent, resume[1]}, resumed}, "110-910", "", "",
 			"ua-b got a resume with a=sendrecv at 04:00:00.900, and it cannot be read as ua-a sent it"},
-		{"the capture lacks the resume as it was sent", [][]capture.UDP{hold, held, resume[1:], resumed}, "110-910", "", "",
-			"ua-b got a resume with a=sendrecv at 04:00:00.900, and the capture lacks it as ua-a sent it"},
+		{"the capture lacks the resume as it was sent", [][]capture.UDP{hold, held, resume[1:], resumed}, "110-910", "",
+			"ua-b got a resume with a=sendrecv at 04:00:00.900, and ua-a sent none in the capture, which is whole from 04:00:00.100 to 04:00:00.910", ""},
+		{"a resume that was sent as no SIP", [][]capture.UDP{hold, held, {{At: resume[0].At, Src: a, Dst: proxy, Payload: garbled}}, resume[1:], resumed}, "110-910", "", "",
+			"ua-b got a resume with a=sendrecv at 04:00:00.900, and the capture lacks it as ua-a sent it, but has " + unread},
+		{"the capture lacks a resume of ua-b as it was sent", [][]capture.UDP{hold, held, msg(900, b, a, invite, 3, "sendrecv", "sendrecv")[1:], msg(910, a, b, ok, 3, "sendrecv", "sendrecv")}, "", "100-910",
+			"ua-a got a resume with a=sendrecv at 04:00:00.900, and ua-b sent none in the capture, which is whole from 04:00:00.100 to 04:00:00.910", ""},
 	} {
 		var fails, voids []string
 		for _, w := range []Way{{Sender: "ua-a", Peer: "ua-b", SIP: a, PeerSIP: b}, {Sender: "ua-b", Peer: "ua-a", SIP: b, PeerSIP: a}} {
@@ -539,8 +543,21 @@ func TestHolds(t *testing.T) {
 	if _, fails, voids := lossy.holds(t0.Add(3 * time.Second)); strings.Join(fails, "; ") != wrong || voids != nil {
 		t.Errorf("a refresh that arrived as a resume, in a capture with a lost frame: got %q, void %q; want %q", fails, voids, wrong)
 	}
-	lossy.Bridge = slices.Concat(hold, held, resume[:1])
-	if _, fails, voids := lossy.holds(t0.Add(3 * time.Second)); fails != nil || strings.Join(voids, "; ") != sent+"900, which did not reach it, but a frame is lost" {
-		t.Errorf("a resume that a capture with a lost frame lacks: got %q, void %q; want it void", fails, voids)
+	for bridge, want := range map[*[]capture.UDP]string{
+		{resume[0]}:             sent + "900, which did not reach it, but a frame is lost",
+		{resume[1], resumed[0]}: "ua-b got a resume with a=sendrecv at 04:00:00.900, and the capture lacks it as ua-a sent it",
+	} {
+		lossy.Bridge = slices.Concat(hold, held, *bridge)
+		if _, fails, voids := lossy.holds(t0.Add(3 * time.Second)); fails != nil || strings.Join(voids, "; ") != want {
+			t.Errorf("a capture with a lost frame: got %q, void %q; want void %q", fails, voids, want)
+		}
+	}
+	// ua-b's 200 has a=inactive, but the capture shows it from another port.
+	moved := msg(50, b, a, ok, 1, "inactive", "inactive")
+	moved[0].Src = netip.AddrPortFrom(b.Addr(), 40000)
+	w := Way{Sender: "ua-a", Peer: "ua-b", SIP: a, PeerSIP: b, Call: "c", Bridge: slices.Concat(ask(10, 1, "sendrecv"), moved)}
+	const want = ", as the 200 to INVITE at 04:00:00.050 asked with a=inactive, and the capture lacks it as ua-b sent it"
+	if told, note := w.told(gap{t0.Add(100 * time.Millisecond), t0.Add(500 * time.Millisecond)}); told != "" || note != want {
+		t.Errorf("a 200 of ua-b from another port: told %q, note %q; want the note %q", told, note, want)
 	}
 }
