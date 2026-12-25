@@ -950,9 +950,8 @@ func TestRestoredCachesKept(t *testing.T) {
 				download = i
 			case strings.HasPrefix(s.Uses, "actions/cache@") || strings.HasPrefix(s.Uses, "actions/cache/restore@"):
 				restored = i
-				path, _ := s.With["path"].(string)
-				for _, d := range strings.Fields(path) {
-					if d != "~/go/pkg/mod" && !slices.Contains(dirs, d) {
+				for _, d := range buildCaches(s.With["path"]) {
+					if !slices.Contains(dirs, d) {
 						dirs = append(dirs, d)
 					}
 				}
@@ -971,8 +970,9 @@ func TestRestoredCachesKept(t *testing.T) {
 }
 
 // unit saves its cache before make test, which can run into the job's
-// timeout and cancel a save in a post step. The save follows the compile,
-// under the same condition, with the key and paths of the restore.
+// timeout and cancel a save in a post step. The compile and the prune come
+// right before the save, under its condition, with the restore's key and
+// paths.
 func TestUnitSavesBeforeTests(t *testing.T) {
 	const compile = "go list -export -test -deps -race ./... >/dev/null"
 	steps := load(t, "ci.yml").Jobs["unit"].Steps
@@ -987,12 +987,12 @@ func TestUnitSavesBeforeTests(t *testing.T) {
 			tests = i
 		}
 	}
-	if save < 1 || save > tests {
+	if save < 2 || save > tests {
 		t.Fatalf("unit: the cache saved at step %d, make test at step %d; want a save before make test", save, tests)
 	}
-	s, c := steps[save], steps[save-1]
+	s, c := steps[save], steps[save-2]
 	if c.Run != compile || c.If != s.If {
-		t.Errorf("unit: the step before the save runs %q if %q; want %q if %q", c.Run, c.If, compile, s.If)
+		t.Errorf("unit: the step before the prune runs %q if %q; want %q if %q", c.Run, c.If, compile, s.If)
 	}
 	if want := "${{ steps.go-cache.outputs.cache-primary-key }}"; s.With["key"] != want {
 		t.Errorf("unit: the save's key %q, want %q", s.With["key"], want)
@@ -1011,6 +1011,37 @@ func TestUnitSavesBeforeTests(t *testing.T) {
 	if !restored {
 		t.Error("unit: no step has id go-cache")
 	}
+}
+
+// A job deletes the build cache files older than an hour right before it
+// saves a new entry, so the entry leaves out the builds of an older go.sum.
+func TestNewEntriesPruned(t *testing.T) {
+	for name, j := range ciJobs(t) {
+		for i, s := range j.Steps {
+			// actions/cache saves after the job's last step.
+			at := len(j.Steps) - 1
+			switch {
+			case strings.HasPrefix(s.Uses, "actions/cache/save@"):
+				at = i - 1
+			case !strings.HasPrefix(s.Uses, "actions/cache@"):
+				continue
+			case s.ID != "go-cache":
+				t.Errorf("job %s, step %q: id %q, want go-cache for the prune's condition", name, s.Name, s.ID)
+			}
+			p := j.Steps[max(at, 0)]
+			want := "find " + strings.Join(buildCaches(s.With["path"]), " ") + " -type f -name '*-[ad]' -mmin +60 -delete"
+			if at < 0 || p.Name != "Prune the build caches" || p.If != pushMiss || p.Run != want {
+				t.Errorf("job %s: the step before the save of %q is %q if %q, run %q; want the prune if %q, run %q", name, s.Name, p.Name, p.If, p.Run, pushMiss, want)
+			}
+		}
+	}
+}
+
+// buildCaches returns the directories of a cache step's path but the module
+// cache.
+func buildCaches(path any) []string {
+	p, _ := path.(string)
+	return slices.DeleteFunc(strings.Fields(p), func(d string) bool { return d == "~/go/pkg/mod" })
 }
 
 var goRunTool = regexp.MustCompile(`go run (\S+@\S+)`)
