@@ -61,15 +61,16 @@ type Publishers struct {
 // Upgrade is what D09-MVP's upgrade measured on the first worker: each
 // version of the chart's dra-voip-node Pods there that a watch got, in
 // its order (Whole when it ran throughout), the UID of the Pod before the
-// upgrade, and, by the UID of each other Pod whose containers' logs were
-// all read, the times of their register events and their events, oldest
-// first.
+// upgrade, and, by the UID of each other Pod, the times of the register
+// events and the events read from its containers' logs, oldest first, and
+// whether some of them were not read.
 type Upgrade struct {
 	Pods      []corev1.Pod
 	Whole     bool
 	Old       string
 	Registers map[string][]time.Time
 	Records   map[string][]events.Event
+	Unread    map[string]bool
 }
 
 // OnePublisher judges d09-one-publisher: never two dra-voip-node Pods of
@@ -144,7 +145,7 @@ func (u *Upgrade) overlap(c *check) {
 		}
 		seen[uid] = true
 		regs, ok := u.Registers[uid]
-		if !ok {
+		if !ok || u.Unread[uid] {
 			c.voidf("observation-requirement", "Pod %s was there before the old one ended, and not all its logs were read", uid)
 		}
 		for _, r := range regs {
@@ -165,6 +166,9 @@ func (u *Upgrade) overlap(c *check) {
 func (u *Upgrade) first(c *check, block string) {
 	if block == "" {
 		return
+	}
+	for _, uid := range slices.Sorted(maps.Keys(u.Unread)) {
+		c.voidf("observation-requirement", "not all logs of Pod %s were read", uid)
 	}
 	seen := false
 	for _, uid := range slices.Sorted(maps.Keys(u.Records)) {

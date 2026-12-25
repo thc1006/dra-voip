@@ -129,6 +129,15 @@ func TestOnePublisherFirstPublication(t *testing.T) {
 		if got := OnePublisher(p); class(got) != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
+		// A publication without the taint counts also when a log was not read.
+		p.Upgrade.Unread = map[string]bool{"new": true}
+		want := c.want
+		if want == "holds" {
+			want = "observation-requirement"
+		}
+		if got := OnePublisher(p); class(got) != want {
+			t.Errorf("%s, a log not read: %s %q, want %s", c.name, got.Result, got.Reasons, want)
+		}
 	}
 }
 
@@ -173,6 +182,14 @@ func TestOnePublisherUpgrade(t *testing.T) {
 			Upgrade: &Upgrade{Pods: c.pods, Whole: c.whole, Old: "old", Registers: c.registers}}
 		if got := OnePublisher(p); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+		if len(c.registers["new"]) == 0 {
+			continue
+		}
+		// A register event counts also when a later log was not read.
+		p.Upgrade.Unread = map[string]bool{"new": true}
+		if got := OnePublisher(p); (got.Result == "fail") != (c.want == "fail") || got.Result == "holds" {
+			t.Errorf("%s, a log not read: %s %q", c.name, got.Result, got.Reasons)
 		}
 	}
 }
