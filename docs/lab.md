@@ -382,6 +382,7 @@ labctl prints `labctl: ` and the error, and exits 1. A step that failed can be r
 | `precondition/not-clean: the host holds lab resources` | A domain, network, file or nftables table of a lab that this state directory does not hold. `virsh list --all`, `virsh net-list --all`, `ls /var/lib/libvirt/images/dravoip-lab` and `sudo nft list tables` show it. |
 | `precondition/<item>: ...` for another item | Set the item as [the lab host](#the-lab-host) describes; every failed item has its own line. |
 | `base image ... has SHA-512 ..., not the pinned ...` | The file given with `-base-image` is not the pinned image. Give the right one, or leave the flag out: labctl then uses its cached copy, or downloads the image. |
+| `<archive> has SHA-256 ..., not the pinned ...` | An archive in `dra-voip-lab/images` does not have the SHA-256 that `images.json` gives for it. On the development host, compare `archiveSHA256` with `sha256sum` of the archive and correct it if they differ. Then copy the archives and `images.json` to the lab host again, as in [Image archives](#image-archives). |
 | `downloading <URL>: it has ..., not the pinned ...` | The URL sent another file than the pinned one, and labctl did not cache it. Try again later. For the base image, `-base-image` also takes a copy already on the lab host. |
 | `labctl was built without a full commit ID` | Build labctl with `make lab-tools`, as `lab.sh push` does. |
 | `the lab is locked (...)` | Another labctl or g0run holds the lab; the message names it. `lab.sh status` tells when a job ends. |
@@ -405,10 +406,11 @@ are reverted. It then loads the lab's nftables table again, which the snapshots 
 hold, compares the cluster's health with the snapshot's and clears a needs-revert mark.
 The G0b suites and the G1 lab run revert by themselves. So does the G3 runner,
 except after a check with `-keep-failed` that is not PASS: it then prints the revert command.
-Until the lab is reverted no G3 attempt starts, and one already running leaves the lab as it
-is. The runner still reverts the lab when the check was canceled, when the last variant
-stopped before its install, or when the runner itself failed or could not mark the lab as
-kept.
+Until the lab is reverted no G3 attempt starts, and one already running looks before each
+revert whether the lab is kept, and leaves a kept lab as it is. A lab kept between that look
+and the revert is still reverted. With `-keep-failed` the runner also reverts the lab when
+the check was canceled, when the last variant stopped before its install, or when the runner
+itself failed or could not mark the lab as kept.
 `g0run lab` refuses a kept lab too, but d11.sh, g2path.sh, m04lab.sh and `labctl suite`
 revert it. Use `-keep-failed` only for a check that someone watches, as other jobs on the
 lab host may wait until the lab is reverted.
