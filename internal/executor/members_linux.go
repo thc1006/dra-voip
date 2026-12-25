@@ -25,19 +25,40 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// firstRetry and maxRetry bound the wait before a member that did not
-// answer is pinged again: each ping can stall every set for 5 s, and
-// after 60 s, rtpengine_disable_tout, Kamailio pings it itself.
+// firstRetry and maxRetry bound the wait before enable or Reenable tries
+// again a member that did not become active. After 60 s,
+// rtpengine_disable_tout, Kamailio pings it itself.
 const (
 	firstRetry = 5 * time.Second
 	maxRetry   = 60 * time.Second
 )
 
-// retry is when the executor tries a member that did not answer again,
-// and how long it waited before that.
+// retry is when the executor enables a member again that did not become
+// active, and how long it waited before that, for one revision of its set
+// in one incarnation of Kamailio.
 type retry struct {
-	at   time.Time
-	wait time.Duration
+	revision    int64
+	incarnation string
+	at          time.Time
+	wait        time.Duration
+}
+
+// retryOf returns the wait of s's member, or none when s or Kamailio
+// changed since the last try.
+func (e *Executor) retryOf(s v1alpha1.SetAuthoritySpec, incarnation string) retry {
+	if r := e.retries[Row{SetID: s.SetID, URL: s.Member}]; r.revision == s.Revision && r.incarnation == incarnation {
+		return r
+	}
+	return retry{revision: s.Revision, incarnation: incarnation}
+}
+
+// putOff makes the next try of s's member wait twice as long as the last.
+// The wait starts now, when the try has ended.
+func (e *Executor) putOff(s v1alpha1.SetAuthoritySpec, incarnation string) {
+	r := e.retryOf(s, incarnation)
+	r.wait = min(max(2*r.wait, firstRetry), maxRetry)
+	r.at = time.Now().Add(r.wait)
+	e.retries[Row{SetID: s.SetID, URL: s.Member}] = r
 }
 
 // Reenable enables again the member of each set of list that the record
@@ -78,8 +99,12 @@ func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) e
 			wanted = false
 		}
 		off := enabled[k] && !on && !wanted
-		if !off && (!on || sa.Spec.Disabled || !inactive[k]) {
+		if !off && (sa.Spec.Disabled || !inactive[k]) {
 			delete(e.retries, k)
+			continue
+		}
+		// The wait may be Apply's, for a set it refused.
+		if !off && !on {
 			continue
 		}
 		// rtpengine.enable changes every node of the URL.
@@ -92,16 +117,12 @@ func (e *Executor) Reenable(ctx context.Context, list []v1alpha1.SetAuthority) e
 			errs = append(errs, e.disableUnavailable(ctx, rec, sa))
 			continue
 		}
-		r := e.retries[k]
-		if time.Now().Before(r.at) {
+		if time.Now().Before(e.retryOf(sa.Spec, rec.Incarnation).at) {
 			continue
 		}
 		_, err := e.ctl.Call(ctx, "rtpengine.enable", url, 1)
 		errs = append(errs, err)
-		// The wait starts once the ping has ended.
-		r.wait = min(max(2*r.wait, firstRetry), maxRetry)
-		r.at = time.Now().Add(r.wait)
-		e.retries[k] = r
+		e.putOff(sa.Spec, rec.Incarnation)
 	}
 	return errors.Join(errs...)
 }
