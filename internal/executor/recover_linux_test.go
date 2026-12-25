@@ -157,6 +157,13 @@ func TestRecoverOtherControlTerm(t *testing.T) {
 		step(c.term+1, false)
 		api.term.Spec.Recovery = v1alpha1.Recovery{UID: "uid-3", Term: c.term + 1, Nonce: "n-1"}
 		step(c.term+1, false)
+		api.term.Spec.Term = c.term + 2
+		if err := e.Recover(t.Context()); err != nil {
+			t.Errorf("%s: Recover: %v", c.name, err)
+		}
+		if r, err := e.Load(); err != nil || r.TermUID != "uid-3" {
+			t.Errorf("%s, recovered: record %+v, %v; want uid-3", c.name, r, err)
+		}
 		step(c.term+2, true)
 		if r, err := e.Load(); err != nil || r.Term != c.term+2 || r.TermUID != "uid-3" || r.TermBehind || r.Closed {
 			t.Errorf("%s: record %+v, %v; want term %d of uid-3", c.name, r, err, c.term+2)
