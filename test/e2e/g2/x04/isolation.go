@@ -92,7 +92,7 @@ func Isolation(dir, variant string) (g1.Observation, error) {
 	inA := func(a netip.AddrPort) bool { return slices.Contains(callA, a) }
 	inRange := func(a netip.AddrPort) bool { return int64(a.Port()) >= first && int64(a.Port()) <= last }
 	// A Cleaning or window after complete may stand in for a lost one.
-	complete, lost := whole(record)
+	complete, lost := g1.Whole(record)
 	var w, cleaning time.Time
 	var wAt, cleaningAt int64
 	var restart string

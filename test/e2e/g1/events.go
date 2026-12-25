@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -46,4 +47,39 @@ func ReadEvents(log io.Reader) ([]events.Event, error) {
 		out = append(out, e)
 	}
 	return out, s.Err()
+}
+
+// Whole returns the boottime up to which no process of record lost an
+// event, and why: a gap in a process's sequence numbers, or a process,
+// not the last, that wrote no stop. An empty record, or one of two boots,
+// is whole nowhere. It cannot see a process that is not in record at
+// all, or events lost at the end of the last process.
+func Whole(record []events.Event) (int64, string) {
+	if len(record) == 0 {
+		return math.MinInt64, "the record has no events"
+	}
+	complete, lost := int64(math.MaxInt64), ""
+	seq, last, stopped := map[string]uint64{}, map[string]int64{}, map[string]bool{}
+	var procs []string
+	for _, e := range record {
+		if e.BootID != record[0].BootID {
+			return math.MinInt64, fmt.Sprintf("the record holds boots %s and %s", record[0].BootID, e.BootID)
+		}
+		if e.Seq != seq[e.Process]+1 && last[e.Process] < complete {
+			complete, lost = last[e.Process], fmt.Sprintf("process %s lost the events before its event %d", e.Process, e.Seq)
+		}
+		if seq[e.Process] == 0 {
+			procs = append(procs, e.Process)
+		}
+		seq[e.Process], last[e.Process] = e.Seq, e.Boottime
+		stopped[e.Process] = stopped[e.Process] || e.Kind == "stop"
+	}
+	// The log of a process that wrote no stop may have ended before the
+	// process did; the last process still runs.
+	for i, p := range procs[:max(len(procs)-1, 0)] {
+		if !stopped[p] && last[p] < complete {
+			complete, lost = last[p], fmt.Sprintf("process %s wrote no stop event before process %s", p, procs[i+1])
+		}
+	}
+	return complete, lost
 }
