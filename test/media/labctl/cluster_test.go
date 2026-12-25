@@ -281,6 +281,33 @@ func TestFlannelManifestUnreadable(t *testing.T) {
 	}
 }
 
+// A curl left by a killed labctl writes on to the .download it has open,
+// not to the new cached copy.
+func TestFlannelManifestLeftoverCurl(t *testing.T) {
+	l := newBuildHost(t)
+	p, err := cacheFile(flannelFile(versions()))
+	if err == nil {
+		err = os.MkdirAll(filepath.Dir(p), 0o700)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	leftover, err := os.Create(p + ".download")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = leftover.Close() }()
+	if _, err := flannelManifest(t.Context(), l.e, versions()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leftover.WriteString("leftover"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(p); err != nil || string(b) != testFlannel {
+		t.Errorf("cache holds %q, %v; want the pinned manifest", b, err)
+	}
+}
+
 // A download that fails leaves the cached copy as it was and nothing else.
 func TestFlannelManifestDownloadFails(t *testing.T) {
 	broken := errors.New("broken")
