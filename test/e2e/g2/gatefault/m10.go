@@ -78,8 +78,8 @@ func firstOffer(gate []capture.UDP, call string) (time.Time, string, bool) {
 }
 
 // M10Held judges m10-held: the drain's cutoff fell inside the hold of
-// X's offer, which Kamailio sent before it, R carried call A, and each
-// UA of A heard the other.
+// X's offer, which Kamailio sent before it, R carried call A, which had
+// no delete before the cutoff, and each UA of A heard the other.
 func M10Held(l Late) g1.Observation {
 	var voids []string
 	hit, ok1 := At(l.Hold, "hit "+fault.GateRequestRead)
@@ -95,6 +95,12 @@ func M10Held(l Late) g1.Observation {
 	}
 	if _, _, ok := firstOffer(l.Gate, l.A); !ok {
 		voids = append(voids, "gate.pcap has no offer of "+l.A+": R did not carry A")
+	}
+	if slices.ContainsFunc(l.Gate, func(u capture.UDP) bool {
+		_, d, ok := datagram(u.Payload)
+		return ok && d["command"] == "delete" && d["call-id"] == l.A && u.At.Before(l.Closed.At)
+	}) {
+		voids = append(voids, "call "+l.A+" ended before admission closed")
 	}
 	if l.AHeard != nil {
 		voids = append(voids, fmt.Sprintf("call %s: %v", l.A, l.AHeard))
