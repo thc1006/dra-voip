@@ -19,6 +19,7 @@ package g2
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -126,16 +127,25 @@ func keysDir(t *testing.T, k Keys, unsent, call string) string {
 		t.Fatal(err)
 	}
 	_ = j.Close()
+	fullSize(t, dir)
 	return dir
+}
+
+// fullSize makes ng.journal in dir as long as a gate's.
+func fullSize(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Truncate(filepath.Join(dir, "ng.journal"), journal.Size); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // cutBytes removes the last n bytes of the file name in dir.
 func cutBytes(t *testing.T, dir, name string, n int) {
 	t.Helper()
 	f := filepath.Join(dir, name)
-	b, err := os.ReadFile(f)
+	fi, err := os.Stat(f)
 	if err == nil {
-		err = os.WriteFile(f, b[:len(b)-n], 0o644)
+		err = os.Truncate(f, fi.Size()-int64(n))
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -150,8 +160,8 @@ func tearLastRecord(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clear(b[len(bytes.TrimRight(b, "\x00"))-4:])
-	if err := os.WriteFile(f, b, 0o600); err != nil {
+	end := int64(len(bytes.TrimRight(b, "\x00"))) - 4
+	if err := errors.Join(os.Truncate(f, end), os.Truncate(f, journal.Size)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -171,7 +181,9 @@ func TestM18KeysCut(t *testing.T) {
 		{"the last reply cut, the missing key answered ok", "ngsend.jsonl", 9, true, "other", "fail"},
 		{"no journal", "ng.journal", -1, false, "other", "void"},
 		{"no journal, the missing key answered ok", "ng.journal", -1, true, "other", "fail"},
-		{"empty journal", "ng.journal", 1 << 16, false, "other", "void"},
+		{"empty journal", "ng.journal", journal.Size, false, "other", "void"},
+		{"journal cut before the stale offer", "ng.journal", journal.Size - 16, false, "keys-stale", "void"},
+		{"journal cut after the stale offer", "ng.journal", journal.Size - 1<<10, false, "keys-stale", "fail"},
 	} {
 		k := keysRun()
 		if tc.answered {

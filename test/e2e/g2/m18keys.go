@@ -152,9 +152,14 @@ func readKeys(dir string) (Keys, error) {
 }
 
 // readJournal returns the records of ng.journal in dir up to where it
-// cannot be read, and why it cannot, or "" when it is read whole.
+// cannot be read, and why it cannot, or "" when it is read whole. One cut
+// at the end of a record reads as whole but for its size.
 func readJournal(dir string) ([]journal.Record, string) {
-	rs, err := journal.Records(filepath.Join(dir, "ng.journal"))
+	f := filepath.Join(dir, "ng.journal")
+	rs, err := journal.Records(f)
+	if fi, serr := os.Stat(f); serr == nil && fi.Size() != journal.Size {
+		err = fmt.Errorf("%d bytes, not %d", fi.Size(), journal.Size)
+	}
 	if err != nil {
 		return rs, "ng.journal: " + inRun(dir, err)
 	}

@@ -115,6 +115,7 @@ func ng03Dir(t *testing.T, th Through) string {
 			t.Fatal(err)
 		}
 		_ = j.Close()
+		fullSize(t, dir)
 	}
 	return dir
 }
@@ -191,6 +192,8 @@ func TestNG03CutFile(t *testing.T) {
 		{"no replies, the offer refused in the journal", journalRefused, missing("ngsend.jsonl"), []runjson.JudgmentResult{"holds", "fail"}},
 		{"no journal", func(*Through) {}, missing("ng.journal"), []runjson.JudgmentResult{"holds", "void"}},
 		{"empty journal", func(*Through) {}, empty("ng.journal"), []runjson.JudgmentResult{"holds", "void"}},
+		{"journal cut before the offer", func(*Through) {}, func(t *testing.T, dir string) { cutBytes(t, dir, "ng.journal", journal.Size-16) }, []runjson.JudgmentResult{"holds", "void"}},
+		{"journal cut after the delete's reply", func(*Through) {}, func(t *testing.T, dir string) { cutBytes(t, dir, "ng.journal", journal.Size-1<<10) }, []runjson.JudgmentResult{"holds", "holds"}},
 		{"no journal, the offer refused", offerRefused, missing("ng.journal"), []runjson.JudgmentResult{"holds", "fail"}},
 		{"journal torn at the delete's reply", func(*Through) {}, tearLastRecord, []runjson.JudgmentResult{"holds", "void"}},
 		{"journal torn at the delete", func(t *Through) { t.Records = t.Records[:3] }, tearLastRecord, []runjson.JudgmentResult{"holds", "void"}},
