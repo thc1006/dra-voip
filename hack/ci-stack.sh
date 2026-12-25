@@ -20,7 +20,10 @@
 # commit the stack starts from when GitHub gives it, or nothing when the
 # pull request is in no stack or the script cannot tell. The stack comes
 # from the event, else from the pull request: a layer opened before its
-# stack was linked has none in its event. A pull request on another
+# stack was linked has none in its event. When the event names a layer below
+# the top, the pull request is asked once and its answer is taken: a rerun
+# gets the first run's event, and the layers above may be closed by then.
+# Without an answer the event counts. A pull request on another
 # branch than DEFAULT_BRANCH is asked about CI_STACK_TRIES times (default
 # 12), CI_STACK_INTERVAL seconds apart (default 10), as its stack may be
 # linked a few seconds after it opened. So is one on DEFAULT_BRANCH that
@@ -37,9 +40,10 @@ if [[ ${GITHUB_EVENT_NAME:-} != pull_request ]]; then
   exit 0
 fi
 stack='.stack // empty | "\(.position) \(.size) \(.base.sha // "")"'
-s=$(jq -r ".pull_request | $stack" "$GITHUB_EVENT_PATH")
-if [[ -n $s ]]; then
-  echo "$s"
+event=$(jq -r ".pull_request | $stack" "$GITHUB_EVENT_PATH")
+read -r position size _ <<<"$event"
+if [[ -n $event && ($position == "$size" || -z ${GH_TOKEN:-}) ]]; then
+  echo "$event"
   exit 0
 fi
 if [[ -z ${GH_TOKEN:-} ]]; then
@@ -48,7 +52,9 @@ if [[ -z ${GH_TOKEN:-} ]]; then
 fi
 n=$(jq -r .pull_request.number "$GITHUB_EVENT_PATH")
 tries=1
-if [[ $GITHUB_BASE_REF != "$DEFAULT_BRANCH" ]]; then
+if [[ -n $event ]]; then
+  : # asked once
+elif [[ $GITHUB_BASE_REF != "$DEFAULT_BRANCH" ]]; then
   tries=${CI_STACK_TRIES:-12}
 elif [[ $(jq -r .action "$GITHUB_EVENT_PATH") == opened ]]; then
   tries=${CI_STACK_TRIES:-7}
@@ -72,4 +78,5 @@ if [[ $answered == true ]]; then
   echo "${0##*/}: pull request #$n is in no stack after $i tries" >&2
 else
   echo "${0##*/}: cannot read the stack of pull request #$n from GitHub" >&2
+  if [[ -n $event ]]; then echo "$event"; fi
 fi

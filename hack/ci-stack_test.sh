@@ -105,6 +105,16 @@ lower='{"position": 1, "size": 3, "base": {"ref": "main", "sha": null}}'
 event "$top"
 answers null
 check "the stack in the event" "3 3 abc" 0
+event "$lower"
+answers '{"position": 1, "size": 1, "base": {"ref": "main", "sha": "abc"}}'
+check "a rerun after the layers above were closed" "1 1 abc" 1
+answers null
+check "a rerun after the stack was undone" "" 1
+answers "$lower"
+check "a layer below the top" "1 3 " 1
+answers fail "$top"
+check "a layer below the top, gh fails" "1 3 " 1
+GH_TOKEN='' check "a layer below the top, no token" "1 3 " 0
 event null
 answers "$lower"
 check "the stack from the pull request" "1 3 " 1
