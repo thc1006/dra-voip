@@ -29,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -107,7 +108,7 @@ func replayWindow(dir, call string, rs []replay) (fails, voids []string, err err
 	if err != nil {
 		return nil, nil, err
 	}
-	_, voids = captureHoles(dir, "bridge", st)
+	_, voids = g2.CaptureHoles(dir, "bridge", st)
 	sipPort := uint16(topology.G0b().SIPPort)
 	answered := false
 	var last time.Time
