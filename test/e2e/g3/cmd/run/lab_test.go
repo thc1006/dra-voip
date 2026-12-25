@@ -1585,7 +1585,7 @@ func TestLabDryRunD13(t *testing.T) {
 	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
 		t.Fatalf("run(%q) = %d, want 0", args, got)
 	}
-	for _, v := range []string{"node-kept", "node-deleted", "fast-rejoin"} {
+	for _, v := range []string{"node-kept", "node-deleted", "fast-rejoin", "old-back"} {
 		dir := filepath.Join(ev, "D13", v)
 		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " blocks=1\n", "\nD13_VARIANT=" + v + " test/e2e/g3/d13lab.sh " + dir + "\n"} {
 			if !strings.Contains(out.String(), want) {
