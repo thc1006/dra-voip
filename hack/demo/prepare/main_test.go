@@ -51,6 +51,7 @@ func (p *plugin) NodeUnprepareResources(ctx context.Context, req *drapb.NodeUnpr
 	p.gotU <- req
 	if p.stuck {
 		<-ctx.Done()
+		return nil, ctx.Err()
 	}
 	return p.unprepared, p.err
 }
