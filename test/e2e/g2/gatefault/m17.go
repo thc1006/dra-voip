@@ -87,9 +87,9 @@ func M17Replaced(r Replaced) g1.Observation {
 }
 
 // M17Ends judges m17v2-ends: the journal ends with X's Request, Unknown
-// and TombstoneSet and the termination record, R's relay container ended,
-// and R started RTPengine once. One start, or none, in a log that was not
-// read whole does not show that there was no second.
+// and TombstoneSet and the termination record and has no Reply for X, R's
+// relay container ended, and R started RTPengine once. One start, or none,
+// in a log that was not read whole does not show that there was no second.
 func M17Ends(r Replaced) g1.Observation {
 	var fails, voids []string
 	want := []journal.Kind{journal.Request, journal.Unknown, journal.TombstoneSet, journal.Terminated}
@@ -98,6 +98,9 @@ func M17Ends(r Replaced) g1.Observation {
 		return rec.Kind == k && (k == journal.Terminated || rec.CallID == r.Call)
 	}) {
 		fails = append(fails, fmt.Sprintf("the journal does not end with %v of %s", want, r.Call))
+	}
+	if r.replied() {
+		fails = append(fails, "the journal has a Reply for "+r.Call)
 	}
 	if r.Relay.State.Terminated == nil {
 		fails = append(fails, "R's relay container did not end")
@@ -144,7 +147,7 @@ func M17(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{Precondition(k.Hits, k.Point+" pause"), held("m17v2-held", k), M17Replaced(r),
+	return append([]g1.Observation{hitFirst(k.Hits, k.Point+" pause", k.Journal, k.Call), held("m17v2-held", k), M17Replaced(r),
 		written("m17v2-written", k), noStale("m17v2-no-stale", k), M17NoAccept(r), M17Ends(r),
 		quarantined("m17v2-quarantined", k.Kept)}, obs...), nil
 }

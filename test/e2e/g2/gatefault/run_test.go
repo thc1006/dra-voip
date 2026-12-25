@@ -26,9 +26,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
@@ -57,6 +59,122 @@ func TestPrecondition(t *testing.T) {
 	}
 	if o := Precondition([]string{"gate/offer-admitted pause", "drain/before-close pause"}, "drain/before-close pause", "gate/offer-admitted pause"); o.Result != "void" {
 		t.Errorf("hits out of order: %+v, want void", o)
+	}
+}
+
+// R answered X's first offer: before the fault hit a later offer, the run
+// tested nothing; otherwise it fails. The clocks do not matter.
+func TestAnsweredByR(t *testing.T) {
+	record := func(k journal.Kind, id, call string) journal.Record {
+		return journal.Record{Kind: k, ID: id, CallID: call, Result: map[journal.Kind]string{journal.Reply: "ok"}[k]}
+	}
+	x := []journal.Record{record(journal.Request, "h-2-11-o", "x1"), record(journal.Reply, "h-2-11-o", "x1")}
+	refused := slices.Clone(x)
+	refused[1].Result = "error"
+	hit := func(id, call string) []journal.Record {
+		return []journal.Record{record(journal.Request, id, call), record(journal.Unknown, id, call), record(journal.TombstoneSet, id, call)}
+	}
+	ended := journal.Record{Kind: journal.Terminated, Result: "gate: NG backend: i/o timeout"}
+	back := func(hold []HoldEvent) {
+		for i := range hold {
+			hold[i].At = t0.Add(-hold[i].At.Sub(t0))
+		}
+	}
+	judges := map[string]func(j []journal.Record, clocksBack bool) []g1.Observation{
+		"M16": func(j []journal.Record, clocksBack bool) []g1.Observation {
+			l := lost()
+			l.Journal = j
+			if clocksBack {
+				l.Backend[1].Messages[0].At = t0.Add(-time.Hour)
+			}
+			return m16(l)
+		},
+		"NG05": func(j []journal.Record, clocksBack bool) []g1.Observation {
+			k := killed()
+			k.Journal = j
+			if clocksBack {
+				back(k.Hold)
+			}
+			return ng05(k)
+		},
+		"M17": func(j []journal.Record, clocksBack bool) []g1.Observation {
+			r := replaced()
+			r.Journal = j
+			if clocksBack {
+				back(r.Hold)
+			}
+			return m17(r)
+		},
+	}
+	for name, judge := range judges {
+		for _, tc := range []struct {
+			name, verdict string
+			journal       []journal.Record
+		}{
+			{"no Unknown", "FAIL", slices.Concat(x, []journal.Record{ended})},
+			{"after the fault", "FAIL", slices.Concat(hit("i-2-11-o", "x2"), x, []journal.Record{ended})},
+			{"before a later offer of X", "INVALID", slices.Concat(x, hit("h-3-11-o", "x1"), []journal.Record{ended})},
+			{"before an offer of another call", "INVALID", slices.Concat(x, hit("i-2-11-o", "x2"), []journal.Record{ended})},
+			{"refused before a later offer of X", "INVALID", slices.Concat(refused, hit("h-3-11-o", "x1"), []journal.Record{ended})},
+			{"refused after the fault", "FAIL", slices.Concat(hit("i-2-11-o", "x2"), refused, []journal.Record{ended})},
+			{"after the fault, asked before it", "FAIL", slices.Concat(x[:1], hit("i-2-11-o", "x2"), x[1:], []journal.Record{ended})},
+			{"after its own Unknown", "FAIL", slices.Concat(hit("h-2-11-o", "x1"), x[1:], hit("i-3-11-o", "x2"), []journal.Record{ended})},
+			{"before its own Unknown", "FAIL", slices.Concat(x, hit("h-2-11-o", "x1"), []journal.Record{ended})},
+			{"before a later delete was Unknown", "FAIL", slices.Concat(x, hit("h-3-11-d", "x1"), []journal.Record{ended})},
+		} {
+			for _, clocksBack := range []bool{false, true} {
+				reason := "Reply for x1"
+				if tc.verdict == "INVALID" {
+					reason = "the fault did not hit the first offer of call x1"
+				}
+				v, reasons := verdict(judge(tc.journal, clocksBack)...)
+				if v != tc.verdict || !strings.Contains(strings.Join(reasons, "\n"), reason) {
+					t.Errorf("%s, %s, clocks back %v: verdict %s %q, want %s with %q", name, tc.name, clocksBack, v, reasons, tc.verdict, reason)
+				}
+			}
+		}
+	}
+}
+
+// writeJournal writes records to a new journal of size bytes.
+func writeJournal(t *testing.T, name string, size int64, records ...journal.Record) {
+	t.Helper()
+	j, err := journal.Create(name, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Reserve(len(records)); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range records {
+		if err := j.Append(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Each case reads its journal for that: a kind run whose journal has X
+// answered before a later offer is Unknown.
+func TestAnsweredByRKindRun(t *testing.T) {
+	for run, judge := range map[string]func(string) ([]g1.Observation, error){"m16": M16, "ng05": NG05, "m17": M17} {
+		dir := kindRun(t, run)
+		x, err := ReadLine(filepath.Join(dir, "x-call-id"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := filepath.Join(dir, "ng.journal")
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+		writeJournal(t, name, 1<<14, journal.Record{Kind: journal.Request, ID: "h-2-1-o", CallID: x},
+			journal.Record{Kind: journal.Reply, ID: "h-2-1-o", CallID: x, Result: "ok"}, journal.Record{Kind: journal.Unknown, ID: "h-3-1-o", CallID: x})
+		obs, err := judge(dir)
+		if err != nil || obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), "the fault did not hit the first offer of call "+x) {
+			t.Errorf("%s: %+v, %v; want gatefault-precondition void, as the fault did not hit the first offer of %s", run, obs, err, x)
+		}
 	}
 }
 
