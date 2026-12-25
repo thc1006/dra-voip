@@ -21,6 +21,7 @@ package g1
 import (
 	"bytes"
 	"debug/buildinfo"
+	"errors"
 	"flag"
 	"os"
 	"path/filepath"
@@ -173,7 +174,8 @@ func runVariant(t *testing.T, pool *kind.Pool, root, dir string, imgs []kind.Ima
 	k.saveLogs("end-")
 	r.End = time.Now().UTC()
 	r.Judge()
-	if err := r.Write(dir); err != nil {
+	// A file that cannot be listed does not cost the run its run.json.
+	if err := errors.Join(r.ListRest(dir), r.Write(dir)); err != nil {
 		t.Fatal(err)
 	}
 	w.lap()

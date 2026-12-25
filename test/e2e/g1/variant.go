@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -206,10 +207,57 @@ func (r *VariantRun) Save(dir string, id runjson.ID, kind runjson.FileKind, path
 	if err := os.Rename(name+".tmp", name); err != nil {
 		return err
 	}
+	r.list(id, kind, path, b)
+	return nil
+}
+
+func (r *VariantRun) list(id runjson.ID, kind runjson.FileKind, path string, b []byte) {
 	r.Files = slices.DeleteFunc(r.Files, func(f runjson.File) bool { return f.Path == runjson.RelPath(path) })
 	r.Files = append(r.Files, runjson.File{ID: id, Kind: kind, Path: runjson.RelPath(path),
 		SHA256: runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b))), Bytes: int64(len(b))})
+}
+
+// ListRest lists in the run's files each file that unlisted finds in the
+// run directory dir.
+func (r *VariantRun) ListRest(dir string) error {
+	rest, err := unlisted(dir, r.Files)
+	if err != nil {
+		return err
+	}
+	for _, path := range rest {
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(path)))
+		if err != nil {
+			return err
+		}
+		kind := runjson.FileKind("harness-log")
+		if strings.HasPrefix(path, "watches/") {
+			kind = "api-snapshot"
+		}
+		r.list(runjson.ID(strings.ReplaceAll(path, "/", "-")), kind, path, b)
+	}
 	return nil
+}
+
+// unlisted returns the files in the run directory dir that files lacks,
+// other than run.json and the directories cluster and image-*, which hold
+// what the cluster and the test images were made from.
+func unlisted(dir string, files []runjson.File) ([]string, error) {
+	var rest []string
+	err := fs.WalkDir(os.DirFS(dir), ".", func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && (path == "cluster" || strings.HasPrefix(path, "image-")):
+			return fs.SkipDir
+		case d.IsDir() || path == "run.json":
+			return nil
+		}
+		if !slices.ContainsFunc(files, func(f runjson.File) bool { return string(f.Path) == path }) {
+			rest = append(rest, path)
+		}
+		return nil
+	})
+	return rest, err
 }
 
 // unreached are the observations whose void does not change a verdict:

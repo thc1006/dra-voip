@@ -107,6 +107,31 @@ func TestNoteFaults(t *testing.T) {
 	}
 }
 
+func TestListRest(t *testing.T) {
+	dir, r := t.TempDir(), VariantRun{}
+	if err := r.Save(dir, "watch-pods", "api-snapshot", "watches/pods.json", []byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"watches/slices.json", "prepare", "run.json", "cluster/cluster.json", "image-e2e-faults/Containerfile"} {
+		name := filepath.Join(dir, path)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(name), 0o755), os.WriteFile(name, []byte("abc"), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.ListRest(dir); err != nil {
+		t.Fatal(err)
+	}
+	const sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	want := []runjson.File{
+		{ID: "watch-pods", Kind: "api-snapshot", Path: "watches/pods.json", SHA256: sum, Bytes: 3},
+		{ID: "prepare", Kind: "harness-log", Path: "prepare", SHA256: sum, Bytes: 3},
+		{ID: "watches-slices.json", Kind: "api-snapshot", Path: "watches/slices.json", SHA256: sum, Bytes: 3},
+	}
+	if !slices.Equal(r.Files, want) {
+		t.Errorf("run.json lists %+v, want %+v", r.Files, want)
+	}
+}
+
 func TestSaveWaitError(t *testing.T) {
 	dir := t.TempDir()
 	var r VariantRun
