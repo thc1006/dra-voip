@@ -83,7 +83,8 @@ var cases = []g3.Case{
 		{Name: "pod", Env: []string{"F02_VARIANT=pod"}},
 		{Name: "claim", Env: []string{"F02_VARIANT=claim"}},
 	}},
-	{ID: "F04", Driver: "test/e2e/g3/f04.sh", Variants: []g3.Variant{{Name: "cooling"}}},
+	{ID: "F04", Driver: "test/e2e/g3/f04.sh", LabDriver: "test/e2e/g3/f04lab.sh", Variants: []g3.Variant{{Name: "cooling"}},
+		Lab: &g3.Case{G2: true, Variants: []g3.Variant{{Name: "cooling"}}}},
 	{ID: "F06", Driver: "test/e2e/g2/f06.sh", LabDriver: "test/e2e/g2/f06.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{
 		{Name: "exec"},
 		{Name: "second-start", Driver: "test/e2e/g2/k06.sh"},
