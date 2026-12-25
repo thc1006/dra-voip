@@ -375,6 +375,16 @@ func TestJudge(t *testing.T) {
 			cutBYE(t, dir)
 		}, result: Fail, reason: "m04-carried: ", more: true},
 		{name: "A re-INVITEd to 10.89.0.99:9999", change: reinvited, result: Fail, reason: "m04-sdp: "},
+		{name: "A's caller got a second answer", change: func(t *testing.T, dir string) {
+			edit(t, dir, "call-a/ua-a/out/pjsua.log", func(s string) string {
+				i := strings.Index(s, "\n19:29:01.050 ") + 1
+				j := strings.Index(s, "\n19:29:01.051 ") + 1
+				return s[:j] + strings.ReplaceAll(s[i:j], "CSeq: 16981", "CSeq: 16983") + s[j:]
+			})
+		}, result: Fail, reason: "m04-sdp: ua-a's log has 1 INVITEs and 2 answers"},
+		{name: "A's callee log without its answer", change: func(t *testing.T, dir string) {
+			edit(t, dir, "call-a/ua-b/out/pjsua.log", func(s string) string { return strings.ReplaceAll(s, "SIP/2.0 200 OK", "SIP/2.0 202 OK") })
+		}, result: Fail, reason: "m04-sdp: ua-b's log has 1 INVITEs and 0 answers"},
 		{name: "A re-INVITEd and its caller log cut", change: func(t *testing.T, dir string) {
 			cutBYE(t, dir)
 			reinvited(t, dir)
