@@ -187,6 +187,13 @@ func TestM03Sockets(t *testing.T) {
 			s.Relays[1].Argv[8] = "--listen-tcp-ng=127.0.0.1:26003"
 		}, SharedConfig, "fail"},
 		{"no argv", func(s *Shared) { s.Relays[0].Argv = []string{""} }, SharedConfig, "holds"},
+		{"one backend port on two nodes", func(s *Shared) {
+			s.Relays[1].Pod.Spec.NodeName, s.Relays[1].Block.RelayBackend.Port = "worker-b", 26003
+			s.Relays[1].Argv[8] = "--listen-tcp-ng=127.0.0.1:26003"
+		}, SharedConfig, "void"},
+		{"cli listener on another node", func(s *Shared) {
+			s.Relays[1].Pod.Spec.NodeName, s.Relays[1].Argv = "worker-b", append(s.Relays[1].Argv, "--listen-cli=127.0.0.1:9900")
+		}, SharedConfig, "fail"},
 		{"config file", func(s *Shared) { s.Relays[0].Argv[1] = "--config-file=/etc/rtpengine/rtpengine.conf" }, SharedConfig, "fail"},
 		{"second config file", func(s *Shared) {
 			s.Relays[0].Argv = append(s.Relays[0].Argv, "--config-file=/etc/rtpengine/rtpengine.conf")
@@ -390,7 +397,7 @@ func TestM03(t *testing.T) {
 				t.Errorf("%s: %s is %s, want %s: %v", tc.name, o.Kind, o.Result, want, o.Reasons)
 			}
 		}
-		if want := []string{"m03-precondition", "m03-scan", "m03-config", "m03-owners", "m03-disjoint", "m03-listeners", "m03-relay-listeners"}; !slices.Equal(kinds, want) {
+		if want := []string{"m03-placement", "m03-scan", "m03-config", "m03-owners", "m03-disjoint", "m03-listeners", "m03-relay-listeners"}; !slices.Equal(kinds, want) {
 			t.Errorf("%s: kinds %q, want %q", tc.name, kinds, want)
 		}
 	}
@@ -492,6 +499,104 @@ func TestM03CutJournal(t *testing.T) {
 		}
 		if obs, err := M03(dir); err != nil || len(obs) < 2 || obs[1].Kind != "m03-scan" || obs[1].Result != "void" {
 			t.Errorf("%s: M03() = %v, %v; want m03-scan void", name, obs, err)
+		}
+	}
+}
+
+// A placement that does not hold voids the rows that need it, and the
+// others still fail the run.
+func TestM03Placement(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*Shared)
+		void []string
+	}{
+		{"not Ready", func(s *Shared) { s.Relays[1].Pod.Status.Conditions = nil }, []string{"m03-placement"}},
+		{"no device", func(s *Shared) { s.Relays[1].Claim.Status.Allocation = nil }, []string{"m03-placement"}},
+		{"another node", func(s *Shared) {
+			s.Relays[1].Pod.Spec.NodeName, s.Relays[1].Block.RelayBackend.Port = "worker-b", 26003
+			s.Relays[1].Argv[8] = s.Relays[0].Argv[8]
+			s.Scans["idle"].Sockets[3].Local, s.Scans["offers"].Sockets[4].Local = "127.0.0.1:26003", "127.0.0.1:26003"
+		}, []string{"m03-placement", "m03-config", "m03-disjoint"}},
+		{"no block", func(s *Shared) { s.Relays[1].Block, s.Relays[1].LocalIP = v1alpha1.BlockEntry{}, "" },
+			[]string{"m03-placement", "m03-scan", "m03-config", "m03-disjoint", "m03-listeners", "m03-relay-listeners"}},
+	} {
+		s := sharedRun()
+		tc.edit(&s)
+		r := g1.VariantRun{Observations: judgeShared(s)}
+		for _, o := range r.Observations {
+			if want := slices.Contains(tc.void, o.Kind); (o.Result == "void") != want || o.Result == "fail" {
+				t.Errorf("%s: %s is %s, want void %t: %v", tc.name, o.Kind, o.Result, want, o.Reasons)
+			}
+		}
+		if r.Judge(); r.Verdict.Value != "INVALID" {
+			t.Errorf("%s: %+v, want INVALID", tc.name, r.Verdict)
+		}
+		for what, violate := range map[string]func(*Shared){
+			"a second rtpengine": func(s *Shared) {
+				s.Relays[0].After = append(s.Relays[0].After, Process{PID: 13, Ticks: 12, Comm: "rtpengine"})
+			},
+			"a socket of both relays": func(s *Shared) {
+				addSocket(s, "idle", `u_str ESTAB 0 0 * 1 * 0 users:(("voip-relay",pid=10,fd=8),("voip-relay",pid=20,fd=8))`)
+			},
+			"a listener of relay-1": func(s *Shared) {
+				addSocket(s, "idle", `tcp LISTEN 0 5 0.0.0.0:9900 0.0.0.0:* users:(("rtpengine",pid=11,fd=6))`)
+			},
+		} {
+			s := sharedRun()
+			tc.edit(&s)
+			violate(&s)
+			r := g1.VariantRun{Observations: judgeShared(s)}
+			if r.Judge(); r.Verdict.Value != "FAIL" {
+				t.Errorf("%s, %s: %+v, want FAIL", tc.name, what, r.Verdict)
+			}
+		}
+	}
+}
+
+// An argv or a listener that no block explains fails the run also when its
+// relay has no block, with that void beside it.
+func TestM03NoBlock(t *testing.T) {
+	engine := func(k string) func(*Shared) {
+		return func(s *Shared) { addSocket(s, "idle", k+` users:(("rtpengine",pid=21,fd=6))`) }
+	}
+	relay := func(k string) func(*Shared) {
+		return func(s *Shared) { addSocket(s, "idle", k+` users:(("voip-relay",pid=20,fd=6))`) }
+	}
+	for _, tc := range []struct {
+		name, kind, want string
+		edit             func(*Shared)
+	}{
+		{"a config file", "m03-config", "fail", func(s *Shared) { s.Relays[1].Argv[1] = "--config-file=/etc/x" }},
+		{"a config file named like none", "m03-config", "fail", func(s *Shared) { s.Relays[1].Argv[1] = "--config-file=none.conf" }},
+		{"a cli listener", "m03-config", "fail", func(s *Shared) { s.Relays[1].Argv = append(s.Relays[1].Argv, "--listen-cli=0.0.0.0:9900") }},
+		{"no port-max", "m03-config", "fail", func(s *Shared) { s.Relays[1].Argv = slices.Delete(s.Relays[1].Argv, 7, 8) }},
+		{"a backend on every address", "m03-config", "fail", func(s *Shared) { s.Relays[1].Argv[8] = "--listen-tcp-ng=0.0.0.0:26004" }},
+		{"only fixed arguments", "m03-config", "fail", func(s *Shared) { s.Relays[1].Argv = s.Relays[1].Argv[:3] }},
+		{"no argv", "m03-config", "void", func(s *Shared) { s.Relays[1].Argv = []string{""} }},
+		{"rtpengine on every address, tcp", "m03-listeners", "fail", engine("tcp LISTEN 0 5 0.0.0.0:9900 0.0.0.0:*")},
+		{"rtpengine on every address, udp", "m03-listeners", "fail", engine("udp UNCONN 0 0 0.0.0.0:2223 0.0.0.0:*")},
+		{"rtpengine on every IPv6 address", "m03-listeners", "fail", engine("udp UNCONN 0 0 [::]:2223 [::]:*")},
+		{"rtpengine on the node's address, tcp", "m03-listeners", "fail", engine("tcp LISTEN 0 5 10.77.0.31:9900 0.0.0.0:*")},
+		{"voip-relay on every address", "m03-relay-listeners", "fail", relay("udp UNCONN 0 0 0.0.0.0:25004 0.0.0.0:*")},
+		{"voip-relay on tcp", "m03-relay-listeners", "fail", relay("tcp LISTEN 0 5 127.0.0.1:9901 0.0.0.0:*")},
+		{"voip-relay's ready.sock", "m03-relay-listeners", "void", relay("u_str LISTEN 0 5 /run/voip-relay/ready.sock 7 * 0")},
+	} {
+		s := sharedRun()
+		s.Relays[1].Block, s.Relays[1].LocalIP = v1alpha1.BlockEntry{}, ""
+		tc.edit(&s)
+		r := g1.VariantRun{Observations: judgeShared(s)}
+		for _, o := range r.Observations {
+			if o.Kind == tc.kind && (string(o.Result) != tc.want || !strings.Contains(fmt.Sprint(o.Reasons), "no block of relay-2's claim")) {
+				t.Errorf("%s: %s is %s, want %s with the missing block: %v", tc.name, o.Kind, o.Result, tc.want, o.Reasons)
+			}
+			if o.Kind == "m03-config" && o.Result == "fail" && !strings.Contains(fmt.Sprint(o.Reasons), "not the argv of any block") {
+				t.Errorf("%s: m03-config's reasons %v", tc.name, o.Reasons)
+			}
+		}
+		want := map[string]runjson.VerdictValue{"fail": "FAIL", "void": "INVALID"}[tc.want]
+		if r.Judge(); r.Verdict.Value != want {
+			t.Errorf("%s: %+v, want %s", tc.name, r.Verdict, want)
 		}
 	}
 }
