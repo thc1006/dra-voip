@@ -27,7 +27,9 @@ import (
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -60,23 +62,33 @@ func readPort(dir string) (uint16, error) {
 // ReadBackend returns the NG messages of the gate's connection to
 // RTPengine in dir's backend.pcap, gate's side first. A capture cut or
 // with bytes it missed is an error: what the backend received is then
-// unknown.
+// unknown. It does not look at tcpdump's counts.
 func ReadBackend(dir string) ([]ngstream.Direction, error) {
-	segs, err := readSegments(dir)
+	segs, incomplete, err := capture.ReadTCP(filepath.Join(dir, "backend.pcap"))
+	if err == nil && incomplete {
+		err = errors.New("backend.pcap ends inside a record")
+	}
 	if err != nil {
 		return nil, err
 	}
 	return ngstream.Split(segs, ngstream.GateCookie)
 }
 
+// countedBackend is ReadBackend, but a capture cut or that lost packets
+// is an error beside the messages it does have. With bytes missing inside
+// a connection it returns none.
+func countedBackend(dir string) ([]ngstream.Direction, error) {
+	segs, err := readSegments(dir)
+	dirs, serr := ngstream.Split(segs, ngstream.GateCookie)
+	return dirs, errors.Join(err, serr)
+}
+
 // readSegments returns the TCP segments of backend.pcap in dir, and an
-// error when the capture ends inside a record.
+// error when g2.ReadCapture gives one.
 func readSegments(dir string) ([]capture.TCP, error) {
-	segs, incomplete, err := capture.ReadTCP(filepath.Join(dir, "backend.pcap"))
-	if err == nil && incomplete {
-		err = errors.New("backend.pcap ends inside a record")
-	}
-	return segs, err
+	_, err := g2.ReadCapture(dir, "backend.pcap", "backend.pcap.stderr", g0a.TcpdumpLoopbackStats)
+	segs, _, terr := capture.ReadTCP(filepath.Join(dir, "backend.pcap"))
+	return segs, errors.Join(err, terr)
 }
 
 // reply returns the first offer of call that the gate sent in backend

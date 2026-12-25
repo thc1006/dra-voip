@@ -17,10 +17,13 @@ limitations under the License.
 package gatefault
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,9 +125,55 @@ func TestReadSegmentsCut(t *testing.T) {
 	}
 }
 
-// kindRun copies testdata/name, the files a kind run of the driver left,
-// into a new directory, with the test binary in place of the faults
-// image's voip-relay, and returns the directory.
+// A count of dropped packets is an error beside all the messages.
+func TestCountedBackend(t *testing.T) {
+	dir := kindRun(t, "m11")
+	want, err := countedBackend(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := "tcpdump: listening on lo\n139 packets captured\n141 packets received by filter\n2 packets dropped by kernel\n"
+	if err := os.WriteFile(filepath.Join(dir, "backend.pcap.stderr"), []byte(counts), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dirs, err := countedBackend(dir); err == nil || !reflect.DeepEqual(dirs, want) {
+		t.Errorf("countedBackend = %d directions, %v; want the same messages and the drops", len(dirs), err)
+	}
+}
+
+// Without the frame of the gate's second command, but with a count that
+// fits, the bytes missing inside the connection are the error.
+func TestCountedBackendGap(t *testing.T) {
+	dir := kindRun(t, "m11")
+	name := filepath.Join(dir, "backend.pcap")
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for at, n := 24, 0; at < len(b); {
+		end := at + 16 + int(binary.LittleEndian.Uint32(b[at+8:]))
+		if bytes.Contains(b[at:end], []byte("7:command")) {
+			n++
+		}
+		if n == 2 {
+			b = slices.Delete(b, at, end)
+			break
+		}
+		at = end
+	}
+	if err := os.WriteFile(name, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rewrite(t, name+".stderr", "139 packets captured", "138 packets captured")
+	if dirs, err := countedBackend(dir); err == nil || len(dirs) != 0 {
+		t.Errorf("countedBackend = %d directions, %v; want none and an error", len(dirs), err)
+	}
+}
+
+// kindRun copies testdata/name, the files a kind run of the driver left but
+// for backend.pcap.stderr, written by hand for backend.pcap, into a new
+// directory, with the test binary in place of the faults image's
+// voip-relay, and returns the directory.
 func kindRun(t *testing.T, name string) string {
 	t.Helper()
 	dir := t.TempDir()

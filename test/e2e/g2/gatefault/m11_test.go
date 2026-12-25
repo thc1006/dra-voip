@@ -191,6 +191,7 @@ func TestM11KindRun(t *testing.T) {
 		{"gate.pcap dropped packets", counted("gate.pcap", 6, 2), "m11-held void", "m11-one-point holds"},
 		{"gate.pcap lost its last record", counted("gate.pcap", 7, 0), "m11-held void", "m11-one-point holds"},
 		{"no backend.pcap", remove("backend.pcap"), "m11-held void", "m11-one-point holds"},
+		{"backend.pcap dropped packets", counted("backend.pcap", 139, 2), "m11-held void", "m11-one-point holds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := kindRun(t, "m11")

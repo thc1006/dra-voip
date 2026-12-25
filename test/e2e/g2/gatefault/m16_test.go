@@ -224,12 +224,13 @@ func TestKeptImage(t *testing.T) {
 // an event in node.log that is not JSON, it returns an error.
 func TestM16KindRun(t *testing.T) {
 	for _, tc := range []struct {
-		name, file, old, new, quarantined string
+		name, file, old, new, ends, quarantined string
 	}{
-		{"passed", "", "", "", "m16-quarantined holds"},
-		{"quarantined on another node", "quarantines.json", `"node": "dravoip-g1-g2-gatefault-worker"`, `"node": "dravoip-g1-g2-gatefault-worker2"`, "m16-quarantined fail"},
-		{"reuse-missed.txt empty", "reuse-missed.txt", "none\n", "", "m16-quarantined void"},
-		{"cleaned", "node.log", `"from":"Serving","to":"Quarantined"`, `"from":"Serving","to":"Cleaning"`, "m16-quarantined fail"},
+		{"passed", "", "", "", "m16-gate-ends holds", "m16-quarantined holds"},
+		{"quarantined on another node", "quarantines.json", `"node": "dravoip-g1-g2-gatefault-worker"`, `"node": "dravoip-g1-g2-gatefault-worker2"`, "m16-gate-ends holds", "m16-quarantined fail"},
+		{"reuse-missed.txt empty", "reuse-missed.txt", "none\n", "", "m16-gate-ends holds", "m16-quarantined void"},
+		{"cleaned", "node.log", `"from":"Serving","to":"Quarantined"`, `"from":"Serving","to":"Cleaning"`, "m16-gate-ends holds", "m16-quarantined fail"},
+		{"a packet dropped", "backend.pcap.stderr", "0 packets dropped", "1 packets dropped", "m16-gate-ends void", "m16-quarantined holds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := kindRun(t, "m16")
@@ -250,7 +251,7 @@ func TestM16KindRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"gatefault-precondition holds", "m16-gate-ends holds", "m16-journal holds", tc.quarantined, "gatefault-image void", "gatefault-leak holds"}
+			want := []string{"gatefault-precondition holds", tc.ends, "m16-journal holds", tc.quarantined, "gatefault-image void", "gatefault-leak holds"}
 			if got := kinds(obs); !slices.Equal(got, want) {
 				t.Errorf("observations %q, want %q", got, want)
 			}

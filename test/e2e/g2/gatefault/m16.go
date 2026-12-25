@@ -239,7 +239,7 @@ func M16(dir string) ([]g1.Observation, error) {
 	if l.Call, err = ReadLine(filepath.Join(dir, "x-call-id")); err != nil {
 		return nil, err
 	}
-	l.Backend, l.BackendErr = ReadBackend(dir)
+	l.Backend, l.BackendErr = countedBackend(dir)
 	if l.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
 		return nil, err
 	}

@@ -214,7 +214,7 @@ func M10(dir string) ([]g1.Observation, error) {
 	}
 	l.Drained = DrainedAt(relayLog, epoch)
 	l.Gate, l.GateErr = g2.ReadCapture(dir, "gate.pcap", "gate.pcap.stderr", g0a.TcpdumpLoopbackStats)
-	l.Backend, l.BackendErr = ReadBackend(dir)
+	l.Backend, l.BackendErr = countedBackend(dir)
 	if l.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
 		return nil, err
 	}
