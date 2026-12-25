@@ -20,7 +20,6 @@ package g1
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -83,9 +82,8 @@ func (k *caseRun) d09(variant string) []Observation {
 		if old := k.nodePods(worker); len(old) == 1 {
 			p.Upgrade.Old = string(old[0].UID)
 		}
-		var setup string
-		p.Polls, setup = k.upgrade(worker)
-		p.Setup = cmp.Or(p.Setup, setup)
+		p.Polls, p.Upgrade.Ready = k.upgrade(worker)
+		p.Upgrade.End = time.Now()
 		p.Upgrade.Whole = pw.Stop()
 		if p.Upgrade.Pods, err = kind.Objects[corev1.Pod](pods); err != nil {
 			k.t.Fatal(err)
@@ -197,9 +195,9 @@ func (k *caseRun) publishers(node string) (uids []string, second []corev1.Pod) {
 // upgrade upgrades the chart with dra-voip-node's image under a label of
 // its own, so that it has another digest, and lists the Pods of
 // dra-voip-node on node every second for up to 180 s, until a new one is
-// the only one there and Ready. It returns the polls and why the upgrade
-// did not replace the Pod, if it did not.
-func (k *caseRun) upgrade(node string) ([][]string, string) {
+// the only one there and Ready. It returns the polls and whether that
+// came.
+func (k *caseRun) upgrade(node string) ([][]string, bool) {
 	digest := k.nodeImage("e2e-upgrade")
 	old := k.nodePods(node)
 	k.setNodeImage(digest)
@@ -208,10 +206,10 @@ func (k *caseRun) upgrade(node string) ([][]string, string) {
 		uids, _ := k.publishers(node)
 		polls = append(polls, uids)
 		if len(uids) == 1 && (len(old) != 1 || uids[0] != string(old[0].UID)) && k.nodeReady(node) {
-			return polls, ""
+			return polls, true
 		}
 	}
-	return polls, "no new dra-voip-node Pod was Ready on " + node + " within 180 s of the upgrade"
+	return polls, false
 }
 
 // second runs, on node, a copy of dra-voip-node's DaemonSet with the
