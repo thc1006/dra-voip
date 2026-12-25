@@ -46,8 +46,10 @@
 # Exit status: 0 when the run passed (after M20's stop-relay: the call
 # went through the block of the relay Kamailio chose, and the stop ended
 # that relay and quarantined its block; G0's oracle judges the call
-# itself), 1 when it or its call failed or it stopped, 2 for a usage
-# error, 75 when the lab is locked or remote jobs did not drain.
+# itself), 1 when it or its call failed, it stopped or Kamailio's label
+# matches no Pod or more than one, 2 for a usage error, 75 when the lab is
+# locked or remote jobs did not drain, and the status of any other command
+# that fails.
 
 # Commands for the VMs and for wait_for expand there, not here, and
 # wait_for calls the waits' functions.
@@ -195,8 +197,10 @@ k get controlterms -o json >"$out/controlterms-at-call.json"
 k get relayepochs -o json >"$out/relayepochs-at-call.json"
 k get resourceclaims -A -o json >"$out/resourceclaims-at-call.json"
 # The executor's image: its spec names it, its status the digest it ran.
-k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json |
-  jq -e '.items | select(length == 1)[0]' >"$out/kamailio-pod-at-call.json"
+pods=$(k get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json)
+n=$(jq '.items | length' <<<"$pods")
+((n == 1)) || { log "app.kubernetes.io/name=kamailio matches $n Pods in kamailio"; exit 1; }
+jq '.items[0]' <<<"$pods" >"$out/kamailio-pod-at-call.json"
 
 # M20's stop-relay ends the relay during the call: its block goes to
 # quarantine, which v1 does not release in place, so there is no drain.
