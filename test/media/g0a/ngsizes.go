@@ -93,15 +93,12 @@ func ReadBridgeCapture(dir string) ([]capture.UDP, error) {
 		return nil, err
 	}
 	udps, st, err := capture.ReadUDP(filepath.Join(dir, "bridge.pcap"))
+	lost := st.Lost()
 	switch {
 	case err != nil:
 		return nil, err
-	case st.IncompleteTail:
-		return nil, errors.New("bridge.pcap ends inside a record")
-	case st.Truncated > 0:
-		return nil, fmt.Errorf("%d frames cut short", st.Truncated)
-	case st.FragmentsDropped > 0:
-		return nil, fmt.Errorf("%d fragments not put together", st.FragmentsDropped)
+	case lost != nil:
+		return nil, fmt.Errorf("bridge.pcap %w", lost)
 	// A file that lost whole records at its end still reads cleanly.
 	case st.Frames != frames:
 		return nil, fmt.Errorf("tcpdump captured %d frames, bridge.pcap holds %d", frames, st.Frames)

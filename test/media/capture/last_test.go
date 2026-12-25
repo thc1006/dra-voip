@@ -17,6 +17,7 @@ limitations under the License.
 package capture
 
 import (
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -51,5 +52,18 @@ func TestLastRecordTime(t *testing.T) {
 	}
 	if _, _, err := LastRecordTime(save(t, "junk", []byte("junk at all"))); err == nil {
 		t.Error("LastRecordTime took a file that is not a capture")
+	}
+}
+
+func TestStatsLost(t *testing.T) {
+	for want, s := range map[string]Stats{
+		"<nil>":                            {Frames: 3, UDP: 2, SkippedNonUDP: 1, Fragments: 2, Reassembled: 1},
+		"ends inside a record":             {IncompleteTail: true},
+		"has 2 frames cut short":           {Truncated: 2},
+		"has 1 fragments not put together": {FragmentsDropped: 1},
+	} {
+		if got := fmt.Sprint(s.Lost()); got != want {
+			t.Errorf("%+v: Lost() = %s, want %s", s, got, want)
+		}
 	}
 }
