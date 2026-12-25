@@ -52,9 +52,7 @@ func TestLedgerStopsAfterUnknownCommit(t *testing.T) {
 // no transaction runs for a second, then two after a second such commit,
 // and a commit that succeeds ends the freezes.
 func TestLedgerFreezesAfterFailedCommit(t *testing.T) {
-	old := maxBackoff
-	maxBackoff = time.Minute
-	defer func() { maxBackoff = old }()
+	setVar(t, &maxBackoff, time.Minute)
 	now := time.Unix(100, 0)
 	l := &Ledger{DB: testDB(t), Record: testRecord, Now: func() time.Time { return now }}
 	faultsIn(t)(fault.StoreCommitErrorBefore, 2)

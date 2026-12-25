@@ -341,8 +341,7 @@ func TestRunEndsRecordWithStop(t *testing.T) {
 // A record made for a node that owns none is served before the next
 // round would list it.
 func TestRunWatchesForItsRecord(t *testing.T) {
-	t.Cleanup(func() { period = 50 * time.Millisecond })
-	period = time.Hour
+	setVar(t, &period, time.Hour)
 	tn := newTestNode(t)
 	tn.api.eo = v1alpha1.EndpointOwnership{}
 	r := startRun(t, tn)
@@ -383,10 +382,9 @@ func TestRunReportsGoneRecord(t *testing.T) {
 // start goes on.
 func TestRunGoneReportUnread(t *testing.T) {
 	logs := captureLog(t)
-	t.Cleanup(func() { viewGone = state.View })
 	var calls atomic.Int32
 	again := make(chan struct{})
-	viewGone = func(db *bolt.DB, f func(*state.LocalTx) error) error {
+	setVar(t, &viewGone, func(db *bolt.DB, f func(*state.LocalTx) error) error {
 		switch calls.Add(1) {
 		case 1:
 			return errors.New("view refused")
@@ -394,7 +392,7 @@ func TestRunGoneReportUnread(t *testing.T) {
 			close(again)
 		}
 		return state.View(db, f)
-	}
+	})
 	tn := newTestNode(t)
 	tn.api.eo = v1alpha1.EndpointOwnership{}
 	r := startRun(t, tn)
@@ -455,8 +453,7 @@ func TestReportGone(t *testing.T) {
 // A start that fails after it wrote the record ends the watch and is
 // retried a period later, not at once on that write.
 func TestRunRetriesFailedStartAfterPeriod(t *testing.T) {
-	t.Cleanup(func() { period = 50 * time.Millisecond })
-	period = time.Hour
+	setVar(t, &period, time.Hour)
 	tn := newTestNode(t)
 	tn.api.eo = v1alpha1.EndpointOwnership{}
 	r := startRun(t, tn)
@@ -692,8 +689,7 @@ func TestRunRefusesRow(t *testing.T) {
 // when that machine enrolled it again with a lower incarnation. A note of
 // a lost commit is kept for the node's own record.
 func TestRunIsolatesRecordOfAnotherNode(t *testing.T) {
-	defer func(f func(int) ([]string, error)) { podUIDs = f }(podUIDs)
-	podUIDs = func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil }
+	setVar(t, &podUIDs, func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil })
 	other := v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2}
 	for _, tc := range []struct {
 		name     string
@@ -787,8 +783,7 @@ func TestRunIsolatesRecordOfAnotherNode(t *testing.T) {
 // one at a later start for the same last owner that completes, and its
 // relays are killed all the same. Otherwise it gets a new conflict.
 func TestRunRefusalAfterAck(t *testing.T) {
-	defer func(f func(int) ([]string, error)) { podUIDs = f }(podUIDs)
-	podUIDs = func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil }
+	setVar(t, &podUIDs, func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil })
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -1043,14 +1038,12 @@ type besideOwn struct {
 // node.
 func startBesideOwn(t *testing.T, fail func(tn *testNode, runDir string)) *besideOwn {
 	t.Helper()
-	old := podUIDs
-	t.Cleanup(func() { podUIDs = old })
 	tn := newTestNode(t)
 	// The killed relay's socket is gone.
-	podUIDs = func(int) ([]string, error) {
+	setVar(t, &podUIDs, func(int) ([]string, error) {
 		tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true}})
 		return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil
-	}
+	})
 	tn.Addresses = func() ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("10.77.0.11"), netip.MustParseAddr("10.77.0.12")}, nil
 	}
@@ -2573,9 +2566,7 @@ func TestPreparedDuringPluginStart(t *testing.T) {
 // allocation only the taint keeps the scheduler off the block. No
 // periodic round runs after the first.
 func TestPrepareSucceedsOnlyTainted(t *testing.T) {
-	old := period
-	t.Cleanup(func() { period = old })
-	period = time.Hour
+	setVar(t, &period, time.Hour)
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -2705,10 +2696,8 @@ func TestRunReleasesLockLast(t *testing.T) {
 		return true
 	}
 	var free []string
-	old := closeLock
-	t.Cleanup(func() { closeLock = old })
 	var r *testRun
-	closeLock = func(l *state.Lock) error {
+	setVar(t, &closeLock, func(l *state.Lock) error {
 		db, err := bolt.Open(filepath.Join(dir, state.DBName), 0o600, &bolt.Options{Timeout: 10 * time.Millisecond, ReadOnly: true})
 		if err != nil {
 			free = append(free, "state.db: "+err.Error())
@@ -2727,8 +2716,8 @@ func TestRunReleasesLockLast(t *testing.T) {
 		if claimServes() {
 			free = append(free, "the claim's socket still answers")
 		}
-		return old(l)
-	}
+		return l.Close()
+	})
 	r = startRunIn(t, tn, dir)
 	r.devices(t, 1)
 	if n := sockets(t, r.pluginDir) + sockets(t, r.registrar); n != 2 {
@@ -2761,9 +2750,7 @@ func TestRunFailsWithReadyzClosed(t *testing.T) {
 	// closeLock gets r once startRunIn has returned it.
 	runs := make(chan *testRun, 1)
 	listens := false
-	old := closeLock
-	t.Cleanup(func() { closeLock = old })
-	closeLock = func(l *state.Lock) error {
+	setVar(t, &closeLock, func(l *state.Lock) error {
 		u, err := url.Parse((<-runs).readyz)
 		if err != nil {
 			t.Error(err)
@@ -2771,8 +2758,8 @@ func TestRunFailsWithReadyzClosed(t *testing.T) {
 			_ = c.Close()
 			listens = true
 		}
-		return old(l)
-	}
+		return l.Close()
+	})
 	r := startRunIn(t, tn, dir)
 	runs <- r
 	select {

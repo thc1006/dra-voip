@@ -83,8 +83,7 @@ const noProcs = "."
 func testProcs(t *testing.T, pids ...int) string {
 	t.Helper()
 	if procRoot == noProcs {
-		procRoot = t.TempDir()
-		t.Cleanup(func() { procRoot = noProcs })
+		setVar(t, &procRoot, t.TempDir())
 	}
 	for _, pid := range pids {
 		err := os.Symlink(fmt.Sprintf("/proc/%d", pid), fmt.Sprintf("%s/%d", procRoot, pid))
@@ -216,8 +215,7 @@ func TestSocketOwnersEndedMidWalk(t *testing.T) {
 	own := ownSocket(t)
 	root := testProcs(t)
 	real := ended
-	t.Cleanup(func() { ended = real })
-	ended = func(dir string) bool { return dir == root+"/1/" || real(dir) }
+	setVar(t, &ended, func(dir string) bool { return dir == root+"/1/" || real(dir) })
 	for _, c := range []struct {
 		name string
 		make func() error

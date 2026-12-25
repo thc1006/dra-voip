@@ -79,7 +79,7 @@ func TestConfirmKilledChild(t *testing.T) {
 	tn := newTestNode(t)
 	alive := true
 	epoch := tn.started(t, &alive)
-	fault.Dir = dir
+	setVar(t, &fault.Dir, dir)
 	r := tn.confirm(os.Getpid(), epoch)
 	t.Fatalf("not killed: reply %+v", r)
 }
