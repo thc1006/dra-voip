@@ -55,11 +55,13 @@
 # tcpdump -nn prints them; such a file fails if tcpdump is missing or cannot
 # read all of it.
 #
-# Compressed files, as file(1) names them, and UTF-16 and UTF-32 text that
-# file(1) tells apart fail whatever they hold, since the checks cannot read
-# them. Binary files are read as they are and again without NUL bytes, as
-# UTF-16 text with no byte order mark, which file(1) calls binary, has one
-# next to each ASCII character.
+# Compressed files of the types in the loop below, such as gzip, zip and docx,
+# tar and cpio archives, which can hold compressed files, and UTF-16 and
+# UTF-32 text that file(1) tells apart fail whatever they hold, since the
+# checks cannot read them. Other compressed data, such as in a PDF or rar file
+# or after a line of text, is not seen. Other binary files are read as they
+# are and again without NUL bytes, as UTF-16 text with no byte order mark,
+# which file(1) calls binary, has one next to each ASCII character.
 #
 # File and directory names below DIR get the same checks. Each path that is a
 # hit, through its own name or a directory's, is counted and never printed,
@@ -271,8 +273,11 @@ while IFS= read -r -d '' f; do
   case ${mime%%;*} in
     application/gzip | application/x-gzip | application/x-xz | application/x-bzip2 | \
       application/zstd | application/x-lzma | application/x-lzip | application/x-lz4 | \
-      application/x-compress | application/zip | application/x-7z-compressed)
-      echo "$f: compressed, unpack it to check it" >&2
+      application/x-compress | application/zlib | application/zip | application/*+zip | \
+      application/vnd.openxmlformats-officedocument.* | application/vnd.oasis.opendocument.* | \
+      application/java-archive | application/vnd.android.package-archive | \
+      application/x-7z-compressed | application/x-tar | application/x-gtar | application/x-cpio)
+      echo "$f: compressed or an archive, unpack it to check it" >&2
       hits=1
       continue
       ;;

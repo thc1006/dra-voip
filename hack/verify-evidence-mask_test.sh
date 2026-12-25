@@ -232,6 +232,26 @@ scan "utf-16 text" 1 notes.txt '\xff\xfec\0l\0e\0a\0n\0\n\0'
 d=$(mktemp -d "$tmp/ev.XXXXXX")
 printf 'opened /home/evuser/x\n' | gzip -c >"$d/logs.gz"
 check "gzip" "$d" 1 "$d/logs.gz"
+d=$(mktemp -d "$tmp/ev.XXXXXX")
+# gzip's data after a zlib header.
+{
+  printf '\x78\x9c'
+  printf 'opened /home/evuser/x\n' | gzip -n | tail -c +11
+} >"$d/node.log"
+check "zlib" "$d" 1 "$d/node.log"
+# entry NAME DATA: prints an uncompressed zip entry, as printf %b input.
+entry() {
+  printf 'PK\\x03\\x04\\x14\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\x%02x\\0\\0\\0\\x%02x\\0\\0\\0\\x%02x\\0\\0\\0%s%s' \
+    "${#2}" "${#2}" "${#1}" "$1" "$2"
+}
+scan "docx" 1 run.json \
+  "$(entry '[Content_Types].xml' '')$(entry _rels/.rels '')$(entry docProps/app.xml '')$(entry word/document.xml '')"
+scan "odt" 1 run.json "$(entry mimetype application/vnd.oasis.opendocument.text)"
+scan "epub" 1 run.json "$(entry mimetype application/epub+zip)"
+d=$(mktemp -d "$tmp/ev.XXXXXX")
+printf 'opened /home/evuser/x\n' | gzip -c >"$tmp/logs.gz"
+tar -C "$tmp" -cf "$d/logs.txt" logs.gz
+check "gzip in a tar" "$d" 1 "$d/logs.txt"
 # file(1) calls UTF-16 text with no byte order mark binary.
 scan "utf-16le host" 1 notes.txt 'r\0u\0n\0 \0o\0n\0 \0e\0v\0h\0o\0s\0t\0\n\0'
 scan "utf-16be user" 1 notes.txt '\0b\0y\0 \0e\0v\0u\0s\0e\0r\0\n'
