@@ -134,7 +134,7 @@ func TestM05Judge(t *testing.T) {
 		kinds = append(kinds, o.Kind)
 	}
 	if want := []string{"gatefault-hits", "m05-captures", "m05-schedule", "m05-files", "m05-stall",
-		"m05-placement", "m05-cutoff", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-kept", "m05-c3-refused",
+		"m05-placement", "m05-cutoff", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-journal", "m05-kept", "m05-c3-refused",
 		"m05-barrier", "m05-c5-dropped", "m05-drain", "gatefault-image", "gatefault-leak"}; !slices.Equal(kinds, want) {
 		t.Errorf("kinds %q, want %q", kinds, want)
 	}
@@ -222,7 +222,7 @@ func passingRun() passing {
 			sipDatagram(7, "INVITE", "m05c2-a", 0), ng(7, "2_1", "offer", "m05c2-a", "r3"), sipDatagram(7, "INVITE", "m05c5-a", 0),
 			ng(7, "5_1", "offer", "m05c5-a", "r2"), sipDatagram(8, "INVITE", "m05c2-a", 180), sipDatagram(26, "BYE", "m05c5-a", 0),
 			ng(26, "5_2", "delete", "m05c5-a", "r4"), sipDatagram(29, "INVITE", "m05c3-a", 0),
-			ngDatagram(29, "R2", "3_1", "offer", "m05c3-a"), sipDatagram(30, "INVITE", "m05c3-b", 0), ngDatagram(30, "R", "3_2", "offer", "m05c3-b"),
+			ngDatagram(29, "R2", "3_1", "offer", "m05c3-a"), sipDatagram(30, "INVITE", "m05c3-b", 0), ng(30, "3_2", "offer", "m05c3-b", "r0"),
 			sipDatagram(43, "INVITE", "m05n1-a", 0), sipDatagram(45, "INVITE", "m05c2-a", 200), ng(45, "2_2", "answer", "m05c2-a", "r5"),
 			hold(45, 0), ng(45, "1_2", "offer", "m05c1-a", "r6"), hold(46, 200), ng(46, "1_3", "answer", "m05c1-a", "r7"),
 			sipDatagram(55, "BYE", "m05c2-a", 0), ng(55, "2_3", "delete", "m05c2-a", "r8"),
@@ -432,22 +432,22 @@ func TestM05JudgeRun(t *testing.T) {
 		}, "INVALID", []string{"gatefault-image", "m05-stall"}, "environment, the hold of c3's offer: Kamailio gave up on the offer of m05c3-b"},
 		{"released before admission closed", func(p *passing) {
 			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(39).UnixNano())
-			p.c3Reply = answered
+			c3Taken(p)
 		}, "INVALID", []string{"gatefault-image", "m05-c3-refused", "m05-cutoff"}, ""},
 		{"c3's offer at the cutoff, accepted", func(p *passing) {
 			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(40).UnixNano(), sec(41).UnixNano())
-			p.c3Reply = answered
+			c3Taken(p)
 		}, "FAIL", []string{"m05-c3-refused"}, "the gate answered m05c3-b's offer"},
 		{"c3 accepted in a fifth try", func(p *passing) {
 			for i := range 3 {
 				p.bridge = append(p.bridge, sipDatagram(28, "INVITE", fmt.Sprintf("m05c3-%d", i), 0))
 			}
-			p.c3Reply = answered
+			c3Taken(p)
 		}, "FAIL", []string{"m05-c3-refused"}, "the gate answered m05c3-b's offer"},
 		{"no 180 of c2, the answer refused", func(p *passing) {
 			p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return strings.HasPrefix(string(u.Payload), "SIP/2.0 180") })
 			refuse(p, "r5")
-		}, "FAIL", []string{"m05-c2-answer"}, "no accepted reply to the answer"},
+		}, "FAIL", []string{"m05-c2-answer", "m05-journal"}, "no accepted reply to the answer"},
 		{"c2 answered at its bound", func(p *passing) { c2Final(p, 107, 200) }, "INVALID", []string{"gatefault-image", "m05-schedule"}, ""},
 		{"admission closed 85 s after c2's INVITE, c2 answered at its bound, n1 in R's journal", func(p *passing) {
 			p.bridge[1], p.bridge[3] = sipDatagram(-45, "INVITE", "m05c2-a", 0), sipDatagram(-44, "INVITE", "m05c2-a", 180)
@@ -461,14 +461,14 @@ func TestM05JudgeRun(t *testing.T) {
 		{"c2 answered at its bound, the answer refused", func(p *passing) {
 			c2Final(p, 107, 200)
 			refuse(p, "r5")
-		}, "FAIL", []string{"m05-c2-answer"}, "no accepted reply to the answer"},
+		}, "FAIL", []string{"m05-c2-answer", "m05-journal"}, "no accepted reply to the answer"},
 		{"c2 refused", func(p *passing) {
 			c2Final(p, 45, 503)
 			noAnswer(p)
 		}, "FAIL", []string{"m05-c2-answer"}, "no answer of Call-IDs"},
 		{"c5's BYE 26 s before the cutoff", func(p *passing) { p.bridge[4] = sipDatagram(14, "BYE", "m05c5-a", 0) },
 			"INVALID", []string{"gatefault-image", "m05-schedule"}, ""},
-		{"c3 answered", func(p *passing) { p.c3Reply = answered }, "FAIL", []string{"m05-c3-refused"}, "the gate answered m05c3-b's offer"},
+		{"c3 answered", c3Taken, "FAIL", []string{"m05-c3-refused"}, "the gate answered m05c3-b's offer"},
 		{"c3 refused before the release", func(p *passing) {
 			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(43).UnixNano())
 		}, "FAIL", []string{"m05-c3-refused"}, "did not refuse m05c3-b's offer"},
@@ -567,6 +567,12 @@ func notOnR(p *passing, name string, refused bool) {
 	}
 }
 
+// c3Taken has R's gate accept c3's offer.
+func c3Taken(p *passing) {
+	p.c3Reply = dict("result", "ok")
+	p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r0", CallID: "m05c3-b"}, journal.Record{Kind: journal.Reply, ID: "r0", CallID: "m05c3-b", Result: "ok"})
+}
+
 // violations are changes to a run that fail it whatever became of c1, c2
 // and c5, by the row each fails.
 var violations = map[string]func(*passing){
@@ -574,7 +580,7 @@ var violations = map[string]func(*passing){
 		p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: "m05n1-a"})
 	},
 	"m05-drain":      func(p *passing) { p.cleaning = 111 },
-	"m05-c3-refused": func(p *passing) { p.c3Reply = dict("result", "ok") },
+	"m05-c3-refused": c3Taken,
 }
 
 // A call that R did not accept voids the run and what is judged of that
@@ -727,7 +733,8 @@ func TestM05JudgeOffSchedule(t *testing.T) {
 	stopped := func(p *passing) { // after step 5, with R still serving
 		p.steps, p.serving, p.unsealed, p.stopped = 5, true, true, 31
 		p.records, p.backend = p.records[:8], nil
-		p.hold, p.c3Reply = "", dict("result", "ok")
+		p.hold = ""
+		c3Taken(p)
 	}
 	noBye := func(p *passing) {
 		noDelete(p)
@@ -874,7 +881,7 @@ func TestM05JudgeMissedTime(t *testing.T) {
 		p.bridge[i] = sipDatagram(128, "INVITE", "m05c2-a", 408)
 	}
 	accepted := func(p *passing) { // after the relay's third request to RTPengine, which was its last before the cutoff
-		p.c3Reply = dict("result", "ok")
+		c3Taken(p)
 		p.backend = append(p.backend, fmt.Sprintf("%032x-9 %s", 2, dict("call-id", "m05c3-b", "command", "offer")))
 	}
 	refused := func(p *passing) {
@@ -931,10 +938,10 @@ func TestM05JudgeLogCut(t *testing.T) {
 			{"n1 in R's journal", func(p *passing) {
 				p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: "m05n1-a"})
 			}, "FAIL", "m05-n1"},
-			{"c3 answered", func(p *passing) { p.c3Reply = dict("result", "ok") }, "FAIL", "m05-c3-refused"},
+			{"c3 answered", c3Taken, "FAIL", "m05-c3-refused"},
 			{"c3 released and accepted before the cutoff", func(p *passing) {
 				p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(39).UnixNano())
-				p.c3Reply = dict("result", "ok")
+				c3Taken(p)
 				p.backend = append([]string{fmt.Sprintf("%032x-3 %s", 2, dict("call-id", "m05c3-b", "command", "offer"))}, p.backend...)
 			}, "INVALID", "m05-c3-refused"},
 		} {
@@ -990,7 +997,7 @@ func TestM05JudgeStopped(t *testing.T) {
 // A run whose fault never fired, or whose admission never closed, is void,
 // but what needs neither still fails it.
 func TestM05JudgeNoFault(t *testing.T) {
-	noFault := func(p *passing) { p.hits, p.hold, p.c3Reply = "", "", dict("result", "ok") }
+	noFault := func(p *passing) { p.hits, p.hold = "", ""; c3Taken(p) }
 	noClose := func(p *passing) { p.open = true }
 	for _, tc := range []struct {
 		name    string
@@ -1005,7 +1012,7 @@ func TestM05JudgeNoFault(t *testing.T) {
 		{"no fault, n1 in the journal", noFault, func(p *passing) {
 			p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: "m05n1-a"})
 		}, "FAIL", []string{"m05-n1"}},
-		{"hit twice, c3 answered", func(p *passing) { p.hits += p.hits }, func(p *passing) { p.c3Reply = dict("result", "ok") }, "FAIL", []string{"m05-c3-refused"}},
+		{"hit twice, c3 answered", func(p *passing) { p.hits += p.hits }, c3Taken, "FAIL", []string{"m05-c3-refused"}},
 		{"no close", noClose, func(*passing) {}, "INVALID", []string{"gatefault-image", "m05-cutoff"}},
 		{"no close, c5's BYE early", noClose, func(p *passing) { p.bridge[4] = sipDatagram(14, "BYE", "m05c5-a", 0) },
 			"INVALID", []string{"gatefault-image", "m05-cutoff", "m05-schedule"}},
@@ -1041,7 +1048,7 @@ func TestM05JudgeDropped(t *testing.T) {
 			{"n1 in the journal", func(p *passing) {
 				p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: "m05n1-a"})
 			}, "FAIL", "m05-n1"},
-			{"c3 answered", func(p *passing) { p.c3Reply = dict("result", "ok") }, "FAIL", "m05-c3-refused"},
+			{"c3 answered", c3Taken, "FAIL", "m05-c3-refused"},
 			{"block cleaned early", func(p *passing) { p.cleaning = 111 }, "FAIL", "m05-drain"},
 			{"c3 at RTPengine", func(p *passing) {
 				p.backend = append(p.backend, fmt.Sprintf("%032x-9 %s", 1, dict("call-id", "m05c3-b", "command", "offer")))
@@ -1114,6 +1121,21 @@ func TestM05JudgeCaptures(t *testing.T) {
 	}
 }
 
+// R's gate accepted c1's offer or c2's answer, which its journal does not
+// have, in a run whose driver left the schedule or not.
+func TestM05JudgeNotJournaled(t *testing.T) {
+	for _, id := range []string{"r1", "r5"} {
+		for _, steps := range []int{0, 7} {
+			p := passingRun()
+			p.steps = steps
+			p.records = slices.DeleteFunc(p.records, func(r journal.Record) bool { return r.ID == id })
+			if v, kinds := verdictOf(t, p.write(t)); v.Value != "FAIL" || !slices.Contains(kinds, "m05-journal") {
+				t.Errorf("journal without %s, %d steps: verdict %s by %q: %s, want FAIL by m05-journal", id, steps, v.Value, kinds, v.Reasons)
+			}
+		}
+	}
+}
+
 // Without one of these files the run is void, but n1 on R still fails it,
 // and so does c1's offer to R2 before any request that R left unanswered.
 func TestM05JudgeMissingFile(t *testing.T) {
@@ -1174,7 +1196,7 @@ func TestM05JudgeNoKamailioLog(t *testing.T) {
 }
 
 func TestM05JudgeCutJournal(t *testing.T) {
-	readers := []string{"m05-barrier", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused", "m05-drain", "m05-n1"}
+	readers := []string{"m05-barrier", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused", "m05-drain", "m05-journal", "m05-n1"}
 	unplaced := slices.Sorted(slices.Values(append(slices.Clone(readers), "m05-c5-dropped", "m05-placement")))
 	for _, tc := range []struct {
 		name  string
@@ -1216,7 +1238,7 @@ func TestM05JudgeCutJournal(t *testing.T) {
 func TestM05JudgeTornLine(t *testing.T) {
 	p := passingRun()
 	p.open, p.hold = true, fmt.Sprintf("%d released gate/request-read\n", sec(41).UnixNano())
-	p.c3Reply = dict("result", "ok")
+	c3Taken(&p)
 	p.backend = append([]string{fmt.Sprintf("%032x-3 %s", 2, dict("call-id", "m05c3-b", "command", "offer"))}, p.backend...)
 	if v, kinds := verdictOf(t, p.write(t)); v.Value != "INVALID" || !slices.Contains(kinds, "m05-c3-refused") {
 		t.Errorf("no hit in hold.log: verdict %s by %q: %s, want INVALID by m05-c3-refused too", v.Value, kinds, v.Reasons)

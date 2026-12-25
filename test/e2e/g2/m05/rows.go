@@ -18,6 +18,7 @@ package m05
 
 import (
 	"fmt"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -137,6 +138,37 @@ func refusedN1(n1 call, td time.Time, records []journal.Record, cut error, dirs 
 		fails = append(fails, "R's connection to RTPengine carries n1 under cookie "+m[0].Cookie)
 	}
 	return g1.NewObservation("m05-n1", fails, voids)
+}
+
+// journaled judges m05-journal: R's journal has an accepted reply to each
+// offer and answer that gate, R's gate, answered ok, in l's messages. The
+// drain waits for the calls that the journal has. The gate may answer a
+// delete ok without a record. A journal that is not whole voids it, and a
+// reply that it may have lost is no fail.
+func journaled(l gatefault.Late, gate netip.AddrPort) g1.Observation {
+	asked := map[string]map[string]any{}
+	var fails []string
+	for _, u := range l.Gate {
+		cookie, d, ok := gatefault.Datagram(u.Payload)
+		if !ok {
+			continue
+		}
+		if u.Dst == gate {
+			asked[cookie] = d
+			continue
+		}
+		r := asked[cookie]
+		if d["result"] != "ok" || r["command"] != "offer" && r["command"] != "answer" {
+			continue
+		}
+		delete(asked, cookie) // a copy of the reply says nothing new
+		if g2.ReadToEnd(l.Journal, l.JournalCut) && !slices.ContainsFunc(l.Journal, func(j journal.Record) bool {
+			return j.Kind == journal.Reply && j.ID == r["dra-request-id"] && j.Result == "ok"
+		}) {
+			fails = append(fails, fmt.Sprintf("R's gate accepted the %v of %v under cookie %s, but its journal has no such reply", r["command"], r["call-id"], cookie))
+		}
+	}
+	return g1.NewObservation("m05-journal", fails, unread(l.JournalCut))
 }
 
 // dialog judges m05-c1-dialog: c1's offers, answers and delete after the
