@@ -125,6 +125,78 @@ func TestRefuseLayers(t *testing.T) {
 	}, func(dir string) (g1.Observation, error) { return RefuseLayers(dir, "main") }, "watch-resourceclaims.json", "handover.json", "node-worker-a-node-1.log")
 }
 
+// TestRefuseLayersMissingLog has the log of a second process empty, with
+// only a broken line, or not there. That process may have made the block
+// Available.
+func TestRefuseLayersMissingLog(t *testing.T) {
+	const claimC = "22222222-3333-4444-5555-666666666666"
+	cleaning := func(block string) ev {
+		return ev{"p1", 10, "block-state", map[string]string{"block": block, "to": "Cleaning"}}
+	}
+	prepared := func(p string, at int64, claim string) ev {
+		return ev{p, at, "prepare-result", map[string]string{"claim": claim, "cdiID": "x"}}
+	}
+	taken := func(p string, at int64) []ev {
+		return []ev{prepared(p, at, claimC), {p, at + 1, "authorize-result", map[string]string{"claim": claimC, "result": "OK"}}, {p, at + 2, "external-lock", nil}}
+	}
+	for _, tc := range []struct {
+		name   string
+		record []ev
+		want   string
+	}{
+		{"by the first process shown", taken("p3", 60), "void"},
+		{"by the next process after a Cleaning", append([]ev{cleaning(refusedBlock), {"p1", 12, "stop", nil}}, taken("p3", 60)...), "void"},
+		{"before a Cleaning", append(taken("p1", 5), cleaning(refusedBlock)), "void"},
+		{"in another block's Cleaning", append([]ev{cleaning("b-2")}, taken("p1", 60)...), "void"},
+		{"after a refusal of A", append([]ev{{"p1", 3, "prepare-result", map[string]string{"claim": claimA, "error": "x"}}}, taken("p1", 60)...), "void"},
+		{"in Cleaning", append([]ev{cleaning(refusedBlock)}, taken("p1", 60)...), "fail"},
+		{"while A had it", append([]ev{prepared("p1", 3, claimA)}, taken("p1", 60)...), "fail"},
+		{"in Cleaning after a restart", append([]ev{prepared("p0", 3, claimA), {"p0", 4, "stop", nil}, cleaning(refusedBlock)}, taken("p1", 60)...), "fail"},
+	} {
+		for log, second := range map[string]string{"empty": "", "broken": events.Prefix + "{\n", "missing": "-"} {
+			for _, variant := range []string{"main", "refuse"} {
+				dir := writeRun(t, record(tc.record...), nil)
+				watch := claimEvent(claimA, refusedBlock) + claimEvent(claimA, "") + claimEvent(claimC, refusedBlock)
+				if variant == "refuse" {
+					watch = claimEvent(claimA, refusedBlock) + claimEvent(claimC, refusedBlock)
+				}
+				writeWatch(t, dir, watch, true)
+				files := map[string]string{filepath.Join(dir, "handover.json"): fmt.Sprintf(`{"block": %q, "new": %q, "old": %q}`, refusedBlock, claimC, claimA)}
+				if second != "-" {
+					files[filepath.Join(dir, "node-worker-a-node-2.log")] = second
+				}
+				labfake.WriteFiles(t, files)
+				// One sample is from C's Prepare, one from after the record.
+				writeSample(t, dir, "0", `{"from": 60, "boottime": 61}`, claimC, "")
+				writeSample(t, dir, "1", `{"from": 90, "boottime": 91}`, claimC, "")
+				o, err := RefuseLayers(dir, variant)
+				reasons := fmt.Sprint(o.Reasons)
+				if err != nil || string(o.Result) != tc.want || (second != "-") != strings.Contains(reasons, "node-worker-a-node-2.log has no event") {
+					t.Errorf("RefuseLayers(%s) with C taken %s and a log %s = %+v, %v; want %s", variant, tc.name, log, o, err, tc.want)
+				}
+				early := []string{"was authorized in event"}
+				if variant == "refuse" {
+					early = append(early, "was prepared in event", "sample 0 shows")
+				}
+				for _, r := range early {
+					n := 0
+					for _, reason := range o.Reasons {
+						if strings.Contains(string(reason), r) && strings.HasSuffix(string(reason), "may be missing") == (tc.want == "void") {
+							n++
+						}
+					}
+					if n != 1 {
+						t.Errorf("RefuseLayers(%s) with C taken %s and a log %s = %+v; want %q as a %s", variant, tc.name, log, o, r, tc.want)
+					}
+				}
+				if variant == "refuse" && !strings.Contains(reasons, "sample 1 shows") {
+					t.Errorf("RefuseLayers(refuse) with a log %s = %+v; want sample 1 named", log, o)
+				}
+			}
+		}
+	}
+}
+
 // refusedDef is the def of the block that the samples hold.
 var refusedDef = []string{endpoint.SchemaLine, "realm=lab", "localIP=10.77.0.11", "advertisedIP=10.77.0.11", "media=udp:20000-20003",
 	"gateIngress=udp:10.77.0.11:16400", "relayBackend=tcp:127.0.0.1:26400", "kamailioSetID=1", "authority=dra"}
@@ -206,7 +278,8 @@ func TestRefuseLayersRefused(t *testing.T) {
 		{"no block in state.db", written, refused, []sample{before, {clean, "", ""}}, "void sample 1 is not whole: no block"},
 		{"a sample begun before the first refusal", written, refused, []sample{{`{"from": 4, "boottime": 45}`, claimA, ""}}, "void no whole sample of worker-a"},
 		{"a sample between the refusals only", written, refused, []sample{{`{"from": 20, "boottime": 30}`, claimA, ""}}, "holds"},
-		{"a hold before the first refusal", written, refused, []sample{{`{"boottime": 4}`, claimC, ""}, before}, "fail sample 0 shows"},
+		{"a hold before the first refusal", written, append([]ev{{"p1", 1, "prepare-result", map[string]string{"claim": claimA, "cdiID": "x"}}}, refused...),
+			[]sample{{`{"boottime": 4}`, claimC, ""}, before}, "fail sample 0 shows"},
 		{"no sample", written, refused, nil, "void no whole sample of worker-a"},
 		{"a sample after Available only", written, refused, []sample{{`{"from": 44, "boottime": 50}`, claimA, ""}}, "void no whole sample of worker-a"},
 	} {
