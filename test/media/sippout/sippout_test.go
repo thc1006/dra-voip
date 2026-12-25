@@ -97,6 +97,17 @@ func TestReadRTT(t *testing.T) {
 	}
 }
 
+// The rows before a line that was cut or is short still count.
+func TestReadRTTCut(t *testing.T) {
+	const whole = "call;window_ms;sent;matched;avg_ms;max_ms;duplicates;late;missing;tag\n1;0;50;0;0;0;0;0;50;1\n"
+	for _, last := range []string{"2;0;50", "2;0;50\n"} {
+		rows, err := ReadRTT(strings.NewReader(whole + last))
+		if err == nil || len(rows) != 1 || rows[0].Missing != 50 {
+			t.Errorf("ReadRTT() with the last line %q = %+v, %v; want the row before it and an error", last, rows, err)
+		}
+	}
+}
+
 func TestReadTags(t *testing.T) {
 	rows, err := ReadTags(open(t, "tags.csv"))
 	if err != nil {

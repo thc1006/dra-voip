@@ -71,11 +71,12 @@ func ReadStat(r io.Reader) ([]Stat, error) {
 	return out, err
 }
 
-// ReadRTT reads a -trace_rtp_rtt file.
+// ReadRTT reads a -trace_rtp_rtt file. With an error it returns the rows
+// before the line that it could not read.
 func ReadRTT(r io.Reader) ([]RTT, error) {
 	var out []RTT
 	err := read(r, func(f fields) {
-		out = append(out, RTT{
+		r := RTT{
 			Call:       f.int("call"),
 			Window:     time.Duration(f.int("window_ms")) * time.Millisecond,
 			Sent:       f.int("sent"),
@@ -86,7 +87,10 @@ func ReadRTT(r io.Reader) ([]RTT, error) {
 			Avg:        f.ms("avg_ms"),
 			Max:        f.ms("max_ms"),
 			Tag:        f.uint("tag"),
-		})
+		}
+		if *f.err == nil {
+			out = append(out, r)
+		}
 	})
 	return out, err
 }
@@ -163,18 +167,19 @@ func (f fields) time(name string) (t time.Time) {
 }
 
 // read calls row for each line after the header of a ;-separated file.
-// A last line without its newline is one SIPp was still writing.
+// A last line without its newline is one SIPp was still writing: read
+// returns an error for it after the lines before.
 func read(r io.Reader, row func(fields)) error {
 	b, err := io.ReadAll(r)
-	switch {
-	case err != nil:
+	if err != nil {
 		return err
-	case len(b) == 0:
-		return fmt.Errorf("no header")
-	case b[len(b)-1] != '\n':
-		return fmt.Errorf("the last line has no newline")
 	}
-	lines := strings.Split(string(b[:len(b)-1]), "\n")
+	lines := strings.Split(string(b), "\n")
+	last := lines[len(lines)-1]
+	lines = lines[:len(lines)-1]
+	if len(lines) == 0 {
+		return fmt.Errorf("no header")
+	}
 	header := map[string]int{}
 	for i, name := range strings.Split(lines[0], ";") {
 		header[name] = i
@@ -184,6 +189,9 @@ func read(r io.Reader, row func(fields)) error {
 		if err != nil {
 			return err
 		}
+	}
+	if last != "" {
+		return fmt.Errorf("the last line has no newline")
 	}
 	return nil
 }
