@@ -352,8 +352,10 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 	media, mediaVoids, mediaNotes := r.callMedia(c, t0, m13Length)
 	sip, lacksA, lacksB := m13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock)
 	sip, sipVoids := r.logged(sip, lacksA, lacksB)
-	if c.Refused != "" {
-		sip = append(sip, c.Refused)
+	for _, why := range []string{c.Refused, c.Early} {
+		if why != "" {
+			sip = append(sip, why)
+		}
 	}
 	sip = append(sip, r.byeKept(c)...)
 	block, blockVoids := r.kept(c)

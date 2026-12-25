@@ -33,11 +33,13 @@ import (
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// m01Run returns a run of G0b's recorded m01 call, with the approved
-// oracle's g0b batch, and the call as open finds it.
+// m01Run returns a run of G0b's recorded m01 call, with its BYE moved to
+// M13's length and the approved oracle's g0b batch, and the call as open
+// finds it.
 func m01Run(t *testing.T) (Run, call) {
 	t.Helper()
 	udps, st, err := capture.ReadUDP(filepath.Join("..", "..", "..", "media", "g0b", "testdata", "m01-20261212T125517Z-5ade", "capture", "bridge.pcap"))
@@ -54,11 +56,44 @@ func m01Run(t *testing.T) (Run, call) {
 	}
 	r := Run{Topology: topology.G0b(), A: UA{Name: "ua-a", Exit: "0"}, B: UA{Name: "ua-b", Exit: "0"}, Bridge: udps, BridgeStats: st,
 		BridgeStderr: tcpdumpStderr(st.Frames, st.Frames, 0), Params: p, Batch: b}
+	r = byeAfter(r, m13Length)
 	c, err := r.open(m13Length)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return r, c
+}
+
+// byeAfter returns r whose bridge capture has the BYE d after the first 200
+// to ua-a, and as much later what followed it within a second.
+func byeAfter(r Run, d time.Duration) Run {
+	r.Bridge = slices.Clone(r.Bridge)
+	at := func(dst netip.AddrPort, start string) time.Time {
+		return r.Bridge[slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == dst && bytes.HasPrefix(u.Payload, []byte(start)) })].At
+	}
+	bye := at(kamSIP, "BYE ")
+	later := at(uaASIP, "SIP/2.0 200 OK").Add(d).Sub(bye)
+	for i, u := range r.Bridge {
+		if after := u.At.Sub(bye); after >= 0 && after < time.Second {
+			r.Bridge[i].At = u.At.Add(later)
+		}
+	}
+	return r
+}
+
+// answeredAt returns r whose bridge capture has the first 200 to ua-a at at,
+// and the call's SIP messages up to a second after it moved with it.
+func answeredAt(r Run, at time.Time) Run {
+	r.Bridge = slices.Clone(r.Bridge)
+	ok := r.Bridge[slices.IndexFunc(r.Bridge, func(u capture.UDP) bool {
+		return u.Dst == uaASIP && bytes.HasPrefix(u.Payload, []byte("SIP/2.0 200 OK"))
+	})].At
+	for i, u := range r.Bridge {
+		if _, err := sipmsg.Parse(u.Payload); err == nil && u.At.Before(ok.Add(time.Second)) {
+			r.Bridge[i].At = at.Add(u.At.Sub(ok))
+		}
+	}
+	return r
 }
 
 // tcpdumpStderr is what tcpdump prints on stderr as it stops with these
