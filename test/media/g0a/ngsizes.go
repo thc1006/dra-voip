@@ -135,7 +135,14 @@ func tcpdumpFrames(dir string) (int, error) {
 // libpcap 1.11.1 on, the interface count of a promiscuous capture
 // includes the interface's rx_dropped, which also counts packets dropped
 // for other reasons, so a capture that lost nothing can fail there.
-func TcpdumpStats(stderr string) (int, error) {
+func TcpdumpStats(stderr string) (int, error) { return tcpdumpStats(stderr, true) }
+
+// TcpdumpLoopbackStats is TcpdumpStats for a capture on lo or any, whose
+// filter also receives the copies of loopback packets that libpcap leaves
+// out: it takes any received count.
+func TcpdumpLoopbackStats(stderr string) (int, error) { return tcpdumpStats(stderr, false) }
+
+func tcpdumpStats(stderr string, all bool) (int, error) {
 	var err error
 	listening := false
 	counts := map[string]int{}
@@ -185,7 +192,7 @@ func TcpdumpStats(stderr string) (int, error) {
 		return 0, errors.New("tcpdump printed no received count")
 	// On Linux a packet still unread when tcpdump stops is received, yet
 	// neither captured nor dropped.
-	case received != frames+kernel:
+	case all && received != frames+kernel:
 		return 0, fmt.Errorf("tcpdump captured %d of the %d packets its filter received", frames, received)
 	}
 	return frames, nil
