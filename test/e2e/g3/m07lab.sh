@@ -108,8 +108,10 @@ back=
 if wait_for "${M07_READY_WITHIN:-120}" 'restarted "$old"'; then
   mark ready
   back=1
-  # Readiness can come before kamcmd's socket is up again.
-  if wait_for 30 'dialogs after'; then mark listed; fi
+  # Readiness can come before kamcmd's socket is up again. kamcmd prints
+  # an error and exits 0.
+  # shellcheck disable=SC2016 # wait_for evaluates it
+  if wait_for 30 'dialogs after && ! grep "^error" "$out/dialogs-after.txt"'; then mark listed; fi
 fi
 kamailio >"$out/kamailio-after.json"
 
