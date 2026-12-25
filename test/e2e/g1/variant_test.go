@@ -74,6 +74,7 @@ func TestJudgeResults(t *testing.T) {
 		"":                  {Value: "INVALID", Reasons: []runjson.Reason{`observation-requirement/k01-ready: unknown result ""`}},
 		"failed":            {Value: "INVALID", Reasons: []runjson.Reason{`observation-requirement/k01-ready: unknown result "failed"`}},
 		"Fail":              {Value: "INVALID", Reasons: []runjson.Reason{`observation-requirement/k01-ready: unknown result "Fail"`}},
+		"f\u00e4il":         {Value: "INVALID", Reasons: []runjson.Reason{`observation-requirement/k01-ready: unknown result "f\u00e4il"`}},
 	} {
 		o := Observation{Kind: "k01-ready", Result: result}
 		if result != "holds" {
@@ -93,9 +94,22 @@ func TestJudgeResults(t *testing.T) {
 			t.Errorf("result %q without a reason: got %+v, want %+v", result, *r.Verdict, want)
 		}
 	}
-	r := VariantRun{Observations: []Observation{{Kind: "k01-ready"}, {Kind: "k01-serves", Result: "fail"}}}
-	if r.Judge(); r.Verdict.Value != "FAIL" {
-		t.Errorf("a fail beside an unknown result: got %+v, want FAIL", *r.Verdict)
+	for _, unknown := range []Observation{{Kind: "k01-ready"}, {Kind: "k01-precondition", Result: "failed"}} {
+		r := VariantRun{Observations: []Observation{unknown, {Kind: "k01-serves", Result: "fail"}}}
+		if r.Judge(); r.Verdict.Value != "FAIL" {
+			t.Errorf("a fail beside %+v: got %+v, want FAIL", unknown, *r.Verdict)
+		}
+	}
+}
+
+// A run needs an observation that holds to pass.
+func TestJudgeNoneHolds(t *testing.T) {
+	for _, obs := range [][]Observation{nil, {{Kind: "d10-second-layer", Result: "void", Reasons: []runjson.Reason{"r"}}}} {
+		r := VariantRun{Observations: obs}
+		want := []runjson.Reason{"observation-requirement/verdict: no observation holds"}
+		if r.Judge(); r.Verdict.Value != "INVALID" || !slices.Equal(r.Verdict.Reasons, want) {
+			t.Errorf("%+v: got %+v, want INVALID %q", obs, *r.Verdict, want)
+		}
 	}
 }
 
