@@ -122,6 +122,16 @@ func TestMissed(t *testing.T) {
 		if o, ok, err := Missed(dir); err != nil || !ok || !first(o, "x04-missed", tc.want) {
 			t.Errorf("Missed() of a resume that got %s = %+v, %t, %v; want %q", tc.name, o, ok, err, tc.want)
 		}
+		// Clocks 3 s apart blur each edge of the stall.
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "clocks.txt"): "10.78.0.21 0 3000000000 0\n10.78.0.22 0 0 0\n"})
+		if o, _, _ := Missed(dir); strings.Contains(tc.step, "408") && !first(o, "x04-missed", timedOut) {
+			t.Errorf("Missed() of a resume that got %s, with clocks 3 s apart = %+v, want %q", tc.name, o, timedOut)
+		}
+		// A slow ssh at the exit says nothing of the clocks.
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "clocks.txt"): "10.78.0.21 0 0 0\n10.78.0.22 0 0 0\n10.78.0.21 0 50000000 12000000000\n"})
+		if o, _, _ := Missed(dir); !first(o, "x04-missed", tc.want) {
+			t.Errorf("Missed() of a resume that got %s, with an ssh of 12 s = %+v, want %q", tc.name, o, tc.want)
+		}
 		// A 408 whose stall is not known stays void.
 		if err := os.Remove(filepath.Join(dir, "heartbeat.txt")); err != nil {
 			t.Fatal(err)
@@ -132,5 +142,35 @@ func TestMissed(t *testing.T) {
 	}
 	if o, ok, err := Missed(t.TempDir()); ok || err != nil {
 		t.Errorf("Missed() without missed.txt = %+v, %t, %v; want none", o, ok, err)
+	}
+}
+
+func TestClockDiff(t *testing.T) {
+	const ua1, near, ua2 = "10.78.0.21 1000 1500 3000\n", "10.78.0.22 1000 900 1100\n", "10.78.0.22 5000000000 7000000000 5000000100\n"
+	for _, tc := range []struct {
+		name, clocks string
+		want         time.Duration
+	}{
+		{"both VMs", ua1 + ua1 + near + near, 1500},
+		{"each VM in row 0 only", ua1 + near, maxClockDiff},
+		{"a slow ssh at the exit", ua1 + near + "10.78.0.21 5000000000 5000001000 17000000000\n" + near, maxClockDiff},
+		{"a third, slow line", ua1 + ua1 + near + near + "10.78.0.21 5000000000 5000001000 17000000000\n", 1500},
+		{"a slow ssh to a VM 2 s ahead", ua1 + "10.78.0.22 5000000000 19000000000 17000000000\n", 2 * time.Second},
+		{"one 2 s ahead", ua1 + ua2, 2 * time.Second},
+		{"one 2 s behind", ua1 + "10.78.0.22 5000000000 3000000000 5000000000\n", 2 * time.Second},
+		{"one VM only", ua1 + ua1, maxClockDiff},
+		{"one VM only, 2 s ahead", ua2, 2 * time.Second},
+		{"broken lines", "10.78.0.21\n" + ua1 + ua1 + "\n" + near + near + "10.78.0.22 1000 90", 1500},
+		{"cut in the last number", ua1 + ua1 + near + "10.78.0.22 1000 900 11", maxClockDiff},
+		{"nothing", "", maxClockDiff},
+	} {
+		dir := t.TempDir()
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "clocks.txt"): tc.clocks})
+		if got := clockDiff(dir); got != tc.want {
+			t.Errorf("clockDiff() of %s = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if got := clockDiff(t.TempDir()); got != maxClockDiff {
+		t.Errorf("clockDiff() without clocks.txt = %v, want %v", got, maxClockDiff)
 	}
 }
