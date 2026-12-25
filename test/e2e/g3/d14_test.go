@@ -262,7 +262,7 @@ func TestNoNewGrant(t *testing.T) {
 	pausedStart := ev(3, "authorize-result", `{"claim":"c1","result":"OK"}`)
 	relay2 := ev(4, "prepare-result", `{"claim":"c2","cdiID":"dra.voip/block=b2"}`)
 	refused := ev(4, "prepare-result", `{"claim":"c2","error":"BlockHeld: b2"}`)
-	staleCAS := ev(5, "cas", `{"kind":"Grant","ok":false}`)
+	staleCAS := ev(5, "cas", `{"kind":"Grant","ok":false,"conflict":true}`)
 	for _, tt := range []struct {
 		name    string
 		variant string
@@ -282,7 +282,9 @@ func TestNoNewGrant(t *testing.T) {
 		{name: "the stale CAS refused after the quarantine", variant: "memory-after-base-read", record: []events.Event{snapshot, quarantined, staleCAS}, want: "holds"},
 		{name: "no CAS after the base read", variant: "memory-after-base-read", record: []events.Event{snapshot, quarantined}, want: "void"},
 		{name: "a refused CAS before the snapshot only", variant: "memory-after-base-read", record: []events.Event{staleCAS, snapshot, quarantined}, want: "void"},
-		{name: "a refused CAS of another kind", variant: "memory-after-base-read", record: []events.Event{snapshot, ev(5, "cas", `{"kind":"AuthorizeStart","ok":false}`), quarantined}, want: "void"},
+		{name: "a refused CAS of another kind", variant: "memory-after-base-read", record: []events.Event{snapshot, ev(5, "cas", `{"kind":"AuthorizeStart","ok":false,"conflict":true}`), quarantined}, want: "void"},
+		{name: "a CAS on a broken connection", variant: "memory-after-base-read", record: []events.Event{snapshot, ev(5, "cas", `{"kind":"Grant","ok":false,"conflict":false}`), quarantined}, want: "void"},
+		{name: "a CAS from before the conflict field", variant: "memory-after-base-read", record: []events.Event{snapshot, ev(5, "cas", `{"kind":"Grant","ok":false}`), quarantined}, want: "void"},
 		{name: "the stale CAS took effect", variant: "memory-after-base-read", record: []events.Event{snapshot, ev(5, "cas", `{"kind":"Grant","ok":true}`), staleCAS, quarantined}, want: "fail"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -335,7 +337,8 @@ func TestD14BaseReadVerdict(t *testing.T) {
 		{name: "no CAS, relay-2's claim prepared", want: "FAIL",
 			record: snapshot + line(2, "prepare-result", `{"claim":"c2","cdiID":"dra.voip/block=b2"}`)},
 		{name: "no CAS, nothing granted", record: snapshot, want: "INVALID"},
-		{name: "the stale CAS refused", record: snapshot + line(2, "cas", `{"kind":"Grant","ok":false}`), want: "PASS"},
+		{name: "the stale CAS refused", record: snapshot + line(2, "cas", `{"kind":"Grant","ok":false,"conflict":true}`), want: "PASS"},
+		{name: "the stale CAS unanswered", record: snapshot + line(2, "cas", `{"kind":"Grant","ok":false,"conflict":false}`), want: "INVALID"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := writeLab(t, "memory-after-base-read")
