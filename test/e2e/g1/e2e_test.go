@@ -168,8 +168,9 @@ func runVariant(t *testing.T, pool *kind.Pool, root, dir string, imgs []kind.Ima
 	w.lap()
 	r.Observations = run(k, v)
 	w.lap()
-	// Some variants read no logs, and the self-checks come from them.
-	k.logs()
+	// Some variants read no logs, and the self-checks come from them. The
+	// logs that a judge read stay as they were.
+	k.saveLogs("end-")
 	r.End = time.Now().UTC()
 	r.Judge()
 	if err := r.Write(dir); err != nil {

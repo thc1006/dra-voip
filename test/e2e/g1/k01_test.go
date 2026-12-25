@@ -621,9 +621,14 @@ func (k *caseRun) del(first string) []Observation {
 	return []Observation{del.done(), DelOrder(record, device, string(waiter.Claim.UID)), norec.done()}
 }
 
-// logs saves the logs of voip-controller, of dra-voip-node and kubelet on
-// each worker, and returns the event records of dra-voip-node by node.
-func (k *caseRun) logs() map[string][]events.Event {
+// logs saves the logs that a judge reads and returns the event records of
+// dra-voip-node by node.
+func (k *caseRun) logs() map[string][]events.Event { return k.saveLogs("") }
+
+// saveLogs saves the logs of voip-controller, of dra-voip-node and kubelet
+// on each worker as logs/PREFIXname-node.log, and returns the event records
+// of dra-voip-node by node.
+func (k *caseRun) saveLogs(prefix string) map[string][]events.Event {
 	var pods corev1.PodList
 	if err := k.get(&pods, "-n", "dra-voip-system", "pods"); err != nil {
 		k.t.Fatal(err)
@@ -635,7 +640,7 @@ func (k *caseRun) logs() map[string][]events.Event {
 		if err != nil {
 			k.t.Log(err)
 		}
-		name := p.Labels["app.kubernetes.io/name"] + "-" + p.Spec.NodeName
+		name := prefix + p.Labels["app.kubernetes.io/name"] + "-" + p.Spec.NodeName
 		k.save(runjson.ID(name), "component-log", "logs/"+name+".log", b)
 		if p.Labels["app.kubernetes.io/name"] == "dra-voip-node" {
 			if records[p.Spec.NodeName], err = ReadEvents(bytes.NewReader(b)); err != nil {
@@ -649,7 +654,8 @@ func (k *caseRun) logs() map[string][]events.Event {
 		if err != nil {
 			k.t.Fatal(err)
 		}
-		k.save(runjson.ID("kubelet-"+w), "component-log", "logs/kubelet-"+w+".log", b)
+		name := prefix + "kubelet-" + w
+		k.save(runjson.ID(name), "component-log", "logs/"+name+".log", b)
 	}
 	return records
 }
