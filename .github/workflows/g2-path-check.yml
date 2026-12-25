@@ -181,8 +181,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       # Artifacts are public, so the text files of a failed run are uploaded
-      # only when the mask finds no host detail in them. The cluster's record
-      # names the node image record by its path on the runner.
+      # only when the mask finds no host detail in them. The cluster's
+      # directory is left out.
       - name: Check the evidence mask
         id: mask
         if: ${{ failure() && steps.run.outcome == 'failure' }}

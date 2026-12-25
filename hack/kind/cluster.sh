@@ -238,7 +238,8 @@ sed -n "s/^KUBELET_KUBEADM_ARGS=\"\(.*\)\"$/kubeletFlags=\1/p" /var/lib/kubelet/
 # of the config files and, for each node, its image, nodeInfo, Ready
 # condition and what probe prints. The node image's archive is the one next
 # to its record, where the two are kept, which need not be where they were
-# built; its SHA-256 must be the record's.
+# built; its SHA-256 must be the record's. Of the paths on this host only
+# the last part is written.
 record() {
   local node range etcd fs other used count id archive kept sum kubectl=("$runtime" exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
   range=$("$runtime" exec "$1-control-plane" cat /etc/kubernetes/manifests/kube-apiserver.yaml |
@@ -287,18 +288,18 @@ record() {
     --arg serviceNodePortRangeSource "$([[ -n $range ]] && echo flag || echo default)" \
     --arg etcdDataDir "$etcd" --arg etcdDataFS "$fs" \
     --slurpfile nodes "$2/nodes.json" --slurpfile build "$KIND_NODE_IMAGE_RECORD" \
-    --arg record "$KIND_NODE_IMAGE_RECORD" --arg used "$used" \
-    --arg kept "$kept" --arg stateRoot "${DRAVOIP_KIND_STATE_ROOT:-}" \
+    --arg record "${KIND_NODE_IMAGE_RECORD##*/}" --arg used "$used" \
+    --arg archive "$archive" --arg stateRoot "$(basename "${DRAVOIP_KIND_STATE_ROOT:-}")" \
     --arg cluster "$(sha256sum <"$root/hack/kind/cluster.yaml")" \
     --arg podSecurity "$(sha256sum <"$root/hack/kind/pod-security.yaml")" \
     '$ARGS.named | .server = .server.serverVersion | .nodes = .nodes[0]
       | .nodeImage = ($build[0] | {imageID, digest, archiveSHA256})
-        + {archivePath: (if $kept == "" then null else $kept end), record: $record,
+        + {archivePath: (if $archive == "" then null else $archive end), record: $record,
            usedDigest: (if $used == "" then null else $used end)}
       | .configs = {"hack/kind/cluster.yaml": ($cluster | split(" ")[0]),
           "hack/kind/pod-security.yaml": ($podSecurity | split(" ")[0])}
       | if $stateRoot == "" then del(.stateRoot) else . end
-      | del(.build, .record, .used, .kept, .cluster, .podSecurity)' >"$2/cluster.json"
+      | del(.build, .record, .used, .archive, .cluster, .podSecurity)' >"$2/cluster.json"
   rm "$2/nodes.json"
 }
 
