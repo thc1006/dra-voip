@@ -275,7 +275,7 @@ the script deletes the worker's dra-voip-node Pod. The call must keep its media
 both ways, and relay-a its epoch, its processes and its gate socket. Then
 relay-a is deleted, relay-b gets the block, and a second call goes through
 relay-b. `timeline.tsv` in the run directory gives the time of each step and
-the clock it was read from. nightly-kind.yml runs this target when started by
+the clock it was read from. nightly-kind.yml runs this script when started by
 hand.
 
 `make demo-sharedip` runs [hack/demo/sharedip.sh](hack/demo/sharedip.sh), which
@@ -287,7 +287,7 @@ one through each relay. Each side must hear its peer and neither tone of the
 other call. A capture in the worker must show no packet of either call on the
 other relay's ports, and each relay may hold sockets only on its own block's
 ports. The capture runs through `podman unshare`, so the script needs podman.
-CI does not run this target.
+nightly-kind.yml runs this script too.
 
 voip-relay starts RTPengine in two ways. With `--demo-media`, which only the
 demo uses, it starts RTPengine without ConfirmStart. With `--protocol=2`, which
