@@ -51,50 +51,64 @@ func TestHeld(t *testing.T) {
 		h.Record = append(h.Record, events.Event{Seq: uint64(len(h.Record) + 1), Kind: kind, Data: json.RawMessage(data)})
 	}
 	for _, tc := range []struct {
-		name                      string
-		change                    func(*Held)
-		setup, notReady, samePort runjson.JudgmentResult
+		name                               string
+		change                             func(*Held)
+		setup, refused, notReady, samePort runjson.JudgmentResult
 	}{
-		{"as it should", func(*Held) {}, "holds", "holds", "holds"},
-		{"holder replaced", func(h *Held) { h.Holder[1].Ticks = 900 }, "void", "holds", "holds"},
-		{"holder gone", func(h *Held) { h.Alive[1] = false }, "void", "holds", "holds"},
-		{"held after the Pod was created", func(h *Held) { h.HeldAt = time.Unix(21, 0) }, "void", "holds", "holds"},
-		{"held in the Pod's second", func(h *Held) { h.HeldAt = time.Unix(20, 500) }, "holds", "holds", "holds"},
-		{"no FailedPrepareDynamicResources", func(h *Held) { h.Events = nil }, "void", "holds", "holds"},
-		{"an event of another reason", func(h *Held) { h.Events = []corev1.Event{{Reason: "Scheduled"}} }, "void", "holds", "holds"},
+		{"as it should", func(*Held) {}, "holds", "holds", "holds", "holds"},
+		{"holder replaced", func(h *Held) { h.Holder[1].Ticks = 900 }, "void", "holds", "holds", "holds"},
+		{"holder gone", func(h *Held) { h.Alive[1] = false }, "void", "holds", "holds", "holds"},
+		{"held after the Pod was created", func(h *Held) { h.HeldAt = time.Unix(21, 0) }, "void", "holds", "holds", "holds"},
+		{"held in the Pod's second", func(h *Held) { h.HeldAt = time.Unix(20, 500) }, "holds", "holds", "holds", "holds"},
+		{"no FailedPrepareDynamicResources", func(h *Held) { h.Events = nil }, "holds", "void", "holds", "holds"},
+		{"an event of another reason", func(h *Held) { h.Events = []corev1.Event{{Reason: "Scheduled"}} }, "holds", "void", "holds", "holds"},
 		{"refused for another claim", func(h *Held) {
 			h.Record = h.Record[:1]
 			add(h, "prepare-result", `{"claim":"c2","error":"relayBackend of b1: socket 127.0.0.1:20001 is bound"}`)
-		}, "void", "holds", "holds"},
+		}, "holds", "void", "holds", "holds"},
 		{"refused for another port", func(h *Held) {
 			h.Record = h.Record[:1]
 			add(h, "prepare-result", `{"claim":"c1","error":"relayBackend of b1: socket 127.0.0.1:20003 is bound"}`)
-		}, "void", "holds", "holds"},
-		{"record with a gap", func(h *Held) { h.Record = h.Record[1:] }, "void", "holds", "void"},
-		{"claim on another block", func(h *Held) { h.Claim.Status.Allocation.Devices.Results[0].Device = "b0" }, "void", "holds", "fail"},
-		{"Pod Ready", func(h *Held) { h.Pods[1].Status.Conditions[0].Status = corev1.ConditionTrue }, "holds", "fail", "holds"},
+		}, "holds", "void", "holds", "holds"},
+		{"record with a gap", func(h *Held) { h.Record = h.Record[1:] }, "holds", "holds", "holds", "void"},
+		{"claim on another block", func(h *Held) { h.Claim.Status.Allocation.Devices.Results[0].Device = "b0" }, "holds", "holds", "holds", "fail"},
+		{"Pod Ready", func(h *Held) { h.Pods[1].Status.Conditions[0].Status = corev1.ConditionTrue }, "holds", "holds", "fail", "holds"},
 		{"ready to start containers", func(h *Held) {
 			h.Pods[1].Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionTrue}}
-		}, "holds", "fail", "holds"},
+		}, "holds", "holds", "fail", "holds"},
 		{"Pod scheduled", func(h *Held) {
 			h.Pods[1].Status.Conditions = append(h.Pods[1].Status.Conditions, corev1.PodCondition{Type: corev1.PodScheduled, Status: corev1.ConditionTrue})
-		}, "holds", "holds", "holds"},
+		}, "holds", "holds", "holds", "holds"},
 		{"relay container started", func(h *Held) {
 			h.Pods[1].Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "relay", ContainerID: "containerd://c9"}}
-		}, "holds", "fail", "holds"},
-		{"second Pod", func(h *Held) { h.Pods[1].UID = "m2" }, "holds", "fail", "holds"},
-		{"no Pod seen", func(h *Held) { h.Pods = nil }, "void", "void", "holds"},
-		{"Pods watch broke", func(h *Held) { h.Whole = false }, "holds", "void", "holds"},
-		{"Prepare worked later", func(h *Held) { add(h, "prepare-result", `{"claim":"c1","cdiID":"dra.voip/relay=c1"}`) }, "holds", "holds", "fail"},
-		{"AuthorizeStart ran", func(h *Held) { add(h, "authorize-result", `{"claim":"c1","result":"OK"}`) }, "holds", "holds", "fail"},
-		{"another claim authorized", func(h *Held) { add(h, "authorize-result", `{"claim":"c2","result":"OK"}`) }, "holds", "holds", "holds"},
+		}, "holds", "holds", "fail", "holds"},
+		{"second Pod", func(h *Held) { h.Pods[1].UID = "m2" }, "holds", "holds", "fail", "holds"},
+		{"no Pod seen", func(h *Held) { h.Pods = nil }, "holds", "holds", "void", "holds"},
+		{"Pods watch broke", func(h *Held) { h.Whole = false }, "holds", "holds", "void", "holds"},
+		{"Prepare worked on the held port", func(h *Held) {
+			h.Events, h.Record = nil, h.Record[:1]
+			add(h, "prepare-result", `{"claim":"c1","cdiID":"dra.voip/relay=c1"}`)
+		}, "holds", "void", "holds", "fail"},
+		{"Prepare worked once the holder was gone", func(h *Held) {
+			h.Alive[1], h.Events, h.Record = false, nil, h.Record[:1]
+			add(h, "prepare-result", `{"claim":"c1","cdiID":"dra.voip/relay=c1"}`)
+		}, "void", "void", "holds", "fail"},
+		{"Prepare worked and a record with a gap", func(h *Held) {
+			add(h, "prepare-result", `{"claim":"c1","cdiID":"dra.voip/relay=c1"}`)
+			h.Record = h.Record[1:]
+		}, "holds", "holds", "holds", "fail"},
+		{"claim without a block", func(h *Held) { h.Claim.Status.Allocation = nil }, "holds", "holds", "holds", "void"},
+		{"no Prepare", func(h *Held) { h.Events, h.Record = nil, h.Record[:1] }, "holds", "void", "holds", "holds"},
+		{"Prepare worked later", func(h *Held) { add(h, "prepare-result", `{"claim":"c1","cdiID":"dra.voip/relay=c1"}`) }, "holds", "holds", "holds", "fail"},
+		{"AuthorizeStart ran", func(h *Held) { add(h, "authorize-result", `{"claim":"c1","result":"OK"}`) }, "holds", "holds", "holds", "fail"},
+		{"another claim authorized", func(h *Held) { add(h, "authorize-result", `{"claim":"c2","result":"OK"}`) }, "holds", "holds", "holds", "holds"},
 	} {
 		h := heldRun()
 		tc.change(&h)
 		for _, c := range []struct {
 			got  func(string, Held) g1.Observation
 			want runjson.JudgmentResult
-		}{{HeldSetup, tc.setup}, {NotReady, tc.notReady}, {SamePort, tc.samePort}} {
+		}{{HeldSetup, tc.setup}, {PrepareRefused, tc.refused}, {NotReady, tc.notReady}, {SamePort, tc.samePort}} {
 			if o := c.got("m17-x", h); o.Result != c.want {
 				t.Errorf("%s: %s got %s %q, want %s", tc.name, o.Kind, o.Result, o.Reasons, c.want)
 			}
@@ -117,29 +131,40 @@ func heldFiles(t *testing.T, h Held) map[string]any {
 	return files
 }
 
-// A record with a gap voids the setup for the gap itself, not only for
-// the refused Prepare that the gap hides.
-func TestHeldSetupGap(t *testing.T) {
-	h := heldRun()
-	h.Record = h.Record[1:]
-	o := HeldSetup("m17-x", h)
-	if !slices.ContainsFunc(o.Reasons, func(r runjson.Reason) bool { return strings.Contains(string(r), "record has a gap") }) {
-		t.Errorf("HeldSetup %s %q, want a void for the gap", o.Result, o.Reasons)
-	}
-}
-
 func TestM17(t *testing.T) {
+	gone := func(h *Held) { h.Alive[1] = false }
+	moved := func(h *Held) { h.Claim.Status.Allocation.Devices.Results[0].Device = "b0" }
+	worked := func(h *Held) {
+		h.Record = append(h.Record, events.Event{Seq: 3, Kind: "prepare-result", Data: json.RawMessage(`{"claim":"c1","cdiID":"dra.voip/relay=c1"}`)})
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(*Held)
-		want   []runjson.JudgmentResult
+		want   string
 	}{
-		{"as it should", func(*Held) {}, []runjson.JudgmentResult{"holds", "holds", "holds"}},
-		{"holder gone at the end", func(h *Held) { h.Alive[1] = false }, []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{"as it should", func(*Held) {}, "PASS"},
+		{"holder gone at the end", gone, "INVALID"},
 		{"relay-m17 started", func(h *Held) {
 			h.Pods[1].Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "relay", ContainerID: "containerd://c9"}}
-		}, []runjson.JudgmentResult{"holds", "fail", "holds"}},
-		{"Pods watch broke", func(h *Held) { h.Whole = false }, []runjson.JudgmentResult{"holds", "void", "holds"}},
+		}, "FAIL"},
+		{"Pods watch broke", func(h *Held) { h.Whole = false }, "INVALID"},
+		{"no event", func(h *Held) { h.Events = nil }, "INVALID"},
+		{"Prepare worked", worked, "FAIL"},
+		{"Prepare worked, no event", func(h *Held) { worked(h); h.Events = nil }, "FAIL"},
+		{"Prepare worked, record with a gap", func(h *Held) { worked(h); h.Record = h.Record[1:] }, "FAIL"},
+		{"Ready, record with a gap", func(h *Held) {
+			h.Pods[1].Status.Conditions[0].Status, h.Record = corev1.ConditionTrue, h.Record[1:]
+		}, "FAIL"},
+		{"Ready, no Prepare", func(h *Held) {
+			h.Pods[1].Status.Conditions[0].Status, h.Record = corev1.ConditionTrue, h.Record[:1]
+		}, "FAIL"},
+		{"AuthorizeStart answered, no Prepare", func(h *Held) {
+			h.Record = append(h.Record[:1], events.Event{Seq: 2, Kind: "authorize-result", Data: json.RawMessage(`{"claim":"c1","result":"OK"}`)})
+		}, "FAIL"},
+		{"no Prepare", func(h *Held) { h.Record = h.Record[:1] }, "INVALID"},
+		{"Prepare worked, holder gone", func(h *Held) { worked(h); gone(h) }, "INVALID"},
+		{"claim on another block", moved, "FAIL"},
+		{"claim on another block, holder gone", func(h *Held) { moved(h); gone(h) }, "FAIL"},
 	} {
 		h := heldRun()
 		tc.change(&h)
@@ -147,12 +172,9 @@ func TestM17(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: M17() = %v", tc.name, err)
 		}
-		var got []runjson.JudgmentResult
-		for _, o := range obs {
-			got = append(got, o.Result)
-		}
-		if !slices.Equal(got, tc.want) {
-			t.Errorf("%s: M17() = %v %v, want %v", tc.name, got, obs, tc.want)
+		r := g1.VariantRun{Observations: obs}
+		if r.Judge(); string(r.Verdict.Value) != tc.want {
+			t.Errorf("%s: verdict %s %q, want %s", tc.name, r.Verdict.Value, r.Verdict.Reasons, tc.want)
 		}
 	}
 }
@@ -167,7 +189,7 @@ func TestNG04(t *testing.T) {
 	for _, o := range obs {
 		got = append(got, o.Kind[strings.LastIndex(o.Kind, "/")+1:]+" "+string(o.Result))
 	}
-	if want := []string{"ng04-precondition holds", "ng04-not-ready holds", "ng04-same-port holds"}; !slices.Equal(got, want) {
+	if want := []string{"ng04-refused holds", "ng04-not-ready holds", "ng04-same-port holds", "ng04-precondition holds"}; !slices.Equal(got, want) {
 		t.Errorf("NG04() = %v, want %v", got, want)
 	}
 }

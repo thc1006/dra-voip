@@ -54,32 +54,31 @@ type Held struct {
 }
 
 // HeldSetup judges kind, such as m17-precondition: the same holder was alive from
-// before relay-m17's Pod was created to the end, the Pod's Prepare
-// failed, dra-voip-node refused it for a socket on the held port, and
-// the claim got the held block. It only voids.
+// before relay-m17's Pod was created to the end. It only voids.
 func HeldSetup(kind string, h Held) g1.Observation {
 	var voids []string
 	if !h.Alive[0] || !h.Alive[1] || h.Holder[0] != h.Holder[1] {
 		voids = append(voids, fmt.Sprintf("the holder was not the same live process throughout: %v %v, alive %v", h.Holder[0], h.Holder[1], h.Alive))
 	}
 	// creationTimestamp is cut to the second.
-	if len(h.Pods) == 0 || !h.HeldAt.Before(h.Pods[0].CreationTimestamp.Add(time.Second)) {
+	if len(h.Pods) > 0 && !h.HeldAt.Before(h.Pods[0].CreationTimestamp.Add(time.Second)) {
 		voids = append(voids, fmt.Sprintf("the port was not held before relay-m17's Pod was created: held at %s", h.HeldAt))
 	}
+	return g1.NewObservation(kind, nil, voids)
+}
+
+// PrepareRefused judges kind, such as m17-refused: dra-voip-node refused
+// the Pod's Prepare for a socket on the held port, and kubelet reported
+// the failure. It only voids; SamePort fails a Prepare that worked.
+func PrepareRefused(kind string, h Held) g1.Observation {
+	var voids []string
 	if !slices.ContainsFunc(h.Events, func(e corev1.Event) bool { return e.Reason == "FailedPrepareDynamicResources" }) {
 		voids = append(voids, "relay-m17's Pod has no FailedPrepareDynamicResources event")
 	}
-	refused := func(r prepareResult) bool {
+	if !slices.ContainsFunc(prepares(h), func(r prepareResult) bool {
 		return strings.Contains(r.Error, "relayBackend of "+h.Block) && strings.Contains(r.Error, fmt.Sprintf(":%d is bound", h.Port))
-	}
-	if _, ok := g1.Since(h.Record, h.Mark); !ok {
-		voids = append(voids, fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", h.Mark.Seq))
-	}
-	if !slices.ContainsFunc(prepares(h), refused) {
+	}) {
 		voids = append(voids, fmt.Sprintf("no Prepare of claim %s was refused for a socket on port %d of %s", h.Claim.UID, h.Port, h.Block))
-	}
-	if _, block := claimDevice(h.Claim); block != h.Block {
-		voids = append(voids, fmt.Sprintf("the claim got %q, not the held block %s", block, h.Block))
 	}
 	return g1.NewObservation(kind, nil, voids)
 }
@@ -115,23 +114,25 @@ func NotReady(kind string, h Held) g1.Observation {
 
 // SamePort judges kind, such as m17-same-port: the claim kept the held block, no
 // Prepare of it worked, and AuthorizeStart never ran for it, so the
-// relay moved to no other port. A record with a gap voids it.
+// relay moved to no other port. A claim without one block, or a record
+// with a gap, voids it.
 func SamePort(kind string, h Held) g1.Observation {
-	var fails []string
-	if _, block := claimDevice(h.Claim); block != h.Block {
-		fails = append(fails, fmt.Sprintf("the claim moved to %q from the held block %s", block, h.Block))
+	var fails, voids []string
+	_, block := claimDevice(h.Claim)
+	if block == "" {
+		voids = append(voids, "relay-m17's claim did not get one block")
+	} else if block != h.Block {
+		fails = append(fails, fmt.Sprintf("the claim got %s, not the held block %s", block, h.Block))
 	}
 	for _, r := range prepares(h) {
 		if r.Error == "" {
 			fails = append(fails, fmt.Sprintf("Prepare of claim %s worked: %s", r.Claim, r.CDIID))
 		}
 	}
-	var voids []string
-	after, ok := g1.Since(h.Record, h.Mark)
-	if !ok {
+	if _, ok := g1.Since(h.Record, h.Mark); !ok {
 		voids = append(voids, fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", h.Mark.Seq))
 	}
-	for _, e := range after {
+	for _, e := range h.Record {
 		var d struct{ Claim, Result string }
 		if e.Kind == "authorize-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == string(h.Claim.UID) {
 			fails = append(fails, fmt.Sprintf("AuthorizeStart of claim %s answered %s in event %d", d.Claim, d.Result, e.Seq))
@@ -145,12 +146,11 @@ type prepareResult struct {
 	CDIID        string `json:"cdiID"`
 }
 
-// prepares returns dra-voip-node's results of Prepare for h's claim
-// after the mark.
+// prepares returns dra-voip-node's results of Prepare for h's claim,
+// which was made after the mark.
 func prepares(h Held) []prepareResult {
-	after, _ := g1.Since(h.Record, h.Mark)
 	var out []prepareResult
-	for _, e := range after {
+	for _, e := range h.Record {
 		var r prepareResult
 		if e.Kind == "prepare-result" && json.Unmarshal(e.Data, &r) == nil && r.Claim == string(h.Claim.UID) {
 			out = append(out, r)
@@ -167,13 +167,19 @@ func M17(dir string) ([]g1.Observation, error) { return heldAs("m17", dir) }
 // is "As the first variant of M17".
 func NG04(dir string) ([]g1.Observation, error) { return heldAs("ng04", dir) }
 
-// heldAs judges the run in dir under the kinds of case c.
+// heldAs judges the run in dir under the kinds of case c. The
+// precondition is left out when the claim got another block, which fails
+// whether the port was held or not: the held block was the only free one.
 func heldAs(c, dir string) ([]g1.Observation, error) {
 	h, err := readHeld(dir)
 	if err != nil {
 		return nil, err
 	}
-	return []g1.Observation{HeldSetup(c+"-precondition", h), NotReady(c+"-not-ready", h), SamePort(c+"-same-port", h)}, nil
+	obs := []g1.Observation{PrepareRefused(c+"-refused", h), NotReady(c+"-not-ready", h), SamePort(c+"-same-port", h)}
+	if _, block := claimDevice(h.Claim); block != "" && block != h.Block {
+		return obs, nil
+	}
+	return append(obs, HeldSetup(c+"-precondition", h)), nil
 }
 
 // readHeld reads what test/e2e/g2/m17.sh left in dir.
