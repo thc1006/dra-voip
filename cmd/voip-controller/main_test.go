@@ -460,6 +460,14 @@ func (o oneEpoch) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpoc
 	return &v1alpha1.RelayEpochList{Items: []v1alpha1.RelayEpoch{*o.re.DeepCopy()}}, nil
 }
 
+// oneOwner lists the record of block ep-1, of set 7, which worker-a owns.
+type oneOwner struct{}
+
+func (oneOwner) List(context.Context, metav1.ListOptions) (*v1alpha1.EndpointOwnershipList, error) {
+	return &v1alpha1.EndpointOwnershipList{Items: []v1alpha1.EndpointOwnership{{Spec: v1alpha1.EndpointOwnershipSpec{
+		Blocks: []v1alpha1.BlockEntry{{Name: "ep-1", KamailioSetID: 7}}, Owners: []v1alpha1.Owner{{NodeName: "worker-a", Incarnation: 1}}}}}}, nil
+}
+
 // interruptSets holds one SetAuthority, which the Registrar and the
 // Drainer share. Its Update interrupts the process.
 type interruptSets struct {
@@ -523,7 +531,7 @@ func (r *lateRequests) UpdateStatus(_ context.Context, rd *v1alpha1.RelayDrain) 
 func TestMainWaitsForDrainer(t *testing.T) {
 	requests := &lateRequests{}
 	connect(t, &clients{c: &watchless{t: t}, terms: &ackTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}},
-		epochs: oneEpoch{}, sets: &interruptSets{}, requests: requests})
+		owners: oneOwner{}, epochs: oneEpoch{}, sets: &interruptSets{}, requests: requests})
 	t.Setenv("POD_NAME", "voip-controller-a")
 	var stderr bytes.Buffer
 	rc := run([]string{"--witness-source=kamailio", "--control-term=kamailio-0", "--managed-namespaces=voip-ns1",
@@ -537,12 +545,12 @@ func TestMainWaitsForDrainer(t *testing.T) {
 // that runs in a managed namespace.
 func TestMainRegisters(t *testing.T) {
 	re := v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re-1"},
-		Spec:   v1alpha1.RelayEpochSpec{Node: "worker-a", ClaimUID: "claim-1", PodUID: "pod-1", Epoch: strings.Repeat("e", 32), SetID: 7},
+		Spec:   v1alpha1.RelayEpochSpec{Node: "worker-a", Block: "ep-1", Incarnation: 1, ClaimUID: "claim-1", PodUID: "pod-1", Epoch: strings.Repeat("e", 32), SetID: 7},
 		Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}
 	sets := &interruptSets{sa: v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
 		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: 1}}}
 	kc := connect(t, &clients{c: &watchless{t: t}, terms: &ackTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}},
-		epochs: oneEpoch{re}, sets: sets, requests: drainRequests{}})
+		owners: oneOwner{}, epochs: oneEpoch{re}, sets: sets, requests: drainRequests{}})
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1", UID: "pod-1"},
 		Spec: corev1.PodSpec{NodeName: "worker-a"},
 		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "relay",
@@ -573,7 +581,7 @@ func TestMainRegisters(t *testing.T) {
 // set out of the candidates.
 func TestMainDrains(t *testing.T) {
 	re := v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re-1"},
-		Spec:   v1alpha1.RelayEpochSpec{Node: "worker-a", ClaimUID: "claim-1", PodUID: "pod-1", Epoch: strings.Repeat("e", 32), SetID: 7},
+		Spec:   v1alpha1.RelayEpochSpec{Node: "worker-a", Block: "ep-1", Incarnation: 1, ClaimUID: "claim-1", PodUID: "pod-1", Epoch: strings.Repeat("e", 32), SetID: 7},
 		Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}
 	candidate := v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:192.0.2.10:25001", Revision: 2, Term: 5,
 		ClaimUID: "claim-1", Epoch: strings.Repeat("e", 32), Registered: true, Candidate: true}
@@ -583,7 +591,7 @@ func TestMainDrains(t *testing.T) {
 	// For a node's request the Drainer reads that Node.
 	node := v1alpha1.RelayDrain{ObjectMeta: metav1.ObjectMeta{Name: "rd-0"}, Spec: v1alpha1.RelayDrainSpec{Target: v1alpha1.DrainTarget{Node: "worker-b"}}}
 	kc := connect(t, &clients{c: &watchless{t: t}, terms: &ackTerms{ct: v1alpha1.ControlTerm{Spec: v1alpha1.ControlTermSpec{Term: 4}}},
-		epochs: oneEpoch{re}, sets: sets, requests: drainRequests{[]v1alpha1.RelayDrain{node, rd}}})
+		owners: oneOwner{}, epochs: oneEpoch{re}, sets: sets, requests: drainRequests{[]v1alpha1.RelayDrain{node, rd}}})
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1", UID: "pod-1"}, Spec: corev1.PodSpec{NodeName: "worker-a"}}
 	if err := kc.Tracker().Add(pod); err != nil {
 		t.Fatal(err)

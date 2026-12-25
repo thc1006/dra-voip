@@ -147,6 +147,13 @@ func (k *Kube) Warn(ctx context.Context, reason, message string) error {
 	return k.events.Warn(ctx, reason, message)
 }
 
+// WarnEpoch creates a Warning Event about RelayEpoch re.
+func (k *Kube) WarnEpoch(ctx context.Context, re *v1alpha1.RelayEpoch, reason, message string) error {
+	ev := k.events
+	ev.Object = corev1.ObjectReference{APIVersion: v1alpha1.SchemeGroupVersion.String(), Kind: "RelayEpoch", Name: re.Name, UID: re.UID}
+	return ev.Warn(ctx, reason, message)
+}
+
 // Note creates a Normal Event about the controller's Pod.
 func (k *Kube) Note(ctx context.Context, reason, message string) error {
 	return k.events.Note(ctx, reason, message)

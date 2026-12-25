@@ -116,6 +116,30 @@ func (f *fakeEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayE
 	return l.DeepCopy(), nil
 }
 
+// fakeOwners lists EndpointOwnerships, or fails with err.
+type fakeOwners struct {
+	items []v1alpha1.EndpointOwnership
+	err   error
+}
+
+func (f *fakeOwners) List(context.Context, metav1.ListOptions) (*v1alpha1.EndpointOwnershipList, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return (&v1alpha1.EndpointOwnershipList{Items: f.items}).DeepCopy(), nil
+}
+
+// ownedBy is the record of block, of set 7, which nodes owned in turn at
+// incarnations 1, 2 and on. The last of them has written it.
+func ownedBy(nodes ...string) *fakeOwners {
+	eo := v1alpha1.EndpointOwnership{Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{{Name: block, KamailioSetID: 7}}}}
+	for i, n := range nodes {
+		eo.Spec.Owners = append(eo.Spec.Owners, v1alpha1.Owner{NodeName: n, Incarnation: int64(i + 1)})
+	}
+	eo.Status.WriterIncarnation = int64(len(nodes))
+	return &fakeOwners{items: []v1alpha1.EndpointOwnership{eo}}
+}
+
 // set7 is set 7 as the inventory wrote it, edited by edit.
 func set7(edit func(*v1alpha1.SetAuthoritySpec)) *v1alpha1.SetAuthority {
 	sa := &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7", ResourceVersion: "1"},
@@ -220,11 +244,166 @@ func TestRegister(t *testing.T) {
 			kc = fake.NewClientset(workerA(corev1.ConditionTrue), c.pod)
 		}
 		var log bytes.Buffer
-		r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"},
+		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"},
 			Log: slog.New(slog.NewTextHandler(&log, nil))}
 		r.sync(t.Context(), 5)
 		if !slices.Equal(sets.writes, c.writes) || !strings.Contains(log.String(), c.log) || (c.log == "") != (log.Len() == 0) {
 			t.Errorf("%s: writes %+v, log %q; want %+v and %q", c.name, sets.writes, log.String(), c.writes, c.log)
+		}
+	}
+}
+
+// relayB is the relay of worker-b: its RelayEpoch for block, in phase, and
+// its Ready Pod.
+func relayB(phase string, incarnation int64) (v1alpha1.RelayEpoch, *corev1.Pod) {
+	re, p := relayEpoch(phase), readyPod()
+	re.Name, re.Spec.Node, re.Spec.Incarnation = "re-b", "worker-b", incarnation
+	re.Spec.PodUID, re.Spec.ClaimUID, re.Spec.Epoch = "pod-b", "claim-b", strings.Repeat("b", 32)
+	p.Name, p.UID, p.Spec.NodeName = "relay-b", "pod-b", "worker-b"
+	return re, p
+}
+
+// nodeB is worker-b, Ready.
+func nodeB() *corev1.Node {
+	n := workerA(corev1.ConditionTrue)
+	n.Name = "worker-b"
+	return n
+}
+
+// A RelayEpoch of a block its node does not own changes no set, and one
+// Event says why while that stays so.
+func TestRegisterNotOwned(t *testing.T) {
+	candidate := registered(5, 3)
+	candidate.Candidate = true
+	withdrawn := registered(5, 4)
+	withdrawn.Available = false
+	same := func(phase string) v1alpha1.RelayEpoch {
+		re := relayEpoch(phase)
+		re.Name, re.Spec.Node = "re-b", "worker-b"
+		return re
+	}
+	relay, _ := relayB("Registrable", 1)
+	for _, c := range []struct {
+		name       string
+		other, own v1alpha1.RelayEpoch
+		noNodes    bool // the Nodes cannot be read
+		writes     []v1alpha1.SetAuthoritySpec
+		events     int
+	}{
+		{name: "another relay", other: relay, own: relayEpoch("Registrable"), events: 1},
+		{name: "another relay, Nodes not read", other: relay, own: relayEpoch("Registrable"), noNodes: true, events: 1},
+		{name: "own relay ended", other: same("Registrable"), own: relayEpoch("Ended"), writes: []v1alpha1.SetAuthoritySpec{withdrawn}, events: 1},
+		{name: "own relay drains", other: same("Ended"), own: relayEpoch("Draining"), writes: []v1alpha1.SetAuthoritySpec{registered(5, 4)}},
+	} {
+		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(func(s *v1alpha1.SetAuthoritySpec) { *s = candidate })}}
+		_, podB := relayB("Registrable", 1)
+		kc := fake.NewClientset(workerA(corev1.ConditionTrue), nodeB(), readyPod(), podB)
+		if c.noNodes {
+			kc.PrependReactor("*", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, errors.New("etcdserver: request timed out")
+			})
+		}
+		var events []string
+		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{c.other, c.own}}, Sets: sets,
+			Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet,
+			WarnEpoch: func(_ context.Context, re *v1alpha1.RelayEpoch, reason, message string) error {
+				events = append(events, re.Name+" "+reason+": "+message)
+				return nil
+			}}
+		for range 4 {
+			r.sync(t.Context(), 5)
+		}
+		want := "re-b NotBlockOwner: block " + block + " is owned by node worker-a at incarnation 1, not by worker-b at 1"
+		if !slices.Equal(sets.writes, c.writes) || len(events) != c.events || c.events > 0 && events[0] != want {
+			t.Errorf("%s: writes %+v, events %q; want %+v and %d of %q", c.name, sets.writes, events, c.writes, c.events, want)
+		}
+	}
+}
+
+// While the EndpointOwnerships cannot be listed, no set is written.
+func TestRegisterOwnersUnread(t *testing.T) {
+	kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue))
+	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
+	r := &Registrar{Owners: &fakeOwners{err: errors.New("etcdserver: request timed out")}, Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}},
+		Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
+	r.sync(t.Context(), 5)
+	if len(sets.writes) != 0 {
+		t.Errorf("writes %+v, want none", sets.writes)
+	}
+}
+
+// A record that its only owner has not written yet still gives its relay
+// a candidate.
+func TestRegisterFirstOwner(t *testing.T) {
+	owners := ownedBy("worker-a")
+	owners.items[0].Status = v1alpha1.EndpointOwnershipStatus{}
+	kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue))
+	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
+	r := &Registrar{Owners: owners, Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}},
+		Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
+	for range 2 {
+		r.sync(t.Context(), 5)
+	}
+	if !sets.sets["set-7"].Spec.Candidate {
+		t.Errorf("set %+v, want a candidate", sets.sets["set-7"].Spec)
+	}
+}
+
+// A set that cannot be registered is logged once, also when the Nodes
+// cannot be read in every other pass.
+func TestRegisterFailureLoggedOnce(t *testing.T) {
+	var log bytes.Buffer
+	kc := fake.NewClientset(workerA(corev1.ConditionTrue), readyPod())
+	noNodes := false
+	kc.PrependReactor("*", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return noNodes, nil, errors.New("etcdserver: request timed out")
+	})
+	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: &fakeSets{},
+		Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(&log, nil))}
+	for range 6 {
+		r.sync(t.Context(), 5)
+		noNodes = !noNodes
+	}
+	if n := strings.Count(log.String(), "set not registered"); n != 1 {
+		t.Errorf("%d lines of the set that is not registered, want 1:\n%s", n, log.String())
+	}
+}
+
+// When a block goes from worker-a to worker-b, with the RelayEpochs of
+// both there, the next pass takes its set out of the candidates, and it
+// stays out until worker-b has written the record. worker-b's relay is a
+// candidate two passes after that.
+func TestRegisterOwnerChange(t *testing.T) {
+	re, podB := relayB("Registrable", 2)
+	kc := fake.NewClientset(workerA(corev1.ConditionTrue), nodeB(), readyPod(), podB)
+	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
+	owners := ownedBy("worker-a")
+	r := &Registrar{Owners: owners, Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable"), re}}, Sets: sets,
+		Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet,
+		WarnEpoch: func(context.Context, *v1alpha1.RelayEpoch, string, string) error { return nil }}
+	changed := ownedBy("worker-a", "worker-b").items
+	changed[0].Status.WriterIncarnation = 1
+	for _, c := range []struct {
+		name      string
+		owners    []v1alpha1.EndpointOwnership
+		passes    int
+		candidate string // the claim it is a candidate of, if any
+	}{
+		{"owned by worker-a", owners.items, 2, claimUID},
+		{"owned by worker-b, not written", changed, 1, ""},
+		{"still not written", changed, 10, ""},
+		{"written by worker-b", ownedBy("worker-a", "worker-b").items, 2, "claim-b"},
+	} {
+		owners.items = c.owners
+		for range c.passes {
+			r.sync(t.Context(), 5)
+		}
+		got := ""
+		if s := sets.sets["set-7"].Spec; s.Candidate {
+			got = s.ClaimUID
+		}
+		if got != c.candidate {
+			t.Errorf("%s: a candidate of %q after %d passes, want %q", c.name, got, c.passes, c.candidate)
 		}
 	}
 }
@@ -297,7 +476,7 @@ func TestUnavailable(t *testing.T) {
 			kc = fake.NewClientset(runningPod(), node)
 		}
 		var log bytes.Buffer
-		r := &Registrar{Epochs: &fakeEpochs{items: c.epochs}, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(),
+		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: c.epochs}, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(),
 			Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(&log, nil))}
 		r.sync(t.Context(), 5)
 		if !slices.Equal(sets.writes, c.writes) || log.Len() != 0 {
@@ -312,7 +491,7 @@ func TestUnavailableLogsOnce(t *testing.T) {
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(func(s *v1alpha1.SetAuthoritySpec) { *s = registered(4, 3) })}}
 	kc := fake.NewClientset(runningPod()).CoreV1()
 	var log bytes.Buffer
-	r := &Registrar{Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Ended")}}, Sets: sets, Pods: kc, Nodes: kc,
+	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Ended")}}, Sets: sets, Pods: kc, Nodes: kc,
 		Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(&log, nil))}
 	for range 2 {
 		// Another writer changes the set between the list and the write.
@@ -337,7 +516,7 @@ func TestAvailableAgain(t *testing.T) {
 			s.Available = false
 		})}}
 		kc := fake.NewClientset(readyPod(), workerA(corev1.ConditionTrue))
-		r := &Registrar{Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(c.phase)}}, Sets: sets,
+		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(c.phase)}}, Sets: sets,
 			Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
 		r.sync(t.Context(), 5)
 		want := registered(5, 5)
@@ -396,7 +575,7 @@ func TestAvailableAgainRead(t *testing.T) {
 		}
 		var log bytes.Buffer
 		epochs := &fakeEpochs{items: c.read, listed: []v1alpha1.RelayEpoch{relayEpoch("Draining")}, getErr: c.getErr}
-		r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"},
+		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"},
 			Log: slog.New(slog.NewTextHandler(&log, nil))}
 		r.sync(t.Context(), 5)
 		if !slices.Equal(sets.writes, c.writes) || (c.log == "") != (log.Len() == 0) || !strings.Contains(log.String(), c.log) {
@@ -432,7 +611,7 @@ func TestMarkAvailableTerm(t *testing.T) {
 			}
 		})}}
 		kc := fake.NewClientset(workerA(corev1.ConditionTrue))
-		r := &Registrar{Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(c.phase)}}, Sets: sets,
+		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(c.phase)}}, Sets: sets,
 			Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
 		r.sync(t.Context(), 5)
 		var want []v1alpha1.SetAuthoritySpec
@@ -455,7 +634,7 @@ func TestRegisterNodeUnread(t *testing.T) {
 	})
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
 	var log bytes.Buffer
-	r := &Registrar{Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: sets,
+	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: sets,
 		Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(&log, nil))}
 	r.sync(t.Context(), 5)
 	if len(sets.writes) != 0 || !strings.Contains(log.String(), "Nodes not read") {
@@ -469,7 +648,7 @@ func TestRegisterLogsOnce(t *testing.T) {
 	kc := fake.NewClientset(workerA(corev1.ConditionTrue))
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
 	var log bytes.Buffer
-	r := &Registrar{Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: sets,
+	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: sets,
 		Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(&log, nil))}
 	r.sync(t.Context(), 5)
 	r.sync(t.Context(), 5)
@@ -497,7 +676,7 @@ func TestRegisterConflict(t *testing.T) {
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)},
 		before: func(sa *v1alpha1.SetAuthority) { sa.ResourceVersion = "2" }}
 	re := relayEpoch("Registrable")
-	r := &Registrar{Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{re}}, Sets: sets,
+	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{re}}, Sets: sets,
 		Pods: fake.NewClientset(runningPod()).CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
 	if err := r.register(t.Context(), 5, &re); !apierrors.IsConflict(err) || len(sets.writes) != 0 {
 		t.Errorf("register = %v, writes %+v; want a conflict and no write", err, sets.writes)
@@ -541,7 +720,7 @@ func TestRegisterBeforeReady(t *testing.T) {
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
+		r := &Registrar{Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
 		err := r.Run(ctx, 5)
 		candidate := registered(5, 3)
 		candidate.Candidate = true
