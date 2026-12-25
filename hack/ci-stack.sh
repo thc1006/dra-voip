@@ -20,7 +20,8 @@
 # commit the stack starts from when GitHub gives it, or nothing when the
 # pull request is in no stack or the script cannot tell. The stack comes
 # from the event, else from the pull request: a layer opened before its
-# stack was linked has none in its event. A pull request on another
+# stack was linked has none in its event. A rerun gets the event of the
+# first run, so it always asks GitHub. A pull request on another
 # branch than DEFAULT_BRANCH is asked about CI_STACK_TRIES times (default
 # 12), CI_STACK_INTERVAL seconds apart (default 10), as its stack may be
 # linked a few seconds after it opened. Each call gets 10 s, and no call
@@ -28,7 +29,8 @@
 # changes job's timeout.
 #
 # Reads GH_TOKEN, DEFAULT_BRANCH and the runner's GITHUB_EVENT_NAME,
-# GITHUB_EVENT_PATH, GITHUB_REPOSITORY and GITHUB_BASE_REF.
+# GITHUB_EVENT_PATH, GITHUB_REPOSITORY, GITHUB_BASE_REF and
+# GITHUB_RUN_ATTEMPT.
 
 set -o errexit -o nounset -o pipefail
 
@@ -37,7 +39,7 @@ if [[ ${GITHUB_EVENT_NAME:-} != pull_request ]]; then
 fi
 stack='.stack // empty | "\(.position) \(.size) \(.base.sha // "")"'
 s=$(jq -r ".pull_request | $stack" "$GITHUB_EVENT_PATH")
-if [[ -n $s ]]; then
+if [[ -n $s && ${GITHUB_RUN_ATTEMPT:-1} == 1 ]]; then
   echo "$s"
   exit 0
 fi
