@@ -27,6 +27,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/rtp"
 )
 
 // MaxGap is the longest time G0's oracle allows between two packets of a
@@ -98,6 +101,19 @@ func ReadPackets(path string) ([]Packet, error) {
 // ArrivalGap returns an error if from to to holds a time of more than
 // MaxGap with no packet of in arriving.
 func ArrivalGap(in []Packet, from, to time.Time) error {
+	if gs := gaps(in, from, to); len(gs) > 0 {
+		return errors.New(gs[0].String())
+	}
+	return nil
+}
+
+type gap struct{ from, to time.Time }
+
+func (g gap) String() string {
+	return fmt.Sprintf("no packet for %v from %s", g.to.Sub(g.from), g.from.Format("15:04:05.000"))
+}
+
+func gaps(in []Packet, from, to time.Time) []gap {
 	at := []time.Time{from, to}
 	for _, p := range in {
 		if p.At.After(from) && p.At.Before(to) {
@@ -105,9 +121,72 @@ func ArrivalGap(in []Packet, from, to time.Time) error {
 		}
 	}
 	slices.SortFunc(at, time.Time.Compare)
+	var gs []gap
 	for i := 1; i < len(at); i++ {
-		if d := at[i].Sub(at[i-1]); d > MaxGap {
-			return fmt.Errorf("no packet for %v from %s", d, at[i-1].Format("15:04:05.000"))
+		if at[i].Sub(at[i-1]) > MaxGap {
+			gs = append(gs, gap{at[i-1], at[i]})
+		}
+	}
+	return gs
+}
+
+// LogGaps judges the gaps of more than MaxGap from from to to in in, the
+// packets that the UA at dst logged when it read them. One fails, unless
+// the bridge capture shows that the UA only read late: it lost nothing, so
+// lost is empty, it has the packets logged before and after the gap and
+// none between them that the UA did not log, and no gap of more than
+// MaxGap from from to to: a late read can hide one that follows it. The
+// UA's gap is then void.
+func LogGaps(in []Packet, bridge []capture.UDP, lost string, dst netip.AddrPort, from, to time.Time) (fails, voids []string) {
+	gs := gaps(in, from, to)
+	if len(gs) == 0 {
+		return nil, nil
+	}
+	var seen []Packet
+	for _, u := range bridge {
+		if h, _, err := rtp.Parse(u.Payload); err == nil && u.Dst == dst {
+			seen = append(seen, Packet{At: u.At, SSRC: h.SSRC, Seq: h.Seq, TS: h.Timestamp})
+		}
+	}
+	held := gaps(seen, from, to)
+	logged := sent(in)
+	for _, g := range gs {
+		between := around(seen, in, g)
+		unread := slices.DeleteFunc(slices.Clone(between), func(p Packet) bool { _, ok := logged[p.id()]; return ok })
+		var most time.Duration
+		for i := 1; i < len(between); i++ {
+			most = max(most, between[i].At.Sub(between[i-1].At))
+		}
+		switch {
+		case lost != "" || between == nil || most > MaxGap:
+			fails = append(fails, g.String())
+		case len(held) > 0:
+			fails = append(fails, fmt.Sprintf("%v, and in the bridge capture %v", g, held[0]))
+		case len(unread) > 0:
+			fails = append(fails, fmt.Sprintf("%v, and packets of the bridge capture there that its log lacks: %d", g, len(unread)))
+		default:
+			d := g.to.Sub(g.from)
+			voids = append(voids, fmt.Sprintf("%v, but at most %v without one in the bridge capture, %v less: the UA read them late", g, most, d-most))
+		}
+	}
+	return fails, voids
+}
+
+// around returns seen from the last packet of in before g to the first
+// after it, or nil if seen lacks one of the two. The relay may have sent
+// either before too, so it takes the longest such part.
+func around(seen, in []Packet, g gap) []Packet {
+	after := slices.IndexFunc(in, func(p Packet) bool { return !p.At.Before(g.to) })
+	if after < 1 {
+		return nil
+	}
+	i := slices.IndexFunc(seen, func(p Packet) bool { return p.id() == in[after-1].id() })
+	if i < 0 {
+		return nil
+	}
+	for j := len(seen) - 1; j >= i; j-- {
+		if seen[j].id() == in[after].id() {
+			return seen[i : j+1]
 		}
 	}
 	return nil
@@ -119,10 +198,12 @@ type packetID struct {
 	ts   uint32
 }
 
+func (p Packet) id() packetID { return packetID{p.SSRC, p.Seq, p.TS} }
+
 func sent(out []Packet) map[packetID]Packet {
 	m := map[packetID]Packet{}
 	for _, p := range out {
-		m[packetID{p.SSRC, p.Seq, p.TS}] = p
+		m[p.id()] = p
 	}
 	return m
 }
@@ -138,7 +219,7 @@ func Transit(out, in []Packet, bound, eps time.Duration) error {
 	s := sent(out)
 	paired := false
 	for _, p := range in {
-		o, ok := s[packetID{p.SSRC, p.Seq, p.TS}]
+		o, ok := s[p.id()]
 		if !ok {
 			continue
 		}
@@ -159,7 +240,7 @@ func Transit(out, in []Packet, bound, eps time.Duration) error {
 func Payloads(out, in []Packet) error {
 	s := sent(out)
 	for _, p := range in {
-		o, ok := s[packetID{p.SSRC, p.Seq, p.TS}]
+		o, ok := s[p.id()]
 		switch {
 		case !ok:
 			return fmt.Errorf("packet %d of SSRC %d, timestamp %d, was never sent", p.Seq, p.SSRC, p.TS)
