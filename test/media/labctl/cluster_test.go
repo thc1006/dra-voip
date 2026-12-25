@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -277,6 +278,50 @@ func TestFlannelManifestUnreadable(t *testing.T) {
 		if c[0] == "curl" {
 			t.Errorf("downloaded: %q", c)
 		}
+	}
+}
+
+// A download that fails leaves the cached copy as it was and nothing else.
+func TestFlannelManifestDownloadFails(t *testing.T) {
+	broken := errors.New("broken")
+	for name, tc := range map[string]struct {
+		sent             string
+		curlErr, syncErr error
+	}{
+		"curl":  {testFlannel[:9], broken, nil},
+		"fsync": {testFlannel, nil, broken},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newBuildHost(t)
+			p, err := cacheFile(flannelFile(versions()))
+			if err == nil {
+				err = os.MkdirAll(filepath.Dir(p), 0o700)
+			}
+			if err == nil {
+				err = os.WriteFile(p, []byte("old"), 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := fsync
+			fsync = func(*os.File) error { return tc.syncErr }
+			t.Cleanup(func() { fsync = old })
+			l.e.Exec = func(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+				if err := os.WriteFile(argv[slices.Index(argv, "-o")+1], []byte(tc.sent), 0o600); err != nil {
+					t.Error(err)
+				}
+				return nil, nil, tc.curlErr
+			}
+			if _, err := flannelManifest(t.Context(), l.e, versions()); !errors.Is(err, broken) {
+				t.Errorf("got error %v, want %v", err, broken)
+			}
+			if b, err := os.ReadFile(p); err != nil || string(b) != "old" {
+				t.Errorf("cache holds %q, %v; want the old copy", b, err)
+			}
+			if left, err := os.ReadDir(filepath.Dir(p)); err != nil || len(left) != 1 {
+				t.Errorf("cache directory holds %v, %v; want the old copy alone", left, err)
+			}
+		})
 	}
 }
 
