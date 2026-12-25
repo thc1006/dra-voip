@@ -23,9 +23,10 @@
 # stack was linked has none in its event. A pull request on another
 # branch than DEFAULT_BRANCH is asked about CI_STACK_TRIES times (default
 # 12), CI_STACK_INTERVAL seconds apart (default 10), as its stack may be
-# linked a few seconds after it opened. Each call gets 10 s, and no call
-# starts after CI_STACK_WAIT seconds (default 150), well inside the
-# changes job's timeout.
+# linked a few seconds after it opened. So is one on DEFAULT_BRANCH that
+# was just opened (default 7), which may be a stack's first layer. Each
+# call gets 10 s, and no call starts after CI_STACK_WAIT seconds (default
+# 150), well inside the changes job's timeout.
 #
 # Reads GH_TOKEN, DEFAULT_BRANCH and the runner's GITHUB_EVENT_NAME,
 # GITHUB_EVENT_PATH, GITHUB_REPOSITORY and GITHUB_BASE_REF.
@@ -49,6 +50,8 @@ n=$(jq -r .pull_request.number "$GITHUB_EVENT_PATH")
 tries=1
 if [[ $GITHUB_BASE_REF != "$DEFAULT_BRANCH" ]]; then
   tries=${CI_STACK_TRIES:-12}
+elif [[ $(jq -r .action "$GITHUB_EVENT_PATH") == opened ]]; then
+  tries=${CI_STACK_TRIES:-7}
 fi
 end=$((SECONDS + ${CI_STACK_WAIT:-150}))
 answered=false
