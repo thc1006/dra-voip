@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -90,7 +91,10 @@ func TestM07(t *testing.T) {
 		{"never Ready again", m07Pods("p1", "False", 1), two, "", killed, 1120, nil, "holds fail void void void"},
 		{"container not started again", m07Pods("p1", "False", 0), two, "", killed, 1120, nil, "holds fail void void void"},
 		{"Ready after the wait", restarted, two, "", killed, 1120, nil, "holds void void void void"},
-		{"no dialog before", restarted, "", two, listed, 1120, nil, "void holds holds holds holds"},
+		{"no dialog before", restarted, "", two, listed, 1120, nil, "holds holds void holds holds"},
+		{"no listing before the kill", m07Pods("p1", "False", 1), "error: 500", "", killed, 1120, nil, "holds fail void void void"},
+		{"only the listing before the kill failed", restarted, "error: 500", two, listed, 1120, nil, "holds holds void holds holds"},
+		{"Kamailio's Pods cut", `{"items": [`, two, one, listed, 1120, nil, "holds void fail holds holds"},
 		{"not restarted", m07Pods("p1", "True", 0), two, "", killed, 1120, nil, "void void void void void"},
 		{"the other signal", restarted, two, two, strings.Replace(listed, "sigterm", "sigkill", 1), 1120, nil, "void holds holds holds holds"},
 		{"a new Pod", m07Pods("p2", "False", 1), two, "", killed, 1120, nil, "void void void void void"},
@@ -98,8 +102,8 @@ func TestM07(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "sigterm")
 			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "kamailio-before.json"): m07Pods("p1", "True", 0),
-				filepath.Join(dir, "kamailio-after.json"): tc.pods, filepath.Join(dir, "dialogs-before.txt"): tc.before,
-				filepath.Join(dir, "dialogs-after.txt"): tc.after, filepath.Join(dir, "marks.tsv"): tc.marks,
+				filepath.Join(dir, "kamailio-after.json"): tc.pods, filepath.Join(dir, "dialogs-before.txt"): tc.before + "# end\n",
+				filepath.Join(dir, "dialogs-after.txt"): tc.after + "# end\n", filepath.Join(dir, "marks.tsv"): tc.marks,
 				filepath.Join(dir, "call", "run.json"): m07Run(t, 1000, tc.end, tc.edit)})
 			wantM07(t, dir, tc.want)
 		})
@@ -119,14 +123,44 @@ func wantM07(t *testing.T, dir, want string) {
 	}
 }
 
+// A listing that is empty or cut shows neither lost nor kept dialogs.
+func TestM07ListingCut(t *testing.T) {
+	two := m07Dialog("c1", "1001:claim-1:e1:") + m07Dialog("c2", "1002:claim-2:e2:")
+	for _, file := range []string{"dialogs-before.txt", "dialogs-after.txt"} {
+		for _, left := range []string{"", two[:len(two)/2]} {
+			dir := t.TempDir()
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "dialogs-before.txt"): two + "# end\n", filepath.Join(dir, "dialogs-after.txt"): two + "# end\n"})
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, file): left})
+			if o := dialogsKept(dir); o.Result != "void" {
+				t.Errorf("m07-dialogs-kept with %d bytes of %s = %+v, want void", len(left), file, o)
+			}
+		}
+	}
+}
+
+// A new-call.json that cannot be read does not hide that Kamailio was not
+// Ready again.
+func TestM07Unread(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "new-sigterm")
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "marks.tsv"): "kill\t1010\nsigterm\t1010\n", filepath.Join(dir, "new-call.json"): "",
+		filepath.Join(dir, "kamailio-before.json"): m07Pods("p1", "True", 0), filepath.Join(dir, "kamailio-after.json"): m07Pods("p1", "False", 1)})
+	var r g1.VariantRun
+	if err := r.JudgeFiles("M07", dir, dir, M07); err != nil || r.Verdict.Value != "FAIL" {
+		t.Errorf("M07's verdict = %+v, %v; want FAIL", r.Verdict, err)
+	}
+}
+
 // A new-* run fails without a completed call, unless SIPp placed none.
 func TestM07NewCall(t *testing.T) {
 	last, verdict := okCall(t)
-	for _, tc := range []struct{ name, ready, call, want string }{
-		{"completed", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "holds holds holds holds"},
-		{"none completed", "True", `{"placed": 9, "firstCompleted": null}`, "holds holds fail holds"},
-		{"none placed", "True", `{"placed": 0, "firstCompleted": null}`, "holds holds void holds"},
-		{"never Ready again", "False", `{"placed": 9, "firstCompleted": null}`, "holds fail fail void"},
+	for _, tc := range []struct{ name, ready, call, lost, want string }{
+		{"completed", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "", "holds holds holds holds"},
+		{"none completed", "True", `{"placed": 9, "firstCompleted": null}`, "", "holds holds fail holds"},
+		{"none placed", "True", `{"placed": 0, "firstCompleted": null}`, "", "holds holds void holds"},
+		{"never Ready again", "False", `{"placed": 9, "firstCompleted": null}`, "", "holds fail fail void"},
+		{"new-call.json cut", "True", `{"placed": 9`, "", "holds holds void holds"},
+		{"oracle call without run.json", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "run.json", "holds holds holds void"},
+		{"oracle call without its verdict", "True", `{"placed": 9, "firstCompleted": 1700000003.5}`, "lab/verdict.json", "holds holds holds void"},
 	} {
 		dir := filepath.Join(t.TempDir(), "new-sigterm")
 		files := map[string]string{filepath.Join(dir, "kamailio-before.json"): m07Pods("p1", "True", 0),
@@ -136,6 +170,7 @@ func TestM07NewCall(t *testing.T) {
 			files[filepath.Join(dir, "marks.tsv")] = "kill\t1010\nsigterm\t1010\nready\t1030\nlisted\t1031\n"
 			files[filepath.Join(dir, "call", "run.json")], files[filepath.Join(dir, "call", "lab", "verdict.json")] = string(last), string(verdict)
 		}
+		delete(files, filepath.Join(dir, "call", tc.lost))
 		labfake.WriteFiles(t, files)
 		t.Run(tc.name, func(t *testing.T) { wantM07(t, dir, tc.want) })
 	}

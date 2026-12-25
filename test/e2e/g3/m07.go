@@ -33,8 +33,8 @@ import (
 
 // M07 judges Kamailio's restart while a call runs on the lab.
 // m07-precondition holds when Kamailio kept its one Pod, and so its
-// database, a dialog was listed before the kill, and a Pod that is Ready
-// has restarted containers, by the variant's signal. m07-ready holds when
+// database, and a Pod that is Ready has restarted containers, by the
+// variant's signal. m07-ready holds when
 // the Pod was Ready again in time. m07-dialogs-kept holds when each
 // dialog is listed after the restart with the same dra variable, which
 // starts with its set, Claim UID and epoch, m07-media-unaffected when the
@@ -51,27 +51,17 @@ func M07(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	pre, ready, err := kamailioBack(dir, at)
-	if err != nil {
-		return nil, err
-	}
+	pre, ready := kamailioBack(dir, at)
 	if strings.HasPrefix(filepath.Base(dir), "new-") {
-		first, oracle, err := newCall(dir, at)
-		return []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready, first, oracle}, err
-	}
-	before, err := dialogs(filepath.Join(dir, "dialogs-before.txt"))
-	if err != nil {
-		return nil, err
-	}
-	if len(before) == 0 {
-		pre = append(pre, "no dialog before the restart")
+		first, oracle := newCall(dir, at)
+		return []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready, first, oracle}, nil
 	}
 	obs := []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready}
 	var call runjson.Run
 	voids := []string{"no listing after the restart"}
 	if _, ok := at["listed"]; ok {
 		if err := readJSON(filepath.Join(dir, "call", "run.json"), &call); err != nil {
-			return nil, err
+			return obs, err
 		}
 		voids = slices.Concat(lostEvidence(call), duringCall(call, at, "kill", "ready", "listed"), byeBefore(call, at["listed"]))
 	}
@@ -81,22 +71,21 @@ func M07(dir string) ([]g1.Observation, error) {
 		}
 		return obs, nil
 	}
-	kept, err := dialogsKept(dir, before)
-	return append(obs, kept, lossless("m07-media-unaffected", call), deleteAfter(call, at["ready"])), err
+	return append(obs, dialogsKept(dir), lossless("m07-media-unaffected", call), deleteAfter(call, at["ready"])), nil
 }
 
 // newCall judges m07-new-call and m07-oracle-call of a new-* variant. The
 // driver places the oracle call only once Kamailio's Pod is Ready again.
-func newCall(dir string, at map[string]time.Time) (first, oracle g1.Observation, err error) {
+func newCall(dir string, at map[string]time.Time) (first, oracle g1.Observation) {
 	var c struct {
 		Placed         int
 		FirstCompleted *float64
 	}
-	if err := readJSON(filepath.Join(dir, "new-call.json"), &c); err != nil {
-		return first, oracle, err
-	}
+	err := readJSON(filepath.Join(dir, "new-call.json"), &c)
 	var fails, voids []string
 	switch {
+	case err != nil:
+		voids = []string{err.Error()}
 	case c.Placed == 0:
 		voids = []string{"SIPp placed no call"}
 	case c.FirstCompleted == nil:
@@ -104,22 +93,25 @@ func newCall(dir string, at map[string]time.Time) (first, oracle g1.Observation,
 	}
 	first = g1.NewObservation("m07-new-call", fails, voids)
 	if _, ok := at["ready"]; !ok {
-		return first, g1.NewObservation("m07-oracle-call", nil, []string{"no oracle call without a Ready Kamailio"}), nil
+		return first, g1.NewObservation("m07-oracle-call", nil, []string{"no oracle call without a Ready Kamailio"})
 	}
-	return first, callOK("m07-oracle-call", filepath.Join(dir, "call")), nil
+	return first, callOK("m07-oracle-call", filepath.Join(dir, "call"))
 }
 
 // kamailioBack judges m07-ready from Kamailio's Pods before the kill and
 // after the wait, and says why the run does not show a restart in one Pod
 // by the signal of its variant, dir's name.
-func kamailioBack(dir string, at map[string]time.Time) (pre []string, ready g1.Observation, err error) {
+func kamailioBack(dir string, at map[string]time.Time) (pre []string, ready g1.Observation) {
 	var before, after corev1.PodList
-	if err := errors.Join(readJSON(filepath.Join(dir, "kamailio-before.json"), &before), readJSON(filepath.Join(dir, "kamailio-after.json"), &after)); err != nil {
-		return nil, ready, err
-	}
 	var fails, voids []string
+	for _, err := range []error{readJSON(filepath.Join(dir, "kamailio-before.json"), &before), readJSON(filepath.Join(dir, "kamailio-after.json"), &after)} {
+		if err != nil {
+			voids = append(voids, err.Error())
+		}
+	}
 	_, seen := at["ready"]
 	switch {
+	case len(voids) > 0:
 	case len(before.Items) != 1 || len(after.Items) != 1 || before.Items[0].UID != after.Items[0].UID:
 		pre = []string{"Kamailio did not keep one Pod"}
 	case podReady(after.Items[0]) == corev1.ConditionFalse && seen:
@@ -134,9 +126,9 @@ func kamailioBack(dir string, at map[string]time.Time) (pre []string, ready g1.O
 		pre = append(pre, "the driver did not send "+signal)
 	}
 	if !seen {
-		voids = []string{"the driver did not see Kamailio's Pod Ready again"}
+		voids = append(voids, "the driver did not see Kamailio's Pod Ready again")
 	}
-	return pre, g1.NewObservation("m07-ready", fails, voids), nil
+	return pre, g1.NewObservation("m07-ready", fails, voids)
 }
 
 // podReady is the status of p's Ready condition, empty when it has none.
@@ -149,11 +141,18 @@ func podReady(p corev1.Pod) corev1.ConditionStatus {
 	return ""
 }
 
-// dialogsKept judges m07-dialogs-kept against the dialogs before.
-func dialogsKept(dir string, before map[string]string) (g1.Observation, error) {
+// dialogsKept judges m07-dialogs-kept from the two listings in dir.
+func dialogsKept(dir string) g1.Observation {
+	before, err := dialogs(filepath.Join(dir, "dialogs-before.txt"))
+	if err == nil && len(before) == 0 {
+		err = errors.New("no dialog before the restart")
+	}
+	if err != nil {
+		return g1.NewObservation("m07-dialogs-kept", nil, []string{err.Error()})
+	}
 	after, err := dialogs(filepath.Join(dir, "dialogs-after.txt"))
 	if err != nil {
-		return g1.Observation{}, err
+		return g1.NewObservation("m07-dialogs-kept", nil, []string{err.Error()})
 	}
 	var lost []string
 	for id, dra := range before {
@@ -162,7 +161,7 @@ func dialogsKept(dir string, before map[string]string) (g1.Observation, error) {
 		}
 	}
 	slices.Sort(lost)
-	return g1.NewObservation("m07-dialogs-kept", lost, nil), nil
+	return g1.NewObservation("m07-dialogs-kept", lost, nil)
 }
 
 // deleteAfter judges m07-delete-after: the relay that answered call got
@@ -197,11 +196,15 @@ func byeBefore(call runjson.Run, t time.Time) []string {
 }
 
 // dialogs reads kamcmd dlg.list in file: each dialog's Call-ID and its
-// dra variable, empty when it has none. kamcmd prints an error and exits 0.
+// dra variable, empty when it has none. kamcmd prints an error and exits
+// 0. The driver ends the file of a kamcmd that did with "# end".
 func dialogs(file string) (map[string]string, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
+	}
+	if !strings.HasSuffix(string(b), "# end\n") {
+		return nil, fmt.Errorf("%s is empty or cut", file)
 	}
 	out := map[string]string{}
 	var id string
