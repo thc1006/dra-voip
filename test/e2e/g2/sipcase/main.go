@@ -28,9 +28,11 @@ limitations under the License.
 // refused. kind stops a UA still running after -limit, and exits 1 unless
 // both UAs exited with 0.
 //
-// lab places the call as kind does, from ua-a to ua-b, in containers on
-// their VMs of the lab. The caller holds the lab lock; SSH_DIR, an
-// absolute path, has the key id_ed25519 and known_hosts. lab makes OUT's
+// lab places the call as kind does, in containers on the UAs' VMs of the
+// lab. The caller holds the lab lock; SSH_DIR, an absolute path, has the
+// key id_ed25519 and known_hosts. Both UAs take RTP port -rtp if it is
+// set. The run gets the ID -run, or one of its own; it does not start
+// beside the containers of any run but those of -beside. lab makes OUT's
 // triggers and refuses an OUT that has one. It creates the files put there,
 // empty, on the VMs, and keeps each UA's steps.jsonl so far in live/UA.
 // triggers.tsv has the times of each file by this machine's clock, while
@@ -50,7 +52,7 @@ limitations under the License.
 // Usage:
 //
 //	sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-limit 3m]
-//	sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-limit 3m]
+//	sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-rtp PORT] [-run ID] [-beside ID]... [-limit 3m]
 //	sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
 package main
 
@@ -72,7 +74,7 @@ import (
 )
 
 const usage = `usage: sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-limit 3m]
-       sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-limit 3m]
+       sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-rtp PORT] [-run ID] [-beside ID]... [-limit 3m]
        sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
 SSH_DIR is an absolute path.`
 
