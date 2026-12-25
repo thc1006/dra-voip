@@ -34,6 +34,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -169,6 +170,21 @@ func readyWait(s string) (time.Duration, error) {
 	return time.Duration(n) * time.Second, nil
 }
 
+// notReady returns the failed checks in body, a reply of /readyz, or body
+// if it lists none.
+func notReady(body string) string {
+	var failed []string
+	for line := range strings.Lines(body) {
+		if check, ok := strings.CutPrefix(line, "[-]"); ok {
+			failed = append(failed, strings.TrimSpace(check))
+		}
+	}
+	if failed == nil {
+		return body
+	}
+	return strings.Join(failed, "; ")
+}
+
 // startOnce runs etcd and kube-apiserver from bin on ports, with the PKI in
 // dir, and waits until the apiserver is ready. If either exits first, it
 // stops the other and returns why.
@@ -222,7 +238,7 @@ func startOnce(t *testing.T, bin, dir string, admin, anon *tls.Config, ports []i
 			return e, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("kube-apiserver not ready after %s (DRAVOIP_APISERVER_WAIT sets the wait): %d %s", wait, code, body)
+			return nil, fmt.Errorf("kube-apiserver not ready after %s (DRAVOIP_APISERVER_WAIT sets the wait): %d %s", wait, code, notReady(string(body)))
 		}
 	}
 }
@@ -374,6 +390,17 @@ func TestReadyWait(t *testing.T) {
 	for _, s := range []string{"5m", "-1", "99999999"} {
 		if got, err := readyWait(s); err == nil {
 			t.Errorf("readyWait(%q) = %s, want an error", s, got)
+		}
+	}
+}
+
+func TestNotReady(t *testing.T) {
+	for body, want := range map[string]string{
+		"[+]ping ok\n[-]etcd failed: reason withheld\n[+]log ok\n[-]poststarthook/rbac/bootstrap-roles failed: reason withheld\nreadyz check failed\n": "etcd failed: reason withheld; poststarthook/rbac/bootstrap-roles failed: reason withheld",
+		"connection refused": "connection refused",
+	} {
+		if got := notReady(body); got != want {
+			t.Errorf("notReady(%q) = %q, want %q", body, got, want)
 		}
 	}
 }
