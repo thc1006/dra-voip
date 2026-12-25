@@ -389,7 +389,7 @@ func TestF02LabVariants(t *testing.T) {
 			if b, err := os.ReadFile(filepath.Join(out, "node-after.log")); err != nil || string(b) != tc.nodeLog {
 				t.Errorf("node-after.log = %q, %v; want %q", b, err, tc.nodeLog)
 			}
-			for _, f := range []string{"serial-worker-a.log", "node-pods-watch.json"} {
+			for _, f := range []string{"serial-worker-a.log", "node-pods-watch.json", "node-stream.log"} {
 				if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || len(b) == 0 {
 					t.Errorf("%s = %q, %v; want it written", f, b, err)
 				}
