@@ -220,12 +220,13 @@ samples() {
 }
 
 # kill_listed NODE FILE COMM JSON kills with SIGKILL the first process
-# named COMM in FILE, a listing of procs in OUT_DIR, only while its PID
-# still has the start ticks listed, and keeps in JSON the kill, the
-# node's time of it and its clock ticks after boot, read just before it.
+# named COMM to start of those in FILE, a listing of procs in OUT_DIR,
+# only while its PID still has the start ticks listed, and keeps in JSON
+# the kill, the node's time of it and its clock ticks after boot, read
+# just before it. A voip-relay that started later may be a readiness probe.
 kill_listed() {
   local pid ticks alive at now
-  read -r pid ticks <<<"$(awk -v c="$3" '$3 == c {print $1, $2; exit}' "$out/$2")"
+  read -r pid ticks <<<"$(awk -v c="$3" '$3 == c && (!pid || $2 < ticks) {pid = $1; ticks = $2} END {print pid, ticks}' "$out/$2")"
   read -r alive at now <<<"$(node_sh "$1" "read -r up _ </proc/uptime
 read -r st </proc/$pid/stat && f=(\${st##*) }) && [[ \${f[19]} == $ticks ]] && kill -9 $pid && a=true || a=false
 echo \$a \$(date +%s%N) \$((10#\${up/./} * \$(getconf CLK_TCK) / 100))")"

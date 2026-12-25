@@ -553,7 +553,8 @@ if [[ -z ${STAGE:-} ]]; then
   /bin/sleep 300 &
   read -r st <"/proc/$!/stat"
   f=(${st##*) })
-  echo "$! ${f[19]} sleep" >"$out/victim.txt"
+  # A younger process is listed first, as a probe may be.
+  printf '%s\n' "$$ $((f[19] + 1)) sleep" "$! ${f[19]} sleep" >"$out/victim.txt"
   kill_listed worker-x victim.txt sleep kill.json
   cut -d ' ' -f 22 /proc/self/stat >"$out/later.txt"
   # A holder that listens and one only bound, on ports below 32768, where
