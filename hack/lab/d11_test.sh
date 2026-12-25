@@ -140,7 +140,7 @@ printf '#!/bin/sh\necho []\n' >"$F/ip"
 cat >"$F/virsh" <<SH
 #!/bin/sh
 case \$* in
-*version) printf 'Using library: libvirt 11.3.0\\nRunning hypervisor: QEMU 10.0.2\\n' ;;
+"-c qemu:///system version") printf 'Using library: libvirt 11.3.0\\nRunning hypervisor: QEMU 10.0.2\\n' ;;
 *) echo virsh >>"$T/calls"; touch "$T/reset"; rm -f "$T/hold" ;;
 esac
 SH
@@ -308,8 +308,10 @@ want="10.78.0.11 9500 2000 $T/serving/record/g2/clock/probe-cp.txt
   { echo "FAIL: serving: clock probes $(cat "$T/probe.args")" >&2; fails=$((fails + 1)); }
 n=$(cat "$T/serving/after/relay-1-containers.txt" 2>/dev/null)
 [[ $n == 1 ]] || { echo "FAIL: serving: relay-1's containers of this boot: got '$n', want 1" >&2; fails=$((fails + 1)); }
-v=$(cat "$T/serving/lab/before/libvirt-version.txt" "$T/serving/lab/before/qemu-version.txt" 2>/dev/null | tr '\n' ' ')
+v=$(cat "$T/serving/lab/before/libvirt-version.txt" "$T/serving/lab/before/qemu-version.txt" 2>/dev/null | tr '\n' ' ' || true)
 [[ $v == "11.3.0 10.0.2 " ]] || { echo "FAIL: serving: libvirt and QEMU: got '$v', want 11.3.0 10.0.2" >&2; fails=$((fails + 1)); }
+n=$(wc -l 2>/dev/null <"$T/serving/lab/before/cpu-model.txt" || true)
+[[ $n == 1 ]] || { echo "FAIL: serving: cpu-model.txt has '$n' lines, want 1" >&2; fails=$((fails + 1)); }
 # A call 2 that ended before the reset is recorded so.
 serving ended
 ((rc == 0)) || { echo "FAIL: serving ended: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
