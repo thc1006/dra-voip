@@ -288,6 +288,7 @@ type scriptedCall struct {
 	doneB      chan error
 	cancel     context.CancelFunc // stops both UAs
 	stopCaller context.CancelFunc
+	stopCallee context.CancelFunc
 	caller     *net.UDPAddr // its SIP address
 }
 
@@ -299,12 +300,13 @@ func startCall(t *testing.T, steps, calleeSteps []Step, refuse func(Msg) string)
 	ctx, cancel := context.WithCancel(t.Context())
 	uas := map[string]*net.UDPAddr{"ua-a": sipA.LocalAddr().(*net.UDPAddr), "ua-b": sipB.LocalAddr().(*net.UDPAddr)}
 	c := scriptedCall{newFakeProxy(t, uas, refuse),
-		t.TempDir(), t.TempDir(), make(chan error, 1), make(chan error, 1), cancel, nil, sipA.LocalAddr().(*net.UDPAddr)}
+		t.TempDir(), t.TempDir(), make(chan error, 1), make(chan error, 1), cancel, nil, nil, sipA.LocalAddr().(*net.UDPAddr)}
 	callerCtx, stopCaller := context.WithCancel(ctx)
-	c.stopCaller = stopCaller
+	calleeCtx, stopCallee := context.WithCancel(ctx)
+	c.stopCaller, c.stopCallee = stopCaller, stopCallee
 	caller := Call{User: "ua-a", Proxy: c.proxy.addr().AddrPort(), Play: playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: 8192, Seconds: 60}, Steps: steps}
 	callee := Call{User: "ua-b", Proxy: c.proxy.addr().AddrPort(), Play: playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 60}, Steps: calleeSteps}
-	go func() { c.doneB <- callee.run(ctx, sipB, rtpB, c.outB) }()
+	go func() { c.doneB <- callee.run(calleeCtx, sipB, rtpB, c.outB) }()
 	go func() { c.doneA <- caller.run(callerCtx, sipA, rtpA, c.outA) }()
 	return c
 }
@@ -684,6 +686,83 @@ func TestInviteRefused(t *testing.T) {
 		if s := steps(t, p.out); got != tc.want || len(s) != 1 || s[0].Result != "SIP/2.0 "+tc.status {
 			t.Errorf("INVITE answered %s: run = %q, steps %+v; want %q and that result", tc.status, got, s, tc.want)
 		}
+	}
+}
+
+// The callee sends its refusal again until the ACK, and ends without one
+// at Timer H.
+func TestRejectUntilAck(t *testing.T) {
+	for _, acked := range []bool{true, false} {
+		a, sip, rtpB, out := UA{listen(t), io.Discard}, listen(t), listen(t), t.TempDir()
+		callee := Call{User: "ua-b", Play: playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 60},
+			Steps: []Step{{ID: "busy", Action: "reject", Code: 486}}, t1: 20 * time.Millisecond}
+		done := make(chan error, 1)
+		go func() { done <- callee.run(t.Context(), sip, rtpB, out) }()
+		b := sip.LocalAddr().(*net.UDPAddr)
+		inv := firstInvite{user: "ua-a", addr: a.Conn.LocalAddr().(*net.UDPAddr).AddrPort(), to: "sip:ua-b@127.0.0.1", proxy: b.AddrPort(),
+			callID: "c1", tag: "1", branch: "z9hG4bKi", cseq: 1, sdp: SDP("127.0.0.1")}.msg()
+		if err := a.Send(inv, b); err != nil {
+			t.Fatal(err)
+		}
+		var got Msg
+		for i := range 3 {
+			var err error
+			if got, _, err = a.Recv(10*time.Second, Is("INVITE", true)); err != nil || got.Start != "SIP/2.0 486 Busy Here" {
+				t.Fatalf("copy %d of the 486: got %q, %v", i+1, got.Start, err)
+			}
+		}
+		if acked {
+			if err := a.Send(sameTxn(inv, "ACK", got.Get("to")), b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		select {
+		case err := <-done:
+			if s := steps(t, out); err != nil || len(s) != 1 || s[0].Result != "SIP/2.0 486 Busy Here" {
+				t.Errorf("ACK sent %t: run = %v, steps %+v; want the reject step met", acked, err, s)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("ACK sent %t: the callee did not end", acked)
+		}
+	}
+}
+
+func TestRejectStep(t *testing.T) {
+	reject := []Step{{ID: "busy", Action: "reject", Code: 486, Delay: 300 * time.Millisecond}}
+	to := Step{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", Code: 486}
+	c := startCall(t, []Step{to}, reject, func(Msg) string { return "" })
+	errA, errB := c.wait(t)
+	a, b := steps(t, c.outA), steps(t, c.outB)
+	if errA != nil || errB != nil || len(a) != 1 || len(b) != 1 || a[0].Result != "SIP/2.0 486 Busy Here" || b[0].Result != "SIP/2.0 486 Busy Here" {
+		t.Errorf("run = %v at the caller, %v at the callee, steps %+v and %+v; want both met by the 486", errA, errB, a, b)
+	}
+	log := strings.Join(fileLines(t, filepath.Join(c.outB, "sip.log")), "\n")
+	if ring, busy, ack := strings.Index(log, "180 Ringing"), strings.Index(log, "486 Busy Here"), strings.Index(log, "recv ACK "); ring < 0 || busy < ring || ack < busy {
+		t.Errorf("the callee's sip.log\n%s\nwant a 180, the 486 and its ACK", log)
+	}
+	if len(a) == 1 && a[0].End.Sub(a[0].Start) < reject[0].Delay {
+		t.Errorf("refused after %v, want at least %v", a[0].End.Sub(a[0].Start), reject[0].Delay)
+	}
+
+	// A CANCEL before the refusal ends the call, and fails the step.
+	reject[0].Delay = time.Minute
+	to.Code, to.Cancel = 487, "ringing"
+	c = startCall(t, []Step{to}, reject, func(Msg) string { return "" })
+	errA, errB = c.wait(t)
+	if b := steps(t, c.outB); errA != nil || errB == nil || len(b) != 1 || b[0].Result != "canceled" {
+		t.Errorf("run = %v at the caller, %v at the callee, steps %+v; want the reject step canceled", errA, errB, b)
+	}
+
+	// So does a stop, with a 480.
+	to.Code, to.Cancel = 480, ""
+	c = startCall(t, []Step{to}, reject, func(Msg) string { return "" })
+	waitFor(t, "the 180 at the caller", func() bool {
+		return strings.Contains(strings.Join(fileLines(t, filepath.Join(c.outA, "sip.log")), "\n"), "180 Ringing")
+	})
+	c.stopCallee()
+	errA, errB = c.wait(t)
+	if b := steps(t, c.outB); errA != nil || errB == nil || len(b) != 1 || b[0].Result != "stopped" {
+		t.Errorf("run = %v at the caller, %v at the callee, steps %+v; want the reject step stopped", errA, errB, b)
 	}
 }
 
