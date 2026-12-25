@@ -28,10 +28,12 @@ import (
 
 // Handover is what worker-a's dra-voip-node recorded of a handover of
 // Block to the relay of claim New, in each of its processes of one boot.
+// When Waits is set, New must still wait for Block at the record's end.
 type Handover struct {
 	Record []events.Event `json:"-"`
 	Block  string         `json:"block"`
 	New    string         `json:"new"`
+	Waits  bool           `json:"-"`
 }
 
 // whole returns the boottime up to which no process of record lost an
@@ -72,7 +74,8 @@ func whole(record []events.Event) (int64, string) {
 // record that runs from each process's first event without a lost one,
 // and up to the last event of a process that wrote no stop before the
 // next; a step after that part, or not in the record, voids it. A record
-// of two boots voids it.
+// of two boots voids it. When New must still wait, only a lost event
+// voids a step that is not in the record.
 func Order(h Handover) g1.Observation {
 	var fails, voids []string
 	var cleanings, availables []int64
@@ -109,6 +112,9 @@ func Order(h Handover) g1.Observation {
 		at   int64
 	}{{"Prepare", prepared}, {"AuthorizeStart", authorized}} {
 		switch {
+		case step.at == 0 && h.Waits && lost == "":
+		case step.at == 0 && h.Waits:
+			voids = append(voids, fmt.Sprintf("the record may lack a %s of claim %s: %s", step.name, h.New, lost))
 		case step.at == 0:
 			voids = append(voids, fmt.Sprintf("the record has no %s of claim %s that succeeded", step.name, h.New))
 		case step.at > complete:

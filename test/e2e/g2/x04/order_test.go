@@ -115,4 +115,20 @@ func TestOrder(t *testing.T) {
 			}
 		})
 	}
+	// C still waits at the end, as in stale-sender.
+	quarantined := append(slices.Clone(before), state("p2", 30, "b-1", "Quarantined"), state("p2", 40, "b-2", "Cleaning"), state("p2", 45, "b-2", "Cooling"))
+	for _, tc := range []struct {
+		name   string
+		record []events.Event
+		want   string
+	}{
+		{"never prepared", record(quarantined...), "holds"},
+		{"prepared", record(append(quarantined, prepare("p2", 60, "c"))...), "fail"},
+		{"authorized", record(append(quarantined, authorize("p2", 60, "c", "OK"))...), "fail"},
+		{"an event lost", lose(record(quarantined...), len(before)+1), "void"},
+	} {
+		if o := Order(Handover{Record: tc.record, Block: "b-1", New: "c", Waits: true}); string(o.Result) != tc.want {
+			t.Errorf("Order() with C waiting, %s = %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
 }

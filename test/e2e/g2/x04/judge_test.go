@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
@@ -83,6 +84,17 @@ func TestJudgeX04(t *testing.T) {
 	if obs, err := JudgeX04(dir, "main"); err != nil || len(obs) != 10 || obs[2].Result != "void" {
 		t.Errorf("JudgeX04() without row 20 = %+v, %v; want x04-records void", obs, err)
 	}
+	// stale-sender places no call c, and C still waits at its end.
+	stale := writeRun(t, record(cleaning), nil)
+	labfake.WriteFiles(t, map[string]string{filepath.Join(stale, "handover.json"): `{"block": "b-1", "new": "c", "old": "` + claimA + `", "oldEpoch": "` + epochA + `"}`,
+		filepath.Join(stale, "steps.txt"): stepsLog("0")})
+	if obs, err := JudgeX04(stale, "stale-sender"); err != nil || len(obs) != 10 || obs[1].Result != "holds" {
+		t.Errorf("JudgeX04() of stale-sender without call c = %+v, %v; want 10 observations, x04-order holds", obs, err)
+	}
+	// In main C must not wait.
+	if obs, err := JudgeX04(stale, "main"); err != nil || obs[1].Result != "void" {
+		t.Errorf("JudgeX04() of main without a Prepare of C = %+v, %v; want x04-order void", obs, err)
+	}
 	// The replay variant does not restart the node.
 	if obs, err := JudgeX04(dir, "replay"); err != nil || len(obs) != 7 {
 		t.Errorf("JudgeX04() of the replay variant = %+v, %v; want 7 observations", obs, err)
@@ -90,8 +102,8 @@ func TestJudgeX04(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "handover.json"), []byte(`{"block": "b-1", "call": "call-c"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if obs, err := JudgeX04(dir, "main"); err == nil {
-		t.Errorf("JudgeX04() with no claim in handover.json = %+v, nil; want an error", obs)
+	if obs, err := JudgeX04(dir, "main"); err == nil || !strings.Contains(err.Error(), "names no block or claim") {
+		t.Errorf("JudgeX04() with no claim in handover.json = %+v, %v; want an error that names it", obs, err)
 	}
 	dir = writeRun(t, nil, nil)
 	if err := os.Remove(filepath.Join(dir, "handover.json")); err != nil {
