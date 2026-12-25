@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,7 +33,10 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-const eoPath = "/apis/dra.voip/v1alpha1/endpointownerships"
+const (
+	eoPath     = "/apis/dra.voip/v1alpha1/endpointownerships"
+	answerDate = "Wed, 21 Oct 2015 07:28:00 GMT"
+)
 
 // apiServer serves one record at resourceVersion 7 and the watch events
 // in watch; it records each request's method, path, query and body.
@@ -44,6 +48,7 @@ func apiServer(t *testing.T, noDate bool, watch ...string) (*External, *[]string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		got = append(got, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery+" "+string(b))
+		w.Header().Set("Date", answerDate)
 		if noDate {
 			w.Header()["Date"] = nil
 		}
@@ -74,8 +79,8 @@ func TestExternalGetDate(t *testing.T) {
 	if err != nil || eo.ResourceVersion != "7" {
 		t.Fatalf("Get = %+v, %v; want resourceVersion 7", eo, err)
 	}
-	if d := time.Since(date); d < -time.Second || d > 2*time.Second {
-		t.Errorf("Date %v is not the answer's, %v ago", date, d)
+	if got := date.UTC().Format(http.TimeFormat); got != answerDate {
+		t.Errorf("Date %s, want the answer's %s", got, answerDate)
 	}
 	x, _ = apiServer(t, true)
 	if _, _, err := x.Get(t.Context(), testRecord); err == nil {
@@ -98,24 +103,41 @@ func TestExternalUpdateStatusAtRV(t *testing.T) {
 	}
 }
 
+// atOnce answers each request with an empty record and takes no time.
+type atOnce struct{}
+
+func (atOnce) RoundTrip(*http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	w.Header().Set("Date", answerDate)
+	w.Header().Set("Content-Type", "application/json")
+	_, err := w.WriteString(`{"apiVersion":"dra.voip/v1alpha1","kind":"EndpointOwnership"}`)
+	return w.Result(), err
+}
+
 // TestExternalBurstCAS sends a CAS after the 66 other record requests a
 // lab worker made in 11 s to cool four blocks and to prepare and start
-// four relays. The CAS must not wait for the client's rate limiter.
+// four relays. None may wait for the client's rate limiter, the only
+// thing here that takes time on the bubble's clock.
 func TestExternalBurstCAS(t *testing.T) {
-	x, _ := apiServer(t, false)
-	for range 66 {
-		if _, _, err := x.Get(t.Context(), testRecord); err != nil {
+	synctest.Test(t, func(t *testing.T) {
+		x, err := NewExternal(&rest.Config{Host: "http://api.invalid", Transport: atOnce{}})
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	eo := &v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: testRecord}}
-	start := time.Now()
-	if _, err := x.UpdateStatus(t.Context(), eo, "7"); err != nil {
-		t.Fatal(err)
-	}
-	if d := time.Since(start); d > 100*time.Millisecond {
-		t.Errorf("CAS after 66 requests took %v, want under 100ms", d)
-	}
+		start := time.Now()
+		for range 66 {
+			if _, _, err := x.Get(t.Context(), testRecord); err != nil {
+				t.Fatal(err)
+			}
+		}
+		eo := &v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: testRecord}}
+		if _, err := x.UpdateStatus(t.Context(), eo, "7"); err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d != 0 {
+			t.Errorf("66 requests and a CAS waited %v, want no wait", d)
+		}
+	})
 }
 
 func TestExternalWatchOneRecord(t *testing.T) {
