@@ -87,21 +87,39 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 	r.Files = append(r.Files, runjson.File{ID: "analysis", Kind: "analysis", Path: analysis.File, SHA256: runjson.SHA256(sum), Bytes: n})
 	r.Files = append(r.Files, files...)
 	r.G2 = rec
-	v, err := finalVerdict(dir)
+	facts, parts, err := environment(dir, r)
 	if err != nil {
 		return r, err
-	}
-	facts, parts := labFacts(r, v)
-	parts = append(parts, netemChecks(dir, r)...)
-	// run.json needs this record of G0's runs alone.
-	if r.Kamailio == nil {
-		parts = append(parts, "observation-requirement/kamailio-record: run.json has no kamailio record, which comes from logs/kamailio-check.log")
 	}
 	r.Verdict = g2.Verdict(r, facts, "judgment")
 	if r.Verdict.Value == "PASS" && len(parts) > 0 {
 		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: parts}
 	}
 	return r, g0a.WriteRunJSON(dir, r)
+}
+
+// environment is why the lab may not count r in dir: its facts, and the
+// failed parts of its verdict with a netem that did not hold and a missing
+// Kamailio record.
+func environment(dir string, r runjson.Run) (facts, parts []runjson.Reason, err error) {
+	v, err := finalVerdict(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	facts, parts = labFacts(r, v)
+	parts = append(parts, netemChecks(dir, r)...)
+	// run.json needs this record of G0's runs alone.
+	if r.Kamailio == nil {
+		parts = append(parts, "observation-requirement/kamailio-record: run.json has no kamailio record, which comes from logs/kamailio-check.log")
+	}
+	return facts, parts, nil
+}
+
+// Environment returns why the environment of the judged formal run r in
+// dir did not hold. r's verdict does not say so when r failed.
+func Environment(dir string, r runjson.Run) ([]runjson.Reason, error) {
+	facts, parts, err := environment(dir, r)
+	return slices.Concat(facts, parts), err
 }
 
 // idleJudgments are, for each tap of r in dir that was to stay idle,

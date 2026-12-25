@@ -184,6 +184,23 @@ func TestJudgeFormal(t *testing.T) {
 	}
 }
 
+// A run that failed for its content still says that its netem did not hold.
+func TestEnvironment(t *testing.T) {
+	from, to := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 10, 8, 3, 0, 0, time.UTC)
+	failed := runjson.Judgment{ID: "path-drained", Kind: "path", Result: "fail", Reasons: []runjson.Reason{"content/path-drained: quarantined"},
+		EvidenceFrom: &from, EvidenceTo: &to}
+	for drops, want := range []string{"[]", "[execution/netem: lm-ua-2: netem sent 10 datagrams after the calibration, dropped 1"} {
+		dir := formalDir(t, "", "{}", drops)
+		r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{failed}, nil, nil)
+		if err != nil || r.Verdict.Value != "FAIL" {
+			t.Fatalf("JudgeFormal() = %+v, %v; want FAIL", r.Verdict, err)
+		}
+		if why, err := Environment(dir, r); err != nil || !strings.HasPrefix(fmt.Sprint(why), want) {
+			t.Errorf("%d datagrams dropped: Environment() = %q, %v; want %q", drops, why, err, want)
+		}
+	}
+}
+
 // TestJudgeFormalStealWindow judges a formal run with a steal window in
 // the span of a failed path check, which names it.
 func TestJudgeFormalStealWindow(t *testing.T) {
@@ -354,5 +371,8 @@ func TestJudgeFormalNoKamailio(t *testing.T) {
 	r, err = JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained}, files, nil)
 	if err != nil || r.Verdict.Value != "FAIL" {
 		t.Errorf("without the record, not drained: verdict %+v, %v; want FAIL", r.Verdict, err)
+	}
+	if why, err := Environment(dir, r); err != nil || !strings.Contains(fmt.Sprint(why), "kamailio-record") {
+		t.Errorf("without the record, not drained: Environment() = %q, %v; want the record named", why, err)
 	}
 }

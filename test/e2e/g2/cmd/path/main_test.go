@@ -429,6 +429,63 @@ func TestFormalEmptyKamailioLog(t *testing.T) {
 	}
 }
 
+// fakeJudge makes the judge return lab-formal.json with an rtcp judgment,
+// the path judgments it was given and their verdict, in an environment
+// that did not hold for why.
+func fakeJudge(t *testing.T, verdict func([]runjson.Judgment) *runjson.Verdict, why []runjson.Reason) {
+	t.Helper()
+	b, err := os.ReadFile("../../../../media/runjson/testdata/lab-formal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldJudge, oldEnvironment := judgeRun, environmentOf
+	t.Cleanup(func() { judgeRun, environmentOf = oldJudge, oldEnvironment })
+	environmentOf = func(string, runjson.Run) ([]runjson.Reason, error) { return why, nil }
+	judgeRun = func(_ string, _ oracle.Params, js []runjson.Judgment, files []runjson.File, rec *runjson.G2) (runjson.Run, error) {
+		r, err := runjson.Decode(bytes.NewReader(b))
+		if err != nil {
+			return r, err
+		}
+		j := r.Judgments[0]
+		j.ID, j.Kind = "rtcp-1", "rtcp"
+		j.MaintenanceSensitive = runjson.Sensitive(j)
+		// A formal run of G2 files its bridge capture, on which path judgments rest.
+		bridge := runjson.File{ID: "bridge-pcap", Kind: "pcap", Path: "capture/bridge.pcap", SHA256: runjson.SHA256(strings.Repeat("ab", 32)), Bytes: 1}
+		r.Judgments, r.Files, r.G2 = slices.Concat(r.Judgments, []runjson.Judgment{j}, js), slices.Concat(r.Files, files, []runjson.File{bridge}), rec
+		r.Verdict = verdict(js)
+		return r, nil
+	}
+}
+
+// A run that M01's call also makes does not pass in an environment that
+// did not hold, even when M01 failed for its content.
+func TestJudgeFormalEnvironment(t *testing.T) {
+	failed := func([]runjson.Judgment) *runjson.Verdict {
+		return &runjson.Verdict{Value: "FAIL", Cause: "unknown", Reasons: []runjson.Reason{"content/sdp: no telephone-event"}}
+	}
+	netem := []runjson.Reason{"execution/netem: the calibration did not hold"}
+	for _, tc := range []struct {
+		why   []runjson.Reason
+		m02   runjson.VerdictValue
+		cause runjson.Cause
+	}{{nil, "PASS", ""}, {netem, "INVALID", "environment"}} {
+		dir, _ := recordRun(t, "sha256:"+strings.Repeat("7", 64), "1(7) NOTICE: <script>: G2-READY\n")
+		fakeJudge(t, failed, tc.why)
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); code != 1 || !strings.HasPrefix(stdout.String(), "path: FAIL") {
+			t.Fatalf("judge -formal = %d, stdout %q, stderr %q; want 1 and M01's FAIL", code, stdout.String(), stderr.String())
+		}
+		if v := readRun(t, filepath.Join(dir, "m02")).Verdict; v.Value != tc.m02 || v.Cause != tc.cause || !slices.Equal(v.Reasons, tc.why) {
+			t.Errorf("environment %q: M02's verdict %+v, want %s", tc.why, v, tc.m02)
+		}
+		for _, sub := range []string{"m15", "m21", "ng01"} {
+			if v := readRun(t, filepath.Join(dir, sub)).Verdict; v.Value == "PASS" {
+				t.Errorf("environment %q: %s passed", tc.why, sub)
+			}
+		}
+	}
+}
+
 // An M01 run whose Kamailio log is missing is judged INVALID with a G2
 // record without counts. Its M02 and NG01 runs, without that record, and
 // its M21 run, with the record and the void guards, are written all the
@@ -438,27 +495,10 @@ func TestJudgeFormalUncounted(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "summary", "kamailio-kamailio.log")); err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile("../../../../media/runjson/testdata/lab-formal.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := judgeRun
-	t.Cleanup(func() { judgeRun = old })
-	judgeRun = func(_ string, _ oracle.Params, js []runjson.Judgment, files []runjson.File, rec *runjson.G2) (runjson.Run, error) {
-		r, err := runjson.Decode(bytes.NewReader(b))
-		if err != nil {
-			return r, err
-		}
-		j := r.Judgments[0]
-		j.ID, j.Kind = "rtcp-1", "rtcp"
-		j.MaintenanceSensitive = runjson.Sensitive(j)
+	fakeJudge(t, func(js []runjson.Judgment) *runjson.Verdict {
 		guards := js[slices.IndexFunc(js, func(j runjson.Judgment) bool { return j.ID == "path-kamailio-guards" })]
-		// A formal run of G2 files its bridge capture, on which path judgments rest.
-		bridge := runjson.File{ID: "bridge-pcap", Kind: "pcap", Path: "capture/bridge.pcap", SHA256: runjson.SHA256(strings.Repeat("ab", 32)), Bytes: 1}
-		r.Judgments, r.Files, r.G2 = slices.Concat(r.Judgments, []runjson.Judgment{j}, js), slices.Concat(r.Files, files, []runjson.File{bridge}), rec
-		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: guards.Reasons}
-		return r, nil
-	}
+		return &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: guards.Reasons}
+	}, nil)
 	var stdout, stderr bytes.Buffer
 	if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); code != 1 || !strings.Contains(stdout.String(), "INVALID") {
 		t.Fatalf("judge -formal = %d, stdout %q, stderr %q; want 1 and INVALID", code, stdout.String(), stderr.String())
