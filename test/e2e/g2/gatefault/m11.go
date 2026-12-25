@@ -176,7 +176,7 @@ func M11OnePoint(r Raced) g1.Observation {
 	// The gate owes no delete for an offer that it did not take.
 	taken := seen[r.X] || slices.ContainsFunc(r.Journal, func(j journal.Record) bool { return j.CallID == r.X })
 	if taken && sealedEarly(r.Gate, r.GateErr == nil, r.Journal, r.X) {
-		fails = append(fails, "the journal is sealed before "+r.X+"'s accepted delete")
+		fails = append(fails, "the journal is sealed before "+r.X+" ended")
 	}
 	if r.JournalCut != nil {
 		voids = append(voids, r.JournalCut.Error())

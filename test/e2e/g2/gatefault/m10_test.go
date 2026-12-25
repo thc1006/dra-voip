@@ -87,7 +87,7 @@ func TestBarrierCalls(t *testing.T) {
 	l.Gate = append(l.Gate, capture.UDP{At: ms(60), Payload: ng("k7", "command", "offer", "call-id", "c9")})
 	for _, calls := range [][]string{{"a1", "c9"}, {"c9", "a1"}} {
 		o := Barrier("m05-barrier", l, calls...)
-		if want := "acceptance-limit/m05-barrier: the journal is sealed before c9's accepted delete"; o.Result != "fail" || !slices.Contains(o.Reasons, runjson.Reason(want)) {
+		if want := "acceptance-limit/m05-barrier: the journal is sealed before c9 ended"; o.Result != "fail" || !slices.Contains(o.Reasons, runjson.Reason(want)) {
 			t.Errorf("Barrier of %q, c9 never deleted = %+v, want it failed with %q", calls, o, want)
 		}
 	}
@@ -173,6 +173,15 @@ func TestM10(t *testing.T) {
 	forwarded := func(l *Late) {
 		l.Backend[0].Messages = append(l.Backend[0].Messages, ngstream.Message{Cookie: "e-12", Value: map[string]any{"command": "offer", "call-id": "x1"}})
 	}
+	// queried is RTPengine's answer to a query for call: it has no such call.
+	queried := func(l *Late, call string) {
+		l.Backend[0].Messages = append(l.Backend[0].Messages, ngstream.Message{Cookie: "e-20", Value: map[string]any{"command": "query", "call-id": call}})
+		l.Backend[1].Messages = append(l.Backend[1].Messages, ngstream.Message{Cookie: "e-20", Value: map[string]any{"result": "error", "error-reason": "Unknown call-id"}})
+	}
+	dropped := func(l *Late) {
+		queried(l, "a1")
+		l.Journal = []journal.Record{{Kind: journal.Dropped, CallID: "a1", Result: "error"}, {Kind: journal.Seal}}
+	}
 	for _, tc := range []struct {
 		name, verdict, reason string
 		mod                   func(l *Late)
@@ -206,6 +215,49 @@ func TestM10(t *testing.T) {
 		}},
 		{"A's delete by the gate", "PASS", "", func(l *Late) { l.Journal[0].ID, l.Journal[1].ID = "", "" }},
 		{"another call's delete by the gate", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].ID, l.Journal[1].CallID = "", "c9" }},
+		{"A's delete warned, then gone", "INVALID", "RTPengine dropped a1 before its delete", func(l *Late) {
+			queried(l, "a1")
+			l.Journal[1].Warning = true
+			l.Journal = slices.Insert(l.Journal, 2, journal.Record{Kind: journal.Gone, CallID: "a1", Result: "error"})
+			l.Journal = slices.Insert(l.Journal, 0, journal.Record{Kind: journal.Reply, ID: "r8", CallID: "a1", Result: "ok"})
+		}},
+		{"A's delete timed out, then gone", "PASS", "", func(l *Late) {
+			queried(l, "a1")
+			l.Journal[1] = journal.Record{Kind: journal.Unknown, ID: "r9", CallID: "a1"}
+			l.Journal = slices.Insert(l.Journal, 2, journal.Record{Kind: journal.Gone, CallID: "a1", Result: "error"})
+		}},
+		{"A dropped by RTPengine", "INVALID", "RTPengine dropped a1 before its delete", dropped},
+		{"A dropped, no query for it", "FAIL", "never answered that to a query", func(l *Late) {
+			dropped(l)
+			l.Backend[0].Messages = l.Backend[0].Messages[:1]
+		}},
+		{"A dropped, only another call queried", "FAIL", "never answered that to a query", func(l *Late) {
+			dropped(l)
+			l.Backend[0].Messages[1].Value["call-id"] = "c9"
+		}},
+		{"A dropped, but RTPengine still had it", "FAIL", "never answered that to a query", func(l *Late) {
+			dropped(l)
+			l.Backend[1].Messages[1].Value = map[string]any{"result": "ok"}
+		}},
+		{"A gone after a time-out, no query for it", "FAIL", "never answered that to a query", func(l *Late) {
+			l.Journal[1] = journal.Record{Kind: journal.Unknown, ID: "r9", CallID: "a1"}
+			l.Journal = slices.Insert(l.Journal, 2, journal.Record{Kind: journal.Gone, CallID: "a1", Result: "error"})
+		}},
+		{"A dropped, the query lost", "INVALID", "backend.pcap cannot confirm that RTPengine dropped a1: 1 dropped", func(l *Late) {
+			dropped(l)
+			l.Backend, l.BackendErr = nil, errors.New("1 dropped")
+		}},
+		{"A dropped, X forwarded", "FAIL", "carries x1 under cookie e-12", func(l *Late) { dropped(l); forwarded(l) }},
+		{"A dropped, X journaled", "FAIL", "a record of x1", func(l *Late) {
+			dropped(l)
+			l.Journal = append(l.Journal, journal.Record{Kind: journal.Request, CallID: "x1"})
+		}},
+		{"another call gone and dropped", "FAIL", "sealed before a1", func(l *Late) {
+			l.Journal = []journal.Record{{Kind: journal.Gone, CallID: "c9"}, {Kind: journal.Dropped, CallID: "c9"}, {Kind: journal.Seal}}
+		}},
+		{"A gone after the seal", "FAIL", "sealed before a1", func(l *Late) {
+			l.Journal = []journal.Record{{Kind: journal.Seal}, {Kind: journal.Gone, CallID: "a1"}}
+		}},
 		{"A's delete by the gate, warned", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].ID, l.Journal[1].Warning = "", true }},
 		{"gate.pcap unreadable", "INVALID", "captures: gate", func(l *Late) { l.Gate, l.GateErr = nil, errors.New("gate.pcap: cut") }},
 		{"forwarded", "FAIL", "carries x1 under cookie e-12", forwarded},

@@ -221,11 +221,12 @@ func droppedEarly(j []journal.Record, call string) bool {
 }
 
 // Barrier judges kind, m10-barrier in M10: the journal is sealed only
-// after the accepted delete of each of calls that R had, and the drain
+// after each of calls that R had ended, as sealedEarly says, and the drain
 // ends only after X's refusal, if X was held over the cutoff. Without a
 // whole capture of the gate's traffic, a delete that it may have lost does
-// not fail it, as another row voids the run. A journal that is not whole
-// voids it.
+// not fail it, as another row voids the run. The journal is the gate's own
+// word: its gone or dropped record of a call needs RTPengine's answer. A
+// journal that is not whole voids it.
 func Barrier(kind string, l Late, calls ...string) g1.Observation {
 	var fails, voids []string
 	if l.JournalCut != nil {
@@ -236,7 +237,13 @@ func Barrier(kind string, l Late, calls ...string) g1.Observation {
 		sent, _, _ := reply(l.Backend, call)
 		had := offered || sent.Value != nil || slices.ContainsFunc(l.Journal, func(r journal.Record) bool { return r.CallID == call })
 		if had && sealedEarly(l.Gate, l.GateErr == nil, l.Journal, call) {
-			fails = append(fails, "the journal is sealed before "+call+"'s accepted delete")
+			fails = append(fails, "the journal is sealed before "+call+" ended")
+		}
+		gone := slices.ContainsFunc(l.Journal, func(r journal.Record) bool {
+			return r.CallID == call && (r.Kind == journal.Gone || r.Kind == journal.Dropped)
+		})
+		if gone && l.BackendErr == nil && !unknown(l.Backend, call) {
+			fails = append(fails, "R's journal shows that RTPengine no longer had "+call+", but RTPengine never answered that to a query")
 		}
 	}
 	// An earlier refusal may be among the packets that gate.pcap lost.
@@ -252,8 +259,27 @@ func Barrier(kind string, l Late, calls ...string) g1.Observation {
 	return g1.NewObservation(kind, fails, voids)
 }
 
+// unknown reports whether RTPengine answered in backend that it does not
+// know call, to a query for it.
+func unknown(backend []ngstream.Direction, call string) bool {
+	var all []ngstream.Message
+	for _, d := range backend {
+		all = append(all, d.Messages...)
+	}
+	return slices.ContainsFunc(all, func(q ngstream.Message) bool {
+		return q.Value["command"] == "query" && q.Value["call-id"] == call &&
+			slices.ContainsFunc(all, func(r ngstream.Message) bool {
+				return r.Cookie == q.Cookie && r.Value["error-reason"] == "Unknown call-id"
+			})
+	})
+}
+
+// ends are the records that end their call beside an accepted delete:
+// RTPengine no longer has it, or it has no tombstone any more.
+var ends = []journal.Kind{journal.TombstoneClear, journal.Gone, journal.Dropped}
+
 // sealedEarly reports whether journal j has a seal but not before it the
-// end of call: the accepted reply to its delete, or its tombstone's clear.
+// end of call: the accepted reply to its delete, or one of ends.
 // The journal does not name commands: gate has the request ID of
 // Kamailio's delete, and only a delete of the gate's own has none. When
 // gate is not whole, no such reply is a sign of that only if gate has each
@@ -271,7 +297,7 @@ func sealedEarly(gate []capture.UDP, whole bool, j []journal.Record, call string
 	}
 	deleted := slices.IndexFunc(j, func(r journal.Record) bool {
 		own := r.CallID == call && r.ID == ""
-		return r.Kind == journal.TombstoneClear && r.CallID == call ||
+		return slices.Contains(ends, r.Kind) && r.CallID == call ||
 			r.Kind == journal.Reply && r.Result == "ok" && !r.Warning && (own || slices.Contains(ids, any(r.ID)))
 	})
 	s := slices.IndexFunc(j, func(r journal.Record) bool { return r.Kind == journal.Seal })
