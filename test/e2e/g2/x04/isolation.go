@@ -71,7 +71,7 @@ func Isolation(dir, variant string) (g1.Observation, error) {
 	if err != nil {
 		return g1.NewObservation("x04-a-c-isolation", nil, []string{fmt.Sprintf("worker-a's tap is not judged: %v", g0a.MaskText(dir, err.Error()))}), nil
 	}
-	cr, voids := captureHoles(dir, workerTap, st)
+	cr, voids := g2.CaptureHoles(dir, workerTap, st)
 	// Datagrams after a Cleaning or window that the other logs show still fail.
 	if errR != nil {
 		voids = append(voids, g0a.MaskText(dir, errR.Error()))
