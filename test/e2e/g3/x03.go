@@ -96,6 +96,25 @@ func X03Precondition(r Restart) g1.Observation {
 	return g1.NewObservation("x03-precondition", nil, voids)
 }
 
+// restarted reports whether voip-controller's one Pod is a new one after
+// the restart, or has a container that restarted.
+func restarted(r Restart) bool {
+	b, a := r.Before.Controllers, r.After.Controllers
+	return len(b) == 1 && len(a) == 1 && (a[0].UID != b[0].UID || restarts(a[0]) > restarts(b[0]))
+}
+
+// termKept returns why the restart need not raise the ControlTerm's term,
+// or "" when it must. ControllerWorks judges a new Pod that is not Ready.
+func termKept(r Restart) string {
+	switch {
+	case !restarted(r):
+		return "no restart of voip-controller's one Pod was seen, so no new term is expected"
+	case podReady(r.After.Controllers[0]) != corev1.ConditionTrue:
+		return "the new voip-controller is not Ready, so no new term is expected"
+	}
+	return ""
+}
+
 // ControllerWorks judges x03-controller-works: the new voip-controller is
 // Ready and at work. It leads when the chart gives it a Lease, and answers
 // witnesses of source none otherwise. Its log can end in kubelet's error,
@@ -282,7 +301,6 @@ func X03(dir string) ([]g1.Observation, error) {
 	}
 	// None of these depends on when the restart came.
 	kept := []g1.Observation{lossless("x03-media-unaffected", r.Call), ControllerWorks(r), RelaysKept(r), BlocksKept(r)}
-	var obs []g1.Observation
 	// A call on the lab's VMs, of a check or a formal run: x03lab.sh ran
 	// on the G2 path. Its files say so when run.json cannot be read.
 	lab := r.Call.Environment == "g0b" || r.Call.Environment == "lab"
@@ -295,11 +313,10 @@ func X03(dir string) ([]g1.Observation, error) {
 		if err != nil {
 			return nil, err
 		}
-		obs = append(obs, TermRaised(l))
-		kept = append(kept, FenceFirst(l), KamailioKept(l))
+		kept = append(kept, TermRaised(l, termKept(r)), FenceFirst(l), KamailioKept(l))
 	}
 	pre := besideFail(X03Precondition(r), "x03-restart", kept)
-	return append(append([]g1.Observation{pre}, obs...), kept...), nil
+	return append([]g1.Observation{pre}, kept...), nil
 }
 
 // readCluster reads the files that x03.sh wrote for when, before or after.
