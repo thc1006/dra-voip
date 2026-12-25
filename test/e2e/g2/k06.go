@@ -68,37 +68,32 @@ type SecondStart struct {
 // AuthorizeStart of the claim is refused with AlreadyAuthorized, as
 // answers judges; the claim keeps one RelayEpoch; its block goes to
 // Quarantined, with a BlockQuarantine for UnplannedEnd, and no later
-// event moves it; no RTPengine starts after the killed one; and once a
-// slice version taints the block's device Quarantined, every later one
-// does. No refusal, or a record that has a gap, or ends before the
-// BlockQuarantine or over 10 s before the window does, voids it; what is
-// there is judged with a gap too.
-func SecondStartAs(kind string, s SecondStart) g1.Observation {
+// event moves it, as blockQuarantined judges; no RTPengine starts after
+// the killed one; and once a slice version taints the block's device
+// Quarantined, every later one does. No refusal, or a record that has a
+// gap, or ends before the BlockQuarantine or over 10 s before the window
+// does, voids it; what is there is judged with a gap too.
+func SecondStartAs(kind string, setup Setup, s SecondStart) g1.Observation {
 	var fails, voids []string
 	uid := string(s.Claim.UID)
-	pool, block := claimDevice(s.Claim)
 	after, whole := sinceMark(s)
 	if !whole {
 		voids = append(voids, fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", s.Mark.Seq))
 	}
-	quarantined, moved := stayedQuarantined(after, block)
-	fails = append(fails, moved...)
-	wrong, unclear := answers(s, after)
-	fails, voids = append(fails, wrong...), append(voids, unclear...)
-	if whole && !quarantined {
-		f, v := notQuarantined(s.Record, s.Quarantines, block)
-		fails, voids = append(fails, f...), append(voids, v...)
-	}
-	if !slices.ContainsFunc(s.Quarantines, unplanned(block)) {
-		fails = append(fails, fmt.Sprintf("no BlockQuarantine names %s for UnplannedEnd", block))
-	}
+	f, v := blockQuarantined(setup, s, after, whole)
+	fails, voids = append(fails, f...), append(voids, v...)
+	f, v = answers(s, after)
+	fails, voids = append(fails, f...), append(voids, v...)
 	if n := len(slices.DeleteFunc(slices.Clone(s.Epochs), func(e v1alpha1.RelayEpoch) bool { return e.Spec.ClaimUID != uid })); n == 0 && !startSeen(s) {
 		voids = append(voids, fmt.Sprintf("claim %s has no RelayEpoch, and no start of it is seen authorized", uid))
 	} else if n != 1 {
 		fails = append(fails, fmt.Sprintf("claim %s has %d RelayEpochs, not 1", uid, n))
 	}
+	if s.Killed.Comm != "rtpengine" {
+		voids = append(voids, fmt.Sprintf("the kill named %q, so the samples do not tell a new rtpengine", s.Killed.Comm))
+	}
 	for _, p := range s.Samples {
-		if p.Comm == "rtpengine" && p.Ticks > s.Killed.Ticks {
+		if s.Killed.Comm == "rtpengine" && p.Comm == "rtpengine" && p.Ticks > s.Killed.Ticks {
 			fails = append(fails, fmt.Sprintf("rtpengine %d started at tick %d, after the killed one", p.PID, p.Ticks))
 			break
 		}
@@ -114,8 +109,50 @@ func SecondStartAs(kind string, s SecondStart) g1.Observation {
 	if end := time.Unix(0, last); end.Before(s.WindowEnd.Add(-10 * time.Second)) {
 		voids = append(voids, fmt.Sprintf("dra-voip-node's record ends at %s, before the window ends at %s", end, s.WindowEnd))
 	}
+	return g1.NewObservation(kind, fails, voids)
+}
+
+// blockQuarantined judges the block in after, the events since the mark,
+// and in the API. Out of Quarantined, or a slice without the taint again,
+// always fails. That it never got there fails only if the run shows an
+// unplanned end that asks for it, and voids otherwise.
+func blockQuarantined(setup Setup, s SecondStart, after []events.Event, whole bool) (fails, voids []string) {
+	var missing []string
+	pool, block := claimDevice(s.Claim)
+	quarantined, fails := stayedQuarantined(after, block)
+	if whole && !quarantined {
+		missing, voids = notQuarantined(s.Record, s.Quarantines, block)
+	}
+	if !slices.ContainsFunc(s.Quarantines, unplanned(block)) {
+		missing = append(missing, fmt.Sprintf("no BlockQuarantine names %s for UnplannedEnd", block))
+	}
 	f, v := keptTaint(s.Slices, pool, block, s.Whole)
-	return g1.NewObservation(kind, append(fails, f...), append(voids, v...))
+	voids = append(voids, v...)
+	if lost, _ := keptTaint(s.Slices, pool, block, false); len(lost) > 0 {
+		fails = append(fails, lost...)
+	} else {
+		missing = append(missing, f...)
+	}
+	if lacks := noUnplannedEnd(setup, s); lacks != "" && len(missing) > 0 {
+		return fails, append(voids, fmt.Sprintf("%s: %s", lacks, strings.Join(missing, "; ")))
+	}
+	return append(fails, missing...), voids
+}
+
+// noUnplannedEnd returns what the run lacks to show that the block had to
+// go to Quarantined, or "": the claim's block, a kill that hit a live
+// RTPengine, which runs only once the block is Serving, and a watch of
+// minWindow after it.
+func noUnplannedEnd(setup Setup, s SecondStart) string {
+	switch _, block := claimDevice(s.Claim); {
+	case block == "":
+		return "the claim does not name its block"
+	case !setup.Alive || s.Killed.Comm != "rtpengine":
+		return fmt.Sprintf("the kill did not hit a live rtpengine (alive %v, %q)", setup.Alive, s.Killed.Comm)
+	case setup.Window < minWindow:
+		return fmt.Sprintf("the run watched only %s", setup.Window)
+	}
+	return ""
 }
 
 // sinceMark returns the events of s's record after its mark, and whether
@@ -176,38 +213,11 @@ func answerFor(e events.Event, uid string) string {
 	return d.Result
 }
 
-// letGo reports whether s shows what fails whatever the setup: the
-// second start got a wrong answer or went through (the claim has a second
-// RelayEpoch, or an RTPengine started after the killed one), or the block
-// left Quarantined.
-func letGo(s SecondStart) bool {
-	uid := string(s.Claim.UID)
-	pool, block := claimDevice(s.Claim)
-	after, _ := sinceMark(s)
-	_, moved := stayedQuarantined(after, block)
-	wrong, _ := answers(s, after)
-	untainted, _ := keptTaint(s.Slices, pool, block, false) // false: no fail for a taint not seen
-	if len(moved) > 0 || len(wrong) > 0 || len(untainted) > 0 {
-		return true
-	}
-	epochs := 0
-	for _, e := range s.Epochs {
-		if e.Spec.ClaimUID == uid {
-			epochs++
-		}
-	}
-	return epochs > 1 || s.Killed.Comm == "rtpengine" && slices.ContainsFunc(s.Samples, func(p Process) bool { return p.Comm == "rtpengine" && p.Ticks > s.Killed.Ticks })
-}
-
-// judgeSecondStart judges case c's second start: c-precondition as
-// Restarted does, and kind as SecondStartAs does. The precondition is
-// left out when letGo has a reason to fail the run.
+// judgeSecondStart judges case c's second start: c-steps as Restarted
+// does, and kind as SecondStartAs does. c-steps is no precondition: what
+// kind sees wrong also fails when a step was not as planned.
 func judgeSecondStart(c, kind string, setup Setup, s SecondStart) []g1.Observation {
-	second := SecondStartAs(kind, s)
-	if letGo(s) {
-		return []g1.Observation{second}
-	}
-	return []g1.Observation{Restarted(c+"-precondition", setup, s), second}
+	return []g1.Observation{Restarted(c+"-steps", setup, s), SecondStartAs(kind, setup, s)}
 }
 
 // Setup is how a second start was set up: the binding of relay-pods
