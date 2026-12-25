@@ -17,9 +17,10 @@
 # Usage: hack/demo/demo_test.sh
 #
 # Runs hack/demo/demo.sh in a copy of the repository whose hack scripts are
-# fakes, with fake podman, docker, kubectl, go and sleep on PATH, so no
-# cluster or container is made. Each fake logs its arguments to
-# $FAKE_LOG/<name>. CONTAINER_RUNTIME=docker runs the demo with docker.
+# fakes, with fake podman, docker, kubectl and go on PATH and a sleep that
+# moves the clock on, so no cluster or container is made. Each fake logs its
+# arguments to $FAKE_LOG/<name>. CONTAINER_RUNTIME=docker runs the demo with
+# docker.
 # FAKE_FAIL=ready keeps the relay from being Ready, FAKE_FAIL=unallocated
 # leaves its claim without a device, FAKE_FAIL=laststate gives its watch
 # only a last state, FAKE_FAIL=gone keeps it from going away,
@@ -98,7 +99,18 @@ fake "$tmp/bin" go 'printf -- "---\nkind: EndpointOwnership\n---\napiVersion: v1
 # HEAD is c1; FAKE_DIRTY=1 gives the tree uncommitted changes.
 fake "$tmp/bin" git '[[ $3 != diff ]] || exit "${FAKE_DIRTY:-0}"
 echo c1'
-fake "$tmp/bin" sleep ''
+# demo.sh's sleep moves its clock on, so a wait that times out does not spin
+# until then. The fake watch of relay-1 writes in real time, so the wait for
+# it sleeps for real.
+cat >"$tmp/clock" <<'EOF'
+sleep() {
+  if [[ -n ${watcher:-} && ! -s $out/relay-watch.json ]]; then
+    "$REAL_SLEEP" 0.05
+  else
+    SECONDS=$((SECONDS + $1))
+  fi
+}
+EOF
 # The second lsmod finds nf_conntrack under FAKE_FAIL=modules.
 fake "$tmp/bin" lsmod 'printf "Module Size Used\nnf_tables 1 0\n"
 [[ $FAKE_FAIL != modules || $(wc -l <"$FAKE_LOG/lsmod") -lt 2 ]] || echo "nf_conntrack 1 0"'
@@ -193,7 +205,7 @@ run() { # ARGS...
   rm -rf "$tmp/log"
   mkdir "$tmp/log"
   rc=0
-  PATH=$tmp/bin:$PATH "$r/hack/demo/demo.sh" "$@" >/dev/null 2>"$tmp/err" || rc=$?
+  PATH=$tmp/bin:$PATH BASH_ENV=$tmp/clock "$r/hack/demo/demo.sh" "$@" >/dev/null 2>"$tmp/err" || rc=$?
   err=$(<"$tmp/err")
 }
 check() { # NAME COMMAND...
@@ -444,7 +456,7 @@ check "a script that sources demo runs no demo" test -z "$(ls "$tmp/log")"
 repo
 rm -rf "$tmp/log" && mkdir "$tmp/log"
 rc=0
-PATH=$tmp/bin:$PATH KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json \
+PATH=$tmp/bin:$PATH BASH_ENV=$tmp/clock KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json \
   bash -c '. "$1" "$2" && up 2' sourcing "$r/hack/demo/demo.sh" "$tmp/out" >/dev/null 2>&1 || rc=$?
 check "up 2 succeeds" test "$rc" -eq 0
 check "up 2 makes two blocks on each worker" logged go "run ./hack/demo/manifests -seed 0 -blocks 2 -node "
