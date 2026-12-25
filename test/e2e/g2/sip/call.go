@@ -313,9 +313,12 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 		if why := r.ended(s, s.Out, d.up, from, to); why != "" && !outCut {
 			voids, outCut = append(voids, key+": "+outFile+" "+why), true
 		}
+		ms, ok := r.Batch.DDirMs[key]
+		bound := time.Duration(ms * float64(time.Millisecond))
 		// A gap before the end of a cut log is one.
 		if end.After(from) && r.Unread[inFile] == "" {
-			gapFails, gapVoids := LogGaps(h.In, r.Bridge, lost, d.down, from, end)
+			way := Way{Sender: s.Name, Up: d.up, Down: d.down, Bridge: r.Bridge, Lost: lost, Bound: bound}
+			gapFails, gapVoids := way.LogGaps(h.In, from, end)
 			for _, why := range gapFails {
 				fails = append(fails, key+": "+why)
 			}
@@ -323,8 +326,6 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 				voids = append(voids, key+": "+why)
 			}
 		}
-		ms, ok := r.Batch.DDirMs[key]
-		bound := time.Duration(ms * float64(time.Millisecond))
 		switch tr := judge.DirTransit(key, legs, "bridge", d.up, "bridge", d.down); {
 		case c.Lacks != "":
 			voids = append(voids, key+": "+c.Lacks)
