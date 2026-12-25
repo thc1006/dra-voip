@@ -51,15 +51,13 @@ type Added struct {
 // Add judges k01-add: Node publishes one new device, first without a
 // taint, and keeps the others, dra-voip-node made its block Available,
 // the waiting relay runs on Node with it, and the running relays relay-1
-// and relay-2 did not change. An input not measured voids it.
+// and relay-2 did not change. An input not measured voids it, and so does
+// a slice watch that broke, unless what was seen fails it.
 func Add(a Added) Observation {
 	c := check{kind: "k01-add"}
 	before, after := devices(a.SlicesBefore, a.Node), devices(a.SlicesAfter, a.Node)
 	if len(before) == 0 || len(a.Record) == 0 {
 		c.voidf("observation-requirement", "measured %d devices of %s before and %d events", len(before), a.Node, len(a.Record))
-	}
-	if !a.Whole {
-		c.voidf("observation-requirement", "the slice watch broke")
 	}
 	for i, relays := range [][]Relay{a.Before, a.After} {
 		when := []string{"before", "after"}[i]
@@ -75,6 +73,7 @@ func Add(a Added) Observation {
 	if len(c.void) > 0 {
 		return c.done()
 	}
+	watchBroke(&c, "the slices", a.Watched, a.Whole)
 	var added []string
 	for name := range after {
 		if _, ok := before[name]; !ok {

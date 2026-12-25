@@ -85,6 +85,8 @@ func TestAdd(t *testing.T) {
 		{"slices before not measured", func(a *Added) { a.SlicesBefore = nil }, "void"},
 		{"no event record", func(a *Added) { a.Record = nil }, "void"},
 		{"slice watch broke", func(a *Added) { a.Whole = false }, "void"},
+		{"slice watch broke, relay-2 rewritten", func(a *Added) { a.Whole, a.Endpoints[1]["relay-2"] = false, "9" }, "fail"},
+		{"slice watch broke before the new device", func(a *Added) { a.Whole, a.Watched = false, nil }, "void"},
 		{"slice watch never saw the new device", func(a *Added) { a.Watched = a.Watched[:1] }, "void"},
 	} {
 		a := added()
