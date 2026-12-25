@@ -19,6 +19,7 @@ package g1
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -173,21 +174,28 @@ func ranOnFiles() map[string]string {
 	check := func(process string) string {
 		return `dravoip-event {"seq":1,"process":"` + process + `","kind":"self-check","data":{"failed":null,"netnsMode":"ioctl","warnings":null}}` + "\n"
 	}
+	// image is crictl inspecti's output for the image tag.
+	image := func(id, tag, version, commit string) string {
+		return fmt.Sprintf(`{"status":{"id":"sha256:%s","repoTags":["localhost/dra-voip/%s"]},"info":{"imageSpec":{"config":{"Labels":`+
+			`{"dra-voip.upstream.version":%q,"dra-voip.upstream.commit":%q}}}}}`+"\n", id, tag, version, commit)
+	}
 	faults := "localhost/dra-voip/dra-voip-node:faults"
 	snapshot := `{"kind":"List","items":[` + pod("node-a", "dra-voip-node", faults, "localhost/dra-voip/dra-voip-node@sha256:dd") + `,` +
 		pod("node-b", "dra-voip-node", faults, "localhost/dra-voip/dra-voip-node@sha256:dd") + `,` +
 		pod("controller", "voip-controller", "localhost/dra-voip/voip-controller:93b4", "localhost/dra-voip/voip-controller@sha256:cc") + `,
+		{"kind":"Pod","metadata":{"name":"kamailio"},"status":{"phase":"Running","containerStatuses":[{"name":"postgres",
+		 "image":"localhost/dra-voip/postgres:17","imageID":"localhost/dra-voip/postgres@sha256:ff"}]}},
 		{"kind":"Pod","metadata":{"name":"relay-1"},"status":{"phase":"Running","containerStatuses":[{"name":"rtpengine",
 		 "image":"localhost/dra-voip/rtpengine:mr26.0.1.33","imageID":"localhost/dra-voip/rtpengine@sha256:ee"}]}},
 		{"kind":"Pod","metadata":{"name":"proxy"},"status":{"phase":"Running",
 		 "containerStatuses":[{"name":"c","image":"x","imageID":"registry.k8s.io/kube-proxy@sha256:ee"}]}}]}`
 	return map[string]string{
-		"images.env": "NODE=localhost/dra-voip/dra-voip-node:93b4\nNODE_FAULTS=localhost/dra-voip/dra-voip-node:faults\n",
+		"images.env": "NODE=localhost/dra-voip/dra-voip-node:93b4\nNODE_FAULTS=localhost/dra-voip/dra-voip-node:faults\nPOSTGRES=localhost/dra-voip/postgres:17\n",
 		"images-worker-a.txt": "localhost/dra-voip/dra-voip-node:93b4 sha256:aa\nlocalhost/dra-voip/dra-voip-node:faults sha256:dd\n" +
-			"localhost/dra-voip/voip-controller:93b4 sha256:cc\nlocalhost/dra-voip/rtpengine:mr26.0.1.33 sha256:ee\n",
-		"images-worker-a.json": `{"images":[{"id":"sha256:d0","repoTags":["localhost/dra-voip/dra-voip-node:faults"]},
-		 {"id":"sha256:e0","repoTags":["localhost/dra-voip/rtpengine:mr26.0.1.33"]},
-		 {"id":"sha256:c1","repoTags":["localhost/dra-voip/voip-controller:93b4"]}]}`,
+			"localhost/dra-voip/voip-controller:93b4 sha256:cc\nlocalhost/dra-voip/rtpengine:mr26.0.1.33 sha256:ee\n" +
+			"localhost/dra-voip/postgres:17 sha256:ff\n",
+		"images-worker-a.json": image("d0", "dra-voip-node:faults", "93b4", "aa") + image("e0", "rtpengine:mr26.0.1.33", "mr26.0.1.33", "bb") +
+			image("c0", "voip-controller:93b4", "93b4", "aa") + image("f0", "postgres:17", "", ""),
 		"before/snapshot.json": snapshot,
 		"after/snapshot.json":  snapshot,
 		"cluster.json": `{"server":{"gitVersion":"v1.37.4"},"serviceNodePortRange":"30000-32767","nodeImage":{"notApplicable":"kubeadm on the lab VMs"},
@@ -210,7 +218,6 @@ func ranOnFiles() map[string]string {
 func TestRecordRanOn(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "register-early")
 	files := ranOnFiles()
-	files["../../images/voip-controller.json"] = `{"image":"localhost/dra-voip/voip-controller:93b4","imageID":"c0"}`
 	for name, s := range files {
 		path := filepath.Join(dir, "raw", name)
 		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(s), 0o644)); err != nil {
@@ -222,12 +229,14 @@ func TestRecordRanOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	faults := "localhost/dra-voip/dra-voip-node@sha256:dd"
-	// The stage has no record of the faults build or RTPengine, and
-	// containerd names them by their tags: their IDs are crictl's.
-	want := []runjson.Image{{Name: "dra-voip-node", Ref: faults, ID: "sha256:d0"},
-		{Name: "voip-controller", Ref: "localhost/dra-voip/voip-controller@sha256:cc", ID: "sha256:c0"},
-		{Name: "rtpengine", Ref: "localhost/dra-voip/rtpengine@sha256:ee", ID: "sha256:e0"}}
-	if !slices.EqualFunc(r.Build.Images, want, func(a, b runjson.Image) bool { return a.Name == b.Name && a.Ref == b.Ref && a.ID == b.ID }) {
+	head := runjson.Upstream{Version: "93b4", Commit: "aa"}
+	want := []runjson.Image{{Name: "dra-voip-node", Ref: faults, ID: "sha256:d0", Upstream: head},
+		{Name: "voip-controller", Ref: "localhost/dra-voip/voip-controller@sha256:cc", ID: "sha256:c0", Upstream: head},
+		{Name: "postgres", Ref: "localhost/dra-voip/postgres@sha256:ff", ID: "sha256:f0"},
+		{Name: "rtpengine", Ref: "localhost/dra-voip/rtpengine@sha256:ee", ID: "sha256:e0", Upstream: runjson.Upstream{Version: "mr26.0.1.33", Commit: "bb"}}}
+	if !slices.EqualFunc(r.Build.Images, want, func(a, b runjson.Image) bool {
+		return a.Name == b.Name && a.Ref == b.Ref && a.ID == b.ID && a.Upstream == b.Upstream
+	}) {
 		t.Errorf("images: got %+v, want %+v", r.Build.Images, want)
 	}
 	if !slices.Equal(r.DRAVoIP.TestBuilds, []string{faults}) {
@@ -264,6 +273,23 @@ func TestRecordRanOn(t *testing.T) {
 	r, boots[1] = VariantRun{}, ""
 	if err := RecordRanOn(&r, dir); err != nil || r.BootIDs["worker-a"] != boots {
 		t.Errorf("without after/boot-id.txt: boot IDs %q (%v), want %q", r.BootIDs["worker-a"], err, boots)
+	}
+	for _, c := range []struct{ file, old, new, image string }{
+		{"images-worker-a.json", `"dra-voip.upstream.commit":"bb"`, `"x":"y"`, "rtpengine@sha256:ee"},
+		{"images-worker-a.json", `"dra-voip.upstream.version":"mr26.0.1.33"`, `"x":"y"`, "rtpengine@sha256:ee"},
+		// images.env's POSTGRES then has another digest than the Pod's image.
+		{"images-worker-a.txt", "postgres:17 sha256:ff", "postgres:17 sha256:ab\nlocalhost/dra-voip/postgres:18 sha256:ff", "postgres@sha256:ff"},
+	} {
+		path := filepath.Join(dir, "raw", c.file)
+		if err := os.WriteFile(path, []byte(strings.Replace(files[c.file], c.old, c.new, 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecordRanOn(&VariantRun{}, dir); err == nil || !strings.Contains(err.Error(), c.image+" has no upstream") {
+			t.Errorf("%s with %s for %s: err = %v, want one naming %s", c.file, c.new, c.old, err, c.image)
+		}
+		if err := os.WriteFile(path, []byte(files[c.file]), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.Remove(filepath.Join(dir, "raw", "after", "snapshot.json")); err != nil {
 		t.Fatal(err)

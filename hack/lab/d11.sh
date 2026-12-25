@@ -71,6 +71,12 @@ exec 2> >(tee -a "$out/stderr.txt" >&2)
 # worker-a's boot ID after the reset; call 2's g2_call; g0run's lock fd.
 boot='' call2='' lock_fd=9
 
+# inspect_images saves the ID and labels of each image on worker-a, one
+# JSON object an image.
+inspect_images() {
+  on "$a" "for i in $(cut -d' ' -f1 "$out/images-worker-a.txt" | tr '\n' ' '); do sudo crictl inspecti -o json \$i || exit; done" >"$out/images-worker-a.json"
+}
+
 install() {
   log "install"
   # shellcheck source=/dev/null
@@ -79,8 +85,7 @@ install() {
   images "$cp" >"$out/images-cp.txt"
   images "$a" >"$out/images-worker-a.txt"
   images "$b" >"$out/images-worker-b.txt"
-  # Each image's ID, for those the stage has no record of.
-  on "$a" 'sudo crictl images -o json' >"$out/images-worker-a.json"
+  inspect_images
   # shellcheck disable=SC2153 # images.env sets NODE
   local node=$NODE
   [[ $variant == register-early ]] && node=$NODE_FAULTS
@@ -129,6 +134,7 @@ observer() {
 # install_g2 installs the G2 path as g3.sh install g2 hold-relay does.
 install_g2() {
   g2_images
+  inspect_images
   observer
   g2_manifests
   # shellcheck disable=SC2153 # images.env sets NODE
