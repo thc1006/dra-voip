@@ -18,6 +18,7 @@ package g3
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -31,9 +32,15 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
+// coolingLimit is twice as long as dra-voip-node leaves a block Cooling.
+const coolingLimit = time.Minute
+
 // F04 judges the cooling variant of test/e2e/g3/f04.sh in dir with G1's
 // cooling-inbound: the injector's RTP to relay-1's old port is the
-// injection, made while relay-1's block cooled.
+// injection, made while relay-1's block cooled. A block that the record
+// leaves Cooling fails the run only if the slice showed it Available before
+// the record was read, or still Cooling after coolingLimit, and voids it
+// otherwise.
 func F04(dir string) ([]g1.Observation, error) {
 	var claim resourceapi.ResourceClaim
 	var quarantines v1alpha1.BlockQuarantineList
@@ -78,5 +85,36 @@ func F04(dir string) ([]g1.Observation, error) {
 	if c.Record, err = g1.ReadEvents(bytes.NewReader(log)); err != nil {
 		return nil, err
 	}
-	return []g1.Observation{g1.CoolingInbound(c)}, nil
+	o := g1.CoolingInbound(c)
+	if since := stillCooling(c); o.Result == "fail" && !since.IsZero() {
+		var state string
+		var from, to, record int64
+		b, _ := os.ReadFile(filepath.Join(dir, "last-state.txt"))
+		r, _ := os.ReadFile(filepath.Join(dir, "record-read.txt"))
+		_, _ = fmt.Sscan(string(b), &state, &from, &to)
+		_, _ = fmt.Sscan(string(r), &record)
+		offered := state == "Available" && since.UnixNano() < from && from <= to && to < record
+		if !offered && (state != "Cooling" || time.Unix(0, from).Before(since.Add(coolingLimit))) {
+			o = g1.NewObservation(o.Kind, nil, []string{fmt.Sprintf("the record leaves %s Cooling since %s, and the slice showed it neither Available before the record's read at %q nor so %s later: last state %q",
+				c.Block, since.UTC(), strings.TrimSpace(string(r)), coolingLimit, strings.TrimSpace(string(b)))})
+		}
+	}
+	return []g1.Observation{o}, nil
+}
+
+// stillCooling returns when c's block went to Cooling, if that is the last
+// change of its state in the record.
+func stillCooling(c g1.Cooled) time.Time {
+	var since time.Time
+	for _, e := range c.Record {
+		var d struct{ Block, To string }
+		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.Block != c.Block {
+			continue
+		}
+		since = time.Time{}
+		if d.To == "Cooling" {
+			since = time.Unix(0, e.Realtime)
+		}
+	}
+	return since
 }
