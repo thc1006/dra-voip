@@ -328,14 +328,10 @@ func writeX03(t *testing.T, r Restart) string {
 	dir := t.TempDir()
 	writeCluster(t, dir, "before", r.Before)
 	writeCluster(t, dir, "after", r.After)
-	b, err := json.Marshal(r.Call)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := os.MkdirAll(filepath.Join(dir, "call"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "call", "run.json"), b, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "call", "run.json"), wholeRun(t, r.Call), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var marks strings.Builder
@@ -374,6 +370,11 @@ func TestX03(t *testing.T) {
 	}
 	if obs, err = X03(dir); err != nil || verdict(obs) != "PASS" {
 		t.Errorf("X03() of a run without ResourceClaims = %s, %v, want PASS", verdict(obs), err)
+	}
+	dir = writeX03(t, r)
+	withoutLost(t, filepath.Join(dir, "call", "run.json"))
+	if obs, err = X03(dir); err != nil || verdict(obs) != "INVALID" {
+		t.Errorf("X03() with a run.json without lost = %s, %v, want INVALID", verdict(obs), err)
 	}
 	r.Call.Smoke = append(r.Call.Smoke, runjson.SmokeCheck{Name: "ua-b tone"})
 	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "FAIL" {
