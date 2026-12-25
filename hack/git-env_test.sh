@@ -88,7 +88,7 @@ sentinel_run() {
 exited_0() { err=$out && [ "$rc" -eq 0 ]; }
 unchanged() { err=$diff && [ -z "$diff" ]; }
 
-for t in verify-boilerplate_test.sh verify-dco_test.sh; do
+for t in verify-boilerplate_test.sh verify-dco_test.sh content-mtimes_test.sh; do
   sentinel_run "$t"
   check "$t: exit 0" exited_0
   check "$t: sentinel unchanged" unchanged
