@@ -37,6 +37,11 @@ func watchOf(phases ...string) []byte {
 	return []byte(b.String())
 }
 
+// says reports whether err has want in it, or is nil for "".
+func says(err error, want string) bool {
+	return want == "" && err == nil || want != "" && err != nil && strings.Contains(err.Error(), want)
+}
+
 func TestOrdered(t *testing.T) {
 	re := epochOf("re-1", "u1", "e1", "Ended")
 	drained := "time=2026-12-17T12:00:40.000Z level=INFO msg=drained epoch=e1 seq=7\n"
@@ -46,7 +51,8 @@ func TestOrdered(t *testing.T) {
 		seq      uint64 // of the seal
 		relayLog string
 		watch    []byte
-		want     string // in the error; "" for none
+		want     string // in the fail; "" for none
+		void     string // likewise
 	}{
 		{name: "passes", seq: 7, relayLog: drained, watch: watchOf("Registrable", "Registrable", "Draining", "DrainComplete", "Ended")},
 		{name: "phases skipped", seq: 7, relayLog: drained, watch: watchOf("Registrable", "Ended")},
@@ -56,15 +62,16 @@ func TestOrdered(t *testing.T) {
 		{name: "another seal", seq: 8, relayLog: drained, watch: watchOf("Ended"),
 			want: "the relay reported its drain complete at seq 7, but the journal's seal is at seq 8"},
 		{name: "no drain complete", seq: 7, relayLog: "time=2026-12-17T12:00:20.000Z level=INFO msg=draining epoch=e1\n", watch: watchOf("Ended"),
-			want: "the relay's log has no drain complete of epoch e1"},
+			void: "the relay's log has no drain complete of epoch e1"},
+		{name: "no drain complete, not ended", seq: 7, watch: watchOf("Draining"), want: "want Ended last", void: "no drain complete of epoch e1"},
 		{name: "cleaning before the drain complete", seq: 7, relayLog: strings.Replace(drained, "12:00:40", "12:00:45", 1), watch: watchOf("Ended"),
 			want: "block b0 went to Cleaning at 12:00:41, not after the drain complete at 12:00:45"},
 		{name: "unreadable watch", seq: 7, relayLog: drained, watch: []byte("{]"), want: "the watch of RelayEpochs: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := Ordered(re, journal.Record{Kind: journal.Seal, Seq: tc.seq}, []byte(tc.relayLog), record, tc.watch)
-			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-				t.Errorf("Ordered() = %v, want %q in it", err, tc.want)
+			fail, void := Ordered(re, journal.Record{Kind: journal.Seal, Seq: tc.seq}, []byte(tc.relayLog), record, tc.watch)
+			if !says(fail, tc.want) || !says(void, tc.void) {
+				t.Errorf("Ordered() = %v, %v; want %q and %q in them", fail, void, tc.want, tc.void)
 			}
 		})
 	}

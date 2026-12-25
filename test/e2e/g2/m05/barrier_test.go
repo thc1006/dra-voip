@@ -60,20 +60,27 @@ func TestM05C5Dropped(t *testing.T) {
 		{"not dropped", []string{c5Delete, c5Scheduled, lastList, drained}, "not before the gate's last list"},
 		{"another call dropped", []string{c5Delete, c5Scheduled, otherStats, lastList, drained}, "not before the gate's last list"},
 		{"RTPengine shut down first", []string{c5Delete, c5Scheduled, c5Stats, lastList, shutdown, drained}, "shut down before the drain ended"},
-		{"no drained line", []string{c5Delete, c5Scheduled, c5Stats, lastList}, "no drained line of epoch e1"},
-		{"a drained line of another epoch", []string{c5Delete, c5Scheduled, c5Stats, lastList, strings.Replace(drained, "e1", "e2", 1)}, "no drained line of epoch e1"},
 	} {
 		log := []byte(strings.Join(tc.lines, "\n") + "\n")
 		want(t, tc.name, "m05-c5-dropped", dropped(call{ids: []string{"m05c5-a"}}, log, "e1"), "fail", tc.fail)
+	}
+	for name, last := range map[string]string{"a log cut short": lastList, "a drained line of another epoch": strings.Replace(drained, "e1", "e2", 1)} {
+		log := []byte(strings.Join([]string{c5Delete, c5Scheduled, c5Stats, last}, "\n") + "\n")
+		want(t, name, "m05-c5-dropped", dropped(call{ids: []string{"m05c5-a"}}, log, "e1"), "void", "no drained line of epoch e1")
+	}
+	log := []byte(strings.Join([]string{c5Stats, lastList, shutdown}, "\n") + "\n")
+	if o := dropped(call{ids: []string{"m05c5-a"}}, log, "e1"); o.Result != "fail" {
+		t.Errorf("RTPengine shut down, no drained line: %+v, want fail", o)
 	}
 }
 
 func TestM05Drain(t *testing.T) {
 	want(t, "in order", "m05-drain", drain(nil, nil, nil), "fail", "")
+	want(t, "no drain complete", "m05-drain", drain(errors.New("no drain complete"), nil, nil), "void", "no drain complete")
 	quarantined := errors.Join(errors.New("block b1 went from Draining to Quarantined"), errors.New("BlockQuarantine q1 names block b1"))
-	o := drain(nil, quarantined, errors.New("the relay's log has no drain complete of epoch e1"))
+	o := drain(nil, quarantined, errors.New("journal: not sealed"))
 	if r := fmt.Sprint(o.Reasons); o.Kind != "m05-drain" || o.Result != "fail" || len(o.Reasons) != 3 || !strings.Contains(r, "to Quarantined") ||
-		!strings.Contains(r, "names block b1") || !strings.Contains(r, "no drain complete") {
+		!strings.Contains(r, "names block b1") || !strings.Contains(r, "not sealed") {
 		t.Errorf("drain of a quarantined block, out of order = %+v, want 3 fails, one a line", o)
 	}
 }

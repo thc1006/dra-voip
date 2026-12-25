@@ -75,7 +75,8 @@ func (c carrier) carried(dir string, call g0a.Call) (caller, callee []byte, id s
 }
 
 // drained returns an error unless c's relay, whose files are in dir's
-// directory name, ended in a planned drain, in order.
+// directory name, ended in a planned drain, in order. A relay log that does
+// not show its drain complete is an error of the setup.
 func (c carrier) drained(dir, name string) error {
 	var bqs v1alpha1.BlockQuarantineList
 	err := ReadJSON(dir, "blockquarantines.json", &bqs)
@@ -85,7 +86,11 @@ func (c carrier) drained(dir, name string) error {
 		return fmt.Errorf("setup: %w", err)
 	}
 	seal, err := journal.Sealed(filepath.Join(dir, name, "ng.journal"))
-	return errors.Join(err, Ordered(c.epoch, seal, log, c.record, watch), Drained(c.epoch, c.record, bqs.Items))
+	fail, void := Ordered(c.epoch, seal, log, c.record, watch)
+	if void != nil {
+		void = fmt.Errorf("setup: %w", void)
+	}
+	return errors.Join(err, fail, void, Drained(c.epoch, c.record, bqs.Items))
 }
 
 // readTime reads the time in ns that the driver wrote to dir's file name.

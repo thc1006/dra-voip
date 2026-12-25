@@ -36,7 +36,8 @@ var rtpengineLine = regexp.MustCompile(`^\[(\d+)\.(\d{6})\] \w+: (?:\[([^\]]+)\]
 // final packet stats, which it does when it drops a call, before the
 // gate's last list ahead of R's drained line of epoch, and RTPengine did
 // not shut down before that line. The gate seals R's journal only after a
-// list in which RTPengine has no call.
+// list in which RTPengine has no call. A log without that line is cut, and
+// voids: m05-drain fails when R did not drain.
 func dropped(c5 call, relayLog []byte, epoch string) g1.Observation {
 	var fails, voids []string
 	var drained, statsAt, listAt time.Time
@@ -65,7 +66,7 @@ func dropped(c5 call, relayLog []byte, epoch string) g1.Observation {
 	}
 	switch {
 	case drained.IsZero():
-		fails = append(fails, "R's log has no drained line of epoch "+epoch)
+		voids = append(voids, "R's log has no drained line of epoch "+epoch)
 	case len(c5.ids) == 0:
 		voids = append(voids, "the bridge capture has no message of c5")
 	case statsAt.IsZero() || !statsAt.Before(listAt):
@@ -79,14 +80,17 @@ func dropped(c5 call, relayLog []byte, epoch string) g1.Observation {
 
 // drain judges m05-drain from what g2.Drained and g2.Ordered say of R's
 // epoch: it ended for its planned end, its block was not quarantined, and
-// its drain ended in order. Each line of their errors is a fail. cut, why
-// R's journal is not whole, voids it.
-func drain(cut error, checks ...error) g1.Observation {
-	var fails []string
+// its drain ended in order. Each line of their errors is a fail. void is
+// why its order could not be judged, if so, a line each.
+func drain(void error, checks ...error) g1.Observation {
+	var fails, voids []string
+	if void != nil {
+		voids = strings.Split(void.Error(), "\n")
+	}
 	for _, err := range checks {
 		if err != nil {
 			fails = append(fails, strings.Split(err.Error(), "\n")...)
 		}
 	}
-	return g1.NewObservation("m05-drain", fails, unread(cut))
+	return g1.NewObservation("m05-drain", fails, voids)
 }
