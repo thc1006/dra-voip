@@ -315,11 +315,12 @@ func TestRegisterPast(t *testing.T) {
 			api.sets["set-7"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
 				Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: second8, Revision: 1}}
 		},
-		"a recovery": func(api *fakeAPI) { api.term.Spec.Term = 2 },
+		"a recovery":           func(api *fakeAPI) { api.term.Spec.Term = 2 },
+		"another SetAuthority": func(*fakeAPI) {},
 	} {
 		for _, next := range []bool{false, true} {
 			e, ctl, api := applier(t)
-			api.set.Status.Term, api.set.Spec.Candidate = 2, true
+			api.set.UID, api.set.Status.Term, api.set.Spec.Candidate = "set-uid-1", 2, true
 			if err := e.reconcile(t.Context()); err != nil || !api.epochs[0].Status.Kamailio.Candidate {
 				t.Fatalf("%s: reconcile = %v, status.kamailio %+v; want a candidate", name, err, api.epochs[0].Status.Kamailio)
 			}
@@ -329,7 +330,7 @@ func TestRegisterPast(t *testing.T) {
 			}
 			api.term.Spec.Recovery = v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
 			api.term.Spec.Term = 4
-			api.set.Status = v1alpha1.SetAuthorityStatus{}
+			api.set.UID, api.set.Status = "set-uid-2", v1alpha1.SetAuthorityStatus{}
 			api.set.Spec.Term, api.set.Spec.Revision = 4, 1
 			api.epochs[0].CreationTimestamp = metav1.Unix(12, 0)
 			api.epochs[0].Status.Kamailio = v1alpha1.RelayKamailioStatus{}
@@ -400,5 +401,151 @@ func TestRecoverUnlisted(t *testing.T) {
 	api.term.Spec.Term, ctl.fail["rtpengine.show"] = 6, errors.New("ctl: i/o timeout")
 	if err := e.Recover(t.Context()); err == nil {
 		t.Error("Recover of a lost record without the members: no error")
+	}
+}
+
+// A SetAuthority created again with the same member starts at revision 1
+// and is applied, whatever revision the last one reached.
+func TestApplyCreatedAgain(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.UID, api.set.Spec.Candidate = "set-uid-1", true
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	spec := api.set.Spec
+	api.set.UID, api.set.Status = "set-uid-2", v1alpha1.SetAuthorityStatus{}
+	api.set.Spec = v1alpha1.SetAuthoritySpec{SetID: 7, Member: spec.Member, Revision: 1}
+	if err := e.reconcile(t.Context()); err != nil || api.set.Status.ReadBack != "Matched" || ctl.tables["cand"]["sets"] != "" || !ctl.nodes[0].Disabled {
+		t.Errorf("created again: %v, status %+v, cand %q, Kamailio %+v; want Matched, no candidate, disabled", err, api.set.Status, ctl.tables["cand"], ctl.nodes)
+	}
+	spec.Revision = 2
+	api.set.Spec = spec
+	if err := e.reconcile(t.Context()); err != nil || api.set.Status.Revision != 2 || ctl.tables["cand"]["sets"] != "7" || ctl.nodes[0].Disabled {
+		t.Errorf("written: %v, status %+v, cand %q, Kamailio %+v; want revision 2, a candidate, enabled", err, api.set.Status, ctl.tables["cand"], ctl.nodes)
+	}
+}
+
+// A relay that was a candidate under the set's last SetAuthority stays
+// registered, or marked for its node, when it is no candidate under the next.
+func TestRegisterCreatedAgainDrained(t *testing.T) {
+	for _, registered := range []bool{true, false} {
+		e, ctl, api := applier(t)
+		api.set.UID, api.set.Spec.Candidate = "set-uid-1", true
+		if !registered {
+			api.set.Status.Term = 2
+		}
+		if err := e.reconcile(t.Context()); err != nil || ctl.tables["cand"]["sets"] != "7" {
+			t.Fatalf("reconcile = %v, cand sets %q; want set 7 a candidate", err, ctl.tables["cand"]["sets"])
+		}
+		want := api.epochs[0].Status.Kamailio
+		api.set.UID, api.set.Status, api.set.CreationTimestamp = "set-uid-2", v1alpha1.SetAuthorityStatus{}, metav1.Unix(9, 0)
+		api.set.Spec.Candidate, api.set.Spec.Revision = false, 1
+		for range 2 {
+			if err := e.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if k := api.epochs[0].Status.Kamailio; ctl.tables["cand"]["sets"] != "" || k != want || k.Registered != registered || k.Candidate == registered {
+			t.Errorf("registered %t: cand sets %q, status.kamailio %+v; want no candidate and %+v", registered, ctl.tables["cand"]["sets"], k, want)
+		}
+	}
+}
+
+// The set of a SetAuthority created again is withdrawn also when the record
+// says that Kamailio may not hold its last withdrawal.
+func TestApplyCreatedAgainPending(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.UID, api.set.Spec.Candidate = "set-uid-1", true
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := r.Sets[7]
+	a.Candidate, a.Pending = false, true
+	r.Sets[7] = a
+	store(t, e, r)
+	api.set.UID, api.set.Status = "set-uid-2", v1alpha1.SetAuthorityStatus{}
+	api.set.Spec = v1alpha1.SetAuthoritySpec{SetID: 7, Member: member7, Revision: 1}
+	if err := e.reconcile(t.Context()); err != nil || ctl.tables["cand"]["sets"] != "" {
+		t.Errorf("reconcile = %v, cand sets %q; want no candidate", err, ctl.tables["cand"]["sets"])
+	}
+}
+
+// The set stays a candidate throughout while the record gets the UID of its
+// SetAuthority.
+func TestApplyNoUID(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Spec.Candidate = true
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	api.set.UID, ctl.calls = "set-uid-1", nil
+	if err := e.reconcile(t.Context()); err != nil || ctl.tables["cand"]["sets"] != "7" || slices.Contains(ctl.calls, "htable.sets cand sets") {
+		t.Errorf("reconcile = %v, calls %q; want set 7 a candidate throughout", err, ctl.calls)
+	}
+	if r, err := e.Load(); err != nil || r.Sets[7].UID != "set-uid-1" {
+		t.Errorf("record %+v, %v; want set 7 of set-uid-1", r, err)
+	}
+	ctl.calls = nil
+	if err := e.reconcile(t.Context()); err != nil || len(ctl.writes()) != 0 {
+		t.Errorf("then reconcile = %v, writes %q; want none", err, ctl.writes())
+	}
+}
+
+// A set whose member stayed over a recovery is not available once a new
+// SetAuthority has the inventory's fields alone, also after the reload for
+// set 8.
+func TestApplyCreatedAgainRecovered(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clear(api.sets)
+	api.term.Spec.Term = 2
+	_ = e.reconcile(t.Context())
+	api.term.Spec.Recovery = v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+	api.term.Spec.Term = 4
+	_ = e.reconcile(t.Context())
+	if len(ctl.nodes) != 1 || ctl.nodes[0].Disabled {
+		t.Fatalf("recovered: Kamailio %+v, want set 7's member enabled", ctl.nodes)
+	}
+	sa := &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7", UID: "set-uid-2"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: member7, Revision: 1}}
+	api.sets["set-7"] = sa
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	api.sets["set-8"] = set8(first8)
+	for range 2 {
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []Row{{SetID: 7, URL: member7, Disabled: true}, {SetID: 8, URL: first8, Disabled: true}}
+	if sa.Status.ReadBack != "Matched" || !slices.Equal(ctl.nodes, want) || !slices.Equal(ctl.db.rows, want) {
+		t.Errorf("status %+v, Kamailio %+v, set database %+v; want Matched and %+v", sa.Status, ctl.nodes, ctl.db.rows, want)
+	}
+}
+
+// After a restore of the API server's data, the SetAuthority can have the
+// inventory's fields alone at an older revision. It is refused, and the
+// set stays available.
+func TestApplyOlderInventory(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	api.set.Spec = v1alpha1.SetAuthoritySpec{SetID: 7, Member: member7, Revision: 1}
+	for range 2 {
+		if err := e.reconcile(t.Context()); !errors.Is(err, errRefused) {
+			t.Errorf("reconcile: %v, want a refusal", err)
+		}
+	}
+	want := []Row{{SetID: 7, URL: member7}}
+	if r, err := e.Load(); err != nil || !available(r, 7, member7) || !slices.Equal(ctl.nodes, want) || !slices.Equal(ctl.db.rows, want) {
+		t.Errorf("record %+v, %v, Kamailio %+v, set database %+v; want set 7 available and %+v", r, err, ctl.nodes, ctl.db.rows, want)
 	}
 }
