@@ -254,7 +254,6 @@ has() { grep -qF -- "$1" <<<"$err"; }
 lacks() { ! grep -qF -- "$1" <<<"$err"; }
 calls() { [[ $(grep -c -- "$2" "$tmp/log/$1" 2>/dev/null) -eq $3 ]]; }
 json() { [[ $(jq -r "$1" "$tmp/out/cluster.json") == "$2" ]]; }
-not_alive() { ! kill -0 "$1" 2>/dev/null; }
 root=$(cd "$hack/../.." && pwd)
 
 fresh
@@ -480,7 +479,7 @@ check "a journal that hangs does not keep the other logs" test \
   "$(cat "$tmp/out/failed/etcd.log" "$tmp/out/failed/kube-apiserver.log")" == $'ok\nok'
 check "logs that hang do not stop the delete" calls kind "^delete cluster --name $name " 1
 check "logs that hang leave no node" test ! -e "$tmp/state/containers"
-check "logs that hang leave no exec that ignores TERM" not_alive "$(<"$tmp/log/exec.pid")"
+check "logs that hang leave no exec that ignores TERM" not_alive "$(cat "$tmp/log/exec.pid")"
 fresh
 printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/perl"
 chmod +x "$tmp/bin/perl"
@@ -502,7 +501,7 @@ rc=0
 wait "$pid" || rc=$?
 err=$(<"$tmp/err")
 check "TERM during create exits 143" test "$rc" -eq 143
-check "TERM during create stops kind" not_alive "$(<"$tmp/log/kind.pid")"
+check "TERM during create stops kind" not_alive "$(cat "$tmp/log/kind.pid")"
 check "TERM during create deletes the cluster" calls kind "^delete cluster --name $name " 1
 check "TERM during create deletes without the locks" test ! -e "$tmp/log/lock"
 
