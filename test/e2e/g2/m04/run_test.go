@@ -97,6 +97,16 @@ func hungUp(t *testing.T, dir string) {
 	record(t, filepath.Join(dir, "call-a"), g0a.Call{Caller: CallA.Caller, Callee: CallA.Callee, Duration: 24 * time.Second})
 }
 
+// reinvited adds a re-INVITE of call A to the caller's log.
+func reinvited(t *testing.T, dir string) {
+	sdp := "v=0\r\no=- 1 2 IN IP4 10.89.0.99\r\ns=-\r\nc=IN IP4 10.89.0.99\r\nt=0 0\r\nm=audio 9999 RTP/AVP 0\r\n"
+	edit(t, dir, "call-a/ua-a/out/pjsua.log", func(s string) string {
+		return s + fmt.Sprintf("19:30:00.000 %22s  TX 400 bytes msg:\nINVITE sip:ua-b@10.89.0.222 SIP/2.0\r\nCall-ID: %s\r\nCSeq: 99 INVITE\r\n"+
+			"From: <sip:ua-a@10.89.0.221>;tag=f\r\nTo: <sip:ua-b@10.89.0.222>;tag=t\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s\n--end msg--\n",
+			"pjsua_core.c", runA, len(sdp), sdp)
+	})
+}
+
 // rec cuts ua's recording of call A to n samples.
 func rec(t *testing.T, dir, ua string, n int) {
 	t.Helper()
@@ -224,7 +234,7 @@ func TestJudgeBesidePrecondition(t *testing.T) {
 		b      bool
 		change func(*testing.T, string)
 	}{{"m04-witness", false, unanswered}, {"m04-not-held", false, quarantined}, {"m04-available", false, noDevice}, {"m04-new-call", false, unjournaled},
-		{"m04-kept", false, rewritten}, {"m04-other-record", true, quarantinedB}} {
+		{"m04-kept", false, rewritten}, {"m04-sdp", false, reinvited}, {"m04-other-record", true, quarantinedB}} {
 		run := fullRun
 		if tc.b {
 			run = runB
@@ -341,14 +351,15 @@ func TestJudge(t *testing.T) {
 			records(t, dir, "before", outside)
 			cutBYE(t, dir)
 		}, result: Fail, reason: "m04-carried: ", more: true},
-		{name: "A re-INVITEd to 10.89.0.99:9999", change: func(t *testing.T, dir string) {
-			sdp := "v=0\r\no=- 1 2 IN IP4 10.89.0.99\r\ns=-\r\nc=IN IP4 10.89.0.99\r\nt=0 0\r\nm=audio 9999 RTP/AVP 0\r\n"
-			edit(t, dir, "call-a/ua-a/out/pjsua.log", func(s string) string {
-				return s + fmt.Sprintf("19:30:00.000 %22s  TX 400 bytes msg:\nINVITE sip:ua-b@10.89.0.222 SIP/2.0\r\nCall-ID: %s\r\nCSeq: 99 INVITE\r\n"+
-					"From: <sip:ua-a@10.89.0.221>;tag=f\r\nTo: <sip:ua-b@10.89.0.222>;tag=t\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s\n--end msg--\n",
-					"pjsua_core.c", runA, len(sdp), sdp)
-			})
-		}, result: Fail, reason: "m04-kept: "},
+		{name: "A re-INVITEd to 10.89.0.99:9999", change: reinvited, result: Fail, reason: "m04-sdp: "},
+		{name: "A re-INVITEd and its caller log cut", change: func(t *testing.T, dir string) {
+			cutBYE(t, dir)
+			reinvited(t, dir)
+		}, result: Fail, reason: "m04-sdp: ", more: true},
+		{name: "A re-INVITEd and the samples cut", change: func(t *testing.T, dir string) {
+			edit(t, dir, "samples.jsonl", func(s string) string { return s[:strings.Index(s, `{"at":179779496`)] })
+			reinvited(t, dir)
+		}, result: Fail, reason: "m04-sdp: "},
 		{name: "A's callee log empty", change: func(t *testing.T, dir string) {
 			edit(t, dir, "call-a/ua-b/out/pjsua.log", func(string) string { return "" })
 		}, result: Invalid, reason: "m04-precondition: "},
