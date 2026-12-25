@@ -117,7 +117,7 @@ if [[ $variant != disk ]]; then
 fi
 eo >"$out/eo-copy.json"
 k get relayepochs -o json >"$out/relayepochs-copy.json"
-# The judge voids a run whose voip-controller ran on worker-a.
+# A voip-controller on worker-a voids the run unless another check fails it.
 k get pods -n dra-voip-system -l app.kubernetes.io/name=voip-controller \
   -o 'jsonpath={range .items[*]}{.spec.nodeName}{"\n"}{end}' >"$out/controller-node.txt"
 echo listed >>"$out/controller-node.txt"

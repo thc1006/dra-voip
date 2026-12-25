@@ -630,8 +630,8 @@ func TestD14RelayGoneVerdict(t *testing.T) {
 }
 
 // A list that is missing, empty or cut, or an empty slice watch, gives no
-// PASS. A relay-1-crictl.txt like that voids d14-relay-gone alone, so a run
-// in which another row fails is FAIL.
+// PASS. A list like that voids its own row, so a run in which another row
+// fails is FAIL.
 func TestD14FileNotWhole(t *testing.T) {
 	for _, variant := range []string{"disk", "memory-after-witness", "memory-after-base-read", "memory-after-cas"} {
 		for _, tt := range []struct {
@@ -660,7 +660,7 @@ func TestD14FileNotWhole(t *testing.T) {
 				if got := verdict(obs); got != "INVALID" || !void {
 					t.Errorf("%s, %d bytes of %s: verdict of %v = %s, want INVALID with %s void", variant, size, tt.file, obs, got, tt.row)
 				}
-				if tt.row != "d14-relay-gone" {
+				if tt.file == "slices-watch.json" {
 					continue
 				}
 				edit(t, dir, "slices-watch.json", untainted)
@@ -857,6 +857,58 @@ func TestD14NoRevertTime(t *testing.T) {
 			obs, err := D14(dir)
 			if err != nil || obs[len(obs)-1].Kind != "d14-no-new-grant" || obs[len(obs)-1].Result != "void" || verdict(obs) != "INVALID" {
 				t.Errorf("back %t, marks.tsv %q: %v, %v, want INVALID with d14-no-new-grant void", back, marked, obs, err)
+			}
+		}
+	}
+}
+
+// Once the state went back, a block without a taint or a grant fails the
+// run also when its setup is void. When it did not, both may be right.
+// Without the pause a grant may be from before the snapshot.
+func TestD14FailBesideSetup(t *testing.T) {
+	const granted = `dravoip-event {"seq":%d,"realtime":1000000000000,"kind":"authorize-result","data":{"claim":"c1","result":"OK"}}` + "\n"
+	epochs, same := `{"items":[{"metadata":{"name":"e1"}}]}`, `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3}}`
+	for _, tt := range []struct{ variant, file, content, sure, granted string }{
+		{"before-grant", "relayepochs-copy.json", epochs, "FAIL", "FAIL"},
+		{"before-grant", "node-back", "", "FAIL", "FAIL"},
+		{"before-grant", "eo-copy.json", same, "INVALID", "INVALID"},
+		{"disk", "relayepochs-copy.json", epochs, "FAIL", "FAIL"},
+		{"disk", "node-back", "", "FAIL", "FAIL"},
+		{"disk", "eo-copy.json", same, "INVALID", "INVALID"},
+		{"disk", "controller-node.txt", "worker-a\nlisted\n", "FAIL", "FAIL"},
+		{"memory-after-cas", "controller-node.txt", "worker-a\nlisted\n", "FAIL", "FAIL"},
+		{"memory-after-cas", "fault-hits.log", "x pause\n", "FAIL", "INVALID"},
+		{"memory-after-witness", "fault-hits.log", "x pause\n", "FAIL", "INVALID"},
+		{"memory-after-cas", "relay-2.json", "{}", "FAIL", "FAIL"},
+		{"memory-after-cas", "eo-copy.json", same, "INVALID", "INVALID"},
+		{"memory-after-cas", "snapshot.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"shutoff"}`, "INVALID", "INVALID"},
+		{"memory-after-cas", "revert.json", `{"vm":"worker-a","name":"other","op":"revert","state":"running"}`, "INVALID", "INVALID"},
+		{"memory-after-cas", "revert.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"running"}`, "INVALID", "INVALID"},
+	} {
+		for violation, want := range map[string]string{"none": "INVALID", "no taint": tt.sure, "a new txnID": tt.sure, "a grant": tt.granted} {
+			dir := writeD14(t, "")
+			if tt.variant != "before-grant" {
+				dir = writeLab(t, tt.variant)
+			}
+			edit(t, dir, tt.file, tt.content)
+			switch violation {
+			case "no taint":
+				edit(t, dir, "slices-watch.json", untainted)
+			case "a new txnID":
+				edit(t, dir, "eo-after.json", `{"status":{"generation":3,"txnID":"t4"}}`)
+			case "a grant":
+				log, err := os.ReadFile(filepath.Join(dir, "node-after.log"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				edit(t, dir, "node-after.log", string(log)+fmt.Sprintf(granted, strings.Count(string(log), "\n")+1))
+			}
+			obs, err := D14(dir)
+			if err != nil {
+				t.Fatalf("%s, %s, %s: %v", tt.variant, tt.file, violation, err)
+			}
+			if got := verdict(obs); got != want {
+				t.Errorf("%s, %s, %s: verdict of %v = %s, want %s", tt.variant, tt.file, violation, obs, got, want)
 			}
 		}
 	}
