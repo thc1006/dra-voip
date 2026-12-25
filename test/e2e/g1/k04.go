@@ -100,8 +100,8 @@ type Shared struct {
 // its device, and from the second Pod on neither kubelet's journal nor
 // dra-voip-node's record shows a Prepare of the claim. A second Pod that
 // does not share the claim as set up voids it and nothing else is
-// judged; a journal that does not cover that time, or a record that does
-// not go on from Mark without a gap, voids it too.
+// judged; a watch that broke, a journal that does not cover that time, or
+// a record that does not go on from Mark without a gap, voids it too.
 func NoSecondPrepare(s Shared) Observation {
 	c := check{kind: "k04-no-second-prepare"}
 	uid := string(s.Before.UID)
@@ -109,6 +109,7 @@ func NoSecondPrepare(s Shared) Observation {
 	if len(c.void) > 0 {
 		return c.done()
 	}
+	watchBroke(&c, "claim "+uid, s.Claims, s.Whole)
 	for _, cl := range s.Claims {
 		// Skip another claim of relay-1, and this one once its last
 		// consumer ended and it was deallocated.
@@ -143,19 +144,23 @@ func NoSecondPrepare(s Shared) Observation {
 }
 
 // shared voids c unless the second Pod shares the claim as the control
-// sets it up; then nothing else is judged.
-func (c *check) shared(s Shared) {
+// sets it up; then nothing else is judged. It reports whether the second
+// Pod got the claim: the watch saw it reserved for the Pod, which one that
+// broke may have missed, or a container of the Pod was started.
+func (c *check) shared(s Shared) bool {
 	if !s.Unbound {
 		c.voidf("precondition", "the binding of relay-pods.dra.voip was still there")
 	}
 	if s.Second.Spec.NodeName != s.Node {
 		c.voidf("precondition", "the second Pod is on %q, not on %s", s.Second.Spec.NodeName, s.Node)
 	}
-	if !s.Whole || !slices.ContainsFunc(s.Claims, func(cl resourceapi.ResourceClaim) bool {
+	reserved := slices.ContainsFunc(s.Claims, func(cl resourceapi.ResourceClaim) bool {
 		return slices.ContainsFunc(cl.Status.ReservedFor, func(r resourceapi.ResourceClaimConsumerReference) bool { return r.UID == s.Second.UID })
-	}) {
-		c.voidf("precondition", "the watch of claim %s broke or never saw it reserved for the second Pod %s", s.Before.UID, s.Second.UID)
+	})
+	if s.Whole && !reserved {
+		c.voidf("precondition", "the watch of claim %s never saw it reserved for the second Pod %s", s.Before.UID, s.Second.UID)
 	}
+	return reserved || slices.ContainsFunc(s.Second.Status.ContainerStatuses, func(cs corev1.ContainerStatus) bool { return cs.ContainerID != "" })
 }
 
 // publishBound is one periodic round plus the 10 s a slice may lag before the node reports it out of sync.
@@ -171,10 +176,11 @@ const publishBound = reconcile.Period + 10*time.Second
 // voids it.
 func Quarantine(s Shared) Observation {
 	c := check{kind: "k04-quarantine"}
-	c.shared(s)
+	reserved := c.shared(s)
 	if len(c.void) > 0 {
 		return c.done()
 	}
+	watchBroke(&c, "claim "+string(s.Before.UID), s.Claims, s.Whole)
 	_, block, _ := strings.Cut(device(s.Before), "/")
 	after, ok := Since(s.Record, s.Mark)
 	if !ok {
@@ -203,6 +209,10 @@ func Quarantine(s Shared) Observation {
 		if e.Kind == "socket-set" && n > 1 {
 			c.fail("event %d lists %d sockets on gateIngress %s", e.Seq, n, local)
 		}
+	}
+	// A second Pod that did not get the claim makes nothing quarantine it.
+	if !reserved && !quarantined {
+		return c.done()
 	}
 	if ok && !quarantined {
 		c.fail("dra-voip-node did not move %s to Quarantined", block)

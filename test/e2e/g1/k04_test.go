@@ -144,6 +144,7 @@ func quarantined() Shared {
 }
 
 func TestQuarantine(t *testing.T) {
+	twoSockets := json.RawMessage(`{"block":"a0","sockets":[{"proto":1,"local":"10.89.3.2:25001","inode":7},{"proto":1,"local":"10.89.3.2:25001","inode":8}]}`)
 	for _, tc := range []struct {
 		name   string
 		change func(*Shared)
@@ -156,6 +157,33 @@ func TestQuarantine(t *testing.T) {
 			*s = shared()
 			s.Second.Spec.NodeName = "worker2"
 		}, "void"},
+		{"claim watch broke", func(s *Shared) { s.Whole = false }, "void"},
+		{"claim watch broke, no BlockQuarantine", func(s *Shared) { s.Whole, s.Quarantines = false, nil }, "fail"},
+		{"claim watch broke before the second Pod, nothing happens", func(s *Shared) {
+			*s = shared()
+			s.Whole, s.Claims = false, s.Claims[:1]
+		}, "void"},
+		{"the second Pod started, nothing happens", func(s *Shared) {
+			*s = shared()
+			s.Second.Status.ContainerStatuses = []corev1.ContainerStatus{{ContainerID: "containerd://c"}}
+		}, "fail"},
+		{"claim watch broke before the second Pod, which did not start, nothing happens", func(s *Shared) {
+			*s = shared()
+			s.Whole, s.Claims = false, s.Claims[:1]
+			s.Second.Status.ContainerStatuses = []corev1.ContainerStatus{{}}
+		}, "void"},
+		{"claim watch broke before the second Pod, which started, nothing happens", func(s *Shared) {
+			*s = shared()
+			s.Whole, s.Claims = false, s.Claims[:1]
+			s.Second.Status.ContainerStatuses = []corev1.ContainerStatus{{ContainerID: "containerd://c"}}
+		}, "fail"},
+		{"claim watch broke before the second Pod, quarantined without a BlockQuarantine", func(s *Shared) {
+			s.Whole, s.Claims, s.Quarantines = false, s.Claims[:1], nil
+		}, "fail"},
+		{"claim watch broke before the second Pod, second bind", func(s *Shared) {
+			s.Whole, s.Claims = false, s.Claims[:1]
+			s.Record = append(s.Record, events.Event{Seq: 7, Kind: "socket-set", Data: twoSockets})
+		}, "fail"},
 		{"record with a gap", func(s *Shared) { s.Record = s.Record[1:] }, "void"},
 		{"not in the record", func(s *Shared) { s.Record = s.Record[:5] }, "fail"},
 		{"slice without the taint", func(s *Shared) { s.Slices[0].Spec.Devices[0].Taints = nil }, "fail"},
@@ -178,8 +206,7 @@ func TestQuarantine(t *testing.T) {
 		{"no BlockQuarantine", func(s *Shared) { s.Quarantines[0].Spec.Block = "a1" }, "fail"},
 		{"no Event", func(s *Shared) { s.Events = nil }, "fail"},
 		{"second bind", func(s *Shared) {
-			s.Record = append(s.Record, events.Event{Seq: 7, Kind: "socket-set",
-				Data: json.RawMessage(`{"block":"a0","sockets":[{"proto":1,"local":"10.89.3.2:25001","inode":7},{"proto":1,"local":"10.89.3.2:25001","inode":8}]}`)})
+			s.Record = append(s.Record, events.Event{Seq: 7, Kind: "socket-set", Data: twoSockets})
 		}, "fail"},
 	} {
 		s := quarantined()
@@ -223,6 +250,17 @@ func TestNoSecondPrepare(t *testing.T) {
 		{"second Pod on another node", func(s *Shared) { s.Second.Spec.NodeName = "worker2" }, "void"},
 		{"claim not reserved for the second Pod", func(s *Shared) { s.Claims = s.Claims[:1] }, "void"},
 		{"claim watch broke", func(s *Shared) { s.Whole = false }, "void"},
+		{"claim watch broke, another device before", func(s *Shared) {
+			s.Whole, s.Claims[1].Status.Allocation.Devices.Results[0].Device = false, "a1"
+		}, "fail"},
+		{"claim watch broke before the second Pod, dra-voip-node gets a Prepare", func(s *Shared) {
+			s.Whole, s.Claims = false, s.Claims[:1]
+			s.Record = append(s.Record, record("a", "", "b", "", "c", "", "d", "", "prepare", `{"claims":["c1"]}`)[4])
+		}, "fail"},
+		{"claim watch broke, second Pod on another node, prepared there", func(s *Shared) {
+			s.Whole, s.Second.Spec.NodeName = false, "worker2"
+			s.Journal += journalLine(t0.Add(70*time.Second), "c1")
+		}, "void"},
 		{"on another node, prepared there", func(s *Shared) {
 			s.Second.Spec.NodeName = "worker2"
 			s.Journal += journalLine(t0.Add(70*time.Second), "c1")
