@@ -329,7 +329,7 @@ func keygen(ctx context.Context, argv []string) ([]byte, []byte, error) {
 	keyPairs.Lock()
 	defer keyPairs.Unlock()
 	if k, ok := keyPairs.m[comment]; ok {
-		err := createFile(p, k[0])
+		err := CreateFile(p, k[0])
 		if errors.Is(err, fs.ErrExist) {
 			return []byte(p + " already exists.\nOverwrite (y/n)? "), nil, &lab.ExitError{Code: 1}
 		}

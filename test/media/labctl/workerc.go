@@ -120,7 +120,7 @@ func seedWorkerC(ctx context.Context, u *upRun) error {
 	}
 	f := strings.Fields(pub)
 	fmt.Fprintf(&known, "%s %s %s\n", v.Mgmt, f[0], f[1])
-	if err := writeFile(kh, []byte(known.String())); err != nil {
+	if err := WriteFile(kh, []byte(known.String())); err != nil {
 		return err
 	}
 	files, err := labfiles.Load()

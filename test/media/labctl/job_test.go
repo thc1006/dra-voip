@@ -48,7 +48,7 @@ func superviseScript(t *testing.T, script string, maxSeconds int) (JobDone, stri
 		t.Fatal(err)
 	}
 	rec := JobRecord{Schema: 1, JobID: "j1", Argv: []string{"g0run", "lab", "m01"}, MaxSeconds: maxSeconds}
-	if err := writeFile(filepath.Join(dir, "job.json"), mustJSON(rec)); err != nil {
+	if err := WriteFile(filepath.Join(dir, "job.json"), mustJSON(rec)); err != nil {
 		t.Fatal(err)
 	}
 	var stderr bytes.Buffer
@@ -398,7 +398,7 @@ func TestJobDoneStillRunning(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeFile(filepath.Join(dir, "job.json"), mustJSON(JobRecord{Schema: 1, JobID: "j1", Argv: []string{"version"}, MaxSeconds: 60})); err != nil {
+	if err := WriteFile(filepath.Join(dir, "job.json"), mustJSON(JobRecord{Schema: 1, JobID: "j1", Argv: []string{"version"}, MaxSeconds: 60})); err != nil {
 		t.Fatal(err)
 	}
 	if code := supervise(state, "j1", io.Discard); code != 0 {

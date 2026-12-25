@@ -167,7 +167,7 @@ func (u *upRun) writeRecord() error {
 	if err := os.MkdirAll(ev, 0o700); err != nil {
 		return err
 	}
-	return writeFile(filepath.Join(ev, "build.json"), b)
+	return WriteFile(filepath.Join(ev, "build.json"), b)
 }
 
 // phase runs p between two reads of the host state.

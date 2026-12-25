@@ -296,7 +296,7 @@ func writeFirstAppArmor(stateDir string, first map[string]string) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(firstAppArmorPath(stateDir), append(b, '\n'))
+	return WriteFile(firstAppArmorPath(stateDir), append(b, '\n'))
 }
 
 // libvirtRunDir is where libvirt keeps the run state of its networks.
@@ -391,8 +391,8 @@ func writeResidue(e Env, buildID string, r lab.Residue) (lab.ResidueSummary, err
 			return s, err
 		}
 	}
-	if err := writeFile(filepath.Join(dir, "residue-full.json"), full); err != nil {
+	if err := WriteFile(filepath.Join(dir, "residue-full.json"), full); err != nil {
 		return s, err
 	}
-	return s, writeFile(filepath.Join(ev, "residue.json"), append(pub, '\n'))
+	return s, WriteFile(filepath.Join(ev, "residue.json"), append(pub, '\n'))
 }
