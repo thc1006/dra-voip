@@ -650,7 +650,7 @@ func TestStateCompatApplicable(t *testing.T) {
 
 var nodeDeadline = regexp.MustCompile(`^echo "KIND_NODE_DEADLINE=\$\(\(\$\(date \+%s\) \+ ([0-9]+) \* 60\)\)" >>"\$GITHUB_ENV"$`)
 
-var goTestTimeout = regexp.MustCompile(`go test .*-timeout ([0-9]+)m`)
+var goTestTimeout = regexp.MustCompile(`go test .*?-timeout[ =](\S+)`)
 
 // A job that builds the kind node image sets KIND_NODE_DEADLINE before
 // the build, early enough that the deadline, the -timeout of each later
@@ -665,19 +665,29 @@ func TestNodeImageDeadline(t *testing.T) {
 	for _, p := range files {
 		f := filepath.Base(p)
 		for name, j := range load(t, f).Jobs {
-			deadline, built, later := 0, false, 0
+			deadline, built, later := 0, false, time.Duration(0)
 			for _, s := range j.Steps {
 				if m := nodeDeadline.FindStringSubmatch(strings.TrimSpace(s.Run)); m != nil && !built {
 					deadline, _ = strconv.Atoi(m[1])
 				}
 				built = built || strings.Contains(s.Run, "hack/kind/build-node-image.sh")
-				if m := goTestTimeout.FindStringSubmatch(s.Run); m != nil && built {
-					n, _ := strconv.Atoi(m[1])
-					later += n
+				if !built {
+					continue
+				}
+				limits := goTestTimeout.FindAllStringSubmatch(s.Run, -1)
+				if n := strings.Count(s.Run, "go test "); n != len(limits) {
+					t.Errorf("%s, job %s, step %q: %d go test, %d with a -timeout", f, name, s.Name, n, len(limits))
+				}
+				for _, m := range limits {
+					d, err := time.ParseDuration(m[1])
+					if err != nil || d <= 0 { // 0 is no limit
+						t.Errorf("%s, job %s, step %q: -timeout %s, %v", f, name, s.Name, m[1], err)
+					}
+					later += d
 				}
 			}
-			if built && (deadline == 0 || deadline+later+afterBuild >= j.Timeout) {
-				t.Errorf("%s, job %s: KIND_NODE_DEADLINE at minute %d, then go test for %d and %d for the rest; want a deadline set before the build and the sum under the timeout of %d",
+			if built && (deadline == 0 || time.Duration(deadline+afterBuild)*time.Minute+later >= time.Duration(j.Timeout)*time.Minute) {
+				t.Errorf("%s, job %s: KIND_NODE_DEADLINE at minute %d, then go test for %v and %d for the rest; want a deadline set before the build and the sum under the timeout of %d",
 					f, name, deadline, later, afterBuild, j.Timeout)
 			}
 		}
