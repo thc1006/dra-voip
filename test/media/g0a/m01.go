@@ -199,7 +199,7 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 		}
 	}
 	if d.vad {
-		if err := writeTalk(dir, t, c, d.seed, d.talk); err != nil {
+		if err := WriteTalk(dir, t, c, d.seed, d.talk); err != nil {
 			return s, err
 		}
 	}

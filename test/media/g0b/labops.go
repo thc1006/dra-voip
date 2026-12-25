@@ -392,6 +392,17 @@ func (o labOps) wantImages() []WantImage {
 	return w
 }
 
+// pjsuaDigest is the config digest of the pjsua image the build loaded,
+// empty when it loaded none.
+func (o labOps) pjsuaDigest() string {
+	for _, w := range o.wantImages() {
+		if w.Ref == g0a.PjsuaImage {
+			return w.ConfigDigest
+		}
+	}
+	return ""
+}
+
 // checkImages compares each running container of the run's Pods, by the
 // CRI's image_id on its node, and the pjsua image on each ua VM with what
 // the build loaded, and checks that its wrapper reads the settings the
@@ -434,12 +445,7 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []st
 	} else {
 		bad = append(bad, CheckRunningImages(got, o.wantImages(), rc.RunID)...)
 	}
-	want := ""
-	for _, w := range o.wantImages() {
-		if w.Ref == g0a.PjsuaImage {
-			want = w.ConfigDigest
-		}
-	}
+	want := o.pjsuaDigest()
 	for _, vm := range []string{"ua-1", "ua-2"} {
 		v, _ := o.d.Lab.VM(vm)
 		if err := CheckUAImage(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, v.Mgmt), g0a.PjsuaImage, want); err != nil {
@@ -605,12 +611,7 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 			return time.Time{}, err
 		}
 	}
-	want := ""
-	for _, w := range o.wantImages() {
-		if w.Ref == g0a.PjsuaImage {
-			want = w.ConfigDigest
-		}
-	}
+	want := o.pjsuaDigest()
 	for _, ua := range uas {
 		vm, err := o.d.Lab.HostOf(ua.name)
 		if err != nil {
