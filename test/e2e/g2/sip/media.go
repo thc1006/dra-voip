@@ -25,6 +25,7 @@ import (
 	"mime"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -137,6 +138,40 @@ func gaps(in []Packet, from, to time.Time) []gap {
 	return gs
 }
 
+// Established is what a capture shows of a call: when the caller got its
+// 200 and sent its BYE, the CSeq of the caller's first re-INVITE, which in
+// M05 holds the call, and where each UA sends its media, by the UA's SIP
+// address.
+type Established struct {
+	From, To time.Time
+	Hold     []uint32
+	Relay    map[netip.AddrPort]netip.AddrPort
+}
+
+// Establish reads the call id of caller from bridge.
+func Establish(bridge []capture.UDP, id string, caller, kamailio netip.AddrPort) Established {
+	c := Established{Relay: map[netip.AddrPort]netip.AddrPort{}}
+	for _, u := range bridge {
+		m, err := sipmsg.Parse(u.Payload)
+		if err != nil || m.CallID != id {
+			continue
+		}
+		switch {
+		// sipua counts from 1: a later 200 answers a re-INVITE.
+		case u.Dst == caller && m.Status == 200 && m.CSeqMethod == "INVITE" && m.CSeqNum == 1 && c.From.IsZero():
+			c.From = u.At
+		case u.Src == caller && m.Method == "INVITE" && m.ToTag != "" && c.Hold == nil:
+			c.Hold = []uint32{m.CSeqNum}
+		case u.Src == caller && m.Method == "BYE" && c.To.IsZero():
+			c.To = u.At
+		}
+		if s, err := sipmsg.ParseSDP(m.Body); err == nil && s.Audio != nil && u.Src == kamailio && !c.Relay[u.Dst].IsValid() {
+			c.Relay[u.Dst] = netip.AddrPortFrom(s.ConnAddr, s.Audio.Port)
+		}
+	}
+	return c
+}
+
 // A Way is one direction of a call's media in the bridge capture: from the
 // UA Sender to the relay at Up, and from the relay to the other UA at Down.
 type Way struct {
@@ -199,13 +234,34 @@ func (w Way) lastSeen(ps []Packet, dst netip.AddrPort) time.Time {
 	return sent(w.packets(dst))[ps[len(ps)-1].id()].At
 }
 
+// JudgeLog judges by Gaps the packet log of the receiving UA, whose files
+// are in dir's directory out, up to where Ended says that it may be cut.
+func (w Way) JudgeLog(dir, out string, from, to time.Time) (fails, voids []string) {
+	log := filepath.Join(out, "rtp-in.tsv")
+	in, err := ReadPackets(filepath.Join(dir, log))
+	// Without an exit status, a log that ends early may be cut.
+	exit, _ := os.ReadFile(filepath.Join(dir, out, "exit-status"))
+	end := w.lastSent(to)
+	if err != nil {
+		// A line that cannot be read would look like a gap.
+		voids, end = append(voids, err.Error()), from
+	} else if cut := w.Ended(in, strings.TrimSpace(string(exit)), w.Down, from, end); cut != "" {
+		voids, end = append(voids, log+" "+cut), from
+		if len(in) > 0 {
+			end = in[len(in)-1].At
+		}
+	}
+	f, v := w.Gaps(in, from, end, to)
+	return f, append(voids, v...)
+}
+
 // Gaps judges the gaps of more than MaxGap in what the relay sent from
 // from to to, and in in, the receiving UA's log, from from to end, where
 // the log ends. Each counts: a late read can shorten the relay's gap in
 // the log. The time of a planned hold is not judged, only the way of the
-// SDP that ends it, up to to. Gaps count only up to LastSent.
+// SDP that ends it, up to to. Gaps count only up to lastSent.
 func (w Way) Gaps(in []Packet, from, end, to time.Time) (fails, voids []string) {
-	last := w.LastSent(to)
+	last := w.lastSent(to)
 	w.held, fails, voids = w.holds(to)
 	w.unseen, w.doubt = w.unseenHold(to)
 	known := w.Up.IsValid() && w.Down.IsValid()
@@ -394,11 +450,11 @@ func (w Way) inUnseenHold(up []Packet, g gap) bool {
 	})
 }
 
-// LastSent returns when the sender sent the relay its last packet until to,
+// lastSent returns when the sender sent the relay its last packet until to,
 // if the capture is whole but for the call's end: the sender may have ended
 // the call then. It returns to if not, or if the sender sent none, or if a
 // message told it to stop that the peer had not sent so.
-func (w Way) LastSent(to time.Time) time.Time {
+func (w Way) lastSent(to time.Time) time.Time {
 	if !w.NoEnd || w.Lost != "" {
 		return to
 	}
