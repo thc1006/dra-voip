@@ -175,6 +175,11 @@ func TestRebuildBeforeRegister(t *testing.T) {
 				r.Node[i+1].Data = []byte(`{"path":"/var/run/cdi/dra.voip-claim-x.json"}`)
 			}
 		}, "fail"},
+		{"the spec only differs, its hash before the reset not read", func(r *Reset) {
+			unwritten(r, false)
+			r.Node[1].Kind, r.Node[3].Kind = "differs", "differs"
+			delete(r.Files, d11Spec)
+		}, "fail"},
 		{"the observer ready late", func(r *Reset) { r.Observer = stamp(r.Observer, 1000) }, "void"},
 		{"no ready line", func(r *Reset) { r.Observer[3].Kind = "watch" }, "void"},
 		{"an overflow", func(r *Reset) { r.Observer[4].Data = []byte(`{"mask":["IN_Q_OVERFLOW"]}`) }, "void"},
