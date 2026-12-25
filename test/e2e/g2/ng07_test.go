@@ -70,6 +70,22 @@ func TestCrash(t *testing.T) {
 		c.Controllers[1].Status.ContainerStatuses = []corev1.ContainerStatus{{RestartCount: restarts,
 			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(time.Unix(190-age, 0))}}}}
 	}
+	// planned: relay-1 ended by plan before the kill. For that alone,
+	// relayEnded of internal/node moves a block from Draining to Cleaning.
+	planned := func(c *Crash) {
+		c.Failed.DeletionTimestamp = &metav1.Time{Time: time.Unix(40, 0)}
+		c.Alive, c.Quarantines, c.Slices, c.Record = false, nil, c.Slices[:1], c.Record[:1]
+		add(c, "block-state", `{"block":"b1","from":"Serving","to":"Draining"}`)
+		add(c, "block-state", `{"block":"b1","from":"Draining","to":"Cleaning"}`)
+		add(c, "external-lock", `{}`)
+		c.Record[3].Realtime = c.WindowEnd.UnixNano()
+	}
+	// probe: the kill took a readiness probe, also a voip-relay. relay-1 ran
+	// on until it was deleted.
+	probe := func(c *Crash) {
+		planned(c)
+		c.Alive, c.Failed, c.Last = true, c.Before, c.Before
+	}
 	for _, tc := range []struct {
 		name                       string
 		change                     func(*Crash)
@@ -114,6 +130,38 @@ func TestCrash(t *testing.T) {
 			add(c, "prepare", `{"claims":["c1"]}`)
 		}, "holds", "fail", "holds"},
 		{"out of Quarantined", func(c *Crash) { add(c, "block-state", `{"block":"b1","from":"Quarantined","to":"Cleaning"}`) }, "holds", "fail", "holds"},
+		{"record without the event of Quarantined", func(c *Crash) { c.Record = slices.Delete(c.Record, 1, 2) }, "holds", "void", "holds"},
+		{"killed a probe", func(c *Crash) { probe(c) }, "void", "void", "holds"},
+		{"killed a probe that was gone", func(c *Crash) { probe(c); c.Alive = false }, "void", "void", "holds"},
+		{"killed a probe, relay-1 created again", func(c *Crash) { probe(c); c.Last.UID = "p2" }, "void", "fail", "fail"},
+		{"killed a probe, rtpengine started again", func(c *Crash) { probe(c); c.Samples = append(c.Samples, Process{50, 5001, "rtpengine"}) },
+			"void", "fail", "holds"},
+		{"killed a probe, claim authorized again", func(c *Crash) {
+			probe(c)
+			add(c, "authorize-result", `{"claim":"c1","result":"OK"}`)
+		}, "void", "fail", "holds"},
+		{"ended by plan before the kill", func(c *Crash) { planned(c) }, "void", "void", "holds"},
+		{"ended by plan, evicted", func(c *Crash) {
+			planned(c)
+			c.Failed.DeletionTimestamp = nil
+			c.Failed.Status.Conditions = []corev1.PodCondition{{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue}}
+		}, "void", "void", "holds"},
+		{"ended by plan, neither deleted nor evicted", func(c *Crash) { planned(c); c.Failed.DeletionTimestamp = nil }, "void", "fail", "holds"},
+		{"ended by plan, claim prepared again", func(c *Crash) {
+			planned(c)
+			add(c, "prepare", `{"claims":["c1"]}`)
+		}, "void", "fail", "holds"},
+		{"killed process gone, record with a gap, not Quarantined", func(c *Crash) {
+			planned(c)
+			c.Record = slices.Delete(c.Record, 1, 3)
+		}, "void", "void", "holds"},
+		{"killed process gone, not Quarantined", func(c *Crash) {
+			planned(c)
+			c.Record = c.Record[:1]
+			add(c, "external-lock", `{}`)
+			c.Record[1].Realtime = c.WindowEnd.UnixNano()
+		}, "void", "fail", "holds"},
+		{"ended by plan, but the kill hit", func(c *Crash) { planned(c); c.Alive = true }, "holds", "fail", "holds"},
 		{"no BlockQuarantine", func(c *Crash) { c.Quarantines = nil }, "holds", "fail", "holds"},
 		{"authorized after the crash", func(c *Crash) { add(c, "authorize-result", `{"claim":"c1","result":"OK","epoch":"e2"}`) }, "holds", "fail", "holds"},
 		{"another claim authorized", func(c *Crash) { add(c, "authorize-result", `{"claim":"c2","result":"OK"}`) }, "holds", "holds", "holds"},

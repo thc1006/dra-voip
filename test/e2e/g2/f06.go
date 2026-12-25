@@ -139,7 +139,9 @@ const exitWait = 290 * time.Second
 // later, lists it. A record with a gap or that ends before the
 // BlockQuarantine, samples that end before the container did, or a kill
 // that hit no live RTPengine void it. When the kill named another process,
-// neither the container nor the block had to end.
+// neither the container nor the block had to end. When it found RTPengine
+// gone and plannedEnd voids that, neither the exit code nor a block that
+// did not go to Quarantined fails it.
 func NoChildRestart(e Exec) g1.Observation {
 	var voids []string
 	_, block := claimDevice(e.Claim)
@@ -153,6 +155,13 @@ func NoChildRestart(e Exec) g1.Observation {
 	if e.Killed.Comm != "rtpengine" {
 		return g1.NewObservation("f06-no-child-restart", fails, voids)
 	}
+	named := slices.ContainsFunc(e.Quarantines, unplanned(block))
+	var f, v []string
+	if !e.Alive && !quarantined && !named {
+		// The samples run until f06.sh ends, just after it read the record.
+		whole := ok && e.Cut == "" && !lastEvent(e.Record).Before(e.SampledUntil.Add(-10*time.Second))
+		f, v = plannedEnd(after, block, whole, e.Before, e.After)
+	}
 	if t := relayStatus(e.After).State.Terminated; t == nil {
 		if e.ListedAt.Before(e.SampledUntil) || e.SampledUntil.Before(e.KilledAt.Add(exitWait)) {
 			voids = append(voids, fmt.Sprintf("the API does not show the end of relay-1's relay container, and the samples, which end at %s, do not show it running %s after the kill", e.SampledUntil, exitWait))
@@ -160,7 +169,7 @@ func NoChildRestart(e Exec) g1.Observation {
 			fails = append(fails, fmt.Sprintf("relay-1's relay container still ran at %s", e.ListedAt))
 		}
 	} else {
-		if t.ExitCode == 0 {
+		if t.ExitCode == 0 && len(v) == 0 {
 			fails = append(fails, "relay-1's relay container ended with exit code 0")
 		}
 		if e.NoSamples != "" {
@@ -175,11 +184,14 @@ func NoChildRestart(e Exec) g1.Observation {
 	if e.Cut != "" {
 		voids = append(voids, e.Cut)
 	}
+	if len(v) > 0 {
+		return g1.NewObservation("f06-no-child-restart", append(fails, f...), append(voids, v...))
+	}
 	if ok && !quarantined && e.Cut == "" {
 		f, v := notQuarantined(e.Record, e.Quarantines, block)
 		fails, voids = append(fails, f...), append(voids, v...)
 	}
-	if !slices.ContainsFunc(e.Quarantines, unplanned(block)) {
+	if !named {
 		fails = append(fails, fmt.Sprintf("no BlockQuarantine names %s for UnplannedEnd", block))
 	}
 	return g1.NewObservation("f06-no-child-restart", fails, voids)
