@@ -466,12 +466,23 @@ func (r Run) callMedia(c call, t0 time.Time, length time.Duration) (fails, voids
 	return fails, voids, notes
 }
 
-// media returns why the UAs of r did not hear each other in w, by the
-// capture judgments of c and, in each direction, the arrival gap, the
-// relay's transit between the bridge capture's points, the payloads and the
-// grid; why one is void; and notes of each UA's own transit, from its log to
-// its peer's, and of the relay's on its own interface.
+// direction is when the peer of the UA sender should hear it.
+type direction struct {
+	sender string
+	windows
+}
+
+// media is mediaIn for both UAs in w.
 func (r Run) media(c call, w windows) (fails, voids, notes []string) {
+	return r.mediaIn(c, direction{r.A.Name, w}, direction{r.B.Name, w})
+}
+
+// mediaIn returns why a UA of r was not heard in its windows of ds, by the
+// capture judgments of c and, in each of them, the arrival gap, the relay's
+// transit between the bridge capture's points, the payloads and the grid;
+// why one is void; and notes of each UA's own transit, from its log to its
+// peer's, and of the relay's on its own interface.
+func (r Run) mediaIn(c call, ds ...direction) (fails, voids, notes []string) {
 	for _, j := range c.Captured {
 		// Only M01 and M02 need RTCP; a scripted UA sends none.
 		if j.Kind == judge.RTCP {
@@ -486,25 +497,21 @@ func (r Run) media(c call, w windows) (fails, voids, notes []string) {
 	}
 	lost := r.bridgeLost()
 	unclocked := r.unclocked() != nil
-	// A packet sent to the relay in the window is judged however late the
-	// relay sends it on.
-	sentOutside := func(u capture.UDP) bool {
-		return (u.Dst == c.Legs.RelayForCaller.RTP || u.Dst == c.Legs.RelayForCallee.RTP) && !w.bridge.has(u.At)
-	}
-	// The oracle's transit bounds were measured at one bridge capture too.
-	legs, _ := rtp.Group("bridge", slices.DeleteFunc(slices.Clone(r.Bridge), sentOutside))
 	// The relay's own capture gives only notes.
 	notes = r.unread("capture/relay.pcap")
-	onRelay, _ := rtp.Group("relay", slices.DeleteFunc(slices.Clone(r.OnRelay), sentOutside))
-	for _, d := range []struct {
-		s, h     UA
-		up, down netip.AddrPort
-		sw, hw   window
-	}{
-		{r.A, r.B, c.Legs.RelayForCaller.RTP, c.Legs.Callee.RTP, w.a, w.b},
-		{r.B, r.A, c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP, w.b, w.a},
-	} {
-		s, h, hw := d.s, d.h, d.hw
+	for _, w := range ds {
+		s, h, sw, hw := r.A, r.B, w.a, w.b
+		up, down := c.Legs.RelayForCaller.RTP, c.Legs.Callee.RTP
+		if w.sender == r.B.Name {
+			s, h, sw, hw = r.B, r.A, w.b, w.a
+			up, down = c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP
+		}
+		// A packet sent to the relay in the window is judged however late
+		// the relay sends it on.
+		sentOutside := func(u capture.UDP) bool { return u.Dst == up && !w.bridge.has(u.At) }
+		// The oracle's transit bounds were measured at one bridge capture too.
+		legs, _ := rtp.Group("bridge", slices.DeleteFunc(slices.Clone(r.Bridge), sentOutside))
+		onRelay, _ := rtp.Group("relay", slices.DeleteFunc(slices.Clone(r.OnRelay), sentOutside))
 		key := judge.DirKey(s.Name, cmp.Or(c.Relay.Name, "?"), h.Name)
 		inFile, outFile, wavFile := h.Name+"/out/rtp-in.tsv", s.Name+"/out/rtp-out.tsv", h.Name+"/out/recv.wav"
 		for _, why := range r.unread(inFile, outFile, wavFile) {
@@ -514,17 +521,17 @@ func (r Run) media(c call, w windows) (fails, voids, notes []string) {
 		bound := time.Duration(ms * float64(time.Millisecond))
 		ua, _ := r.Topology.UA(s.Name)
 		peer, _ := r.Topology.UA(h.Name)
-		way := Way{Sender: s.Name, SIP: netip.AddrPortFrom(ua.IP, r.Topology.SIPPort), Peer: h.Name, PeerSIP: netip.AddrPortFrom(peer.IP, r.Topology.SIPPort), Call: c.ID, Holds: c.Holds, Up: d.up, Down: d.down, Bridge: r.Bridge, Lost: lost, Bound: bound, Clock: r.Clock, apart: unclocked}
+		way := Way{Sender: s.Name, SIP: netip.AddrPortFrom(ua.IP, r.Topology.SIPPort), Peer: h.Name, PeerSIP: netip.AddrPortFrom(peer.IP, r.Topology.SIPPort), Call: c.ID, Holds: c.Holds, Up: up, Down: down, Bridge: r.Bridge, Lost: lost, Bound: bound, Clock: r.Clock, apart: unclocked}
 		inCut, outCut := r.Unread[inFile] != "", r.Unread[outFile] != ""
 		end := hw.to
-		if why := way.Ended(h.In, h.Exit, d.down, hw.from, hw.to); why != "" && !inCut {
+		if why := way.Ended(h.In, h.Exit, down, hw.from, hw.to); why != "" && !inCut {
 			voids, inCut = append(voids, key+": "+inFile+" "+why), true
 			end = hw.from
 			if len(h.In) > 0 {
 				end = h.In[len(h.In)-1].At
 			}
 		}
-		if why := way.Ended(s.Out, s.Exit, d.up, d.sw.from, d.sw.to); why != "" && !outCut {
+		if why := way.Ended(s.Out, s.Exit, up, sw.from, sw.to); why != "" && !outCut {
 			voids, outCut = append(voids, key+": "+outFile+" "+why), true
 		}
 		// A gap before the end of a cut log is one.
@@ -543,7 +550,7 @@ func (r Run) media(c call, w windows) (fails, voids, notes []string) {
 		for _, why := range gapVoids {
 			voids = append(voids, key+": "+why)
 		}
-		switch tr := judge.DirTransit(key, legs, "bridge", d.up, "bridge", d.down); {
+		switch tr := judge.DirTransit(key, legs, "bridge", up, "bridge", down); {
 		case c.Lacks != "":
 			voids = append(voids, key+": "+c.Lacks)
 		case !ok:
@@ -556,7 +563,7 @@ func (r Run) media(c call, w windows) (fails, voids, notes []string) {
 		case len(tr.Times) == 0:
 			voids = append(voids, key+": the bridge capture shows no packet both sent to the relay and relayed")
 		}
-		if tr := judge.DirTransit(key, onRelay, "relay", d.up, "relay", d.down); len(tr.Times) > 0 {
+		if tr := judge.DirTransit(key, onRelay, "relay", up, "relay", down); len(tr.Times) > 0 {
 			notes = append(notes, fmt.Sprintf("%s: on its own interface the relay took up to %v, over %d packets", key, tr.Max, len(tr.Times)))
 		}
 		// The other rules judge what arrived by what the sender logged.
@@ -571,7 +578,7 @@ func (r Run) media(c call, w windows) (fails, voids, notes []string) {
 			// The log may lack a packet that was sent.
 			logged := sent(s.Out)
 			in = slices.DeleteFunc(in, func(p Packet) bool { _, ok := logged[p.id()]; return !ok })
-		case (!unclocked || heard.from.IsZero()) && !slices.ContainsFunc(s.Out, func(p Packet) bool { return d.sw.has(p.At) }):
+		case (!unclocked || heard.from.IsZero()) && !slices.ContainsFunc(s.Out, func(p Packet) bool { return sw.has(p.At) }):
 			voids = append(voids, key+": the sender logged no packet in the window")
 			continue
 		}
