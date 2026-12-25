@@ -19,6 +19,7 @@ limitations under the License.
 package sip
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/rtp"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
 // MaxGap is the longest time G0's oracle allows between two packets of a
@@ -134,6 +136,8 @@ func gaps(in []Packet, from, to time.Time) []gap {
 // UA Sender to the relay at Up, and from the relay to the other UA at Down.
 type Way struct {
 	Sender   string
+	SIP      netip.AddrPort // where Sender gets its SIP
+	Call     string         // the Call-ID
 	Up, Down netip.AddrPort
 	Bridge   []capture.UDP
 	Lost     string        // why the capture is not whole, or ""
@@ -151,7 +155,7 @@ func (w Way) Gaps(in []Packet, from, end, to time.Time) (fails, voids []string) 
 }
 
 // relayGaps fails each gap in what the relay sent, unless the sender sent
-// nothing either or the capture is not whole; the gap is then void.
+// nothing either, untold, or the capture is not whole; the gap is then void.
 func (w Way) relayGaps(in []Packet, from, to time.Time) (fails, voids []string) {
 	if !w.Up.IsValid() || !w.Down.IsValid() {
 		return nil, []string{"the relay's address is not known"}
@@ -174,7 +178,12 @@ func (w Way) relayGaps(in []Packet, from, to time.Time) (fails, voids []string) 
 		case missed:
 			voids = append(voids, why+", but the UA logged packets there that the capture lacks")
 		case pause != nil:
-			voids = append(voids, fmt.Sprintf("%s, but %s sent the relay %v", why, w.Sender, pause))
+			told, note := w.told(*pause)
+			if told != "" {
+				fails = append(fails, why+", as "+told)
+				continue
+			}
+			voids = append(voids, fmt.Sprintf("%s, but %s sent the relay %v%s", why, w.Sender, pause, note))
 		default:
 			fails = append(fails, why)
 		}
@@ -198,12 +207,16 @@ func (w Way) logGaps(in []Packet, from, end time.Time) (fails, voids []string) {
 		var most time.Duration
 		var pause *gap    // of the sender
 		relayGap := false // one that is not the sender's
+		var told, note string
 		for i := 1; i < len(between); i++ {
 			d := between[i].At.Sub(between[i-1].At)
 			most = max(most, d)
 			if d > MaxGap {
 				pause = w.paused(up, between[i-1], between[i])
 				relayGap = relayGap || pause == nil
+				if pause != nil && told == "" {
+					told, note = w.told(*pause)
+				}
 			}
 		}
 		switch {
@@ -211,8 +224,10 @@ func (w Way) logGaps(in []Packet, from, end time.Time) (fails, voids []string) {
 			fails = append(fails, g.String())
 		case len(unread) > 0:
 			fails = append(fails, fmt.Sprintf("%v, and packets of the bridge capture there that its log lacks: %d", g, len(unread)))
+		case told != "":
+			fails = append(fails, fmt.Sprintf("%v, as %s", g, told))
 		case pause != nil:
-			voids = append(voids, fmt.Sprintf("%v, but %s sent the relay %v", g, w.Sender, pause))
+			voids = append(voids, fmt.Sprintf("%v, but %s sent the relay %v%s", g, w.Sender, pause, note))
 		default:
 			d := g.to.Sub(g.from)
 			voids = append(voids, fmt.Sprintf("%v, but at most %v without one in the bridge capture, %v less: the UA read them late", g, most, d-most))
@@ -243,6 +258,66 @@ func (w Way) paused(up []Packet, a, b Packet) *gap {
 		return nil
 	}
 	return &gap{up[i].At, up[j].At}
+}
+
+// told returns which message asked the sender by its SDP to send nothing
+// in p, its pause, or "", and a note of one that cannot be read. Only the
+// last SDP before p and those in it count, less the offers it refused.
+func (w Way) told(p gap) (told, note string) {
+	for _, u := range w.Bridge {
+		if u.Dst != w.SIP || !u.At.Before(p.to) {
+			continue
+		}
+		at := u.At.Format("15:04:05.000")
+		m, err := sipmsg.Parse(u.Payload)
+		if errors.Is(err, sipmsg.ErrKeepAlive) {
+			continue
+		}
+		if err != nil {
+			note = fmt.Sprintf(", and the message it got at %s cannot be read: %v", at, err)
+			continue
+		}
+		if m.CallID != w.Call || len(m.Body) == 0 || w.refused(m) {
+			continue
+		}
+		if !u.At.After(p.from) {
+			told, note = "", ""
+		}
+		name := cmp.Or(m.Method, fmt.Sprintf("%d to %s", m.Status, m.CSeqMethod))
+		s, err := sipmsg.ParseSDP(m.Body)
+		if err != nil {
+			note = fmt.Sprintf(", and the %s it got at %s cannot be read: %v", name, at, err)
+		} else if ask := stops(s); ask != "" {
+			told = fmt.Sprintf("the %s at %s asked %s to send nothing: %s", name, at, w.Sender, ask)
+		}
+	}
+	return told, note
+}
+
+// refused reports whether the sender refused request m.
+func (w Way) refused(m sipmsg.Message) bool {
+	return m.IsRequest && slices.ContainsFunc(w.Bridge, func(u capture.UDP) bool {
+		if u.Src != w.SIP {
+			return false
+		}
+		a, err := sipmsg.Parse(u.Payload)
+		return err == nil && a.CallID == w.Call && a.Status >= 300 && a.CSeqNum == m.CSeqNum && a.CSeqMethod == m.CSeqMethod
+	})
+}
+
+// stops returns what in s asks the UA that gets it to send nothing, or "".
+func stops(s sipmsg.SDP) string {
+	switch {
+	case s.Audio == nil:
+		return "no audio stream"
+	case s.Audio.Port == 0:
+		return "port 0"
+	case s.ConnAddr.IsUnspecified():
+		return "c=" + s.ConnAddr.String()
+	case s.Audio.Dir == "inactive" || s.Audio.Dir == "sendonly":
+		return "a=" + s.Audio.Dir
+	}
+	return ""
 }
 
 // around returns seen from the last packet of in before g to the first

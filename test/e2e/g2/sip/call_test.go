@@ -176,9 +176,59 @@ func without(r Run, prefix string) Run {
 	return r
 }
 
+// stopB has ua-b send nothing for 320 ms, and the relay so neither.
+func stopB(r *Run, c *call) {
+	const d = 320 * time.Millisecond
+	from := r.B.Out[r.A.In[116].Seq-r.B.Out[0].Seq].At
+	for i := 116; i < len(r.A.In); i++ {
+		r.A.In[i].At = r.A.In[i].At.Add(d)
+	}
+	for i, p := range r.B.Out {
+		if !p.At.Before(from) {
+			r.B.Out[i].At = p.At.Add(d)
+		}
+	}
+	for i, u := range r.Bridge {
+		if (u.Dst == c.Legs.Caller.RTP || u.Dst == c.Legs.RelayForCallee.RTP) && !u.At.Before(from) {
+			r.Bridge[i].At = u.At.Add(d)
+		}
+	}
+}
+
+// sdpToB is a re-INVITE of c to ua-b at at, with old in its SDP replaced.
+func sdpToB(r *Run, c *call, at time.Time, old, repl string) capture.UDP {
+	b, _ := r.Topology.UA("ua-b")
+	sdp := "v=0\r\no=- 1 2 IN IP4 10.89.0.1\r\ns=-\r\nc=IN IP4 10.89.0.1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\na=sendrecv\r\n"
+	msg := "INVITE sip:ua-b SIP/2.0\r\nFrom: <sip:ua-a>;tag=a\r\nTo: <sip:ua-b>;tag=b\r\nCall-ID: " + c.ID +
+		"\r\nCSeq: 2 INVITE\r\nContent-Type: application/sdp\r\n\r\n" + strings.Replace(sdp, old, repl, 1)
+	return capture.UDP{At: at, Dst: netip.AddrPortFrom(b.IP, r.Topology.SIPPort), Payload: []byte(msg)}
+}
+
+// answerOf is the answer status, without a body, of the UA that got u, a
+// re-INVITE of sdpToB, to its request cseq.
+func answerOf(u capture.UDP, status, cseq string) capture.UDP {
+	_, rest, _ := strings.Cut(string(u.Payload), "\r\n")
+	head, _, _ := strings.Cut(rest, "Content-Type")
+	head = strings.Replace(head, "2 INVITE", cseq, 1)
+	return capture.UDP{At: u.At.Add(time.Millisecond), Src: u.Dst, Payload: []byte("SIP/2.0 " + status + "\r\n" + head + "\r\n")}
+}
+
 func TestMedia(t *testing.T) {
 	r, c := m01Run(t)
 	t0 := time.Date(2026, 12, 19, 4, 0, 0, 0, time.UTC)
+	const ownStop = "ua-b/relay-1/ua-a: in the bridge capture, no packet for 340ms from 04:00:02.361, but ua-b sent the relay no packet for 340ms from 04:00:02.360; " +
+		"ua-b/relay-1/ua-a: no packet for 340ms from 04:00:02.365, but ua-b sent the relay no packet for 340ms from 04:00:02.360"
+	asked := func(at, ask string) string {
+		why := ", as the INVITE at " + at + " asked ua-b to send nothing: " + ask
+		return "ua-b/relay-1/ua-a: in the bridge capture, no packet for 340ms from 04:00:02.361" + why + "; ua-b/relay-1/ua-a: no packet for 340ms from 04:00:02.365" + why
+	}
+	// toldB is stopB with a re-INVITE to ua-b ms after t0.
+	toldB := func(ms int, old, repl string) func(*Run, *call) {
+		return func(r *Run, c *call) {
+			stopB(r, c)
+			r.Bridge = append(r.Bridge, sdpToB(r, c, t0.Add(time.Duration(ms)*time.Millisecond), old, repl))
+		}
+	}
 	for _, tc := range []struct {
 		name               string
 		edit               func(r *Run, c *call)
@@ -314,22 +364,66 @@ func TestMedia(t *testing.T) {
 			r.Unread = map[string]string{"ua-a/out/rtp-in.tsv": "missing"}
 		}, "", "ua-a/relay-1/ua-b: the relay's address is not known; ua-a/relay-1/ua-b: no answer; " +
 			"ua-b/relay-1/ua-a: ua-a/out/rtp-in.tsv: missing; ua-b/relay-1/ua-a: the relay's address is not known; ua-b/relay-1/ua-a: no answer", ""},
-		{"ua-b stops sending", func(r *Run, c *call) {
-			for i := 116; i < len(r.A.In); i++ {
-				r.A.In[i].At = r.A.In[i].At.Add(320 * time.Millisecond)
+		{"ua-b stops sending", stopB, "", ownStop, ""},
+		{"ua-b told to send nothing", toldB(2350, "a=sendrecv", "a=inactive"), asked("04:00:02.350", "a=inactive"), "", ""},
+		{"ua-b told to only receive", toldB(2350, "a=sendrecv", "a=sendonly"), asked("04:00:02.350", "a=sendonly"), "", ""},
+		{"ua-b told port 0", toldB(2350, "m=audio 4000 ", "m=audio 0 "), asked("04:00:02.350", "port 0"), "", ""},
+		{"ua-b told to send to 0.0.0.0", toldB(2350, "c=IN IP4 10.89.0.1", "c=IN IP4 0.0.0.0"), asked("04:00:02.350", "c=0.0.0.0"), "", ""},
+		{"ua-b told of no audio", toldB(2350, "m=audio ", "m=video "), asked("04:00:02.350", "no audio stream"), "", ""},
+		{"ua-b told to send nothing, then a keepalive and a stray packet", func(r *Run, c *call) {
+			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
+			u := r.Bridge[len(r.Bridge)-1]
+			for _, b := range []string{"\r\n\r\n", "stray"} {
+				u.At, u.Payload = u.At.Add(time.Millisecond), []byte(b)
+				r.Bridge = append(r.Bridge, u)
 			}
-			from := r.B.Out[r.A.In[116].Seq-r.B.Out[0].Seq].At
-			for i := range r.B.Out {
-				if !r.B.Out[i].At.Before(from) {
-					r.B.Out[i].At = r.B.Out[i].At.Add(320 * time.Millisecond)
-				}
-			}
-			for i, u := range r.Bridge {
-				if (u.Dst == c.Legs.Caller.RTP || u.Dst == c.Legs.RelayForCallee.RTP) && !u.At.Before(from) {
-					r.Bridge[i].At = u.At.Add(320 * time.Millisecond)
-				}
-			}
-		}, "", "ua-b/relay-1/ua-a: in the bridge capture, no packet for 340ms from 04:00:02.361, but ua-b sent the relay no packet for 340ms from 04:00:02.360; ua-b/relay-1/ua-a: no packet for 340ms from 04:00:02.365, but ua-b sent the relay no packet for 340ms from 04:00:02.360", ""},
+		}, asked("04:00:02.350", "a=inactive"), "", ""},
+		{"ua-b stops sending after a keepalive", func(r *Run, c *call) {
+			toldB(2350, "", "")(r, c)
+			r.Bridge[len(r.Bridge)-1].Payload = []byte("\r\n\r\n")
+		}, "", ownStop, ""},
+		{"ua-b told in the gap to send nothing", toldB(2500, "a=sendrecv", "a=inactive"), asked("04:00:02.500", "a=inactive"), "", ""},
+		{"ua-b told after the gap to send nothing", toldB(2710, "a=sendrecv", "a=inactive"), "", ownStop, ""},
+		{"ua-b told to only send", toldB(2350, "a=sendrecv", "a=recvonly"), "", ownStop, ""},
+		{"ua-b told to send nothing, then to send", func(r *Run, c *call) {
+			toldB(2300, "a=sendrecv", "a=inactive")(r, c)
+			r.Bridge = append(r.Bridge, sdpToB(r, c, t0.Add(2350*time.Millisecond), "", ""))
+		}, "", ownStop, ""},
+		{"ua-b told in the gap to send nothing, then to send", func(r *Run, c *call) {
+			toldB(2400, "a=sendrecv", "a=inactive")(r, c)
+			r.Bridge = append(r.Bridge, sdpToB(r, c, t0.Add(2500*time.Millisecond), "", ""))
+		}, asked("04:00:02.400", "a=inactive"), "", ""},
+		{"an SDP that cannot be read, then one that can", func(r *Run, c *call) {
+			toldB(2300, "c=IN IP4 ", "c=IN IP6 ")(r, c)
+			r.Bridge = append(r.Bridge, sdpToB(r, c, t0.Add(2350*time.Millisecond), "", ""))
+		}, "", ownStop, ""},
+		{"ua-b refused to send nothing", func(r *Run, c *call) {
+			toldB(2300, "a=sendrecv", "a=sendonly")(r, c)
+			r.Bridge = append(r.Bridge, answerOf(r.Bridge[len(r.Bridge)-1], "488 Not Acceptable Here", "2 INVITE"))
+		}, "", ownStop, ""},
+		{"ua-b accepted to send nothing, among refusals of other requests", func(r *Run, c *call) {
+			toldB(2350, "a=sendrecv", "a=sendonly")(r, c)
+			offer := r.Bridge[len(r.Bridge)-1]
+			const no = "488 Not Acceptable Here"
+			ofA, other := answerOf(offer, no, "2 INVITE"), answerOf(offer, no, "2 INVITE")
+			ofA.Src = netip.AddrPort{}
+			other.Payload = []byte(strings.Replace(string(other.Payload), "Call-ID: ", "Call-ID: other-", 1))
+			r.Bridge = append(r.Bridge, answerOf(offer, "200 OK", "2 INVITE"), answerOf(offer, no, "1 INVITE"), answerOf(offer, no, "2 UPDATE"), ofA, other)
+		}, asked("04:00:02.350", "a=sendonly"), "", ""},
+		{"a 200 to ua-b that asks it to send nothing, and ua-b's refusal of an INVITE", func(r *Run, c *call) {
+			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
+			u := &r.Bridge[len(r.Bridge)-1]
+			r.Bridge = append(r.Bridge, answerOf(*u, "488 Not Acceptable Here", "2 INVITE"))
+			u.Payload = []byte(strings.Replace(string(u.Payload), "INVITE sip:ua-b SIP/2.0", "SIP/2.0 200 OK", 1))
+		}, strings.ReplaceAll(asked("04:00:02.350", "a=inactive"), "the INVITE", "the 200 to INVITE"), "", ""},
+		{"another call to ua-b that asks for nothing", func(r *Run, c *call) {
+			stopB(r, c)
+			other := *c
+			other.ID = "other"
+			r.Bridge = append(r.Bridge, sdpToB(r, &other, t0.Add(2350*time.Millisecond), "a=sendrecv", "a=inactive"))
+		}, "", ownStop, ""},
+		{"an SDP to ua-b that cannot be read", toldB(2350, "c=IN IP4 ", "c=IN IP6 "), "", strings.ReplaceAll(ownStop, "from 04:00:02.360",
+			`from 04:00:02.360, and the INVITE it got at 04:00:02.350 cannot be read: sdp: unsupported address type "IP6", IPv4 only`), ""},
 		{"packets read late, then the relay stops", func(r *Run, c *call) {
 			at := r.A.In[115].At.Add(50 * time.Millisecond)
 			for i := 100; i < 116; i++ {
