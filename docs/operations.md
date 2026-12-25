@@ -102,6 +102,12 @@ kubectl get controlterms -o json |
   jq -r '.items[] | [.metadata.name, .status.admission, .status.admissionReason] | @tsv'
 ```
 
+After a restart of Kamailio's container, its Pod can be Ready before the executor opens
+Kamailio again, and new calls get 503 until then. The ControlTerm can meanwhile still say
+`Open` from before the restart: Kamailio is open again once `Open` comes with a new
+incarnation in the reason. In six restarts on kind, the Pod was Ready 0.6 to 1.6 s before
+the admission was back at `Open`.
+
 dra-voip-node logs each change of a block's state as a line of JSON after
 `dravoip-event `, with the block, the state it left and the state it entered:
 
