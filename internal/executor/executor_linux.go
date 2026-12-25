@@ -22,6 +22,8 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/thc1006/dra-voip/internal/state"
 )
 
@@ -37,11 +39,12 @@ type Executor struct {
 	ctl  Ctl
 	db   Database
 	kube Kube
-	// lost is the error that found the record lost, at the ControlTerm's
-	// term lostTerm. Once set, the executor applies nothing until Kamailio
-	// restarts or an administrator recovers it.
+	// lost is the error that found the record lost, at term lostTerm of the
+	// ControlTerm lostUID. Once set, the executor applies nothing until
+	// Kamailio restarts or an administrator recovers it.
 	lost     error
 	lostTerm int64
+	lostUID  types.UID
 	// admission is the reason the ControlTerm's status last gave, and
 	// warned the reason of the last Warning Event.
 	admission, warned string

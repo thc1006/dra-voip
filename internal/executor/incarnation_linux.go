@@ -113,7 +113,7 @@ func (e *Executor) Reopen(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if a := ct.Status.FenceAck; r.Term == 0 || ct.Spec.Term != r.Term || a.Term != r.Term || a.Incarnation != r.Incarnation {
+	if a := ct.Status.FenceAck; r.Term == 0 || !r.at(ct) || a.Term != r.Term || a.Incarnation != r.Incarnation {
 		return fmt.Errorf("incarnation %s waits for a fence of term %d", r.Incarnation, ct.Spec.Term)
 	}
 	l, err := e.kube.SetAuthorities.List(ctx, metav1.ListOptions{})
@@ -137,8 +137,8 @@ func (e *Executor) Reopen(ctx context.Context) error {
 	if ct, err = e.kube.ControlTerms.Get(ctx, e.kube.Term); err != nil {
 		return err
 	}
-	if ct.Spec.Term != r.Term {
-		return fmt.Errorf("the ControlTerm's term went to %d while incarnation %s opened", ct.Spec.Term, inc)
+	if !r.at(ct) {
+		return fmt.Errorf("the ControlTerm changed, to term %d, while incarnation %s opened", ct.Spec.Term, inc)
 	}
 	if err := e.writeKey(ctx, "tok", "token", inc); err != nil {
 		return err

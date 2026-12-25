@@ -19,10 +19,13 @@ package executor
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -44,7 +47,7 @@ func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: "udp:10.0.0.1:2223", Revision: 4, Term: 3, ClaimUID: "claim-1", Epoch: epoch,
 			Available: true}}
 	api := &fakeAPI{sets: map[string]*v1alpha1.SetAuthority{"set-7": set}, set: set,
-		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"}, Spec: v1alpha1.ControlTermSpec{Term: 3}},
+		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0", UID: "uid-1"}, Spec: v1alpha1.ControlTermSpec{Term: 3}},
 		epochs: []v1alpha1.RelayEpoch{{ObjectMeta: metav1.ObjectMeta{Name: "re-1"},
 			Spec:   v1alpha1.RelayEpochSpec{ClaimUID: "claim-1", Epoch: epoch, SetID: 7},
 			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}}}
@@ -54,7 +57,7 @@ func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = e.Close() })
-	store(t, e, Record{Term: 3, Incarnation: "tok-1"})
+	store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1"})
 	return e, ctl, api
 }
 
@@ -535,6 +538,50 @@ func TestApplyWithdrawnWhenRefused(t *testing.T) {
 	}
 	if r, _ := e.Load(); r.Sets[7].Candidate || r.Sets[7].Pending || r.Sets[7].Revision != 4 {
 		t.Errorf("record of set 7: %+v, want revision 4, no candidate", r.Sets[7])
+	}
+}
+
+// A spec that names an epoch being cleaned, or one before the epoch that
+// has the block now, makes no candidate, with the same ControlTerm and
+// with another one. The witness shows the set closed, and the block's
+// record keeps its spec.
+func TestApplyEarlierEpoch(t *testing.T) {
+	for _, uid := range []types.UID{"uid-1", "uid-2"} {
+		e, ctl, api := applier(t)
+		eo := record("eo-a", 7)
+		api.eos = []v1alpha1.EndpointOwnership{*eo.DeepCopy()}
+		if err := errors.Join(e.Fence(t.Context()), e.Apply(t.Context(), 7)); err != nil {
+			t.Fatal(err)
+		}
+		api.epochs[0].Status.Node.EvidenceRequest = nonce
+		if uid != api.term.UID {
+			api.term.UID, api.term.Status = uid, v1alpha1.ControlTermStatus{}
+			_ = e.Fence(t.Context())
+		}
+		earlier := func(revision int64) {
+			t.Helper()
+			api.set.Spec.Revision, api.set.Spec.ClaimUID, api.set.Spec.Candidate = revision, "claim-1", true
+			err := e.Apply(t.Context(), 7)
+			if c := ctl.tables["cand"]; err == nil || c["sets"] != "" || strings.Contains(c["7"], ":1:") {
+				t.Errorf("%s: revision %d of claim 1: %v, cand %q; want a refusal and no candidate", uid, revision, err, c)
+			}
+		}
+		earlier(5)
+		if err := e.Witness(t.Context(), "eo-a"); err != nil {
+			t.Error(err)
+		}
+		if w := api.eos[0].Status.Witness; !slices.Equal(w.ClosedSetIDs, []int32{7}) || !reflect.DeepEqual(api.eos[0].Spec, eo.Spec) {
+			t.Errorf("%s: witness %+v, spec %+v; want set 7 closed and the spec %+v", uid, w, api.eos[0].Spec, eo.Spec)
+		}
+
+		next := api.epochs[0]
+		next.Name, next.Spec.ClaimUID, next.Status.Node.EvidenceRequest = "re-2", "claim-2", ""
+		api.epochs = append(api.epochs, next)
+		api.set.Spec.Revision, api.set.Spec.ClaimUID = 6, "claim-2"
+		if err := e.Apply(t.Context(), 7); (err == nil) != (uid == "uid-1") {
+			t.Errorf("%s: the next epoch: %v", uid, err)
+		}
+		earlier(7)
 	}
 }
 

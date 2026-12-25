@@ -49,7 +49,7 @@ func TestRecordLostClosed(t *testing.T) {
 
 	// A record that comes back does not end the state, and nothing new is
 	// said about it.
-	store(t, e, Record{Term: 3, Incarnation: "tok-1"})
+	store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1"})
 	if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) {
 		t.Fatalf("Apply with the record back: %v, want ErrRecordLost", err)
 	}
@@ -71,7 +71,7 @@ func TestRecordLostMarked(t *testing.T) {
 	if err := e.Apply(t.Context(), 7); !errors.Is(err, ErrRecordLost) || e.lostTerm != 3 {
 		t.Errorf("Apply after a restart at term 4: %v, lost at %d; want ErrRecordLost at term 3", err, e.lostTerm)
 	}
-	if r, err := e.Load(); err != nil || !reflect.DeepEqual(r, Record{Lost: true, LostTerm: 3}) {
+	if r, err := e.Load(); err != nil || !reflect.DeepEqual(r, Record{TermUID: "uid-1", Lost: true, LostTerm: 3}) {
 		t.Errorf("record %+v, %v; want one lost at term 3", r, err)
 	}
 }

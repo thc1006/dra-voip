@@ -342,10 +342,13 @@ type ControlTermSpec struct {
 }
 
 // Recovery asks voip-controller to raise the term above Term, the term the
-// administrator saw, so that the executor leaves the closed state it
-// keeps after its record was lost or the term went below the committed
-// one. Nonce tells one request from another.
+// administrator saw, so that the executor leaves the closed state it keeps
+// after its record was lost or the ControlTerm was behind the committed
+// term. The executor refuses a request whose UID is not the ControlTerm's.
+// UID is optional so that a ControlTerm whose stored request has none can
+// still be updated. Nonce tells one request from another.
 type Recovery struct {
+	UID   string `json:"uid,omitempty"`
 	Term  int64  `json:"term"`
 	Nonce string `json:"nonce"`
 }
@@ -356,9 +359,11 @@ type Recovery struct {
 // read of Kamailio's incarnation in a tick failed, three ticks in a row or
 // for 10 s, until the executor can tell again; AdmissionReason says why.
 // CommittedTerm is the term the executor committed to, shown while it
-// keeps Kamailio closed because the term went below it. Incarnation is the
-// lifecycle token of the Kamailio the executor runs; while it is not the
-// fenceAck's, the executor waits for voip-controller to fence it.
+// keeps Kamailio closed because the ControlTerm is behind it: the term is
+// lower, or it is not higher and the ControlTerm is not the one the
+// executor committed to. Incarnation is the lifecycle token of the
+// Kamailio the executor runs; while it is not the fenceAck's, the executor
+// waits for voip-controller to fence it.
 type ControlTermStatus struct {
 	FenceAck        FenceAck `json:"fenceAck,omitzero"`
 	Admission       string   `json:"admission,omitempty"`

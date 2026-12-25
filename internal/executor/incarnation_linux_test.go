@@ -349,3 +349,18 @@ func TestTokenOfAnotherBoot(t *testing.T) {
 		t.Errorf("record %+v, %v, tok %q; want a new incarnation without a token", r, err, ctl.tables["tok"])
 	}
 }
+
+// Another ControlTerm read while Reopen applies the sets keeps Kamailio
+// closed.
+func TestReopenOtherControlTerm(t *testing.T) {
+	e, ctl, api, _ := fencer(t)
+	store(t, e, Record{Term: 3, TermUID: "uid-1", Incarnation: "tok-1", Closed: true})
+	ctl.shv["auth_ready"] = 0
+	if err := e.Fence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	onCall(ctl, "htable.sets cand 7", func() { api.term = controlTerm("uid-2", 3) })
+	if err := e.Reopen(t.Context()); err == nil || ctl.shv["auth_ready"] != 0 || api.term.UID != "uid-2" {
+		t.Errorf("Reopen: %v, auth_ready %d, ControlTerm %s; want an error, 0, uid-2", err, ctl.shv["auth_ready"], api.term.UID)
+	}
+}

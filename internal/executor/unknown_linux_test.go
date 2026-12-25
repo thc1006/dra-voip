@@ -677,18 +677,21 @@ func TestCtlDownUnknownErrors(t *testing.T) {
 	}
 }
 
-// A term below the committed one, before Fence could mark the record
-// behind, is not said Open.
+// A term below the committed one, or another ControlTerm at it, is not
+// said Open before Fence could mark the record behind.
 func TestCtlDownUnknownTermBelow(t *testing.T) {
-	e, ctl, api := applier(t)
-	ctlDown(t, e, ctl, api)
-	delete(ctl.fail, "htable.get")
-	api.term.Spec.Term = 2
-	n := 1 // Fence's
-	e.kube.ControlTerms = deniedGet{fakeTerms{api}, &n}
-	_ = e.reconcile(t.Context())
-	if got := api.term.Status.Admission; got != "Unknown" {
-		t.Errorf("term 2 under committed 3, Fence denied: admission %s, want Unknown", got)
+	for _, ct := range []v1alpha1.ControlTerm{controlTerm("uid-1", 2), controlTerm("uid-2", 3)} {
+		e, ctl, api := applier(t)
+		ctlDown(t, e, ctl, api)
+		delete(ctl.fail, "htable.get")
+		ct.Status = api.term.Status
+		api.term = ct
+		n := 1 // Fence's
+		e.kube.ControlTerms = deniedGet{fakeTerms{api}, &n}
+		_ = e.reconcile(t.Context())
+		if got := api.term.Status.Admission; got != "Unknown" {
+			t.Errorf("term %d of %s, Fence denied: admission %s, want Unknown", ct.Spec.Term, ct.UID, got)
+		}
 	}
 }
 

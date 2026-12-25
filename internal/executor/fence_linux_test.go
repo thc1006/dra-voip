@@ -23,6 +23,9 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -126,6 +129,80 @@ func TestFenceOlderTerm(t *testing.T) {
 	}
 	if len(api.messages) != 2 || !strings.Contains(api.messages[0], "committed 3; it is 2 now") || !slices.Equal(api.warnings, []string{"TermBehind", "TermBehind"}) {
 		t.Errorf("warnings %q %q; want TermBehind naming terms 3 and 2, once for each executor", api.warnings, api.messages)
+	}
+}
+
+// controlTerm is the ControlTerm of uid at term, without a status.
+func controlTerm(uid types.UID, term int64) v1alpha1.ControlTerm {
+	return v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0", UID: uid}, Spec: v1alpha1.ControlTermSpec{Term: term}}
+}
+
+// Another ControlTerm keeps Kamailio closed unless its term is higher than
+// the committed one, also for an executor restarted then.
+func TestFenceOtherControlTerm(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		terms   []v1alpha1.ControlTerm // as the executor reads them
+		restart bool
+		closed  bool
+	}{
+		{"not higher", []v1alpha1.ControlTerm{controlTerm("uid-2", 3)}, false, true},
+		{"not higher, restarted", []v1alpha1.ControlTerm{controlTerm("uid-2", 3)}, true, true},
+		{"lower, then higher", []v1alpha1.ControlTerm{controlTerm("uid-2", 0), controlTerm("uid-2", 9)}, true, true},
+		{"higher", []v1alpha1.ControlTerm{controlTerm("uid-2", 4)}, true, false},
+		{"higher, then not", []v1alpha1.ControlTerm{controlTerm("uid-2", 4), controlTerm("uid-3", 4)}, true, true},
+		{"higher, then lower", []v1alpha1.ControlTerm{controlTerm("uid-2", 4), controlTerm("uid-3", 3)}, false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, ctl, api, _ := fencer(t)
+			if err := errors.Join(e.Fence(t.Context()), e.Apply(t.Context(), 7)); err != nil {
+				t.Fatal(err)
+			}
+			for _, ct := range c.terms {
+				api.term = ct
+				if c.restart {
+					e = reopen(t, e, ctl)
+				}
+				_ = e.reconcile(t.Context())
+			}
+			api.set.Spec.Revision, api.set.Spec.Candidate = 20, true
+			for range 3 {
+				_ = e.reconcile(t.Context())
+			}
+			last, st := c.terms[len(c.terms)-1], api.term.Status
+			if strings.HasPrefix(ctl.tables["cand"]["7"], "20:") {
+				t.Errorf("cand %q; want term 3's revision 20 not applied", ctl.tables["cand"])
+			}
+			if c.closed && (ctl.shv["auth_ready"] != 0 || st.FenceAck.Term != 0 || !strings.HasPrefix(st.AdmissionReason, "the ControlTerm is not the one of the committed term")) {
+				t.Errorf("auth_ready %d, ControlTerm status %+v; want closed with no fenceAck", ctl.shv["auth_ready"], st)
+			}
+			if r, err := e.Load(); err != nil || r.TermBehind != c.closed || !c.closed && (r.TermUID != last.UID || st.FenceAck.Term != last.Spec.Term) {
+				t.Errorf("record %+v, %v, ControlTerm status %+v; want closed %t", r, err, st, c.closed)
+			}
+		})
+	}
+}
+
+// A record without a UID takes the UID of a ControlTerm whose term is not
+// lower, with and without the fenceAck.
+func TestFenceNoUID(t *testing.T) {
+	for _, c := range []struct {
+		term, ack int64
+		restarted bool // Kamailio
+	}{{3, 3, false}, {3, 2, false}, {3, 2, true}, {4, 3, false}, {2, 0, false}} {
+		e, ctl, api, _ := fencer(t)
+		store(t, e, Record{Term: 3, Incarnation: "tok-1"})
+		api.term.Spec.Term, api.term.Status.FenceAck = c.term, v1alpha1.FenceAck{Term: c.ack, Incarnation: "tok-1"}
+		if c.restarted {
+			ctl.tables["tok"], ctl.shv["auth_ready"] = map[string]string{}, 0
+		}
+		for range 3 {
+			_ = e.reconcile(t.Context())
+		}
+		r, err := e.Load()
+		if ok := c.term >= 3; err != nil || r.TermBehind == ok || (r.TermUID == "uid-1") != ok || ok && api.term.Status.FenceAck.Term != c.term {
+			t.Errorf("%+v: record %+v, %v, ControlTerm status %+v; want it accepted: %t", c, r, err, api.term.Status, ok)
+		}
 	}
 }
 

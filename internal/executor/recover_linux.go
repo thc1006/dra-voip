@@ -24,12 +24,14 @@ import (
 
 // Recover ends the record loss or TermBehind state on an administrator's
 // recovery request, once voip-controller raised the ControlTerm's term
-// above the request's term and, with a record, above the committed term.
+// above the request's term and, with a record of this ControlTerm, above
+// the committed term. A request that names another ControlTerm is refused.
 // A request older than the ControlTerm's term when the state began, which
 // the record keeps, is refused: it may be one left from an earlier
-// recovery. Recover clears the candidates, keeps the admission counters,
-// and starts a closed record of the new term, which Fence and Reopen then
-// fence, apply and open.
+// recovery. The terms of another ControlTerm than the record's are
+// compared with the request alone. Recover clears the candidates, keeps
+// the admission counters, and starts a closed record of the new term,
+// which Fence and Reopen then fence, apply and open.
 func (e *Executor) Recover(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -41,19 +43,22 @@ func (e *Executor) Recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	since := r.BehindTerm
+	since, uid := r.BehindTerm, r.TermUID
 	if e.lost != nil {
-		since = e.lostTerm
+		since, uid = e.lostTerm, e.lostUID
 	}
+	same := uid == "" || ct.UID == uid
 	q := ct.Spec.Recovery
 	switch {
 	case q.Nonce == "":
 		return nil
-	case q.Term < since:
+	case q.UID != string(ct.UID):
+		return fmt.Errorf("refused recovery %s: it names ControlTerm UID %q, not %q", q.Nonce, q.UID, ct.UID)
+	case same && q.Term < since:
 		return fmt.Errorf("refused recovery %s of term %d: Kamailio closed at term %d", q.Nonce, q.Term, since)
 	case ct.Spec.Term <= q.Term:
 		return fmt.Errorf("recovery %s waits for a term above %d", q.Nonce, q.Term)
-	case ct.Spec.Term <= r.Term:
+	case same && ct.Spec.Term <= r.Term:
 		return fmt.Errorf("recovery %s waits for a term above the committed %d", q.Nonce, r.Term)
 	}
 
@@ -80,7 +85,7 @@ func (e *Executor) Recover(ctx context.Context) error {
 	if inc == "" {
 		return errors.New("kamailio restarted during the recovery")
 	}
-	if err := e.save(Record{Term: ct.Spec.Term, Incarnation: inc, Closed: true}); err != nil {
+	if err := e.save(Record{Term: ct.Spec.Term, TermUID: ct.UID, Incarnation: inc, Closed: true}); err != nil {
 		return err
 	}
 	e.lost = nil

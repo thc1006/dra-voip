@@ -72,7 +72,7 @@ func TestControlTermRoundTrip(t *testing.T) {
 		t.Errorf("read back spec %+v status %+v, want term 0 and no status", c.Spec, c.Status)
 	}
 	c.Spec.Term = 1
-	c.Spec.Recovery = v1alpha1.Recovery{Term: 0, Nonce: "n-1"}
+	c.Spec.Recovery = v1alpha1.Recovery{UID: string(c.UID), Term: 0, Nonce: "n-1"}
 	dropPolicy(t, e, "controlterms.dra.voip", e.Admin(), http.MethodPut, path, &c)
 	allowed(t, e.Admin(), http.MethodPut, path, &c)
 	fromObject(t, getObject(t, e.Admin(), path), &c)
@@ -108,7 +108,7 @@ func TestControlTermWriters(t *testing.T) {
 	// raises the term and keeps it.
 	const recovery = "only an administrator writes spec.recovery"
 	fromObject(t, getObject(t, ctl, path), &c)
-	c.Spec.Recovery = v1alpha1.Recovery{Term: 2, Nonce: "n-1"}
+	c.Spec.Recovery = v1alpha1.Recovery{UID: string(c.UID), Term: 2, Nonce: "n-1"}
 	denied(t, ctl, http.MethodPut, path, &c, recovery)
 	denied(t, e.Admin(), http.MethodPut, path, &c, recovery)
 	allowed(t, admin, http.MethodPut, path, &c)

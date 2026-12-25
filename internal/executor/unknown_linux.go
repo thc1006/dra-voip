@@ -96,7 +96,7 @@ func (e *Executor) endUnknown(ctx context.Context) error {
 	// A record lost or behind is closed again, with its Warning.
 	e.admission, e.unknownWhy, e.warned = ct.Status.AdmissionReason, ct.Status.AdmissionReason, ""
 	r, err := e.load()
-	if err != nil || r.Lost || r.TermBehind || r.Incarnation != e.readInc || ct.Spec.Term < r.Term {
+	if err != nil || r.Lost || r.TermBehind || r.Incarnation != e.readInc || r.behind(ct) {
 		return nil
 	}
 	admission, reason := "Open", "every set is applied in incarnation "+r.Incarnation

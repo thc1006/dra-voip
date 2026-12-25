@@ -67,11 +67,11 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 		}
 		var markErr error
 		if !r.Lost {
-			r.LostTerm, markErr = e.markLost(ctx)
+			r, markErr = e.markLost(ctx)
 		}
 		cause = errors.Join(err, markErr)
 		if markErr == nil {
-			e.lost, e.lostTerm = err, r.LostTerm
+			e.lost, e.lostTerm, e.lostUID = err, r.LostTerm, r.TermUID
 		}
 	}
 	return Record{}, e.closeAdmission(ctx, cause, "RecordLost",
@@ -81,13 +81,14 @@ func (e *Executor) record(ctx context.Context) (Record, error) {
 
 // markLost replaces the record by one that says it is lost at the
 // ControlTerm's term, so that a restarted executor knows that term too,
-// and returns the term.
-func (e *Executor) markLost(ctx context.Context) (int64, error) {
+// and returns it.
+func (e *Executor) markLost(ctx context.Context) (Record, error) {
 	ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
 	if err != nil {
-		return 0, err
+		return Record{}, err
 	}
-	return ct.Spec.Term, e.save(Record{Lost: true, LostTerm: ct.Spec.Term})
+	r := Record{TermUID: ct.UID, Lost: true, LostTerm: ct.Spec.Term}
+	return r, e.save(r)
 }
 
 // closeAdmission keeps Kamailio closed to new calls for cause, and says on

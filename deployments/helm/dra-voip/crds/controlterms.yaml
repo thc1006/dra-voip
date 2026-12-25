@@ -33,6 +33,7 @@ spec:
                 type: object
                 required: [term, nonce]
                 properties:
+                  uid: {type: string, minLength: 1, maxLength: 36}
                   term: {type: integer, minimum: 0, maximum: 9007199254740991}
                   nonce: {type: string, minLength: 1, maxLength: 64, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
           status:
