@@ -363,7 +363,9 @@ The relay drained only when `Completed` is `True`. If `Completed` is `Unknown` w
 ran on, then ask to drain that node.
 `dra-voip-plan end-calls` with the same target asks to end the calls still on the
 draining relays, once more each time it runs, and `dra-voip-plan force-stop` stops them.
-voip-controller leaves the Pod of a relay stopped that way: read its log, then delete it
+`end-calls` does nothing for a relay whose node does not own its block, and a request for
+such a relay gets no `CallsEnded` condition.
+voip-controller leaves the Pod of a relay that `force-stop` stopped: read its log, then delete it
 with `kubectl delete pod -n <namespace> <pod>`.
 
 The deadline of 14,734 seconds is longer than the 14,400 seconds after its ACK at which
