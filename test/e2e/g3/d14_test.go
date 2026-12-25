@@ -115,20 +115,20 @@ func TestD14(t *testing.T) {
 		edit   func(t *testing.T, dir string)
 		want   []runjson.JudgmentResult
 	}{
-		{name: "stale state quarantined", want: []runjson.JudgmentResult{"holds", "holds", "holds"}},
-		{name: "copy after the grant", epochs: `{"metadata":{"name":"e1"}}`, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{name: "stale state quarantined", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
+		{name: "copy after the grant", epochs: `{"metadata":{"name":"e1"}}`, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
 		{name: "generation did not move on", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "eo-copy.json", `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3}}`)
-		}, want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
 		{name: "dra-voip-node not back", edit: func(t *testing.T, dir string) { edit(t, dir, "node-back", "") },
-			want: []runjson.JudgmentResult{"void", "holds", "holds"}},
+			want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
 		{name: "relay-1 still running", edit: func(t *testing.T, dir string) { edit(t, dir, "relay-1-after.json", `{"status":{"phase":"Running"}}`) },
-			want: []runjson.JudgmentResult{"holds", "fail", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
 		{name: "relay-1 failed without SIGKILL", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "relay-1-after.json", `{"status":{"phase":"Failed","containerStatuses":[{"name":"relay","state":{"terminated":{"exitCode":1}}}]}}`)
-		}, want: []runjson.JudgmentResult{"holds", "fail", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
 		{name: "slice watch cut", edit: func(t *testing.T, dir string) { edit(t, dir, "watch-whole", "") },
-			want: []runjson.JudgmentResult{"holds", "void", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -182,6 +182,8 @@ func writeLab(t *testing.T, variant string) string {
 	edit(t, dir, "controller-node.txt", "worker-b\nlisted\n")
 	edit(t, dir, "snapshot.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"running"}`)
 	if variant == "disk" {
+		edit(t, dir, "boot-before.txt", "b1\n")
+		edit(t, dir, "marks.tsv", "revert\t950.0\n")
 		return dir
 	}
 	edit(t, dir, "fault-hits.log", memoryPoints[variant]+" pause\n")
@@ -264,7 +266,7 @@ func TestD14NotBack(t *testing.T) {
 				"boot-before.txt": "b1\n", "marks.tsv": "revert\t950.0\nnode-ready\t1000.0\nwait-end\t1250.0\n"}
 			maps.Copy(files, tt.files)
 			for name, s := range files {
-				if s != "" || name == "node-back" || name == "relay-1-crictl.txt" {
+				if s != "" || name == "node-back" || name == "relay-1-crictl.txt" || name == "marks.tsv" {
 					edit(t, dir, name, s)
 				}
 			}
@@ -296,7 +298,7 @@ func TestD14NotBackReleased(t *testing.T) {
 	dir := writeLab(t, "disk")
 	edit(t, dir, "node-back", "")
 	edit(t, dir, "relay-1-crictl.txt", "")
-	edit(t, dir, "node-after.log", `dravoip-event {"seq":1,"kind":"block-state","data":{"block":"b1","from":"Quarantined","to":"Available"}}`+"\n")
+	edit(t, dir, "node-after.log", `dravoip-event {"seq":1,"realtime":1000000000000,"kind":"block-state","data":{"block":"b1","from":"Quarantined","to":"Available"}}`+"\n")
 	obs, err := D14(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -314,10 +316,10 @@ func TestD14Variants(t *testing.T) {
 		edit    func(t *testing.T, dir string)
 		want    []runjson.JudgmentResult
 	}{
-		{name: "disk, relay-1 not killed", variant: "disk", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}},
+		{name: "disk, relay-1 not killed", variant: "disk", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds", "holds"}},
 		{name: "disk, relay-1 runs after the revert", variant: "disk", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "relay-1-crictl.txt", "3f2a\nlisted\n")
-		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
+		}, want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds", "holds"}},
 		{name: "disk, controller on the snapshot's VM", variant: "disk", edit: func(t *testing.T, dir string) {
 			edit(t, dir, "controller-node.txt", "worker-a\nlisted\n")
 		}, want: []runjson.JudgmentResult{"void"}},
@@ -402,7 +404,10 @@ func TestNoNewGrant(t *testing.T) {
 		{name: "the paused Prepare granted after the base read", variant: "memory-after-base-read", after: evs{pausedGrant, quarantined}, want: "fail"},
 		{name: "the paused claim's AuthorizeStart", variant: "memory-after-cas", after: evs{pausedGrant, pausedStart, quarantined}, want: "fail"},
 		{name: "relay-2 granted", variant: "memory-after-cas", after: evs{pausedGrant, relay2, quarantined}, want: "fail"},
-		{name: "a grant after the quarantine", variant: "memory-after-witness", after: evs{quarantined, relay2}, want: "holds"},
+		{name: "a grant after the quarantine", variant: "memory-after-witness", after: evs{quarantined, relay2}, want: "fail"},
+		{name: "the paused CAS resumes after the quarantine", variant: "memory-after-cas", after: evs{quarantined, pausedGrant}, want: "holds"},
+		{name: "the paused claim prepared twice", variant: "memory-after-cas", after: evs{pausedGrant, pausedGrant, quarantined}, want: "fail"},
+		{name: "a Grant CAS after the paused one", variant: "memory-after-cas", after: evs{pausedGrant, granted, quarantined}, want: "fail"},
 		{name: "a grant before the snapshot", variant: "memory-after-witness", before: evs{relay2, prepared}, after: evs{quarantined}, want: "holds"},
 		{name: "a grant as the last event before the snapshot", variant: "memory-after-witness", before: evs{prepared, relay2}, after: evs{quarantined}, want: "holds"},
 		{name: "the stale CAS refused", variant: "memory-after-base-read", after: evs{staleCAS, quarantined}, want: "holds"},
@@ -484,6 +489,23 @@ func TestD14BeforeNotWhole(t *testing.T) {
 		}
 		if obs, err := D14(dir); err != nil || verdict(obs) != want {
 			t.Errorf("with node-before-snapshot.log %q: %v, %v, want %s", log, obs, err, want)
+		}
+	}
+}
+
+// A record that lost an event may have lost a grant.
+func TestD14LostEvent(t *testing.T) {
+	const quarantined = `dravoip-event {"seq":1,"kind":"block-state","data":{"block":"b1","from":"Starting","to":"Quarantined"}}` + "\n"
+	for _, variant := range []string{"before-grant", "disk", "memory-after-witness"} {
+		for kind, want := range map[string]string{"external-lock": "INVALID", "authorize-result": "FAIL"} {
+			dir := writeD14(t, "")
+			if variant != "before-grant" {
+				dir = writeLab(t, variant)
+			}
+			edit(t, dir, "node-after.log", quarantined+fmt.Sprintf(`dravoip-event {"seq":3,"kind":%q,"data":{"claim":"c1","result":"OK"}}`+"\n", kind))
+			if obs, err := D14(dir); err != nil || verdict(obs) != want {
+				t.Errorf("%s with event 2 lost and %s: %v, %v, want %s", variant, kind, obs, err, want)
+			}
 		}
 	}
 }
@@ -611,6 +633,76 @@ func TestD14VariantFile(t *testing.T) {
 		edit(t, dir, "variant", content)
 		if obs, err := D14(dir); err == nil {
 			t.Errorf("D14() with variant %q = %v, want an error", content, obs)
+		}
+	}
+}
+
+// With the old state.db nothing is granted again, before or after the
+// quarantine. Without the node's record d14-no-new-grant is void, and a
+// fail in another row still fails the run.
+func TestD14NoGrantBack(t *testing.T) {
+	const quarantined = `dravoip-event {"seq":1,"bootID":"b2","kind":"block-state","data":{"block":"b1","to":"Quarantined"}}` + "\n"
+	line := func(boot, kind, data string) string {
+		return fmt.Sprintf(`dravoip-event {"seq":2,"bootID":%q,"kind":%q,"data":%s}`+"\n", boot, kind, data)
+	}
+	cdi, start := `{"claim":"c1","cdiID":"dra.voip/relay=c1"}`, `{"claim":"c1","result":"OK"}`
+	for _, tt := range []struct {
+		name, file, content string
+		disk, kind          string // the verdict
+	}{
+		{"nothing granted", "node-after.log", quarantined, "PASS", "PASS"},
+		{"prepared before the quarantine", "node-after.log", line("b2", "prepare-result", cdi) + quarantined, "FAIL", "FAIL"},
+		{"prepared after it", "node-after.log", quarantined + line("b2", "prepare-result", cdi), "FAIL", "FAIL"},
+		{"authorized after it", "node-after.log", quarantined + line("b2", "authorize-result", start), "FAIL", "FAIL"},
+		{"a Grant CAS after it", "node-after.log", quarantined + line("b2", "cas", `{"kind":"Grant","ok":true}`), "FAIL", "FAIL"},
+		{"refused", "node-after.log", quarantined + line("b2", "prepare-result", `{"claim":"c1","error":"BlockHeld"}`), "PASS", "PASS"},
+		{"prepared in the boot before the revert", "node-after.log", line("b1", "prepare-result", cdi) + quarantined, "PASS", "FAIL"},
+		{"only the boot before the revert", "node-after.log", strings.ReplaceAll(quarantined, "b2", "b1"), "INVALID", "PASS"},
+		{"no event", "node-after.log", "\n", "INVALID", "INVALID"},
+		{"no boot ID", "boot-before.txt", "", "INVALID", "PASS"},
+		{"a cut boot ID", "boot-before.txt", "b", "INVALID", "PASS"},
+	} {
+		for variant, want := range map[string]string{"disk": tt.disk, "before-grant": tt.kind} {
+			dir := writeLab(t, "disk")
+			if variant == "before-grant" {
+				dir = writeD14(t, "")
+				edit(t, dir, "boot-before.txt", "b1\n") // not read
+			}
+			edit(t, dir, tt.file, tt.content)
+			obs, err := D14(dir)
+			if err != nil {
+				t.Fatalf("%s, %s: %v", variant, tt.name, err)
+			}
+			if got := verdict(obs); got != want {
+				t.Errorf("%s, %s: verdict of %v = %s, want %s", variant, tt.name, obs, got, want)
+			}
+			if want != "INVALID" {
+				continue
+			}
+			edit(t, dir, "slices-watch.json", untainted)
+			if obs, err = D14(dir); err != nil || verdict(obs) != "FAIL" {
+				t.Errorf("%s, %s and a block without a taint: %v, %v, want FAIL", variant, tt.name, obs, err)
+			}
+		}
+	}
+}
+
+// Without the time of the revert the log may be from before the snapshot,
+// so a grant in it is not judged.
+func TestD14NoRevertTime(t *testing.T) {
+	for _, back := range []bool{true, false} {
+		for _, marked := range []string{"", "node-ready\t1000.0\nwait-end\t1250.0\n"} {
+			dir := writeLab(t, "disk")
+			if !back {
+				edit(t, dir, "node-back", "")
+			}
+			edit(t, dir, "marks.tsv", marked)
+			edit(t, dir, "node-after.log", `dravoip-event {"seq":1,"bootID":"b0","kind":"prepare-result","data":{"claim":"c0","cdiID":"dra.voip/relay=c0"}}`+"\n"+
+				`dravoip-event {"seq":2,"bootID":"b0","kind":"block-state","data":{"block":"b1","to":"Quarantined"}}`+"\n")
+			obs, err := D14(dir)
+			if err != nil || obs[len(obs)-1].Kind != "d14-no-new-grant" || obs[len(obs)-1].Result != "void" || verdict(obs) != "INVALID" {
+				t.Errorf("back %t, marks.tsv %q: %v, %v, want INVALID with d14-no-new-grant void", back, marked, obs, err)
+			}
 		}
 	}
 }

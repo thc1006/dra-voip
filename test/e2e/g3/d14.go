@@ -120,13 +120,13 @@ func D14Precondition(m Reverted) g1.Observation {
 	return g1.NewObservation("d14-precondition", nil, voids)
 }
 
-// NoNewGrant judges d14-no-new-grant: after the snapshot, as the record
-// just before it ends, and until the first Quarantined block-state, no
-// Prepare gives a CDI ID and no AuthorizeStart is granted. In
-// memory-after-cas the paused Prepare's CAS took effect before the
-// snapshot, so its first result may carry one. In memory-after-base-read
-// it sends its CAS on the old base after the snapshot: no Grant CAS may
-// take effect then, and the run is void unless one was refused with a
+// NoNewGrant judges d14-no-new-grant for a memory variant: nothing is
+// granted after the revert, before or after the quarantine. The revert takes
+// the record back too, so in the one at the end what follows the last event
+// before the snapshot is from after the revert. In memory-after-cas the
+// paused Prepare's CAS took effect before the snapshot, so its first result
+// may carry a CDI ID. In memory-after-base-read it sends its CAS on the old
+// base after the revert, and the run is void unless one was refused with a
 // conflict. Any other error shows no refusal.
 func NoNewGrant(m Reverted) g1.Observation {
 	const kind = "d14-no-new-grant"
@@ -139,11 +139,12 @@ func NoNewGrant(m Reverted) g1.Observation {
 		i := slices.IndexFunc(m.Before, func(e events.Event) bool {
 			return e.Kind == "prepare" && bytes.Contains(e.Data, []byte(strconv.Quote(resumed)))
 		})
+		// Else that CAS would count as a new grant.
 		if i < 0 || !slices.ContainsFunc(m.Before[i:], func(e events.Event) bool { ok, _ := grantCAS(e); return ok }) {
 			return g1.NewObservation(kind, nil, []string{"the paused Prepare's CAS is not in the record before the snapshot"})
 		}
 	}
-	var voids, fails []string
+	var voids []string
 	last := m.Before[len(m.Before)-1]
 	from := slices.IndexFunc(m.Record, func(e events.Event) bool { return e.Process == last.Process && e.Seq == last.Seq })
 	record := m.Record[from+1:]
@@ -158,37 +159,11 @@ func NoNewGrant(m Reverted) g1.Observation {
 	if _, lost := g1.Whole(m.Record); lost != "" {
 		voids = append(voids, lost)
 	}
-	if m.Variant == "memory-after-base-read" {
-		refused := false
-		for _, e := range record {
-			ok, conflict := grantCAS(e)
-			if ok {
-				fails = append(fails, fmt.Sprintf("a Grant CAS took effect in event %d", e.Seq))
-			}
-			refused = refused || conflict
-		}
-		// A Prepare that resumes too late abandons its intent and sends no CAS.
-		if !refused {
-			voids = append(voids, "no Grant CAS was refused with a conflict after the snapshot")
-		}
+	// A Prepare that resumes too late abandons its intent and sends no CAS.
+	if m.Variant == "memory-after-base-read" && !slices.ContainsFunc(record, func(e events.Event) bool { _, refused := grantCAS(e); return refused }) {
+		voids = append(voids, "no Grant CAS was refused with a conflict after the snapshot")
 	}
-	for _, e := range record {
-		var d struct{ Claim, CDIID, Result, To string }
-		if json.Unmarshal(e.Data, &d) != nil {
-			continue
-		}
-		switch {
-		case e.Kind == "block-state" && d.To == "Quarantined":
-			return g1.NewObservation(kind, fails, voids)
-		case e.Kind == "prepare-result" && d.CDIID != "" && resumed != "" && d.Claim == resumed:
-			resumed = ""
-		case e.Kind == "prepare-result" && d.CDIID != "":
-			fails = append(fails, fmt.Sprintf("claim %s was prepared in event %d", d.Claim, e.Seq))
-		case e.Kind == "authorize-result" && d.Result == "OK":
-			fails = append(fails, fmt.Sprintf("claim %s was authorized in event %d", d.Claim, e.Seq))
-		}
-	}
-	return g1.NewObservation(kind, fails, voids)
+	return g1.NewObservation(kind, grants(record, resumed), voids)
 }
 
 // grantCAS reports whether e is a Grant CAS that took effect, or one
@@ -202,6 +177,60 @@ func grantCAS(e events.Event) (ok, conflict bool) {
 		return false, false
 	}
 	return d.OK, d.Conflict
+}
+
+// NoGrantBack judges d14-no-new-grant for a state.db that went back while
+// dra-voip-node did not run: the record of the dra-voip-node that started
+// on it has no grant, before or after the quarantine. Events of boot are
+// from before the revert. err says why record may lack some.
+func NoGrantBack(record []events.Event, boot string, err error) g1.Observation {
+	record = slices.DeleteFunc(slices.Clone(record), func(e events.Event) bool { return boot != "" && e.BootID == boot })
+	var voids []string
+	if err != nil {
+		voids = append(voids, err.Error())
+	} else if _, lost := g1.Whole(record); lost != "" {
+		voids = append(voids, "of the dra-voip-node on the old state.db, "+lost)
+	}
+	return g1.NewObservation("d14-no-new-grant", grants(record, ""), voids)
+}
+
+// beforeRevert returns the boot ID from before the revert of a disk run in
+// dir. err says why the events from before the revert cannot be told.
+func beforeRevert(dir string) (string, error) {
+	boot, err := os.ReadFile(filepath.Join(dir, "boot-before.txt"))
+	if err == nil && !bytes.HasSuffix(boot, []byte("\n")) {
+		err = errors.New("boot-before.txt is not whole")
+	}
+	m, markErr := marks(filepath.Join(dir, "marks.tsv"))
+	if markErr == nil && m["revert"].IsZero() {
+		markErr = errors.New("marks.tsv does not have the time of the revert")
+	}
+	return strings.TrimSpace(string(boot)), errors.Join(err, markErr)
+}
+
+// grants lists the grants in record: a Grant CAS that took effect, a
+// Prepare that gave a CDI ID, and an AuthorizeStart that was granted. The
+// first CDI ID of the claim resumed is not one.
+func grants(record []events.Event, resumed string) []string {
+	var out []string
+	for _, e := range record {
+		var d struct{ Claim, CDIID, Result string }
+		if json.Unmarshal(e.Data, &d) != nil {
+			continue
+		}
+		ok, _ := grantCAS(e)
+		switch {
+		case ok:
+			out = append(out, fmt.Sprintf("a Grant CAS took effect in event %d", e.Seq))
+		case e.Kind == "prepare-result" && d.CDIID != "" && resumed != "" && d.Claim == resumed:
+			resumed = ""
+		case e.Kind == "prepare-result" && d.CDIID != "":
+			out = append(out, fmt.Sprintf("claim %s was prepared in event %d", d.Claim, e.Seq))
+		case e.Kind == "authorize-result" && d.Result == "OK":
+			out = append(out, fmt.Sprintf("claim %s was authorized in event %d", d.Claim, e.Seq))
+		}
+	}
+	return out
 }
 
 // Placement judges d14-placement: nodes, those of voip-controller's Pods,
@@ -352,7 +381,8 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 // D14 judges the run of test/e2e/g3/d14.sh, or of a lab variant, in dir
 // with D07's checks of the node's return and StaleReason; a lab variant
 // first by Placement, and by Placement alone when it is void, then by
-// RelayGone. The file variant names the variant.
+// RelayGone; and last by NoNewGrant or NoGrantBack. The file variant names
+// the variant.
 func D14(dir string) ([]g1.Observation, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "variant"))
 	if err != nil {
@@ -429,7 +459,14 @@ func D14(dir string) ([]g1.Observation, error) {
 	r.Killed, r.Relay = g1.Killed(relay)
 	stale := StaleReason(node, r.Blocks, before.Items, quarantines.Items)
 	if !memory {
-		return append(obs, g1.Away(r), g1.FailClosed(r), stale), nil
+		record, boot := r.Record, ""
+		var unknown error
+		if variant == "disk" {
+			if boot, unknown = beforeRevert(dir); unknown != nil {
+				record = nil // a grant in it may be from before the revert
+			}
+		}
+		return append(obs, g1.Away(r), g1.FailClosed(r), stale, NoGrantBack(record, boot, unknown)), nil
 	}
 	m := Reverted{Variant: variant, Point: point, Generations: [2]int64{copied.Status.Generation, granted.Status.Generation},
 		Record: r.Record}
