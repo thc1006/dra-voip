@@ -71,6 +71,7 @@ func TestMain(m *testing.M) {
 	// t.TempDir makes directories of mode 0755, on tmpfs in the gates;
 	// TestOpenStateChecksDir runs the real check.
 	checkStateDir = func(string) error { return nil }
+	procRoot = noProcs
 	os.Exit(m.Run())
 }
 

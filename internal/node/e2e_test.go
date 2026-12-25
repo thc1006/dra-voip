@@ -159,6 +159,7 @@ func TestRunEndsAfterPrepareInFlight(t *testing.T) {
 // Run ends only after a socket request in flight: an AuthorizeStart past
 // its CAS still commits to state.db.
 func TestRunEndsAfterAuthorizeInFlight(t *testing.T) {
+	testProcs(t)
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})

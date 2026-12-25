@@ -71,15 +71,20 @@ func selfPIDNS(t *testing.T) uint64 {
 	return st.Ino
 }
 
+// noProcs is procRoot outside testProcs: the package's directory, which
+// names no process.
+const noProcs = "."
+
 // testProcs points socketOwners, for the rest of the test, at a directory
 // of links to /proc/<pid>, adds pids to it and returns it. A test user can
 // read only the fds of its own processes, and not of a dead child before
-// it is reaped.
+// it is reaped. A test that adds pids while a node runs calls it before the
+// node starts too, since the node reads procRoot.
 func testProcs(t *testing.T, pids ...int) string {
 	t.Helper()
-	if procRoot == "/proc" {
+	if procRoot == noProcs {
 		procRoot = t.TempDir()
-		t.Cleanup(func() { procRoot = "/proc" })
+		t.Cleanup(func() { procRoot = noProcs })
 	}
 	for _, pid := range pids {
 		err := os.Symlink(fmt.Sprintf("/proc/%d", pid), fmt.Sprintf("%s/%d", procRoot, pid))
