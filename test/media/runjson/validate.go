@@ -966,7 +966,7 @@ func (c *checker) processes(r *Run) {
 	}
 	host := func(path string, h Name) {
 		switch {
-		case r.libvirt() && !vms[h]:
+		case r.Libvirt() && !vms[h]:
 			c.add(path, "%s is not a VM in build.kernels", h)
 		case !hosts[h]:
 			c.add(path, "%s is not a host in build.kernels", h)
@@ -1123,7 +1123,7 @@ func (c *checker) toolsAndKernels(r *Run) {
 			c.add(join(index("build.kernels", i), "host"), "is %s, want the role %s", k.Host, k.Role)
 		}
 	}
-	if r.libvirt() && !slices.ContainsFunc(r.Build.Kernels, func(k Kernel) bool { return k.Role == "lab-host" }) {
+	if r.Libvirt() && !slices.ContainsFunc(r.Build.Kernels, func(k Kernel) bool { return k.Role == "lab-host" }) {
 		c.add("build.kernels", "needs the lab-host in %s", r.Environment)
 	}
 	if r.g0a() && !hosts["g0a-host"] {
@@ -1131,8 +1131,8 @@ func (c *checker) toolsAndKernels(r *Run) {
 	}
 }
 
-// libvirt reports whether r ran on the lab's VMs.
-func (r *Run) libvirt() bool { return r.Environment == "g0b" || r.Environment == "lab" }
+// Libvirt reports whether r ran on the lab's VMs.
+func (r *Run) Libvirt() bool { return r.Environment == "g0b" || r.Environment == "lab" }
 
 // heldKeys are the reasons of the gates a G0b run takes before it reads
 // the lab: those of its pre-check, and its monitors.
@@ -1169,7 +1169,7 @@ func (c *checker) heldBeforeLab(r *Run) {
 // platform checks the virtualization platform, the cluster and how each
 // VM booted.
 func (c *checker) platform(r *Run) {
-	if r.libvirt() && r.Build.Platform == nil {
+	if r.Libvirt() && r.Build.Platform == nil {
 		c.add("build.platform", "is required in %s", r.Environment)
 	}
 	if p := r.Build.Platform; p != nil {
@@ -1180,7 +1180,7 @@ func (c *checker) platform(r *Run) {
 		}
 	}
 	if k := r.Build.Kubernetes; k == nil {
-		if r.libvirt() || r.Environment == "kind" {
+		if r.Libvirt() || r.Environment == "kind" {
 			c.add("build.kubernetes", "is required in %s", r.Environment)
 		}
 	} else {
@@ -1189,7 +1189,7 @@ func (c *checker) platform(r *Run) {
 			need    bool
 		}{
 			{"version", k.Version, true}, {"containerd", k.Containerd, true}, {"runc", k.Runc, true},
-			{"cniPlugins", k.CNIPlugins, r.libvirt()}, {"flannel", k.Flannel, r.libvirt()},
+			{"cniPlugins", k.CNIPlugins, r.Libvirt()}, {"flannel", k.Flannel, r.Libvirt()},
 		} {
 			if f.need && f.v == "" {
 				c.add(join("build.kubernetes", f.name), "is required")
@@ -1199,7 +1199,7 @@ func (c *checker) platform(r *Run) {
 	for i, k := range r.Build.Kernels {
 		p := index("build.kernels", i)
 		switch {
-		case k.Role == "vm" && !r.libvirt():
+		case k.Role == "vm" && !r.Libvirt():
 			c.add(join(p, "role"), "is vm, but only g0b and lab runs have VMs, not %s", r.Environment)
 		case k.Role == "vm" && k.Boot == nil:
 			c.add(join(p, "boot"), "is required for a lab VM")
@@ -1896,9 +1896,9 @@ var labBridges = []string{"lab-media", "lab-mgmt"}
 func (c *checker) lab(r *Run) {
 	l := r.Lab
 	switch {
-	case l == nil && r.libvirt():
+	case l == nil && r.Libvirt():
 		c.add("lab", "is required in %s", r.Environment)
-	case l != nil && !r.libvirt():
+	case l != nil && !r.Libvirt():
 		c.add("lab", "is only for g0b and lab runs")
 	}
 	if l == nil {

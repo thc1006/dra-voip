@@ -81,7 +81,7 @@ func Analyze(in Input) (Result, error) {
 		c := cs[0]
 		if l, ok := legs[c.CallID]; ok {
 			call := judge.Interval{From: connects[c.CallID], To: byes[c.CallID]}
-			rules := judge.InjectionRules{WidthMax: ms(widthMax), FinishedAt: r.Environment != "g0b"}
+			rules := injectionRules(r, ms(widthMax))
 			bc := netemBatch(b, in, cs, c, judge.Direction{CallID: c.CallID, From: c.To, To: c.From})
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 			evs = events(r.Injections, c, l.Legs, relay.Name, sight, bc, rules, call)
@@ -283,7 +283,7 @@ func Unobserved(in Input, r runjson.Run) ([]judge.Judgment, error) {
 	_, connect, bye, _ := g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
 	b = netemBatch(b, in, cs, c, judge.Direction{CallID: c.CallID, From: c.To, To: c.From})
 	relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
-	js := events(ins, c, l.Legs, relay.Name, sight, b, judge.InjectionRules{FinishedAt: r.Environment != "g0b"}, judge.Interval{From: connect, To: bye})
+	js := events(ins, c, l.Legs, relay.Name, sight, b, injectionRules(r, 0), judge.Interval{From: connect, To: bye})
 	number(js)
 	return js, nil
 }
@@ -323,13 +323,20 @@ func points(in Input) ([]seen, sights, error) {
 	return pts, sight, nil
 }
 
+// injectionRules are the rules for the injections of run r, whose width
+// may be at most widthMax. Only G0a's container runtime gives a stopped
+// relay a FinishedAt.
+func injectionRules(r runjson.Run, widthMax time.Duration) judge.InjectionRules {
+	return judge.InjectionRules{WidthMax: widthMax, FinishedAt: !r.Libvirt()}
+}
+
 // recordingClock says how the recording of UA ua in run r relates to the
-// main time line: in G0b it runs on its VM's clock, whose offset theta
+// main time line: on the lab it runs on its VM's clock, whose offset theta
 // from the host's is within the largest epsilon_rel the probes of that
 // VM, in file probes, measured. why are the reasons that void that bound,
 // as run.json's rule gives them.
 func recordingClock(r runjson.Run, ua string) (c judge.Clocks, probes string, why []string) {
-	if r.Environment != "g0b" {
+	if !r.Libvirt() {
 		return judge.Clocks{}, "", nil
 	}
 	i := slices.IndexFunc(r.UAs, func(u runjson.UA) bool { return string(u.Name) == ua })

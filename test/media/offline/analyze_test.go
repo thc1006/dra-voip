@@ -296,8 +296,10 @@ func TestRecordingClock(t *testing.T) {
 		return out
 	}
 	r.Clocks.Probes[1].Feasible = false
-	if got, want := keys(), []judge.Key{"environment-assumption/clock-infeasible"}; !slices.Equal(got, want) {
-		t.Errorf("g0b ua-b infeasible: %q, want %q", got, want)
+	for _, r.Environment = range []runjson.Environment{"g0b", "lab"} {
+		if got, want := keys(), []judge.Key{"environment-assumption/clock-infeasible"}; !slices.Equal(got, want) {
+			t.Errorf("%s ua-b infeasible: %q, want %q", r.Environment, got, want)
+		}
 	}
 	r.Clocks.Probes[1].Feasible, eps = true, 25
 	if got, want := keys(), []judge.Key{"declared-limit/epsilon-rel"}; !slices.Equal(got, want) {
@@ -310,6 +312,15 @@ func TestRecordingClock(t *testing.T) {
 	r.Environment = "g0a-podman"
 	if c, f, why := recordingClock(r, "ua-b"); why != nil || f != "" || c != (judge.Clocks{}) {
 		t.Errorf("g0a: %+v, %q, %q, want the host's clock", c, f, why)
+	}
+}
+
+// Only G0a's runtime gives a stopped relay a FinishedAt.
+func TestInjectionRules(t *testing.T) {
+	for env, want := range map[runjson.Environment]bool{"g0a-podman": true, "g0a-docker": true, "g0b": false, "lab": false} {
+		if got := injectionRules(runjson.Run{Environment: env}, time.Millisecond); got.FinishedAt != want || got.WidthMax != time.Millisecond {
+			t.Errorf("%s: %+v, want FinishedAt %t", env, got, want)
+		}
 	}
 }
 
