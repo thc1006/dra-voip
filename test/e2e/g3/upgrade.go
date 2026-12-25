@@ -373,13 +373,14 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 // readStep reads the cluster that upgrade.sh wrote for when, with its
 // ResourceClaims and Relays.
 func readStep(dir, when string) (Cluster, error) {
-	c, err := readCluster(dir, when)
-	if err != nil {
+	unread := g1.Unread{}
+	c := readCluster(dir, when, unread)
+	if err := errors.Join(slices.Collect(maps.Values(unread))...); err != nil {
 		return c, err
 	}
 	var claims resourceapi.ResourceClaimList
 	var relays v1alpha1.RelayList
-	err = errors.Join(readJSON(filepath.Join(dir, "resourceclaims-"+when+".json"), &claims),
+	err := errors.Join(readJSON(filepath.Join(dir, "resourceclaims-"+when+".json"), &claims),
 		readJSON(filepath.Join(dir, "relayobjects-"+when+".json"), &relays))
 	c.Claims, c.Objects = claims.Items, relays.Items
 	return c, err

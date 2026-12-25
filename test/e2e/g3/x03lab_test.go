@@ -18,9 +18,7 @@ package g3
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -101,7 +99,7 @@ func TestX03LabObservations(t *testing.T) {
 		l := labRestart()
 		tc.change(&l)
 		judge := map[string]func(LabRestart) string{
-			"x03-term-raised":   func(l LabRestart) string { return string(TermRaised(l, "").Result) },
+			"x03-term-raised":   func(l LabRestart) string { return string(TermRaised(l, restart()).Result) },
 			"x03-fence-first":   func(l LabRestart) string { return string(FenceFirst(l).Result) },
 			"x03-kamailio-kept": func(l LabRestart) string { return string(KamailioKept(l).Result) },
 		}[tc.kind]
@@ -330,18 +328,121 @@ func TestX03Lab(t *testing.T) {
 			t.Errorf("%s: X03() = %s %v, %v, want %s with x03-term-raised %s", tc.name, verdict(obs), obs, err, tc.all, tc.want)
 		}
 	}
+	l = labRestart()
+	l.KamailioCandidates.After = cands(5, "")
 	dir = writeX03(t, r)
-	writeLabRestart(t, dir, labRestart())
-	if err := os.Remove(filepath.Join(dir, "kamailio-sets-after.txt")); err != nil {
-		t.Fatal(err)
-	}
-	if obs, err := X03(dir); err != nil || len(obs) != 8 || obs[7].Result != "void" {
-		t.Errorf("X03() of a lab run without kamailio-sets-after.txt = %+v, %v; want x03-kamailio-kept void", obs, err)
-	}
+	writeLabRestart(t, dir, l)
 	if err := os.Remove(filepath.Join(dir, "controlterms-after.json")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := X03(dir); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("X03() of a lab run without controlterms-after.json = %v, want %v", err, fs.ErrNotExist)
+	if obs, err := X03(dir); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("X03() with Kamailio's sets changed, without controlterms-after.json = %s, %v, want FAIL", verdict(obs), err)
+	}
+}
+
+// A file that cannot be read voids what is judged from it, and no more.
+func TestX03Unread(t *testing.T) {
+	r := restart()
+	r.Call.Environment = "g0b"
+	r.Call.Directions = []runjson.Direction{{From: "ua-a", To: "ua-b", Loss: runjson.DirectionLoss{EndToEnd: runjson.LossResult{Denominator: 3000}}},
+		{From: "ua-b", To: "ua-a", Loss: runjson.DirectionLoss{EndToEnd: runjson.LossResult{Denominator: 3000}}}}
+	for file, want := range map[string][]string{
+		"variant":                        {"x03-precondition"},
+		"marks.tsv":                      {"x03-precondition"},
+		"controller-before.json":         {"x03-precondition", "x03-term-raised"},
+		"controller-after.json":          {"x03-precondition", "x03-controller-works", "x03-term-raised"},
+		"leases-before.json":             nil,
+		"leases-after.json":              {"x03-controller-works"},
+		"controller-after.log":           {"x03-controller-works"},
+		"relays-before.json":             {"x03-relays-kept"},
+		"relays-after.json":              {"x03-relays-kept"},
+		"ledgers-before.json":            {"x03-relays-kept"},
+		"ledgers-after.json":             {"x03-relays-kept"},
+		"relayepochs-before.json":        {"x03-blocks-kept"},
+		"relayepochs-after.json":         {"x03-blocks-kept"},
+		"resourceslices-before.json":     {"x03-blocks-kept"},
+		"resourceslices-after.json":      {"x03-blocks-kept"},
+		"blockquarantines-before.json":   {"x03-blocks-kept"},
+		"blockquarantines-after.json":    {"x03-blocks-kept"},
+		"controlterms-before.json":       {"x03-term-raised"},
+		"controlterms-after.json":        {"x03-term-raised", "x03-fence-first"},
+		"setauthorities-after.json":      {"x03-fence-first"},
+		"kamailio-sets-before.txt":       {"x03-kamailio-kept"},
+		"kamailio-sets-after.txt":        {"x03-kamailio-kept"},
+		"kamailio-candidates-before.txt": {"x03-kamailio-kept"},
+		"kamailio-candidates-after.txt":  {"x03-kamailio-kept"},
+	} {
+		dir := writeX03(t, r)
+		writeLabRestart(t, dir, labRestart())
+		if err := os.Remove(filepath.Join(dir, file)); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := X03(dir)
+		var got []string
+		for _, o := range obs {
+			if o.Result != "holds" {
+				got = append(got, o.Kind)
+				if !strings.Contains(fmt.Sprint(o.Reasons), file+": ") {
+					t.Errorf("X03() without %s: %s does not name it: %q", file, o.Kind, o.Reasons)
+				}
+			}
+		}
+		if err != nil || len(obs) != 8 || !slices.Equal(got, want) || slices.ContainsFunc(obs, func(o g1.Observation) bool { return o.Result == "fail" }) {
+			t.Errorf("X03() without %s = %v, %v, want only %v void", file, obs, err, want)
+		}
+	}
+}
+
+// A violation that the other files show fails the run beside the void.
+func TestX03UnreadBesideFail(t *testing.T) {
+	remade := func(r *Restart, _ *LabRestart) { r.After.Relays[0].UID = "remade" }
+	for _, tc := range []struct {
+		file, kind string
+		change     func(*Restart, *LabRestart)
+	}{
+		{"ledgers-after.json", "x03-relays-kept", remade},
+		{"ledgers-before.json", "x03-relays-kept", remade},
+		{"relays-before.json", "x03-relays-kept", func(r *Restart, _ *LabRestart) { r.After.Ledgers[0].Data = map[string]string{"k": "changed"} }},
+		{"relays-before.json", "x03-relays-kept", func(r *Restart, _ *LabRestart) { r.After.Relays = nil }},
+		{"relayepochs-after.json", "x03-blocks-kept", func(r *Restart, _ *LabRestart) { r.After.Slices = nil }},
+		{"resourceslices-before.json", "x03-blocks-kept", func(r *Restart, _ *LabRestart) { r.After.Epochs = nil }},
+		{"blockquarantines-before.json", "x03-blocks-kept", func(r *Restart, _ *LabRestart) { r.After.Epochs = nil }},
+		{"leases-after.json", "x03-controller-works", func(r *Restart, _ *LabRestart) {
+			r.After.Controllers[0].Status.Conditions[0].Status = corev1.ConditionFalse
+		}},
+		{"controller-before.json", "x03-term-raised", func(_ *Restart, l *LabRestart) { l.TermsAfter = term(0, 0, "2026-12-19T10:00:05Z") }},
+		{"controller-after.json", "x03-term-raised", func(_ *Restart, l *LabRestart) { l.TermsAfter = term(0, 0, "2026-12-19T10:00:05Z") }},
+		{"controller-before.json", "x03-term-raised", func(_ *Restart, l *LabRestart) { l.TermsAfter = term(2, 1, "2026-12-19T10:00:05Z") }},
+		{"controlterms-before.json", "x03-term-raised", func(_ *Restart, l *LabRestart) { l.TermsAfter = term(2, 1, "2026-12-19T10:00:05Z") }},
+	} {
+		r, l := restart(), labRestart()
+		r.Call.Environment = "g0b"
+		tc.change(&r, &l)
+		dir := writeX03(t, r)
+		writeLabRestart(t, dir, l)
+		if err := os.Remove(filepath.Join(dir, tc.file)); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := X03(dir)
+		i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == tc.kind })
+		if err != nil || i < 0 || obs[i].Result != "fail" || !strings.Contains(fmt.Sprint(obs[i].Reasons), tc.file+": ") {
+			t.Errorf("X03() without %s = %v, %v, want %s to fail and name the file", tc.file, obs, err, tc.kind)
+		}
+	}
+}
+
+// Any of the lab's files says that x03lab.sh ran.
+func TestX03LabFiles(t *testing.T) {
+	r, l := restart(), labRestart()
+	l.KamailioCandidates.After = cands(5, "1001:1002")
+	dir := writeX03(t, r)
+	writeLabRestart(t, dir, l)
+	for _, name := range []string{"call/run.json", "controlterms-before.json"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if obs, err := X03(dir); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("X03() = %s %v, %v, want FAIL", verdict(obs), obs, err)
 	}
 }

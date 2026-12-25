@@ -40,7 +40,8 @@ var managed = []string{"voip-ns1", "voip-ns2"}
 // Cluster is what X03 reads of the cluster before or after the restart:
 // voip-controller's Pods and Leases, the Pods and relay ledgers of the
 // managed namespaces, and the RelayEpochs, slices and BlockQuarantines.
-// The upgrade check reads the ResourceClaims and the Relays too.
+// The upgrade check reads the ResourceClaims and the Relays too. Unread are
+// those whose file could not be read, by its name without the time.
 type Cluster struct {
 	Controllers []corev1.Pod
 	Leases      []coordinationv1.Lease
@@ -51,6 +52,7 @@ type Cluster struct {
 	Quarantines []v1alpha1.BlockQuarantine
 	Claims      []resourceapi.ResourceClaim
 	Objects     []v1alpha1.Relay // the Relay objects
+	Unread      map[string]bool
 }
 
 // Restart is what X03's run saw: the variant, sigterm or sigkill, the
@@ -103,18 +105,6 @@ func restarted(r Restart) bool {
 	return len(b) == 1 && len(a) == 1 && (a[0].UID != b[0].UID || restarts(a[0]) > restarts(b[0]))
 }
 
-// termKept returns why the restart need not raise the ControlTerm's term,
-// or "" when it must. ControllerWorks judges a new Pod that is not Ready.
-func termKept(r Restart) string {
-	switch {
-	case !restarted(r):
-		return "no restart of voip-controller's one Pod was seen, so no new term is expected"
-	case podReady(r.After.Controllers[0]) != corev1.ConditionTrue:
-		return "the new voip-controller is not Ready, so no new term is expected"
-	}
-	return ""
-}
-
 // ControllerWorks judges x03-controller-works: the new voip-controller is
 // Ready and at work. It leads when the chart gives it a Lease, and answers
 // witnesses of source none otherwise. Its log can end in kubelet's error,
@@ -130,6 +120,7 @@ func ControllerWorks(r Restart) g1.Observation {
 	if podReady(p) != corev1.ConditionTrue {
 		why = append(why, "voip-controller's Pod "+p.Name+" is not Ready after the restart")
 	}
+	leases := !r.After.Unread["leases"] // They say which line its log has.
 	name, line := p.Name, "witness source none"
 	for _, l := range r.After.Leases {
 		if l.Name != "voip-controller" {
@@ -141,7 +132,7 @@ func ControllerWorks(r Restart) g1.Observation {
 		}
 	}
 	switch {
-	case strings.Contains(r.Log, line):
+	case !leases, strings.Contains(r.Log, line):
 	case !strings.HasSuffix(r.Log, "\n"):
 		voids = append(voids, "no whole log of voip-controller after the restart")
 	default:
@@ -189,17 +180,21 @@ func RelaysKept(r Restart) g1.Observation {
 	return g1.NewObservation("x03-relays-kept", fails, voids)
 }
 
+// bothRead reports whether b and a have what kubectl listed of kind.
+func bothRead(b, a Cluster, kind string) bool { return !b.Unread[kind] && !a.Unread[kind] }
+
 // relaysKept says why the relay Pods or the relay ledgers of cluster a are
-// not those of cluster b before what, or relay-3 is on a node.
+// not those of cluster b before what, or relay-3 is on a node. What was
+// not read of one of them is not compared.
 func relaysKept(b, a Cluster, what string) (fails, voids []string) {
 	before, after := b.relays(), a.relays()
-	if len(before) == 0 {
+	if len(before) == 0 && !b.Unread["relays"] {
 		voids = append(voids, "no relay Pod before "+what)
 	}
-	if !maps.Equal(before, after) {
+	if bothRead(b, a, "relays") && !maps.Equal(before, after) {
 		fails = append(fails, fmt.Sprintf("relay Pods %v before %s, %v after", before, what, after))
 	}
-	if d, ok := after["voip-ns1/relay-3"]; !ok || !strings.Contains(d, `node ""`) {
+	if d, ok := after["voip-ns1/relay-3"]; !a.Unread["relays"] && (!ok || !strings.Contains(d, `node ""`)) {
 		fails = append(fails, fmt.Sprintf("relay-3 after %s: %q, want it Pending on no node", what, d))
 	}
 	ledgers := func(c Cluster) map[string]string {
@@ -209,15 +204,24 @@ func relaysKept(b, a Cluster, what string) (fails, voids []string) {
 		}
 		return out
 	}
-	if lb, la := ledgers(b), ledgers(a); len(lb) != len(managed) || !maps.Equal(lb, la) {
+	if lb, la := ledgers(b), ledgers(a); bothRead(b, a, "ledgers") && (len(lb) != len(managed) || !maps.Equal(lb, la)) {
 		fails = append(fails, fmt.Sprintf("relay ledgers %v before %s, %v after", lb, what, la))
 	}
 	return fails, voids
 }
 
 // blocks describes the RelayEpochs, the taints of each device and the
-// BlockQuarantines of c.
-func (c Cluster) blocks() map[string]string {
+// BlockQuarantines of c, without a kind that was not read of c or other.
+func (c Cluster) blocks(other Cluster) map[string]string {
+	if !bothRead(c, other, "relayepochs") {
+		c.Epochs = nil
+	}
+	if !bothRead(c, other, "resourceslices") {
+		c.Slices = nil
+	}
+	if !bothRead(c, other, "blockquarantines") {
+		c.Quarantines = nil
+	}
 	out := map[string]string{}
 	for _, e := range c.Epochs {
 		out["epoch "+e.Name] = fmt.Sprintf("%+v", e.Spec)
@@ -247,8 +251,8 @@ func BlocksKept(r Restart) g1.Observation {
 // blocksKept says which RelayEpochs, devices' taints and BlockQuarantines
 // of cluster a differ from those of cluster b before what.
 func blocksKept(b, a Cluster, what string) (fails, voids []string) {
-	before, after := b.blocks(), a.blocks()
-	if len(before) == 0 {
+	before, after := b.blocks(a), a.blocks(b)
+	if len(b.blocks(b)) == 0 {
 		voids = append(voids, "no RelayEpoch or device before "+what)
 	}
 	keys := map[string]bool{}
@@ -268,36 +272,38 @@ func blocksKept(b, a Cluster, what string) (fails, voids []string) {
 	return fails, voids
 }
 
+// x03Files are the files that each observation of X03 is judged from. A
+// run.json of the call that cannot be read voids x03-media-unaffected.
+var x03Files = map[string]g1.Files{
+	"x03-precondition":     {Needs: []string{"variant", "marks.tsv", "controller-before.json", "controller-after.json"}},
+	"x03-media-unaffected": {},
+	"x03-controller-works": {Needs: []string{"controller-after.json"}, Reads: []string{"leases-after.json", "controller-after.log"}},
+	"x03-relays-kept":      {Reads: []string{"relays-before.json", "relays-after.json", "ledgers-before.json", "ledgers-after.json"}},
+	"x03-blocks-kept": {Reads: []string{"relayepochs-before.json", "relayepochs-after.json", "resourceslices-before.json",
+		"resourceslices-after.json", "blockquarantines-before.json", "blockquarantines-after.json"}},
+	"x03-term-raised": {Needs: []string{"controlterms-after.json"},
+		Reads: []string{"controller-before.json", "controller-after.json", "controlterms-before.json"}},
+	"x03-fence-first": {Needs: []string{"controlterms-after.json", "setauthorities-after.json"}},
+	"x03-kamailio-kept": {Reads: []string{"kamailio-sets-before.txt", "kamailio-sets-after.txt", "kamailio-candidates-before.txt",
+		"kamailio-candidates-after.txt"}},
+}
+
 // X03 judges the run of test/e2e/g3/x03.sh or, with the lab's three
 // observations, of x03lab.sh in dir.
 func X03(dir string) ([]g1.Observation, error) {
-	var r Restart
+	unread := g1.Unread{}
+	r := Restart{Call: callRun(filepath.Join(dir, "call", "run.json")), Before: readCluster(dir, "before", unread), After: readCluster(dir, "after", unread)}
 	v, err := os.ReadFile(filepath.Join(dir, "variant"))
-	if err != nil {
-		return nil, err
-	}
+	unread.Note("variant", err)
 	r.Variant = strings.TrimSpace(string(v))
-	r.Call = callRun(filepath.Join(dir, "call", "run.json"))
-	if r.Marks, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
-		return nil, err
-	}
-	for _, c := range []struct {
-		when string
-		into *Cluster
-	}{{"before", &r.Before}, {"after", &r.After}} {
-		if *c.into, err = readCluster(dir, c.when); err != nil {
-			return nil, err
-		}
-	}
+	r.Marks, err = marks(filepath.Join(dir, "marks.tsv"))
+	unread.Note("marks.tsv", err)
 	log, err := os.ReadFile(filepath.Join(dir, "controller-after.log"))
-	if err != nil {
-		return nil, err
-	}
+	unread.Note("controller-after.log", err)
 	r.Log = string(log)
 	if c := r.After.Controllers; len(c) == 1 && c[0].Spec.NodeName != "" {
-		if r.Return, err = readReturn(dir, c[0].Spec.NodeName, true); err != nil {
-			return nil, err
-		}
+		// Without it ControllerWorks blames no Pod that is not Ready.
+		r.Return, _ = readReturn(dir, c[0].Spec.NodeName, true)
 	}
 	// None of these depends on when the restart came.
 	kept := []g1.Observation{lossless("x03-media-unaffected", r.Call), ControllerWorks(r), RelaysKept(r), BlocksKept(r)}
@@ -305,23 +311,24 @@ func X03(dir string) ([]g1.Observation, error) {
 	// on the G2 path. Its files say so when run.json cannot be read.
 	lab := r.Call.Environment == "g0b" || r.Call.Environment == "lab"
 	if r.Call.Environment == "" {
-		_, err := os.Stat(filepath.Join(dir, "controlterms-before.json"))
-		lab = err == nil
+		lab = slices.ContainsFunc(labFiles, func(name string) bool {
+			_, err := os.Stat(filepath.Join(dir, name))
+			return err == nil
+		})
 	}
 	if lab {
-		l, err := readLabRestart(dir)
-		if err != nil {
-			return nil, err
-		}
-		kept = append(kept, TermRaised(l, termKept(r)), FenceFirst(l), KamailioKept(l))
+		l := readLabRestart(dir, unread)
+		kept = append(kept, TermRaised(l, r), FenceFirst(l), KamailioKept(l))
 	}
-	pre := besideFail(X03Precondition(r), "x03-restart", kept)
-	return append([]g1.Observation{pre}, kept...), nil
+	obs := unread.Judge(x03Files, append([]g1.Observation{X03Precondition(r)}, kept...)...)
+	obs[0] = besideFail(obs[0], "x03-restart", obs[1:])
+	return obs, nil
 }
 
-// readCluster reads the files that x03.sh wrote for when, before or after.
-func readCluster(dir, when string) (Cluster, error) {
-	var c Cluster
+// readCluster reads the files that x03.sh wrote for when, before or after,
+// and notes those that it cannot read in unread.
+func readCluster(dir, when string, unread g1.Unread) Cluster {
+	c := Cluster{Unread: map[string]bool{}}
 	var controllers, relays corev1.PodList
 	var leases coordinationv1.LeaseList
 	var ledgers corev1.ConfigMapList
@@ -330,11 +337,12 @@ func readCluster(dir, when string) (Cluster, error) {
 	var quarantines v1alpha1.BlockQuarantineList
 	for name, v := range map[string]any{"controller": &controllers, "leases": &leases, "relays": &relays, "ledgers": &ledgers,
 		"relayepochs": &epochs, "resourceslices": &slices, "blockquarantines": &quarantines} {
-		if err := readJSON(filepath.Join(dir, name+"-"+when+".json"), v); err != nil {
-			return c, err
-		}
+		file := name + "-" + when + ".json"
+		err := readJSON(filepath.Join(dir, file), v)
+		unread.Note(file, err)
+		c.Unread[name] = err != nil
 	}
 	c.Controllers, c.Leases, c.Relays, c.Ledgers = controllers.Items, leases.Items, relays.Items, ledgers.Items
 	c.Epochs, c.Slices, c.Quarantines = epochs.Items, slices.Items, quarantines.Items
-	return c, nil
+	return c
 }

@@ -17,9 +17,7 @@ limitations under the License.
 package g3
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,6 +25,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -45,26 +45,35 @@ type LabRestart struct {
 // x03lab.sh wrote it.
 type KamailioList struct{ Before, After string }
 
-// TermRaised judges x03-term-raised: the restart raised the ControlTerm's
-// term, and the executor acknowledged the new term. kept is why the term
-// may stay as it was, if it may. A lower term fails even then.
-func TermRaised(l LabRestart, kept string) g1.Observation {
-	if len(l.TermsBefore) != 1 || len(l.TermsAfter) != 1 {
-		return g1.NewObservation("x03-term-raised", nil, []string{fmt.Sprintf("%d ControlTerms before the restart, %d after, not one each",
-			len(l.TermsBefore), len(l.TermsAfter))})
+// TermRaised judges x03-term-raised: the restart r raised the ControlTerm's
+// term, and the executor acknowledged the term. Without a voip-controller
+// that is Ready only a lower term fails, and without a restart one that
+// stayed as it was does not.
+func TermRaised(l LabRestart, r Restart) g1.Observation {
+	if len(l.TermsAfter) != 1 {
+		return g1.NewObservation("x03-term-raised", nil, []string{fmt.Sprintf("%d ControlTerms after the restart, not one", len(l.TermsAfter))})
 	}
-	b, a := l.TermsBefore[0], l.TermsAfter[0]
-	if kept != "" && a.Spec.Term >= b.Spec.Term {
-		return g1.NewObservation("x03-term-raised", nil, []string{kept})
+	a, before := l.TermsAfter[0], int64(0)
+	if len(l.TermsBefore) == 1 {
+		before = l.TermsBefore[0].Spec.Term
 	}
-	var fails []string
-	if a.Spec.Term <= b.Spec.Term {
-		fails = append(fails, fmt.Sprintf("term %d after the restart, %d before", a.Spec.Term, b.Spec.Term))
+	ready := len(r.After.Controllers) == 1 && podReady(r.After.Controllers[0]) == corev1.ConditionTrue
+	var fails, voids []string
+	switch {
+	case len(l.TermsBefore) != 1:
+		voids = append(voids, fmt.Sprintf("%d ControlTerms before the restart, not one", len(l.TermsBefore)))
+	case a.Spec.Term < before, a.Spec.Term == before && ready && restarted(r):
+		fails = append(fails, fmt.Sprintf("term %d after the restart, %d before", a.Spec.Term, before))
+	case a.Spec.Term == before && ready:
+		voids = append(voids, "no restart of voip-controller's one Pod was seen, so no new term is expected")
 	}
-	if a.Status.FenceAck.Term != a.Spec.Term {
+	switch {
+	case !ready:
+		voids = append(voids, "no one Pod of voip-controller is Ready after the restart, so no new term is expected")
+	case a.Status.FenceAck.Term != a.Spec.Term:
 		fails = append(fails, fmt.Sprintf("the executor acknowledged term %d after the restart, not %d", a.Status.FenceAck.Term, a.Spec.Term))
 	}
-	return g1.NewObservation("x03-term-raised", fails, nil)
+	return g1.NewObservation("x03-term-raised", fails, voids)
 }
 
 // FenceFirst judges x03-fence-first: no set was applied at a term above
@@ -188,25 +197,25 @@ func withoutRevisions(s string) string {
 	return b.String()
 }
 
-// readLabRestart reads the files that x03lab.sh adds in dir.
-func readLabRestart(dir string) (LabRestart, error) {
+// labFiles are the files that x03lab.sh adds.
+var labFiles = []string{"controlterms-before.json", "controlterms-after.json", "setauthorities-after.json",
+	"kamailio-sets-before.txt", "kamailio-sets-after.txt", "kamailio-candidates-before.txt", "kamailio-candidates-after.txt"}
+
+// readLabRestart reads the files that x03lab.sh adds in dir, and notes
+// those that it cannot read in unread.
+func readLabRestart(dir string, unread g1.Unread) LabRestart {
 	var l LabRestart
 	var before, after v1alpha1.ControlTermList
 	var sets v1alpha1.SetAuthorityList
 	for name, v := range map[string]any{"controlterms-before.json": &before, "controlterms-after.json": &after, "setauthorities-after.json": &sets} {
-		if err := readJSON(filepath.Join(dir, name), v); err != nil {
-			return l, err
-		}
+		unread.Note(name, readJSON(filepath.Join(dir, name), v))
 	}
 	l.TermsBefore, l.TermsAfter, l.Sets = before.Items, after.Items, sets.Items
-	for name, s := range map[string]*string{"sets-before": &l.KamailioSets.Before, "sets-after": &l.KamailioSets.After,
-		"candidates-before": &l.KamailioCandidates.Before, "candidates-after": &l.KamailioCandidates.After} {
-		// KamailioKept voids a list that is not there.
-		b, err := os.ReadFile(filepath.Join(dir, "kamailio-"+name+".txt"))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return l, err
-		}
+	for name, s := range map[string]*string{"kamailio-sets-before.txt": &l.KamailioSets.Before, "kamailio-sets-after.txt": &l.KamailioSets.After,
+		"kamailio-candidates-before.txt": &l.KamailioCandidates.Before, "kamailio-candidates-after.txt": &l.KamailioCandidates.After} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		unread.Note(name, err)
 		*s = string(b)
 	}
-	return l, nil
+	return l
 }
