@@ -45,8 +45,10 @@ func TestVerdict(t *testing.T) {
 		reasons []string
 	}{
 		{name: "passes", checks: []Check{passed, {"m04-witness", nil}}, want: Pass},
-		{name: "precondition", pre: errors.New("call A ended"), checks: []Check{failed}, want: Invalid,
+		{name: "precondition", pre: errors.New("call A ended"), checks: []Check{void, passed}, want: Invalid,
 			reasons: []string{"m04-precondition: call A ended"}},
+		{name: "a failure beats the precondition", pre: errors.New("call A ended"), checks: []Check{failed}, want: Fail,
+			reasons: []string{"m04-kept: endpoint.json changed", "m04-precondition: call A ended"}},
 		{name: "void", checks: []Check{passed, void}, want: Invalid, reasons: []string{"m04-new-call: none of 4 new calls went to block 2: void"}},
 		{name: "a failure beats a void", checks: []Check{void, failed, passed}, want: Fail, reasons: []string{"m04-kept: endpoint.json changed"}},
 	} {
