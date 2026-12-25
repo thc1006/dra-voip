@@ -38,7 +38,7 @@ func TestLabPair(t *testing.T) {
 	var got g0b.Pair
 	var fail error
 	runPair = func(_ context.Context, d g0b.Deps, dir, runID string, p g0b.Pair) error {
-		if len(d.Topology.Relays) != 1 || d.Topology.Relays[0].MediaMin != 2048 || !filepath.IsAbs(dir) || runID != pairRunID {
+		if len(d.Topology.Relays) != 1 || d.Topology.Relays[0].MediaMin != 20000 || !filepath.IsAbs(dir) || runID != pairRunID {
 			t.Errorf("RunPair on relays %+v in %s as %s; want the block of -g2, an absolute path and -run-id", d.Topology.Relays, dir, runID)
 		}
 		got = p
@@ -47,8 +47,8 @@ func TestLabPair(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	g2 := t.TempDir()
 	for name, body := range map[string]string{
-		"endpointownerships.json": `{"items": [{"spec": {"blocks": [{"name": "b1", "advertisedIP": "10.77.0.11", "mediaFirst": 2048,
-			"mediaLast": 2055, "gateIngress": {"port": 16500}, "kamailioSetID": 1001}]}}]}`,
+		"endpointownerships.json": `{"items": [{"spec": {"blocks": [{"name": "b1", "advertisedIP": "10.77.0.11", "mediaFirst": 20000,
+			"mediaLast": 20007, "gateIngress": {"port": 16500}, "kamailioSetID": 1001}]}}]}`,
 		"relayepochs.json": `{"items": [{"spec": {"block": "b1"}}]}`,
 	} {
 		if err := os.WriteFile(filepath.Join(g2, name), []byte(body), 0o600); err != nil {
@@ -71,12 +71,24 @@ func TestLabPair(t *testing.T) {
 			t.Errorf("lab-pair %q exited %d with %+v, want %+v; %s", tc.more, rc, got, tc.want, stderr.String())
 		}
 	}
+	if rc := run(append(args[:len(args):len(args)], "-later", "3"), &bytes.Buffer{}, &bytes.Buffer{}); rc != 0 || got.Later == nil || got.Later.Max != 3 || got.Later.Caller != "ua-c" {
+		t.Fatalf("-later 3 exited %d with %+v; want 3 calls of ua-c", rc, got.Later)
+	}
+	pcap := filepath.Join(t.TempDir(), "bridge.pcap")
+	for n, want := range map[int]bool{2: false, 3: true} {
+		if err := os.WriteFile(pcap, pcapOf(t, reuseUDPs("10.77.0.")[:n]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if done, err := got.Later.Done(pcap); done != want || err != nil {
+			t.Errorf("done after %d datagrams = %v, %v; want %v, the reuse is in the third", n, done, err, want)
+		}
+	}
 	fail = errors.New("ua-b exited with 1")
 	var stderr bytes.Buffer
 	if rc := run(args, &bytes.Buffer{}, &stderr); rc != 1 || !strings.Contains(stderr.String(), fail.Error()) {
 		t.Errorf("a failed run: exit %d, %s; want 1 and why", rc, stderr.String())
 	}
-	for _, args := range [][]string{args[:len(args)-2], append(args[:len(args):len(args)], "-talk", "-1s"), append(args[:len(args):len(args)], "x"),
+	for _, args := range [][]string{args[:len(args)-2], append(args[:len(args):len(args)], "-talk", "-1s"), append(args[:len(args):len(args)], "-later", "-1"), append(args[:len(args):len(args)], "x"),
 		{"lab-pair", "-g2", g2, "-state", "s", "-out", "o", "-hold", "90s", "-run-id", "x"}} {
 		if rc := run(args, &bytes.Buffer{}, &stderr); rc != 2 {
 			t.Errorf("%q exited %d, want 2", args, rc)

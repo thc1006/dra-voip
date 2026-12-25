@@ -37,33 +37,38 @@ import (
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
-func TestReuse(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	var got []string
-	var fail error
+// reuseUDPs is a run on the network net: ua-b goes on sending to call c1's
+// relay port after c2 got it, and relay-1 sends one of its packets on to
+// ua-c and one to ua-d.
+func reuseUDPs(net string) []mediacapture.UDP {
 	udp := func(s int, src, dst string, payload []byte) mediacapture.UDP {
 		return mediacapture.UDP{At: time.Unix(int64(s), 0), Src: netip.MustParseAddrPort(src), Dst: netip.MustParseAddrPort(dst), Payload: payload}
 	}
 	sip := func(start, id string, port int) []byte {
 		body := ""
 		if port > 0 {
-			body = fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 10.77.10.11\r\ns=-\r\nc=IN IP4 10.77.10.11\r\nt=0 0\r\nm=audio %d RTP/AVP 0\r\n", port)
+			body = fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 %[1]s11\r\ns=-\r\nc=IN IP4 %[1]s11\r\nt=0 0\r\nm=audio %[2]d RTP/AVP 0\r\n", net, port)
 		}
 		return fmt.Appendf(nil, "%s\r\nCall-ID: %s\r\nCSeq: 1 INVITE\r\nFrom: <sip:a@x>;tag=1\r\nTo: <sip:b@x>\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s",
 			start, id, len(body), body)
 	}
-	// ua-b goes on sending to call c1's relay port after c2 got it, and
-	// relay-1 sends one of its packets on to ua-c and one to ua-d.
 	rtp := []byte{0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0xb}
-	udps := []mediacapture.UDP{
-		udp(0, "10.77.10.5:5060", "10.77.10.22:5060", sip("INVITE sip:b@x SIP/2.0", "c1", 20000)),
-		udp(1, "10.77.10.22:4000", "10.77.10.11:20000", rtp),
-		udp(10, "10.77.10.5:5060", "10.77.10.24:5060", sip("INVITE sip:d@x SIP/2.0", "c2", 20000)),
-		udp(12, "10.77.10.22:4000", "10.77.10.11:20000", rtp),
-		udp(12, "10.77.10.11:20002", "10.77.10.23:4000", rtp),
-		udp(13, "10.77.10.11:20000", "10.77.10.24:4000", rtp),
-		udp(15, "10.77.10.5:5060", "10.77.10.24:5060", sip("BYE sip:d@x SIP/2.0", "c2", 0)),
+	return []mediacapture.UDP{
+		udp(0, net+"5:5060", net+"22:5060", sip("INVITE sip:b@x SIP/2.0", "c1", 20000)),
+		udp(1, net+"22:4000", net+"11:20000", rtp),
+		udp(10, net+"5:5060", net+"24:5060", sip("INVITE sip:d@x SIP/2.0", "c2", 20000)),
+		udp(12, net+"22:4000", net+"11:20000", rtp),
+		udp(12, net+"11:20002", net+"23:4000", rtp),
+		udp(13, net+"11:20000", net+"24:4000", rtp),
+		udp(15, net+"5:5060", net+"24:5060", sip("BYE sip:d@x SIP/2.0", "c2", 0)),
 	}
+}
+
+func TestReuse(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var got []string
+	var fail error
+	udps := reuseUDPs("10.77.10.")
 	pcap := pcapOf(t, udps)
 	reuseRun = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, c, later g0a.Call, offer, answer []string, max int, nftclock string, done func([]mediacapture.UDP) bool) (g0a.Session, error) {
 		got = []string{c.Caller + " " + c.Callee + " " + c.Duration.String(), later.Caller + " " + later.Callee + " " + later.Duration.String(),
