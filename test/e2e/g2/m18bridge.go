@@ -29,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
 // forgedSSRC is the SSRC of the RTP that M18's bridge variant forges.
@@ -40,7 +41,8 @@ const forgedSSRC = 24301
 // each to GateAddr, relay-1's gateIngress; Spoofed how many packets the
 // lab host's spoof rule of ua-1's tap dropped meanwhile, unless
 // Reloaded, when the rule or its table got a new handle, which restarts
-// the counter; and, if Captured, Tap the UDP datagrams on worker-a's tap.
+// the counter; and, if Captured, Tap the UDP datagrams on worker-a's tap,
+// and TapErr when some may be missing.
 type Bridge struct {
 	Access
 	GateAddr        netip.AddrPort
@@ -49,6 +51,7 @@ type Bridge struct {
 	Reloaded        bool
 	Captured        bool
 	Tap             []capture.UDP
+	TapErr          error
 }
 
 // BridgeSpoof judges m18-bridge-spoof: the lab host's bridge dropped
@@ -56,9 +59,9 @@ type Bridge struct {
 // packets from ua-1's own address crossed the bridge, as relay-1's gate
 // counter counted them. No forged or no control packet sent, a reloaded
 // spoof rule, control packets the gate counter did not count, or a
-// capture with no control packet voids it. Without a capture, other frames that the spoof rule
-// drops from ua-1's tap are counted too, and can hide a forged packet
-// that crossed.
+// capture that lost packets or has no control packet voids it. Without a
+// capture, other frames that the spoof rule drops from ua-1's tap are
+// counted too, and can hide a forged packet that crossed.
 func BridgeSpoof(b Bridge) g1.Observation {
 	var fails, voids []string
 	if b.Forged == 0 || b.Foreign == 0 {
@@ -85,7 +88,9 @@ func BridgeSpoof(b Bridge) g1.Observation {
 			fails = append(fails, fmt.Sprintf("a forged packet from %s reached worker-a's tap at %s", u.Src, u.At.Format("15:04:05.000000")))
 		}
 	}
-	if b.Captured && !control {
+	if b.TapErr != nil {
+		voids = append(voids, "the capture of worker-a's tap: "+b.TapErr.Error())
+	} else if b.Captured && !control {
 		voids = append(voids, "the capture of worker-a's tap shows no control packet to the gate")
 	}
 	return g1.NewObservation("m18-bridge-spoof", fails, voids)
@@ -130,12 +135,12 @@ func readBridge(dir string, a Access) (Bridge, error) {
 	}
 	b.Spoofed = int64(spoof[1].Packets) - int64(spoof[0].Packets)
 	b.Reloaded = table[1] != table[0] || spoof[1].Handle != spoof[0].Handle
-	b.Tap, _, err = capture.ReadUDP(filepath.Join(dir, "lm-worker-a.pcap"))
-	if errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(dir, "lm-worker-a.pcap")); errors.Is(err, fs.ErrNotExist) {
 		return b, nil
 	}
 	b.Captured = true
-	return b, err
+	b.Tap, b.TapErr = ReadCapture(dir, "lm-worker-a.pcap", "tcpdump.err", g0a.TcpdumpStats)
+	return b, nil
 }
 
 // readSpoof returns, from file, the output of nft -j list table bridge
