@@ -176,9 +176,11 @@ while True:
     time.sleep(0.05)
 PY
 # The fake sleep keeps how long it was asked to sleep, the triggers there
-# were, and when the sleep would end, in seconds after the call step.
+# were, and when the sleep would end, in seconds after the call step, but
+# for the sampler's 1 s, which it sleeps.
 cat >"$T/bin/sleep" <<'SH'
 #!/bin/bash
+if [[ $1 == 1 ]]; then exec /bin/sleep 1; fi
 now=$(date +%s.%N)
 end=$(date -d "$(jq -r .end "$T/out/ua-a/out/steps.jsonl")" +%s.%N)
 due=$(awk -v now="$now" -v s="$1" -v end="$end" 'BEGIN { printf "%.3f", now + s - end }')
@@ -251,6 +253,17 @@ for f in bridge ng relay; do
     fail "capture $f: $(ls "$T/out/capture")"
   fi
 done
+# The sampler wrote the host's pressure and load, and stopped with the
+# captures.
+n=$(wc -l <"$T/out/host.tsv")
+/bin/sleep 1.5
+if ((n == 0 || n != $(wc -l <"$T/out/host.tsv"))) || grep -qvP '^\d+\.\d{9}\t\d+\.\d\d\t\d+\.\d\d$' "$T/out/host.tsv"; then
+  fail "host.tsv: $n lines, then $(wc -l <"$T/out/host.tsv"): $(cat "$T/out/host.tsv")"
+fi
+# load1 moves little within seconds.
+read -r load _ </proc/loadavg
+awk -v l="$load" -F'\t' '{ d = $3 - l } d > 1 + l / 2 || -d > 1 + l / 2 { exit 1 }' "$T/out/host.tsv" ||
+  fail "host.tsv's load1 is not near $load: $(cat "$T/out/host.tsv")"
 g='port 25101 or port 25202 or ip[6:2] & 0x1fff != 0'
 order=$(grep -e '^tcpdump' -e '^sipcase kind' -e '^evidence' "$T/calls" | sed 's/^sipcase kind.*/sipcase kind/' | paste -sd'|')
 [[ $order == "tcpdump -i podman9 --immediate-mode -B 16384 -s 0 -U -w - udp and (host 10.89.0.221 or host 10.89.0.222 or (host 10.89.0.4 and ($g)))|tcpdump -i podman9 --immediate-mode -B 16384 -s 0 -U -w - udp and host 10.89.0.4 and ($g)|tcpdump -i eth0 --immediate-mode -B 16384 -s 0 -U -w - udp and (host 10.89.0.221 or host 10.89.0.222)|sipcase kind|tcpdump stopped|tcpdump stopped|tcpdump stopped|evidence" ]] ||
