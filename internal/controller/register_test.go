@@ -161,8 +161,7 @@ func TestRegister(t *testing.T) {
 	}{
 		{name: "registers", phase: "Registrable", pod: runningPod(), writes: []v1alpha1.SetAuthoritySpec{registered(5, 2)}},
 		{name: "not Registrable", phase: "Serving", pod: runningPod()},
-		// Already a candidate: the Pod is not read again.
-		{name: "candidate", phase: "Registrable", set: func(s *v1alpha1.SetAuthoritySpec) {
+		{name: "candidate", phase: "Registrable", pod: runningPod(), set: func(s *v1alpha1.SetAuthoritySpec) {
 			*s = registered(5, 3)
 			s.Candidate = true
 		}},
@@ -532,6 +531,69 @@ func TestRegisterForcedCandidate(t *testing.T) {
 	}
 	if want := []v1alpha1.SetAuthoritySpec{registered(5, 4)}; !slices.Equal(sets.writes, want) {
 		t.Errorf("writes %+v, want %+v", sets.writes, want)
+	}
+}
+
+// A set is taken out of the candidates once its relay has stopped: the
+// container has terminated, or the Pod is gone. It stays a candidate while
+// the Pod is not Ready or is being deleted, when its namespace cannot be
+// listed, and when no pass listed the Pod. Once it is out, the next leader
+// still writes its term.
+func TestStoppedCandidate(t *testing.T) {
+	terminated, deleting := readyPod(), readyPod()
+	terminated.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}
+	deleting.DeletionTimestamp = &metav1.Time{}
+	out := []v1alpha1.SetAuthoritySpec{registered(5, 4), registered(6, 5)}
+	stays := registered(6, 4)
+	stays.Candidate = true
+	for _, c := range []struct {
+		name  string
+		pod   *corev1.Pod // after the first pass, which lists a Ready one; nil when it is gone
+		first bool        // the first pass sees pod already
+		fails string      // the namespace whose Pods are not listed after the first pass
+		force bool
+		want  []v1alpha1.SetAuthoritySpec
+	}{
+		{name: "terminated", pod: terminated, want: out},
+		{name: "terminated, drain forced", pod: terminated, force: true, want: out},
+		{name: "terminated, other namespace not listed", pod: terminated, fails: "voip-ns0", want: out},
+		{name: "gone", want: out},
+		{name: "gone, drain forced", force: true, want: out},
+		{name: "gone, other namespace not listed", fails: "voip-ns0", want: out},
+		{name: "gone, not listed", fails: "voip-ns1"},
+		{name: "never listed", first: true},
+		{name: "not Ready", pod: notReadyPod(), want: []v1alpha1.SetAuthoritySpec{stays}},
+		{name: "being deleted", pod: deleting},
+	} {
+		epochs := &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}
+		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(func(s *v1alpha1.SetAuthoritySpec) {
+			*s = registered(5, 3)
+			s.Candidate = true
+		})}}
+		pod, fails := readyPod(), ""
+		if c.first {
+			pod = c.pod
+		}
+		kc := fake.NewClientset(workerA(corev1.ConditionTrue))
+		kc.PrependReactor("list", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			l := &corev1.PodList{}
+			if a.GetNamespace() == fails {
+				return true, nil, errors.New("no answer")
+			}
+			if a.GetNamespace() == "voip-ns1" && pod != nil {
+				l.Items = []corev1.Pod{*pod}
+			}
+			return true, l, nil
+		})
+		r := &Registrar{Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns0", "voip-ns1"}, Log: quiet}
+		r.sync(t.Context(), 5)
+		pod, fails, epochs.items[0].Spec.Drain.Force = c.pod, c.fails, c.force
+		for _, term := range []int64{5, 5, 6, 6} {
+			r.sync(t.Context(), term)
+		}
+		if !slices.Equal(sets.writes, c.want) {
+			t.Errorf("%s: writes %+v, want %+v", c.name, sets.writes, c.want)
+		}
 	}
 }
 
