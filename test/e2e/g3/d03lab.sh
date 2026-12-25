@@ -52,7 +52,8 @@ trap finish EXIT
 log "the faults"
 read -ra points <<<"${D03_POINTS:?}"
 jq -n '[$ARGS.positional[] | {point: ., action: "kill", count: 1}]' --args "${points[@]}" >"$out/faults.json"
-on "$a" 'sudo tee /var/lib/dra-voip/faults.json >/dev/null' <"$out/faults.json"
+# dra-voip-node may read it at any time.
+on "$a" 'sudo tee /var/lib/dra-voip/faults.json.tmp >/dev/null && sudo mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json' <"$out/faults.json"
 
 log "the relays"
 # Not k: $! must be kubectl's own PID.

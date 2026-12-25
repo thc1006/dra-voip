@@ -81,7 +81,9 @@ digest=$("$root/hack/kind/cluster.sh" load "$name" localhost/dra-voip/dra-voip-n
 "${kubectl[@]}" rollout status -n dra-voip-system daemonset/dra-voip-node --timeout=300s
 read -ra points <<<"${D03_POINTS:?}"
 jq -n '[$ARGS.positional[] | {point: ., action: "kill", count: 1}]' --args "${points[@]}" >"$out/faults.json"
-"$runtime" cp "$out/faults.json" "$worker:/var/lib/dra-voip/faults.json"
+# dra-voip-node may read it at any time.
+"$runtime" cp "$out/faults.json" "$worker:/var/lib/dra-voip/faults.json.tmp"
+"$runtime" exec "$worker" mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json
 
 step "the relays"
 "${kubectl[@]}" get resourceslices --field-selector "spec.nodeName=$worker" --watch --output-watch-events -o json \

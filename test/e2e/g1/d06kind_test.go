@@ -67,9 +67,7 @@ func (k *caseRun) d06(variant string) []Observation {
 	}
 	u.State[0], u.Files[0], u.Record[0], u.Slices[0] = k.nodeState(worker, "before")
 	if faults {
-		if _, err := k.c.Exec(worker, "sh", "-c", `printf %s "$1" > /var/lib/dra-voip/faults.json`, "fault", revokeFault); err != nil {
-			k.t.Fatal(err)
-		}
+		k.faults(worker, revokeFault)
 	}
 	b, err := k.c.Exec(worker, "timeout", "60", "dravoip-prepare", "-unprepare",
 		"-namespace", "voip-ns1", "-name", "d06-unknown", "-uid", u.UID)

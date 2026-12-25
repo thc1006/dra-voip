@@ -1515,7 +1515,7 @@ esac
 		t.Fatalf("d03lab.sh: %v\n%s", err, b)
 	}
 	b, _ := os.ReadFile(calls)
-	if want := []string{"tee /var/lib/dra-voip/faults.json", `"point": "files/after-rename"`, "create -f", "create -f", "delete -n voip-ns1 pod/relay-1",
+	if want := []string{"sudo tee /var/lib/dra-voip/faults.json.tmp >/dev/null && sudo mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json\n", `"point": "files/after-rename"`, "create -f", "create -f", "delete -n voip-ns1 pod/relay-1",
 		"fault-hits.log"}; !labfake.InOrder(string(b), want) {
 		t.Errorf("d03lab.sh's steps are not in the order %q:\n%s", want, b)
 	}

@@ -128,10 +128,11 @@ func (k *caseRun) d01(variant string) []Observation {
 	return SameUID(retry)
 }
 
-// faults writes entries to faults.json on node, for a dra-voip-node
-// built with the dravoip_faults tag, and saves them.
+// faults renames entries into place as faults.json on node, where a
+// dra-voip-node built with the dravoip_faults tag may read it at any
+// time, and saves them.
 func (k *caseRun) faults(node, entries string) {
-	if _, err := k.c.Exec(node, "sh", "-c", `printf '%s' "$1" >/var/lib/dra-voip/faults.json`, "sh", entries); err != nil {
+	if _, err := k.c.Exec(node, "sh", "-c", `cd /var/lib/dra-voip && printf '%s' "$1" >faults.json.tmp && mv faults.json.tmp faults.json`, "sh", entries); err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("faults", "harness-log", "faults.json", []byte(entries))

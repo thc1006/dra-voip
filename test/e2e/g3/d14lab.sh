@@ -92,7 +92,8 @@ if [[ $variant != disk ]]; then
   on "$a" "sudo rm -f /var/lib/dra-voip/faults.json $release /var/lib/dra-voip/fault-hits.log"
   jq -n --arg p "$point" --arg f "$release" '[{point: $p, action: "pause", count: 1, file: $f}]' >"$out/faults.json"
   armed=1
-  on "$a" 'sudo tee /var/lib/dra-voip/faults.json >/dev/null' <"$out/faults.json"
+  # dra-voip-node may read it at any time.
+  on "$a" 'sudo tee /var/lib/dra-voip/faults.json.tmp >/dev/null && sudo mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json' <"$out/faults.json"
   relay relay-1
   wait_for 120 'hits | grep -qx "$point pause"'
   claim "$ns" relay-1 >"$out/relay-1-claim.json"

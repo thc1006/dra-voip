@@ -234,7 +234,7 @@ func TestD14LabDisarms(t *testing.T) {
 func TestD14LabCleansWorker(t *testing.T) {
 	_, calls, err := runD14Lab(t, "D14_VARIANT=memory-after-cas")
 	rm := "ssh dravoip@10.78.0.11 sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/d14-release /var/lib/dra-voip/fault-hits.log\n"
-	want := []string{rm, "ssh dravoip@10.78.0.11 sudo tee /var/lib/dra-voip/faults.json",
+	want := []string{rm, "ssh dravoip@10.78.0.11 sudo tee /var/lib/dra-voip/faults.json.tmp >/dev/null && sudo mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json\n",
 		"labctl worker-revert", "ssh dravoip@10.78.0.11 sudo cat /var/lib/dra-voip/fault-hits.log", "ssh dravoip@10.78.0.11 sudo crictl ps", "ssh dravoip@10.78.0.11 sudo journalctl", rm}
 	last := strings.LastIndex(calls, rm)
 	if err != nil || !labfake.InOrder(calls, want) || strings.Contains(calls[last+len(rm):], "d14-release") {
