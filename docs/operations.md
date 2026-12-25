@@ -615,19 +615,23 @@ chart's `kamailio.controlTerm`, `kamailio-0` by default.
    conflict when the object changed in between, for example by a status write of the
    executor. Run it again then.
 
-2. Restart voip-controller: each time it becomes leader, it raises the term. The
-   executor ends the closed state once the term is above the request's and, when the
-   term went below the committed one, also above `status.committedTerm`. voip-controller
-   leaves a SetAuthority of a higher term as it is, so restart it until the term is also
-   at least the highest `spec.term` of the SetAuthorities, and check the admission as
-   [What to look at](#what-to-look-at) shows. *Followed on kind with `kamailio`, for a lost
-   record.*
+2. Read the highest `spec.term` of the SetAuthorities, then restart voip-controller:
+   each time it becomes leader, it raises the term. The executor ends the closed state
+   once the term is above the request's and, when the term went below the committed one,
+   also above `status.committedTerm`. Restart it until the term is also above the
+   highest one read: voip-controller leaves a SetAuthority of a higher term as it is.
+   Then check the admission as [What to look at](#what-to-look-at) shows. *Not yet run
+   from this guide.*
 
    ```
+   kubectl get setauthorities -o jsonpath='{range .items[*]}{.spec.term}{"\n"}{end}' | sort -n | tail -n 1
    kubectl delete pod -n dra-voip-system -l app.kubernetes.io/name=voip-controller
    kubectl get controlterm kamailio-0 -o jsonpath='{.spec.term} {.status.committedTerm}{"\n"}'
-   kubectl get setauthorities -o jsonpath='{range .items[*]}{.spec.term}{"\n"}{end}' | sort -n | tail -n 1
    ```
+
+3. When the admission is still `Closed` at such a term, restart Kamailio's container. A new
+   Pod would lose Kamailio's dialogs ([known issues](known-issues.md#kamailios-dialogs-live-in-one-pods-emptydir)).
+   It is done once the admission is `Open`. *Not yet run from this guide.*
 
 ## Upgrading and rolling back the chart
 
