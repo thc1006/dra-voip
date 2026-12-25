@@ -250,8 +250,9 @@ func SecondRefused(s Second) Observation {
 		c.voidf("precondition", "the second dra-voip-node Pod did not run on the node")
 		return c.done()
 	}
-	record, err := ReadEvents(strings.NewReader(s.Log))
-	if err == nil && slices.ContainsFunc(record, func(e events.Event) bool { return e.Kind == "register" }) {
+	// A register event counts in a log that was read only in part too.
+	record, _ := ReadEvents(strings.NewReader(s.Log))
+	if slices.ContainsFunc(record, func(e events.Event) bool { return e.Kind == "register" }) {
 		c.fail("the second dra-voip-node registered with kubelet")
 	}
 	if s.Exits == 0 {

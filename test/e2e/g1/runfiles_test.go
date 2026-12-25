@@ -44,7 +44,7 @@ func TestRunFiles(t *testing.T) {
 {"kind":"ConfigMap"}]}`,
 		"logs/a.log":     "starting\ndravoip-event {\"seq\":1}\ndravoip-event {\"seq\":2}\n",
 		"logs/empty.log": "",
-		"logs/bad.log":   "dravoip-event {",
+		"logs/bad.log":   "dravoip-event {\n",
 		// The last line has no newline.
 		"bindings-left.txt": "policybinding/one.dra.voip\npolicybinding/two.dra.voip",
 	})}

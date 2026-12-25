@@ -132,6 +132,19 @@ dravoip-event {"seq":2,"bootID":"b","boottime":7,"realtime":8,"kind":"block-stat
 	if _, err := ReadEvents(strings.NewReader("dravoip-event {\"seq\":\n")); err == nil {
 		t.Error("ReadEvents read a cut event line")
 	}
+	for _, tc := range []struct {
+		name, log string
+		events    int
+	}{
+		{"kubelet's error", `failed to open log file "0.log"`, 0},
+		{"kubelet's error after two events", log + `failed to open log file "0.log"`, 2},
+		{"killed while it wrote an event", log + `dravoip-event {"seq":3,"bootID":"b","ki`, 2},
+		{"killed before it wrote the newline", log + `dravoip-event {"seq":3,"bootID":"b","kind":"stop"}`, 2},
+	} {
+		if got, err := ReadEvents(strings.NewReader(tc.log)); err == nil || len(got) != tc.events {
+			t.Errorf("%s: ReadEvents: %d events, %v, want %d and an error", tc.name, len(got), err, tc.events)
+		}
+	}
 	// The observer's record after a hard reset of worker-a, as the lab
 	// left it on 2026-12-10.
 	reset := "dravoip-event {\"seq\":9,\"bootID\":\"old\",\"kind\":\"inotify\",\"data\":{}}\n" + strings.Repeat("\x00", 1325) +
