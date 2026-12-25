@@ -615,8 +615,9 @@ because one may have been created and deleted. It records the Warning Event
 `RelayNotCreated` on its own Pod, and sets the Relay's `Stopped` condition with the
 reason `NotCreated`; the last command of
 [Upgrading from voip-relays](#upgrading-from-voip-relays) shows each Relay's reason.
-Create a Relay with a new name and the same `nodeNames` in its place: the ledger keeps
-the old name, so a Relay of that name gets no Pod. *Not yet run from this guide.*
+Create a Relay with a new name and the same `nodeNames` in its place. The old Relay may
+stay or be deleted: the ledger keeps its name either way, so a Relay of that name gets no
+Pod. *Not yet run from this guide.*
 
 If the API server goes away during `helm upgrade` or `helm rollback`, the command fails
 and the release may be left half applied. Run the same command again once the API
