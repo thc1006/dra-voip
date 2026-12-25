@@ -150,8 +150,8 @@ func TestF02Listed(t *testing.T) {
 	if !labfake.InOrder(string(b), []string{"\nf02_relays\n", " f02_listed \"$since\"\n", "\nf02_cut_on\n"}) {
 		t.Error("f02.sh does not wait for f02_listed before the cut")
 	}
-	if !labfake.InOrder(string(b), []string{" f02_ended\n", " f02_listed \"$since\" '=[0-9,]*$'\n", "\nkill \"$beat\""}) {
-		t.Error("f02.sh does not wait for a heartbeat after relay-a's end")
+	if !labfake.InOrder(string(b), []string{" f02_ended) || true\n", " f02_listed \"$since\" '=[0-9,]*$') || true\n", "\nkill \"$beat\"", "\nf02_collect\n"}) {
+		t.Error("f02.sh does not wait for a heartbeat after relay-a's end, or stops without one")
 	}
 }
 
