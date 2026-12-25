@@ -1264,6 +1264,42 @@
           "resourceSliceCount": 1
         }
       }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/name": "voip-controller",
+          "app.kubernetes.io/part-of": "dra-voip",
+          "pod-template-hash": "79dfcfbbb4"
+        },
+        "name": "voip-controller-79dfcfbbb4-sxd6s",
+        "namespace": "dra-voip-system"
+      },
+      "spec": {
+        "containers": [
+          {
+            "args": [
+              "--witness-source=kamailio",
+              "--control-term=kamailio-0",
+              "--health-port=8081",
+              "--managed-namespaces=voip-ns1,voip-ns2",
+              "--relay-image=localhost/dra-voip/voip-relay-faults@sha256:9b8f78f656d8681d2394f56f353ae65af59488946494d0ac06305d633e9d2496",
+              "--rtpengine-image=localhost/dra-voip/rtpengine@sha256:1855e2ffaa8fa71066bc841451cfbb9d23666f71029f8d740e844d64d611b54a",
+              "--relay-protocol=2",
+              "--relay-start-deadline=120s",
+              "--relay-max-starts=3",
+              "--relay-rules=5ad6556037c84b41585b53693560d6bbb9f4f1babc6c71c97d9c123f89529d86"
+            ],
+            "image": "localhost/dra-voip/voip-controller@sha256:7cd1219f001fa52fde064a97fa1ab76846b3a1978a04bba64803a2fb19bd6dac",
+            "name": "controller"
+          }
+        ]
+      },
+      "status": {
+        "phase": "Running"
+      }
     }
   ],
   "metadata": {

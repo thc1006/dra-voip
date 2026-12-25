@@ -1,0 +1,129 @@
+{
+    "apiVersion": "v1",
+    "items": [
+        {
+            "apiVersion": "dra.voip/v1alpha1",
+            "kind": "SetAuthority",
+            "metadata": {
+                "annotations": {
+                    "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"dra.voip/v1alpha1\",\"kind\":\"SetAuthority\",\"metadata\":{\"annotations\":{},\"name\":\"set-56413\"},\"spec\":{\"member\":\"udp:10.77.0.11:17268\",\"revision\":1,\"setID\":56413}}\n"
+                },
+                "creationTimestamp": "2026-12-25T12:04:59Z",
+                "generation": 4,
+                "name": "set-56413",
+                "resourceVersion": "1965",
+                "uid": "551b0bd1-924a-420b-bab0-33a46811f0dd"
+            },
+            "spec": {
+                "claimUID": "0bb36403-1f5a-4e15-95f8-044d67ec7a52",
+                "epoch": "3fd5e891ea5484332e5eeec085f79de7",
+                "member": "udp:10.77.0.11:17268",
+                "registered": true,
+                "revision": 4,
+                "setID": 56413,
+                "term": 2
+            },
+            "status": {
+                "incarnation": "N5DBRSRQ54YPZVWWSCHKAAKPRV",
+                "readBack": "Matched",
+                "revision": 4,
+                "term": 2,
+                "time": "2026-12-25T12:06:20Z"
+            }
+        },
+        {
+            "apiVersion": "dra.voip/v1alpha1",
+            "kind": "SetAuthority",
+            "metadata": {
+                "annotations": {
+                    "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"dra.voip/v1alpha1\",\"kind\":\"SetAuthority\",\"metadata\":{\"annotations\":{},\"name\":\"set-59412\"},\"spec\":{\"member\":\"udp:10.77.0.11:17304\",\"revision\":1,\"setID\":59412}}\n"
+                },
+                "creationTimestamp": "2026-12-25T12:04:59Z",
+                "generation": 3,
+                "name": "set-59412",
+                "resourceVersion": "2065",
+                "uid": "8ca61e91-a671-4d28-964d-9e99ffd05689"
+            },
+            "spec": {
+                "available": true,
+                "candidate": true,
+                "claimUID": "8acbdb95-8f30-49ea-8ce6-a780ad8ebc74",
+                "epoch": "741f56ec046335a40f1f35c39bb07559",
+                "member": "udp:10.77.0.11:17304",
+                "registered": true,
+                "revision": 3,
+                "setID": 59412,
+                "term": 2
+            },
+            "status": {
+                "incarnation": "N5DBRSRQ54YPZVWWSCHKAAKPRV",
+                "readBack": "Matched",
+                "revision": 3,
+                "term": 2,
+                "time": "2026-12-25T12:06:41Z"
+            }
+        },
+        {
+            "apiVersion": "dra.voip/v1alpha1",
+            "kind": "SetAuthority",
+            "metadata": {
+                "annotations": {
+                    "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"dra.voip/v1alpha1\",\"kind\":\"SetAuthority\",\"metadata\":{\"annotations\":{},\"name\":\"set-62411\"},\"spec\":{\"member\":\"udp:10.77.0.12:17345\",\"revision\":1,\"setID\":62411}}\n"
+                },
+                "creationTimestamp": "2026-12-25T12:04:59Z",
+                "generation": 1,
+                "name": "set-62411",
+                "resourceVersion": "1669",
+                "uid": "3365a2c7-e550-4f77-9a65-e178ff5e9883"
+            },
+            "spec": {
+                "member": "udp:10.77.0.12:17345",
+                "revision": 1,
+                "setID": 62411
+            },
+            "status": {
+                "incarnation": "N5DBRSRQ54YPZVWWSCHKAAKPRV",
+                "readBack": "Matched",
+                "revision": 1,
+                "term": 0,
+                "time": "2026-12-25T12:05:00Z"
+            }
+        },
+        {
+            "apiVersion": "dra.voip/v1alpha1",
+            "kind": "SetAuthority",
+            "metadata": {
+                "annotations": {
+                    "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"dra.voip/v1alpha1\",\"kind\":\"SetAuthority\",\"metadata\":{\"annotations\":{},\"name\":\"set-65410\"},\"spec\":{\"member\":\"udp:10.77.0.12:17347\",\"revision\":1,\"setID\":65410}}\n"
+                },
+                "creationTimestamp": "2026-12-25T12:04:59Z",
+                "generation": 3,
+                "name": "set-65410",
+                "resourceVersion": "1842",
+                "uid": "ad030663-2ab6-4d84-8a91-d1ce56f0c88b"
+            },
+            "spec": {
+                "available": true,
+                "candidate": true,
+                "claimUID": "4c7bdfee-d084-41bf-8cbb-fa1c39027e5e",
+                "epoch": "1553400fcc128ff66e5807db4336bbad",
+                "member": "udp:10.77.0.12:17347",
+                "registered": true,
+                "revision": 3,
+                "setID": 65410,
+                "term": 2
+            },
+            "status": {
+                "incarnation": "N5DBRSRQ54YPZVWWSCHKAAKPRV",
+                "readBack": "Matched",
+                "revision": 3,
+                "term": 2,
+                "time": "2026-12-25T12:05:31Z"
+            }
+        }
+    ],
+    "kind": "List",
+    "metadata": {
+        "resourceVersion": ""
+    }
+}

@@ -29,7 +29,9 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	planner "github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -41,7 +43,9 @@ import (
 // API snapshot, ran; Kamailio's by the config ID in its record in images.
 // The record holds only when it is there, Kamailio's g2.cfg was the stage's
 // and accepted by kamailio -c at the start and at the end, and g2.cfg logs a
-// G2-FORBIDDEN line, without which the 403 replies cannot be counted.
+// G2-FORBIDDEN line, without which the 403 replies cannot be counted. It
+// needs the SetAuthorities, the ControlTerm and voip-controller's witness
+// source too.
 func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) error {
 	rec := filepath.Join(dir, "record", "g2")
 	stage, err := os.ReadFile(filepath.Join(rec, "stage-g2.cfg.sha256"))
@@ -97,10 +101,66 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 		executor = digest
 	}
 	r.Kamailio = &runjson.Kamailio{Image: kamailio, CfgSHA256: runjson.SHA256(sum), Modparams: params, CfgReads: reads}
-	r.G2 = &runjson.G2{WitnessSource: "kamailio", ExecutorImage: runjson.PodImage{Ref: ref, Digest: runjson.ImageID(executor)},
+	r.G2 = &runjson.G2{ExecutorImage: runjson.PodImage{Ref: ref, Digest: runjson.ImageID(executor)},
 		UAListSHA256: runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(ua)))}
+	// Counted before the reads below, whose errors do not hide a guard line.
 	r.G2.GuardLines, r.G2.Replies403 = guardLines(rec, p)
+	src, err := witnessSource(pods)
+	r.G2.WitnessSource = src
+	errs := []error{err}
+	for _, o := range []struct {
+		id         runjson.ID
+		file, kind string
+		to         *runjson.ID
+	}{{"g2-setauthorities", "setauthorities.json", "SetAuthority", &r.G2.SetAuthority},
+		{"g2-controlterms", "controlterms.json", "ControlTerm", &r.G2.ControlTerm}} {
+		b, err := os.ReadFile(filepath.Join(rec, o.file))
+		if err == nil {
+			err = hasKind(b, o.kind)
+		}
+		if err == nil {
+			err = r.Save(dir, o.id, "api-snapshot", "record/g2/"+o.file, b)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", o.file, err))
+			continue
+		}
+		*o.to = o.id
+	}
+	return errors.Join(errs...)
+}
+
+// hasKind returns an error unless list, a kubectl get -o json, has an
+// object and all are of kind.
+func hasKind(list []byte, kind string) error {
+	var l struct{ Items []metav1.TypeMeta }
+	if err := json.Unmarshal(list, &l); err != nil {
+		return err
+	}
+	if len(l.Items) == 0 || slices.ContainsFunc(l.Items, func(m metav1.TypeMeta) bool { return m.Kind != kind }) {
+		return fmt.Errorf("want one or more objects, all of kind %s", kind)
+	}
 	return nil
+}
+
+// witnessSource returns the --witness-source that the voip-controller
+// Pods in snapshot run with.
+func witnessSource(snapshot []byte) (runjson.WitnessSource, error) {
+	var list struct{ Items []corev1.Pod }
+	if err := json.Unmarshal(snapshot, &list); err != nil {
+		return "", err
+	}
+	var got []string
+	for _, p := range list.Items {
+		if p.Labels["app.kubernetes.io/name"] == "voip-controller" {
+			v, _ := planner.WitnessSource(p)
+			got = append(got, v)
+		}
+	}
+	if len(got) == 0 || slices.ContainsFunc(got, func(v string) bool { return v != "kamailio" }) {
+		return "", fmt.Errorf("the voip-controller Pods have --witness-source %q, want kamailio", got)
+	}
+	return "kamailio", nil
 }
 
 // guardLines counts g2.cfg's guard lines and 403 replies in the logs of

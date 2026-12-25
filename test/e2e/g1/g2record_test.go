@@ -77,18 +77,22 @@ func replace(old, new string) func(string) string {
 
 // testdata/g2record holds a lab run's record/g2, plus
 // kamailio-restarts.txt, which the run predates, and its Kamailio Pod with
-// another Pod and a ResourceSlice in pods.json. kubectl exec cat of the
+// another Pod and a ResourceSlice in pods.json. The SetAuthorities, the
+// ControlTerm and the voip-controller Pod are of a later run. kubectl exec cat of the
 // Pod's g2.cfg has no final newline, and stage-g2.cfg.sha256 is
 // g2cfg_sha256 of the stage's file, which has one.
 func TestNoteG2(t *testing.T) {
 	const (
 		cfg       = "record/g2/kamailio/g2.cfg"
+		sets      = "record/g2/setauthorities.json"
+		term      = "record/g2/controlterms.json"
 		forbidden = "\t\txlog(\"L_WARN\", \"G2-FORBIDDEN src=$proto:$si:$sp ci=$ci\\n\");\n"
 		kamailio  = "sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4"
 		config    = "sha256:2bf345ca641c467474ec150d7d7d6ee22490220b3c0ba453dce636f6bd58d436"
 		executor  = "sha256:b83f84d822b15003781b43877bff3a472860822f939795c2b4be5ff65a32da41"
 		labID     = `"imageID": "ghcr.io/kamailio/kamailio-ci@` + kamailio + `"`
 	)
+	none := func(string) string { return `{"items": []}` }
 	for _, tc := range []struct {
 		name  string
 		edits map[string]func(string) string
@@ -123,6 +127,17 @@ func TestNoteG2(t *testing.T) {
 		{name: "no executor image ID", edits: map[string]func(string) string{"pods.json": replace(`"imageID": "localhost/dra-voip/voip-kamailio-executor@`+executor+`"`, `"imageID": ""`)},
 			want: "has no image ID of container executor"},
 		{name: "no UA list", edits: map[string]func(string) string{"record/g2/kamailio/ua.list": nil}, want: "ua.list: no such file"},
+		{name: "no SetAuthorities read", edits: map[string]func(string) string{sets: nil}, want: "setauthorities.json: no such file"},
+		{name: "no SetAuthority", edits: map[string]func(string) string{sets: none}, want: "setauthorities.json: want one or more objects, all of kind SetAuthority"},
+		// As g2_record leaves it when kubectl fails.
+		{name: "an empty ControlTerm file", edits: map[string]func(string) string{term: func(string) string { return "" }}, want: "controlterms.json: unexpected end of JSON input"},
+		{name: "no ControlTerm", edits: map[string]func(string) string{term: none}, want: "controlterms.json: want one or more objects, all of kind ControlTerm"},
+		{name: "another kind", edits: map[string]func(string) string{term: replace(`"kind": "ControlTerm"`, `"kind": "RelayEpoch"`)},
+			want: "controlterms.json: want one or more objects, all of kind ControlTerm"},
+		{name: "witness source none", edits: map[string]func(string) string{"pods.json": replace("--witness-source=kamailio", "--witness-source=none")},
+			want: `the voip-controller Pods have --witness-source ["none"], want kamailio`},
+		{name: "no voip-controller Pod", edits: map[string]func(string) string{"pods.json": replace(`"app.kubernetes.io/name": "voip-controller"`, `"app.kubernetes.io/name": "other"`)},
+			want: "the voip-controller Pods have --witness-source [], want kamailio"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, pods := g2Record(t, tc.edits)
@@ -155,6 +170,38 @@ func TestNoteG2(t *testing.T) {
 				ExecutorImage: runjson.PodImage{Ref: "localhost/dra-voip/voip-kamailio-executor@" + executor, Digest: executor}}
 			if g := r.G2; g == nil || g.WitnessSource != wantG2.WitnessSource || g.UAListSHA256 != wantG2.UAListSHA256 || g.ExecutorImage != wantG2.ExecutorImage {
 				t.Errorf("g2 = %+v, want %+v", g, wantG2)
+			}
+			for id, path := range map[runjson.ID]runjson.RelPath{r.G2.SetAuthority: sets, r.G2.ControlTerm: term} {
+				if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == id && f.Path == path && f.Kind == "api-snapshot" }) {
+					t.Errorf("files %+v, want %s as %q", r.Files, path, id)
+				}
+			}
+		})
+	}
+}
+
+// A read of the cluster that failed hides no 403 reply in Kamailio's log.
+func TestNoteG2CountsWithoutObjects(t *testing.T) {
+	empty := func(string) string { return "" }
+	for _, tc := range []struct {
+		file, want string
+		edit       func(string) string
+	}{
+		{"record/g2/setauthorities.json", "setauthorities.json: unexpected end of JSON input", empty},
+		{"record/g2/controlterms.json", "controlterms.json: unexpected end of JSON input", empty},
+		{"pods.json", `--witness-source ["none"]`, replace("--witness-source=kamailio", "--witness-source=none")},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			dir, pods := g2Record(t, map[string]func(string) string{tc.file: tc.edit,
+				"record/g2/logs/kamailio.log": func(s string) string {
+					return s + " 9(16) WARNING: <script>: G2-FORBIDDEN src=udp:10.77.0.23:5060 ci=c3\n"
+				}})
+			var r VariantRun
+			if err := r.NoteG2(dir, pods, labImages); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("NoteG2() = %v, want %q", err, tc.want)
+			}
+			if r.G2 == nil || r.G2.Replies403 == nil || *r.G2.Replies403 != 1 {
+				t.Errorf("g2 = %+v, want one 403 reply", r.G2)
 			}
 		})
 	}
