@@ -348,6 +348,10 @@ func TestX03(t *testing.T) {
 	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "INVALID" {
 		t.Errorf("X03() of a restart after the call = %s, %v, want INVALID", verdict(obs), err)
 	}
+	r.Call.Smoke = []runjson.SmokeCheck{{Name: "ua-b tone"}}
+	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("X03() of a restart after a call without the callee's tone = %s, %v, want FAIL", verdict(obs), err)
+	}
 	r, _ = neverReady()
 	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "FAIL" {
 		t.Errorf("X03() of a voip-controller never Ready again = %s, %v, want FAIL", verdict(obs), err)

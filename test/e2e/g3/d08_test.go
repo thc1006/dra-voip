@@ -441,7 +441,7 @@ func TestD08(t *testing.T) {
 		{name: "replaced outside the call, a conflict", r: lateConflict, steps: done, want: "FAIL"},
 		{name: "replaced outside the call, relay-a changed", r: lateChanged, steps: done, want: "FAIL"},
 		{name: "replaced outside the call, relay-b not Ready", r: lateGone, steps: stop("relay-b takes the block", "relay-b is not Ready"), want: "FAIL"},
-		{name: "replaced outside the call, no tone", r: lateLoss, steps: done, want: "INVALID"},
+		{name: "replaced outside the call, no tone", r: lateLoss, steps: done, want: "FAIL"},
 		{name: "dra-voip-node never Ready", r: neverReady8(), steps: stopped, want: "FAIL"},
 		{name: "the wait for dra-voip-node failed", r: failedWait8(newNodePod(corev1.ConditionTrue)), steps: stopped, want: "INVALID"},
 		{name: "the wait for dra-voip-node failed, a conflict", r: failedConflict, steps: done, want: "FAIL"},

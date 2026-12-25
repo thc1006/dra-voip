@@ -535,6 +535,12 @@ func TestJudgeUpgrade(t *testing.T) {
 	if obs, err = JudgeUpgrade(writeUpgrade(t, u)); err != nil || verdict(obs) != "INVALID" || obs[0].Kind != "upgrade-precondition" {
 		t.Errorf("JudgeUpgrade() of a rollback that ended late = %s %+v, %v, want INVALID", verdict(obs), obs, err)
 	}
+	c = u.Calls["upgrade"]
+	c.Directions[0].Loss.EndToEnd.Lost = 3
+	if obs, err = JudgeUpgrade(writeUpgrade(t, u)); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("JudgeUpgrade() of an upgrade whose call lost 3 packets, and a rollback that ended late = %s %+v, %v, want FAIL", verdict(obs), obs, err)
+	}
+	c.Directions[0].Loss.EndToEnd.Lost = 0
 
 	past := rolledPast()
 	past.Marks["upgrade-done"], past.Failed["rollback"] = past.Calls["upgrade"].NGRequests[1].At.Add(time.Second), ""

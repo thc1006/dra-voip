@@ -350,7 +350,7 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 	if u.Before, err = readStep(dir, "before"); err != nil {
 		return nil, err
 	}
-	var media []g1.Observation
+	var kept []g1.Observation
 	for _, s := range upgradeSteps {
 		var call runjson.Run
 		if err := readJSON(filepath.Join(dir, "call-"+s.name, "run.json"), &call); err != nil {
@@ -363,15 +363,14 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 		if u.After[s.name], err = readStep(dir, s.name); err != nil {
 			return nil, err
 		}
-		media = append(media, lossless("upgrade-media-"+s.name, call))
+		kept = append(kept, lossless("upgrade-media-"+s.name, call))
 	}
 	// None of these depends on when the steps ran.
-	kept := []g1.Observation{UpgradeRelaysKept(u), UpgradeBlocksKept(u), UpgradePodsRunning(u), UpgradeAbortedKept(u)}
+	kept = append(kept, UpgradeRelaysKept(u), UpgradeBlocksKept(u), UpgradePodsRunning(u), UpgradeAbortedKept(u))
 	if u.pastSchema("rollback") {
 		kept = append(kept, UpgradeSchemaRefusal(u))
 	}
-	obs := append([]g1.Observation{besideFail(UpgradePrecondition(u), "upgrade-steps", kept)}, media...)
-	return append(obs, kept...), nil
+	return append([]g1.Observation{besideFail(UpgradePrecondition(u), "upgrade-steps", kept)}, kept...), nil
 }
 
 // readStep reads the cluster that upgrade.sh wrote for when, with its
