@@ -157,7 +157,7 @@ type ngDatagram struct {
 }
 
 // CheckNG checks the NG traffic of call c, by the Call-ID of the caller's
-// first INVITE: the caller's relay must get one offer cookie (a
+// INVITE: the caller's relay must get one offer cookie (a
 // retransmission reuses it) and at least one answer and delete, no new
 // answer after a delete, each delete answered ok; other relays none of its
 // commands. A reply answers a request with its cookie, from the request's
