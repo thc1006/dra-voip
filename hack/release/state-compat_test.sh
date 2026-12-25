@@ -218,12 +218,14 @@ run "${usable[@]}"
 check "no fixture: exit 1" [ "$rc" -eq 1 ]
 check "no fixture: says so" has "v1.3.0 has no $fixture/HEAD/SHA256SUMS"
 
-# A commit or a release that does not build fails the script. The release's
-# fixture would pass with this commit's binary.
+# A commit or a release that does not build fails the script. Both fixtures
+# would pass with the binary of the one that builds, so a fallback to it
+# fails the test.
 commit $fixture/HEAD/SHA256SUMS sums
+tag v1.3.1
 main=$(<"$repo/cmd/dra-voip-node/main.go")
 commit cmd/dra-voip-node/main.go 'package main'
-run "${usable[@]}" FAKE_RELEASE=testdata/state/v1.3.0/state.db
+run "${usable[@]}" FAKE_RELEASE=testdata/state/v1.3.1/state.db
 check "this commit does not build: fails" [ "$rc" -ne 0 ]
 check "this commit does not build: go's error" has "function main is undeclared"
 tag v1.4.0
