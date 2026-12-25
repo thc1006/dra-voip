@@ -67,10 +67,18 @@ func Analyze(in Input) (Result, error) {
 	connects, byes := map[string]time.Time{}, map[string]time.Time{}
 	for _, c := range cs {
 		if len(pts) > 0 {
-			_, connects[c.CallID], byes[c.CallID], _ = g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
+			var start time.Time
+			start, connects[c.CallID], byes[c.CallID], _ = g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 			p := sight.point(relay.Name)
 			a.Judgments = append(a.Judgments, queried(in.Dir, []judge.Direction{c}, legs, sight.legs[p], p, in.Item.Query)...)
+			if l, ok := legs[c.CallID]; ok && in.Item.CaseID == "M01" {
+				span := judge.CallInterval(connects[c.CallID], byes[c.CallID])
+				if span.From.IsZero() { // the capture has no ACK
+					span.From = start
+				}
+				a.Judgments = append(a.Judgments, everyLeg(c, l.Legs, pts, judge.Point{ID: p, Health: pointHealth(r.CaptureHealth, p), Need: span})...)
+			}
 		}
 	}
 	// The run's first call is the one its injections cut, or whose relay
@@ -434,6 +442,17 @@ func network(t topology.Topology, cs []judge.Direction, dur time.Duration, pts [
 		a.Judgments = append(a.Judgments, js...)
 	}
 	return a, legs
+}
+
+// everyLeg judges at capture point p of pts, the relay's, which every leg
+// of call c with legs l passes, that each leg carried RTCP during the call.
+// Only M01, whose run stands for M02 too, needs that.
+func everyLeg(c judge.Direction, l judge.Legs, pts []seen, p judge.Point) []judge.Judgment {
+	i := slices.IndexFunc(pts, func(s seen) bool { return s.ID == p.ID })
+	rtcp := slices.DeleteFunc(judge.RTCPDatagrams(l, pts[i].udps), func(u capture.UDP) bool {
+		return u.At.Before(p.Need.From) || u.At.After(p.Need.To)
+	})
+	return judge.RTCPLegs(c, l, []judge.RTCPPoint{{Point: p, RTCP: rtcp}})
 }
 
 // callLegs are a call's legs, with its caller and callee.
