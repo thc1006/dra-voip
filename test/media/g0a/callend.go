@@ -65,12 +65,15 @@ func follow(ctx context.Context, pcap string, ended <-chan struct{}, timeout tim
 // receives the 200 for its BYE: a response with the Call-ID of the caller's
 // first INVITE and the CSeq of a BYE the caller was seen to send. pjsua's
 // log is not flushed during the call, so the capture is what shows the end.
-// A final response of 300 or more to that INVITE ends the wait early with
-// an error, and so does the close of ended, the capture's end, once the
-// capture is read to its end. It returns the capture time of the 200.
+// A first 401 or 407 does not end the wait: the caller's next INVITE of the
+// call then takes the first one's place. Any other final response of 300 or
+// more to the INVITE ends the wait early with an error, and so does the
+// close of ended, the capture's end, once the capture is read to its end. It
+// returns the capture time of the 200.
 func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error) {
 	var end time.Time
-	var rejected error
+	var rejected, challenged error
+	retried := false
 	var callID string
 	var inviteCSeq uint32
 	byes := map[uint32]bool{}
@@ -88,6 +91,8 @@ func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, ended 
 			case sent && m.Method == "INVITE" && callID == "":
 				callID, inviteCSeq = m.CallID, m.CSeqNum
 			case callID == "" || m.CallID != callID:
+			case sent && m.Method == "INVITE" && challenged != nil && m.CSeqNum > inviteCSeq:
+				inviteCSeq, challenged, retried = m.CSeqNum, nil, true
 			case sent && m.Method == "BYE":
 				byes[m.CSeqNum] = true
 			case u.Dst != caller || m.IsRequest:
@@ -95,14 +100,19 @@ func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, ended 
 				end = u.At
 				return true
 			case m.CSeqMethod == "INVITE" && m.CSeqNum == inviteCSeq && m.Status >= 300:
-				rejected = fmt.Errorf("%s: the INVITE got %d", caller, m.Status)
+				err := fmt.Errorf("%s: the INVITE got %d", caller, m.Status)
+				if !retried && (m.Status == 401 || m.Status == 407) {
+					challenged = err
+					continue
+				}
+				rejected = err
 				return true
 			}
 		}
 		return false
 	})
 	if err != nil {
-		return time.Time{}, fmt.Errorf("%s got no 200 for the BYE: %w", caller, err)
+		return time.Time{}, errors.Join(fmt.Errorf("%s got no 200 for the BYE: %w", caller, err), challenged)
 	}
 	if rejected != nil {
 		return time.Time{}, rejected

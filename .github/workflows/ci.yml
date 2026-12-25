@@ -752,8 +752,9 @@ jobs:
           go test -tags markerfull -v ./test/media/playfile/ 2>&1 | tee "$RUNNER_TEMP/playfile.log"
           grep -q '^--- PASS: TestMarkerDistinctAll ' "$RUNNER_TEMP/playfile.log"
       # The g0a tests as the smoke run builds them, with the g0a tag.
-      # TestLateInvite2xxAfterDelete and TestF05 need the images.
-      - run: go test -tags g0a -skip '^(TestLateInvite2xxAfterDelete|TestF05)$' ./test/media/g0a/
+      # TestLateInvite2xxAfterDelete, TestF05 and TestRegistrarCall need the
+      # images.
+      - run: go test -tags g0a -skip '^(TestLateInvite2xxAfterDelete|TestF05|TestRegistrarCall)$' ./test/media/g0a/
 
   # Runs the rollback's tests against RTPengine mr26.3.1.8, and against
   # mr26.0.1.33 for the set of TestG2RollbackMixedSets; both are built here.
