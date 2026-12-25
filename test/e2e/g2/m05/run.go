@@ -115,7 +115,8 @@ func Judge(dir string) ([]g1.Observation, error) {
 	if td.IsZero() {
 		// The driver wrote this once it saw admission closed in R's log.
 		after, _ = gatefault.At(trigger, "trigger 7")
-		if released, _ := gatefault.At(hold, "released "+fault.GateRequestRead); after.Before(released) {
+		_, hit := gatefault.At(hold, "hit "+fault.GateRequestRead)
+		if released, _ := gatefault.At(hold, "released "+fault.GateRequestRead); hit && after.Before(released) {
 			l.Closed.At = after
 		}
 	}
@@ -127,7 +128,11 @@ func Judge(dir string) ([]g1.Observation, error) {
 			gave = giveUp{yes: true}
 		}
 	}
+	cleaned := g2.Moved(re, record, "Draining", "Cleaning")
 	owed := slices.Concat(owed(cs["c1"], l, gates["R"]), owed(cs["c2"], l, gates["R"]), owed(cs["c5"], l, gates["R"]))
+	// The gate seals the journal after an answer of RTPengine, and the node
+	// cleans the block once it has seen the seal.
+	drained := unsealed == nil || !cleaned.IsZero()
 	void, ended := errors.Join(unread, qerr), errors.Join(unsealed, g2.Drained(re, record, bqs.Items), g2.Ended(re, watch))
 	if err := unended(trigger, l, owed); ended != nil && err != nil {
 		void, ended = errors.Join(void, err, ended), misdrained(re, record, bqs.Items, records, l.Drained, unsealed)
@@ -136,8 +141,8 @@ func Judge(dir string) ([]g1.Observation, error) {
 		gatefault.Hits(dir, fault.GateRequestRead+" pause"), captures(l), schedule(steps(trigger), cs, records, after, lost),
 		files(dir, oerr, terr, kerr, qerr), stall(n, reqs, l, kerr), placement(cs, l, gates["R"]), cutoff(hold, td), refusedN1(n1, after, records, cut, l.Backend), dialog(cs["c1"], after, gave, l), answered(cs["c2"], after, gave, l),
 		gatefault.UntilDelete("m05-kept", l, c2...), gatefault.Refused("m05-c3-refused", l),
-		gatefault.Barrier("m05-barrier", l, owed...), dropped(cs["c5"].on(records), relayLog, epoch),
-		drain(errors.Join(cut, void), ended, ordered, served(cs, records, g2.Moved(re, record, "Draining", "Cleaning"))),
+		gatefault.Barrier("m05-barrier", l, owed...), dropped(cs["c5"].on(records), relayLog, epoch, drained),
+		drain(errors.Join(cut, void), ended, ordered, served(cs, records, cleaned)),
 	}
 	common, err := gatefault.Common(dir, gatefault.Installed(pod))
 	if err != nil {

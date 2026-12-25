@@ -1209,3 +1209,30 @@ func TestM05JudgeCutJournal(t *testing.T) {
 		}
 	}
 }
+
+// A hold.log without its hit does not say that c3 was taken after the
+// cutoff, and RTPengine shuts down after the drain in a good run, though
+// R's log lost the line that says when it ended.
+func TestM05JudgeTornLine(t *testing.T) {
+	p := passingRun()
+	p.open, p.hold = true, fmt.Sprintf("%d released gate/request-read\n", sec(41).UnixNano())
+	p.c3Reply = dict("result", "ok")
+	p.backend = append([]string{fmt.Sprintf("%032x-3 %s", 2, dict("call-id", "m05c3-b", "command", "offer"))}, p.backend...)
+	if v, kinds := verdictOf(t, p.write(t)); v.Value != "INVALID" || !slices.Contains(kinds, "m05-c3-refused") {
+		t.Errorf("no hit in hold.log: verdict %s by %q: %s, want INVALID by m05-c3-refused too", v.Value, kinds, v.Reasons)
+	}
+	// RTPengine shuts down after the drained line, which is torn, and before the cleaning.
+	for _, tc := range []struct{ draining, unsealed, fail bool }{{false, false, false}, {false, true, false}, {true, false, false}, {true, true, true}} {
+		p := passingRun()
+		p.draining, p.unsealed = tc.draining, tc.unsealed
+		dir := p.write(t)
+		changeFile(t, filepath.Join(dir, "relay-R.log"), func(b []byte) []byte {
+			b = bytes.Replace(b, []byte("level=INFO msg=drained"), []byte("level=IN["), 1)
+			return fmt.Appendf(b, "[%d.000000] INFO: [core] Version 13 shutting down\n", sec(112).Unix())
+		})
+		v, kinds := verdictOf(t, dir)
+		if ended := !tc.draining && !tc.unsealed; ended && v.Value != "INVALID" || !ended && (v.Value != "FAIL" || slices.Contains(kinds, "m05-c5-dropped") != tc.fail) {
+			t.Errorf("drained line torn, %+v: verdict %s by %q: %s", tc, v.Value, kinds, v.Reasons)
+		}
+	}
+}
