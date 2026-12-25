@@ -404,14 +404,16 @@ g2_call() {
 
 # clock_probes probes cp and each worker as labctl's epsilon check does,
 # every 2 ms for 10 s, into $1/clock/probe-VM.txt, but no VM that file $2
-# names. It returns 1 when a probe failed.
+# names. It returns 1 when a probe failed or had to be killed 5 s after TERM.
 clock_probes() {
   local rc=0 w ip p pids=()
   mkdir -p "$1/clock"
   for w in cp worker-a worker-b; do
     grep -q "^$w " "$2" 2>/dev/null && continue
     ip=$(node_ip "$w") || { rc=1; continue; }
-    "$stage/bin/probe" "$ip" 9500 2000 "$1/clock/probe-$w.txt" 2>"$1/clock/probe-$w.stderr" &
+    # In the foreground the probe stays in the run's process group, so that
+    # Ctrl-C stops it too.
+    timeout --foreground -k 5 60 "$stage/bin/probe" "$ip" 9500 2000 "$1/clock/probe-$w.txt" 2>"$1/clock/probe-$w.stderr" &
     pids+=($!)
   done
   sleep 10
