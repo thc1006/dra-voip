@@ -17,6 +17,7 @@ limitations under the License.
 package gatefault
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -116,7 +117,9 @@ var okCommands = []any{"offer", "answer", "delete", "query", "list", "ping"}
 // close, admission closed only after RTPengine answered X, and nothing
 // else could refuse X: no other command, no load limit, no session limit
 // and no CLI listener. Without a whole gate.pcap, a delete that it lacks
-// is no failure: m11-held voids the run.
+// is no failure. When backend.pcap missed bytes inside a connection, a later
+// offer can look like a call's first, so the close is not compared with the
+// offers and RTPengine's reply. m11-held voids such runs.
 func M11OnePoint(r Raced) g1.Observation {
 	var fails, voids []string
 	// Without the close, its cookie and time are unknown.
@@ -124,11 +127,11 @@ func M11OnePoint(r Raced) g1.Observation {
 	if !closed {
 		voids = append(voids, "R's log has no admission closed")
 	}
-	seen := map[any]bool{}
+	seen, missed := map[any]bool{}, errors.Is(r.BackendErr, ngstream.ErrMissed)
 	for _, d := range r.Backend {
 		for _, m := range d.Messages {
 			cmd, call := m.Value["command"], m.Value["call-id"]
-			if closed && cmd == "offer" && !seen[call] && cookieNumber(m.Cookie) > r.Closed.sent {
+			if !missed && closed && cmd == "offer" && !seen[call] && cookieNumber(m.Cookie) > r.Closed.sent {
 				fails = append(fails, fmt.Sprintf("the first offer of %v went to RTPengine under cookie %s, after %d", call, m.Cookie, r.Closed.sent))
 			}
 			if cmd == "offer" {
@@ -145,7 +148,7 @@ func M11OnePoint(r Raced) g1.Observation {
 	// R's log has whole milliseconds, the capture microseconds, unless the
 	// close's record has its own time. Else the drain request's time plus
 	// the lock's wait is a lower bound of the close.
-	if _, rep, ok := reply(r.Backend, r.X); closed && ok {
+	if _, rep, ok := reply(r.Backend, r.X); !missed && closed && ok {
 		switch {
 		case r.Closed.exact && r.Closed.At.Before(rep.At), !r.Closed.exact && r.Closed.At.Before(rep.At.Truncate(time.Millisecond)):
 			fails = append(fails, fmt.Sprintf("admission closed at %s, before RTPengine's reply to %s at %s",
