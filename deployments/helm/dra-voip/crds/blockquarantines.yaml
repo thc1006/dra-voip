@@ -26,7 +26,7 @@ spec:
             type: object
             required: [node, block, eventID, reason, blockState, observedAt]
             properties:
-              node: {type: string, maxLength: 253}
+              node: {type: string, minLength: 1, maxLength: 253}
               block: {type: string, maxLength: 27, pattern: '^ep-[0-9a-f]{24}$'}
               eventID: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
               reason:

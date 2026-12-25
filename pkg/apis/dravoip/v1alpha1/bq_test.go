@@ -50,6 +50,7 @@ func TestBlockQuarantineStructure(t *testing.T) {
 	checkFields(t, bqCRD, blockQuarantine, []fieldCase{
 		{"spec required", "spec", nil, field.ErrorTypeRequired, ""},
 		{"node 253", "spec.node", long(253), ok, ""},
+		{"empty node", "spec.node", "", field.ErrorTypeTooShort, ""},
 		{"node 254", "spec.node", long(254), tooLong, ""},
 		{"block 28", "spec.block", labBlock(0).Name + "0", tooLong, ""},
 		{"event ID 33", "spec.eventID", long(33), tooLong, ""},

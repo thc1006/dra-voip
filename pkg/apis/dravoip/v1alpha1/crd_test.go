@@ -34,6 +34,7 @@ import (
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/listtype"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/pruning"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	"k8s.io/apiserver/pkg/cel/common"
@@ -161,6 +162,31 @@ func TestValidateHarness(t *testing.T) {
 	old := widget(map[string]any{"name": "abcd"})
 	if errs := validate(t, w, widget(map[string]any{"name": "abcd", "size": int64(1), "parts": part}), old); len(errs) > 0 {
 		t.Errorf("unchanged invalid name: %v", errs)
+	}
+}
+
+// An object stored with an empty node or claim UID still takes updates.
+func TestStoredEmptyFields(t *testing.T) {
+	hr, bq, re := holderRelease(), blockQuarantine(), relayEpoch()
+	for _, c := range []struct {
+		crd    string
+		stored map[string]any
+		empty  []string
+		path   string // the field the update writes
+		value  any
+	}{
+		{hrCRD, toMap(t, &hr), []string{"spec.node", "spec.claimUID"}, "status.result", "Cleared"},
+		{bqCRD, toMap(t, &bq), []string{"spec.node"}, "metadata.labels", map[string]any{"k": "v"}},
+		{reCRD, toMap(t, &re), []string{"spec.node", "spec.claimUID"}, "status.node.phase", "Serving"},
+	} {
+		for _, f := range c.empty {
+			set(c.stored, f, "")
+		}
+		obj := runtime.DeepCopyJSON(c.stored)
+		set(obj, c.path, c.value)
+		if errs := validate(t, c.crd, obj, c.stored); len(errs) > 0 {
+			t.Errorf("%s: update of a stored object: %v", c.crd, errs)
+		}
 	}
 }
 
