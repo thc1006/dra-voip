@@ -20,17 +20,17 @@ package g711_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g711"
@@ -63,59 +63,99 @@ func table(t *testing.T, src, name string, n int) []int64 {
 	return out
 }
 
-// fetch returns the body of url. As curl --retry 3 --retry-all-errors does,
-// it tries again 1, 2 and 4 s after a failed try.
-func fetch(t *testing.T, url string) []byte {
+// retryWaits are fetch's waits between its tries, 97 s in all.
+var retryWaits = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second}
+
+// maxRetryAfter bounds the wait that a reply's Retry-After asks for.
+const maxRetryAfter = 30 * time.Second
+
+// fetch returns the body of url. It tries again after a connection error, a
+// 403, a 429 or a 5xx, and waits longer if the reply's Retry-After says so.
+func fetch(t *testing.T, client *http.Client, url string) ([]byte, error) {
 	t.Helper()
-	client := &http.Client{Timeout: 30 * time.Second}
-	var err error
-	for i := range 4 {
-		if i > 0 {
-			t.Logf("try %d: %v", i, err)
-			time.Sleep(time.Second << (i - 1)) //nolint:forbidigo // retry interval
+	for i := 0; ; i++ {
+		b, after, again, err := get(t.Context(), client, url)
+		if err == nil || !again || i == len(retryWaits) {
+			return b, err
 		}
-		var b []byte
-		if b, err = get(t.Context(), client, url); err == nil {
-			return b
-		}
+		t.Logf("try %d: %v", i+1, err)
+		time.Sleep(max(retryWaits[i], min(after, maxRetryAfter))) //nolint:forbidigo // retry interval
 	}
-	t.Fatal(err)
-	return nil
 }
 
-func get(ctx context.Context, client *http.Client, url string) ([]byte, error) {
+// get also returns the reply's Retry-After, if it is in seconds, and whether
+// a failed try may be made again.
+func get(ctx context.Context, client *http.Client, url string) (b []byte, after time.Duration, again bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, true, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+	if resp.StatusCode == http.StatusOK {
+		b, err = io.ReadAll(resp.Body)
+		return b, 0, true, err
 	}
-	return io.ReadAll(resp.Body)
+	secs, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+	again = resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+	return nil, time.Duration(secs) * time.Second, again, fmt.Errorf("GET %s: %s", url, resp.Status)
 }
 
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestFetchRetries(t *testing.T) {
-	var n atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if n.Add(1) == 1 {
-			http.Error(w, "rate limited", http.StatusForbidden)
-			return
-		}
-		_, _ = io.WriteString(w, "table")
-	}))
-	defer srv.Close()
-	if got := string(fetch(t, srv.URL)); got != "table" || n.Load() != 2 {
-		t.Errorf("fetch after a 403 = %q in %d requests, want %q in 2", got, n.Load(), "table")
+	for _, tc := range []struct {
+		name    string
+		replies []int // 0 is a connection error; the last one repeats
+		after   string
+		ok      bool
+		tries   int
+		took    time.Duration
+	}{
+		{"403", []int{403, 200}, "", true, 2, 2 * time.Second},
+		{"429 and no connection", []int{429, 0, 200}, "", true, 3, 7 * time.Second},
+		{"503 five times", []int{503, 503, 503, 503, 503, 200}, "", true, 6, 67 * time.Second},
+		{"503 always", []int{503}, "", false, 7, 97 * time.Second},
+		{"404", []int{404, 200}, "", false, 1, 0},
+		{"Retry-After", []int{429, 200}, "20", true, 2, 20 * time.Second},
+		{"short Retry-After", []int{429, 200}, "0", true, 2, 2 * time.Second},
+		{"long Retry-After", []int{429, 200}, "3600", true, 2, maxRetryAfter},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tries := 0
+				client := &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
+					code := tc.replies[min(tries, len(tc.replies)-1)]
+					tries++
+					if code == 0 {
+						return nil, errors.New("connection reset")
+					}
+					return &http.Response{StatusCode: code, Status: http.StatusText(code), Header: http.Header{"Retry-After": {tc.after}},
+						Body: io.NopCloser(strings.NewReader("table"))}, nil
+				})}
+				start := time.Now()
+				b, err := fetch(t, client, "http://upstream.test/table")
+				if (err == nil) != tc.ok || tc.ok && string(b) != "table" {
+					t.Errorf("fetch = %q, %v; want ok %v", b, err, tc.ok)
+				}
+				if took := time.Since(start); tries != tc.tries || took != tc.took {
+					t.Errorf("%d tries in %v, want %d in %v", tries, took, tc.tries, tc.took)
+				}
+			})
+		})
 	}
 }
 
 func TestUpstreamTables(t *testing.T) {
-	b := fetch(t, tableURL)
+	b, err := fetch(t, &http.Client{Timeout: 30 * time.Second}, tableURL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(t.TempDir(), "alaw_ulaw_table.c")
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)
