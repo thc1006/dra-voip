@@ -230,7 +230,8 @@ func (f *fakeCtl) writes() []string {
 // RelayEpochs and the EndpointOwnerships of the tests, counts the gets of
 // the ControlTerm and the lists of SetAuthorities and of RelayEpochs, and
 // keeps the reasons and messages of the Warning Events and the reasons of
-// the Normal ones; set is set-7, and warnErr fails each Warning Event.
+// the Normal ones; set is set-7, warnErr fails each Warning Event, and
+// epochErr each UpdateStatus of a RelayEpoch.
 type fakeAPI struct {
 	term     v1alpha1.ControlTerm
 	sets     map[string]*v1alpha1.SetAuthority
@@ -247,6 +248,7 @@ type fakeAPI struct {
 	messages []string
 	warnErr  error
 	notes    []string
+	epochErr error
 }
 
 func (f *fakeAPI) note(_ context.Context, reason, _ string) error {
@@ -346,6 +348,9 @@ func (f fakeEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEp
 }
 
 func (f fakeEpochs) UpdateStatus(_ context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error) {
+	if f.epochErr != nil {
+		return nil, f.epochErr
+	}
 	for i := range f.epochs {
 		if f.epochs[i].Name == re.Name {
 			f.epochs[i].Status = re.Status

@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -101,6 +102,7 @@ func TestG2Witness(t *testing.T) {
 	}
 	witness("out of the candidates", []int32{id}, row)
 
+	ending := time.Now()
 	k.kamcmd("dlg.terminate_dlg", "s:witness", "s:f-witness", "s:callee")
 	k.settled("witness")
 	witness("after the call", []int32{id})
@@ -114,12 +116,15 @@ func TestG2Witness(t *testing.T) {
 	if err := e.Evidence(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	// The wait is 5 s from the last reply to a BYE, plus up to 1 s for its
-	// time, 1 s for evt's now, and 3 s for a busy host.
+	// The wait is 5 s from the last reply to a BYE, whose time is rounded up
+	// to a second: at least 5 s less the time since the call was ended. At
+	// most it is 1 s more for that time, 1 s for evt's now, and 3 s for a
+	// busy host.
+	least := (5*time.Second - time.Since(ending)).Milliseconds()
 	ev := res[0].Status.Kamailio.Evidence
 	left := ev.RemainingWaitMillis
 	ev.ReadTime, ev.RemainingWaitMillis = "", 0
-	if want := (v1alpha1.CleaningEvidence{Nonce: nonce, FirstToken: token, TokenStable: true, OutOfCandidates: true}); ev != want || left > 10000 {
-		t.Errorf("evidence %+v with %d ms left, want %+v and at most 10000 ms", ev, left, want)
+	if want := (v1alpha1.CleaningEvidence{Nonce: nonce, FirstToken: token, TokenStable: true, OutOfCandidates: true}); ev != want || left < least || left > 10000 {
+		t.Errorf("evidence %+v with %d ms left, want %+v and %d to 10000 ms", ev, left, want, least)
 	}
 }

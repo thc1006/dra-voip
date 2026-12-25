@@ -17,8 +17,13 @@ limitations under the License.
 package executor
 
 import (
+	"fmt"
 	"strconv"
+	"strings"
 	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -57,8 +62,7 @@ func TestEvidence(t *testing.T) {
 		{"BYE 42 s ago", at(":b", 958), ok},
 		{"answer now", at(":r", 1000), wait(5000)},
 		{"answer 6 s ago", at(":r", 994), ok},
-		// evt's now is from the start of the last round, so an answer can be
-		// later.
+		// evt's now can be a second old, so an answer can be later.
 		{"answer after now", at(":r", 1001), wait(6000)},
 		{"later one counts", func(c *fakeCtl, a *fakeAPI) { at(":b", 970)(c, a); at(":r", 999)(c, a) }, wait(11212)},
 		{"a live call", func(c *fakeCtl, _ *fakeAPI) {
@@ -107,6 +111,50 @@ func TestEvidenceOnce(t *testing.T) {
 	ctl.calls = nil
 	if err := e.Evidence(t.Context()); err != nil || len(ctl.calls) != 0 || api.answers != 1 {
 		t.Errorf("without a request: %v after %q; %d answers in all, want 1", err, ctl.calls, api.answers)
+	}
+}
+
+// One request without an answer does not keep the others from theirs, and
+// the read covers the set of each.
+func TestEvidenceManyRequests(t *testing.T) {
+	e, ctl, api := asker(t)
+	delete(ctl.tables["evo"], "7:claim-1:"+epoch)
+	for _, set := range []int32{8, 9} {
+		re := api.epochs[0]
+		re.Name, re.Spec.SetID = fmt.Sprintf("re-%d", set), set
+		api.epochs = append(api.epochs, re)
+		evidence(ctl, fmt.Sprintf("%d:claim-1:%s", set, epoch), 0)
+		ctl.tables["cand"][strconv.Itoa(int(set))] = "4:0:claim-1:" + epoch
+	}
+	if err := e.Evidence(t.Context()); err == nil || !strings.Contains(err.Error(), "RelayEpoch re-1") {
+		t.Errorf("%v, want an error of re-1", err)
+	}
+	for i, re := range api.epochs {
+		if ev := re.Status.Kamailio.Evidence; (ev.Nonce == nonce) != (i > 0) || ev.OutOfCandidates != (i > 0) {
+			t.Errorf("%s: evidence %+v; want an answer out of candidates for all but re-1", re.Name, ev)
+		}
+	}
+}
+
+// A node that writes its status meanwhile gets the answer at the next
+// tick, and that is no error.
+func TestEvidenceConflict(t *testing.T) {
+	e, _, api := asker(t)
+	api.epochErr = apierrors.NewConflict(schema.GroupResource{Resource: "relayepochs"}, "re-1", nil)
+	for answers := range 2 {
+		if err := e.Evidence(t.Context()); err != nil || api.answers != answers {
+			t.Errorf("%v and %d answers, want %d", err, api.answers, answers)
+		}
+		api.epochErr = nil
+	}
+}
+
+// While the executor's record is lost there is no answer.
+func TestEvidenceRecordLost(t *testing.T) {
+	e, _, api := asker(t)
+	lose(t, e)
+	if err := e.Evidence(t.Context()); err == nil || api.answers != 0 {
+		t.Errorf("%v and %d answers, want an error and none", err, api.answers)
 	}
 }
 
