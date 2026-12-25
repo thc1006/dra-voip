@@ -43,6 +43,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 
@@ -724,6 +725,46 @@ func TestRefusedCreateAfterUpgrade(t *testing.T) {
 		if got := pods(t, c); len(got) != 1 || got["relay-1"] == "" || len(ev) > 0 {
 			t.Errorf("Pods %q and events %q after the upgrade, want relay-1 and none", got, ev)
 		}
+	}
+}
+
+// ctxClient fails a Pod's Create once its context ends, as a real client
+// does before it sends the request.
+type ctxClient struct{ *fake.Clientset }
+
+func (c ctxClient) CoreV1() typedcorev1.CoreV1Interface { return ctxCore{c.Clientset.CoreV1()} }
+
+type ctxCore struct{ typedcorev1.CoreV1Interface }
+
+func (c ctxCore) Pods(ns string) typedcorev1.PodInterface { return ctxPods{c.CoreV1Interface.Pods(ns)} }
+
+type ctxPods struct{ typedcorev1.PodInterface }
+
+func (p ctxPods) Create(ctx context.Context, pod *corev1.Pod, opts metav1.CreateOptions) (*corev1.Pod, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return p.PodInterface.Create(ctx, pod, opts)
+}
+
+// A SIGTERM during relay-1's ledger write still lets its Create go out,
+// and relay-2 is not admitted after it.
+func TestCancelKeepsAdmissionWhole(t *testing.T) {
+	objs := relaysOf(map[string]string{"relay-1": "", "relay-2": ""})
+	c := cluster(ledger(map[string]string{markerKey: "ledger-1"}), claimTemplate("voip-ns1", "ledger-1"))
+	ctx, cancel := context.WithCancel(t.Context())
+	c.PrependReactor("update", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if _, ok := a.(k8stesting.UpdateAction).GetObject().(*corev1.ConfigMap).Data["relay-1"]; ok {
+			cancel()
+		}
+		return false, nil, nil
+	})
+	if err := NewRelays(ctxClient{c}, objs, images, new(events).warn, quiet).sync(ctx, "voip-ns1"); !errors.Is(err, context.Canceled) {
+		t.Errorf("sync canceled: %v, want %v", err, context.Canceled)
+	}
+	_, admitted := ledgerData(t, c)["relay-2"]
+	if got := pods(t, c); len(got) != 1 || got["relay-1"] == "" || admitted {
+		t.Errorf("Pods %q, relay-2 admitted %v; want relay-1's Pod and relay-2 left out", got, admitted)
 	}
 }
 
