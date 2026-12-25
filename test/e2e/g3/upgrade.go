@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -29,6 +30,7 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 
 	statedb "github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -243,6 +245,36 @@ func appPods(c Cluster, name string) []corev1.Pod {
 	return out
 }
 
+// UpgradeAbortedKept judges upgrade-aborted-kept: after each step, the
+// Relay relay-2 of voip-ns2, whose first Pod voip-controller aborted,
+// keeps the aborted Pod UIDs and the Pod UID of its status. It is void
+// without both before the first step.
+func UpgradeAbortedKept(u Upgrade) g1.Observation {
+	var fails, voids []string
+	before := abortedStatus(u.Before)
+	if len(before.AbortedPodUIDs) == 0 || before.PodUID == "" {
+		voids = append(voids, fmt.Sprintf("relay-2 before the first step: aborted %q, Pod UID %q, want both", before.AbortedPodUIDs, before.PodUID))
+	}
+	for _, s := range upgradeSteps {
+		after := abortedStatus(u.After[s.name])
+		if after.PodUID != before.PodUID || !slices.Equal(after.AbortedPodUIDs, before.AbortedPodUIDs) {
+			fails = append(fails, fmt.Sprintf("relay-2: aborted %q, Pod UID %q before the first step, %q and %q after the %s",
+				before.AbortedPodUIDs, before.PodUID, after.AbortedPodUIDs, after.PodUID, s.name))
+		}
+	}
+	return g1.NewObservation("upgrade-aborted-kept", fails, voids)
+}
+
+// abortedStatus returns the status of the Relay relay-2 of voip-ns2 in c.
+func abortedStatus(c Cluster) v1alpha1.RelayStatus {
+	for _, r := range c.Objects {
+		if r.Namespace == "voip-ns2" && r.Name == "relay-2" {
+			return r.Status
+		}
+	}
+	return v1alpha1.RelayStatus{}
+}
+
 // UpgradeSchemaRefusal judges upgrade-schema-refusal of a rollback past
 // HEAD's schema, as docs/operations.md says it ends: helm rollback failed,
 // a dra-voip-node of the base exited on the state database, and no
@@ -324,7 +356,7 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 		media = append(media, lossless("upgrade-media-"+s.name, call))
 	}
 	obs := append([]g1.Observation{UpgradePrecondition(u)}, media...)
-	obs = append(obs, UpgradeRelaysKept(u), UpgradeBlocksKept(u), UpgradePodsRunning(u))
+	obs = append(obs, UpgradeRelaysKept(u), UpgradeBlocksKept(u), UpgradePodsRunning(u), UpgradeAbortedKept(u))
 	if u.pastSchema("rollback") {
 		obs = append(obs, UpgradeSchemaRefusal(u))
 	}
@@ -332,15 +364,17 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 }
 
 // readStep reads the cluster that upgrade.sh wrote for when, with its
-// ResourceClaims.
+// ResourceClaims and Relays.
 func readStep(dir, when string) (Cluster, error) {
 	c, err := readCluster(dir, when)
 	if err != nil {
 		return c, err
 	}
 	var claims resourceapi.ResourceClaimList
-	err = readJSON(filepath.Join(dir, "resourceclaims-"+when+".json"), &claims)
-	c.Claims = claims.Items
+	var relays v1alpha1.RelayList
+	err = errors.Join(readJSON(filepath.Join(dir, "resourceclaims-"+when+".json"), &claims),
+		readJSON(filepath.Join(dir, "relayobjects-"+when+".json"), &relays))
+	c.Claims, c.Objects = claims.Items, relays.Items
 	return c, err
 }
 

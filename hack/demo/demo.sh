@@ -151,13 +151,14 @@ controller() {
 }
 
 # cluster_state WHEN writes what a G3 judge compares at WHEN: voip-controller's
-# Pods and Leases, every Pod, the relay ledgers, the RelayEpochs, the slices,
-# the BlockQuarantines and the ResourceClaims.
+# Pods and Leases, every Pod, the relay ledgers, the Relays, the RelayEpochs,
+# the slices, the BlockQuarantines and the ResourceClaims.
 cluster_state() {
   controller >"$out/controller-$1.json"
   "${kubectl[@]}" get leases -n dra-voip-system -o json >"$out/leases-$1.json"
   "${kubectl[@]}" get pods -A -o json >"$out/relays-$1.json"
   "${kubectl[@]}" get configmaps -A --field-selector metadata.name=voip-relays-ledger -o json >"$out/ledgers-$1.json"
+  "${kubectl[@]}" get relays -A -o json >"$out/relayobjects-$1.json"
   for k in relayepochs resourceslices blockquarantines; do
     "${kubectl[@]}" get "$k" -o json >"$out/$k-$1.json"
   done
@@ -180,6 +181,12 @@ add_relay() {
 unschedulable() {
   "${kubectl[@]}" get -n "$1" pod "$2" -o json | jq -e '.spec.nodeName == null and any(.status.conditions[]?;
     .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))'
+}
+
+# bound NS POD: POD is on a node and its claim is allocated.
+bound() {
+  "${kubectl[@]}" get -n "$1" pod "$2" -o json | jq -e '.spec.nodeName != null' &&
+    claim "$1" "$2" | jq -e '.status.allocation != null'
 }
 
 # claim NS POD prints the ResourceClaim of POD.

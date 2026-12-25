@@ -22,16 +22,17 @@
 # dravoip-g1-g3-upgrade by default. It installs the chart and Go images of
 # the commit UPGRADE_BASE, built in its worktree _output/upgrade-base/COMMIT
 # unless that records them, and asks for relay-1 on the first worker,
-# relay-2 on the second and relay-3, which waits Pending. Then it upgrades
-# to HEAD's chart and images, rolls back to the base with helm rollback and
-# upgrades again, each step during a call of 180 s through relay-1 once both
-# sides' media reach it. Each upgrade applies HEAD's CRDs first, as
-# docs/operations.md says. OUT_DIR gets what go run ./test/e2e/g3/cmd/judge
-# UPGRADE OUT_DIR reads: the base commit, the digests of both builds, the
-# calls, marks.tsv, and cluster_state's files before the first step and
-# after each. The chart runs with both metrics ports set, and
-# OUT_DIR/metrics-WHEN keeps a scrape of each dra-voip-node and
-# voip-controller at the same times.
+# relay-2 on the second, whose first Pod voip-controller aborts as in D12 so
+# that relay-2.2 runs there, and relay-3, which waits Pending. Then it
+# upgrades to HEAD's chart and images, rolls back to the base with helm
+# rollback and upgrades again, each step during a call of 180 s through
+# relay-1 once both sides' media reach it. Each upgrade applies HEAD's CRDs
+# first, as docs/operations.md says. OUT_DIR gets what go run
+# ./test/e2e/g3/cmd/judge UPGRADE OUT_DIR reads: the base commit, the
+# digests of both builds, the calls, marks.tsv, and cluster_state's files
+# before the first step and after each. The chart runs with both metrics
+# ports set, and OUT_DIR/metrics-WHEN keeps a scrape of each dra-voip-node
+# and voip-controller at the same times.
 
 set -o errexit -o nounset -o pipefail
 
@@ -153,8 +154,23 @@ blocks
 step "the relays"
 add_relay "$ns" relay-1 "$worker"
 "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s || fail "relay-1 is not Ready"
+step "relay-2, aborted once"
+# With kubelet on the second worker frozen, relay-2's claim is allocated
+# and its UID unprepared before kubelet's first Prepare, so each Prepare
+# is refused until voip-controller aborts the Pod after
+# relay.startDeadlineSeconds, 120 s, and makes relay-2.2.
+(cd "$root" && CGO_ENABLED=0 go build -o "$out/bin/prepare" ./hack/demo/prepare)
+"$runtime" cp "$out/bin/prepare" "$worker2:/usr/local/bin/dravoip-prepare"
+"$runtime" exec "$worker2" systemctl kill --signal STOP kubelet
 add_relay "$ns2" relay-2 "$worker2"
-"${kubectl[@]}" wait -n "$ns2" --for=condition=Ready pod/relay-2 --timeout=300s || fail "relay-2 is not Ready"
+wait_for 30 "relay-2 bound with its claim allocated" bound "$ns2" relay-2
+claim "$ns2" relay-2 >"$out/claim-relay-2.json"
+"$runtime" exec "$worker2" timeout 60 dravoip-prepare -unprepare -namespace "$ns2" -name "$(jq -r .metadata.name "$out/claim-relay-2.json")" \
+  -uid "$(jq -r .metadata.uid "$out/claim-relay-2.json")" >"$out/unprepare-relay-2.json"
+"$runtime" exec "$worker2" systemctl kill --signal CONT kubelet
+wait_for 300 "Pod relay-2.2 from voip-controller" "${kubectl[@]}" get -n "$ns2" pod relay-2.2
+"${kubectl[@]}" wait -n "$ns2" --for=condition=Ready pod/relay-2.2 --timeout=300s || fail "relay-2.2 is not Ready"
+step "relay-3, Pending"
 add_relay "$ns" relay-3 ""
 wait_for 60 "PodScheduled condition of relay-3 that no node can allocate its claim" unschedulable "$ns" relay-3
 wait_for 60 "every block Starting in the slices" starting
