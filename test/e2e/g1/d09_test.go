@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -240,7 +241,9 @@ func TestSecondDaemonSet(t *testing.T) {
 		Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels},
 			Spec: corev1.PodSpec{HostNetwork: true, ServiceAccountName: "dra-voip-node",
 				Containers: []corev1.Container{{Name: "node", Image: "node@sha256:1", ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
-					HTTPGet: &corev1.HTTPGetAction{Host: "127.0.0.1", Port: intstr.FromInt32(9440), Path: "/readyz"}}}}},
+					HTTPGet: &corev1.HTTPGetAction{Host: "127.0.0.1", Port: intstr.FromInt32(9440), Path: "/readyz"}}},
+					Args:  []string{"--witness-source=none", "--metrics-address=$(HOST_IP):29400"},
+					Ports: []corev1.ContainerPort{{Name: "metrics", ContainerPort: 29400}}}},
 				Volumes: []corev1.Volume{hostPath("state", "/var/lib/dra-voip"), hostPath("run", "/run/dra-voip"), hostPath("plugin", "/var/lib/kubelet/plugins/dra.voip")}}}}}
 	for _, otherPath := range []bool{false, true} {
 		kept := *first.DeepCopy()
@@ -255,6 +258,9 @@ func TestSecondDaemonSet(t *testing.T) {
 			!reflect.DeepEqual(spec.NodeSelector, map[string]string{corev1.LabelHostname: worker1}) {
 			t.Errorf("otherPath %t: name %s, image %s, probe port %v, node selector %v", otherPath, got.Name, c.Image, c.ReadinessProbe.HTTPGet.Port, spec.NodeSelector)
 		}
+		if !slices.Equal(c.Args, []string{"--witness-source=none"}) || c.Ports != nil {
+			t.Errorf("otherPath %t: args %q, ports %+v, want the first's without the metrics listener", otherPath, c.Args, c.Ports)
+		}
 		moved := 0
 		for i, v := range spec.Volumes {
 			if v.HostPath.Path != first.Spec.Template.Spec.Volumes[i].HostPath.Path {
@@ -266,9 +272,10 @@ func TestSecondDaemonSet(t *testing.T) {
 			t.Errorf("otherPath %t: %d hostPaths moved, want %d", otherPath, moved, want)
 		}
 		c.Image, c.ReadinessProbe.HTTPGet.Port = first.Spec.Template.Spec.Containers[0].Image, intstr.FromInt32(9440)
+		c.Args, c.Ports = first.Spec.Template.Spec.Containers[0].Args, first.Spec.Template.Spec.Containers[0].Ports
 		spec.Containers, spec.NodeSelector = []corev1.Container{c}, nil
 		if !reflect.DeepEqual(spec, first.Spec.Template.Spec) {
-			t.Errorf("otherPath %t: the copy's Pod spec differs in more than node, image, probe port and hostPaths:\n%+v\n%+v", otherPath, spec, first.Spec.Template.Spec)
+			t.Errorf("otherPath %t: the copy's Pod spec differs in more than node, image, probe port, metrics listener and hostPaths:\n%+v\n%+v", otherPath, spec, first.Spec.Template.Spec)
 		}
 	}
 }
