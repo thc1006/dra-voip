@@ -23,10 +23,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -39,8 +42,9 @@ import (
 // the end or never showed A's claim with the block, or a record that lost
 // an event before then or never shows that, voids it. In stale-sender the
 // record must go on past row 20 instead, and the watch must show New as
-// relay C's. The variant refuse, which writes such an allocation, is
-// not judged yet.
+// relay C's. In refuse, whose driver writes such an allocation for
+// New, that one must be there and does not fail it, and refusals judges
+// the node too.
 func RefuseLayers(dir, variant string) (g1.Observation, error) {
 	const kind = "x04-refuse-layers"
 	var h struct{ Block, Old, New string }
@@ -53,9 +57,6 @@ func RefuseLayers(dir, variant string) (g1.Observation, error) {
 	steps, err := Steps(variant)
 	if err != nil {
 		return g1.Observation{}, err
-	}
-	if slices.Contains(steps, "refuse") {
-		return g1.NewObservation(kind, nil, []string{"the refusals of the relay whose allocation was written are not judged yet"}), nil
 	}
 	var fails, voids []string
 	if h.New == "" {
@@ -72,8 +73,17 @@ func RefuseLayers(dir, variant string) (g1.Observation, error) {
 	if !held {
 		voids = append(voids, fmt.Sprintf("the watch never showed A's claim with %s", h.Block))
 	}
+	injected := slices.Contains(steps, "refuse")
+	if injected && h.New == "" {
+		return g1.NewObservation(kind, nil, voids), nil // a claim there may be the driver's
+	}
+	if injected && !slices.Contains(shared, h.New) {
+		voids = append(voids, fmt.Sprintf("the allocation of %s to claim %s was not written while A's claim held it", h.Block, h.New))
+	}
 	for _, c := range shared {
-		fails = append(fails, fmt.Sprintf("claim %s was allocated %s while A's claim held it", c, h.Block))
+		if !injected || c != h.New {
+			fails = append(fails, fmt.Sprintf("claim %s was allocated %s while A's claim held it", c, h.Block))
+		}
 	}
 
 	_, _, until := afterCleaning(record, h.Block)
@@ -99,7 +109,103 @@ func RefuseLayers(dir, variant string) (g1.Observation, error) {
 			fails = append(fails, fmt.Sprintf("claim %s was authorized in event %d of process %s, before %s was Available again", h.New, e.Seq, e.Process, h.Block))
 		}
 	}
+	if injected {
+		f, v := refusals(dir, record, h.Block, h.New, until)
+		fails, voids = append(fails, f...), append(voids, v...)
+	}
 	return g1.NewObservation(kind, fails, voids), nil
+}
+
+// refusals judges the Prepares of claim up to boottime until, when block
+// was Available again or an event was lost: each was refused because
+// block was held or not Available, and no sample from before then shows a
+// CDI spec, config directory, hold or grant intent of claim. The driver
+// reads a sample between its boottimes from and boottime. No Prepare,
+// another refusal, a sample that cannot be read or none begun after the
+// first refusal voids it.
+func refusals(dir string, record []events.Event, block, claim string, until int64) (fails, voids []string) {
+	refused := int64(math.MaxInt64) // boottime of the first
+	for _, e := range record {
+		var d struct{ Claim, CDIID, Error string }
+		if e.Kind != "prepare-result" || e.Boottime > until || json.Unmarshal(e.Data, &d) != nil || d.Claim != claim {
+			continue
+		}
+		switch {
+		case d.CDIID != "":
+			fails = append(fails, fmt.Sprintf("claim %s was prepared in event %d of process %s, before %s was Available again", claim, e.Seq, e.Process, block))
+		case strings.Contains(d.Error, "BlockHeld: ") || strings.Contains(d.Error, "BlockNotAvailable: "):
+			refused = min(refused, e.Boottime)
+		default:
+			voids = append(voids, fmt.Sprintf("claim %s, with the allocation %s, was refused in event %d of process %s for another reason: %q", claim, written(dir, claim), e.Seq, e.Process, d.Error))
+		}
+	}
+	if refused == math.MaxInt64 {
+		voids = append(voids, fmt.Sprintf("no Prepare of claim %s was refused before %s was Available again", claim, block))
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "refused", "*.json")) // the pattern is valid
+	samples := 0
+	for _, f := range files {
+		var s struct {
+			From, Boottime int64
+			Spec, Config   bool
+		}
+		name := strings.TrimSuffix(filepath.Base(f), ".json")
+		err := g2.ReadJSON(filepath.Dir(f), filepath.Base(f), &s)
+		if err == nil && s.Boottime >= until {
+			continue
+		}
+		var held, granted bool
+		if err == nil {
+			held, granted, err = holds(strings.TrimSuffix(f, ".json")+".db", block, claim)
+		}
+		if err != nil {
+			voids = append(voids, fmt.Sprintf("sample %s is not whole: %v", name, g0a.MaskText(dir, err.Error())))
+		} else if s.From > refused {
+			samples++
+		}
+		if s.Spec || s.Config || held || granted {
+			fails = append(fails, fmt.Sprintf("sample %s shows of claim %s: spec %v, config %v, hold %v, grant intent %v", name, claim, s.Spec, s.Config, held, granted))
+		}
+	}
+	if samples == 0 {
+		voids = append(voids, fmt.Sprintf("no whole sample of worker-a begun after the first refusal and before %s was Available again", block))
+	}
+	return fails, voids
+}
+
+// written is the first allocation of claim in the watch of dir, as JSON:
+// what the driver wrote, if a refusal may be its doing.
+func written(dir, claim string) string {
+	claims, _ := g1.Watched[resourceapi.ResourceClaim](filepath.Join(dir, "watch-resourceclaims.json")) // allocated reports it
+	for _, c := range claims {
+		if string(c.UID) == claim && c.Status.Allocation != nil {
+			b, _ := json.Marshal(c.Status.Allocation) // of API types
+			return string(b)
+		}
+	}
+	return "null"
+}
+
+// holds reads in the state.db at path whether block's holder is claim,
+// and whether a grant intent names claim.
+func holds(path, block, claim string) (held, granted bool, err error) {
+	seen := false
+	err = viewRecords(path, func(tx *state.LocalTx, r string) error {
+		b, ok, err := tx.Block(r, block)
+		if err != nil {
+			return err
+		}
+		seen, held = seen || ok, held || ok && b.ClaimUID == claim
+		intents, err := tx.Intents(r)
+		for _, in := range intents {
+			granted = granted || in.Kind == state.IntentGrant && in.Body.ClaimUID == claim
+		}
+		return err
+	})
+	if err == nil && !seen {
+		err = fmt.Errorf("no block %s in %s", block, filepath.Base(path))
+	}
+	return held, granted, err
 }
 
 // allocated reads the watch of the claims in dir: whether it showed

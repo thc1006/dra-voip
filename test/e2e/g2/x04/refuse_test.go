@@ -17,6 +17,7 @@ limitations under the License.
 package x04
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,6 +27,9 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
@@ -92,7 +96,6 @@ func TestRefuseLayers(t *testing.T) {
 		{"the Available lost", "main", handed, true, noAvailable, "void an AuthorizeStart of claim c may be missing"},
 		{"authorized, then an event lost", "main", handed, true, slices.Delete(slices.Clone(lateLoss), 2, 3), "fail claim c was authorized in event 2"},
 		{"an event lost before Available", "main", handed, true, lost, "void an AuthorizeStart of claim c may be missing"},
-		{"refuse", "refuse", shared, true, turn, "void the refusals of the relay"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeRun(t, tc.record, nil)
@@ -120,4 +123,123 @@ func TestRefuseLayers(t *testing.T) {
 		writeWatch(t, dir, handed, true)
 		return dir
 	}, func(dir string) (g1.Observation, error) { return RefuseLayers(dir, "main") }, "watch-resourceclaims.json", "handover.json", "node-worker-a-node-1.log")
+}
+
+// refusedDef is the def of the block that the samples hold.
+var refusedDef = []string{endpoint.SchemaLine, "realm=lab", "localIP=10.77.0.11", "advertisedIP=10.77.0.11", "media=udp:20000-20003",
+	"gateIngress=udp:10.77.0.11:16400", "relayBackend=tcp:127.0.0.1:26400", "kamailioSetID=1", "authority=dra"}
+
+// writeSample writes sample name into dir as the driver does: files, and
+// a state.db in which holder has the block of refusedDef and grantee a
+// grant intent for it. With "" there is no block, or no intent.
+func writeSample(t *testing.T, dir, name, files, holder, grantee string) {
+	t.Helper()
+	tmp := t.TempDir()
+	if err := state.CreateDB(tmp, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenDB(filepath.Join(tmp, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = state.Update(db, func(tx *state.LocalTx) error {
+		const r = "lab.10.77.0.11"
+		err := tx.CreateRecord(r, state.Gen{Incarnation: 1})
+		if holder != "" {
+			err = errors.Join(err, tx.AddBlock(r, state.BlockRecord{Def: refusedDef, State: "Prepared", ClaimUID: holder,
+				StateBootID: "3f1d2c4b-5a69-4e7f-8a9b-0c1d2e3f4a5b"}))
+		}
+		if err != nil || grantee == "" {
+			return err
+		}
+		return tx.WriteGrantIntent(r, ids.TxnID{1}, state.Intent{Kind: state.IntentGrant, State: state.IntentWritten,
+			Body: state.IntentBody{Block: refusedBlock, ToState: "Prepared", ClaimUID: grantee}}, state.GrantFiles{Endpoint: []byte("e"), CDI: []byte("c")})
+	})
+	to := filepath.Join(dir, "refused", name)
+	if err := errors.Join(err, db.Close(), os.MkdirAll(filepath.Dir(to), 0o755), os.Rename(filepath.Join(tmp, state.DBName), to+".db"),
+		os.WriteFile(to+".json", []byte(files), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var refusedBlock = endpoint.NameOf([]byte(strings.Join(refusedDef, "\n") + "\n"))
+
+func TestRefuseLayersRefused(t *testing.T) {
+	const claimC = "22222222-3333-4444-5555-666666666666"
+	state := func(at int64, to string) ev {
+		return ev{"p1", at, "block-state", map[string]string{"block": refusedBlock, "to": to}}
+	}
+	prepare := func(at int64, key, value string) ev {
+		return ev{"p1", at, "prepare-result", map[string]string{"claim": claimC, key: value}}
+	}
+	held := prepare(5, "error", "try again later: BlockHeld: block "+refusedBlock+" is held by claim "+claimA)
+	cooling := prepare(40, "error", "BlockNotAvailable: block "+refusedBlock+" is Cooling")
+	again := []ev{state(50, "Available"), prepare(60, "cdiID", "dra.voip/endpoint="+claimC)}
+	refused := append([]ev{held, state(10, "Cleaning"), cooling}, again...)
+	written := claimEvent(claimA, refusedBlock) + claimEvent(claimC, refusedBlock) + claimEvent(claimA, "")
+	const clean = `{"from": 44, "boottime": 45, "spec": false, "config": false}`
+	type sample struct{ files, holder, grantee string }
+	before := sample{clean, claimA, ""}
+	for _, tc := range []struct {
+		name, watch string
+		record      []ev
+		samples     []sample
+		want        string
+	}{
+		{"refused twice", written, refused, []sample{before}, "holds"},
+		{"its files and hold after Available", written, refused, []sample{before, {`{"boottime": 55, "spec": true, "config": true}`, claimC, claimC}}, "holds"},
+		{"prepared early", written, append([]ev{held, state(10, "Cleaning"), prepare(40, "cdiID", "dra.voip/endpoint="+claimC)}, again...), []sample{before},
+			"fail claim " + claimC + " was prepared in event 3"},
+		{"a third claim on the block", claimEvent(claimA, refusedBlock) + claimEvent(claimC, refusedBlock) + claimEvent("d", refusedBlock), refused, []sample{before},
+			"fail claim d was allocated"},
+		{"the allocation not written", claimEvent(claimA, refusedBlock) + claimEvent(claimA, "") + claimEvent(claimC, refusedBlock), refused, []sample{before},
+			"void the allocation of " + refusedBlock + " to claim " + claimC + " was not written"},
+		{"another refusal", written, append([]ev{held, state(10, "Cleaning"), prepare(40, "error", "no localIP")}, again...), []sample{before},
+			"void claim " + claimC + `, with the allocation {"devices":{"results":[{"request":"endpoint","driver":"dra.voip","pool":"worker-a","device":"` + refusedBlock + `"`},
+		{"no Prepare before Available", written, append([]ev{state(10, "Cleaning")}, again...), []sample{before}, "void no Prepare of claim " + claimC},
+		{"the Available lost", written, refused, []sample{before}, "void an AuthorizeStart of claim " + claimC + " may be missing"},
+		{"a CDI spec", written, refused, []sample{{`{"boottime": 45, "spec": true}`, claimA, ""}}, "fail sample 0 shows"},
+		{"a config directory", written, refused, []sample{{`{"boottime": 45, "config": true}`, claimA, ""}}, "fail sample 0 shows"},
+		{"a hold", written, refused, []sample{{clean, claimC, ""}}, "fail sample 0 shows"},
+		{"a grant intent", written, refused, []sample{before, {clean, claimA, claimC}}, "fail sample 1 shows"},
+		{"A's own grant intent", written, refused, []sample{{clean, claimA, claimA}}, "holds"},
+		{"no block in state.db", written, refused, []sample{before, {clean, "", ""}}, "void sample 1 is not whole: no block"},
+		{"a sample begun before the first refusal", written, refused, []sample{{`{"from": 4, "boottime": 45}`, claimA, ""}}, "void no whole sample of worker-a"},
+		{"a sample between the refusals only", written, refused, []sample{{`{"from": 20, "boottime": 30}`, claimA, ""}}, "holds"},
+		{"a hold before the first refusal", written, refused, []sample{{`{"boottime": 4}`, claimC, ""}, before}, "fail sample 0 shows"},
+		{"no sample", written, refused, nil, "void no whole sample of worker-a"},
+		{"a sample after Available only", written, refused, []sample{{`{"from": 44, "boottime": 50}`, claimA, ""}}, "void no whole sample of worker-a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evs := record(tc.record...)
+			if tc.name == "the Available lost" {
+				evs = slices.Delete(evs, 3, 4)
+			}
+			dir := writeRun(t, evs, nil)
+			writeWatch(t, dir, tc.watch, true)
+			handover := fmt.Sprintf(`{"block": %q, "new": %q, "old": %q}`, refusedBlock, claimC, claimA)
+			if err := os.WriteFile(filepath.Join(dir, "handover.json"), []byte(handover), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for i, s := range tc.samples {
+				writeSample(t, dir, fmt.Sprint(i), s.files, s.holder, s.grantee)
+			}
+			if o, err := RefuseLayers(dir, "refuse"); err != nil || !first(o, "x04-refuse-layers", tc.want) {
+				t.Errorf("RefuseLayers() = %+v, %v; want %q", o, err, tc.want)
+			}
+		})
+	}
+	// Without its state.db a sample is not whole, but its files still count.
+	for files, want := range map[string]string{clean: "void sample 0 is not whole", `{"boottime": 45, "spec": true}`: "fail sample 0 shows"} {
+		dir := writeRun(t, record(refused...), nil)
+		writeWatch(t, dir, written, true)
+		writeSample(t, dir, "0", files, claimA, "")
+		if err := errors.Join(os.Remove(filepath.Join(dir, "refused", "0.db")),
+			os.WriteFile(filepath.Join(dir, "handover.json"), fmt.Appendf(nil, `{"block": %q, "new": %q, "old": %q}`, refusedBlock, claimC, claimA), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		if o, err := RefuseLayers(dir, "refuse"); err != nil || !first(o, "x04-refuse-layers", want) {
+			t.Errorf("RefuseLayers() without state.db, files %s = %+v, %v; want %q", files, o, err, want)
+		}
+	}
 }
