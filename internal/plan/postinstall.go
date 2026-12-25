@@ -38,7 +38,7 @@ const notCheckedAfter = "the node's O_DIRECT and RENAME_EXCHANGE trials of its s
 // or upgraded and before it is used: the node items of Preflight, with TCP
 // 127.0.0.1:9440 held by dra-voip-node and the state directory left to it,
 // every dra-voip-node of the DaemonSet and a voip-controller Ready, and
-// one --witness-source for all of them.
+// one --witness-source for these two.
 func PostinstallCheck(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte) (Report, error) {
 	r, err := checkNodes(ctx, kc, rs, ex, probe, true)
 	if err != nil {
@@ -71,6 +71,10 @@ func PostinstallCheck(ctx context.Context, kc kubernetes.Interface, rs Records, 
 		}
 		if name == "voip-controller" && ready(p) {
 			controllers++
+		}
+		// The Kamailio Pod takes no --witness-source.
+		if name != "dra-voip-node" && name != "voip-controller" {
+			continue
 		}
 		v, ok := WitnessSource(p)
 		switch {

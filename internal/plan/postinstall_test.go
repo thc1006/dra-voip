@@ -108,3 +108,13 @@ func TestPostinstallCheckFails(t *testing.T) {
 		}
 	}
 }
+
+// The Kamailio Pod of an install with witness.source kamailio is part of
+// dra-voip and takes no --witness-source.
+func TestPostinstallCheckKamailioPod(t *testing.T) {
+	got, _ := postinstall(t, true, daemonSet(1, 1, 1), pod("dra-voip-node", "a", true, "--witness-source=kamailio"),
+		pod("voip-controller", "a", true, "--witness-source=kamailio"), pod("kamailio", "a", true, "--control-term=kamailio-0"))
+	if got, want := only(got, "witness-source"), []string{"ok   witness-source cluster"}; !slices.Equal(got, want) {
+		t.Errorf("report %q, want %q", got, want)
+	}
+}
