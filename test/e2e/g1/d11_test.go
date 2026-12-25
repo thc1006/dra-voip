@@ -106,6 +106,20 @@ func registerFirst(r *Reset) {
 	r.Node[1].Seq, r.Node[6].Seq = 2, 7
 }
 
+// unwritten takes the spec's write from dra-voip-node's record of r, or
+// only the observer's sight of it.
+func unwritten(r *Reset, node bool) {
+	if node {
+		r.Node = slices.Delete(r.Node, 1, 4)
+	}
+	r.Observer = slices.Delete(r.Observer, 4, 6)
+	for _, record := range [][]events.Event{r.Node, r.Observer} {
+		for i := range record {
+			record[i].Seq = uint64(i + 1)
+		}
+	}
+}
+
 func TestRebuildBeforeRegister(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -131,6 +145,8 @@ func TestRebuildBeforeRegister(t *testing.T) {
 		{"events of the old boot only", func(r *Reset) { r.Boots[1] = "newer" }, "void"},
 		{"one file hashed", func(r *Reset) { delete(r.Files, d11Endpoint) }, "void"},
 		{"the socket made before the spec", func(r *Reset) { r.Observer[5].Data, r.Observer[7].Data = r.Observer[7].Data, r.Observer[5].Data }, "fail"},
+		{"the spec never written back", func(r *Reset) { unwritten(r, true) }, "fail"},
+		{"the spec written back, the observer did not see it", func(r *Reset) { unwritten(r, false) }, "void"},
 		{"the observer ready late", func(r *Reset) { r.Observer = stamp(r.Observer, 1000) }, "void"},
 		{"no ready line", func(r *Reset) { r.Observer[3].Kind = "watch" }, "void"},
 		{"an overflow", func(r *Reset) { r.Observer[4].Data = []byte(`{"mask":["IN_Q_OVERFLOW"]}`) }, "void"},
@@ -316,6 +332,19 @@ func TestQuarantinedRejected(t *testing.T) {
 	}
 }
 
+func TestJudgeD11SpecNotWritten(t *testing.T) {
+	for _, tc := range []struct{ boot, want string }{{"new", "FAIL"}, {"old", "INVALID"}} {
+		r := d11Reset()
+		unwritten(&r, true)
+		r.NodeBoots[1] = tc.boot
+		v := VariantRun{Observations: []Observation{RebuildBeforeRegister(r), BootChanged(r)}}
+		v.JudgeD11()
+		if string(v.Verdict.Value) != tc.want {
+			t.Errorf("the spec never written back, the Node's boot ID %q: %s %q, want %s", tc.boot, v.Verdict.Value, v.Verdict.Reasons, tc.want)
+		}
+	}
+}
+
 func TestJudgeD11(t *testing.T) {
 	newClaim := func(r *Reset) { r.Claims[1]["c3"] = "ep-3" }
 	for _, tc := range []struct {
@@ -356,8 +385,9 @@ func TestJudgeD11(t *testing.T) {
 }
 
 func TestJudgeRegisterEarly(t *testing.T) {
-	early := d11Reset()
+	early, unwrote := d11Reset(), d11Reset()
 	registerFirst(&early)
+	unwritten(&unwrote, true)
 	for _, tc := range []struct {
 		name string
 		r    Reset
@@ -367,6 +397,7 @@ func TestJudgeRegisterEarly(t *testing.T) {
 		{"registered early", early, true, "PASS"},
 		{"the point not hit", early, false, "INVALID"},
 		{"the order not seen", d11Reset(), true, "INVALID"},
+		{"the spec never written back", unwrote, true, "INVALID"},
 		{"no reboot", func() Reset { r := early; r.NodeBoots[1] = "old"; return r }(), true, "INVALID"},
 		{"a container before the reset", func() Reset { r := early; r.Containers = 2; return r }(), true, "INVALID"},
 		{"the observer lost a watch", func() Reset {
