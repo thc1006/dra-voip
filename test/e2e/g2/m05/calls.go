@@ -19,6 +19,7 @@ limitations under the License.
 package m05
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -193,6 +194,9 @@ func owed(c call, l gatefault.Late, gate netip.AddrPort) []string {
 	return ids
 }
 
+// errUnseen is what unseen returns.
+var errUnseen = errors.New("that R's journal has")
+
 // unseen returns an error that names the requests of the run's calls that
 // R's journal records have but not udps, what Kamailio at kamailio sent
 // R's gate, or nil: the capture missed those, whole as it may look. The
@@ -214,7 +218,7 @@ func unseen(udps []capture.UDP, kamailio netip.Addr, gate netip.AddrPort, record
 	if len(missed) == 0 {
 		return nil
 	}
-	return fmt.Errorf("lacks %d requests that R's journal has: %s", len(missed), strings.Join(missed, ", "))
+	return fmt.Errorf("lacks %d requests %w: %s", len(missed), errUnseen, strings.Join(missed, ", "))
 }
 
 // accepted returns the Call-IDs of the tries of call name that R's journal

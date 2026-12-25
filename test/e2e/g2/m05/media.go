@@ -18,6 +18,7 @@ package m05
 
 import (
 	"cmp"
+	"errors"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -90,6 +91,8 @@ func c1Media(dir string, t topology.Topology, bridge []capture.UDP, lost error, 
 		return void("the bridge capture lacks the 200 to c1's INVITE or its BYE")
 	}
 	from := c.from.Add(time.Second)
+	// A line that cannot be read can at most leave a time of the hold unknown.
+	holdLog, _ := sip.ReadSIPLog(filepath.Join(dir, "c1-1", "ua-a", "out", "sip.log"))
 	all := slices.SortedStableFunc(slices.Values(slices.Concat(bridge, media)), func(a, b capture.UDP) int { return a.At.Compare(b.At) })
 	var fails, voids []string
 	if !c.to.After(from) {
@@ -105,6 +108,11 @@ func c1Media(dir string, t topology.Topology, bridge []capture.UDP, lost error, 
 		}
 		way := sip.Way{Sender: s.Name, Peer: h.Name, SIP: sipOf(s), PeerSIP: sipOf(h), Call: ids[0], Holds: c.hold,
 			Up: c.relay[sipOf(s)], Down: netip.AddrPortFrom(h.IP, h.RTPPort), Bridge: all, Lost: why, Bound: time.Duration(ms * float64(time.Millisecond))}
+		// Only ua-b stops sending in the hold.
+		way.Pauses, way.HoldLog = s.Name == "ua-b", holdLog
+		if lost == nil || errors.Is(lost, errUnseen) {
+			way.Covers = bridge[len(bridge)-1].At
+		}
 		in, err := sip.ReadPackets(filepath.Join(dir, "c1-1", h.Name, "out", "rtp-in.tsv"))
 		end := c.to
 		if err != nil {

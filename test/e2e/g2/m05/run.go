@@ -93,14 +93,9 @@ func Judge(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	l := gatefault.Late{Hold: hold, Closed: closed, Drained: gatefault.DrainedAt(relayLog, epoch), Journal: records, JournalCut: cut}
-	var st capture.Stats
-	l.Gate, st, l.GateErr = capture.ReadUDP(path("bridge.pcap"))
-	if l.GateErr == nil {
-		if lost := cmp.Or(st.Lost(), unseen(l.Gate, t.Kamailio.IP, gates["R"], records)); lost != nil {
-			l.GateErr = fmt.Errorf("bridge.pcap %w", lost)
-		} else {
-			l.GateErr = g2.AllFrames(dir, "bridge.pcap", "bridge.pcap.stderr", st)
-		}
+	l.Gate, l.GateErr = g2.ReadCapture(dir, "bridge.pcap", "bridge.pcap.stderr")
+	if lost := unseen(l.Gate, t.Kamailio.IP, gates["R"], records); l.GateErr == nil && lost != nil {
+		l.GateErr = fmt.Errorf("bridge.pcap %w", lost)
 	}
 	l.Backend, l.BackendErr = gatefault.CountedBackend(dir)
 	cs, err := calls(l.Gate, t, gates)

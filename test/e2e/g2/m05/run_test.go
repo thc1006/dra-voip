@@ -1032,6 +1032,14 @@ func TestM05JudgeStopped(t *testing.T) {
 			t.Errorf("%s: verdict %s by %q: %s; want %s by %q with %q", tc.name, v.Value, kinds, v.Reasons, tc.verdict, tc.kind, tc.reason)
 		}
 	}
+	// c1Media goes by what tcpdump printed, so that comes first.
+	p := passingRun()
+	p.stopped = 29.5
+	dir := p.write(t)
+	changeFile(t, filepath.Join(dir, "bridge.pcap.stderr"), func([]byte) []byte { return []byte("tcpdump: listening on br\n") })
+	if v, _ := verdictOf(t, dir); !strings.Contains(fmt.Sprint(v.Reasons), "bridge.pcap: tcpdump printed no kernel drop count") {
+		t.Errorf("tcpdump killed: %s", v.Reasons)
+	}
 }
 
 // A run whose fault never fired, or whose admission never closed, is void,
