@@ -29,6 +29,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -105,11 +106,56 @@ func (r *VariantRun) NoteSpecs(specs []byte) error {
 // DRAVoIP is what dra-voip ran with. WitnessSource holds the
 // --witness-source values of each component's running Pods, by the
 // component's app.kubernetes.io/name; TestBuilds are the references of
-// the images in build.images that a case built for its test.
+// the images in build.images that a case built for its test;
+// CoolingReadToCAS is each node's histogram of the time from the last
+// read of a cooled block's counter to its offer.
 type DRAVoIP struct {
-	WitnessSource map[string][]string `json:"witnessSource,omitempty"`
-	TestBuilds    []string            `json:"testBuilds,omitempty"`
-	SelfChecks    []SelfCheck         `json:"selfChecks,omitempty"`
+	WitnessSource    map[string][]string `json:"witnessSource,omitempty"`
+	TestBuilds       []string            `json:"testBuilds,omitempty"`
+	SelfChecks       []SelfCheck         `json:"selfChecks,omitempty"`
+	CoolingReadToCAS []Histogram         `json:"coolingReadToCAS,omitempty"`
+}
+
+// Histogram is a histogram of one node's dra-voip-node at the end of a
+// run: its count, sum and cumulative bucket counts by upper bound.
+type Histogram struct {
+	Node    string            `json:"node"`
+	Count   uint64            `json:"count"`
+	Sum     float64           `json:"sum"`
+	Buckets map[string]uint64 `json:"buckets"`
+}
+
+// NoteCooling adds to r the histogram
+// dra_voip_node_cooling_read_to_cas_seconds of node from scrape, the text
+// its metrics endpoint served.
+func (r *VariantRun) NoteCooling(node string, scrape []byte) error {
+	const name = "dra_voip_node_cooling_read_to_cas_seconds"
+	h := Histogram{Node: node, Buckets: map[string]uint64{}}
+	seen := 0
+	for line := range strings.Lines(string(scrape)) {
+		series, v, _ := strings.Cut(strings.TrimSpace(line), " ")
+		var err error
+		switch {
+		case series == name+"_count":
+			h.Count, err = strconv.ParseUint(v, 10, 64)
+		case series == name+"_sum":
+			h.Sum, err = strconv.ParseFloat(v, 64)
+		case strings.HasPrefix(series, name+`_bucket{le="`):
+			le := strings.TrimSuffix(strings.TrimPrefix(series, name+`_bucket{le="`), `"}`)
+			h.Buckets[le], err = strconv.ParseUint(v, 10, 64)
+		default:
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("%s's %s: %w", node, series, err)
+		}
+		seen++
+	}
+	if seen < 3 {
+		return fmt.Errorf("%s's metrics have no %s", node, name)
+	}
+	r.DRAVoIP.CoolingReadToCAS = append(r.DRAVoIP.CoolingReadToCAS, h)
+	return nil
 }
 
 // SelfCheck is the self-check record of one dra-voip-node process: its

@@ -168,6 +168,7 @@ func runVariant(t *testing.T, pool *kind.Pool, root, dir string, imgs []kind.Ima
 	w.lap()
 	r.Observations = run(k, v)
 	w.lap()
+	k.metrics()
 	// Some variants read no logs, and the self-checks come from them.
 	k.logs()
 	r.End = time.Now().UTC()

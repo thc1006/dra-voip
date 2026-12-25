@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -333,5 +334,29 @@ func TestNoteSpecs(t *testing.T) {
 	}
 	if err := r.NoteSpecs([]byte("{")); err == nil {
 		t.Error("NoteSpecs of a cut spec succeeded")
+	}
+}
+
+func TestNoteCooling(t *testing.T) {
+	scrape := `# HELP dra_voip_node_blocks Blocks of the node's record by state.
+dra_voip_node_blocks{state="Available"} 1
+# TYPE dra_voip_node_cooling_read_to_cas_seconds histogram
+dra_voip_node_cooling_read_to_cas_seconds_bucket{le="0.005"} 0
+dra_voip_node_cooling_read_to_cas_seconds_bucket{le="0.01"} 1
+dra_voip_node_cooling_read_to_cas_seconds_bucket{le="+Inf"} 2
+dra_voip_node_cooling_read_to_cas_seconds_sum 0.0375
+dra_voip_node_cooling_read_to_cas_seconds_count 2
+`
+	var r VariantRun
+	if err := r.NoteCooling("worker", []byte(scrape)); err != nil {
+		t.Fatal(err)
+	}
+	want := Histogram{Node: "worker", Count: 2, Sum: 0.0375, Buckets: map[string]uint64{"0.005": 0, "0.01": 1, "+Inf": 2}}
+	if got := r.DRAVoIP.CoolingReadToCAS; len(got) != 1 || got[0].Node != want.Node || got[0].Count != want.Count ||
+		got[0].Sum != want.Sum || !maps.Equal(got[0].Buckets, want.Buckets) {
+		t.Errorf("NoteCooling: got %+v, want %+v", got, want)
+	}
+	if err := r.NoteCooling("worker2", []byte("dra_voip_node_blocks{state=\"Available\"} 1\n")); err == nil || len(r.DRAVoIP.CoolingReadToCAS) != 1 {
+		t.Errorf("NoteCooling of a scrape without the histogram: %v, %d histograms, want an error and 1", err, len(r.DRAVoIP.CoolingReadToCAS))
 	}
 }

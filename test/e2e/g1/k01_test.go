@@ -621,6 +621,24 @@ func (k *caseRun) del(first string) []Observation {
 	return []Observation{del.done(), DelOrder(record, device, string(waiter.Claim.UID)), norec.done()}
 }
 
+// metrics keeps a scrape of each dra-voip-node and voip-controller in
+// metrics/, and notes each node's Cooling read to CAS. A Pod that a case
+// stopped has none.
+func (k *caseRun) metrics() {
+	m, err := k.c.Metrics()
+	if err != nil {
+		k.t.Log(err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(m)) {
+		k.save(runjson.ID("metrics-"+name), "component-log", "metrics/"+name+".txt", m[name])
+		if node, ok := strings.CutPrefix(name, "dra-voip-node-"); ok {
+			if err := k.r.NoteCooling(node, m[name]); err != nil {
+				k.t.Error(err)
+			}
+		}
+	}
+}
+
 // logs saves the logs of voip-controller, of dra-voip-node and kubelet on
 // each worker, and returns the event records of dra-voip-node by node.
 func (k *caseRun) logs() map[string][]events.Event {
