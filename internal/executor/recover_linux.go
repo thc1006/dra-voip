@@ -88,6 +88,6 @@ func (e *Executor) Recover(ctx context.Context) error {
 	if err := e.save(Record{Term: ct.Spec.Term, TermUID: ct.UID, Incarnation: inc, Closed: true}); err != nil {
 		return err
 	}
-	e.lost = nil
+	e.lost, e.behind = nil, nil
 	return nil
 }

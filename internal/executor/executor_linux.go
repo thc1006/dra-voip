@@ -45,6 +45,9 @@ type Executor struct {
 	lost     error
 	lostTerm int64
 	lostUID  types.UID
+	// behind is the ControlTerm's term when checkTerm first found it behind
+	// this record.
+	behind *int64
 	// admission is the reason the ControlTerm's status last gave, and
 	// warned the reason of the last Warning Event.
 	admission, warned string
