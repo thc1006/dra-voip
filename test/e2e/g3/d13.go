@@ -177,12 +177,13 @@ func D13(dir string) ([]g1.Observation, error) {
 // run waited up to ConflictWait seconds for the conflict after the join.
 // AfterJoin and AfterReconnect are the record then. LogC and LogOld are
 // the dra-voip-node events that worker-c and the old machine copied to
-// their consoles. OldLogs are the old machine's logs by Pod UID, read
-// over ssh. Transfer is the output of the transfer before and after
-// relay-1's Pod went, the first only if RelayBefore, relay-1's Pod
-// still there after the fence. Applied, Quarantines and Slices are the
-// record as applied, the BlockQuarantines at the end and the versions
-// of the slices a watch got, Whole when it ran throughout.
+// their consoles. OldLogs, by Pod UID, and WorkerCLog are the logs of the
+// old machine and of worker-c read over ssh. Transfer is the output of the
+// transfer before and after relay-1's Pod went, the first only if
+// RelayBefore, relay-1's Pod still there after the fence. Applied,
+// Quarantines and Slices are the record as applied, the BlockQuarantines
+// at the end and the versions of the slices a watch got, Whole when it ran
+// throughout.
 type Rejoined struct {
 	Variant                   string
 	Injections                []runjson.Injection
@@ -198,6 +199,7 @@ type Rejoined struct {
 	AfterJoin, AfterReconnect v1alpha1.EndpointOwnership
 	LogC, LogOld              NodeLog
 	OldLogs                   map[types.UID]string
+	WorkerCLog                string
 	RelayBefore               bool
 	Transfer                  [2]string
 	Applied                   v1alpha1.EndpointOwnership
@@ -333,8 +335,9 @@ func granted(e events.Event) (bool, error) {
 // the fence stopped worker-a, dra-voip-node on neither machine gave a
 // CDI ID, granted an AuthorizeStart or wrote the record. It holds only
 // if each machine's copied log covers that time, started when the
-// driver started it by the lab host's clock, and the old machine's has
-// an event of a grant of each kind before T1.
+// driver started it by the lab host's clock, has each event of that
+// time in the logs read over ssh and in the copies it replaced, and the
+// old machine's has an event of a grant of each kind before T1.
 func NoGrantBeforeFence(r Rejoined) g1.Observation {
 	start, _, voids := span(r.drops("t1-"))
 	if r.Fenced.IsZero() {
@@ -345,7 +348,8 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 	for _, m := range []struct {
 		name, vm string
 		log      NodeLog
-	}{{"the old machine", "worker-a", r.LogOld}, {"worker-c", "worker-c", r.LogC}} {
+		ssh      []string
+	}{{"the old machine", "worker-a", r.LogOld, slices.Collect(maps.Values(r.OldLogs))}, {"worker-c", "worker-c", r.LogC, []string{r.WorkerCLog}}} {
 		for _, v := range m.log.covers(start, r.Fenced) {
 			voids = append(voids, m.name+": "+v)
 		}
@@ -353,7 +357,11 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 		if from.IsZero() || m.log.From.Before(from.Add(-time.Second)) || m.log.From.After(to.Add(time.Second)) {
 			voids = append(voids, fmt.Sprintf("%s: the copy starts at %s by its clock, and the driver started it from %s to %s", m.name, utc(m.log.From), utc(from), utc(to)))
 		}
-		for _, e := range m.log.Events {
+		rest, vs := m.log.rest(m.ssh, start, r.Fenced)
+		for _, v := range vs {
+			voids = append(voids, m.name+": "+v)
+		}
+		for _, e := range slices.Concat(m.log.Events, rest) {
 			at := time.Unix(0, e.Realtime)
 			if !slices.Contains(grantKinds, e.Kind) || !at.Before(r.Fenced) {
 				continue
@@ -508,6 +516,10 @@ func readRejoined(dir string) (Rejoined, error) {
 	if r.LogOld, err = readNodeLog(filepath.Join(dir, "console-worker-a.log")); err != nil {
 		return r, err
 	}
+	if b, err = os.ReadFile(filepath.Join(dir, "node-c.log")); err != nil {
+		return r, err
+	}
+	r.WorkerCLog = string(b)
 	logs, err := filepath.Glob(filepath.Join(dir, "old-node-*.log"))
 	if err != nil {
 		return r, err

@@ -320,7 +320,8 @@ func TestD13LabConsole(t *testing.T) {
 	for want, log := range map[string][]string{"holds": relay1, "fail": append(slices.Clone(relay1), grant)} {
 		serial := t.TempDir()
 		// virtlogd began a new file in the middle of worker-a's log.
-		a, c := console(t1, stopped, log...), console(t1, stopped, eventLine("c", 1, stopped.Add(-time.Minute), "self-check", "{}"))
+		selfCheck := eventLine("c", 1, stopped.Add(-time.Minute), "self-check", "{}")
+		a, c := console(t1, stopped, log...), console(t1, stopped, selfCheck)
 		for name, s := range map[string]string{"worker-a-serial.log.0": a[:len(a)/2], "worker-a-serial.log": a[len(a)/2:], "worker-c-serial.log": c} {
 			edit(t, serial, name, s)
 		}
@@ -347,6 +348,9 @@ func TestD13LabConsole(t *testing.T) {
 			t.Fatal(err)
 		}
 		edit(t, out, "marks.tsv", string(b)+s)
+		// The fake crictl's logs have no events.
+		edit(t, out, "old-node-u1.log", relay1[3]+"\n")
+		edit(t, out, "node-c.log", selfCheck+"\n")
 		if obs, err := D13(out); err != nil || len(obs) != 6 || string(obs[4].Result) != want {
 			t.Errorf("D13() with %q on worker-a's console = %v, %v; want d13-no-grant-before-fence %s", log, obs, err, want)
 		}
