@@ -17,14 +17,15 @@ limitations under the License.
 package admission
 
 import (
+	"cmp"
 	"net/http"
 	"testing"
 )
 
-// slice returns a ResourceSlice of driver named name, for node or, without
-// one, for all nodes.
+// slice returns a ResourceSlice of driver named name, for node in the pool
+// of its name or, without one, for all nodes in the pool name.
 func slice(name, driver, node string) map[string]any {
-	spec := map[string]any{"driver": driver, "pool": map[string]any{"name": name, "generation": 1, "resourceSliceCount": 1}}
+	spec := map[string]any{"driver": driver, "pool": map[string]any{"name": cmp.Or(node, name), "generation": 1, "resourceSliceCount": 1}}
 	if node != "" {
 		spec["nodeName"] = node
 	} else {
@@ -56,6 +57,9 @@ func TestSliceWriters(t *testing.T) {
 	skip := slice("a", "dra.voip", "worker-a")
 	skip["spec"].(map[string]any)["skipNodeOperations"] = []any{"*"}
 	denied(t, nodeA, http.MethodPost, list, skip, "a dra.voip ResourceSlice has no skipNodeOperations")
+	pool := slice("a", "dra.voip", "worker-a")
+	pool["spec"].(map[string]any)["pool"].(map[string]any)["name"] = "worker-b"
+	denied(t, nodeA, http.MethodPost, list, pool, "a dra.voip ResourceSlice is in the pool named after its node")
 	allowed(t, nodeA, http.MethodPost, list, a)
 	// Another driver's slices are covered only for dra-voip-node, which
 	// writes none, not even of its own node.
