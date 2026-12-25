@@ -24,7 +24,9 @@ set -o errexit -o nounset -o pipefail
 hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0 rc=0 err=
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/lib/selftest.sh"
+rc=0 err=
 unset GOLANGCI_LINT_FROM_SOURCE GOLANGCI_LINT_GOOS GOOS
 
 version=$(sed -n 's/^GOLANGCI_LINT_VERSION := //p' "$hack/../Makefile")
@@ -86,18 +88,8 @@ run() { # PLATFORM SUM ARGS...: empty PLATFORM is an unsupported host.
     bash "$tmp/driver.sh" "$@" >/dev/null 2>"$tmp/err" || rc=$?
   err=$(<"$tmp/err")
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    printf '%s\n' "$err" | sed 's/^/    /'
-  fi
-}
+# detail: what check prints under a fail.
+detail() { echo "rc=$rc"; printf '%s\n' "$err"; }
 called() { [[ -f $tmp/$1.called && $(<"$tmp/$1.called") == "$2" ]]; }
 not_called() { [[ ! -e $tmp/$1.called ]]; }
 goos() { [[ -f $tmp/$1.goos && $(<"$tmp/$1.goos") == "$2" ]]; }

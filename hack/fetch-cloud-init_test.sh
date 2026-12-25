@@ -26,7 +26,9 @@ hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script=$hack/fetch-cloud-init.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0 rc=0 err='' out=''
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/lib/selftest.sh"
+rc=0 err='' out=''
 dir=$tmp/ci
 
 sum() { sha256sum "$1" | cut -d' ' -f1; }
@@ -84,18 +86,8 @@ run() {
     FAKE_PY="$py" FAKE_CI="$ci" FAKE_LIB="$lib" "$@" bash "$tmp/driver.sh" "$dir" >"$tmp/out" 2>"$tmp/err" || rc=$?
   out=$(<"$tmp/out") err=$(<"$tmp/err")
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    printf '%s\n' "$err" | sed 's/^/    /'
-  fi
-}
+# detail: what check prints under a fail.
+detail() { echo "rc=$rc"; printf '%s\n' "$err"; }
 fetched() { [[ $(cat "$tmp/fetch.log" 2>/dev/null) == "$1" ]]; }
 has() { grep -qF "$1" <<<"$err"; }
 fresh() { rm -rf "$dir"; }

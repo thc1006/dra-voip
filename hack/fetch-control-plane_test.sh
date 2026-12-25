@@ -25,7 +25,9 @@ hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script=$hack/fetch-control-plane.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0 rc=0 err='' out=''
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/lib/selftest.sh"
+rc=0 err='' out=''
 dir=$tmp/cp
 
 # Fake release files: an apiserver, and an etcd tarball with a README that
@@ -68,18 +70,8 @@ run() {
     "$@" bash "$tmp/driver.sh" "$dir" >"$tmp/out" 2>"$tmp/err" || rc=$?
   out=$(<"$tmp/out") err=$(<"$tmp/err")
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    printf '%s\n' "$err" | sed 's/^/    /'
-  fi
-}
+# detail: what check prints under a fail.
+detail() { echo "rc=$rc"; printf '%s\n' "$err"; }
 fetches() {
   local n=0
   if [[ -f $tmp/fetch.log ]]; then n=$(wc -l <"$tmp/fetch.log"); fi
