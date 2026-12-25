@@ -118,8 +118,8 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		return
 	}
 	failed := map[string]string{}
-	// The relay Pod UIDs and the nodes that an open request names.
-	named, nodes := map[string]bool{}, map[string]bool{}
+	// The relay Pods and the nodes that an open request names.
+	named, nodes := map[nodePod]bool{}, map[string]bool{}
 	for _, rd := range l.Items {
 		if meta.FindStatusCondition(rd.Status.Conditions, condCompleted) != nil || meta.IsStatusConditionTrue(rd.Status.Conditions, condRefused) {
 			continue
@@ -128,13 +128,13 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		if node := rd.Spec.Target.Node; node != "" {
 			nodes[node], step = true, d.stepNode
 		}
-		named[rd.Spec.Target.Relay.UID] = true
 		conds := slices.Clone(rd.Status.Conditions)
 		set := func(typ string, status metav1.ConditionStatus, reason, format string, args ...any) bool {
 			return meta.SetStatusCondition(&conds, metav1.Condition{Type: typ, Status: status, Reason: reason,
 				Message: fmt.Sprintf(format, args...), ObservedGeneration: rd.Generation})
 		}
 		changed, err := step(ctx, term, &rd, epochs.Items, set)
+		named[nodePod{rd.Status.RelayNode, rd.Spec.Target.Relay.UID}] = true
 		if changed {
 			rd.Status.Conditions = conds
 			got, uerr := d.Requests.UpdateStatus(ctx, &rd)
@@ -153,7 +153,7 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 	for i := range epochs.Items {
 		re := &epochs.Items[i]
 		// Without a request, only a set marked drained for the epoch shows a drain.
-		if named[re.Spec.PodUID] || nodes[re.Spec.Node] || !slices.ContainsFunc(sets.Items, func(sa v1alpha1.SetAuthority) bool {
+		if named[nodePod{re.Spec.Node, re.Spec.PodUID}] || nodes[re.Spec.Node] || !slices.ContainsFunc(sets.Items, func(sa v1alpha1.SetAuthority) bool {
 			return sa.Spec.Drained && sa.Spec.ClaimUID == re.Spec.ClaimUID && sa.Spec.Epoch == re.Spec.Epoch
 		}) {
 			continue
@@ -238,26 +238,26 @@ func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain,
 	if !slices.Contains(d.Namespaces, relay.Namespace) {
 		return set(condRefused, metav1.ConditionTrue, "NotManaged", "namespace %s is not managed by dra-voip", relay.Namespace), nil
 	}
-	i := slices.IndexFunc(epochs, func(re v1alpha1.RelayEpoch) bool { return re.Spec.PodUID == relay.UID })
-	switch {
-	case i < 0 && meta.IsStatusConditionTrue(rd.Status.Conditions, condAccepted):
-		// How the relay ended went with its RelayEpoch.
-		return set(condCompleted, metav1.ConditionUnknown, "RelayEpochGone", "the RelayEpoch of the relay was deleted before its end was seen"), nil
-	case i < 0:
-		pod, err := d.Pods.Pods(relay.Namespace).Get(ctx, relay.Name, metav1.GetOptions{})
-		switch {
-		case apierrors.IsNotFound(err) || err == nil && string(pod.UID) != relay.UID:
-			return set(condRefused, metav1.ConditionTrue, "TargetGone", "no Pod %s/%s of UID %s", relay.Namespace, relay.Name, relay.UID), nil
-		case err != nil:
-			return false, err
-		}
-		return set(condRefused, metav1.ConditionTrue, "NoRelayEpoch", "Pod %s/%s has no RelayEpoch", relay.Namespace, relay.Name), nil
-	}
-	re := &epochs[i]
-	node, err := d.relayNode(ctx, rd)
+	node, found, err := d.relayNode(ctx, rd)
 	if err != nil {
 		return false, err
 	}
+	// Only the epoch of the Pod's own node is the relay's.
+	i := slices.IndexFunc(epochs, func(re v1alpha1.RelayEpoch) bool { return re.Spec.Node == node && re.Spec.PodUID == relay.UID })
+	accepted := meta.IsStatusConditionTrue(rd.Status.Conditions, condAccepted)
+	switch {
+	case !found && accepted:
+		return set(condCompleted, metav1.ConditionUnknown, "RelayNodeUnknown", "Pod %s/%s is gone and its node was not recorded: "+
+			"check the calls on the node it ran on, then ask to drain that node", relay.Namespace, relay.Name), nil
+	case !found:
+		return set(condRefused, metav1.ConditionTrue, "TargetGone", "no Pod %s/%s of UID %s", relay.Namespace, relay.Name, relay.UID), nil
+	case i < 0 && accepted:
+		// How the relay ended went with its RelayEpoch.
+		return set(condCompleted, metav1.ConditionUnknown, "RelayEpochGone", "the RelayEpoch of the relay was deleted before its end was seen"), nil
+	case i < 0:
+		return set(condRefused, metav1.ConditionTrue, "NoRelayEpoch", "Pod %s/%s has no RelayEpoch on its node", relay.Namespace, relay.Name), nil
+	}
+	re := &epochs[i]
 	changed := set(condAccepted, metav1.ConditionTrue, "RelayEpochFound", "RelayEpoch %s of set %d", re.Name, re.Spec.SetID)
 	if node != rd.Status.RelayNode {
 		rd.Status.RelayNode, changed = node, true
@@ -267,21 +267,21 @@ func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain,
 }
 
 // relayNode returns the node of the relay Pod that rd names: the one
-// recorded in rd's status or, before that, the Pod's own. It returns ""
-// once the Pod is gone with no node recorded.
-func (d *Drainer) relayNode(ctx context.Context, rd *v1alpha1.RelayDrain) (string, error) {
+// recorded in rd's status or, before that, the Pod's own. It reports
+// false once the Pod is gone with no node recorded.
+func (d *Drainer) relayNode(ctx context.Context, rd *v1alpha1.RelayDrain) (string, bool, error) {
 	if rd.Status.RelayNode != "" {
-		return rd.Status.RelayNode, nil
+		return rd.Status.RelayNode, true, nil
 	}
 	relay := rd.Spec.Target.Relay
 	pod, err := d.Pods.Pods(relay.Namespace).Get(ctx, relay.Name, metav1.GetOptions{})
-	switch {
-	case apierrors.IsNotFound(err) || err == nil && string(pod.UID) != relay.UID:
-		return "", nil
-	case err != nil:
-		return "", err
+	if apierrors.IsNotFound(err) || err == nil && string(pod.UID) != relay.UID {
+		return "", false, nil
 	}
-	return pod.Spec.NodeName, nil
+	if err != nil {
+		return "", false, err
+	}
+	return pod.Spec.NodeName, true, nil
 }
 
 // callsEnded records with set what the executor reported, in st, of the
