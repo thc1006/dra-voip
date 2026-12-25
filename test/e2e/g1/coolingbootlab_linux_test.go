@@ -24,11 +24,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -48,13 +51,14 @@ func TestCoolingBootLab(t *testing.T) {
 // judgeCoolingBoot reads what d11.sh collected in dir/raw for a boot
 // variant, lists it in r's files, judges it and sets r's verdict.
 func judgeCoolingBoot(t *testing.T, r *VariantRun, dir string) []Observation {
-	raw := labRaw{t, r, dir}
+	raw := labRaw{t, r, dir, map[string]string{}}
+	logs := []string{"cooling/dra-voip-node.log", "after/dra-voip-node-previous.log", "after/dra-voip-node.log"}
 	block := raw.field("harness-log", "cooling.txt", 0)
 	c := Rebooted{Block: block,
 		Boots: [2]string{raw.field("kernel-state", "before/boot-id.txt", 0), raw.field("kernel-state", "after/boot-id.txt", 0)},
-		Record: joined(raw.record("dra-voip-node-cooling", "component-log", "cooling/dra-voip-node.log"),
-			raw.record("dra-voip-node-previous", "component-log", "after/dra-voip-node-previous.log"),
-			raw.record("dra-voip-node-after", "component-log", "after/dra-voip-node.log")),
+		Record: joined(raw.record("dra-voip-node-cooling", "component-log", logs[0]),
+			raw.record("dra-voip-node-previous", "component-log", logs[1]),
+			raw.record("dra-voip-node-after", "component-log", logs[2])),
 		Before: storedBlock(t, raw.stateDB("cooling/state"), block),
 		After:  storedBlock(t, raw.stateDB("after/state-boot"), block)}
 	// The first line of table.txt is /proc/uptime's CLOCK_BOOTTIME.
@@ -84,7 +88,19 @@ func judgeCoolingBoot(t *testing.T, r *VariantRun, dir string) []Observation {
 	if r.Variant == "boot-table-late" {
 		obs = append(obs, CoolingBootNoTable(c))
 	}
-	obs = append(obs, CoolingInbound(cooled))
+	in := CoolingInbound(cooled)
+	// The fail may be for a line that cannot be read, in which the block left
+	// Cooling. In the variants without a packet, a BlockQuarantine is a fail
+	// by itself.
+	quarantined := slices.ContainsFunc(bqs.Items, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Block == block })
+	if _, _, left := leftCooling(c.Record, block); in.Result == "fail" && !left && len(raw.broken) > 0 && (r.Variant == "boot-inbound" || !quarantined) {
+		in = NewObservation(in.Kind, nil, []string{"the event lines that could be read do not show " + block + " leave Cooling"})
+	}
+	obs = append(obs, in)
+	// Not the precondition, which would hide a fail.
+	for i := range obs[1:] {
+		raw.void(&obs[i+1], logs...)
+	}
 	r.Observations = obs
 	r.Judge()
 	return obs
@@ -120,6 +136,7 @@ func TestJudgeCoolingBootFiles(t *testing.T) {
 		variant string
 		raw     map[string]string
 		kind    string
+		want    runjson.JudgmentResult
 	}{
 		{"boot-inbound", map[string]string{
 			"after/dra-voip-node.log": ev("new", 1, 20*s, 1600*s, "self-check", `{}`) + ev("new", 2, 25*s, 1605*s, "register", `{}`) +
@@ -127,13 +144,21 @@ func TestJudgeCoolingBootFiles(t *testing.T) {
 			"after/packets-before.txt": "0\n1606000000000\n",
 			"after/packets-after.txt":  "1\n1610000000000\n",
 			"after/quarantines.json":   `{"items":[{"spec":{"block":"b0","reason":"CoolingInbound"}}]}`,
-		}, "cooling-inbound"},
+		}, "cooling-inbound", "holds"},
+		// Without the line that moves the block out of Cooling.
+		{"boot-inbound", map[string]string{
+			"after/dra-voip-node.log": ev("new", 1, 20*s, 1600*s, "self-check", `{}`) + ev("new", 2, 25*s, 1605*s, "register", `{}`) +
+				ev("new", 3, 56*s, 1636*s, "block-state", moveB0("Cooling", "Quarantined"))[:60] + "\n",
+			"after/packets-before.txt": "0\n1606000000000\n",
+			"after/packets-after.txt":  "1\n1610000000000\n",
+			"after/quarantines.json":   `{"items":[{"spec":{"block":"b0","reason":"CoolingInbound"}}]}`,
+		}, "cooling-inbound", "void"},
 		{"boot-table-late", map[string]string{
 			"after/dra-voip-node.log": ev("new", 1, 20*s, 1600*s, "self-check", `{}`) + ev("new", 2, 25*s, 1605*s, "register", `{}`) +
 				ev("new", 3, 71*s, 1651*s, "block-state", moveB0("Cooling", "Available")),
 			"after/table.txt":        "70.25\ntable inet dravoip { # handle 9\n}\n",
 			"after/quarantines.json": `{"items":[]}`,
-		}, "cooling-boot-no-table"},
+		}, "cooling-boot-no-table", "holds"},
 	} {
 		dir := t.TempDir()
 		tc.raw["cooling.txt"] = "b0 10.78.0.11:40000\n"
@@ -152,8 +177,73 @@ func TestJudgeCoolingBootFiles(t *testing.T) {
 			got[o.Kind] = string(o.Result)
 		}
 		// Without state.db the precondition is void, and decides.
-		if got[tc.kind] != "holds" || got["cooling-boot-precondition"] != "void" || r.Verdict.Value != "INVALID" {
-			t.Errorf("%s: got %v and %s, want %s holds, cooling-boot-precondition void and INVALID", tc.variant, got, r.Verdict.Value, tc.kind)
+		if got[tc.kind] != string(tc.want) || got["cooling-boot-precondition"] != "void" || r.Verdict.Value != "INVALID" {
+			t.Errorf("%s: got %v and %s, want %s %s, cooling-boot-precondition void and INVALID", tc.variant, got, r.Verdict.Value, tc.kind, tc.want)
+		}
+	}
+}
+
+// TestJudgeCoolingBootBroken breaks the line that moves the block out of
+// Cooling. What read the record is void, except the precondition, and a
+// BlockQuarantine still fails the variant.
+func TestJudgeCoolingBootBroken(t *testing.T) {
+	const was, is = "b9cec4c4-0000-4000-8000-00000000000a", "b9cec4c4-0000-4000-8000-00000000000b"
+	s := int64(time.Second)
+	before, block := blockDB(t, state.BlockRecord{State: "Cooling", StateBootID: was, StateBoottime: 500 * s, CoolingBase: 1})
+	after, _ := blockDB(t, state.BlockRecord{State: "Cooling", StateBootID: is, StateBoottime: 25 * s})
+	log := func(cut bool, record ...events.Event) string {
+		var out strings.Builder
+		for i, e := range record {
+			e.Realtime = e.Boottime
+			b, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cut && i == len(record)-1 {
+				b = b[:len(b)/2]
+			}
+			fmt.Fprintf(&out, "%s%s\n", events.Prefix, b)
+		}
+		return strings.ReplaceAll(out.String(), `"b0"`, `"`+block+`"`)
+	}
+	quarantine := `{"items":[{"spec":{"block":"` + block + `","reason":"CoolingInbound"}}]}`
+	for _, tc := range []struct {
+		variant     string
+		cut         bool
+		quarantines string
+		want        string
+		verdict     runjson.VerdictValue
+	}{
+		{"boot-quiet", false, `{"items":[]}`, "holds holds holds holds", "PASS"},
+		{"boot-quiet", true, `{"items":[]}`, "holds void void void", "INVALID"},
+		{"boot-quiet", false, quarantine, "holds holds holds fail", "FAIL"},
+		{"boot-quiet", true, quarantine, "holds void void fail", "FAIL"},
+		{"boot-table-late", false, `{"items":[]}`, "holds holds holds holds holds", "PASS"},
+		{"boot-table-late", true, `{"items":[]}`, "holds void void void void", "INVALID"},
+		{"boot-table-late", true, quarantine, "holds void void void fail", "FAIL"},
+	} {
+		old := log(false, booted(was, 1, 10, "self-check", `{}`), booted(was, 2, 500, "block-state", moveB0("Cleaning", "Cooling")))
+		dir := t.TempDir()
+		for name, data := range map[string]string{
+			"cooling.txt": block + " 10.78.0.11:40000\n", "before/boot-id.txt": was + "\n", "after/boot-id.txt": is + "\n",
+			"cooling/state.db": before, "cooling/state-again.db": before, "after/state-boot.db": after, "after/state-boot-again.db": after,
+			"cooling/dra-voip-node.log": old, "after/dra-voip-node-previous.log": old,
+			"after/dra-voip-node.log": log(tc.cut, booted(is, 1, 20, "self-check", `{}`), booted(is, 2, 25, "register", `{}`),
+				booted(is, 3, 71, "block-state", moveB0("Cooling", "Available"))),
+			"after/table.txt": "70.25\n", "after/quarantines.json": tc.quarantines,
+		} {
+			p := filepath.Join(dir, "raw", name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(data), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := VariantRun{Run: runjson.Run{Variant: runjson.Variant(tc.variant)}}
+		var got []string
+		for _, o := range judgeCoolingBoot(t, &r, dir) {
+			got = append(got, string(o.Result))
+		}
+		if strings.Join(got, " ") != tc.want || r.Verdict.Value != tc.verdict {
+			t.Errorf("%s, cut %v, %s: %s and %s %q, want %s and %s", tc.variant, tc.cut, tc.quarantines, got, r.Verdict.Value, r.Verdict.Reasons, tc.want, tc.verdict)
 		}
 	}
 }

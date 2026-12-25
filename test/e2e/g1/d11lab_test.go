@@ -25,6 +25,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -41,6 +42,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -174,14 +176,15 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run, judge func(*testing.T, 
 // judgeD11 reads what d11.sh collected in dir/raw, lists it in r's files,
 // judges it and sets r's verdict.
 func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
-	raw := labRaw{t, r, dir}
+	raw := labRaw{t, r, dir, map[string]string{}}
+	nodeLogs := []string{"after/dra-voip-node-previous.log", "after/dra-voip-node.log"}
 	read, field, record, stateDB := raw.read, raw.field, raw.record, raw.stateDB
 	uid := field("harness-log", "relay-1.txt", 1)
 	x := Reset{UID: uid, Files: claimSums(read("files-before", "cdi-spec", "before/files.txt"), uid),
 		Boots:     [2]string{field("kernel-state", "before/boot-id.txt", 0), field("kernel-state", "after/boot-id.txt", 0)},
 		NodeBoots: [2]string{field("harness-log", "before/node-boot-id.txt", 0), field("harness-log", "after/node-boot-id.txt", 0)},
-		Node: append(record("dra-voip-node-previous", "component-log", "after/dra-voip-node-previous.log"),
-			record("dra-voip-node-after", "component-log", "after/dra-voip-node.log")...),
+		Node: append(record("dra-voip-node-previous", "component-log", nodeLogs[0]),
+			record("dra-voip-node-after", "component-log", nodeLogs[1])...),
 		Observer:  record("observer-readings", "observer-readings", "after/observer.txt"),
 		Journal:   string(read("journal-after", "component-log", "after/journal.txt")),
 		Container: containerSum(field("harness-log", "after/container-endpoint-sha256.txt", 0))}
@@ -201,6 +204,8 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 		Observed: x.Boots[1] != "" && x.Boots[0] != x.Boots[1]}
 	r.Injections = append(r.Injections, reset)
 	obs := []Observation{RebuildBeforeRegister(x), SameCDI(x, r.Variant != "starting"), NoNewAllocation(x), BootChanged(x)}
+	raw.void(&obs[0], append(nodeLogs, "after/observer.txt")...)
+	raw.void(&obs[1], nodeLogs...)
 	if r.Variant == "register-early" {
 		hit := strings.Contains(string(read("fault-hits", "fault-hits", "after/fault-hits.log")), "start/register-early")
 		r.Injections = append(r.Injections, runjson.Injection{ID: "fault-point", Kind: "fault-point", Observer: "worker-a",
@@ -229,7 +234,9 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 		held, ok := holder(t, db, f.UID)
 		f.Holder, f.Checked = held != "", checked && ok
 		f.State = storedBlock(t, db, path.Base(f.Block)).State
-		obs = append(obs, QuarantinedRejected(f))
+		o := QuarantinedRejected(f)
+		raw.void(&o, nodeLogs...)
+		obs = append(obs, o)
 	}
 	r.Observations = obs
 	r.JudgeD11()
@@ -237,22 +244,27 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 }
 
 // labRaw reads what d11.sh collected in dir/raw and lists each file it
-// reads in r's files.
+// reads in r's files. broken says of a file that is there what of it could
+// not be read.
 type labRaw struct {
-	t   *testing.T
-	r   *VariantRun
-	dir string
+	t      *testing.T
+	r      *VariantRun
+	dir    string
+	broken map[string]string
 }
 
-// read returns the bytes of name, nil when it cannot be read.
+// read returns the bytes of name, nil when it cannot be read or listed.
 func (l labRaw) read(id runjson.ID, kind runjson.FileKind, name string) []byte {
 	b, err := os.ReadFile(filepath.Join(l.dir, "raw", name))
+	if err == nil {
+		err = l.r.Save(l.dir, id, kind, path.Join("raw", name), b)
+	}
 	if err != nil {
 		l.t.Logf("%s: %v", name, err)
+		if !errors.Is(err, fs.ErrNotExist) {
+			l.broken[name] = name + " could not be read or listed"
+		}
 		return nil
-	}
-	if err := l.r.Save(l.dir, id, kind, path.Join("raw", name), b); err != nil {
-		l.t.Fatal(err)
 	}
 	return b
 }
@@ -271,13 +283,36 @@ func (l labRaw) field(kind runjson.FileKind, name string, i int) string {
 	return f[i]
 }
 
-// record returns the event record in name.
+// record returns the event record in name without the lines that cannot
+// be read, which it notes in l.broken.
 func (l labRaw) record(id runjson.ID, kind runjson.FileKind, name string) []events.Event {
-	r, err := ReadEvents(bytes.NewReader(l.read(id, kind, name)))
-	if err != nil {
-		l.t.Fatal(err)
+	var r []events.Event
+	var errs []error
+	for e, err := range eventLines(bytes.NewReader(l.read(id, kind, name))) {
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		r = append(r, e)
+	}
+	if len(errs) > 0 {
+		l.broken[name] = fmt.Sprintf("%s has unreadable event lines: %d, the first %+q", name, len(errs), errs[0].Error())
 	}
 	return r
+}
+
+// void adds to o, which read the files names, a void for each that is in
+// l.broken. A fail stays.
+func (l labRaw) void(o *Observation, names ...string) {
+	for _, name := range names {
+		if l.broken[name] == "" {
+			continue
+		}
+		o.Reasons = append(o.Reasons, runjson.Reason("observation-requirement/"+o.Kind+": "+l.broken[name]))
+		if o.Result == "holds" {
+			o.Result = "void"
+		}
+	}
 }
 
 // stateDB returns the path of the copy of state.db that d11.sh took as
@@ -290,6 +325,118 @@ func (l labRaw) stateDB(name string) string {
 		return ""
 	}
 	return filepath.Join(l.dir, "raw", name+".db")
+}
+
+// TestLabRawUnread has a log that is there and cannot be read, here a
+// directory, and one that is not there.
+func TestLabRawUnread(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "raw", "unread.log"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]runjson.JudgmentResult{"unread.log": "void", "none.log": "holds"} {
+		raw := labRaw{t, &VariantRun{}, dir, map[string]string{}}
+		o := Observation{Kind: "k", Result: "holds"}
+		record := raw.record("log", "component-log", name)
+		raw.void(&o, name)
+		if len(record) != 0 || o.Result != want {
+			t.Errorf("%s: %d events, %s %q, want %s", name, len(record), o.Result, o.Reasons, want)
+		}
+	}
+}
+
+// TestJudgeD11BrokenLine breaks a line of a record that judgeD11 reads: the
+// observations that read it are void, the others and a fail stay.
+func TestJudgeD11BrokenLine(t *testing.T) {
+	const node, observer = "after/dra-voip-node.log", "after/observer.txt"
+	claim := func(uid, device string) string {
+		return `{"metadata":{"uid":"` + uid + `"},"status":{"allocation":{"devices":{"results":[{"device":"` + device + `"}]}}}}`
+	}
+	db, block := blockDB(t, state.BlockRecord{State: "Quarantined", StateBootID: "b9cec4c4-0000-4000-8000-00000000000a"})
+	checkpoint := `{"data":"{\"ClaimInfoStateList\":[{\"ClaimUID\":\"c1\",\"DriverState\":{\"dra.voip\":{\"Devices\":[{\"CDIDeviceIDs\":[\"dra.voip/endpoint=claim-c1\"]}]}}}]}"}`
+	for _, tc := range []struct {
+		name, file string
+		line       int
+		early      bool
+		device     string
+		want       string
+		verdict    runjson.VerdictValue
+	}{
+		{"none", "", 0, false, block, "holds holds holds holds", "INVALID"},
+		{"dra-voip-node's last line", node, 9, false, block, "void void holds void", "INVALID"},
+		{"dra-voip-node's last line, another device", node, 9, false, "b1", "void void fail void", "FAIL"},
+		{"dra-voip-node's last line, register first", node, 9, true, block, "fail void holds void", "FAIL"},
+		{"the observer's last line", observer, 8, false, block, "void holds holds holds", "INVALID"},
+	} {
+		x := d11Reset()
+		x.Node = append(x.Node, stamp(record("prepare-result", `{"claim":"n1","error":"BlockHeld: no"}`, "prepare", `{}`), 2000)...)
+		x.Node[7].Seq, x.Node[8].Seq = 8, 9
+		if tc.early {
+			registerFirst(&x)
+		}
+		dir := t.TempDir()
+		raw := map[string]string{"relay-1.txt": "relay-1-claim c1\n", "before/files.txt": "s1  " + d11Spec + "\ne1  " + d11Endpoint + "\n",
+			"before/boot-id.txt": "old\n", "after/boot-id.txt": "new\n", "before/node-boot-id.txt": "old", "after/node-boot-id.txt": "new",
+			"before/checkpoint.json": checkpoint, "after/checkpoint.json": checkpoint, "before/claims.json": `{"kind":"List","items":[` + claim("c1", block) + `]}`,
+			"after/claims.json": `{"kind":"List","items":[` + claim("c1", tc.device) + `]}`, "after/journal.txt": x.Journal,
+			"after/c6-claim.json": claim("n1", block), "after/c6-files.txt": "checked\n", "after/state-c6.db": db, "after/state-c6-again.db": db}
+		for name, record := range map[string][]events.Event{node: x.Node, observer: x.Observer} {
+			for i, e := range record {
+				b, err := json.Marshal(e)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if name == tc.file && i+1 == tc.line {
+					b = b[:len(b)/2]
+				}
+				raw[name] += events.Prefix + string(b) + "\n"
+			}
+		}
+		for name, s := range raw {
+			p := filepath.Join(dir, "raw", name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(s), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := VariantRun{Run: runjson.Run{Variant: "starting"}}
+		obs := judgeD11(t, &r, dir)
+		// Without relay-r the fifth is void in each case.
+		if got := fmt.Sprintf("%s %s %s %s", obs[0].Result, obs[1].Result, obs[2].Result, obs[5].Result); got != tc.want || r.Verdict.Value != tc.verdict {
+			t.Errorf("%s: %s and %s %q, want %s and %s", tc.name, got, r.Verdict.Value, r.Verdict.Reasons, tc.want, tc.verdict)
+		}
+		named := slices.ContainsFunc(obs[0].Reasons, func(s runjson.Reason) bool {
+			return strings.Contains(string(s), tc.file+" has unreadable event lines: 1, ")
+		})
+		if tc.file != "" && !named {
+			t.Errorf("%s: %q does not name %s", tc.name, obs[0].Reasons, tc.file)
+		}
+	}
+}
+
+// blockDB returns the bytes of a state.db in which b is worker-a's block,
+// and the block's name.
+func blockDB(t *testing.T, b state.BlockRecord) (string, string) {
+	dir := t.TempDir()
+	if err := state.CreateDB(dir, "4c4c4544-0000-1010-8000-b3c04f4b4b32"); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Def = []string{endpoint.SchemaLine, "realm=demo", "localIP=10.78.0.11", "advertisedIP=192.0.2.11", "media=udp:40000-40099",
+		"gateIngress=udp:10.78.0.11:5070", "relayBackend=tcp:127.0.0.1:2223", "kamailioSetID=1", "authority=dra"}
+	err = state.Update(db, func(tx *state.LocalTx) error {
+		return errors.Join(tx.CreateRecord(d11Record, state.Gen{Incarnation: 1}), tx.AddBlock(d11Record, b))
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data), endpoint.NameOf([]byte(strings.Join(b.Def, "\n") + "\n"))
 }
 
 func TestJudgeD11StateDB(t *testing.T) {
