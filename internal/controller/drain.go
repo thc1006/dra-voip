@@ -152,9 +152,10 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 	}
 	for i := range epochs.Items {
 		re := &epochs.Items[i]
-		// Without a request, only a set marked drained for the epoch shows a drain.
+		// Without a request, a drain shows in spec.drain or in a set
+		// marked drained for the epoch.
 		if named[nodePod{re.Spec.Node, re.Spec.PodUID}] || nodes[re.Spec.Node] || !slices.ContainsFunc(sets.Items, func(sa v1alpha1.SetAuthority) bool {
-			return sa.Spec.Drained && sa.Spec.ClaimUID == re.Spec.ClaimUID && sa.Spec.Epoch == re.Spec.Epoch
+			return (sa.Spec.Drained || sa.Spec.Candidate && re.Spec.Drain.Requested) && sa.Spec.ClaimUID == re.Spec.ClaimUID && sa.Spec.Epoch == re.Spec.Epoch
 		}) {
 			continue
 		}
@@ -376,6 +377,9 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 		return set(condCompleted, done, n.EndReason, "RelayEpoch %s ended with %s", re.Name, n.EndReason) || ended, nil
 	}
 	if re.Spec.Drain.Requested {
+		if out, err := d.outOfCandidates(ctx, term, re); !out || err != nil {
+			return false, err
+		}
 		changed := set(condDraining, metav1.ConditionTrue, "DrainRequested", "RelayEpoch %s drains by %s", re.Name, re.Spec.Drain.Deadline)
 		if pastDeadline(re) {
 			changed = d.deadlineReached(ctx, rd, re, set) || changed
@@ -452,18 +456,25 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 		changed = set(condNotCordoned, metav1.ConditionTrue, "Schedulable", "node %s is not cordoned: relays that start on it are drained too", name) || changed
 	}
 	var errs []error
-	asked, live, late := 0, 0, 0
+	asked, live, late, unread := 0, 0, 0, false
 	for i := range epochs {
 		re := &epochs[i]
 		if p := re.Status.Node.Phase; re.Spec.Node != name || p == "Ended" || p == "Quarantined" {
 			continue
 		}
 		live++
-		// The conditions of a single relay do not apply to a node's request.
-		if _, err := d.drainEpoch(ctx, term, rd, re, noCondition); err != nil {
-			errs = append(errs, fmt.Errorf("RelayEpoch %s: %w", re.Name, err))
+		// The conditions of a single relay do not apply to a node's
+		// request, but Draining counts the relay.
+		draining := false
+		count := func(typ string, _ metav1.ConditionStatus, _, _ string, _ ...any) bool {
+			draining = draining || typ == condDraining
+			return false
 		}
-		if re.Spec.Drain.Requested {
+		if _, err := d.drainEpoch(ctx, term, rd, re, count); err != nil {
+			errs = append(errs, fmt.Errorf("RelayEpoch %s: %w", re.Name, err))
+			unread = unread || !draining && re.Spec.Drain.Requested
+		}
+		if draining {
 			asked++
 		}
 		if pastDeadline(re) {
@@ -485,12 +496,42 @@ func (d *Drainer) stepNode(ctx context.Context, term int64, rd *v1alpha1.RelayDr
 	if live == 0 {
 		return set(condDraining, metav1.ConditionFalse, "NoRelays", "no relay runs on node %s", name) || changed, nil
 	}
+	// A relay asked to drain whose set was not read may drain or not: the
+	// last count stands.
+	if unread && meta.FindStatusCondition(rd.Status.Conditions, condDraining) != nil {
+		return changed, errors.Join(errs...)
+	}
 	status := metav1.ConditionFalse
 	if asked == live {
 		status = metav1.ConditionTrue
 	}
-	changed = set(condDraining, status, "DrainRequested", "%d of %d relays on node %s were asked to drain", asked, live, name) || changed
+	changed = set(condDraining, status, "DrainRequested", "%d of %d relays on node %s drain", asked, live, name) || changed
 	return changed, errors.Join(errs...)
+}
+
+// outOfCandidates reports whether the set of re, asked to drain, is no
+// candidate for re. If it is one, it is taken out, marked drained. The
+// executor may not have applied that yet.
+func (d *Drainer) outOfCandidates(ctx context.Context, term int64, re *v1alpha1.RelayEpoch) (bool, error) {
+	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	s := &sa.Spec
+	if !s.Candidate || s.ClaimUID != re.Spec.ClaimUID || s.Epoch != re.Spec.Epoch {
+		return true, nil
+	}
+	// The set is the newer leader's to write.
+	if s.Term > term {
+		return false, nil
+	}
+	s.Candidate, s.Drained, s.Term = false, true, term
+	s.Revision++
+	_, err = d.Sets.Update(ctx, sa)
+	return false, err
 }
 
 // escalate passes on to the draining relay of re what rd asks for
