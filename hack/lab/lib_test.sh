@@ -15,9 +15,10 @@
 # limitations under the License.
 
 # lib_test.sh checks lib.sh's log, node_restart against a fake kubectl,
-# state_db against a fake ssh, g2cfg_sha256, take_block, g2_call's exit
-# status, and clock_probes with a probe that TERM does not stop, with a
-# fake of uutils' timeout, with a probe that ends early and in a stopped run.
+# state_db and sipp_load against a fake ssh, g2cfg_sha256, take_block,
+# g2_call's exit status, and clock_probes with a probe that TERM does not
+# stop, with a fake of uutils' timeout, with a probe that ends early and in
+# a stopped run.
 
 set -o errexit -o nounset -o pipefail
 
@@ -153,6 +154,24 @@ for same in 1 2; do
     fail "state_db of a state.db the same from read $same: $(wc -l <"$T/ssh-hosts") reads, state.db $(cat "$T/out/state.db"), $(cat "$T/out/steps.txt")"
   fi
 done
+
+# sipp_load prints the image's name only when the VM has the stage's.
+# shellcheck disable=SC2016 # the fake expands it
+printf '#!/bin/bash\n[[ ${*: -1} == *"podman load"*"inspect"*sipp:v1 ]] && cat "$T/loaded"\n' >"$T/bin/ssh"
+# shellcheck disable=SC2016 # the fake expands it
+printf '#!/bin/bash\necho "${*: -2}" >"$T/scp"\n' >"$T/bin/scp"
+chmod +x "$T/bin/scp"
+mkdir -p "$T/stage/sipp"
+echo '{"image": "localhost/dra-voip/sipp:v1", "imageID": "aa11"}' >"$T/stage/sipp/sipp.json"
+for id in aa11 bb22; do
+  echo "$id" >"$T/loaded"
+  got=$(stage=$T/stage sipp_load 10.78.0.21 2>"$T/err") && rc=0 || rc=$?
+  case $id in
+  aa11) if ((rc != 0)) || [[ $got != localhost/dra-voip/sipp:v1 ]]; then fail "sipp_load: exit $rc, $got, $(cat "$T/err")"; fi ;;
+  *) if ((rc == 0)) || ! grep -q "is bb22, not the stage's aa11" "$T/err"; then fail "sipp_load of another image: exit $rc, $(cat "$T/err")"; fi ;;
+  esac
+done
+[[ $(cat "$T/scp") == "$T/stage/sipp/sipp.oci.tar dravoip@10.78.0.21:/tmp/sipp.oci.tar" ]] || fail "sipp_load copied $(cat "$T/scp")"
 
 # The chart's template drops every final newline of g2.cfg.
 for f in $'a\nb\n' $'a\nb' $'a\nb\n\n'; do

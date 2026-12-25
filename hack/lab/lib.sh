@@ -63,6 +63,17 @@ images() {
     while read -r n d; do sudo ctr -n k8s.io images tag --force "$n" "${n%:*}@$d" >/dev/null; echo "$n $d"; done'
 }
 
+# sipp_load loads the stage's SIPp image into podman on the UA VM at $1
+# and prints its name, unless it is not the image that sipp.json records.
+sipp_load() {
+  local img id got
+  img=$(jq -re .image "$stage/sipp/sipp.json") && id=$(jq -re .imageID "$stage/sipp/sipp.json") || return
+  put "$1" "$stage/sipp/sipp.oci.tar" /tmp/sipp.oci.tar || return
+  got=$(on "$1" "sudo podman load -q -i /tmp/sipp.oci.tar >/dev/null && rm /tmp/sipp.oci.tar && sudo podman image inspect --format '{{.Id}}' $img") || return
+  [[ ${got#sha256:} == "${id#sha256:}" ]] || { log "$img on $1 is $got, not the stage's $id"; return 1; }
+  echo "$img"
+}
+
 # digest prints the digest name of image $1 in list $2.
 digest() { awk -v n="$1" '$1 == n {split(n, p, ":"); print p[1] "@" $2}' "$2"; }
 
