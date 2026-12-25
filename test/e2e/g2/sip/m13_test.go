@@ -242,7 +242,7 @@ func TestM13Deleted(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		fails, missing, notes := deleted(reqs, c.records, bye)
+		fails, missing, notes := deleted(reqs, c.records, c.records != nil, bye)
 		got, lacks, why := strings.Join(fails, "; "), strings.Join(missing, "; "), strings.Join(notes, "; ")
 		if got != c.want || lacks != c.missing || why != c.why {
 			t.Errorf("%s: got %q, missing %q and notes %q, want %q, %q and %q", c.name, got, lacks, why, c.want, c.missing, c.why)
@@ -300,8 +300,8 @@ func TestM13(t *testing.T) {
 	obs, notes := M13(r, query)
 	// m01 has no re-INVITEs, restores or gate journal.
 	want := "m13-sip holds, m13-ng fail, m13-media holds, m13-query holds, m13-block holds"
-	if got := kinds(obs); got != want || len(obs[1].Reasons) != 9 || !strings.Contains(string(obs[1].Reasons[0]), "re-INVITE 2: no offer") || notes != nil {
-		t.Fatalf("M13 of m01 = %s, m13-ng %q, m13-query %q, notes %q; want %s, nine NG reasons", got, obs[1].Reasons, obs[3].Reasons, notes, want)
+	if got := kinds(obs); got != want || len(obs[1].Reasons) != 10 || !strings.Contains(string(obs[1].Reasons[0]), "re-INVITE 2: no offer") || notes != nil {
+		t.Fatalf("M13 of m01 = %s, m13-ng %q, m13-query %q, notes %q; want %s, ten NG reasons", got, obs[1].Reasons, obs[3].Reasons, notes, want)
 	}
 	pcma := []Query{{gate, c.ID, bytes.Replace(reply, []byte("9:PCMU/8000"), []byte("9:PCMA/8000"), 1)}}
 	if obs, _ := M13(r, pcma); obs[2].Result != "fail" || obs[3].Result != "holds" {
@@ -356,7 +356,8 @@ func TestM13(t *testing.T) {
 	cut.Bridge = held.Bridge[:slices.IndexFunc(held.Bridge, isBye)]
 	early.Bridge = del(held.Bridge, 2, "d0", bye.Add(-time.Second))
 	other.Journals = map[string][]journal.Record{"relay-2": accepted}
-	earlyOther, bare := early, held
+	earlyOther, bare, noDelete := early, held, other
+	noDelete.Bridge = r.Bridge
 	earlyOther.Journals, bare.Journals = other.Journals, map[string][]journal.Record{c.Relay.Name: nil}
 	// gone's capture lost the delete after the BYE that the journal shows.
 	lossy, lossyEarly, gone, goneEarly, refused := held, early, held, held, held
@@ -376,6 +377,7 @@ func TestM13(t *testing.T) {
 		{"a capture that ends before the BYE", cut, "void", []string{"the bridge capture has no BYE from ua-a"}},
 		{"a delete before the BYE", early, "fail", nil},
 		{"only the other relay's journal", other, "void", []string{"no journal of relay-1"}},
+		{"that and no delete", noDelete, "fail", nil},
 		{"that and a delete before the BYE", earlyOther, "fail", nil},
 		{"a journal with no record", bare, "fail", nil},
 		{"a capture with a fragment not put together", lossy, "void", []string{lost}},
@@ -442,6 +444,7 @@ func TestM13(t *testing.T) {
 		{"no topology.json, a silent second at ua-b", noTopology(silent), "holds void void void void"},
 		{"no topology.json, a gap at ua-b", noTopology(gap), "holds void fail void void"},
 		{"ua-b's log cut after its first line", short, "void fail holds holds holds"},
+		{"that and no BYE to ua-b", byeKept(short), "fail fail holds holds holds"},
 		{"that and a 500 at ua-a", odd, "fail fail holds holds holds"},
 		{"a broken journal", noJournal, "fail void holds holds holds"},
 		{"a broken line of queries.jsonl", noQuery, "fail holds holds void holds"},
