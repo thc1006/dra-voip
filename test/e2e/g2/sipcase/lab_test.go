@@ -19,7 +19,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -230,7 +233,9 @@ func (f *labFake) exec(ctx context.Context, argv []string, _ []byte) ([]byte, []
 		if ua == f.taken {
 			return []byte("r0\n"), nil, nil
 		}
-		return []byte("r1\n"), nil, nil
+		_, label, _ := strings.Cut(f.runs[ua], "io.dravoip.run=")
+		id, _, _ := strings.Cut(label, " ")
+		return []byte(id + "\n"), nil, nil
 	case strings.HasPrefix(args, "container inspect"):
 		if ua == f.exited || ua == f.early {
 			return []byte("exited\n"), nil, nil
@@ -315,5 +320,154 @@ func TestLabRun(t *testing.T) {
 				t.Errorf("ua-a ran %q and ua-b %q, want a script only for ua-a", a, b)
 			}
 		})
+	}
+}
+
+// TestLabCall places a call that ends on a trigger: ua-a's wait ends once
+// the bye's trigger, which the test creates when it sees ua-a's steps, is
+// on ua-1.
+func TestLabCall(t *testing.T) {
+	s, _ := fakeSSH(t, new([]string), "")
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out")
+	bin, script := filepath.Join(dir, "sipua"), filepath.Join(dir, "a.json")
+	for p, b := range map[string]string{bin: "sipua binary", script: `[{"id": "call", "action": "invite", "to": "sip:x@y"}, {"id": "bye", "action": "bye", "file": "m13-bye"}]`} {
+		if err := os.WriteFile(p, []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push, pull := pushUAs, pullOutputs
+	t.Cleanup(func() { pushUAs, pullOutputs = push, pull })
+	var pushed []string // each UA's script
+	pushUAs = func(_ context.Context, _ lab.Exec, _ lab.SSH, _ lab.Lab, d, _ string, calls ...g0a.Call) (map[string]lab.Manifest, error) {
+		for _, ua := range []string{calls[0].Caller, calls[0].Callee} {
+			b, _ := os.ReadFile(filepath.Join(d, ua, "in", "script.json"))
+			pushed = append(pushed, ua+" "+string(b))
+		}
+		return nil, nil
+	}
+	pullOutputs = func(context.Context, lab.Exec, lab.SSH, lab.Lab, string, string, ...g0a.Call) (map[string]lab.Manifest, error) {
+		return nil, nil
+	}
+	f := &labFake{runs: map[string]string{}}
+	bye := make(chan struct{})
+	e := func(ctx context.Context, argv []string, in []byte) ([]byte, []byte, error) {
+		host, c := argv[len(argv)-3], argv[len(argv)-1]
+		switch {
+		case strings.HasPrefix(c, "'mkdir'"):
+			return nil, nil, nil
+		case strings.HasPrefix(c, "'touch'"):
+			if host == "dravoip@10.78.0.21" && strings.HasSuffix(c, "/triggers/m13-bye'") {
+				close(bye)
+			}
+			return nil, nil, nil
+		case strings.Contains(c, "/ua-a/out/steps.jsonl"):
+			// The driver's part: once ua-a's steps are in live, it creates the trigger.
+			if _, err := os.Stat(filepath.Join(out, "live", "ua-a", "steps.jsonl")); err == nil {
+				if err := os.WriteFile(filepath.Join(out, "triggers", "m13-bye"), nil, 0o644); err != nil {
+					t.Error(err)
+				}
+			}
+			return []byte(`{"id": "call"}`), nil, nil
+		case strings.Contains(c, "/ua-b/out/steps.jsonl"):
+			return nil, nil, &lab.ExitError{Code: 3}
+		case strings.Contains(c, "'wait' 'dravoip-g0b-ua-a'"):
+			select {
+			case <-bye:
+			case <-ctx.Done():
+			}
+		}
+		return f.exec(ctx, argv, in)
+	}
+	if err := labCall(t.Context(), e, s, out, bin, map[string]string{"ua-a": script, "ua-b": ""}, time.Minute, io.Discard); err != nil {
+		t.Fatalf("labCall() = %v", err)
+	}
+	want := []string{`ua-a [{"action":"invite","id":"call","to":"sip:ua-b@10.77.0.22"},{"action":"bye","file":"m13-bye","id":"bye"}]`, "ua-b "}
+	if !slices.Equal(pushed, want) {
+		t.Errorf("pushed the scripts %q, want %q", pushed, want)
+	}
+	if a, b := f.runs["ua-a"], f.runs["ua-b"]; !strings.HasSuffix(a, " -script /in/script.json") || b == "" || strings.Contains(b, "-script") {
+		t.Errorf("ua-a ran %q and ua-b %q, want both, with a script only for ua-a", a, b)
+	}
+	var top topology.Topology
+	b, err := os.ReadFile(filepath.Join(out, "topology.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &top)
+	}
+	if err != nil || top.Network != "dravoip-g0b" || len(top.Relays) != 0 || len(top.Sets) != 0 {
+		t.Errorf("topology.json = %s, %v; want G0b's with no relays and no sets", b, err)
+	}
+	b, err = os.ReadFile(filepath.Join(out, g0a.RunIDFile))
+	if id := strings.TrimSpace(string(b)); err != nil || id == "" || !strings.Contains(f.runs["ua-a"], "io.dravoip.run="+id) {
+		t.Errorf("%s = %q, %v; want the run of ua-a's container, %s", g0a.RunIDFile, b, err, f.runs["ua-a"])
+	}
+}
+
+// TestLabCallUsedOut: triggers of an earlier call stop a call before it
+// runs a command.
+func TestLabCallUsedOut(t *testing.T) {
+	var ran []string
+	s, e := fakeSSH(t, &ran, "")
+	dir := t.TempDir()
+	newTriggers(t, dir, "m13-bye")
+	if err := labCall(t.Context(), e, s, dir, os.DevNull, nil, time.Minute, io.Discard); !errors.Is(err, fs.ErrExist) || len(ran) != 0 {
+		t.Errorf("labCall() = %v and ran %q, want an error that triggers exists and nothing run", err, ran)
+	}
+}
+
+// TestLabCallTriggerFails: the trigger that did not reach ua-1 is in a
+// failed call's error, and on stderr when the call passes.
+func TestLabCallTriggerFails(t *testing.T) {
+	for _, exit1 := range []string{"ua-a", ""} {
+		t.Run("exit1="+exit1, func(t *testing.T) { testTriggerFails(t, exit1) })
+	}
+}
+
+func testTriggerFails(t *testing.T, exit1 string) {
+	s, _ := fakeSSH(t, new([]string), "")
+	dir := t.TempDir()
+	push, pull := pushUAs, pullOutputs
+	t.Cleanup(func() { pushUAs, pullOutputs = push, pull })
+	pushUAs = func(context.Context, lab.Exec, lab.SSH, lab.Lab, string, string, ...g0a.Call) (map[string]lab.Manifest, error) {
+		newTriggers(t, dir, "m13-bye")
+		return nil, nil
+	}
+	pullOutputs = pushUAs
+	f := &labFake{runs: map[string]string{}, exit1: exit1}
+	touches, again := 0, make(chan struct{})
+	e := func(ctx context.Context, argv []string, in []byte) ([]byte, []byte, error) {
+		switch c := argv[len(argv)-1]; {
+		case strings.HasPrefix(c, "'mkdir'"):
+			return nil, nil, nil
+		case strings.HasPrefix(c, "'touch'"):
+			if touches++; touches == 2 {
+				close(again)
+			}
+			return nil, nil, &lab.ExitError{Code: 255}
+		case strings.Contains(c, "/out/steps.jsonl"):
+			return nil, nil, &lab.ExitError{Code: 3}
+		case strings.Contains(c, "'wait' 'dravoip-g0b-ua-a'"):
+			select {
+			case <-again:
+			case <-ctx.Done():
+			}
+		}
+		return f.exec(ctx, argv, in)
+	}
+	bin := filepath.Join(t.TempDir(), "sipua")
+	if err := os.WriteFile(bin, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	err := labCall(t.Context(), e, s, dir, bin, nil, time.Minute, &stderr)
+	const lost = "trigger m13-bye on ua-1"
+	if exit1 == "" {
+		if err != nil || !strings.Contains(stderr.String(), lost) {
+			t.Errorf("labCall() = %v, stderr %q; want no error and %q on stderr", err, stderr.String(), lost)
+		}
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), "ua-a exited with 1") || !strings.Contains(err.Error(), lost) {
+		t.Errorf("labCall() = %v, want ua-a's exit and %q", err, lost)
 	}
 }

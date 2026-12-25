@@ -18,14 +18,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	e2ekind "github.com/thc1006/dra-voip/test/e2e/kind"
@@ -35,6 +40,98 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
+
+// labMain is the lab subcommand of the package comment.
+func labMain(ctx context.Context, args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("lab", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	sshDir := fs.String("ssh", "", "")
+	sipua := fs.String("sipua", "", "")
+	out := fs.String("out", "", "")
+	a := fs.String("a", "", "")
+	b := fs.String("b", "", "")
+	limit := fs.Duration("limit", 3*time.Minute, "")
+	if fs.Parse(args) != nil || fs.NArg() > 0 || *sshDir == "" || *sipua == "" || *out == "" || *limit <= 0 {
+		_, _ = fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	dir, err := filepath.Abs(*out)
+	if err == nil {
+		s := lab.SSH{User: "dravoip", Key: filepath.Join(*sshDir, "id_ed25519"), KnownHosts: filepath.Join(*sshDir, "known_hosts")}
+		err = labCall(ctx, lab.LocalExec(), s, dir, *sipua, map[string]string{"ua-a": *a, "ua-b": *b}, *limit, stderr)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "sipcase: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// labCall places ua-a's call to ua-b on the lab with the scripts, empty
+// for none, and leaves in dir what kind leaves there, the UAs' play
+// files, the run ID, the topology and the mirror's files. When the call
+// passes, it writes the mirror's error, if any, to stderr.
+func labCall(ctx context.Context, e lab.Exec, s lab.SSH, dir, sipua string, scripts map[string]string, limit time.Duration, stderr io.Writer) error {
+	l, t, runID := lab.G0b(), topology.G0b(), g0a.NewRunID()
+	// Kamailio picks the relay, so the topology has none, as on kind.
+	t.Relays, t.Sets = nil, nil
+	bin, err := os.ReadFile(sipua)
+	if err != nil {
+		return err
+	}
+	to, err := t.UA("ua-b")
+	if err != nil {
+		return err
+	}
+	steps := map[string][]byte{}
+	for ua, p := range scripts {
+		if p == "" {
+			continue
+		}
+		if steps[ua], err = readScript(p, to); err != nil {
+			return err
+		}
+	}
+	top, err := json.Marshal(t)
+	if err == nil {
+		err = os.MkdirAll(dir, 0o755)
+	}
+	if err == nil {
+		// Not MkdirAll: an earlier call's triggers would go out at once.
+		err = os.Mkdir(filepath.Join(dir, "triggers"), 0o755)
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644)
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, "topology.json"), top, 0o644)
+	}
+	if err != nil {
+		return err
+	}
+	// The scripts end the call. The duration is the least that g0a allows,
+	// for a play file that sipua does not read.
+	calls := []g0a.Call{{Caller: "ua-a", Callee: "ua-b", Duration: 5 * time.Second}}
+	if err := labPush(ctx, e, s, l, t, dir, runID, calls, bin, steps); err != nil {
+		return err
+	}
+	m := &labMirror{e: e, s: s, l: l, uas: []string{"ua-a", "ua-b"}, dir: dir, runID: runID}
+	mctx, cancel := context.WithCancel(ctx)
+	var merr error
+	var wg sync.WaitGroup
+	wg.Go(func() { merr = m.run(mctx) })
+	err = labRun(ctx, e, s, l, t, dir, runID, calls, slices.Collect(maps.Keys(steps)), limit)
+	cancel()
+	wg.Wait()
+	if err != nil {
+		// A trigger that did not reach a UA may be why the call failed.
+		return errors.Join(err, merr)
+	}
+	if merr != nil {
+		_, _ = fmt.Fprintf(stderr, "sipcase: the call passed, but: %v\n", merr)
+	}
+	return nil
+}
 
 // labPush lays out the UAs of calls in dir as a G0a run, puts the sipua
 // binary bin and each UA's script, if scripts has one, in its in

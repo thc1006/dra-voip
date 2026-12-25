@@ -268,6 +268,7 @@ func TestKindWaitsForUAB(t *testing.T) {
 
 func TestUsage(t *testing.T) {
 	ok := []string{"kind", "-network", "dravoip-sipcase", "-subnet", "10.89.0.0/24", "-kamailio", "10.89.0.4", "-sipua", "sipua", "-out", "out"}
+	lab := []string{"lab", "-ssh", "ssh", "-out", t.TempDir(), "-sipua", "no-sipua"}
 	q := []string{"query", "-capture", "ng.pcap", "-relay", "10.89.0.11:25001", "-claim", "claim-1", "-epoch", "e1", "-call", "c", "-out", t.TempDir()}
 	for _, c := range []struct {
 		args []string
@@ -281,6 +282,10 @@ func TestUsage(t *testing.T) {
 		{slices.Concat(ok[:6], []string{"x", "-sipua", "sipua", "-out", "out"}), 2},
 		{slices.Concat(ok[:7], []string{"-out", "out"}), 2},
 		{slices.Concat(ok[:6], []string{"10.90.0.4", "-sipua", "sipua", "-out", "out"}), 1},
+		{lab[:5], 2},
+		{append(slices.Clone(lab), "extra"), 2},
+		{append(slices.Clone(lab), "-limit", "0s"), 2},
+		{lab, 1},
 		{q, 2},
 		{slices.Concat(q[:4], []string{"10.89.0.11"}, q[5:], []string{"ngquery"}), 2},
 		{slices.Concat(q[:6], []string{""}, q[7:], []string{"ngquery"}), 2},

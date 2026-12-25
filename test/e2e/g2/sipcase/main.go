@@ -27,6 +27,16 @@ limitations under the License.
 // creates there the files the scripts wait for. It stops a UA still
 // running after -limit, and exits 1 unless both UAs exited with 0.
 //
+// lab places the call as kind does, from ua-a to ua-b, in containers on
+// their VMs of the lab. The caller holds the lab lock; SSH_DIR, an
+// absolute path, has the key id_ed25519 and known_hosts. lab makes OUT's
+// triggers and refuses an OUT that has one. It creates the files put there,
+// empty, on the VMs, and keeps each UA's steps.jsonl so far in live/UA.
+// triggers.tsv has the times of each file by this machine's clock, while
+// steps.jsonl has the VM's. The UAs' outputs come at the end. OUT also gets
+// the run ID in run-id, and the topology in topology.json, without relays,
+// as Kamailio picks the relay.
+//
 // query sends the RTPengine query of call -call to the relay whose gate
 // listens at -relay, with the gate's keys -claim and -epoch, by running
 // the ngquery command NGQUERY with its flags added. A query of a call the
@@ -39,6 +49,7 @@ limitations under the License.
 // Usage:
 //
 //	sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-limit 3m]
+//	sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-limit 3m]
 //	sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
 package main
 
@@ -60,7 +71,9 @@ import (
 )
 
 const usage = `usage: sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-limit 3m]
-       sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...`
+       sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-limit 3m]
+       sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
+SSH_DIR is an absolute path.`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -72,6 +85,9 @@ func main() {
 func run(ctx context.Context, args []string, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "query" {
 		return query(ctx, args[1:], stderr)
+	}
+	if len(args) > 0 && args[0] == "lab" {
+		return labMain(ctx, args[1:], stderr)
 	}
 	if len(args) == 0 || args[0] != "kind" {
 		_, _ = fmt.Fprintln(stderr, usage)
