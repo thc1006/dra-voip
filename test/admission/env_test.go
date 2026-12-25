@@ -167,7 +167,10 @@ func startOnce(t *testing.T, bin, dir string, admin, anon *tls.Config, ports []i
 	etcd, stopEtcd := start(t, run, filepath.Join(bin, "etcd"), "--data-dir="+filepath.Join(run, "etcd"),
 		"--listen-client-urls="+etcdURL, "--advertise-client-urls="+etcdURL,
 		"--listen-peer-urls="+peerURL, "--initial-advertise-peer-urls="+peerURL,
-		"--initial-cluster=default="+peerURL, "--log-level=warn")
+		"--initial-cluster=default="+peerURL, "--log-level=warn",
+		// The data goes with the test. On a slow disk the syncs of a write can
+		// take longer than etcd's request timeout, and a create fails.
+		"--unsafe-no-fsync")
 	f := func(name string) string { return filepath.Join(dir, name) }
 	api, stopAPI := start(t, run, filepath.Join(bin, "kube-apiserver"), append([]string{"--etcd-servers=" + etcdURL,
 		"--bind-address=127.0.0.1", "--advertise-address=127.0.0.1", fmt.Sprintf("--secure-port=%d", port),
