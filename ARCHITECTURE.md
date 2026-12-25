@@ -1,7 +1,7 @@
 # Architecture
 
-Last reviewed on 2026-12-14 against `main` at `679dad873`, with every G1 case
-passing and part of G2 merged.
+Last reviewed on 2026-12-14 against `main` at `679dad873`, with part of
+G2 merged.
 
 DRA VoIP gives each RTPengine relay a fixed endpoint block: an address on one
 node, a UDP media range, a gate port that receives Kamailio's commands, and a

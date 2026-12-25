@@ -92,7 +92,7 @@ Helm chart 可以安裝在 Kubernetes 1.37 以上。在 1.37 上，`DRADeviceTai
 
 ## 規劃
 
-第一個目標是單台伺服器的實驗環境：只用 IPv4，跑 Kamailio、RTPengine，以及會錄下對方聲音的 SIP user agent。媒體路徑最先完成，用固定端點，不經過 DRA，之後出問題時才有一條確定可用的路徑可以比對。接著完成的是 DRA 的部分，現在已在 main 上：dra-voip-node 發布區塊，每個 relay Pod 各有自己的 claim。[G1 基準紀錄](docs/baselines/g1.md)列出 13 項 G1 驗收案例的通過結果。下一步讓通話經過 DRA 分配的 relay，同一階段也處理 relay 的排空。再下一階段處理故障，例如通話進行中的 driver 重啟。第一版不會嘗試在 relay Pod 被強制終止時保住進行中的通話。
+第一個目標是單台伺服器的實驗環境：只用 IPv4，跑 Kamailio、RTPengine，以及會錄下對方聲音的 SIP user agent。媒體路徑最先完成，用固定端點，不經過 DRA，之後出問題時才有一條確定可用的路徑可以比對。接著完成的是 DRA 的部分，現在已在 main 上：dra-voip-node 發布區塊，每個 relay Pod 各有自己的 claim。[G1 基準紀錄](docs/baselines/g1.md)列出 13 項 G1 驗收案例中 12 項的通過結果，D09-MVP 要重跑。下一步讓通話經過 DRA 分配的 relay，同一階段也處理 relay 的排空。再下一階段處理故障，例如通話進行中的 driver 重啟。第一版不會嘗試在 relay Pod 被強制終止時保住進行中的通話。
 
 ## 執行展示
 
