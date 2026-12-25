@@ -50,6 +50,13 @@ want "a pass prints no detail" "" 'detail() { echo d; }; check p true'
 want "fail counts a fail" "1 0" 'fail x 2>/dev/null; echo "$fails $passes"'
 want "fail prints its message to stderr" "FAIL: a b" 'fail a b 2>&1 >/dev/null'
 
+# Each fake case starts with an empty $FAKE_LOG.
+logs='export FAKE_LOG=$(mktemp -d); trap "rm -rf $FAKE_LOG" EXIT; d=$FAKE_LOG; mkdir "$d/bin"; '
+want "fake logs and runs its body" $'body a\na b\nx a b' "$logs"'fake "$d/bin" x "echo body \$1"; "$d/bin/x" a b; cat "$d/x" "$d/all"'
+want "fake logs under the base name" "q" "$logs"'mkdir "$d/bin/sub"; fake "$d/bin" sub/y ""; "$d/bin/sub/y" q; cat "$d/y"'
+want "logged finds the text in a fake's calls" ok "$logs"'fake "$d/bin" x ""; "$d/bin/x" a b; logged x "a b" && ! logged x c && ! logged y a && echo ok'
+want "before compares the first calls" ok "$logs"'fake "$d/bin" x ""; "$d/bin/x" 1; "$d/bin/x" 2; "$d/bin/x" 1; before 1 2 && ! before 2 1 && ! before 1 1 && ! before 1 3 && ! before 3 1 && echo ok'
+
 if ((fails)); then
   echo "selftest_test: $fails of $((fails + passes)) checks failed" >&2
   exit 1

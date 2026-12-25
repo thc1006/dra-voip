@@ -43,16 +43,11 @@ set -o errexit -o nounset -o pipefail
 hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0 rc=0 err=
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/../lib/selftest.sh"
+rc=0 err=
 export FAKE_LOG=$tmp/log FAKE_FAIL='' REAL_SLEEP
 REAL_SLEEP=$(command -v sleep)
-
-# fake PATH NAME BODY writes a fake that logs its arguments, then runs BODY.
-fake() {
-  printf '#!/usr/bin/env bash\necho "$*" >>"$FAKE_LOG/%s"\necho "%s $*" >>"$FAKE_LOG/all"\n%s\n' \
-    "${2##*/}" "${2##*/}" "$3" >"$1/$2"
-  chmod +x "$1/$2"
-}
 
 # repo: a repository with every piece of the demo, as fakes.
 repo() {
@@ -196,20 +191,9 @@ run() { # ARGS...
   PATH=$tmp/bin:$PATH "$r/hack/demo/demo.sh" "$@" >/dev/null 2>"$tmp/err" || rc=$?
   err=$(<"$tmp/err")
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    printf '%s\n' "$err" | sed 's/^/    /'
-  fi
-}
+# detail: what check prints under a fail.
+detail() { echo "rc=$rc"; printf '%s\n' "$err"; }
 has() { grep -qF -- "$1" <<<"$err"; }
-logged() { grep -qF -- "$2" "$tmp/log/$1" 2>/dev/null; }
 steps() { [[ $(cat "$tmp/out/steps.txt") == "$1" ]]; }
 # gone PID: process PID has ended within 5 s.
 gone() {
@@ -218,13 +202,6 @@ gone() {
     "$REAL_SLEEP" 0.1
   done
   return 1
-}
-# before A B: a fake logged A before B.
-before() {
-  local a b
-  a=$(grep -nF -- "$1" "$tmp/log/all" | head -n 1 | cut -d: -f1)
-  b=$(grep -nF -- "$2" "$tmp/log/all" | head -n 1 | cut -d: -f1)
-  [[ -n $a && -n $b ]] && ((a < b))
 }
 
 repo
