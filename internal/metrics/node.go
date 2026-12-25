@@ -52,5 +52,6 @@ var (
 
 // Node returns dra-voip-node's metrics.
 func Node() []prometheus.Collector {
-	return []prometheus.Collector{Blocks, QuarantinedBlocks, PrepareSeconds, BlockStateSeconds, CoolingReadToCASSeconds, QuietWindowRestarts}
+	return []prometheus.Collector{Blocks, QuarantinedBlocks, PrepareSeconds, BlockStateSeconds, CoolingReadToCASSeconds, QuietWindowRestarts,
+		GateUnknown, JournalWriteSeconds}
 }
