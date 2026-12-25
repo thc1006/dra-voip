@@ -754,7 +754,9 @@ func TestDownLoadedAppArmorProfile(t *testing.T) {
 	h, e := labHost(t, true, nil)
 	kept := "libvirt-" + uuidOf("ua-1") + ".files"
 	h.appArmor[kept] = "files\n"
+	// Down looks at cp before ua-1 and at worker-c after it.
 	h.appArmor["libvirt-"+uuidOf("cp")+".files"] = "files\n"
+	h.appArmor["libvirt-"+uuidOf("worker-c")+".files"] = "files\n"
 	h.profiles = "libvirt-" + uuidOf("ua-1") + " (enforce)\n"
 	if _, err := Down(t.Context(), e, DownOptions{}); err == nil || !strings.Contains(err.Error(), "residue/violations") {
 		t.Errorf("Down with a loaded lab profile: %v", err)
