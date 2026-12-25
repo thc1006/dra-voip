@@ -75,10 +75,11 @@ func TestCommandContextGroup(t *testing.T) {
 
 // TestCommandSignal sends a signal to the process group of a test binary
 // whose Command runs a script that traps it, as cluster.sh create does to
-// delete what it made, and reads what the trap wrote.
+// delete what it made, and reads what the trap wrote. The sleep can miss
+// a signal sent before its exec, so it must not hold the script's output.
 func TestCommandSignal(t *testing.T) {
 	if dir := os.Getenv("KIND_TEST_SIGNAL_DIR"); dir != "" {
-		_, err := Command(dir, "sh", "-c", `trap 'echo trapped >trap; exit 3' INT TERM; echo $$ >pid; mv pid ready; sleep 60 & wait`)
+		_, err := Command(dir, "sh", "-c", `trap 'echo trapped >trap; exit 3' INT TERM; echo $$ >pid; mv pid ready; sleep 60 >/dev/null 2>&1 & wait`)
 		time.Sleep(10 * time.Second) //nolint:forbidigo // the signal raised again ends the binary from another thread
 		t.Fatalf("Command() = %v, want the test killed by the signal", err)
 	}
