@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: hack/kind/cluster.sh create|delete|prepare|record|registry NAME DIR
+# Usage: hack/kind/cluster.sh create|delete|logs|prepare|record|registry NAME DIR
 #        hack/kind/cluster.sh load NAME IMAGE...
 #        hack/kind/cluster.sh config NAME
 #
@@ -28,7 +28,8 @@
 # create then starts the registry NAME-registry, as registry does, makes
 # /var/lib/dra-voip (0700, root) on every node, as prepare does, waits for
 # the nodes to be Ready and records the cluster in DIR/cluster.json, as
-# record does; a failed create deletes what it left.
+# record does; a failed create saves what explains it in DIR/failed, as logs
+# does, for at most 60 s, and deletes what it left.
 # create needs kind v0.33.0 and refuses a cluster of that name that exists
 # or that another create is making. It makes one cluster's nodes at a time
 # for the user on the host and waits up to DRAVOIP_KIND_NODES_WAIT seconds
@@ -122,7 +123,7 @@ nodes() {
   fi
   in_session env KIND_EXPERIMENTAL_PODMAN_NETWORK="$1" KIND_EXPERIMENTAL_DOCKER_NETWORK="$1" \
     kind create cluster --name "$1" \
-    --config "$cfg" --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s || rc=$?
+    --config "$cfg" --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s --retain || rc=$?
   exec 8>&-
   return "$rc"
 }
@@ -217,6 +218,7 @@ create() { # NAME DIR
     ! in_session "$runtime" exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf \
       wait --for=condition=Ready node --all --timeout=300s ||
     ! in_session "$self" record "$1" "$2"; then
+    in_session timeout -s KILL 60 "$self" logs "$1" "$2" || echo "cluster.sh: $2/failed is not complete" >&2
     echo "cluster.sh: creating $1 failed; deleting it" >&2
     delete "$1" "$2" 7>&- 8>&- || true
     return 1
@@ -302,6 +304,57 @@ record() {
       | if $stateRoot == "" then del(.stateRoot) else . end
       | del(.build, .record, .used, .archive, .cluster, .podSecurity)' >"$2/cluster.json"
   rm "$2/nodes.json"
+}
+
+# redact takes credentials out of a log: what follows BEGIN PRIVATE KEY on
+# its line, JWTs, kubeadm's tokens and certificate keys, Authorization
+# headers, a URL's user and password, and each run of 40 or more base64
+# characters with upper case, lower case and digits, which hex IDs and
+# digests do not have, unless it is a path. A line of base64 alone goes too
+# when the line before ended in a redaction. The names of the host and the
+# user and paths in /home go as well, as the logs of a CI job are public.
+redact() {
+  HOST=$(hostname -s) WHO=$(id -un) perl -pe '
+    BEGIN {
+      @names = map { [qr/(?<![A-Za-z0-9])\Q$_->[0]\E(?![A-Za-z0-9])/i, $_->[1]] } grep { $_->[0] !~ /^(|localhost|root|runner)$/ }
+        [$ENV{HOST}, "[host]"], [$ENV{WHO}, "[user]"];
+    }
+    s/\r?\n\z//;
+    my ($head, $rest) = /^(\s*(?:\S+ (?:stdout|stderr) [PF] |\w{3} [ \d]\d [\d:]{8} \S+ \S+: )?\s*)(.*)$/s;
+    if ($cut && $rest =~ m{^[A-Za-z0-9+/_=.-]+$}) { $_ = "${head}[redacted]" }
+    if ($key) { s/\b[0-9a-f]{64}\b/[redacted]/ }
+    $key = /certificate key:\s*$/i;
+    s/-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/[redacted]/g;
+    s/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+/[redacted]/g;
+    s{((?:[A-Za-z0-9+/_-]|\\/){40,}=*)}{
+      my $r = $1;
+      $r =~ /[a-z]/ && $r =~ /[A-Z]/ && $r =~ /[0-9]/ && $r !~ m{^(?:/[\w-]{1,39}){2,}/?$} ? "[redacted]" : $r
+    }gex;
+    s/(?:(?<=\\[nrt])|(?<![A-Za-z0-9-]))[a-z0-9]{6}\.[a-z0-9]{16}(?![A-Za-z0-9])/[redacted]/g;
+    s/(certificate[- ]?key[^0-9a-f]{1,8})[0-9a-f]{64}/$1\[redacted]/gi;
+    s{(token-secret(?:\\?")?:\s*(?:\\?")?)[\w+/=-]+}{$1\[redacted]}gi;
+    s{(Authorization(?:\\?")?:\s*(?:\[?\\?")?)[^"\\]+}{$1\[redacted]}gi;
+    s{(://)[^\s/"@]*:[^\s/"@]+@}{$1\[redacted]@}g;
+    $cut = /\[redacted\]$/;
+    s{/home/[^/\s"]+}{[home]}g;
+    for my $n (@names) { s/$n->[0]/$n->[1]/g }
+    $_ .= "\n"' || echo "cluster.sh: redact failed, so lines are missing"
+}
+
+# logs NAME DIR writes to DIR/failed the host's load and IO pressure and,
+# from the control plane, the logs of kubelet, containerd, etcd and the API
+# server, read side by side. What cannot be read leaves its error there.
+logs() {
+  local out=$2/failed exec=("$runtime" exec "$1-control-plane") u c
+  mkdir -p "$out"
+  cat /proc/loadavg /proc/pressure/io >"$out/host.txt" 2>&1 || true
+  for u in kubelet containerd; do
+    "${exec[@]}" journalctl --no-pager -u "$u" 2>&1 | redact >"$out/$u.log" &
+  done
+  for c in etcd kube-apiserver; do
+    "${exec[@]}" sh -c "tail -n +1 /var/log/pods/kube-system_$c-*/*/*.log" 2>&1 | redact >"$out/$c.log" &
+  done
+  wait
 }
 
 # prepare NAME DIR makes on every node the directory dra-voip-node keeps its
@@ -478,12 +531,12 @@ load() {
 }
 
 case ${1:-} in
-  create | delete | prepare | record | registry) (($# == 3)) ;;
+  create | delete | logs | prepare | record | registry) (($# == 3)) ;;
   load) (($# > 2)) ;;
   config) (($# == 2)) ;;
   *) false ;;
 esac || {
-  echo "usage: $0 create|delete|prepare|record|registry NAME DIR, $0 load NAME IMAGE..., or $0 config NAME" >&2
+  echo "usage: $0 create|delete|logs|prepare|record|registry NAME DIR, $0 load NAME IMAGE..., or $0 config NAME" >&2
   exit 2
 }
 if [[ $runtime != podman && $runtime != docker ]]; then
