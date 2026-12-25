@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -34,7 +35,7 @@ import (
 const kamailioPod = "kamailio-pod-at-call.json"
 
 // ErrKamailioLog is a Kamailio log that Record cannot count the guard
-// lines of: missing, or without G2-READY.
+// lines of: missing, or one that g1.CountGuards refuses.
 var ErrKamailioLog = errors.New("the Kamailio log cannot be counted")
 
 // Record is the G2 record of the formal run in call, from the path run in
@@ -89,7 +90,7 @@ func Record(dir, call string) (*runjson.G2, []runjson.File, error) {
 	log, logErr := os.ReadFile(filepath.Join(dir, "summary", "kamailio-kamailio.log"))
 	if logErr == nil {
 		var n403 int64
-		if g.GuardLines, n403, logErr = runjson.GuardLines(string(log)); logErr == nil {
+		if g.GuardLines, n403, logErr = g1.CountGuards(log); logErr == nil {
 			g.Replies403 = &n403
 		}
 	}
