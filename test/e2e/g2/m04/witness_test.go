@@ -125,6 +125,7 @@ func TestWitness(t *testing.T) {
 }
 
 func TestNotHeld(t *testing.T) {
+	const unread = `failed to open log file "/var/log/pods/x/0.log": open /var/log/pods/x/0.log: permission denied`
 	const quiet = "2026/12/20 12:00:25 WARN periodic round failed err=\"witness: watch ended\"\n"
 	q := func(block string) []v1alpha1.BlockQuarantine {
 		return []v1alpha1.BlockQuarantine{{ObjectMeta: metav1.ObjectMeta{Name: "q1"}, Spec: v1alpha1.BlockQuarantineSpec{Block: block}}}
@@ -134,6 +135,7 @@ func TestNotHeld(t *testing.T) {
 		log  string
 		qs   []v1alpha1.BlockQuarantine
 		want string // in the error; "" for none
+		void bool
 	}{
 		{name: "passes", log: quiet, qs: q("b3")},
 		{name: "held on block 1", log: quiet + "2026/12/20 12:00:26 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n",
@@ -148,12 +150,16 @@ func TestNotHeld(t *testing.T) {
 		{name: "at Available", log: "2026/12/20 12:00:31 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n",
 			want: "dialogs held back the addition"},
 		{name: "after Available", log: "2026/12/20 12:00:32 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n"},
+		{name: "kubelet's error after the log", log: quiet + unread, want: "did not read all of the log", void: true},
+		{name: "held before kubelet's error", log: "2026/12/20 12:00:26 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n" + unread,
+			want: "\nthe holder's log: kubelet did not read all of the log"},
+		{name: "no log", want: "the log is empty", void: true},
 		{name: "other lines", log: "short\n2026/12/20 12:00:26 INFO dialogs on block b1 kept\n"},
 		{name: "after a long line", log: "dravoip-event {" + strings.Repeat("x", 70000) + "}\n" +
 			"2026/12/20 12:00:26 WARN periodic round failed err=\"the witness shows dialogs on block b1\"\n", want: "dialogs held back the addition"},
 	} {
 		if err := NotHeld([]byte(tc.log), addAt, addAt.Add(10*time.Second), "b1", "b2", 5001, tc.qs); tc.want == "" && err != nil ||
-			tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || errors.Is(err, ErrVoid) != tc.void {
 			t.Errorf("%s: NotHeld() = %v, want %q", tc.name, err, tc.want)
 		}
 	}
