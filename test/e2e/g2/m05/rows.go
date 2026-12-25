@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
@@ -37,14 +38,41 @@ func unread(cut error) []string {
 	return []string{cut.Error()}
 }
 
+// lostReply reports whether R's journal of l may have lost a reply to the
+// request id. An unknown outcome may come before a reply.
+func lostReply(l gatefault.Late, id any) bool {
+	return !g2.ReadToEnd(l.Journal, l.JournalCut) && !slices.ContainsFunc(l.Journal, func(j journal.Record) bool {
+		return j.Kind == journal.Reply && j.ID == id
+	})
+}
+
+// gateRefused reports whether R's gate, in l's messages, refused the
+// request under cookie: it answered no copy ok, and one with an error that
+// does not leave the outcome unknown.
+func gateRefused(l gatefault.Late, cookie string) bool {
+	refused := false
+	for _, u := range l.Gate {
+		c, d, ok := gatefault.Datagram(u.Payload)
+		if !ok || c != cookie {
+			continue
+		}
+		if d["result"] == "ok" {
+			return false
+		}
+		why, _ := d["error-reason"].(string)
+		refused = refused || d["result"] == "error" && !strings.Contains(why, "outcome unknown")
+	}
+	return refused
+}
+
 // reached returns why c fails unless Kamailio sent R at least one request
 // of command for c after td, and R accepted each in its journal records
 // and forwarded it once to RTPengine, of l's messages for c. A request
 // that a capture of l may have lost is a void, and so is an unknown td. A
-// reply that R's journal may have lost is no fail. It voids too when
-// Kamailio gave up on R, as gave says, and may for that have sent R none;
-// a request that it sent R2 before that has no excuse. It voids as well
-// when no UA of c asked for the request.
+// reply that R's journal may have lost is no fail, unless the gate refused
+// the request. It voids too when Kamailio gave up on R, as gave says, and
+// may for that have sent R none; a request that it sent R2 before that has
+// no excuse. It voids as well when no UA of c asked for the request.
 func reached(c call, command string, td time.Time, gave giveUp, l gatefault.Late) (fails, voids []string) {
 	if td.IsZero() {
 		return nil, []string{"no time of R's cutoff is known, so no " + command + " after it either"}
@@ -60,10 +88,7 @@ func reached(c call, command string, td time.Time, gave giveUp, l gatefault.Late
 		accepted := slices.ContainsFunc(l.Journal, func(j journal.Record) bool {
 			return j.ID == id && j.Result == "ok" && !j.Warning
 		})
-		ended := g2.ReadToEnd(l.Journal, l.JournalCut) || slices.ContainsFunc(l.Journal, func(j journal.Record) bool {
-			return j.ID == id && (j.Kind == journal.Reply || j.Kind == journal.Unknown)
-		})
-		if !accepted && ended {
+		if !accepted && (!lostReply(l, id) || gateRefused(l, r.Cookie)) {
 			fails = append(fails, fmt.Sprintf("no accepted reply to the %s under cookie %s in R's journal", command, r.Cookie))
 		}
 		switch f := g2.Forwards(r, backend); {
@@ -113,10 +138,10 @@ func answered(c2 call, td time.Time, gave giveUp, l gatefault.Late) g1.Observati
 }
 
 // refusedN1 judges m05-n1: n1 left no record in R's journal records and
-// no message on R's backend connections dirs. It voids when n1 sent no
-// INVITE, and when its first offer to R, or its INVITE without one, did not
-// come after the cutoff td: R may then take n1. It voids too for cut, why
-// records are not all.
+// no message on R's backend connections dirs, and has no try in n1.taken.
+// It voids when n1 sent no INVITE, and when its first offer to R, or its
+// INVITE without one, did not come after the cutoff td: R may then take n1.
+// It voids too for cut, why records are not all.
 func refusedN1(n1 call, td time.Time, records []journal.Record, cut error, dirs []ngstream.Direction) g1.Observation {
 	fails, voids := []string(nil), unread(cut)
 	at := sent(n1, "INVITE", "")
@@ -133,6 +158,9 @@ func refusedN1(n1 call, td time.Time, records []journal.Record, cut error, dirs 
 	}
 	if slices.ContainsFunc(records, func(r journal.Record) bool { return slices.Contains(n1.ids, r.CallID) }) {
 		fails = append(fails, fmt.Sprintf("R's journal has a record of n1, Call-IDs %q", n1.ids))
+	}
+	if len(n1.taken) > 0 {
+		fails = append(fails, fmt.Sprintf("R's gate answered n1's offer ok, Call-IDs %q", n1.taken))
 	}
 	if m := backendOf(dirs, n1.ids); len(m) > 0 {
 		fails = append(fails, "R's connection to RTPengine carries n1 under cookie "+m[0].Cookie)
@@ -162,7 +190,7 @@ func journaled(l gatefault.Late, gate netip.AddrPort) g1.Observation {
 			continue
 		}
 		delete(asked, cookie) // a copy of the reply says nothing new
-		if g2.ReadToEnd(l.Journal, l.JournalCut) && !slices.ContainsFunc(l.Journal, func(j journal.Record) bool {
+		if !lostReply(l, r["dra-request-id"]) && !slices.ContainsFunc(l.Journal, func(j journal.Record) bool {
 			return j.Kind == journal.Reply && j.ID == r["dra-request-id"] && j.Result == "ok"
 		}) {
 			fails = append(fails, fmt.Sprintf("R's gate accepted the %v of %v under cookie %s, but its journal has no such reply", r["command"], r["call-id"], cookie))
