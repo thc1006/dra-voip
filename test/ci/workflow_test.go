@@ -1801,6 +1801,43 @@ func TestNightlyDemo(t *testing.T) {
 	}
 }
 
+// The tests that need a disk run only when TMPDIR is on ext4.
+func TestNightlyDisk(t *testing.T) {
+	j := load(t, "nightly-kind.yml").Jobs["disk"]
+	check := step(t, j, "Check that TMPDIR is on a disk")
+	for _, tc := range []struct {
+		name, findmnt string
+		pass          bool
+	}{
+		{"ext4", "echo ext4", true},
+		{"tmpfs", "echo tmpfs", false},
+		{"overlay", "echo overlay", false},
+		{"no findmnt", "return 1", false},
+	} {
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "findmnt() { "+tc.findmnt+"; }\n"+check)
+		cmd.Env = append(os.Environ(), "TMPDIR="+j.Env["TMPDIR"], "GITHUB_STEP_SUMMARY="+filepath.Join(t.TempDir(), "summary"))
+		if out, err := cmd.CombinedOutput(); (err == nil) != tc.pass {
+			t.Errorf("%s: the check passed %v, want %v; output: %s", tc.name, err == nil, tc.pass, out)
+		}
+	}
+	run := strings.ReplaceAll(step(t, j, "Check that the tests of state on a disk pass"), "hack/fresh-tmp.sh", "fake")
+	const passed = "--- PASS: TestRefusalExitStatus (0.1s)\n--- PASS: TestStateDirChecks (0.1s)\n--- PASS: TestStateDirTrials (0.1s)\n"
+	for _, tc := range []struct {
+		name, out string
+		pass      bool
+	}{
+		{"all pass", passed + "--- PASS: TestCorruptRootPage (0.1s)", true},
+		{"one skips", passed + "--- SKIP: TestCorruptRootPage (0.0s)", false},
+		{"one is gone", passed, false},
+	} {
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "fake() { echo \"$OUT\"; }\n"+run)
+		cmd.Env = append(os.Environ(), "OUT="+tc.out)
+		if out, err := cmd.CombinedOutput(); (err == nil) != tc.pass {
+			t.Errorf("%s: the step passed %v, want %v; output: %s", tc.name, err == nil, tc.pass, out)
+		}
+	}
+}
+
 // The release reports the vulnerabilities of every image in a file written
 // before SHA256SUMS, so the report is attested and uploaded with the others.
 // Each image it scans is built first, by that release.
