@@ -50,6 +50,10 @@ func TestFilesFirst(t *testing.T) {
 	}{
 		{"files before the commit", func(*Faulted) {}, []r{"holds", "holds", "holds"}},
 		{"first Prepare succeeded", func(f *Faulted) { f.Record[0].Data = f.Record[1].Data }, []r{"fail", "holds", "holds"}},
+		{"first Prepare succeeded, no failure for kubelet", func(f *Faulted) {
+			f.Record, f.Failed = f.Record[1:], 0
+			f.Record[0].Seq = 1
+		}, []r{"fail", "holds", "holds"}},
 		{"kubelet saw no failure", func(f *Faulted) { f.Failed = 0 }, []r{"void", "holds", "holds"}},
 		{"checkpoint of another claim", func(f *Faulted) { f.Checkpoint = "dra.voip/endpoint=claim-v" }, []r{"holds", "fail", "holds"}},
 		{"never prepared", func(f *Faulted) { f.Record = f.Record[:1] }, []r{"holds", "fail", "holds"}},
@@ -79,5 +83,25 @@ func TestFilesFirst(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// verdict is Judge's verdict on obs.
+func verdict(obs ...Observation) string {
+	v := VariantRun{Observations: obs}
+	v.Judge()
+	return string(v.Verdict.Value)
+}
+
+func TestD04Verdict(t *testing.T) {
+	granted := faulted()
+	granted.Record, granted.Failed = granted.Record[1:], 0
+	granted.Record[0].Seq = 1
+	if got := verdict(FilesFirst(granted)...); got != "FAIL" {
+		t.Errorf("the first Prepare succeeded: %s, want FAIL", got)
+	}
+	granted.Hits = 0
+	if got := verdict(FilesFirst(granted)...); got != "INVALID" {
+		t.Errorf("the fault point not hit: %s, want INVALID", got)
 	}
 }

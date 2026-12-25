@@ -75,10 +75,10 @@ func FilesFirst(f Faulted) []Observation {
 	}
 	want := files.CDIID(f.UID)
 	switch {
+	case len(results) > 0 && results[0] != "":
+		early.fail("the first Prepare of claim %s gave %s while %s did %s", f.UID, results[0], f.Point, f.Action)
 	case len(results) == 0 || f.Failed == 0:
 		early.voidf("observation-requirement", "%d Prepares of claim %s answered, %d failed for kubelet", len(results), f.UID, f.Failed)
-	case results[0] != "":
-		early.fail("the first Prepare of claim %s gave %s while %s did %s", f.UID, results[0], f.Point, f.Action)
 	}
 	if f.Containers > 0 {
 		early.fail("the Pod had %d containers while the commit of claim %s was paused", f.Containers, f.UID)
