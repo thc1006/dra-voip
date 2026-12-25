@@ -17,7 +17,6 @@ limitations under the License.
 package g3
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -47,7 +46,7 @@ var upgradeSteps = []struct {
 // the base reads and the one HEAD writes, the script's marks and the
 // cluster before the first step. Calls, Failed and After hold each step's
 // call, why its helm failed if it did, and the cluster after it, by the
-// step's name.
+// step's name. Unread are the files that could not be read.
 type Upgrade struct {
 	Base, Head [2]string
 	Schemas    [2]uint32
@@ -56,6 +55,20 @@ type Upgrade struct {
 	Calls      map[string]runjson.Run
 	Failed     map[string]string
 	After      map[string]Cluster
+	Unread     g1.Unread
+}
+
+// missing says why kinds of files of the cluster after step could not be
+// read.
+func (u Upgrade) missing(step string, kinds ...string) []string {
+	var why []string
+	for _, k := range kinds {
+		name := k + "-" + step + ".json"
+		if err := u.Unread[name]; err != nil {
+			why = append(why, fmt.Sprintf("%s: %v", name, err))
+		}
+	}
+	return why
 }
 
 // UpgradePrecondition judges upgrade-precondition: each step ran during
@@ -91,6 +104,7 @@ func UpgradePrecondition(u Upgrade) g1.Observation {
 		if s.head {
 			want = u.Head
 		}
+		voids = append(voids, u.missing(s.name, "relays")...)
 		fails = append(fails, u.After[s.name].runs("after the "+s.name, want)...)
 	}
 	return g1.NewObservation("upgrade-precondition", fails, voids)
@@ -98,9 +112,9 @@ func UpgradePrecondition(u Upgrade) g1.Observation {
 
 // pastSchema reports whether step is a rollback to a base that does not
 // read the state schema HEAD writes, whose dra-voip-node refuses the state
-// database, as docs/operations.md says.
+// database, as docs/operations.md says. Without the schemas it can be one.
 func (u Upgrade) pastSchema(step string) bool {
-	return step == "rollback" && u.Schemas[1] > u.Schemas[0]
+	return step == "rollback" && (u.Schemas[1] > u.Schemas[0] || u.Unread["schemas.txt"] != nil)
 }
 
 // runs says why c's Pods of dra-voip-node and voip-controller do not run
@@ -128,6 +142,7 @@ func (c Cluster) runs(when string, images [2]string) []string {
 func UpgradeRelaysKept(u Upgrade) g1.Observation {
 	var fails, voids []string
 	for _, s := range upgradeSteps {
+		voids = append(voids, u.missing(s.name, "relays", "ledgers")...)
 		f, v := relaysKept(u.Before, u.After[s.name], "the steps up to the "+s.name)
 		fails, voids = append(fails, f...), append(voids, v...)
 	}
@@ -147,11 +162,12 @@ func UpgradeBlocksKept(u Upgrade) g1.Observation {
 		voids = append(voids, fmt.Sprintf("%d allocated claims before the first step, not 2 or more", len(before)))
 	}
 	for _, s := range upgradeSteps {
+		voids = append(voids, u.missing(s.name, "relayepochs", "resourceslices", "blockquarantines", "resourceclaims")...)
 		if !u.pastSchema(s.name) {
 			f, v := blocksKept(u.Before, u.After[s.name], "the steps up to the "+s.name)
 			fails, voids = append(fails, f...), append(voids, v...)
 		}
-		if after := allocations(u.After[s.name].Claims); !maps.Equal(before, after) {
+		if after := allocations(u.After[s.name].Claims); bothRead(u.Before, u.After[s.name], "resourceclaims") && !maps.Equal(before, after) {
 			fails = append(fails, fmt.Sprintf("claims allocated %v before the first step, %v after the %s", before, after, s.name))
 		}
 	}
@@ -209,10 +225,14 @@ func UpgradePodsRunning(u Upgrade) g1.Observation {
 		voids = append(voids, "no dra-voip-node Pod before the first step")
 	}
 	for _, s := range upgradeSteps {
+		if why := u.missing(s.name, "relays"); why != nil {
+			voids = append(voids, why...)
+			continue
+		}
 		nodes, controllers := appPods(u.After[s.name], "dra-voip-node"), appPods(u.After[s.name], "voip-controller")
 		if u.pastSchema(s.name) {
 			nodes = nil
-		} else if len(nodes) != n {
+		} else if n > 0 && len(nodes) != n {
 			fails = append(fails, fmt.Sprintf("after the %s, %d dra-voip-node Pods, not %d", s.name, len(nodes), n))
 		}
 		if len(controllers) != 1 {
@@ -251,19 +271,23 @@ func appPods(c Cluster, name string) []corev1.Pod {
 // Pod before it makes relay-2.2, and writes relay-2.2's UID once that Pod
 // exists, and relay-2.2 is Ready by then.
 func UpgradeAbortedKept(u Upgrade) g1.Observation {
-	var fails []string
+	var fails, voids []string
 	before := abortedStatus(u.Before)
-	if len(before.AbortedPodUIDs) == 0 || before.PodUID == "" {
+	if !u.Before.Unread["relayobjects"] && (len(before.AbortedPodUIDs) == 0 || before.PodUID == "") {
 		fails = append(fails, fmt.Sprintf("relay-2 before the first step: aborted %q, Pod UID %q, want both", before.AbortedPodUIDs, before.PodUID))
 	}
 	for _, s := range upgradeSteps {
+		voids = append(voids, u.missing(s.name, "relayobjects")...)
+		if !bothRead(u.Before, u.After[s.name], "relayobjects") {
+			continue
+		}
 		after := abortedStatus(u.After[s.name])
 		if after.PodUID != before.PodUID || !slices.Equal(after.AbortedPodUIDs, before.AbortedPodUIDs) {
 			fails = append(fails, fmt.Sprintf("relay-2: aborted %q, Pod UID %q before the first step, %q and %q after the %s",
 				before.AbortedPodUIDs, before.PodUID, after.AbortedPodUIDs, after.PodUID, s.name))
 		}
 	}
-	return g1.NewObservation("upgrade-aborted-kept", fails, nil)
+	return g1.NewObservation("upgrade-aborted-kept", fails, voids)
 }
 
 // abortedStatus returns the status of the Relay relay-2 of voip-ns2 in c.
@@ -279,10 +303,10 @@ func abortedStatus(c Cluster) v1alpha1.RelayStatus {
 // UpgradeSchemaRefusal judges upgrade-schema-refusal of a rollback past
 // HEAD's schema, as docs/operations.md says it ends: helm rollback failed,
 // a dra-voip-node of the base exited on the state database, and no
-// slice of its node publishes a device.
+// slice of its node publishes a device. It judges what was read.
 func UpgradeSchemaRefusal(u Upgrade) g1.Observation {
 	var fails []string
-	if u.Failed["rollback"] == "" {
+	if u.Failed["rollback"] == "" && u.Unread["helm-rollback-rc.txt"] == nil {
 		fails = append(fails, fmt.Sprintf("helm rollback from schema %d to a base that reads up to %d succeeded", u.Schemas[1], u.Schemas[0]))
 	}
 	c := u.After["rollback"]
@@ -299,7 +323,7 @@ func UpgradeSchemaRefusal(u Upgrade) g1.Observation {
 			}
 		}
 	}
-	if refused == 0 {
+	if refused == 0 && u.Unread["relays-rollback.json"] == nil && u.Unread["digests-base.txt"] == nil {
 		fails = append(fails, "after the rollback, no dra-voip-node of the base exited 82 on its state database")
 	}
 	return g1.NewObservation("upgrade-schema-refusal", fails, nil)
@@ -327,67 +351,78 @@ func besideFail(pre g1.Observation, kind string, obs []g1.Observation) g1.Observ
 	return pre
 }
 
+// upgradeFiles are the files that each observation of the upgrade check is
+// judged from. Those of the clusters after the steps are not here: the
+// observations judge what was read of each step, and are void for the
+// rest. A run.json that cannot be read voids the media of its call.
+var upgradeFiles = map[string]g1.Files{
+	"upgrade-precondition": {Reads: []string{"schemas.txt", "digests-base.txt", "digests.txt", "marks.tsv", "relays-before.json",
+		"helm-upgrade-rc.txt", "helm-rollback-rc.txt", "helm-upgrade-2-rc.txt"}},
+	"upgrade-media-upgrade":   {},
+	"upgrade-media-rollback":  {},
+	"upgrade-media-upgrade-2": {},
+	"upgrade-relays-kept":     {Reads: []string{"relays-before.json", "ledgers-before.json"}},
+	"upgrade-blocks-kept": {Reads: []string{"schemas.txt", "relayepochs-before.json", "resourceslices-before.json",
+		"blockquarantines-before.json", "resourceclaims-before.json"}},
+	"upgrade-pods-running":   {Reads: []string{"schemas.txt", "relays-before.json"}},
+	"upgrade-aborted-kept":   {Reads: []string{"relayobjects-before.json"}},
+	"upgrade-schema-refusal": {Reads: []string{"digests-base.txt", "helm-rollback-rc.txt", "relays-rollback.json", "resourceslices-rollback.json"}},
+}
+
 // JudgeUpgrade judges the run of test/e2e/g3/upgrade.sh in dir.
 func JudgeUpgrade(dir string) ([]g1.Observation, error) {
-	u := Upgrade{Calls: map[string]runjson.Run{}, Failed: map[string]string{}, After: map[string]Cluster{}}
+	u := Upgrade{Calls: map[string]runjson.Run{}, Failed: map[string]string{}, After: map[string]Cluster{}, Unread: g1.Unread{}}
 	var err error
-	if u.Base, err = digests(filepath.Join(dir, "digests-base.txt")); err != nil {
-		return nil, err
-	}
-	if u.Head, err = digests(filepath.Join(dir, "digests.txt")); err != nil {
-		return nil, err
-	}
+	u.Base, err = digests(filepath.Join(dir, "digests-base.txt"))
+	u.Unread.Note("digests-base.txt", err)
+	u.Head, err = digests(filepath.Join(dir, "digests.txt"))
+	u.Unread.Note("digests.txt", err)
 	b, err := os.ReadFile(filepath.Join(dir, "schemas.txt"))
-	if err != nil {
-		return nil, err
+	if err == nil {
+		_, err = fmt.Sscan(string(b), &u.Schemas[0], &u.Schemas[1])
 	}
-	if _, err := fmt.Sscan(string(b), &u.Schemas[0], &u.Schemas[1]); err != nil {
-		return nil, fmt.Errorf("schemas.txt: %w", err)
-	}
-	if u.Marks, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
-		return nil, err
-	}
-	if u.Before, err = readStep(dir, "before"); err != nil {
-		return nil, err
-	}
+	u.Unread.Note("schemas.txt", err)
+	u.Marks, err = marks(filepath.Join(dir, "marks.tsv"))
+	u.Unread.Note("marks.tsv", err)
+	u.Before = readStep(dir, "before", u.Unread)
 	var kept []g1.Observation
 	for _, s := range upgradeSteps {
 		call := callRun(filepath.Join(dir, "call-"+s.name, "run.json"))
 		u.Calls[s.name] = call
-		if u.Failed[s.name], err = helmFailed(dir, s.name); err != nil {
-			return nil, err
-		}
-		if u.After[s.name], err = readStep(dir, s.name); err != nil {
-			return nil, err
-		}
+		u.Failed[s.name], err = helmFailed(dir, s.name)
+		u.Unread.Note("helm-"+s.name+"-rc.txt", err)
+		u.After[s.name] = readStep(dir, s.name, u.Unread)
 		kept = append(kept, lossless("upgrade-media-"+s.name, call))
 	}
 	// None of these depends on when the steps ran.
 	kept = append(kept, UpgradeRelaysKept(u), UpgradeBlocksKept(u), UpgradePodsRunning(u), UpgradeAbortedKept(u))
-	if u.pastSchema("rollback") {
+	if u.Unread["schemas.txt"] == nil && u.pastSchema("rollback") {
 		kept = append(kept, UpgradeSchemaRefusal(u))
 	}
-	return append([]g1.Observation{besideFail(UpgradePrecondition(u), "upgrade-steps", kept)}, kept...), nil
+	obs := u.Unread.Judge(upgradeFiles, append([]g1.Observation{UpgradePrecondition(u)}, kept...)...)
+	obs[0] = besideFail(obs[0], "upgrade-steps", obs[1:])
+	return obs, nil
 }
 
 // readStep reads the cluster that upgrade.sh wrote for when, with its
-// ResourceClaims and Relays.
-func readStep(dir, when string) (Cluster, error) {
-	unread := g1.Unread{}
+// ResourceClaims and Relays, and notes the files that it cannot read in
+// unread.
+func readStep(dir, when string, unread g1.Unread) Cluster {
 	c := readCluster(dir, when, unread)
-	if err := errors.Join(slices.Collect(maps.Values(unread))...); err != nil {
-		return c, err
-	}
 	var claims resourceapi.ResourceClaimList
 	var relays v1alpha1.RelayList
-	err := errors.Join(readJSON(filepath.Join(dir, "resourceclaims-"+when+".json"), &claims),
-		readJSON(filepath.Join(dir, "relayobjects-"+when+".json"), &relays))
+	for name, v := range map[string]any{"resourceclaims": &claims, "relayobjects": &relays} {
+		file := name + "-" + when + ".json"
+		err := readJSON(filepath.Join(dir, file), v)
+		unread.Note(file, err)
+		c.Unread[name] = err != nil
+	}
 	c.Claims, c.Objects = claims.Items, relays.Items
-	return c, err
+	return c
 }
 
-// helmFailed returns the exit code and the output of step's helm, or
-// nothing when it exited 0.
+// helmFailed returns the exit code of step's helm with its output, or why
+// that could not be read, or nothing when it exited 0.
 func helmFailed(dir, step string) (string, error) {
 	file := filepath.Join(dir, "helm-"+step+"-rc.txt")
 	rc, err := os.ReadFile(file)
@@ -398,7 +433,10 @@ func helmFailed(dir, step string) (string, error) {
 		return "", fmt.Errorf("%s is empty", file)
 	}
 	out, err := os.ReadFile(filepath.Join(dir, "helm-"+step+".log"))
-	return fmt.Sprintf("exit %s, %s", strings.TrimSpace(string(rc)), strings.Join(strings.Fields(string(out)), " ")), err
+	if err != nil {
+		out = []byte(err.Error())
+	}
+	return fmt.Sprintf("exit %s, %s", strings.TrimSpace(string(rc)), strings.Join(strings.Fields(string(out)), " ")), nil
 }
 
 // digests reads the images of dra-voip-node and voip-controller, the

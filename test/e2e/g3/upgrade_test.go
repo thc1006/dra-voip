@@ -17,9 +17,7 @@ limitations under the License.
 package g3
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -33,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -589,15 +588,15 @@ func TestJudgeUpgrade(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "helm-rollback-rc.txt"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := JudgeUpgrade(dir); err == nil || !strings.Contains(err.Error(), "helm-rollback-rc.txt is empty") {
-		t.Errorf("JudgeUpgrade() with an empty exit code = %v, want an error on helm-rollback-rc.txt", err)
+	if obs, err = JudgeUpgrade(dir); err != nil || verdict(obs) != "INVALID" || !strings.Contains(fmt.Sprint(obs[0].Reasons), "helm-rollback-rc.txt: ") {
+		t.Errorf("JudgeUpgrade() with an empty exit code = %+v, %v, want INVALID for helm-rollback-rc.txt", obs, err)
 	}
 	dir = writeUpgrade(t, upgraded(baseImages, headImages))
 	if err := os.WriteFile(filepath.Join(dir, "schemas.txt"), []byte("2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := JudgeUpgrade(dir); err == nil || !strings.Contains(err.Error(), "schemas.txt") {
-		t.Errorf("JudgeUpgrade() with one schema = %v, want an error on schemas.txt", err)
+	if obs, err = JudgeUpgrade(dir); err != nil || verdict(obs) != "INVALID" || !strings.Contains(string(obs[0].Reasons[0]), "schemas.txt") {
+		t.Errorf("JudgeUpgrade() with one schema = %+v, %v, want INVALID for schemas.txt", obs, err)
 	}
 	dir = writeUpgrade(t, upgraded(baseImages, headImages))
 	if err := os.WriteFile(filepath.Join(dir, "helm-upgrade-rc.txt"), []byte("2\n"), 0o644); err != nil {
@@ -607,13 +606,6 @@ func TestJudgeUpgrade(t *testing.T) {
 		t.Errorf("JudgeUpgrade() of an upgrade whose helm exited 2 = %+v, %v, want its precondition to fail on exit 2", obs, err)
 	}
 
-	dir = writeUpgrade(t, upgraded(baseImages, headImages))
-	if err := os.Remove(filepath.Join(dir, "helm-rollback-rc.txt")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := JudgeUpgrade(dir); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("JudgeUpgrade() without the rollback's helm exit code = %v, want %v", err, fs.ErrNotExist)
-	}
 	dir = writeUpgrade(t, upgraded(baseImages, headImages))
 	call := filepath.Join(dir, "call-upgrade-2", "run.json")
 	withoutLost(t, call)
@@ -636,7 +628,185 @@ func TestJudgeUpgrade(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "digests.txt"), []byte("node@sha256:h\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := JudgeUpgrade(dir); err == nil || !strings.Contains(err.Error(), "1 images") {
-		t.Errorf("JudgeUpgrade() with one image of HEAD = %v, want an error on 1 images", err)
+	if obs, err = JudgeUpgrade(dir); err != nil || !strings.Contains(fmt.Sprint(obs[0].Reasons), "1 images") {
+		t.Errorf("JudgeUpgrade() with one image of HEAD = %+v, %v, want its precondition to have 1 images", obs, err)
 	}
+}
+
+// A file that cannot be read voids what is judged from it, and what the
+// other steps show still fails the run.
+func TestJudgeUpgradeUnread(t *testing.T) {
+	const pre, relays, blocks, pods, aborted = "upgrade-precondition", "upgrade-relays-kept", "upgrade-blocks-kept", "upgrade-pods-running", "upgrade-aborted-kept"
+	for file, want := range map[string][]string{
+		"digests-base.txt":                {pre},
+		"digests.txt":                     {pre},
+		"schemas.txt":                     {pre, blocks, pods},
+		"marks.tsv":                       {pre},
+		"helm-upgrade-rc.txt":             {pre},
+		"helm-rollback-rc.txt":            {pre},
+		"helm-upgrade-2-rc.txt":           {pre},
+		"relays-before.json":              {pre, relays, pods},
+		"ledgers-before.json":             {relays},
+		"relayepochs-before.json":         {blocks},
+		"resourceslices-before.json":      {blocks},
+		"blockquarantines-before.json":    {blocks},
+		"resourceclaims-before.json":      {blocks},
+		"relays-rollback.json":            {pre, relays, pods},
+		"ledgers-rollback.json":           {relays},
+		"relayepochs-rollback.json":       {blocks},
+		"resourceslices-upgrade.json":     {blocks},
+		"blockquarantines-upgrade-2.json": {blocks},
+		"resourceclaims-upgrade-2.json":   {blocks},
+		"relayobjects-before.json":        {aborted},
+		"relayobjects-rollback.json":      {aborted},
+	} {
+		dir := writeUpgrade(t, upgraded(baseImages, headImages))
+		if err := os.Remove(filepath.Join(dir, file)); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := JudgeUpgrade(dir)
+		var got []string
+		for _, o := range obs {
+			if o.Result != "holds" {
+				got = append(got, o.Kind)
+			}
+		}
+		if err != nil || !slices.Equal(got, want) || verdict(obs) != "INVALID" {
+			t.Errorf("JudgeUpgrade() without %s = %s %+v, %v, want INVALID and only %q void", file, verdict(obs), obs, err, want)
+		}
+	}
+
+	// The script stopped after the first step, which made a relay Pod again.
+	u := upgraded(baseImages, headImages)
+	made := u.After["upgrade"]
+	made.Relays = slices.Clone(made.Relays)
+	made.Relays[0].UID = "made-again"
+	u.After["upgrade"] = made
+	dir := writeUpgrade(t, u)
+	for _, step := range []string{"rollback", "upgrade-2"} {
+		files, err := filepath.Glob(filepath.Join(dir, "*-"+step+"*"))
+		if err != nil || len(files) == 0 {
+			t.Fatal(files, err)
+		}
+		for _, f := range files {
+			if err := os.RemoveAll(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if obs, err := JudgeUpgrade(dir); err != nil || verdict(obs) != "FAIL" || obs[4].Result != "fail" {
+		t.Errorf("JudgeUpgrade() of a relay Pod made again by the last step that ran = %s %+v, %v, want FAIL by %s", verdict(obs), obs, err, relays)
+	}
+
+	// A rollback past the schema is not known to have failed without
+	// helm's exit code, nor to have been past it without the schemas, nor
+	// to have been refused without the Pods or the base's images.
+	for _, file := range []string{"helm-rollback-rc.txt", "schemas.txt", "relays-rollback.json", "digests-base.txt"} {
+		dir = writeUpgrade(t, rolledPast())
+		if err := os.Remove(filepath.Join(dir, file)); err != nil {
+			t.Fatal(err)
+		}
+		if obs, err := JudgeUpgrade(dir); err != nil || verdict(obs) != "INVALID" {
+			t.Errorf("JudgeUpgrade() of a rollback past the schema without %s = %s %+v, %v, want INVALID", file, verdict(obs), obs, err)
+		}
+	}
+
+	// helm's exit code is given without its output.
+	u = upgraded(baseImages, headImages)
+	u.Failed["upgrade"] = "set"
+	dir = writeUpgrade(t, u)
+	if err := os.Remove(filepath.Join(dir, "helm-upgrade.log")); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := JudgeUpgrade(dir); err != nil || !strings.Contains(fmt.Sprint(obs[0].Reasons), "exit 1, open ") {
+		t.Errorf("JudgeUpgrade() without the output of a failed helm = %+v, %v, want its exit code", obs, err)
+	}
+	// Only the rollback can have been past the schema.
+	if err := os.Remove(filepath.Join(dir, "schemas.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := JudgeUpgrade(dir); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("JudgeUpgrade() of a failed upgrade without schemas.txt = %s %+v, %v, want FAIL", verdict(obs), obs, err)
+	}
+}
+
+// A violation that the other files show fails the run beside the void.
+func TestJudgeUpgradeUnreadBesideFail(t *testing.T) {
+	const relays, blocks, pods, aborted = "upgrade-relays-kept", "upgrade-blocks-kept", "upgrade-pods-running", "upgrade-aborted-kept"
+	remade := func(c *Cluster) { c.Relays[0].UID = "made-again" }
+	freed := func(c *Cluster) { c.Claims = c.Claims[1:] }
+	for _, tc := range []struct {
+		file, kind string
+		change     func(*Cluster)
+	}{
+		{"ledgers-before.json", relays, remade},
+		{"ledgers-upgrade.json", relays, remade},
+		{"resourceslices-before.json", blocks, freed},
+		{"relayepochs-upgrade.json", blocks, freed},
+		{"schemas.txt", blocks, freed},
+		{"resourceclaims-before.json", blocks, func(c *Cluster) { c.Epochs = nil }},
+		{"relays-before.json", pods, crash},
+		{"schemas.txt", pods, crash},
+		{"relayobjects-rollback.json", aborted, func(c *Cluster) { c.Objects[0].Status.PodUID = "9" }},
+	} {
+		u := upgraded(baseImages, headImages)
+		c := u.After["upgrade"]
+		c.Relays = slices.Clone(c.Relays)
+		tc.change(&c)
+		u.After["upgrade"] = c
+		dir := writeUpgrade(t, u)
+		if err := os.Remove(filepath.Join(dir, tc.file)); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := JudgeUpgrade(dir)
+		i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == tc.kind })
+		if err != nil || i < 0 || obs[i].Result != "fail" || !strings.Contains(fmt.Sprint(obs[i].Reasons), tc.file+": ") {
+			t.Errorf("JudgeUpgrade() without %s = %+v, %v, want %s to fail and name the file", tc.file, obs, err, tc.kind)
+		}
+	}
+
+	// The change came after the step whose file is missing.
+	u := upgraded(baseImages, headImages)
+	u.After["rollback"].Objects[0].Status.PodUID = "9"
+	dir := writeUpgrade(t, u)
+	if err := os.Remove(filepath.Join(dir, "relayobjects-upgrade.json")); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := JudgeUpgrade(dir); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("JudgeUpgrade() of relay-2 with another Pod after the rollback, without relayobjects-upgrade.json = %s %+v, %v, want FAIL", verdict(obs), obs, err)
+	}
+
+	succeeded := func(u *Upgrade) { u.Failed["rollback"] = "" }
+	publishing := func(u *Upgrade) {
+		c := u.After["rollback"]
+		c.Slices = append(c.Slices, u.Before.Slices[1])
+		u.After["rollback"] = c
+	}
+	for _, tc := range []struct {
+		file   string
+		change func(*Upgrade)
+	}{
+		{"relays-rollback.json", succeeded},
+		{"digests-base.txt", succeeded},
+		{"helm-rollback-rc.txt", publishing},
+	} {
+		u := rolledPast()
+		tc.change(&u)
+		dir := writeUpgrade(t, u)
+		if err := os.Remove(filepath.Join(dir, tc.file)); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := JudgeUpgrade(dir)
+		if o := obs[len(obs)-1]; err != nil || o.Kind != "upgrade-schema-refusal" || o.Result != "fail" || verdict(obs) != "FAIL" ||
+			!strings.Contains(fmt.Sprint(o.Reasons), tc.file+": ") {
+			t.Errorf("JudgeUpgrade() of a rollback past the schema without %s = %s %+v, %v, want FAIL with upgrade-schema-refusal naming the file", tc.file, verdict(obs), obs, err)
+		}
+	}
+}
+
+// crash makes c's voip-controller one that was started again.
+func crash(c *Cluster) {
+	i := slices.IndexFunc(c.Relays, func(p corev1.Pod) bool { return p.Labels["app.kubernetes.io/name"] == "voip-controller" })
+	c.Relays[i].Status.ContainerStatuses = slices.Clone(c.Relays[i].Status.ContainerStatuses)
+	c.Relays[i].Status.ContainerStatuses[0].RestartCount = 1
 }
