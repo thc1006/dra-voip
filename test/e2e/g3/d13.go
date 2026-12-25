@@ -175,14 +175,14 @@ func D13(dir string) ([]g1.Observation, error) {
 // is the old dra-voip-node Pod, and OldBack whether it was still in the
 // API at the reconnect. Fenced is when the fence stopped worker-a. The
 // run waited up to ConflictWait seconds for the conflict after the join.
-// AfterJoin and AfterReconnect are the record then, and RecordC and
-// RecordOld the event records of dra-voip-node on worker-c and on the old
-// machine, whose logs by Pod UID are OldLogs. Transfer is the output of
-// the transfer before and after relay-1's Pod went, the first only if
-// RelayBefore, relay-1's Pod still there after the fence. Applied,
-// Quarantines and Slices are the record as applied, the BlockQuarantines
-// at the end and the versions of the slices a watch got, Whole when it ran
-// throughout.
+// AfterJoin and AfterReconnect are the record then. LogC and LogOld are
+// the dra-voip-node events that worker-c and the old machine copied to
+// their consoles. OldLogs are the old machine's logs by Pod UID, read
+// over ssh. Transfer is the output of the transfer before and after
+// relay-1's Pod went, the first only if RelayBefore, relay-1's Pod
+// still there after the fence. Applied, Quarantines and Slices are the
+// record as applied, the BlockQuarantines at the end and the versions
+// of the slices a watch got, Whole when it ran throughout.
 type Rejoined struct {
 	Variant                   string
 	Injections                []runjson.Injection
@@ -196,7 +196,7 @@ type Rejoined struct {
 	Fenced                    time.Time
 	ConflictWait              int
 	AfterJoin, AfterReconnect v1alpha1.EndpointOwnership
-	RecordC, RecordOld        []events.Event
+	LogC, LogOld              NodeLog
 	OldLogs                   map[types.UID]string
 	RelayBefore               bool
 	Transfer                  [2]string
@@ -315,32 +315,67 @@ func frozen(log string) bool {
 	return false
 }
 
-// NoGrantBeforeFence judges d13-no-grant-before-fence: from T1 until the
-// fence stopped worker-a, dra-voip-node on neither machine gave a CDI ID,
-// granted an AuthorizeStart or wrote the record.
+// grantKinds are the events in which dra-voip-node gives a CDI ID, grants
+// an AuthorizeStart or writes the record.
+var grantKinds = []string{"prepare-result", "authorize-result", "cas"}
+
+// granted reports whether e, of one of grantKinds, did so.
+func granted(e events.Event) (bool, error) {
+	var d struct {
+		CDIID, Result string
+		OK            bool
+	}
+	err := json.Unmarshal(e.Data, &d)
+	return e.Kind == "prepare-result" && d.CDIID != "" || e.Kind == "authorize-result" && d.Result == "OK" || e.Kind == "cas" && d.OK, err
+}
+
+// NoGrantBeforeFence judges d13-no-grant-before-fence: from T1 until
+// the fence stopped worker-a, dra-voip-node on neither machine gave a
+// CDI ID, granted an AuthorizeStart or wrote the record. It holds only
+// if each machine's copied log covers that time, started when the
+// driver started it by the lab host's clock, and the old machine's has
+// an event of a grant of each kind before T1.
 func NoGrantBeforeFence(r Rejoined) g1.Observation {
 	start, _, voids := span(r.drops("t1-"))
 	if r.Fenced.IsZero() {
 		voids = append(voids, "the fence did not stop worker-a")
 	}
 	var fails []string
-	for machine, record := range map[string][]events.Event{"worker-c": r.RecordC, "the old machine": r.RecordOld} {
-		for _, e := range record {
-			var d struct {
-				Claim, CDIID, Result string
-				OK                   bool
-			}
+	before := map[string]bool{} // the kinds of the old machine's grants before T1
+	for _, m := range []struct {
+		name, vm string
+		log      NodeLog
+	}{{"the old machine", "worker-a", r.LogOld}, {"worker-c", "worker-c", r.LogC}} {
+		for _, v := range m.log.covers(start, r.Fenced) {
+			voids = append(voids, m.name+": "+v)
+		}
+		from, to := r.Steps["copy-"+m.vm], r.Steps["copying-"+m.vm]
+		if from.IsZero() || m.log.From.Before(from.Add(-time.Second)) || m.log.From.After(to.Add(time.Second)) {
+			voids = append(voids, fmt.Sprintf("%s: the copy starts at %s by its clock, and the driver started it from %s to %s", m.name, utc(m.log.From), utc(from), utc(to)))
+		}
+		for _, e := range m.log.Events {
 			at := time.Unix(0, e.Realtime)
-			if at.Before(start) || !at.Before(r.Fenced) || json.Unmarshal(e.Data, &d) != nil {
+			if !slices.Contains(grantKinds, e.Kind) || !at.Before(r.Fenced) {
 				continue
 			}
-			if e.Kind == "prepare-result" && d.CDIID != "" || e.Kind == "authorize-result" && d.Result == "OK" || e.Kind == "cas" && d.OK {
-				fails = append(fails, fmt.Sprintf("dra-voip-node on %s wrote %s in event %d before the fence", machine, e.Kind, e.Seq))
+			switch ok, err := granted(e); {
+			case err != nil:
+				voids = append(voids, fmt.Sprintf("%s: event %d, %s: %v", m.name, e.Seq, e.Kind, err))
+			case ok && at.Before(start):
+				before[e.Kind] = before[e.Kind] || m.vm == "worker-a"
+			case ok:
+				fails = append(fails, fmt.Sprintf("dra-voip-node on %s wrote %s in event %d before the fence", m.name, e.Kind, e.Seq))
 			}
 		}
 	}
-	slices.Sort(fails)
-	return g1.NewObservation("d13-no-grant-before-fence", fails, voids)
+	for _, k := range grantKinds {
+		if !before[k] {
+			voids = append(voids, "the old machine: the copy has no "+k+" of a grant before T1")
+		}
+	}
+	o := g1.NewObservation("d13-no-grant-before-fence", fails, voids)
+	o.Reasons = append(o.Reasons, runjson.Reason(fmt.Sprintf("derivation/d13-no-grant-before-fence: the old machine's log read to %s, the fence at %s", utc(r.LogOld.To), utc(r.Fenced))))
+	return o
 }
 
 // Transferred judges d13-transfer: the transfer before relay-1's Pod
@@ -467,10 +502,10 @@ func readRejoined(dir string) (Rejoined, error) {
 	r.RelayBefore = len(bytes.TrimSpace(b)) > 0
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	r.Whole = err == nil
-	if b, err = os.ReadFile(filepath.Join(dir, "node-c.log")); err != nil {
+	if r.LogC, err = readNodeLog(filepath.Join(dir, "console-worker-c.log")); err != nil {
 		return r, err
 	}
-	if r.RecordC, err = g1.ReadEvents(bytes.NewReader(b)); err != nil {
+	if r.LogOld, err = readNodeLog(filepath.Join(dir, "console-worker-a.log")); err != nil {
 		return r, err
 	}
 	logs, err := filepath.Glob(filepath.Join(dir, "old-node-*.log"))
@@ -478,7 +513,6 @@ func readRejoined(dir string) (Rejoined, error) {
 		return r, err
 	}
 	r.OldLogs = map[types.UID]string{}
-	var all string
 	for _, l := range logs {
 		b, err := os.ReadFile(l)
 		if err != nil {
@@ -486,8 +520,6 @@ func readRejoined(dir string) (Rejoined, error) {
 		}
 		uid := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(l), "old-node-"), ".log")
 		r.OldLogs[types.UID(uid)] = string(b)
-		all += string(b)
 	}
-	r.RecordOld, err = g1.ReadEvents(strings.NewReader(all))
-	return r, err
+	return r, nil
 }

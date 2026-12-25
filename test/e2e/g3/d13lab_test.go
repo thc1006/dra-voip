@@ -79,9 +79,11 @@ import (
 // watch-whole a link to a missing directory, and with FAKE_FAULTS it
 // writes that file as faults.json. sudo logs its arguments; the
 // injector's foreign adds the 10 datagrams it sends to the counter of
-// media-worker-c-in, or fails with FAKE_PROBE_FAILS. With FAKE_NO_MAC
-// worker-c.json has no mediaMAC. It returns the output directory, the
-// lab's calls and the driver's error.
+// media-worker-c-in, or fails with FAKE_PROBE_FAILS. The lab's serial
+// logs are the files of FAKE_SERIAL. The fence stops worker-a at
+// FAKE_STOPPED when set. With FAKE_NO_MAC worker-c.json has no mediaMAC.
+// It returns the output directory, the lab's calls and the driver's
+// error.
 func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 	t.Helper()
 	fake := t.TempDir()
@@ -139,7 +141,10 @@ esac
 		filepath.Join(bin, "sleep"): "#!/bin/sh\necho \"sleep $1\" >>" + calls + "\n" + `[ -z "${FAKE_WAIT_SLEEPS:-}" ] || [ "$1" != 2 ] || exec /bin/sleep 2` + "\n" +
 			`[ -z "${FAKE_GROUP_TERM:-}" ] || [ "$1" != 50 ] || exec /bin/sleep 60` + "\n",
 		filepath.Join(bin, "sudo"): "#!/bin/sh\necho \"sudo $*\" >>" + calls + `
-case "$*" in *" foreign "*)
+case "$*" in
+"-n ls -1A -- "*) [ -z "${FAKE_SERIAL:-}" ] || ls -1A "$FAKE_SERIAL" ;;
+"-n cat -- "*) cat "$FAKE_SERIAL/${4##*/}" ;;
+*" foreign "*)
   [ -z "${FAKE_PROBE_FAILS:-}" ] || exit 1
   i=0
   until [ -s ` + faults + ` ] || [ $i -ge 100 ]; do /bin/sleep 0.1; i=$((i + 1)); done
@@ -233,7 +238,7 @@ faults)
   while [ -z "${got:-}" ] && [ $i -lt 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
   /bin/sleep 5
   echo "g0run exits" >>` + calls + ` ;;
-fence) echo '{"stopped": "2026-12-21T00:13:30Z"}' >"$o/fence.json" && touch ` + fenced + ` ;;
+fence) echo "{\"stopped\": \"${FAKE_STOPPED:-2026-12-21T00:13:30Z}\"}" >"$o/fence.json" && touch ` + fenced + ` ;;
 esac
 `,
 		filepath.Join(stage, "bin", "dra-voip-plan"): "#!/bin/sh\necho \"dra-voip-plan $*\" >>" + calls + `
@@ -297,6 +302,54 @@ func TestD13LabProbe(t *testing.T) {
 	}
 	if _, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_NO_MAC=1"); err == nil || strings.Contains(calls, "g0run faults") {
 		t.Errorf("d13lab.sh without mediaMAC: %v, calls\n%s\nwant a failure before the cuts", err, calls)
+	}
+}
+
+// d13lab.sh has both machines copy their logs to their consoles from
+// before the cuts, and the D13 judge reads them: a grant on worker-a in
+// T2, before the fence, fails the run.
+func TestD13LabConsole(t *testing.T) {
+	fixture, err := filepath.Abs(filepath.Join("testdata", "d13lab-faults.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, stopped := time.Date(2026, 12, 24, 21, 19, 53, 0, time.UTC), time.Date(2026, 12, 24, 21, 33, 9, 0, time.UTC)
+	relay1 := []string{eventLine("p", 1, t1.Add(-time.Minute), "prepare-result", `{"cdiID": "dra.voip/block=b1"}`), eventLine("p", 2, t1.Add(-time.Minute), "cas", `{"ok": true}`),
+		eventLine("p", 3, t1.Add(-time.Minute), "authorize-result", `{"result": "OK"}`), eventLine("p", 4, stopped.Add(-20*time.Second), "external-lock", "{}")}
+	grant := eventLine("p", 5, stopped.Add(-10*time.Second), "authorize-result", `{"claim": "c1", "result": "OK"}`)
+	for want, log := range map[string][]string{"holds": relay1, "fail": append(slices.Clone(relay1), grant)} {
+		serial := t.TempDir()
+		// virtlogd began a new file in the middle of worker-a's log.
+		a, c := console(t1, stopped, log...), console(t1, stopped, eventLine("c", 1, stopped.Add(-time.Minute), "self-check", "{}"))
+		for name, s := range map[string]string{"worker-a-serial.log.0": a[:len(a)/2], "worker-a-serial.log": a[len(a)/2:], "worker-c-serial.log": c} {
+			edit(t, serial, name, s)
+		}
+		out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_FAULTS="+fixture, "FAKE_SERIAL="+serial, "FAKE_STOPPED="+stopped.Format(time.RFC3339))
+		if err != nil {
+			t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
+		}
+		unit := " sudo dmesg -n 1 && sudo systemd-run --unit=g3-nodelog perl /tmp/g3-nodelog.pl /var/log/pods /dev/ttyS0\n"
+		if order := []string{"scp", "ssh dravoip@10.78.0.11" + unit, "scp", "ssh dravoip@10.78.0.13" + unit, "get node worker-a", "g0run fence", "worker-a-serial.log.0\n", "worker-a-serial.log\n", "worker-c-serial.log\n"}; !labfake.InOrder(calls, order) {
+			t.Errorf("calls\n%s\nwant in order %q", calls, order)
+		}
+		file := filepath.Join(out, "marks.tsv")
+		m, err := marks(file)
+		if err != nil || m["copy-worker-a"].IsZero() || m["copying-worker-a"].Before(m["copy-worker-a"]) || m["copy-worker-c"].Before(m["copying-worker-a"]) || m["copying-worker-c"].Before(m["copy-worker-c"]) {
+			t.Errorf("marks.tsv = %v, %v; want the start of both copies", m, err)
+		}
+		// The copies on the consoles began at t1.
+		var s string
+		for _, n := range []string{"copy-worker-a", "copying-worker-a", "copy-worker-c", "copying-worker-c"} {
+			s += fmt.Sprintf("%s\t%d\n", n, t1.Unix())
+		}
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(t, out, "marks.tsv", string(b)+s)
+		if obs, err := D13(out); err != nil || len(obs) != 6 || string(obs[4].Result) != want {
+			t.Errorf("D13() with %q on worker-a's console = %v, %v; want d13-no-grant-before-fence %s", log, obs, err, want)
+		}
 	}
 }
 
