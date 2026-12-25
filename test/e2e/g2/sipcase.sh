@@ -24,10 +24,12 @@
 # steps.jsonl, the driver creates the files that start ua-a's re-INVITEs
 # at 10 s and 20 s and its BYE at 30 s. tcpdump records the network's
 # bridge: SIP, RTP and Kamailio's NG to the gates in
-# capture/bridge.pcap, the NG alone in capture/ng.pcap. Evidence has the
-# name .part until the command that wrote it succeeded. For M13 the
-# driver queries the call's relay at 25 s through sipcase query. Then it
-# keeps the relay's journal, the cluster's objects and logs, and sipcase
+# capture/bridge.pcap, the NG alone in capture/ng.pcap, and the UAs'
+# packets on the relay's interface, in the network namespace its Pod
+# shares with its node, in capture/relay.pcap. Evidence has the name
+# .part until the command that wrote it succeeded. For M13 the driver
+# queries the call's relay at 25 s through sipcase query. Then it keeps
+# the relay's journal, the cluster's objects and logs, and sipcase
 # judge's observations in verdict.txt, and exits 1 unless the UAs met
 # every step and all hold, or for m13-slow-refusal unless the run could
 # be judged. The capture runs through podman unshare, so
@@ -86,13 +88,16 @@ query() {
     "$runtime" exec "$name-control-plane" /usr/local/bin/ngquery
 }
 
-# capture NAME FILTER records the network's bridge as G0a does, from the
-# rootless network namespace, in capture/NAME.pcap.part, with tcpdump's
-# pid and stderr beside it.
+# capture NAME FILTER [PID] records the network's bridge as G0a does, from
+# the rootless network namespace, or with PID eth0 in the network
+# namespace of PID, in capture/NAME.pcap.part, with tcpdump's pid and
+# stderr beside it.
 capture() {
+  local netns=(--rootless-netns) enter=() dev=$bridge
+  if (($# == 3)); then netns=() enter=(nsenter -t "$3" -n) dev=eth0; fi
   # shellcheck disable=SC2016 # expanded by sh
-  "$runtime" unshare --rootless-netns sh -c 'echo $$ >"$1"; exec tcpdump -i "$2" --immediate-mode -B 16384 -s 0 -U -w - "$3"' _ \
-    "$out/capture/$1.pid" "$bridge" "$2" >"$out/capture/$1.pcap.part" 2>"$out/capture/$1.stderr" &
+  "$runtime" unshare "${netns[@]}" sh -c 'echo $$ >"$1"; shift; exec "$@"' _ "$out/capture/$1.pid" \
+    "${enter[@]}" tcpdump -i "$dev" --immediate-mode -B 16384 -s 0 -U -w - "$2" >"$out/capture/$1.pcap.part" 2>"$out/capture/$1.stderr" &
   captures+=("$1 $!")
   wait_for 10 "$1 capture" grep -q "listening on" "$out/capture/$1.stderr"
 }
@@ -168,6 +173,9 @@ trap end_run EXIT
 # pcap filters give "and" and "or" the same precedence, left to right.
 capture bridge "udp and (host $ua_a or host $ua_b or (host $cp_ip and ($gates)))"
 capture ng "udp and host $cp_ip and ($gates)"
+# A relay Pod uses its node's network.
+node=$(jq -r .node "$out/relay.json")
+capture relay "udp and (host $ua_a or host $ua_b)" "$("$runtime" inspect --format '{{.State.Pid}}' "$node")"
 
 step "the call"
 # A pjsua container left on the network would take the UAs' addresses.
@@ -208,7 +216,7 @@ jq --slurpfile r "$out/relay.json" '$r[0] as {$name, block: $b} | .G2 = true | .
   "$out/topology.json" >"$out/topology.json.part"
 mv "$out/topology.json.part" "$out/topology.json"
 mkdir -p "$out/journals"
-read -r p node uid < <(jq -r '"\(.name) \(.node) \(.claimUID)"' "$out/relay.json")
+read -r p uid < <(jq -r '"\(.name) \(.claimUID)"' "$out/relay.json")
 if "$runtime" exec "$node" cat "/var/lib/dra-voip/journal/$uid/ng.journal" >"$out/journals/$p.journal.part"; then
   mv "$out/journals/$p.journal.part" "$out/journals/$p.journal"
 else
