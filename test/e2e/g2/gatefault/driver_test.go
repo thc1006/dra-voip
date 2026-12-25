@@ -380,15 +380,15 @@ cat "$out/reuse-missed.txt"`
 
 // run_case gets to "done" for M10, armed and as a control run, which the
 // judge must not pass, and for M17's before-child variant, which kind_r
-// armed and which places no call X. It leaves R disarmed.
+// armed and which places no call X. An armed run that the judge does not
+// pass fails. Each leaves R disarmed.
 func TestRunCase(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
 	const (
-		captures = `leaks
-capture backend.pcap lo -w - tcp port 2223
+		captures = `capture backend.pcap lo -w - tcp port 2223
 capture gate.pcap any -w - udp port 2224
 capture gate-live.txt any -A udp port 2224
 `
@@ -396,11 +396,7 @@ capture gate-live.txt any -A udp port 2224
 capture_stop gate.pcap
 capture_stop gate-live.txt
 `
-	)
-	for _, tc := range []struct {
-		name, env, setup, want string
-	}{
-		{"M10", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=planned", "", captures + `m10_a
+		m10 = "leaks\n" + captures + `m10_a
 gatefault faults M10
 start_helper  drain /var/log/pods/ns_relay-3_p1/relay/0.log
 x_start 1
@@ -408,25 +404,32 @@ x_start 2
 await 30 the fault's hit
 m10_drain
 await 300 Ended RelayEpoch of relay-3
-` + left + "gatefault judge M10\n"},
-		{"M10 control", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=planned GATEFAULT_ARM=0", "", captures + `m10_a
+` + left + "gatefault judge M10\n"
+	)
+	for _, tc := range []struct {
+		name, env, setup, want string
+		fails                  bool
+	}{
+		{"M10", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=planned GATEFAULT_ARM=1", "", m10, false},
+		{"M10 not passed", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=planned GATEFAULT_ARM=1", "judged_rc=1", m10, true},
+		{"M10 control", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=planned GATEFAULT_ARM=0", "judged_rc=1", "leaks\n" + captures + `m10_a
 x_start 1
 x_start 2
 m10_drain
 await 300 Ended RelayEpoch of relay-3
-` + left + "gatefault judge M10\n"},
-		{"M17 before-child", "GATEFAULT_CASE=M17 GATEFAULT_VARIANT=before-child", `gatefault faults >"$out/faults.json"; cp "$out/faults.json" "$j"; : >"$out/calls"`,
+` + left + "gatefault judge M10\n", false},
+		{"M17 before-child", "GATEFAULT_CASE=M17 GATEFAULT_VARIANT=before-child GATEFAULT_ARM=1", `: >"$out/leaked-faults"; gatefault faults >"$out/faults.json"; cp "$out/faults.json" "$j"; : >"$out/calls"`,
 			captures + `squatter connected squat
 await 10 the squatter's start
 start_helper 2223 squat
 kept
 samples_stop w squatter.log
-` + left + "gatefault judge M17/before-child\n"},
+` + left + "gatefault judge M17/before-child\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := t.TempDir()
 			script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
-j=$out/journal/u9 worker=w ns=ns tries=0
+j=$out/journal/u9 worker=w ns=ns tries=0 judged_rc=0
 mkdir -p "$j"
 echo hit >"$j/fault-hits.log"
 echo journal >"$j/ng.journal"
@@ -450,7 +453,7 @@ kc() {
 gatefault() {
   log gatefault "${@:1:2}"
   [[ $1 == judge ]] || { echo '[{"point": "p", "file": "/x/release-p"}]'; return; }
-  return $((arm == 0))
+  return "$judged_rc"
 }
 # The first call X ends elsewhere.
 x_start() {
@@ -465,8 +468,8 @@ run_case`
 			cmd := exec.Command("bash", "-c", script, "case", repo, out)
 			cmd.Env = append(os.Environ(), strings.Fields(tc.env)...)
 			b, err := cmd.CombinedOutput()
-			if err != nil || !strings.HasSuffix(string(b), "done\n") {
-				t.Fatalf("run_case = %v, want it to end with done:\n%s", err, b)
+			if done := strings.HasSuffix(string(b), "done\n"); done == tc.fails || (err != nil) != tc.fails {
+				t.Fatalf("run_case = %v, want it to fail: %t, and else to end with done:\n%s", err, tc.fails, b)
 			}
 			for name, want := range map[string]string{"calls": tc.want, "fault-hits.log": "hit\n", "ng.journal": "journal\n"} {
 				if b, err := os.ReadFile(filepath.Join(out, name)); err != nil || string(b) != want {
