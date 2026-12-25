@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -425,19 +426,19 @@ func readStep(dir, when string, unread g1.Unread) Cluster {
 // helmFailed returns the exit code of step's helm with its output, or why
 // that could not be read, or nothing when it exited 0.
 func helmFailed(dir, step string) (string, error) {
-	file := filepath.Join(dir, "helm-"+step+"-rc.txt")
-	rc, err := os.ReadFile(file)
-	if err != nil || strings.TrimSpace(string(rc)) == "0" {
+	b, err := os.ReadFile(filepath.Join(dir, "helm-"+step+"-rc.txt"))
+	if err != nil {
 		return "", err
 	}
-	if len(strings.TrimSpace(string(rc))) == 0 {
-		return "", fmt.Errorf("%s is empty", file)
+	rc, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || rc == 0 {
+		return "", err
 	}
 	out, err := os.ReadFile(filepath.Join(dir, "helm-"+step+".log"))
 	if err != nil {
 		out = []byte(err.Error())
 	}
-	return fmt.Sprintf("exit %s, %s", strings.TrimSpace(string(rc)), strings.Join(strings.Fields(string(out)), " ")), nil
+	return fmt.Sprintf("exit %d, %s", rc, strings.Join(strings.Fields(string(out)), " ")), nil
 }
 
 // digests reads the images of dra-voip-node and voip-controller, the
