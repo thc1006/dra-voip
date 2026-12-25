@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/executor"
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -105,7 +106,7 @@ func seqTerm(t *testing.T, stale, lose bool) {
 	for run := range runs {
 		rng := rand.New(rand.NewPCG(seed, uint64(run)))
 		erng := rand.New(rand.NewPCG(seed, uint64(runs+run)))
-		delays(t, rng)
+		dir := delays(t, rng)
 		var old, newest v1alpha1.SetAuthoritySpec
 		l.change(func(a *api) {
 			newest = a.set.Spec
@@ -133,6 +134,7 @@ func seqTerm(t *testing.T, stale, lose bool) {
 			t.Errorf("seed %d run %d: record %+v, %v; cand 7 %q; fenceAck %+v; want term %d and revision %d applied",
 				seed, run, r, err, k.value("cand", 7), a.term.Status.FenceAck, newest.Term, newest.Revision)
 		}
+		wantDelays(t, dir, fault.ExecutorFenceBeforeAck, fault.ExecutorApplyBeforeWrite, fault.ExecutorApplyBeforeAck)
 		if errs := k.logErrors(&seen); len(errs) > 0 {
 			t.Errorf("seed %d run %d: kamailio logged %q", seed, run, errs)
 		}

@@ -46,6 +46,9 @@ const noFaults = "/nonexistent/dravoip-kamailiocfg-test"
 
 func init() { fault.SetDir(noFaults) }
 
+// withFaults is set in a build with the dravoip_faults tag.
+var withFaults bool
+
 // seqRuns returns how many runs a sequence makes, DRAVOIP_SEQ_RUNS or 3,
 // and the seed of their timing, DRAVOIP_SEQ_SEED or the clock's.
 func seqRuns(t *testing.T) (int, uint64) {
@@ -91,6 +94,21 @@ func delays(t *testing.T, rng *rand.Rand) string {
 	fault.SetDir(dir)
 	t.Cleanup(func() { fault.SetDir(noFaults) })
 	return dir
+}
+
+// wantDelays checks that the executor waited at each of points since delays
+// returned dir. Without the dravoip_faults tag it checks nothing.
+func wantDelays(t *testing.T, dir string, points ...string) {
+	t.Helper()
+	if !withFaults {
+		return
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "fault-hits.log"))
+	for _, p := range points {
+		if !strings.Contains(string(b), p+" delay\n") {
+			t.Errorf("fault-hits.log %q, %v; want a delay at %s", b, err, p)
+		}
+	}
 }
 
 // seqKamailio starts g2.cfg with rows in its set database, not in parallel:
@@ -283,11 +301,9 @@ func TestSequenceStaleSpec(t *testing.T) {
 	seen := 0
 	k.logErrors(&seen)
 
-	// Reads of a stale spec, by kind, over all runs.
-	stale := map[string]int{}
 	for run := range runs {
 		rng := rand.New(rand.NewPCG(seed, uint64(run)))
-		delays(t, rng)
+		dir := delays(t, rng)
 		var newest, old v1alpha1.SetAuthoritySpec
 		l.change(func(a *api) {
 			old = a.set.Spec
@@ -307,7 +323,6 @@ func TestSequenceStaleSpec(t *testing.T) {
 		ctl.mu.Lock()
 		ctl.wrote = nil
 		ctl.mu.Unlock()
-		l.change(func(*api) { l.read = nil })
 		done := make(chan struct{})
 		var wg sync.WaitGroup
 		erng := rand.New(rand.NewPCG(seed, uint64(runs+run)))
@@ -325,21 +340,13 @@ func TestSequenceStaleSpec(t *testing.T) {
 		for _, s := range specs {
 			time.Sleep(pause(rng, 10*time.Millisecond)) //nolint:forbidigo // the run's random timing
 			l.change(func(a *api) { a.set.Spec = s })
+			if !l.readsAgain(s) {
+				t.Errorf("seed %d run %d: the executor did not read %+v within 10 s", seed, run, s)
+			}
 		}
-		time.Sleep(pause(rng, 10*time.Millisecond)) //nolint:forbidigo // the run's random timing
 		close(done)
 		wg.Wait()
-		l.change(func(a *api) {
-			for _, s := range l.read {
-				switch {
-				case s.Revision < newest.Revision:
-					stale["older revision"]++
-				case s.ClaimUID != newest.ClaimUID:
-					stale["other content"]++
-				}
-			}
-			a.set.Spec = newest
-		})
+		l.change(func(a *api) { a.set.Spec = newest })
 		if err := e.Apply(t.Context(), 7); err != nil {
 			t.Errorf("seed %d run %d: Apply of the newest revision again: %v", seed, run, err)
 		}
@@ -352,6 +359,7 @@ func TestSequenceStaleSpec(t *testing.T) {
 			t.Errorf("seed %d run %d: record of set 7 %+v, %v; cand 7 written %v, holds %q; status %+v; want revision %d alone, %q",
 				seed, run, got, err, ctl.wrote, k.value("cand", 7), a.set.Status, newest.Revision, want)
 		}
+		wantDelays(t, dir, fault.ExecutorApplyBeforeWrite, fault.ExecutorApplyBeforeAck)
 		if errs := k.logErrors(&seen); len(errs) > 0 {
 			t.Errorf("seed %d run %d: kamailio logged %q", seed, run, errs)
 		}
@@ -359,5 +367,4 @@ func TestSequenceStaleSpec(t *testing.T) {
 			break
 		}
 	}
-	t.Logf("reads of a stale spec: %v", stale)
 }
