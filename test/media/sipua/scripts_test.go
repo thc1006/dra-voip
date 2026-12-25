@@ -256,3 +256,28 @@ func TestM08Scripts(t *testing.T) {
 		})
 	}
 }
+
+// TestNG11EarlyScripts runs the scripts of NG11's early variant across the
+// fake proxy: ua-b rings until ua-a is stopped and cancels its INVITE.
+func TestNG11EarlyScripts(t *testing.T) {
+	triggers := t.TempDir()
+	callee := readTestdata(t, triggers, "ng11-early-ua-b.json")
+	if err := os.Remove(callee[0].File); err != nil {
+		t.Fatal(err)
+	}
+	c := startCall(t, readTestdata(t, triggers, "ng11-early-ua-a.json"), callee, func(Msg) string { return "" })
+	received := func(m string) func() bool {
+		return func() bool {
+			b, err := os.ReadFile(filepath.Join(c.outA, "sip.log"))
+			return err == nil && strings.Contains(string(b), " recv "+m)
+		}
+	}
+	waitFor(t, "ua-b's 180", received("SIP/2.0 180 Ringing"))
+	c.stopCaller()
+	if errA, errB := c.wait(t); errA == nil || errB == nil {
+		t.Errorf("run = %v at the caller, %v at the callee; want both to miss their step", errA, errB)
+	}
+	if !received("SIP/2.0 487 Request Terminated")() {
+		t.Error("ua-a got no 487 for its CANCEL")
+	}
+}
