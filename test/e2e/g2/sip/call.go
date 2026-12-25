@@ -139,21 +139,23 @@ func (r Run) callID() string {
 // ua-b's sip.log. If neither ua-a's sip.log nor the capture has the 200, t0
 // is the earliest that ua-b's allows, or zero if that is broken or has none.
 func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call) {
+	const repeat = 500 * time.Millisecond // sipua's T1, after which its timer repeats a 200
 	c, err := r.open(length)
-	t0, first, ok := established(r.A.SIP)
+	t0, _, ok := established(r.A.SIP)
 	c.Refused = refused(r.A.SIP)
-	if ok {
-		cs = reinvites(r.A.SIP, first)
-	}
+	cs = reinvites(r.A.SIP, 1) // sipua's first INVITE has CSeq 1
 	if r.cut(r.A) != nil {
 		seen := r.onBridge(c.ID)
-		at, first, found := established(seen)
-		if found {
-			cs = append(cs, reinvites(seen, first)...)
-			if !ok {
-				t0 = at.Add(-r.Clock)
-			}
+		if len(seen) > 0 {
+			cs = append(cs, reinvites(seen, seen[0].CSeq)...)
 		}
+		// Two lines missing above the 200 may be the first 200 and its ACK.
+		later := slices.ContainsFunc(r.A.SIP, func(l SIPLine) bool { return l.Missing > 1 && !l.At.After(t0) })
+		at, _, found := established(seen)
+		if found && (!ok || later && at.Add(r.Clock).Before(t0)) {
+			t0 = at.Add(-r.Clock)
+		}
+		unsure := (!ok || later) && (!found || r.bridgeLost() != "")
 		c.Early = r.early(seen, length)
 		c.Refused = cmp.Or(c.Refused, refused(seen))
 		if got := final(r.B.SIP, true, 1); got.Status >= 300 {
@@ -162,8 +164,10 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call) {
 		peer := peerOf(r.B.SIP)
 		// The line of the first INVITE, whose CSeq is 1, may be broken.
 		cs = append(cs, reinvites(peer, 1)...)
-		// A broken log may have only a later copy of the 200.
-		if at, _, ok := established(peer); ok && t0.IsZero() && r.Unread["ua-b/out/sip.log"] == "" {
+		// A broken log may have only a later copy of the 200. A t0 from the
+		// capture is r.Clock before its 200, and ua-b's clock may be ahead
+		// by as much.
+		if at, _, ok := established(peer); ok && (t0.IsZero() || unsure && at.Add(repeat-2*r.Clock).Before(t0)) && r.Unread["ua-b/out/sip.log"] == "" {
 			t0, c.Slack = at.Add(-r.Clock), length
 			// ua-a had the 200 before it sent the ACK.
 			if i := slices.IndexFunc(peer, func(l SIPLine) bool { return l.Sent && l.Method == "ACK" }); i >= 0 {
@@ -347,7 +351,7 @@ func (r Run) talk() (from, to time.Time) {
 // sent media by then, and without t0 it is media while both sent. Without
 // t0, or with a Slack, it is void too.
 func (r Run) callMedia(c call, t0 time.Time, length time.Duration) (fails, voids, notes []string) {
-	const no200 = "neither ua-a's sip.log nor the bridge capture has a 200 to its INVITE"
+	const no200 = "neither ua-a's sip.log nor the bridge capture has the first 200 to its INVITE"
 	from, to := t0.Add(c.Slack+time.Second), t0.Add(length-time.Second)
 	switch first, last := r.talk(); {
 	case t0.IsZero():
@@ -516,7 +520,7 @@ func (r Run) kept(c call) (fails, voids []string) {
 
 // cut returns why u's sip.log may lack messages: it or sipua's exit
 // status could not be read, sipua did not exit with 0, or the log lacks
-// the call's INVITE, its final response or the BYE.
+// the call's INVITE, its final response before any ACK, or the BYE.
 func (r Run) cut(u UA) []string {
 	exit, log := u.Name+"/out/exit-status", u.Name+"/out/sip.log"
 	voids := r.unread(exit, log)
@@ -529,8 +533,12 @@ func (r Run) cut(u UA) []string {
 		}
 	}
 	i := slices.IndexFunc(u.SIP, func(l SIPLine) bool { return l.Status == 0 && l.Method == "INVITE" })
-	if r.Unread[log] == "" && i >= 0 && final(u.SIP, !u.SIP[i].Sent, u.SIP[i].CSeq).Status == 0 {
-		voids = append(voids, u.Name+"'s sip.log has no final response to its first INVITE")
+	before := u.SIP
+	if ack := slices.IndexFunc(u.SIP, func(l SIPLine) bool { return l.Method == "ACK" }); ack >= 0 {
+		before = u.SIP[:ack]
+	}
+	if r.Unread[log] == "" && i >= 0 && final(before, !u.SIP[i].Sent, u.SIP[i].CSeq).Status == 0 {
+		voids = append(voids, u.Name+"'s sip.log has no final response to its first INVITE before an ACK")
 	}
 	return voids
 }

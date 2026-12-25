@@ -33,6 +33,8 @@ type SIPLine struct {
 	Status int // 0 for a request
 	CSeq   uint32
 	Method string // the CSeq's
+	// Missing is how many lines above it were lost or could not be read.
+	Missing int
 }
 
 // ReadSIPLog reads the sip.log at path. Each line holds a time in RFC
@@ -41,6 +43,7 @@ type SIPLine struct {
 func ReadSIPLog(path string) ([]SIPLine, error) {
 	lines, bad := wholeLines(path)
 	var ls []SIPLine
+	missing := 0
 	for i, line := range lines {
 		if line == "" {
 			continue
@@ -50,9 +53,10 @@ func ReadSIPLog(path string) ([]SIPLine, error) {
 		j := strings.LastIndex(rest, " (")
 		if j < 0 || !strings.HasSuffix(rest, ")") || (dir != "send" && dir != "recv") {
 			bad = append(bad, fmt.Errorf("%s line %d: no send or recv, start line and CSeq", path, i+1))
+			missing += lostLines(lines[i:])
 			continue
 		}
-		l := SIPLine{Sent: dir == "send", Start: rest[:j]}
+		l := SIPLine{Sent: dir == "send", Start: rest[:j], Missing: missing}
 		var errs [3]error
 		l.At, errs[0] = time.Parse(time.RFC3339Nano, at)
 		cseq := strings.Fields(rest[j+2 : len(rest)-1])
@@ -67,9 +71,26 @@ func ReadSIPLog(path string) ([]SIPLine, error) {
 		}
 		if err := errors.Join(errs[:]...); err != nil {
 			bad = append(bad, fmt.Errorf("%s line %d: %w", path, i+1, err))
+			missing += lostLines(lines[i:])
 			continue
 		}
 		ls = append(ls, l)
 	}
 	return ls, errors.Join(bad...)
+}
+
+// lostLines returns how many lines the broken one that starts rest stands
+// for. Where a log lacks N, sipua writes "N lines lost", which counts a
+// line written in part just before it too.
+func lostLines(rest []string) int {
+	const lost = " lines lost"
+	if s, ok := strings.CutSuffix(rest[0], lost); ok {
+		if n, err := strconv.Atoi(s); err == nil {
+			return n
+		}
+	}
+	if len(rest) > 1 && strings.HasSuffix(rest[1], lost) {
+		return 0
+	}
+	return 1
 }

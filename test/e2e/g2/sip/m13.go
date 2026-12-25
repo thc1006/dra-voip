@@ -43,14 +43,14 @@ const m13Length = 30 * time.Second
 
 // established returns t0, when ua-a got the 200 to its first INVITE, and
 // that INVITE's CSeq, from a, ua-a's sip.log; ok is false without both in
-// this order.
+// this order, or if a has an ACK before the 200, which is then a later one.
 func established(a []SIPLine) (t0 time.Time, cseq uint32, ok bool) {
 	i := slices.IndexFunc(a, func(l SIPLine) bool { return l.Sent && l.Status == 0 && l.Method == "INVITE" })
 	if i < 0 {
 		return time.Time{}, 0, false
 	}
 	j := slices.IndexFunc(a, func(l SIPLine) bool { return !l.Sent && l.Status == 200 && l.Method == "INVITE" })
-	if j < i {
+	if j < i || slices.ContainsFunc(a[:j], func(l SIPLine) bool { return l.Sent && l.Method == "ACK" }) {
 		return time.Time{}, 0, false
 	}
 	return a[j].At, a[i].CSeq, true
