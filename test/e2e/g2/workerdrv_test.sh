@@ -240,6 +240,7 @@ on() {
     fi ;;
   *"ss -Htanp"*) echo "LISTEN 0 16 127.0.0.1:26003 0.0.0.0:* users:((\"perl\",pid=9,fd=3))" ;;
   *"ss -Htan state all"*) ;;
+  *"pgrep -x rtpengine"*) echo "# pid 7 77$(! { : <&3; } 2>/dev/null || echo ' with the lab lock')" ;;
   # The rtpengine shows in the samples only after a second.
   *while*)
     printf '# pid 7 77\n1 10 100 voip-relay\n# at 1 rc 0\n'
@@ -321,8 +322,10 @@ grep -qx 'g2_up 2' "$T/calls" || fail "kind: no g2_up 2: $(cat "$T/calls")"
 grep -qx "kubectl 4: --kubeconfig $T/out/cluster/kubeconfig get pods" "$T/calls" || fail "kind: kc: $(cat "$T/calls")"
 grep -qx 'wait_for 10 a pod kc get pod relay 1' "$T/calls" || fail "kind: await: $(cat "$T/calls")"
 
-drive "$T/driver.sh" STAGE=stage
+# As the runner, with the lab lock as fd 3.
+drive "$T/driver.sh" STAGE=stage 3</dev/null
 if grep -q g2_up "$T/calls"; then fail "lab: drv_up made a cluster"; fi
+[[ $(cat "$T/out/guest-worker-a.txt" "$T/out/guest-worker-b.txt") == $'# pid 7 77\n# pid 7 77' ]] || fail "lab: no guest_load of both workers, or one holds the lab lock: $(cat "$T/calls")"
 grep -qx 'kubectl 4: --kubeconfig lab get pods' "$T/calls" || fail "lab: kc: $(cat "$T/calls")"
 # The pod name keeps its space through the lab's eval.
 grep -qx 'kubectl 5: --kubeconfig lab get pod relay 1' "$T/calls" || fail "lab: await: $(cat "$T/calls")"
@@ -508,7 +511,9 @@ exec)
 esac
 SH
 sed -i "1a T=$T" "$T/bin/crictl"
-chmod +x "$T/bin/podman" "$T/bin/crictl"
+# pgrep finds the first process of the tree as the rtpengine.
+printf '#!/bin/bash\ncat "%s/tree.pid"\n' "$T" >"$T/bin/pgrep"
+chmod +x "$T/bin/podman" "$T/bin/crictl" "$T/bin/pgrep"
 cat >"$T/helpers.sh" <<'SH'
 #!/bin/bash
 set -o errexit -o nounset -o pipefail
@@ -535,6 +540,7 @@ if [[ -z ${STAGE:-} ]]; then
     nsenter -t "$(cat "$T/tree.pid")" -p --preserve-credentials /bin/sleep 300 &
     echo "$!" >"$out/nsenter.pid"
   fi
+  guest_load worker-x
   samples worker-x sb1 300 samples.tsv
   FAKE_CRICTL_FAIL="ps inspect" samples worker-x sb1 300 samples-fail.tsv
   FAKE_CRICTL_FAIL=inspect samples worker-x sb1 300 samples-inspect-fail.tsv
@@ -691,6 +697,11 @@ for mode in STAGE= STAGE=stage; do
   fi
   grep -qE "^[0-9]+ ${joined// /} [0-9]+ sleep$" "$T/out/samples.tsv" || fail "samples miss process $joined outside the first's tree"
   [[ $(cat "$T/out/decoy.txt" 2>/dev/null) == alive ]] || fail "samples_stop stopped a PID with other start ticks"
+  read -r loop _ < <(sed -n '1s/^# pid //p' "$T/out/guest-worker-x.txt")
+  if [[ -z $loop ]] || running "$loop"; then fail "the loop $loop of guest_load is left running"; fi
+  for l in 'cpu +([0-9]+ ?)+' 'cpu some avg10=.*' 'io full avg10=.*' 'memory some avg10=.*' "$first/task/$first [A-Z] [0-9]+ [0-9]+ [0-9]+ bash"; do
+    (($(grep -cE "^[0-9]+\.[0-9]{6} $l\$" "$T/out/guest-worker-x.txt") >= 2)) || fail "guest_load has no two lines $l: $(head -n 12 "$T/out/guest-worker-x.txt")"
+  done
   # A failing crictl shows in the status of each pass, with no process.
   for f in samples-fail.tsv samples-inspect-fail.tsv; do
     if ! grep -qE '^# at [0-9]+ rc 1$' "$T/out/$f" || grep -qv '^#' "$T/out/$f"; then
