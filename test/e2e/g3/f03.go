@@ -71,9 +71,11 @@ func F03Precondition(d Deleted) g1.Observation {
 	if d.Variant != "pod" && d.Variant != "claim" {
 		voids = append(voids, fmt.Sprintf("unknown variant %q", d.Variant))
 	} else if why := d.stepDone(node, start, release); why != "" {
-		voids = append(voids, why)
+		voids = d.missing(voids, d.late(node, release), why)
 	}
-	if del.Before(start) || !del.Before(release) {
+	if del.IsZero() && d.Variant == "claim" {
+		voids = d.missing(voids, false, "relay-a's claim was not seen deleted")
+	} else if del.Before(start) || !del.Before(release) {
 		voids = append(voids, fmt.Sprintf("the variant's delete was at %s, not inside the cut", del))
 	}
 	return g1.NewObservation("f03-precondition", nil, voids)

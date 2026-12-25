@@ -260,9 +260,7 @@ func (c Cut) stepDone(node string, start, release time.Time) string {
 		return "Node " + node + " was not deleted inside the cut and seen again with a new UID"
 	case "out-of-service":
 		for _, n := range c.Nodes {
-			if n.Object.Name == node && within(n.At, start, release) && slices.ContainsFunc(n.Object.Spec.Taints, func(t corev1.Taint) bool {
-				return t.Key == corev1.TaintNodeOutOfService
-			}) {
+			if n.Object.Name == node && within(n.At, start, release) && outOfService(n.Object) {
 				return ""
 			}
 		}
@@ -285,7 +283,8 @@ func (c Cut) held() (start, release time.Time, voids []string) {
 	start, release, voids = span(c.Injections)
 	node, dev := block(c.Claim)
 	if since := notReady(c.Nodes, node, start, release); since.IsZero() || release.Sub(since) <= 50*time.Second {
-		voids = append(voids, fmt.Sprintf("%s was not seen not Ready for more than 50 s before the release at %s", node, release))
+		saw := c.sawReady(node, false, start, release) || c.sawReady(node, true, release.Add(-50*time.Second), release)
+		voids = c.missing(voids, saw, fmt.Sprintf("%s was not seen not Ready for more than 50 s before the release at %s", node, release))
 	}
 	if d, unsure := c.unreachable(start, release); c.onLab() && d <= 50*time.Second && !unsure {
 		voids = append(voids, fmt.Sprintf("api.txt shows %s without its API server for %s inside the cut, not more than 50 s", node, d))
@@ -293,16 +292,16 @@ func (c Cut) held() (start, release time.Time, voids []string) {
 	if len(c.Claim.Status.ReservedFor) == 0 || dev == "" {
 		voids = append(voids, "relay-a's claim did not hold a block at the cut")
 	}
-	tainted := false
+	sliced, tainted := false, false
 	for _, s := range c.Slices {
 		for _, d := range s.Object.Spec.Devices {
 			if s.Object.Spec.Pool.Name == node && d.Name == dev && !s.At.After(start) {
-				tainted = len(d.Taints) > 0
+				sliced, tainted = true, len(d.Taints) > 0
 			}
 		}
 	}
 	if !tainted {
-		voids = append(voids, dev+" was not published with a taint at the cut")
+		voids = c.missing(voids, sliced, dev+" was not published with a taint at the cut")
 	}
 	if p, d := block(c.Control); p != node || d != dev {
 		voids = append(voids, fmt.Sprintf("the control got %s/%s, not %s/%s", p, d, node, dev))
@@ -313,10 +312,55 @@ func (c Cut) held() (start, release time.Time, voids []string) {
 			voids = append(voids, fmt.Sprintf("dra-voip-node prepared the control's claim in event %d", e.Seq))
 		}
 	}
-	if stop, thaw := c.Steps["stop"], c.Steps["thaw"]; stop.IsZero() || thaw.IsZero() || !readyThrough(c.Nodes, node, stop, thaw) {
-		voids = append(voids, fmt.Sprintf("%s was not Ready through the freeze from %s to %s", node, stop, thaw))
+	stop, thaw := c.Steps["stop"], c.Steps["thaw"]
+	if stop.IsZero() || thaw.IsZero() {
+		voids = append(voids, "marks.tsv lacks the freeze's stop or thaw")
+	} else if !readyThrough(c.Nodes, node, stop, thaw) {
+		voids = c.missing(voids, c.sawReady(node, false, time.Time{}, thaw), fmt.Sprintf("%s was not Ready through the freeze from %s to %s", node, stop, thaw))
 	}
 	return start, release, voids
+}
+
+// missing adds why, a part of the setup that the watches do not show, to
+// voids. When a watch stopped it does so only if one saw that the part did
+// not hold; WholeRecords is void for the rest.
+func (c Cut) missing(voids []string, saw bool, why string) []string {
+	if !c.Whole && !saw {
+		return voids
+	}
+	return append(voids, why)
+}
+
+// sawReady reports whether a version of node received from from until to
+// was Ready, or not Ready if ready is false.
+func (c Cut) sawReady(node string, ready bool, from, to time.Time) bool {
+	return slices.ContainsFunc(c.Nodes, func(n Seen[corev1.Node]) bool {
+		return n.Object.Name == node && n.Type != "DELETED" && within(n.At, from, to) && isReady(n.Object) == ready
+	})
+}
+
+// late reports whether the variant's API step was seen, but only after
+// the release.
+func (c Cut) late(node string, release time.Time) bool {
+	switch c.Variant {
+	case "cut":
+		return !c.deleted(1).Before(release)
+	case "force-delete", "pod":
+		return c.forced(release, time.Time{})
+	}
+	return slices.ContainsFunc(c.Nodes, func(n Seen[corev1.Node]) bool {
+		switch {
+		case n.Object.Name != node || n.At.Before(release):
+			return false
+		case c.Variant == "node-deleted":
+			return n.Type == "DELETED"
+		}
+		return c.Variant == "out-of-service" && outOfService(n.Object)
+	})
+}
+
+func outOfService(n corev1.Node) bool {
+	return slices.ContainsFunc(n.Spec.Taints, func(t corev1.Taint) bool { return t.Key == corev1.TaintNodeOutOfService })
 }
 
 // F02Precondition judges f02-precondition: the run can be judged, as
@@ -327,7 +371,7 @@ func F02Precondition(c Cut) g1.Observation {
 	if !slices.Contains([]string{"cut", "force-delete", "node-deleted", "out-of-service"}, c.Variant) {
 		voids = append(voids, fmt.Sprintf("unknown variant %q", c.Variant))
 	} else if why := c.stepDone(node, start, release); why != "" {
-		voids = append(voids, why)
+		voids = c.missing(voids, c.late(node, release), why)
 	}
 	return g1.NewObservation("f02-precondition", nil, voids)
 }
