@@ -190,14 +190,14 @@ func TestM05Schedule(t *testing.T) {
 			cs["c3"] = c
 			return steps
 		}, "c3 did not land"},
-		{"c3 landed 10 s after its trigger", func(steps []step, cs map[string]call) []step {
-			cs["c3"].sip[1].at = sec(30)
+		{"c3 landed 12 s after its trigger, c5's BYE 25 s before the cutoff", func(steps []step, cs map[string]call) []step {
+			cs["c3"].sip[1].at, cs["c5"].sip[1].at = sec(32), sec(15)
 			return steps
 		}, ""},
-		{"c3 landed 11 s after its trigger", func(steps []step, cs map[string]call) []step {
-			cs["c3"].sip[1].at = sec(31)
+		{"c3 landed 12 s after its trigger, c5's BYE 26 s before the cutoff", func(steps []step, cs map[string]call) []step {
+			cs["c3"].sip[1].at, cs["c5"].sip[1].at = sec(32), sec(14)
 			return steps
-		}, "more than 10s after"},
+		}, "not within 25s before the cutoff"},
 		{"a step that acted before its trigger", func(steps []step, cs map[string]call) []step {
 			steps[3].action = sec(14)
 			return steps
@@ -215,7 +215,7 @@ func TestM05Schedule(t *testing.T) {
 		}
 		hold := []gatefault.HoldEvent{{At: sec(39), What: "hit gate/request-read"}, {At: sec(41), What: "released gate/request-read"}}
 		missed2, late2 := timeC2(cs["c2"], td)
-		missed3, late3 := timeC3(steps, cs["c3"], hold, td)
+		missed3, late3 := timeC3(cs["c3"], hold, td)
 		missed5, late5 := timeC5(cs["c5"], td)
 		got := slices.Concat(missed2, late2, missed3, late3, missed5, late5)
 		for _, r := range schedule(steps).Reasons {
@@ -290,8 +290,8 @@ func TestM05Cutoff(t *testing.T) {
 		{"no hit", sec(21), hold[1:], "not inside the hold"},
 		{"another point's hold", sec(21), []gatefault.HoldEvent{{At: sec(20), What: "hit gate/offer-admitted"}, hold[1]}, "not inside the hold"},
 	} {
-		steps, cs, _ := scheduled()
-		missed, late := timeC3(steps, cs["c3"], tc.hold, tc.td)
+		_, cs, _ := scheduled()
+		missed, late := timeC3(cs["c3"], tc.hold, tc.td)
 		want(t, tc.name, "m05-c3-refused", g1.NewObservation("m05-c3-refused", nil, slices.Concat(missed, late)), "void", tc.void)
 	}
 }
