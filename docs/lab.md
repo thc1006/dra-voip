@@ -403,12 +403,14 @@ LAB_HOST=<lab-host> hack/lab/lab.sh run down
 are reverted. It then loads the lab's nftables table again, which the snapshots do not
 hold, compares the cluster's health with the snapshot's and clears a needs-revert mark.
 The G0b suites and the G1 lab run revert by themselves. So does the G3 runner,
-except after a check with `-keep-failed` that is not PASS: it then prints the revert command,
-and no G3 attempt starts until the lab is reverted. It still reverts the lab when the check
-was canceled, when the last variant stopped before its install, or when the runner itself
-failed or could not keep the lab. `g0run lab` refuses a kept lab too, but d11.sh, g2path.sh,
-m04lab.sh and `labctl suite` revert it. Use `-keep-failed` only for a check that someone
-watches, as other jobs on the lab host may wait until the lab is reverted.
+except after a check with `-keep-failed` that is not PASS: it then prints the revert command.
+Until the lab is reverted no G3 attempt starts, and one already running leaves the lab as it
+is. The runner still reverts the lab when the check was canceled, when the last variant
+stopped before its install, or when the runner itself failed or could not mark the lab as
+kept.
+`g0run lab` refuses a kept lab too, but d11.sh, g2path.sh, m04lab.sh and `labctl suite`
+revert it. Use `-keep-failed` only for a check that someone watches, as other jobs on the
+lab host may wait until the lab is reverted.
 
 `rebuild` starts from the whole running lab of the current build, and with `-times N`
 runs N cycles of `down`, a check that nothing of the lab is left, `up` and the base

@@ -2199,7 +2199,8 @@ func TestLabKeepFailed(t *testing.T) {
 
 // fakeLab makes a lab with build b1, whose labctl and F03 driver write
 // what ran to calls, and changes to a repository with the driver, which
-// also runs the shell command driver. It returns the lab's state.
+// also runs the shell command driver, and a g3.sh that runs the script
+// g3-STEP of the state, if any. It returns the lab's state.
 func fakeLab(t *testing.T, driver string) string {
 	t.Helper()
 	root, state := t.TempDir(), t.TempDir()
@@ -2212,7 +2213,7 @@ func fakeLab(t *testing.T, driver string) string {
 	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(state, "bin", "current", "labctl"):      "#!/bin/sh\necho \"$1\" >>" + calls + "\n",
 		filepath.Join(state, "current"):                       "b1\n",
-		filepath.Join(root, "hack", "lab", "g3.sh"):           "#!/bin/sh\n",
+		filepath.Join(root, "hack", "lab", "g3.sh"):           "#!/bin/sh\n[ ! -e " + state + "/g3-$1 ] || . " + state + "/g3-$1\n",
 		filepath.Join(root, "test", "e2e", "g3", "f02lab.sh"): "#!/bin/sh\necho driver >>" + calls + "\n" + driver + "\n",
 	})
 	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "t"}} {
@@ -2302,6 +2303,51 @@ func TestLabKept(t *testing.T) {
 	labfake.WriteFiles(t, map[string]string{filepath.Join(state, "builds", "b1", "needs-revert"): "x"})
 	if err := l.kept(); err != nil {
 		t.Errorf("kept() with a mark that cannot be read = %v, want nil", err)
+	}
+}
+
+// A lab that another attempt kept after this one began is not reverted:
+// not after the preflight, when the attempt ends without a plan, nor by
+// setup or end.
+func TestLabKeptSince(t *testing.T) {
+	state, stage, ev := fakeLab(t, ""), t.TempDir(), t.TempDir()
+	head, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark := labctl.NeedsRevert{Schema: 1, RunID: "g3-x", Reason: keptReason + "x", At: time.Now()}
+	b, err := json.Marshal(mark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		filepath.Join(state, "mark"):         string(b),
+		filepath.Join(state, "g3-preflight"): "cp " + state + "/mark " + state + "/builds/b1/needs-revert\n",
+		filepath.Join(stage, "dra-voip-node-faults.buildinfo"): "\tbuild\t-tags=dravoip_faults\n\tbuild\tvcs.revision=" +
+			strings.TrimSpace(string(head)) + "\n\tbuild\tvcs.modified=false\n",
+	}
+	for _, n := range g1.StageImages {
+		if strings.HasSuffix(n, ".json") {
+			files[filepath.Join(stage, n)] = `{"upstream": {"commit": "` + strings.TrimSpace(string(head)) + `"}}`
+		}
+	}
+	labfake.WriteFiles(t, files)
+	l := &labRun{state: state, stage: stage}
+	var stderr bytes.Buffer
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=" + stage, "-lab-state=" + state, "-purpose=formal", "F03"}
+	if got := run(t.Context(), args, io.Discard, &stderr); got != 1 || !strings.Contains(stderr.String(), l.revertCmd()) {
+		t.Errorf("run(%q) = %d, %q; want 1 and the revert command", args, got, stderr.String())
+	}
+	if entries, _ := os.ReadDir(ev); len(entries) != 0 {
+		t.Errorf("the refused attempt left %d entries in the evidence directory", len(entries))
+	}
+	for name, err := range map[string]error{"setup": l.setup(t.Context(), &g1.VariantRun{}, ev), "end": l.end(t.Context(), ev)} {
+		if err == nil || !strings.Contains(err.Error(), l.revertCmd()) {
+			t.Errorf("%s on a kept lab = %v, want the revert command", name, err)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(state, "calls")); len(b) != 0 {
+		t.Errorf("labctl ran %q on a kept lab", b)
 	}
 }
 
