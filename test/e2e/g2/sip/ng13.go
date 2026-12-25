@@ -164,6 +164,7 @@ func NG13(r Run) (obs []g1.Observation, notes []string) {
 	if c.Refused != "" {
 		sip = append(sip, c.Refused)
 	}
+	sip = append(sip, r.byeKept(c)...)
 	sip = slices.Concat(sip, passedOn(r.Bridge, kam, bSIP, c.ID, cs), timerFree(r.Bridge, c.ID))
 	lost := c.Lost
 	if _, ok := firstSIP(r.Bridge, aSIP, kam, c.ID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "BYE" }); !ok {
