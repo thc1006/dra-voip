@@ -95,6 +95,7 @@ func TestReleaseContainerfiles(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Fatalf("Containerfiles %q, %v", files, err)
 	}
+	files = append(files, "../../../../cmd/Containerfile")
 	slices.Sort(files)
 	for _, f := range files {
 		b, err := os.ReadFile(f)

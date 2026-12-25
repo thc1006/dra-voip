@@ -27,7 +27,9 @@
 # all is the G0 images. The Go images build from an export of HEAD with its
 # modules vendored, without a network, and are tagged with HEAD's commit;
 # their label dra-voip.upstream.version is HEAD's highest tag vX.Y.Z, or
-# the commit when it has none.
+# the commit when it has none. cmd/Containerfile compiles the commands of
+# all the Go images asked for in one build, whose log starts each image's;
+# if it fails, no image is built.
 # rtpengine-26.3 is RTPengine mr26.3.1.8, built from images/rtpengine.
 # CONTAINER_RUNTIME selects podman (default) or docker; CI runs both.
 
@@ -403,21 +405,41 @@ export_head() {
   (cd "$src" && go mod vendor)
 }
 
+# compile NAME... compiles the commands of the Go images NAME into src/out,
+# from which each image copies its own.
+compile() {
+  local start=$SECONDS
+  echo "compiling $*" >&2
+  set -m
+  (
+    # --output needs BuildKit, docker's default only since 23.0.
+    DOCKER_BUILDKIT=1 "$runtime" build "${limits[@]}" --build-arg JOBS=8 --no-cache --network none --build-arg "NAMES=$*" \
+      --output "type=local,dest=$src/out" -f "$src/cmd/Containerfile" "$src" 2>&1 |
+      tee "$src/compile.log" >&2
+  ) </dev/null &
+  step=$!
+  set +m
+  wait "$step" || { echo "failed, log in $src/compile.log" >&2; exit 1; }
+  step=
+  echo "compiled $* in $((SECONDS - start))s" >&2
+}
+
 build() {
   local name=$1 start=$SECONDS image=localhost/dra-voip/$1:${tags[$1]} id
-  local ctx=$root/images/$1 file=$root/images/$1/Containerfile args=() of='' pin=''
+  local ctx=$root/images/$1 file=$root/images/$1/Containerfile args=(--build-arg JOBS=8) of='' pin=''
   if go_image "$name"; then
-    ctx=$src file=$src/images/$name/Containerfile
+    ctx=$src/out file=$src/images/$name/Containerfile
     args=(--no-cache --network none --build-arg "COMMIT=$commit" --build-arg "VERSION=$version")
   fi
   if [[ -n ${variants[$name]:-} ]]; then
     read -r of pin <<<"${variants[$name]}"
     ctx=$root/images/$of file=$root/images/$of/Containerfile
-    args=(--build-arg "RTPENGINE_VERSION=${tags[$name]}" --build-arg "RTPENGINE_COMMIT=$pin")
+    args+=(--build-arg "RTPENGINE_VERSION=${tags[$name]}" --build-arg "RTPENGINE_COMMIT=$pin")
   fi
   echo "building $image" >&2
   attempt=$(mktemp "$out/$name.$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
   chmod "$(printf %o $((0666 & ~0$(umask))))" "$attempt"
+  if go_image "$name"; then cat "$src/compile.log" >"$attempt"; fi
   # Built untagged and tagged only after the smoke test, so a failed attempt
   # or one built at the same time elsewhere cannot change what is tested and
   # recorded.
@@ -425,9 +447,9 @@ build() {
   # control keeps the terminal as stdin, where a background group would stop.
   set -m
   (
-    "$runtime" build "${limits[@]}" --build-arg JOBS=8 "${args[@]}" --iidfile "$attempt.iid" \
+    "$runtime" build "${limits[@]}" "${args[@]}" --iidfile "$attempt.iid" \
       -f "$file" "$ctx" 2>&1 |
-      tee "$attempt" >&2
+      tee -a "$attempt" >&2
   ) </dev/null &
   step=$!
   set +m
@@ -484,13 +506,15 @@ done
 
 check_shared_inputs
 mkdir -p "$out"
-src=
+src='' go=()
 for name in "${names[@]}"; do
-  if go_image "$name" && [[ -z $src ]]; then export_head; fi
+  if go_image "$name"; then go+=("$name"); fi
 done
+if ((${#go[@]})); then export_head; fi
 trap fail_attempt EXIT
 trap 'on_signal 143' TERM
 trap 'on_signal 130' INT
+if ((${#go[@]})); then compile "${go[@]}"; fi
 for name in "${names[@]}"; do
   build "$name"
 done

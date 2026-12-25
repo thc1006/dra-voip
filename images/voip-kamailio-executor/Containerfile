@@ -13,25 +13,12 @@
 # limitations under the License.
 
 # voip-kamailio-executor. Build with
-# hack/build-images.sh voip-kamailio-executor, from an export of HEAD with
-# vendored modules and no network.
+# hack/build-images.sh voip-kamailio-executor, which compiles the command
+# with cmd/Containerfile.
 
-ARG GO_IMAGE=docker.io/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
 ARG BASE=gcr.io/distroless/static-debian13:latest@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a
 # sha256 of sbom.txt, the binary's go version -m.
 ARG SBOM_SHA256=97827ddb3d3fc25dd24cb5a33ef7a95a9ca6c4c2d36f66056e67d5d23badb95f
-
-FROM ${GO_IMAGE} AS build
-ARG JOBS
-ARG SBOM_SHA256
-WORKDIR /src
-COPY . .
-RUN CGO_ENABLED=0 GOFLAGS=-mod=vendor GOTOOLCHAIN=local go build -p "${JOBS}" -trimpath -o /out/voip-kamailio-executor ./cmd/voip-kamailio-executor \
- && cd /out && go version -m voip-kamailio-executor > sbom.txt \
- && sum=$(sha256sum < sbom.txt) \
- && if [ "${sum%% *}" != "${SBOM_SHA256}" ]; then \
-      echo "sbom.txt has sha256 ${sum%% *}, not SBOM_SHA256 ${SBOM_SHA256}" >&2; exit 1; \
-    fi
 
 FROM ${BASE}
 ARG BASE
@@ -43,6 +30,6 @@ LABEL dra-voip.base="${BASE}" \
       dra-voip.upstream.version="${VERSION}" \
       dra-voip.upstream.commit="${COMMIT}" \
       org.opencontainers.image.source="https://github.com/thc1006/dra-voip"
-COPY --from=build /out/sbom.txt /usr/share/dra-voip/build-inputs/sbom.txt
-COPY --from=build /out/voip-kamailio-executor /usr/local/bin/voip-kamailio-executor
+COPY voip-kamailio-executor.sbom.txt /usr/share/dra-voip/build-inputs/sbom.txt
+COPY voip-kamailio-executor /usr/local/bin/voip-kamailio-executor
 ENTRYPOINT ["/usr/local/bin/voip-kamailio-executor"]
