@@ -130,6 +130,30 @@ func TestAway(t *testing.T) {
 	}
 }
 
+// A released block fails the variant. A setup that did not hold makes it
+// INVALID.
+func TestJudgeD07Released(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(r *Recovery)
+		want   runjson.VerdictValue
+	}{
+		{"published without a taint", func(r *Recovery) { r.Slices = append(r.Slices, tainted("11", "")) }, "FAIL"},
+		{"Available again", func(r *Recovery) { r.Record = append(r.Record, blockState(3, blockA, "Available")) }, "FAIL"},
+		{"setup did not hold", func(r *Recovery) {
+			r.Setup, r.Slices = "state.db kept its SHA-256", append(r.Slices, tainted("11", ""))
+		}, "INVALID"},
+	} {
+		r := recovered()
+		r.Restarted = false
+		c.change(&r)
+		v := VariantRun{Observations: []Observation{Away(r), FailClosed(r)}}
+		if v.Judge(); v.Verdict.Value != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, v.Verdict.Value, v.Verdict.Reasons, c.want)
+		}
+	}
+}
+
 // TestJudgeD07NotBack judges a corrupt variant whose dra-voip-node never
 // came back, so nothing after it was quarantined, released or exited.
 func TestJudgeD07NotBack(t *testing.T) {
