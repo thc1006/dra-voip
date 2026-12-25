@@ -77,6 +77,7 @@ func runFailed(why string, others ...runjson.SmokeCheck) func(*runjson.Run) {
 func TestM07(t *testing.T) {
 	two := m07Dialog("c1", "1001:claim-1:e1:") + m07Dialog("c2", "1002:claim-2:e2:")
 	one := m07Dialog("c2", "1002:claim-2:e2:")
+	noDRA := strings.ReplaceAll(two, "dra: ", "x: ")
 	const killed, listed = "kill\t1010\nsigterm\t1010\n", "kill\t1010\nsigterm\t1010\nready\t1030\nlisted\t1031\n"
 	const noBYE = "execution/call: 10.77.0.21:5060 got no 200 for the BYE: not within 2m30s"
 	lost := runjson.SmokeCheck{Name: "sip bye answered", Error: "no 200 from 10.77.0.10:5060 to 10.77.0.21:5060 for the caller's BYE"}
@@ -131,7 +132,7 @@ func TestM07(t *testing.T) {
 			runFailed(noBYE, runjson.SmokeCheck{Name: "sip bye answered", Error: "no BYE from 10.77.0.21:5060 to 10.77.0.10:5060"}), "holds holds holds void void void"},
 		{"the call ended early after the listing", restarted, two, two, listed, 1060, nil, "holds holds fail holds holds holds"},
 		{"the second listing failed", restarted, two, "error: 500", listed, 1120, nil, "holds holds holds void holds holds"},
-		{"listed between the BYE and the delete", restarted, two, strings.ReplaceAll(two, "dra: ", "x: "), listed, 1031, nil, "holds holds fail void holds holds"},
+		{"listed between the BYE and the delete", restarted, two, noDRA, listed, 1031, nil, "holds holds fail void holds holds"},
 		{"Ready and then not", m07Pods("p1", "False", 1), two, two, listed, 1120, nil, "holds void holds holds holds holds"},
 		{"Ready and then restarted again", m07Pods("p1", "False", 2), two, two, listed, 1120, nil, "holds fail holds holds holds holds"},
 		{"the call ended before the restart", restarted, two, one, listed, 1005, nil, "holds holds void void void void"},
@@ -164,6 +165,9 @@ func TestM07(t *testing.T) {
 		{"container not started again", m07Pods("p1", "False", 0), two, "", killed, 1120, nil, "holds fail holds void void void"},
 		{"Ready after the wait", restarted, two, "", killed, 1120, nil, "holds void holds void void void"},
 		{"no dialog before", restarted, "", two, listed, 1120, nil, "holds holds holds void holds holds"},
+		{"no dra in either listing", restarted, noDRA, noDRA, listed, 1120, nil, "holds holds holds void holds holds"},
+		{"no dra in the first listing", restarted, noDRA, two, listed, 1120, nil, "holds holds holds void holds holds"},
+		{"a dialog lost and no dra", restarted, noDRA, "", listed, 1120, nil, "holds holds holds fail holds holds"},
 		{"no listing before the kill", m07Pods("p1", "False", 1), "error: 500", "", killed, 1120, nil, "holds fail holds void void void"},
 		{"only the listing before the kill failed", restarted, "error: 500", two, listed, 1120, nil, "holds holds holds void holds holds"},
 		{"Kamailio's Pods cut", `{"items": [`, two, one, listed, 1120, nil, "holds void holds fail holds holds"},
