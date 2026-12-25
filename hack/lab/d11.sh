@@ -408,36 +408,8 @@ fi
 capture after
 if [[ $variant == starting || $variant == serving ]]; then
   log "C6: a Pod made as voip-controller, its claim given relay-1's device"
-  # The test identity that writes a claim's allocation (D02's).
-  k apply -f - >>"$out/steps.txt" <<'EOF'
-apiVersion: v1
-kind: ServiceAccount
-metadata: {name: e2e-allocation-writer, namespace: default}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata: {name: e2e-allocation-writer}
-rules:
-- {apiGroups: [resource.k8s.io], resources: [resourceclaims/status], verbs: [get, update, patch]}
-- {apiGroups: [resource.k8s.io], resources: [resourceclaims/binding], verbs: [update, patch]}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata: {name: e2e-allocation-writer}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: e2e-allocation-writer}
-subjects: [{kind: ServiceAccount, name: e2e-allocation-writer, namespace: default}]
-EOF
-  k get pod -n voip-ns1 relay-1 -o json | jq '{apiVersion, kind, metadata: {name: "relay-new", namespace: "voip-ns1"}, spec: (.spec | .nodeName = "worker-a")}' >"$out/relay-new.json"
-  k --as system:serviceaccount:dra-voip-system:voip-controller create -f "$out/relay-new.json"
-  wait_for 60 'k get pod -n voip-ns1 relay-new -o "jsonpath={.status.resourceClaimStatuses[0].resourceClaimName}" | grep -q .'
-  nclaim=$(k get pod -n voip-ns1 relay-new -o jsonpath='{.status.resourceClaimStatuses[0].resourceClaimName}')
-  k get resourceclaim -n voip-ns1 "$claim" -o json |
-    jq --arg uid "$(k get pod -n voip-ns1 relay-new -o jsonpath='{.metadata.uid}')" \
-      '{status: {allocation: .status.allocation, reservedFor: [{resource: "pods", name: "relay-new", uid: $uid}]}}' >"$out/c6-patch.json"
-  # RBAC applies the binding a moment after its create.
-  wait_for 30 'k auth can-i patch resourceclaims.resource.k8s.io --subresource status -n voip-ns1 --as system:serviceaccount:default:e2e-allocation-writer'
-  k --as system:serviceaccount:default:e2e-allocation-writer patch -n voip-ns1 resourceclaim "$nclaim" --subresource status --type merge --patch-file "$out/c6-patch.json"
-  k get resourceclaim -n voip-ns1 "$nclaim" -o json >"$out/after/c6-claim.json"
+  take_block voip-ns1 relay-1 relay-new
+  claim voip-ns1 relay-new >"$out/after/c6-claim.json"
   nuid=$(jq -r .metadata.uid "$out/after/c6-claim.json")
   wait_for 120 'events prepare-result "$nuid"' || true
   probe "$nuid" >"$out/after/c6-files.txt"

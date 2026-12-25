@@ -331,6 +331,42 @@ g2_relay() {
   wait_for 120 'candidate "${uids[$p]}"'
 }
 
+# take_block NS POD NEW makes Pod NEW in NS as voip-controller, with
+# POD's spec on POD's node, and gives NEW's claim the allocation of POD's,
+# which D02's test identity writes. OUT keeps NEW.json and NEW-patch.json.
+take_block() {
+  local n=$1 p=$2 new=$3 writer=system:serviceaccount:default:e2e-allocation-writer uid
+  k apply -f - <<'EOF' || return
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: e2e-allocation-writer, namespace: default}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: e2e-allocation-writer}
+rules:
+- {apiGroups: [resource.k8s.io], resources: [resourceclaims/status], verbs: [get, update, patch]}
+- {apiGroups: [resource.k8s.io], resources: [resourceclaims/binding], verbs: [update, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: e2e-allocation-writer}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: e2e-allocation-writer}
+subjects: [{kind: ServiceAccount, name: e2e-allocation-writer, namespace: default}]
+EOF
+  k get pod -n "$n" "$p" -o json |
+    jq --arg new "$new" '{apiVersion, kind, metadata: {name: $new, namespace: .metadata.namespace}, spec}' >"$out/$new.json" || return
+  k --as system:serviceaccount:dra-voip-system:voip-controller create -f "$out/$new.json" || return
+  wait_for 60 'claim "$n" "$new" | jq -e .metadata.uid' || return
+  uid=$(k get pod -n "$n" "$new" -o jsonpath='{.metadata.uid}') || return
+  claim "$n" "$p" | jq --arg new "$new" --arg uid "$uid" \
+    '{status: {allocation: .status.allocation, reservedFor: [{resource: "pods", name: $new, uid: $uid}]}}' >"$out/$new-patch.json" || return
+  # RBAC applies the binding a moment after its create.
+  wait_for 30 'k auth can-i patch resourceclaims.resource.k8s.io --subresource status -n "$n" --as "$writer"' || return
+  k --as "$writer" patch -n "$n" resourceclaim "$(claim "$n" "$new" | jq -r .metadata.name)" \
+    --subresource status --type merge --patch-file "$out/$new-patch.json"
+}
+
 # g2_relays starts relay-1 on worker-a and relay-2 on worker-b.
 g2_relays() {
   log "the relays"

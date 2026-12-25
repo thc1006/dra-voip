@@ -15,7 +15,8 @@
 # limitations under the License.
 
 # lib_test.sh checks lib.sh's node_restart against a fake kubectl,
-# state_db against a fake ssh, g2cfg_sha256, and g2_call's exit status.
+# state_db against a fake ssh, g2cfg_sha256, take_block, and g2_call's exit
+# status.
 
 set -o errexit -o nounset -o pipefail
 
@@ -34,7 +35,9 @@ echo b1 >"$T/state/current"
 # pod/old with old.log until a delete, pod/new with new.log after it.
 # The files nopod, nodelete and kept make the Pod missing, the delete
 # fail, and the delete leave the old Pod in place; with late, the new Pod
-# shows only from the third read after the delete.
+# shows only from the third read after the delete. In namespace ns, Pod
+# P's claim is claim-P, with allocation b-claim-P; nopatch makes the
+# patch fail.
 cat >"$T/bin/kubectl" <<'SH'
 #!/bin/bash
 shift 3
@@ -56,6 +59,13 @@ case $* in
   [[ -e $T/kept ]] || touch "$T/deleted" ;;
 "logs -n dra-voip-system pod/old") cat "$T/old.log" ;;
 "logs -n dra-voip-system pod/new") cat "$T/new.log" ;;
+"get pod -n ns relay-1 -o json") echo '{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "relay-1", "namespace": "ns", "uid": "u1"}, "spec": {"nodeName": "worker-a"}}' ;;
+"get pod -n ns relay-new -o jsonpath={.metadata.uid}") echo u2 ;;
+"get -n ns pod "*ClaimName}) echo "claim-$5" ;;
+"get -n ns resourceclaim -o json claim-"*)
+  echo "{\"metadata\": {\"name\": \"${*: -1}\", \"uid\": \"c\"}, \"status\": {\"allocation\": \"b-${*: -1}\"}}" ;;
+"apply -f -" | "auth can-i "* | "--as system:serviceaccount:dra-voip-system:voip-controller create -f $T/out/relay-new.json") ;;
+"--as system:serviceaccount:default:e2e-allocation-writer patch -n ns resourceclaim claim-relay-new --subresource status "*) [[ ! -e $T/nopatch ]] ;;
 "get relayepochs -o json" | "get endpointownerships -o json") echo '{}' ;;
 *) exit 1 ;;
 esac
@@ -142,6 +152,16 @@ for f in $'a\nb\n' $'a\nb' $'a\nb\n\n'; do
   printf %s "$f" >"$T/g2.cfg"
   [[ $(g2cfg_sha256 "$T/g2.cfg") == "$(printf 'a\nb' | sha256sum | cut -d' ' -f1)" ]] || fail "g2cfg_sha256 of ${f@Q}"
 done
+
+# relay-new gets relay-1's spec, and its claim relay-1's allocation.
+take_block ns relay-1 relay-new || fail "take_block returned $?"
+grep -q 'patch -n ns resourceclaim claim-relay-new ' "$T/calls" || fail "take_block patched no claim"
+[[ $(jq -c '[.metadata, .spec]' "$T/out/relay-new.json") == '[{"name":"relay-new","namespace":"ns"},{"nodeName":"worker-a"}]' ]] ||
+  fail "relay-new.json is $(cat "$T/out/relay-new.json")"
+[[ $(jq -c . "$T/out/relay-new-patch.json") == '{"status":{"allocation":"b-claim-relay-1","reservedFor":[{"resource":"pods","name":"relay-new","uid":"u2"}]}}' ]] ||
+  fail "relay-new-patch.json is $(cat "$T/out/relay-new-patch.json")"
+touch "$T/nopatch"
+take_block ns relay-1 relay-new && fail "take_block returned 0 when its patch failed"
 
 # g2_call keeps g0run's exit status when a read after the call fails, as
 # the fake's reads of the SetAuthorities do, under errexit.
