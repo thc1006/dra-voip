@@ -250,15 +250,18 @@ func TestRebuildInputs(t *testing.T) {
 		name      string
 		baseImage bool // given with -base-image
 		flannel   bool // in the cache
+		refetch   bool // and downloaded again by up
 		m01       bool
 		host      []string
 		downloads []string
 	}{
-		{"cached base image", false, false, true,
+		{"cached base image", false, false, false, true,
 			[]string{"base-image", "labctl", "resp", "probe", "g0run", "rtpengine"}, append([]string{"flannel-manifest"}, pinned...)},
-		{"base image file and cached manifest", true, true, true,
+		{"base image file and cached manifest", true, true, false, true,
 			[]string{"base-image", "flannel-manifest", "labctl", "resp", "probe", "g0run", "rtpengine"}, pinned},
-		{"without -m01", false, false, false,
+		{"cached manifest downloaded again", true, true, true, true,
+			[]string{"base-image", "labctl", "resp", "probe", "g0run", "rtpengine"}, append(slices.Clone(pinned), "flannel-manifest")},
+		{"without -m01", false, false, false, false,
 			[]string{"base-image", "labctl", "resp", "probe", "rtpengine"}, append([]string{"flannel-manifest"}, pinned...)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -272,11 +275,20 @@ func TestRebuildInputs(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			p, _ := cacheFile(flannelFile(v))
 			if c.flannel {
-				p, _ := cacheFile(flannelFile(v))
 				if err := os.WriteFile(p, []byte("manifest"), 0o600); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if c.refetch {
+				// A phase of up puts a new file in place, as download does.
+				upPhases = append([]upPhase{{"boot-files", func(context.Context, *upRun) error {
+					if err := os.WriteFile(p+".download", []byte("manifest"), 0o600); err != nil {
+						return err
+					}
+					return os.Rename(p+".download", p)
+				}}}, upPhases...)
 			}
 			recs, err := Rebuild(t.Context(), e, o)
 			if err != nil || len(recs) != 1 {

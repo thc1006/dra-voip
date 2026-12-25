@@ -197,7 +197,7 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 	var prev lab.BuildRecord
 	r.PrevBuildSHA256 = r.fileSHA256("previous build.json", filepath.Join(buildDir(e.StateDir, r.PrevBuildID), "build.json"), &prev)
 	r.PrevControlPlane = controlPlaneImages(prev)
-	hostFiles, downloads := inputSources(o)
+	hostFiles, downloads, cache := inputSources(o)
 
 	start := e.Now()
 	step := func(name string, f func() error) bool {
@@ -247,6 +247,13 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 	if reachedUp {
 		// Hashed only now, so that the timed cycle does not read them.
 		for _, in := range hostFiles {
+			// Up downloads a cached file again when its hash is wrong.
+			if c, ok := cache[in.Name]; ok {
+				if fi, err := os.Stat(in.File); err == nil && !os.SameFile(c.before, fi) {
+					downloads = append(downloads, c.download)
+					continue
+				}
+			}
 			in.SHA256, in.File = r.fileSHA256("input "+in.Name, in.File), filepath.Base(in.File)
 			r.HostInputs = append(r.HostInputs, in)
 		}
@@ -260,20 +267,34 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 	return r, nil
 }
 
+// cachedInput is a file of ~/.cache/dra-voip-lab that a cycle takes from
+// the lab host: before is the file before the cycle, and download how the
+// cycle records it if up downloads it again.
+type cachedInput struct {
+	before   os.FileInfo
+	download Input
+}
+
 // inputSources returns the inputs of a cycle of o: the files on the lab
 // host, with File their path, and the downloads at the pinned versions. Up
 // keeps the base image and the flannel manifest once downloaded, so
-// whether they are files depends on the host before the cycle. The image
-// archives come from the build record.
-func inputSources(o RebuildOptions) (files, downloads []Input) {
+// whether they are files depends on the host before the cycle; cache maps
+// the name of each such file to its cachedInput. The image archives come
+// from the build record.
+func inputSources(o RebuildOptions) (files, downloads []Input, cache map[string]cachedInput) {
 	v := versions()
+	cache = map[string]cachedInput{}
 	cached := func(file string, d Input) {
 		p, err := cacheFile(file)
-		if _, serr := os.Stat(p); err != nil || errors.Is(serr, fs.ErrNotExist) {
+		fi, serr := os.Stat(p)
+		if err != nil || errors.Is(serr, fs.ErrNotExist) {
 			downloads = append(downloads, d)
 			return
 		}
 		files = append(files, Input{Name: d.Name, File: p})
+		if serr == nil {
+			cache[d.Name] = cachedInput{fi, d}
+		}
 	}
 	if o.Up.BaseImage != "" {
 		files = append(files, Input{Name: "base-image", File: o.Up.BaseImage})
@@ -301,7 +322,7 @@ func inputSources(o RebuildOptions) (files, downloads []Input) {
 		Input{Name: "control-plane-images", Version: v.Kubernetes},
 		Input{Name: "kamailio", Version: kamailiocfg.Image},
 		Input{Name: "flannel", Version: v.FlannelImage},
-		Input{Name: "flannel-cni-plugin", Version: v.FlannelCNIImage})
+		Input{Name: "flannel-cni-plugin", Version: v.FlannelCNIImage}), cache
 }
 
 // m01RunID and m01G0run make the run ID of an M01 and run its g0run;
