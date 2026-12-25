@@ -84,6 +84,12 @@ fail() {
   exit 1
 }
 
+# keep FILE COMMAND... writes COMMAND's output to FILE once it succeeds, so
+# that a file with that name is whole.
+keep() {
+  "${@:2}" >"$1.tmp" && mv "$1.tmp" "$1"
+}
+
 # wait_for SECONDS WHAT COMMAND... runs COMMAND every 2 s until it succeeds.
 wait_for() {
   local end=$((SECONDS + $1))
@@ -155,15 +161,16 @@ controller() {
 # Pods and Leases, every Pod, the relay ledgers, the Relays, the RelayEpochs,
 # the slices, the BlockQuarantines and the ResourceClaims.
 cluster_state() {
-  controller >"$out/controller-$1.json"
-  "${kubectl[@]}" get leases -n dra-voip-system -o json >"$out/leases-$1.json"
-  "${kubectl[@]}" get pods -A -o json >"$out/relays-$1.json"
-  "${kubectl[@]}" get configmaps -A --field-selector metadata.name=voip-relays-ledger -o json >"$out/ledgers-$1.json"
-  "${kubectl[@]}" get relays -A -o json >"$out/relayobjects-$1.json"
+  local k
+  keep "$out/controller-$1.json" controller
+  keep "$out/leases-$1.json" "${kubectl[@]}" get leases -n dra-voip-system -o json
+  keep "$out/relays-$1.json" "${kubectl[@]}" get pods -A -o json
+  keep "$out/ledgers-$1.json" "${kubectl[@]}" get configmaps -A --field-selector metadata.name=voip-relays-ledger -o json
+  keep "$out/relayobjects-$1.json" "${kubectl[@]}" get relays -A -o json
   for k in relayepochs resourceslices blockquarantines; do
-    "${kubectl[@]}" get "$k" -o json >"$out/$k-$1.json"
+    keep "$out/$k-$1.json" "${kubectl[@]}" get "$k" -o json
   done
-  "${kubectl[@]}" get resourceclaims -A -o json >"$out/resourceclaims-$1.json"
+  keep "$out/resourceclaims-$1.json" "${kubectl[@]}" get resourceclaims -A -o json
 }
 
 # add_relay NS NAME NODE asks for relay NAME in NS, on NODE if not empty,
