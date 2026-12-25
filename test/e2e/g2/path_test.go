@@ -20,11 +20,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -214,12 +216,19 @@ func TestJudgments(t *testing.T) {
 	r.journal[0].CallID, r.journal[1].CallID = "c2", "c2"
 	dir := r.write(t)
 	// relay-1 drained; g2path.sh kept relay-2's journal and Kamailio's Pod.
-	for name, b := range map[string]string{"ng-relay-2.journal": "j2" + strings.Repeat("\x00", 1<<20), "kamailio-pod-at-call.json": "{}"} {
+	for name, b := range map[string]string{"ng-relay-2.journal": "j2" + strings.Repeat("\x00", 1<<20) + "x", "kamailio-pod-at-call.json": "{}"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	call := filepath.Join(dir, "call")
+	// An earlier judgment's copy leaves nothing in the holes.
+	if err := os.Mkdir(filepath.Join(call, "g2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(call, "g2/ng-relay-2.journal"), bytes.Repeat([]byte("y"), 1<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	from, to := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC), time.Date(2026, 12, 17, 1, 1, 0, 0, time.UTC)
 	js, files, err := Judgments(dir, call, from, to)
 	if err != nil {
@@ -262,6 +271,12 @@ func TestJudgments(t *testing.T) {
 	if err != nil || len(js) == 0 || len(js[0].Reasons) != 1 || strings.Contains(string(js[0].Reasons[0]), "\n") ||
 		!strings.Contains(string(js[0].Reasons[0]), "fixed value?") {
 		t.Errorf("drawn of two fixed blocks: %+v, %v; want one line", js, err)
+	}
+}
+
+func TestWriteSparseFull(t *testing.T) {
+	if err := writeSparse("/dev/full", []byte("x")); !errors.Is(err, syscall.ENOSPC) {
+		t.Errorf("writeSparse on a full device: %v, want ENOSPC", err)
 	}
 }
 
