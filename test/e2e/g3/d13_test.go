@@ -19,11 +19,13 @@ package g3
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,47 +77,53 @@ func TestD13(t *testing.T) {
 		name, file, content string
 		want                []runjson.JudgmentResult
 	}{
-		{name: "refused with a conflict", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
+		{name: "refused with a conflict", want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}},
 		{name: "same machine", file: "eo-applied.json", content: `{"spec":{"owners":[{"nodeName":"w","machineUUID":"new"}],"blocks":[{"name":"b1"}]}}`,
-			want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+			want: []runjson.JudgmentResult{"void", "holds", "holds", "holds", "holds"}},
 		{name: "node never stopped", file: "node-pod.json", content: `{"metadata":{"uid":"p1"},"status":{"containerStatuses":[{"name":"node","restartCount":0}]}}`,
-			want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds", "holds"}},
 		{name: "one stop", file: "node-pod.json", content: `{"metadata":{"uid":"p1"},"status":{"containerStatuses":[{"name":"node","restartCount":1}]}}`,
-			want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds", "holds"}},
 		{name: "stops before the record", file: "node-pod-before.json", content: `{"metadata":{"uid":"p1"},"status":{"containerStatuses":[{"name":"node","restartCount":2}]}}`,
-			want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds", "holds"}},
 		{name: "another Pod", file: "node-pod-before.json", content: `{"metadata":{"uid":"p0"},"status":{"containerStatuses":[{"name":"node","restartCount":0}]}}`,
-			want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
 		{name: "stopped for another reason", file: "node-previous.log", content: "dra-voip-node: self check failed\n",
-			want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds", "holds"}},
 		{name: "row 3 before the last stop", file: "node-previous.log",
 			content: "periodic round failed: reconcile row 3: the record is not served\ndra-voip-node: self check failed\n",
-			want:    []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
+			want:    []runjson.JudgmentResult{"holds", "fail", "holds", "holds", "holds"}},
+		{name: "no reason of the last stop", file: "node-previous.log", content: "\n",
+			want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
+		{name: "last log not read by kubelet", file: "node-previous.log", content: "unable to retrieve container logs for containerd://c1\n",
+			want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
+		{name: "last log cut", file: "node-previous.log", content: "dra-voip-node: record r: reconcile ro",
+			want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
 		{name: "killed without a message", file: "node-pod.json", content: `{"metadata":{"uid":"p1"},"status":{"containerStatuses":[{"name":"node","restartCount":2,` +
 			`"lastState":{"terminated":{"exitCode":137}}}]}}`,
-			want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
-		{name: "no conflict", file: "eo-after.json", content: after(`{}`), want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}},
+		{name: "no conflict", file: "eo-after.json", content: after(`{}`), want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds", "holds"}},
 		{name: "two conflicts", file: "eo-after.json", content: after(`{"conflicts":[` + d13Conflict + `,` + d13Conflict + `]}`),
-			want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds", "holds"}},
 		{name: "conflict acked", file: "eo-after.json", content: `{"spec":{"owners":[{"nodeName":"w"}],"conflictAck":1},"status":{"conflicts":[` + d13Conflict + `]}}`,
-			want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds", "holds"}},
 		{name: "another reason", file: "eo-after.json", content: after(`{"conflicts":[{"nodeName":"w","machineUUID":"new","reason":"DuplicateIdentity"}]}`),
-			want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds", "holds"}},
 		{name: "another node's", file: "eo-after.json", content: after(`{"conflicts":[{"nodeName":"w2","machineUUID":"new","reason":"ForeignMachine"}]}`),
-			want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds", "holds"}},
 		{name: "published without a taint", file: "slices-watch.json", content: `{"type":"ADDED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1"}]}}}`,
-			want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "holds", "holds", "fail", "holds"}},
 		{name: "published Quarantined", file: "slices-watch.json", content: `{"type":"ADDED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1","taints":[{"key":"dra.voip/state","value":"Quarantined","effect":"NoSchedule"}]}]}}}`,
-			want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "holds", "holds", "fail", "holds"}},
 		{name: "published Frozen", file: "slices-watch.json", content: `{"type":"ADDED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1","taints":[{"key":"dra.voip/state","value":"Frozen","effect":"NoSchedule"}]}]}}}`,
-			want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "holds", "holds", "fail", "holds"}},
 		{name: "published in a middle version only", file: "slices-watch.json", content: `{"type":"ADDED","object":{"metadata":{"name":"s"},"spec":{"devices":[]}}}` + "\n" +
 			`{"type":"MODIFIED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"b1"}]}}}` + "\n" +
 			`{"type":"MODIFIED","object":{"metadata":{"name":"s"},"spec":{"devices":[{"name":"other"}]}}}`,
-			want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
-		{name: "watch ended early", file: "watch-whole", want: []runjson.JudgmentResult{"holds", "holds", "void", "holds"}},
+			want: []runjson.JudgmentResult{"holds", "holds", "holds", "fail", "holds"}},
+		{name: "watch ended early", file: "watch-whole", want: []runjson.JudgmentResult{"holds", "holds", "holds", "void", "holds"}},
 		{name: "record written", file: "eo-after.json", content: after(`{"generation":1,"conflicts":[` + d13Conflict + `]}`),
-			want: []runjson.JudgmentResult{"holds", "holds", "holds", "fail"}},
+			want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "fail"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -141,15 +149,30 @@ func TestD13(t *testing.T) {
 	edit(t, dir, "node-previous.log", "-")
 	edit(t, dir, "node-pod.json", `{"metadata":{"uid":"p1"},"status":{"containerStatuses":[{"name":"node","restartCount":2,`+
 		`"lastState":{"terminated":{"exitCode":1,"message":"record r: reconcile row 3: the record is not served"}}}]}}`)
-	if obs, err := D13(dir); err != nil || obs[0].Result != "holds" {
+	if obs, err := D13(dir); err != nil || obs[1].Result != "holds" {
 		t.Errorf("row 3 in the termination message: %+v, %v", obs, err)
 	}
 	// The termination message, when there is one, is the last stop's reason.
 	edit(t, dir, "node-previous.log", "dra-voip-node: record r: reconcile row 3: the record is not served\n")
 	edit(t, dir, "node-pod.json", `{"metadata":{"uid":"p1"},"status":{"containerStatuses":[{"name":"node","restartCount":2,`+
 		`"lastState":{"terminated":{"exitCode":1,"message":"self check failed"}}}]}}`)
-	if obs, err := D13(dir); err != nil || obs[0].Result != "void" {
+	if obs, err := D13(dir); err != nil || obs[1].Result != "fail" {
 		t.Errorf("another termination message: %+v, %v", obs, err)
+	}
+	// A line of the log is no reason of a stop by a signal.
+	edit(t, dir, "node-previous.log", "INFO round done\n")
+	for code, want := range map[string]runjson.JudgmentResult{"137": "void", "2": "fail"} {
+		edit(t, dir, "node-pod.json", `{"metadata":{"uid":"p1"},"status":{"containerStatuses":[{"name":"node","restartCount":2,"lastState":{"terminated":{"exitCode":`+code+`}}}]}}`)
+		if obs, err := D13(dir); err != nil || obs[1].Result != want {
+			t.Errorf("exit code %s after a line of the log: %+v, %v, want %s", code, obs, err, want)
+		}
+	}
+	// One stop fails the run also without the reason of it.
+	dir = writeD13(t)
+	edit(t, dir, "node-previous.log", "\n")
+	edit(t, dir, "node-pod.json", `{"metadata":{"uid":"p1"},"status":{"containerStatuses":[{"name":"node","restartCount":1}]}}`)
+	if obs, err := D13(dir); err != nil || obs[1].Result != "fail" || !strings.Contains(fmt.Sprint(obs[1].Reasons), "not on record") {
+		t.Errorf("one stop without a reason: %+v, %v", obs, err)
 	}
 	dir = writeD13(t)
 	edit(t, dir, "node-pod.json", "")
