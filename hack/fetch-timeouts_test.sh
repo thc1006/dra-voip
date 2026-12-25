@@ -21,7 +21,8 @@
 # gets --fail, --retry, --connect-timeout and --max-time, and local servers
 # that stall before or after the TLS handshake make a download fail within
 # seconds through the connect timeout, the per-try time limit and the whole
-# run's budget. Also checks that they and hack/golangci-lint.sh retry a 403.
+# run's budget. Also checks that they and hack/golangci-lint.sh retry a 403,
+# the latter after 10 s.
 # Needs python3 and openssl, and no network.
 
 set -o errexit -o nounset -o pipefail
@@ -161,6 +162,10 @@ for s in fetch-control-plane.sh fetch-helm.sh fetch-cloud-init.sh; do
   stall "$s" "budget" "$tls_port" "connect_timeout=10 max_time=60 budget=2 retries=3" 124 "download budget ran out during https://127.0.0.1:$tls_port/f"
   stall "$s" "budget used up" "$tls_port" "budget=0" 1 "download budget is used up before"
 done
+
+# shellcheck disable=SC2016 # expanded by the inner bash.
+PATH="$tmp/bin:$PATH" CURL_ARGS="$tmp/args" bash -c 'source "$1" && fetch https://example.invalid/f "$2"' _ "$hack/golangci-lint.sh" "$tmp/out"
+check "golangci-lint.sh passes --retry-delay 10" grep -qF -- "--retry-delay 10 " <<<"$(tr '\n' ' ' <"$tmp/args")"
 
 for s in fetch-control-plane.sh fetch-helm.sh fetch-cloud-init.sh golangci-lint.sh; do
   rc=0
