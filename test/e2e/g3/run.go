@@ -26,10 +26,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -200,13 +202,50 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 	if rn.Look != nil {
 		r.Observations = append(r.Observations, held("g3-record", "", rn.Look(ctx, &r, dir)))
 	}
+	if r.G2 != nil {
+		r.Observations = append(r.Observations, guards(r.G2))
+	}
 	base := r
-	if err := r.JudgeFiles(c.ID, dir, dir, Judges[c.ID]); err != nil {
+	if err := r.JudgeFiles(c.ID, dir, dir, judgeOf(c.ID, r)); err != nil {
 		return base, err
 	}
 	r.End = time.Now().UTC()
 	base.End = r.End
 	return base, r.Write(dir)
+}
+
+// guardsKind is the observation of g2.cfg's guards over a run.
+const guardsKind = "g3-kamailio-guards"
+
+// guards judges the guard lines and 403 replies that g counts in
+// Kamailio's log of a run: each is to be 0, and without a count the run is
+// void.
+func guards(g *runjson.G2) g1.Observation {
+	if g.GuardLines == nil || g.Replies403 == nil {
+		return g1.NewObservation(guardsKind, nil, []string{"the guard lines and 403 replies in Kamailio's log were not counted"})
+	}
+	if err := g2.Guards(g.GuardLines, *g.Replies403); err != nil {
+		return g1.NewObservation(guardsKind, strings.Split(err.Error(), "\n"), nil)
+	}
+	return g1.NewObservation(guardsKind, nil, nil)
+}
+
+// judgeOf returns the judge of case id for r. A precondition that does not
+// hold decides a run alone, so beside a guard that fails r it is named
+// setup instead.
+func judgeOf(id string, r g1.VariantRun) func(dir string) ([]g1.Observation, error) {
+	if !slices.ContainsFunc(r.Observations, func(o g1.Observation) bool { return o.Kind == guardsKind && o.Result == "fail" }) {
+		return Judges[id]
+	}
+	return func(dir string) ([]g1.Observation, error) {
+		obs, err := Judges[id](dir)
+		for i, o := range obs {
+			if k, ok := strings.CutSuffix(o.Kind, "-precondition"); ok && o.Result != "holds" {
+				obs[i].Kind = k + "-setup"
+			}
+		}
+		return obs, err
+	}
 }
 
 // judgeAlso judges r, the run of a variant in dir, for case x: its own
@@ -216,7 +255,7 @@ func judgeAlso(r g1.VariantRun, x, dir, out string) error {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
-	if err := r.JudgeFiles(x, dir, out, Judges[x]); err != nil {
+	if err := r.JudgeFiles(x, dir, out, judgeOf(x, r)); err != nil {
 		return err
 	}
 	return r.Write(out)
