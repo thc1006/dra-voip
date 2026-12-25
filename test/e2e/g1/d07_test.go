@@ -140,6 +140,11 @@ func TestJudgeD07Released(t *testing.T) {
 	}{
 		{"published without a taint", func(r *Recovery) { r.Slices = append(r.Slices, tainted("11", "")) }, "FAIL"},
 		{"Available again", func(r *Recovery) { r.Record = append(r.Record, blockState(3, blockA, "Available")) }, "FAIL"},
+		{"another block without a taint", func(r *Recovery) {
+			r.Slices = append(r.Slices, tainted("11", ""))
+			r.Slices[1].Spec.Devices[0].Name = "other"
+		}, "INVALID"},
+		{"another block Available", func(r *Recovery) { r.Record = append(r.Record, blockState(3, "other", "Available")) }, "INVALID"},
 		{"setup did not hold", func(r *Recovery) {
 			r.Setup, r.Slices = "state.db kept its SHA-256", append(r.Slices, tainted("11", ""))
 		}, "INVALID"},
