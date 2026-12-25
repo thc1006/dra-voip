@@ -52,7 +52,8 @@ type Added struct {
 // taint, and keeps the others, dra-voip-node made its block Available,
 // the waiting relay runs on Node with it, and the running relays relay-1
 // and relay-2 did not change. An input not measured voids it, and so does
-// a slice watch that broke, unless what was seen fails it.
+// a slice watch that broke, unless what was seen fails it. A watch that
+// did not see the device's first version leaves it to the node's record.
 func Add(a Added) Observation {
 	c := check{kind: "k01-add"}
 	before, after := devices(a.SlicesBefore, a.Node), devices(a.SlicesAfter, a.Node)
@@ -98,6 +99,9 @@ func Add(a Added) Observation {
 	switch {
 	case first < 0:
 		c.voidf("observation-requirement", "the slice watch never saw %s on %s", added[0], a.Node)
+		if t := firstTaints(a.Record, added[0]); t != "" {
+			c.fail("dra-voip-node on %s first published %s with the taints %s", a.Node, added[0], t)
+		}
 	case devices(a.Watched[first:first+1], a.Node)[added[0]]:
 		c.fail("%s is first published with a taint on %s", added[0], a.Node)
 	}
@@ -121,6 +125,30 @@ func Add(a Added) Observation {
 		c.fail("the running relays' endpoint.json went from %v to %v", a.Endpoints[0], a.Endpoints[1])
 	}
 	return c.done()
+}
+
+// firstTaints returns the taints of device in the first publish-resources
+// event that has it, or "" unless record, which has events, is whole and
+// an earlier such event does not have it.
+func firstTaints(record []events.Event, device string) string {
+	if _, whole := Since(record, record[0]); !whole {
+		return ""
+	}
+	without := false
+	for _, e := range record {
+		var d struct{ Devices map[string]string }
+		if e.Kind != "publish-resources" || json.Unmarshal(e.Data, &d) != nil {
+			continue
+		}
+		if t, ok := d.Devices[device]; ok {
+			if without {
+				return t
+			}
+			return ""
+		}
+		without = true
+	}
+	return ""
 }
 
 // devices returns the devices of dra.voip that node publishes, and

@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -48,6 +49,16 @@ func added() Added {
 	a.Waiter.Pod.Status.Phase = corev1.PodRunning
 	a.Waiter.Pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 	return a
+}
+
+// published returns a record that publishes each of devices in turn and
+// makes a1 Available.
+func published(devices ...string) []events.Event {
+	var kv []string
+	for _, d := range devices {
+		kv = append(kv, "publish-resources", `{"devices":`+d+`}`)
+	}
+	return record(append(kv, "block-state", `{"block":"a1","from":"","to":"Available"}`)...)
 }
 
 func TestAdd(t *testing.T) {
@@ -87,6 +98,19 @@ func TestAdd(t *testing.T) {
 		{"slice watch broke", func(a *Added) { a.Whole = false }, "void"},
 		{"slice watch broke, relay-2 rewritten", func(a *Added) { a.Whole, a.Endpoints[1]["relay-2"] = false, "9" }, "fail"},
 		{"slice watch broke before the new device", func(a *Added) { a.Whole, a.Watched = false, nil }, "void"},
+		{"slice watch broke before the new device, recorded with a taint first", func(a *Added) {
+			a.Whole, a.Watched, a.Record = false, nil, published(`{"a0":""}`, `{"a0":"","a1":"dra.voip/state=Starting:NoSchedule"}`)
+		}, "fail"},
+		{"slice watch broke before the new device, recorded without a taint first", func(a *Added) {
+			a.Whole, a.Watched, a.Record = false, nil, published(`{"a0":""}`, `{"a0":"","a1":""}`, `{"a0":"","a1":"dra.voip/state=Starting:NoSchedule"}`)
+		}, "void"},
+		{"slice watch broke before the new device, record from after it was published", func(a *Added) {
+			a.Whole, a.Watched, a.Record = false, nil, published(`{"a0":"","a1":"dra.voip/state=Starting:NoSchedule"}`)
+		}, "void"},
+		{"slice watch broke before the new device, record with a gap", func(a *Added) {
+			a.Whole, a.Watched, a.Record = false, nil, published(`{"a0":""}`, `{"a0":""}`, `{"a0":"","a1":"dra.voip/state=Starting:NoSchedule"}`)
+			a.Record = slices.Delete(a.Record, 1, 2)
+		}, "void"},
 		{"slice watch never saw the new device", func(a *Added) { a.Watched = a.Watched[:1] }, "void"},
 	} {
 		a := added()
