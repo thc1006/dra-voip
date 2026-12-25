@@ -224,11 +224,10 @@ var placeLab = g2.PlaceLab
 // exits 0 only for a PASS.
 // Another case's call, such as M20's, may be meant to fail its RTCP.
 func judgeFormal(dir string, stdout, stderr io.Writer) int {
-	r, err := formal(dir, filepath.Join(dir, "call"))
-	for _, write := range []func(string, runjson.Run) error{writeM02, writeM15, writeM21, writeNG01} {
-		if err == nil && r.CaseID == "M01" {
-			err = write(dir, r)
-		}
+	call := filepath.Join(dir, "call")
+	r, err := formal(dir, call)
+	if err == nil && r.CaseID == "M01" {
+		err = writeDerived(dir, call, r)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
@@ -356,4 +355,28 @@ func writeNG01(dir string, r runjson.Run) error {
 		return err
 	}
 	return g0a.WriteRunJSON(ng01, m)
+}
+
+// environmentOf is g0b.Environment; tests replace it, as judgeRun.
+var environmentOf = g0b.Environment
+
+// writeDerived writes the runs that the call of r, a judged formal run of
+// M01 in call, also makes. They get r as INVALID when its environment did
+// not hold, as the failure that r's verdict names may be M01's alone.
+func writeDerived(dir, call string, r runjson.Run) error {
+	if len(r.NotStarted) == 0 {
+		why, err := environmentOf(call, r)
+		if err != nil {
+			return err
+		}
+		if len(why) > 0 {
+			r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: why}
+		}
+	}
+	for _, write := range []func(string, runjson.Run) error{writeM02, writeM15, writeM21, writeNG01} {
+		if err := write(dir, r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
