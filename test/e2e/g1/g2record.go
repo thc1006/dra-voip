@@ -45,9 +45,10 @@ import (
 // The record holds only when it is there, Kamailio's g2.cfg was the stage's
 // and accepted by kamailio -c at the start and at the end, and g2.cfg logs a
 // G2-FORBIDDEN line, without which the 403 replies cannot be counted. It
-// needs the SetAuthorities, the ControlTerm and voip-controller's witness
-// source too, and no field of r's Kamailio, G2 and images that run.json's
-// schema requires may be empty.
+// needs the SetAuthorities, the ControlTerm, voip-controller's witness
+// source and the settings of g2.cfg at the start and at the end too, and no
+// field of r's Kamailio, G2 and images that run.json's schema requires may
+// be empty.
 func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) error {
 	rec := filepath.Join(dir, "record", "g2")
 	stage, err := os.ReadFile(filepath.Join(rec, "stage-g2.cfg.sha256"))
@@ -134,7 +135,33 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 	}
 	errs = append(errs, runjson.CheckFields("kamailio", r.Kamailio), runjson.CheckFields("g2", r.G2),
 		runjson.CheckFields("build.images", r.Build.Images))
-	return errors.Join(append(errs, r.noteClocks(dir), r.noteEvents(dir), r.noteRelayLogs(dir, pods))...)
+	return errors.Join(append(errs, r.noteCfgReads(dir), r.noteClocks(dir), r.noteEvents(dir), r.noteRelayLogs(dir, pods))...)
+}
+
+// noteCfgReads lists in r the value of each setting of Kamailio's g2.cfg
+// at the start and at the end, by what g2_config kept of both.
+func (r *VariantRun) noteCfgReads(dir string) error {
+	var reads []runjson.CfgRead
+	var errs []error
+	for _, at := range []struct {
+		at  runjson.CfgReadAt
+		dir string
+	}{{"start", "g2-start"}, {"end", "g2"}} {
+		kam := filepath.Join(dir, "record", at.dir, "kamailio")
+		cfg, err := os.ReadFile(filepath.Join(kam, "g2.cfg"))
+		answers, aerr := os.ReadFile(filepath.Join(kam, "cfg-get.txt"))
+		if err := errors.Join(err, aerr); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		c, err := g0a.CfgReads(string(cfg), string(answers), at.at)
+		reads, errs = append(reads, c...), append(errs, err)
+	}
+	b, err := json.MarshalIndent(reads, "", "  ")
+	if err == nil {
+		err = r.Save(dir, "g2-cfg-reads", "harness-log", "record/g2/cfg-reads.json", append(b, '\n'))
+	}
+	return errors.Join(append(errs, err)...)
 }
 
 // noteEvents lists in r the Events of Kamailio's namespace. The executor

@@ -1,0 +1,49 @@
+core.auto_aliases	error: 400 - Failed to get the variable 
+core.children	error: 400 - Failed to get the variable 
+core.debug	2 
+core.disable_tcp	error: 400 - Failed to get the variable 
+core.log_stderror	error: 400 - Failed to get the variable 
+core.max_while_loops	100 
+core.onsend_route_reply	error: 400 - Failed to get the variable 
+core.route_locks_size	error: 400 - Failed to get the variable 
+core.use_dns_failover	error: 400 - Variable exists, but it is not readable via RPC interface 
+ctl.binrpc	error: 400 - Failed to get the variable 
+ctl.mode	error: 400 - Failed to get the variable 
+db_postgres.con_param	error: 400 - Failed to get the variable 
+db_postgres.retries	error: 400 - Failed to get the variable 
+db_postgres.timeout	error: 400 - Failed to get the variable 
+dialog.db_mode	error: 400 - Failed to get the variable 
+dialog.db_url	error: 400 - Failed to get the variable 
+dialog.default_timeout	error: 400 - Failed to get the variable 
+dialog.early_timeout	error: 400 - Failed to get the variable 
+dialog.noack_timeout	error: 400 - Failed to get the variable 
+dialog.profiles_with_value	error: 400 - Failed to get the variable 
+dialog.send_bye	error: 400 - Failed to get the variable 
+dialog.timeout_noreset	error: 400 - Failed to get the variable 
+dialog.timer_procs	error: 400 - Failed to get the variable 
+htable.htable	error: 400 - Failed to get the variable 
+mqueue.mqueue	error: 400 - Failed to get the variable 
+permissions.address_file	error: 400 - Failed to get the variable 
+permissions.load_backends	error: 400 - Failed to get the variable 
+pv.shvset	error: 400 - Failed to get the variable 
+rtimer.exec	error: 400 - Failed to get the variable 
+rtimer.timer	error: 400 - Failed to get the variable 
+rtpengine.db_url	error: 400 - Failed to get the variable 
+rtpengine.hash_table_tout	error: 400 - Failed to get the variable 
+rtpengine.ping_interval	error: 400 - Failed to get the variable 
+rtpengine.ping_mode	error: 400 - Failed to get the variable 
+rtpengine.read_sdp_pv	error: 400 - Failed to get the variable 
+rtpengine.rtp_inst_pvar	error: 400 - Failed to get the variable 
+rtpengine.rtpengine_allow_op	error: 400 - Failed to get the variable 
+rtpengine.rtpengine_disable_tout	60 
+rtpengine.rtpengine_retr	5 
+rtpengine.rtpengine_tout_ms	1000 
+rtpengine.setid_avp	error: 400 - Failed to get the variable 
+rtpengine.write_sdp_pv	error: 400 - Failed to get the variable 
+sqlops.sqlcon	error: 400 - Failed to get the variable 
+tm.cancel_b_method	error: 400 - Variable exists, but it is not readable via RPC interface 
+tm.fr_inv_timer	error: 400 - Variable exists, but it is not readable via RPC interface 
+tm.max_inv_lifetime	error: 400 - Variable exists, but it is not readable via RPC interface 
+tm.reply_relay_mode	error: 400 - Failed to get the variable 
+tm.restart_fr_on_each_reply	1 
+tm.wt_timer	error: 400 - Variable exists, but it is not readable via RPC interface 

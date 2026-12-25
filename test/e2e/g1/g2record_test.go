@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -87,6 +88,7 @@ func replace(old, new string) func(string) string {
 func TestNoteG2(t *testing.T) {
 	const (
 		cfg       = "record/g2/kamailio/g2.cfg"
+		answers   = "record/g2/kamailio/cfg-get.txt"
 		sets      = "record/g2/setauthorities.json"
 		term      = "record/g2/controlterms.json"
 		probe     = "record/g2/clock/probe-"
@@ -116,6 +118,9 @@ func TestNoteG2(t *testing.T) {
 		{name: "no read at the start", edits: map[string]func(string) string{"record/g2-start/kamailio/g2.cfg": nil}, want: "g2-start/kamailio/g2.cfg: no such file"},
 		{name: "refused by kamailio -c", edits: map[string]func(string) string{"record/g2/logs/kamailio-check.log": replace("config file ok", "bad config file")},
 			want: "at the end: core.use_dns_failover: logs/kamailio-check.log has no \"config file ok\""},
+		{name: "a setting that cfg.get reads was not read", edits: map[string]func(string) string{answers: replace("core.debug\t2 ", "core.debug\terror: connection refused")},
+			want: `cfg.get core.debug at the end answered "error: connection refused"`},
+		{name: "no settings read at the start", edits: map[string]func(string) string{"record/g2-start/kamailio/cfg-get.txt": nil}, want: "g2-start/kamailio/cfg-get.txt: no such file"},
 		// A stage from before g2.cfg logged its 403 replies.
 		{name: "no G2-FORBIDDEN line", edits: map[string]func(string) string{cfg: replace(forbidden, ""), "record/g2-start/kamailio/g2.cfg": replace(forbidden, ""),
 			"record/g2/stage-g2.cfg.sha256": func(string) string { return "815903035b24a488322122d6db2a7b950d19965e1475250bfdf16d0d6d6ac991\n" }},
@@ -194,6 +199,17 @@ func TestNoteG2(t *testing.T) {
 				ExecutorImage: runjson.PodImage{Ref: "localhost/dra-voip/voip-kamailio-executor@" + executor, Digest: executor}}
 			if g := r.G2; g == nil || g.WitnessSource != wantG2.WitnessSource || g.UAListSHA256 != wantG2.UAListSHA256 || g.ExecutorImage != wantG2.ExecutorImage {
 				t.Errorf("g2 = %+v, want %+v", g, wantG2)
+			}
+			var reads []runjson.CfgRead
+			b, err := os.ReadFile(filepath.Join(dir, "record", "g2", "cfg-reads.json"))
+			if err := errors.Join(err, json.Unmarshal(b, &reads)); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []runjson.CfgRead{{At: "start", Group: "core", Name: "debug", Value: "2", Source: "rpc"},
+				{At: "end", Group: "tm", Name: "wt_timer", Value: "32000", Source: "config", Reason: "cfg.get: error: 400 - Variable exists, but it is not readable via RPC interface"}} {
+				if !slices.Contains(reads, want) {
+					t.Errorf("cfg-reads.json %+v lacks %+v", reads, want)
+				}
 			}
 			for id, path := range map[runjson.ID]runjson.RelPath{r.G2.SetAuthority: sets, r.G2.ControlTerm: term, "g2-events": events} {
 				if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == id && f.Path == path && f.Kind == "api-snapshot" }) {
