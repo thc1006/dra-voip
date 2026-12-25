@@ -120,7 +120,7 @@ func TestM05Judge(t *testing.T) {
 		kinds = append(kinds, o.Kind)
 	}
 	if want := []string{"gatefault-precondition", "m05-captures-precondition", "m05-schedule-precondition", "m05-stall-precondition",
-		"m05-placement-precondition", "m05-cutoff-precondition", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused",
+		"m05-placement-precondition", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused",
 		"m05-barrier", "m05-c5-dropped", "m05-drain", "gatefault-image", "gatefault-leak"}; !slices.Equal(kinds, want) {
 		t.Errorf("kinds %q, want %q", kinds, want)
 	}
@@ -302,12 +302,16 @@ func verdictOf(t *testing.T, dir string) (*runjson.Verdict, []string) {
 
 // A run in which every M05 row holds is kept from PASS only by
 // gatefault-image, which the test binary voids. One change each makes a
-// row fail; a precondition that does not hold decides alone.
+// row fail or void; a precondition that does not hold decides alone.
 func TestM05JudgeRun(t *testing.T) {
 	answered := dict("result", "ok")
 	refuse := func(p *passing, id string) {
 		i := slices.IndexFunc(p.records, func(r journal.Record) bool { return r.Kind == journal.Reply && r.ID == id })
 		p.records[i].Result = "error"
+	}
+	c2Final := func(p *passing, at, status int) {
+		i := slices.IndexFunc(p.bridge, func(u capture.UDP) bool { return strings.HasPrefix(string(u.Payload), "SIP/2.0 200") })
+		p.bridge[i] = sipDatagram(at, "INVITE", "m05c2-a", status)
 	}
 	for _, tc := range []struct {
 		name    string
@@ -323,7 +327,41 @@ func TestM05JudgeRun(t *testing.T) {
 		{"released before admission closed", func(p *passing) {
 			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(39).UnixNano())
 			p.c3Reply = answered
-		}, "INVALID", []string{"m05-cutoff-precondition"}, ""},
+		}, "INVALID", []string{"gatefault-image", "m05-c3-refused"}, ""},
+		{"c3's offer at the cutoff, accepted", func(p *passing) {
+			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(40).UnixNano(), sec(41).UnixNano())
+			p.c3Reply = answered
+		}, "FAIL", []string{"m05-c3-refused"}, "the gate answered m05c3-b's offer"},
+		{"c3 accepted in a fifth try", func(p *passing) {
+			for i := range 3 {
+				p.bridge = append(p.bridge, sipDatagram(28, "INVITE", fmt.Sprintf("m05c3-%d", i), 0))
+			}
+			p.c3Reply = answered
+		}, "FAIL", []string{"m05-c3-refused"}, "the gate answered m05c3-b's offer"},
+		{"no 180 of c2, the answer refused", func(p *passing) {
+			p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return strings.HasPrefix(string(u.Payload), "SIP/2.0 180") })
+			refuse(p, "r5")
+		}, "FAIL", []string{"m05-c2-answer"}, "no accepted reply to the answer"},
+		{"c2 answered at its bound", func(p *passing) { c2Final(p, 107, 200) }, "INVALID", []string{"gatefault-image", "m05-c2-answer"}, ""},
+		{"admission closed 85 s after c2's INVITE, c2 answered at its bound, n1 in R's journal", func(p *passing) {
+			p.bridge[1], p.bridge[3] = sipDatagram(-45, "INVITE", "m05c2-a", 0), sipDatagram(-44, "INVITE", "m05c2-a", 180)
+			c2Final(p, 55, 200)
+			p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: "m05n1-a"})
+		}, "FAIL", []string{"m05-n1"}, ""},
+		{"c2 ended by the INVITE timer", func(p *passing) {
+			c2Final(p, 128, 408)
+			p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return strings.HasPrefix(string(u.Payload), "2_2 ") })
+		}, "INVALID", []string{"gatefault-image", "m05-c2-answer"}, ""},
+		{"c2 answered at its bound, the answer refused", func(p *passing) {
+			c2Final(p, 107, 200)
+			refuse(p, "r5")
+		}, "FAIL", []string{"m05-c2-answer"}, "no accepted reply to the answer"},
+		{"c2 refused", func(p *passing) {
+			c2Final(p, 45, 503)
+			p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return strings.HasPrefix(string(u.Payload), "2_2 ") })
+		}, "FAIL", []string{"m05-c2-answer"}, "no answer of Call-IDs"},
+		{"c5's BYE 26 s before the cutoff", func(p *passing) { p.bridge[4] = sipDatagram(14, "BYE", "m05c5-a", 0) },
+			"INVALID", []string{"gatefault-image", "m05-c5-dropped"}, ""},
 		{"c3 answered", func(p *passing) { p.c3Reply = answered }, "FAIL", []string{"m05-c3-refused"}, "the gate answered m05c3-b's offer"},
 		{"c3 refused before the release", func(p *passing) {
 			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(43).UnixNano())

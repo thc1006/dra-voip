@@ -95,13 +95,18 @@ func Judge(dir string) ([]g1.Observation, error) {
 	if ordered == nil {
 		ordered = g2.Ordered(re, seal, relayLog, record, watch)
 	}
-	td := closed.At
+	td, sched := closed.At, steps(trigger)
+	missed2, late2 := timeC2(cs["c2"], td)
+	missed3, late3 := timeC3(sched, cs["c3"], hold, td)
+	missed5, late5 := timeC5(cs["c5"], td)
 	obs := []g1.Observation{
 		gatefault.Precondition(hits, fault.GateRequestRead+" pause"), g1.NewObservation("m05-captures-precondition", nil, voids),
-		schedule(steps(trigger), cs, td), stall(kamailioLog, gates["R"]), placement(records, cs), cutoff(hold, td),
+		schedule(sched), stall(kamailioLog, gates["R"]), placement(records, cs),
 		refusedN1(cs["n1"], records, l.Backend), dialog(cs["c1"], td, records, backendOf(l.Backend, cs["c1"].ids)),
-		answered(cs["c2"], td, records, backendOf(l.Backend, cs["c2"].ids)), gatefault.Refused("m05-c3-refused", l),
-		gatefault.Barrier("m05-barrier", l, slices.Concat(cs["c1"].ids, cs["c2"].ids)...), dropped(cs["c5"], relayLog, epoch),
+		timed(answered(cs["c2"], td, records, backendOf(l.Backend, cs["c2"].ids)), missed2, late2),
+		timed(gatefault.Refused("m05-c3-refused", l), missed3, late3),
+		gatefault.Barrier("m05-barrier", l, slices.Concat(cs["c1"].ids, cs["c2"].ids)...),
+		timed(dropped(cs["c5"], relayLog, epoch), missed5, late5),
 		drain(g2.Drained(re, record, bqs.Items), ordered),
 	}
 	common, err := gatefault.Common(dir, gatefault.Installed(pod))
