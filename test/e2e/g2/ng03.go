@@ -114,7 +114,7 @@ func NG03(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	t.Unsent = text["ng03-unsent"]
-	if t.Replies, t.Last, err = readReplies(dir, &t.Unsent); err != nil {
+	if t.Replies, t.Last, err = readReplies(filepath.Join(dir, "ngsend.jsonl"), &t.Unsent); err != nil {
 		return nil, err
 	}
 	t.Records, t.NoJournal = wholeJournal(filepath.Join(dir, "ng.journal"))

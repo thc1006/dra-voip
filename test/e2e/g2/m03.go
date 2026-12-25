@@ -350,6 +350,23 @@ func readShared(dir string) (Shared, error) {
 			r.Argv = strings.Split(argv, "\x00")
 		}
 		r.Unknown, r.Refused = offered(filepath.Join(dir, "ng-"+name+".journal"), offers[name].OfferID, offers[name].Unsent)
+		if r.Refused == "" {
+			continue
+		}
+		// The journal has nothing of an offer that the gate refused.
+		var unread string
+		replies, _, err := readReplies(filepath.Join(dir, "ngsend-offer-"+name+".jsonl"), &unread)
+		if err != nil {
+			return s, err
+		}
+		switch reply := replies["offer"]; {
+		case reply != nil:
+			r.Refused += fmt.Sprintf("; the reply was %q", reply)
+		case unread != "":
+			r.Refused += "; the reply was not read: " + unread
+		default:
+			r.Refused += "; no reply came"
+		}
 	}
 	for _, name := range m03Scans {
 		b, err := os.ReadFile(filepath.Join(dir, "sockets-"+name+".txt"))

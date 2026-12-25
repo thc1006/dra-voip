@@ -148,18 +148,18 @@ func readKeys(dir string) (Keys, error) {
 		k.Entries[r.Name] = r.Entries
 	}
 	k.Records, k.NoJournal = wholeJournal(filepath.Join(dir, "ng.journal"))
-	k.Replies, _, err = readReplies(dir, &k.Unsent)
+	k.Replies, _, err = readReplies(filepath.Join(dir, "ngsend.jsonl"), &k.Unsent)
 	return k, err
 }
 
-// readReplies returns the reply to each request in ngsend.jsonl in dir,
+// readReplies returns the reply to each request in file, ngsend's output,
 // by the request's name, nil if none came, and the name in the last
 // record. unsent says why ngsend failed, if it did: then the file may be
 // missing, or end inside a record. A record that does not read ends the
 // replies, without a last name, and its error goes into unsent if that is
 // empty.
-func readReplies(dir string, unsent *string) (map[string][]byte, string, error) {
-	f, err := os.Open(filepath.Join(dir, "ngsend.jsonl"))
+func readReplies(file string, unsent *string) (map[string][]byte, string, error) {
+	f, err := os.Open(file)
 	if err != nil {
 		if *unsent != "" {
 			err = nil
@@ -175,7 +175,7 @@ func readReplies(dir string, unsent *string) (map[string][]byte, string, error) 
 			Reply []byte
 		}
 		if err := json.Unmarshal(s.Bytes(), &r); err != nil {
-			*unsent = cmp.Or(*unsent, "ngsend.jsonl: "+err.Error())
+			*unsent = cmp.Or(*unsent, filepath.Base(file)+": "+err.Error())
 			return replies, "", nil
 		}
 		replies[r.Name], last = r.Reply, r.Name
