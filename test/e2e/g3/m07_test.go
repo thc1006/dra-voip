@@ -19,7 +19,6 @@ package g3
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,14 +42,19 @@ func m07Dialog(id, dra string) string {
 	return "{\n\th_entry: 1\n\tcall-id: " + id + "\n\tstate: 4\n\tvariables: {\n\t\t{\n\t\t\tdra: " + dra + "\n\t\t}\n\t}\n}\n"
 }
 
-// m07Run is the run.json of a call from start to its BYE at end, in
-// seconds since the epoch, with its delete a second later.
-func m07Run(t *testing.T, start, end int64) string {
+// m07Run is the run.json, after edit, of a call that relay-1 answered at
+// start, in seconds since the epoch, with its BYE at end and its delete a
+// second later.
+func m07Run(t *testing.T, start, end int64, edit func(*runjson.Run)) string {
 	t.Helper()
 	bye := time.Unix(end, 0)
-	b, err := json.Marshal(runjson.Run{Smoke: []runjson.SmokeCheck{{Name: "run", OK: true}},
-		NGRequests:    []runjson.NGRequest{{At: time.Unix(start, 0), Command: "answer"}, {At: bye.Add(time.Second), Command: "delete"}},
-		CaptureHealth: []runjson.CaptureHealth{{}, {Stop: runjson.StopHealth{IntervalEnd: &bye}}}})
+	r := replacement().Call
+	r.NGRequests = []runjson.NGRequest{{At: time.Unix(start, 0), Relay: "relay-1", Command: "answer"}, {At: bye.Add(time.Second), Relay: "relay-1", Command: "delete"}}
+	r.CaptureHealth = []runjson.CaptureHealth{{}, {Stop: runjson.StopHealth{IntervalEnd: &bye}}}
+	if edit != nil {
+		edit(&r)
+	}
+	b, err := json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,44 +69,53 @@ func TestM07(t *testing.T) {
 	for _, tc := range []struct {
 		name, pods, before, after, marks string
 		end                              int64
-		pre, ready, kept                 runjson.JudgmentResult
+		edit                             func(*runjson.Run)
+		want                             string
 	}{
-		{"kept", restarted, two, two, listed, 1120, "holds", "holds", "holds"},
-		{"a dialog lost", restarted, two, one, listed, 1120, "holds", "holds", "fail"},
-		{"an epoch changed", restarted, two, strings.Replace(two, ":e2:", ":e3:", 1), listed, 1120, "holds", "holds", "fail"},
-		{"listed after the call's end", restarted, two, one, listed, 1025, "holds", "holds", "void"},
-		{"listed between the BYE and the delete", restarted, two, strings.ReplaceAll(two, "dra: ", "x: "), listed, 1031, "holds", "holds", "void"},
-		{"Ready and then not", m07Pods("p1", "False", 1), two, two, listed, 1120, "holds", "void", "holds"},
-		{"never Ready again", m07Pods("p1", "False", 1), two, "", killed, 1120, "holds", "fail", "void"},
-		{"container not started again", m07Pods("p1", "False", 0), two, "", killed, 1120, "holds", "fail", "void"},
-		{"Ready after the wait", restarted, two, "", killed, 1120, "holds", "void", "void"},
-		{"no dialog before", restarted, "", two, listed, 1120, "void", "holds", "holds"},
-		{"not restarted", m07Pods("p1", "True", 0), two, "", killed, 1120, "void", "void", "void"},
-		{"the other signal", restarted, two, two, strings.Replace(listed, "sigterm", "sigkill", 1), 1120, "void", "holds", "holds"},
-		{"a new Pod", m07Pods("p2", "False", 1), two, "", killed, 1120, "void", "void", "void"},
+		{"kept", restarted, two, two, listed, 1120, nil, "holds holds holds holds holds"},
+		{"a dialog lost", restarted, two, one, listed, 1120, nil, "holds holds fail holds holds"},
+		{"an epoch changed", restarted, two, strings.Replace(two, ":e2:", ":e3:", 1), listed, 1120, nil, "holds holds fail holds holds"},
+		{"listed after the call's end", restarted, two, one, listed, 1025, nil, "holds holds void void void"},
+		{"listed between the BYE and the delete", restarted, two, strings.ReplaceAll(two, "dra: ", "x: "), listed, 1031, nil, "holds holds void void void"},
+		{"Ready and then not", m07Pods("p1", "False", 1), two, two, listed, 1120, nil, "holds void holds holds holds"},
+		{"the call ended before the restart", restarted, two, one, listed, 1005, nil, "holds holds void void void"},
+		{"the capture lost packets", restarted, two, one, listed, 1120,
+			func(r *runjson.Run) { r.Smoke = append(r.Smoke, runjson.SmokeCheck{Name: "capture drops"}) }, "holds holds void void void"},
+		{"media lost", restarted, two, two, listed, 1120,
+			func(r *runjson.Run) { r.Directions[0].Loss.EndToEnd.Lost = 3 }, "holds holds holds fail holds"},
+		{"Kamailio logged a failure", restarted, two, two, listed, 1120,
+			func(r *runjson.Run) { r.Smoke = append(r.Smoke, runjson.SmokeCheck{Name: "kamailio log"}) }, "holds holds holds fail holds"},
+		{"the delete at another relay", restarted, two, two, listed, 1120,
+			func(r *runjson.Run) { r.NGRequests[1].Relay = "relay-2" }, "holds holds holds holds fail"},
+		{"never Ready again", m07Pods("p1", "False", 1), two, "", killed, 1120, nil, "holds fail void void void"},
+		{"container not started again", m07Pods("p1", "False", 0), two, "", killed, 1120, nil, "holds fail void void void"},
+		{"Ready after the wait", restarted, two, "", killed, 1120, nil, "holds void void void void"},
+		{"no dialog before", restarted, "", two, listed, 1120, nil, "void holds holds holds holds"},
+		{"not restarted", m07Pods("p1", "True", 0), two, "", killed, 1120, nil, "void void void void void"},
+		{"the other signal", restarted, two, two, strings.Replace(listed, "sigterm", "sigkill", 1), 1120, nil, "void holds holds holds holds"},
+		{"a new Pod", m07Pods("p2", "False", 1), two, "", killed, 1120, nil, "void void void void void"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "sigterm")
 			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "kamailio-before.json"): m07Pods("p1", "True", 0),
 				filepath.Join(dir, "kamailio-after.json"): tc.pods, filepath.Join(dir, "dialogs-before.txt"): tc.before,
 				filepath.Join(dir, "dialogs-after.txt"): tc.after, filepath.Join(dir, "marks.tsv"): tc.marks,
-				filepath.Join(dir, "call", "run.json"): m07Run(t, 1000, tc.end)})
-			wantM07(t, dir, tc.pre, tc.ready, tc.kept)
+				filepath.Join(dir, "call", "run.json"): m07Run(t, 1000, tc.end, tc.edit)})
+			wantM07(t, dir, tc.want)
 		})
 	}
 }
 
-// wantM07 checks what M07 finds in dir.
-func wantM07(t *testing.T, dir string, pre, ready, kept runjson.JudgmentResult) {
+// wantM07 checks the results of what M07 finds in dir, in its order.
+func wantM07(t *testing.T, dir, want string) {
 	t.Helper()
 	obs, err := M07(dir)
-	got := map[string]runjson.JudgmentResult{}
+	var got []string
 	for _, o := range obs {
-		got[o.Kind] = o.Result
+		got = append(got, string(o.Result))
 	}
-	want := map[string]runjson.JudgmentResult{"m07-precondition": pre, "m07-ready": ready, "m07-dialogs-kept": kept}
-	if err != nil || !maps.Equal(got, want) {
-		t.Errorf("M07() = %+v, %v; want %v", obs, err, want)
+	if err != nil || strings.Join(got, " ") != want {
+		t.Errorf("M07() = %+v, %v; want %s", obs, err, want)
 	}
 }
 
@@ -113,9 +126,9 @@ func wantM07(t *testing.T, dir string, pre, ready, kept runjson.JudgmentResult) 
 // restarted once after the kill, or is not Ready again.
 func TestM07Lab(t *testing.T) {
 	for _, tc := range []struct {
-		name, variant, ready string
-		judged, kept         runjson.JudgmentResult
-	}{{"sigterm", "sigterm", "True", "holds", "holds"}, {"sigkill", "sigkill", "True", "holds", "holds"}, {"never Ready", "sigkill", "False", "fail", "void"}} {
+		name, variant, ready, want string
+	}{{"sigterm", "sigterm", "True", "holds holds holds holds holds"}, {"sigkill", "sigkill", "True", "holds holds holds holds holds"},
+		{"never Ready", "sigkill", "False", "holds fail void void void"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := t.TempDir()
 			env, calls := labfake.Lab(t, `case "$*" in
@@ -144,7 +157,7 @@ echo "ssh $h $1" >>` + calls + `
 case "$1" in *pkill*) touch ` + fake + `/killed ;; esac
 `,
 				filepath.Join(stage, "bin", "g0run"): "#!/bin/sh\necho \"g0run $1 $2\" >>" + calls + "\nmkdir -p \"$6\" && cat >\"$6/run.json\" <<'EOF'\n" +
-					m07Run(t, 0, 4e9) + "\nEOF\n",
+					m07Run(t, 0, 4e9, nil) + "\nEOF\n",
 				filepath.Join(state, "builds", "b1", "needs-revert"): `{"runID": "g3-m07"}`,
 			})
 			out := filepath.Join(t.TempDir(), tc.variant)
@@ -164,7 +177,7 @@ case "$1" in *pkill*) touch ` + fake + `/killed ;; esac
 			if err != nil || !labfake.InOrder(string(c), want) || !strings.Contains(string(c), "g0run lab m01") {
 				t.Errorf("m07lab.sh: %v\n%s\ncalls:\n%s\nwant %q in order and the call", err, b, c, want)
 			}
-			wantM07(t, out, "holds", tc.judged, tc.kept)
+			wantM07(t, out, tc.want)
 		})
 	}
 }

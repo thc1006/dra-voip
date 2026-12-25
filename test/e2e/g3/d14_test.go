@@ -192,7 +192,7 @@ func writeLab(t *testing.T, variant string) string {
 	edit(t, dir, "fault-hits.log", memoryPoints[variant]+" pause\n")
 	edit(t, dir, "snapshot.json", `{"vm":"worker-a","name":"d14","op":"snapshot","state":"running","ended":"1970-01-01T00:01:30Z"}`)
 	edit(t, dir, "revert.json", `{"vm":"worker-a","name":"d14","op":"revert","state":"running","started":"1970-01-01T00:02:50Z"}`)
-	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "call", "run.json"): m07Run(t, 100, 160)})
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "call", "run.json"): m07Run(t, 100, 160, nil)})
 	edit(t, dir, "call-relayepochs.json", `{"items":[{"spec":{"claimUID":"c1","podUID":"p1"}},{"spec":{"claimUID":"c2","podUID":"p2"}}]}`)
 	edit(t, dir, "relay-2.json", `{"metadata":{"uid":"p2"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}`)
 	edit(t, dir, "relay-1-claim.json", `{"metadata":{"uid":"c1"}}`)
@@ -541,7 +541,7 @@ func writeCall(t *testing.T) string {
 	} {
 		edit(t, dir, name, s)
 	}
-	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "call", "run.json"): m07Run(t, 100, 160)})
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "call", "run.json"): m07Run(t, 100, 160, nil)})
 	return dir
 }
 
@@ -576,11 +576,11 @@ func TestD14MemoryCall(t *testing.T) {
 		{name: "disk snapshot", files: map[string]string{"snapshot.json": other}, want: "INVALID", why: `taken "shutoff"`},
 		{name: "relay-1 not Ready before", files: map[string]string{"relay-1-before.json": `{"status":{"phase":"Failed"}}`}, want: "INVALID", why: "relay-1 was not Ready"},
 		{name: "relay-1 before not read", files: map[string]string{"relay-1-before.json": ""}, want: "INVALID", why: "relay-1-before.json"},
-		{name: "answered before the snapshot's end", files: map[string]string{"call/run.json": m07Run(t, 89, 160)}, want: "INVALID", why: "is not between"},
-		{name: "ended after the revert", files: map[string]string{"call/run.json": m07Run(t, 100, 170)}, want: "INVALID", why: "is not between"},
+		{name: "answered before the snapshot's end", files: map[string]string{"call/run.json": m07Run(t, 89, 160, nil)}, want: "INVALID", why: "is not between"},
+		{name: "ended after the revert", files: map[string]string{"call/run.json": m07Run(t, 100, 170, nil)}, want: "INVALID", why: "is not between"},
 		{name: "never answered", files: map[string]string{"call/run.json": `{"smoke":[{"name":"run","ok":true}]}`}, want: "INVALID", why: "is not between"},
 		{name: "end not seen", files: map[string]string{"call/run.json": `{"smoke":[{"name":"run","ok":true}],"ngRequests":[{"at":"1970-01-01T00:01:40Z","command":"answer"}]}`}, want: "INVALID", why: "is not between"},
-		{name: "call not judged", files: map[string]string{"call/run.json": strings.Replace(m07Run(t, 100, 160), `"ok":true`, `"ok":false`, 1)}, want: "INVALID", why: `smoke check "run"`},
+		{name: "call not judged", files: map[string]string{"call/run.json": strings.Replace(m07Run(t, 100, 160, nil), `"ok":true`, `"ok":false`, 1)}, want: "INVALID", why: `smoke check "run"`},
 		{name: "call missing", files: map[string]string{"call/run.json": ""}, want: "INVALID", why: "run.json"},
 		{name: "call cut", files: map[string]string{"call/run.json": `{"smoke":[`}, want: "INVALID", why: "run.json"},
 		{name: "another relay", files: map[string]string{"call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c1"}},{"spec":{"claimUID":"c2"}}]}`}, want: "INVALID", why: "not the only one"},
@@ -628,11 +628,11 @@ func TestD14Call(t *testing.T) {
 		{"RelayEpochs not read", "call-relayepochs.json", "", "call-relayepochs.json"},
 		{"missing", "call/run.json", "", "run.json"},
 		{"cut", "call/run.json", `{"smoke":[`, "run.json"},
-		{"no smoke check", "call/run.json", strings.Replace(m07Run(t, 100, 160), `"smoke"`, `"other"`, 1), "no smoke check"},
-		{"did not run", "call/run.json", strings.Replace(m07Run(t, 100, 160), `"ok":true`, `"ok":false`, 1), `smoke check "run"`},
-		{"media lost", "call/run.json", strings.Replace(m07Run(t, 100, 160), `"smoke":[`, `"smoke":[{"name":"media","ok":false},`, 1), `smoke check "media"`},
-		{"answered before the snapshot's end", "call/run.json", m07Run(t, 89, 160), "is not between"},
-		{"ended after the revert began", "call/run.json", m07Run(t, 100, 170), "is not between"},
+		{"no smoke check", "call/run.json", strings.Replace(m07Run(t, 100, 160, nil), `"smoke"`, `"other"`, 1), "no smoke check"},
+		{"did not run", "call/run.json", strings.Replace(m07Run(t, 100, 160, nil), `"ok":true`, `"ok":false`, 1), `smoke check "run"`},
+		{"media lost", "call/run.json", strings.Replace(m07Run(t, 100, 160, nil), `"smoke":[`, `"smoke":[{"name":"media","ok":false},`, 1), `smoke check "media"`},
+		{"answered before the snapshot's end", "call/run.json", m07Run(t, 89, 160, nil), "is not between"},
+		{"ended after the revert began", "call/run.json", m07Run(t, 100, 170, nil), "is not between"},
 		{"never answered", "call/run.json", `{"smoke":[{"name":"run","ok":true}]}`, "is not between"},
 		{"end not seen", "call/run.json", `{"smoke":[{"name":"run","ok":true}],"ngRequests":[{"at":"1970-01-01T00:01:40Z","command":"answer"}]}`, "is not between"},
 	} {
