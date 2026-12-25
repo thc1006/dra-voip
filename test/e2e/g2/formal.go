@@ -171,8 +171,8 @@ func keep(call string, p pathFile, b []byte) (runjson.File, error) {
 		SHA256: runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b))), Bytes: int64(len(b))}, nil
 }
 
-// pathCallID is the Call-ID of the caller's first INVITE in the path run
-// of c in dir, or "" if its pjsua log has none.
+// pathCallID is the Call-ID that ReadSides has of the path run of c in
+// dir, or "" if neither pjsua log has an INVITE.
 func pathCallID(dir string, c g0a.Call) string {
 	caller, err := os.ReadFile(filepath.Join(dir, "call", c.Caller, "out/pjsua.log"))
 	callee, cerr := os.ReadFile(filepath.Join(dir, "call", c.Callee, "out/pjsua.log"))
