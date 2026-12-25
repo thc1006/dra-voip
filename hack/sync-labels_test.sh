@@ -105,7 +105,7 @@ detail() {
 }
 has() { grep -qxF -- "$1" <<<"$out"; }
 lacks() { ! grep -qxF -- "$1" <<<"$out"; }
-only_reads() { ! grep -qv "^label list " "$GH_LOG"; }
+only_reads() { [[ -s $GH_LOG ]] && ! grep -qv "^label list " "$GH_LOG"; }
 no_gh() { [[ ! -s $GH_LOG ]]; }
 rc_is() { [[ $rc == "$1" ]]; }
 rc_nonzero() { [[ $rc != 0 ]]; }
@@ -219,7 +219,7 @@ Not in the file
 EOF
 GH_ALLOW_WRITES=1 GH_FIXTURE=$tmp/apply-cur run --apply --repo example/other --file "$tmp/apply.yaml"
 argv() { grep -qxF -- "$1" "$GH_ARGV"; }
-only_gh_label() { ! grep -qv '^\[label\]\[\(list\|create\|edit\|delete\)\]' "$GH_ARGV"; }
+only_gh_label() { [[ -s $GH_ARGV ]] && ! grep -qv '^\[label\]\[\(list\|create\|edit\|delete\)\]' "$GH_ARGV"; }
 check "apply: exits 0" rc_is 0
 check "apply: says applied" grep -qF "applied to example/other: 1 to create, 1 to update, 1 to delete" <<<"$out"
 check "apply: create argv" argv "[label][create][--repo][example/other][--color][e11d21][--description=--looks like a flag][--][kind/bug]"

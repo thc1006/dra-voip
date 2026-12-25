@@ -31,7 +31,7 @@ check() {
   else
     fails=$((fails + 1))
     echo "FAIL $name"
-    if declare -F detail >/dev/null; then detail | sed 's/^/    /'; fi
+    if declare -F detail >/dev/null; then detail | sed 's/^/    /' || true; fi
   fi
 }
 

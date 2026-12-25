@@ -48,7 +48,7 @@ run() {
 # detail: what check prints under a fail.
 detail() { echo "rc=$rc"; printf '%s\n' "$out"; }
 has() { grep -qF -- "$1" <<<"$out"; }
-lacks() { ! grep -q -- "$1" "$2"; }
+lacks() { [[ -s $2 ]] && ! grep -q -- "$1" "$2"; }
 
 repo=$tmp/repo
 mkdir -p "$repo/hack/boilerplate" "$repo/$pkg"
