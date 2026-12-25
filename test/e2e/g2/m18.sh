@@ -129,9 +129,16 @@ if [[ $part == @(worker|ng03) ]]; then
   # port-forward dials from the runtime, as root.
   local_port=$((20000 + RANDOM % 10000))
   bg kc port-forward -n voip-ns1 pod/relay-1 "$local_port:$bport" >"$out/portforward.log" 2>&1
-  await 30 "port-forward on $local_port" grep -q "^Forwarding from" "$out/portforward.log"
-  eval "$connect"
-  connect "$local_port" >"$out/connect-port-forward.txt"
+  # kubectl also forwards from [::1] alone, when another program has the
+  # port on 127.0.0.1, where connect goes.
+  if try_await 30 grep -q "^Forwarding from 127\.0\.0\.1:" "$out/portforward.log"; then
+    eval "$connect"
+    connect "$local_port" >"$out/connect-port-forward.txt"
+  else
+    # The judge voids an error.
+    step "no port-forward on $local_port within 30 s"
+    echo "error no port-forward" >"$out/connect-port-forward.txt"
+  fi
 fi
 
 if [[ $part == worker ]]; then
