@@ -1608,6 +1608,27 @@ func TestReleaseImageReport(t *testing.T) {
 	}
 }
 
+// The release attests the SBOM of each binary it builds.
+func TestReleaseSBOMs(t *testing.T) {
+	j := load(t, "release.yml").Jobs["release"]
+	loop := regexp.MustCompile(`for name in (.*); do`).FindStringSubmatch(step(t, j, "Build the binaries and their SBOMs"))
+	if loop == nil {
+		t.Fatal(`release.yml: the binaries step has no "for name in ...; do"`)
+	}
+	sboms := map[string]string{}
+	for _, s := range j.Steps {
+		if p, ok := s.With["sbom-path"].(string); ok {
+			sboms[fmt.Sprint(s.With["subject-path"])] = p
+		}
+	}
+	for _, name := range strings.Fields(loop[1]) {
+		bin := "${{ env.OUT }}/" + name
+		if got := sboms[bin]; got != bin+".spdx.json" {
+			t.Errorf("release.yml: the SBOM attested for %s is %q, want %s.spdx.json", bin, got, bin)
+		}
+	}
+}
+
 // The release builds, pushes and attests every Go image, an images/NAME
 // whose binary is cmd/NAME, and ships its binary.
 func TestReleaseGoImages(t *testing.T) {
