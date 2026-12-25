@@ -34,6 +34,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -836,25 +837,163 @@ func TestEpochGateDrainEnds(t *testing.T) {
 	}
 }
 
-// The drain counts from when the gate read a request, not from when it sent
-// it: a request read longer ago than the deadline and the drain, here with
-// no timer to expire it first, finds its deadline for RTPengine passed.
-// Kamailio still hears that the outcome is unknown, as from a timer that
-// fired, since a loaded host can run a timer that late.
-func TestEpochGateDrainFromReceipt(t *testing.T) {
+// A slowJournal's sync of the request with ID id takes wait.
+type slowJournal struct {
+	ngJournal
+	id   string
+	wait time.Duration
+	last journal.Record
+}
+
+func (j *slowJournal) Append(r journal.Record) error {
+	j.last = r
+	return j.ngJournal.Append(r)
+}
+
+func (j *slowJournal) Sync() error {
+	if j.last.Kind == journal.Request && j.last.ID == j.id {
+		time.Sleep(j.wait)
+	}
+	return j.ngJournal.Sync()
+}
+
+// slowGate runs a gate with the default bounds, whose sync of the request
+// with ID id takes wait, for a test in a synctest bubble. ask gives it a
+// request as readRequests does and returns the reply Kamailio gets within
+// its 1000 ms, or nil. RTPengine's requests are on got.
+func slowGate(t *testing.T, id string, wait time.Duration) (ask func(dict) any, got <-chan dict) {
+	t.Helper()
 	gateSide, backend := net.Pipe()
-	commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke"})
+	got = commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "answer": "d6:result2:oke",
+		"delete": "d6:result2:oke", "rollback": "d11:rolled-backi1e6:result2:oke"})
 	eg := testEpochGate(t, gateSide)
-	eg.deadline, eg.drain = time.Second, time.Second
-	var sent []any
-	req := &ngRequest{v: testOffer, send: func(v any) { sent = append(sent, v) }, at: time.Now().Add(-3 * time.Second)}
-	if err := eg.handle(req); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Errorf("gate went on with %v, want %v", err, os.ErrDeadlineExceeded)
+	eg.deadline = ngDeadline
+	eg.journal = &slowJournal{ngJournal: eg.journal, id: id, wait: wait}
+	reqs := make(chan *ngRequest, maxQueued)
+	t.Cleanup(func() { close(reqs) })
+	go func() {
+		for req := range reqs {
+			if err := eg.handle(req); err != nil {
+				t.Errorf("the gate ended with %v", err)
+				return
+			}
+		}
+	}()
+	return func(d dict) any {
+		replies := make(chan any, 1)
+		reqs <- newRequest("", d, func(v any) { replies <- v }, eg.deadline)
+		select {
+		case v := <-replies:
+			return v
+		case <-time.After(time.Second):
+			return nil
+		}
+	}, got
+}
+
+// commands returns the commands and call-ids of the requests on got.
+func commands(got <-chan dict) []string {
+	var c []string
+	for len(got) > 0 {
+		d := <-got
+		c = append(c, value(d, "command")+" "+value(d, "call-id"))
 	}
-	want := errorReply(errors.New("no NG reply within 1s, outcome unknown"))
-	if len(sent) != 1 || !reflect.DeepEqual(sent[0], want) {
-		t.Errorf("Kamailio got %v, want %v", sent, want)
+	return c
+}
+
+var (
+	ngOK        = dict{{"result", "ok"}}
+	lateUnknown = errorReply(errors.New("no NG reply within 500ms, outcome unknown"))
+)
+
+// A sync that outlasts the deadline and the drain leaves the stream framed:
+// Kamailio hears at the deadline that the outcome is unknown, and the gate
+// sends the request after the sync and goes on with the other calls.
+func TestEpochGateSlowSync(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ask, got := slowGate(t, "r2", 2600*time.Millisecond)
+		if r := ask(testOffer); !reflect.DeepEqual(r, ngOK) {
+			t.Fatalf("c1's offer: reply %v", r)
+		}
+		start := time.Now()
+		r := ask(withKey(withKey(testOffer, "call-id", "c2"), "dra-request-id", "r2"))
+		if took := time.Since(start); !reflect.DeepEqual(r, lateUnknown) || took != ngDeadline {
+			t.Errorf("c2's offer: reply %v after %v, want %v after %v", r, took, lateUnknown, ngDeadline)
+		}
+		time.Sleep(3 * time.Second)
+		answer := withKey(withKey(withKey(testOffer, "command", "answer"), "to-tag", "t1"), "dra-request-id", "r3")
+		if r := ask(answer); !reflect.DeepEqual(r, ngOK) {
+			t.Errorf("c1's answer: reply %v, want %v", r, ngOK)
+		}
+		// The gate deletes the call of a first offer with an unknown outcome.
+		if c, want := commands(got), []string{"offer c1", "offer c2", "delete c2", "answer c1"}; !slices.Equal(c, want) {
+			t.Errorf("RTPengine got %q, want %q", c, want)
+		}
+	})
+}
+
+// A request whose sync outlasts the deadline still goes to RTPengine, once,
+// and before what Kamailio sends after the error or without a reply.
+func TestEpochGateSlowSyncOrder(t *testing.T) {
+	answer := withKey(withKey(withKey(testOffer, "command", "answer"), "to-tag", "t1"), "dra-request-id", "slow")
+	reinvite := withKey(testOffer, "dra-request-id", "slow")
+	rollback := withKey(testRollback, "dra-request-id", "slow")
+	for _, c := range []struct {
+		name       string
+		slow, next dict
+		reply      any // to slow
+		want       []string
+	}{
+		{"answer, then the call's delete", answer, withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2"), lateUnknown,
+			[]string{"offer c1", "answer c1", "delete c1"}},
+		{"answer, then the same for a 2xx sent again", answer, answer, lateUnknown, []string{"offer c1", "answer c1"}},
+		{"re-INVITE's offer, then a rollback", reinvite, testRollback, lateUnknown, []string{"offer c1", "offer c1", "rollback c1"}},
+		{"rollback, then the same", rollback, rollback, nil, []string{"offer c1", "rollback c1"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ask, got := slowGate(t, "slow", 1500*time.Millisecond)
+				ask(testOffer)
+				if r := ask(c.slow); !reflect.DeepEqual(r, c.reply) {
+					t.Errorf("reply %v, want %v", r, c.reply)
+				}
+				r := ask(c.next)
+				for i := 0; i < 4 && !reflect.DeepEqual(r, ngOK); i++ {
+					time.Sleep(time.Second)
+					r = ask(c.next)
+				}
+				if !reflect.DeepEqual(r, ngOK) {
+					t.Errorf("next request: reply %v, want %v", r, ngOK)
+				}
+				if c, want := commands(got), c.want; !slices.Equal(c, want) {
+					t.Errorf("RTPengine got %q, want %q", c, want)
+				}
+			})
+		})
 	}
+}
+
+// When RTPengine does not read, the gate ends at the deadline and the drain
+// from the send. Kamailio still hears that the outcome is unknown, here from
+// the gate: a loaded host can run the request's timer that late.
+func TestEpochGateBlockedWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gateSide, backend := net.Pipe()
+		t.Cleanup(func() { _ = backend.Close() })
+		eg := testEpochGate(t, gateSide)
+		eg.deadline = ngDeadline
+		var sent []any
+		start := time.Now()
+		if err := eg.handle(&ngRequest{v: testOffer, send: func(v any) { sent = append(sent, v) }}); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("the gate went on with %v, want %v", err, os.ErrDeadlineExceeded)
+		}
+		if took := time.Since(start); took != ngDeadline+ngDrain {
+			t.Errorf("the gate ended after %v, want %v", took, ngDeadline+ngDrain)
+		}
+		if want := []any{lateUnknown}; !reflect.DeepEqual(sent, want) {
+			t.Errorf("Kamailio got %v, want %v", sent, want)
+		}
+	})
 }
 
 // A request that may change RTPengine's state is in the journal before
@@ -1520,7 +1659,7 @@ func TestEpochGateBranchDeleteNotSent(t *testing.T) {
 	offers, answer, del := forkRequests()
 	reinvite := withKey(withKey(testOffer, "to-tag", "t1"), "dra-request-id", "r6")
 	for i, d := range []dict{offers[0], offers[1], answer, del, del, reinvite} {
-		req := &ngRequest{v: d, send: func(any) {}, at: time.Now()}
+		req := &ngRequest{v: d, send: func(any) {}}
 		// The timer took the first delete at its deadline.
 		if i == 3 {
 			req.take()
@@ -1559,7 +1698,7 @@ func TestEpochGateBranchDeleteRoom(t *testing.T) {
 			j.room = 0
 		}
 		var reply any
-		if err := eg.handle(&ngRequest{v: d, send: func(v any) { reply = v }, at: time.Now()}); err != nil {
+		if err := eg.handle(&ngRequest{v: d, send: func(v any) { reply = v }}); err != nil {
 			t.Fatalf("%s %s: %v", value(d, "command"), value(d, "dra-request-id"), err)
 		}
 		if !accepted(reply) {

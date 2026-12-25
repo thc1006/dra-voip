@@ -62,7 +62,8 @@ const branchDelete = "branch delete"
 // request (longer in some tests); Kamailio waits 1000 ms by default.
 var ngDeadline = 500 * time.Millisecond
 
-// ngDrain bounds the further wait for a reply whose outcome is unknown.
+// ngDrain and ngDeadline together bound the wait for a reply from when the
+// gate sends the request.
 const ngDrain = 2 * time.Second
 
 // Journal records a request, a call and a re-INVITE may need.
@@ -84,8 +85,9 @@ const rollbackPrefix = "dra-rollback:"
 // UID and epoch, and sends the request on without them, under a cookie of
 // its own. A request ID is sent once; the gate answers it again from done.
 // A request still queued at its deadline is not sent, but a delete is owed
-// and the gate sends it itself; past the deadline a sent request has an
-// unknown outcome, and past the drain after it so does the framing.
+// and the gate sends it itself; past the deadline a request in the journal
+// has an unknown outcome, and is still sent. Without its reply within the
+// deadline and the drain from the send, the framing is unknown too.
 // What may change RTPengine's state is in the journal before it is sent.
 // Once its admission is closed, it refuses the first offer of a call.
 type epochGate struct {
@@ -241,7 +243,7 @@ func (g *epochGate) resend(id string, d dict) error {
 	if err := g.tombstone(rec, true); err != nil {
 		return err
 	}
-	return g.forward(&ngRequest{send: func(any) {}, at: time.Now()}, "delete", id, d)
+	return g.forward(&ngRequest{send: func(any) {}}, "delete", id, d)
 }
 
 // forward journals and sends req, the request cmd with ID id and keys d,
@@ -276,10 +278,11 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 			return err
 		}
 	}
-	if err := g.backend.conn.SetDeadline(req.at.Add(g.deadline + g.drain)); err != nil {
+	// However long the sync took, the stream is framed until the send.
+	sent := time.Now()
+	if err := g.backend.conn.SetDeadline(sent.Add(g.deadline + g.drain)); err != nil {
 		return err
 	}
-	sent := time.Now()
 	var r any
 	if _, err = g.backend.conn.Write(msg); err == nil {
 		if cmd == "rollback" {
@@ -382,7 +385,7 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	case err != nil:
 		return err
 	}
-	return g.forward(&ngRequest{send: func(any) {}, at: time.Now()}, "delete", "", del)
+	return g.forward(&ngRequest{send: func(any) {}}, "delete", "", del)
 }
 
 // sendHeld sends the deletes that gate/own-delete-held kept back, once
@@ -396,7 +399,7 @@ func (g *epochGate) sendHeld() error {
 			g.backend.log.Info("held delete dropped", "callID", call, "sealed", g.sealed)
 			continue
 		}
-		if err := g.forward(&ngRequest{send: func(any) {}, at: time.Now()}, "delete", "", del); err != nil {
+		if err := g.forward(&ngRequest{send: func(any) {}}, "delete", "", del); err != nil {
 			return err
 		}
 	}
