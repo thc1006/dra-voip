@@ -66,10 +66,12 @@ type Run struct {
 		Images   []runjson.Image   `json:"images"`
 		Platform *runjson.Platform `json:"platform"`
 	} `json:"build"`
-	CPUModel string          `json:"cpuModel"`
-	DRAVoIP  DRAVoIP         `json:"dravoip"`
-	Cluster  json.RawMessage `json:"cluster"`
-	CDI      CDI             `json:"cdi"`
+	CPUModel   string               `json:"cpuModel"`
+	Injections []runjson.Injection  `json:"injections"`
+	BootIDs    map[string][2]string `json:"bootIDs"`
+	DRAVoIP    DRAVoIP              `json:"dravoip"`
+	Cluster    json.RawMessage      `json:"cluster"`
+	CDI        CDI                  `json:"cdi"`
 	// File is the run.json's path in the evidence and SHA256 its hash.
 	File   string         `json:"-"`
 	SHA256 runjson.SHA256 `json:"-"`
@@ -186,7 +188,7 @@ func (r Run) unrecorded() []string {
 }
 
 // missing lists what a version 1 run may omit and does: the CPU model of
-// its host.
+// its host, and the boot IDs of a VM it reset.
 func (r Run) missing() []string {
 	if r.SchemaVersion == nil || *r.SchemaVersion != runSchema {
 		return nil
@@ -194,6 +196,11 @@ func (r Run) missing() []string {
 	var miss []string
 	if r.CPUModel == "" && (r.Build.Platform == nil || r.Build.Platform.CPUModel == "") {
 		miss = append(miss, "the host's CPU model")
+	}
+	for _, in := range r.Injections {
+		if b := r.BootIDs[string(in.Host)]; in.Kind == "vm-reset" && (b[0] == "" || b[1] == "") {
+			miss = append(miss, string(in.Host)+"'s boot IDs around the reset")
+		}
 	}
 	return miss
 }

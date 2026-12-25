@@ -155,7 +155,8 @@ func RecordLab(r *VariantRun, dir string) error {
 // worker-a, by the digest references the chart was given; images.env's
 // NODE_FAULTS is a test build. Their IDs come from the stage's records,
 // which a formal run keeps in images beside dir, and else from worker-a's
-// crictl.
+// crictl. worker-a's boot IDs come from its boot-id.txt files, which the
+// case's judge lists; one that is not there leaves its boot ID empty.
 func RecordRanOn(r *VariantRun, dir string) error {
 	if err := r.ReadCluster(filepath.Join(dir, "raw")); err != nil {
 		return err
@@ -239,7 +240,8 @@ func RecordRanOn(r *VariantRun, dir string) error {
 			tests = append(tests, repo+"@"+digest)
 		}
 	}
-	for _, step := range []string{"before", "after"} {
+	var boots [2]string
+	for i, step := range []string{"before", "after"} {
 		b, err := read(runjson.ID("snapshot-"+step), "api-snapshot", step+"/snapshot.json")
 		if err != nil {
 			return err
@@ -254,7 +256,12 @@ func RecordRanOn(r *VariantRun, dir string) error {
 		if err := r.NoteSpecs(specs); err != nil {
 			return fmt.Errorf("%s/cdi-specs.json: %w", step, err)
 		}
+		if b, err = os.ReadFile(filepath.Join(dir, "raw", step, "boot-id.txt")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		boots[i] = strings.TrimSpace(string(b))
 	}
+	r.BootIDs = map[string][2]string{"worker-a": boots}
 	// worker-a's logs after the reset keep the IDs judgeD11 lists them by.
 	for _, l := range []struct{ node, id, name string }{
 		{"worker-a", "dra-voip-node-before", "before/dra-voip-node.log"},
