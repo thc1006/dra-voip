@@ -17,12 +17,108 @@ limitations under the License.
 package g1
 
 import (
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
+
+// processBefore is the record of a process that a restart ended.
+func processBefore() []events.Event {
+	r := record("start", `{}`, "register", `{}`)
+	for i := range r {
+		r[i].Realtime = -1
+	}
+	return r
+}
+
+// A restart of dra-voip-node before the events that a judge reads changes
+// neither a run that holds nor one that fails.
+func TestRestartBefore(t *testing.T) {
+	for name, judge := range map[string]func(earlier []events.Event, bad bool) Observation{
+		"DelOrder": func(earlier []events.Event, bad bool) Observation {
+			r := round()
+			if bad {
+				r[20], r[21] = "publish-resources", noTaint
+			}
+			return DelOrder(append(earlier, record(r...)...), "b0", "c3")
+		},
+		"NoInherit": func(earlier []events.Event, bad bool) Observation {
+			r := renamed()
+			if bad {
+				unprepareOldFails(&r)
+			}
+			r.Record = append(earlier, r.Record...)
+			return NoInherit(r)
+		},
+		"RejectUntilAvailable": func(earlier []events.Event, bad bool) Observation {
+			f := forced()
+			if bad {
+				f.Record[3].Data = f.Record[5].Data
+			}
+			f.Record = append(earlier, f.Record...)
+			return RejectUntilAvailable(f)
+		},
+		"FilesFirst": func(earlier []events.Event, bad bool) Observation {
+			f := faulted()
+			if bad {
+				f.Record[0].Data = f.Record[1].Data
+			}
+			f.Record = append(earlier, f.Record...)
+			return FilesFirst(f)[0]
+		},
+		"OwnEffects": func(earlier []events.Event, bad bool) Observation {
+			u := unprepared1()
+			if bad {
+				unprepareFails(&u)
+			}
+			u.Record = append(earlier, u.Record...)
+			return OwnEffects(u)
+		},
+		"AdminPrepare": func(earlier []events.Event, bad bool) Observation {
+			a := admin()
+			if bad {
+				a.Record[2].Data = json.RawMessage(`{"claim":"c2","cdiID":"dra.voip/endpoint=claim-c2"}`)
+			}
+			a.Record = append(earlier, a.Record...)
+			return AdminPrepare(a)
+		},
+	} {
+		if o := judge(processBefore(), false); o.Result != "holds" {
+			t.Errorf("%s, a run that holds: got %s %q", name, o.Result, o.Reasons)
+		}
+		if o := judge(processBefore(), true); o.Result != "fail" {
+			t.Errorf("%s, a run that fails: got %s %q", name, o.Result, o.Reasons)
+		}
+	}
+}
+
+// The events of a process that a restart began follow those before them,
+// whatever their sequence numbers.
+func TestRestartBetween(t *testing.T) {
+	const refused, prepared = `{"claim":"c3","error":"BlockNotAvailable: block b0 is Cooling"}`, `{"claim":"c3","cdiID":"dra.voip/endpoint=claim-c3"}`
+	freed := record("start", `{}`, "register", `{}`, "block-state", `{"block":"b0","from":"Starting","to":"Cleaning"}`)
+	unprepared := record("start", `{}`, "prepare-result", refused, "unprepare-result", `{"claim":"c1"}`)
+	early := round()
+	early[20], early[21] = "publish-resources", noTaint
+	for _, tc := range []struct {
+		name string
+		got  Observation
+		want runjson.JudgmentResult
+	}{
+		{"refused after the restart", SecondLayer(append(freed, record("prepare-result", refused, "block-state", cooled)...), "b0", "c3"), "holds"},
+		{"prepared after the restart, before Available", SecondLayer(append(freed, record("prepare-result", prepared, "block-state", cooled)...), "b0", "c3"), "fail"},
+		{"released, then prepared after the restart", StaleHolder(append(unprepared, record("prepare-result", prepared)...), "b0", "c1", "c3", 1), "holds"},
+		{"published without a taint, then Available after the restart", DelOrder(append(record(early[:22]...), record(early[22:]...)...), "b0", "c3"), "fail"},
+	} {
+		if tc.got.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, tc.got.Result, tc.got.Reasons, tc.want)
+		}
+	}
+}
 
 func TestReadEvents(t *testing.T) {
 	log := `time=x level=INFO msg="self check"
