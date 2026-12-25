@@ -748,6 +748,22 @@ func TestDownRemovesAppArmorFiles(t *testing.T) {
 	}
 }
 
+// A loaded profile keeps only its own .files, and Down fails its residue
+// check.
+func TestDownLoadedAppArmorProfile(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	kept := "libvirt-" + uuidOf("ua-1") + ".files"
+	h.appArmor[kept] = "files\n"
+	h.appArmor["libvirt-"+uuidOf("cp")+".files"] = "files\n"
+	h.profiles = "libvirt-" + uuidOf("ua-1") + " (enforce)\n"
+	if _, err := Down(t.Context(), e, DownOptions{}); err == nil || !strings.Contains(err.Error(), "residue/violations") {
+		t.Errorf("Down with a loaded lab profile: %v", err)
+	}
+	if left := slices.Sorted(maps.Keys(h.appArmor)); !slices.Equal(left, []string{kept}) {
+		t.Errorf("left %q, want %q", left, kept)
+	}
+}
+
 // removedSteps returns the inventory step of each resource of kind.
 func removedSteps(t *testing.T, e Env, kind string) map[string]string {
 	t.Helper()
