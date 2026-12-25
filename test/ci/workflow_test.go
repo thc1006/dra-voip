@@ -19,6 +19,8 @@ limitations under the License.
 package ci
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1433,6 +1435,107 @@ func TestG2PathEvidence(t *testing.T) {
 		if want := "./setauthorities.json\n./summary/relay-relay-1.log\n./verdict.txt\n"; string(got) != want {
 			t.Errorf("mask exit %d: the mask read %q, want %q", maskRC, got, want)
 		}
+	}
+}
+
+// A failed g1-kind leg uploads the text files of its failed cases as the
+// evidence mask read them, but none in which it finds something; the log
+// then names the file and not the text. A binary or unreadable file and a
+// case without a directory do not cost the rest.
+func TestG1KindEvidence(t *testing.T) {
+	const name, upload = "Check the evidence mask", "Upload the evidence of the failed cases"
+	j := load(t, "e2e-kind.yml").Jobs["g1-kind"]
+	ifs := map[string]string{name: "${{ failure() && steps.cases.outputs.failed != '' }}", upload: "${{ failure() && steps.mask.outcome == 'success' }}"}
+	for _, s := range j.Steps {
+		if want, ok := ifs[s.Name]; ok && s.If != want {
+			t.Errorf("step %q: if %q, want %q", s.Name, s.If, want)
+		}
+		if s.Name == upload && s.With["path"] != "${{ runner.temp }}/g1-evidence/" {
+			t.Errorf("step %q uploads %v, want the files the mask passed", upload, s.With["path"])
+		}
+	}
+	mask, err := filepath.Abs("../../hack/verify-evidence-mask.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	runStep := func(temp string) string {
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step(t, j, name))
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+temp, "GITHUB_WORKSPACE="+dir, "FAILED=K01 D05", "MASK="+mask)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("step %q: %v; output: %s", name, err, out)
+		}
+		return string(out)
+	}
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	if _, err := w.Write(bytes.Repeat([]byte("/home/someone\n"), 50)); err != nil || w.Close() != nil {
+		t.Fatal("gzip failed")
+	}
+	const watch = "started\n"
+	for f, body := range map[string]string{
+		// The case's writer goes on after the check.
+		"hack/verify-evidence-mask.sh": "#!/bin/bash\nrc=0\n\"$MASK\" \"$@\" || rc=$?\n" +
+			"[[ ! -f $1/K01/watch.json ]] || echo 'peer 8.8.8.8' >>\"$RUNNER_TEMP/g1/K01/watch.json\"\nexit \"$rc\"\n",
+		"g1/K01/watch.json":            watch,
+		"g1/K01/SHA256SUMS":            "0  plan.json\n",
+		"g1/K01/empty.log":             "",
+		"g1/K01/packed.log":            "log\n" + gz.String(),
+		"g1/K01/secret.txt":            "unreadable\n",
+		"g1/K01/peer 8.8.8.8.log":      "unreadable\n",
+		"g1/K01/fwd-add/run.json":      "{\n\"record\": \"/home/someone/node-image.json\"\n}\n",
+		"g1/K01/fwd-add/address.txt":   "8.8.8.8\n",
+		"g1/K01/fwd-add/manifest.yaml": "kind: Pod\n",
+		"g1/K01/fwd-add/state.db":      "binary\n",
+		"g1/K02/run.json":              "{}\n",
+	} {
+		p := filepath.Join(dir, f)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(body), 0o755)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// root reads it all the same.
+	unreadable := os.Getuid() != 0
+	for _, f := range []string{"secret.txt", "peer 8.8.8.8.log"} {
+		if err := os.Chmod(filepath.Join(dir, "g1/K01", f), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := runStep(dir)
+	lines := []string{"one/K01/fwd-add/run.json: masked string\n", "one/K01/fwd-add/address.txt: address\n", "K01/packed.log: binary\n"}
+	want := []string{"K01/SHA256SUMS", "K01/empty.log", "K01/fwd-add/manifest.yaml", "K01/watch.json"}
+	if unreadable {
+		lines = append(lines, "one/K01/secret.txt: unreadable\n")
+	} else {
+		want = slices.Insert(want, 3, "K01/secret.txt")
+	}
+	for _, l := range lines {
+		if !strings.Contains(out, l) {
+			t.Errorf("output %q, want %q in it", out, l)
+		}
+	}
+	if strings.Contains(out, "someone") || strings.Contains(out, "8.8.8.8") {
+		t.Errorf("output %q holds the text the mask found", out)
+	}
+	var got []string
+	evidence := filepath.Join(dir, "g1-evidence")
+	if err := filepath.WalkDir(evidence, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			got = append(got, strings.TrimPrefix(p, evidence+"/"))
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("uploads %q, want %q", got, want)
+	}
+	if b, err := os.ReadFile(filepath.Join(evidence, "K01/watch.json")); err != nil || string(b) != watch {
+		t.Errorf("watch.json is uploaded with %q (%v), want %q as the mask read it", b, err, watch)
+	}
+	if out := runStep(t.TempDir()); !strings.HasPrefix(out, "::warning::") {
+		t.Errorf("without an evidence directory: output %q, want a warning", out)
 	}
 }
 
