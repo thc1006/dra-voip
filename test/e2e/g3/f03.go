@@ -21,7 +21,10 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -154,6 +157,54 @@ func (c Cut) listedFrom(t time.Time) time.Time {
 	return t
 }
 
+// endBy is how long dra-voip-node has to record relay-a's end.
+const endBy = 10 * time.Minute
+
+// unended says what the run lacks to show that relay-a's end was not on
+// record by endBy after from, or nothing when it shows it.
+func (c Cut) unended(from time.Time) []string {
+	node, _ := block(c.Claim)
+	by := from.Add(endBy)
+	var lacks []string
+	switch at := c.Steps["collect"]; {
+	case at.IsZero():
+		lacks = append(lacks, "the driver did not mark when it read the log of dra-voip-node")
+	case at.Before(by) && c.Variant == "pod":
+		lacks = append(lacks, fmt.Sprintf("the pod variant does not wait until %s for it", by))
+	case at.Before(by):
+		lacks = append(lacks, fmt.Sprintf("the log of dra-voip-node was read at %s, not after %s", at, by))
+	}
+	if !c.Whole {
+		lacks = append(lacks, "a watch did not run throughout")
+	}
+	if !c.nodeRan(from, by) {
+		lacks = append(lacks, fmt.Sprintf("dra-voip-node was not seen running from %s to %s", from, by))
+	}
+	if !readyThrough(c.Nodes, node, from, by) {
+		lacks = append(lacks, fmt.Sprintf("%s was not Ready from %s to %s", node, from, by))
+	}
+	return lacks
+}
+
+// endFrom returns from when dra-voip-node has endBy to record relay-a's
+// end: the first heartbeat after last, or the first Ready of the Node after
+// the cut's release if that came later. twice is whether that heartbeat and
+// the next have the PIDs and came at most 10 s apart.
+func (c Cut) endFrom(last time.Time) (from time.Time, twice bool) {
+	after := c.Beats[slices.IndexFunc(c.Beats, func(b Beat) bool { return b.At.After(last) }):]
+	from = after[0].At
+	twice = len(after) > 1 && !after[0].Failed && !after[1].Failed && after[1].At.Sub(from) <= 10*time.Second
+	node, _ := block(c.Claim)
+	_, release, _ := span(c.Injections)
+	ready := slices.IndexFunc(c.Nodes, func(n Seen[corev1.Node]) bool {
+		return n.Object.Name == node && n.At.After(release) && isReady(n.Object)
+	})
+	if ready >= 0 && c.Nodes[ready].At.After(from) {
+		from = c.Nodes[ready].At
+	}
+	return from, twice
+}
+
 // OwnerNotStopped judges f03-owner-not-stopped: from the delete until
 // relay-a ended, its block stays Starting, Serving or Draining, moved to
 // Draining only from Serving, which only a drain report does, stays
@@ -167,7 +218,8 @@ func (c Cut) listedFrom(t time.Time) time.Time {
 // before the delete it is void too, and only what the record or the slices
 // show while relay-a ran, or a block Available without Cooling, fails it.
 // The same holds for what comes after events that the record lacks, from
-// relay-a's first heartbeat on.
+// relay-a's first heartbeat on. An end that is not on record by endBy
+// after endFrom fails it too, or voids it for what unended says.
 func OwnerNotStopped(d Deleted) g1.Observation {
 	del := d.deleteAt()
 	if del.IsZero() {
@@ -241,8 +293,18 @@ func OwnerNotStopped(d Deleted) g1.Observation {
 			}
 		}
 	}
-	if end.IsZero() && s != "" && lost == "" {
-		voids = append(voids, fmt.Sprintf("the variant's delete was at %s, the record has no end of relay-a", del))
+	if s != "" && lost == "" && d.unlisted(del) == "" {
+		from, twice := d.endFrom(last)
+		lacks := d.unended(from)
+		if !twice {
+			lacks = append(lacks, "only one heartbeat in a row has the PIDs without relay-a's voip-relay")
+		}
+		switch late := end.IsZero() || end.After(from.Add(endBy)); {
+		case late && len(lacks) == 0:
+			fails = append(fails, fmt.Sprintf("relay-a's end was not on record at %s, %s after it stopped or worker-a was Ready again", from.Add(endBy), endBy))
+		case late:
+			voids = append(voids, fmt.Sprintf("the record has no end of relay-a from %s to %s, and %s", from, from.Add(endBy), strings.Join(lacks, ", ")))
+		}
 	}
 	for _, s := range d.Slices {
 		for _, dv := range s.Object.Spec.Devices {
