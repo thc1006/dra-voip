@@ -894,6 +894,26 @@ func TestEarlyCancel(t *testing.T) {
 		t.Errorf("run = %v, steps %+v; want the step met by the 487", err, got)
 	}
 
+	// With a delay, the CANCEL waits for that and for nothing else.
+	early[0].Delay = 300 * time.Millisecond
+	at := time.Now()
+	p = startCaller(t, early, 0)
+	inv = p.next(t, "INVITE ", "1 INVITE")
+	c = p.next(t, "CANCEL ", "1 CANCEL")
+	if d := time.Since(at); d < early[0].Delay {
+		t.Errorf("the CANCEL came after %v, want %v", d, early[0].Delay)
+	}
+	p.answer(t, c, "200 OK")
+	if m, _, err := p.Recv(200*time.Millisecond, Is("CANCEL", false)); err == nil {
+		t.Errorf("the caller sent %s again", m.Summary())
+	}
+	p.answer(t, inv, "487 Request Terminated")
+	p.next(t, "ACK ", "1 ACK")
+	if err := p.wait(t); err != nil {
+		t.Errorf("run = %v, want the step met by the 487", err)
+	}
+	early[0].Delay = 0
+
 	// Once a proxy refused that CANCEL, a stop cancels the INVITE again,
 	// as it rings.
 	p = startCaller(t, early, 0)
@@ -915,17 +935,20 @@ func TestEarlyCancelUnanswered(t *testing.T) {
 	early := []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", Code: 487, Cancel: "early"}}
 	for _, answer := range []string{"200 OK", ""} {
 		for stop, want := range map[bool]string{false: "no final response", true: "stopped"} {
-			p := startCaller(t, early, 10*time.Millisecond)
-			p.answer(t, p.next(t, "INVITE ", "1 INVITE"), "180 Ringing")
-			c := p.next(t, "CANCEL ", "1 CANCEL")
-			if answer != "" {
-				p.answer(t, c, answer)
-			}
-			if stop {
-				p.stop()
-			}
-			if err, got := p.wait(t), steps(t, p.out); err == nil || len(got) != 1 || got[0].Result != want {
-				t.Errorf("CANCEL answered %q, stop %t: run = %v, steps %+v; want %q", answer, stop, err, got, want)
+			// With the delay, the 180 comes before the CANCEL.
+			for _, early[0].Delay = range []time.Duration{0, 100 * time.Millisecond} {
+				p := startCaller(t, early, 10*time.Millisecond)
+				p.answer(t, p.next(t, "INVITE ", "1 INVITE"), "180 Ringing")
+				c := p.next(t, "CANCEL ", "1 CANCEL")
+				if answer != "" {
+					p.answer(t, c, answer)
+				}
+				if stop {
+					p.stop()
+				}
+				if err, got := p.wait(t), steps(t, p.out); err == nil || len(got) != 1 || got[0].Result != want {
+					t.Errorf("delay %v, CANCEL answered %q, stop %t: run = %v, steps %+v; want %q", early[0].Delay, answer, stop, err, got, want)
+				}
 			}
 		}
 	}

@@ -47,9 +47,9 @@ import (
 // An invite or a reinvite with a Code expects that final response instead
 // of a 2xx. No step follows such an invite, a reject, a ring or a silent,
 // as they leave no call. Cancel says when an INVITE is canceled: "early"
-// at once, "ringing" at its 180, "answered" at its 200, before the ACK,
-// and "pending", for a reinvite, when Delay has passed and a provisional
-// response has come.
+// after Delay, whatever came by then, "ringing" at its 180, "answered" at
+// its 200, before the ACK, and "pending", for a reinvite, when Delay has
+// passed and a provisional response has come.
 type Step struct {
 	ID      string
 	File    string
@@ -127,9 +127,9 @@ func check(steps []Step) error {
 		return fmt.Errorf("refusal %d", s.Code)
 	case s.Code != 0 && s.Action != "refuse" && s.Action != "reject" && (s.Action != "invite" && s.Action != "reinvite" || s.Code < 300 || s.Code > 699):
 		return fmt.Errorf("code %d of action %q", s.Code, s.Action)
-	case s.Delay > 0 && (s.Action == "refuse" && s.Code == 487 || s.Action == "reinvite" && s.Cancel == ""):
+	case s.Delay > 0 && (s.Action == "refuse" && s.Code == 487 || s.Action == "reinvite" && s.Cancel == "" || s.Action == "invite" && s.Cancel != "early"):
 		return fmt.Errorf("delay %v of a %s with code %d and cancel %q", s.Delay, s.Action, s.Code, s.Cancel)
-	case s.Delay < 0 || s.Delay > 0 && !slices.Contains([]string{"refuse", "reject", "silent", "answer", "reinvite"}, s.Action) || s.Delay == 0 && s.Action == "silent" || s.Delay > 0 && s.Action == "answer" && s.File != "":
+	case s.Delay < 0 || s.Delay > 0 && !slices.Contains([]string{"refuse", "reject", "silent", "answer", "invite", "reinvite"}, s.Action) || s.Delay == 0 && s.Action == "silent" || s.Delay > 0 && s.Action == "answer" && s.File != "":
 		return fmt.Errorf("delay %v of action %q", s.Delay, s.Action)
 	case (s.Payload != 0 || s.Video != 0) && s.Action != "reinvite":
 		return fmt.Errorf("payload type %d or video port %d of action %q", s.Payload, s.Video, s.Action)

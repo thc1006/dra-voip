@@ -57,6 +57,7 @@ func TestReadScript(t *testing.T) {
 		t.Errorf("ReadScript(%s) = %+v, %v; want a 486 after 2 s", reject, got, err)
 	}
 	for _, s := range []string{`[{"id": "a", "action": "answer", "delay": "1s"}]`, `[{"id": "ring", "action": "ring"}]`, `[{"id": "a", "action": "cross"}]`, `[{"id": "a", "action": "refuse", "code": 487}]`,
+		`[{"id": "a", "action": "invite", "to": "sip:b@x", "code": 487, "cancel": "early", "delay": "200ms"}]`,
 		`[{"id": "a", "action": "reinvite", "dir": "sendonly", "code": 487, "cancel": "pending", "delay": "1s"}]`,
 		`[{"id": "a", "action": "invite", "to": "sip:b@x", "cancel": "ringing"}]`, `[{"id": "a", "action": "invite", "to": "sip:b@x", "cancel": "answered"}]`, `[{"id": "none", "action": "silent", "delay": "45s"}]`} {
 		if got, err := ReadScript(strings.NewReader(s)); err != nil || len(got) != 1 {
@@ -79,6 +80,7 @@ func TestReadScript(t *testing.T) {
 		`[{"id": "a", "action": "invite", "to": "sip:b@x", "code": 487, "cancel": "soon"}]`,
 		`[{"id": "a", "action": "invite", "to": "sip:b@x", "code": 486, "cancel": "ringing"}]`,
 		`[{"id": "a", "action": "invite", "to": "sip:b@x", "cancel": "early"}]`,
+		`[{"id": "a", "action": "invite", "to": "sip:b@x", "code": 487, "cancel": "ringing", "delay": "1s"}]`,
 		`[{"id": "a", "action": "invite", "to": "sip:b@x", "code": 487, "cancel": "answered"}]`,
 		`[{"id": "a", "action": "reinvite", "dir": "sendonly", "code": 488, "cancel": "pending", "delay": "1s"}]`,
 		`[{"id": "a", "action": "refuse", "code": 487, "delay": "1s"}]`,
