@@ -219,9 +219,9 @@ func TestM14(t *testing.T) {
 		u.At = start.Add(750 * time.Millisecond)
 		r.Gate = append(r.Gate, u)
 	}
-	const holds = "m14-placed holds"
+	const holds = "m14-placed holds, m14-sip holds"
 	const noCall = "m14-precondition void"
-	const void = "m14-placed void"
+	const void = "m14-placed void, m14-sip void"
 	for _, tc := range []struct {
 		name, variant string
 		edit          func(r *BesideRun)
@@ -236,17 +236,17 @@ func TestM14(t *testing.T) {
 		{"another variant's call", "retransmit", func(r *BesideRun) { r.Calls[0].Name = "crossing-200-first" }, noCall},
 		{"two calls", "retransmit", func(r *BesideRun) { r.Calls = append(r.Calls, r.Calls[0]) }, noCall},
 		{"no INVITE at the callee", "retransmit", func(r *BesideRun) { at(r, 760, drop) },
-			"m14-placed fail"},
+			"m14-placed fail, m14-sip holds"},
 		{"the same, a gate capture not whole", "retransmit", func(r *BesideRun) { at(r, 760, drop); r.GateErr = errors.New("cut") },
-			"m14-placed fail"},
+			"m14-placed fail, m14-sip void"},
 		{"an offer not journaled, a frame cut short", "retransmit", func(r *BesideRun) { r.Journals[r.Topology.Relays[0].Name] = nil; cut(r) },
-			"m14-placed fail"},
+			"m14-placed fail, m14-sip void"},
 		{"the same, an NG request that cannot be read", "retransmit", func(r *BesideRun) {
 			at(r, 760, drop)
 			u := r.Gate[0]
 			u.Src, u.Payload = kamNG, []byte("c77 d7:command5:offer7:call-id3:m14")
 			r.add(u)
-		}, "m14-placed void"},
+		}, "m14-placed void, m14-sip holds"},
 		{"no INVITE from the caller", "retransmit", func(r *BesideRun) { at(r, 0, drop); at(r, 500, drop) }, void},
 		{"nothing of the call but its sip.log", "retransmit", func(r *BesideRun) {
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return strings.Contains(string(u.Payload), "m14") })
@@ -266,12 +266,12 @@ func TestM14(t *testing.T) {
 		{"the same, a frame cut short", "retransmit", func(r *BesideRun) { late(r); noReply(r); cut(r) }, void},
 		{"the same, no capture at the gate", "retransmit", func(r *BesideRun) { late(r); noReply(r); cut(r); r.Gate, r.GateErr = nil, errors.New("cut") }, void},
 		// The gate had RTPengine's answer after 742 ms.
-		{"a reply after 6 s", "retransmit", refused, "m14-placed fail"},
-		{"no reply", "retransmit", func(r *BesideRun) { refused(r); noReply(r) }, "m14-placed fail"},
+		{"a reply after 6 s", "retransmit", refused, "m14-placed fail, m14-sip fail"},
+		{"no reply", "retransmit", func(r *BesideRun) { refused(r); noReply(r) }, "m14-placed fail, m14-sip fail"},
 		{"no reply, nor RTPengine's", "retransmit", func(r *BesideRun) { refused(r); noReply(r); r.Backend[1].Messages[0].Cookie = "x" }, void},
 		{"a reply lost on its way", "retransmit", func(r *BesideRun) { refused(r); noReply(r); sent(r) }, void},
 		{"the same, a frame cut short", "retransmit", func(r *BesideRun) { refused(r); noReply(r); sent(r); cut(r) },
-			"m14-placed void"},
+			"m14-placed void, m14-sip fail"},
 		// RTPengine took the rest of the 750 ms.
 		{"a hold of 0.6 s", "retransmit", func(r *BesideRun) { r.Backend[0].Messages[0].At = start.Add(603 * time.Millisecond) }, void},
 		{"no offer at the gate", "retransmit", func(r *BesideRun) { r.Gate = nil }, void},
@@ -282,7 +282,7 @@ func TestM14(t *testing.T) {
 		{"the CANCEL first", "crossing-200-first", func(r *BesideRun) { at(r, 1004, later(-10*time.Millisecond)) }, void},
 		{"no CANCEL of the re-INVITE", "reinvite-cancel", func(r *BesideRun) { at(r, 5500, drop) }, void},
 		{"the call on the other relay", "retransmit", func(r *BesideRun) { at(r, 2, func(u *capture.UDP) { u.Dst = other(r) }) }, void},
-		{"a frame cut short", "retransmit", cut, "m14-placed void"},
+		{"a frame cut short", "retransmit", cut, "m14-placed void, m14-sip void"},
 
 		{"the INVITE sent to the callee again", "retransmit", func(r *BesideRun) {
 			r.sip(start.Add(900*time.Millisecond), kamSIP, netip.MustParseAddrPort("10.77.0.24:5060"), "INVITE sip:ua-b@10.77.0.24 SIP/2.0", "m14", "1 INVITE", m14Down)
@@ -290,19 +290,39 @@ func TestM14(t *testing.T) {
 		{"a second offer to the relay", "retransmit", func(r *BesideRun) {
 			offer(r, 501, netip.AddrPortFrom(r.Topology.Relays[0].IP, r.Topology.Relays[0].NGPort))
 		},
-			"m14-placed fail"},
+			"m14-placed fail, m14-sip holds"},
 		{"a second offer to the other relay", "retransmit", func(r *BesideRun) { offer(r, 501, other(r)) },
-			"m14-placed fail"},
+			"m14-placed fail, m14-sip holds"},
 		{"the offer journaled twice", "retransmit", func(r *BesideRun) {
 			r.Journals[r.Topology.Relays[1].Name] = r.Journals[r.Topology.Relays[0].Name][:1]
-		}, "m14-placed fail"},
-		{"two INVITEs at the callee", "retransmit", twoINVITEs, "m14-placed fail"},
+		}, "m14-placed fail, m14-sip holds"},
+		{"two INVITEs at the callee", "retransmit", twoINVITEs, "m14-placed fail, m14-sip holds"},
 		// What is wrong with any call fails, whatever else is missing.
 		{"two INVITEs at the callee, no copy in the hold", "retransmit", func(r *BesideRun) { twoINVITEs(r); at(r, 500, later(300*time.Millisecond)) },
-			"m14-placed fail"},
+			"m14-placed fail, m14-sip void"},
 		{"two INVITEs at the callee, a frame cut short", "retransmit", func(r *BesideRun) { twoINVITEs(r); cut(r) },
-			"m14-placed fail"},
-		{"no journals", "retransmit", func(r *BesideRun) { r.Journals = nil }, "m14-placed void"},
+			"m14-placed fail, m14-sip void"},
+		{"a 486, a gate capture not whole", "retransmit", func(r *BesideRun) { failed(r, 1003, 486); r.GateErr = errors.New("cut") },
+			"m14-placed void, m14-sip fail"},
+		{"a 486, no offer at the gate", "retransmit", func(r *BesideRun) { failed(r, 1003, 486); r.Gate = nil },
+			"m14-placed void, m14-sip fail"},
+		{"a 486, no copy in the hold", "retransmit", func(r *BesideRun) { failed(r, 1003, 486); at(r, 500, later(300*time.Millisecond)) }, void},
+		{"no journals", "retransmit", func(r *BesideRun) { r.Journals = nil }, "m14-placed void, m14-sip holds"},
+		{"no sip.log of the caller", "reinvite-cancel", func(r *BesideRun) { r.Calls[0].A.SIP = nil }, holds},
+		{"a 486", "retransmit", func(r *BesideRun) { failed(r, 1003, 486) }, "m14-placed holds, m14-sip fail"},
+		{"the first INVITE refused", "reinvite-cancel", func(r *BesideRun) { failed(r, 1003, 487) },
+			"m14-placed holds, m14-sip fail"},
+		{"the CANCEL on another branch", "crossing-cancel-first", func(r *BesideRun) { at(r, 901, replace("down", "x")) },
+			"m14-placed holds, m14-sip fail"},
+		{"the re-INVITE's CANCEL on the INVITE's branch", "reinvite-cancel", func(r *BesideRun) { at(r, 5501, replace("down2", "down")) },
+			"m14-placed holds, m14-sip fail"},
+		{"a CANCEL after the 200 at the callee", "crossing-200-first", func(r *BesideRun) {
+			r.sip(start.Add(1005*time.Millisecond), kamSIP, netip.MustParseAddrPort("10.77.0.24:5060"), "CANCEL sip:ua-b@10.77.0.24 SIP/2.0", "m14", "1 CANCEL", m14Down)
+		}, "m14-placed holds, m14-sip fail"},
+		{"a CANCEL of the first INVITE too", "reinvite-cancel", func(r *BesideRun) {
+			r.sip(start.Add(5502*time.Millisecond), kamSIP, netip.MustParseAddrPort("10.77.0.24:5060"), "CANCEL sip:ua-b@10.77.0.24 SIP/2.0", "m14", "1 CANCEL", m14Down)
+		}, "m14-placed holds, m14-sip fail"},
+
 		// A callee that did not do its part.
 		{"no 200 of the callee", "retransmit", func(r *BesideRun) { silent(r, 30760, 408) }, void},
 		{"the same, a frame cut short", "retransmit", func(r *BesideRun) { silent(r, 30760, 408); cut(r) }, void},
@@ -312,6 +332,12 @@ func TestM14(t *testing.T) {
 				r.sip(start.Add(time.Second), u.Dst, u.Src, "SIP/2.0 500 x", "m14", "1 INVITE", m14Down)
 			})
 		}, void},
+		{"a 408 after the callee's 200", "retransmit", func(r *BesideRun) { failed(r, 1003, 408) },
+			"m14-placed holds, m14-sip fail"},
+		{"a 408 without an INVITE at the callee", "retransmit", func(r *BesideRun) {
+			at(r, 760, drop)
+			silent(r, 30760, 408)
+		}, "m14-placed fail, m14-sip fail"},
 		{"no response of the callee", "cancel-in-offer", func(r *BesideRun) { at(r, 790, drop) }, void},
 		{"no response to the re-INVITE", "reinvite-cancel", func(r *BesideRun) { at(r, 5502, drop) }, void},
 		{"no 200 to the first INVITE", "reinvite-cancel", func(r *BesideRun) { at(r, 1000, drop) }, void},

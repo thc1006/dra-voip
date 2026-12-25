@@ -243,11 +243,36 @@ func (r Run) placed(e BesideCall, whole, met bool) (v verdict) {
 	return v
 }
 
+// m14SIP judges that call e got the final responses of its variant m, and
+// that its CANCEL ended its own transaction alone. The CANCEL of
+// crossing-200-first comes too late to reach the callee.
+func (r Run) m14SIP(e BesideCall, m m14Variant, whole bool) (v verdict) {
+	e.placedBy(&v)
+	for cseq := uint32(1); cseq < m.cseq; cseq++ {
+		r.answered(&v, e, cseq, 200, whole)
+	}
+	r.answered(&v, e, m.cseq, m.status, whole)
+	passed := e.Name != "retransmit" && e.Name != "crossing-200-first"
+	if passed {
+		w := r.cancelReached(e, m.cseq, whole)
+		v.fails, v.voids = append(v.fails, w.fails...), append(v.voids, w.voids...)
+	}
+	kam, b := r.kamailio(e.B.Name)
+	for _, c := range r.arrivals(kam, b, e.ID, requestOf("CANCEL")) {
+		if !passed || c.CSeqNum != m.cseq {
+			v.fail("a CANCEL of INVITE %d reached %s at %s", c.CSeqNum, e.B.Name, c.At.Format("15:04:05.000"))
+		}
+	}
+	return v
+}
+
 // M14 judges a run of M14's variant: beside a bystander's call, one call
 // whose INVITE, CANCEL and answers interleave as the variant's name says
-// is placed once.
+// is placed once, and each CANCEL ends its own transaction. If the messages
+// did not interleave so, only what holds of any call is judged.
 func M14(r BesideRun, variant string) []g1.Observation {
-	if _, ok := m14Variants[variant]; !ok || len(r.Calls) != 1 || r.Calls[0].Name != variant {
+	m, ok := m14Variants[variant]
+	if !ok || len(r.Calls) != 1 || r.Calls[0].Name != variant {
 		why := fmt.Sprintf("the run has not the one call of variant %q", variant)
 		return []g1.Observation{g1.NewObservation("m14-precondition", nil, []string{why})}
 	}
@@ -256,10 +281,16 @@ func M14(r BesideRun, variant string) []g1.Observation {
 	whole := lost == ""
 	wrong, unknown := r.m14Scene(e, c, t0, whole)
 	placed := r.placed(e, whole, wrong == "")
-	for _, why := range []string{wrong, unknown, lost} {
-		if why != "" {
-			placed.void("%s", why)
+	var sip verdict
+	if wrong == "" {
+		sip = r.m14SIP(e, m, whole)
+	}
+	for _, v := range []*verdict{&placed, &sip} {
+		for _, why := range []string{wrong, unknown, lost} {
+			if why != "" {
+				v.void("%s", why)
+			}
 		}
 	}
-	return []g1.Observation{placed.row("m14-placed")}
+	return []g1.Observation{placed.row("m14-placed"), sip.row("m14-sip")}
 }
