@@ -671,6 +671,7 @@ func TestNodeImageDeadline(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no workflow files: %v", err)
 	}
+	found := false // a job that builds the image
 	for _, p := range files {
 		f := filepath.Base(p)
 		for name, j := range load(t, f).Jobs {
@@ -695,11 +696,15 @@ func TestNodeImageDeadline(t *testing.T) {
 					later += d
 				}
 			}
+			found = found || built
 			if built && (deadline == 0 || time.Duration(deadline+afterBuild)*time.Minute+later >= time.Duration(j.Timeout)*time.Minute) {
 				t.Errorf("%s, job %s: KIND_NODE_DEADLINE at minute %d, then go test for %v and %d for the rest; want a deadline set before the build and the sum under the timeout of %d",
 					f, name, deadline, later, afterBuild, j.Timeout)
 			}
 		}
+	}
+	if !found {
+		t.Error("no job runs hack/kind/build-node-image.sh")
 	}
 }
 
