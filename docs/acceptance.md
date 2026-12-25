@@ -20,7 +20,7 @@ other cases, for example NG12 and M14, and each row gets its own verdict.
 | FAIL | All three runs fail the required observation. The issue gives the cause: this project, an upstream project, or not yet known. For an upstream cause, it links the upstream report. |
 | BLOCKED (environment) | The environment cannot run the case, so it was not run. |
 | FLAKY | Valid runs of the same commit and setup disagree. |
-| INVALID | A run was voided or its fault injection had no effect, and so was its one rerun; or a failure was traced to the environment. |
+| INVALID | One of the three runs is INVALID: it was voided or its fault injection had no effect, and so was its one rerun; or its failure was traced to the environment. |
 | PENDING | Not run yet. |
 
 While a failure is investigated, it is recorded as FAIL with the cause not yet known. A
@@ -39,9 +39,9 @@ Otherwise, if one is BLOCKED, the case is BLOCKED. Otherwise the case is PASS wh
 three pass, FAIL when all three fail, and FLAKY when they disagree.
 
 In the environment column, `kind` is a kind cluster and `lab` is the cluster of libvirt
-virtual machines. G4 runs in the lab and on external hosts; of its cases, N01 to N03 are
-the ones that need an external host. The evidence column links
-the evidence bundle of the run that set the verdict.
+virtual machines. G4 runs in the lab and on external hosts. Of its cases, N03 needs hosts
+outside the lab. N01's formal runs, and N02's runs behind a NAT, use a NAT inside the lab.
+The evidence column links the evidence bundle of the run that set the verdict.
 
 A failure that is a security problem is handled privately as [SECURITY.md](../SECURITY.md)
 describes.
@@ -64,6 +64,7 @@ describes.
 | [M01](cases/g2.md#m01) | G2 | Yes | lab | PENDING | | |
 | [M02](cases/g2.md#m02) | G2 | Yes | lab | PENDING | | |
 | [M20](cases/g2.md#m20) | G2 | Yes | lab | PENDING | | |
+| [M21](cases/g2.md#m21) | G2 | Yes | lab | PENDING | | |
 | [M03](cases/g2.md#m03) | G2 | No | lab | PENDING | | |
 | [M04](cases/g2.md#m04) | G2 | Yes | lab | PENDING | | |
 | [M05](cases/g2.md#m05) | G2 | Yes | lab | PENDING | | |
@@ -116,9 +117,9 @@ describes.
 | M19 | G4 | No | lab and external hosts | PENDING | | |
 | D09-P2 | G4 | No | lab and external hosts | PENDING | | |
 | F05 | G4 | No | lab and external hosts | PENDING | | |
-| N01 | G4 | No | lab and external hosts | PENDING | | |
+| N01 | G4 | No | lab | PENDING | | |
 | N02 | G4 | No | lab and external hosts | PENDING | | |
-| N03 | G4 | No | lab and external hosts | PENDING | | |
+| N03 | G4 | No | lab and external hosts | BLOCKED | | [#2969](https://github.com/thc1006/dra-voip/issues/2969) |
 | NG14 | G4 | No | lab and external hosts | PENDING | | |
 | NG15 | G4 | No | lab and external hosts | PENDING | | |
 | X01 | G4 | No | lab and external hosts | PENDING | | |
