@@ -868,10 +868,10 @@ func TestLabInstallNoRelayFaults(t *testing.T) {
 	}
 }
 
-// labController runs g3.sh install with the pinned helm rendering the chart
-// and returns the voip-controller Deployment it rendered. Its image's
-// digest is cp's: sha256 of 64 c.
-func labController(t *testing.T) appsv1.Deployment {
+// labController runs g3.sh install with opts and the pinned helm rendering
+// the chart and returns the voip-controller Deployment it rendered. Its
+// image's digest is cp's: sha256 of 64 c.
+func labController(t *testing.T, opts ...string) appsv1.Deployment {
 	t.Helper()
 	root := filepath.Join("..", "..", "..", "..", "..")
 	helm := helmtest.Bin(t, filepath.Join(root, "_output", "helm"), helmtest.Version)
@@ -880,7 +880,10 @@ func labController(t *testing.T) appsv1.Deployment {
 		t.Fatal(err)
 	}
 	env, _ := labfake.Lab(t, `case "$*" in
-*resourceslices*) echo '{"items": [{"spec": {"driver": "dra.voip", "devices": [{}, {}]}}]}' ;;
+*resourceslices*) echo '{"items": [{"spec": {"driver": "dra.voip", "nodeName": "worker-a", "devices": [{}]}},
+  {"spec": {"driver": "dra.voip", "nodeName": "worker-b", "devices": [{}]}}]}' ;;
+*"get controlterm kamailio-0"*) echo '{"spec": {"term": 1}, "status": {"fenceAck": {"term": 1}, "admission": "Open"}}' ;;
+*setauthorities*) echo '{"items": [{"spec": {"revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
 *) echo '{}' ;;
 esac
 `)
@@ -892,23 +895,26 @@ esac
 	bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
 	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(stage, "images.env"): "NODE=localhost/dra-voip/dra-voip-node:dev\nCONTROLLER=localhost/dra-voip/voip-controller:dev\n" +
-			"RELAY=localhost/dra-voip/voip-relay:dev\n",
+			"RELAY=localhost/dra-voip/voip-relay:dev\nEXECUTOR=localhost/dra-voip/voip-kamailio-executor:dev\nPOSTGRES=localhost/dra-voip/postgres:dev\n",
+		filepath.Join(stage, "commit"):           "abc\n",
 		filepath.Join(stage, "bin", "manifests"): "#!/bin/sh\necho manifests\n",
 		filepath.Join(stage, "bin", "nftrules"):  "#!/bin/sh\necho batch\n",
+		filepath.Join(stage, "bin", "path"):      "#!/bin/sh\necho \"1 10.77.0.21 32 5060\"\n",
 		filepath.Join(bin, "ssh"): `#!/bin/sh
 c=` + digest("b") + `
 case "$*" in *dravoip@10.78.0.10*) c=` + digest("c") + ` ;; esac
 case "$*" in *"images ls"*) printf '%s %s\n' localhost/dra-voip/dra-voip-node:dev ` + digest("a") + ` localhost/dra-voip/voip-controller:dev "$c" \
-  localhost/dra-voip/voip-relay:dev ` + digest("d") + ` localhost/dra-voip/rtpengine:mr26.0.1.33 ` + digest("e") + ` ;; esac
+  localhost/dra-voip/voip-relay:dev ` + digest("d") + ` localhost/dra-voip/rtpengine:mr26.0.1.33 ` + digest("e") + ` \
+  localhost/dra-voip/voip-kamailio-executor:dev ` + digest("f") + ` localhost/dra-voip/postgres:dev ` + digest("f") + ` ;; esac
 cat >/dev/null
 `,
 		filepath.Join(bin, "helm"): "#!/bin/sh\nshift\nexec " + helm + " template \"$@\" --kube-version v1.38.0\n",
 	})
 	out := t.TempDir()
-	cmd := exec.Command(filepath.Join(root, "hack", "lab", "g3.sh"), "install", stage, out)
+	cmd := exec.Command(filepath.Join(root, "hack", "lab", "g3.sh"), append([]string{"install", stage, out}, opts...)...)
 	cmd.Env = append(os.Environ(), env...)
 	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("g3.sh install: %v\n%s", err, b)
+		t.Fatalf("g3.sh install %q: %v\n%s", opts, err, b)
 	}
 	rendered, err := os.ReadFile(filepath.Join(out, "helm.txt"))
 	if err != nil {
@@ -935,17 +941,19 @@ cat >/dev/null
 	return d
 }
 
-// g3.sh install puts voip-controller on cp, by the digest cp imported. The
-// test fails if the chart ignores the placement values.
+// g3.sh install puts voip-controller on cp, by the digest cp imported, also
+// on the G2 path. The test fails if the chart ignores the placement values.
 func TestLabInstallControllerOnCP(t *testing.T) {
-	p := labController(t).Spec.Template.Spec
 	cp := "node-role.kubernetes.io/control-plane"
 	tol := []corev1.Toleration{{Key: cp, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
-	if !maps.Equal(p.NodeSelector, map[string]string{cp: ""}) || !slices.Equal(p.Tolerations, tol) {
-		t.Errorf("voip-controller's nodeSelector %v, tolerations %+v, want %s and its NoSchedule toleration", p.NodeSelector, p.Tolerations, cp)
-	}
-	if want := "localhost/dra-voip/voip-controller@sha256:" + strings.Repeat("c", 64); len(p.Containers) != 1 || p.Containers[0].Image != want {
-		t.Errorf("voip-controller's containers %+v, want one of image %s", p.Containers, want)
+	for _, opts := range [][]string{nil, {"g2", "seed=7"}} {
+		p := labController(t, opts...).Spec.Template.Spec
+		if !maps.Equal(p.NodeSelector, map[string]string{cp: ""}) || !slices.Equal(p.Tolerations, tol) {
+			t.Errorf("install %q: voip-controller's nodeSelector %v, tolerations %+v, want %s and its NoSchedule toleration", opts, p.NodeSelector, p.Tolerations, cp)
+		}
+		if want := "localhost/dra-voip/voip-controller@sha256:" + strings.Repeat("c", 64); len(p.Containers) != 1 || p.Containers[0].Image != want {
+			t.Errorf("install %q: voip-controller's containers %+v, want one of image %s", opts, p.Containers, want)
+		}
 	}
 }
 

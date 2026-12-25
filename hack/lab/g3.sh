@@ -123,13 +123,10 @@ install() {
   on "$b" 'sudo install -d -o root -g root -m 0700 /var/lib/dra-voip'
   k create namespace voip-ns1
   k create namespace voip-ns2
-  # voip-controller on cp, as the design places it, keeps it off a worker that a case pauses or reverts.
   helm install dra-voip "$stage/chart" --kubeconfig "$kc" --namespace dra-voip-system --create-namespace --wait --timeout 5m \
     --set witness.source=none --set 'managedNamespaces={voip-ns1,voip-ns2}' \
     --set "images.node=$(digest "$node" "$out/images-worker-a.txt")" \
-    --set "images.controller=$(digest "$CONTROLLER" "$out/images-cp.txt")" \
-    --set-json 'controller.nodeSelector={"node-role.kubernetes.io/control-plane": ""}' \
-    --set-json 'controller.tolerations=[{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}]' \
+    --set "images.controller=$(digest "$CONTROLLER" "$out/images-cp.txt")" "${on_cp[@]}" \
     --set "relay.image=$(digest "${relay_image:-$RELAY}" "$out/images-worker-a.txt")" \
     --set "relay.rtpengineImage=$(digest localhost/dra-voip/rtpengine:mr26.0.1.33 "$out/images-worker-a.txt")" \
     --set relay.protocol=1 ${hold:+--set relay.startDeadlineSeconds=0} >"$out/helm.txt"

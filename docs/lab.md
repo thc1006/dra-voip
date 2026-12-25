@@ -489,17 +489,19 @@ missing; a run with `-purpose=check` does neither.
 
 ### The chart on the lab
 
-d11.sh loads each `images/*.oci.tar` into containerd on both workers and installs the
-chart in `chart/` with `helm`, by image digest, with these values. `helm template` with the
-same values and digests of zeros renders the chart without error; the install was not run
-from this guide.
+d11.sh loads each `images/*.oci.tar` into containerd on cp and both workers and installs the
+chart in `chart/` with `helm`, by image digest, with these values, which run voip-controller
+on cp. `helm template` with the same values and digests of zeros renders the chart without
+error; the install was not run from this guide.
 
 ```
 helm install dra-voip <stage>/chart --kubeconfig <kubeconfig> --namespace dra-voip-system --create-namespace \
   --wait --timeout 5m --set witness.source=none --set 'managedNamespaces={voip-ns1}' \
   --set images.node=<NODE>@<digest> --set images.controller=<CONTROLLER>@<digest> \
+  --set-json 'controller.nodeSelector={"node-role.kubernetes.io/control-plane": ""}' \
+  --set-json 'controller.tolerations=[{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}]' \
   --set relay.image=<RELAY>@<digest> --set relay.rtpengineImage=localhost/dra-voip/rtpengine@<digest> \
-  --set relay.protocol=1
+  --set relay.protocol=1 --set relay.startDeadlineSeconds=0
 ```
 
 Before the install it creates `/var/lib/dra-voip` on each worker for dra-voip-node's state

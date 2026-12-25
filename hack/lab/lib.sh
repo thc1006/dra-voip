@@ -60,6 +60,11 @@ images() {
 # digest prints the digest name of image $1 in list $2.
 digest() { awk -v n="$1" '$1 == n {split(n, p, ":"); print p[1] "@" $2}' "$2"; }
 
+# on_cp are helm's values that run voip-controller on cp, off the workers
+# that cases pause, revert or reset.
+on_cp=(--set-json 'controller.nodeSelector={"node-role.kubernetes.io/control-plane": ""}'
+  --set-json 'controller.tolerations=[{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}]')
+
 # node_settings prints the port sysctls and the kubelet's cgroup settings
 # and flags of the VM at $1, the values hack/kind/cluster.sh's probe reads
 # in a kind node; STAGE holds no cluster.sh to share them from.
@@ -273,7 +278,7 @@ g2_chart() {
   helm install dra-voip "$stage/chart" --kubeconfig "$kc" --namespace dra-voip-system --create-namespace --wait --timeout 5m \
     --set witness.source=kamailio --set relay.protocol=2 --set 'managedNamespaces={voip-ns1,voip-ns2}' \
     --set "images.node=$(digest "$1" "$out/images-worker-a.txt")" \
-    --set "images.controller=$(digest "$CONTROLLER" "$out/images-worker-a.txt")" \
+    --set "images.controller=$(digest "$CONTROLLER" "$out/images-cp.txt")" "${on_cp[@]}" \
     --set "images.executor=$(digest "$EXECUTOR" "$out/images-cp.txt")" \
     --set "images.postgres=$(digest "$POSTGRES" "$out/images-cp.txt")" \
     --set "relay.image=$(digest "${relay_image:-$RELAY}" "$out/images-worker-a.txt")" \
