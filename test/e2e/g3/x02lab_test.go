@@ -29,8 +29,10 @@ import (
 
 // runX02Lab runs x02lab.sh against a fake lab with fakeFiles in FAKE.
 // FAKE/calls has the calls that relay-1 holds ports for, FAKE/ended is
-// there once they got their delete, and FAKE/uas-ended when SIPp's UAS on
-// ua-2 has ended. The fake g0run ends when the driver has seen all calls
+// there once they got their delete: from the fourth look at the sockets
+// on, their ports are free. FAKE/uas-ended is there when SIPp's UAS on
+// ua-2 has ended, and FAKE/unread when step 50's calls failed and what
+// the driver reads after them cannot be read. The fake g0run ends when the driver has seen all calls
 // of its step.
 func runX02Lab(t *testing.T, fakeFiles ...string) (out, calls string, err error) {
 	t.Helper()
@@ -45,6 +47,7 @@ func runX02Lab(t *testing.T, fakeFiles ...string) (out, calls string, err error)
 *"get setauthorities"*) echo '{"items": [{"spec": {"claimUID": "u1", "candidate": true}, "status": {"readBack": "Matched"}}]}' ;;
 *"get endpointownerships"*) echo '{"items": [{"spec": {"blocks": [{"mediaFirst": 20000, "mediaLast": 20255}]}}]}' ;;
 *"logs -n voip-ns1 relay-1 -c relay"*)
+  [ ! -e `+fake+`/unread ] || [ ! -e `+fake+`/ended ] || [ "$(cat `+fake+`/load)" != 48 ] || exit 1
   for i in $(seq "$(cat `+fake+`/calls)"); do
     echo "[1.0] INFO: [c$i@a/z9]: [control] Received command 'offer' from 127.0.0.1:1"
     [ ! -e `+fake+`/ended ] || echo "[2.0] INFO: [c$i@a]: [control] Received command 'delete' from 127.0.0.1:1"
@@ -64,12 +67,16 @@ cd ` + fake + `
 case "$1" in
 *"podman load"*) echo aa11 ;;
 *State.Running*) [ ! -e uas-ended ] && echo true || echo false ;;
-*"--name dravoip-load-uac-"*) n=${1#*uac-}; echo $((${n%% *} - 2)) >load; cp load calls; rm -f ended ;;
-*"podman wait"*) cp load calls; touch ended; echo 0 ;;
-*stat-*) echo "CurrentCall;SuccessfulCall(C)"; if [ -e ended ]; then echo "0;$(cat load)"; else echo "$(cat load);0"; fi ;;
-*rtt-*) echo "call;window_ms;sent;matched;avg_ms;max_ms;duplicates;late;missing;tag"
+*"--name dravoip-load-uac-"*) [ "$(cat calls)" = 0 ] || echo "old ports" >>` + log + `
+  n=${1#*uac-}; echo $((${n%% *} - 2)) >load; cp load calls; rm -f ended ;;
+*"podman wait"*) cp load calls; touch ended; if [ -e unread ] && [ "$(cat load)" = 48 ]; then echo 1; else echo 0; fi ;;
+*stat-*) [ ! -e unread ] || [ ! -e ended ] || [ "$(cat load)" != 48 ] || exit 1
+  echo "CurrentCall;SuccessfulCall(C)"; if [ -e ended ]; then echo "0;$(cat load)"; else echo "$(cat load);0"; fi ;;
+*rtt-*) [ ! -e unread ] || [ "$(cat load)" != 48 ] || exit 1
+  echo "call;window_ms;sent;matched;avg_ms;max_ms;duplicates;late;missing;tag"
   for i in $(seq "$(cat load)"); do echo "$i;0;50;50;1.0;2.0;0;0;0;1"; done ;;
-*"ss -uanH"*) echo "UNCONN 0 0 10.77.0.11:25001 0.0.0.0:*"
+*"ss -uanH"*) [ ! -e ended ] || { echo look >>ended; [ "$(wc -l <ended)" -lt 4 ] || echo 0 >calls; }
+  echo "UNCONN 0 0 10.77.0.11:25001 0.0.0.0:*"
   for i in $(seq $((4 * $(cat calls)))); do echo "UNCONN 0 0 10.77.0.11:$((19999 + i)) 0.0.0.0:*"; done ;;
 esac
 `,
@@ -102,7 +109,7 @@ func TestX02Lab(t *testing.T) {
 		"ssh dravoip@10.78.0.22 sudo podman run -d --name dravoip-load-uas", "create -f -", "g0run lab variant -case M01 -purpose check",
 		"ssh dravoip@10.78.0.21 sudo podman run -d --name dravoip-load-uac-10 ", "-m 8 -l 8 ", "g0run lab variant -case crosstalk -variant same-relay -purpose check",
 		"dravoip-load-uac-50 ", "-m 48 -l 48 ", "g0run lab variant -case crosstalk", "g0run judge -dir " + out + "/step-50 "}
-	if err != nil || !labfake.InOrder(calls, want) {
+	if err != nil || !labfake.InOrder(calls, want) || strings.Contains(calls, "old ports") {
 		t.Fatalf("x02lab.sh: %v\ncalls:\n%s\nwant %q in order", err, calls, want)
 	}
 	// Each oracle call runs and is judged with the approved oracle of the lab.
@@ -141,6 +148,21 @@ func TestX02Lab(t *testing.T) {
 	if err := readJSON(filepath.Join(out, "step-50.json"), &s); err != nil || s.Derived.During["callsInDeleteDelay"] != 0 ||
 		s.Derived.During["freePortPairs"] != 28 || s.Derived.After["callsInDeleteDelay"] != 48 || s.Derived.After["freePortPairs"] != 32 {
 		t.Errorf("step-50.json derives %+v (%v), want 0 calls in delete delay and 28 free pairs, then 48 and 32", s.Derived, err)
+	}
+}
+
+// A failed call fails X02 also when the reads after it failed.
+func TestX02LabUnread(t *testing.T) {
+	out, _, err := runX02Lab(t, "unread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs, err := X02(out)
+	want := []string{"holds", "holds", "fail", "holds"}
+	for i, o := range obs {
+		if string(o.Result) != want[i] {
+			t.Errorf("X02() = %+v (%v), want %s", o, err, want[i])
+		}
 	}
 }
 
