@@ -66,6 +66,9 @@ func TestM13SIP(t *testing.T) {
 	if _, _, ok := established(slices.Concat(a[:3], a[4:5], a[3:4], a[5:])); ok {
 		t.Error("only a later copy of the 200, after the ACK: the call was established")
 	}
+	if _, _, ok := established([]SIPLine{a[0], {Status: 200, CSeq: 2, Method: "INVITE"}}); ok {
+		t.Error("only a re-INVITE's 200: the call was established")
+	}
 	at := func(lines []SIPLine, start string, cseq uint32) int {
 		return slices.IndexFunc(lines, func(l SIPLine) bool { return strings.HasPrefix(l.Start, start) && l.CSeq == cseq })
 	}
