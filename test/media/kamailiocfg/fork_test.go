@@ -284,6 +284,7 @@ func TestG2ForkFirstUnlisted(t *testing.T) {
 // A second destination that the rules take for the caller, its own address
 // or another port of an IP that list group 2 knows alone, is not sent.
 func TestG2ForkSharedAddress(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, list string
 		ip         net.IP
@@ -596,6 +597,7 @@ func TestG2ForkCallIDReuse(t *testing.T) {
 // reclaimed goes to another set, and gets a branch delete of its own and
 // its 2xx, whichever To tag answers it.
 func TestG2ForkReuseOtherSet(t *testing.T) {
+	t.Parallel()
 	for _, tag := range []string{"second", "other"} {
 		t.Run(tag, func(t *testing.T) {
 			id := "fork-reuse-set-" + tag
@@ -658,6 +660,7 @@ func forkAgain(t *testing.T, k *g2, b *ngBackend, caller *ua, first *rawUA, id s
 // delete, after the reclaim of the first call's delete or on another set
 // before it.
 func TestG2ForkReuseOfferFailed(t *testing.T) {
+	t.Parallel()
 	t.Run("after reclaim", func(t *testing.T) {
 		const id = "fork-reuse-reclaimed"
 		k, b, caller, first, second := forkCall(t, id)

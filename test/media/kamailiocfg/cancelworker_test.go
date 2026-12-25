@@ -31,6 +31,7 @@ import (
 // dropped the callee's 2xx. The caller still gets the callee's 487, also
 // when it sends its CANCEL again.
 func TestG2CancelAfterDropped2xx(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		call  string
 		again bool
@@ -77,6 +78,7 @@ func TestG2CancelAfterDropped2xx(t *testing.T) {
 // transaction: the ringing INVITE still ends with 408 at fr_inv_timer.
 // That holds for an initial request and for one in a dialog.
 func TestG2StatelessAfterDropped2xx(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, req, want string
 	}{
