@@ -69,22 +69,28 @@ func m01Between(udps []capture.UDP, t0, end time.Time) []capture.UDP {
 	return udps
 }
 
-// bystander returns a run with m01's call as the bystander's, up for 90 s,
-// and no other call yet.
+// bystander returns a run with m01's call as the bystander's, up for m08Length,
+// without its media and no other call yet.
 func bystander(t *testing.T) (BesideRun, call) {
 	t.Helper()
 	x, c := m01Run(t)
 	x.A.SIP, x.B.SIP = ng13Logs(t)
 	t0, _, _ := established(x.A.SIP)
 	x.A.SIP = slices.DeleteFunc(x.A.SIP, func(l SIPLine) bool { return l.Method != "INVITE" || l.CSeq != 1 })
-	x.A.SIP = append(x.A.SIP, SIPLine{At: t0.Add(90 * time.Second), Sent: true, Start: "BYE sip:ua-b@10.77.0.22:5060 SIP/2.0", CSeq: 2, Method: "BYE"})
-	x.Bridge = m01Between(x.Bridge, t0, t0.Add(90*time.Second))
+	x.A.SIP = append(x.A.SIP, SIPLine{At: t0.Add(m08Length), Sent: true, Start: "BYE sip:ua-b@10.77.0.22:5060 SIP/2.0", CSeq: 2, Method: "BYE"})
+	x.Bridge = m01Between(x.Bridge, t0, t0.Add(m08Length))
 	// m01 ran without gates, so its offer has no dra-* keys.
 	x.Epochs = []v1alpha1.RelayEpoch{{}}
 	x.Clock = time.Millisecond
-	scripted(&x, t0, 90)
-	bridged(&x, c.Legs)
 	return BesideRun{Run: x, Backend: make([]ngstream.Direction, 2)}, c
+}
+
+// talking adds the media of the bystander's call to r.
+func (r *BesideRun) talking() {
+	c, _ := r.open(m08Length)
+	t0, _, _ := established(r.A.SIP)
+	scripted(&r.Run, t0, int(m08Length/time.Second))
+	bridged(&r.Run, c.Legs)
 }
 
 // backend adds NG request cmd of call id at at, and RTPengine's reply 1 ms
@@ -432,7 +438,7 @@ func TestM08Deletes(t *testing.T) {
 		r, _ := m08Run(t)
 		tc.edit(&r)
 		obs, notes := M08(r)
-		if got := said(obs); len(got) != 3 || !strings.HasPrefix(got[1], tc.delete) || !strings.HasPrefix(got[2], tc.gone) {
+		if got := said(obs); len(got) != 4 || !strings.HasPrefix(got[1], tc.delete) || !strings.HasPrefix(got[2], tc.gone) {
 			t.Errorf("%s: got %q, want %q and %q", tc.name, got, tc.delete, tc.gone)
 		}
 		if tc.name == "as it should" && (len(notes) < 4 || notes[3] != "early: queried 41.398s after the delete's ok") {
@@ -454,4 +460,99 @@ func said(obs []g1.Observation) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+func TestM08Others(t *testing.T) {
+	t.Parallel()
+	a, _ := ng13Logs(t)
+	t0, _, _ := established(a)
+	// del adds a delete of call id at relay i's gate, at after t0.
+	del := func(r *BesideRun, id string, i int, at time.Duration) {
+		relay := r.Topology.Relays[i]
+		u := ngDatagram(99999, kamNG, netip.AddrPortFrom(relay.IP, relay.NGPort), "command", "delete", "call-id", id)
+		u.At = t0.Add(at)
+		r.add(u)
+	}
+	noBYE := func(r *BesideRun) { r.Run = without(r.Run, "BYE ") }
+	for _, tc := range []struct {
+		name string
+		edit func(r *BesideRun, c call)
+		want string // the result of m08-others, or its start
+	}{
+		{"as it should", func(*BesideRun, call) {}, "m08-others holds"},
+		{"a delete of an unknown call", func(r *BesideRun, _ call) { del(r, "x", 0, time.Second) }, "m08-others fail: a delete of call x at"},
+		{"one, and a call without its ID", func(r *BesideRun, _ call) {
+			del(r, "x", 0, time.Second)
+			r.Calls = slices.Clone(r.Calls)
+			r.Calls[1].ID = ""
+		}, "m08-others void: a delete of call m08-busy at"},
+		{"one, and no INVITE of the bystander captured", func(r *BesideRun, _ call) {
+			del(r, "x", 0, time.Second)
+			r.Run = without(r.Run, "INVITE ")
+		}, "m08-others void: the bridge capture: no INVITE of ua-a that starts a call; a delete of call"},
+		{"one, and a datagram to the gate that is no NG request", func(r *BesideRun, c call) {
+			del(r, "x", 0, time.Second)
+			r.add(capture.UDP{At: t0.Add(2 * time.Second), Src: kamNG, Dst: netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort), Payload: []byte("c9 x")})
+		}, "m08-others fail: a delete of call x at"},
+		{"one at the other relay", func(r *BesideRun, _ call) { del(r, "x", 1, time.Second) }, "m08-others fail: a delete of call x at"},
+		{"a delete of the bystander's call before its BYE", func(r *BesideRun, c call) {
+			bye, _ := firstSIP(r.Bridge, uaASIP, kamSIP, c.ID, requestOf("BYE"))
+			del(r, c.ID, 0, bye.At.Sub(t0)-time.Second)
+		}, "m08-others fail: a delete of call"},
+		{"the bystander's session gone", func(r *BesideRun, _ call) {
+			r.Backend[1].Messages[8].Value = map[string]any{"result": "error", "error-reason": "Unknown call-id"}
+		}, "m08-others fail: RTPengine did not have the bystander's call at"},
+		{"the bystander queried first", func(r *BesideRun, _ call) { r.Backend[0].Messages[8].At = t0.Add(81 * time.Second) },
+			"m08-others void: no query after the other calls' last request found the bystander's call"},
+		{"the bystander's query unanswered", func(r *BesideRun, _ call) { r.Backend[1].Messages = r.Backend[1].Messages[:8] },
+			"m08-others void: no query after the other calls' last request found the bystander's call"},
+		{"no backend capture", func(r *BesideRun, _ call) { r.Backend, r.BackendErr = nil, errors.New("cut") },
+			"m08-others void: the capture of the gate's connection to RTPengine: cut"},
+		{"the bystander queried again after its BYE", func(r *BesideRun, c call) {
+			r.backend(t0.Add(5*time.Minute), "query", c.ID, "error", "Unknown call-id")
+		}, "m08-others holds"},
+		{"only the bystander's queries at RTPengine", func(r *BesideRun, c call) {
+			r.Backend[0].Messages = slices.DeleteFunc(r.Backend[0].Messages, func(m ngstream.Message) bool { return ngString(m, "call-id") != c.ID })
+		}, "m08-others void: no query after the other calls' last request found the bystander's call"},
+		{"no BYE in ua-a's sip.log", func(r *BesideRun, _ call) { r.A.SIP = r.A.SIP[:len(r.A.SIP)-1] }, "m08-others holds"},
+		{"no BYE captured", func(r *BesideRun, _ call) { noBYE(r) }, "m08-others void: the bridge capture has no BYE from ua-a"},
+		{"no BYE at all", func(r *BesideRun, _ call) { noBYE(r); r.A.SIP = r.A.SIP[:len(r.A.SIP)-1] }, "m08-others void: it is not known when ua-a sent its BYE"},
+		{"a delete of an unknown call, no BYE at all", func(r *BesideRun, _ call) {
+			del(r, "x", 0, time.Second)
+			noBYE(r)
+			r.A.SIP = r.A.SIP[:len(r.A.SIP)-1]
+		}, "m08-others fail: a delete of call x at 04:00:01.050; it is not known when"},
+		{"the same, but the run lacks the early call", func(r *BesideRun, _ call) { del(r, "x", 0, time.Second); r.Calls = r.Calls[:3] },
+			"m08-others void: a delete of call "},
+		{"the session gone, a backend capture cut later", func(r *BesideRun, _ call) {
+			r.Backend[1].Messages[8].Value = map[string]any{"result": "error", "error-reason": "Unknown call-id"}
+			r.BackendErr = errors.New("cut")
+		}, "m08-others fail: RTPengine did not have the bystander's call at 04:01:23.050; the capture of"},
+		{"the bystander refused", func(r *BesideRun, _ call) { r.A.SIP[3].Status = 503 }, "m08-others fail: ua-a got 503 to its INVITE"},
+		{"ua-b ended the bystander's call", func(r *BesideRun, _ call) {
+			r.A.SIP = slices.Insert(r.A.SIP, len(r.A.SIP)-1, SIPLine{At: t0.Add(time.Minute), Start: "BYE", CSeq: 1, Method: "BYE"})
+		}, `m08-others fail: ua-a: "BYE" (1 BYE) came first`},
+		{"the bystander's call ended early", func(r *BesideRun, _ call) {
+			r.Run = byeAfter(r.Run, time.Minute)
+			r.A.SIP, r.Unread = nil, map[string]string{"ua-a/out/sip.log": "missing or empty"}
+		}, "m08-others fail: in the bridge capture, the BYE at"},
+		{"the same, by its sip.log alone", func(r *BesideRun, _ call) { r.A.SIP[len(r.A.SIP)-1].At = t0.Add(m08Length - time.Second) },
+			"m08-others fail: ua-a: the BYE at"},
+		{"the bystander not heard for a second", func(r *BesideRun, _ call) {
+			r.B.In = slices.DeleteFunc(r.B.In, func(p Packet) bool { return p.At.After(t0.Add(20*time.Second)) && p.At.Before(t0.Add(21*time.Second)) })
+		}, "m08-others fail: ua-a/relay-1/ua-b: no packet for"},
+		{"no RelayEpoch at the end", func(r *BesideRun, _ call) { r.Epochs = nil }, "m08-others fail: no RelayEpoch has"},
+	} {
+		r, c := m08Run(t)
+		r.talking()
+		// To judge the tones in each row takes minutes with -race.
+		if tc.want != "m08-others holds" {
+			r.Unread = map[string]string{"ua-a/out/recv.wav": "not judged", "ua-b/out/recv.wav": "not judged"}
+		}
+		tc.edit(&r, c)
+		obs, _ := M08(r)
+		if got := said(obs); len(got) != 4 || !strings.HasPrefix(got[3], tc.want) {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
 }

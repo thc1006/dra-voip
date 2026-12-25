@@ -92,9 +92,16 @@ type ngCheck struct {
 }
 
 // KamailioRequests returns the NG requests for call callID that Kamailio,
-// at kamailio, sent to the gate at gate in udps, once each: Kamailio
-// sends a request again under the same cookie.
+// at kamailio, sent to the gate at gate in udps, as GateRequests does.
 func KamailioRequests(udps []capture.UDP, kamailio netip.Addr, gate netip.AddrPort, callID string) ([]ngstream.Message, error) {
+	reqs, err := GateRequests(udps, kamailio, gate)
+	return slices.DeleteFunc(reqs, func(m ngstream.Message) bool { return m.Value["call-id"] != callID }), err
+}
+
+// GateRequests returns the NG requests that Kamailio, at kamailio, sent
+// to the gate at gate in udps, once each: Kamailio sends a request again
+// under the same cookie.
+func GateRequests(udps []capture.UDP, kamailio netip.Addr, gate netip.AddrPort) ([]ngstream.Message, error) {
 	var reqs []ngstream.Message
 	for _, u := range udps {
 		if u.Src.Addr() != kamailio || u.Dst != gate {
@@ -106,7 +113,7 @@ func KamailioRequests(udps []capture.UDP, kamailio netip.Addr, gate netip.AddrPo
 		if err != nil || !ok || next != len(rest) {
 			return nil, fmt.Errorf("the datagram from %v to %v at %s is not an NG request", u.Src, u.Dst, u.At.Format("15:04:05.000"))
 		}
-		if d["call-id"] == callID && !slices.ContainsFunc(reqs, func(m ngstream.Message) bool { return m.Cookie == string(cookie) }) {
+		if !slices.ContainsFunc(reqs, func(m ngstream.Message) bool { return m.Cookie == string(cookie) }) {
 			reqs = append(reqs, ngstream.Message{At: u.At, Cookie: string(cookie), Value: d})
 		}
 	}

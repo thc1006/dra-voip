@@ -304,8 +304,9 @@ func (r Run) besideLost(c call) string {
 
 // M08 judges a run of M08: beside a bystander's call, four calls on its
 // relay end before an answer, each with its final response, and the
-// pending delete clears each from RTPengine. A call that is not the one of
-// its name is void. notes say when each call was queried.
+// pending delete clears each from RTPengine and no other. A call that is
+// not the one of its name is void in the checks of it. notes say when each
+// call was queried, and what the case records of the bystander's media.
 func M08(r BesideRun) (obs []g1.Observation, notes []string) {
 	t0, _, c := r.setUp(m08Length)
 	lost := r.besideLost(c)
@@ -352,7 +353,8 @@ func M08(r BesideRun) (obs []g1.Observation, notes []string) {
 		gone.add(e.Name, v)
 		notes = append(notes, e.Name+": "+note)
 	}
-	return []g1.Observation{sip.row("m08-sip"), deletes.row("m08-delete"), gone.row("m08-gone")}, notes
+	others, media := r.others(c, t0, m08Length, lost, missing)
+	return []g1.Observation{sip.row("m08-sip"), deletes.row("m08-delete"), gone.row("m08-gone"), others.row("m08-others")}, append(notes, media...)
 }
 
 // exchange is a request the gate sent RTPengine, and the reply, if any.
@@ -503,4 +505,85 @@ func (r BesideRun) gone(callID string) (v verdict, note string) {
 		v.void("%s, RTPengine replied %q %q", note, result, reason)
 	}
 	return v, note
+}
+
+// others judges that no delete reached a call other than r's Calls, and
+// that the bystander's call c, answered at t0, went on for length, until
+// ua-a's BYE: no delete, media heard both ways, stillThere, and its relay's
+// block not quarantined. missing says which calls r lacks. notes are of the media.
+func (r BesideRun) others(c call, t0 time.Time, length time.Duration, lost string, missing []string) (v verdict, notes []string) {
+	kam, a := r.kamailio(r.A.Name)
+	bye, ok := firstSIP(r.Bridge, a, kam, c.ID, requestOf("BYE"))
+	end := bye.At
+	if i := slices.IndexFunc(r.A.SIP, func(l SIPLine) bool { return l.Sent && l.Status == 0 && l.Method == "BYE" }); !ok && i >= 0 {
+		end = r.A.SIP[i].At.Add(-r.Clock)
+	}
+	if end.IsZero() {
+		v.void("it is not known when %s sent its BYE", r.A.Name)
+	}
+	// Any message the capture lost may be a delete.
+	if lost != "" {
+		v.void("%s", lost)
+	}
+	v.fails = append(v.fails, r.wrongEnd(c, t0, length)...)
+	// Else a delete of an unknown call may be of a call that may have one.
+	all := c.ID != "" && missing == nil && !slices.ContainsFunc(r.Calls, func(e BesideCall) bool { return e.ID == "" })
+	for _, gate := range r.gates() {
+		reqs, err := gateRequests(r.Bridge, kam.Addr(), gate)
+		if err != nil {
+			v.void("the bridge capture: %v", err)
+		}
+		for _, m := range reqs {
+			id := ngString(m, "call-id")
+			if ngString(m, "command") != "delete" || slices.ContainsFunc(r.Calls, func(e BesideCall) bool { return e.ID == id }) {
+				continue
+			}
+			known := all
+			if id == c.ID {
+				if known = !end.IsZero(); known && !m.At.Before(end) {
+					continue
+				}
+			}
+			v.lack(known, "a delete of call %s at %s", id, m.At.Format("15:04:05.000"))
+		}
+	}
+	v.voids = append(v.voids, missing...)
+	r.stillThere(&v, c, end)
+	if !end.IsZero() {
+		var fails, voids []string
+		fails, voids, notes = r.callMedia(c, t0, end.Sub(t0))
+		v.fails, v.voids = append(v.fails, fails...), append(v.voids, voids...)
+	}
+	fails, voids := r.kept(c)
+	v.fails, v.voids = append(v.fails, fails...), append(v.voids, voids...)
+	return v, notes
+}
+
+// stillThere judges that RTPengine had the bystander's call c at each query
+// for it before end, its BYE, the last of them after the queries for r's
+// Calls.
+func (r BesideRun) stillThere(v *verdict, c call, end time.Time) {
+	r.backendLost(v)
+	var last time.Time
+	for _, d := range r.Backend {
+		for _, m := range d.Messages {
+			if m.At.After(last) && slices.ContainsFunc(r.Calls, func(e BesideCall) bool { return e.ID == ngString(m, "call-id") }) {
+				last = m.At
+			}
+		}
+	}
+	found, gone := false, false
+	for _, x := range exchanges(r.Backend, c.ID, "query") {
+		if !x.req.At.Before(end.Add(-r.Clock)) {
+			continue
+		}
+		if ngString(x.reply, "error-reason") == unknownCall {
+			gone = true
+			v.fail("RTPengine did not have the bystander's call at %s", x.req.At.Format("15:04:05.000"))
+		}
+		found = found || ngString(x.reply, "result") == "ok" && !last.IsZero() && x.req.At.After(last)
+	}
+	if !found && !gone {
+		v.void("no query after the other calls' last request found the bystander's call")
+	}
 }

@@ -34,16 +34,22 @@ func ngString(m ngstream.Message, k string) string {
 	return s
 }
 
-// requests is g2.KamailioRequests, but a datagram that is not an NG
+// gateRequests is g2.GateRequests, but a datagram that is not an NG
 // request loses only itself: err names the first one.
-func requests(udps []capture.UDP, kam netip.Addr, gate netip.AddrPort, callID string) (reqs []ngstream.Message, err error) {
+func gateRequests(udps []capture.UDP, kam netip.Addr, gate netip.AddrPort) (reqs []ngstream.Message, err error) {
 	udps = slices.DeleteFunc(slices.Clone(udps), func(u capture.UDP) bool {
-		_, bad := g2.KamailioRequests([]capture.UDP{u}, kam, gate, callID)
+		_, bad := g2.GateRequests([]capture.UDP{u}, kam, gate)
 		err = cmp.Or(err, bad)
 		return bad != nil
 	})
-	reqs, _ = g2.KamailioRequests(udps, kam, gate, callID)
+	reqs, _ = g2.GateRequests(udps, kam, gate)
 	return reqs, err
+}
+
+// requests returns those of gateRequests for call callID.
+func requests(udps []capture.UDP, kam netip.Addr, gate netip.AddrPort, callID string) ([]ngstream.Message, error) {
+	reqs, err := gateRequests(udps, kam, gate)
+	return slices.DeleteFunc(reqs, func(m ngstream.Message) bool { return m.Value["call-id"] != callID }), err
 }
 
 // sipMessage is a SIP message a capture saw.
