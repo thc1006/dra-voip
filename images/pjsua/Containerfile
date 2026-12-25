@@ -77,11 +77,11 @@ RUN apt-get update \
 ARG PJ_REF
 ARG PJ_COMMIT
 WORKDIR /src/pjproject
-# git does not retry a failed fetch; try four times, 5, 10 and 15 s apart.
+# git does not retry a failed fetch; try four times, 20, 40 and 60 s apart.
 RUN git init -q \
  && for i in 1 2 3 4; do \
       git fetch -q --depth 1 https://github.com/pjsip/pjproject.git "${PJ_REF}" && break; \
-      [ "$i" -lt 4 ] || exit 1; sleep $((i * 5)); \
+      [ "$i" -lt 4 ] || exit 1; sleep $((i * 20)); \
     done \
  && got=$(git rev-parse 'FETCH_HEAD^{commit}') \
  && { test "$got" = "${PJ_COMMIT}" || { echo "${PJ_REF} is $got, not ${PJ_COMMIT}" >&2; false; }; } \

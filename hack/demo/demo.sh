@@ -38,8 +38,9 @@
 # DRAVOIP_DEMO_CLUSTER names the cluster, dravoip-g1-demo by default.
 # DEMO_SEED, if not 0, draws the blocks' ports and Kamailio sets from that
 # seed, which the last line of OUT_DIR/manifests.yaml names.
-# A change in the loaded kernel modules fails the demo. The node image is
-# the one KIND_NODE_IMAGE_RECORD describes, or the one built into
+# A change in the loaded kernel modules, but for an Azure VM's RDMA
+# modules, fails the demo. The node image is the one
+# KIND_NODE_IMAGE_RECORD describes, or the one built into
 # _output/kind-node. OUT_DIR/summary holds a snapshot of the
 # EndpointOwnerships, RelayEpochs and ResourceSlices after the chart,
 # relay-1, relay-3's wait and relay-3's start, the relay ledgers at the
@@ -253,7 +254,11 @@ finish() {
     "$root/hack/kind/cluster.sh" delete "$name" "$out/cluster" || rc=1
   fi
   modules >"$out/modules-after.txt"
-  if ! diff "$out/modules-before.txt" "$out/modules-after.txt" >"$out/modules-diff.txt"; then
+  # An Azure VM may load its network card's RDMA driver, mana_ib, and the
+  # two modules that it needs at any time.
+  local nic='^(ib_core|ib_uverbs|mana_ib)$'
+  if ! diff <(grep -vE "$nic" "$out/modules-before.txt") \
+    <(grep -vE "$nic" "$out/modules-after.txt") >"$out/modules-diff.txt"; then
     echo "demo: kernel modules changed; this run does not count:" >&2
     cat "$out/modules-diff.txt" >&2
     rc=1
