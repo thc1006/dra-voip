@@ -123,14 +123,19 @@ func TestReadLabStateFails(t *testing.T) {
 	}
 }
 
-// TestRecordLab gives a variant no lab block when a step's state is
-// missing, so that its run.json is not written.
+// TestRecordLab checks that RecordLab takes the kernel and platform from
+// the step before the variant, and gives a variant no lab block when a
+// step's state is missing, so that its run.json is not written.
 func TestRecordLab(t *testing.T) {
 	dir := t.TempDir()
 	for _, step := range []string{"before", "after"} {
 		files := labFiles()
 		files["qdiscs.txt"] = "qdisc noqueue 0: dev lab-media root refcnt 2\n"
 		files["nft-ruleset.txt"] = "table bridge dravoip_lab {\n}\n"
+		if step == "after" {
+			files["kernel-release.txt"], files["libvirt-version.txt"] = "6.12.58+deb13-amd64\n", "11.4.0\n"
+			files["qemu-version.txt"], files["cpu-model.txt"] = "10.1.0\n", "AMD EPYC 9654 96-Core Processor\n"
+		}
 		for name, s := range files {
 			path := filepath.Join(dir, "raw", "lab", step, name)
 			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(s), 0o644)); err != nil {
