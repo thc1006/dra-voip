@@ -32,7 +32,12 @@ ssh_opts=(-F none -o BatchMode=yes -o IdentitiesOnly=yes -i "$build/ssh/id_ed255
 # shellcheck source=hack/lab/relayident.sh
 source "$(dirname "${BASH_SOURCE[0]}")/relayident.sh"
 
-log() { echo "$(date -u +%FT%T.%3NZ) $*" | tee -a "$out/steps.txt" >&2; }
+log() {
+  local at
+  # Not %3N: the date of uutils drops its leading zeros.
+  at=$(date -u +%FT%T.%N)
+  echo "${at:0:23}Z $*" | tee -a "$out/steps.txt" >&2
+}
 # A hung API server must not hold the lab: no call outlasts the longest wait.
 k() { kubectl --kubeconfig "$kc" --request-timeout=6m "$@"; }
 # on runs the shell command $2 on the VM at $1, with stdin.
