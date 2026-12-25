@@ -49,7 +49,7 @@ func writeRun(t *testing.T, record []events.Event, ng []journal.Record) string {
 		"slices.json":              []byte(twoBlocks),
 		"handover.json":            []byte(`{"block": "b-1", "new": "c", "call": "call-c", "old": "` + claimA + `", "oldEpoch": "` + epochA + `"}`),
 		"claims.json":              []byte(`{"c": "c"}`),
-		"replies.jsonl":            []byte(`{"name": "replay-1", "sent": "MSBkN2NvbW1hbmQ0cGluZ2U=", "reply": "MSBkNnJlc3VsdDVlcnJvcmU="}` + "\n"),
+		"replies.jsonl":            []byte(replies(refusal(claimA, epochA), "offer", "answer", "delete")),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
 			t.Fatal(err)
@@ -59,6 +59,27 @@ func writeRun(t *testing.T, record []events.Event, ng []journal.Record) string {
 		writeJournal(t, filepath.Join(dir, "journal-worker-a-c.ng.journal"), ng)
 	}
 	return dir
+}
+
+// replies is ngsend's record of the requests cmds, each with reply after
+// its cookie, or with none when reply is empty.
+func replies(reply string, cmds ...string) string {
+	var out strings.Builder
+	for i, cmd := range cmds {
+		rec := map[string][]byte{"sent": fmt.Appendf(nil, "c%d d7:command%d:%se", i, len(cmd), cmd)}
+		if reply != "" {
+			rec["reply"] = fmt.Appendf(nil, "c%d %s", i, reply)
+		}
+		b, _ := json.Marshal(rec)
+		out.WriteString(string(b) + "\n")
+	}
+	return out.String()
+}
+
+// refusal is the gate's reply to a request with the keys of another relay.
+func refusal(claim, epoch string) string {
+	why := fmt.Sprintf("claim %s, epoch %s not this gate's", claim, epoch)
+	return fmt.Sprintf("d6:result5:error12:error-reason%d:%se", len(why), why)
 }
 
 // writeJournal writes a gate journal of records at path.
@@ -101,7 +122,7 @@ func TestJudgeM12(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obs, err := JudgeM12(writeRun(t, tc.record, callC))
-			if err != nil || len(obs) != 3 || obs[0].Kind != "m12-precondition" || string(obs[0].Result) != tc.want {
+			if err != nil || len(obs) != 4 || obs[0].Kind != "m12-precondition" || string(obs[0].Result) != tc.want {
 				t.Fatalf("JudgeM12() = %+v, %v; want m12-precondition %s", obs, err, tc.want)
 			}
 			if got := fmt.Sprint(obs[0].Reasons); !strings.Contains(got, tc.reason) {
@@ -117,7 +138,7 @@ func TestJudgeM12Topology(t *testing.T) {
 		t.Fatal(err)
 	}
 	obs, err := JudgeM12(dir)
-	if err != nil || len(obs) != 3 || obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), "x04-precondition: void") {
+	if err != nil || len(obs) != 4 || obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), "x04-precondition: void") {
 		t.Errorf("JudgeM12() with one block = %+v, %v; want m12-precondition void for x04-precondition", obs, err)
 	}
 }
@@ -133,6 +154,8 @@ func TestJudgeM12BadFiles(t *testing.T) {
 		{"handover without block", "handover.json", `{"new": "c", "call": "call-c"}`},
 		{"handover without claim", "handover.json", `{"block": "b-1", "call": "call-c"}`},
 		{"handover without call", "handover.json", `{"block": "b-1", "new": "c"}`},
+		{"handover without A's claim", "handover.json", `{"block": "b-1", "new": "c", "call": "call-c", "oldEpoch": "e"}`},
+		{"handover without A's epoch", "handover.json", `{"block": "b-1", "new": "c", "call": "call-c", "old": "a"}`},
 		{"no slices", "slices.json", ""},
 		{"slices not JSON", "slices.json", "{"},
 		{"event not JSON", "node-worker-a-node-1.log", events.Prefix + "{\n"},
@@ -155,31 +178,38 @@ func TestJudgeM12BadFiles(t *testing.T) {
 	}
 }
 
-func TestJudgeM12ReplaySent(t *testing.T) {
+func TestJudgeM12Replay(t *testing.T) {
+	refused := refusal(claimA, epochA)
+	all := replies(refused, "offer", "answer", "delete")
 	for _, tc := range []struct {
-		name, replies, want string
+		name, replies, sent, refused string // no replies.jsonl if replies is empty
 	}{
-		{"answered", "", "holds"},
-		{"no replies.jsonl", "-", "void"},
-		{"write failed", `{"name": "replay-1", "sent": "MSBkN2NvbW1hbmQ0cGluZ2U="}` + "\n", "void"},
+		{"each refused", all, "holds", "holds"},
+		{"no replies.jsonl", "", "void", "void"},
+		{"no request", "\n", "void", "void"},
+		{"no answer replayed", replies(refused, "offer", "delete"), "void", "holds"},
+		{"no reply to the delete", replies(refused, "offer", "answer") + replies("", "delete"), "void", "void"},
+		{"no reply to a second delete", all + replies("", "delete"), "holds", "void"},
+		{"the delete accepted", replies(refused, "offer", "answer") + replies("d6:result2:oke", "delete"), "holds", "fail"},
+		{"refused for another reason", all + replies("d6:result5:error12:error-reason15:Unknown call-ide", "delete"), "holds", "fail"},
+		{"refused for another claim", all + replies(refusal("c", epochA), "delete"), "holds", "fail"},
+		{"refused for another epoch", all + replies(refusal(claimA, "e"), "delete"), "holds", "fail"},
+		{"accepted beside no reply", all + replies("", "delete") + replies("d6:result2:oke", "delete"), "holds", "fail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeRun(t, nil, callC)
 			path := filepath.Join(dir, "replies.jsonl")
-			var err error
-			switch tc.replies {
-			case "":
-			case "-":
-				err = os.Remove(path)
-			default:
+			err := os.Remove(path)
+			if err == nil && tc.replies != "" {
 				err = os.WriteFile(path, []byte(tc.replies), 0o644)
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			obs, err := JudgeM12(dir)
-			if err != nil || len(obs) != 3 || obs[2].Kind != "m12-replay-sent" || string(obs[2].Result) != tc.want {
-				t.Errorf("JudgeM12() = %+v, %v; want m12-replay-sent %s", obs, err, tc.want)
+			if err != nil || len(obs) != 4 || obs[2].Kind != "m12-replay-sent" || string(obs[2].Result) != tc.sent ||
+				obs[3].Kind != "m12-refused" || string(obs[3].Result) != tc.refused {
+				t.Errorf("JudgeM12() = %+v, %v; want m12-replay-sent %s, m12-refused %s", obs, err, tc.sent, tc.refused)
 			}
 		})
 	}
@@ -202,7 +232,7 @@ func TestJudgeM12Journal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obs, err := JudgeM12(writeRun(t, handedOver, tc.ng))
-			if err != nil || len(obs) != 3 || obs[1].Kind != "m12-journal-clean" || string(obs[1].Result) != tc.want {
+			if err != nil || len(obs) != 4 || obs[1].Kind != "m12-journal-clean" || string(obs[1].Result) != tc.want {
 				t.Errorf("JudgeM12() = %+v, %v; want m12-journal-clean %s", obs, err, tc.want)
 			}
 		})
