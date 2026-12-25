@@ -66,10 +66,14 @@ type Restart struct {
 
 // X03Precondition judges x03-precondition: voip-controller was restarted
 // and Ready again within the call, as a new Pod after sigterm and as a
-// restarted container of the same Pod after sigkill, and the new process
-// worked. It fails when the Pod is not Ready after the restart.
+// restarted container of the same Pod after sigkill. One that never was
+// Ready again is ControllerWorks's to judge.
 func X03Precondition(r Restart) g1.Observation {
-	voids := duringCall(r.Call, r.Marks, "restart", "controller-ready")
+	marks := []string{"restart"}
+	if _, ok := r.Marks["controller-ready"]; ok || slices.ContainsFunc(r.After.Controllers, func(p corev1.Pod) bool { return podReady(p) == corev1.ConditionTrue }) {
+		marks = append(marks, "controller-ready")
+	}
+	voids := duringCall(r.Call, r.Marks, marks...)
 	if len(r.Before.Controllers) != 1 || len(r.After.Controllers) != 1 {
 		return g1.NewObservation("x03-precondition", nil, append(voids, fmt.Sprintf("%d voip-controller Pods before, %d after, not one each",
 			len(r.Before.Controllers), len(r.After.Controllers))))
@@ -87,21 +91,24 @@ func X03Precondition(r Restart) g1.Observation {
 	default:
 		voids = append(voids, fmt.Sprintf("variant %q", r.Variant))
 	}
-	var fails []string
-	if !slices.ContainsFunc(a.Status.Conditions, func(c corev1.PodCondition) bool {
-		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-	}) {
-		fails = append(fails, "voip-controller's Pod "+a.Name+" is not Ready after the restart")
-	}
-	return g1.NewObservation("x03-precondition", fails, append(voids, r.idle()...))
+	return g1.NewObservation("x03-precondition", nil, voids)
 }
 
-// idle says why the new voip-controller is not seen at work: it leads
-// when the chart gives it a Lease, and answers witnesses of source none
-// otherwise.
-func (r Restart) idle() []string {
-	var why []string
-	name, line := r.After.Controllers[0].Name, "witness source none"
+// ControllerWorks judges x03-controller-works: the new voip-controller is
+// Ready and at work. It leads when the chart gives it a Lease, and answers
+// witnesses of source none otherwise. Its log can end in kubelet's error,
+// without a newline; that is not whole.
+func ControllerWorks(r Restart) g1.Observation {
+	const kind = "x03-controller-works"
+	if len(r.After.Controllers) != 1 {
+		return g1.NewObservation(kind, nil, []string{fmt.Sprintf("%d voip-controller Pods after the restart, not one", len(r.After.Controllers))})
+	}
+	p := r.After.Controllers[0]
+	var why, voids []string
+	if podReady(p) != corev1.ConditionTrue {
+		why = append(why, "voip-controller's Pod "+p.Name+" is not Ready after the restart")
+	}
+	name, line := p.Name, "witness source none"
 	for _, l := range r.After.Leases {
 		if l.Name != "voip-controller" {
 			continue
@@ -111,10 +118,14 @@ func (r Restart) idle() []string {
 			why = append(why, fmt.Sprintf("the Lease is not held by voip-controller's Pod %s after the restart", name))
 		}
 	}
-	if !strings.Contains(r.Log, line) {
+	switch {
+	case strings.Contains(r.Log, line):
+	case !strings.HasSuffix(r.Log, "\n"):
+		voids = append(voids, "no whole log of voip-controller after the restart")
+	default:
 		why = append(why, fmt.Sprintf("voip-controller's log after the restart has no %q", line))
 	}
-	return why
+	return g1.NewObservation(kind, why, voids)
 }
 
 func restarts(p corev1.Pod) int32 {
@@ -256,17 +267,21 @@ func X03(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	r.Log = string(log)
-	obs := []g1.Observation{X03Precondition(r), lossless("x03-media-unaffected", r.Call), RelaysKept(r), BlocksKept(r)}
+	// None of these depends on when the restart came.
+	kept := []g1.Observation{ControllerWorks(r), RelaysKept(r), BlocksKept(r)}
+	obs := []g1.Observation{lossless("x03-media-unaffected", r.Call)}
 	// A call on the lab's VMs, of a check or a formal run: x03lab.sh ran
 	// on the G2 path.
-	if r.Call.Environment != "g0b" && r.Call.Environment != "lab" {
-		return obs, nil
+	if r.Call.Environment == "g0b" || r.Call.Environment == "lab" {
+		l, err := readLabRestart(dir)
+		if err != nil {
+			return nil, err
+		}
+		obs = append(obs, TermRaised(l))
+		kept = append(kept, FenceFirst(l), KamailioKept(l))
 	}
-	l, err := readLabRestart(dir)
-	if err != nil {
-		return nil, err
-	}
-	return append(obs, TermRaised(l), FenceFirst(l), KamailioKept(l)), nil
+	pre := besideFail(X03Precondition(r), "x03-restart", kept)
+	return append(append([]g1.Observation{pre}, obs...), kept...), nil
 }
 
 // readCluster reads the files that x03.sh wrote for when, before or after.

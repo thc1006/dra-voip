@@ -22,8 +22,8 @@
 # when its call of 60 s starts. Once both sides' media reach relay-1,
 # relay-2 is listed on worker-b and relay-3, of any node, waits Pending.
 # Then sigterm deletes voip-controller's Pod and sigkill kills its
-# process on the VM of its node, and the run waits for voip-controller to
-# be Ready again. After the call the run waits X03_SETTLE seconds, 20 by
+# process on the VM of its node, and the run waits up to 120 s for it to be
+# Ready again. After the call the run waits X03_SETTLE seconds, 20 by
 # default, as x03.sh does. OUT_DIR gets what go run
 # ./test/e2e/g3/cmd/judge X03 OUT_DIR reads.
 
@@ -109,8 +109,7 @@ sigkill)
   ;;
 esac
 # shellcheck disable=SC2016 # wait_for evaluates it
-wait_for 120 'restarted "$old"'
-mark controller-ready
+if wait_for 120 'restarted "$old"'; then mark controller-ready; fi
 
 wait "$call"
 call=

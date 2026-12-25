@@ -83,6 +83,68 @@ func restart() Restart {
 	return r
 }
 
+// neverReady returns a run whose new voip-controller crashes in a loop, and
+// one whose new Pod never starts.
+func neverReady() (looping, pending Restart) {
+	looping, pending = restart(), restart()
+	delete(looping.Marks, "controller-ready")
+	delete(pending.Marks, "controller-ready")
+	looping.After.Controllers[0].Status.Conditions[0].Status = corev1.ConditionFalse
+	pending.Variant, pending.Log = "sigterm", ""
+	pending.After.Controllers = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "vc-d", UID: "u-d"}}}
+	return looping, pending
+}
+
+func TestControllerWorks(t *testing.T) {
+	looping, pending := neverReady()
+	unread := restart()
+	unread.Log = ""
+	cut := restart()
+	cut.Log = "level=INFO msg=started\nunable to retrieve container logs for containerd://c"
+	silent := restart()
+	silent.Log = "level=INFO msg=started\n"
+	leads := restart()
+	leads.After.Leases, leads.Log = lease("vc-c"), "level=INFO msg=leading lease=dra-voip-system/voip-controller identity=vc-c\n"
+	waits := restart()
+	waits.After.Leases = lease("vc-c")
+	other := restart()
+	other.After.Leases, other.Log = lease("vc-b"), leads.Log
+	otherUnread := restart()
+	otherUnread.After.Leases, otherUnread.Log = lease("vc-b"), ""
+	unheld := restart()
+	unheld.After.Leases, unheld.Log = lease(""), leads.Log
+	unheld.After.Leases[0].Spec.HolderIdentity = nil
+	unrelated := restart()
+	unrelated.After.Leases = []coordinationv1.Lease{{ObjectMeta: metav1.ObjectMeta{Name: "another"}}}
+	gone := restart()
+	gone.After.Controllers = nil
+	for _, tt := range []struct {
+		name string
+		r    Restart
+		want runjson.JudgmentResult
+	}{
+		{name: "witnesses of source none", r: restart(), want: "holds"},
+		{name: "not Ready again", r: looping, want: "fail"},
+		{name: "the new Pod is Pending", r: pending, want: "fail"},
+		{name: "no log", r: unread, want: "void"},
+		{name: "a log that kubelet read in part", r: cut, want: "void"},
+		{name: "no line of the new process at work", r: silent, want: "fail"},
+		{name: "the new process leads", r: leads, want: "holds"},
+		{name: "a Lease, and no leading line", r: waits, want: "fail"},
+		{name: "the Lease is another Pod's", r: other, want: "fail"},
+		{name: "the Lease is another Pod's, no log", r: otherUnread, want: "fail"},
+		{name: "the Lease has no holder", r: unheld, want: "fail"},
+		{name: "a Lease that is not voip-controller's", r: unrelated, want: "holds"},
+		{name: "no Pod", r: gone, want: "void"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ControllerWorks(tt.r); got.Result != tt.want {
+				t.Errorf("ControllerWorks() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
 func TestX03Precondition(t *testing.T) {
 	term := restart()
 	term.Variant, term.After.Controllers = "sigterm", []corev1.Pod{controllerPod("d", 0)}
@@ -96,25 +158,9 @@ func TestX03Precondition(t *testing.T) {
 	tone.Call.Smoke = append(tone.Call.Smoke, runjson.SmokeCheck{Name: "ua-b tone"})
 	unchecked := restart()
 	unchecked.Call.Smoke = nil
-	// The new process crashes in a loop, or its Pod never starts.
-	looping := restart()
-	looping.After.Controllers[0].Status.Conditions[0].Status = corev1.ConditionFalse
-	pending := restart()
-	pending.Variant, pending.Log = "sigterm", ""
-	pending.After.Controllers = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "vc-d", UID: "u-d"}}}
-	silent := restart()
-	silent.Log = ""
-	leads := restart()
-	leads.After.Leases, leads.Log = lease("vc-c"), "level=INFO msg=leading lease=dra-voip-system/voip-controller identity=vc-c\n"
-	waits := restart()
-	waits.After.Leases = lease("vc-c")
-	other := restart()
-	other.After.Leases, other.Log = lease("vc-b"), leads.Log
-	unheld := restart()
-	unheld.After.Leases, unheld.Log = lease(""), leads.Log
-	unheld.After.Leases[0].Spec.HolderIdentity = nil
-	unrelated := restart()
-	unrelated.After.Leases = []coordinationv1.Lease{{ObjectMeta: metav1.ObjectMeta{Name: "another"}}}
+	looping, pending := neverReady()
+	slow := restart()
+	delete(slow.Marks, "controller-ready")
 	again := restart()
 	again.Variant = "sigterm"
 	moved := restart()
@@ -133,14 +179,9 @@ func TestX03Precondition(t *testing.T) {
 		{name: "a capture check failed", r: smoke, want: "holds"},
 		{name: "the callee heard no tone", r: tone, want: "holds"},
 		{name: "no smoke check", r: unchecked, want: "holds"},
-		{name: "not Ready after the restart", r: looping, want: "fail"},
-		{name: "the new Pod is Pending", r: pending, want: "fail"},
-		{name: "no line of the new process at work", r: silent, want: "void"},
-		{name: "the new process leads", r: leads, want: "holds"},
-		{name: "a Lease, and no leading line", r: waits, want: "void"},
-		{name: "the Lease is another Pod's", r: other, want: "void"},
-		{name: "the Lease has no holder", r: unheld, want: "void"},
-		{name: "a Lease that is not voip-controller's", r: unrelated, want: "holds"},
+		{name: "not Ready again", r: looping, want: "holds"},
+		{name: "Ready after the wait for it", r: slow, want: "void"},
+		{name: "the new Pod is Pending", r: pending, want: "holds"},
 		{name: "sigterm, and the Pod is the same", r: again, want: "void"},
 		{name: "sigkill, and the Pod is new", r: moved, want: "void"},
 		{name: "an unknown variant", r: unknown, want: "void"},
@@ -296,8 +337,20 @@ func TestX03(t *testing.T) {
 		t.Errorf("X03() of a capture with drops = %s, %v, want INVALID", verdict(obs), err)
 	}
 	r.After.Leases = lease("vc-b")
+	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("X03() with the Lease held by another Pod = %s, %v, want FAIL", verdict(obs), err)
+	}
+	r.Marks["restart"] = r.Call.End.Add(time.Second)
+	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("X03() of a restart after the call, with the Lease held by another Pod = %s, %v, want FAIL", verdict(obs), err)
+	}
+	r.After.Leases = nil
 	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "INVALID" {
-		t.Errorf("X03() with the Lease held by another Pod = %s, %v, want INVALID", verdict(obs), err)
+		t.Errorf("X03() of a restart after the call = %s, %v, want INVALID", verdict(obs), err)
+	}
+	r, _ = neverReady()
+	if obs, err = X03(writeX03(t, r)); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("X03() of a voip-controller never Ready again = %s, %v, want FAIL", verdict(obs), err)
 	}
 	dir = writeX03(t, r)
 	if err := os.Remove(filepath.Join(dir, "ledgers-after.json")); err != nil {
@@ -319,15 +372,15 @@ func (noTerms) Update(context.Context, *v1alpha1.ControlTerm) (*v1alpha1.Control
 	return nil, errNoTerm
 }
 
-// The Lease and the log line that x03-precondition wants are those of
+// The Lease and the log line that x03-controller-works wants are those of
 // voip-controller's own leader election.
-func TestX03PreconditionAfterLead(t *testing.T) {
+func TestControllerWorksAfterLead(t *testing.T) {
 	tests := []struct {
 		identity string
 		want     runjson.JudgmentResult
 	}{
 		{identity: "vc-c", want: "holds"},
-		{identity: "vc-b", want: "void"},
+		{identity: "vc-b", want: "fail"},
 	}
 	for _, tt := range tests {
 		kc := fake.NewClientset()
@@ -343,8 +396,8 @@ func TestX03PreconditionAfterLead(t *testing.T) {
 		}
 		r := restart()
 		r.After.Leases, r.Log = leases.Items, log.String()
-		if got := X03Precondition(r); got.Result != tt.want {
-			t.Errorf("X03Precondition() after Lead as %s = %s %q, want %s", tt.identity, got.Result, got.Reasons, tt.want)
+		if got := ControllerWorks(r); got.Result != tt.want {
+			t.Errorf("ControllerWorks() after Lead as %s = %s %q, want %s", tt.identity, got.Result, got.Reasons, tt.want)
 		}
 	}
 }

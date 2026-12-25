@@ -22,7 +22,7 @@
 # relay-1 runs on the first worker, relay-2 on the second, and relay-3
 # waits Pending. A call of 60 s goes through relay-1; once both sides'
 # media reach it, sigterm deletes voip-controller's Pod and sigkill kills
-# its process, and the run waits for voip-controller to be Ready again.
+# its process, and the run waits up to 120 s for it to be Ready again.
 # OUT_DIR gets what go run ./test/e2e/g3/cmd/judge X03 OUT_DIR reads: the
 # variant, the call, marks.tsv, and before and after the restart
 # voip-controller's Pods, the Pods and relay ledgers of the managed
@@ -63,8 +63,8 @@ restart() {
       ;;
     *) fail "X03_VARIANT $variant is not sigterm or sigkill" ;;
   esac
-  wait_for 120 "voip-controller Ready again" restarted "$old"
-  mark controller-ready
+  # The judge fails a run whose voip-controller is not Ready again.
+  if (wait_for 120 "voip-controller Ready again" restarted "$old"); then mark controller-ready; fi
 }
 
 echo "$variant" >"$out/variant"
