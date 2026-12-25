@@ -35,19 +35,8 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
-fails=0 passes=0
-
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name"
-  fi
-}
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/lib/selftest.sh"
 
 # A fake curl that records its arguments, one per line.
 mkdir "$tmp/bin"

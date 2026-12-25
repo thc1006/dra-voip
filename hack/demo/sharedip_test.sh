@@ -30,19 +30,8 @@ set -o errexit -o nounset -o pipefail
 hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0
-
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name"
-  fi
-}
+# shellcheck source=hack/lib/selftest.sh
+source "$hack/../lib/selftest.sh"
 
 # end STOP STATUS: a run that exits with STATUS, under end_run with a
 # stop_capture that returns STOP. It sets rc to the shell's exit status
