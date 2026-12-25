@@ -258,10 +258,13 @@ spec:
             {{- end }}
           resources:
             {{- toYaml .Values.kamailio.resources.executor | nindent 12 }}
-          # Ready only while its record has Kamailio open to new calls.
+          # Ready only while its record has Kamailio open to new calls, every
+          # 2 s as the relays' probes.
           readinessProbe:
             exec:
               command: [/usr/local/bin/voip-kamailio-executor, --probe, --dir=/var/lib/dra-voip-executor]
+            periodSeconds: 2
+            failureThreshold: 1
           # The Pod its Events name as their source.
           env:
             - name: POD_NAME
