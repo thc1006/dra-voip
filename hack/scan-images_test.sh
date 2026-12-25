@@ -173,9 +173,10 @@ for flag in --severity --ignore-unfixed .trivyignore.yaml --exit-code; do
 done
 for bad in FAKE_NONE FAKE_EMPTY; do
   rm -f "$report"
-  run $bad=sha256:controller -- --report "$report" voip-relay voip-controller
+  run $bad=sha256:relay -- --report "$report" voip-relay voip-controller
   check "report: a scan that exits 0 fails with $bad" test "$rc" -eq 1
-  check "report: the image is named with $bad" has "failed for: voip-controller" "$err"
+  check "report: the image is named with $bad" has "failed for: voip-relay" "$err"
+  check "report: the next image is scanned with $bad" test "$(grep -c -- --input "$tmp/trivy.log")" -eq 2
   check "report: no file with $bad" test ! -e "$report"
 done
 
