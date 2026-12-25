@@ -16,8 +16,8 @@
 
 # lib_test.sh checks lib.sh's log, node_restart against a fake kubectl,
 # state_db against a fake ssh, g2cfg_sha256, take_block, g2_call's exit
-# status, and clock_probes with a probe that TERM does not stop and in a
-# stopped run.
+# status, and clock_probes with a probe that TERM does not stop, with a
+# fake of uutils' timeout and in a stopped run.
 
 set -o errexit -o nounset -o pipefail
 
@@ -210,13 +210,36 @@ chmod +x "$T/stage/bin/probe"
 : >"$T/probes"
 rc=0
 # shellcheck disable=SC2016 # the child shell expands them
-LAB_STATE=$T/state stage=$T/stage timeout -k 5 60 bash -c '. "$1"
+LAB_STATE=$T/state out=$T/out stage=$T/stage timeout -k 5 60 bash -c '. "$1"
   sleep() { while (($(wc -l <"$T/probes") < 3)); do command sleep 0.1; done; }
   clock_probes "$T/out" /dev/null' _ "$root/hack/lab/lib.sh" || rc=$?
 ((rc == 1)) || fail "clock_probes with probes that ignore TERM: exit $rc, want 1"
 while read -r p; do
   if kill -KILL "$p" 2>/dev/null; then fail "clock_probes left probe $p running"; fi
 done <"$T/probes"
+
+# With -k, uutils' timeout returns 124 after a TERM, also when the probe
+# then returns 0. clock_probes fails only when a probe did.
+mkdir "$T/uutils"
+cat >"$T/uutils/timeout" <<'SH'
+#!/bin/bash
+trap 'kill -TERM $!; wait; exit 124' TERM
+"${@:5}" &
+wait $!
+SH
+chmod +x "$T/uutils/timeout"
+for want in 0 1; do
+  # shellcheck disable=SC2016 # the probe expands them
+  printf '#!/bin/bash\ntrap "exit %s" TERM\necho $$ >>"$T/probes"\nwhile :; do sleep 0.1; done\n' "$want" >"$T/stage/bin/probe"
+  : >"$T/probes"
+  rc=0
+  # shellcheck disable=SC2016 # the child shell expands them
+  LAB_STATE=$T/state out=$T/out stage=$T/stage timeout -k 5 60 bash -c '. "$1"
+    PATH=$T/uutils:$PATH
+    sleep() { [[ $1 != 10 ]] || while (($(wc -l <"$T/probes") < 3)); do command sleep 0.1; done; }
+    clock_probes "$T/out" /dev/null' _ "$root/hack/lab/lib.sh" || rc=$?
+  ((rc == want)) || fail "clock_probes with uutils' timeout and probes that exit $want: exit $rc"
+done
 
 # A signal to the run's process group, as from Ctrl-C, ends the probes too:
 # timeout sends TERM to the group it runs in.
