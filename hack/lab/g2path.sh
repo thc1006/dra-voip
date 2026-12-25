@@ -104,6 +104,8 @@ evidence() {
     -o jsonpath='{range .items[*]}{.metadata.name} {.spec.nodeName}{"\n"}{end}' |
     while read -r pod node; do
       k logs -n dra-voip-system "$pod" --all-containers >"$out/summary/node-$node.log"
+      # Its restart count shows whether an earlier container's log is missing.
+      k get pod -n dra-voip-system "$pod" -o json >"$out/summary/node-$node-pod.json"
       sed -n 's/^dravoip-event //p' "$out/summary/node-$node.log" >"$out/summary/node-$node-events.jsonl"
     done
   for r in "voip-ns1 relay-1" "voip-ns2 relay-2"; do
