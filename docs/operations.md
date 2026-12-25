@@ -50,7 +50,9 @@ cluster. The filters that read RelayDrains, RelayEpochs or Relays, or write
 *Not yet run from this guide* changes a cluster and has not been followed from this text.
 A step marked *Followed on kind* was followed as written on the demo's kind cluster, with
 `witness.source` none, at
-`fa69ebf54fe14f726bd02b348e08e8a832831089d53d88aa75c9242328175b30`;
+`fa69ebf54fe14f726bd02b348e08e8a832831089d53d88aa75c9242328175b30`, or, where it says
+`kamailio`, on the kind cluster of the path case, with that source, at
+`b4df199b2a4ae6448948267aad052595498cf6cfdda79f6993efa7ad1b87b7b2`;
 [#2954](https://github.com/thc1006/dra-voip/issues/2954) asks for a lab run of each
 procedure as written.
 
@@ -504,8 +506,8 @@ otherwise only an administrator's recovery request ends them. The ControlTerm is
 chart's `kamailio.controlTerm`, `kamailio-0` by default.
 
 1. Write the request in `spec.recovery`, with the ControlTerm's UID, the term it has now
-   and a nonce not used before. The executor refuses a request with another UID. *Not yet
-   run from this guide.*
+   and a nonce not used before. The executor refuses a request with another UID.
+   *Followed on kind with `kamailio`, for a lost record.*
 
    ```
    kubectl get controlterm kamailio-0 -o json |
@@ -522,7 +524,8 @@ chart's `kamailio.controlTerm`, `kamailio-0` by default.
    term went below the committed one, also above `status.committedTerm`. voip-controller
    leaves a SetAuthority of a higher term as it is, so restart it until the term is also
    at least the highest `spec.term` of the SetAuthorities, and check the admission as
-   [What to look at](#what-to-look-at) shows. *Not yet run from this guide.*
+   [What to look at](#what-to-look-at) shows. *Followed on kind with `kamailio`, for a lost
+   record.*
 
    ```
    kubectl delete pod -n dra-voip-system -l app.kubernetes.io/name=voip-controller
