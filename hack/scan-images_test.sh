@@ -149,7 +149,8 @@ check "trivy is installed" test -x "$root/_output/bin/trivy-0.77.0"
 check "version and database time are printed" has "Trivy 0.77.0, vulnerability database of 2026-12-21T19:15:13Z" "$out"
 scans=$(grep -c -- '--input' "$tmp/trivy.log" || true)
 check "each image is scanned" test "$scans" -eq 2
-for flag in "--severity HIGH,CRITICAL" --ignore-unfixed "--ignorefile $root/.trivyignore.yaml" "--exit-code 1" --skip-db-update; do
+both=(--skip-db-update "--scanners vuln" --cache-dir --disable-telemetry)
+for flag in "--severity HIGH,CRITICAL" --ignore-unfixed "--ignorefile $root/.trivyignore.yaml" "--exit-code 1" "${both[@]}"; do
   check "scan sets $flag" has "$flag" "$(grep -- --input "$tmp/trivy.log")"
 done
 
@@ -167,7 +168,9 @@ check "report: one entry per image, in order" test "$(jq -r '[.images[] | "\(.na
 check "report: keeps the finding" test "$(jq '.images[0].report.Results[0].Vulnerabilities | length' "$report")" -eq 1
 check "report: names Trivy and its database" test "$(jq -r '"\(.trivy) \(.database)"' "$report")" == "0.77.0 2026-12-21T19:15:13Z"
 check "report: counts the findings" has "vulnerabilities: 1" "$out"
-check "report: scans as JSON" has "--format json" "$(grep -- --input "$tmp/trivy.log")"
+for flag in "--format json" "${both[@]}"; do
+  check "report: scan sets $flag" test "$(grep -- --input "$tmp/trivy.log" | grep -cF -- "$flag")" -eq 2
+done
 for flag in --severity --ignore-unfixed --ignorefile --exit-code; do
   check "report: no $flag" test "$(grep -- --input "$tmp/trivy.log" | grep -cF -- "$flag")" -eq 0
 done
@@ -180,6 +183,8 @@ check "report: no file after a failed scan" test ! -e "$report"
 
 run -- --report
 check "--report without FILE is a usage error" test "$rc" -eq 2
+check "--report without FILE prints the usage" has "usage:" "$err"
+check "--report without FILE runs no trivy" lines "$tmp/trivy.log" 0
 run -- --report "$report"
 check "--report without NAME is a usage error" test "$rc" -eq 2
 
