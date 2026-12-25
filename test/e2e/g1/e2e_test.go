@@ -165,6 +165,7 @@ func runVariant(t *testing.T, pool *kind.Pool, root, dir string, imgs []kind.Ima
 		if err := r.NoteContainerd(w, info); err != nil {
 			t.Fatal(err)
 		}
+		k.nodePods(w)
 	}
 	w.lap()
 	r.Observations = run(k, v)

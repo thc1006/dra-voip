@@ -23,6 +23,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -33,6 +34,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -254,6 +256,7 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 			if _, err := k.c.Kubectl("delete", "-n", "dra-voip-system", "pod", p.Name); err != nil {
 				k.t.Fatal(err)
 			}
+			maps.DeleteFunc(k.first, func(_ podKey, uid types.UID) bool { return uid == p.UID })
 		}
 		kind.WaitFor(180*time.Second, func() bool { return k.nodeStarted(node) })
 		kind.WaitFor(120*time.Second, inits)
@@ -492,13 +495,15 @@ func (k *caseRun) nodeAway(node string, away bool) bool {
 	return !away || gone
 }
 
-// nodePods returns the dra-voip-node Pods on node.
+// nodePods returns the dra-voip-node Pods on node, and notes the first
+// ones for logs.
 func (k *caseRun) nodePods(node string) []corev1.Pod {
 	var pods corev1.PodList
 	if err := k.get(&pods, "-n", "dra-voip-system", "pods", "-l", "app.kubernetes.io/name=dra-voip-node",
 		"--field-selector", "spec.nodeName="+node); err != nil {
 		k.t.Fatal(err)
 	}
+	k.first.see(pods.Items...)
 	return pods.Items
 }
 
