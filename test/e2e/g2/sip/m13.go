@@ -56,6 +56,16 @@ func established(a []SIPLine) (t0 time.Time, cseq uint32, ok bool) {
 	return a[j].At, a[i].CSeq, true
 }
 
+// refused returns which final response other than a 200 ua-a got to its
+// first INVITE, by a, its sip.log, or "".
+func refused(a []SIPLine) string {
+	// sipua counts from 1, and a re-INVITE's 488 does not end the call.
+	if got := final(a, false, 1); got.Status >= 300 {
+		return fmt.Sprintf("ua-a got %d to its INVITE", got.Status)
+	}
+	return ""
+}
+
 // reinvites returns the CSeq of each INVITE ua-a sent after its first.
 func reinvites(a []SIPLine, first uint32) []uint32 {
 	var cs []uint32
@@ -336,6 +346,9 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 	media, mediaVoids, mediaNotes := r.callMedia(c, t0, m13Length)
 	sip, lacksA, lacksB := m13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock)
 	sip, sipVoids := r.logged(sip, lacksA, lacksB)
+	if c.Refused != "" {
+		sip = append(sip, c.Refused)
+	}
 	block, blockVoids := r.kept(c)
 	return []g1.Observation{
 		g1.NewObservation("m13-sip", sip, sipVoids),

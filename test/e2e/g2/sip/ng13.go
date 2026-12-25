@@ -164,6 +164,9 @@ func NG13(r Run) (obs []g1.Observation, notes []string) {
 	// A message the capture lost may be an NG request or a session timer.
 	sip, lacks := ng13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock)
 	sip, sipVoids := r.logged(sip, lacks, nil)
+	if c.Refused != "" {
+		sip = append(sip, c.Refused)
+	}
 	sip = slices.Concat(sip, passedOn(r.Bridge, kam, bSIP, c.ID, cs), timerFree(r.Bridge, c.ID))
 	lost := c.Lost
 	if _, ok := firstSIP(r.Bridge, aSIP, kam, c.ID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "BYE" }); !ok {
