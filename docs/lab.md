@@ -307,9 +307,9 @@ this guide.*
 LAB_HOST=<lab-host> hack/lab/lab.sh run up
 ```
 
-It runs the phases `prereq`, `boot-files`, `disks`, `seeds`, `networks`, `table`, `domains`,
-`first-boot`, `cluster`, `images` and `checks`, and reads the host's state before and after
-each. A build prints nothing of its own: the output ends with `done 0`. In the two
+It runs the phases `prereq`, `boot-files`, `disks`, `seeds`, `networks`, `table`, `injector`,
+`domains`, `first-boot`, `cluster`, `images` and `checks`, and reads the host's state before
+and after each. A build prints nothing of its own: the output ends with `done 0`. In the two
 rebuilds of [docs/baselines/g0.md](baselines/g0.md#lab-rebuild), these phases took 395.5
 and 317.3 seconds.
 
@@ -421,9 +421,9 @@ then checks that none is left. Run again after a failure, it takes up where it s
 *Not yet run from this guide.*
 
 ```
-labctl worker-snapshot -vm worker-a -name d14 [-memory] [-lock-fd N]
-labctl worker-revert -vm worker-a -name d14 [-lock-fd N]
-labctl worker-snapshot-delete -vm worker-a -name d14 [-lock-fd N]
+dra-voip-lab/bin/current/labctl worker-snapshot -vm worker-a -name d14 [-memory] [-lock-fd N]
+dra-voip-lab/bin/current/labctl worker-revert -vm worker-a -name d14 [-lock-fd N]
+dra-voip-lab/bin/current/labctl worker-snapshot-delete -vm worker-a -name d14 [-lock-fd N]
 ```
 
 D14 restores one worker, never cp, which holds etcd. These commands run on the lab host
@@ -444,9 +444,11 @@ leaves them in place, and `labctl check` fails `snapshots/<vm>` for each one lef
 *Not yet run from this guide.*
 
 ```
-labctl create-worker-c [-base-image FILE] [-lock-fd N]
-labctl join-worker-c -node worker-a [-lock-fd N]
-labctl remove-worker-c [-lock-fd N]
+virsh -c qemu:///system destroy dravoip-lab-worker-a
+kubectl --kubeconfig dra-voip-lab/builds/$(cat dra-voip-lab/current)/kubeconfig delete node worker-a
+dra-voip-lab/bin/current/labctl create-worker-c [-base-image FILE] [-lock-fd N]
+dra-voip-lab/bin/current/labctl join-worker-c -node worker-a [-lock-fd N]
+dra-voip-lab/bin/current/labctl remove-worker-c [-lock-fd N]
 ```
 
 D13 joins a new machine, worker-c, under the node name of an old worker. worker-c is not
@@ -454,12 +456,16 @@ one of the five VMs: the base snapshot, `check` and the G0b runs leave it out.
 `create-worker-c` makes it from the base image as `up` makes a VM, with lab-mgmt and
 lab-media address .13, its own MACs, taps `lg-worker-c` and `lm-worker-c` and its own
 libvirt UUID, which the guest reads as its product_uuid, and waits for its first boot. Its
-VM record goes to `dra-voip-evidence/G0/lab-build/<build>/worker-c.json`. A run that cuts
+VM record goes to `dra-voip-evidence/lab-build/<build>/worker-c.json`. A run that cuts
 its lab-media before the join names the tap `lm-worker-c`. `join-worker-c` joins it with
-kubeadm as the given node and waits until that Node is Ready; after a failed join, remove
-worker-c and create it again, as nothing runs `kubeadm reset` on it. `remove-worker-c`
-removes the domain and its files and leaves the Node to the run. `revert` removes worker-c
-first, so an attempt leaves nothing of it. Remove worker-c before `down`.
+kubeadm as the given node and waits until that Node is Ready. kubeadm refuses the join while
+the old worker's Node is Ready. D13 cuts the old worker off first; by hand, the `virsh` and
+`kubectl` lines stop it and delete its Node, and on the development host
+`LAB_HOST=<lab-host> hack/lab/lab.sh run revert` brings both back.
+After a failed join, remove worker-c and create it again, as nothing runs `kubeadm reset` on
+it. `remove-worker-c` removes the domain and its files and leaves the Node to the run.
+`revert` removes worker-c first, so an attempt leaves nothing of it. Remove worker-c before
+`down`.
 
 ## G0b runs
 
@@ -474,6 +480,7 @@ LAB_HOST=<lab-host> hack/lab/lab.sh run check
 O=d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae.json
 ssh <lab-host> install -d -m 0700 dra-voip-suites
 scp test/media/oracle/approved/$O <lab-host>:dra-voip-suites/
+ssh <lab-host> lsmod >~/lsmod-before.txt
 ssh <lab-host> sudo modprobe nft_numgen
 ssh <lab-host> dra-voip-lab/bin/current/g0run suite new -env g0b -oracle dra-voip-suites/$O -out-root dra-voip-suites
 LAB_HOST=<lab-host> hack/lab/lab.sh run suite -dir dra-voip-suites/<suite> -oracle dra-voip-suites/$O
@@ -570,6 +577,7 @@ LAB_HOST=<lab-host> go test ./test/e2e/g1 -tags e2e -count=1 -timeout 150m -v -r
   -args -env=lab -series=<s> -attempt=<n> -evidence=<dir> -stage=d11-stage -purpose=formal
 ```
 
+`<s>` is the number of the series and `<n>` the attempt, 1 to 3.
 Each attempt needs an evidence directory of its own. The test writes
 `<dir>/D11-G1/<variant>/run.json` for each variant and the attempt's summary
 `<dir>/D11-G1/series-<s>-attempt-<n>.json`. It logs a line such as `starting: PASS []`
