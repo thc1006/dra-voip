@@ -26,9 +26,12 @@
 # bridge: SIP, RTP and Kamailio's NG to the gates in
 # capture/bridge.pcap, the NG alone in capture/ng.pcap. Evidence has the
 # name .part until the command that wrote it succeeded. For M13 the
-# driver queries the call's relay at 25 s through sipcase query. The
-# capture runs through podman unshare, so CONTAINER_RUNTIME must be
-# podman.
+# driver queries the call's relay at 25 s through sipcase query. Then it
+# keeps the relay's journal, the cluster's objects and logs, and sipcase
+# judge's observations in verdict.txt, and exits 1 unless the UAs met
+# every step and all hold, or for m13-slow-refusal unless the run could
+# be judged. The capture runs through podman unshare, so
+# CONTAINER_RUNTIME must be podman.
 
 set -o errexit -o nounset -o pipefail
 
@@ -196,6 +199,34 @@ echo "sipcase kind exited with $kind; see $out/kind.log" | tee -a "$out/steps.tx
 # The slow refusal is only recorded, whatever its UAs meet.
 if ((kind != 0)) && [[ $SIPCASE_VARIANT != m13-slow-refusal ]]; then
   failed+=("sipcase kind exited with $kind")
+fi
+
+step "the verdict"
+# The topology names the relay as its Pod, with the set of ua-a's calls.
+jq --slurpfile r "$out/relay.json" '$r[0] as {$name, block: $b} | .G2 = true | .Sets = {"ua-a": $b.kamailioSetID} |
+  .Relays = [{Name: $name, IP: $b.advertisedIP, SetID: $b.kamailioSetID, NGPort: $b.gateIngress.port, MediaMin: $b.mediaFirst, MediaMax: $b.mediaLast}]' \
+  "$out/topology.json" >"$out/topology.json.part"
+mv "$out/topology.json.part" "$out/topology.json"
+mkdir -p "$out/journals"
+read -r p node uid < <(jq -r '"\(.name) \(.node) \(.claimUID)"' "$out/relay.json")
+if "$runtime" exec "$node" cat "/var/lib/dra-voip/journal/$uid/ng.journal" >"$out/journals/$p.journal.part"; then
+  mv "$out/journals/$p.journal.part" "$out/journals/$p.journal"
+else
+  echo "no journal of $p" >>"$out/steps.txt"
+fi
+evidence
+# The approved oracle, with the batch of G0a's UAs on podman, as here.
+verdict=0
+"$bin/sipcase" judge -oracle d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae -env g0a-podman "$kase" "$out" >"$out/verdict.txt.part" || verdict=$?
+cat "$out/verdict.txt.part"
+# A judge that cannot read the evidence prints no such line.
+if grep -q "^$kase-sip: " "$out/verdict.txt.part"; then
+  mv "$out/verdict.txt.part" "$out/verdict.txt"
+else
+  failed+=("sipcase judge could not judge the run")
+fi
+if ((verdict != 0)) && [[ $SIPCASE_VARIANT != m13-slow-refusal ]]; then
+  failed+=("sipcase judge exited with $verdict")
 fi
 ((${#failed[@]} == 0)) || fail "$(printf '%s\n' "${failed[@]}")"
 step "done"
