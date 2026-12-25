@@ -263,6 +263,11 @@ func formal(dir, call string) (runjson.Run, error) {
 	if len(r.NotStarted) > 0 {
 		return r, nil
 	}
+	// Nor does one that ended before its fault.
+	if v := g0b.Unprepared(call, r); v != nil {
+		r.Verdict = v
+		return r, nil
+	}
 	o, err := oracle.LoadByHash(string(r.OracleSHA256))
 	if err != nil {
 		return runjson.Run{}, err
