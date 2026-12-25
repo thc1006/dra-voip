@@ -187,8 +187,8 @@ func TestUpgradePrecondition(t *testing.T) {
 		{name: "no mark of the second upgrade", u: unmarked, want: "void"},
 		{name: "the upgrade's call lost its capture", u: lost, want: "holds"},
 		{name: "HEAD's build before the first step", u: headFirst, want: "void"},
-		{name: "the base's build after the second upgrade", u: stayed, want: "void"},
-		{name: "HEAD's voip-controller after the rollback", u: half, want: "void"},
+		{name: "the base's build after the second upgrade", u: stayed, want: "fail"},
+		{name: "HEAD's voip-controller after the rollback", u: half, want: "fail"},
 		{name: "no voip-controller after the upgrade", u: noController, want: "holds"},
 		{name: "no dra-voip-node after the rollback", u: noNode, want: "holds"},
 		{name: "no voip-controller before the first step", u: noneBefore, want: "void"},
@@ -382,6 +382,11 @@ func TestUpgradeAbortedKept(t *testing.T) {
 	for _, c := range append(slices.Collect(maps.Values(never.After)), never.Before) {
 		c.Objects[0].Status.AbortedPodUIDs = nil
 	}
+	noUID := upgraded(baseImages, headImages)
+	noUID.Before.Objects[0].Status.PodUID = ""
+	for _, c := range noUID.After {
+		c.Objects[0].Status.PodUID = ""
+	}
 	again := upgraded(baseImages, headImages)
 	again.After["rollback"].Objects[0].Status.AbortedPodUIDs = []string{"0", "2"}
 	moved := upgraded(baseImages, headImages)
@@ -392,7 +397,8 @@ func TestUpgradeAbortedKept(t *testing.T) {
 		want runjson.JudgmentResult
 	}{
 		{name: "kept", u: upgraded(baseImages, headImages), want: "holds"},
-		{name: "no aborted Relay before the first step", u: never, want: "void"},
+		{name: "relay-2.2 runs and the Relay lists no aborted Pod", u: never, want: "fail"},
+		{name: "relay-2.2 runs and the Relay has no Pod UID", u: noUID, want: "fail"},
 		{name: "relay-2.2 aborted by the base", u: again, want: "fail"},
 		{name: "another Pod after the second upgrade", u: moved, want: "fail"},
 	} {
@@ -566,7 +572,7 @@ func TestJudgeUpgrade(t *testing.T) {
 	after = u.After["upgrade"]
 	after.Relays = append(slices.Clone(after.Relays), u.Before.Relays[5])
 	u.After["upgrade"] = after
-	if obs, err = JudgeUpgrade(writeUpgrade(t, u)); err != nil || verdict(obs) != "FAIL" || obs[0].Kind != "upgrade-steps" {
+	if obs, err = JudgeUpgrade(writeUpgrade(t, u)); err != nil || verdict(obs) != "FAIL" || obs[0].Kind != "upgrade-precondition" {
 		t.Errorf("JudgeUpgrade() with the base's voip-controller beside HEAD's = %s %+v, %v, want FAIL", verdict(obs), obs, err)
 	}
 
@@ -579,6 +585,13 @@ func TestJudgeUpgrade(t *testing.T) {
 	}
 
 	dir := writeUpgrade(t, upgraded(baseImages, headImages))
+	if err := os.WriteFile(filepath.Join(dir, "helm-rollback-rc.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := JudgeUpgrade(dir); err == nil || !strings.Contains(err.Error(), "helm-rollback-rc.txt is empty") {
+		t.Errorf("JudgeUpgrade() with an empty exit code = %v, want an error on helm-rollback-rc.txt", err)
+	}
+	dir = writeUpgrade(t, upgraded(baseImages, headImages))
 	if err := os.WriteFile(filepath.Join(dir, "schemas.txt"), []byte("2\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
