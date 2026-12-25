@@ -304,7 +304,7 @@ func sharedDir(t *testing.T, s Shared, unsent, result string) string {
 			}
 			files["procs-"+name+"-"+when+".txt"] = b.String() + "# at 100 rc 0\n"
 		}
-		files["cmdline-"+name] = strings.Join(r.Argv, "\x00") + "\x00"
+		files["cmdline-"+name] = strings.Join(r.Argv, "\x00") + "\x00end\n"
 		offers[name] = map[string]string{"offerID": "m03-offer-" + name, "unsent": unsent}
 	}
 	files["relayepochs.json"], files["endpointownerships.json"] = epochs, v1alpha1.EndpointOwnershipList{Items: []v1alpha1.EndpointOwnership{eo}}
@@ -366,6 +366,9 @@ func TestM03CutFiles(t *testing.T) {
 		{"a cut listing", "procs-relay-2-after.txt", "# at 100 rc 0\n", ""},
 		{"a failed listing", "procs-relay-1-before.txt", "rc 0", "rc 4"},
 		{"an empty listing", "procs-relay-1-after.txt", "", ""},
+		{"an argv cut inside an argument", "cmdline-relay-1", "26003\x00end\n", "26"},
+		{"an argv cut between arguments", "cmdline-relay-1", "--listen-tcp-ng=127.0.0.1:26003\x00end\n", ""},
+		{"no argv", "cmdline-relay-1", "", ""},
 	} {
 		dir := sharedDir(t, sharedRun(), "", "ok")
 		file := filepath.Join(dir, tc.file)
