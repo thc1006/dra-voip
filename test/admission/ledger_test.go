@@ -81,6 +81,12 @@ func TestLedgerVAP(t *testing.T) {
 		allowed(t, ctl, http.MethodPut, path, obj)
 	}
 
+	// A name whose Create was refused goes back only to empty.
+	allowed(t, e.Admin(), http.MethodDelete, path, nil)
+	mustCreate(t, e.Admin(), ledger(with("relay-1", "create-refused")))
+	denied(t, ctl, http.MethodPut, path, ledger(with("relay-1", "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")), msg)
+	allowed(t, ctl, http.MethodPut, path, ledger(full))
+
 	// A new name needs the rules voip-controller is started with, which
 	// an old controller lacks after an upgrade.
 	const rulesMsg = "a new relay name in voip-relays-ledger needs dra.voip/relay-rules of the installed chart"
