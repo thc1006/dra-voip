@@ -120,8 +120,10 @@ func TestReleased(t *testing.T) {
 			lists(list(62, "x1"))(s, l)
 			l.BackendErr = cut
 		}, "fail", "still listed x1 at 12:01:02"},
-		{"while x1 rang", func(s []sample, _ *gatefault.Late) { s[62].early = []string{"x1"} }, "fail", "still an early dialog at 12:01:02"},
-		{"x1 stopped ringing as the drain ended", func(s []sample, _ *gatefault.Late) { s[61].early = []string{"x1"} }, "void", "x1 was no early dialog at 12:01:02"},
+		{"while x1 rang", func(s []sample, _ *gatefault.Late) { s[62].early = []string{"x1"} }, "fail", "still had x1 at 12:01:02"},
+		{"while x1 was answered", func(s []sample, _ *gatefault.Late) { s[62].established = []string{"x1"} }, "fail", "still had x1 at 12:01:02"},
+		{"x1 hung up as the drain ended", func(s []sample, _ *gatefault.Late) { s[61].established = []string{"x1"} }, "void", "did not have x1 at 12:01:02"},
+		{"x1 stopped ringing as the drain ended", func(s []sample, _ *gatefault.Late) { s[61].early = []string{"x1"} }, "void", "did not have x1 at 12:01:02"},
 		{"x1 stopped ringing a sample before", func(s []sample, _ *gatefault.Late) { s[60].early = []string{"x1"} }, "holds", ""},
 		{"x1 never listed", lists(list(4, "x1"), list(11), list(60)), "void", "held nothing back"},
 		{"no list", lists(), "void", "held nothing back"},
