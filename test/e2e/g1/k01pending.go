@@ -72,7 +72,8 @@ func PendingReason(w Waiter, running []Relay, workers, controlPlanes int) Observ
 			c.fail("claim %s was allocated or reserved at resourceVersion %s", cl.UID, cl.ResourceVersion)
 		}
 	}
-	if len(w.Pods) > 0 {
+	// A watch that broke may have missed the last version.
+	if w.PodsWhole && len(w.Pods) > 0 {
 		var msg string
 		for _, cond := range w.Pods[len(w.Pods)-1].Status.Conditions {
 			if cond.Type == corev1.PodScheduled && cond.Reason == corev1.PodReasonUnschedulable {
