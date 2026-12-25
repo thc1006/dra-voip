@@ -35,8 +35,8 @@ import (
 
 var discard = slog.New(slog.NewTextHandler(io.Discard, nil))
 
-// statsLine is the ReportStats of epoch with no journal record yet.
-const statsLine = `{"v":2,"op":"ReportStats","epoch":"` + epoch + `"}` + "\n"
+// statsLine is epoch's ReportStats before a journal record or an ended call.
+const statsLine = `{"v":2,"op":"ReportStats","epoch":"` + epoch + `","stats":{"rtp":{}}}` + "\n"
 
 // A request that RTPengine never answers reaches the node as one unknown
 // outcome in the gate's totals.
@@ -130,6 +130,26 @@ func TestReportStatsBusyGate(t *testing.T) {
 	}
 	if line := answer(t, conn, r, authority.OK); !strings.Contains(line, `"op":"ReportStats"`) {
 		t.Errorf("request %q, want ReportStats", line)
+	}
+}
+
+// The figures in RTPengine's reply to a call's delete reach the node.
+func TestReportStatsRTP(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	commandBackend(t, backend, map[string]string{"offer": "d6:result2:oke", "delete": deleteReply(ssrcReported + ssrcSilent)})
+	eg := testEpochGate(t, gateSide)
+	go func() { _ = serveNG(g, discard, eg.deadline, eg.handle) }()
+	ask(t, k, g, string(encodeNG("k1", testOffer)))
+	ask(t, k, g, string(encodeNG("k2", withKey(withKey(testOffer, "command", "delete"), "dra-request-id", "r2"))))
+
+	c, l := rawNode(t, 2)
+	st := &statsReporter{c: c, g: eg, epoch: testEpoch, log: discard}
+	go st.report(t.Context())
+	conn, r := acceptRaw(t, l)
+	line := answer(t, conn, r, authority.OK)
+	if want := `,"rtp":{"packets":110,"lost":7,"jitterMs":10,"jitterReports":4}}}` + "\n"; !strings.HasSuffix(line, want) {
+		t.Errorf("request %q, want it to end in %q", line, want)
 	}
 }
 
