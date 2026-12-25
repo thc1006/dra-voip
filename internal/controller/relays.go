@@ -641,6 +641,10 @@ func (r *Relays) deletePod(ctx context.Context, p *corev1.Pod) error {
 	return err
 }
 
+// podGone is the message of the condition Stopped of a relay whose Pod of
+// UID uid is gone.
+func podGone(uid string) string { return "Pod " + uid + " is gone" }
+
 // relayStatus adds to old the Pod UID uid of the ledger, the claim of pod,
 // and the condition Stopped once pod ended, or is nil: the Pod is gone, or
 // was never created and never will be. What old holds is kept, but for a
@@ -658,10 +662,15 @@ func relayStatus(old v1alpha1.RelayStatus, uid string, pod *corev1.Pod) v1alpha1
 		}
 	}
 	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped); c != nil {
-		if c.Reason != "NotCreated" || uid == "" {
+		switch {
+		// A Create with no known outcome made the Pod after all.
+		case c.Reason == "NotCreated" && uid != "":
+		// An earlier controller took create-refused for a Pod UID that is
+		// gone; the relay was admitted again since, and runs as pod.
+		case c.Reason == "PodGone" && pod != nil && string(pod.UID) == uid && c.Message != podGone(uid):
+		default:
 			return st
 		}
-		// A Create with no known outcome made the Pod after all.
 		meta.RemoveStatusCondition(&st.Conditions, v1alpha1.RelayStopped)
 	}
 	var reason, msg string
@@ -669,7 +678,7 @@ func relayStatus(old v1alpha1.RelayStatus, uid string, pod *corev1.Pod) v1alpha1
 	case pod == nil && uid == "":
 		reason, msg = "NotCreated", "the ledger has no Pod UID and there is no Pod: it may have been created and deleted, so it is not created"
 	case pod == nil:
-		reason, msg = "PodGone", "Pod "+uid+" is gone"
+		reason, msg = "PodGone", podGone(uid)
 	case pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded:
 		reason, msg = "Pod"+string(pod.Status.Phase), pod.Status.Message
 	default:
