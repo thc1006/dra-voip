@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -29,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -829,4 +831,140 @@ func crash(c *Cluster) {
 	i := slices.IndexFunc(c.Relays, func(p corev1.Pod) bool { return p.Labels["app.kubernetes.io/name"] == "voip-controller" })
 	c.Relays[i].Status.ContainerStatuses = slices.Clone(c.Relays[i].Status.ContainerStatuses)
 	c.Relays[i].Status.ContainerStatuses[0].RestartCount = 1
+}
+
+// gone is the content of a file that is not there.
+const gone = "\x00"
+
+// writeStop writes the files of upgrade.sh for a run that ended at relay-2
+// with pods, and files in place of the usual ones, to the directory that it
+// returns.
+func writeStop(t *testing.T, pods []corev1.Pod, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	c := stepCluster(baseImages)
+	c.Relays = append(slices.Clone(pods), systemPod("voip-controller", "vc-c", baseImages[1]))
+	c.Objects[0].Spec.NodeNames = []string{"w2"}
+	writeCluster(t, dir, "before", c)
+	const up = `{"items":[{"metadata":{"name":"w2"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`
+	usual := map[string]string{"stopped.txt": "voip-ns2/relay-2: no Pod relay-2.2\n", "nodes-before.json": up, "nodes-stopped.json": up,
+		"digests-base.txt": "node\nvc\nrelay@sha256:b\n", "digests.txt": "node\nvc\nrelay\nrtpengine\n"}
+	maps.Copy(usual, files)
+	for name, s := range usual {
+		file := filepath.Join(dir, name)
+		if s == gone {
+			_ = os.Remove(file)
+		} else if err := os.WriteFile(file, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// judgeStop checks that the judge's verdict on writeStop's run is want, or
+// an error if empty, with each of why in it, or not in it after a "!".
+func judgeStop(t *testing.T, pods []corev1.Pod, files map[string]string, want string, why ...string) {
+	t.Helper()
+	obs, err := JudgeUpgrade(writeStop(t, pods, files))
+	got := fmt.Sprint(obs, err)
+	if (want == "") != (err != nil) || want != "" && (len(obs) != 1 || obs[0].Kind != "upgrade-setup" || verdict(obs) != want) {
+		t.Errorf("JudgeUpgrade() with %q = %s, want %q by upgrade-setup alone", files, got, want)
+	}
+	for _, w := range why {
+		if text, not := strings.CutPrefix(w, "!"); strings.Contains(got, text) == not {
+			t.Errorf("JudgeUpgrade() with %q = %s, want %q", files, got, w)
+		}
+	}
+}
+
+func TestJudgeStopped(t *testing.T) {
+	list := func(items ...any) string {
+		b, err := json.Marshal(map[string]any{"items": items})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	node := func(name string) corev1.Node {
+		return corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionUnknown}}}}
+	}
+	pod := func(name, uid string, sandbox corev1.ConditionStatus, state corev1.ContainerState) corev1.Pod {
+		return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "voip-ns2", Name: name, UID: types.UID(uid)}, Spec: corev1.PodSpec{NodeName: "w2"},
+			Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{Type: corev1.PodReadyToStartContainers, Status: sandbox}},
+				ContainerStatuses: []corev1.ContainerStatus{{Name: "relay", Image: "relay@sha256:b", State: state}}}}
+	}
+	waiting := func(reason string) corev1.ContainerState {
+		return corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}
+	}
+	const yes, no = corev1.ConditionTrue, corev1.ConditionFalse
+
+	refused := pod("relay-2", "1", no, waiting("ContainerCreating"))
+	unbound, elsewhere := refused, refused
+	unbound.Spec.NodeName, elsewhere.Namespace = "", "voip-ns1"
+	rtpengine := pod("relay-2.2", "2", yes, waiting("ImagePullBackOff"))
+	rtpengine.Status.ContainerStatuses[0].Image = "rtpengine"
+	down, bothDown := list(node("w2")), list(node("w1"), node("w2"))
+	type files map[string]string
+	for _, tc := range []struct {
+		name  string
+		pods  []corev1.Pod
+		files files // in place of the usual ones
+		want  string
+		why   []string
+	}{
+		{name: "voip-controller made no Pod", want: "FAIL", why: []string{"neither relay-2 nor relay-2.2 is there"}},
+		{name: "no Pod, the frozen node not Ready", files: files{"nodes-stopped.json": down}, want: "FAIL"},
+		{name: "not aborted", pods: []corev1.Pod{refused}, want: "FAIL"},
+		{name: "not aborted, a node not Ready", pods: []corev1.Pod{refused}, files: files{"nodes-before.json": down}, want: "INVALID"},
+		{name: "not aborted, the frozen node not Ready", pods: []corev1.Pod{refused}, files: files{"nodes-stopped.json": down}, want: "FAIL"},
+		{name: "not bound", pods: []corev1.Pod{unbound}, want: "FAIL"},
+		{name: "not bound, the frozen node not Ready", pods: []corev1.Pod{unbound}, files: files{"nodes-stopped.json": down}, want: "INVALID",
+			why: []string{"node w2 is not Ready"}},
+		{name: "no Pod, another node not Ready too", files: files{"nodes-stopped.json": bothDown}, want: "INVALID",
+			why: []string{"node w1 is not Ready", "!node w2"}},
+		{name: "not unprepared, another node not Ready too", pods: []corev1.Pod{refused}, want: "INVALID", why: []string{"node w1 is not Ready", "!node w2"},
+			files: files{"stopped.txt": "voip-ns2/relay-2: relay-2's claim was not unprepared\n", "nodes-stopped.json": bothDown}},
+		{name: "a node not Ready, the Relay names none", pods: []corev1.Pod{refused}, want: "INVALID", why: []string{"node w2 is not Ready"},
+			files: files{"relayobjects-before.json": list(v1alpha1.Relay{ObjectMeta: refused.ObjectMeta}), "nodes-stopped.json": down}},
+		{name: "relay-2.2 crashes", pods: []corev1.Pod{pod("relay-2.2", "2", yes, waiting("CrashLoopBackOff"))}, want: "FAIL"},
+		{name: "an image that was not loaded", pods: []corev1.Pod{pod("relay-2.2", "2", yes, waiting("ErrImagePull"))},
+			files: files{"digests-base.txt": "node\nvc\nother\n"}, want: "FAIL"},
+		{name: "kubelet lacks a loaded image", pods: []corev1.Pod{pod("relay-2.2", "2", yes, waiting("ImagePullBackOff"))}, want: "INVALID",
+			why: []string{"ImagePullBackOff of the loaded image"}},
+		{name: "kubelet lacks RTPengine's image", pods: []corev1.Pod{rtpengine}, want: "INVALID", why: []string{"of the loaded image rtpengine"}},
+		{name: "no Relay made", files: files{"stopped.txt": "voip-ns1/relay-1: no Pod relay-1\n", "relayobjects-before.json": `{"items":[]}`},
+			want: "INVALID", why: []string{"relay-1 was not made"}},
+		{name: "the Relay not made", files: files{"stopped.txt": "voip-ns1/relay-9: no Pod relay-9\n"}, want: "INVALID", why: []string{"relay-9 was not made"}},
+		{name: "Pods of other relays", pods: []corev1.Pod{elsewhere, pod("relay-2x", "3", no, waiting("ContainerCreating"))},
+			files: files{"nodes-before.json": down}, want: "INVALID", why: []string{"neither relay-2 nor relay-2.2 is there"}},
+		{name: "the Relays not read", pods: []corev1.Pod{refused}, files: files{"relayobjects-before.json": gone}, want: "INVALID",
+			why: []string{"!was not made"}},
+		{name: "stopped.txt cut in the Relay's name", files: files{"stopped.txt": "voip-ns2/rel"}, want: "INVALID", why: []string{"!was not made"}},
+
+		{name: "files that are not judged", pods: []corev1.Pod{refused}, files: files{"leases-before.json": "{", "resourceclaims-before.json": gone}, want: "FAIL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			judgeStop(t, tc.pods, tc.files, tc.want, tc.why...)
+		})
+	}
+
+	// Each file that cannot be read voids the run.
+	for name, contents := range map[string][]string{"stopped.txt": {"", "voip-ns2/rel", "voip-ns2/relay-2: no Pod"},
+		"relayobjects-before.json": {gone, "", `{"items":[`}, "nodes-before.json": {gone, "", `{"items":[`, `{"items":[]}`},
+		"nodes-stopped.json": {gone, "", `{"items":[`, `{"items":[]}`}, "digests-base.txt": {gone, "", "node\nvc\n", "node\nvc\nrelay@sha2", "node vc relay\n"},
+		"digests.txt": {gone, "", "node\nvc\nrelay\n", "node\nvc\nrelay\nrtp"}} {
+		for _, content := range contents {
+			t.Run(fmt.Sprintf("%s is %q", name, content), func(t *testing.T) {
+				judgeStop(t, []corev1.Pod{refused}, files{name: content}, "INVALID", name)
+			})
+		}
+	}
+	for _, content := range []string{gone, "", `{"items":[`, `{"items":[]}`} {
+		judgeStop(t, nil, files{"relays-before.json": content}, "", "relays-before.json")
+	}
+	// Without stopped.txt it is judged as a run with steps, which has none.
+	if obs, err := JudgeUpgrade(writeStop(t, []corev1.Pod{refused}, files{"stopped.txt": gone})); err != nil || len(obs) == 1 || verdict(obs) != "INVALID" {
+		t.Errorf("JudgeUpgrade() without stopped.txt = %s %+v, %v, want INVALID", verdict(obs), obs, err)
+	}
 }

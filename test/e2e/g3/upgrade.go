@@ -17,7 +17,9 @@ limitations under the License.
 package g3
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -274,7 +276,7 @@ func appPods(c Cluster, name string) []corev1.Pod {
 // exists, and relay-2.2 is Ready by then.
 func UpgradeAbortedKept(u Upgrade) g1.Observation {
 	var fails, voids []string
-	before := abortedStatus(u.Before)
+	before := abortedRelay(u.Before.Objects).Status
 	if !u.Before.Unread["relayobjects"] && (len(before.AbortedPodUIDs) == 0 || before.PodUID == "") {
 		fails = append(fails, fmt.Sprintf("relay-2 before the first step: aborted %q, Pod UID %q, want both", before.AbortedPodUIDs, before.PodUID))
 	}
@@ -283,7 +285,7 @@ func UpgradeAbortedKept(u Upgrade) g1.Observation {
 		if !bothRead(u.Before, u.After[s.name], "relayobjects") {
 			continue
 		}
-		after := abortedStatus(u.After[s.name])
+		after := abortedRelay(u.After[s.name].Objects).Status
 		if after.PodUID != before.PodUID || !slices.Equal(after.AbortedPodUIDs, before.AbortedPodUIDs) {
 			fails = append(fails, fmt.Sprintf("relay-2: aborted %q, Pod UID %q before the first step, %q and %q after the %s",
 				before.AbortedPodUIDs, before.PodUID, after.AbortedPodUIDs, after.PodUID, s.name))
@@ -292,14 +294,102 @@ func UpgradeAbortedKept(u Upgrade) g1.Observation {
 	return g1.NewObservation("upgrade-aborted-kept", fails, voids)
 }
 
-// abortedStatus returns the status of the Relay relay-2 of voip-ns2 in c.
-func abortedStatus(c Cluster) v1alpha1.RelayStatus {
-	for _, r := range c.Objects {
-		if r.Namespace == "voip-ns2" && r.Name == "relay-2" {
-			return r.Status
+// Stop is a run that upgrade.sh ended at a relay, before the first step.
+type Stop struct {
+	At     string // stopped.txt: the Relay and what it lacked
+	Pods   []corev1.Pod
+	Relays []v1alpha1.Relay
+	// Nodes are from before kubelet was frozen, if the run ended while it
+	// was, and NodesThen from when the run ended.
+	Nodes, NodesThen []corev1.Node
+	Loaded           []string // the images that upgrade.sh loaded
+	Unread           []string // the errors of files of the above
+}
+
+// UpgradeSetup judges upgrade-setup of s. The base's build is at fault, and
+// the observation fails, unless a file could not be read or the state shows
+// another cause, which voids it: the Relay was not made, or one of
+// g1.OtherCauses. relay-2's node, whose kubelet the run freezes, counts as
+// it was before the freeze, unless a Pod of the Relay has no node.
+func UpgradeSetup(s Stop) g1.Observation {
+	voids := slices.Concat(s.Unread, g1.OtherCauses(s.Pods, s.Nodes, s.Loaded))
+	relay, _, whole := strings.Cut(s.At, ": ")
+	whole = whole && strings.HasSuffix(s.At, "\n")
+	ns, name, _ := strings.Cut(relay, "/")
+	if !whole {
+		voids = append(voids, fmt.Sprintf("stopped.txt is empty or cut: %q", s.At))
+	} else if s.Relays != nil && !slices.ContainsFunc(s.Relays, func(r v1alpha1.Relay) bool { return r.Namespace == ns && r.Name == name }) {
+		voids = append(voids, "the Relay "+relay+" was not made")
+	}
+	at := strings.TrimSpace(s.At)
+	state := at
+	relay2 := abortedRelay(s.Relays)
+	frozen := relay2.Spec.NodeNames
+	for _, p := range s.Pods {
+		if p.Namespace != ns || p.Name != name && !strings.HasPrefix(p.Name, name+".") {
+			continue
+		}
+		state += "; " + g1.PodState(p)
+		if p.Spec.NodeName == "" {
+			frozen = nil
 		}
 	}
-	return v1alpha1.RelayStatus{}
+	then := slices.DeleteFunc(slices.Clone(s.NodesThen), func(n corev1.Node) bool { return slices.Contains(frozen, n.Name) })
+	for _, why := range g1.OtherCauses(nil, then, nil) {
+		if !slices.Contains(voids, why) {
+			voids = append(voids, why)
+		}
+	}
+	if whole && state == at {
+		state += "; neither " + name + " nor " + name + ".2 is there"
+	}
+	if len(voids) > 0 {
+		return g1.NewObservation("upgrade-setup", nil, append(voids, state))
+	}
+	return g1.NewObservation("upgrade-setup", []string{state}, nil)
+}
+
+// judgeStopped judges a run that upgrade.sh ended at a relay. Without the
+// Pods there is nothing to judge.
+func judgeStopped(dir, stopped string) ([]g1.Observation, error) {
+	s := Stop{At: stopped}
+	if err := readItems(dir, "relays-before.json", &s.Pods); err != nil {
+		return nil, err
+	}
+	base, baseErr := digests(filepath.Join(dir, "digests-base.txt"), 3)
+	head, headErr := digests(filepath.Join(dir, "digests.txt"), 4)
+	s.Loaded = slices.Concat(base, head)
+	for _, err := range []error{readItems(dir, "relayobjects-before.json", &s.Relays), readItems(dir, "nodes-before.json", &s.Nodes),
+		readItems(dir, "nodes-stopped.json", &s.NodesThen), baseErr, headErr} {
+		if err != nil {
+			s.Unread = append(s.Unread, err.Error())
+		}
+	}
+	return []g1.Observation{UpgradeSetup(s)}, nil
+}
+
+// readItems reads the list in dir's file name to items. An empty one is an
+// error.
+func readItems[T any](dir, name string, items *[]T) error {
+	var l struct{ Items []T }
+	if err := readJSON(filepath.Join(dir, name), &l); err != nil {
+		return err
+	}
+	*items = l.Items
+	if len(l.Items) == 0 {
+		return fmt.Errorf("%s has no items", name)
+	}
+	return nil
+}
+
+// abortedRelay returns the Relay relay-2 of voip-ns2 in relays.
+func abortedRelay(relays []v1alpha1.Relay) v1alpha1.Relay {
+	for _, r := range relays {
+		if r.Namespace == "voip-ns2" && r.Name == "relay-2" {
+			return r
+		}
+	}
+	return v1alpha1.Relay{}
 }
 
 // UpgradeSchemaRefusal judges upgrade-schema-refusal of a rollback past
@@ -373,12 +463,25 @@ var upgradeFiles = map[string]g1.Files{
 
 // JudgeUpgrade judges the run of test/e2e/g3/upgrade.sh in dir.
 func JudgeUpgrade(dir string) ([]g1.Observation, error) {
+	stopped, err := os.ReadFile(filepath.Join(dir, "stopped.txt"))
+	if err == nil {
+		return judgeStopped(dir, string(stopped))
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
 	u := Upgrade{Calls: map[string]runjson.Run{}, Failed: map[string]string{}, After: map[string]Cluster{}, Unread: g1.Unread{}}
-	var err error
-	u.Base, err = digests(filepath.Join(dir, "digests-base.txt"))
-	u.Unread.Note("digests-base.txt", err)
-	u.Head, err = digests(filepath.Join(dir, "digests.txt"))
-	u.Unread.Note("digests.txt", err)
+	for _, d := range []struct {
+		file string
+		n    int
+		to   *[2]string
+	}{{"digests-base.txt", 3, &u.Base}, {"digests.txt", 4, &u.Head}} {
+		images, err := digests(filepath.Join(dir, d.file), d.n)
+		if err == nil {
+			*d.to = [2]string(images)
+		}
+		u.Unread.Note(d.file, err)
+	}
 	b, err := os.ReadFile(filepath.Join(dir, "schemas.txt"))
 	if err == nil {
 		_, err = fmt.Sscan(string(b), &u.Schemas[0], &u.Schemas[1])
@@ -441,16 +544,16 @@ func helmFailed(dir, step string) (string, error) {
 	return fmt.Sprintf("exit %d, %s", rc, strings.Join(strings.Fields(string(out)), " ")), nil
 }
 
-// digests reads the images of dra-voip-node and voip-controller, the
-// first two lines of a file of the digests that upgrade.sh loaded.
-func digests(file string) ([2]string, error) {
+// digests reads a file of the n digests that upgrade.sh loaded, one a line,
+// dra-voip-node's and voip-controller's first.
+func digests(file string, n int) ([]string, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
-		return [2]string{}, err
+		return nil, err
 	}
 	l := strings.Fields(string(b))
-	if len(l) < 2 {
-		return [2]string{}, fmt.Errorf("%s: %d images, not dra-voip-node's and voip-controller's", file, len(l))
+	if len(l) != n || string(b) != strings.Join(l, "\n")+"\n" {
+		return nil, fmt.Errorf("%s: %d images, not %d with a line each", file, len(l), n)
 	}
-	return [2]string{l[0], l[1]}, nil
+	return l, nil
 }
