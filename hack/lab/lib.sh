@@ -236,6 +236,12 @@ registered() {
 node_log() {
   k logs -n dra-voip-system "$(node_pod "$1")" "${@:2}"
 }
+# block_ended says whether dra-voip-node on node $1 has logged block $2
+# Available or Quarantined and nothing after it.
+block_ended() {
+  node_log "$1" | sed -n 's/^dravoip-event //p' |
+    jq -s -e --arg b "$2" '[.[] | select(.kind == "block-state" and .data.block == $b)] | last | .data.to == "Available" or .data.to == "Quarantined"'
+}
 
 # state_db copies the state.db of the VM at $1 to $2.db and $2-again.db,
 # one right after the other, until the two agree, at most five times: a
@@ -508,6 +514,13 @@ relay_media() { (($(k logs -n "$1" "$2" -c relay | grep -c 'Confirmed peer addre
 # mark_id prints the run ID of the lab's mark to revert.
 mark_id() { jq -r .runID "$build/needs-revert"; }
 
+# g2_objects keeps the RelayEpochs and EndpointOwnerships that g0run's
+# -g2 reads.
+g2_objects() {
+  k get relayepochs -o json >"$out/relayepochs.json"
+  k get endpointownerships -o json >"$out/endpointownerships.json"
+}
+
 # g2_call places call $1, lab m01 for Go duration $2, or lab variant
 # with the words after $2, over the G2 path with the stage's g0run, under
 # the run's mark and the lab lock on fd lock_fd, 3 when unset. OUT keeps
@@ -516,14 +529,30 @@ mark_id() { jq -r .runID "$build/needs-revert"; }
 g2_call() {
   local name=$1 rc=0 f how=(m01)
   (($# == 2)) || how=(variant "${@:3}")
-  k get relayepochs -o json >"$out/relayepochs.json"
-  k get endpointownerships -o json >"$out/endpointownerships.json"
+  g2_objects
   for f in relayepochs endpointownerships; do cp "$out/$f.json" "$out/$name-$f.json"; done
   "$stage/bin/g0run" lab "${how[@]}" -state "$state" -out "$out/$name" -lock-fd "${lock_fd:-3}" -g2 "$out" \
     -g2-mark "$(mark_id)" -duration "$2" >"$out/$name.log" 2>&1 || rc=$?
   echo "$rc" >"$out/$name.exit"
   k get setauthorities -o json >"$out/$name-setauthorities.json"
   k get controlterms -o json >"$out/$name-controlterms.json"
+}
+
+# g2_pair starts g0run lab-pair with the arguments given over the G2 path
+# into OUT/call, under the lab lock on fd 3, and puts its PID in pair.
+g2_pair() {
+  g2_objects
+  "$stage/bin/g0run" lab-pair -g2 "$out" -state "$state" -out "$out/call" -lock-fd 3 "$@" >"$out/call.log" 2>&1 &
+  pair=$!
+}
+
+# cut_ua starts the drops that cut lab UA $1 off for Go duration $2, with
+# -media as $3 also those of its media, and puts g0run faults' PID in
+# cut. Their records go to OUT/cut/injections/faults.json as they end.
+cut_ua() {
+  "$stage/bin/g0run" faults -cut "$1" -off "$2" "${@:3}" >"$out/cut-plan.json" || return
+  "$stage/bin/g0run" faults -plan "$out/cut-plan.json" -out "$out/cut" -state "$state" -lock-fd 3 >"$out/cut.log" 2>&1 &
+  cut=$!
 }
 
 # clock_probes probes the lab's five VMs as labctl's epsilon check does,
