@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -64,6 +65,8 @@ func TestRelaxInit6(t *testing.T) {
 
 func TestRelaxCASConflict(t *testing.T) {
 	r, l, a := withAPI()
+	var log bytes.Buffer
+	r.Events = events.New(&log, "", 0, func() (int64, int64) { return 0, 0 })
 	a.onUpdate = func(_ context.Context, eo *v1alpha1.EndpointOwnership) error {
 		if isCAS(eo) {
 			return apierrors.NewConflict(schema.GroupResource{Resource: "endpointownerships"}, eo.Name, nil)
@@ -73,6 +76,27 @@ func TestRelaxCASConflict(t *testing.T) {
 	_, err := toCAS(t, r, Grant)
 	if in := l.record().intents[0]; !errors.Is(err, ErrRetry) || errors.Is(err, ErrUnknown) || !in.Abandoned {
 		t.Errorf("%v, intent %+v", err, in)
+	}
+	if want := `{"conflict":true,"kind":"Grant","ok":false,`; !strings.Contains(log.String(), want) {
+		t.Errorf("events %s, want a cas with %s", log.String(), want)
+	}
+}
+
+// A CAS without an answer is recorded as no conflict: it may have taken
+// effect.
+func TestCASUnanswered(t *testing.T) {
+	r, _, a := withAPI()
+	var log bytes.Buffer
+	r.Events = events.New(&log, "", 0, func() (int64, int64) { return 0, 0 })
+	a.onUpdate = func(_ context.Context, eo *v1alpha1.EndpointOwnership) error {
+		if isCAS(eo) {
+			return syscall.ECONNRESET
+		}
+		return nil
+	}
+	_, err := toCAS(t, r, Grant)
+	if want := `{"conflict":false,"kind":"Grant","ok":false,`; !errors.Is(err, ErrUnknown) || !strings.Contains(log.String(), want) {
+		t.Errorf("%v, events %s, want an unknown outcome and a cas with %s", err, log.String(), want)
 	}
 }
 
@@ -156,7 +180,7 @@ func TestRelaxRecordsCASAndExternalLock(t *testing.T) {
 		got = append(got, e.Kind+" "+string(e.Data))
 	}
 	want := []string{
-		`cas {"kind":"Grant","ok":true,"tookNs":1000000000,"txn":"` + in.TxnID.String() + `"}`,
+		`cas {"conflict":false,"kind":"Grant","ok":true,"tookNs":1000000000,"txn":"` + in.TxnID.String() + `"}`,
 		`external-lock {"heldNs":1000000000,"holder":"Grant","waitNs":0}`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {

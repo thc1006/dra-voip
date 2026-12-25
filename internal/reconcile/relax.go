@@ -189,7 +189,7 @@ func (r *Reconciler) cas(ctx context.Context, in Intent, base *v1alpha1.Endpoint
 	sent := r.Clock.Now()
 	_, err = r.External.UpdateStatus(cctx, eo, in.BaseRV)
 	_ = r.Events.Record("cas", map[string]any{"kind": in.Kind.String(), "txn": in.TxnID.String(),
-		"tookNs": r.Clock.Since(sent), "ok": err == nil})
+		"tookNs": r.Clock.Since(sent), "ok": err == nil, "conflict": apierrors.IsConflict(err)})
 	// The base is gone, so this CAS can never take effect; after a retry,
 	// an earlier attempt may have taken it.
 	if apierrors.IsConflict(err) && attempts == 1 {
