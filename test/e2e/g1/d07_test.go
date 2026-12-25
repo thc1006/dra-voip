@@ -104,6 +104,9 @@ func TestFailClosed(t *testing.T) {
 		{"no conflict needed", func(r *Recovery) { r.Conflict, r.Conflicts[1] = false, 0 }, "holds"},
 		{"watch broke", func(r *Recovery) { r.Whole = false }, "void"},
 		{"no events", func(r *Recovery) { r.Record = nil }, "void"},
+		{"Available again in the events read", func(r *Recovery) {
+			r.Record, r.Unread = append(r.Record, blockState(3, blockA, "Available")), "cut"
+		}, "fail"},
 		{"no events and no BlockQuarantine", func(r *Recovery) { r.Record, r.Quarantines = nil, nil }, "fail"},
 		{"conflicts not read", func(r *Recovery) { r.Conflicts[1] = -1 }, "void"},
 	} {
@@ -111,6 +114,29 @@ func TestFailClosed(t *testing.T) {
 		c.change(&r)
 		if got := FailClosed(r); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
+
+// Without Unread the record is taken as whole: an empty one voids the check,
+// and one without a quarantine fails it.
+func TestFailClosedUnread(t *testing.T) {
+	for _, c := range []struct {
+		events int
+		unread string
+		want   []runjson.Reason
+	}{
+		{0, "", []runjson.Reason{"observation-requirement/d07-fail-closed: dra-voip-node on " + worker1 + " recorded no events"}},
+		{1, "", []runjson.Reason{"acceptance-limit/d07-fail-closed: " + blockA + " was not Quarantined in 1 events"}},
+		{2, "", nil},
+		{0, "cut", []runjson.Reason{"observation-requirement/d07-fail-closed: cut"}},
+		{1, "cut", []runjson.Reason{"observation-requirement/d07-fail-closed: cut"}},
+		{2, "cut", []runjson.Reason{"observation-requirement/d07-fail-closed: cut"}},
+	} {
+		r := recovered()
+		r.Record, r.Unread = r.Record[:c.events], c.unread
+		if got := FailClosed(r); !slices.Equal(got.Reasons, c.want) {
+			t.Errorf("%d events, Unread %q: %s %q, want %q", c.events, c.unread, got.Result, got.Reasons, c.want)
 		}
 	}
 }
