@@ -108,6 +108,7 @@ func TestM10(t *testing.T) {
 		{"offered after the cutoff", "INVALID", "no offer of x1 before", func(l *Late) { l.Gate[1].At, l.Gate[2].At = l.Gate[3].At, l.Gate[3].At }},
 		{"A not heard", "INVALID", "call a1: ua-a does not hear ua-b", func(l *Late) { l.AHeard = errors.New("ua-a does not hear ua-b") }},
 		{"A not carried by R", "INVALID", "R did not carry A", func(l *Late) { l.Gate = l.Gate[1:] }},
+		{"A ended before the cutoff", "INVALID", "a1 ended before admission closed", func(l *Late) { l.Gate[4].At = ms(1500) }},
 		{"gate.pcap unreadable", "INVALID", "captures: gate", func(l *Late) { l.Gate, l.GateErr = nil, errors.New("gate.pcap: cut") }},
 		{"forwarded", "FAIL", "carries x1 under cookie e-12", forwarded},
 		{"in the list", "FAIL", "carries x1 under cookie e-11", func(l *Late) { l.Backend[1].Messages[0].Value["calls"] = []any{"x1"} }},
