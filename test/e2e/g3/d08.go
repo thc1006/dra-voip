@@ -69,9 +69,11 @@ func unusable(c runjson.SmokeCheck) bool {
 }
 
 // unrecorded reports whether smoke check c failed on a UA's own outputs,
-// so that the media the UAs recorded cannot be judged.
+// or could not read Kamailio's log, whose read error is that of
+// os.ReadFile, so that the media cannot be judged.
 func unrecorded(c runjson.SmokeCheck) bool {
-	return !c.OK && named(c, uaChecks...)
+	unread := named(c, "kamailio log") && (strings.HasPrefix(c.Error, "open ") || strings.HasPrefix(c.Error, "read "))
+	return !c.OK && (named(c, uaChecks...) || unread)
 }
 
 // smokeFailed describes the failed smoke check c.
