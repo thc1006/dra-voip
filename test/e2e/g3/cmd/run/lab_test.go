@@ -858,7 +858,8 @@ esac
 *resourceClaimStatuses*) echo claim ;;
 *"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}}' ;;
 *"create -f -"*) cat >/dev/null ;;
-` + kamailioPods + `*) echo '{}' ;;
+` + kamailioPods + `*"cat /cfg/g2.cfg") echo "a g2.cfg" ;;
+*) echo '{}' ;;
 esac
 `
 		env, calls := labfake.Lab(t, kubectl)
@@ -897,6 +898,12 @@ esac
 		for _, a := range tc.absent {
 			if strings.Contains(string(b), a) {
 				t.Errorf("g3.sh install %q ran %q:\n%s", tc.opts, a, b)
+			}
+		}
+		// The G2 path's judge compares this file with the stage's g2.cfg.
+		if slices.Contains(tc.opts, "g2") {
+			if b, err := os.ReadFile(filepath.Join(out, "record", "g2-start", "kamailio", "g2.cfg")); string(b) != "a g2.cfg\n" {
+				t.Errorf("g3.sh install %q wrote g2.cfg %q at the start, %v", tc.opts, b, err)
 			}
 		}
 		if n := strings.Count(string(b), "helm install"); n != 1 {
