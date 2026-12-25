@@ -323,7 +323,8 @@ func (l *labRun) revertCmd() string {
 }
 
 // kept is an error when -keep-failed left the lab to be looked at, which
-// the first revert of an attempt would undo.
+// the first revert of an attempt would undo. A mark that cannot be read
+// does not count, as a revert is the safe way out.
 func (l *labRun) kept() error {
 	id, err := l.build()
 	if err != nil {
@@ -366,13 +367,18 @@ func (l *labRun) keep(w io.Writer, dir string) error {
 }
 
 // finish ends the attempt in dir. With keepFailed it keeps the lab of one
-// that failed, but not of a canceled one or one whose last variant stopped
-// before its install.
+// that failed without an error of the runner, but not of a canceled one or
+// one whose last variant stopped before its install. A lab it cannot keep
+// is reverted.
 func (l *labRun) finish(ctx context.Context, w io.Writer, dir string, failed bool) error {
+	var err error
 	if l.keepFailed && failed && l.marked && ctx.Err() == nil {
-		return l.keep(w, dir)
+		if err = l.keep(w, dir); err == nil {
+			return nil
+		}
+		err = fmt.Errorf("keep the lab: %w", err)
 	}
-	return l.end(ctx, dir)
+	return errors.Join(err, l.end(ctx, dir))
 }
 
 // endLimit bounds the end's revert and check, which took 95 to 101 s on

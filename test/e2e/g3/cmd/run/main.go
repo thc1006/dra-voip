@@ -28,7 +28,8 @@ limitations under the License.
 // A formal attempt runs on the lab only, and all the case's variants.
 // With -keep-failed a check on the lab stops at the first variant that is
 // not PASS and does not revert the lab, and no attempt starts until
-// labctl revert has run.
+// labctl revert has run. The verdicts for the cases in Also neither stop
+// it nor keep the lab.
 package main
 
 import (
@@ -228,7 +229,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		rn.Setup, rn.Look, rn.Files = l.setup, l.look, l.files
 		rn.StopFailed = l.keepFailed
 		sum, err := rn.Run(ctx, c, a, *seed, dir)
-		err = errors.Join(err, l.finish(ctx, stdout, dir, status(sum, err) != 0))
+		err = errors.Join(err, l.finish(ctx, stdout, dir, err == nil && sum.Verdict != "PASS"))
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
 		}

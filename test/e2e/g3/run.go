@@ -158,7 +158,12 @@ func (rn *Runner) Run(ctx context.Context, c Case, a g1.Attempt, seed uint64, di
 	sum, err := g1.WriteSummary(dir, a, files)
 	errs = append(errs, err)
 	for _, x := range slices.Sorted(maps.Keys(also)) {
-		_, err := g1.WriteSummary(filepath.Join(dir, "also", x), also[x], alsoFiles[x])
+		// None of x's variants may have run.
+		out := filepath.Join(dir, "also", x)
+		err := os.MkdirAll(out, 0o755)
+		if err == nil {
+			_, err = g1.WriteSummary(out, also[x], alsoFiles[x])
+		}
 		errs = append(errs, err)
 	}
 	return sum, errors.Join(errs...)
