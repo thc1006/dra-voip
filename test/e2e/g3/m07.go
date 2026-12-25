@@ -197,6 +197,8 @@ func kamailioBack(dir string, at map[string]time.Time) (pre []string, ready g1.O
 	case len(voids) > 0:
 	case len(before.Items) != 1 || len(after.Items) != 1 || before.Items[0].UID != after.Items[0].UID:
 		pre = []string{"Kamailio did not keep one Pod"}
+	case podReady(after.Items[0]) == corev1.ConditionFalse && seen && restarts(after.Items[0]) > restarts(before.Items[0])+1:
+		fails = []string{"Kamailio's containers restarted again and its Pod is not Ready"}
 	case podReady(after.Items[0]) == corev1.ConditionFalse && seen:
 		voids = []string{"Kamailio's Pod was Ready again and then not"}
 	case podReady(after.Items[0]) == corev1.ConditionFalse:
