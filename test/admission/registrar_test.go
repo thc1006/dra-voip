@@ -80,7 +80,8 @@ func registrable(t *testing.T, e *env, id int, podUID string) {
 
 // voip-controller's Registrar works through kube-apiserver under the
 // chart's RBAC and policies: it registers set 1 for the Registrable epoch
-// of a running relay, and makes it a candidate once the relay is Ready.
+// of a running relay, makes it a candidate once the relay is Ready, and
+// takes it out of use once the relay ended.
 // It leaves set 2, whose epoch names a Pod that was created again with
 // another UID, and set 3, whose Pod is being deleted.
 func TestRegistrar(t *testing.T) {
@@ -144,6 +145,13 @@ func TestRegistrar(t *testing.T) {
 	relayStatus(t, e, relay1, true)
 	want.Candidate, want.Revision = true, 3
 	waitSet(t, admin, "set-1", want)
+	denied(t, admin, http.MethodDelete, objectPath(setAuthority("set-1")), nil, hadRelay)
+	relayNode := nodeAs(e, "worker-a")
+	re := getObject(t, relayNode, objectPath(record("RelayEpoch", "re-1", "worker-a")))
+	re["status"].(map[string]any)["node"] = map[string]any{"phase": "Ended", "endReason": "PlannedEnd"}
+	allowed(t, relayNode, http.MethodPut, objectPath(re)+"/status", re)
+	want.Available, want.Candidate, want.Revision = false, false, 4
+	waitSet(t, admin, "set-1", want)
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("Run = %v, want it canceled", err)
@@ -165,8 +173,9 @@ func TestRegistrar(t *testing.T) {
 // waitSet waits up to 30 s until the SetAuthority name has the spec want.
 func waitSet(t *testing.T, c *client, name string, want v1alpha1.SetAuthoritySpec) {
 	t.Helper()
-	var s v1alpha1.SetAuthority
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		// A false field is not in the object, so it would keep an older read's true.
+		var s v1alpha1.SetAuthority
 		fromObject(t, getObject(t, c, objectPath(setAuthority(name))), &s)
 		if s.Spec == want {
 			return

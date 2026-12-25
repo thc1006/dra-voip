@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -127,5 +128,49 @@ func TestSetAuthorityWriters(t *testing.T) {
 	allowed(t, ctlClient(e), http.MethodGet, list, nil)
 	if code, body := ctlClient(e).Do(t, http.MethodPut, path+"/status", &s); code != http.StatusForbidden {
 		t.Errorf("voip-controller writes a SetAuthority's status: %d %s, want 403", code, body)
+	}
+}
+
+const hadRelay = "the SetAuthority of a set that had a relay cannot be deleted"
+
+// A SetAuthority is deleted only while its set never had a relay, as one
+// that add-block left behind. The deletion of the CRD, once its own policy
+// allows it, takes every SetAuthority along.
+func TestSetAuthorityDelete(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	list, path := collection("dra.voip/v1alpha1", "SetAuthority", ""), objectPath(setAuthority("set-1"))
+	admin, ctl := kubeadmAdmin(e), ctlClient(e)
+	mustCreate(t, admin, setAuthority("set-1"))
+	allowed(t, admin, http.MethodDelete, path, nil)
+
+	mustCreate(t, admin, setAuthority("set-1"))
+	write := func(inUse bool) {
+		t.Helper()
+		var s v1alpha1.SetAuthority
+		fromObject(t, getObject(t, admin, path), &s)
+		s.Spec.ClaimUID, s.Spec.Epoch = "claim-1", strings.Repeat("a", 32)
+		s.Spec.Available, s.Spec.Candidate = inUse, inUse
+		s.Spec.Revision++
+		allowed(t, ctl, http.MethodPut, path, &s)
+	}
+	write(true)
+	untilDenied(t, admin, http.MethodDelete, path, nil, hadRelay)
+	denied(t, admin, http.MethodDelete, list, nil, hadRelay)
+	// The relay ended.
+	write(false)
+	denied(t, admin, http.MethodDelete, path, nil, hadRelay)
+
+	crd := "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/setauthorities.dra.voip"
+	dropPolicy(t, e, "crds.dra.voip", admin, http.MethodDelete, crd, nil)
+	allowed(t, admin, http.MethodDelete, crd, nil)
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		code, body := admin.Do(t, http.MethodGet, crd, nil)
+		if code == http.StatusNotFound {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET %s 30 s after its deletion: %d %s, want 404", crd, code, body)
+		}
 	}
 }
