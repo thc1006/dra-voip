@@ -370,7 +370,8 @@ func D08(dir string) ([]g1.Observation, error) {
 }
 
 // marks reads handover.sh's marks.tsv: a name and seconds since the
-// epoch on each line. A line without its newline was cut.
+// epoch on each line. It returns the marks of the other lines with the
+// error of a bad one, such as a last line that was cut.
 func marks(file string) (map[string]time.Time, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -378,13 +379,14 @@ func marks(file string) (map[string]time.Time, error) {
 	}
 	out := map[string]time.Time{}
 	for l := range strings.Lines(string(b)) {
-		line, whole := strings.CutSuffix(l, "\n")
-		name, at, ok := strings.Cut(line, "\t")
-		sec, err := strconv.ParseFloat(at, 64)
-		if !whole || !ok || err != nil {
-			return nil, fmt.Errorf("%s: bad line %q", file, line)
+		name, at, ok := strings.Cut(l, "\t")
+		at, whole := strings.CutSuffix(at, "\n")
+		sec, perr := strconv.ParseFloat(at, 64)
+		if !ok || !whole || perr != nil {
+			err = fmt.Errorf("%s: bad line %q", file, l)
+			continue
 		}
 		out[name] = time.Unix(0, int64(sec*1e9)).UTC()
 	}
-	return out, nil
+	return out, err
 }

@@ -52,19 +52,17 @@ import (
 // when one of SIPp's calls then completed, whose time the driver
 // recorded, and m07-oracle-call when the oracle call after that is ok.
 func M07(dir string) ([]g1.Observation, error) {
-	at, err := marks(filepath.Join(dir, "marks.tsv"))
-	if err != nil {
-		return nil, err
-	}
-	pre, ready := kamailioBack(dir, at)
+	// The marks that could be read may still show a failure.
+	at, unmarked := marks(filepath.Join(dir, "marks.tsv"))
+	pre, ready := kamailioBack(dir, at, unmarked == nil)
 	if strings.HasPrefix(filepath.Base(dir), "new-") {
 		first, oracle := newCall(dir, at)
-		return []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready, first, oracle}, nil
+		return []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready, first, oracle}, unmarked
 	}
 	obs := []g1.Observation{g1.NewObservation("m07-precondition", nil, pre), ready}
 	var call runjson.Run
 	if err := readJSON(filepath.Join(dir, "call", "run.json"), &call); err != nil {
-		return obs, err
+		return obs, errors.Join(unmarked, err)
 	}
 	// The run's own check fails too when Kamailio ended the call or the BYE
 	// got no 200.
@@ -97,9 +95,9 @@ func M07(dir string) ([]g1.Observation, error) {
 		media = g1.NewObservation(media.Kind, lost, voids)
 	}
 	if len(voids) > 0 {
-		return append(obs, media, g1.NewObservation("m07-delete-after", append(early, lost...), voids)), nil
+		return append(obs, media, g1.NewObservation("m07-delete-after", append(early, lost...), voids)), unmarked
 	}
-	return append(obs, media, deleteAfter(call, bye, append(early, lost...))), nil
+	return append(obs, media, deleteAfter(call, bye, append(early, lost...))), unmarked
 }
 
 // m07Call is the length of the oracle call that m07lab.sh places.
@@ -189,8 +187,9 @@ func newCall(dir string, at map[string]time.Time) (first, oracle g1.Observation)
 
 // kamailioBack judges m07-ready from Kamailio's Pods before the kill and
 // after the wait, and says why the run does not show a restart in one Pod
-// by the signal of its variant, dir's name.
-func kamailioBack(dir string, at map[string]time.Time) (pre []string, ready g1.Observation) {
+// by the signal of its variant, dir's name. A mark that at lacks shows
+// nothing unless at is whole.
+func kamailioBack(dir string, at map[string]time.Time, whole bool) (pre []string, ready g1.Observation) {
 	var before, after corev1.PodList
 	var fails, voids []string
 	for _, err := range []error{readJSON(filepath.Join(dir, "kamailio-before.json"), &before), readJSON(filepath.Join(dir, "kamailio-after.json"), &after)} {
@@ -208,16 +207,18 @@ func kamailioBack(dir string, at map[string]time.Time) (pre []string, ready g1.O
 	case podReady(after.Items[0]) == corev1.ConditionFalse && seen:
 		voids = []string{"Kamailio's Pod was Ready again and then not"}
 	case podReady(after.Items[0]) == corev1.ConditionFalse:
-		fails = []string{"Kamailio's Pod was not Ready again after the kill"}
+		if whole {
+			fails = []string{"Kamailio's Pod was not Ready again after the kill"}
+		}
 	case restarts(after.Items[0]) <= restarts(before.Items[0]):
 		pre = []string{"Kamailio's containers did not restart"}
 	}
 	signal := strings.TrimPrefix(filepath.Base(dir), "new-")
-	if _, ok := at[signal]; !ok {
+	if _, ok := at[signal]; !ok && whole {
 		pre = append(pre, "the driver did not send "+signal)
 	}
 	if !seen {
-		voids = append(voids, "the driver did not see Kamailio's Pod Ready again")
+		voids = append(voids, "marks.tsv does not say that Kamailio's Pod was Ready again")
 	}
 	return pre, g1.NewObservation("m07-ready", fails, voids)
 }
