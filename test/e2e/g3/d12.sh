@@ -48,6 +48,29 @@ kubelet_signal() {
   "$runtime" exec "$worker" systemctl kill --signal "$1" kubelet
 }
 
+# freeze cordons the second worker and stops kubelet on the first; thaw
+# undoes both.
+freeze() {
+  frozen=1
+  "${kubectl[@]}" cordon "$worker2"
+  kubelet_signal STOP
+}
+
+thaw() {
+  kubelet_signal CONT
+  "${kubectl[@]}" uncordon "$worker2"
+  frozen=
+}
+
+# last_look thaws a run stopped while frozen, for a cluster DEMO_KEEP keeps.
+# shellcheck disable=SC2329 # demo.sh's exit trap calls it
+last_look() {
+  if [[ -n ${frozen:-} ]]; then thaw; fi
+}
+
+# A script that sources this file gets the functions above and no run.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
 up 1
 step "the blocks"
 blocks
@@ -56,8 +79,7 @@ bin=$out/bin
 "$runtime" cp "$bin/prepare" "$worker:/usr/local/bin/dravoip-prepare"
 
 step "relay-x bound, its claim revoked"
-"${kubectl[@]}" cordon "$worker2"
-kubelet_signal STOP
+freeze
 add_relay "$ns" relay-x ""
 wait_for 30 "relay-x bound with its claim allocated" bound
 "${kubectl[@]}" get -n "$ns" pod relay-x -o json >"$out/pod-before.json"
@@ -67,8 +89,7 @@ claim "$ns" relay-x >"$out/claim-before.json"
 "${kubectl[@]}" get pods -n "$ns" --watch --output-watch-events -o json >"$out/pods-watch.json" &
 watcher=("$!")
 wait_for 30 "watch of the Pods" test -s "$out/pods-watch.json"
-kubelet_signal CONT
-"${kubectl[@]}" uncordon "$worker2"
+thaw
 
 step "the window"
 echo "$window" >"$out/window"
