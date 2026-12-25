@@ -25,6 +25,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
 // Lines of R's log as in a kind run of M10, with c5's Call-ID: c5's
@@ -108,6 +109,8 @@ func TestM05Unended(t *testing.T) {
 		{"dropped", step8, gatefault.Late{Journal: of(journal.Dropped, "", "")}, ""},
 		{"tombstone", step8, gatefault.Late{Journal: of(journal.TombstoneSet, "", "")}, ""},
 		{"deleted by Kamailio", step8, gatefault.Late{Gate: []capture.UDP{ngDatagram(80, "R", "1_4", "delete", "m05c1-a")}}, ""},
+		{"deleted at RTPengine", step8, late(nil, []ngstream.Message{{Cookie: "g-1", Value: map[string]any{"command": "delete", "call-id": "m05c1-a"}}}), ""},
+		{"offered to RTPengine", step8, late(nil, []ngstream.Message{{Cookie: "g-1", Value: map[string]any{"command": "offer", "call-id": "m05c1-a"}}}), `waits for ["m05c1-a"]`},
 		{"another call deleted", step8, gatefault.Late{Gate: []capture.UDP{ngDatagram(55, "R", "2_3", "delete", "m05c2-a")}}, `waits for ["m05c1-a"]`},
 	} {
 		if err := unended(tc.trigger, tc.l, []string{"m05c1-a"}); (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
