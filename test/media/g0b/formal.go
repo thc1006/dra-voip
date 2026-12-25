@@ -39,9 +39,9 @@ import (
 // again: the analyzer's judgments, one for each tap that was to stay idle,
 // and path, the G2 path's judgments, whose evidence files are files, with
 // rec, the G2 record, which a run of g2.cfg needs once judged. The
-// verdict comes from them; the lab's facts, its verdict's failed parts and
-// a netem that did not hold make a run without failures INVALID. A run
-// that did not start keeps its verdict.
+// verdict comes from them; the lab's facts, its verdict's failed parts, a
+// netem that did not hold and a missing Kamailio record make a run without
+// failures INVALID. A run that did not start keeps its verdict.
 func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []runjson.File, rec *runjson.G2) (runjson.Run, error) {
 	f, err := os.Open(filepath.Join(dir, "run.json"))
 	if err != nil {
@@ -93,6 +93,10 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 	}
 	facts, parts := labFacts(r, v)
 	parts = append(parts, netemChecks(dir, r)...)
+	// run.json needs this record of G0's runs alone.
+	if r.Kamailio == nil {
+		parts = append(parts, "observation-requirement/kamailio-record: run.json has no kamailio record, which comes from logs/kamailio-check.log")
+	}
 	r.Verdict = g2.Verdict(r, facts, "judgment")
 	if r.Verdict.Value == "PASS" && len(parts) > 0 {
 		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: parts}
