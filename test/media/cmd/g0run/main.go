@@ -23,9 +23,9 @@ limitations under the License.
 // g0run faults injects G3's faults on the lab bridge, g0run fence fences a
 // lab worker and records it, and g0run apiserver stops and starts the API
 // server on cp. g0run vad runs the G0a call with VAD on, g0run send-gaps
-// measures the gaps between each sender's packets to relay-1 in a G0a run,
-// and g0run reuse runs calls on relay-1 until one gets a port that an
-// earlier call's sender still sends to.
+// measures the gaps between each sender's packets to relay-1 in a G0a or
+// lab-pair run, and g0run reuse runs calls on relay-1 until one gets a
+// port that an earlier call's sender still sends to.
 package main
 
 import (

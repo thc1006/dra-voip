@@ -124,6 +124,16 @@ func TestSendGaps(t *testing.T) {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q; want 1 and %q", tc.name, code, stdout, stderr, tc.err)
 		}
 	}
+	// On the lab relay-1 is another host.
+	udps := reuseUDPs("10.77.0.")
+	writeCapture(t, dir, pcapOf(t, udps), len(udps), 0)
+	code, stdout, stderr := run2("send-gaps", "-dir", dir, "-g2", pairG2(t))
+	if code != 0 || strings.Count(stdout, `"kind":"rtp","packets":2`) != 1 || !strings.Contains(stdout, `"src":"10.77.0.22"`) {
+		t.Errorf("a lab run: exit %d, stdout %q, stderr %q; want ua-b's 2 packets", code, stdout, stderr)
+	}
+	if code, _, stderr := run2("send-gaps", "-dir", dir, "-g2", dir); code != 1 || !strings.Contains(stderr, "the G2 path") {
+		t.Errorf("no chart in -g2: exit %d, stderr %q; want 1 and why", code, stderr)
+	}
 	for _, args := range [][]string{{"send-gaps"}, {"send-gaps", "-dir", dir, "extra"}} {
 		if code, _, stderr := run2(args...); code != 2 || !strings.Contains(stderr, "usage: g0run send-gaps -dir DIR") {
 			t.Errorf("g0run %q: exit %d, stderr %q; want 2 and the usage", args, code, stderr)
