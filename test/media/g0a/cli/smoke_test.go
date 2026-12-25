@@ -39,9 +39,18 @@ import (
 // minutes at worst (TestTeardownBudget in g0a).
 const smokeBudget = 4 * time.Minute
 
-// TestM01Smoke runs the M01 call on rootless podman as g0run m01 does, with
-// its run directory under _output/g0a/ in the repository, and checks it.
-func TestM01Smoke(t *testing.T) {
+// TestM01Smoke makes the call of g0run m01.
+func TestM01Smoke(t *testing.T) { smoke(t, "m01") }
+
+// TestPortBlockSmoke makes the call of g0run portblock. It needs the
+// nft-helper image and _output/bin/nftclock too.
+func TestPortBlockSmoke(t *testing.T) { smoke(t, "portblock") }
+
+// smoke runs g0run's command cmd on the runtime CONTAINER_RUNTIME names,
+// podman by default, with its run directory under _output/g0a/ in the
+// repository, and checks it.
+func smoke(t *testing.T, cmd string) {
+	t.Helper()
 	// go test -timeout ends the binary without g0run's teardown; a SIGINT
 	// before it lets g0run tear down as on a Ctrl-C.
 	if deadline, ok := t.Deadline(); ok {
@@ -53,11 +62,11 @@ func TestM01Smoke(t *testing.T) {
 	root := repoRoot(t)
 	t.Chdir(root)
 	var stdout, stderr strings.Builder
-	code := Run([]string{"m01", "-out-root", filepath.Join(root, "_output/g0a")}, &stdout, &stderr)
+	code := Run([]string{cmd, "-out-root", filepath.Join(root, "_output/g0a")}, &stdout, &stderr)
 	dir, report, _ := strings.Cut(stdout.String(), "\n")
 	t.Logf("run directory %s", dir)
 	if code != 0 {
-		t.Errorf("g0run m01 exit %d\nstderr:\n%s\nsmoke.txt:\n%s", code, stderr.String(), report)
+		t.Errorf("g0run %s exit %d\nstderr:\n%s\nsmoke.txt:\n%s", cmd, code, stderr.String(), report)
 	}
 	if dir == "" {
 		t.FailNow()

@@ -1107,6 +1107,7 @@ func TestImageScriptPaths(t *testing.T) {
 		{file: "hack/scan-images.sh", want: []string{"images", "image-names=dra-voip-node voip-controller voip-relay voip-kamailio-executor"}},
 		{file: ".trivyignore.yaml", want: []string{"images", "image-names=dra-voip-node voip-controller voip-relay voip-kamailio-executor"}},
 		{file: "hack/build-inputs_test.sh", want: []string{"images", "media", "rollback", "smoke"}},
+		{file: "images/nft-helper/Containerfile", want: []string{"images", "smoke", "image-names=nft-helper"}},
 		{file: "test/media/cmd/nftclock/main.go", want: []string{"images", "image-names=nft-helper"}},
 		{file: "hack/nftclock_container_test.sh", want: []string{"images", "image-names=nft-helper"}},
 		{file: "test/e2e/g2/load/uac.xml", want: []string{"images", "image-names=sipp"}},
