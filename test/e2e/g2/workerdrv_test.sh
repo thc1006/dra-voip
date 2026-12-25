@@ -219,7 +219,9 @@ on() {
   echo "on $1 $2" >>"$T/calls"
   echo "$s" >>"$T/scripts"
   case $s in
-  *"nft -j list table inet dravoip"*) echo '{"nftables": [{"table": {"family": "inet", "name": "dravoip", "handle": 1}}]}' ;;
+  *"nft -j list table inet dravoip"*)
+    [[ -z ${FAKE_TABLE_GONE:-} || ! -e $T/out/echo.txt ]] || return 1
+    echo '{"nftables": [{"table": {"family": "inet", "name": "dravoip", "handle": 1}}]}' ;;
   *" -f - <<'BATCH'"*) ;;
   # The holder's lines; it stops, and the port is free, at a kill.
   *"exec "*"perl -MSocket"*) printf '# pid 9 99\n%s 9\n' "$(awk 'END {print $(NF - 1)}' <<<"$s")" ;;
@@ -850,6 +852,13 @@ for f in relay-1-block.json kamailio-sockets.txt routes-kamailio.txt ping-contro
   connect-port-forward.txt listener.log echo.txt portforward.log nft-worker-a-tested.json; do
   [[ -e $T/out/$f ]] || fail "m18: no $f"
 done
+# A table that is gone after the tests leaves an empty listing, and the
+# driver goes on.
+rm -rf "$T/out" "$T/calls" "$T/scripts" "$T/connects" && mkdir "$T/out"
+env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" FAKE_RELAY2_NODE=worker-b FAKE_TABLE_GONE=1 "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1 ||
+  fail "m18 without a table: exit $?"
+[[ -e $T/out/nft-worker-a-tested.json && ! -s $T/out/nft-worker-a-tested.json && -s $T/out/objects/blockquarantines.json ]] ||
+  fail "m18 without a table: $(ls -s "$T/out")"
 grep -qx 'PROC_ROOT=/proc ss -Huanp | grep kamailio' "$T/scripts" || fail "m18: Kamailio's sockets: $(grep 'ss -' "$T/scripts")"
 
 # NG03: no pings and no listener; the offer and its delete with relay-1's
