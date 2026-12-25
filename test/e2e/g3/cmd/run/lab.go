@@ -34,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 )
 
@@ -232,7 +233,10 @@ func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 	if err != nil {
 		return err
 	}
-	recs = append(recs, built...)
+	// The build's images.json names no upstream.
+	for _, im := range built {
+		recs = append(recs, kind.ImageRecord{Image: im.Ref, ImageID: strings.TrimPrefix(im.ConfigDigest, "sha256:")})
+	}
 	if _, err := notePods(r, dir, pods, recs, slices.Contains(l.install, "hold-relay")); err != nil {
 		return err
 	}
@@ -270,28 +274,20 @@ func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 		errs = append(errs, err)
 	}
 	if slices.Contains(l.install, "g2") {
-		errs = append(errs, r.NoteG2(dir, pods))
+		errs = append(errs, r.NoteG2(dir, pods, built))
 	}
 	return errors.Join(errs...)
 }
 
-// buildImages are records of the images of the lab's build, those it
+// buildImages are the records of the images of the lab's build, those it
 // loaded itself, such as RTPengine's, and those it pulled, from the
-// build's images.json, which names no upstream.
-func (l *labRun) buildImages() ([]kind.ImageRecord, error) {
+// build's images.json.
+func (l *labRun) buildImages() ([]lab.ImageRef, error) {
 	id, err := l.build()
 	if err != nil {
 		return nil, err
 	}
-	refs, err := labctl.ReadBuildImages(l.state, id)
-	if err != nil {
-		return nil, err
-	}
-	var recs []kind.ImageRecord
-	for _, ref := range refs {
-		recs = append(recs, kind.ImageRecord{Image: ref.Ref, ImageID: strings.TrimPrefix(ref.ConfigDigest, "sha256:")})
-	}
-	return recs, nil
+	return labctl.ReadBuildImages(l.state, id)
 }
 
 // files gives a driver the lab lock as fd 3, as g0run lab -lock-fd 3

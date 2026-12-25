@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -61,33 +62,38 @@ func g2Record(t *testing.T, edits map[string]func(string) string) (string, []byt
 	return dir, pods
 }
 
+// labImages is the lab build's record of the Kamailio it pulled, which
+// ran in testdata/g2record.
+var labImages = []lab.ImageRef{{Name: "kamailio", Kind: "registry",
+	Ref:          "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+	ConfigDigest: "sha256:2bf345ca641c467474ec150d7d7d6ee22490220b3c0ba453dce636f6bd58d436",
+	RepoDigests:  []string{"ghcr.io/kamailio/kamailio-ci@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4"}}}
+
 func replace(old, new string) func(string) string {
 	return func(s string) string { return strings.Replace(s, old, new, 1) }
 }
 
 // testdata/g2record holds a lab run's record/g2, and its Kamailio Pod
-// with another Pod and a ResourceSlice in pods.json. kubectl cat of the
-// Pod's g2.cfg has no final newline, and stage-g2.cfg.sha256 is
+// with another Pod and a ResourceSlice in pods.json. kubectl exec cat of
+// the Pod's g2.cfg has no final newline, and stage-g2.cfg.sha256 is
 // g2cfg_sha256 of the stage's file, which has one.
 func TestNoteG2(t *testing.T) {
 	const (
 		cfg       = "record/g2/kamailio/g2.cfg"
 		forbidden = "\t\txlog(\"L_WARN\", \"G2-FORBIDDEN src=$proto:$si:$sp ci=$ci\\n\");\n"
 		kamailio  = "sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4"
+		config    = "sha256:2bf345ca641c467474ec150d7d7d6ee22490220b3c0ba453dce636f6bd58d436"
 		executor  = "sha256:b83f84d822b15003781b43877bff3a472860822f939795c2b4be5ff65a32da41"
+		labID     = `"imageID": "ghcr.io/kamailio/kamailio-ci@` + kamailio + `"`
 	)
 	for _, tc := range []struct {
 		name  string
 		edits map[string]func(string) string
-		image runjson.ImageID
 		want  string
 	}{
-		{name: "as the lab recorded it", image: kamailio},
-		{name: "a Pod copy with final newlines", edits: map[string]func(string) string{cfg: func(s string) string { return s + "\n\n" }},
-			image: kamailio},
-		{name: "kind's image ID", edits: map[string]func(string) string{"pods.json": replace(`"imageID": "ghcr.io/kamailio/kamailio-ci@`+kamailio+`"`,
-			`"imageID": "sha256:2bf345ca641c467474ec150d7d7d6ee22490220b3c0ba453dce636f6bd58d436"`)},
-			image: "sha256:2bf345ca641c467474ec150d7d7d6ee22490220b3c0ba453dce636f6bd58d436"},
+		{name: "as the lab recorded it"},
+		{name: "a Pod copy with final newlines", edits: map[string]func(string) string{cfg: func(s string) string { return s + "\n\n" }}},
+		{name: "kind's image ID", edits: map[string]func(string) string{"pods.json": replace(labID, `"imageID": "`+config+`"`)}},
 		{name: "a changed line", edits: map[string]func(string) string{cfg: replace(`t_reply("403", "Forbidden")`, `t_reply("403", "Refused")`)},
 			want: "the Kamailio Pod's g2.cfg has SHA-256 "},
 		// A stage from before g2.cfg logged its 403 replies.
@@ -96,12 +102,24 @@ func TestNoteG2(t *testing.T) {
 			want: "the Kamailio Pod's g2.cfg logs no G2-FORBIDDEN line"},
 		{name: "no Kamailio Pod", edits: map[string]func(string) string{"pods.json": replace(`"app.kubernetes.io/name": "kamailio"`, `"app.kubernetes.io/name": "other"`)},
 			want: "the snapshot has 0 Kamailio Pods, want 1"},
+		{name: "two Kamailio Pods", edits: map[string]func(string) string{"pods.json": replace(`"name": "relay-1",`,
+			`"name": "relay-1", "labels": {"app.kubernetes.io/name": "kamailio"},`)},
+			want: "the snapshot has 2 Kamailio Pods, want 1"},
+		{name: "another Kamailio image", edits: map[string]func(string) string{"pods.json": replace(`"image": "ghcr.io/kamailio/kamailio-ci:6.1.6@`,
+			`"image": "ghcr.io/kamailio/kamailio-ci:6.1.7@`)},
+			want: "the build has no record of Kamailio's image ghcr.io/kamailio/kamailio-ci:6.1.7@" + kamailio},
+		{name: "an image ID the record does not name", edits: map[string]func(string) string{"pods.json": replace(labID, `"imageID": "ghcr.io/kamailio/kamailio-ci@`+executor+`"`)},
+			want: `ran Kamailio's image "ghcr.io/kamailio/kamailio-ci@` + executor + `", which the build's record`},
+		{name: "no Kamailio image ID", edits: map[string]func(string) string{"pods.json": replace(labID, `"imageID": ""`)},
+			want: `ran Kamailio's image "", which the build's record`},
+		{name: "no executor image ID", edits: map[string]func(string) string{"pods.json": replace(`"imageID": "localhost/dra-voip/voip-kamailio-executor@`+executor+`"`, `"imageID": ""`)},
+			want: "has no image ID of container executor"},
 		{name: "no UA list", edits: map[string]func(string) string{"record/g2/kamailio/ua.list": nil}, want: "ua.list: no such file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, pods := g2Record(t, tc.edits)
 			var r VariantRun
-			err := r.NoteG2(dir, pods)
+			err := r.NoteG2(dir, pods, labImages)
 			if tc.want != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("NoteG2() = %v, want %q", err, tc.want)
@@ -111,7 +129,7 @@ func TestNoteG2(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NoteG2() = %v, want nil", err)
 			}
-			want := runjson.Kamailio{Image: tc.image, CfgSHA256: "9b5568195d26ec9a3d98c17df123adbe97668981a671fec77e5f10935be0372b"}
+			want := runjson.Kamailio{Image: config, CfgSHA256: "9b5568195d26ec9a3d98c17df123adbe97668981a671fec77e5f10935be0372b"}
 			if k := r.Kamailio; k == nil || k.Image != want.Image || k.CfgSHA256 != want.CfgSHA256 {
 				t.Errorf("kamailio = %+v, want %+v", k, want)
 			}
@@ -159,7 +177,7 @@ func TestNoteG2GuardLines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, pods := g2Record(t, tc.edits)
 			var r VariantRun
-			if err := r.NoteG2(dir, pods); err != nil {
+			if err := r.NoteG2(dir, pods, labImages); err != nil {
 				t.Fatalf("NoteG2() = %v, want nil", err)
 			}
 			var got []int64
