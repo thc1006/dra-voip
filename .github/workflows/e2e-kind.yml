@@ -330,23 +330,54 @@ jobs:
           for c in "${cases[@]}"; do
             grep -q "^    --- PASS: TestG1/$c " "$RUNNER_TEMP/g1.log" || failed+=("$c")
           done
-          # Text only: the evidence also holds binaries and state files.
-          {
-            echo 'evidence<<EOF'
-            for c in "${failed[@]}"; do
-              for f in '*.json' '*.log' '*.txt' '*.yaml' SHA256SUMS; do
-                echo "$RUNNER_TEMP/g1/$c/**/$f"
-              done
-            done
-            echo EOF
-          } >>"$GITHUB_OUTPUT"
+          echo "failed=${failed[*]}" >>"$GITHUB_OUTPUT"
           ((rc == 0 && ${#failed[@]} == 0))
+      # Text only: the evidence also holds binaries and state files. A file
+      # in which the mask finds a host detail is left out; the log names it
+      # and what was found, not the text. A binary file can hold data the
+      # mask does not see, so one with a text file's name is left out too.
+      - name: Check the evidence mask
+        id: mask
+        if: ${{ failure() && steps.cases.outputs.failed != '' }}
+        env:
+          FAILED: ${{ steps.cases.outputs.failed }}
+        run: |
+          read -ra failed <<<"$FAILED"
+          out=$RUNNER_TEMP/g1-evidence one=$RUNNER_TEMP/one
+          mkdir -p "$out"
+          if [[ ! -d $RUNNER_TEMP/g1 ]]; then
+            echo "::warning::the cases left no evidence"
+            exit 0
+          fi
+          cd "$RUNNER_TEMP/g1"
+          # A case that did not start has no directory.
+          { find "${failed[@]}" -type f \( -name '*.json' -o -name '*.log' -o -name '*.txt' -o -name '*.yaml' \
+            -o -name SHA256SUMS \) -print0 || true; } |
+            while IFS= read -r -d '' f; do
+              rm -rf "$one"
+              mkdir "$one"
+              # cp would print the name of a file it cannot read. The mask
+              # does so only if the name is not a hit.
+              if ! cp --parents "$f" "$one" 2>/dev/null; then
+                : >"$one/$f"
+                chmod 0 "$one/$f"
+              fi
+              "$GITHUB_WORKSPACE/hack/verify-evidence-mask.sh" "$one" 2>&1 | sed -E 's/:[0-9]+: /: /' | sort -u || continue
+              encoding=$(file -b --mime-encoding "$one/$f")
+              if [[ $encoding == binary && -s $one/$f ]]; then
+                echo "$f: binary"
+                continue
+              fi
+              # The copy that was checked: after go test's timeout a process
+              # it started may still write to the file.
+              (cd "$one" && cp --parents "$f" "$out")
+            done
       - name: Upload the evidence of the failed cases
-        if: ${{ failure() && steps.cases.outputs.evidence != '' }}
+        if: ${{ failure() && steps.mask.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: g1-kind-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ steps.cases.outputs.evidence }}
+          path: ${{ runner.temp }}/g1-evidence/
           if-no-files-found: warn
           retention-days: 14
 
