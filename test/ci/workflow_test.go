@@ -1909,6 +1909,65 @@ func TestNightlyDisk(t *testing.T) {
 	}
 }
 
+// The disk job tests every package that diskPackages finds. The run's page
+// names a test that failed or ran when the time was up.
+func TestNightlyDiskPackages(t *testing.T) {
+	run := strings.ReplaceAll(step(t, load(t, "nightly-kind.yml").Jobs["disk"], "Test the packages that need a disk"), "hack/fresh-tmp.sh", "fake")
+	for _, tags := range []string{"", "dravoip_faults"} {
+		dir := t.TempDir()
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", `fake() {
+  printf '%s\n' "$@" >"$RUNNER_TEMP/args"
+  if [[ " $* " == *" -tags $FAILS "* ]]; then printf '%b\n' '--- FAIL: TestX (0.1s)' '    --- FAIL: TestX/case (0.1s)' '\t\tTestSlow (20m0s)'; return 1; fi
+}
+`+run)
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+dir, "GITHUB_STEP_SUMMARY="+filepath.Join(dir, "summary"), "FAILS="+tags)
+		out, err := cmd.CombinedOutput()
+		summary, _ := os.ReadFile(filepath.Join(dir, "summary"))
+		if err == nil || !strings.Contains(string(summary), "--- FAIL: TestX/case") || !strings.Contains(string(summary), "TestSlow") {
+			t.Errorf("tags %q: a failed and a slow test gave %v and the summary %q, want an error and both names; output: %s", tags, err, summary, out)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "args"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := strings.Fields(string(b))
+		for _, pkg := range diskPackages(t) {
+			if !slices.Contains(args, pkg) {
+				t.Errorf("tags %q: %s needs a disk, and the disk job does not test it", tags, pkg)
+			}
+		}
+	}
+}
+
+// diskPackages returns the packages under cmd and internal that sync a file,
+// use O_DIRECT, call internal/journal or internal/state, or change files
+// through internal/files.
+func diskPackages(t *testing.T) []string {
+	t.Helper()
+	needs := regexp.MustCompile(`\.Sync\(\)|\bunix\.(Fsync|Fdatasync|O_DIRECT)\b|\bstatetest\.DiskTemp\(|` +
+		`\bfiles\.(Fill|Make|Remove|Write)\w*\(|\b(journal|state)\.[A-Z]\w*\(`)
+	found := map[string]bool{}
+	for _, top := range []string{"cmd", "internal"} {
+		err := filepath.WalkDir("../../"+top, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || filepath.Ext(p) != ".go" {
+				return err
+			}
+			b, err := os.ReadFile(p)
+			if needs.Match(b) {
+				found["./"+strings.TrimPrefix(filepath.ToSlash(filepath.Dir(p)), "../../")] = true
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(found) == 0 {
+		t.Fatal("found no package that needs a disk")
+	}
+	return slices.Sorted(maps.Keys(found))
+}
+
 // Every step of the release runs, and the release stops at the first that
 // fails.
 func TestReleaseStepsUnconditional(t *testing.T) {

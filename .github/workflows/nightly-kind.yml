@@ -168,6 +168,11 @@ jobs:
           done
       - name: Test the packages that need a disk
         run: |
-          pkgs=(./cmd/dra-voip-node ./internal/{executor,files,journal,node,plan,relay,state})
-          hack/fresh-tmp.sh go test -race -count=1 -timeout=20m "${pkgs[@]}"
-          hack/fresh-tmp.sh go test -race -count=1 -timeout=20m -tags dravoip_faults "${pkgs[@]}"
+          pkgs=(./cmd/{dra-voip-node,voip-relay} ./internal/{executor,files,journal,node,plan,relay,state})
+          for tags in '' dravoip_faults; do
+            hack/fresh-tmp.sh go test -race -count=1 -timeout=20m -tags "$tags" "${pkgs[@]}" 2>&1 | tee "$RUNNER_TEMP/test.txt" || {
+              # The failed tests and packages, or the tests that a timeout stopped.
+              sed -nE 's/^( *--- FAIL: |FAIL\t|panic: |\t\tTest)/    \1/p' "$RUNNER_TEMP/test.txt" >>"$GITHUB_STEP_SUMMARY"
+              exit 1
+            }
+          done
