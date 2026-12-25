@@ -765,28 +765,44 @@ func (p ctxPods) Create(ctx context.Context, pod *corev1.Pod, opts metav1.Create
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return p.PodInterface.Create(ctx, pod, opts)
+	got, err := p.PodInterface.Create(ctx, pod, opts)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return got, err
 }
 
-// A refused relay sent again after a cancel stays admitted, for
-// recordRefused to record.
-func TestRefusedStaysAdmittedAfterCancel(t *testing.T) {
-	c := cluster(ledger(nil))
-	c.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
-		return true, nil, apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), "relay-1", nil)
+// A cancel while refused relays are sent again ends with the Create in
+// flight, and recordRefused then records all of them.
+func TestCancelEndsResends(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		creates, start := 0, time.Now()
+		c := cluster(ledger(nil))
+		c.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if creates++; creates == 4 {
+				start = time.Now()
+				cancel()
+			}
+			time.Sleep(12 * time.Second)
+			return true, nil, apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), "relay", nil)
+		})
+		relays := relaysOf(map[string]string{"relay-1": "", "relay-2": "", "relay-3": ""})
+		r := NewRelays(ctxClient{c}, relays, images, new(events).warn, quiet)
+		for range 2 {
+			_ = r.sync(ctx, "voip-ns1")
+		}
+		r.recordRefused(context.WithoutCancel(ctx))
+		if took := time.Since(start); creates != 4 || took != 12*time.Second {
+			t.Errorf("%d Creates, the last record %v after the cancel; want 4 and 12s", creates, took)
+		}
+		got := ledgerData(t, c)
+		for _, name := range []string{"relay-1", "relay-2", "relay-3"} {
+			if got[name] != createRefused {
+				t.Errorf("ledger %q, want %s %q", got, name, createRefused)
+			}
+		}
 	})
-	r := NewRelays(ctxClient{c}, relaysOf(map[string]string{"relay-1": ""}), images, new(events).warn, quiet)
-	if err := r.sync(t.Context(), "voip-ns1"); err == nil {
-		t.Fatal("sync with the Create refused: no error")
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := r.createAdmitted(ctx, "voip-ns1"); err == nil {
-		t.Error("Create refused again: no error")
-	}
-	if len(r.admitted) != 1 {
-		t.Errorf("admitted %v after the cancel, want relay-1", slices.Collect(maps.Keys(r.admitted)))
-	}
 }
 
 // A SIGTERM during relay-1's ledger write still lets its Create go out,

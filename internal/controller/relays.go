@@ -448,10 +448,12 @@ func podName(o v1alpha1.Relay) string {
 
 // createAdmitted creates the Pods of the relays of ns that this process
 // admitted, whatever the ledger is now: an admitted name is not given up.
+// Once ctx ends it sends no more: the API server refused each before, so
+// recordRefused leaves them to the next voip-controller.
 func (r *Relays) createAdmitted(ctx context.Context, ns string) error {
 	var errs []error
 	for _, key := range slices.Sorted(maps.Keys(r.admitted)) {
-		if r.admitted[key].Namespace == ns {
+		if ctx.Err() == nil && r.admitted[key].Namespace == ns {
 			// A cancel would leave the Create with no known outcome.
 			errs = append(errs, r.create(context.WithoutCancel(ctx), key))
 		}
