@@ -2266,19 +2266,19 @@ func TestReadyzBoundsClients(t *testing.T) {
 // is answered only once the server cuts off a client that holds one.
 func TestReadyzConnectionLimit(t *testing.T) {
 	addr := servingReadyz(t)
+	// The server cuts none off before start plus readyzTimeout.
+	start := time.Now()
 	for range readyzConns {
 		dialReadyz(t, addr, "")
 	}
 	c := dialReadyz(t, addr, "GET /readyz HTTP/1.1\r\nHost: x\r\n\r\n")
-	start := time.Now()
-	_ = c.SetReadDeadline(start.Add(readyzTimeout / 2))
-	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("request past %d held connections: %v, want no answer while they are held", readyzConns, err)
-	}
-	_ = c.SetReadDeadline(start.Add(time.Minute))
+	_ = c.SetReadDeadline(time.Now().Add(time.Minute))
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
 		t.Fatalf("request past %d held connections: %v after %v, want an answer once they are cut off", readyzConns, err, time.Since(start))
+	}
+	if d := time.Since(start); d < readyzTimeout {
+		t.Errorf("request past %d held connections: answered after %v, want no answer while they are held", readyzConns, d)
 	}
 	_ = resp.Body.Close()
 }
