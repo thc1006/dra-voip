@@ -319,7 +319,8 @@ func (c *Capture) signal(pid int) error {
 
 // readErr keeps stderr and reports on started whether tcpdump got to
 // listening, under ReadyWrapperPID with its pid on the first line. It
-// returns the first error writing to w, after which it stops writing.
+// returns the first error writing to w, after which it stops writing, and
+// the error that ended the reading, such as a line too long for the scanner.
 func (c *Capture) readErr(r io.Reader, w io.Writer, started chan<- error) error {
 	var werr error
 	sc := bufio.NewScanner(r)
@@ -350,7 +351,7 @@ func (c *Capture) readErr(r io.Reader, w io.Writer, started chan<- error) error 
 		}
 	}
 	_, _ = io.Copy(io.Discard, r)
-	return werr
+	return errors.Join(werr, sc.Err())
 }
 
 func (c *Capture) stderrText() string {
