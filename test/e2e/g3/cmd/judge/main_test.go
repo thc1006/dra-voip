@@ -48,6 +48,33 @@ func TestMissingEvidence(t *testing.T) {
 	}
 }
 
+func TestVerdictExists(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "verdict.json")
+	if err := os.WriteFile(name, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		args []string
+		want int
+		kept bool
+	}{
+		{[]string{"D14", dir}, 2, true},
+		{[]string{"-overwrite", "D14", dir}, 1, false},
+	} {
+		if got := run(tt.args, io.Discard, io.Discard); got != tt.want {
+			t.Errorf("run(%q) = %d, want %d", tt.args, got, tt.want)
+		}
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kept := string(b) == "old"; kept != tt.kept {
+			t.Errorf("run(%q) kept the old verdict.json: %t, want %t", tt.args, kept, tt.kept)
+		}
+	}
+}
+
 // The case X03 runs X03's judge, whose first read is the variant file.
 func TestX03(t *testing.T) {
 	dir := t.TempDir()
