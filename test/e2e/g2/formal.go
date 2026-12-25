@@ -45,6 +45,7 @@ var evidence = map[string][]runjson.ID{
 	"in-block-ua-b": {"g2-endpointownerships", "g2-relayepoch", "ua-b-log"},
 	"offered":       {"g2-relayepoch", "g2-ng-journal", "ua-a-log", "ua-b-log"},
 	"drained":       {"g2-relayepoch", "g2-node-events", "g2-blockquarantines"},
+	"quarantined":   {"g2-relayepoch", "g2-blockquarantines"},
 }
 
 // Judgments are the checks of the path run in dir but heard, which G0's
@@ -53,7 +54,17 @@ var evidence = map[string][]runjson.ID{
 // files they rest on, which it copies to call/g2, call being the
 // directory of the formal run of the call.
 func Judgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
-	checks, err := Checks(dir)
+	return judgments(dir, call, from, to, false)
+}
+
+// StoppedJudgments are Judgments of a path run whose relay the run stopped
+// during the call, as M20's stop-relay does, from its StoppedChecks.
+func StoppedJudgments(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
+	return judgments(dir, call, from, to, true)
+}
+
+func judgments(dir, call string, from, to time.Time, stopped bool) ([]runjson.Judgment, []runjson.File, error) {
+	checks, err := checks(dir, PathCall, stopped)
 	if err != nil {
 		return nil, nil, err
 	}
