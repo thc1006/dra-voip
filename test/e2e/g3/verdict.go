@@ -40,17 +40,17 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"K05":     g2.K05,
 	"K06":     g2.K06,
 	"M10":     gatefault.M10,
-	"M16":     gatefault.M16,
+	"M16":     withCalls(gatefault.M16),
 	"M17":     M17,
 	"M18":     g2.M18,
 	"NG03":    g2.NG03,
 	"NG04":    g2.NG04,
-	"NG05":    gatefault.NG05,
+	"NG05":    withCalls(gatefault.NG05),
 	"NG06":    g2.NG06,
 	"NG07":    g2.NG07,
 	"NG08":    g2.NG08,
 	"NG09":    gatefault.M10,
-	"NG10":    gatefault.M16,
+	"NG10":    withCalls(gatefault.M16),
 	"Q01":     Q01,
 	"T01":     T01,
 	"UPGRADE": JudgeUpgrade,
@@ -62,9 +62,19 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 func M17(dir string) ([]g1.Observation, error) {
 	switch filepath.Base(dir) {
 	case "replaced":
-		return gatefault.M17(dir)
+		return withCalls(gatefault.M17)(dir)
 	case "before-child":
 		return gatefault.M17BeforeChild(dir)
 	}
 	return g2.M17(dir)
+}
+
+// withCalls adds gatefault-calls to what judge observes, also beside
+// judge's error. It reads files that only the lab's driver keeps.
+// M10's X never reaches R's journal, and before-child places no call.
+func withCalls(judge func(dir string) ([]g1.Observation, error)) func(dir string) ([]g1.Observation, error) {
+	return func(dir string) ([]g1.Observation, error) {
+		obs, err := judge(dir)
+		return append(obs, gatefault.Calls(dir)), err
+	}
 }

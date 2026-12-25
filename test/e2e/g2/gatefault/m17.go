@@ -124,8 +124,9 @@ func M17NoAccept(r Replaced) g1.Observation {
 	return g1.NewObservation("m17v2-no-accept", fails, nil)
 }
 
-// M17 judges a run of M17's replaced variant from the files in dir. What
-// Kamailio heard for X and the set it tried next are not judged.
+// M17 judges a run of M17's replaced variant from the files in dir, but
+// not what Kamailio heard for X. On the lab, Calls judges the set it tried
+// next.
 func M17(dir string) ([]g1.Observation, error) {
 	k, err := readKilled(dir, fault.GateOfferBeforeExchange)
 	if err != nil {

@@ -166,9 +166,9 @@ func NG05Ended(k Killed) g1.Observation {
 	return g1.NewObservation("ng05-ended", fails, voids)
 }
 
-// NG05 judges an NG05 run from the files in dir. What Kamailio heard for X
-// is not judged: the gate's error or its 500 ms timer's reply, after which
-// Kamailio tries the next set.
+// NG05 judges an NG05 run from the files in dir. It does not judge what
+// Kamailio heard for X, the gate's error or its 500 ms timer's reply, after
+// which Kamailio tries the next set. On the lab, Calls judges that set.
 func NG05(dir string) ([]g1.Observation, error) {
 	k, err := readKilled(dir, fault.GateOfferAdmitted)
 	if err != nil {
