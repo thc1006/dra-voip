@@ -87,6 +87,20 @@ func (epochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochLis
 		Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}}}, nil
 }
 
+// waitRTPEngine waits until rtpengine's RPCs answer: they fault until every
+// Kamailio process has started, which is later than G2-READY.
+func waitRTPEngine(t *testing.T, c *binrpc.Client) {
+	t.Helper()
+	var err error
+	if !eventually(func() bool {
+		_, err = c.Call(t.Context(), "rtpengine.show", "all")
+		f, ok := errors.AsType[*binrpc.Fault](err)
+		return !ok || f.Message != "Initializing - try later"
+	}) {
+		t.Fatalf("rtpengine.show all 10 s after G2-READY: %v", err)
+	}
+}
+
 // TestExecutor applies a set to g2.cfg in the pinned image over its ctl
 // socket, starts a record when there is none and no token, fences it to
 // term 1, closes the gate for good once the ControlTerm's term went below
@@ -130,15 +144,7 @@ func TestExecutor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
-	// rtpengine's RPCs fault until every Kamailio process has started, which
-	// is later than G2-READY.
-	if !eventually(func() bool {
-		_, err = c.Call(t.Context(), "rtpengine.show", "all")
-		f, ok := errors.AsType[*binrpc.Fault](err)
-		return !ok || f.Message != "Initializing - try later"
-	}) {
-		t.Fatalf("rtpengine.show all 10 s after G2-READY: %v", err)
-	}
+	waitRTPEngine(t, c)
 	get := func(method string, params ...any) binrpc.Value {
 		t.Helper()
 		vals, err := c.Call(t.Context(), method, params...)
