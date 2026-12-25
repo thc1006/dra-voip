@@ -58,9 +58,11 @@ export PATH="$tmp/bin:$PATH" GH_ARGV=$tmp/argv GH_FIXTURES=$tmp/fixtures GH_STOP
 export GH_TOKEN=token DEFAULT_BRANCH=main GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH=$tmp/event.json \
   GITHUB_REPOSITORY=o/r GITHUB_BASE_REF=layer-1 CI_STACK_TRIES=3
 
-# event STACK: writes pull request 7's event, with STACK as its stack.
+# event STACK [ACTION]: writes pull request 7's event, with STACK as its
+# stack.
 event() {
-  jq -n --argjson stack "$1" '{pull_request: {number: 7, stack: $stack}}' >"$GITHUB_EVENT_PATH"
+  jq -n --argjson stack "$1" --arg action "${2:-synchronize}" \
+    '{action: $action, pull_request: {number: 7, stack: $stack}}' >"$GITHUB_EVENT_PATH"
 }
 
 # answers STACK...: the fake gh's Nth call gets pull request 7 with the Nth
@@ -145,7 +147,11 @@ slow() {
 answers null
 slow "a slow API stops at the deadline" 2 3
 slow "a hung call is stopped" 60 1
-GITHUB_BASE_REF=main check "a pull request on main is asked once" "" 1
+GITHUB_BASE_REF=main check "a push to a pull request on main is asked once" "" 1
+event null opened
+CI_STACK_TRIES='' GITHUB_BASE_REF=main check "a pull request opened on main, never linked" "" 7
+answers null null "$lower"
+GITHUB_BASE_REF=main check "a first layer linked after two tries" "1 3 " 3
 GH_TOKEN='' check "no token" "" 0
 GITHUB_EVENT_NAME=push check "a push" "" 0
 
