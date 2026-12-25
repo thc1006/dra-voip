@@ -107,7 +107,7 @@ func TestJudgeM12Backend(t *testing.T) {
 				writeTCP(t, filepath.Join(dir, pcap), tc.segs, cut != "")
 			}
 			obs, err := JudgeM12(dir)
-			if err != nil || len(obs) != 5 || obs[4].Kind != "m12-backend-clean" || string(obs[4].Result) != tc.want ||
+			if err != nil || len(obs) != 6 || obs[4].Kind != "m12-backend-clean" || string(obs[4].Result) != tc.want ||
 				!strings.Contains(fmt.Sprint(obs[4].Reasons), tc.reason) {
 				t.Errorf("JudgeM12() = %+v, %v; want m12-backend-clean %s with %q", obs, err, tc.want, tc.reason)
 			}
