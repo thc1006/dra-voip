@@ -88,7 +88,7 @@ func TestPendingReason(t *testing.T) {
 	}
 }
 
-// What was there once a broken watch had stopped can still fail the run.
+// What was there after a watch broke can still fail the run.
 func TestPendingReasonAfter(t *testing.T) {
 	scheduled, allocated := pending(x2), running("relay-3", "pool-a", "a1").Claim
 	scheduled.Spec.NodeName, allocated.Name = "worker", "relay-3-endpoint"
@@ -108,6 +108,12 @@ func TestPendingReasonAfter(t *testing.T) {
 		if o := PendingReason(w, nil, 2, 1); o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
 		}
+	}
+	// A watch that ran to the end saw what counts.
+	w := waiter([]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), true, true)
+	w.After = Relay{Pod: scheduled, Claim: allocated}
+	if o := PendingReason(w, nil, 2, 1); o.Result != "holds" {
+		t.Errorf("both watches whole: got %s %q, want holds", o.Result, o.Reasons)
 	}
 }
 

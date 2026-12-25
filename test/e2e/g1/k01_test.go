@@ -388,6 +388,38 @@ func fakeKubectl(t *testing.T, script string) *caseRun {
 	return &caseRun{t: t, c: &kind.Cluster{Root: dir, Dir: dir, Workers: []string{"worker", "worker2"}, Manifests: "m.yaml"}}
 }
 
+// TestWaited checks that waited names the watch that broke, here that of
+// the Pods before relay-3 was made, and still finds relay-3's claim.
+func TestWaited(t *testing.T) {
+	k := fakeKubectl(t, `#!/bin/sh
+cd "$(dirname "$0")"
+case "$*" in
+*--watch*resourceclaims*)
+	while kill -0 "$(cat pid)" 2>/dev/null; do sleep 0.05; done
+	echo '{"object":{"metadata":{"resourceVersion":"77","ownerReferences":[{"name":"relay-3"}]}}}'
+	exec sleep 60 ;;
+*--watch*)
+	echo $$ >pid
+	echo '{"object":{"metadata":{"name":"relay-1"}}}'
+	exit 1 ;;
+*" pod relay-3") echo '{"spec":{"nodeName":"worker"},"status":{"resourceClaimStatuses":[{"resourceClaimName":"c3"}]}}' ;;
+*" resourceclaim c3") echo '{"metadata":{"resourceVersion":"78"}}' ;;
+esac
+`)
+	k.r, k.dir = &VariantRun{}, t.TempDir()
+	pods, claims := k.watchRelays("voip-ns1")
+	w := k.waited(pods, claims, "relay-3")
+	if w.PodsWhole || !w.ClaimsWhole {
+		t.Errorf("the Pod's watch whole %t and the claim's %t, want only the claim's", w.PodsWhole, w.ClaimsWhole)
+	}
+	if len(w.Pods) != 0 || len(w.Claims) != 1 || w.Claims[0].ResourceVersion != "77" {
+		t.Errorf("versions of the Pod %v and of the claim %v, want none and 77", w.Pods, w.Claims)
+	}
+	if n, v := w.After.Pod.Spec.NodeName, w.After.Claim.ResourceVersion; n != "worker" || v != "78" {
+		t.Errorf("then the Pod was on node %q and the claim at %q, want worker and 78", n, v)
+	}
+}
+
 // steps runs K01 from the inventory on; relay-1 goes to first and
 // relay-2 to other, and branch frees or adds a block on first.
 func (k *caseRun) steps(first, other string, branch func(first string) []Observation) []Observation {
@@ -493,8 +525,8 @@ func (k *caseRun) watchRelays(ns string) (pods, claims *kind.Watch) {
 // waited stops the watches of watchRelays, saves them and returns what
 // they saw of Pod name and its claim.
 func (k *caseRun) waited(pods, claims *kind.Watch, name string) Waiter {
-	w := Waiter{PodsWhole: pods.Stop(), ClaimsWhole: claims.Stop()}
-	w.After, _ = k.relay("voip-ns1", name)
+	after, _ := k.relay("voip-ns1", name)
+	w := Waiter{PodsWhole: pods.Stop(), ClaimsWhole: claims.Stop(), After: after}
 	allPods, err := kind.Objects[corev1.Pod](pods.File)
 	if err != nil {
 		k.t.Fatal(err)
