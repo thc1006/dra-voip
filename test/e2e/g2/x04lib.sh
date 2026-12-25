@@ -340,7 +340,7 @@ ng_capture() {
   bg node_sh cp 'read -r st <"/proc/$$/stat"
 read -ra f <<<"${st##*) }"
 echo "# pid $$ ${f[19]}"
-exec tcpdump -i any -U -Z root -w /var/tmp/x04-ng.pcap "udp and dst host '"${1%:*} and (dst port ${1##*:} or ip[6:2] & 0x1fff != 0)"'"' >"$out/ng-capture.txt" 2>"$out/ng-capture.stderr"
+exec tcpdump -i any --immediate-mode -B 16384 -U -Z root -w /var/tmp/x04-ng.pcap "udp and dst host '"${1%:*} and (dst port ${1##*:} or ip[6:2] & 0x1fff != 0)"'"' >"$out/ng-capture.txt" 2>"$out/ng-capture.stderr"
   at_exit "samples_stop cp ng-capture.txt"
   try_await "$cap" grep -q "listening on" "$out/ng-capture.stderr" || fail "tcpdump on cp did not listen within $cap s"
 }
