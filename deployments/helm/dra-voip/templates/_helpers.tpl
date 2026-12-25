@@ -177,3 +177,20 @@ with the hash of this release.
 {{- end -}}
 {{- toJson $out | sha256sum -}}
 {{- end -}}
+
+{{/*
+A regular expression for a DeviceClass selector that starts with
+device.driver == "<driver>", then has only && terms: no | or ? outside
+parentheses, and parentheses four deep at most. The argument is a pattern
+for the driver, "" for any.
+*/}}
+{{- define "dra-voip.driverFirst" -}}
+{{- $s := "[[:space:]]*" -}}
+{{- $n := . | default "[a-z0-9]([-a-z0-9.]*[a-z0-9])?" -}}
+{{- $str := `'[^']*'|"[^"]*"` -}}
+{{- $g := "" -}}
+{{- range until 4 -}}
+{{- $g = printf `|[(]([^()'"]|%s%s)*[)]` $str $g -}}
+{{- end -}}
+{{- printf `^%sdevice[.]driver%s==%s("%s"|'%s')%s(&&([^()'"|?]|%s%s)*)?$` $s $s $s $n $n $s $str $g -}}
+{{- end -}}
