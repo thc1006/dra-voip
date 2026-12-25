@@ -231,18 +231,28 @@ func content(ss []resourceapi.ResourceSlice) [][2]any {
 	return out
 }
 
+// stuckAfter is how long a container of the second dra-voip-node runs until it
+// counts as one that does not end. In earlier runs, kubelet's start and end
+// times of one were at most a second apart.
+const stuckAfter = 30 * time.Second
+
 // Second is what D09-MVP measured of a second dra-voip-node DaemonSet's
-// Pod: whether it was scheduled on the first worker, how often its
-// container ended, its log and the message its container ended with.
+// Pod: whether it was scheduled on the first worker, how many of its
+// containers ended, the IDs of those seen ended, the ID of one that still
+// ran at the end of the watch and whether it had for stuckAfter, and by
+// ID the logs read.
 type Second struct {
-	Scheduled    bool
-	Exits        int
-	Log, Message string
+	Scheduled bool
+	Exits     int
+	Ended     []string
+	Running   string
+	RanOn     bool
+	Logs      map[string]string
 }
 
-// SecondRefused judges d09-second-refused of a second DaemonSet: its
-// dra-voip-node never registers, says in its log that the
-// single-instance socket is held, and ends. A /readyz port held first
+// SecondRefused judges d09-second-refused of a second DaemonSet: two
+// containers of its Pod ended, none registered, and each says in its log
+// that the single-instance socket is held. A /readyz port held first
 // leaves the socket untried.
 func SecondRefused(s Second) Observation {
 	c := check{kind: "d09-second-refused"}
@@ -250,22 +260,40 @@ func SecondRefused(s Second) Observation {
 		c.voidf("precondition", "the second dra-voip-node Pod did not run on the node")
 		return c.done()
 	}
-	record, err := ReadEvents(strings.NewReader(s.Log))
-	if err == nil && slices.ContainsFunc(record, func(e events.Event) bool { return e.Kind == "register" }) {
-		c.fail("the second dra-voip-node registered with kubelet")
+	if s.Exits < 2 && s.RanOn {
+		c.fail("container %d of the second dra-voip-node ran on", s.Exits+1)
+	} else if s.Exits < 2 {
+		c.voidf("observation-requirement", "%d containers of the second dra-voip-node ended, and no other one ran on", s.Exits)
 	}
-	if s.Exits == 0 {
-		c.fail("the second dra-voip-node did not end")
+	if len(s.Ended) < s.Exits {
+		c.voidf("observation-requirement", "%d containers of the second dra-voip-node ended, but only %q were seen", s.Exits, s.Ended)
 	}
-	said := s.Log + "\n" + s.Message
-	switch {
-	case strings.Contains(said, "another dra-voip-node holds @dra-voip-node"):
-	case strings.Contains(said, "for /readyz is held by"):
-		c.voidf("observation-requirement", "the second dra-voip-node ended on the /readyz port before it reached the single-instance socket")
-	case strings.TrimSpace(said) == "":
-		c.voidf("observation-requirement", "neither the log nor the end of the second dra-voip-node was read")
-	default:
-		c.fail("the second dra-voip-node does not say that the single-instance socket is held")
+	for _, id := range append(slices.Clone(s.Ended), s.Running) {
+		if id == "" {
+			continue
+		}
+		log, ok := s.Logs[id]
+		if !ok {
+			c.voidf("observation-requirement", "the log of the second dra-voip-node's container %s was not read", id)
+			continue
+		}
+		record, err := ReadEvents(strings.NewReader(log))
+		if err != nil {
+			c.voidf("observation-requirement", "the log of the second dra-voip-node's container %s: %v", id, err)
+		}
+		if slices.ContainsFunc(record, func(e events.Event) bool { return e.Kind == "register" }) {
+			c.fail("the second dra-voip-node registered with kubelet")
+		}
+		switch {
+		case id == s.Running:
+		case strings.Contains(log, "another dra-voip-node holds @dra-voip-node"):
+		case strings.Contains(log, "for /readyz is held by"):
+			c.voidf("observation-requirement", "the second dra-voip-node ended on the /readyz port before it reached the single-instance socket")
+		case strings.TrimSpace(log) == "":
+			c.voidf("observation-requirement", "the log of the second dra-voip-node's container %s is empty", id)
+		default:
+			c.fail("the second dra-voip-node does not say that the single-instance socket is held")
+		}
 	}
 	return c.done()
 }
