@@ -48,7 +48,8 @@ const (
 // Parse reads a log that pjsua wrote with TZ=UTC. The log has no date, so
 // each line takes the UTC date of ref, moved by a day when that leaves it
 // more than 12 hours from ref; ref should be the last captured packet of
-// the call.
+// the call. At a line that does not parse it returns the lines before it
+// with the error.
 func Parse(r io.Reader, ref time.Time) ([]Line, error) {
 	y, mo, d := ref.UTC().Date()
 	day := time.Date(y, mo, d, 0, 0, 0, 0, time.UTC)
@@ -66,7 +67,7 @@ func Parse(r io.Reader, ref time.Time) ([]Line, error) {
 		}
 		l, err := parseLine(s, day, ref)
 		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", n, err)
+			return out, fmt.Errorf("line %d: %w", n, err)
 		}
 		out = append(out, l)
 	}

@@ -69,6 +69,12 @@ func TestReadSides(t *testing.T) {
 		t.Errorf("sides without the caller's log %+v, %v, want an error, Call-ID c1 and callee port 1102", s, err)
 	}
 
+	// A log cut inside a line's prefix keeps the messages before it.
+	s, err = ReadSides(strings.NewReader(caller+"12:00:09.000 "), strings.NewReader(callee+"12:00:09.000 "))
+	if err == nil || s.Caller.Audio == nil || s.Caller.Audio.Port != 1100 || s.Callee.Audio == nil || s.Callee.Audio.Port != 1102 {
+		t.Errorf("sides of cut logs %+v, %v, want an error and ports 1100 and 1102", s, err)
+	}
+
 	for _, tc := range []struct {
 		name, caller, callee, want string
 	}{
@@ -153,6 +159,7 @@ func TestRefused(t *testing.T) {
 		{"another request refused", logged("RX", "SIP/2.0 481 Call Does Not Exist", "c1", "2 BYE", "", 0), ""},
 		{"no log", "", ""},
 		{"bad log", "no time\n", ""},
+		{"refused before a bad line", logged("RX", "SIP/2.0 503 Service Unavailable", "c1", "1 INVITE", "", 0) + "12:00:09.000 ", "INVITE refused with 503"},
 	} {
 		err := Refused([]byte(tc.log))
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || err.Error() != tc.want) {

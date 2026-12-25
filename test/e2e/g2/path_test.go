@@ -537,7 +537,7 @@ func TestStopped(t *testing.T) {
 // A UA's log that does not show the call voids the judgments that read it,
 // and hides no fault that the other log shows.
 func TestJudgmentsUnseen(t *testing.T) {
-	invite := "INVITE sip:ua-b@10.89.0.222 SIP/2.0"
+	invite, torn := "INVITE sip:ua-b@10.89.0.222 SIP/2.0", "12:00:09.000 "
 	outside := func(r *run) {
 		r.caller = logged("TX", invite, "c1", "2 INVITE", "10.89.0.221", 4000) + logged("RX", "SIP/2.0 200 OK", "c1", "2 INVITE", "10.89.0.9", 1100)
 	}
@@ -557,6 +557,10 @@ func TestJudgmentsUnseen(t *testing.T) {
 		{"two calls in ua-b's log, ua-a's empty", func(r *run) {
 			r.caller, r.callee = "", r.callee+logged("RX", invite, "c2", "5 INVITE", "10.89.0.3", 1102)
 		}, "void void void"},
+		{"ua-a's log cut inside a prefix", func(r *run) { r.caller += torn }, "void holds holds"},
+		{"ua-b's log cut inside a prefix", func(r *run) { r.callee += torn }, "holds void holds"},
+		{"ua-a's log cut inside a prefix, ua-b's empty", func(r *run) { r.caller, r.callee = r.caller+torn, "" }, "void void holds"},
+		{"ua-a's log empty, ua-b's cut inside a prefix", func(r *run) { r.caller, r.callee = "", r.callee+torn }, "void void void"},
 		{"ua-a outside the block, ua-b's log empty", func(r *run) { outside(r); r.callee = "" }, "fail void holds"},
 		{"ua-b outside the block, ua-a's log empty", func(r *run) { r.caller, r.callee = "", logged("RX", invite, "c1", "5 INVITE", "10.89.0.9", 1102) }, "void fail holds"},
 		{"no request in the journal, ua-b's log empty", func(r *run) { r.journal[0].CallID, r.journal[1].CallID, r.callee = "c2", "c2", "" }, "holds void fail"},
