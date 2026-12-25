@@ -28,11 +28,8 @@ if ! head=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null); then
   echo "lab-tools_test: not a git work tree, nothing to check"
   exit 0
 fi
-fails=0
-fail() {
-  echo "FAIL: $*" >&2
-  fails=$((fails + 1))
-}
+# shellcheck source=hack/lib/selftest.sh
+source "$root/hack/lib/selftest.sh"
 
 make --no-print-directory lab-tools >/dev/null
 bin=_output/lab/bin

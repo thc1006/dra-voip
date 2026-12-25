@@ -34,3 +34,9 @@ check() {
     if declare -F detail >/dev/null; then detail | sed 's/^/    /'; fi
   fi
 }
+
+# fail MESSAGE... prints "FAIL: MESSAGE" to stderr and counts a fail.
+fail() {
+  echo "FAIL: $*" >&2
+  fails=$((fails + 1))
+}

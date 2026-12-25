@@ -45,12 +45,9 @@ cleanup() {
   rm -rf "$tmp"
 }
 trap cleanup EXIT
-fails=0
 
-fail() {
-  echo "FAIL: $*" >&2
-  fails=$((fails + 1))
-}
+# shellcheck source=hack/lib/selftest.sh
+source "$dir/../../lib/selftest.sh"
 
 cc -O2 -static -Wall -Wextra -Werror -o "$tmp/resp" "$dir/resp.c"
 

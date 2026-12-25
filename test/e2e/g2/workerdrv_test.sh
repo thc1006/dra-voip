@@ -25,11 +25,8 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=$(mktemp -d)
 tree=
 trap '[[ -z $tree ]] || { pkill -P "$tree"; kill -KILL "$tree"; }; rm -rf "$T"' EXIT
-fails=0
-fail() {
-  echo "FAIL: $*" >&2
-  fails=$((fails + 1))
-}
+# shellcheck source=hack/lib/selftest.sh
+source "$here/../../../hack/lib/selftest.sh"
 # running PID: whether PID still runs after 5 s. A zombie has stopped: its
 # reaper, which for an orphan may be busy, has yet to collect it.
 running() {

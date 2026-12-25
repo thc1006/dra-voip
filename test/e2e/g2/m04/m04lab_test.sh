@@ -24,11 +24,8 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)
 T=$(mktemp -d)
 holder=
 trap '[[ -z $holder ]] || kill "$holder"; rm -rf "$T"' EXIT
-fails=0
-fail() {
-  echo "FAIL: $*" >&2
-  fails=$((fails + 1))
-}
+# shellcheck source=hack/lib/selftest.sh
+source "$root/hack/lib/selftest.sh"
 export HOME=$T/home LAB_STATE=$T/state
 mkdir -p "$HOME" "$T/stage/bin" "$T/state/builds/b1" "$T/state/bin/current"
 echo b1 >"$T/state/current"

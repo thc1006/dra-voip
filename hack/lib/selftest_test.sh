@@ -47,6 +47,8 @@ want "a fail does not stop the test" $'FAIL f\nnext' 'check f false; echo next'
 want "VERBOSE=1 prints a pass" "PASS p" 'VERBOSE=1 check p true'
 want "a fail prints the detail indented" $'FAIL f\n    a\n    b' 'detail() { printf "a\nb\n"; }; check f false'
 want "a pass prints no detail" "" 'detail() { echo d; }; check p true'
+want "fail counts a fail" "1 0" 'fail x 2>/dev/null; echo "$fails $passes"'
+want "fail prints its message to stderr" "FAIL: a b" 'fail a b 2>&1 >/dev/null'
 
 if ((fails)); then
   echo "selftest_test: $fails of $((fails + passes)) checks failed" >&2
