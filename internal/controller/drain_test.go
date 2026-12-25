@@ -105,6 +105,7 @@ func TestDrainDeletesEndedPod(t *testing.T) {
 	for _, c := range []struct{ phase, end string }{
 		{"DrainComplete", ""}, {"Quarantined", ""}, {"Ended", "UnplannedEnd"}, {"Ended", "ForcedStop"},
 		{"Ended", "DrainReportConflict"}, {"Ended", "RelayEnded"}, {"Ended", "BootChange"}, {"Ended", "PlannedEnd"},
+		{"Draining", "PlannedEnd"},
 	} {
 		d, _, epochs, _ := newDrainer(c.phase, nil)
 		epochs.items[0].Status.Node.EndReason = c.end
@@ -114,7 +115,7 @@ func TestDrainDeletesEndedPod(t *testing.T) {
 			d.sync(t.Context(), 3)
 		}
 		_, err := kc.CoreV1().Pods("voip-ns1").Get(t.Context(), "relay-1", metav1.GetOptions{})
-		if deleted := apierrors.IsNotFound(err); deleted != (c.end == "PlannedEnd") {
+		if deleted := apierrors.IsNotFound(err); deleted != (c.phase == "Ended" && c.end == "PlannedEnd") {
 			t.Errorf("%s %s: Pod deleted %v, %v", c.phase, c.end, deleted, err)
 		}
 		var lists int
@@ -122,8 +123,13 @@ func TestDrainDeletesEndedPod(t *testing.T) {
 			if a.Matches("list", "pods") {
 				lists++
 			}
+			if del, ok := a.(k8stesting.DeleteActionImpl); ok {
+				if p := del.DeleteOptions.Preconditions; p == nil || p.UID == nil || *p.UID != podUID {
+					t.Errorf("Pod deleted with preconditions %+v, want its UID", p)
+				}
+			}
 		}
-		if c.end == "PlannedEnd" && lists != 1 {
+		if c.phase == "Ended" && c.end == "PlannedEnd" && lists != 1 {
 			t.Errorf("%d Pod lists, want 1", lists)
 		}
 	}
@@ -174,6 +180,48 @@ func TestDrainDeletesPastRefusal(t *testing.T) {
 			t.Errorf("%d Pods left, %v; want %d", len(l.Items), err, want)
 		}
 		refuse = false
+	}
+}
+
+// While the Pods of one namespace cannot be listed, those of the others
+// are deleted, and its own once it can be. A Pod that is being deleted is
+// left alone.
+func TestDrainDeletesPastUnreadNamespace(t *testing.T) {
+	d, _, epochs, _ := newDrainer("Ended", nil)
+	epochs.items[0].Status.Node.EndReason = "PlannedEnd"
+	epochs.items = append(epochs.items, epochs.items[0])
+	other := runningPod()
+	other.Namespace, other.UID = "voip-ns0", "99999999-2222-4333-8444-555555555555"
+	epochs.items[1].Name, epochs.items[1].Spec.PodUID = "re-2", string(other.UID)
+	deleting := runningPod()
+	deleting.DeletionTimestamp, deleting.Finalizers = &metav1.Time{Time: time.Now()}, []string{"dra.voip/test"}
+	var unread bool
+	for _, c := range []struct {
+		pod     *corev1.Pod
+		deletes []string // after each pass
+	}{
+		{runningPod(), []string{"voip-ns1", "voip-ns1 voip-ns0"}},
+		{deleting, []string{"", "voip-ns0"}},
+	} {
+		unread, d.cleared = true, nil
+		kc := fake.NewClientset(c.pod, other)
+		kc.PrependReactor("list", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			return unread && a.GetNamespace() == "voip-ns0", nil, errors.New("etcdserver: request timed out")
+		})
+		d.Pods, d.Namespaces = kc.CoreV1(), []string{"voip-ns0", "voip-ns1"}
+		for i, want := range c.deletes {
+			d.sync(t.Context(), 3)
+			var got []string
+			for _, a := range kc.Actions() {
+				if a.Matches("delete", "pods") {
+					got = append(got, a.GetNamespace())
+				}
+			}
+			if s := strings.Join(got, " "); s != want {
+				t.Errorf("pass %d: Pods deleted in %q, want %q", i+1, s, want)
+			}
+			unread = false
+		}
 	}
 }
 
