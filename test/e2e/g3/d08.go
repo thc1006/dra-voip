@@ -297,30 +297,38 @@ func BlockKept(r Replacement) g1.Observation {
 	return g1.NewObservation("d08-block-kept", fails, voids)
 }
 
+// d08Files are the files that each observation of D08 is judged from. A
+// run.json of the call that cannot be read voids d08-media-unaffected, and
+// BlockKept judges a run without 4-relay-b.json.
+var d08Files = map[string]g1.Files{
+	"d08-precondition":     {Needs: []string{"marks.tsv"}},
+	"d08-media-unaffected": {},
+	"d08-node-ready":       {Needs: []string{"marks.tsv"}},
+	"d08-state-retained":   {Needs: []string{"identity-before.txt", "identity-after.txt"}},
+	"d08-block-kept":       {Reads: []string{"summary/4-relay-b.json", "steps.txt"}},
+}
+
 // D08 judges the run of hack/demo/handover.sh in dir.
 func D08(dir string) ([]g1.Observation, error) {
+	unread := g1.Unread{}
 	r := Replacement{Call: callRun(filepath.Join(dir, "call-a", "run.json"))}
 	var err error
-	if r.Marks, err = marks(filepath.Join(dir, "marks.tsv")); err != nil {
-		return nil, err
-	}
+	r.Marks, err = marks(filepath.Join(dir, "marks.tsv"))
+	unread.Note("marks.tsv", err)
 	for _, f := range []struct {
 		name  string
 		lines *[]string
 	}{{"identity-before.txt", &r.Before}, {"identity-after.txt", &r.After}} {
 		b, err := os.ReadFile(filepath.Join(dir, f.name))
-		if err != nil {
-			return nil, err
-		}
+		unread.Note(f.name, err)
 		// A script that was stopped may leave part of a line.
 		*f.lines = strings.Split(string(b[:bytes.LastIndexByte(b, '\n')+1]), "\n")
 	}
 	var next corev1.Pod
 	if err := readJSON(filepath.Join(dir, "node-pod-after.json"), &next); err == nil && next.Name != "" {
 		r.Next = &next
-		if r.Return, err = readReturn(dir, next.Spec.NodeName, true); err != nil {
-			return nil, err
-		}
+		// Without it NodeReady blames no Pod that is not Ready.
+		r.Return, _ = readReturn(dir, next.Spec.NodeName, true)
 	}
 	// handover.sh takes this snapshot once relay-b is Ready on the block.
 	var objects struct {
@@ -330,8 +338,8 @@ func D08(dir string) ([]g1.Observation, error) {
 		}
 	}
 	err = readJSON(filepath.Join(dir, "summary", "4-relay-b.json"), &objects)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+	if !errors.Is(err, fs.ErrNotExist) {
+		unread.Note("summary/4-relay-b.json", err)
 	}
 	r.Kept = err == nil
 	for _, o := range objects.Items {
@@ -340,9 +348,7 @@ func D08(dir string) ([]g1.Observation, error) {
 		}
 	}
 	steps, err := os.ReadFile(filepath.Join(dir, "steps.txt"))
-	if err != nil {
-		return nil, err
-	}
+	unread.Note("steps.txt", err)
 	last := ""
 	for l := range strings.Lines(string(steps)) {
 		l = strings.TrimPrefix(strings.TrimSuffix(l, "\n"), "demo: ")
@@ -353,7 +359,9 @@ func D08(dir string) ([]g1.Observation, error) {
 	}
 	// None of these depends on when the replacement came.
 	rest := []g1.Observation{MediaUnaffected(r), NodeReady(r), StateRetained(r), BlockKept(r)}
-	return append([]g1.Observation{besideFail(D08Precondition(r), "d08-during-call", rest)}, rest...), nil
+	obs := unread.Judge(d08Files, append([]g1.Observation{D08Precondition(r)}, rest...)...)
+	obs[0] = besideFail(obs[0], "d08-during-call", obs[1:])
+	return obs, nil
 }
 
 // marks reads handover.sh's marks.tsv: a name and seconds since the
