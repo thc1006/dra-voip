@@ -30,7 +30,9 @@ unset "${git_local[@]}"
 script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/push-images.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-fails=0 passes=0 rc=0 err=''
+# shellcheck source=hack/lib/selftest.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/selftest.sh"
+rc=0 err=''
 repo=$tmp/repo names=(dra-voip-node voip-controller voip-relay voip-kamailio-executor)
 
 # The image ID is a directory of $tmp/images: create prints it as the
@@ -54,18 +56,8 @@ run() {
   (cd "$repo" && PATH=$tmp/stub:$PATH "$script" "$tmp/out" ghcr.io/o/r v1.0.0) >/dev/null 2>"$tmp/err" || rc=$?
   err=$(<"$tmp/err")
 }
-check() { # NAME COMMAND...
-  local name=$1
-  shift
-  if "$@"; then
-    passes=$((passes + 1))
-    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
-  else
-    fails=$((fails + 1))
-    echo "FAIL $name (rc=$rc)"
-    printf '%s\n' "$err" | sed 's/^/    /'
-  fi
-}
+# detail: what check prints under a fail.
+detail() { echo "rc=$rc"; printf '%s\n' "$err"; }
 has() { grep -qF -- "$1" <<<"$err"; }
 pushes() { [[ $(grep -c '^push ' "$tmp/log" || true) == "$1" ]]; }
 digest() { printf 'sha256:%s' "$(sha256sum <<<"$1" | cut -d' ' -f1)"; }
