@@ -83,22 +83,24 @@ func TestReadJudged(t *testing.T) {
 	}
 }
 
-// TestReadJudgedChanged takes something out of a file that run.json lists.
-// What is left encodes the same again, and turns the fail into holds.
+// TestReadJudgedChanged changes a file that run.json lists. The changed file
+// encodes the same again, and turns the fail into holds.
 func TestReadJudgedChanged(t *testing.T) {
 	tainted := added()
 	tainted.Watched[1].Spec.Devices[1].Taints = []resourceapi.DeviceTaint{{Key: "k", Effect: resourceapi.DeviceTaintEffectNoSchedule}}
-	refuseChanged(t, "taints", tainted, `,"taints":[{"key":"k","effect":"NoSchedule"}]`, Add)
+	refuseChanged(t, "taints gone", tainted, `,"taints":[{"key":"k","effect":"NoSchedule"}]`, "", Add)
 
 	watched := added()
 	watched.Watched = append([]resourceapi.ResourceSlice{tainted.Watched[1]}, watched.Watched...)
-	refuseChanged(t, "a version of a slice", watched, encoded(t, tainted.Watched[1])+",", Add)
+	refuseChanged(t, "a version of a slice gone", watched, encoded(t, tainted.Watched[1])+",", "", Add)
 
 	moved := quarantined()
 	cl := *moved.Claims[len(moved.Claims)-1].DeepCopy()
 	cl.Status.Allocation.Devices.Results[0].Device = "a9"
 	moved.Claims = append(moved.Claims, cl)
-	refuseChanged(t, "allocation", moved, `"allocation":`+encoded(t, cl.Status.Allocation), NoSecondPrepare)
+	refuseChanged(t, "allocation gone", moved, `"allocation":`+encoded(t, cl.Status.Allocation), "", NoSecondPrepare)
+	// The file keeps its size.
+	refuseChanged(t, "a9 made a0", moved, `"device":"a9"`, `"device":"a0"`, NoSecondPrepare)
 }
 
 func encoded(t *testing.T, v any) string {
@@ -110,7 +112,7 @@ func encoded(t *testing.T, v any) string {
 	return string(b)
 }
 
-func refuseChanged[T any](t *testing.T, name string, in T, gone string, judge func(T) Observation) {
+func refuseChanged[T any](t *testing.T, name string, in T, old, new string, judge func(T) Observation) {
 	t.Helper()
 	dir, files := saveJudged(t, in)
 	file := filepath.Join(dir, "judged", "x.json")
@@ -118,19 +120,19 @@ func refuseChanged[T any](t *testing.T, name string, in T, gone string, judge fu
 	if err != nil {
 		t.Fatal(err)
 	}
-	less := bytes.Replace(b, []byte(gone), nil, 1)
-	less = bytes.ReplaceAll(less, []byte("{,"), []byte("{"))
-	if err := os.WriteFile(file, less, 0o644); err != nil {
+	changed := bytes.Replace(b, []byte(old), []byte(new), 1)
+	changed = bytes.ReplaceAll(changed, []byte("{,"), []byte("{"))
+	if err := os.WriteFile(file, changed, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ReadJudged[T](dir, "judged/x.json", files); err == nil || !strings.Contains(err.Error(), "but run.json lists") {
-		t.Errorf("%s gone: got %v, want it refused", name, err)
+		t.Errorf("%s: got %v, want it refused", name, err)
 	}
 	// The change matters: listed as it is, the file is read and judged otherwise.
-	dir, files = saveBytes(t, less)
+	dir, files = saveBytes(t, changed)
 	got, err := ReadJudged[T](dir, "judged/x.json", files)
 	if err != nil || judge(in).Result != "fail" || judge(got).Result != "holds" {
-		t.Errorf("%s gone: %v; got %s, then %s, want fail, then holds", name, err, judge(in).Result, judge(got).Result)
+		t.Errorf("%s: %v; got %s, then %s, want fail, then holds", name, err, judge(in).Result, judge(got).Result)
 	}
 }
 

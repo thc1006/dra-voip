@@ -32,10 +32,11 @@ func TestJudged(t *testing.T) {
 	broken := quarantined()
 	broken.Whole = false
 	sameJudged(k, "broken", broken, NoSecondPrepare, Quarantine)
+	sameJudged(k, "admin", admin(), AdminPrepare)
 	sameJudged(k, "twice", twice(), TwoContainers)
 	sameJudged(k, "added", added(), Add)
-	if len(k.r.Files) != 4 {
-		t.Errorf("run.json lists %d files, want 4", len(k.r.Files))
+	if len(k.r.Files) != 5 {
+		t.Errorf("run.json lists %d files, want 5", len(k.r.Files))
 	}
 	if left, _ := filepath.Glob(filepath.Join(k.dir, "judged", "*.tmp")); left != nil {
 		t.Errorf("left %v", left)
