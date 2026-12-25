@@ -96,7 +96,7 @@ func shapeErr(data []byte) error {
 		return err
 	}
 	var errs []error
-	checkKeys("", reflect.TypeFor[Run](), data, &errs)
+	checkKeys("", reflect.TypeFor[Run](), readValue(data), &errs)
 	return errors.Join(errs...)
 }
 
