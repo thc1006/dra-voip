@@ -31,7 +31,7 @@ import (
 // crosstalkRun writes a run whose bridge capture runs from 5 s to 400 s
 // and holds udps, with call a placed at 10 s and the last step at 300 s.
 // Block b1 has media ports 20000 to 20003, block b2 20004 to 20007. files
-// take the place of the run's.
+// take the place of the run's. In each call each UA heard its peer.
 func crosstalkRun(t *testing.T, udps []capture.UDP, files map[string]string) string {
 	t.Helper()
 	dir := routeRun(t, nil, nil)
@@ -46,6 +46,9 @@ func crosstalkRun(t *testing.T, udps []capture.UDP, files map[string]string) str
 		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, name): content})
 	}
 	pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), udps)
+	for _, call := range []string{"a", "b", "c"} {
+		writeCall(t, dir, call, 400)
+	}
 	return dir
 }
 
