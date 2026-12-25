@@ -51,13 +51,16 @@ func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 
 // clients are what the controller uses of the cluster.
 type clients struct {
-	c      controller.Client
-	note   func(ctx context.Context, reason, message string) error // a Normal Event about the controller
-	kc     kubernetes.Interface
-	terms  controller.ControlTerms
-	epochs controller.RelayEpochs
-	sets   controller.SetAuthorities
-	relays controller.RelayObjects
+	c    controller.Client
+	note func(ctx context.Context, reason, message string) error // a Normal Event about the controller
+	// A Warning Event about a RelayEpoch.
+	warnEpoch func(ctx context.Context, re *v1alpha1.RelayEpoch, reason, message string) error
+	kc        kubernetes.Interface
+	terms     controller.ControlTerms
+	owners    controller.Ownerships
+	epochs    controller.RelayEpochs
+	sets      controller.SetAuthorities
+	relays    controller.RelayObjects
 	// The RelayDrain requests, and spec.drain of a RelayEpoch.
 	requests controller.RelayDrains
 	drains   controller.EpochDrains
@@ -109,7 +112,7 @@ var newClient = func(kubeconfig string, log *slog.Logger) (*clients, error) {
 		return nil, err
 	}
 	c, err := controller.NewKube(eo, kc.CoreV1(), os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME"))
-	return &clients{c: c, note: c.Note, kc: kc, terms: terms, epochs: epochs, sets: sets, relays: relays, requests: requests, drains: drains,
+	return &clients{c: c, note: c.Note, warnEpoch: c.WarnEpoch, kc: kc, terms: terms, owners: eo, epochs: epochs, sets: sets, relays: relays, requests: requests, drains: drains,
 		synced: c.Synced}, err
 }
 
@@ -256,8 +259,8 @@ func run(args []string, stderr io.Writer) int {
 	if *source == v1alpha1.WitnessSourceKamailio {
 		cfg := controller.LeadConfig{Leases: cl.kc.CoordinationV1(), Namespace: os.Getenv("POD_NAMESPACE"), Identity: os.Getenv("POD_NAME"),
 			Terms: cl.terms, Term: *controlTerm, Log: log, Health: checks}
-		r := &controller.Registrar{Epochs: cl.epochs, Sets: cl.sets, Pods: cl.kc.CoreV1(), Nodes: cl.kc.CoreV1(),
-			Namespaces: managed, Log: log}
+		r := &controller.Registrar{Owners: cl.owners, Epochs: cl.epochs, Sets: cl.sets, Pods: cl.kc.CoreV1(), Nodes: cl.kc.CoreV1(),
+			Namespaces: managed, Log: log, WarnEpoch: cl.warnEpoch}
 		d := &controller.Drainer{Requests: cl.requests, Epochs: cl.epochs, Sets: cl.sets, Drains: cl.drains, Pods: cl.kc.CoreV1(),
 			Nodes: cl.kc.CoreV1(), Namespaces: managed, Log: log, Note: cl.note}
 		// The leader registers sets and drains relays at once.

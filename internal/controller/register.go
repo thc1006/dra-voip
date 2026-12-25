@@ -47,7 +47,13 @@ type RelayEpochs interface {
 	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.RelayEpochList, error)
 }
 
+// Ownerships lists the EndpointOwnerships; *kube.EO is one.
+type Ownerships interface {
+	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.EndpointOwnershipList, error)
+}
+
 var (
+	_ Ownerships     = (*kube.EO)(nil)
 	_ SetAuthorities = (*kube.SetAuthorities)(nil)
 	_ RelayEpochs    = (*kube.RelayEpochs)(nil)
 )
@@ -58,14 +64,18 @@ const registrable = "Registrable"
 // RelayEpoch whose relay Pod runs in one of Namespaces, and makes it a
 // candidate once that Pod is Ready. It takes a set whose relay drains out
 // of the candidates, and makes a set whose relay ended, or whose node is
-// lost, unavailable as well.
+// lost, unavailable as well. It uses only RelayEpochs of blocks their
+// nodes own.
 type Registrar struct {
+	Owners     Ownerships
 	Epochs     RelayEpochs
 	Sets       SetAuthorities
 	Pods       typedcorev1.PodsGetter
 	Nodes      typedcorev1.NodesGetter
 	Namespaces []string
 	Log        *slog.Logger
+	// WarnEpoch records a Warning Event about a RelayEpoch.
+	WarnEpoch func(ctx context.Context, re *v1alpha1.RelayEpoch, reason, message string) error
 
 	// The error of each RelayEpoch and set in the last pass, by name.
 	failed map[string]string
@@ -95,13 +105,35 @@ func (r *Registrar) sync(ctx context.Context, term int64) {
 		r.Log.Warn("RelayEpochs not listed", "err", err)
 		return
 	}
-	lost, err := r.lostNodes(ctx, l.Items)
+	// Read after the epochs: a node writes its record before it
+	// creates a RelayEpoch.
+	records, err := r.Owners.List(ctx, metav1.ListOptions{})
 	if err != nil {
-		r.Log.Warn("Nodes not read", "err", err)
+		r.Log.Warn("EndpointOwnerships not listed", "err", err)
 		return
 	}
 	failed := map[string]string{}
-	for _, re := range l.Items {
+	epochs := slices.DeleteFunc(l.Items, func(re v1alpha1.RelayEpoch) bool {
+		err := kube.EpochOwned(records.Items, &re)
+		if err != nil && running(&re) {
+			failed[re.Name] = err.Error()
+			r.notOwned(ctx, &re, err)
+		}
+		return err != nil
+	})
+	lost, err := r.lostNodes(ctx, epochs)
+	if err != nil {
+		r.Log.Warn("Nodes not read", "err", err)
+		// This pass looks at no set: what failed before stands.
+		for name, msg := range r.failed {
+			if _, ok := failed[name]; !ok {
+				failed[name] = msg
+			}
+		}
+		r.failed = failed
+		return
+	}
+	for _, re := range epochs {
 		if re.Status.Node.Phase != registrable || lost[re.Spec.Node] {
 			continue
 		}
@@ -114,8 +146,20 @@ func (r *Registrar) sync(ctx context.Context, term int64) {
 			r.Log.Warn("set not registered", "relayEpoch", re.Name, "setID", re.Spec.SetID, "err", err)
 		}
 	}
-	r.markAvailable(ctx, term, l.Items, lost, failed)
+	r.markAvailable(ctx, term, epochs, lost, failed)
 	r.failed = failed
+}
+
+// notOwned logs, and records an Event, that re is not of a block its node
+// owns, unless the last pass did.
+func (r *Registrar) notOwned(ctx context.Context, re *v1alpha1.RelayEpoch, err error) {
+	if r.failed[re.Name] == err.Error() {
+		return
+	}
+	r.Log.Warn("RelayEpoch not used", "relayEpoch", re.Name, "err", err)
+	if werr := r.WarnEpoch(ctx, re, "NotBlockOwner", err.Error()); werr != nil {
+		r.Log.Warn("event not recorded", "reason", "NotBlockOwner", "err", werr)
+	}
 }
 
 // lostNodes returns the nodes of the running relays of epochs that are

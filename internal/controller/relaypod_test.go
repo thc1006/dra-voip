@@ -144,13 +144,14 @@ const (
 	claimUID = "0f0e0d0c-0b0a-4908-8706-050403020100"
 	podUID   = "11111111-2222-4333-8444-555555555555"
 	epoch    = "00112233445566778899aabbccddeeff"
+	block    = "ep-0123456789abcdef01234567"
 )
 
 // relayEpoch is the RelayEpoch of set 7 for claimUID and podUID on
 // worker-a, in phase.
 func relayEpoch(phase string) v1alpha1.RelayEpoch {
 	return v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re-1"},
-		Spec:   v1alpha1.RelayEpochSpec{Node: "worker-a", ClaimUID: claimUID, PodUID: podUID, Epoch: epoch, SetID: 7},
+		Spec:   v1alpha1.RelayEpochSpec{Node: "worker-a", Block: block, Incarnation: 1, ClaimUID: claimUID, PodUID: podUID, Epoch: epoch, SetID: 7},
 		Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: phase}}}
 }
 

@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -211,6 +212,26 @@ func TestWarnEventOnOwnPod(t *testing.T) {
 	if o := e.InvolvedObject; o.Kind != "Pod" || o.Namespace != "dra-voip-system" || o.Name != "voip-controller-abc" ||
 		e.Type != "Warning" || e.Reason != "WitnessSourceNone" || e.Message != "no Kamailio" || e.Source.Component != "voip-controller" {
 		t.Errorf("event %+v", e)
+	}
+}
+
+func TestWarnEpochEvent(t *testing.T) {
+	cs := fake.NewClientset()
+	k, err := NewKube(&fakeRecords{}, cs.CoreV1(), "dra-voip-system", "voip-controller-abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := &v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re-1", UID: "u1"}}
+	if err := k.WarnEpoch(t.Context(), re, "NotBlockOwner", "m"); err != nil {
+		t.Fatal(err)
+	}
+	evs, err := cs.CoreV1().Events("default").List(t.Context(), metav1.ListOptions{})
+	if err != nil || len(evs.Items) != 1 {
+		t.Fatalf("%v, %v", evs, err)
+	}
+	want := corev1.ObjectReference{APIVersion: "dra.voip/v1alpha1", Kind: "RelayEpoch", Name: "re-1", UID: "u1"}
+	if e := evs.Items[0]; e.InvolvedObject != want || e.Type != "Warning" || e.Reason != "NotBlockOwner" {
+		t.Errorf("event %+v, want a Warning about %+v", e, want)
 	}
 }
 

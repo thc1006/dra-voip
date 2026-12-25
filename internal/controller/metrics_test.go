@@ -51,7 +51,7 @@ func TestAllocationToReady(t *testing.T) {
 	}
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(nil)}}
 	kc := fake.NewClientset(pod, workerA(corev1.ConditionTrue))
-	r := &Registrar{Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: sets,
+	r := &Registrar{Owners: ownedBy("worker-a"), Epochs: &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch("Registrable")}}, Sets: sets,
 		Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{"voip-ns1"}, Log: quiet}
 	n0, sum0 := allocationToReady(t)
 	for i, want := range []uint64{0, 1, 1} {

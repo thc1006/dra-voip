@@ -64,14 +64,17 @@ func runningRelay(t *testing.T, e *env, name string) (string, string) {
 	return objectPath(p), relayStatus(t, e, objectPath(p), false)
 }
 
+// blockName is the name of the block of set id.
+func blockName(id int) string { return fmt.Sprintf("ep-%024d", id) }
+
 // registrable creates, as the dra-voip-node of worker-a, the Registrable
-// RelayEpoch re-<id> of set id and the relay Pod of podUID.
+// RelayEpoch re-<id> of set id, its block and the relay Pod of podUID.
 func registrable(t *testing.T, e *env, id int, podUID string) {
 	t.Helper()
 	node := nodeAs(e, "worker-a")
 	re := record("RelayEpoch", fmt.Sprintf("re-%d", id), "worker-a")
 	spec := re["spec"].(map[string]any)
-	spec["setID"], spec["claimUID"], spec["podUID"] = id, fmt.Sprintf("claim-%d", id), podUID
+	spec["setID"], spec["block"], spec["claimUID"], spec["podUID"] = id, blockName(id), fmt.Sprintf("claim-%d", id), podUID
 	mustCreate(t, node, re)
 	obj := getObject(t, node, objectPath(re))
 	obj["status"] = map[string]any{"node": map[string]any{"phase": "Registrable"}}
@@ -82,16 +85,26 @@ func registrable(t *testing.T, e *env, id int, podUID string) {
 // chart's RBAC and policies: it registers set 1 for the Registrable epoch
 // of a running relay, and makes it a candidate once the relay is Ready.
 // It leaves set 2, whose epoch names a Pod that was created again with
-// another UID, and set 3, whose Pod is being deleted.
+// another UID, and set 3, whose Pod is being deleted. An Event says that
+// the block of set 4's epoch is not worker-a's.
 func TestRegistrar(t *testing.T) {
 	e := startEnv(t)
 	install(t, e, withRelayImage...)
 	admin := kubeadmAdmin(e)
-	for id := 1; id <= 3; id++ {
+	owned := endpointOwnership("worker-a")
+	var blocks []any
+	for id := 1; id <= 4; id++ {
 		sa := setAuthority(fmt.Sprintf("set-%d", id))
 		sa["spec"].(map[string]any)["setID"] = id
 		mustCreate(t, admin, sa)
+		if id < 4 {
+			blocks = append(blocks, map[string]any{"name": blockName(id), "advertisedIP": "192.0.2.10", "mediaFirst": 20000 + 100*id, "mediaLast": 20003 + 100*id,
+				"gateIngress":  map[string]any{"transport": "UDP", "bindIP": "192.0.2.10", "port": 25000 + id},
+				"relayBackend": map[string]any{"transport": "TCP", "bindIP": "127.0.0.1", "port": 26000 + id}, "kamailioSetID": id, "authority": "dra"})
+		}
 	}
+	owned["spec"].(map[string]any)["blocks"] = blocks
+	mustCreate(t, admin, owned)
 	relay1, uid := runningRelay(t, e, "relay-1")
 	registrable(t, e, 1, uid)
 	relay2, old := runningRelay(t, e, "relay-2")
@@ -102,6 +115,7 @@ func TestRegistrar(t *testing.T) {
 	relay3, uid := runningRelay(t, e, "relay-3")
 	allowed(t, admin, http.MethodDelete, relay3, nil)
 	registrable(t, e, 3, uid)
+	registrable(t, e, 4, uid)
 
 	cfg := &rest.Config{Host: e.url, Transport: e.admin.Transport,
 		Impersonate: rest.ImpersonationConfig{UserName: ctlUser, Groups: []string{"system:serviceaccounts"}}}
@@ -113,7 +127,15 @@ func TestRegistrar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	eo, err := kube.NewEO(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := controller.NewKube(eo, kc.CoreV1(), "dra-voip-system", "voip-controller-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +153,7 @@ func TestRegistrar(t *testing.T) {
 		t.Fatal(err)
 	}
 	var log bytes.Buffer
-	r := &controller.Registrar{Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{managed},
+	r := &controller.Registrar{Owners: eo, WarnEpoch: k.WarnEpoch, Epochs: epochs, Sets: sets, Pods: kc.CoreV1(), Nodes: kc.CoreV1(), Namespaces: []string{managed},
 		Log: slog.New(slog.NewTextHandler(&log, nil))}
 	// The context also ends with the test, should a wait below fail.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -148,7 +170,11 @@ func TestRegistrar(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("Run = %v, want it canceled", err)
 	}
-	for _, name := range []string{"set-2", "set-3"} {
+	events, err := adminKC.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{FieldSelector: "reason=NotBlockOwner"})
+	if err != nil || len(events.Items) != 1 || events.Items[0].InvolvedObject.Name != "re-4" {
+		t.Errorf("events NotBlockOwner %+v, %v; want one about re-4", events, err)
+	}
+	for _, name := range []string{"set-2", "set-3", "set-4"} {
 		var s v1alpha1.SetAuthority
 		fromObject(t, getObject(t, admin, objectPath(setAuthority(name))), &s)
 		if s.Spec.Revision != 1 || s.Spec.Registered {
