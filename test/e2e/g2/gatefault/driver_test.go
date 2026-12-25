@@ -212,41 +212,57 @@ capture_stop c.txt`
 	}
 }
 
-// A run that exits while the squatter still waits for the helper's gone
-// file stops it on the node.
-func TestSquatterStoppedOnExit(t *testing.T) {
+// A run that exits while a loop on the node still waits, the squatter for
+// the helper's gone file or arm_new for R's journal directory, stops it.
+func TestNodeLoopStoppedOnExit(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := t.TempDir()
-	script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+	for _, tc := range []struct{ start, log string }{
+		{"squatter; early", "squatter.log"},
+		{"add_relay() { early; }; leaks() { :; }; gatefault() { echo '[]'; }; held_r", "armed-uid"},
+	} {
+		t.Run(tc.log, func(t *testing.T) {
+			out := t.TempDir()
+			script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
 trap drv_exit EXIT
-node_sh() { bash -c "$2"; }
-worker=w uid=u1 backend=2223
-squatter
-for _ in {1..50}; do [[ -s $out/squatter.log ]] && break; sleep 0.1; done
-fail "an early way out"`
-	if b, err := exec.Command("bash", "-c", script, "squatter", repo, out).CombinedOutput(); err == nil || !strings.Contains(string(b), "an early way out") {
-		t.Fatalf("driver = %v, want the fail:\n%s", err, b)
-	}
-	b, err := os.ReadFile(filepath.Join(out, "squatter.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pid int
-	if _, err := fmt.Sscanf(string(b), "# pid %d", &pid); err != nil {
-		t.Fatalf("squatter.log %q: %v", b, err)
-	}
-	tick, deadline := time.NewTicker(10*time.Millisecond), time.After(5*time.Second)
-	defer tick.Stop()
-	for !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-		select {
-		case <-deadline:
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-			t.Fatalf("the squatter %d still waits after the driver exited", pid)
-		case <-tick.C:
-		}
+mkdir "$out/journal"
+# As with ssh or podman exec, the loop is no child of node_sh's caller.
+# Without the return, bash 5.3 runs sh in place of bg's subshell, and
+# stop's pkill -P reaches the loop.
+node_sh() { sh -c 'bash -c "$1" & wait $!' _ "${2//\/var\/lib\/dra-voip\/journal/$out/journal}" || return; }
+early() {
+  for _ in {1..50}; do [[ -s $out/` + tc.log + ` ]] && break; sleep 0.1; done
+  fail "an early way out"
+}
+ns=ns worker=w uid=u1 backend=2223
+` + tc.start
+			cmd := exec.Command("bash", "-c", script, "loop", repo, out)
+			// A loop left running holds cmd's output open until it ends.
+			cmd.WaitDelay = time.Second
+			if b, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(b), "an early way out") {
+				t.Fatalf("driver = %v, want the fail:\n%s", err, b)
+			}
+			b, err := os.ReadFile(filepath.Join(out, tc.log))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pid int
+			if _, err := fmt.Sscanf(string(b), "# pid %d", &pid); err != nil {
+				t.Fatalf("%s %q: %v", tc.log, b, err)
+			}
+			tick, deadline := time.NewTicker(10*time.Millisecond), time.After(5*time.Second)
+			defer tick.Stop()
+			for !exited(pid) {
+				select {
+				case <-deadline:
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+					t.Fatalf("the loop %d still waits after the driver exited", pid)
+				case <-tick.C:
+				}
+			}
+		})
 	}
 }
 
@@ -329,6 +345,58 @@ fail "an early way out"`
 		if exited(pid) {
 			t.Errorf("process %d, not the driver's, was stopped at the exit", pid)
 		}
+	}
+}
+
+// held_r arms the journal directory that Prepare makes once R is added,
+// fails when it was another claim's or could not be written, and disarms
+// what it armed on its way out.
+func TestHeldR(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const faults = `[{"point": "relay/before-child", "file": "/x/release-relay-before-child"}]`
+	for _, tc := range []struct {
+		name, claim, prepare string
+		want                 string // held_r's failure, "" for none
+	}{
+		{name: "R's claim", claim: "u9", prepare: `mkdir "$j/u9"`},
+		{name: "another claim", claim: "u8", prepare: `mkdir "$j/u9"`, want: "claim u9 was armed, not R's"},
+		{name: "faults.json not written", claim: "u9", prepare: `mkdir -p "$out/new/faults.json.tmp"; mv "$out/new" "$j/u9"`,
+			want: "R's journal directory was not armed"},
+		{name: "a failure once R is armed", claim: "u9", want: "an early way out",
+			prepare: `mkdir "$j/u9"; for _ in {1..50}; do [[ -e $j/u9/faults.json ]] && break; sleep 0.1; done; fail "an early way out"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := t.TempDir()
+			script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+trap drv_exit EXIT
+j=$out/journal worker=w ns=ns
+mkdir -p "$j/u1"
+node_sh() { bash -c "${2//\/var\/lib\/dra-voip\/journal/$j}"; }
+leaks() { :; }
+gatefault() { echo '` + faults + `'; }
+add_relay() { ` + tc.prepare + `; }
+claim() { echo '{"metadata": {"uid": "` + tc.claim + `"}}'; }
+await() { [[ $1 == 10 ]] || cp "$j/$uid/faults.json" "$out/seen"; }
+held_r`
+			b, err := exec.Command("bash", "-c", script, "held", repo, out).CombinedOutput()
+			if (err == nil) != (tc.want == "") || !strings.Contains(string(b), tc.want) {
+				t.Errorf("held_r = %v, want failure %q:\n%s", err, tc.want, b)
+			}
+			if tc.want == "" {
+				if b, err := os.ReadFile(filepath.Join(out, "seen")); err != nil || string(b) != faults {
+					t.Errorf("R's faults.json = %q, %v; want %q", b, err, faults)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(out, "journal", "u9", "release-relay-before-child")); err != nil {
+				t.Errorf("the hold is not released: %v", err)
+			}
+			if left, _ := filepath.Glob(filepath.Join(out, "journal", "*", "faults.json")); len(left) != 0 {
+				t.Errorf("held_r left %q", left)
+			}
+		})
 	}
 }
 
