@@ -163,6 +163,7 @@ func TestSetUpVoid(t *testing.T) {
 // unread returns r without its bridge capture.
 func unread(r Run) Run {
 	r.Bridge, r.BridgeStats, r.BridgeStderr = nil, capture.Stats{}, ""
+	r.Unread = map[string]string{"capture/bridge.pcap": "missing or empty"}
 	return r
 }
 

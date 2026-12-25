@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
@@ -51,6 +52,9 @@ type Run struct {
 	// Voids says why the run cannot be judged at all, as when a file of
 	// its evidence is missing. The judges then look at nothing else.
 	Voids []string
+	// Unread says why files of the evidence could not be read, by their
+	// path in the run directory. They void only the checks that read them.
+	Unread map[string]string
 
 	Topology topology.Topology
 	A, B     UA
@@ -177,9 +181,23 @@ func (r Run) onBridge(callID string) []SIPLine {
 	return ls
 }
 
+// unread returns which of names r could not read, and why.
+func (r Run) unread(names ...string) []string {
+	var whys []string
+	for _, n := range names {
+		if why := r.Unread[n]; why != "" {
+			whys = append(whys, n+": "+why)
+		}
+	}
+	return whys
+}
+
 // bridgeLost returns why r's bridge capture may have lost a packet, or ""
 // if it shows none lost.
 func (r Run) bridgeLost() string {
+	if why := r.unread("capture/bridge.pcap", "capture/bridge.stderr"); why != nil {
+		return strings.Join(why, "; ")
+	}
 	captured, err := g0a.TcpdumpStats(r.BridgeStderr)
 	switch st := r.BridgeStats; {
 	case st.Lost() != nil:

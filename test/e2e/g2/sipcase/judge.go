@@ -70,15 +70,16 @@ func judge(args []string, stdout, stderr io.Writer) int {
 }
 
 // readRun reads the run that sipcase kind and its driver left in dir,
-// with the batch of environment env of the approved oracle sha. A file of
-// its evidence that is missing or empty voids the run, and one that does
-// not parse is an error.
+// with the batch of environment env of the approved oracle sha. The
+// Run's Unread names a bridge capture it cannot read. Another file that
+// is missing or empty voids the run, and one that does not parse is an
+// error.
 func readRun(dir, sha, env string) (sip.Run, error) {
 	p, err := oracle.LoadByHash(sha)
 	if err != nil {
 		return sip.Run{}, err
 	}
-	r := sip.Run{Params: p, Journals: map[string][]journal.Record{}}
+	r := sip.Run{Params: p, Journals: map[string][]journal.Record{}, Unread: map[string]string{}}
 	if r.Batch, err = p.Batch(env); err != nil {
 		return sip.Run{}, err
 	}
@@ -96,10 +97,15 @@ func readRun(dir, sha, env string) (sip.Run, error) {
 		errs = append(errs, err)
 	}
 	r.Epochs, r.Quarantines = epochs.Items, bqs.Items
-	r.Bridge, r.BridgeStats, err = capture.ReadUDP(filepath.Join(dir, "capture", "bridge.pcap"))
-	errs = append(errs, err)
-	stderr, serr := os.ReadFile(filepath.Join(dir, "capture", "bridge.stderr"))
-	r.BridgeStderr, errs = string(stderr), append(errs, serr)
+	r.Unread["capture/bridge.pcap"] = unread(dir, "capture/bridge.pcap", func(path string) (err error) {
+		r.Bridge, r.BridgeStats, err = capture.ReadUDP(path)
+		return err
+	})
+	r.Unread["capture/bridge.stderr"] = unread(dir, "capture/bridge.stderr", func(path string) error {
+		b, err := os.ReadFile(path)
+		r.BridgeStderr = string(b)
+		return err
+	})
 	for _, relay := range r.Topology.Relays {
 		path := filepath.Join(dir, "journals", relay.Name+".journal")
 		// A relay that took no call may have no journal.
@@ -124,10 +130,23 @@ func kept(path string) bool {
 	return err == nil && st.Size() > 0
 }
 
+// unread returns why file name of dir cannot be read: it is missing or
+// empty, or read fails on it; else "".
+func unread(dir, name string, read func(path string) error) string {
+	path := filepath.Join(dir, name)
+	if !kept(path) {
+		return "missing or empty"
+	}
+	if err := read(path); err != nil {
+		return g0a.MaskText(dir, err.Error())
+	}
+	return ""
+}
+
 // missing returns why the run in dir is void: each file that every run
 // needs and that dir lacks or has empty.
 func missing(dir string) []string {
-	names := []string{"topology.json", "relayepochs.json", "blockquarantines.json", "capture/bridge.pcap", "capture/bridge.stderr"}
+	names := []string{"topology.json", "relayepochs.json", "blockquarantines.json"}
 	// A UA that sent or got no RTP has an empty rtp-out.tsv or rtp-in.tsv.
 	for _, ua := range []string{"ua-a", "ua-b"} {
 		for _, f := range []string{"exit-status", "sip.log", "recv.wav"} {

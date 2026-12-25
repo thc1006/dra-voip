@@ -402,6 +402,12 @@ func TestNG13Unread(t *testing.T) {
 			t.Errorf("%s: NG13 %s, want %s: %q", tc.name, got, tc.want, obs)
 		}
 	}
+	obs, _ := NG13(unread(r))
+	for _, o := range obs {
+		if !strings.Contains(fmt.Sprint(o.Reasons), "capture/bridge.pcap: missing or empty") {
+			t.Errorf("no capture: %s %q, want the missing file named", o.Kind, o.Reasons)
+		}
+	}
 }
 
 func TestNG13Lost(t *testing.T) {
