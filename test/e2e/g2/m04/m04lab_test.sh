@@ -125,6 +125,12 @@ rm "$T/g0run.pid"
 printf '#!/bin/sh\necho $$ >"%s/g0run.pid"\ntrap "" TERM\nfor _ in $(seq 600); do sleep 0.1; done\n' "$T" >"$T/stage/bin/g0run"
 PATH=$T/bin:$PATH M04_STOP_SECONDS=1 m04lab "$T/stage" "$T/killed"
 g=$(cat "$T/g0run.pid" 2>/dev/null || true)
+# The killed g0run stays a zombie until a subreaper or init reaps it,
+# which can come after m04lab.sh has exited.
+for _ in $(seq 50); do
+  kill -0 "$g" 2>/dev/null || break
+  sleep 0.1
+done
 if ((rc != 1)) || ! grep -q 'call A did not stop in 1 s; killed' "$T/killed/steps.txt" || [[ -z $g ]] || kill -0 "$g" 2>/dev/null; then
   fail "a g0run that ignores SIGTERM: exit $rc, g0run ${g:-not started}, $(cat "$T/out")"
   [[ -z $g ]] || kill -KILL "$g" 2>/dev/null || true
