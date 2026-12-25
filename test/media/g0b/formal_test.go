@@ -35,7 +35,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/evidence"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/g2"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -226,6 +228,61 @@ func TestJudgeFormalTwice(t *testing.T) {
 		if _, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained}, files, nil); err != nil {
 			t.Errorf("judgment %d: %v", i+1, err)
 		}
+	}
+}
+
+// A formal M01 run whose call had no RTCP from the relay to ua-b fails,
+// or is INVALID when the capture lost packets, and so is the M02 run made
+// from it.
+func TestJudgeFormalRTCPMissing(t *testing.T) {
+	for _, tc := range []struct {
+		health evidence.Health
+		want   runjson.VerdictValue
+		reason runjson.Reason
+	}{
+		{evidence.Health{ReadyOK: true, StopOK: true, DropsOK: true}, "FAIL", "content/rtcp-missing: tap-lm-ua-1: no RTCP from 10.77.0.11 to 10.77.0.22"},
+		{evidence.Health{ReadyOK: true, StopOK: true, Reasons: []string{"observation-requirement/capture-drops: 1 dropped"}}, "INVALID", "observation-requirement/capture-drops: 1 dropped"},
+	} {
+		dir := formalDir(t, "", "{}", 0)
+		addRTCPLegs(tc.health)
+		m01, err := JudgeFormal(dir, oracle.Params{}, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m02, err := g2.M02(m01)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range []runjson.Run{m01, m02} {
+			if r.Verdict.Value != tc.want || !slices.Equal(r.Verdict.Reasons, []runjson.Reason{tc.reason}) {
+				t.Errorf("%s: verdict %+v, want %s with %q", r.CaseID, *r.Verdict, tc.want, tc.reason)
+			}
+		}
+	}
+}
+
+// addRTCPLegs has analyzeRun add RTCPLegs' judgments of a call without
+// RTCP from the relay to ua-b, at a capture point of health h.
+func addRTCPLegs(h evidence.Health) {
+	analyze := analyzeRun
+	analyzeRun = func(in offline.Input) (offline.Result, error) {
+		a, b, relay := netip.MustParseAddr("10.77.0.21"), netip.MustParseAddr("10.77.0.22"), netip.MustParseAddr("10.77.0.11")
+		party := func(ip netip.Addr) judge.Endpoint { return judge.Endpoint{RTP: netip.AddrPortFrom(ip, 4000)} }
+		var rtcp []capture.UDP
+		for _, l := range [][2]netip.Addr{{a, relay}, {relay, a}, {b, relay}} {
+			rtcp = append(rtcp, capture.UDP{Src: netip.AddrPortFrom(l[0], 4001), Dst: netip.AddrPortFrom(l[1], 4001)})
+		}
+		from := time.Date(2026, 12, 10, 8, 0, 5, 0, time.UTC)
+		js := judge.RTCPLegs(judge.Direction{CallID: "e2f3a4@ua-a", From: "ua-a", To: "ua-b"},
+			judge.Legs{Caller: party(a), Callee: party(b), RelayForCaller: party(relay), RelayForCallee: party(relay)},
+			[]judge.RTCPPoint{{Point: judge.Point{ID: "tap-lm-ua-1", Health: h,
+				Need: judge.Interval{From: from, To: from.Add(110 * time.Second)}}, RTCP: rtcp}})
+		for i := range js {
+			js[i].ID = fmt.Sprintf("%s-1", js[i].Kind)
+		}
+		res, err := analyze(in)
+		res.Seen.Judgments = append(res.Seen.Judgments, js...)
+		return res, err
 	}
 }
 
