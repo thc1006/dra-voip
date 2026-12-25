@@ -968,8 +968,8 @@ func TestG2CallStateReleased(t *testing.T) {
 		}
 		c.send("BYE", "")
 	}
-	// tm keeps a transaction wt_timer, 32 s, after its final reply, and rst
-	// a restore's mark 64 s.
+	// tm keeps a transaction for wt_timer after its final reply, and rst a
+	// restore's mark for its autoexpire.
 	for deadline := time.Now().Add(120 * time.Second); ; time.Sleep(time.Second) { //nolint:forbidigo // poll interval
 		now, err := left()
 		if maps.Equal(now, left0) {
