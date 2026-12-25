@@ -162,10 +162,23 @@ func TestDropRowsReloadFails(t *testing.T) {
 }
 
 // The member of an available set stays while no SetAuthority has its set,
-// and goes once another member has it.
+// for the calls it carries, but takes no new one. It goes once another
+// member has the set, which takes over nothing of it.
 func TestDropRowsAvailable(t *testing.T) {
 	e, ctl, api := applier(t)
-	if err := e.reconcile(t.Context()); err != nil {
+	api.set.Spec.Candidate = true
+	if err := e.reconcile(t.Context()); err != nil || ctl.tables["cand"]["sets"] != "7" {
+		t.Fatalf("reconcile: %v, cand %q; want set 7 a candidate", err, ctl.tables["cand"])
+	}
+	r, err := e.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Ends = map[int32]End{7: {Status: v1alpha1.EndCallsStatus{Result: "InProgress"}}}
+	e.mu.Lock()
+	err = e.save(r)
+	e.mu.Unlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	delete(api.sets, "set-7")
@@ -174,13 +187,28 @@ func TestDropRowsAvailable(t *testing.T) {
 			t.Fatalf("reconcile: %v, Kamailio %+v; want set 7's member enabled", err, ctl.nodes)
 		}
 	}
+	if got := ctl.tables["cand"]["sets"]; got != "" {
+		t.Errorf("candidates %q without a SetAuthority, want none", got)
+	}
 	api.sets["set-7"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
-		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: second8, Revision: 5}}
-	for range 2 {
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: second8, Revision: 1}}
+	ctl.hook = func() {
+		if slices.ContainsFunc(ctl.nodes, func(n Row) bool { return n.URL == member7 && !n.Disabled }) &&
+			slices.ContainsFunc(ctl.nodes, func(n Row) bool { return n.URL == second8 }) {
+			t.Errorf("Kamailio %+v, want one member of set 7", ctl.nodes)
+		}
+	}
+	for range 3 {
 		_ = e.reconcile(t.Context())
 	}
-	if want := []Row{{SetID: 7, URL: second8, Disabled: true}}; !slices.Equal(ctl.db.rows, want) || len(ctl.nodes) != 1 || ctl.nodes[0].URL != second8 {
-		t.Errorf("rows %+v, Kamailio %+v; want %+v alone", ctl.db.rows, ctl.nodes, want)
+	r, _ = e.Load()
+	if _, ok := r.Ends[7]; ok {
+		t.Errorf("record %+v, want no end of calls of set 7", r.Ends)
+	}
+	if _, ok := r.Sets[7]; ok || !slices.Equal(ctl.db.rows, []Row{{SetID: 7, URL: second8, Disabled: true}}) ||
+		!slices.Equal(ctl.nodes, []Row{{SetID: 7, URL: second8, Disabled: true}}) || api.sets["set-7"].Status.ReadBack != "Matched" {
+		t.Errorf("rows %+v, Kamailio %+v, record %+v, status %+v; want %s alone, disabled, acknowledged, not in the record",
+			ctl.db.rows, ctl.nodes, r.Sets, api.sets["set-7"].Status, second8)
 	}
 }
 

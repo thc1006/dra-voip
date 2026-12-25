@@ -108,9 +108,10 @@ func (e *Executor) writeRows(ctx context.Context, r Record, old []Row, list []v1
 // SetAuthority of list has the set and member of, if the last call missed
 // it too, and reloads Kamailio, which then has the member no more. nodes
 // is what Kamailio lists: it may still have a member whose row is gone.
-// The row of an available set stays while no SetAuthority has its set.
-// Unless every row is removed and written it does not reload. It reports
-// whether it tried to.
+// The row of an available set stays while no SetAuthority has its set, so
+// that its calls go on, but the set is no candidate any more. Unless every
+// row is removed and written it does not reload. It reports whether it
+// tried to.
 func (e *Executor) dropRows(ctx context.Context, r Record, missed map[Row]bool, rows []Row, nodes []node, list []v1alpha1.SetAuthority) (bool, error) {
 	if r.TermBehind {
 		return false, nil
@@ -123,8 +124,7 @@ func (e *Executor) dropRows(ctx context.Context, r Record, missed map[Row]bool, 
 	for _, sa := range list {
 		listed[Row{SetID: sa.Spec.SetID, URL: sa.Spec.Member}], ids[sa.Spec.SetID] = true, true
 	}
-	var stays error
-	var drop []Row
+	var gone, drop []Row
 	e.unlisted = map[Row]bool{}
 	for _, row := range rows {
 		row.Disabled = false
@@ -132,21 +132,34 @@ func (e *Executor) dropRows(ctx context.Context, r Record, missed map[Row]bool, 
 			continue
 		}
 		e.unlisted[row] = true
-		switch {
-		case !missed[row]:
-		case !ids[row.SetID] && available(r, row.SetID, row.URL):
-			stays = errors.Join(stays, fmt.Errorf("set %d is available and has no SetAuthority", row.SetID))
-		default:
-			drop = append(drop, row)
+		if missed[row] {
+			gone = append(gone, row)
 		}
 	}
-	if len(drop) == 0 {
-		return false, stays
+	if len(gone) == 0 {
+		return false, nil
 	}
 	// After a restore of the API server's data, the list may lack sets.
 	ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
 	if err != nil || r.behind(ct) {
-		return false, errors.Join(stays, err)
+		return false, err
+	}
+	var stays error
+	for _, row := range gone {
+		keep := !ids[row.SetID] && available(r, row.SetID, row.URL)
+		if applied(r, row.SetID).Member == row.URL {
+			if err := e.forget(ctx, &r, row.SetID, keep); err != nil {
+				return false, errors.Join(stays, err)
+			}
+		}
+		if keep {
+			stays = errors.Join(stays, fmt.Errorf("set %d is available and has no SetAuthority", row.SetID))
+			continue
+		}
+		drop = append(drop, row)
+	}
+	if len(drop) == 0 {
+		return false, stays
 	}
 	for _, row := range drop {
 		err = errors.Join(err, e.db.Delete(ctx, row))
@@ -212,6 +225,24 @@ func applied(r Record, id int32) v1alpha1.SetAuthoritySpec {
 	var s v1alpha1.SetAuthoritySpec
 	_ = json.Unmarshal([]byte(r.Sets[id].Content), &s)
 	return s
+}
+
+// forget takes set id, whose SetAuthority is gone, out of the candidates,
+// and unless it stays removes what the record has of it, which the set's
+// next SetAuthority must not take over.
+func (e *Executor) forget(ctx context.Context, r *Record, id int32, stays bool) error {
+	old, prev := r.Sets[id], applied(*r, id)
+	if old.Candidate || old.Pending {
+		if err := e.withdraw(ctx, r, id, old, prev); err != nil {
+			return err
+		}
+	}
+	if stays {
+		return nil
+	}
+	delete(r.Sets, id)
+	delete(r.Ends, id)
+	return e.save(*r)
 }
 
 // available reports whether the state the executor applied to set id, at
