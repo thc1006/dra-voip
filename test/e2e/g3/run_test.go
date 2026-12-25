@@ -124,6 +124,24 @@ func TestRunnerRun(t *testing.T) {
 	}
 }
 
+// With StopFailed the variants after a failed one do not run.
+func TestRunnerStopFailed(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		root, dir := t.TempDir(), filepath.Join(t.TempDir(), "T00")
+		c := fakeCase(t, root)
+		c.Variants[0].Env, c.Variants[1].Env = []string{"SEEN=x"}, []string{"SEEN=x"}
+		rn := &Runner{Root: root, Head: "c0ffee", Look: recordAll, StopFailed: stop}
+		a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one", "two"}, Purpose: "check", Environment: "lab"}
+		sum, err := rn.Run(t.Context(), c, a, 5, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := map[bool]int{false: 2, true: 1}[stop]; sum.Verdict != "FAIL" || len(sum.Variants) != want {
+			t.Errorf("StopFailed %v: %s with variants %+v, want FAIL with %d", stop, sum.Verdict, sum.Variants, want)
+		}
+	}
+}
+
 // A variant with its own driver runs that one in place of the case's.
 func TestRunnerVariantDriver(t *testing.T) {
 	root, dir := t.TempDir(), filepath.Join(t.TempDir(), "T00")

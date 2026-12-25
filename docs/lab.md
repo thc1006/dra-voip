@@ -351,7 +351,10 @@ LAB_HOST=<lab-host> hack/lab/lab.sh run down
 `revert` forces each VM off, reverts it to `dravoip-base` and starts the lab once all five
 are reverted. It then loads the lab's nftables table again, which the snapshots do not
 hold, compares the cluster's health with the snapshot's and clears a needs-revert mark.
-The G0b suites and the G1 lab run revert by themselves.
+The G0b suites and the G1 lab run revert by themselves. So does the G3 runner,
+except after a check with `-keep-failed` that is not PASS: it then prints the revert command,
+and no G3 attempt starts until the lab is reverted. d11.sh does not read the mark and reverts
+a kept lab.
 
 `rebuild` starts from the whole running lab of the current build, and with `-times N`
 runs N cycles of `down`, a check that nothing of the lab is left, `up` and the base

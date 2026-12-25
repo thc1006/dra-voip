@@ -90,7 +90,8 @@ type Variant struct {
 // to end before the driver is killed. Look, if set, runs after each
 // driver and records in r what the run ran on. An error of Setup or Look
 // voids the run. Files, if set, gives each driver its open files from fd
-// 3 on, such as the lab lock.
+// 3 on, such as the lab lock. With StopFailed no variant runs after one
+// that is not PASS, so that the cluster stays as that one left it.
 type Runner struct {
 	Root, Head string
 	Env        []string
@@ -98,6 +99,7 @@ type Runner struct {
 	Setup      func(ctx context.Context, r *g1.VariantRun, dir string) error
 	Look       func(ctx context.Context, r *g1.VariantRun, dir string) error
 	Files      func() []*os.File
+	StopFailed bool
 }
 
 // Run runs attempt a of c in dir: the plan of a's variants, each one's run
@@ -123,6 +125,7 @@ func (rn *Runner) Run(ctx context.Context, c Case, a g1.Attempt, seed uint64, di
 	var errs []error
 	// The attempts of the cases in Also, and the runs they have.
 	also, alsoFiles := map[string]g1.Attempt{}, map[string][]string{}
+	stopped := false
 	for _, v := range a.Variants {
 		i := slices.IndexFunc(c.Variants, func(cv Variant) bool { return cv.Name == v })
 		for _, x := range c.Variants[i].Also {
@@ -134,7 +137,11 @@ func (rn *Runner) Run(ctx context.Context, c Case, a g1.Attempt, seed uint64, di
 			ax.Variants = append(ax.Variants, v)
 			also[x] = ax
 		}
+		if stopped {
+			continue
+		}
 		base, err := rn.variant(ctx, c, c.Variants[i], a.Start(v, s, rn.Head), filepath.Join(dir, v))
+		stopped = rn.StopFailed && (err != nil || base.Verdict.Value != "PASS")
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s variant %q: %w", c.ID, v, err))
 			continue
@@ -159,7 +166,7 @@ func (rn *Runner) Run(ctx context.Context, c Case, a g1.Attempt, seed uint64, di
 
 // variant runs v of c with the driver in dir, judges what it left and
 // writes r there as run.json. It returns r as the runner made it, before
-// c's judge.
+// c's judge, with the verdict of that judge.
 func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRun, dir string) (g1.VariantRun, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return r, err
@@ -205,7 +212,7 @@ func (rn *Runner) variant(ctx context.Context, c Case, v Variant, r g1.VariantRu
 		return base, err
 	}
 	r.End = time.Now().UTC()
-	base.End = r.End
+	base.End, base.Verdict = r.End, r.Verdict
 	return base, r.Write(dir)
 }
 

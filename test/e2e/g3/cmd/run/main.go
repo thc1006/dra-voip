@@ -23,9 +23,12 @@ limitations under the License.
 //
 // Usage: run -env=kind -evidence=EVIDENCE [-series=S -attempt=N -seed=SEED] CASE [VARIANT...]
 //
-//	run -env=lab -stage=STAGE -evidence=EVIDENCE [-lab-state=DIR -dry-run] [-series=S -attempt=N -seed=SEED -purpose=check|formal] CASE [VARIANT...]
+//	run -env=lab -stage=STAGE -evidence=EVIDENCE [-lab-state=DIR -dry-run -keep-failed] [-series=S -attempt=N -seed=SEED -purpose=check|formal] CASE [VARIANT...]
 //
 // A formal attempt runs on the lab only, and all the case's variants.
+// With -keep-failed a check on the lab stops at the first variant that is
+// not PASS and does not revert the lab, and no attempt starts until
+// labctl revert has run.
 package main
 
 import (
@@ -137,6 +140,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	stage := fs.String("stage", "", "on the lab, the stage hack/lab/g3.sh installs from")
 	labState := fs.String("lab-state", "", "on the lab, labctl's state directory; LAB_STATE or ~/dra-voip-lab by default")
 	dry := fs.Bool("dry-run", false, "on the lab, print each step instead of running it")
+	keepFailed := fs.Bool("keep-failed", false, "on the lab, stop a check at the first variant that is not PASS and do not revert the lab")
 	evidence := fs.String("evidence", "", "the evidence directory")
 	series := fs.Int("series", 1, "the series of three attempts")
 	attempt := fs.Int("attempt", 1, "the attempt of the series, 1 to 3")
@@ -156,7 +160,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if !kindCase && !labCase || *evidence == "" || *purpose != "formal" && *purpose != "check" {
 		_, _ = fmt.Fprintln(stderr, "usage: run -env=kind|lab -evidence=DIR [-series=S -attempt=N -seed=SEED -purpose=check|formal]"+
-			" [-stage=STAGE -lab-state=DIR -dry-run] CASE [VARIANT...]")
+			" [-stage=STAGE -lab-state=DIR -dry-run -keep-failed] CASE [VARIANT...]")
+		return 2
+	}
+	if *keepFailed && (!labCase || *purpose == "formal") {
+		_, _ = fmt.Fprintln(stderr, "-keep-failed is for a check on the lab")
 		return 2
 	}
 	// The drivers and g3.sh run in the repository, not here.
@@ -195,10 +203,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		l := newLabRun(rn.Root, state, *stage, c)
-		l.formal = *purpose == "formal"
+		l.formal, l.keepFailed = *purpose == "formal", *keepFailed
 		if *dry {
 			l.dry = stdout
 			return status(g1.Summary{Verdict: "PASS"}, dryRun(ctx, l, c, a, *seed, dir))
+		}
+		if err := l.kept(); err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 1
 		}
 		// A formal attempt that cannot be valid writes no plan.
 		if l.formal {
@@ -214,8 +226,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		rn.Env = []string{"KUBECONFIG=" + kc, "LAB_STATE=" + l.state, "STAGE=" + l.stage}
 		rn.Setup, rn.Look, rn.Files = l.setup, l.look, l.files
+		rn.StopFailed = l.keepFailed
 		sum, err := rn.Run(ctx, c, a, *seed, dir)
-		err = errors.Join(err, l.end(ctx, dir))
+		err = errors.Join(err, l.finish(ctx, stdout, dir, status(sum, err) != 0))
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
 		}
