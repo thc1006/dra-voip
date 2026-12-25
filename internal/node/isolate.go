@@ -24,6 +24,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -255,6 +257,30 @@ func (n *Node) isolateRow(ctx context.Context, eo *v1alpha1.EndpointOwnership, b
 	// Row 9 is not judged again below row 4, so a holder that could not
 	// be read does not hold back its conflict.
 	return errors.Join(err, n.addConflict(ctx, incarnation, isolated[row]))
+}
+
+// addRefusal adds row 3's conflict to record eo, unless this start
+// isolated the record's blocks, a start of this boot added one for the
+// same last owner, and the record still holds that ForeignMachine conflict
+// of this machine and boot, acknowledged or not. A note in the run
+// directory names that owner.
+func (n *Node) addRefusal(ctx context.Context, eo *v1alpha1.EndpointOwnership, isolatedNow bool) error {
+	o := eo.Spec.Owners[len(eo.Spec.Owners)-1]
+	if n.Ledger.Mirror == "" {
+		return n.addConflict(ctx, o.Incarnation, isolated[3])
+	}
+	note := filepath.Join(n.Ledger.Mirror, eo.Name+".refused")
+	line := fmt.Sprintf("v1 %s %d\n", o.MachineUUID, o.Incarnation)
+	b, err := os.ReadFile(note)
+	if isolatedNow && err == nil && string(b) == line && slices.ContainsFunc(eo.Status.Conflicts, func(c v1alpha1.Conflict) bool {
+		return c.MachineUUID == n.Reconcile.MachineUUID && c.BootNonce == n.Reconcile.BootNonce.String() && c.Reason == isolated[3]
+	}) {
+		return nil
+	}
+	if err := n.addConflict(ctx, o.Incarnation, isolated[3]); err != nil {
+		return err
+	}
+	return os.WriteFile(note, []byte(line), 0o600)
 }
 
 // addConflict appends a conflict of this machine and boot for reason to
