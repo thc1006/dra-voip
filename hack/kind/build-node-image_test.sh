@@ -171,7 +171,7 @@ no_output() { [[ ! -e $tmp/out/node-image.json && ! -e $tmp/out/$archive ]]; }
 field() { [[ $(jq -r "$1" "$tmp/out/node-image.json") == "$2" ]]; }
 kind_tmpdir() { cat "$tmp/log/kind.tmpdir"; }
 built() { sed -n 's/.* --image \([^ ]*\) .*/\1/p' "$tmp/log/kind"; }
-not_called() { ! grep -q -- "$2" "$tmp/log/$1"; }
+not_called() { [[ -s $tmp/log/$1 ]] && ! grep -q -- "$2" "$tmp/log/$1"; }
 not_alive() { ! kill -0 "$1" 2>/dev/null; }
 # refused NAME MESSAGE: the run failed with MESSAGE and left nothing behind.
 refused() {

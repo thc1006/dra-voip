@@ -45,7 +45,7 @@ detail() { echo "rc=$rc"; printf '%s\n' "$err"; }
 has() { grep -qF -- "$1" <<<"$err"; }
 field() { jq -r ".$2" "$1"; } # RECORD FIELD
 sha() { sha256sum <"$1" | cut -d' ' -f1; }
-no_vcs() { ! grep -q vcs "$1"; }
+no_vcs() { [[ -s $1 ]] && ! grep -q vcs "$1"; }
 
 # commit FILE CONTENT: writes FILE in the repository and commits it.
 commit() {
