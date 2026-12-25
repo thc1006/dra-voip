@@ -534,7 +534,8 @@ func (o labOps) runPods(ctx context.Context) ([]runPod, []string) {
 }
 
 // call starts the UAs of the run's calls, the callees first, each in
-// podman on its VM, does the item's timed steps after c's connect, waits
+// podman on its VM, does the item's timed steps after c's connect, or
+// after the second call's when startApart placed it, waits
 // for the 200 to each caller's BYE in the bridge capture, and quits the
 // UAs, or waits for a callee its wrapper kills, until each exits; it
 // returns the end of c. Before the UAs it starts what the steps need:
@@ -613,20 +614,32 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		}
 	}
 	want := o.pjsuaDigest()
-	for _, ua := range uas {
+	start := func(ua uaRun) error {
 		vm, err := o.d.Lab.HostOf(ua.name)
 		if err != nil {
-			return time.Time{}, err
+			return err
 		}
 		if err := o.d.Sleep(ctx, ua.after); err != nil {
-			return time.Time{}, err
+			return err
 		}
-		if err := startUA(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), rc.Dir, ua, want); err != nil {
-			return time.Time{}, err
-		}
+		return startUA(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), rc.Dir, ua, want)
 	}
 	pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
-	callee, _ := t.UA(c.Callee)
+	counted := c // the timed steps count from its connect
+	if o.d.G2 && rc.Item.apart() {
+		calls := rc.Item.calls(c)
+		if err := o.startApart(ctx, rc, calls, uas, pcap, start); err != nil {
+			return time.Time{}, err
+		}
+		counted = calls[1]
+	} else {
+		for _, ua := range uas {
+			if err := start(ua); err != nil {
+				return time.Time{}, err
+			}
+		}
+	}
+	callee, _ := t.UA(counted.Callee)
 	connect := func(ctx context.Context) (time.Time, error) {
 		return g0a.WaitConnect(ctx, pcap, netip.AddrPortFrom(callee.IP, t.SIPPort), ended, 30*time.Second)
 	}

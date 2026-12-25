@@ -98,26 +98,40 @@ func TestChooseRelayOfEachCall(t *testing.T) {
 	}
 }
 
+// offered is ua's INVITE of call id and its offer, which relay r of gt
+// takes.
+func offered(t *testing.T, gt topology.Topology, ua, id string, r topology.Relay) []capture.UDP {
+	t.Helper()
+	caller, err := gt.UA(ua)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kam := netip.AddrPortFrom(gt.Kamailio.IP, gt.SIPPort)
+	src, gate := netip.AddrPortFrom(caller.IP, gt.SIPPort), netip.AddrPortFrom(r.IP, r.NGPort)
+	invite := fmt.Sprintf("INVITE sip:x@%s SIP/2.0\r\nVia: SIP/2.0/UDP %s;branch=z9hG4bK%s\r\nFrom: <sip:%s@x>;tag=f\r\nTo: <sip:x@x>\r\nCall-ID: %s\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n",
+		kam, src, id, ua, id)
+	return []capture.UDP{{Src: src, Dst: kam, Payload: []byte(invite)},
+		{Src: kam, Dst: gate, Payload: fmt.Appendf(nil, "%s d7:call-id%d:%s7:command5:offere", id, len(id), id)},
+		{Src: gate, Dst: kam, Payload: []byte(id + " d6:result2:oke")}}
+}
+
+// response is Kamailio's response with status, under To tag tag, to ua's
+// INVITE of call id.
+func response(t *testing.T, gt topology.Topology, ua, id, status, tag string) capture.UDP {
+	t.Helper()
+	caller, err := gt.UA(ua)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return capture.UDP{Src: netip.AddrPortFrom(gt.Kamailio.IP, gt.SIPPort), Dst: netip.AddrPortFrom(caller.IP, gt.SIPPort),
+		Payload: fmt.Appendf(nil, "SIP/2.0 %s\r\nFrom: <sip:%s@x>;tag=f\r\nTo: <sip:x@x>;tag=%s\r\nCall-ID: %s\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n", status, ua, tag, id)}
+}
+
 // In M20 stop-relay ua-c's call has its own relay, which may be any,
 // whatever set the run gave ua-c.
 func TestChooseRelayPerCall(t *testing.T) {
-	ng := func(src, dst netip.AddrPort, cookie, dict string) capture.UDP {
-		return capture.UDP{Src: src, Dst: dst, Payload: []byte(cookie + " " + dict)}
-	}
 	gt := g2Topology()
 	gt.Sets["ua-c"] = 390960
-	kam := netip.AddrPortFrom(gt.Kamailio.IP, gt.SIPPort)
-	call := func(ua string, r topology.Relay) []capture.UDP {
-		caller, err := gt.UA(ua)
-		if err != nil {
-			t.Fatal(err)
-		}
-		src, gate := netip.AddrPortFrom(caller.IP, gt.SIPPort), netip.AddrPortFrom(r.IP, r.NGPort)
-		invite := fmt.Sprintf("INVITE sip:x@%s SIP/2.0\r\nVia: SIP/2.0/UDP %s;branch=z9hG4bK%s\r\nFrom: <sip:%s@x>;tag=f\r\nTo: <sip:x@x>\r\nCall-ID: %s\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n",
-			kam, src, ua, ua, ua)
-		return []capture.UDP{{Src: src, Dst: kam, Payload: []byte(invite)},
-			ng(kam, gate, ua, "d7:call-id4:"+ua+"7:command5:offere"), ng(gate, kam, ua, "d6:result2:oke")}
-	}
 	item := &Item{Item: baseline.Item{CaseID: "M20", Variant: "stop-relay"}}
 	for _, a := range gt.Relays {
 		for _, c := range gt.Relays {
@@ -125,7 +139,7 @@ func TestChooseRelayPerCall(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(rc.Dir, "capture"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			pcaptest.WriteUDP(t, filepath.Join(rc.Dir, "capture/bridge.pcap"), slices.Concat(call("ua-a", a), call("ua-c", c)))
+			pcaptest.WriteUDP(t, filepath.Join(rc.Dir, "capture/bridge.pcap"), slices.Concat(offered(t, gt, "ua-a", "ua-a", a), offered(t, gt, "ua-c", "ua-c", c)))
 			err := labOps{Deps{Topology: gt, G2: true}}.chooseRelay(rc, m01)
 			got, ok, rerr := runTopology(rc.Dir)
 			if err != nil || rerr != nil || !ok || got.Sets["ua-a"] != a.SetID || got.Sets["ua-c"] != c.SetID {
