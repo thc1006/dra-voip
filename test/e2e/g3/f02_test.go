@@ -586,6 +586,12 @@ func TestF02RecordNotWhole(t *testing.T) {
 // and a grant in the record still fails it.
 func TestF02DriverRecord(t *testing.T) {
 	const lockAt, grantAt, refusedAt = 1, 2, 3 // in the record
+	// lateGrant has a call in the window and a grant after it.
+	lateGrant := func(c *Cut) {
+		c.Record = slices.Insert(slices.Delete(c.Record, grantAt, grantAt+1), refusedAt, event(t, 0, 21*time.Minute, "prepare", map[string][]string{"claims": {"ct"}}))
+		c.Record = append(c.Record, event(t, 0, 26*time.Minute, "prepare-result", map[string]string{"claim": "ct", "cdiID": "dra.voip/block=b1"}))
+		numbered(c.Record)
+	}
 	for _, tt := range []struct {
 		name   string
 		change func(*Cut)
@@ -600,6 +606,8 @@ func TestF02DriverRecord(t *testing.T) {
 			numbered(c.Record)
 			c.Record[len(c.Record)-1].Seq++
 		}, "holds"},
+		{"called in the window, granted after it", lateGrant, "fail"},
+		{"called in the window, a gap before a grant after it", func(c *Cut) { lateGrant(c); c.Record[len(c.Record)-1].Seq++ }, "void"},
 		{"only a second process, from after the grant", func(c *Cut) {
 			c.Record = c.Record[refusedAt:]
 			for i := range c.Record {
@@ -628,6 +636,7 @@ func TestF02DriverLayer(t *testing.T) {
 	// granted is relay-a's own Prepare result, which the judge must not
 	// take for f02-target's.
 	granted := event(t, 2, 2*time.Minute, "prepare-result", map[string]string{"claim": "ca", "cdiID": "dra.voip/block=b1"})
+	called := event(t, 0, 21*time.Minute+10*time.Second, "prepare", map[string][]string{"claims": {"cb", "ct"}})
 	// late is a run of variant in which kubelet ended relay-a at the
 	// release, at 21m30s, before it sent f02-target's first Prepare.
 	late := func(variant string) func(*Cut) {
@@ -678,6 +687,25 @@ func TestF02DriverLayer(t *testing.T) {
 		{name: "first Prepare after the release, pod", change: late("pod"), want: "holds", note: "not executed in this cluster variant"},
 		{name: "first Prepare after the release, node-deleted", change: late("node-deleted"), want: "holds", note: "not executed in this cluster variant"},
 		{name: "first Prepare after the release, claim", change: late("claim"), want: "void"},
+		{name: "refused, then called without a result", change: func(c *Cut) { c.Record = slices.Insert(c.Record, 3, called) }, want: "void"},
+		{name: "called in the window, no result, node-deleted", change: func(c *Cut) {
+			late("node-deleted")(c)
+			c.Record = slices.Insert(c.Record[:3], 2, called)
+		}, want: "void"},
+		{name: "called in the window, refused after it, node-deleted", change: func(c *Cut) {
+			late("node-deleted")(c)
+			c.Record = slices.Insert(c.Record, 2, called)
+		}, want: "holds"},
+		{name: "called in the window, granted after it, node-deleted", change: func(c *Cut) {
+			late("node-deleted")(c)
+			c.Record = append(slices.Insert(c.Record[:3], 2, called), result(9, 26*time.Minute, "cdiID", "dra.voip/block=b1"))
+		}, want: "fail"},
+		{name: "called after the window, granted, node-deleted", change: func(c *Cut) {
+			late("node-deleted")(c)
+			later := called
+			later.Realtime = t0.Add(26 * time.Minute).UnixNano()
+			c.Record = append(c.Record[:3], later, result(9, 26*time.Minute, "cdiID", "dra.voip/block=b1"))
+		}, want: "holds", note: "not executed in this cluster variant"},
 		{name: "f02-target started in the window, first Prepare after the release, cut", change: func(c *Cut) {
 			late("cut")(c)
 			c.Pods = append(c.Pods, target(21*time.Minute))

@@ -728,7 +728,8 @@ func blockRefusal(err string) bool {
 // no container of f02-target started. A first refusal for another
 // reason voids it; a grant after the window is accepted. In the variants
 // where kubelet may end relay-a first, a first result after the window
-// that is BlockHeld by relay-a's claim counts as the refusal. Events that
+// that is BlockHeld by relay-a's claim counts as the refusal. A Prepare
+// belongs to the window by its call or by its result. Events that
 // the record lacks void it from the cut on, also while relay-a still ran.
 func DriverLayer(kind string, c Cut) g1.Observation {
 	start, _, end, voids := c.window()
@@ -738,11 +739,28 @@ func DriverLayer(kind string, c Cut) g1.Observation {
 	cutVoids := len(voids)
 	var fails []string
 	n, inWindow := 0, 0
+	called, prev := map[string]uint64{}, map[string]uint64{} // by process, its Prepare of the window without a result and its last event
+	noResult := func(seq uint64) {
+		inWindow++
+		voids = append(voids, fmt.Sprintf("the Prepare of f02-target's claim in event %d has no result", seq))
+	}
 	for _, e := range c.Record {
+		if seq := called[e.Process]; seq != 0 && e.Seq != prev[e.Process]+1 {
+			// The result may be among the events that the record lacks.
+			noResult(seq)
+			delete(called, e.Process)
+		}
+		prev[e.Process] = e.Seq
+		inside := within(time.Unix(0, e.Realtime), start, end)
+		var call struct{ Claims []types.UID }
+		if e.Kind == "prepare" && inside && json.Unmarshal(e.Data, &call) == nil && slices.Contains(call.Claims, c.Target.UID) {
+			called[e.Process] = e.Seq
+		}
 		var p prepareResult
-		if e.Kind != "prepare-result" || json.Unmarshal(e.Data, &p) != nil || p.Claim != string(c.Target.UID) || !within(time.Unix(0, e.Realtime), start, end) {
+		if e.Kind != "prepare-result" || json.Unmarshal(e.Data, &p) != nil || p.Claim != string(c.Target.UID) || !inside && called[e.Process] == 0 {
 			continue
 		}
+		delete(called, e.Process)
 		inWindow++
 		switch {
 		case p.CDIID != "":
@@ -754,6 +772,9 @@ func DriverLayer(kind string, c Cut) g1.Observation {
 		default:
 			fails = append(fails, fmt.Sprintf("a Prepare of f02-target's claim got %q in event %d", p.Error, e.Seq))
 		}
+	}
+	for _, seq := range called {
+		noResult(seq)
 	}
 	if n == 0 {
 		voids = append(voids, "dra-voip-node refused no Prepare of f02-target's claim inside the window")
