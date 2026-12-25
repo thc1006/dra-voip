@@ -329,15 +329,18 @@ func TestNoSecondPrepareOnKind(t *testing.T) {
 	}
 }
 
-func TestAdminPrepare(t *testing.T) {
+// admin returns an adminaccess-prepare control as k04-adminaccess-prepare-reject
+// wants it.
+func admin() Admin {
 	const refused = `{"claim":"c2","error":"claim c2: allocation with admin access or tolerations","retry":false}`
-	admin := func() Admin {
-		cl := running("admin", "worker2", "b0").Claim
-		cl.UID = "c2"
-		cl.Status.Allocation.Devices.Results[0].AdminAccess = new(true)
-		r := record("register", `{}`, "prepare", `{"claims":["c2"]}`, "prepare-result", refused)
-		return Admin{Unbound: true, Labeled: true, Bound: true, Claim: cl, Record: r, Mark: r[0]}
-	}
+	cl := running("admin", "worker2", "b0").Claim
+	cl.UID = "c2"
+	cl.Status.Allocation.Devices.Results[0].AdminAccess = new(true)
+	r := record("register", `{}`, "prepare", `{"claims":["c2"]}`, "prepare-result", refused)
+	return Admin{Unbound: true, Labeled: true, Bound: true, Claim: cl, Record: r, Mark: r[0]}
+}
+
+func TestAdminPrepare(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change func(*Admin)
