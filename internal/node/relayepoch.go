@@ -28,6 +28,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -45,9 +46,11 @@ type RelayEpochs interface {
 }
 
 // relayEpoch creates the RelayEpoch of a committed epoch unless it did
-// before, and records its name. An object of that name for another node,
-// block or epoch moves it to the long name; a second collision only warns.
-func (n *Node) relayEpoch(ctx context.Context, epoch ids.EpochID) error {
+// before, and records its name. pod is the Pod UID the start was authorized
+// for; a claim that does not hold the block is refused. An object of that
+// name for another node, block or epoch moves it to the long name; a second
+// collision only warns.
+func (n *Node) relayEpoch(ctx context.Context, epoch ids.EpochID, pod string) error {
 	var spec v1alpha1.RelayEpochSpec
 	var created bool
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
@@ -58,8 +61,15 @@ func (n *Node) relayEpoch(ctx context.Context, epoch ids.EpochID) error {
 		if !ok {
 			return fmt.Errorf("no epoch %v", epoch)
 		}
+		b, _, err := tx.tx.Block(n.Record, e.Block)
+		if err != nil {
+			return err
+		}
+		if b.ClaimUID != e.ClaimUID {
+			return refusal{authority.Reply{Result: authority.Revoked, Detail: "the claim was unprepared"}}
+		}
 		created = e.RelayEpoch != ""
-		spec, err = n.relayEpochSpec(tx.tx, epoch, e)
+		spec, err = n.relayEpochSpec(tx.tx, epoch, e, pod)
 		return err
 	})
 	if err != nil || created {
@@ -93,18 +103,14 @@ func (n *Node) relayEpoch(ctx context.Context, epoch ids.EpochID) error {
 	return nil
 }
 
-// relayEpochSpec is the spec of the RelayEpoch of epoch e.
-func (n *Node) relayEpochSpec(tx *state.LocalTx, epoch ids.EpochID, e state.Epoch) (v1alpha1.RelayEpochSpec, error) {
-	b, _, err := tx.Block(n.Record, e.Block)
-	if err != nil {
-		return v1alpha1.RelayEpochSpec{}, err
-	}
+// relayEpochSpec is the spec of the RelayEpoch of epoch e, of Pod pod.
+func (n *Node) relayEpochSpec(tx *state.LocalTx, epoch ids.EpochID, e state.Epoch, pod string) (v1alpha1.RelayEpochSpec, error) {
 	g, err := tx.Gen(n.Record)
 	if err != nil {
 		return v1alpha1.RelayEpochSpec{}, err
 	}
 	blk, err := n.blockOf(tx, e.Block)
-	return v1alpha1.RelayEpochSpec{Node: n.NodeName, Block: e.Block, ClaimUID: e.ClaimUID, PodUID: b.PodUID,
+	return v1alpha1.RelayEpochSpec{Node: n.NodeName, Block: e.Block, ClaimUID: e.ClaimUID, PodUID: pod,
 		Epoch: epoch.String(), SetID: blk.KamailioSetID, Incarnation: int64(g.Incarnation)}, err
 }
 
@@ -131,7 +137,7 @@ func (n *Node) SyncRelayEpochs(ctx context.Context) error {
 			for _, epoch := range epochs {
 				e, _, err := tx.tx.Epoch(n.Record, epoch)
 				if err == nil && e.RelayEpoch != "" {
-					recorded[e.RelayEpoch], err = n.relayEpochSpec(tx.tx, epoch, e)
+					recorded[e.RelayEpoch], err = n.relayEpochSpec(tx.tx, epoch, e, b.PodUID)
 				}
 				if err != nil {
 					return err
