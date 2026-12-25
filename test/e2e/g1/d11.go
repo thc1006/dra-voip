@@ -65,8 +65,9 @@ type Reset struct {
 // numbers, or one that ends before the register event without a gap, is
 // void, and so are records without one process for each start of
 // dra-voip-node's container in kubelet's journal, and an observer that
-// was not ready first, lost a watch or events, or restarted, whatever
-// the records show of the order.
+// was not ready first, lost a watch or events, or restarted. When every
+// process's record is whole, one that shows the wrong order fails,
+// whatever the journal and the observer show.
 func RebuildBeforeRegister(r Reset) Observation {
 	c := check{kind: "d11-rebuild-before-register"}
 	procs := byProcess(inBoot(r.Node, r.Boots[1]))
@@ -74,8 +75,9 @@ func RebuildBeforeRegister(r Reset) Observation {
 		c.voidf("observation-requirement", "dra-voip-node has no events in boot %s", r.Boots[1])
 		return c.done()
 	}
-	// Without a process for each start, a process the log does show may
-	// still have registered first, so judging goes on.
+	// Without a process for each start, judging goes on: each process is to
+	// rebuild the files itself before it registers, so one that the log
+	// lacks does not excuse another that registered first.
 	switch starts, _, _ := kubeletLines(r.Journal, `"Event occurred" object="dra-voip-system/dra-voip-node-`,
 		`fieldPath="spec.containers{node}"`, `reason="Started"`); {
 	case len(starts) == 0:
@@ -98,15 +100,13 @@ func RebuildBeforeRegister(r Reset) Observation {
 			return c.done()
 		}
 	}
-	voids := len(c.void)
 	spec := files.CDIFileName(r.UID)
 	had := slices.ContainsFunc(slices.Concat(procs...), func(e events.Event) bool {
 		var d struct{ Path string }
 		return (e.Kind == "rename" || e.Kind == "read-back") && json.Unmarshal(e.Data, &d) == nil && d.Path == path.Join(files.CDIDir, spec)
 	})
-	if watched(&c, inBoot(r.Observer, r.Boots[1]), procs[0][0].Boottime, spec, had, len(procs)); len(c.void) > voids {
-		return c.done()
-	}
+	// dra-voip-node's own record is judged whatever the observer saw.
+	watched(&c, inBoot(r.Observer, r.Boots[1]), procs[0][0].Boottime, spec, had, len(procs))
 	if len(r.Files) != 2 {
 		c.voidf("observation-requirement", "the hashes of %d files, not of the CDI spec and endpoint.json", len(r.Files))
 	}
@@ -436,9 +436,14 @@ func QuarantinedRejected(f Forcing) Observation {
 // JudgeD11 sets the verdict of D11-G1's starting and prepared. It is
 // INVALID when an observation is void for the setup or the reset g1.md
 // requires, or when d11-rebuild-before-register cannot tell the order,
-// whatever the others show; otherwise as Judge.
+// whatever the others show; otherwise as Judge. That observation tells
+// the order when it fails, also on part of the evidence.
 func (r *VariantRun) JudgeD11() {
-	if voids := d11Voids(r.Observations); len(voids) > 0 {
+	voids := d11Voids(r.Observations)
+	if slices.ContainsFunc(r.Observations, func(o Observation) bool { return o.Kind == "d11-rebuild-before-register" && o.Result == "fail" }) {
+		voids = slices.DeleteFunc(voids, func(v runjson.Reason) bool { return !strings.HasPrefix(string(v), "environment-assumption/") })
+	}
+	if len(voids) > 0 {
 		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: voids}
 		return
 	}
@@ -449,9 +454,8 @@ func (r *VariantRun) JudgeD11() {
 // fault point, if hit, makes dra-voip-node register before the rebuild:
 // PASS when d11-rebuild-before-register fails. It is INVALID when the
 // point was not hit, when the observation holds or fails for a spec never
-// written back, as the check then did not see the order, or for the voids
-// of JudgeD11. The other observations
-// are recorded only.
+// written back, as the check then did not see the order, or for any
+// reason d11Voids returns. The other observations are recorded only.
 func (r *VariantRun) JudgeRegisterEarly(hit bool) {
 	voids := d11Voids(r.Observations)
 	if !hit {
