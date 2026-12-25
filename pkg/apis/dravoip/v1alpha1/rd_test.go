@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -32,7 +33,7 @@ func relayDrain() RelayDrain {
 		ObjectMeta: metav1.ObjectMeta{Name: "drain-1"},
 		Spec: RelayDrainSpec{Target: DrainTarget{Relay: RelayRef{Namespace: "relay-a", Name: "relay-1", UID: uid}},
 			Requester: "kubernetes-admin", EndCalls: 1},
-		Status: RelayDrainStatus{Conditions: []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue,
+		Status: RelayDrainStatus{RelayNode: "worker-a", Conditions: []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue,
 			LastTransitionTime: metav1.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC), Reason: "Managed", Message: ""}}},
 	}
 }
@@ -48,6 +49,8 @@ func TestRelayDrainStructure(t *testing.T) {
 		{"both targets", "spec.target.node", "worker-a", invalid, "spec.target"},
 		{"end calls -1", "spec.endCalls", int64(-1), invalid, ""},
 		{"no status", "status", nil, ok, ""},
+		{"no relay node", "status.relayNode", nil, ok, ""},
+		{"relay node of 254", "status.relayNode", strings.Repeat("n", 254), field.ErrorTypeTooLong, ""},
 		{"condition without reason", "status.conditions.0.reason", nil, field.ErrorTypeRequired, ""},
 		{"condition status other", "status.conditions.0.status", "Maybe", field.ErrorTypeNotSupported, ""},
 	})

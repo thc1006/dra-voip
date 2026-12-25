@@ -137,7 +137,10 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		changed, err := step(ctx, term, &rd, epochs.Items, set)
 		if changed {
 			rd.Status.Conditions = conds
-			_, uerr := d.Requests.UpdateStatus(ctx, &rd)
+			got, uerr := d.Requests.UpdateStatus(ctx, &rd)
+			if uerr == nil && got.Status.RelayNode != rd.Status.RelayNode {
+				uerr = errors.New("status.relayNode was not kept: apply the CRDs of this release")
+			}
 			err = errors.Join(err, uerr)
 		}
 		d.note(failed, "relayDrain", rd.Name, err)
@@ -251,9 +254,34 @@ func (d *Drainer) step(ctx context.Context, term int64, rd *v1alpha1.RelayDrain,
 		return set(condRefused, metav1.ConditionTrue, "NoRelayEpoch", "Pod %s/%s has no RelayEpoch", relay.Namespace, relay.Name), nil
 	}
 	re := &epochs[i]
+	node, err := d.relayNode(ctx, rd)
+	if err != nil {
+		return false, err
+	}
 	changed := set(condAccepted, metav1.ConditionTrue, "RelayEpochFound", "RelayEpoch %s of set %d", re.Name, re.Spec.SetID)
+	if node != rd.Status.RelayNode {
+		rd.Status.RelayNode, changed = node, true
+	}
 	c, err := d.drainEpoch(ctx, term, rd, re, set)
 	return c || changed, err
+}
+
+// relayNode returns the node of the relay Pod that rd names: the one
+// recorded in rd's status or, before that, the Pod's own. It returns ""
+// once the Pod is gone with no node recorded.
+func (d *Drainer) relayNode(ctx context.Context, rd *v1alpha1.RelayDrain) (string, error) {
+	if rd.Status.RelayNode != "" {
+		return rd.Status.RelayNode, nil
+	}
+	relay := rd.Spec.Target.Relay
+	pod, err := d.Pods.Pods(relay.Namespace).Get(ctx, relay.Name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err) || err == nil && string(pod.UID) != relay.UID:
+		return "", nil
+	case err != nil:
+		return "", err
+	}
+	return pod.Spec.NodeName, nil
 }
 
 // callsEnded records with set what the executor reported, in st, of the

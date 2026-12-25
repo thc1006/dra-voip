@@ -44,7 +44,8 @@ import (
 // fakeRequests holds RelayDrains and keeps the status written.
 type fakeRequests struct {
 	items      []v1alpha1.RelayDrain
-	statusErrs int // UpdateStatus fails this many times first
+	statusErrs int  // UpdateStatus fails this many times first
+	oldCRD     bool // it drops status.relayNode
 }
 
 func (f *fakeRequests) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayDrainList, error) {
@@ -58,7 +59,10 @@ func (f *fakeRequests) UpdateStatus(_ context.Context, rd *v1alpha1.RelayDrain) 
 	}
 	i := slices.IndexFunc(f.items, func(o v1alpha1.RelayDrain) bool { return o.Name == rd.Name })
 	f.items[i].Status = *rd.Status.DeepCopy()
-	return rd, nil
+	if f.oldCRD {
+		f.items[i].Status.RelayNode = ""
+	}
+	return f.items[i].DeepCopy(), nil
 }
 
 // fakeDrains writes spec.drain into the RelayEpochs of epochs and counts
@@ -838,6 +842,60 @@ func TestDrainCompletesLater(t *testing.T) {
 		if got := conditions(reqs); !strings.Contains(got, c.want) {
 			t.Errorf("%s after Serving: conditions %q, want %q", c.phase, got, c.want)
 		}
+	}
+}
+
+// The Drainer records the relay Pod's node with Accepted, and does not
+// read the Pod again.
+func TestDrainRecordsNode(t *testing.T) {
+	d, reqs, _, _ := newDrainer("Serving", nil)
+	kc := fake.NewClientset(runningPod())
+	d.Pods = kc.CoreV1()
+	for range 2 {
+		d.sync(t.Context(), 5)
+	}
+	if st := reqs.items[0].Status; st.RelayNode != "worker-a" || conditions(reqs) != "Accepted=True RelayEpochFound" || len(kc.Actions()) != 1 {
+		t.Errorf("relayNode %q, conditions %q, %d Pod reads; want worker-a, Accepted and one", st.RelayNode, conditions(reqs), len(kc.Actions()))
+	}
+}
+
+// A request accepted without its node gets it recorded while the Pod is
+// there: under the release before, under its CRD, and after a rollback to
+// it, which drops the node.
+func TestDrainRecordsNodeUpgrade(t *testing.T) {
+	accepted := v1alpha1.RelayDrainStatus{Conditions: []metav1.Condition{{Type: condAccepted, Status: metav1.ConditionTrue, Reason: "RelayEpochFound"}}}
+	const crds = "status.relayNode was not kept: apply the CRDs of this release"
+	for _, c := range []struct {
+		name   string
+		before func(*Drainer, *fakeRequests)
+		logs   int
+	}{
+		{name: "request of the release before", before: func(_ *Drainer, f *fakeRequests) { f.items[0].Status = accepted }},
+		{name: "CRD of the release before", logs: 1, before: func(d *Drainer, f *fakeRequests) {
+			f.oldCRD = true
+			for range 2 {
+				d.sync(t.Context(), 5)
+			}
+			f.oldCRD = false
+		}},
+		{name: "rollback", before: func(d *Drainer, f *fakeRequests) {
+			d.sync(t.Context(), 5)
+			f.items[0].Status.RelayNode = ""
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, reqs, _, _ := newDrainer("Serving", nil)
+			var log bytes.Buffer
+			d.Log = slog.New(slog.NewTextHandler(&log, nil))
+			c.before(d, reqs)
+			if st := reqs.items[0].Status; st.RelayNode != "" || conditions(reqs) != "Accepted=True RelayEpochFound" {
+				t.Fatalf("before: %+v, want Accepted and no node", st)
+			}
+			d.sync(t.Context(), 5)
+			if got := reqs.items[0].Status.RelayNode; got != "worker-a" || strings.Count(log.String(), crds) != c.logs {
+				t.Errorf("relayNode %q, log %q; want worker-a, and the CRDs named %d times", got, log.String(), c.logs)
+			}
+		})
 	}
 }
 

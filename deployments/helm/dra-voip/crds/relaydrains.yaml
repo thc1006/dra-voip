@@ -54,6 +54,7 @@ spec:
           status:
             type: object
             properties:
+              relayNode: {type: string, maxLength: 253}
               conditions:
                 type: array
                 maxItems: 8
