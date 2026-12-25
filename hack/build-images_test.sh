@@ -1265,7 +1265,7 @@ go_run() { # "NAME..." ATTEMPT [FAIL [LABELED COMMIT]]
   rc=0
   rm -f "$FAKE_STORE.compile"
   # shellcheck disable=SC2086 # several names
-  FAKE_ATTEMPT=$2 FAKE_FAIL=${3:-} FAKE_COMMIT=${4:-$commit} CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/bin:$PATH \
+  FAKE_ATTEMPT=$2 FAKE_FAIL=${3:-} FAKE_COMMIT=${4:-$commit} CONTAINER_RUNTIME=${runtime:-$tmp/runtime} PATH=$tmp/bin:$PATH \
     env -u DOCKER_BUILDKIT "$tmp/go/hack/build-images.sh" $1 >"$tmp/out" 2>&1 || rc=$?
   err=$(<"$tmp/out")
 }
@@ -1283,6 +1283,8 @@ check "go image: compiled with BuildKit" grep -qxF 'buildkit 1' "$FAKE_STORE.com
 check "go image: built from the compiled command" grep -qxF 'compiled context' "$FAKE_STORE.build"
 check "go image: log starts with the compile's" test "$(head -n 1 "$tmp/go/_output/images"/voip-relay.*.log)" == "compile goone"
 check "go image: version is the commit" grep -qF -- "--build-arg VERSION=${commit:0:12} " "$FAKE_STORE.build"
+check "go image: dated with the commit" \
+  grep -qF -- "--timestamp $(git -C "$tmp/go" log -1 --format=%ct) " "$FAKE_STORE.build"
 check "go image: export removed" test -z "$(find "$tmp/go/_output/images" -name 'src.*')"
 git -C "$tmp/go" tag v1.2.3-rc.0
 go_run dra-voip-node gorc
@@ -1305,6 +1307,10 @@ check "go image after a release: exit 0" rc_is 0
 check "go image after a release: version is the commit" grep -qF -- "--build-arg VERSION=${later:0:12} " "$FAKE_STORE.build"
 git -C "$tmp/go" reset -q --hard "$commit"
 git -C "$tmp/go" tag -d v1.2.4 v1.2.3 v1.2.3-rc.0 >/dev/null
+cp "$tmp/runtime" "$tmp/bin/docker"
+runtime=docker go_run voip-relay godocker
+check "go image on docker: exit 0" rc_is 0
+check "go image on docker: no --timestamp" not grep -qF -- --timestamp "$FAKE_STORE.build"
 go_run "voip-relay voip-controller" goboth
 check "two go images: exit 0" rc_is 0
 check "two go images: one compile of both" test "$(grep -c -- '--output' "$FAKE_STORE.compile")" -eq 1 -a \
