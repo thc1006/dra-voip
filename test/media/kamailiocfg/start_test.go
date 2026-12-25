@@ -245,6 +245,12 @@ func startG2(t *testing.T, extra string) *g2 {
 func startCfg(t *testing.T, cfg []byte, list, extra string) *g2 {
 	t.Helper()
 	t.Parallel()
+	return startSerial(t, cfg, list, extra)
+}
+
+// startSerial is startCfg without t.Parallel.
+func startSerial(t *testing.T, cfg []byte, list, extra string) *g2 {
+	t.Helper()
 	// The g0a tag asks for containers, so a missing podman is a failure.
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Fatal(err)
