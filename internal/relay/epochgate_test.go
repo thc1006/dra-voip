@@ -1908,6 +1908,43 @@ func TestEpochGateBarrierLetsRequestsIn(t *testing.T) {
 	}
 }
 
+// A round whose list took longer than barrierHold still asks for one of
+// the calls the list missed.
+func TestEpochGateBarrierSlowList(t *testing.T) {
+	gateSide, backend := net.Pipe()
+	t.Cleanup(func() { _ = backend.Close() })
+	queries := make(chan any, 2)
+	go func() {
+		r := bufio.NewReader(backend)
+		for {
+			cookie, v, err := readNG(r)
+			if err != nil {
+				return
+			}
+			reply := "d6:result2:oke"
+			if value(v.(dict), "command") == "list" {
+				time.Sleep(barrierHold)
+				reply = emptyList
+			} else {
+				queries <- value(v.(dict), "call-id")
+			}
+			if _, err := io.WriteString(backend, cookie+" "+reply); err != nil {
+				return
+			}
+		}
+	}()
+	eg := testEpochGate(t, gateSide)
+	eg.closed = true
+	for _, call := range []string{"c1", "c2"} {
+		eg.calls[call] = &callState{offered: true}
+	}
+	eg.mu.Lock()
+	defer eg.mu.Unlock()
+	if _, pass, err := eg.barrier(129); pass || err != nil || len(queries) != 1 {
+		t.Errorf("barrier %v, %v after %d queries; want no pass after 1", pass, err, len(queries))
+	}
+}
+
 // Once a call is dropped, the gate answers its delete and refuses what
 // would bring it back, and RTPengine and the journal see neither.
 func TestEpochGateAfterDropped(t *testing.T) {
