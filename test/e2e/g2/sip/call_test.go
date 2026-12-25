@@ -109,9 +109,15 @@ func tcpdumpStderr(captured, received, kernel int) string {
 func scripted(r *Run, t0 time.Time, n int) {
 	r.A.Play = playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: 8192, Seconds: n}
 	r.B.Play = playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: n}
+	r.A.WAV = playfile.Reference(playfile.Build(r.B.Play))[480:]
+	r.B.WAV = playfile.Reference(playfile.Build(r.A.Play))[480:]
+	talked(r, t0, n)
+}
+
+// talked sets the packet logs of scripted, without the recordings.
+func talked(r *Run, t0 time.Time, n int) {
 	r.A.Out, r.A.In, r.B.Out, r.B.In = nil, nil, nil, nil
 	for i, d := range []struct{ s, h *UA }{{&r.A, &r.B}, {&r.B, &r.A}} {
-		d.h.WAV = playfile.Reference(playfile.Build(d.s.Play))[480:]
 		for k := range n * 50 {
 			p := Packet{At: t0.Add(time.Duration(k) * 20 * time.Millisecond), SSRC: uint32(i + 7), Seq: uint16(k), TS: uint32(160 * k), Sum: fmt.Sprint(k)}
 			d.s.Out = append(d.s.Out, p)

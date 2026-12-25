@@ -32,7 +32,9 @@ import (
 // first offer. The SDPs are those of the call's first INVITE transaction;
 // without all four in udps, it returns an error.
 func CaptureJudges(udps []capture.UDP, point string, t topology.Topology, d judge.Direction, dur time.Duration, relay topology.Relay) ([]judge.Judgment, judge.Legs, error) {
-	l, _ := g0a.CheckSIP(udps, t, g0a.Call{Caller: d.From, Callee: d.To, Duration: dur})
+	// CheckSIP refuses a call longer than pjsua's 30 minutes, and does not
+	// use the length otherwise.
+	l, _ := g0a.CheckSIP(udps, t, g0a.Call{Caller: d.From, Callee: d.To, Duration: min(dur, 30*time.Minute)})
 	s := l.SDPs
 	s.Evidence = point
 	for _, m := range []judge.SDPMsg{s.Offer, s.RelayOffer, s.RelayAnswer, s.Answer} {
