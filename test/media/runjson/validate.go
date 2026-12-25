@@ -214,6 +214,14 @@ func (r Run) Validate() error {
 	return errors.Join(c.errs...)
 }
 
+// CheckFields reports each time, enum, format and string in v, a part of a
+// run, that Validate refuses by itself. path is v's in the run.
+func CheckFields(path string, v any) error {
+	c := &checker{}
+	c.value(path, reflect.ValueOf(v), false)
+	return errors.Join(c.errs...)
+}
+
 // maxSafeInteger is 2^53-1, the largest integer that every double holds
 // together with its neighbors (RFC 7493, section 2.2).
 const maxSafeInteger = 1<<53 - 1

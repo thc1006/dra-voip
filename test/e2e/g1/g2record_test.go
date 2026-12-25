@@ -136,6 +136,8 @@ func TestNoteG2(t *testing.T) {
 			want: "has no image ID of container executor"},
 		{name: "no UA list", edits: map[string]func(string) string{"record/g2/kamailio/ua.list": nil}, want: "ua.list: no such file"},
 		{name: "no SetAuthorities read", edits: map[string]func(string) string{sets: nil}, want: "setauthorities.json: no such file"},
+		{name: "a required field left empty", edits: map[string]func(string) string{sets: nil}, want: "kamailio.setsSHA256: is required"},
+		{name: "a required field of g2 left empty", edits: map[string]func(string) string{term: nil}, want: "g2.controlTerm: is required"},
 		{name: "no SetAuthority", edits: map[string]func(string) string{sets: none}, want: "setauthorities.json: want one or more objects, all of kind SetAuthority"},
 		// As g2_record leaves it when kubectl fails.
 		{name: "an empty ControlTerm file", edits: map[string]func(string) string{term: func(string) string { return "" }}, want: "controlterms.json: unexpected end of JSON input"},
@@ -173,8 +175,9 @@ func TestNoteG2(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NoteG2() = %v, want nil", err)
 			}
-			want := runjson.Kamailio{Image: config, CfgSHA256: "9b5568195d26ec9a3d98c17df123adbe97668981a671fec77e5f10935be0372b"}
-			if k := r.Kamailio; k == nil || k.Image != want.Image || k.CfgSHA256 != want.CfgSHA256 {
+			want := runjson.Kamailio{Image: config, CfgSHA256: "9b5568195d26ec9a3d98c17df123adbe97668981a671fec77e5f10935be0372b",
+				SetsSHA256: "f7c214123c066fe6f0e181964a107dff5bd8bdb230d2e9b07c7be91090fea012"}
+			if k := r.Kamailio; k == nil || k.Image != want.Image || k.CfgSHA256 != want.CfgSHA256 || k.SetsSHA256 != want.SetsSHA256 {
 				t.Errorf("kamailio = %+v, want %+v", k, want)
 			}
 			var got []string
