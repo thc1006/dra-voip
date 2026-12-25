@@ -848,6 +848,8 @@ func TestDrainCallsEnded(t *testing.T) {
 		{name: "asked for more", reports: []v1alpha1.EndCallsStatus{done}, raise: true, want: "CallsEnded=Unknown NotReported", events: doneEvent},
 		{name: "ended first", phase: "Ended", reports: []v1alpha1.EndCallsStatus{done}, want: "CallsEnded=True Done", events: doneEvent},
 		{name: "quarantined first", phase: "Quarantined", reports: []v1alpha1.EndCallsStatus{done}, want: "CallsEnded=True Done", events: doneEvent},
+		{name: "ended while in progress, then done", phase: "Ended", reports: []v1alpha1.EndCallsStatus{inProgress, done},
+			want: "CallsEnded=True Done", events: doneEvent},
 		{name: "a newer leader's set", spec: func(s *v1alpha1.SetAuthoritySpec) { s.Term = 6 }, reports: []v1alpha1.EndCallsStatus{done},
 			want: "CallsEnded=True Done", events: doneEvent},
 		{name: "a candidate set", spec: func(s *v1alpha1.SetAuthoritySpec) { s.Candidate = true }, reports: []v1alpha1.EndCallsStatus{done},
@@ -923,6 +925,32 @@ func TestDrainCallsEnded(t *testing.T) {
 				t.Errorf("Events %q, want %q", *events, c.events)
 			}
 		})
+	}
+}
+
+// A node that creates its deleted RelayEpoch again leaves spec.drain empty.
+func TestDrainEpochCreatedAgain(t *testing.T) {
+	d, reqs, epochs, sets := newDrainer("Draining", func(s *v1alpha1.SetAuthoritySpec) {
+		*s = registered(5, 6)
+		s.Drained, s.EndCalls = true, 1
+	})
+	epochs.items[0].Spec.Drain = v1alpha1.Drain{Requested: true, Deadline: "2999-12-14T20:00:00Z"}
+	reqs.items[0].Spec.EndCalls = 1
+	st := &sets.sets["set-7"].Status
+	st.Term, st.Revision, st.ReadBack = 5, 6, "Matched"
+	st.EndCalls = v1alpha1.EndCallsStatus{EndCalls: 1, Epoch: epoch, Result: "InProgress", Established: 2}
+	d.sync(t.Context(), 5)
+	epochs.items = nil
+	d.sync(t.Context(), 5)
+	if got := conditions(reqs); !strings.Contains(got, "Completed=Unknown RelayEpochGone") || !strings.Contains(got, "CallsEnded=Unknown InProgress") {
+		t.Fatalf("conditions %q", got)
+	}
+	epochs.items = []v1alpha1.RelayEpoch{relayEpoch("Registrable")}
+	for range 3 {
+		d.sync(t.Context(), 5)
+	}
+	if !epochs.items[0].Spec.Drain.Requested {
+		t.Errorf("no drain requested of the new RelayEpoch, conditions %q", conditions(reqs))
 	}
 }
 

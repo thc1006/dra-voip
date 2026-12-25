@@ -111,8 +111,8 @@ func (d *Drainer) Run(ctx context.Context, term int64) error {
 	}
 }
 
-// sync takes each open request one step further, and each drain that
-// began and has no request.
+// sync takes each open request one step further, also one completed while
+// its calls were being ended, and each drain that began and has no request.
 func (d *Drainer) sync(ctx context.Context, term int64) {
 	l, err := d.Requests.List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -136,12 +136,17 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 	// The relay Pods and the nodes that an open request names.
 	named, nodes := map[nodePod]bool{}, map[string]bool{}
 	for _, rd := range l.Items {
-		if meta.FindStatusCondition(rd.Status.Conditions, condCompleted) != nil || meta.IsStatusConditionTrue(rd.Status.Conditions, condRefused) {
+		completed := meta.FindStatusCondition(rd.Status.Conditions, condCompleted) != nil
+		ending := meta.IsStatusConditionPresentAndEqual(rd.Status.Conditions, condCallsEnded, metav1.ConditionUnknown)
+		if completed && !ending || meta.IsStatusConditionTrue(rd.Status.Conditions, condRefused) {
 			continue
 		}
 		step := d.step
 		if node := rd.Spec.Target.Node; node != "" {
 			nodes[node], step = true, d.stepNode
+		}
+		if completed {
+			step = d.lastReport
 		}
 		conds := slices.Clone(rd.Status.Conditions)
 		set := func(typ string, status metav1.ConditionStatus, reason, format string, args ...any) bool {
@@ -149,7 +154,9 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 				Message: fmt.Sprintf(format, args...), ObservedGeneration: rd.Generation})
 		}
 		changed, err := step(ctx, term, &rd, epochs.Items, set)
-		named[nodePod{rd.Status.RelayNode, rd.Spec.Target.Relay.UID}] = true
+		if !completed {
+			named[nodePod{rd.Status.RelayNode, rd.Spec.Target.Relay.UID}] = true
+		}
 		if changed {
 			rd.Status.Conditions = conds
 			got, uerr := d.Requests.UpdateStatus(ctx, &rd)
@@ -300,6 +307,35 @@ func (d *Drainer) relayNode(ctx context.Context, rd *v1alpha1.RelayDrain) (strin
 	return pod.Spec.NodeName, true, nil
 }
 
+// lastReport records with set what the executor reports of the calls it
+// was still ending when rd completed.
+func (d *Drainer) lastReport(ctx context.Context, _ int64, rd *v1alpha1.RelayDrain, epochs []v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
+	i := slices.IndexFunc(epochs, func(re v1alpha1.RelayEpoch) bool {
+		return re.Spec.Node == rd.Status.RelayNode && re.Spec.PodUID == rd.Spec.Target.Relay.UID
+	})
+	if i < 0 {
+		return false, nil
+	}
+	return d.endedReport(ctx, rd, &epochs[i], set)
+}
+
+// endedReport records with set the report on the end of calls that rd asks
+// of re, which ended, and reports whether the condition changed.
+func (d *Drainer) endedReport(ctx context.Context, rd *v1alpha1.RelayDrain, re *v1alpha1.RelayEpoch, set conditionFunc) (bool, error) {
+	if rd.Spec.EndCalls == 0 || kube.EpochOwned(d.records, re) != nil {
+		return false, nil
+	}
+	sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
+	// A deleted set has no report.
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return d.callsEnded(ctx, rd, re, sa.Status.EndCalls, set), nil
+}
+
 // callsEnded records with set what the executor reported, in st, of the
 // end of calls rd asks of re, and records an Event once it finished. It
 // reports whether the condition changed.
@@ -369,16 +405,10 @@ func (d *Drainer) drainEpoch(ctx context.Context, term int64, rd *v1alpha1.Relay
 	owned := kube.EpochOwned(d.records, re) == nil
 	switch n := re.Status.Node; n.Phase {
 	case "Ended", "Quarantined":
-		// The request is not read again once completed: the end of calls
-		// it asked for gets its last report now.
-		// A deleted set has no report.
 		ended := false
-		if asked && rd.Spec.EndCalls > 0 && owned {
-			sa, err := d.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
-			switch {
-			case err == nil:
-				ended = d.callsEnded(ctx, rd, re, sa.Status.EndCalls, set)
-			case !apierrors.IsNotFound(err):
+		if asked {
+			var err error
+			if ended, err = d.endedReport(ctx, rd, re, set); err != nil {
 				return false, err
 			}
 		}
