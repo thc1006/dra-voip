@@ -114,10 +114,10 @@ func TestG2UpOptions(t *testing.T) {
 }
 
 // With g2_kamailio_node Kamailio runs on that worker and listens on its
-// address, and relay-1 runs on the other worker.
+// address, relay-1 runs on the other worker, and relay-2 beside Kamailio.
 func TestG2UpKamailioNode(t *testing.T) {
 	const address = `runtime=address; address() { echo "address-of-${*: -1}"; }; `
-	for node, want := range map[string]string{"": "relay-1 w1", "w1": "relay-1 w2", "w2": "relay-1 w1"} {
+	for node, want := range map[string][2]string{"": {"w1", "w2"}, "w1": {"w2", "w1"}, "w2": {"w1", "w2"}} {
 		out := g2Up(t, address+"g2_kamailio_node="+node)
 		args, err := os.ReadFile(filepath.Join(out, "chart-args"))
 		if err != nil {
@@ -127,14 +127,29 @@ func TestG2UpKamailioNode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(calls), "add_relay voip-ns1 "+want+" ") {
-			t.Errorf("Kamailio on %q: %s, want %s", node, calls, want)
+		for i, relay := range []string{"voip-ns1 relay-1 ", "voip-ns2 relay-2 "} {
+			if !strings.Contains(string(calls), "add_relay "+relay+want[i]+" ") {
+				t.Errorf("Kamailio on %q: %s, want %son %s", node, calls, relay, want[i])
+			}
 		}
 		selects := strings.Contains(string(args), `kamailio.nodeSelector.kubernetes\.io/hostname=`+node+"\n") &&
 			strings.Contains(string(args), `kamailio.nodeSelector.node-role\.kubernetes\.io/control-plane=null`+"\n")
 		if selects != (node != "") || node != "" && !strings.Contains(string(args), "kamailio.listen=address-of-"+node+":5060\n") {
 			t.Errorf("Kamailio on %q: the chart got\n%s", node, args)
 		}
+	}
+}
+
+// A g2_kamailio_node that is no node of the cluster stops g2_up before it
+// makes the cluster.
+func TestG2UpUnknownKamailioNode(t *testing.T) {
+	out := g2Up(t, `name=c; fail() { echo "fail $*" >>"$out/calls"; exit 0; }; g2_kamailio_node=w3`)
+	b, err := os.ReadFile(filepath.Join(out, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "fail g2_kamailio_node w3 is not one of c-control-plane, w1 and w2\n"; string(b) != want {
+		t.Errorf("g2_up called %q, want %q", b, want)
 	}
 }
 
