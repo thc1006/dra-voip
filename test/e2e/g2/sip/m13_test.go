@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/sipua"
 )
 
 // m13Logs returns ua-a's and ua-b's sip.log of an M13 call.
@@ -461,6 +462,12 @@ func TestM13(t *testing.T) {
 	nologs.B.SIP, nologs.Unread["ua-b/out/sip.log"] = nil, "missing or empty"
 	nologs.Bridge = answeredAt(r, t0).Bridge
 	nologs.Bridge = del(byeAfter(nologs, m13Length).Bridge, 1, "d1", t0.Add(m13Length+2*time.Second))
+	refused2 := nologs
+	re2 := func(ms int, src, dst netip.AddrPort, start string) capture.UDP {
+		m := sipua.Msg{Start: start, Hdrs: [][2]string{{"call-id", c.ID}, {"to", "<sip:ua-b@10.77.0.22>;tag=b"}, {"cseq", "2 INVITE"}}}
+		return capture.UDP{At: t0.Add(time.Duration(ms) * time.Millisecond), Src: src, Dst: dst, Payload: m.Bytes()}
+	}
+	refused2.Bridge = append(slices.Clone(nologs.Bridge), re2(10000, uaASIP, kamSIP, "INVITE sip:ua-b@10.77.0.22:5060 SIP/2.0"), re2(10005, kamSIP, uaASIP, "SIP/2.0 500 Server Internal Error"))
 	ends := cut
 	ends.A.SIP = r.A.SIP
 	short, noJournal, noQuery := r, held, held
@@ -490,6 +497,7 @@ func TestM13(t *testing.T) {
 		{"no BYE captured, nor a 200, no sip.log of ua-a", noLog(without(without(r, "BYE "), "SIP/2.0 200 OK")), "void void void void holds"},
 		{"no sip.log", nologs, "void holds holds holds holds"},
 		{"no sip.log, a BYE captured after 28.9 s", byeAfter(nologs, 28900*time.Millisecond), "fail holds holds holds holds"},
+		{"no sip.log, a 500 to re-INVITE 2 captured", refused2, "fail fail holds holds holds"},
 		{"no topology.json", noTopology(r), "holds void void void void"},
 		{"no topology.json, a 486 of ua-b's", noTopology(busy), "fail void void void void"},
 		{"no topology.json, a silent second at ua-b", noTopology(silent), "holds void void void void"},
