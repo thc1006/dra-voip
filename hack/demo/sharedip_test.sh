@@ -21,8 +21,9 @@
 # whatever stop_capture returns, with the status the run ended with;
 # that ng counts the NG requests with a Call-ID that starts with "-" in a
 # capture written here; that stop_capture stops the capture without
-# podman; and that scans runs ss with PROC_ROOT=/proc. Set VERBOSE=1 to
-# print passing checks too.
+# podman, and fails within its bound on one that ignores SIGINT; and that
+# scans runs ss with PROC_ROOT=/proc. Set VERBOSE=1 to print passing
+# checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -148,6 +149,25 @@ stopped=$(PATH="$tmp/stop/bin:$PATH" env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CL
 check "stop_capture stops the capture with its own SIGINT" test "$stopped" == stopped
 check "the capture got SIGINT" test "$(cat "$tmp/stop/out/signal" 2>/dev/null)" == int
 check "stop_capture does not run podman" test ! -e "$tmp/stop/podman.args"
+
+# A capture that ignores SIGINT; stop_capture's bound is lowered to 1 s.
+mkdir -p "$tmp/stuck"
+sed 's/signal.signal(signal.SIGINT, stop)/signal.signal(signal.SIGINT, signal.SIG_IGN)/' "$tmp/stop/capture.py" >"$tmp/stuck/capture.py"
+# shellcheck disable=SC2016 # expanded by the inner shell
+stuck=$(env -u CONTAINER_RUNTIME -u DRAVOIP_DEMO_CLUSTER timeout -k 5 20 bash -c '
+  set -o errexit -o nounset -o pipefail
+  . "$1" "$2"
+  stop_tries=5
+  python3 "$3" "$2" >/dev/null 2>&1 &
+  capture=$!
+  until [[ -s $2/worker-tcpdump.pid ]]; do sleep 0.1; done
+  start=${EPOCHREALTIME/./} rc=0
+  stop_capture 2>"$2/err" || rc=$?
+  kill -KILL "$capture"
+  echo "$rc $(((${EPOCHREALTIME/./} - start) / 1000))"' stuck "$hack/sharedip.sh" "$tmp/stuck" "$tmp/stuck/capture.py") || true
+check "stop_capture fails on a capture that ignores SIGINT" test "${stuck% *}" == 1
+check "stop_capture says the capture did not stop" grep -qF "did not stop within 1 s of SIGINT" "$tmp/stuck/err"
+check "stop_capture returns within its bound" test "${stuck#* }" -lt 3000
 
 # scans runs ss with PROC_ROOT=/proc. The fake podman runs the worker's
 # script here, crictl names this shell as relay-a's process, and ss lists
