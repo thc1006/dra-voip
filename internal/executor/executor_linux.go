@@ -79,6 +79,8 @@ type Executor struct {
 	retries map[Row]retry
 	// marked says that Mark is done since the executor's start.
 	marked bool
+	// unlisted has the rows without a SetAuthority at the last Reenable.
+	unlisted map[Row]bool
 	// refused is the reason of each record's last refusal Warning.
 	refused map[string]string
 }

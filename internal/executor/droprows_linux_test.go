@@ -1,0 +1,314 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executor
+
+import (
+	"errors"
+	"slices"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+const (
+	member7 = "udp:10.0.0.1:2223"
+	first8  = "udp:10.0.0.8:2223"
+	second8 = "udp:10.0.0.9:2223"
+)
+
+// set8 returns set-8 of member, as add-block creates it.
+func set8(member string) *v1alpha1.SetAuthority {
+	return &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-8"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 8, Member: member, Revision: 1}}
+}
+
+// The set ID of a deleted SetAuthority goes to another member, whose row
+// is written only once the first one's is gone.
+func TestDropRows(t *testing.T) {
+	for _, gap := range []int{0, 1, 3} {
+		e, ctl, api := applier(t)
+		api.sets["set-8"] = set8(first8)
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctl.hook = func() {
+			if len(ctl.db.rows) > 2 {
+				t.Errorf("%d ticks after the delete: rows %+v, want one of set 8", gap, ctl.db.rows)
+			}
+		}
+		delete(api.sets, "set-8")
+		for range gap {
+			_ = e.reconcile(t.Context())
+		}
+		api.sets["set-8"] = set8(second8)
+		for range 2 {
+			_ = e.reconcile(t.Context())
+		}
+		want := []Row{{SetID: 7, URL: member7}, {SetID: 8, URL: second8, Disabled: true}}
+		if err := e.reconcile(t.Context()); err != nil || !slices.Equal(ctl.db.rows, want) || api.sets["set-8"].Status.ReadBack != "Matched" {
+			t.Errorf("%d ticks after the delete: %v, rows %+v, status %+v; want %+v, Matched", gap, err, ctl.db.rows, api.sets["set-8"].Status, want)
+		}
+		if !slices.Equal(ctl.nodes, want) {
+			t.Errorf("%d ticks after the delete: Kamailio %+v, want %+v", gap, ctl.nodes, want)
+		}
+	}
+}
+
+// A row goes only after two complete lists in a row without its
+// SetAuthority, read while the record and the ControlTerm count.
+func TestDropRowsKeeps(t *testing.T) {
+	ticks := func(t *testing.T, e *Executor, n int) {
+		for range n {
+			_ = e.reconcile(t.Context())
+		}
+	}
+	for name, do := range map[string]func(*testing.T, *Executor, *fakeCtl, *fakeAPI){
+		"one list": func(t *testing.T, e *Executor, _ *fakeCtl, _ *fakeAPI) { ticks(t, e, 1) },
+		"listed again": func(t *testing.T, e *Executor, _ *fakeCtl, api *fakeAPI) {
+			for range 3 {
+				ticks(t, e, 1)
+				api.sets["set-8"] = set8(first8)
+				ticks(t, e, 1)
+				delete(api.sets, "set-8")
+			}
+		},
+		"listed again while the database is down": func(t *testing.T, e *Executor, ctl *fakeCtl, api *fakeAPI) {
+			ticks(t, e, 1)
+			api.sets["set-8"], ctl.db.down = set8(first8), true
+			ticks(t, e, 1)
+			delete(api.sets, "set-8")
+			ctl.db.down = false
+			ticks(t, e, 1)
+		},
+		"more pages": func(t *testing.T, e *Executor, _ *fakeCtl, api *fakeAPI) {
+			api.setsNext = "next"
+			ticks(t, e, 3)
+		},
+		"no list": func(t *testing.T, e *Executor, _ *fakeCtl, api *fakeAPI) {
+			ticks(t, e, 1)
+			api.setsErr = &binrpc.Fault{Code: 500, Message: "test"}
+			ticks(t, e, 3)
+		},
+		"ControlTerm behind": func(t *testing.T, e *Executor, _ *fakeCtl, api *fakeAPI) {
+			api.term.Spec.Term = 2
+			ticks(t, e, 3)
+		},
+		"ControlTerm behind before": func(t *testing.T, e *Executor, _ *fakeCtl, api *fakeAPI) {
+			api.term.Spec.Term = 2
+			ticks(t, e, 1)
+			api.term.Spec.Term = 3
+			ticks(t, e, 3)
+		},
+		"ControlTerm behind since the tick's first read": func(t *testing.T, e *Executor, ctl *fakeCtl, api *fakeAPI) {
+			ticks(t, e, 1)
+			r, err := e.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			api.term.Spec.Term = 2
+			_, _ = e.dropRows(t.Context(), r, e.unlisted, ctl.db.rows, nil, []v1alpha1.SetAuthority{*api.set})
+		},
+		"record lost": func(t *testing.T, e *Executor, _ *fakeCtl, _ *fakeAPI) {
+			lose(t, e)
+			ticks(t, e, 3)
+		},
+	} {
+		e, ctl, api := applier(t)
+		api.sets["set-8"] = set8(first8)
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		delete(api.sets, "set-8")
+		do(t, e, ctl, api)
+		if !slices.Contains(ctl.db.rows, Row{SetID: 8, URL: first8, Disabled: true}) {
+			t.Errorf("%s: rows %+v, want set 8's kept", name, ctl.db.rows)
+		}
+	}
+}
+
+// A reload that failed after the row went is made up for.
+func TestDropRowsReloadFails(t *testing.T) {
+	e, ctl, _ := applier(t)
+	extra := Row{SetID: 8, URL: first8}
+	ctl.db.rows, ctl.nodes = append(ctl.db.rows, extra), append(ctl.nodes, extra)
+	ctl.fail["rtpengine.reload"] = &binrpc.Fault{Code: 500, Message: "Too short reload interval - try later"}
+	for range 2 {
+		_ = e.reconcile(t.Context())
+	}
+	if len(ctl.db.rows) != 1 || len(ctl.nodes) != 2 {
+		t.Fatalf("rows %+v, Kamailio %+v; want the row gone, the member still there", ctl.db.rows, ctl.nodes)
+	}
+	delete(ctl.fail, "rtpengine.reload")
+	if err := e.reconcile(t.Context()); err != nil || len(ctl.nodes) != 1 {
+		t.Errorf("reconcile: %v, Kamailio %+v; want set 7's member alone", err, ctl.nodes)
+	}
+}
+
+// The member of an available set stays while no SetAuthority has its set,
+// and goes once another member has it.
+func TestDropRowsAvailable(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	delete(api.sets, "set-7")
+	for range 3 {
+		if err := e.reconcile(t.Context()); len(ctl.nodes) != 1 || ctl.nodes[0].Disabled {
+			t.Fatalf("reconcile: %v, Kamailio %+v; want set 7's member enabled", err, ctl.nodes)
+		}
+	}
+	api.sets["set-7"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
+		Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: second8, Revision: 5}}
+	for range 2 {
+		_ = e.reconcile(t.Context())
+	}
+	if want := []Row{{SetID: 7, URL: second8, Disabled: true}}; !slices.Equal(ctl.db.rows, want) || len(ctl.nodes) != 1 || ctl.nodes[0].URL != second8 {
+		t.Errorf("rows %+v, Kamailio %+v; want %+v alone", ctl.db.rows, ctl.nodes, want)
+	}
+}
+
+// The reload after a removal keeps each set whose row the database lost:
+// the one of a SetAuthority, and an available one without.
+func TestDropRowsDatabaseLost(t *testing.T) {
+	for _, listed := range []bool{true, false} {
+		for _, rows := range [][]Row{nil, {{SetID: 8, URL: first8}}, {{SetID: 7, URL: second8, Disabled: true}}} {
+			e, ctl, api := applier(t)
+			api.sets["set-8"] = set8(first8)
+			if err := e.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			ctl.db.rows, ctl.db.fail, ctl.calls = slices.Clone(rows), member7, nil
+			delete(api.sets, "set-8")
+			if !listed {
+				delete(api.sets, "set-7")
+			}
+			for range 3 {
+				_ = e.reconcile(t.Context())
+			}
+			if slices.Contains(ctl.writes(), "rtpengine.reload") {
+				t.Errorf("listed %t, rows %+v: writes %q, want no reload while set 7's row is not written", listed, rows, ctl.writes())
+			}
+			ctl.db.fail = ""
+			for range 3 {
+				_ = e.reconcile(t.Context())
+			}
+			if want := []Row{{SetID: 7, URL: member7}}; !slices.Equal(ctl.nodes, want) || !slices.Equal(ctl.db.rows, want) {
+				t.Errorf("listed %t, rows %+v: Kamailio %+v, set database %+v; want %+v", listed, rows, ctl.nodes, ctl.db.rows, want)
+			}
+		}
+	}
+}
+
+// Kamailio is not reloaded before every row without a SetAuthority went.
+// Meanwhile a member that it disabled for a while is enabled again.
+func TestDropRowsDeleteFails(t *testing.T) {
+	e, ctl, _ := applier(t)
+	ctl.db.rows = append(ctl.db.rows, Row{SetID: 8, URL: first8, Disabled: true}, Row{SetID: 9, URL: second8, Disabled: true})
+	ctl.nodes, ctl.db.fail = slices.Clone(ctl.db.rows), first8
+	for range 3 {
+		if err := e.reconcile(t.Context()); slices.Contains(ctl.writes(), "rtpengine.reload") {
+			t.Fatalf("reconcile: %v, writes %q; want no reload", err, ctl.writes())
+		}
+	}
+	ctl.idle[member7] = true
+	if err := e.reconcile(t.Context()); err == nil || ctl.idle[member7] {
+		t.Errorf("reconcile: %v, writes %q; want an error and set 7's member enabled", err, ctl.writes())
+	}
+	ctl.db.fail = ""
+	if err := e.reconcile(t.Context()); err != nil || len(ctl.nodes) != 1 {
+		t.Errorf("reconcile: %v, Kamailio %+v; want set 7's member alone", err, ctl.nodes)
+	}
+}
+
+// The member of an available set without a SetAuthority stays after a
+// recovery too, also over a reload, and goes once another member has its
+// set. Set 8 is not available, and goes.
+func TestDropRowsRecovered(t *testing.T) {
+	for _, state := range []string{"behind", "lost"} {
+		e, ctl, api := applier(t)
+		api.sets["set-8"] = set8(first8)
+		if err := e.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		clear(api.sets)
+		if state == "lost" {
+			lose(t, e)
+		} else {
+			api.term.Spec.Term = 2
+		}
+		ticks := func() {
+			for range 3 {
+				_ = e.reconcile(t.Context())
+			}
+		}
+		ticks()
+		api.term.Spec.Recovery = v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+		api.term.Spec.Term = 4
+		ticks()
+		want := []Row{{SetID: 7, URL: member7}}
+		if ctl.shv["auth_ready"] != 1 || !slices.Equal(ctl.nodes, want) || !slices.Equal(ctl.db.rows, want) {
+			t.Errorf("%s: auth_ready %d, Kamailio %+v, set database %+v; want 1 and %+v", state, ctl.shv["auth_ready"], ctl.nodes, ctl.db.rows, want)
+		}
+		if ctl.tables["cand"]["sets"] != "" {
+			t.Errorf("%s: candidates %q, want none", state, ctl.tables["cand"]["sets"])
+		}
+		api.sets["set-7"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-7"},
+			Spec: v1alpha1.SetAuthoritySpec{SetID: 7, Member: second8, Revision: 5}}
+		ticks()
+		if want := []Row{{SetID: 7, URL: second8, Disabled: true}}; !slices.Equal(ctl.nodes, want) || !slices.Equal(ctl.db.rows, want) {
+			t.Errorf("%s, another member: Kamailio %+v, set database %+v; want %+v", state, ctl.nodes, ctl.db.rows, want)
+		}
+	}
+}
+
+// Behind the committed term, the record alone says which sets are
+// available. When the record is lost, Kamailio does. Without the list of
+// Kamailio's members then, or without the whole list of SetAuthorities,
+// there is no recovery.
+func TestRecoverUnlisted(t *testing.T) {
+	e, ctl, api := applier(t)
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	extra := Row{SetID: 8, URL: first8}
+	ctl.db.rows, ctl.nodes = append(ctl.db.rows, extra), []Row{extra}
+	api.term.Spec.Term = 2
+	_ = e.reconcile(t.Context())
+	api.term.Spec.Recovery = v1alpha1.Recovery{UID: "uid-1", Term: 3, Nonce: "n-1"}
+	api.term.Spec.Term, api.setsNext = 4, "next"
+	if err := e.Recover(t.Context()); err == nil {
+		t.Error("Recover without the whole list: no error")
+	}
+	api.setsNext = ""
+	delete(api.sets, "set-7")
+	if err := e.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := e.Load(); err != nil || len(r.Sets) != 1 || !available(r, 7, member7) {
+		t.Errorf("record %+v, %v; want set 7 alone, available", r, err)
+	}
+	lose(t, e)
+	_ = e.Recover(t.Context())
+	api.term.Spec.Recovery = v1alpha1.Recovery{UID: "uid-1", Term: 5, Nonce: "n-2"}
+	api.term.Spec.Term, ctl.fail["rtpengine.show"] = 6, errors.New("ctl: i/o timeout")
+	if err := e.Recover(t.Context()); err == nil {
+		t.Error("Recover of a lost record without the members: no error")
+	}
+}

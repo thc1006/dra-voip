@@ -415,7 +415,7 @@ func TestWitnessSetMembersRemedy(t *testing.T) {
 	ctl.nodes = append(ctl.nodes, Row{SetID: 7, URL: "udp:10.0.0.2:2223"})
 	err := e.Witness(t.Context(), "eo-a")
 	want := "no witness is written: kamailio lists members udp:10.0.0.1:2223, udp:10.0.0.2:2223 of set 7; " +
-		"keep only the row of its SetAuthority's member in the set database's rtpengine table, then run rtpengine.reload"
+		"the executor removes those that its SetAuthority does not name"
 	if reason(err) != "SetMembers" || !slices.Equal(api.messages, []string{want}) {
 		t.Errorf("Witness: %v, Warning messages %q; want a SetMembers refusal and %q", err, api.messages, want)
 	}

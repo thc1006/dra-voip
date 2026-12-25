@@ -108,8 +108,8 @@ func (e *Executor) witness(ctx context.Context, name string) error {
 	addrs := map[int32]netip.Addr{} // of each set's member
 	for _, s := range slices.Sorted(maps.Keys(members)) {
 		if len(members[s]) > 1 {
-			return &refusal{"SetMembers", fmt.Errorf("kamailio lists members %s of set %d; keep only the row of its SetAuthority's member "+
-				"in the set database's rtpengine table, then run rtpengine.reload", strings.Join(members[s], ", "), s)}
+			return &refusal{"SetMembers", fmt.Errorf("kamailio lists members %s of set %d; the executor removes those "+
+				"that its SetAuthority does not name", strings.Join(members[s], ", "), s)}
 		}
 		_, hostPort, _ := strings.Cut(members[s][0], ":")
 		// An IPv4-mapped IPv6 address is the IPv4 one.

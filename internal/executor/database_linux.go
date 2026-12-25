@@ -43,7 +43,11 @@ func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthorit
 	if err != nil {
 		return err
 	}
-	written, err := e.writeRows(ctx, r, l.Items)
+	rows, err := e.db.Rows(ctx)
+	if err != nil {
+		return err
+	}
+	written, err := e.writeRows(ctx, r, rows, l.Items)
 	if err != nil {
 		return err
 	}
@@ -57,25 +61,31 @@ func (e *Executor) loadSet(ctx context.Context, r Record, s v1alpha1.SetAuthorit
 	return e.shown(ctx, s)
 }
 
-// writeRows adds the row of each SetAuthority of list that the set
-// database lacks, and disables each row but those of the members that r
-// makes available, so that Kamailio loads every set, and the member of an
-// unavailable one disabled. It reports whether it wrote any row.
-func (e *Executor) writeRows(ctx context.Context, r Record, list []v1alpha1.SetAuthority) (bool, error) {
-	old, err := e.db.Rows(ctx)
-	if err != nil {
-		return false, err
-	}
+// writeRows adds to old, the rows of the set database, the one of each
+// SetAuthority of list and of each available set without one, unless the
+// set has another row, which dropRows removes first. It disables each row
+// but those of the members that r makes available, so that Kamailio loads
+// every set, and the member of an unavailable one disabled. It reports
+// whether it wrote any row.
+func (e *Executor) writeRows(ctx context.Context, r Record, old []Row, list []v1alpha1.SetAuthority) (bool, error) {
 	rows := slices.Clone(old)
 	for i := range rows {
 		rows[i].Disabled = false
+	}
+	add := func(row Row) {
+		if !slices.ContainsFunc(rows, func(o Row) bool { return o.SetID == row.SetID }) {
+			rows = append(rows, row)
+		}
 	}
 	retired := map[Row]bool{}
 	for _, sa := range list {
 		row := Row{SetID: sa.Spec.SetID, URL: sa.Spec.Member}
 		retired[row] = sa.Spec.Disabled
-		if !slices.Contains(rows, row) {
-			rows = append(rows, row)
+		add(row)
+	}
+	for id := range r.Sets {
+		if url := applied(r, id).Member; available(r, id, url) {
+			add(Row{SetID: id, URL: url})
 		}
 	}
 	written := false
@@ -94,11 +104,120 @@ func (e *Executor) writeRows(ctx context.Context, r Record, list []v1alpha1.SetA
 	return written, nil
 }
 
+// dropRows removes each row of rows, the set database's, that no
+// SetAuthority of list has the set and member of, if the last call missed
+// it too, and reloads Kamailio, which then has the member no more. nodes
+// is what Kamailio lists: it may still have a member whose row is gone.
+// The row of an available set stays while no SetAuthority has its set.
+// Unless every row is removed and written it does not reload. It reports
+// whether it tried to.
+func (e *Executor) dropRows(ctx context.Context, r Record, missed map[Row]bool, rows []Row, nodes []node, list []v1alpha1.SetAuthority) (bool, error) {
+	if r.TermBehind {
+		return false, nil
+	}
+	rows = slices.Clone(rows)
+	for _, n := range nodes {
+		rows = append(rows, n.Row)
+	}
+	listed, ids := map[Row]bool{}, map[int32]bool{}
+	for _, sa := range list {
+		listed[Row{SetID: sa.Spec.SetID, URL: sa.Spec.Member}], ids[sa.Spec.SetID] = true, true
+	}
+	var stays error
+	var drop []Row
+	e.unlisted = map[Row]bool{}
+	for _, row := range rows {
+		row.Disabled = false
+		if listed[row] || e.unlisted[row] {
+			continue
+		}
+		e.unlisted[row] = true
+		switch {
+		case !missed[row]:
+		case !ids[row.SetID] && available(r, row.SetID, row.URL):
+			stays = errors.Join(stays, fmt.Errorf("set %d is available and has no SetAuthority", row.SetID))
+		default:
+			drop = append(drop, row)
+		}
+	}
+	if len(drop) == 0 {
+		return false, stays
+	}
+	// After a restore of the API server's data, the list may lack sets.
+	ct, err := e.kube.ControlTerms.Get(ctx, e.kube.Term)
+	if err != nil || r.behind(ct) {
+		return false, errors.Join(stays, err)
+	}
+	for _, row := range drop {
+		err = errors.Join(err, e.db.Delete(ctx, row))
+	}
+	// A set ID may have a new member, whose row waited for this.
+	if err == nil {
+		rows, err = e.db.Rows(ctx)
+	}
+	if err == nil {
+		_, err = e.writeRows(ctx, r, rows, list)
+	}
+	if err != nil {
+		return false, errors.Join(stays, err)
+	}
+	if _, err = e.ctl.Call(ctx, "rtpengine.reload"); err == nil {
+		e.loaded = r.Incarnation
+	}
+	return true, errors.Join(stays, err)
+}
+
+// unlistedSets returns the available sets that no SetAuthority has, for the
+// record that replaces r: those that r makes available or, when the record
+// is lost, those whose member Kamailio has enabled. dropRows keeps their
+// members.
+func (e *Executor) unlistedSets(ctx context.Context, r Record) (map[int32]Applied, error) {
+	l, err := e.allSets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	members := map[int32]string{}
+	for id := range r.Sets {
+		if url := applied(r, id).Member; available(r, id, url) {
+			members[id] = url
+		}
+	}
+	if e.lost != nil {
+		nodes, err := e.show(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range nodes {
+			if !n.Disabled {
+				members[n.SetID] = n.URL
+			}
+		}
+	}
+	for _, sa := range l.Items {
+		delete(members, sa.Spec.SetID)
+	}
+	sets := map[int32]Applied{}
+	for id, url := range members {
+		c, err := json.Marshal(v1alpha1.SetAuthoritySpec{SetID: id, Member: url, Available: true})
+		if err != nil {
+			return nil, err
+		}
+		sets[id] = Applied{Content: string(c)}
+	}
+	return sets, nil
+}
+
+// applied returns the state the executor applied to set id.
+func applied(r Record, id int32) v1alpha1.SetAuthoritySpec {
+	var s v1alpha1.SetAuthoritySpec
+	_ = json.Unmarshal([]byte(r.Sets[id].Content), &s)
+	return s
+}
+
 // available reports whether the state the executor applied to set id, at
 // a term it was fenced to, makes member available.
 func available(r Record, id int32, member string) bool {
-	var s v1alpha1.SetAuthoritySpec
-	_ = json.Unmarshal([]byte(r.Sets[id].Content), &s)
+	s := applied(r, id)
 	return s.Available && !s.Disabled && s.Member == member
 }
 

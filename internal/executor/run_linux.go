@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/controller"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // tick is how often Run brings Kamailio to the wanted state, and
@@ -119,17 +120,18 @@ func (e *Executor) reconcile(ctx context.Context) error {
 
 // steps recover, fence and reopen Kamailio, apply each set whose status
 // does not acknowledge its spec in this incarnation, write the set
-// database's rows, enable again the members that Kamailio disabled for a
-// while, disable those of sets that are not available, carry the ends of
-// calls on, mark and register the RelayEpochs, and answer the nodes'
-// evidence requests. A step that fails stops none of the others, but
-// without the list of SetAuthorities only the first three run. They skip
-// the sets Apply can only refuse: all while the record is lost or behind,
-// and before the first fence those of more than the inventory's fields.
+// database's rows, remove the members that no SetAuthority names, enable
+// again the members that Kamailio disabled for a while, disable those of
+// sets that are not available, carry the ends of calls on, mark and
+// register the RelayEpochs, and answer the nodes' evidence requests. A step
+// that fails stops none of the others, but without the whole list of
+// SetAuthorities only the first three run. They skip the sets Apply can
+// only refuse: all while the record is lost or behind, and before the first
+// fence those of more than the inventory's fields.
 func (e *Executor) steps(ctx context.Context) error {
 	errs := []error{e.Recover(ctx), e.Fence(ctx), e.Reopen(ctx)}
 	r, err := e.Load()
-	l, lerr := e.kube.SetAuthorities.List(ctx, metav1.ListOptions{})
+	l, lerr := e.allSets(ctx)
 	errs = append(errs, err, lerr)
 	if lerr != nil {
 		return errors.Join(errs...)
@@ -146,4 +148,14 @@ func (e *Executor) steps(ctx context.Context) error {
 		}
 	}
 	return errors.Join(append(errs, e.Reenable(ctx, l.Items), e.EndCalls(ctx), e.Mark(ctx, l.Items), e.Register(ctx, l.Items), e.Evidence(ctx))...)
+}
+
+// allSets lists the SetAuthorities, or fails when they are not all in the
+// list.
+func (e *Executor) allSets(ctx context.Context) (*v1alpha1.SetAuthorityList, error) {
+	l, err := e.kube.SetAuthorities.List(ctx, metav1.ListOptions{})
+	if err == nil && l.Continue != "" {
+		err = errors.New("the list of SetAuthorities has more pages")
+	}
+	return l, err
 }

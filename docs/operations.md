@@ -765,8 +765,9 @@ the executor waits for a higher term, and voip-controller raises the term only w
 becomes leader. The sets are back once the admission is `Open` and each SetAuthority with
 a `spec.claimUID` shows the ControlTerm's `spec.term` and `Matched` in its status. Until
 then the members of all sets can be disabled: a re-INVITE of a running call to such a
-member gets 500, and a BYE sends the relay nothing. To leave the members as they are, use
-the recovery request instead. *Not yet run from this guide.*
+member gets 500, and a BYE sends the relay nothing. The executor also removes the members
+of the sets that have no SetAuthority. To leave the members as they are, use the recovery
+request instead. *Not yet run from this guide.*
 
 ```
 kubectl get controlterm kamailio-0 -o jsonpath='{.spec.term} {.status.admission}{"\n"}'
