@@ -237,13 +237,13 @@ demo:
 
 # A block handed between relays of two namespaces on kind, with a restart
 # of dra-voip-node during a call; each run in its own directory under
-# _output/demo-handover. nightly-kind.yml runs it when started by hand.
+# _output/demo-handover. nightly-kind.yml runs the script when started by hand.
 demo-handover:
 	hack/demo/handover.sh _output/demo-handover/$$(date -u +%Y%m%dT%H%M%SZ)
 
 # Two relays on one worker's address, each on its own block, with a call
 # through each at the same time; each run in its own directory under
-# _output/demo-sharedip. CI does not run it.
+# _output/demo-sharedip. nightly-kind.yml runs the script too.
 demo-sharedip:
 	hack/demo/sharedip.sh _output/demo-sharedip/$$(date -u +%Y%m%dT%H%M%SZ)
 

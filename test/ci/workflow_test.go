@@ -1545,13 +1545,13 @@ func TestRollbackJobTests(t *testing.T) {
 
 // The modules are loaded before the demo lists them, and a run that times out
 // or is canceled still uploads its evidence.
-func TestNightlyHandover(t *testing.T) {
+func TestNightlyDemo(t *testing.T) {
 	modules, demo, upload := -1, -1, -1
-	for i, s := range load(t, "nightly-kind.yml").Jobs["handover"].Steps {
+	for i, s := range load(t, "nightly-kind.yml").Jobs["demo"].Steps {
 		switch {
 		case strings.HasPrefix(s.Run, "sudo modprobe -a "):
 			modules = i
-		case s.Name == "Run the handover demo":
+		case s.Name == "Run the demo":
 			demo = i
 		case s.Name == "Upload the text evidence" && s.If == "always()":
 			upload = i
