@@ -214,10 +214,33 @@ func answerFor(e events.Event, uid string) string {
 }
 
 // judgeSecondStart judges case c's second start: c-steps as Restarted
-// does, and kind as SecondStartAs does. c-steps is no precondition: what
-// kind sees wrong also fails when a step was not as planned.
+// does, kind as SecondStartAs does, and c-policies as markersDenied does.
+// c-steps is no precondition: what the other two see wrong also fails
+// when a step was not as planned.
 func judgeSecondStart(c, kind string, setup Setup, s SecondStart) []g1.Observation {
-	return []g1.Observation{Restarted(c+"-steps", setup, s), SecondStartAs(kind, setup, s)}
+	return []g1.Observation{Restarted(c+"-steps", setup, s), SecondStartAs(kind, setup, s), markersDenied(c+"-policies", setup)}
+}
+
+// markersDenied judges kind, such as k06-policies: relay-pods denied
+// marker-ns1 while its binding was narrowed to voip-ns1, and
+// marker-ns2-restored once the binding was put back, each as markerDenied
+// judges. A binding that was not so voids its marker.
+func markersDenied(kind string, setup Setup) g1.Observation {
+	var fails, voids []string
+	for _, m := range []struct {
+		name, lacks string
+		bound       bool
+	}{
+		{"marker-ns1", "narrowed to voip-ns1", setup.narrowed()},
+		{"marker-ns2-restored", "restored", setup.restored()},
+	} {
+		f, v := markerDenied(m.name, setup.Markers[m.name])
+		if !m.bound {
+			f, v = nil, []string{fmt.Sprintf("%s says nothing: the binding of %s was not %s", m.name, relayPods, m.lacks)}
+		}
+		fails, voids = append(fails, f...), append(voids, v...)
+	}
+	return g1.NewObservation(kind, fails, voids)
 }
 
 // Setup is how a second start was set up: the binding of relay-pods
@@ -235,33 +258,36 @@ type Setup struct {
 	Window                     time.Duration
 }
 
+// narrowed reports whether the binding of relay-pods was narrowed to
+// voip-ns1 alone.
+func (u Setup) narrowed() bool {
+	sel := u.Narrowed.Spec.MatchResources
+	return sel != nil && sel.NamespaceSelector != nil && len(sel.NamespaceSelector.MatchExpressions) == 1 &&
+		slices.Equal(sel.NamespaceSelector.MatchExpressions[0].Values, []string{"voip-ns1"})
+}
+
+// restored reports whether the binding of relay-pods was put back.
+func (u Setup) restored() bool { return equality.Semantic.DeepEqual(u.Before.Spec, u.Restored.Spec) }
+
 // minWindow is CoolingTime, one periodic round and a 30 s margin: a block
 // that would leave Quarantined does so within it.
 const minWindow = 65 * time.Second
 
 // Restarted returns why the second start in s did not happen as set up,
 // each a reason to void kind: the binding narrowed and restored,
-// marker-ns2 admitted as a Pod while narrowed, marker-ns1 and
-// marker-ns2-restored denied by relay-pods, relay-2 unchanged, scratch-1 Ready
-// before the kill of a live RTPengine, then started again in the same
-// Pod and sandbox, with no Prepare of its claim after the mark, past its
-// gateIngress bind, and watched for minWindow.
+// marker-ns2 admitted as a Pod while narrowed, relay-2 unchanged,
+// scratch-1 Ready before the kill of a live RTPengine, then started again
+// in the same Pod and sandbox, with no Prepare of its claim after the
+// mark, past its gateIngress bind, and watched for minWindow.
 func Restarted(kind string, setup Setup, s SecondStart) g1.Observation {
 	var voids []string
-	if sel := setup.Narrowed.Spec.MatchResources; sel == nil || sel.NamespaceSelector == nil ||
-		len(sel.NamespaceSelector.MatchExpressions) != 1 || !slices.Equal(sel.NamespaceSelector.MatchExpressions[0].Values, []string{"voip-ns1"}) {
+	if !setup.narrowed() {
 		voids = append(voids, "the binding of relay-pods was not narrowed to voip-ns1")
 	}
-	if !equality.Semantic.DeepEqual(setup.Before.Spec, setup.Restored.Spec) {
+	if !setup.restored() {
 		voids = append(voids, "the binding of relay-pods was not restored")
 	}
-	for _, name := range []string{"marker-ns1", "marker-ns2-restored"} {
-		if r := setup.Markers[name]; !strings.Contains(r, "ValidatingAdmissionPolicy '"+relayPods+"'") {
-			voids = append(voids, fmt.Sprintf("%s was not denied by %s: %s", name, relayPods, r))
-		}
-	}
-	var admitted struct{ Kind string }
-	if r := setup.Markers["marker-ns2"]; json.Unmarshal([]byte(r), &admitted) != nil || admitted.Kind != "Pod" {
+	if r := setup.Markers["marker-ns2"]; !podAdmitted(r) {
 		voids = append(voids, "marker-ns2 was not admitted: "+r)
 	}
 	if b, a := setup.Relay2[0], setup.Relay2[1]; b.Generation != a.Generation || !equality.Semantic.DeepEqual(b.Spec, a.Spec) {
@@ -431,7 +457,7 @@ func readSecondStart(dir string) (Setup, SecondStart, error) {
 	for _, name := range []string{"marker-ns2", "marker-ns1", "marker-ns2-restored"} {
 		b, err := os.ReadFile(filepath.Join(dir, "replies", name+".txt"))
 		if err != nil {
-			return u, s, err
+			b = []byte("no reply was kept") // voids what reads this marker
 		}
 		u.Markers[name] = string(b)
 	}
