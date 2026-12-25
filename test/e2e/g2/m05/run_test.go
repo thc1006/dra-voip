@@ -182,6 +182,8 @@ type passing struct {
 	hold     string
 	kamailio string
 	cleaning float64 // when R's block went to Cleaning
+	drained  float64 // when R's relay logged drained
+	bqs      string  // blockquarantines.json
 }
 
 func passingRun() passing {
@@ -199,6 +201,8 @@ func passingRun() passing {
 		c3Reply:  dict("error-reason", "admission closed: the relay drains", "result", "error"),
 		hold:     fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(41).UnixNano()),
 		cleaning: 113,
+		drained:  112,
+		bqs:      "{}",
 	}
 	for _, r := range [][2]string{{"r1", "m05c1-a"}, {"r2", "m05c5-a"}, {"r3", "m05c2-a"}, {"r4", "m05c5-a"}, {"r5", "m05c2-a"},
 		{"r6", "m05c1-a"}, {"r7", "m05c1-a"}, {"r8", "m05c2-a"}, {"r9", "m05c1-a"}} {
@@ -264,12 +268,12 @@ func (p passing) write(t *testing.T) string {
 	// The drained line names the seal's seq, the one after the records.
 	relayLog := fmt.Sprintf("time=%s level=INFO msg=\"admission closed\" epoch=e1 sent=3 waited=1µs\n"+
 		"[%d.000000] INFO: [m05c5-a]: [core] Final packet stats:\n[%d.000000] INFO: [control] Received command 'list' from 127.0.0.1:57944\n"+
-		"time=%s level=INFO msg=drained epoch=e1 seq=%d\n", sec(40).Format(time.RFC3339Nano), sec(56).Unix(), sec(111).Unix(), sec(112).Format(time.RFC3339Nano), len(p.records)+1)
+		"time=%s level=INFO msg=drained epoch=e1 seq=%d\n", sec(40).Format(time.RFC3339Nano), sec(56).Unix(), sec(111).Unix(), sec(p.drained).Format(time.RFC3339Nano), len(p.records)+1)
 	bridge := append(slices.Clone(p.bridge), datagram(42, testGates["R"], netip.AddrPortFrom(testTopology.Kamailio.IP, 40000), "3_2 "+p.c3Reply))
 	slices.SortStableFunc(bridge, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
 	for name, b := range map[string][]byte{"bridge.pcap": pcapOf(t, bridge), "backend.pcap": backendPcapOf(t, p.backend), "trigger.log": []byte(trigger.String()),
 		"hold.log": []byte(p.hold), "fault-hits.log": []byte("gate/request-read pause\n"), "kamailio.log": []byte(p.kamailio), "relay-R.log": []byte(relayLog),
-		"node-events.jsonl": []byte(record.String()), "relayepoch.json": epoch, "relayepochs-watch.json": watch,
+		"node-events.jsonl": []byte(record.String()), "relayepoch.json": epoch, "relayepochs-watch.json": watch, "blockquarantines.json": []byte(p.bqs),
 		"relay-pod.json": []byte(`{"status":{"initContainerStatuses":[{"name":"install","imageID":"sha256:4c2c"}]}}`)} {
 		must(os.WriteFile(filepath.Join(dir, name), b, 0o600))
 	}
@@ -321,6 +325,15 @@ func TestM05JudgeRun(t *testing.T) {
 			p.c3Reply = answered
 		}, "INVALID", []string{"m05-cutoff-precondition"}, ""},
 		{"c3 answered", func(p *passing) { p.c3Reply = answered }, "FAIL", []string{"m05-c3-refused"}, "the gate answered m05c3-b's offer"},
+		{"c3 refused before the release", func(p *passing) {
+			p.hold = fmt.Sprintf("%d hit gate/request-read\n%d released gate/request-read\n", sec(30).UnixNano(), sec(43).UnixNano())
+		}, "FAIL", []string{"m05-c3-refused"}, "did not refuse m05c3-b's offer"},
+		{"c3 on R at its first try", func(p *passing) {
+			p.bridge = slices.DeleteFunc(p.bridge, func(u capture.UDP) bool { return strings.Contains(string(u.Payload), "m05c3-a") })
+		}, "INVALID", []string{"gatefault-image"}, ""},
+		{"n1 in R's backend capture", func(p *passing) {
+			p.backend = append(p.backend, fmt.Sprintf("%032x-6 %s", 1, dict("call-id", "m05n1-a", "command", "offer")))
+		}, "FAIL", []string{"m05-n1"}, ""},
 		{"n1 in R's journal", func(p *passing) {
 			p.records = append(p.records, journal.Record{Kind: journal.Request, ID: "r10", CallID: "m05n1-a"})
 		}, "FAIL", []string{"m05-n1"}, ""},
@@ -328,6 +341,10 @@ func TestM05JudgeRun(t *testing.T) {
 		{"c2's delete refused", func(p *passing) { refuse(p, "r8") }, "FAIL", []string{"m05-barrier"}, "sealed before m05c2-a's accepted delete"},
 		{"R's journal not sealed", func(p *passing) { p.unsealed = true }, "FAIL", []string{"m05-drain"}, "journal: not sealed"},
 		{"R's block cleaned before the drain complete", func(p *passing) { p.cleaning = 111 }, "FAIL", []string{"m05-drain"}, "not after the drain complete"},
+		{"R drained before refusing c3", func(p *passing) { p.drained = 41.5 }, "FAIL", []string{"m05-barrier"}, "before refusing m05c3-b"},
+		{"R's block quarantined", func(p *passing) {
+			p.bqs = `{"items":[{"metadata":{"name":"bq-1"},"spec":{"block":"b0","reason":"UnplannedEnd"}}]}`
+		}, "FAIL", []string{"m05-drain"}, "BlockQuarantine bq-1 names block b0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := passingRun()

@@ -52,6 +52,11 @@ func TestRun(t *testing.T) {
 	if err != nil || v.Case != "M05" || v.Verdict.Value != "INVALID" {
 		t.Errorf("verdict.json = %+v, %v", v, err)
 	}
+	// A directory that is not there gets no verdict.
+	out.Reset()
+	if code := run([]string{filepath.Join(dir, "gone")}, m05.Judge, &out, &errOut); code != 2 || out.Len() > 0 {
+		t.Errorf("m05 of a missing directory = %d, %q; want 2 and no verdict", code, out.String())
+	}
 	// m05.Judge cannot pass a test binary's image, so a judge whose one
 	// row holds stands in for it.
 	holds := func(string) ([]g1.Observation, error) {
