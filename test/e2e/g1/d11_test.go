@@ -463,6 +463,30 @@ func TestJudgeRegisterEarly(t *testing.T) {
 	}
 }
 
+// Only a fail of d11-rebuild-before-register passes register-early.
+func TestJudgeRegisterEarlyResults(t *testing.T) {
+	r := d11Reset()
+	registerFirst(&r)
+	others := []Observation{SameCDI(r, true), BootChanged(r)}
+	for _, tc := range []struct {
+		name string
+		obs  []Observation
+		want runjson.VerdictValue
+	}{
+		{"fail", []Observation{{Kind: "d11-rebuild-before-register", Result: "fail"}}, "PASS"},
+		{"empty", []Observation{{Kind: "d11-rebuild-before-register"}}, "INVALID"},
+		{"misspelled", []Observation{{Kind: "d11-rebuild-before-register", Result: "failed"}}, "INVALID"},
+		{"void without a reason", []Observation{{Kind: "d11-rebuild-before-register", Result: "void"}}, "INVALID"},
+		{"missing", nil, "INVALID"},
+	} {
+		v := VariantRun{Observations: slices.Concat(tc.obs, others)}
+		v.JudgeRegisterEarly(true)
+		if v.Verdict.Value != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, v.Verdict.Value, v.Verdict.Reasons, tc.want)
+		}
+	}
+}
+
 func TestD11Run(t *testing.T) {
 	a := Attempt{CaseID: "D11-G1", Series: 3, PlanSHA256: "p", Attempt: 2}
 	s := runjson.Seed{Value: 7}
