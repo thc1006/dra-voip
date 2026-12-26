@@ -254,6 +254,7 @@ func TestJudgeFormalIdleTap(t *testing.T) {
 		{"a frame lost", whole, stderr("1 packet ", "2 packets "), "holds 1 frames of the 2 tcpdump captured"},
 		{"a fragment without the rest", fragment, asIs, "fragments not put together"},
 		{"no counts", whole, stderr("1 packet captured\n", ""), "no usable packet counts"},
+		{"started with the call", whole, func(r *runjson.Run) { r.Captures[0].Start = r.CaptureHealth[0].Ready.CallStartAt }, "did not run from before the call"},
 		{"stopped before the BYE", whole, func(r *runjson.Run) { r.Captures[0].Stop.At = r.CaptureHealth[0].Ready.ConnectAt }, "did not run until the BYE"},
 		{"tcpdump failed", whole, func(r *runjson.Run) { r.Captures[0].Stop.ExitCode = 1 }, "did not run until the BYE"},
 		{"drops", whole, func(r *runjson.Run) { r.CaptureHealth[0].Drops.OK = false }, "dropped packets"},

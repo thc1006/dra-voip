@@ -195,6 +195,8 @@ func idleLost(h runjson.CaptureHealth, c runjson.Capture, st capture.Stats, rerr
 	switch {
 	case rerr != nil:
 		return "cannot be read: " + rerr.Error()
+	case !c.Start.Before(h.Ready.CallStartAt):
+		return "did not run from before the call"
 	case h.Stop.IntervalEnd == nil || c.Stop.At == nil || c.Stop.At.Before(*h.Stop.IntervalEnd) || c.Stop.ExitCode != 0:
 		return "did not run until the BYE"
 	case !h.Drops.OK:
