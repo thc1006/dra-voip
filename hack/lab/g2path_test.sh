@@ -361,7 +361,8 @@ for n in 0 2; do
   [[ ! -e $T/pods$n/kamailio-pod-at-call.json ]] || fail "$n Kamailio Pods: a Pod file kept"
 done
 
-# A failed journal read leaves no file of it.
+# A failed journal read leaves no file of it, nor an earlier run's.
+mkdir "$T/jfail" && touch "$T/jfail/ng-relay-2.journal"
 DEMO_SEED=23 FAKE_JOURNAL_FAIL=1 g2path "$T/stage" "$T/jfail"
 ((rc != 0)) || fail "a failed journal read: exit 0"
 [[ -s $T/jfail/ng.journal ]] || fail "a failed journal read: no ng.journal"

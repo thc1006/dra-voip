@@ -281,22 +281,8 @@ func sharedDir(t *testing.T, s Shared, unsent string) string {
 	}
 	dir := writeFiles(t, files)
 	for _, r := range s.Relays {
-		j, err := journal.Create(filepath.Join(dir, "ng-"+r.Pod.Name+".journal"), 1<<16)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := j.Reserve(2); err != nil {
-			t.Fatal(err)
-		}
-		for _, rec := range []journal.Record{{Kind: journal.Request, ID: "m03-offer-" + r.Pod.Name}, {Kind: journal.Reply, ID: "m03-offer-" + r.Pod.Name, Result: "ok"}} {
-			if err := j.Append(rec); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := j.Sync(); err != nil {
-			t.Fatal(err)
-		}
-		_ = j.Close()
+		id := "m03-offer-" + r.Pod.Name
+		writeJournal(t, filepath.Join(dir, "ng-"+r.Pod.Name+".journal"), journal.Record{Kind: journal.Request, ID: id}, journal.Record{Kind: journal.Reply, ID: id, Result: "ok"})
 	}
 	return dir
 }
@@ -323,6 +309,18 @@ func TestM03(t *testing.T) {
 		}
 		if want := []string{"m03-precondition", "m03-scan", "m03-config", "m03-disjoint", "m03-listeners", "m03-relay-listeners"}; !slices.Equal(kinds, want) {
 			t.Errorf("%s: kinds %q, want %q", tc.name, kinds, want)
+		}
+	}
+}
+
+func TestM03CutJournal(t *testing.T) {
+	for name, cut := range journalCuts {
+		dir := sharedDir(t, sharedRun(), "")
+		if err := cut(filepath.Join(dir, "ng-relay-2.journal")); err != nil {
+			t.Fatal(err)
+		}
+		if obs, err := M03(dir); err != nil || len(obs) < 2 || obs[1].Kind != "m03-scan" || obs[1].Result != "void" {
+			t.Errorf("%s: M03() = %v, %v; want m03-scan void", name, obs, err)
 		}
 	}
 }

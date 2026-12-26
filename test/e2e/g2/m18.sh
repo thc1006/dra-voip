@@ -153,7 +153,7 @@ if [[ $part == ng03 ]]; then
   jq -n --arg c "$call" '{callID: $c, offerID: "ng03-offer", deleteID: "ng03-delete"}' >"$out/ng03.json"
   send ng03-requests.json "$call"
   echo "$unsent" >"$out/ng03-unsent.txt"
-  node_sh "${workers[0]}" "cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng.journal" || true
+  journal "${workers[0]}" "$uid" ng.journal || step "relay-1's journal was not read"
 fi
 
 if [[ $part == keys ]]; then
@@ -181,7 +181,7 @@ if [[ $part == keys ]]; then
     offer("stale"; [["dra-proto", "2"], ["dra-claim-uid", $us], ["dra-relay-epoch", $es], ["dra-request-id", "k5"]])' >"$out/keys-requests.json"
   send keys-requests.json
   echo "$unsent" >"$out/keys-unsent.txt"
-  node_sh "${workers[0]}" "cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng.journal" || true
+  journal "${workers[0]}" "$uid" ng.journal || step "relay-1's journal was not read"
 fi
 
 # shellcheck disable=SC2024 # the listings and the capture are the runner's files

@@ -37,26 +37,33 @@ var keyOffers = []string{"missing", "repeated", "proto", "forged", "stale"}
 
 // Keys is what M18's keys variant left: the entries of each offer by its
 // name, the gate's reply to it, none if no reply came, Unsent why the
-// offers were not sent, if they were not, and Records relay-1's gate
-// journal after them.
+// offers were not all sent, if they were not, Records relay-1's gate
+// journal after them, and NoJournal why that is not whole, if it is not.
 type Keys struct {
-	Entries map[string][][2]any
-	Replies map[string][]byte
-	Unsent  string
-	Records []journal.Record
+	Entries   map[string][][2]any
+	Replies   map[string][]byte
+	Unsent    string
+	Records   []journal.Record
+	NoJournal string
 }
 
 // KeysRefused judges m18-keys: the gate refused each offer for the key
 // it breaks and journaled none of them, so none reached RTPengine.
-// Offers that were not sent, or got no reply, void it.
+// Offers that were not sent, or got no reply, and a journal that is not
+// whole void it, unless the gate journaled an offer or answered one with
+// anything but that refusal.
 func KeysRefused(k Keys) g1.Observation {
-	if k.Unsent != "" {
-		return g1.NewObservation("m18-keys", nil, []string{"the offers were not sent: " + k.Unsent})
-	}
 	var fails, voids []string
+	if k.Unsent != "" {
+		voids = append(voids, "the offers were not sent: "+k.Unsent)
+	}
+	if k.NoJournal != "" {
+		voids = append(voids, "relay-1's journal: "+k.NoJournal)
+	}
 	for _, name := range keyOffers {
 		want := refusal(name, k.Entries[name])
 		switch r := k.Replies[name]; {
+		case r == nil && k.Unsent != "": // void already
 		case r == nil:
 			voids = append(voids, fmt.Sprintf("the offer with %s keys got no reply", name))
 		case ErrorReason(r) != want:
@@ -124,9 +131,7 @@ func readKeys(dir string) (Keys, error) {
 	if err != nil {
 		return k, err
 	}
-	if k.Unsent = text["keys-unsent"]; k.Unsent != "" {
-		return k, nil
-	}
+	k.Unsent = text["keys-unsent"]
 	b, err := os.ReadFile(filepath.Join(dir, "keys-requests.json"))
 	if err != nil {
 		return k, err
@@ -141,15 +146,17 @@ func readKeys(dir string) (Keys, error) {
 		}
 		k.Entries[r.Name] = r.Entries
 	}
-	if k.Replies, err = readReplies(dir); err != nil {
-		return k, err
+	k.Records, k.NoJournal = wholeJournal(filepath.Join(dir, "ng.journal"))
+	// ngsend may end early, after some replies and inside a record.
+	if k.Replies, err = readReplies(dir); k.Unsent != "" {
+		err = nil
 	}
-	k.Records, err = journal.Records(filepath.Join(dir, "ng.journal"))
 	return k, err
 }
 
 // readReplies returns the reply to each request in ngsend.jsonl in dir,
-// by the request's name, nil if none came.
+// by the request's name, nil if none came. With an error it returns the
+// replies before it.
 func readReplies(dir string) (map[string][]byte, error) {
 	f, err := os.Open(filepath.Join(dir, "ngsend.jsonl"))
 	if err != nil {
@@ -164,7 +171,7 @@ func readReplies(dir string) (map[string][]byte, error) {
 			Reply []byte
 		}
 		if err := json.Unmarshal(s.Bytes(), &r); err != nil {
-			return nil, fmt.Errorf("ngsend.jsonl: %w", err)
+			return replies, fmt.Errorf("ngsend.jsonl: %w", err)
 		}
 		replies[r.Name] = r.Reply
 	}

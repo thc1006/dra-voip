@@ -306,9 +306,7 @@ func readShared(dir string) (Shared, error) {
 			return s, err
 		}
 		r.Argv = strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
-		if r.NoOffer, err = offered(filepath.Join(dir, "ng-"+name+".journal"), offers[name].OfferID, offers[name].Unsent); err != nil {
-			return s, err
-		}
+		r.NoOffer = offered(filepath.Join(dir, "ng-"+name+".journal"), offers[name].OfferID, offers[name].Unsent)
 	}
 	for _, name := range m03Scans {
 		b, err := os.ReadFile(filepath.Join(dir, "sockets-"+name+".txt"))
@@ -328,18 +326,18 @@ func readShared(dir string) (Shared, error) {
 	return s, nil
 }
 
-// offered returns why the journal at file has no ok reply to request id,
-// or unsent when the driver could not send it.
-func offered(file, id, unsent string) (string, error) {
+// offered returns why the journal at file does not show an ok reply to
+// request id, or unsent when the driver could not send it.
+func offered(file, id, unsent string) string {
 	if unsent != "" {
-		return "not sent: " + unsent, nil
+		return "not sent: " + unsent
 	}
-	recs, err := journal.Records(file)
-	if err != nil {
-		return "", err
+	recs, why := wholeJournal(file)
+	if why != "" {
+		return why
 	}
 	if !slices.ContainsFunc(recs, func(r journal.Record) bool { return r.Kind == journal.Reply && r.ID == id && r.Result == "ok" }) {
-		return fmt.Sprintf("the journal has no ok reply to %s", id), nil
+		return fmt.Sprintf("the journal has no ok reply to %s", id)
 	}
-	return "", nil
+	return ""
 }

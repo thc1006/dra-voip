@@ -129,7 +129,7 @@ for p in relay-1 relay-2; do
   request "$p" delete
   send "delete-$p.json" "m03-$p"
   [[ -z $unsent ]] || step "$p's delete was not sent: $unsent"
-  node_sh "$node" "cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng-$p.journal" || true
+  journal "$node" "$uid" "ng-$p.journal" || step "$p's journal was not read"
 done
 node_log "$node" >"$out/node-end.log"
 step "done"
