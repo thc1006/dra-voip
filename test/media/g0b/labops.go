@@ -552,7 +552,8 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	// offer, so the watch starts at the stop.
 	watchFor := c.Duration + 30*time.Second
 	if su.watch && !o.d.G2 {
-		if w, err = watchRelay(ctx, o.d, rc, o.d.Topology.Relays[0].Name, lab.Namespace, watchFor); err != nil {
+		relay := o.d.Topology.Relays[0].Name
+		if w, err = watchRelay(ctx, o.d, rc, relay, relay, lab.Namespace, watchFor); err != nil {
 			return time.Time{}, err
 		}
 	}
