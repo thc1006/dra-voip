@@ -127,16 +127,20 @@ leaks() {
 
 # arm_new OLD writes OUT_DIR/faults.json into the first journal directory
 # on R's node that is not in the list OLD, within 300 s, and prints its
-# name, the claim's UID.
+# PID line and then, before it writes, the directory's name, the claim's
+# UID. It fails when it cannot write the file.
 arm_new() {
-  node_sh "$worker" 'j=/var/lib/dra-voip/journal end=$((SECONDS + 300)) old=" '"$1"' "
+  node_sh "$worker" 'read -r st <"/proc/$$/stat"
+read -ra s <<<"${st##*) }"
+echo "# pid $$ ${s[19]}"
+j=/var/lib/dra-voip/journal end=$((SECONDS + 300)) old=" '"$1"' "
 until ((SECONDS >= end)); do
   for n in $(cd $j && echo *); do
     [[ -d $j/$n && $old != *" $n "* ]] || continue
+    echo $n
     f=$j/$n/faults.json
     printf %s '"$(printf %q "$(<"$out/faults.json")")"' >$f.tmp && chown --reference=$j/$n $f.tmp && chmod 0600 $f.tmp && mv $f.tmp $f
-    echo $n
-    exit 0
+    exit
   done
   sleep 0.01
 done
@@ -346,8 +350,16 @@ kind_r() {
   relays+=("$ns relay-3")
 }
 
+# held_exit stops arm_new's loop and disarms the claim it armed, if any.
+held_exit() {
+  samples_stop "$worker" armed-uid
+  uid=$(sed '/^# pid /d' "$out/armed-uid")
+  [[ -z $uid ]] || disarm
+}
+
 # held_r starts R armed for relay/before-child and waits for the hit. It
-# lists the journal directories before R can have one.
+# lists the journal directories before R can have one, and fails when it
+# armed another relay's claim.
 held_r() {
   local arming old
   leaks
@@ -355,10 +367,12 @@ held_r() {
   old=$(node_sh "$worker" 'cd /var/lib/dra-voip/journal && echo *')
   bg arm_new "$old" >"$out/armed-uid"
   arming=$!
+  at_exit held_exit
+  await 10 "arm_new's start" grep -q '^# pid' "$out/armed-uid"
   add_relay "$ns" relay-3 "$worker"
-  wait "$arming" || fail "no journal directory of R to arm"
-  uid=$(<"$out/armed-uid")
-  at_exit disarm
+  wait "$arming" || fail "R's journal directory was not armed"
+  uid=$(sed '/^# pid /d' "$out/armed-uid")
+  [[ $uid == "$(claim "$ns" relay-3 | jq -r .metadata.uid)" ]] || fail "claim $uid was armed, not R's"
   relays+=("$ns relay-3")
   await 120 "R's hold before RTPengine" r_sh 'grep -qx "relay/before-child pause" $d/fault-hits.log'
 }

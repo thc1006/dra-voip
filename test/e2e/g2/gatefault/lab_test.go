@@ -105,7 +105,8 @@ func TestLabBeforeChild(t *testing.T) {
 	script := `leaks() { :; }
 gatefault() { echo "gatefault $*" >>"$out/calls"; }
 node_sh() { case $2 in *ctr*) echo sha256:d1 ;; *journal*) echo "list" >>"$out/calls"; echo u1 u2 ;; esac; }
-arm_new() { echo "$1" >"$out/old"; echo u9; }
+arm_new() { echo "$1" >"$out/old"; echo "# pid 1 1"; echo u9; }
+claim() { echo '{"metadata": {"uid": "u9"}}'; }
 add_relay() { echo "add_relay $*" >>"$out/calls"; }
 r_sh() { echo "r_sh $uid $1" >>"$out/calls"; }
 kc() { echo "kc $*" >>"$out/calls"; }
