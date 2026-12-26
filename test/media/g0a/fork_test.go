@@ -146,7 +146,8 @@ func TestForkBranchDeleted(t *testing.T) {
 			"no delete of via-branch z9d"},
 		{"branch delete ok to a UA", append(without("b1"), ng(ngKam, ngRelay1, "b1", forkCmd("delete", "z9d")), ng(ngRelay1, ua, "b1", ngOK)),
 			"no delete of via-branch z9d"},
-		{"answered branch deleted", set("b1", false, forkCmd("delete", "z9b")), "no delete of via-branch z9d"},
+		{"answered branch deleted", set("b1", false, forkCmd("delete", "z9b")), "names via-branch z9b, which answered"},
+		{"both branches deleted", append(forkNG(), ng(ngKam, ngRelay1, "b2", forkCmd("delete", "z9b"))), "names via-branch z9b, which answered"},
 		{"one offer", without("o2"), `via-branches ["z9b"], want two`},
 		{"one via-branch", set("o2", false, forkCmd("offer", "z9b")), `via-branches ["z9b"], want two`},
 		// Else the call's delete, which names no via-branch, would count.
@@ -163,8 +164,14 @@ func TestForkBranchDeleted(t *testing.T) {
 	}
 	// The other branch answered, and its partner was deleted.
 	ngs := set("a1", false, forkCmd("answer", "z9d"))
-	ngs = append(ngs, ng(ngKam, ngRelay1, "b2", forkCmd("delete", "z9b")), ng(ngRelay1, ngKam, "b2", ngOK))
+	i := slices.IndexFunc(ngs, func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("b1 ")) })
+	ngs[i].Payload = []byte("b1 " + forkCmd("delete", "z9b"))
 	if f := forkBranch(forkSteps(), ngs, nil); len(f) > 0 {
 		t.Errorf("z9d answered, z9b deleted: failed %v", f)
+	}
+	// The relay refused the branch delete and took the next one.
+	ngs = append(set("b1", true, "d6:result5:errore"), ng(ngKam, ngRelay1, "b2", forkCmd("delete", "z9d")), ng(ngRelay1, ngKam, "b2", ngOK))
+	if f := forkBranch(forkSteps(), ngs, nil); len(f) > 0 {
+		t.Errorf("z9d deleted again after a refusal: failed %v", f)
 	}
 }
