@@ -35,6 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
@@ -129,15 +130,10 @@ func Analyze(in Input) (Result, error) {
 			h.clk, h.probes, h.clockVoid = recordingClock(r, d.To)
 			from, _ := in.Topology.UA(d.From)
 			to, _ := in.Topology.UA(d.To)
-			tn := g0a.OracleTone(in.Oracle)
-			var errs [2]error
-			h.play, errs[0] = g0a.PlaySpec(in.Topology, d.From, c, r.Seed.Value, tn)
-			if in.Item.CaseID == "selftest" && in.Item.Variant == "4a" && d.From == c.Callee {
-				h.play, errs[0] = g0a.MixedSpec(in.Topology, c, g0a.SelfTest4aMix(in.Topology), r.Seed.Value, tn)
-			}
-			h.own, errs[1] = g0a.PlaySpec(in.Topology, d.To, c, r.Seed.Value, tn)
+			var err error
+			h.play, h.own, err = playFiles(in.Topology, in.Item, d.From, d.To, c, r.Seed.Value, g0a.OracleTone(in.Oracle))
 			// A run with an injection has no PASS over the whole call.
-			if errs == [2]error{} && len(r.Injections) == 0 && (in.Item.Declared == "pass" || in.Item.Declared == "fail") {
+			if err == nil && len(r.Injections) == 0 && (in.Item.Declared == "pass" || in.Item.Declared == "fail") {
 				am, ajs, x := audio(d, h, in.Oracle, bd, connects[d.CallID].UnixNano(), byes[d.CallID].UnixNano(), to.Tone, from.Tone, in.Item.Declared == "pass")
 				m.Frames, m.Coverage, m.Mix = am.Frames, am.Coverage, am.Mix
 				mix = cmp.Or(mix, x)
@@ -521,4 +517,15 @@ func unparsedSIP(t topology.Topology, udps []capture.UDP) int {
 		}
 	}
 	return n
+}
+
+// playFiles returns the play files of from and to in call c of a run of
+// it, as the run wrote them with tone tn at the phase seed picks.
+func playFiles(t topology.Topology, it baseline.Item, from, to string, c g0a.Call, seed uint64, tn g0a.Tone) (play, own playfile.Spec, err error) {
+	play, err = g0a.PlaySpec(t, from, c, seed, tn)
+	if it.CaseID == "selftest" && it.Variant == "4a" && from == c.Callee {
+		play, err = g0a.MixedSpec(t, c, g0a.SelfTest4aMix(t), seed, tn)
+	}
+	own, oerr := g0a.PlaySpec(t, to, c, seed, tn)
+	return play, own, errors.Join(err, oerr)
 }

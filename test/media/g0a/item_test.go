@@ -182,6 +182,54 @@ func TestRunItemDirtyNetns(t *testing.T) {
 	}
 }
 
+// TestCleanNetnsFor holds podman baseline and calibration runs, and no
+// others, to a netns without ct rules or a nat chain.
+func TestCleanNetnsFor(t *testing.T) {
+	for _, tc := range []struct {
+		runtime string
+		purpose runjson.Purpose
+		want    bool
+	}{
+		{"podman", "baseline", true},
+		{"podman", "calibration", true},
+		{"podman", "smoke", false},
+		{"podman", "check", false},
+		{"podman", "robustness", false},
+		{"podman", "formal", false},
+		{"docker", "baseline", false},
+		{"docker", "calibration", false},
+	} {
+		if got := cleanNetnsFor(tc.runtime, tc.purpose); got != tc.want {
+			t.Errorf("cleanNetnsFor(%s, %s) = %v, want %v", tc.runtime, tc.purpose, got, tc.want)
+		}
+	}
+}
+
+// TestRunItemNetnsRules stops the run on ct rules alone and on a nat chain
+// alone, and RunItem asks for the check of a podman baseline.
+func TestRunItemNetnsRules(t *testing.T) {
+	const (
+		ctOnly  = `{"nftables":[{"rule":{"family":"inet","table":"netavark","chain":"forward","expr":[{"match":{"op":"in","left":{"ct":{"key":"state"}},"right":["established"]}}]}}]}`
+		natOnly = `{"nftables":[{"chain":{"family":"inet","table":"netavark","name":"nat","type":"nat","hook":"postrouting","prio":100}}]}`
+	)
+	for name, ruleset := range map[string]string{"ct rules": ctOnly, "nat chain": natOnly} {
+		f := m01Host(t).on("unshare --rootless-netns /usr/sbin/nft -j list ruleset", fixed(ruleset, nil))
+		d := m01Deps(t, f)
+		d.cleanNetns = true
+		s, err := runItem(t.Context(), d, runDir(t), "r1", m01, testBins, "M01", "", 0)
+		if err == nil || !strings.Contains(err.Error(), "precondition/host-state: ") || len(s.NotStarted) != 1 {
+			t.Errorf("%s: error %v, not started %q; want precondition/host-state", name, err, s.NotStarted)
+		}
+	}
+
+	f := m01Host(t)
+	d := m01Deps(t, f)
+	s, err := RunItem(t.Context(), d.rt, d.td, runDir(t), "r1", m01, testBins, "M01", "", 0, "baseline", DefaultTone)
+	if err == nil || !strings.Contains(err.Error(), "precondition/host-state: ") || len(s.NotStarted) != 1 {
+		t.Errorf("RunItem of a podman baseline: error %v, not started %q; want precondition/host-state", err, s.NotStarted)
+	}
+}
+
 // modules points procModules at a file that lists loaded.
 func modules(t *testing.T, loaded string) {
 	old := procModules
