@@ -20,9 +20,9 @@ TEST_TARGETS := test-plain test-faults test-baseline test-baseline-node test-e2e
 # internal/node runs its tests one after the other. With -race and TMPDIR
 # on a hard disk its fdatasync calls take it to about 450 s (180 s on
 # tmpfs), near go test's 10 minute default on a slower host. 12 minutes
-# leave room above that, and a pass that starts about 6 minutes into the
-# unit job, as test-faults does, still times out before the job's cancel
-# at 20 minutes, which would lose go test's panic dump.
+# leave room above that. test-faults, which starts up to 14 minutes into
+# the unit job, still times out before the job's cancel at 30 minutes,
+# which would lose go test's panic dump.
 $(TEST_TARGETS): export GOFLAGS := $(strip $(GOFLAGS) -timeout=12m)
 GOFMT ?= $(shell $(GO) env GOROOT)/bin/gofmt
 SHELLCHECK ?= hack/shellcheck.sh
