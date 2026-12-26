@@ -150,10 +150,12 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call) {
 			}
 		}
 		c.Refused = cmp.Or(c.Refused, refused(seen))
-		peer := peerOf(r.B.SIP)
-		if i := slices.IndexFunc(peer, func(l SIPLine) bool { return l.Sent && l.Status == 0 && l.Method == "INVITE" }); i >= 0 {
-			cs = append(cs, reinvites(peer, peer[i].CSeq)...)
+		if got := final(r.B.SIP, true, 1); got.Status >= 300 {
+			c.Refused = cmp.Or(c.Refused, fmt.Sprintf("ua-b sent %d to ua-a's INVITE", got.Status))
 		}
+		peer := peerOf(r.B.SIP)
+		// The line of the first INVITE, whose CSeq is 1, may be broken.
+		cs = append(cs, reinvites(peer, 1)...)
 		// A broken log may have only a later copy of the 200.
 		if at, _, ok := established(peer); ok && t0.IsZero() && r.Unread["ua-b/out/sip.log"] == "" {
 			t0, c.Slack = at.Add(-r.Clock), length
