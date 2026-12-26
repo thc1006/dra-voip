@@ -105,13 +105,18 @@ func TestNewCall(t *testing.T) {
 	noTerm := stopped("call-noterm", "Open", ssh)
 	write(t, dir, map[string]string{"call-noterm-controlterms.json": `{"items": []}`})
 	byLab := stopped("call-bylab", "Open", ssh)
-	// oneLog has only the caller's log, with a 503.
-	oneLog := stopped("call-onelog", "Open", "execution/pull-outputs: ssh 192.168.130.15: exit status 255")
-	if err := os.MkdirAll(filepath.Join(oneLog, CallA.Caller, "out"), 0o755); err != nil {
-		t.Fatal(err)
+	// oneLog and oneLog2 have only the caller's and the callee's log, each
+	// with a 503.
+	refused := func(name, side, prefix string) string {
+		d := stopped(name, "Open", "execution/pull-outputs: ssh 192.168.130.15: exit status 255")
+		if err := os.MkdirAll(filepath.Join(d, side, "out"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, d, map[string]string{side + "/out/pjsua.log": fmt.Sprintf("12:00:01.000 %22s  %s 400 bytes msg:\n", "pjsua_core.c", prefix) + "SIP/2.0 503 Service Unavailable\r\n" +
+			"Call-ID: c1\r\nCSeq: 1 INVITE\r\nFrom: <sip:ua-a@10.89.0.221>;tag=f\r\nTo: <sip:ua-b@10.89.0.222>\r\nContent-Length: 0\r\n\r\n\n--end msg--\n"})
+		return d
 	}
-	write(t, oneLog, map[string]string{CallA.Caller + "/out/pjsua.log": fmt.Sprintf("12:00:01.000 %22s  RX 400 bytes msg:\n", "pjsua_core.c") + "SIP/2.0 503 Service Unavailable\r\n" +
-		"Call-ID: c1\r\nCSeq: 1 INVITE\r\nFrom: <sip:ua-a@10.89.0.221>;tag=f\r\nTo: <sip:ua-b@10.89.0.222>\r\nContent-Length: 0\r\n\r\n\n--end msg--\n"})
+	oneLog, oneLog2 := refused("call-onelog", CallA.Caller, "RX"), refused("call-onelog2", CallA.Callee, "TX")
 	offer := func(call string) []journal.Record {
 		return []journal.Record{{Kind: journal.Request, ID: "k", CallID: call}, {Kind: journal.Reply, ID: "k", CallID: call, Result: "ok"}}
 	}
@@ -151,7 +156,8 @@ func TestNewCall(t *testing.T) {
 		{name: "no UA logs, no ControlTerm", calls: []string{noTerm}, relay3: relay3, want: "call-noterm: not placed: the ControlTerms' admission after it is []"},
 		{name: "no UA logs, no Pod of relay-1", calls: []string{noPod}, relay3: relay3, want: "call-nopod: not placed: precondition/image-id: no Pod"},
 		{name: "no UA logs, stopped by the lab", calls: []string{byLab}, relay3: relay3, want: "UA logs missing: " + ssh + ": call-bylab: g0run exited 1: void", void: true},
-		{name: "one UA log, with a 503", calls: []string{oneLog}, relay3: relay3, want: "call-onelog: INVITE refused with 503"},
+		{name: "only the caller's log, with a 503", calls: []string{oneLog}, relay3: relay3, want: "call-onelog: INVITE refused with 503"},
+		{name: "only the callee's log, with a 503", calls: []string{oneLog2}, relay3: relay3, want: "call-onelog2: INVITE refused with 503"},
 		{name: "no UA logs, g0run exited 1, then a failing call on block 2", calls: []string{filepath.Join(dir, "call-nologs"), lab2}, relay3: relay3,
 			j3: offer("n2"), want: "does not hear"},
 		{name: "no UA logs, g0run exited 0", calls: []string{filepath.Join(dir, "call-lost")}, relay3: relay3, want: "pjsua.log: no such file"},

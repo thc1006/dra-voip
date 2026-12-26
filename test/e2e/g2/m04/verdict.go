@@ -154,8 +154,8 @@ type Served struct {
 // its journal j3 has, both SDPs in block2 and both sides heard. A call
 // before it must be on a served block, by its journal, and pass the same
 // there. No call on block2 is ErrVoid, as is, when no call fails, a call
-// whose g0run did not exit 0, but without both UA logs only when neither
-// the other log nor notStarted finds a failure.
+// whose g0run did not exit 0. Such a call that lacks a UA log fails when
+// the other log shows a refusal or notStarted finds a failure.
 func NewCall(calls []string, relay3 v1alpha1.RelayEpoch, j3 []journal.Record, block2 v1alpha1.BlockEntry, served ...Served) error {
 	if relay3.Spec.Block != block2.Name || relay3.Status.Node.Phase != "Registrable" {
 		return fmt.Errorf("relay-3's RelayEpoch is on block %s and %q, want %s and Registrable", relay3.Spec.Block, relay3.Status.Node.Phase, block2.Name)
