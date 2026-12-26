@@ -134,7 +134,8 @@ func premises(js []runjson.Judgment) []runjson.Judgment {
 }
 
 // idleJudgments are, for each tap of r in dir that was to stay idle,
-// whether its capture holds no datagram to or from a UA of r's calls.
+// whether its capture holds no datagram to or from a UA of r's calls. A
+// capture that may have missed datagrams is void.
 func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 	var uas []runjson.Name
 	for _, d := range r.Directions {
@@ -154,9 +155,9 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 		if k < 0 {
 			return nil, fmt.Errorf("capture %s has no pcap", h.Capture)
 		}
-		udps, _, err := capture.ReadUDP(filepath.Join(dir, string(r.Files[k].Path)))
-		if err != nil {
-			return nil, err
+		udps, st, rerr := capture.ReadUDP(filepath.Join(dir, string(r.Files[k].Path)))
+		if rerr != nil {
+			rerr = errors.New(g0a.MaskText(dir, rerr.Error()))
 		}
 		n := 0
 		for _, u := range udps {
@@ -172,8 +173,37 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 		if n > 0 {
 			j.Result = "fail"
 			j.Reasons = []runjson.Reason{runjson.Reason(fmt.Sprintf("content/path-idle: %s saw %d datagrams of the call's UAs", h.Capture, n))}
+		} else if why := idleLost(h, c, st, rerr); why != "" {
+			j.Result = "void"
+			j.Reasons = []runjson.Reason{runjson.Reason(judge.ObservationInput.Reason(fmt.Sprintf("%s %s", h.Capture, why)))}
 		}
 		out = append(out, j)
 	}
 	return out, nil
+}
+
+// idleLost says how the capture c of an idle tap, with health h and whose
+// pcap reads as st or fails with rerr, may have missed a datagram, or
+// returns "". h.Stop.OK needs a packet after the BYE, which an idle tap
+// need not see. Each VM broadcasts ARP during a call, so a capture
+// without a frame saw nothing.
+func idleLost(h runjson.CaptureHealth, c runjson.Capture, st capture.Stats, rerr error) string {
+	captured, err := g0a.TcpdumpStats(string(c.Stderr))
+	switch {
+	case rerr != nil:
+		return "cannot be read: " + rerr.Error()
+	case h.Stop.IntervalEnd == nil || c.Stop.At == nil || c.Stop.At.Before(*h.Stop.IntervalEnd) || c.Stop.ExitCode != 0:
+		return "did not run until the BYE"
+	case !h.Drops.OK:
+		return "dropped packets"
+	case err != nil:
+		return "has no usable packet counts: " + err.Error()
+	case st.Frames == 0:
+		return "is empty"
+	case captured != st.Frames:
+		return fmt.Sprintf("holds %d frames of the %d tcpdump captured", st.Frames, captured)
+	case st.Truncated+st.FragmentsDropped > 0:
+		return "has frames cut short or fragments not put together"
+	}
+	return ""
 }
