@@ -124,6 +124,7 @@ func TestSecondStartAs(t *testing.T) {
 		{"no BlockQuarantine", func(s *SecondStart) { s.Quarantines[0].Spec.Reason = "ForeignSocket" }, "fail"},
 		{"two RelayEpochs", func(s *SecondStart) { s.Epochs[1].Spec.ClaimUID = "c1" }, "fail"},
 		{"RTPengine started again", func(s *SecondStart) { s.Samples = append(s.Samples, Process{PID: 60, Ticks: 310, Comm: "rtpengine"}) }, "fail"},
+		{"another process killed", func(s *SecondStart) { s.Killed.Comm = "voip-relay" }, "void"},
 		{"taint lost", func(s *SecondStart) { s.Slices = append(s.Slices, slicePool("w1", "4", "")) }, "fail"},
 		{"never tainted", func(s *SecondStart) { s.Slices = s.Slices[:1] }, "fail"},
 		{"another pool's device", func(s *SecondStart) { s.Slices = append(s.Slices, slicePool("w2", "4", "")) }, "holds"},
@@ -136,7 +137,7 @@ func TestSecondStartAs(t *testing.T) {
 	} {
 		s := secondStart()
 		tc.change(&s)
-		if o := SecondStartAs("k06-second-start", s); o.Result != tc.want {
+		if o := SecondStartAs("k06-second-start", setup(), s); o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
 		}
 	}
@@ -203,7 +204,7 @@ func TestRestarted(t *testing.T) {
 	} {
 		u, s := setup(), secondStart()
 		tc.change(&u, &s)
-		if o := Restarted("k06-precondition", u, s); o.Result != tc.want {
+		if o := Restarted("k06-steps", u, s); o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
 		}
 	}
@@ -232,6 +233,11 @@ func TestJudgeSecondStart(t *testing.T) {
 		}
 		s.Slices = append(s.Slices, last)
 	}
+	serving := func(s *SecondStart) { s.Record[2].Data = json.RawMessage(`{"block":"b0","to":"Quarantined"}`) }
+	unnamed := func(s *SecondStart) { s.Quarantines = nil }
+	bare := func(s *SecondStart) { s.Slices = s.Slices[:1] }
+	gone := func(u *Setup, _ *SecondStart) { u.Alive = false }
+	goneUnnamed := func(u *Setup, s *SecondStart) { u.Alive, s.Quarantines = false, nil }
 	asPlanned := func(*Setup, *SecondStart) {}
 	gap := func(_ *Setup, s *SecondStart) {
 		s.Record = append(s.Record, events.Event{Seq: 9, Realtime: 9, Kind: "block-state", Data: json.RawMessage(`{"block":"b0"}`)})
@@ -279,7 +285,20 @@ func TestJudgeSecondStart(t *testing.T) {
 		{"block left Quarantined, a Prepare", moved, prepare, "FAIL"},
 		{"block left Quarantined, its Quarantined event lost", moved, noQuarantine, "FAIL"},
 		{"block left Quarantined, watched 40 s", moved, short, "FAIL"},
+		{"block left Quarantined, no BlockQuarantine, process to kill gone", moved, goneUnnamed, "FAIL"},
 		{"taint gone, relay-2 changed", untainted, relay2, "FAIL"},
+		{"taint gone, process to kill gone", untainted, gone, "FAIL"},
+		{"RTPengine started again, process to kill gone", engine, gone, "FAIL"},
+		{"block stayed Serving, relay-2 changed", serving, relay2, "FAIL"},
+		{"block stayed Serving, watched 40 s", serving, short, "INVALID"},
+		{"block stayed Serving, process to kill gone", serving, gone, "INVALID"},
+		{"block stayed Serving, another process killed", serving, missed, "INVALID"},
+		{"no BlockQuarantine, relay-2 changed", unnamed, relay2, "FAIL"},
+		{"no BlockQuarantine, a gap", unnamed, gap, "FAIL"},
+		{"no BlockQuarantine, process to kill gone", unnamed, gone, "INVALID"},
+		{"never tainted, relay-2 changed", bare, relay2, "FAIL"},
+		{"never tainted, process to kill gone", bare, gone, "INVALID"},
+		{"claim without its block", func(s *SecondStart) { s.Claim.Status.Allocation = nil }, asPlanned, "INVALID"},
 	} {
 		u, s := setup(), secondStart()
 		tc.start(&s)
@@ -378,7 +397,7 @@ func TestK06(t *testing.T) {
 		}, []runjson.JudgmentResult{"holds", "void"}},
 		{"new rtpengine sampled", func(_ *Setup, _ *SecondStart, f map[string]any) {
 			f["samples-scratch-1.tsv"] = f["samples-scratch-1.tsv"].(string) + "1766000000000000001\t60\t310\trtpengine\n"
-		}, []runjson.JudgmentResult{"fail"}},
+		}, []runjson.JudgmentResult{"holds", "fail"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u, s := setup(), secondStart()

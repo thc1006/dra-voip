@@ -190,7 +190,7 @@ func TestF06(t *testing.T) {
 			return execFiles(t, e)
 		}(), []string{"f06-precondition holds", "f06-exec-refused void", "f06-no-child-restart holds"}},
 		{"second start", "second-start", secondStartFiles(t, setup(), secondStart()),
-			[]string{"f06-precondition holds", "f06-new-process-unauthorized holds"}},
+			[]string{"f06-steps holds", "f06-new-process-unauthorized holds"}},
 	} {
 		obs, err := F06(variantDir(t, tc.variant, tc.files))
 		if err != nil {
