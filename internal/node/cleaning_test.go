@@ -212,8 +212,10 @@ func TestDrainedRelayEnd(t *testing.T) {
 		if c.draining {
 			_ = tn.reportDraining(os.Getpid(), epoch)
 		}
+		// A journal with two records is archived with the end, planned or not.
+		report := tn.sealed(t, testUID, epoch)
 		if c.report {
-			_ = tn.reportDrainComplete(os.Getpid(), epoch, tn.sealed(t, testUID, epoch))
+			_ = tn.reportDrainComplete(os.Getpid(), epoch, report)
 		}
 		alive = false
 		var err error
@@ -226,6 +228,9 @@ func TestDrainedRelayEnd(t *testing.T) {
 		}
 		if b := tn.block(t); err != nil || b.State != c.state || tn.ended(t, epoch) != c.end {
 			t.Errorf("%s: %v, block %s, end %q; want %s, %s", c.name, err, b.State, tn.ended(t, epoch), c.state, c.end)
+		}
+		if seq := tn.epochOf(t, epoch).JournalSeq; seq != 2 {
+			t.Errorf("%s: journal's last sequence number %d archived, want 2", c.name, seq)
 		}
 		if c.state == "Cleaning" && (tn.reason(t) != "PlannedEnd" || len(tn.bqs.objs) != 0) {
 			t.Errorf("%s: moved for %s with %d BlockQuarantines, want PlannedEnd with none", c.name, tn.reason(t), len(tn.bqs.objs))
