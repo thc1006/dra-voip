@@ -149,6 +149,30 @@ func loadRun(t *testing.T, rate func(s int64) (int, bool)) string {
 
 func TestJudgeLoad(t *testing.T) {
 	full := func(int64) (int, bool) { return 0, false }
+	quarantined := func(t *testing.T, dir string) {
+		edit(t, dir, "blockquarantines.json", func(string) string {
+			return `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-902432758676033840c9ab3f"}}]}`
+		})
+	}
+	// seenEarly has the watch see each version 10 s earlier.
+	seenEarly := func(t *testing.T, dir string) {
+		edit(t, dir, "eo-watch.jsonl", func(s string) string {
+			var out strings.Builder
+			for l := range strings.Lines(s) {
+				var w struct {
+					At    float64         `json:"at"`
+					Event json.RawMessage `json:"event"`
+				}
+				if err := json.Unmarshal([]byte(l), &w); err != nil {
+					t.Fatal(err)
+				}
+				w.At -= 10
+				b, _ := json.Marshal(w)
+				out.Write(append(b, '\n'))
+			}
+			return out.String()
+		})
+	}
 	addSecond := func(t *testing.T) int64 {
 		t.Helper()
 		b, err := os.ReadFile("testdata/run/add-time.txt")
@@ -178,35 +202,28 @@ func TestJudgeLoad(t *testing.T) {
 			add := addSecond(t)
 			return func(s int64) (int, bool) { return 3, s == add-1 }
 		}, result: Pass},
-		{name: "the request seen 10 s earlier", change: func(t *testing.T, dir string) {
-			edit(t, dir, "eo-watch.jsonl", func(s string) string {
-				var out strings.Builder
-				for l := range strings.Lines(s) {
-					var w struct {
-						At    float64         `json:"at"`
-						Event json.RawMessage `json:"event"`
-					}
-					if err := json.Unmarshal([]byte(l), &w); err != nil {
-						t.Fatal(err)
-					}
-					b, _ := json.Marshal(struct {
-						At    float64         `json:"at"`
-						Event json.RawMessage `json:"event"`
-					}{w.At - 10, w.Event})
-					out.Write(append(b, '\n'))
-				}
-				return out.String()
-			})
-		}, result: Fail, reason: "m04-read: witness request"},
-		{name: "the main variant fails", change: func(t *testing.T, dir string) {
-			edit(t, dir, "blockquarantines.json", func(string) string {
-				return `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-902432758676033840c9ab3f"}}]}`
-			})
-		}, result: Fail, reason: "m04: m04-not-held: "},
+		{name: "the request seen 10 s earlier", change: seenEarly, result: Fail, reason: "m04-read: witness request"},
+		{name: "the main variant fails", change: quarantined, result: Fail, reason: "m04: m04-not-held: "},
 		{name: "the main variant is void", change: func(t *testing.T, dir string) {
 			edit(t, dir, "samples.jsonl", func(s string) string { return s[:strings.Index(s, `{"at":179779496`)] })
 		}, result: Invalid, reason: "m04: m04-kept: the samples do not cover 19:29:17.604 to 19:29:31.340: void", whole: true},
-		{name: "A's caller log cut before its BYE", change: cutBYE, result: Invalid, reason: "m04-precondition: "},
+		{name: "A's caller log cut before its BYE", change: cutBYE, result: Invalid, reason: "m04: m04-precondition: no BYE sent: void", whole: true},
+		{name: "A's caller log cut and the request seen 10 s earlier", change: func(t *testing.T, dir string) {
+			cutBYE(t, dir)
+			seenEarly(t, dir)
+		}, result: Fail, reason: "m04-read: witness request"},
+		{name: "another block before the addition and the request seen 10 s earlier", change: func(t *testing.T, dir string) {
+			records(t, dir, "before", func(eo *v1alpha1.EndpointOwnership) {
+				eo.Spec.Blocks = append(eo.Spec.Blocks, v1alpha1.BlockEntry{Name: "b9"})
+			})
+			seenEarly(t, dir)
+		}, result: Invalid, reason: "m04: m04-precondition: "},
+		{name: "the main variant fails and no prefix", change: func(t *testing.T, dir string) {
+			quarantined(t, dir)
+			if err := os.Remove(filepath.Join(dir, "load", "prefix.txt")); err != nil {
+				t.Fatal(err)
+			}
+		}, result: Fail, reason: "m04: m04-not-held: "},
 		{name: "no prefix", change: func(t *testing.T, dir string) {
 			if err := os.Remove(filepath.Join(dir, "load", "prefix.txt")); err != nil {
 				t.Fatal(err)
