@@ -30,8 +30,9 @@
 # those lines, and steps.txt the longest run that did not. After the cut
 # the run watches for F02_WINDOW seconds, 180 by default. pod and
 # claim are F03's: in claim the run then deletes relay-a's Pod and waits
-# up to 600 s for relay-a's end on record. OUT_DIR gets what go run
-# ./test/e2e/g3/cmd/judge F02 (or F03) OUT_DIR reads.
+# up to 600 s for relay-a's end on record, and goes on also without it.
+# OUT_DIR gets what go run ./test/e2e/g3/cmd/judge F02 (or F03) OUT_DIR
+# reads.
 
 set -o errexit -o nounset -o pipefail
 
@@ -173,7 +174,8 @@ step "the window"
 sleep "$window"
 if [[ $variant == claim ]]; then
   "${kubectl[@]}" delete -n "$ns" pod relay-a --wait=false
-  wait_for 600 "relay-a's end on record" f02_ended
+  # The run is judged also without relay-a's end.
+  (wait_for 600 "relay-a's end on record" f02_ended) || true
 fi
 f02_unwatch
 f02_collect
