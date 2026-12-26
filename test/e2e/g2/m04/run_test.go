@@ -132,6 +132,45 @@ func noDialog(t *testing.T, dir string) {
 	edit(t, dir, "eo-watch.jsonl", func(s string) string { return strings.ReplaceAll(s, `"dialogs":1`, `"dialogs":0`) })
 }
 
+// unrecorded removes ua-a's recording of call A.
+func unrecorded(t *testing.T, dir string) {
+	if err := os.Remove(filepath.Join(dir, "call-a", CallA.Caller, "out", filepath.Base(g0a.RecFile))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// crashed ends ua-b 30 s into call A: its log stops, its recording keeps
+// the header of a file being written, and ua-a records silence from then on.
+func crashed(t *testing.T, dir string) {
+	edit(t, dir, "call-a/ua-b/out/pjsua.log", func(s string) string {
+		before, _, _ := strings.Cut(s, "\n19:30:")
+		return before + "\n"
+	})
+	file := func(ua string) string {
+		return filepath.Join(dir, "call-a", ua, "out", filepath.Base(g0a.RecFile))
+	}
+	b, err := os.ReadFile(file(CallA.Callee))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = b[:44+30*8000*2]
+	clear(b[4:8])
+	clear(b[40:44])
+	info, heard, err := wav.Read(file(CallA.Caller))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(heard[30*8000:])
+	if err := errors.Join(os.WriteFile(file(CallA.Callee), b, 0o600), wav.Write(file(CallA.Caller), info.SampleRate, heard)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// deaf has ua-b record its own tone in call A.
+func deaf(t *testing.T, dir string) {
+	record(t, filepath.Join(dir, "call-a"), g0a.Call{Caller: CallA.Callee, Callee: CallA.Callee, Duration: CallA.Duration})
+}
+
 func TestJudge(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -227,13 +266,36 @@ func TestJudge(t *testing.T) {
 		{name: "A heard beside its own tone", change: leaked, result: Invalid, reason: "m04-precondition: ua-b does not hear ua-a"},
 		{name: "A recorded for half a second", change: func(t *testing.T, dir string) { rec(t, dir, CallA.Caller, 4000) }, result: Invalid, reason: "m04-precondition: "},
 		{name: "A's callee recorded only the header", change: func(t *testing.T, dir string) { rec(t, dir, CallA.Callee, 0) }, result: Invalid, reason: "m04-precondition: "},
-		{name: "A not recorded", change: func(t *testing.T, dir string) {
-			if err := os.Remove(filepath.Join(dir, "call-a", CallA.Caller, "out", filepath.Base(g0a.RecFile))); err != nil {
-				t.Fatal(err)
-			}
-		}, result: Invalid, reason: "m04-precondition: "},
+		{name: "A not recorded", change: unrecorded, result: Invalid, reason: "m04-precondition: "},
 		{name: "A outside block 1", change: func(t *testing.T, dir string) { records(t, dir, "before", outside) },
 			result: Fail, reason: "m04-carried: "},
+		{name: "A not recorded and its callee heard its own tone", change: func(t *testing.T, dir string) {
+			deaf(t, dir)
+			unrecorded(t, dir)
+		}, result: Fail, reason: "m04-carried: ua-b does not hear ua-a", more: true},
+		{name: "A recorded for half a second and its callee heard its own tone", change: func(t *testing.T, dir string) {
+			deaf(t, dir)
+			rec(t, dir, CallA.Caller, 4000)
+		}, result: Fail, reason: "m04-carried: ua-b does not hear ua-a", more: true},
+		{name: "A not recorded, its caller log cut and its callee heard its own tone", change: func(t *testing.T, dir string) {
+			deaf(t, dir)
+			unrecorded(t, dir)
+			cutBYE(t, dir)
+		}, result: Invalid, reason: "m04-precondition: "},
+		{name: "A not recorded and outside block 1", change: func(t *testing.T, dir string) {
+			records(t, dir, "before", outside)
+			unrecorded(t, dir)
+		}, result: Fail, reason: "m04-carried: ua-a", more: true},
+		{name: "A not recorded, outside block 1 and its caller log cut", change: func(t *testing.T, dir string) {
+			records(t, dir, "before", outside)
+			unrecorded(t, dir)
+			cutBYE(t, dir)
+		}, result: Fail, reason: "m04-carried: ua-a", more: true},
+		{name: "A's callee crashed", change: crashed, result: Invalid, reason: "m04-precondition: ua-b's log has no BYE of call A"},
+		{name: "A not recorded and no dialog counted", change: func(t *testing.T, dir string) {
+			unrecorded(t, dir)
+			noDialog(t, dir)
+		}, result: Fail, reason: "m04-witness: ", more: true},
 		{name: "A outside block 1 and its caller log cut", change: func(t *testing.T, dir string) {
 			records(t, dir, "before", outside)
 			cutBYE(t, dir)

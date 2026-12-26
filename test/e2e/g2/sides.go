@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -108,6 +109,13 @@ func SentAt(log []byte, ref time.Time, method string) (time.Time, error) {
 	}
 	m, err := first(ms, "no "+method+" sent", func(m message) bool { return m.sent && m.IsRequest && m.Method == method })
 	return m.at, err
+}
+
+// HasBYE reports whether the pjsua log, written around ref, shows a BYE of
+// the call callID, sent or got.
+func HasBYE(log []byte, ref time.Time, callID string) bool {
+	ms, _ := messages(bytes.NewReader(log), ref)
+	return slices.ContainsFunc(ms, func(m message) bool { return m.IsRequest && m.Method == "BYE" && m.CallID == callID })
 }
 
 // Refused returns an error when the pjsua log of a call's caller or
