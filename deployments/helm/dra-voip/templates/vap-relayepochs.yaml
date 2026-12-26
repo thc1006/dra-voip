@@ -1,6 +1,7 @@
 # Each part of a RelayEpoch has one writer (design 7.5): the dra-voip-node
 # of spec.node creates it and writes status.node, voip-controller writes
-# spec.drain. Only that node and an administrator delete it.
+# spec.drain, and the Kamailio executor writes status.kamailio. Only that
+# node and an administrator delete it.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -32,8 +33,9 @@ spec:
         request.operation != 'UPDATE' || object.?status.?node == oldObject.?status.?node || variables.ofNode
       message: only the dra-voip-node of spec.node writes status.node
     - expression: >-
-        request.operation != 'UPDATE' || object.?status.?kamailio == oldObject.?status.?kamailio
-      message: no one writes status.kamailio before the Kamailio executor is installed
+        request.operation != 'UPDATE' || object.?status.?kamailio == oldObject.?status.?kamailio ||
+        {{ include "dra-voip.isExecutor" . }}
+      message: only the Kamailio executor writes status.kamailio
     - expression: >-
         request.operation != 'DELETE' || variables.ofNode || {{ include "dra-voip.isAdmin" . }}
       message: only the dra-voip-node of spec.node or an administrator deletes a RelayEpoch
