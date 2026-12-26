@@ -1055,6 +1055,27 @@ func TestF02Held(t *testing.T) {
 	}
 }
 
+// containerd's own lines: 2.3.9 on the lab, 2.3.4 on a kind node, and
+// 2.3.5 of a build that puts one space between the fields.
+func TestF02ContainerEnd(t *testing.T) {
+	const log = `time="2026-12-25T13:06:04.553801911Z" level=info msg="received container exit event container_id:\"f4ef2d495cce9915d5aeebb5745cd358ab7ce5ad20ad2e92bbdeb895b5c33b17\"  id:\"f4ef2d495cce9915d5aeebb5745cd358ab7ce5ad20ad2e92bbdeb895b5c33b17\"  pid:3178  exited_at:{seconds:1798203964  nanos:553030781}"
+time="2026-12-25T13:06:04.657852156Z" level=info msg="received sandbox exit event container_id:\"cdbb74704474553441b22ea8671b5e1a92b930385f0eec67c056dbe207861170\"  id:\"cdbb74704474553441b22ea8671b5e1a92b930385f0eec67c056dbe207861170\"  exit_status:137  exited_at:{seconds:1798203964  nanos:657208650}" monitor_name=podsandbox
+time="2026-12-25T13:06:04.724380843Z" level=info msg="received sandbox container exit event sandbox_id:\"cdbb74704474553441b22ea8671b5e1a92b930385f0eec67c056dbe207861170\"  exit_status:137  exited_at:{seconds:1798203964  nanos:657208650}" monitor_name=criService
+time="2026-12-25T14:06:47.332270619Z" level=info msg="received container exit event container_id:\"0f8a8b5369eac8808589c2277479bb8bf29910a0d0c184a72edc860082734852\"  id:\"0f8a8b5369eac8808589c2277479bb8bf29910a0d0c184a72edc860082734852\"  pid:2866689  exit_status:143  exited_at:{seconds:1798207607  nanos:331966735}"
+time="2026-12-25T17:41:48.329852504+08:00" level=info msg="received container exit event container_id:\"c4180843d4b8a84cac979aa804a1aad077c692462f703a5d06de829ed5058714\" id:\"c4180843d4b8a84cac979aa804a1aad077c692462f703a5d06de829ed5058714\" pid:3245640 exit_status:255 exited_at:{seconds:1798191708 nanos:329464706}"
+`
+	for id, want := range map[string]time.Time{
+		"f4ef2d495cce9915d5aeebb5745cd358ab7ce5ad20ad2e92bbdeb895b5c33b17": time.Unix(1798203964, 553030781), // lab
+		"cdbb74704474553441b22ea8671b5e1a92b930385f0eec67c056dbe207861170": {},                               // a sandbox there
+		"0f8a8b5369eac8808589c2277479bb8bf29910a0d0c184a72edc860082734852": time.Unix(1798207607, 331966735), // kind
+		"c4180843d4b8a84cac979aa804a1aad077c692462f703a5d06de829ed5058714": time.Unix(1798191708, 329464706), // one space
+	} {
+		if got := containerEnd(log, id); !got.Equal(want) {
+			t.Errorf("containerEnd() of %s = %s, want %s", id, got, want)
+		}
+	}
+}
+
 // An empty node-after.log is torn as one whose last line was cut is.
 func TestF02Torn(t *testing.T) {
 	for log, want := range map[string]bool{"": true, "a line\n": false, "a line\ncut": true} {
