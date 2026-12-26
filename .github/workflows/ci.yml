@@ -1038,8 +1038,7 @@ jobs:
           echo "applicable=$(<"$RUNNER_TEMP/state-compat/applicable")" >>"$GITHUB_OUTPUT"
 
   # The G2 path check, on the e2e jobs' terms, with one seed so that a
-  # failure repeats. It only reports: ci-ok does not wait for it
-  # until 2027-01-01, when its results decide whether it must pass.
+  # failure repeats.
   g2-path:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
@@ -1094,7 +1093,7 @@ jobs:
   # The only required check. Skipped jobs pass; failed or cancelled ones do
   # not, and neither does a job skipped for no reason, as by a wrong if:.
   ci-ok:
-    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, rollback, g0a-docker, images, e2e-kind, state-compat, dco]
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, rollback, g0a-docker, images, e2e-kind, g2-path, state-compat, dco]
     if: always()
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -1109,8 +1108,8 @@ jobs:
           exit 1
       # The reasons are the if: conditions above: the changes output that
       # gates each job, a newer run, a layer below the top of a stack for
-      # unit and the e2e jobs, dco's pull request event and e2e-kind's push.
-      # A missing output is no reason.
+      # unit and the e2e jobs, dco's pull request event and the push of
+      # e2e-kind and g2-path. A missing output is no reason.
       - name: Fail if a job was skipped without a reason
         env:
           EVENT: ${{ github.event_name }}
@@ -1119,11 +1118,12 @@ jobs:
           jq -e --arg event "$EVENT" '
             .changes.outputs as $o |
             {vuln: "code", unit: "code", "state-compat": "code", "workflow-lint": "workflows", media: "media",
-              rollback: "rollback", "g0a-docker": "smoke", images: "images", "e2e-kind": "kind"} as $gate |
-            ["unit", "media", "rollback", "images", "e2e-kind"] as $top |
+              rollback: "rollback", "g0a-docker": "smoke", images: "images", "e2e-kind": "kind",
+              "g2-path": "kind"} as $gate |
+            ["unit", "media", "rollback", "images", "e2e-kind", "g2-path"] as $top |
             [to_entries[] | select(.value.result == "skipped") | .key |
               select(if . == "dco" then $event == "pull_request"
-                elif . == "e2e-kind" and $event == "push" then false
+                elif IN("e2e-kind", "g2-path") and $event == "push" then false
                 elif $gate[.] then $o[$gate[.]] != "false" and $o.superseded != "true" and
                   ((IN($top[]) | not) or $o["stack-top"] != "false")
                 else true end)] |

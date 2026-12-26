@@ -52,7 +52,10 @@ var (
 		"ci-ok": "always()",
 	}
 	light   = []string{"vuln", "state-compat", "workflow-lint", "g0a-docker"}
-	topOnly = []string{"unit", "media", "rollback", "images", "e2e-kind"}
+	topOnly = []string{"unit", "media", "rollback", "images", "e2e-kind", "g2-path"}
+	// prOnly are the topOnly jobs that do not run for a push. For e2e-kind,
+	// ci-kind.yml does.
+	prOnly = []string{"e2e-kind", "g2-path"}
 	// pathRules are the outputs the changes step sets from file patterns
 	// alone; every other gating output also reads hack/ci-deps/OUTPUT.txt.
 	pathRules = []string{"code", "images", "workflows"}
@@ -319,34 +322,6 @@ func TestShell(t *testing.T) {
 	}
 }
 
-// reportOnly maps a job left out of ci-ok's needs to its last such day.
-var reportOnly = map[string]string{"g2-path": "2027-01-01"}
-
-// A job stays out of ci-ok's needs, and ci.yml names the day reportOnly
-// gives as the end of that.
-func TestReportOnlyJobs(t *testing.T) {
-	b, err := os.ReadFile("../../.github/workflows/ci.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wf := load(t, "ci.yml")
-	var needs []string
-	if err := json.Unmarshal(wf.Jobs["ci-ok"].Needs, &needs); err != nil {
-		t.Fatalf("ci-ok needs: %v", err)
-	}
-	for name, day := range reportOnly {
-		if _, err := time.Parse(time.DateOnly, day); err != nil {
-			t.Errorf("job %s: %v", name, err)
-		}
-		if _, ok := wf.Jobs[name]; !ok || slices.Contains(needs, name) {
-			t.Errorf("job %s: in ci.yml %v, in ci-ok's needs %v; want a job that ci-ok does not wait for, or remove it from reportOnly", name, ok, slices.Contains(needs, name))
-		}
-		if !strings.Contains(string(b), "until "+day) {
-			t.Errorf("ci.yml does not say that ci-ok does not wait for job %s until %s", name, day)
-		}
-	}
-}
-
 var (
 	gatedIf  = regexp.MustCompile(`^needs\.changes\.outputs\.([a-z-]+) == 'true' && needs\.changes\.outputs\.superseded != 'true'( && needs\.changes\.outputs\.stack-top != 'false')?$`)
 	gateObj  = regexp.MustCompile(`\{([^}]*)\} as \$gate`)
@@ -386,7 +361,7 @@ func TestWorkflowContract(t *testing.T) {
 	}
 
 	for name, j := range wf.Jobs {
-		if name != "ci-ok" && !slices.Contains(needs, name) && reportOnly[name] == "" {
+		if name != "ci-ok" && !slices.Contains(needs, name) {
 			t.Errorf("job %s: add it to ci-ok's needs, or ci-ok passes without it", name)
 		}
 		// A job that calls a workflow runs the jobs of that workflow, and
@@ -422,29 +397,22 @@ func TestWorkflowContract(t *testing.T) {
 			}
 			continue
 		}
-		if _, ok := reportOnly[name]; ok {
-			const want = "github.event_name == 'pull_request' && needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'"
-			if j.If != want {
-				t.Errorf("job %s: if %q, want %q", name, j.If, want)
-			}
-			// One seed, so that a failure repeats.
-			if got := fmt.Sprint(j.With["seed"]); got != "20261216" {
-				t.Errorf("job %s: seed %s, want 20261216", name, got)
-			}
-			continue
-		}
 		onTop := slices.Contains(topOnly, name)
 		if !onTop && !slices.Contains(light, name) {
 			t.Errorf("job %s: classify this job: add it to light or topOnly in this test", name)
 			continue
 		}
 		cond := j.If
-		if name == "e2e-kind" {
-			const prOnly = "github.event_name == 'pull_request' && "
+		if slices.Contains(prOnly, name) {
+			const pr = "github.event_name == 'pull_request' && "
 			var ok bool
-			if cond, ok = strings.CutPrefix(cond, prOnly); !ok {
-				t.Errorf("job e2e-kind: if %q, want it to start with %q: ci-kind.yml runs it for a push", j.If, prOnly)
+			if cond, ok = strings.CutPrefix(cond, pr); !ok {
+				t.Errorf("job %s: if %q, want it to start with %q", name, j.If, pr)
 			}
+		}
+		// One seed, so that a failure repeats.
+		if got := fmt.Sprint(j.With["seed"]); name == "g2-path" && got != "20261216" {
+			t.Errorf("job %s: seed %s, want 20261216", name, got)
 		}
 		m := gatedIf.FindStringSubmatch(cond)
 		if m == nil || m[1] == "superseded" || m[1] == "stack-top" || (m[2] != "") != onTop {
@@ -622,7 +590,7 @@ func TestCIOKSteps(t *testing.T) {
 		skipped     []string
 		pass        bool
 	}{
-		{"a push runs every job but dco and e2e-kind", "push", all, []string{"dco", "e2e-kind"}, true},
+		{"a push runs every job but dco, e2e-kind and g2-path", "push", all, []string{"dco", "e2e-kind", "g2-path"}, true},
 		{"a lower layer skips unit and the e2e jobs", "pull_request", with("stack-top", "false"), topOnly, true},
 		{"a lower layer skips lint", "pull_request", with("stack-top", "false"), append([]string{"lint"}, topOnly...), false},
 		{"a lower layer skips vuln", "pull_request", with("stack-top", "false"), append([]string{"vuln"}, topOnly...), false},
@@ -632,9 +600,10 @@ func TestCIOKSteps(t *testing.T) {
 		{"dco skipped in a pull request", "pull_request", all, []string{"dco"}, false},
 		{"unit skipped with no changes outputs", "pull_request", map[string]string{}, []string{"unit"}, false},
 		{"e2e-kind skipped in a pull request", "pull_request", all, []string{"e2e-kind"}, false},
+		{"g2-path skipped in a pull request", "pull_request", all, []string{"g2-path"}, false},
 		{"no rollback paths changed", "pull_request", with("rollback", "false"), []string{"rollback"}, true},
 		{"rollback skipped though its paths changed", "pull_request", all, []string{"rollback"}, false},
-		{"a push skips unit", "push", all, []string{"dco", "e2e-kind", "unit"}, false},
+		{"a push skips unit", "push", all, []string{"dco", "e2e-kind", "g2-path", "unit"}, false},
 	}
 	run := step(t, ok, "Fail if a job was skipped without a reason")
 	for _, tc := range tests {
