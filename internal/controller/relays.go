@@ -40,6 +40,7 @@ import (
 	coreinformers "k8s.io/client-go/informers/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/retry"
 
 	"github.com/thc1006/dra-voip/internal/metrics"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -482,27 +483,35 @@ func (r *Relays) create(ctx context.Context, key string) error {
 }
 
 // recordRefused writes createRefused into the ledger for each relay still
-// admitted, unless its ledger was replaced: the API server refused its
-// Create, and this process sends it no more.
+// admitted, unless its ledger was replaced or has a value for it: the API
+// server refused its Create, and this process sends it no more.
 func (r *Relays) recordRefused(ctx context.Context) {
 	for _, key := range slices.Sorted(maps.Keys(r.admitted)) {
 		pod := r.admitted[key]
-		cms := r.client.CoreV1().ConfigMaps(pod.Namespace)
-		l, err := cms.Get(ctx, ledgerName, metav1.GetOptions{})
+		// Another writer may update the ledger between the Get and the Update.
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error { return r.recordRefusal(ctx, pod) })
 		if err != nil {
 			r.log.Warn("relay's refused Create not recorded", "namespace", pod.Namespace, "relay", pod.Name, "err", err)
-			continue
 		}
-		v, ok := l.Data[pod.Name]
-		if !ok || v != "" || !strings.HasPrefix(pod.Annotations[admittedByAnnotation], string(l.UID)+"/") {
-			continue
-		}
-		if _, err := writeLedger(ctx, cms, l, pod.Name, createRefused); err != nil {
-			r.log.Warn("relay's refused Create not recorded", "namespace", pod.Namespace, "relay", pod.Name, "err", err)
-			continue
-		}
-		r.log.Info("relay's refused Create recorded", "namespace", pod.Namespace, "relay", pod.Name)
 	}
+}
+
+// recordRefusal is recordRefused for the one relay of pod.
+func (r *Relays) recordRefusal(ctx context.Context, pod *corev1.Pod) error {
+	cms := r.client.CoreV1().ConfigMaps(pod.Namespace)
+	l, err := cms.Get(ctx, ledgerName, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	v, ok := l.Data[pod.Name]
+	if !ok || v != "" || !strings.HasPrefix(pod.Annotations[admittedByAnnotation], string(l.UID)+"/") {
+		return nil
+	}
+	if _, err := writeLedger(ctx, cms, l, pod.Name, createRefused); err != nil {
+		return err
+	}
+	r.log.Info("relay's refused Create recorded", "namespace", pod.Namespace, "relay", pod.Name)
+	return nil
 }
 
 // recordUIDs writes into the ledger l the UID of each relay Pod it lacks.
