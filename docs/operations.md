@@ -47,9 +47,10 @@ The guide follows the code on main at
 usage checks and the `jq` filters were run there, the filters on objects saved from a lab
 cluster. The filters that read RelayDrains, RelayEpochs or Relays, or write
 `spec.recovery`, were run on hand-written objects of the API types at
-`401e11c031d427083d373b32a4bdc368ee7e178eb10250471e1704760b52596f`, but the filter of
-[Clearing a claim](#clearing-a-claim-that-kubelet-never-unprepares) on objects saved from
-a kind cluster. Each step marked
+`401e11c031d427083d373b32a4bdc368ee7e178eb10250471e1704760b52596f`, but the RelayEpoch
+filter of [Clearing a claim](#clearing-a-claim-that-kubelet-never-unprepares) on objects
+saved from a kind cluster, and its ResourceClaim and Pod filters on hand-written objects.
+Each step marked
 *Not yet run from this guide* changes a cluster and has not been followed from this text.
 A step marked *Followed on kind* was followed as written on the demo's kind cluster, with
 `witness.source` none, at
@@ -310,34 +311,49 @@ A claim holds its block until kubelet unprepares the claim. A kubelet that start
 without its checkpoint file, `/var/lib/kubelet/dra_manager_state`, does not know the
 claims it prepared before and does not unprepare them, so the block does not become
 Available again. For a block in Prepared, Cleaning or Cooling, an administrator can ask
-the node's dra-voip-node to clear the claim. These list the claims that relays on the
-block had, by UID:
+the node's dra-voip-node to clear the claim. This lists the relays that the block had, each
+with the UIDs of its claim and its Pod:
 
 ```
 kubectl get relayepochs -o json |
-  jq -r '.items[] | select(.spec.block == "<block>") | [.metadata.name, .spec.claimUID, .status.node.phase] | @tsv'
+  jq -r '.items[] | select(.spec.block == "<block>") | [.metadata.name, .spec.claimUID, .spec.podUID, .status.node.phase] | @tsv'
 ```
 
 A claim whose relay never started is not in this list. dra-voip-node logs a `pod-gone`
 event with the block and the claim's UID two to three minutes after the claim is gone or
 no longer names its Pod, if the block is still held.
 
-1. Check that the claim and its relay Pod are gone from the API, and delete them if not.
-   kubelet must have its checkpoint file again: a restart of kubelet writes one. *Not yet
-   run from this guide.*
+1. Check that the claim and its relay Pod are gone from the API: these print the namespace
+   and the name of each that is still there.
 
-2. Ask for the claim to be cleared, and run the same command again for the answer.
+   ```
+   kubectl get resourceclaims -A -o json |
+     jq -r '.items[].metadata | select(.uid == "<claim UID>") | [.namespace, .name] | @tsv'
+   kubectl get pods -A -o json |
+     jq -r '.items[].metadata | select(.uid == "<Pod UID>") | [.namespace, .name] | @tsv'
+   ```
+
+   Delete what they print, the Pod first. Deleting the Pod of a relay that still runs ends
+   its calls, with `relay.protocol` 2 after a drain of up to 570 seconds. kubelet must have
+   its checkpoint file again: a restart of kubelet writes one. *Not yet run from this
+   guide.*
+
+2. Ask for the claim to be cleared, and run the same command again while it prints
+   `no result yet`.
    *Followed on kind with `kamailio`, for a block in Cooling; the refused HolderReleases
    were deleted with `--all`.*
 
    ```
-   dra-voip-plan clear-holder -node <node> -block <block> -claim-uid <uid>
+   dra-voip-plan clear-holder -node <node> -block <block> -claim-uid <claim UID>
    ```
 
-   It prints that dra-voip-node `cleared claim <uid> from block <block>`, or `Refused` with
-   the reason: `the claim is still in the API`, for example, or that the checkpoint file
-   does not exist. After a refusal, remove its cause, delete the HolderRelease that the
-   command names with `kubectl delete holderrelease <name>`, and ask again.
+   It prints that dra-voip-node `cleared claim <claim UID> from block <block>`, or
+   `Refused` with the reason: `the claim is still in the API`, for example, or that the
+   checkpoint file does not exist. After a refusal, remove its cause, delete the
+   HolderRelease that the command names with `kubectl delete holderrelease <name>`, and
+   ask again.
+
+If the API server goes away, `clear-holder` fails. Run it again once the API server answers.
 
 The block then goes on through its cycle, and becomes Available once it has cooled,
 unless it is quarantined on the way or its record retires it.
