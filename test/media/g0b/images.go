@@ -36,10 +36,12 @@ type WantImage struct {
 // RunningImage is one container of a G0b Pod as it runs. PodImageID is the
 // imageID the Pod publishes, kept to trace only: kubelet fills it from the
 // CRI's image ref, a repo digest when the image has one. ImageID is the
-// CRI's image_id, the config digest on the node.
+// CRI's image_id, the config digest on the node. Waiting is why kubelet has
+// not started the container, such as ErrImagePull.
 type RunningImage struct {
 	Pod, UID, RunID, Container, ContainerID, PodImageID, ImageID, ImageRef string
 	RepoDigests                                                            []string
+	Waiting                                                                string `json:",omitempty"`
 }
 
 // mirrorKey holds the static Pod's UID on a mirror Pod.
@@ -51,7 +53,10 @@ var configDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // init containers first. UID is the UID the containers are labeled with:
 // for a mirror Pod the static Pod's, otherwise the Pod's own.
 func PodContainers(podJSON []byte) ([]RunningImage, error) {
-	type status struct{ Name, ContainerID, ImageID string }
+	type status struct {
+		Name, ContainerID, ImageID string
+		State                      struct{ Waiting struct{ Reason string } }
+	}
 	var p struct {
 		Metadata struct {
 			Name, UID           string
@@ -78,7 +83,7 @@ func PodContainers(podJSON []byte) ([]RunningImage, error) {
 		for _, s := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
 			if s.Name == c.Name {
 				r.ContainerID, _ = strings.CutPrefix(s.ContainerID, "containerd://")
-				r.PodImageID = s.ImageID
+				r.PodImageID, r.Waiting = s.ImageID, s.State.Waiting.Reason
 			}
 		}
 		out = append(out, r)
@@ -109,6 +114,8 @@ func CRIContainer(inspectJSON []byte) (RunningImage, error) {
 func JoinCRI(pod, cri RunningImage) (RunningImage, error) {
 	name := pod.Pod + "/" + pod.Container
 	switch {
+	case pod.ContainerID == "" && pod.Waiting != "":
+		return pod, fmt.Errorf("%s has no container ID yet: %s", name, pod.Waiting)
 	case pod.ContainerID == "":
 		return pod, fmt.Errorf("%s has no container ID yet", name)
 	case cri.ContainerID != pod.ContainerID:
