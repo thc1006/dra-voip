@@ -130,14 +130,18 @@ done
 EOF
 on "$a" "sudo systemd-run --unit=g3-api bash /tmp/g3-api.sh $api"
 # The log of dra-voip-node goes with its Pod, which the out-of-service
-# taint evicts and a deleted Node takes along. The cut would end kubectl
-# logs -f, so worker-a keeps the copy.
+# taint evicts and a deleted Node takes along. So worker-a holds the log's
+# file open, and all of it can be read also once the file is deleted.
 f02_timed "$out/node-pods-watch.json" pods -n dra-voip-system --field-selector "spec.nodeName=$worker"
 c=$(on "$a" 'sudo crictl ps -q --label io.kubernetes.pod.namespace=dra-voip-system --label io.kubernetes.container.name=node')
 [[ $c =~ ^[0-9a-f]+$ ]] || fail "not one dra-voip-node container on $worker: $c"
-on "$a" "sudo systemd-run --unit=g3-node-log --collect sh -c 'exec crictl logs -f $c >/tmp/g3-node.log 2>&1'"
+node_log_file=$(on "$a" "sudo crictl inspect $c" | jq -r .status.logPath)
+[[ $node_log_file =~ ^/var/log/pods/[A-Za-z0-9_./-]+\.log$ ]] || fail "no log file of container $c: $node_log_file"
+on "$a" "sudo systemd-run --unit=g3-node-log --collect sh -c 'exec 3<$node_log_file && exec sleep infinity'"
 f02_relays
 wait_for 60 "a heartbeat with relay-a's voip-relay" f02_listed "$since"
+held=/proc/$(on "$a" 'systemctl show -p MainPID --value g3-node-log')/fd/3
+on "$a" "sudo test -e $held" || fail "worker-a does not hold $node_log_file open"
 
 step "the cut"
 jq -n --arg off "${cut_for}s" '{steps: [{id: "cut-worker-a", kind: "port-block", match: "iifname \"lg-worker-a\"", on: "0s", off: $off},
@@ -183,13 +187,26 @@ fi
 mark collect
 f02_unwatch
 f02_collect
-on "$a" 'sudo cat /tmp/g3-node.log' >"$out/node-stream.log" || log "no copy of dra-voip-node's log"
+# held_at: worker-a's time, and the name that the file has then, with
+# " (deleted)" after it once it is deleted. node-stream.txt adds the
+# container, and is there only when all of the file was read.
+held_at=$(on "$a" "date -u +%FT%T.%NZ; sudo readlink $held" | paste -sd' ') || true
+# Without the time, the stream and the tag F, or P for a part of a line.
+if on "$a" "sudo cat $held" |
+  awk '{ tag = $3; sub(/^[^ ]+ [^ ]+ [^ ]+ /, ""); printf "%s%s", $0, tag == "P" ? "" : "\n" }' >"$out/node-stream.log"; then
+  echo "$c $held_at" >"$out/node-stream.txt"
+else
+  # The last line may be cut: without its end the judge leaves it out.
+  truncate -s -1 "$out/node-stream.log"
+  log "no whole copy of dra-voip-node's log"
+fi
 if [[ -n $(node_pod "$worker") ]]; then
   node_log "$worker" --all-containers >"$out/node-after.log"
 else
   cp "$out/node-stream.log" "$out/node-after.log"
 fi
 on "$a" "sudo journalctl -u kubelet --no-pager --since @$start" >"$out/kubelet-worker-a.log" || true
+on "$a" "sudo journalctl -u containerd -o cat --no-pager --since @$start" >"$out/containerd-worker-a.log" || true
 on "$a" 'sudo systemctl stop g3-heartbeat g3-api' || true
 serial_log >"$out/serial-worker-a.log"
 grep -aoE 'g3-api [^ ]+ [^ ]+ [0-9]+' "$out/serial-worker-a.log" >"$out/api.txt" || true
