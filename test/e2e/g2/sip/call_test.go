@@ -142,19 +142,19 @@ func TestOpen(t *testing.T) {
 	}
 }
 
-func TestSetUpNoCapture(t *testing.T) {
+func TestSetUpVoid(t *testing.T) {
 	r, _ := m01Run(t)
 	r.Bridge = nil
 	for _, c := range []struct {
-		missing bool
-		want    string
+		voids []string
+		want  string
 	}{
-		{true, "ua-a got no 200 to its INVITE; capture/bridge.pcap missing"},
-		{false, "ua-a got no 200 to its INVITE; the bridge capture: no INVITE from 10.77.0.21:5060 to 10.77.0.10:5060"},
+		{[]string{"topology.json missing", "sip.log missing"}, "topology.json missing; sip.log missing"},
+		{nil, "ua-a got no 200 to its INVITE; the bridge capture: no INVITE from 10.77.0.21:5060 to 10.77.0.10:5060"},
 	} {
-		r.NoBridge = c.missing
+		r.Voids = c.voids
 		if _, _, _, voids := r.setUp(m13Length); strings.Join(voids, "; ") != c.want {
-			t.Errorf("setUp() with NoBridge %v: voids %q, want %q", c.missing, voids, c.want)
+			t.Errorf("setUp() with Voids %q: voids %q, want %q", c.voids, voids, c.want)
 		}
 	}
 }
