@@ -17,12 +17,22 @@ limitations under the License.
 package g0a
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/cmplx"
 
 	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/tone"
+)
+
+// ErrFaintOwnTone marks a recording in which CheckTone finds the recorder's
+// own tone over its bound but under the floor that it wants of the peer's:
+// jitter buffer adjustments alone can do that. ErrOwnTone marks one with the
+// own tone at that floor or more, an echo.
+var (
+	ErrFaintOwnTone = errors.New("faint own tone")
+	ErrOwnTone      = errors.New("own tone")
 )
 
 // CheckTone looks at the middle second of a recording for the peer's tone,
@@ -35,13 +45,20 @@ import (
 // adjustment inside the second can fail the check.
 func CheckTone(samples []int16, want, other float64, amplitude int) error {
 	x, own, err := middle(samples, want, amplitude)
-	if err != nil {
+	if x == nil {
 		return err
 	}
-	if leak := tone.Magnitude(x, other, sampleRate, tone.Rect); !(leak*100 <= own) {
-		return fmt.Errorf("%g Hz magnitude %.3g is over a hundredth of %g Hz's %.3g", other, leak, want, own)
+	leak := tone.Magnitude(x, other, sampleRate, tone.Rect)
+	over := fmt.Errorf("%g Hz magnitude %.3g is over a hundredth of %g Hz's %.3g", other, leak, want, own)
+	switch {
+	case leak >= toneFloor(amplitude):
+		return fmt.Errorf("%w: %w", ErrOwnTone, over)
+	case err != nil:
+		return err
+	case leak*100 <= own:
+		return nil
 	}
-	return nil
+	return fmt.Errorf("%w: %w", ErrFaintOwnTone, over)
 }
 
 // CheckToneFloor is CheckTone without its bound on the recorder's own tone,
@@ -58,9 +75,13 @@ func Leak(s []int16, want, other float64) float64 {
 	return tone.Magnitude(x, other, sampleRate, tone.Rect) / tone.Magnitude(x, want, sampleRate, tone.Rect)
 }
 
+// toneFloor is a tenth of the magnitude that a second of a tone at
+// amplitude has.
+func toneFloor(amplitude int) float64 { return float64(amplitude) * sampleRate / 2 / 10 }
+
 // middle returns the second that CheckTone looks at and want's magnitude
-// there, or an error if that is under the floor or the recording is under
-// a second.
+// there, with an error if that is under the floor. A recording under a
+// second gives only an error.
 func middle(samples []int16, want float64, amplitude int) ([]float64, float64, error) {
 	if len(samples) < sampleRate {
 		return nil, 0, fmt.Errorf("%d samples, less than a second", len(samples))
@@ -68,10 +89,9 @@ func middle(samples []int16, want float64, amplitude int) ([]float64, float64, e
 	mid := len(samples)/2 - sampleRate/2
 	x := withoutMarker(samples[mid:mid+sampleRate], want)
 	own := tone.Magnitude(x, want, sampleRate, tone.Rect)
-	floor := float64(amplitude) * sampleRate / 2 / 10
 	// Written so that NaN fails too.
-	if !(own >= floor) {
-		return nil, 0, fmt.Errorf("%g Hz magnitude %.3g, under the floor %.3g", want, own, floor)
+	if floor := toneFloor(amplitude); !(own >= floor) {
+		return x, own, fmt.Errorf("%g Hz magnitude %.3g, under the floor %.3g", want, own, floor)
 	}
 	return x, own, nil
 }

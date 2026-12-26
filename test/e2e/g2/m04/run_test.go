@@ -106,18 +106,12 @@ func TestJudgeMissingFile(t *testing.T) {
 	}
 }
 
-// silent makes seconds 60 and 61 of ua-b's recording of call A silent.
+// silent makes seconds 30 and 31 of ua-b's recording of call A silent.
 func silent(t *testing.T, dir string) {
-	t.Helper()
-	file := filepath.Join(dir, "call-a", CallA.Callee, "out", filepath.Base(g0a.RecFile))
-	info, s, err := wav.Read(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	clear(s[60*8000 : 62*8000])
-	if err := wav.Write(file, info.SampleRate, s); err != nil {
-		t.Fatal(err)
-	}
+	recorded(t, dir, "call-a", CallA.Callee, func(s []int16) []int16 {
+		clear(s[30*8000 : 32*8000])
+		return s
+	})
 }
 
 // countsStop has block 1's counts stop rising in the step.
@@ -199,21 +193,45 @@ func rec(t *testing.T, dir, ua string, n int) {
 	}
 }
 
-// leaked adds a fiftieth of its own tone to ua-b's recording of call A.
-func leaked(t *testing.T, dir string) {
+// recorded rewrites ua's recording in DIR/call with change.
+func recorded(t *testing.T, dir, call, ua string, change func(s []int16) []int16) {
 	t.Helper()
-	file := filepath.Join(dir, "call-a", CallA.Callee, "out", filepath.Base(g0a.RecFile))
+	file := filepath.Join(dir, call, ua, "out", filepath.Base(g0a.RecFile))
 	info, s, err := wav.Read(file)
-	u, uerr := topology.G0a().UA(CallA.Callee)
-	if err := errors.Join(err, uerr); err != nil {
+	if err == nil {
+		err = wav.Write(file, info.SampleRate, change(s))
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
-	for i, v := range tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude/50, 0, 8000, len(s)) {
-		s[i] += v
+}
+
+// leaked adds ua's own tone at amplitude to its recording in DIR/call.
+func leaked(call, ua string, amplitude float64) func(*testing.T, string) {
+	return func(t *testing.T, dir string) {
+		u, err := topology.G0a().UA(ua)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorded(t, dir, call, ua, func(s []int16) []int16 {
+			for i, v := range tone.Sine(tone.Frequencies[u.Tone], amplitude, 0, 8000, len(s)) {
+				s[i] += v
+			}
+			return s
+		})
 	}
-	if err := wav.Write(file, info.SampleRate, s); err != nil {
-		t.Fatal(err)
-	}
+}
+
+// adjusted drops ten frames of 10 ms, as a jitter buffer does, 60 ms apart
+// in the middle second of ua-b's recording.
+func adjusted(t *testing.T, dir string) {
+	recorded(t, dir, "call-a", CallA.Callee, func(s []int16) []int16 {
+		from := len(s)/2 - 4000
+		for i := 9; i >= 0; i-- {
+			s = slices.Delete(s, from+480*i, from+480*i+80)
+		}
+		return s
+	})
 }
 
 // noDialog has every witness count no dialog.
@@ -451,7 +469,14 @@ func TestJudge(t *testing.T) {
 			// ua-a records its own tone.
 			record(t, filepath.Join(dir, "call-a"), g0a.Call{Caller: CallA.Caller, Callee: CallA.Caller, Duration: CallA.Duration})
 		}, result: Fail, reason: "m04-carried: ", more: true},
-		{name: "A heard beside its own tone", change: leaked, result: Invalid, reason: "m04-precondition: ua-b does not hear ua-a"},
+		{name: "A heard beside its own tone", change: leaked("call-a", CallA.Callee, g0a.ToneAmplitude/50), result: Invalid, reason: "m04-precondition: ua-b does not hear ua-a"},
+		{name: "A's callee hears an echo", change: leaked("call-a", CallA.Callee, g0a.ToneAmplitude/8), result: Fail,
+			reason: "m04-carried: ua-b hears itself: own tone: 1031 Hz magnitude", more: true},
+		{name: "A's callee drops frames", change: adjusted, result: Invalid, reason: "m04-precondition: ua-b does not hear ua-a: faint own tone"},
+		{name: "A's callee drops frames and hears a gap", change: func(t *testing.T, dir string) {
+			adjusted(t, dir)
+			silent(t, dir)
+		}, result: Fail, reason: "m04-media: ua-b does not hear ua-a throughout", more: true},
 		{name: "A recorded for half a second", change: func(t *testing.T, dir string) { rec(t, dir, CallA.Caller, 4000) }, result: Invalid, reason: "m04-precondition: "},
 		{name: "A's callee recorded only the header", change: func(t *testing.T, dir string) { rec(t, dir, CallA.Callee, 0) }, result: Invalid, reason: "m04-precondition: "},
 		{name: "A's callee by a clock 10 ms slow", change: func(t *testing.T, dir string) {
@@ -475,16 +500,25 @@ func TestJudge(t *testing.T) {
 		{name: "A not recorded and its callee heard its own tone", change: func(t *testing.T, dir string) {
 			deaf(t, dir)
 			unrecorded(t, dir)
-		}, result: Fail, reason: "m04-carried: ua-b does not hear ua-a", more: true},
+		}, result: Fail, reason: "m04-carried: ua-b hears itself", more: true},
 		{name: "A recorded for half a second and its callee heard its own tone", change: func(t *testing.T, dir string) {
 			deaf(t, dir)
 			rec(t, dir, CallA.Caller, 4000)
-		}, result: Fail, reason: "m04-carried: ua-b does not hear ua-a", more: true},
+		}, result: Fail, reason: "m04-carried: ua-b hears itself", more: true},
 		{name: "A not recorded, its caller log cut and its callee heard its own tone", change: func(t *testing.T, dir string) {
 			deaf(t, dir)
 			unrecorded(t, dir)
 			cutBYE(t, dir)
+		}, result: Fail, reason: "m04-carried: ua-b hears itself", more: true},
+		{name: "A not recorded, its caller log cut and its callee heard nothing", change: func(t *testing.T, dir string) {
+			recorded(t, dir, "call-a", CallA.Callee, func(s []int16) []int16 { clear(s); return s })
+			unrecorded(t, dir)
+			cutBYE(t, dir)
 		}, result: Invalid, reason: "m04-precondition: "},
+		{name: "A's callee hears an echo and no caller log", change: func(t *testing.T, dir string) {
+			leaked("call-a", CallA.Callee, g0a.ToneAmplitude/8)(t, dir)
+			remove(t, dir, "call-a/ua-a/out/pjsua.log")
+		}, result: Fail, reason: "m04-carried: ua-b hears itself", more: true},
 		{name: "A not recorded and outside block 1", change: func(t *testing.T, dir string) {
 			records(t, dir, "before", outside)
 			unrecorded(t, dir)

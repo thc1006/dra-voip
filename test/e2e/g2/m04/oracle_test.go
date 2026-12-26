@@ -177,7 +177,7 @@ func TestJudgeRecordings(t *testing.T) {
 		change func(t *testing.T, dir string)
 		want   Result // without the oracle
 	}{
-		{"A heard beside its own tone", leaked, Invalid},
+		{"A heard beside its own tone", leaked("call-a", CallA.Callee, g0a.ToneAmplitude/50), Invalid},
 		{"A silent for 400 ms", silence, Fail},
 		{"N1 not heard", func(t *testing.T, dir string) {
 			record(t, filepath.Join(dir, "call-n1"), g0a.Call{Caller: CallN.Caller, Callee: CallN.Caller, Duration: CallN.Duration})

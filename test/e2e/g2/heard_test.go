@@ -18,6 +18,7 @@ package g2
 
 import (
 	"cmp"
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
@@ -55,6 +57,8 @@ func TestHeard(t *testing.T) {
 		name               string
 		heardByA, heardByB string // whose tone each recorded
 		secondsA, secondsB int    // of each recording; 0 for the call's 20
+		faint              bool   // ua-a's recording has a fiftieth of its own tone
+		wantFaint          bool   // the error is a g0a.ErrFaintOwnTone
 		zeroRateA          bool   // ua-a's header says 0 samples a second
 		want               string // in the error; "" for none
 	}{
@@ -66,6 +70,9 @@ func TestHeard(t *testing.T) {
 		{name: "17 s", heardByA: "ua-b", heardByB: "ua-a", secondsA: 17, want: "ua-a does not hear ua-b: recorded 17s of a 20s call"},
 		{name: "18 s", heardByA: "ua-b", heardByB: "ua-a", secondsA: 18},
 		{name: "short callee recording", heardByA: "ua-b", heardByB: "ua-a", secondsB: 2, want: "ua-b does not hear ua-a: recorded 2s of a 20s call"},
+		{name: "a hears itself faintly", heardByA: "ua-b", heardByB: "ua-a", faint: true, wantFaint: true, want: "ua-a does not hear ua-b"},
+		{name: "a hears itself faintly for 17 s", heardByA: "ua-b", heardByB: "ua-a", secondsA: 17, faint: true, want: "ua-a does not hear ua-b: recorded 17s"},
+		{name: "a hears itself faintly and b hears itself", heardByA: "ua-b", heardByB: "ua-b", faint: true, want: "ua-b does not hear ua-a"},
 		{name: "no sample rate", heardByA: "ua-b", heardByB: "ua-a", zeroRateA: true, want: "ua-a does not hear ua-b: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,11 +84,33 @@ func TestHeard(t *testing.T) {
 			if tc.zeroRateA {
 				zeroRate(t, filepath.Join(dir, "ua-a", "out", "rec.wav"))
 			}
+			if tc.faint {
+				addOwn(t, filepath.Join(dir, "ua-a", "out", "rec.wav"), top)
+			}
 			err := Heard(dir, top, c)
+			if errors.Is(err, g0a.ErrFaintOwnTone) != tc.wantFaint {
+				t.Errorf("Heard() = %v, want an ErrFaintOwnTone: %v", err, tc.wantFaint)
+			}
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("Heard() = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// addOwn adds ua-a's tone at a fiftieth of its amplitude to its recording.
+func addOwn(t *testing.T, file string, top topology.Topology) {
+	t.Helper()
+	info, s, err := wav.Read(file)
+	u, uerr := top.UA("ua-a")
+	if err := errors.Join(err, uerr); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude/50, 0, 8000, len(s)) {
+		s[i] += v
+	}
+	if err := wav.Write(file, info.SampleRate, s); err != nil {
+		t.Fatal(err)
 	}
 }
 

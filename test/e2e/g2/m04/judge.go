@@ -237,33 +237,39 @@ func (r Run) outside(caller []byte, av time.Time) error {
 
 // Carried returns an error unless call A, which went through relay-1, had
 // its audio in block 1 and both sides heard each other for as long as they
-// recorded. It leaves to Precondition a file that cannot be read, a
-// recording under a second or with too much of the own tone beside the
-// peer's, and a call that ended early or went elsewhere. Without one side's
-// recording it judges the other's only if the call is up, as that side may
-// have stopped.
+// recorded, and not themselves. It leaves to Precondition a file that
+// cannot be read, a recording under a second or with a faint own tone, and
+// a call that ended early or went elsewhere. Of a call that went elsewhere
+// it judges only an echo, and so without one side's recording unless the
+// call is up, as that side may have stopped.
 func (r Run) Carried(up bool) error {
 	_, _, sides, err := r.callA()
 	block, berr := g2.BlockOf(r.Inventory, r.Relay)
-	if err != nil || berr != nil || r.through(sides) != nil {
-		return nil
+	var errs, unheard []error
+	through := errors.Join(err, berr, r.through(sides)) == nil
+	if through {
+		errs = append(errs, g2.InBlock(CallA.Caller, sides.Caller, block), g2.InBlock(CallA.Callee, sides.Callee, block))
 	}
-	inBlock := errors.Join(g2.InBlock(CallA.Caller, sides.Caller, block), g2.InBlock(CallA.Callee, sides.Callee, block))
-	errs, missing := []error{inBlock}, false
+	missing := false
 	for _, p := range [][2]string{{CallA.Caller, CallA.Callee}, {CallA.Callee, CallA.Caller}} {
-		peer, err := topology.G0a().UA(p[1])
+		own, err := topology.G0a().UA(p[0])
+		peer, perr := topology.G0a().UA(p[1])
 		info, s, rerr := wav.Read(filepath.Join(r.Dir, "call-a", p[0], "out", filepath.Base(g0a.RecFile)))
 		// A recording under a second says nothing of what p[0] heard.
-		if err := errors.Join(err, rerr, wav.CheckPJMedia(info)); err != nil || len(s) < int(info.SampleRate) {
+		if err := errors.Join(err, perr, rerr, wav.CheckPJMedia(info)); err != nil || len(s) < int(info.SampleRate) {
 			missing = true
 			continue
 		}
-		if err := g0a.CheckToneFloor(s, tone.Frequencies[peer.Tone], g0a.ToneAmplitude); err != nil {
-			errs = append(errs, fmt.Errorf("%s does not hear %s: %w", p[0], p[1], err))
+		err = g0a.CheckTone(s, tone.Frequencies[peer.Tone], tone.Frequencies[own.Tone], g0a.ToneAmplitude)
+		switch {
+		case errors.Is(err, g0a.ErrOwnTone):
+			errs = append(errs, fmt.Errorf("%s hears itself: %w", p[0], err))
+		case err != nil && !errors.Is(err, g0a.ErrFaintOwnTone):
+			unheard = append(unheard, fmt.Errorf("%s does not hear %s: %w", p[0], p[1], err))
 		}
 	}
-	if missing && !up {
-		return inBlock
+	if through && (up || !missing) {
+		errs = append(errs, unheard...)
 	}
 	return errors.Join(errs...)
 }

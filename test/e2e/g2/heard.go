@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -34,9 +35,10 @@ const recordSlack = 2 * time.Second
 // Heard returns an error unless each UA of call c in t recorded the
 // other's tone and not its own, as G0a checks a recording, for the call's
 // duration less recordSlack. The UAs' recordings are in dir, laid out by
-// g0a.LayOutUAs.
+// g0a.LayOutUAs. The error is a g0a.ErrFaintOwnTone only when nothing else
+// is wrong with them.
 func Heard(dir string, t topology.Topology, c g0a.Call) error {
-	var errs []error
+	var errs, faint []error
 	for _, p := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
 		own, err := t.UA(p[0])
 		peer, perr := t.UA(p[1])
@@ -47,14 +49,19 @@ func Heard(dir string, t topology.Topology, c g0a.Call) error {
 		if err == nil {
 			err = g0a.CheckTone(s, tone.Frequencies[peer.Tone], tone.Frequencies[own.Tone], g0a.ToneAmplitude)
 		}
-		if err == nil {
+		if err == nil || errors.Is(err, g0a.ErrFaintOwnTone) {
 			if d := time.Duration(len(s)) * time.Second / time.Duration(info.SampleRate); d < c.Duration-recordSlack {
 				err = fmt.Errorf("recorded %v of a %v call", d, c.Duration)
 			}
 		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s does not hear %s: %w", p[0], p[1], err))
+			err = fmt.Errorf("%s does not hear %s: %w", p[0], p[1], err)
+		}
+		if errors.Is(err, g0a.ErrFaintOwnTone) {
+			faint = append(faint, err)
+		} else {
+			errs = append(errs, err)
 		}
 	}
-	return errors.Join(errs...)
+	return cmp.Or(errors.Join(errs...), errors.Join(faint...))
 }
