@@ -206,8 +206,8 @@ func NewCall(calls []string, listens bool, relay3 v1alpha1.RelayEpoch, lost erro
 // journals, or -1, and an error unless its logs and recordings show it
 // answered and, if listens, heard both ways, one of served took its offer,
 // and its audio is in that block. A log or a recording that is missing or
-// cut, a journal that may have lost the offer, and a first block that is
-// not known, for lost, make it ErrVoid when nothing else fails.
+// cut, a faint own tone, a journal that may have lost the offer, and a first
+// block that is not known, for lost, make it ErrVoid when nothing else fails.
 func newCall(dir string, listens bool, lost error, served []Served) (int, error) {
 	c := callOf(dir)
 	caller, cerr := os.ReadFile(filepath.Join(dir, c.Caller, "out", "pjsua.log"))
@@ -232,7 +232,8 @@ func newCall(dir string, listens bool, lost error, served []Served) (int, error)
 	}
 	for _, p := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
 		if err := g2.HeardBy(dir, topology.G0a(), p[0], p[1], c.Duration); listens && err != nil {
-			add(err, errors.Is(err, g0a.ErrOwnTone) || whole && !errors.Is(err, g2.ErrNoRecording))
+			unsure := errors.Is(err, g2.ErrNoRecording) || errors.Is(err, g0a.ErrFaintOwnTone)
+			add(err, errors.Is(err, g0a.ErrOwnTone) || whole && !unsure)
 		}
 	}
 	in := func(b v1alpha1.BlockEntry) error {
