@@ -17,13 +17,16 @@ limitations under the License.
 package g2
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
 // Drained returns an error unless the relay of re ended in a planned
@@ -32,21 +35,50 @@ import (
 // Available after re's epoch-ready, and neither record from there on nor
 // quarantines quarantine the block.
 func Drained(re v1alpha1.RelayEpoch, record []events.Event, quarantines []v1alpha1.BlockQuarantine) error {
-	var errs []error
+	wrong, missing := drain(re, record, quarantines)
+	return errors.Join(append(wrong, missing...)...)
+}
+
+// drainedBy is Drained for a record from log, what kubectl logs printed of
+// the node's Pod, or that could not be read for err. When the log is not
+// whole or lacks re's epoch-ready, the error is an unseenError unless
+// something shows that the drain went wrong.
+func drainedBy(log []byte, err error, re v1alpha1.RelayEpoch, record []events.Event, quarantines []v1alpha1.BlockQuarantine) error {
+	wrong, missing := drain(re, record, quarantines)
+	if err = cmp.Or(err, g1.LogCut(log)); err == nil && readyAt(re, record) >= 0 {
+		return errors.Join(append(wrong, missing...)...)
+	}
+	if len(wrong) > 0 {
+		return errors.Join(wrong...)
+	}
+	if err == nil {
+		err = errors.Join(missing...)
+	}
+	return unseenError{fmt.Errorf("the log of node %s: %w", re.Spec.Node, err)}
+}
+
+// readyAt is the place in record of the epoch-ready of re's epoch, or -1.
+func readyAt(re v1alpha1.RelayEpoch, record []events.Event) int {
+	return slices.IndexFunc(record, func(e events.Event) bool {
+		var d struct{ Epoch string }
+		return e.Kind == "epoch-ready" && json.Unmarshal(e.Data, &d) == nil && d.Epoch == re.Spec.Epoch
+	})
+}
+
+// drain returns what shows that the relay of re did not end in a planned
+// drain, and which steps of one record lacks.
+func drain(re v1alpha1.RelayEpoch, record []events.Event, quarantines []v1alpha1.BlockQuarantine) (wrong, missing []error) {
 	// dra-voip-node writes an end reason only with Ended.
 	if s := re.Status.Node; s.EndReason != "PlannedEnd" {
-		errs = append(errs, fmt.Errorf("RelayEpoch %s is %q for %q, want Ended for PlannedEnd", re.Name, s.Phase, s.EndReason))
+		wrong = append(wrong, fmt.Errorf("RelayEpoch %s is %q for %q, want Ended for PlannedEnd", re.Name, s.Phase, s.EndReason))
 	}
 	block := re.Spec.Block
 	// The record may hold an earlier relay's drain of the same block.
 	var after []events.Event
-	if i := slices.IndexFunc(record, func(e events.Event) bool {
-		var d struct{ Epoch string }
-		return e.Kind == "epoch-ready" && json.Unmarshal(e.Data, &d) == nil && d.Epoch == re.Spec.Epoch
-	}); i >= 0 {
+	if i := readyAt(re, record); i >= 0 {
 		after = record[i+1:]
 	} else {
-		errs = append(errs, fmt.Errorf("no epoch-ready of epoch %s in the record", re.Spec.Epoch))
+		missing = append(missing, fmt.Errorf("no epoch-ready of epoch %s in the record", re.Spec.Epoch))
 	}
 	var moves []string // after the block went to Draining
 	draining := false
@@ -56,7 +88,7 @@ func Drained(re v1alpha1.RelayEpoch, record []events.Event, quarantines []v1alph
 			continue
 		}
 		if d.To == "Quarantined" {
-			errs = append(errs, fmt.Errorf("block %s went from %s to Quarantined", block, d.From))
+			wrong = append(wrong, fmt.Errorf("block %s went from %s to Quarantined", block, d.From))
 		}
 		if draining {
 			moves = append(moves, d.From+" to "+d.To)
@@ -64,18 +96,36 @@ func Drained(re v1alpha1.RelayEpoch, record []events.Event, quarantines []v1alph
 		draining = draining || d.To == "Draining"
 	}
 	want := []string{"Draining to Cleaning", "Cleaning to Cooling", "Cooling to Available"}
-	switch {
+	switch n := min(len(moves), len(want)); {
 	case !draining:
-		errs = append(errs, fmt.Errorf("block %s never went to Draining", block))
-	case len(moves) < len(want) || !slices.Equal(moves[:len(want)], want):
-		errs = append(errs, fmt.Errorf("block %s went %q after Draining, want %q", block, moves, want))
+		missing = append(missing, fmt.Errorf("block %s never went to Draining", block))
+	case !slices.Equal(moves[:n], want[:n]) || n < len(want):
+		err := fmt.Errorf("block %s went %q after Draining, want %q", block, moves, want)
+		if leaves(moves[:n], want) {
+			wrong = append(wrong, err)
+		} else {
+			missing = append(missing, err)
+		}
 	}
 	for _, q := range quarantines {
 		if q.Spec.Block == block {
-			errs = append(errs, fmt.Errorf("BlockQuarantine %s names block %s for %s", q.Name, block, q.Spec.Reason))
+			wrong = append(wrong, fmt.Errorf("BlockQuarantine %s names block %s for %s", q.Name, block, q.Spec.Reason))
 		}
 	}
-	return errors.Join(errs...)
+	return wrong, missing
+}
+
+// leaves reports whether the first of moves that is not want's starts where
+// want's does. If it does not, or moves only stop early, record may have
+// lost a move.
+func leaves(moves, want []string) bool {
+	for i, m := range moves {
+		if m != want[i] {
+			from, _, _ := strings.Cut(want[i], " to ")
+			return strings.HasPrefix(m, from+" to ")
+		}
+	}
+	return false
 }
 
 // Quarantined returns an error unless the relay of re ended unplanned, re

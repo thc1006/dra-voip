@@ -18,6 +18,7 @@ package g2
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -107,11 +108,16 @@ func checks(dir string, c g0a.Call, stopped bool) ([]Check, error) {
 		return nil, fmt.Errorf("setup: %w", err)
 	}
 	block, err := BlockOf(eos.Items, re)
-	record, rerr := NodeRecord(filepath.Join(dir, "summary", "node-"+re.Spec.Node+"-events.jsonl"))
+	node := filepath.Join(dir, "summary", "node-"+re.Spec.Node)
+	record, rerr := NodeRecord(node + "-events.jsonl")
+	log, lerr := os.ReadFile(node + ".log")
+	if rerr = cmp.Or(rerr, lerr); rerr != nil {
+		rerr = errors.New(g0a.MaskText(dir, rerr.Error()))
+	}
 	records, jerr := WholeJournal(filepath.Join(dir, "ng.journal"))
 	caller, aerr := os.ReadFile(filepath.Join(dir, "call", c.Caller, "out/pjsua.log"))
 	callee, berr := os.ReadFile(filepath.Join(dir, "call", c.Callee, "out/pjsua.log"))
-	if err := errors.Join(err, rerr, jerr, aerr, berr); err != nil {
+	if err := errors.Join(err, jerr, aerr, berr); err != nil {
 		return nil, fmt.Errorf("setup: %w", err)
 	}
 	sides, aerr, berr := readSides(bytes.NewReader(caller), bytes.NewReader(callee))
@@ -133,7 +139,8 @@ func checks(dir string, c g0a.Call, stopped bool) ([]Check, error) {
 		return append(checks, Check{"quarantined", Quarantined(re, bqs.Items)}), nil
 	}
 	// Heard takes only the UAs' tones from the topology.
-	return append(checks, Check{"heard", Heard(filepath.Join(dir, "call"), topology.G0a(), c)}, Check{"drained", Drained(re, record, bqs.Items)}), nil
+	return append(checks, Check{"heard", Heard(filepath.Join(dir, "call"), topology.G0a(), c)},
+		Check{"drained", drainedBy(log, rerr, re, record, bqs.Items)}), nil
 }
 
 // ReadJSON decodes dir's file name into v.

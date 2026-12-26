@@ -47,7 +47,7 @@ func evidence(c g0a.Call) map[string][]runjson.ID {
 		"in-block-" + c.Caller: {"g2-endpointownerships", "g2-relayepoch", caller},
 		"in-block-" + c.Callee: {"g2-endpointownerships", "g2-relayepoch", callee},
 		"offered":              {"g2-relayepoch", "g2-ng-journal", caller, callee},
-		"drained":              {"g2-relayepoch", "g2-node-events", "g2-blockquarantines"},
+		"drained":              {"g2-relayepoch", "g2-node-events", "g2-node-log", "g2-blockquarantines"},
 		"quarantined":          {"g2-relayepoch", "g2-blockquarantines"},
 	}
 }
@@ -89,17 +89,22 @@ func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped bool) 
 		{"g2-relayepoch", "api-snapshot", "relayepoch.json"},
 		{"g2-blockquarantines", "api-snapshot", "blockquarantines.json"},
 		{"g2-ng-journal", "state-db", "ng.journal"},
-		{"g2-node-events", "component-log", "summary/node-" + re.Spec.Node + "-events.jsonl"},
 	}
-	optional := []pathFile{{"g2-kamailio-pod", "api-snapshot", "kamailio-pod-at-call.json"}}
+	optional := []pathFile{{"g2-kamailio-pod", "api-snapshot", "kamailio-pod-at-call.json"},
+		{"g2-node-events", "component-log", "summary/node-" + re.Spec.Node + "-events.jsonl"},
+		{"g2-node-log", "component-log", "summary/node-" + re.Spec.Node + ".log"}}
 	// The drained relay's journal is ng.journal and has no ng-RELAY.journal.
 	for _, r := range topology.G0b().Relays {
 		optional = append(optional, pathFile{"g2-" + r.Name + "-ng-journal", "state-db", "ng-" + r.Name + ".journal"})
 	}
-	// Runs from before g2path.sh kept these files have none of them.
+	// A run from before g2path.sh kept these files lacks them, and one that
+	// lost its node's log lacks that.
+	var lacks []runjson.ID
 	for _, p := range optional {
 		if _, err := os.Stat(filepath.Join(dir, p.path)); !errors.Is(err, fs.ErrNotExist) {
 			paths = append(paths, p)
+		} else {
+			lacks = append(lacks, runjson.ID(p.id))
 		}
 	}
 	var files []runjson.File
@@ -123,7 +128,7 @@ func judgments(dir, call string, pc g0a.Call, from, to time.Time, stopped bool) 
 		if c.Name == "heard" {
 			continue
 		}
-		j := judgment("path-"+c.Name, reads[c.Name]...)
+		j := judgment("path-"+c.Name, slices.DeleteFunc(reads[c.Name], func(id runjson.ID) bool { return slices.Contains(lacks, id) })...)
 		if c.Err != nil {
 			j.Result, j.Reasons = "fail", []runjson.Reason{reason("content/path-"+c.Name, c.Err)}
 			if errors.As(c.Err, new(unseenError)) {
