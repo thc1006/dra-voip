@@ -18,13 +18,16 @@ package g3
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -121,6 +124,86 @@ func TestF03(t *testing.T) {
 		WholeRecords("f03-records", d.Cut)}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("F03() = %+v, want %+v", got, want)
+	}
+}
+
+// relay-a stopped by 21m, and its end is not on record.
+func TestF03NoEnd(t *testing.T) {
+	end := func(at time.Duration) func(*Deleted) {
+		return func(d *Deleted) {
+			d.Record = append(d.Record, event(t, 2, at, "block-state", map[string]string{"block": "b1", "from": "Draining", "to": "Quarantined"}))
+		}
+	}
+	// ready makes the Node Ready again only at 22m, after relay-a stopped.
+	ready := func(d *Deleted) {
+		d.Nodes[len(d.Nodes)-1] = nodeReady(corev1.ConditionTrue, 22*time.Minute)
+	}
+	const by = 31*time.Minute + 10*time.Second // 600 s after the first heartbeat without relay-a
+	for _, tt := range []struct {
+		name   string
+		change func(*Deleted)
+		want   runjson.JudgmentResult
+		lacks  string
+	}{
+		{"not on record", func(*Deleted) {}, "fail", ""},
+		{"on record after 600 s", end(by), "holds", ""},
+		{"on record a millisecond later", end(by + time.Millisecond), "fail", ""},
+		{"on record after 600 s from the Node's Ready", func(d *Deleted) { ready(d); end(32 * time.Minute)(d) }, "holds", ""},
+		{"on record a millisecond later, from the Node's Ready", func(d *Deleted) { ready(d); end(32*time.Minute + time.Millisecond)(d) }, "fail", ""},
+		{"one heartbeat after relay-a's end", func(d *Deleted) {
+			d.Beats = slices.DeleteFunc(d.Beats, func(b Beat) bool { return b.At.After(t0.Add(21*time.Minute + 10*time.Second)) })
+		}, "void", "only one heartbeat"},
+		{"the second heartbeat after relay-a's end without the PIDs", func(d *Deleted) {
+			d.Beats[slices.IndexFunc(d.Beats, func(b Beat) bool { return len(b.Relays) == 0 })+1].Failed = true
+		}, "void", "only one heartbeat"},
+		{"the second heartbeat after relay-a's end 20 s later", func(d *Deleted) {
+			i := slices.IndexFunc(d.Beats, func(b Beat) bool { return len(b.Relays) == 0 })
+			d.Beats = slices.Delete(d.Beats, i+1, i+2)
+		}, "void", "only one heartbeat"},
+		{"log read after 9 min, pod", func(d *Deleted) { d.Steps["collect"] = t0.Add(30 * time.Minute) }, "void", "the pod variant does not wait"},
+		{"log read after 9 min, claim", func(d *Deleted) {
+			d.Variant, d.Steps["collect"] = "claim", t0.Add(30*time.Minute)
+		}, "void", "was read at"},
+		{"on record after 11 min, Node not Ready for a while", func(d *Deleted) {
+			end(32 * time.Minute)(d)
+			d.Nodes = append(d.Nodes, nodeReady(corev1.ConditionUnknown, 25*time.Minute), nodeReady(corev1.ConditionTrue, 26*time.Minute))
+		}, "void", "was not Ready"},
+		{"no mark of when the log was read", func(d *Deleted) { delete(d.Steps, "collect") }, "void", "did not mark"},
+		{"log cut", func(d *Deleted) { d.Torn = true }, "void", "is cut"},
+		{"a watch ended", func(d *Deleted) { d.Whole = false }, "void", "a watch did not run"},
+		{"dra-voip-node restarted, no log of it", func(d *Deleted) {
+			d.NodePods = append(d.NodePods, got(25*time.Minute, nodePod(24*time.Minute)))
+		}, "void", "started 1 times"},
+		{"dra-voip-node restarted, both logs whole", func(d *Deleted) {
+			second := event(t, 1, 24*time.Minute+time.Second, "lock", nil)
+			second.Process = "second"
+			d.Record = append(d.Record, event(t, 2, 23*time.Minute, "stop", nil), second)
+			d.NodePods = append(d.NodePods, got(25*time.Minute, nodePod(24*time.Minute)))
+		}, "void", "was not seen running"},
+		{"dra-voip-node not running for a while", func(d *Deleted) {
+			d.NodePods = append(d.NodePods, got(25*time.Minute, nodePod()), got(26*time.Minute, nodePod(-time.Hour)))
+		}, "void", "was not seen running"},
+		{"dra-voip-node not running before", func(d *Deleted) { d.NodePods[0] = got(-time.Hour, nodePod()) }, "void", "was not seen running"},
+		{"dra-voip-node not running once the log was read", func(d *Deleted) {
+			d.NodePods = append(d.NodePods, got(33*time.Minute, nodePod()))
+		}, "fail", ""},
+		{"Node not Ready for a while", func(d *Deleted) {
+			d.Nodes = append(d.Nodes, nodeReady(corev1.ConditionUnknown, 25*time.Minute), nodeReady(corev1.ConditionTrue, 26*time.Minute))
+		}, "void", "was not Ready"},
+		{"heartbeat stopped with relay-a", func(d *Deleted) {
+			d.Beats = slices.DeleteFunc(d.Beats, func(b Beat) bool { return len(b.Relays) == 0 })
+		}, "void", "still listed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := deleted(t)
+			d.Record, d.Steps["collect"] = d.Record[:1], t0.Add(32*time.Minute+30*time.Second)
+			d.Nodes = append(d.Nodes, nodeReady(corev1.ConditionTrue, 20*time.Minute+40*time.Second))
+			tt.change(&d)
+			got := OwnerNotStopped(d)
+			if got.Result != tt.want || !strings.Contains(fmt.Sprint(got.Reasons), tt.lacks) {
+				t.Errorf("OwnerNotStopped() = %s %q, want %s with %q", got.Result, got.Reasons, tt.want, tt.lacks)
+			}
+		})
 	}
 }
 

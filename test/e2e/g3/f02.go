@@ -195,13 +195,13 @@ func notReady(nodes []Seen[corev1.Node], node string, from, to time.Time) time.T
 }
 
 // readyThrough reports whether node was Ready in the last version of it
-// received before from and in every version received until to.
+// received by from and in every version received after that until to.
 func readyThrough(nodes []Seen[corev1.Node], node string, from, to time.Time) bool {
 	ok := false
 	for _, n := range nodes {
 		switch {
 		case n.Object.Name != node || n.At.After(to):
-		case n.At.Before(from):
+		case !n.At.After(from):
 			ok = isReady(n.Object)
 		case !isReady(n.Object):
 			return false
@@ -520,6 +520,27 @@ func (c Cut) nodeStarts(t time.Time) (starts int, left bool) {
 		}
 	}
 	return len(at), slices.Contains(slices.Collect(maps.Values(live)), true)
+}
+
+// nodeRan reports whether the watch saw dra-voip-node's container on
+// relay-a's node run from from until to without a restart.
+func (c Cut) nodeRan(from, to time.Time) bool {
+	node, _ := block(c.Claim)
+	ran := false
+	for _, p := range c.NodePods {
+		if p.Object.Spec.NodeName != node || p.Object.Labels["app.kubernetes.io/name"] != "dra-voip-node" || p.At.After(to) {
+			continue
+		}
+		cs := p.Object.Status.ContainerStatuses
+		runs := p.Type != "DELETED" && len(cs) > 0 && !slices.ContainsFunc(cs, func(s corev1.ContainerStatus) bool {
+			return s.State.Running == nil || s.State.Running.StartedAt.After(from)
+		})
+		if !p.At.Before(from) && !runs {
+			return false
+		}
+		ran = runs
+	}
+	return ran
 }
 
 // whole returns until when from t on the record has every event of
