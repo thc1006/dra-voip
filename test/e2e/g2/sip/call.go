@@ -333,22 +333,24 @@ func (r Run) byeKept(c call) []string {
 	return []string{"Kamailio got ua-a's BYE and sent ua-b none"}
 }
 
-// talk returns a second after both UAs had logged a packet they sent, and
-// a second before the first of them logged its last. Both are zero if one
-// of them logged none.
-func (r Run) talk() (from, to time.Time) {
-	a, b := r.A.Out, r.B.Out
+// talk returns the part from a second after both a and b have a packet to a
+// second before the first of them has its last, or zero if there is none.
+func talk(a, b []Packet) window {
 	if len(a) == 0 || len(b) == 0 {
-		return time.Time{}, time.Time{}
+		return window{}
 	}
-	from, to = a[0].At, a[len(a)-1].At
-	if first := b[0].At; first.After(from) {
-		from = first
+	w := window{a[0].At, a[len(a)-1].At}
+	if first := b[0].At; first.After(w.from) {
+		w.from = first
 	}
-	if last := b[len(b)-1].At; last.Before(to) {
-		to = last
+	if last := b[len(b)-1].At; last.Before(w.to) {
+		w.to = last
 	}
-	return from.Add(time.Second), to.Add(-time.Second)
+	w = window{w.from.Add(time.Second), w.to.Add(-time.Second)}
+	if !w.from.Before(w.to) {
+		return window{}
+	}
+	return w
 }
 
 // callMedia is media from a second after t0 and c's Slack to a second
@@ -363,11 +365,11 @@ func (r Run) callMedia(c call, t0 time.Time, length time.Duration) (fails, voids
 	}
 	const no200 = "neither ua-a's sip.log nor the bridge capture has the first 200 to its INVITE"
 	w := window{t0.Add(c.Slack + time.Second), t0.Add(length - time.Second)}
-	switch first, last := r.talk(); {
+	switch both := talk(r.A.Out, r.B.Out); {
 	case t0.IsZero():
-		w = window{first, last}
-	case c.Slack > 0 && !first.IsZero() && first.Before(w.from):
-		w.from = first
+		w = both
+	case c.Slack > 0 && !both.from.IsZero() && both.from.Before(w.from):
+		w.from = both.from
 	}
 	fails, voids, notes = r.media(c, windows{w, w, w})
 	if t0.IsZero() || c.Slack > 0 {
@@ -473,6 +475,7 @@ func (r Run) media(c call, w windows) (fails, voids, notes []string) {
 		in := slices.DeleteFunc(slices.Clone(h.In), func(p Packet) bool { return !hw.has(p.At) })
 		heard := hw
 		if unclocked {
+			in = untilEnd(s.Out, in)
 			heard = sentIn(s.Out, in)
 		}
 		switch {

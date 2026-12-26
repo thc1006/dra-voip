@@ -763,14 +763,13 @@ func TestTalk(t *testing.T) {
 		return ps
 	}
 	long, short := at(0, 5000, 30000), at(500, 5000, 29500)
-	for _, r := range []Run{{A: UA{Out: long}, B: UA{Out: short}}, {A: UA{Out: short}, B: UA{Out: long}}} {
-		if from, to := r.talk(); !from.Equal(testTime.Add(1500*time.Millisecond)) || !to.Equal(testTime.Add(28500*time.Millisecond)) {
-			t.Errorf("one UA sent from 0 to 30 s, the other from 0.5 to 29.5 s: got %s to %s, want 1.5 to 28.5 s", from, to)
-		}
+	want := window{testTime.Add(1500 * time.Millisecond), testTime.Add(28500 * time.Millisecond)}
+	if got, swapped := talk(long, short), talk(short, long); got != want || swapped != want {
+		t.Errorf("one UA sent from 0 to 30 s, the other from 0.5 to 29.5 s: got %v and %v, want %v", got, swapped, want)
 	}
-	for _, r := range []Run{{A: UA{Out: long}}, {B: UA{Out: long}}} {
-		if from, to := r.talk(); !from.IsZero() || !to.IsZero() {
-			t.Errorf("only one UA sent: got %s to %s, want none", from, to)
+	for _, other := range [][]Packet{nil, at(0, 1900)} {
+		if got, swapped := talk(long, other), talk(other, long); got != (window{}) || swapped != (window{}) {
+			t.Errorf("one UA sent for 30 s, the other %d packets: got %v and %v, want none", len(other), got, swapped)
 		}
 	}
 }
