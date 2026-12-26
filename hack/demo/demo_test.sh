@@ -33,9 +33,10 @@
 # than Cooling, FAKE_FAIL=recreated shows relay-1 again after it is gone,
 # FAKE_FAIL=kamailio removes the Kamailio image, FAKE_FAIL=exists has
 # cluster.sh refuse to create the cluster, FAKE_FAIL=modules loads a
-# kernel module, FAKE_FAIL=snapshotter gives docker the containerd image
-# store and FAKE_FAIL=info fails docker info. $FAKE_LOG/all logs every fake's calls in order. Set VERBOSE=1 to
-# print passing checks too.
+# kernel module, FAKE_FAIL=rdma loads only an Azure VM's RDMA modules,
+# FAKE_FAIL=snapshotter gives docker the containerd image store and
+# FAKE_FAIL=info fails docker info. $FAKE_LOG/all logs every fake's calls
+# in order. Set VERBOSE=1 to print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -106,9 +107,18 @@ sleep() {
   fi
 }
 EOF
-# The second lsmod finds nf_conntrack under FAKE_FAIL=modules.
+# The second lsmod finds nf_conntrack and two names like RDMA modules' under
+# FAKE_FAIL=modules. Under FAKE_FAIL=rdma one of an Azure VM's RDMA modules
+# goes before it and two come.
 fake "$tmp/bin" lsmod 'printf "Module Size Used\nnf_tables 1 0\n"
-[[ $FAKE_FAIL != modules || $(wc -l <"$FAKE_LOG/lsmod") -lt 2 ]] || echo "nf_conntrack 1 0"'
+if (($(wc -l <"$FAKE_LOG/lsmod") < 2)); then
+  [[ $FAKE_FAIL != rdma ]] || echo "ib_core 1 0"
+  exit 0
+fi
+case $FAKE_FAIL in
+  modules) printf "nf_conntrack 1 0\nib_core_x 1 0\nx_mana_ib 1 0\n" ;;
+  rdma) printf "ib_uverbs 1 0\nmana_ib 1 0\n" ;;
+esac'
 fake "$tmp/bin" kubectl 'c=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-demo}
 case "$3 $4" in
   "get node") if [[ $5 == *worker2 ]]; then echo uuid-2; else echo uuid-1; fi ;;
@@ -406,6 +416,13 @@ repo
 FAKE_FAIL=modules KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a new kernel module fails demo" test "$rc" -eq 1
 check "a new kernel module is named" has "> nf_conntrack"
+check "a name that only starts as an RDMA module's is named" has "> ib_core_x"
+check "a name that only ends as an RDMA module's is named" has "> x_mana_ib"
+
+repo
+FAKE_FAIL=rdma KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "an Azure VM's RDMA modules do not fail demo" test "$rc" -eq 0
+check "they are in the list of modules" grep -qx mana_ib "$tmp/out/modules-after.txt"
 
 repo
 CONTAINER_RUNTIME=docker KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
