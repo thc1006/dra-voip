@@ -49,7 +49,7 @@ dravoip-event {"seq":2,"process":"a","boottime":1,"realtime":%d,"kind":"stop"}
 // Node worker-a is not found until a lookup after kubelet's restart, and
 // with FAKE_DELETE_TERM set its delete sends the driver TERM. Once
 // relay-a's Pod is deleted without force, it is gone and its RelayEpoch
-// has ended. relay-n's Pod is not found once deleted. With FAKE_SSH_FAILS
+// has ended, unless FAKE_NO_END is set. relay-n's Pod is not found once deleted. With FAKE_SSH_FAILS
 // set to N, ssh fails the first N times it runs true or restarts kubelet;
 // a restart of kubelet first sends FAKE_SSH_SIGNAL, as INT for Ctrl-C, to
 // the driver's process group, ssh included. crictl on
@@ -78,7 +78,7 @@ func runF02Lab(t *testing.T, extra ...string) (string, string, error) {
 	kubectl := `case "$*" in
 *"delete -n voip-ns1 pod relay-n "*) touch ` + unprobed + ` ;;
 *"get -n voip-ns1 pod relay-n --ignore-not-found -o name"*) [ -e ` + unprobed + ` ] || echo pod/relay-n ;;
-*"` + endRelayA + `") touch ` + ended + ` ;;
+*"` + endRelayA + `") [ -n "${FAKE_NO_END:-}" ] || touch ` + ended + ` ;;
 *"get -n voip-ns1 pod relay-a --ignore-not-found -o name"*) [ -e ` + ended + ` ] || echo pod/relay-a ;;
 *"get relayepochs -o json") [ ! -e ` + ended + ` ] || echo '{"items": [{"spec": {"claimUID": "u1"}, "status": {"node": {"endReason": "Stopped"}}}]}' ;;
 *"taint node worker-a node.kubernetes.io/out-of-service=nodeshutdown:NoExecute") touch ` + evicted + ` ;;
@@ -606,6 +606,24 @@ func TestF03Lab(t *testing.T) {
 				t.Errorf("F03() of f02lab.sh's run: %v", err)
 			}
 		})
+	}
+}
+
+// f02lab.sh collects the evidence also when relay-a's end does not come.
+// The waits for it run in subshells, where each sleep passes 100 s.
+func TestF03LabNoEnd(t *testing.T) {
+	env := filepath.Join(t.TempDir(), "sleep.sh")
+	labfake.WriteFiles(t, map[string]string{env: "sleep() { ((!BASH_SUBSHELL)) || SECONDS=$((SECONDS + 100)); }\n"})
+	out, calls, err := runF02Lab(t, "F02_WINDOW=0", "F02_VARIANT=claim", "FAKE_NO_END=1", "BASH_ENV="+env)
+	if err != nil {
+		t.Fatalf("f02lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	steps, err := os.ReadFile(filepath.Join(out, "steps.txt"))
+	if err != nil || !strings.Contains(string(steps), "no relay-a's end on record within 600 s") {
+		t.Errorf("steps.txt = %s, %v; want the wait that ran out", steps, err)
+	}
+	if _, err := F03(out); err != nil {
+		t.Errorf("F03() of f02lab.sh's run: %v", err)
 	}
 }
 

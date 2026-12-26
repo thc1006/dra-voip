@@ -174,8 +174,10 @@ step "the window"
 sleep "$window"
 if [[ $variant == claim ]]; then
   "${kubectl[@]}" delete -n "$ns" pod relay-a --wait=false
-  # The run is judged also without relay-a's end.
+  # The run is judged also without relay-a's end or the heartbeat.
   (wait_for 600 "relay-a's end on record" f02_ended) || true
+  since=$(date -u +%FT%T.%NZ)
+  (wait_for 60 "a heartbeat after relay-a's end" f02_listed "$since" '=[0-9,]*$') || true
 fi
 f02_unwatch
 f02_collect
