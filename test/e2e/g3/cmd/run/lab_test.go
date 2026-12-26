@@ -222,12 +222,16 @@ const controllerPod = `{"items": [{"kind": "Pod", "metadata": {"name": "vc", "la
     "imageID": "localhost/dra-voip/voip-controller@sha256:11"},
    {"name": "rtpengine", "image": "localhost/dra-voip/rtpengine:mr26.0.1.30", "imageID": "localhost/dra-voip/rtpengine@sha256:4f"}]}}]}`
 
-// record is the part of a fake hack/lab/g3.sh that records a cluster of
-// one worker running the Pods of pods, and both workers' containerd and
+// record is the part of a fake hack/lab/g3.sh that records the lab host, a
+// cluster of one worker running the Pods of pods, and both workers' containerd and
 // dra-voip-node.
 func record(pods string) string {
 	return `set -e; r=$3/record; mkdir -p "$r"
 printf '{"nodes": [{"name": "worker-a", "nodeInfo": {"kernelVersion": "6.12", "containerRuntimeVersion": "containerd://2.1"}}]}' >"$r/cluster.json"
+echo 6.12.88 >"$r/kernel-release.txt"
+echo 11.3.0 >"$r/libvirt-version.txt"
+echo 10.0.13 >"$r/qemu-version.txt"
+echo 'AMD EPYC 7R32' >"$r/cpu-model.txt"
 printf '%s' '` + pods + `' >"$r/pods.json"
 for w in worker-a worker-b; do
   printf 'dep\ttags.cncf.io/container-device-interface\tv1.1.0\n' >"$r/containerd-$w.txt"
@@ -310,6 +314,39 @@ func TestLabLookFailedRecord(t *testing.T) {
 	}
 	if !slices.ContainsFunc(r.Build.Images, func(im runjson.Image) bool { return im.Ref == "localhost/dra-voip/voip-controller@sha256:11" }) {
 		t.Errorf("images %+v, want voip-controller's", r.Build.Images)
+	}
+}
+
+// The run names the lab host's kernel and platform, and a record without
+// one of them fails look.
+func TestLabLookHost(t *testing.T) {
+	for _, tc := range []struct{ name, script, want string }{
+		{"recorded", "", ""},
+		{"no QEMU version", `: >"$r/qemu-version.txt"`, "qemu-version.txt is empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, state, stage := t.TempDir(), t.TempDir(), t.TempDir()
+			labfake.WriteFiles(t, labBuild(t, state, stage))
+			labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(controllerPod) + "\n" + tc.script + "\n"})
+			t.Setenv("HOME", t.TempDir())
+			lock, err := labctl.Lock("g3run", state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r g1.VariantRun
+			err = (&labRun{root: root, state: state, stage: stage, lock: lock}).look(t.Context(), &r, t.TempDir())
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("look: %v, want %q", err, tc.want)
+				}
+				return
+			}
+			host := runjson.Kernel{Host: "lab-host", Role: "lab-host", Release: "6.12.88"}
+			platform := runjson.Platform{Libvirt: "11.3.0", QEMU: "10.0.13", CPUModel: "AMD EPYC 7R32"}
+			if err != nil || !slices.Contains(r.Build.Kernels, host) || r.Build.Platform == nil || *r.Build.Platform != platform {
+				t.Errorf("look: %v, kernels %+v, platform %+v; want %+v and %+v", err, r.Build.Kernels, r.Build.Platform, host, platform)
+			}
+		})
 	}
 }
 
@@ -398,6 +435,7 @@ esac
 		filepath.Join(state, "builds", "b1", "build.json"): "{}",
 		filepath.Join(bin, "ssh"): "#!/bin/sh\necho \"ssh $*\" >>" + calls +
 			"\ncase \"$*\" in *dravoip@10.78.0.1[012]\\ *) exit 255 ;; esac\ncat >/dev/null\n",
+		filepath.Join(bin, "virsh"): "#!/bin/sh\nprintf 'Using library: libvirt 11.3.0\\nRunning hypervisor: QEMU 10.0.13\\n'\n",
 	})
 	out := t.TempDir()
 	labfake.WriteFiles(t, map[string]string{filepath.Join(out, "install.txt"): "hold-relay blocks=1\n"})
@@ -408,6 +446,10 @@ esac
 	}
 	if b, _ := os.ReadFile(filepath.Join(out, "record", "skipped.txt")); string(b) != "cp 10.78.0.10\nworker-b 10.78.0.12\n" {
 		t.Errorf("skipped.txt is %q, want cp and worker-b", b)
+	}
+	host, err := g1.ReadLabHost(func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(out, "record", name)) })
+	if err != nil || host.Platform.Libvirt != "11.3.0" || host.Platform.QEMU != "10.0.13" {
+		t.Errorf("lab host %+v (%v), want libvirt 11.3.0 and QEMU 10.0.13", host, err)
 	}
 	for f, want := range map[string]bool{"containerd-worker-a.txt": true, "containerd-worker-b.txt": false, "cluster.json": true, "g2": false} {
 		if _, err := os.Stat(filepath.Join(out, "record", f)); (err == nil) != want {
