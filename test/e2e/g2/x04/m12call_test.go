@@ -84,6 +84,8 @@ func TestJudgeM12Call(t *testing.T) {
 		{"no answer of call c but a BYE", "fail", "a BYE before the replay", []capture.UDP{replayed, sip(-2*time.Second, "BYE", "call-c")}, nil},
 		{"no answer of call c but to an UPDATE", "void", "does not show call c answered", []capture.UDP{replayed, ok(-9*time.Second, "UPDATE")}, nil},
 		{"no answer of call c before the replay", "void", "does not show call c answered", []capture.UDP{replayed, ok(2*time.Second, "INVITE")}, nil},
+		{"replies.jsonl cut", "void", "replies.jsonl", []capture.UDP{replayed},
+			map[string]string{"replies.jsonl": replies(refusal(claimA, epochA), "offer", "answer", "delete") + "{"}},
 		{"kernel drops", "void", "kernel drops 2", []capture.UDP{replayed},
 			map[string]string{"capture/bridge.json": strings.Replace(wholeStop, `"KernelDrops": 0`, `"KernelDrops": 2`, 1)}},
 		{"no replay in the capture", "void", "from the last replayed request", nil, nil},

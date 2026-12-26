@@ -168,14 +168,12 @@ func TestJudgeM12BadFiles(t *testing.T) {
 		name, file, content string
 	}{
 		{"no handover", "handover.json", ""},
-		{"no journal", "journal-worker-a-c.ng.journal", ""},
 		{"handover not JSON", "handover.json", "{"},
 		{"handover without block", "handover.json", `{"new": "c", "call": "call-c"}`},
 		{"handover without claim", "handover.json", `{"block": "b-1", "call": "call-c"}`},
 		{"handover without call", "handover.json", `{"block": "b-1", "new": "c"}`},
 		{"handover without A's claim", "handover.json", `{"block": "b-1", "new": "c", "call": "call-c", "oldEpoch": "e"}`},
 		{"handover without A's epoch", "handover.json", `{"block": "b-1", "new": "c", "call": "call-c", "old": "a"}`},
-		{"reply not JSON", "replies.jsonl", "{\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeRun(t, nil, callC)
@@ -210,6 +208,9 @@ func TestJudgeM12Replay(t *testing.T) {
 		{"refused for another reason", all + replies("d6:result5:error12:error-reason15:Unknown call-ide", "delete"), "holds", "fail"},
 		{"refused for another claim", all + replies(refusal("c", epochA), "delete"), "holds", "fail"},
 		{"refused for another epoch", all + replies(refusal(claimA, "e"), "delete"), "holds", "fail"},
+		{"cut in a later request", all + "{", "void", "void"},
+		{"a bracket after the last request", all + "}", "void", "void"},
+		{"the delete accepted, cut after it", all + replies("d6:result2:oke", "delete") + "{", "void", "fail"},
 		{"accepted beside no reply", all + replies("", "delete") + replies("d6:result2:oke", "delete"), "holds", "fail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -238,16 +239,32 @@ func TestJudgeM12Journal(t *testing.T) {
 		ev{"p1", 60, "prepare-result", map[string]string{"claim": "c", "cdiID": "dra.voip/endpoint=c"}},
 		ev{"p1", 70, "authorize-result", map[string]string{"claim": "c", "result": "OK"}},
 	)
+	both := append(slices.Clone(callC), journal.Record{Kind: journal.Request, ID: "a1", CallID: "call-a", FromTag: "f"})
 	for _, tc := range []struct {
 		name, want string
 		ng         []journal.Record
+		damaged    bool // after the records
 	}{
-		{"call c only", "holds", callC},
-		{"call a too", "fail", append(slices.Clone(callC), journal.Record{Kind: journal.Request, ID: "a1", CallID: "call-a", FromTag: "f"})},
-		{"no call c", "void", []journal.Record{}},
+		{"call c only", "holds", callC, false},
+		{"call a too", "fail", both, false},
+		{"no call c", "void", []journal.Record{}, false},
+		{"no journal", "void", nil, false},
+		{"call c, damaged", "void", callC, true},
+		{"call a too, damaged", "fail", both, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			obs, err := JudgeM12(writeRun(t, handedOver, tc.ng))
+			dir := writeRun(t, handedOver, tc.ng)
+			if tc.damaged {
+				f, err := os.OpenFile(filepath.Join(dir, "journal-worker-a-c.ng.journal"), os.O_WRONLY, 0)
+				if err == nil {
+					_, err = f.WriteAt([]byte{1}, 1<<16-1)
+					err = errors.Join(err, f.Close())
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			obs, err := JudgeM12(dir)
 			if err != nil || len(obs) != 7 || obs[2].Kind != "m12-journal-clean" || string(obs[2].Result) != tc.want {
 				t.Errorf("JudgeM12() = %+v, %v; want m12-journal-clean %s", obs, err, tc.want)
 			}
