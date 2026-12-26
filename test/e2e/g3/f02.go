@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -118,7 +119,13 @@ type Cut struct {
 	Record                 []events.Event
 	NodePods               []Seen[corev1.Pod]
 	Whole, Torn            bool
+	Held                   Held
 }
+
+// Held is the last process in node-stream.log, which worker-a held open,
+// and what is missing to show that the file has every line of its
+// container up to that container's end, or "". It is zero without that log.
+type Held struct{ Process, Lacks string }
 
 // block is the pool and device that claim c has.
 func block(c resourceapi.ResourceClaim) (pool, device string) {
@@ -543,6 +550,23 @@ func (c Cut) nodeRan(from, to time.Time) bool {
 	return ran
 }
 
+// end returns record with a stop event after the last event of h's
+// process if that has none: its container ended and its log is whole.
+func (h Held) end(record []events.Event) []events.Event {
+	last := -1
+	for i, e := range record {
+		if e.Process == h.Process {
+			last = i
+		}
+	}
+	if last < 0 || record[last].Kind == "stop" {
+		return record
+	}
+	stop := record[last]
+	stop.Seq, stop.Kind, stop.Data = stop.Seq+1, "stop", nil
+	return slices.Insert(record, last+1, stop)
+}
+
 // whole returns until when from t on the record has every event of
 // dra-voip-node, and why not after that, or "".
 func (c Cut) whole(t time.Time) (until time.Time, lost string) {
@@ -565,6 +589,9 @@ func (c Cut) whole(t time.Time) (until time.Time, lost string) {
 		}
 		procs[e.Process] = true
 	}
+	if c.Held.Process != "" && c.Held.Lacks == "" {
+		record = c.Held.end(record)
+	}
 	complete, lost := g1.Whole(record)
 	starts, left := c.nodeStarts(t)
 	last := record[len(record)-1]
@@ -572,11 +599,17 @@ func (c Cut) whole(t time.Time) (until time.Time, lost string) {
 	if starts >= len(procs) {
 		complete, lost = min(complete, firstEnd), fmt.Sprintf("dra-voip-node started %d times after %s, and it has %d processes from then", starts, t, len(procs)-1)
 	}
+	if lost == "" && !left && !stopped && len(c.NodePods) == 0 {
+		complete, lost = last.Boottime, "the run has no watch of dra-voip-node's Pods, and no stop event"
+	}
 	if lost == "" && !left && !stopped {
 		complete, lost = last.Boottime, fmt.Sprintf("no Pod of dra-voip-node is left, and its last event is %s", last.Kind)
 	}
 	if lost == "" && left && c.Torn {
 		complete, lost = last.Boottime, "node-after.log is empty or its last line is cut"
+	}
+	if lost != "" && c.Held.Lacks != "" && !slices.ContainsFunc(record, func(e events.Event) bool { return e.Process == c.Held.Process && e.Kind == "stop" }) {
+		lost += ", and for process " + c.Held.Process + " " + c.Held.Lacks
 	}
 	until = t
 	for _, e := range record {
@@ -896,6 +929,56 @@ func nodeRecord(dir string) ([]events.Event, error) {
 	return append(stream, after...), nil
 }
 
+// exits finds a container's end in containerd's log. One build of
+// containerd puts one space between the fields, another two.
+var exits = regexp.MustCompile(`received container exit event container_id:\\?"([0-9a-f]+)\\?" .*exited_at:\{seconds:(\d+)(?: +nanos:(\d+))?\}`)
+
+// readHeld reads node-stream.log, how worker-a held its file, from
+// node-stream.txt, and its container's end, from containerd's log.
+func readHeld(dir string) (Held, error) {
+	evs, err := nodeEvents(filepath.Join(dir, "node-stream.log"))
+	if errors.Is(err, fs.ErrNotExist) || err == nil && len(evs) == 0 {
+		return Held{}, nil
+	}
+	if err != nil {
+		return Held{}, err
+	}
+	h := Held{Process: evs[len(evs)-1].Process}
+	files := map[string]string{"node-stream.log": "", "node-stream.txt": "", "containerd-worker-a.log": ""}
+	for name := range files {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return h, err
+		}
+		files[name] = string(b)
+	}
+	f := append(strings.Fields(files["node-stream.txt"]), "", "", "")
+	read, err := time.Parse(time.RFC3339Nano, f[1])
+	if err != nil || f[2] == "" {
+		h.Lacks = "node-stream.txt does not say when its log was read"
+		return h, nil
+	}
+	var end time.Time
+	for _, m := range exits.FindAllStringSubmatch(files["containerd-worker-a.log"], -1) {
+		if m[1] == f[0] {
+			sec, _ := strconv.ParseInt(m[2], 10, 64)
+			nsec, _ := strconv.ParseInt(m[3], 10, 64)
+			end = time.Unix(sec, nsec).UTC()
+		}
+	}
+	switch {
+	case end.IsZero():
+		h.Lacks = "containerd's log has no end of container " + f[0]
+	case !read.After(end):
+		h.Lacks = fmt.Sprintf("its log was read at %s, not after its container ended at %s", read, end)
+	case !strings.HasSuffix(f[2], ".log"):
+		h.Lacks = "its log goes on in another file than " + f[2]
+	case !strings.HasSuffix(files["node-stream.log"], "\n"):
+		h.Lacks = "the last line of node-stream.log is cut"
+	}
+	return h, nil
+}
+
 // readCut reads what F02's driver left in dir.
 func readCut(dir string) (Cut, error) {
 	var c Cut
@@ -944,6 +1027,9 @@ func readCut(dir string) (Cut, error) {
 		return c, err
 	}
 	c.Torn = !bytes.HasSuffix(log, []byte("\n"))
+	if c.Held, err = readHeld(dir); err != nil {
+		return c, err
+	}
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	c.Whole = err == nil
 	return c, nil
