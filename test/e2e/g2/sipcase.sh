@@ -25,8 +25,10 @@
 # at 10 s and 20 s and its BYE at 30 s. tcpdump records the network's
 # bridge: SIP, RTP and Kamailio's NG to the gates in
 # capture/bridge.pcap, the NG alone in capture/ng.pcap. Evidence has the
-# name .part until the command that wrote it succeeded. The capture runs
-# through podman unshare, so CONTAINER_RUNTIME must be podman.
+# name .part until the command that wrote it succeeded. For M13 the
+# driver queries the call's relay at 25 s through sipcase query. The
+# capture runs through podman unshare, so CONTAINER_RUNTIME must be
+# podman.
 
 set -o errexit -o nounset -o pipefail
 
@@ -60,6 +62,25 @@ at() {
 # trigger NAME creates the trigger file NAME that a script waits for.
 trigger() {
   touch "$out/triggers/$1"
+}
+
+# relay_block writes relay.json: the relay's name, Claim UID, epoch, node
+# and block.
+relay_block() {
+  local n p
+  read -r n p <<<"${relays[0]}"
+  relay_epoch "$(claim "$n" "$p" | jq -r .metadata.uid)" | jq --arg name "$p" --slurpfile eos "$out/endpointownerships.json" \
+    '.spec as $s | {name: $name, claimUID: $s.claimUID, epoch: $s.epoch, node: $s.node,
+      block: first($eos[0].items[].spec.blocks[] | select(.name == $s.block))}' >"$out/relay.json"
+}
+
+# query asks the relay about the call from Kamailio's node. sipcase query
+# sends nothing unless the capture shows the call's offer to the relay.
+query() {
+  local gate uid epoch
+  read -r gate uid epoch < <(jq -r '"\(.block.advertisedIP):\(.block.gateIngress.port) \(.claimUID) \(.epoch)"' "$out/relay.json")
+  "$bin/sipcase" query -capture "$out/capture/ng.pcap.part" -relay "$gate" -claim "$uid" -epoch "$epoch" -call "$call" -out "$out" \
+    "$runtime" exec "$name-control-plane" /usr/local/bin/ngquery
 }
 
 # capture NAME FILTER records the network's bridge as G0a does, from the
@@ -117,6 +138,12 @@ bin=$out/bin
 mkdir -p "$bin"
 (cd "$root" && CGO_ENABLED=0 go build -o "$bin/sipua" ./test/media/cmd/sipua && go build -o "$bin/sipcase" ./test/e2e/g2/sipcase)
 
+relay_block
+if [[ $kase == m13 ]]; then
+  (cd "$root" && CGO_ENABLED=0 go build -o "$bin/ngquery" ./test/media/cmd/ngquery)
+  "$runtime" cp "$bin/ngquery" "$name-control-plane:/usr/local/bin/ngquery"
+fi
+
 step "the scripts"
 mkdir -p "$out/scripts"
 cp "$root/test/media/sipua/testdata/$a" "$out/scripts/ua-a.json"
@@ -148,8 +175,12 @@ left=$("$runtime" ps --filter "network=$name" --filter "ancestor=$pjsua" --forma
 placing+=("$!")
 wait_for 60 "end of ua-a's call step" called
 t0=$(date -d "$(jq -r -s 'first(.[] | select(.id == "call")) | .end' "$out/ua-a/out/steps.jsonl")" +%s.%N)
+call=$(jq -r -s 'first(.[] | select(.id == "call")) | .callID // ""' "$out/ua-a/out/steps.jsonl")
 at 10 trigger "$kase-reinvite-1"
 at 20 trigger "$kase-reinvite-2"
+if [[ $kase == m13 ]]; then
+  at 25 query || echo "the relay did not answer the query of the call; see $out/queries" >>"$out/steps.txt"
+fi
 at 30 trigger "$kase-bye"
 kind=0
 wait "${placing[0]}" || kind=$?

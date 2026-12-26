@@ -16,7 +16,8 @@
 
 # sipcase_test.sh runs sipcase.sh against a fake lib.sh, go, podman,
 # tcpdump, sleep and sipcase, and checks what it gives sipcase kind, its
-# scripts, when it creates the trigger files and how it captures.
+# scripts, when it creates the trigger files, how it captures and how it
+# queries M13's relay.
 
 set -o errexit -o nounset -o pipefail
 
@@ -46,7 +47,11 @@ g2_up() {
   jq -n '{items: [{spec: {blocks: [{name: "b1", advertisedIP: "10.89.0.2", gateIngress: {port: 25101},
     mediaFirst: 30000, mediaLast: 30099, kamailioSetID: 7}]}}, {spec: {blocks: [{name: "b2", advertisedIP: "10.89.0.3",
     gateIngress: {port: 25202}, mediaFirst: 31000, mediaLast: 31099, kamailioSetID: 8}]}}]}' >"$out/endpointownerships.json"
-  placing=()
+  placing=() relays=("voip-ns1 relay-1")
+}
+claim() { echo "{\"metadata\": {\"uid\": \"claim-$2\"}}"; }
+relay_epoch() {
+  jq -n --arg c "$1" '{spec: {claimUID: $c, epoch: "e-\($c)", node: "node-\($c)", block: "b1"}}'
 }
 finish() {
   local rc=$?
@@ -85,13 +90,14 @@ case $1 in
 kind)
   mkdir -p "$out/ua-a/out"
   ns=$(($(date +%s%N) - T0_AGO * 1000000000))
-  jq -cn --arg end "$(date -u -d "@${ns:0:-9}.${ns: -9}" +%FT%T.%NZ)" '{id: "call", end: $end}' >"$out/ua-a/out/steps.jsonl"
+  jq -cn --arg end "$(date -u -d "@${ns:0:-9}.${ns: -9}" +%FT%T.%NZ)" '{id: "call", end: $end, callID: "call-1"}' >"$out/ua-a/out/steps.jsonl"
   for i in {1..200}; do
     if ls "$out/triggers/"*-bye >/dev/null 2>&1; then exit "${KIND_EXIT:-0}"; fi
     /bin/sleep 0.05
   done
   exit 3
   ;;
+query) exit "${QUERY_EXIT:-0}" ;;
 esac
 SH
 cat >"$T/bin/podman" <<'SH'
@@ -182,13 +188,21 @@ for v in m13-refuse m13-slow-refusal; do
   grep -qx "sipcase $kind -a $T/out/scripts/ua-a.json -b $T/out/scripts/ua-b.json" "$T/calls" || fail "$v: kind: $(cat "$T/calls")"
   cmp -s "$T/scripts/$v-ua-b.json" "$T/out/scripts/ua-b.json" || fail "$v: ua-b's script: $(cat "$T/out/scripts/ua-b.json")"
   cmp -s "$T/scripts/m13-ua-a.json" "$T/out/scripts/ua-a.json" || fail "$v: ua-a's script: $(cat "$T/out/scripts/ua-a.json")"
-  sleeps 10 20 30 || fail "$v: slept $(paste -s "$T/sleeps"), want ends at 10 20 30"
-  triggers "" m13-reinvite-1 m13-reinvite-1,m13-reinvite-2 || fail "$v: triggers before each sleep: $(paste -s "$T/sleeps")"
+  sleeps 10 20 25 30 || fail "$v: slept $(paste -s "$T/sleeps"), want ends at 10 20 25 30"
+  triggers "" m13-reinvite-1 m13-reinvite-1,m13-reinvite-2 m13-reinvite-1,m13-reinvite-2 || fail "$v: triggers before each sleep: $(paste -s "$T/sleeps")"
+  [[ $(grep '^sipcase query' "$T/calls") == "sipcase query -capture $T/out/capture/ng.pcap.part -relay 10.89.0.2:25101 -claim claim-relay-1 -epoch e-claim-relay-1 -call call-1 -out $T/out podman exec dravoip-g1-g2-sipcase-control-plane /usr/local/bin/ngquery" ]] ||
+    fail "$v: query: $(cat "$T/calls")"
   for f in m13-reinvite-1 m13-reinvite-2 m13-bye; do
     [[ -e $T/out/triggers/$f ]] || fail "$v: no trigger $f"
   done
 done
 grep -qx "go CGO_ENABLED=0 build -o $T/out/bin/sipua ./test/media/cmd/sipua" "$T/calls" || fail "sipua is not static: $(cat "$T/calls")"
+if ! grep -qx "go CGO_ENABLED=0 build -o $T/out/bin/ngquery ./test/media/cmd/ngquery" "$T/calls" ||
+  ! grep -qx "podman cp $T/out/bin/ngquery dravoip-g1-g2-sipcase-control-plane:/usr/local/bin/ngquery" "$T/calls"; then
+  fail "ngquery is not static on the control plane: $(cat "$T/calls")"
+fi
+jq -e '[.name, .claimUID, .epoch, .node, .block.name] == ["relay-1", "claim-relay-1", "e-claim-relay-1", "node-claim-relay-1", "b1"]' \
+  "$T/out/relay.json" >/dev/null || fail "relay.json: $(cat "$T/out/relay.json")"
 grep -qx "podman ps --filter network=dravoip-g1-g2-sipcase --filter ancestor=localhost/dra-voip/pjsua:x --format {{.Names}}" \
   "$T/calls" || fail "no check for pjsua containers: $(cat "$T/calls")"
 
@@ -237,6 +251,12 @@ cmp -s "$T/scripts/ng13-refused-ua-a.json" "$T/out/scripts/ua-a.json" || fail "n
 triggers "" ng13-reinvite-1 ng13-reinvite-1,ng13-reinvite-2 || fail "ng13: triggers before each sleep: $(paste -s "$T/sleeps")"
 t=("$T/out/triggers"/*)
 [[ ${t[*]##*/} == "ng13-bye ng13-reinvite-1 ng13-reinvite-2" ]] || fail "ng13: triggers ${t[*]##*/}"
+if grep -q -e '^sipcase query' -e ngquery "$T/calls"; then fail "ng13: a query: $(cat "$T/calls")"; fi
+
+drive m13-refuse QUERY_EXIT=1
+if ((rc != 0)) || ! grep -qx "the relay did not answer the query of the call; see $T/out/queries" "$T/out/steps.txt"; then
+  fail "a failed query: exit $rc, $(cat "$T/out/steps.txt")"
+fi
 
 # A UA that did not meet a step fails the run, but not that of the slow
 # refusal, which is only recorded.
