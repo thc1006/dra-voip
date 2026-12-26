@@ -18,6 +18,7 @@ package g3
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"os"
@@ -33,6 +34,12 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 )
+
+// nodeCopy is the copy that the fake worker-a keeps of dra-voip-node's log,
+// from before the cut until dra-voip-node stopped.
+var nodeCopy = fmt.Sprintf(`dravoip-event {"seq":1,"process":"a","realtime":%d,"kind":"start"}
+dravoip-event {"seq":2,"process":"a","boottime":1,"realtime":%d,"kind":"stop"}
+`, time.Date(2026, 12, 21, 0, 9, 0, 0, time.UTC).UnixNano(), time.Date(2026, 12, 21, 0, 15, 0, 0, time.UTC).UnixNano())
 
 // runF02Lab runs f02lab.sh with extra in its environment on a fake lab
 // whose sleep returns at once and whose watches run 30 s unless stopped,
@@ -123,7 +130,7 @@ case $1 in "cat >/tmp/g3-api.sh") cat >"${FAKE_API_SH:-/dev/null}" ;; *) cat >/d
 case $1 in
 *"crictl ps -q"*) printf '%s\n' "${FAKE_NODE_CONTAINERS-c0ffee}" ;;
 *kubelet.conf) printf '%s\n' "${FAKE_API_SERVER-10.78.0.10:6443}" ;;
-"sudo cat /tmp/g3-node.log") echo "copy on worker-a" ;;
+"sudo cat /tmp/g3-node.log") printf %s '` + nodeCopy + `' ;;
 true) [ "$(grep -cxF "ssh $1" ` + calls + `)" -gt "${FAKE_SSH_FAILS:-0}" ] ;;
 "sudo systemctl restart kubelet")
   [ -z "${FAKE_SSH_SIGNAL:-}" ] || [ "$PPID" -le 1 ] || kill -"$FAKE_SSH_SIGNAL" -"$PPID"
@@ -368,7 +375,7 @@ func TestF02LabNoAPIServer(t *testing.T) {
 func TestF02LabVariants(t *testing.T) {
 	for _, tc := range []struct{ variant, step, nodeLog string }{
 		{variant: "force-delete", step: "delete -n voip-ns1 pod relay-a --grace-period=0 --force", nodeLog: "log of pod/node-a\n"},
-		{variant: "out-of-service", step: "taint node worker-a node.kubernetes.io/out-of-service=nodeshutdown:NoExecute", nodeLog: "copy on worker-a\n"},
+		{variant: "out-of-service", step: "taint node worker-a node.kubernetes.io/out-of-service=nodeshutdown:NoExecute", nodeLog: nodeCopy},
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
 			out, calls, err := runF02Lab(t, "F02_WINDOW=0", "F02_VARIANT="+tc.variant)

@@ -283,6 +283,39 @@ func TestOwnerNotStopped(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			d := deleted(t)
 			tt.change(&d)
+			numbered(d.Record)
+			if got := OwnerNotStopped(d); got.Result != tt.want {
+				t.Errorf("OwnerNotStopped() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
+// Events that dra-voip-node's record lacks void the observation, and what
+// shows a violation without them still fails it.
+func TestF03RecordNotWhole(t *testing.T) {
+	prepared := func(d time.Duration) events.Event {
+		return event(t, 0, d, "prepare-result", map[string]string{"claim": "cx", "cdiID": "dra.voip/block=b1"})
+	}
+	for _, tt := range []struct {
+		name  string
+		added events.Event // after the block began Serving
+		gap   int          // of the record's event that comes after the gap
+		want  runjson.JudgmentResult
+	}{
+		{"no gap", event(t, 0, 3*time.Minute, "external-lock", nil), 0, "holds"},
+		{"a gap after relay-a's end", event(t, 0, 3*time.Minute, "external-lock", nil), 4, "void"},
+		{"another claim prepared after a gap, once relay-a was not listed", prepared(21*time.Minute + 30*time.Second), 1, "void"},
+		{"another claim prepared after a gap, while relay-a ran", prepared(20 * time.Minute), 1, "fail"},
+		{"Available without Cooling after a gap", event(t, 0, 26*time.Minute, "block-state", map[string]string{"block": "b1", "from": "Quarantined", "to": "Available"}), 1, "fail"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := deleted(t)
+			d.Record = slices.Insert(d.Record, 1, tt.added)
+			numbered(d.Record)
+			for i := range d.Record[tt.gap:] {
+				d.Record[tt.gap+i].Seq += 3
+			}
 			if got := OwnerNotStopped(d); got.Result != tt.want {
 				t.Errorf("OwnerNotStopped() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}

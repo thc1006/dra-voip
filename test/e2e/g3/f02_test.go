@@ -77,6 +77,25 @@ func event(t *testing.T, seq uint64, d time.Duration, kind string, data any) eve
 	return events.Event{Seq: seq, Realtime: t0.Add(d).UnixNano(), Kind: kind, Data: b}
 }
 
+// numbered numbers record as one process that lost nothing.
+func numbered(record []events.Event) {
+	for i := range record {
+		record[i].Seq, record[i].Boottime = uint64(i+1), int64(i)
+	}
+}
+
+// nodePod is dra-voip-node's Pod on worker-a, its container started at
+// each of starts.
+func nodePod(starts ...time.Duration) corev1.Pod {
+	p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "dra-voip-node-x", UID: "nx", Labels: map[string]string{"app.kubernetes.io/name": "dra-voip-node"}},
+		Spec: corev1.PodSpec{NodeName: "worker-a"}}
+	for _, d := range starts {
+		p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, corev1.ContainerStatus{
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(t0.Add(d))}}})
+	}
+	return p
+}
+
 func drop(id runjson.ID, counted int64) []runjson.Injection {
 	return []runjson.Injection{
 		{ID: id, Kind: "port-block", Observed: true, EMax: new(t0.Add(10 * time.Minute)), NFTCounter: &runjson.NFTCounter{After: counted}},
@@ -134,7 +153,8 @@ func cut(t *testing.T) Cut {
 			event(t, 3, 21*time.Minute, "prepare-result", map[string]string{"claim": "ct", "error": heldBy}),
 			event(t, 4, 25*time.Minute, "block-state", map[string]string{"block": "b1", "from": "Quarantined", "to": "Cleaning"}),
 		},
-		Whole: true,
+		NodePods: []Seen[corev1.Pod]{got(-time.Hour, nodePod(-time.Hour))},
+		Whole:    true,
 	}
 }
 
@@ -351,6 +371,7 @@ func TestF02Window(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c := cut(t)
 			tt.change(&c)
+			numbered(c.Record)
 			if got := SchedulerLayer("f02-scheduler-layer", c); got.Result != tt.want {
 				t.Errorf("SchedulerLayer() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}
@@ -460,6 +481,74 @@ func target(d time.Duration) Seen[corev1.Pod] {
 		{Name: "relay", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(t0.Add(d))}}}}}})
 }
 
+// A claim that gets the block fails the scheduler layer up to where
+// dra-voip-node's record is whole, and voids it from then on.
+func TestF02RecordNotWhole(t *testing.T) {
+	const relayRan = 20*time.Minute + 30*time.Second
+	const stopAt, freedAt = 2, 3 // in the record
+	// second makes the events from freedAt on those of a second process.
+	second := func(c *Cut) {
+		for i := range c.Record[freedAt:] {
+			c.Record[freedAt+i].Process, c.Record[freedAt+i].Seq = "second", uint64(i+1)
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(*Cut)
+		at     time.Duration
+		want   runjson.JudgmentResult
+	}{
+		{"whole", func(*Cut) {}, 24 * time.Minute, "fail"},
+		{"whole, once freed", func(*Cut) {}, 25*time.Minute + 30*time.Second, "holds"},
+		{"no Cleaning, after the gap", func(c *Cut) { c.Record = slices.Delete(c.Record, freedAt, freedAt+1) }, 24 * time.Minute, "void"},
+		{"no Cleaning, before the gap", func(c *Cut) { c.Record = slices.Delete(c.Record, freedAt, freedAt+1) }, 22 * time.Minute, "fail"},
+		{"a gap before Cleaning", func(c *Cut) { c.Record = slices.Delete(c.Record, stopAt, stopAt+1) }, 24 * time.Minute, "void"},
+		{"a gap after Cleaning", func(c *Cut) { c.Record[4].Seq++ }, 25*time.Minute + 30*time.Second, "holds"},
+		{"a gap before the cut", func(c *Cut) {
+			for i := range c.Record {
+				c.Record[i].Seq += 7
+			}
+		}, 25*time.Minute + 30*time.Second, "holds"},
+		{"a second process, the first without a stop", second, 24 * time.Minute, "void"},
+		{"a second process, the first stopped", func(c *Cut) { second(c); c.Record[stopAt].Kind = "stop" }, 24 * time.Minute, "fail"},
+		{"a second process, two starts seen", func(c *Cut) {
+			second(c)
+			c.Record[stopAt].Kind = "stop"
+			c.NodePods = append(c.NodePods, got(26*time.Minute, nodePod(23*time.Minute, 24*time.Minute)))
+		}, 24 * time.Minute, "void"},
+		{"a second process, one start seen", func(c *Cut) {
+			second(c)
+			c.Record[stopAt].Kind = "stop"
+			c.NodePods = append(c.NodePods, got(26*time.Minute, nodePod(23*time.Minute)))
+		}, 24 * time.Minute, "fail"},
+		{"only the second process, while relay-a ran", func(c *Cut) { second(c); c.Record = c.Record[freedAt:] }, relayRan, "fail"},
+		{"only the second process", func(c *Cut) { second(c); c.Record = c.Record[freedAt:] }, 24 * time.Minute, "void"},
+		{"two boots", func(c *Cut) { c.Record[freedAt].BootID = "2" }, 24 * time.Minute, "void"},
+		{"no Pod left, no stop", func(c *Cut) { c.Record, c.NodePods[0].Type = c.Record[:freedAt], "DELETED" }, 24 * time.Minute, "void"},
+		{"no Pod left, stopped", func(c *Cut) {
+			c.Record, c.NodePods[0].Type = c.Record[:freedAt], "DELETED"
+			c.Record[stopAt].Kind = "stop"
+		}, 24 * time.Minute, "fail"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := cut(t)
+			c.Record = []events.Event{c.Record[0], c.Record[2], event(t, 0, 22*time.Minute+20*time.Second, "external-lock", nil),
+				c.Record[3], event(t, 0, 27*time.Minute, "external-lock", nil)}
+			numbered(c.Record)
+			tt.change(&c)
+			for i := range c.Injections {
+				if c.Injections[i].Kind == "unblock" {
+					c.Injections[i].EMin = new(t0.Add(26 * time.Minute))
+				}
+			}
+			c.Claims = append(c.Claims, got(tt.at, holding("cp")))
+			if got := SchedulerLayer("f02-scheduler-layer", c); got.Result != tt.want {
+				t.Errorf("SchedulerLayer() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
 func TestF02DriverLayer(t *testing.T) {
 	result := func(seq uint64, d time.Duration, key, value string) events.Event {
 		return event(t, seq, d, "prepare-result", map[string]string{"claim": "ct", key: value})
@@ -483,12 +572,11 @@ func TestF02DriverLayer(t *testing.T) {
 		return func(c *Cut) {
 			c.Variant = "out-of-service"
 			c.Record = slices.Insert(slices.Delete(c.Record, 2, 3), 1, granted)
-			p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "dra-voip-node-x", Labels: map[string]string{"app.kubernetes.io/name": "dra-voip-node"}},
-				Spec: corev1.PodSpec{NodeName: "worker-a"}}
-			gone := got(d, p)
+			c.Record = append(c.Record, event(t, 5, 28*time.Minute, "stop", nil))
+			gone := got(d, nodePod(-time.Hour))
 			gone.Type = "DELETED"
 			gone.Object.Status.Conditions = []corev1.PodCondition{{Type: corev1.DisruptionTarget, Status: corev1.ConditionTrue, Reason: "DeletionByTaintManager"}}
-			c.NodePods = []Seen[corev1.Pod]{got(-time.Hour, p), gone}
+			c.NodePods = append(c.NodePods, gone)
 		}
 	}
 	for _, tt := range []struct {
@@ -599,6 +687,7 @@ func TestF02DriverLayer(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c := cut(t)
 			tt.change(&c)
+			numbered(c.Record)
 			got := DriverLayer("f02-driver-layer", c)
 			noted := len(got.Reasons) == 1 && strings.Contains(string(got.Reasons[0]), tt.note)
 			if tt.note == "" {
@@ -704,6 +793,7 @@ func writeCut(t *testing.T, dir string, c Cut) {
 	file("pods-watch.json", seenFile(t, c.Pods))
 	file("claims-watch.json", seenFile(t, c.Claims))
 	file("slices-watch.json", seenFile(t, c.Slices))
+	file("node-pods-watch.json", seenFile(t, c.NodePods))
 	for _, b := range c.Beats {
 		serial = fmt.Appendf(serial, "g3-heartbeat %s voip-relay=%s rtpengine=9\n", b.At.Format(time.RFC3339Nano), strings.Join(b.Relays, ","))
 	}
