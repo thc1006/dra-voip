@@ -179,7 +179,9 @@ var phases = []string{"Starting", "Serving", "Registrable", "Draining", "DrainCo
 // phase state.db gives its epoch, when that is later than the object's
 // (design L569). It never moves a phase back. A drain the object asks for
 // goes to the relay, and so does Kamailio's first registration; a forced
-// one stops it. A Cleaning block's epoch gets its evidence request.
+// one stops it. A Cleaning block's epoch gets its evidence request. The
+// object of an epoch without a recorded name is looked for under both of
+// the epoch's names.
 func (n *Node) SyncEpochStatus(ctx context.Context) error {
 	due := map[string]ids.EpochID{}
 	err := n.Ledger.view(func(tx *ledgerTx) error {
@@ -206,6 +208,10 @@ func (n *Node) SyncEpochStatus(ctx context.Context) error {
 				}
 				if e.RelayEpoch != "" {
 					due[e.RelayEpoch] = epoch
+					continue
+				}
+				for _, long := range []bool{false, true} {
+					due[v1alpha1.RelayEpochName(n.NodeName, e.Block, epoch.String(), long)] = epoch
 				}
 			}
 		}
