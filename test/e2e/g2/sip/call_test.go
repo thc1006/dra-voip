@@ -323,12 +323,13 @@ func TestMedia(t *testing.T) {
 		}
 	}
 	// toldB is stopB with a re-INVITE to ua-b ms after t0, in which old
-	// was replaced after ua-a sent it.
+	// was replaced after ua-a sent it, and ua-b's 200 before them.
 	toldB := func(ms int, old, repl string) func(*Run, *call) {
 		return func(r *Run, c *call) {
 			stopB(r, c)
 			at := t0.Add(time.Duration(ms) * time.Millisecond)
-			r.Bridge = append(r.Bridge, fromA(r, sdpToB(r, c, at, "", ""), "", ""), sdpToB(r, c, at, old, repl))
+			offer := sdpToB(r, c, at, "", "")
+			r.Bridge = append(r.Bridge, answerOf(offer, "200 OK", "2 INVITE"), fromA(r, offer, "", ""), sdpToB(r, c, at, old, repl))
 		}
 	}
 	for _, tc := range []struct {
@@ -501,6 +502,7 @@ func TestMedia(t *testing.T) {
 		}, "", ownStop, ""},
 		{"ua-b refused to send nothing", func(r *Run, c *call) {
 			toldB(2300, "a=sendrecv", "a=sendonly")(r, c)
+			r.Bridge = slices.Delete(r.Bridge, len(r.Bridge)-3, len(r.Bridge)-2)
 			r.Bridge = append(r.Bridge, answerOf(r.Bridge[len(r.Bridge)-1], "488 Not Acceptable Here", "2 INVITE"))
 		}, "", ownStop, ""},
 		{"ua-b accepted to send nothing, among refusals of other requests", func(r *Run, c *call) {
@@ -534,7 +536,7 @@ func TestMedia(t *testing.T) {
 		{"ua-a asked, after an INVITE of ua-b with the same number that changed", func(r *Run, c *call) {
 			offerB("a=sendrecv", "a=recvonly")(r, c)
 			hold := sdpToB(r, c, t0.Add(2350*time.Millisecond), "a=sendrecv", "a=inactive")
-			r.Bridge = append(r.Bridge[:len(r.Bridge)-2], fromA(r, hold, "", ""), hold)
+			r.Bridge = append(r.Bridge[:len(r.Bridge)-2], answerOf(hold, "200 OK", "2 INVITE"), fromA(r, hold, "", ""), hold)
 		}, "", noted(", as ua-a asked: its INVITE that ua-b got at 04:00:02.350 has a=inactive"), ""},
 		{"ua-b's offer reached ua-a unreadable", offerB("a=sendrecv", "a=recvonly\r\nc=IN IP6 ::1"), "", noted(answered), ""},
 		{"a planned hold", heldB(2350, 2690, "a=inactive"), "", "", ""},
@@ -637,7 +639,47 @@ func TestMedia(t *testing.T) {
 		{"the capture lacks the INVITE as ua-a sent it", func(r *Run, c *call) {
 			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
 			r.Bridge = slices.Delete(r.Bridge, len(r.Bridge)-2, len(r.Bridge)-1)
+		}, strings.ReplaceAll(asked("04:00:02.350", "a=inactive"), "sent a=sendrecv", "sent none in the capture, which is whole from 12:55:52.613 to 04:00:06.301"), "", ""},
+		{"the same, but the capture has a message of ua-a that is no SIP", func(r *Run, c *call) {
+			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
+			sent := &r.Bridge[len(r.Bridge)-2]
+			sent.Payload = bytes.Replace(sent.Payload, []byte("Call-ID: "), []byte("Call-ID: x\r\nCall-ID: "), 1)
+		}, "", noted(", as the INVITE at 04:00:02.350 asked with a=inactive, and the capture lacks it as ua-a sent it, but has a message at 04:00:02.350 that cannot be read: sip: repeated Call-ID header"), ""},
+		{"the same, but the capture has a later message of ua-a that is no SIP", func(r *Run, c *call) {
+			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
+			sent := &r.Bridge[len(r.Bridge)-2]
+			sent.At, sent.Payload = sent.At.Add(time.Second), []byte("stray")
+		}, strings.ReplaceAll(asked("04:00:02.350", "a=inactive"), "sent a=sendrecv", "sent none in the capture, which is whole from 12:55:52.613 to 04:00:06.301"), "", ""},
+		{"the same in a capture from after the first INVITE", func(r *Run, c *call) {
+			invite := func(u capture.UDP) bool { return bytes.HasPrefix(u.Payload, []byte("INVITE ")) }
+			first := r.Bridge[slices.IndexFunc(r.Bridge, invite)]
+			r.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), invite)
+			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
+			r.Bridge = slices.Delete(r.Bridge, len(r.Bridge)-2, len(r.Bridge)-1)
+			relayed := first
+			relayed.Src = netip.AddrPort{}
+			r.Bridge = append(r.Bridge, relayed, fromA(r, first, "Call-ID: ", "Call-ID: other-"))
+			for _, ed := range [][2]string{{"INVITE", "OPTIONS"}, {"\r\nTo: ", "\r\nTo: <sip:ua-b>;tag=b\r\nX: "}} {
+				u := fromA(r, first, "", "")
+				u.Payload = bytes.ReplaceAll(u.Payload, []byte(ed[0]), []byte(ed[1]))
+				r.Bridge = append(r.Bridge, u)
+			}
 		}, "", noted(", as the INVITE at 04:00:02.350 asked with a=inactive, and the capture lacks it as ua-a sent it"), ""},
+		{"ua-b told to send nothing, and accepted only others", func(r *Run, c *call) {
+			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
+			offer := r.Bridge[len(r.Bridge)-1]
+			r.Bridge = slices.Delete(r.Bridge, len(r.Bridge)-3, len(r.Bridge)-2)
+			ofA, other := answerOf(offer, "200 OK", "2 INVITE"), answerOf(offer, "200 OK", "2 INVITE")
+			ofA.Src = netip.AddrPort{}
+			other.Payload = []byte(strings.Replace(string(other.Payload), "Call-ID: ", "Call-ID: other-", 1))
+			r.Bridge = append(r.Bridge, answerOf(offer, "200 OK", "1 INVITE"), answerOf(offer, "200 OK", "2 UPDATE"), ofA, other)
+		}, "", ownStop, ""},
+		{"an INVITE to ua-b that lost its SDP", toldB(2350, "Content-Type: application/sdp", "Content-Type: text/plain"), asked("04:00:02.350", "no SDP"), "", ""},
+		{"ua-a sent an INVITE without an SDP", func(r *Run, c *call) {
+			toldB(2350, "Content-Type: application/sdp", "Content-Type: text/plain")(r, c)
+			i := len(r.Bridge) - 2
+			r.Bridge[i] = fromA(r, r.Bridge[i+1], "", "")
+		}, "", noted(", as ua-a asked: its INVITE that ua-b got at 04:00:02.350 has no SDP"), ""},
 		{"ua-a's INVITE cannot be read", func(r *Run, c *call) {
 			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
 			i := len(r.Bridge) - 2
@@ -650,14 +692,14 @@ func TestMedia(t *testing.T) {
 			toldB(2350, "a=sendrecv", "a=inactive")(r, c)
 			u := sdpToB(r, c, t0.Add(2352*time.Millisecond), "INVITE sip", "ACK sip")
 			head, _, _ := strings.Cut(string(u.Payload), "Content-Type")
-			u.Payload = []byte(head + "\r\n")
+			u.Payload = []byte(strings.Replace(head, "2 INVITE", "2 ACK", 1) + "\r\n")
 			r.Bridge = append(r.Bridge, u)
 		}, asked("04:00:02.350", "a=inactive"), "", ""},
 		{"an INFO to ua-b without an SDP", func(r *Run, c *call) {
 			toldB(2350, "Content-Type: application/sdp", "Content-Type: text/plain")(r, c)
 			u := &r.Bridge[len(r.Bridge)-1]
 			head, _, _ := strings.Cut(string(u.Payload), "v=0")
-			u.Payload = []byte(head + "hello")
+			u.Payload = []byte(strings.ReplaceAll(head, "INVITE", "INFO") + "hello")
 		}, "", ownStop, ""},
 		{"a 200 to OPTIONS of ua-b", func(r *Run, c *call) {
 			answerB("")(r, c)
