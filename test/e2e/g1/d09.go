@@ -63,7 +63,8 @@ type Publishers struct {
 // its order (Whole when it ran throughout), the UID of the Pod before the
 // upgrade, and, by the UID of each other Pod, the times of the register
 // events and the events read from its containers' logs, oldest first, and
-// whether some of them were not read.
+// whether some of them were not read. Ready is whether a new Pod became
+// the only one there and Ready by End, when the wait for it ended.
 type Upgrade struct {
 	Pods      []corev1.Pod
 	Whole     bool
@@ -71,7 +72,13 @@ type Upgrade struct {
 	Registers map[string][]time.Time
 	Records   map[string][]events.Event
 	Unread    map[string]bool
+	Ready     bool
+	End       time.Time
 }
+
+// readyAfter is how long the new dra-voip-node has to be Ready. In earlier
+// upgrades, by kubelet's times, it was Ready 6 s after its container's start.
+const readyAfter = 60 * time.Second
 
 // OnePublisher judges d09-one-publisher: never two dra-voip-node Pods of
 // the chart on the node; relay-1's block, which the slices before the
@@ -110,10 +117,45 @@ func OnePublisher(p Publishers) Observation {
 		c.fail("the node's slices changed: %v, then %v", content(p.Before), content(p.After))
 	}
 	if p.Upgrade != nil {
+		p.Upgrade.ready(&c)
 		p.Upgrade.overlap(&c)
 		p.Upgrade.first(&c, p.Block)
 	}
 	return c.done()
+}
+
+// ready checks that a new dra-voip-node was Ready in time. When no
+// container of one had started readyAfter before End, or one was Ready
+// beside another Pod, the upgrade did not get far enough to tell.
+func (u *Upgrade) ready(c *check) {
+	if u.Ready {
+		return
+	}
+	news := slices.DeleteFunc(slices.Clone(u.Pods), func(p corev1.Pod) bool { return string(p.UID) == u.Old })
+	i := slices.IndexFunc(news, func(p corev1.Pod) bool {
+		at := startedAt(p)
+		return !at.IsZero() && u.End.Sub(at) >= readyAfter
+	})
+	if i < 0 || slices.ContainsFunc(news, ready) {
+		c.voidf("precondition", "the upgrade did not replace the dra-voip-node Pod in time")
+		return
+	}
+	c.fail("the new dra-voip-node Pod %s, started at %s, was not Ready by %s", news[i].UID, startedAt(news[i]).Format(time.RFC3339), u.End.Format(time.RFC3339))
+}
+
+// startedAt returns when p's current container started, or the zero time if
+// it did not. kubelet gives a container that the runtime could not start
+// the start time 0, in 1970.
+func startedAt(p corev1.Pod) time.Time {
+	for _, s := range p.Status.ContainerStatuses {
+		switch {
+		case s.State.Running != nil:
+			return s.State.Running.StartedAt.Time
+		case s.State.Terminated != nil && s.State.Terminated.StartedAt.Unix() > 0:
+			return s.State.Terminated.StartedAt.Time
+		}
+	}
+	return time.Time{}
 }
 
 // overlap checks that no other dra-voip-node registered, and so began to

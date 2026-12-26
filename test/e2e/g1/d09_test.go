@@ -136,7 +136,7 @@ func TestOnePublisherFirstPublication(t *testing.T) {
 		p := Publishers{Polls: [][]string{{"old"}, {"new"}}, Whole: true, Block: blockA, Kept: true,
 			Slices:  []resourceapi.ResourceSlice{tainted("10", "Starting")},
 			Before:  []resourceapi.ResourceSlice{tainted("10", "Starting")},
-			Upgrade: &Upgrade{Pods: []corev1.Pod{old, created}, Whole: true, Old: "old", Records: c.records}}
+			Upgrade: &Upgrade{Ready: true, Pods: []corev1.Pod{old, created}, Whole: true, Old: "old", Records: c.records}}
 		if got := OnePublisher(p); class(got) != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
@@ -190,7 +190,7 @@ func TestOnePublisherUpgrade(t *testing.T) {
 		{"watch broke", []corev1.Pod{running, ended, created}, nil, false, "void"},
 	} {
 		p := Publishers{Polls: [][]string{{"old"}, {"new"}}, Whole: true,
-			Upgrade: &Upgrade{Pods: c.pods, Whole: c.whole, Old: "old", Registers: c.registers}}
+			Upgrade: &Upgrade{Ready: true, Pods: c.pods, Whole: c.whole, Old: "old", Registers: c.registers}}
 		if got := OnePublisher(p); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
@@ -201,6 +201,49 @@ func TestOnePublisherUpgrade(t *testing.T) {
 		p.Upgrade.Unread = map[string]bool{"new": true}
 		if got := OnePublisher(p); (got.Result == "fail") != (c.want == "fail") || got.Result == "holds" {
 			t.Errorf("%s, a log not read: %s %q", c.name, got.Result, got.Reasons)
+		}
+	}
+}
+
+func TestOnePublisherReady(t *testing.T) {
+	end := time.Date(2026, 12, 10, 4, 8, 10, 0, time.UTC)
+	pod := func(uid string, state corev1.ContainerState) corev1.Pod {
+		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: types.UID(uid)}}
+		p.Status.Phase = corev1.PodRunning
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{State: state}}
+		return p
+	}
+	ran := func(d time.Duration) corev1.ContainerState {
+		return corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(end.Add(-d))}}
+	}
+	old := pod("old", corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(end.Add(-170 * time.Second))}})
+	waiting := pod("new", corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}})
+	notRun := pod("new", corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "StartError", StartedAt: metav1.Unix(0, 0)}})
+	wasReady := pod("new", ran(150*time.Second))
+	wasReady.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	for _, c := range []struct {
+		name  string
+		pods  []corev1.Pod
+		ready bool
+		want  string
+	}{
+		{"Ready", []corev1.Pod{old, waiting, wasReady}, true, "holds"},
+		{"ran and never Ready", []corev1.Pod{old, waiting, pod("new", ran(150*time.Second))}, false, "acceptance-limit"},
+		{"crashed again and again", []corev1.Pod{old, pod("new", ran(150*time.Second)), pod("new", ran(9*time.Second)), waiting}, false, "acceptance-limit"},
+		{"never started", []corev1.Pod{old, waiting}, false, "precondition"},
+		{"the runtime could not start it", []corev1.Pod{old, waiting, notRun}, false, "precondition"},
+		{"started late", []corev1.Pod{old, waiting, pod("new", ran(9*time.Second))}, false, "precondition"},
+		{"no new Pod", []corev1.Pod{pod("old", ran(300*time.Second)), old}, false, "precondition"},
+		{"Ready, but the old Pod stayed", []corev1.Pod{old, wasReady}, false, "precondition"},
+	} {
+		p := Publishers{Polls: [][]string{{"old"}, {"new"}}, Whole: true,
+			Upgrade: &Upgrade{Pods: c.pods, Whole: true, Old: "old", Ready: c.ready, End: end}}
+		if got := OnePublisher(p); class(got) != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+		p.Polls[0] = []string{"old", "new"}
+		if got := OnePublisher(p); got.Result != "fail" {
+			t.Errorf("%s, two at once: %s %q, want fail", c.name, got.Result, got.Reasons)
 		}
 	}
 }
