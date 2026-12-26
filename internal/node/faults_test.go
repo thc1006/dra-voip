@@ -46,7 +46,12 @@ func faultsIn(t *testing.T) func(point string, count int) {
 	return func(point string, count int) {
 		t.Helper()
 		faults := fmt.Sprintf(`[{"point":%q,"action":"error","count":%d,"errno":5}]`, point, count)
-		if err := os.WriteFile(filepath.Join(fault.Dir, "faults.json"), []byte(faults), 0o600); err != nil {
+		// Run may read faults.json at any time.
+		tmp := filepath.Join(fault.Dir, "faults.json.new")
+		if err := os.WriteFile(tmp, []byte(faults), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, filepath.Join(fault.Dir, "faults.json")); err != nil {
 			t.Fatal(err)
 		}
 	}
