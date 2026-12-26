@@ -173,14 +173,20 @@ func TestWaitCallEndChallenged(t *testing.T) {
 	p := newPcapFile(t)
 	p.udp(sipA, sipKam, sipMsg(inv, "1 INVITE", "c1", "ua-a", "v=0\r\n"))
 	p.udp(sipKam, sipA, sipMsg(challenge, "1 INVITE", "c1", "ua-a", ""))
+	// Both sent again: not the retry.
+	p.udp(sipA, sipKam, sipMsg(inv, "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipA, sipMsg(challenge, "1 INVITE", "c1", "ua-a", ""))
 	_, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 300*time.Millisecond)
 	wantErr(t, err, "no 200 for the BYE", "407")
 
 	p.udp(sipA, sipKam, sipMsg(inv, "2 INVITE", "c1", "ua-a", "v=0\r\n"))
 	p.udp(sipKam, sipA, sipMsg(challenge, "1 INVITE", "c1", "ua-a", "")) // retransmitted
 	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "2 INVITE", "c1", "ua-a", "v=0\r\n"))
-	p.udp(sipA, sipKam, sipMsg("BYE sip:ua-b@10.77.10.22 SIP/2.0", "3 BYE", "c1", "ua-a", ""))
-	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "3 BYE", "c1", "ua-a", ""))
+	// A re-INVITE is no retry either, and its rejection does not end the call.
+	p.udp(sipA, sipKam, sipMsg(inv, "3 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 488 Not Acceptable Here", "3 INVITE", "c1", "ua-a", ""))
+	p.udp(sipA, sipKam, sipMsg("BYE sip:ua-b@10.77.10.22 SIP/2.0", "4 BYE", "c1", "ua-a", ""))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "4 BYE", "c1", "ua-a", ""))
 	if _, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 5*time.Second); err != nil {
 		t.Error(err)
 	}
