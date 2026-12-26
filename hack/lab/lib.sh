@@ -458,8 +458,9 @@ g2_record() {
   n=$(kamailio_restarts) || rc=1
   k logs -n kamailio deploy/kamailio -c kamailio >"$out/logs/kamailio.log" || rc=1
   if [[ $n =~ ^[^\ ]+\ [1-9] ]]; then k logs -n kamailio deploy/kamailio -c kamailio --previous >"$out/logs/kamailio-previous.log" || rc=1; fi
-  # The logs' lines can be counted only when the reads before and after
-  # them agree: then no restart or new Pod came between.
+  # The logs can show that Kamailio logged no guard line only when the
+  # reads before and after them agree: then no restart or new Pod came
+  # between.
   m=$(kamailio_restarts) || rc=1
   printf '%s\n' "$n" "$m" >"$out/logs/kamailio-restarts.txt" || rc=1
   k logs -n kamailio deploy/kamailio -c executor >"$out/logs/executor.log" || rc=1

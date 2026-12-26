@@ -244,6 +244,19 @@ func TestNoteG2GuardLines(t *testing.T) {
 		{name: "a log before the restart that was not read whole", edits: map[string]func(string) string{counts: restarts(second, second),
 			previous: appendLine(ready + unread)}},
 		{name: "no log", edits: map[string]func(string) string{log: nil}},
+		// Logs that cannot show that there was none.
+		{name: "a 403 after two restarts", edits: map[string]func(string) string{counts: restarts(uid+" 2 c3 c2", uid+" 2 c3 c2"),
+			log: appendLine(reply403), previous: appendLine(ready)}, lines: []int64{0, 0, 0, 1}},
+		{name: "a guard line before the second restart", edits: map[string]func(string) string{counts: restarts(uid+" 2 c3 c2", uid+" 2 c3 c2"),
+			previous: appendLine(ready + shared)}, lines: []int64{0, 1, 0, 0}},
+		{name: "a 403 after a restart without the log before", edits: map[string]func(string) string{counts: restarts(second, second),
+			log: appendLine(reply403)}, lines: []int64{0, 0, 0, 1}},
+		{name: "a 403 and a restart during the logs", edits: map[string]func(string) string{counts: restarts(first, second),
+			log: appendLine(reply403)}, lines: []int64{0, 0, 0, 1}},
+		{name: "a 403 in both logs of one container", edits: map[string]func(string) string{counts: restarts(uid+" 1 c2 c2", uid+" 1 c2 c2"),
+			log: appendLine(reply403), previous: appendLine(ready + reply403)}, lines: []int64{0, 0, 0, 1}},
+		{name: "a 403 and a new Pod during the logs", edits: map[string]func(string) string{counts: restarts(first, "u2 0 c1 -"), log: appendLine(reply403)}},
+		{name: "a 403 of a new Pod", edits: map[string]func(string) string{counts: restarts("u2 0 c1 -", "u2 0 c1 -"), log: appendLine(reply403)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, pods := g2Record(t, tc.edits)
