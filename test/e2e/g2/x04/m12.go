@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
 // JudgeM12 judges the run of M12 in dir. handover.json names the block of
@@ -48,13 +50,16 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
+	// What was read before an error is judged beside its void.
 	records, err := journal.Records(filepath.Join(dir, "journal-worker-a-"+h.New+".ng.journal"))
+	jf, jv := ownCall(records, call)
 	if err != nil {
-		return nil, err
+		jv = append(jv, g0a.MaskText(dir, err.Error()))
 	}
 	replayed, err := readReplays(filepath.Join(dir, "replies.jsonl"))
+	var cut []string
 	if err != nil {
-		return nil, err
+		cut = append(cut, g0a.MaskText(dir, err.Error()))
 	}
 	var old struct{ Old, OldEpoch string }
 	if err := g2.ReadJSON(dir, "handover.json", &old); err != nil {
@@ -63,17 +68,17 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 	if old.Old == "" || old.OldEpoch == "" {
 		return nil, errors.New("handover.json names no claim or epoch of A")
 	}
-	jf, jv := ownCall(records, call)
 	return []g1.Observation{Topology(dir), Order(h), g1.NewObservation("m12-journal-clean", jf, jv),
-		replaySent(replayed), replayRefused(replayed, old.Old, old.OldEpoch), backendClean(dir, h.Block, call, old.OldEpoch),
-		callUnaffected(dir, h, call, replayed)}, nil
+		replaySent(replayed, cut), replayRefused(replayed, cut, old.Old, old.OldEpoch), backendClean(dir, h.Block, call, old.OldEpoch),
+		callUnaffected(dir, h, call, replayed, cut)}, nil
 }
 
 // replay is a request of relay A that ngsend sent again, and the reply it
 // got, empty when none came.
 type replay struct{ Sent, Reply []byte }
 
-// readReplays reads ngsend's record at path, none if it does not exist.
+// readReplays reads ngsend's record at path up to what does not parse, none
+// if it does not exist.
 func readReplays(path string) ([]replay, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -84,21 +89,23 @@ func readReplays(path string) ([]replay, error) {
 	}
 	defer func() { _ = f.Close() }() // read-only
 	var rs []replay
-	for d := json.NewDecoder(f); d.More(); {
+	for d := json.NewDecoder(f); ; {
 		var r replay
-		if err := d.Decode(&r); err != nil {
-			return nil, fmt.Errorf("replies.jsonl: %w", err)
+		if err := d.Decode(&r); errors.Is(err, io.EOF) {
+			return rs, nil
+		} else if err != nil {
+			return rs, fmt.Errorf("replies.jsonl: %w", err)
 		}
 		rs = append(rs, r)
 	}
-	return rs, nil
 }
 
 // replaySent judges m12-replay-sent: void unless an offer, an answer and a
 // delete each got a reply, as ngsend records a request also when its write
-// failed, and without a reply the gate was not shown tried.
-func replaySent(rs []replay) g1.Observation {
-	var voids []string
+// failed, and without a reply the gate was not shown tried. cut says why rs
+// are not all, as below.
+func replaySent(rs []replay, cut []string) g1.Observation {
+	voids := slices.Clone(cut)
 	for _, cmd := range []string{"offer", "answer", "delete"} {
 		if !slices.ContainsFunc(rs, func(r replay) bool { return len(r.Reply) > 0 && g2.NGDict(r.Sent)["command"] == cmd }) {
 			voids = append(voids, fmt.Sprintf("replies.jsonl records no %s with a reply", cmd))
@@ -110,9 +117,10 @@ func replaySent(rs []replay) g1.Observation {
 // replayRefused judges m12-refused: the gate refused each request for its
 // claim and epoch, A's. Any other reply fails it, and a request without a
 // reply, or none at all, voids it.
-func replayRefused(rs []replay, claim, epoch string) g1.Observation {
+func replayRefused(rs []replay, cut []string, claim, epoch string) g1.Observation {
 	want := fmt.Sprintf("claim %s, epoch %s not this gate's", claim, epoch)
-	var fails, voids []string
+	var fails []string
+	voids := slices.Clone(cut)
 	for i, r := range rs {
 		switch {
 		case len(r.Reply) == 0:
