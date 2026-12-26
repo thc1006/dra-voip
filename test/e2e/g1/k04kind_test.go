@@ -20,7 +20,6 @@ package g1
 
 import (
 	"encoding/json"
-	"errors"
 	"path"
 	"path/filepath"
 	"slices"
@@ -28,7 +27,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -170,27 +168,18 @@ func (k *caseRun) sharedEnd(node string, pw, cw *kind.Watch) Shared {
 // Prepare failed.
 func (k *caseRun) adminAccess(rl Relay) []Observation {
 	other := k.c.Workers[1]
-	var a Admin
-	b, err := k.c.Kubectl("delete", "validatingadmissionpolicybinding", "resourceclaimtemplates.dra.voip")
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	k.save("binding-deleted", "harness-log", "binding-deleted.txt", b)
-	_, err = k.c.Kubectl("get", "validatingadmissionpolicybinding", "resourceclaimtemplates.dra.voip")
-	a.Unbound = err != nil && strings.Contains(err.Error(), "NotFound")
+	k.unbind("resourceclaimtemplates.dra.voip")
 	if _, err := k.c.Kubectl("label", "namespace", "voip-ns1", "resource.kubernetes.io/admin-access=true"); err != nil {
 		k.t.Fatal(err)
 	}
-	var ns corev1.Namespace
-	var rb rbacv1.RoleBinding
-	if err := errors.Join(k.get(&ns, "namespace", "voip-ns1"), k.get(&rb, "-n", "voip-ns1", "rolebinding", "dra-voip-node-claims")); err != nil {
-		k.t.Fatal(err)
+	for file, args := range map[string][]string{"namespace": {"namespace", "voip-ns1"}, "rolebinding": {"-n", "voip-ns1", "rolebinding", "dra-voip-node-claims"}} {
+		b, err := k.c.Kubectl(append([]string{"get", "-o", "json"}, args...)...)
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		k.save(runjson.ID(file), "api-snapshot", file+".json", b)
 	}
-	a.Labeled = ns.Labels["resource.kubernetes.io/admin-access"] == "true"
-	a.Bound = slices.ContainsFunc(rb.Subjects, func(s rbacv1.Subject) bool {
-		return s.Kind == "ServiceAccount" && s.Namespace == "dra-voip-system" && s.Name == "dra-voip-node"
-	})
-	a.Mark = k.lastEvent(other, "before-admin")
+	k.lastEvent(other, "before-admin")
 	k.admit("admin-template", "", claimTemplate("voip-ns1", "admin", func(r *resourceapi.ExactDeviceRequest) { r.AdminAccess = new(true) }))
 	p := copyPod(rl.Pod, "admin")
 	p.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "endpoint", ResourceClaimTemplateName: new("admin")}}
@@ -200,11 +189,9 @@ func (k *caseRun) adminAccess(rl Relay) []Observation {
 		var evs corev1.EventList
 		return k.get(&evs, "-n", "voip-ns1", "events", "--field-selector", "involvedObject.name=admin,reason=FailedPrepareDynamicResources") == nil && len(evs.Items) > 0
 	})
-	r, _ := k.relay("voip-ns1", "admin")
-	a.Claim = r.Claim
 	k.snapshot("2-admin")
-	a.Record = k.logs()[other]
-	return []Observation{AdminPrepare(judged(k, "admin", a))}
+	k.logs()
+	return []Observation{AdminPrepare(judgedRun(k, "admin", adminInput))}
 }
 
 // twoContainers deletes the binding of relay-pods.dra.voip and, as
@@ -214,15 +201,8 @@ func (k *caseRun) adminAccess(rl Relay) []Observation {
 // Ready.
 func (k *caseRun) twoContainers(rl Relay) []Observation {
 	other := k.c.Workers[1]
-	var w Twice
-	b, err := k.c.Kubectl("delete", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	k.save("binding-deleted", "harness-log", "binding-deleted.txt", b)
-	_, err = k.c.Kubectl("get", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
-	w.Unbound = err != nil && strings.Contains(err.Error(), "NotFound")
-	w.Mark = k.lastEvent(other, "before-twice")
+	k.unbind("relay-pods.dra.voip")
+	k.lastEvent(other, "before-twice")
 	p := copyPod(rl.Pod, "twice")
 	again := *p.Spec.Containers[0].DeepCopy()
 	again.Name = "again"
@@ -244,30 +224,18 @@ func (k *caseRun) twoContainers(rl Relay) []Observation {
 		}
 		return started == 2 && ended && ready
 	})
+	k.snapshot("2-twice")
 	r, ok := k.relay("voip-ns1", "twice")
 	if !ok {
 		k.t.Fatal("twice or its claim is missing")
 	}
-	w.Pod, w.Claim = r.Pod, r.Claim
-	ep, err := k.c.Exec(other, "cat", path.Join(files.ClaimsDir, string(w.Claim.UID), files.EndpointName))
+	ep, err := k.c.Exec(other, "cat", path.Join(files.ClaimsDir, string(r.Claim.UID), files.EndpointName))
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("twice-endpoint", "container-state", "containers/twice-endpoint.json", ep)
-	e, err := files.DecodeEndpointJSON(ep)
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	w.Gate = e.GateIngress
-	var epochs v1alpha1.RelayEpochList
-	var bqs v1alpha1.BlockQuarantineList
-	if err := errors.Join(k.get(&epochs, "relayepochs"), k.get(&bqs, "blockquarantines")); err != nil {
-		k.t.Fatal(err)
-	}
-	w.Epochs, w.Quarantines = epochs.Items, bqs.Items
-	k.snapshot("2-twice")
-	w.Record = k.logs()[other]
-	return []Observation{TwoContainers(judged(k, "twice", w))}
+	k.logs()
+	return []Observation{TwoContainers(judgedRun(k, "twice", twiceInput))}
 }
 
 // unbind deletes the policy binding name and saves the names of those left.

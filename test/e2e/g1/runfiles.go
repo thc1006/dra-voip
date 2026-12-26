@@ -64,6 +64,14 @@ func (f *runFiles) unbound(name string) bool {
 	return left != "" && !slices.ContainsFunc(strings.Fields(left), func(s string) bool { return strings.HasSuffix(s, "/"+name) })
 }
 
+// node returns the node of p, whose logs the caller reads next.
+func (f *runFiles) node(p corev1.Pod) string {
+	if f.err == nil && p.Spec.NodeName == "" {
+		f.err = fmt.Errorf("the snapshot has no node of Pod %q", p.Name)
+	}
+	return p.Spec.NodeName
+}
+
 // record returns the event record in logs/NAME.log.
 func (f *runFiles) record(name string) []events.Event {
 	record, err := ReadEvents(bytes.NewReader(f.read("logs/" + name + ".log")))
@@ -115,6 +123,7 @@ type snapshot struct {
 	pods        []corev1.Pod
 	claims      []resourceapi.ResourceClaim
 	slices      []resourceapi.ResourceSlice
+	epochs      []v1alpha1.RelayEpoch
 	quarantines []v1alpha1.BlockQuarantine
 	events      []corev1.Event
 }
@@ -134,6 +143,8 @@ func (f *runFiles) snapshot(step string) snapshot {
 			err = add(&s.claims, item)
 		case "ResourceSlice":
 			err = add(&s.slices, item)
+		case "RelayEpoch":
+			err = add(&s.epochs, item)
 		case "BlockQuarantine":
 			err = add(&s.quarantines, item)
 		case "Event":
