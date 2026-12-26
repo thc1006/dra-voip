@@ -151,6 +151,14 @@ func TestFilter(t *testing.T) {
 	if got := filter(netip.MustParseAddr("10.77.0.11"), 20000, 20099); !bytes.Equal(got, want) {
 		t.Errorf("got  %x\nwant %x", got, want)
 	}
+	want, err = hex.DecodeString("02082400" + "0000204e" + "03081c00" + "0000834e" +
+		"07101400" + "02200000" + "ffffffff" + "0a4d000b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := boundFilter(netip.MustParseAddr("10.77.0.11"), 20000, 20099); !bytes.Equal(got, want) {
+		t.Errorf("without wildcards: got  %x\nwant %x", got, want)
+	}
 }
 
 func TestFilteredDumpFitsOneDatagram(t *testing.T) {
@@ -330,6 +338,18 @@ func TestReadPortsKeepsAddresses(t *testing.T) {
 		if want := i >= 12; seen != want {
 			t.Errorf("%s:%d: seen %t, want %t", addrs[i], first+uint16(i), seen, want)
 		}
+	}
+}
+
+// ReadBound leaves out sockets on 0.0.0.0 and ::, however many.
+func TestReadBoundLeavesOutWildcards(t *testing.T) {
+	requireModules(t, "inet_diag", "udp_diag")
+	addrs := append(slices.Repeat([]string{"0.0.0.0", "::"}, 12), row.String())
+	first, inodes := udpRow(t, addrs...)
+	last := first + uint16(len(addrs)-1)
+	d, err := ReadBound(t.Context(), UDP, row, first, last)
+	if err != nil || !d.Complete || len(d.Sockets) != 1 || d.Sockets[0].Inode != inodes[len(inodes)-1] {
+		t.Errorf("ReadBound: %+v, %v; want the socket on %v only", d, err, row)
 	}
 }
 
