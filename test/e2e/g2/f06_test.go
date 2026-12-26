@@ -61,7 +61,7 @@ func runsOn(e *Exec) {
 
 func TestExec(t *testing.T) {
 	add := func(e *Exec, kind, data string) {
-		e.Record = append(e.Record, events.Event{Seq: uint64(len(e.Record) + 1), Kind: kind, Data: json.RawMessage(data)})
+		e.Record = append(e.Record, events.Event{Seq: uint64(len(e.Record) + 1), Realtime: int64(len(e.Record) + 1), Kind: kind, Data: json.RawMessage(data)})
 	}
 	for _, tc := range []struct {
 		name                      string
@@ -141,6 +141,10 @@ func TestExec(t *testing.T) {
 		{"record with a gap", func(e *Exec) { e.Record = e.Record[1:] }, "holds", "holds", "void"},
 		{"out of Quarantined after a gap", func(e *Exec) {
 			e.Record = append(e.Record, events.Event{Seq: 9, Kind: "block-state", Data: json.RawMessage(`{"block":"b1","from":"Quarantined","to":"Cleaning"}`)})
+		}, "holds", "holds", "fail"},
+		{"out of Quarantined, record with a gap", func(e *Exec) {
+			add(e, "block-state", `{"block":"b1","from":"Quarantined","to":"Cleaning"}`)
+			e.Record = e.Record[1:]
 		}, "holds", "holds", "fail"},
 		{"never quarantined", func(e *Exec) { e.Record, e.Quarantines = e.Record[:1], nil }, "holds", "holds", "fail"},
 		{"record ends before the BlockQuarantine", func(e *Exec) {
