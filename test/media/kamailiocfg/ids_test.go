@@ -48,6 +48,7 @@ func relayed(b *ngBackend, wait time.Duration) [][]byte {
 // An INVITE whose From or To tag is no RFC 3261 token, or whose Call-ID has
 // white space, "=" or a NUL byte, gets 400 before any offer.
 func TestG2InviteCallIDAndTags(t *testing.T) {
+	t.Parallel()
 	for _, v := range []struct{ name, old, new string }{
 		{"Call-ID", "Call-ID: ids-ci\r\n", "Call-ID: ids-ci x\r\n"},
 		{"Call-ID with =", "Call-ID: ids-ci\r\n", "Call-ID: ids-ci=x\r\n"},
@@ -83,6 +84,7 @@ func TestG2InviteCallIDAndTags(t *testing.T) {
 // Call-IDs and tags of RFC 3261 go on, with every symbol a Call-ID word or
 // a token may have.
 func TestG2LegalCallIDAndTags(t *testing.T) {
+	t.Parallel()
 	for _, v := range []struct{ name, old, new string }{
 		{"Call-ID at host", "Call-ID: ids-ok\r\n", "Call-ID: x.ci-1@10.0.0.1\r\n"},
 		{"Call-ID at IPv6 address", "Call-ID: ids-ok\r\n", "Call-ID: x-ci@[2001:db8::1]\r\n"},
@@ -229,6 +231,7 @@ func TestG2ProvisionalIDsDiffer(t *testing.T) {
 // A final failure whose To tag is no token goes on to the caller without
 // SDP, and the call's delete is recorded.
 func TestG2FailureToTag(t *testing.T) {
+	t.Parallel()
 	for _, v := range []struct{ name, sdp string }{
 		{"no SDP", ""},
 		{"SDP", answerSDP},
@@ -252,6 +255,7 @@ func TestG2FailureToTag(t *testing.T) {
 // From tag or CSeq is not the request's, ends the call: a 2xx gets 500, a
 // failure goes on, and both sides get a BYE.
 func TestG2ReinviteReplyBadIDs(t *testing.T) {
+	t.Parallel()
 	for _, v := range []struct{ name, status, sdp, want, tag, old, new string }{
 		{"2xx To tag", "200 OK", held, "SIP/2.0 500", `"t x"`, ";tag=callee", ""},
 		{"failure To tag", "486 Busy Here", "", "SIP/2.0 486", `"t x"`, ";tag=callee", ""},

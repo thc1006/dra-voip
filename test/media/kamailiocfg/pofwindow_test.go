@@ -34,6 +34,7 @@ import (
 // keeps the 491's rollback or restore out until the callee's route has
 // written its pending offer, so the offer goes again after the undo.
 func TestG2PendingOfferWindow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		cfg   []byte

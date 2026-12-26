@@ -1088,6 +1088,7 @@ func TestG2PendingOfferNotRelayed(t *testing.T) {
 // answers, leaves the relay on the restore's offer, which the answer to
 // come is not for; it counts for the set as a restore that failed would.
 func TestG2PendingOfferFails(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, table string
 		drop        bool

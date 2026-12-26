@@ -309,6 +309,7 @@ func TestG2PortZeroIp(t *testing.T) {
 // known by its IP alone, and is only a diagnostic when it is known by its
 // port.
 func TestG2PortZeroOwnBye(t *testing.T) {
+	t.Parallel()
 	ip2 := net.IPv4(127, 0, 0, 2)
 	for name, list := range map[string]string{"ip-only": uaList + "2 127.0.0.2 32 0\n", "by-port": uaList} {
 		t.Run(name, func(t *testing.T) {

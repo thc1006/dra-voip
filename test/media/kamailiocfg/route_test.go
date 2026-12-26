@@ -616,6 +616,7 @@ func TestG2InviteProfile(t *testing.T) {
 // bytes, less what WITH_SRTP's flags and a forked offer's via-branch add.
 // WITH_ROLLBACK's track-state is only in a re-INVITE's offer.
 func TestG2InviteOfferSize(t *testing.T) {
+	t.Parallel()
 	for _, v := range []struct {
 		name string
 		cfg  []byte
@@ -667,6 +668,7 @@ func TestG2InviteOfferSize(t *testing.T) {
 // a 2xx whose offer or answer, with the Call-ID and tags, takes more than
 // 700 bytes, less WITH_SRTP's 48, gets 500, and WITH_FORK takes nothing off.
 func TestG2RestoreSize(t *testing.T) {
+	t.Parallel()
 	for _, v := range []struct {
 		name string
 		cfg  []byte
@@ -717,6 +719,7 @@ func TestG2RestoreSize(t *testing.T) {
 // take more than 704 bytes, less WITH_SRTP's 48 and a forked call's 63,
 // gets 500, and one at the limit makes a request that fits the gate.
 func TestG2AnswerSize(t *testing.T) {
+	t.Parallel()
 	for _, v := range []struct {
 		name string
 		cfg  []byte
@@ -771,6 +774,7 @@ func TestG2AnswerSize(t *testing.T) {
 // gate. With a short To tag, the record's 700 bytes, less 48, bound the
 // answer, Call-ID and tags first.
 func TestG2ReinviteAnswerSize(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("t", 64)
 	for _, v := range []struct {
 		name, tag string
@@ -878,6 +882,7 @@ func TestG2ReinviteAnswerWithoutSDP(t *testing.T) {
 // 488, and an offer at the limit makes a request that fits the gate, with
 // room for its restore's record version.
 func TestG2ReinviteOfferSize(t *testing.T) {
+	t.Parallel()
 	for _, v := range []struct {
 		name string
 		cfg  []byte

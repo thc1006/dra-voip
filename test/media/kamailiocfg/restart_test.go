@@ -186,6 +186,7 @@ func (k *g2) profiles() map[int]int {
 // Then a re-INVITE and a BYE of either side reach the other side, and
 // each call's relay, and no other, gets its offer and delete.
 func TestG2RestartKeepsCalls(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []string{"TERM", "KILL"} {
 		t.Run(sig, func(t *testing.T) {
 			ms := []*ngModel{newNGModel(t), newNGModel(t)}
@@ -277,6 +278,7 @@ func m07Invite(sip netip.AddrPort, id, callee string) (*net.UDPConn, []byte, err
 // the session of a refused one only if its last offer came before
 // Kamailio exited and its 503, if any, after.
 func TestG2RestartNewCalls(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []string{"TERM", "KILL"} {
 		t.Run(sig, func(t *testing.T) {
 			m := newNGModel(t)
@@ -409,6 +411,7 @@ func TestG2RestartRinging(t *testing.T) {
 // its dialog: the caller's ACK after the restart reaches the callee, and
 // its BYE too, with the relay's delete.
 func TestG2RestartBeforeAck(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []string{"TERM", "KILL"} {
 		t.Run(sig, func(t *testing.T) {
 			m := newNGModel(t)
@@ -430,6 +433,7 @@ func TestG2RestartBeforeAck(t *testing.T) {
 // sent yet when Kamailio is killed gets that delete after the restart,
 // though its caller sends nothing more; a call still answered gets none.
 func TestG2RestartSendsLostDelete(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []string{"TERM", "KILL"} {
 		t.Run(sig, func(t *testing.T) {
 			m := newNGModel(t)
