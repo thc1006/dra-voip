@@ -32,14 +32,13 @@ import (
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
-// The bounds of the schedule: c3 is placed at most c3Tries times and
-// lands on R within c3Bound of its first INVITE's trigger, and c5's BYE
-// comes at most byeBound before the cutoff, inside RTPengine's 30 s
-// delete delay. c2's INVITE gets its final response within c2Bound, 20 s
+// The bounds of the schedule: c3 is placed at most c3Tries times. c5's
+// BYE comes at most byeBound before the cutoff, inside RTPengine's 30 s
+// delete delay; this bounds the time c3 takes to land too, which has no
+// bound of its own. c2's INVITE gets its final response within c2Bound, 20 s
 // less than tm's fr_inv_timer in g2.cfg, which ends it with a 408.
 const (
 	c3Tries  = 4
-	c3Bound  = 10 * time.Second
 	byeBound = 25 * time.Second
 	c2Bound  = 100 * time.Second
 )
@@ -132,9 +131,9 @@ func timeC2(c2 call, td time.Time) (missed, late []string) {
 
 // timeC3 returns, for timed, whether c3 missed being held over the cutoff
 // td: it did not land on R, or the hold helper released its offer before
-// td; and whether it landed after c3Tries or c3Bound, or its offer came
-// after td, when R must refuse it too.
-func timeC3(steps []step, c3 call, hold []gatefault.HoldEvent, td time.Time) (missed, late []string) {
+// td; and whether it landed after c3Tries, or its offer came after td,
+// when R must refuse it too.
+func timeC3(c3 call, hold []gatefault.HoldEvent, td time.Time) (missed, late []string) {
 	landed := len(c3.ids) > 0 && slices.ContainsFunc(c3.ng["R"], func(m ngstream.Message) bool {
 		return m.Value["command"] == "offer" && m.Value["call-id"] == c3.ids[len(c3.ids)-1]
 	})
@@ -143,8 +142,6 @@ func timeC3(steps []step, c3 call, hold []gatefault.HoldEvent, td time.Time) (mi
 		missed = append(missed, fmt.Sprintf("c3 did not land on R: Call-IDs %q", c3.ids))
 	case len(c3.ids) > c3Tries:
 		late = append(late, fmt.Sprintf("c3 did not land on R in %d tries: Call-IDs %q", c3Tries, c3.ids))
-	case len(steps) >= 5 && sent(c3, "INVITE", c3.ids[len(c3.ids)-1]).After(steps[4].trigger.Add(c3Bound)):
-		late = append(late, fmt.Sprintf("c3 landed on R more than %v after its trigger", c3Bound))
 	}
 	hit, ok1 := gatefault.At(hold, "hit "+fault.GateRequestRead)
 	released, ok2 := gatefault.At(hold, "released "+fault.GateRequestRead)

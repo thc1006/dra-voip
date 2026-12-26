@@ -97,7 +97,7 @@ func Judge(dir string) ([]g1.Observation, error) {
 	}
 	td, sched := closed.At, steps(trigger)
 	missed2, late2 := timeC2(cs["c2"], td)
-	missed3, late3 := timeC3(sched, cs["c3"], hold, td)
+	missed3, late3 := timeC3(cs["c3"], hold, td)
 	missed5, late5 := timeC5(cs["c5"], td)
 	obs := []g1.Observation{
 		gatefault.Precondition(hits, fault.GateRequestRead+" pause"), g1.NewObservation("m05-captures-precondition", nil, voids),
