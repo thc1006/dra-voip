@@ -121,6 +121,10 @@ func TestNoInherit(t *testing.T) {
 			r.Record[2].Data = []byte(`{"claim":"n"}`)
 			r.Left = "/var/run/cdi/dra.voip-claim-o.json"
 		}, "void"},
+		{"every Unprepare of the old UID failed, no time of the last look", func(r *Renamed) {
+			unprepareOldFails(r)
+			r.Last = time.Time{}
+		}, "void"},
 		{"only the new UID's Unprepare failed", func(r *Renamed) { r.Record[2].Data = []byte(`{"claim":"n","error":"busy"}`) }, "void"},
 		{"no Unprepare of the old UID", func(r *Renamed) { r.Record[2].Kind = "unprepare" }, "void"},
 		{"the old spec still there, every Unprepare failed", func(r *Renamed) {
@@ -267,6 +271,15 @@ func TestRejectUntilAvailable(t *testing.T) {
 			f.Record = f.Record[:4]
 			f.Samples[1].Files["/var/run/cdi/dra.voip-claim-n.json"] = "s"
 		}, "void"},
+		{"never Available again 60 s after the Unprepare", func(f *Forced) {
+			neverAvailable(f)
+			f.Record[1].Realtime = int64(140 * time.Second)
+		}, "fail"},
+		{"never Available again, the Unprepare succeeded again just before the last sample", func(f *Forced) {
+			neverAvailable(f)
+			f.Record[3] = f.Record[1]
+			f.Record[3].Seq, f.Record[3].Realtime = 4, int64(190*time.Second)
+		}, "fail"},
 		{"not yet Available again", func(f *Forced) {
 			neverAvailable(f)
 			f.Record[1].Realtime = int64(141 * time.Second)
