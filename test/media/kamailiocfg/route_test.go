@@ -1314,7 +1314,8 @@ func (k *g2) logLines(want ...string) string {
 	k.t.Helper()
 	log, err := k.rt.Logs(k.t.Context(), k.name)
 	if err != nil {
-		return err.Error()
+		k.t.Errorf("read Kamailio's log: %v", err)
+		return ""
 	}
 	var b strings.Builder
 	for l := range strings.Lines(string(log)) {
