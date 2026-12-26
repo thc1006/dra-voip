@@ -58,13 +58,14 @@ test-faults:
 test-baseline:
 	hack/fresh-tmp.sh $(GO) test -race -tags dravoip_baseline ./pkg/endpoint/... ./internal/relay/...
 
-# Three node tests of that build, each of which must report it passed.
+# Four node tests of that build, each of which must report it passed. Many
+# of the others prepare claims, which that build does not do.
 test-baseline-node:
-	out=$$(hack/fresh-tmp.sh $(GO) test -race -v -tags dravoip_baseline -run '^(TestOtherAuthorityRefused|TestBaselineRunReadyWhenStarted|TestOverlapAcrossAuthorities)$$' ./internal/node/ 2>&1) || \
+	out=$$(hack/fresh-tmp.sh $(GO) test -race -v -tags dravoip_baseline -run '^(TestOtherAuthorityRefused|TestBaselineRunReadyWhenStarted|TestBaselineRunNotReadyBeforeRound|TestOverlapAcrossAuthorities)$$' ./internal/node/ 2>&1) || \
 	  { printf '%s\n' "$$out"; exit 1; }; \
 	printf '%s\n' "$$out"; \
 	grep -q '^--- PASS: TestOtherAuthorityRefused ' <<<"$$out" && grep -q '^--- PASS: TestBaselineRunReadyWhenStarted ' <<<"$$out" && \
-	  grep -q '^--- PASS: TestOverlapAcrossAuthorities ' <<<"$$out"
+	  grep -q '^--- PASS: TestBaselineRunNotReadyBeforeRound ' <<<"$$out" && grep -q '^--- PASS: TestOverlapAcrossAuthorities ' <<<"$$out"
 
 # The e2e builds of test/e2e/g1 and test/e2e/kind, without the tests
 # that need kind or the lab.

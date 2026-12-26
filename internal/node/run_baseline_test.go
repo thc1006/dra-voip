@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -51,6 +52,67 @@ func TestBaselineRunReadyWhenStarted(t *testing.T) {
 			if err != nil || len(list.Items) > 0 {
 				t.Errorf("ResourceSlices %+v, %v; want none", list, err)
 			}
+		})
+	}
+}
+
+// The baseline build's /readyz answers 503 until a round concludes. The
+// errors of the last two cases would stop Run in the first round, so the
+// first list after the restart fails in each case.
+func TestBaselineRunNotReadyBeforeRound(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		listErrs int
+		change   func(a *fakeAPI)
+	}{
+		{"list fails", 1 << 30, func(*fakeAPI) {}},
+		{"two records", 1, func(a *fakeAPI) {
+			second := testEO()
+			second.Name = "lab.10.77.0.12"
+			a.others = []*v1alpha1.EndpointOwnership{&second}
+		}},
+		// Another machine now owns the record, and its block does not parse.
+		{"record not refused", 1, func(a *fakeAPI) {
+			moved := a.eo.DeepCopy()
+			moved.Spec.Owners = append(moved.Spec.Owners, v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2})
+			moved.Spec.Blocks[0].Name = "ep-000000000000000000000000"
+			a.eo, a.others = v1alpha1.EndpointOwnership{}, []*v1alpha1.EndpointOwnership{moved}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tn := newTestNode(t)
+			tn.api.eo = testEO()
+			tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+			dir := t.TempDir()
+			r := startRunIn(t, tn, dir)
+			r.waitReadyz(t, http.StatusOK, publishWait)
+			if err := r.stop(); err != nil {
+				t.Fatal(err)
+			}
+			tn.api.mu.Lock()
+			tn.api.lists, tn.api.listErrs = 0, tc.listErrs
+			tc.change(&tn.api)
+			tn.api.mu.Unlock()
+			r = startRunIn(t, tn, dir)
+			// The third list starts after the second round ended.
+			for deadline := time.Now().Add(publishWait); ; time.Sleep(20 * time.Millisecond) {
+				tn.api.mu.Lock()
+				lists := tn.api.lists
+				tn.api.mu.Unlock()
+				if lists >= 3 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("%d lists after %s, want 3", lists, publishWait)
+				}
+			}
+			if got := readyz(r.readyz); got != http.StatusServiceUnavailable {
+				t.Fatalf("/readyz %d after a failed round, want 503", got)
+			}
+			tn.api.mu.Lock()
+			tn.api.listErrs, tn.api.others = 0, nil
+			tn.api.mu.Unlock()
+			r.waitReadyz(t, http.StatusOK, publishWait)
 		})
 	}
 }
