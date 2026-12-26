@@ -81,6 +81,9 @@ type Check struct {
 	Err  error
 }
 
+// unseenError is why the evidence of a check does not show what it judges.
+type unseenError struct{ error }
+
 // Checks are Path's checks of dir, by name: drawn, in-block-ua-a,
 // in-block-ua-b, offered, heard and drained. The error is the setup's.
 func Checks(dir string) ([]Check, error) {
@@ -111,18 +114,21 @@ func checks(dir string, c g0a.Call, stopped bool) ([]Check, error) {
 	if err := errors.Join(err, rerr, jerr, aerr, berr); err != nil {
 		return nil, fmt.Errorf("setup: %w", err)
 	}
-	inA, inB, off := "in-block-"+c.Caller, "in-block-"+c.Callee, "offered"
-	checks := []Check{{"drawn", Drawn(eos.Items)}}
-	if sides, err := ReadSides(bytes.NewReader(caller), bytes.NewReader(callee)); err != nil {
-		checks = append(checks, Check{inA, err}, Check{inB, err}, Check{off, err})
-	} else {
-		o := Offered(records, re.Spec.Epoch, sides.CallID)
-		if stopped {
-			o = OfferedUnsealed(records, sides.CallID)
-		}
-		checks = append(checks, Check{inA, InBlock(c.Caller, sides.Caller, block)}, Check{inB, InBlock(c.Callee, sides.Callee, block)},
-			Check{off, o})
+	sides, aerr, berr := readSides(bytes.NewReader(caller), bytes.NewReader(callee))
+	a, b, o := InBlock(c.Caller, sides.Caller, block), InBlock(c.Callee, sides.Callee, block), OfferedUnsealed(records, sides.CallID)
+	if !stopped {
+		o = Offered(records, re.Spec.Epoch, sides.CallID)
 	}
+	if aerr != nil {
+		a = unseenError{aerr}
+	}
+	if berr != nil {
+		b = unseenError{berr}
+	}
+	if sides.CallID == "" {
+		o = unseenError{aerr}
+	}
+	checks := []Check{{"drawn", Drawn(eos.Items)}, {"in-block-" + c.Caller, a}, {"in-block-" + c.Callee, b}, {"offered", o}}
 	if stopped {
 		return append(checks, Check{"quarantined", Quarantined(re, bqs.Items)}), nil
 	}

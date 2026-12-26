@@ -85,6 +85,10 @@ func TestCallsMissing(t *testing.T) {
 			return os.WriteFile(name, b[:i], 0o644)
 		}
 	}
+	noTime := func(name string) error {
+		b, err := os.ReadFile(name)
+		return errors.Join(err, os.WriteFile(name, append([]byte("no time\n"), b...), 0o644))
+	}
 	// noEpoch takes the RelayEpoch of the relay of block out of the list.
 	noEpoch := func(block string) func(string) error {
 		return func(name string) error {
@@ -115,9 +119,11 @@ func TestCallsMissing(t *testing.T) {
 		{"empty log of the caller", uaA, empty, false},
 		{"log of the caller cut before the 200", uaA, cutAt("SIP/2.0 200"), false},
 		{"log of the caller cut at its end", uaA, cutAt("12:00:09"), false},
+		{"unreadable log of the caller", uaA, noTime, false},
 		{"no log of the callee", uaB, remove, true},
 		{"empty log of the callee", uaB, empty, true},
 		{"log of the callee cut at its end", uaB, cutAt("12:00:09"), false},
+		{"unreadable log of the callee", uaB, noTime, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, sent := range []int{1202, 1300} {

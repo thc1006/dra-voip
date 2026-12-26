@@ -31,9 +31,9 @@ import (
 )
 
 // Sides is what the pjsua logs of a call show: the Call-ID of the
-// caller's first INVITE, or of the callee's when the caller's log has
-// none, and the SDP that each side got for it, in the INVITE for the
-// callee and in the 200 for the caller.
+// caller's first INVITE, or that of all of the callee's when the caller's
+// log has none, and the SDP that each side got for it, in the INVITE for
+// the callee and in the 200 for the caller.
 type Sides struct {
 	CallID         string
 	Caller, Callee sipmsg.SDP
@@ -42,45 +42,65 @@ type Sides struct {
 // ReadSides reads Sides from the pjsua.log of the caller and the callee.
 // With an error, Sides has what could be read.
 func ReadSides(caller, callee io.Reader) (Sides, error) {
-	var s Sides
+	s, rerr, eerr := readSides(caller, callee)
+	return s, errors.Join(rerr, eerr)
+}
+
+// readSides is ReadSides with why the caller's log and the callee's do not
+// show their part. Without an INVITE in the caller's, the callee's shows the
+// call if it has INVITEs of one Call-ID alone.
+func readSides(caller, callee io.Reader) (s Sides, rerr, eerr error) {
 	// No date is needed here.
-	er, err := messages(caller, time.Now())
-	if err != nil {
-		return s, fmt.Errorf("caller: %w", err)
+	er, rerr := messages(caller, time.Now())
+	ee, eerr := messages(callee, time.Now())
+	if rerr == nil {
+		var invite message
+		invite, rerr = first(er, "caller sent no INVITE", func(m message) bool { return m.sent && m.IsRequest && m.Method == "INVITE" })
+		s.CallID = invite.CallID
 	}
-	ee, err := messages(callee, time.Now())
-	if err != nil {
-		return s, fmt.Errorf("callee: %w", err)
+	if rerr == nil {
+		s.Caller, rerr = sdpOf(er, "caller got no 200 to its INVITE", func(m message) bool {
+			return !m.sent && m.CallID == s.CallID && m.Status == 200 && m.CSeqMethod == "INVITE"
+		})
 	}
-	invite, err := first(er, "caller sent no INVITE", func(m message) bool { return m.sent && m.IsRequest && m.Method == "INVITE" })
+	got := func(m message) bool { return !m.sent && m.IsRequest && m.Method == "INVITE" }
+	if s.CallID == "" {
+		s.CallID = onlyCall(ee, got)
+	}
+	if eerr == nil {
+		s.Callee, eerr = sdpOf(ee, "callee got no INVITE of the call", func(m message) bool { return got(m) && m.CallID == s.CallID })
+	}
+	if rerr != nil {
+		rerr = fmt.Errorf("caller: %w", rerr)
+	}
+	if eerr != nil {
+		eerr = fmt.Errorf("callee: %w", eerr)
+	}
+	return s, rerr, eerr
+}
+
+// sdpOf is the SDP of the first of ms that is one, or an error of why.
+func sdpOf(ms []message, why string, is func(message) bool) (sipmsg.SDP, error) {
+	m, err := first(ms, why, is)
 	if err != nil {
-		got, err1 := first(ee, "callee got no INVITE", func(m message) bool { return !m.sent && m.IsRequest && m.Method == "INVITE" })
-		if err1 == nil {
-			s.CallID = got.CallID
-			s.Callee, err1 = sipmsg.ParseSDP(got.Body)
+		return sipmsg.SDP{}, err
+	}
+	return sipmsg.ParseSDP(m.Body)
+}
+
+// onlyCall is the Call-ID of those of ms that are, or "" unless it is one.
+func onlyCall(ms []message, are func(message) bool) string {
+	var id string
+	for _, m := range ms {
+		if !are(m) {
+			continue
 		}
-		return s, errors.Join(err, err1)
+		if id != "" && m.CallID != id {
+			return ""
+		}
+		id = m.CallID
 	}
-	s.CallID = invite.CallID
-	ok, err := first(er, "caller got no 200 to its INVITE", func(m message) bool {
-		return !m.sent && m.CallID == s.CallID && m.Status == 200 && m.CSeqMethod == "INVITE"
-	})
-	if err == nil {
-		s.Caller, err = sipmsg.ParseSDP(ok.Body)
-	}
-	if err != nil {
-		err = fmt.Errorf("caller: %w", err)
-	}
-	got, err1 := first(ee, "callee got no INVITE of the call", func(m message) bool {
-		return !m.sent && m.CallID == s.CallID && m.IsRequest && m.Method == "INVITE"
-	})
-	if err1 == nil {
-		s.Callee, err1 = sipmsg.ParseSDP(got.Body)
-	}
-	if err1 != nil {
-		err1 = fmt.Errorf("callee: %w", err1)
-	}
-	return s, errors.Join(err, err1)
+	return id
 }
 
 // message is a SIP message in a pjsua log, which pjsua sent or got at at.
