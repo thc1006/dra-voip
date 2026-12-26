@@ -253,7 +253,7 @@ func TestD14NotBack(t *testing.T) {
 		{name: "disk, never booted again", variant: "disk", files: map[string]string{"nodes-watch.json": seenNode("b1", corev1.ConditionTrue)}, void: "not Ready in a boot after the revert"},
 		{name: "disk, never Ready again", variant: "disk", files: map[string]string{"nodes-watch.json": seenNode("b1", corev1.ConditionTrue) + seenNode("b2", corev1.ConditionFalse)},
 			void: "not Ready in a boot after the revert"},
-		{name: "disk, not Ready later", variant: "disk", files: map[string]string{"nodes-watch.json": rebooted() + seenNode("b2", corev1.ConditionUnknown)}, void: "the Node was not Ready at"},
+		{name: "disk, not Ready for a while", variant: "disk", files: map[string]string{"nodes-watch.json": rebooted() + seenNode("b2", corev1.ConditionUnknown) + seenNode("b2", corev1.ConditionTrue)}, void: "the Node was not Ready at"},
 		{name: "disk, no image", variant: "disk", files: map[string]string{"image-nodes.txt": "other\n"}, void: "its image was not seen"},
 		{name: "disk, the wait's end not marked", variant: "disk", files: map[string]string{"marks.tsv": "revert\t950.0\nnode-ready\t1000.0\n"}, void: "was not marked"},
 		{name: "disk, relay-1's containers not read", variant: "disk", files: map[string]string{"relay-1-crictl.txt": ""}, void: "relay-1's containers there were not read"},
@@ -271,6 +271,10 @@ func TestD14NotBack(t *testing.T) {
 		{name: "disk, registered in the wait", variant: "disk", files: map[string]string{"node-after.log": registered("b2", 1250, `{"attempt":1}`)}, void: "did not see that it registered at 1970-01-01T00:20:50Z"},
 		{name: "disk, runs with kubelet's error for a log", variant: "disk",
 			files: map[string]string{"node-pods.json": running, "node-after.log": "unable to retrieve container logs for containerd://c1"}, void: "is not known: node-after.log: kubelet did not read all of the log"},
+		{name: "disk, registered in a second new boot", variant: "disk", files: map[string]string{"nodes-watch.json": rebooted() + seenNode("b3", corev1.ConditionTrue),
+			"node-after.log": registered("b3", 1250, `{"attempt":1}`)}, void: "did not see that it registered at 1970-01-01T00:20:50Z"},
+		{name: "disk, the boot ID from before cut", variant: "disk", files: map[string]string{"nodes-watch.json": seenNode("b1", corev1.ConditionTrue) + seenNode("b2", corev1.ConditionTrue),
+			"boot-before.txt": "b"}, void: "not Ready in a boot after the revert"},
 		{name: "disk, its log cut", variant: "disk", files: map[string]string{"node-after.log": registered("b2", 1250, `{"attempt":1}`)[:40]}, void: "whether it registered is not known"},
 		{name: "disk, its log cut in the prefix", variant: "disk", files: map[string]string{"node-after.log": "dravoip-ev"}, void: "whether it registered is not known"},
 		{name: "disk, registered after the wait", variant: "disk", files: map[string]string{"node-after.log": registered("b2", 1251, `{"attempt":1}`)}},
@@ -532,8 +536,8 @@ func TestNoNewGrantSnapshot(t *testing.T) {
 	}
 }
 
-// Without the time of the revert a release counts only in the boot in which
-// the Node was Ready again, or when dra-voip-node came back.
+// Without the time of the revert a release or a grant counts only in a boot
+// that the watch saw begin, or when dra-voip-node came back.
 func TestD14ReleasedNoRevertTime(t *testing.T) {
 	const pods = `{"items":[{"status":{"containerStatuses":[{"state":{"running":{"startedAt":"2026-12-25T10:00:00Z"}}}]}}]}`
 	b1, b2 := seenNode("b1", corev1.ConditionTrue), seenNode("b2", corev1.ConditionTrue)
@@ -546,9 +550,12 @@ func TestD14ReleasedNoRevertTime(t *testing.T) {
 		{"the new boot", "b2", "b1\n", b1 + b2, false, "FAIL"},
 		{"the boot before", "b1", "b1\n", b1 + b2, false, "INVALID"},
 		{"a boot before the snapshot", "b0", "b1\n", b1 + b2, false, "INVALID"},
-		{"not Ready in the new boot", "b2", "b1\n", b1 + seenNode("b2", corev1.ConditionFalse), false, "INVALID"},
-		{"no boot ID in the event", "", "b1\n", b1, false, "INVALID"},
+		{"not Ready in the new boot", "b2", "b1\n", b1 + seenNode("b2", corev1.ConditionFalse), false, "FAIL"},
+		{"the first of two new boots, not Ready", "b2", "b1\n", b1 + seenNode("b2", corev1.ConditionFalse) + seenNode("b3", corev1.ConditionTrue), false, "FAIL"},
+		{"the second of two new boots", "b3", "b1\n", b1 + b2 + seenNode("b3", corev1.ConditionTrue), false, "FAIL"},
+		{"no boot ID in the event or in a Node version", "", "b1\n", b1 + seenNode("", corev1.ConditionTrue) + b2, false, "INVALID"},
 		{"boot-before.txt cut", "b1", "b", b1 + b2, false, "INVALID"},
+		{"boot-before.txt without a boot ID", "b1", "\n", b1 + b2, false, "INVALID"},
 		{"no boot-before.txt", "b2", "", b2, false, "INVALID"},
 	} {
 		for _, marked := range []string{"", "node-ready\t1000.0\nwait-end\t1250.0\n"} {
@@ -568,6 +575,10 @@ func TestD14ReleasedNoRevertTime(t *testing.T) {
 			s := fmt.Sprint(obs)
 			if err != nil || verdict(obs) != tt.want || strings.Contains(s, "recorded no events") || strings.Contains(s, "shows nothing of the container") {
 				t.Errorf("%s, marks.tsv %q: %s, %v, want %s", tt.name, marked, s, err, tt.want)
+			}
+			edit(t, dir, "node-after.log", fmt.Sprintf(`dravoip-event {"seq":1,"bootID":%q,"kind":"authorize-result","data":{"claim":"c1","result":"OK"}}`+"\n", tt.boot))
+			if obs, err := D14(dir); err != nil || verdict(obs) != tt.want {
+				t.Errorf("%s, marks.tsv %q and a grant: %v, %v, want %s", tt.name, marked, obs, err, tt.want)
 			}
 			edit(t, dir, "slices-watch.json", untainted)
 			if obs, err := D14(dir); err != nil || verdict(obs) != "FAIL" {
@@ -911,22 +922,18 @@ func TestD14NewTxn(t *testing.T) {
 	}
 }
 
-// Without the time of the revert the log may be from before the snapshot,
-// so a grant in it is not judged.
+// Without the time of the revert and a watch of the Node the log may be from
+// before the snapshot, so a grant in it is not judged.
 func TestD14NoRevertTime(t *testing.T) {
-	for _, back := range []bool{true, false} {
-		for _, marked := range []string{"", "node-ready\t1000.0\nwait-end\t1250.0\n"} {
-			dir := writeLab(t, "disk")
-			if !back {
-				edit(t, dir, "node-back", "")
-			}
-			edit(t, dir, "marks.tsv", marked)
-			edit(t, dir, "node-after.log", `dravoip-event {"seq":1,"bootID":"b0","kind":"prepare-result","data":{"claim":"c0","cdiID":"dra.voip/relay=c0"}}`+"\n"+
-				`dravoip-event {"seq":2,"bootID":"b0","kind":"block-state","data":{"block":"b1","to":"Quarantined"}}`+"\n")
-			obs, err := D14(dir)
-			if err != nil || obs[len(obs)-1].Kind != "d14-no-new-grant" || obs[len(obs)-1].Result != "void" || verdict(obs) != "INVALID" {
-				t.Errorf("back %t, marks.tsv %q: %v, %v, want INVALID with d14-no-new-grant void", back, marked, obs, err)
-			}
+	for _, marked := range []string{"", "node-ready\t1000.0\nwait-end\t1250.0\n"} {
+		dir := writeLab(t, "disk")
+		edit(t, dir, "node-back", "")
+		edit(t, dir, "marks.tsv", marked)
+		edit(t, dir, "node-after.log", `dravoip-event {"seq":1,"bootID":"b0","kind":"prepare-result","data":{"claim":"c0","cdiID":"dra.voip/relay=c0"}}`+"\n"+
+			`dravoip-event {"seq":2,"bootID":"b0","kind":"block-state","data":{"block":"b1","to":"Quarantined"}}`+"\n")
+		obs, err := D14(dir)
+		if err != nil || obs[len(obs)-1].Kind != "d14-no-new-grant" || obs[len(obs)-1].Result != "void" || verdict(obs) != "INVALID" {
+			t.Errorf("marks.tsv %q: %v, %v, want INVALID with d14-no-new-grant void", marked, obs, err)
 		}
 	}
 }

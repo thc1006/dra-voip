@@ -244,18 +244,28 @@ func nodeLog(dir, name string) (log []byte, record []events.Event, err error) {
 	return log, record, err
 }
 
-// beforeRevert returns the boot ID from before the revert of a disk run in
-// dir. err says why the events from before the revert cannot be told.
+// bootBefore returns the boot ID from before the revert of a disk run in
+// dir, "" when boot-before.txt does not have it whole.
+func bootBefore(dir string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "boot-before.txt"))
+	if boot, whole := strings.CutSuffix(string(b), "\n"); whole {
+		return boot, err
+	}
+	return "", err
+}
+
+// beforeRevert returns bootBefore's boot ID. err says why the events from
+// before the revert cannot be told.
 func beforeRevert(dir string) (string, error) {
-	boot, err := os.ReadFile(filepath.Join(dir, "boot-before.txt"))
-	if err == nil && !bytes.HasSuffix(boot, []byte("\n")) {
-		err = errors.New("boot-before.txt is not whole")
+	boot, err := bootBefore(dir)
+	if err == nil && boot == "" {
+		err = errors.New("boot-before.txt does not have a whole boot ID")
 	}
 	m, markErr := marks(filepath.Join(dir, "marks.tsv"))
 	if markErr == nil && m["revert"].IsZero() {
 		markErr = errors.New("marks.tsv does not have the time of the revert")
 	}
-	return strings.TrimSpace(string(boot)), errors.Join(err, markErr)
+	return boot, errors.Join(err, markErr)
 }
 
 // grants lists the grants in record: a Grant CAS that took effect, a
@@ -381,8 +391,8 @@ func maybeRan(r *g1.Recovery, pods []corev1.Pod, revert, end time.Time) string {
 // (r.Record) are read after the wait and have to agree with what it saw.
 // After a disk revert kubelet may give the log of a container from before
 // the snapshot, so the events and starts before the revert are left out.
-// When the time of the revert is not known, only the events of the new boot
-// are kept.
+// When the time of the revert is not known, only the events of the boots
+// that the watch of the Node saw begin are kept.
 func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 	var pods corev1.PodList
 	if err := readJSON(filepath.Join(dir, "node-pods.json"), &pods); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -393,28 +403,33 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 		return err
 	}
 	var m map[string]time.Time
-	again := -1
+	again, later := -1, map[string]bool{} // the boots after boot-before.txt's
 	if variant == "disk" {
 		if m, err = marks(filepath.Join(dir, "marks.tsv")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		revert, boot := m["revert"], ""
 		if ret != nil {
-			b, err := os.ReadFile(filepath.Join(dir, "boot-before.txt"))
+			before, err := bootBefore(dir)
 			if err != nil {
 				return err
 			}
-			before, whole := strings.CutSuffix(string(b), "\n")
-			again = slices.IndexFunc(ret.Nodes, func(n corev1.Node) bool { return n.Status.NodeInfo.BootID != before && isReady(n) })
-			if whole && again >= 0 {
-				boot = ret.Nodes[again].Status.NodeInfo.BootID
+			for i, n := range ret.Nodes {
+				boot := n.Status.NodeInfo.BootID
+				if before == "" || boot == "" || boot == before {
+					continue
+				}
+				later[boot] = true
+				if again < 0 && isReady(n) {
+					again = i
+				}
 			}
 		}
+		revert := m["revert"]
 		old := func(e events.Event) bool { return time.Unix(0, e.Realtime).Before(revert) }
 		if revert.IsZero() {
 			r.Unread = "marks.tsv does not have the time of the revert"
-			// A boot that is not boot-before.txt's may be from before the snapshot.
-			old = func(e events.Event) bool { return boot == "" || e.BootID != boot }
+			// A boot that the watch did not see may be from before the snapshot.
+			old = func(e events.Event) bool { return !later[e.BootID] }
 		}
 		n := len(r.Record)
 		r.Record = slices.DeleteFunc(r.Record, old)
@@ -453,7 +468,7 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 	}
 	for _, e := range r.Record {
 		var d struct{ Error json.RawMessage }
-		if at := time.Unix(0, e.Realtime); e.Kind == "register-result" && e.BootID == ret.Nodes[0].Status.NodeInfo.BootID &&
+		if at := time.Unix(0, e.Realtime); e.Kind == "register-result" && later[e.BootID] &&
 			json.Unmarshal(e.Data, &d) == nil && d.Error == nil && !at.After(end) {
 			ret.Lacks = append(ret.Lacks, fmt.Sprintf("the wait did not see that it registered at %s", at.UTC().Format(time.RFC3339)))
 			break
@@ -562,9 +577,7 @@ func d14State(dir, variant string) ([]g1.Observation, error) {
 		record, boot := r.Record, ""
 		var unknown error
 		if variant == "disk" {
-			if boot, unknown = beforeRevert(dir); unknown != nil {
-				record = nil // a grant in it may be from before the revert
-			}
+			boot, unknown = beforeRevert(dir)
 		}
 		grant := newTxn(NoGrantBack(record, boot, errors.Join(logErr, unknown)), granted.Status.TxnID, after.Status.TxnID)
 		rows := []g1.Observation{g1.Away(r), g1.FailClosed(r)}
