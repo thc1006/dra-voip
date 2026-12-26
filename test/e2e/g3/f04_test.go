@@ -30,7 +30,7 @@ import (
 // moved is dra-voip-node's event line of block b1 going from one state to
 // another at second s.
 func moved(s int, from, to string) string {
-	return fmt.Sprintf(`dravoip-event {"seq":%d,"realtime":%d,"kind":"block-state","data":{"block":"b1","from":%q,"to":%q}}`+"\n", s, s*1e9, from, to)
+	return fmt.Sprintf(`dravoip-event {"seq":%d,"boottime":%d,"realtime":%d,"kind":"block-state","data":{"block":"b1","from":%q,"to":%q}}`+"\n", s, s*1e9, s*1e9, from, to)
 }
 
 // writeF04 writes the files of a run of f04.sh in which b1 cooled from
@@ -75,6 +75,9 @@ func TestF04(t *testing.T) {
 			log: moved(131, "Cooling", "Available") + moved(140, "Serving", "Quarantined") + moved(150, "Quarantined", "Available"), want: "void"},
 		{name: "not counted", after: "3", log: moved(131, "Cooling", "Quarantined"), want: "void"},
 		{name: "left Cooling before the injection", after: "103", log: moved(104, "Cooling", "Quarantined"), want: "void"},
+		{name: "offered before the injection", after: "103", log: moved(104, "Cooling", "Available"), want: "fail"},
+		{name: "offered after 28 s, not counted", after: "3", log: moved(128, "Cooling", "Available"), want: "fail"},
+		{name: "offered after 29 s, not counted", after: "3", log: moved(129, "Cooling", "Available"), want: "void"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -173,7 +176,7 @@ func TestF04NotCounted(t *testing.T) {
 	}{
 		{"seen, then Available", "3", "100", moved(131, "Cooling", "Available"), "fail"},
 		{"seen, still Cooling", "3", "100", "", "fail"},
-		{"seen, not Cooling", "3", "100", moved(104, "Cooling", "Available"), "void"},
+		{"seen, not Cooling", "3", "100", moved(104, "Cooling", "Quarantined"), "void"},
 		{"seen, the counter smaller", "0", "100", moved(131, "Cooling", "Available"), "void"},
 		{"seen and counted", "103", "100", moved(131, "Cooling", "Quarantined"), "holds"},
 		{"not seen", "3", "0", moved(131, "Cooling", "Available"), "void"},
