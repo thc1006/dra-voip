@@ -35,6 +35,7 @@ cat >"$tmp/helm" <<EOS
 #!/usr/bin/env bash
 echo "\$*" >"$tmp/log"
 cp "\$2/values.yaml" "$tmp/values"
+cp "\$2/Chart.yaml" "$tmp/chart"
 EOS
 chmod +x "$tmp/helm"
 
@@ -65,6 +66,21 @@ check "images: only the three values change" [ "$(diff "$values" "$tmp/values" |
 >   executor: \"$executor\"" ]
 check "images: none left empty" [ -z "$(sed -n '/^images:$/,/^$/p' "$tmp/values" | grep ': ""$')" ]
 check "images: the chart itself unchanged" grep -qx '  node: ""' "$values"
+
+check "images: version and appVersion as in the chart" [ "$(grep -E '^(version|appVersion):' "$tmp/chart")" == "$(grep -E '^(version|appVersion):' "$root/deployments/helm/dra-voip/Chart.yaml")" ]
+
+app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' "$root/deployments/helm/dra-voip/Chart.yaml")
+run "$version-rc.2" "$tmp/images.txt"
+check "release candidate: exit 0" [ "$rc" -eq 0 ]
+check "release candidate: version and appVersion get -rc.2" [ "$(grep -E '^(version|appVersion):' "$tmp/chart")" == "version: $version-rc.2
+appVersion: \"$app-rc.2\"" ]
+check "release candidate: the chart itself unchanged" grep -qx "version: $version" "$root/deployments/helm/dra-voip/Chart.yaml"
+
+for v in "" "-rc.1" "$version-rc.x" "$version-rcx1" "$version-rc." "$version-rc.01" "$version-beta.1" "$version.1" "9.9.9-rc.0"; do
+  run "$v" "$tmp/images.txt"
+  check "version $v: exit 1" [ "$rc" -eq 1 ]
+  check "version $v: no package" [ ! -e "$tmp/log" ]
+done
 
 run 9.9.9 "$tmp/images.txt"
 check "other version: exit 1" [ "$rc" -eq 1 ]
