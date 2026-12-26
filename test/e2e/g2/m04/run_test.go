@@ -522,6 +522,21 @@ func TestJudge(t *testing.T) {
 		{name: "A not recorded", change: unrecorded, result: Invalid, reason: "m04-precondition: "},
 		{name: "A outside block 1", change: func(t *testing.T, dir string) { records(t, dir, "before", outside) },
 			result: Fail, reason: "m04-carried: "},
+		{name: "A outside block 1, which was not alone before the addition", change: func(t *testing.T, dir string) {
+			records(t, dir, "before", outside)
+			records(t, dir, "before", func(eo *v1alpha1.EndpointOwnership) {
+				eo.Spec.Blocks = append(eo.Spec.Blocks, v1alpha1.BlockEntry{Name: "b9"})
+			})
+		}, result: Fail, reason: "m04-carried: ", more: true},
+		{name: "a block 1 that was not alone before the addition", change: func(t *testing.T, dir string) {
+			records(t, dir, "before", func(eo *v1alpha1.EndpointOwnership) {
+				eo.Spec.Blocks = append(eo.Spec.Blocks, v1alpha1.BlockEntry{Name: "b9"})
+			})
+		}, result: Invalid, reason: "m04-precondition: "},
+		{name: "A outside block 1 of a relay-1 that is Starting", change: func(t *testing.T, dir string) {
+			records(t, dir, "before", outside)
+			edit(t, dir, "before/relayepoch-1.json", func(s string) string { return strings.Replace(s, `"Registrable"`, `"Starting"`, 1) })
+		}, result: Fail, reason: "m04-carried: ", more: true},
 		{name: "A not recorded and its callee heard its own tone", change: func(t *testing.T, dir string) {
 			deaf(t, dir)
 			unrecorded(t, dir)
