@@ -85,6 +85,35 @@ func (s secondCall) failed() error {
 	return nil
 }
 
+// Unprepared is the verdict of r, the run of M20's stop-relay in dir, when
+// it ended before its second call was answered, so that no relay was
+// stopped, or nil.
+func Unprepared(dir string, r runjson.Run) *runjson.Verdict {
+	if !itemOf(r).apart() {
+		return nil
+	}
+	s, err := readSecondCall(dir)
+	if err != nil || len(s.Tries) == 0 || s.ToTag != "" {
+		return nil
+	}
+	if err = s.failed(); err == nil {
+		err = fmt.Errorf("the run ended after try %d of the second call, before it was answered", len(s.Tries))
+	}
+	return &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: []runjson.Reason{runjson.Reason(judge.ExecutionPremise.Reason(err.Error()))}}
+}
+
+func readSecondCall(dir string) (secondCall, error) {
+	var s secondCall
+	b, err := os.ReadFile(filepath.Join(dir, secondCallFile))
+	if err == nil {
+		err = json.Unmarshal(b, &s)
+	}
+	if err != nil {
+		return s, fmt.Errorf("the tries of the second call: %w", err)
+	}
+	return s, nil
+}
+
 // placeApart places the second call of the run in dir with place until its
 // relay is not first's, and gives up each other try n with drop. It keeps
 // each try in secondCallFile as it is placed, and returns them.
@@ -256,13 +285,9 @@ func secondCallJudgment(dir string, r runjson.Run) runjson.Judgment {
 }
 
 func checkSecondCall(dir string, r runjson.Run) error {
-	var s secondCall
-	b, err := os.ReadFile(filepath.Join(dir, secondCallFile))
-	if err == nil {
-		err = json.Unmarshal(b, &s)
-	}
+	s, err := readSecondCall(dir)
 	if err != nil {
-		return fmt.Errorf("the tries of the second call: %w", err)
+		return err
 	}
 	t, ok, err := runTopology(dir)
 	if !ok || err != nil {
