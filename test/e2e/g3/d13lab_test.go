@@ -403,6 +403,7 @@ func TestD13LabWatchEnded(t *testing.T) {
 // A TERM to the run's process group reaches g0run faults once, from
 // finish, which waits for it.
 func TestD13LabGroupTerm(t *testing.T) {
+	t.Parallel()
 	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_GROUP_TERM=1")
 	want := []string{"g0run got a signal", "g0run exits"}
 	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
@@ -413,8 +414,10 @@ func TestD13LabGroupTerm(t *testing.T) {
 // An INT, TERM or HUP that comes after g0run faults starts and before cut
 // holds its pid still reaches g0run once, from finish.
 func TestD13LabTermBeforeCut(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []string{"INT", "TERM", "HUP"} {
 		t.Run(sig, func(t *testing.T) {
+			t.Parallel()
 			_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_G0RUN_WAITS=1", signalAtCut(t, sig))
 			want := []string{"g0run got a signal", "g0run exits"}
 			if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
@@ -427,6 +430,7 @@ func TestD13LabTermBeforeCut(t *testing.T) {
 // finish run by a subshell does nothing; g0run faults gets its one signal
 // from the driver's own finish.
 func TestD13LabSubshellFinish(t *testing.T) {
+	t.Parallel()
 	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_G0RUN_WAITS=1", finishInSubshell(t))
 	want := []string{"g0run got a signal", "g0run exits"}
 	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
@@ -438,6 +442,7 @@ func TestD13LabSubshellFinish(t *testing.T) {
 // finish stops the watches, do not keep finish from stopping g0run
 // faults.
 func TestD13LabTermInFinish(t *testing.T) {
+	t.Parallel()
 	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_G0RUN_WAITS=1", atCommand(t, `-n ${cut:-} && $BASHPID != "$$"`, "kill -TERM $$"))
 	want := []string{"g0run got a signal", "g0run exits"}
 	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 || !labfake.InOrder(calls, want) {
@@ -448,6 +453,7 @@ func TestD13LabTermInFinish(t *testing.T) {
 // A watch-whole that touch cannot write does not keep finish from
 // stopping g0run faults.
 func TestD13LabTouchFails(t *testing.T) {
+	t.Parallel()
 	_, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_G0RUN_WAITS=1", "FAKE_TOUCH_FAILS=1", signalAtCut(t, "TERM"))
 	if n := strings.Count(calls, "g0run got a signal"); err == nil || n != 1 {
 		t.Errorf("d13lab.sh with watch-whole unwritable: error %v, g0run got %d signals, calls\n%s\nwant an error and one signal", err, n, calls)
