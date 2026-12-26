@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"net/netip"
 	"os"
@@ -216,7 +217,7 @@ func TestRunKindPair(t *testing.T) {
 		args := append([]string{"kind", "-network", "dravoip-sipcase", "-subnet", "10.89.0.0/24", "-kamailio", "10.89.0.4",
 			"-sipua", bin, "-out", out, "-a", script, "-limit", "1s"}, tc.flags...)
 		var stderr strings.Builder
-		if code := run(t.Context(), args, &stderr); code != 0 {
+		if code := run(t.Context(), args, io.Discard, &stderr); code != 0 {
 			t.Errorf("%q: exit %d, %q; want 0", tc.flags, code, stderr.String())
 			continue
 		}
@@ -309,9 +310,11 @@ func TestUsage(t *testing.T) {
 		{q, 2},
 		{slices.Concat(q[:4], []string{"10.89.0.11"}, q[5:], []string{"ngquery"}), 2},
 		{slices.Concat(q[:6], []string{""}, q[7:], []string{"ngquery"}), 2},
+		{[]string{"judge", "-oracle", "x", "ng13", "out"}, 2},
+		{[]string{"judge", "-oracle", "x", "-env", "g0b", "m99", "out"}, 2},
 	} {
 		var stderr strings.Builder
-		if code := run(t.Context(), c.args, &stderr); code != c.code {
+		if code := run(t.Context(), c.args, io.Discard, &stderr); code != c.code {
 			t.Errorf("%q: exit %d, %q; want %d", c.args, code, stderr.String(), c.code)
 		}
 	}

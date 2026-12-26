@@ -83,6 +83,8 @@ func reached(lines []SIPLine, cseq uint32) bool {
 	return slices.ContainsFunc(lines, func(l SIPLine) bool { return !l.Sent && l.Status == 0 && l.Method == "INVITE" && l.CSeq == cseq })
 }
 
+var errNoBYE = errors.New("no BYE")
+
 // byeFirst returns an error unless the first BYE, CANCEL, 408 or 481 of
 // a UA's lines is a BYE it sent, as sent says, no earlier than end.
 func byeFirst(lines []SIPLine, sent bool, end time.Time) error {
@@ -91,7 +93,7 @@ func byeFirst(lines []SIPLine, sent bool, end time.Time) error {
 	})
 	switch {
 	case i < 0:
-		return errors.New("no BYE")
+		return errNoBYE
 	case lines[i].Status != 0 || lines[i].Method != "BYE" || lines[i].Sent != sent:
 		return fmt.Errorf("%q (%d %s) came first", lines[i].Start, lines[i].CSeq, lines[i].Method)
 	case lines[i].At.Before(end):
