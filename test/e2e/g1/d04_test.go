@@ -82,7 +82,22 @@ func TestFilesFirst(t *testing.T) {
 		{"files and intent hashes missing while paused", func(f *Faulted) { f.Paused.Files, f.Paused.Grants["u"] = nil, state.Intent{} }, []r{"holds", "holds", "void"}},
 		{"fault point not hit", func(f *Faulted) { f.Hits = 0 }, []r{"void", "void", "void"}},
 		{"never paused", func(f *Faulted) { f.Pauses = 0 }, []r{"void", "void", "void"}},
-		{"an event lost", func(f *Faulted) { f.Record[1].Seq = 3 }, []r{"void", "void", "void"}},
+		{"an event lost", func(f *Faulted) { f.Record[1].Seq = 3 }, []r{"void", "void", "holds"}},
+		{"first Prepare succeeded, then an event lost", func(f *Faulted) {
+			f.Record[0].Data = f.Record[1].Data
+			f.Record[1].Seq = 3
+		}, []r{"fail", "void", "holds"}},
+		{"first Prepare lost", func(f *Faulted) { f.Record = f.Record[1:] }, []r{"void", "void", "holds"}},
+		{"second Prepare lost", func(f *Faulted) {
+			f.Record[1] = events.Event{Seq: 3, Kind: "register", Data: []byte(`{}`)}
+		}, []r{"void", "void", "holds"}},
+		{"an event lost, then prepared as another claim", func(f *Faulted) {
+			f.Record[1] = events.Event{Seq: 3, Kind: "prepare-result", Data: []byte(`{"claim":"u","cdiID":"v"}`)}
+		}, []r{"void", "fail", "holds"}},
+		{"an event lost, config missing at the commit", func(f *Faulted) {
+			f.Record[1].Seq = 3
+			delete(f.Paused.Files, "/var/lib/dra-voip/claims/u/endpoint.json")
+		}, []r{"void", "void", "fail"}},
 	} {
 		f := faulted()
 		tc.change(&f)
