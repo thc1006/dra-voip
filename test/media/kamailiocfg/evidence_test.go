@@ -686,23 +686,27 @@ func (k *g2) state(call string, want int) (state, sends int) {
 	return state, sends
 }
 
-// rounds waits until the rtimer route has begun n more rounds, by evt now,
-// for up to 10 s a round.
+// round is the number of delete rounds begun.
+func (k *g2) round() int {
+	k.t.Helper()
+	got := rpcStructs(k.kamcmd("pv.shvGet", "delround"))
+	if len(got) != 1 {
+		k.t.Fatalf("pv.shvGet delround: %v, want one value", got)
+	}
+	n, err := strconv.Atoi(got[0]["value"])
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	return n
+}
+
+// rounds waits until n more delete rounds have begun, for up to 10 s a
+// round.
 func (k *g2) rounds(n int) {
 	k.t.Helper()
-	// Empty before the first round writes it.
-	now := func() string {
-		for _, e := range rpcStructs(k.kamcmd("htable.dump", "evt")) {
-			if e["name"] == "now" {
-				return e["value"]
-			}
-		}
-		return ""
-	}
-	last := now()
-	for ; n > 0; n-- {
-		if !eventually(func() bool { v := now(); moved := v != last; last = v; return moved }) {
-			k.t.Fatalf("evt now stayed %s for 10 s", last)
+	for last := k.round(); n > 0; n-- {
+		if !eventually(func() bool { r := k.round(); moved := r != last; last = r; return moved }) {
+			k.t.Fatalf("no delete round began in 10 s after round %d", last)
 		}
 	}
 }
@@ -1104,34 +1108,55 @@ func TestG2EvidenceCounterGone(t *testing.T) {
 	}
 }
 
-// Each round of the rtimer route writes when it ran, in monotonic ns and
-// wall-clock s, for the executor's read of evt.
+// evt now, monotonic ns and wall-clock s, moves on each second, apart from
+// the delete rounds.
 func TestG2EvidenceNow(t *testing.T) {
-	k := startG2(t, "")
-	now := regexp.MustCompile(`^([0-9]+):[0-9]+$`)
-	first := 0
-	moved := eventually(func() bool {
+	m := newNGModel(t)
+	k := startG2(t, m.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	form := regexp.MustCompile(`^([0-9]+):[0-9]+$`)
+	// now is evt now in ns, or 0 before the first write.
+	now := func() int {
 		got := rpcStructs(k.kamcmd("htable.dump", "evt"))
 		i := slices.IndexFunc(got, func(e map[string]string) bool { return e["name"] == "now" })
 		if i < 0 {
-			return false
+			return 0
 		}
-		m := now.FindStringSubmatch(got[i]["value"])
-		if m == nil {
+		f := form.FindStringSubmatch(got[i]["value"])
+		if f == nil {
 			t.Fatalf("evt now is %q, want <ns>:<s>", got[i]["value"])
 		}
-		ns, err := strconv.Atoi(m[1])
+		ns, err := strconv.Atoi(f[1])
 		if err != nil {
 			t.Fatal(err)
 		}
-		if first != 0 && ns > first {
-			return true
-		}
-		first = ns
-		return false
-	})
-	if !moved {
-		t.Fatalf("evt now did not move on in 10 s; first %d", first)
+		return ns
+	}
+	if !eventually(func() bool { return now() > 0 }) {
+		t.Fatal("no evt now in 10 s")
+	}
+
+	u := newUA(t, "callee", answerSDP)
+	var calls []*call
+	for i := range 3 {
+		calls = append(calls, k.dial(fmt.Sprintf("now-held-%d", i), offer, u))
+		u.next(t, "ACK")
+	}
+	for len(m.got) > 0 {
+		<-m.got
+	}
+	// Makes one delete round last 13.5 s.
+	m.hold("now-held-", 4500*time.Millisecond)
+	for _, c := range calls {
+		c.send("BYE", "")
+	}
+	m.next(t, "delete", "now-held-")
+	round, first := k.round(), now()
+	if !eventually(func() bool { return now()-first > int(1500*time.Millisecond) }) {
+		t.Errorf("evt now went from %d to %d in 10 s of one delete round, want over 1.5 s more", first, now())
+	}
+	if r := k.round(); r != round {
+		t.Errorf("delete round %d began, not only round %d: no result", r, round)
 	}
 }
 
