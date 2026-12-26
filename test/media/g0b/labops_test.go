@@ -381,6 +381,21 @@ func TestLabOpsG2Images(t *testing.T) {
 	}
 }
 
+// Of two relays on one worker, the one without a Pod is reported.
+func TestRunPodsOneWorker(t *testing.T) {
+	f := newLabFake(t)
+	f.answer = func(_ string, argv []string) (string, error, bool) {
+		return `{"items":[{"metadata":{"name":"relay-1","namespace":"voip-ns1","uid":"r1"}}]}`, nil, strings.HasSuffix(strings.Join(argv, " "), "get pods -A -o json")
+	}
+	d := testDeps(t, f)
+	d.G2 = true
+	d.Topology.Relays = []topology.Relay{{Host: topology.Host{Name: "relay-1"}, PodUID: "r1"}, {Host: topology.Host{Name: "relay-1-set-1101"}, PodUID: "r3"}}
+	pods, bad := labOps{d}.runPods(t.Context())
+	if len(pods) != 1 || !slices.Equal(bad, []string{"no Pod of relay relay-1-set-1101"}) {
+		t.Errorf("runPods() = %d Pods, problems %q; want relay-1's Pod and no Pod of relay-1-set-1101", len(pods), bad)
+	}
+}
+
 // On the G2 path an item's run keeps the topology with the relay of the
 // call's offer, whatever set the run gave the caller.
 func TestLabOpsChooseRelay(t *testing.T) {

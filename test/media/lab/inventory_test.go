@@ -149,13 +149,13 @@ func TestHostOf(t *testing.T) {
 	l := G0b()
 	for name, vm := range map[string]string{
 		"kamailio": "cp", "relay-1": "worker-a", "relay-2": "worker-b",
-		"ua-a": "ua-1", "ua-c": "ua-1", "ua-b": "ua-2", "ua-d": "ua-2",
+		"ua-a": "ua-1", "ua-c": "ua-1", "ua-b": "ua-2", "ua-d": "ua-2", "relay-1-set-1101": "worker-a",
 	} {
 		if v, err := l.HostOf(name); err != nil || v.Name != vm {
 			t.Errorf("HostOf(%q) = %s, %v; want %s", name, v.Name, err, vm)
 		}
 	}
-	for _, name := range []string{"ua-e", "injector"} {
+	for _, name := range []string{"ua-e", "injector", "relay-3-set-1101"} {
 		if v, err := l.HostOf(name); err == nil {
 			t.Errorf("HostOf(%q) = %s, want an error", name, v.Name)
 		}

@@ -182,9 +182,11 @@ var hostOf = map[string]string{
 	"ua-a": "ua-1", "ua-c": "ua-1", "ua-b": "ua-2", "ua-d": "ua-2",
 }
 
-// HostOf returns the VM that runs the topology host topologyName.
+// HostOf returns the VM that runs the topology host topologyName, whose
+// name may end with a relay's set, as g2.Relays names it.
 func (l Lab) HostOf(topologyName string) (VM, error) {
-	vm, ok := hostOf[topologyName]
+	name, _, _ := strings.Cut(topologyName, "-set-")
+	vm, ok := hostOf[name]
 	if !ok {
 		return VM{}, fmt.Errorf("no lab VM runs %q", topologyName)
 	}
