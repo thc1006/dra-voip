@@ -32,6 +32,23 @@ import (
 
 const pairRunID = "20261225T040000Z-ab12"
 
+// pairG2 is a -g2 directory of a chart whose one relay, relay-1, has the
+// media ports 20000 to 20007.
+func pairG2(t *testing.T) string {
+	t.Helper()
+	g2 := t.TempDir()
+	for name, body := range map[string]string{
+		"endpointownerships.json": `{"items": [{"spec": {"blocks": [{"name": "b1", "advertisedIP": "10.77.0.11", "mediaFirst": 20000,
+			"mediaLast": 20007, "gateIngress": {"port": 16500}, "kamailioSetID": 1001}]}}]}`,
+		"relayepochs.json": `{"items": [{"spec": {"block": "b1"}}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(g2, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return g2
+}
+
 func TestLabPair(t *testing.T) {
 	old := runPair
 	t.Cleanup(func() { runPair = old })
@@ -45,16 +62,7 @@ func TestLabPair(t *testing.T) {
 		return fail
 	}
 	t.Setenv("HOME", t.TempDir())
-	g2 := t.TempDir()
-	for name, body := range map[string]string{
-		"endpointownerships.json": `{"items": [{"spec": {"blocks": [{"name": "b1", "advertisedIP": "10.77.0.11", "mediaFirst": 20000,
-			"mediaLast": 20007, "gateIngress": {"port": 16500}, "kamailioSetID": 1001}]}}]}`,
-		"relayepochs.json": `{"items": [{"spec": {"block": "b1"}}]}`,
-	} {
-		if err := os.WriteFile(filepath.Join(g2, name), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	g2 := pairG2(t)
 	args := []string{"lab-pair", "-g2", g2, "-state", t.TempDir(), "-out", "o", "-run-id", pairRunID, "-hold", "90s"}
 	call := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
 	for _, tc := range []struct {
