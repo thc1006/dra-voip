@@ -63,20 +63,24 @@ func TestBaselineRunNotReadyBeforeRound(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		listErrs int
-		change   func(a *fakeAPI)
+		change   func(tn *testNode)
 	}{
-		{"list fails", 1 << 30, func(*fakeAPI) {}},
-		{"two records", 1, func(a *fakeAPI) {
+		{"list fails", 1 << 30, func(*testNode) {}},
+		// The first start of a boot writes its bootNonce to the record.
+		{"own record not written", 1, func(tn *testNode) {
+			tn.BootID, tn.api.statusErrs = otherUID, 1<<30
+		}},
+		{"two records", 1, func(tn *testNode) {
 			second := testEO()
 			second.Name = "lab.10.77.0.12"
-			a.others = []*v1alpha1.EndpointOwnership{&second}
+			tn.api.others = []*v1alpha1.EndpointOwnership{&second}
 		}},
 		// Another machine now owns the record, and its block does not parse.
-		{"record not refused", 1, func(a *fakeAPI) {
-			moved := a.eo.DeepCopy()
+		{"record not refused", 1, func(tn *testNode) {
+			moved := tn.api.eo.DeepCopy()
 			moved.Spec.Owners = append(moved.Spec.Owners, v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2})
 			moved.Spec.Blocks[0].Name = "ep-000000000000000000000000"
-			a.eo, a.others = v1alpha1.EndpointOwnership{}, []*v1alpha1.EndpointOwnership{moved}
+			tn.api.eo, tn.api.others = v1alpha1.EndpointOwnership{}, []*v1alpha1.EndpointOwnership{moved}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -91,7 +95,7 @@ func TestBaselineRunNotReadyBeforeRound(t *testing.T) {
 			}
 			tn.api.mu.Lock()
 			tn.api.lists, tn.api.listErrs = 0, tc.listErrs
-			tc.change(&tn.api)
+			tc.change(tn)
 			tn.api.mu.Unlock()
 			r = startRunIn(t, tn, dir)
 			// The third list starts after the second round ended.
@@ -110,7 +114,7 @@ func TestBaselineRunNotReadyBeforeRound(t *testing.T) {
 				t.Fatalf("/readyz %d after a failed round, want 503", got)
 			}
 			tn.api.mu.Lock()
-			tn.api.listErrs, tn.api.others = 0, nil
+			tn.api.listErrs, tn.api.statusErrs, tn.api.others = 0, 0, nil
 			tn.api.mu.Unlock()
 			r.waitReadyz(t, http.StatusOK, publishWait)
 		})
