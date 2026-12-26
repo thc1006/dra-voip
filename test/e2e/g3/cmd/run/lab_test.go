@@ -448,7 +448,7 @@ func TestLabRecordG2(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		kamailio  reads
-		fail      string // a kubectl call that fails
+		fail      string // a kubectl call that fails, or the second get pods -A
 		probeExit int    // after SIGTERM
 		sshFail   string // an ssh command that fails
 		badUID    bool   // three more RelayEpochs on worker-a have claim UIDs with ;id
@@ -462,6 +462,9 @@ func TestLabRecordG2(t *testing.T) {
 		{"two Kamailio Pods after the logs", reads{pod("u1", 0), pod("u1", 0) + "," + pod("u2", 0), "u1 0 c1 -\n\n"}, "", 0, "", false, false},
 		{"restart counts not written", reads{pod("u1", 0), pod("u1", 0), ""}, "", 0, "", false, false},
 		{"failed read", once, "get controlterms", 0, "", false, false},
+		{"failed read of the Events", once, "get events -n kamailio", 0, "", false, false},
+		{"failed read of the Pods", once, "second get pods -A", 0, "", false, false},
+		{"failed read of a relay's log", once, "logs -n voip-ns1 relay-1 -c relay", 0, "", false, false},
 		{"failed probe", once, "", 1, "", false, false},
 		{"failed journal read", once, "", 0, "ng.journal", false, false},
 		{"failed state.db copy", once, "", 0, "cat /var/lib/dra-voip/state.db", false, false},
@@ -477,6 +480,11 @@ func TestLabRecordG2(t *testing.T) {
 				// As long as a UID.
 				epochs += `, {"spec": {"node": "worker-a", "claimUID": "` + uid[:31] + `;id$("}}`
 			}
+			// relay-1's container ran, relay-2's never did, and relay-3's is
+			// on the VM that does not answer.
+			relay := `{"metadata": {"namespace": "voip-ns1", "name": "relay-%d"}, "spec": {"nodeName": "worker-%s"},
+"status": {"containerStatuses": [{"name": "relay"%s}]}}`
+			relays := fmt.Sprintf(relay+","+relay+","+relay, 1, "a", `, "containerID": "c1"`, 2, "a", "", 3, "b", `, "containerID": "c3"`)
 			kubectl := "case \"$*\" in\n"
 			if tc.fail != "" {
 				kubectl += `*"` + tc.fail + `"*) exit 1 ;;` + "\n"
@@ -498,6 +506,10 @@ func TestLabRecordG2(t *testing.T) {
 *"-c executor") echo executor ;;
 *"get pods -n kamailio"*) if [ "$(grep -c "get pods -n kamailio" "$LAB_STATE/calls")" = 1 ]; then echo '{"items": [` + tc.kamailio.before + `]}'
   else echo '{"items": [` + tc.kamailio.after + `]}'; fi ;;
+*"get events -n kamailio"*) echo events ;;
+*"get pods -A -o json"*) [ "` + tc.fail + `$(grep -c "get pods -A" "$LAB_STATE/calls")" != "second get pods -A2" ] || exit 1
+  echo '{"items": [` + relays + `]}' ;;
+*"-n voip-ns1 relay-1 -c relay") echo relay-1 ;;
 *"get relayepochs"*) echo '{"items": [` + epochs + `]}' ;;
 *"get setauthorities"*) echo sets ;;
 *"get controlterms"*) echo terms ;;
@@ -557,6 +569,13 @@ esac
 				"state-worker-a.db":                       "db", "state-worker-a.db.sha256": sum + "\n",
 				"clock/probe-cp.txt": "host\nfinal\n", "clock/probe-worker-a.txt": "host\nfinal\n",
 				"clock/probe-ua-1.txt": "host\nfinal\n", "clock/probe-ua-2.txt": "host\nfinal\n",
+				"events.json": "events\n", "logs/relay-voip-ns1-relay-1.log": "relay-1\n",
+			}
+			switch tc.fail {
+			case "get events -n kamailio":
+				delete(want, "events.json")
+			case "second get pods -A", "logs -n voip-ns1 relay-1 -c relay":
+				delete(want, "logs/relay-voip-ns1-relay-1.log")
 			}
 			if strings.HasPrefix(tc.kamailio.counts, "u1 1") {
 				want["logs/kamailio-previous.log"] = "previous\n"
@@ -586,7 +605,8 @@ esac
 					t.Errorf("record/g2/%s is %q (%v), want %q", f, got, err, w)
 				}
 			}
-			for _, f := range []string{"logs/kamailio-previous.log", "journal-worker-b-u2.ng.journal", "clock/probe-cp.txt", "clock/probe-worker-b.txt", "state-worker-b.db"} {
+			for _, f := range []string{"logs/kamailio-previous.log", "journal-worker-b-u2.ng.journal", "clock/probe-cp.txt", "clock/probe-worker-b.txt", "state-worker-b.db",
+				"logs/relay-voip-ns1-relay-2.log", "logs/relay-voip-ns1-relay-3.log"} {
 				if _, err := os.Stat(filepath.Join(g2, f)); want[f] == "" && err == nil {
 					t.Errorf("record/g2/%s is there", f)
 				}
