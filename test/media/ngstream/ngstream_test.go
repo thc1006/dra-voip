@@ -17,6 +17,7 @@ limitations under the License.
 package ngstream
 
 import (
+	"errors"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -131,15 +132,32 @@ func TestSplitErrors(t *testing.T) {
 		name string
 		segs []capture.TCP
 		want string
+		// msgs are the cookies of all directions.
+		msgs []string
 	}{
-		{"gap", []capture.TCP{seg(1, 100, ping), seg(2, 100+n+8, offer)}, "8 bytes before sequence " + strconv.Itoa(int(100+n+8))},
+		{"gap", []capture.TCP{seg(1, 100, ping), seg(2, 100+n+8, offer)}, "8 bytes before sequence " + strconv.Itoa(int(100+n+8)), []string{"-1@1ms", "-2@2ms"}},
+		{"gap, then the middle of a message", []capture.TCP{seg(1, 100, ping), seg(2, 200, offer[10:]), seg(3, 200+uint32(len(offer[10:])), offer)},
+			"bytes before sequence 200", []string{"-1@1ms", "-2@3ms"}},
+		{"half a message, then a gap", []capture.TCP{seg(1, 100, ping), seg(2, 100+n, offer[:10]), seg(3, 200, offer)},
+			"bytes before sequence 200", []string{"-1@1ms", "-2@3ms"}},
+		// The sender had no ACK for the ping and sends it again.
+		{"gap, then bytes from before it", []capture.TCP{seg(1, 100, ping), seg(2, 100+n+8, offer), seg(3, 100, ping)},
+			"8 bytes before sequence " + strconv.Itoa(int(100+n+8)), []string{"-1@1ms", "-2@2ms"}},
 		// A dropped reply is missed bytes too, though no payload follows it.
-		{"FIN past the bytes seen", []capture.TCP{seg(1, 100, ping), flags(seg(2, 100+n+28, ""), "FIN")}, "28 bytes before sequence " + strconv.Itoa(int(100+n+28))},
-		{"ACK past the bytes seen", []capture.TCP{seg(1, 100, ping), seg(2, 100+n+28, "")}, "28 bytes before sequence " + strconv.Itoa(int(100+n+28))},
-		{"before the start", []capture.TCP{seg(1, 200, ping), seg(2, 150, offer)}, "before the stream's start at 200"},
+		{"FIN past the bytes seen", []capture.TCP{seg(1, 100, ping), flags(seg(2, 100+n+28, ""), "FIN")}, "28 bytes before sequence " + strconv.Itoa(int(100+n+28)), []string{"-1@1ms"}},
+		{"ACK past the bytes seen", []capture.TCP{seg(1, 100, ping), seg(2, 100+n+28, "")}, "28 bytes before sequence " + strconv.Itoa(int(100+n+28)), []string{"-1@1ms"}},
+		{"before the start", []capture.TCP{seg(1, 200, ping), seg(2, 150, offer)}, "before the stream's start at 200", []string{"-1@1ms"}},
 	} {
-		if _, err := Split(tc.segs, GateCookie); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: Split = %v, want %q", tc.name, err, tc.want)
+		ds, err := Split(tc.segs, GateCookie)
+		if !errors.Is(err, ErrMissed) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Split = %v, want ErrMissed and %q", tc.name, err, tc.want)
+		}
+		var got []string
+		for _, d := range ds {
+			got = append(got, cookies(d)...)
+		}
+		if !slices.Equal(got, tc.msgs) {
+			t.Errorf("%s: messages %q, want %q", tc.name, got, tc.msgs)
 		}
 	}
 }

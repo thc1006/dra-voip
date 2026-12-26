@@ -88,8 +88,10 @@ func TestM11(t *testing.T) {
 			r.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: "worker-a", Block: "b1"}}}
 		}},
 		{"new call after the close", "FAIL", "first offer of c9 went to RTPengine under cookie e-9", newOffer("c9", "e-9")},
+		{"first offer lost", "INVALID", "the capture missed bytes", func(r *Raced) { newOffer("c9", "e-9")(r); r.BackendErr = ngstream.ErrMissed }},
 		{"X after the close", "FAIL", "first offer of x1", func(r *Raced) { r.Closed.sent = 6 }},
 		{"closed before the reply", "FAIL", "before RTPengine's reply", func(r *Raced) { r.Closed.At = ms(230) }},
+		{"closed before the reply, a packet missed", "INVALID", "the capture missed bytes", func(r *Raced) { r.Closed.At, r.BackendErr = ms(230), ngstream.ErrMissed }},
 		{"closed in the reply's millisecond", "PASS", "", func(r *Raced) {
 			r.Backend[1].Messages[0].At = ms(240).Add(600 * time.Microsecond)
 			r.Closed.At = ms(240)
@@ -116,6 +118,12 @@ func TestM11(t *testing.T) {
 		{"other command", "FAIL", "sent RTPengine start recording", func(r *Raced) { r.Backend[0].Messages[2].Value["command"] = "start recording" }},
 		{"load limit", "FAIL", "load limit", func(r *Raced) {
 			r.Backend[1].Messages[0].Value["error-reason"] = "Parallel session limit reached (load limit)"
+		}},
+		{"other command, a packet missed", "FAIL", "sent RTPengine start recording", func(r *Raced) {
+			r.Backend[0].Messages[2].Value["command"], r.BackendErr = "start recording", errors.New("1 missed")
+		}},
+		{"load limit, a packet missed", "FAIL", "load limit", func(r *Raced) {
+			r.Backend[1].Messages[0].Value["error-reason"], r.BackendErr = "Parallel session limit reached (load limit)", errors.New("1 missed")
 		}},
 		{"session limit", "FAIL", "--max-sessions=10", func(r *Raced) { r.Argv = append(r.Argv, "--max-sessions=10") }},
 		{"CLI listener", "FAIL", "--listen-cli=127.0.0.1:9900", func(r *Raced) { r.Argv = append(r.Argv, "--listen-cli=127.0.0.1:9900") }},
@@ -175,6 +183,14 @@ func TestM11KindRun(t *testing.T) {
 		return write(name+".stderr", fmt.Sprintf("tcpdump: listening on any\n%d packets captured\n%d packets received by filter\n%d packets dropped by kernel\n",
 			captured, captured+dropped, dropped))
 	}
+	// closedAs makes R's admission closed line one that breaks the rule, and
+	// cuts the last 3 bytes of backend.pcap.
+	closedAs := func(from, to string) func(string) error {
+		return func(dir string) error {
+			rewrite(t, filepath.Join(dir, "relay-R.log"), from, to)
+			return os.Truncate(filepath.Join(dir, "backend.pcap"), 26817)
+		}
+	}
 	for _, tc := range []struct {
 		name           string
 		mod            func(dir string) error
@@ -192,6 +208,8 @@ func TestM11KindRun(t *testing.T) {
 		{"gate.pcap lost its last record", counted("gate.pcap", 7, 0), "m11-held void", "m11-one-point holds"},
 		{"no backend.pcap", remove("backend.pcap"), "m11-held void", "m11-one-point holds"},
 		{"backend.pcap dropped packets", counted("backend.pcap", 139, 2), "m11-held void", "m11-one-point holds"},
+		{"new call after the close, backend.pcap cut", closedAs("sent=1 ", "sent=0 "), "m11-held void", "m11-one-point fail"},
+		{"closed before the reply, backend.pcap cut", closedAs("at=2026-12-21T21:10:15.180651Z", "at=2026-12-21T21:10:15.090000Z"), "m11-held void", "m11-one-point fail"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := kindRun(t, "m11")

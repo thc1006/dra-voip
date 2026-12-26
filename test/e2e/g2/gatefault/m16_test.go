@@ -18,6 +18,7 @@ package gatefault
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -117,6 +118,9 @@ func TestM16(t *testing.T) {
 		{"no termination record", "FAIL", "does not end in a termination record", func(l *Lost) { l.Journal = l.Journal[:3] }},
 		{"container not ended", "FAIL", "R's relay container did not end", func(l *Lost) { l.Relay.State.Terminated = nil }},
 		{"ended late", "FAIL", "more than 6s after", func(l *Lost) { l.Relay.State.Terminated.FinishedAt = metav1.NewTime(t0.Add(7 * time.Second)) }},
+		{"ended late, a packet missed", "FAIL", "more than 6s after", func(l *Lost) {
+			l.Relay.State.Terminated.FinishedAt, l.BackendErr = metav1.NewTime(t0.Add(7*time.Second)), errors.New("1 missed")
+		}},
 		{"no unknown", "FAIL", "Unknown for x1: false", func(l *Lost) { l.Journal[1].Kind = journal.NotSent }},
 		{"reply journaled", "FAIL", "Reply for x1: true", func(l *Lost) { l.Journal[1].Kind = journal.Reply }},
 		{"tombstone cleared", "FAIL", "TombstoneClear for x1: true", func(l *Lost) { l.Journal[2].Kind = journal.TombstoneClear }},

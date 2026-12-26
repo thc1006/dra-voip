@@ -142,8 +142,9 @@ func TestCountedBackend(t *testing.T) {
 }
 
 // Without the frame of the gate's second command, but with a count that
-// fits, the bytes missing inside the connection are the error.
-func TestCountedBackendGap(t *testing.T) {
+// fits, the bytes missing inside the connection are the error, beside the
+// messages before and after them.
+func TestBackendGap(t *testing.T) {
 	dir := kindRun(t, "m11")
 	name := filepath.Join(dir, "backend.pcap")
 	b, err := os.ReadFile(name)
@@ -165,8 +166,22 @@ func TestCountedBackendGap(t *testing.T) {
 		t.Fatal(err)
 	}
 	rewrite(t, name+".stderr", "139 packets captured", "138 packets captured")
-	if dirs, err := countedBackend(dir); err == nil || len(dirs) != 0 {
-		t.Errorf("countedBackend = %d directions, %v; want none and an error", len(dirs), err)
+	for name, read := range map[string]func(string) ([]ngstream.Direction, error){"ReadBackend": ReadBackend, "countedBackend": countedBackend} {
+		dirs, err := read(dir)
+		if err == nil {
+			t.Errorf("%s = nil error, want the missed bytes", name)
+		}
+		var sent []any
+		for _, d := range dirs {
+			for _, m := range d.Messages {
+				sent = append(sent, m.Value["command"])
+			}
+		}
+		for _, want := range []any{"offer", "delete"} {
+			if !slices.Contains(sent, want) {
+				t.Errorf("%s gives no %s, which the capture has", name, want)
+			}
+		}
 	}
 }
 

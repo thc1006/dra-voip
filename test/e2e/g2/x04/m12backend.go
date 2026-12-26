@@ -100,8 +100,8 @@ func backendRequests(dir, block string) (reqs []ngstream.Message, errs []error) 
 	for _, src := range ends {
 		segs := slices.DeleteFunc(slices.Clone(segs), func(s capture.TCP) bool { return s.Src != src })
 		for len(segs) > 0 {
-			// Split returns nothing of a connection with a hole, so what
-			// comes after the hole is read on its own.
+			// Split leaves out a segment from before the connection's start,
+			// so what comes after an error is read on its own.
 			n := sort.Search(len(segs), func(i int) bool { _, err := ngstream.Split(segs[:i+1], backendCookie); return err != nil })
 			if n < len(segs) {
 				_, err := ngstream.Split(segs[:n+1], backendCookie)

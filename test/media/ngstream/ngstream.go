@@ -44,9 +44,9 @@ type Message struct {
 }
 
 // A Direction is what one end of a TCP connection sent. Skipped counts
-// the bytes before the first whole message, when the capture started
-// inside one; Cut the bytes after the last, when the stream ended or
-// stopped decoding inside one.
+// the bytes before the first whole message, when the capture started, or
+// went on after missed bytes, inside one; Cut the bytes after the last,
+// when the stream ended or stopped decoding inside one.
 type Direction struct {
 	Src, Dst netip.AddrPort
 	Messages []Message
@@ -71,32 +71,47 @@ type stream struct {
 // Split returns the directions of the TCP connections in segs, in the
 // order of their first segments, and the messages of each with a cookie
 // that cookie matches in full. The segments must be in capture order: a
-// retransmitted byte counts once, and a byte the capture missed is an
-// error. A capture that started on an open connection, with no SYN,
-// starts at the first segment that begins a message; a segment before
-// that one is an error. A SYN after a FIN or a reset starts a new
-// direction.
+// retransmitted byte counts once. A capture that started on an open
+// connection, with no SYN, starts at the first segment that begins a
+// message. A SYN after a FIN or a reset starts a new direction, and so
+// does a segment after bytes that the capture missed, whose messages count
+// from the first segment that begins one. Missed bytes, and a segment
+// before a direction's start, are an ErrMissed, beside the directions. When
+// only an ACK shows the missed bytes, a message sent again after it counts
+// twice.
 func Split(segs []capture.TCP, cookie *regexp.Regexp) ([]Direction, error) {
 	var order []*stream
 	byEnds := map[[2]netip.AddrPort]*stream{}
+	open := func(seg capture.TCP) *stream {
+		s := &stream{d: Direction{Src: seg.Src, Dst: seg.Dst}}
+		byEnds[[2]netip.AddrPort{seg.Src, seg.Dst}] = s
+		order = append(order, s)
+		return s
+	}
+	var first error
 	for _, seg := range segs {
-		ends := [2]netip.AddrPort{seg.Src, seg.Dst}
-		s := byEnds[ends]
+		s := byEnds[[2]netip.AddrPort{seg.Src, seg.Dst}]
 		if s == nil || s.ended && seg.SYN {
-			s = &stream{d: Direction{Src: seg.Src, Dst: seg.Dst}}
-			byEnds[ends] = s
-			order = append(order, s)
+			s = open(seg)
 		}
-		if err := s.add(seg); err != nil {
-			return nil, fmt.Errorf("%v to %v: %w", seg.Src, seg.Dst, err)
+		err := s.add(seg)
+		if err != nil && int32(seg.Seq-s.first) > 0 {
+			_ = open(seg).add(seg) // a new stream misses nothing
+		}
+		if err != nil && first == nil {
+			first = fmt.Errorf("%v to %v: %w", seg.Src, seg.Dst, err)
 		}
 	}
 	out := make([]Direction, 0, len(order))
 	for _, s := range order {
 		out = append(out, s.split(cookie))
 	}
-	return out, nil
+	return out, first
 }
+
+// ErrMissed is in Split's error: the capture missed bytes, so what it has
+// may not be the first of its kind.
+var ErrMissed = errors.New("the capture missed bytes")
 
 func (s *stream) add(seg capture.TCP) error {
 	switch {
@@ -112,12 +127,12 @@ func (s *stream) add(seg capture.TCP) error {
 	}
 	// Signed, so that a stream past 2^32 compares right.
 	if int32(seg.Seq-s.first) < 0 {
-		return fmt.Errorf("a segment at sequence %d is before the stream's start at %d", seg.Seq, s.first)
+		return fmt.Errorf("%w: a segment at sequence %d is before the stream's start at %d", ErrMissed, seg.Seq, s.first)
 	}
 	p := seg.Payload
 	switch d := int32(s.next - seg.Seq); {
 	case d < 0:
-		return fmt.Errorf("%d bytes before sequence %d are not in the capture", -d, seg.Seq)
+		return fmt.Errorf("%w: %d bytes before sequence %d", ErrMissed, -d, seg.Seq)
 	case d > 0:
 		p = p[min(int(d), len(p)):]
 	}
