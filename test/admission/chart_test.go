@@ -74,6 +74,21 @@ var chartValues = []string{"--set", "witness.source=none", "--set", "managedName
 	"--set", "images.node=node@sha256:" + strings.Repeat("0", 64), "--set", "images.controller=controller@sha256:" + strings.Repeat("0", 64),
 	"--set-json", "relayContainers=" + relayContainersJSON}
 
+// createNamespaces creates the four namespaces and adminGroup's binding.
+// Without a controller manager, the Pods need their default ServiceAccount
+// made by hand.
+func createNamespaces(t *testing.T, e *env) {
+	t.Helper()
+	for _, ns := range []string{system, managed, unmanaged, kamailioNS} {
+		mustCreate(t, e.Admin(), map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": ns}})
+		mustCreate(t, e.Admin(), map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]any{"name": "default", "namespace": ns}})
+	}
+	mustCreate(t, e.Admin(), map[string]any{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
+		"metadata": map[string]any{"name": adminGroup},
+		"roleRef":  map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "cluster-admin"},
+		"subjects": []any{map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": adminGroup}}})
+}
+
 // install creates the four namespaces, adminGroup's binding and the
 // chart's CRDs and objects in e, as helm install with witness.source none
 // and args would.
@@ -88,16 +103,7 @@ func install(t *testing.T, e *env, args ...string) {
 	if err != nil {
 		t.Fatalf("helm template: %v: %s", err, stderr.Bytes())
 	}
-	// Without a controller manager, the Pods need their default
-	// ServiceAccount made by hand.
-	for _, ns := range []string{system, managed, unmanaged, kamailioNS} {
-		mustCreate(t, e.Admin(), map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": ns}})
-		mustCreate(t, e.Admin(), map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]any{"name": "default", "namespace": ns}})
-	}
-	mustCreate(t, e.Admin(), map[string]any{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
-		"metadata": map[string]any{"name": adminGroup},
-		"roleRef":  map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "cluster-admin"},
-		"subjects": []any{map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": adminGroup}}})
+	createNamespaces(t, e)
 	d := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(out), 4096)
 	var crds []string
 	for {
