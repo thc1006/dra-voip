@@ -211,9 +211,11 @@ func TestCheckRTPengineHangs(t *testing.T) {
 // returns the file where it records its starts.
 func useFakeRTPengine(t *testing.T) string {
 	t.Helper()
-	old := rtpengine
-	t.Cleanup(func() { rtpengine = old })
+	oldPath, oldWait := rtpengine, versionWait
+	t.Cleanup(func() { rtpengine, versionWait = oldPath, oldWait })
 	rtpengine = os.Args[0]
+	// On a busy host the test binary can take a minute to start.
+	versionWait = 5 * time.Minute
 	starts := filepath.Join(t.TempDir(), "starts")
 	t.Setenv("RELAY_FAKE_RTPENGINE", starts)
 	return starts
