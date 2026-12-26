@@ -71,13 +71,23 @@ func TestExec(t *testing.T) {
 		{"as it should", func(*Exec) {}, "holds", "holds", "holds"},
 		{"exec in another container", func(e *Exec) { e.ExecContainer = "c9" }, "void", "holds", "holds"},
 		{"no exec container", func(e *Exec) { e.ExecContainer = "" }, "void", "holds", "holds"},
-		{"killed process gone", func(e *Exec) { e.Alive = false }, "void", "holds", "holds"},
-		{"killed another process", func(e *Exec) { e.Killed.Comm = "voip-relay" }, "void", "void", "holds"},
+		{"killed process gone", func(e *Exec) { e.Alive = false }, "holds", "holds", "void"},
+		{"killed another process", func(e *Exec) { e.Killed.Comm = "voip-relay" }, "holds", "void", "void"},
+		{"killed another process, container still running", func(e *Exec) { runsOn(e); e.Killed.Comm = "voip-relay" }, "holds", "void", "void"},
+		{"out of Quarantined after another process was killed", func(e *Exec) {
+			add(e, "block-state", `{"block":"b1","from":"Quarantined","to":"Cleaning"}`)
+			e.Killed.Comm = "voip-relay"
+		}, "holds", "void", "fail"},
 		{"container still running", runsOn, "holds", "holds", "fail"},
-		{"container still running, killed process gone", func(e *Exec) { runsOn(e); e.Alive = false }, "void", "holds", "fail"},
+		{"container still running, killed process gone", func(e *Exec) { runsOn(e); e.Alive = false }, "holds", "holds", "fail"},
 		{"container still running, record with a gap", func(e *Exec) { runsOn(e); e.Record = e.Record[1:] }, "holds", "holds", "fail"},
 		{"container gone, not yet in the API", func(e *Exec) { runsOn(e); e.ListedAt = time.Unix(99, 0) }, "holds", "holds", "void"},
 		{"container running when the samples end early", func(e *Exec) { runsOn(e); e.SampledUntil, e.ListedAt = time.Unix(100, 0), time.Unix(100, 0) }, "holds", "holds", "void"},
+		{"rtpengine died in the exec, and a new one started after the kill", func(e *Exec) {
+			e.Alive, e.Samples = false, append(e.Samples, Process{50, 5001, "rtpengine"})
+		}, "holds", "holds", "fail"},
+		{"record cut before Quarantined", func(e *Exec) { e.Record, e.Cut = e.Record[:1], "cut" }, "holds", "holds", "void"},
+		{"record cut after Quarantined", func(e *Exec) { e.Cut = "cut" }, "holds", "holds", "void"},
 		{"relay-1 not Ready", func(e *Exec) { e.Before.Status.Conditions = nil }, "void", "holds", "holds"},
 		{"second voip-relay exited 0", func(e *Exec) { e.ExecRC, e.ExecOutput = 0, "" }, "holds", "fail", "holds"},
 		{"still running at the timeout", func(e *Exec) { e.ExecRC, e.ExecOutput = 124, "" }, "holds", "fail", "holds"},
@@ -90,6 +100,23 @@ func TestExec(t *testing.T) {
 		{"exec could not start", func(e *Exec) {
 			e.ExecOutput = `OCI runtime exec failed: exec failed: exec: "/opt/voip-relay/voip-relay": not found`
 		}, "holds", "void", "holds"},
+		{"exec killed after rtpengine died", func(e *Exec) {
+			e.Alive, e.ExecOutput = false, "execing command in container c1: command terminated with exit code 137"
+		}, "holds", "void", "void"},
+		{"exec killed on kind after rtpengine died", func(e *Exec) { e.Alive, e.ExecRC, e.ExecOutput = false, 137, "" }, "holds", "void", "void"},
+		{"exec killed after rtpengine died, past its bind", func(e *Exec) {
+			e.Alive, e.ExecRC, e.ExecOutput = false, 137, `level=INFO msg="holding an epoch" claim=c1`
+		}, "holds", "fail", "void"},
+		{"still running at the timeout, crictl's message", func(e *Exec) {
+			e.ExecRC, e.ExecOutput = 124, "execing command in container c1: signal: terminated"
+		}, "holds", "fail", "holds"},
+		{"exec killed, rtpengine alive", func(e *Exec) { e.ExecRC, e.ExecOutput = 137, "" }, "holds", "fail", "holds"},
+		{"container gone before the exec", func(e *Exec) {
+			e.ExecOutput = "execing command in container c1: container is not running"
+		}, "holds", "void", "holds"},
+		{"second voip-relay exited 1 without a word", func(e *Exec) {
+			e.ExecOutput = "execing command in container c1: command terminated with exit code 1"
+		}, "holds", "fail", "holds"},
 		{"exec not found", func(e *Exec) { e.ExecRC, e.ExecOutput = 127, "" }, "holds", "void", "holds"},
 		{"no argv to start", func(e *Exec) { e.ExecRC, e.ExecOutput = 126, "" }, "holds", "void", "holds"},
 		{"podman exec failed", func(e *Exec) { e.ExecRC, e.ExecOutput = 125, "Error: no container with name or ID" }, "holds", "void", "holds"},
@@ -110,6 +137,7 @@ func TestExec(t *testing.T) {
 		}, "holds", "holds", "fail"},
 		{"container ended 0", func(e *Exec) { e.After.Status.ContainerStatuses[0].State.Terminated.ExitCode = 0 }, "holds", "holds", "fail"},
 		{"samples end early", func(e *Exec) { e.SampledUntil = time.Unix(90, 0) }, "holds", "holds", "void"},
+		{"samples not read to their end", func(e *Exec) { e.NoSamples = "samples-relay-1.tsv: bad line" }, "holds", "void", "void"},
 		{"record with a gap", func(e *Exec) { e.Record = e.Record[1:] }, "holds", "holds", "void"},
 		{"out of Quarantined after a gap", func(e *Exec) {
 			e.Record = append(e.Record, events.Event{Seq: 9, Kind: "block-state", Data: json.RawMessage(`{"block":"b1","from":"Quarantined","to":"Cleaning"}`)})
@@ -215,5 +243,52 @@ func TestF06MissingFile(t *testing.T) {
 	delete(files, "exec.json")
 	if _, err := F06(variantDir(t, "exec", files)); err == nil || !strings.Contains(err.Error(), "exec.json") {
 		t.Errorf("F06() without exec.json = %v, want an error naming it", err)
+	}
+}
+
+// What the exec did fails the run whatever came of the kill and of the
+// files after it.
+func TestF06Hidden(t *testing.T) {
+	ranOn := func(e *Exec) { e.ExecRC, e.ExecOutput = 124, "" }
+	const samples, record = "samples-relay-1.tsv", "node-end.log"
+	for _, tc := range []struct {
+		name   string
+		change func(*Exec)
+		file   string
+		cut    string // added to file, which is left out if this is empty
+		want   runjson.VerdictValue
+	}{
+		{"as it should", func(*Exec) {}, "", "", "PASS"},
+		{"no samples", func(*Exec) {}, samples, "", "INVALID"},
+		{"cut samples", func(*Exec) {}, samples, "399 4", "INVALID"},
+		{"container still running, cut samples", runsOn, samples, "399000000000 40 100 rtpengine\n399 4", "FAIL"},
+		{"no record", func(*Exec) {}, record, "", "INVALID"},
+		{"cut record", func(*Exec) {}, record, events.Prefix + `{"seq":`, "INVALID"},
+		{"the second voip-relay ran on, and the kill hit nothing", func(e *Exec) { ranOn(e); e.Alive = false }, "", "", "FAIL"},
+		{"the second voip-relay ran on, no samples", ranOn, samples, "", "FAIL"},
+		{"the second voip-relay ran on, no record", ranOn, record, "", "FAIL"},
+		{"second rtpengine before the kill, cut samples", func(e *Exec) {
+			e.Samples = append(e.Samples, Process{41, 99, "rtpengine"})
+		}, samples, "399 4", "FAIL"},
+		{"out of Quarantined, cut record", func(e *Exec) {
+			e.Record = append(e.Record, events.Event{Seq: 3, Kind: "block-state", Data: json.RawMessage(`{"block":"b1","from":"Quarantined","to":"Cleaning"}`)})
+		}, record, events.Prefix + `{"seq":`, "FAIL"},
+	} {
+		e := execRun()
+		tc.change(&e)
+		files := execFiles(t, e)
+		if s, ok := files[tc.file].(string); ok && tc.cut != "" {
+			files[tc.file] = s + tc.cut
+		} else {
+			delete(files, tc.file)
+		}
+		obs, err := F06(variantDir(t, "exec", files))
+		if err != nil {
+			t.Fatalf("%s: F06() = %v", tc.name, err)
+		}
+		r := g1.VariantRun{Observations: obs}
+		if r.Judge(); r.Verdict.Value != tc.want {
+			t.Errorf("%s: verdict %s %v, want %s", tc.name, r.Verdict.Value, obs, tc.want)
+		}
 	}
 }
