@@ -30,10 +30,11 @@ import (
 // Action is "invite" of the Request-URI To, with Call-ID CallID if set,
 // "reinvite" with the audio direction Dir, "bye", "refuse", which
 // answers the next re-INVITE with Code after Delay, or "answer", which
-// sends the 200 to the first INVITE, held after its 180 until then. A
-// reinvite with a Code is met by a final response with that code instead
-// of a 2xx. A reinvite offers audio of payload type Payload, and video on
-// port Video if set; the UA sends PCMU in any case.
+// sends the 200 to the first INVITE, held after its 180 until then. An
+// invite or a reinvite with a Code is met by a final response with that
+// code instead of a 2xx; such an invite is the only step, as no call
+// follows it. A reinvite offers audio of payload type Payload, and video
+// on port Video if set; the UA sends PCMU in any case.
 type Step struct {
 	ID      string
 	File    string
@@ -93,6 +94,8 @@ func check(steps []Step) error {
 		return fmt.Errorf("action %q to %q", s.Action, s.To)
 	case (s.Action == "invite" || s.Action == "answer") && len(steps) > 1:
 		return fmt.Errorf("%s after step 1", s.Action)
+	case len(steps) > 1 && steps[0].Action == "invite" && steps[0].Code != 0:
+		return fmt.Errorf("%s after an invite that gets %d", s.Action, steps[0].Code)
 	case s.CallID != "" && s.Action != "invite":
 		return fmt.Errorf("Call-ID %q of action %q", s.CallID, s.Action)
 	case s.Action == "reinvite" && !slices.Contains([]string{"sendrecv", "sendonly", "recvonly", "inactive"}, s.Dir):
@@ -101,7 +104,7 @@ func check(steps []Step) error {
 		return fmt.Errorf("direction %q of action %q", s.Dir, s.Action)
 	case s.Action == "refuse" && reasons[s.Code] == "":
 		return fmt.Errorf("refusal %d", s.Code)
-	case s.Code != 0 && s.Action != "refuse" && (s.Action != "reinvite" || s.Code < 300 || s.Code > 699):
+	case s.Code != 0 && s.Action != "refuse" && (s.Action != "invite" && s.Action != "reinvite" || s.Code < 300 || s.Code > 699):
 		return fmt.Errorf("code %d of action %q", s.Code, s.Action)
 	case s.Delay < 0 || s.Delay > 0 && s.Action != "refuse":
 		return fmt.Errorf("delay %v of action %q", s.Delay, s.Action)

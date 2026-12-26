@@ -400,12 +400,14 @@ func TestInviteTimers(t *testing.T) {
 		t.Errorf("run = %v, want nil", err)
 	}
 
-	// Without any answer, Timer B ends the INVITE after 64*T1.
+	// Without any answer, Timer B ends the INVITE after 64*T1, which is not
+	// the 408 of a proxy.
+	call[0].Code = 408
 	p = startCaller(t, call, 20*time.Millisecond)
 	err := p.wait(t)
-	if got := steps(t, p.out); err == nil || err.Error() != "0 of 1 steps met" || len(got) != 1 || got[0].Result != "SIP/2.0 408 Request Timeout" ||
+	if got := steps(t, p.out); err == nil || err.Error() != "0 of 1 steps met" || len(got) != 1 || got[0].Result != "no final response" ||
 		got[0].End.Sub(got[0].Start) < 64*20*time.Millisecond {
-		t.Errorf("run = %v, steps %+v; want 0 of 1 steps met and a 408 after 1.28 s", err, got)
+		t.Errorf("run = %v, steps %+v; want 0 of 1 steps met and no final response after 1.28 s", err, got)
 	}
 }
 
@@ -652,6 +654,31 @@ func TestHoldAndResume(t *testing.T) {
 	want := "INVITE a=sendrecv,SIP/2.0 a=sendrecv,INVITE a=inactive,SIP/2.0 a=inactive,INVITE a=sendrecv,SIP/2.0 a=sendrecv"
 	if strings.Join(dirs, ",") != want {
 		t.Errorf("SDP directions %q, want %q", dirs, want)
+	}
+}
+
+func TestInviteRefused(t *testing.T) {
+	call := Step{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", Code: 486}
+	for _, tc := range []struct{ status, want string }{
+		{"486 Busy Here", ""},
+		{"487 Request Terminated", "0 of 1 steps met"},
+		{"200 OK", "0 of 1 steps met"},
+	} {
+		p := startCaller(t, []Step{call}, 0)
+		inv := p.next(t, "INVITE ", "1 INVITE")
+		p.answer(t, inv, "180 Ringing")
+		p.answer(t, inv, tc.status)
+		p.next(t, "ACK ", "1 ACK")
+		if tc.status == "200 OK" {
+			p.answer(t, p.next(t, "BYE ", "2 BYE"), "200 OK")
+		}
+		got := ""
+		if err := p.wait(t); err != nil {
+			got = err.Error()
+		}
+		if s := steps(t, p.out); got != tc.want || len(s) != 1 || s[0].Result != "SIP/2.0 "+tc.status {
+			t.Errorf("INVITE answered %s: run = %q, steps %+v; want %q and that result", tc.status, got, s, tc.want)
+		}
 	}
 }
 
