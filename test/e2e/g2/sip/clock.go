@@ -16,7 +16,11 @@ limitations under the License.
 
 package sip
 
-import "time"
+import (
+	"net/netip"
+	"slices"
+	"time"
+)
 
 // anyClock is a Run's Clock when nothing bounds it.
 const anyClock = 24 * time.Hour
@@ -28,6 +32,46 @@ var clockRecords = map[string]string{"ua-a": "clock/probe-ua-1.txt", "ua-b": "cl
 // cannot be compared, or nil.
 func (r Run) unclocked() []string {
 	return r.unread(clockRecords["ua-a"], clockRecords["ua-b"])
+}
+
+// window is the part of a call whose media is judged, by one clock. The
+// zero window is not known and has no time.
+type window struct{ from, to time.Time }
+
+func (w window) has(at time.Time) bool {
+	return !w.from.IsZero() && !at.Before(w.from) && !at.After(w.to)
+}
+
+// windows are that part by the clocks of ua-a, ua-b and the bridge capture.
+type windows struct{ a, b, bridge window }
+
+// ownWindow returns the window of a call of length by the clock of lines,
+// its messages as ua-a's sip.log would have them. ua-a got the 200 after
+// the first copy of it here and before its ACK.
+func ownWindow(lines []SIPLine, length time.Duration) window {
+	t0, _, ok := established(lines)
+	i := slices.IndexFunc(lines, func(l SIPLine) bool { return l.Sent && l.Method == "ACK" })
+	if !ok || i < 0 {
+		return window{}
+	}
+	w := window{lines[i].At.Add(time.Second), t0.Add(length - time.Second)}
+	if !w.from.Before(w.to) {
+		return window{}
+	}
+	return w
+}
+
+// ownWindows returns the windows of c, a call of length, each by the
+// messages of its own place. A broken sip.log may lack the first 200.
+func (r Run) ownWindows(c call, length time.Duration) windows {
+	w := windows{bridge: ownWindow(r.onBridge(c.ID), length)}
+	if r.Unread["ua-a/out/sip.log"] == "" {
+		w.a = ownWindow(r.A.SIP, length)
+	}
+	if r.Unread["ua-b/out/sip.log"] == "" {
+		w.b = ownWindow(peerOf(r.B.SIP), length)
+	}
+	return w
 }
 
 // ownBYE returns that ua-b got the BYE too early for a call of length by
@@ -44,4 +88,31 @@ func (r Run) ownBYE(length time.Duration) (fails, voids []string) {
 		fails = append(fails, "ua-b, by its own clock: "+err.Error())
 	}
 	return fails, voids
+}
+
+// lastSeen returns when the capture has the last packet of ps to dst, or
+// zero if it lacks that.
+func (r Run) lastSeen(ps []Packet, dst netip.AddrPort) time.Time {
+	if len(ps) == 0 {
+		return time.Time{}
+	}
+	return sent(Way{Bridge: r.Bridge}.packets(dst))[ps[len(ps)-1].id()].At
+}
+
+// sentIn returns when the sender sent the first and the last packet of in,
+// by its log out.
+func sentIn(out, in []Packet) window {
+	var w window
+	s := sent(out)
+	for _, p := range in {
+		o, ok := s[p.id()]
+		switch {
+		case !ok:
+			continue
+		case w.from.IsZero():
+			w.from = o.At
+		}
+		w.to = o.At
+	}
+	return w
 }

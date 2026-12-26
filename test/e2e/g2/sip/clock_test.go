@@ -22,6 +22,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/rtp"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
 // ua-b's own clock shows a BYE that came too early.
@@ -68,6 +73,191 @@ func TestOwnBYE(t *testing.T) {
 			m13, _ := M13(run, nil)
 			if why := fmt.Sprint(m13[0].Reasons); strings.Contains(why, own) != (tc.why == own) || !strings.Contains(why, record+": missing or empty") {
 				t.Errorf("%s without %s: m13-sip %s, want %q in it: %t, and the record", tc.name, record, why, own, tc.why == own)
+			}
+		}
+	}
+}
+
+// shift moves the times of r's bridge capture by bridge and those of
+// ua-b's logs by b.
+func shift(r *Run, bridge, b time.Duration) {
+	r.Bridge, r.B.SIP, r.B.In, r.B.Out = slices.Clone(r.Bridge), slices.Clone(r.B.SIP), slices.Clone(r.B.In), slices.Clone(r.B.Out)
+	for i := range r.Bridge {
+		r.Bridge[i].At = r.Bridge[i].At.Add(bridge)
+	}
+	for i := range r.B.SIP {
+		r.B.SIP[i].At = r.B.SIP[i].At.Add(b)
+	}
+	for _, ps := range [][]Packet{r.B.In, r.B.Out} {
+		for i := range ps {
+			ps[i].At = ps[i].At.Add(b)
+		}
+	}
+}
+
+// drop takes the datagrams that gone holds for from r's bridge capture and
+// from what its tcpdump counted.
+func drop(r *Run, gone func(u capture.UDP) bool) {
+	n := len(r.Bridge)
+	r.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), gone)
+	r.BridgeStats.Frames -= n - len(r.Bridge)
+	r.BridgeStderr = tcpdumpStderr(r.BridgeStats.Frames, r.BridgeStats.Frames, 0)
+}
+
+// The 200 in a broken sip.log may not be the first one.
+func TestOwnWindowsBroken(t *testing.T) {
+	r, c := ng13Run(t)
+	r.Unread = map[string]string{"ua-a/out/sip.log": "line 3: broken", "ua-b/out/sip.log": "line 3: broken"}
+	got := r.ownWindows(c, ng13Length)
+	if got.a != (window{}) || got.b != (window{}) {
+		t.Errorf("broken logs: windows %v and %v, want none", got.a, got.b)
+	}
+}
+
+// Without the clocks each place is judged by its own, with the same result
+// however far they are apart, and the SIP and media rows are void too.
+func TestUnclocked(t *testing.T) {
+	r, c := ng13Run(t)
+	t0 := r.A.SIP[3].At
+	// The capture's SIP is m01's, of a week before.
+	r.Bridge = slices.Clone(r.Bridge)
+	i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool {
+		return u.Dst == uaASIP && strings.HasPrefix(string(u.Payload), "SIP/2.0 200 OK")
+	})
+	late := t0.Sub(r.Bridge[i].At)
+	for i, u := range r.Bridge {
+		if _, err := sipmsg.Parse(u.Payload); err == nil && u.At.Before(t0.Add(-time.Hour)) {
+			r.Bridge[i].At = u.At.Add(late)
+		}
+	}
+	during := func(at time.Time) bool { return at.After(t0.Add(10*time.Second)) && at.Before(t0.Add(20*time.Second)) }
+	since := func(at time.Time) bool { return at.After(t0.Add(10 * time.Second)) }
+	silent := func(u *UA) {
+		u.WAV = slices.Clone(u.WAV)
+		clear(u.WAV[2*8000 : 3*8000])
+	}
+	other := func(r *Run) {
+		r.B.In = slices.Clone(r.B.In)
+		for i := range r.B.In {
+			r.B.In[i].SSRC++
+		}
+	}
+	for n, tc := range []struct {
+		name string
+		edit func(r *Run)
+		want string
+		why  string
+	}{
+		{"a good run", func(*Run) {}, "void holds void holds", ""},
+		{"a silent second in ua-a's recording", func(r *Run) { silent(&r.A) }, "void holds fail holds", ""},
+		{"a silent second in ua-b's recording", func(r *Run) { silent(&r.B) }, "void holds fail holds", ""},
+		{"the relay sends ua-b nothing for 10 s", func(r *Run) {
+			drop(r, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && during(u.At) })
+			r.B.In = slices.DeleteFunc(slices.Clone(r.B.In), func(p Packet) bool { return during(p.At) })
+		}, "void holds fail holds", "ua-a/relay-1/ua-b: in the bridge capture, no packet for 10.0"},
+		{"the relay sends ua-a nothing from 10 s on", func(r *Run) {
+			drop(r, func(u capture.UDP) bool { return u.Dst == c.Legs.Caller.RTP && since(u.At) })
+			r.A.In = slices.DeleteFunc(slices.Clone(r.A.In), func(p Packet) bool { return since(p.At) })
+		}, "void holds fail holds", "ua-b/relay-1/ua-a: no packet for 1"},
+		{"ua-a's log lacks 10 s", func(r *Run) {
+			r.A.In = slices.DeleteFunc(slices.Clone(r.A.In), func(p Packet) bool { return during(p.At) })
+		}, "void holds fail holds", "ua-b/relay-1/ua-a: no packet for 10.0"},
+		{"ua-a's log ends after 10 s", func(r *Run) {
+			r.A.In = slices.DeleteFunc(slices.Clone(r.A.In), func(p Packet) bool { return since(p.At) })
+		}, "void holds void holds", ""},
+		{"ua-a's log of what it sent ends after 10 s", func(r *Run) {
+			r.A.Out = slices.DeleteFunc(slices.Clone(r.A.Out), func(p Packet) bool { return since(p.At) })
+		}, "void holds void holds", ""},
+		{"a capture that lacks 1 s that ua-b logged", func(r *Run) {
+			drop(r, func(u capture.UDP) bool {
+				return u.Dst == c.Legs.Callee.RTP && during(u.At) && u.At.Before(t0.Add(11*time.Second))
+			})
+		}, "void holds void holds", ""},
+		{"the relay holds a packet for 2 s", func(r *Run) {
+			r.Bridge = slices.Clone(r.Bridge)
+			relayLate(r, &c, 700, 2*time.Second)
+		}, "void holds fail holds", "ua-a/relay-1/ua-b: the relay took up to 2s"},
+		{"a changed payload at ua-b after 15 s", func(r *Run) {
+			r.B.In = slices.Clone(r.B.In)
+			r.B.In[750].Sum = "x"
+		}, "void holds fail holds", "payload x"},
+		{"only other packets in ua-b's log", other, "void holds fail holds", "was never sent"},
+		{"that, and in the capture", func(r *Run) {
+			other(r)
+			r.Bridge = slices.Clone(r.Bridge)
+			for i, u := range r.Bridge {
+				if _, _, err := rtp.Parse(u.Payload); err == nil && u.Dst == c.Legs.Callee.RTP {
+					r.Bridge[i].Payload = slices.Clone(u.Payload)
+					r.Bridge[i].Payload[11]++ // of the SSRC
+				}
+			}
+		}, "void holds fail holds", "was never sent"},
+		{"no sip.log of ua-a, its log of what it got ends early, and a changed payload at ua-b", func(r *Run) {
+			r.A.SIP, r.Unread["ua-a/out/sip.log"] = nil, "missing or empty"
+			r.A.In = slices.DeleteFunc(slices.Clone(r.A.In), func(p Packet) bool { return p.At.After(t0.Add(500 * time.Millisecond)) })
+			r.B.In = slices.Clone(r.B.In)
+			r.B.In[750].Sum = "x"
+		}, "void holds fail holds", "payload x"},
+		{"media from ua-a to ua-b past the relay", func(r *Run) {
+			past := r.Bridge[slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.RelayForCaller.RTP })]
+			past.Dst = c.Legs.Callee.RTP
+			r.Bridge = append(slices.Clone(r.Bridge), past)
+			r.BridgeStats.Frames++
+			r.BridgeStderr = tcpdumpStderr(r.BridgeStats.Frames, r.BridgeStats.Frames, 0)
+		}, "void holds fail holds", "content/packets: "},
+		{"no sip.log of ua-a and no capture, a silent second in ua-b's recording", func(r *Run) {
+			r.A.SIP, r.Bridge = nil, nil
+			r.Unread["ua-a/out/sip.log"], r.Unread["capture/bridge.pcap"] = "missing or empty", "missing or empty"
+			silent(&r.B)
+		}, "void void fail void", ""},
+		{"that, and no ACK at ua-b", func(r *Run) {
+			r.A.SIP, r.Bridge = nil, nil
+			r.Unread["ua-a/out/sip.log"], r.Unread["capture/bridge.pcap"] = "missing or empty", "missing or empty"
+			silent(&r.B)
+			r.B.SIP = slices.DeleteFunc(slices.Clone(r.B.SIP), func(l SIPLine) bool { return l.Method == "ACK" })
+		}, "void void void void", ""},
+		{"ua-a got ua-b's 200 after 5 s", func(r *Run) {
+			r.B.SIP = slices.Clone(r.B.SIP)
+			r.B.SIP[2].At = r.B.SIP[2].At.Add(-5 * time.Second)
+		}, "void holds void holds", ""},
+		{"a broken sip.log of ua-b with a copy of its 200 that it sent 3 s later", func(r *Run) {
+			r.Unread["ua-b/out/sip.log"] = "line 3: broken"
+			r.B.SIP = slices.Clone(r.B.SIP)
+			r.B.SIP[2].At = r.B.SIP[2].At.Add(3 * time.Second)
+		}, "void holds void holds", ""},
+	} {
+		for j, k := range []struct {
+			record, why string
+			clock, b    time.Duration
+		}{
+			{"clock/probe-ua-1.txt", "missing or empty", anyClock, time.Hour},
+			{"clock/probe-ua-2.txt", "missing or empty", anyClock, -time.Hour},
+			{"clock/probe-ua-2.txt", "the clock may be off by 20.3ms, want at most 20ms", 21 * time.Millisecond, 0},
+		} {
+			// Two cases have each record, and M13; the others the first one.
+			if n > 1 && j > 0 {
+				continue
+			}
+			run := r
+			run.Clock, run.Unread = k.clock, map[string]string{k.record: k.why}
+			tc.edit(&run)
+			shift(&run, k.b/2, k.b)
+			obs, _ := NG13(run)
+			if got := resultsOf(obs); got != tc.want || !strings.Contains(fmt.Sprint(obs[0].Reasons, obs[2].Reasons), tc.why) {
+				t.Errorf("%s, %s: NG13 %s, want %s for %q: %.700q", tc.name, k.record, got, tc.want, tc.why, obs)
+			}
+			named := []g1.Observation{obs[0], obs[2]}
+			if n < 2 {
+				m13, _ := M13(run, nil)
+				if m13[2].Result != obs[2].Result {
+					t.Errorf("%s, %s: m13-media %s, want %s as for NG13", tc.name, k.record, m13[2].Result, obs[2].Result)
+				}
+				named = append(named, m13[0], m13[2])
+			}
+			for _, o := range named {
+				if !strings.Contains(fmt.Sprint(o.Reasons), k.record+": "+k.why) {
+					t.Errorf("%s, %s: %s %.300q, want the record named", tc.name, k.record, o.Kind, o.Reasons)
+				}
 			}
 		}
 	}

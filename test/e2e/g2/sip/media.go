@@ -149,6 +149,7 @@ type Way struct {
 	Lost         string        // why the capture is not whole, or ""
 	Bound        time.Duration // the most the relay may take, or 0 if unknown
 	held         []gap         // the planned holds, which Gaps sets
+	apart        bool          // the times of a log and the capture cannot be compared
 }
 
 // Gaps judges the gaps of more than MaxGap in what the relay sent from
@@ -179,6 +180,21 @@ func (w Way) Gaps(in []Packet, from, end, to time.Time) (fails, voids []string) 
 		}
 	}
 	return fails, voids
+}
+
+// apartGaps judges as Gaps does, when the clocks of in and the capture
+// cannot be compared, in from from to end and the capture in bridge. It
+// judges no gaps of a call with planned holds, which it could not place.
+func (w Way) apartGaps(in []Packet, from, end time.Time, bridge window) (fails, voids []string) {
+	if len(w.Holds) > 0 {
+		return nil, nil
+	}
+	w.apart = true
+	if w.Up.IsValid() && w.Down.IsValid() && !bridge.from.IsZero() {
+		fails, voids = w.relayGaps(in, bridge.from, bridge.to)
+	}
+	f, v := w.logGaps(in, from, end)
+	return append(fails, f...), append(voids, v...)
 }
 
 // sdpID tells a message with an SDP from another of the same call.
@@ -359,7 +375,7 @@ func (w Way) relayGaps(in []Packet, from, to time.Time) (fails, voids []string) 
 		}
 		missed := slices.ContainsFunc(in, func(p Packet) bool {
 			_, ok := relayed[p.id()]
-			return !ok && p.At.After(g.from) && p.At.Before(g.to)
+			return !ok && (w.apart || p.At.After(g.from) && p.At.Before(g.to))
 		})
 		switch {
 		case w.Lost != "":

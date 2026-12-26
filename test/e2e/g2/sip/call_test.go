@@ -910,7 +910,8 @@ func TestMedia(t *testing.T) {
 		scripted(&r, t0, 6)
 		bridged(&r, c.Legs)
 		tc.edit(&r, &c)
-		fails, voids, notes := r.media(c, t0.Add(time.Second), t0.Add(5*time.Second))
+		w := window{t0.Add(time.Second), t0.Add(5 * time.Second)}
+		fails, voids, notes := r.media(c, windows{w, w, w})
 		got, void, note := strings.Join(fails, "; "), strings.Join(voids, "; "), strings.Join(notes, "; ")
 		if got != tc.fails || void != tc.void || note != tc.notes {
 			t.Errorf("%s: got %q, void %q, notes %q; want %q, void %q, notes %q", tc.name, got, void, note, tc.fails, tc.void, tc.notes)
