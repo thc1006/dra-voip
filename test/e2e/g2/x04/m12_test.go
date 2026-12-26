@@ -32,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+	"github.com/thc1006/dra-voip/test/media/capture"
 )
 
 // writeRun writes a run directory of M12's driver with the node's event
@@ -172,7 +173,6 @@ func TestJudgeM12BadFiles(t *testing.T) {
 		{"handover not JSON", "handover.json", "{"},
 		{"handover without block", "handover.json", `{"new": "c", "call": "call-c"}`},
 		{"handover without claim", "handover.json", `{"block": "b-1", "call": "call-c"}`},
-		{"handover without call", "handover.json", `{"block": "b-1", "new": "c"}`},
 		{"handover without A's claim", "handover.json", `{"block": "b-1", "new": "c", "call": "call-c", "oldEpoch": "e"}`},
 		{"handover without A's epoch", "handover.json", `{"block": "b-1", "new": "c", "call": "call-c", "old": "a"}`},
 	} {
@@ -190,6 +190,58 @@ func TestJudgeM12BadFiles(t *testing.T) {
 				t.Errorf("JudgeM12() = %+v, %v; want an error", obs, err)
 			}
 		})
+	}
+}
+
+// TestJudgeM12NoCall has a driver that stopped before it wrote call c's
+// Call-ID. Another call that C's gate took is a violation then too.
+func TestJudgeM12NoCall(t *testing.T) {
+	kinds := []string{"x04-topology", "x04-order", "m12-journal-clean", "m12-replay-sent", "m12-refused", "m12-backend-clean", "m12-c-unaffected"}
+	epoch := func(e string) string {
+		return fmt.Sprintf(`{"type": "ADDED", "object": {"spec": {"claimUID": "c", "epoch": %q}}}`+"\n", e)
+	}
+	ofC := func(msgs ...string) []capture.TCP {
+		segs := backendConn(40000, 26400, ngOf(epochA+"-1", "offer", "call-a"))
+		return append(segs, backendConn(40002, 26400, append([]string{ngOf(epochC+"-1", "offer", "call-c")}, msgs...)...)...)
+	}
+	ofA := []journal.Record{{Kind: journal.Request, ID: "a1", CallID: "call-a", FromTag: "f"}}
+	sent, _ := json.Marshal(map[string][]byte{"sent": []byte(ngOf(epochA+"-9", "delete", "call-a"))})
+	for _, tc := range []struct {
+		name, replies, epochs, fail string
+		segs                        []capture.TCP
+		ng                          []journal.Record
+	}{
+		{"nothing wrong", "", "", "", ofC(ngOf(epochC+"-2", "delete", "call-c")), callC},
+		{"a delete accepted", replies("d6:result2:oke", "delete"), "", "m12-refused", ofC(), callC},
+		{"a's gate sends after C's", "", "", "m12-backend-clean", append(ofC(), backendConn(40006, 26400, ngOf(epochA+"-3", "offer", "call-a"))...), callC},
+		{"a's delete sent on without a reply", string(sent) + "\n", "", "m12-backend-clean", ofC(ngOf(epochC+"-2", "delete", "call-a")), callC},
+		{"only a's delete sent on", string(sent) + "\n", "", "m12-backend-clean", backendConn(40002, 26400, ngOf(epochC+"-2", "delete", "call-a")), callC},
+		{"a's call too in C's journal", "", "", "m12-journal-clean", ofC(), append(slices.Clone(callC), ofA...)},
+		{"only a's replayed call in C's journal", string(sent) + "\n", "", "m12-journal-clean", ofC(), ofA},
+		{"two epochs of C", "", epoch("e2"), "m12-c-unaffected", ofC(), callC},
+	} {
+		dir := writeRun(t, nil, tc.ng)
+		for name, content := range map[string]string{
+			"handover.json":               fmt.Sprintf(`{"block": "b-1", "new": "c", "old": %q, "oldEpoch": %q}`, claimA, epochA),
+			"replies.jsonl":               replies(refusal(claimA, epochA), "offer", "answer", "delete") + tc.replies,
+			"watch-relayepochs.json":      epoch("e1") + tc.epochs,
+			"endpointownerships.json":     `{"items": [{"spec": {"blocks": [{"name": "b-1", "relayBackend": {"port": 26400}}]}}]}`,
+			"capture/relay-worker-a.json": wholeStop,
+		} {
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, name): content})
+		}
+		writeTCP(t, filepath.Join(dir, "capture", "relay-worker-a.pcap"), tc.segs, false)
+		obs, err := JudgeM12(dir)
+		if err != nil || len(obs) != len(kinds) {
+			t.Errorf("JudgeM12() with %s = %+v, %v; want %d rows", tc.name, obs, err, len(kinds))
+			continue
+		}
+		for i, o := range obs {
+			lacks := slices.Contains([]string{"m12-journal-clean", "m12-backend-clean", "m12-c-unaffected"}, o.Kind)
+			if o.Kind != kinds[i] || (o.Result == "fail") != (o.Kind == tc.fail) || lacks && !strings.Contains(fmt.Sprint(o.Reasons), noCall) {
+				t.Errorf("JudgeM12() with %s has the row %+v; want %s, and a fail only of %q", tc.name, o, kinds[i], tc.fail)
+			}
+		}
 	}
 }
 

@@ -45,8 +45,12 @@ const afterReplay = 5 * time.Second
 // an ACK, so its SDP stands too. Over the whole run C has one RelayEpoch
 // epoch and one container of its relay. A capture with holes voids, and so
 // does a watch that stopped early. So does cut, why rs may not be all.
+// Without call, only C's relay is judged.
 func callUnaffected(dir string, h Handover, call string, rs []replay, cut []string) g1.Observation {
 	fails, voids := sameRelay(dir, h.New)
+	if call == "" {
+		return g1.NewObservation("m12-c-unaffected", fails, append(voids, noCall))
+	}
 	f, v, err := replayWindow(dir, call, rs)
 	if err != nil {
 		v = append(v, fmt.Sprintf("call c is not judged: %v", g0a.MaskText(dir, err.Error())))
