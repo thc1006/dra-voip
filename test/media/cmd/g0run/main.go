@@ -17,14 +17,15 @@ limitations under the License.
 // Command g0run runs the G0a media smoke call on rootless podman and
 // measures the NG requests of a finished one; see package cli. g0run lab
 // m01 runs M01 on the lab, g0run lab variant an item of the G0b
-// baseline, g0run suite runs a G0 baseline suite, g0run judge judges one
-// G0a or G0b run, g0run calibrate makes a candidate oracle from a calibration
-// suite, g0run faults injects G3's faults on the lab bridge, g0run fence
-// fences a lab worker and records it, and g0run apiserver stops and
-// starts the API server on cp. g0run vad runs the G0a call with VAD on,
-// g0run send-gaps measures the gaps between each sender's packets to
-// relay-1 in a G0a run, and g0run reuse runs calls on relay-1 until one
-// gets a port that an earlier call's sender still sends to.
+// baseline, g0run lab-pair a call there whose callee goes on sending,
+// g0run suite runs a G0 baseline suite, g0run judge judges one G0a or G0b
+// run, g0run calibrate makes a candidate oracle from a calibration suite,
+// g0run faults injects G3's faults on the lab bridge, g0run fence fences a
+// lab worker and records it, and g0run apiserver stops and starts the API
+// server on cp. g0run vad runs the G0a call with VAD on, g0run send-gaps
+// measures the gaps between each sender's packets to relay-1 in a G0a run,
+// and g0run reuse runs calls on relay-1 until one gets a port that an
+// earlier call's sender still sends to.
 package main
 
 import (
@@ -39,6 +40,9 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "lab" {
 		return labMain(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "lab-pair" {
+		return labPairMain(args[1:], stderr)
 	}
 	if len(args) > 0 && args[0] == "calibrate" {
 		return calibrateMain(args[1:], stderr)
