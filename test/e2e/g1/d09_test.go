@@ -148,6 +148,8 @@ func TestOnePublisherUpgrade(t *testing.T) {
 		return map[string][]time.Time{"new": {end.Add(time.Duration(ms) * time.Millisecond)}}
 	}
 	running, ended, created := pod("old", false), pod("old", true), pod("new", false)
+	killed := pod("old", true) // kubelet starts its container again
+	killed.Status.ContainerStatuses[0].State.Terminated.FinishedAt = metav1.NewTime(end.Add(-time.Minute))
 	for _, c := range []struct {
 		name      string
 		pods      []corev1.Pod
@@ -158,6 +160,10 @@ func TestOnePublisherUpgrade(t *testing.T) {
 		{"created after the old one ended", []corev1.Pod{running, ended, created}, nil, true, "holds"},
 		{"beside it, registered after", []corev1.Pod{running, created, ended}, at(1800), true, "holds"},
 		{"beside it, registered before it finished", []corev1.Pod{running, created, ended}, at(-500), true, "fail"},
+		{"the old one ran again, registered before its last end", []corev1.Pod{running, killed, running, created, ended}, at(-5000), true, "fail"},
+		{"the old one ran again, its last end not seen", []corev1.Pod{running, killed, running, created}, at(1800), true, "void"},
+		{"registered before an end, then the old one ran again", []corev1.Pod{running, created, killed, running}, at(-61000), true, "fail"},
+		{"registered before the end, watch broke", []corev1.Pod{running, created, ended}, at(-500), false, "fail"},
 		{"beside it, refused", []corev1.Pod{running, created, ended}, map[string][]time.Time{"new": nil}, true, "holds"},
 		{"registered in that second", []corev1.Pod{running, created, ended}, at(400), true, "void"},
 		{"beside it, logs not read", []corev1.Pod{running, created, ended}, nil, true, "void"},
