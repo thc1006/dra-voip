@@ -47,16 +47,16 @@ var staleReasons = []string{"DuplicateIdentity", "LocalStateStale"}
 
 // StaleReason judges d14-stale-reason: each block of node's record has a
 // BlockQuarantine that before did not list, and each such one is for row
-// 10 or 13.
-func StaleReason(node string, blocks []string, before, after []v1alpha1.BlockQuarantine) g1.Observation {
+// 10 or 13. wrong lists those that are for another.
+func StaleReason(node string, blocks []string, before, after []v1alpha1.BlockQuarantine) (o g1.Observation, wrong []string) {
 	if len(blocks) == 0 {
-		return g1.NewObservation("d14-stale-reason", nil, []string{"the record has no blocks"})
+		return g1.NewObservation("d14-stale-reason", nil, []string{"the record has no blocks"}), nil
 	}
 	old := map[string]bool{}
 	for _, q := range before {
 		old[q.Name] = true
 	}
-	var fails []string
+	var missing []string
 	for _, b := range blocks {
 		found := false
 		for _, q := range after {
@@ -65,14 +65,14 @@ func StaleReason(node string, blocks []string, before, after []v1alpha1.BlockQua
 			}
 			found = true
 			if !slices.Contains(staleReasons, q.Spec.Reason) {
-				fails = append(fails, fmt.Sprintf("BlockQuarantine %s of %s has reason %q", q.Name, b, q.Spec.Reason))
+				wrong = append(wrong, fmt.Sprintf("BlockQuarantine %s of %s has reason %q", q.Name, b, q.Spec.Reason))
 			}
 		}
 		if !found {
-			fails = append(fails, fmt.Sprintf("%s on %s has no new BlockQuarantine", b, node))
+			missing = append(missing, fmt.Sprintf("%s on %s has no new BlockQuarantine", b, node))
 		}
 	}
-	return g1.NewObservation("d14-stale-reason", fails, nil)
+	return g1.NewObservation("d14-stale-reason", slices.Concat(wrong, missing), nil), wrong
 }
 
 // memoryPoints are the fault points D14's memory variants pause at.
@@ -517,6 +517,8 @@ func D14(dir string) ([]g1.Observation, error) {
 // first by RelayGone. Once the worker's state is older than the record, a
 // block released or granted fails the run whatever its setup. In a memory
 // variant whose Prepare did not pause, only a new txnID shows such a grant.
+// A BlockQuarantine for a wrong reason fails it when the copy was taken
+// before the grant.
 func d14State(dir, variant string) ([]g1.Observation, error) {
 	point, memory := memoryPoints[variant]
 	var obs []g1.Observation
@@ -572,7 +574,7 @@ func d14State(dir, variant string) ([]g1.Observation, error) {
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	r.Whole = err == nil && len(r.Slices) > 0
 	r.Killed, r.Relay = g1.Killed(relay)
-	stale := StaleReason(node, r.Blocks, before.Items, quarantines.Items)
+	stale, wrong := StaleReason(node, r.Blocks, before.Items, quarantines.Items)
 	if !memory {
 		record, boot := r.Record, ""
 		var unknown error
@@ -583,7 +585,12 @@ func d14State(dir, variant string) ([]g1.Observation, error) {
 		rows := []g1.Observation{g1.Away(r), g1.FailClosed(r)}
 		if granted.Status.Generation > copied.Status.Generation {
 			rows = g1.JudgeRecovery(r, g1.Exit{})
-			rows[0] = besideFail(rows[0], "d07-setup", []g1.Observation{grant})
+			sure := []g1.Observation{grant}
+			if r.Setup == "" {
+				// A copy from after the grant may rightly give another reason.
+				sure = append(sure, g1.NewObservation(stale.Kind, wrong, nil))
+			}
+			rows[0] = besideFail(rows[0], "d07-setup", sure)
 		}
 		return append(append(obs, rows...), stale, grant), nil
 	}
