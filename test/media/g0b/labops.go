@@ -153,7 +153,7 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext, workload bool) e
 		if serr == nil {
 			serr = os.WriteFile(filepath.Join(rc.Dir, g2Sets), sets, 0o600)
 		}
-		err = errors.Join(err, gerr, serr)
+		err = errors.Join(err, gerr, serr, lab.WriteRecord(filepath.Join(rc.Dir, ownTopologyFile), o.d.Topology))
 	}
 	stdout, stderr, cerr := onVM(ctx, o.d.Exec, o.d.SSH, cp.Mgmt, nil, argv...)
 	werr := os.WriteFile(filepath.Join(rc.Dir, g0a.KamailioCheckLog), []byte(g0a.MaskText(rc.Dir, string(stdout)+string(stderr))), 0o600)
@@ -222,8 +222,13 @@ func (o labOps) blockOnPick(rc RunContext, c g0a.Call, tm g0a.Timed) (g0a.Timed,
 	return tm, err
 }
 
-// topologyFile is where a G2 run keeps its topology for the analysis.
-const topologyFile = "topology.json"
+// A G2 run keeps its topology for the analysis: in topologyFile with the
+// relay Kamailio chose, once that is known, and in ownTopologyFile as the
+// run had it.
+const (
+	topologyFile    = "topology.json"
+	ownTopologyFile = "run-topology.json"
+)
 
 // chosenTopology is t with the caller of each of calls in the set of the
 // relay that Kamailio sent the call's offer to, as the bridge capture in
@@ -241,11 +246,7 @@ func chosenTopology(dir string, t topology.Topology, calls ...g0a.Call) (topolog
 		}
 		t.Sets[c.Caller] = r.SetID
 	}
-	b, err := json.Marshal(t)
-	if err != nil {
-		return t, err
-	}
-	return t, os.WriteFile(filepath.Join(dir, topologyFile), b, 0o644)
+	return t, lab.WriteRecord(filepath.Join(dir, topologyFile), t)
 }
 
 // g2ControlTerm is the chart's default ControlTerm, g2Cfg where the

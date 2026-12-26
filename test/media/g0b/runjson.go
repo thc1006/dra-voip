@@ -247,7 +247,11 @@ func judgeUnobserved(r *runjson.Run, rc RunContext) error {
 	if rc.Item == nil {
 		return nil
 	}
-	js, err := unobserved(AnalysisInput(rc.Dir, rc.Item.Item, rc.Item.Oracle), *r)
+	in, err := AnalysisInput(rc.Dir, rc.Item.Item, rc.Item.Oracle)
+	if err != nil {
+		return err
+	}
+	js, err := unobserved(in, *r)
 	if err != nil || len(js) == 0 {
 		return err
 	}

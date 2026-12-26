@@ -1115,6 +1115,20 @@ func TestWriteRunJSONRefusesInvalid(t *testing.T) {
 	}
 }
 
+// A run of g2.cfg that kept no topology leaves no run.json, and its error
+// names the file.
+func TestWriteRunJSONNoTopology(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	rc.Item = &Item{Item: baseline.Item{CaseID: "M01"}}
+	writeFile(t, filepath.Join(rc.Dir, g0a.G2Cfg), "")
+	if err := (labOps{d}).writeRunJSON(rc, s, evidenceCall); err == nil || !strings.Contains(err.Error(), "topology.json") {
+		t.Errorf("writeRunJSON() = %v, want that topology.json is missing", err)
+	}
+	if _, err := os.Stat(filepath.Join(rc.Dir, "run.json")); !os.IsNotExist(err) {
+		t.Errorf("a run.json was left: %v", err)
+	}
+}
+
 func TestEvidenceTools(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	d.Build.Images[0].Kind = "archive"
@@ -1157,6 +1171,9 @@ func TestRecordBuild(t *testing.T) {
 	}
 	if err := o.recordBuild(context.Background(), rc, true); err != nil {
 		t.Fatal(err)
+	}
+	if _, g2, err := ownTopology(rc.Dir); g2 || err != nil {
+		t.Errorf("a run of g0.cfg reads as one of g2.cfg: %v, %v", g2, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(rc.Dir, "lab/tcpdump-version.txt")); err != nil || !strings.HasPrefix(string(b), "tcpdump version 4.99.5") {
 		t.Errorf("tcpdump-version.txt: %q, %v", b, err)
@@ -1320,6 +1337,7 @@ func TestEvidenceFormal(t *testing.T) {
 // On the G2 path the chart's Kamailio checks and gives the g2.cfg it runs.
 func TestRecordBuildG2(t *testing.T) {
 	rc := RunContext{RunID: "20261207T120000Z-ab12", Dir: t.TempDir()}
+	var cfgErr error
 	f := newLabFake(t)
 	f.answer = func(where string, argv []string) (string, error, bool) {
 		switch cmd := strings.Join(argv, " "); {
@@ -1328,7 +1346,7 @@ func TestRecordBuildG2(t *testing.T) {
 		case where == "cp" && strings.HasSuffix(cmd, "exec -n kamailio deploy/kamailio -c kamailio -- kamailio -c -f /cfg/g2.cfg"):
 			return "config file ok, exiting...\n", nil, true
 		case where == "cp" && strings.HasSuffix(cmd, "exec -n kamailio deploy/kamailio -c kamailio -- cat /cfg/g2.cfg"):
-			return "#!KAMAILIO g2\n", nil, true
+			return "#!KAMAILIO g2\n", cfgErr, true
 		case where == "cp" && strings.HasSuffix(cmd, "get setauthorities -o json"):
 			return `{"items": []}`, nil, true
 		case where != "" && strings.HasPrefix(cmd, "sudo -n sha256sum --"):
@@ -1339,8 +1357,11 @@ func TestRecordBuildG2(t *testing.T) {
 	writeFile(t, filepath.Join(rc.Dir, "kamailio", "g0.cfg"), "")
 	writeFile(t, filepath.Join(rc.Dir, "lab", "gates.json"), "{}")
 	writeFile(t, filepath.Join(rc.Dir, "logs", "dravoip-g0b-kamailio.log"), "")
+	writeFile(t, filepath.Join(rc.Dir, topologyFile), `{"Sets": {"ua-a": 9}}`)
 	d := testDeps(t, f)
 	d.G2 = true
+	d.Topology.Relays = slices.Clone(d.Topology.Relays)
+	d.Topology.Relays[0].NGPort = 16401
 	if err := (labOps{d}).recordBuild(context.Background(), rc, true); err != nil {
 		t.Fatal(err)
 	}
@@ -1352,6 +1373,32 @@ func TestRecordBuildG2(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(rc.Dir, g2Sets)); err != nil || string(b) != `{"items": []}` {
 		t.Errorf("%s: %q, %v", g2Sets, b, err)
+	}
+	if got, _, err := ownTopology(rc.Dir); err != nil || !slices.Equal(got.Relays, d.Topology.Relays) {
+		t.Errorf("own topology: relays %+v, %v; want the run's", got.Relays, err)
+	}
+	// A timed step of the call kept Kamailio's pick.
+	if got, ok, err := runTopology(rc.Dir); !ok || err != nil || got.Sets["ua-a"] != 9 {
+		t.Errorf("pick kept %v: sets %v, %v; want ua-a in set 9", ok, got.Sets, err)
+	}
+	own := filepath.Join(rc.Dir, ownTopologyFile)
+	// A run whose g2.cfg cannot be read is still known as a G2 run.
+	cfgErr = errors.New("no Pod")
+	if err := os.Remove(own); err != nil {
+		t.Fatal(err)
+	}
+	if err := (labOps{d}).recordBuild(context.Background(), rc, true); !errors.Is(err, cfgErr) {
+		t.Errorf("recordBuild() = %v, want %v", err, cfgErr)
+	}
+	if _, g2, err := ownTopology(rc.Dir); !g2 || err != nil {
+		t.Errorf("own topology without g2.cfg: %v, %v", g2, err)
+	}
+	cfgErr = nil
+	if err := errors.Join(os.Remove(own), os.Mkdir(own, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if err := (labOps{d}).recordBuild(context.Background(), rc, true); err == nil {
+		t.Error("recordBuild() that cannot write its topology: no error")
 	}
 	if slices.ContainsFunc(f.calls, func(c string) bool { return strings.Contains(c, "kamailio-cp") }) {
 		t.Errorf("asked kube-system/kamailio-cp on the G2 path: %q", f.calls)
