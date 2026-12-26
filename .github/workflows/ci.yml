@@ -791,10 +791,12 @@ jobs:
             hack/pull-image.sh podman "$image"
           done
       # Each test must report it passed: a renamed one would match nothing.
+      # The -timeout leaves five minutes for the data directory that the
+      # kamailiocfg tests share, five for a test's database and two for the rest.
       - name: Run the rollback tests
         run: |
           tests='TestEpochGateRollbackRTPengine263 TestEpochGateRollbackRTPengineGone TestEpochGateRollbackKeepsNoPorts TestG2RollbackWithoutGate TestG2RollbackThroughGate TestNG02Gate TestG2RollbackKeepsNoPorts TestG2RollbackSDES TestG2RollbackMixedSets TestG2RollbackAudio TestG2RollbackOfferUnknown'
-          out=$(go test -tags 'g0a rtpengine263' -timeout 8m -v -run "^(${tests// /|})\$" \
+          out=$(go test -tags 'g0a rtpengine263' -timeout 12m -v -run "^(${tests// /|})\$" \
             ./internal/relay/ ./test/media/kamailiocfg/ ./test/media/cmd/ngsend/ 2>&1) || { printf '%s\n' "$out"; exit 1; }
           printf '%s\n' "$out"
           for t in $tests; do
