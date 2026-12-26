@@ -105,8 +105,9 @@ main() {
       # No trivy.yaml or .trivyignore from the working directory.
       if "$bin" image --input "$tmp/image.tar" --cache-dir "$tmp/cache" --skip-db-update \
         --scanners vuln --config '' --ignorefile '' \
-        --format json --output "$tmp/scan.json" --quiet "${quiet[@]}"; then
-        jq --arg name "$name" --arg id "$id" '{name: $name, imageID: $id, report: .}' "$tmp/scan.json" >>"$tmp/reports.jsonl"
+        --format json --output "$tmp/scan.json" --quiet "${quiet[@]}" &&
+        # -e fails on an empty file, which would add no entry.
+        jq -e --arg name "$name" --arg id "$id" '{name: $name, imageID: $id, report: .}' "$tmp/scan.json" >>"$tmp/reports.jsonl"; then
         jq -r '"vulnerabilities: \([.Results[]?.Vulnerabilities[]?] | length)"' "$tmp/scan.json"
       else
         failed+=("$name")
