@@ -84,8 +84,9 @@ type Relays struct {
 	// namespace and UID, and when each namespace was last reported.
 	waiting  map[string]map[types.UID]time.Duration
 	reported map[string]time.Time
-	// Start's informers.
+	// Start's informers, and the Pod store of each namespace.
 	informers []cache.SharedIndexInformer
+	pods      map[string]cache.Store
 }
 
 // NewRelays returns the Relays whose Pods run pod. warn records a Warning
@@ -94,7 +95,7 @@ func NewRelays(c kubernetes.Interface, objects RelayObjects, pod RelayPod, warn 
 	return &Relays{client: c, objects: objects, pod: pod, warn: warn, log: log,
 		admitted: map[string]*corev1.Pod{}, logged: map[string]bool{},
 		stopped: map[string]time.Time{}, tokens: map[string]token{}, seen: map[string]ledgerNames{},
-		waiting: map[string]map[types.UID]time.Duration{}, reported: map[string]time.Time{}}
+		waiting: map[string]map[types.UID]time.Duration{}, reported: map[string]time.Time{}, pods: map[string]cache.Store{}}
 }
 
 // event logs msg and records it as a Warning Event.
@@ -233,10 +234,12 @@ func (r *Relays) Start(ctx context.Context, namespaces []string) (func(), error)
 				return r.objects.Watch(ctx, ns, o)
 			},
 		}
+		pods := coreinformers.NewPodInformer(r.client, ns, relayResync, cache.Indexers{})
+		r.pods[ns] = pods.GetStore()
 		for _, inf := range []cache.SharedIndexInformer{
 			coreinformers.NewConfigMapInformer(r.client, ns, relayResync, cache.Indexers{}),
 			cache.NewSharedIndexInformer(cache.ToListWatcherWithWatchListSemantics(lw, r.objects), &v1alpha1.Relay{}, relayResync, cache.Indexers{}),
-			coreinformers.NewPodInformer(r.client, ns, relayResync, cache.Indexers{}),
+			pods,
 		} {
 			if _, err := inf.AddEventHandler(h); err != nil {
 				return nil, err
@@ -546,11 +549,13 @@ func isUUID(s string) bool {
 // unless it aborts the Relay's Pod. It deletes the aborted Pods left.
 func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
 	ns := l.Namespace
+	// The Relays come from the API: report writes their status, and the
+	// informer could hold a copy older than the one input listed.
 	objs, err := r.objects.List(ctx, ns, metav1.ListOptions{})
 	if err != nil {
 		return err
 	}
-	pods, err := r.client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
+	pods, err := r.listPods(ctx, ns)
 	if err != nil {
 		return err
 	}
@@ -563,9 +568,9 @@ func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
 	defer func() { r.waiting[ns] = waiting }()
 	var errs []error
 	for _, o := range objs.Items {
-		for _, p := range pods.Items {
+		for _, p := range pods {
 			if p.DeletionTimestamp == nil && slices.Contains(o.Status.AbortedPodUIDs, string(p.UID)) {
-				errs = append(errs, r.deletePod(ctx, &p))
+				errs = append(errs, r.deletePod(ctx, p))
 			}
 		}
 		name := podName(o)
@@ -573,11 +578,10 @@ func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
 		if !ok || uid == createRefused || r.admitted[ns+"/"+name] != nil {
 			continue
 		}
-		var pod *corev1.Pod
-		if i := slices.IndexFunc(pods.Items, func(p corev1.Pod) bool {
-			return p.Name == name && (uid == "" || string(p.UID) == uid)
-		}); i >= 0 {
-			pod = &pods.Items[i]
+		pod, err := r.find(ctx, pods, ns, o, uid)
+		if err != nil {
+			errs = append(errs, err)
+			continue
 		}
 		if r.StartDeadline > 0 && unprepared(pod) {
 			waited, ok := r.waiting[ns][pod.UID]
@@ -586,8 +590,16 @@ func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
 			}
 			waiting[pod.UID] = waited
 			if waited >= r.StartDeadline {
-				errs = append(errs, r.abort(ctx, o, pod))
-				continue
+				// After an API server outage the informer may still hold
+				// the Pod as it was before.
+				if pod, err = r.get(ctx, ns, name, string(pod.UID)); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				if unprepared(pod) {
+					errs = append(errs, r.abort(ctx, o, pod))
+					continue
+				}
 			}
 		}
 		st := relayStatus(o.Status, uid, pod)
@@ -595,10 +607,61 @@ func (r *Relays) report(ctx context.Context, l *corev1.ConfigMap) error {
 			continue
 		}
 		o.Status = st
-		_, err := r.objects.UpdateStatus(ctx, &o)
+		_, err = r.objects.UpdateStatus(ctx, &o)
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// listPods returns the Pods of ns from Start's informer, or from the API
+// before Start.
+func (r *Relays) listPods(ctx context.Context, ns string) ([]*corev1.Pod, error) {
+	var pods []*corev1.Pod
+	s, ok := r.pods[ns]
+	if !ok {
+		pl, err := r.client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, err
+		}
+		for i := range pl.Items {
+			pods = append(pods, &pl.Items[i])
+		}
+		return pods, nil
+	}
+	for _, p := range s.List() {
+		pods = append(pods, p.(*corev1.Pod))
+	}
+	return pods, nil
+}
+
+// find returns the current Pod of Relay o, with the UID uid if set, from
+// pods, or from the API when Start's informer has not seen it yet. It
+// returns nil when there is no such Pod, or when it is not in pods and
+// relayStatus would keep o's Stopped with it too.
+func (r *Relays) find(ctx context.Context, pods []*corev1.Pod, ns string, o v1alpha1.Relay, uid string) (*corev1.Pod, error) {
+	name := podName(o)
+	if i := slices.IndexFunc(pods, func(p *corev1.Pod) bool { return isPod(p, name, uid) }); i >= 0 {
+		return pods[i], nil
+	}
+	if _, ok := r.pods[ns]; !ok || keepsStopped(o.Status, uid, true) {
+		return nil, nil
+	}
+	return r.get(ctx, ns, name, uid)
+}
+
+// get returns the Pod name of ns, with the UID uid if set, from the API,
+// or nil when there is no such Pod.
+func (r *Relays) get(ctx context.Context, ns, name, uid string) (*corev1.Pod, error) {
+	p, err := r.client.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || err == nil && !isPod(p, name, uid) {
+		return nil, nil
+	}
+	return p, err
+}
+
+// isPod is true for the Pod name, with the UID uid if set.
+func isPod(p *corev1.Pod, name, uid string) bool {
+	return p.Name == name && (uid == "" || string(p.UID) == uid)
 }
 
 // unprepared is true for a Pending Pod bound to a node, not being deleted,
@@ -647,6 +710,26 @@ func (r *Relays) deletePod(ctx context.Context, p *corev1.Pod) error {
 // UID uid is gone.
 func podGone(uid string) string { return "Pod " + uid + " is gone" }
 
+// keepsStopped is true when st has a Stopped that relayStatus keeps for the
+// ledger's Pod UID uid, whose Pod was found or not.
+func keepsStopped(st v1alpha1.RelayStatus, uid string, found bool) bool {
+	c := meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped)
+	switch {
+	case c == nil:
+		return false
+	case uid == "":
+		return true
+	// A Create with no known outcome made the Pod after all.
+	case c.Reason == "NotCreated":
+		return false
+	// An earlier controller took create-refused for a Pod UID that is
+	// gone; the relay was admitted again since, and runs as the Pod found.
+	case c.Reason == "PodGone" && found:
+		return c.Message == podGone(uid)
+	}
+	return true
+}
+
 // relayStatus adds to old the Pod UID uid of the ledger, the claim of pod,
 // and the condition Stopped once pod ended, or is nil: the Pod is gone, or
 // was never created and never will be. What old holds is kept, but for a
@@ -663,18 +746,10 @@ func relayStatus(old v1alpha1.RelayStatus, uid string, pod *corev1.Pod) v1alpha1
 			}
 		}
 	}
-	if c := meta.FindStatusCondition(st.Conditions, v1alpha1.RelayStopped); c != nil {
-		switch {
-		// A Create with no known outcome made the Pod after all.
-		case c.Reason == "NotCreated" && uid != "":
-		// An earlier controller took create-refused for a Pod UID that is
-		// gone; the relay was admitted again since, and runs as pod.
-		case c.Reason == "PodGone" && pod != nil && string(pod.UID) == uid && c.Message != podGone(uid):
-		default:
-			return st
-		}
-		meta.RemoveStatusCondition(&st.Conditions, v1alpha1.RelayStopped)
+	if keepsStopped(st, uid, pod != nil && string(pod.UID) == uid) {
+		return st
 	}
+	meta.RemoveStatusCondition(&st.Conditions, v1alpha1.RelayStopped)
 	var reason, msg string
 	switch {
 	case pod == nil && uid == "":

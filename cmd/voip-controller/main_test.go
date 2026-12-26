@@ -44,6 +44,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
@@ -284,7 +285,8 @@ func TestMainPassesStartDeadline(t *testing.T) {
 		kc := connect(t, &clients{c: c, relays: relays})
 		kc.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
 			p := a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
-			p.Spec.NodeName, p.Status.Phase = "worker", corev1.PodPending
+			// As from the API server: an aborted Pod is told from the next by its UID.
+			p.UID, p.Spec.NodeName, p.Status.Phase = uuid.NewUUID(), "worker", corev1.PodPending
 			return true, p, kc.Tracker().Create(a.GetResource(), p, a.GetNamespace())
 		})
 		stop := sync.OnceFunc(func() { close(c.creates) })
