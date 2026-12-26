@@ -19,8 +19,10 @@ package g1
 import (
 	"encoding/json"
 	"math"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -101,7 +103,7 @@ func TestRestartBefore(t *testing.T) {
 func TestRestartBetween(t *testing.T) {
 	const refused, prepared = `{"claim":"c3","error":"BlockNotAvailable: block b0 is Cooling"}`, `{"claim":"c3","cdiID":"dra.voip/endpoint=claim-c3"}`
 	freed := record("start", `{}`, "register", `{}`, "block-state", `{"block":"b0","from":"Starting","to":"Cleaning"}`)
-	unprepared := record("start", `{}`, "prepare-result", refused, "unprepare-result", `{"claim":"c1"}`)
+	unprepared := record("start", `{}`, "prepare-result", refused, "unprepare-result", `{"claim":"c1"}`, "stop", `{}`)
 	early := round()
 	early[20], early[21] = "publish-resources", noTaint
 	for _, tc := range []struct {
@@ -112,7 +114,66 @@ func TestRestartBetween(t *testing.T) {
 		{"refused after the restart", SecondLayer(append(freed, record("prepare-result", refused, "block-state", cooled)...), "b0", "c3"), "holds"},
 		{"prepared after the restart, before Available", SecondLayer(append(freed, record("prepare-result", prepared, "block-state", cooled)...), "b0", "c3"), "fail"},
 		{"released, then prepared after the restart", StaleHolder(append(unprepared, record("prepare-result", prepared)...), "b0", "c1", "c3", 1), "holds"},
-		{"published without a taint, then Available after the restart", DelOrder(append(record(early[:22]...), record(early[22:]...)...), "b0", "c3"), "fail"},
+		{"published without a taint, then Available after the restart", DelOrder(append(record(append(slices.Clone(early[:22]), "stop", `{}`)...), record(early[22:]...)...), "b0", "c3"), "fail"},
+	} {
+		if tc.got.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, tc.got.Result, tc.got.Reasons, tc.want)
+		}
+	}
+}
+
+// A process that wrote no stop may have lost the event that the judge needs
+// for a failure, and does not hide a violation it recorded.
+func TestKilledProcess(t *testing.T) {
+	const prepared = `{"claim":"c3","cdiID":"dra.voip/endpoint=claim-c3"}`
+	const refused = `{"claim":"c3","error":"BlockNotAvailable: block b0 is Cooling"}`
+	// The second process goes on past the last look at the node.
+	after := func(earlier []events.Event, kindData ...string) []events.Event {
+		second := record(append([]string{"start", `{}`}, kindData...)...)
+		for i := range second {
+			second[i].Realtime = int64(1000 * time.Second)
+		}
+		return append(slices.Clone(earlier), second...)
+	}
+	r, f, d, u := renamed(), forced(), faulted(), unprepared1()
+	unprepareOldFails(&r)
+	r.Record = after(r.Record)
+	f.Record = after(f.Record[:4], "prepare-result", `{"claim":"n","cdiID":"dra.voip/endpoint=claim-n"}`)
+	d.Record = after(d.Record[:1])
+	first := faulted()
+	first.Record = after(record("prepare", `{"claims":["u"]}`), "prepare-result", `{"claim":"u","cdiID":"dra.voip/endpoint=claim-u"}`)
+	unprepareFails(&u)
+	u.Record = after(u.Record)
+	old, never, asked, stuck := renamed(), forced(), forced(), unprepared1()
+	unprepareOldStuck(&old)
+	old.Record = after(old.Record[:3], "unprepare", `{"claims":["o"]}`)
+	neverAvailable(&never)
+	never.Record = after(never.Record[:4])
+	neverAvailable(&asked)
+	asked.Record = record("start", `{}`, "unprepare", `{"claims":["o"]}`)
+	asked.Record[1].Realtime = int64(100 * time.Second)
+	asked.Record = after(asked.Record)
+	unprepareStuck(&stuck)
+	stuck.Record = after(stuck.Record[:1], "unprepare", `{"claims":["u1"]}`)
+	early := record("block-state", leave, "prepare-result", prepared)
+	for _, tc := range []struct {
+		name string
+		got  Observation
+		want runjson.JudgmentResult
+	}{
+		{"DelOrder, prepared after", DelOrder(after(record(round()[:22]...), "prepare-result", prepared), "b0", "c3"), "void"},
+		{"DelOrder, prepared before", DelOrder(after(early), "b0", "c3"), "fail"},
+		{"RejectUntilAvailable, prepared after", RejectUntilAvailable(f), "void"},
+		{"StaleHolder, prepared after", StaleHolder(after(record("prepare-result", refused), "prepare-result", prepared), "b0", "c1", "c3", 1), "void"},
+		{"StaleHolder, prepared before", StaleHolder(after(record("prepare-result", prepared)), "b0", "c1", "c3", 1), "fail"},
+		{"NoInherit, no Unprepare succeeded", NoInherit(r), "void"},
+		{"FilesFirst, killed in the first Prepare", FilesFirst(first)[0], "void"},
+		{"FilesFirst, no Prepare succeeded", FilesFirst(d)[1], "void"},
+		{"OwnEffects, no Unprepare succeeded", OwnEffects(u), "void"},
+		{"NoInherit, no Unprepare answered", NoInherit(old), "void"},
+		{"RejectUntilAvailable, never Available again", RejectUntilAvailable(never), "void"},
+		{"RejectUntilAvailable, no Unprepare answered", RejectUntilAvailable(asked), "void"},
+		{"OwnEffects, no Unprepare answered", OwnEffects(stuck), "void"},
 	} {
 		if tc.got.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, tc.got.Result, tc.got.Reasons, tc.want)

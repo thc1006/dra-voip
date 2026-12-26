@@ -353,7 +353,7 @@ func StaleHolder(record []events.Event, block, old, taker string, hits int) Obse
 		c.voidf("precondition", "the fault at %s did not fire", "unprepare/revoke-write")
 		return c.done()
 	}
-	record, whole := c.untilGap(record)
+	record, whole := c.untilGap(record, ofClaim(old, taker))
 	released := slices.IndexFunc(record, func(e events.Event) bool {
 		var d struct{ Claim, Error string }
 		return e.Kind == "unprepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == old && d.Error == ""
