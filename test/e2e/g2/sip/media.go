@@ -79,6 +79,10 @@ func ReadPackets(path string) ([]Packet, error) {
 			bad = append(bad, fmt.Errorf("%s line %d: %d fields, want 9", path, i+1, len(f)))
 			continue
 		}
+		if len(f[8]) != 64 { // a write that failed may leave a part
+			bad = append(bad, fmt.Errorf("%s line %d: a SHA-256 of %d digits, want 64", path, i+1, len(f[8])))
+			continue
+		}
 		var p Packet
 		var ssrc, seq, ts, pt uint64
 		var errs [8]error

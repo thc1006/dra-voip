@@ -390,3 +390,29 @@ func TestPayloadMatch(t *testing.T) {
 		}
 	}
 }
+
+// A line that a failed write of sipua cut anywhere, with the line that
+// sipua then writes, is no packet or message.
+func TestReadLost(t *testing.T) {
+	for name, read := range map[string]func(string) (int, error){
+		"media/rtp-in.tsv": func(p string) (int, error) { ps, err := ReadPackets(p); return len(ps), err },
+		"m13/ua-a/sip.log": func(p string) (int, error) { ls, err := ReadSIPLog(p); return len(ls), err },
+	} {
+		b, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.SplitAfter(strings.TrimSuffix(string(b), "\n")+"\n", "\n")
+		path := filepath.Join(t.TempDir(), "log")
+		for cut := 1; cut < len(lines[1])-1; cut++ {
+			log := lines[0] + lines[1][:cut] + "\n1 lines lost\n" + strings.Join(lines[2:], "")
+			if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			n, err := read(path)
+			if want := len(lines) - 2; n != want || err == nil || !strings.Contains(err.Error(), "line 2: ") || !strings.Contains(err.Error(), "line 3: ") {
+				t.Errorf("%s with %q: read %d lines, error %v; want %d, and lines 2 and 3 named", name, lines[1][:cut], n, err, want)
+			}
+		}
+	}
+}
