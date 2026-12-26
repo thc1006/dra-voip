@@ -72,7 +72,7 @@ func TestSequenceSecondWriter(t *testing.T) {
 	kube := l.kube()
 	e := seqExecutor(t, dir, c, db, kube, l)
 	seen := 0
-	k.logErrors(&seen)
+	k.logErrors(&seen, false)
 
 	for run := range runs {
 		rng := rand.New(rand.NewPCG(seed, uint64(run)))
@@ -115,7 +115,7 @@ func TestSequenceSecondWriter(t *testing.T) {
 			t.Errorf("seed %d run %d: cand 7 holds %q, want the executor's %q", seed, run, got, want)
 		}
 		wantDelays(t, faults, fault.ExecutorApplyBeforeWrite, fault.ExecutorApplyBeforeAck)
-		if errs := k.logErrors(&seen); len(errs) > 0 {
+		if errs := k.logErrors(&seen, run == runs-1); len(errs) > 0 {
 			t.Errorf("seed %d run %d: kamailio logged %q", seed, run, errs)
 		}
 		if t.Failed() {

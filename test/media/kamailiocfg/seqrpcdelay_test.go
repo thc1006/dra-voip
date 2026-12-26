@@ -92,7 +92,7 @@ func TestSequenceRPCDelay(t *testing.T) {
 		t.Fatalf("offer on set 8 with no RPC running: after %v, %t; want within 1 s", d, ok)
 	}
 	seen := 0
-	k.logErrors(&seen)
+	k.logErrors(&seen, false)
 
 	for run := range runs {
 		rng := rand.New(rand.NewPCG(seed, uint64(run)))
@@ -126,7 +126,7 @@ func TestSequenceRPCDelay(t *testing.T) {
 			t.Errorf("seed %d run %d: cand sets %v, want 8 alone", seed, run, got)
 		}
 		// Kamailio logs the pings of set 7's member that got no reply.
-		for _, l := range k.logErrors(&seen) {
+		for _, l := range k.logErrors(&seen, run == runs-1) {
 			if !strings.Contains(l, quiet.addr) && !strings.Contains(l, "rtpp_test(): proxy did not respond to ping") {
 				t.Errorf("seed %d run %d: kamailio logged %q", seed, run, l)
 			}
