@@ -276,10 +276,16 @@ func (it *Item) Topology(t topology.Topology) topology.Topology {
 // calls are the calls of a run of it: c and, in a crosstalk item and M20
 // stop-relay, ua-c's call of ua-d beside it.
 func (it *Item) calls(c g0a.Call) []g0a.Call {
-	if it != nil && (it.CaseID == "crosstalk" || it.CaseID == "M20" && it.Variant == "stop-relay") {
+	if it != nil && (it.CaseID == "crosstalk" || it.apart()) {
 		return []g0a.Call{c, {Caller: "ua-c", Callee: "ua-d", Duration: c.Duration}}
 	}
 	return []g0a.Call{c}
+}
+
+// apart reports whether a run of it on the G2 path needs its two calls on
+// two relays: M20's stop-relay stops the relay of the first.
+func (it *Item) apart() bool {
+	return it != nil && it.CaseID == "M20" && it.Variant == "stop-relay"
 }
 
 // uaNames are the UAs of calls, each caller before its callee.
@@ -337,6 +343,10 @@ func callArgs(t topology.Topology, it *Item, c g0a.Call, su setup) (map[string][
 		caller, callee, err := uaArgs(t, call, su)
 		if err != nil {
 			return nil, err
+		}
+		if i > 0 && t.G2 && it.apart() {
+			// It only rings until startApart has it answer.
+			callee[slices.Index(callee, "--auto-answer=200")] = "--auto-answer=180"
 		}
 		args[call.Caller], args[call.Callee] = caller, callee
 	}

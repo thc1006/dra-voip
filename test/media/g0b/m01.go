@@ -129,6 +129,9 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 	if su.duration > 0 {
 		c.Duration = su.duration
 	}
+	if d.G2 && rc.Item.apart() {
+		c.Duration += redialExtra
+	}
 	// run.json records the item's seed and oracle, whose tone the
 	// analysis plays back.
 	seed, tone := uint64(0), g0a.DefaultTone

@@ -233,6 +233,8 @@ func TestCallAfterAnother(t *testing.T) {
 	inv := "INVITE sip:ua-b@10.77.10.22 SIP/2.0"
 	p.udp(sipA, sipKam, sipMsg(inv, "1 INVITE", "c0", "ua-a", "v=0\r\n"))
 	p.udp(sipKam, sipB, sipMsg(inv, "1 INVITE", "c0", "ua-a", "v=0\r\n"))
+	p.udp(sipB, sipKam, sipMsg("SIP/2.0 487 Request Terminated", "1 INVITE", "c0", "ua-a", ""))
+	p.udp(sipKam, sipB, sipMsg("ACK sip:ua-b@10.77.10.22 SIP/2.0", "1 ACK", "c0", "ua-a", ""))
 	p.udp(sipKam, sipA, sipMsg("SIP/2.0 487 Request Terminated", "1 INVITE", "c0", "ua-a", ""))
 	start := p.at.Add(20 * time.Millisecond)
 	p.udp(sipA, sipKam, sipMsg(inv, "1 INVITE", "c1", "ua-a", "v=0\r\n"))

@@ -215,8 +215,16 @@ func callerInvite(udps []capture.UDP, callerSIP, kamSIP netip.AddrPort) *SIPPack
 	return nil
 }
 
-// callerInvites returns the first INVITE to Kamailio of each of the
-// caller's calls.
+// CallerInvites returns the first INVITE to Kamailio of each call that c's
+// caller placed.
+func CallerInvites(udps []capture.UDP, t topology.Topology, c Call) ([]SIPPacket, error) {
+	caller, err := t.UA(c.Caller)
+	if err != nil {
+		return nil, err
+	}
+	return callerInvites(udps, netip.AddrPortFrom(caller.IP, t.SIPPort), netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)), nil
+}
+
 func callerInvites(udps []capture.UDP, callerSIP, kamSIP netip.AddrPort) []SIPPacket {
 	var calls []SIPPacket
 	for _, u := range udps {
@@ -233,13 +241,23 @@ func callerInvites(udps []capture.UDP, callerSIP, kamSIP netip.AddrPort) []SIPPa
 
 // answered reports whether inv's sender got a 2xx for it.
 func answered(udps []capture.UDP, inv SIPPacket) bool {
-	return slices.ContainsFunc(udps, func(u capture.UDP) bool {
+	m, ok := FinalResponse(udps, inv)
+	return ok && m.Status/100 == 2
+}
+
+// FinalResponse returns the first final response that inv's sender got for
+// it, if any.
+func FinalResponse(udps []capture.UDP, inv SIPPacket) (sipmsg.Message, bool) {
+	for _, u := range udps {
 		if u.Src != inv.dst || u.Dst != inv.src {
-			return false
+			continue
 		}
 		m, err := sipmsg.Parse(u.Payload)
-		return err == nil && !m.IsRequest && m.CallID == inv.m.CallID && m.CSeqMethod == "INVITE" && m.Status/100 == 2
-	})
+		if err == nil && !m.IsRequest && m.CallID == inv.m.CallID && m.CSeqMethod == "INVITE" && m.CSeqNum == inv.m.CSeqNum && m.Status >= 200 {
+			return m, true
+		}
+	}
+	return sipmsg.Message{}, false
 }
 
 // on reports whether p went from src to dst.
