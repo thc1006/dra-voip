@@ -72,7 +72,7 @@ func ReadLabState(read func(name string) ([]byte, error)) (LabState, error) {
 	var err error
 	s.At, err = time.Parse(time.RFC3339Nano, text("at.txt"))
 	errs = append(errs, err)
-	s.HostSHA256, s.Commit = runjson.SHA256(text("host-state-sha256.txt")), runjson.Commit(text("lab-commit.txt"))
+	s.HostSHA256, s.Commit = runjson.SHA256(value("host-state-sha256.txt")), runjson.Commit(value("lab-commit.txt"))
 	s.KernelRelease = value("kernel-release.txt")
 	s.Platform = runjson.Platform{Libvirt: value("libvirt-version.txt"), QEMU: value("qemu-version.txt"), CPUModel: value("cpu-model.txt")}
 	b := &s.Bridge
