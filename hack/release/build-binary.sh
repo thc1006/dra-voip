@@ -17,7 +17,7 @@
 # Usage: hack/release/build-binary.sh REF NAME DIR
 #
 # Builds cmd/NAME of the commit REF names, in the repository of the current
-# directory, into DIR/NAME the way images/NAME/Containerfile builds it: from
+# directory, into DIR/NAME the way cmd/Containerfile builds it: from
 # git archive REF with the modules vendored, CGO_ENABLED=0 and -trimpath, for
 # linux/amd64. -buildvcs=false keeps a repository around the export out of
 # the binary, and GOTOOLCHAIN is the toolchain REF's go.mod names, so any Go

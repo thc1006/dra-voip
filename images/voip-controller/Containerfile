@@ -12,25 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# voip-controller. Build with hack/build-images.sh voip-controller, from an
-# export of HEAD with vendored modules and no network.
+# voip-controller. Build with hack/build-images.sh voip-controller, which
+# compiles the command with cmd/Containerfile.
 
-ARG GO_IMAGE=docker.io/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
 ARG BASE=gcr.io/distroless/static-debian13:latest@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a
 # sha256 of sbom.txt, the binary's go version -m.
 ARG SBOM_SHA256=673699742985e64363a2762a3b810fa137c987ae82d767cf157950a54e2ee4b5
-
-FROM ${GO_IMAGE} AS build
-ARG JOBS
-ARG SBOM_SHA256
-WORKDIR /src
-COPY . .
-RUN CGO_ENABLED=0 GOFLAGS=-mod=vendor GOTOOLCHAIN=local go build -p "${JOBS}" -trimpath -o /out/voip-controller ./cmd/voip-controller \
- && cd /out && go version -m voip-controller > sbom.txt \
- && sum=$(sha256sum < sbom.txt) \
- && if [ "${sum%% *}" != "${SBOM_SHA256}" ]; then \
-      echo "sbom.txt has sha256 ${sum%% *}, not SBOM_SHA256 ${SBOM_SHA256}" >&2; exit 1; \
-    fi
 
 FROM ${BASE}
 ARG BASE
@@ -42,6 +29,6 @@ LABEL dra-voip.base="${BASE}" \
       dra-voip.upstream.version="${VERSION}" \
       dra-voip.upstream.commit="${COMMIT}" \
       org.opencontainers.image.source="https://github.com/thc1006/dra-voip"
-COPY --from=build /out/sbom.txt /usr/share/dra-voip/build-inputs/sbom.txt
-COPY --from=build /out/voip-controller /usr/local/bin/voip-controller
+COPY voip-controller.sbom.txt /usr/share/dra-voip/build-inputs/sbom.txt
+COPY voip-controller /usr/local/bin/voip-controller
 ENTRYPOINT ["/usr/local/bin/voip-controller"]

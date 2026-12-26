@@ -69,8 +69,9 @@ rc=0 err=
 # records land there and not in this worktree.
 copy() {
   local f d
-  mkdir -p "$1/hack"
+  mkdir -p "$1/hack" "$1/cmd"
   cp "$hack/build-images.sh" "$hack/build-inputs_test.sh" "$1/hack/"
+  cp "$hack/../cmd/Containerfile" "$1/cmd/"
   for f in "$hack"/../images/*/Containerfile; do
     d=$1/images/$(basename "$(dirname "$f")")
     mkdir -p "$d"
@@ -242,11 +243,21 @@ spawn() {
 }
 case $1 in
   build)
+    # The Go commands' build, whose output a Go image copies from.
+    if [[ $* == *" --output "* ]]; then
+      echo "compile $FAKE_ATTEMPT"
+      echo "${*:2}" >>"$FAKE_STORE.compile"
+      echo "buildkit ${DOCKER_BUILDKIT:-unset}" >>"$FAKE_STORE.compile"
+      if [[ -e ${*: -1}/vendor/modules.txt ]]; then echo "vendored context" >>"$FAKE_STORE.compile"; fi
+      [[ $FAKE_FAIL != compile ]] || exit 42
+      mkdir "${*: -1}/out" && echo "$FAKE_ATTEMPT" >"${*: -1}/out/commands"
+      exit 0
+    fi
     echo "build $FAKE_ATTEMPT"
     readlink "/proc/$$/fd/0" >"$FAKE_STORE.stdin.build"
     # Not on stdout: the cases whose stderr reader goes away count its lines.
     echo "${*:2}" >"$FAKE_STORE.build"
-    if [[ -e ${*: -1}/vendor/modules.txt ]]; then echo "vendored context" >>"$FAKE_STORE.build"; fi
+    if [[ -e ${*: -1}/commands ]]; then echo "compiled context" >>"$FAKE_STORE.build"; fi
     [[ $FAKE_FAIL != build ]] || exit 41
     if [[ $FAKE_FAIL == signal || $FAKE_FAIL == signalorphan ]]; then
       [[ $FAKE_FAIL != signalorphan ]] || orphan
@@ -1191,16 +1202,46 @@ else
   echo "SKIP temp root: no user namespace for a noexec mount"
 fi
 
-# The Go images build with go.mod's toolchain, from bases pinned by digest,
-# and name the repository, which GHCR links a pushed package to.
+# The Go images' commands compile with go.mod's toolchain, and the images have
+# bases pinned by digest and name the repository, which GHCR links a pushed
+# package to.
 toolchain=$(sed -n 's/^toolchain go//p' "$hack/../go.mod")
+check "go commands: golang is go.mod's toolchain $toolchain" \
+  grep -qE "^ARG GO_IMAGE=docker.io/library/golang:$toolchain@sha256:[0-9a-f]{64}\$" "$hack/../cmd/Containerfile"
 for f in "$hack"/../images/{dra-voip-node,voip-controller,voip-relay,voip-kamailio-executor}/Containerfile; do
   name=$(basename "$(dirname "$f")")
-  check "$name: golang is go.mod's toolchain $toolchain" \
-    grep -qE "^ARG GO_IMAGE=docker.io/library/golang:$toolchain@sha256:[0-9a-f]{64}\$" "$f"
   check "$name: base pinned by digest" grep -qE '^ARG BASE=[^@]+@sha256:[0-9a-f]{64}$' "$f"
+  check "$name: its own sbom.txt" grep -qxF "COPY $name.sbom.txt /usr/share/dra-voip/build-inputs/sbom.txt" "$f"
+  check "$name: its own command" grep -qxF "COPY $name /usr/local/bin/$name" "$f"
   check "$name: source label" grep -qF 'org.opencontainers.image.source="https://github.com/thc1006/dra-voip"' "$f"
 done
+
+# The RUN step of cmd/Containerfile, with its /src and /out under DIR and a go
+# whose version -m prints the command's name.
+compile_step() { # DIR NAME...
+  local step
+  step=$(sed -n '/^RUN /,/[^\\]$/p' "$hack/../cmd/Containerfile" | sed "1s/^RUN //; s|/src/|$1/|g; s|/out|$1/out|g")
+  mkdir -p "$1/bin" "$1/out"
+  cat >"$1/bin/go" <<'FAKE'
+#!/bin/sh
+[ "$1" = build ] || echo "$3"
+FAKE
+  chmod +x "$1/bin/go"
+  rc=0
+  JOBS=1 NAMES=${*:2} PATH=$1/bin:$PATH sh -c "$step" >"$tmp/out" 2>&1 || rc=$?
+  err=$(<"$tmp/out")
+}
+for name in one two; do
+  mkdir -p "$tmp/step/images/$name"
+  echo "ARG SBOM_SHA256=$(echo "$name" | sha256sum | cut -d' ' -f1)" >"$tmp/step/images/$name/Containerfile"
+done
+compile_step "$tmp/step" one two
+check "compile step: exit 0" rc_is 0
+check "compile step: an sbom.txt each" test "$(cat "$tmp/step/out"/{one,two}.sbom.txt)" == $'one\ntwo'
+echo "ARG SBOM_SHA256=bad" >"$tmp/step/images/one/Containerfile"
+compile_step "$tmp/step" one two
+check "compile step, wrong pin of the first: exit 1" rc_is 1
+check "compile step, wrong pin of the first: names it" says "one.sbom.txt has sha256"
 
 # A Go image builds from an export of HEAD with vendored modules, without a
 # network, and is tagged with the commit; uncommitted changes stop it.
@@ -1215,10 +1256,12 @@ git -C "$tmp/go" init -q
 git -C "$tmp/go" add .
 git -C "$tmp/go" -c user.name=t -c user.email=t@example.com commit -q -m t
 commit=$(git -C "$tmp/go" rev-parse HEAD)
-go_run() { # NAME ATTEMPT [FAIL [LABELED COMMIT]]
+go_run() { # "NAME..." ATTEMPT [FAIL [LABELED COMMIT]]
   rc=0
+  rm -f "$FAKE_STORE.compile"
+  # shellcheck disable=SC2086 # several names
   FAKE_ATTEMPT=$2 FAKE_FAIL=${3:-} FAKE_COMMIT=${4:-$commit} CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/bin:$PATH \
-    "$tmp/go/hack/build-images.sh" "$1" >"$tmp/out" 2>&1 || rc=$?
+    env -u DOCKER_BUILDKIT "$tmp/go/hack/build-images.sh" $1 >"$tmp/out" 2>&1 || rc=$?
   err=$(<"$tmp/out")
 }
 go_run voip-relay goone
@@ -1228,7 +1271,12 @@ check "go image: tagged with the commit" \
 check "go image: no network" grep -qF -- '--network none' "$FAKE_STORE.build"
 check "go image: no layer cache" grep -qF -- '--no-cache' "$FAKE_STORE.build"
 check "go image: built from the commit" grep -qF -- "--build-arg COMMIT=$commit" "$FAKE_STORE.build"
-check "go image: vendored context" grep -qxF 'vendored context' "$FAKE_STORE.build"
+check "go image: compiled from the vendored export" grep -qxF 'vendored context' "$FAKE_STORE.compile"
+check "go image: compiled without a network or a layer cache" \
+  grep -qF -- '--no-cache --network none --build-arg NAMES=voip-relay --output' "$FAKE_STORE.compile"
+check "go image: compiled with BuildKit" grep -qxF 'buildkit 1' "$FAKE_STORE.compile"
+check "go image: built from the compiled command" grep -qxF 'compiled context' "$FAKE_STORE.build"
+check "go image: log starts with the compile's" test "$(head -n 1 "$tmp/go/_output/images"/voip-relay.*.log)" == "compile goone"
 check "go image: version is the commit" grep -qF -- "--build-arg VERSION=${commit:0:12} " "$FAKE_STORE.build"
 check "go image: export removed" test -z "$(find "$tmp/go/_output/images" -name 'src.*')"
 git -C "$tmp/go" tag v1.2.3-rc.0
@@ -1252,6 +1300,19 @@ check "go image after a release: exit 0" rc_is 0
 check "go image after a release: version is the commit" grep -qF -- "--build-arg VERSION=${later:0:12} " "$FAKE_STORE.build"
 git -C "$tmp/go" reset -q --hard "$commit"
 git -C "$tmp/go" tag -d v1.2.4 v1.2.3 v1.2.3-rc.0 >/dev/null
+go_run "voip-relay voip-controller" goboth
+check "two go images: exit 0" rc_is 0
+check "two go images: one compile of both" test "$(grep -c -- '--output' "$FAKE_STORE.compile")" -eq 1 -a \
+  "$(grep -cF -- '--build-arg NAMES=voip-relay voip-controller --output' "$FAKE_STORE.compile")" -eq 1
+check "two go images: a record each" test \
+  "$(cat "$tmp/go/_output/images"/voip-{relay,controller}.json | grep -cF '"imageID": "goboth"')" -eq 2
+go_run voip-relay goone
+go_run voip-relay gobad compile
+check "go image, failed compile: exit 1" rc_is 1
+check "go image, failed compile: names the log" says "failed, log in $tmp/go/_output/images/src."
+check "go image, failed compile: record kept" \
+  grep -qF '"imageID": "goone"' "$tmp/go/_output/images/voip-relay.json"
+rm -r "$tmp/go/_output/images"/src.*
 go_run voip-controller ctlone
 check "go controller: exit 0" rc_is 0
 check "go controller: smoke read -witness-source" grep -qF -- -witness-source "$tmp/go/_output/images"/voip-controller.*.log
