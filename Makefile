@@ -180,6 +180,7 @@ verify-hack: fetch-codegen
 		hack/fetch-cloud-init_test.sh \
 		hack/fetch-timeouts_test.sh \
 		hack/fresh-tmp_test.sh \
+		hack/content-mtimes_test.sh \
 		hack/run-tests_test.sh \
 		hack/lib/selftest_test.sh \
 		hack/go-mod-download_test.sh \
