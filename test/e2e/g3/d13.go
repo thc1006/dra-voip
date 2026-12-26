@@ -53,34 +53,56 @@ type NewMachine struct {
 }
 
 // D13Precondition judges d13-precondition: the record names another
-// machine than the Node's, and dra-voip-node, the same Pod, stopped at
-// least twice after the record was applied, the last time on row 3.
+// machine than the Node's.
 func D13Precondition(m NewMachine) g1.Observation {
 	var voids []string
 	o := m.Applied.Spec.Owners
 	if len(o) == 0 || o[len(o)-1].MachineUUID == m.Node.Status.NodeInfo.SystemUUID {
 		voids = append(voids, "the record does not name another machine than "+m.Node.Status.NodeInfo.SystemUUID)
 	}
-	if n := restarts(m.Pod) - restarts(m.PodBefore); m.Pod.UID != m.PodBefore.UID || n < 2 {
-		voids = append(voids, fmt.Sprintf("dra-voip-node on %s stopped %d times after the record, Pod %s then %s; want 2 of one Pod",
-			m.Node.Name, n, m.PodBefore.UID, m.Pod.UID))
-	}
-	if why := lastStop(m); !strings.Contains(why, "reconcile row 3") {
-		voids = append(voids, fmt.Sprintf("dra-voip-node's last stop was on %q, not reconcile row 3", why))
-	}
 	return g1.NewObservation("d13-precondition", nil, voids)
 }
 
+// RecordRefused judges d13-refused: the same dra-voip-node Pod stopped at
+// least twice after the record was applied, the last time on row 3.
+func RecordRefused(m NewMachine) g1.Observation {
+	var fails, voids []string
+	if m.Pod.UID != m.PodBefore.UID {
+		voids = append(voids, fmt.Sprintf("dra-voip-node on %s was Pod %s before the record and %s at the end", m.Node.Name, m.PodBefore.UID, m.Pod.UID))
+		return g1.NewObservation("d13-refused", nil, voids)
+	}
+	if n := restarts(m.Pod) - restarts(m.PodBefore); n < 2 {
+		fails = append(fails, fmt.Sprintf("dra-voip-node on %s stopped %d times after the record, want 2", m.Node.Name, n))
+	}
+	switch why := lastStop(m); {
+	case why == "":
+		voids = append(voids, "the reason of dra-voip-node's last stop is not on record")
+	case !strings.Contains(why, "reconcile row 3"):
+		fails = append(fails, fmt.Sprintf("dra-voip-node's last stop was on %q, not reconcile row 3", why))
+	}
+	return g1.NewObservation("d13-refused", fails, voids)
+}
+
 // lastStop is why dra-voip-node last stopped: its termination message, or
-// else the last line of its previous run's log.
+// else the last line of its previous run's log, or "" when that log is
+// empty or cut, or kubelet could not read it, or a signal ended the
+// container and the line is not an error that dra-voip-node ended with.
 func lastStop(m NewMachine) string {
+	signaled := false
 	for _, s := range m.Pod.Status.ContainerStatuses {
-		if t := s.LastTerminationState.Terminated; t != nil && t.Message != "" {
-			return t.Message
+		if t := s.LastTerminationState.Terminated; t != nil {
+			if t.Message != "" {
+				return t.Message
+			}
+			signaled = signaled || t.ExitCode > 128
 		}
 	}
-	lines := strings.Split(strings.TrimRight(m.PreviousLog, "\n"), "\n")
-	return lines[len(lines)-1]
+	log, whole := strings.CutSuffix(m.PreviousLog, "\n")
+	last := log[strings.LastIndexByte(log, '\n')+1:]
+	if !whole || strings.HasPrefix(last, "unable to retrieve container logs for ") || signaled && !strings.HasPrefix(last, "dra-voip-node: ") {
+		return ""
+	}
+	return last
 }
 
 // ConflictAppended judges d13-conflict: the record ends with one more
@@ -164,7 +186,7 @@ func D13(dir string) ([]g1.Observation, error) {
 	}
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))
 	m.Whole = err == nil
-	return []g1.Observation{D13Precondition(m), ConflictAppended(m), NotPublished(m), NoWrite(m)}, nil
+	return []g1.Observation{D13Precondition(m), RecordRefused(m), ConflictAppended(m), NotPublished(m), NoWrite(m)}, nil
 }
 
 // Rejoined is what a lab run of D13 saw. The faults run's drops and
