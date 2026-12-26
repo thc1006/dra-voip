@@ -126,7 +126,7 @@ func checkUAScheduling(ctx context.Context, dir string, rt *containers.Runtime, 
 // checkRelayScheduling is checkUAScheduling at start for relay's
 // rtpengine, whose pollers forward the media.
 func checkRelayScheduling(ctx context.Context, d Deps, dir, relay string) error {
-	vm, pid, err := relayProcess(ctx, d, relay, lab.Namespace)
+	vm, pid, err := relayProcess(ctx, d, relay, relay, lab.Namespace)
 	var out []byte
 	if err == nil {
 		out, err = d.vm(ctx, vm.Name, "sh", "-c", fmt.Sprintf("cat /proc/%d/task/*/stat", pid))
