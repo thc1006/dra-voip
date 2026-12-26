@@ -21,6 +21,7 @@ package kamailiocfg_test
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // newPod starts Kamailio again on a new database that holds rows alone, as
@@ -72,7 +73,12 @@ func TestG2NewPodAnsweredCalls(t *testing.T) {
 		if !m.session(c.id) {
 			t.Errorf("the relay got a delete of %s", c.id)
 		}
-		if l := k.logLines("G2-NO-DELETE no-dialog-variables ci=" + c.id); strings.Count(l, "\n") != 1 {
+		// podman reads the log from the journal, which can be seconds late.
+		var l string
+		if !eventuallyWithin(time.Minute, func() bool {
+			l = k.logLines("G2-NO-DELETE no-dialog-variables ci=" + c.id)
+			return strings.Count(l, "\n") == 1
+		}) {
 			t.Errorf("log of %s: %q, want one G2-NO-DELETE", c.id, l)
 		}
 	}
