@@ -1035,6 +1035,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     # zizmor asks for the self-repository form $/..., which actionlint
     # v1.7.12 does not parse yet.
     uses: ./.github/workflows/e2e-kind.yml # zizmor: ignore[self-repository]

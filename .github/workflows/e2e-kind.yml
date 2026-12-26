@@ -64,6 +64,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     steps:
       # hack/kind/build-node-image.sh ends its tries by then.
       - name: Set the node image's deadline
@@ -74,14 +75,15 @@ jobs:
       - name: Use docker on a GitHub-hosted runner
         if: runner.environment == 'github-hosted'
         run: echo CONTAINER_RUNTIME=docker >>"$GITHUB_ENV"
-      # A run that a newer one superseded after its changes job counts for
-      # nothing, so this job skips its work.
-      - name: Check for a newer run of this pull request
+      # A run that a newer one superseded counts for nothing, and a layer
+      # below the top of its stack has its changes in the top's run. Both may
+      # come after the changes job, so this job then skips its work.
+      - name: Check whether this run still has to test
         id: superseded
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: hack/ci-superseded.sh | tee -a "$GITHUB_OUTPUT"
+        run: hack/ci-superseded.sh demo | tee -a "$GITHUB_OUTPUT"
       # The Go images vendor their modules here, and the demo runs Go code.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.superseded.outputs.superseded != 'true'
@@ -195,6 +197,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     strategy:
       fail-fast: false
       matrix:
@@ -229,14 +232,15 @@ jobs:
       # hack/kind/build-node-image.sh ends its tries by then.
       - name: Set the node image's deadline
         run: echo "KIND_NODE_DEADLINE=$(($(date +%s) + 30 * 60))" >>"$GITHUB_ENV"
-      # A run that a newer one superseded after its changes job counts for
-      # nothing, so this job skips its work.
-      - name: Check for a newer run of this pull request
+      # A run that a newer one superseded counts for nothing, and a layer
+      # below the top of its stack has its changes in the top's run. Both may
+      # come after the changes job, so this job then skips its work.
+      - name: Check whether this run still has to test
         id: superseded
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: hack/ci-superseded.sh | tee -a "$GITHUB_OUTPUT"
+        run: hack/ci-superseded.sh g1-kind | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.superseded.outputs.superseded != 'true'
         with:
@@ -393,7 +397,9 @@ jobs:
     # minute 30, which leaves the images and cleanup 10.
     timeout-minutes: 60
     permissions:
+      actions: read
       contents: read
+      pull-requests: read
     steps:
       # hack/kind/build-node-image.sh ends its tries by then.
       - name: Set the node image's deadline
@@ -404,13 +410,22 @@ jobs:
       - name: Use docker on a GitHub-hosted runner
         if: runner.environment == 'github-hosted'
         run: echo CONTAINER_RUNTIME=docker >>"$GITHUB_ENV"
+      - name: Check whether this run still has to test
+        id: superseded
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: hack/ci-superseded.sh relay-rules | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.superseded.outputs.superseded != 'true'
         with:
           go-version-file: go.mod
           cache: false
       - name: Download the Go modules
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/go-mod-download.sh
       - name: Install kind
+        if: steps.superseded.outputs.superseded != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
@@ -422,10 +437,13 @@ jobs:
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
       # Where the test looks for it.
       - name: Build the kind node image
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/kind/build-node-image.sh _output/kind-node
       - name: Build the RTPengine and Go images
+        if: steps.superseded.outputs.superseded != 'true'
         run: hack/build-images.sh rtpengine dra-voip-node voip-controller voip-relay
       - name: Run TestRelayRulesUpgrade
+        if: steps.superseded.outputs.superseded != 'true'
         run: |
           rc=0
           go test ./test/e2e/g1 -tags e2e -count=1 -timeout 20m -v -run '^TestRelayRulesUpgrade$' -args -env=kind 2>&1 |
