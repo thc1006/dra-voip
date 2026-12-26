@@ -92,10 +92,11 @@ func differ(a, b any) ([]string, error) {
 }
 
 // Rejudge judges the run in the directory dir again from its files and
-// writes each observation of run.json to w as it has it and as it is now. It
-// reports whether all are the same: one without a saved input is not. A
-// file that is missing, changed or not in run.json is an error, and then
-// nothing is judged.
+// writes each observation to w as run.json has it and as it is now. It
+// reports whether all are the same and give the recorded verdict: one
+// without a saved input, or not in run.json, is not the same. A file that is
+// missing, changed or not in run.json is an error, and then nothing is
+// judged.
 func Rejudge(w io.Writer, dir string) (bool, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "run.json"))
 	if err != nil {
@@ -104,6 +105,7 @@ func Rejudge(w io.Writer, dir string) (bool, error) {
 	var run struct {
 		Files        []runjson.File
 		Observations []Observation
+		Verdict      runjson.Verdict
 	}
 	if err := json.Unmarshal(b, &run); err != nil {
 		return false, err
@@ -127,10 +129,12 @@ func Rejudge(w io.Writer, dir string) (bool, error) {
 	}
 	same := len(run.Observations) > 0
 	var out strings.Builder
+	var rerun VariantRun
 	for _, o := range run.Observations {
 		n, ok := now[string(o.Kind)]
 		switch {
 		case !ok:
+			n = o
 			fmt.Fprintf(&out, "%s: %s recorded %s, no saved input\n", dir, o.Kind, o.Result)
 		case n.Result != o.Result || !slices.Equal(n.Reasons, o.Reasons):
 			ok = false
@@ -139,6 +143,18 @@ func Rejudge(w io.Writer, dir string) (bool, error) {
 			fmt.Fprintf(&out, "%s: %s recorded %s, the same now\n", dir, o.Kind, o.Result)
 		}
 		same = same && ok
+		rerun.Observations = append(rerun.Observations, n)
+	}
+	for _, kind := range slices.Sorted(maps.Keys(now)) {
+		if n := now[kind]; !slices.ContainsFunc(run.Observations, func(o Observation) bool { return o.Kind == n.Kind }) {
+			same = false
+			fmt.Fprintf(&out, "%s: %s not in run.json, now %s %q\n", dir, kind, n.Result, n.Reasons)
+			rerun.Observations = append(rerun.Observations, n)
+		}
+	}
+	if rerun.Judge(); rerun.Verdict.Value != run.Verdict.Value {
+		same = false
+		fmt.Fprintf(&out, "%s: verdict recorded %s, now %s\n", dir, run.Verdict.Value, rerun.Verdict.Value)
 	}
 	_, err = io.WriteString(w, out.String())
 	return same, err

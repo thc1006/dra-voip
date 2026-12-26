@@ -23,6 +23,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // savedShared saves a watch-negative run that saw s as the driver does,
@@ -106,6 +108,53 @@ func TestRejudgeFail(t *testing.T) {
 		line, _, _ := strings.Cut(out.String(), "\n")
 		if err != nil || same || !strings.Contains(line, "now fail") || !strings.Contains(line, "worker/a9") || !strings.Contains(line, "differ in Claims") {
 			t.Errorf("%s: got %v, %v and %q, want fail for a9 and the field", name, same, err, line)
+		}
+	}
+}
+
+// TestRejudgeVerdict changes run.json, which has no hash of its own.
+func TestRejudgeVerdict(t *testing.T) {
+	bad := quarantined()
+	bad.Quarantines = nil
+	pass := func(r *VariantRun) { r.Verdict = &runjson.Verdict{Value: "PASS"} }
+	for _, tc := range []struct {
+		name   string
+		run    Shared
+		change func(*VariantRun)
+		want   []string
+	}{
+		{"a recorded fail that the files do not show", quarantined(), func(r *VariantRun) {
+			r.Observations[1].Result, r.Observations[1].Reasons = "fail", []runjson.Reason{"content/k04-quarantine: x"}
+			r.Judge()
+		},
+			[]string{"k04-quarantine recorded fail, now holds", "verdict recorded FAIL, now PASS"}},
+		{"a fail not in run.json", bad, func(r *VariantRun) { r.Observations = r.Observations[:1]; pass(r) },
+			[]string{"k04-quarantine not in run.json, now fail", "verdict recorded PASS, now FAIL"}},
+		{"an observation that holds not in run.json", quarantined(), func(r *VariantRun) { r.Observations = r.Observations[:1] },
+			[]string{"k04-quarantine not in run.json, now holds"}},
+		{"another verdict than the fail beside it", bad, pass,
+			[]string{"k04-quarantine recorded fail, the same now", "verdict recorded PASS, now FAIL"}},
+	} {
+		dir := savedShared(t, tc.run, func(*Shared) {})
+		name := filepath.Join(dir, "run.json")
+		b, err := os.ReadFile(name)
+		var r VariantRun
+		if err := errors.Join(err, json.Unmarshal(b, &r)); err != nil {
+			t.Fatal(err)
+		}
+		tc.change(&r)
+		if b, err = json.Marshal(r); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		same, err := Rejudge(&out, dir)
+		for _, line := range tc.want {
+			if same || err != nil || !strings.Contains(out.String(), line) {
+				t.Errorf("%s: got %v, %v and %q, want %q", tc.name, same, err, out.String(), line)
+			}
 		}
 	}
 }
