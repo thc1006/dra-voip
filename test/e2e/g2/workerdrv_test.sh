@@ -167,6 +167,7 @@ case $* in
 *"get blockquarantines -o json"*) [[ -z ${FAKE_M18_FAIL:-} ]] || exit 1; echo '{"items": []}' ;;
 # relay-s's epoch ends once its drain exists.
 *"get relayepochs -o json"*)
+  [[ -z ${FAKE_NO_EPOCH2:-} ]] || { echo '{"items": [{"spec": {"claimUID": "uid-1", "epoch": "e1", "block": "b1"}}]}'; exit 0; }
   phase=Running
   [[ ! -e $T/RelayDrain-m18-keys.json ]] || phase=Ended
   echo '{"items": [{"spec": {"claimUID": "uid-0", "epoch": "e0"}}, {"spec": {"claimUID": "uid-1", "epoch": "e1", "block": "b1"}},
@@ -228,7 +229,7 @@ on() {
   *"/tmp/ngsend -ng"*) echo '{"name": "offer"}' ;;
   *"/tmp/injector forge"*) echo "$1 $s" >>"$T/injects"; printf 'sent 0 0 1\nsent 1 160 2\n' ;;
   *"/tmp/injector foreign"*) echo "$1 $s" >>"$T/injects"; printf 'sent 0 0 3\n' ;;
-  *"/var/lib/dra-voip/journal/"*) echo journal; [[ -z ${FAKE_JOURNAL_CUT:-} ]] ;;
+  *"/var/lib/dra-voip/journal/"*) echo "journal of $1"; [[ -z ${FAKE_JOURNAL_CUT:-} ]] ;;
   *"ss -Huanp"*) echo 'UNCONN 0 0 10.77.0.10:5060 0.0.0.0:* users:(("kamailio",pid=5,fd=7))' ;;
   *"ip -o route get"*) echo "${s##* } via 10.77.0.1 dev eth1 src 10.77.0.10" ;;
   *"/proc/9/stat"*"kill 9") echo "holder stopped" >>"$T/calls" ;;
@@ -244,13 +245,20 @@ on() {
   *while*)
     printf '# pid 7 77\n1 10 100 voip-relay\n# at 1 rc 0\n'
     (/bin/sleep 1 && printf '2 11 101 rtpengine\n# at 2 rc 0\n') & ;;
-  *"crictl pods --name relay-2 "*) echo sb2 ;;
+  *"crictl pods --name relay-2 --namespace voip-ns2 --state ready -q"*) echo sb2 ;;
   *"crictl pods"*) echo sb1 ;;
-  # M03's listings, one pass of samples each.
-  *'procs sb1 | sed'*) printf '5 10 100 voip-relay\n5 11 101 rtpengine\n# at 5 rc 0\n' ;;
-  *'procs sb2 | sed'*) printf '5 20 200 voip-relay\n5 21 201 rtpengine\n# at 5 rc 0\n' ;;
+  # M03's listings run with a fake procs. relay-2's rtpengine shows from
+  # the second one on, and FAKE_PROCS_RC is the status of the third.
+  *'procs sb1 | sed'*) bash -c "procs() { printf '10 100 voip-relay\n11 101 rtpengine\n'; }"$'\n'"${s##*$'\n}\n'}" ;;
+  *'procs sb2 | sed'*)
+    echo >>"$T/listings2"
+    case $(wc -l <"$T/listings2") in
+    1) f='echo 20 200 voip-relay' ;;
+    3) f="printf '20 200 voip-relay\n21 201 rtpengine\n'; return ${FAKE_PROCS_RC:-0}" ;;
+    *) f="printf '20 200 voip-relay\n21 201 rtpengine\n'" ;;
+    esac
+    bash -c "procs() { $f; }"$'\n'"${s##*$'\n}\n'}" ;;
   *"cat /proc/"*"/cmdline"*) printf 'rtpengine\0--config-file=none\0' ;;
-  *"ss -H -a -n -p -O -A inet,unix"*) printf 'udp UNCONN 0 0 10.77.0.11:25001 0.0.0.0:* users:(("voip-relay",pid=10,fd=3))\n# rc 0\n' ;;
   # The rtpengine shows from the second listing on.
   *"procs sb1"*)
     echo >>"$T/listings"
@@ -934,6 +942,15 @@ grep -q "cat /var/lib/dra-voip/journal/uid-1/ng.journal" "$T/scripts" || fail "k
 grep -qx "/tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/keys-requests.json -claim uid-1 -epoch e1" "$T/scripts" || fail "keys: ngsend: $(grep ngsend "$T/scripts")"
 [[ -z $(cat "$T/out/keys-unsent.txt") ]] || fail "keys: unsent $(cat "$T/out/keys-unsent.txt")"
 
+# M03's scans read this, not the host's sockets.
+cat >"$T/bin/ss" <<'SH'
+#!/bin/sh
+[ "$PROC_ROOT $*" = "/proc -H -a -n -p -O -A inet,unix" ] || exit 9
+echo 'udp UNCONN 0 0 10.77.0.11:25001 0.0.0.0:* users:(("voip-relay",pid=10,fd=3))'
+exit "${FAKE_SS_RC:-0}"
+SH
+chmod +x "$T/bin/ss"
+
 # A journal read that fails ends neither M18's keys variant nor M03, and
 # leaves no file, nor an earlier run's.
 for d in m18:keys:worker-b:ng.journal m03:::ng-relay-1.journal; do
@@ -994,10 +1011,19 @@ rm -f "$T/bin/sudo" "$T/bin/tcpdump"
 # M03: relay-1 and relay-2 on worker-a; each rtpengine's argv read while
 # its PID has the listed ticks; the offers through each gate with its
 # own keys between the idle scan and the scan with the offers open, and
-# the deletes after the second listing of the processes.
-rm -rf "$T/out" "$T/calls" "$T/scripts" && mkdir "$T/out"
+# the deletes after the second listing of the processes. A failed scan or
+# listing leaves its status in the file.
 printf '#!/bin/sh\n' >"$T/stage/bin/ngsend" && chmod +x "$T/stage/bin/ngsend"
-env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" "$T/root/test/e2e/g2/m03.sh" "$T/out" >/dev/null 2>&1 || fail "m03: exit $?"
+m03() {
+  rm -rf "$T/out" "$T/calls" "$T/scripts" "$T/listings2" && mkdir "$T/out"
+  env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" "$@" "$T/root/test/e2e/g2/m03.sh" "$T/out" >/dev/null 2>&1
+}
+m03 FAKE_SS_RC=3 FAKE_PROCS_RC=4 || fail "m03 with a failed scan: exit $?"
+[[ $(tail -n 1 "$T/out/sockets-idle.txt") == "# rc 3" ]] || fail "m03 with a failed scan: $(cat "$T/out/sockets-idle.txt")"
+grep -qx '# at [0-9]* rc 4' "$T/out/procs-relay-2-after.txt" || fail "m03 with a failed listing: $(cat "$T/out/procs-relay-2-after.txt")"
+if m03 FAKE_NO_EPOCH2=1; then fail "m03: went on without relay-2's epoch"; fi
+grep -qx "log no block of relay-2 in the RelayEpochs" "$T/calls" || fail "m03 without relay-2's epoch: $(grep '^log' "$T/calls")"
+m03 || fail "m03: exit $?"
 [[ $(grep '^g2_relay ' "$T/calls") == $'g2_relay voip-ns1 relay-1 worker-a\ng2_relay voip-ns2 relay-2 worker-a' ]] ||
   fail "m03: relays: $(grep '^g2_relay ' "$T/calls")"
 for f in relay-{1,2}.json claim-relay-{1,2}.json relayepochs.json endpointownerships.json procs-relay-{1,2}-{before,after}.txt \
@@ -1007,10 +1033,13 @@ done
 # shellcheck disable=SC2016 # the node's expansions
 grep -q '\[\[ ${f\[19\]} == 201 \]\] && cat /proc/21/cmdline' "$T/scripts" || fail "m03: relay-2's argv not read by its ticks"
 [[ $(tr '\0' ' ' <"$T/out/cmdline-relay-1") == "rtpengine --config-file=none " ]] || fail "m03: cmdline-relay-1: $(cat -v "$T/out/cmdline-relay-1")"
-grep -qx '# at 5 rc 0' "$T/out/procs-relay-2-after.txt" || fail "m03: procs-relay-2-after.txt: $(cat "$T/out/procs-relay-2-after.txt")"
+for w in before after; do
+  [[ $(sed -E 's/[0-9]{19}/T/' "$T/out/procs-relay-2-$w.txt") == $'T 20 200 voip-relay\nT 21 201 rtpengine\n# at T rc 0' ]] ||
+    fail "m03: procs-relay-2-$w.txt: $(cat "$T/out/procs-relay-2-$w.txt")"
+done
 [[ $(tail -n 1 "$T/out/sockets-offers.txt") == "# rc 0" ]] || fail "m03: sockets-offers.txt: $(cat "$T/out/sockets-offers.txt")"
 # After the first listings: scan, offers, scan, listings, deletes.
-order=$(grep -o -e '^PROC_ROOT=/proc ss -H' -e '^procs sb[12] | sed' -e '^/tmp/ngsend .*' "$T/scripts" | sed -n '3,$p')
+order=$(grep -o -e '^PROC_ROOT=/proc ss -H' -e '^procs sb[12] | sed' -e '^/tmp/ngsend .*' "$T/scripts" | sed -n '/^PROC_ROOT/,$p')
 [[ $order == $'PROC_ROOT=/proc ss -H\n/tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/offer-relay-1.json -claim uid-1 -epoch e1
 /tmp/ngsend -ng 10.77.0.11:25003 -requests /tmp/offer-relay-2.json -claim uid-2 -epoch e2\nPROC_ROOT=/proc ss -H\nprocs sb1 | sed\nprocs sb2 | sed
 /tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/delete-relay-1.json -claim uid-1 -epoch e1 -known m03-relay-1
@@ -1019,9 +1048,11 @@ jq -e '. == {"relay-1": {offerID: "m03-relay-1-offer", unsent: ""}, "relay-2": {
   fail "m03: offers.json: $(cat "$T/out/offers.json")"
 jq -se '(.[0].entries | map(.[0])) == ["command", "call-id", "from-tag", "sdp", "dra-proto", "dra-claim-uid", "dra-relay-epoch", "dra-request-id"] and
   .[0].entries[1][1] == "m03-relay-2" and .[0].entries[5:] == [["dra-claim-uid", "uid-2"], ["dra-relay-epoch", "e2"], ["dra-request-id", "m03-relay-2-offer"]] and
-  .[1].entries[:2] == [["command", "delete"], ["call-id", "m03-relay-2"]] and (.[1].entries | map(.[0]) | index("sdp") == null)' \
+  .[1].entries[:2] == [["command", "delete"], ["call-id", "m03-relay-2"]] and .[1].entries[-1] == ["dra-request-id", "m03-relay-2-delete"] and (.[1].entries | map(.[0]) | index("sdp") == null)' \
   "$T/out/offer-relay-2.json" "$T/out/delete-relay-2.json" >/dev/null || fail "m03: relay-2's requests: $(cat "$T/out/offer-relay-2.json" "$T/out/delete-relay-2.json")"
 grep -q "cat /var/lib/dra-voip/journal/uid-2/ng.journal" "$T/scripts" || fail "m03: the journal of uid-2 was not read"
+[[ $(<"$T/out/ng-relay-2.journal") == "journal of 10.0.0.11" ]] || fail "m03: relay-2's journal: $(cat "$T/out/ng-relay-2.journal")"
+rm "$T/bin/ss"
 
 if ((fails)); then exit 1; fi
 echo "workerdrv_test.sh: ok"
