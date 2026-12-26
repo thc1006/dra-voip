@@ -482,6 +482,16 @@ check "a journal that hangs does not keep the other logs" test \
 check "logs that hang do not stop the delete" calls kind "^delete cluster --name $name " 1
 check "logs that hang leave no node" test ! -e "$tmp/state/containers"
 check "logs that hang leave no exec that ignores TERM" not_alive "$(cat "$tmp/log/exec.pid")"
+# With DIR/failed a file, logs fails at once and leaves nothing to kill.
+fresh
+rm -rf "$tmp/log" "$tmp/out"
+mkdir "$tmp/log" "$tmp/out"
+: >"$tmp/out/failed"
+rc=0
+(cd / && FAKE_FAIL=create PATH=$tmp/bin:$PATH "$hack/cluster.sh" create "$name" "$tmp/out") >/dev/null 2>"$tmp/err" || rc=$?
+err=$(<"$tmp/err")
+check "logs that fail say so" has "$tmp/out/failed is not complete"
+check "logs that fail do not stop the delete" calls kind "^delete cluster --name $name " 1
 fresh
 printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/perl"
 chmod +x "$tmp/bin/perl"
