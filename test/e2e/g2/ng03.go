@@ -103,9 +103,7 @@ func NG03(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	if a.Connects, err = readConnects(dir); err != nil {
-		return nil, err
-	}
+	a.readResults(dir)
 	t := Through{Access: a}
 	var ids struct{ CallID, OfferID, DeleteID string }
 	if err := ReadJSON(dir, "ng03.json", &ids); err != nil {
