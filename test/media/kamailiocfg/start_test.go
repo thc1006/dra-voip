@@ -557,17 +557,11 @@ func TestG2Start(t *testing.T) {
 	if err != nil || !st.Running {
 		t.Errorf("kamailio is not running: %+v, %v", st, err)
 	}
-	log, err := k.rt.Logs(t.Context(), k.name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for l := range strings.Lines(string(log)) {
+	for l := range strings.Lines(k.settledLog(" ERROR: ", " CRITICAL: ", " ALERT: ")) {
 		// At init the module looks for the default set, and there is no set.
 		if strings.Contains(l, "select_rtpp_set(): no rtpp_set_list->rset_first") {
 			continue
 		}
-		if strings.Contains(l, " ERROR: ") || strings.Contains(l, " CRITICAL: ") || strings.Contains(l, " ALERT: ") {
-			t.Errorf("kamailio logged %s", l)
-		}
+		t.Errorf("kamailio logged %s", l)
 	}
 }

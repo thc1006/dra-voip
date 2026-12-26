@@ -562,7 +562,7 @@ func TestG2ReinviteRefused(t *testing.T) {
 	if n := k.value("resu", 1); n != "2" {
 		t.Errorf("unknown outcomes of set 1 after an offer not sent: %s, want 2", n)
 	}
-	if log := k.logLines("ci=refused-offer-not-sent"); strings.Contains(log, "G2-RESTORE") {
+	if log := k.settledLog("ci=refused-offer-not-sent"); strings.Contains(log, "G2-RESTORE") {
 		t.Errorf("an offer not sent was logged:\n%s", log)
 	}
 }

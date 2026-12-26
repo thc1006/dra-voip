@@ -279,7 +279,7 @@ func TestG2ReinviteNoReplyDuringEnd(t *testing.T) {
 	if _, err := k.call("htable.get", "resu", "s:1"); err == nil {
 		t.Errorf("unknown outcomes of set 1: %s, want none", k.value("resu", 1))
 	}
-	if log := k.logLines("ci=noreply-end"); strings.Contains(log, "G2-RESTORE-UNKNOWN") {
+	if log := k.settledLog("ci=noreply-end"); strings.Contains(log, "G2-RESTORE-UNKNOWN") {
 		t.Errorf("the offer was counted as unknown:\n%s", log)
 	}
 	releaseOffer()
