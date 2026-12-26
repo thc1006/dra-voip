@@ -70,6 +70,15 @@ func Read(ctx context.Context, p Proto) (Dump, error) {
 // dump is Complete only if the answer of each family fits in one short
 // datagram.
 func ReadPorts(ctx context.Context, p Proto, bind netip.Addr, first, last uint16) (Dump, error) {
+	return readFiltered(ctx, p, bind, filter(bind, first, last))
+}
+
+// ReadBound is ReadPorts without the sockets on 0.0.0.0 and ::.
+func ReadBound(ctx context.Context, p Proto, bind netip.Addr, first, last uint16) (Dump, error) {
+	return readFiltered(ctx, p, bind, boundFilter(bind, first, last))
+}
+
+func readFiltered(ctx context.Context, p Proto, bind netip.Addr, bc []byte) (Dump, error) {
 	if !bind.Is4() || bind.IsUnspecified() {
 		return Dump{}, fmt.Errorf("sockdiag: %v is not an IPv4 address other than 0.0.0.0", bind)
 	}
@@ -78,7 +87,7 @@ func ReadPorts(ctx context.Context, p Proto, bind netip.Addr, first, last uint16
 		return Dump{}, err
 	}
 	defer func() { _ = c.close() }()
-	return read(ctx, c, p, filter(bind, first, last))
+	return read(ctx, c, p, bc)
 }
 
 // filter is the bytecode that ss sends for "sport >= :first and sport <=
@@ -97,6 +106,16 @@ func filter(bind netip.Addr, first, last uint16) []byte {
 	b = op(b, inetDiagBCJmp, 4, 32)
 	b = op(b, inetDiagBCSCond, 28, 32)
 	return hostcond(b, unix.AF_INET6, 128, make([]byte, 16))
+}
+
+// boundFilter is filter without "or src 0.0.0.0 or src [::]".
+func boundFilter(bind netip.Addr, first, last uint16) []byte {
+	b := op(nil, inetDiagBCSGE, 8, 36)
+	b = op(b, 0, 0, first)
+	b = op(b, inetDiagBCSLE, 8, 28)
+	b = op(b, 0, 0, last)
+	b = op(b, inetDiagBCSCond, 16, 20)
+	return hostcond(b, unix.AF_INET, 32, bind.AsSlice())
 }
 
 // op appends a struct inet_diag_bc_op.
