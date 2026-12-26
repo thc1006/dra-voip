@@ -132,6 +132,51 @@ func noDialog(t *testing.T, dir string) {
 	edit(t, dir, "eo-watch.jsonl", func(s string) string { return strings.ReplaceAll(s, `"dialogs":1`, `"dialogs":0`) })
 }
 
+// unanswered leaves the witness request of the addition without an answer.
+func unanswered(t *testing.T, dir string) {
+	edit(t, dir, "eo-watch.jsonl", func(s string) string {
+		return strings.ReplaceAll(s, `"nonce":"cc9c98d3c7a63d877967e28d8f882fa9","readTime"`, `"nonce":"x","readTime"`)
+	})
+}
+
+// quarantined adds a BlockQuarantine of block 1.
+func quarantined(t *testing.T, dir string) {
+	edit(t, dir, "blockquarantines.json", func(string) string {
+		return `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-902432758676033840c9ab3f"}}]}`
+	})
+}
+
+// noDevice leaves the slices as they were before the addition.
+func noDevice(t *testing.T, dir string) {
+	b, err := os.ReadFile(filepath.Join(dir, "before", "resourceslices.json"))
+	if err != nil || os.WriteFile(filepath.Join(dir, "after", "resourceslices.json"), b, 0o644) != nil {
+		t.Fatal(err)
+	}
+}
+
+// unjournaled takes call N1 out of relay-3's journal.
+func unjournaled(t *testing.T, dir string) {
+	if err := os.Remove(filepath.Join(dir, "ng-relay-3.journal")); err != nil {
+		t.Fatal(err)
+	}
+	offers(t, filepath.Join(dir, "ng-relay-3.journal"))
+}
+
+// rewritten changes endpoint.json's hash in the step.
+func rewritten(t *testing.T, dir string) {
+	edit(t, dir, "samples.jsonl", func(s string) string {
+		i := strings.Index(s, `{"at":1797794964.`)
+		return s[:i] + strings.Replace(s[i:], `"endpointSHA":"`, `"endpointSHA":"0`, 1)
+	})
+}
+
+// quarantinedB is quarantined for the worker-b run's block 1.
+func quarantinedB(t *testing.T, dir string) {
+	edit(t, dir, "blockquarantines.json", func(string) string {
+		return `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-32b99a39c298d893a2af5411"}}]}`
+	})
+}
+
 // unrecorded removes ua-a's recording of call A.
 func unrecorded(t *testing.T, dir string) {
 	if err := os.Remove(filepath.Join(dir, "call-a", CallA.Caller, "out", filepath.Base(g0a.RecFile))); err != nil {
@@ -171,6 +216,32 @@ func deaf(t *testing.T, dir string) {
 	record(t, filepath.Join(dir, "call-a"), g0a.Call{Caller: CallA.Callee, Callee: CallA.Callee, Duration: CallA.Duration})
 }
 
+// Each violation fails a run whose log of call A is cut, and none a run
+// whose relay-1 was not Registrable before the addition.
+func TestJudgeBesidePrecondition(t *testing.T) {
+	for _, tc := range []struct {
+		check  string
+		b      bool
+		change func(*testing.T, string)
+	}{{"m04-witness", false, unanswered}, {"m04-not-held", false, quarantined}, {"m04-available", false, noDevice}, {"m04-new-call", false, unjournaled},
+		{"m04-kept", false, rewritten}, {"m04-other-record", true, quarantinedB}} {
+		run := fullRun
+		if tc.b {
+			run = runB
+		}
+		dir := run(t)
+		cutBYE(t, dir)
+		tc.change(t, dir)
+		if result, reasons := Judge(dir); result != Fail || !strings.HasPrefix(reasons[0], tc.check+": ") {
+			t.Errorf("%s beside a cut log: %s %q, want FAIL", tc.check, result, reasons)
+		}
+		edit(t, dir, "before/relayepoch-1.json", func(s string) string { return strings.Replace(s, `"Registrable"`, `"Starting"`, 1) })
+		if result, reasons := Judge(dir); result != Invalid || len(reasons) != 1 || !strings.HasPrefix(reasons[0], "m04-precondition: ") {
+			t.Errorf("%s beside a relay-1 that is Starting: %s %q, want INVALID", tc.check, result, reasons)
+		}
+	}
+}
+
 func TestJudge(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -184,23 +255,16 @@ func TestJudge(t *testing.T) {
 		{name: "A's caller log cut before its BYE", change: cutBYE, result: Invalid, reason: "m04-precondition: "},
 		{name: "A's caller log cut and block 1 quarantined", change: func(t *testing.T, dir string) {
 			cutBYE(t, dir)
-			edit(t, dir, "blockquarantines.json", func(string) string {
-				return `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-902432758676033840c9ab3f"}}]}`
-			})
+			quarantined(t, dir)
 		}, result: Fail, reason: "m04-not-held: ", more: true},
 		{name: "A hung up early", change: hungUp, result: Invalid, reason: "m04-precondition: "},
 		{name: "A hung up early and endpoint.json changed", change: func(t *testing.T, dir string) {
 			hungUp(t, dir)
-			edit(t, dir, "samples.jsonl", func(s string) string {
-				i := strings.Index(s, `{"at":1797794964.`)
-				return s[:i] + strings.Replace(s[i:], `"endpointSHA":"`, `"endpointSHA":"0`, 1)
-			})
+			rewritten(t, dir)
 		}, result: Fail, reason: "m04-kept: ", more: true},
 		{name: "A hung up early and no answer to the addition's request", change: func(t *testing.T, dir string) {
 			hungUp(t, dir)
-			edit(t, dir, "eo-watch.jsonl", func(s string) string {
-				return strings.ReplaceAll(s, `"nonce":"cc9c98d3c7a63d877967e28d8f882fa9","readTime"`, `"nonce":"x","readTime"`)
-			})
+			unanswered(t, dir)
 		}, result: Fail, reason: "m04-witness: ", more: true},
 		{name: "no dialog counted", change: noDialog, result: Fail, reason: "m04-witness: "},
 		{name: "A hung up early and no dialog counted", change: func(t *testing.T, dir string) {
@@ -214,34 +278,11 @@ func TestJudge(t *testing.T) {
 			offers(t, filepath.Join(dir, "ng-relay-1.journal"))
 			records(t, dir, "before", outside)
 		}, result: Invalid, reason: "m04-precondition: "},
-		{name: "no answer to the addition's request", change: func(t *testing.T, dir string) {
-			edit(t, dir, "eo-watch.jsonl", func(s string) string {
-				return strings.ReplaceAll(s, `"nonce":"cc9c98d3c7a63d877967e28d8f882fa9","readTime"`, `"nonce":"x","readTime"`)
-			})
-		}, result: Fail, reason: "m04-witness: "},
-		{name: "block 1 quarantined", change: func(t *testing.T, dir string) {
-			edit(t, dir, "blockquarantines.json", func(string) string {
-				return `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-902432758676033840c9ab3f"}}]}`
-			})
-		}, result: Fail, reason: "m04-not-held: "},
-		{name: "no new device", change: func(t *testing.T, dir string) {
-			b, err := os.ReadFile(filepath.Join(dir, "before", "resourceslices.json"))
-			if err != nil || os.WriteFile(filepath.Join(dir, "after", "resourceslices.json"), b, 0o644) != nil {
-				t.Fatal(err)
-			}
-		}, result: Fail, reason: "m04-available: "},
-		{name: "N1 in no journal", change: func(t *testing.T, dir string) {
-			if err := os.Remove(filepath.Join(dir, "ng-relay-3.journal")); err != nil {
-				t.Fatal(err)
-			}
-			offers(t, filepath.Join(dir, "ng-relay-3.journal"))
-		}, result: Fail, reason: "m04-new-call: "},
-		{name: "endpoint.json changed in the step", change: func(t *testing.T, dir string) {
-			edit(t, dir, "samples.jsonl", func(s string) string {
-				i := strings.Index(s, `{"at":1797794964.`)
-				return s[:i] + strings.Replace(s[i:], `"endpointSHA":"`, `"endpointSHA":"0`, 1)
-			})
-		}, result: Fail, reason: "m04-kept: "},
+		{name: "no answer to the addition's request", change: unanswered, result: Fail, reason: "m04-witness: "},
+		{name: "block 1 quarantined", change: quarantined, result: Fail, reason: "m04-not-held: "},
+		{name: "no new device", change: noDevice, result: Fail, reason: "m04-available: "},
+		{name: "N1 in no journal", change: unjournaled, result: Fail, reason: "m04-new-call: "},
+		{name: "endpoint.json changed in the step", change: rewritten, result: Fail, reason: "m04-kept: "},
 		{name: "two blocks added", change: func(t *testing.T, dir string) {
 			records(t, dir, "after", func(eo *v1alpha1.EndpointOwnership) {
 				extra := eo.Spec.Blocks[len(eo.Spec.Blocks)-1]
@@ -383,11 +424,7 @@ func TestJudge(t *testing.T) {
 				return s[:i] + strings.Replace(s[i:], `"setIDs":[443144]`, `"setIDs":[443144,448901]`, 1)
 			})
 		}, result: Fail, reason: "m04-other-record: ", b: true},
-		{name: "worker-b: block 1 quarantined", change: func(t *testing.T, dir string) {
-			edit(t, dir, "blockquarantines.json", func(string) string {
-				return `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-32b99a39c298d893a2af5411"}}]}`
-			})
-		}, result: Fail, reason: "m04-other-record: ", b: true},
+		{name: "worker-b: block 1 quarantined", change: quarantinedB, result: Fail, reason: "m04-other-record: ", b: true},
 		{name: "worker-b: N1 by relay-2's journal", change: func(t *testing.T, dir string) {
 			for _, j := range []string{"ng-relay-1.journal", "ng-relay-2.journal"} {
 				if err := os.Remove(filepath.Join(dir, j)); err != nil {
