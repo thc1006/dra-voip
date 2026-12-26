@@ -682,6 +682,26 @@ func TestInviteRefused(t *testing.T) {
 	}
 }
 
+func TestCancelStep(t *testing.T) {
+	p := startCaller(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", Code: 487, Cancel: "ringing"}}, 0)
+	inv := p.next(t, "INVITE ", "1 INVITE")
+	p.answer(t, inv, "100 Trying")
+	if m, _, err := p.Recv(300*time.Millisecond, Is("CANCEL", false)); err == nil {
+		t.Errorf("the caller sent %s at the 100, want it at the 180", m.Summary())
+	}
+	p.answer(t, inv, "180 Ringing")
+	c := p.next(t, "CANCEL ", "1 CANCEL")
+	if branch(c) != branch(inv) {
+		t.Errorf("the CANCEL has branch %s, want the INVITE's %s", branch(c), branch(inv))
+	}
+	p.answer(t, c, "200 OK")
+	p.answer(t, inv, "487 Request Terminated")
+	p.next(t, "ACK ", "1 ACK")
+	if err, got := p.wait(t), steps(t, p.out); err != nil || len(got) != 1 || got[0].Result != "SIP/2.0 487 Request Terminated" {
+		t.Errorf("run = %v, steps %+v; want the step met by the 487", err, got)
+	}
+}
+
 func TestHangUp(t *testing.T) {
 	call := Step{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}
 	never := filepath.Join(t.TempDir(), "never")

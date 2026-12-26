@@ -46,6 +46,10 @@ func TestReadScript(t *testing.T) {
 	if got, err := ReadScript(strings.NewReader(busy)); err != nil || len(got) != 1 || got[0].Code != 486 {
 		t.Errorf("ReadScript(%s) = %+v, %v; want an invite that gets 486", busy, got, err)
 	}
+	ringing := `[{"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22", "code": 487, "cancel": "ringing"}]`
+	if got, err := ReadScript(strings.NewReader(ringing)); err != nil || len(got) != 1 || got[0].Cancel != "ringing" {
+		t.Errorf("ReadScript(%s) = %+v, %v; want an invite canceled at its 180", ringing, got, err)
+	}
 	for _, bad := range []string{
 		`[{"id": "a", "action": "bye"}, {"id": "a", "action": "bye"}]`,
 		`[{"action": "bye"}]`,
@@ -59,6 +63,9 @@ func TestReadScript(t *testing.T) {
 		`[{"id": "a", "action": "bye"}, {"id": "b", "action": "answer"}]`,
 		`[{"id": "a", "action": "invite", "to": "sip:b@x", "code": 200}]`,
 		`[{"id": "a", "action": "invite", "to": "sip:b@x", "code": 486}, {"id": "b", "action": "bye"}]`,
+		`[{"id": "a", "action": "invite", "to": "sip:b@x", "code": 487, "cancel": "soon"}]`,
+		`[{"id": "a", "action": "invite", "to": "sip:b@x", "code": 486, "cancel": "ringing"}]`,
+		`[{"id": "a", "action": "reinvite", "dir": "sendonly", "code": 487, "cancel": "ringing"}]`,
 		`[{"id": "a", "action": "reinvite"}]`,
 		`[{"id": "a", "action": "bye", "dir": "inactive"}]`,
 		`[{"id": "a", "action": "cancel"}]`,
