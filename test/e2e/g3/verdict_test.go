@@ -17,12 +17,17 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 )
 
 // M17's replaced and before-child variants are each judged by their gate
@@ -95,5 +100,43 @@ func TestGateFaultJudges(t *testing.T) {
 		if obs[1].Kind != tc.second || (last.Kind == "gatefault-calls") != tc.calls || tc.calls && last.Result != "void" {
 			t.Errorf("%s %s: observations %+v, want %s second and gatefault-calls last, void: %v", tc.id, tc.variant, obs, tc.second, tc.calls)
 		}
+	}
+}
+
+// Each variant of NG11 is judged by its own judge: of samples without a
+// dialog, each misses another one.
+func TestNG11ByVariant(t *testing.T) {
+	for variant, want := range map[string]string{
+		"delete-delay": "x1 was not established before",
+		"early":        "x1 was an early dialog at",
+		"tombstone":    "x1 was not established on another relay",
+	} {
+		dir := filepath.Join(t.TempDir(), variant)
+		if err := os.CopyFS(dir, os.DirFS("../g2/gatefault/testdata/m10")); err != nil {
+			t.Fatal(err)
+		}
+		epoch, eerr := gatefault.ReadLine(filepath.Join(dir, "r-epoch"))
+		log, lerr := os.ReadFile(filepath.Join(dir, "relay-R.log"))
+		closed, cerr := gatefault.ReadClosed(log, epoch)
+		if err := errors.Join(eerr, lerr, cerr); err != nil {
+			t.Fatal(err)
+		}
+		var samples bytes.Buffer
+		for at := closed.At.Add(-time.Second); at.Before(gatefault.DrainedAt(log, epoch).Add(2 * time.Second)); at = at.Add(time.Second) {
+			fmt.Fprintf(&samples, "at %d\nend\n", at.UnixNano())
+		}
+		err := errors.Join(os.WriteFile(filepath.Join(dir, "dialogs.log"), samples.Bytes(), 0o600),
+			os.WriteFile(filepath.Join(dir, "x-call-id"), []byte("x1\n"), 0o600),
+			os.WriteFile(filepath.Join(dir, "r-claim.json"), []byte(`{"metadata":{"uid":"u1"}}`), 0o600))
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs, err := Judges["NG11"](dir)
+		if err != nil || len(obs) < 2 || obs[1].Kind != "ng11-held" || !strings.Contains(fmt.Sprint(obs[1].Reasons), want) {
+			t.Errorf("%s: judged %+v, %v; want ng11-held to say %q", variant, obs, err, want)
+		}
+	}
+	if _, err := Judges["NG11"](filepath.Join(t.TempDir(), "run")); err == nil || !strings.Contains(err.Error(), `no variant "run"`) {
+		t.Errorf("an unknown variant was judged: %v", err)
 	}
 }

@@ -55,7 +55,7 @@ import (
 // cases are the G3 cases, as docs/cases/g3.md runs them on kind, the
 // trial case T01 and the quiet window's checks Q01 on the lab, the G2
 // cases of L5's drivers, which run on kind and on the lab, and the gate
-// fault cases M10, M16 and NG05 and M07's restart of Kamailio on the lab.
+// fault cases M10, M16, NG05 and NG11 and M07's restart of Kamailio on the lab.
 var cases = []g3.Case{
 	{ID: "D03", Driver: "test/e2e/g3/d03.sh", LabDriver: "test/e2e/g3/d03lab.sh", HoldsRelay: true, Faults: true, Variants: d03Groups,
 		Lab: &g3.Case{HoldsRelay: true, Faults: true, Variants: slices.Concat(d03Groups, []g3.Variant{
@@ -139,6 +139,11 @@ var cases = []g3.Case{
 	{ID: "NG07", Driver: "test/e2e/g2/ng07.sh", LabDriver: "test/e2e/g2/ng07.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{{Name: "run"}}},
 	{ID: "NG08", Driver: "test/e2e/g2/k05.sh", LabDriver: "test/e2e/g2/k05.sh", G2: true, Relays: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"K05_SET=ng08"}}}},
+	{ID: "NG11", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, Relays: true, RelayFaults: true, Blocks: 2, Variants: []g3.Variant{
+		{Name: "delete-delay", Env: []string{"GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT=delete-delay"}},
+		{Name: "early", Env: []string{"GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT=early"}},
+		{Name: "tombstone", Env: []string{"GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT=tombstone"}},
+	}},
 	{ID: "Q01", LabDriver: "test/e2e/g3/q01lab.sh", G2: true, Variants: []g3.Variant{
 		{Name: "audit", Env: []string{"Q01_VARIANT=audit"}},
 		{Name: "reset", Env: []string{"Q01_VARIANT=reset"}},
