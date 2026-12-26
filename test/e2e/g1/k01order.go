@@ -39,12 +39,10 @@ func refusal(msg string) bool {
 // commit from Cooling to Available; until that commit every Prepare of
 // the waiter is refused by item 3 or 4, and no publication or slice the
 // node saw shows block without a taint after one of its kind showed it
-// with a taint.
+// with a taint. A record with a gap is judged up to it, and is void at best.
 func DelOrder(record []events.Event, block, waiter string) Observation {
 	c := check{kind: "k01-del-order"}
-	if !c.noGap(record) {
-		return c.done()
-	}
+	record, _ = c.untilGap(record)
 	var left, free int // places in record, from 1
 	// Of each kind, whether an event after left showed block with a taint,
 	// and the first event after that which showed it without one.
