@@ -28,20 +28,18 @@ import (
 )
 
 // JudgeX04 judges the run of variant in dir, which x04lab.sh left as for
-// JudgeM12: x04-precondition, which decides alone when it does not hold
-// and nothing else fails,
-// x04-order on the handover that handover.json names, x04-records,
-// x04-route, x04-a-planned-end, x04-a-c-isolation and, in a variant with
-// the node's restart, row 8, x04-a-restart-identity and x04-b-control. A
-// file that is missing or does not parse voids only the observations
-// that need it, so that what the others show of a driver that stopped
-// early still fails.
+// JudgeM12: x04-topology, x04-order on the handover that handover.json
+// names, x04-records, x04-route, x04-a-planned-end, x04-a-c-isolation and,
+// in a variant with the node's restart, row 8, x04-a-restart-identity and
+// x04-b-control. A file that is missing or does not parse voids only the
+// observations that need it, so that what the others show of a driver
+// that stopped early still fails.
 func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	steps, err := Steps(variant)
 	if err != nil {
 		return nil, err
 	}
-	var obs []g1.Observation
+	obs := []g1.Observation{Topology(dir)}
 	add := func(kind string, judge func() (g1.Observation, error)) {
 		o, err := judge()
 		if err != nil {
@@ -49,8 +47,6 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 		}
 		obs = append(obs, o)
 	}
-	// A void x04-precondition would hide what the others show.
-	add("x04-evidence", func() (g1.Observation, error) { return Precondition(dir) })
 	add("x04-order", func() (g1.Observation, error) {
 		h, _, err := readHandover(dir)
 		return Order(h), err
@@ -65,19 +61,13 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	}
 	// Only a run whose driver missed a step has x04-missed.
 	if o, ok, err := Missed(dir); ok {
+		// Another topology may be why.
+		if o.Result == "fail" && obs[0].Result != "holds" {
+			o = g1.NewObservation(o.Kind, nil, []string{fmt.Sprintf("x04-topology does not hold beside %v", o.Reasons)})
+		}
 		add("x04-missed", func() (g1.Observation, error) { return o, err })
 	}
-	return besideFails(obs, "x04-evidence"), nil
-}
-
-// besideFails gives obs' first, a precondition that does not hold, kind
-// if another of obs fails, as it would hide that. It may be why the
-// driver missed something, so x04-missed does not count.
-func besideFails(obs []g1.Observation, kind string) []g1.Observation {
-	if obs[0].Result != "holds" && slices.ContainsFunc(obs, func(o g1.Observation) bool { return o.Result == "fail" && o.Kind != "x04-missed" }) {
-		obs[0].Kind = kind
-	}
-	return obs
+	return obs, nil
 }
 
 // readHandover reads the handover that dir's handover.json names, with

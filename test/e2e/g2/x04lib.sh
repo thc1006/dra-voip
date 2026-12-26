@@ -153,8 +153,8 @@ miss() {
   exit 0
 }
 
-# Row 0: the watches, the node's log, the lab's captures, the slices the
-# precondition reads and the EndpointOwnerships that name each gate.
+# Row 0: the watches, the node's log, the lab's captures, the slices
+# x04-topology reads and the EndpointOwnerships that name each gate.
 row_0() {
   at_exit x04_left
   x04_watch

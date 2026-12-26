@@ -38,7 +38,7 @@ func slice(driver, node, ip string, ports ...int) string {
 // twoBlocks is the slices of X04's topology.
 var twoBlocks = `{"items": [` + slice("dra.voip", "worker-a", "10.77.0.11", 4, 4) + `, ` + slice("other.example", "worker-b", "10.77.0.12", 8) + `]}`
 
-func TestPrecondition(t *testing.T) {
+func TestTopology(t *testing.T) {
 	for _, tc := range []struct{ name, slices, want string }{
 		{"X04's topology", twoBlocks, "holds"},
 		{"a third block", `{"items": [` + slice("dra.voip", "worker-a", "10.77.0.11", 4, 4) + `, ` + slice("dra.voip", "worker-b", "10.77.0.12", 4) + `]}`,
@@ -50,16 +50,17 @@ func TestPrecondition(t *testing.T) {
 			`block b-2 is on "worker-a" at "10.77.0.12" with 4 media ports`},
 		{"8 ports", `{"items": [` + slice("dra.voip", "worker-a", "10.77.0.11", 4, 8) + `]}`, `block b-2 is on "worker-a" at "10.77.0.11" with 8 media ports`},
 		{"no node", `{"items": [` + strings.Replace(slice("dra.voip", "", "10.77.0.11", 4, 4), `"nodeName": "", `, "", 1) + `]}`, `block b-1 is on "" at`},
+		{"not JSON", "{", "slices.json: unexpected end"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := os.WriteFile(filepath.Join(dir, "slices.json"), []byte(tc.slices), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			o, err := Precondition(dir)
+			o := Topology(dir)
 			got := fmt.Sprint(o.Reasons)
-			if err != nil || tc.want == "holds" && o.Result != "holds" || tc.want != "holds" && (o.Result != "void" || !strings.Contains(got, tc.want)) {
-				t.Errorf("Precondition() = %s %q, %v; want %s", o.Result, got, err, tc.want)
+			if tc.want == "holds" && o.Result != "holds" || tc.want != "holds" && (o.Result != "void" || !strings.Contains(got, tc.want)) {
+				t.Errorf("Topology() = %s %q; want %s", o.Result, got, tc.want)
 			}
 		})
 	}
