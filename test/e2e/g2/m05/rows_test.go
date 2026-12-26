@@ -97,6 +97,29 @@ func TestM05C2Answer(t *testing.T) {
 	}
 }
 
+// Beside missed bytes, a message sent again over TCP may be in the
+// capture's messages twice, under one cookie.
+func TestM05C2AnswerSentAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name, cookie string
+		err          error
+		result       runjson.JudgmentResult
+	}{
+		{"whole capture", "g-r2", nil, "fail"},
+		{"a packet missed", "g-r2", errors.New("1 missed"), "holds"},
+		{"a packet missed, another cookie", "g-r9", errors.New("1 missed"), "fail"},
+	} {
+		c2, records, sent := answeredC2()
+		again := sent[1]
+		again.Cookie = tc.cookie
+		l := late(records, append(sent, again))
+		l.BackendErr = tc.err
+		if o := answered(c2, sec(40), giveUp{}, l); o.Result != tc.result {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.result)
+		}
+	}
+}
+
 // c2's answer did not reach R, and Kamailio gave up on R at 50 s, after it
 // had waited for R from 45 s on.
 func TestM05C2AnswerGaveUp(t *testing.T) {
