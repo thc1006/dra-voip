@@ -17,6 +17,7 @@ limitations under the License.
 package x04
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -189,14 +190,16 @@ var guardRows = map[string]string{"a": "2", "b": "6", "c": "19"}
 // guardTimeouts judges the guards of calls that timed out: a fail, or a
 // void when the driver stalled in the guard's row, as then the cap says
 // nothing of the product. The driver's heartbeat is the only evidence of
-// a stall read; without it, or without the rows' times, each is void.
+// a stall read; without it, or without the times of the row and of the
+// step after it, each is void.
 func guardTimeouts(dir string, calls []string) (fails, voids []string) {
 	if len(calls) == 0 {
 		return nil, nil
 	}
-	steps, at, err := stepTimes(dir)
+	steps, at, errSteps := stepTimes(dir)
 	var stalls []lab.Window
-	if err == nil {
+	err := errSteps
+	if len(at) > 0 {
 		stalls, err = Stalls(filepath.Join(dir, "heartbeat.txt"), at[len(at)-1])
 	}
 	// The run's directory is no part of the reason.
@@ -213,6 +216,9 @@ func guardTimeouts(dir string, calls []string) (fails, voids []string) {
 		case i < 0:
 			voids = append(voids, fmt.Sprintf("steps.txt has no row %s, the guard of call %s", guardRows[c], c))
 			continue
+		case errSteps != nil && i == len(at)-1:
+			voids = append(voids, fmt.Sprintf("the end of row %s, the guard of call %s, is not known: %v", guardRows[c], c, errSteps))
+			continue
 		}
 		from, to := at[i], at[min(i+1, len(at)-1)]
 		if slices.ContainsFunc(stalls, func(w lab.Window) bool { return w.From.Before(to) && w.To.After(from) }) {
@@ -225,7 +231,8 @@ func guardTimeouts(dir string, calls []string) (fails, voids []string) {
 }
 
 // stepTimes returns the steps of dir's steps.txt, a line "TIME STEP"
-// each, and their times.
+// each, and their times. With an error, which names the first line that
+// is broken or cut short, come those of the others.
 func stepTimes(dir string) (steps []string, at []time.Time, err error) {
 	b, err := os.ReadFile(filepath.Join(dir, "steps.txt"))
 	if err != nil {
@@ -233,16 +240,20 @@ func stepTimes(dir string) (steps []string, at []time.Time, err error) {
 	}
 	for l := range strings.Lines(string(b)) {
 		t, step, _ := strings.Cut(strings.TrimSpace(l), " ")
-		ts, err := time.Parse(time.RFC3339Nano, t)
-		if err != nil {
-			return nil, nil, fmt.Errorf("steps.txt: %w", err)
+		ts, bad := time.Parse(time.RFC3339Nano, t)
+		if bad == nil && !strings.HasSuffix(l, "\n") {
+			bad = fmt.Errorf("%q has no newline", l)
+		}
+		if bad != nil {
+			err = cmp.Or(err, fmt.Errorf("steps.txt: %w", bad))
+			continue
 		}
 		steps, at = append(steps, step), append(at, ts)
 	}
 	if len(at) == 0 {
-		return nil, nil, errors.New("steps.txt is empty")
+		err = cmp.Or(err, errors.New("steps.txt is empty"))
 	}
-	return steps, at, nil
+	return steps, at, err
 }
 
 // callID returns the Call-ID of call name's INVITE, or "" when name

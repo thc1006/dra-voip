@@ -263,7 +263,10 @@ func TestRouteGuard(t *testing.T) {
 		{"call c's timeout, the heartbeat stopped in row 19", "c", "timeout\n", beats(99, 52), steps, "void"},
 		{"timeout, no heartbeat", "b", "timeout\n", "none", steps, "void"},
 		{"timeout, an empty heartbeat", "b", "timeout\n", "", steps, "void"},
-		{"timeout, a step with no time", "b", "timeout\n", beats(99, 60), "row 6\n" + steps, "void"},
+		{"timeout, a step with no time", "b", "timeout\n", beats(99, 60), "row 6\n" + steps, "fail"},
+		{"timeout, the last step cut", "b", "timeout\n", beats(99, 60), steps[:len(steps)-20], "fail"},
+		{"call c's timeout, the step after it cut", "c", "timeout\n", beats(99, 60), steps[:len(steps)-20], "void"},
+		{"call c's timeout, the last newline cut", "c", "timeout\n", beats(99, 60), steps[:len(steps)-1], "void"},
 		{"timeout, no row 6", "b", "timeout\n", beats(99, 60), strings.Replace(steps, "row 6", "row 8", 1), "void"},
 		{"no result", "b", "set1 is not a candidate\n", beats(99, 60), steps, "void"},
 	} {
