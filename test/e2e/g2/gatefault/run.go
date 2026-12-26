@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -118,6 +119,28 @@ func Precondition(hits []string, want ...string) g1.Observation {
 		voids = append(voids, fmt.Sprintf("fault-hits.log has %q, want %q", hits, want))
 	}
 	return g1.NewObservation("gatefault-precondition", nil, voids)
+}
+
+// hitFirst is Precondition of a fault that must hit the first offer of
+// call. When R, whose journal is records, had answered that offer, ok or
+// not, and a later one is Unknown, the fault hit the later one.
+func hitFirst(hits []string, want string, records []journal.Record, call string) g1.Observation {
+	o := Precondition(hits, want)
+	i := slices.IndexFunc(records, func(r journal.Record) bool { return r.Kind == journal.Request && r.CallID == call })
+	if o.Result != "holds" || i < 0 {
+		return o
+	}
+	// The journal has the order; its records have no time.
+	first := records[i].ID
+	i = slices.IndexFunc(records, func(r journal.Record) bool {
+		return (r.Kind == journal.Reply || r.Kind == journal.Unknown) && r.ID == first
+	})
+	if i < 0 || records[i].Kind == journal.Unknown || !slices.ContainsFunc(records[i:], func(r journal.Record) bool {
+		return r.Kind == journal.Unknown && r.ID != first && strings.HasSuffix(r.ID, "-o")
+	}) {
+		return o
+	}
+	return g1.NewObservation(o.Kind, nil, []string{fmt.Sprintf("the fault did not hit the first offer of call %s, which R had answered with %q", call, records[i].Result)})
 }
 
 // Common returns the observations every case has: gatefault-image, from

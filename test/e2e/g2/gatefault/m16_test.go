@@ -97,7 +97,7 @@ func verdict(obs ...g1.Observation) (string, []string) {
 }
 
 func m16(l Lost) []g1.Observation {
-	return []g1.Observation{Precondition(l.Hits, "gate/offer-reply-lost drop"), M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept)}
+	return []g1.Observation{hitFirst(l.Hits, "gate/offer-reply-lost drop", l.Journal, l.Call), M16Ended(l), M16Journal(l), quarantined("m16-quarantined", l.Kept)}
 }
 
 func TestM16(t *testing.T) {
