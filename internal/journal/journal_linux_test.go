@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -208,6 +209,7 @@ func TestRecordsDamage(t *testing.T) {
 // starts, or inside it, is torn.
 func TestRecordCut(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "j")
+	long := strings.Repeat("x", maxField)
 	for _, c := range []struct {
 		r Record
 		n int // bytes without padding
@@ -215,6 +217,7 @@ func TestRecordCut(t *testing.T) {
 		{Record{Seq: 1, Kind: Request, ID: "r1", CallID: "c1"}, 59},
 		{Record{Seq: 1, Kind: Request, ID: "x"}, 56},
 		{Record{Seq: 1, Kind: Request, ID: "xy"}, 57},
+		{Record{Seq: 1, Kind: Request, ID: long, CallID: long, FromTag: long, ToTag: long, Result: long}, 690},
 	} {
 		b := appendRecord(nil, c.r)
 		if n := int(binary.BigEndian.Uint32(b)); n != c.n {
@@ -307,6 +310,37 @@ func TestSealedRefuses(t *testing.T) {
 	}
 	if _, err := Sealed(path); err != nil {
 		t.Errorf("the unedited journal: %v", err)
+	}
+}
+
+// Sealed holds neither a journal of the full size nor its records in
+// memory.
+func TestSealedMemory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "j")
+	j, err := Create(path, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	for j.Reserve(1) == nil {
+		if err := j.Append(Record{Kind: Request}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := j.Seal("e1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, Size); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := Sealed(path); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; n > 1<<20 {
+		t.Errorf("Sealed allocated %d bytes for %d records in a journal of %d bytes", n, j.seq, Size)
 	}
 }
 
