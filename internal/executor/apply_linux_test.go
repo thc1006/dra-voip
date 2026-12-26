@@ -33,8 +33,10 @@ import (
 
 const (
 	epoch = "0123456789abcdef0123456789abcdef"
-	// enable7 is the call that enables the member of set 7.
-	enable7 = "rtpengine.enable udp:10.0.0.1:2223 1"
+	// enable7 is the call that enables the member of set 7, and disable7
+	// the one that disables it for good.
+	enable7  = "rtpengine.enable udp:10.0.0.1:2223 1"
+	disable7 = "rtpengine.enable udp:10.0.0.1:2223 0"
 )
 
 // applier returns an executor committed to term 3, whose ControlTerm has
@@ -330,7 +332,7 @@ func TestApplyAvailable(t *testing.T) {
 	for _, c := range []struct {
 		available bool
 		write     string
-	}{{false, "rtpengine.enable udp:10.0.0.1:2223 0"}, {true, enable7}} {
+	}{{false, disable7}, {true, enable7}} {
 		api.set.Spec.Revision++
 		api.set.Spec.Available = c.available
 		ctl.calls = nil
@@ -351,7 +353,7 @@ func TestApplyInventoryOnly(t *testing.T) {
 	}
 	// A new set has no relay, so its member is disabled.
 	if st, w := api.set.Status, ctl.writes(); st.Term != 0 || st.Revision != 1 || st.Incarnation != "tok-1" || st.ReadBack != "Matched" ||
-		!slices.Equal(w, []string{"rtpengine.enable udp:10.0.0.1:2223 0"}) {
+		!slices.Equal(w, []string{disable7}) {
 		t.Errorf("status %+v, writes %q; want revision 1 of term 0 acknowledged, the member disabled and no key", st, w)
 	}
 	// A field of voip-controller's needs its term.

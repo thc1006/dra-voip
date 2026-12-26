@@ -109,3 +109,200 @@ func TestReenableRefused(t *testing.T) {
 		t.Errorf("Reenable without a record: %v, writes %q; want ErrRecordLost and no enable", err, ctl.writes())
 	}
 }
+
+// unavailable returns applier's executor with set 7 applied at revision 5
+// as change leaves it, which disables the member.
+func unavailable(t *testing.T, change func(*v1alpha1.SetAuthoritySpec)) (*Executor, *fakeCtl, *fakeAPI) {
+	t.Helper()
+	e, ctl, api := applier(t)
+	change(&api.set.Spec)
+	api.set.Spec.Revision = 5
+	if err := e.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkAck(t, api, 5, "Matched")
+	if !ctl.nodes[0].Disabled || len(api.warnings) != 0 {
+		t.Fatalf("nodes %+v, Events %q; want the member disabled and none", ctl.nodes, api.warnings)
+	}
+	return e, ctl, api
+}
+
+func off(s *v1alpha1.SetAuthoritySpec) { s.Available = false }
+
+// The enabled member of a set that is not available is disabled, once and
+// with one Event.
+func TestReenableDisablesUnavailable(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*v1alpha1.SetAuthoritySpec)
+		idle   bool
+	}{
+		"not available":                {off, false},
+		"not available, not answering": {off, true},
+		"retired":                      {func(s *v1alpha1.SetAuthoritySpec) { s.Disabled = true }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, ctl, api := unavailable(t, c.change)
+			ctl.nodes[0].Disabled, ctl.calls = false, nil
+			ctl.idle["udp:10.0.0.1:2223"] = c.idle
+			for range 3 {
+				if err := e.reconcile(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if w := ctl.writes(); !slices.Equal(w, []string{disable7}) || !slices.Equal(api.warnings, []string{"MemberEnabled"}) {
+				t.Errorf("writes %q, Events %q; want %q and MemberEnabled, once each", w, api.warnings, disable7)
+			}
+		})
+	}
+}
+
+// A spec that Apply refuses does not keep the member enabled.
+func TestReenableDisablesRefused(t *testing.T) {
+	for _, c := range []struct {
+		name                   string
+		control                int64 // the ControlTerm's term
+		specTerm, specRevision int64
+	}{
+		{"older term", 4, 3, 6},
+		{"older revision", 3, 3, 4},
+		{"applied revision, other content", 3, 3, 5},
+		{"ControlTerm behind", 2, 3, 6},
+		{"ControlTerm and spec behind", 2, 2, 4},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, ctl, api := unavailable(t, off)
+			api.term.Spec.Term = c.control
+			api.set.Spec.Available, api.set.Spec.Term, api.set.Spec.Revision = true, c.specTerm, c.specRevision
+			api.set.Status = v1alpha1.SetAuthorityStatus{}
+			_ = e.reconcile(t.Context())
+			if !ctl.nodes[0].Disabled {
+				t.Fatal("Apply enabled the member")
+			}
+			ctl.nodes[0].Disabled, ctl.calls = false, nil
+			for range 3 {
+				_ = e.reconcile(t.Context())
+			}
+			if n := count(ctl.writes(), disable7); n != 1 || !ctl.nodes[0].Disabled || count(api.warnings, "MemberEnabled") != 1 {
+				t.Errorf("writes %q, nodes %+v, Events %q; want the member disabled once with one MemberEnabled", ctl.writes(), ctl.nodes, api.warnings)
+			}
+		})
+	}
+}
+
+func count(l []string, s string) int {
+	n := 0
+	for _, v := range l {
+		if v == s {
+			n++
+		}
+	}
+	return n
+}
+
+// A set in service keeps its member across a new term, a record started
+// anew and a retired set that names the same member.
+func TestReenableKeepsServing(t *testing.T) {
+	for name, change := range map[string]func(*Executor, *fakeAPI){
+		"new term": func(_ *Executor, api *fakeAPI) { api.term.Spec.Term = 4 },
+		"new record": func(e *Executor, api *fakeAPI) {
+			api.term.Spec.Term = 4
+			store(t, e, Record{Term: 4, TermUID: "uid-1", Incarnation: "tok-1", Closed: true})
+		},
+		"retired set": func(_ *Executor, api *fakeAPI) {
+			api.sets["set-6"] = &v1alpha1.SetAuthority{ObjectMeta: metav1.ObjectMeta{Name: "set-6"},
+				Spec:   v1alpha1.SetAuthoritySpec{SetID: 6, Member: "udp:10.0.0.1:2223", Revision: 1, Disabled: true},
+				Status: v1alpha1.SetAuthorityStatus{Revision: 1, Incarnation: "tok-1", ReadBack: "Matched"}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, ctl, api := applier(t)
+			if err := e.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			change(e, api)
+			for range 3 {
+				_ = e.reconcile(t.Context())
+			}
+			if ctl.nodes[0].Disabled || slices.Contains(ctl.writes(), disable7) {
+				t.Errorf("nodes %+v, writes %q; want the member left enabled", ctl.nodes, ctl.writes())
+			}
+		})
+	}
+}
+
+// The member of an unavailable set is disabled, also when Kamailio's state
+// changes within a step.
+func TestReenableDisablesChanged(t *testing.T) {
+	for _, at := range []string{"rtpengine.show all", disable7} {
+		t.Run(at, func(t *testing.T) {
+			e, ctl, _ := unavailable(t, off)
+			ctl.nodes[0].Disabled = false
+			first := true
+			onCall(ctl, at, func() {
+				if first {
+					first, ctl.nodes[0].Disabled = false, false
+				}
+			})
+			for range 2 {
+				if err := e.reconcile(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !ctl.nodes[0].Disabled {
+				t.Error("the member stays enabled")
+			}
+		})
+	}
+}
+
+// A disable that fails is reported without an Event and tried at the next step.
+func TestReenableDisableFails(t *testing.T) {
+	e, ctl, api := unavailable(t, off)
+	ctl.nodes[0].Disabled = false
+	failed := errors.New("ctl: i/o timeout")
+	ctl.fail["rtpengine.enable"] = failed
+	if err := e.reconcile(t.Context()); !errors.Is(err, failed) || len(api.warnings) != 0 {
+		t.Errorf("a failed disable: %v, Events %q; want its error alone", err, api.warnings)
+	}
+	delete(ctl.fail, "rtpengine.enable")
+	if err := e.reconcile(t.Context()); err != nil || !ctl.nodes[0].Disabled {
+		t.Errorf("the next step: %v, nodes %+v; want the member disabled", err, ctl.nodes)
+	}
+}
+
+// Apply enables the member before the record has the set, which stays so
+// while the candidate is refused.
+func TestReenableKeepsApplied(t *testing.T) {
+	e, ctl, api := applier(t)
+	ctl.nodes[0].Disabled = true
+	api.set.Spec.Available = false
+	before := sets(t, api)
+	api.set.Spec.Available, api.set.Spec.Candidate, api.set.Spec.Revision = true, true, 5
+	api.epochs = nil
+	if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) || ctl.nodes[0].Disabled {
+		t.Fatalf("Apply: %v, nodes %+v; want a refusal and the member enabled", err, ctl.nodes)
+	}
+	for name, list := range map[string][]v1alpha1.SetAuthority{"now": sets(t, api), "before the change": before} {
+		if err := e.Reenable(t.Context(), list); err != nil || slices.Contains(ctl.writes(), disable7) || len(api.warnings) != 0 {
+			t.Errorf("sets listed %s: %v, writes %q, Events %q; want the member left enabled", name, err, ctl.writes(), api.warnings)
+		}
+	}
+}
+
+func TestReenableDisablesShared(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Spec.Available = false
+	ctl.nodes = append(ctl.nodes, Row{SetID: 8, URL: "udp:10.0.0.1:2223"})
+	if err := e.Reenable(t.Context(), sets(t, api)); err == nil || len(ctl.writes()) != 0 || len(api.warnings) != 0 {
+		t.Errorf("Reenable: %v, writes %q, Events %q; want an error alone", err, ctl.writes(), api.warnings)
+	}
+}
+
+func TestReenableDisablesClosed(t *testing.T) {
+	e, ctl, api := applier(t)
+	store(t, e, Record{Term: 3, Incarnation: "tok-1", Closed: true})
+	api.set.Spec.Available = false
+	if err := e.Reenable(t.Context(), sets(t, api)); err != nil || !slices.Equal(ctl.writes(), []string{disable7}) || len(api.warnings) != 0 {
+		t.Errorf("Reenable while closed: %v, writes %q, Events %q; want %q alone", err, ctl.writes(), api.warnings, disable7)
+	}
+}
