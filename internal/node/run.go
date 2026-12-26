@@ -359,9 +359,10 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	}()
 	// The work of a round once the record is served. Only the bootNonce
 	// check decides whether Periodic writes a heartbeat after it.
+	// SyncEpochStatus comes before FinishCooling.
 	round := func(ctx context.Context) error {
-		err := errors.Join(n.reconcileRound(ctx), n.WatchEpochs(ctx), n.Clean(ctx), n.FinishCooling(ctx), n.ScanSockets(ctx),
-			n.SyncBlockQuarantines(ctx), n.SyncRelayEpochs(ctx), n.SyncEpochStatus(ctx), n.CollectEpochs(ctx), n.reportPodsGone(ctx, cfg.Kube),
+		err := errors.Join(n.reconcileRound(ctx), n.WatchEpochs(ctx), n.Clean(ctx), n.ScanSockets(ctx), n.SyncBlockQuarantines(ctx),
+			n.SyncRelayEpochs(ctx), n.SyncEpochStatus(ctx), n.FinishCooling(ctx), n.CollectEpochs(ctx), n.reportPodsGone(ctx, cfg.Kube),
 			n.RetireBlocks(ctx), n.AddBlocks(ctx), n.AnswerHolderReleases(ctx, cfg.Kube), pb.publish(ctx, cfg.Kube, n, n.NodeName), n.countBlocks())
 		if err != nil {
 			slog.Warn("periodic round failed", "err", err)

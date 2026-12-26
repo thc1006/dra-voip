@@ -1731,6 +1731,46 @@ func completesRow5(t *testing.T, in reconcile.Intent, left string, shown bool, w
 	}
 }
 
+// The round that offers a cooled block again writes Ended to the
+// RelayEpoch of the block's last epoch.
+func TestRunEndsEpochOfCooledBlock(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	tn.Boottime = func() int64 { return int64(CoolingTime) }
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch := ids.EpochID{3}
+	name := v1alpha1.RelayEpochName("worker-a", testBlock, epoch.String(), false)
+	err = state.Update(db, func(tx *state.LocalTx) error {
+		return errors.Join(tx.AddEpoch(testRecord, epoch, state.Epoch{Block: testBlock, ClaimUID: testUID, BootID: testUID, RelayEpoch: name, End: "PlannedEnd"}),
+			tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+				b.State, b.StateBootID, b.StateBoottime, b.Epoch = "Cooling", tn.BootID, 0, epoch
+				return nil
+			}))
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	tn.res.objs = map[string]*v1alpha1.RelayEpoch{name: {ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.RelayEpochSpec{Epoch: epoch.String()}}}
+	r = startRunIn(t, tn, dir)
+	if got := r.waitTaint(t, "Available"); got != "Available" {
+		t.Fatalf("block shows %s, want Available", got)
+	}
+	re, err := tn.res.Get(t.Context(), name)
+	if err != nil || re.Status.Node.Phase != "Ended" {
+		t.Errorf("RelayEpoch %+v, %v; want phase Ended", re, err)
+	}
+}
+
 // showCAS puts on the record the CAS of intent txn, which dir's state.db
 // holds sent once.
 func showCAS(t *testing.T, tn *testNode, dir string, txn ids.TxnID) {
