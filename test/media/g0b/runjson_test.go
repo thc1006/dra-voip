@@ -705,15 +705,7 @@ func TestEvidenceTapFiles(t *testing.T) {
 
 func TestEvidenceTapCaptures(t *testing.T) {
 	s, d, rc := evidenceRun(t)
-	writeFile(t, filepath.Join(rc.Dir, "lab/tcpdump-version.txt"), "tcpdump version 4.99.5\nlibpcap version 1.10.5\n")
-	start := s.Start.Add(5 * time.Second)
-	for _, vm := range lab.G0b().Names() {
-		pcap, stderr, _, record := captureFiles(rc.Dir, lab.MediaTap(vm))
-		writeFile(t, pcap, string(emptyPCAP))
-		writeFile(t, stderr, "tcpdump: listening on "+lab.MediaTap(vm)+", link-type EN10MB (Ethernet)\n0 packets captured\n0 packets dropped by kernel\n")
-		writeFile(t, record, fmt.Sprintf(`{"Start":%q,"End":%q,"Argv":["sudo","tcpdump","--immediate-mode"]}`,
-			start.Format(time.RFC3339Nano), start.Add(time.Minute).Format(time.RFC3339Nano)))
-	}
+	writeTaps(t, rc.Dir, s.Start.Add(5*time.Second), nil)
 	r, err := Evidence(s, d, rc, evidenceCall)
 	var got []string
 	for _, c := range r.Captures {
@@ -742,26 +734,43 @@ func TestEvidenceTapCaptures(t *testing.T) {
 	}
 }
 
-// tapCall is ua-a calling ua-b through relay-1 for 2 s from t0, as each
+// writeTaps writes the capture of each VM's tap in dir, a minute from
+// start, holding that VM's udps.
+func writeTaps(t *testing.T, dir string, start time.Time, udps map[string][]capture.UDP) {
+	t.Helper()
+	writeFile(t, filepath.Join(dir, "lab/tcpdump-version.txt"), "tcpdump version 4.99.5\nlibpcap version 1.10.5\n")
+	for _, vm := range lab.G0b().Names() {
+		pcap, stderr, _, record := captureFiles(dir, lab.MediaTap(vm))
+		writeFile(t, pcap, string(pcapOf(t, udps[vm])))
+		writeFile(t, stderr, fmt.Sprintf("tcpdump: listening on %s, link-type EN10MB (Ethernet)\n%d packets captured\n0 packets dropped by kernel\n",
+			lab.MediaTap(vm), len(udps[vm])))
+		writeFile(t, record, fmt.Sprintf(`{"Start":%q,"End":%q,"Argv":["sudo","tcpdump","--immediate-mode"]}`,
+			start.Format(time.RFC3339Nano), start.Add(time.Minute).Format(time.RFC3339Nano)))
+	}
+}
+
+// tapCall is ua-a calling callee through relay-1 for 2 s from t0, as each
 // VM's tap sees it: what is to or from that VM. RTP goes every 20 ms each
-// way but from ua-b in its second 300 ms.
-func tapCall(t0 time.Time) map[string][]capture.UDP {
+// way but from callee in its second 300 ms.
+func tapCall(t0 time.Time, callee string) map[string][]capture.UDP {
 	top := topology.G0b()
+	cu, _ := top.UA(callee)
 	sip := func(h topology.Host) netip.AddrPort { return netip.AddrPortFrom(h.IP, top.SIPPort) }
-	a, b, kam := sip(top.UAs[0].Host), sip(top.UAs[1].Host), sip(top.Kamailio)
+	a, b, kam := sip(top.UAs[0].Host), sip(cu.Host), sip(top.Kamailio)
 	rtp := func(ip netip.Addr, port uint16) netip.AddrPort { return netip.AddrPortFrom(ip, port) }
-	aRTP, bRTP := rtp(top.UAs[0].IP, 4000), rtp(top.UAs[1].IP, 4000)
+	aRTP, bRTP := rtp(top.UAs[0].IP, 4000), rtp(cu.IP, 4000)
 	forA, forB := rtp(top.Relays[0].IP, 20002), rtp(top.Relays[0].IP, 20000)
 	msg := func(start, cseq string, media netip.AddrPort) []byte {
 		var body string
 		if media.IsValid() {
 			body = fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 %s\r\ns=-\r\nc=IN IP4 %s\r\nt=0 0\r\nm=audio %d RTP/AVP 0\r\n", media.Addr(), media.Addr(), media.Port())
 		}
-		return fmt.Appendf(nil, "%s\r\nVia: SIP/2.0/UDP %s;branch=z9hG4bK1\r\nFrom: <sip:ua-a@%s>;tag=a\r\nTo: <sip:ua-b@%s>\r\n"+
+		return fmt.Appendf(nil, "%s\r\nVia: SIP/2.0/UDP %s;branch=z9hG4bK1\r\nFrom: <sip:ua-a@%s>;tag=a\r\nTo: <sip:%s@%s>\r\n"+
 			"Call-ID: c1\r\nCSeq: %s\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s",
-			start, a, a.Addr(), b.Addr(), cseq, len(body), body)
+			start, a, a.Addr(), callee, b.Addr(), cseq, len(body), body)
 	}
-	inv, ack, bye := "INVITE sip:ua-b@10.77.0.22 SIP/2.0", "ACK sip:ua-b@10.77.0.22 SIP/2.0", "BYE sip:ua-b@10.77.0.22 SIP/2.0"
+	uri := fmt.Sprintf(" sip:%s@%s SIP/2.0", callee, b.Addr())
+	inv, ack, bye := "INVITE"+uri, "ACK"+uri, "BYE"+uri
 	var all []capture.UDP
 	add := func(ms int, src, dst netip.AddrPort, payload []byte) {
 		all = append(all, capture.UDP{At: t0.Add(time.Duration(ms) * time.Millisecond), Src: src, Dst: dst, Payload: payload})
@@ -809,7 +818,7 @@ func TestTapHealth(t *testing.T) {
 	t0 := time.Date(2026, 12, 10, 4, 0, 0, 0, time.UTC)
 	taps := tapsAt(t0)
 	var got []string
-	for _, h := range tapHealth(taps, tapCall(t0), lab.G0b(), topology.G0b(), evidenceCall, time.Time{}, nil, nil) {
+	for _, h := range tapHealth(taps, tapCall(t0, "ua-b"), lab.G0b(), topology.G0b(), evidenceCall, time.Time{}, nil, nil) {
 		got = append(got, fmt.Sprintf("%s ready %v sip %v invite %v rtp %v control %q gaps %d whole %v", h.Capture, h.Ready.OK,
 			h.Ready.CarriesSIP, h.Ready.InviteAndOK, h.Ready.RTPBothWays, h.Continuity.Control, len(h.Continuity.Gaps), h.Whole()))
 	}
@@ -840,7 +849,7 @@ func TestTapHealthG2(t *testing.T) {
 	for set, want := range map[int]string{top.Relays[0].SetID: "carrier idle", top.Relays[1].SetID: "idle carrier"} {
 		top.Sets = map[string]int{"ua-a": set, "ua-b": set}
 		var got []string
-		for _, h := range tapHealth(tapsAt(t0), tapCall(t0), lab.G0b(), top, evidenceCall, time.Time{}, nil, nil) {
+		for _, h := range tapHealth(tapsAt(t0), tapCall(t0, "ua-b"), lab.G0b(), top, evidenceCall, time.Time{}, nil, nil) {
 			if h.Expect != "" {
 				got = append(got, string(h.Expect))
 			}
@@ -912,7 +921,7 @@ func TestTapHealthPause(t *testing.T) {
 	// 400 ms variant does, and stops ua-b from 1000 ms to until: the relay's
 	// and ua-b's taps carry nothing then.
 	blocked := func(until int) map[string][]capture.UDP {
-		udps := tapCall(t0)
+		udps := tapCall(t0, "ua-b")
 		for _, vm := range []string{"worker-a", "ua-2"} {
 			udps[vm] = slices.DeleteFunc(udps[vm], func(u capture.UDP) bool {
 				return (u.Src == aRTP || u.Src == forB) && in(u, 500, 1900) || (u.Src == bRTP || u.Src == forA) && in(u, 1000, until)
@@ -922,7 +931,7 @@ func TestTapHealthPause(t *testing.T) {
 	}
 	heard := blocked(1420)
 	heard["ua-2"] = append(heard["ua-2"], capture.UDP{At: at(1200), Src: netip.AddrPortFrom(top.UAs[1].IP, 4001), Dst: netip.AddrPortFrom(top.Relays[0].IP, 20001)})
-	callerLost := tapCall(t0)
+	callerLost := tapCall(t0, "ua-b")
 	callerLost["ua-1"] = slices.DeleteFunc(callerLost["ua-1"], func(u capture.UDP) bool { return in(u, 950, 1350) })
 	relay, ua := `tap-lm-worker-a control "ua-a and ua-b rtp to relay-1 and its rtp to ua-b" `, `tap-lm-ua-1 control "ua-a rtp" `
 	ub := `tap-lm-ua-2 control "ua-b rtp and relay-1 rtp to ua-b" `
@@ -932,7 +941,7 @@ func TestTapHealthPause(t *testing.T) {
 		stop, cont int
 		want       string
 	}{
-		{"callee stopped", tapCall(t0), 1000, 1290, relay + "gaps 0 whole true|" + ua + "gaps 0 whole true|" + ub + "gaps 0 whole true"},
+		{"callee stopped", tapCall(t0, "ua-b"), 1000, 1290, relay + "gaps 0 whole true|" + ua + "gaps 0 whole true|" + ub + "gaps 0 whole true"},
 		{"callee stopped, caller blocked", blocked(1420), 1000, 1400, relay + "gaps 0 whole true|" + ua + "gaps 0 whole true|" + ub + "gaps 0 whole true"},
 		// Silent 300 ms past the pause, 200 ms past its slack.
 		{"silent past the pause", blocked(1700), 1000, 1400, relay + "gaps 1 whole false|" + ua + "gaps 0 whole true|" + ub + "gaps 1 whole false"},
@@ -1001,8 +1010,8 @@ func TestEvidenceBridgeCalls(t *testing.T) {
 	}
 }
 
-// In X01's variant second the bridge call is the caller's with ua-d,
-// which answers.
+// In X01's variant second the bridge call and ua-2's tap health are those
+// of the caller's call with ua-d, which answers.
 func TestEvidenceForkCall(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	s.CallEnd = s.End.Add(-10 * time.Second)
@@ -1010,12 +1019,23 @@ func TestEvidenceForkCall(t *testing.T) {
 	s.Item = rc.Item
 	var got []string
 	fakeBridgeCalls(t, &got)
-	if _, err := Evidence(s, d, rc, evidenceCall); err != nil {
+	writeTaps(t, rc.Dir, s.Start.Add(5*time.Second), tapCall(s.Start.Add(10*time.Second), "ua-d"))
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
 		t.Fatal(err)
 	}
 	answered := g0a.Call{Caller: "ua-a", Callee: "ua-d", Duration: evidenceCall.Duration}
 	if want := fmt.Sprint(rc.Dir, []g0a.Call{answered}); !slices.Equal(got, []string{want}) {
 		t.Errorf("bridge calls read %q, want %q", got, want)
+	}
+	i := slices.IndexFunc(r.CaptureHealth, func(h runjson.CaptureHealth) bool { return h.Capture == "tap-lm-ua-2" })
+	if i < 0 {
+		t.Fatalf("health %+v, want one of tap-lm-ua-2", r.CaptureHealth)
+	}
+	h := r.CaptureHealth[i]
+	if !h.Ready.OK || !h.Ready.InviteAndOK || h.Continuity.Control != "ua-d rtp" {
+		t.Errorf("tap-lm-ua-2 ready %v, invite and ok %v, control %q; want ready, invite and ok, control %q",
+			h.Ready.OK, h.Ready.InviteAndOK, h.Continuity.Control, "ua-d rtp")
 	}
 }
 
