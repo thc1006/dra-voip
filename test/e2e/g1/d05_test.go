@@ -156,6 +156,14 @@ func TestOwnEffects(t *testing.T) {
 		{"only another claim's Unprepare failed", func(u *Unprepared) { u.Record[1].Data = []byte(`{"claim":"u9","error":"busy"}`) }, "void"},
 		{"no Unprepare", func(u *Unprepared) { u.Record = nil }, "void"},
 		{"an event lost", func(u *Unprepared) { u.Record[1].Seq = 3 }, "void"},
+		{"an event lost, relay-1's spec left", func(u *Unprepared) {
+			u.Record[1].Seq = 3
+			u.Steps[0].Files[spec1] = "s1"
+		}, "fail"},
+		{"an event lost, Unprepare failed", func(u *Unprepared) {
+			unprepareFails(u)
+			u.Record[1].Seq = 3
+		}, "void"},
 		{"Unprepare before the claim was seen gone", func(u *Unprepared) { u.Variant, u.Deleted = "claim-deleted", time.Unix(100, 500) }, "void"},
 		{"claim not seen gone", func(u *Unprepared) { u.Variant = "claim-deleted" }, "void"},
 		{"relay-2's device not measured", func(u *Unprepared) { delete(u.Before.Devices, "b2") }, "void"},
