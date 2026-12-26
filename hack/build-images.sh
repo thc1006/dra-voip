@@ -30,6 +30,8 @@
 # the commit when it has none. cmd/Containerfile compiles the commands of
 # all the Go images asked for in one build, whose log starts each image's;
 # if it fails, no image is built.
+# podman dates the Go images and their files with HEAD's commit, so building
+# a commit again with the same podman and tags gives the same image IDs.
 # rtpengine-26.3 is RTPengine mr26.3.1.8, built from images/rtpengine.
 # CONTAINER_RUNTIME selects podman (default) or docker; CI runs both.
 
@@ -430,6 +432,8 @@ build() {
   if go_image "$name"; then
     ctx=$src/out file=$src/images/$name/Containerfile
     args=(--no-cache --network none --build-arg "COMMIT=$commit" --build-arg "VERSION=$version")
+    # docker build has no --timestamp.
+    [[ $runtime == docker ]] || args+=(--timestamp "$(git -C "$root" log -1 --format=%ct "$commit")")
   fi
   if [[ -n ${variants[$name]:-} ]]; then
     read -r of pin <<<"${variants[$name]}"
