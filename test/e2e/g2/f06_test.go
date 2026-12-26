@@ -328,6 +328,8 @@ func TestF06Hidden(t *testing.T) {
 		{"no samples", func(*Exec) {}, samples, "", "INVALID"},
 		{"cut samples", func(*Exec) {}, samples, "399 4", "INVALID"},
 		{"container still running, cut samples", runsOn, samples, "399000000000 40 100 rtpengine\n399 4", "FAIL"},
+		{"new rtpengine after a failed pass", func(*Exec) {}, samples,
+			"# at 102000000000 rc 1\n103000000000 41 6000 rtpengine\n# at 103000000000 rc 0\n", "FAIL"},
 		{"no record", func(*Exec) {}, record, "", "INVALID"},
 		{"cut record", func(*Exec) {}, record, events.Prefix + `{"seq":`, "INVALID"},
 		{"the second voip-relay ran on, and the kill hit nothing", func(e *Exec) { ranOn(e); e.Alive = false }, "", "", "FAIL"},
