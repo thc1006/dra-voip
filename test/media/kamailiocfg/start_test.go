@@ -166,6 +166,10 @@ var readSchema = sync.OnceValues(func() ([]byte, error) {
 	return out, err
 })
 
+// dbLimit bounds dataDir's run and the wait for a database to be ready,
+// which can each take over a minute on a busy host.
+const dbLimit = 5 * time.Minute
+
 // dataDir makes a PostgreSQL data directory with the tables of g2.cfg, from
 // the Kamailio image's own schema files, once per test process. It returns
 // it as a tar.gz.
@@ -187,11 +191,20 @@ var dataDir = sync.OnceValues(func() ([]byte, error) {
 	if err := errors.Join(os.Chmod(dir, 0o755), os.WriteFile(filepath.Join(dir, "g2.sql"), schema, 0o644)); err != nil {
 		return nil, err
 	}
-	out, _, err := rt.Cmd(context.Background(), "run", "--rm", "--pull=never", "--network", "none", "--log-driver", "none",
-		"--name", fmt.Sprintf("%sg2cfg-data-%d", containers.Prefix, os.Getpid()), "--label", "io.dravoip.tool=g2cfg-test",
+	// Every test that needs a database waits for this one run.
+	ctx, cancel := context.WithTimeout(context.Background(), dbLimit)
+	defer cancel()
+	name := fmt.Sprintf("%sg2cfg-data-%d", containers.Prefix, os.Getpid())
+	out, stderr, err := rt.Cmd(ctx, "run", "--rm", "--pull=never", "--network", "none", "--log-driver", "none",
+		"--name", name, "--label", "io.dravoip.tool=g2cfg-test",
 		"-v", dir+":/docker-entrypoint-initdb.d:ro", "--tmpfs", pgTmpfs,
 		"-e", "POSTGRES_USER=kamailio", "-e", "POSTGRES_DB=kamailio", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
 		kamailiocfg.PostgresImage, "sh", "-c", `docker-ensure-initdb.sh >&2 && tar -cz -C "$PGDATA" .`)
+	if err != nil && ctx.Err() != nil {
+		// The container outlives a podman that was killed.
+		err = errors.Join(fmt.Errorf("no PostgreSQL data directory within %v: %w\n%s", dbLimit, err, stderr),
+			rt.Remove(context.Background(), name))
+	}
 	return out, err
 })
 
@@ -237,7 +250,7 @@ func (k *g2) startDB(rows string) string {
 	}
 	// The pid file shows when the server listens: a TCP check could reach
 	// another server that took the port.
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), dbLimit)
 	defer cancel()
 	ready := `until awk 'NR == 6 { a = $1 } NR == 8 { s = $1 } END { exit !(a == "127.0.0.1" && s == "ready") }' "$PGDATA/postmaster.pid" 2>/dev/null; do sleep 0.2; done
 if [ -s /start/rows.sql ]; then psql -q -v ON_ERROR_STOP=1 -U kamailio -f /start/rows.sql; fi`
