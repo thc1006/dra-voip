@@ -100,11 +100,11 @@ got=$({ diff <(echo "$one") <(times) || true; } | sed -n 's/^> [^ ]* //p' | xarg
 [[ $got == ". ./p ./p/testdata ./p/testdata/a" ]] || fail "after a change of p/testdata/a the mtimes of $got changed"
 [[ $(cached) == 0 ]] || fail "go test did not run for other content"
 
-# refused CASE: the script fails here and sets nothing.
+# refused CASE: the script, run in p, fails and sets nothing.
 refused() {
   local before
   before=$(times)
-  if "$hack/content-mtimes.sh" 2>/dev/null; then fail "$1: exit 0"; fi
+  if (cd p && "$hack/content-mtimes.sh") 2>/dev/null; then fail "$1: exit 0"; fi
   [[ $(times) == "$before" ]] || fail "$1: mtimes were set"
 }
 echo owt >q/b
@@ -118,8 +118,10 @@ for bit in assume-unchanged skip-worktree; do
   git update-index --no-"$bit" q/b
 done
 
-cd "$tmp"
-if err=$(GIT_CEILING_DIRECTORIES=$tmp "$hack/content-mtimes.sh" 2>&1); then fail "outside a repository: exit 0"; fi
+# A ceiling does not stop git when it is the current directory itself.
+mkdir "$tmp/plain"
+cd "$tmp/plain"
+if err=$(LC_ALL=C GIT_CEILING_DIRECTORIES=$tmp "$hack/content-mtimes.sh" 2>&1); then fail "outside a repository: exit 0"; fi
 [[ $err == *'not a git repository'* && $err != *content-mtimes.sh* ]] || fail "outside a repository: $err"
 
 if ((fails)); then
