@@ -17,6 +17,9 @@ limitations under the License.
 package m05
 
 import (
+	"bytes"
+	"errors"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/sipua"
 )
@@ -199,6 +203,60 @@ fire c1-1 c1-bye
 	}
 }
 
+// gates and m05_files leave the files the judge reads in the forms it
+// reads them.
+func TestDriverFiles(t *testing.T) {
+	out := t.TempDir()
+	driver(t, out, `uid=u1 kamailio_was=""
+kc() {
+  case $* in
+  "get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "u1", "member": "udp:10.89.0.3:2223"}},
+    {"spec": {"claimUID": "u0", "member": "udp:10.89.0.3:2224"}}, {"spec": {"claimUID": "u2", "member": "udp:10.89.0.5:2223"}}]}' ;;
+  "get pods "*) echo '{"items": []}' ;;
+  *) echo "kamailio $*" ;;
+  esac
+}
+claim() { echo '{"metadata": {"uid": "u2"}}'; }
+relay_epoch() { echo '{"spec": {"claimUID": "u1"}}'; }
+capture_stop() { :; }
+late=
+r_sh() { wc -l <"$out/relay-R.log"; command sleep 0.3; wc -l <"$out/relay-R.log"; echo "$1"; }
+(for _ in {1..300}; do echo line; command sleep 0.01; done) >"$out/relay-R.log" &
+log_pid=$!
+command sleep 0.1
+echo old >"$out/ng.journal"
+mkdir "$out/c1-1"
+echo '{}' >"$out/c1-1/topology.json"
+echo '{"items": []}' >"$out/quarantines.json"
+printf '%s\n' 'level=INFO msg=x' 'dravoip-event {"seq": 1}' >"$out/node.log"
+gates
+m05_files
+cp "$out/ng.journal" "$out/ng.journal.read"
+r_sh() { echo cut; return 1; }
+late="R ended late"
+m05_files
+echo "$late" >"$out/late"`)
+	var gates map[string]netip.AddrPort
+	if err := g2.ReadJSON(out, "gates.json", &gates); err != nil || len(gates) != 2 ||
+		gates["R"] != netip.MustParseAddrPort("10.89.0.3:2223") || gates["R2"] != netip.MustParseAddrPort("10.89.0.5:2223") {
+		t.Errorf("gates.json = %v, %v; want R and R2 by their claims", gates, err)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "ng.journal"))
+	if f := strings.Fields(string(b)); err != nil || len(f) != 4 || f[0] == "0" || f[0] == "300" || f[0] != f[1] || f[3] != "$d/ng.journal" {
+		t.Errorf("ng.journal = %q, %v; want it read once R's log is no longer followed", b, err)
+	}
+	kept, err := os.ReadFile(filepath.Join(out, "ng.journal.read"))
+	if err != nil || !bytes.Equal(b, kept) {
+		t.Errorf("ng.journal = %q after a read that failed, %v; want %q kept", b, err, kept)
+	}
+	for name, want := range map[string]string{"late": "R ended late; ng.journal is an earlier copy, its last read failed\n", "node-events.jsonl": `{"seq": 1}` + "\n", "topology.json": "{}\n", "blockquarantines.json": `{"items": []}` + "\n",
+		"relayepoch.json": `{"spec": {"claimUID": "u1"}}` + "\n", "kamailio.log": "kamailio logs -n kamailio deploy/kamailio -c kamailio\n"} {
+		if b, err := os.ReadFile(filepath.Join(out, name)); err != nil || string(b) != want {
+			t.Errorf("%s = %q, %v; want %q", name, b, err, want)
+		}
+	}
+}
+
 // The round is the one of the last block that went to Draining.
 func TestRoundAt(t *testing.T) {
 	out := t.TempDir()
@@ -268,4 +326,51 @@ call_id() { echo x; }
 on_r() { :; }
 to_round() { echo "to_round $*"; exit 1; }
 c3_lands`)
+}
+
+// kamailio.log.whole says when the read of a whole log began. A log of
+// another run of the container, or one kubectl did not end, has none.
+func TestKamailioLog(t *testing.T) {
+	for _, tc := range []struct {
+		name, set string
+		whole     bool
+	}{
+		{"the same container", "", true},
+		{"kubectl logs fails", "logs=1", false},
+		{"the container restarted", "restarts=3", false},
+		{"another Pod", "pod=p2", false},
+		{"the Pod not read", "get=1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, start := t.TempDir(), time.Now()
+			driver(t, out, `pod=p1 restarts=2 logs=0 get=0
+kc() {
+  [[ $1 != logs ]] || { echo G2-READY; return "$logs"; }
+  [[ $get == 0 ]] || return 1
+  echo '{"items": [{"metadata": {"uid": "'"$pod"'"}, "status": {"containerStatuses": [
+    {"name": "executor", "restartCount": 9}, {"name": "kamailio", "restartCount": '"$restarts"'}]}}]}'
+}
+kamailio_was=$(kamailio_run) late=
+echo old >"$out/kamailio.log.whole"
+`+tc.set+`
+kamailio_log
+echo "$late" >"$out/late"`)
+			if b, err := os.ReadFile(filepath.Join(out, "late")); err != nil || (string(b) == "\n") != tc.whole {
+				t.Errorf("late = %q, %v", b, err)
+			}
+			if b, err := os.ReadFile(filepath.Join(out, "kamailio.log")); err != nil || string(b) != "G2-READY\n" {
+				t.Errorf("kamailio.log = %q, %v", b, err)
+			}
+			b, err := os.ReadFile(filepath.Join(out, "kamailio.log.whole"))
+			if !tc.whole {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("kamailio.log.whole = %q, %v; want none", b, err)
+				}
+				return
+			}
+			if at, perr := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b))); err != nil || perr != nil || at.Before(start) || at.After(time.Now()) {
+				t.Errorf("kamailio.log.whole = %q, %v, %v; want the time of the read", b, err, perr)
+			}
+		})
+	}
 }

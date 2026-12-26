@@ -380,6 +380,8 @@ r_files() {
   kc get -n "$ns" resourceclaim "$claim_name" -o json >"$out/r-claim.json"
   uid=$(jq -r .metadata.uid "$out/r-claim.json")
   bg kc_watch logs -f -n "$ns" "$r_pod" -c relay >"$out/relay-R.log"
+  # shellcheck disable=SC2034 # m05.sh stops it
+  log_pid=$!
   jq -r '.status.allocation.devices.results[0].device' "$out/r-claim.json" >"$out/r-block"
   kc get resourceslices -o json | jq --arg n "$worker" --arg d "$(<"$out/r-block")" \
     'first(.items[] | select(.spec.nodeName == $n) | .spec.devices[] | select(.name == $d)) | .attributes' >"$out/r-attributes.json"

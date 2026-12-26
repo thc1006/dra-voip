@@ -219,6 +219,62 @@ calls_after() {
   wait "${placed[n1-1]}" || true
 }
 
+# bridge starts bridge.pcap: the UDP of the control plane's node but
+# DNS, which has the calls' SIP and Kamailio's NG to each gate. capture
+# enters the network namespace of $worker.
+bridge() { worker=$name-control-plane capture bridge.pcap any -w - udp and not port 53; }
+
+# gates writes gates.json, R's and relay-2's gates by relay, from their
+# SetAuthorities' members.
+gates() {
+  kc get setauthorities -o json | jq --arg r "$uid" --arg r2 "$(claim "$ns2" relay-2 | jq -r .metadata.uid)" '[.items[].spec |
+    select(.claimUID == $r or .claimUID == $r2) | {key: (if .claimUID == $r then "R" else "R2" end), value: (.member | sub("^udp:"; ""))}] |
+    from_entries' >"$out/gates.json"
+}
+
+# m05_files keeps, after r_left, the other files the M05 judge reads. R
+# seals its journal before it logs drained, so the journal is read again
+# once its log is no longer followed.
+m05_files() {
+  capture_stop bridge.pcap
+  end_watches
+  stop "$log_pid"
+  wait "$log_pid" || true
+  # shellcheck disable=SC2016 # expanded on R's node
+  if r_sh 'cat $d/ng.journal' >"$out/ng.journal.new"; then
+    mv "$out/ng.journal.new" "$out/ng.journal"
+  else
+    late+="${late:+; }ng.journal is an earlier copy, its last read failed"
+  fi
+  relay_epoch "$uid" >"$out/relayepoch.json"
+  cp "$out/c1-1/topology.json" "$out/topology.json"
+  cp "$out/quarantines.json" "$out/blockquarantines.json"
+  sed -n 's/^dravoip-event //p' "$out/node.log" >"$out/node-events.jsonl"
+  kamailio_log
+}
+
+# kamailio_run prints which run of the Kamailio container is up: its Pod's
+# UID and its restart count.
+kamailio_run() {
+  kc get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json |
+    jq -er '.items[] | "\(.metadata.uid) \(.status.containerStatuses[] | select(.name == "kamailio") | .restartCount)"'
+}
+
+# kamailio_log keeps Kamailio's log. kamailio.log.whole has the time the read
+# began, and is there only when kubectl read the log to its end and the
+# container is the one, $kamailio_was, that ran before the calls. If not,
+# late says so.
+kamailio_log() {
+  local began
+  rm -f "$out/kamailio.log.whole"
+  began=$(date -u +%FT%T.%NZ)
+  if kc logs -n kamailio deploy/kamailio -c kamailio >"$out/kamailio.log" && [[ $(kamailio_run) == "$kamailio_was" ]]; then
+    echo "$began" >"$out/kamailio.log.whole"
+  else
+    late+="${late:+; }kamailio.log is not whole, or Kamailio restarted"
+  fi
+}
+
 # A test that sources this file gets the functions and no run.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
@@ -227,9 +283,12 @@ drv_up
 mkdir -p "$out/image"
 kind_r
 r_files
+bridge
 [[ $arm == 0 ]] || r_arm
+kamailio_was=$(kamailio_run)
 step "M05 steps 1 to 4: c1, c2 and c5 on R, then relay-2"
 calls_up
+gates
 if [[ -s $out/faults.json ]]; then
   start_helper "" drain "$(r_log)"
 else
@@ -240,4 +299,7 @@ c3_lands
 r_drains
 step "M05: the calls after td"
 calls_after
+late=
+r_left
+m05_files
 step "done"
