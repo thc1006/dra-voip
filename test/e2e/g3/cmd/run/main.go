@@ -55,7 +55,7 @@ import (
 // cases are the G3 cases, as docs/cases/g3.md runs them on kind, the
 // trial case T01 and the quiet window's checks Q01 on the lab, the G2
 // cases of L5's drivers, which run on kind and on the lab, and the gate
-// fault cases M10, M16 and NG05 on the lab.
+// fault cases M10, M16 and NG05 and M07's restart of Kamailio on the lab.
 var cases = []g3.Case{
 	{ID: "D03", Driver: "test/e2e/g3/d03.sh", LabDriver: "test/e2e/g3/d03lab.sh", HoldsRelay: true, Faults: true, Variants: []g3.Variant{
 		{Name: "prepare", Env: []string{"D03_POINTS=prepare/after-intent prepare/after-witness prepare/after-base-read prepare/after-cas"}},
@@ -98,6 +98,10 @@ var cases = []g3.Case{
 	{ID: "K06", Driver: "test/e2e/g2/k06.sh", LabDriver: "test/e2e/g2/k06.sh", G2: true, Relays: true, Blocks: 2, Variants: []g3.Variant{
 		{Name: "override", Driver: "test/e2e/g2/k05.sh", Env: []string{"K05_SET=k06"}},
 		{Name: "second-start", Also: []string{"NG06"}},
+	}},
+	{ID: "M07", LabDriver: "test/e2e/g3/m07lab.sh", G2: true, Variants: []g3.Variant{
+		{Name: "sigterm", Env: []string{"M07_VARIANT=sigterm"}},
+		{Name: "sigkill", Env: []string{"M07_VARIANT=sigkill"}},
 	}},
 	// M10's driver starts the relays itself.
 	{ID: "M10", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, RelayFaults: true, Blocks: 2, Variants: []g3.Variant{
