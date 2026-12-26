@@ -71,7 +71,9 @@ var (
 // gate's barrier holds and its journal is sealed, ReportDrainComplete's
 // OK ends Serve with nil. After SIGTERM the drain has until grace less
 // rStop, and ends with errDrainIncomplete there; a grace with no time for
-// a drain has SIGTERM end Serve at once with nil.
+// a drain has SIGTERM end Serve at once with nil. The gate's totals go to
+// the node with ReportStats every statsEvery until the drain, before each
+// ReportDraining and when RTPengine or the gate fails.
 func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, c *Client, epoch string, grace time.Duration, log *slog.Logger) error {
 	defer func() { _ = gate.Close() }()
 	id, err := ids.ParseEpochID(epoch)
@@ -153,6 +155,9 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 		}
 	}()
 	g := newEpochGate(e.ClaimUID, id, ngBackend{backend, bufio.NewReader(backend), log}, j)
+	st := &statsReporter{c: c, g: g, epoch: epoch, log: log}
+	// Runs after the gate's end below: a report may wait for the gate.
+	defer st.stop()
 	gated := make(chan struct{})
 	go func() {
 		defer close(gated)
@@ -165,13 +170,21 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 		<-gated
 	}()
 	// What ended sctx, unless a SIGTERM with no time to drain did, is the
-	// journal's termination.
+	// journal's termination. No record follows it, so a report then has them
+	// all; past the reserve point the time is for the relay's stop.
 	end := func() error {
 		cause := context.Cause(sctx)
 		if errors.Is(cause, errSIGTERM) {
 			return nil
 		}
-		return withRecord(cause, g.terminate)
+		err := withRecord(cause, g.terminate)
+		if !errors.Is(cause, errDrainIncomplete) {
+			// The gate answers no more offers, however long the report takes.
+			_ = gate.Close()
+			st.stop()
+			st.report(context.WithoutCancel(sctx))
+		}
+		return err
 	}
 	// A drain asked for in Starting skips ReadyToRegister (design L1148).
 	ready := authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}
@@ -181,6 +194,9 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 		return end()
 	case err != nil:
 		return fmt.Errorf("ReadyToRegister: %w", err)
+	}
+	if !drain {
+		st.start(sctx)
 	}
 	for !drain {
 		select {
@@ -202,9 +218,10 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 	log.Info("drain requested", "epoch", epoch)
 	// The report says that admission is closed (design L514).
 	closeLogged(g, epoch, log)
+	st.stop()
 	// The list asks for more calls than the media range can hold, at two
 	// ports a call.
-	seal, answer, err := awaitSeal(sctx, c, g, epoch, (e.MediaLast-e.MediaFirst+1)/2+1, fail, log)
+	seal, answer, err := awaitSeal(sctx, st, (e.MediaLast-e.MediaFirst+1)/2+1, fail, log)
 	switch {
 	case sctx.Err() != nil:
 		return end()
@@ -243,15 +260,18 @@ func closeLogged(g *epochGate, epoch string, log *slog.Logger) {
 	log.Info("admission closed", "epoch", epoch, "sent", sent, "waited", at.Sub(start), "at", at.UTC().Format("2006-01-02T15:04:05.000000Z07:00"))
 }
 
-// awaitSeal sends ReportDraining until its OK and checks g's barrier, every
-// barrierPoll, until it holds and the journal is sealed; it returns the
-// seal and RTPengine's answer. Once the barrier holds, ReportDraining is
-// not sent again: ReportDrainComplete records Draining too (design L514).
-// A barrier that fails ends the gate, through fail.
-func awaitSeal(ctx context.Context, c *Client, g *epochGate, epoch string, limit int64, fail context.CancelCauseFunc, log *slog.Logger) (journal.Record, string, error) {
+// awaitSeal sends ReportDraining, after st's report, until its OK and
+// checks the barrier of st's gate, every barrierPoll, until it holds and
+// the journal is sealed; it returns the seal and RTPengine's answer. Once
+// the barrier holds, ReportDraining is not sent again: ReportDrainComplete
+// records Draining too (design L514). A barrier that fails ends the gate,
+// through fail.
+func awaitSeal(ctx context.Context, st *statsReporter, limit int64, fail context.CancelCauseFunc, log *slog.Logger) (journal.Record, string, error) {
+	c, g, epoch := st.c, st.g, st.epoch
 	reported := false
 	for {
 		if !reported {
+			st.report(ctx)
 			r, err := c.Call(ctx, authority.Request{Op: authority.OpReportDraining, Epoch: epoch})
 			switch {
 			case err == nil && r.Result == authority.OK:
