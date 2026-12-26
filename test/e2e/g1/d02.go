@@ -59,7 +59,7 @@ func NoInherit(r Renamed) Observation {
 	cdi, epoch := map[string]string{}, map[string]string{}
 	var unprepared bool
 	var failed string
-	whole := c.noGap(r.Record)
+	_, whole := c.untilGap(r.Record, ofClaim(r.Old, r.New))
 	for _, e := range r.Record {
 		var d struct{ Claim, CDIID, Error, Result, Epoch string }
 		if json.Unmarshal(e.Data, &d) != nil || d.Claim != r.Old && d.Claim != r.New {
@@ -160,7 +160,7 @@ func RejectUntilAvailable(f Forced) Observation {
 	var released, tried, prepared bool
 	var answered, available int64
 	var failed string
-	record, _ := c.untilGap(f.Record)
+	record, _ := c.untilGap(f.Record, ofClaim(f.Old, f.New))
 	for _, e := range record {
 		var d struct{ Block, To, Claim, CDIID, Error string }
 		if json.Unmarshal(e.Data, &d) != nil {

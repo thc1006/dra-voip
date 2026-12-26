@@ -42,7 +42,10 @@ func refusal(msg string) bool {
 // with a taint. A record with a gap is judged up to it, and is void at best.
 func DelOrder(record []events.Event, block, waiter string) Observation {
 	c := check{kind: "k01-del-order"}
-	record, _ = c.untilGap(record)
+	record, _ = c.untilGap(record, func(e events.Event) bool {
+		var d struct{ Block, From string }
+		return e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == block && d.From == "Available"
+	})
 	var left, free int // places in record, from 1
 	// Of each kind, whether an event after left showed block with a taint,
 	// and the first event after that which showed it without one.
