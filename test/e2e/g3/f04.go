@@ -45,9 +45,10 @@ const coolingLimit = time.Minute
 // read, or still Cooling after coolingLimit, and voids it otherwise. One
 // that the record quarantines fails it if the record or the slice then
 // shows it Available or in use, whatever the injection did, and holds only
-// if the slice last showed it Quarantined. A log of dra-voip-node that was
-// not read whole voids the run, unless what it still shows or the other
-// files fail it.
+// if the slice last showed it Quarantined. One that the record has
+// Available more than a second before its cooling time ended fails it too.
+// A log of dra-voip-node that was not read whole voids the run, unless
+// what it still shows or the other files fail it.
 func F04(dir string) ([]g1.Observation, error) {
 	var claim resourceapi.ResourceClaim
 	var quarantines v1alpha1.BlockQuarantineList
@@ -111,6 +112,10 @@ func F04(dir string) ([]g1.Observation, error) {
 	if h.released != "" {
 		fails = append(fails, fmt.Sprintf("the record has %s Quarantined, then %s", c.Block, h.released))
 	}
+	// The Cooling event comes a little after the time that the 30 s count from.
+	if h.offered && h.cooled < coolingLimit/2-time.Second {
+		fails = append(fails, fmt.Sprintf("%s was Available %s after Cooling began, before %s", c.Block, h.cooled, coolingLimit/2))
+	}
 	switch {
 	case h.quarantined && offered:
 		fails = append(fails, fmt.Sprintf("the record has %s Quarantined, and the slice showed it in use or Available: %q", c.Block, last))
@@ -143,14 +148,18 @@ func F04(dir string) ([]g1.Observation, error) {
 
 // history is what a record shows of a block from its first Cooling on:
 // when that began, whether the block left it, whether it left it for
-// Quarantined, and the state that it then left Quarantined for.
+// Quarantined, and the state that it then left Quarantined for. If the
+// block went from Cooling to Available, offered is set, and cooled is how
+// long it was Cooling.
 type history struct {
-	cooling           time.Time
-	left, quarantined bool
-	released          string
+	cooling                    time.Time
+	left, quarantined, offered bool
+	cooled                     time.Duration
+	released                   string
 }
 
 func historyOf(c g1.Cooled) (h history) {
+	var began int64
 	for _, e := range c.Record {
 		var d struct{ Block, From, To string }
 		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || d.Block != c.Block {
@@ -159,10 +168,11 @@ func historyOf(c g1.Cooled) (h history) {
 		switch {
 		case h.cooling.IsZero():
 			if d.To == "Cooling" {
-				h.cooling = time.Unix(0, e.Realtime)
+				h.cooling, began = time.Unix(0, e.Realtime), e.Boottime
 			}
 		case !h.left:
 			h.left, h.quarantined = d.From == "Cooling", d.From == "Cooling" && d.To == "Quarantined"
+			h.offered, h.cooled = d.From == "Cooling" && d.To == "Available", time.Duration(e.Boottime-began)
 		case h.quarantined && h.released == "" && d.From == "Quarantined" && d.To != "Quarantined":
 			h.released = d.To
 		}
