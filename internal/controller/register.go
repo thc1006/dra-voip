@@ -231,7 +231,8 @@ func (r *Registrar) stillRuns(ctx context.Context, name, epoch string) (bool, er
 // finds re still Registrable. The node's projection lags its state, so Registrable
 // alone does not show that the claim still holds; the Pod does. A later
 // pass makes the registered set a candidate once the Pod is Ready, unless
-// the epoch was drained or its drain forced.
+// the epoch was drained or its drain forced. A set whose drain is forced
+// does not stay a candidate.
 func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.RelayEpoch) error {
 	sa, err := r.Sets.Get(ctx, v1alpha1.SetAuthorityName(re.Spec.SetID))
 	if err != nil {
@@ -249,6 +250,8 @@ func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.Relay
 	if !same {
 		want.Candidate, want.Drained, want.EndCalls = false, false, 0
 	}
+	// A set whose drain is forced is no candidate.
+	want.Candidate = want.Candidate && !re.Spec.Drain.Force
 	// A forced drain does not wait for the registration.
 	waits := same && !sa.Spec.Candidate && !sa.Spec.Drained && !re.Spec.Drain.Force
 	if want == sa.Spec && !waits {
@@ -273,10 +276,7 @@ func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.Relay
 	if cur.Spec.Epoch != re.Spec.Epoch || cur.Status.Node.Phase != registrable {
 		return fmt.Errorf("RelayEpoch %s is %q now", re.Name, cur.Status.Node.Phase)
 	}
-	// A set whose drain is forced becomes no candidate.
-	if waits && cur.Spec.Drain.Force {
-		want.Candidate = false
-	}
+	want.Candidate = want.Candidate && !cur.Spec.Drain.Force
 	if want == sa.Spec {
 		return nil
 	}
