@@ -338,8 +338,8 @@ func TestM21(t *testing.T) {
 }
 
 // TestM21G2 gives M01's run a G2 record. M21 keeps M01's
-// path-kamailio-guards only when the record has no counts, which Validate
-// takes only beside that void judgment.
+// path-kamailio-guards unless it holds. Validate takes a record without
+// counts only beside that void judgment.
 func TestM21G2(t *testing.T) {
 	kept := []runjson.ID{"m21-seeded", "m21-allocated", "m21-set-authority", "path-offered", "path-relay-log", "path-in-block-ua-a", "path-in-block-ua-b"}
 	for _, tc := range []struct {
@@ -350,6 +350,7 @@ func TestM21G2(t *testing.T) {
 		want    []runjson.ID
 	}{
 		{"counted", true, "holds", "PASS", append(slices.Clone(kept), "pass-ua-a", "pass-ua-b")},
+		{"a guard line", true, "fail", "FAIL", append(slices.Clone(kept), "path-kamailio-guards", "pass-ua-a", "pass-ua-b")},
 		{"no counts", false, "void", "INVALID", append(slices.Clone(kept), "path-kamailio-guards", "pass-ua-a", "pass-ua-b")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -365,6 +366,12 @@ func TestM21G2(t *testing.T) {
 			} else {
 				guards.Reasons = []runjson.Reason{"observation-requirement/path-kamailio-guards: no G2-READY line"}
 				guards.EvidenceFrom, guards.EvidenceTo = &r.Start, &r.End
+			}
+			if tc.guards == "fail" {
+				r.G2.GuardLines["G2-SHARED-ADDRESS"] = 1
+				guards.Reasons = []runjson.Reason{"content/path-kamailio-guards: the log has 1 G2-SHARED-ADDRESS lines"}
+				guards.EvidenceFrom, guards.EvidenceTo = &r.Start, &r.End
+				guards.Evidence = []runjson.ID{"g2-controlterms"}
 			}
 			r.Judgments = append(r.Judgments, guards)
 			m, err := M21(dir, filepath.Join(dir, "call"), r)
