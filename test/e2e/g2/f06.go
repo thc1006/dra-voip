@@ -38,10 +38,10 @@ import (
 // as Alive, at KillTicks clock ticks after the node's boot, read just
 // before the kill, and KilledAt on its clock. Before and After are
 // relay-1 before the faults and at the end, Claim its claim, Samples
-// every process of the container's PID namespace until SampledUntil, the
-// last of them listed at ListedAt, Record dra-voip-node's record from Mark,
-// its last event before the faults, and Quarantines the BlockQuarantines
-// at the end.
+// every process of the container's PID namespace but an rtpengine
+// --version until SampledUntil, the last of them listed at ListedAt,
+// Record dra-voip-node's record from Mark, its last event before the
+// faults, and Quarantines the BlockQuarantines at the end.
 type Exec struct {
 	Before, After corev1.Pod
 	Claim         resourceapi.ResourceClaim

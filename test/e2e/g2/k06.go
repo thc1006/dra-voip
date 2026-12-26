@@ -47,10 +47,10 @@ type Process struct {
 // container again in the same Pod after its RTPengine, Killed, was
 // killed. Claim is the relay's claim, Record the record of dra-voip-node
 // on its node from Mark, its last event before the kill, and Samples
-// every process the relay container ran from before the kill until
-// SampledUntil; the run watched until WindowEnd. Epochs, Quarantines and
-// Slices are what the API held, the slices as a watch saw them, without
-// a break if Whole.
+// every process the relay container ran, but an rtpengine --version, from
+// before the kill until SampledUntil; the run watched until WindowEnd.
+// Epochs, Quarantines and Slices are what the API held, the slices as a
+// watch saw them, without a break if Whole.
 type SecondStart struct {
 	Claim                   resourceapi.ResourceClaim
 	Killed                  Process
