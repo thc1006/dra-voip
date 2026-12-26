@@ -62,7 +62,9 @@ repo() {
 esac'
   fake "$r" hack/kind/build-node-image.sh 'mkdir -p "$1" && echo "{}" >"$1/node-image.json"'
   fake "$r" hack/build-images.sh 'mkdir -p "${0%/hack/*}/_output/images"
-echo "{\"image\": \"localhost/dra-voip/$1:t\", \"imageID\": \"id1\", \"upstream\": {\"commit\": \"c1\"}}" >"${0%/hack/*}/_output/images/$1.json"'
+for i; do
+  echo "{\"image\": \"localhost/dra-voip/$i:t\", \"imageID\": \"id1\", \"upstream\": {\"commit\": \"c1\"}}" >"${0%/hack/*}/_output/images/$i.json"
+done'
   fake "$r" hack/kind/nft.sh ''
   fake "$r" hack/fetch-helm.sh 'echo "${0%/hack/*}/bin"'
   mkdir -p "$r/bin/v4.3.3"
@@ -224,9 +226,8 @@ check "demo takes its steps in order" steps "$(printf 'demo: %s\n' 'the node ima
   "the demo's manifests" 'the nft rules' 'the chart' 'the relay' 'the second relay' 'relay-3 waits' 'the call' "the relay's end" \
   'relay-3 takes the freed block' 'the summary' 'done')"
 check "demo builds a missing node image" logged build-node-image.sh "$tmp/none"
-for img in rtpengine pjsua; do
-  check "demo builds $img without its record before the cluster" before "build-images.sh $img" "cluster.sh create"
-done
+check "demo builds the call's images without a record in one run before the cluster" before "build-images.sh rtpengine pjsua" "cluster.sh create"
+check "demo builds the Go images in one run" logged build-images.sh "dra-voip-node voip-controller voip-relay"
 check "demo creates and deletes its own cluster" logged cluster.sh "delete dravoip-g1-demo $tmp/out/cluster"
 check "demo loads the three images and RTPengine" logged cluster.sh \
   "load dravoip-g1-demo localhost/dra-voip/dra-voip-node:t localhost/dra-voip/voip-controller:t localhost/dra-voip/voip-relay:t localhost/dra-voip/rtpengine:mr26.0.1.33"
