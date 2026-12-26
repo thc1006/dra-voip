@@ -1291,17 +1291,25 @@ check "go image of a release: exit 0" rc_is 0
 check "go image of a release: version is the tag" grep -qF -- '--build-arg VERSION=v1.2.3 ' "$FAKE_STORE.build"
 check "go image of a release: tagged with the commit" \
   grep -qF "\"image\": \"localhost/dra-voip/dra-voip-node:${commit:0:12}\"" "$tmp/go/_output/images/dra-voip-node.json"
-git -C "$tmp/go" tag v1.2.4
-go_run dra-voip-node gotwo
-check "go image of two releases: exit 0" rc_is 0
-check "go image of two releases: version is the higher tag" grep -qF -- '--build-arg VERSION=v1.2.4 ' "$FAKE_STORE.build"
+# In name order v1.10.0 is neither the first nor the last of the three.
+git -C "$tmp/go" tag v1.1.0
+git -C "$tmp/go" tag v1.10.0
+go_run dra-voip-node gothree
+check "go image of three releases: exit 0" rc_is 0
+check "go image of three releases: version is the highest tag" grep -qF -- '--build-arg VERSION=v1.10.0 ' "$FAKE_STORE.build"
+RELEASE_TAG=v1.2.3 go_run dra-voip-node golower
+check "go image of a lower release tag: exit 0" rc_is 0
+check "go image of a lower release tag: version is that tag" grep -qF -- '--build-arg VERSION=v1.2.3 ' "$FAKE_STORE.build"
+RELEASE_TAG=v1.2.4 go_run dra-voip-node gonotag
+check "go image of a tag not of HEAD: exit 1" rc_is 1
+check "go image of a tag not of HEAD: says so" grep -qxF 'RELEASE_TAG v1.2.4 is not a tag of HEAD' "$tmp/out"
 git -C "$tmp/go" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m later
 later=$(git -C "$tmp/go" rev-parse HEAD)
 go_run dra-voip-node golater '' "$later"
 check "go image after a release: exit 0" rc_is 0
 check "go image after a release: version is the commit" grep -qF -- "--build-arg VERSION=${later:0:12} " "$FAKE_STORE.build"
 git -C "$tmp/go" reset -q --hard "$commit"
-git -C "$tmp/go" tag -d v1.2.4 v1.2.3 v1.2.3-rc.0 >/dev/null
+git -C "$tmp/go" tag -d v1.10.0 v1.1.0 v1.2.3 v1.2.3-rc.0 >/dev/null
 cp "$tmp/runtime" "$tmp/bin/docker"
 runtime=docker go_run voip-relay godocker
 check "go image on docker: exit 0" rc_is 0

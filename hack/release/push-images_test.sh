@@ -70,7 +70,7 @@ for name in "${names[@]}"; do
   mkdir -p "$tmp/images/id-$name"
   echo "binary $name" | tee "$tmp/out/$name" >"$tmp/images/id-$name/$name"
   echo "sbom $name" | tee "$tmp/out/$name.sbom.txt" >"$tmp/images/id-$name/sbom.txt"
-  echo "{\"imageID\": \"id-$name\", \"upstream\": {\"commit\": \"$commit\"}}" >"$repo/_output/images/$name.json"
+  echo "{\"imageID\": \"id-$name\", \"upstream\": {\"version\": \"v1.0.0\", \"commit\": \"$commit\"}}" >"$repo/_output/images/$name.json"
 done
 
 run
@@ -94,6 +94,15 @@ run
 check "other binary: exit 1" [ "$rc" -eq 1 ]
 check "other binary: no push" pushes 0
 echo "binary dra-voip-node" >"$tmp/images/id-dra-voip-node/dra-voip-node"
+
+# The last image, to show that every check comes before any push.
+record=$repo/_output/images/voip-kamailio-executor.json
+sed -i 's/v1\.0\.0/v1.0.1/' "$record"
+run
+check "other version: exit 1" [ "$rc" -eq 1 ]
+check "other version: says so" has "voip-kamailio-executor.json is labeled version v1.0.1, not v1.0.0"
+check "other version: no push" pushes 0
+sed -i 's/v1\.0\.1/v1.0.0/' "$record"
 
 git -C "$repo" -c user.name=T -c user.email=t@example.com commit -q --allow-empty -m two
 run
