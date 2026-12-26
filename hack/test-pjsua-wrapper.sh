@@ -306,7 +306,9 @@ signaled() {
 connect() {
   rt exec "$ctr" grep -q ' CONNECT ' /run/pjsua/wrapper.log 2>/dev/null &&
     fail "$ctr: a CONNECT line before the connect file"
-  printf '%s\n' "$(date -d '1 second ago' +%s.%6N)" >"$work/$1/connect.tmp"
+  local t
+  t=$(date -d '1 second ago' +%s.%N) # uutils date drops leading zeros with %6N
+  printf '%s\n' "${t%???}" >"$work/$1/connect.tmp"
   mv "$work/$1/connect.tmp" "$work/$1/connect"
 }
 
