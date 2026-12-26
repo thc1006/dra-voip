@@ -58,7 +58,7 @@ func TestSliceWriters(t *testing.T) {
 	skip["spec"].(map[string]any)["skipNodeOperations"] = []any{"*"}
 	denied(t, nodeA, http.MethodPost, list, skip, "a dra.voip ResourceSlice has no skipNodeOperations")
 	pool := slice("a", "dra.voip", "worker-a")
-	pool["spec"].(map[string]any)["pool"].(map[string]any)["name"] = "worker-b"
+	pool["spec"].(map[string]any)["pool"].(map[string]any)["name"] = "worker-a-x"
 	denied(t, nodeA, http.MethodPost, list, pool, "a dra.voip ResourceSlice is in the pool named after its node")
 	allowed(t, nodeA, http.MethodPost, list, a)
 	// Another driver's slices are covered only for dra-voip-node, which
