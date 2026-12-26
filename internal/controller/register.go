@@ -56,9 +56,9 @@ const registrable = "Registrable"
 
 // Registrar registers, with the leader's term, the set of each Registrable
 // RelayEpoch whose relay Pod runs in one of Namespaces, and makes it a
-// candidate once that Pod is Ready. It takes a set whose relay drains out
-// of the candidates, and makes a set whose relay ended, or whose node is
-// lost, unavailable as well.
+// candidate once that Pod is Ready. It takes a set out of the candidates
+// when its relay drains or has stopped, and makes a set whose relay ended,
+// or whose node is lost, unavailable as well.
 type Registrar struct {
 	Epochs     RelayEpochs
 	Sets       SetAuthorities
@@ -69,6 +69,8 @@ type Registrar struct {
 
 	// The error of each RelayEpoch and set in the last pass, by name.
 	failed map[string]string
+	// The namespace of each epoch's relay Pod that a pass has listed, by Pod UID.
+	podNS map[string]string
 }
 
 // registerPoll is how often the Registrar lists the RelayEpochs.
@@ -149,10 +151,10 @@ func running(re *v1alpha1.RelayEpoch) bool {
 // is while the RelayEpoch in epochs of its claim and epoch is Registrable
 // or Draining on a node not in lost. Otherwise its relay ended or cannot
 // be reached, and the set is no candidate either, as it is none while
-// Draining. The set of a Registrable epoch becomes available when
-// register writes it. A set is made available again only while a
-// consistent read finds its epoch running and its relay Pod runs: the
-// epoch may have ended since epochs were listed, and the node's
+// Draining or once its relay has stopped. The set of a Registrable epoch
+// becomes available when register writes it. A set is made available again
+// only while a consistent read finds its epoch running and its relay Pod
+// runs: the epoch may have ended since epochs were listed, and the node's
 // projection lags its state, as register notes.
 func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1alpha1.RelayEpoch, lost map[string]bool, failed map[string]string) {
 	l, err := r.Sets.List(ctx, metav1.ListOptions{})
@@ -166,6 +168,7 @@ func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1al
 			r.Log.Warn("availability of set not written", "setID", sa.Spec.SetID, "err", err)
 		}
 	}
+	stopped := r.stoppedRelays(ctx, epochs, failed)
 	for i := range l.Items {
 		sa := &l.Items[i]
 		want := sa.Spec
@@ -174,12 +177,12 @@ func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1al
 		})
 		want.Available = j >= 0 && running(&epochs[j]) && !lost[epochs[j].Spec.Node]
 		// A Draining relay takes no new call, also when it drains by itself.
-		if !want.Available || epochs[j].Status.Node.Phase == "Draining" {
+		if !want.Available || epochs[j].Status.Node.Phase == "Draining" || stopped[epochs[j].Spec.PodUID] {
 			want.Candidate = false
 		}
 		// The executor applies no spec of a deposed leader's term.
 		want.Term = term
-		registers := want.Available && epochs[j].Status.Node.Phase == registrable
+		registers := want.Available && epochs[j].Status.Node.Phase == registrable && !stopped[epochs[j].Spec.PodUID]
 		// A deposed leader leaves a newer term's set alone.
 		if want.ClaimUID == "" || registers || sa.Spec.Term > term || want == sa.Spec {
 			continue
@@ -203,6 +206,46 @@ func (r *Registrar) markAvailable(ctx context.Context, term int64, epochs []v1al
 			notWritten(sa, err)
 		}
 	}
+}
+
+// stoppedRelays returns the Pod UIDs of epochs whose relay has stopped for
+// good: its container has terminated, or its Pod is gone. A Pod that is
+// not Ready or is being deleted may still run the relay. One that no pass
+// has listed may be in a namespace that is not managed, so it does not
+// count as gone, nor does one whose namespace could not be listed in this
+// pass.
+func (r *Registrar) stoppedRelays(ctx context.Context, epochs []v1alpha1.RelayEpoch, failed map[string]string) map[string]bool {
+	pods, listed := map[string]corev1.Pod{}, map[string]bool{}
+	for _, ns := range r.Namespaces {
+		l, err := r.Pods.Pods(ns).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			key := "Pods of " + ns
+			failed[key] = err.Error()
+			if r.failed[key] != err.Error() {
+				r.Log.Warn("relay Pods not listed", "namespace", ns, "err", err)
+			}
+			continue
+		}
+		listed[ns] = true
+		for _, p := range l.Items {
+			pods[string(p.UID)] = p
+		}
+	}
+	podNS, stopped := map[string]string{}, map[string]bool{}
+	for _, re := range epochs {
+		uid := re.Spec.PodUID
+		if p, ok := pods[uid]; ok {
+			podNS[uid] = p.Namespace
+			stopped[uid] = slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
+				return s.Name == relayContainer && s.State.Terminated != nil
+			})
+		} else if ns, ok := r.podNS[uid]; ok {
+			podNS[uid] = ns
+			stopped[uid] = listed[ns]
+		}
+	}
+	r.podNS = podNS
+	return stopped
 }
 
 // stillRuns reports whether a consistent read finds RelayEpoch name at
