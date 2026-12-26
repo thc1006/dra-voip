@@ -794,6 +794,17 @@ creates no Pod for the relay, and sets its Relay's `Stopped` condition with the 
 `PodGone`. Once the newer release runs again and the relay's new Pod exists, it removes
 that condition. *Not yet run from this guide.*
 
+A relay whose Create was refused stays without a Pod when no `create-refused` was
+written for it: the voip-controller that sent the Create was from an older release, was
+killed before it wrote the value, or could not write to the ledger. The ledger then has
+the relay's name with no Pod UID, and the next voip-controller creates no Pod for it,
+because one may have been created and deleted. It records the Warning Event
+`RelayNotCreated` on its own Pod, and sets the Relay's `Stopped` condition with the
+reason `NotCreated`; the last command of
+[Upgrading from voip-relays](#upgrading-from-voip-relays) shows each Relay's reason.
+Create a Relay with a new name and the same `nodeNames` in its place: the ledger keeps
+the old name, so a Relay of that name gets no Pod. *Not yet run from this guide.*
+
 If the API server goes away during `helm upgrade` or `helm rollback`, the command fails
 and the release may be left half applied. Run the same command again once the API
 server answers. *Not yet run from this guide.*
