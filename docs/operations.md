@@ -204,8 +204,9 @@ syncs it with `fdatasync` before it sends the request to RTPengine. The journals
 an error: it offers a new call to another relay set if one is left, and otherwise fails the
 call or the re-INVITE. The gate still sends the request once the sync has ended. If the sync
 fails, the relay ends. A rollback, which undoes a failed re-INVITE on RTPengine 26.3, gets no
-error past the 500 ms. If Kamailio has no result of it after 5 s, it stops using the relay
-for 60 s.
+error past the 500 ms, and the gate sends it to RTPengine even after that, unless the other
+side has a re-INVITE that is not answered yet. If Kamailio has no result of it after 5 s, it
+stops using the relay for 60 s.
 
 That directory needs a disk whose `fdatasync` takes well under 500 ms, such as an SSD. A
 tmpfs will not do: when a drained relay ends, also after a reboot, dra-voip-node reads its
