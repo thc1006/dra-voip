@@ -259,7 +259,7 @@ on() {
     *) f="printf '20 200 voip-relay\n21 201 rtpengine\n'" ;;
     esac
     bash -c "procs() { $f; }"$'\n'"${s##*$'\n}\n'}" ;;
-  *"cat /proc/"*"/cmdline"*) printf 'rtpengine\0--config-file=none\0' ;;
+  *"cat /proc/"*"/cmdline"*) printf 'rtpengine\0--config-file=none\0end\n' ;;
   # The rtpengine shows from the second listing on.
   *"procs sb1"*)
     echo >>"$T/listings"
@@ -1040,8 +1040,8 @@ for f in relay-{1,2}.json claim-relay-{1,2}.json relayepochs.json endpointowners
   [[ -e $T/out/$f ]] || fail "m03: no $f"
 done
 # shellcheck disable=SC2016 # the node's expansions
-grep -q '\[\[ ${f\[19\]} == 201 \]\] && cat /proc/21/cmdline' "$T/scripts" || fail "m03: relay-2's argv not read by its ticks"
-[[ $(tr '\0' ' ' <"$T/out/cmdline-relay-1") == "rtpengine --config-file=none " ]] || fail "m03: cmdline-relay-1: $(cat -v "$T/out/cmdline-relay-1")"
+grep -q '\[\[ ${f\[19\]} == 201 \]\] && cat /proc/21/cmdline && echo end$' "$T/scripts" || fail "m03: relay-2's argv not read by its ticks"
+[[ $(tr '\0' ' ' <"$T/out/cmdline-relay-1") == "rtpengine --config-file=none end" ]] || fail "m03: cmdline-relay-1: $(cat -v "$T/out/cmdline-relay-1")"
 for w in before after; do
   [[ $(sed -E 's/[0-9]{19}/T/' "$T/out/procs-relay-2-$w.txt") == $'T 20 200 voip-relay\nT 21 201 rtpengine\n# at T rc 0' ]] ||
     fail "m03: procs-relay-2-$w.txt: $(cat "$T/out/procs-relay-2-$w.txt")"
