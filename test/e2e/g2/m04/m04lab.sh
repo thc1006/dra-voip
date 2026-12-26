@@ -28,7 +28,9 @@
 # After call A, ua-a calls ua-b for 15 s, at most four times, until
 # relay-3 carries a call. OUT gets what m04 judge reads, verdict.txt and
 # run.json. STAGE is g2stage.sh's. A run that stops early waits
-# M04_STOP_SECONDS, 150 unless set, for call A to stop, then kills it.
+# M04_STOP_SECONDS, 150 unless set, for call A to stop, then kills it,
+# writes stopped.json with the reason and is judged on what OUT has, unless
+# the lab was locked, not marked for its revert or not drained.
 # The times of OUT's samples are this host's and the events' the VMs'.
 # Exit status: 0 when the run passed, 1 when it did not, 2 for a usage
 # error, 75 when the lab is locked or remote jobs did not drain.
@@ -60,6 +62,7 @@ for b in m04 dra-voip-plan g0run nftrules; do
 done
 mkdir -p "$out/summary"
 out=$(realpath -e "$out")
+rm -f "$out/stopped.json" "$out/verdict.txt" "$out/call-a.exit"
 exec 2> >(tee -a "$out/stderr.txt" >&2)
 # shellcheck source=hack/lab/lib.sh
 . "$stage/lib.sh"
@@ -98,29 +101,60 @@ sample() {
 # evidence writes the logs and objects that explain the run to OUT, as
 # g2path.sh's does, and last worker-a's state.db.
 evidence() {
-  local pod node p c
-  collected=1
+  local pod node p c log
   k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
     -o jsonpath='{range .items[*]}{.metadata.name} {.spec.nodeName}{"\n"}{end}' |
     while read -r pod node; do
-      k logs -n dra-voip-system "$pod" --all-containers >"$out/summary/node-$node.log"
-      sed -n 's/^dravoip-event //p' "$out/summary/node-$node.log" >"$out/summary/node-$node-events.jsonl"
+      log=$out/summary/node-$node.log
+      k logs -n dra-voip-system "$pod" --all-containers >"$log" || { rm "$log"; continue; }
+      sed -n 's/^dravoip-event //p' "$log" >"$out/summary/node-$node-events.jsonl"
     done
   for p in relay-1 relay-3; do relay_log voip-ns1 "$p" || true; done
   for c in kamailio executor postgres; do
     k logs -n kamailio deploy/kamailio -c "$c" >"$out/summary/kamailio-$c.log" || true
   done
   k logs -n dra-voip-system deploy/voip-controller >"$out/summary/voip-controller.log" || true
-  for c in setauthorities controlterms relayepochs relaydrains blockquarantines; do
+  for c in setauthorities controlterms relayepochs relaydrains blockquarantines resourceslices; do
     k get "$c" -o json >"$out/$c.json"
   done
   k get pods -A -o wide >"$out/summary/pods.txt"
+  k get nodes -o json >"$out/nodes.json"
+  k get relays -n voip-ns1 -o json >"$out/relays.json"
+  k get pods -n voip-ns1 -o json >"$out/pods.json"
   node_state "$a" worker-a || log "worker-a's state.db was not copied"
+  collected=1
+}
+
+# stopped WHY [RELAY [BLOCK]] logs WHY and writes it to stopped.json, with
+# the relay, and its claim if g2_relay saw its Pod Ready, or the block that
+# did not come up.
+stopped() {
+  local claim=
+  log "$1"
+  [[ -z ${2:-} ]] || claim=${uids[$2]:-}
+  jq -n --arg why "$1" --arg relay "${2:-}" --arg claim "$claim" --arg block "${3:-}" \
+    '{at: (now | todate), why: $why, relay: $relay, claim: $claim, block: $block}' >"$out/stopped.json"
+}
+
+# verdict judges OUT, adds the verdict to run.json and sets rc to the
+# judge's exit status.
+verdict() {
+  rc=0
+  "$stage/bin/m04" judge "$out" >"$out/verdict.txt" || rc=$?
+  jq --arg verdict "$(head -1 "$out/verdict.txt")" --arg callA "$(cat "$out/call-a.exit" 2>/dev/null)" \
+    --arg g2cfg "$(g2cfg_sha256 "$stage/chart/files/g2.cfg")" \
+    '. + {g2cfgSHA256: $g2cfg, callAExit: ($callA | tonumber? // null), verdict: $verdict}' "$out/run.json" >"$out/run.json.new"
+  mv "$out/run.json.new" "$out/run.json"
+  log "done: $(head -1 "$out/verdict.txt")"
 }
 
 # finish stops the samplers and a call A still placed, removes QUIET if
-# this run set it, then keeps a run that stops early its logs.
+# this run set it, then keeps a run that stops early its logs and has it
+# judged. Once the calls have ended, only evidence can be missing, which
+# the judge sees by itself.
 finish() {
+  local status=$? last
+  last=$(tail -n 1 "$out/steps.txt")
   [[ -z ${samplers[*]:-} ]] || kill "${samplers[@]}" 2>/dev/null || true
   if [[ -n ${call_a:-} ]]; then
     kill -- -"$call_a" 2>/dev/null || true
@@ -137,13 +171,22 @@ finish() {
   fi
   [[ -z ${quiet:-} ]] || rm -f ~/dra-voip-remote/QUIET
   [[ -n ${collected:-} ]] || evidence || true
+  if ((status != 75)) && [[ ! -s $out/verdict.txt ]]; then
+    [[ -n ${called:-} || -e $out/stopped.json ]] || stopped "stopped after: ${last#* }" || true
+    verdict || true
+    # Not the status of a step that evidence has made good since.
+    exit "${rc:-1}"
+  fi
 }
 
+jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" \
+  '{case: "M04", variant: "main", purpose: "check", judge: "m04 judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
 labctl=$state/bin/current/labctl
 log "revert"
 "$labctl" revert -state "$state" >"$out/revert.txt" 2>&1 || {
   grep -q 'the lab is locked' "$out/revert.txt" && { log "the lab is locked"; exit 75; }
-  log "revert failed"
+  stopped "revert failed"
+  verdict
   exit 1
 }
 exec 9>>"$HOME/.dra-voip-lab.lock"
@@ -160,17 +203,17 @@ touch ~/dra-voip-remote/QUIET
 log "QUIET set"
 drained
 
+# shellcheck disable=SC2034 # g2_relay's
+candidate_s=600
 blocks=1
 g2_images
 g2_manifests
-jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" \
-  '{case: "M04", variant: "main", purpose: "check", judge: "m04 judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
 # shellcheck disable=SC2153 # images.env sets NODE
 g2_chart "$NODE"
 g2_kamailio
 g2_blocks
 log "relay-1"
-g2_relay voip-ns1 relay-1 worker-a
+g2_relay voip-ns1 relay-1 worker-a || { stopped "relay-1 did not come up" relay-1; exit 1; }
 uid=${uids[relay-1]}
 block1=$(relay_epoch "$uid" | jq -r .spec.block)
 record=$(k get endpointownerships -o json | jq -r --arg b "$block1" '.items[] | select(any(.spec.blocks[]; .name == $b)) | .metadata.name')
@@ -205,7 +248,7 @@ block2=$(jq -r '.records[0].blocks[-1].name' "$out/plan-add.json")
 date +%s%N >"$out/add-time.txt"
 "$stage/bin/dra-voip-plan" add-block -plan "$out/plan-add.json" -record "$record" -witness-source kamailio \
   -kubeconfig "$kc" >"$out/add-block.txt" 2>&1 || { log "add-block failed; see $out/add-block.txt"; exit 1; }
-wait_for 60 'available "$block2"' || { log "block $block2 did not become Available"; exit 1; }
+wait_for 60 'available "$block2"' || { stopped "block $block2 did not become Available" "" "$block2"; exit 1; }
 k get endpointownership "$record" -o json >"$out/record-added.json"
 "$stage/bin/nftrules" -node worker-a <"$out/record-added.json" >"$out/nft-worker-a-added.batch"
 on "$a" 'sudo nft -c -f -' <"$out/nft-worker-a-added.batch"
@@ -214,7 +257,7 @@ sleep 5
 records after
 
 log "relay-3"
-g2_relay voip-ns1 relay-3 worker-a
+g2_relay voip-ns1 relay-3 worker-a || { stopped "relay-3 did not come up" relay-3; exit 1; }
 uid3=${uids[relay-3]}
 
 log "the end of call A"
@@ -231,17 +274,12 @@ for i in 1 2 3 4; do
   g2_call "call-n$i" 15s
   if carried voip-ns1 relay-3; then break; fi
 done
+called=1
 relay_epoch "$uid3" >"$out/relayepoch-3.json"
 on "$a" "sudo cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng-relay-1.journal"
 on "$a" "sudo cat /var/lib/dra-voip/journal/$uid3/ng.journal" >"$out/ng-relay-3.journal"
 
 log "the verdict"
 evidence
-rc=0
-"$stage/bin/m04" judge "$out" >"$out/verdict.txt" || rc=$?
-jq --arg verdict "$(head -1 "$out/verdict.txt")" --arg callA "$(cat "$out/call-a.exit")" \
-  --arg g2cfg "$(sed -z 's/\n$//' "$stage/chart/files/g2.cfg" | sha256sum | cut -d' ' -f1)" \
-  '. + {g2cfgSHA256: $g2cfg, callAExit: ($callA | tonumber), verdict: $verdict}' "$out/run.json" >"$out/run.json.new"
-mv "$out/run.json.new" "$out/run.json"
-log "done: $(head -1 "$out/verdict.txt")"
+verdict
 exit "$rc"

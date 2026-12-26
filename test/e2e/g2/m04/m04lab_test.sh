@@ -15,8 +15,9 @@
 # limitations under the License.
 
 # m04lab_test.sh checks m04lab.sh's refusals, which come before it
-# touches the lab, that a locked lab exits 75, and that a run stopped
-# during call A stops call A's g0run.
+# touches the lab, that a locked lab exits 75, that a run stopped during
+# call A stops call A's g0run, that a run stopped early is judged, and
+# that evidence is read again when it fails after the calls.
 
 set -o errexit -o nounset -o pipefail
 
@@ -94,27 +95,101 @@ printf '#!/bin/sh\n' >"$T/bin/kubectl"
 printf '#!/bin/sh\necho $$ >"%s/g0run.pid"\ntrap "sleep 1; touch %s/g0run.stopped; exit 0" TERM\nfor _ in $(seq 600); do sleep 0.1; done\n' "$T" "$T" >"$T/stage/bin/g0run"
 chmod +x "$T/bin/kubectl" "$T/stage/bin/g0run"
 echo c0ffee >"$T/stage/commit"
-echo '{"items": [{"metadata": {"name": "r1"}, "spec": {"claimUID": "uid-relay-1", "block": "b1", "blocks": [{"name": "b1", "kamailioSetID": 1}]}}]}' >"$T/k.json"
+echo '{"items": [{"metadata": {"name": "r1"}, "spec": {"claimUID": "uid-relay-1", "block": "b1", "blocks": [{"name": "b1", "kamailioSetID": 1}]}},
+  {"metadata": {"name": "r3"}, "spec": {"claimUID": "uid-relay-3", "block": "b2", "blocks": []}}]}' >"$T/k.json"
 cat >>"$T/stage/lib.sh" <<SH
 # The fakes of m04lab_test.sh: a lab that installs nothing.
-k() { case \$* in *jsonpath*) [[ -e $T/g0run.stopped ]] && echo stopped >"$T/at-evidence" || echo running >"$T/at-evidence" ;; *"endpointownership r1 "*) jq '.items[0]' "$T/k.json" ;; *) cat "$T/k.json" ;; esac; }
+k() { case \$* in *logs*dra-voip-node-1*) echo cut; [[ ! -e $T/no-log ]] ;; *"get pods -n voip-ns1"*) if [[ -e $T/no-pods ]]; then rm "$T/no-pods"; return 1; fi; cat "$T/k.json" ;; *"get nodes -o json") echo read >>"$T/evidence"; cat "$T/k.json" ;; *jsonpath*) [[ -e $T/g0run.stopped ]] && echo stopped >"$T/at-evidence" || echo running >"$T/at-evidence"; echo dra-voip-node-1 worker-a ;; *"endpointownership r1 "*) jq '.items[0]' "$T/k.json" ;; *) cat "$T/k.json" ;; esac; }
 on() { :; }
-remote_jobs() { echo 0; }
 g2_images() { NODE=n; }
 g2_manifests() { :; }
-g2_chart() { :; }
+g2_chart() { [[ ! -e $T/no-chart ]]; }
 g2_kamailio() { :; }
 g2_blocks() { :; }
-g2_relay() { declare -gA uids; uids[\$2]=uid-\$2; }
+g2_relay() { echo "\$candidate_s" >"$T/candidate_s"; declare -gA uids; uids[\$2]=uid-\$2; [[ ! -e $T/no-\$2 ]]; }
+drained() { [[ ! -e $T/no-drain ]] || exit 75; log "remote jobs drained"; }
 wait_for() { until [[ -s $T/g0run.pid ]]; do sleep 0.1; done; log "not within \$1 s: \$2"; return 1; }
 SH
+# shellcheck disable=SC2016 # the fake's own expansion
+printf '#!/bin/sh\n[ "$1" != plan ] || { echo "{\\"records\\": [{\\"blocks\\": [{\\"name\\": \\"b2\\"}]}]}"; exit 0; }\necho INVALID\nexit 1\n' >"$T/stage/bin/m04"
+# An older run left its call A's exit status in OUT.
+mkdir "$T/stopped"
+echo 0 >"$T/stopped/call-a.exit"
+touch "$T/no-log"
 PATH=$T/bin:$PATH m04lab "$T/stage" "$T/stopped"
+rm "$T/no-log"
 g=$(cat "$T/g0run.pid" 2>/dev/null || true)
 if ((rc != 1)) || ! grep -q 'relay-1 carried no media of call A' "$T/stopped/steps.txt" || [[ -z $g ]] || kill -0 "$g" 2>/dev/null ||
   [[ $(cat "$T/at-evidence" 2>/dev/null) != stopped ]]; then
   fail "call A placed at the stop: exit $rc, g0run ${g:-not started}, at the evidence $(cat "$T/at-evidence" 2>/dev/null), $(cat "$T/out")"
   [[ -z $g ]] || kill "$g" 2>/dev/null || true
 fi
+
+# judged NAME WHY RELAY BLOCK: run NAME wrote why it stopped, and its
+# verdict to run.json.
+judged() {
+  if ! jq -e --arg why "$2" --arg relay "$3" --arg block "$4" '.why == $why and .relay == $relay and .block == $block' "$T/$1/stopped.json" >/dev/null ||
+    ! jq -e '.verdict == "INVALID" and .callAExit == null' "$T/$1/run.json" >/dev/null || [[ $(cat "$T/$1/verdict.txt") != INVALID ]]; then
+    fail "$1: exit $rc, $(cat "$T/$1/stopped.json" "$T/$1/run.json" "$T/out")"
+  fi
+}
+judged stopped "stopped after: relay-1 carried no media of call A" "" ""
+[[ ! -e $T/stopped/summary/node-worker-a.log ]] || fail "a log that kubectl did not read whole was kept"
+for f in nodes relays pods resourceslices; do
+  [[ -s $T/stopped/$f.json ]] || fail "a stopped run has no $f.json"
+done
+
+for c in "chart|stopped after: remote jobs drained|" "relay-1|relay-1 did not come up|relay-1"; do
+  IFS='|' read -r step why relay <<<"$c"
+  touch "$T/no-$step"
+  PATH=$T/bin:$PATH m04lab "$T/stage" "$T/$step"
+  rm "$T/no-$step"
+  ((rc == 1)) || fail "no $step: exit $rc"
+  judged "$step" "$why" "$relay" ""
+done
+touch "$T/no-drain"
+PATH=$T/bin:$PATH m04lab "$T/stage" "$T/undrained"
+rm "$T/no-drain"
+if ((rc != 75)) || [[ -e $T/undrained/verdict.txt ]]; then fail "remote jobs that do not drain: exit $rc, $(cat "$T/out")"; fi
+printf '#!/bin/sh\nexit 1\n' >"$T/state/bin/current/labctl"
+PATH=$T/bin:$PATH m04lab "$T/stage" "$T/unreverted"
+printf '#!/bin/sh\nexit 0\n' >"$T/state/bin/current/labctl"
+((rc == 1)) || fail "a failed revert: exit $rc"
+judged unreverted "revert failed" "" ""
+[[ ! -e $T/unreverted/pods.json ]] || fail "a failed revert: the lab was read"
+
+# relay-1 carries call A; then block b2 is not Available, or relay-3 does
+# not come up.
+cp "$T/stage/lib.sh" "$T/lib.sh"
+cat >>"$T/stage/lib.sh" <<SH
+sleep() { command sleep 0.1; }
+wait_for() { [[ \$2 != available* || ! -e $T/no-b2 ]]; }
+SH
+for c in "b2|block b2 did not become Available||b2" "relay-3|relay-3 did not come up|relay-3|"; do
+  IFS='|' read -r step why relay block <<<"$c"
+  touch "$T/no-$step"
+  PATH=$T/bin:$PATH m04lab "$T/stage" "$T/$step"
+  rm "$T/no-$step"
+  ((rc == 1)) || fail "no $step: exit $rc"
+  judged "$step" "$why" "$relay" "$block"
+  [[ -s $T/$step/summary/node-worker-a.log ]] || fail "no $step: the node's log is missing"
+done
+[[ $(jq -r .claim "$T/relay-3/stopped.json") == uid-relay-3 ]] || fail "stopped.json lacks relay-3's claim"
+[[ $(cat "$T/candidate_s") == 600 ]] || fail "relay-3's set gets $(cat "$T/candidate_s") s"
+
+# After the calls, evidence fails once: finish reads it again, and the run
+# is not one that stopped early.
+printf '#!/bin/sh\nexit 0\n' >"$T/stage/bin/g0run"
+touch "$T/no-pods"
+PATH=$T/bin:$PATH m04lab "$T/stage" "$T/late"
+if ((rc != 1)) || [[ -e $T/no-pods || -e $T/late/stopped.json || ! -s $T/late/pods.json ]] || ! jq -e '.verdict == "INVALID" and .callAExit == 0' "$T/late/run.json" >/dev/null; then
+  fail "evidence that fails once after the calls: exit $rc, $(cat "$T/late/run.json" "$T/out")"
+fi
+# A run that ends well reads its evidence once.
+rm "$T/evidence"
+PATH=$T/bin:$PATH m04lab "$T/stage" "$T/whole"
+[[ $(cat "$T/evidence") == read ]] || fail "a whole run read its evidence $(wc -l <"$T/evidence") times"
+mv "$T/lib.sh" "$T/stage/lib.sh"
 
 # A g0run that ignores SIGTERM: after M04_STOP_SECONDS, finish kills it.
 rm "$T/g0run.pid"
