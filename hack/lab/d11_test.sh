@@ -182,12 +182,16 @@ pods*) echo p1 ;;
 esac
 SH
 chmod +x "$T/vm/sudo" "$T/vm/crictl"
+# After the reset relay-1's Pod cannot be read and the claims have b1.
 cat >"$F/kubectl" <<SH
 #!/bin/bash
 case \$* in
+*"get pod -n voip-ns1 relay-1 -o json")
+  [[ ! -e $T/reset ]] && echo '{"apiVersion": "v1", "kind": "Pod", "metadata": {"namespace": "voip-ns1", "name": "relay-1"}, "spec": {"nodeName": "worker-a"}}' ;;
 *"cat /cfg/g2.cfg") echo "record/g2, call 2 \$([[ -e $T/\$(cat "$T/run")/call-2.exit ]] && echo ended || echo running)" >>"$T/calls" ;;
 *"resourceclaim -n voip-ns1 claim -o json") echo '{"metadata": {"uid": "uid"}}' ;;
-*"resourceclaim -o json claim") echo '{"metadata": {"name": "claim", "uid": "uid"}, "status": {"allocation": {"devices": {"results": [{"device": "b0"}]}}}}' ;;
+*"resourceclaim -o json claim") [[ -e $T/reset ]] && b=b1 || b=b0
+  echo '{"metadata": {"name": "claim", "uid": "uid"}, "status": {"allocation": {"devices": {"results": [{"device": "'\$b'"}]}}}}' ;;
 *"create -f -")
   grep -q relay-r || exit 0
   echo "create relay-r" >>"$T/calls"
@@ -237,6 +241,10 @@ inspected() {
     { echo "FAIL: $1: not each image of worker-a inspected" >&2; fails=$((fails + 1)); }
 }
 inspected starting
+# C6's Pod and its claim's allocation are relay-1's from before the reset.
+got=$(jq -c '[.kind, .metadata.name, .spec]' "$T/starting/relay-new.json"; jq -c '.status | [.allocation.devices.results[0].device, .reservedFor[0].uid]' "$T/starting/relay-new-patch.json")
+[[ $got == $'["Pod","relay-new",{"nodeName":"worker-a"}]\n["b0","uid"]' ]] ||
+  { echo "FAIL: starting: C6's Pod and patch are $got" >&2; fails=$((fails + 1)); }
 if grep 'state.db' "$T/calls" | grep -v -q 'dravoip@10.78.0.11 '; then
   echo "FAIL: a state.db read not on worker-a: $(grep 'state.db' "$T/calls" | grep -v 'dravoip@10.78.0.11 ')" >&2
   fails=$((fails + 1))
