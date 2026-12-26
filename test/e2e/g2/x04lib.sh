@@ -370,7 +370,8 @@ row_19() {
 # and C's gate journals come back, and handover.json gets call c's
 # Call-ID.
 row_20() {
-  local c
+  local c now
+  now=$(date +%s%N)
   for c in "${up[@]}"; do
     ua_file "$c-caller" "bye-$c"
     try_await "$cap" ua_done "$c-caller" bye || miss "call $c-caller bye" "call $c did not end within $cap s"
@@ -380,6 +381,8 @@ row_20() {
   journal "$c_claim"
   c_call=$(jq -er 'select(.id == "invite") | .callID | strings | select(. != "")' "$out/ua/c-caller/steps.jsonl") || fail "call c has no Call-ID in its steps.jsonl"
   x04_ids
+  # The node's record must go on past this row's start.
+  (node_seen 'any(.[]; .realtime > ($t | tonumber))' --arg t "$now") || step "worker-a logged no event after row 20 began within $cap s"
   end_watches
   x04_whole=1
 }

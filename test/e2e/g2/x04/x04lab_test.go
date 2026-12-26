@@ -546,6 +546,11 @@ row_13`, "X04_CAP=0")
 	}
 }
 
+// nodeBeats has the node log an event every 0.1 s.
+const nodeBeats = `beats() { while :; do echo "dravoip-event {\"kind\": \"external-lock\", \"realtime\": $(date +%s%N)}"; /bin/sleep 0.1; done; }
+bg beats >"$out/node-worker-a-node-a.log"
+`
+
 func TestX04RowsHandover(t *testing.T) {
 	for _, tc := range []struct {
 		name, rows string
@@ -553,7 +558,7 @@ func TestX04RowsHandover(t *testing.T) {
 		env        string
 	}{{"with call b", "row_6; ", true, ""}, {"without", "", false, ""}, {"C allocated late", "", false, "FAKE_C_LATE=1"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls, out, ok := driver(t, journalSh+"watch_to watch-relayepochs.json relayepochs; steps=(); row_1; row_3; "+tc.rows+
+			calls, out, ok := driver(t, journalSh+nodeBeats+"watch_to watch-relayepochs.json relayepochs; steps=(); row_1; row_3; "+tc.rows+
 				"row_15; row_16; row_17; row_18; row_19; row_20", tc.env, "FAKE_WATCH=1")
 			handover, _ := os.ReadFile(filepath.Join(out, "handover.json"))
 			claims, _ := os.ReadFile(filepath.Join(out, "claims.json"))
@@ -578,6 +583,19 @@ func TestX04RowsHandover(t *testing.T) {
 				}
 			}
 		})
+	}
+	// An event from before row 20 does not count, and the driver goes on
+	// also when the node's log cannot be read again.
+	const old = `echo "dravoip-event {\"kind\": \"external-lock\", \"realtime\": $(date +%s%N)}" >"$out/node-worker-a-node-a.log"` + "\n"
+	for _, tc := range []struct {
+		node, env string
+		want      bool
+	}{{old, "", true}, {old, "FAKE_NO_LOG=1", true}, {nodeBeats, "", false}} {
+		_, out, ok := driver(t, journalSh+tc.node+"steps=(); row_1; row_3; row_15; row_16; row_17; row_18; row_19; row_20", "FAKE_WATCH=1", "X04_CAP=2", tc.env)
+		steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+		if !ok || strings.Contains(string(steps), "worker-a logged no event after row 20 began") != tc.want {
+			t.Errorf("row 20 with %q and a node that runs %q: ok %t, steps.txt\n%s\nwant a line of no event: %t", tc.env, tc.node, ok, steps, tc.want)
+		}
 	}
 	if calls, out, ok := driver(t, "steps=(); row_1; row_3; row_15; row_16; row_17; row_19; row_20", "FAKE_CALL=", "X04_CAP=0"); ok {
 		h, _ := os.ReadFile(filepath.Join(out, "handover.json"))
