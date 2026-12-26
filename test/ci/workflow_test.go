@@ -20,6 +20,7 @@ package ci
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
@@ -275,6 +276,47 @@ func load(t *testing.T, name string) workflow {
 		t.Fatal(err)
 	}
 	return wf
+}
+
+// Every script runs with pipefail, as the tests here run them: GitHub sets it
+// only for shell: bash, and a failed command piped into tee is green without it.
+func TestShell(t *testing.T) {
+	type defaults struct {
+		Run struct {
+			Shell string `json:"shell"`
+		} `json:"run"`
+	}
+	files, err := filepath.Glob("../../.github/workflows/*.y*ml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("found no workflows: %v", err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wf struct {
+			Defaults defaults `json:"defaults"`
+			Jobs     map[string]struct {
+				Defaults defaults `json:"defaults"`
+				Steps    []struct {
+					Name  string `json:"name"`
+					Run   string `json:"run"`
+					Shell string `json:"shell"`
+				} `json:"steps"`
+			} `json:"jobs"`
+		}
+		if err := yaml.Unmarshal(b, &wf); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		for name, j := range wf.Jobs {
+			for i, s := range j.Steps {
+				if shell := cmp.Or(s.Shell, j.Defaults.Run.Shell, wf.Defaults.Run.Shell); s.Run != "" && shell != "bash" {
+					t.Errorf("%s, job %s, step %d %q: shell %q, want bash", filepath.Base(f), name, i, s.Name, shell)
+				}
+			}
+		}
+	}
 }
 
 // reportOnly maps a job left out of ci-ok's needs to its last such day.
