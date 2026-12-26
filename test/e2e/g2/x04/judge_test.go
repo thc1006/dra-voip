@@ -17,13 +17,18 @@ limitations under the License.
 package x04
 
 import (
-	"errors"
-	"io/fs"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 func TestJudgeX04(t *testing.T) {
@@ -87,34 +92,74 @@ func TestJudgeX04(t *testing.T) {
 	if obs, err := JudgeX04(dir, "replay"); err != nil || len(obs) != 6 {
 		t.Errorf("JudgeX04() of the replay variant = %+v, %v; want 6 observations", obs, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "handover.json"), []byte(`{"block": "b-1", "call": "call-c"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if obs, err := JudgeX04(dir, "main"); err == nil {
-		t.Errorf("JudgeX04() with no claim in handover.json = %+v, nil; want an error", obs)
-	}
-	dir = writeRun(t, nil, nil)
-	if err := os.Remove(filepath.Join(dir, "handover.json")); err != nil {
-		t.Fatal(err)
-	}
-	if obs, err := JudgeX04(dir, "main"); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("JudgeX04() without handover.json = %+v, %v; want %v", obs, err, fs.ErrNotExist)
+	if obs, err := JudgeX04(dir, "hold"); err == nil {
+		t.Errorf("JudgeX04() of an unknown variant = %+v, want an error", obs)
 	}
 }
 
-// TestJudgeX04Missing wants an error for each file that JudgeX04 cannot do
-// without.
-func TestJudgeX04Missing(t *testing.T) {
-	for _, f := range []string{"slices.json", "steps.txt", "claims.json"} {
-		t.Run(f, func(t *testing.T) {
-			dir := writeRun(t, nil, nil)
-			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "steps.txt"): stepsLog(rows(0, 20)...)})
-			if err := os.Remove(filepath.Join(dir, f)); err != nil {
+// TestJudgeX04Stopped judges what a driver that stopped early left. What
+// a file still shows fails the run, whatever else is missing.
+func TestJudgeX04Stopped(t *testing.T) {
+	cleaning, quarantined := cleaningAt(1, 100), event(3, 120, "block-state", `{"block": "b-1", "from": "Cleaning", "to": "Quarantined"}`)
+	early := event(1, 90, "prepare-result", `{"claim": "c", "cdiID": "dra.voip/endpoint=c"}`)
+	quarantine := []events.Event{cleaning, windowAt(2, 110, epochA), quarantined}
+	earlyPrepare := []events.Event{early, cleaningAt(2, 100), event(3, 150, "block-state", `{"block": "b-1", "to": "Available"}`)}
+	const bq = `{"type": "ADDED", "object": {"metadata": {"name": "bq-1"}, "spec": {"block": "b-1", "blockState": "Cleaning", "reason": "PlannedEnd"}}}` + "\n"
+	fromA := []capture.UDP{udp(115, "10.77.0.21:4000", "10.77.0.11:20001")}
+	for _, tc := range []struct {
+		name    string
+		record  []events.Event
+		udps    []capture.UDP
+		missing []string
+		want    string // the verdict
+		kind    string // the observation that fails, or of a file missing
+	}{
+		{"block 1 quarantined", quarantine, nil, nil, "FAIL", "x04-a-planned-end"},
+		{"block 1 quarantined, no claims.json", quarantine, nil, []string{"claims.json"}, "FAIL", "x04-a-planned-end"},
+		{"block 1 quarantined, no slices.json", quarantine, nil, []string{"slices.json"}, "FAIL", "x04-a-planned-end"},
+		{"block 1 quarantined, no steps.txt", quarantine, nil, []string{"steps.txt"}, "FAIL", "x04-a-planned-end"},
+		// Nothing says which block is block 1.
+		{"block 1 quarantined, no handover.json", quarantine, nil, []string{"handover.json"}, "INVALID", "x04-a-planned-end"},
+		{"C prepared early", earlyPrepare, nil, nil, "FAIL", "x04-order"},
+		{"C prepared early, no claims.json", earlyPrepare, nil, []string{"claims.json"}, "FAIL", "x04-order"},
+		{"C prepared early, no slices.json", earlyPrepare, nil, []string{"slices.json"}, "FAIL", "x04-order"},
+		{"a packet of call a in the quiet window", quarantine[:2], fromA, []string{"claims.json", "slices.json"}, "FAIL", "x04-a-c-isolation"},
+		{"block 1 quarantined, no node log", quarantine, nil, []string{"node-worker-a-node-1.log"}, "FAIL", "x04-a-planned-end"},
+		{"nothing wrong, no slices.json", nil, nil, []string{"slices.json"}, "INVALID", "x04-evidence"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := isolationRun(t, tc.record, tc.udps)
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "steps.txt"): stepsLog(rows(0, 13)...)})
+			if len(tc.record) == 3 && tc.kind == "x04-a-planned-end" {
+				labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "watch-blockquarantines.json"): bq})
+			}
+			for _, f := range tc.missing {
+				if err := os.Remove(filepath.Join(dir, f)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var r g1.VariantRun
+			if err := r.JudgeFiles("X04", dir, dir, func(dir string) ([]g1.Observation, error) { return JudgeX04(dir, "main") }); err != nil {
 				t.Fatal(err)
 			}
-			if obs, err := JudgeX04(dir, "main"); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("JudgeX04() = %+v, %v; want %v", obs, err, fs.ErrNotExist)
+			i := slices.IndexFunc(r.Observations, func(o g1.Observation) bool { return o.Kind == tc.kind })
+			result := map[string]runjson.JudgmentResult{"FAIL": "fail", "INVALID": "void"}[tc.want]
+			if string(r.Verdict.Value) != tc.want || len(r.Observations) != 8 || i < 0 || r.Observations[i].Result != result {
+				t.Errorf("verdict %+v of %+v, want %s for %s", r.Verdict, r.Observations, tc.want, tc.kind)
 			}
 		})
+	}
+	// A cluster without two blocks decides a run alone only if nothing
+	// fails.
+	for want, rec := range map[string][]events.Event{"FAIL": quarantine, "INVALID": nil} {
+		dir := isolationRun(t, rec, nil)
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "slices.json"): `{"items": []}`})
+		var r g1.VariantRun
+		if err := r.JudgeFiles("X04", dir, dir, func(dir string) ([]g1.Observation, error) { return JudgeX04(dir, "main") }); err != nil {
+			t.Fatal(err)
+		}
+		if string(r.Verdict.Value) != want || len(r.Observations) != 8 || !strings.Contains(fmt.Sprint(r.Observations[0].Reasons), "the cluster has 0 blocks") {
+			t.Errorf("without blocks: verdict %+v of %+v, want %s and why x04-precondition does not hold", r.Verdict, r.Observations, want)
+		}
 	}
 }

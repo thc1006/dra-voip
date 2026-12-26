@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
 // identityKinds are the first words of the lines of the driver's
@@ -36,10 +37,7 @@ var identityKinds = []string{"relay", "rtpengine", "gate"}
 // second node process in that boot or a readable identity, and until the
 // driver records the relays reconnecting and A's epoch's state.
 func RestartIdentity(dir string) (g1.Observation, error) {
-	fails, voids, err := keptAcrossRestart(dir, "relay-a")
-	if err != nil {
-		return g1.Observation{}, err
-	}
+	fails, voids := keptAcrossRestart(dir, "relay-a")
 	voids = append(voids, "the driver does not record yet that the relays reconnected to the new node process, or A's epoch's state")
 	return g1.NewObservation("x04-a-restart-identity", fails, voids), nil
 }
@@ -47,31 +45,29 @@ func RestartIdentity(dir string) (g1.Observation, error) {
 // BControl judges x04-b-control as RestartIdentity judges A, on relay B.
 // It is void until the driver measures call b's gaps.
 func BControl(dir string) (g1.Observation, error) {
-	fails, voids, err := keptAcrossRestart(dir, "relay-b")
-	if err != nil {
-		return g1.Observation{}, err
-	}
+	fails, voids := keptAcrossRestart(dir, "relay-b")
 	voids = append(voids, "the driver does not measure call b's gaps yet")
 	return g1.NewObservation("x04-b-control", fails, voids), nil
 }
 
 // keptAcrossRestart compares relay's identity before and after the
-// restart that worker-a's record shows.
-func keptAcrossRestart(dir, relay string) (fails, voids []string, err error) {
+// restart that worker-a's record shows. Without the record a change still
+// fails.
+func keptAcrossRestart(dir, relay string) (fails, voids []string) {
 	record, err := workerRecord(dir)
 	if err != nil {
-		return nil, nil, err
+		voids = append(voids, g0a.MaskText(dir, err.Error()))
 	}
 	var procs []string
 	for _, e := range record {
 		if e.BootID != record[0].BootID {
-			return nil, []string{fmt.Sprintf("worker-a's record has boots %s and %s", record[0].BootID, e.BootID)}, nil
+			return nil, []string{fmt.Sprintf("worker-a's record has boots %s and %s", record[0].BootID, e.BootID)}
 		}
 		if !slices.Contains(procs, e.Process) {
 			procs = append(procs, e.Process)
 		}
 	}
-	if len(procs) < 2 {
+	if err == nil && len(procs) < 2 {
 		voids = append(voids, fmt.Sprintf("worker-a's record has %d node processes, so the node did not restart", len(procs)))
 	}
 	var lines [2][]string
@@ -85,7 +81,7 @@ func keptAcrossRestart(dir, relay string) (fails, voids []string, err error) {
 		lines[i] = strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
 	}
 	if lines[0] == nil || lines[1] == nil {
-		return nil, voids, nil
+		return nil, voids
 	}
 	for _, k := range identityKinds {
 		n := 0
@@ -101,5 +97,5 @@ func keptAcrossRestart(dir, relay string) (fails, voids []string, err error) {
 	if !slices.Equal(lines[0], lines[1]) {
 		fails = append(fails, fmt.Sprintf("%s was %q before the restart and %q after", relay, lines[0], lines[1]))
 	}
-	return fails, voids, nil
+	return fails, voids
 }
