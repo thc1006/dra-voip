@@ -254,6 +254,8 @@ func TestOtherVersion(t *testing.T) {
 		`"schemaVersion": 5,`:                   5,
 		`"schemaVersion": 7, "planHash": "ab",`: 7,
 		`"schemaVersion": 7, "attempt": "1",`:   7,
+		// Of a key that appears twice, the last counts.
+		`"schemaVersion": 6, "schemaVersion": 7,`: 7,
 	} {
 		bad := bytes.Replace(data, []byte(`"schemaVersion": 6,`), []byte(other), 1)
 		want := fmt.Sprintf("run.json: schemaVersion is %d; read it with the commit that froze version %d", v, v)
