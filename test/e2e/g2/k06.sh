@@ -18,16 +18,17 @@
 #
 # K06's second-start variant of docs/cases/g2.md, on kind or on the lab
 # as workerdrv.sh picks. The binding of relay-pods is narrowed to
-# voip-ns1, so a relay Pod in voip-ns2 may restart its container, until
-# a copy of relay-2 that does so is admitted there while one of relay-1
-# is still denied. voip-controller's identity then creates scratch-1,
-# relay-2's spec on relay-2's node with that restart, and once it is
-# Ready the driver kills its RTPengine. It waits for the container's
-# restart and AuthorizeStart's first answer to it, and watches 70 s
-# more: CoolingTime, a periodic round and a margin. For NG06 it then
-# creates scratch-2, relay-2's spec on relay-1's node, whose new Claim
-# must get an epoch of its own. The binding is put back on every way
-# out, and the copy of relay-2 is denied again. OUT_DIR gets what K06
+# voip-ns1, so a relay Pod in voip-ns2 may restart its container. Copies
+# that do so are sent for up to 60 s, until relay-2's is admitted there
+# while relay-1's is still denied. voip-controller's identity then
+# creates scratch-1, relay-2's spec on relay-2's node with that restart,
+# and once it is Ready the driver kills its RTPengine. It waits for the
+# container's restart and AuthorizeStart's first answer to it, and
+# watches 70 s more: CoolingTime, a periodic round and a margin. For NG06
+# it then creates scratch-2, relay-2's spec on relay-1's node, whose new
+# Claim must get an epoch of its own. The binding is put back on every
+# way out, and the copy of relay-2 is sent again until it is denied. A
+# copy that is never denied is left for the judges. OUT_DIR gets what K06
 # and NG06 in test/e2e/g2 read.
 
 set -o errexit -o nounset -o pipefail
@@ -49,9 +50,11 @@ swap() {
     --arg path "$values" '[{op: "test", path: $path, value: $from}, {op: "replace", path: $path, value: $to}]')"
 }
 
+# restore keeps the binding as marker-ns2-restored was sent under it: the
+# exit puts it back again, but does not write over the file.
 restore() {
   swap '["voip-ns1"]' "$namespaces" >/dev/null || true
-  kc get validatingadmissionpolicybinding "$binding" -o json >"$out/binding-restored.json"
+  [[ -s $out/binding-restored.json ]] || kc get validatingadmissionpolicybinding "$binding" -o json >"$out/binding-restored.json"
 }
 
 # narrowed: a copy of relay-2 that restarts its container is admitted in
@@ -59,9 +62,10 @@ restore() {
 narrowed() {
   copy relay-2-before k06-marker-ns2 "$always" | dry marker-ns2 "$ctl"
   copy relay-1 k06-marker-ns1 "$always" | dry marker-ns1 "$ctl"
-  jq -e '.kind == "Pod"' "$out/replies/marker-ns2.txt" >/dev/null &&
-    grep -q "ValidatingAdmissionPolicy '$binding'" "$out/replies/marker-ns1.txt"
+  ns2_admitted && grep -q "ValidatingAdmissionPolicy '$binding'" "$out/replies/marker-ns1.txt"
 }
+
+ns2_admitted() { jq -e '.kind == "Pod"' "$out/replies/marker-ns2.txt" >/dev/null; }
 
 restored() {
   copy relay-2-before k06-marker-ns2 "$always" | dry marker-ns2-restored "$ctl"
@@ -101,7 +105,11 @@ kc get validatingadmissionpolicybinding "$binding" -o json >"$out/binding-before
 namespaces=$(jq -c ".spec.matchResources.namespaceSelector.matchExpressions[0].values" "$out/binding-before.json")
 at_exit restore
 swap "$namespaces" '["voip-ns1"]' >"$out/binding-narrowed.json"
-await 60 "admission of the marker in voip-ns2 only" narrowed
+# scratch-1 needs marker-ns2 admitted; marker-ns1 admitted is for the judge.
+if ! try_await 60 narrowed; then
+  ns2_admitted || fail "marker-ns2 not admitted within 60 s"
+  step "marker-ns1 not denied by relay-pods within 60 s"
+fi
 
 step "scratch-1"
 node=$(jq -r .spec.nodeName "$out/relay-2-before.json")
@@ -150,5 +158,5 @@ end_watches
 
 step "the binding put back"
 restore
-await 60 "denial of the marker in voip-ns2" restored
+try_await 60 restored || step "marker-ns2-restored not denied by relay-pods within 60 s"
 step "done"

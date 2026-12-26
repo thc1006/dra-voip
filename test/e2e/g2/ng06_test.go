@@ -90,7 +90,7 @@ func TestNG06(t *testing.T) {
 	for _, o := range obs {
 		got = append(got, o.Kind+" "+string(o.Result))
 	}
-	if want := []string{"ng06-steps holds", "ng06-second-start holds", "ng06-new-claim-epoch holds"}; !slices.Equal(got, want) {
+	if want := []string{"ng06-steps holds", "ng06-second-start holds", "ng06-policies holds", "ng06-new-claim-epoch holds"}; !slices.Equal(got, want) {
 		t.Errorf("NG06() = %v, want %v", got, want)
 	}
 }

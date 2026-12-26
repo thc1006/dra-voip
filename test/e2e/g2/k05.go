@@ -97,6 +97,13 @@ func admitted(reply string) bool {
 	return json.Unmarshal([]byte(reply), &obj) == nil && obj.Kind != ""
 }
 
+// podAdmitted reports whether reply is the Pod sent, not a Status or an
+// error.
+func podAdmitted(reply string) bool {
+	var obj struct{ Kind string }
+	return json.Unmarshal([]byte(reply), &obj) == nil && obj.Kind == "Pod"
+}
+
 // relayReady judges kind, such as k05-relay-ready: relay-1, which the
 // requests copy, was Ready under protocol 2. It only voids.
 func relayReady(kind string, relay corev1.Pod) g1.Observation {
@@ -111,8 +118,7 @@ func relayReady(kind string, relay corev1.Pod) g1.Observation {
 
 // policiesDeny judges kind, such as k05-policies: the chart installed each
 // relay Pod policy with a Deny binding, and relay-pods denied the marker,
-// which the driver sends for up to 60 s. A marker refused by something
-// else voids it.
+// as markerDenied judges.
 func policiesDeny(kind string, policies []admissionv1.ValidatingAdmissionPolicy, bindings []admissionv1.ValidatingAdmissionPolicyBinding, marker string) g1.Observation {
 	var fails, voids []string
 	for _, p := range []string{relayPods, relayImages} {
@@ -123,13 +129,21 @@ func policiesDeny(kind string, policies []admissionv1.ValidatingAdmissionPolicy,
 			fails = append(fails, fmt.Sprintf("%s is not installed with a Deny binding", p))
 		}
 	}
+	f, v := markerDenied("the marker", marker)
+	return g1.NewObservation(kind, append(fails, f...), append(voids, v...))
+}
+
+// markerDenied judges reply, the last one to the marker name, which the
+// driver sends for up to 60 s or until relay-pods denies it: a marker
+// admitted fails, and one refused by something else voids.
+func markerDenied(name, reply string) (fails, voids []string) {
 	switch {
-	case admitted(marker):
-		fails = append(fails, relayPods+" did not deny the marker within 60 s")
-	case !strings.Contains(marker, "ValidatingAdmissionPolicy '"+relayPods+"'") || !strings.Contains(marker, "denied request: "):
-		voids = append(voids, "the marker was not denied by "+relayPods+": "+marker)
+	case podAdmitted(reply):
+		fails = append(fails, fmt.Sprintf("%s did not deny %s within 60 s", relayPods, name))
+	case !strings.Contains(reply, "ValidatingAdmissionPolicy '"+relayPods+"'") || !strings.Contains(reply, "denied request: "):
+		voids = append(voids, fmt.Sprintf("%s was not denied by %s: %s", name, relayPods, reply))
 	}
-	return g1.NewObservation(kind, fails, voids)
+	return fails, voids
 }
 
 const restartRule = "a relay Pod has restartPolicy Never, and no container restartPolicy"
