@@ -846,6 +846,33 @@ func TestCancelCrossing200(t *testing.T) {
 	}
 }
 
+func TestCancelReinvite(t *testing.T) {
+	const delay = 300 * time.Millisecond
+	// The CANCEL of the first INVITE is over when the re-INVITE's begins.
+	reinvite := []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", Cancel: "answered"},
+		{ID: "hold", Action: "reinvite", Dir: "sendonly", Code: 487, Cancel: "pending", Delay: delay}, {ID: "end", Action: "bye"}}
+	p := startCaller(t, reinvite, 0)
+	p.answer(t, p.next(t, "INVITE ", "1 INVITE"), "200 OK")
+	p.answer(t, p.next(t, "CANCEL ", "1 CANCEL"), "200 OK")
+	hold := p.next(t, "INVITE ", "2 INVITE")
+	if m, _, err := p.Recv(2*delay, Is("CANCEL", false)); err == nil {
+		t.Errorf("the caller sent %s before any response", m.Summary())
+	}
+	p.answer(t, hold, "100 Trying")
+	c := p.next(t, "CANCEL ", "2 CANCEL")
+	if branch(c) != branch(hold) {
+		t.Errorf("the CANCEL has branch %s, want the re-INVITE's %s", branch(c), branch(hold))
+	}
+	p.answer(t, c, "200 OK")
+	p.answer(t, hold, "487 Request Terminated")
+	p.next(t, "ACK ", "2 ACK")
+	p.answer(t, p.next(t, "BYE ", "3 BYE"), "200 OK")
+	got := steps(t, p.out)
+	if err := p.wait(t); err != nil || len(got) < 2 || got[1].Result != "SIP/2.0 487 Request Terminated" || got[1].End.Sub(got[1].Start) < delay {
+		t.Errorf("run = %v, steps %+v; want the hold met by the 487 after %v", err, got, delay)
+	}
+}
+
 func TestEarlyCancel(t *testing.T) {
 	early := []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", Code: 487, Cancel: "early"}}
 	p := startCaller(t, early, 0)
@@ -1145,10 +1172,13 @@ func TestRefuseStepNotStarted(t *testing.T) {
 // second, and sends it a call, with a CANCEL crossing its 200 if crossing,
 // and a re-INVITE re. It returns the caller's next and send, re, and the
 // callee's out dir, stop and result.
-func refusingCallee(t *testing.T, crossing bool) (next func(func(Msg) bool) Msg, send func(Msg), re Msg, out string, stop context.CancelFunc, done chan error) {
+func refusingCallee(t *testing.T, code int, crossing bool) (next func(func(Msg) bool) Msg, send func(Msg), re Msg, out string, stop context.CancelFunc, done chan error) {
 	a, sip, rtpB, out := UA{listen(t), io.Discard}, listen(t), listen(t), t.TempDir()
 	callee := Call{User: "ua-b", Proxy: a.Conn.LocalAddr().(*net.UDPAddr).AddrPort(), Play: playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 60},
-		Steps: []Step{{ID: "refuse", Action: "refuse", Code: 488, Delay: time.Second}}}
+		Steps: []Step{{ID: "refuse", Action: "refuse", Code: code}}}
+	if code != 487 {
+		callee.Steps[0].Delay = time.Second
+	}
 	ctx, stop := context.WithCancel(t.Context())
 	done = make(chan error, 1)
 	go func() { done <- callee.run(ctx, sip, rtpB, out) }()
@@ -1188,7 +1218,7 @@ func refusingCallee(t *testing.T, crossing bool) (next func(func(Msg) bool) Msg,
 }
 
 func TestRefusalAfterStop(t *testing.T) {
-	next, send, _, out, stop, done := refusingCallee(t, false)
+	next, send, _, out, stop, done := refusingCallee(t, 488, false)
 	stop()
 	// The callee's BYE waits for its answer while the refusal is held,
 	// and after it: Timer E sends the BYE again.
@@ -1205,7 +1235,7 @@ func TestRefusalAfterStop(t *testing.T) {
 
 // A CANCEL that crosses the 200 leaves the refuse step running.
 func TestCancelCrossingAnswer(t *testing.T) {
-	next, send, re, out, stop, done := refusingCallee(t, true)
+	next, send, re, out, stop, done := refusingCallee(t, 488, true)
 	got := next(Is("INVITE", true))
 	if got.Start != "SIP/2.0 488 Not Acceptable Here" {
 		t.Errorf("re-INVITE answered %q, want the 488", got.Start)
@@ -1219,7 +1249,7 @@ func TestCancelCrossingAnswer(t *testing.T) {
 }
 
 func TestCancelHeldRefusal(t *testing.T) {
-	next, send, re, out, stop, done := refusingCallee(t, false)
+	next, send, re, out, stop, done := refusingCallee(t, 488, false)
 	defer stop()
 	at := time.Now()
 	send(cancel(re))
@@ -1246,6 +1276,25 @@ func TestCancelHeldRefusal(t *testing.T) {
 	}
 	if !slices.Equal(answers, []string{"SIP/2.0 487 Request Terminated (2 INVITE)"}) {
 		t.Errorf("the callee sent %q to the re-INVITE, want only the 487", answers)
+	}
+}
+
+func TestHoldUntilCancel(t *testing.T) {
+	next, send, re, out, stop, done := refusingCallee(t, 487, false)
+	next(func(m Msg) bool { return m.Start == "SIP/2.0 100 Trying" && m.Get("cseq") == "2 INVITE" })
+	send(cancel(re))
+	if got := next(Is("CANCEL", true)); got.Start != "SIP/2.0 200 OK" {
+		t.Errorf("CANCEL answered %q, want 200", got.Start)
+	}
+	got := next(Is("INVITE", true))
+	if got.Start != "SIP/2.0 487 Request Terminated" {
+		t.Errorf("re-INVITE answered %q, want 487", got.Start)
+	}
+	send(sameTxn(re, "ACK", got.Get("to")))
+	stop()
+	send(Reply(next(Is("BYE", false)), "200 OK", "", "", ""))
+	if err, got := <-done, steps(t, out); err != nil || len(got) != 1 || got[0].Result != "canceled" {
+		t.Errorf("run = %v, steps %+v; want the refuse step met by the CANCEL", err, got)
 	}
 }
 
