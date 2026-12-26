@@ -37,13 +37,13 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// relayWatch is pidwatch on the VM of relay, of namespace ns, watching
-// its rtpengine for one run, in tools there. On the G2 path rtpengine is
-// the child of parent, voip-relay.
+// relayWatch is pidwatch on the VM of the relay Pod pod, of namespace
+// ns, watching its rtpengine for one run, in tools there. On the G2 path
+// rtpengine is the child of parent, voip-relay.
 type relayWatch struct {
 	d         Deps
 	dir       string // the run directory
-	relay     string
+	pod       string
 	ns        string
 	vm        lab.VM
 	tools     string
@@ -58,10 +58,10 @@ type relayWatch struct {
 }
 
 // watchRelay starts pidwatch, the one beside g0run, on the VM of relay,
-// of namespace ns, for run rc: it watches the relay's rtpengine until it
-// exits, or for timeout.
-func watchRelay(ctx context.Context, d Deps, rc RunContext, relay, ns string, timeout time.Duration) (*relayWatch, error) {
-	vm, n, err := relayProcess(ctx, d, relay, ns)
+// whose Pod is pod of namespace ns, for run rc: it watches the relay's
+// rtpengine until it exits, or for timeout.
+func watchRelay(ctx context.Context, d Deps, rc RunContext, relay, pod, ns string, timeout time.Duration) (*relayWatch, error) {
+	vm, n, err := relayProcess(ctx, d, relay, pod, ns)
 	var parent, target runjson.Target
 	var argv []string
 	if err == nil {
@@ -76,14 +76,14 @@ func watchRelay(ctx context.Context, d Deps, rc RunContext, relay, ns string, ti
 	var before relayContainer
 	var beforePod []byte
 	if err == nil && d.G2 {
-		before, beforePod, err = readRelayContainer(ctx, d, relay, ns)
+		before, beforePod, err = readRelayContainer(ctx, d, pod, ns)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s's process: %w", relay, err)
 	}
 	pid := strconv.Itoa(target.PID)
 	// Not the call's tool directory: ngquery may go to this VM too.
-	w := &relayWatch{d: d, dir: rc.Dir, relay: relay, ns: ns, vm: vm, tools: path.Join(RunsDir, rc.RunID+"-pidwatch"),
+	w := &relayWatch{d: d, dir: rc.Dir, pod: pod, ns: ns, vm: vm, tools: path.Join(RunsDir, rc.RunID+"-pidwatch"),
 		parent: parent, before: before, beforePod: beforePod, target: target, done: make(chan struct{})}
 	if err := pushTool(ctx, d, rc.Dir, vm, "pidwatch", w.tools); err != nil {
 		return nil, err
@@ -199,7 +199,7 @@ kill -TERM "$1"`
 // time.
 func (w *relayWatch) stop(ctx context.Context) error {
 	if !w.d.G2 {
-		_, err := labOps{w.d}.kubectl(ctx, nil, "delete", "pod", w.relay, "-n", w.ns, "--wait=false")
+		_, err := labOps{w.d}.kubectl(ctx, nil, "delete", "pod", w.pod, "-n", w.ns, "--wait=false")
 		return err
 	}
 	err := w.watching(ctx)
@@ -208,7 +208,7 @@ func (w *relayWatch) stop(ctx context.Context) error {
 			strconv.Itoa(w.target.PID), strconv.FormatUint(w.target.StartTime, 10))
 	}
 	if err != nil {
-		return fmt.Errorf("rtpengine of %s: %w", w.relay, err)
+		return fmt.Errorf("rtpengine of %s: %w", w.pod, err)
 	}
 	return nil
 }
@@ -247,31 +247,31 @@ type relayContainer struct {
 	PodDeleting  bool   `json:"podDeleting"`
 }
 
-// readRelayContainer returns relay's relayContainer and its whole Pod JSON.
-func readRelayContainer(ctx context.Context, d Deps, relay, ns string) (relayContainer, []byte, error) {
-	pod, err := labOps{d}.kubectl(ctx, nil, "get", "pod", relay, "-n", ns, "-o", "json")
+// readRelayContainer returns pod's relayContainer and its whole Pod JSON.
+func readRelayContainer(ctx context.Context, d Deps, pod, ns string) (relayContainer, []byte, error) {
+	b, err := labOps{d}.kubectl(ctx, nil, "get", "pod", pod, "-n", ns, "-o", "json")
 	var p struct {
 		Metadata struct{ DeletionTimestamp *string }
 		Spec     struct{ Containers []struct{ Name string } }
 		Status   struct{ ContainerStatuses []relayContainer }
 	}
 	if err == nil {
-		err = json.Unmarshal(pod, &p)
+		err = json.Unmarshal(b, &p)
 	}
 	if err == nil && len(p.Spec.Containers) == 0 {
 		err = errors.New("no container")
 	}
 	if err != nil {
-		return relayContainer{}, nil, fmt.Errorf("pod %s: %w", relay, err)
+		return relayContainer{}, nil, fmt.Errorf("pod %s: %w", pod, err)
 	}
 	name := p.Spec.Containers[len(p.Spec.Containers)-1].Name
 	for _, c := range p.Status.ContainerStatuses {
 		if c.Name == name {
 			c.PodDeleting = p.Metadata.DeletionTimestamp != nil
-			return c, pod, nil
+			return c, b, nil
 		}
 	}
-	return relayContainer{}, nil, fmt.Errorf("pod %s: no status of container %s", relay, name)
+	return relayContainer{}, nil, fmt.Errorf("pod %s: no status of container %s", pod, name)
 }
 
 // restartRecord keeps in injections the relay's Pod JSON at the watch,
@@ -282,13 +282,13 @@ func readRelayContainer(ctx context.Context, d Deps, relay, ns string) (relayCon
 // stop without restart: anything else, or a read that failed, voids the
 // run.
 func (w *relayWatch) restartRecord(ctx context.Context) error {
-	after, afterPod, err := readRelayContainer(ctx, w.d, w.relay, w.ns)
+	after, afterPod, err := readRelayContainer(ctx, w.d, w.pod, w.ns)
 	var log []byte
 	if err == nil {
-		log, err = labOps{w.d}.kubectl(ctx, nil, "logs", w.relay, "-n", w.ns, "-c", after.Name)
+		log, err = labOps{w.d}.kubectl(ctx, nil, "logs", w.pod, "-n", w.ns, "-c", after.Name)
 	}
 	if err != nil {
-		return fmt.Errorf("the restart record of %s, so the run is void: %w", w.relay, err)
+		return fmt.Errorf("the restart record of %s, so the run is void: %w", w.pod, err)
 	}
 	started := strings.Count(string(log), "rtpengine started")
 	rec, err := json.MarshalIndent(struct {
@@ -306,14 +306,14 @@ func (w *relayWatch) restartRecord(ctx context.Context) error {
 	b := w.before
 	if started != 1 || b.PodDeleting || b.RestartCount != 0 || after.ContainerID != b.ContainerID || after.RestartCount != b.RestartCount {
 		err = errors.Join(err, fmt.Errorf("%s: rtpengine started %d times, container %+v then %+v: the run is void",
-			w.relay, started, w.before, after))
+			w.pod, started, w.before, after))
 	}
 	return err
 }
 
 // watchPick is watchRelay of the relay Kamailio chose for call c of run
-// rc on the G2 path, as the bridge capture shows it, in the namespace of
-// its Pod.
+// rc on the G2 path, as the bridge capture shows it. Its Pod is found by
+// UID, as another Pod may have the topology's name of the relay.
 func watchPick(ctx context.Context, d Deps, rc RunContext, c g0a.Call, timeout time.Duration) (*relayWatch, error) {
 	t, err := chosenTopology(rc.Dir, d.Topology, c)
 	var relay topology.Relay
@@ -322,17 +322,17 @@ func watchPick(ctx context.Context, d Deps, rc RunContext, c g0a.Call, timeout t
 	}
 	var out []byte
 	if err == nil {
-		out, err = labOps{d}.kubectl(ctx, nil, "get", "pods", "-A", "--field-selector", "metadata.name="+relay.Name,
-			"-o", "jsonpath={.items[*].metadata.namespace}")
+		out, err = labOps{d}.kubectl(ctx, nil, "get", "pods", "-A", "-o",
+			fmt.Sprintf("jsonpath={.items[?(@.metadata.uid==%q)]['metadata.namespace','metadata.name']}", relay.PodUID))
 	}
-	ns := strings.Fields(string(out))
-	if err == nil && len(ns) != 1 {
-		err = fmt.Errorf("%d Pods of relay %s, want 1", len(ns), relay.Name)
+	pod := strings.Fields(string(out))
+	if err == nil && len(pod) != 2 {
+		err = fmt.Errorf("no Pod of relay %s has UID %q", relay.Name, relay.PodUID)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("the relay Kamailio chose: %w", err)
 	}
-	return watchRelay(ctx, d, rc, relay.Name, ns[0], timeout)
+	return watchRelay(ctx, d, rc, relay.Name, pod[1], pod[0], timeout)
 }
 
 // end waits for pidwatch, which ends once the watched process exited or
@@ -364,22 +364,23 @@ func (w *relayWatch) end(ctx context.Context) (runjson.Injection, error) {
 	return in, errors.Join(err, rerr)
 }
 
-// relayProcess returns the VM of relay's Pod and the pid there of its
-// container's main process: rtpengine in G0b, voip-relay on the G2 path.
-func relayProcess(ctx context.Context, d Deps, relay, ns string) (lab.VM, int, error) {
+// relayProcess returns the VM of relay, whose Pod is pod, and the pid
+// there of its container's main process: rtpengine in G0b, voip-relay on
+// the G2 path.
+func relayProcess(ctx context.Context, d Deps, relay, pod, ns string) (lab.VM, int, error) {
 	vm, err := d.Lab.HostOf(relay)
 	if err != nil {
 		return lab.VM{}, 0, err
 	}
-	pod, err := labOps{d}.kubectl(ctx, nil, "get", "pod", relay, "-n", ns, "-o", "json")
+	b, err := labOps{d}.kubectl(ctx, nil, "get", "pod", pod, "-n", ns, "-o", "json")
 	var cs []RunningImage
 	if err == nil {
-		cs, err = PodContainers(pod)
+		cs, err = PodContainers(b)
 	}
 	// The relay runs in the Pod's last container: the chart's relay Pod
 	// has voip-relay's install as an init container before it.
 	if err == nil && len(cs) == 0 {
-		err = fmt.Errorf("pod %s has no container", relay)
+		err = fmt.Errorf("pod %s has no container", pod)
 	}
 	var inspect []byte
 	if err == nil {

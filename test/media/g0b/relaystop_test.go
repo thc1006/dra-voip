@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"os"
@@ -30,6 +31,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"k8s.io/client-go/util/jsonpath"
 
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/test/media/baseline"
@@ -71,7 +74,7 @@ func TestRelayWatch(t *testing.T) {
 	}
 	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
 	rc := RunContext{RunID: "20261207T120000Z-ab12", Dir: t.TempDir()}
-	w, err := watchRelay(t.Context(), d, rc, "relay-1", lab.Namespace, 50*time.Second)
+	w, err := watchRelay(t.Context(), d, rc, "relay-1", "relay-1", lab.Namespace, 50*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,6 +389,25 @@ func TestEvidenceWrongIP(t *testing.T) {
 	}
 }
 
+// kubectlJSONPath is what kubectl -o arg, a jsonpath, prints of doc.
+func kubectlJSONPath(t *testing.T, arg, doc string) string {
+	t.Helper()
+	var v any
+	err := json.Unmarshal([]byte(doc), &v)
+	j := jsonpath.New("").AllowMissingKeys(true)
+	if err == nil {
+		err = j.Parse(strings.TrimPrefix(arg, "jsonpath="))
+	}
+	var out strings.Builder
+	if err == nil {
+		err = j.Execute(&out, v)
+	}
+	if err != nil {
+		t.Errorf("kubectl -o %s: %v", arg, err)
+	}
+	return out.String()
+}
+
 // On the G2 path M20's stop-relay sends SIGTERM to the rtpengine child of
 // voip-relay in the relay Kamailio chose, found in its Pod's namespace,
 // and does not delete the Pod, which would drain the relay.
@@ -394,12 +416,14 @@ func TestWatchPickG2(t *testing.T) {
 	pushTool = func(context.Context, Deps, string, lab.VM, string, string) error { return nil }
 	t.Cleanup(func() { pushTool = old })
 	podOf := func(id string, restarts int) string {
-		return `{"metadata":{"name":"relay-1","uid":"u1"},"spec":{"initContainers":[{"name":"install","image":"r@sha256:1"}],` +
+		return `{"metadata":{"name":"relay-3","uid":"u1"},"spec":{"initContainers":[{"name":"install","image":"r@sha256:1"}],` +
 			`"containers":[{"name":"relay","image":"e@sha256:2"}]},"status":{"initContainerStatuses":[{"name":"install","containerID":"containerd://i1"}],` +
 			`"containerStatuses":[{"name":"relay","containerID":"containerd://` + id + `","restartCount":` + strconv.Itoa(restarts) + `}]}}`
 	}
 	pod := podOf("c0ffee", 0)
-	namespaces, start := "voip-ns1", "7777"
+	// The Pod with the topology's name of the relay is another one.
+	pods, start := `{"items":[{"metadata":{"name":"relay-1","namespace":"voip-ns1","uid":"u0"}},`+
+		`{"metadata":{"name":"relay-3","namespace":"voip-ns1","uid":"u1"}}]}`, "7777"
 	// Go forked rtpengine from another thread than voip-relay's main one.
 	children := map[string]string{"4242": "", "4243": "4250 4260"}
 	relayLog, logErr := "msg=\"rtpengine started\" pid=4250\n", error(nil)
@@ -418,11 +442,11 @@ func TestWatchPickG2(t *testing.T) {
 		case strings.Contains(cmd, "/pidwatch -pid 4250 "):
 			<-killed
 			return "watching 4250\nexited 1 2\n", "", nil
-		case strings.Contains(cmd, "get pods -A --field-selector metadata.name=relay-1 -o jsonpath={.items[*].metadata.namespace}"):
-			return namespaces, "", nil
-		case strings.Contains(cmd, "get pod relay-1 -n voip-ns1 -o json"):
+		case strings.Contains(cmd, "get pods -A -o jsonpath="):
+			return kubectlJSONPath(t, c.argv[len(c.argv)-1], pods), "", nil
+		case strings.Contains(cmd, "get pod relay-3 -n voip-ns1 -o json"):
 			return pod, "", nil
-		case strings.Contains(cmd, "logs relay-1 -n voip-ns1 -c relay"):
+		case strings.Contains(cmd, "logs relay-3 -n voip-ns1 -c relay"):
 			return relayLog, "", logErr
 		case strings.HasPrefix(cmd, "sudo -n crictl inspect -o json c0ffee"):
 			return `{"info": {"pid": 4242}}`, "", nil
@@ -454,6 +478,11 @@ func TestWatchPickG2(t *testing.T) {
 	}
 	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: g2Topology(), G2: true, Now: time.Now,
 		Sleep: func(context.Context, time.Duration) error { return nil }}
+	for i := range d.Topology.Relays {
+		if d.Topology.Relays[i].Name == "relay-1" {
+			d.Topology.Relays[i].PodUID = "u1"
+		}
+	}
 	rc := RunContext{RunID: "20261217T043437Z-5a5a", Dir: g2RunDir(t)}
 	w, err := watchPick(t.Context(), d, rc, m01, 50*time.Second)
 	if err != nil {
@@ -486,7 +515,7 @@ func TestWatchPickG2(t *testing.T) {
 		t.Errorf("restart record %s, %v", got, err)
 	}
 	pod = strings.Replace(podOf("c0ffee", 0), `"uid":"u1"`, `"uid":"u1","deletionTimestamp":"2026-12-18T00:00:00Z"`, 1)
-	if c, _, err := readRelayContainer(t.Context(), d, "relay-1", "voip-ns1"); err != nil || !c.PodDeleting {
+	if c, _, err := readRelayContainer(t.Context(), d, "relay-3", "voip-ns1"); err != nil || !c.PodDeleting {
 		t.Errorf("Pod with a deletionTimestamp: %+v, %v", c, err)
 	}
 	pod = podOf("c0ffee", 0)
@@ -513,14 +542,13 @@ func TestWatchPickG2(t *testing.T) {
 		}
 		pod, relayLog, logErr, w.before = podOf("c0ffee", 0), "msg=\"rtpengine started\" pid=4250\n", nil, before
 	}
-	// Without its Pod, or with two of that name, or without one rtpengine
-	// child, no relay is stopped.
-	for _, namespaces = range []string{"", "voip-ns1 voip-ns2"} {
-		if _, err := watchPick(t.Context(), d, rc, m01, 50*time.Second); err == nil {
-			t.Errorf("Pods of relay-1 in %q: watchPick passed", namespaces)
-		}
+	// Without its Pod, or without one rtpengine child, no relay is stopped.
+	all := pods
+	pods = `{"items":[{"metadata":{"name":"relay-1","namespace":"voip-ns1","uid":"u0"}}]}`
+	if _, err := watchPick(t.Context(), d, rc, m01, 50*time.Second); err == nil {
+		t.Error("no Pod with the relay's UID: watchPick passed")
 	}
-	namespaces = "voip-ns1"
+	pods = all
 	for _, children["4243"] = range []string{"4260", "4250 4250"} {
 		if _, err := watchPick(t.Context(), d, rc, m01, 50*time.Second); err == nil {
 			t.Errorf("children %q: watchPick passed", children["4243"])
@@ -537,7 +565,7 @@ func TestWatchingTimeout(t *testing.T) {
 	start := now
 	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), G2: true, Now: func() time.Time { return now },
 		Sleep: func(_ context.Context, d time.Duration) error { now = now.Add(d); return nil }}
-	w := &relayWatch{d: d, relay: "relay-1", vm: lab.VM{Name: "worker-a"}, tools: "/var/lib/dravoip/runs/r1-pidwatch",
+	w := &relayWatch{d: d, pod: "relay-1", vm: lab.VM{Name: "worker-a"}, tools: "/var/lib/dravoip/runs/r1-pidwatch",
 		target: runjson.Target{PID: 4250, StartTime: 7777}, done: make(chan struct{})}
 	err := w.stop(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "within 10 s") || now.Sub(start) != 10*time.Second {
