@@ -15,11 +15,11 @@ limitations under the License.
 */
 
 // Command judge judges a G3 check that a script of test/e2e/g3, or for
-// D08 hack/demo/handover.sh, ran on kind, from the files in the
-// script's directory. It writes the
-// observations and the verdict to verdict.json there, and exits 1 unless
-// the run is PASS. It judges a directory that has a verdict.json only with
-// -overwrite.
+// D08 hack/demo/handover.sh, ran on kind, from the files in its directory.
+// It also judges a run of the G3 runner again; see g3.Rejudge. It writes
+// the observations and the verdict to verdict.json there, and exits 1
+// unless the run is PASS. It judges a directory that has a verdict.json
+// only with -overwrite.
 //
 // Usage: judge [-overwrite] CASE DIR
 package main
@@ -31,7 +31,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 )
 
@@ -51,8 +50,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "judge: %s exists; judge a copy of the directory without it, or replace it with -overwrite\n", verdict)
 		return 2
 	}
-	var r g1.VariantRun
-	if err := r.JudgeFiles(caseID, dir, dir, g3.Judges[caseID]); err != nil {
+	r, err := g3.Rejudge(caseID, dir)
+	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}

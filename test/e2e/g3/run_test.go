@@ -300,6 +300,12 @@ func TestRunnerGuards(t *testing.T) {
 					t.Errorf("%s: verdict %s %q, want %s with %q", d, r.Verdict.Value, r.Verdict.Reasons, tc.want, tc.reason)
 				}
 			}
+			for _, id := range []string{"T00", "T98"} {
+				r, err := Rejudge(id, filepath.Join(dir, "one"))
+				if err != nil || r.Verdict.Value != runjson.VerdictValue(tc.want) || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), tc.reason) {
+					t.Errorf("%s judged again: verdict %+v, %v; want %s with %q", id, r.Verdict, err, tc.want, tc.reason)
+				}
+			}
 		})
 	}
 }
