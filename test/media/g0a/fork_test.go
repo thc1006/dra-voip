@@ -146,6 +146,8 @@ func TestForkBranchDeleted(t *testing.T) {
 			"no delete of via-branch z9d"},
 		{"branch delete ok to a UA", append(without("b1"), ng(ngKam, ngRelay1, "b1", forkCmd("delete", "z9d")), ng(ngRelay1, ua, "b1", ngOK)),
 			"no delete of via-branch z9d"},
+		{"branch delete to relay-2", append(without("b1"), ng(ngKam, ngRelay2, "b1", forkCmd("delete", "z9d")), ng(ngRelay1, ngKam, "b1", ngOK)),
+			"no delete of via-branch z9d"},
 		{"answered branch deleted", set("b1", false, forkCmd("delete", "z9b")), "names via-branch z9b, which answered"},
 		{"both branches deleted", append(forkNG(), ng(ngKam, ngRelay1, "b2", forkCmd("delete", "z9b"))), "names via-branch z9b, which answered"},
 		{"one offer", without("o2"), `via-branches ["z9b"], want two`},
