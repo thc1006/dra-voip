@@ -189,6 +189,7 @@ func TestG2DialogRowRefused(t *testing.T) {
 // Without SDP it does not fail the call either. An advisory lock the test
 // holds keeps the first INSERT waiting.
 func TestG2SecondTagDropped(t *testing.T) {
+	t.Parallel()
 	for _, v := range []struct{ name, sdp string }{{"with SDP", answerSDP}, {"without SDP", ""}} {
 		t.Run(v.name, func(t *testing.T) {
 			b := newNGBackend(t, false)
@@ -487,6 +488,7 @@ func (k *g2) dbLocked() bool {
 // With PostgreSQL paused, a request of a call is answered once each of its
 // database calls failed: 4 s for the first, 2 s for each later reconnect.
 func TestG2DatabasePaused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		method string

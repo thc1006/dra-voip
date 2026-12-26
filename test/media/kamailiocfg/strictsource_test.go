@@ -40,6 +40,7 @@ func strict(cfg []byte) []byte {
 // With WITH_STRICT_SOURCE, every offer and answer of a call sets
 // strict-source, a re-INVITE's and a restore's too; without it none does.
 func TestG2StrictSource(t *testing.T) {
+	t.Parallel()
 	for _, v := range []struct {
 		name string
 		cfg  []byte
