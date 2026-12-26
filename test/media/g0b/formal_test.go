@@ -145,15 +145,44 @@ func formalDir(t *testing.T, src, v string, drops int) string {
 	old := analyzeRun
 	t.Cleanup(func() { analyzeRun = old })
 	analyzeRun = func(in offline.Input) (offline.Result, error) {
-		var seen baseline.Seen
+		return offline.Result{Seen: seen(m01Kinds...)}, analysis.Write(in.Dir, analysis.Analysis{RunID: string(r.RunID)})
+	}
+	return dir
+}
+
+// m01Kinds are the kinds the analyzer judges in a run of M01.
+var m01Kinds = []judge.Kind{judge.SDP, judge.Packets, judge.RTCP, judge.RecordingLength, judge.WAVAnchors, judge.Pass, judge.OwnFrequency, judge.Crosstalk, judge.NoTranscoding}
+
+// seen holds a judgment of each of kinds for both directions of the call.
+func seen(kinds ...judge.Kind) baseline.Seen {
+	var s baseline.Seen
+	for _, k := range kinds {
 		for _, d := range [][2]string{{"ua-a", "ua-b"}, {"ua-b", "ua-a"}} {
-			seen.Judgments = append(seen.Judgments, judge.Judgment{ID: "pass-" + d[0], Kind: "pass", Result: "holds",
+			s.Judgments = append(s.Judgments, judge.Judgment{ID: string(k) + "-" + d[0], Kind: k, Result: "holds",
 				Direction: judge.Direction{CallID: "e2f3a4@ua-a", From: d[0], To: d[1]}, Evidence: []string{"tap-lm-ua-1", "ua-a-wav"},
 				EvidenceFrom: time.Date(2026, 12, 10, 8, 0, 5, 0, time.UTC), EvidenceTo: time.Date(2026, 12, 10, 8, 1, 55, 0, time.UTC)})
 		}
-		return offline.Result{Seen: seen}, analysis.Write(in.Dir, analysis.Analysis{RunID: string(r.RunID)})
 	}
-	return dir
+	return s
+}
+
+// A run of M01 without one of the kinds that M01 must be judged on is
+// INVALID and names the kind.
+func TestJudgeFormalMissing(t *testing.T) {
+	drained := runjson.Judgment{ID: "path-drained", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
+	files := []runjson.File{{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json",
+		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
+	for _, k := range m01Kinds {
+		dir := formalDir(t, "", "{}", 0)
+		analyzeRun = func(in offline.Input) (offline.Result, error) {
+			left := slices.DeleteFunc(slices.Clone(m01Kinds), func(o judge.Kind) bool { return o == k })
+			return offline.Result{Seen: seen(left...)}, analysis.Write(in.Dir, analysis.Analysis{RunID: "r"})
+		}
+		r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{drained}, files, nil)
+		if err != nil || r.Verdict.Value != "INVALID" || len(r.Verdict.Reasons) != 1 || !strings.Contains(string(r.Verdict.Reasons[0]), string(k)) {
+			t.Errorf("without %s: verdict %+v, %v; want INVALID that names it", k, r.Verdict, err)
+		}
+	}
 }
 
 func TestJudgeFormal(t *testing.T) {

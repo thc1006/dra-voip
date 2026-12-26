@@ -41,7 +41,8 @@ import (
 // rec, the G2 record, which a run of g2.cfg needs once judged. The
 // verdict comes from them; the lab's facts, its verdict's failed parts, a
 // netem that did not hold and a missing Kamailio record make a run without
-// failures INVALID. A run that did not start keeps its verdict.
+// failures INVALID, as does a judgment that the item needs and the analyzer
+// did not make. A run that did not start keeps its verdict.
 func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []runjson.File, rec *runjson.G2) (runjson.Run, error) {
 	f, err := os.Open(filepath.Join(dir, "run.json"))
 	if err != nil {
@@ -100,6 +101,9 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 	r.Verdict = g2.Verdict(r, facts, "judgment")
 	if r.Verdict.Value == "PASS" && len(parts) > 0 {
 		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: parts}
+	}
+	if out, _ := baseline.Outcome(items[i], res.Seen); r.Verdict.Value == "PASS" && !out.Holds {
+		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: out.Reasons}
 	}
 	return r, g0a.WriteRunJSON(dir, r)
 }
