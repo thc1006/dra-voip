@@ -45,11 +45,11 @@
 # set it. DEMO_SEED must be a positive integer.
 # Exit status: 0 when the run passed (after M20's stop-relay: the call
 # went through the block of the relay Kamailio chose, and the stop ended
-# that relay and quarantined its block; G0's oracle judges the call
-# itself), 1 when it or its call failed, it stopped or Kamailio's label
-# matches no Pod or more than one, 2 for a usage error, 75 when the lab is
-# locked or remote jobs did not drain, and the status of any other command
-# that fails.
+# that relay and quarantined its block; after its port-block: as M01 but
+# for what the UAs hear; G0's oracle judges the call itself), 1 when it or
+# its call failed, it stopped or Kamailio's label matches no Pod or more
+# than one, 2 for a usage error, 75 when the lab is locked or remote jobs
+# did not drain, and the status of any other command that fails.
 
 # Commands for the VMs and for wait_for expand there, not here, and
 # wait_for calls the waits' functions.
@@ -262,6 +262,8 @@ evidence
 rc=0
 judge=(judge)
 [[ -z $stopped ]] || judge=(judge -stopped)
+# M20's port-block drops ua-a's media, so ua-b does not hear it.
+[[ " ${G0RUN_VARIANT:-} " != *" -case M20 "* || " ${G0RUN_VARIANT:-} " != *" -variant port-block "* ]] || judge=(judge -blocked)
 # In X01's variant second ua-d answers the forked call; ua-b only rings.
 [[ " ${G0RUN_VARIANT:-} " != *" -case X01 "* || " ${G0RUN_VARIANT:-} " != *" -variant second "* ]] || judge=(judge -callee ua-d)
 "$stage/bin/path" "${judge[@]}" "$out" >"$out/verdict.txt" || rc=$?
