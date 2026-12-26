@@ -72,21 +72,34 @@ type SecondStart struct {
 // the killed one; and once a slice version taints the block's device
 // Quarantined, every later one does. No refusal, or a record that has a
 // gap, or ends before the BlockQuarantine or over 10 s before the window
-// does, voids it; what is there is judged with a gap too.
+// does, voids it; what is there is judged with a gap too. So does a file
+// that it reads and that is missing or cut.
 func SecondStartAs(kind string, setup Setup, s SecondStart) g1.Observation {
-	var fails, voids []string
+	var fails []string
+	voids := setup.Unread.why("claim-scratch-1.json", "kill.json", "mark.json", "window.json", "samples-scratch-1.tsv", "node-end.log",
+		"watch-slices.json", epochsFile, quarantinesFile)
 	uid := string(s.Claim.UID)
 	after, whole := g1.Since(s.Record, s.Mark)
 	if !whole {
 		voids = append(voids, fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", s.Mark.Seq))
 	}
+	// dra-voip-node records an event each round of 5 s; two may be missing.
+	end := lastEvent(s.Record)
+	short := end.Before(s.WindowEnd.Add(-10 * time.Second))
+	if short {
+		voids = append(voids, fmt.Sprintf("dra-voip-node's record ends at %s, before the window ends at %s", end, s.WindowEnd))
+	}
+	// Without the BlockQuarantines, a short record may lack the block's move.
+	whole = whole && setup.Unread["node-end.log"] == "" && (!short || setup.Unread[quarantinesFile] == "")
 	f, v := blockQuarantined(setup, s, after, whole)
 	fails, voids = append(fails, f...), append(voids, v...)
 	f, v = answers(s, after)
 	fails, voids = append(fails, f...), append(voids, v...)
-	if n := len(slices.DeleteFunc(slices.Clone(s.Epochs), func(e v1alpha1.RelayEpoch) bool { return e.Spec.ClaimUID != uid })); n == 0 && !startSeen(s) {
+	switch n := len(slices.DeleteFunc(slices.Clone(s.Epochs), func(e v1alpha1.RelayEpoch) bool { return e.Spec.ClaimUID != uid })); {
+	case uid == "" || setup.Unread[epochsFile] != "":
+	case n == 0 && !startSeen(s):
 		voids = append(voids, fmt.Sprintf("claim %s has no RelayEpoch, and no start of it is seen authorized", uid))
-	} else if n != 1 {
+	case n != 1:
 		fails = append(fails, fmt.Sprintf("claim %s has %d RelayEpochs, not 1", uid, n))
 	}
 	if s.Killed.Comm != "rtpengine" {
@@ -100,10 +113,6 @@ func SecondStartAs(kind string, setup Setup, s SecondStart) g1.Observation {
 	}
 	if s.SampledUntil.Before(s.WindowEnd) {
 		voids = append(voids, fmt.Sprintf("the samples end at %s, before the window ends at %s", s.SampledUntil, s.WindowEnd))
-	}
-	// dra-voip-node records an event each round of 5 s; two may be missing.
-	if end := lastEvent(s.Record); end.Before(s.WindowEnd.Add(-10 * time.Second)) {
-		voids = append(voids, fmt.Sprintf("dra-voip-node's record ends at %s, before the window ends at %s", end, s.WindowEnd))
 	}
 	return g1.NewObservation(kind, fails, voids)
 }
@@ -119,7 +128,7 @@ func blockQuarantined(setup Setup, s SecondStart, after []events.Event, whole bo
 	if whole && !quarantined {
 		missing, voids = notQuarantined(s.Record, s.Quarantines, block)
 	}
-	if !slices.ContainsFunc(s.Quarantines, unplanned(block)) {
+	if setup.Unread[quarantinesFile] == "" && !slices.ContainsFunc(s.Quarantines, unplanned(block)) {
 		missing = append(missing, fmt.Sprintf("no BlockQuarantine names %s for UnplannedEnd", block))
 	}
 	f, v := keptTaint(s.Slices, pool, block, s.Whole)
@@ -236,7 +245,8 @@ func markersDenied(kind string, setup Setup) g1.Observation {
 // (marker-ns2 and marker-ns1 while narrowed, marker-ns2-restored after),
 // relay-2 and the relay Pod scratch-1 with its sandbox before the kill
 // and at the end, whether the killed process was alive, and how long
-// the run watched after AuthorizeStart's first answer.
+// the run watched after AuthorizeStart's first answer. Unread says of each
+// file of the run that is missing or cut why.
 type Setup struct {
 	Before, Narrowed, Restored admissionv1.ValidatingAdmissionPolicyBinding
 	Markers                    map[string]string
@@ -244,6 +254,34 @@ type Setup struct {
 	Sandbox                    [2]string
 	Alive                      bool
 	Window                     time.Duration
+	Unread                     unread
+}
+
+// The files that say which RelayEpochs and BlockQuarantines the API held.
+const (
+	epochsFile      = "objects/relayepochs.json"
+	quarantinesFile = "objects/blockquarantines.json"
+)
+
+// unread says of each file of a run that is missing or cut why.
+type unread map[string]string
+
+// add keeps err, if any, as why file of the run in dir could not be read.
+func (u unread) add(dir, file string, err error) {
+	if err != nil {
+		u[file] = strings.ReplaceAll(err.Error(), dir+"/", "")
+	}
+}
+
+// why returns the reasons for those of files that u has.
+func (u unread) why(files ...string) []string {
+	var out []string
+	for _, f := range files {
+		if why := u[f]; why != "" {
+			out = append(out, why)
+		}
+	}
+	return out
 }
 
 // narrowed reports whether the binding of relay-pods was narrowed to
@@ -255,7 +293,9 @@ func (u Setup) narrowed() bool {
 }
 
 // restored reports whether the binding of relay-pods was put back.
-func (u Setup) restored() bool { return equality.Semantic.DeepEqual(u.Before.Spec, u.Restored.Spec) }
+func (u Setup) restored() bool {
+	return len(u.Unread.why("binding-before.json", "binding-restored.json")) == 0 && equality.Semantic.DeepEqual(u.Before.Spec, u.Restored.Spec)
+}
 
 // minWindow is CoolingTime, one periodic round and a 30 s margin: a block
 // that would leave Quarantined does so within it.
@@ -266,9 +306,11 @@ const minWindow = 65 * time.Second
 // marker-ns2 admitted as a Pod while narrowed, relay-2 unchanged,
 // scratch-1 Ready before the kill of a live RTPengine, then started again
 // in the same Pod and sandbox, with no Prepare of its claim after the
-// mark, past its gateIngress bind, and watched for minWindow.
+// mark, past its gateIngress bind, and watched for minWindow. A file that
+// is missing or cut, and that this reads, voids it too.
 func Restarted(kind string, setup Setup, s SecondStart) g1.Observation {
-	var voids []string
+	voids := setup.Unread.why("binding-before.json", "binding-narrowed.json", "binding-restored.json", "relay-2-before.json", "relay-2-after.json",
+		"scratch-1-before.json", "scratch-1.json", "sandbox-before.txt", "sandbox-after.txt", "kill.json", "window.json")
 	if !setup.narrowed() {
 		voids = append(voids, "the binding of relay-pods was not narrowed to voip-ns1")
 	}
@@ -418,16 +460,15 @@ func K06(dir string) ([]g1.Observation, error) {
 		}
 		return append(setup, g1.RejectsAs("k06-override-refused", requests)), nil
 	}
-	setup, s, err := readSecondStart(dir)
-	if err != nil {
-		return nil, err
-	}
+	setup, s := readSecondStart(dir)
 	return judgeSecondStart("k06", "k06-second-start", setup, s), nil
 }
 
-// readSecondStart reads what test/e2e/g2/k06.sh left in dir.
-func readSecondStart(dir string) (Setup, SecondStart, error) {
-	var u Setup
+// readSecondStart reads what test/e2e/g2/k06.sh left in dir. A file that is
+// missing or cut leaves what could be read of it, and its error in
+// Setup.Unread.
+func readSecondStart(dir string) (Setup, SecondStart) {
+	u := Setup{Markers: map[string]string{}, Unread: unread{}}
 	var s SecondStart
 	var killed struct {
 		Process
@@ -442,12 +483,9 @@ func readSecondStart(dir string) (Setup, SecondStart, error) {
 	for name, v := range map[string]any{"binding-before.json": &u.Before, "binding-narrowed.json": &u.Narrowed, "binding-restored.json": &u.Restored,
 		"relay-2-before.json": &u.Relay2[0], "relay-2-after.json": &u.Relay2[1], "scratch-1-before.json": &u.Scratch[0], "scratch-1.json": &u.Scratch[1],
 		"kill.json": &killed, "window.json": &window, "mark.json": &s.Mark, "claim-scratch-1.json": &s.Claim,
-		"objects/relayepochs.json": &epochs, "objects/blockquarantines.json": &quarantines} {
-		if err := ReadJSON(dir, name, v); err != nil {
-			return u, s, err
-		}
+		epochsFile: &epochs, quarantinesFile: &quarantines} {
+		u.Unread.add(dir, name, ReadJSON(dir, name, v))
 	}
-	u.Markers = map[string]string{}
 	for _, name := range []string{"marker-ns2", "marker-ns1", "marker-ns2-restored"} {
 		b, err := os.ReadFile(filepath.Join(dir, "replies", name+".txt"))
 		if err != nil {
@@ -457,26 +495,22 @@ func readSecondStart(dir string) (Setup, SecondStart, error) {
 	}
 	for i, name := range []string{"sandbox-before.txt", "sandbox-after.txt"} {
 		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			return u, s, err
-		}
+		u.Unread.add(dir, name, err)
 		u.Sandbox[i] = strings.TrimSpace(string(b))
 	}
 	u.Alive, u.Window = killed.Alive, time.Duration(window.Seconds*float64(time.Second))
 	s.WindowEnd = time.Unix(0, window.End)
 	s.Killed, s.Epochs, s.Quarantines = killed.Process, epochs.Items, quarantines.Items
 	var err error
-	if s.Samples, s.SampledUntil, err = readSamples(filepath.Join(dir, "samples-scratch-1.tsv")); err != nil {
-		return u, s, err
-	}
+	s.Samples, s.SampledUntil, err = readSamples(filepath.Join(dir, "samples-scratch-1.tsv"))
+	u.Unread.add(dir, "samples-scratch-1.tsv", err)
 	if s.Record, err = readRecord(dir, "node-end.log"); err != nil {
-		return u, s, err
+		u.Unread.add(dir, "node-end.log", fmt.Errorf("dra-voip-node's record: %w", err))
 	}
-	if s.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "watch-slices.json")); err != nil {
-		return u, s, err
-	}
-	s.Whole = Whole(dir, "watch-slices")
-	return u, s, nil
+	s.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "watch-slices.json"))
+	u.Unread.add(dir, "watch-slices.json", err)
+	s.Whole = err == nil && Whole(dir, "watch-slices")
+	return u, s
 }
 
 // Whole reports whether end_watches found the watch NAME in dir running

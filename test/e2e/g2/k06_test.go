@@ -19,6 +19,9 @@ package g2
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -472,22 +475,116 @@ func TestK06(t *testing.T) {
 	}
 }
 
-// A second start whose files cannot be read has nothing to judge, which
-// voids the run.
-func TestK06Unreadable(t *testing.T) {
+// A file of a second start that is missing, or cut in its middle, voids
+// the run, unless another file shows what fails it.
+func TestSecondStartFiles(t *testing.T) {
+	admitted := func(u *Setup, _ *SecondStart) { u.Markers["marker-ns1"] = `{"kind": "Pod"}` }
+	epoch := func(_ *Setup, s *SecondStart) { s.Epochs[1].Spec.ClaimUID = "c1" }
+	again := func(_ *Setup, s *SecondStart) {
+		s.Record = slices.Insert(s.Record, 2, events.Event{Seq: 3, Realtime: 3, Kind: "authorize-result", Data: json.RawMessage(`{"claim":"c1","result":"OK","epoch":"e2"}`)})
+		for i := range s.Record {
+			s.Record[i].Seq = uint64(i + 1)
+		}
+	}
 	for _, tc := range []struct {
-		name, want string
-		change     func(map[string]any)
+		name   string
+		change func(*Setup, *SecondStart)
+		reads  []string // the files that show it
 	}{
-		{"file missing", "sandbox-after.txt", func(f map[string]any) { delete(f, "sandbox-after.txt") }},
-		{"sample line not a process", `samples-scratch-1.tsv: "1766000000000000001\t60\n"`, func(f map[string]any) {
-			f["samples-scratch-1.tsv"] = f["samples-scratch-1.tsv"].(string) + "1766000000000000001\t60\n"
-		}},
+		{"as it should", func(*Setup, *SecondStart) {}, nil},
+		{"marker-ns1 admitted", admitted, []string{"replies/marker-ns1.txt", "binding-narrowed.json"}},
+		{"second RelayEpoch", epoch, []string{"objects/relayepochs.json", "claim-scratch-1.json"}},
+		{"second start authorized", again, []string{"node-end.log", "claim-scratch-1.json", "mark.json"}},
 	} {
-		files := secondStartFiles(t, setup(), secondStart())
-		tc.change(files)
-		if _, err := K06(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: K06() = %v, want an error naming %s", tc.name, err, tc.want)
+		u, s := setup(), secondStart()
+		tc.change(&u, &s)
+		for name := range secondStartFiles(t, u, s) {
+			for _, cut := range []bool{false, true} {
+				files := secondStartFiles(t, u, s)
+				dir := variantDir(t, "second-start", files)
+				file := filepath.Join(dir, name)
+				b, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if cut && (len(b) == 0 || strings.HasPrefix(name, "replies/")) {
+					continue // nothing to cut, or a text that may still say it
+				}
+				if err := os.Remove(file); err != nil {
+					t.Fatal(err)
+				}
+				if cut {
+					if err := os.WriteFile(file, b[:len(b)/2], 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				want := "FAIL"
+				if tc.reads == nil || slices.Contains(tc.reads, name) {
+					want = "INVALID"
+				}
+				for id, judge := range map[string]func(string) ([]g1.Observation, error){"K06": K06, "F06": F06} {
+					r := g1.VariantRun{}
+					if err := r.JudgeFiles(id, dir, t.TempDir(), judge); err != nil {
+						t.Fatal(err)
+					}
+					if string(r.Verdict.Value) != want {
+						t.Errorf("%s: %s, %s, cut %t: verdict %s %q, want %s", id, tc.name, name, cut, r.Verdict.Value, r.Verdict.Reasons, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+// What a run left before a cut, or before k06.sh stopped, still fails it.
+func TestSecondStartCut(t *testing.T) {
+	const samples, record = "samples-scratch-1.tsv", "node-end.log"
+	add := func(name, text string) func(map[string]any) {
+		return func(f map[string]any) { f[name] = f[name].(string) + text }
+	}
+	kubelet := add(record, `failed to open log file "/var/log/pods/0.log": no such file or directory`)
+	// stopped keeps what k06.sh has when scratch-1 does not get Ready.
+	stopped := func(f map[string]any) {
+		maps.DeleteFunc(f, func(name string, _ any) bool {
+			return !strings.HasPrefix(name, "binding-") && !strings.HasPrefix(name, "replies/marker-ns") && name != "relay-2-before.json"
+		})
+		delete(f, "replies/marker-ns2-restored.txt")
+	}
+	asPlanned := func(*Setup, *SecondStart) {}
+	for _, tc := range []struct {
+		name   string
+		change func(*Setup, *SecondStart)
+		files  func(map[string]any)
+		want   runjson.VerdictValue
+	}{
+		{"cut record", asPlanned, kubelet, "INVALID"},
+		{"authorized again, cut record", func(_ *Setup, s *SecondStart) {
+			s.Record[3].Data = json.RawMessage(`{"claim":"c1","result":"OK","epoch":"e2"}`)
+		}, kubelet, "FAIL"},
+		{"bad sample line", asPlanned, add(samples, "1766000000000000001\t60\n"), "INVALID"},
+		{"new rtpengine, bad sample line", asPlanned, add(samples, "201000000000\t60\t310\trtpengine\n1766000000000000001\t60\n"), "FAIL"},
+		{"record ends early, no list of BlockQuarantines", func(_ *Setup, s *SecondStart) { s.Record = s.Record[:2] },
+			func(f map[string]any) { delete(f, quarantinesFile) }, "INVALID"},
+		{"never quarantined, no list of BlockQuarantines", func(_ *Setup, s *SecondStart) {
+			s.Record[2].Data = json.RawMessage(`{"block":"b0","to":"Quarantined"}`)
+		}, func(f map[string]any) { delete(f, quarantinesFile) }, "FAIL"},
+		{"marker-ns2-restored admitted, no binding before or after", func(u *Setup, _ *SecondStart) {
+			u.Markers["marker-ns2-restored"] = `{"kind": "Pod"}`
+		}, func(f map[string]any) { delete(f, "binding-before.json"); delete(f, "binding-restored.json") }, "INVALID"},
+		{"scratch-1 not Ready", asPlanned, stopped, "INVALID"},
+		{"scratch-1 not Ready, marker-ns1 admitted", func(u *Setup, _ *SecondStart) { u.Markers["marker-ns1"] = `{"kind": "Pod"}` }, stopped, "FAIL"},
+	} {
+		u, s := setup(), secondStart()
+		tc.change(&u, &s)
+		files := secondStartFiles(t, u, s)
+		tc.files(files)
+		obs, err := K06(writeFiles(t, files))
+		if err != nil {
+			t.Fatalf("%s: K06() = %v", tc.name, err)
+		}
+		r := g1.VariantRun{Observations: obs}
+		if r.Judge(); r.Verdict.Value != tc.want {
+			t.Errorf("%s: verdict %s %q, want %s", tc.name, r.Verdict.Value, r.Verdict.Reasons, tc.want)
 		}
 	}
 }

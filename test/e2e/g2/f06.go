@@ -255,10 +255,7 @@ func startedAfter(samples []Process, tick uint64, what string) []string {
 // test/e2e/g2/k06.sh drives.
 func F06(dir string) ([]g1.Observation, error) {
 	if filepath.Base(dir) == "second-start" {
-		setup, s, err := readSecondStart(dir)
-		if err != nil {
-			return nil, err
-		}
+		setup, s := readSecondStart(dir)
 		return judgeSecondStart("f06", "f06-new-process-unauthorized", setup, s), nil
 	}
 	e, err := readExec(dir)
