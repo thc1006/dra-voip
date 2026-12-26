@@ -113,6 +113,31 @@ func TestG2UpOptions(t *testing.T) {
 	}
 }
 
+// With g2_kamailio_node Kamailio runs on that worker and listens on its
+// address, and relay-1 runs on the other worker.
+func TestG2UpKamailioNode(t *testing.T) {
+	const address = `runtime=address; address() { echo "address-of-${*: -1}"; }; `
+	for node, want := range map[string]string{"": "relay-1 w1", "w1": "relay-1 w2", "w2": "relay-1 w1"} {
+		out := g2Up(t, address+"g2_kamailio_node="+node)
+		args, err := os.ReadFile(filepath.Join(out, "chart-args"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls, err := os.ReadFile(filepath.Join(out, "calls"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(calls), "add_relay voip-ns1 "+want+" ") {
+			t.Errorf("Kamailio on %q: %s, want %s", node, calls, want)
+		}
+		selects := strings.Contains(string(args), `kamailio.nodeSelector.kubernetes\.io/hostname=`+node+"\n") &&
+			strings.Contains(string(args), `kamailio.nodeSelector.node-role\.kubernetes\.io/control-plane=null`+"\n")
+		if selects != (node != "") || node != "" && !strings.Contains(string(args), "kamailio.listen=address-of-"+node+":5060\n") {
+			t.Errorf("Kamailio on %q: the chart got\n%s", node, args)
+		}
+	}
+}
+
 // demo.sh's manifests fixes the blocks' width with media_ports and
 // otherwise leaves the width to the seed.
 func TestManifestsMediaPorts(t *testing.T) {
