@@ -16,8 +16,8 @@
 
 # sipcase_test.sh runs sipcase.sh against a fake lib.sh, go, podman,
 # tcpdump, sleep and sipcase, and checks what it gives sipcase kind, its
-# scripts, when it creates the trigger files, how it captures and how it
-# queries M13's relay.
+# scripts, when it creates the trigger files, how it captures, how it
+# queries M13's relay, and what it keeps and judges.
 
 set -o errexit -o nounset -o pipefail
 
@@ -53,6 +53,7 @@ claim() { echo "{\"metadata\": {\"uid\": \"claim-$2\"}}"; }
 relay_epoch() {
   jq -n --arg c "$1" '{spec: {claimUID: $c, epoch: "e-\($c)", node: "node-\($c)", block: "b1"}}'
 }
+evidence() { echo evidence >>"$T/calls"; }
 finish() {
   local rc=$?
   echo "finish $rc" >>"$T/calls"
@@ -89,6 +90,7 @@ out=$(sed -n 's/.* -out \([^ ]*\).*/\1/p' <<<"$*")
 case $1 in
 kind)
   mkdir -p "$out/ua-a/out"
+  echo '{"Network": "n", "Relays": null}' >"$out/topology.json"
   ns=$(($(date +%s%N) - T0_AGO * 1000000000))
   jq -cn --arg end "$(date -u -d "@${ns:0:-9}.${ns: -9}" +%FT%T.%NZ)" '{id: "call", end: $end, callID: "call-1"}' >"$out/ua-a/out/steps.jsonl"
   for i in {1..200}; do
@@ -98,6 +100,10 @@ kind)
   exit 3
   ;;
 query) exit "${QUERY_EXIT:-0}" ;;
+judge)
+  echo "${*: -2:1}-${JUDGED:-sip}: holds"
+  exit "${JUDGE_EXIT:-0}"
+  ;;
 esac
 SH
 cat >"$T/bin/podman" <<'SH'
@@ -106,6 +112,10 @@ echo "podman $*" >>"$T/calls"
 case $1 in
 ps) cat "$T/ps" 2>/dev/null || true ;;
 network) echo podman9 ;;
+exec)
+  echo "$4"
+  exit "${JOURNAL_EXIT:-0}"
+  ;;
 unshare)
   shift 2
   exec "$@"
@@ -165,7 +175,7 @@ drive() {
 # run_in OUT_DIR VARIANT ENV... is drive in OUT_DIR as it is.
 run_in() {
   rc=0
-  (cd "$T" && env T="$T" PATH="$T/bin:$PATH" T0_AGO=4 SIPCASE_VARIANT="$2" "${@:3}" "$T/root/test/e2e/g2/sipcase.sh" "$1" 2>"$T/stderr") || rc=$?
+  (cd "$T" && env T="$T" PATH="$T/bin:$PATH" T0_AGO=4 SIPCASE_VARIANT="$2" "${@:3}" "$T/root/test/e2e/g2/sipcase.sh" "$1" >"$T/stdout" 2>"$T/stderr") || rc=$?
 }
 
 # sleeps WANT...: the driver's sleeps would end WANT seconds after the call
@@ -192,6 +202,13 @@ for v in m13-refuse m13-slow-refusal; do
   triggers "" m13-reinvite-1 m13-reinvite-1,m13-reinvite-2 m13-reinvite-1,m13-reinvite-2 || fail "$v: triggers before each sleep: $(paste -s "$T/sleeps")"
   [[ $(grep '^sipcase query' "$T/calls") == "sipcase query -capture $T/out/capture/ng.pcap.part -relay 10.89.0.2:25101 -claim claim-relay-1 -epoch e-claim-relay-1 -call call-1 -out $T/out podman exec dravoip-g1-g2-sipcase-control-plane /usr/local/bin/ngquery" ]] ||
     fail "$v: query: $(cat "$T/calls")"
+  jq -e '.G2 and .Network == "n" and .Sets == {"ua-a": 7} and .Relays == [
+    {Name: "relay-1", IP: "10.89.0.2", SetID: 7, NGPort: 25101, MediaMin: 30000, MediaMax: 30099}]' "$T/out/topology.json" >/dev/null ||
+    fail "$v: topology.json: $(cat "$T/out/topology.json")"
+  [[ $(cat "$T/out/journals/relay-1.journal") == /var/lib/dra-voip/journal/claim-relay-1/ng.journal ]] || fail "$v: journals: $(ls "$T/out/journals")"
+  [[ $(grep -e '^evidence' -e '^sipcase judge' "$T/calls" | paste -sd'|') == "evidence|sipcase judge -oracle d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae -env g0a-podman m13 $T/out" ]] ||
+    fail "$v: evidence and judge: $(cat "$T/calls")"
+  [[ $(cat "$T/out/verdict.txt") == "m13-sip: holds" ]] || fail "$v: verdict.txt: $(cat "$T/out/verdict.txt")"
   for f in m13-reinvite-1 m13-reinvite-2 m13-bye; do
     [[ -e $T/out/triggers/$f ]] || fail "$v: no trigger $f"
   done
@@ -213,8 +230,8 @@ for f in bridge ng; do
   fi
 done
 g='port 25101 or port 25202 or ip[6:2] & 0x1fff != 0'
-order=$(grep -n -e '^tcpdump' -e '^sipcase kind' "$T/calls" | cut -d: -f2- | sed 's/^sipcase kind.*/sipcase kind/' | paste -sd'|')
-[[ $order == "tcpdump -i podman9 --immediate-mode -B 16384 -s 0 -U -w - udp and (host 10.89.0.221 or host 10.89.0.222 or (host 10.89.0.4 and ($g)))|tcpdump -i podman9 --immediate-mode -B 16384 -s 0 -U -w - udp and host 10.89.0.4 and ($g)|sipcase kind|tcpdump stopped|tcpdump stopped" ]] ||
+order=$(grep -e '^tcpdump' -e '^sipcase kind' -e '^evidence' "$T/calls" | sed 's/^sipcase kind.*/sipcase kind/' | paste -sd'|')
+[[ $order == "tcpdump -i podman9 --immediate-mode -B 16384 -s 0 -U -w - udp and (host 10.89.0.221 or host 10.89.0.222 or (host 10.89.0.4 and ($g)))|tcpdump -i podman9 --immediate-mode -B 16384 -s 0 -U -w - udp and host 10.89.0.4 and ($g)|sipcase kind|tcpdump stopped|tcpdump stopped|evidence" ]] ||
   fail "captures and kind: $order"
 # Each filter, read by the real tcpdump, takes from a capture of six
 # packets only those of its own: SIP, RTP, NG and both fragments of an
@@ -252,6 +269,21 @@ triggers "" ng13-reinvite-1 ng13-reinvite-1,ng13-reinvite-2 || fail "ng13: trigg
 t=("$T/out/triggers"/*)
 [[ ${t[*]##*/} == "ng13-bye ng13-reinvite-1 ng13-reinvite-2" ]] || fail "ng13: triggers ${t[*]##*/}"
 if grep -q -e '^sipcase query' -e ngquery "$T/calls"; then fail "ng13: a query: $(cat "$T/calls")"; fi
+grep -q " -env g0a-podman ng13 $T/out$" "$T/calls" || fail "ng13: judge: $(cat "$T/calls")"
+
+# A failing judgment fails the run, but not that of the slow refusal,
+# which is only recorded.
+drive m13-refuse JUDGE_EXIT=1
+((rc == 1)) || fail "m13-refuse judged failing: exit $rc"
+drive m13-slow-refusal JUDGE_EXIT=1
+((rc == 0)) || fail "m13-slow-refusal judged failing: exit $rc"
+drive m13-slow-refusal JUDGE_EXIT=1 JUDGED=precondition
+if ((rc != 1)) || [[ -e $T/out/verdict.txt ]]; then fail "m13-slow-refusal not judged: exit $rc, $(ls "$T/out")"; fi
+# A copy that failed leaves no journal.
+drive m13-refuse JOURNAL_EXIT=1
+if ((rc != 0)) || [[ -e $T/out/journals/relay-1.journal ]] || ! grep -qx "no journal of relay-1" "$T/out/steps.txt"; then
+  fail "no journal: exit $rc, $(ls "$T/out/journals")"
+fi
 
 drive m13-refuse QUERY_EXIT=1
 if ((rc != 0)) || ! grep -qx "the relay did not answer the query of the call; see $T/out/queries" "$T/out/steps.txt"; then
