@@ -18,6 +18,7 @@ package gatefault
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -25,8 +26,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 )
+
+// relayLogCut returns an error unless relayLog is the whole log of a relay
+// that ended with an error, which voip-relay writes last.
+func relayLogCut(relayLog []byte) error {
+	if err := g1.LogCut(relayLog); err != nil {
+		return err
+	}
+	if !bytes.Contains(relayLog, []byte("\nvoip-relay run: ")) {
+		return errors.New("the log ends before voip-relay does")
+	}
+	return nil
+}
 
 // ReadHits returns the lines of a copy of the relay's fault-hits.log.
 func ReadHits(file string) ([]string, error) {

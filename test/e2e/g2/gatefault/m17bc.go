@@ -154,7 +154,7 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.Cut = g1.LogCut(relayLog)
+	s.Cut = relayLogCut(relayLog)
 	for line := range bytes.Lines(relayLog) {
 		if m := checkedLine.FindSubmatch(bytes.TrimSpace(line)); m != nil && string(m[1]) == s.Epoch {
 			s.Checked = true
