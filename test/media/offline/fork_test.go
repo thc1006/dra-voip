@@ -163,10 +163,13 @@ func TestForkedCaptureNotWhole(t *testing.T) {
 		{"no fault", good, [2]string{holds, holds}, [2]string{holds, holds}},
 		{"no CANCEL", slices.Concat(sip(ringing487), good[5:]), [2]string{fail, void}, [2]string{holds, holds}},
 		{"ua-d answered", slices.Concat(sip(cancel, msg(sipD, sipKam, "SIP/2.0 200 OK", "1 INVITE")), good[5:]), [2]string{fail, fail}, [2]string{holds, holds}},
+		{"SIP not parsed", append(slices.Clone(good), capture.UDP{At: t0, Src: sipKam, Dst: sipD, Payload: []byte("not SIP")}), [2]string{fail, fail}, [2]string{holds, holds}},
 		{"no NG", good[:5], [2]string{holds, holds}, [2]string{fail, void}},
+		{"no answer", slices.Concat(good[:5], offerB, offerD, ng("b1", "delete", "z9d", "ok")), [2]string{holds, holds}, [2]string{fail, void}},
 		{"no branch delete", slices.Concat(good[:5], offerB, offerD, answer), [2]string{holds, holds}, [2]string{fail, void}},
 		{"branch delete refused", slices.Concat(good[:5], offerB, offerD, answer, ng("b1", "delete", "z9d", "error")), [2]string{holds, holds}, [2]string{fail, void}},
 		{"answered branch deleted", slices.Concat(good[:5], offerB, offerD, answer, ng("b1", "delete", "z9b", "ok")), [2]string{holds, holds}, [2]string{fail, fail}},
+		{"answered branch deleted, one offer", slices.Concat(good[:5], offerB, answer, ng("b1", "delete", "z9b", "ok")), [2]string{holds, holds}, [2]string{fail, fail}},
 		{"two offers with one via-branch", slices.Concat(good[:5], offerB, ng("o2", "offer", "z9b", "ok"), answer), [2]string{holds, holds}, [2]string{fail, void}},
 		{"third offer", slices.Concat(good, ng("o3", "offer", "z9x", "ok")), [2]string{holds, holds}, [2]string{fail, fail}},
 	} {
@@ -187,6 +190,9 @@ func TestForkedCaptureNotWhole(t *testing.T) {
 			want := []string{tc.sip[i], tc.ng[i]}
 			if i == 1 {
 				want = append(want, "void observation-requirement/capture-drops")
+				if j := js[len(js)-1]; !slices.Equal(j.Evidence, []string{"tap-cp"}) || !j.EvidenceFrom.Equal(r.Start) || !j.EvidenceTo.Equal(r.End) {
+					t.Errorf("%s: the drops' void has evidence %q from %v to %v, want tap-cp for the whole run", tc.name, j.Evidence, j.EvidenceFrom, j.EvidenceTo)
+				}
 			}
 			if !slices.Equal(got, want) {
 				t.Errorf("%s, tap-cp's drops ok %t: %q, want %q", tc.name, health.Drops.OK, got, want)
