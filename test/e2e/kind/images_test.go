@@ -35,9 +35,10 @@ n=${5##*/}
 exec cat "$(dirname "$0")/ids/${n%%:*}"
 `
 
-// fakeBuild is a build-images.sh that only lists the names it is given.
+// fakeBuild is a build-images.sh that only writes the names it is given in
+// one run, so that a second run loses those of the first.
 const fakeBuild = `#!/bin/sh
-echo "$1" >>"$(dirname "$0")/built"
+echo "$*" >"$(dirname "$0")/built"
 `
 
 // TestImagesBuilds runs Images on a tree whose four records name HEAD

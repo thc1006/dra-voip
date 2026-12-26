@@ -83,8 +83,8 @@ step "the base's images"
 [[ -d $tree ]] || git -C "$root" worktree add --detach "$tree" "$base"
 echo "$base" >"$out/base"
 images=()
+root=$tree head=$base built dra-voip-node voip-controller voip-relay voip-kamailio-executor
 for img in dra-voip-node voip-controller voip-relay voip-kamailio-executor; do
-  root=$tree head=$base built "$img"
   images+=("$(jq -r .image "$tree/_output/images/$img.json")")
 done
 for img in kamailio postgres; do

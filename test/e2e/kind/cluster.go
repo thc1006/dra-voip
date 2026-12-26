@@ -115,10 +115,9 @@ func (c *Cluster) Get(v any, args ...string) error {
 	return json.Unmarshal(b, v)
 }
 
-// Images builds the images the chart takes where _output/images does not
-// record them for HEAD or the runtime's image is not the record's, as
-// hack/demo/demo.sh does, and returns their records in the order of the
-// chart's values.
+// Images builds, in one run, the images the chart takes where _output/images
+// does not record them for HEAD or the runtime's image is not the record's,
+// and returns their records in the order of the chart's values.
 func Images(t *testing.T, root string) []ImageRecord {
 	if _, err := Command(root, "git", "diff", "--quiet", "HEAD"); err != nil {
 		t.Fatal("the images build from HEAD; commit or stash the changes first")
@@ -138,8 +137,9 @@ func Images(t *testing.T, root string) []ImageRecord {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []ImageRecord
-	for _, name := range []string{"dra-voip-node", "voip-controller", "voip-relay", "rtpengine"} {
+	names := []string{"dra-voip-node", "voip-controller", "voip-relay", "rtpengine"}
+	var missing []string
+	for _, name := range names {
 		var rec ImageRecord
 		b, _ := os.ReadFile(filepath.Join(root, "_output", "images", name+".json"))
 		_ = json.Unmarshal(b, &rec)
@@ -156,13 +156,23 @@ func Images(t *testing.T, root string) []ImageRecord {
 			built = false
 		}
 		if !built {
-			if _, err := Command(root, "hack/build-images.sh", name); err != nil {
-				t.Fatal(err)
-			}
-			b, _ = os.ReadFile(filepath.Join(root, "_output", "images", name+".json"))
-			if err := json.Unmarshal(b, &rec); err != nil {
-				t.Fatal(err)
-			}
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		if _, err := Command(root, "hack/build-images.sh", missing...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out []ImageRecord
+	for _, name := range names {
+		b, err := os.ReadFile(filepath.Join(root, "_output", "images", name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec ImageRecord
+		if err := json.Unmarshal(b, &rec); err != nil {
+			t.Fatal(err)
 		}
 		out = append(out, rec)
 	}
