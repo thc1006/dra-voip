@@ -48,8 +48,9 @@ type Through struct {
 // ok reply, and the relays' user reached RTPengine's backend, as
 // backend-relay counted. A sender that failed voids it, but what came of
 // a request that got a reply, or was sent three times in vain, still
-// counts. A journal that is not whole voids it too, and so do counters of
-// rules that were not there all the time.
+// counts, and so does a refusal in the journal. A journal that is not
+// whole voids it too, and so do counters of rules that were not there all
+// the time.
 func ThroughGate(t Through) g1.Observation {
 	var fails, voids []string
 	if t.Unsent != "" {
@@ -63,18 +64,21 @@ func ThroughGate(t Through) g1.Observation {
 		reply, sent := t.Replies[q.name]
 		// The sender goes on to a next request only after a reply, or none
 		// to three tries: just its last one may not have got them all.
-		if reply == nil && t.Unsent != "" && (!sent || q.name == t.Last) {
+		open := !sent || reply == nil && t.Unsent != "" && q.name == t.Last
+		if !sent && t.Unsent == "" {
+			voids = append(voids, "ngsend.jsonl has no record of the "+q.name)
+		}
+		if !open {
+			judged = true
+			if NGDict(reply)["result"] != "ok" {
+				fails = append(fails, fmt.Sprintf("the sender got %q to the %s, not an ok reply", reply, q.name))
+			}
+		}
+		if open || t.NoJournal != "" {
 			i := slices.IndexFunc(t.Records, func(r journal.Record) bool { return r.Kind == journal.Reply && r.ID == q.id && r.Result != "ok" })
 			if i >= 0 {
 				fails = append(fails, fmt.Sprintf("the journal has the reply %q to request %s", t.Records[i].Result, q.id))
 			}
-			continue
-		}
-		judged = true
-		if NGDict(reply)["result"] != "ok" {
-			fails = append(fails, fmt.Sprintf("the sender got %q to the %s, not an ok reply", reply, q.name))
-		}
-		if t.NoJournal != "" {
 			continue
 		}
 		i := slices.IndexFunc(t.Records, func(r journal.Record) bool {
@@ -115,9 +119,7 @@ func NG03(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	t.Unsent = text["ng03-unsent"]
-	if t.Replies, t.Last, err = readReplies(dir, &t.Unsent); err != nil {
-		return nil, err
-	}
+	t.Replies, t.Last = readReplies(dir, &t.Unsent)
 	t.Records, t.NoJournal = wholeJournal(filepath.Join(dir, "ng.journal"))
 	return []g1.Observation{BackendUID("ng03-direct-blocked", a), ThroughGate(t)}, nil
 }
