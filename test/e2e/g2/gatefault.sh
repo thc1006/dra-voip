@@ -240,7 +240,8 @@ answered() { grep -qF "[$x]: [control] Replying to 'offer'" "$out/relay-R.log"; 
 # relay-2 on the second worker.
 m10_a() {
   a_start
-  landed || fail "no offer of call A at R's gate"
+  # Nothing orders R's log, which a_start read, and the capture.
+  await 10 "offer of call A at R's gate" landed
   a_call=$x x=''
   echo "$a_call" >"$out/a-call-id"
   r2_add
