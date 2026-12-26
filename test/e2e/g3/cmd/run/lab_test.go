@@ -1923,6 +1923,40 @@ func TestLabTermInRecord(t *testing.T) {
 	}
 }
 
+// A SIGTERM during setup's revert stops that revert, is not raised again,
+// and leaves the revert and the check of the end alone.
+func TestLabTermInRevert(t *testing.T) {
+	state, dir := fakeLab(t, ""), t.TempDir()
+	calls, started := filepath.Join(state, "calls"), filepath.Join(state, "started")
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\n[ -e " + started + " ] || { touch " + started + "; exec sleep 60; }\n" +
+			"sleep 0.2\necho \"$1\" >>" + calls + "\n",
+	})
+	sig := make(chan os.Signal, 4)
+	signal.Notify(sig, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGTERM)
+	defer stop()
+	go func() {
+		if _, ok := kind.WaitFor(30*time.Second, func() bool { _, err := os.Stat(started); return err == nil }); ok {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		}
+	}()
+	l := &labRun{state: state}
+	if err := l.setup(ctx, &g1.VariantRun{}, dir); err == nil || ctx.Err() == nil {
+		t.Errorf("setup = %v, context %v; want both ended by the SIGTERM", err, ctx.Err())
+	}
+	if err := l.end(ctx, dir); err != nil {
+		t.Errorf("end after the SIGTERM: %v", err)
+	}
+	if b, _ := os.ReadFile(calls); string(b) != "revert\ncheck\n" {
+		t.Errorf("labctl ran %q, want revert and check", b)
+	}
+	if n := len(sig); n != 1 {
+		t.Errorf("got SIGTERM %d times, want 1", n)
+	}
+}
+
 // A canceled labctl gets TERM, so that its own handler undoes what it
 // started.
 func TestLabctlCanceled(t *testing.T) {
@@ -2334,6 +2368,12 @@ func TestLabKept(t *testing.T) {
 		}
 		if err := l.kept(); (err != nil) != want {
 			t.Errorf("kept() with the mark %q = %v, want an error %v", reason, err, want)
+		}
+		// A dry run touches no lab, so it prints its steps for a kept one too.
+		var out bytes.Buffer
+		args := []string{"-env=lab", "-evidence=" + t.TempDir(), "-stage=/stage", "-lab-state=" + state, "-dry-run", "F03"}
+		if got := run(t.Context(), args, &out, &out); got != 0 || !strings.Contains(out.String(), "hack/lab/g3.sh install /stage") {
+			t.Errorf("run(%q) with the mark %q = %d, want 0 and the steps\n%s", args, reason, got, out.String())
 		}
 	}
 	labfake.WriteFiles(t, map[string]string{filepath.Join(state, "builds", "b1", "needs-revert"): "x"})
