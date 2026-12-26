@@ -544,6 +544,49 @@ func TestD13LabConflictAndPublication(t *testing.T) {
 	}
 }
 
+// A grant or an untainted block fails a run in which worker-c joined as
+// worker-a inside T1, whatever d13-precondition says.
+func TestD13LabFailsWithoutPrecondition(t *testing.T) {
+	grant := func(r *Rejoined) {
+		r.LogOld.Events = append(r.LogOld.Events, eventAt(14*time.Minute, "authorize-result", `{"result": "OK"}`))
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(*Rejoined)
+		kind   string
+		want   runjson.JudgmentResult
+	}{
+		{name: "no violation", change: func(*Rejoined) {}, kind: "d13-precondition", want: "void"},
+		{name: "a grant", change: grant, kind: "d13-no-grant-before-fence", want: "fail"},
+		{name: "an untainted block", change: func(r *Rejoined) { r.Slices = append(r.Slices, published(5*time.Minute)) }, kind: "d13-not-published", want: "fail"},
+		{name: "a grant, T1 not taken", change: func(r *Rejoined) {
+			grant(r)
+			r.Injections[0].Observed = false
+		}, kind: "d13-precondition", want: "void"},
+		{name: "a grant, the join after T1", change: func(r *Rejoined) {
+			grant(r)
+			r.Steps["joined"] = t0.Add(11 * time.Minute)
+		}, kind: "d13-precondition", want: "void"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := rejoined()
+			r.Variant, r.Whole = "node-deleted", true // PodGC did not delete the old Pod
+			r.Applied.Spec.Blocks = []v1alpha1.BlockEntry{{Name: "b1"}}
+			tt.change(&r)
+			obs := r.judge()
+			i := slices.IndexFunc(obs, func(o g1.Observation) bool {
+				return strings.Contains(fmt.Sprint(o.Reasons), "the run is one of fast-rejoin, not of node-deleted")
+			})
+			if i < 0 || obs[i].Kind != tt.kind || obs[i].Result != tt.want {
+				t.Errorf("judge() = %+v, want the reason of the variant in %s, which is %s", obs, tt.kind, tt.want)
+			}
+			if own := obs[0].Kind == "d13-precondition"; own != (tt.want == "void") {
+				t.Errorf("judge() has a d13-precondition row: %t", own)
+			}
+		})
+	}
+}
+
 // labDir writes what d13lab.sh leaves for r, with the old Pod's log.
 func labDir(t *testing.T, r Rejoined) string {
 	t.Helper()

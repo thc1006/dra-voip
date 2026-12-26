@@ -167,7 +167,7 @@ func D13(dir string) ([]g1.Observation, error) {
 		if err != nil {
 			return nil, err
 		}
-		return []g1.Observation{LabPrecondition(r), LabConflict(r), LabNotPublished(r), OldSide(r), NoGrantBeforeFence(r), Transferred(r)}, nil
+		return r.judge(), nil
 	}
 	var m NewMachine
 	for name, v := range map[string]any{"node.json": &m.Node, "eo-applied.json": &m.Applied, "eo-after.json": &m.After,
@@ -260,6 +260,37 @@ func (r Rejoined) Judged() string {
 	return r.Variant
 }
 
+// judge gives the observations of a lab run. When worker-c joined as
+// worker-a inside T1, a grant between T1's start and the fence or a block
+// published without a taint fails the run whatever d13-precondition says:
+// its reasons then go to that observation, and it has no row of its own.
+func (r Rejoined) judge() []g1.Observation {
+	pre := LabPrecondition(r)
+	obs := []g1.Observation{pre, LabConflict(r), LabNotPublished(r), OldSide(r), NoGrantBeforeFence(r), Transferred(r)}
+	if _, _, voids := r.join(); pre.Result == "holds" || len(voids) > 0 {
+		return obs
+	}
+	for _, i := range []int{4, 2} {
+		if obs[i].Result == "fail" {
+			obs[i].Reasons = append(obs[i].Reasons, pre.Reasons...)
+			return obs[1:]
+		}
+	}
+	return obs
+}
+
+// join returns the span of T1, and what kept worker-c from joining as
+// worker-a with its own systemUUID inside it.
+func (r Rejoined) join() (start, release time.Time, voids []string) {
+	start, release, voids = span(r.drops("t1-"))
+	joined, uuid := r.Steps["joined"], strings.ToLower(r.Joined.Status.NodeInfo.SystemUUID)
+	if joined.IsZero() || !joined.Before(release) || uuid != r.WorkerC || uuid == strings.ToLower(r.Before.Status.NodeInfo.SystemUUID) {
+		voids = append(voids, fmt.Sprintf("worker-a has systemUUID %q after the join at %s, want worker-c's %q before T1's release at %s",
+			uuid, joined, r.WorkerC, release))
+	}
+	return start, release, voids
+}
+
 // LabPrecondition judges d13-precondition of a lab run: T1 held and the
 // control plane saw worker-a not Ready for more than 50 s before the
 // join; worker-c joined as worker-a with its own systemUUID inside T1;
@@ -267,18 +298,13 @@ func (r Rejoined) Judged() string {
 // before lm-worker-c's release. A run that PodGC made one of another
 // variant than the one asked for is void.
 func LabPrecondition(r Rejoined) g1.Observation {
-	start, release, voids := span(r.drops("t1-"))
+	start, release, voids := r.join()
 	if !slices.Contains([]string{"node-deleted", "fast-rejoin", "node-kept", "old-back"}, r.Variant) {
 		voids = append(voids, fmt.Sprintf("unknown variant %q", r.Variant))
 	}
-	join, joined := r.Steps["join"], r.Steps["joined"]
+	join := r.Steps["join"]
 	if since := notReady(r.Nodes, "worker-a", start, join); since.IsZero() || join.Sub(since) <= 50*time.Second {
 		voids = append(voids, fmt.Sprintf("worker-a was not seen not Ready for more than 50 s before the join at %s", join))
-	}
-	uuid := strings.ToLower(r.Joined.Status.NodeInfo.SystemUUID)
-	if joined.IsZero() || !joined.Before(release) || uuid != r.WorkerC || uuid == strings.ToLower(r.Before.Status.NodeInfo.SystemUUID) {
-		voids = append(voids, fmt.Sprintf("worker-a has systemUUID %q after the join at %s, want worker-c's %q before T1's release at %s",
-			uuid, joined, r.WorkerC, release))
 	}
 	_, media, v := span(r.drops("media-"))
 	voids = append(voids, v...)
