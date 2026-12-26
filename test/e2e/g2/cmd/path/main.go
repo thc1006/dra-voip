@@ -267,7 +267,11 @@ func formal(dir, call string) (runjson.Run, error) {
 	if err != nil {
 		return runjson.Run{}, err
 	}
-	js, files, err := g2.Judgments(dir, call, r.Start, r.End)
+	judgments := g2.Judgments
+	if r.CaseID == "M20" && r.Variant == "stop-relay" {
+		judgments = g2.StoppedJudgments
+	}
+	js, files, err := judgments(dir, call, r.Start, r.End)
 	if err != nil {
 		return runjson.Run{}, err
 	}
