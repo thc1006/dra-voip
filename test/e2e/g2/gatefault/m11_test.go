@@ -69,6 +69,14 @@ func TestM11(t *testing.T) {
 			r.Backend[0].Messages = append(r.Backend[0].Messages, ngstream.Message{Cookie: cookie, Value: map[string]any{"command": "offer", "call-id": call}})
 		}
 	}
+	// numbered numbers the gate's three commands from 1, X's offer as 2,
+	// with a packet missed after them.
+	numbered := func(r *Raced) {
+		for i := range r.Backend[0].Messages {
+			r.Backend[0].Messages[i].Cookie = fmt.Sprintf("e-%d", i+1)
+		}
+		r.Backend[1].Messages[0].Cookie, r.Closed.sent, r.BackendErr = "e-2", 2, errors.New("1 missed")
+	}
 	for _, tc := range []struct {
 		name, verdict, reason string
 		mod                   func(r *Raced)
@@ -88,10 +96,24 @@ func TestM11(t *testing.T) {
 			r.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: "worker-a", Block: "b1"}}}
 		}},
 		{"new call after the close", "FAIL", "first offer of c9 went to RTPengine under cookie e-9", newOffer("c9", "e-9")},
-		{"first offer lost", "INVALID", "the capture missed bytes", func(r *Raced) { newOffer("c9", "e-9")(r); r.BackendErr = ngstream.ErrMissed }},
+		{"first offer lost", "INVALID", "1 missed", func(r *Raced) { newOffer("c9", "e-9")(r); r.BackendErr = errors.New("1 missed") }},
+		{"new call after the close, a packet missed later", "FAIL", "first offer of c9 went to RTPengine under cookie e-4", func(r *Raced) { numbered(r); newOffer("c9", "e-4")(r) }},
+		{"new call after the close, a packet missed before it", "INVALID", "1 missed", func(r *Raced) { numbered(r); newOffer("c9", "e-5")(r) }},
+		{"the capture's first packet missed", "INVALID", "1 missed", func(r *Raced) {
+			numbered(r)
+			r.Backend[0].Messages = r.Backend[0].Messages[1:]
+			newOffer("c0", "e-4")(r)
+		}},
 		{"X after the close", "FAIL", "first offer of x1", func(r *Raced) { r.Closed.sent = 6 }},
 		{"closed before the reply", "FAIL", "before RTPengine's reply", func(r *Raced) { r.Closed.At = ms(230) }},
-		{"closed before the reply, a packet missed", "INVALID", "the capture missed bytes", func(r *Raced) { r.Closed.At, r.BackendErr = ms(230), ngstream.ErrMissed }},
+		{"closed before the reply, a packet missed", "INVALID", "1 missed", func(r *Raced) { r.Closed.At, r.BackendErr = ms(230), errors.New("1 missed") }},
+		{"closed before the reply, a packet missed later", "FAIL", "before RTPengine's reply", func(r *Raced) { numbered(r); r.Closed.At = ms(230) }},
+		{"closed before the reply, the capture's first packet missed", "INVALID", "1 missed", func(r *Raced) {
+			numbered(r)
+			r.Backend[0].Messages, r.Closed.At = r.Backend[0].Messages[1:], ms(230)
+			// RTPengine's reply to the missed command does not show it.
+			r.Backend[1].Messages = slices.Insert(r.Backend[1].Messages, 0, ngstream.Message{Cookie: "e-1", Value: map[string]any{"result": "ok"}})
+		}},
 		{"closed in the reply's millisecond", "PASS", "", func(r *Raced) {
 			r.Backend[1].Messages[0].At = ms(240).Add(600 * time.Microsecond)
 			r.Closed.At = ms(240)
