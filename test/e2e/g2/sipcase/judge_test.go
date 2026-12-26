@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
@@ -95,6 +96,9 @@ func writeRun(t *testing.T) string {
 
 func TestReadRun(t *testing.T) {
 	dir := writeRun(t)
+	if err := os.WriteFile(filepath.Join(dir, "ua-b", "out", "exit-status"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	r, err := readRun(dir, approved, "g0b")
 	if err != nil {
 		t.Fatal(err)
@@ -110,6 +114,9 @@ func TestReadRun(t *testing.T) {
 	}
 	if r.A.Name != "ua-a" || r.B.Name != "ua-b" || r.A.Play.Freq != 643 || r.B.Play.Freq != 1031 || len(r.A.SIP) == 0 || len(r.B.In) == 0 || len(r.A.WAV) != 800 {
 		t.Errorf("readRun() UAs %s playing %+v, %s playing %+v", r.A.Name, r.A.Play, r.B.Name, r.B.Play)
+	}
+	if r.A.Exit != "0" || r.B.Exit != "1" {
+		t.Errorf("readRun() exit statuses %q and %q, want 0 and 1", r.A.Exit, r.B.Exit)
 	}
 
 	for _, c := range []struct{ name, file, data, want string }{
@@ -150,6 +157,59 @@ func TestReadRunMissing(t *testing.T) {
 			if r, err := readRun(dir, approved, "g0b"); err != nil || strings.Join(r.Voids, "; ") != name+" missing or empty" {
 				t.Errorf("readRun() with %s %s: voids %q (%v), want only it", name, c.state, r.Voids, err)
 			}
+		}
+	}
+}
+
+func TestJudge(t *testing.T) {
+	dir := writeRun(t)
+	for _, c := range []struct {
+		name, kase, quarantines, want string
+	}{
+		{"ng13", "ng13", `{"items": []}`, "ng13-sip: fail, ng13-ng: void, ng13-media: fail, ng13-block: holds"},
+		{"ng13 quarantined", "ng13", `{"items": [{}]}`, "ng13-sip: fail, ng13-ng: void, ng13-media: fail, ng13-block: fail"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "blockquarantines.json"), []byte(c.quarantines), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr strings.Builder
+		code := run(t.Context(), []string{"judge", "-oracle", approved, "-env", "g0b", c.kase, dir}, &stdout, &stderr)
+		var got []string
+		for line := range strings.Lines(stdout.String()) {
+			if !strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "note: ") {
+				got = append(got, strings.TrimSuffix(line, "\n"))
+			}
+		}
+		if code != 1 || strings.Join(got, ", ") != c.want {
+			t.Errorf("%s: exit %d, observations %q, stderr %q; want 1 and %q", c.name, code, got, stderr.String(), c.want)
+		}
+	}
+}
+
+func TestJudgeUnapprovedOracle(t *testing.T) {
+	var stdout, stderr strings.Builder
+	code := run(t.Context(), []string{"judge", "-oracle", "x", "-env", "g0b", "ng13", writeRun(t)}, &stdout, &stderr)
+	if code != 1 || stdout.String() != "" || !strings.HasPrefix(stderr.String(), "sipcase: judge: ") {
+		t.Errorf("judge exit %d, %q, stderr %q; want 1 and only an error", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestReport(t *testing.T) {
+	holds := g1.NewObservation("x-sip", nil, nil)
+	for _, c := range []struct {
+		name  string
+		obs   []g1.Observation
+		notes []string
+		code  int
+		out   string
+	}{
+		{"all hold", []g1.Observation{holds}, []string{"a branch delete"}, 0, "x-sip: holds\nnote: a branch delete\n"},
+		{"one void", []g1.Observation{holds, g1.NewObservation("x-ng", nil, []string{"no BYE"})}, nil, 1,
+			"x-sip: holds\nx-ng: void\n\tobservation-requirement/x-ng: no BYE\n"},
+	} {
+		var out strings.Builder
+		if code := report(&out, c.obs, c.notes); code != c.code || out.String() != c.out {
+			t.Errorf("%s: report() = %d, %q; want %d, %q", c.name, code, out.String(), c.code, c.out)
 		}
 	}
 }

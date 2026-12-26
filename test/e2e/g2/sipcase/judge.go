@@ -19,12 +19,16 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -37,6 +41,25 @@ import (
 
 // playSeconds is the length of sipua's play file.
 const playSeconds = 1800
+
+// judge is the judge subcommand of the package comment.
+func judge(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("judge", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	sha := fs.String("oracle", "", "")
+	env := fs.String("env", "", "")
+	if fs.Parse(args) != nil || fs.NArg() != 2 || *sha == "" || *env == "" || fs.Arg(0) != "ng13" {
+		_, _ = fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	r, err := readRun(fs.Arg(1), *sha, *env)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "sipcase: judge: %v\n", err)
+		return 1
+	}
+	obs, notes := sip.NG13(r)
+	return report(stdout, obs, notes)
+}
 
 // readRun reads the run that sipcase kind and its driver left in dir,
 // with the batch of environment env of the approved oracle sha. A file of
@@ -117,10 +140,30 @@ func readUA(dir, name string, t topology.Topology) (sip.UA, error) {
 	out := filepath.Join(dir, name, "out")
 	ua := sip.UA{Name: name, Play: playfile.Spec{UA: name, Freq: tone.Frequencies[u.Tone], Amplitude: g0a.ToneAmplitude, Seconds: playSeconds}}
 	var errs [5]error
-	_, errs[0] = os.Stat(filepath.Join(out, "exit-status"))
+	exit, err := os.ReadFile(filepath.Join(out, "exit-status"))
+	ua.Exit, errs[0] = strings.TrimSpace(string(exit)), err
 	ua.SIP, errs[1] = sip.ReadSIPLog(filepath.Join(out, "sip.log"))
 	ua.Out, errs[2] = sip.ReadPackets(filepath.Join(out, "rtp-out.tsv"))
 	ua.In, errs[3] = sip.ReadPackets(filepath.Join(out, "rtp-in.tsv"))
 	_, ua.WAV, errs[4] = wav.Read(filepath.Join(out, "recv.wav"))
 	return ua, errors.Join(errs[:]...)
+}
+
+// report prints each observation, its reasons and the notes, and returns
+// 0 if every observation holds, 1 if not.
+func report(w io.Writer, obs []g1.Observation, notes []string) int {
+	code := 0
+	for _, o := range obs {
+		_, _ = fmt.Fprintf(w, "%s: %s\n", o.Kind, o.Result)
+		for _, why := range o.Reasons {
+			_, _ = fmt.Fprintf(w, "\t%s\n", why)
+		}
+		if o.Result != "holds" {
+			code = 1
+		}
+	}
+	for _, n := range notes {
+		_, _ = fmt.Fprintf(w, "note: %s\n", n)
+	}
+	return code
 }

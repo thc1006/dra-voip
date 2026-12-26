@@ -17,6 +17,7 @@ limitations under the License.
 package sip
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -37,8 +38,9 @@ var ng13Reasons = []string{"Codec Change", "Outside Profile"}
 
 // ng13SIP returns why a and b, ua-a's and ua-b's sip.log, do not show
 // each of ua-a's re-INVITEs cs refused with 488 for its reason of
-// ng13Reasons, without reaching ua-b.
-func ng13SIP(a, b []SIPLine, cs []uint32) []string {
+// ng13Reasons, without reaching ua-b, and the call up until ua-a's BYE
+// at t0 plus 30 s, by clocks at most eps apart.
+func ng13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, eps time.Duration) []string {
 	var fails []string
 	if len(cs) != len(ng13Reasons) {
 		fails = append(fails, fmt.Sprintf("ua-a sent re-INVITEs %v, want %d", cs, len(ng13Reasons)))
@@ -49,6 +51,25 @@ func ng13SIP(a, b []SIPLine, cs []uint32) []string {
 		}
 		if reached(b, c) {
 			fails = append(fails, fmt.Sprintf("re-INVITE %d reached ua-b", c))
+		}
+	}
+	// A log without a BYE may be cut short, which cut voids.
+	if err := byeFirst(a, true, t0.Add(ng13Length)); err != nil && !errors.Is(err, errNoBYE) {
+		fails = append(fails, "ua-a: "+err.Error())
+	}
+	if err := byeFirst(b, false, t0.Add(ng13Length-eps)); err != nil && !errors.Is(err, errNoBYE) {
+		fails = append(fails, "ua-b: "+err.Error())
+	}
+	return fails
+}
+
+// passedOn returns which re-INVITEs cs of call callID Kamailio, kam, sent
+// ua-b, b, in udps.
+func passedOn(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uint32) []string {
+	var fails []string
+	for _, c := range cs {
+		if _, ok := firstSIP(udps, kam, b, callID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "INVITE" && m.CSeqNum == c }); ok {
+			fails = append(fails, fmt.Sprintf("the bridge capture has re-INVITE %d to ua-b", c))
 		}
 	}
 	return fails
@@ -121,21 +142,24 @@ func NG13(r Run) (obs []g1.Observation, notes []string) {
 		return []g1.Observation{g1.NewObservation("ng13-precondition", nil, voids)}, nil
 	}
 	cs := reinvites(r.A.SIP, first)
-	a, _ := r.Topology.UA(r.A.Name)
-	kam, aSIP := netip.AddrPortFrom(r.Topology.Kamailio.IP, r.Topology.SIPPort), netip.AddrPortFrom(a.IP, r.Topology.SIPPort)
+	t := r.Topology
+	a, _ := t.UA(r.A.Name)
+	b, _ := t.UA(r.B.Name)
+	kam, aSIP, bSIP := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort), netip.AddrPortFrom(a.IP, t.SIPPort), netip.AddrPortFrom(b.IP, t.SIPPort)
 	var relays []netip.AddrPort
-	for _, relay := range r.Topology.Relays {
+	for _, relay := range t.Relays {
 		relays = append(relays, netip.AddrPortFrom(relay.IP, relay.NGPort))
 	}
 	ng, ngVoids := unsent(r.Bridge, kam, aSIP, relays, c.ID, cs)
 	// A message the capture lost may be an NG request or a session timer.
-	var sipVoids []string
+	sipVoids := cut(r.A, r.B)
 	if lost := r.bridgeLost(); lost != "" {
-		ngVoids, sipVoids = append(ngVoids, lost), []string{lost}
+		ngVoids, sipVoids = append(ngVoids, lost), append(sipVoids, lost)
 	}
 	media, mediaVoids, notes := r.media(c, t0.Add(time.Second), t0.Add(ng13Length-time.Second))
+	sip := slices.Concat(ng13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock), passedOn(r.Bridge, kam, bSIP, c.ID, cs), timerFree(r.Bridge, c.ID))
 	return []g1.Observation{
-		g1.NewObservation("ng13-sip", append(ng13SIP(r.A.SIP, r.B.SIP, cs), timerFree(r.Bridge, c.ID)...), sipVoids),
+		g1.NewObservation("ng13-sip", sip, sipVoids),
 		g1.NewObservation("ng13-ng", ng, ngVoids),
 		g1.NewObservation("ng13-media", media, mediaVoids),
 		g1.NewObservation("ng13-block", r.kept(c), nil),

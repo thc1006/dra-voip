@@ -41,6 +41,7 @@ type UA struct {
 	Out, In []Packet
 	WAV     []int16
 	Play    playfile.Spec
+	Exit    string // sipua's exit status
 }
 
 // Run is the evidence of a call that scripted UA A places to B.
@@ -220,4 +221,21 @@ func (r Run) kept(c call) []string {
 		}
 	}
 	return fails
+}
+
+// cut returns why the sip.log of one of uas may lack messages: its sipua
+// did not exit with 0, or the log lacks the call's INVITE or BYE.
+func cut(uas ...UA) []string {
+	var voids []string
+	for _, u := range uas {
+		if u.Exit != "0" {
+			voids = append(voids, fmt.Sprintf("%s's sipua exited with %q, want 0", u.Name, u.Exit))
+		}
+		for _, m := range []string{"INVITE", "BYE"} {
+			if !slices.ContainsFunc(u.SIP, func(l SIPLine) bool { return l.Status == 0 && l.Method == m }) {
+				voids = append(voids, fmt.Sprintf("%s's sip.log has no %s", u.Name, m))
+			}
+		}
+	}
+	return voids
 }

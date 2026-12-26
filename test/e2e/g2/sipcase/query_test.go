@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -161,7 +162,7 @@ func TestQueryRefusesUnseen(t *testing.T) {
 	for _, call := range calls {
 		var stderr strings.Builder
 		code := run(t.Context(), []string{"query", "-capture", pcap, "-relay", relay.String(), "-claim", "claim-1", "-epoch", "e1",
-			"-call", call, "-out", dir, ngquery}, &stderr)
+			"-call", call, "-out", dir, ngquery}, io.Discard, &stderr)
 		var req []byte
 		select {
 		case req = <-got:
@@ -203,7 +204,7 @@ func TestQueryKeepsError(t *testing.T) {
 	args := []string{"query", "-capture", writeNG(t, dir, relay), "-relay", relay.String(), "-claim", "claim-1", "-epoch", "e1",
 		"-call", "seen", "-out", dir, "false"}
 	var stderr strings.Builder
-	code := run(t.Context(), args, &stderr)
+	code := run(t.Context(), args, io.Discard, &stderr)
 	b, err := os.ReadFile(filepath.Join(dir, "queries", "queries.jsonl"))
 	var r queryRecord
 	if err == nil {

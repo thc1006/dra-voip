@@ -49,6 +49,7 @@ func ng13Logs(t *testing.T) (a, b []SIPLine) {
 
 func TestNG13SIP(t *testing.T) {
 	a, b := ng13Logs(t)
+	t0, _, _ := established(a)
 	for _, c := range []struct {
 		name string
 		edit func(a, b []SIPLine) ([]SIPLine, []SIPLine)
@@ -70,12 +71,22 @@ func TestNG13SIP(t *testing.T) {
 		{"at ua-b", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			return a, slices.Insert(b, 4, SIPLine{Start: "INVITE sip:ua-b@10.77.0.22:5060 SIP/2.0", CSeq: 3, Method: "INVITE"})
 		}, "re-INVITE 3 reached ua-b"},
+		{"ua-b's log of an hour earlier", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			for i := range b {
+				b[i].At = b[i].At.Add(-time.Hour)
+			}
+			return a, b
+		}, "ua-b: the BYE at 03:00:30 came before 04:00:30"},
+		{"ua-a's BYE a second early", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			a[11].At = a[11].At.Add(-time.Second)
+			return a, b
+		}, "ua-a: the BYE at 04:00:29 came before 04:00:30"},
 		{"one re-INVITE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			return slices.Delete(a, 8, 11), b
 		}, "ua-a sent re-INVITEs [2], want 2"},
 	} {
 		ca, cb := c.edit(slices.Clone(a), slices.Clone(b))
-		if got := strings.Join(ng13SIP(ca, cb, reinvites(ca, 1)), "; "); got != c.want {
+		if got := strings.Join(ng13SIP(ca, cb, t0, reinvites(ca, 1), 0), "; "); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -188,6 +199,16 @@ func TestNG13(t *testing.T) {
 	if obs, notes := NG13(late); obs[2].Result != "holds" || len(notes) != 1 || !strings.Contains(notes[0], "from the UA's log to its peer's") {
 		t.Errorf("a packet late at ua-b: got %s, notes %q; want ng13-media holds and a note of the UA's transit", kinds(obs), notes)
 	}
+	// A re-INVITE that Kamailio sent ua-b and that ua-b's log lacks.
+	i = slices.IndexFunc(r.Bridge, func(u capture.UDP) bool {
+		return u.Dst == netip.MustParseAddrPort("10.77.0.22:5060") && bytes.HasPrefix(u.Payload, []byte("INVITE "))
+	})
+	passed, invite := r, r.Bridge[i]
+	invite.Payload = bytes.Replace(invite.Payload, []byte("CSeq: 1812 INVITE"), []byte("CSeq: 2 INVITE"), 1)
+	passed.Bridge = append(slices.Clone(r.Bridge), invite)
+	if obs, _ := NG13(passed); !strings.Contains(fmt.Sprint(obs[0].Reasons), "acceptance-limit/ng13-sip: the bridge capture has re-INVITE 2 to ua-b") {
+		t.Errorf("re-INVITE 2 to ua-b on the bridge: ng13-sip %s %q, want it to fail for that", obs[0].Result, obs[0].Reasons)
+	}
 	quiet := quietEdges(r, t0)
 	if obs, _ := NG13(quiet); obs[2].Result != "holds" {
 		t.Errorf("quiet first and last seconds: got %s, ng13-media %q; want ng13-media holds", kinds(obs), obs[2].Reasons)
@@ -195,6 +216,32 @@ func TestNG13(t *testing.T) {
 	r.A.SIP = slices.DeleteFunc(slices.Clone(r.A.SIP), func(l SIPLine) bool { return l.Status == 200 && l.CSeq == 1 })
 	if obs, _ := NG13(r); kinds(obs) != "ng13-precondition void" {
 		t.Errorf("no 200 at ua-a: got %s, want ng13-precondition void", kinds(obs))
+	}
+}
+
+func TestNG13CutLog(t *testing.T) {
+	whole, _ := m01Run(t)
+	whole.A.SIP, whole.B.SIP = ng13Logs(t)
+	failed, empty, first, replies := whole, whole, whole, whole
+	failed.B.Exit = "1"
+	empty.B.SIP = nil
+	first.B.SIP = whole.B.SIP[:1]
+	replies.B.SIP = whole.B.SIP[1:]
+	for _, c := range []struct {
+		name string
+		run  Run
+		want string
+	}{
+		{"whole logs", whole, "holds []"},
+		{"ua-b exited with 1", failed, `void [observation-requirement/ng13-sip: ua-b's sipua exited with "1", want 0]`},
+		{"an empty log of ua-b", empty, "void [observation-requirement/ng13-sip: ua-b's sip.log has no INVITE observation-requirement/ng13-sip: ua-b's sip.log has no BYE]"},
+		{"only the first line of ua-b's log", first, "void [observation-requirement/ng13-sip: ua-b's sip.log has no BYE]"},
+		{"ua-b's log without its first line", replies, "void [observation-requirement/ng13-sip: ua-b's sip.log has no INVITE]"},
+	} {
+		obs, _ := NG13(c.run)
+		if got := fmt.Sprintf("%s %v", obs[0].Result, obs[0].Reasons); got != c.want {
+			t.Errorf("%s: ng13-sip %s, want %s", c.name, got, c.want)
+		}
 	}
 }
 
