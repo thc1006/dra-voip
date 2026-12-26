@@ -162,31 +162,30 @@ func around(markers []runjson.Marker, from, to time.Time) bool {
 	return before && after
 }
 
-// CallTimes returns the capture times of call c's first INVITE from the
-// caller to Kamailio, of the ACK to the callee for it and of the call's
-// first BYE, zero for one the capture lacks, and whether the caller got
-// a 200 for that INVITE.
+// CallTimes returns the capture times of the first INVITE of call c from
+// the caller to Kamailio, of the ACK to the callee for it and of the
+// call's first BYE, zero for one the capture lacks, and whether the caller
+// got a 200 for that INVITE.
 func CallTimes(udps []capture.UDP, t topology.Topology, c Call) (start, connect, end time.Time, inviteAndOK bool) {
 	caller, callee, err := c.check(t)
 	if err != nil {
 		return
 	}
 	callerSIP, calleeSIP := netip.AddrPortFrom(caller.IP, t.SIPPort), netip.AddrPortFrom(callee.IP, t.SIPPort)
-	kamSIP := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
-	var callID string
-	var cseq uint32
+	invite := callerInvite(udps, callerSIP, netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort))
+	if invite == nil {
+		return
+	}
+	start = utc(invite.at)
 	for _, u := range udps {
 		m, err := sipmsg.Parse(u.Payload)
 		switch {
-		case err != nil:
-		case callID == "" && m.IsRequest && m.Method == "INVITE" && u.Src == callerSIP && u.Dst == kamSIP:
-			callID, cseq, start = m.CallID, m.CSeqNum, utc(u.At)
-		case callID == "" || m.CallID != callID:
-		case m.IsRequest && m.Method == "ACK" && m.CSeqNum == cseq && u.Dst == calleeSIP && connect.IsZero():
+		case err != nil || m.CallID != invite.m.CallID:
+		case m.IsRequest && m.Method == "ACK" && m.CSeqNum == invite.m.CSeqNum && u.Dst == calleeSIP && connect.IsZero():
 			connect = utc(u.At)
 		case m.IsRequest && m.Method == "BYE" && end.IsZero():
 			end = utc(u.At)
-		case !m.IsRequest && m.CSeqMethod == "INVITE" && m.CSeqNum == cseq && m.Status == 200 && u.Dst == callerSIP:
+		case !m.IsRequest && m.CSeqMethod == "INVITE" && m.CSeqNum == invite.m.CSeqNum && m.Status == 200 && u.Dst == callerSIP:
 			inviteAndOK = true
 		}
 	}

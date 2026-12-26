@@ -55,7 +55,7 @@ var sipCheckNames = []string{"sip caller user", "sip offer from caller", "sip of
 	"sip answer to caller", "sip bye answered", "sip no failure response", "sip no early body", "sip one invite transaction",
 	"sip no stray message"}
 
-// CheckSIP finds call c by the Call-ID of the caller's first INVITE to
+// CheckSIP finds call c by the Call-ID of the caller's INVITE to
 // Kamailio. It checks that each UA sent an audio SDP with its own address
 // and RTP port, and that the SDP both UAs got points at the relay of the
 // caller's set. Each message of the call must go between Kamailio and one
@@ -202,18 +202,44 @@ func CallMessages(udps []capture.UDP, port uint16, match func(callID string) boo
 	return call, nil
 }
 
-// callerInvite returns the caller's first INVITE to Kamailio, whose Call-ID
-// names the call, or nil.
+// callerInvite returns the first INVITE to Kamailio of the caller's call,
+// whose Call-ID names the call, or nil: of its first call that was
+// answered, or else of its last, as a caller may give up others before it.
 func callerInvite(udps []capture.UDP, callerSIP, kamSIP netip.AddrPort) *SIPPacket {
+	calls := callerInvites(udps, callerSIP, kamSIP)
+	for i, inv := range calls {
+		if i == len(calls)-1 || answered(udps, inv) {
+			return &calls[i]
+		}
+	}
+	return nil
+}
+
+// callerInvites returns the first INVITE to Kamailio of each of the
+// caller's calls.
+func callerInvites(udps []capture.UDP, callerSIP, kamSIP netip.AddrPort) []SIPPacket {
+	var calls []SIPPacket
 	for _, u := range udps {
 		if u.Src != callerSIP || u.Dst != kamSIP {
 			continue
 		}
-		if m, err := sipmsg.Parse(u.Payload); err == nil && m.IsRequest && m.Method == "INVITE" {
-			return &SIPPacket{u.Src, u.Dst, u.At, m}
+		m, err := sipmsg.Parse(u.Payload)
+		if err == nil && m.IsRequest && m.Method == "INVITE" && !slices.ContainsFunc(calls, func(p SIPPacket) bool { return p.m.CallID == m.CallID }) {
+			calls = append(calls, SIPPacket{u.Src, u.Dst, u.At, m})
 		}
 	}
-	return nil
+	return calls
+}
+
+// answered reports whether inv's sender got a 2xx for it.
+func answered(udps []capture.UDP, inv SIPPacket) bool {
+	return slices.ContainsFunc(udps, func(u capture.UDP) bool {
+		if u.Src != inv.dst || u.Dst != inv.src {
+			return false
+		}
+		m, err := sipmsg.Parse(u.Payload)
+		return err == nil && !m.IsRequest && m.CallID == inv.m.CallID && m.CSeqMethod == "INVITE" && m.Status/100 == 2
+	})
 }
 
 // on reports whether p went from src to dst.
