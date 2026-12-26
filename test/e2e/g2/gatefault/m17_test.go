@@ -17,6 +17,7 @@ limitations under the License.
 package gatefault
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -87,6 +88,9 @@ func TestM17(t *testing.T) {
 			v, reasons := verdict(m17(r)...)
 			if v != tc.verdict || tc.reason != "" && !strings.Contains(strings.Join(reasons, "\n"), tc.reason) {
 				t.Errorf("verdict %s %q, want %s with %q", v, reasons, tc.verdict, tc.reason)
+			}
+			if got := fmt.Sprint(M17Ends(r).Reasons); r.Cut != nil && !strings.Contains(got, "relay-R.log: the log ends") {
+				t.Errorf("M17Ends() = %s, want why the log is not whole", got)
 			}
 		})
 	}
