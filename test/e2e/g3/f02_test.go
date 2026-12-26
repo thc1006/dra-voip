@@ -307,18 +307,25 @@ func TestF02StoppedWatch(t *testing.T) {
 		{name: "not Ready not seen", change: func(c *Cut) { c.Nodes = c.Nodes[:1] }, want: "holds"},
 		{name: "Ready again in the cut", change: func(c *Cut) { c.Nodes = append(c.Nodes, nodeReady(corev1.ConditionTrue, 15*time.Minute)) }, want: "void"},
 		{name: "not Ready for 50 s only", change: func(c *Cut) { c.Nodes[1] = nodeReady(corev1.ConditionUnknown, 19*time.Minute+10*time.Second) }, want: "void"},
+		{name: "last seen Ready 5 s into the cut", change: func(c *Cut) { c.Nodes[1] = nodeReady(corev1.ConditionTrue, 10*time.Minute+5*time.Second) }, want: "holds"},
 		{name: "still Ready 30 s before the release", change: func(c *Cut) { c.Nodes[1] = nodeReady(corev1.ConditionTrue, 19*time.Minute+30*time.Second) }, want: "void"},
 		{name: "no Node before the freeze", change: func(c *Cut) { c.Nodes = c.Nodes[1:] }, want: "holds"},
 		{name: "not Ready in the freeze", change: func(c *Cut) {
 			c.Nodes = slices.Insert(c.Nodes, 1, nodeReady(corev1.ConditionUnknown, 20*time.Second), nodeReady(corev1.ConditionTrue, 25*time.Second))
 		}, want: "void"},
 		{name: "no slice", change: func(c *Cut) { c.Slices = nil }, want: "holds"},
-		{name: "published without a taint", change: func(c *Cut) { c.Slices = append(c.Slices, published(9*time.Minute)) }, want: "void"},
+		{name: "no slice since relay-a got the block", change: func(c *Cut) { c.Slices = []Seen[resourceapi.ResourceSlice]{published(5 * time.Minute)} }, want: "holds"},
+		{name: "published without a taint", change: func(c *Cut) { c.Slices = append(c.Slices, published(8*time.Minute), published(9*time.Minute)) }, want: "void"},
 		{name: "eviction not seen", change: func(c *Cut) { c.Pods = c.Pods[:1] }, want: "holds"},
 		{name: "evicted after the release", change: func(c *Cut) { c.Pods[1].Object.DeletionGracePeriodSeconds = new(int64(1)) }, want: "void"},
 		{name: "force-delete not seen", change: func(c *Cut) { c.Variant, c.Pods = "force-delete", c.Pods[:1] }, want: "holds"},
 		{name: "force-delete after the release", change: func(c *Cut) { c.Variant, c.Pods = "force-delete", []Seen[corev1.Pod]{got(21*time.Minute, forced)} }, want: "void"},
 		{name: "node-deleted not seen", change: func(c *Cut) { c.Variant = "node-deleted" }, want: "holds"},
+		{name: "node-deleted, not seen back", change: func(c *Cut) {
+			inside := gone
+			inside.At = t0.Add(12 * time.Minute)
+			c.Variant, c.Nodes = "node-deleted", append(c.Nodes, inside)
+		}, want: "holds"},
 		{name: "node-deleted after the release", change: func(c *Cut) { c.Variant, c.Nodes = "node-deleted", append(c.Nodes, gone) }, want: "void"},
 		{name: "out-of-service not seen", change: func(c *Cut) { c.Variant, c.Pods = "out-of-service", []Seen[corev1.Pod]{got(21*time.Minute, forced)} }, want: "holds"},
 		{name: "out-of-service after the release", change: func(c *Cut) { c.Variant, c.Nodes = "out-of-service", append(c.Nodes, tainted) }, want: "void"},

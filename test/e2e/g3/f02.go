@@ -301,16 +301,16 @@ func (c Cut) held() (start, release time.Time, voids []string) {
 	if len(c.Claim.Status.ReservedFor) == 0 || dev == "" {
 		voids = append(voids, "relay-a's claim did not hold a block at the cut")
 	}
-	sliced, tainted := false, false
+	dropped, tainted := false, false
 	for _, s := range c.Slices {
 		for _, d := range s.Object.Spec.Devices {
 			if s.Object.Spec.Pool.Name == node && d.Name == dev && !s.At.After(start) {
-				sliced, tainted = true, len(d.Taints) > 0
+				dropped, tainted = dropped || tainted && len(d.Taints) == 0, len(d.Taints) > 0
 			}
 		}
 	}
 	if !tainted {
-		voids = c.missing(voids, sliced, dev+" was not published with a taint at the cut")
+		voids = c.missing(voids, dropped, dev+" was not published with a taint at the cut")
 	}
 	if p, d := block(c.Control); p != node || d != dev {
 		voids = append(voids, fmt.Sprintf("the control got %s/%s, not %s/%s", p, d, node, dev))
