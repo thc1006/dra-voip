@@ -138,7 +138,7 @@ func (k *caseRun) d07(variant string) []Observation {
 		return r.Killed
 	})
 	k.snapshot("3-back")
-	r.Record = k.logs()[worker]
+	r.Record = k.saveLogs("back-")[worker]
 	obs := []Observation{Away(r), FailClosed(r)}
 	if variant == "corrupt" {
 		obs = append(obs, RecoveryEvidence(k.archived(worker, corrupted, string(rl.Claim.UID))))
@@ -156,7 +156,7 @@ func (k *caseRun) d07(variant string) []Observation {
 	o := OldClaim{UID: string(rl.Claim.UID), Gone: deleted, Unseen: unseen, Start: back, End: time.Now()}
 	k.snapshot("4-relay-1-deleted")
 	if variant == "corrupt" {
-		o.Record = k.logs()[worker]
+		o.Record = k.saveLogs("deleted-")[worker]
 	}
 	x := k.exit(worker, eo, deleted, unseen)
 	x.Whole = xw.Stop()
