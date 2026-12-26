@@ -64,24 +64,24 @@ func FilesFirst(f Faulted) []Observation {
 		}
 		return done()
 	}
-	for _, c := range all {
-		c.noGap(f.Record)
-	}
-	if gap(f.Record) > 0 {
-		return done()
-	}
-	var results []string
-	for _, e := range f.Record {
-		var d struct{ Claim, CDIID, Error string }
-		if e.Kind == "prepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == f.UID {
-			results = append(results, d.CDIID)
+	answers := func(record []events.Event) (ids []string) {
+		for _, e := range record {
+			var d struct{ Claim, CDIID, Error string }
+			if e.Kind == "prepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == f.UID {
+				ids = append(ids, d.CDIID)
+			}
 		}
+		return ids
 	}
+	// An answer after a gap may not be the first.
+	before, whole := early.untilGap(f.Record)
+	final.noGap(f.Record)
+	first, results := answers(before), answers(f.Record)
 	want := files.CDIID(f.UID)
 	switch {
-	case len(results) > 0 && results[0] != "":
-		early.fail("the first Prepare of claim %s gave %s while %s did %s", f.UID, results[0], f.Point, f.Action)
-	case len(results) == 0 || f.Failed == 0:
+	case len(first) > 0 && first[0] != "":
+		early.fail("the first Prepare of claim %s gave %s while %s did %s", f.UID, first[0], f.Point, f.Action)
+	case len(first) == 0 || f.Failed == 0:
 		early.voidf("observation-requirement", "%d Prepares of claim %s answered, %d failed for kubelet", len(results), f.UID, f.Failed)
 	}
 	if f.Containers > 0 {
@@ -89,8 +89,8 @@ func FilesFirst(f Faulted) []Observation {
 	}
 	other := func(id string) bool { return id != "" && id != want }
 	got := slices.Contains(results, want)
-	whole := got || final.covers(f.Record, f.Last)
-	if slices.ContainsFunc(append(results, f.Checkpoint), other) || whole && (!got || f.Checkpoint == "") {
+	ended := got || whole && final.covers(f.Record, f.Last)
+	if slices.ContainsFunc(append(results, f.Checkpoint), other) || ended && (!got || f.Checkpoint == "") {
 		final.fail("claim %s was prepared as %q, and kubelet's checkpoint holds %q, not %s", f.UID, results, f.Checkpoint, want)
 	}
 	spec, config := path.Join(files.CDIDir, files.CDIFileName(f.UID)), path.Join(files.ClaimsDir, f.UID, files.EndpointName)
