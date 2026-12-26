@@ -103,23 +103,31 @@ func inMedia(b v1alpha1.BlockEntry, a netip.AddrPort) bool {
 	return a.Addr().String() == b.AdvertisedIP && int64(a.Port()) >= b.MediaFirst && int64(a.Port()) <= b.MediaLast
 }
 
-// Crosstalk judges x04-crosstalk on the lab's bridge capture: the media
-// ports of each block send only to the UAs of its own calls, and a call's
-// UAs send only to its own block. It is void without media of call b
-// beside that of each other call for minOverlap, and when the capture has
-// holes, began after the first call or ended before the last step.
+// Crosstalk judges x04-crosstalk: no call's media crossed to another call
+// or block, by strayMedia, and no UA recorded a tone other than
+// its peer's, by strayTones.
 func Crosstalk(dir, variant string) (g1.Observation, error) {
 	calls, err := placedCalls(dir, variant)
 	var fails, voids []string
-	if err == nil {
-		fails, voids, err = strayMedia(dir, calls)
+	void := func(err error) {
+		if err != nil {
+			voids = append(voids, fmt.Sprintf("the calls' media is not judged: %v", g0a.MaskText(dir, err.Error())))
+		}
 	}
-	if err != nil {
-		voids = append(voids, fmt.Sprintf("the calls' media is not judged: %v", g0a.MaskText(dir, err.Error())))
+	void(err)
+	for _, judge := range []func(string, []placed) ([]string, []string, error){strayMedia, strayTones} {
+		f, v, err := judge(dir, calls)
+		fails, voids = append(fails, f...), append(voids, v...)
+		void(err)
 	}
 	return g1.NewObservation("x04-crosstalk", fails, voids), nil
 }
 
+// strayMedia judges on the lab's bridge capture that the media ports of
+// each block send only to the UAs of its own calls, and a call's UAs send
+// only to its own block. It is void without media of call b beside that
+// of each other call for minOverlap, and when the capture has holes,
+// began after the first call or ended before the last step.
 func strayMedia(dir string, calls []placed) (fails, voids []string, err error) {
 	udps, st, err := capture.ReadUDP(filepath.Join(dir, "capture", "bridge.pcap"))
 	if err != nil {
