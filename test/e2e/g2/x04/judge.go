@@ -37,6 +37,7 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
+	h.Waits = variant == "stale-sender"
 	pre, err := Precondition(dir)
 	if err != nil {
 		return nil, err
@@ -81,7 +82,8 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 }
 
 // readHandover reads the handover that dir's handover.json names, with
-// worker-a's event record, and the new relay's call.
+// worker-a's event record, and the new relay's call, or "" in a variant
+// that places none.
 func readHandover(dir string) (Handover, string, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "handover.json"))
 	if err != nil {
@@ -94,8 +96,8 @@ func readHandover(dir string) (Handover, string, error) {
 	if err := json.Unmarshal(b, &h); err != nil {
 		return Handover{}, "", fmt.Errorf("handover.json: %w", err)
 	}
-	if h.Block == "" || h.New == "" || h.Call == "" {
-		return Handover{}, "", fmt.Errorf("handover.json names no block, claim or call: %s", b)
+	if h.Block == "" || h.New == "" {
+		return Handover{}, "", fmt.Errorf("handover.json names no block or claim: %s", b)
 	}
 	h.Record, err = workerRecord(dir)
 	return h.Handover, h.Call, err
