@@ -114,6 +114,7 @@ func TestCrash(t *testing.T) {
 		{"term not raised, controller just started", func(c *Crash) { c.Terms[1] = 3; controller(c, 179, 0) }, "void", "holds", "holds"},
 		{"term not raised, controller restarts", func(c *Crash) { c.Terms[1] = 3; controller(c, 125, 4) }, "holds", "holds", "fail"},
 		{"Pod watch broke", func(c *Crash) { c.PodsWhole = false }, "holds", "holds", "void"},
+		{"no slice seen", func(c *Crash) { c.Slices = nil }, "holds", "void", "holds"},
 		{"slice watch broke", func(c *Crash) { c.SlicesWhole = false }, "holds", "void", "holds"},
 		{"record with a gap", func(c *Crash) { c.Record = c.Record[1:] }, "holds", "void", "holds"},
 		{"out of Quarantined after a gap", func(c *Crash) {
