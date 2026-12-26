@@ -49,7 +49,7 @@ func execRun() Exec {
 		ExecContainer: "c1", ExecRC: 1, ExecOutput: "voip-relay run: gateIngress: listen udp 10.0.0.1:20000: bind: address already in use",
 		Killed: Process{PID: 40, Ticks: 100, Comm: "rtpengine"}, KillTicks: 5000, KilledAt: time.Unix(99, 0), Alive: true,
 		Samples:      []Process{{30, 90, "voip-relay"}, {40, 100, "rtpengine"}, {40, 100, "rtpengine"}},
-		SampledUntil: time.Unix(101, 0), ListedAt: time.Unix(99, 0), Record: r, Mark: r[0],
+		SampledUntil: time.Unix(101, 0), ListedAt: time.Unix(99, 0), LastPass: time.Unix(101, 0), Record: r, Mark: r[0],
 		Quarantines: []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "b1", Reason: "UnplannedEnd"}}}}
 }
 
@@ -321,6 +321,15 @@ func TestF06Hidden(t *testing.T) {
 	ranOn := func(e *Exec) { e.ExecRC, e.ExecOutput = 124, "" }
 	notReady := func(e *Exec) { e.Before.Status.Conditions = nil }
 	elsewhere := func(e *Exec) { e.ExecContainer = "c9" }
+	// gone: the kill found RTPengine gone, the block was not quarantined,
+	// and the record ends at second end.
+	gone := func(end int64) func(*Exec) {
+		return func(e *Exec) {
+			e.Alive, e.Quarantines, e.Record = false, nil, e.Record[:1]
+			e.Record[0].Realtime = time.Unix(end, 0).UnixNano()
+			e.Mark = e.Record[0]
+		}
+	}
 	const samples, record = "samples-relay-1.tsv", "node-end.log"
 	for _, tc := range []struct {
 		name   string
@@ -348,6 +357,11 @@ func TestF06Hidden(t *testing.T) {
 			"# at 102000000000 rc 1\n103000000000 41 6000 rtpengine\n# at 103000000000 rc 0\n", "FAIL"},
 		{"no record", func(*Exec) {}, record, "", "INVALID"},
 		{"cut record", func(*Exec) {}, record, events.Prefix + `{"seq":`, "INVALID"},
+		{"the kill hit nothing, no samples", gone(101), samples, "", "INVALID"},
+		{"the kill hit nothing, record ends early, after a failed pass", gone(101), samples,
+			"# at 102000000000 rc 1\n# at 200000000000 rc 1\n", "INVALID"},
+		{"the kill hit nothing, record whole, after a failed pass", gone(200), samples,
+			"# at 102000000000 rc 1\n# at 200000000000 rc 1\n", "FAIL"},
 		{"the second voip-relay ran on, and the kill hit nothing", func(e *Exec) { ranOn(e); e.Alive = false }, "", "", "FAIL"},
 		{"the second voip-relay ran on, no samples", ranOn, samples, "", "FAIL"},
 		{"the second voip-relay ran on, no record", ranOn, record, "", "FAIL"},
