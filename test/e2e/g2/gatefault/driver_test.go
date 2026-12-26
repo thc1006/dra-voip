@@ -446,9 +446,10 @@ cat "$out/reuse-missed.txt"`
 }
 
 // run_case gets to "done" for M10, armed and as a control run, which the
-// judge must not pass, and for M17's before-child variant, which kind_r
-// armed and which places no call X. An armed run that the judge does not
-// pass fails. Each leaves R disarmed.
+// judge must not pass, for M17's before-child variant, which kind_r armed
+// and which places no call X, and for NG11, which arms R in its tombstone
+// variant alone. An armed run that the judge does not pass fails. Each
+// leaves R disarmed.
 func TestRunCase(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
@@ -472,6 +473,16 @@ await 30 the fault's hit
 m10_drain
 await 300 Ended RelayEpoch of relay-3
 ` + left + "gatefault judge M10\n"
+		ng11 = `watch_to relayepochs-watch.json relayepochs
+dialogs
+x_start 1
+x_start 2
+ng11_drain
+await 300 Ended RelayEpoch of relay-3
+dialogs_stop
+end_watches
+relay_epoch u9
+`
 	)
 	for _, tc := range []struct {
 		name, env, setup, want string
@@ -492,6 +503,10 @@ start_helper 2223 squat
 kept
 samples_stop w squatter.log
 ` + left + "gatefault judge M17/before-child\n", false},
+		{"NG11 delete-delay", "GATEFAULT_CASE=NG11 GATEFAULT_VARIANT=delete-delay GATEFAULT_ARM=1", "", "leaks\n" + captures + ng11 + left + "gatefault judge NG11/delete-delay\n", false},
+		{"NG11 early", "GATEFAULT_CASE=NG11 GATEFAULT_VARIANT=early GATEFAULT_ARM=1", "", "leaks\n" + captures + ng11 + left + "gatefault judge NG11/early\n", false},
+		{"NG11 tombstone", "GATEFAULT_CASE=NG11 GATEFAULT_VARIANT=tombstone GATEFAULT_ARM=1", "", "leaks\n" + captures + "gatefault faults NG11/tombstone\n" +
+			strings.Replace(ng11, "ng11_drain\n", "await 30 the fault's hit\nng11_drain\n", 1) + left + "gatefault judge NG11/tombstone\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := t.TempDir()
@@ -502,7 +517,7 @@ echo hit >"$j/fault-hits.log"
 echo journal >"$j/ng.journal"
 echo socket >"$j/ss-backend-squat.txt"
 log() { echo "$*" >>"$out/calls"; }
-for f in leaks capture capture_stop m10_a m10_drain start_helper squatter kept samples_stop; do eval "$f() { log $f \"\$@\"; }"; done
+for f in leaks capture capture_stop m10_a m10_drain start_helper squatter kept samples_stop watch_to dialogs ng11_drain dialogs_stop end_watches relay_epoch; do eval "$f() { log $f \"\$@\"; }"; done
 await() { log await "$1" "$2"; }
 node_sh() { bash -c "${2//\/var\/lib\/dra-voip\/journal/$out/journal}"; }
 runtime=fake_runtime
