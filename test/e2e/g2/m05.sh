@@ -219,6 +219,28 @@ calls_after() {
   wait "${placed[n1-1]}" || true
 }
 
+# r_ends waits for R's epoch to end and its block to be free, step 8. late
+# has the first of them that did not come: the judge must still see that
+# run. The block is Available 30 s after the end, so an R that ends late
+# gets the second wait too.
+r_ends() {
+  mark trigger 8
+  try_await 300 relay_ended "$uid" || late="no Ended RelayEpoch of $r_pod within 300 s"
+  try_await 120 freed "$worker" "$(<"$out/r-block")" || late=${late:-"no Available block of $r_pod again within 120 s"}
+  mark action 8
+}
+
+# verdict judges the run. verdict.txt starts with late, from r_ends or
+# m05_files, which fails the run also when the judge passes it.
+verdict() {
+  # A control run must be INVALID.
+  {
+    [[ -z $late ]] || echo "the driver failed: $late"
+    (cd "$root" && go run ./test/e2e/g2/m05/cmd/m05 "$out")
+  } | tee "$out/verdict.txt" || ((arm == 0))
+  [[ -z $late ]] || fail "$late"
+}
+
 # bridge starts bridge.pcap: the UDP of the control plane's node but
 # DNS, which has the calls' SIP and Kamailio's NG to each gate. capture
 # enters the network namespace of $worker.
@@ -284,6 +306,7 @@ mkdir -p "$out/image"
 kind_r
 r_files
 bridge
+watch_to relayepochs-watch.json relayepochs
 [[ $arm == 0 ]] || r_arm
 kamailio_was=$(kamailio_run)
 step "M05 steps 1 to 4: c1, c2 and c5 on R, then relay-2"
@@ -297,9 +320,11 @@ fi
 step "M05 steps 5 to 7: c3 on R, R's drain and td"
 c3_lands
 r_drains
-step "M05: the calls after td"
+step "M05: the calls after td and the end of R's epoch"
 calls_after
 late=
+r_ends
 r_left
 m05_files
+verdict
 step "done"
