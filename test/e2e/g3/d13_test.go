@@ -217,7 +217,8 @@ func rejoined() Rejoined {
 		Variant:    "node-kept",
 		Injections: ins,
 		Steps: map[string]time.Time{"join": t0.Add(2 * time.Minute), "joined": t0.Add(3 * time.Minute),
-			"copy-worker-a": t0.Add(-time.Minute), "copying-worker-a": t0.Add(-time.Minute), "copy-worker-c": t0.Add(-time.Minute), "copying-worker-c": t0.Add(-time.Minute)},
+			"copy-worker-a": t0.Add(-time.Minute), "copying-worker-a": t0.Add(-time.Minute), "copy-worker-c": t0.Add(-time.Minute), "copying-worker-c": t0.Add(-time.Minute),
+			"transfer-after": t0.Add(20 * time.Minute)},
 		Before:       node("AAA"),
 		Joined:       node("ccc"),
 		WorkerC:      "ccc",
@@ -354,7 +355,8 @@ func TestNoGrantBeforeFence(t *testing.T) {
 			}
 		})
 	}
-	// Without a fence worker-c may grant only after the transfer at 21m.
+	// Without a fence worker-c may grant only after the transfer at 21m,
+	// and never without a transfer.
 	for _, tt := range []struct {
 		name string
 		at   time.Duration
@@ -369,6 +371,14 @@ func TestNoGrantBeforeFence(t *testing.T) {
 		l.Events = append(l.Events, eventAt(tt.at, "authorize-result", `{"result": "OK"}`))
 		if got := NoGrantBeforeFence(r); got.Result != tt.want {
 			t.Errorf("NoGrantBeforeFence() of a grant of %s at %s without a fence = %s %q, want %s", tt.name, tt.at, got.Result, got.Reasons, tt.want)
+		}
+	}
+	for _, fenced := range []time.Time{{}, t0.Add(15 * time.Minute)} {
+		r := rejoined()
+		delete(r.Steps, "transfer-after")
+		r.Fenced, r.LogC.Events = fenced, append(r.LogC.Events, eventAt(22*time.Minute, "authorize-result", `{"result": "OK"}`))
+		if got := NoGrantBeforeFence(r); got.Result != "fail" {
+			t.Errorf("NoGrantBeforeFence() of a grant of worker-c without a transfer, fenced at %s = %s %q, want fail", fenced, got.Result, got.Reasons)
 		}
 	}
 	for name, edit := range map[string]func(*Rejoined){
@@ -475,8 +485,8 @@ func TestD13Transfer(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := rejoined()
-			if !tt.noStep {
-				r.Steps["transfer-after"] = t0.Add(20 * time.Minute)
+			if tt.noStep {
+				delete(r.Steps, "transfer-after")
 			}
 			r.Applied.Spec.Blocks = []v1alpha1.BlockEntry{{Name: "b1"}, {Name: "b2"}}
 			r.Transfer, r.Quarantines, r.Slices, r.RelayBefore = tt.transfer, tt.quarantines, tt.slices, !tt.gone

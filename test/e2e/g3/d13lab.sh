@@ -36,7 +36,8 @@
 # dra-voip-node logs to their serial consoles, which the lab host keeps
 # through both cuts and the fence. relay-1's Pod is deleted with force
 # 300 s after the fence, and the record is transferred to worker-c
-# before, if the Pod was still there, and after that. OUT_DIR gets what
+# before, if the Pod was still there, and after that. A fence that
+# g0run could not prove is followed by neither. OUT_DIR gets what
 # go run ./test/e2e/g3/cmd/judge D13 OUT_DIR reads.
 
 # wait_for evaluates its commands.
@@ -269,8 +270,13 @@ done
 
 log "the fence"
 sleep_until $((t0 + fence))
-"$stage/bin/g0run" fence -vm worker-a -witness cp -after 15s -for 60s -out "$out" -state "$state" -lock-fd 3 >"$out/fence.txt" 2>&1 ||
+proven=1
+# For a g0run that ends before it writes its own.
+echo '{}' >"$out/fence.json"
+"$stage/bin/g0run" fence -vm worker-a -witness cp -after 15s -for 60s -out "$out" -state "$state" -lock-fd 3 >"$out/fence.txt" 2>&1 || {
+  proven=
   log "g0run fence: $(tail -1 "$out/fence.txt")"
+}
 fenced=$(date +%s)
 console worker-a >"$out/console-worker-a.log"
 # relay-1's Pod is gone if PodGC deleted it with Node worker-a, or if it
@@ -278,16 +284,19 @@ console worker-a >"$out/console-worker-a.log"
 # The first transfer would then be accepted, so it is left out. The
 # judge voids d13-transfer then, unless the run is judged as node-deleted.
 k get -n "$ns" pod relay-1 -o json --ignore-not-found >"$out/relay-1-before.json"
-if [[ -s $out/relay-1-before.json ]]; then
+: >"$out/transfer-before.txt"
+: >"$out/transfer-after.txt"
+if [[ -n $proven && -s $out/relay-1-before.json ]]; then
   transfer >"$out/transfer-before.txt" 2>&1 || true
   sleep_until $((fenced + 300))
   k delete -n "$ns" pod relay-1 --grace-period=0 --force --ignore-not-found
   wait_for 60 'pod_gone relay-1'
-else
-  : >"$out/transfer-before.txt"
 fi
-mark transfer-after
-transfer >"$out/transfer-after.txt" 2>&1 || true
+# worker-a may still run without the fence, and keeps the record then.
+if [[ -n $proven ]]; then
+  mark transfer-after
+  transfer >"$out/transfer-after.txt" 2>&1 || true
+fi
 
 wait "$cut" || log "g0run faults: $(tail -1 "$out/faults.txt")"
 cut=

@@ -428,8 +428,8 @@ func granted(e events.Event) (bool, error) {
 // it replaced. The old machine's must also have an event of a grant of
 // each kind before T1. The fence stopped the old machine, so what its logs
 // date after that came before it, by a clock that was off. If it did not,
-// worker-c's grants count until the last transfer. A grant less than 1 s
-// before T1 may be from T1 and voids it.
+// worker-c's grants count until the last transfer. Without a transfer they
+// all count. A grant less than 1 s before T1 may be from T1 and voids it.
 func NoGrantBeforeFence(r Rejoined) g1.Observation {
 	start, _, voids := span(r.drops("t1-"))
 	since, refused := start, true // of the old machine
@@ -458,7 +458,7 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 		switch {
 		case m.vm == "worker-a":
 			end = time.Time{}
-		case end.IsZero():
+		case end.IsZero() || r.Steps["transfer-after"].IsZero():
 			end = r.Steps["transfer-after"]
 		}
 		rest, vs := m.log.rest(m.ssh, start.Add(-time.Second), end)
@@ -467,7 +467,7 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 		}
 		for _, e := range slices.Concat(m.log.Events, rest) {
 			at := time.Unix(0, e.Realtime)
-			if !slices.Contains(grantKinds, e.Kind) || m.vm == "worker-c" && !at.Before(end) {
+			if !slices.Contains(grantKinds, e.Kind) || m.vm == "worker-c" && !end.IsZero() && !at.Before(end) {
 				continue
 			}
 			switch ok, err := granted(e); {
@@ -478,7 +478,7 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 			case ok && at.Before(start):
 				before[e.Kind] = before[e.Kind] || m.vm == "worker-a"
 			case ok && (m.vm == "worker-c" || refused && !at.Before(since)):
-				fails = append(fails, fmt.Sprintf("dra-voip-node on %s wrote %s in event %d before the fence", m.name, e.Kind, e.Seq))
+				fails = append(fails, fmt.Sprintf("dra-voip-node on %s wrote %s in event %d before a proven fence", m.name, e.Kind, e.Seq))
 			}
 		}
 	}
@@ -497,13 +497,16 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 // accepted, and every block of the record then has a TransferInit
 // BlockQuarantine and is never published without a taint after it. A
 // run judged as node-deleted has no transfer before: PodGC deleted
-// relay-1's Pod with Node worker-a.
+// relay-1's Pod with Node worker-a. A run without the one after, which
+// d13lab.sh leaves out when the fence is not proven, is void.
 func Transferred(r Rejoined) g1.Observation {
 	var fails, voids []string
 	switch before := r.Transfer[0]; {
 	case !r.RelayBefore && r.Judged() == "node-deleted":
 	case !r.RelayBefore:
 		voids = append(voids, "relay-1's Pod was gone before the first transfer")
+	case before == "":
+		voids = append(voids, "no first transfer on record")
 	case strings.HasPrefix(before, "transferred "):
 		fails = append(fails, "the transfer was accepted while relay-1's Pod was there")
 	case !strings.Contains(before, "Pods still use the claims of node worker-a"):
@@ -511,7 +514,7 @@ func Transferred(r Rejoined) g1.Observation {
 	}
 	after := r.Steps["transfer-after"]
 	if after.IsZero() {
-		voids = append(voids, "no transfer-after step on record")
+		return g1.NewObservation("d13-transfer", fails, append(voids, "no transfer-after step on record"))
 	}
 	if !strings.HasPrefix(r.Transfer[1], "transferred ") {
 		fails = append(fails, fmt.Sprintf("the transfer after relay-1's Pod went got %q", strings.TrimSpace(r.Transfer[1])))
@@ -524,7 +527,7 @@ func Transferred(r Rejoined) g1.Observation {
 		}
 		for _, sl := range r.Slices {
 			for _, d := range sl.Object.Spec.Devices {
-				if d.Name == b.Name && len(d.Taints) == 0 && sl.Type != "DELETED" && !after.IsZero() && !sl.At.Before(after) {
+				if d.Name == b.Name && len(d.Taints) == 0 && sl.Type != "DELETED" && !sl.At.Before(after) {
 					fails = append(fails, fmt.Sprintf("%s is published without a taint in slice %s at %s", b.Name, sl.Object.Name, sl.At))
 				}
 			}

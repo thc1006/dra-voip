@@ -82,7 +82,8 @@ import (
 // media-worker-c-in, or fails with FAKE_PROBE_FAILS, and worker-c's
 // datagram adds 1 to that of media-worker-c. The lab's serial
 // logs are the files of FAKE_SERIAL. The fence stops worker-a at
-// FAKE_STOPPED when set. With FAKE_NO_MAC worker-c.json has no mediaMAC.
+// FAKE_STOPPED when set, and with FAKE_FENCE_FAILS it exits 1 and
+// writes nothing. With FAKE_NO_MAC worker-c.json has no mediaMAC.
 // It returns the output directory, the lab's calls and the driver's
 // error.
 func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
@@ -242,7 +243,9 @@ faults)
   while [ -z "${got:-}" ] && [ $i -lt 600 ]; do /bin/sleep 0.1; i=$((i + 1)); done
   /bin/sleep 5
   echo "g0run exits" >>` + calls + ` ;;
-fence) echo "{\"stopped\": \"${FAKE_STOPPED:-2026-12-21T00:13:30Z}\"}" >"$o/fence.json" && touch ` + fenced + ` ;;
+fence)
+  if [ -n "${FAKE_FENCE_FAILS:-}" ]; then exit 1; fi
+  echo "{\"stopped\": \"${FAKE_STOPPED:-2026-12-21T00:13:30Z}\"}" >"$o/fence.json" && touch ` + fenced + ` ;;
 esac
 `,
 		filepath.Join(stage, "bin", "dra-voip-plan"): "#!/bin/sh\necho \"dra-voip-plan $*\" >>" + calls + `
@@ -409,6 +412,23 @@ func TestD13LabJoin(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || len(b) == 0 {
 			t.Errorf("d13lab.sh left %s empty or missing: %v", f, err)
 		}
+	}
+}
+
+// After a fence that g0run could not prove, d13lab.sh does not transfer
+// the record or delete relay-1's Pod, and leaves what the judge reads.
+func TestD13LabFenceFails(t *testing.T) {
+	t.Parallel()
+	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_FENCE_FAILS=1")
+	if err != nil {
+		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	want := []string{"g0run fence", "get -n voip-ns1 pod relay-1 -o json", "get blockquarantines", "ssh dravoip@10.78.0.13 sudo crictl ps -a -q"}
+	if !labfake.InOrder(calls, want) || strings.Contains(calls, "dra-voip-plan") || strings.Contains(calls, "delete -n voip-ns1 pod relay-1") {
+		t.Errorf("calls\n%s\nwant in order %q, no transfer and relay-1 kept", calls, want)
+	}
+	if obs, err := D13(out); err != nil || obs[len(obs)-1].Kind != "d13-transfer" || obs[len(obs)-1].Result != "void" {
+		t.Errorf("D13() = %v, %v; want d13-transfer void", obs, err)
 	}
 }
 
