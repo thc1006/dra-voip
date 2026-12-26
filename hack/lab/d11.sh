@@ -364,6 +364,11 @@ if [[ $variant == serving ]]; then
   packets >"$out/before/packets.txt"
   if [[ -e $out/call-2.exit ]]; then echo ended; else echo running; fi >"$out/before/call-2.txt"
 fi
+if [[ $variant == starting || $variant == serving ]]; then
+  # For C6: after the reset relay-1 and its claim may be gone.
+  k get pod -n voip-ns1 relay-1 -o json >"$out/before/relay-1.json"
+  claim voip-ns1 relay-1 >"$out/before/relay-1-claim.json"
+fi
 reset
 if [[ $variant == boot-* ]]; then
   # dra-voip-node's first round, before it registered, set the new base.
@@ -414,7 +419,7 @@ fi
 capture after
 if [[ $variant == starting || $variant == serving ]]; then
   log "C6: a Pod made as voip-controller, its claim given relay-1's device"
-  take_block voip-ns1 relay-1 relay-new
+  take_block voip-ns1 relay-1 relay-new "$out/before/relay-1.json" "$out/before/relay-1-claim.json"
   claim voip-ns1 relay-new >"$out/after/c6-claim.json"
   nuid=$(jq -r .metadata.uid "$out/after/c6-claim.json")
   wait_for 120 'events prepare-result "$nuid"' || true

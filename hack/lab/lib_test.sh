@@ -161,12 +161,36 @@ for f in $'a\nb\n' $'a\nb' $'a\nb\n\n'; do
 done
 
 # relay-new gets relay-1's spec, and its claim relay-1's allocation.
+claim_of() { printf 'get -n ns pod %s -o jsonpath={.status.resourceClaimStatuses[0].resourceClaimName}\nget -n ns resourceclaim -o json claim-%s\n' "$1" "$1"; }
+as=system:serviceaccount
+calls() {
+  echo 'apply -f -'
+  [[ $1 == files ]] || echo 'get pod -n ns relay-1 -o json'
+  echo "--as $as:dra-voip-system:voip-controller create -f $T/out/relay-new.json"
+  claim_of relay-new
+  echo 'get pod -n ns relay-new -o jsonpath={.metadata.uid}'
+  [[ $1 == files ]] || claim_of relay-1
+  echo "auth can-i patch resourceclaims.resource.k8s.io --subresource status -n ns --as $as:default:e2e-allocation-writer"
+  claim_of relay-new
+  echo "--as $as:default:e2e-allocation-writer patch -n ns resourceclaim claim-relay-new --subresource status --type merge --patch-file $T/out/relay-new-patch.json"
+}
+: >"$T/calls"
 take_block ns relay-1 relay-new || fail "take_block returned $?"
-grep -q 'patch -n ns resourceclaim claim-relay-new ' "$T/calls" || fail "take_block patched no claim"
+diff <(calls live) "$T/calls" >&2 || fail "take_block's kubectl calls differ"
 [[ $(jq -c '[.metadata, .spec]' "$T/out/relay-new.json") == '[{"name":"relay-new","namespace":"ns"},{"nodeName":"worker-a"}]' ]] ||
   fail "relay-new.json is $(cat "$T/out/relay-new.json")"
 [[ $(jq -c . "$T/out/relay-new-patch.json") == '{"status":{"allocation":"b-claim-relay-1","reservedFor":[{"resource":"pods","name":"relay-new","uid":"u2"}]}}' ]] ||
   fail "relay-new-patch.json is $(cat "$T/out/relay-new-patch.json")"
+# With the files, neither relay-1 nor its claim is read.
+echo '{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "relay-1", "namespace": "ns"}, "spec": {"nodeName": "worker-b"}}' >"$T/pod.json"
+echo '{"status": {"allocation": "saved"}}' >"$T/claim.json"
+: >"$T/calls"
+take_block ns relay-1 relay-new "$T/pod.json" "$T/claim.json" || fail "take_block with the files returned $?"
+diff <(calls files) "$T/calls" >&2 || fail "take_block's kubectl calls with the files differ"
+[[ $(jq -r '.spec.nodeName' "$T/out/relay-new.json") == worker-b && $(jq -r '.status.allocation' "$T/out/relay-new-patch.json") == saved ]] ||
+  fail "take_block did not take the Pod and claim of the files"
+take_block ns relay-1 relay-new "$T/none" "$T/claim.json" 2>/dev/null && fail "take_block returned 0 without the Pod's file"
+take_block ns relay-1 relay-new "$T/pod.json" "$T/none" 2>/dev/null && fail "take_block returned 0 without the claim's file"
 # A step that fails ends take_block. Its waits try only once here.
 while read -r step; do
   echo "$step" >"$T/failon"
