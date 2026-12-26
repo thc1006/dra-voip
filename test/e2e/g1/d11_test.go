@@ -152,6 +152,12 @@ func TestRebuildBeforeRegister(t *testing.T) {
 			unwritten(r, false)
 			r.Node[1].Data = []byte(`{"path":"other"}`)
 		}, "void"},
+		{"the spec kept, registered before the read-back", func(r *Reset) {
+			unwritten(r, false)
+			r.Node[1].Data = []byte(`{"path":"other"}`)
+			r.Node[3], r.Node[6] = r.Node[6], r.Node[3]
+			r.Node[3].Seq, r.Node[6].Seq = 4, 7
+		}, "fail"},
 		{"the spec written back only by the second process, unseen", func(r *Reset) {
 			restarted(r)
 			for _, i := range []int{1, 3} {
@@ -162,7 +168,7 @@ func TestRebuildBeforeRegister(t *testing.T) {
 					r.Observer[i].Data = bytes.ReplaceAll(r.Observer[i].Data, []byte("claim-c1"), []byte("claim-x"))
 				}
 			}
-		}, "void"},
+		}, "fail"},
 		{"only another claim's spec written back", func(r *Reset) {
 			unwritten(r, false)
 			for i := range r.Node[1:4] {
@@ -196,10 +202,15 @@ func TestRebuildBeforeRegister(t *testing.T) {
 		}, "fail"},
 		{"restarted, a gap in the second process", func(r *Reset) { restarted(r); r.Node = slices.Delete(r.Node, 9, 10) }, "void"},
 		{"restarted before registering", func(r *Reset) { restarted(r); r.Node = slices.Delete(r.Node, 6, 7) }, "void"},
-		{"register first, the observer ready late", func(r *Reset) { registerFirst(r); r.Observer = stamp(r.Observer, 1000) }, "void"},
+		{"register first, the observer ready late", func(r *Reset) { registerFirst(r); r.Observer = stamp(r.Observer, 1000) }, "fail"},
 		{"register first, an overflow", func(r *Reset) {
 			registerFirst(r)
 			r.Observer[4].Data = []byte(`{"mask":["IN_Q_OVERFLOW"]}`)
+		}, "fail"},
+		{"register first, an overflow, an event of the record lost", func(r *Reset) {
+			registerFirst(r)
+			r.Observer[4].Data = []byte(`{"mask":["IN_Q_OVERFLOW"]}`)
+			r.Node = slices.Delete(r.Node, 3, 4)
 		}, "void"},
 		{"the socket first after an overflow", func(r *Reset) {
 			r.Observer[4].Data = []byte(`{"mask":["IN_Q_OVERFLOW"]}`)
@@ -208,7 +219,7 @@ func TestRebuildBeforeRegister(t *testing.T) {
 		{"register first, the observer restarted", func(r *Reset) {
 			registerFirst(r)
 			r.Observer = append(r.Observer, stamp(record("start", `{"pid":301}`), 90)...)
-		}, "void"},
+		}, "fail"},
 	} {
 		r := d11Reset()
 		tc.change(&r)
@@ -391,6 +402,12 @@ func TestJudgeD11(t *testing.T) {
 			r.Observer[6].Data = []byte(`{"mask":["IN_IGNORED"]}`)
 			newClaim(r)
 		}, "INVALID"},
+		{"the observer lost a watch, register first", false, func(r *Reset, _ *Replay, _ *Forcing) {
+			r.Observer[6].Data = []byte(`{"mask":["IN_IGNORED"]}`)
+			registerFirst(r)
+		}, "FAIL"},
+		{"a start the log lacks, register first", false, func(r *Reset, _ *Replay, _ *Forcing) { r.Journal += started(53); registerFirst(r) }, "FAIL"},
+		{"the observer lost a watch", false, func(r *Reset, _ *Replay, _ *Forcing) { r.Observer[6].Data = []byte(`{"mask":["IN_IGNORED"]}`) }, "INVALID"},
 	} {
 		r, p, f := d11Reset(), d11Replay(), d11Forcing()
 		again := stamp(record("prepare-result", `{"claim":"c1","cdiID":"dra.voip/endpoint=claim-c1"}`), 2000)
