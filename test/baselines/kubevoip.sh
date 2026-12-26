@@ -144,11 +144,14 @@ kubevoip_flags() {
 # call is void when one of these three files is missing or empty, when
 # smoke.txt or the log is cut, when smoke.txt has no ok line for the run
 # or a tone, or no failed check though g0run failed, and when the log
-# says that kubelet could not read a container's log.
+# says that kubelet could not read a container's log. It is also void when
+# the only other failed checks say that the evidence cannot be used.
 kubevoip_call() {
   local rc=0 smoke=$1/smoke.txt log=$1-kube-proxy.log void='' legs='^failed rtp (ua-[ab] to relay-1|relay-1 to ua-[ab]): ' lines others uas line
-  # kubeletError of test/e2e/g1/logcut.go.
-  local unread='unable to retrieve container logs for |container status is nil|failed to (try resolving symlinks in path|resolve log path|open log file|tail -?[0-9]+ lines of log file|seek [0-9]+ in log file|read log file|get parse function: unsupported log format:) "'
+  # kubeletError of test/e2e/g1/logcut.go, or a Pod's log that is cut before the next Pod's.
+  local unread='unable to retrieve container logs for |container status is nil|failed to (try resolving symlinks in path|resolve log path|open log file|tail -?[0-9]+ lines of log file|seek [0-9]+ in log file|read log file|get parse function: unsupported log format:) "|.\[pod/'
+  # The checks of unusable in test/e2e/g3/d08.go, and those that could not read the capture.
+  local unusable='^failed ((run|capture [a-z]+|link-stats|rtp link type): |[^:]+: (not judged|capture not read))'
   # g0run refuses a DIR with files, and its smoke.txt would be the last run's.
   [[ ! -e $1 ]] || fail "$1 exists"
   kubevoip_flags
@@ -165,13 +168,22 @@ kubevoip_call() {
     echo "demo: $void" >&2
   fi
   [[ -s $smoke ]] || fail "void: g0run exited $rc and left no $smoke"
+  if [[ -n $(tail -c 1 "$smoke") ]]; then
+    void="$smoke ends inside a line"
+    echo "demo: $void" >&2
+  fi
   lines=$(head -n "$(wc -l <"$smoke")" "$smoke") # without a last line that is cut
-  others=$(grep '^failed ' <<<"$lines" | grep -Ev "$legs" || true)
-  uas=$(grep -Eo "$legs" <<<"$lines" | grep -o 'ua-[ab]' | sort -u | wc -l || true)
+  line=$(grep -Em 1 "$unusable" <<<"$lines" || true)
+  if [[ -n $line ]]; then
+    void="the call's evidence cannot be used: ${line#failed }"
+    echo "demo: $void" >&2
+  fi
+  others=$(grep '^failed ' <<<"$lines" | grep -Ev "$legs|$unusable" || true)
+  uas=$(grep -Ev "$unusable" <<<"$lines" | grep -Eo "$legs" | grep -o 'ua-[ab]' | sort -u | wc -l || true)
   if [[ -n $others ]] || ((uas > 1)); then
     fail "g0run exited $rc and its checks failed beyond one UA's rtp legs; see $smoke"
   fi
-  [[ -z $(tail -c 1 "$smoke") ]] || fail "void: $smoke ends inside a line"
+  [[ -z $line ]] || fail "void: $void"
   for line in run 'ua-a tone' 'ua-b tone'; do
     grep -qx "ok $line" <<<"$lines" || fail "void: $smoke has no ok line for $line"
   done
