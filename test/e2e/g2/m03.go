@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
@@ -34,14 +35,16 @@ import (
 
 // SharedRelay is one of M03's two relays on one worker: its Pod and
 // claim, its block and the block's local address, the processes of its
-// container listed before and after the scans, RTPengine's argv, and why
-// its gate's journal has no ok reply to its offer, if it has none.
+// container listed before and after the scans, why either listing is not
+// one good pass, RTPengine's argv, and why its gate's journal has no ok
+// reply to its offer, if it has none.
 type SharedRelay struct {
 	Pod           corev1.Pod
 	Claim         resourceapi.ResourceClaim
 	Block         v1alpha1.BlockEntry
 	LocalIP       string
 	Before, After []Process
+	Unlisted      []string
 	Argv          []string
 	NoOffer       string
 }
@@ -149,10 +152,11 @@ func SharedPlacement(s Shared) g1.Observation {
 
 // SharedScans judges m03-scan: each scan ran, saw each relay's
 // RTPengine, and with the offers open its media sockets; each relay ran
-// one voip-relay and one RTPengine throughout.
+// one voip-relay and one RTPengine throughout, as two good passes list.
 func SharedScans(s Shared) g1.Observation {
 	var voids []string
 	for _, r := range s.Relays {
+		voids = append(voids, r.Unlisted...)
 		var comms []string
 		for _, c := range r.procs() {
 			comms = append(comms, c)
@@ -294,12 +298,15 @@ func readShared(dir string) (Shared, error) {
 				}
 			}
 		}
-		var err error
-		if r.Before, _, err = readSamples(filepath.Join(dir, "procs-"+name+"-before.txt")); err != nil {
-			return s, err
-		}
-		if r.After, _, err = readSamples(filepath.Join(dir, "procs-"+name+"-after.txt")); err != nil {
-			return s, err
+		for i, ps := range []*[]Process{&r.Before, &r.After} {
+			file := "procs-" + name + []string{"-before.txt", "-after.txt"}[i]
+			var whole time.Time
+			var err error
+			if *ps, whole, err = readSamples(filepath.Join(dir, file)); err != nil {
+				r.Unlisted = append(r.Unlisted, strings.ReplaceAll(err.Error(), dir+"/", ""))
+			} else if whole.IsZero() {
+				r.Unlisted = append(r.Unlisted, file+" does not end with a good pass")
+			}
 		}
 		b, err := os.ReadFile(filepath.Join(dir, "cmdline-"+name))
 		if err != nil {

@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // sharedRun is a run of M03 that holds: relay-1 and relay-2 on worker-a
@@ -321,6 +322,46 @@ func TestM03CutJournal(t *testing.T) {
 		}
 		if obs, err := M03(dir); err != nil || len(obs) < 2 || obs[1].Kind != "m03-scan" || obs[1].Result != "void" {
 			t.Errorf("%s: M03() = %v, %v; want m03-scan void", name, obs, err)
+		}
+	}
+}
+
+// A listing of a relay's processes that is not one good pass voids the
+// run, but a socket of a process that both listings show still fails it.
+func TestM03Listings(t *testing.T) {
+	const pass = "# at 100 rc 0\n"
+	for name, end := range map[string]string{"failed": "# at 100 rc 1\n", "cut": "", "bad line": "100 50\n" + pass, "missing": "-"} {
+		for _, when := range []string{"before", "after"} {
+			for _, shares := range []bool{false, true} {
+				s, want := sharedRun(), runjson.VerdictValue("INVALID")
+				if shares {
+					addSocket(&s, "offers", `udp UNCONN 0 0 10.77.0.31:30009 0.0.0.0:* users:(("rtpengine",pid=11,fd=22))`)
+				}
+				if shares && end != "-" {
+					want = "FAIL"
+				}
+				dir := sharedDir(t, s, "")
+				file := filepath.Join(dir, "procs-relay-1-"+when+".txt")
+				b, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = os.Remove(file); end != "-" {
+					err = os.WriteFile(file, []byte(strings.TrimSuffix(string(b), pass)+end), 0o644)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				obs, err := M03(dir)
+				if err != nil {
+					t.Errorf("%s %s: M03() = %v", name, when, err)
+					continue
+				}
+				r := g1.VariantRun{Observations: obs}
+				if r.Judge(); r.Verdict.Value != want {
+					t.Errorf("%s %s, shares %t: verdict %s %q, want %s", name, when, shares, r.Verdict.Value, r.Verdict.Reasons, want)
+				}
+			}
 		}
 	}
 }
