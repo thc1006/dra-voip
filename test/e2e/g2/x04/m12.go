@@ -37,7 +37,9 @@ import (
 // journal-worker-a-CLAIM.ng.journal is the new relay's journal, and
 // replies.jsonl ngsend's record of the replay. A handover that did not
 // happen on X04's topology, in the order x04-order asks, leaves M12
-// nothing to judge: its precondition is void.
+// nothing to judge: its precondition is void. endpointownerships.json and
+// labcap's capture of worker-a, capture/relay-worker-a.pcap, give what the
+// block's gates sent RTPengine.
 func JudgeM12(dir string) ([]g1.Observation, error) {
 	h, call, err := readHandover(dir)
 	if err != nil {
@@ -70,7 +72,7 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 	}
 	jf, jv := ownCall(records, call)
 	return []g1.Observation{g1.NewObservation("m12-precondition", nil, voids), g1.NewObservation("m12-journal-clean", jf, jv),
-		replaySent(replayed), replayRefused(replayed, old.Old, old.OldEpoch)}, nil
+		replaySent(replayed), replayRefused(replayed, old.Old, old.OldEpoch), backendClean(dir, h.Block, call, old.OldEpoch)}, nil
 }
 
 // replay is a request of relay A that ngsend sent again, and the reply it
