@@ -123,10 +123,12 @@ forbid_port=$port
 # stall SCRIPT NAME PORT SETTINGS RC ERROR: fetch from the server on PORT
 # with SETTINGS fails with RC and ERROR on stderr within 10 s. stderr goes
 # through a pipe: on a busy disk, writing it to a file can take seconds.
+# SECONDS=0 keeps the start of the shell, which can take seconds on a busy
+# host, out of the budget.
 stall() {
   local s=$1 name=$2 rc=0 start=$SECONDS err took
   # shellcheck disable=SC2016 # expanded by the inner bash.
-  err=$(CURL_CA_BUNDLE="$tmp/cert.pem" bash -c 'source "$1" && eval "$3" && fetch "https://127.0.0.1:$2/f" "$4"' \
+  err=$(CURL_CA_BUNDLE="$tmp/cert.pem" bash -c 'source "$1" && eval "$3" && SECONDS=0 && fetch "https://127.0.0.1:$2/f" "$4"' \
     _ "$hack/$s" "$3" "$4" "$tmp/stalled" 2>&1 >/dev/null) || rc=$?
   took=$((SECONDS - start))
   printf '%s\n' "$err" >"$tmp/err"
