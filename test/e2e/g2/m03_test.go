@@ -18,6 +18,7 @@ package g2
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -306,6 +307,15 @@ func sharedDir(t *testing.T, s Shared, unsent, result string) string {
 		}
 		files["cmdline-"+name] = strings.Join(r.Argv, "\x00") + "\x00end\n"
 		offers[name] = map[string]string{"offerID": "m03-offer-" + name, "unsent": unsent}
+		var reply []byte
+		if result != "" {
+			reply = []byte("c1 d6:result" + result + "e")
+		}
+		sent, err := json.Marshal(map[string]any{"name": "offer", "reply": reply})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["ngsend-offer-"+name+".jsonl"] = string(sent)
 	}
 	files["relayepochs.json"], files["endpointownerships.json"] = epochs, v1alpha1.EndpointOwnershipList{Items: []v1alpha1.EndpointOwnership{eo}}
 	files["offers.json"] = offers
@@ -414,6 +424,34 @@ func TestM03SecondRTPengine(t *testing.T) {
 		if string(o.Result) != want {
 			t.Errorf("%s is %s, want %s: %v", o.Kind, o.Result, want, o.Reasons)
 		}
+	}
+}
+
+// The reason of a failure tells an offer that the gate refused from one
+// without a reply.
+func TestM03Refused(t *testing.T) {
+	for result, want := range map[string]string{"error": `the reply was "c1 d6:resulterrore"`, "": "no reply came"} {
+		obs, err := M03(sharedDir(t, sharedRun(), "", result))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(obs[1].Reasons); !strings.Contains(got, want) {
+			t.Errorf("result %q: m03-scan's reasons %s, want %q", result, got, want)
+		}
+	}
+}
+
+func TestM03ReplyNotRead(t *testing.T) {
+	dir := sharedDir(t, sharedRun(), "", "error")
+	if err := os.Truncate(filepath.Join(dir, "ngsend-offer-relay-1.jsonl"), 9); err != nil {
+		t.Fatal(err)
+	}
+	obs, err := M03(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fmt.Sprint(obs[1].Reasons), "the reply was not read: ngsend-offer-relay-1.jsonl"; !strings.Contains(got, want) {
+		t.Errorf("m03-scan's reasons %s, want %q", got, want)
 	}
 }
 
