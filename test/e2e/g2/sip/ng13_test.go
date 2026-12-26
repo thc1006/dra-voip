@@ -240,7 +240,7 @@ func TestNG13(t *testing.T) {
 		t.Errorf("quiet first and last seconds: got %s, ng13-media %q; want ng13-media holds", kinds(obs), obs[2].Reasons)
 	}
 	r.A.SIP = slices.DeleteFunc(slices.Clone(r.A.SIP), func(l SIPLine) bool { return l.Status == 200 && l.CSeq == 1 })
-	if obs, _ := NG13(r); !strings.Contains(fmt.Sprint(obs[0].Reasons), "requirement/ng13-sip: ua-a's sip.log has no final response to its first INVITE") {
+	if obs, _ := NG13(r); !strings.Contains(fmt.Sprint(obs[0].Reasons), "requirement/ng13-sip: ua-a's sip.log has no final response to its first INVITE before an ACK") {
 		t.Errorf("no 200 at ua-a: ng13-sip %s %q, want it void for that", obs[0].Result, obs[0].Reasons)
 	}
 }
@@ -300,6 +300,8 @@ func TestNG13CutLog(t *testing.T) {
 	empty.B.SIP = nil
 	first.B.SIP = whole.B.SIP[:1]
 	replies.B.SIP = whole.B.SIP[1:]
+	late := whole
+	late.A.SIP = slices.Concat(whole.A.SIP[:3], whole.A.SIP[4:5], whole.A.SIP[3:4], whole.A.SIP[5:])
 	for _, c := range []struct {
 		name string
 		run  Run
@@ -308,12 +310,13 @@ func TestNG13CutLog(t *testing.T) {
 		{"whole logs", whole, "holds []"},
 		{"ua-a's log without its BYE", byeLost(whole, "ua-a"), "void [observation-requirement/ng13-sip: ua-a's sip.log has no BYE]"},
 		{"ua-b's log without its BYE", byeLost(whole, "ua-b"), "void [observation-requirement/ng13-sip: ua-b's sip.log has no BYE]"},
+		{"ua-a's log with its 200 after the ACK", late, "void [observation-requirement/ng13-sip: ua-a's sip.log has no final response to its first INVITE before an ACK]"},
 		{"ua-a's log without re-INVITE 2", broken, "void [observation-requirement/ng13-sip: ua-a/out/sip.log: line 6]"},
 		{"ua-a's log up to re-INVITE 2's 488", short, "void [observation-requirement/ng13-sip: ua-a's sip.log has no BYE]"},
 		{"that and re-INVITE 2 at ua-b", odd, "fail [acceptance-limit/ng13-sip: re-INVITE 2 reached ua-b observation-requirement/ng13-sip: ua-a's sip.log has no BYE]"},
 		{"ua-b exited with 1", failed, `void [observation-requirement/ng13-sip: ua-b's sipua exited with "1", want 0]`},
 		{"an empty log of ua-b", empty, "void [observation-requirement/ng13-sip: ua-b's sip.log has no INVITE observation-requirement/ng13-sip: ua-b's sip.log has no BYE]"},
-		{"only the first line of ua-b's log", first, "void [observation-requirement/ng13-sip: ua-b's sip.log has no BYE observation-requirement/ng13-sip: ua-b's sip.log has no final response to its first INVITE]"},
+		{"only the first line of ua-b's log", first, "void [observation-requirement/ng13-sip: ua-b's sip.log has no BYE observation-requirement/ng13-sip: ua-b's sip.log has no final response to its first INVITE before an ACK]"},
 		{"ua-b's log without its first line", replies, "void [observation-requirement/ng13-sip: ua-b's sip.log has no INVITE]"},
 	} {
 		obs, _ := NG13(c.run)
@@ -376,7 +379,7 @@ func TestNG13Unread(t *testing.T) {
 	behind.A.Exit, behind.Clock = "1", 20*time.Millisecond
 	behind.A.SIP = []SIPLine{{At: r.A.SIP[2].At.Add(ng13Length - 20*time.Millisecond), Sent: true, CSeq: 4, Method: "BYE"}}
 	early := r
-	early.A.SIP = r.A.SIP[:4]
+	early.A.SIP, early.Bridge = r.A.SIP[:4], nolog.Bridge
 	// answer2 has the capture show start as the answer to re-INVITE 2.
 	answer2 := func(start string) func(r *Run) {
 		return func(r *Run) {
@@ -389,7 +392,45 @@ func TestNG13Unread(t *testing.T) {
 			}
 		}
 	}
+	// copied has the 200 in ua-a's sip.log only as a copy after the ACK.
+	copied := func(r *Run) {
+		a, _ := ng13Logs(t)
+		ok := a[3]
+		ok.At = ok.At.Add(3 * time.Second)
+		a[4].Missing, ok.Missing = 1, 1
+		r.A.SIP = slices.Concat(a[:3], a[4:5], []SIPLine{ok}, a[5:])
+	}
+	// copies has the 200 and its ACK only as they came again 3 s later.
+	copies := func(r *Run) {
+		a, _ := ng13Logs(t)
+		a[3].At, a[4].At = a[3].At.Add(3*time.Second), a[4].At.Add(3*time.Second)
+		a[3].Missing, a[4].Missing = 2, 2
+		r.A.SIP = a
+	}
 	lose := func(r *Run) { r.BridgeStats.FragmentsDropped = 1 }
+	// onlyCopies has a lossy capture show the 200 to ua-a and its ACK when
+	// ua-a's sip.log does.
+	onlyCopies := func(r *Run) {
+		lose(r)
+		r.Bridge = slices.Clone(r.Bridge)
+		i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool {
+			return u.Dst == uaASIP && bytes.HasPrefix(u.Payload, []byte("SIP/2.0 200 OK"))
+		})
+		j := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return u.Src == uaASIP && bytes.HasPrefix(u.Payload, []byte("ACK ")) })
+		r.Bridge[i].At, r.Bridge[j].At = r.A.SIP[3].At, r.A.SIP[4].At
+	}
+	// resent has ua-a exit with 1 and get only a copy of the 200, 0.6 s
+	// late, and both BYEs come 0.3 s too early.
+	resent := func(r *Run) {
+		a, b := ng13Logs(t)
+		a[3].At, a[4].At = a[3].At.Add(600*time.Millisecond), a[4].At.Add(600*time.Millisecond)
+		r.A.Exit, r.A.SIP, r.B.SIP, r.Unread = "1", a, b, nil
+		*r = byeAfter(answeredAt(*r, a[3].At), ng13Length-300*time.Millisecond)
+		for _, ls := range [][]SIPLine{a, b} {
+			i := slices.IndexFunc(ls, func(l SIPLine) bool { return l.Method == "BYE" })
+			ls[i].At = a[3].At.Add(ng13Length - 300*time.Millisecond)
+		}
+	}
 	// only481 replaces the BYE and its answers between ua-a and Kamailio by a
 	// 481 to ua-a.
 	only481 := func(r *Run) {
@@ -596,11 +637,90 @@ func TestNG13Unread(t *testing.T) {
 		{"no sip.log of ua-a, a query", nolog, query, "void fail holds holds"},
 		{"no sip.log of ua-a, a 500 to re-INVITE 2 captured", nolog, answer2("SIP/2.0 500 Server Internal Error"), "fail holds holds holds"},
 		{"no sip.log of ua-a, the reason for re-INVITE 3 to 2 captured", nolog, answer2("SIP/2.0 488 Outside Profile"), "fail holds holds holds"},
+		{"no sip.log of ua-a and no 200 captured, the same", without(nolog, "SIP/2.0 200 OK"), answer2("SIP/2.0 488 Outside Profile"), "fail holds void holds"},
 		{"ua-a's sip.log cut after the 200, the same", early, answer2("SIP/2.0 488 Outside Profile"), "fail holds holds holds"},
 		{"a whole sip.log of ua-a, the same", r, answer2("SIP/2.0 488 Outside Profile"), "holds holds holds holds"},
 		{"a whole sip.log of ua-a without a 488 that the capture has", r, func(r *Run) {
 			r.A.SIP = slices.DeleteFunc(slices.Clone(r.A.SIP), func(l SIPLine) bool { return l.Status == 488 && l.CSeq == 2 })
 		}, "fail holds holds holds"},
+		{"only a copy of the 200, 3 s later, in ua-a's broken sip.log", nolog, copied, "void holds holds holds"},
+		{"only a copy of the 200 and its ACK, 3 s later", nolog, copies, "void holds holds holds"},
+		{"the same, no capture", unread(nolog), func(r *Run) {
+			copies(r)
+			r.Unread["ua-a/out/sip.log"] = "line 4: broken"
+		}, "void void void void"},
+		{"the same, the capture lossy and with only the copies too", nolog, func(r *Run) {
+			copies(r)
+			onlyCopies(r)
+		}, "void void void holds"},
+		{"only the capture has a copy, 500 ms later, and ua-b's clock is 20 ms ahead", nolog, func(r *Run) {
+			a, b := ng13Logs(t)
+			for i := range b {
+				b[i].At = b[i].At.Add(20 * time.Millisecond)
+			}
+			i := slices.IndexFunc(b, func(l SIPLine) bool { return l.Status == 200 })
+			b[i].At, b[i+1].At = a[3].At.Add(19*time.Millisecond), a[3].At.Add(521*time.Millisecond)
+			a[3].At, a[4].At = a[3].At.Add(500*time.Millisecond), a[4].At.Add(500*time.Millisecond)
+			r.A.SIP, r.B.SIP, r.Clock = a, b, 20*time.Millisecond
+			onlyCopies(r)
+			r.A.SIP = slices.Delete(a, 3, 4)
+		}, "void void void holds"},
+		{"ua-b's timer's copy of the 200, 502 ms later, and its ACK, no capture", unread(nolog), func(r *Run) {
+			a, b := ng13Logs(t)
+			late := b[slices.IndexFunc(b, func(l SIPLine) bool { return l.Status == 200 })].At.Add(502 * time.Millisecond)
+			a[3].At, a[4].At = late, late.Add(time.Millisecond)
+			r.A.SIP, r.Clock, a[3].Missing = a, 20*time.Millisecond, 2
+			r.Unread["ua-a/out/sip.log"] = "line 4: 2 lines lost"
+		}, "void void void void"},
+		{"ua-a exited with 1, ua-b's first 200 lost, BYEs 0.3 s too early", nolog, resent, "fail holds holds holds"},
+		{"the same, two lines of ua-a's sip.log lost above the 200 it got", nolog, func(r *Run) {
+			resent(r)
+			r.A.SIP[3].Missing = 2
+			r.Unread = map[string]string{"ua-a/out/sip.log": "line 3: 2 lines lost"}
+		}, "fail holds holds holds"},
+		{"two lines of ua-a's sip.log lost above the first 200, a BYE 20 ms too early, no capture", unread(r), func(r *Run) {
+			r.A.SIP, _ = ng13Logs(t)
+			r.A.SIP[3].Missing = 2
+			i := slices.IndexFunc(r.A.SIP, func(l SIPLine) bool { return l.Method == "BYE" })
+			r.A.SIP[i].At = r.A.SIP[3].At.Add(ng13Length - 20*time.Millisecond)
+			r.Unread["ua-a/out/sip.log"] = "line 3: 2 lines lost"
+		}, "fail void void void"},
+		{"ua-a exited with 1, a BYE after 29 s, clocks 2 s apart, no capture", unread(r), func(r *Run) {
+			r.A.SIP, _ = ng13Logs(t)
+			i := slices.IndexFunc(r.A.SIP, func(l SIPLine) bool { return l.Method == "BYE" })
+			r.A.SIP[i].At = r.A.SIP[3].At.Add(ng13Length - time.Second)
+			r.A.Exit, r.Clock = "1", 2*time.Second
+		}, "fail void void void"},
+		{"two lines of ua-a's sip.log lost after the 200, a BYE after 29 s, clocks a day apart, no capture", unread(r), func(r *Run) {
+			r.A.SIP, _ = ng13Logs(t)
+			i := slices.IndexFunc(r.A.SIP, func(l SIPLine) bool { return l.Method == "BYE" })
+			r.A.SIP[i].At = r.A.SIP[3].At.Add(ng13Length - time.Second)
+			r.A.SIP[i].Missing, r.Clock = 2, 24*time.Hour
+			r.Unread["ua-a/out/sip.log"] = "line 9: 2 lines lost"
+		}, "fail void void void"},
+		{"ua-b's first 200 lost, one line of ua-a's sip.log broken above the 200 it got, BYEs 0.3 s too early, no capture", nolog, func(r *Run) {
+			resent(r)
+			*r = unread(*r)
+			r.A.SIP[3].Missing = 1
+			r.Unread["ua-a/out/sip.log"] = "line 3: broken"
+		}, "fail void void void"},
+		{"a broken sip.log of ua-a with the 200, a BYE 10 ms too early for clocks 50 ms apart", nolog, func(r *Run) {
+			r.Clock = 50 * time.Millisecond
+			r.A.SIP, _ = ng13Logs(t)
+			r.A.SIP[3].Missing = 2
+			i := slices.IndexFunc(r.A.SIP, func(l SIPLine) bool { return l.Method == "BYE" })
+			r.A.SIP[i].At = r.A.SIP[3].At.Add(ng13Length - 60*time.Millisecond)
+		}, "fail holds holds holds"},
+		{"a copy of the 200 after the ACK, a 500 to re-INVITE 2, no capture", unread(nolog), func(r *Run) {
+			copied(r)
+			i := slices.IndexFunc(r.A.SIP, func(l SIPLine) bool { return l.Status == 488 })
+			r.A.SIP[i].Start, r.A.SIP[i].Status = "SIP/2.0 500 Server Internal Error", 500
+		}, "fail void void void"},
+		{"only a copy of the 200 in ua-a's readable sip.log, a BYE after 5 s, no capture", unread(r), func(r *Run) {
+			copied(r)
+			i := slices.IndexFunc(r.A.SIP, func(l SIPLine) bool { return l.Method == "BYE" })
+			r.A.SIP[i].At = r.A.SIP[0].At.Add(5 * time.Second)
+		}, "fail void void void"},
 		{"no sip.log of ua-a, no capture", unread(nolog), nil, "void void void void"},
 		{"the same, clocks 20 ms apart", skewed, nil, "void void void void"},
 		{"no sip.log of ua-a, no RelayEpoch", nolog, func(r *Run) { r.Epochs = nil }, "void holds holds fail"},
@@ -613,7 +733,7 @@ func TestNG13Unread(t *testing.T) {
 			t.Errorf("%s: NG13 %s, want %s: %q", tc.name, got, tc.want, obs)
 		}
 	}
-	const no200 = "neither ua-a's sip.log nor the bridge capture has a 200 to its INVITE"
+	const no200 = "neither ua-a's sip.log nor the bridge capture has the first 200 to its INVITE"
 	quietB(&neither)
 	obs, _ := NG13(neither)
 	if !strings.Contains(fmt.Sprint(obs[2].Reasons), no200) {
