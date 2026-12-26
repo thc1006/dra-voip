@@ -123,9 +123,10 @@ snapshot() {
     "\([$d[] | select((.taints // []) | length > 0)] | length) tainted"' "$f" >>"$out/summary/summary.txt"
 }
 
-# node_logs writes the log of each dra-voip-node Pod, and the event lines
-# in it, to OUT_DIR/summary, named by the Pod's node, and the logs of the
-# containers that ended before a restart to OUT_DIR/previous.
+# node_logs writes the log of each dra-voip-node Pod, the event lines in
+# it, and the Pod read after it, to OUT_DIR/summary, named by the Pod's
+# node, and the logs of the containers that ended before a restart to
+# OUT_DIR/previous.
 node_logs() {
   local pods pod node f
   pods=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
@@ -133,6 +134,7 @@ node_logs() {
   while read -r pod node; do
     f=node-$node
     "${kubectl[@]}" logs -n dra-voip-system "$pod" --all-containers >"$out/summary/$f.log"
+    "${kubectl[@]}" get pod -n dra-voip-system "$pod" -o json >"$out/summary/$f-pod.json"
     sed -n 's/^dravoip-event //p' "$out/summary/$f.log" >"$out/summary/$f-events.jsonl"
     echo "$f.log: dra-voip-node's log on $node, $(wc -l <"$out/summary/$f.log") lines" >>"$out/summary/summary.txt"
     jq -rs --arg f "$f-events.jsonl" '"\($f): its \(length) events: " +

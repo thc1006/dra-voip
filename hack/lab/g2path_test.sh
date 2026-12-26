@@ -160,6 +160,7 @@ kubectl)
       echo "dravoip-event {\"kind\": \"block-state\", \"data\": {\"block\": \"b0\", \"from\": \"${m%:*}\", \"to\": \"${m#*:}\"}}"
     done ;;
   *"range .items"*) echo "node-a worker-a" ;;
+  *"get pod -n dra-voip-system node-a -o json"*) echo '{"metadata": {"name": "node-a"}}' ;;
   *"get pods -n kamailio -l app.kubernetes.io/name=kamailio -o json"*)
     jq -n --argjson n "${FAKE_KAMAILIO_PODS:-1}" '{items: [range($n) | {metadata: {name: "kamailio-\(.)"}}]}' ;;
   *"get blockquarantines -o json"*) echo '{"items": [{"spec": {"node": "worker-a", "block": "b0", "reason": "UnplannedEnd"}}]}' ;;
@@ -214,6 +215,7 @@ done
 grep -q 'Confirmed peer address' "$T/ok/summary/relay-relay-1-end.log" || fail "relay-1's log after its end: $(cat "$T/ok/summary/relay-relay-1-end.log")"
 [[ $(cat "$T/ok/summary/kamailio-executor-events.jsonl") == '{"kind": "fence-ack"}' ]] ||
   fail "executor events: $(cat "$T/ok/summary/kamailio-executor-events.jsonl")"
+[[ $(jq -r .metadata.name "$T/ok/summary/node-worker-a-pod.json") == node-a ]] || fail "dra-voip-node's Pod on worker-a: $(cat "$T/ok/summary/node-worker-a-pod.json")"
 # Each worker's state.db, after the last API read, with kubelet and then
 # dra-voip-node stopped, and the VM's SHA-256 read after the copy.
 for ip in 10.78.0.11 10.78.0.12; do

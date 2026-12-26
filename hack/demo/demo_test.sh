@@ -186,6 +186,7 @@ case "$3 $4" in
       printf "%s\n" "node-a $c-worker" "node-b $c-worker2"
     fi
     ;;
+  "get pod") echo "{\"metadata\": {\"name\": \"$7\"}}" ;;
   "get endpointownerships") echo "{\"items\": [{\"spec\": {\"blocks\": [{\"name\": \"d2\"},
     {\"name\": \"d1\", \"mediaFirst\": 2722, \"mediaLast\": 3141, \"gateIngress\": {\"port\": 16997}}]}}]}" ;;
   # Each read is newer than the one before: the RelayEpoch is e<reads>.
@@ -273,6 +274,7 @@ check "demo says what each snapshot shows" test "$(head -n 4 "$tmp/out/summary/s
 for pod in a:worker b:worker2; do
   node=${pod#*:}
   check "demo keeps dra-voip-node's log on $node" logged kubectl "logs -n dra-voip-system node-${pod%:*} --all-containers"
+  check "demo keeps the Pod of dra-voip-node on $node" test "$(jq -r .metadata.name "$tmp/out/summary/node-dravoip-g1-demo-$node-pod.json")" = "node-${pod%:*}"
   check "demo keeps dra-voip-node's events on $node" test "$(jq -s -c 'map(.seq)' "$tmp/out/summary/node-dravoip-g1-demo-$node-events.jsonl")" == "[1,2,3]"
 done
 check "demo says what each node's log shows" test "$(tail -n 6 "$tmp/out/summary/summary.txt" | head -n 4)" == "$(printf '%s\n' \
