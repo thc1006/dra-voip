@@ -19,12 +19,17 @@ limitations under the License.
 package g1
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/test/e2e/kind"
 )
@@ -48,10 +53,14 @@ case "$*" in
   fi
   cat "$d/log" ;;
 *"get -o json -n dra-voip-system pod node-a") cat "$d/again" ;;
+*"get -o json -n dra-voip-system daemonset dra-voip-node")
+  [ ! -e "$d/no-daemonset" ] || exit 1
+  echo '{"metadata": {"annotations": {"deprecated.daemonset.template.generation": "2"}}}' ;;
 *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 `
-	logsPod = `{"metadata": {"namespace": "dra-voip-system", "name": "node-a", "labels": {"app.kubernetes.io/name": "dra-voip-node"}},
+	logsPod = `{"metadata": {"namespace": "dra-voip-system", "name": "node-a", "uid": "u1",
+"labels": {"app.kubernetes.io/name": "dra-voip-node", "pod-template-generation": "2"}},
 "spec": {"nodeName": "a"}, "status": {"containerStatuses": [{"name": "node", "restartCount": %d, "state": {"running": {}}}]}}`
 	logsPrevious = `dravoip-event {"seq":1,"process":"p1"}` + "\n"
 	logsLog      = `dravoip-event {"seq":1,"process":"p2"}` + "\n"
@@ -83,16 +92,20 @@ func TestLogs(t *testing.T) {
 		name, pod, previous, log, again string
 		processes                       string // of the record's events
 		lost                            string
+		first                           types.UID // the first Pod seen, u1 without one
 	}{
-		{"no restart", first, "", logsLog, first, "p2", ""},
-		{"a restart before", second, logsPrevious, logsLog, second, "p1 p2", ""},
-		{"killed while it wrote, then a restart", second, logsPrevious + "dravoip-ev", logsLog, second, "p2", "restarted 1 times, and 0 logs"},
-		{"killed while it wrote", first, "", logsLog + "dravoip-ev", first, "p2", "without a newline"},
-		{"a restart during the read", first, "", logsLog, second, "p2", "restarted 1 times, and 0 logs"},
-		{"the Pod gone after the read", first, "", logsLog, "", "p2", "was not read again"},
-		{"a log that kubelet read in part", first, "", logsLog + "failed to open log file", first, "p2", "without a newline"},
+		{"no restart", first, "", logsLog, first, "p2", "", ""},
+		{"a restart before", second, logsPrevious, logsLog, second, "p1 p2", "", ""},
+		{"killed while it wrote, then a restart", second, logsPrevious + "dravoip-ev", logsLog, second, "p2", "restarted 1 times, and 0 logs", ""},
+		{"killed while it wrote", first, "", logsLog + "dravoip-ev", first, "p2", "without a newline", ""},
+		{"a restart during the read", first, "", logsLog, second, "p2", "restarted 1 times, and 0 logs", ""},
+		{"the Pod gone after the read", first, "", logsLog, "", "p2", "was not read again", ""},
+		{"a log that kubelet read in part", first, "", logsLog + "failed to open log file", first, "p2", "without a newline", ""},
+		{"another Pod at first", first, "", logsLog, first, "p2", "the Pod u0 of dra-voip-node on a is gone", "u0"},
 	} {
 		k, _ := logsRun(t, map[string]string{"pod": tc.pod, "previous": tc.previous, "log": tc.log, "again": tc.again})
+		k.first.see(corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: cmp.Or(tc.first, "u1"), Labels: map[string]string{"pod-template-generation": "2"}},
+			Spec: corev1.PodSpec{NodeName: "a"}})
 		var processes []string
 		for _, e := range k.logs()["a"] {
 			processes = append(processes, e.Process)
@@ -121,6 +134,7 @@ func TestLogsUnread(t *testing.T) {
 	}{
 		{"previous-logs.sh fails", "no-pods", "the logs of ended containers"},
 		{"kubectl logs fails after a part", "fails", "no log of container node of Pod node-a was read"},
+		{"the DaemonSet not read", "no-daemonset", "DaemonSet dra-voip-node was not read"},
 	} {
 		k, _ := logsRun(t, map[string]string{"pod": pod, "log": logsLog, "again": pod, tc.fault: ""})
 		k.logs()
