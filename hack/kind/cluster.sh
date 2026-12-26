@@ -156,6 +156,12 @@ config() {
 stop_create() {
   if [[ -n $child ]]; then
     kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
+    # The step's programs get 5 s to end; a hung exec can ignore TERM.
+    for _ in {1..50}; do
+      kill -0 -- "-$child" 2>/dev/null || break
+      sleep 0.1 7>&- 8>&-
+    done
+    kill -KILL -- "-$child" 2>/dev/null || true
     wait "$child" || true
   fi
   echo "cluster.sh: creating $cname stopped; deleting it" >&2
