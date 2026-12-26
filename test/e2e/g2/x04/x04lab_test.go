@@ -657,7 +657,7 @@ samples_stop() { echo "samples_stop $*" >>"$calls"; }
 			calls, out, ok := driver(t, stubs+"steps=(0 1 2 replay 20); row_1; row_2; row_replay", tc.env)
 			exit, _ := os.ReadFile(filepath.Join(out, "replay.exit"))
 			want := []string{"get endpointownerships -o json",
-				"exec tcpdump -i any -U -Z root -w /var/tmp/x04-ng.pcap \"udp and dst host 10.77.0.11 and (dst port 2000 or ip[6:2] & 0x1fff != 0)\"\n",
+				"exec tcpdump -i any --immediate-mode -B 16384 -U -Z root -w /var/tmp/x04-ng.pcap \"udp and dst host 10.77.0.11 and (dst port 2000 or ip[6:2] & 0x1fff != 0)\"\n",
 				"x04 guard u-relay-a ea", "ua_start a-caller", "sleep 5\n", "samples_stop cp ng-capture.txt", "node_put cp ", "/bin/ngsend /var/tmp/x04-ngsend\n",
 				"node_sh cp: /var/tmp/x04-ngsend -ng 10.77.0.11:2000 -replay /var/tmp/x04-ng.pcap -claim u-relay-a -epoch ea\n", "sleep 10\n"}
 			said, _ := os.ReadFile(filepath.Join(out, "replay.stderr"))
