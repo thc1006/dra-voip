@@ -16,7 +16,7 @@
 
 # g2stage.sh makes the stage that hack/lab/g2path.sh, d11.sh and the G3
 # runner's g3.sh take, from HEAD of the clone it is run in, which must
-# have no changes.
+# have no changes and keep its HEAD until the stage is made.
 #
 #   g2stage.sh [-check] STAGE
 #
@@ -34,8 +34,9 @@
 # SHA256SUMS, written last, lists every other file. A formal stage comes
 # from a clone whose .git is a directory; -check also takes a git
 # worktree, where Go records the commit in a binary too.
-# Exit status: 0 when the stage is made, 1 when a step failed, 2 for a
-# usage error or a tree it does not take.
+# Exit status: 0 when the stage is made, 2 for a usage error or a tree it
+# does not take, and that of the failed step when one fails, which is 2
+# too for make.
 set -o errexit -o nounset -o pipefail
 
 check=
@@ -46,6 +47,7 @@ check=
 }
 S=$(realpath -m "$1")
 cd "$(git rev-parse --show-toplevel)"
+commit=$(git rev-parse HEAD)
 changes=$(git status --porcelain)
 if [[ -n $changes ]]; then
   echo "g2stage.sh: the tree has changes" >&2
@@ -96,6 +98,12 @@ CGO_ENABLED=0 go build -trimpath -o "$S/bin/" ./hack/demo/manifests ./hack/kind/
 cp test/e2e/g1/cmd/observer/dra-voip-observer.service "$S/bin/"
 cp -r deployments/helm/dra-voip "$S/chart"
 cp hack/lab/g2path.sh hack/lab/lib.sh hack/lab/relayident.sh hack/lab/d11.sh test/e2e/g2/gatefault-hold.sh test/e2e/g2/m04/m04lab.sh "$S/"
-git rev-parse HEAD >"$S/commit"
+now=$(git rev-parse HEAD)
+if [[ $now != "$commit" ]]; then
+  echo "g2stage.sh: HEAD moved from $commit to $now in the build" >&2
+  rm -rf "$S"
+  exit 2
+fi
+echo "$commit" >"$S/commit"
 sums=$(cd "$S" && find . -type f -printf '%P\0' | sort -z | xargs -0 sha256sum)
 echo "$sums" >"$S/SHA256SUMS"

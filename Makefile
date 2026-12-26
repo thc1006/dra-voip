@@ -277,7 +277,7 @@ clockprobe:
 # variables, empty. A short or SHA-1 commit is refused, not padded.
 LAB_COMMIT = $(shell git rev-parse --verify 'HEAD^{commit}')
 LAB_FORMAT = $(shell git rev-parse --show-object-format)
-LAB_DIRTY = $(if $(shell git status --porcelain),true,false)
+LAB_DIRTY = $(if $(shell git status --porcelain),true,false)$(if $(filter-out 0,$(.SHELLSTATUS)),$(error lab-tools: git status failed))
 LAB_DESCRIBE = $(shell git describe --always --dirty)
 LAB_LDFLAGS = -X github.com/thc1006/dra-voip/test/media/labctl.commit=$(LAB_COMMIT) \
 	-X github.com/thc1006/dra-voip/test/media/labctl.dirty=$(LAB_DIRTY) \
