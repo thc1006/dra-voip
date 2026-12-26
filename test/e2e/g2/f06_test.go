@@ -79,7 +79,17 @@ func TestExec(t *testing.T) {
 		setup, refused, noRestart runjson.JudgmentResult
 	}{
 		{"as it should", func(*Exec) {}, "holds", "holds", "holds"},
-		{"exec in another container", func(e *Exec) { e.ExecContainer = "c9" }, "void", "holds", "holds"},
+		{"exec in another container", func(e *Exec) { e.ExecContainer = "c9" }, "void", "holds", "void"},
+		{"relay-1 replaced before the exec", func(e *Exec) {
+			e.ExecContainer, e.Record, e.Quarantines = "c9", e.Record[:1], nil
+		}, "void", "holds", "void"},
+		{"relay-1 without a container ID yet, never quarantined", func(e *Exec) {
+			e.Before.Status.ContainerStatuses, e.Record, e.Quarantines = nil, e.Record[:1], nil
+		}, "void", "holds", "fail"},
+		{"out of Quarantined, exec in another container", func(e *Exec) {
+			e.ExecContainer = "c9"
+			add(e, "block-state", `{"block":"b1","from":"Quarantined","to":"Cleaning"}`)
+		}, "void", "holds", "fail"},
 		{"no exec container", func(e *Exec) { e.ExecContainer = "" }, "void", "holds", "holds"},
 		{"killed process gone", func(e *Exec) { e.Alive = false }, "holds", "holds", "void"},
 		{"ended by plan before the kill", func(e *Exec) { planned(e) }, "holds", "holds", "void"},
@@ -125,6 +135,9 @@ func TestExec(t *testing.T) {
 		{"record cut before Quarantined", func(e *Exec) { e.Record, e.Cut = e.Record[:1], "cut" }, "holds", "holds", "void"},
 		{"record cut after Quarantined", func(e *Exec) { e.Cut = "cut" }, "holds", "holds", "void"},
 		{"relay-1 not Ready", func(e *Exec) { e.Before.Status.Conditions = nil }, "void", "holds", "holds"},
+		{"second voip-relay past its bind, relay-1 not Ready", func(e *Exec) {
+			e.Before.Status.Conditions, e.ExecRC, e.ExecOutput = nil, 124, ""
+		}, "void", "fail", "holds"},
 		{"second voip-relay exited 0", func(e *Exec) { e.ExecRC, e.ExecOutput = 0, "" }, "holds", "fail", "holds"},
 		{"still running at the timeout", func(e *Exec) { e.ExecRC, e.ExecOutput = 124, "" }, "holds", "fail", "holds"},
 		{"ready socket in use", func(e *Exec) {
@@ -230,18 +243,18 @@ func TestF06(t *testing.T) {
 		files         map[string]any
 		want          []string
 	}{
-		{"exec holds", "exec", execFiles(t, execRun()), []string{"f06-precondition holds", "f06-exec-refused holds", "f06-no-child-restart holds"}},
+		{"exec holds", "exec", execFiles(t, execRun()), []string{"f06-steps holds", "f06-exec-refused holds", "f06-no-child-restart holds"}},
 		{"exec, rtpengine in the kill's tick", "exec", func() map[string]any {
 			e := execRun()
 			e.Samples = append(e.Samples, Process{41, e.KillTicks, "rtpengine"})
 			return execFiles(t, e)
-		}(), []string{"f06-precondition holds", "f06-exec-refused holds", "f06-no-child-restart fail"}},
+		}(), []string{"f06-steps holds", "f06-exec-refused holds", "f06-no-child-restart fail"}},
 		{"exec, child restarted in a container that runs on", "exec", func() map[string]any {
 			e := execRun()
 			e.After, e.Record, e.Quarantines = e.Before, e.Record[:1], nil
 			e.Samples = append(e.Samples, Process{41, e.KillTicks + 1, "rtpengine"})
 			return execFiles(t, e)
-		}(), []string{"f06-precondition holds", "f06-exec-refused holds", "f06-no-child-restart fail"}},
+		}(), []string{"f06-steps holds", "f06-exec-refused holds", "f06-no-child-restart fail"}},
 		{"exec, container runs on", "exec", func() map[string]any {
 			e := execRun()
 			runsOn(&e)
@@ -249,17 +262,17 @@ func TestF06(t *testing.T) {
 			at := e.ListedAt.UnixNano()
 			files["samples-relay-1.tsv"] = fmt.Sprintf("%s%d 30 90 voip-relay\n# at %d rc 0\n", samplesFile(e.Samples, e.SampledUntil), at, at)
 			return files
-		}(), []string{"f06-precondition holds", "f06-exec-refused holds", "f06-no-child-restart fail"}},
+		}(), []string{"f06-steps holds", "f06-exec-refused holds", "f06-no-child-restart fail"}},
 		{"exec, container gone, not yet in the API", "exec", func() map[string]any {
 			e := execRun()
 			runsOn(&e)
 			return execFiles(t, e)
-		}(), []string{"f06-precondition holds", "f06-exec-refused holds", "f06-no-child-restart void"}},
+		}(), []string{"f06-steps holds", "f06-exec-refused holds", "f06-no-child-restart void"}},
 		{"exec could not start", "exec", func() map[string]any {
 			e := execRun()
 			e.ExecRC, e.ExecOutput = 125, "Error: no container"
 			return execFiles(t, e)
-		}(), []string{"f06-precondition holds", "f06-exec-refused void", "f06-no-child-restart holds"}},
+		}(), []string{"f06-steps holds", "f06-exec-refused void", "f06-no-child-restart holds"}},
 		{"second start", "second-start", secondStartFiles(t, setup(), secondStart()),
 			[]string{"f06-precondition holds", "f06-new-process-unauthorized holds"}},
 	} {
@@ -286,10 +299,12 @@ func TestF06MissingFile(t *testing.T) {
 	}
 }
 
-// What the exec did fails the run whatever came of the kill and of the
-// files after it.
+// What the exec and the kill did fails the run whatever came of the setup
+// and of the files after them.
 func TestF06Hidden(t *testing.T) {
 	ranOn := func(e *Exec) { e.ExecRC, e.ExecOutput = 124, "" }
+	notReady := func(e *Exec) { e.Before.Status.Conditions = nil }
+	elsewhere := func(e *Exec) { e.ExecContainer = "c9" }
 	const samples, record = "samples-relay-1.tsv", "node-end.log"
 	for _, tc := range []struct {
 		name   string
@@ -299,6 +314,17 @@ func TestF06Hidden(t *testing.T) {
 		want   runjson.VerdictValue
 	}{
 		{"as it should", func(*Exec) {}, "", "", "PASS"},
+		{"relay-1 not Ready", notReady, "", "", "INVALID"},
+		{"exec in another container", elsewhere, "", "", "INVALID"},
+		{"the second voip-relay ran on, exec in another container", func(e *Exec) { ranOn(e); elsewhere(e) }, "", "", "FAIL"},
+		{"second rtpengine before the kill, relay-1 not Ready", func(e *Exec) {
+			notReady(e)
+			e.Samples = append(e.Samples, Process{41, 99, "rtpengine"})
+		}, "", "", "FAIL"},
+		{"rtpengine started after the kill, relay-1 not Ready", func(e *Exec) {
+			notReady(e)
+			e.Samples = append(e.Samples, Process{50, 5001, "rtpengine"})
+		}, "", "", "FAIL"},
 		{"no samples", func(*Exec) {}, samples, "", "INVALID"},
 		{"cut samples", func(*Exec) {}, samples, "399 4", "INVALID"},
 		{"container still running, cut samples", runsOn, samples, "399000000000 40 100 rtpengine\n399 4", "FAIL"},

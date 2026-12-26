@@ -63,17 +63,22 @@ type Exec struct {
 	Cut, NoSamples string
 }
 
-// ExecSetup judges f06-precondition: relay-1 was Ready, and the exec ran
-// in its relay container. It only voids.
+// inRelay1 reports whether the exec ran in relay-1's relay container.
+func (e Exec) inRelay1() bool {
+	return strings.HasSuffix(relayStatus(e.Before).ContainerID, "://"+e.ExecContainer)
+}
+
+// ExecSetup judges f06-steps: relay-1 was Ready, and the exec ran in its
+// relay container. It only voids, and hides no failure of the other two.
 func ExecSetup(e Exec) g1.Observation {
 	var voids []string
 	if !podReady(e.Before) {
 		voids = append(voids, "relay-1 was not Ready before the faults")
 	}
-	if id := relayStatus(e.Before).ContainerID; !strings.HasSuffix(id, "://"+e.ExecContainer) {
-		voids = append(voids, fmt.Sprintf("the exec ran in container %q, not in relay-1's relay container %q", e.ExecContainer, id))
+	if !e.inRelay1() {
+		voids = append(voids, fmt.Sprintf("the exec ran in container %q, not in relay-1's relay container %q", e.ExecContainer, relayStatus(e.Before).ContainerID))
 	}
-	return g1.NewObservation("f06-precondition", nil, voids)
+	return g1.NewObservation("f06-steps", nil, voids)
 }
 
 // gateRefused is how voip-relay run reports its gateIngress bind.
@@ -139,6 +144,7 @@ const exitWait = 290 * time.Second
 // later, lists it. A record with a gap or that ends before the
 // BlockQuarantine, samples that end before the container did, or a kill
 // that hit no live RTPengine void it. When the kill named another process,
+// or the exec ran in another container than relay-1's before the faults,
 // neither the container nor the block had to end. When it found RTPengine
 // gone and plannedEnd voids that, neither the exit code nor a block that
 // did not go to Quarantined fails it.
@@ -152,7 +158,12 @@ func NoChildRestart(e Exec) g1.Observation {
 	if !e.Alive || e.Killed.Comm != "rtpengine" {
 		voids = append(voids, fmt.Sprintf("the kill did not hit a live rtpengine: alive %v, %q", e.Alive, e.Killed.Comm))
 	}
-	if e.Killed.Comm != "rtpengine" {
+	id := relayStatus(e.Before).ContainerID
+	elsewhere := id != "" && e.ExecContainer != "" && !e.inRelay1()
+	if elsewhere {
+		voids = append(voids, fmt.Sprintf("the faults were in container %q, not in %q, relay-1's before them", e.ExecContainer, id))
+	}
+	if elsewhere || e.Killed.Comm != "rtpengine" {
 		return g1.NewObservation("f06-no-child-restart", fails, voids)
 	}
 	named := slices.ContainsFunc(e.Quarantines, unplanned(block))
