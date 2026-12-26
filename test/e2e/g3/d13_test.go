@@ -190,10 +190,15 @@ func cutAt(id runjson.ID, on, off time.Duration) []runjson.Injection {
 	}
 }
 
+func eventAt(d time.Duration, kind, data string) events.Event {
+	return events.Event{Realtime: t0.Add(d).UnixNano(), Kind: kind, Data: []byte(data)}
+}
+
 // rejoined is a node-kept run of D13 on the lab: T1 from 0 to 10 minutes,
 // T2 from 13 to 23, lm-worker-c cut to 25; worker-a not Ready from 50 s,
 // worker-c joined from 2 to 3 minutes, and the fence stopped worker-a at
-// 15.
+// 15. Both machines' logs cover T1 to the fence, and the old machine's
+// has relay-1's grant.
 func rejoined() Rejoined {
 	var ins []runjson.Injection
 	for _, c := range []struct {
@@ -208,9 +213,10 @@ func rejoined() Rejoined {
 		return n
 	}
 	return Rejoined{
-		Variant:      "node-kept",
-		Injections:   ins,
-		Steps:        map[string]time.Time{"join": t0.Add(2 * time.Minute), "joined": t0.Add(3 * time.Minute)},
+		Variant:    "node-kept",
+		Injections: ins,
+		Steps: map[string]time.Time{"join": t0.Add(2 * time.Minute), "joined": t0.Add(3 * time.Minute),
+			"copy-worker-a": t0.Add(-time.Minute), "copying-worker-a": t0.Add(-time.Minute), "copy-worker-c": t0.Add(-time.Minute), "copying-worker-c": t0.Add(-time.Minute)},
 		Before:       node("AAA"),
 		Joined:       node("ccc"),
 		WorkerC:      "ccc",
@@ -218,6 +224,11 @@ func rejoined() Rejoined {
 		OldPod:       corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "p-old"}},
 		Fenced:       t0.Add(15 * time.Minute),
 		ConflictWait: 120,
+		LogC: NodeLog{From: t0.Add(-time.Minute), To: t0.Add(25 * time.Minute),
+			Events: []events.Event{eventAt(3*time.Minute, "self-check", "{}"), eventAt(14*time.Minute, "external-lock", "{}"), eventAt(24*time.Minute, "external-lock", "{}")}},
+		LogOld: NodeLog{From: t0.Add(-time.Minute), To: t0.Add(15*time.Minute - time.Second),
+			Events: []events.Event{eventAt(-3*time.Second, "prepare-result", `{"cdiID": "dra.voip/block=b1"}`), eventAt(-2*time.Second, "cas", `{"ok": true}`),
+				eventAt(-time.Second, "authorize-result", `{"result": "OK"}`), eventAt(14*time.Minute, "external-lock", "{}")}},
 	}
 }
 
@@ -313,18 +324,45 @@ func TestNoGrantBeforeFence(t *testing.T) {
 		{name: "nothing granted", c: []events.Event{event(t, 1, 4*time.Minute, "prepare-result", map[string]string{"claim": "c1", "error": "NotServed: r"})}, want: "holds"},
 		{name: "worker-c prepared", c: []events.Event{event(t, 1, 4*time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "fail"},
 		{name: "the old machine authorized", old: []events.Event{event(t, 7, 11*time.Minute, "authorize-result", map[string]string{"claim": "c1", "result": "OK"})}, want: "fail"},
+		{name: "the old machine authorized 1 s into T1", old: []events.Event{event(t, 7, time.Second, "authorize-result", map[string]string{"claim": "c1", "result": "OK"})}, want: "fail"},
+		{name: "worker-c prepared 1 s before the fence", c: []events.Event{event(t, 1, 15*time.Minute-time.Second, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "fail"},
 		{name: "the old machine wrote the record", old: []events.Event{event(t, 7, 11*time.Minute, "cas", map[string]any{"kind": "Grant", "ok": true})}, want: "fail"},
 		{name: "a failed write", old: []events.Event{event(t, 7, 11*time.Minute, "cas", map[string]any{"kind": "Grant", "ok": false})}, want: "holds"},
-		{name: "relay-1's grant before T1", old: []events.Event{event(t, 1, -time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "holds"},
+		{name: "another grant before T1", old: []events.Event{event(t, 1, -time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "holds"},
 		{name: "a grant after the fence", c: []events.Event{event(t, 9, 16*time.Minute, "prepare-result", map[string]string{"claim": "c1", "cdiID": "dra.voip/block=b1"})}, want: "holds"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := rejoined()
-			r.RecordC, r.RecordOld = tt.c, tt.old
+			r.LogC.Events, r.LogOld.Events = slices.Insert(r.LogC.Events, 1, tt.c...), slices.Insert(r.LogOld.Events, 3, tt.old...)
 			if got := NoGrantBeforeFence(r); got.Result != tt.want {
 				t.Errorf("NoGrantBeforeFence() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}
 		})
+	}
+	for name, edit := range map[string]func(*Rejoined){
+		"the old machine: the copy ends":   func(r *Rejoined) { r.LogOld.To = t0.Add(12 * time.Minute) },
+		"the old machine: the copy starts": func(r *Rejoined) { r.LogOld.From = t0.Add(10 * time.Minute) },
+		"worker-c: the copy ends":          func(r *Rejoined) { r.LogC.To = t0.Add(12 * time.Minute) },
+		"worker-c: event 3":                func(r *Rejoined) { r.LogC.Voids = []string{"event 3"} },
+		"worker-c: the copy has no event":  func(r *Rejoined) { r.LogC.Events = nil },
+		"no prepare-result of a grant":     func(r *Rejoined) { r.LogOld.Events = r.LogOld.Events[1:] },
+		"no cas of a grant": func(r *Rejoined) { // worker-c's does not count
+			r.LogOld.Events[1].Data, r.LogC.Events[0] = []byte(`{"ok": false}`), eventAt(-time.Second, "cas", `{"ok": true}`)
+		},
+		"no authorize-result of a grant": func(r *Rejoined) { r.LogOld.Events[2].Realtime = t0.Add(16 * time.Minute).UnixNano() },
+		"worker-c: event 0, cas":         func(r *Rejoined) { r.LogC.Events[1] = eventAt(14*time.Minute, "cas", `{"ok": 1}`) },
+		"to 2026-12-18T09:58:58Z":        func(r *Rejoined) { r.Steps["copying-worker-a"] = t0.Add(-62 * time.Second) },
+		"from 2026-12-18T09:59:02Z": func(r *Rejoined) {
+			r.Steps["copy-worker-c"], r.Steps["copying-worker-c"] = t0.Add(-58*time.Second), t0.Add(-58*time.Second)
+		},
+		"from 0001-01-01T00:00:00Z": func(r *Rejoined) { delete(r.Steps, "copy-worker-c") },
+		"the fence did not stop":    func(r *Rejoined) { r.Fenced = time.Time{} },
+	} {
+		r := rejoined()
+		edit(&r)
+		if got := NoGrantBeforeFence(r); got.Result != "void" || !strings.Contains(fmt.Sprint(got.Reasons), name) {
+			t.Errorf("NoGrantBeforeFence() = %s %q, want void with %q", got.Result, got.Reasons, name)
+		}
 	}
 }
 
@@ -431,6 +469,17 @@ func TestD13LabConflictAndPublication(t *testing.T) {
 // labDir writes what d13lab.sh leaves for r, with the old Pod's log.
 func labDir(t *testing.T, r Rejoined) string {
 	t.Helper()
+	var copies string
+	for _, m := range []string{"copy-worker-a", "copying-worker-a", "copy-worker-c", "copying-worker-c"} {
+		copies += fmt.Sprintf("%s\t%d\n", m, r.Steps[m].Unix())
+	}
+	consoleOf := func(l NodeLog) string {
+		var log []string
+		for i, e := range l.Events {
+			log = append(log, eventLine("p", i+1, time.Unix(0, e.Realtime), e.Kind, string(e.Data)))
+		}
+		return console(l.From, l.To, log...)
+	}
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "injections"), 0o755); err != nil {
 		t.Fatal(err)
@@ -446,7 +495,7 @@ func labDir(t *testing.T, r Rejoined) string {
 		edit(t, dir, name, string(b))
 	}
 	for name, s := range map[string]string{"variant": "node-kept\n", "conflict-wait": "120\n", "transfer-before.txt": "x\n", "transfer-after.txt": "x\n",
-		"marks.tsv": "join\t1797588120\n", "old-node-pod.json": "{}\n", "relay-1-before.json": "{}\n", "watch-whole": "-", "node-c.log": "-\n", "old-node-p-old.log": "-\n",
+		"marks.tsv": "join\t1797588120\n" + copies, "old-node-pod.json": "{}\n", "relay-1-before.json": "{}\n", "watch-whole": "-", "console-worker-a.log": consoleOf(r.LogOld), "console-worker-c.log": consoleOf(r.LogC), "old-node-p-old.log": "-\n",
 		"slices-watch.json": string(seenFile(t, []Seen[resourceapi.ResourceSlice]{published(time.Minute)})),
 		"nodes-watch.json":  string(seenFile(t, r.Nodes)), "pods-watch.json": string(seenFile(t, []Seen[corev1.Pod]{got(0, r.OldPod)}))} {
 		edit(t, dir, name, s)
@@ -499,7 +548,28 @@ func TestD13LabKinds(t *testing.T) {
 	}
 }
 
-// The old machine's logs are read by Pod UID, its event record from all.
+// Without a console's log, or with an empty one, d13-no-grant-before-fence
+// is void.
+func TestD13LabNoConsole(t *testing.T) {
+	for _, tt := range []struct{ file, content, want, reason string }{
+		{want: "holds"},
+		{"console-worker-a.log", "", "void", "the old machine: the copy has no event"},
+		{"console-worker-a.log", "\n", "void", "the old machine: the copy has no event"},
+		{"console-worker-c.log", "", "void", "worker-c: the copy has no event"},
+		{"console-worker-c.log", "\n", "void", "worker-c: the copy has no event"},
+	} {
+		dir := labDir(t, rejoined())
+		if tt.file != "" {
+			edit(t, dir, tt.file, tt.content) // "" removes the file
+		}
+		obs, err := D13(dir)
+		if err != nil || len(obs) != 6 || string(obs[4].Result) != tt.want || !strings.Contains(fmt.Sprint(obs[4].Reasons), tt.reason) {
+			t.Errorf("D13() with %q as %q = %+v, %v; want d13-no-grant-before-fence %s, %q", tt.content, tt.file, obs, err, tt.want, tt.reason)
+		}
+	}
+}
+
+// The old machine's logs are read by Pod UID.
 func TestD13LabOldLogs(t *testing.T) {
 	dir := labDir(t, rejoined())
 	grant := events.Prefix + `{"kind":"Grant"}` + "\n"
@@ -509,7 +579,7 @@ func TestD13LabOldLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[types.UID]string{"p-old": "-\n", "p-new": grant}
-	if !maps.Equal(r.OldLogs, want) || len(r.RecordOld) != 1 {
-		t.Errorf("readRejoined() OldLogs %q, %d events in RecordOld; want %q and 1", r.OldLogs, len(r.RecordOld), want)
+	if !maps.Equal(r.OldLogs, want) {
+		t.Errorf("readRejoined() OldLogs %q, want %q", r.OldLogs, want)
 	}
 }

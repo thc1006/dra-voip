@@ -18,8 +18,8 @@
 #
 # D13 on the lab, on the chart that hack/lab/g3.sh installed: relay-1 is
 # Ready on worker-a, and labctl makes worker-c with the stage's images.
-# One g0run faults run then holds every cut of the run at fixed times from
-# its start: worker-c's lab-media from 0 s to 1500 s, and worker-a's
+# One g0run faults run then holds every cut of the run at fixed times
+# from its start: worker-c's lab-media from 0 s to 1500 s, and worker-a's
 # lab-mgmt from 0 s to 600 s (T1) and from 780 s to 1380 s (T2). Once
 # worker-a is NotReady in T1, the injection point sends 10 UDP datagrams
 # to worker-c's lab-media address, which the drop out to lm-worker-c
@@ -29,10 +29,12 @@
 # waits up to D13_PODGC_WAIT seconds, 120 by default, for PodGC to delete
 # the old dra-voip-node Pod before the join. Between T1 and T2 the run
 # follows the logs of the old machine's dra-voip-node over ssh, and in T2
-# g0run fences worker-a. relay-1's Pod is deleted with force 300 s after
-# the fence, and the record is transferred to worker-c before, if the Pod
-# was still there, and after that. OUT_DIR gets what go run
-# ./test/e2e/g3/cmd/judge D13 OUT_DIR reads.
+# g0run fences worker-a. From before the cuts, worker-a and worker-c also
+# copy their dra-voip-node logs to their serial consoles, which the lab
+# host keeps through both cuts and the fence. relay-1's Pod is deleted
+# with force 300 s after the fence, and the record is transferred to
+# worker-c before, if the Pod was still there, and after that. OUT_DIR
+# gets what go run ./test/e2e/g3/cmd/judge D13 OUT_DIR reads.
 
 # wait_for evaluates its commands.
 # shellcheck disable=SC2016
@@ -79,6 +81,23 @@ node_logs() {
   fi
   for id in $ids; do
     on "$1" "sudo crictl logs $id 2>&1" 2>&1
+  done
+}
+# copy_logs VM IP makes VM at IP copy its dra-voip-node logs to its
+# serial console, on which the kernel then writes only emergencies. The
+# marks around the start check VM's clock.
+copy_logs() {
+  put "$2" "$root/test/e2e/g3/nodelog.pl" /tmp/g3-nodelog.pl
+  mark "copy-$1"
+  on "$2" 'sudo dmesg -n 1 && sudo systemd-run --unit=g3-nodelog perl /tmp/g3-nodelog.pl /var/log/pods /dev/ttyS0'
+  mark "copying-$1"
+}
+# console VM prints the log of VM's serial console, whose older parts
+# virtlogd keeps as .0 and up.
+console() {
+  local dir=/var/lib/libvirt/images/dravoip-lab f
+  for f in $(sudo -n ls -1A -- "$dir" | grep -E "^$1-serial\.log(\.[0-9])?$" | LC_ALL=C sort -r); do
+    sudo -n cat -- "$dir/$f"
   done
 }
 # old_containers prints ID:UID, UID its Pod's, of every dra-voip-node
@@ -151,6 +170,8 @@ if [[ -z $mac ]]; then
 fi
 images "$c" >"$out/images-worker-c.txt"
 on "$c" 'sudo install -d -o root -g root -m 0700 /var/lib/dra-voip'
+copy_logs worker-a "$a"
+copy_logs worker-c "$c"
 
 log "the cuts"
 jq -n '[["media-worker-c", "lm-worker-c", "0s", "1500s"], ["t1-worker-a", "lg-worker-a", "0s", "600s"],
@@ -244,6 +265,7 @@ sleep_until $((t0 + 780))
 "$stage/bin/g0run" fence -vm worker-a -witness cp -after 15s -for 60s -out "$out" -state "$state" -lock-fd 3 >"$out/fence.txt" 2>&1 ||
   log "g0run fence: $(tail -1 "$out/fence.txt")"
 fenced=$(date +%s)
+console worker-a >"$out/console-worker-a.log"
 # relay-1's Pod is gone if PodGC deleted it with Node worker-a, or if it
 # was evicted while worker-a was unreachable.
 # The first transfer would then be accepted, so it is left out. The
@@ -270,4 +292,5 @@ k get relayepochs -o json >"$out/relayepochs-end.json"
 k get -n "$ns" events -o json >"$out/events-end.json"
 eo >"$out/eo-end.json"
 node_logs "$c" >"$out/node-c.log"
+console worker-c >"$out/console-worker-c.log"
 log "done"
