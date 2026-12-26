@@ -68,6 +68,13 @@ func TestCallTopology(t *testing.T) {
 	if f, err := six.UA("ua-f"); err != nil || f.Tone != 1 {
 		t.Errorf("ua-f %+v, %v; want ua-b's tone 1", f, err)
 	}
+	eight, err := CallTopology("n", netip.MustParsePrefix("10.89.0.0/24"), cp, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err := eight.UA("ua-h"); err != nil || h.Tone != 3 || h.IP != netip.MustParseAddr("10.89.0.228") {
+		t.Errorf("ua-h %+v, %v; want ua-d's tone 3 at .228", h, err)
+	}
 	if _, err := ExtraUAs(six, []string{"225:5060"}); err == nil || !strings.Contains(err.Error(), "at the address of a UA") {
 		t.Errorf("extra UA at ua-e's address: %v", err)
 	}
@@ -82,8 +89,8 @@ func TestCallTopology(t *testing.T) {
 		{name: "Kamailio at a UA's address", subnet: "10.89.0.0/24", kamailio: "10.89.0.222", uas: 2, want: "ua-b would have Kamailio's address"},
 		{name: "Kamailio at ua-d's address", subnet: "10.89.0.0/24", kamailio: "10.89.0.224", uas: 4, want: "ua-d would have Kamailio's address"},
 		{name: "Kamailio at ua-f's address", subnet: "10.89.0.0/24", kamailio: "10.89.0.226", uas: 6, want: "ua-f would have Kamailio's address"},
-		{name: "no UA", subnet: "10.89.0.0/24", kamailio: "10.89.0.4", uas: 0, want: "0 UAs, want 1 to 6"},
-		{name: "more UAs than ua-f", subnet: "10.89.0.0/24", kamailio: "10.89.0.4", uas: 7, want: "7 UAs, want 1 to 6"},
+		{name: "no UA", subnet: "10.89.0.0/24", kamailio: "10.89.0.4", uas: 0, want: "0 UAs, want 1 to 8"},
+		{name: "more UAs than ua-h", subnet: "10.89.0.0/24", kamailio: "10.89.0.4", uas: 9, want: "9 UAs, want 1 to 8"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := CallTopology("n", netip.MustParsePrefix(tc.subnet), netip.MustParseAddr(tc.kamailio), tc.uas)

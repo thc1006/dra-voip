@@ -26,10 +26,10 @@ import (
 )
 
 // CallTopology is where G2 calls on the kind network run: the first n of
-// G0a's four UAs and then ua-e and ua-f, ua-a at .221, ua-b at .222 and so
+// G0a's four UAs and then ua-e to ua-h, ua-a at .221, ua-b at .222 and so
 // on, as in the demo's call, and Kamailio at kamailio, the control plane
 // node, where the chart runs it on the host network. G0a has four tones,
-// so ua-e and ua-f take ua-a's and ua-b's. Kamailio picks the relay, so
+// so ua-e to ua-h take those of ua-a to ua-d. Kamailio picks the relay, so
 // the topology has none.
 func CallTopology(network string, subnet netip.Prefix, kamailio netip.Addr, n int) (topology.Topology, error) {
 	subnet = subnet.Masked()
@@ -37,7 +37,7 @@ func CallTopology(network string, subnet netip.Prefix, kamailio netip.Addr, n in
 		return topology.Topology{}, fmt.Errorf("subnet %v is not IPv4 of /24 or wider with Kamailio's %v", subnet, kamailio)
 	}
 	uas := topology.G0a().UAs
-	for i, name := range []string{"ua-e", "ua-f"} {
+	for i, name := range []string{"ua-e", "ua-f", "ua-g", "ua-h"} {
 		u := uas[i]
 		u.Name = name
 		uas = append(uas, u)
