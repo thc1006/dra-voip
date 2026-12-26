@@ -149,7 +149,7 @@ cat >"$F/ssh" <<SH
 echo "ssh \$*" >>"$T/calls"
 case \$* in
 *dravoip@10.78.0.10*"images import"*) echo "c sha256:c0c0" ;;
-*"images import"*) echo "c sha256:0123" ;;
+*"images import"*) printf '%s sha256:0123\\n' c one:1 two:2 ;;
 *boot_id) if [[ -e $T/reset ]]; then echo b2; else echo b1; fi ;;
 *state.db) echo db ;;
 *"nft list counter"*)
@@ -162,8 +162,7 @@ case \$* in
   fi
   wc -l <"$T/packets" ;;
 *journalctl*) touch "$T/journal" ;;
-*"dravoip@10.78.0.11 -- sudo crictl images -o json") echo '{"images":[]}' ;;
-*"crictl pods"*) PATH=$T/vm:\$PATH bash -c "\${@: -1}" ;;
+*"crictl inspecti"* | *"crictl pods"*) PATH=$T/vm:\$PATH bash -c "\${@: -1}" ;;
 esac
 cat >/dev/null
 SH
@@ -174,6 +173,7 @@ b=$(awk '/^btime /{print $2}' /proc/stat)
 cat >"$T/vm/crictl" <<SH
 #!/bin/bash
 case \$* in
+inspecti*) echo "\$*" ;;
 pods*) echo p1 ;;
 *-q) printf 'c1\\nc2\\n' ;;
 *) printf '{\\n  "containers": [\\n'
@@ -231,8 +231,12 @@ if [[ $(grep -c -F -- "$want" "$T/helm.args") != 2 ]]; then
   echo "FAIL: voip-controller not on cp: $(cat "$T/helm.args")" >&2
   fails=$((fails + 1))
 fi
-[[ $(cat "$T/starting/images-worker-a.json" 2>/dev/null) == '{"images":[]}' ]] ||
-  { echo "FAIL: starting: no crictl images of worker-a" >&2; fails=$((fails + 1)); }
+# inspected checks that run $1 inspected each image of worker-a.
+inspected() {
+  [[ $(cat "$T/$1/images-worker-a.json" 2>/dev/null) == "$(printf 'inspecti -o json %s\n' c one:1 two:2)" ]] ||
+    { echo "FAIL: $1: not each image of worker-a inspected" >&2; fails=$((fails + 1)); }
+}
+inspected starting
 if grep 'state.db' "$T/calls" | grep -v -q 'dravoip@10.78.0.11 '; then
   echo "FAIL: a state.db read not on worker-a: $(grep 'state.db' "$T/calls" | grep -v 'dravoip@10.78.0.11 ')" >&2
   fails=$((fails + 1))
@@ -289,6 +293,7 @@ serving() {
 touch "$T/hold"
 serving serving
 ((rc == 0)) || { echo "FAIL: serving: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
+inspected serving
 grep -q '^manifests -seed 7 ' "$T/calls" || { echo "FAIL: serving: no manifests -seed 7" >&2; fails=$((fails + 1)); }
 w="-state $T/s2 -out $T/serving/call-%s -lock-fd 9 -g2 $T/serving -g2-mark d11-serving -duration %s"
 # shellcheck disable=SC2059 # w is the format

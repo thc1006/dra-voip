@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -159,12 +160,13 @@ func RecordLab(r *VariantRun, dir string) error {
 // module of each worker's containerd, the images and witness sources of
 // the Pods in the API snapshots before and after the reset with the
 // cdiVersion of worker-a's specs then, and the self-check of each
-// dra-voip-node process in the logs. Our images are those d11.sh loaded on
-// worker-a, by the digest references the chart was given; images.env's
-// NODE_FAULTS is a test build. Their IDs come from the stage's records,
-// which a formal run keeps in images beside dir, and else from worker-a's
-// crictl. worker-a's boot IDs come from its boot-id.txt files, which the
-// case's judge lists; one that is not there leaves its boot ID empty.
+// dra-voip-node process in the logs. Our images are the localhost/dra-voip
+// ones d11.sh listed on worker-a, by the digest references the chart was
+// given; images.env's NODE_FAULTS is a test build. Their IDs, and their
+// upstreams from the labels hack/build-images.sh checks, come from
+// worker-a's crictl. A built image without the labels is an error.
+// worker-a's boot IDs come from its boot-id.txt files, which the case's
+// judge lists; one that is not there leaves its boot ID empty.
 func RecordRanOn(r *VariantRun, dir string) error {
 	if err := r.ReadCluster(filepath.Join(dir, "raw")); err != nil {
 		return err
@@ -198,54 +200,52 @@ func RecordRanOn(r *VariantRun, dir string) error {
 	if err != nil {
 		return err
 	}
-	var faults string
+	names := map[string]string{}
 	for l := range strings.Lines(string(env)) {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "NODE_FAULTS="); ok {
-			faults = v
-		}
-	}
-	// formalImages keeps the stage's records beside the variants.
-	var recs []kind.ImageRecord
-	for _, name := range StageImages {
-		b, err := os.ReadFile(filepath.Join(filepath.Dir(dir), "images", name))
-		if errors.Is(err, fs.ErrNotExist) || strings.HasSuffix(name, ".buildinfo") {
-			continue
-		}
-		var rec kind.ImageRecord
-		if err == nil {
-			err = json.Unmarshal(b, &rec)
-		}
-		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		recs = append(recs, rec)
+		k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
+		names[k] = v
 	}
 	b, err := read("images-worker-a-ids", "harness-log", "images-worker-a.json")
 	if err != nil {
 		return err
 	}
-	var cri struct {
-		Images []struct {
-			ID       string
-			RepoTags []string
+	var recs []kind.ImageRecord
+	for d := json.NewDecoder(bytes.NewReader(b)); ; {
+		var im struct {
+			Status struct {
+				ID       string
+				RepoTags []string
+			}
+			Info struct {
+				ImageSpec struct {
+					Config struct{ Labels map[string]string }
+				}
+			}
 		}
-	}
-	if err := json.Unmarshal(b, &cri); err != nil {
-		return fmt.Errorf("images-worker-a.json: %w", err)
-	}
-	for _, im := range cri.Images {
-		for _, tag := range im.RepoTags {
-			recs = append(recs, kind.ImageRecord{Image: tag, ImageID: strings.TrimPrefix(im.ID, "sha256:")})
+		if err := d.Decode(&im); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return fmt.Errorf("images-worker-a.json: %w", err)
+		}
+		for _, tag := range im.Status.RepoTags {
+			rec := kind.ImageRecord{Image: tag, ImageID: strings.TrimPrefix(im.Status.ID, "sha256:")}
+			labels := im.Info.ImageSpec.Config.Labels
+			rec.Upstream.Version, rec.Upstream.Commit = labels["dra-voip.upstream.version"], labels["dra-voip.upstream.commit"]
+			recs = append(recs, rec)
 		}
 	}
 	var ours, tests []string
+	var pulled string
 	for l := range strings.Lines(string(list)) {
 		// "name:tag digest", which d11.sh's digest makes name@digest.
 		name, digest, _ := strings.Cut(strings.TrimSpace(l), " ")
 		repo, _, _ := strings.Cut(name, ":")
 		ours = append(ours, repo+"@"+digest)
-		if name == faults {
+		switch name {
+		case names["NODE_FAULTS"]:
 			tests = append(tests, repo+"@"+digest)
+		case names["POSTGRES"]:
+			pulled = repo + "@" + digest
 		}
 	}
 	var boots [2]string
@@ -270,6 +270,12 @@ func RecordRanOn(r *VariantRun, dir string) error {
 		boots[i] = strings.TrimSpace(string(b))
 	}
 	r.BootIDs = map[string][2]string{"worker-a": boots}
+	for _, im := range r.Build.Images {
+		// images.env's POSTGRES is pulled, not built, and has no labels.
+		if im.Ref != pulled && (im.Upstream.Version == "" || im.Upstream.Commit == "") {
+			return fmt.Errorf("%s has no upstream version or commit label", im.Ref)
+		}
+	}
 	// worker-a's logs after the reset keep the IDs judgeD11 lists them by.
 	for _, l := range []struct{ node, id, name string }{
 		{"worker-a", "dra-voip-node-before", "before/dra-voip-node.log"},
