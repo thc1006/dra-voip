@@ -281,3 +281,27 @@ func TestFaultsLock(t *testing.T) {
 		t.Errorf("-lock-fd of the held lock: exit %d, %s; want 0 and the steps injected", rc, stderr)
 	}
 }
+
+// The plan that -cut prints is one that faults reads back.
+func TestFaultsCut(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"faults", "-cut", "ua-b", "-media", "-off", "95s"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("faults -cut exited %d: %s", rc, stderr.String())
+	}
+	name := filepath.Join(t.TempDir(), "plan.json")
+	if err := os.WriteFile(name, stdout.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	steps, err := readPlan(name)
+	if err != nil || len(steps) != 3 || steps[0].ID != "bye-to-ua-b" || steps[2].Match != strings.ReplaceAll(media, `\"`, `"`) || steps[2].Off != 95*time.Second {
+		t.Errorf("faults -cut printed %+v, %v; want ua-b's two BYE drops and the hold of its media until 95s", steps, err)
+	}
+	for _, args := range [][]string{{"-cut", "ua-b"}, {"-off", "95s"}, {"-cut", "ua-b", "-off", "95s", "-out", "o"}, {"-cut", "ua-b", "-off", "95s", "x"}} {
+		if rc := run(append([]string{"faults"}, args...), io.Discard, io.Discard); rc != 2 {
+			t.Errorf("faults %q exited %d, want 2", args, rc)
+		}
+	}
+	if rc := run([]string{"faults", "-cut", "ua-x", "-off", "95s"}, io.Discard, io.Discard); rc != 1 {
+		t.Errorf("faults -cut of an unknown UA exited %d, want 1", rc)
+	}
+}

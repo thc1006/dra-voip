@@ -33,12 +33,15 @@ import (
 	"github.com/thc1006/dra-voip/test/media/faults"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0b"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const faultsUsage = `usage: g0run faults -plan FILE -out DIR [-start TIME] -state DIR [-lock-fd N]
        g0run faults -plan FILE -out DIR -dry-run
+       g0run faults -cut UA -off DURATION [-media]
 
 faults injects the steps of plan FILE on the lab bridge of the current
 build in the state directory DIR, each at its time after TIME, an RFC
@@ -54,15 +57,38 @@ with -lock-fd the one its parent holds on fd N. With -dry-run it loads
 nothing and does not wait: it prints each nft command after its time,
 each checked as a lab injection. Without -dry-run it refuses a state
 directory without a current build.
+
+With -cut it prints a plan that cuts UA of the lab off from the start
+until DURATION: it drops the BYEs between Kamailio and the UA, both ways,
+and with -media also the RTP and RTCP that the UA sends.
 Exit status: 0 when nft took every step, 1 otherwise, 2 for a usage error.
 After exit 1, as after SIGINT, faults.json holds only what was done until
 then: a drop may have no release, and later steps are missing.`
 
 // plan is a plan file; its times are Go durations.
 type plan struct {
-	Steps []struct {
-		ID, Kind, Match, On, Off string
+	Steps []planStep `json:"steps"`
+}
+
+type planStep struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Match string `json:"match"`
+	On    string `json:"on"`
+	Off   string `json:"off"`
+}
+
+// printCut writes the plan that cuts ua off until off.
+func printCut(stdout io.Writer, ua string, media bool, off time.Duration) error {
+	steps, err := faults.CutUA(topology.G0b(), lab.G0b(), ua, media, off)
+	if err != nil {
+		return err
 	}
+	var p plan
+	for _, s := range steps {
+		p.Steps = append(p.Steps, planStep{ID: s.ID, Kind: string(s.Kind), Match: s.Match, On: s.On.String(), Off: s.Off.String()})
+	}
+	return json.NewEncoder(stdout).Encode(p)
 }
 
 // injectOnHost is a seam for tests.
@@ -74,7 +100,19 @@ func faultsMain(args []string, stdout, stderr io.Writer) int {
 	f.SetOutput(io.Discard)
 	file, out, state, start := f.String("plan", "", ""), f.String("out", "", ""), f.String("state", "", ""), f.String("start", "", "")
 	dry, lockFD := f.Bool("dry-run", false, ""), f.Int("lock-fd", -1, "")
+	cut, media, off := f.String("cut", "", ""), f.Bool("media", false, ""), f.Duration("off", 0, "")
 	err := f.Parse(args)
+	if err == nil && (*cut != "" || *media || *off != 0) {
+		if *cut == "" || *off <= 0 || f.NArg() > 0 || *file+*out+*state+*start != "" || *dry || *lockFD >= 0 {
+			warn(fmt.Errorf("-cut needs -off above 0 and takes only -media beside it\n%s", faultsUsage))
+			return 2
+		}
+		if err := printCut(stdout, *cut, *media, *off); err != nil {
+			warn(err)
+			return 1
+		}
+		return 0
+	}
 	steps, perr := readPlan(*file)
 	at := time.Now()
 	if *start != "" && err == nil {
