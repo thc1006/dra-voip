@@ -84,7 +84,7 @@ func (r *runner) queryCalls(ctx context.Context, c Call) error {
 	return nil
 }
 
-// CallerInvite returns call c's caller's first INVITE to Kamailio on t
+// CallerInvite returns call c's caller's INVITE to Kamailio on t
 // in capture pcap, waiting up to 5 s for it, or until ended is closed.
 func CallerInvite(ctx context.Context, pcap string, t topology.Topology, c Call, ended <-chan struct{}) (sipmsg.Message, error) {
 	caller, err := t.UA(c.Caller)

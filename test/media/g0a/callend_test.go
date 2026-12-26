@@ -166,6 +166,42 @@ func TestWaitCallEndRejected(t *testing.T) {
 	}
 }
 
+// ua-a gives up call c0 before c1 and tries c2 during it. The times and
+// the end are c1's.
+func TestCallAfterAnother(t *testing.T) {
+	p := newPcapFile(t)
+	inv := "INVITE sip:ua-b@10.77.10.22 SIP/2.0"
+	p.udp(sipA, sipKam, sipMsg(inv, "1 INVITE", "c0", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipB, sipMsg(inv, "1 INVITE", "c0", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 487 Request Terminated", "1 INVITE", "c0", "ua-a", ""))
+	start := p.at.Add(20 * time.Millisecond)
+	p.udp(sipA, sipKam, sipMsg(inv, "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipB, sipMsg(inv, "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipB, sipMsg("ACK sip:ua-b@10.77.10.22 SIP/2.0", "1 ACK", "c1", "ua-a", ""))
+	connect := p.at
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipA, sipKam, sipMsg(inv, "1 INVITE", "c2", "ua-a", "v=0\r\n"))
+	p.udp(sipA, sipKam, sipMsg("BYE sip:ua-b@10.77.10.22 SIP/2.0", "2 BYE", "c1", "ua-a", ""))
+	bye := p.at
+	p.byeOK()
+	if at, err := WaitConnect(t.Context(), p.path, sipB, nil, time.Second); err != nil || !at.Equal(connect) {
+		t.Errorf("WaitConnect = %v, %v; want %v", at, err, connect)
+	}
+	if end, err := WaitCallEnd(t.Context(), p.path, sipA, nil, time.Second); err != nil || !end.Equal(p.at) {
+		t.Errorf("WaitCallEnd = %v, %v; want %v", end, err, p.at)
+	}
+	udps, _, err := capture.ReadUDP(p.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, c, e, _ := CallTimes(udps, topology.G0a(), m01); !s.Equal(start) || !c.Equal(connect) || !e.Equal(bye) {
+		t.Errorf("CallTimes = %v, %v, %v; want %v, %v, %v", s, c, e, start, connect, bye)
+	}
+	if m := callerInvite(udps, sipA, sipKam); m == nil || m.m.CallID != "c1" {
+		t.Errorf("callerInvite = %+v, want c1's", m)
+	}
+}
+
 func TestWaitCallEndTime(t *testing.T) {
 	p := newPcapFile(t)
 	t0 := p.at

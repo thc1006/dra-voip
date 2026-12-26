@@ -68,7 +68,7 @@ type inviteTx struct {
 }
 
 // CheckDialog judges the INVITE transactions of the call that starts with
-// the caller's first INVITE to the proxy. It makes one check for each of
+// the caller's INVITE to the proxy. It makes one check for each of
 // offers, in the order the INVITEs reach the proxy, and one that fails on
 // any other INVITE transaction. The first is the caller's INVITE, the
 // others re-INVITEs such as a hold and a resume. Each goes from its sender
