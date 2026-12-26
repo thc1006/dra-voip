@@ -316,20 +316,23 @@ func TestBootQuarantined(t *testing.T) {
 
 func TestRelayNotRestarted(t *testing.T) {
 	for _, tc := range []struct {
-		after, end int
-		want       runjson.JudgmentResult
+		before, after, end int
+		want               runjson.JudgmentResult
 	}{
-		{0, 0, "holds"},
-		{1, 1, "fail"},
-		{0, 1, "fail"},
+		{1, 0, 0, "holds"},
+		{1, 1, 1, "fail"},
+		{1, 0, 1, "fail"},
 		// Its Pod, and the container with it, was removed meanwhile.
-		{1, 0, "fail"},
-		{1, -1, "fail"},
-		{0, -1, "void"},
-		{-1, 0, "void"},
+		{1, 1, 0, "fail"},
+		{1, 1, -1, "fail"},
+		{1, 0, -1, "void"},
+		{1, -1, 0, "void"},
+		{0, 0, 0, "void"},
+		{-1, 0, 0, "void"},
+		{0, 0, 1, "fail"},
 	} {
-		if o := RelayNotRestarted(tc.after, tc.end); o.Result != tc.want {
-			t.Errorf("%d, then %d containers: %s %q, want %s", tc.after, tc.end, o.Result, o.Reasons, tc.want)
+		if o := RelayNotRestarted(tc.before, tc.after, tc.end); o.Result != tc.want {
+			t.Errorf("%d, %d, then %d containers: %s %q, want %s", tc.before, tc.after, tc.end, o.Result, o.Reasons, tc.want)
 		}
 	}
 }
