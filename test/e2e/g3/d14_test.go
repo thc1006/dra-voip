@@ -280,7 +280,13 @@ func TestD14NotBack(t *testing.T) {
 		{name: "disk, registered in a second new boot", variant: "disk", files: map[string]string{"nodes-watch.json": rebooted() + seenNode("b3", corev1.ConditionTrue),
 			"node-after.log": registered("b3", 1250, `{"attempt":1}`)}, void: "did not see that it registered at 1970-01-01T00:20:50Z"},
 		{name: "disk, the boot ID from before cut", variant: "disk", files: map[string]string{"nodes-watch.json": seenNode("b1", corev1.ConditionTrue) + seenNode("b2", corev1.ConditionTrue),
-			"boot-before.txt": "b"}, void: "not Ready in a boot after the revert"},
+			"boot-before.txt": "b"}, void: "boot-before.txt does not have a whole boot ID"},
+		{name: "disk, no boot ID from before", variant: "disk", files: map[string]string{"boot-before.txt": "\n"}, void: "boot-before.txt does not have a whole boot ID"},
+		{name: "disk, Ready twice in one boot", variant: "disk", files: map[string]string{"nodes-watch.json": rebooted() + seenNode("b2", corev1.ConditionTrue)}},
+		{name: "disk, Ready in a second new boot", variant: "disk", files: map[string]string{"nodes-watch.json": rebooted() + seenNode("b3", corev1.ConditionTrue)}, void: "the Node did not stay in boot b2"},
+		{name: "disk, registered in a boot not seen", variant: "disk", files: map[string]string{"node-after.log": registered("b3", 1100, `{"attempt":1}`)}, void: "did not see that it registered at 1970-01-01T00:18:20Z"},
+		{name: "disk, registered without a boot ID", variant: "disk", files: map[string]string{"node-after.log": registered("", 1100, `{"attempt":1}`)}, void: "did not see that it registered at 1970-01-01T00:18:20Z"},
+		{name: "disk, a registration failed in a boot not seen", variant: "disk", files: map[string]string{"node-after.log": registered("b3", 1100, `{"attempt":1,"error":"x"}`)}},
 		{name: "disk, its log cut", variant: "disk", files: map[string]string{"node-after.log": registered("b2", 1250, `{"attempt":1}`)[:40]}, void: "whether it registered is not known"},
 		{name: "disk, its log cut in the prefix", variant: "disk", files: map[string]string{"node-after.log": "dravoip-ev"}, void: "whether it registered is not known"},
 		{name: "disk, no registration in a whole record", variant: "disk", files: map[string]string{"node-after.log": unregistered(1, 2, 3)}},
@@ -383,19 +389,22 @@ func TestD14NotBackReleased(t *testing.T) {
 	}
 }
 
-// It does so also when the record lacks an event, and then nothing says
-// that dra-voip-node did not start.
+// It does so also when the record lacks an event, with and without a second
+// new boot, and then nothing says that dra-voip-node did not start.
 func TestD14NotBackReleasedLostEvent(t *testing.T) {
-	obs, err := D14(writeNotBack(t, "disk", map[string]string{
-		"node-after.log":              `dravoip-event {"seq":2,"process":"p1","bootID":"b2","realtime":1100000000000,"kind":"block-state","data":{"block":"b1","from":"Quarantined","to":"Available"}}` + "\n",
-		"blockquarantines-after.json": `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"LocalStateStale"}}]}`,
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := g1.VariantRun{Observations: obs}
-	if r.Judge(); r.Verdict.Value != "FAIL" || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), "b1 was Available again") || strings.Contains(fmt.Sprint(obs), "did not start again") {
-		t.Errorf("D14() = %v, %s, want FAIL for b1 alone", obs, r.Verdict.Value)
+	for _, nodes := range []string{rebooted(), rebooted() + seenNode("b3", corev1.ConditionTrue)} {
+		obs, err := D14(writeNotBack(t, "disk", map[string]string{
+			"nodes-watch.json":            nodes,
+			"node-after.log":              `dravoip-event {"seq":2,"process":"p1","bootID":"b2","realtime":1100000000000,"kind":"block-state","data":{"block":"b1","from":"Quarantined","to":"Available"}}` + "\n",
+			"blockquarantines-after.json": `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"LocalStateStale"}}]}`,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := g1.VariantRun{Observations: obs}
+		if r.Judge(); r.Verdict.Value != "FAIL" || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), "b1 was Available again") || strings.Contains(fmt.Sprint(obs), "did not start again") {
+			t.Errorf("with %s: D14() = %v, %s, want FAIL for b1 alone", nodes, obs, r.Verdict.Value)
+		}
 	}
 }
 
