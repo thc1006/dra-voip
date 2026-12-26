@@ -181,7 +181,8 @@ func (l *lockedAPI) readsAgain(s v1alpha1.SetAuthoritySpec) bool {
 
 // kube is the API as the executor uses it.
 func (l *lockedAPI) kube() executor.Kube {
-	return executor.Kube{Term: "kamailio-0", ControlTerms: lockedTerms{l}, SetAuthorities: lockedSets{l}, RelayEpochs: epochs{}, Warn: event, Note: event}
+	return executor.Kube{Term: "kamailio-0", ControlTerms: lockedTerms{l}, SetAuthorities: lockedSets{l},
+		RelayEpochs: registrable(v1alpha1.SetAuthority{Spec: v1alpha1.SetAuthoritySpec{SetID: 7, ClaimUID: "claim-1", Epoch: testEpoch}}), Warn: event, Note: event}
 }
 
 type lockedTerms struct{ *lockedAPI }
