@@ -34,8 +34,8 @@ import (
 )
 
 // TestForked judges a call whose capture has no SIP of ua-d: ua-d's branch
-// was not canceled, and no NG of the call says whether its side was
-// deleted. Media at ua-d's tap fails the third check, which is void when
+// was not canceled, and with no NG of the call in a whole capture its side
+// was not deleted. Media at ua-d's tap fails the third check, which is void when
 // that tap is not whole or saw no SIP to and from ua-d.
 func TestForked(t *testing.T) {
 	sipB := netip.MustParseAddrPort("10.77.10.22:5060")
@@ -86,7 +86,7 @@ func TestForked(t *testing.T) {
 				t.Errorf("%s: judgment %d %+v, want evidence %q from %v to %v", tc.name, i, j, want, from, to)
 			}
 		}
-		if want := []string{"fork fail content/fork", "fork void observation-requirement/input", tc.want}; !slices.Equal(got, want) {
+		if want := []string{"fork fail content/fork", "fork fail content/fork", tc.want}; !slices.Equal(got, want) {
 			t.Errorf("%s: results %q, want %q", tc.name, got, want)
 		}
 	}
@@ -159,6 +159,7 @@ func TestForkedCaptureNotWhole(t *testing.T) {
 		{"no fault", good, [2]string{holds, holds}, [2]string{holds, holds}},
 		{"no CANCEL", slices.Concat(sip(ringing487), good[5:]), [2]string{fail, void}, [2]string{holds, holds}},
 		{"ua-d answered", slices.Concat(sip(cancel, msg(sipD, sipKam, "SIP/2.0 200 OK", "1 INVITE")), good[5:]), [2]string{fail, fail}, [2]string{holds, holds}},
+		{"no NG", good[:5], [2]string{holds, holds}, [2]string{fail, void}},
 		{"no branch delete", slices.Concat(good[:5], offerB, offerD, answer), [2]string{holds, holds}, [2]string{fail, void}},
 		{"branch delete refused", slices.Concat(good[:5], offerB, offerD, answer, ng("b1", "delete", "z9d", "error")), [2]string{holds, holds}, [2]string{fail, void}},
 		{"answered branch deleted", slices.Concat(good[:5], offerB, offerD, answer, ng("b1", "delete", "z9b", "ok")), [2]string{holds, holds}, [2]string{fail, fail}},
@@ -206,7 +207,7 @@ func TestAnalyzeFork(t *testing.T) {
 		{"", nil},
 		{"ua-d", []string{
 			"fork void observation-requirement/input: fork sip canceled: not in the capture: no INVITE between 10.77.0.10:5060 and 10.77.0.24:5060",
-			"fork void observation-requirement/input: fork ng deleted: no NG command of the call in the capture",
+			"fork void observation-requirement/input: fork ng deleted: not in the capture: no NG command of the call",
 			"capture-completeness void observation-requirement/capture-ready: run.json has no health of tap-cp; observation-requirement/capture-ready: no SIP to and from ua-d",
 		}},
 	} {
