@@ -71,7 +71,7 @@ func TestStartNFT(t *testing.T) {
 	if err != nil || stderr != "bye\n" {
 		t.Errorf("Close = %q, %v; want the container's stderr", stderr, err)
 	}
-	want := "run -i --rm --pull=never --name dravoip-g0a-nft-helper --label io.dravoip.run=r1 --memory=16g --memory-swap=16g" +
+	want := "run -i --rm --pull=never --name dravoip-g0a-nft-helper --label io.dravoip.run=r1 --memory=16g --memory-swap=16g --log-driver k8s-file" +
 		" --network container:dravoip-g0a-relay-1 --cap-add NET_ADMIN -v /bin/nftclock:/usr/local/bin/nftclock:ro " +
 		NftHelperImage + " nftclock -a"
 	if got := strings.Join(*argv, " "); got != want {

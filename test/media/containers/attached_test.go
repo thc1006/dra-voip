@@ -43,7 +43,7 @@ func TestRunAttached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "run -i --rm --pull=never --name dravoip-g0a-nft-helper --memory=16g --memory-swap=16g" +
+	want := "run -i --rm --pull=never --name dravoip-g0a-nft-helper --memory=16g --memory-swap=16g --log-driver k8s-file" +
 		" --network container:dravoip-g0a-relay-1 --cap-add NET_ADMIN img nftclock"
 	if got := strings.Join(argv, " "); got != want {
 		t.Errorf("argv\n got %s\nwant %s", got, want)
