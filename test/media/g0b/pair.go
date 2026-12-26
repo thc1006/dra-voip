@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -35,40 +36,69 @@ type Pair struct {
 	Hold time.Duration
 	// VAD turns the UAs' VAD on, and their play files go silent after
 	// Talk.
-	VAD  bool
-	Talk time.Duration
+	VAD   bool
+	Talk  time.Duration
+	Later *LaterCalls
 }
 
-// uas returns p's UAs for run runID on t, the callee first.
+// LaterCalls are calls placed one after another once a Pair's caller has
+// hung up, until Done, given the bridge's capture so far, or Max of them.
+type LaterCalls struct {
+	g0a.Call
+	Max  int
+	Done func(pcap string) (bool, error)
+}
+
+// calls are p's calls, the first one first.
+func (p Pair) calls() []g0a.Call {
+	if p.Later == nil {
+		return []g0a.Call{p.Call}
+	}
+	return []g0a.Call{p.Call, p.Later.Call}
+}
+
+// laterWait is how long after a Pair's caller hung up the later calls
+// start, so that Kamailio has relayed the BYE and deleted the call at the
+// relay by then.
+const laterWait = 5 * time.Second
+
+// uas returns the UAs of p's calls for run runID on t, each callee before
+// its caller.
 func (p Pair) uas(t topology.Topology, runID string) ([]uaRun, error) {
-	if p.Hold < p.Duration {
-		return nil, fmt.Errorf("the callee's %v is shorter than the call's %v", p.Hold, p.Duration)
+	need := p.Duration
+	if p.Later != nil {
+		need += laterWait + time.Duration(p.Later.Max)*g0a.ReusePace(p.Later.Call)
 	}
-	caller, _, err := uaArgs(t, p.Call, setup{})
-	if err != nil {
-		return nil, err
-	}
-	_, callee, err := uaArgs(t, g0a.Call{Caller: p.Caller, Callee: p.Callee, Duration: p.Hold}, setup{})
-	if err != nil {
-		return nil, err
+	if p.Hold < need {
+		return nil, fmt.Errorf("the callee's %v is shorter than the calls' %v", p.Hold, need)
 	}
 	var uas []uaRun
-	for _, u := range []struct {
-		name string
-		args []string
-	}{{p.Callee, callee}, {p.Caller, caller}} {
-		ua, _ := t.UA(u.name)
-		if p.VAD {
-			u.args = slices.DeleteFunc(u.args, func(a string) bool { return a == "--no-vad" })
+	for _, c := range p.calls() {
+		caller, _, err := uaArgs(t, c, setup{})
+		if err != nil {
+			return nil, err
 		}
-		uas = append(uas, uaRun{name: u.name, spec: UASpec(t, ua, runID, u.args)})
+		_, callee, err := uaArgs(t, g0a.Call{Caller: c.Caller, Callee: c.Callee, Duration: p.Hold}, setup{})
+		if err != nil {
+			return nil, err
+		}
+		for _, u := range []struct {
+			name string
+			args []string
+		}{{c.Callee, callee}, {c.Caller, caller}} {
+			ua, _ := t.UA(u.name)
+			if p.VAD {
+				u.args = slices.DeleteFunc(u.args, func(a string) bool { return a == "--no-vad" })
+			}
+			uas = append(uas, uaRun{name: u.name, spec: UASpec(t, ua, runID, u.args)})
+		}
 	}
 	return uas, nil
 }
 
 // RunPair runs p as run runID in dir, with the captures of a G0b run on
-// the lab host, and ends both UAs Hold after the caller's start. It starts
-// nothing on a VM that has a container of another run.
+// the lab host, and ends every UA Hold after the first caller's start. It
+// starts nothing on a VM that has a container of another run.
 func RunPair(ctx context.Context, d Deps, dir, runID string, p Pair) (err error) {
 	uas, err := p.uas(d.Topology, runID)
 	if err != nil {
@@ -95,7 +125,12 @@ func RunPair(ctx context.Context, d Deps, dir, runID string, p Pair) (err error)
 			return err
 		}
 	}
-	if _, err := PushUAInputs(ctx, d.Exec, d.SSH, d.Lab, dir, runID, p.Call); err != nil {
+	if p.Later != nil {
+		if err := g0a.LayOutUAs(dir, d.Topology, p.Later.Call, 0, g0a.DefaultTone, "podman"); err != nil {
+			return err
+		}
+	}
+	if _, err := PushUAInputs(ctx, d.Exec, d.SSH, d.Lab, dir, runID, p.calls()...); err != nil {
 		return err
 	}
 	caps, err := StartCaptures(ctx, HostTcpdump(d.StateDir), d.host, d.Lab, dir)
@@ -107,20 +142,62 @@ func RunPair(ctx context.Context, d Deps, dir, runID string, p Pair) (err error)
 		sctx, cancel := stopContext(ctx)
 		defer cancel()
 		err = errors.Join(err, endPair(sctx, d, uas[:started]))
-		_, perr := PullOutputs(sctx, d.Exec, d.SSH, d.Lab, dir, runID, p.Call)
+		_, perr := PullOutputs(sctx, d.Exec, d.SSH, d.Lab, dir, runID, p.calls()...)
 		_, cerr := caps.Stop(sctx)
 		err = errors.Join(err, perr, cerr)
 	}()
 	want := labOps{d}.pjsuaDigest()
-	for _, ua := range uas {
-		vm, _ := d.Lab.HostOf(ua.name)
-		// Counted first: a start that fails may leave the container.
-		started++
-		if err := startUA(ctx, RemoteRuntime(d.Exec, d.SSH, vm.Mgmt), dir, ua, want); err != nil {
+	start := func(uas []uaRun) error {
+		for _, ua := range uas {
+			vm, _ := d.Lab.HostOf(ua.name)
+			// Counted first: a start that fails may leave the container.
+			started++
+			if err := startUA(ctx, RemoteRuntime(d.Exec, d.SSH, vm.Mgmt), dir, ua, want); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := start(uas[:2]); err != nil {
+		return err
+	}
+	end := d.Mono() + p.Hold
+	if p.Later != nil {
+		if err := d.Sleep(ctx, p.Duration+laterWait); err != nil {
+			return err
+		}
+		if err := start(uas[2:]); err != nil {
+			return err
+		}
+		if err := p.Later.place(ctx, d, dir); err != nil {
 			return err
 		}
 	}
-	return d.Sleep(ctx, p.Hold)
+	return d.Sleep(ctx, end-d.Mono())
+}
+
+// place has l's caller, whose arguments placed the first call, place the
+// others.
+func (l *LaterCalls) place(ctx context.Context, d Deps, dir string) error {
+	vm, _ := d.Lab.HostOf(l.Caller)
+	caller, _ := d.Topology.UA(l.Caller)
+	args, err := g0a.CallerArgs(d.Topology, l.Call)
+	if err != nil {
+		return err
+	}
+	pcap, _, _, _ := captureFiles(dir, lab.MediaBridge)
+	for i := 1; ; i++ {
+		if err := d.Sleep(ctx, g0a.ReusePace(l.Call)); err != nil {
+			return err
+		}
+		if done, err := l.Done(pcap); err != nil || done || i == l.Max {
+			return err
+		}
+		name := UASpec(d.Topology, caller, "", nil).Name
+		if err := g0a.PlaceCall(ctx, RemoteRuntime(d.Exec, d.SSH, vm.Mgmt), name, args[len(args)-1]); err != nil {
+			return fmt.Errorf("later call %d: %w", i+1, err)
+		}
+	}
 }
 
 // endPair quits uas and removes their containers.
