@@ -63,11 +63,7 @@ func TestPrecondition(t *testing.T) {
 // Common reads the files the driver took out of the image.
 func TestCommon(t *testing.T) {
 	dir := t.TempDir()
-	bin, err := os.ReadFile(os.Args[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, b := range map[string][]byte{"image/voip-relay": bin, "image/sbom.txt": nil, "image/digest": []byte("sha256:4c2c\n"),
+	for name, b := range map[string][]byte{"image/sbom.txt": nil, "image/digest": []byte("sha256:4c2c\n"),
 		"commit": []byte("eafcf2f30c1d\n"), "leaked-faults": []byte("worker-b /var/lib/dra-voip/journal/9f2e/faults.json\n")} {
 		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
 			t.Fatal(err)
@@ -76,6 +72,7 @@ func TestCommon(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	linkTestBinary(t, filepath.Join(dir, "image", "voip-relay"))
 	obs, err := Common(dir, "localhost/x@sha256:4c2c")
 	if err != nil || len(obs) != 2 {
 		t.Fatalf("Common = %+v, %v", obs, err)
@@ -180,16 +177,12 @@ func kindRun(t *testing.T, name string) string {
 	if err := os.CopyFS(dir, os.DirFS(filepath.Join("testdata", name))); err != nil {
 		t.Fatal(err)
 	}
-	bin, err := os.ReadFile(os.Args[0])
-	if err != nil {
-		t.Fatal(err)
-	}
 	var pod corev1.Pod
 	if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
 		t.Fatal(err)
 	}
 	_, digest, _ := strings.Cut(Installed(pod), "@")
-	for name, b := range map[string][]byte{"image/voip-relay": bin, "image/sbom.txt": nil, "image/digest": []byte(digest + "\n"), "commit": []byte("c0ffee\n")} {
+	for name, b := range map[string][]byte{"image/sbom.txt": nil, "image/digest": []byte(digest + "\n"), "commit": []byte("c0ffee\n")} {
 		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -197,7 +190,21 @@ func kindRun(t *testing.T, name string) string {
 			t.Fatal(err)
 		}
 	}
+	linkTestBinary(t, filepath.Join(dir, "image", "voip-relay"))
 	return dir
+}
+
+// linkTestBinary makes path a link to the test binary, which is too large
+// to copy for each test.
+func linkTestBinary(t *testing.T, path string) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe, path); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // kinds returns each observation's kind and result.

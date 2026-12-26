@@ -57,14 +57,10 @@ func unarmed(t *testing.T) string {
 		t.Fatal(err)
 	}
 	pcap := pcapOf(t, nil)
-	bin, err := os.ReadFile(os.Args[0])
-	if err != nil {
-		t.Fatal(err)
-	}
 	files := map[string][]byte{"topology.json": topo, "gates.json": gates, "relayepoch.json": []byte("{}"), "blockquarantines.json": []byte("{}"),
 		"relay-pod.json": []byte("{}"), "relay-R.log": nil, "kamailio.log": nil, "relayepochs-watch.json": nil, "fault-hits.log": nil,
 		"hold.log": nil, "trigger.log": nil, "r-epoch": []byte("e1\n"), "node-events.jsonl": nil, "bridge.pcap": pcap,
-		"backend.pcap": pcap, "image/voip-relay": bin, "image/sbom.txt": nil, "image/digest": []byte("sha256:4c2c\n"),
+		"backend.pcap": pcap, "image/sbom.txt": nil, "image/digest": []byte("sha256:4c2c\n"),
 		"commit": []byte("c0ffee\n"), "leaked-faults": nil}
 	for name, b := range files {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
@@ -73,6 +69,13 @@ func unarmed(t *testing.T) string {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe, filepath.Join(dir, "image", "voip-relay")); err != nil {
+		t.Fatal(err)
 	}
 	j, err := journal.Create(filepath.Join(dir, "ng.journal"), 1<<20)
 	if err != nil {
