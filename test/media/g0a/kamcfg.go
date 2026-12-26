@@ -79,6 +79,16 @@ func configEvidence(dir, cfg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return acceptedConfig(dir, cfg)
+}
+
+// acceptedConfig returns the SHA-256 of the run's config cfg if
+// kamailio -c accepted it.
+func acceptedConfig(dir, cfg string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, cfg))
+	if err != nil {
+		return "", err
+	}
 	check, err := os.ReadFile(filepath.Join(dir, KamailioCheckLog))
 	if err == nil && !bytes.Contains(check, []byte("config file ok")) {
 		err = fmt.Errorf("%s has no \"config file ok\"", KamailioCheckLog)
@@ -99,7 +109,7 @@ func (r *runner) readKamailioCfg(ctx context.Context, at runjson.CfgReadAt) {
 	name := containerName(r.t, "kamailio")
 	for _, k := range kamailioCfg {
 		if k.fixup {
-			c, err := configRead(r.dir, G0Cfg, at, k)
+			c, err := configRead(r.dir, G0Cfg, at, k, configEvidence)
 			if err != nil {
 				r.problem(fmt.Sprintf("%s.%s from the config at the %s: %v", k.group, k.name, at, err))
 				continue
@@ -123,9 +133,9 @@ func (r *runner) readKamailioCfg(ctx context.Context, at runjson.CfgReadAt) {
 }
 
 // configRead is the read of k at at from the config files of cfg in run
-// directory dir.
-func configRead(dir, cfg string, at runjson.CfgReadAt, k kamailioVar) (runjson.CfgRead, error) {
-	sum, err := configEvidence(dir, cfg)
+// directory dir, whose SHA-256 sumOf returns.
+func configRead(dir, cfg string, at runjson.CfgReadAt, k kamailioVar, sumOf func(dir, cfg string) (string, error)) (runjson.CfgRead, error) {
+	sum, err := sumOf(dir, cfg)
 	var v string
 	if err == nil {
 		v, err = configValue(dir, cfg, k)
@@ -137,12 +147,23 @@ func configRead(dir, cfg string, at runjson.CfgReadAt, k kamailioVar) (runjson.C
 // run.json records, from the config files of cfg in run directory dir,
 // as for a Kamailio that cannot read them over RPC.
 func KamailioConfigReads(dir, cfg string, at runjson.CfgReadAt) ([]runjson.CfgRead, error) {
+	return configReads(dir, cfg, at, configEvidence)
+}
+
+// StageConfigReads is KamailioConfigReads for the config of a stage,
+// which may be built from another commit than this binary: the caller
+// checks that cfg is the stage's.
+func StageConfigReads(dir, cfg string, at runjson.CfgReadAt) ([]runjson.CfgRead, error) {
+	return configReads(dir, cfg, at, acceptedConfig)
+}
+
+func configReads(dir, cfg string, at runjson.CfgReadAt, sumOf func(dir, cfg string) (string, error)) ([]runjson.CfgRead, error) {
 	var out []runjson.CfgRead
 	for _, k := range kamailioCfg {
 		if !k.fixup {
 			return nil, fmt.Errorf("%s.%s is read over RPC", k.group, k.name)
 		}
-		c, err := configRead(dir, cfg, at, k)
+		c, err := configRead(dir, cfg, at, k, sumOf)
 		if err != nil {
 			return nil, fmt.Errorf("%s.%s: %w", k.group, k.name, err)
 		}
