@@ -17,9 +17,17 @@ limitations under the License.
 package sip
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"math"
 	"net/netip"
+	"os"
 	"slices"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/clock"
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
 // anyClock is a Run's Clock when nothing bounds it.
@@ -32,6 +40,43 @@ var clockRecords = map[string]string{"ua-a": "clock/probe-ua-1.txt", "ua-b": "cl
 // cannot be compared, or nil.
 func (r Run) unclocked() []string {
 	return r.unread(clockRecords["ua-a"], clockRecords["ua-b"])
+}
+
+// clockOff returns how far the clock of ua's VM may be off the lab host's
+// at the times in ua's logs, by the record of probes at path. With an error
+// that is anyClock, or a bound over the lab's limit.
+func clockOff(path string, ua UA) (time.Duration, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return anyClock, err
+	}
+	rec, err := clock.ParseProbes(bytes.NewReader(data))
+	if err != nil {
+		return anyClock, err
+	}
+	var at []time.Time
+	for _, l := range ua.SIP {
+		at = append(at, l.At)
+	}
+	for _, p := range slices.Concat(ua.Out, ua.In) {
+		at = append(at, p.At)
+	}
+	if len(at) == 0 {
+		return anyClock, errors.New("no time in the logs of " + ua.Name + " to check")
+	}
+	most := 0.0
+	for _, t := range at {
+		_, _, eps, err := clock.Epsilon(rec.Probes, t.UnixNano(), lab.BuildRateBound)
+		if err != nil {
+			return anyClock, fmt.Errorf("at %s: %w", t.Format("15:04:05.000"), err)
+		}
+		most = max(most, eps)
+	}
+	off := time.Duration(math.Ceil(most))
+	if off > lab.BuildEpsilonMax {
+		return off, fmt.Errorf("the clock may be off by %v, want at most %v", off, lab.BuildEpsilonMax)
+	}
+	return off, nil
 }
 
 // window is the part of a call whose media is judged, by one clock. The

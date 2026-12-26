@@ -162,6 +162,18 @@ func ReadRun(dir, sha, env string) (Run, error) {
 			}
 		}
 	}
+	// On kind the UAs share the host's clock.
+	if env != "g0b" {
+		return r, nil
+	}
+	for _, ua := range []UA{r.A, r.B} {
+		off := anyClock
+		read(clockRecords[ua.Name], func(path string) (err error) {
+			off, err = clockOff(path, ua)
+			return err
+		})
+		r.Clock += off
+	}
 	return r, nil
 }
 
