@@ -115,9 +115,13 @@ func silent(t *testing.T, dir string) {
 }
 
 // countsStop has block 1's counts stop rising in the step.
-func countsStop(t *testing.T, dir string) {
+func countsStop(t *testing.T, dir string) { countsStopAt(t, dir, "179779496") }
+
+// countsStopAt has block 1's counts stop rising at the first reading whose
+// time starts with at.
+func countsStopAt(t *testing.T, dir, at string) {
 	edit(t, dir, "counts.txt", func(s string) string {
-		i := strings.Index(s, "179779496")
+		i := strings.Index(s, at)
 		return s[:i] + regexp.MustCompile(`packets \d+`).ReplaceAllString(s[i:], s[strings.LastIndex(s[:i], "packets"):i-1])
 	})
 }
@@ -604,6 +608,10 @@ func TestJudge(t *testing.T) {
 			noAvailable(t, dir)
 			edit(t, dir, "call-a/ua-a/out/pjsua.log", func(s string) string { return strings.ReplaceAll(s, "\n19:31:31.", "\n19:29:10.") })
 		}, result: Fail, reason: "m04-available: ", more: true},
+		{name: "held back on block 1 and no Available event", change: func(t *testing.T, dir string) {
+			heldBack(t, dir)
+			noAvailable(t, dir)
+		}, result: Fail, reason: "m04-not-held: dialogs held back the addition: ", more: true},
 		{name: "the Available event lost", change: func(t *testing.T, dir string) {
 			edit(t, dir, nodeA+"-events.jsonl", func(s string) string {
 				return strings.Join(slices.DeleteFunc(strings.SplitAfter(s, "\n"), isAvailable), "")

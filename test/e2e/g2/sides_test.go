@@ -19,6 +19,7 @@ package g2
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +119,13 @@ func TestSentAt(t *testing.T) {
 		t.Errorf("UpUntil() = %v, want 1 s before the log's last line", got)
 	}
 	bye := sipAt("12:00:30", logged("RX", "BYE sip:ua-a@10.89.0.221 SIP/2.0", "c1", "4 BYE", "", 0))
+	whole := append(slices.Clone(log), bye...)
+	if got := Before(whole, ref, time.Date(2026, 12, 17, 12, 0, 30, 0, time.UTC)); string(got) != string(log) {
+		t.Errorf("Before() the BYE = %q, want %q", got, log)
+	}
+	if got := Before(whole, ref, time.Date(2026, 12, 17, 12, 0, 31, 0, time.UTC)); string(got) != string(whole) {
+		t.Errorf("Before() a time after the log's last line = %q, want all of it", got)
+	}
 	log = append(log, bye+sipAt("12:00:40", logged("TX", "BYE sip:ua-b@10.89.0.222 SIP/2.0", "c1", "5 BYE", "", 0))...)
 	if got := UpUntil(log, ref, "c1"); !got.Equal(time.Date(2026, 12, 17, 12, 0, 29, 0, time.UTC)) {
 		t.Errorf("UpUntil() = %v, want 1 s before the first BYE", got)

@@ -53,8 +53,9 @@ func AddPlan(eos []v1alpha1.EndpointOwnership, name string) (plan.Output, error)
 // Verdict combines them. A file that it cannot read voids the checks that
 // need it, and one that all need voids the run. With a stopped.json it
 // judges the stop and, once the addition has started, the checks that need
-// neither a new call nor the end of call A. The guard lines and 403 replies
-// in Kamailio's log fail any run.
+// no new call. If the driver ended call A at the stop, they judge what A
+// shows before that. The guard lines and 403 replies in Kamailio's log fail
+// any run.
 func Judge(dir string) (Result, []string) {
 	guarded, stop := Check{"m04-guards", guards(dir)}, readStop(dir)
 	r, err := Read(dir)
@@ -107,7 +108,32 @@ func Judge(dir string) (Result, []string) {
 
 	kept, served := []string{block1.Name}, []Served{{r.Journal, r.Cut, block1}}
 	callA := g0runExit(filepath.Join(dir, "call-a"))
-	upUntil := r.upUntil()
+	// g2_call writes call-a.exit, unless the driver ended call A at the
+	// stop, after its last sample.
+	_, xerr := os.Stat(filepath.Join(dir, "call-a.exit"))
+	killed := stop != nil && xerr != nil
+	var last time.Time
+	if n := len(samples); killed && n > 0 {
+		last = unix(samples[n-1].At).Add(-g2.HostsApart)
+	}
+	byeA, byeB := callerA, calleeA
+	if killed {
+		byeA, byeB = g2.Before(callerA, r.Add, last), g2.Before(calleeA, r.Add, last)
+	}
+	upUntil, mediaUntil := r.upUntil(last), r.mediaUntil(last)
+	placed, up, pre := r.Placed(), r.Up(av), r.Precondition(av)
+	// The media is judged through the step, or as far as a call A that the
+	// driver ended was up.
+	step, stepErr, gapsUntil, countsUntil := errors.Join(placed, up), avErr, time.Time{}, av.Add(10*time.Second)
+	if killed {
+		step, stepErr, gapsUntil = placed, nil, mediaUntil
+		if !mediaUntil.After(r.Add) {
+			step = errors.New("call A was not up after the addition")
+		}
+		if !ok || mediaUntil.Before(countsUntil) {
+			countsUntil = mediaUntil
+		}
+	}
 	if r.Variant == WorkerB {
 		upUntil = time.Time{} // call A is not on relay-2's set
 		kept, served = append(kept, target.Name), append(served, Served{r.HolderJournal, r.HolderCut, target})
@@ -115,9 +141,8 @@ func Judge(dir string) (Result, []string) {
 	// Without av a round held back counts until call A or the run ended.
 	held := av
 	if !ok {
-		held = slices.MaxFunc([]time.Time{until, r.upUntil(), stop.at()}, time.Time.Compare)
+		held = slices.MaxFunc([]time.Time{until, r.upUntil(time.Time{}), stop.at()}, time.Time.Compare)
 	}
-	placed, up, pre := r.Placed(), r.Up(av), r.Precondition(av)
 	checks := []Check{
 		guarded,
 		{"m04-purpose", r.known()},
@@ -137,6 +162,18 @@ func Judge(dir string) (Result, []string) {
 			return cmp.Or(Untouched(watch, recordOf(r.Inventory, block1.Name), block2.KamailioSetID), void(werr))
 		}), check("m04-other-record", placed, bqErr, func() error { return Quarantined(bqs.Items, block1.Name) }))
 	}
+	checks = append(checks, []Check{
+		{"m04-carried", r.Carried(up == nil)},
+		{"m04-dropped", g2.Dropped(byeA, byeB, r.Add)},
+		check("m04-sdp", placed, nil, func() error { return cmp.Or(Unmoved(callerA, calleeA, r.Add, up == nil), callA) }),
+		check("m04-media", step, nil, func() error {
+			if !r.listens() {
+				return callA
+			}
+			return cmp.Or(r.Steady(gapsUntil), callA)
+		}),
+		check("m04-media", step, stepErr, func() error { return cmp.Or(Counted(counts, r.Add, countsUntil), void(cntErr)) }),
+	}...)
 	if stop != nil {
 		return Verdict(placed, append([]Check{{"m04-stopped", stop.judge(dir)}}, checks...))
 	}
@@ -145,17 +182,7 @@ func Judge(dir string) (Result, []string) {
 		check("m04-available", placed, avErr, func() error { return available }),
 		check("m04-new-call", placed, errors.Join(r3err, aerr), func() error {
 			return NewCall(calls, r.hears, relay3, Served{j3, j3Cut, block2}, served...)
-		}),
-		Check{"m04-carried", r.Carried(up == nil)},
-		Check{"m04-dropped", g2.Dropped(callerA, calleeA, r.Add)},
-		check("m04-sdp", placed, nil, func() error { return cmp.Or(Unmoved(callerA, calleeA, r.Add, up == nil), callA) }),
-		check("m04-media", errors.Join(placed, up), nil, func() error {
-			if !r.listens() {
-				return callA
-			}
-			return cmp.Or(r.Steady(), callA)
-		}),
-		check("m04-media", errors.Join(placed, up), avErr, func() error { return cmp.Or(Counted(counts, r.Add, av), void(cntErr)) }))
+		}))
 	if r.Oracle {
 		rec, err := g2.KamailioRecord(dir)
 		// Without av a call A that ended early cannot be told from a bad one.

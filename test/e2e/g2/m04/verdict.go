@@ -242,10 +242,10 @@ func NewCall(calls []string, hears func(string, g0a.Call) error, relay3 v1alpha1
 }
 
 // Counted returns an error unless block 1's counts rose at 75 packets a
-// second or more from Margin before add to 10 s after av. Counts that rose
-// but do not cover that time are ErrVoid.
-func Counted(counts []g2.Count, add, av time.Time) error {
-	from, to := add.Add(-Margin), av.Add(10*time.Second)
+// second or more from Margin before add until to. Counts that rose but do
+// not cover that time are ErrVoid.
+func Counted(counts []g2.Count, add, to time.Time) error {
+	from := add.Add(-Margin)
 	if len(counts) == 0 {
 		return fmt.Errorf("counts.txt has no counts: %w", ErrVoid)
 	}

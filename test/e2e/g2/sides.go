@@ -162,7 +162,7 @@ func HasBYE(log []byte, ref time.Time, callID string) bool {
 }
 
 // UpUntil returns until when the pjsua log, written around ref, shows the
-// call callID up by the clock of any host: hostsApart before its first BYE,
+// call callID up by the clock of any host: HostsApart before its first BYE,
 // sent or got, or before the log's end.
 func UpUntil(log []byte, ref time.Time, callID string) time.Time {
 	ms, _ := messages(bytes.NewReader(log), ref)
@@ -170,17 +170,34 @@ func UpUntil(log []byte, ref time.Time, callID string) time.Time {
 	if err != nil {
 		m.at = ends(log, ref)
 	}
-	return m.at.Add(-hostsApart)
+	return m.at.Add(-HostsApart)
 }
 
-// hostsApart is far more than the clocks of two hosts of a run are apart and
+// Before returns what the pjsua log, written around ref, has up to its
+// first line at t or later.
+func Before(log []byte, ref, t time.Time) []byte {
+	lines, err := pjlog.Parse(bytes.NewReader(log), ref)
+	i := slices.IndexFunc(lines, func(l pjlog.Line) bool { return !l.At.Before(t) })
+	if err != nil || i < 0 {
+		return log
+	}
+	n := 0
+	for _, l := range lines[:i] {
+		for range 1 + strings.Count(l.Text, "\n") {
+			n += bytes.IndexByte(log[n:], '\n') + 1
+		}
+	}
+	return log[:n]
+}
+
+// HostsApart is far more than the clocks of two hosts of a run are apart and
 // far less than a UA waits before it hangs up.
-const hostsApart = time.Second
+const HostsApart = time.Second
 
 // Dropped returns an error when a UA's pjsua log shows a BYE of the
 // caller's call that neither UA had sent. Both logs were written around
 // ref, maybe by the clocks of two hosts, so the UAs' times are compared with
-// a margin of hostsApart. The other UA's log must go on past that BYE, or it
+// a margin of HostsApart. The other UA's log must go on past that BYE, or it
 // does not show whether that UA sent it.
 func Dropped(caller, callee []byte, ref time.Time) error {
 	er, rerr := messages(bytes.NewReader(caller), ref)
@@ -201,12 +218,12 @@ func Dropped(caller, callee []byte, ref time.Time) error {
 		other       []byte
 	}{{"caller", er, ee, callee}, {"callee", ee, er, caller}} {
 		at, got := bye(p.own, false)
-		if !got || !ends(p.other, ref).After(at.Add(hostsApart)) {
+		if !got || !ends(p.other, ref).After(at.Add(HostsApart)) {
 			continue
 		}
 		ownAt, own := bye(p.own, true)
 		otherAt, other := bye(p.others, true)
-		if (!own || ownAt.After(at)) && (!other || otherAt.After(at.Add(hostsApart))) {
+		if (!own || ownAt.After(at)) && (!other || otherAt.After(at.Add(HostsApart))) {
 			return fmt.Errorf("the %s got a BYE at %s that neither UA had sent", p.ua, at.UTC().Format("15:04:05.000"))
 		}
 	}
