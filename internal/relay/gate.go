@@ -95,8 +95,8 @@ func newRequest(cookie string, v any, send func(any), deadline time.Duration) *n
 	return req
 }
 
-// take reports whether the gate may send req: false once its deadline has
-// passed, when Kamailio heard that it was not sent.
+// take reports whether req is still within its deadline. If not, the gate
+// sends only a delete or a rollback.
 func (req *ngRequest) take() bool { return req.taken.CompareAndSwap(false, true) }
 
 // expire answers Kamailio at req's deadline. Kamailio takes an error to a

@@ -85,9 +85,10 @@ const rollbackPrefix = "dra-rollback:"
 // UID and epoch, and sends the request on without them, under a cookie of
 // its own. A request ID is sent once; the gate answers it again from done.
 // A request still queued at its deadline is not sent, but a delete is owed
-// and the gate sends it itself; past the deadline a request in the journal
-// has an unknown outcome, and is still sent. Without its reply within the
-// deadline and the drain from the send, the framing is unknown too.
+// and the gate sends it itself, and so is a rollback, unless an offer of the
+// other side waits for its answer; past the deadline a request in the
+// journal has an unknown outcome, and is still sent. Without its reply
+// within the deadline and the drain from the send, the framing is unknown too.
 // What may change RTPengine's state is in the journal before it is sent.
 // Once its admission is closed, it refuses the first offer of a call.
 type epochGate struct {
@@ -129,6 +130,7 @@ type callState struct {
 	gone       bool           // a query after the delete found no such call
 	tombstone  bool           // its first offer's outcome is unknown, and no delete settled it yet
 	answering  bool           // the last of its offers and answers sent on is an offer
+	pending    []string       // from-tags of its offers that wait for an answer
 	ids        []string       // of its offers and answers in done
 	branches   map[string]any // via-branches its offers reached, to the reply to each one's delete
 	answered   []string       // via-branches of its answers
@@ -217,8 +219,10 @@ func (g *epochGate) handle(req *ngRequest) (err error) {
 		return nil
 	}
 	// Kamailio has heard that it was not sent; a copy that comes later is
-	// a new attempt. A delete is the gate's to send now.
-	if !req.take() {
+	// a new attempt. A delete is the gate's to send now, and so is a
+	// rollback, of which Kamailio has heard nothing, unless an offer of the
+	// other side waits for its answer.
+	if !req.take() && (cmd != "rollback" || g.otherOffer(call, value(d, "from-tag"))) {
 		g.backend.log.Warn("NG request not sent: its deadline passed in the queue", "request", id)
 		if cmd == "delete" {
 			return g.resend(id, d)
@@ -362,6 +366,12 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 		// A refused rollback leaves the room to the restore after it.
 		if cmd == "offer" || cmd == "answer" {
 			c.answering = cmd == "offer"
+		}
+		switch from := value(d, "from-tag"); {
+		case cmd == "offer" && !slices.Contains(c.pending, from):
+			c.pending = append(c.pending, from)
+		case (cmd == "answer" || cmd == "rollback") && accepted(r):
+			c.pending = nil
 		}
 		c.branch(cmd, value(d, "via-branch"), r)
 	case c.deleted != nil:
@@ -524,6 +534,12 @@ func (g *epochGate) ask(d dict) (any, error) {
 		return nil, err
 	}
 	return g.backend.exchange(cookie, msg)
+}
+
+// otherOffer reports whether an offer of call that did not come from from
+// waits for its answer.
+func (g *epochGate) otherOffer(call, from string) bool {
+	return slices.ContainsFunc(g.calls[call].pending, func(tag string) bool { return tag != from })
 }
 
 // rolledBack logs RTPengine's reply r to the rollback with ID id and its
