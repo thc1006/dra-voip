@@ -47,6 +47,10 @@ declare -A tags=([pjsua]=2.18-35-g24abb067 [rtpengine]=mr26.0.1.33 [rtpengine-26
 declare -A variants=([rtpengine-26.3]="rtpengine b21a9d5f7d9b85fec3a7f258c01a69d1bd82c588")
 go_images=(dra-voip-node voip-controller voip-relay voip-kamailio-executor)
 limits=(--memory=16g --memory-swap=16g)
+go_args=(--no-cache --network none)
+# podman would keep an untagged image of every step, which --no-cache never
+# reads; docker build has no --layers.
+[[ $runtime == docker ]] || go_args=(--layers=false "${go_args[@]}")
 
 # apt_sources FILE prints the RUN step that writes the apt sources and retry
 # setting, with its line continuations removed.
@@ -415,7 +419,7 @@ compile() {
   set -m
   (
     # --output needs BuildKit, docker's default only since 23.0.
-    DOCKER_BUILDKIT=1 "$runtime" build "${limits[@]}" --build-arg JOBS=8 --no-cache --network none --build-arg "NAMES=$*" \
+    DOCKER_BUILDKIT=1 "$runtime" build "${limits[@]}" --build-arg JOBS=8 "${go_args[@]}" --build-arg "NAMES=$*" \
       --output "type=local,dest=$src/out" -f "$src/cmd/Containerfile" "$src" 2>&1 |
       tee "$src/compile.log" >&2
   ) </dev/null &
@@ -431,7 +435,7 @@ build() {
   local ctx=$root/images/$1 file=$root/images/$1/Containerfile args=(--build-arg JOBS=8) of='' pin=''
   if go_image "$name"; then
     ctx=$src/out file=$src/images/$name/Containerfile
-    args=(--no-cache --network none --build-arg "COMMIT=$commit" --build-arg "VERSION=$version")
+    args=("${go_args[@]}" --build-arg "COMMIT=$commit" --build-arg "VERSION=$version")
     # docker build has no --timestamp.
     [[ $runtime == docker ]] || args+=(--timestamp "$(git -C "$root" log -1 --format=%ct "$commit")")
   fi
