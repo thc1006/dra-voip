@@ -140,28 +140,42 @@ kubevoip_flags() {
 # two rtp legs of one UA: g0run fails the run, as the replica's first
 # packets to a UA come from the node's address, so that UA's legs run via
 # the node. kube-proxy's log, which says whether it could sync the
-# Services, goes to DIR-kube-proxy.log. The call is void if one of
-# these three files is missing or empty and no check failed.
+# Services, goes to DIR-kube-proxy.log. If no other check failed, the
+# call is void when one of these three files is missing or empty, when
+# smoke.txt or the log is cut, when smoke.txt has no ok line for the run
+# or a tone, or no failed check though g0run failed, and when the log
+# says that kubelet could not read a container's log.
 kubevoip_call() {
-  local rc=0 smoke=$1/smoke.txt log=$1-kube-proxy.log void='' legs='^failed rtp (ua-[ab] to relay-1|relay-1 to ua-[ab]): ' others uas
+  local rc=0 smoke=$1/smoke.txt log=$1-kube-proxy.log void='' legs='^failed rtp (ua-[ab] to relay-1|relay-1 to ua-[ab]): ' lines others uas line
+  # kubeletError of test/e2e/g1/logcut.go.
+  local unread='unable to retrieve container logs for |container status is nil|failed to (try resolving symlinks in path|resolve log path|open log file|tail -?[0-9]+ lines of log file|seek [0-9]+ in log file|read log file|get parse function: unsupported log format:) "'
   # g0run refuses a DIR with files, and its smoke.txt would be the last run's.
   [[ ! -e $1 ]] || fail "$1 exists"
   kubevoip_flags
   (cd "$root" && go run ./test/media/cmd/g0run m01 -out "$1" -network "$name" -subnet "$subnet" "${flags[@]}") || rc=$?
-  if "${kubectl[@]}" logs -n kube-system -l k8s-app=kube-proxy --prefix --tail=-1 >"$log.tmp" && [[ -s $log.tmp ]]; then
+  if "${kubectl[@]}" logs -n kube-system -l k8s-app=kube-proxy --prefix --tail=-1 >"$log.tmp" &&
+    [[ -s $log.tmp && -z $(tail -c 1 "$log.tmp") ]] && ! grep -Eq "$unread" "$log.tmp"; then
     mv "$log.tmp" "$log"
   else
-    void="kube-proxy's log is empty or could not be read"
+    void="kube-proxy's log is empty or cut, or could not be read"
+    echo "demo: $void" >&2
+  fi
+  if [[ ! -s $1/run.json ]]; then
+    void="g0run exited $rc and left no $1/run.json"
     echo "demo: $void" >&2
   fi
   [[ -s $smoke ]] || fail "void: g0run exited $rc and left no $smoke"
-  others=$(grep '^failed ' "$smoke" | grep -Ev "$legs" || true)
-  uas=$(grep -Eo "$legs" "$smoke" | grep -o 'ua-[ab]' | sort -u | wc -l || true)
-  if ! grep -qx 'ok run' "$smoke" || ! grep -qx 'ok ua-a tone' "$smoke" || ! grep -qx 'ok ua-b tone' "$smoke" ||
-    [[ -n $others ]] || ((uas > 1)); then
+  lines=$(head -n "$(wc -l <"$smoke")" "$smoke") # without a last line that is cut
+  others=$(grep '^failed ' <<<"$lines" | grep -Ev "$legs" || true)
+  uas=$(grep -Eo "$legs" <<<"$lines" | grep -o 'ua-[ab]' | sort -u | wc -l || true)
+  if [[ -n $others ]] || ((uas > 1)); then
     fail "g0run exited $rc and its checks failed beyond one UA's rtp legs; see $smoke"
   fi
-  [[ -s $1/run.json ]] || fail "void: g0run exited $rc and left no $1/run.json"
+  [[ -z $(tail -c 1 "$smoke") ]] || fail "void: $smoke ends inside a line"
+  for line in run 'ua-a tone' 'ua-b tone'; do
+    grep -qx "ok $line" <<<"$lines" || fail "void: $smoke has no ok line for $line"
+  done
+  ((rc == 0)) || grep -q '^failed ' <<<"$lines" || fail "void: g0run exited $rc and $smoke has no failed check"
   [[ -z $void ]] || fail "void: $void"
 }
 
