@@ -105,9 +105,9 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 
 // guardLines counts g2.cfg's guard lines and 403 replies in the logs of
 // p's kamailio container in rec: its current one and, after a restart, the
-// one before. Both are absent when a log cannot be counted or is gone
-// after a second restart, or when kamailio-restarts.txt does not show that
-// the logs are p's and of different containers.
+// one before. Both are absent when CountGuards refuses the logs, when a
+// log is gone after a second restart, or when kamailio-restarts.txt does
+// not show that the logs are p's and of different containers.
 func guardLines(rec string, p corev1.Pod) (map[string]int64, *int64) {
 	// kamailio_restarts before the logs and after. A missing file reads as
 	// empty.
@@ -124,22 +124,43 @@ func guardLines(rec string, p corev1.Pod) (map[string]int64, *int64) {
 	}) {
 		return nil, nil
 	}
-	lines, forbidden := map[string]int64{}, int64(0)
+	var logs [][]byte
 	for _, name := range []string{"kamailio.log", "kamailio-previous.log"}[:restarts+1] {
 		b, err := os.ReadFile(filepath.Join(rec, "logs", name))
 		if err != nil {
 			return nil, nil
 		}
-		l, n, err := runjson.GuardLines(string(b))
-		if err != nil {
-			return nil, nil
+		logs = append(logs, b)
+	}
+	lines, forbidden, err := CountGuards(logs...)
+	if err != nil {
+		return nil, nil
+	}
+	return lines, &forbidden
+}
+
+// CountGuards counts g2.cfg's guard lines and 403 replies in Kamailio's
+// logs, one of each container. A log that has no G2-READY line or that was
+// not read whole is an error, unless the logs have a line to count.
+func CountGuards(logs ...[]byte) (map[string]int64, int64, error) {
+	lines, forbidden, found := map[string]int64{}, int64(0), false
+	var errs []error
+	for _, log := range logs {
+		l, n, err := runjson.GuardLines(string(log))
+		if err == nil {
+			err = LogCut(log)
 		}
+		errs = append(errs, err)
 		for k, v := range l {
 			lines[k] += v
+			found = found || v > 0
 		}
 		forbidden += n
 	}
-	return lines, &forbidden
+	if err := errors.Join(errs...); err != nil && !found && forbidden == 0 {
+		return nil, 0, err
+	}
+	return lines, forbidden, nil
 }
 
 // kamailioPod returns the one Kamailio Pod in snapshot, whose items may
