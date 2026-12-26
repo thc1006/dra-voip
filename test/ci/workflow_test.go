@@ -43,15 +43,15 @@ import (
 
 // Every job is in exactly one tier. alwaysRun maps a job to its if:; a
 // light job runs when one changes output is true and the run is not
-// superseded, and an e2e job also only on the top of a stack.
+// superseded, and a topOnly job also only on the top of a stack.
 var (
 	alwaysRun = map[string]string{
 		"changes": "", "verify": "", "lint": "",
 		"dco":   "github.event_name == 'pull_request'",
 		"ci-ok": "always()",
 	}
-	light = []string{"vuln", "unit", "state-compat", "workflow-lint", "g0a-docker"}
-	e2e   = []string{"media", "rollback", "images", "e2e-kind"}
+	light   = []string{"vuln", "state-compat", "workflow-lint", "g0a-docker"}
+	topOnly = []string{"unit", "media", "rollback", "images", "e2e-kind"}
 	// pathRules are the outputs the changes step sets from file patterns
 	// alone; every other gating output also reads hack/ci-deps/OUTPUT.txt.
 	pathRules = []string{"code", "images", "workflows"}
@@ -303,7 +303,7 @@ var (
 	gatedIf  = regexp.MustCompile(`^needs\.changes\.outputs\.([a-z-]+) == 'true' && needs\.changes\.outputs\.superseded != 'true'( && needs\.changes\.outputs\.stack-top != 'false')?$`)
 	gateObj  = regexp.MustCompile(`\{([^}]*)\} as \$gate`)
 	gatePair = regexp.MustCompile(`"?([a-z0-9-]+)"?: "([a-z-]+)"`)
-	e2eList  = regexp.MustCompile(`\[([^\]]*)\] as \$e2e`)
+	topList  = regexp.MustCompile(`\[([^\]]*)\] as \$top`)
 )
 
 func TestWorkflowContract(t *testing.T) {
@@ -334,7 +334,7 @@ func TestWorkflowContract(t *testing.T) {
 	}
 	filter := step(t, wf.Jobs["changes"], "Detect changed areas")
 	if !strings.Contains(filter, "stack_top=true") {
-		t.Errorf("the changes step must start from stack_top=true, so that a pull request outside a stack runs the e2e jobs")
+		t.Errorf("the changes step must start from stack_top=true, so that a pull request outside a stack runs unit and the e2e jobs")
 	}
 
 	for name, j := range wf.Jobs {
@@ -385,9 +385,9 @@ func TestWorkflowContract(t *testing.T) {
 			}
 			continue
 		}
-		isE2E := slices.Contains(e2e, name)
-		if !isE2E && !slices.Contains(light, name) {
-			t.Errorf("job %s: classify this job: add it to light or e2e in this test", name)
+		onTop := slices.Contains(topOnly, name)
+		if !onTop && !slices.Contains(light, name) {
+			t.Errorf("job %s: classify this job: add it to light or topOnly in this test", name)
 			continue
 		}
 		cond := j.If
@@ -399,9 +399,9 @@ func TestWorkflowContract(t *testing.T) {
 			}
 		}
 		m := gatedIf.FindStringSubmatch(cond)
-		if m == nil || m[1] == "superseded" || m[1] == "stack-top" || (m[2] != "") != isE2E {
+		if m == nil || m[1] == "superseded" || m[1] == "stack-top" || (m[2] != "") != onTop {
 			want := "needs.changes.outputs.OUTPUT == 'true' && needs.changes.outputs.superseded != 'true'"
-			if isE2E {
+			if onTop {
 				want += " && needs.changes.outputs.stack-top != 'false'"
 			}
 			t.Errorf("job %s: if %q, want %s", name, j.If, want)
@@ -425,14 +425,14 @@ func TestWorkflowContract(t *testing.T) {
 		}
 	}
 	var got []string
-	for _, m := range regexp.MustCompile(`"([a-z0-9-]+)"`).FindAllStringSubmatch(e2eList.FindString(skip), -1) {
+	for _, m := range regexp.MustCompile(`"([a-z0-9-]+)"`).FindAllStringSubmatch(topList.FindString(skip), -1) {
 		got = append(got, m[1])
 	}
 	slices.Sort(got)
-	want := slices.Clone(e2e)
+	want := slices.Clone(topOnly)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
-		t.Errorf("ci-ok accepts \"not the top of a stack\" for %v, want the e2e jobs %v", got, want)
+		t.Errorf("ci-ok accepts \"not the top of a stack\" for %v, want %v", got, want)
 	}
 }
 
@@ -575,9 +575,11 @@ func TestCIOKSteps(t *testing.T) {
 		pass        bool
 	}{
 		{"a push runs every job but dco and e2e-kind", "push", all, []string{"dco", "e2e-kind"}, true},
-		{"a lower layer skips the e2e jobs", "pull_request", with("stack-top", "false"), e2e, true},
-		{"a lower layer skips unit", "pull_request", with("stack-top", "false"), append([]string{"unit"}, e2e...), false},
-		{"a superseded run skips the gated jobs", "pull_request", with("superseded", "true"), append(slices.Clone(light), e2e...), true},
+		{"a lower layer skips unit and the e2e jobs", "pull_request", with("stack-top", "false"), topOnly, true},
+		{"a lower layer skips lint", "pull_request", with("stack-top", "false"), append([]string{"lint"}, topOnly...), false},
+		{"a lower layer skips vuln", "pull_request", with("stack-top", "false"), append([]string{"vuln"}, topOnly...), false},
+		{"the top of a stack skips unit", "pull_request", all, []string{"unit"}, false},
+		{"a superseded run skips the gated jobs", "pull_request", with("superseded", "true"), append(slices.Clone(light), topOnly...), true},
 		{"verify skipped", "pull_request", all, []string{"verify"}, false},
 		{"dco skipped in a pull request", "pull_request", all, []string{"dco"}, false},
 		{"unit skipped with no changes outputs", "pull_request", map[string]string{}, []string{"unit"}, false},

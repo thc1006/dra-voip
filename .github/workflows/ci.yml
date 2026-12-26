@@ -446,9 +446,11 @@ jobs:
         if: github.event_name != 'pull_request' && runner.environment == 'github-hosted' && steps.go-cache.outputs.cache-hit != 'true'
         run: find ~/.cache/go-build -type f -name '*-[ad]' -mmin +60 -delete
 
+  # In a stack only the top runs it, on the changes of every layer. verify and
+  # lint, which compile the tests too, run on each.
   unit:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_UNIT || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
@@ -1106,8 +1108,8 @@ jobs:
           exit 1
       # The reasons are the if: conditions above: the changes output that
       # gates each job, a newer run, a layer below the top of a stack for
-      # the e2e jobs, dco's pull request event and e2e-kind's push. A
-      # missing output is no reason.
+      # unit and the e2e jobs, dco's pull request event and e2e-kind's push.
+      # A missing output is no reason.
       - name: Fail if a job was skipped without a reason
         env:
           EVENT: ${{ github.event_name }}
@@ -1117,12 +1119,12 @@ jobs:
             .changes.outputs as $o |
             {vuln: "code", unit: "code", "state-compat": "code", "workflow-lint": "workflows", media: "media",
               rollback: "rollback", "g0a-docker": "smoke", images: "images", "e2e-kind": "kind"} as $gate |
-            ["media", "rollback", "images", "e2e-kind"] as $e2e |
+            ["unit", "media", "rollback", "images", "e2e-kind"] as $top |
             [to_entries[] | select(.value.result == "skipped") | .key |
               select(if . == "dco" then $event == "pull_request"
                 elif . == "e2e-kind" and $event == "push" then false
                 elif $gate[.] then $o[$gate[.]] != "false" and $o.superseded != "true" and
-                  ((IN($e2e[]) | not) or $o["stack-top"] != "false")
+                  ((IN($top[]) | not) or $o["stack-top"] != "false")
                 else true end)] |
             if length > 0 then error("skipped without a reason: \(join(" "))") else true end' <<<"$NEEDS"
       # Before the first release state-compat checks only this commit.
