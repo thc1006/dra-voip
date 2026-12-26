@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -37,11 +38,12 @@ import (
 // call, and the old relay's Claim UID and epoch. node-worker-a-POD.log are
 // the logs of dra-voip-node's Pods on worker-a,
 // journal-worker-a-CLAIM.ng.journal is the new relay's journal, and
-// replies.jsonl ngsend's record of the replay. x04-topology and
-// x04-order judge the handover, as in X04. endpointownerships.json and
-// labcap's capture of worker-a, capture/relay-worker-a.pcap, give what the
-// block's gates sent RTPengine. callUnaffected reads the bridge capture,
-// steps.txt, watch-relayepochs.json and watch-pods-voip-ns2.json.
+// replies.jsonl ngsend's record of the replay, with its exit status in
+// replay.exit. x04-topology and x04-order judge the handover, as in X04.
+// endpointownerships.json and labcap's capture of worker-a,
+// capture/relay-worker-a.pcap, give what the block's gates sent RTPengine.
+// callUnaffected reads the bridge capture, steps.txt,
+// watch-relayepochs.json and watch-pods-voip-ns2.json.
 func JudgeM12(dir string) ([]g1.Observation, error) {
 	h, call, err := readHandover(dir)
 	if err == nil && call == "" {
@@ -60,6 +62,13 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 	var cut []string
 	if err != nil {
 		cut = append(cut, g0a.MaskText(dir, err.Error()))
+	}
+	// A record that parses can still lack the last requests.
+	exit, err := os.ReadFile(filepath.Join(dir, "replay.exit"))
+	if s := strings.TrimSpace(string(exit)); err != nil {
+		cut = append(cut, g0a.MaskText(dir, err.Error()))
+	} else if s != "0" {
+		cut = append(cut, fmt.Sprintf("the exit status of the replay is %q, not 0", s))
 	}
 	var old struct{ Old, OldEpoch string }
 	if err := g2.ReadJSON(dir, "handover.json", &old); err != nil {
@@ -103,7 +112,7 @@ func readReplays(path string) ([]replay, error) {
 // replaySent judges m12-replay-sent: void unless an offer, an answer and a
 // delete each got a reply, as ngsend records a request also when its write
 // failed, and without a reply the gate was not shown tried. cut says why rs
-// are not all, as below.
+// may not be all, as below.
 func replaySent(rs []replay, cut []string) g1.Observation {
 	voids := slices.Clone(cut)
 	for _, cmd := range []string{"offer", "answer", "delete"} {

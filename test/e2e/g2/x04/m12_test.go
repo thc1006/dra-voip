@@ -52,6 +52,7 @@ func writeRun(t *testing.T, record []events.Event, ng []journal.Record) string {
 		"handover.json":            []byte(`{"block": "b-1", "new": "c", "call": "call-c", "old": "` + claimA + `", "oldEpoch": "` + epochA + `"}`),
 		"claims.json":              []byte(`{"c": "c"}`),
 		"replies.jsonl":            []byte(replies(refusal(claimA, epochA), "offer", "answer", "delete")),
+		"replay.exit":              []byte("0\n"),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
 			t.Fatal(err)
@@ -197,21 +198,25 @@ func TestJudgeM12Replay(t *testing.T) {
 	all := replies(refused, "offer", "answer", "delete")
 	for _, tc := range []struct {
 		name, replies, sent, refused string // no replies.jsonl if replies is empty
+		exit                         string // of the replay, 0 if empty
 	}{
-		{"each refused", all, "holds", "holds"},
-		{"no replies.jsonl", "", "void", "void"},
-		{"no request", "\n", "void", "void"},
-		{"no answer replayed", replies(refused, "offer", "delete"), "void", "holds"},
-		{"no reply to the delete", replies(refused, "offer", "answer") + replies("", "delete"), "void", "void"},
-		{"no reply to a second delete", all + replies("", "delete"), "holds", "void"},
-		{"the delete accepted", replies(refused, "offer", "answer") + replies("d6:result2:oke", "delete"), "holds", "fail"},
-		{"refused for another reason", all + replies("d6:result5:error12:error-reason15:Unknown call-ide", "delete"), "holds", "fail"},
-		{"refused for another claim", all + replies(refusal("c", epochA), "delete"), "holds", "fail"},
-		{"refused for another epoch", all + replies(refusal(claimA, "e"), "delete"), "holds", "fail"},
-		{"cut in a later request", all + "{", "void", "void"},
-		{"a bracket after the last request", all + "}", "void", "void"},
-		{"the delete accepted, cut after it", all + replies("d6:result2:oke", "delete") + "{", "void", "fail"},
-		{"accepted beside no reply", all + replies("", "delete") + replies("d6:result2:oke", "delete"), "holds", "fail"},
+		{"each refused", all, "holds", "holds", ""},
+		{"no replies.jsonl", "", "void", "void", ""},
+		{"no request", "\n", "void", "void", ""},
+		{"no answer replayed", replies(refused, "offer", "delete"), "void", "holds", ""},
+		{"no reply to the delete", replies(refused, "offer", "answer") + replies("", "delete"), "void", "void", ""},
+		{"no reply to a second delete", all + replies("", "delete"), "holds", "void", ""},
+		{"the delete accepted", replies(refused, "offer", "answer") + replies("d6:result2:oke", "delete"), "holds", "fail", ""},
+		{"refused for another reason", all + replies("d6:result5:error12:error-reason15:Unknown call-ide", "delete"), "holds", "fail", ""},
+		{"refused for another claim", all + replies(refusal("c", epochA), "delete"), "holds", "fail", ""},
+		{"refused for another epoch", all + replies(refusal(claimA, "e"), "delete"), "holds", "fail", ""},
+		{"cut in a later request", all + "{", "void", "void", ""},
+		{"a bracket after the last request", all + "}", "void", "void", ""},
+		{"the delete accepted, cut after it", all + replies("d6:result2:oke", "delete") + "{", "void", "fail", ""},
+		{"the replay ended with 255", all, "void", "void", "255"},
+		{"no exit status", all, "void", "void", "none"},
+		{"the delete accepted, the replay ended with 255", all + replies("d6:result2:oke", "delete"), "void", "fail", "255"},
+		{"accepted beside no reply", all + replies("", "delete") + replies("d6:result2:oke", "delete"), "holds", "fail", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeRun(t, nil, callC)
@@ -219,6 +224,16 @@ func TestJudgeM12Replay(t *testing.T) {
 			err := os.Remove(path)
 			if err == nil && tc.replies != "" {
 				err = os.WriteFile(path, []byte(tc.replies), 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch path := filepath.Join(dir, "replay.exit"); tc.exit {
+			case "":
+			case "none":
+				err = os.Remove(path)
+			default:
+				err = os.WriteFile(path, []byte(tc.exit+"\n"), 0o644)
 			}
 			if err != nil {
 				t.Fatal(err)
