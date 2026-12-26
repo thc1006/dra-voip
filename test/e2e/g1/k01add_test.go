@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -183,5 +184,22 @@ func TestNextBlock(t *testing.T) {
 	}
 	if _, err := NextBlock(v1alpha1.EndpointOwnership{}, records); err == nil {
 		t.Error("a record without blocks: no error")
+	}
+}
+
+// TestAddOrder has devices that came and went: the reasons name them in the
+// same order each time.
+func TestAddOrder(t *testing.T) {
+	a := added()
+	a.SlicesBefore[0] = slice("worker", "pool-a", "a3", "a0", "a2", "a1")
+	a.SlicesAfter[0] = slice("worker", "pool-a", "a7", "a5", "a6", "a4")
+	want := Add(a).Reasons
+	if len(want) != 5 || !strings.Contains(string(want[4]), "[a4 a5 a6 a7]") {
+		t.Errorf("got %q, want four devices gone and a4 to a7 new", want)
+	}
+	for range 20 {
+		if got := Add(a).Reasons; !slices.Equal(got, want) {
+			t.Fatalf("got %q, then %q", want, got)
+		}
 	}
 }

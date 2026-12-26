@@ -123,7 +123,8 @@ func Add(a Added) Observation {
 			added = append(added, name)
 		}
 	}
-	for name := range before {
+	slices.Sort(added)
+	for _, name := range slices.Sorted(maps.Keys(before)) {
 		if _, ok := after[name]; !ok {
 			c.fail("%s is no longer published on %s", name, a.Node)
 		}
