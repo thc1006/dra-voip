@@ -51,16 +51,21 @@ func AddPlan(eos []v1alpha1.EndpointOwnership, name string) (plan.Output, error)
 
 // Judge judges the run in dir: its precondition and every check, as
 // Verdict combines them. A file that it cannot read voids the checks that
-// need it, and one that all need voids the run. The guard lines and 403
-// replies in Kamailio's log fail any run.
+// need it, and one that all need voids the run. With a stopped.json it
+// judges the stop and, once the addition has started, the checks that need
+// neither a new call nor the end of call A. The guard lines and 403 replies
+// in Kamailio's log fail any run.
 func Judge(dir string) (Result, []string) {
-	guarded := Check{"m04-guards", guards(dir)}
+	guarded, stop := Check{"m04-guards", guards(dir)}, readStop(dir)
 	r, err := Read(dir)
 	block1, berr := g2.BlockOf(r.Inventory, r.Relay)
 	// The target is the block whose record gets block 2: block 1, or
 	// relay-2's in WorkerB.
 	target, terr := g2.BlockOf(r.Inventory, r.Holder)
 	if err := errors.Join(err, berr, terr); err != nil {
+		if stop != nil {
+			return Verdict(nil, []Check{guarded, {"m04-stopped", stop.judge(dir)}})
+		}
 		return Verdict(nil, []Check{guarded, {"setup", void(err)}})
 	}
 	var after v1alpha1.EndpointOwnershipList
@@ -72,14 +77,17 @@ func Judge(dir string) (Result, []string) {
 		available = fmt.Errorf("no block after %s in its record became Available after add-block", target.Name)
 	}
 	samples, serr := readWith(ReadSamples, dir, "samples.jsonl")
-	// Without av the items are judged as far as the samples go.
+	// Without av, or in a run that stopped, the items are judged as far as
+	// the samples go.
 	avErr, until := errors.Join(r.EventsErr, aerr), av
 	lost := r.eventsLost()
 	if avErr == nil && block2.Name != "" && !ok {
 		avErr = lost
 	}
-	if n := len(samples); n > 0 && avErr != nil {
-		until = unix(samples[n-1].At).Add(-Margin)
+	if n := len(samples); n > 0 && (avErr != nil || stop != nil) {
+		if last := unix(samples[n-1].At).Add(-Margin); !ok || last.Before(av) {
+			until = last
+		}
 	}
 
 	var relay3 v1alpha1.RelayEpoch
@@ -104,27 +112,42 @@ func Judge(dir string) (Result, []string) {
 		upUntil = time.Time{} // call A is not on relay-2's set
 		kept, served = append(kept, target.Name), append(served, Served{r.HolderJournal, r.HolderCut, target})
 	}
+	// Without av a round held back counts until call A or the run ended.
+	held := av
+	if !ok {
+		held = slices.MaxFunc([]time.Time{until, r.upUntil(), stop.at()}, time.Time.Compare)
+	}
 	placed, up, pre := r.Placed(), r.Up(av), r.Precondition(av)
 	checks := []Check{
 		guarded,
 		{"m04-purpose", r.known()},
-		{"m04-journal", void(errors.Join(r.Cut, r.HolderCut, j3Cut))},
 		check("m04-witness", placed, aerr, func() error {
 			return cmp.Or(Witness(watch, target.KamailioSetID, block2.KamailioSetID, r.Holder.Spec.ClaimUID, r.Holder.Spec.Epoch, upUntil), void(werr))
 		}),
 		check("m04-not-held", placed, nil, func() error {
-			return cmp.Or(NotHeld(holderLog, r.Add, until, target.Name, block2.Name, target.KamailioSetID, bqs.Items), void(errors.Join(bqErr, cmp.Or(avErr, lost))))
+			return cmp.Or(NotHeld(holderLog, r.Add, held, target.Name, block2.Name, target.KamailioSetID, bqs.Items), void(errors.Join(bqErr, cmp.Or(avErr, lost))))
 		}),
-		check("m04-available", placed, avErr, func() error { return available }),
 		check("m04-available", placed, errors.Join(aerr, sliceErr), func() error { return Gained(before.Items, now.Items, block2.Name, kept...) }),
-		check("m04-new-call", placed, errors.Join(r3err, aerr), func() error {
-			return NewCall(calls, r.hears, relay3, Served{j3, j3Cut, block2}, served...)
-		}),
-		{"m04-carried", r.Carried(up == nil)},
-		{"m04-dropped", g2.Dropped(callerA, calleeA, r.Add)},
 		check("m04-kept", placed, nil, func() error {
 			return cmp.Or(Kept(samples, r.Add, until, block1.Name, r.Relay.Spec.ClaimUID), void(serr), callA)
 		}),
+	}
+	if r.Variant == WorkerB {
+		checks = append(checks, check("m04-other-record", placed, aerr, func() error {
+			return cmp.Or(Untouched(watch, recordOf(r.Inventory, block1.Name), block2.KamailioSetID), void(werr))
+		}), check("m04-other-record", placed, bqErr, func() error { return Quarantined(bqs.Items, block1.Name) }))
+	}
+	if stop != nil {
+		return Verdict(placed, append([]Check{{"m04-stopped", stop.judge(dir)}}, checks...))
+	}
+	checks = append(checks,
+		Check{"m04-journal", void(errors.Join(r.Cut, r.HolderCut, j3Cut))},
+		check("m04-available", placed, avErr, func() error { return available }),
+		check("m04-new-call", placed, errors.Join(r3err, aerr), func() error {
+			return NewCall(calls, r.hears, relay3, Served{j3, j3Cut, block2}, served...)
+		}),
+		Check{"m04-carried", r.Carried(up == nil)},
+		Check{"m04-dropped", g2.Dropped(callerA, calleeA, r.Add)},
 		check("m04-sdp", placed, nil, func() error { return cmp.Or(Unmoved(callerA, calleeA, r.Add, up == nil), callA) }),
 		check("m04-media", errors.Join(placed, up), nil, func() error {
 			if !r.listens() {
@@ -132,13 +155,7 @@ func Judge(dir string) (Result, []string) {
 			}
 			return cmp.Or(r.Steady(), callA)
 		}),
-		check("m04-media", errors.Join(placed, up), avErr, func() error { return cmp.Or(Counted(counts, r.Add, av), void(cntErr)) }),
-	}
-	if r.Variant == WorkerB {
-		checks = append(checks, check("m04-other-record", placed, aerr, func() error {
-			return cmp.Or(Untouched(watch, recordOf(r.Inventory, block1.Name), block2.KamailioSetID), void(werr))
-		}), check("m04-other-record", placed, bqErr, func() error { return Quarantined(bqs.Items, block1.Name) }))
-	}
+		check("m04-media", errors.Join(placed, up), avErr, func() error { return cmp.Or(Counted(counts, r.Add, av), void(cntErr)) }))
 	if r.Oracle {
 		rec, err := g2.KamailioRecord(dir)
 		// Without av a call A that ended early cannot be told from a bad one.
