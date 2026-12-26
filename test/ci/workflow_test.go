@@ -1838,6 +1838,16 @@ func TestNightlyDisk(t *testing.T) {
 	}
 }
 
+// Every step of the release runs, and the release stops at the first that
+// fails.
+func TestReleaseStepsUnconditional(t *testing.T) {
+	for i, s := range load(t, "release.yml").Jobs["release"].Steps {
+		if s.If != "" || s.ContinueOnError {
+			t.Errorf("release.yml, step %d %q: if %q, continue-on-error %v; want none and false", i, s.Name, s.If, s.ContinueOnError)
+		}
+	}
+}
+
 // The release reports the vulnerabilities of every image in a file written
 // before SHA256SUMS, so the report is attested and uploaded with the others.
 // Each image it scans is built first, by that release.
