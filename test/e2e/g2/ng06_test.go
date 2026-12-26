@@ -135,6 +135,52 @@ func TestNG06ShortWindow(t *testing.T) {
 	}
 }
 
+// A file that is missing or cut voids NG06, unless another file shows what
+// fails it.
+func TestNG06Files(t *testing.T) {
+	const pod, claim, mark, record = "scratch-2.json", "claim-scratch-2.json", "mark-scratch-2.json", "node-scratch-2-end.log"
+	twice := func(n *NewClaim) { n.Record = append(n.Record, n.Record[1]) }
+	epoch := func(n *NewClaim) {
+		n.Epochs = append(n.Epochs, v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{ClaimUID: "c2", Epoch: "e3"}})
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*NewClaim)
+		reads  []string // the files that show it
+	}{
+		{"as it should", func(*NewClaim) {}, nil},
+		{"both Claims with one epoch", func(n *NewClaim) { n.Epochs[1].Spec.Epoch = "e1" }, []string{claim, "claim-scratch-1.json", epochsFile}},
+		{"new Claim with two RelayEpochs", epoch, []string{claim, epochsFile}},
+		{"new Claim without an epoch", func(n *NewClaim) { n.Epochs = n.Epochs[:1] }, []string{pod, claim, epochsFile}},
+		{"OK twice", twice, []string{claim, record}},
+	} {
+		for _, name := range []string{pod, claim, mark, record, "claim-scratch-1.json", epochsFile, "kill.json"} {
+			for _, cut := range []bool{false, true} {
+				s, n := secondStart(), newClaimRun()
+				tc.change(&n)
+				s.Epochs = n.Epochs
+				files := secondStartFiles(t, setup(), s)
+				files[pod], files[claim], files[mark], files[record] = n.Pod, n.New, n.Mark, logFile(t, n.Record)
+				if delete(files, name); cut {
+					files[name] = `{"metadata": {"uid": "c`
+				}
+				obs, err := NG06(writeFiles(t, files))
+				if err != nil {
+					t.Fatalf("%s, no %s: NG06() = %v", tc.name, name, err)
+				}
+				want := runjson.VerdictValue("FAIL")
+				if tc.reads == nil || slices.Contains(tc.reads, name) {
+					want = "INVALID"
+				}
+				r := g1.VariantRun{Observations: obs}
+				if r.Judge(); r.Verdict.Value != want {
+					t.Errorf("%s, no %s, cut %t: verdict %s %q, want %s", tc.name, name, cut, r.Verdict.Value, r.Verdict.Reasons, want)
+				}
+			}
+		}
+	}
+}
+
 // Without scratch-2's claim the run is void, but a second start that was
 // authorized still fails it.
 func TestNG06NoNewClaim(t *testing.T) {
