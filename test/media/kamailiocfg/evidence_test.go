@@ -208,7 +208,7 @@ func TestG2CallerAllowList(t *testing.T) {
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, want, 10*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if got := k.logLines("G2-FORBIDDEN"); strings.Count(got, "\n") != 1 {
+	if got := k.settledLog("G2-FORBIDDEN"); strings.Count(got, "\n") != 1 {
 		t.Errorf("G2-FORBIDDEN lines for one 403:\n%s\nwant one", got)
 	}
 }
@@ -780,7 +780,7 @@ func TestG2DeleteNoParameters(t *testing.T) {
 			t.Errorf("the relay got\n%s", r)
 		}
 	}
-	if l := k.logLines("could not locate engine set"); l != "" {
+	if l := k.settledLog("could not locate engine set"); l != "" {
 		t.Errorf("Kamailio logged:\n%s", l)
 	}
 }
@@ -828,7 +828,7 @@ func TestG2DeletesQueued(t *testing.T) {
 			time.Sleep(100 * time.Millisecond) //nolint:forbidigo // poll interval
 		}
 	}
-	if l := k.logLines("runaway while"); l != "" {
+	if l := k.settledLog("runaway while"); l != "" {
 		t.Errorf("Kamailio logged:\n%s", l)
 	}
 }

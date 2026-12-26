@@ -111,7 +111,7 @@ func TestG2StatelessAfterDropped2xx(t *testing.T) {
 					t.Fatal("the ringing INVITE got no 408 within 8 s")
 				}
 			}
-			if log := k.logLines("didn't release transaction"); log != "" {
+			if log := k.settledLog("didn't release transaction"); log != "" {
 				t.Errorf("Kamailio released a transaction the script did not:\n%s", log)
 			}
 		})

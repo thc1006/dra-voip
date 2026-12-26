@@ -49,7 +49,7 @@ func TestG2RollbackWithoutGate(t *testing.T) {
 	}) {
 		t.Errorf("RTPengine got %d queries, %d offers and %d answers; want 1, 3 and 2", r.commands(t, "query"), r.commands(t, "offer"), r.commands(t, "answer"))
 	}
-	if log := k.logLines("G2-RESTORE", "G2-PENDING"); log != "" {
+	if log := k.settledLog("G2-RESTORE", "G2-PENDING"); log != "" {
 		t.Errorf("the restore did not succeed:\n%s", log)
 	}
 	if n := k.value("rbk0", 1); n != "1" {

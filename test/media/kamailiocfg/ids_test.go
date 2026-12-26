@@ -73,7 +73,7 @@ func TestG2InviteCallIDAndTags(t *testing.T) {
 			if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-IDS-REFUSED rm=INVITE src=udp:127.0.0.1:", 10*time.Second); err != nil {
 				t.Error(err)
 			}
-			if l := k.logLines("G2-IDS-REFUSED"); strings.Contains(l, "ids-ci") {
+			if l := k.settledLog("G2-IDS-REFUSED"); strings.Contains(l, "ids-ci") {
 				t.Errorf("the log has the Call-ID:\n%s", l)
 			}
 		})
