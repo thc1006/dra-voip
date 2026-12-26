@@ -234,7 +234,14 @@ type job struct {
 		ContinueOnError bool              `json:"continue-on-error"`
 		Timeout         int               `json:"timeout-minutes"`
 	} `json:"steps"`
-	ContinueOnError bool `json:"continue-on-error"`
+	ContinueOnError bool     `json:"continue-on-error"`
+	Defaults        defaults `json:"defaults"`
+}
+
+type defaults struct {
+	Run struct {
+		Shell string `json:"shell"`
+	} `json:"run"`
 }
 
 // legs returns the cases of j's matrix and those its include adds.
@@ -255,12 +262,8 @@ type workflow struct {
 		Group            string `json:"group"`
 		CancelInProgress any    `json:"cancel-in-progress"`
 	} `json:"concurrency"`
-	Defaults struct {
-		Run struct {
-			Shell string `json:"shell"`
-		} `json:"run"`
-	} `json:"defaults"`
-	Jobs map[string]job
+	Defaults defaults `json:"defaults"`
+	Jobs     map[string]job
 }
 
 // load reads the workflow file name in .github/workflows.
