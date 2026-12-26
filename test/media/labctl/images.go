@@ -108,7 +108,7 @@ func keepArchive(stateDir, dir string, r lab.ImageRef) (string, error) {
 		return "", fmt.Errorf("%s has SHA-256 %s, not the pinned %s", src, got, r.ArchiveSHA256)
 	}
 	p := filepath.Join(dir, r.Archive)
-	return p, writeFile(p, b)
+	return p, WriteFile(p, b)
 }
 
 // PushImages copies each image archive, checked on the lab host first, to

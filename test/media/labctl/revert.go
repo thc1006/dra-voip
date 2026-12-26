@@ -54,7 +54,7 @@ func MarkNeedsRevert(stateDir, buildID string, n NeedsRevert) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(needsRevertPath(stateDir, buildID), append(b, '\n'))
+	return WriteFile(needsRevertPath(stateDir, buildID), append(b, '\n'))
 }
 
 // ReadNeedsRevert returns the mark, or nil if there is none. A mark it

@@ -181,7 +181,7 @@ func NewAttempt(stateDir, buildID string, raw HostRaw) (*Attempt, error) {
 		err = interrupt("host")
 	}
 	if err == nil {
-		err = createFile(filepath.Join(stateDir, pendingName), []byte(buildID+"\n"))
+		err = CreateFile(filepath.Join(stateDir, pendingName), []byte(buildID+"\n"))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("lab build %s: %w", buildID, err)
@@ -211,7 +211,7 @@ func (a *Attempt) WriteHost(raw HostRaw) error {
 		files["etc-"+p+".json"] = raw.EtcBaseline
 	}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		if err := createFile(filepath.Join(host, name), files[name]); err != nil {
+		if err := CreateFile(filepath.Join(host, name), files[name]); err != nil {
 			return err
 		}
 	}
@@ -255,7 +255,7 @@ func (a *Attempt) Publish() error {
 		err = interrupt("state")
 	}
 	if err == nil {
-		err = createFile(filepath.Join(a.stateDir, currentName), []byte(id+"\n"))
+		err = CreateFile(filepath.Join(a.stateDir, currentName), []byte(id+"\n"))
 	}
 	if err == nil {
 		err = interrupt("current")
@@ -435,15 +435,15 @@ func (a *Attempt) writeJSON(name string, v any) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(filepath.Join(a.dir(), name), append(b, '\n'))
+	return WriteFile(filepath.Join(a.dir(), name), append(b, '\n'))
 }
 
-// writeFile replaces path so that a crash or a full disk leaves the old
+// WriteFile replaces path so that a crash or a full disk leaves the old
 // file or the new one, never part of it.
-func writeFile(path string, data []byte) error { return place(path, data, os.Rename) }
+func WriteFile(path string, data []byte) error { return place(path, data, os.Rename) }
 
-// createFile is writeFile for a path that must not exist.
-func createFile(path string, data []byte) error { return place(path, data, os.Link) }
+// CreateFile is WriteFile for a path that must not exist.
+func CreateFile(path string, data []byte) error { return place(path, data, os.Link) }
 
 func place(path string, data []byte, move func(oldpath, newpath string) error) error {
 	dir := filepath.Dir(path)
