@@ -64,8 +64,20 @@ func TestConsistency(t *testing.T) {
 		{"endpoint.json of another claim", func(b *Bound) { b.Endpoint.ClaimUID = "other" }, "fail"},
 		{"endpoint.json of another device", func(b *Bound) { b.Endpoint.DeviceName = "b0" }, "fail"},
 		{"gateIngress not seen bound", func(b *Bound) { b.Record = record("register", `{}`) }, "fail"},
+		{"no events", func(b *Bound) { b.Record = nil }, "void"},
+		{"no events, endpoint.json of another claim", func(b *Bound) { b.Record, b.Endpoint.ClaimUID = nil, "other" }, "fail"},
+		{"gateIngress not seen bound, an event missing", func(b *Bound) { b.Record[1] = events.Event{Seq: 3, Kind: "publish-resources"} }, "void"},
+		{"gateIngress not seen bound, dra-voip-node killed", func(b *Bound) { b.Record[1] = events.Event{Seq: 1, Kind: "register"} }, "void"},
+		{"gateIngress seen bound, a later event missing", func(b *Bound) {
+			b.Record = append(b.Record, events.Event{Seq: 4, Kind: "publish-resources"})
+		}, "holds"},
+		{"gateIngress seen bound, dra-voip-node killed before the claim", func(b *Bound) {
+			b.Record = append(record("register", `{}`), b.Record...)
+		}, "holds"},
+		{"gateIngress bound after a missing event", func(b *Bound) { b.Record[1].Seq = 3 }, "void"},
 		{"gateIngress bound after the claim's unprepare", func(b *Bound) {
-			b.Record = slices.Insert(b.Record, 1, events.Event{Kind: "unprepare", Data: json.RawMessage(`{"claims":["` + string(b.Claim.UID) + `"]}`)})
+			b.Record = slices.Insert(b.Record, 1, events.Event{Seq: 2, Kind: "unprepare", Data: json.RawMessage(`{"claims":["` + string(b.Claim.UID) + `"]}`)})
+			b.Record[2].Seq = 3
 		}, "fail"},
 		{"bound over TCP", func(b *Bound) { b.Endpoint.GateIngress.Transport = "TCP" }, "fail"},
 	} {
