@@ -797,11 +797,16 @@ func TestLabSetupVariantInstall(t *testing.T) {
 	}
 }
 
+// kamailioPods is a case of a fake kubectl: Kamailio's Pod, not restarted.
+const kamailioPods = `*"get pods -n kamailio"*) echo '{"items": [{"metadata": {"uid": "u1"}, "status": {"containerStatuses": [{"name": "kamailio", "restartCount": 0, "containerID": "c1"}]}}]}' ;;
+`
+
 // g3.sh install gives the chart the digest of the stage's fault build of
 // dra-voip-node with faults, of voip-relay with relay-faults, and each
 // worker N blocks with blocks=N; with g2 it installs the G2 path of
-// g2path.sh for the seed, with blocks-on and media-ports only on worker-a
-// and of that width, and with hash-table-tout the chart's value.
+// g2path.sh for the seed and records Kamailio's Pod, with blocks-on and
+// media-ports only on worker-a and of that width, and with
+// hash-table-tout the chart's value.
 func TestLabInstall(t *testing.T) {
 	for _, tc := range []struct {
 		opts    []string
@@ -851,7 +856,7 @@ esac
 *resourceClaimStatuses*) echo claim ;;
 *"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}}' ;;
 *"create -f -"*) cat >/dev/null ;;
-*) echo '{}' ;;
+` + kamailioPods + `*) echo '{}' ;;
 esac
 `
 		env, calls := labfake.Lab(t, kubectl)
@@ -879,6 +884,9 @@ esac
 		}
 		if b, _ := os.ReadFile(filepath.Join(out, "install.txt")); string(b) != strings.Join(tc.opts, " ")+"\n" {
 			t.Errorf("g3.sh install %q wrote install.txt %q", tc.opts, b)
+		}
+		if b, _ := os.ReadFile(filepath.Join(out, "record", "g2-start", "logs", "kamailio-restarts.txt")); tc.opts[0] == "g2" && string(b) != "u1 0 c1 -\n" {
+			t.Errorf("g3.sh install %q wrote %q of Kamailio's Pod", tc.opts, b)
 		}
 		b, _ := os.ReadFile(calls)
 		if !labfake.InOrder(string(b), tc.want) {
@@ -930,7 +938,7 @@ func labController(t *testing.T, opts ...string) appsv1.Deployment {
   {"spec": {"driver": "dra.voip", "nodeName": "worker-b", "devices": [{}]}}]}' ;;
 *"get controlterm kamailio-0"*) echo '{"spec": {"term": 1}, "status": {"fenceAck": {"term": 1}, "admission": "Open"}}' ;;
 *setauthorities*) echo '{"items": [{"spec": {"revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
-*) echo '{}' ;;
+`+kamailioPods+`*) echo '{}' ;;
 esac
 `)
 	stage := strings.TrimPrefix(env[2], "STAGE=")
