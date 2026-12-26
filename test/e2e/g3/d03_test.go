@@ -222,6 +222,10 @@ func TestRelayReady(t *testing.T) {
 			st := waits("ErrImagePull", "not found")
 			c.Pods[3].Status = corev1.PodStatus{Phase: st.Phase, InitContainerStatuses: st.ContainerStatuses}
 		}, "void", "relay waits: ErrImagePull not found"},
+		{"out of memory", func(c *Crashed) {
+			c.Pods[3].Status = corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{Name: "relay",
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}}}}}
+		}, "fail", "it ended Failed, relay ended: OOMKilled, exit code 137, and a kill of dra-voip-node hit its start"},
 		{"evicted", func(c *Crashed) {
 			c.Pods[3].Status = corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Evicted", Message: "low on resource: ephemeral-storage"}
 		}, "void", "it ended Failed Evicted low on resource: ephemeral-storage"},

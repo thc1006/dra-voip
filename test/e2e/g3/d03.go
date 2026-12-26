@@ -177,7 +177,7 @@ func RelayReady(c Crashed) g1.Observation {
 	return g1.NewObservation(kind, []string{unready + ", and a kill of dra-voip-node hit its start"}, nil)
 }
 
-// lastState describes relay-1 as it was at its end, and returns what
+// lastState describes relay-1 and its containers at its end, and returns what
 // then kept it from running that no kill causes: a reason of the whole Pod,
 // such as an eviction, or an image that a container waits for.
 func (c Crashed) lastState() (state string, other []string) {
@@ -190,6 +190,9 @@ func (c Crashed) lastState() (state string, other []string) {
 		other = append(other, "relay-1 Failed as a Pod: "+st.Reason)
 	}
 	for _, cs := range slices.Concat(st.InitContainerStatuses, st.ContainerStatuses) {
+		if e := cs.State.Terminated; e != nil {
+			state += fmt.Sprintf(", %s ended: %s, exit code %d", cs.Name, e.Reason, e.ExitCode)
+		}
 		if w := cs.State.Waiting; w != nil {
 			state += strings.TrimRight(fmt.Sprintf(", %s waits: %s %s", cs.Name, w.Reason, w.Message), " ")
 			if strings.Contains(w.Reason, "Image") {
