@@ -110,7 +110,7 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
 *"--watch"*)
   echo '{"type": "ADDED", "object": {}}'
   case "$*:$D13_VARIANT:${FAKE_OLD_POD:-}" in *"pods -n dra-voip-system"*:node-deleted:)
-    echo '{"type": "MODIFIED", "object": {"status": {"conditions": [{"type": "DisruptionTarget", "reason": "DeletionByPodGC", "lastTransitionTime": "2026-01-01T00:00:00Z"}]}}}' ;;
+    echo '{"type": "MODIFIED", "object": {"metadata": {"uid": "u1"}, "status": {"conditions": [{"type": "DisruptionTarget", "reason": "DeletionByPodGC", "lastTransitionTime": "2026-01-01T00:00:00Z"}]}}}' ;;
   esac
   [ -n "${FAKE_WATCH_ENDS:-}" ] || exec timeout 30 tail -f /dev/null ;;
 *"get endpointownerships"*)
@@ -122,7 +122,7 @@ func runD13Lab(t *testing.T, extra ...string) (string, string, error) {
   echo "{\"items\": [{\"spec\": {\"owners\": [{\"nodeName\": \"worker-a\"}]}, \"status\": {\"conflicts\": $c}}]}" ;;
 *"get node worker-a -o json") echo '{"status": {"conditions": [{"type": "Ready", "status": "Unknown"}]}}' ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
-*"get -n dra-voip-system pod/node-a -o json") echo '{"metadata": {"name": "node-a"}}' ;;
+*"get -n dra-voip-system pod/node-a -o json") echo '{"metadata": {"name": "node-a", "uid": "u1"}}' ;;
 *"get -n dra-voip-system pod node-a"*)
   [ "${FAKE_OLD_POD:-}" != err ] || exit 1
   [ ! -e ` + nodeGone + ` ] || echo read >>` + nodeGone + `
@@ -349,8 +349,8 @@ func TestD13LabConsole(t *testing.T) {
 		}
 		edit(t, out, "marks.tsv", string(b)+s)
 		// The fake crictl's logs have no events.
-		edit(t, out, "old-node-u1.log", relay1[3]+"\n")
-		edit(t, out, "node-c.log", selfCheck+"\n")
+		edit(t, out, "old-node-u1.c1.log", relay1[3]+"\n")
+		edit(t, out, "node-c.c1.log", selfCheck+"\n")
 		if obs, err := D13(out); err != nil || len(obs) != 6 || string(obs[4].Result) != want {
 			t.Errorf("D13() with %q on worker-a's console = %v, %v; want d13-no-grant-before-fence %s", log, obs, err, want)
 		}
@@ -437,11 +437,11 @@ func TestD13LabFence(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(out, "watch-whole")); err != nil {
 		t.Errorf("d13lab.sh with every watch running: %v; want watch-whole", err)
 	}
-	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log")); string(b) != "log of c1\nE1223 reflector.go: Unauthorized\n" {
-		t.Errorf("old-node-u1.log = %q, %v; want the followed log of container c1 of Pod u1", b, err)
+	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.c1.log")); string(b) != "log of c1\nE1223 reflector.go: Unauthorized\n" {
+		t.Errorf("old-node-u1.c1.log = %q, %v; want the followed log of container c1 of Pod u1", b, err)
 	}
-	if b, err := os.ReadFile(filepath.Join(out, "node-c.log")); string(b) != "log of c1\nstderr of c1\nend of c1\n" {
-		t.Errorf("node-c.log = %q, %v; want the log of container c1 on worker-c in order", b, err)
+	if b, err := os.ReadFile(filepath.Join(out, "node-c.c1.log")); string(b) != "log of c1\nstderr of c1\nend of c1\n" {
+		t.Errorf("node-c.c1.log = %q, %v; want the log of container c1 on worker-c in order", b, err)
 	}
 }
 
@@ -595,7 +595,18 @@ func TestD13LabOldPod(t *testing.T) {
 	if b, rerr := os.ReadFile(filepath.Join(out, "old-node-pod.json")); err != nil || rerr != nil || len(b) != 0 {
 		t.Errorf("d13lab.sh with the old Pod gone: error %v, old-node-pod.json %q, %v; want no error and an empty file\ncalls:\n%s", err, b, rerr, calls)
 	}
-	// The fake's old dra-voip-node logs no 401 answer.
+	oldSide := func() string {
+		obs, err := D13(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == "d13-old-side" })
+		return string(obs[i].Result)
+	}
+	if got := oldSide(); got != "holds" {
+		t.Errorf("d13-old-side with a 401 answer in the old Pod's log = %s, want holds", got)
+	}
+	edit(t, out, "old-node-u1.c1.log", "log of c1\n")
 	if obs, err := D13(out); err != nil || !strings.Contains(fmt.Sprint(obs), "its Pod deleted, got no 401 answer") {
 		t.Errorf("D13() of the run with the old Pod gone = %v, %v; want d13-old-side to fail for a deleted Pod", obs, err)
 	}
@@ -644,8 +655,8 @@ func TestD13LabNodeDeleted(t *testing.T) {
 	if n := len(regexp.MustCompile(`ssh dravoip@10.78.0.11 [^\n]*crictl logs`).FindAllString(calls, -1)); n != 1 {
 		t.Errorf("d13lab.sh read the logs of worker-a %d times, want 1:\n%s", n, calls)
 	}
-	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log")); !strings.Contains(string(b), "Unauthorized") {
-		t.Errorf("old-node-u1.log = %q, %v; want the 401 line that only the follow gets", b, err)
+	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.c1.log")); !strings.Contains(string(b), "Unauthorized") {
+		t.Errorf("old-node-u1.c1.log = %q, %v; want the 401 line that only the follow gets", b, err)
 	}
 	for _, f := range []string{"old-node-pod.json", "relay-1-before.json"} {
 		if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || len(b) != 0 {
@@ -670,8 +681,8 @@ func TestD13LabPodGCLate(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(out, "old-node-pod.json")); err != nil || len(b) == 0 {
 		t.Errorf("d13lab.sh with the old Pod kept left old-node-pod.json = %q, %v; want the Pod", b, err)
 	}
-	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log")); !strings.Contains(string(b), "Unauthorized") {
-		t.Errorf("old-node-u1.log = %q, %v; want the line that only the follow gets", b, err)
+	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.c1.log")); !strings.Contains(string(b), "Unauthorized") {
+		t.Errorf("old-node-u1.c1.log = %q, %v; want the line that only the follow gets", b, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(out, "podgc-wait")); string(b) != "3\n" {
 		t.Errorf("podgc-wait = %q, %v; want 3", b, err)
@@ -685,8 +696,8 @@ func TestD13LabNewOldPod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
 	}
-	if b, err := os.ReadFile(filepath.Join(out, "old-node-u2.log")); string(b) != "log of c2\nstderr of c2\nend of c2\n" {
-		t.Errorf("old-node-u2.log = %q, %v; want the log of container c2 of Pod u2", b, err)
+	if b, err := os.ReadFile(filepath.Join(out, "old-node-u2.c2.log")); string(b) != "log of c2\nstderr of c2\nend of c2\n" {
+		t.Errorf("old-node-u2.c2.log = %q, %v; want the log of container c2 of Pod u2", b, err)
 	}
 }
 
@@ -724,19 +735,21 @@ func TestD13LabFollowDrop(t *testing.T) {
 	}
 }
 
-// The follows of two containers of one Pod that write at once leave each
-// event line whole in the Pod's log.
+// The follows of two containers of one Pod that write at once each go to
+// that container's log.
 func TestD13LabTwoContainers(t *testing.T) {
 	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_FOLLOW=two")
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
 	}
-	b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if e, err := g1.ReadEvents(bytes.NewReader(b)); err != nil || len(e) != 2 {
-		t.Errorf("events of old-node-u1.log = %v, %v; want one of each container\n%s", e, err, b)
+	for _, c := range []string{"c1", "c3"} {
+		b, err := os.ReadFile(filepath.Join(out, "old-node-u1."+c+".log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e, err := g1.ReadEvents(bytes.NewReader(b)); err != nil || len(e) != 1 {
+			t.Errorf("events of container %s's log = %v, %v; want one\n%s", c, e, err, b)
+		}
 	}
 }
 
@@ -768,8 +781,8 @@ func TestD13LabFollowTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
 	}
-	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.log")); string(b) != "log of c1\nE1223 reflector.go: Unauthorized\nmore lines\n" {
-		t.Errorf("old-node-u1.log = %q, %v; want the log of c1 read after its follow", b, err)
+	if b, err := os.ReadFile(filepath.Join(out, "old-node-u1.c1.log")); string(b) != "log of c1\nE1223 reflector.go: Unauthorized\nmore lines\n" {
+		t.Errorf("old-node-u1.c1.log = %q, %v; want the log of c1 read after its follow", b, err)
 	}
 }
 

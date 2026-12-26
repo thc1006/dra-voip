@@ -287,6 +287,7 @@ func TestD13OldSide(t *testing.T) {
 		name    string
 		oldBack bool
 		logs    map[types.UID]string
+		cut     types.UID // whose log is
 		after   v1alpha1.EndpointOwnership
 		want    runjson.JudgmentResult
 	}{
@@ -301,11 +302,21 @@ func TestD13OldSide(t *testing.T) {
 		{name: "a new generation from the old machine", logs: map[types.UID]string{"p-old": unauthorized}, after: moved, want: "fail"},
 		{name: "a new Pod, frozen", logs: map[types.UID]string{"p-old": unauthorized, "p-new": freeze}, want: "holds"},
 		{name: "a new Pod, not frozen", logs: map[types.UID]string{"p-old": unauthorized, "p-new": unauthorized}, want: "fail"},
-		{name: "401 only in a new Pod", logs: map[types.UID]string{"p-new": unauthorized + freeze}, want: "fail"},
+		{name: "401 only in a new Pod", logs: map[types.UID]string{"p-old": "-\n", "p-new": unauthorized + freeze}, want: "fail"},
+		{name: "no log of the old Pod", logs: map[types.UID]string{"p-new": unauthorized + freeze}, want: "void"},
+		{name: "an empty log of the old Pod", logs: map[types.UID]string{"p-old": ""}, want: "void"},
+		{name: "no 401, the log cut", logs: map[types.UID]string{"p-old": "-\n"}, cut: "p-old", want: "void"},
+		{name: "401, the log cut", logs: map[types.UID]string{"p-old": unauthorized}, cut: "p-old", want: "holds"},
+		{name: "no 401, a new Pod's log cut", logs: map[types.UID]string{"p-old": "-\n", "p-new": "-\n"}, cut: "p-new", want: "fail"},
+		{name: "a new Pod, not frozen, the old Pod's log cut", logs: map[types.UID]string{"p-old": "-\n", "p-new": "-\n"}, cut: "p-old", want: "fail"},
+		{name: "a new Pod, not frozen, its log cut", logs: map[types.UID]string{"p-old": unauthorized, "p-new": "-\n"}, cut: "p-new", want: "void"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := rejoined()
 			r.OldBack, r.OldLogs, r.AfterReconnect = tt.oldBack, tt.logs, tt.after
+			if tt.cut != "" {
+				r.OldVoids = map[types.UID][]string{tt.cut: {"cut"}}
+			}
 			got := OldSide(r)
 			if got.Result != tt.want {
 				t.Errorf("OldSide() = %s %q, want %s", got.Result, got.Reasons, tt.want)
@@ -416,13 +427,15 @@ func TestD13Transfer(t *testing.T) {
 		gone        bool
 		deleted     bool // node-deleted
 		podGC       bool // and PodGC deleted the old Pod before the join
+		noStep      bool // no transfer-after step on record
 		transfer    [2]string
 		quarantines []v1alpha1.BlockQuarantine
 		slices      []Seen[resourceapi.ResourceSlice]
 		want        runjson.JudgmentResult
 	}{
 		{name: "refused, then accepted", transfer: [2]string{refused, accepted}, quarantines: quarantined, want: "holds"},
-		{name: "no transfer-after step", transfer: [2]string{refused, accepted}, quarantines: quarantined, slices: []Seen[resourceapi.ResourceSlice]{published(21 * time.Minute)}, want: "void"},
+		{name: "no transfer-after step", noStep: true, transfer: [2]string{refused, accepted}, quarantines: quarantined, slices: []Seen[resourceapi.ResourceSlice]{published(21 * time.Minute)}, want: "void"},
+		{name: "accepted before relay-1's Pod went, no transfer-after step", noStep: true, transfer: [2]string{accepted, ""}, quarantines: quarantined, want: "fail"},
 		{name: "refused for another reason", transfer: [2]string{"dra-voip-plan: no record voip.10.78.0.11\n", accepted}, quarantines: quarantined, want: "void"},
 		{name: "accepted before relay-1's Pod went", transfer: [2]string{accepted, accepted}, quarantines: quarantined, want: "fail"},
 		{name: "relay-1's Pod gone before the first transfer", gone: true, transfer: [2]string{accepted, accepted}, quarantines: quarantined, want: "void"},
@@ -438,7 +451,7 @@ func TestD13Transfer(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := rejoined()
-			if tt.name != "no transfer-after step" {
+			if !tt.noStep {
 				r.Steps["transfer-after"] = t0.Add(20 * time.Minute)
 			}
 			r.Applied.Spec.Blocks = []v1alpha1.BlockEntry{{Name: "b1"}, {Name: "b2"}}
@@ -536,7 +549,7 @@ func labDir(t *testing.T, r Rejoined) string {
 		edit(t, dir, name, string(b))
 	}
 	for name, s := range map[string]string{"variant": "node-kept\n", "conflict-wait": "120\n", "transfer-before.txt": "x\n", "transfer-after.txt": "x\n",
-		"marks.tsv": "join\t1797588120\n" + copies, "old-node-pod.json": "{}\n", "relay-1-before.json": "{}\n", "watch-whole": "-", "console-worker-a.log": consoleOf(r.LogOld), "console-worker-c.log": consoleOf(r.LogC), "node-c.log": r.WorkerCLog, "old-node-p-old.log": r.OldLogs["p-old"],
+		"marks.tsv": "join\t1797588120\n" + copies, "old-node-pod.json": "{}\n", "relay-1-before.json": "{}\n", "watch-whole": "-", "console-worker-a.log": consoleOf(r.LogOld), "console-worker-c.log": consoleOf(r.LogC), "node-c.c1.log": r.WorkerCLog, "old-node-p-old.c1.log": r.OldLogs["p-old"],
 		"slices-watch.json": string(seenFile(t, []Seen[resourceapi.ResourceSlice]{published(time.Minute)})),
 		"nodes-watch.json":  string(seenFile(t, r.Nodes)), "pods-watch.json": string(seenFile(t, []Seen[corev1.Pod]{got(0, r.OldPod)}))} {
 		edit(t, dir, name, s)
@@ -654,17 +667,57 @@ func TestNoGrantInReplacedCopy(t *testing.T) {
 	}
 }
 
-// The old machine's logs are read by Pod UID.
+// The old machine's logs are read by Pod UID, those of one Pod joined.
 func TestD13LabOldLogs(t *testing.T) {
 	dir := labDir(t, rejoined())
 	grant := events.Prefix + `{"kind":"Grant"}` + "\n"
-	edit(t, dir, "old-node-p-new.log", grant)
+	edit(t, dir, "old-node-p-new.c2.log", grant)
+	edit(t, dir, "old-node-p-new.c3.log", "-\n")
 	r, err := readRejoined(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[types.UID]string{"p-old": rejoined().OldLogs["p-old"], "p-new": grant}
+	want := map[types.UID]string{"p-old": rejoined().OldLogs["p-old"], "p-new": grant + "-\n"}
 	if !maps.Equal(r.OldLogs, want) {
 		t.Errorf("readRejoined() OldLogs %q, want %q", r.OldLogs, want)
+	}
+}
+
+// Each log read over ssh is checked by itself: one that is not whole voids
+// d13-no-grant-before-fence, also when the others are whole, and
+// d13-old-side only for its own Pod.
+func TestD13LabLogNotWhole(t *testing.T) {
+	grant := eventLine("q", 1, t0.Add(11*time.Minute), "authorize-result", `{"result": "OK"}`)
+	for _, tt := range []struct {
+		file, log        string
+		oldSide, noGrant runjson.JudgmentResult
+	}{
+		{"", "", "fail", "holds"}, // the old machine did not freeze
+		{"old-node-p-old.c0.log", "started\nunable to read", "void", "void"},
+		{"old-node-p-new.c0.log", "started\nunable to read", "fail", "void"}, // p-old's log is whole
+		{"old-node-p-old.c0.log", events.Prefix + "{\n", "void", "void"},
+		{"old-node-p-old.c0.log", grant + "\nunable to read", "void", "fail"},
+		{"old-node-p-old.c0.log", grant, "void", "fail"},
+		{"node-c.c0.log", "started\nunable to read", "fail", "void"},
+		{"node-c.c0.log", grant + "\nunable to read", "fail", "fail"},
+	} {
+		dir := labDir(t, rejoined())
+		if tt.file != "" {
+			edit(t, dir, tt.file, tt.log)
+		}
+		obs, err := D13(dir)
+		if err != nil || len(obs) != 6 {
+			t.Fatalf("D13() with %q as %q = %+v, %v; want 6 observations", tt.log, tt.file, obs, err)
+		}
+		if obs[3].Result != tt.oldSide || obs[4].Result != tt.noGrant {
+			t.Errorf("D13() with %q as %q = %+v, %+v; want %s and %s", tt.log, tt.file, obs[3], obs[4], tt.oldSide, tt.noGrant)
+		}
+	}
+	for file, oldSide := range map[string]runjson.JudgmentResult{"old-node-p-old.c1.log": "void", "node-c.c1.log": "fail"} {
+		dir := labDir(t, rejoined())
+		edit(t, dir, file, "") // removes it
+		if obs, err := D13(dir); err != nil || len(obs) != 6 || obs[3].Result != oldSide || obs[4].Result != "void" {
+			t.Errorf("D13() without %s = %+v, %v; want %s and void", file, obs, err, oldSide)
+		}
 	}
 }
