@@ -75,6 +75,10 @@ func TestF03Precondition(t *testing.T) {
 		{name: "claim never deleted", change: func(d *Deleted) {
 			d.Variant, d.Pods, d.Claims = "claim", d.Pods[:1], d.Claims[:len(d.Claims)-1]
 		}, want: "void"},
+		{name: "pod's forced delete not seen, a watch stopped", change: func(d *Deleted) { d.Whole, d.Pods = false, d.Pods[:1] }, want: "holds"},
+		{name: "claim not seen deleted, a watch stopped", change: func(d *Deleted) {
+			d.Whole, d.Variant, d.Pods, d.Claims = false, "claim", d.Pods[:1], d.Claims[:len(d.Claims)-1]
+		}, want: "holds"},
 		{name: "claim deleted with no deletionTimestamp", change: func(d *Deleted) {
 			d.Variant, d.Pods = "claim", d.Pods[:1]
 			last := &d.Claims[len(d.Claims)-1]

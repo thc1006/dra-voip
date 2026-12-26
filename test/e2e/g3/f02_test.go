@@ -272,6 +272,48 @@ func TestF02WholeRecords(t *testing.T) {
 	}
 }
 
+// What a watch saw of a setup that did not hold voids f02-precondition
+// also when a watch stopped, and what none saw does not.
+func TestF02StoppedWatch(t *testing.T) {
+	forced := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-a", UID: "pa", DeletionGracePeriodSeconds: new(int64(0))}}
+	gone, tainted := nodeReady(corev1.ConditionTrue, 21*time.Minute), nodeReady(corev1.ConditionTrue, 21*time.Minute)
+	gone.Type = "DELETED"
+	tainted.Object.Spec.Taints = []corev1.Taint{{Key: corev1.TaintNodeOutOfService, Effect: corev1.TaintEffectNoExecute}}
+	for _, tt := range []struct {
+		name   string
+		change func(*Cut)
+		want   runjson.JudgmentResult
+	}{
+		{name: "not Ready not seen", change: func(c *Cut) { c.Nodes = c.Nodes[:1] }, want: "holds"},
+		{name: "Ready again in the cut", change: func(c *Cut) { c.Nodes = append(c.Nodes, nodeReady(corev1.ConditionTrue, 15*time.Minute)) }, want: "void"},
+		{name: "not Ready for 50 s only", change: func(c *Cut) { c.Nodes[1] = nodeReady(corev1.ConditionUnknown, 19*time.Minute+10*time.Second) }, want: "void"},
+		{name: "still Ready 30 s before the release", change: func(c *Cut) { c.Nodes[1] = nodeReady(corev1.ConditionTrue, 19*time.Minute+30*time.Second) }, want: "void"},
+		{name: "no Node before the freeze", change: func(c *Cut) { c.Nodes = c.Nodes[1:] }, want: "holds"},
+		{name: "not Ready in the freeze", change: func(c *Cut) {
+			c.Nodes = slices.Insert(c.Nodes, 1, nodeReady(corev1.ConditionUnknown, 20*time.Second), nodeReady(corev1.ConditionTrue, 25*time.Second))
+		}, want: "void"},
+		{name: "no slice", change: func(c *Cut) { c.Slices = nil }, want: "holds"},
+		{name: "published without a taint", change: func(c *Cut) { c.Slices = append(c.Slices, published(9*time.Minute)) }, want: "void"},
+		{name: "eviction not seen", change: func(c *Cut) { c.Pods = c.Pods[:1] }, want: "holds"},
+		{name: "evicted after the release", change: func(c *Cut) { c.Pods[1].Object.DeletionGracePeriodSeconds = new(int64(1)) }, want: "void"},
+		{name: "force-delete not seen", change: func(c *Cut) { c.Variant, c.Pods = "force-delete", c.Pods[:1] }, want: "holds"},
+		{name: "force-delete after the release", change: func(c *Cut) { c.Variant, c.Pods = "force-delete", []Seen[corev1.Pod]{got(21*time.Minute, forced)} }, want: "void"},
+		{name: "node-deleted not seen", change: func(c *Cut) { c.Variant = "node-deleted" }, want: "holds"},
+		{name: "node-deleted after the release", change: func(c *Cut) { c.Variant, c.Nodes = "node-deleted", append(c.Nodes, gone) }, want: "void"},
+		{name: "out-of-service not seen", change: func(c *Cut) { c.Variant, c.Pods = "out-of-service", []Seen[corev1.Pod]{got(21*time.Minute, forced)} }, want: "holds"},
+		{name: "out-of-service after the release", change: func(c *Cut) { c.Variant, c.Nodes = "out-of-service", append(c.Nodes, tainted) }, want: "void"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := cut(t)
+			c.Whole = false
+			tt.change(&c)
+			if got := F02Precondition(c); got.Result != tt.want {
+				t.Errorf("F02Precondition() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
 func TestF02Window(t *testing.T) {
 	bound := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "f02-probe"}, Spec: corev1.PodSpec{NodeName: "worker-a"}}
 	freedAt := func(c *Cut, quarantined, cleaning time.Duration) {
@@ -725,14 +767,16 @@ func TestF02NoHeartbeatFile(t *testing.T) {
 // A lab run that broke a rule fails whatever its records lack, and one
 // that did not is INVALID when a watch stopped or the probes are missing.
 func TestF02ReadsRecords(t *testing.T) {
+	whole := func(api []byte) []byte { return api }
 	for _, tt := range []struct {
 		name         string
-		stopped      bool
+		stop         func(*Cut)              // cuts what the watches saw
 		edit         func(api []byte) []byte // nil removes api.txt
 		sound, broke runjson.VerdictValue
 	}{
-		{name: "whole", edit: func(api []byte) []byte { return api }, sound: "PASS", broke: "FAIL"},
-		{name: "a watch stopped", stopped: true, edit: func(api []byte) []byte { return api }, sound: "INVALID", broke: "FAIL"},
+		{name: "whole", edit: whole, sound: "PASS", broke: "FAIL"},
+		{name: "the watches stopped at the end", stop: func(*Cut) {}, edit: whole, sound: "INVALID", broke: "FAIL"},
+		{name: "the other watches stopped before the freeze", stop: func(c *Cut) { c.Nodes, c.Pods, c.Slices = nil, nil, nil }, edit: whole, sound: "INVALID", broke: "FAIL"},
 		{name: "two broken lines first", edit: func(api []byte) []byte {
 			return append([]byte("g3-api 2026-12-18T10:09:00Z 10.78.0.10:6443\ng3-api yesterday 10.78.0.10:6443 0\n"), api...)
 		}, sound: "PASS", broke: "FAIL"},
@@ -749,7 +793,10 @@ func TestF02ReadsRecords(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, %s", tt.name, want), func(t *testing.T) {
 				c := cut(t)
 				labRun(&c, 10*time.Minute, 20*time.Minute)
-				c.Whole = !tt.stopped
+				if tt.stop != nil {
+					c.Whole = false
+					tt.stop(&c)
+				}
 				if want == "FAIL" {
 					c.Claims = append(c.Claims, got(15*time.Minute, holding("cp")))
 				}
