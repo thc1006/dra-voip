@@ -34,12 +34,13 @@ import (
 )
 
 // deleted is a `pod` run on cut's: the driver deleted relay-a's Pod with
-// no grace period at 12m, its claim was deleted then too, the heartbeat listed
-// relay-a's voip-relay until 21m, and relay-a's Draining block went to
-// Quarantined at 22m for UnplannedEnd.
+// no grace period at 12m, its claim was deleted then too, the heartbeat
+// listed relay-a's voip-relay until 21m, and relay-a's block, Serving from
+// 2m, went from Draining to Quarantined at 22m for UnplannedEnd.
 func deleted(t *testing.T) Deleted {
 	c := cut(t)
 	c.Variant = "pod"
+	c.Record[0] = event(t, 1, 2*time.Minute, "block-state", map[string]string{"block": "b1", "from": "Starting", "to": "Serving"})
 	forced := c.RelayA
 	forced.DeletionTimestamp, forced.DeletionGracePeriodSeconds = new(metav1.NewTime(t0.Add(12*time.Minute))), new(int64(0))
 	gone := holding("ca")
@@ -82,11 +83,6 @@ func TestF03Precondition(t *testing.T) {
 		{name: "pod without the forced delete", change: func(d *Deleted) { d.Pods = d.Pods[:1] }, want: "void"},
 		{name: "claim needs no Pod delete", change: func(d *Deleted) { d.Variant, d.Pods = "claim", d.Pods[:1] }, want: "holds"},
 		{name: "an unknown variant", change: func(d *Deleted) { d.Variant = "cut" }, want: "void"},
-		{name: "relay-a ended before the delete", change: func(d *Deleted) { d.Beats = beating(11 * time.Minute) }, want: "void"},
-		{name: "another voip-relay after the delete", change: func(d *Deleted) {
-			d.Beats = beating(11 * time.Minute)
-			d.Beats[len(d.Beats)-1].Relays = []string{"77"}
-		}, want: "void"},
 		{name: "the cut not held", change: func(d *Deleted) { d.Whole = false }, want: "void"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -169,6 +165,15 @@ func TestOwnerNotStopped(t *testing.T) {
 		{name: "Available straight from Cleaning", change: func(d *Deleted) {
 			d.Record = append(d.Record, move(5, 26*time.Minute, "Cleaning", "Available"))
 		}, want: "fail"},
+		{name: "the block added to the record", change: func(d *Deleted) {
+			d.Record = slices.Insert(d.Record, 0, move(5, time.Minute, "", "Available"))
+		}, want: "holds"},
+		{name: "the block added to the record, later Available straight from Quarantined", change: func(d *Deleted) {
+			d.Record = append([]events.Event{move(5, time.Minute, "", "Available")}, d.Record[0], d.Record[1], move(6, 23*time.Minute, "Quarantined", "Available"))
+		}, want: "fail"},
+		{name: "the block added again after relay-a's end", change: func(d *Deleted) {
+			d.Record = append(d.Record, move(5, 26*time.Minute, "", "Available"))
+		}, want: "fail"},
 		{name: "Available after Cooling", change: func(d *Deleted) {
 			d.Record = append(d.Record, move(5, 26*time.Minute, "Cleaning", "Cooling"), move(6, 27*time.Minute, "Cooling", "Available"))
 		}, want: "holds"},
@@ -192,6 +197,78 @@ func TestOwnerNotStopped(t *testing.T) {
 			d.Record = slices.Insert(d.Record, 0, event(t, 5, time.Minute, "prepare-result", map[string]string{"claim": "cx", "cdiID": "dra.voip/block=b1"}))
 		}, want: "void"},
 		{name: "an allowed end while relay-a ran", change: func(d *Deleted) { d.Record[1] = move(2, 20*time.Minute, "Draining", "Quarantined") }, want: "fail"},
+		{name: "relay-a ended before the delete", change: func(d *Deleted) { d.Beats = beating(11 * time.Minute) }, want: "void"},
+		{name: "another voip-relay after the delete", change: func(d *Deleted) {
+			d.Beats = beating(11 * time.Minute)
+			d.Beats[len(d.Beats)-1].Relays = []string{"77"}
+		}, want: "void"},
+		{name: "Quarantined before the delete, relay-a not listed after it", change: func(d *Deleted) {
+			d.Beats, d.Record[1] = beating(11*time.Minute), move(2, 11*time.Minute+30*time.Second, "Serving", "Quarantined")
+		}, want: "void"},
+		{name: "Available without Cleaning, Quarantined before the delete", change: func(d *Deleted) {
+			d.Beats = nil
+			d.Record = []events.Event{move(2, 11*time.Minute, "Serving", "Quarantined"), move(3, 13*time.Minute, "Quarantined", "Available")}
+		}, want: "fail"},
+		{name: "Cleaning before the delete", change: func(d *Deleted) {
+			d.Beats = nil
+			d.Record = []events.Event{move(2, 11*time.Minute, "Quarantined", "Cleaning"), move(3, 13*time.Minute, "Cleaning", "Cooling"), move(4, 14*time.Minute, "Cooling", "Available")}
+		}, want: "void"},
+		{name: "Cooling before the delete", change: func(d *Deleted) {
+			d.Beats = nil
+			d.Record = []events.Event{move(2, 11*time.Minute, "Cleaning", "Cooling"), move(3, 13*time.Minute, "Cooling", "Available")}
+		}, want: "void"},
+		{name: "Quarantined before the delete, relay-a listed after it", change: func(d *Deleted) {
+			d.Record = []events.Event{d.Record[0], move(2, 11*time.Minute, "Serving", "Quarantined")}
+		}, want: "fail"},
+		{name: "Prepared before the delete", change: func(d *Deleted) {
+			d.Record = slices.Insert(d.Record, 1, move(5, 8*time.Minute, "Available", "Prepared"), move(6, 13*time.Minute, "Prepared", "Starting"), move(7, 14*time.Minute, "Starting", "Serving"))
+		}, want: "holds"},
+		{name: "given to another claim before the delete, relay-a listed throughout", change: func(d *Deleted) {
+			d.Record = slices.Insert(d.Record, 1, move(5, 10*time.Minute+30*time.Second, "Serving", "Cleaning"), move(6, 10*time.Minute+40*time.Second, "Cleaning", "Cooling"),
+				move(7, 11*time.Minute+10*time.Second, "Cooling", "Available"), move(8, 11*time.Minute+20*time.Second, "Available", "Prepared"),
+				move(9, 11*time.Minute+30*time.Second, "Prepared", "Starting"), move(10, 11*time.Minute+40*time.Second, "Starting", "Serving"))
+		}, want: "fail"},
+		{name: "Available before the delete, its end not in the record", change: func(d *Deleted) {
+			d.Record = slices.Insert(d.Record, 1, move(5, 11*time.Minute, "Available", "Starting"))
+		}, want: "fail"},
+		{name: "Serving before the delete", change: func(d *Deleted) {
+			d.Record = slices.Insert(d.Record, 1, move(8, 150*time.Second, "Cooling", "Available"), move(5, 3*time.Minute, "Available", "Starting"), move(6, 4*time.Minute, "Starting", "Serving"))
+		}, want: "holds"},
+		{name: "Cleaning before the delete, relay-a listed for a minute after it", change: func(d *Deleted) {
+			d.Beats = beating(11*time.Minute + 30*time.Second)
+			d.Record = []events.Event{d.Record[0], move(2, 10*time.Minute+30*time.Second, "Serving", "Cleaning")}
+		}, want: "fail"},
+		{name: "Quarantined, then Cleaning, relay-a listed between them", change: func(d *Deleted) {
+			d.Beats = beating(10*time.Minute + 40*time.Second)
+			d.Record = []events.Event{d.Record[0], move(2, 10*time.Minute+30*time.Second, "Serving", "Quarantined"), move(3, 11*time.Minute, "Quarantined", "Cleaning")}
+		}, want: "fail"},
+		{name: "the record starts after the delete, relay-a ended before it", change: func(d *Deleted) {
+			end("Draining", "Cleaning", "PlannedEnd")(d)
+			d.Beats = beating(11 * time.Minute)
+			d.Slices = append(d.Slices, published(14*time.Minute+time.Second))
+			d.Record = []events.Event{move(2, 13*time.Minute, "Cleaning", "Cooling"), move(3, 14*time.Minute, "Cooling", "Available"),
+				event(t, 4, 15*time.Minute, "prepare-result", map[string]string{"claim": "cx", "cdiID": "dra.voip/block=b1"})}
+		}, want: "void"},
+		{name: "the record starts after the delete, Available straight from Quarantined", change: func(d *Deleted) {
+			d.Record = append(d.Record[1:2], move(5, 23*time.Minute, "Quarantined", "Available"))
+		}, want: "fail"},
+		{name: "the record starts after the delete, relay-a's end in it", change: func(d *Deleted) { d.Record = d.Record[1:] }, want: "void"},
+		{name: "the record starts after the delete, the end while relay-a ran", change: func(d *Deleted) {
+			d.Record = []events.Event{move(2, 13*time.Minute, "Draining", "Quarantined")}
+		}, want: "fail"},
+		{name: "the record starts after the delete, published untainted while relay-a ran", change: func(d *Deleted) {
+			d.Record, d.Slices = d.Record[1:], append(d.Slices, published(13*time.Minute))
+		}, want: "fail"},
+		{name: "listed from after the cut, before the delete", change: func(d *Deleted) {
+			for i := range d.Beats[:12] {
+				d.Beats[i].Relays = nil
+			}
+		}, want: "holds"},
+		{name: "not listed before the delete", change: func(d *Deleted) {
+			for i := range d.Beats[:18] {
+				d.Beats[i].Relays = nil
+			}
+		}, want: "void"},
 		{name: "the RelayEpoch gone", change: func(d *Deleted) {
 			end("Draining", "Cleaning", "PlannedEnd")(d)
 			d.Epochs = nil
