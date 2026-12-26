@@ -199,7 +199,7 @@ func M11(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	r.Gate, r.GateErr = g2.ReadCapture(dir, "gate.pcap", "gate.pcap.stderr", g0a.TcpdumpLoopbackStats)
-	r.Backend, r.BackendErr = countedBackend(dir)
+	r.Backend, r.BackendErr = CountedBackend(dir)
 	if r.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
 		return nil, err
 	}

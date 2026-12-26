@@ -55,7 +55,7 @@ func judge(variant, dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	l := gatefault.Late{Closed: closed, Drained: gatefault.DrainedAt(relayLog, epoch)}
-	l.Backend, l.BackendErr = gatefault.ReadBackend(dir)
+	l.Backend, l.BackendErr = gatefault.CountedBackend(dir)
 	samples, derr := dialogs(dir, epoch)
 	obs := []g1.Observation{read("ng11-dialogs", dir, derr), held(variant, call, samples, l), released(call, samples, l)}
 	if variant == "tombstone" {

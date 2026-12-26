@@ -125,7 +125,7 @@ func TestReadSegmentsCut(t *testing.T) {
 // A count of dropped packets is an error beside all the messages.
 func TestCountedBackend(t *testing.T) {
 	dir := kindRun(t, "m11")
-	want, err := countedBackend(dir)
+	want, err := CountedBackend(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,8 +133,8 @@ func TestCountedBackend(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "backend.pcap.stderr"), []byte(counts), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if dirs, err := countedBackend(dir); err == nil || !reflect.DeepEqual(dirs, want) {
-		t.Errorf("countedBackend = %d directions, %v; want the same messages and the drops", len(dirs), err)
+	if dirs, err := CountedBackend(dir); err == nil || !reflect.DeepEqual(dirs, want) {
+		t.Errorf("CountedBackend = %d directions, %v; want the same messages and the drops", len(dirs), err)
 	}
 }
 
@@ -163,7 +163,7 @@ func TestBackendGap(t *testing.T) {
 		t.Fatal(err)
 	}
 	rewrite(t, name+".stderr", "139 packets captured", "138 packets captured")
-	for name, read := range map[string]func(string) ([]ngstream.Direction, error){"ReadBackend": ReadBackend, "countedBackend": countedBackend} {
+	for name, read := range map[string]func(string) ([]ngstream.Direction, error){"ReadBackend": ReadBackend, "CountedBackend": CountedBackend} {
 		dirs, err := read(dir)
 		if err == nil {
 			t.Errorf("%s = nil error, want the missed bytes", name)

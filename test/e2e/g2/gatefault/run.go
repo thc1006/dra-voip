@@ -75,9 +75,9 @@ func ReadBackend(dir string) ([]ngstream.Direction, error) {
 	return ngstream.Split(segs, ngstream.GateCookie)
 }
 
-// countedBackend is ReadBackend, but a capture cut or that lost packets
+// CountedBackend is ReadBackend, but a capture cut or that lost packets
 // is an error beside the messages it does have.
-func countedBackend(dir string) ([]ngstream.Direction, error) {
+func CountedBackend(dir string) ([]ngstream.Direction, error) {
 	segs, err := readSegments(dir)
 	dirs, serr := ngstream.Split(segs, ngstream.GateCookie)
 	return dirs, errors.Join(err, serr)
