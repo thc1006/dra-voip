@@ -72,6 +72,13 @@ func TestMain(m *testing.M) {
 	// TestOpenStateChecksDir runs the real check.
 	checkStateDir = func(string) error { return nil }
 	procRoot = noProcs
+	// A child that another test is starting holds a copy of the lock until its
+	// exec, and a restart would be refused.
+	closeLock = func(l *state.Lock) error {
+		syscall.ForkLock.RLock()
+		defer syscall.ForkLock.RUnlock()
+		return l.Close()
+	}
 	os.Exit(m.Run())
 }
 
@@ -270,6 +277,7 @@ func TestVerifyCorroboratesCorrupt(t *testing.T) {
 // the transaction of the page, the commit did not happen, and the start
 // goes on as row 12.
 func TestRunLostCommitIsRow13(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"lost", "restarted before row 13", "marked"} {
 		tn := newTestNode(t)
 		tn.api.eo = testEO()

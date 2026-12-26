@@ -268,6 +268,7 @@ func readyz(url string) int {
 // since Run started, without the rest. The create comes a second after
 // publish-resources by itself, and here the API delays it by two more.
 func TestRunPublications(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -301,6 +302,7 @@ func TestRunPublications(t *testing.T) {
 
 // A create that the API refuses is among the writes, with its error.
 func TestRunPublicationsRefused(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -324,6 +326,7 @@ func TestRunPublicationsRefused(t *testing.T) {
 // A node whose ctx ends, as on SIGTERM, ends its record with a stop event
 // without an error.
 func TestRunEndsRecordWithStop(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -358,6 +361,7 @@ func TestRunWatchesForItsRecord(t *testing.T) {
 // A start that finds no record of its own reports a record state.db
 // holds and the API server does not have (row 1).
 func TestRunReportsGoneRecord(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -548,6 +552,7 @@ func TestWatchOwnedFiltersRecords(t *testing.T) {
 // The node is ready with an empty pool before it owns a record, then
 // initializes the record and publishes its block.
 func TestRunServesRecordWhenItAppears(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = v1alpha1.EndpointOwnership{}
 	r := startRun(t, tn)
@@ -869,6 +874,7 @@ func TestRunRefusalAfterAck(t *testing.T) {
 // incarnation, is row 2: the start stops, the block stays Available and no
 // conflict is added.
 func TestRunRecordEnrolledAgainOnThisNode(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.eo.Spec.Owners[0].Incarnation = 3
@@ -925,6 +931,7 @@ func (r *testRun) tainted(t *testing.T) {
 // A start in row 9 goes on with the block Quarantined: it is published
 // with a taint.
 func TestRunIsolatesRow9(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{Generation: 3, WriterIncarnation: 1})
@@ -1181,6 +1188,7 @@ func (r *testRun) count(verb, resource string) int {
 
 // Rounds that find the blocks and the Node unchanged publish nothing.
 func TestRunPublishesChangesOnly(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -1201,6 +1209,7 @@ func TestRunPublishesChangesOnly(t *testing.T) {
 // A block added to the record of a running node is published without a
 // taint, next to the one it had, with no restart.
 func TestRunPublishesAddedBlock(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -1225,6 +1234,7 @@ func TestRunPublishesAddedBlock(t *testing.T) {
 // and back to 200 once they are back, while the republication's Get
 // still waits.
 func TestRunReadyzWhileNodeGetWaits(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -1267,6 +1277,7 @@ func (r *testRun) waitReadyz(t *testing.T, code int, d time.Duration) {
 // published again in the next round, the same, through the real helper,
 // with no data race against the registration.
 func TestRunRepublishesDeletedSlices(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -1313,6 +1324,7 @@ func TestRunRepublishesDeletedSlices(t *testing.T) {
 // A state.db removed within a boot, its generation mirror still there, is
 // row 13 at start (design L405): the block is Quarantined as stale.
 func TestRunMirrorAheadIsRow13(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -1384,6 +1396,7 @@ func (r *testRun) archivedRow9(t *testing.T, dir string) {
 // (design L407), also when the start that archived it stopped before its
 // conflict was written.
 func TestRunArchivedWithMirror(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		stop bool
@@ -1428,6 +1441,7 @@ func stopBeforeConflict(t *testing.T, tn *testNode, dir string) {
 // restart finds the record in step; a bootNonce the node never stored is
 // row 10, which Quarantines the block.
 func TestRunRestartsInOneBoot(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -1458,6 +1472,7 @@ func TestRunRestartsInOneBoot(t *testing.T) {
 // Every start of one boot uses the boot's bootNonce, and the first start
 // of a new boot writes the new one (design L393): a grant then needs it.
 func TestRunNewBootWritesNonce(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -1490,6 +1505,7 @@ func TestRunNewBootWritesNonce(t *testing.T) {
 // A restore of etcd to before the boot puts the earlier boot's bootNonce
 // back, and the next round writes this boot's again (design L394).
 func TestRunWritesBackNonce(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -1525,6 +1541,7 @@ func TestRunWritesBackNonce(t *testing.T) {
 // A served record gets a heartbeat, a new writeID and nothing else, from
 // reconcile.Periodic.
 func TestRunWritesHeartbeat(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -1597,6 +1614,7 @@ var sentGrant = reconcile.Intent{TxnID: ids.TxnID{5}, Kind: reconcile.Grant, Sta
 // (decision 8): one never sent is abandoned, and a sent one goes through
 // RetryCAS, so that a later Prepare grants.
 func TestRunSettlesLeftIntents(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name    string
 		st      reconcile.IntentState
@@ -1647,6 +1665,7 @@ func TestRunSettlesLeftIntents(t *testing.T) {
 // in this boot is row 5 the node does not complete. It stops the start:
 // left open, it would refuse every relaxation.
 func TestRunStopsOnConfirmedRelax(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -1669,6 +1688,7 @@ func TestRunStopsOnConfirmedRelax(t *testing.T) {
 // by the process that sent it, is completed at the next start (row 5): a
 // grant gets its files and holds the block, a cooled block is offered.
 func TestRunCompletesRow5(t *testing.T) {
+	t.Parallel()
 	cooled := reconcile.Intent{TxnID: ids.TxnID{5}, Kind: reconcile.CoolingToAvailable, State: reconcile.Sent,
 		Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
 	for _, c := range []struct {
@@ -1755,6 +1775,7 @@ func showCAS(t *testing.T, tn *testNode, dir string, txn ids.TxnID) {
 // if the record does not list it. The node serves its record after that
 // start and the one after it.
 func TestRunCompletesAddedBlock(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name           string
 		shown, retired bool
@@ -1807,6 +1828,7 @@ func TestRunCompletesAddedBlock(t *testing.T) {
 // commits it in one call: a start before that Prepare leaves it as it is,
 // so that the start after it does not find the CAS on the record (row 5).
 func TestRunRestartsWithSentGrant(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -1827,6 +1849,7 @@ func TestRunRestartsWithSentGrant(t *testing.T) {
 // A start after first initializations that all failed before their CAS
 // initializes the record.
 func TestRunInitializesAfterFailedInit(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -1862,6 +1885,7 @@ func TestRunInitializesAfterFailedInit(t *testing.T) {
 // it, so that the next start does not find a relaxation that took effect
 // and was never committed.
 func TestRunStopDuringCoolingRelax(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -1905,6 +1929,7 @@ func TestRunStopDuringCoolingRelax(t *testing.T) {
 // A SIGTERM while the first initialization is at its CAS still commits
 // it, so that the next start finds the record initialized.
 func TestRunStopDuringInit(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -2069,6 +2094,7 @@ func TestRunSelfCheckFails(t *testing.T) {
 // Run moves the files of a claim state.db does not know to the archive
 // before it serves the record.
 func TestRunArchivesOrphans(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -2090,6 +2116,7 @@ func TestRunArchivesOrphans(t *testing.T) {
 // its held claims' files (design L227): the kubelet could start their
 // containers without the CDI specs, which a reboot clears.
 func TestRunRegistersAfterRebuild(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -2136,6 +2163,7 @@ func TestRunRegistersAfterRebuild(t *testing.T) {
 // of one process. A Node with a new UID gets a new plugin, whose start
 // fails here without the plugin directory.
 func TestRunRecordsRegisterAttempts(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = v1alpha1.EndpointOwnership{}
 	r := startRun(t, tn)
@@ -2239,6 +2267,7 @@ func dialReadyz(t *testing.T, addr, send string) net.Conn {
 // A /readyz client that stays idle after a request or stops halfway
 // through its header is cut off, and a large header is refused.
 func TestReadyzBoundsClients(t *testing.T) {
+	t.Parallel()
 	addr := servingReadyz(t)
 	req := "GET /readyz HTTP/1.1\r\nHost: x\r\n"
 	big := dialReadyz(t, addr, req+"X-A: "+strings.Repeat("a", 16<<10)+"\r\n\r\n")
@@ -2261,6 +2290,7 @@ func TestReadyzBoundsClients(t *testing.T) {
 // /readyz serves readyzConns connections at once: a request on one more
 // is answered only once the server cuts off a client that holds one.
 func TestReadyzConnectionLimit(t *testing.T) {
+	t.Parallel()
 	addr := servingReadyz(t)
 	for range readyzConns {
 		dialReadyz(t, addr, "")
@@ -2281,6 +2311,7 @@ func TestReadyzConnectionLimit(t *testing.T) {
 
 // A start migrates a state.db of schema 1 and then serves it.
 func TestRunMigratesSchema1(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -2329,6 +2360,7 @@ func newestTx(t *testing.T, dir string) uint64 {
 // A start attempt that ends in ErrRetry hands its ledger to the next
 // one: once the generation mirror failed, no later attempt commits.
 func TestRunKeepsLedgerAcrossAttempts(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -2584,6 +2616,7 @@ func TestPrepareSucceedsOnlyTainted(t *testing.T) {
 // after the grant's CAS, asks the kubelet to retry and keeps the block
 // Prepared and held; a retry succeeds once the slice is written.
 func TestPrepareRetriesUntilTainted(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})

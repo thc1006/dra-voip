@@ -60,6 +60,7 @@ func (r *testRun) waitTaint(t *testing.T, want ...string) string {
 // a claim is prepared and unprepared over the plugin's gRPC socket, and
 // the slice follows the block's state each round.
 func TestRunPrepareUnprepareOverGRPC(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -104,6 +105,7 @@ func TestRunPrepareUnprepareOverGRPC(t *testing.T) {
 // Run ends only after a kubelet call in flight: a Prepare past its CAS
 // still commits to state.db.
 func TestRunEndsAfterPrepareInFlight(t *testing.T) {
+	t.Parallel()
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
