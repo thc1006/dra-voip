@@ -18,6 +18,7 @@ package g2
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -229,8 +230,9 @@ func backends(call string, r runjson.Run) map[string]backend {
 // ng01Checks judges NG01 on r, the formal run in call, with eos, the
 // EndpointOwnerships of its path run. ng01-no-dra-keys judges draKeys on
 // each node that has a relay's block, the others forwarded on the gate of
-// the relay that took the call's first offer. It returns the backend
-// captures it read and the notes of forwarded.
+// the relay that took the call's first offer, void unless the bridge
+// capture is whole. It returns the backend captures it read and the notes
+// of forwarded.
 func ng01Checks(call string, r runjson.Run, eos []v1alpha1.EndpointOwnership) (checks []ngCheck, read []runjson.ID, notes []string) {
 	bs := backends(call, r)
 	t, relay, offer, unknown := chosenOffer(call)
@@ -273,15 +275,24 @@ func ng01Checks(call string, r runjson.Run, eos []v1alpha1.EndpointOwnership) (c
 		}
 	}
 	var reqs []ngstream.Message
+	var st capture.Stats
 	if unknown == nil {
 		var udps []capture.UDP
-		udps, _, unknown = capture.ReadUDP(filepath.Join(call, "capture", "bridge.pcap"))
+		udps, st, unknown = capture.ReadUDP(filepath.Join(call, "capture", "bridge.pcap"))
 		if unknown == nil {
 			reqs, unknown = KamailioRequests(udps, t.Kamailio.IP, netip.MustParseAddrPort(pick), offer["call-id"])
 		}
 	}
 	if unknown == nil {
 		checks, notes = forwarded(reqs, sent)
+		// The gate may have dropped a request that the capture lacks.
+		lost := bridgeWhole(r, st.Frames)
+		if err := st.Lost(); err != nil {
+			lost = fmt.Errorf("the bridge capture %w", err)
+		}
+		for i := range checks {
+			checks[i].void = cmp.Or(checks[i].void, lost)
+		}
 	} else {
 		for _, cmd := range ng01Commands {
 			checks = append(checks, ngCheck{id: "ng01-" + cmd, void: unknown})
