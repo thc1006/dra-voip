@@ -43,17 +43,19 @@ import (
 // when it ran throughout); and the devices and owners of its slices
 // before and after. Block is the block relay-1 holds, if a relay runs,
 // and Kept whether relay-1 ran on with no new conflict in the record.
-// Setup says why the variant's setup did not hold, if it did not. Same
-// is whether the variant needs the slices the same after: an upgrade
-// publishes them again, with new times on their taints. Upgrade is what
-// an upgrade measured of the Pods' containers.
+// Tainted is whether that block was published with its taint within 15 s
+// of relay-1 being Ready, and Started whether a dra-voip-node had started
+// there by then. Same is whether the variant needs the slices the same
+// after: an upgrade publishes them again, with new times on their taints.
+// Upgrade is what an upgrade measured of the Pods' containers.
 type Publishers struct {
-	Setup         string
 	Polls         [][]string
 	Slices        []resourceapi.ResourceSlice
 	Whole         bool
 	Before, After []resourceapi.ResourceSlice
 	Block         string
+	Tainted       bool
+	Started       bool
 	Kept, Same    bool
 	Upgrade       *Upgrade
 }
@@ -87,9 +89,6 @@ const readyAfter = 60 * time.Second
 // and after.
 func OnePublisher(p Publishers) Observation {
 	c := check{kind: "d09-one-publisher"}
-	if p.Setup != "" {
-		c.voidf("precondition", "%s", p.Setup)
-	}
 	if len(p.Polls) == 0 || !p.Whole || (p.Same && len(p.Before) == 0) {
 		c.voidf("observation-requirement", "%d polls, slice watch whole %t, %d slices before", len(p.Polls), p.Whole, len(p.Before))
 	}
@@ -99,8 +98,12 @@ func OnePublisher(p Publishers) Observation {
 		}
 	}
 	published := p.Slices
-	if p.Block != "" && publishedState(p.Before, p.Block) == "" {
-		c.voidf("precondition", "relay-1's block %s was not published with its dra.voip/state taint before the variant", p.Block)
+	if p.Block != "" && (!p.Tainted || publishedState(p.Before, p.Block) == "") {
+		if p.Started {
+			c.fail("relay-1's block %s was not published with its dra.voip/state taint before the upgrade, 15 s after relay-1 was Ready", p.Block)
+		} else {
+			c.voidf("precondition", "no dra-voip-node had started on the node to publish relay-1's block %s", p.Block)
+		}
 		published = nil // the watch may begin with one from before the taint
 	}
 	for _, s := range published {
