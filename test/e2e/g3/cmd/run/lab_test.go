@@ -51,6 +51,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -373,6 +374,77 @@ cp -R "` + g2 + `/record/g2" "$r/g2-start"
 				t.Errorf("kamailio.image %s, want the config ID sha256:2bf345ca..", k.Image)
 			}
 		})
+	}
+}
+
+// labcap's captures are listed in the run, and one that is missing, was
+// not ended or lost packets voids the record. A driver outside
+// test/e2e/g2 needs none.
+func TestLabLookCaptures(t *testing.T) {
+	const whole = `{"Stop": {"Signaled": true, "DropsKnown": true}}`
+	names := []string{"relay-worker-a", "relay-worker-b", "bridge"}
+	// RTPengine's reply to a delete on the lab, in three IP fragments.
+	reply, err := os.ReadFile("testdata/delete-reply.pcap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := g3.Case{LabDriver: "test/e2e/g2/m17.sh", Variants: []g3.Variant{{Name: "run"}, {Name: "g0run", Driver: "test/e2e/g3/d08lab.sh"}}}
+	for _, tc := range []struct {
+		name, file, content string
+		want                string
+	}{
+		{name: "whole"},
+		{name: "no bridge", file: "capture/bridge.pcap", want: "bridge.pcap: no such file"},
+		{name: "no capture on worker-b", file: "capture/relay-worker-b.pcap", want: "relay-worker-b.pcap: no such file"},
+		{name: "a lost packet", file: "capture/relay-worker-a.json", content: `{"Stop": {"Signaled": true, "DropsKnown": true, "KernelDrops": 1}}`,
+			want: "the relay-worker-a capture's tcpdump exited 0, signaled true, with kernel drops 1"},
+		{name: "a reply in fragments", file: "capture/relay-worker-a.pcap", content: string(reply)},
+		{name: "a reply's first fragment alone", file: "capture/relay-worker-a.pcap", content: string(reply[:1554]),
+			want: "the relay-worker-a capture has 0 datagrams cut short and 1 fragments dropped"},
+		{name: "not ended", file: "labcap.exit", want: `labcap's exit status is "", not 0`},
+	} {
+		for _, v := range c.Variants {
+			t.Run(tc.name+"/"+v.Name, func(t *testing.T) {
+				root, state, stage, dir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+				labfake.WriteFiles(t, labBuild(t, state, stage))
+				labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(`{"items": []}`) + "\n",
+					filepath.Join(dir, "labcap.exit"): "0\n"})
+				for _, n := range names {
+					labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "capture", n+".json"): whole})
+					pcaptest.WriteUDP(t, filepath.Join(dir, "capture", n+".pcap"), nil)
+				}
+				switch {
+				case tc.content != "":
+					labfake.WriteFiles(t, map[string]string{filepath.Join(dir, tc.file): tc.content})
+				case tc.file != "":
+					if err := os.Remove(filepath.Join(dir, tc.file)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Setenv("HOME", t.TempDir())
+				l := newLabRun(root, state, stage, c)
+				var err error
+				if l.lock, err = labctl.Lock("g3run", state); err != nil {
+					t.Fatal(err)
+				}
+				var r g1.VariantRun
+				r.Variant = runjson.Variant(v.Name)
+				want := tc.want
+				if v.Driver != "" {
+					want = ""
+				}
+				err = l.look(t.Context(), &r, dir)
+				if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+					t.Fatalf("look: %v, want %q", err, want)
+				}
+				for _, n := range names {
+					listed := slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.Path == runjson.RelPath("capture/"+n+".pcap") })
+					if err == nil && listed != (v.Driver == "") {
+						t.Errorf("run.json lists %s.pcap: %t", n, listed)
+					}
+				}
+			})
+		}
 	}
 }
 
