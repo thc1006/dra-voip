@@ -511,6 +511,17 @@ func TestF02RecordNotWhole(t *testing.T) {
 		}, 25*time.Minute + 30*time.Second, "holds"},
 		{"a second process, the first without a stop", second, 24 * time.Minute, "void"},
 		{"a second process, the first stopped", func(c *Cut) { second(c); c.Record[stopAt].Kind = "stop" }, 24 * time.Minute, "fail"},
+		{"a second process, the first's end not shown", func(c *Cut) { second(c); c.Held = Held{"first", "no end"} }, 24 * time.Minute, "void"},
+		{"a second process, the first's end shown", func(c *Cut) { second(c); c.Held = Held{Process: "first"} }, 24 * time.Minute, "fail"},
+		{"a second process, a third one's end shown", func(c *Cut) { second(c); c.Held = Held{Process: "third"} }, 24 * time.Minute, "void"},
+		{"the first's end shown, a gap before it", func(c *Cut) {
+			second(c)
+			c.Record[stopAt].Seq++
+			c.Held = Held{Process: "first"}
+		}, 24 * time.Minute, "void"},
+		{"no Pod left, its end shown", func(c *Cut) {
+			c.Record, c.NodePods[0].Type, c.Held = c.Record[:freedAt], "DELETED", Held{Process: "first"}
+		}, 24 * time.Minute, "fail"},
 		{"a second process, two starts seen", func(c *Cut) {
 			second(c)
 			c.Record[stopAt].Kind = "stop"
@@ -554,6 +565,9 @@ func TestF02RecordNotWhole(t *testing.T) {
 			c.Record = []events.Event{c.Record[0], c.Record[2], event(t, 0, 22*time.Minute+20*time.Second, "external-lock", nil),
 				c.Record[3], event(t, 0, 27*time.Minute, "external-lock", nil)}
 			numbered(c.Record)
+			for i := range c.Record {
+				c.Record[i].Process = "first"
+			}
 			tt.change(&c)
 			for i := range c.Injections {
 				if c.Injections[i].Kind == "unblock" {
@@ -929,6 +943,55 @@ func TestF02NodeRecord(t *testing.T) {
 		if err != nil || strings.Join(got, ", ") != tt.want {
 			t.Errorf("%s: nodeRecord() = %q, %v; want %s", tt.name, got, err, tt.want)
 		}
+	}
+}
+
+// A run without a watch of dra-voip-node's Pods does not say that none is
+// left.
+func TestF02NoNodeWatch(t *testing.T) {
+	c := cut(t)
+	numbered(c.Record)
+	c.NodePods = nil
+	if _, lost := c.whole(t0.Add(5 * time.Minute)); !strings.Contains(lost, "no watch of dra-voip-node's Pods") {
+		t.Errorf("whole() without the watch lost %q, want it to name the watch", lost)
+	}
+}
+
+// worker-a held the file of the log of container c0ffee, which ended at
+// 21m. The run shows that end only when the file was read later, is the
+// one the log ends in, and ends with a whole line.
+func TestF02Held(t *testing.T) {
+	const log = `dravoip-event {"seq":1,"process":"a","kind":"start"}` + "\n"
+	const path = "/var/log/pods/p/node/0.log (deleted)"
+	at := func(d time.Duration) string { return t0.Add(d).Format(time.RFC3339Nano) }
+	exit := func(id string) string {
+		return fmt.Sprintf(`level=info msg="received container exit event container_id:\"%s\"  id:\"%s\"  pid:7  exited_at:{seconds:%d  nanos:5}"`+"\n", id, id, t0.Add(21*time.Minute).Unix())
+	}
+	for _, tt := range []struct{ name, stream, held, containerd, lacks string }{
+		{"shown", log, "c0ffee " + at(22*time.Minute) + " " + path, exit("beef") + exit("c0ffee"), ""},
+		{"shown, one space and a status", log, "c0ffee " + at(22*time.Minute) + " " + path,
+			strings.ReplaceAll(strings.Replace(exit("c0ffee"), "pid:7", "pid:7  exit_status:137", 1), "  ", " "), ""},
+		{"nothing noted", log, "", exit("c0ffee"), "does not say when"},
+		{"no process then", log, "c0ffee " + at(22*time.Minute), exit("c0ffee"), "does not say when"},
+		{"a broken time", log, "c0ffee 2026-12-18T10:2 " + path, exit("c0ffee"), "does not say when"},
+		{"no end", log, "c0ffee " + at(22*time.Minute) + " " + path, "", "no end of container c0ffee"},
+		{"another container's end", log, "c0ffee " + at(22*time.Minute) + " " + path, exit("beef"), "no end of container c0ffee"},
+		{"read at the end's second", log, "c0ffee " + at(21*time.Minute) + " " + path, exit("c0ffee"), "not after its container ended"},
+		{"another file", log, "c0ffee " + at(22*time.Minute) + " /var/log/pods/p/node/0.log.20261221-001500", exit("c0ffee"), "goes on in another file"},
+		{"cut", log + "dravoip-ev", "c0ffee " + at(22*time.Minute) + " " + path, exit("c0ffee"), "is cut"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, s := range map[string]string{"node-stream.log": tt.stream, "node-stream.txt": tt.held, "containerd-worker-a.log": tt.containerd} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h, err := readHeld(dir)
+			if err != nil || h.Process != "a" || (h.Lacks == "") != (tt.lacks == "") || !strings.Contains(h.Lacks, tt.lacks) {
+				t.Errorf("readHeld() = %+v, %v; want process a lacking %q", h, err, tt.lacks)
+			}
+		})
 	}
 }
 
