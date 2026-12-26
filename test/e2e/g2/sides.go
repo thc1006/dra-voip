@@ -161,6 +161,18 @@ func HasBYE(log []byte, ref time.Time, callID string) bool {
 	return slices.ContainsFunc(ms, func(m message) bool { return m.IsRequest && m.Method == "BYE" && m.CallID == callID })
 }
 
+// UpUntil returns until when the pjsua log, written around ref, shows the
+// call callID up by the clock of any host: hostsApart before its first BYE,
+// sent or got, or before the log's end.
+func UpUntil(log []byte, ref time.Time, callID string) time.Time {
+	ms, _ := messages(bytes.NewReader(log), ref)
+	m, err := first(ms, "none", func(m message) bool { return m.IsRequest && m.Method == "BYE" && m.CallID == callID })
+	if err != nil {
+		m.at = ends(log, ref)
+	}
+	return m.at.Add(-hostsApart)
+}
+
 // hostsApart is far more than the clocks of two hosts of a run are apart and
 // far less than a UA waits before it hangs up.
 const hostsApart = time.Second

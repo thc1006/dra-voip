@@ -62,8 +62,8 @@ func ReadWatch(b []byte) ([]Watched, error) {
 // Witness returns an error unless the witness request of block 2's
 // addition, lastRequest's, got its answer: from Kamailio, with set2
 // closed, no dialog on set1 under a claim or epoch other than claim and
-// epoch, and, when dialog is set, call A's dialog counted there.
-func Witness(watch []Watched, set1, set2 int32, claim, epoch string, dialog bool) error {
+// epoch, and call A's dialog counted there if it was read before upUntil.
+func Witness(watch []Watched, set1, set2 int32, claim, epoch string, upUntil time.Time) error {
 	nonce, err := lastRequest(watch, set2)
 	if err != nil {
 		return err
@@ -84,7 +84,7 @@ func Witness(watch []Watched, set1, set2 int32, claim, epoch string, dialog bool
 			counted = true
 		}
 	}
-	if dialog && !counted {
+	if at, _ := time.Parse(time.RFC3339Nano, w.ReadTime); !counted && at.Before(upUntil) {
 		errs = append(errs, fmt.Errorf("witness %s counts no dialog on set %d under claim %s epoch %s", nonce, set1, claim, epoch))
 	}
 	return errors.Join(errs...)

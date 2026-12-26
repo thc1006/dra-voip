@@ -113,6 +113,15 @@ func TestSentAt(t *testing.T) {
 	if HasBYE(log, ref, "c1") {
 		t.Error("HasBYE found one in a log without")
 	}
+	// sipAt's lines are at whole seconds.
+	if got := UpUntil(log, ref, "c1"); !got.Equal(time.Date(2026, 12, 17, 12, 0, 2, 0, time.UTC)) {
+		t.Errorf("UpUntil() = %v, want 1 s before the log's last line", got)
+	}
+	bye := sipAt("12:00:30", logged("RX", "BYE sip:ua-a@10.89.0.221 SIP/2.0", "c1", "4 BYE", "", 0))
+	log = append(log, bye+sipAt("12:00:40", logged("TX", "BYE sip:ua-b@10.89.0.222 SIP/2.0", "c1", "5 BYE", "", 0))...)
+	if got := UpUntil(log, ref, "c1"); !got.Equal(time.Date(2026, 12, 17, 12, 0, 29, 0, time.UTC)) {
+		t.Errorf("UpUntil() = %v, want 1 s before the first BYE", got)
+	}
 	log = []byte(logged("RX", "BYE sip:ua-b@10.89.0.222 SIP/2.0", "c1", "4 BYE", "", 0))
 	if !HasBYE(log, ref, "c1") || HasBYE(log, ref, "c2") {
 		t.Error("HasBYE did not find c1's BYE alone")

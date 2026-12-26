@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	resourceapi "k8s.io/api/resource/v1"
 
@@ -98,7 +99,9 @@ func Judge(dir string) (Result, []string) {
 
 	kept, served := []string{block1.Name}, []Served{{r.Journal, r.Cut, block1}}
 	callA := g0runExit(filepath.Join(dir, "call-a"))
+	upUntil := r.upUntil()
 	if r.Variant == WorkerB {
+		upUntil = time.Time{} // call A is not on relay-2's set
 		kept, served = append(kept, target.Name), append(served, Served{r.HolderJournal, r.HolderCut, target})
 	}
 	placed, up, pre := r.Placed(), r.Up(av), r.Precondition(av)
@@ -107,7 +110,7 @@ func Judge(dir string) (Result, []string) {
 		{"m04-purpose", r.known()},
 		{"m04-journal", void(errors.Join(r.Cut, r.HolderCut, j3Cut))},
 		check("m04-witness", placed, aerr, func() error {
-			return cmp.Or(Witness(watch, target.KamailioSetID, block2.KamailioSetID, r.Holder.Spec.ClaimUID, r.Holder.Spec.Epoch, r.Variant != WorkerB && up == nil), void(werr))
+			return cmp.Or(Witness(watch, target.KamailioSetID, block2.KamailioSetID, r.Holder.Spec.ClaimUID, r.Holder.Spec.Epoch, upUntil), void(werr))
 		}),
 		check("m04-not-held", placed, nil, func() error {
 			return cmp.Or(NotHeld(holderLog, r.Add, until, target.Name, block2.Name, target.KamailioSetID, bqs.Items), void(errors.Join(bqErr, cmp.Or(avErr, lost))))
