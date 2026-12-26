@@ -443,6 +443,10 @@ func TestM13(t *testing.T) {
 	busy := unread(r)
 	busy.B.SIP = slices.Clone(r.B.SIP)
 	busy.B.SIP[slices.IndexFunc(busy.B.SIP, func(l SIPLine) bool { return l.Status == 488 })].Status = 486
+	neither := func(r Run) Run {
+		r.A.SIP, r.Unread = nil, map[string]string{"capture/bridge.pcap": "missing or empty", "ua-a/out/sip.log": "missing or empty"}
+		return r
+	}
 	short, noJournal, noQuery := r, held, held
 	short.B.SIP = r.B.SIP[:1]
 	odd := short
@@ -460,6 +464,9 @@ func TestM13(t *testing.T) {
 		{"no capture", unread(held), "fail void void void void"},
 		{"no capture, a 486 of ua-b's", busy, "fail void void void void"},
 		{"no capture, a silent second at ua-b", silent, "holds void fail void void"},
+		{"no 200 at ua-a", neither(unread(r)), "void void void void void"},
+		{"no 200 at ua-a, a 486 of ua-b's", neither(busy), "fail void void void void"},
+		{"no 200 at ua-a, a silent second at ua-b", neither(silent), "void void fail void void"},
 		{"no 200 captured, a delete before the BYE, no RelayEpoch", noEpoch, "fail fail void void fail"},
 		{"a garbled NG datagram and a delete before the BYE", garbledEarly, "fail fail holds holds holds"},
 		{"no BYE captured and a delete before it", cutEarly, "fail fail void holds holds"},

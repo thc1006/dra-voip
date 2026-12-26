@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"crypto/md5"
 	"fmt"
+	"maps"
 	"net/netip"
 	"path/filepath"
 	"regexp"
@@ -373,12 +374,87 @@ func TestNG13Unread(t *testing.T) {
 	ends.Bridge = slices.DeleteFunc(slices.Clone(ends.Bridge), func(u capture.UDP) bool { return u.At.After(r.Bridge[bye].At) })
 	lossy := refused
 	lossy.BridgeStats.FragmentsDropped = 1
+	// ua-a's 200 is in neither its sip.log nor the capture.
+	neither := unread(nolog)
+	neither.Unread["ua-a/out/sip.log"] = "missing or empty"
+	quietB := func(r *Run) {
+		r.B.WAV = slices.Clone(r.B.WAV)
+		clear(r.B.WAV[2*8000 : 3*8000])
+	}
+	// setSum changes the payload of the last packet ua-b got before at.
+	setSum := func(r *Run, at time.Time) {
+		i := slices.IndexFunc(r.B.In, func(p Packet) bool { return !p.At.Before(at) })
+		r.B.In[i-1].Sum = "x"
+	}
+	noACK := func(r *Run) {
+		r.B.SIP = slices.DeleteFunc(slices.Clone(r.B.SIP), func(l SIPLine) bool { return l.Method == "ACK" })
+	}
+	editB := func(r *Run, method string, edit func(l *SIPLine)) {
+		r.B.SIP = slices.Clone(r.B.SIP)
+		edit(&r.B.SIP[slices.IndexFunc(r.B.SIP, func(l SIPLine) bool { return !l.Sent && l.Method == method })])
+	}
 	for _, tc := range []struct {
 		name string
 		run  Run
 		edit func(r *Run)
 		want string
 	}{
+		{"no 200 at ua-a", neither, nil, "void void void void"},
+		{"no 200 at ua-a, re-INVITE 3 at ua-b", neither, func(r *Run) {
+			r.B.SIP = append(slices.Clone(r.B.SIP), SIPLine{Start: "INVITE", CSeq: 3, Method: "INVITE"})
+		}, "fail void void void"},
+		{"no 200 at ua-a, a silent second at ua-b", neither, quietB, "void void fail void"},
+		{"the same, but ua-b got the ACK only after 2.5 s", neither, func(r *Run) {
+			quietB(r)
+			editB(r, "ACK", func(l *SIPLine) { l.At = l.At.Add(2500 * time.Millisecond) })
+		}, "void void void void"},
+		{"the same, but ua-b got no ACK", neither, func(r *Run) {
+			quietB(r)
+			noACK(r)
+		}, "void void void void"},
+		{"the same, but ua-b got the ACK only after 27.9 s", neither, func(r *Run) {
+			quietB(r)
+			editB(r, "ACK", func(l *SIPLine) { l.At = l.At.Add(27900 * time.Millisecond) })
+		}, "void void void void"},
+		{"no 200 at ua-a, a BYE at ua-b after 20 s", neither, func(r *Run) {
+			editB(r, "BYE", func(l *SIPLine) { l.At = l.At.Add(-10 * time.Second) })
+		}, "fail void void void"},
+		{"the same, but ua-b got no ACK", neither, func(r *Run) {
+			editB(r, "BYE", func(l *SIPLine) { l.At = l.At.Add(-10 * time.Second) })
+			noACK(r)
+		}, "fail void void void"},
+		{"no 200 at ua-a, whose clock is 20 ms behind", neither, func(r *Run) {
+			r.Clock = 20 * time.Millisecond
+			r.A.SIP = []SIPLine{{At: r.B.SIP[2].At.Add(ng13Length - r.Clock), Sent: true, CSeq: 4, Method: "BYE"}}
+		}, "void void void void"},
+		{"no 200 at ua-a, a changed payload at ua-b", neither, func(r *Run) {
+			r.B.In = slices.Clone(r.B.In)
+			r.B.In[100].Sum = "x"
+		}, "void void fail void"},
+		{"the same, but ua-b got the ACK 1.01 s before it, by clocks 20 ms apart", neither, func(r *Run) {
+			r.Clock = 20 * time.Millisecond
+			r.B.In = slices.Clone(r.B.In)
+			r.B.In[100].Sum = "x"
+			editB(r, "ACK", func(l *SIPLine) { l.At = r.B.In[100].At.Add(-1010 * time.Millisecond) })
+		}, "void void void void"},
+		{"no 200 at ua-a, a changed payload at ua-b just before the last second", neither, func(r *Run) {
+			r.B.In = slices.Clone(r.B.In)
+			setSum(r, r.B.SIP[2].At.Add(ng13Length-time.Second-30*time.Millisecond))
+		}, "void void fail void"},
+		{"the same, by clocks 60 ms apart", neither, func(r *Run) {
+			r.Clock = 60 * time.Millisecond
+			r.B.In = slices.Clone(r.B.In)
+			setSum(r, r.B.SIP[2].At.Add(ng13Length-time.Second-30*time.Millisecond))
+		}, "void void void void"},
+		{"no 200 at ua-a, only a later copy of ua-b's 200 in its broken sip.log", neither, func(r *Run) {
+			r.Unread = maps.Clone(r.Unread)
+			r.Unread["ua-b/out/sip.log"] = "line 3: broken"
+			r.B.SIP = slices.Clone(r.B.SIP)
+			r.B.SIP[2].At = r.B.SIP[2].At.Add(500 * time.Millisecond)
+		}, "void void void void"},
+		{"no 200 at ua-a and none sent by ua-b, re-INVITE 3 at ua-b", neither, func(r *Run) {
+			r.B.SIP = []SIPLine{r.B.SIP[0], {Start: "INVITE", CSeq: 3, Method: "INVITE"}}
+		}, "fail void void void"},
 		{"no capture", unread(r), nil, "void void void void"},
 		{"no capture, re-INVITE 3 at ua-b", unread(r), func(r *Run) {
 			r.B.SIP = append(slices.Clone(r.B.SIP), SIPLine{Start: "INVITE", CSeq: 3, Method: "INVITE"})
@@ -424,7 +500,17 @@ func TestNG13Unread(t *testing.T) {
 			t.Errorf("%s: NG13 %s, want %s: %q", tc.name, got, tc.want, obs)
 		}
 	}
-	obs, _ := NG13(unread(r))
+	const no200 = "neither ua-a's sip.log nor the bridge capture has a 200 to its INVITE"
+	quietB(&neither)
+	obs, _ := NG13(neither)
+	if !strings.Contains(fmt.Sprint(obs[2].Reasons), no200) {
+		t.Errorf("no 200 at ua-a, a silent second at ua-b: ng13-media %q, want the missing 200 beside the failure", obs[2].Reasons)
+	}
+	noACK(&neither)
+	if obs, _ := NG13(neither); len(obs[2].Reasons) != 1 || !strings.HasSuffix(string(obs[2].Reasons[0]), no200) {
+		t.Errorf("no 200 at ua-a and no ACK at ua-b: ng13-media %q, want it void only for the missing 200", obs[2].Reasons)
+	}
+	obs, _ = NG13(unread(r))
 	for _, o := range obs {
 		if !strings.Contains(fmt.Sprint(o.Reasons), "capture/bridge.pcap: missing or empty") {
 			t.Errorf("no capture: %s %q, want the missing file named", o.Kind, o.Reasons)
