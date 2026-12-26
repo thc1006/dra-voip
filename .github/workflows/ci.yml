@@ -1001,13 +1001,11 @@ jobs:
     # v1.7.12 does not parse yet.
     uses: ./.github/workflows/e2e-kind.yml # zizmor: ignore[self-repository]
 
-  # Checks state.db against the newest release vX.Y.Z before this commit, in
-  # the order of an upgrade and a downgrade: that release's dra-voip-node,
-  # built again from its tag, exports its own state fixture as stored, this
-  # code reads and migrates the fixture, and the old binary verifies the
-  # state.db this code writes. The step summary records the checks and the
-  # old binary, and before the first release that they do not apply, which
-  # ci-ok names.
+  # Checks that this commit's dra-voip-node exports its own state fixture as
+  # stored, then checks state.db against the newest release vX.Y.Z before
+  # this commit, as hack/release/state-compat.sh describes. Before the first
+  # release only the first check runs, and ci-ok notes that there is no
+  # release to check against.
   state-compat:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true'
