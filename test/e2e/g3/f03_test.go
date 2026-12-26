@@ -304,6 +304,7 @@ func TestF03RecordNotWhole(t *testing.T) {
 		want  runjson.JudgmentResult
 	}{
 		{"no gap", event(t, 0, 3*time.Minute, "external-lock", nil), 0, "holds"},
+		{"a gap before the delete", event(t, 0, 11*time.Minute, "external-lock", nil), 1, "void"},
 		{"a gap after relay-a's end", event(t, 0, 3*time.Minute, "external-lock", nil), 4, "void"},
 		{"another claim prepared after a gap, once relay-a was not listed", prepared(21*time.Minute + 30*time.Second), 1, "void"},
 		{"another claim prepared after a gap, while relay-a ran", prepared(20 * time.Minute), 1, "fail"},
