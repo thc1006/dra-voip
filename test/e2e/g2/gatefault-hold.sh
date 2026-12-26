@@ -53,7 +53,7 @@ until if [[ -n $point ]]; then grep -qx "$point pause" "$d/fault-hits.log"; else
   sleep 0.01
 done
 t0=$(date +%s%N)
-[[ -z $point ]] || ev hit "$point"
+[[ -z $point ]] || echo "$t0 hit $point"
 if [[ $mode == race ]]; then
   until grep -qx "$point2 pause" "$d/fault-hits.log"; do
     ((SECONDS < end)) || {
@@ -63,7 +63,7 @@ if [[ $mode == race ]]; then
     sleep 0.01
   done
   t1=$(date +%s%N)
-  ev hit "$point2"
+  echo "$t1 hit $point2"
   release "$file" "$point"
   until grep -q 'msg="drain requested"' "$log" 2>/dev/null || (($(date +%s%N) - t1 >= 300000000)); do sleep 0.01; done
   if grep -q 'msg="drain requested"' "$log" 2>/dev/null; then ev drain requested; else ev timeout drain requested; fi

@@ -69,7 +69,7 @@ func hold(t *testing.T, d, bin string, rp int, ticks, port string, more ...strin
 // ticks; reaped says whether its exit is waited for at once.
 func rtpengine(t *testing.T, reaped bool) (*exec.Cmd, string) {
 	t.Helper()
-	cmd := exec.Command("sleep", "30")
+	cmd := exec.Command("sleep", "300")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +86,17 @@ func rtpengine(t *testing.T, reaped bool) (*exec.Cmd, string) {
 		go waited()
 	}
 	return cmd, startTicks(t, cmd.Process.Pid)
+}
+
+// steppedClock puts a date in bin that moves 20 ms per call, so that a
+// loaded host cannot stretch the helper's waits.
+func steppedClock(t *testing.T, bin string) {
+	t.Helper()
+	date := filepath.Join(bin, "date")
+	clock := "#!/bin/sh\nread -r n <\"$0.n\"\necho $((n + 1)) >\"$0.n\"\necho $((1766300000000000000 + n * 20000000))\n"
+	if err := errors.Join(os.WriteFile(date+".n", []byte("0\n"), 0o600), os.WriteFile(date, []byte(clock), 0o755)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // startTicks returns field 22 of /proc/pid/stat: when the process started,
@@ -150,17 +161,17 @@ func TestHoldHelperOtherTicks(t *testing.T) {
 
 // A killed RTPengine that stays in /proc, as an unreaped one does, is
 // waited for 1.5 s from the hit, and then the point is released anyway.
-// The helper starts its 1.5 s just before it writes the hit line, so the
-// timeout may come a little under 1.5 s after that line; a loaded host
-// may delay it, but not to the 3 s of a doubled bound.
+// The timeout has the time of the next date call, 20 ms later.
 func TestHoldHelperBound(t *testing.T) {
+	bin := t.TempDir()
+	steppedClock(t, bin)
 	rtp, ticks := rtpengine(t, false)
-	h := hold(t, t.TempDir(), t.TempDir(), rtp.Process.Pid, ticks, "").wait(t)
+	h := hold(t, t.TempDir(), bin, rtp.Process.Pid, ticks, "").wait(t)
 	hit, ok1 := At(h, "hit "+fault.GateOfferAdmitted)
 	timeout, ok2 := At(h, "timeout gone")
 	released, ok3 := At(h, "released "+fault.GateOfferAdmitted)
-	if !ok1 || !ok2 || !ok3 || timeout.Sub(hit) < 1400*time.Millisecond || timeout.Sub(hit) > 2900*time.Millisecond || released.Before(timeout) {
-		t.Errorf("hold.log %v: want a timeout 1.4s to 2.9s after the hit, then the release", h)
+	if !ok1 || !ok2 || !ok3 || timeout.Sub(hit) != 1520*time.Millisecond || released.Before(timeout) {
+		t.Errorf("hold.log %v: want a timeout 1.52s after the hit, then the release", h)
 	}
 }
 
@@ -211,6 +222,7 @@ func TestHoldHelperSquatter(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, bin := t.TempDir(), t.TempDir()
+			steppedClock(t, bin)
 			ss := "#!/bin/sh\n[ \"$PROC_ROOT $*\" = '/proc -Htlnp sport = :2223' ] && [ -e " + filepath.Join(d, "gone") + " ] && echo '" + tc.listing + "'\n"
 			if err := os.WriteFile(filepath.Join(bin, "ss"), []byte(ss), 0o755); err != nil {
 				t.Fatal(err)
@@ -227,8 +239,8 @@ func TestHoldHelperSquatter(t *testing.T) {
 				t.Errorf("hold.log %q, want %q", got, want)
 			}
 			hit, _ := At(h, "hit "+fault.GateOfferAdmitted)
-			if timeout, ok := At(h, "timeout listening"); ok && (timeout.Sub(hit) < 1400*time.Millisecond || timeout.Sub(hit) > 2900*time.Millisecond) {
-				t.Errorf("timeout listening %v after the hit, want 1.4s to 2.9s", timeout.Sub(hit))
+			if timeout, ok := At(h, "timeout listening"); ok && timeout.Sub(hit) != 1520*time.Millisecond {
+				t.Errorf("timeout listening %v after the hit, want 1.52s", timeout.Sub(hit))
 			}
 			if _, err := os.Stat(filepath.Join(d, "ss-backend-squat.txt")); err != nil {
 				t.Errorf("no ss listing kept: %v", err)
@@ -250,6 +262,7 @@ func TestHoldHelperSquat(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, bin := t.TempDir(), t.TempDir()
+			steppedClock(t, bin)
 			ss := "#!/bin/sh\n[ \"$*\" = '-Htanp sport = :2223' ] && [ -e " + filepath.Join(d, "squat") + " ] && echo '" + tc.listing + "'\n"
 			if err := os.WriteFile(filepath.Join(bin, "ss"), []byte(ss), 0o755); err != nil {
 				t.Fatal(err)
@@ -264,8 +277,8 @@ func TestHoldHelperSquat(t *testing.T) {
 				t.Errorf("hold.log %q, want %q", got, want)
 			}
 			hit, _ := At(h, "hit "+fault.GateOfferAdmitted)
-			if timeout, ok := At(h, "timeout squatting"); ok && (timeout.Sub(hit) < 1400*time.Millisecond || timeout.Sub(hit) > 2900*time.Millisecond) {
-				t.Errorf("timeout squatting %v after the hit, want 1.4s to 2.9s", timeout.Sub(hit))
+			if timeout, ok := At(h, "timeout squatting"); ok && timeout.Sub(hit) != 1520*time.Millisecond {
+				t.Errorf("timeout squatting %v after the hit, want 1.52s", timeout.Sub(hit))
 			}
 			if err := rtp.Process.Signal(syscall.Signal(0)); err != nil {
 				t.Errorf("RTPengine: %v, want it running", err)
@@ -318,12 +331,7 @@ func TestHoldHelperRace(t *testing.T) {
 			rtp, ticks := rtpengine(t, true)
 			bin := t.TempDir()
 			if !requested {
-				// A clock that moves 10 ms per date, so that a loaded host
-				// cannot stretch the helper's 300 ms.
-				clock := "#!/bin/sh\nn=$(cat \"$0.n\" 2>/dev/null || echo 0)\necho $((n + 1)) >\"$0.n\"\necho $((1766300000000000000 + n * 10000000))\n"
-				if err := os.WriteFile(filepath.Join(bin, "date"), []byte(clock), 0o755); err != nil {
-					t.Fatal(err)
-				}
+				steppedClock(t, bin)
 			}
 			r := hold(t, d, bin, rtp.Process.Pid, ticks, "", "race", log, fault.GateRequestRead, "release-y")
 			hits, err := os.OpenFile(filepath.Join(d, "fault-hits.log"), os.O_APPEND|os.O_WRONLY, 0)
@@ -376,8 +384,8 @@ func TestHoldHelperRace(t *testing.T) {
 				if released.Sub(asked) < 50*time.Millisecond {
 					t.Errorf("second release %v after drain requested, want at least 50ms", released.Sub(asked))
 				}
-			} else if timeout, _ := At(h, "timeout drain requested"); timeout.Sub(hit) < 300*time.Millisecond || timeout.Sub(hit) > 400*time.Millisecond {
-				t.Errorf("timeout %v after its hit on the helper's clock, want 300ms to 400ms", timeout.Sub(hit))
+			} else if timeout, _ := At(h, "timeout drain requested"); timeout.Sub(hit) != 320*time.Millisecond {
+				t.Errorf("timeout %v after its hit on the helper's clock, want 320ms", timeout.Sub(hit))
 			}
 		})
 	}
