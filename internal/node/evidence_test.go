@@ -130,11 +130,12 @@ func TestCleaningEvidence(t *testing.T) {
 	}
 }
 
-// An epoch never registered in Kamailio gets no request and needs no answer.
+// An epoch never registered in Kamailio gets no request and needs no
+// answer: one that is there all the same changes nothing.
 func TestCleaningWithoutRegistration(t *testing.T) {
 	tn := newTestNode(t)
 	epoch := tn.drained(t, "")
-	req := tn.evidenceRound(t, epoch, nil)
+	req := tn.evidenceRound(t, epoch, &v1alpha1.CleaningEvidence{Nonce: strings.Repeat("0", 32), Untrusted: true, Profiles: 1})
 	if got := tn.cleaned(t); got != "Cleaning" {
 		t.Fatalf("block %s at the first read, want Cleaning for the quiet window", got)
 	}

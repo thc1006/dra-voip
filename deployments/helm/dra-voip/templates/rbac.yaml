@@ -269,8 +269,9 @@ subjects:
 ---
 # voip-kamailio-executor, next to Kamailio: it fences to the ControlTerm's
 # term, acknowledges each set it applies, writes the witnesses of source
-# kamailio and records Events about its own Pod. The admission policies
-# keep it to those statuses.
+# kamailio, answers the nodes' evidence requests in status.kamailio and
+# records Events about its own Pod. The admission policies keep it to
+# those statuses.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -285,12 +286,13 @@ rules:
   - apiGroups: [dra.voip]
     resources: [setauthorities]
     verbs: [get, list]
-  # A set's RelayEpoch, read before the set becomes a candidate.
+  # A set's RelayEpoch, read before the set becomes a candidate, and the
+  # evidence requests.
   - apiGroups: [dra.voip]
     resources: [relayepochs]
     verbs: [list]
   - apiGroups: [dra.voip]
-    resources: [endpointownerships/status, controlterms/status, setauthorities/status]
+    resources: [endpointownerships/status, controlterms/status, setauthorities/status, relayepochs/status]
     verbs: [update]
   - apiGroups: [""]
     resources: [events]

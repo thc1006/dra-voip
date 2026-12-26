@@ -153,8 +153,8 @@ func (r *refusal) Unwrap() error { return r.err }
 
 // A reading is one read of Kamailio for a witness: the token it was read
 // under, when it began, the requested sets it closed, whether Kamailio
-// failed to count an admission, the dialogs of each tuple, and those
-// without their tuple.
+// failed to count an admission, the dialogs of each tuple, those without
+// their tuple, and the tables evo and evt.
 type reading struct {
 	token        string
 	time         time.Time
@@ -162,6 +162,7 @@ type reading struct {
 	fault        bool
 	counts       map[tuple]*v1alpha1.WitnessCount
 	unattributed int64
+	evo, evt     map[string]binrpc.Value
 }
 
 // read reads Kamailio for a witness of sets between two reads of its
@@ -185,7 +186,7 @@ func (e *Executor) read(ctx context.Context, sets []int32) (reading, error) {
 		if r.counts, r.unattributed, err = e.walk(ctx); err != nil {
 			return reading{}, err
 		}
-		if err := e.outstanding(ctx, r.counts); err != nil {
+		if r.evo, r.evt, err = e.outstanding(ctx, r.counts); err != nil {
 			return reading{}, err
 		}
 		// Before the token, so that the flag is of the token's incarnation.
@@ -333,15 +334,14 @@ func (e *Executor) dialogs(ctx context.Context) ([]binrpc.Value, error) {
 // and then of evt, both after the walk. A tuple whose calls owe it gets a
 // row even without a live dialog. A malformed evo, or a tuple of evo
 // without both times in evt, is a bug that refuses the reading. A bound
-// of evo that should hold and does not gives a Warning Event instead.
-func (e *Executor) outstanding(ctx context.Context, counts map[tuple]*v1alpha1.WitnessCount) error {
-	evo, err := e.dump(ctx, "evo")
-	if err != nil {
-		return err
+// of evo that should hold and does not gives a Warning Event instead. It
+// returns evo and evt.
+func (e *Executor) outstanding(ctx context.Context, counts map[tuple]*v1alpha1.WitnessCount) (evo, evt map[string]binrpc.Value, err error) {
+	if evo, err = e.dump(ctx, "evo"); err != nil {
+		return nil, nil, err
 	}
-	evt, err := e.dump(ctx, "evt")
-	if err != nil {
-		return err
+	if evt, err = e.dump(ctx, "evt"); err != nil {
+		return nil, nil, err
 	}
 	tuples := map[int32]int{} // by set
 	var owed int64
@@ -350,7 +350,7 @@ func (e *Executor) outstanding(ctx context.Context, counts map[tuple]*v1alpha1.W
 		_, b := evt[k+":b"]
 		_, r := evt[k+":r"]
 		if !ok || v.Kind != binrpc.Int || v.Int < 0 || !b || !r {
-			return &refusal{"EvidenceCounters", fmt.Errorf("evo %s is %+v, evt has b %v and r %v", k, v, b, r)}
+			return nil, nil, &refusal{"EvidenceCounters", fmt.Errorf("evo %s is %+v, evt has b %v and r %v", k, v, b, r)}
 		}
 		tuples[t.set]++
 		owed += int64(v.Int)
@@ -371,7 +371,7 @@ func (e *Executor) outstanding(ctx context.Context, counts map[tuple]*v1alpha1.W
 	if owed > 2*maxDialogs {
 		_ = e.kube.Warn(ctx, "EvidenceBound", fmt.Sprintf("%d calls owe evidence of their end, more than twice the %d dialogs a Kamailio supports", owed, maxDialogs))
 	}
-	return nil
+	return evo, evt, nil
 }
 
 // row returns the row of t in counts, which it adds if missing.
