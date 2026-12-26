@@ -102,6 +102,9 @@ esac
 	labfake.WriteFiles(t, map[string]string{
 		filepath.Join(bin, "sleep"): "#!/bin/sh\n[ -z \"${FAKE_GROUP_TERM:-}\" ] || [ \"$1\" != 50 ] || { echo \"sleep 50\" >>" + calls + "; exec /bin/sleep 60; }\n",
 		filepath.Join(bin, "sudo"): "#!/bin/sh\necho \"sudo $*\" >>" + calls + "\necho 'g3-heartbeat 2026-12-21T00:00:00Z voip-relay=1 rtpengine=2'\n" +
+			`[ "$(grep -c "^sudo -n cat" ` + calls + `)" -lt 2 ] && relay= || relay=3
+echo "g3-heartbeat $(date -u +%FT%T.%NZ) voip-relay=$relay rtpengine=4"
+` +
 			`[ -n "${FAKE_NO_PROBES:-}" ] && exit
 printf 'g3-api 2026-12-21T00:00:00Z 10.78.0.10:6443 0\r\ng3-api 2026-12-21T00:00:02Z 10.78.0.10:6443 124\r\n'
 printf '[ 9.1] g3-api 2026-12-21T00:00:04Z 10.78.0.10:6443 124\r\ng3-api 2026-12-21T00:00:05Z 10.78.0.10:6443 0\r\n'
@@ -205,9 +208,12 @@ func finishInSubshell(t *testing.T) string {
 		"subshell_ran=1; (finish); kill -TERM $$")
 }
 
-// f02lab.sh freezes kubelet for the control, cuts worker-a with one
-// g0run faults run, makes the probes and f02-target inside the cut, and
-// leaves what the F02 judge reads.
+const serialLog = "sudo -n cat -- /var/lib/libvirt/images/dravoip-lab/worker-a-serial.log"
+
+// f02lab.sh freezes kubelet for the control, waits until worker-a's
+// serial log lists a voip-relay, cuts worker-a with one g0run faults run,
+// makes the probes and f02-target inside the cut, and leaves what the F02
+// judge reads.
 func TestF02LabCut(t *testing.T) {
 	out, calls, err := runF02Lab(t, "F02_WINDOW=0")
 	if err != nil {
@@ -216,10 +222,10 @@ func TestF02LabCut(t *testing.T) {
 	want := []string{"ssh sudo systemd-run --unit=g3-heartbeat", "ssh sudo systemd-run --unit=g3-api bash /tmp/g3-api.sh 10.78.0.10:6443\n",
 		"ssh sudo systemd-run --unit=g3-node-log --collect sh -c 'exec crictl logs -f c0ffee ",
 		"ssh sudo systemctl kill --signal STOP kubelet", "ssh sudo systemctl kill --signal CONT kubelet",
-		"get node worker-a -o json",
+		serialLog, serialLog, "get node worker-a -o json",
 		"voip-controller create -f -", "get -n voip-ns1 pod relay-a -o json", "voip-controller create -f -", "delete -n voip-ns1 relay relay-n",
 		"--as=system:serviceaccount:f02-binder:f02-binder", "ssh sudo journalctl -u kubelet", "ssh sudo systemctl stop g3-heartbeat g3-api\n",
-		"sudo -n cat -- /var/lib/libvirt/images/dravoip-lab/worker-a-serial.log"}
+		serialLog}
 	// g0run runs in the background, so its line may come after later ones.
 	faults := regexp.MustCompile(`(?m)^g0run faults -plan ` + regexp.QuoteMeta(out) + `/plan.json -out ` + regexp.QuoteMeta(out) + ` -state \S+ -lock-fd 3$`)
 	if !labfake.InOrder(calls, want) || strings.Count(calls, "g0run faults") != 1 || !faults.MatchString(calls) || strings.Contains(calls, endRelayA) {

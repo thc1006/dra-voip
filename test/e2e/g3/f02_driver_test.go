@@ -123,6 +123,30 @@ func TestF02RelaysWaitForTaint(t *testing.T) {
 	}
 }
 
+// The cut waits for a heartbeat of this run that lists a voip-relay.
+func TestF02Listed(t *testing.T) {
+	for _, tt := range []struct {
+		log string
+		ok  bool
+	}{
+		{log: "g3-heartbeat 2026-12-18T10:00:02.5Z voip-relay=41 rtpengine=", ok: true},
+		{log: "g3-heartbeat 2026-12-18T10:00:02.5Z voip-relay= rtpengine=9"},
+		{log: "g3-heartbeat 2026-12-18T10:00:02.5Z voip-relay=error rtpengine=9"},
+		{log: "g3-heartbeat 2026-12-18T09:59:58.5Z voip-relay=41 rtpengine=9"},
+	} {
+		if _, ok := driverShell(t, `serial_log() { echo "`+tt.log+`"; }; f02_listed 2026-12-18T10:00:00.1Z`, ""); ok != tt.ok {
+			t.Errorf("f02_listed with %q is %t, want %t", tt.log, ok, tt.ok)
+		}
+	}
+	b, err := os.ReadFile("f02.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !labfake.InOrder(string(b), []string{"\nf02_relays\n", " f02_listed \"$since\"\n", "\nf02_cut_on\n"}) {
+		t.Error("f02.sh does not wait for f02_listed before the cut")
+	}
+}
+
 func TestF02Restore(t *testing.T) {
 	calls, ok := driverShell(t, "f02_restore", "")
 	want := []string{"kubelet CONT", "kubectl taint node c-worker node.kubernetes.io/out-of-service- --request-timeout=30s",

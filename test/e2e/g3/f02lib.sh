@@ -152,6 +152,12 @@ tainted() {
     'any(.items[].spec.devices[]?; .name == $d and (.taints // [] | length > 0))'
 }
 
+# f02_listed SINCE: the heartbeat, read with the driver's serial_log,
+# listed a voip-relay after SINCE, a UTC time as the heartbeat has it.
+f02_listed() {
+  serial_log | awk -v since="$1" '$1 == "g3-heartbeat" && $2 > since && $3 ~ /=[0-9]/ { n++ } END { exit !n }'
+}
+
 # f02_probes lists relay-n for worker-a and the probe PROBE, a Pod with
 # the control's spec, waits 60 s and records them.
 f02_probes() {

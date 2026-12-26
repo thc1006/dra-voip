@@ -70,6 +70,8 @@ add_relay() {
     metadata: {name: $name, namespace: $ns}, spec: {nodeNames: [$node]}}' | k create -f -
   wait_for 60 "Pod $2 from voip-controller" k get -n "$1" pod "$2"
 }
+# shellcheck disable=SC2329 # f02_listed calls it too
+serial_log() { sudo -n cat -- /var/lib/libvirt/images/dravoip-lab/worker-a-serial.log; }
 kubelet_signal() { on "$a" "sudo systemctl kill --signal $1 kubelet"; }
 
 cut=
@@ -103,6 +105,7 @@ trap finish EXIT
 echo "$variant" >"$out/variant"
 k apply -f "$root/test/e2e/g3/f02-binder.yaml"
 f02_watches
+since=$(date -u +%FT%T.%NZ)
 on "$a" 'cat >/tmp/g3-heartbeat.sh' <<'EOF'
 while :; do
   echo "g3-heartbeat $(date -u +%FT%T.%NZ) voip-relay=$(pgrep -d, -x voip-relay) rtpengine=$(pgrep -d, -x rtpengine)" >/dev/ttyS0
@@ -132,6 +135,7 @@ c=$(on "$a" 'sudo crictl ps -q --label io.kubernetes.pod.namespace=dra-voip-syst
 [[ $c =~ ^[0-9a-f]+$ ]] || fail "not one dra-voip-node container on $worker: $c"
 on "$a" "sudo systemd-run --unit=g3-node-log --collect sh -c 'exec crictl logs -f $c >/tmp/g3-node.log 2>&1'"
 f02_relays
+wait_for 60 "a heartbeat with relay-a's voip-relay" f02_listed "$since"
 
 step "the cut"
 jq -n --arg off "${cut_for}s" '{steps: [{id: "cut-worker-a", kind: "port-block", match: "iifname \"lg-worker-a\"", on: "0s", off: $off},
@@ -179,8 +183,7 @@ else
 fi
 on "$a" "sudo journalctl -u kubelet --no-pager --since @$start" >"$out/kubelet-worker-a.log" || true
 on "$a" 'sudo systemctl stop g3-heartbeat g3-api'
-# shellcheck disable=SC2024 # the copy is the run's, only the log needs root
-sudo -n cat -- /var/lib/libvirt/images/dravoip-lab/worker-a-serial.log >"$out/serial-worker-a.log"
+serial_log >"$out/serial-worker-a.log"
 grep -aoE 'g3-api [^ ]+ [^ ]+ [0-9]+' "$out/serial-worker-a.log" >"$out/api.txt" || true
 log "$(awk '$4 != 0 { if (!n++) s = $2; e = $2; next } n > m { m = n; ms = s; me = e } { n = 0 }
   END { if (!NR) { print "no API server probes in the serial log"; exit } if (n > m) { m = n; ms = s; me = e } print m ? "API server unreachable in " m " probes, " ms " to " me : "API server reachable in every probe" }' "$out/api.txt")"
