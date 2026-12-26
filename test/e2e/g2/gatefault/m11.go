@@ -109,6 +109,21 @@ func cookieNumber(cookie string) int {
 	return n
 }
 
+// known reports whether the gate's connection to RTPengine, whose capture
+// gave err, shows every command before cookie's. The gate numbers its
+// commands from 1.
+func known(backend []ngstream.Direction, err error, cookie string) bool {
+	next := 1
+	for _, d := range backend {
+		for _, m := range d.Messages {
+			if m.Value["command"] != nil && cookieNumber(m.Cookie) == next {
+				next++
+			}
+		}
+	}
+	return err == nil || cookieNumber(cookie) < next
+}
+
 // okCommands are those the gate may send RTPengine.
 var okCommands = []any{"offer", "answer", "delete", "query", "list", "ping"}
 
@@ -130,15 +145,11 @@ func M11OnePoint(r Raced) g1.Observation {
 	if !closed {
 		voids = append(voids, "R's log has no admission closed")
 	}
-	seen, next := map[any]bool{}, 1
-	known := func(m ngstream.Message) bool { return r.BackendErr == nil || cookieNumber(m.Cookie) < next }
+	seen := map[any]bool{}
 	for _, d := range r.Backend {
 		for _, m := range d.Messages {
 			cmd, call := m.Value["command"], m.Value["call-id"]
-			if cmd != nil && cookieNumber(m.Cookie) == next {
-				next++
-			}
-			if known(m) && closed && cmd == "offer" && !seen[call] && cookieNumber(m.Cookie) > r.Closed.sent {
+			if closed && cmd == "offer" && !seen[call] && cookieNumber(m.Cookie) > r.Closed.sent && known(r.Backend, r.BackendErr, m.Cookie) {
 				fails = append(fails, fmt.Sprintf("the first offer of %v went to RTPengine under cookie %s, after %d", call, m.Cookie, r.Closed.sent))
 			}
 			if cmd == "offer" {
@@ -155,7 +166,7 @@ func M11OnePoint(r Raced) g1.Observation {
 	// R's log has whole milliseconds, the capture microseconds, unless the
 	// close's record has its own time. Else the drain request's time plus
 	// the lock's wait is a lower bound of the close.
-	if offer, rep, ok := reply(r.Backend, r.X); closed && ok && known(offer) {
+	if offer, rep, ok := reply(r.Backend, r.X); closed && ok && known(r.Backend, r.BackendErr, offer.Cookie) {
 		switch {
 		case r.Closed.exact && r.Closed.At.Before(rep.At), !r.Closed.exact && r.Closed.At.Before(rep.At.Truncate(time.Millisecond)):
 			fails = append(fails, fmt.Sprintf("admission closed at %s, before RTPengine's reply to %s at %s",

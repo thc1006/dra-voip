@@ -124,9 +124,11 @@ func M10Held(l Late) g1.Observation {
 // m10-held in M10, voids the run. A journal that is not whole voids it,
 // and so does an unknown X. When the hold of X's offer did not end after
 // the cutoff, the gate may have been right to take X, unless it sent the
-// offer after the cutoff. When RTPengine dropped one of calls, as a journal
-// cut before its end may not show, the gate may have sealed its journal
-// before the release: then X's answer says so, or there is none.
+// first offer after the cutoff. An incomplete capture shows that only when
+// it has every command before the offer. When RTPengine dropped one of
+// calls, as a journal cut before its end may not show, the gate may have
+// sealed its journal before the release: then X's answer says so, or there
+// is none.
 func Refused(kind string, l Late, calls ...string) g1.Observation {
 	if l.X == "" {
 		return g1.NewObservation(kind, nil, []string{"no new call reached the gate before the cutoff"})
@@ -139,7 +141,7 @@ func Refused(kind string, l Late, calls ...string) g1.Observation {
 	released, _ := At(l.Hold, "released "+fault.GateRequestRead)
 	closed := !l.Closed.At.IsZero()
 	if !hit || !closed || !l.Closed.At.Before(released) {
-		if offer, _, _ := reply(l.Backend, l.X); closed && cookieNumber(offer.Cookie) > l.Closed.sent {
+		if offer, _, _ := reply(l.Backend, l.X); closed && cookieNumber(offer.Cookie) > l.Closed.sent && known(l.Backend, l.BackendErr, offer.Cookie) {
 			fails = append(fails, fmt.Sprintf("the first offer of %s went to RTPengine under cookie %s, after %d", l.X, offer.Cookie, l.Closed.sent))
 		}
 		return g1.NewObservation(kind, fails, append(voids, l.X+"'s offer was not held until after the cutoff"))
