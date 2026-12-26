@@ -37,7 +37,7 @@ touch "$T/state/builds/b1/kubeconfig"
 # exit status in rc.
 g2path() {
   rc=0
-  rm -f "$T/called"
+  rm -f "$T/called" "$T/drained"
   PATH=$T/bin:$PATH timeout -k 5 120 "$root/hack/lab/g2path.sh" "$@" >"$T/out" 2>&1 </dev/null || rc=$?
 }
 
@@ -137,7 +137,10 @@ kubectl)
   # but does not keep it.
   *"kamcmd htable.sets fork"*) echo "${a#*kamcmd }" >>"$T/fork.args"; [[ ${FAKE_FORK:-} != refused ]] || exit 1 ;;
   *"kamcmd htable.get fork"*) echo "${a#*kamcmd }" >>"$T/fork.args"; [[ ${FAKE_FORK:-} == lost ]] || echo '{ item: { value: sip:ua-d@10.77.0.24 } }' ;;
-  *"create -f -"* | *"apply -f -"*) cat >>"$T/created" ;;
+  *"create -f -"* | *"apply -f -"*)
+    in=$(cat)
+    echo "$in" >>"$T/created"
+    [[ $in != *'"kind": "RelayDrain"'* ]] || touch "$T/drained" ;;
   *"get controlterm kamailio-0 -o json"*) echo '{"spec": {"term": 1}, "status": {"fenceAck": {"term": 1}, "admission": "Open"}}' ;;
   *"get setauthorities -o json"*)
     echo '{"items": [{"spec": {"claimUID": "uid-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}},
@@ -147,7 +150,9 @@ kubectl)
   # A stopped relay's Pod is terminal and its claim goes after the call.
   *resourceClaimStatuses*) [[ ! -e $T/called ]] || { echo "NotFound" >&2; exit 1; }; p=${a#* pod }; echo "claim-${p%% *}" ;;
   *"resourceclaim -o json claim-"*) echo "{\"metadata\": {\"uid\": \"uid-${a##*claim-}\"}}" ;;
-  *"logs -n voip-ns1 relay-1 -c relay"*) echo "Confirmed peer address" ;;
+  # voip-controller deletes the drained relay's Pod.
+  *"logs -n voip-ns1 relay-1 -c relay"*) [[ ! -e $T/drained ]] || exit 1; echo "Confirmed peer address" ;;
+  *"logs -f -n voip-ns1 relay-1 -c relay"*) echo "Confirmed peer address"; [[ -n ${FAKE_CUT_LOG:-} ]] || echo "level=INFO msg=drained epoch=e1 seq=7" ;;
   *"logs -n kamailio deploy/kamailio -c executor"*) echo 'dravoip-event {"kind": "fence-ack"}' ;;
   *"jsonpath={.metadata.uid}"*) echo "pod-uid" ;;
   *"auth whoami"*) echo "admin" ;;
@@ -211,7 +216,7 @@ done
 for p in relay-1 relay-2; do
   [[ -e $T/ok/summary/relay-$p-end.log ]] || fail "no log of $p after its end"
 done
-grep -q 'Confirmed peer address' "$T/ok/summary/relay-relay-1-end.log" || fail "relay-1's log after its end: $(cat "$T/ok/summary/relay-relay-1-end.log")"
+grep -q 'msg=drained epoch=e1' "$T/ok/summary/relay-relay-1-end.log" || fail "relay-1's log after its end: $(cat "$T/ok/summary/relay-relay-1-end.log")"
 [[ $(cat "$T/ok/summary/kamailio-executor-events.jsonl") == '{"kind": "fence-ack"}' ]] ||
   fail "executor events: $(cat "$T/ok/summary/kamailio-executor-events.jsonl")"
 # Each worker's state.db, after the last API read, with kubelet and then
@@ -287,6 +292,12 @@ for get in 'get relayepochs -o json' 'get resourceclaims -A -o json'; do
   fi
 done
 [[ ! -e $H/dra-voip-remote/QUIET ]] || fail "a passing run left its QUIET"
+
+# A log cut before the relay's last line does not count as its end log.
+DEMO_SEED=21 FAKE_CUT_LOG=1 g2path "$T/stage" "$T/cut"
+((rc == 0)) || fail "a cut log: exit $rc, $(tail -5 "$T/out")"
+grep -q 'the log of relay-1 was not read to its end' "$T/cut/steps.txt" || fail "a cut log: no step says so"
+[[ ! -s $T/cut/summary/relay-relay-1-end.log && -s $T/cut/summary/relay-relay-1-end.log.cut ]] || fail "a cut log kept as the end log"
 
 # A failed call fails the run, and QUIET that another set stays.
 touch "$H/dra-voip-remote/QUIET"
@@ -370,7 +381,7 @@ if compgen -G "$T/jfail/ng-relay-2.journal*" >/dev/null; then fail "a failed jou
 # A TERM while helm hangs: the lab was marked to revert before the
 # install, and the run's QUIET is gone within seconds.
 rm -f "$T/state/builds/b1/needs-revert"
-rm -f "$T/called"
+rm -f "$T/called" "$T/drained"
 DEMO_SEED=9 FAKE_HELM_HANG=1 FAKE_KUBECTL_HANG=1 PATH=$T/bin:$PATH "$root/hack/lab/g2path.sh" "$T/stage" "$T/hang" >"$T/out" 2>&1 </dev/null &
 g=$!
 for _ in $(seq 200); do
@@ -428,7 +439,7 @@ ln -s "$H" "$T/link"
 mkdir -p "$H/dra-voip-remote/jobs/j"
 (cd "$H/dra-voip-remote/jobs/j" && exec timeout -k 5 120 tail -f /dev/null) &
 holder=$!
-rm -f "$T/called"
+rm -f "$T/called" "$T/drained"
 DEMO_SEED=10 HOME=$T/link PATH=$T/bin:$PATH timeout -k 5 180 "$root/hack/lab/g2path.sh" "$T/stage" "$T/own" >"$T/out" 2>&1 </dev/null &
 g=$!
 for _ in $(seq 100); do

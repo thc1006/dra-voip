@@ -260,14 +260,18 @@ row_13() {
 }
 
 # Row 14: A's relay ended, so A's gate journal is kept and its Pod is
-# deleted, which frees its claim.
+# deleted, unless voip-controller already did.
 row_14() {
   try_await "$cap" ended voip-ns1 relay-a || fail "relay-a did not end within $cap s"
   journal "$a_claim"
-  kc delete -n voip-ns1 pod relay-a --wait=false || fail "relay-a's Pod was not deleted"
+  kc delete -n voip-ns1 pod relay-a --wait=false --ignore-not-found || fail "relay-a's Pod was not deleted"
   try_await "$cap" gone voip-ns1 relay-a || fail "relay-a's Pod is still there after $cap s"
 }
-ended() { [[ $(kc get -n "$1" pod "$2" -o jsonpath='{.status.phase}') == Succeeded ]]; }
+# ended NS POD: relay POD ended, and its Pod may be gone.
+ended() {
+  local p
+  p=$(kc get --ignore-not-found -n "$1" pod "$2" -o jsonpath='{.status.phase}') && [[ -z $p || $p == Succeeded ]]
+}
 gone() { ! kc get -n "$1" pod "$2" -o name >/dev/null 2>&1; }
 
 # Row 15: C's claim gets block 1.

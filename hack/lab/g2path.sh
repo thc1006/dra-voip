@@ -110,7 +110,7 @@ evidence() {
     [[ -s $out/summary/relay-$p.log ]] || relay_log "$n" "$p" || true
     # Again at the run's end: the carried relay's log then holds the end
     # of the call.
-    k logs -n "$n" "$p" -c relay >"$out/summary/relay-$p-end.log" || true
+    [[ -s $out/summary/relay-$p-end.log ]] || k logs -n "$n" "$p" -c relay >"$out/summary/relay-$p-end.log" || true
   done
   for c in kamailio executor postgres; do
     k logs -n kamailio deploy/kamailio -c "$c" >"$out/summary/kamailio-$c.log" || true
@@ -226,6 +226,9 @@ if [[ -n $stopped ]]; then
   # Taken after the call: the run stopped rtpengine, not the Pod.
   k get -n "$n" pod "$p" -o json >"$out/relay-pod.json"
 else
+  # voip-controller deletes the drained relay's Pod, and its log with it.
+  k logs -f -n "$n" "$p" -c relay >"$out/summary/relay-$p-end.log" 9>&- &
+  endlog=$!
   jq -n --arg ns "$n" --arg name "$p" --arg uid "$(k get -n "$n" pod "$p" -o jsonpath='{.metadata.uid}')" \
     --arg user "$(k auth whoami -o jsonpath='{.status.userInfo.username}')" \
     '{apiVersion: "dra.voip/v1alpha1", kind: "RelayDrain", metadata: {name: "path"},
@@ -233,6 +236,15 @@ else
 fi
 wait_for 180 'relay_ended "$uid"'
 relay_epoch "$uid" >"$out/relayepoch.json"
+if [[ -z $stopped ]]; then
+  # Read to its end, the log has the relay's last line. A cut log is put
+  # aside, and path judge then voids a formal run.
+  end=$out/summary/relay-$p-end.log
+  if ! wait "$endlog" || ! grep -q "msg=drained epoch=$(jq -r .spec.epoch "$out/relayepoch.json") " "$end"; then
+    log "the log of $p was not read to its end"
+    mv "$end" "$end.cut"
+  fi
+fi
 node=$(jq -r .spec.node "$out/relayepoch.json")
 block=$(jq -r .spec.block "$out/relayepoch.json")
 if [[ -n $stopped ]]; then
