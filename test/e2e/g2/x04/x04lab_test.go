@@ -226,7 +226,7 @@ seen 'any(.[]; .kind == "block-state" and .data.block == $b and .data.to == "Cle
 func nodeLog(states ...string) string {
 	s := `printf '%s\n'`
 	for i, st := range states {
-		s += fmt.Sprintf(` 'dravoip-event {"kind": "block-state", "boottime": %d, "data": {"block": "b-relay-a", "to": "%s"}}'`, i, st)
+		s += fmt.Sprintf(` 'dravoip-event {"seq": %d, "process": "p", "bootID": "b", "kind": "block-state", "boottime": %d, "data": {"block": "b-relay-a", "to": "%s"}}'`, i+1, i, st)
 	}
 	return s + ` >"$out/node-worker-a-p.log"; `
 }
@@ -544,6 +544,35 @@ func TestX04RowsHandover(t *testing.T) {
 				t.Errorf("rows 15 to 20 succeeded, handover.json %s, calls\n%s", h, calls)
 			}
 		})
+	}
+}
+
+// TestX04Left stops the driver in a row and wants the files that the
+// judges need of what it saw.
+func TestX04Left(t *testing.T) {
+	calls, out, ok := driver(t, journalSh+"steps=(7); row_0; row_1; row_3; row_4; "+nodeLog("Cleaning", "Quarantined")+"cap=0; row_13", "FAKE_WATCH=1")
+	if ok {
+		t.Fatalf("row 13 succeeded with block 1 Quarantined, calls\n%s", calls)
+	}
+	for f, want := range map[string]string{"handover.json": `{"block":"b-relay-a","new":"u-relay-c","old":"u-relay-a","oldEpoch":"ea"}`,
+		"claims.json": `{"a":"u-relay-a","b":"u-relay-b"}`} {
+		if b, _ := os.ReadFile(filepath.Join(out, f)); compact(t, b) != want {
+			t.Errorf("%s is %s, want %s", f, b, want)
+		}
+	}
+	for _, f := range []string{"journal-worker-a-u-relay-a.ng.journal", "journal-worker-a-u-relay-b.ng.journal", "ua/c-caller/steps.jsonl", "watch-blockquarantines.whole"} {
+		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+			t.Error(err)
+		}
+	}
+	if o, err := PlannedEnd(out, "main"); err != nil || o.Result != "fail" {
+		t.Errorf("PlannedEnd() of what is left = %+v, %v; want fail", o, err)
+	}
+	// Before the first relay, nothing is known of either file.
+	calls, out, ok = driver(t, "g2_relay() { return 1; }; row_0; row_1")
+	if files, _ := filepath.Glob(filepath.Join(out, "*.json")); ok || slices.ContainsFunc(files, func(f string) bool { return strings.HasSuffix(f, "/handover.json") }) ||
+		!strings.Contains(calls, "labcap stopped") {
+		t.Errorf("row 1 without A: ok %t, files %q, calls\n%s\nwant a failure, no handover.json and labcap stopped", ok, files, calls)
 	}
 }
 

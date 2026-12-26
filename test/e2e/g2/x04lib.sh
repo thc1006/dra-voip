@@ -54,6 +54,7 @@ x04_lists() {
 # cap is the limit in seconds of each wait, X04_CAP or 120; up lists the
 # calls set up and not yet ended, the last one first.
 cap=${X04_CAP:-120} up=()
+declare -A uids=() # g2_relay's
 
 # seen FILTER [JQ_ARGS...]: the jq condition FILTER holds for the events
 # dra-voip-node on worker-a logged so far, a list in boottime order.
@@ -101,9 +102,35 @@ pending() {
     .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))' >/dev/null
 }
 
+# x04_ids keeps what is known so far in claims.json, each relay's claim by
+# its call, and in handover.json: block 1, the claim C waits with (new),
+# call c's Call-ID, and A's claim and epoch. x04-route asks for a journal
+# of each claim named, so C's is there once C has block 1.
+x04_ids() {
+  local known='$ARGS.named | with_entries(select(.value != ""))'
+  jq -n --arg a "${a_claim:-}" --arg b "${uids[relay-b]:-}" --arg c "${c_claim:-}" "$known" >"$out/claims.json.part"
+  mv "$out/claims.json.part" "$out/claims.json"
+  jq -n --arg block "${block1:-}" --arg new "${c_claim:-${c_waits:-}}" --arg call "${c_call:-}" --arg old "${a_claim:-}" --arg oldEpoch "${a_epoch:-}" \
+    "$known" >"$out/handover.json.part"
+  mv "$out/handover.json.part" "$out/handover.json"
+}
+
+# x04_left keeps, when a step ended the driver before row 20, what the run
+# left by then: the watches, the UAs' files and the gate journals.
+x04_left() {
+  local c
+  [[ -z ${x04_whole:-} ]] || return 0
+  end_watches
+  (ua_get "$out/ua") || true
+  for c in "${a_claim:-}" "${uids[relay-b]:-}" "${c_claim:-}"; do
+    [[ -z $c || -e $out/journal-worker-a-$c.ng.journal ]] || journal "$c"
+  done
+}
+
 # Row 0: the watches, the node's log, the lab's captures, the slices the
 # precondition reads and the EndpointOwnerships that name each gate.
 row_0() {
+  at_exit x04_left
   x04_watch
   node_stream
   kc get endpointownerships -o json >"$out/endpointownerships.json"
@@ -136,6 +163,7 @@ row_1() {
   a_claim=${uids[relay-a]}
   a_epoch=$(epoch_of "$a_claim") || fail "relay-a has no RelayEpoch"
   block1=$(device_of voip-ns1 relay-a) || fail "relay-a has no block"
+  x04_ids
 }
 
 # Row 2: call a from ua-a to ua-b through A; with rows 7 to 9 it holds,
@@ -161,6 +189,7 @@ row_2() {
 # Row 3: relay B in voip-ns2, which takes block 2.
 row_3() {
   g2_relay voip-ns2 relay-b "" || fail "relay-b did not start"
+  x04_ids
   block2=$(device_of voip-ns2 relay-b) || fail "relay-b has no block"
   [[ $block2 != "$block1" ]] || fail "relay-b took block 1, $block1"
 }
@@ -169,6 +198,8 @@ row_3() {
 row_4() {
   g2_relay voip-ns2 relay-c "" nowait || fail "relay-c was not created"
   try_await "$cap" pending voip-ns2 relay-c || fail "relay-c is not Pending for want of a block"
+  c_waits=$(claim voip-ns2 relay-c | jq -er .metadata.uid) || fail "relay-c has no claim"
+  x04_ids
 }
 
 # draining UID: the RelayEpoch of claim UID is Draining.
@@ -275,6 +306,7 @@ row_15() {
   try_await "$cap" took voip-ns2 relay-c || fail "relay-c has no block within $cap s"
   [[ $(device_of voip-ns2 relay-c) == "$block1" ]] || fail "relay-c did not take block 1, $block1"
   c_claim=$(claim voip-ns2 relay-c | jq -er .metadata.uid) || fail "relay-c has no claim"
+  x04_ids
 }
 took() { device_of "$1" "$2" >/dev/null; }
 
@@ -305,11 +337,10 @@ row_19() {
 }
 
 # Row 20: the calls still up end, c's then b's, the UAs' files and B's
-# and C's gate journals come back, claims.json names each relay's claim
-# by its call, and handover.json names block 1, C's claim, call c's
-# Call-ID and A's claim and epoch.
+# and C's gate journals come back, and handover.json gets call c's
+# Call-ID.
 row_20() {
-  local c call
+  local c
   for c in "${up[@]}"; do
     ua_file "$c-caller" "bye-$c"
     try_await "$cap" ua_done "$c-caller" bye || fail "call $c did not end within $cap s"
@@ -317,11 +348,10 @@ row_20() {
   ua_get "$out/ua"
   journal "${uids[relay-b]}"
   journal "$c_claim"
-  jq -n --arg a "$a_claim" --arg b "${uids[relay-b]}" --arg c "$c_claim" '{a: $a, b: $b, c: $c}' >"$out/claims.json"
-  call=$(jq -er 'select(.id == "invite") | .callID | strings | select(. != "")' "$out/ua/c-caller/steps.jsonl") || fail "call c has no Call-ID in its steps.jsonl"
-  jq -n --arg block "$block1" --arg new "$c_claim" --arg call "$call" --arg old "$a_claim" --arg epoch "$a_epoch" \
-    '{block: $block, new: $new, call: $call, old: $old, oldEpoch: $epoch}' >"$out/handover.json"
+  c_call=$(jq -er 'select(.id == "invite") | .callID | strings | select(. != "")' "$out/ua/c-caller/steps.jsonl") || fail "call c has no Call-ID in its steps.jsonl"
+  x04_ids
   end_watches
+  x04_whole=1
 }
 
 # journal UID keeps the gate journal of claim UID on worker-a in
