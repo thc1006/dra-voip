@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // CallN is a new call placed after block 2 became Available.
@@ -175,70 +176,92 @@ type Served struct {
 	Block   v1alpha1.BlockEntry
 }
 
-// NewCall returns an error unless relay-3, Registrable on on3's block, block
-// 2, carried the first of calls, the directories of the calls N in order,
-// whose offer on3's journal has, both SDPs in block 2 and both sides heard,
-// by hears. A call before it must be on a served block, by its journal, and
-// pass the same there. No call on block2 is ErrVoid, as is, when no call
-// fails, a call whose g0run did not exit 0. Such a call that lacks a UA log
-// fails when the other log shows a refusal or notStarted finds a failure. A
-// call in no journal is ErrVoid if both sides heard and the journal of the
-// block with its SDPs was not read to its end.
-func NewCall(calls []string, hears func(string, g0a.Call) error, relay3 v1alpha1.RelayEpoch, on3 Served, served ...Served) error {
-	block2 := on3.Block
-	if relay3.Spec.Block != block2.Name || relay3.Status.Node.Phase != "Registrable" {
-		return fmt.Errorf("relay-3's RelayEpoch is on block %s and %q, want %s and Registrable", relay3.Spec.Block, relay3.Status.Node.Phase, block2.Name)
+// NewCall returns an error unless relay-3, Registrable on the block of on3,
+// carried the first of calls, the directories of the calls N in order,
+// whose offer on3's journal has, and each call up to it passes newCall. No
+// such call is ErrVoid, as is, when no call fails, a void one or lost, why
+// relay-3's RelayEpoch or its block could not be read.
+func NewCall(calls []string, listens bool, relay3 v1alpha1.RelayEpoch, lost error, on3 Served, served ...Served) error {
+	if n := relay3.Status.Node; lost == nil && (relay3.Spec.Block != on3.Block.Name || n.Phase != "Registrable") {
+		return fmt.Errorf("relay-3's RelayEpoch is on block %s and %q, want %s and Registrable", relay3.Spec.Block, n.Phase, on3.Block.Name)
 	}
-	var void error
+	why := void(lost)
 	for _, dir := range calls {
-		c := callOf(dir)
-		caller, cerr := os.ReadFile(filepath.Join(dir, c.Caller, "out", "pjsua.log"))
-		callee, eerr := os.ReadFile(filepath.Join(dir, c.Callee, "out", "pjsua.log"))
-		if err := errors.Join(cerr, eerr); err != nil {
-			exit := g0runExit(dir)
-			if exit == nil {
-				return err
-			}
-			err := cmp.Or(g2.Refused(caller), g2.Refused(callee), notStarted(dir, exit))
-			if !errors.Is(err, ErrVoid) {
-				return fmt.Errorf("%s: %w", filepath.Base(dir), err)
-			}
-			void = cmp.Or(void, err)
-			continue
-		}
-		sides, err := g2.ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
+		on, err := newCall(dir, listens, lost, append([]Served{on3}, served...))
 		if err != nil {
-			return fmt.Errorf("%s: %w", filepath.Base(dir), err)
+			err = fmt.Errorf("%s: %w", filepath.Base(dir), err)
 		}
-		b, last := block2, true
-		if g2.OfferedUnsealed(on3.Journal, sides.CallID) != nil {
-			i := slices.IndexFunc(served, func(s Served) bool { return g2.OfferedUnsealed(s.Journal, sides.CallID) == nil })
-			if i < 0 {
-				lost := slices.ContainsFunc(append([]Served{on3}, served...), func(s Served) bool {
-					return !g2.ReadToEnd(s.Journal, s.Cut) && g2.InBlock(c.Caller, sides.Caller, s.Block) == nil && g2.InBlock(c.Callee, sides.Callee, s.Block) == nil
-				})
-				if !lost {
-					return fmt.Errorf("%s: no relay's journal has the offer of call %s", filepath.Base(dir), sides.CallID)
-				}
-				if err := hears(dir, c); err != nil {
-					return err
-				}
-				void = cmp.Or(void, fmt.Errorf("%s: the journal read has no offer of call %s: %w", filepath.Base(dir), sides.CallID, ErrVoid))
-				continue
-			}
-			b, last = served[i].Block, false
-		}
-		err = errors.Join(g2.InBlock(c.Caller, sides.Caller, b), g2.InBlock(c.Callee, sides.Callee, b),
-			hears(dir, c))
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrVoid) {
 			return err
 		}
-		if last {
-			return cmp.Or(g0runExit(dir), void)
+		why = cmp.Or(why, err, g0runExit(dir))
+		if on == 0 {
+			return why
 		}
-		void = cmp.Or(void, g0runExit(dir))
 	}
-	return cmp.Or(void, fmt.Errorf("none of %d new calls went to block 2: %w", len(calls), ErrVoid))
+	return cmp.Or(why, fmt.Errorf("none of %d new calls went to block 2: %w", len(calls), ErrVoid))
+}
+
+// newCall returns which of served carried the call in dir, by their
+// journals, or -1, and an error unless its logs and recordings show it
+// answered and, if listens, heard both ways, one of served took its offer,
+// and its audio is in that block. A log or a recording that is missing or
+// cut, a journal that may have lost the offer, and a first block that is
+// not known, for lost, make it ErrVoid when nothing else fails.
+func newCall(dir string, listens bool, lost error, served []Served) (int, error) {
+	c := callOf(dir)
+	caller, cerr := os.ReadFile(filepath.Join(dir, c.Caller, "out", "pjsua.log"))
+	callee, eerr := os.ReadFile(filepath.Join(dir, c.Callee, "out", "pjsua.log"))
+	sides, serr := g2.ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
+	var fails, voids []error
+	add := func(err error, sure bool) {
+		if sure && !errors.Is(err, ErrVoid) {
+			fails = append(fails, err)
+		} else {
+			voids = append(voids, void(err))
+		}
+	}
+	whole := wholeLog(caller) && wholeLog(callee)
+	if err := errors.Join(cerr, eerr); err != nil {
+		add(cmp.Or(g2.Refused(caller), g2.Refused(callee), notStarted(dir, cmp.Or(g0runExit(dir), void(err)))), true)
+	} else if serr != nil {
+		refused := cmp.Or(g2.Refused(caller), g2.Refused(callee))
+		add(cmp.Or(refused, serr), whole || refused != nil)
+	} else if !whole {
+		add(errors.New("a UA's log ends before pjsua did"), false)
+	}
+	for _, p := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
+		if err := g2.HeardBy(dir, topology.G0a(), p[0], p[1], c.Duration); listens && err != nil {
+			add(err, errors.Is(err, g0a.ErrOwnTone) || whole && !errors.Is(err, g2.ErrNoRecording))
+		}
+	}
+	in := func(b v1alpha1.BlockEntry) error {
+		return errors.Join(g2.InBlock(c.Caller, sides.Caller, b), g2.InBlock(c.Callee, sides.Callee, b))
+	}
+	on := -1
+	if serr == nil {
+		on = slices.IndexFunc(served, func(s Served) bool { return g2.OfferedUnsealed(s.Journal, sides.CallID) == nil })
+	}
+	switch {
+	case serr != nil:
+	case on < 0:
+		if slices.ContainsFunc(served, func(s Served) bool {
+			return !g2.ReadToEnd(s.Journal, s.Cut) && (in(s.Block) == nil || s.Block.Name == "")
+		}) {
+			add(fmt.Errorf("the journal read has no offer of call %s", sides.CallID), false)
+		} else {
+			add(fmt.Errorf("no relay's journal has the offer of call %s", sides.CallID), true)
+		}
+	case on == 0 && lost != nil:
+	default:
+		add(in(served[on].Block), true)
+	}
+	return on, cmp.Or(errors.Join(fails...), errors.Join(voids...))
+}
+
+// wholeLog reports whether log goes on to pjsua's end.
+func wholeLog(log []byte) bool {
+	return bytes.HasSuffix(bytes.TrimSpace(log), []byte("PJSUA destroyed..."))
 }
 
 // Counted returns an error unless block 1's counts rose at 75 packets a

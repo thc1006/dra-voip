@@ -180,8 +180,8 @@ func Judge(dir string) (Result, []string) {
 	checks = append(checks,
 		Check{"m04-journal", void(errors.Join(r.Cut, r.HolderCut, j3Cut))},
 		check("m04-available", placed, avErr, func() error { return available }),
-		check("m04-new-call", placed, errors.Join(r3err, aerr), func() error {
-			return NewCall(calls, r.hears, relay3, Served{j3, j3Cut, block2}, served...)
+		check("m04-new-call", placed, nil, func() error {
+			return NewCall(calls, r.listens(), relay3, errors.Join(r3err, aerr), Served{j3, j3Cut, block2}, served...)
 		}))
 	if r.Oracle {
 		rec, err := g2.KamailioRecord(dir)
