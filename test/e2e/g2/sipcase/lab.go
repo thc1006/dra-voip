@@ -236,8 +236,8 @@ func labSpec(t topology.Topology, ua topology.UA, runID string, script bool) con
 // labRun runs the UAs of calls, pushed by labPush for run runID, on their
 // VMs of l: each callee, then each caller once its callee has bound its
 // SIP socket. The UAs in scripted get their script. It stops a UA that
-// has not exited within limit of the wait for it, pulls every UA's
-// outputs into dir, also after a UA failed, and removes the containers.
+// has not exited within limit of the wait for it, after noteStop, pulls every
+// UA's outputs into dir, also after a UA failed, and removes the containers.
 // It starts nothing on a VM that has a container of a G0b run or of a lab
 // run not in beside, running or not; the caller holds the lab lock, so no
 // other lab run starts one meanwhile.
@@ -271,6 +271,7 @@ func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.To
 		}
 	}
 	type labUA struct {
+		name string
 		rt   *containers.Runtime
 		spec containers.Spec
 	}
@@ -289,7 +290,9 @@ func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.To
 		return op(ctx, u.spec.Name)
 	}
 	stop := func(u labUA) error {
-		return end(u, func(ctx context.Context, name string) error { return u.rt.Stop(ctx, name, stopWait) })
+		return end(u, func(ctx context.Context, name string) error {
+			return errors.Join(noteStop(dir, u.name), u.rt.Stop(ctx, name, stopWait))
+		})
 	}
 	defer func() {
 		for _, u := range started {
@@ -305,7 +308,7 @@ func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.To
 		if err != nil {
 			return err
 		}
-		u := labUA{g0b.RemoteRuntime(e, s, vm.Mgmt), labSpec(t, ua, runID, slices.Contains(scripted, name))}
+		u := labUA{name, g0b.RemoteRuntime(e, s, vm.Mgmt), labSpec(t, ua, runID, slices.Contains(scripted, name))}
 		// Recorded first: a start that fails may leave the container.
 		started = append(started, u)
 		return u.rt.Start(ctx, u.spec)

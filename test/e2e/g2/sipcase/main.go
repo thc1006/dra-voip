@@ -26,7 +26,8 @@ limitations under the License.
 // directories, the topology in topology.json, and triggers, which the
 // UAs see as /triggers: the driver creates there the files the scripts
 // wait for. An OUT that has triggers is refused. kind stops a UA still
-// running after -limit, and exits 1 unless both UAs exited with 0.
+// running after -limit, with the time in OUT's UA/stopped, and exits 1
+// unless both UAs exited with 0.
 //
 // lab places the call as kind does, in containers on the UAs' VMs of the
 // lab. The caller holds the lab lock; SSH_DIR, an absolute path, has the
