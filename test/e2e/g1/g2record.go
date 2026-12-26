@@ -107,7 +107,9 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 // p's kamailio container in rec: its current one and, after a restart, the
 // one before. Both are absent when a log cannot be counted or is gone
 // after a second restart, or when kamailio-restarts.txt does not show that
-// the logs are p's and of different containers.
+// the logs are p's and of different containers. Both are absent too when
+// p is not the Pod of the install, whose log is then gone, or when the
+// install's file is missing.
 func guardLines(rec string, p corev1.Pod) (map[string]int64, *int64) {
 	// kamailio_restarts before the logs and after. A missing file reads as
 	// empty.
@@ -115,6 +117,9 @@ func guardLines(rec string, p corev1.Pod) (map[string]int64, *int64) {
 	before, after, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
 	f := strings.Fields(before)
 	if before != after || len(f) != 4 || f[0] != string(p.UID) || f[2] == f[3] {
+		return nil, nil
+	}
+	if start, _ := os.ReadFile(filepath.Join(rec+"-start", "logs", "kamailio-restarts.txt")); !bytes.HasPrefix(start, []byte(p.UID+" ")) {
 		return nil, nil
 	}
 	restarts, err := strconv.Atoi(f[1])

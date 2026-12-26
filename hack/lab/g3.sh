@@ -113,8 +113,9 @@ install() {
     g2_manifests
     g2_chart "$node" ${hold:+--set relay.startDeadlineSeconds=0} ${hash_table_tout:+--set kamailio.hashTableTout=$hash_table_tout}
     g2_kamailio
-    # record reads it again at the end.
+    # record reads both again at the end.
     g2_config "$out/record/g2-start"
+    kamailio_restarts >"$out/record/g2-start/logs/kamailio-restarts.txt"
     g2_blocks
     [[ " $* " != *" relays "* ]] || g2_relays
     return
