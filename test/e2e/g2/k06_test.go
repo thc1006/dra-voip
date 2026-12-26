@@ -132,6 +132,10 @@ func TestSecondStartAs(t *testing.T) {
 		{"watch broke after the taint", func(s *SecondStart) { s.Whole = false }, "void"},
 		{"samples ended before the window", func(s *SecondStart) { s.SampledUntil = time.Unix(150, 0) }, "void"},
 		{"record ended before the window", func(s *SecondStart) { s.Record = s.Record[:4] }, "void"},
+		{"clock set back before the mark, refusal lost", func(s *SecondStart) {
+			s.Record[0].Realtime = 1000
+			s.Record = slices.Delete(s.Record, 3, 4)
+		}, "void"},
 		{"another claim authorized", func(s *SecondStart) { add(s, "authorize-result", `{"claim":"c2","result":"OK","epoch":"e9"}`) }, "holds"},
 		{"another block leaves Quarantined", func(s *SecondStart) { add(s, "block-state", `{"block":"b0","from":"Quarantined","to":"Cleaning"}`) }, "holds"},
 	} {
