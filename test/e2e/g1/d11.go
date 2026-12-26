@@ -100,11 +100,11 @@ func RebuildBeforeRegister(r Reset) Observation {
 	}
 	voids := len(c.void)
 	spec := files.CDIFileName(r.UID)
-	wrote := slices.ContainsFunc(slices.Concat(procs...), func(e events.Event) bool {
+	had := slices.ContainsFunc(slices.Concat(procs...), func(e events.Event) bool {
 		var d struct{ Path string }
-		return e.Kind == "rename" && json.Unmarshal(e.Data, &d) == nil && d.Path == path.Join(files.CDIDir, spec)
+		return (e.Kind == "rename" || e.Kind == "read-back") && json.Unmarshal(e.Data, &d) == nil && d.Path == path.Join(files.CDIDir, spec)
 	})
-	if watched(&c, inBoot(r.Observer, r.Boots[1]), procs[0][0].Boottime, spec, wrote, len(procs)); len(c.void) > voids {
+	if watched(&c, inBoot(r.Observer, r.Boots[1]), procs[0][0].Boottime, spec, had, len(procs)); len(c.void) > voids {
 		return c.done()
 	}
 	if len(r.Files) != 2 {
@@ -143,9 +143,10 @@ func byProcess(record []events.Event) [][]events.Event {
 // dra-voip-node's first event, no lost watch or events, no restart, and
 // the registrar socket made once for each of the n processes, each time
 // with spec renamed into the CDI directory and not removed since. A
-// rename it did not see voids c if dra-voip-node recorded one (wrote),
-// and fails it if not. It voids or fails c, never both.
-func watched(c *check, record []events.Event, first int64, spec string, wrote bool, n int) {
+// rename it did not see voids c if dra-voip-node recorded one, or that it
+// kept and read back the spec (had), and fails it if not. It voids or
+// fails c, never both.
+func watched(c *check, record []events.Event, first int64, spec string, had bool, n int) {
 	var ready, specIn, removed, early, earlyRemoved uint64
 	var sockets int
 	for i, e := range record {
@@ -190,7 +191,7 @@ func watched(c *check, record []events.Event, first int64, spec string, wrote bo
 	switch {
 	case ready == 0:
 		c.voidf("observation-requirement", "the observer's record of the boot has no ready line")
-	case specIn == 0 && wrote || sockets != n:
+	case specIn == 0 && had || sockets != n:
 		c.voidf("observation-requirement", "the observer saw %s renamed in first at line %d (0: not seen) and %s made %d times, for %d processes of dra-voip-node",
 			spec, specIn, registrar, sockets, n)
 	case specIn == 0:
