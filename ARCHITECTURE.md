@@ -101,6 +101,19 @@ created.
 A `Relay`'s name has no dot, so no `Relay` takes such a name. Deleting a
 `Relay` leaves its Pod. A `Relay` has no replica count and no port range.
 
+The abort was chosen over the device binding conditions of the DRA API
+(`bindingConditions` and `bindingFailureConditions` in a ResourceSlice). Those
+hold the bind until each condition is True in the claim's `status.devices`, so
+they act only before the bind, and Prepare can still refuse a block after it:
+acceptance case [D12](docs/cases/g3.md#d12) revokes the claim between the bind
+and its first Prepare. They would also need a component that writes
+`status.devices`, with the permission on `resourceclaims/status` and on the
+synthetic subresource `resourceclaims/driver` that the API server checks for
+it; none of ours has either. The abort needs no new permission: the Pod delete
+and the `Relay` status update it makes are already granted to `voip-controller`
+in each managed namespace (`voip-controller-relays` in
+[`rbac.yaml`](deployments/helm/dra-voip/templates/rbac.yaml)).
+
 The ledger is an empty ConfigMap `voip-relays-ledger` that the chart creates in
 each managed namespace and keeps on uninstall
 ([`ledgers.yaml`](deployments/helm/dra-voip/templates/ledgers.yaml)). The
