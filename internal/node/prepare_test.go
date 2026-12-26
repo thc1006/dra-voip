@@ -32,6 +32,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 	resourceapi "k8s.io/api/resource/v1"
@@ -783,6 +784,22 @@ func requireDiag(t *testing.T) {
 	}
 }
 
+// lockScanPorts keeps the scan tests of another run of this package on the
+// host waiting until t ends, since they bind the same ports.
+func lockScanPorts(t *testing.T) {
+	t.Helper()
+	for deadline := time.Now().Add(publishWait); ; time.Sleep(10 * time.Millisecond) {
+		l, err := net.Listen("unix", "@dra-voip-node-test-scan-ports")
+		if err == nil {
+			t.Cleanup(func() { _ = l.Close() })
+			return
+		}
+		if !errors.Is(err, unix.EADDRINUSE) || time.Now().After(deadline) {
+			t.Fatalf("lock of the scan ports: %v", err)
+		}
+	}
+}
+
 // bindUDP binds n UDP sockets on ip, on free ports from first to last,
 // and returns their ports.
 func bindUDP(t *testing.T, ip netip.Addr, n int, first, last uint16) []uint16 {
@@ -806,6 +823,7 @@ func bindUDP(t *testing.T, ip netip.Addr, n int, first, last uint16) []uint16 {
 // Prepare from granting the block.
 func TestPrepareScanIgnoresOtherAddress(t *testing.T) {
 	requireDiag(t)
+	lockScanPorts(t)
 	ip := netip.MustParseAddr("127.77.0.1")
 	b := endpoint.Block{LocalIP: ip, MediaFirst: 20000, MediaLast: 20255,
 		GateIngress:  endpoint.Listener{Transport: "UDP", BindIP: ip, Port: 25001},
@@ -851,6 +869,7 @@ func bindV6Only(t *testing.T, p sockdiag.Proto, port uint16) error {
 // however many there are, the checks of Prepare still decide.
 func TestPrepareScanV6Only(t *testing.T) {
 	requireDiag(t)
+	lockScanPorts(t)
 	ip := netip.MustParseAddr("127.77.0.1")
 	b := endpoint.Block{LocalIP: ip, MediaFirst: 20000, MediaLast: 20255,
 		GateIngress:  endpoint.Listener{Transport: "UDP", BindIP: ip, Port: 25001},
