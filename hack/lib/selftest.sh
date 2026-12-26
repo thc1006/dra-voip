@@ -41,6 +41,9 @@ fail() {
   fails=$((fails + 1))
 }
 
+# not_alive PID: PID is not empty and no process has it.
+not_alive() { [[ -n $1 ]] && ! kill -0 "$1" 2>/dev/null; }
+
 # fake DIR NAME BODY writes the command DIR/NAME, which logs its arguments
 # to $FAKE_LOG/<base name of NAME> and, after that name, to $FAKE_LOG/all,
 # then runs BODY.

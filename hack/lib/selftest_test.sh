@@ -50,6 +50,7 @@ want "a detail that fails does not stop the test" $'FAIL f\n    a\nnext' 'detail
 want "a pass prints no detail" "" 'detail() { echo d; }; check p true'
 want "fail counts a fail" "1 0" 'fail x 2>/dev/null; echo "$fails $passes"'
 want "fail prints its message to stderr" "FAIL: a b" 'fail a b 2>&1 >/dev/null'
+want "not_alive passes only for a process that ended" ok 'true & wait $!; not_alive $! && ! not_alive $$ && ! not_alive "" && echo ok'
 
 # Each fake case starts with an empty $FAKE_LOG.
 logs='export FAKE_LOG=$(mktemp -d); trap "rm -rf $FAKE_LOG" EXIT; d=$FAKE_LOG; mkdir "$d/bin"; '

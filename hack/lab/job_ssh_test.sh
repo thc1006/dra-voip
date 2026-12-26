@@ -171,7 +171,7 @@ sup=$(supervisor "$id")
 out=$("$labsh" cancel "$id") && rc=0 || rc=$?
 [[ $out == canceled && $rc == 0 ]] || fail "lost: cancel printed '$out' (exit $rc), want canceled and 0"
 ! grows || fail "lost: the job runs on after cancel"
-! kill -0 "$sup" 2>/dev/null || fail "lost: supervisor $sup runs on after cancel"
+not_alive "$sup" || fail "lost: no supervisor pid, or '$sup' runs on after cancel"
 rm -f "$R/hang"
 if ! (cd "$R" && HOME=$R FAKE=$R PATH=$R/fake:$PATH unshare -rm sh -c "$isolated" sh dra-voip-lab/bin/current/labctl down >"$T/down" 2>&1); then
   if grep -q locked "$T/down"; then

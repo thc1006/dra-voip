@@ -789,7 +789,7 @@ wait_child() {
   done
 }
 # sleeper_gone [orphan]: the step, or the orphan, has ended.
-sleeper_gone() { ! kill -0 "$(<"$FAKE_PIDFILE${1:+.$1}")" 2>/dev/null; }
+sleeper_gone() { not_alive "$(cat "$FAKE_PIDFILE${1:+.$1}")"; }
 # reap_step kills the step if it still runs, as a failed case can leave it;
 # its sink then ends too.
 reap_step() {
@@ -811,7 +811,7 @@ err=$(<"$tmp/out")
 check "orphan of the step: exit 143" rc_is 143
 check "orphan of the step: ended on TERM" grep -q ' orphan - TERM$' "$FAKE_EVENTS"
 check "orphan of the step: gone" sleeper_gone orphan
-kill -KILL "$(<"$FAKE_PIDFILE.orphan")" 2>/dev/null || true
+kill -KILL "$(cat "$FAKE_PIDFILE.orphan")" 2>/dev/null || true
 reap_step
 signal signalrun twelve "smoke twelve on twelve" "signal in smoke"
 signal signalrun fifteen "smoke fifteen on fifteen" "interrupt in smoke" INT 130
