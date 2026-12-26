@@ -377,6 +377,18 @@ func TestNG13Unread(t *testing.T) {
 	behind.A.SIP = []SIPLine{{At: r.A.SIP[2].At.Add(ng13Length - 20*time.Millisecond), Sent: true, CSeq: 4, Method: "BYE"}}
 	early := r
 	early.A.SIP = r.A.SIP[:4]
+	// answer2 has the capture show start as the answer to re-INVITE 2.
+	answer2 := func(start string) func(r *Run) {
+		return func(r *Run) {
+			r.Bridge = slices.Clone(r.Bridge)
+			for i, u := range r.Bridge {
+				if m, err := sipua.Parse(u.Payload); err == nil && u.Dst == uaASIP && strings.HasPrefix(m.Start, "SIP/2.0 488") && m.Get("cseq") == "2 INVITE" {
+					m.Start = start
+					r.Bridge[i].Payload = m.Bytes()
+				}
+			}
+		}
+	}
 	lose := func(r *Run) { r.BridgeStats.FragmentsDropped = 1 }
 	// only481 replaces the BYE and its answers between ua-a and Kamailio by a
 	// 481 to ua-a.
@@ -582,6 +594,13 @@ func TestNG13Unread(t *testing.T) {
 		{"no sip.log of ua-a", nolog, nil, "void holds holds holds"},
 		{"only ua-a's BYE in its sip.log", behind, nil, "void holds holds holds"},
 		{"no sip.log of ua-a, a query", nolog, query, "void fail holds holds"},
+		{"no sip.log of ua-a, a 500 to re-INVITE 2 captured", nolog, answer2("SIP/2.0 500 Server Internal Error"), "fail holds holds holds"},
+		{"no sip.log of ua-a, the reason for re-INVITE 3 to 2 captured", nolog, answer2("SIP/2.0 488 Outside Profile"), "fail holds holds holds"},
+		{"ua-a's sip.log cut after the 200, the same", early, answer2("SIP/2.0 488 Outside Profile"), "fail holds holds holds"},
+		{"a whole sip.log of ua-a, the same", r, answer2("SIP/2.0 488 Outside Profile"), "holds holds holds holds"},
+		{"a whole sip.log of ua-a without a 488 that the capture has", r, func(r *Run) {
+			r.A.SIP = slices.DeleteFunc(slices.Clone(r.A.SIP), func(l SIPLine) bool { return l.Status == 488 && l.CSeq == 2 })
+		}, "fail holds holds holds"},
 		{"no sip.log of ua-a, no capture", unread(nolog), nil, "void void void void"},
 		{"the same, clocks 20 ms apart", skewed, nil, "void void void void"},
 		{"no sip.log of ua-a, no RelayEpoch", nolog, func(r *Run) { r.Epochs = nil }, "void holds holds fail"},

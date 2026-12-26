@@ -159,7 +159,7 @@ func NG13(r Run) (obs []g1.Observation, notes []string) {
 	}
 	ng, ngVoids := unsent(r.Bridge, kam, aSIP, relays, c.ID, cs)
 	// A message the capture lost may be an NG request or a session timer.
-	sip, lacks := ng13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock)
+	sip, lacks := ng13SIP(r.answers(c.ID, cs), r.B.SIP, t0, cs, r.Clock)
 	sip, sipVoids := r.logged(sip, lacks, nil)
 	for _, why := range []string{c.Refused, c.Early} {
 		if why != "" {
