@@ -231,6 +231,52 @@ func unanswered(t *testing.T, dir string) {
 // nodeA is the start of the names of the node's files in testdata/run.
 const nodeA = "summary/node-dravoip-g1-g2-m04-worker"
 
+func isAvailable(event string) bool {
+	return strings.Contains(event, `"to":"Available"`) && strings.Contains(event, runBlock2)
+}
+
+// noAvailable makes block 2's Available event in testdata/run one of
+// another state.
+func noAvailable(t *testing.T, dir string) {
+	t.Helper()
+	edit(t, dir, nodeA+"-events.jsonl", func(s string) string {
+		lines := strings.SplitAfter(s, "\n")
+		for i := range lines {
+			if isAvailable(lines[i]) {
+				lines[i] = strings.Replace(lines[i], `"to":"Available"`, `"to":"Cleaning"`, 1)
+			}
+		}
+		return strings.Join(lines, "")
+	})
+}
+
+// restarted makes the events of testdata/run those of a dra-voip-node that
+// restarted 1 s after the addition started.
+func restarted(t *testing.T, dir string) {
+	t.Helper()
+	r, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := fmt.Sprintf(`"realtime":%d`, r.HolderEvents[0].Realtime)
+	edit(t, dir, nodeA+"-events.jsonl", func(s string) string {
+		return strings.Replace(s, first, fmt.Sprintf(`"realtime":%d`, r.Add.Add(time.Second).UnixNano()), 1)
+	})
+}
+
+// heldBack adds a round held back on block 1 to the node's log.
+func heldBack(t *testing.T, dir string) {
+	t.Helper()
+	r, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit(t, dir, nodeA+".log", func(s string) string {
+		return s + r.Add.Add(time.Second).Format("2006/01/02 15:04:05") +
+			` WARN periodic round failed err="the witness shows dialogs on block ep-902432758676033840c9ab3f"` + "\n"
+	})
+}
+
 // quarantined adds a BlockQuarantine of block 1.
 func quarantined(t *testing.T, dir string) {
 	edit(t, dir, "blockquarantines.json", func(string) string {
@@ -396,16 +442,11 @@ func TestJudge(t *testing.T) {
 				eo.Spec.Blocks = append(eo.Spec.Blocks, extra)
 			})
 		}, result: Fail, reason: "m04-available: ", more: true},
-		{name: "held back on block 1", change: func(t *testing.T, dir string) {
-			r, err := Read(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			edit(t, dir, "summary/node-dravoip-g1-g2-m04-worker.log", func(s string) string {
-				return s + r.Add.Add(time.Second).Format("2006/01/02 15:04:05") +
-					` WARN periodic round failed err="the witness shows dialogs on block ep-902432758676033840c9ab3f"` + "\n"
-			})
-		}, result: Fail, reason: "m04-not-held: "},
+		{name: "held back on block 1", change: heldBack, result: Fail, reason: "m04-not-held: "},
+		{name: "held back on block 1 and dra-voip-node restarted", change: func(t *testing.T, dir string) {
+			heldBack(t, dir)
+			restarted(t, dir)
+		}, result: Fail, reason: "m04-not-held: dialogs held back the addition: "},
 		{name: "A not heard", change: func(t *testing.T, dir string) {
 			// ua-a records its own tone.
 			record(t, filepath.Join(dir, "call-a"), g0a.Call{Caller: CallA.Caller, Callee: CallA.Caller, Duration: CallA.Duration})
@@ -484,17 +525,32 @@ func TestJudge(t *testing.T) {
 		{name: "A's callee log empty", change: func(t *testing.T, dir string) {
 			edit(t, dir, "call-a/ua-b/out/pjsua.log", func(string) string { return "" })
 		}, result: Invalid, reason: "m04-precondition: "},
-		{name: "no Available event", change: func(t *testing.T, dir string) {
-			edit(t, dir, "summary/node-dravoip-g1-g2-m04-worker-events.jsonl", func(s string) string {
-				var keep []string
-				for _, l := range strings.SplitAfter(s, "\n") {
-					if !strings.Contains(l, `"to":"Available"`) || !strings.Contains(l, runBlock2) {
-						keep = append(keep, l)
-					}
-				}
-				return strings.Join(keep, "")
-			})
+		{name: "no Available event", change: noAvailable, result: Fail, reason: "m04-available: ", more: true},
+		{name: "no Available event after a call A that ended before the addition", change: func(t *testing.T, dir string) {
+			noAvailable(t, dir)
+			edit(t, dir, "call-a/ua-a/out/pjsua.log", func(s string) string { return strings.ReplaceAll(s, "\n19:31:31.", "\n19:29:10.") })
 		}, result: Fail, reason: "m04-available: ", more: true},
+		{name: "the Available event lost", change: func(t *testing.T, dir string) {
+			edit(t, dir, nodeA+"-events.jsonl", func(s string) string {
+				return strings.Join(slices.DeleteFunc(strings.SplitAfter(s, "\n"), isAvailable), "")
+			})
+		}, result: Invalid, reason: "m04-not-held: the events of dra-voip-node on dravoip-g1-g2-m04-worker: process ", more: true},
+		{name: "no Available event, kubelet's error in the log", change: func(t *testing.T, dir string) {
+			noAvailable(t, dir)
+			edit(t, dir, nodeA+".log", func(s string) string {
+				return s + "unable to retrieve container logs for containerd://c2179e184ca9eee1ee0b28e40872725b9616585ab4013f7adbae244355968609"
+			})
+		}, result: Invalid, reason: "m04-not-held: ", more: true},
+		{name: "no Available event, the log's last line cut", change: func(t *testing.T, dir string) {
+			noAvailable(t, dir)
+			edit(t, dir, nodeA+".log", func(s string) string { return s[:len(s)-1] })
+		}, result: Invalid, reason: "m04-not-held: ", more: true},
+		{name: "dra-voip-node restarted after the addition", change: restarted, result: Invalid,
+			reason: "m04-not-held: the log of dra-voip-node on dravoip-g1-g2-m04-worker starts at "},
+		{name: "dra-voip-node restarted and no Available event", change: func(t *testing.T, dir string) {
+			noAvailable(t, dir)
+			restarted(t, dir)
+		}, result: Invalid, reason: "m04-not-held: the log of dra-voip-node on dravoip-g1-g2-m04-worker starts at ", more: true},
 		{name: "counts stop in the step", change: countsStop, result: Fail, reason: "m04-media: "},
 		{name: "counts stop and A not recorded", change: func(t *testing.T, dir string) {
 			countsStop(t, dir)
