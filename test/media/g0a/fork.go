@@ -30,18 +30,31 @@ import (
 // ErrForkUnseen is ForkBranch's NG error when the capture has no NG of the call.
 var ErrForkUnseen = errors.New("no NG command of the call in the capture")
 
+// ErrForkInput is ForkBranch's error on a check that has no call to check.
+var ErrForkInput = errors.New("no call to check")
+
 // ForkBranch checks the branch of call c that Kamailio forked to UA ring,
 // which only rang. In udps, a capture of Kamailio's SIP and NG, ring got
 // the caller's INVITE and a CANCEL and sent 180 and 487 but no 2xx, and
 // the relay deleted the branch's side: a delete names the via-branch of
 // the offer the answer does not name, and the relay replied ok. In
-// ringTap, a capture at ring, no datagram but SIP went to or from it.
+// ringTap, a capture at ring, no datagram but SIP went to or from it: one
+// that did fails its check even when udps lacks the call.
 func ForkBranch(udps, ringTap []capture.UDP, t topology.Topology, c Call, ring string) []Check {
 	checks := []Check{{Name: "fork sip canceled"}, {Name: "fork ng deleted"}, {Name: "fork no media"}}
 	caller, _, err := c.check(t)
 	var ru topology.UA
 	if err == nil {
 		ru, err = t.UA(ring)
+	}
+	n := 0
+	for _, d := range ringTap {
+		if d.Src.Addr() == ru.IP && d.Src.Port() != t.SIPPort || d.Dst.Addr() == ru.IP && d.Dst.Port() != t.SIPPort {
+			n++
+		}
+	}
+	if n > 0 {
+		checks[2].Err = fmt.Errorf("%d datagrams to or from %s off the SIP port", n, ring)
 	}
 	var relay topology.Relay
 	if err == nil {
@@ -56,22 +69,15 @@ func ForkBranch(udps, ringTap []capture.UDP, t topology.Topology, c Call, ring s
 	}
 	if err != nil {
 		for i := range checks {
-			checks[i].Err = err
+			if checks[i].Err == nil {
+				checks[i].Err = fmt.Errorf("%w: %w", ErrForkInput, err)
+			}
 		}
 		return checks
 	}
 	call, unparsed := CallMessages(udps, t.SIPPort, func(id string) bool { return id == invite.m.CallID })
 	checks[0].Err = errors.Join(canceled(call, invite.m.CSeqNum, kamSIP, netip.AddrPortFrom(ru.IP, t.SIPPort)), unparsed)
 	checks[1].Err = branchDeleted(udps, t.Kamailio.IP, relay, invite.m.CallID)
-	n := 0
-	for _, d := range ringTap {
-		if d.Src.Addr() == ru.IP && d.Src.Port() != t.SIPPort || d.Dst.Addr() == ru.IP && d.Dst.Port() != t.SIPPort {
-			n++
-		}
-	}
-	if n > 0 {
-		checks[2].Err = fmt.Errorf("%d datagrams to or from %s off the SIP port", n, ring)
-	}
 	return checks
 }
 

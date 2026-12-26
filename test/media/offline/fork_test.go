@@ -18,6 +18,7 @@ package offline
 
 import (
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -85,6 +86,33 @@ func TestForked(t *testing.T) {
 		if want := []string{"fork fail content/fork", "fork void observation-requirement/input", tc.want}; !slices.Equal(got, want) {
 			t.Errorf("%s: results %q, want %q", tc.name, got, want)
 		}
+	}
+}
+
+// TestForkedNoInvite judges a call whose capture at tap-cp lacks the
+// caller's INVITE: ForkBranch has no call to check, so all three checks
+// are void. Media at ua-d still fails the third, over the run's time, as
+// tap-cp has none of the call's.
+func TestForkedNoInvite(t *testing.T) {
+	sipD := netip.MustParseAddrPort("10.77.10.24:5060")
+	ok := runjson.CaptureHealth{Capture: "tap-ua-2", Ready: runjson.Ready{OK: true}, Stop: runjson.StopHealth{OK: true}, Drops: runjson.Drops{OK: true}}
+	r := runjson.Run{Start: t0, End: t0.Add(time.Minute), CaptureHealth: []runjson.CaptureHealth{ok}}
+	pts := []seen{{Point: Point{ID: "tap-cp"}}, {Point: Point{ID: "tap-ua-2"}, udps: []capture.UDP{{Src: sipKam, Dst: sipD}, {Src: sipD, Dst: sipKam}}}}
+	sight := sights{hosts: map[string]string{"ua-d": "tap-ua-2"}, first: "tap-cp"}
+	c := g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
+	var want []judge.Judgment
+	for _, name := range []string{"fork sip canceled", "fork ng deleted", "fork no media"} {
+		want = append(want, judge.Judgment{Kind: judge.Fork, Result: judge.Void, Evidence: []string{"tap-cp", "tap-ua-2"}, EvidenceFrom: r.Start, EvidenceTo: r.End,
+			Reasons: []string{judge.ObservationInput.Reason(name + ": no call to check: no INVITE from 10.77.10.21:5060 to 10.77.10.5:5060")}})
+	}
+	if got := forked(r, topology.G0a(), c, "ua-d", pts, sight); !reflect.DeepEqual(got, want) {
+		t.Errorf("judgments %+v, want %+v", got, want)
+	}
+	pts[1].udps = append(pts[1].udps, capture.UDP{Src: netip.MustParseAddrPort("10.77.10.11:20004"), Dst: netip.MustParseAddrPort("10.77.10.24:4000")})
+	want[2] = judge.Judgment{Kind: judge.Fork, Result: judge.Fail, Evidence: []string{"tap-ua-2"}, EvidenceFrom: r.Start, EvidenceTo: r.End, Parse: make([]judge.Parse, 1),
+		Reasons: []string{judge.Content(judge.Fork).Reason("fork no media: 1 datagrams to or from ua-d off the SIP port")}}
+	if got := forked(r, topology.G0a(), c, "ua-d", pts, sight); !reflect.DeepEqual(got, want) {
+		t.Errorf("with media at ua-d: judgments %+v, want %+v", got, want)
 	}
 }
 
