@@ -42,8 +42,8 @@ func TestReleaseCoreCases(t *testing.T) {
 		}
 	}
 	// This shell has pipefail, without which tee hides the script's status.
-	if wf.Defaults.Run.Shell != "bash" {
-		t.Errorf("release.yml: default shell %q, want bash", wf.Defaults.Run.Shell)
+	if s, js := wf.Defaults.Run.Shell, j.Defaults.Run.Shell; s != "bash" || js != "" {
+		t.Errorf("release.yml: default shell %q, of the job %q, want bash and none", s, js)
 	}
 	if slices.Index(names, name) > slices.Index(names, "Build the binaries and their SBOMs") {
 		t.Errorf("the core cases are checked after the first build: %q", names)
@@ -75,6 +75,7 @@ func TestReleaseCoreCases(t *testing.T) {
 		{"no verdict", "v0.1.0", head + k01 + "| M02 | G2 | Yes | |\n", false, "| M02 |  |"},
 		{"more than PASS", "v0.1.0", head + k01 + "| M02 | G2 | Yes | PASS (old) |\n", false, "| M02 | PASS (old) |"},
 		{"beta with a FAIL", "v0.1.0-beta.1", head + k01 + failed, false, "| M01 | FAIL |"},
+		{"rc.1x with a FAIL", "v0.1.0-rc.1x", head + k01 + failed, false, "| M01 | FAIL |"},
 		{"candidate with a FAIL", "v0.1.0-rc.1", head + k01 + failed, true, "| M01 | FAIL |"},
 		{"safety checks", "v0.1.0", head + k01 + x04, true, "- X04: PENDING"},
 		{"unknown Core", "v0.1.0-rc.1", head + k01 + "| M03 | G2 | yes | PASS |\n", false, `case M03 has "yes"`},
@@ -86,6 +87,10 @@ func TestReleaseCoreCases(t *testing.T) {
 		{"column twice", "v0.1.0", "| Case | Core | Verdict | Verdict |\n|---|---|---|---|\n| M01 | Yes | FAIL | PASS |\n", false, "the column Verdict twice"},
 		{"case twice", "v0.1.0", head + k01 + "| K01 | G1 | Yes | PASS |\n", false, "case K01 has two rows"},
 		{"second table without a first |", "v0.1.0", head + k01 + "\nCase | Core | Verdict\n---|---|---\nM01 | Yes | FAIL\n", false, "does not start with one"},
+		{"case in another table", "v0.1.0", "| Verdict | Meaning |\n|---|---|\n| M01 | FAIL |\n\n" + head + k01, false, "in the case table: 1, rows that start with a case number: 2"},
+		{"case in an HTML table", "v0.1.0", head + k01 + "\n<table><tr><td>M01</td><td>FAIL</td></tr></table>\n", false, "an HTML table"},
+		{"case in an HTML table in capitals", "v0.1.0", head + k01 + "\n<TABLE><TR><TD>M01</TD><TD>FAIL</TD></TR></TABLE>\n", false, "an HTML table"},
+		{"escaped |", "v0.1.0", head + k01 + "| M01 | a \\| b | Yes |\n", false, "an escaped |"},
 		{"no table", "v0.1.0-rc.1", "", false, "no core case"},
 		{"no core case", "v0.1.0-rc.1", head + f01, false, "no core case"},
 		{"short row", "v0.1.0-rc.1", head + k01 + "| M04 | G2 | Yes |\n", false, "has 3 cells, not 4"},

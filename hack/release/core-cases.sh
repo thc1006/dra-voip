@@ -19,7 +19,8 @@
 # Lists as Markdown the core cases of docs/acceptance.md whose verdict is not
 # PASS, and apart from them such cases with "No (safety checks)" in the column
 # Core. A core case in the list fails a release vX.Y.Z but not a candidate
-# vX.Y.Z-rc.N. A table that cannot be read, or is cut in two, fails both.
+# vX.Y.Z-rc.N. A table that cannot be read, or is cut in two, fails both, and
+# so does a row that starts with a case number outside the case table.
 
 set -o errexit -o nounset -o pipefail
 
@@ -30,6 +31,8 @@ fi
 awk -F '|' -v tag="$1" '
   function trim(s) { gsub(/^ +| +$/, "", s); return s }
   function fail(why) { print "::error::docs/acceptance.md: " why >"/dev/stderr"; failed = 1; exit 1 }
+  /<[Tt]([Aa][Bb][Ll][Ee]|[Rr]|[Dd]|[Hh])|\\\|/ { fail("line " NR " has an HTML table or an escaped |") }
+  /^ *\| *\[?[A-Z]+[0-9]/ { numbers++ }
   !/^ *\|/ && /\|/ { fail("line " NR " has a | but does not start with one") }
   table && !/^ *\|/ && /[^ \t]/ { fail("line " NR " cuts a table") }
   !/^ *\|/ { table = 0; next }
@@ -56,6 +59,7 @@ awk -F '|' -v tag="$1" '
     gsub(/^\[|\].*/, "", id)
     if (id in seen) fail("case " id " has two rows")
     seen[id] = 1
+    read++
     if (core == "Yes") {
       total++
       if (verdict != "PASS") { open++; rows = rows "| " id " | " verdict " |\n" }
@@ -67,6 +71,7 @@ awk -F '|' -v tag="$1" '
   }
   END {
     if (failed) exit 1
+    if (numbers != read) fail("cases in the case table: " read + 0 ", rows that start with a case number: " numbers + 0)
     if (!total) fail("no core case in a table with the columns Case, Core and Verdict")
     printf "### Core acceptance cases at %s\n\n%d of %d are not PASS.\n", tag, open, total
     if (open) printf "\n| Case | Verdict |\n|---|---|\n%s", rows
