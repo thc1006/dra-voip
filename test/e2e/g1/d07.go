@@ -79,14 +79,34 @@ func Killed(p corev1.Pod) (bool, string) {
 	return ok, strings.Join(states, ", ")
 }
 
+// released lists where r saw a block of the record published without a
+// taint or made Available again.
+func (r Recovery) released() []string {
+	var out []string
+	for _, s := range r.Slices {
+		for _, d := range s.Spec.Devices {
+			if slices.Contains(r.Blocks, d.Name) && len(d.Taints) == 0 {
+				out = append(out, fmt.Sprintf("%s is published without a taint in slice %s at resourceVersion %s", d.Name, s.Name, s.ResourceVersion))
+			}
+		}
+	}
+	for _, e := range r.Record {
+		var d struct{ Block, To string }
+		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && slices.Contains(r.Blocks, d.Block) && d.To == "Available" {
+			out = append(out, fmt.Sprintf("%s was Available again in event %d", d.Block, e.Seq))
+		}
+	}
+	return out
+}
+
 // Away judges d07-precondition: the variant's setup held and dra-voip-node
-// started again on the worker.
+// started again on the worker, or released a block, which FailClosed fails.
 func Away(r Recovery) Observation {
 	c := check{kind: "d07-precondition"}
 	switch {
 	case r.Setup != "":
 		c.voidf("precondition", "%s", r.Setup)
-	case !r.Restarted:
+	case !r.Restarted && len(r.released()) == 0:
 		c.voidf("precondition", "dra-voip-node did not start again on %s", r.Node)
 	}
 	return c.done()
@@ -100,21 +120,14 @@ func FailClosed(r Recovery) Observation {
 	if len(r.Blocks) == 0 || !r.Whole || r.Conflicts[0] < 0 || r.Conflicts[1] < 0 {
 		c.voidf("observation-requirement", "%d blocks, slice watch whole %t, conflicts %v", len(r.Blocks), r.Whole, r.Conflicts)
 	}
-	for _, s := range r.Slices {
-		for _, d := range s.Spec.Devices {
-			if slices.Contains(r.Blocks, d.Name) && len(d.Taints) == 0 {
-				c.fail("%s is published without a taint in slice %s at resourceVersion %s", d.Name, s.Name, s.ResourceVersion)
-			}
-		}
+	for _, why := range r.released() {
+		c.fail("%s", why)
 	}
 	quarantined := map[string]bool{}
 	for _, e := range r.Record {
 		var d struct{ Block, To string }
 		if e.Kind != "block-state" || json.Unmarshal(e.Data, &d) != nil || !slices.Contains(r.Blocks, d.Block) {
 			continue
-		}
-		if d.To == "Available" {
-			c.fail("%s was Available again in event %d", d.Block, e.Seq)
 		}
 		quarantined[d.Block] = quarantined[d.Block] || d.To == "Quarantined"
 	}
