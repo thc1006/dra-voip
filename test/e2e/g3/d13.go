@@ -264,13 +264,19 @@ func (r Rejoined) Judged() string {
 // worker-a inside T1, a grant between T1's start and the fence or a block
 // published without a taint fails the run whatever d13-precondition says:
 // its reasons then go to that observation, and it has no row of its own.
+// When worker-c joined after T1, a grant does so too.
 func (r Rejoined) judge() []g1.Observation {
 	pre := LabPrecondition(r)
 	obs := []g1.Observation{pre, LabConflict(r), LabNotPublished(r), OldSide(r), NoGrantBeforeFence(r), Transferred(r)}
-	if _, _, voids := r.join(); pre.Result == "holds" || len(voids) > 0 {
+	_, _, late, voids := r.join()
+	if pre.Result == "holds" || len(voids) > 0 && !late {
 		return obs
 	}
-	for _, i := range []int{4, 2} {
+	rows := []int{4, 2}
+	if late {
+		rows = []int{4}
+	}
+	for _, i := range rows {
 		if obs[i].Result == "fail" {
 			obs[i].Reasons = append(obs[i].Reasons, pre.Reasons...)
 			return obs[1:]
@@ -280,15 +286,31 @@ func (r Rejoined) judge() []g1.Observation {
 }
 
 // join returns the span of T1, and what kept worker-c from joining as
-// worker-a with its own systemUUID inside it.
-func (r Rejoined) join() (start, release time.Time, voids []string) {
+// worker-a with its own systemUUID inside it. late is whether it did so
+// after T1 instead.
+func (r Rejoined) join() (start, release time.Time, late bool, voids []string) {
 	start, release, voids = span(r.drops("t1-"))
 	joined, uuid := r.Steps["joined"], strings.ToLower(r.Joined.Status.NodeInfo.SystemUUID)
-	if joined.IsZero() || !joined.Before(release) || uuid != r.WorkerC || uuid == strings.ToLower(r.Before.Status.NodeInfo.SystemUUID) {
+	own := !joined.IsZero() && uuid == r.WorkerC && uuid != strings.ToLower(r.Before.Status.NodeInfo.SystemUUID)
+	late = own && len(voids) == 0 && !joined.Before(release)
+	if !own || !joined.Before(release) {
 		voids = append(voids, fmt.Sprintf("worker-a has systemUUID %q after the join at %s, want worker-c's %q before T1's release at %s",
 			uuid, joined, r.WorkerC, release))
 	}
-	return start, release, voids
+	return start, release, late, voids
+}
+
+// refusedFrom returns the time from which the old machine's dra-voip-node
+// must grant nothing: 5 s after the time in worker-c's conflict, which is
+// in whole seconds of another clock. ok is false without a new one.
+func (r Rejoined) refusedFrom() (from time.Time, ok bool) {
+	all := r.AfterJoin.Status.Conflicts
+	for _, c := range all[min(len(r.Applied.Status.Conflicts), len(all)):] {
+		if at, err := time.Parse(time.RFC3339, c.At); err == nil && c.Reason == "ForeignMachine" && strings.ToLower(c.MachineUUID) == r.WorkerC {
+			return at.Add(5 * time.Second), true
+		}
+	}
+	return time.Time{}, false
 }
 
 // LabPrecondition judges d13-precondition of a lab run: T1 held and the
@@ -298,7 +320,7 @@ func (r Rejoined) join() (start, release time.Time, voids []string) {
 // before lm-worker-c's release. A run that PodGC made one of another
 // variant than the one asked for is void.
 func LabPrecondition(r Rejoined) g1.Observation {
-	start, release, voids := r.join()
+	start, release, _, voids := r.join()
 	if !slices.Contains([]string{"node-deleted", "fast-rejoin", "node-kept", "old-back"}, r.Variant) {
 		voids = append(voids, fmt.Sprintf("unknown variant %q", r.Variant))
 	}
@@ -398,8 +420,9 @@ func granted(e events.Event) (bool, error) {
 
 // NoGrantBeforeFence judges d13-no-grant-before-fence: from T1 until
 // the fence stopped worker-a, dra-voip-node on neither machine gave a
-// CDI ID, granted an AuthorizeStart or wrote the record. It holds only
-// if the logs read over ssh are whole, and each machine's copied log
+// CDI ID, granted an AuthorizeStart or wrote the record. When worker-c
+// joined after T1, the old machine may do so until refusedFrom. It holds
+// only if the logs read over ssh are whole, and each machine's copied log
 // covers that time, started when the driver started it by the lab host's
 // clock and has each event of that time in those logs and in the copies
 // it replaced. The old machine's must also have an event of a grant of
@@ -409,6 +432,10 @@ func granted(e events.Event) (bool, error) {
 // before T1 may be from T1 and voids it.
 func NoGrantBeforeFence(r Rejoined) g1.Observation {
 	start, _, voids := span(r.drops("t1-"))
+	since, refused := start, true // of the old machine
+	if _, _, late, _ := r.join(); late {
+		since, refused = r.refusedFrom()
+	}
 	if r.Fenced.IsZero() {
 		voids = append(voids, "the fence did not stop worker-a")
 	}
@@ -450,7 +477,7 @@ func NoGrantBeforeFence(r Rejoined) g1.Observation {
 				voids = append(voids, fmt.Sprintf("%s: event %d, %s, came less than 1 s before T1", m.name, e.Seq, e.Kind))
 			case ok && at.Before(start):
 				before[e.Kind] = before[e.Kind] || m.vm == "worker-a"
-			case ok:
+			case ok && (m.vm == "worker-c" || refused && !at.Before(since)):
 				fails = append(fails, fmt.Sprintf("dra-voip-node on %s wrote %s in event %d before the fence", m.name, e.Kind, e.Seq))
 			}
 		}

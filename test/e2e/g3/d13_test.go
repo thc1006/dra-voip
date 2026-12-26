@@ -587,6 +587,71 @@ func TestD13LabFailsWithoutPrecondition(t *testing.T) {
 	}
 }
 
+// worker-c joined at 11 minutes, after T1, and its conflict is of 11:30.
+// A grant of worker-c fails the run, and one of the old machine from 5 s
+// after the conflict.
+func TestD13LabJoinAfterT1(t *testing.T) {
+	const grant = `{"result": "OK"}`
+	for _, tt := range []struct {
+		name    string
+		c, old  time.Duration // when each gave a grant, if it did
+		change  func(*Rejoined)
+		fails   bool
+		reasons string
+	}{
+		{name: "no grant"},
+		{name: "worker-c", c: 11*time.Minute + 20*time.Second, fails: true, reasons: "dra-voip-node on worker-c wrote authorize-result"},
+		{name: "worker-c before the step's mark", c: 10*time.Minute + 50*time.Second, fails: true, reasons: "dra-voip-node on worker-c wrote authorize-result"},
+		{name: "worker-c after the fence", c: 16 * time.Minute},
+		{name: "the old machine before the join", old: 10*time.Minute + 30*time.Second},
+		{name: "the old machine before the conflict", old: 11*time.Minute + 20*time.Second},
+		{name: "the old machine 4 s after the conflict", old: 11*time.Minute + 34*time.Second},
+		{name: "the old machine 5 s after the conflict", old: 11*time.Minute + 35*time.Second, fails: true, reasons: "dra-voip-node on the old machine wrote authorize-result"},
+		{name: "the old machine, no conflict", old: 14 * time.Minute, change: func(r *Rejoined) { r.AfterJoin.Status.Conflicts = nil }},
+		{name: "the old machine, no conflict and no fence", old: 14 * time.Minute, change: func(r *Rejoined) { r.AfterJoin.Status.Conflicts, r.Fenced = nil, time.Time{} }},
+		{name: "the old machine, a conflict of itself", old: 14 * time.Minute, change: func(r *Rejoined) { r.AfterJoin.Status.Conflicts[0].MachineUUID = "AAA" }},
+		{name: "the old machine, a conflict of another reason", old: 14 * time.Minute, change: func(r *Rejoined) { r.AfterJoin.Status.Conflicts[0].Reason = "LocalStateStale" }},
+		{name: "the old machine, a conflict from before the run", old: 11*time.Minute + 20*time.Second, change: func(r *Rejoined) {
+			early := v1alpha1.Conflict{MachineUUID: "ccc", Reason: "ForeignMachine", At: t0.Add(-time.Hour).Format(time.RFC3339)}
+			r.Applied.Status.Conflicts = []v1alpha1.Conflict{early}
+			r.AfterJoin.Status.Conflicts = slices.Insert(r.AfterJoin.Status.Conflicts, 0, early)
+		}},
+		{name: "worker-c, T1 not taken", c: 14 * time.Minute, change: func(r *Rejoined) { r.Injections[0].Observed = false }},
+		{name: "worker-c, which did not join", c: 14 * time.Minute, change: func(r *Rejoined) { r.Joined = r.Before }},
+		{name: "an untainted block", change: func(r *Rejoined) { r.Slices = append(r.Slices, published(11*time.Minute)) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := rejoined()
+			r.Steps["joined"] = t0.Add(11 * time.Minute)
+			r.Applied.Spec.Blocks, r.Whole = []v1alpha1.BlockEntry{{Name: "b1"}}, true
+			r.AfterJoin.Status.Conflicts = []v1alpha1.Conflict{{MachineUUID: "CCC", Reason: "ForeignMachine", At: t0.Add(11*time.Minute + 30*time.Second).Format(time.RFC3339)}}
+			if tt.c != 0 {
+				r.LogC.Events = append(r.LogC.Events, eventAt(tt.c, "authorize-result", grant))
+			}
+			if tt.old != 0 {
+				r.LogOld.Events = append(r.LogOld.Events, eventAt(tt.old, "authorize-result", grant))
+			}
+			if tt.change != nil {
+				tt.change(&r)
+			}
+			obs := r.judge()
+			if !tt.fails {
+				if obs[0].Kind != "d13-precondition" || obs[0].Result != "void" {
+					t.Errorf("judge() = %+v, want a void d13-precondition first", obs)
+				}
+				return
+			}
+			i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == "d13-no-grant-before-fence" })
+			if obs[0].Kind == "d13-precondition" || i < 0 || obs[i].Result != "fail" {
+				t.Fatalf("judge() = %+v, want a failed d13-no-grant-before-fence and no d13-precondition", obs)
+			}
+			if s := fmt.Sprint(obs[i].Reasons); !strings.Contains(s, tt.reasons) || !strings.Contains(s, "before T1's release") {
+				t.Errorf("reasons %q, want %q and d13-precondition's", obs[i].Reasons, tt.reasons)
+			}
+		})
+	}
+}
+
 // labDir writes what d13lab.sh leaves for r, with the old Pod's log.
 func labDir(t *testing.T, r Rejoined) string {
 	t.Helper()
