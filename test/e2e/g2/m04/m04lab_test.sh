@@ -55,6 +55,10 @@ M04_STOP_SECONDS=0 m04lab "$T/stage" "$T/run"
 if ((rc != 2)) || ! grep -q 'M04_STOP_SECONDS 0 is not a positive integer' "$T/out" || [[ -e $T/run ]]; then
   fail "stop 0: exit $rc, $(cat "$T/out")"
 fi
+M04_PURPOSE=robustness m04lab "$T/stage" "$T/run"
+if ((rc != 2)) || ! grep -q 'M04_PURPOSE robustness is not check or formal' "$T/out" || [[ -e $T/run ]]; then
+  fail "purpose robustness: exit $rc, $(cat "$T/out")"
+fi
 
 # A stage without the M04 tools: m04lab.sh names the first missing one.
 for b in m04 dra-voip-plan g0run; do
@@ -144,10 +148,11 @@ done
 for c in "chart|stopped after: remote jobs drained|" "relay-1|relay-1 did not come up|relay-1"; do
   IFS='|' read -r step why relay <<<"$c"
   touch "$T/no-$step"
-  PATH=$T/bin:$PATH m04lab "$T/stage" "$T/$step"
+  PATH=$T/bin:$PATH M04_PURPOSE=formal m04lab "$T/stage" "$T/$step"
   rm "$T/no-$step"
   ((rc == 1)) || fail "no $step: exit $rc"
   judged "$step" "$why" "$relay" ""
+  [[ $(jq -r .purpose "$T/$step/run.json") == formal ]] || fail "no $step: run.json $(cat "$T/$step/run.json")"
 done
 touch "$T/no-drain"
 PATH=$T/bin:$PATH m04lab "$T/stage" "$T/undrained"
@@ -190,6 +195,7 @@ fi
 # A run that ends well reads its evidence once.
 rm "$T/evidence"
 PATH=$T/bin:$PATH m04lab "$T/stage" "$T/whole"
+[[ $(jq -r .purpose "$T/whole/run.json") == check ]] || fail "a whole run without M04_PURPOSE: run.json $(cat "$T/whole/run.json")"
 [[ $(cat "$T/evidence") == read ]] || fail "a whole run read its evidence $(wc -l <"$T/evidence") times"
 mv "$T/lib.sh" "$T/stage/lib.sh"
 
