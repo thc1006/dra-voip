@@ -109,7 +109,8 @@ func (k *caseRun) d01(variant string) []Observation {
 	retry.Checkpoint, _ = checkpointCDI(b, retry.UID)
 	k.snapshot("2-prepared-again")
 	record := k.logs()[worker]
-	retry.Gap = gap(record) > 0
+	_, whole := new(check).untilGap(record, ofClaim(retry.UID))
+	retry.Gap = !whole
 	switch variant {
 	case "sandbox-recreate":
 		after, whole := Since(record, stopped)
