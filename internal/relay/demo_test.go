@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -41,11 +42,12 @@ import (
 // line with its pid and argv to that file, listens on --listen-tcp-ng and
 // answers each NG request with pong, or with RELAY_FAKE_EXIT exits once
 // connected. With --config-file=none --version it prints RELAY_FAKE_VERSION,
-// and fails without it. RELAY_FAKE_REEXEC has it first run itself with one more
-// argument, RELAY_FAKE_NOLISTEN has it sleep instead of listening or printing
-// its version, and RELAY_FAKE_HANGUP has it close the connection on the
-// request after the first. Otherwise TestMain hands the listeners that demoEndpoint holds to
-// the fake RTPengine.
+// and fails without it; RELAY_FAKE_CHILD has it first start a child that
+// keeps its stderr for 60 s. RELAY_FAKE_REEXEC has it first run itself with
+// one more argument, RELAY_FAKE_NOLISTEN has it sleep instead of listening
+// or printing its version, and RELAY_FAKE_HANGUP has it close the
+// connection on the request after the first. Otherwise TestMain hands the
+// listeners that demoEndpoint holds to the fake RTPengine.
 func TestMain(m *testing.M) {
 	if starts := os.Getenv("RELAY_FAKE_RTPENGINE"); starts != "" {
 		fakeRTPengine(starts)
@@ -62,6 +64,13 @@ func TestMain(m *testing.M) {
 
 func fakeRTPengine(starts string) {
 	if os.Args[len(os.Args)-1] == "--version" {
+		if os.Getenv("RELAY_FAKE_CHILD") != "" {
+			child := exec.Command("sleep", "60")
+			child.Stderr = os.Stderr
+			if child.Start() != nil {
+				os.Exit(9)
+			}
+		}
 		if os.Getenv("RELAY_FAKE_NOLISTEN") != "" {
 			time.Sleep(time.Hour)
 		}
@@ -194,16 +203,36 @@ func TestCheckRTPengineFails(t *testing.T) {
 	}
 }
 
-// CheckRTPengine gives up on an rtpengine --version that does not end.
+// CheckRTPengine gives up on an rtpengine --version that does not end,
+// also when a child of it keeps its output open.
 func TestCheckRTPengineHangs(t *testing.T) {
 	useFakeRTPengine(t)
 	t.Setenv("RELAY_FAKE_NOLISTEN", "1")
 	old := versionWait
 	t.Cleanup(func() { versionWait = old })
 	versionWait = 100 * time.Millisecond
-	want := "rtpengine --version: no answer within 100ms"
-	if err := CheckRTPengine(t.Context(), ""); fmt.Sprint(err) != want {
-		t.Errorf("CheckRTPengine() = %v, want %s", err, want)
+	for _, child := range []string{"", "1"} {
+		t.Setenv("RELAY_FAKE_CHILD", child)
+		start := time.Now()
+		err := CheckRTPengine(t.Context(), "")
+		// The child sleeps 60 s.
+		if want, took := "rtpengine --version: no answer within 100ms", time.Since(start); fmt.Sprint(err) != want || took > 30*time.Second {
+			t.Errorf("child %q: CheckRTPengine() = %v after %v, want %s within 30 s", child, err, took, want)
+		}
+	}
+}
+
+// CheckRTPengine refuses an rtpengine --version that ended while a child of
+// it still keeps its output open.
+func TestCheckRTPengineChildKeepsOutput(t *testing.T) {
+	useFakeRTPengine(t)
+	t.Setenv("RELAY_FAKE_CHILD", "1")
+	t.Setenv("RELAY_FAKE_VERSION", "Version: mr13.4.1.1\n")
+	start := time.Now()
+	err := CheckRTPengine(t.Context(), "")
+	// The child sleeps 60 s.
+	if took := time.Since(start); !errors.Is(err, exec.ErrWaitDelay) || took > 30*time.Second {
+		t.Errorf("CheckRTPengine() = %v after %v, want %v within 30 s", err, took, exec.ErrWaitDelay)
 	}
 }
 
