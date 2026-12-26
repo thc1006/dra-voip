@@ -247,8 +247,9 @@ lab_state() {
 }
 
 # packets prints the packets of the media counter of relay-1's block $dev
-# on worker-a, then the time there in ns since the epoch.
-packets() { on "$a" "sudo nft list counter inet dravoip media-$dev | sed -n 's/.*packets \\([0-9]*\\).*/\\1/p'; date +%s%N"; }
+# on worker-a, then the time there in ns since the epoch. It fails and
+# prints nothing when the counter is not read.
+packets() { on "$a" "n=\$(sudo nft list counter inet dravoip media-$dev | sed -n 's/.*packets \\([0-9]*\\).*/\\1/p') && [ -n \"\$n\" ] && echo \"\$n\" && date +%s%N"; }
 
 # send sends a UDP packet from worker-b to $media, relay-1's block's first
 # media port, as COOLING does on kind.
@@ -344,7 +345,7 @@ if [[ $variant == serving ]]; then
   log "call 1, then call 2 through relay-1's block $dev"
   read -ra words <<<"$G0RUN_VARIANT -seed $seed"
   g2_call call-1 20s "${words[@]}"
-  packets >"$out/packets-call-1.txt"
+  wait_for 30 'packets >"$out/packets-call-1.txt"' || true
   g2_call call-2 3m </dev/null &
   call2=$!
   # g0run's setup before the call's media takes about 100 s in the lab.
@@ -409,7 +410,7 @@ if [[ $variant == starting || $variant == serving ]]; then
 fi
 if [[ $variant == serving ]]; then
   # Last, to tell of call 2 right before the reset.
-  packets >"$out/before/packets.txt"
+  packets >"$out/before/packets.txt" || true
   if [[ -e $out/call-2.exit ]]; then echo ended; else echo running; fi >"$out/before/call-2.txt"
 fi
 reset
@@ -430,7 +431,7 @@ if [[ $variant == boot-* ]]; then
   log "table inet dravoip again"
   on "$a" 'cut -d" " -f1 /proc/uptime; sudo nft -f -; sudo nft -a list table inet dravoip' <"$out/nft-worker-a.batch" >"$out/after/table.txt"
   if [[ $variant == boot-inbound ]]; then
-    packets >"$out/after/packets-before.txt"
+    wait_for 30 'packets >"$out/after/packets-before.txt"'
     log "a packet to $dev"
     send
     wait_for 30 'packets >"$out/after/packets-after.txt" && (($(head -1 "$out/after/packets-after.txt") > 0))'

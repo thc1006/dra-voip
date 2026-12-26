@@ -158,17 +158,8 @@ case \$* in
 *"images import"*) printf '%s sha256:0123\\n' c one:1 two:2 ;;
 *boot_id) if [[ -e $T/reset ]]; then echo b2; else echo b1; fi ;;
 *state.db) echo db ;;
-*"nft list counter"*)
-  if [[ ! -e $T/frozen ]]; then
-    echo >>"$T/packets"
-  elif [[ -e $T/call2 ]]; then
-    # Call 2's media reaches the counter at the second read since it started.
-    echo >>"$T/call2"
-    [[ \$(wc -l <"$T/call2") != 2 ]] || { echo >>"$T/packets"; echo media >>"$T/calls"; }
-  fi
-  wc -l <"$T/packets" ;;
 *journalctl*) touch "$T/journal" ;;
-*"crictl inspecti"* | *"crictl pods"*) PATH=$T/vm:\$PATH bash -c "\${@: -1}" ;;
+*"crictl inspecti"* | *"crictl pods"* | *"nft list counter"*) PATH=$T/vm:\$PATH bash -c "\${@: -1}" ;;
 esac
 cat >/dev/null
 SH
@@ -187,7 +178,20 @@ pods*) echo p1 ;;
   printf '  ]\\n}\\n' ;;
 esac
 SH
-chmod +x "$T/vm/sudo" "$T/vm/crictl"
+# With $T/nonft it fails once relay-r is made.
+cat >"$T/vm/nft" <<SH
+#!/bin/bash
+[[ ! -e $T/nonft ]] || ! grep -q 'create relay-r' "$T/calls" || exit 1
+if [[ ! -e $T/frozen ]]; then
+  echo >>"$T/packets"
+elif [[ -e $T/call2 ]]; then
+  # Call 2's media reaches the counter at the second read since it started.
+  echo >>"$T/call2"
+  [[ \$(wc -l <"$T/call2") != 2 ]] || { echo >>"$T/packets"; echo media >>"$T/calls"; }
+fi
+printf 'table inet dravoip {\n\tcounter media-x {\n\t\tpackets %s bytes 0\n\t}\n}\n' "\$(wc -l <"$T/packets")"
+SH
+chmod +x "$T/vm/sudo" "$T/vm/crictl" "$T/vm/nft"
 # After the reset relay-1's Pod cannot be read. Pod P's claim is claim-P,
 # with the device claim-P-b0 before the reset and claim-P-b1 after it.
 # With $T/dies, the API server is gone from the first call after the reset
@@ -420,10 +424,15 @@ v=$(cat "$T/serving/lab/before/libvirt-version.txt" "$T/serving/lab/before/qemu-
 [[ $v == "11.3.0 10.0.2 " ]] || { echo "FAIL: serving: libvirt and QEMU: got '$v', want 11.3.0 10.0.2" >&2; fails=$((fails + 1)); }
 n=$(wc -l 2>/dev/null <"$T/serving/lab/before/cpu-model.txt" || true)
 [[ $n == 1 ]] || { echo "FAIL: serving: cpu-model.txt has '$n' lines, want 1" >&2; fails=$((fails + 1)); }
-# A call 2 that ended before the reset is recorded so.
+# A call 2 that ended before the reset is recorded so, and a counter that
+# is not read leaves its file empty.
+touch "$T/nonft"
 serving ended
+rm "$T/nonft"
 ((rc == 0)) || { echo "FAIL: serving ended: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
 [[ $(cat "$T/ended/before/call-2.txt" 2>/dev/null) == ended ]] || { echo "FAIL: serving: call 2 ended, not recorded so" >&2; fails=$((fails + 1)); }
+[[ -e $T/ended/before/packets.txt && ! -s $T/ended/before/packets.txt ]] ||
+  { echo "FAIL: serving: the counter was not read, packets.txt is '$(cat "$T/ended/before/packets.txt")'" >&2; fails=$((fails + 1)); }
 touch "$T/norelayr" "$T/hold"
 serving stopped
 p=$(cat "$T/g0run.pid" 2>/dev/null) || true
