@@ -43,11 +43,12 @@ func record(kind, name, node string) map[string]any {
 
 func TestRelayEpochWriters(t *testing.T) {
 	e := startEnv(t)
-	install(t, e)
+	install(t, e, withKamailio...)
 	nodeA, nodeB := nodeAs(e, "worker-a"), nodeAs(e, "worker-b")
 	// system:masters gives voip-controller the update this test sends; its
 	// own RBAC has patch only, used below.
 	ctl := e.As(ctlUser, []string{"system:masters"}, nil)
+	exec := e.As(executorUser, []string{"system:masters"}, nil)
 	admin := kubeadmAdmin(e)
 	list := collection("dra.voip/v1alpha1", "RelayEpoch", "")
 	re := record("RelayEpoch", "re-1", "worker-a")
@@ -88,9 +89,13 @@ func TestRelayEpochWriters(t *testing.T) {
 	allowed(t, nodeA, http.MethodPut, path+"/status", starting)
 	kamailio := getObject(t, admin, path)
 	kamailio["status"].(map[string]any)["kamailio"] = map[string]any{"registered": true}
-	for _, c := range []*client{nodeA, admin} {
-		denied(t, c, http.MethodPut, path+"/status", kamailio, "no one writes status.kamailio before the Kamailio executor is installed")
+	for _, c := range []*client{nodeA, ctl, admin} {
+		denied(t, c, http.MethodPut, path+"/status", kamailio, "only the Kamailio executor writes status.kamailio")
 	}
+	allowed(t, exec, http.MethodPut, path+"/status", kamailio)
+	ended := getObject(t, admin, path)
+	ended["status"].(map[string]any)["node"] = map[string]any{"phase": "Ended"}
+	denied(t, exec, http.MethodPut, path+"/status", ended, ofNode+" writes status.node")
 
 	for _, c := range []*client{nodeB, ctl} {
 		denied(t, c, http.MethodDelete, path, nil, ofNode+" or an administrator deletes a RelayEpoch")
@@ -169,6 +174,22 @@ func TestCRDDeleteDenied(t *testing.T) {
 	delete(other, "status")
 	mustCreate(t, e.Admin(), other)
 	allowed(t, kubeadmAdmin(e), http.MethodDelete, crds+"others.dra.voip", nil)
+}
+
+// Without witness source kamailio no one is the executor.
+func TestRelayEpochNoExecutor(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	re := record("RelayEpoch", "re-1", "worker-a")
+	path := objectPath(re)
+	allowed(t, nodeAs(e, "worker-a"), http.MethodPost, collection("dra.voip/v1alpha1", "RelayEpoch", ""), re)
+	starting := getObject(t, e.Admin(), path)
+	starting["status"] = map[string]any{"node": map[string]any{"phase": "Starting"}}
+	allowed(t, nodeAs(e, "worker-a"), http.MethodPut, path+"/status", starting)
+	kamailio := getObject(t, e.Admin(), path)
+	kamailio["status"].(map[string]any)["kamailio"] = map[string]any{"registered": true}
+	exec := e.As(executorUser, []string{"system:masters"}, nil)
+	untilDenied(t, exec, http.MethodPut, path+"/status", kamailio, "only the Kamailio executor writes status.kamailio")
 }
 
 // status.kamailio, with every field set and with none, comes back through
