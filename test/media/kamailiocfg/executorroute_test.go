@@ -113,16 +113,22 @@ func (l authorities) UpdateStatus(_ context.Context, sa *v1alpha1.SetAuthority) 
 	return sa, nil
 }
 
-// registrable lists a Registrable RelayEpoch of each SetAuthority in it.
-type registrable []v1alpha1.SetAuthority
+// relayEpochs is a RelayEpoch API that lists what it holds.
+type relayEpochs []v1alpha1.RelayEpoch
 
-func (l registrable) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
-	el := &v1alpha1.RelayEpochList{}
-	for _, sa := range l {
-		el.Items = append(el.Items, v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{SetID: sa.Spec.SetID, ClaimUID: sa.Spec.ClaimUID, Epoch: sa.Spec.Epoch},
+func (l relayEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
+	return &v1alpha1.RelayEpochList{Items: slices.Clone(l)}, nil
+}
+
+// registrable returns a Registrable RelayEpoch of each of sas.
+func registrable(sas ...v1alpha1.SetAuthority) relayEpochs {
+	var l relayEpochs
+	for _, sa := range sas {
+		l = append(l, v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: sa.Name},
+			Spec:   v1alpha1.RelayEpochSpec{SetID: sa.Spec.SetID, ClaimUID: sa.Spec.ClaimUID, Epoch: sa.Spec.Epoch},
 			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}})
 	}
-	return el, nil
+	return l
 }
 
 // drawSet returns a SetAuthority of set id whose member is addr, a
@@ -172,7 +178,7 @@ func TestG2InviteExecutorSets(t *testing.T) {
 		t.Logf("set %d: Claim UID %s, epoch %s", ids[i], sas[i].Spec.ClaimUID, sas[i].Spec.Epoch)
 	}
 	k := startG2(t, rows)
-	k.executor(executor.Kube{SetAuthorities: sas, RelayEpochs: registrable(sas), Warn: event, Note: event})
+	k.executor(executor.Kube{SetAuthorities: sas, RelayEpochs: registrable(sas...), Warn: event, Note: event})
 
 	for _, sa := range sas {
 		if sa.Status.ReadBack != "Matched" {
