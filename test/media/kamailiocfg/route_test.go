@@ -1290,12 +1290,9 @@ func TestG2AnswerFails(t *testing.T) {
 	if err := g0a.WaitLog(t.Context(), k.rt, k.name, "G2-DROP 2xx-call-deleted", 10*time.Second); err != nil {
 		t.Fatalf("%v\nKamailio logged:\n%s", err, k.logLines("G2-", "ERROR"))
 	}
-	log, err := k.rt.Logs(t.Context(), k.name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	failed := strings.Count(string(log), "G2-DROP 2xx-first-answer-failed")
-	deleted := strings.Count(string(log), "G2-DROP 2xx-call-deleted")
+	log := k.settledLog("G2-DROP")
+	failed := strings.Count(log, "G2-DROP 2xx-first-answer-failed")
+	deleted := strings.Count(log, "G2-DROP 2xx-call-deleted")
 	// tm sends the INVITE again while no final response came, and the callee
 	// answers each copy, so more 2xx follow; only the first gets an answer.
 	if failed != 1 || deleted < 1 {
@@ -1307,6 +1304,20 @@ func TestG2AnswerFails(t *testing.T) {
 		t.Errorf("want one answer; got\n%s\nand %d more", answer, len(b.got))
 	}
 	wantDelete(t, k.deletes(), "answer-fails", 1)
+}
+
+// settledLog is logLines of a log that has all Kamailio wrote before the
+// call: it waits for a line that it writes to the same stderr.
+func (k *g2) settledLog(want ...string) string {
+	k.t.Helper()
+	mark := fmt.Sprintf("end of log %d\n", time.Now().UnixNano())
+	if err := k.rt.Exec(k.t.Context(), k.name, "sh", "-c", `printf %s "$1" >/proc/1/fd/2`, "sh", mark); err != nil {
+		k.t.Fatal(err)
+	}
+	if err := g0a.WaitLog(k.t.Context(), k.rt, k.name, mark, time.Minute); err != nil {
+		k.t.Fatal(err)
+	}
+	return k.logLines(want...)
 }
 
 // logLines returns the lines of Kamailio's log that hold any of want.

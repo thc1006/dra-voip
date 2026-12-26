@@ -189,7 +189,7 @@ func TestG2RejectedReinviteKeepsNoPorts(t *testing.T) {
 				tc.name, rejections, r.sockets(t), before)
 		}
 	}
-	if log := k.logLines("G2-RESTORE", "G2-NO-RESTORE", "G2-PENDING"); log != "" {
+	if log := k.settledLog("G2-RESTORE", "G2-NO-RESTORE", "G2-PENDING"); log != "" {
 		t.Errorf("restores did not all succeed:\n%s", log)
 	}
 	if _, m := k.inviteSDP("ports-after", "callee@"+u.addr, offer); m.Status != 200 {

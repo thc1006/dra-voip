@@ -170,7 +170,7 @@ func TestG2RollbackThroughGate(t *testing.T) {
 	if n := k.value("resu", 1); n != "1" {
 		t.Errorf("unknown outcomes of set 1: %s, want 1", n)
 	}
-	if log := k.logLines("G4-ROLLBACK-REFUSED", "G2-RESTORE-FAILED"); log != "" {
+	if log := k.settledLog("G4-ROLLBACK-REFUSED", "G2-RESTORE-FAILED"); log != "" {
 		t.Errorf("the rollback with the gate gone counted as refused or restored:\n%s", log)
 	}
 }

@@ -84,7 +84,7 @@ func TestG2RollbackOfferUnknown(t *testing.T) {
 	if n := k.value("rbk1", 1); n != "1" {
 		t.Errorf("rollbacks of set 1: %s, want 1", n)
 	}
-	if log := k.logLines("G4-ROLLBACK-REFUSED", "G2-RESTORE-FAILED", "G2-RESTORE-UNKNOWN"); log != "" {
+	if log := k.settledLog("G4-ROLLBACK-REFUSED", "G2-RESTORE-FAILED", "G2-RESTORE-UNKNOWN"); log != "" {
 		t.Errorf("the rollback after the 500 did not pass:\n%s", log)
 	}
 }

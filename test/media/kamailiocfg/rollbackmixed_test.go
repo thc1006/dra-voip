@@ -76,7 +76,7 @@ func TestG2RollbackMixedSets(t *testing.T) {
 	if n := k.value("rbk0", 1); n != "1" {
 		t.Errorf("refused rollbacks of set 1: %s, want 1", n)
 	}
-	if log := k.logLines("G2-RESTORE", "G2-PENDING"); log != "" {
+	if log := k.settledLog("G2-RESTORE", "G2-PENDING"); log != "" {
 		t.Errorf("the restore of set 1 did not succeed:\n%s", log)
 	}
 }
