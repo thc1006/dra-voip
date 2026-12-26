@@ -17,7 +17,7 @@
 # lib_test.sh checks lib.sh's log, node_restart against a fake kubectl,
 # state_db against a fake ssh, g2cfg_sha256, take_block, g2_call's exit
 # status, and clock_probes with a probe that TERM does not stop, with a
-# fake of uutils' timeout and in a stopped run.
+# fake of uutils' timeout, with probes that end early and in a stopped run.
 
 set -o errexit -o nounset -o pipefail
 
@@ -219,7 +219,7 @@ while read -r p; do
 done <"$T/probes"
 
 # With -k, uutils' timeout returns 124 after a TERM, also when the probe
-# then returns 0. clock_probes fails only when a probe did.
+# then returns 0. Here clock_probes fails only when a probe did.
 mkdir "$T/uutils"
 cat >"$T/uutils/timeout" <<'SH'
 #!/bin/bash
@@ -240,6 +240,15 @@ for want in 0 1; do
     clock_probes "$T/out" /dev/null' _ "$root/hack/lab/lib.sh" || rc=$?
   ((rc == want)) || fail "clock_probes with uutils' timeout and probes that exit $want: exit $rc"
 done
+
+# Probes that end before the TERM fail the measurement, also with status 0.
+printf '#!/bin/sh\nexit 0\n' >"$T/stage/bin/probe"
+rc=0
+# shellcheck disable=SC2016 # the child shell expands them
+LAB_STATE=$T/state out=$T/out stage=$T/stage timeout -k 5 60 bash -c '. "$1"
+  sleep() { while [[ -n $(jobs -r) ]]; do command sleep 0.1; done; }
+  clock_probes "$T/out" /dev/null' _ "$root/hack/lab/lib.sh" || rc=$?
+((rc == 1)) || fail "clock_probes with probes that end early: exit $rc, want 1"
 
 # A signal to the run's process group, as from Ctrl-C, ends the probes too:
 # timeout sends TERM to the group it runs in.
