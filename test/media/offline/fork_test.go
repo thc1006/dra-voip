@@ -59,17 +59,19 @@ func TestForked(t *testing.T) {
 		name   string
 		tap    []capture.UDP
 		health runjson.CaptureHealth
+		cut    int // frames of the tap cut short
 		want   string
 	}{
-		{"no media", ringing, ok, "fork holds "},
-		{"media", append(ringing, media), ok, "fork fail content/fork: fork no media: 1 datagrams to or from ua-d off the SIP port"},
-		{"tap not ready", ringing, notReady, "capture-completeness void observation-requirement/capture-ready: not ok in run.json"},
-		{"no SIP at the tap", nil, ok, "capture-completeness void observation-requirement/capture-ready: no SIP to and from ua-d"},
-		{"no SIP from ua-d", ringing[:1], ok, "capture-completeness void observation-requirement/capture-ready: no SIP to and from ua-d"},
-		{"no SIP to ua-d", ringing[1:], ok, "capture-completeness void observation-requirement/capture-ready: no SIP to and from ua-d"},
+		{"no media", ringing, ok, 0, "fork holds "},
+		{"media", append(ringing, media), ok, 0, "fork fail content/fork: fork no media: 1 datagrams to or from ua-d off the SIP port"},
+		{"tap not ready", ringing, notReady, 0, "capture-completeness void observation-requirement/capture-ready: not ok in run.json"},
+		{"frame cut short", ringing, ok, 1, "capture-completeness void observation-requirement/capture-drops: tap-ua-2 has 1 frames cut short"},
+		{"no SIP at the tap", nil, ok, 0, "capture-completeness void observation-requirement/capture-ready: no SIP to and from ua-d"},
+		{"no SIP from ua-d", ringing[:1], ok, 0, "capture-completeness void observation-requirement/capture-ready: no SIP to and from ua-d"},
+		{"no SIP to ua-d", ringing[1:], ok, 0, "capture-completeness void observation-requirement/capture-ready: no SIP to and from ua-d"},
 	} {
 		r := runjson.Run{Start: t0, End: t0.Add(time.Minute), CaptureHealth: []runjson.CaptureHealth{cp, tc.health}}
-		pts := []seen{{Point: Point{ID: "tap-cp"}, udps: call}, {Point: Point{ID: "tap-ua-2"}, udps: tc.tap}}
+		pts := []seen{{Point: Point{ID: "tap-cp"}, udps: call}, {Point: Point{ID: "tap-ua-2"}, udps: tc.tap, st: capture.Stats{Truncated: tc.cut}}}
 		var got []string
 		for i, j := range forked(r, Input{Topology: topology.G0a(), Fork: "ua-d"}, c, pts, sight) {
 			want, from, to := []string{"tap-cp", "tap-ua-2"}, r.Start, r.End
@@ -126,9 +128,9 @@ func TestForkedNoInvite(t *testing.T) {
 }
 
 // TestForkedCaptureNotWhole judges faults of the fork's SIP and NG with
-// tap-cp whole and with drops there. One that a lost message explains is
-// void with drops; one that tap-cp saw fails in both. The drops add a
-// void of their own.
+// tap-cp whole, with drops there, and with fragments of its file not put
+// together. One that a lost message explains is void unless tap-cp is
+// whole; one that tap-cp saw always fails. The loss adds a void of its own.
 func TestForkedCaptureNotWhole(t *testing.T) {
 	sipD := netip.MustParseAddrPort("10.77.10.24:5060")
 	relay := topology.G0a().Relays[0]
@@ -154,11 +156,13 @@ func TestForkedCaptureNotWhole(t *testing.T) {
 	drops.Drops.OK = false
 	sight := sights{hosts: map[string]string{"ua-d": "tap-ua-2"}, first: "tap-cp"}
 	const holds, fail, void = "holds", "fail content/fork", "void observation-requirement/input"
+	const kernel = "observation-requirement/capture-drops: not ok in run.json"
+	const file = "observation-requirement/capture-drops: tap-cp has 2 fragments not put together"
 	good := slices.Concat(sip(cancel, ringing487), offerB, offerD, answer, ng("b1", "delete", "z9d", "ok"))
 	for _, tc := range []struct {
 		name    string
 		cp      []capture.UDP
-		sip, ng [2]string // with tap-cp whole, with drops
+		sip, ng [2]string // with tap-cp whole, with a loss
 	}{
 		{"no fault", good, [2]string{holds, holds}, [2]string{holds, holds}},
 		{"no CANCEL", slices.Concat(sip(ringing487), good[5:]), [2]string{fail, void}, [2]string{holds, holds}},
@@ -174,9 +178,19 @@ func TestForkedCaptureNotWhole(t *testing.T) {
 		{"two offers with one via-branch", slices.Concat(good[:5], offerB, ng("o2", "offer", "z9b", "ok"), answer), [2]string{holds, holds}, [2]string{fail, void}},
 		{"third offer", slices.Concat(good, ng("o3", "offer", "z9x", "ok")), [2]string{holds, holds}, [2]string{fail, fail}},
 	} {
-		for i, health := range []runjson.CaptureHealth{whole, drops} {
-			r := runjson.Run{Start: t0, End: t0.Add(time.Minute), CaptureHealth: []runjson.CaptureHealth{health}}
-			pts := []seen{{Point: Point{ID: "tap-cp"}, udps: tc.cp}, {Point: Point{ID: "tap-ua-2"}}}
+		for _, tap := range []struct {
+			name   string
+			health runjson.CaptureHealth
+			st     capture.Stats
+			why    []string // reasons of the added void
+		}{
+			{"whole", whole, capture.Stats{}, nil},
+			{"drops", drops, capture.Stats{}, []string{kernel}},
+			{"fragments lost", whole, capture.Stats{FragmentsDropped: 2}, []string{file}},
+			{"drops and fragments lost", drops, capture.Stats{FragmentsDropped: 2}, []string{kernel, file}},
+		} {
+			r := runjson.Run{Start: t0, End: t0.Add(time.Minute), CaptureHealth: []runjson.CaptureHealth{tap.health}}
+			pts := []seen{{Point: Point{ID: "tap-cp"}, udps: tc.cp, st: tap.st}, {Point: Point{ID: "tap-ua-2"}}}
 			js := forked(r, Input{Topology: topology.G0a(), Fork: "ua-d"}, g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}, pts, sight)
 			var got []string
 			for _, j := range js {
@@ -188,15 +202,16 @@ func TestForkedCaptureNotWhole(t *testing.T) {
 					got = append(got, string(j.Result)+key)
 				}
 			}
+			i := min(len(tap.why), 1)
 			want := []string{tc.sip[i], tc.ng[i]}
 			if i == 1 {
 				want = append(want, "void observation-requirement/capture-drops")
-				if j := js[len(js)-1]; !slices.Equal(j.Evidence, []string{"tap-cp"}) || !j.EvidenceFrom.Equal(r.Start) || !j.EvidenceTo.Equal(r.End) {
-					t.Errorf("%s: the drops' void has evidence %q from %v to %v, want tap-cp for the whole run", tc.name, j.Evidence, j.EvidenceFrom, j.EvidenceTo)
+				if j := js[len(js)-1]; !slices.Equal(j.Reasons, tap.why) || !slices.Equal(j.Evidence, []string{"tap-cp"}) || !j.EvidenceFrom.Equal(r.Start) || !j.EvidenceTo.Equal(r.End) {
+					t.Errorf("%s, tap-cp %s: the added void is %+v, want reasons %q and tap-cp for the whole run", tc.name, tap.name, j, tap.why)
 				}
 			}
 			if !slices.Equal(got, want) {
-				t.Errorf("%s, tap-cp's drops ok %t: %q, want %q", tc.name, health.Drops.OK, got, want)
+				t.Errorf("%s, tap-cp %s: %q, want %q", tc.name, tap.name, got, want)
 			}
 		}
 	}
