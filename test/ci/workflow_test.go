@@ -215,6 +215,7 @@ type job struct {
 		MaxParallel int `json:"max-parallel"`
 		Matrix      struct {
 			Cases   []string `json:"cases"`
+			Demo    []string `json:"demo"`
 			Shard   []int    `json:"shard"`
 			Include []struct {
 				Cases string `json:"cases"`
@@ -1790,22 +1791,84 @@ func TestRollbackJobTests(t *testing.T) {
 	}
 }
 
-// The modules are loaded before the demo lists them, and a run that times out
-// or is canceled still uploads its evidence.
+// nightly-kind runs every night and by hand, and only reads the repository.
+func TestNightlyTriggers(t *testing.T) {
+	const name = "nightly-kind.yml"
+	b, err := os.ReadFile("../../.github/workflows/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top struct {
+		// YAML 1.1, which sigs.k8s.io/yaml reads, takes the key on for true.
+		On map[string]json.RawMessage `json:"true"`
+	}
+	if err := yaml.Unmarshal(b, &top); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := slices.Sorted(maps.Keys(top.On)), []string{"schedule", "workflow_dispatch"}; !slices.Equal(got, want) {
+		t.Errorf("triggers %q, want %q", got, want)
+	}
+	if got := string(top.On["schedule"]); !regexp.MustCompile(`^\[\{"cron":"\d+ \d+ \* \* \*"\}\]$`).MatchString(got) {
+		t.Errorf("schedule %s, want one cron line for every night", got)
+	}
+	wf := load(t, name)
+	if wf.Permissions == nil || len(wf.Permissions) != 0 {
+		t.Errorf("workflow permissions %v, want {}", wf.Permissions)
+	}
+	for n, j := range wf.Jobs {
+		if want := map[string]string{"contents": "read"}; !maps.Equal(j.Permissions, want) {
+			t.Errorf("job %s: permissions %v, want %v", n, j.Permissions, want)
+		}
+	}
+}
+
+// Both demos run and the judge checks the handover. The modules are loaded
+// before the demo lists them, and a run that times out or is canceled still
+// uploads its evidence, with every file that a failure of sharedip.sh names.
 func TestNightlyDemo(t *testing.T) {
-	modules, demo, upload := -1, -1, -1
-	for i, s := range load(t, "nightly-kind.yml").Jobs["demo"].Steps {
+	j := load(t, "nightly-kind.yml").Jobs["demo"]
+	if got, want := j.Strategy.Matrix.Demo, []string{"handover", "sharedip"}; !slices.Equal(got, want) {
+		t.Errorf("demos %q, want %q", got, want)
+	}
+	modules, demo, judge, upload := -1, -1, -1, -1
+	for i, s := range j.Steps {
 		switch {
 		case strings.HasPrefix(s.Run, "sudo modprobe -a "):
 			modules = i
 		case s.Name == "Run the demo":
 			demo = i
+		case strings.Contains(s.Run, "/cmd/judge D08 ") && strings.Contains(s.If, "matrix.demo == 'handover'"):
+			judge = i
 		case s.Name == "Upload the text evidence" && s.If == "always()":
 			upload = i
 		}
 	}
-	if modules < 0 || demo < modules || upload < demo {
-		t.Errorf("modprobe, the demo and the upload with if always() are steps %d, %d and %d, want all three in this order", modules, demo, upload)
+	if modules < 0 || demo < modules || judge < demo || upload < judge {
+		t.Fatalf("modprobe, the demo, judge D08 for the handover and the upload with if always() are steps %d, %d, %d and %d, want all four in this order",
+			modules, demo, judge, upload)
+	}
+	b, err := os.ReadFile("../../hack/demo/sharedip.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploaded, _ := j.Steps[upload].With["path"].(string)
+	var named []string
+	for _, line := range regexp.MustCompile(`(?m)\bfail ".*$`).FindAllString(string(b), -1) {
+		for _, m := range regexp.MustCompile(`\$out/([\w./-]+\w)`).FindAllStringSubmatch(line, -1) {
+			named = append(named, m[1])
+		}
+	}
+	if len(named) == 0 {
+		t.Error("sharedip.sh: no failure names a file")
+	}
+	for _, f := range named {
+		if !slices.ContainsFunc(strings.Fields(uploaded), func(p string) bool {
+			_, p, _ = strings.Cut(p, "/run/")
+			ok, _ := path.Match(p, f)
+			return ok
+		}) {
+			t.Errorf("a failure of sharedip.sh names %s, which is not uploaded", f)
+		}
 	}
 }
 
