@@ -430,17 +430,27 @@ func TestFormalRecord(t *testing.T) {
 	}
 }
 
-// Only M20's stop-relay is judged as a run whose relay was stopped.
+// Only M20's stop-relay is judged as a run whose relay was stopped, and
+// not when its relay was drained and no stop was observed.
 func TestFormalStopped(t *testing.T) {
-	for _, tc := range []struct{ caseID, variant, want, not string }{
-		{"M20", "stop-relay", "path-quarantined", "path-drained"},
-		{"M20", "port-block", "path-drained", "path-quarantined"},
-		{"M01", "", "path-drained", "path-quarantined"},
+	for _, tc := range []struct{ caseID, variant, end, want, not string }{
+		{"M20", "stop-relay", "UnplannedEnd", "path-quarantined", "path-drained"},
+		{"M20", "stop-relay", "PlannedEnd", "path-drained", "path-quarantined"},
+		{"M20", "port-block", "UnplannedEnd", "path-drained", "path-quarantined"},
+		{"M01", "", "UnplannedEnd", "path-drained", "path-quarantined"},
 	} {
 		dir, call := recordRun(t, "sha256:"+strings.Repeat("7", 64), "1(7) NOTICE: <script>: G2-READY\n")
 		r := readRun(t, call)
 		r.CaseID, r.Variant = tc.caseID, runjson.Variant(tc.variant)
 		if err := g0a.WriteRunJSON(call, r); err != nil {
+			t.Fatal(err)
+		}
+		epoch := filepath.Join(dir, "relayepoch.json")
+		b, err := os.ReadFile(epoch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(epoch, bytes.Replace(b, []byte("UnplannedEnd"), []byte(tc.end), 1), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		js, _, _ := judged(t)
@@ -451,8 +461,34 @@ func TestFormalStopped(t *testing.T) {
 			return slices.ContainsFunc(*js, func(j runjson.Judgment) bool { return string(j.ID) == id })
 		}
 		if !has(tc.want) || has(tc.not) {
-			t.Errorf("%s %s: judgments %+v; want %s, not %s", tc.caseID, tc.variant, *js, tc.want, tc.not)
+			t.Errorf("%s %s, %s: judgments %+v; want %s, not %s", tc.caseID, tc.variant, tc.end, *js, tc.want, tc.not)
 		}
+	}
+}
+
+func TestRelayStopped(t *testing.T) {
+	for _, tc := range []struct {
+		end  string
+		in   runjson.Injection
+		want bool
+	}{
+		{"PlannedEnd", runjson.Injection{Kind: "stop-relay", Observed: true}, true},
+		{"PlannedEnd", runjson.Injection{Kind: "stop-relay"}, false},
+		{"PlannedEnd", runjson.Injection{Kind: "port-block", Observed: true}, false},
+		{"", runjson.Injection{Kind: "stop-relay", Observed: true}, true},
+		{"", runjson.Injection{Kind: "stop-relay"}, false},
+		{"UnplannedEnd", runjson.Injection{Kind: "stop-relay"}, true},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "relayepoch.json"), []byte(`{"status": {"node": {"endReason": "`+tc.end+`"}}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := relayStopped(dir, runjson.Run{Injections: []runjson.Injection{tc.in}}); err != nil || got != tc.want {
+			t.Errorf("%s, %s observed %v: %v, %v; want %v", tc.end, tc.in.Kind, tc.in.Observed, got, err, tc.want)
+		}
+	}
+	if _, err := relayStopped(t.TempDir(), runjson.Run{}); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("without a RelayEpoch: %v, want %v", err, fs.ErrNotExist)
 	}
 }
 

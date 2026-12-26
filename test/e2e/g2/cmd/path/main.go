@@ -57,6 +57,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -275,7 +276,13 @@ func formal(dir, call string) (runjson.Run, error) {
 	}
 	judgments := g2.Judgments
 	if r.CaseID == "M20" && r.Variant == "stop-relay" {
-		judgments = g2.StoppedJudgments
+		stopped, err := relayStopped(dir, r)
+		if err != nil {
+			return runjson.Run{}, err
+		}
+		if stopped {
+			judgments = g2.StoppedJudgments
+		}
 	}
 	if c := g0b.Answered(r, g2.PathCall); c != g2.PathCall {
 		judgments = func(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
@@ -294,6 +301,17 @@ func formal(dir, call string) (runjson.Run, error) {
 		return runjson.Run{}, err
 	}
 	return judgeRun(call, o, js, append(files, kept...), rec)
+}
+
+// relayStopped reports whether the relay ended in the call of r, the run of
+// M20's stop-relay in dir: its stop was observed, or it ended and not as
+// planned. g2path.sh drains a relay that the run did not stop.
+func relayStopped(dir string, r runjson.Run) (bool, error) {
+	var re v1alpha1.RelayEpoch
+	err := g2.ReadJSON(dir, "relayepoch.json", &re)
+	return !slices.Contains([]string{"", "PlannedEnd"}, re.Status.Node.EndReason) || slices.ContainsFunc(r.Injections, func(in runjson.Injection) bool {
+		return in.Kind == "stop-relay" && in.Observed
+	}), err
 }
 
 // writeM02 writes M02's run of the call that r, a judged formal run, made
