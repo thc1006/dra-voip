@@ -188,4 +188,6 @@ adminGroup: kubeadm:cluster-admins
 # describes; helm install and helm upgrade stop at an existing class
 # without one, and the admission policy refuses such a class. A class
 # listed here passes both; list only one that selects no dra.voip device.
+# --set takes the names in braces and replaces the whole list, so name the
+# classes already in it too: --set 'uncheckedDeviceClasses={a,b}'.
 uncheckedDeviceClasses: []

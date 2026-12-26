@@ -200,5 +200,5 @@ func TestInstallChecksClasses(t *testing.T) {
 	if out, err := helm("rollback", "dra-voip", "1"); err != nil {
 		t.Errorf("rollback with class or: %v: %s", err, out)
 	}
-	untilDenied(t, e.Admin(), http.MethodPost, list, or, "a device class other than dra.voip")
+	untilDenied(t, e.Admin(), http.MethodPost, list, or, "or is listed in the chart's uncheckedDeviceClasses")
 }

@@ -36,7 +36,8 @@ spec:
         !x.matches('''{{ include "dra-voip.driverFirst" "dra[.]voip" }}'''))
       message: >-
         a device class other than dra.voip has a selector that starts with device.driver == and the
-        quoted name of another driver, and adds only && terms, as the README describes
+        quoted name of another driver, and adds only && terms, as the README describes, or is listed in
+        the chart's uncheckedDeviceClasses
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
