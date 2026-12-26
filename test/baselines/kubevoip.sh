@@ -130,7 +130,8 @@ kubevoip_flags() {
       ports: ($svc.spec.ports | length), ingress: $svc.status.loadBalancer.ingress},
     pod: {name: $pod.metadata.name, uid: $pod.metadata.uid, node: $pod.spec.nodeName, ip: $pod.status.podIP, hostIP: $pod.status.hostIP,
       hostNetwork: ($pod.spec.hostNetwork // false), image: ($pod.spec.containers[] | select(.name == "rtpengine") | .image)}
-  }' >"$out/kubevoip.json"
+  }' >"$out/kubevoip.json.tmp"
+  mv "$out/kubevoip.json.tmp" "$out/kubevoip.json"
 }
 
 # kubevoip_call DIR places the demo's call through replica 0 into DIR,
@@ -139,20 +140,29 @@ kubevoip_flags() {
 # two rtp legs of one UA: g0run fails the run, as the replica's first
 # packets to a UA come from the node's address, so that UA's legs run via
 # the node. kube-proxy's log, which says whether it could sync the
-# Services, goes to DIR-kube-proxy.log.
+# Services, goes to DIR-kube-proxy.log. The call is void if one of
+# these three files is missing or empty and no check failed.
 kubevoip_call() {
-  local rc=0 smoke=$1/smoke.txt legs='^failed rtp (ua-[ab] to relay-1|relay-1 to ua-[ab]): ' others uas
+  local rc=0 smoke=$1/smoke.txt log=$1-kube-proxy.log void='' legs='^failed rtp (ua-[ab] to relay-1|relay-1 to ua-[ab]): ' others uas
   # g0run refuses a DIR with files, and its smoke.txt would be the last run's.
   [[ ! -e $1 ]] || fail "$1 exists"
   kubevoip_flags
   (cd "$root" && go run ./test/media/cmd/g0run m01 -out "$1" -network "$name" -subnet "$subnet" "${flags[@]}") || rc=$?
-  "${kubectl[@]}" logs -n kube-system -l k8s-app=kube-proxy --prefix --tail=-1 >"$1-kube-proxy.log"
+  if "${kubectl[@]}" logs -n kube-system -l k8s-app=kube-proxy --prefix --tail=-1 >"$log.tmp" && [[ -s $log.tmp ]]; then
+    mv "$log.tmp" "$log"
+  else
+    void="kube-proxy's log is empty or could not be read"
+    echo "demo: $void" >&2
+  fi
+  [[ -s $smoke ]] || fail "void: g0run exited $rc and left no $smoke"
   others=$(grep '^failed ' "$smoke" | grep -Ev "$legs" || true)
   uas=$(grep -Eo "$legs" "$smoke" | grep -o 'ua-[ab]' | sort -u | wc -l || true)
-  if [[ ! -s $1/run.json ]] || ! grep -qx 'ok run' "$smoke" || ! grep -qx 'ok ua-a tone' "$smoke" || ! grep -qx 'ok ua-b tone' "$smoke" ||
+  if ! grep -qx 'ok run' "$smoke" || ! grep -qx 'ok ua-a tone' "$smoke" || ! grep -qx 'ok ua-b tone' "$smoke" ||
     [[ -n $others ]] || ((uas > 1)); then
     fail "g0run exited $rc and its checks failed beyond one UA's rtp legs; see $smoke"
   fi
+  [[ -s $1/run.json ]] || fail "void: g0run exited $rc and left no $1/run.json"
+  [[ -z $void ]] || fail "void: $void"
 }
 
 # A script that sources this file gets the functions above and no run.

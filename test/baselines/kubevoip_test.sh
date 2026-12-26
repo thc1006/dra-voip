@@ -30,7 +30,10 @@
 # FAKE_FAIL=tone has ua-b not hear ua-a and FAKE_FAIL=tone-a leaves out
 # ua-a's tone line. Each run fails ua-a's two rtp legs, as on kind;
 # FAKE_FAIL=direct also fails rtp no direct path and FAKE_FAIL=legs
-# ua-b's legs. Set VERBOSE=1 to print passing checks too.
+# ua-b's legs. FAKE_FAIL=smoke and FAKE_FAIL=runjson leave out that file of
+# g0run's and FAKE_FAIL=log fails the read of kube-proxy's log; with -empty
+# the file is empty, and runjson-tone and log-tone fail a tone too. Set
+# VERBOSE=1 to print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -93,16 +96,22 @@ while (($#)); do [[ $1 != -o ]] || echo "$m" >"$2"; shift; done'
 # Like g0run on KubeVoIP's relay, go fails the run whatever the tones.
 fake "$tmp/bin" go 'while (($#)); do [[ $1 != -out ]] || out=$2; shift; done
 mkdir -p "$out"
+[[ $FAKE_FAIL != *-tone ]] || tone=$FAKE_FAIL
 line() { if [[ $FAKE_FAIL == "$1" ]]; then echo "failed $2: x"; else echo "ok $2"; fi; }
 {
   printf "%s\n" "ok run" "failed rtp ua-a to relay-1: x" "failed rtp relay-1 to ua-a: x"
   [[ $FAKE_FAIL == tone-a ]] || echo "ok ua-a tone"
-  line tone "ua-b tone"
+  line "${tone:-tone}" "ua-b tone"
   line legs "rtp ua-b to relay-1"
   line legs "rtp relay-1 to ua-b"
   line direct "rtp no direct path"
 } >"$out/smoke.txt"
-[[ $FAKE_FAIL == runjson ]] || echo "{}" >"$out/run.json"
+[[ $FAKE_FAIL == runjson* ]] || echo "{}" >"$out/run.json"
+case $FAKE_FAIL in
+  runjson-empty) : >"$out/run.json" ;;
+  smoke) rm "$out/smoke.txt" ;;
+  smoke-empty) : >"$out/smoke.txt" ;;
+esac
 exit 1'
 fake "$tmp/bin" git 'echo c1'
 fake "$tmp/bin" sleep ''
@@ -132,6 +141,9 @@ case "$3 $6" in
       gone) echo "{\"items\": [$gone, $pod]}" ;;
       *) echo "{\"items\": [$pod]}" ;;
     esac ;;
+  "logs -l")
+    [[ $FAKE_FAIL == log-empty ]] || echo "I1225 kube-proxy"
+    [[ $FAKE_FAIL != log && $FAKE_FAIL != log-tone ]] || exit 1 ;;
 esac'
 
 run() {
@@ -221,8 +233,25 @@ FAKE_FAIL=direct run
 check "kubevoip fails on a failed check other than one UA's legs" test "$rc" -ne 0
 FAKE_FAIL=legs run
 check "kubevoip fails when the legs of both UAs failed" test "$rc" -ne 0
-FAKE_FAIL=runjson run
-check "kubevoip fails when g0run wrote no run.json" test "$rc" -ne 0
+check "kubevoip does not call a failed check void" test "$(grep -c void "$tmp/err")" -eq 0
+# Lost files are void, not a failed call; both exit with 1.
+for f in smoke:smoke.txt smoke-empty:smoke.txt runjson:run.json runjson-empty:run.json; do
+  FAKE_FAIL=${f%:*} run
+  check "kubevoip exits with 1 for ${f%:*}" test "$rc" -eq 1
+  check "kubevoip says that ${f%:*} is void" grep -qxF "demo: void: g0run exited 1 and left no $tmp/out/call/${f#*:}" "$tmp/err"
+done
+for f in log log-empty; do
+  FAKE_FAIL=$f run
+  check "kubevoip exits with 1 for $f" test "$rc" -eq 1
+  check "kubevoip says that $f is void" grep -qxF "demo: void: kube-proxy's log is empty or could not be read" "$tmp/err"
+  check "kubevoip keeps no kube-proxy log for $f" test ! -e "$tmp/out/call-kube-proxy.log"
+done
+for f in runjson-tone log-tone; do
+  FAKE_FAIL=$f run
+  check "kubevoip exits with 1 for $f" test "$rc" -eq 1
+  check "kubevoip reports the failed call for $f" grep -qF "checks failed beyond one UA's rtp legs" "$tmp/err"
+  check "kubevoip does not call $f void" test "$(grep -c 'demo: void' "$tmp/err")" -eq 0
+done
 
 CONTAINER_RUNTIME=docker run
 check "kubevoip on docker takes its pool from docker's network" grep -qx -- '  - 172.18.0.240-172.18.0.247' "$tmp/out/upstream/l2.yaml"
