@@ -45,7 +45,9 @@ const coolingLimit = time.Minute
 // read, or still Cooling after coolingLimit, and voids it otherwise. One
 // that the record quarantines fails it if the record or the slice then
 // shows it Available or in use, whatever the injection did, and holds only
-// if the slice last showed it Quarantined.
+// if the slice last showed it Quarantined. A log of dra-voip-node that was
+// not read whole voids the run, unless what it still shows or the other
+// files fail it.
 func F04(dir string) ([]g1.Observation, error) {
 	var claim resourceapi.ResourceClaim
 	var quarantines v1alpha1.BlockQuarantineList
@@ -92,9 +94,8 @@ func F04(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	if c.Record, err = g1.ReadEvents(bytes.NewReader(log)); err != nil {
-		return nil, err
-	}
+	var cut error
+	c.Record, cut = g1.ReadEvents(bytes.NewReader(log))
 	var state string
 	var from, to, record int64
 	b, _ := os.ReadFile(filepath.Join(dir, "last-state.txt"))
@@ -119,10 +120,23 @@ func F04(dir string) ([]g1.Observation, error) {
 		o = g1.NewObservation(o.Kind, nil, []string{fmt.Sprintf("the record leaves %s Cooling since %s, and the slice did not show it Available or in use before the record's read at %q, nor Cooling %s later: last state %q",
 			c.Block, h.cooling.UTC(), strings.TrimSpace(string(read)), coolingLimit, last)})
 	}
+	// A block cools for coolingLimit/2. One that the slice offers after an
+	// injection this early was let out in spite of it, or before its time.
+	early := offered && c.Sent.Before(h.cooling.Add(coolingLimit/2))
+	if cut != nil && o.Result == "fail" && !h.left && !early && (state != "Cooling" || from <= ns) {
+		o = g1.NewObservation(o.Kind, nil, []string{fmt.Sprintf("neither the record nor the slice shows that %s was still Cooling at the injection: last state %q", c.Block, last)})
+	}
+	if cut != nil {
+		voids = append(voids, "dra-voip-node's log was not read whole: "+cut.Error())
+	}
 	if len(fails)+len(voids) > 0 {
-		reasons := o.Reasons
-		o = g1.NewObservation(o.Kind, fails, voids)
-		o.Reasons = append(o.Reasons, reasons...)
+		more := g1.NewObservation(o.Kind, fails, voids)
+		if o.Result == "fail" {
+			o.Reasons = append(o.Reasons, more.Reasons...)
+		} else {
+			more.Reasons = append(more.Reasons, o.Reasons...)
+			o = more
+		}
 	}
 	return []g1.Observation{o}, nil
 }
