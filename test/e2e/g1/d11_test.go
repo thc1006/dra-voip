@@ -148,6 +148,10 @@ func TestRebuildBeforeRegister(t *testing.T) {
 		{"the socket made before the spec", func(r *Reset) { r.Observer[5].Data, r.Observer[7].Data = r.Observer[7].Data, r.Observer[5].Data }, "fail"},
 		{"the spec never written back", func(r *Reset) { unwritten(r, true) }, "fail"},
 		{"the spec written back, the observer did not see it", func(r *Reset) { unwritten(r, false) }, "void"},
+		{"the spec's write lost in a gap, the observer did not see it", func(r *Reset) {
+			unwritten(r, false)
+			r.Node = slices.Delete(r.Node, 1, 4)
+		}, "void"},
 		{"the spec kept and read back", func(r *Reset) {
 			unwritten(r, false)
 			r.Node[1].Data = []byte(`{"path":"other"}`)
@@ -180,6 +184,12 @@ func TestRebuildBeforeRegister(t *testing.T) {
 			r.Node[1].Kind, r.Node[3].Kind = "differs", "differs"
 			delete(r.Files, d11Spec)
 		}, "fail"},
+		{"the spec only differs, its hash before the reset not read, a start the log lacks", func(r *Reset) {
+			unwritten(r, false)
+			r.Node[1].Kind, r.Node[3].Kind = "differs", "differs"
+			delete(r.Files, d11Spec)
+			r.Journal += started(53)
+		}, "void"},
 		{"the observer ready late", func(r *Reset) { r.Observer = stamp(r.Observer, 1000) }, "void"},
 		{"no ready line", func(r *Reset) { r.Observer[3].Kind = "watch" }, "void"},
 		{"an overflow", func(r *Reset) { r.Observer[4].Data = []byte(`{"mask":["IN_Q_OVERFLOW"]}`) }, "void"},
@@ -206,7 +216,33 @@ func TestRebuildBeforeRegister(t *testing.T) {
 			r.Observer[9].Data = []byte(`{"dir":"/var/run/cdi","name":"dra.voip-claim-c1.json","mask":["IN_DELETE"]}`)
 		}, "fail"},
 		{"restarted, a gap in the second process", func(r *Reset) { restarted(r); r.Node = slices.Delete(r.Node, 9, 10) }, "void"},
+		{"restarted, the head of the first record lost, the observer ready after it", func(r *Reset) {
+			restarted(r)
+			r.Node = r.Node[2:]
+			r.Observer[3].Boottime = 1015
+			r.Observer = slices.Delete(r.Observer, 4, 6)
+			for i := range r.Observer {
+				r.Observer[i].Seq = uint64(i + 1)
+			}
+		}, "void"},
 		{"restarted before registering", func(r *Reset) { restarted(r); r.Node = slices.Delete(r.Node, 6, 7) }, "void"},
+		{"register first, then a gap", func(r *Reset) { registerFirst(r); r.Node = slices.Delete(r.Node, 3, 4) }, "fail"},
+		{"a gap before register first", func(r *Reset) { registerFirst(r); r.Node = r.Node[1:] }, "void"},
+		{"register first, then a process without a register event", func(r *Reset) {
+			restarted(r)
+			r.Node[1], r.Node[6] = r.Node[6], r.Node[1]
+			r.Node[1].Seq, r.Node[6].Seq = 2, 7
+			r.Node = r.Node[:13]
+		}, "fail"},
+		{"register first, then a gap in the second process", func(r *Reset) {
+			restarted(r)
+			registerFirst(r)
+			r.Node = slices.Delete(r.Node, 9, 10)
+		}, "fail"},
+		{"a gap after registering", func(r *Reset) {
+			r.Node = append(r.Node, stamp(record("prepare", `{}`), 2000)...)
+			r.Node[7].Seq = 9
+		}, "void"},
 		{"register first, the observer ready late", func(r *Reset) { registerFirst(r); r.Observer = stamp(r.Observer, 1000) }, "fail"},
 		{"register first, an overflow", func(r *Reset) {
 			registerFirst(r)
@@ -216,7 +252,7 @@ func TestRebuildBeforeRegister(t *testing.T) {
 			registerFirst(r)
 			r.Observer[4].Data = []byte(`{"mask":["IN_Q_OVERFLOW"]}`)
 			r.Node = slices.Delete(r.Node, 3, 4)
-		}, "void"},
+		}, "fail"},
 		{"the socket first after an overflow", func(r *Reset) {
 			r.Observer[4].Data = []byte(`{"mask":["IN_Q_OVERFLOW"]}`)
 			r.Observer[5].Data, r.Observer[7].Data = r.Observer[7].Data, r.Observer[5].Data

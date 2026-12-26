@@ -66,9 +66,9 @@ type Reset struct {
 // numbers, or one that ends before the register event without a gap, is
 // void, and so are records without one process for each start of
 // dra-voip-node's container in kubelet's journal, and an observer that
-// was not ready first, lost a watch or events, or restarted. When every
-// process's record is whole, one that shows the wrong order fails,
-// whatever the journal and the observer show.
+// was not ready first, lost a watch or events, or restarted. A process
+// whose record is whole up to its register event and shows the wrong order
+// fails, whatever the other records show.
 func RebuildBeforeRegister(r Reset) Observation {
 	c := check{kind: "d11-rebuild-before-register"}
 	if r.UID == "" {
@@ -91,37 +91,41 @@ func RebuildBeforeRegister(r Reset) Observation {
 		c.voidf("observation-requirement", "dra-voip-node's log holds the records of %d processes in boot %s, and kubelet's journal shows %d starts of its container",
 			len(procs), r.Boots[1], len(starts))
 	}
-	registers := make([]int, len(procs))
 	for n, node := range procs {
-		for i, e := range node {
-			if e.Seq != uint64(i+1) {
-				c.voidf("observation-requirement", "event %d of dra-voip-node's process %d in boot %s is missing", i+1, n+1, r.Boots[1])
-				return c.done()
-			}
+		whole := 0
+		for whole < len(node) && node[whole].Seq == uint64(whole+1) {
+			whole++
 		}
-		registers[n] = slices.IndexFunc(node, func(e events.Event) bool { return e.Kind == "register" })
-		if registers[n] < 0 {
+		register := slices.IndexFunc(node[:whole], func(e events.Event) bool { return e.Kind == "register" })
+		switch {
+		case whole < len(node):
+			c.voidf("observation-requirement", "event %d of dra-voip-node's process %d in boot %s is missing", whole+1, n+1, r.Boots[1])
+		case register < 0:
 			c.voidf("observation-requirement", "dra-voip-node's process %d in boot %s ends at event %d, before the register event", n+1, r.Boots[1], len(node))
-			return c.done()
+		}
+		if register < 0 {
+			continue
+		}
+		for _, p := range slices.Sorted(maps.Keys(r.Files)) {
+			if !rebuilt(node[:register], p) {
+				c.fail("dra-voip-node's process %d started to register in event %d before %s was written back, its directory synced and the file read back",
+					n+1, node[register].Seq, p)
+			}
 		}
 	}
 	spec := files.CDIFileName(r.UID)
-	had := slices.ContainsFunc(slices.Concat(procs...), func(e events.Event) bool {
+	// A record that is not whole may lack the rename.
+	had := len(c.void) > 0 || slices.ContainsFunc(slices.Concat(procs...), func(e events.Event) bool {
 		var d struct{ Path string }
 		return (e.Kind == "rename" || e.Kind == "read-back") && json.Unmarshal(e.Data, &d) == nil && d.Path == path.Join(files.CDIDir, spec)
 	})
-	// dra-voip-node's own record is judged whatever the observer saw.
-	watched(&c, inBoot(r.Observer, r.Boots[1]), procs[0][0].Boottime, spec, had, len(procs))
+	// dra-voip-node's own record is judged whatever the observer saw. Without
+	// its first event, whether the observer was ready before it is not known.
+	if procs[0][0].Seq == 1 {
+		watched(&c, inBoot(r.Observer, r.Boots[1]), procs[0][0].Boottime, spec, had, len(procs))
+	}
 	if len(r.Files) != 2 {
 		c.voidf("observation-requirement", "the hashes of %d files, not of the CDI spec and endpoint.json", len(r.Files))
-	}
-	for n, node := range procs {
-		for _, p := range slices.Sorted(maps.Keys(r.Files)) {
-			if !rebuilt(node[:registers[n]], p) {
-				c.fail("dra-voip-node's process %d started to register in event %d before %s was written back, its directory synced and the file read back",
-					n+1, node[registers[n]].Seq, p)
-			}
-		}
 	}
 	return c.done()
 }
@@ -149,8 +153,8 @@ func byProcess(record []events.Event) [][]events.Event {
 // the registrar socket made once for each of the n processes, each time
 // with spec renamed into the CDI directory and not removed since. A
 // rename it did not see voids c if dra-voip-node recorded one, or that it
-// kept and read back the spec (had), and fails it if not. It voids or
-// fails c, never both.
+// kept and read back the spec, or may have (had), and fails it if not. It
+// voids or fails c, never both.
 func watched(c *check, record []events.Event, first int64, spec string, had bool, n int) {
 	var ready, specIn, removed, early, earlyRemoved uint64
 	var sockets int
