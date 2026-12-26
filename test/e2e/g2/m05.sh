@@ -54,7 +54,9 @@ place() {
   done
   bg "$out/bin/sipcase" kind -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -sipua "$out/bin/sipua" -out "$d" \
     "${scripts[@]}" -a-ua "$3" -b-ua "$4" -limit 10m >"$d.log" 2>&1
+  placed[$1-$2]=$!
 }
+declare -A placed=()
 
 # fire DIR NAME creates the trigger file m05-NAME that the scripts placed
 # in OUT_DIR/DIR wait for. The directory is sipcase's, which refuses one
@@ -108,6 +110,64 @@ calls_up() {
   mark action 4
 }
 
+# on_r ID: an offer of Call-ID ID reached R's gate.
+on_r() { grep -F "$1" "$out/gate-live.txt" | grep -q '7:command5:offer'; }
+
+# round_at prints when, in ns, dra-voip-node on R's node ran the round that
+# moved relay-1's block to Draining. Its rounds are 5 s apart.
+round_at() {
+  node_log "$worker" --all-containers | sed -n 's/^dravoip-event //p' |
+    jq -se 'map(select(.kind == "block-state" and .data.to == "Draining") | .realtime) | last' ||
+    fail "dra-voip-node on $worker logged no block that went to Draining"
+}
+
+# to_round ROUND sleeps until 1 s after a round, or not at all up to 0.5 s
+# later. The hold of c3's offer sets off R's drain, which took 2 to 3.3 s
+# to reach the API in two runs, and reaches R in the next round. Kamailio
+# gives up on the offer after 5 s, and from here that round comes after 4.
+to_round() {
+  local w=$((($1 + 1000000000 - $(date +%s%N)) % 5000000000))
+  ((w >= 0)) || w=$((w + 5000000000))
+  ((w >= 4500000000)) || sleep "$((w / 1000000000)).$(printf %09d $((w % 1000000000)))"
+}
+
+# c3_lands runs step 5: once RTPengine in R answered c5's delete, c3 is
+# placed until its offer reaches R, at most 4 times. A UA pair takes
+# seconds to start, so tries alternate between two: the first try's is up
+# since step 1, and later ones start as soon as a pair is free, the
+# second's once c5 ended. A try that the UA saw end elsewhere is stopped.
+# A planned drain needs to_round once the caller is up, which is when
+# sipua makes its steps.jsonl.
+c3_lands() {
+  local i caller id='' round=''
+  [[ $GATEFAULT_VARIANT == sigterm ]] || round=$(round_at)
+  await 30 "RTPengine's reply to c5's delete" grep -qF "[$(call_id c5-1)]: [control] Replying to 'delete'" "$out/relay-R.log"
+  mark trigger 5
+  wait "${placed[c5-1]}" || true
+  place c3 2 ua-e ua-f
+  for i in {1..4}; do
+    caller=ua-g
+    ((i % 2)) || caller=ua-e
+    if [[ -n $round ]]; then
+      until [[ -e $out/c3-$i/$caller/out/steps.jsonl ]] || ! kill -0 "${placed[c3-$i]}" 2>/dev/null; do sleep 0.1; done
+      to_round "$round"
+    fi
+    fire "c3-$i" c3-invite
+    ((i > 1)) || mark action 5
+    id=$(call_id "c3-$i")
+    until on_r "$id" || [[ -s $out/c3-$i/$caller/out/steps.jsonl ]] || ! kill -0 "${placed[c3-$i]}" 2>/dev/null; do sleep 0.2; done
+    on_r "$id" && break
+    stop "${placed[c3-$i]}"
+    wait "${placed[c3-$i]}" || true
+    case $i in
+    1) place c3 3 ua-g ua-h ;;
+    2) place c3 4 ua-e ua-f ;;
+    esac
+  done
+  on_r "$id" || fail "c3 did not land on R in 4 tries"
+  echo "$id" >"$out/c3-call-id"
+}
+
 # A test that sources this file gets the functions and no run.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
@@ -119,4 +179,11 @@ r_files
 [[ $arm == 0 ]] || r_arm
 step "M05 steps 1 to 4: c1, c2 and c5 on R, then relay-2"
 calls_up
+if [[ -s $out/faults.json ]]; then
+  start_helper "" drain "$(r_log)"
+else
+  : >"$out/hold.log"
+fi
+step "M05 steps 5 to 7: c3 on R"
+c3_lands
 step "done"
