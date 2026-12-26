@@ -164,6 +164,8 @@ func TestKilledProcess(t *testing.T) {
 	}{
 		{"DelOrder, prepared after", DelOrder(after(record(round()[:22]...), "prepare-result", prepared), "b0", "c3"), "void"},
 		{"DelOrder, prepared before", DelOrder(after(early), "b0", "c3"), "fail"},
+		{"DelOrder, killed before the block left Available", DelOrder(after(record("publish-resources", noTaint), round()[6:]...), "b0", "c3"), "void"},
+		{"DelOrder, killed again before the block was Available", DelOrder(after(after(nil, round()[12:22]...), round()[24:]...), "b0", "c3"), "void"},
 		{"RejectUntilAvailable, prepared after", RejectUntilAvailable(f), "void"},
 		{"StaleHolder, prepared after", StaleHolder(after(record("prepare-result", refused), "prepare-result", prepared), "b0", "c1", "c3", 1), "void"},
 		{"StaleHolder, prepared before", StaleHolder(after(record("prepare-result", prepared)), "b0", "c1", "c3", 1), "fail"},
