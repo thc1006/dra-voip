@@ -996,6 +996,28 @@ func TestEpochGateBlockedWrite(t *testing.T) {
 	})
 }
 
+// On a loaded host a request's timer can have fired but not answered yet
+// when the drain ends. The gate then answers as the timer would.
+func TestEpochGateLateTimer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gateSide, backend := net.Pipe()
+		t.Cleanup(func() { _ = backend.Close() })
+		eg := testEpochGate(t, gateSide)
+		eg.deadline = ngDeadline
+		var sent []any
+		fired := make(chan struct{})
+		req := &ngRequest{v: testOffer, send: func(v any) { sent = append(sent, v) },
+			timer: time.AfterFunc(0, func() { close(fired) })}
+		<-fired
+		if err := eg.handle(req); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("the gate went on with %v, want %v", err, os.ErrDeadlineExceeded)
+		}
+		if want := []any{lateUnknown}; !reflect.DeepEqual(sent, want) {
+			t.Errorf("Kamailio got %v, want %v", sent, want)
+		}
+	})
+}
+
 // A request that may change RTPengine's state is in the journal before
 // RTPengine gets it, and its reply after; a query is not in it.
 func TestEpochGateJournal(t *testing.T) {
