@@ -50,6 +50,7 @@ type SetAuthorities interface {
 // *kube.RelayEpochs is one.
 type RelayEpochs interface {
 	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.RelayEpochList, error)
+	UpdateStatus(ctx context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error)
 }
 
 // EndpointOwnerships is what the executor uses of the EndpointOwnership

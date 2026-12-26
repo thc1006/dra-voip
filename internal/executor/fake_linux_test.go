@@ -235,6 +235,7 @@ type fakeAPI struct {
 	termGets int
 	setLists int
 	lists    int
+	answers  int
 	warnings []string
 	messages []string
 	warnErr  error
@@ -335,6 +336,17 @@ func (f fakeEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEp
 		return nil, f.listErr
 	}
 	return &v1alpha1.RelayEpochList{Items: slices.Clone(f.epochs)}, nil
+}
+
+func (f fakeEpochs) UpdateStatus(_ context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error) {
+	for i := range f.epochs {
+		if f.epochs[i].Name == re.Name {
+			f.epochs[i].Status = re.Status
+			f.answers++
+			return re, nil
+		}
+	}
+	return nil, fmt.Errorf("no RelayEpoch %s", re.Name)
 }
 
 type fakeEOs struct{ *fakeAPI }

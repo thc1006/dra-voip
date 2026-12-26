@@ -113,11 +113,20 @@ func (l authorities) UpdateStatus(_ context.Context, sa *v1alpha1.SetAuthority) 
 	return sa, nil
 }
 
-// relayEpochs is a RelayEpoch API that lists what it holds.
+// relayEpochs is a RelayEpoch API.
 type relayEpochs []v1alpha1.RelayEpoch
 
 func (l relayEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
 	return &v1alpha1.RelayEpochList{Items: slices.Clone(l)}, nil
+}
+
+func (l relayEpochs) UpdateStatus(_ context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error) {
+	for i := range l {
+		if l[i].Name == re.Name {
+			l[i].Status = re.Status
+		}
+	}
+	return re, nil
 }
 
 // registrable returns a Registrable RelayEpoch of each of sas.
