@@ -256,6 +256,10 @@ func TestF02LabCut(t *testing.T) {
 	if !labfake.InOrder(calls, want) || strings.Count(calls, "g0run faults") != 1 || !faults.MatchString(calls) || strings.Contains(calls, endRelayA) {
 		t.Errorf("f02lab.sh's calls are not %q in order with one g0run faults under the lab lock and no %q:\n%s", want, endRelayA, calls)
 	}
+	// The fake lists relay-a in the second read of the serial log.
+	if before, _, _ := strings.Cut(calls, "g0run faults"); strings.Count(before, serialLog) != 2 {
+		t.Errorf("f02lab.sh made the cut before a heartbeat listed relay-a:\n%s", calls)
+	}
 	if n := strings.Count(calls, "get -n voip-ns1 pod relay-n --ignore-not-found -o name --request-timeout=30s\n"); n != 1 {
 		t.Errorf("f02lab.sh looked for relay-n's Pod %d times after deleting it, want 1", n)
 	}

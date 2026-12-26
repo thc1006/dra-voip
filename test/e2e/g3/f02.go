@@ -480,6 +480,17 @@ func (c Cut) alive(t time.Time) (last time.Time, after bool) {
 	return last, after
 }
 
+// endedBefore returns the last heartbeat before t that lists a voip-relay,
+// or a zero time.
+func (c Cut) endedBefore(t time.Time) time.Time {
+	for _, b := range slices.Backward(c.Beats) {
+		if b.At.Before(t) && len(b.Relays) > 0 {
+			return b.At
+		}
+	}
+	return time.Time{}
+}
+
 // unlisted says why the heartbeats do not show how long relay-a ran after
 // t, or "" if they do: one before t and one from t on list it, from the
 // last before t until the first after its end they came at most 10 s
@@ -623,15 +634,19 @@ func (c Cut) whole(t time.Time) (until time.Time, lost string) {
 // window returns the span of the cut and when the block was freed, a zero
 // time when it was not, and why they cannot be told. When the record lacks
 // events before the block was freed, the window ends where they begin, or
-// at the last heartbeat that listed relay-a if that came later.
+// at the last heartbeat that listed relay-a if that came later. When none
+// from the cut on lists relay-a, a block freed before the cut, after the
+// last one that does, has no window.
 func (c Cut) window() (start, release, end time.Time, voids []string) {
 	start, release, voids = span(c.Injections)
 	if why := c.unlisted(start); why != "" {
 		voids = append(voids, why)
 	}
 	from := start
-	if last, _ := c.alive(start); last.After(from) {
+	if last, after := c.alive(start); after {
 		from = last
+	} else if at := c.endedBefore(start); !at.IsZero() {
+		from = at
 	}
 	end = c.freed(from)
 	if until, lost := c.whole(from); lost != "" && (end.IsZero() || end.After(until)) {
