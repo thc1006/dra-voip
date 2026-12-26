@@ -312,6 +312,10 @@ func TestNG01Checks(t *testing.T) {
 			r.CaptureHealth[1].Drops.OK = false
 			*b = append(*b, segment{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"})
 		}, "holds holds holds fail", 1, nil},
+		{"the pick's capture without tcpdump's counts", func(r *runjson.Run, _, _ *[]segment) { r.Captures[0].Stderr = "-" }, "void void void void", 1, nil},
+		{"a frame lost at the end on the other node", func(r *runjson.Run, _, _ *[]segment) {
+			r.Captures[1].Stderr = m15Run(runjson.Verdict{}, 2).Captures[0].Stderr
+		}, "holds holds holds void", 1, nil},
 		{"no pcap file listed", func(r *runjson.Run, _, _ *[]segment) { r.Files = r.Files[1:] }, "void void void void", 0, nil},
 		{"the pick's file cut inside a record", func(*runjson.Run, *[]segment, *[]segment) {}, "void void void void", 0, func(dir string) {
 			name := filepath.Join(dir, "capture/relay-worker-a.pcap")
@@ -359,6 +363,7 @@ func TestNG01Checks(t *testing.T) {
 			a, b := forwardedSegments(t), []segment{{data: "x"}}
 			tc.change(&r, &a, &b)
 			dir := ng01Dir(t, a, b, tc.name != "no topology")
+			countFrames(t, &r, dir)
 			if tc.files != nil {
 				tc.files(dir)
 			}
@@ -428,6 +433,22 @@ func ng01Dir(t *testing.T, a, b []segment, topo bool) string {
 	return dir
 }
 
+// countFrames gives the relays' captures of r, whose files are in dir, the
+// counts of a tcpdump that lost nothing, unless they have some.
+func countFrames(t *testing.T, r *runjson.Run, dir string) {
+	t.Helper()
+	for i, cp := range r.Captures {
+		if cp.Stderr != "" || !strings.HasPrefix(string(cp.ID), "relay-") {
+			continue
+		}
+		_, st, err := capture.ReadUDP(filepath.Join(dir, "capture", string(cp.ID)+".pcap"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Captures[i].Stderr = m15Run(runjson.Verdict{}, st.Frames).Captures[0].Stderr
+	}
+}
+
 func TestNG01(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -450,6 +471,7 @@ func TestNG01(t *testing.T) {
 			}
 			call := ng01Dir(t, a, tc.b, true)
 			r, eos := ng01Run()
+			countFrames(t, &r, call)
 			if strings.HasSuffix(tc.name, "drops on the bridge") {
 				r.CaptureHealth[2].Drops.OK = false
 			}

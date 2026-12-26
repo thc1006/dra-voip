@@ -196,6 +196,21 @@ type backend struct {
 	err  error
 }
 
+// allCaptured returns an error unless tcpdump, which printed stderr, lost
+// no packet and captured as many frames as file holds. The capture is on
+// lo, where tcpdump's filter gets each packet twice.
+func allCaptured(file, stderr string) error {
+	captured, err := g0a.TcpdumpLoopbackStats(stderr)
+	if err != nil {
+		return err
+	}
+	_, st, err := capture.ReadUDP(file)
+	if err == nil && st.Frames != captured {
+		err = fmt.Errorf("tcpdump captured %d frames, the file holds %d", captured, st.Frames)
+	}
+	return err
+}
+
 // backends returns the backend captures of r, the formal run in call, by
 // node: the captures whose health expects ng-backend.
 func backends(call string, r runjson.Run) map[string]backend {
@@ -210,13 +225,14 @@ func backends(call string, r runjson.Run) map[string]backend {
 		if j < 0 {
 			b.err = fmt.Errorf("capture %s has no pcap file", cp.ID)
 		} else {
-			segs, cut, err := capture.ReadTCP(filepath.Join(call, string(r.Files[j].Path)))
+			file := filepath.Join(call, string(r.Files[j].Path))
+			segs, cut, err := capture.ReadTCP(file)
 			if err == nil && cut {
 				err = errors.New("the file is cut inside a record")
 			}
 			var serr error
 			b.dirs, serr = ngstream.Split(segs, ngstream.GateCookie)
-			err = cmp.Or(err, serr)
+			err = cmp.Or(err, serr, allCaptured(file, string(cp.Stderr)))
 			if i := slices.IndexFunc(b.dirs, func(d ngstream.Direction) bool { return d.Cut > 0 }); err == nil && i >= 0 {
 				err = fmt.Errorf("it ends %d bytes inside a message from %v to %v", b.dirs[i].Cut, b.dirs[i].Src, b.dirs[i].Dst)
 			}
