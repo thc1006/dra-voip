@@ -78,10 +78,21 @@ type ngRequest struct {
 	cookie string
 	v      any
 	send   func(any) // sends Kamailio its first reply only
-	at     time.Time // when the gate read it
 	timer  *time.Timer
 	taken  atomic.Bool // by the gate to send it, or by the timer
 	quiet  bool        // a rollback: Kamailio gets no error at its deadline
+}
+
+// newRequest returns the request v, read now under cookie, with its deadline
+// if it has one (deadline > 0).
+func newRequest(cookie string, v any, send func(any), deadline time.Duration) *ngRequest {
+	d, _ := v.(dict)
+	var once sync.Once
+	req := &ngRequest{cookie: cookie, v: v, send: func(v any) { once.Do(func() { send(v) }) }, quiet: get(d, "dra-op") != nil}
+	if deadline > 0 {
+		req.timer = time.AfterFunc(deadline, func() { req.expire(deadline) })
+	}
+	return req
 }
 
 // take reports whether the gate may send req: false once its deadline has
@@ -178,13 +189,7 @@ func readRequests(udp *net.UDPConn, log *slog.Logger, deadline time.Duration, re
 			if err := fault.PointCall(fault.GateRequestRead, value(d, "command"), value(d, "call-id")); err != nil {
 				return err
 			}
-			var once sync.Once
-			first := reply // reply itself becomes r.reply below
-			send := func(v any) { once.Do(func() { first(v) }) }
-			r := &ngRequest{cookie: cookie, v: v, send: send, at: time.Now(), quiet: get(d, "dra-op") != nil}
-			if deadline > 0 {
-				r.timer = time.AfterFunc(deadline, func() { r.expire(deadline) })
-			}
+			r := newRequest(cookie, v, reply, deadline)
 			select {
 			case reqs <- r:
 				continue

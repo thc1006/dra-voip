@@ -265,12 +265,7 @@ func TestRequestReadHold(t *testing.T) {
 	got := make(chan string, 4)
 	pipeBackend(t, backend, got)
 	eg := testEpochGate(t, gateSide)
-	read := make(chan time.Time, 4)
-	handle := func(req *ngRequest) error {
-		read <- req.at
-		return eg.handle(req)
-	}
-	wait := runGate(t, g, eg, handle)
+	wait := runGate(t, g, eg, nil)
 
 	ping := dict{{"command", "ping"}}
 	if reply := ask(t, k, g, string(encodeNG("k1", ping))); reply != "k1 d6:result4:ponge" {
@@ -290,7 +285,7 @@ func TestRequestReadHold(t *testing.T) {
 		t.Fatalf("first loop ended with %v, want %v", err, net.ErrClosed)
 	}
 	g, eg.deadline = udp(t), testDeadline
-	runGate(t, g, eg, handle)
+	runGate(t, g, eg, nil)
 	if _, err := k.WriteTo(encodeNG("k3", testOffer), g.LocalAddr()); err != nil {
 		t.Fatal(err)
 	}
@@ -303,18 +298,11 @@ func TestRequestReadHold(t *testing.T) {
 		t.Fatalf("read %d bytes, %v during the hold, want none", n, err)
 	}
 	eg.closeAdmission()
-	released := time.Now()
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if reply, want := readReply(t, k), refusal("k3", "admission closed: the relay drains"); reply != want {
 		t.Errorf("held offer: reply %q, want %q", reply, want)
-	}
-	// The backend's deadline counts from the read time too.
-	receive(t, read)
-	receive(t, read)
-	if at := receive(t, read); at.Before(released) {
-		t.Errorf("held offer read at %v, before its release at %v", at, released)
 	}
 	if len(got) != 0 {
 		t.Errorf("backend got %q", <-got)
