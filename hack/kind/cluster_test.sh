@@ -198,10 +198,12 @@ cat >"$tmp/bin/sleep" <<EOF
 if [[ -n \${FAKE_PULLS:-} ]]; then echo "\$*" >>"\$FAKE_LOG/sleep" && exit 0; fi
 exec $(command -v sleep) "\$@"
 EOF
+# With --foreground, timeout kills only the program it started, as that of
+# uutils 0.10.0 always does with -s KILL.
 cat >"$tmp/bin/timeout" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_LOG/timeout"
-if [[ $1 == -s ]]; then exec REAL -s "$2" "${FAKE_LOGS_WAIT:-$3}" "${@:4}"; fi
+if [[ $1 == -s ]]; then exec REAL --foreground -s "$2" "${FAKE_LOGS_WAIT:-$3}" "${@:4}"; fi
 "${@:2}"
 EOF
 sed -i "s|REAL|$(command -v timeout)|" "$tmp/bin/timeout"
