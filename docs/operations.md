@@ -601,6 +601,19 @@ starts with `the local record is lost`,
 otherwise only an administrator's recovery request ends them. The ControlTerm is the
 chart's `kamailio.controlTerm`, `kamailio-0` by default.
 
+After a restart of Kamailio in the first case, restart voip-controller too, as in step 2:
+the executor waits for a higher term, and voip-controller raises the term only when it
+becomes leader. The sets are back once the admission is `Open` and each SetAuthority with
+a `spec.claimUID` shows the ControlTerm's `spec.term` and `Matched` in its status. Until
+then the members of all sets can be disabled: a re-INVITE of a running call to such a
+member gets 500, and a BYE sends the relay nothing. To leave the members as they are, use
+the recovery request instead. *Not yet run from this guide.*
+
+```
+kubectl get controlterm kamailio-0 -o jsonpath='{.spec.term} {.status.admission}{"\n"}'
+kubectl get setauthorities -o jsonpath='{range .items[*]}{.metadata.name} {.status.term} {.status.readBack} {.spec.claimUID}{"\n"}{end}'
+```
+
 1. Write the request in `spec.recovery`, with the ControlTerm's UID, the term it has now
    and a nonce not used before. The executor refuses a request with another UID.
    *Followed on kind with `kamailio`, for a lost record.*
