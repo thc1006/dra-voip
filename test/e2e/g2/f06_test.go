@@ -89,6 +89,12 @@ func TestExec(t *testing.T) {
 			e.Samples = append(e.Samples, Process{50, 5001, "rtpengine"})
 		}, "holds", "holds", "fail"},
 		{"killed process gone, record cut, not Quarantined", func(e *Exec) { planned(e); e.Record, e.Cut = e.Record[:1], "cut" }, "holds", "holds", "void"},
+		{"killed process gone, record cut at the end, not Quarantined", func(e *Exec) {
+			planned(e)
+			e.Record, e.Cut = e.Record[:1], "cut"
+			e.Record[0].Realtime = e.SampledUntil.UnixNano()
+			e.Mark = e.Record[0]
+		}, "holds", "holds", "void"},
 		{"killed process gone, record ends early, not Quarantined", func(e *Exec) {
 			planned(e)
 			e.Record = e.Record[:1]
