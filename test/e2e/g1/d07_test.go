@@ -173,6 +173,29 @@ func TestJudgeD07NotBack(t *testing.T) {
 	}
 }
 
+func TestInitialized(t *testing.T) {
+	init := v1alpha1.BlockQuarantine{Spec: v1alpha1.BlockQuarantineSpec{Node: worker1, Block: blockA, Reason: "TransferInit"}}
+	other, corrupt := init, init
+	other.Spec.Node, corrupt.Spec.Reason = "dravoip-g1-e2e-worker2", "LocalStateUntrusted"
+	for _, c := range []struct {
+		name   string
+		writer int64
+		bqs    []v1alpha1.BlockQuarantine
+		want   bool
+	}{
+		{"done", 2, []v1alpha1.BlockQuarantine{corrupt, init}, true},
+		{"quarantined, status not written", 1, []v1alpha1.BlockQuarantine{corrupt, init}, false},
+		{"quarantined before the transfer only", 2, []v1alpha1.BlockQuarantine{corrupt}, false},
+		{"another node's", 2, []v1alpha1.BlockQuarantine{other}, false},
+	} {
+		eo := v1alpha1.EndpointOwnership{Spec: v1alpha1.EndpointOwnershipSpec{Owners: []v1alpha1.Owner{{Incarnation: 1}, {Incarnation: 2}}},
+			Status: v1alpha1.EndpointOwnershipStatus{WriterIncarnation: c.writer}}
+		if inits, got := Initialized(worker1, []string{blockA}, eo, c.bqs); got != c.want {
+			t.Errorf("%s: %t with %q, want %t", c.name, got, inits, c.want)
+		}
+	}
+}
+
 func TestTransferExit(t *testing.T) {
 	const blockB = "ep-6c1b2e3f4a5d6e7f8091a2b3"
 	exited := func() Exit {
