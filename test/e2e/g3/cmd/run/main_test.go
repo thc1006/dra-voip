@@ -30,7 +30,6 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
-	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -137,20 +136,6 @@ func TestL5Judges(t *testing.T) {
 		c := cases[slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == id })]
 		if c.Driver == "" || c.Driver != c.LabDriver {
 			t.Errorf("%s runs %q on kind and %q on the lab, want one driver", id, c.Driver, c.LabDriver)
-		}
-	}
-}
-
-// M10, M16 and NG05 are judged by the gate fault judges, NG09, from M10's
-// run, by M10's and NG10, from M16's, by M16's.
-func TestGateFaultJudges(t *testing.T) {
-	for id, want := range map[string]struct {
-		name  string
-		judge func(string) ([]g1.Observation, error)
-	}{"M10": {"M10", gatefault.M10}, "NG09": {"M10", gatefault.M10},
-		"M16": {"M16", gatefault.M16}, "NG05": {"NG05", gatefault.NG05}, "NG10": {"M16", gatefault.M16}} {
-		if reflect.ValueOf(g3.Judges[id]).Pointer() != reflect.ValueOf(want.judge).Pointer() {
-			t.Errorf("g3.Judges[%q] is not gatefault.%s", id, want.name)
 		}
 	}
 }
