@@ -34,6 +34,8 @@
 # a commit again with the same podman and tags gives the same image IDs.
 # rtpengine-26.3 is RTPengine mr26.3.1.8, built from images/rtpengine.
 # CONTAINER_RUNTIME selects podman (default) or docker; CI runs both.
+# RELEASE_TAG, a tag of HEAD, is the Go images' version instead of HEAD's
+# highest tag; release.yml sets it to the tag it releases.
 
 set -o errexit -o nounset -o pipefail
 
@@ -396,9 +398,15 @@ export_head() {
     exit 1
   fi
   commit=$(git -C "$root" rev-parse HEAD)
-  here=$(git -C "$root" tag --points-at HEAD --list 'v*')
-  version=$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$here" | sort -V | tail -n 1) || true
-  [[ -n $version ]] || version=${commit:0:12}
+  here=$(git -C "$root" tag --points-at HEAD --list 'v*' --sort=-v:refname)
+  version=$(grep -m 1 -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$here") || version=${commit:0:12}
+  if [[ -n ${RELEASE_TAG:-} ]]; then
+    if ! grep -qxF -e "$RELEASE_TAG" <<<"$here"; then
+      echo "RELEASE_TAG $RELEASE_TAG is not a tag of HEAD" >&2
+      exit 1
+    fi
+    version=$RELEASE_TAG
+  fi
   for name in "${go_images[@]}"; do
     tags[$name]=${commit:0:12}
   done

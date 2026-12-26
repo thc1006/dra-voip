@@ -84,7 +84,7 @@ jobs:
             rm "$OUT/$name.json"
           done
       - name: Build the images
-        run: hack/build-images.sh dra-voip-node voip-controller voip-relay voip-kamailio-executor
+        run: RELEASE_TAG=$TAG hack/build-images.sh dra-voip-node voip-controller voip-relay voip-kamailio-executor
       # Before anything is pushed, as in the images job of ci.yml, and
       # without the token that signs attestations.
       - name: Scan the images
