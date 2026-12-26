@@ -40,14 +40,20 @@ import (
 // lab; FAKE_FAIL fails the lists, FAKE_PLACED places relay-c, FAKE_WHY
 // says why it is not, FAKE_PHASE is the RelayEpochs' phase,
 // FAKE_POD_PHASE relay-a's Pod's, FAKE_NOT_CANDIDATE leaves relay-c's
-// set out, FAKE_BOOT is the boot the node's second Pod registers in, and
+// set out, FAKE_LOGGED is block 1's state in the node's log when read
+// again, which FAKE_NO_LOG=1 fails, FAKE_NOT_READY=1 has a node not
+// Ready, FAKE_BOOT is the boot the node's second Pod registers in, and
 // FAKE_WATCH keeps the watches running.
 const fakeKubectl = `case "$*" in
+  *"wait node --all"*) exit ${FAKE_NOT_READY:-0} ;;
   *"--watch"*) [ -z "${FAKE_WATCH:-}" ] || exec sleep 60 ;;
   *"get resourceclaims,setauthorities -A -o json") [ -z "${FAKE_FAIL:-}" ] || exit 1; echo '{"items": []}' ;;
   *"get pod -n dra-voip-system"*"-o name") [ -e "$LAB_STATE/node-deleted" ] && echo pod/node-b || echo pod/node-a ;;
   *"get node worker-a -o jsonpath={.status.nodeInfo.bootID}") echo boot-1 ;;
   *"delete -n dra-voip-system pod/node-a") touch "$LAB_STATE/node-deleted" ;;
+  *"logs -n dra-voip-system pod/node-a") [ -z "${FAKE_NO_LOG:-}" ] || exit 1
+    [ -z "${FAKE_LOGGED:-}" ] ||
+      echo "dravoip-event {\"kind\": \"block-state\", \"boottime\": 9, \"data\": {\"block\": \"b-relay-a\", \"to\": \"$FAKE_LOGGED\"}}" ;;
   *"logs -n dra-voip-system pod/node-b") echo "dravoip-event {\"kind\": \"register-result\", \"bootID\": \"${FAKE_BOOT:-boot-1}\", \"data\": {}}" ;;
   *"get relayepochs -o json") for c in a b c; do echo "{\"spec\": {\"claimUID\": \"u-relay-$c\", \"epoch\": \"e$c\"},
     \"status\": {\"node\": {\"phase\": \"${FAKE_PHASE:-Draining}\"}}}"; done | jq -s '{items: .}' ;;
@@ -71,9 +77,10 @@ esac`
 
 // driver runs script in bash on the fake lab after sourcing workerdrv.sh
 // and x04lib.sh, with stubs of g2_relay, claim (FAKE_C is relay-c's
-// block) and the UA functions (FAKE_CALL is call c's Call-ID), and a
-// stage whose x04 prints the steps FAKE_STEPS. It returns the fake
-// lab's log of calls, OUT_DIR and whether the script succeeded.
+// block) and the UA functions (FAKE_CALL is call c's Call-ID, and the
+// step FAKE_NOT_DONE never ends), and a stage whose x04 prints the steps
+// FAKE_STEPS. It returns the fake lab's log of calls, OUT_DIR and whether
+// the script succeeded.
 func driver(t *testing.T, script string, env ...string) (calls, out string, ok bool) {
 	t.Helper()
 	lab, calls := labfake.Lab(t, fakeKubectl)
@@ -105,7 +112,7 @@ claim() {
   echo "{\"metadata\": {\"uid\": \"u-$2\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"$d\"}]}}}}"
 }
 ua_start() { printf 'ua_start %s %s %s\nua_args %s\n' "$1" "$2" "$3" "${*:4}" >>"$calls"; }
-ua_done() { echo "ua_done $*" >>"$calls"; }
+ua_done() { echo "ua_done $*" >>"$calls"; [[ $* != "${FAKE_NOT_DONE:-}" ]]; }
 ua_file() { echo "ua_file $*" >>"$calls"; }
 ua_get() {
   mkdir -p "$1/c-caller"
@@ -195,7 +202,6 @@ func TestX04Rows(t *testing.T) {
 
 func TestX04RowsFail(t *testing.T) {
 	for _, tc := range []struct{ name, script, env string }{
-		{"B on block 1", "row_1; row_3", "FAKE_DEVICE=b-1"},
 		{"C placed", "row_4", "FAKE_PLACED=1"},
 		{"C not placed for another reason", "row_4", "FAKE_WHY=untolerated taint"},
 	} {
@@ -482,18 +488,54 @@ func TestX04RowsEnd(t *testing.T) {
 	}
 }
 
-func TestX04RowsEndFail(t *testing.T) {
-	for _, tc := range []struct{ name, script, env string }{
-		{"A not Draining", "row_1; row_5", "FAKE_PHASE=Serving"},
-		{"no Cleaning", "row_1; " + nodeLog("Available") + "row_12", ""},
-		{"Available only before Cleaning", "row_1; " + nodeLog("Available", "Cleaning", "Cooling") + "row_13", ""},
-		{"A not ended", "row_1; row_14", "FAKE_POD_PHASE=Running"},
+// TestX04RowsMissed wants the driver to end in order, with the reason in
+// missed.txt and no later step, when the product does not do its part,
+// and to fail when a node is not Ready.
+func TestX04RowsMissed(t *testing.T) {
+	for _, tc := range []struct{ name, script, env, want string }{
+		{"A not Draining", "row_1; row_5", "FAKE_PHASE=Serving", "cluster: relay-a is not Draining within 0 s\n"},
+		{"call a not resumed", "row_9", "FAKE_NOT_DONE=a-caller resume", "call a-caller resume: call a was not resumed within 0 s\n"},
+		{"no Cleaning", "row_1; " + nodeLog("Available") + "row_12", "", "cluster: b-relay-a did not go to Cleaning within 0 s\n"},
+		{"Available only before Cleaning", "row_1; " + nodeLog("Available", "Cleaning", "Cooling") + "row_13", "", "cluster: b-relay-a was not Available again within 0 s\n"},
+		{"A not ended", "row_1; row_14", "FAKE_POD_PHASE=Running", "cluster: relay-a did not end within 0 s\n"},
+		{"B on block 1", "row_1; row_3", "FAKE_DEVICE=b-relay-a", "cluster: relay-b took block 1, b-relay-a, which relay-a holds\n"},
+		{"C on block 2", "row_1; row_15", "FAKE_C=b-relay-b", "cluster: relay-c did not take block 1, b-relay-a\n"},
+		{"C without a RelayEpoch", "row_1; row_15; epoch_of() { return 1; }; row_17", "", "cluster: relay-c has no RelayEpoch within 0 s\n"},
+		{"C not a candidate", "row_1; row_15; row_17", "FAKE_NOT_CANDIDATE=1", "cluster: relay-c's set is not a candidate within 0 s\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if calls, _, ok := driver(t, tc.script, tc.env, "X04_CAP=0"); ok || strings.Contains(calls, "delete") {
-				t.Errorf("%s succeeded or deleted a Pod, calls\n%s", tc.script, calls)
+			script := tc.script + `; echo "a later step" >>"$calls"`
+			calls, out, ok := driver(t, script, tc.env, "X04_CAP=0")
+			missed, _ := os.ReadFile(filepath.Join(out, "missed.txt"))
+			if !ok || string(missed) != tc.want || strings.Contains(calls, "a later step") || strings.Contains(calls, "delete") {
+				t.Errorf("%s: ok %t, missed.txt %q, calls\n%s\nwant %q and no later step", tc.script, ok, missed, calls, tc.want)
+			}
+			calls, out, ok = driver(t, script, tc.env, "X04_CAP=0", "FAKE_NOT_READY=1")
+			if _, err := os.Stat(filepath.Join(out, "missed.txt")); ok || err == nil || strings.Contains(calls, "a later step") {
+				t.Errorf("%s with a node not Ready: ok %t, missed.txt %v, calls\n%s\nwant a failure without missed.txt", tc.script, ok, err, calls)
 			}
 		})
+	}
+	// A read that fails after the wait says nothing of the product.
+	for _, tc := range [][2]string{{"device_of", "row_1; %s row_15"}, {"epoch_of", "row_1; row_15; %s row_17"}} {
+		once := tc[0] + `() { [[ ! -e $out/read ]] || return 1; : >"$out/read"; echo b-relay-a; };`
+		_, out, ok := driver(t, fmt.Sprintf(tc[1], once), "X04_CAP=0")
+		if _, err := os.Stat(filepath.Join(out, "missed.txt")); ok || err == nil {
+			t.Errorf("a second %s that fails: ok %t, missed.txt %v; want a failure without missed.txt", tc[0], ok, err)
+		}
+	}
+	// The stream of the log ended before the state, or within its line.
+	for _, tc := range []struct{ row, had, logged string }{{"12", nodeLog("Draining"), "Cleaning"}, {"13", nodeLog("Cleaning", "Cooling"), "Available"},
+		{"13", nodeLog("Cleaning") + `printf 'dravoip-event {"kind": "block-st' >>"$out/node-worker-a-p.log"; `, "Available"}} {
+		script := "row_1; " + tc.had + "row_" + tc.row
+		_, out, ok := driver(t, script, "X04_CAP=0", "FAKE_LOGGED="+tc.logged)
+		if _, err := os.Stat(filepath.Join(out, "missed.txt")); !ok || err == nil {
+			t.Errorf("%s with %s only in the Pod's log: ok %t, missed.txt %v; want the row to end", script, tc.logged, ok, err)
+		}
+		_, out, ok = driver(t, script, "X04_CAP=0", "FAKE_NO_LOG=1")
+		if _, err := os.Stat(filepath.Join(out, "missed.txt")); ok || err == nil {
+			t.Errorf("%s with the Pod's log unreadable: ok %t, missed.txt %v; want a failure", script, ok, err)
+		}
 	}
 	// The second Pod's log comes first in the glob, its events later.
 	_, _, ok := driver(t, `row_1; printf '%s\n' 'dravoip-event {"kind": "block-state", "boottime": 9, "data": {"block": "b-relay-a", "to": "Available"}}' >"$out/node-worker-a-a.log"
@@ -537,13 +579,9 @@ func TestX04RowsHandover(t *testing.T) {
 			}
 		})
 	}
-	for _, tc := range []struct{ name, env string }{{"C on block 2", "FAKE_C=b-relay-b"}, {"C not a candidate", "FAKE_NOT_CANDIDATE=1"}, {"no Call-ID", "FAKE_CALL="}} {
-		t.Run(tc.name, func(t *testing.T) {
-			if calls, out, ok := driver(t, "steps=(); row_1; row_3; row_15; row_16; row_17; row_19; row_20", tc.env, "X04_CAP=0"); ok {
-				h, _ := os.ReadFile(filepath.Join(out, "handover.json"))
-				t.Errorf("rows 15 to 20 succeeded, handover.json %s, calls\n%s", h, calls)
-			}
-		})
+	if calls, out, ok := driver(t, "steps=(); row_1; row_3; row_15; row_16; row_17; row_19; row_20", "FAKE_CALL=", "X04_CAP=0"); ok {
+		h, _ := os.ReadFile(filepath.Join(out, "handover.json"))
+		t.Errorf("rows 15 to 20 without a Call-ID succeeded, handover.json %s, calls\n%s", h, calls)
 	}
 }
 
@@ -551,8 +589,8 @@ func TestX04RowsHandover(t *testing.T) {
 // judges need of what it saw.
 func TestX04Left(t *testing.T) {
 	calls, out, ok := driver(t, journalSh+"steps=(7); row_0; row_1; row_3; row_4; "+nodeLog("Cleaning", "Quarantined")+"cap=0; row_13", "FAKE_WATCH=1")
-	if ok {
-		t.Fatalf("row 13 succeeded with block 1 Quarantined, calls\n%s", calls)
+	if missed, _ := os.ReadFile(filepath.Join(out, "missed.txt")); !ok || string(missed) != "cluster: b-relay-a was not Available again within 0 s\n" {
+		t.Fatalf("row 13 with block 1 Quarantined: ok %t, missed.txt %q, calls\n%s", ok, missed, calls)
 	}
 	for f, want := range map[string]string{"handover.json": `{"block":"b-relay-a","new":"u-relay-c","old":"u-relay-a","oldEpoch":"ea"}`,
 		"claims.json": `{"a":"u-relay-a","b":"u-relay-b"}`} {
