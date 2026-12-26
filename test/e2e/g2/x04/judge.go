@@ -97,6 +97,8 @@ func readHandover(dir string) (Handover, string, error) {
 	if h.Block == "" || h.New == "" {
 		return Handover{}, "", fmt.Errorf("handover.json names no block or claim: %s", b)
 	}
-	h.Record, err = workerRecord(dir)
-	return h.Handover, h.Call, err
+	if h.Record, err = workerRecord(dir); err != nil {
+		h.Unread = g0a.MaskText(dir, err.Error())
+	}
+	return h.Handover, h.Call, nil
 }

@@ -21,11 +21,13 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
@@ -192,5 +194,25 @@ func TestIsolationCapture(t *testing.T) {
 	}
 	if o, err := Isolation(dir, "main"); err == nil {
 		t.Errorf("Isolation() with no epoch of A in handover.json = %+v, nil; want an error", o)
+	}
+}
+
+// TestJudgeX04UnreadLog has a second log without an event beside one that
+// shows a violation.
+func TestJudgeX04UnreadLog(t *testing.T) {
+	early := event(2, 105, "prepare-result", `{"claim": "c", "cdiID": "x"}`)
+	for _, log := range []string{"", events.Prefix + "{\n"} {
+		dir := isolationRun(t, []events.Event{cleaningAt(1, 100), early, windowAt(3, 110, epochA)}, []capture.UDP{udp(120, "10.77.0.11:20000", "10.77.0.21:4000")})
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "node-worker-a-node-2.log"): log})
+		obs, err := JudgeX04(dir, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kind := range []string{"x04-order", "x04-a-c-isolation"} {
+			i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == kind })
+			if i < 0 || obs[i].Result != "fail" || !strings.Contains(fmt.Sprint(obs[i].Reasons), "node-worker-a-node-2.log has no event") {
+				t.Errorf("%s with a second log %q: %+v; want fail beside the unread log", kind, log, obs)
+			}
+		}
 	}
 }

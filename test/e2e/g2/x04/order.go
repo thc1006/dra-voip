@@ -27,10 +27,30 @@ import (
 
 // Handover is what worker-a's dra-voip-node recorded of a handover of
 // Block to the relay of claim New, in each of its processes of one boot.
+// Unread says why Record may lack a process.
 type Handover struct {
 	Record []events.Event `json:"-"`
+	Unread string         `json:"-"`
 	Block  string         `json:"block"`
 	New    string         `json:"new"`
+}
+
+// sinceCleaning reports whether the process that wrote block's first
+// Cleaning in record still wrote an event at boottime at or later. The
+// node runs one process at a time, so no other can have logged an event
+// in between.
+func sinceCleaning(record []events.Event, block string, at int64) bool {
+	process := ""
+	for _, e := range record {
+		var d struct{ Block, To string }
+		if process == "" && e.Kind == "block-state" && e.Boottime <= at && json.Unmarshal(e.Data, &d) == nil && d.Block == block && d.To == "Cleaning" {
+			process = e.Process
+		}
+		if process != "" && e.Process == process && e.Boottime >= at {
+			return true
+		}
+	}
+	return false
 }
 
 // Order judges x04-order: New's first successful Prepare and its first
@@ -40,9 +60,13 @@ type Handover struct {
 // record that runs from each process's first event without a lost one,
 // and up to the last event of a process that wrote no stop before the
 // next; a step after that part, or not in the record, voids it. A record
-// of two boots voids it.
+// of two boots voids it, and so does one that may lack a process; a step
+// too early then fails only if one process wrote all since the Cleaning.
 func Order(h Handover) g1.Observation {
 	var fails, voids []string
+	if h.Unread != "" {
+		voids = append(voids, h.Unread)
+	}
 	var cleanings, availables []int64
 	var prepared, authorized int64
 	for _, e := range h.Record {
@@ -81,6 +105,7 @@ func Order(h Handover) g1.Observation {
 			voids = append(voids, fmt.Sprintf("the record has no %s of claim %s that succeeded", step.name, h.New))
 		case step.at > complete:
 			voids = append(voids, fmt.Sprintf("%s of claim %s came after %s", step.name, h.New, lost))
+		case h.Unread != "" && !sinceCleaning(h.Record, h.Block, step.at): // void above
 		case available == 0:
 			fails = append(fails, fmt.Sprintf("%s of claim %s succeeded, and %s was never Available again", step.name, h.New, h.Block))
 		case step.at <= available:

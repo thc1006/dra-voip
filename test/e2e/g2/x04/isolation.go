@@ -41,8 +41,8 @@ const workerTap = "tap-lm-worker-a"
 // those ports from A's block entering Cleaning on, which follows A's
 // barrier. In stale-sender, whose forge sends from ua-b's port, the
 // first part is not judged. A capture with holes, one started after the
-// time it is judged from or ended before the driver's last step, or an
-// event after a lost one voids it.
+// time it is judged from or ended before the driver's last step, a log
+// of the node without an event, or an event after a lost one voids it.
 func Isolation(dir, variant string) (g1.Observation, error) {
 	var h struct{ Block, OldEpoch string }
 	if err := g2.ReadJSON(dir, "handover.json", &h); err != nil {
@@ -51,12 +51,9 @@ func Isolation(dir, variant string) (g1.Observation, error) {
 	if h.Block == "" || h.OldEpoch == "" {
 		return g1.Observation{}, fmt.Errorf("handover.json names no block, or no epoch of A")
 	}
-	record, err := workerRecord(dir)
-	if err != nil {
-		return g1.Observation{}, err
-	}
+	record, errR := workerRecord(dir)
 	var eos v1alpha1.EndpointOwnershipList
-	err = g2.ReadJSON(dir, "endpointownerships.json", &eos)
+	err := g2.ReadJSON(dir, "endpointownerships.json", &eos)
 	var udps []capture.UDP
 	var st capture.Stats
 	if err == nil {
@@ -75,6 +72,10 @@ func Isolation(dir, variant string) (g1.Observation, error) {
 		return g1.NewObservation("x04-a-c-isolation", nil, []string{fmt.Sprintf("worker-a's tap is not judged: %v", g0a.MaskText(dir, err.Error()))}), nil
 	}
 	cr, voids := captureHoles(dir, workerTap, st)
+	// Datagrams after a Cleaning or window that the other logs show still fail.
+	if errR != nil {
+		voids = append(voids, g0a.MaskText(dir, errR.Error()))
+	}
 	// The capture must run past the driver's last step.
 	_, steps, err := stepTimes(dir)
 	switch {

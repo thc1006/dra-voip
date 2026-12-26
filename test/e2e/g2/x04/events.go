@@ -21,6 +21,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -36,7 +37,11 @@ import (
 const nodeLogs = "node-worker-a-*.log"
 
 // workerRecord returns the events of dir's nodeLogs, each once, by boot
-// ID and then boottime.
+// ID and then boottime. A line that cannot be read is no error: another
+// log may have it, g1.Whole finds the gap if none does, and at a log's
+// end it only ends the record sooner. A log without any event is an
+// error if one of its lines cannot be read or there are other logs, as a
+// process may be missing; the other logs' events are returned with it.
 func workerRecord(dir string) ([]events.Event, error) {
 	files, _ := filepath.Glob(filepath.Join(dir, nodeLogs)) // the pattern is valid
 	if len(files) == 0 {
@@ -47,15 +52,24 @@ func workerRecord(dir string) ([]events.Event, error) {
 		seq     uint64
 	}
 	seen := map[key][]byte{}
+	var none error
 	var record []events.Event
 	for _, file := range files {
 		b, err := os.ReadFile(file)
 		if err != nil {
 			return nil, err
 		}
-		evs, err := g1.ReadEvents(bytes.NewReader(b))
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", filepath.Base(file), err)
+		var bad error
+		var evs []events.Event
+		for text := range strings.Lines(string(b)) {
+			e, err := g1.ReadEvents(strings.NewReader(text)) // stops at a line it cannot read
+			if err != nil {
+				bad = cmp.Or(bad, err)
+			}
+			evs = append(evs, e...)
+		}
+		if len(evs) == 0 && (bad != nil || len(files) > 1) {
+			none = cmp.Or(none, fmt.Errorf("%s has no event: %w", filepath.Base(file), cmp.Or(bad, io.ErrUnexpectedEOF)))
 		}
 		for _, e := range evs {
 			k := key{e.Process, e.Seq}
@@ -74,5 +88,5 @@ func workerRecord(dir string) ([]events.Event, error) {
 		return cmp.Or(strings.Compare(a.BootID, b.BootID), cmp.Compare(a.Boottime, b.Boottime),
 			strings.Compare(a.Process, b.Process), cmp.Compare(a.Seq, b.Seq))
 	})
-	return record, nil
+	return record, none
 }

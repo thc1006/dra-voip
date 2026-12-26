@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,11 +45,13 @@ const stateDB = "record/g2/state-worker-a.db"
 // handover.json names, ended PlannedEnd in worker-a's stateDB, and A's
 // block was never Quarantined, in worker-a's record or as a
 // BlockQuarantine. In stale-sender the block goes from Cleaning to
-// Quarantined for CleaningEvidenceConflict instead. A state.db that
-// does not match its .sha256 or lacks the epoch of A's claim, a
-// BlockQuarantine watch that did not run to the end, or a stale-sender
-// run without that BlockQuarantine voids it, as does a missing record; a
-// fail that the others show stands.
+// Quarantined for CleaningEvidenceConflict instead. A record that is
+// missing, lost an event or does not go on past the start of row 20, or
+// of the last step without one, a steps.txt that cannot be read, a
+// state.db that does not match its .sha256 or lacks the epoch of A's
+// claim, a BlockQuarantine watch that did not run to the end, or a
+// stale-sender run without that BlockQuarantine voids it; a fail that
+// the others show stands.
 func PlannedEnd(dir, variant string) (g1.Observation, error) {
 	var h struct{ Block, Old, OldEpoch string }
 	if err := g2.ReadJSON(dir, "handover.json", &h); err != nil {
@@ -80,6 +83,19 @@ func PlannedEnd(dir, variant string) (g1.Observation, error) {
 		if !stale || d.From != "Cleaning" {
 			fails = append(fails, fmt.Sprintf("%s went from %q to Quarantined in event %d of process %s", h.Block, d.From, e.Seq, e.Process))
 		}
+	}
+	if _, lost := g1.Whole(record); lost != "" {
+		voids = append(voids, fmt.Sprintf("the record of %s may lack an event: %s", h.Block, lost))
+	}
+	steps, at, err := stepTimes(dir)
+	if err != nil {
+		voids = append(voids, g0a.MaskText(dir, err.Error()))
+	}
+	if i := slices.Index(steps, "row 20"); i >= 0 {
+		at = at[:i+1]
+	}
+	if n := len(at); n > 0 && (len(record) == 0 || !time.Unix(0, record[len(record)-1].Realtime).After(at[n-1])) {
+		voids = append(voids, fmt.Sprintf("the record of %s may lack an event: it has no event later than the step %q", h.Block, steps[n-1]))
 	}
 	bqs, err := g1.Watched[v1alpha1.BlockQuarantine](filepath.Join(dir, "watch-blockquarantines.json"))
 	if err == nil {

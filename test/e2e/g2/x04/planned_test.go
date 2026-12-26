@@ -18,12 +18,17 @@ package x04
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
@@ -77,6 +82,14 @@ func writeSum(t *testing.T, dir string) {
 	}
 }
 
+// writeSteps writes a steps.txt into dir whose row 20 began at.
+func writeSteps(t *testing.T, dir string, at int64) {
+	t.Helper()
+	const layout = "2006-01-02T15:04:05.000000000Z07:00"
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "steps.txt"): time.Unix(0, 1).UTC().Format(layout) + " row 19\n" +
+		time.Unix(0, at).UTC().Format(layout) + " row 20\n" + time.Unix(0, 1000).UTC().Format(layout) + " done\n"})
+}
+
 func TestPlannedEnd(t *testing.T) {
 	bq := func(name, block, from, reason string) string {
 		return fmt.Sprintf(`{"type": "ADDED", "object": {"metadata": {"name": %q}, "spec": {"block": %q, "blockState": %q, "reason": %q}}}`+"\n",
@@ -107,7 +120,8 @@ func TestPlannedEnd(t *testing.T) {
 		{"stale sender, no BlockQuarantine", "stale-sender", epochA, "PlannedEnd", "", []ev{quarantined("Cleaning")}, "void"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := writeRun(t, record(tc.record...), nil)
+			dir := writeRun(t, record(append(tc.record, ev{"p1", 50, "heartbeat", nil})...), nil)
+			writeSteps(t, dir, 40)
 			if tc.epoch != "" {
 				writeState(t, dir, tc.epoch, tc.end)
 			}
@@ -115,6 +129,59 @@ func TestPlannedEnd(t *testing.T) {
 			o, err := PlannedEnd(dir, tc.variant)
 			if err != nil || string(o.Result) != tc.want {
 				t.Errorf("PlannedEnd(%s) = %+v, %v; want %s", tc.variant, o, err, tc.want)
+			}
+		})
+	}
+	// A lost event voids it, and a quarantine that is there still fails.
+	for want, last := range map[string]ev{"void": {"p1", 30, "block-state", nil}, "fail": quarantined("Cleaning")} {
+		evs := slices.Delete(record(ev{"p1", 10, "start", nil}, ev{"p1", 20, "block-state", nil}, last), 1, 2)
+		dir := writeRun(t, evs, nil)
+		writeSteps(t, dir, 25)
+		writeState(t, dir, epochA, "PlannedEnd")
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "watch-blockquarantines.json"): "", filepath.Join(dir, "watch-blockquarantines.whole"): ""})
+		if o, err := PlannedEnd(dir, "main"); err != nil || string(o.Result) != want {
+			t.Errorf("PlannedEnd() with a lost event = %+v, %v; want %s", o, err, want)
+		}
+	}
+	// The record must go on past row 20's start, or past the last step.
+	quarantine := quarantined("Cleaning")
+	for _, tc := range []struct {
+		name  string
+		logs  [][]ev // one a Pod; an event of kind "" is a broken line
+		steps string
+		want  string
+	}{
+		{"past row 20", [][]ev{{{"p1", 20, "start", nil}, {"p1", 50, "heartbeat", nil}}}, "", "holds"},
+		{"the last line broken", [][]ev{{{"p1", 20, "start", nil}, {"p1", 30, "", nil}}}, "", "void"},
+		{"a process whose lines are all broken", [][]ev{{{"p1", 10, "start", nil}, {"p1", 15, "stop", nil}}, {{"p2", 30, "", nil}}, {{"p3", 35, "start", nil}, {"p3", 50, "heartbeat", nil}}}, "", "void"},
+		{"an empty log", [][]ev{{{"p1", 20, "start", nil}, {"p1", 50, "heartbeat", nil}}, nil}, "", "void"},
+		{"a quarantine beside broken lines", [][]ev{{{"p1", 20, "start", nil}, quarantine}, {{"p2", 40, "", nil}}}, "", "fail"},
+		{"no row 20, past the last step", [][]ev{{{"p1", 20, "start", nil}, {"p1", 50, "heartbeat", nil}}}, "1970-01-01T00:00:00.000000040Z row 12\n", "holds"},
+		{"no row 20, not past the last step", [][]ev{{{"p1", 20, "start", nil}, {"p1", 50, "heartbeat", nil}}}, "1970-01-01T00:00:00.000000060Z row 12\n", "void"},
+		{"a broken steps.txt", [][]ev{{{"p1", 20, "start", nil}, {"p1", 50, "heartbeat", nil}}}, "row 20\n", "void"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeRun(t, nil, nil)
+			writeSteps(t, dir, 40)
+			writeState(t, dir, epochA, "PlannedEnd")
+			files := map[string]string{filepath.Join(dir, "watch-blockquarantines.json"): "", filepath.Join(dir, "watch-blockquarantines.whole"): ""}
+			if tc.steps != "" {
+				files[filepath.Join(dir, "steps.txt")] = tc.steps
+			}
+			for i, l := range tc.logs {
+				var b strings.Builder
+				for _, e := range record(l...) {
+					j, _ := json.Marshal(e)
+					if e.Kind == "" {
+						j = j[:20]
+					}
+					b.WriteString(events.Prefix + string(j) + "\n")
+				}
+				files[filepath.Join(dir, fmt.Sprintf("node-worker-a-node-%d.log", i+1))] = b.String()
+			}
+			labfake.WriteFiles(t, files)
+			if o, err := PlannedEnd(dir, "main"); err != nil || string(o.Result) != tc.want {
+				t.Errorf("PlannedEnd() = %+v, %v; want %s", o, err, tc.want)
 			}
 		})
 	}
