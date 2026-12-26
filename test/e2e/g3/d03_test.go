@@ -17,10 +17,13 @@ limitations under the License.
 package g3
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +129,9 @@ func TestD03Precondition(t *testing.T) {
 		{"fewer restarts than kills", crashed, func(c *Crashed) { c.Restarts = 1 }, "void"},
 		{"relay-1 not deleted", crashed, func(c *Crashed) { c.Pods = c.Pods[:3] }, "void"},
 		{"watch cut", crashed, func(c *Crashed) { c.Whole = false }, "void"},
+		{"two blocks", crashed, func(c *Crashed) {
+			c.Slices[3].Spec.Devices = append(c.Slices[3].Spec.Devices, slice("60", "").Spec.Devices...)
+		}, "void"},
 		{"no point", crashed, func(c *Crashed) { c.Points, c.Hits, c.Restarts = nil, nil, 0 }, "void"},
 		{"relay-1 never Ready", stuck, func(*Crashed) {}, "holds"},
 		{"relay-1 evicted, not deleted", evicted, func(c *Crashed) { c.Pods = c.Pods[:5] }, "void"},
@@ -283,48 +289,107 @@ func TestRelayDied(t *testing.T) {
 	}
 }
 
-func TestNotFreed(t *testing.T) {
-	early := crashed()
-	early.Slices = append(early.Slices[:2:2], slice("30", ""), slice("40", "Starting"))
-	straight := crashed()
-	straight.Slices = []resourceapi.ResourceSlice{slice("20", "Starting"), slice("60", ""), slice("90", "Starting")}
-	cooledEarly := crashed()
-	cooledEarly.Slices = []resourceapi.ResourceSlice{slice("20", "Starting"), slice("40", "Cooling"), slice("60", ""), slice("90", "Starting")}
-	quarantined := crashed()
-	quarantined.Slices = []resourceapi.ResourceSlice{slice("20", "Starting"), slice("30", "Quarantined"), slice("60", "Quarantined")}
-	untainted := crashed()
-	untainted.Slices = []resourceapi.ResourceSlice{slice("10", ""), slice("80", "")}
-	idle := stuck()
-	idle.Slices = untainted.Slices
-	freedEvicted := evicted()
-	freedEvicted.Slices = append(freedEvicted.Slices[:2:2], slice("30", ""), slice("40", "Starting"))
-	coolingEvicted := evicted()
-	coolingEvicted.Slices = []resourceapi.ResourceSlice{slice("20", "Starting"), slice("48", "Cleaning"), slice("49", "Cooling"), slice("80", "")}
-	heldAgain := evicted()
-	heldAgain.Slices = []resourceapi.ResourceSlice{slice("20", "Cooling"), slice("40", "Starting"), slice("80", "")}
-	lateTaint := crashed()
-	lateTaint.Slices = []resourceapi.ResourceSlice{slice("10", ""), slice("55", "Cleaning"), slice("70", "Cooling"), slice("80", "")}
-	tests := []struct {
-		name string
-		c    Crashed
-		want runjson.JudgmentResult
-	}{
-		{name: "through Cooling", c: crashed(), want: "holds"},
-		{name: "freed while held", c: early, want: "fail"},
-		{name: "freed without Cooling", c: straight, want: "fail"},
-		{name: "Cooling only before relay-1's end", c: cooledEarly, want: "fail"},
-		{name: "quarantined", c: quarantined, want: "holds"},
-		{name: "never tainted", c: untainted, want: "fail"},
-		{name: "never tainted, relay-1 never Ready", c: idle, want: "holds"},
-		{name: "first taint after relay-1's end", c: lateTaint, want: "fail"},
-		{name: "through Cooling before an evicted relay-1 is deleted", c: evicted(), want: "holds"},
-		{name: "freed before relay-1 is evicted", c: freedEvicted, want: "fail"},
-		{name: "Cooling already when relay-1 is evicted", c: coolingEvicted, want: "void"},
-		{name: "Cooling, held again, freed once relay-1 is evicted", c: heldAgain, want: "fail"},
+// begun is p with its sandbox started, which follows its Prepare.
+func begun(p corev1.Pod) corev1.Pod {
+	p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionTrue})
+	return p
+}
+
+// blockRun is a run with the versions of the block in s, as in "10:free
+// 20:Starting". relay-1 is as in crashed, or was evicted, never Ready or on
+// no node, as how says. relay-2 is on the worker from placed on and its
+// sandbox runs from given on, never for 0.
+func blockRun(how string, placed, given int, s string) Crashed {
+	c := crashed()
+	if strings.Contains(how, "never Ready") {
+		c = stuck()
 	}
-	for _, tt := range tests {
+	if strings.Contains(how, "evicted") {
+		c = died(c, corev1.PodFailed, "Evicted")
+	}
+	c.Pods = slices.DeleteFunc(c.Pods, func(p corev1.Pod) bool { return p.Name == "relay-2" })
+	if placed > 0 {
+		c.Pods = append(c.Pods, pod("relay-2", strconv.Itoa(placed), "w", false))
+	}
+	if given > 0 {
+		c.Pods = append(c.Pods, begun(pod("relay-2", strconv.Itoa(given), "w", false)))
+	}
+	if strings.Contains(how, "on no node") {
+		for i := range c.Pods {
+			if c.Pods[i].Name == "relay-1" {
+				c.Pods[i].Spec.NodeName = ""
+			}
+		}
+	}
+	slices.SortFunc(c.Pods, func(a, b corev1.Pod) int { return cmp.Compare(rv(a.ResourceVersion), rv(b.ResourceVersion)) })
+	c.Slices = nil
+	for v := range strings.FieldsSeq(s) {
+		at, state, _ := strings.Cut(v, ":")
+		c.Slices = append(c.Slices, slice(at, strings.TrimPrefix(state, "free")))
+	}
+	return c
+}
+
+// relay-1 is on the worker at 15, Ready at 45 and at its end at 50.
+func TestNotFreed(t *testing.T) {
+	for _, tt := range []struct {
+		name, relay1  string
+		placed, given int // relay-2
+		block         string
+		want          runjson.JudgmentResult
+	}{
+		{"through Cooling", "deleted", 85, 91, "10:free 20:Starting 55:Draining 60:Cleaning 70:Cooling 80:free 90:Starting", "holds"},
+		{"through Cooling before the delete", "evicted, never Ready", 85, 91, "10:free 20:Starting 60:Cleaning 70:Cooling 80:free 90:Starting", "holds"},
+		{"stays Quarantined", "deleted", 0, 0, "20:Starting 30:Quarantined 60:Quarantined", "holds"},
+		{"freed while held", "deleted", 0, 0, "10:free 20:Starting 30:free 40:Starting", "fail"},
+		{"freed before the eviction", "evicted, never Ready", 0, 0, "10:free 20:Starting 30:free 40:Starting", "fail"},
+		{"freed without Cooling", "deleted", 85, 91, "20:Starting 60:free 90:Starting", "fail"},
+		{"Cooling only before the delete", "deleted", 85, 91, "20:Starting 40:Cooling 60:free 90:Starting", "fail"},
+		{"Cooling already at the eviction", "evicted, never Ready", 85, 0, "20:Starting 48:Cleaning 49:Cooling 80:free", "void"},
+		{"Cooling already at the eviction, then relay-2's", "evicted", 85, 91, "20:Starting 49:Cooling 90:Starting", "void"},
+		{"Cooling already at the eviction, then freed after Cleaning", "evicted", 0, 0, "20:Starting 49:Cooling 80:free 90:Starting 95:Cleaning 100:free", "fail"},
+		{"Cooling, held again", "evicted, never Ready", 85, 0, "20:Cooling 40:Starting 80:free", "fail"},
+		{"held, relay-2's at once", "deleted", 85, 91, "20:Starting", "fail"},
+		{"freed after Cooling and Quarantined", "deleted", 0, 0, "10:free 20:Starting 55:Cooling 60:Quarantined 80:free", "fail"},
+		{"relay-2's, then freed without Cooling", "deleted", 85, 91, "10:free 20:Starting 60:Cleaning 70:Cooling 80:free 90:Starting 100:free", "fail"},
+
+		{"late taint", "evicted", 85, 91, "10:free 55:Cleaning 70:Cooling 80:free 90:Starting", "fail"},
+		{"late Quarantined", "evicted", 0, 0, "10:free 55:Quarantined", "fail"},
+		{"late Cooling", "evicted", 85, 91, "10:free 55:Cooling 80:free 90:Starting", "fail"},
+		{"late taint of relay-1's use", "evicted", 85, 91, "10:free 55:Serving 60:Cleaning 70:Cooling 80:free 90:Starting", "fail"},
+		{"late taint, relay-2 waits on the worker", "evicted", 52, 91, "10:free 55:Cleaning 70:Cooling 80:free 90:Starting", "fail"},
+		{"late taint of relay-1's use, relay-2 waits on the worker", "evicted", 52, 91, "10:free 55:Serving 60:Cleaning 70:Cooling 80:free 90:Starting", "fail"},
+		{"late Cleaning, then nothing", "evicted", 0, 0, "10:free 55:Cleaning", "fail"},
+
+		{"relay-2's at once", "evicted", 85, 91, "10:free 90:Starting", "fail"},
+		{"relay-2's at once, then Cooling", "evicted", 85, 91, "10:free 90:Starting 100:Cooling", "fail"},
+		{"relay-2's at once, then Quarantined", "evicted", 85, 91, "10:free 90:Prepared 100:Quarantined", "fail"},
+		{"relay-2's after Cleaning", "evicted", 52, 91, "10:free 55:Cleaning 90:Starting 100:Cooling", "fail"},
+		{"relay-2's after Quarantined", "evicted", 52, 91, "10:free 55:Quarantined 90:Starting 100:Quarantined", "fail"},
+		{"relay-2's after Quarantined, its sandbox not seen", "deleted", 85, 0, "10:free 20:Starting 55:Quarantined 90:Prepared", "fail"},
+		{"freed after a late Cleaning, then Cooling", "evicted", 0, 0, "10:free 55:Cleaning 60:free 70:Cooling", "fail"},
+		{"freed after a late Quarantined", "evicted", 0, 0, "10:free 55:Quarantined 80:free", "fail"},
+		{"freed after a late Cooling and Quarantined", "evicted", 0, 0, "10:free 55:Cooling 60:Quarantined 80:free", "fail"},
+
+		{"late taint after the delete", "deleted", 0, 0, "10:free 55:Cleaning 70:Cooling 80:free", "fail"},
+		{"late Quarantined after the delete", "deleted", 0, 0, "10:free 55:Quarantined", "fail"},
+		{"never tainted", "deleted", 0, 0, "10:free 80:free", "fail"},
+		{"never tainted, evicted", "evicted", 0, 0, "10:free 80:free", "fail"},
+
+		{"never used by relay-1", "deleted, never Ready", 85, 91, "10:free 90:Starting", "holds"},
+		{"never used by an evicted relay-1", "evicted, never Ready", 52, 91, "10:free 90:Starting", "holds"},
+		{"relay-2's from before the delete", "deleted, never Ready, on no node", 25, 31, "10:free 30:Starting 60:Serving", "holds"},
+		{"only relay-2's, then freed", "deleted, never Ready", 85, 91, "10:free 90:Starting 100:free", "fail"},
+		{"relay-2's after a late Cleaning", "evicted, never Ready", 52, 91, "10:free 55:Cleaning 90:Starting", "fail"},
+
+		{"Frozen before relay-1's use", "deleted", 85, 91, "10:free 12:Frozen 14:free 20:Starting 60:Cleaning 70:Cooling 80:free 90:Starting", "holds"},
+		{"only Frozen before relay-2's use", "deleted, never Ready", 85, 91, "10:free 30:Frozen 40:free 90:Starting", "holds"},
+		{"Frozen after Cooling", "deleted", 85, 91, "10:free 20:Starting 60:Cleaning 70:Cooling 75:Frozen 80:free 90:Starting", "holds"},
+		{"Frozen after Cleaning", "deleted", 0, 0, "10:free 20:Starting 60:Cleaning 75:Frozen", "fail"},
+		{"only Frozen before the delete", "deleted", 0, 0, "10:free 20:Frozen", "fail"},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := NotFreed(tt.c); got.Result != tt.want {
+			if got := NotFreed(blockRun(tt.relay1, tt.placed, tt.given, tt.block)); got.Result != tt.want {
 				t.Errorf("NotFreed() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}
 		})
@@ -429,6 +494,7 @@ func TestD03(t *testing.T) {
 		{name: "relay-1 Ready, Succeeded before its delete", c: died(crashed(), corev1.PodSucceeded, ""), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
 		{name: "relay-1 Ready, Failed, relay-2 waits for the delete", c: diedAlone(""), want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
 		{name: "relay-1 Ready, evicted, relay-2 waits for the delete", c: diedAlone("Evicted"), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
+		{name: "relay-1 evicted before the first taint", c: blockRun("evicted", 85, 91, "10:free 55:Cleaning 70:Cooling 80:free 90:Starting"), want: []runjson.JudgmentResult{"holds", "void", "fail", "holds"}},
 		{name: "both placed, relay-1 never Ready", c: both, want: []runjson.JudgmentResult{"holds", "void", "holds", "fail"}},
 	}
 	for _, tt := range tests {
@@ -473,6 +539,9 @@ func TestD03Verdict(t *testing.T) {
 	freed.Slices = []resourceapi.ResourceSlice{slice("20", "Starting"), slice("30", "")}
 	nodeCut := freed
 	nodeCut.Unread = []string{"node-watch-whole"}
+	straight := blockRun("evicted", 85, 91, "10:free 90:Starting 100:Cooling")
+	straightCut := straight
+	straightCut.Unread = []string{"node-watch-whole"}
 	both := stuck()
 	both.Pods[1].Spec.NodeName = "w"
 	for _, tt := range []struct {
@@ -482,6 +551,8 @@ func TestD03Verdict(t *testing.T) {
 	}{
 		{"relay-1 never Ready, its block freed", freed, []string{"no watched version of relay-1 was Ready", "b is published without a taint"}},
 		{"relay-1 never Ready, its block freed, the worker's watch cut", nodeCut, []string{"b is published without a taint"}},
+		{"relay-1 evicted, its block straight to relay-2, then Cooling", straight, []string{"no block was published with a taint before relay-1's end"}},
+		{"the same, the worker's watch cut", straightCut, []string{"no block was published with a taint before relay-1's end"}},
 		{"relay-1 never Ready, relay-2 placed", both, []string{"relay-2 is on w"}},
 	} {
 		obs, err := D03(writeD03(t, tt.c))
