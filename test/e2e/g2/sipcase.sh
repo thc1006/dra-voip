@@ -22,7 +22,11 @@
 # variant's scripted UAs, with ua-a's INVITE sent to ua-b's address on
 # the cluster's network. Counted from the end of ua-a's call step in its
 # steps.jsonl, the driver creates the files that start ua-a's re-INVITEs
-# at 10 s and 20 s and its BYE at 30 s.
+# at 10 s and 20 s and its BYE at 30 s. tcpdump records the network's
+# bridge: SIP, RTP and Kamailio's NG to the gates in
+# capture/bridge.pcap, the NG alone in capture/ng.pcap. Evidence has the
+# name .part until the command that wrote it succeeded. The capture runs
+# through podman unshare, so CONTAINER_RUNTIME must be podman.
 
 set -o errexit -o nounset -o pipefail
 
@@ -38,6 +42,9 @@ DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-sipcase}
 # shellcheck source=test/e2e/g2/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 [[ ! -e $out/scripts ]] || fail "$out holds an earlier run"
+if [[ $runtime != podman ]]; then
+  fail "the capture runs through podman unshare; CONTAINER_RUNTIME must be podman"
+fi
 
 # called: ua-a's call step has ended.
 called() {
@@ -53,6 +60,51 @@ at() {
 # trigger NAME creates the trigger file NAME that a script waits for.
 trigger() {
   touch "$out/triggers/$1"
+}
+
+# capture NAME FILTER records the network's bridge as G0a does, from the
+# rootless network namespace, in capture/NAME.pcap.part, with tcpdump's
+# pid and stderr beside it.
+capture() {
+  # shellcheck disable=SC2016 # expanded by sh
+  "$runtime" unshare --rootless-netns sh -c 'echo $$ >"$1"; exec tcpdump -i "$2" --immediate-mode -B 16384 -s 0 -U -w - "$3"' _ \
+    "$out/capture/$1.pid" "$bridge" "$2" >"$out/capture/$1.pcap.part" 2>"$out/capture/$1.stderr" &
+  captures+=("$1 $!")
+  wait_for 10 "$1 capture" grep -q "listening on" "$out/capture/$1.stderr"
+}
+
+# stop_captures sends each tcpdump that runs SIGINT itself, as sharedip.sh
+# does, and SIGKILL if it runs on for 10 s. One that exited with 0 leaves
+# capture/NAME.pcap; any other goes to failed.
+stop_captures() {
+  local f p pid rc
+  for p in "${captures[@]}"; do
+    read -r f p <<<"$p"
+    if kill -0 "$p" 2>/dev/null; then
+      pid=$(<"$out/capture/$f.pid")
+      kill -INT "$pid" || true
+      timeout 10 tail --pid="$p" -f /dev/null || kill -KILL "$pid" "$p" || true
+    fi
+    rc=0
+    wait "$p" || rc=$?
+    rm -f "$out/capture/$f.pid"
+    if ((rc == 0)); then
+      mv "$out/capture/$f.pcap.part" "$out/capture/$f.pcap"
+    else
+      failed+=("the $f capture's tcpdump exited with $rc")
+    fi
+  done
+  captures=()
+}
+
+# end_run is the EXIT trap from the captures on: finish reads the run's
+# status from $?.
+end_run() {
+  local rc=$?
+  set +o errexit
+  stop_captures
+  (exit "$rc")
+  finish
 }
 
 # The approved oracle bounds the transit of a call of ua-a only through
@@ -74,6 +126,19 @@ if [[ -n $b ]]; then
   scripts+=(-b "$out/scripts/ua-b.json")
 fi
 
+step "the captures"
+mkdir -p "$out/capture"
+bridge=$("$runtime" network inspect "$name" --format '{{.NetworkInterface}}')
+ua_a=$(awk 'NR == 1 {print $2}' "$out/ua.list")
+ua_b=$(awk 'NR == 2 {print $2}' "$out/ua.list")
+# Only the first fragment of a datagram has its ports.
+gates=$(jq -r '[.items[].spec.blocks[].gateIngress.port | "port \(.)"] + ["ip[6:2] & 0x1fff != 0"] | join(" or ")' "$out/endpointownerships.json")
+captures=() failed=()
+trap end_run EXIT
+# pcap filters give "and" and "or" the same precedence, left to right.
+capture bridge "udp and (host $ua_a or host $ua_b or (host $cp_ip and ($gates)))"
+capture ng "udp and host $cp_ip and ($gates)"
+
 step "the call"
 # A pjsua container left on the network would take the UAs' addresses.
 left=$("$runtime" ps --filter "network=$name" --filter "ancestor=$pjsua" --format '{{.Names}}')
@@ -89,9 +154,17 @@ at 30 trigger "$kase-bye"
 kind=0
 wait "${placing[0]}" || kind=$?
 placing=()
+# Kamailio deletes the call on its relay after the BYE (0.55 s later in
+# one kind run); M13's judge needs that delete in the captures.
+for _ in {1..20}; do
+  [[ $(tcpdump -nn -A -r - <"$out/capture/ng.pcap.part" 2>/dev/null | grep -ac 'command6:delete') -gt 0 ]] && break
+  sleep 0.5
+done
+stop_captures
 echo "sipcase kind exited with $kind; see $out/kind.log" | tee -a "$out/steps.txt"
 # The slow refusal is only recorded, whatever its UAs meet.
 if ((kind != 0)) && [[ $SIPCASE_VARIANT != m13-slow-refusal ]]; then
-  fail "sipcase kind exited with $kind"
+  failed+=("sipcase kind exited with $kind")
 fi
+((${#failed[@]} == 0)) || fail "$(printf '%s\n' "${failed[@]}")"
 step "done"
