@@ -32,15 +32,21 @@ import (
 
 // Crashed is what D03's run saw on the first worker: the fault points of
 // faults.json, the lines of fault-hits.log, the restarts of dra-voip-node
-// there, and each version of the worker's slices and of the relays' Pods
-// that a watch saw (Whole when both ran throughout).
+// there, and each version of the worker's slices, of the relays' Pods and
+// of the worker that a watch saw (Whole when the first two ran
+// throughout). Early is fault-hits.log just before relay-1 was deleted.
+// Unread says why Early or Nodes is not wholly known; only a relay-1 that
+// was never Ready needs them.
 type Crashed struct {
 	Points   []string
 	Hits     []string
+	Early    []string
 	Restarts int
 	Slices   []resourceapi.ResourceSlice
 	Pods     []corev1.Pod
+	Nodes    []corev1.Node
 	Whole    bool
+	Unread   []string
 }
 
 // rv is the resourceVersion of an object as a number, which orders the
@@ -92,14 +98,17 @@ func (c Crashed) placed(name string, end uint64) (corev1.Pod, bool) {
 
 // D03Precondition judges d03-precondition: every fault point killed
 // dra-voip-node once, it restarted at least as often, the watches ran
-// throughout, and relay-1 was deleted.
+// throughout, and relay-1 was deleted. A point that was not hit does not
+// count when d03-relay-ready fails: a start that ends at one point does
+// not reach the next.
 func D03Precondition(c Crashed) g1.Observation {
 	var voids []string
 	if len(c.Points) == 0 {
 		voids = append(voids, "faults.json names no fault point")
 	}
+	stuck := RelayReady(c).Result == "fail"
 	for _, p := range c.Points {
-		if !slices.Contains(c.Hits, p+" kill") {
+		if !stuck && !slices.Contains(c.Hits, p+" kill") {
 			voids = append(voids, "fault point "+p+" was not hit")
 		}
 	}
@@ -116,32 +125,109 @@ func D03Precondition(c Crashed) g1.Observation {
 }
 
 // RelayReady judges d03-relay-ready: relay-1 was Ready, and did not end
-// before it was deleted.
+// before it was deleted; one that did voids it. A relay-1 that was never
+// Ready fails it when a kill hit its start: it was on the worker, relay-2
+// was not, and a prepare, files or authorize point was hit, all before
+// relay-1 was deleted; sync and heartbeat need no grant. dra-voip-node must
+// have restarted at least as often as it was killed, and the watches run
+// throughout, with the worker Ready and holding relay-1's images. What is
+// missing voids it, as does an eviction or an image that kubelet does not
+// get.
 func RelayReady(c Crashed) g1.Observation {
-	var voids []string
+	const kind = "d03-relay-ready"
+	state, other := c.lastState()
 	switch {
-	case !c.wasReady():
-		voids = append(voids, "no watched version of relay-1 was Ready"+c.lastState())
-	case c.died():
-		voids = append(voids, "relay-1 was Ready, but ended before it was deleted"+c.lastState())
+	case c.wasReady() && !c.died():
+		return g1.NewObservation(kind, nil, nil)
+	case c.wasReady():
+		return g1.NewObservation(kind, nil, []string{"relay-1 was Ready, but ended before it was deleted" + state})
 	}
-	return g1.NewObservation("d03-relay-ready", nil, voids)
+	missing := slices.Concat(c.Unread, other)
+	if c.Restarts < len(c.Hits) {
+		missing = append(missing, fmt.Sprintf("dra-voip-node restarted %d times for %d kills", c.Restarts, len(c.Hits)))
+	}
+	if !c.Whole {
+		missing = append(missing, "a watch did not run throughout")
+	}
+	p, ok := c.placed("relay-1", c.ended())
+	switch {
+	case c.deleted() == 0:
+		missing = append(missing, "relay-1 was not seen deleted")
+	case ok:
+		missing = append(missing, c.workerGaps(p)...)
+	default:
+		missing = append(missing, "relay-1 was on no node before its end")
+	}
+	if _, ok := c.placed("relay-2", c.deleted()); ok {
+		missing = append(missing, "relay-2 was on a node before relay-1 was deleted, and the kills may have hit its start")
+	}
+	if !slices.ContainsFunc(c.Points, func(p string) bool {
+		group, _, _ := strings.Cut(p, "/")
+		return slices.Contains([]string{"prepare", "files", "authorize"}, group) && slices.Contains(c.Early, p+" kill")
+	}) {
+		missing = append(missing, "no fault point of prepare, files or authorize was hit before relay-1 was deleted")
+	}
+	unready := "no watched version of relay-1 was Ready" + state
+	if len(missing) > 0 {
+		return g1.NewObservation(kind, nil, append([]string{unready}, missing...))
+	}
+	return g1.NewObservation(kind, []string{unready + ", and a kill of dra-voip-node hit its start"}, nil)
 }
 
-// lastState describes relay-1 as it was at its end: its phase and what
-// its containers wait for.
-func (c Crashed) lastState() string {
+// lastState describes relay-1 as it was at its end, and returns what
+// then kept it from running that no kill causes: an eviction, or an image
+// that a container waits for.
+func (c Crashed) lastState() (state string, other []string) {
 	if c.ended() == 0 {
-		return ""
+		return "", nil
 	}
 	st := c.last().Status
-	state := strings.TrimRight(fmt.Sprintf("; it ended %s %s %s", st.Phase, st.Reason, st.Message), " ")
+	state = strings.TrimRight(fmt.Sprintf("; it ended %s %s %s", st.Phase, st.Reason, st.Message), " ")
+	if st.Reason == "Evicted" {
+		other = append(other, "relay-1 was evicted")
+	}
 	for _, cs := range slices.Concat(st.InitContainerStatuses, st.ContainerStatuses) {
 		if w := cs.State.Waiting; w != nil {
 			state += strings.TrimRight(fmt.Sprintf(", %s waits: %s %s", cs.Name, w.Reason, w.Message), " ")
+			if strings.Contains(w.Reason, "Image") {
+				other = append(other, "container "+cs.Name+" of relay-1 waits for its image")
+			}
 		}
 	}
-	return state
+	return state, other
+}
+
+// workerGaps returns what the watch of relay-1's node does not show: the
+// node Ready from before p, relay-1 as first placed, until relay-1's end,
+// and p's images on it before p, by the names that p gives them. A node
+// lists its 50 largest images.
+func (c Crashed) workerGaps(p corev1.Pod) []string {
+	node := p.Spec.NodeName
+	var gaps, images []string
+	from := false
+	for _, n := range c.Nodes {
+		if n.Name != node || rv(n.ResourceVersion) > c.ended() {
+			continue
+		}
+		if !isReady(n) {
+			gaps = append(gaps, fmt.Sprintf("node %s was not Ready at resourceVersion %s", node, n.ResourceVersion))
+		}
+		if rv(n.ResourceVersion) <= rv(p.ResourceVersion) {
+			from, images = true, nil
+			for _, i := range n.Status.Images {
+				images = append(images, i.Names...)
+			}
+		}
+	}
+	if !from {
+		gaps = append(gaps, "node "+node+" was not watched from before relay-1 was placed")
+	}
+	for _, ct := range slices.Concat(p.Spec.InitContainers, p.Spec.Containers) {
+		if !slices.Contains(images, ct.Image) {
+			gaps = append(gaps, "image "+ct.Image+" was not seen on node "+node+" before relay-1 was placed")
+		}
+	}
+	return gaps
 }
 
 // NotFreed judges d03-not-freed: a block is published with a taint before
@@ -243,6 +329,15 @@ func D03(dir string) ([]g1.Observation, error) {
 	var err error
 	if c.Hits, err = readHits(filepath.Join(dir, "fault-hits.log")); err != nil {
 		return nil, err
+	}
+	if c.Early, err = readHits(filepath.Join(dir, "fault-hits-relay-1.log")); err != nil {
+		c.Unread = append(c.Unread, err.Error())
+	}
+	if c.Nodes, err = g1.Watched[corev1.Node](filepath.Join(dir, "node-watch.json")); err != nil {
+		c.Unread = append(c.Unread, err.Error())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "node-watch-whole")); err != nil {
+		c.Unread = append(c.Unread, err.Error())
 	}
 	var nodes corev1.PodList
 	if err := readJSON(filepath.Join(dir, "node-pods.json"), &nodes); err != nil {
