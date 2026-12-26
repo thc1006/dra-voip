@@ -535,6 +535,13 @@ taints are gone with the slices, until dra-voip-node runs again and publishes th
 upgrade keeps the slices only when the new Pod registers within those 30 seconds, which
 is one reason to pull its image first.
 
+`helm uninstall` leaves the chart's CRDs in place. Before you install a newer chart whose
+CRDs differ, run `make apply-crds` in that chart's source tree. Without it, Helm 3 installs
+the chart and keeps the old CRDs. Helm 4 stops with `conflict with "dra-voip-crds"` if
+`make apply-crds` was run for the chart you uninstalled. *Followed with Helm v4.3.3 and
+v3.22.2 on an API server without nodes. The second chart was a copy of the first with one
+enum value taken out of its ControlTerm CRD, not a newer release.*
+
 ## Reopening Kamailio after its executor closed it
 
 The Kamailio executor keeps Kamailio closed to new calls when its local record is lost,
