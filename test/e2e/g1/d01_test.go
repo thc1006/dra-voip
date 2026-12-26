@@ -147,10 +147,10 @@ func TestPreparedAgain(t *testing.T) {
 		"prepare-result", ok, "prepare-result", `{"claim":"c2","cdiID":"dra.voip/endpoint=claim-c2"}`, "prepare-result", ok,
 		"prepare-result", `{"claim":"c1","error":"BlockHeld: no"}`)
 	// Events 1 to 3 came before the sandbox was stopped.
-	if got, want := PreparedAgain(r, "c1", 3), []string{"dra.voip/endpoint=claim-c1", "error: BlockHeld: no"}; !slices.Equal(got, want) {
+	if got, want := PreparedAgain(r[3:], "c1"), []string{"dra.voip/endpoint=claim-c1", "error: BlockHeld: no"}; !slices.Equal(got, want) {
 		t.Errorf("after event 3: got %q, want %q", got, want)
 	}
-	if got := PreparedAgain(r, "c1", 6); len(got) != 0 {
+	if got := PreparedAgain(r[6:], "c1"); len(got) != 0 {
 		t.Errorf("after the last event: got %q, want none", got)
 	}
 }

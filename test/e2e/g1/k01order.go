@@ -42,15 +42,14 @@ func refusal(msg string) bool {
 // with a taint.
 func DelOrder(record []events.Event, block, waiter string) Observation {
 	c := check{kind: "k01-del-order"}
-	var left, free uint64
+	if !c.noGap(record) {
+		return c.done()
+	}
+	var left, free int // places in record, from 1
 	// Of each kind, whether an event after left showed block with a taint,
 	// and the first event after that which showed it without one.
-	tainted, untainted := map[string]bool{}, map[string]uint64{}
+	tainted, untainted := map[string]bool{}, map[string]int{}
 	for i, e := range record {
-		if e.Seq != uint64(i+1) {
-			c.voidf("observation-requirement", "event %d is missing from the record", i+1)
-			return c.done()
-		}
 		if !slices.Contains([]string{"block-state", "prepare-result", "publish-resources", "slice-seen"}, e.Kind) {
 			continue
 		}
@@ -71,13 +70,13 @@ func DelOrder(record []events.Event, block, waiter string) Observation {
 			case t != "":
 				tainted[e.Kind] = true
 			case tainted[e.Kind]:
-				untainted[e.Kind] = e.Seq
+				untainted[e.Kind] = i + 1
 			}
 		case free != 0:
 		case d.Block == block && left == 0 && d.From == "Available":
-			left = e.Seq
+			left = i + 1
 		case d.Block == block && left != 0 && d.From == "Cooling" && d.To == "Available":
-			free = e.Seq
+			free = i + 1
 		case d.Claim != waiter:
 		case d.CDIID != "":
 			c.fail("claim %s was prepared in event %d, before %s was Available again", waiter, e.Seq, block)

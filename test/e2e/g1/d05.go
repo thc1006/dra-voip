@@ -139,11 +139,10 @@ func OwnEffects(u Unprepared) Observation {
 // whether one of uid succeeded, and the error of the last that did not; c
 // is void when the record is not whole.
 func unprepared(c *check, record []events.Event, uid string) (at int64, done bool, failed string) {
-	for i, e := range record {
-		if e.Seq != uint64(i+1) {
-			c.voidf("observation-requirement", "event %d is missing from the record", i+1)
-			return 0, false, ""
-		}
+	if !c.noGap(record) {
+		return 0, false, ""
+	}
+	for _, e := range record {
 		var d struct {
 			Claims       []string
 			Claim, Error string

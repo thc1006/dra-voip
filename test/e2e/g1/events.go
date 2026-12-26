@@ -51,6 +51,28 @@ func ReadEvents(log io.Reader) ([]events.Event, error) {
 	return out, s.Err()
 }
 
+// gap returns the place in record, from 1, of the first event that neither
+// follows the one before it nor starts a process, or 0 without one.
+func gap(record []events.Event) int {
+	var last uint64
+	for i, e := range record {
+		if e.Seq != 1 && e.Seq != last+1 {
+			return i + 1
+		}
+		last = e.Seq
+	}
+	return 0
+}
+
+// noGap reports whether record has no gap, and voids c when it has one.
+func (c *check) noGap(record []events.Event) bool {
+	i := gap(record)
+	if i > 0 {
+		c.voidf("observation-requirement", "event %d is missing from the record", i)
+	}
+	return i == 0
+}
+
 // Whole returns the boottime up to which no process of record lost an
 // event, and why: a gap in a process's sequence numbers, or a process,
 // not the last, that wrote no stop. An empty record, or one of two boots,

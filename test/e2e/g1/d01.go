@@ -137,12 +137,12 @@ func SameUID(r Retry) []Observation {
 }
 
 // PreparedAgain returns what each prepare-result event of claim uid
-// after event after gives: the CDI ID, or "error: " and the error.
-func PreparedAgain(record []events.Event, uid string, after uint64) []string {
+// gives: the CDI ID, or "error: " and the error.
+func PreparedAgain(record []events.Event, uid string) []string {
 	var out []string
 	for _, e := range record {
 		var d struct{ Claim, CDIID, Error string }
-		if e.Seq <= after || e.Kind != "prepare-result" || json.Unmarshal(e.Data, &d) != nil || d.Claim != uid {
+		if e.Kind != "prepare-result" || json.Unmarshal(e.Data, &d) != nil || d.Claim != uid {
 			continue
 		}
 		if d.CDIID != "" {

@@ -297,7 +297,7 @@ func SameCDI(r Reset, prepared bool) Observation {
 	if !prepared {
 		return c.done()
 	}
-	again := PreparedAgain(node, r.UID, 0)
+	again := PreparedAgain(node, r.UID)
 	if len(again) == 0 {
 		c.voidf("observation-requirement", "kubelet did not prepare claim %s again in boot %s", r.UID, r.Boots[1])
 	}

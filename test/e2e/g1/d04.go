@@ -64,14 +64,14 @@ func FilesFirst(f Faulted) []Observation {
 		}
 		return done()
 	}
+	for _, c := range all {
+		c.noGap(f.Record)
+	}
+	if gap(f.Record) > 0 {
+		return done()
+	}
 	var results []string
-	for i, e := range f.Record {
-		if e.Seq != uint64(i+1) {
-			for _, c := range all {
-				c.voidf("observation-requirement", "event %d is missing from the record", i+1)
-			}
-			return done()
-		}
+	for _, e := range f.Record {
 		var d struct{ Claim, CDIID, Error string }
 		if e.Kind == "prepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == f.UID {
 			results = append(results, d.CDIID)

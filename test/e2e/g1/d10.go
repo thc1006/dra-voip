@@ -90,15 +90,15 @@ func Readiness(d Denied) Observation {
 // void when no Prepare of claim came before that.
 func SecondLayer(record []events.Event, block, claim string) Observation {
 	c := check{kind: "d10-second-layer"}
-	var freed, available uint64
-	for _, e := range record {
+	var freed, available int // places in record, from 1
+	for i, e := range record {
 		var d struct{ Block, To string }
 		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == block {
 			switch {
 			case d.To == "Cleaning" && freed == 0:
-				freed = e.Seq
+				freed = i + 1
 			case d.To == "Available" && freed > 0 && available == 0:
-				available = e.Seq
+				available = i + 1
 			}
 		}
 	}
@@ -107,9 +107,9 @@ func SecondLayer(record []events.Event, block, claim string) Observation {
 		return c.done()
 	}
 	refused := 0
-	for _, e := range record {
+	for i, e := range record {
 		var d struct{ Claim, CDIID string }
-		if e.Kind != "prepare-result" || json.Unmarshal(e.Data, &d) != nil || d.Claim != claim || e.Seq < freed || (available > 0 && e.Seq > available) {
+		if e.Kind != "prepare-result" || json.Unmarshal(e.Data, &d) != nil || d.Claim != claim || i+1 < freed || (available > 0 && i+1 > available) {
 			continue
 		}
 		if d.CDIID != "" {
