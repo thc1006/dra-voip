@@ -299,14 +299,16 @@ start_cluster() {
 
   # g0run fails a call whose image lacks a build record of the same ID.
   step "the call's images"
+  local missing=()
   for img in "$@"; do
     short=${img#localhost/dra-voip/}
     short=${short%%:*}
     id=$("$runtime" image inspect --format '{{.Id}}' "$img" 2>/dev/null) || true
     if [[ -z $id || $(jq -r .imageID "$root/_output/images/$short.json" 2>/dev/null) != "$id" ]]; then
-      "$root/hack/build-images.sh" "$short"
+      missing+=("$short")
     fi
   done
+  ((${#missing[@]} == 0)) || "$root/hack/build-images.sh" "${missing[@]}"
   "$runtime" image inspect "$kamailio" >/dev/null 2>&1 || fail "image $kamailio is missing; run $runtime pull $kamailio"
 
   # A failed create deletes what it made and nothing else: the name may be
@@ -316,12 +318,17 @@ start_cluster() {
   created=1
 }
 
-# built IMAGE builds Go image IMAGE unless _output/images records it for
-# HEAD: an image built at another commit holds that commit's binary.
+# built IMAGE... builds, in one run, the Go images that _output/images does
+# not record for HEAD: an image built at another commit holds that commit's
+# binary.
 built() {
-  if [[ $(jq -r .upstream.commit "$root/_output/images/$1.json" 2>/dev/null) != "$head" ]]; then
-    "$root/hack/build-images.sh" "$1"
-  fi
+  local img missing=()
+  for img; do
+    if [[ $(jq -r .upstream.commit "$root/_output/images/$img.json" 2>/dev/null) != "$head" ]]; then
+      missing+=("$img")
+    fi
+  done
+  ((${#missing[@]} == 0)) || "$root/hack/build-images.sh" "${missing[@]}"
 }
 
 # manifests BLOCKS [ARG...] prints the demo's manifests of both workers,
@@ -339,8 +346,8 @@ cluster_up() {
   step "the images"
   images=()
   head=$(git -C "$root" rev-parse HEAD)
+  built dra-voip-node voip-controller voip-relay
   for img in dra-voip-node voip-controller voip-relay; do
-    built "$img"
     images+=("$(jq -r .image "$root/_output/images/$img.json")")
   done
   "$root/hack/kind/cluster.sh" load "$name" "${images[@]}" "$rtpengine" >"$out/digests.txt"

@@ -65,7 +65,7 @@ chmod +x "$r/test/baselines/kubevoip.sh"
 fake "$r" hack/kind/cluster.sh '[[ $1 != create ]] || { mkdir -p "$3" && : >"$3/kubeconfig"; }'
 fake "$r" hack/kind/build-node-image.sh 'mkdir -p "$1" && echo "{}" >"$1/node-image.json"'
 fake "$r" hack/build-images.sh 'mkdir -p "${0%/hack/*}/_output/images"
-echo "{\"imageID\": \"id1\"}" >"${0%/hack/*}/_output/images/$1.json"'
+for i; do echo "{\"imageID\": \"id1\"}" >"${0%/hack/*}/_output/images/$i.json"; done'
 fake "$r" hack/fetch-helm.sh 'echo "${0%/hack/*}/bin"'
 fake "$r/bin/v4.3.3" helm 'if [[ $1 == pull ]]; then
   c=chart
@@ -168,8 +168,7 @@ run
 check "kubevoip passes on both tones though g0run fails the run" test "$rc" -eq 0
 check "kubevoip takes its steps in order" test "$(cat "$tmp/out/steps.txt")" == "$(printf 'demo: %s\n' 'the node image' \
   "the call's images" 'the cluster' MetalLB KubeVoIP 'the call' 'done')"
-check "kubevoip builds the G0a images whose records g0run checks" test "$(cat "$tmp/log/build-images.sh")" == \
-  "$(printf '%s\n' rtpengine pjsua)"
+check "kubevoip builds the G0a images whose records g0run checks" test "$(cat "$tmp/log/build-images.sh")" == "rtpengine pjsua"
 check "kubevoip deletes its cluster" logged cluster.sh "delete dravoip-g1-kubevoip $tmp/out/cluster"
 check "kubevoip pins MetalLB's images by digest" test "$(cat "$tmp/out/upstream/metallb-pinned.yaml")" == \
   "$(printf '  image: %s\n' quay.io/metallb/controller:v0.16.2@sha256:34a6f107f29c4fc6e9d084a7f3bdb781aae7b5ee2b534195a2775ab68c09c503 \

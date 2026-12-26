@@ -36,11 +36,11 @@ shift 2
 for i; do echo "$i@digest"; done
 `
 
-// fakeRebuild is a build-images.sh that lists the names it is given and
-// writes an empty record of each.
+// fakeRebuild is a build-images.sh that writes the names of its last run and
+// an empty record of each.
 const fakeRebuild = `#!/bin/sh
-echo "$1" >>"$(dirname "$0")/built"
-echo '{}' >"$(dirname "$0")/../_output/images/$1.json"
+echo "$*" >"$(dirname "$0")/built"
+for i; do echo '{}' >"$(dirname "$0")/../_output/images/$i.json"; done
 `
 
 // writeFiles writes the files, by path, as executables.

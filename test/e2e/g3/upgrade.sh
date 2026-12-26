@@ -137,8 +137,8 @@ step "the base's images"
 [[ -d $tree ]] || git -C "$root" worktree add --detach "$tree" "$base"
 echo "$(reads "$tree") $(writes "$root")" >"$out/schemas.txt"
 images=()
+root=$tree head=$base built dra-voip-node voip-controller voip-relay
 for img in dra-voip-node voip-controller voip-relay; do
-  root=$tree head=$base built "$img"
   images+=("$(jq -r .image "$tree/_output/images/$img.json")")
 done
 "$root/hack/kind/cluster.sh" load "$name" "${images[@]}" >"$out/digests-base.txt"
