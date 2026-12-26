@@ -78,9 +78,9 @@ func reinvites(a []SIPLine, first uint32) []uint32 {
 	return cs
 }
 
-// nth returns which of ua-a's n re-INVITEs has CSeq cseq, from 0. sipua's
-// first INVITE has CSeq 1.
-func nth(cseq uint32, n int) int { return min(max(int(cseq)-2, 0), n-1) }
+// nth returns which of ua-a's n re-INVITEs from CSeq first on has CSeq
+// cseq, from 0.
+func nth(cseq, first uint32, n int) int { return min(max(int(cseq)-int(first), 0), n-1) }
 
 // final returns the first final response to INVITE cseq that a UA's
 // lines show it sent, or received.
@@ -140,7 +140,7 @@ func m13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, eps time.Duration) (fails
 		if !reached(b, c) {
 			lacksB = append(lacksB, fmt.Sprintf("re-INVITE %d did not reach ua-b", c))
 		}
-		want := m13Codes[nth(c, len(m13Codes))]
+		want := m13Codes[nth(c, 2, len(m13Codes))]
 		switch sent := final(b, true, c); {
 		case !reached(b, c):
 		case sent.Status == 0:
@@ -226,6 +226,14 @@ func restored(reqs []ngstream.Message, callID string, cs []uint32) (fails, missi
 	return fails, missing, notes
 }
 
+// replied reports whether a relay's journal, records, has an ok reply
+// without a warning to request id.
+func replied(records []journal.Record, id string) bool {
+	return slices.ContainsFunc(records, func(j journal.Record) bool {
+		return j.Kind == journal.Reply && j.ID == id && j.Result == "ok" && !j.Warning
+	})
+}
+
 // deleted returns why reqs, the NG requests of a call to its relay, hold
 // a delete of the call before bye, Kamailio's receipt of the BYE, or
 // only deletes of the call after it, each with a request ID, that the
@@ -245,9 +253,7 @@ func deleted(reqs []ngstream.Message, records []journal.Record, kept bool, bye t
 			fails = append(fails, fmt.Sprintf("a delete of the call at %s, before the BYE", r.At.Format("15:04:05.000")))
 		case branch == "" && id != "":
 			sent = true
-			accepted = accepted || slices.ContainsFunc(records, func(j journal.Record) bool {
-				return j.Kind == journal.Reply && j.ID == id && j.Result == "ok" && !j.Warning
-			})
+			accepted = accepted || replied(records, id)
 		}
 	}
 	// A resend keeps the request ID, so the journal shows its reply even
