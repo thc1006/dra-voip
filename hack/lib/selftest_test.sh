@@ -65,6 +65,10 @@ want "fake logs under the base name" "q" "$logs"'mkdir "$d/bin/sub"; fake "$d/bi
 want "logged finds the text in a fake's calls" ok "$logs"'fake "$d/bin" x ""; "$d/bin/x" a b; logged x "a b" && ! logged x c && ! logged y a && echo ok'
 want "before compares the first calls" ok "$logs"'fake "$d/bin" x ""; "$d/bin/x" 1; "$d/bin/x" 2; "$d/bin/x" 1; before 1 2 && ! before 2 1 && ! before 1 1 && ! before 1 3 && ! before 3 1 && echo ok'
 
+want "needs goes on when its command succeeds" next 'needs x true; echo next'
+want "needs ends the test" "_: no a b, nothing is checked" 'RUNNER_ENVIRONMENT=self-hosted needs "a b" false; echo next'
+want "needs fails the test on GitHub's runners" "_: no a b, nothing is checked (exit 1)" 'RUNNER_ENVIRONMENT=github-hosted needs "a b" false; echo next'
+
 if ((fails)); then
   echo "selftest_test: $fails of $((fails + passes)) checks failed" >&2
   exit 1

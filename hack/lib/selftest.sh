@@ -65,3 +65,12 @@ before() {
   b=$(grep -nF -- "$2" "$FAKE_LOG/all" | head -n 1 | cut -d: -f1)
   [[ -n $a && -n $b ]] && ((a < b))
 }
+
+# needs WHAT COMMAND...: where COMMAND fails, the test says that WHAT is
+# missing and ends. That is a failure only on GitHub's own runners.
+needs() {
+  if "${@:2}" >/dev/null 2>&1; then return; fi
+  echo "${0##*/}: no $1, nothing is checked" >&2
+  [[ ${RUNNER_ENVIRONMENT:-} != github-hosted ]] || exit 1
+  exit 0
+}

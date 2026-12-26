@@ -18,12 +18,12 @@
 # and the reads of residue on PATH: on a host with no lab and one other
 # domain it is a no-op that only reads that domain and runs root commands
 # through sudo -n --. A second labctl with another -state does not get the
-# lab lock while the first holds it. labctl reads the host's lab image
-# directory itself, so it runs where that directory is empty.
+# lab lock while the first holds it. The test refuses a host with a lab.
 
 set -o errexit -o nounset -o pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+"$root/hack/lab/no-lab.sh"
 T=$(mktemp -d)
 pid=
 cleanup() {
@@ -54,7 +54,8 @@ printf '%s\n' '#!/usr/bin/env bash' \
 chmod +x "$T/bin/fake"
 for t in virsh sudo nft ssh scp ls find; do ln -s fake "$T/bin/$t"; done
 # labctl runs in a mount namespace of its own in which the libvirt image
-# directory is empty, so that a lab on this host stays out of the test.
+# directory is empty: it would refuse even an empty lab directory there,
+# which no-lab.sh lets pass.
 # shellcheck disable=SC2016 # sh -c expands it
 isolated='d=/var/lib/libvirt/images; if [ -d "$d" ]; then mount -t tmpfs tmpfs "$d" || exit 1; fi; exec "$@"'
 labctl() {
