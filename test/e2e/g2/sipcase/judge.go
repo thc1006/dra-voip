@@ -1,0 +1,126 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+// playSeconds is the length of sipua's play file.
+const playSeconds = 1800
+
+// readRun reads the run that sipcase kind and its driver left in dir,
+// with the batch of environment env of the approved oracle sha. A file of
+// its evidence that is missing or empty voids the run, and one that does
+// not parse is an error.
+func readRun(dir, sha, env string) (sip.Run, error) {
+	p, err := oracle.LoadByHash(sha)
+	if err != nil {
+		return sip.Run{}, err
+	}
+	r := sip.Run{Params: p, Journals: map[string][]journal.Record{}}
+	if r.Batch, err = p.Batch(env); err != nil {
+		return sip.Run{}, err
+	}
+	if r.Voids = missing(dir); len(r.Voids) > 0 {
+		return r, nil
+	}
+	var epochs v1alpha1.RelayEpochList
+	var bqs v1alpha1.BlockQuarantineList
+	var errs []error
+	for name, v := range map[string]any{"topology.json": &r.Topology, "relayepochs.json": &epochs, "blockquarantines.json": &bqs} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err == nil {
+			err = json.Unmarshal(b, v)
+		}
+		errs = append(errs, err)
+	}
+	r.Epochs, r.Quarantines = epochs.Items, bqs.Items
+	r.Bridge, r.BridgeStats, err = capture.ReadUDP(filepath.Join(dir, "capture", "bridge.pcap"))
+	errs = append(errs, err)
+	stderr, serr := os.ReadFile(filepath.Join(dir, "capture", "bridge.stderr"))
+	r.BridgeStderr, errs = string(stderr), append(errs, serr)
+	for _, relay := range r.Topology.Relays {
+		rs, err := journal.Records(filepath.Join(dir, "journals", relay.Name+".journal"))
+		// A relay that took no call may have no journal.
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("%s's journal: %w", relay.Name, err))
+		}
+		r.Journals[relay.Name] = rs
+	}
+	var aerr, berr error
+	r.A, aerr = readUA(dir, "ua-a", r.Topology)
+	r.B, berr = readUA(dir, "ua-b", r.Topology)
+	return r, errors.Join(append(errs, aerr, berr)...)
+}
+
+// kept reports whether the file at path has anything in it.
+func kept(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Size() > 0
+}
+
+// missing returns why the run in dir is void: each file that every run
+// needs and that dir lacks or has empty.
+func missing(dir string) []string {
+	names := []string{"topology.json", "relayepochs.json", "blockquarantines.json", "capture/bridge.pcap", "capture/bridge.stderr"}
+	// A UA that sent or got no RTP has an empty rtp-out.tsv or rtp-in.tsv.
+	for _, ua := range []string{"ua-a", "ua-b"} {
+		for _, f := range []string{"exit-status", "sip.log", "recv.wav"} {
+			names = append(names, ua+"/out/"+f)
+		}
+	}
+	var voids []string
+	for _, name := range names {
+		if !kept(filepath.Join(dir, name)) {
+			voids = append(voids, name+" missing or empty")
+		}
+	}
+	return voids
+}
+
+// readUA reads what UA name of t wrote into dir's name/out.
+func readUA(dir, name string, t topology.Topology) (sip.UA, error) {
+	u, err := t.UA(name)
+	if err != nil {
+		return sip.UA{}, err
+	}
+	out := filepath.Join(dir, name, "out")
+	ua := sip.UA{Name: name, Play: playfile.Spec{UA: name, Freq: tone.Frequencies[u.Tone], Amplitude: g0a.ToneAmplitude, Seconds: playSeconds}}
+	var errs [5]error
+	_, errs[0] = os.Stat(filepath.Join(out, "exit-status"))
+	ua.SIP, errs[1] = sip.ReadSIPLog(filepath.Join(out, "sip.log"))
+	ua.Out, errs[2] = sip.ReadPackets(filepath.Join(out, "rtp-out.tsv"))
+	ua.In, errs[3] = sip.ReadPackets(filepath.Join(out, "rtp-in.tsv"))
+	_, ua.WAV, errs[4] = wav.Read(filepath.Join(out, "recv.wav"))
+	return ua, errors.Join(errs[:]...)
+}
