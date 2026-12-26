@@ -123,6 +123,15 @@ func TestMediaSocketsAnswerSize(t *testing.T) {
 					if err == nil {
 						t.Errorf("%d sockets on one port: counted %d, want an error", n, got)
 					}
+					// Halving a range of two ports must not lose the error.
+					lo, hi := r, r
+					lo.MediaMax++
+					hi.MediaMin--
+					for _, r := range []topology.Relay{lo, hi} {
+						if got, err := MediaSockets(t.Context(), r); err == nil {
+							t.Errorf("%d sockets on one of ports %d and %d: counted %d, want an error", n, r.MediaMin, r.MediaMax, got)
+						}
+					}
 				} else if got != n || err != nil {
 					t.Errorf("%d sockets (%v), want %d", got, err, n)
 				}
