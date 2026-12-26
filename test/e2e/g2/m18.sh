@@ -76,7 +76,9 @@ kc get deployment -n kamailio kamailio -o json >"$out/kamailio.json"
 listen=$(jq -r '.spec.template.spec.containers[] | select(.name == "kamailio") | .args[] | select(startswith("udp:")) | ltrimstr("udp:")' \
   "$out/kamailio.json")
 [[ $listen == *:* ]] || fail "no udp listen address in Kamailio's arguments"
-kc get endpointownerships -o json | jq -c '.items[]' >"$out/endpointownerships.json"
+kc get endpointownerships -o json >"$out/endpointownerships.json"
+# nftrules reads the objects, not a list of them.
+jq -c '.items[]' "$out/endpointownerships.json" >"$out/nftrules-in.jsonl"
 workers=()
 for r in voip-ns1/relay-1 voip-ns2/relay-2; do
   workers+=("$(kc get -n "${r%/*}" pod "${r#*/}" -o json | jq -r .spec.nodeName)")
@@ -85,8 +87,8 @@ done
 step "the access rules on ${workers[*]}"
 for w in "${workers[@]}"; do
   list "$w" before
-  nftrules -node "$w" -access "${listen%:*}" <"$out/endpointownerships.json" >"$out/access-$w.batch"
-  nftrules -node "$w" -remove <"$out/endpointownerships.json" >"$out/remove-$w.batch"
+  nftrules -node "$w" -access "${listen%:*}" <"$out/nftrules-in.jsonl" >"$out/access-$w.batch"
+  nftrules -node "$w" -remove <"$out/nftrules-in.jsonl" >"$out/remove-$w.batch"
   at_exit "unload $w"
   load "$w" "access-$w.batch" -c
   load "$w" "access-$w.batch"
