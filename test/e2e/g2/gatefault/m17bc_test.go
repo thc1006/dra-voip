@@ -167,3 +167,54 @@ func TestM17BeforeChildKindRun(t *testing.T) {
 		t.Error("M17BeforeChild without relay-R.log: no error")
 	}
 }
+
+// A node log that was not read whole voids what the run needs it not to
+// show. What it shows still fails the run.
+func TestM17BeforeChildNodeLogCut(t *testing.T) {
+	const (
+		unread  = `failed to read log file "0.log": input/output error`
+		ready   = `dravoip-event {"seq":200,"kind":"epoch-ready","data":{"block":"ep-45576ed74e9996f55c5a222b","epoch":"184e15a46916c576cd38d58ec21a8544"}}` + "\n"
+		cleaned = `dravoip-event {"seq":200,"kind":"block-state","data":{"block":"ep-45576ed74e9996f55c5a222b","from":"Quarantined","to":"Cleaning"}}` + "\n"
+	)
+	for _, tc := range []struct {
+		name, tail           string
+		empty                bool
+		refused, quarantined string
+	}{
+		{"empty", "", true, "void", "void"},
+		{"kubelet's error alone", unread, true, "void", "void"},
+		{"kubelet's error after the log", unread, false, "void", "void"},
+		{"an event cut", ready[:60], false, "void", "void"},
+		{"an event cut by kubelet's error", ready[:60] + unread + "\n", false, "void", "void"},
+		{"R's epoch ready", ready + unread, false, "fail", "void"},
+		{"the block cleaned", cleaned + ready[:60], false, "void", "fail"},
+		{"the block cleaned and the next event cut by kubelet's error", cleaned + ready[:60] + unread + "\n", false, "void", "fail"},
+		{"the block cleaned after kubelet's error", unread + "\n" + cleaned, false, "void", "fail"},
+		{"the block cleaned, without the newline", strings.TrimSuffix(cleaned, "\n"), false, "void", "fail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := kindRun(t, "m17bc")
+			name := filepath.Join(dir, "node.log")
+			b, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.empty {
+				b = nil
+			}
+			if err := os.WriteFile(name, append(b, tc.tail...), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			obs, err := M17BeforeChild(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := kinds(obs)
+			for _, want := range []string{"m17bc-refused " + tc.refused, "m17bc-quarantined " + tc.quarantined} {
+				if !slices.Contains(got, want) {
+					t.Errorf("observations %q, want %q among them", got, want)
+				}
+			}
+		})
+	}
+}

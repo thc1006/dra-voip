@@ -17,6 +17,7 @@ limitations under the License.
 package gatefault
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -60,6 +61,8 @@ type Kept struct {
 	Claim       string
 	Node, Block string
 	Events      []events.Event
+	// NodeCut is why the log that Events are from is not whole.
+	NodeCut     error
 	Quarantines []v1alpha1.BlockQuarantine
 	Slices      []resourceapi.ResourceSlice
 	Claims      []resourceapi.ResourceClaim
@@ -133,7 +136,8 @@ func M16Journal(l Lost) g1.Observation {
 // BlockQuarantine, never goes on to Cleaning, Cooling or Available, stays
 // Quarantined in every slice, no other claim gets it, and R's container
 // is not restarted. A reuse check not made as planned, or not whole in
-// the files, voids it.
+// the files, voids it, and so does a node log that is not whole, which
+// can lack such a move.
 func quarantined(kind string, l Kept) g1.Observation {
 	var fails, voids []string
 	if l.Missed != "" {
@@ -169,6 +173,9 @@ func quarantined(kind string, l Kept) g1.Observation {
 	}
 	if l.Relay.RestartCount > 0 {
 		fails = append(fails, fmt.Sprintf("R's relay container restarted %d times", l.Relay.RestartCount))
+	}
+	if l.NodeCut != nil {
+		voids = append(voids, "node.log: "+l.NodeCut.Error())
 	}
 	return g1.NewObservation(kind, fails, voids)
 }
@@ -270,14 +277,22 @@ func readKept(dir string) (Kept, error) {
 	if k.Block, err = ReadLine(filepath.Join(dir, "r-block")); err != nil {
 		return Kept{}, err
 	}
-	f, err := os.Open(filepath.Join(dir, "node.log"))
+	log, err := os.ReadFile(filepath.Join(dir, "node.log"))
 	if err != nil {
 		return Kept{}, err
 	}
-	k.Events, err = g1.ReadEvents(f)
-	_ = f.Close()
-	if err != nil {
-		return Kept{}, err
+	k.NodeCut = g1.LogCut(log)
+	if k.NodeCut == nil {
+		if k.Events, err = g1.ReadEvents(bytes.NewReader(log)); err != nil {
+			return Kept{}, err
+		}
+	} else {
+		// The cut can leave half an event: read the others line by line.
+		for line := range strings.Lines(string(log)) {
+			if evs, err := g1.ReadEvents(strings.NewReader(line + "\n")); err == nil {
+				k.Events = append(k.Events, evs...)
+			}
+		}
 	}
 	var qs v1alpha1.BlockQuarantineList
 	if err := g2.ReadJSON(dir, "quarantines.json", &qs); err != nil {

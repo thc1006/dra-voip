@@ -113,6 +113,8 @@ func M17Refused(s Squatted) g1.Observation {
 	})
 	if ready {
 		fails = append(fails, fmt.Sprintf("R's epoch %s was ready to register", s.Epoch))
+	} else if s.NodeCut != nil {
+		voids = append(voids, "node.log: "+s.NodeCut.Error())
 	}
 	scanned := slices.ContainsFunc(s.Quarantines, func(q v1alpha1.BlockQuarantine) bool {
 		return q.Spec.Node == s.Node && q.Spec.Block == s.Block && q.Spec.Reason == "ForeignSocket"
