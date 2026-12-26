@@ -28,6 +28,8 @@ import (
 	"github.com/thc1006/dra-voip/internal/fault"
 )
 
+func init() { withFaults = true }
+
 // Each of the executor's points waits once per call.
 func TestSequenceDelays(t *testing.T) {
 	dir := delays(t, rand.New(rand.NewPCG(1, 1)))

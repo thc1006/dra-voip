@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/executor"
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 )
@@ -75,7 +76,7 @@ func TestSequenceSecondWriter(t *testing.T) {
 
 	for run := range runs {
 		rng := rand.New(rand.NewPCG(seed, uint64(run)))
-		delays(t, rng)
+		faults := delays(t, rng)
 		newest := a.set.Spec
 		newest.Revision++
 		newest.Candidate = run%2 == 0
@@ -113,6 +114,7 @@ func TestSequenceSecondWriter(t *testing.T) {
 		if got := k.value("cand", 7); got != want {
 			t.Errorf("seed %d run %d: cand 7 holds %q, want the executor's %q", seed, run, got, want)
 		}
+		wantDelays(t, faults, fault.ExecutorApplyBeforeWrite, fault.ExecutorApplyBeforeAck)
 		if errs := k.logErrors(&seen); len(errs) > 0 {
 			t.Errorf("seed %d run %d: kamailio logged %q", seed, run, errs)
 		}
