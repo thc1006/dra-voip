@@ -285,8 +285,18 @@ func TestSameCDI(t *testing.T) {
 		{"no read-back", false, func(r *Reset) { r.Node = r.Node[:3] }, "void"},
 		{"not in the checkpoint before", false, func(r *Reset) { r.Checkpoint[0] = "" }, "void"},
 		{"gone from the checkpoint after", false, func(r *Reset) { r.Checkpoint[1] = "" }, "fail"},
-		{"the checkpoint after not read", false, func(r *Reset) { r.Checkpoint[1], r.Unread = "", true }, "void"},
+		{"the checkpoint after not read", false, func(r *Reset) { r.Checkpoint[1], r.Unread[1] = "", true }, "void"},
 		{"in neither checkpoint", false, func(r *Reset) { r.Checkpoint = [2]string{} }, "void"},
+		{"no checkpoint read", false, func(r *Reset) { r.Checkpoint, r.Unread = [2]string{}, [2]bool{true, true} }, "void"},
+		{"the checkpoint before not read, not in the one after", false, func(r *Reset) {
+			r.Checkpoint, r.Unread[0] = [2]string{}, true
+		}, "void"},
+		{"the checkpoint before not read, another spec read back", false, func(r *Reset) {
+			r.Checkpoint[0], r.Unread[0], r.Files[d11Spec] = "", true, "s0"
+		}, "fail"},
+		{"the containers not counted, the container read other bytes", true, func(r *Reset) {
+			r.Node, r.Containers, r.Container = append(r.Node, again...), -1, "e2"
+		}, "fail"},
 	} {
 		r := d11Reset()
 		tc.change(&r)
@@ -421,6 +431,22 @@ func TestJudgeD11(t *testing.T) {
 			registerFirst(r)
 		}, "FAIL"},
 		{"a start the log lacks, register first", false, func(r *Reset, _ *Replay, _ *Forcing) { r.Journal += started(53); registerFirst(r) }, "FAIL"},
+		{"a boot ID not read, a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) { r.NodeBoots[1] = ""; newClaim(r) }, "FAIL"},
+		{"no checkpoint before, a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) {
+			r.Checkpoint[0], r.Unread[0] = "", true
+			newClaim(r)
+		}, "FAIL"},
+		{"the containers not counted, a new claim", true, func(r *Reset, _ *Replay, _ *Forcing) { r.Containers = -1; newClaim(r) }, "FAIL"},
+		{"no UID of relay-1's claim and no checkpoint before", false, func(r *Reset, _ *Replay, _ *Forcing) {
+			r.UID, r.Files, r.Checkpoint[0], r.Unread[0] = "", nil, "", true
+		}, "INVALID"},
+		{"no UID of relay-1's claim, a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) {
+			r.UID, r.Files, r.Checkpoint = "", nil, [2]string{}
+			newClaim(r)
+		}, "FAIL"},
+		{"no state.db before, a new claim", false, func(r *Reset, p *Replay, _ *Forcing) { p.Revoked, p.Unread = false, true; newClaim(r) }, "FAIL"},
+		{"no C6 claim, a new claim", false, func(r *Reset, _ *Replay, f *Forcing) { f.UID, f.Written = "", ""; newClaim(r) }, "FAIL"},
+		{"no C6 claim", false, func(_ *Reset, _ *Replay, f *Forcing) { f.UID, f.Written = "", "" }, "INVALID"},
 		{"the observer lost a watch", false, func(r *Reset, _ *Replay, _ *Forcing) { r.Observer[6].Data = []byte(`{"mask":["IN_IGNORED"]}`) }, "INVALID"},
 	} {
 		r, p, f := d11Reset(), d11Replay(), d11Forcing()
@@ -437,9 +463,53 @@ func TestJudgeD11(t *testing.T) {
 	}
 }
 
+// TestJudgeD11EachVoid voids each observation in turn: the run is INVALID,
+// never PASS, and FAIL when any other one fails.
+func TestJudgeD11EachVoid(t *testing.T) {
+	kinds := []string{"d11-rebuild-before-register", "d11-same-cdi", "d11-no-new-allocation", "d11-boot-id-changed",
+		"d11-revoked-replay-rejected", "d11-quarantined-new-uid-rejected"}
+	for _, void := range kinds {
+		for _, fail := range append(kinds, "") {
+			if fail == void {
+				continue
+			}
+			var r VariantRun
+			for _, kind := range kinds {
+				c := check{kind: kind}
+				switch kind {
+				case void:
+					c.voidf("observation-requirement", "not read")
+				case fail:
+					c.fail("a violation")
+				}
+				r.Observations = append(r.Observations, c.done())
+			}
+			want := runjson.VerdictValue("FAIL")
+			if fail == "" {
+				want = "INVALID"
+			}
+			if r.JudgeD11(); r.Verdict.Value != want {
+				t.Errorf("%s void, %q fails: %s, want %s", void, fail, r.Verdict.Value, want)
+			}
+			if r.JudgeRegisterEarly(true); r.Verdict.Value != "INVALID" {
+				t.Errorf("register-early, %s void, %q fails: %s, want INVALID", void, fail, r.Verdict.Value)
+			}
+		}
+	}
+}
+
+// earlyReset is a register-early run whose evidence is whole.
+func earlyReset() Reset {
+	r := d11Reset()
+	registerFirst(&r)
+	again := stamp(record("prepare-result", `{"claim":"c1","cdiID":"dra.voip/endpoint=claim-c1"}`), 2000)
+	again[0].Seq = 8
+	r.Node = append(r.Node, again...)
+	return r
+}
+
 func TestJudgeRegisterEarly(t *testing.T) {
-	early, unwrote := d11Reset(), d11Reset()
-	registerFirst(&early)
+	early, unwrote := earlyReset(), d11Reset()
 	unwritten(&unwrote, true)
 	for _, tc := range []struct {
 		name string
@@ -453,6 +523,8 @@ func TestJudgeRegisterEarly(t *testing.T) {
 		{"the spec never written back", unwrote, true, "INVALID"},
 		{"no reboot", func() Reset { r := early; r.NodeBoots[1] = "old"; return r }(), true, "INVALID"},
 		{"a container before the reset", func() Reset { r := early; r.Containers = 2; return r }(), true, "INVALID"},
+		{"a boot ID not read", func() Reset { r := early; r.Boots[0] = ""; return r }(), true, "INVALID"},
+		{"the containers not counted", func() Reset { r := early; r.Containers = -1; return r }(), true, "INVALID"},
 		{"the observer lost a watch", func() Reset {
 			r := early
 			r.Observer = slices.Clone(r.Observer)
@@ -470,8 +542,7 @@ func TestJudgeRegisterEarly(t *testing.T) {
 
 // Only a fail of d11-rebuild-before-register passes register-early.
 func TestJudgeRegisterEarlyResults(t *testing.T) {
-	r := d11Reset()
-	registerFirst(&r)
+	r := earlyReset()
 	others := []Observation{SameCDI(r, true), BootChanged(r)}
 	for _, tc := range []struct {
 		name string

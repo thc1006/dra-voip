@@ -192,7 +192,7 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 	for i, step := range []string{"before", "after"} {
 		var whole bool
 		x.Checkpoint[i], whole = checkpointCDI(read(runjson.ID("kubelet-checkpoint-"+step), "kubelet-checkpoint", step+"/checkpoint.json"), x.UID)
-		x.Unread = !whole
+		x.Unread[i] = !whole
 		x.Claims[i] = allocated(t, read(runjson.ID("claims-"+step), "api-snapshot", step+"/claims.json"))
 	}
 	read("timeline", "timeline", "steps.txt")
@@ -210,8 +210,11 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 	}
 	rclaim := field("harness-log", "relay-r.txt", 1)
 	spec, config, checked := nodeFiles(read("relay-r-files", "harness-log", "after/relay-r-files.txt"))
-	replay := Replay{UID: rclaim, Revoked: revoked(t, stateDB("before/state"), rclaim),
+	replay := Replay{UID: rclaim,
 		Reply: read("prepare-relay-r", "harness-log", "after/prepare-relay-r.json"), Spec: spec, Config: config}
+	var known bool
+	replay.Revoked, known = revoked(t, stateDB("before/state"), rclaim)
+	replay.Unread = !known
 	held, ok := holder(t, stateDB("after/state-relay-r"), rclaim)
 	replay.Holder, replay.Checked = held != "", checked && ok
 	obs = append(obs, RevokedReplayRejected(replay))
@@ -309,28 +312,37 @@ func TestJudgeD11StateDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	copies := []string{"before/state", "after/state-relay-r", "after/state-c6"}
+	claim := `{"metadata":{"uid":%q},"status":{"allocation":{"devices":{"results":[{"pool":"p","device":"b0"}]}}}}`
 	// read reports whether the observation of kind has no reason with text.
 	read := func(obs []Observation, kind, text string) bool {
 		i := slices.IndexFunc(obs, func(o Observation) bool { return o.Kind == kind })
 		return !slices.ContainsFunc(obs[i].Reasons, func(s runjson.Reason) bool { return strings.Contains(string(s), text) })
 	}
 	for _, tc := range []struct {
-		differs string
-		want    [3]bool
+		differs, empty string
+		want           [3]bool
 	}{
-		{"", [3]bool{true, true, true}},
-		{"before/state", [3]bool{false, true, true}},
-		{"after/state-relay-r", [3]bool{true, false, true}},
-		{"after/state-c6", [3]bool{true, true, false}},
+		{"", "", [3]bool{true, true, true}},
+		{"before/state", "", [3]bool{false, true, true}},
+		{"after/state-relay-r", "", [3]bool{true, false, true}},
+		{"after/state-c6", "", [3]bool{true, true, false}},
+		{"", "relay-r.txt", [3]bool{false, true, true}},
+		{"", "relay-1.txt", [3]bool{true, true, true}},
 	} {
 		dir := t.TempDir()
 		raw := map[string][]byte{"relay-r.txt": []byte("relay-r-claim " + uid + "\n"),
-			"after/relay-r-files.txt": []byte("checked\n"), "after/c6-files.txt": []byte("checked\n")}
+			"after/relay-r-files.txt": []byte("checked\n"), "after/c6-files.txt": []byte("checked\n"),
+			"relay-1.txt": []byte("relay-1-claim c1\n"), "before/claims.json": []byte(`{"items":[` + fmt.Sprintf(claim, "c1") + `]}`),
+			"after/claims.json":   []byte(`{"items":[` + fmt.Sprintf(claim, "c1") + `,` + fmt.Sprintf(claim, "c2") + `]}`),
+			"after/c6-claim.json": fmt.Appendf(nil, claim, "n1")}
 		for _, c := range copies {
 			raw[c+".db"], raw[c+"-again.db"] = b, b
 		}
 		if tc.differs != "" {
 			raw[tc.differs+"-again.db"] = append(slices.Clone(b), 0)
+		}
+		if tc.empty != "" {
+			raw[tc.empty] = nil
 		}
 		for name, data := range raw {
 			p := filepath.Join(dir, "raw", name)
@@ -351,7 +363,11 @@ func TestJudgeD11StateDB(t *testing.T) {
 		got := [3]bool{read(obs, "d11-revoked-replay-rejected", "revocation"), read(obs, "d11-revoked-replay-rejected", "were not read"),
 			read(obs, "d11-quarantined-new-uid-rejected", "were not read")}
 		if got != tc.want {
-			t.Errorf("%q differs: revocation, relay-r's and C6's state.db read %v, want %v", tc.differs, got, tc.want)
+			t.Errorf("%q differs, %q empty: revocation, relay-r's and C6's state.db read %v, want %v", tc.differs, tc.empty, got, tc.want)
+		}
+		// Claim c2 is new after the reset, and no checkpoint was read.
+		if r.Verdict.Value != "FAIL" {
+			t.Errorf("%q differs, %q empty: %s %q, want FAIL", tc.differs, tc.empty, r.Verdict.Value, r.Verdict.Reasons)
 		}
 	}
 }
@@ -488,14 +504,14 @@ func viewD11(t *testing.T, db string, f func(*state.LocalTx) error) bool {
 	return true
 }
 
-// revoked reports whether state.db at db holds uid's revocation.
-func revoked(t *testing.T, db, uid string) bool {
-	var ok bool
-	viewD11(t, db, func(tx *state.LocalTx) (err error) {
+// revoked reports whether state.db at db holds uid's revocation, and
+// whether that could be read; without a uid it cannot.
+func revoked(t *testing.T, db, uid string) (ok, read bool) {
+	read = viewD11(t, db, func(tx *state.LocalTx) (err error) {
 		_, ok, err = tx.Claim(state.Revoked, uid)
 		return err
 	})
-	return ok
+	return ok, read
 }
 
 // holder returns the block of worker-a's record that uid holds, if any,
