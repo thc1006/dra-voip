@@ -766,6 +766,34 @@ func connects(file string) ([]Connect, error) {
 	return out, err
 }
 
+// nodeEvents returns the events in the log of dra-voip-node in file,
+// without a last line that was cut.
+func nodeEvents(file string) ([]events.Event, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	return g1.ReadEvents(bytes.NewReader(b[:bytes.LastIndexByte(b, '\n')+1]))
+}
+
+// nodeRecord returns the events of node-after.log, the log of the last
+// container of dra-voip-node, after those of the processes that only
+// node-stream.log has, the copy of the first one's log.
+func nodeRecord(dir string) ([]events.Event, error) {
+	after, err := nodeEvents(filepath.Join(dir, "node-after.log"))
+	if err != nil {
+		return nil, err
+	}
+	stream, err := nodeEvents(filepath.Join(dir, "node-stream.log"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	stream = slices.DeleteFunc(stream, func(s events.Event) bool {
+		return slices.ContainsFunc(after, func(a events.Event) bool { return a.Process == s.Process })
+	})
+	return append(stream, after...), nil
+}
+
 // readCut reads what F02's driver left in dir.
 func readCut(dir string) (Cut, error) {
 	var c Cut
@@ -806,10 +834,7 @@ func readCut(dir string) (Cut, error) {
 	if c.NodePods, err = seen[corev1.Pod](filepath.Join(dir, "node-pods-watch.json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return c, err
 	}
-	if b, err = os.ReadFile(filepath.Join(dir, "node-after.log")); err != nil {
-		return c, err
-	}
-	if c.Record, err = g1.ReadEvents(bytes.NewReader(b)); err != nil {
+	if c.Record, err = nodeRecord(dir); err != nil {
 		return c, err
 	}
 	_, err = os.Stat(filepath.Join(dir, "watch-whole"))

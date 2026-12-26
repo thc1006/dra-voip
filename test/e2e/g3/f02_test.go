@@ -745,6 +745,45 @@ func TestF02(t *testing.T) {
 	}
 }
 
+// F02's record begins with the processes that only the copy of the log has,
+// and a line that was cut is not read.
+func TestF02NodeRecord(t *testing.T) {
+	line := func(process, kind string) string {
+		e := event(t, 1, 0, kind, nil)
+		e.Process = process
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return events.Prefix + string(b) + "\n"
+	}
+	for _, tt := range []struct{ name, stream, after, want string }{
+		{"one container", line("a", "cas"), line("a", "cas") + line("a", "stop"), "a cas, a stop"},
+		{"a new container", line("a", "cas") + line("a", "stop"), line("b", "cas"), "a cas, a stop, b cas"},
+		{"the copy cut", line("a", "cas") + line("a", "stop")[:40], line("b", "cas"), "a cas, b cas"},
+		{"the log cut", "", line("b", "cas") + line("b", "stop")[:40], "b cas"},
+		{"no copy", "-", line("b", "cas"), "b cas"},
+	} {
+		dir := t.TempDir()
+		for name, log := range map[string]string{"node-stream.log": tt.stream, "node-after.log": tt.after} {
+			if log == "-" {
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(log), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		record, err := nodeRecord(dir)
+		var got []string
+		for _, e := range record {
+			got = append(got, e.Process+" "+e.Kind)
+		}
+		if err != nil || strings.Join(got, ", ") != tt.want {
+			t.Errorf("%s: nodeRecord() = %q, %v; want %s", tt.name, got, err, tt.want)
+		}
+	}
+}
+
 // A run without the heartbeats' file still fails for a block published
 // without a taint.
 func TestF02NoHeartbeatFile(t *testing.T) {
