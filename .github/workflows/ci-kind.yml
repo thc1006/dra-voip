@@ -21,12 +21,14 @@ jobs:
     # v1.7.12 does not parse yet.
     uses: ./.github/workflows/e2e-kind.yml # zizmor: ignore[self-repository]
 
-  # TestUpgradeRollback and test/e2e/g3/upgrade.sh from main before the
-  # push, in release-upgrade.yml, which also runs them nightly. Pull requests
-  # do not wait for them; a failure turns main red.
+  # TestUpgradeRollback and test/e2e/g3/upgrade.sh in release-upgrade.yml,
+  # which also runs them nightly. Pull requests do not wait for them; a
+  # failure turns main red. actions: read is for hack/upgrade-base.sh there: a
+  # called job gets no permission that its caller lacks.
   upgrade-kind:
     permissions:
+      actions: read
       contents: read
     uses: ./.github/workflows/release-upgrade.yml # zizmor: ignore[self-repository]
     with:
-      base: ${{ github.event.before }}
+      before: ${{ github.event.before }}

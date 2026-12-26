@@ -55,8 +55,8 @@ on main passes and its evidence is linked.
 A pull request runs `.github/workflows/ci.yml`, and a newer push to it cancels the older run.
 Its `e2e-kind` job runs `kind`, `demo`, `g1-kind` and `relay-rules`, the jobs that need kind
 clusters, from `.github/workflows/e2e-kind.yml`. For a push to main, `ci.yml` runs its jobs but
-`e2e-kind`, `g2-path` and `dco`, and `.github/workflows/ci-kind.yml` runs the kind jobs and
-`upgrade-kind`. Pushes to main share one group in each of the two workflows: the run in
+`e2e-kind`, `g2-path` and `dco`, and `.github/workflows/ci-kind.yml` runs the kind jobs,
+`upgrade-kind` and `upgrade-g3`. Pushes to main share one group in each of the two workflows: the run in
 progress finishes, only the newest push waits, and GitHub cancels an older waiting run. A
 commit whose run was cancelled that way has no results of its own; when a later run fails,
 the maintainers run the failed job on the commits in between to find the merge that broke it.
