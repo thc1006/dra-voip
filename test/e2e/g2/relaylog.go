@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -106,7 +107,8 @@ func callLines(log, callID string) []string {
 // returns the logs it copied to call/g2. Another relay whose log names
 // the call is tried if its journal, ng-RELAY.journal, shows a
 // TombstonedTry; that journal joins the evidence. Unless RelayLog fails,
-// unseen, why pick is not known, or a relay without a log voids j.
+// unseen, why pick is not known, or a relay without a whole log voids j.
+// What pick's log lacks when it is not whole is no failure.
 func judgeRelayLog(j *runjson.Judgment, dir, call string, t topology.Topology, pick, callID string, unseen error) ([]runjson.File, error) {
 	var peers []netip.AddrPort
 	for _, name := range []string{PathCall.Caller, PathCall.Callee} {
@@ -134,8 +136,15 @@ func judgeRelayLog(j *runjson.Judgment, dir, call string, t topology.Topology, p
 		if err != nil {
 			return nil, err
 		}
-		files, logs[r.Name] = append(files, f), string(b)
+		files = append(files, f)
 		j.Evidence = append(j.Evidence, f.ID)
+		if g1.LogCut(b) != nil {
+			missing = append(missing, r.Name)
+			if r.Name == pick {
+				continue
+			}
+		}
+		logs[r.Name] = string(b)
 	}
 	var err error
 	// Without a Call-ID every "[]" or "[/" line would be the call's.
@@ -154,13 +163,15 @@ func judgeRelayLog(j *runjson.Judgment, dir, call string, t topology.Topology, p
 		}
 		err = RelayLog(logs, pick, callID, peers, tried)
 	}
-	switch {
-	case err != nil:
-		j.Result, j.Reasons = "fail", []runjson.Reason{reason("content/path-relay-log", err)}
-	case unseen != nil:
+	if unseen != nil {
 		j.Result, j.Reasons = "void", []runjson.Reason{reason("observation-requirement/path-relay-log", unseen)}
-	case len(missing) > 0:
-		j.Result, j.Reasons = "void", []runjson.Reason{runjson.Reason("observation-requirement/path-relay-log: no log of " + strings.Join(missing, ", "))}
+	}
+	if len(missing) > 0 {
+		j.Result = "void"
+		j.Reasons = append(j.Reasons, runjson.Reason("observation-requirement/path-relay-log: no whole log of "+strings.Join(missing, ", ")))
+	}
+	if err != nil {
+		j.Result, j.Reasons = "fail", append([]runjson.Reason{reason("content/path-relay-log", err)}, j.Reasons...)
 	}
 	return files, nil
 }
