@@ -24,6 +24,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/e2e/g2/ng11"
+	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 )
 
 // Judges judge a G3 case, by its ID, from the files its run left in a
@@ -43,6 +44,7 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"K06":     g2.K06,
 	"M07":     M07,
 	"M10":     gatefault.M10,
+	"M13":     M13,
 	"M16":     withCalls(gatefault.M16),
 	"M17":     M17,
 	"M18":     g2.M18,
@@ -55,6 +57,7 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"NG09":    gatefault.M10,
 	"NG10":    withCalls(gatefault.M16),
 	"NG11":    NG11,
+	"NG13":    NG13,
 	"Q01":     Q01,
 	"T01":     T01,
 	"UPGRADE": JudgeUpgrade,
@@ -73,6 +76,21 @@ func NG11(dir string) ([]g1.Observation, error) {
 	default:
 		return nil, fmt.Errorf("NG11 has no variant %q", v)
 	}
+}
+
+// oracleG0b is the approved oracle, whose g0b batch is the lab's.
+const oracleG0b = "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae"
+
+// M13 judges a run of sipcaselab.sh's m13-refuse.
+func M13(dir string) ([]g1.Observation, error) {
+	obs, _, err := sip.ReadM13(dir, oracleG0b, "g0b")
+	return obs, err
+}
+
+// NG13 judges a run of sipcaselab.sh's ng13-refused.
+func NG13(dir string) ([]g1.Observation, error) {
+	obs, _, err := sip.ReadNG13(dir, oracleG0b, "g0b")
+	return obs, err
 }
 
 // M17 judges a run of M17's replaced or before-child variant as the gate
