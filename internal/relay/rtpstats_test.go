@@ -19,15 +19,21 @@ package relay
 import (
 	"bufio"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-// deleteReply is RTPengine's reply to a delete with the entries ssrcs of
-// its SSRC dictionary, in bencode, with only some of the reply's other keys.
-func deleteReply(ssrcs string) string {
-	return "d4:SSRCd" + ssrcs + "e6:result2:ok6:totalsd3:RTPd7:packetsi9eeee"
+// deleteReply is RTPengine's reply to a delete of a call with a media for
+// each of ssrcs, its received SSRCs, in bencode, with only some of the
+// reply's other keys.
+func deleteReply(ssrcs ...string) string {
+	medias := ""
+	for _, s := range ssrcs {
+		medias += "d13:ingress SSRCsl" + s + "ee"
+	}
+	return "d4:tagsd1:ad6:mediasl" + medias + "eee6:totalsd3:RTPd7:packetsi9eee6:result2:oke"
 }
 
 // SSRC entries from the delete replies of a running RTPengine mr26.0.1.33,
@@ -35,7 +41,7 @@ func deleteReply(ssrcs string) string {
 // the MOS progression too, with reports of a cumulative loss of -1. ssrcCut,
 // whose mean of 1.5 ms it cut to 1, has only the keys the gate reads.
 const (
-	ssrcReported = "4:1011d5:bytesi10320e7:packetsi60e18:last RTP timestampi9600e12:last RTP seqi60e" +
+	ssrcReported = "d4:SSRCi1011e5:bytesi10320e7:packetsi60e18:last RTP timestampi9600e12:last RTP seqi60e" +
 		"15:cumulative lossi7e11:average MOSd3:MOSi43e15:round-trip timei2694e" +
 		"19:round-trip time legi1358e6:jitteri2e11:packet lossi0e7:samplesi4ee" +
 		"15:MOS progressiond8:intervali0e7:entriesl" +
@@ -44,16 +50,22 @@ const (
 		"d3:MOSi43e15:round-trip timei2742e19:round-trip time legi1352e6:jitteri2e11:packet lossi0e11:reported ati1798181414ee" +
 		"d3:MOSi43e15:round-trip timei2728e19:round-trip time legi1350e6:jitteri3e11:packet lossi0e11:reported ati1798181415ee" +
 		"d3:MOSi43e15:round-trip timei2714e19:round-trip time legi1369e6:jitteri2e11:packet lossi0e11:reported ati1798181416eeeee"
-	ssrcSilent     = "4:1000d5:bytesi8600e7:packetsi50e18:last RTP timestampi8000e12:last RTP seqi50ee"
-	ssrcDuplicates = "4:1010d5:bytesi17200e7:packetsi100e18:last RTP timestampi16000e12:last RTP seqi100e" +
+	ssrcSilent     = "d4:SSRCi1000e5:bytesi8600e7:packetsi50e18:last RTP timestampi8000e12:last RTP seqi50ee"
+	ssrcDuplicates = "d4:SSRCi1010e5:bytesi17200e7:packetsi100e18:last RTP timestampi16000e12:last RTP seqi100e" +
 		"15:cumulative lossi16777215e11:average MOSd3:MOSi43e15:round-trip timei2631e" +
 		"19:round-trip time legi1335e6:jitteri5e11:packet lossi0e7:samplesi4eee"
-	ssrcCut = "4:4001d7:packetsi50e15:cumulative lossi0e11:average MOSd6:jitteri1e7:samplesi6ee15:MOS progressiond7:entriesl" +
+	ssrcCut = "d4:SSRCi4001e7:packetsi50e15:cumulative lossi0e11:average MOSd6:jitteri1e7:samplesi6ee15:MOS progressiond7:entriesl" +
 		"d3:MOSi0e6:jitteri2eed3:MOSi43e6:jitteri1eed3:MOSi43e6:jitteri2eed3:MOSi43e6:jitteri1ee" +
 		"d3:MOSi43e6:jitteri2eed3:MOSi43e6:jitteri1eed3:MOSi43e6:jitteri2eeeee"
 )
 
 func TestRTPStatsAdd(t *testing.T) {
+	// From a running mr26.0.1.33: 70 packets one way and 60 the other. The
+	// side that sent the 70 sent RTCP XR VoIP metrics.
+	xr, err := os.ReadFile("testdata/delete-xr.bencode")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var s rtpStats
 	for _, tc := range []struct {
 		name, reply string
@@ -63,16 +75,21 @@ func TestRTPStatsAdd(t *testing.T) {
 		{"negative loss", deleteReply(ssrcDuplicates), rtpStats{210, 7, 30, 8}},
 		{"no stream", deleteReply(""), rtpStats{210, 7, 30, 8}},
 		{"no figures", "d6:result2:oke", rtpStats{210, 7, 30, 8}},
-		{"other types", "d4:SSRCd1:1l7:packetse1:2d7:packets1:911:average MOSi1eeee", rtpStats{210, 7, 30, 8}},
-		{"negative packets", deleteReply("1:1d7:packetsi-5ee"), rtpStats{210, 7, 30, 8}},
-		{"few of many reports listed", deleteReply("1:1d11:average MOSd6:jitteri2e7:samplesi100ee15:MOS progressiond7:entriesl" +
+		{"form before mr13.4.1.1, from its source", "d4:SSRCd4:1011" + ssrcReported + "e4:tagsd1:ad6:mediasld7:streamsld" +
+			"13:ingress SSRCsl" + ssrcSilent + "eeeeeeee", rtpStats{210, 7, 30, 8}},
+		{"other types", deleteReply("7:packetsd7:packets1:911:average MOSi1ee"), rtpStats{210, 7, 30, 8}},
+		{"other types of tags", "d4:tagsd1:al1:xe1:bd6:medias1:xe1:cd6:mediasl1:xd13:ingress SSRCsi1eeeeee", rtpStats{210, 7, 30, 8}},
+		{"negative packets", deleteReply("d7:packetsi-5ee"), rtpStats{210, 7, 30, 8}},
+		{"few of many reports listed", deleteReply("d11:average MOSd6:jitteri2e7:samplesi100ee15:MOS progressiond7:entriesl" +
 			"d3:MOSi43e6:jitteri2eed3:MOSi43e6:jitteri3eeeeee"), rtpStats{210, 7, 280, 108}},
-		{"only high ones listed", deleteReply("1:1d11:average MOSd6:jitteri2e7:samplesi10ee15:MOS progressiond7:entriesl" +
+		{"only high ones listed", deleteReply("d11:average MOSd6:jitteri2e7:samplesi10ee15:MOS progressiond7:entriesl" +
 			"d3:MOSi43e6:jitteri9eeeeee"), rtpStats{210, 7, 309, 118}},
 		{"mean cut", deleteReply(ssrcCut), rtpStats{260, 7, 318, 124}},
-		{"empty list", deleteReply("1:1d11:average MOSd6:jitteri2e7:samplesi4ee15:MOS progressiond7:entriesleeee"), rtpStats{260, 7, 326, 128}},
-		{"list without a MOS", deleteReply("1:1d11:average MOSd6:jitteri2e7:samplesi4ee15:MOS progressiond7:entriesl" +
+		{"empty list", deleteReply("d11:average MOSd6:jitteri2e7:samplesi4ee15:MOS progressiond7:entriesleeee"), rtpStats{260, 7, 326, 128}},
+		{"list without a MOS", deleteReply("d11:average MOSd6:jitteri2e7:samplesi4ee15:MOS progressiond7:entriesl" +
 			"d3:MOSi0e6:jitteri3eeeeee"), rtpStats{260, 7, 334, 132}},
+		{"an SSRC in two media", deleteReply(ssrcSilent, ssrcSilent), rtpStats{360, 7, 334, 132}},
+		{"RTCP XR from one side", string(xr), rtpStats{490, 17, 354, 136}},
 	} {
 		_, reply, err := readNG(bufio.NewReader(strings.NewReader("k1 " + tc.reply)))
 		if err != nil {
