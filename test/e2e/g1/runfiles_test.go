@@ -18,7 +18,6 @@ package g1
 
 import (
 	"os"
-	"strings"
 	"testing"
 )
 
@@ -44,7 +43,7 @@ func TestRunFiles(t *testing.T) {
 {"kind":"ConfigMap"}]}`,
 		"logs/a.log":     "starting\ndravoip-event {\"seq\":1}\ndravoip-event {\"seq\":2}\n",
 		"logs/empty.log": "",
-		"logs/bad.log":   "dravoip-event {\n",
+		"logs/cut.log":   "dravoip-event {\"seq\":1}\ndravoip-event {",
 		// The last line has no newline.
 		"bindings-left.txt": "policybinding/one.dra.voip\npolicybinding/two.dra.voip",
 	})}
@@ -63,10 +62,13 @@ func TestRunFiles(t *testing.T) {
 	if e := f.last("empty"); e.Seq != 0 || f.err != nil {
 		t.Errorf("the last event of an empty log is %+v, %v", e, f.err)
 	}
-	f.record("bad")
+	if e := f.last("cut"); e.Seq != 1 || f.err != nil {
+		t.Errorf("the last event of a cut log is %+v, %v, want 1", e, f.err)
+	}
+	f.record("none")
 	bad := f.err
-	if bad == nil || !strings.Contains(bad.Error(), "event line") {
-		t.Errorf("a cut event: got %v", bad)
+	if !os.IsNotExist(bad) {
+		t.Errorf("no log: got %v", bad)
 	}
 	// The first error stays, and nothing is read after it.
 	if e := f.last("a"); e.Seq != 0 || f.err != bad {

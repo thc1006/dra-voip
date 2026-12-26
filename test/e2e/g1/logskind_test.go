@@ -19,36 +19,174 @@ limitations under the License.
 package g1
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/e2e/kind"
 )
 
-// TestSaveLogs saves the logs again after a judge read them, with a fake
-// kubectl whose logs grow by a line each time.
-func TestSaveLogs(t *testing.T) {
-	bin := t.TempDir()
-	script := `#!/bin/sh
+// kubectl and the container runtime of TestLogs: the Pod is in the file
+// pod when it is listed and in the file again after its log was read.
+const (
+	logsKubectl = `#!/bin/sh
+d=$(dirname "$0")
 case "$*" in
-*" get "*) echo '{"items":[{"metadata":{"labels":{"app.kubernetes.io/name":"voip-controller"}},"spec":{"nodeName":"cp"}}]}' ;;
-*" logs "*) echo line >>"$0.log" && cat "$0.log" ;;
+*"get pods -A -o json")
+  [ ! -e "$d/no-pods" ] && echo "{\"items\": [$(cat "$d/pod")]}" ;;
+*"get -o json -n dra-voip-system pods") echo "{\"items\": [$(cat "$d/pod")]}" ;;
+*" --previous") cat "$d/previous" ;;
+*" --all-containers")
+  if [ -e "$d/fails" ]; then cat "$d/log"; exit 1; fi
+  if [ -e "$d/unknown" ]; then
+    rm "$d/unknown"
+    echo "Error from server (NotFound): the server could not find the requested resource ( pods/log node-a)" >&2
+    exit 1
+  fi
+  cat "$d/log" ;;
+*"get -o json -n dra-voip-system pod node-a") cat "$d/again" ;;
+*) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte(script), 0o755); err != nil {
+	logsPod = `{"metadata": {"namespace": "dra-voip-system", "name": "node-a", "labels": {"app.kubernetes.io/name": "dra-voip-node"}},
+"spec": {"nodeName": "a"}, "status": {"containerStatuses": [{"name": "node", "restartCount": %d, "state": {"running": {}}}]}}`
+	logsPrevious = `dravoip-event {"seq":1,"process":"p1"}` + "\n"
+	logsLog      = `dravoip-event {"seq":1,"process":"p2"}` + "\n"
+)
+
+// logsRun returns a run whose cluster is logsKubectl, and the directory of
+// its files, which holds files.
+func logsRun(t *testing.T, files map[string]string) (*caseRun, string) {
+	t.Helper()
+	root, err := filepath.Abs("../../..")
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	k := &caseRun{t: t, c: &kind.Cluster{Root: bin, Dir: bin}, r: &VariantRun{}, dir: t.TempDir()}
+	k := fakeKubectl(t, logsKubectl)
+	dir := k.c.Dir
+	k.c = &kind.Cluster{Root: root, Dir: dir}
+	k.r, k.dir = &VariantRun{}, t.TempDir()
+	for name, s := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return k, dir
+}
+
+func TestLogs(t *testing.T) {
+	first, second := fmt.Sprintf(logsPod, 0), fmt.Sprintf(logsPod, 1)
+	for _, tc := range []struct {
+		name, pod, previous, log, again string
+		processes                       string // of the record's events
+		lost                            string
+	}{
+		{"no restart", first, "", logsLog, first, "p2", ""},
+		{"a restart before", second, logsPrevious, logsLog, second, "p1 p2", ""},
+		{"killed while it wrote, then a restart", second, logsPrevious + "dravoip-ev", logsLog, second, "p2", "restarted 1 times, and 0 logs"},
+		{"killed while it wrote", first, "", logsLog + "dravoip-ev", first, "p2", "without a newline"},
+		{"a restart during the read", first, "", logsLog, second, "p2", "restarted 1 times, and 0 logs"},
+		{"the Pod gone after the read", first, "", logsLog, "", "p2", "was not read again"},
+		{"a log that kubelet read in part", first, "", logsLog + "failed to open log file", first, "p2", "without a newline"},
+	} {
+		k, _ := logsRun(t, map[string]string{"pod": tc.pod, "previous": tc.previous, "log": tc.log, "again": tc.again})
+		var processes []string
+		for _, e := range k.logs()["a"] {
+			processes = append(processes, e.Process)
+		}
+		f := &runFiles{dir: k.dir}
+		var filed []string
+		for _, e := range f.record("dra-voip-node-a") {
+			filed = append(filed, e.Process)
+		}
+		if f.err != nil || !slices.Equal(filed, processes) {
+			t.Errorf("%s: the file has events of %q, %v; want %q", tc.name, filed, f.err, processes)
+		}
+		lost := strings.Join(k.lostLogs, "; ")
+		if got := strings.Join(processes, " "); got != tc.processes || (lost == "") != (tc.lost == "") || !strings.Contains(lost, tc.lost) {
+			t.Errorf("%s: events of %q, lost %q; want %q, %q", tc.name, got, lost, tc.processes, tc.lost)
+		}
+	}
+}
+
+// Without an answer of the cluster the logs that were read are kept, and
+// the run is void.
+func TestLogsUnread(t *testing.T) {
+	pod := fmt.Sprintf(logsPod, 0)
+	for _, tc := range []struct {
+		name, fault, lost string
+	}{
+		{"previous-logs.sh fails", "no-pods", "the logs of ended containers"},
+		{"kubectl logs fails after a part", "fails", "no log of container node of Pod node-a was read"},
+	} {
+		k, _ := logsRun(t, map[string]string{"pod": pod, "log": logsLog, "again": pod, tc.fault: ""})
+		k.logs()
+		if b, err := os.ReadFile(filepath.Join(k.dir, "logs", "dra-voip-node-a.log")); err != nil || string(b) != logsLog {
+			t.Errorf("%s: dra-voip-node-a.log holds %q, %v", tc.name, b, err)
+		}
+		if lost := strings.Join(k.lostLogs, "; "); !strings.Contains(lost, tc.lost) {
+			t.Errorf("%s: lost %q, want %q", tc.name, lost, tc.lost)
+		}
+	}
+}
+
+// TestSaveLogs saves the logs again after a judge read them.
+func TestSaveLogs(t *testing.T) {
+	pod, later := fmt.Sprintf(logsPod, 0), logsLog+`dravoip-event {"seq":2,"process":"p2"}`+"\n"
+	k, dir := logsRun(t, map[string]string{"pod": pod, "log": logsLog, "again": pod})
 	k.logs()
-	k.saveLogs("end-")
-	for name, want := range map[string]string{"voip-controller-cp": "line\n", "end-voip-controller-cp": "line\nline\n"} {
+	if err := os.WriteFile(filepath.Join(dir, "log"), []byte(later), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k.logsAs("end-")
+	for name, want := range map[string]string{"dra-voip-node-a": logsLog, "end-dra-voip-node-a": later} {
 		if b, err := os.ReadFile(filepath.Join(k.dir, "logs", name+".log")); err != nil || string(b) != want {
 			t.Errorf("%s.log holds %q, %v, want %q", name, b, err, want)
 		}
 	}
-	if len(k.r.Files) != 2 {
-		t.Errorf("run.json lists %d files, want 2", len(k.r.Files))
+	// The third is logs/previous/restarts.txt.
+	if len(k.r.Files) != 3 {
+		t.Errorf("run.json lists %d files, want 3", len(k.r.Files))
+	}
+}
+
+// A read that a judge took loses the run when it lacks events, any other
+// one only when the last read of the Pod lacks them too.
+func TestLogsAgain(t *testing.T) {
+	pod, cut := fmt.Sprintf(logsPod, 0), logsLog+"failed to open log file"
+	for _, tc := range []struct {
+		name, first, last string
+		judged            bool
+		lost              string
+	}{
+		{"cut, then whole", cut, logsLog, false, ""},
+		{"a judged record cut, then whole", cut, logsLog, true, "without a newline"},
+		{"whole, then cut", logsLog, cut, false, "without a newline"},
+	} {
+		k, dir := logsRun(t, map[string]string{"pod": pod, "log": tc.first, "again": pod})
+		if tc.judged {
+			k.logs()
+		} else {
+			k.saveLogs("")
+		}
+		if err := os.WriteFile(filepath.Join(dir, "log"), []byte(tc.last), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		k.logsAs("end-")
+		if lost := strings.Join(k.lostLogs, "; "); (lost == "") != (tc.lost == "") || !strings.Contains(lost, tc.lost) {
+			t.Errorf("%s: lost %q, want %q", tc.name, lost, tc.lost)
+		}
+	}
+}
+
+// A kubelet that just restarted does not know its Pods yet.
+func TestLogsKubeletRestarted(t *testing.T) {
+	pod := fmt.Sprintf(logsPod, 0)
+	k, _ := logsRun(t, map[string]string{"pod": pod, "log": logsLog, "again": pod, "unknown": ""})
+	if n := len(k.logs()["a"]); n != 1 || len(k.lostLogs) > 0 {
+		t.Errorf("%d events, lost %q; want the 1 of the second read", n, k.lostLogs)
 	}
 }

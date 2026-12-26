@@ -72,7 +72,7 @@ func (k *caseRun) k02(string) []Observation {
 		k.t.Fatal(err)
 	}
 	k.snapshot("4-relay-a")
-	k.logs()
+	k.saveLogs("")
 	return []Observation{wrong, NodeBinding(ma, free, a, []Placed{pb, pa}, list.Items)}
 }
 

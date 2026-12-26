@@ -172,7 +172,8 @@ func runVariant(t *testing.T, pool *kind.Pool, root, dir string, imgs []kind.Ima
 	k.metrics()
 	// Some variants read no logs, and the self-checks come from them. The
 	// logs that a judge read stay as they were.
-	k.saveLogs("end-")
+	k.logsAs("end-")
+	r.Observations = append(r.Observations, NewObservation("dra-voip-node-logs", nil, k.lostLogs))
 	r.End = time.Now().UTC()
 	r.Judge()
 	// A file that cannot be listed does not cost the run its run.json.
