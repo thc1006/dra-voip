@@ -61,6 +61,9 @@ func TestWhole(t *testing.T) {
 		{"first event lost", []events.Event{ev("b", "p", 2, 20, "socket-set")}, 0, "before its event 2"},
 		{"event 2 lost", []events.Event{ev("b", "p", 1, 10, "register"), ev("b", "p", 3, 30, "socket-set")}, 10, "before its event 3"},
 		{"no stop, then another", []events.Event{ev("b", "p", 1, 10, "register"), ev("b", "q", 1, 20, "register")}, 10, "no stop event"},
+		{"two losses", []events.Event{ev("b", "p", 1, 10, "register"), ev("b", "p", 3, 30, "socket-set"), ev("b", "p", 5, 50, "stop")}, 10, "before its event 3"},
+		{"newest process first", []events.Event{ev("b", "q", 1, 20, "register"), ev("b", "p", 1, 10, "stop")}, math.MaxInt64, ""},
+		{"newest process first, the old one cut", []events.Event{ev("b", "q", 1, 20, "register"), ev("b", "p", 1, 10, "register")}, 10, "no stop event"},
 		{"two boots", []events.Event{ev("b", "p", 1, 10, "stop"), ev("c", "q", 1, 5, "register")}, math.MinInt64, "boots b and c"},
 	} {
 		if until, why := Whole(tc.record); until != tc.until || !strings.Contains(why, tc.why) || (why == "") != (tc.why == "") {
