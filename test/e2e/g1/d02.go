@@ -32,13 +32,15 @@ import (
 // (New), what the node held once the new claim's relay was Ready, and the
 // node's event record. Unseen is why the old claim and its spec were not
 // seen gone; Left is what was still there 300 s after the claim's delete,
-// and there is then no new claim.
+// and there is then no new claim. Last is when the wait last looked for
+// them; the spec is looked for once more after the record.
 type Renamed struct {
 	Old, New string
 	After    Held
 	Record   []events.Event
 	Unseen   error
 	Left     string
+	Last     time.Time
 }
 
 // NoInherit judges d02-no-inherit: the old claim was unprepared, and the
@@ -77,7 +79,9 @@ func NoInherit(r Renamed) Observation {
 	}
 	switch {
 	case !unprepared && failed != "":
-		c.fail("no Unprepare of claim %s succeeded, the last got %q", r.Old, failed)
+		if c.covers(r.Record, r.Last) {
+			c.fail("no Unprepare of claim %s succeeded, the last got %q", r.Old, failed)
+		}
 		return c.done()
 	case unprepared && r.Left == path.Join(files.CDIDir, files.CDIFileName(r.Old)):
 		c.fail("%s was left 300 s after the delete of claim %s, whose Unprepare succeeded", r.Left, r.Old)

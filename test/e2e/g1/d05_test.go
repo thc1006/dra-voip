@@ -64,7 +64,7 @@ func unprepared1() Unprepared {
 	}
 	return Unprepared{Variant: "relay-alive", UID: "u1", Other: "u2", Before: held(files, "u1", false), Steps: []Held{held(mid, "", true), held(after, "", true)},
 		Record: []events.Event{ev(1, "unprepare", `{"claims":["u1"]}`), ev(2, "unprepare-result", `{"claim":"u1"}`)},
-		Alive:  true, Ended: true}
+		Alive:  true, Ended: true, Last: time.Unix(100, 0)}
 }
 
 // unprepareFails makes relay-1's Unprepare fail and leave everything as
@@ -81,6 +81,15 @@ func TestD05Verdict(t *testing.T) {
 	unprepareFails(&u)
 	if got := verdict(OwnEffects(u)); got != "FAIL" {
 		t.Errorf("every Unprepare failed: %s, want FAIL", got)
+	}
+	u.Record = append(u.Record, u.Record[1])
+	u.Record[2].Seq, u.Record[2].Data = 3, []byte(`{"claim":"u1","error":"later"}`)
+	if r := OwnEffects(u).Reasons; len(r) != 1 || !strings.Contains(string(r[0]), `the last got "later"`) {
+		t.Errorf("every Unprepare failed: reasons %q", r)
+	}
+	u.Last = time.Unix(100, 1)
+	if got := verdict(OwnEffects(u)); got != "INVALID" {
+		t.Errorf("every Unprepare failed, in a record that ends early: %s, want INVALID", got)
 	}
 	u.Variant = "claim-deleted"
 	if got := verdict(OwnEffects(u)); got != "INVALID" {
@@ -110,11 +119,16 @@ func TestOwnEffects(t *testing.T) {
 			u.Record[2].Seq = 3
 			unprepareFails(u)
 		}, "holds"},
+		{"Unprepare succeeded, then failed", func(u *Unprepared) {
+			u.Record = append(u.Record, u.Record[1])
+			u.Record[2].Seq, u.Record[2].Data = 3, []byte(`{"claim":"u1","error":"busy"}`)
+		}, "holds"},
 		{"Unprepare failed before the claim was seen gone", func(u *Unprepared) {
 			unprepareFails(u)
 			u.Variant, u.Deleted = "claim-deleted", time.Unix(100, 500)
 		}, "void"},
 		{"no Unprepare answered", func(u *Unprepared) { u.Record = u.Record[:1] }, "void"},
+		{"only another claim's Unprepare failed", func(u *Unprepared) { u.Record[1].Data = []byte(`{"claim":"u9","error":"busy"}`) }, "void"},
 		{"no Unprepare", func(u *Unprepared) { u.Record = nil }, "void"},
 		{"an event lost", func(u *Unprepared) { u.Record[1].Seq = 3 }, "void"},
 		{"Unprepare before the claim was seen gone", func(u *Unprepared) { u.Variant, u.Deleted = "claim-deleted", time.Unix(100, 500) }, "void"},
