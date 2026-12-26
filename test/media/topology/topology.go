@@ -229,3 +229,17 @@ func (t Topology) Relay(setID int) (Relay, error) {
 	}
 	return Relay{}, fmt.Errorf("no relay for set %d in %s", setID, t.Network)
 }
+
+// WithAnyRelay returns t with each of callers whose set has no relay in the
+// set of t's first.
+func (t Topology) WithAnyRelay(callers []string) Topology {
+	sets := map[string]int{}
+	maps.Copy(sets, t.Sets)
+	for _, c := range callers {
+		if _, err := t.Relay(sets[c]); err != nil && len(t.Relays) > 0 {
+			sets[c] = t.Relays[0].SetID
+		}
+	}
+	t.Sets = sets
+	return t
+}

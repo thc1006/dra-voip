@@ -39,10 +39,6 @@ import (
 func forked(r runjson.Run, in Input, c g0a.Call, pts []seen, sight sights) []judge.Judgment {
 	t, ring := in.Topology, in.Fork
 	anyRelay := slices.Contains(in.NoPick, c.Caller)
-	if anyRelay && len(t.Relays) > 0 {
-		// ForkBranch checks no call without a relay, which only ngDeleted reads.
-		t.Sets = map[string]int{c.Caller: t.Relays[0].SetID}
-	}
 	i := slices.IndexFunc(pts, func(p seen) bool { return p.ID == sight.point(ring) })
 	ev := slices.Compact([]string{pts[0].ID, pts[i].ID})
 	whole, why := fileHealth(r, pts[0]).Complete(r.Start, r.End)
@@ -78,9 +74,9 @@ func forked(r runjson.Run, in Input, c g0a.Call, pts []seen, sight sights) []jud
 const ngDeleted = "fork ng deleted"
 
 // notDeleted is the error of ngDeleted without Kamailio's pick, which may
-// be any relay: nil if the check holds on one of them, otherwise the errors
-// on all of them, joined. One g0a.ErrForkMissing among them is enough for
-// errors.Is.
+// be any relay of t, and no other: nil if the check holds on one of them,
+// otherwise the errors on all of them, joined. One g0a.ErrForkMissing among
+// them is enough for errors.Is.
 func notDeleted(udps []capture.UDP, t topology.Topology, c g0a.Call, ring string) error {
 	var failed error
 	for _, relay := range t.Relays {

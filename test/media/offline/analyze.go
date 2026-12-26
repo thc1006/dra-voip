@@ -46,6 +46,7 @@ import (
 // returns the outcome of in.Item. It fails if run.json, call.json or a
 // capture cannot be read, or the oracle has no batch for the run.
 func Analyze(in Input) (Result, error) {
+	in.Topology = in.Topology.WithAnyRelay(in.NoPick)
 	r, call, pts, sight, err := load(in)
 	if err != nil {
 		return Result{}, err
@@ -282,6 +283,7 @@ func load(in Input) (runjson.Run, g0a.Call, []seen, sights, error) {
 // cannot write run.json without them. It returns none when the capture
 // lacks the SDPs of r's first call, which such an injection cuts.
 func Unobserved(in Input, r runjson.Run) ([]judge.Judgment, error) {
+	in.Topology = in.Topology.WithAnyRelay(in.NoPick)
 	ins := slices.DeleteFunc(slices.Clone(r.Injections), func(i runjson.Injection) bool { return i.Observed })
 	cs := calls(r.Directions)
 	if len(ins) == 0 || len(cs) == 0 {

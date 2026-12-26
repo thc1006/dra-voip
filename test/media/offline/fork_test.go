@@ -280,8 +280,7 @@ func TestForkedNoPick(t *testing.T) {
 		{"no pick, on relay-1's set", 1, []string{"ua-a"}, deleted, ringing, "holds ", "void " + noPick, "holds "},
 		{"no pick, on relay-2's set", 2, []string{"ua-a"}, deleted, ringing, "holds ", "void " + noPick, "holds "},
 		{"no pick, a late ok of relay-1", 1, []string{"ua-a"}, late, ringing, "holds ", "void " + noPick, "holds "},
-		{"no pick, no set", 0, []string{"ua-a"}, deleted, ringing, "holds ", "void " + noPick, "holds "},
-		{"no pick, no set, not canceled, media, no NG", 0, []string{"ua-a"}, slices.Concat(call[:3], call[4:]), media, noCanceled, noNG, noMedia},
+		{"no pick, not canceled, media, no NG", 1, []string{"ua-a"}, slices.Concat(call[:3], call[4:]), media, noCanceled, noNG, noMedia},
 		{"no pick, not canceled", 1, []string{"ua-a"}, noCancel, ringing, noCanceled, "void " + noPick, "holds "},
 		{"no pick, media", 1, []string{"ua-a"}, deleted, media, "holds ", "void " + noPick, noMedia},
 	} {
