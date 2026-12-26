@@ -805,6 +805,27 @@ func TestEpochGateNotSent(t *testing.T) {
 	}
 }
 
+// On a loaded host a request's timer can have fired but not answered yet
+// when the drain ends. The gate then answers as the timer would.
+func TestEpochGateLateTimer(t *testing.T) {
+	gateSide, backend := net.Pipe()
+	t.Cleanup(func() { _ = backend.Close() })
+	eg := testEpochGate(t, gateSide)
+	eg.deadline, eg.drain = 10*time.Millisecond, 10*time.Millisecond
+	var sent []any
+	fired := make(chan struct{})
+	req := &ngRequest{v: testOffer, send: func(v any) { sent = append(sent, v) }, at: time.Now(),
+		timer: time.AfterFunc(0, func() { close(fired) })}
+	<-fired
+	// RTPengine does not even read the request.
+	if err := eg.handle(req); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("gate went on with %v, want %v", err, os.ErrDeadlineExceeded)
+	}
+	if want := []any{errorReply(errors.New("no NG reply within 10ms, outcome unknown"))}; !reflect.DeepEqual(sent, want) {
+		t.Errorf("Kamailio got %v, want %v", sent, want)
+	}
+}
+
 // Without the whole reply within the drain, the stream's framing is unknown
 // and the gate ends; it does not connect to RTPengine again.
 func TestEpochGateDrainEnds(t *testing.T) {
