@@ -123,6 +123,21 @@ func cut(t *testing.T) Cut {
 	}
 }
 
+// labRun makes c a lab run whose worker-a tried its API server every 2 s
+// from 5 to 25 minutes after t0, and failed at from and up to until.
+func labRun(c *Cut, from, until time.Duration) {
+	for i := range c.Injections {
+		c.Injections[i].Host = "lab-host"
+	}
+	for d := 5 * time.Minute; d < 25*time.Minute; d += 2 * time.Second {
+		status := 0
+		if within(t0.Add(d), t0.Add(from), t0.Add(until)) {
+			status = 124
+		}
+		c.Connects = append(c.Connects, Connect{At: t0.Add(d), Status: status})
+	}
+}
+
 func TestF02Precondition(t *testing.T) {
 	forced := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-a", UID: "pa", DeletionTimestamp: new(metav1.NewTime(t0.Add(12 * time.Minute))),
 		DeletionGracePeriodSeconds: new(int64(0))}}
@@ -144,6 +159,22 @@ func TestF02Precondition(t *testing.T) {
 		{name: "one drop", change: func(c *Cut) { c.Injections = c.Injections[:2] }, want: "void"},
 		{name: "not Ready for 50 s only", change: func(c *Cut) { c.Nodes[1] = nodeReady(corev1.ConditionUnknown, 19*time.Minute+10*time.Second) }, want: "void"},
 		{name: "Ready again in the cut", change: func(c *Cut) { c.Nodes = append(c.Nodes, nodeReady(corev1.ConditionTrue, 15*time.Minute)) }, want: "void"},
+		{name: "lab, unreachable through the cut", change: func(c *Cut) { labRun(c, 10*time.Minute, 20*time.Minute) }, want: "holds"},
+		{name: "lab without probes", change: func(c *Cut) { labRun(c, 0, 0); c.Connects = nil }, want: "void"},
+		{name: "lab, never reachable", change: func(c *Cut) { labRun(c, 5*time.Minute, 25*time.Minute) }, want: "void"},
+		{name: "lab, always reachable", change: func(c *Cut) { labRun(c, 0, 0) }, want: "void"},
+		{name: "lab, unreachable for 52 s", change: func(c *Cut) { labRun(c, 11*time.Minute, 11*time.Minute+54*time.Second) }, want: "holds"},
+		{name: "lab, unreachable for 50 s only", change: func(c *Cut) { labRun(c, 11*time.Minute, 11*time.Minute+52*time.Second) }, want: "void"},
+		{name: "lab, unreachable before the cut and 50 s into it", change: func(c *Cut) { labRun(c, 6*time.Minute, 10*time.Minute+52*time.Second) }, want: "void"},
+		{name: "lab, unreachable from 50 s before the release on", change: func(c *Cut) { labRun(c, 19*time.Minute+8*time.Second, 25*time.Minute) }, want: "void"},
+		{name: "lab, one connect in the middle of a minute", change: func(c *Cut) {
+			labRun(c, 11*time.Minute, 12*time.Minute)
+			c.Connects[6*30+15].Status = 0
+		}, want: "void"},
+		{name: "lab, probes missing between two failures", change: func(c *Cut) {
+			labRun(c, 0, 0)
+			c.Connects = []Connect{{At: t0.Add(9 * time.Minute)}, {At: t0.Add(11 * time.Minute), Status: 124}, {At: t0.Add(19 * time.Minute), Status: 124}}
+		}, want: "void"},
 		{name: "relay-a's claim not reserved", change: func(c *Cut) { c.Claim.Status.ReservedFor = nil }, want: "void"},
 		{name: "published without a taint at the cut", change: func(c *Cut) { c.Slices = append(c.Slices, published(9*time.Minute)) }, want: "void"},
 		{name: "taint dropped after the cut", change: func(c *Cut) { c.Slices = append(c.Slices, published(11*time.Minute)) }, want: "holds"},
@@ -508,6 +539,13 @@ func writeCut(t *testing.T, dir string, c Cut) {
 		serial = fmt.Appendf(serial, "g3-heartbeat %s voip-relay=%s rtpengine=9\n", b.At.Format(time.RFC3339Nano), strings.Join(b.Relays, ","))
 	}
 	file("serial-worker-a.log", serial)
+	if c.Connects != nil {
+		var api []byte
+		for _, a := range c.Connects {
+			api = fmt.Appendf(api, "g3-api %s 10.78.0.10:6443 %d\n", a.At.Format(time.RFC3339Nano), a.Status)
+		}
+		file("api.txt", api)
+	}
 	for _, e := range c.Record {
 		log = append(append(append(log, events.Prefix...), mustJSON(e)...), '\n')
 	}
@@ -534,6 +572,26 @@ func TestF02(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("F02() of a %s run = %+v, want %+v", variant, got, want)
+		}
+	}
+}
+
+// A lab run is judged with its api.txt, and one with a line that is not a
+// probe is not judged.
+func TestF02ReadsConnects(t *testing.T) {
+	c := cut(t)
+	labRun(&c, 10*time.Minute, 20*time.Minute)
+	dir := t.TempDir()
+	writeCut(t, dir, c)
+	if got, err := F02(dir); err != nil || got[0].Kind != "f02-precondition" || got[0].Result != "holds" {
+		t.Errorf("F02() of a lab run = %+v, %v; want f02-precondition to hold", got, err)
+	}
+	for _, line := range []string{"g3-api 2026-12-18T10:09:00Z 10.78.0.10:6443\n", "g3-api yesterday 10.78.0.10:6443 0\n"} {
+		if err := os.WriteFile(filepath.Join(dir, "api.txt"), []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := F02(dir); err == nil {
+			t.Errorf("F02() with %q in api.txt gave no error", line)
 		}
 	}
 }
