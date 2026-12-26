@@ -17,7 +17,8 @@
 # Usage: test/e2e/g3/d03_test.sh
 #
 # Checks, with a fake runtime and no cluster, that test/e2e/g3/d03.sh
-# removes its fault build when the run ends.
+# removes its fault build when the run ends and renames faults.json into
+# place on the worker.
 # Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
@@ -63,6 +64,10 @@ check "last_look removes the fault build by its ID" grep -qx 'rmi id-1' "$tmp/ou
 d03 'last_look'
 check "last_look without a build passes" test "$rc" -eq 0
 check "last_look before the build removes nothing" test ! -s "$tmp/out/calls"
+d03 'worker=w; put_faults'
+want="cp $tmp/out/faults.json w:/var/lib/dra-voip/faults.json.tmp
+exec w mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json"
+check "put_faults renames faults.json into place" test "$(cat "$tmp/out/calls")" == "$want"
 
 if ((fails)); then
   echo "d03_test: $fails of $((fails + passes)) checks failed" >&2

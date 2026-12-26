@@ -58,6 +58,13 @@ fault_image() {
   faults=$("$runtime" build -q -f "$ctx/Containerfile" -t localhost/dra-voip/dra-voip-node:g3-d03-faults "$ctx")
 }
 
+# put_faults puts faults.json on worker by a rename, as dra-voip-node may
+# read it at any time.
+put_faults() {
+  "$runtime" cp "$out/faults.json" "$worker:/var/lib/dra-voip/faults.json.tmp"
+  "$runtime" exec "$worker" mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json
+}
+
 # last_look removes the fault build, which the next run's would leave
 # dangling; by ID, as another run may hold the tag by then.
 # shellcheck disable=SC2329 # demo.sh's exit trap calls it
@@ -81,9 +88,7 @@ digest=$("$root/hack/kind/cluster.sh" load "$name" localhost/dra-voip/dra-voip-n
 "${kubectl[@]}" rollout status -n dra-voip-system daemonset/dra-voip-node --timeout=300s
 read -ra points <<<"${D03_POINTS:?}"
 jq -n '[$ARGS.positional[] | {point: ., action: "kill", count: 1}]' --args "${points[@]}" >"$out/faults.json"
-# dra-voip-node may read it at any time.
-"$runtime" cp "$out/faults.json" "$worker:/var/lib/dra-voip/faults.json.tmp"
-"$runtime" exec "$worker" mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json
+put_faults
 
 step "the relays"
 "${kubectl[@]}" get resourceslices --field-selector "spec.nodeName=$worker" --watch --output-watch-events -o json \

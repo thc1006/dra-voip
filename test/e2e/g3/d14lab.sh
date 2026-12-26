@@ -80,7 +80,7 @@ armed=
 finish() {
   if ((${#watcher[@]})); then kill "${watcher[@]}" 2>/dev/null || true; fi
   # Without the release file a paused Prepare never goes on.
-  if [[ -n $armed ]]; then on "$a" "sudo touch $release; sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/fault-hits.log" || true; fi
+  if [[ -n $armed ]]; then on "$a" "sudo touch $release; sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/fault-hits.log" || true; fi
   if [[ -n $snapshot ]]; then worker worker-snapshot-delete >"$out/snapshot-delete.json" || true; fi
 }
 trap finish EXIT
@@ -89,7 +89,7 @@ echo "$variant" >"$out/variant"
 log "the snapshot"
 if [[ $variant != disk ]]; then
   # Files left from before could log a hit, or end the pause and its wait.
-  on "$a" "sudo rm -f /var/lib/dra-voip/faults.json $release /var/lib/dra-voip/fault-hits.log"
+  on "$a" "sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/faults.json.tmp $release /var/lib/dra-voip/fault-hits.log"
   jq -n --arg p "$point" --arg f "$release" '[{point: $p, action: "pause", count: 1, file: $f}]' >"$out/faults.json"
   armed=1
   # dra-voip-node may read it at any time.
@@ -169,7 +169,7 @@ node_log worker-a --all-containers >"$out/node-after.log"
 if [[ $variant != disk ]]; then
   on "$a" "sudo journalctl -u kubelet --no-pager --since @$since" >"$out/kubelet-worker-a.log" || true
   # A later run's Prepare is to pause again, and its wait to see its own hit.
-  on "$a" "sudo rm -f /var/lib/dra-voip/faults.json $release /var/lib/dra-voip/fault-hits.log"
+  on "$a" "sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/faults.json.tmp $release /var/lib/dra-voip/fault-hits.log"
   armed=
 fi
 log "done"
