@@ -37,7 +37,7 @@ var stubs = map[string]string{
 	"nsenter": "#!/bin/sh\nwhile [ \"$1\" != -n ]; do shift; done\nshift\nexec \"$@\"\n",
 	// A background job ignores SIGINT, so bash could not trap it; tcpdump
 	// sets its own handler, as perl does here.
-	"tcpdump": "#!/usr/bin/perl\n$| = 1;\n$SIG{INT} = sub { print STDERR \"0 packets captured\\n\"; exit 0 };\nprint STDERR \"listening on lo\\n\";\nsleep 1 while 1;\n",
+	"tcpdump": "#!/usr/bin/perl\n\"@ARGV\" =~ / -B 16384 / or die \"no -B 16384: @ARGV\\n\";\n$| = 1;\n$SIG{INT} = sub { print STDERR \"0 packets captured\\n\"; exit 0 };\nprint STDERR \"listening on lo\\n\";\nsleep 1 while 1;\n",
 }
 
 // A run that fails after starting a capture stops its tcpdump on the way

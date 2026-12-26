@@ -83,10 +83,11 @@ r_sh() { node_sh "$worker" "d=/var/lib/dra-voip/journal/$uid; $1"; }
 # namespace, writing OUT_DIR/NAME, and waits until it listens. With -A in
 # FILTER it writes the packets as text, a line each. tcpdump runs below
 # podman unshare's own process, which the exit's stop does not reach, so
-# the exit stops it by its PID file.
+# the exit stops it by its PID file. -B is in KiB: tcpdump's default of
+# 2 MiB has room for only eight packets on any.
 capture() {
   # shellcheck disable=SC2016 # expanded by sh
-  bg podman unshare sh -c 'echo $$ >"$1"; p=$2 i=$3; shift 3; exec nsenter -t "$p" -n tcpdump -i "$i" -l -U --immediate-mode -s 0 "$@"' _ \
+  bg podman unshare sh -c 'echo $$ >"$1"; p=$2 i=$3; shift 3; exec nsenter -t "$p" -n tcpdump -i "$i" -l -U --immediate-mode -B 16384 -s 0 "$@"' _ \
     "$out/$1.pid" "$("$runtime" inspect --format '{{.State.Pid}}' "$worker")" "$2" "${@:3}" >"$out/$1" 2>"$out/$1.stderr"
   at_exit "capture_kill $1"
   await 10 "capture $1" grep -q "listening on" "$out/$1.stderr"

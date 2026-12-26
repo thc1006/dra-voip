@@ -46,7 +46,7 @@ helper=$(<"$STAGE/gatefault-hold.sh")
 gatefault() { "$STAGE/bin/gatefault" "$@"; }
 
 capture() {
-  bg node_sh "$worker" "echo \$\$ >$pid_dir/gatefault-$1.pid; exec tcpdump -i $2 -l -U --immediate-mode -s 0 ${*:3}" \
+  bg node_sh "$worker" "echo \$\$ >$pid_dir/gatefault-$1.pid; exec tcpdump -i $2 -l -U --immediate-mode -B 16384 -s 0 ${*:3}" \
     >"$out/$1" 2>"$out/$1.stderr"
   at_exit "capture_kill $1"
   await 10 "capture $1" grep -q "listening on" "$out/$1.stderr"
