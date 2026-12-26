@@ -19,6 +19,7 @@ package g2
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -37,8 +38,8 @@ var keyOffers = []string{"missing", "repeated", "proto", "forged", "stale"}
 
 // Keys is what M18's keys variant left: the entries of each offer by its
 // name, the gate's reply to it, none if no reply came, Unsent why the
-// offers were not all sent, if they were not, Records relay-1's gate
-// journal after them, and NoJournal why that is not whole, if it is not.
+// sender's record of them is not whole, if it is not, Records relay-1's
+// gate journal after them, and NoJournal why that is not whole, if it is not.
 type Keys struct {
 	Entries   map[string][][2]any
 	Replies   map[string][]byte
@@ -55,7 +56,7 @@ type Keys struct {
 func KeysRefused(k Keys) g1.Observation {
 	var fails, voids []string
 	if k.Unsent != "" {
-		voids = append(voids, "the offers were not sent: "+k.Unsent)
+		voids = append(voids, "the sender's record of the offers is not whole: "+k.Unsent)
 	}
 	if k.NoJournal != "" {
 		voids = append(voids, "relay-1's journal: "+k.NoJournal)
@@ -147,23 +148,26 @@ func readKeys(dir string) (Keys, error) {
 		k.Entries[r.Name] = r.Entries
 	}
 	k.Records, k.NoJournal = wholeJournal(filepath.Join(dir, "ng.journal"))
-	// ngsend may end early, after some replies and inside a record.
-	if k.Replies, err = readReplies(dir); k.Unsent != "" {
-		err = nil
-	}
+	k.Replies, _, err = readReplies(dir, &k.Unsent)
 	return k, err
 }
 
 // readReplies returns the reply to each request in ngsend.jsonl in dir,
-// by the request's name, nil if none came. With an error it returns the
-// replies before it.
-func readReplies(dir string) (map[string][]byte, error) {
+// by the request's name, nil if none came, and the name in the last
+// record. unsent says why ngsend failed, if it did: then the file may be
+// missing, or end inside a record. A record that does not read ends the
+// replies, without a last name, and its error goes into unsent if that is
+// empty.
+func readReplies(dir string, unsent *string) (map[string][]byte, string, error) {
 	f, err := os.Open(filepath.Join(dir, "ngsend.jsonl"))
 	if err != nil {
-		return nil, err
+		if *unsent != "" {
+			err = nil
+		}
+		return nil, "", err
 	}
 	defer func() { _ = f.Close() }()
-	replies := map[string][]byte{}
+	replies, last := map[string][]byte{}, ""
 	s := bufio.NewScanner(f)
 	for s.Scan() {
 		var r struct {
@@ -171,9 +175,10 @@ func readReplies(dir string) (map[string][]byte, error) {
 			Reply []byte
 		}
 		if err := json.Unmarshal(s.Bytes(), &r); err != nil {
-			return replies, fmt.Errorf("ngsend.jsonl: %w", err)
+			*unsent = cmp.Or(*unsent, "ngsend.jsonl: "+err.Error())
+			return replies, "", nil
 		}
-		replies[r.Name] = r.Reply
+		replies[r.Name], last = r.Reply, r.Name
 	}
-	return replies, s.Err()
+	return replies, last, s.Err()
 }

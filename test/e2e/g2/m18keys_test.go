@@ -148,8 +148,7 @@ func TestM18Keys(t *testing.T) {
 	}
 }
 
-// ngsend ended early: in the record of the last offer, or before it wrote
-// one.
+// The records of ngsend end inside the last offer's, or there are none.
 func TestM18KeysEndedEarly(t *testing.T) {
 	ok := keysRun()
 	ok.Replies["forged"] = []byte("c1 d6:result2:oke")
@@ -158,10 +157,12 @@ func TestM18KeysEndedEarly(t *testing.T) {
 		k    Keys
 		cut  func(path string, size int64) error
 		want runjson.JudgmentResult
+		sent bool // ngsend did not say it failed
 	}{
-		{"after the forged offer got ok", ok, func(p string, n int64) error { return os.Truncate(p, n-10) }, "fail"},
-		{"after four refusals", keysRun(), func(p string, n int64) error { return os.Truncate(p, n-10) }, "void"},
-		{"with no records", ok, func(p string, _ int64) error { return os.Remove(p) }, "void"},
+		{"after the forged offer got ok", ok, func(p string, n int64) error { return os.Truncate(p, n-10) }, "fail", false},
+		{"cut after the forged offer got ok", ok, func(p string, n int64) error { return os.Truncate(p, n-10) }, "fail", true},
+		{"after four refusals", keysRun(), func(p string, n int64) error { return os.Truncate(p, n-10) }, "void", false},
+		{"with no records", ok, func(p string, _ int64) error { return os.Remove(p) }, "void", false},
 	} {
 		dir := keysDir(t, tc.k, "", "other")
 		sent := filepath.Join(dir, "ngsend.jsonl")
@@ -169,7 +170,11 @@ func TestM18KeysEndedEarly(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := errors.Join(tc.cut(sent, fi.Size()), os.WriteFile(filepath.Join(dir, "keys-unsent.txt"), []byte("ngsend exited 1\n"), 0o644)); err != nil {
+		unsent := "ngsend exited 1\n"
+		if tc.sent {
+			unsent = "\n"
+		}
+		if err := errors.Join(tc.cut(sent, fi.Size()), os.WriteFile(filepath.Join(dir, "keys-unsent.txt"), []byte(unsent), 0o644)); err != nil {
 			t.Fatal(err)
 		}
 		if obs, err := M18(dir); err != nil || len(obs) != 2 || obs[1].Result != tc.want {

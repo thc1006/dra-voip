@@ -53,7 +53,35 @@ func TestThroughGate(t *testing.T) {
 		want   runjson.JudgmentResult
 	}{
 		{"as it should", func(*Through) {}, "holds"},
-		{"not sent", func(t *Through) { t.Unsent, t.Records = "no ngsend in the stage", nil }, "void"},
+		{"not sent", func(t *Through) { t.Unsent, t.Replies, t.Records = "no ngsend in the stage", nil, nil }, "void"},
+		{"not sent, no packet counted", func(t *Through) {
+			t.Unsent, t.Replies, t.Records = "no ngsend in the stage", nil, nil
+			t.Tables["worker-a"][tested].Counters["backend-relay"] = NftCounter{Handle: 10}
+		}, "void"},
+		{"ended after a refused offer", func(t *Through) {
+			t.Unsent, t.Replies = "ngsend exited 1", map[string][]byte{"offer": []byte("c1 d12:error-reason7:refused6:result5:errore")}
+		}, "fail"},
+		{"ended after an offer that was not journaled", func(t *Through) {
+			t.Unsent, t.Records = "ngsend exited 1", nil
+			delete(t.Replies, "delete")
+		}, "fail"},
+		{"ended after the offer", func(t *Through) {
+			t.Unsent, t.Records, t.Last = "ngsend exited 1", t.Records[:2], "delete"
+			t.Replies["delete"] = nil
+		}, "void"},
+		{"no reply to the offer, ended at the delete", func(t *Through) {
+			t.Unsent, t.Records, t.Last = "ngsend exited 1", t.Records[:1], "delete"
+			t.Replies = map[string][]byte{"offer": nil, "delete": nil}
+		}, "fail"},
+		{"ended at the offer, journaled as refused", func(t *Through) {
+			t.Unsent, t.Records, t.Last = "ngsend exited 1", t.Records[:2], "offer"
+			t.Records[1].Result = "error"
+			t.Replies = map[string][]byte{"offer": nil}
+		}, "fail"},
+		{"ended at the offer, not journaled", func(t *Through) {
+			t.Unsent, t.Records, t.Last = "ngsend exited 1", nil, "offer"
+			t.Replies = map[string][]byte{"offer": nil}
+		}, "void"},
 		{"no journal", func(t *Through) { t.Records = nil }, "fail"},
 		{"no reply to the delete", func(t *Through) { t.Replies["delete"] = nil }, "fail"},
 		{"the offer refused", func(t *Through) { t.Replies["offer"] = []byte("c1 d12:error-reason7:refused6:result5:errore") }, "fail"},
@@ -84,6 +112,21 @@ func TestNG03(t *testing.T) {
 	}{
 		{"as it should", func(*Through) {}, []runjson.JudgmentResult{"holds", "holds"}},
 		{"no ngsend in the stage", func(t *Through) { t.Unsent, t.Records = "no ngsend in the stage", nil }, []runjson.JudgmentResult{"holds", "void"}},
+		{"ended after a refused offer", func(t *Through) {
+			t.Unsent, t.Replies["offer"], t.Replies["delete"] = "ngsend exited 1", []byte("c1 d6:result5:errore"), nil
+		}, []runjson.JudgmentResult{"holds", "fail"}},
+		{"ended at the delete after an offer in vain", func(t *Through) {
+			t.Unsent, t.Records = "ngsend exited 1", nil
+			t.Replies = map[string][]byte{"offer": nil, "delete": nil}
+		}, []runjson.JudgmentResult{"holds", "fail"}},
+		{"ended in the delete's record after an offer in vain", func(t *Through) {
+			t.Unsent, t.Records, t.Last = "ngsend exited 1", nil, "cut"
+			t.Replies["offer"] = nil
+		}, []runjson.JudgmentResult{"holds", "fail"}},
+		{"the delete's record cut", func(t *Through) { t.Last = "cut" }, []runjson.JudgmentResult{"holds", "void"}},
+		{"the delete's record cut after a refused offer", func(t *Through) {
+			t.Last, t.Replies["offer"] = "cut", []byte("c1 d6:result5:errore")
+		}, []runjson.JudgmentResult{"holds", "fail"}},
 		{"journal cut", func(t *Through) { t.NoJournal = "cut" }, []runjson.JudgmentResult{"holds", "void"}},
 		{"delete refused", func(t *Through) { t.Records[3].Result = "error" }, []runjson.JudgmentResult{"holds", "fail"}},
 		{"no reply to the sender's offer", func(t *Through) { t.Replies["offer"] = nil }, []runjson.JudgmentResult{"holds", "fail"}},
@@ -103,11 +146,14 @@ func TestNG03(t *testing.T) {
 		files["ng03.json"] = map[string]string{"callID": th.CallID, "offerID": th.OfferID, "deleteID": th.DeleteID}
 		files["ng03-unsent.txt"] = th.Unsent + "\n"
 		dir := writeFiles(t, files)
-		if th.Unsent == "" {
+		if th.Unsent != "no ngsend in the stage" {
 			var sent []byte
 			for _, n := range []string{"offer", "delete"} {
 				r, _ := json.Marshal(map[string]any{"name": n, "reply": th.Replies[n]})
 				sent = append(append(sent, r...), '\n')
+			}
+			if th.Last == "cut" {
+				sent = sent[:len(sent)-10]
 			}
 			if err := os.WriteFile(filepath.Join(dir, "ngsend.jsonl"), sent, 0o644); err != nil {
 				t.Fatal(err)
