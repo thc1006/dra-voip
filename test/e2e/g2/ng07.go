@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -302,6 +303,7 @@ func readCrash(dir string) (Crash, error) {
 	}
 	// CrashSetup voids what these two do not hold.
 	b, _ := os.ReadFile(filepath.Join(dir, "kubelet-invocation.txt"))
+	b = b[:bytes.LastIndexByte(b, '\n')+1] // an ID that was cut has no newline
 	copy(c.Kubelet[:], strings.Fields(string(b)))
 	b, _ = os.ReadFile(filepath.Join(dir, "crictl-start.txt"))
 	c.CrictlStart = string(b)
