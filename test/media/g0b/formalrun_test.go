@@ -49,9 +49,9 @@ type formalOps struct {
 	tries  int  // of the second call, all on the first's relay, if the call fails
 }
 
-func (o formalOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error) {
+func (o formalOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}, redo again) (time.Time, error) {
 	if o.tries == 0 {
-		return o.fakeOps.call(ctx, rc, c, ended)
+		return o.fakeOps.call(ctx, rc, c, ended, redo)
 	}
 	at := o.t0.Add(time.Second)
 	s := secondCall{First: pick{"a", "relay-1", at}, Tries: slices.Repeat([]pick{{"c", "relay-1", at}}, o.tries)}

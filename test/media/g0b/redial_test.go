@@ -17,10 +17,12 @@ limitations under the License.
 package g0b
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -114,6 +116,208 @@ func TestUnprepared(t *testing.T) {
 	}
 }
 
+// ua-a places its call until Kamailio picks relay-1. Each other try
+// connects, ends with ua-a's BYE and leaves the run's captures.
+func TestPlaceFirst(t *testing.T) {
+	gt := g2Topology()
+	ua := func(name string) netip.AddrPort {
+		u, err := gt.UA(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return netip.AddrPortFrom(u.IP, gt.SIPPort)
+	}
+	kam := netip.AddrPortFrom(gt.Kamailio.IP, gt.SIPPort)
+	request := func(src, dst netip.AddrPort, method, id string, cseq int) capture.UDP {
+		return capture.UDP{Src: src, Dst: dst, Payload: fmt.Appendf(nil, "%s sip:x@x SIP/2.0\r\nFrom: <sip:ua-a@x>;tag=f\r\nTo: <sip:x@x>\r\nCall-ID: %s\r\nCSeq: %d %s\r\nContent-Length: 0\r\n\r\n",
+			method, id, cseq, strings.Replace(method, "ACK", "INVITE", 1))}
+	}
+	errRedo := errors.New("no capture")
+	for _, tc := range []struct {
+		name   string
+		picks  []string
+		noACK  bool  // the call never connects
+		redo   error // of new captures
+		ended  int   // tries ended
+		redone int   // captures set aside
+		want   error
+		say    string // in the error
+	}{
+		{name: "at once", picks: []string{"relay-1"}},
+		{name: "third try", picks: []string{"relay-2", "relay-2", "relay-1"}, ended: 2, redone: 2},
+		{name: "never", picks: slices.Repeat([]string{"relay-2"}, redials), ended: 8, redone: 7,
+			want: errOtherRelay, say: "relay-1: Kamailio picked relay-2 in each of 8"},
+		{name: "no new captures", picks: []string{"relay-2"}, redo: errRedo, ended: 1, redone: 1, want: errRedo, say: "after try 1"},
+		{name: "not connected", picks: []string{"relay-2"}, noACK: true, say: "got no ACK"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "M20", Variant: "port-block"}}}
+			pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
+			if err := errors.Join(os.Mkdir(filepath.Join(rc.Dir, "capture"), 0o755), os.Mkdir(filepath.Join(rc.Dir, "lab"), 0o755)); err != nil {
+				t.Fatal(err)
+			}
+			var did []string
+			var udps []capture.UDP
+			n := 0
+			id := func() string { return fmt.Sprintf("a%d", n) }
+			start := func(u uaRun) error {
+				did = append(did, "start "+u.name)
+				if u.name != "ua-a" {
+					return nil
+				}
+				n++
+				i := slices.IndexFunc(gt.Relays, func(r topology.Relay) bool { return r.Name == tc.picks[n-1] })
+				udps = append(udps, offered(t, gt, "ua-a", id(), gt.Relays[i])...)
+				udps = append(udps, request(kam, ua("ua-b"), "INVITE", id(), 1), response(t, gt, "ua-a", id(), "200 OK", "b"))
+				if !tc.noACK {
+					udps = append(udps, request(ua("ua-a"), kam, "ACK", id(), 1), request(kam, ua("ua-b"), "ACK", id(), 1))
+				}
+				pcaptest.WriteUDP(t, pcap, udps)
+				return nil
+			}
+			f := newLabFake(t)
+			f.fs = newFSVMs(t)
+			f.answer = func(_ string, argv []string) (string, error, bool) {
+				return "", nil, strings.Contains(strings.Join(argv, " "), "podman")
+			}
+			d := testDeps(t, f)
+			d.Topology, d.G2 = gt, true
+			uas, err := uaRuns(gt, rc, m01)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, u := range uas {
+				vm, err := d.Lab.HostOf(u.name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(f.fs.local(vm.Mgmt.String(), path.Join(RunsDir, testRunID, u.name, "out")), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				uas[i].stop = func(context.Context, *containers.Runtime, string) (int, error) {
+					did = append(did, "stop "+u.name)
+					if u.name == "ua-a" {
+						bye := response(t, gt, "ua-a", id(), "200 OK", "b")
+						bye.Payload = bytes.Replace(bye.Payload, []byte("1 INVITE"), []byte("2 BYE"), 1)
+						udps = append(udps, request(ua("ua-a"), kam, "BYE", id(), 2), bye)
+						pcaptest.WriteUDP(t, pcap, udps)
+					}
+					return 0, nil
+				}
+			}
+			first, last := make(chan struct{}), make(chan struct{})
+			if tc.noACK {
+				close(first)
+			}
+			redo := func(_ context.Context, try int) (<-chan struct{}, error) {
+				did = append(did, fmt.Sprintf("redo %d", try))
+				udps = nil
+				return last, errors.Join(tc.redo, os.Remove(pcap))
+			}
+			got, ended, err := (labOps{d}).placeFirst(t.Context(), rc, m01, uas[0], uas[1], start, redo, first)
+			if (err == nil) != (tc.say == "") || tc.want != nil && !errors.Is(err, tc.want) || err != nil && !strings.Contains(err.Error(), tc.say) {
+				t.Fatalf("placeFirst: %v, want %v with %q", err, tc.want, tc.say)
+			}
+			var want []string
+			for i := range tc.picks {
+				want = append(want, "start ua-b", "start ua-a")
+				if i < tc.ended {
+					want = append(want, "stop ua-a", "stop ua-b")
+				}
+				if i < tc.redone {
+					want = append(want, fmt.Sprintf("redo %d", i+1))
+				}
+			}
+			if !slices.Equal(did, want) {
+				t.Errorf("the run did %q, want %q", did, want)
+			}
+			var kept []pick
+			b, err := os.ReadFile(filepath.Join(rc.Dir, firstCallFile))
+			if err := errors.Join(err, json.Unmarshal(b, &kept)); err != nil || len(kept) != len(tc.picks) {
+				t.Fatalf("kept %+v, %v; want %d tries", kept, err, len(tc.picks))
+			}
+			for i, p := range kept {
+				if p.CallID != fmt.Sprintf("a%d", i+1) || p.Relay != tc.picks[i] {
+					t.Errorf("kept try %d as %+v, want a%d by %s", i+1, p, i+1, tc.picks[i])
+				}
+			}
+			files, err := listFiles(rc.Dir, evidenceFiles(rc, m01, true))
+			if err != nil || !slices.ContainsFunc(files, func(f runjson.File) bool { return f.ID == "lab-first-call-json" }) {
+				t.Errorf("run.json names %+v, %v; want the tries' record", files, err)
+			}
+			if tc.say != "" {
+				return
+			}
+			var end <-chan struct{} = first
+			if tc.redone > 0 {
+				end = last
+			}
+			if p := kept[len(kept)-1]; got.CallID != p.CallID || ended != end {
+				t.Errorf("placed %+v, want the last of %+v and its capture's end", got, kept)
+			}
+		})
+	}
+}
+
+// Only M20's cuts on the G2 path need the relay of their call.
+func TestCut(t *testing.T) {
+	for _, tc := range []struct {
+		id, variant string
+		want        bool
+	}{{"M20", "port-block", true}, {"M20", "stop-relay", true}, {"M20", "wrong-advertised-ip", false}, {"M01", "", false}, {"X01", "first", false}} {
+		if got := (&Item{Item: baseline.Item{CaseID: tc.id, Variant: tc.variant}}).cut(); got != tc.want {
+			t.Errorf("cut of %s %s = %t, want %t", tc.id, tc.variant, got, tc.want)
+		}
+	}
+	if (*Item)(nil).cut() {
+		t.Error("the smoke M01 cuts its call")
+	}
+}
+
+// A try that a run gives up leaves its captures in a directory of its own,
+// each stopped before the next starts.
+func TestRecapture(t *testing.T) {
+	o := &fakeOps{t: t, g2: true, redos: 2}
+	it := &Item{Item: baseline.Item{CaseID: "M20", Variant: "port-block"}, Purpose: "check"}
+	s, _ := runFakeItem(t, o, it)
+	if len(s.Execution) > 0 || len(s.Gates.NotStarted) > 0 {
+		t.Errorf("execution %q, not started %q", s.Execution, s.Gates.NotStarted)
+	}
+	var caps []string
+	for _, step := range o.steps {
+		if strings.HasSuffix(step, "Captures") {
+			caps = append(caps, step)
+		}
+	}
+	if want := []string{"startCaptures", "stopCaptures", "startCaptures", "stopCaptures", "startCaptures", "stopCaptures"}; !slices.Equal(caps, want) {
+		t.Errorf("the captures: %q, want %q", caps, want)
+	}
+	tails := 0
+	for _, d := range o.slept {
+		if d == captureTail(true) {
+			tails++
+		}
+	}
+	if tails != 3 {
+		t.Errorf("%d of 3 captures ran on after their call: slept %v", tails, o.slept)
+	}
+	for _, d := range []string{"capture", "capture-1", "capture-2"} {
+		if _, err := os.Stat(filepath.Join(s.Dir, d)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// A run whose call never got its relay did not start: there is no call to
+// judge.
+func TestOtherRelay(t *testing.T) {
+	o := &fakeOps{t: t, g2: true, fail: map[string]error{"call": errOtherRelay}}
+	s, _ := runFakeItem(t, o, &Item{Item: baseline.Item{CaseID: "M20", Variant: "port-block"}, Purpose: "check"})
+	if len(s.Gates.NotStarted) != 1 || !strings.Contains(s.Gates.NotStarted[0], errOtherRelay.Error()) || slices.Contains(o.steps, "pull") {
+		t.Errorf("not started %q after steps %q; want the relay alone and no pull", s.Gates.NotStarted, o.steps)
+	}
+}
+
 // ua-c places its call until Kamailio picks relay-2 for it, and only then
 // is ua-d, which rings for each try, told to answer. Each try has its own
 // UAs and output.
@@ -160,10 +364,7 @@ func TestStartApart(t *testing.T) {
 	start := func(ua uaRun) error {
 		did = append(did, "start "+ua.name)
 		pcaptest.WriteUDP(t, pcap, udps)
-		switch ua.name {
-		case "ua-a":
-			udps = append(udps, offered(t, gt, ua.name, "ua-a-1", relay["relay-1"])...)
-		case "ua-c":
+		if ua.name == "ua-c" {
 			udps = append(udps, offered(t, gt, ua.name, try(), relay[picks[strings.Count(strings.Join(did, " "), "start ua-c")-1]])...)
 		}
 		dir := out[ua.name]
@@ -185,11 +386,12 @@ func TestStartApart(t *testing.T) {
 			return 0, nil
 		}
 	}
-	if err := (labOps{d}).startApart(t.Context(), rc, rc.Item.calls(m01), uas, pcap, start); err != nil {
+	first := pick{CallID: "ua-a-1", Relay: "relay-1", At: time.Now()}
+	if err := (labOps{d}).startApart(t.Context(), rc, rc.Item.calls(m01), first, uas[1], uas[3], pcap, start); err != nil {
 		t.Fatal(err)
 	}
 	giveUp := []string{"start ua-d", "start ua-c", "stop ua-c", "stop ua-d"}
-	if want := slices.Concat([]string{"start ua-b", "start ua-a"}, giveUp, giveUp, giveUp[:2], []string{"answer ua-d"}); !slices.Equal(did, want) {
+	if want := slices.Concat(giveUp, giveUp, giveUp[:2], []string{"answer ua-d"}); !slices.Equal(did, want) {
 		t.Errorf("the UAs did %q, want %q", did, want)
 	}
 	for file, want := range map[string]string{out["ua-c"] + "-1": "ua-c-1", out["ua-c"] + "-2": "ua-c-2", out["ua-c"]: "ua-c-3"} {

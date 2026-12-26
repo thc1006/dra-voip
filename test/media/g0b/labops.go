@@ -534,15 +534,15 @@ func (o labOps) runPods(ctx context.Context) ([]runPod, []string) {
 }
 
 // call starts the UAs of the run's calls, the callees first, each in
-// podman on its VM, does the item's timed steps after c's connect, or
-// after the second call's when startApart placed it, waits
-// for the 200 to each caller's BYE in the bridge capture, and quits the
-// UAs, or waits for a callee its wrapper kills, until each exits; it
-// returns the end of c. Before the UAs it starts what the steps need:
-// pidwatch on relay-1, nftclock on the lab host, a tool on a VM, and the
-// first mark. What injected is ended, and the lab table restored, after
-// the call, whatever stopped it.
-func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (end time.Time, err error) {
+// podman on its VM, or c's as placeFirst does with redo, does the item's
+// timed steps after c's connect, or after the second call's when
+// startApart placed it, waits for the 200 to each caller's BYE in the
+// bridge capture, and quits the UAs, or waits for a callee its wrapper
+// kills, until each exits; it returns the end of c. Before the UAs it
+// starts what the steps need: pidwatch on relay-1, nftclock on the lab
+// host, a tool on a VM, and the first mark. What injected is ended, and
+// the lab table restored, after the call, whatever stopped it.
+func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}, redo again) (end time.Time, err error) {
 	t := o.d.Topology
 	uas, err := uaRuns(t, rc, c)
 	if err != nil {
@@ -627,12 +627,18 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	}
 	pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
 	counted := c // the timed steps count from its connect
-	if o.d.G2 && rc.Item.apart() {
+	if o.d.G2 && rc.Item.cut() {
 		calls := rc.Item.calls(c)
-		if err := o.startApart(ctx, rc, calls, uas, pcap, start); err != nil {
+		var first pick
+		if first, ended, err = o.placeFirst(ctx, rc, c, uas[0], uas[len(calls)], start, redo, ended); err != nil {
 			return time.Time{}, err
 		}
-		counted = calls[1]
+		if rc.Item.apart() {
+			if err := o.startApart(ctx, rc, calls, first, uas[1], uas[3], pcap, start); err != nil {
+				return time.Time{}, err
+			}
+			counted = calls[1]
+		}
 	} else {
 		for _, ua := range uas {
 			if err := start(ua); err != nil {

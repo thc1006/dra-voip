@@ -171,7 +171,7 @@ func TestWatchAndQuery(t *testing.T) {
 	items := baseline.Items("g0b")
 	it := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "M20" && it.Variant == "stop-relay" })]
 	rc := RunContext{RunID: "r1", Dir: t.TempDir(), Item: &Item{Item: it}}
-	if _, err := (labOps{d}).call(t.Context(), rc, m01, nil); !errors.Is(err, errUA) {
+	if _, err := (labOps{d}).call(t.Context(), rc, m01, nil, nil); !errors.Is(err, errUA) {
 		t.Fatalf("call: %v; want it to reach the UAs", err)
 	}
 	var pushed []string
@@ -633,7 +633,7 @@ func TestQueryToolsG2(t *testing.T) {
 			d.Topology.Relays = append(d.Topology.Relays, topology.Relay{Host: topology.Host{Name: "relay-1-set-391061"}})
 		}
 		rc := RunContext{RunID: "r1", Dir: t.TempDir(), Item: &Item{Item: it}}
-		if _, err := (labOps{d}).call(t.Context(), rc, m01, nil); !errors.Is(err, errUA) {
+		if _, err := (labOps{d}).call(t.Context(), rc, m01, nil, nil); !errors.Is(err, errUA) {
 			t.Fatalf("G2 %t: call: %v; want it to reach the UAs", g2, err)
 		}
 		var pushed []string

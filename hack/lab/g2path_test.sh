@@ -153,7 +153,8 @@ kubectl)
   *"jsonpath={.metadata.uid}"*) echo "pod-uid" ;;
   *"auth whoami"*) echo "admin" ;;
   *"get relayepochs -o json"*)
-    echo '{"items": [{"spec": {"claimUID": "uid-relay-1", "node": "worker-a", "block": "b0", "epoch": "e1"}, "status": {"node": {"phase": "Ended"}}}]}' ;;
+    echo '{"items": [{"spec": {"claimUID": "uid-relay-1", "node": "worker-a", "block": "b0", "epoch": "e1"}, "status": {"node": {"phase": "Ended"}}},
+      {"spec": {"claimUID": "uid-relay-2", "node": "worker-b", "block": "b0", "epoch": "e2"}, "status": {"node": {"phase": "Ended"}}}]}' ;;
   *"get resourceclaims -A -o json"*) echo '{"items": [{"metadata": {"uid": "uid-relay-1"}}]}' ;;
   *"--field-selector spec.nodeName="*) echo "pod/node-a" ;;
   *"logs -n dra-voip-system pod/node-a"*)
@@ -305,6 +306,11 @@ grep -q 'both relays carried media of the one call' "$T/out" || fail "a call by 
 # the item its words name.
 # shellcheck disable=SC2016 # the fake's own expansion
 printf '#!/bin/sh\necho "$@" >>"%s/g0run.args"\necho g0run >>"%s/fork.args"\ntouch "%s/called"\n' "$T" "$T" "$T" >"$T/stage/bin/g0run"
+# FAKE_TRIES: the tries of ua-a's call that the run keeps.
+cat >>"$T/stage/bin/g0run" <<'SH'
+while [ "$1" != -out ]; do shift; done
+[ -z "${FAKE_TRIES:-}" ] || { mkdir -p "$2/lab" && echo "$FAKE_TRIES" >"$2/lab/first-call.json"; }
+SH
 chmod +x "$T/stage/bin/g0run"
 DEMO_SEED=11 g2path "$T/stage" "$T/m01"
 DEMO_SEED=12 G0RUN_VARIANT='-case M01 -purpose formal' g2path "$T/stage" "$T/variant"
@@ -330,6 +336,22 @@ DEMO_SEED=14 G0RUN_VARIANT='-case M20 -variant port-block -purpose formal' g2pat
 ((rc == 0)) || fail "port-block: exit $rc, $(tail -5 "$T/out")"
 grep -q '"kind": "RelayDrain"' "$T/created" || fail "port-block: no RelayDrain"
 [[ $(cat "$T/judge.args") == "judge -blocked $T/block" ]] || fail "port-block: path $(cat "$T/judge.args")"
+jq -e 'has("firstCallTries") | not' "$T/block/run.json" >/dev/null || fail "port-block: tries without a record: $(cat "$T/block/run.json")"
+# Its call got relay-1 on the second try: relay-2 has media of the first.
+DEMO_SEED=26 FAKE_PEER2=10.77.0.21 FAKE_TRIES='[{"callId": "a1", "relay": "relay-2"}, {"callId": "a2", "relay": "relay-1"}]' \
+  G0RUN_VARIANT='-case M20 -variant port-block -purpose formal' g2path "$T/stage" "$T/tries"
+((rc == 0)) || fail "port-block, second try: exit $rc, $(tail -5 "$T/out")"
+jq -e '.allocation.claimUID == "uid-relay-1" and [.firstCallTries[].relay] == ["relay-2", "relay-1"]' "$T/tries/run.json" >/dev/null ||
+  fail "port-block, second try: run.json $(cat "$T/tries/run.json")"
+[[ -s $T/tries/summary/relay-relay-2.log ]] || fail "port-block, second try: no log of relay-2"
+# With no try by relay-1 the run stopped no relay: relay-2 drains.
+: >"$T/created"
+DEMO_SEED=27 FAKE_PEER2=10.77.0.21 FAKE_TRIES='[{"callId": "a1", "relay": "relay-2"}]' \
+  G0RUN_VARIANT='-case M20 -variant stop-relay -purpose formal' g2path "$T/stage" "$T/other-relay"
+((rc == 0)) || fail "stop-relay, no try by relay-1: exit $rc, $(tail -5 "$T/out")"
+grep -q '"name": "relay-2"' "$T/created" || fail "stop-relay, no try by relay-1: no RelayDrain of relay-2"
+jq -e '.judge == "path judge" and .allocation.relay == "relay-2" and (.firstCallTries | length) == 1' "$T/other-relay/run.json" >/dev/null ||
+  fail "stop-relay, no try by relay-1: run.json $(cat "$T/other-relay/run.json")"
 # Only X01 runs Kamailio with WITH_FORK and writes the fork entry, which
 # it reads back before the call.
 grep -q fork "$T/helm.args" && fail "a run that is not X01 set kamailio.fork: $(grep fork "$T/helm.args")"

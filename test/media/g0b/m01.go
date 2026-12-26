@@ -45,7 +45,7 @@ type ops interface {
 	startCaptures(ctx context.Context, rc RunContext) (captureSet, error)
 	startWorkload(ctx context.Context, rc RunContext, c g0a.Call) error
 	checkImages(ctx context.Context, rc RunContext, c g0a.Call) []string
-	call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error)
+	call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}, redo again) (time.Time, error)
 	pull(ctx context.Context, rc RunContext, c g0a.Call) error
 	postRun(ctx context.Context, rc RunContext, before GateResult) (After, error)
 	teardown(ctx context.Context, rc RunContext) (cleanup, evidence error)
@@ -223,7 +223,8 @@ func (r *run) exec(item string, err error) {
 	r.s.Execution = append(r.s.Execution, fmt.Sprintf("execution/%s: %v", item, err))
 }
 
-// stop is exec for a step before the call: the run did not start.
+// stop is exec for a step before the call that is judged: the run did not
+// start.
 func (r *run) stop(item string, err error) {
 	r.exec(item, err)
 	r.s.Gates.NotStarted = append(r.s.Gates.NotStarted, judge.ExecutionNotStarted.Reason(fmt.Sprintf("%s: %v", item, err)))
@@ -313,7 +314,12 @@ func (r *run) steps(ctx context.Context) {
 		}
 		return
 	}
-	if s.CallEnd, err = o.call(ctx, rc, r.c, r.caps.BridgeDone()); err != nil {
+	s.CallEnd, err = o.call(ctx, rc, r.c, r.caps.BridgeDone(), r.recapture)
+	switch {
+	case errors.Is(err, errOtherRelay):
+		r.stop("call", err)
+		return
+	case err != nil:
 		r.exec("call", err)
 	}
 	if err := o.pull(ctx, rc, r.c); err != nil {
@@ -328,6 +334,31 @@ func (r *run) steps(ctx context.Context) {
 	if s.Readings, err = readings(rc, r.d.Lab, r.c); err != nil {
 		r.exec("readings", err)
 	}
+}
+
+// recapture ends the captures of try n of the first call after their tail,
+// keeps them in capture-N and starts the run's captures anew.
+func (r *run) recapture(ctx context.Context, n int) (<-chan struct{}, error) {
+	if err := r.d.Sleep(ctx, captureTail(r.d.G2)); err != nil {
+		return nil, err
+	}
+	caps, dir := r.caps, filepath.Join(r.rc.Dir, "capture")
+	r.caps = nil
+	_, err := caps.Stop(ctx)
+	if err == nil {
+		err = os.Rename(dir, fmt.Sprintf("%s-%d", dir, n))
+	}
+	if err == nil {
+		err = os.Mkdir(dir, 0o700)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if caps, err = r.o.startCaptures(ctx, r.rc); err != nil {
+		return nil, err
+	}
+	r.caps = caps
+	return caps.BridgeDone(), nil
 }
 
 // captureTail is how long the captures run on after the call's end, which

@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -49,6 +50,17 @@ const (
 
 // secondCallFile is where such a run keeps its secondCall.
 const secondCallFile = "lab/second-call.json"
+
+// firstCallFile is where a run that placeFirst placed keeps the pick of
+// each try of its first call, the last of which is the call.
+const firstCallFile = "lab/first-call.json"
+
+// errOtherRelay is why the call that a run judges was never placed.
+var errOtherRelay = errors.New("no try of the first call got the relay that the oracle bounds")
+
+// again sets the captures of try n of the first call aside and returns the
+// end of the bridge capture that it started in their place.
+type again func(ctx context.Context, n int) (<-chan struct{}, error)
 
 // pick is a call, the relay Kamailio picked for it and when its INVITE was
 // captured.
@@ -136,38 +148,80 @@ func placeApart(dir string, first pick, place func(last string) (pick, error), d
 	}
 }
 
-// startApart starts uas, the callees and callers of two calls as uaRuns
-// orders them, with start, the second call as placeApart does. The second
+// placeFirst places call c, of callee to answer and caller, with start
+// until Kamailio picks the relay that c has in G0b, up to redials times.
+// The caller ends each other try with a BYE, and redo takes it out of the
+// run's captures, so that they hold only the last. It returns that try and
+// the end of the bridge capture, which is ended until the first redo.
+func (o labOps) placeFirst(ctx context.Context, rc RunContext, c g0a.Call, callee, caller uaRun, start func(uaRun) error, redo again, ended <-chan struct{}) (pick, <-chan struct{}, error) {
+	t, pcap := o.d.Topology, filepath.Join(rc.Dir, "capture", "bridge.pcap")
+	g0 := topology.G0b()
+	want, err := g0.Relay(g0.Sets[c.Caller])
+	er, rerr := t.UA(c.Caller)
+	ee, eerr := t.UA(c.Callee)
+	if err := errors.Join(err, rerr, eerr); err != nil {
+		return pick{}, ended, err
+	}
+	var tries []pick
+	for n := 1; ; n++ {
+		if err := errors.Join(start(callee), start(caller)); err != nil {
+			return pick{}, ended, err
+		}
+		p, err := o.waitPick(ctx, pcap, t, c, "")
+		if err != nil {
+			return pick{}, ended, err
+		}
+		tries = append(tries, p)
+		if err := lab.WriteRecord(filepath.Join(rc.Dir, firstCallFile), tries); err != nil || p.Relay == want.Name {
+			return p, ended, err
+		}
+		// Hung up before it connects, it would end without a BYE.
+		_, err = g0a.WaitConnect(ctx, pcap, netip.AddrPortFrom(ee.IP, t.SIPPort), ended, 30*time.Second)
+		if err == nil {
+			err = o.dropUA(ctx, rc, caller, n)
+		}
+		if err == nil {
+			_, err = g0a.WaitCallEnd(ctx, pcap, netip.AddrPortFrom(er.IP, t.SIPPort), ended, 10*time.Second)
+		}
+		if err == nil {
+			err = o.dropUA(ctx, rc, callee, n)
+		}
+		switch {
+		case err != nil:
+			return p, ended, fmt.Errorf("end try %d of the first call: %w", n, err)
+		case n == redials:
+			return p, ended, fmt.Errorf("%w, %s: Kamailio picked %s in each of %d", errOtherRelay, want.Name, p.Relay, n)
+		}
+		if ended, err = redo(ctx, n); err != nil {
+			return p, ended, fmt.Errorf("new captures after try %d of the first call: %w", n, err)
+		}
+	}
+}
+
+// startApart starts the second of calls, whose UAs are callee and caller,
+// with start as placeApart does, after first, the pick of the first. The
 // callee only rings, so a try has a pick but no media, and one given up
 // ends at once: Kamailio would go on sending the INVITE of a canceled call
 // to a callee that sent no response. The last try is then answered.
-func (o labOps) startApart(ctx context.Context, rc RunContext, calls []g0a.Call, uas []uaRun, pcap string, start func(uaRun) error) error {
+func (o labOps) startApart(ctx context.Context, rc RunContext, calls []g0a.Call, first pick, callee, caller uaRun, pcap string, start func(uaRun) error) error {
 	t := o.d.Topology
-	callee1, callee2, caller1, caller2 := uas[0], uas[1], uas[2], uas[3]
-	if err := errors.Join(start(callee1), start(caller1)); err != nil {
-		return err
-	}
-	first, err := o.waitPick(ctx, pcap, t, calls[0], "")
-	if err != nil {
-		return err
-	}
 	s, err := placeApart(rc.Dir, first, func(last string) (pick, error) {
-		if err := errors.Join(start(callee2), start(caller2)); err != nil {
+		if err := errors.Join(start(callee), start(caller)); err != nil {
 			return pick{}, err
 		}
 		return o.waitPick(ctx, pcap, t, calls[1], last)
 	}, func(n int) error {
 		// The caller first: its hang-up ends the call at the callee too.
-		return errors.Join(o.dropUA(ctx, rc, caller2, n), o.dropUA(ctx, rc, callee2, n))
+		return errors.Join(o.dropUA(ctx, rc, caller, n), o.dropUA(ctx, rc, callee, n))
 	})
 	if err != nil {
 		return err
 	}
-	vm, err := o.d.Lab.HostOf(callee2.name)
+	vm, err := o.d.Lab.HostOf(callee.name)
 	if err != nil {
 		return err
 	}
-	if err := g0a.AnswerUA(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), callee2.spec.Name); err != nil {
+	if err := g0a.AnswerUA(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), callee.spec.Name); err != nil {
 		return err
 	}
 	if s.ToTag, err = o.waitAnswer(ctx, pcap, t, calls[1], s.Tries[len(s.Tries)-1].CallID); err != nil {
