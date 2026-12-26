@@ -77,7 +77,11 @@ if [[ -n ${STAGE:-} ]]; then
   }
   # The runner installed the chart and the relays before the driver, with
   # the chart's values of the case's row.
-  drv_up() { trap drv_exit EXIT; }
+  drv_up() {
+    trap drv_exit EXIT
+    guest_load worker-a
+    guest_load worker-b
+  }
 else
   DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-$(basename "$0" .sh)}
   # shellcheck source=test/e2e/g2/lib.sh
@@ -118,9 +122,10 @@ declare -A drv_watches=()
 at_exit() { drv_exits=("$1" "${drv_exits[@]}"); }
 
 # bg COMMAND... runs COMMAND in the background and keeps its PID, which
-# the exit stops.
+# the exit stops. COMMAND must not hold the lab lock, the runner's fd 3,
+# after a driver that was killed.
 bg() {
-  "$@" &
+  "$@" 3<&- &
   drv_pids+=("$!")
 }
 
@@ -217,6 +222,30 @@ samples() {
       sleep 0.2
     done' >"$out/$4"
   at_exit "samples_stop $1 $4"
+}
+
+# guest_load NODE keeps in OUT_DIR/guest-NODE.txt, each second until the
+# exit, NODE's cpu line of /proc/stat, its pressure, and the state,
+# schedstat and name of each thread of an rtpengine, each line after the
+# node's time. They tell a node that stood still from a relay that did.
+# shellcheck disable=SC2016 # the node's shell expands it
+guest_load() {
+  bg node_sh "$1" 'read -r st <"/proc/$$/stat"
+read -ra f <<<"${st##*) }"
+echo "# pid $$ ${f[19]}"
+while now=$EPOCHREALTIME && read -r l </proc/stat; do
+  echo "$now $l" || exit 0
+  for p in cpu io memory; do
+    while read -r l; do echo "$now $p $l"; done <"/proc/pressure/$p"
+  done
+  for t in $(pgrep -x rtpengine | sed "s|.*|/proc/&/task/*|"); do
+    { read -r st <"$t/stat" && read -r l <"$t/schedstat"; } 2>/dev/null || continue
+    p=${st#*(} st=${st##*) }
+    echo "$now ${t#/proc/} ${st%% *} $l ${p%)*}"
+  done
+  sleep 1
+done' >"$out/guest-$1.txt"
+  at_exit "samples_stop $1 guest-$1.txt"
 }
 
 # kill_listed NODE FILE COMM JSON kills with SIGKILL the first process
