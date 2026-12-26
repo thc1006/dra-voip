@@ -397,27 +397,29 @@ journal() {
 # ng_capture IP:PORT captures on cp the UDP to IP:PORT in
 # /var/tmp/x04-ng.pcap there, until the replay row or the exit stops it,
 # which checks the PID and start ticks in ng-capture.txt first, and
-# returns once tcpdump listens. It is the replay's input, not evidence of
-# the run.
+# returns once tcpdump listens. Only the first fragment of a datagram has
+# a port, so it takes every later one to IP. It is the replay's input,
+# not evidence of the run.
 ng_capture() {
   bg node_sh cp 'read -r st <"/proc/$$/stat"
 read -ra f <<<"${st##*) }"
 echo "# pid $$ ${f[19]}"
-exec tcpdump -i any -U -Z root -w /var/tmp/x04-ng.pcap udp and dst host '"${1%:*}"' and dst port '"${1##*:}" >"$out/ng-capture.txt" 2>"$out/ng-capture.stderr"
+exec tcpdump -i any -U -Z root -w /var/tmp/x04-ng.pcap "udp and dst host '"${1%:*} and (dst port ${1##*:} or ip[6:2] & 0x1fff != 0)"'"' >"$out/ng-capture.txt" 2>"$out/ng-capture.stderr"
   at_exit "samples_stop cp ng-capture.txt"
   try_await "$cap" grep -q "listening on" "$out/ng-capture.stderr" || fail "tcpdump on cp did not listen within $cap s"
 }
 
 # Row replay (M12): 5 s into call c, cp sends A's captured NG requests
 # again, with A's Claim UID and epoch, to block 1's gateIngress, now C's
-# gate. replies.jsonl keeps ngsend's record and replay.exit its status, 2
-# when no request carried those keys. Call c then runs 10 s more.
+# gate. replies.jsonl keeps ngsend's record, replay.stderr what it says
+# the capture lacks, and replay.exit its status, 2 when no request carried
+# those keys or the capture is incomplete. Call c then runs 10 s more.
 row_replay() {
   local rc=0
   sleep 5
   samples_stop cp ng-capture.txt
   node_put cp "$STAGE/bin/ngsend" /var/tmp/x04-ngsend
-  node_sh cp "/var/tmp/x04-ngsend -ng $gate1 -replay /var/tmp/x04-ng.pcap -claim $a_claim -epoch $a_epoch" >"$out/replies.jsonl" || rc=$?
+  node_sh cp "/var/tmp/x04-ngsend -ng $gate1 -replay /var/tmp/x04-ng.pcap -claim $a_claim -epoch $a_epoch" >"$out/replies.jsonl" 2>"$out/replay.stderr" || rc=$?
   echo "$rc" >"$out/replay.exit"
   sleep 10
 }

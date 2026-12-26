@@ -647,7 +647,7 @@ func TestX04Replay(t *testing.T) {
 node_sh() {
   echo "node_sh $1: $2" >>"$calls"
   [[ $2 != *tcpdump* || -n ${FAKE_DEAF:-} ]] || echo "tcpdump: listening on any" >&2
-  [[ $2 != *x04-ngsend* ]] || return "${FAKE_NGSEND:-0}"
+  [[ $2 != *x04-ngsend* ]] || { echo "ngsend: said" >&2; return "${FAKE_NGSEND:-0}"; }
 }
 node_put() { echo "node_put $*" >>"$calls"; }
 samples_stop() { echo "samples_stop $*" >>"$calls"; }
@@ -657,11 +657,12 @@ samples_stop() { echo "samples_stop $*" >>"$calls"; }
 			calls, out, ok := driver(t, stubs+"steps=(0 1 2 replay 20); row_1; row_2; row_replay", tc.env)
 			exit, _ := os.ReadFile(filepath.Join(out, "replay.exit"))
 			want := []string{"get endpointownerships -o json",
-				"exec tcpdump -i any -U -Z root -w /var/tmp/x04-ng.pcap udp and dst host 10.77.0.11 and dst port 2000\n",
+				"exec tcpdump -i any -U -Z root -w /var/tmp/x04-ng.pcap \"udp and dst host 10.77.0.11 and (dst port 2000 or ip[6:2] & 0x1fff != 0)\"\n",
 				"x04 guard u-relay-a ea", "ua_start a-caller", "sleep 5\n", "samples_stop cp ng-capture.txt", "node_put cp ", "/bin/ngsend /var/tmp/x04-ngsend\n",
 				"node_sh cp: /var/tmp/x04-ngsend -ng 10.77.0.11:2000 -replay /var/tmp/x04-ng.pcap -claim u-relay-a -epoch ea\n", "sleep 10\n"}
-			if !ok || !labfake.InOrder(calls, want) || string(exit) != tc.exit {
-				t.Errorf("replay: ok %t, replay.exit %q, calls\n%s\nwant in order %q and exit %q", ok, exit, calls, want, tc.exit)
+			said, _ := os.ReadFile(filepath.Join(out, "replay.stderr"))
+			if !ok || !labfake.InOrder(calls, want) || string(exit) != tc.exit || string(said) != "ngsend: said\n" {
+				t.Errorf("replay: ok %t, replay.exit %q, replay.stderr %q, calls\n%s\nwant in order %q, exit %q and what ngsend said", ok, exit, said, calls, want, tc.exit)
 			}
 		})
 	}
