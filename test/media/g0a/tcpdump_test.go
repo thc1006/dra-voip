@@ -17,6 +17,7 @@ limitations under the License.
 package g0a
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -427,6 +428,21 @@ func TestCaptureStderrWriteError(t *testing.T) {
 	}
 	if !res.DropsKnown {
 		t.Errorf("Stop = %+v; want the drops read from stderr all the same", res)
+	}
+}
+
+// TestCaptureStderrLongLine has tcpdump print a line that ends the reading
+// of its stderr, so that the drops after it are not kept.
+func TestCaptureStderrLongLine(t *testing.T) {
+	td := fakeTcpdump(`trap 'head -c 70000 /dev/zero >&2; echo >&2; echo "0 packets dropped by kernel" >&2; exit 0' INT
+		echo "pid $$" >&2;` + listening + `while :; do sleep 0.01; done`)
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Stop()
+	if err == nil || !strings.Contains(err.Error(), "tcpdump.stderr: ") || !errors.Is(err, bufio.ErrTooLong) {
+		t.Errorf("Stop = %+v, %v; want bufio.ErrTooLong for tcpdump.stderr", res, err)
 	}
 }
 
