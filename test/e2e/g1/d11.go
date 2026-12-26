@@ -37,12 +37,12 @@ import (
 // UID and the SHA-256 of its CDI spec and endpoint.json by path before
 // the reset, and, before and after it, the boot ID in /proc and in the
 // Node, the CDI ID kubelet's DRA checkpoint holds for the claim, and
-// every ResourceClaim's UID with the device it is allocated; the event
-// records of dra-voip-node and of the observer, and kubelet's journal of
-// the new boot in journalctl's short-iso-precise form; and, in prepared
-// and register-early, the relay's containers before the reset, -1 if not
-// counted, and the SHA-256 of the endpoint.json its container read after
-// the boot.
+// every ResourceClaim's UID with the device it is allocated, nil if not
+// read; the event records of dra-voip-node and of the observer, and
+// kubelet's journal of the new boot in journalctl's short-iso-precise
+// form; and, in prepared and register-early, the relay's containers before
+// the reset, -1 if not counted, and the SHA-256 of the endpoint.json its
+// container read after the boot.
 type Reset struct {
 	UID              string
 	Files            map[string]string
@@ -335,8 +335,8 @@ func readBack(record []events.Event, p string) string {
 // another device.
 func NoNewAllocation(r Reset) Observation {
 	c := check{kind: "d11-no-new-allocation"}
-	if len(r.Claims[0]) == 0 || len(r.Claims[1]) == 0 {
-		c.voidf("observation-requirement", "%d ResourceClaims were listed before the reset and %d after", len(r.Claims[0]), len(r.Claims[1]))
+	if len(r.Claims[0]) == 0 || r.Claims[1] == nil {
+		c.voidf("observation-requirement", "%d ResourceClaims were listed before the reset; the list after it was read: %t", len(r.Claims[0]), r.Claims[1] != nil)
 		return c.done()
 	}
 	for _, uid := range slices.Sorted(maps.Keys(r.Claims[1])) {
