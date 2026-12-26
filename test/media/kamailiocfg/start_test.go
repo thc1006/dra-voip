@@ -91,8 +91,8 @@ var handedOut struct {
 var pickPort = rand.IntN
 
 // holdPort binds an abstract Unix socket named for port. Unlike a file, the
-// name goes with the process that holds it.
-func holdPort(port int) (net.Listener, error) {
+// name goes with the process that holds it. It is a variable for tests.
+var holdPort = func(port int) (net.Listener, error) {
 	return net.Listen("unix", fmt.Sprintf("@dravoip-kamailiocfg-port-%d", port))
 }
 
@@ -533,15 +533,27 @@ func TestFreePortBindFails(t *testing.T) {
 				s, port = l, l.Addr().(*net.TCPAddr).Port
 			}
 			pickFirst(t, port)
+			// Another copy may hold port's name, so a listener stands in for it.
+			var hold net.Listener
+			byName := holdPort
+			t.Cleanup(func() { holdPort = byName })
+			holdPort = func(p int) (_ net.Listener, err error) {
+				if p != port {
+					return byName(p)
+				}
+				hold, err = net.Listen("tcp4", "127.0.0.1:0")
+				return hold, err
+			}
 			if got := freePort(t); int(got) == port {
 				t.Errorf("freePort returned %d, whose %s side the test holds", got, network)
 			}
 			_ = s.Close()
-			h, err := holdPort(port)
-			if err != nil {
-				t.Fatalf("holding port %d after its %s bind failed in freePort: %v, want no error", port, network, err)
+			if hold == nil {
+				t.Fatalf("freePort did not try port %d", port)
 			}
-			_ = h.Close()
+			if err := hold.Close(); !errors.Is(err, net.ErrClosed) {
+				t.Errorf("closing the name of port %d after its %s bind failed: %v, want it closed by freePort", port, network, err)
+			}
 		})
 	}
 }

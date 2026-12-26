@@ -43,7 +43,8 @@ var watches = map[string]string{
 var kubevoipWatches = map[string]string{
 	"mediarelays-watch.json": `2026-12-22T01:00:00Z {"type":"ADDED","object":{"metadata":{"name":"relay","uid":"m","resourceVersion":"1"},"spec":{"replicas":2}}}
 2026-12-22T01:00:00.1Z {"type":"MODIFIED","object":{"metadata":{"name":"relay","uid":"m","resourceVersion":"5"},"spec":{"replicas":3}}}`,
-	"deployments-watch.json": `2026-12-22T01:00:15.2Z {"type":"ADDED","object":{"metadata":{"name":"relay-rtpengine-2","uid":"d2","resourceVersion":"2"}}}`,
+	"deployments-watch.json": `2026-12-22T01:00:00Z {"type":"ADDED","object":{"metadata":{"name":"relay-rtpengine-1","uid":"d1","resourceVersion":"1"}}}
+2026-12-22T01:00:15.2Z {"type":"ADDED","object":{"metadata":{"name":"relay-rtpengine-2","uid":"d2","resourceVersion":"2"}}}`,
 	"endpointslices-watch.json": `2026-12-22T01:00:17.4Z {"type":"MODIFIED","object":{"metadata":{"name":"e2","uid":"e2","resourceVersion":"4",` +
 		`"labels":{"kubernetes.io/service-name":"relay-rtpengine-2"}},"endpoints":[{"addresses":["10.244.1.9"],"conditions":{"ready":true}}]}}`,
 	"pods-watch.json": `2026-12-22T01:00:17.3Z {"type":"MODIFIED","object":{"metadata":{"name":"relay-rtpengine-2-x","uid":"p2","resourceVersion":"3",` +
@@ -117,7 +118,7 @@ func TestKubeVoIPExpansion(t *testing.T) {
 		replica, want string
 	}{
 		{"2", `{"accepted":"2026-12-22T01:00:00.1Z","allocated":"2026-12-22T01:00:15.2Z","serving":"2026-12-22T01:00:17.4Z","ready":"2026-12-22T01:00:17.3Z"}`},
-		{"1", `{}`},
+		{"1", `{"allocated":"2026-12-22T01:00:00Z"}`},
 		{"0", `{}`},
 	} {
 		var out bytes.Buffer

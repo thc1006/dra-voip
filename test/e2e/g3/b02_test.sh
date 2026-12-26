@@ -26,6 +26,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+cd "$tmp" # not the repository, which the drivers must enter
 fails=0 passes=0
 
 check() { # NAME COMMAND...
@@ -51,15 +52,16 @@ b02() {
     >"$tmp/log" 2>&1 || rc=$?
 }
 
-# driver DRIVER ARGS ALL SOME checks expansion and last_look of DRIVER,
+# driver DRIVER ALL SOME ARG... checks expansion and last_look of DRIVER,
 # with a go that logs where it ran and its arguments, which must be
-# ARGS, and prints ALL, every step, or SOME, which lacks one.
+# ARG..., and prints ALL, every step, or SOME, which lacks one.
 driver() {
-  local d=$1 args=$2 all=$3 some=$4 whole="sleep 30 & watchers=(\$!)"
-  b02 "$d" "$whole; go() { echo \"\$PWD \$*\" >\$out/go-args; echo '$all'; }; expansion"
+  local d=$1 all=$2 some=$3 whole="sleep 30 & watchers=(\$!)"
+  shift 3
+  b02 "$d" "$whole; go() { printf '%s\n' \"\$PWD\" \"\$@\" >\$out/go-args; echo '$all'; }; expansion"
   check "$d: expansion passes a whole watch and every step" test "$rc" -eq 0
   check "$d: expansion writes expansion.json" test "$(cat "$tmp/out/expansion.json")" == "$all"
-  check "$d: expansion reads the run's watches" test "$(cat "$tmp/out/go-args")" == "$root run ./test/e2e/g3/cmd/expansion $args"
+  check "$d: expansion reads the run's watches" test "$(cat "$tmp/out/go-args")" == "$(printf '%s\n' "$root" run ./test/e2e/g3/cmd/expansion "$@")"
   b02 "$d" "true & watchers=(\$!); wait; go() { echo '$all'; }; expansion"
   check "$d: expansion fails when a watch stopped" test "$rc" -eq 1
   b02 "$d" "$whole; go() { echo '$some'; }; expansion"
@@ -68,9 +70,9 @@ driver() {
   check "$d: last_look stops the watches" test "$(cat "$tmp/out/watch-rc" 2>/dev/null)" == 143
 }
 
-driver b02.sh "$tmp/out relay-3" '{"accepted": "a", "allocated": "b", "ready": "c"}' '{"accepted": "a", "allocated": "b"}'
-driver b02kubevoip.sh "-kubevoip 2 $tmp/out relay" '{"accepted": "a", "allocated": "b", "serving": "c", "ready": "d"}' \
-  '{"accepted": "a", "allocated": "b", "ready": "d"}'
+driver b02.sh '{"accepted": "a", "allocated": "b", "ready": "c"}' '{"accepted": "a", "allocated": "b"}' "$tmp/out" relay-3
+driver b02kubevoip.sh '{"accepted": "a", "allocated": "b", "serving": "c", "ready": "d"}' \
+  '{"accepted": "a", "allocated": "b", "ready": "d"}' -kubevoip 2 "$tmp/out" relay
 
 if ((fails)); then
   echo "b02_test: $fails of $((fails + passes)) checks failed" >&2

@@ -243,8 +243,8 @@ func TestMaintenance(t *testing.T) {
 }
 
 func TestNotRunAgain(t *testing.T) {
-	// A tainted kernel or a change of bridge netfilter is never run again,
-	// nor is a run that did not start.
+	// A tainted kernel, a change of bridge netfilter or a host-state
+	// precondition that failed is never run again.
 	for _, s := range []string{
 		"execution/kernel-taint-added: 0 before, 512 after",
 		"execution/bridge-netfilter-change: lab-media nfCallIptables 0 to 1",
