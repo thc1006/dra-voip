@@ -214,7 +214,7 @@ func TestM18Bridge(t *testing.T) {
 		for _, o := range obs {
 			got = append(got, o.Kind+" "+string(o.Result))
 		}
-		if want := []string{"m18-precondition holds", "m18-bridge-spoof " + string(tc.want)}; !slices.Equal(got, want) {
+		if want := []string{"m18-setup holds", "m18-bridge-spoof " + string(tc.want)}; !slices.Equal(got, want) {
 			t.Errorf("%s: M18() = %v %v, want %v", tc.name, got, obs, want)
 		}
 	}
