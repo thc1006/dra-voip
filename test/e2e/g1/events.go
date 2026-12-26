@@ -20,6 +20,7 @@ import (
 	"bufio"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -32,23 +33,33 @@ import (
 // ReadEvents returns the event record in the log of dra-voip-node or of
 // D11-G1's observer. A hard reset can leave zeros where the last lines of
 // the boot before were, and the next boot's first line follows them;
-// that line is read without the zeros.
+// that line is read without the zeros. When kubelet cannot read a log, or
+// the rest of it, kubectl logs can exit 0 with a last line that says so.
+// Only that line, or one that a kill cut, has no newline. With an error
+// come the events before the line that it is about.
 func ReadEvents(log io.Reader) ([]events.Event, error) {
 	var out []events.Event
-	s := bufio.NewScanner(log)
-	s.Buffer(nil, 1<<20)
-	for s.Scan() {
-		line, ok := strings.CutPrefix(strings.TrimLeft(s.Text(), "\x00"), events.Prefix)
+	r := bufio.NewReader(log)
+	for {
+		text, err := r.ReadString('\n')
+		switch {
+		case errors.Is(err, io.EOF) && text == "":
+			return out, nil
+		case errors.Is(err, io.EOF):
+			return out, fmt.Errorf("the log ends in %q without a newline", text)
+		case err != nil:
+			return nil, err
+		}
+		line, ok := strings.CutPrefix(strings.TrimLeft(text, "\x00"), events.Prefix)
 		if !ok {
 			continue
 		}
 		var e events.Event
 		if err := json.Unmarshal([]byte(line), &e); err != nil {
-			return nil, fmt.Errorf("event line %q: %w", line, err)
+			return out, fmt.Errorf("event line %q: %w", line, err)
 		}
 		out = append(out, e)
 	}
-	return out, s.Err()
 }
 
 // gap returns the place in record, from 1, of the first event that neither
