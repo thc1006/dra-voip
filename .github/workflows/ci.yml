@@ -453,7 +453,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.CI_RUNNER_UNIT || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+    # make test stops a package after 12 minutes and names the test that
+    # hangs. Its second go test starts up to 14 minutes into the job on the
+    # hosted runner, so 20 minutes would end the job first.
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
