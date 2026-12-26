@@ -87,9 +87,14 @@ func Readiness(d Denied) Observation {
 // SecondLayer judges d10-second-layer: once relay-1 freed block, the
 // Prepares of claim, which the scheduler gave the block from its stale
 // slice, fail until the record makes the block Available again. It is
-// void when no Prepare of claim came before that.
+// void when no Prepare of claim came before that. A record with a gap is
+// judged up to it, and is void at best.
 func SecondLayer(record []events.Event, block, claim string) Observation {
 	c := check{kind: "d10-second-layer"}
+	record, _ = c.untilGap(record, func(e events.Event) bool {
+		var d struct{ Block, To string }
+		return e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == block && d.To == "Cleaning"
+	})
 	var freed, available int // places in record, from 1
 	for i, e := range record {
 		var d struct{ Block, To string }
