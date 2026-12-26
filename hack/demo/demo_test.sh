@@ -140,12 +140,15 @@ case "$3 $4" in
       echo $$ >"$FAKE_LOG/watch.pid"
       "$REAL_SLEEP" 0.5
       ! grep -q " delete -n voip-ns1 pod/relay-1 " "$FAKE_LOG/kubectl" || exit 1
-      echo "{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\": {\"running\": {}}}]}}"
+      relay="{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\":"
+      last="{\"terminated\": {\"message\": \"demo media\"}}"
       if [[ $FAKE_FAIL == laststate ]]; then
-        echo "{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\": {\"running\": {}}, \"lastState\": {\"terminated\": {\"message\": \"old\"}}}]}}"
-      else
-        echo "{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\": {\"terminated\": {\"message\": \"demo media\"}}}]}}"
+        last="{\"running\": {}}, \"lastState\": {\"terminated\": {\"message\": \"old\"}}"
       fi
+      # cat writes both lines at once, unlike echo and printf: after the first
+      # line demo.sh waits on the fast clock.
+      cat <<<"$relay {\"running\": {}}}]}}
+$relay $last}]}}"
       exec "$REAL_SLEEP" 60
     elif [[ $* == *"pod relay-2 -o jsonpath={.spec.nodeName}" ]]; then
       if [[ $FAKE_FAIL == relay2 ]]; then echo $c-worker; else echo $c-worker2; fi
