@@ -26,6 +26,8 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipua"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -82,7 +84,7 @@ func TestSessionTimers(t *testing.T) {
 	} {
 		hops := labHops(t)
 		tc.edit(&hops)
-		o := sessionTimers(hops, tc.st)
+		o := sessionTimers(hops, tc.st, nil)
 		if string(o.Result) != tc.want || !strings.Contains(fmt.Sprint(o.Reasons), tc.in) {
 			t.Errorf("%s: %s is %s, want %s with %q: %v", tc.name, o.Kind, o.Result, tc.want, tc.in, o.Reasons)
 		}
@@ -115,26 +117,123 @@ func TestHopsOf(t *testing.T) {
 		t.Error("hopsOf without the UAs: no error, want one")
 	}
 	bad := []byte("INVITE sip:ua-b@10.77.0.22 SIP/2.0\r\nno colon\r\n\r\n")
-	if _, err := hopsOf([]capture.UDP{{Src: caller, Dst: k, Payload: bad}}, topology.G0b(), k); err == nil {
-		t.Error("hopsOf with a header line without a colon: no error, want one")
+	hops, err = hopsOf([]capture.UDP{{Src: caller, Dst: k, Payload: bad}, {Src: caller, Dst: k, Payload: invite}}, topology.G0b(), k)
+	if err == nil || len(hops[0].msgs) != 1 {
+		t.Errorf("hopsOf with a header line without a colon, then an INVITE: %d messages, %v; want the INVITE and an error", len(hops[0].msgs), err)
 	}
 }
 
+// m15Run is a judged formal run of M01 with verdict v and a whole bridge
+// capture of frames frames.
+func m15Run(v runjson.Verdict, frames int) runjson.Run {
+	return runjson.Run{CaseID: "M01", Variant: "x", Purpose: "formal", Verdict: &v, G2: &runjson.G2{WitnessSource: "kamailio"},
+		Judgments: []runjson.Judgment{{ID: "pass-ua-a", Kind: "pass", Result: "holds"}},
+		Files:     []runjson.File{{ID: "bridge-pcap", Path: "capture/bridge.pcap"}},
+		Captures: []runjson.Capture{{ID: "bridge", Stderr: runjson.Text(fmt.Sprintf("tcpdump: listening on lab-media, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n"+
+			"%d packets captured\n%[1]d packets received by filter\n0 packets dropped by kernel\n", frames))}},
+		CaptureHealth: []runjson.CaptureHealth{{Capture: "bridge", Ready: runjson.Ready{OK: true}, Stop: runjson.StopHealth{OK: true}, Drops: runjson.Drops{OK: true}}}}
+}
+
 func TestM15(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "media", "g0b", "testdata", "m01-20261212T125517Z-5ade", "capture", "bridge.pcap"))
+	pcap := filepath.Join("..", "..", "media", "g0b", "testdata", "m01-20261212T125517Z-5ade", "capture", "bridge.pcap")
+	b, err := os.ReadFile(pcap)
 	if err != nil {
 		t.Fatal(err)
 	}
-	obs, err := M15(writeFiles(t, map[string]any{"topology.json": topology.G0b(), "capture/bridge.pcap": string(b)}))
-	if err != nil || len(obs) != 1 || obs[0].Result != "holds" {
-		t.Errorf("M15 of the lab call: %+v, %v; want m15-session-timers holding", obs, err)
+	_, st, err := capture.ReadUDP(pcap)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, files := range map[string]map[string]any{
-		"no topology.json": {"capture/bridge.pcap": string(b)},
-		"no bridge.pcap":   {"topology.json": topology.G0b()},
+	lab := map[string]any{"topology.json": topology.G0b(), "capture/bridge.pcap": string(b)}
+	// "timer " is as long as 100rel, so the records keep their lengths.
+	timer := strings.ReplaceAll(string(b), "Supported: replaces, 100rel, norefersub", "Supported: replaces, timer , norefersub")
+	netem := runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: []runjson.Reason{"execution/netem: the delay on ua-1 was 0 ms"}}
+	for _, tc := range []struct {
+		name    string
+		files   map[string]any
+		m01     runjson.Verdict
+		result  runjson.JudgmentResult
+		verdict runjson.VerdictValue
+	}{
+		{"holds", lab, runjson.Verdict{Value: "PASS"}, "holds", "PASS"},
+		{"M01 failed", lab, runjson.Verdict{Value: "FAIL", Cause: "unknown"}, "holds", "PASS"},
+		{"M01 INVALID for its netem", lab, netem, "holds", "INVALID"},
+		{"timer supported", map[string]any{"topology.json": topology.G0b(), "capture/bridge.pcap": timer}, runjson.Verdict{Value: "PASS"}, "fail", "FAIL"},
+		{"a capture cut by one byte", map[string]any{"topology.json": topology.G0b(), "capture/bridge.pcap": string(b[:len(b)-1])}, runjson.Verdict{Value: "PASS"}, "void", "INVALID"},
+		{"no topology.json", map[string]any{"capture/bridge.pcap": string(b)}, runjson.Verdict{Value: "PASS"}, "void", "INVALID"},
+		{"no bridge.pcap", map[string]any{"topology.json": topology.G0b()}, runjson.Verdict{Value: "PASS"}, "void", "INVALID"},
 	} {
-		if obs, err := M15(writeFiles(t, files)); err == nil {
-			t.Errorf("M15 with %s: %+v, no error; want one", name, obs)
+		r := m15Run(tc.m01, st.Frames)
+		m, err := M15(writeFiles(t, tc.files), r)
+		if err != nil || m.CaseID != "M15-MVP" || m.Variant != "" || m.G2 != nil || len(m.Judgments) != 1 {
+			t.Errorf("%s: M15 = %+v, %v; want M15-MVP without variant and g2, one judgment", tc.name, m, err)
+			continue
 		}
+		j := m.Judgments[0]
+		if j.ID != "m15-session-timers" || j.Result != tc.result || m.Verdict.Value != tc.verdict || !slices.Equal(j.Evidence, []runjson.ID{"bridge-pcap"}) {
+			t.Errorf("%s: judgment %+v, verdict %+v; want m15-session-timers %s on bridge-pcap, %s", tc.name, j, m.Verdict, tc.result, tc.verdict)
+		}
+	}
+}
+
+// A bridge capture that may lack part of the call voids M15-MVP, unless
+// the rest of it asks for session timers.
+func TestM15CaptureNotWhole(t *testing.T) {
+	invite := "INVITE sip:ua-b@10.77.0.22 SIP/2.0\r\nCSeq: 1 INVITE\r\n"
+	ok := "SIP/2.0 200 OK\r\nCSeq: 1 INVITE\r\n"
+	uaA, uaB, k := netip.MustParseAddrPort("10.77.0.21:5060"), netip.MustParseAddrPort("10.77.0.22:5060"), netip.MustParseAddrPort("10.77.0.10:5060")
+	call := func(header, last string) string {
+		file := filepath.Join(t.TempDir(), "bridge.pcap")
+		pcaptest.WriteUDP(t, file, []capture.UDP{
+			{Src: uaA, Dst: k, Payload: []byte(invite + header + "\r\n")}, {Src: k, Dst: uaB, Payload: []byte(invite + "\r\n")},
+			{Src: uaB, Dst: k, Payload: []byte(ok + "\r\n")}, {Src: k, Dst: uaA, Payload: []byte(ok + "\r\n")},
+			{Src: uaA, Dst: k, Payload: []byte("BYE sip:ua-b@10.77.0.22 SIP/2.0\r\n" + last + "\r\n\r\n")},
+		})
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	whole, timers := call("", "CSeq: 2 BYE"), call("Min-SE: 90\r\n", "CSeq: 2 BYE")
+	for _, tc := range []struct {
+		name, pcap string
+		edit       func(*runjson.Run)
+		result     runjson.JudgmentResult
+	}{
+		{"whole", whole, func(*runjson.Run) {}, "holds"},
+		{"not ready before the call", whole, func(r *runjson.Run) { r.CaptureHealth[0].Ready.OK = false }, "void"},
+		{"stopped early", whole, func(r *runjson.Run) { r.CaptureHealth[0].Stop.OK = false }, "void"},
+		{"dropped packets", whole, func(r *runjson.Run) { r.CaptureHealth[0].Drops.OK = false }, "void"},
+		{"no health in run.json", whole, func(r *runjson.Run) { r.CaptureHealth = nil }, "void"},
+		{"no counts", whole, func(r *runjson.Run) { r.Captures[0].Stderr = "" }, "void"},
+		{"a record lost at the end", whole, func(r *runjson.Run) { r.Captures = m15Run(runjson.Verdict{}, 6).Captures }, "void"},
+		{"a message that does not parse", call("", "no colon"), func(*runjson.Run) {}, "void"},
+		{"timers, then a message that does not parse", call("Min-SE: 90\r\n", "no colon"), func(*runjson.Run) {}, "fail"},
+		{"a cut capture", whole[:len(whole)-1], func(*runjson.Run) {}, "void"},
+		{"timers in a cut capture", timers[:len(timers)-1], func(*runjson.Run) {}, "fail"},
+	} {
+		r := m15Run(runjson.Verdict{Value: "PASS"}, 5)
+		tc.edit(&r)
+		m, err := M15(writeFiles(t, map[string]any{"topology.json": topology.G0b(), "capture/bridge.pcap": tc.pcap}), r)
+		if err != nil || m.Judgments[0].Result != tc.result {
+			t.Errorf("%s: %+v, %v; want %s", tc.name, m.Judgments, err, tc.result)
+		}
+	}
+}
+
+func TestM15Runs(t *testing.T) {
+	for name, bad := range map[string]func(*runjson.Run){"a run of M20": func(r *runjson.Run) { r.CaseID = "M20" },
+		"a check run": func(r *runjson.Run) { r.Purpose = "check" }, "a run not judged": func(r *runjson.Run) { r.Verdict = nil }} {
+		r := m15Run(runjson.Verdict{Value: "PASS"}, 1)
+		bad(&r)
+		if _, err := M15(t.TempDir(), r); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	r := m15Run(runjson.Verdict{Value: "BLOCKED"}, 1)
+	r.NotStarted = []runjson.Reason{"precondition/lab: down"}
+	if m, err := M15(t.TempDir(), r); err != nil || m.CaseID != "M15-MVP" || m.Verdict != r.Verdict || len(m.Judgments) > 0 {
+		t.Errorf("a run that did not start: %+v, %v; want M15-MVP, its verdict and no judgment", m, err)
 	}
 }
