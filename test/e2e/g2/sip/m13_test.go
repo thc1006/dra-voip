@@ -451,6 +451,11 @@ func TestM13(t *testing.T) {
 		r.A.SIP, r.Unread = nil, map[string]string{"ua-a/out/sip.log": "missing or empty"}
 		return r
 	}
+	// m01's SIP is a week older than the logs.
+	nologs := noLog(held)
+	nologs.B.SIP, nologs.Unread["ua-b/out/sip.log"] = nil, "missing or empty"
+	nologs.Bridge = answeredAt(r, t0).Bridge
+	nologs.Bridge = del(byeAfter(nologs, m13Length).Bridge, 1, "d1", t0.Add(m13Length+2*time.Second))
 	ends := cut
 	ends.A.SIP = r.A.SIP
 	short, noJournal, noQuery := r, held, held
@@ -478,6 +483,8 @@ func TestM13(t *testing.T) {
 		{"no BYE captured and a delete before it", cutEarly, "fail fail void holds holds"},
 		{"a capture that ends before the re-INVITEs", ends, "holds void void holds holds"},
 		{"no BYE captured, nor a 200, no sip.log of ua-a", noLog(without(without(r, "BYE "), "SIP/2.0 200 OK")), "void void void void holds"},
+		{"no sip.log", nologs, "void holds holds holds holds"},
+		{"no sip.log, a BYE captured after 28.9 s", byeAfter(nologs, 28900*time.Millisecond), "fail holds holds holds holds"},
 		{"no topology.json", noTopology(r), "holds void void void void"},
 		{"no topology.json, a 486 of ua-b's", noTopology(busy), "fail void void void void"},
 		{"no topology.json, a silent second at ua-b", noTopology(silent), "holds void void void void"},
