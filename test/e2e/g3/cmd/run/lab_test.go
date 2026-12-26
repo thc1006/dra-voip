@@ -321,8 +321,8 @@ func TestLabLookFailedRecord(t *testing.T) {
 	}
 }
 
-// The run names the lab host's kernel and platform, and a record without
-// one of them fails look.
+// The run names the lab host's kernel and platform. A record without one of
+// them fails look, and the run then has none of them but keeps the rest.
 func TestLabLookHost(t *testing.T) {
 	for _, tc := range []struct{ name, script, want string }{
 		{"recorded", "", ""},
@@ -342,6 +342,12 @@ func TestLabLookHost(t *testing.T) {
 			if tc.want != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Errorf("look: %v, want %q", err, tc.want)
+				}
+				if r.Build.Platform != nil || slices.ContainsFunc(r.Build.Kernels, func(k runjson.Kernel) bool { return k.Host == "lab-host" }) {
+					t.Errorf("platform %+v, kernels %+v, want none of the lab host", r.Build.Platform, r.Build.Kernels)
+				}
+				if len(r.Cluster) == 0 || len(r.CDI.Containerd) != 2 {
+					t.Errorf("cluster %q, containerd %v, want the cluster's and both workers'", r.Cluster, r.CDI.Containerd)
 				}
 				return
 			}
@@ -575,6 +581,8 @@ esac
 					"echo \"probe $*\" >>" + calls + "\nfor _ in {1..100}; do /bin/sleep 0.05; done\nexit 1\n",
 				filepath.Join(bin, "sleep"): "#!/bin/bash\nfor _ in {1..100}; do (($(grep -c ^probe " + calls + ") < " + strconv.Itoa(started) + ")) || break; /bin/sleep 0.05; done\n" +
 					"echo \"sleep $*\" >>" + calls + "\n",
+				// record goes on without the host's libvirt.
+				filepath.Join(bin, "virsh"): "#!/bin/sh\nexit 1\n",
 				filepath.Join(bin, "ssh"): "#!/bin/sh\necho \"ssh $*\" >>" + calls + "\ncase \"$*\" in *dravoip@10.78.0.1[12]\\ *) exit 255 ;; esac\n" +
 					sshFail +
 					"case \"$*\" in *ng.journal) echo \"journal $*\" ;; *\"cat /var/lib/dra-voip/state.db\") printf db ;;\n" +
@@ -593,6 +601,9 @@ esac
 			uncounted := len(strings.Fields(tc.kamailio.counts)) != 8
 			if failed := uncounted || tc.fail != "" || tc.probeExit != 0 || tc.sshFail != "" || tc.badUID || tc.cpNoIP; (err != nil) != failed {
 				t.Errorf("g3.sh record: %v, want an error %v\n%s", err, failed, b)
+			}
+			if _, err := os.Stat(filepath.Join(out, "record", "pods.json")); err != nil {
+				t.Error(err)
 			}
 			g2 := filepath.Join(out, "record", "g2")
 			want := map[string]string{
