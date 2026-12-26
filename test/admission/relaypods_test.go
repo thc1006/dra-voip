@@ -107,7 +107,10 @@ func TestManagedPodAdmission(t *testing.T) {
 		denied(t, ctl, http.MethodPost, list, relayPod(t, managed, edit), consumer)
 	}
 	allowed(t, ctl, http.MethodPost, list, relayPod(t, managed, nil))
-	allowed(t, admin, http.MethodPost, collection("v1", "Pod", unmanaged)+"?dryRun=All", relayPod(t, unmanaged, again))
+	allowed(t, admin, http.MethodPost, collection("v1", "Pod", unmanaged)+"?dryRun=All", relayPod(t, unmanaged, func(spec map[string]any) {
+		again(spec)
+		delete(spec, "hostNetwork")
+	}))
 	// Only voip-controller creates a relay, the cluster's administrators
 	// included.
 	for _, c := range []*client{admin, e.Admin()} {

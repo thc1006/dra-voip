@@ -208,7 +208,9 @@ namespaces must be exempt or labeled `privileged`. Other components may need
 the same, such as NVIDIA's GPU Operator; the cluster's administrator decides
 on each of their namespaces.
 [hack/kind/pod-security.yaml](hack/kind/pod-security.yaml)
-is the configuration of the kind cluster.
+is the configuration of the kind cluster. Outside the relay namespaces the
+chart's policies refuse a new Pod on the host network whose spec sets user
+10001, the relays' user, for a container.
 
 Each node with blocks needs the nftables table `inet dravoip`, which counts the
 packets sent to each block. [hack/kind/nft.sh](hack/kind/nft.sh) creates it on
