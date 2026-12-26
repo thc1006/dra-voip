@@ -132,11 +132,15 @@ func absent(s Sample) bool {
 // Unmoved returns an error unless the pjsua logs of call A, the caller's
 // and the callee's, written around ref, each hold one offer and one answer
 // of the call: one INVITE CSeq, one 200 with SDP and no UPDATE, so no
-// re-INVITE or UPDATE moved its SDP endpoint.
-func Unmoved(caller, callee []byte, ref time.Time) error {
+// re-INVITE or UPDATE moved its SDP endpoint. Of logs that are not whole
+// it judges only what they show: an UPDATE, a second offer or answer.
+func Unmoved(caller, callee []byte, ref time.Time, whole bool) error {
 	sides, err := g2.ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
-	if err != nil {
+	if err != nil && whole {
 		return err
+	}
+	if sides.CallID == "" {
+		return nil
 	}
 	var errs []error
 	for _, side := range []struct {
@@ -161,7 +165,7 @@ func Unmoved(caller, callee []byte, ref time.Time) error {
 				answers[m.CSeqNum] = true
 			}
 		}
-		if len(offers) != 1 || len(answers) != 1 {
+		if len(offers) > 1 || len(answers) > 1 || whole && (len(offers) == 0 || len(answers) == 0) {
 			errs = append(errs, fmt.Errorf("%s's log has %d INVITEs and %d answers of call A, want one each", side.ua, len(offers), len(answers)))
 		}
 	}

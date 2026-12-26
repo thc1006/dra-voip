@@ -182,13 +182,19 @@ func TestUnmoved(t *testing.T) {
 	update := message("RX", "12:01:00.000", "UPDATE sip:ua-b@10.89.0.222 SIP/2.0", "2 UPDATE", sdp)
 	for _, tc := range []struct {
 		name, caller, callee, want string
+		cut                        bool // the logs are not whole
 	}{
 		{name: "passes", caller: caller, callee: callee},
+		{name: "cut, re-INVITE", caller: caller + reinvite, callee: callee, cut: true, want: "ua-a's log has 2 INVITEs and 2 answers"},
+		{name: "cut, UPDATE", caller: caller, callee: callee + update, cut: true, want: "ua-b's log has an UPDATE of call A"},
+		{name: "cut, empty callee log", caller: caller, cut: true},
+		{name: "cut, empty callee log, re-INVITE", caller: caller + reinvite, cut: true, want: "ua-a's log has 2 INVITEs and 2 answers"},
+		{name: "cut, empty caller log", callee: callee, cut: true},
 		{name: "re-INVITE to 10.89.0.99:9999", caller: caller + reinvite, callee: callee, want: "ua-a's log has 2 INVITEs and 2 answers"},
 		{name: "UPDATE", caller: caller, callee: callee + update, want: "ua-b's log has an UPDATE of call A"},
 		{name: "empty callee log", caller: caller, want: "callee: callee got no INVITE of the call"},
 	} {
-		err := Unmoved([]byte(tc.caller), []byte(tc.callee), addAt)
+		err := Unmoved([]byte(tc.caller), []byte(tc.callee), addAt, !tc.cut)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: Unmoved() = %v, want %q", tc.name, err, tc.want)
 		}
