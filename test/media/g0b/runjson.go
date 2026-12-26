@@ -1220,7 +1220,7 @@ func evidenceFiles(rc RunContext, c g0a.Call, g2 bool) []fileEntry {
 		fileEntry{"netem-calibration", "netem-calibration", netemCalibrationFile}, fileEntry{"tc-qdisc", "tc-qdisc", tcQdiscFile})
 	// The records that tie the gates and the verdict to this run.
 	for _, name := range []string{"gates.json", "verdict.json", "before/revert.json", "before/runs-since-revert.json",
-		"before/routes.json", "before/meminfo.txt", "after/after.json", "after/routes.json", "scheduling.json"} {
+		"before/routes.json", "before/meminfo.txt", "after/after.json", "after/routes.json", "scheduling.json", filepath.Base(secondCallFile)} {
 		id := "lab-" + strings.NewReplacer("/", "-", ".", "-").Replace(name)
 		list = append(list, fileEntry{id, "lab-record", "lab/" + name})
 	}

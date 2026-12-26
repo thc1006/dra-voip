@@ -125,20 +125,25 @@ func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, ended 
 
 // WaitConnect follows a capture as WaitCallEnd does until callee receives
 // the ACK for the 2xx of the INVITE of the last call it was sent so far:
-// the call connects on the callee's side then. It returns the capture time
-// of the ACK.
+// the call connects on the callee's side then. An ACK for its final
+// response of 300 or more connects nothing. It returns the capture time of
+// the ACK.
 func WaitConnect(ctx context.Context, pcap string, callee netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error) {
 	var at time.Time
 	var callID string
 	var cseq uint32
+	var refused bool
 	err := follow(ctx, pcap, ended, timeout, func(udps []capture.UDP) bool {
 		for _, u := range udps {
 			m, err := sipmsg.Parse(u.Payload)
 			switch {
-			case u.Dst != callee || err != nil || !m.IsRequest:
+			case err != nil:
+			case u.Src == callee && m.CallID == callID && m.CSeqMethod == "INVITE" && m.Status >= 300:
+				refused = true
+			case u.Dst != callee || !m.IsRequest:
 			case m.Method == "INVITE" && m.CallID != callID:
-				callID, cseq = m.CallID, m.CSeqNum
-			case m.Method == "ACK" && callID != "" && m.CallID == callID && m.CSeqNum == cseq:
+				callID, cseq, refused = m.CallID, m.CSeqNum, false
+			case m.Method == "ACK" && callID != "" && m.CallID == callID && m.CSeqNum == cseq && !refused:
 				at = u.At
 				return true
 			}

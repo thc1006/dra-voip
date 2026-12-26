@@ -1,0 +1,193 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
+	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+func TestPlaceApart(t *testing.T) {
+	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	first := pick{"a1", "relay-1", t0}
+	for _, tc := range []struct {
+		name  string
+		picks []string
+		every time.Duration
+		want  string // in the error
+	}{
+		{"other relay at once", []string{"relay-2"}, time.Second, ""},
+		{"third try", []string{"relay-1", "relay-1", "relay-2"}, time.Second, ""},
+		{"last try", append(slices.Repeat([]string{"relay-1"}, redials-1), "relay-2"), time.Second, ""},
+		{"never", slices.Repeat([]string{"relay-1"}, redials), time.Second, "each of 8 tries"},
+		{"late", []string{"relay-1", "relay-2"}, 26 * time.Second, "over 50s"},
+	} {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "lab"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var tries []pick
+		var dropped []int
+		kept, err := placeApart(dir, first, func(last string) (pick, error) {
+			n := len(tries)
+			if n > 0 && last != tries[n-1].CallID {
+				t.Errorf("%s: try %d replaces %q, want %q", tc.name, n+1, last, tries[n-1].CallID)
+			}
+			tries = append(tries, pick{fmt.Sprintf("c%d", n+1), tc.picks[n], t0.Add(time.Duration(n+1) * tc.every)})
+			return tries[n], nil
+		}, func(n int) error { dropped = append(dropped, n); return nil })
+		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+		if len(tries) != len(tc.picks) || len(dropped) != len(tries)-1 {
+			t.Errorf("%s: %d tries, given up %v; want %d and all but the last", tc.name, len(tries), dropped, len(tc.picks))
+		}
+		var got secondCall
+		b, rerr := os.ReadFile(filepath.Join(dir, secondCallFile))
+		if err := errors.Join(rerr, json.Unmarshal(b, &got)); err != nil || got.First != first || !slices.Equal(got.Tries, tries) || !slices.Equal(kept.Tries, tries) {
+			t.Errorf("%s: recorded %+v, %v, returned %+v; want %v", tc.name, got, err, kept, tries)
+		}
+	}
+}
+
+// ua-c places its call until Kamailio picks relay-2 for it, and only then
+// is ua-d, which rings for each try, told to answer. Each try has its own
+// UAs and output.
+func TestStartApart(t *testing.T) {
+	gt := g2Topology()
+	relay := map[string]topology.Relay{}
+	for _, r := range gt.Relays {
+		relay[r.Name] = r
+	}
+	rc := RunContext{RunID: testRunID, Dir: t.TempDir(), Item: &Item{Item: baseline.Item{CaseID: "M20", Variant: "stop-relay"}}}
+	pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
+	if err := errors.Join(os.Mkdir(filepath.Join(rc.Dir, "capture"), 0o755), os.Mkdir(filepath.Join(rc.Dir, "lab"), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	picks := []string{"relay-1", "relay-1", "relay-2"}
+	var did []string // what the UAs were told, in order
+	var udps []capture.UDP
+	try := func() string { return fmt.Sprintf("ua-c-%d", strings.Count(strings.Join(did, " "), "start ua-c")) }
+	f := newLabFake(t)
+	f.fs = newFSVMs(t)
+	f.answer = func(_ string, argv []string) (string, error, bool) {
+		cmd := strings.Join(argv, " ")
+		if strings.Contains(cmd, "dravoip-g0b-ua-d") && strings.Contains(cmd, `a\n200\n`) {
+			did = append(did, "answer ua-d")
+			udps = append(udps, response(t, gt, "ua-c", try(), "200 OK", "d1"))
+		}
+		return "", nil, strings.Contains(cmd, "podman")
+	}
+	d := testDeps(t, f)
+	d.Topology, d.G2 = gt, true
+	// The capture shows a message only a little after it was sent.
+	d.Sleep = func(context.Context, time.Duration) error { pcaptest.WriteUDP(t, pcap, udps); return nil }
+	out := map[string]string{}
+	for _, ua := range []string{"ua-c", "ua-d"} {
+		vm, err := d.Lab.HostOf(ua)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[ua] = f.fs.local(vm.Mgmt.String(), path.Join(RunsDir, testRunID, ua, "out"))
+		if err := os.MkdirAll(out[ua], 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func(ua uaRun) error {
+		did = append(did, "start "+ua.name)
+		pcaptest.WriteUDP(t, pcap, udps)
+		switch ua.name {
+		case "ua-a":
+			udps = append(udps, offered(t, gt, ua.name, "ua-a-1", relay["relay-1"])...)
+		case "ua-c":
+			udps = append(udps, offered(t, gt, ua.name, try(), relay[picks[strings.Count(strings.Join(did, " "), "start ua-c")-1]])...)
+		}
+		dir := out[ua.name]
+		if dir == "" {
+			return nil
+		}
+		if left, err := os.ReadDir(dir); err != nil || len(left) > 0 {
+			t.Errorf("%s starts with %v in its output, %v", ua.name, left, err)
+		}
+		return os.WriteFile(filepath.Join(dir, strings.Replace(try(), "ua-c", ua.name, 1)), nil, 0o644)
+	}
+	uas, err := uaRuns(gt, rc, m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, ua := range uas {
+		uas[i].stop = func(context.Context, *containers.Runtime, string) (int, error) {
+			did = append(did, "stop "+ua.name)
+			return 0, nil
+		}
+	}
+	if err := (labOps{d}).startApart(t.Context(), rc, rc.Item.calls(m01), uas, pcap, start); err != nil {
+		t.Fatal(err)
+	}
+	giveUp := []string{"start ua-d", "start ua-c", "stop ua-c", "stop ua-d"}
+	if want := slices.Concat([]string{"start ua-b", "start ua-a"}, giveUp, giveUp, giveUp[:2], []string{"answer ua-d"}); !slices.Equal(did, want) {
+		t.Errorf("the UAs did %q, want %q", did, want)
+	}
+	for file, want := range map[string]string{out["ua-c"] + "-1": "ua-c-1", out["ua-c"] + "-2": "ua-c-2", out["ua-c"]: "ua-c-3"} {
+		if _, err := os.Stat(filepath.Join(file, want)); err != nil {
+			t.Errorf("the output of %s: %v", want, err)
+		}
+	}
+	var got secondCall
+	b, err := os.ReadFile(filepath.Join(rc.Dir, secondCallFile))
+	if err = errors.Join(err, json.Unmarshal(b, &got)); err != nil || len(got.Tries) != 3 || got.First.CallID != "ua-a-1" || got.Tries[2].Relay != "relay-2" || got.Tries[2].CallID != "ua-c-3" || got.ToTag != "d1" {
+		t.Errorf("recorded %+v, %v", got, err)
+	}
+	for _, ua := range []string{"ua-c", "ua-d"} {
+		if n := len(f.called("rm -f dravoip-g0b-" + ua)); n != 2 {
+			t.Errorf("%s's container removed %d times, want 2", ua, n)
+		}
+	}
+}
+
+// Only on the G2 path is the callee of M20's second call told to ring.
+func TestRingingCallee(t *testing.T) {
+	it := &Item{Item: baseline.Item{CaseID: "M20", Variant: "stop-relay"}}
+	for _, g2 := range []bool{false, true} {
+		gt := topology.G0b()
+		gt.G2 = g2
+		args, err := callArgs(gt, it, m01, setup{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for ua, want := range map[string]bool{"ua-b": true, "ua-d": !g2} {
+			if slices.Contains(args[ua], "--auto-answer=200") != want || slices.Contains(args[ua], "--auto-answer=180") == want {
+				t.Errorf("G2 %t: %s gets %q", g2, ua, args[ua])
+			}
+		}
+	}
+}

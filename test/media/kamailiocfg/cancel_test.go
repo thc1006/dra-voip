@@ -43,6 +43,34 @@ func (u *ua) send(k *g2, msg string) {
 	}
 }
 
+// A callee that rang for a canceled call does not get its INVITE again
+// beside that of the next call: M20's stop-relay places calls so.
+func TestG2CancelRingingThenCall(t *testing.T) {
+	b := newNGBackend(t, false)
+	k := startG2(t, b.sock(1))
+	k.open(map[int]string{1: "1:1:claim-1:ep-1"})
+	callee, first, second := newRawUA(t), newUA(t, "", ""), newUA(t, "", "")
+	inv := ringing(t, k, "try-1", first, callee)
+	first.send(k, cancelRequest(first.addr, "try-1", "callee@"+callee.addr))
+	callee.reply(callee.next(t, "CANCEL "), "200 OK", "")
+	callee.reply(inv, "487 Request Terminated", "")
+	first.next(t, "SIP/2.0 487")
+	inv = ringing(t, k, "try-2", second, callee)
+	// tm retransmits an INVITE at least every 4 s.
+	for end := time.After(5 * time.Second); end != nil; {
+		select {
+		case m := <-callee.got:
+			if bytes.HasPrefix(m.b, []byte("INVITE ")) && bytes.Contains(m.b, []byte("Call-ID: try-1\r\n")) {
+				t.Errorf("the callee got the INVITE of the canceled call:\n%s", m.b)
+			}
+		case <-end:
+			end = nil
+		}
+	}
+	callee.reply(inv, "200 OK", answerSDP)
+	second.next(t, "SIP/2.0 200")
+}
+
 // wantCanceled checks that the callee got the INVITE and then the CANCEL,
 // and that the call's delete is recorded.
 func wantCanceled(t *testing.T, k *g2, got chan []byte, call string) {
