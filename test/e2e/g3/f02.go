@@ -674,9 +674,13 @@ func blockRefusal(err string) bool {
 // no container of f02-target started. A first refusal for another
 // reason voids it; a grant after the window is accepted. In the variants
 // where kubelet may end relay-a first, a first result after the window
-// that is BlockHeld by relay-a's claim counts as the refusal.
+// that is BlockHeld by relay-a's claim counts as the refusal. Events that
+// the record lacks void it from the cut on, also while relay-a still ran.
 func DriverLayer(kind string, c Cut) g1.Observation {
 	start, _, end, voids := c.window()
+	if until, lost := c.whole(start); lost != "" && (end.IsZero() || end.After(until)) {
+		voids = append(voids, "from the cut on dra-voip-node's record is not whole: "+lost)
+	}
 	cutVoids := len(voids)
 	var fails []string
 	n, inWindow := 0, 0
