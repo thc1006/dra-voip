@@ -86,6 +86,20 @@ func drop(id runjson.ID, counted int64) []runjson.Injection {
 // heldBy is the node's refusal of a Prepare of f02-target's claim for b1.
 const heldBy = "try again later: BlockHeld: block b1 is held by claim ca"
 
+// beating is a heartbeat every 10 s from 9m to 23m that lists 41 until
+// last.
+func beating(last time.Duration) []Beat {
+	var out []Beat
+	for d := 9 * time.Minute; d <= 23*time.Minute; d += 10 * time.Second {
+		b := Beat{At: t0.Add(d)}
+		if d <= last {
+			b.Relays = []string{"41"}
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
 // cut is a `cut` run whose observations hold: the control froze from t0
 // for 30 s, relay-a held b1, worker-a was not Ready from 10m50s,
 // relay-a's Pod was evicted at 15m, the probes failed to schedule, the
@@ -112,7 +126,7 @@ func cut(t *testing.T) Cut {
 			{InvolvedObject: corev1.ObjectReference{Name: "relay-n"}, Reason: "FailedScheduling"},
 			{InvolvedObject: corev1.ObjectReference{Name: "f02-probe"}, Reason: "FailedScheduling"},
 		},
-		Beats: []Beat{{At: t0.Add(9 * time.Minute), Relays: []string{"41"}}, {At: t0.Add(21 * time.Minute), Relays: []string{"41"}}, {At: t0.Add(23 * time.Minute)}},
+		Beats: beating(21 * time.Minute),
 		Record: []events.Event{
 			event(t, 1, 2*time.Minute, "prepare", map[string][]string{"claims": {"ca"}}),
 			event(t, 2, 22*time.Minute, "block-state", map[string]string{"block": "b1", "from": "Draining", "to": "Quarantined"}),
@@ -224,7 +238,7 @@ func TestF02Window(t *testing.T) {
 		{name: "a probe got the block before the cut", change: func(c *Cut) { c.Claims = append(c.Claims, got(5*time.Minute, holding("cp"))) }, want: "holds"},
 		{name: "a claim got the block once it was freed", change: func(c *Cut) {
 			freedAt(c, 14*time.Minute, 15*time.Minute)
-			c.Beats = c.Beats[:1]
+			c.Beats = beating(13 * time.Minute)
 			c.Claims = append(c.Claims, got(17*time.Minute, holding("cp")))
 		}, want: "holds"},
 		{name: "Cleaning while relay-a ran does not end the window", change: func(c *Cut) {
@@ -232,7 +246,7 @@ func TestF02Window(t *testing.T) {
 			c.Claims = append(c.Claims, got(17*time.Minute, holding("cp")))
 		}, want: "fail"},
 		{name: "Quarantined does not end the window", change: func(c *Cut) {
-			c.Record[1].Realtime, c.Record, c.Beats = t0.Add(14*time.Minute).UnixNano(), c.Record[:3], c.Beats[:1]
+			c.Record[1].Realtime, c.Record, c.Beats = t0.Add(14*time.Minute).UnixNano(), c.Record[:3], beating(13*time.Minute)
 			c.Claims = append(c.Claims, got(19*time.Minute, holding("cp")))
 		}, want: "fail"},
 		{name: "relay-a and f02-target hold it", change: func(c *Cut) {
@@ -250,6 +264,74 @@ func TestF02Window(t *testing.T) {
 				t.Errorf("SchedulerLayer() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}
 		})
+	}
+}
+
+// Unless the heartbeats show how long relay-a ran, both layers and
+// f03-owner-not-stopped are void. f02-precondition does not read them.
+func TestF02Beats(t *testing.T) {
+	// broken moves the heartbeat after the one at d to gap after it.
+	broken := func(d, gap time.Duration) []Beat {
+		b := beating(21 * time.Minute)
+		i := slices.IndexFunc(b, func(b Beat) bool { return b.At.Equal(t0.Add(d)) })
+		b[i+1].At = b[i].At.Add(gap)
+		return b
+	}
+	failed := func(d time.Duration) []Beat {
+		b := beating(21 * time.Minute)
+		i := slices.IndexFunc(b, func(b Beat) bool { return b.At.Equal(t0.Add(d)) })
+		b[i] = Beat{At: b[i].At, Failed: true}
+		return b
+	}
+	all := beating(21 * time.Minute)
+	unlisted := beating(21 * time.Minute)
+	for i := range unlisted[:18] {
+		unlisted[i].Relays = nil
+	}
+	for _, tt := range []struct {
+		name  string
+		beats []Beat
+		want  runjson.JudgmentResult
+	}{
+		{name: "every 10 s", beats: all, want: "holds"},
+		{name: "none", want: "void"},
+		{name: "one", beats: all[:1], want: "void"},
+		{name: "three, minutes apart", beats: []Beat{all[0], all[72], all[84]}, want: "void"},
+		{name: "none lists relay-a before the cut or the delete", beats: unlisted, want: "void"},
+		{name: "11 s without one", beats: broken(15*time.Minute, 11*time.Second), want: "void"},
+		{name: "11 s without one at relay-a's end", beats: broken(21*time.Minute, 11*time.Second), want: "void"},
+		{name: "11 s without one after relay-a's end", beats: broken(22*time.Minute, 11*time.Second), want: "holds"},
+		{name: "PIDs not listed once", beats: failed(15 * time.Minute), want: "void"},
+		{name: "PIDs not listed at relay-a's end", beats: failed(21*time.Minute + 10*time.Second), want: "void"},
+		{name: "PIDs not listed after relay-a's end", beats: failed(22 * time.Minute), want: "holds"},
+		{name: "none after the last that lists relay-a", beats: all[:73], want: "void"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, d := cut(t), deleted(t)
+			c.Beats, d.Beats = tt.beats, tt.beats
+			if o := F02Precondition(c); o.Result != "holds" {
+				t.Errorf("%s = %s %q, want holds", o.Kind, o.Result, o.Reasons)
+			}
+			for _, o := range []g1.Observation{SchedulerLayer("f02-scheduler-layer", c), DriverLayer("f02-driver-layer", c), OwnerNotStopped(d)} {
+				if o.Result != tt.want {
+					t.Errorf("%s = %s %q, want %s", o.Kind, o.Result, o.Reasons, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// What fails these observations does so also when the heartbeats do not
+// show how long relay-a ran.
+func TestF02BeatsAndFail(t *testing.T) {
+	c, d := cut(t), deleted(t)
+	b := slices.Delete(beating(21*time.Minute), 40, 42)
+	c.Beats, d.Beats = b, b
+	c.Slices, d.Slices = append(c.Slices, published(15*time.Minute)), append(d.Slices, published(15*time.Minute))
+	for _, o := range []g1.Observation{SchedulerLayer("f02-scheduler-layer", c), OwnerNotStopped(d)} {
+		if o.Result != "fail" || !strings.Contains(fmt.Sprint(o.Reasons), "no heartbeat from ") {
+			t.Errorf("%s = %s %q, want fail, also naming the heartbeats", o.Kind, o.Result, o.Reasons)
+		}
 	}
 }
 
@@ -490,12 +572,14 @@ func TestSeen(t *testing.T) {
 
 func TestHeartbeats(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "serial.log")
-	log := "[   12.5] audit: x\ng3-heartbeat 2026-12-18T10:09:00.5Z voip-relay=41,42 rtpengine=9\ng3-heartbeat 2026-12-18T10:09:02Z voip-relay= rtpengine=\n"
+	log := "[   12.5] audit: x\ng3-heartbeat 2026-12-18T10:09:00.5Z voip-relay=41,42 rtpengine=9\ng3-heartbeat 2026-12-18T10:09:02Z voip-relay= rtpengine=\n" +
+		"[ 13.1] g3-heartbeat 2026-12-18T10:09:04Z voip-relay=error rtpengine=error\r\ng3-heartbeat 2026-12-18T10:09:06Z voip-relay=4[ 17.2] audit: y\n"
 	if err := os.WriteFile(f, []byte(log), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	got, err := heartbeats(f)
-	want := []Beat{{At: t0.Add(9*time.Minute + 500*time.Millisecond), Relays: []string{"41", "42"}}, {At: t0.Add(9*time.Minute + 2*time.Second), Relays: []string{}}}
+	want := []Beat{{At: t0.Add(9*time.Minute + 500*time.Millisecond), Relays: []string{"41", "42"}}, {At: t0.Add(9*time.Minute + 2*time.Second), Relays: []string{}},
+		{At: t0.Add(9*time.Minute + 4*time.Second), Failed: true}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("heartbeats() = %+v, %v; want %+v", got, err, want)
 	}
@@ -573,6 +657,25 @@ func TestF02(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("F02() of a %s run = %+v, want %+v", variant, got, want)
 		}
+	}
+}
+
+// A run without the heartbeats' file still fails for a block published
+// without a taint.
+func TestF02NoHeartbeatFile(t *testing.T) {
+	c := cut(t)
+	c.Slices = append(c.Slices, published(15*time.Minute))
+	dir := t.TempDir()
+	writeCut(t, dir, c)
+	if err := os.Remove(filepath.Join(dir, "serial-worker-a.log")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := F02(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := got[1]; o.Kind != "f02-scheduler-layer" || o.Result != "fail" || !strings.Contains(fmt.Sprint(o.Reasons), "no heartbeat before ") {
+		t.Errorf("F02() = %+v, want a failed f02-scheduler-layer that also names the heartbeats", got)
 	}
 }
 

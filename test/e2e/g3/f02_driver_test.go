@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -123,17 +124,21 @@ func TestF02RelaysWaitForTaint(t *testing.T) {
 	}
 }
 
-// The cut waits for a heartbeat of this run that lists a voip-relay.
+// The cut waits for a heartbeat of this run that lists a voip-relay, and
+// the claim variant's end for one that has the PIDs, also when none runs.
 func TestF02Listed(t *testing.T) {
 	for _, tt := range []struct {
-		log string
-		ok  bool
+		log     string
+		ok, any bool
 	}{
-		{log: "g3-heartbeat 2026-12-18T10:00:02.5Z voip-relay=41 rtpengine=", ok: true},
-		{log: "g3-heartbeat 2026-12-18T10:00:02.5Z voip-relay= rtpengine=9"},
+		{log: "g3-heartbeat 2026-12-18T10:00:02.5Z voip-relay=41 rtpengine=", ok: true, any: true},
+		{log: "g3-heartbeat 2026-12-18T10:00:02.5Z voip-relay= rtpengine=9", any: true},
 		{log: "g3-heartbeat 2026-12-18T10:00:02.5Z voip-relay=error rtpengine=9"},
 		{log: "g3-heartbeat 2026-12-18T09:59:58.5Z voip-relay=41 rtpengine=9"},
 	} {
+		if _, ok := driverShell(t, `serial_log() { echo "`+tt.log+`"; }; f02_listed 2026-12-18T10:00:00.1Z '=[0-9,]*$'`, ""); ok != tt.any {
+			t.Errorf("f02_listed of any PIDs with %q is %t, want %t", tt.log, ok, tt.any)
+		}
 		if _, ok := driverShell(t, `serial_log() { echo "`+tt.log+`"; }; f02_listed 2026-12-18T10:00:00.1Z`, ""); ok != tt.ok {
 			t.Errorf("f02_listed with %q is %t, want %t", tt.log, ok, tt.ok)
 		}
@@ -144,6 +149,39 @@ func TestF02Listed(t *testing.T) {
 	}
 	if !labfake.InOrder(string(b), []string{"\nf02_relays\n", " f02_listed \"$since\"\n", "\nf02_cut_on\n"}) {
 		t.Error("f02.sh does not wait for f02_listed before the cut")
+	}
+	if !labfake.InOrder(string(b), []string{" f02_ended\n", " f02_listed \"$since\" '=[0-9,]*$'\n", "\nkill \"$beat\""}) {
+		t.Error("f02.sh does not wait for a heartbeat after relay-a's end")
+	}
+}
+
+// The drivers' heartbeats list no PID when none runs, and say error when
+// they could not look.
+func TestF02HeartbeatPIDs(t *testing.T) {
+	bin := t.TempDir()
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(bin, "podman"): "#!/bin/sh\n[ -z \"${FAKE_EXEC:-}\" ] || exit \"$FAKE_EXEC\"\nshift 2\nexec \"$@\"\n",
+		filepath.Join(bin, "pgrep"):  "#!/bin/sh\nprintf %s \"$FAKE_PIDS\"\nexit \"$FAKE_PGREP\"\n",
+	})
+	line := regexp.MustCompile(`(?m)^pids\(\) \{.*\}$`)
+	for _, tt := range []struct{ script, env, want string }{
+		{"f02.sh", "FAKE_PIDS=41,42 FAKE_PGREP=0", "41,42"},
+		{"f02.sh", "FAKE_PIDS= FAKE_PGREP=1", ""},
+		{"f02.sh", "FAKE_PIDS= FAKE_PGREP=3", "error"},
+		{"f02.sh", "FAKE_EXEC=1", "error"},
+		{"f02lab.sh", "FAKE_PIDS=41,42 FAKE_PGREP=0", "41,42"},
+		{"f02lab.sh", "FAKE_PIDS= FAKE_PGREP=1", ""},
+		{"f02lab.sh", "FAKE_PIDS= FAKE_PGREP=3", "error"},
+	} {
+		b, err := os.ReadFile(tt.script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", line.FindString(string(b))+"\necho \"$(pids voip-relay)\"")
+		cmd.Env = append(append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "runtime=podman", "worker=c-worker"), strings.Fields(tt.env)...)
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != tt.want+"\n" {
+			t.Errorf("%s: pids with %s = %q, %v; want %q", tt.script, tt.env, out, err, tt.want)
+		}
 	}
 }
 

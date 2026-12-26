@@ -107,8 +107,9 @@ k apply -f "$root/test/e2e/g3/f02-binder.yaml"
 f02_watches
 since=$(date -u +%FT%T.%NZ)
 on "$a" 'cat >/tmp/g3-heartbeat.sh' <<'EOF'
+pids() { pgrep -d, -x "$1" || [ $? = 1 ] || echo error; }
 while :; do
-  echo "g3-heartbeat $(date -u +%FT%T.%NZ) voip-relay=$(pgrep -d, -x voip-relay) rtpengine=$(pgrep -d, -x rtpengine)" >/dev/ttyS0
+  echo "g3-heartbeat $(date -u +%FT%T.%NZ) voip-relay=$(pids voip-relay) rtpengine=$(pids rtpengine)" >/dev/ttyS0
   sleep 2
 done
 EOF
@@ -182,7 +183,7 @@ else
   on "$a" 'sudo cat /tmp/g3-node.log' >"$out/node-after.log"
 fi
 on "$a" "sudo journalctl -u kubelet --no-pager --since @$start" >"$out/kubelet-worker-a.log" || true
-on "$a" 'sudo systemctl stop g3-heartbeat g3-api'
+on "$a" 'sudo systemctl stop g3-heartbeat g3-api' || true
 serial_log >"$out/serial-worker-a.log"
 grep -aoE 'g3-api [^ ]+ [^ ]+ [0-9]+' "$out/serial-worker-a.log" >"$out/api.txt" || true
 log "$(awk '$4 != 0 { if (!n++) s = $2; e = $2; next } n > m { m = n; ms = s; me = e } { n = 0 }
