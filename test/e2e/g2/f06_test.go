@@ -108,13 +108,13 @@ func TestExec(t *testing.T) {
 		{"killed process gone, record ends early, not Quarantined", func(e *Exec) {
 			planned(e)
 			e.Record = e.Record[:1]
-			e.Record[0].Realtime = e.SampledUntil.Add(-10*time.Second).UnixNano() - 1
+			e.Record[0].Realtime = e.KilledAt.Add(110*time.Second).UnixNano() - 1
 			e.Mark = e.Record[0]
 		}, "holds", "holds", "void"},
 		{"killed process gone, not Quarantined", func(e *Exec) {
 			planned(e)
 			e.Record = e.Record[:1]
-			e.Record[0].Realtime = e.SampledUntil.Add(-10 * time.Second).UnixNano()
+			e.Record[0].Realtime = e.KilledAt.Add(110 * time.Second).UnixNano()
 			e.Mark = e.Record[0]
 		}, "holds", "holds", "fail"},
 		{"ended by plan, but the kill hit", func(e *Exec) { planned(e); e.Alive = true }, "holds", "holds", "fail"},
@@ -360,10 +360,19 @@ func TestF06Hidden(t *testing.T) {
 		{"no record", func(*Exec) {}, record, "", "INVALID"},
 		{"cut record", func(*Exec) {}, record, events.Prefix + `{"seq":`, "INVALID"},
 		{"the kill hit nothing, no samples", gone(101), samples, "", "INVALID"},
-		{"the kill hit nothing, record ends early, after a failed pass", gone(101), samples,
-			"# at 102000000000 rc 1\n# at 200000000000 rc 1\n", "INVALID"},
-		{"the kill hit nothing, record whole, after a failed pass", gone(200), samples,
-			"# at 102000000000 rc 1\n# at 200000000000 rc 1\n", "FAIL"},
+		{"the kill hit nothing, record ends early, after a failed pass", gone(209), samples,
+			"# at 102000000000 rc 1\n# at 220000000000 rc 1\n", "INVALID"},
+		{"the kill hit nothing, record whole, after a failed pass", gone(210), samples,
+			"# at 102000000000 rc 1\n# at 220000000000 rc 1\n", "FAIL"},
+		{"the kill hit nothing, record ends early, no pass after the kill", func(e *Exec) {
+			gone(91)(e)
+			e.SampledUntil = time.Unix(98, 0)
+		}, "", "", "INVALID"},
+		{"the kill hit nothing, record whole, no pass after the kill", func(e *Exec) {
+			gone(209)(e)
+			e.SampledUntil = time.Unix(98, 0)
+		}, "", "", "FAIL"},
+		{"the kill hit nothing, record ends early, and so do the samples", gone(91), "", "", "INVALID"},
 		{"the second voip-relay ran on, and the kill hit nothing", func(e *Exec) { ranOn(e); e.Alive = false }, "", "", "FAIL"},
 		{"the second voip-relay ran on, no samples", ranOn, samples, "", "FAIL"},
 		{"the second voip-relay ran on, no record", ranOn, record, "", "FAIL"},

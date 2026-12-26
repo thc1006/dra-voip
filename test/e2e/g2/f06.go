@@ -137,6 +137,10 @@ func ExecRefused(e Exec) g1.Observation {
 // container that ran on: just under the 300 s that f06.sh waits.
 const exitWait = 290 * time.Second
 
+// quarantineWait is how far past the kill the record reaches at least when
+// the block was not quarantined: just under the 120 s that f06.sh waits.
+const quarantineWait = 110 * time.Second
+
 // NoChildRestart judges f06-no-child-restart: no RTPengine started after
 // the kill while the container ran, the container ended non-zero,
 // and from Mark on the block went to Quarantined, with a BlockQuarantine
@@ -171,7 +175,8 @@ func NoChildRestart(e Exec) g1.Observation {
 	var f, v []string
 	if !e.Alive && !quarantined && !named {
 		// The samples run until f06.sh ends, just after it read the record.
-		whole := ok && e.Cut == "" && e.LastPass.After(e.KilledAt) && !lastEvent(e.Record).Before(e.LastPass.Add(-10*time.Second))
+		end := lastEvent(e.Record)
+		whole := ok && e.Cut == "" && !end.Before(e.KilledAt.Add(quarantineWait)) && !end.Before(e.LastPass.Add(-10*time.Second))
 		f, v = plannedEnd(after, block, whole, e.Before, e.After)
 	}
 	if t := relayStatus(e.After).State.Terminated; t == nil {
