@@ -811,7 +811,7 @@ func TestPrepareScanIgnoresOtherAddress(t *testing.T) {
 		GateIngress:  endpoint.Listener{Transport: "UDP", BindIP: ip, Port: 25001},
 		RelayBackend: endpoint.Listener{Transport: "TCP", BindIP: ip, Port: 26001}}
 	bindUDP(t, netip.MustParseAddr("127.77.0.2"), 12, b.MediaFirst, b.MediaLast)
-	n := &Node{DumpPorts: sockdiag.ReadPorts}
+	n := &Node{Dump: sockdiag.Read, DumpPorts: sockdiag.ReadPorts}
 	if err := n.noSockets(t.Context(), b); err != nil {
 		t.Errorf("noSockets: %v", err)
 	}
