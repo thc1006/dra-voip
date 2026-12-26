@@ -102,7 +102,7 @@ func TestRestartBefore(t *testing.T) {
 // whatever their sequence numbers.
 func TestRestartBetween(t *testing.T) {
 	const refused, prepared = `{"claim":"c3","error":"BlockNotAvailable: block b0 is Cooling"}`, `{"claim":"c3","cdiID":"dra.voip/endpoint=claim-c3"}`
-	freed := record("start", `{}`, "register", `{}`, "block-state", `{"block":"b0","from":"Starting","to":"Cleaning"}`)
+	freed := record("start", `{}`, "block-state", `{"block":"b0","from":"Starting","to":"Cleaning"}`, "stop", `{}`)
 	unprepared := record("start", `{}`, "prepare-result", refused, "unprepare-result", `{"claim":"c1"}`, "stop", `{}`)
 	early := round()
 	early[20], early[21] = "publish-resources", noTaint
@@ -127,6 +127,7 @@ func TestRestartBetween(t *testing.T) {
 func TestKilledProcess(t *testing.T) {
 	const prepared = `{"claim":"c3","cdiID":"dra.voip/endpoint=claim-c3"}`
 	const refused = `{"claim":"c3","error":"BlockNotAvailable: block b0 is Cooling"}`
+	const cleaned = `{"block":"b0","from":"Starting","to":"Cleaning"}`
 	// The second process goes on past the last look at the node.
 	after := func(earlier []events.Event, kindData ...string) []events.Event {
 		second := record(append([]string{"start", `{}`}, kindData...)...)
@@ -166,6 +167,8 @@ func TestKilledProcess(t *testing.T) {
 		{"RejectUntilAvailable, prepared after", RejectUntilAvailable(f), "void"},
 		{"StaleHolder, prepared after", StaleHolder(after(record("prepare-result", refused), "prepare-result", prepared), "b0", "c1", "c3", 1), "void"},
 		{"StaleHolder, prepared before", StaleHolder(after(record("prepare-result", prepared)), "b0", "c1", "c3", 1), "fail"},
+		{"SecondLayer, prepared after", SecondLayer(after(record("block-state", cleaned, "prepare-result", refused), "prepare-result", prepared), "b0", "c3"), "void"},
+		{"SecondLayer, prepared before", SecondLayer(after(record("block-state", cleaned, "prepare-result", prepared)), "b0", "c3"), "fail"},
 		{"NoInherit, no Unprepare succeeded", NoInherit(r), "void"},
 		{"FilesFirst, killed in the first Prepare", FilesFirst(first)[0], "void"},
 		{"FilesFirst, no Prepare succeeded", FilesFirst(d)[1], "void"},
