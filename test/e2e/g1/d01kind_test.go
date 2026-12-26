@@ -106,7 +106,7 @@ func (k *caseRun) d01(variant string) []Observation {
 		k.t.Fatal(err)
 	}
 	k.save("kubelet-dra-checkpoint", "component-log", "kubelet-dra-checkpoint.json", b)
-	retry.Checkpoint = checkpointCDI(b, retry.UID)
+	retry.Checkpoint, _ = checkpointCDI(b, retry.UID)
 	k.snapshot("2-prepared-again")
 	record := k.logs()[worker]
 	for i, e := range record {
@@ -337,8 +337,8 @@ func (k *caseRun) held(node, uid, step string) (granted int64, record string, ep
 }
 
 // checkpointCDI returns the CDI ID that kubelet's DRA checkpoint holds
-// for claim uid of dra.voip, or "".
-func checkpointCDI(b []byte, uid string) string {
+// for claim uid of dra.voip, or "", and whether b is a whole checkpoint.
+func checkpointCDI(b []byte, uid string) (string, bool) {
 	var cp struct{ Data string }
 	var data struct {
 		ClaimInfoStateList []struct {
@@ -349,12 +349,12 @@ func checkpointCDI(b []byte, uid string) string {
 		}
 	}
 	if json.Unmarshal(b, &cp) != nil || json.Unmarshal([]byte(cp.Data), &data) != nil {
-		return ""
+		return "", false
 	}
 	for _, c := range data.ClaimInfoStateList {
 		if d := c.DriverState["dra.voip"].Devices; c.ClaimUID == uid && len(d) == 1 && len(d[0].CDIDeviceIDs) == 1 {
-			return d[0].CDIDeviceIDs[0]
+			return d[0].CDIDeviceIDs[0], true
 		}
 	}
-	return ""
+	return "", true
 }
