@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -124,6 +125,10 @@ func TestKindPlacesBoth(t *testing.T) {
 		want := `[{"action":"invite","id":"call","to":"sip:ua-b@10.89.0.222"},{"action":"bye","code":488,"file":"/triggers/bye","id":"end","timeout":"2m"}]`
 		if err != nil || string(got) != want || serr != nil || st.Mode().Perm() != 0o755 {
 			t.Errorf("%s: ua-a's script %s (%v), want %s; ua-b's sipua %v (%v), want mode 0755", c.name, got, err, want, st, serr)
+		}
+		wantTop, _ := json.Marshal(top)
+		if b, err := os.ReadFile(filepath.Join(dir, "topology.json")); string(b) != string(wantTop) {
+			t.Errorf("%s: topology.json %s (%v), want %s", c.name, b, err, wantTop)
 		}
 	}
 }

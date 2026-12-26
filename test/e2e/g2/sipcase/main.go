@@ -23,10 +23,10 @@ limitations under the License.
 // binary -sipua in G0a's pjsua container. A script's invite step calls
 // the callee at its address on NAME, whatever the script names. A
 // UA without a script only answers. OUT gets each UA's in and out
-// directories and triggers, which the UAs see as /triggers: the driver
-// creates there the files the scripts wait for. An OUT that has triggers is
-// refused. kind stops a UA still running after -limit, and exits 1 unless
-// both UAs exited with 0.
+// directories, the topology in topology.json, and triggers, which the
+// UAs see as /triggers: the driver creates there the files the scripts
+// wait for. An OUT that has triggers is refused. kind stops a UA still
+// running after -limit, and exits 1 unless both UAs exited with 0.
 //
 // lab places the call as kind does, from ua-a to ua-b, in containers on
 // their VMs of the lab. The caller holds the lab lock; SSH_DIR, an
