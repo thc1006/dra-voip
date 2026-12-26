@@ -27,25 +27,29 @@ import (
 
 // A Step is one action of a scripted UA. It starts when the step before it
 // has ended and, if File is set, once File exists, waiting up to Timeout.
-// Action is "invite" of the Request-URI To, with Call-ID CallID if set,
-// "reinvite" with the audio direction Dir, "bye", "refuse", which
-// answers the next re-INVITE with Code after Delay, "answer", which sends
-// the 200 to the first INVITE, held after its 180 until then or for
-// Delay, "cross", which sends that 200 once a CANCEL comes, just before
-// the CANCEL's own, "reject",
-// which answers the first INVITE with Code, Delay after its 180, "ring",
-// which answers it with a 180 only and is met by its CANCEL, or "silent",
-// which answers nothing and ends after Delay. An
-// invite or a reinvite with a Code is met by a final response with that
-// code instead of a 2xx; such an invite, a reject, a ring or a silent is
-// the only step, as no call follows it. An invite whose Cancel is "ringing" is canceled at its 180,
-// and one whose Cancel is "early" at once, before any response; both
-// expect 487, but a ringing one without a Code gets the 200 that crossed
-// its CANCEL. One whose Cancel is "answered" is canceled at its 200,
-// before the ACK. A reinvite whose Cancel is "pending" is canceled once
-// Delay has passed and it has a provisional response. A refuse with Code
-// 487 waits for that CANCEL. A reinvite offers audio of payload type Payload, and video
-// on port Video if set; the UA sends PCMU in any case.
+// Delay counts from the message the step sends or answers. Action is one
+// of
+//
+//   - invite: calls the Request-URI To, with Call-ID CallID if set.
+//   - reinvite: offers audio in the direction Dir with payload type
+//     Payload, and video on port Video if set. The UA sends PCMU in any
+//     case.
+//   - bye.
+//   - answer: sends the 200 to the first INVITE, held after its 180 until
+//     File exists or Delay has passed.
+//   - cross: sends that 200 when a CANCEL comes, just before the CANCEL's.
+//   - reject: answers the first INVITE with Code, Delay after its 180.
+//   - ring: answers it with a 180 only. The CANCEL ends the step.
+//   - silent: answers nothing, for Delay from the UA's start.
+//   - refuse: answers the next re-INVITE with Code after Delay, or, with
+//     Code 487, with a 100 and once a CANCEL comes with the 487.
+//
+// An invite or a reinvite with a Code expects that final response instead
+// of a 2xx. No step follows such an invite, a reject, a ring or a silent,
+// as they leave no call. Cancel says when an INVITE is canceled: "early"
+// at once, "ringing" at its 180, "answered" at its 200, before the ACK,
+// and "pending", for a reinvite, when Delay has passed and a provisional
+// response has come.
 type Step struct {
 	ID      string
 	File    string
