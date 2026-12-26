@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -265,12 +266,19 @@ func TestD14LabCleanFails(t *testing.T) {
 	}
 }
 
-// A failed load of table inet dravoip stops the run before relay-1, and
-// the snapshot is still deleted.
+// A failed load of table inet dravoip, before relay-1 or after the
+// revert, stops the run there, and the snapshot is still deleted.
 func TestD14LabNftFails(t *testing.T) {
-	_, calls, err := runD14Lab(t, "D14_VARIANT=disk", "FAKE_SSH_FAIL=*nft -f -*")
-	if err == nil || strings.Contains(calls, "create -f") || !strings.Contains(calls, "labctl worker-snapshot-delete") {
-		t.Errorf("d14lab.sh with a failed nft load: error %v, calls\n%s\nwant an error, no relay created and the snapshot deleted", err, calls)
+	for _, tc := range []struct {
+		from, before string
+	}{
+		{from: "1", before: "create -f"},
+		{from: "2", before: "crictl ps"},
+	} {
+		_, calls, err := runD14Lab(t, "D14_VARIANT=disk", "FAKE_SSH_FAIL=*nft -f -*", "FAKE_SSH_FAIL_FROM="+tc.from)
+		if n := strconv.Itoa(strings.Count(calls, "nft -f")); err == nil || n != tc.from || strings.Contains(calls, tc.before) || !strings.Contains(calls, "labctl worker-snapshot-delete") {
+			t.Errorf("d14lab.sh with nft load %s failed: error %v, calls\n%s\nwant an error, no load or %q after it and the snapshot deleted", tc.from, err, calls, tc.before)
+		}
 	}
 }
 
