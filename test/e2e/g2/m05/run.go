@@ -18,6 +18,7 @@ package m05
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -74,8 +75,8 @@ func Judge(dir string) ([]g1.Observation, error) {
 	l := gatefault.Late{Hold: hold, Closed: closed, Drained: gatefault.DrainedAt(relayLog, epoch), Journal: records}
 	var st capture.Stats
 	l.Gate, st, l.GateErr = capture.ReadUDP(path("bridge.pcap"))
-	if l.GateErr == nil && st.IncompleteTail {
-		l.GateErr = errors.New("bridge.pcap ends inside a record")
+	if lost := st.Lost(); l.GateErr == nil && lost != nil {
+		l.GateErr = fmt.Errorf("bridge.pcap %w", lost)
 	}
 	l.Backend, l.BackendErr = gatefault.ReadBackend(dir)
 	var voids []string

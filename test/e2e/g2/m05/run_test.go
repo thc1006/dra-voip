@@ -40,6 +40,7 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -424,6 +425,7 @@ func TestM05JudgeCaptures(t *testing.T) {
 		want   string
 	}{
 		{"bridge.pcap", cut, "bridge.pcap ends inside a record"},
+		{"bridge.pcap", pcaptest.SnapLast, "bridge.pcap has 1 frames cut short"},
 		{"bridge.pcap", garbage, "captures: "},
 		{"backend.pcap", cut, "backend.pcap ends inside a record"},
 		{"backend.pcap", garbage, "captures: "},
