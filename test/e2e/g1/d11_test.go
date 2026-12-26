@@ -302,6 +302,7 @@ func TestNoNewAllocation(t *testing.T) {
 		{"another device", func(r *Reset) { r.Claims[1]["c2"] = "ep-3" }, "fail"},
 		{"not listed before", func(r *Reset) { r.Claims[0] = nil }, "void"},
 		{"not listed after", func(r *Reset) { r.Claims[1] = nil }, "void"},
+		{"none left after", func(r *Reset) { r.Claims[1] = map[string]string{} }, "holds"},
 	} {
 		r := d11Reset()
 		tc.change(&r)
