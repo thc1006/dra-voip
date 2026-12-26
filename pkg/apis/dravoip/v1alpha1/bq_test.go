@@ -20,7 +20,6 @@ import (
 	"strings"
 	"testing"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -34,8 +33,8 @@ const (
 
 func blockQuarantine() BlockQuarantine {
 	return BlockQuarantine{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "BlockQuarantine"},
-		ObjectMeta: metav1.ObjectMeta{Name: "bq-" + labEventHash[:40]},
+		APIVersion: "dra.voip/v1alpha1", Kind: "BlockQuarantine",
+		Name: "bq-" + labEventHash[:40],
 		Spec: BlockQuarantineSpec{
 			Node: "worker-a", Block: labBlock(0).Name, EventID: eventID, Reason: "CoolingInbound",
 			Epochs: []string{hex32}, OpenCallIDs: []string{"call-1"}, BlockState: "Cooling",

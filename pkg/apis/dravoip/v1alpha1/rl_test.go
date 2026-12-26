@@ -29,9 +29,9 @@ const rlCRD = crdDir + "relays.yaml"
 
 func relay() Relay {
 	return Relay{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "Relay"},
-		ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "relay-a"},
-		Spec:       RelaySpec{NodeNames: []string{"worker-a", "worker-b"}},
+		APIVersion: "dra.voip/v1alpha1", Kind: "Relay",
+		Name: "relay-1", Namespace: "relay-a",
+		Spec: RelaySpec{NodeNames: []string{"worker-a", "worker-b"}},
 		Status: RelayStatus{PodUID: uid, ClaimName: "relay-1-endpoint-x7k2p", Conditions: []metav1.Condition{{Type: RelayStopped,
 			Status: metav1.ConditionTrue, LastTransitionTime: metav1.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC), Reason: "PodFailed"}}},
 	}

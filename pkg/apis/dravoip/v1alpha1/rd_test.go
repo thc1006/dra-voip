@@ -28,8 +28,8 @@ const rdCRD = crdDir + "relaydrains.yaml"
 
 func relayDrain() RelayDrain {
 	return RelayDrain{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "RelayDrain"},
-		ObjectMeta: metav1.ObjectMeta{Name: "drain-1"},
+		APIVersion: "dra.voip/v1alpha1", Kind: "RelayDrain",
+		Name: "drain-1",
 		Spec: RelayDrainSpec{Target: DrainTarget{Relay: RelayRef{Namespace: "relay-a", Name: "relay-1", UID: uid}},
 			Requester: "kubernetes-admin", EndCalls: 1},
 		Status: RelayDrainStatus{Conditions: []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue,
