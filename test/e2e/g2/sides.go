@@ -30,14 +30,16 @@ import (
 )
 
 // Sides is what the pjsua logs of a call show: the Call-ID of the
-// caller's first INVITE, and the SDP that each side got for it, in the
-// INVITE for the callee and in the 200 for the caller.
+// caller's first INVITE, or of the callee's when the caller's log has
+// none, and the SDP that each side got for it, in the INVITE for the
+// callee and in the 200 for the caller.
 type Sides struct {
 	CallID         string
 	Caller, Callee sipmsg.SDP
 }
 
 // ReadSides reads Sides from the pjsua.log of the caller and the callee.
+// With an error, Sides has what could be read.
 func ReadSides(caller, callee io.Reader) (Sides, error) {
 	var s Sides
 	// No date is needed here.
@@ -51,7 +53,12 @@ func ReadSides(caller, callee io.Reader) (Sides, error) {
 	}
 	invite, err := first(er, "caller sent no INVITE", func(m message) bool { return m.sent && m.IsRequest && m.Method == "INVITE" })
 	if err != nil {
-		return s, err
+		got, err1 := first(ee, "callee got no INVITE", func(m message) bool { return !m.sent && m.IsRequest && m.Method == "INVITE" })
+		if err1 == nil {
+			s.CallID = got.CallID
+			s.Callee, err1 = sipmsg.ParseSDP(got.Body)
+		}
+		return s, errors.Join(err, err1)
 	}
 	s.CallID = invite.CallID
 	ok, err := first(er, "caller got no 200 to its INVITE", func(m message) bool {
@@ -61,18 +68,18 @@ func ReadSides(caller, callee io.Reader) (Sides, error) {
 		s.Caller, err = sipmsg.ParseSDP(ok.Body)
 	}
 	if err != nil {
-		return s, fmt.Errorf("caller: %w", err)
+		err = fmt.Errorf("caller: %w", err)
 	}
-	got, err := first(ee, "callee got no INVITE of the call", func(m message) bool {
+	got, err1 := first(ee, "callee got no INVITE of the call", func(m message) bool {
 		return !m.sent && m.CallID == s.CallID && m.IsRequest && m.Method == "INVITE"
 	})
-	if err == nil {
-		s.Callee, err = sipmsg.ParseSDP(got.Body)
+	if err1 == nil {
+		s.Callee, err1 = sipmsg.ParseSDP(got.Body)
 	}
-	if err != nil {
-		return s, fmt.Errorf("callee: %w", err)
+	if err1 != nil {
+		err1 = fmt.Errorf("callee: %w", err1)
 	}
-	return s, nil
+	return s, errors.Join(err, err1)
 }
 
 // message is a SIP message in a pjsua log, which pjsua sent or got at at.
