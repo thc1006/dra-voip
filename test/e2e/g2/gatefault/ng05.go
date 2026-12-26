@@ -143,8 +143,8 @@ func noStale(kind string, k Killed) g1.Observation {
 }
 
 // NG05Ended judges ng05-ended: the gate journaled no reply for X, and R
-// started RTPengine once. A log without the start, or that was not read
-// whole, cannot show a second.
+// started RTPengine once. One start, or none, in a log that was not read
+// whole does not show that there was no second.
 func NG05Ended(k Killed) g1.Observation {
 	var fails, voids []string
 	if slices.ContainsFunc(k.Journal, func(r journal.Record) bool { return r.Kind == journal.Reply && r.CallID == k.Call }) {
@@ -155,7 +155,8 @@ func NG05Ended(k Killed) g1.Observation {
 		voids = append(voids, "R's log has no rtpengine started line")
 	case k.Started > 1:
 		fails = append(fails, fmt.Sprintf("R's log has %d rtpengine started lines, want 1", k.Started))
-	case k.Cut != nil:
+	}
+	if k.Cut != nil {
 		voids = append(voids, "relay-R.log: "+k.Cut.Error())
 	}
 	return g1.NewObservation("ng05-ended", fails, voids)
