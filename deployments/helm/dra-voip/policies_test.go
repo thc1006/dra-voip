@@ -91,6 +91,28 @@ func TestPoliciesBound(t *testing.T) {
 	}
 }
 
+// TestRunAsUserNamespaces checks that run-as-user.dra.voip covers
+// Kamailio's namespace, by its configured name, only with witness source
+// kamailio.
+func TestRunAsUserNamespaces(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"--set", "witness.source=none"}, []string{namespace}},
+		{[]string{"--set", "kamailio.namespace=kam2"}, []string{namespace, "kam2"}},
+	} {
+		var b admissionv1.ValidatingAdmissionPolicyBinding
+		get(t, mustRender(t, c.args...), "ValidatingAdmissionPolicyBinding", "run-as-user.dra.voip", &b)
+		want := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+			{Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpIn, Values: c.want},
+		}}
+		if b.Spec.MatchResources == nil || !reflect.DeepEqual(b.Spec.MatchResources.NamespaceSelector, want) {
+			t.Errorf("args %q: binding matches %+v, want namespaces %q", c.args, b.Spec.MatchResources, c.want)
+		}
+	}
+}
+
 // TestCreatorRuleNeedsRelayImage checks that only a chart with relay.image,
 // whose voip-controller creates the relays, lets no one else create them
 // or change their labels and annotations.
