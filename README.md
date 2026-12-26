@@ -200,6 +200,16 @@ applies to such Pods
 [depends on the network plugin](https://kubernetes.io/docs/concepts/services-networking/network-policies/#networkpolicy-and-hostnetwork-pods),
 so the project does not rely on one.
 
+The chart assumes that the cluster's default Pod Security level is
+`baseline` or stricter, set in the API server's admission configuration,
+which a Helm chart cannot change. `kube-system`, the network plugin's
+namespace, the release's namespace, Kamailio's namespace and the relay
+namespaces must be exempt or labeled `privileged`. Other components may need
+the same, such as NVIDIA's GPU Operator; the cluster's administrator decides
+on each of their namespaces.
+[hack/kind/pod-security.yaml](hack/kind/pod-security.yaml)
+is the configuration of the kind cluster.
+
 Each node with blocks needs the nftables table `inet dravoip`, which counts the
 packets sent to each block. [hack/kind/nft.sh](hack/kind/nft.sh) creates it on
 kind nodes; the Helm chart does not. The table drops nothing. dra-voip-node
