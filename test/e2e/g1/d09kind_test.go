@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -214,9 +216,11 @@ func (k *caseRun) upgrade(node string) ([][]string, string) {
 
 // second runs, on node, a copy of dra-voip-node's DaemonSet with the
 // same service account and a /readyz port of its own, on another
-// hostPath for its state if otherPath,
-// and lists the Pods of both on node every second for up to 120 s, until
-// the copy's container ended.
+// hostPath for its state if otherPath, and lists the Pods of both on
+// node for up to 120 s, until two of the copy's containers ended:
+// kubelet starts the second at once and the third 10 s later. It reads
+// each one's log as soon as it ended, by its ID, since kubelet keeps
+// only the last one that ended.
 func (k *caseRun) second(node string, otherPath bool) ([][]string, Second) {
 	var ds appsv1.DaemonSet
 	if err := k.get(&ds, "-n", "dra-voip-system", "daemonset", "dra-voip-node"); err != nil {
@@ -224,37 +228,53 @@ func (k *caseRun) second(node string, otherPath bool) ([][]string, Second) {
 	}
 	k.apply("second-daemonset", secondDaemonSet(ds, node, k.secondImage(), otherPath))
 	var polls [][]string
-	var s Second
-	var pod corev1.Pod
-	for start := time.Now(); time.Since(start) < 120*time.Second && s.Exits == 0; time.Sleep(time.Second) { //nolint:forbidigo // poll interval
+	s := Second{Logs: map[string]string{}}
+	for start := time.Now(); time.Since(start) < 120*time.Second && s.Exits < 2; time.Sleep(200 * time.Millisecond) { //nolint:forbidigo // poll interval
 		uids, second := k.publishers(node)
 		polls = append(polls, uids)
 		for _, p := range second {
-			pod, s.Scheduled = p, true
+			s.Scheduled = true
 			for _, c := range p.Status.ContainerStatuses {
 				s.Exits = int(c.RestartCount)
+				s.Running, s.RanOn = "", false
+				if r := c.State.Running; r != nil {
+					s.Running, s.RanOn = c.ContainerID, time.Since(r.StartedAt.Time) >= stuckAfter
+				}
 				if c.State.Terminated != nil {
 					s.Exits++
 				}
-				if t := cmp.Or(c.State.Terminated, c.LastTerminationState.Terminated); t != nil {
-					s.Message = t.Message
+				for _, t := range []*corev1.ContainerStateTerminated{c.LastTerminationState.Terminated, c.State.Terminated} {
+					if t == nil {
+						continue
+					}
+					if !slices.Contains(s.Ended, t.ContainerID) {
+						s.Ended = append(s.Ended, t.ContainerID)
+					}
+					if _, ok := s.Logs[t.ContainerID]; !ok {
+						k.secondLog(node, t.ContainerID, s.Logs)
+					}
 				}
 			}
 		}
 	}
-	if s.Scheduled {
-		args := []string{"logs", "-n", "dra-voip-system", pod.Name}
-		if s.Exits > 0 && pod.Status.ContainerStatuses[0].State.Terminated == nil {
-			args = append(args, "--previous")
-		}
-		b, err := k.c.Kubectl(args...)
-		if err != nil {
-			k.t.Log(err)
-		}
-		k.save("second-log", "component-log", "logs/dra-voip-node-second.log", b)
-		s.Log = string(b)
+	if s.Running != "" {
+		k.secondLog(node, s.Running, s.Logs)
 	}
 	return polls, s
+}
+
+// secondLog saves the log of container id on node, both its streams, and
+// adds it to logs. A log that cannot be read is left out.
+func (k *caseRun) secondLog(node, id string, logs map[string]string) {
+	hex := strings.TrimPrefix(id, "containerd://")
+	b, err := k.c.Exec(node, "sh", "-c", `crictl logs "$1" 2>&1`, "sh", hex)
+	if err != nil {
+		k.t.Log(err)
+		return
+	}
+	logs[id] = string(b)
+	name := "second-" + hex[:min(12, len(hex))]
+	k.save(runjson.ID(name), "component-log", "logs/dra-voip-node-"+name+".log", b)
 }
 
 // nodeImage builds dra-voip-node's image again as

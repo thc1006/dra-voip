@@ -32,7 +32,8 @@ import (
 // ReadEvents returns the event record in the log of dra-voip-node or of
 // D11-G1's observer. A hard reset can leave zeros where the last lines of
 // the boot before were, and the next boot's first line follows them;
-// that line is read without the zeros.
+// that line is read without the zeros. With an error come the events
+// before the line that it could not read.
 func ReadEvents(log io.Reader) ([]events.Event, error) {
 	var out []events.Event
 	s := bufio.NewScanner(log)
@@ -44,7 +45,7 @@ func ReadEvents(log io.Reader) ([]events.Event, error) {
 		}
 		var e events.Event
 		if err := json.Unmarshal([]byte(line), &e); err != nil {
-			return nil, fmt.Errorf("event line %q: %w", line, err)
+			return out, fmt.Errorf("event line %q: %w", line, err)
 		}
 		out = append(out, e)
 	}

@@ -18,6 +18,7 @@ package g1
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"reflect"
 	"slices"
@@ -175,18 +176,44 @@ func TestSecondRefused(t *testing.T) {
 	const held = "dra-voip-node: another dra-voip-node holds @dra-voip-node in this network namespace, pid 812: address already in use"
 	const port = "dra-voip-node: port 9440 for /readyz is held by 127.0.0.1:9440 of uid 0 (socket inode 906686382)"
 	const registered = `dravoip-event {"seq":2,"kind":"register","data":{"node":"w"}}` + "\n"
+	const cut = `dravoip-event {"seq":3,"ki` + "\n"
+	// ended is a Pod whose containers c0, c1 and so on ended with logs.
+	ended := func(logs ...string) Second {
+		s := Second{Scheduled: true, Exits: len(logs), Logs: map[string]string{}}
+		for i, log := range logs {
+			id := fmt.Sprintf("c%d", i)
+			s.Ended, s.Logs[id] = append(s.Ended, id), log
+		}
+		return s
+	}
+	// second is a Pod whose first container was refused and whose second one,
+	// with log, still runs.
+	second := func(log string, ranOn bool) Second {
+		s := ended(held)
+		s.Running, s.RanOn, s.Logs["c1"] = "c1", ranOn, log
+		return s
+	}
 	for _, c := range []struct {
 		name string
 		s    Second
 		want runjson.JudgmentResult
 	}{
-		{"socket held, ended", Second{Scheduled: true, Exits: 2, Log: held}, "holds"},
-		{"port held, ended", Second{Scheduled: true, Exits: 1, Log: port}, "void"},
-		{"log lost, message kept", Second{Scheduled: true, Exits: 1, Message: held}, "holds"},
-		{"nothing read", Second{Scheduled: true, Exits: 1}, "void"},
-		{"ended without the reason", Second{Scheduled: true, Exits: 2, Log: "panic"}, "fail"},
-		{"stuck", Second{Scheduled: true, Log: held}, "fail"},
-		{"registered", Second{Scheduled: true, Exits: 1, Log: registered + held}, "fail"},
+		{"socket held, ended twice", ended(held, held), "holds"},
+		{"port held, ended twice", ended(port, port), "void"},
+		{"ended once", ended(held), "void"},
+		{"an end not seen", Second{Scheduled: true, Exits: 2, Ended: []string{"c0"}, Logs: map[string]string{"c0": held}}, "void"},
+		{"a log not read", Second{Scheduled: true, Exits: 2, Ended: []string{"c0", "c1"}, Logs: map[string]string{"c1": held}}, "void"},
+		{"a log of another container", Second{Scheduled: true, Exits: 2, Ended: []string{"c0", "c1"}, Logs: map[string]string{"c0": held, "c2": held}}, "void"},
+		{"an empty log", ended(held, ""), "void"},
+		{"ended without the reason", ended(held, "panic"), "fail"},
+		{"never started, or only just", Second{Scheduled: true}, "void"},
+		{"the first ran on", Second{Scheduled: true, Running: "c0", RanOn: true}, "fail"},
+		{"the second ran on", second("", true), "fail"},
+		{"the second only just started", second("", false), "void"},
+		{"the second only just started, and registered", second(registered, false), "fail"},
+		{"a cut event line", ended(held, cut+held), "void"},
+		{"registered, then a cut event line", ended(held, registered+cut+held), "fail"},
+		{"registered", ended(held, registered+held), "fail"},
 		{"elsewhere", Second{}, "void"},
 	} {
 		if got := SecondRefused(c.s); got.Result != c.want {
