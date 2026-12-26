@@ -209,7 +209,7 @@ func (r *runner) begin() {
 		r.callID = cmp.Or(s.CallID, rand.Text())
 		r.request(firstInvite{user: r.User, addr: r.self, to: s.To, proxy: r.Proxy, callID: r.callID,
 			tag: rand.Text(), branch: newBranch(), cseq: 1, sdp: r.offer(s)}.msg())
-		if s.Cancel == "early" {
+		if s.Cancel == "early" && s.Delay == 0 {
 			// RFC 3261 section 9.1 has a UA wait for a provisional response.
 			r.sendCancel(cancel(r.client.req))
 		}
@@ -578,8 +578,13 @@ func (r *runner) tick(now time.Time) {
 		r.end("silent", true)
 		return
 	}
-	if r.running && r.Steps[r.step].Cancel == "pending" && r.cancel == nil && !now.Before(r.start.Add(r.Steps[r.step].Delay)) {
-		r.cancelInvite()
+	if r.running && r.cancel == nil && r.client != nil && !now.Before(r.start.Add(r.Steps[r.step].Delay)) {
+		switch r.Steps[r.step].Cancel {
+		case "early":
+			r.sendCancel(cancel(r.client.req))
+		case "pending":
+			r.cancelInvite()
+		}
 	}
 	if r.client != nil {
 		if r.canceling() && r.client.end.IsZero() {
