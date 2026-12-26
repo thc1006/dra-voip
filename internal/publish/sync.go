@@ -47,11 +47,13 @@ import (
 // before /readyz fails (D10's threshold); republishEvery is the least
 // time between two republications, the helper's own resync delay;
 // silentAfter is two of the API server's bookmark periods plus
-// staleAfter for the watch to reconnect.
+// staleAfter for the watch to reconnect; relistAfter is how long WaitTaint
+// waits after a List that failed.
 const (
 	staleAfter     = 10 * time.Second
 	republishEvery = 30 * time.Second
 	silentAfter    = 2*time.Minute + staleAfter
+	relistAfter    = 500 * time.Millisecond
 )
 
 // Watch records each change it sees of the node's slices, and compares
@@ -186,7 +188,7 @@ func (p *Publisher) wake() {
 // WaitTaint waits until the newest generation of the node's slices in
 // the API holds device with the dra.voip/state taint state, for up to
 // 2*TAPI and not past ctx. It reads the API each time the slices Watch
-// sees show the taint.
+// sees show the taint, and again relistAfter a read that failed.
 func (p *Publisher) WaitTaint(ctx context.Context, device, state string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*reconcile.TAPI)
 	defer cancel()
@@ -195,15 +197,20 @@ func (p *Publisher) WaitTaint(ctx context.Context, device, state string) error {
 		p.storeMu.Lock()
 		store, read, changed := p.store, p.read, p.changed
 		p.storeMu.Unlock()
+		var again <-chan time.Time
 		// The store may be behind the API.
 		if store != nil && tainted(stored(store), device, state) {
 			var got []*resourceapi.ResourceSlice
 			if got, err = read(ctx); err == nil && tainted(got, device, state) {
 				return nil
 			}
+			if err != nil {
+				again = time.After(relistAfter)
+			}
 		}
 		select {
 		case <-changed:
+		case <-again:
 		case <-ctx.Done():
 			return fmt.Errorf("device %s not shown with taint %s=%s: %w", device, stateKey, state, errors.Join(ctx.Err(), err))
 		}

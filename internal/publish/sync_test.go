@@ -626,6 +626,24 @@ func TestWaitTaintListFails(t *testing.T) {
 	})
 }
 
+// TestWaitTaintListsAgain has the first List fail: WaitTaint returns with
+// the second, relistAfter later.
+func TestWaitTaintListsAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, p, block := watched(t)
+		lists := 0
+		client.PrependReactor("list", "resourceslices", func(k8stesting.Action) (bool, runtime.Object, error) {
+			lists++
+			return lists == 1, nil, errors.New("connection reset")
+		})
+		start := time.Now()
+		err := p.WaitTaint(t.Context(), block, "Prepared")
+		if d := time.Since(start); err != nil || lists != 2 || d != relistAfter {
+			t.Errorf("WaitTaint(Prepared) = %v after %v and %d Lists, want nil after %v and 2", err, d, lists, relistAfter)
+		}
+	})
+}
+
 // TestWaitTaintListOptions checks that WaitTaint lists the node's own
 // slices, with no resourceVersion, which asks for their latest state.
 func TestWaitTaintListOptions(t *testing.T) {
