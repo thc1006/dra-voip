@@ -92,11 +92,11 @@ func NewClaimEpoch(n NewClaim) g1.Observation {
 // second start under NG06's kinds, and NewClaimEpoch, which a missing
 // file of scratch-2 voids alone.
 func NG06(dir string) ([]g1.Observation, error) {
-	setup, s, err := readSecondStart(dir)
-	if err != nil {
-		return nil, err
-	}
+	setup, s := readSecondStart(dir)
 	obs := judgeSecondStart("ng06", "ng06-second-start", setup, s)
+	if voids := setup.Unread.why("claim-scratch-1.json", epochsFile); len(voids) > 0 {
+		return append(obs, g1.NewObservation("ng06-new-claim-epoch", nil, voids)), nil
+	}
 	n, err := readNewClaim(dir, s)
 	if err != nil {
 		return append(obs, g1.NewObservation("ng06-new-claim-epoch", nil, []string{err.Error()})), nil
