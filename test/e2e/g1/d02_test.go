@@ -17,11 +17,17 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
 	"errors"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -126,6 +132,67 @@ func forced() Forced {
 		Kubelet: []string{"prepare dynamic resources: ... BlockHeld: block b is held by claim o"}}
 }
 
+// neverAvailable takes the block's return and the Prepare after it from f;
+// the last sample is at 200 s, and the record goes on past it.
+func neverAvailable(f *Forced) {
+	f.Record = f.Record[:5]
+	f.Record[4] = events.Event{Seq: 5, Realtime: int64(201 * time.Second), Kind: "publish-resources", Data: []byte("{}")}
+	f.Samples = append(f.Samples, Sample{At: int64(200 * time.Second)})
+}
+
+func TestD02ForcedVerdict(t *testing.T) {
+	f := forced()
+	neverAvailable(&f)
+	if got := verdict(RejectUntilAvailable(f)); got != "FAIL" {
+		t.Errorf("never Available again: %s, want FAIL", got)
+	}
+	f.Record[2] = f.Record[1]
+	f.Record[2].Seq, f.Record[2].Data = 3, []byte(`{"claim":"o","error":"busy"}`)
+	if r := RejectUntilAvailable(f).Reasons; !strings.Contains(string(r[0]), "after the Unprepare of claim o") {
+		t.Errorf("never Available again after an Unprepare that succeeded, then failed: %q", r)
+	}
+	cut := f
+	cut.Record = f.Record[:4]
+	if got := verdict(RejectUntilAvailable(cut)); got != "INVALID" {
+		t.Errorf("never Available again, in a record that ends early: %s, want INVALID", got)
+	}
+	f.Written = "b2"
+	if got := verdict(RejectUntilAvailable(f)); got != "INVALID" {
+		t.Errorf("never Available again, allocated another device: %s, want INVALID", got)
+	}
+}
+
+// Two recorded kind runs, with the times of their first and last samples.
+// The last sample has the new claim's spec. The node's record cut after any
+// event is never a FAIL.
+func TestForcedRecordCut(t *testing.T) {
+	for _, tc := range []struct {
+		log, block, old, new string
+		first, last          int64
+	}{
+		{"d02-forced-1.log", "ep-661cc4947251c8302a53d845", "a5c4cd15-1cef-42c2-a78c-2a46d27fe9ff", "c876164e-af0f-4ac0-8a2e-2b5519c4c730", 1797184582, 1797184724},
+		{"d02-forced-2.log", "ep-d7ebaf1e626572b8c7024e50", "7775a78e-4631-48ba-821a-752ebbf53828", "bc2af8b0-81bb-4e92-9c3f-1576e69e2c26", 1797479931, 1797480048},
+	} {
+		b, err := os.ReadFile(filepath.Join("testdata", tc.log))
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, err := ReadEvents(bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		prepared := Held{Files: map[string]string{path.Join(files.CDIDir, files.CDIFileName(tc.new)): "s"}}
+		f := Forced{Old: tc.old, New: tc.new, Block: tc.block, Written: tc.block, Kubelet: []string{"BlockHeld: x"},
+			Samples: []Sample{{At: tc.first * int64(time.Second)}, {At: tc.last * int64(time.Second), Held: prepared}}}
+		for n := range len(record) + 1 {
+			f.Record = record[:n]
+			if got := verdict(RejectUntilAvailable(f)); got == "FAIL" || n == len(record) && got != "PASS" {
+				t.Errorf("%s cut after event %d of %d: %s %q", tc.log, n, len(record), got, RejectUntilAvailable(f).Reasons)
+			}
+		}
+	}
+}
+
 func TestRejectUntilAvailable(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -145,7 +212,41 @@ func TestRejectUntilAvailable(t *testing.T) {
 		{"allocated another device", func(f *Forced) { f.Written = "b2" }, "void"},
 		{"Available before a Prepare", func(f *Forced) { f.Record[0].Kind, f.Record[3].Kind = "prepare", "prepare" }, "void"},
 		{"never prepared", func(f *Forced) { f.Record = f.Record[:5] }, "void"},
-		{"never Available again", func(f *Forced) { f.Record = f.Record[:4] }, "void"},
+		{"never Available again", neverAvailable, "fail"},
+		{"a spec of the new claim, in a record that ends later", func(f *Forced) {
+			f.Record = f.Record[:4]
+			f.Record[3].Realtime = f.Samples[1].At
+			f.Samples[1].Files["/var/run/cdi/dra.voip-claim-n.json"] = "s"
+		}, "fail"},
+		{"a spec of the new claim, in a record that ends earlier", func(f *Forced) {
+			f.Record = f.Record[:4]
+			f.Samples[1].Files["/var/run/cdi/dra.voip-claim-n.json"] = "s"
+		}, "void"},
+		{"not yet Available again", func(f *Forced) {
+			neverAvailable(f)
+			f.Record[1].Realtime = int64(141 * time.Second)
+		}, "void"},
+		{"not yet Available again after an Unprepare that failed first", func(f *Forced) {
+			neverAvailable(f)
+			f.Record[2] = f.Record[1]
+			f.Record[2].Seq, f.Record[2].Realtime = 3, int64(141*time.Second)
+			f.Record[1].Data = []byte(`{"claim":"o","error":"busy"}`)
+		}, "void"},
+		{"every Unprepare of the old claim failed", func(f *Forced) {
+			neverAvailable(f)
+			f.Record[1].Data = []byte(`{"claim":"o","error":"busy"}`)
+		}, "fail"},
+		{"no Unprepare of the old claim", func(f *Forced) { f.Record = f.Record[:1] }, "void"},
+		{"never Available again, another claim's Unprepare", func(f *Forced) {
+			neverAvailable(f)
+			f.Record[1].Data = []byte(`{"claim":"x"}`)
+		}, "void"},
+		{"Available only before the Unprepare succeeded", func(f *Forced) {
+			neverAvailable(f)
+			f.Record[1], f.Record[2] = f.Record[2], f.Record[1]
+			f.Record[1].Seq, f.Record[2].Seq = 2, 3
+			f.Record[1].Data = []byte(`{"block":"b","from":"Cooling","to":"Available"}`)
+		}, "fail"},
 		{"refused by something else", func(f *Forced) { f.Record[3].Data = []byte(`{"claim":"n","error":"claim n: get: forbidden"}`) }, "void"},
 		{"kubelet names neither reason", func(f *Forced) { f.Kubelet = []string{"claim not allocated"} }, "void"},
 		{"no sample before Available", func(f *Forced) { f.Samples = nil }, "void"},

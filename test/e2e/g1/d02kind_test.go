@@ -200,6 +200,9 @@ func (k *caseRun) forced(node, record string) Observation {
 	}
 	f.Kubelet = refused()
 	k.snapshot("2-forced")
+	if n := len(f.Samples); n > 0 && !ready(r.Pod) {
+		k.waitRecord(node, time.Unix(0, f.Samples[n-1].At))
+	}
 	f.Record = k.logs()[node]
 	return RejectUntilAvailable(f)
 }
