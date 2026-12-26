@@ -221,7 +221,7 @@ func TestD14LabDeletesSnapshot(t *testing.T) {
 // snapshot.
 func TestD14LabDisarms(t *testing.T) {
 	t.Parallel()
-	disarm := "ssh dravoip@10.78.0.11 sudo touch /var/lib/dra-voip/d14-release; sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/fault-hits.log\n"
+	disarm := "ssh dravoip@10.78.0.11 sudo touch /var/lib/dra-voip/d14-release; sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/fault-hits.log\n"
 	for _, tc := range []struct {
 		fail []string
 		want []string
@@ -243,7 +243,7 @@ func TestD14LabDisarms(t *testing.T) {
 func TestD14LabCleansWorker(t *testing.T) {
 	t.Parallel()
 	_, calls, err := runD14Lab(t, "D14_VARIANT=memory-after-cas")
-	rm := "ssh dravoip@10.78.0.11 sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/d14-release /var/lib/dra-voip/fault-hits.log\n"
+	rm := "ssh dravoip@10.78.0.11 sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/d14-release /var/lib/dra-voip/fault-hits.log\n"
 	want := []string{rm, "ssh dravoip@10.78.0.11 sudo tee /var/lib/dra-voip/faults.json.tmp >/dev/null && sudo mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json\n",
 		"labctl worker-revert", "ssh dravoip@10.78.0.11 sudo cat /var/lib/dra-voip/fault-hits.log", "ssh dravoip@10.78.0.11 sudo crictl ps", "ssh dravoip@10.78.0.11 sudo journalctl", rm}
 	last := strings.LastIndex(calls, rm)
