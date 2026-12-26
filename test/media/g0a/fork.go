@@ -33,6 +33,10 @@ var ErrForkUnseen = errors.New("no NG command of the call in the capture")
 // ErrForkInput is ForkBranch's error on a check that has no call to check.
 var ErrForkInput = errors.New("no call to check")
 
+// ErrForkMissing is in ForkBranch's error on a message the capture lacks,
+// which may have been sent if the capture is not whole.
+var ErrForkMissing = errors.New("not in the capture")
+
 // ForkBranch checks the branch of call c that Kamailio forked to UA ring,
 // which only rang. In udps, a capture of Kamailio's SIP and NG, ring got
 // the caller's INVITE and a CANCEL and sent 180 and 487 but no 2xx, and
@@ -101,7 +105,7 @@ func canceled(call []SIPPacket, cseq uint32, kam, ring netip.AddrPort) error {
 	}
 	for _, k := range []string{"INVITE", "180", "CANCEL", "487"} {
 		if !seen[k] {
-			return fmt.Errorf("no %s between %s and %s", k, kam, ring)
+			return fmt.Errorf("%w: no %s between %s and %s", ErrForkMissing, k, kam, ring)
 		}
 	}
 	return nil
@@ -109,7 +113,7 @@ func canceled(call []SIPPacket, cseq uint32, kam, ring netip.AddrPort) error {
 
 // branchDeleted checks that kam sent relay two offers of call callID with
 // distinct via-branches, an answer naming one of them, and a delete naming
-// the other, which the relay replied ok to.
+// the other, which the relay replied ok to, and none naming the one answered.
 func branchDeleted(udps []capture.UDP, kam netip.Addr, relay topology.Relay, callID string) error {
 	ng := netip.AddrPortFrom(relay.IP, relay.NGPort)
 	vias := map[string][]string{} // by command, in order
@@ -136,20 +140,33 @@ func branchDeleted(udps []capture.UDP, kam netip.Addr, relay topology.Relay, cal
 	if len(vias) == 0 {
 		return ErrForkUnseen
 	}
+	for _, d := range deletes {
+		if via := d.dict["via-branch"]; via != "" && slices.Contains(vias["answer"], via) {
+			return fmt.Errorf("a delete to %s names via-branch %s, which answered", relay.Name, via)
+		}
+	}
 	offers := slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(vias["offer"]))), func(v string) bool { return v == "" })
 	if len(offers) != 2 {
-		return fmt.Errorf("the offers to %s name via-branches %q, want two", relay.Name, offers)
+		err := fmt.Errorf("the offers to %s name via-branches %q, want two", relay.Name, offers)
+		// Two offers with one via-branch may be one that Kamailio sent
+		// twice, with the other branch's offer missing.
+		if len(offers) < 2 {
+			err = fmt.Errorf("%w: %w", ErrForkMissing, err)
+		}
+		return err
 	}
 	i := slices.IndexFunc(vias["answer"], func(v string) bool { return slices.Contains(offers, v) })
 	if i < 0 {
-		return fmt.Errorf("no answer to %s names one of the offers' via-branches %q", relay.Name, offers)
+		return fmt.Errorf("%w: no answer to %s names one of the offers' via-branches %q", ErrForkMissing, relay.Name, offers)
 	}
 	other := offers[0]
 	if other == vias["answer"][i] {
 		other = offers[1]
 	}
+	// Kamailio repeats a delete the relay refused for up to delmax, so
+	// after a refusal the one it accepted may be missing.
 	if !slices.ContainsFunc(deletes, func(m ngMessage) bool { return m.dict["via-branch"] == other && ok[m.cookie] }) {
-		return fmt.Errorf("no delete of via-branch %s that %s replied ok to", other, relay.Name)
+		return fmt.Errorf("%w: no delete of via-branch %s that %s replied ok to", ErrForkMissing, other, relay.Name)
 	}
 	return nil
 }
