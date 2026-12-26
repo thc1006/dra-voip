@@ -159,19 +159,20 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		if err != nil {
 			return r, err
 		}
-		t, err := callTopology(d, rc.Dir)
+		jc, _ := s.Item.judged(c)
+		calls := s.Item.calls(jc)
+		t, err := callTopology(d, rc.Dir, calls)
 		if err != nil {
 			return r, err
 		}
 		// A run without the capture has none of its calls.
-		jc, _ := s.Item.judged(c)
 		var n *nat.NAT
 		if s.Item.behindNAT() {
 			if t, n, err = natCapture(&r, rc.Dir, d.Lab, s.Item, t, jc); err != nil {
 				return r, err
 			}
 		}
-		_ = recordBridgeCalls(&r, rc.Dir, t, s.Item.calls(jc), markers, n)
+		_ = recordBridgeCalls(&r, rc.Dir, t, calls, markers, n)
 		if err := tapCaptures(&r, rc.Dir, d.Lab, t, jc, markers, n); err != nil {
 			return r, err
 		}
@@ -189,14 +190,23 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	return r, nil
 }
 
-// callTopology is the topology of the call of the run in dir: on the G2
-// path the one with the relay Kamailio chose, once the analysis found it.
-func callTopology(d Deps, dir string) (topology.Topology, error) {
-	t, ok, err := runTopology(dir)
-	if !d.G2 || !ok {
+// callTopology is the topology of calls, those of the run in dir: on the G2
+// path the one with the relays Kamailio chose, and while those are not
+// known, one without a set for the callers.
+func callTopology(d Deps, dir string, calls []g0a.Call) (topology.Topology, error) {
+	if !d.G2 {
 		return d.Topology, nil
 	}
-	return t, err
+	t, ok, err := runTopology(dir)
+	if ok {
+		return t, err
+	}
+	t = d.Topology
+	t.Sets = maps.Clone(t.Sets)
+	for _, c := range calls {
+		delete(t.Sets, c.Caller)
+	}
+	return t, nil
 }
 
 // unjudged is the verdict of a formal run before path judge judges it:
@@ -505,7 +515,8 @@ func tapCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g
 // stopped it in pause, the relay's RTP to the callee counts too, as G0a's
 // T8 takes the caller's, and a tap silent in pause has no gap there. On
 // the G2 path the relays' taps say which carries the call and which stays
-// idle.
+// idle. While c's caller has no set, as its relay is not known, no tap says
+// so, and each relay's tap is read as that of c's relay.
 func tapHealth(taps []runjson.Capture, udps map[string][]capture.UDP, l lab.Lab, t topology.Topology, c g0a.Call, start time.Time, markers []runjson.Marker, pause *runjson.Interval) []runjson.CaptureHealth {
 	kam, _ := l.HostOf("kamailio")
 	callID, legs, _ := g0a.SIPCall(udps[kam.Name], t, c)
@@ -514,28 +525,36 @@ func tapHealth(taps []runjson.Capture, udps map[string][]capture.UDP, l lab.Lab,
 	if p.Start.IsZero() {
 		p.Start = start
 	}
+	relays, relayName := t.Relays, "the relay"
 	relay, err := t.Relay(t.Sets[c.Caller])
-	if err != nil {
-		return nil
+	known := err == nil
+	if known {
+		relays, relayName = []topology.Relay{relay}, relay.Name
 	}
-	relayVM, _ := l.HostOf(relay.Name)
 	callerLeg, calleeLeg := [2]netip.AddrPort{legs.Caller, legs.RelayForCaller}, [2]netip.AddrPort{legs.Callee, legs.RelayForCallee}
 	toUA := [][2]netip.AddrPort{{legs.RelayForCaller, legs.Caller}, {legs.RelayForCallee, legs.Callee}}
 	sip := map[string]netip.AddrPort{kam.Name: netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)}
-	control := map[string][][2]netip.AddrPort{relayVM.Name: {callerLeg, calleeLeg}}
-	name := map[string]string{relayVM.Name: c.Caller + " and " + c.Callee + " rtp to " + relay.Name}
+	toCallee := [2]netip.AddrPort{legs.RelayForCallee, legs.Callee}
+	relayLegs, relayControl := [][2]netip.AddrPort{callerLeg, calleeLeg}, c.Caller+" and "+c.Callee+" rtp to "+relayName
+	if pause != nil {
+		relayLegs = append(relayLegs, toCallee)
+		relayControl += " and its rtp to " + c.Callee
+	}
+	control, name := map[string][][2]netip.AddrPort{}, map[string]string{}
+	carries := map[string]bool{}
+	for _, r := range relays {
+		vm, _ := l.HostOf(r.Name)
+		control[vm.Name], name[vm.Name], carries[vm.Name] = relayLegs, relayControl, true
+	}
 	for ua, leg := range map[string][2]netip.AddrPort{c.Caller: callerLeg, c.Callee: calleeLeg} {
 		u, _ := t.UA(ua)
 		vm, _ := l.HostOf(ua)
 		sip[vm.Name], control[vm.Name], name[vm.Name] = netip.AddrPortFrom(u.IP, t.SIPPort), [][2]netip.AddrPort{leg}, ua+" rtp"
 	}
-	toCallee := [2]netip.AddrPort{legs.RelayForCallee, legs.Callee}
 	if pause != nil {
 		calleeVM, _ := l.HostOf(c.Callee)
-		control[relayVM.Name] = append(control[relayVM.Name], toCallee)
 		control[calleeVM.Name] = append(control[calleeVM.Name], toCallee)
-		name[relayVM.Name] += " and its rtp to " + c.Callee
-		name[calleeVM.Name] += " and " + relay.Name + " rtp to " + c.Callee
+		name[calleeVM.Name] += " and " + relayName + " rtp to " + c.Callee
 	}
 	var out []runjson.CaptureHealth
 	for i, vm := range l.Names() {
@@ -552,7 +571,7 @@ func tapHealth(taps []runjson.Capture, udps map[string][]capture.UDP, l lab.Lab,
 			}
 			back = back || slices.Contains(toUA, leg)
 		}
-		q.RTPBothWays = vm == relayVM.Name && len(q.ControlAt) > 0 && back
+		q.RTPBothWays = carries[vm] && len(q.ControlAt) > 0 && back
 		if len(markers) > 0 {
 			q.Markers = g0a.SeenMarkers(markers, udps[vm], t)
 		}
@@ -563,9 +582,9 @@ func tapHealth(taps []runjson.Capture, udps map[string][]capture.UDP, l lab.Lab,
 		}
 		// On the G2 path Kamailio's pick decides which worker's relay
 		// carries the call.
-		if t.G2 && slices.ContainsFunc(t.Relays, func(r topology.Relay) bool { v, _ := l.HostOf(r.Name); return v.Name == vm }) {
+		if t.G2 && known && slices.ContainsFunc(t.Relays, func(r topology.Relay) bool { v, _ := l.HostOf(r.Name); return v.Name == vm }) {
 			h.Expect = "idle"
-			if vm == relayVM.Name {
+			if carries[vm] {
 				h.Expect = "carrier"
 			}
 		}

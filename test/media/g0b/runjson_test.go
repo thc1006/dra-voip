@@ -872,7 +872,8 @@ func TestTapHealth(t *testing.T) {
 }
 
 // On the G2 path the tap of the relay in the caller's set carries the
-// call and the other relay's stays idle.
+// call and the other relay's stays idle. Without a set neither tap says so,
+// and each has the health it has as the caller's relay's.
 func TestTapHealthG2(t *testing.T) {
 	t0 := time.Date(2026, 12, 10, 4, 0, 0, 0, time.UTC)
 	top := topology.G0b()
@@ -889,9 +890,29 @@ func TestTapHealthG2(t *testing.T) {
 			t.Errorf("set %d: worker-a and worker-b expect %q, want %q", set, g, want)
 		}
 	}
+	top.Sets = nil
+	pause := &runjson.Interval{From: t0.Add(time.Second), To: t0.Add(1290 * time.Millisecond)}
+	for _, tc := range []struct {
+		pause         *runjson.Interval
+		relay, callee string
+	}{
+		{nil, "ua-a and ua-b rtp to the relay", "ua-b rtp"},
+		{pause, "ua-a and ua-b rtp to the relay and its rtp to ua-b", "ua-b rtp and the relay rtp to ua-b"},
+	} {
+		slices.Reverse(top.Relays) // the order of the relays has no part in it
+		want := []string{"tap-lm-cp  true ", "tap-lm-worker-a  true " + tc.relay, "tap-lm-worker-b  false " + tc.relay, "tap-lm-ua-1  true ua-a rtp", "tap-lm-ua-2  true " + tc.callee}
+		var got []string
+		for _, h := range tapHealth(tapsAt(t0), tapCall(t0, "ua-b"), lab.G0b(), top, evidenceCall, time.Time{}, nil, tc.pause) {
+			got = append(got, fmt.Sprintf("%s %s %v %s", h.Capture, h.Expect, h.Ready.OK, h.Continuity.Control))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("no set: health\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
 }
 
-// A G2 run's call is judged on the topology with Kamailio's pick.
+// A G2 run's call is judged on the topology with Kamailio's pick, or on one
+// that names no relay for it.
 func TestCallTopology(t *testing.T) {
 	d := Deps{Topology: topology.G0b()}
 	dir := t.TempDir()
@@ -904,17 +925,20 @@ func TestCallTopology(t *testing.T) {
 	writeFile(t, filepath.Join(dir, topologyFile), string(b))
 	for _, g2 := range []bool{false, true} {
 		d.G2 = g2
-		got, err := callTopology(d, dir)
+		got, err := callTopology(d, dir, []g0a.Call{m01})
 		if err != nil || (got.Sets["ua-a"] == 9) != g2 {
 			t.Errorf("G2 %v: caller's set %d, %v", g2, got.Sets["ua-a"], err)
 		}
 	}
-	if got, err := callTopology(d, t.TempDir()); err != nil || got.Sets["ua-a"] != d.Topology.Sets["ua-a"] {
-		t.Errorf("no topology.json: caller's set %d, %v; want the run's", got.Sets["ua-a"], err)
+	d.Topology.Sets = map[string]int{"ua-a": 1, "ua-c": 2}
+	got, err := callTopology(d, t.TempDir(), []g0a.Call{m01})
+	if want := map[string]int{"ua-c": 2}; err != nil || !maps.Equal(got.Sets, want) || d.Topology.Sets["ua-a"] != 1 {
+		t.Errorf("no topology.json: sets %v, %v; want %v, and the run's as they were", got.Sets, err, want)
 	}
 }
 
 // A G2 run records its calls on the topology with the relay Kamailio chose.
+// Without topology.json the caller has no set.
 func TestEvidenceG2CallTopology(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	d.G2 = true
@@ -924,16 +948,19 @@ func TestEvidenceG2CallTopology(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(rc.Dir, topologyFile), string(b))
 	writeFile(t, filepath.Join(rc.Dir, g0a.G2Cfg), strings.TrimSuffix(string(kamailio.G2), "\n"))
 	writeFile(t, filepath.Join(rc.Dir, g2Sets), `{"items": []}`)
 	old := recordBridgeCalls
 	t.Cleanup(func() { recordBridgeCalls = old })
-	var set int
+	set := -1
 	recordBridgeCalls = func(_ *runjson.Run, _ string, t topology.Topology, _ []g0a.Call, _ []runjson.Marker, _ *nat.NAT) error {
 		set = t.Sets["ua-a"]
 		return nil
 	}
+	if _, err := Evidence(s, d, rc, evidenceCall); err != nil || set != 0 {
+		t.Errorf("no topology.json: calls recorded with ua-a in set %d, %v; want none", set, err)
+	}
+	writeFile(t, filepath.Join(rc.Dir, topologyFile), string(b))
 	if _, err := Evidence(s, d, rc, evidenceCall); err != nil || set != 9 {
 		t.Errorf("calls recorded with ua-a in set %d, %v; want 9", set, err)
 	}
