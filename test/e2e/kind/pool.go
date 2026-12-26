@@ -99,9 +99,9 @@ func newPool(t *testing.T, root, dir, limit string) *Pool {
 
 // Cluster is NewCluster from the pool: the cluster made for this variant,
 // moved to dir.
-func (p *Pool) Cluster(t *testing.T, dir string, recs []ImageRecord, seed uint64) *Cluster {
+func (p *Pool) Cluster(t *testing.T, dir string, recs []ImageRecord, seed uint64, values ...string) *Cluster {
 	if !p.on {
-		return NewCluster(t, p.root, dir, recs, seed)
+		return NewCluster(t, p.root, dir, recs, seed, values...)
 	}
 	start := time.Now()
 	c, err := p.take(t.Context(), dir, recs)
@@ -112,7 +112,7 @@ func (p *Pool) Cluster(t *testing.T, dir string, recs []ImageRecord, seed uint64
 		t.Fatal(err)
 	}
 	t.Logf("cluster %s, waited %.1f s", c.Name, time.Since(start).Seconds())
-	c.install(t, seed)
+	c.install(t, seed, values...)
 	return c
 }
 

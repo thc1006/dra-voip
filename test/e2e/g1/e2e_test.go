@@ -73,6 +73,11 @@ var cases = []struct {
 	{"COOLING", coolingVariants, nil, (*caseRun).cooling},
 }
 
+// chartValues are the chart values of a case's clusters. D01 and D04 hold
+// a Prepare back on purpose, which voip-controller must not take for
+// D12's refusal.
+var chartValues = map[string][]string{"D01": {"relay.startDeadlineSeconds=0"}, "D04": {"relay.startDeadlineSeconds=0"}}
+
 // TestG1 runs a case's variants in the order the seed draws, each on a
 // cluster of its own, and writes the attempt's summary. A case whose
 // attempt is not PASS fails. Only a formal attempt counts toward its case.
@@ -149,7 +154,7 @@ func runVariant(t *testing.T, pool *kind.Pool, root, dir string, imgs []kind.Ima
 		t.Fatal(err)
 	}
 	r := a.Start(v, s, strings.TrimSpace(string(head)))
-	k := &caseRun{t: t, c: pool.Cluster(t, filepath.Join(dir, "cluster"), imgs, *inventorySeed), r: &r, dir: dir}
+	k := &caseRun{t: t, c: pool.Cluster(t, filepath.Join(dir, "cluster"), imgs, *inventorySeed, chartValues[a.CaseID]...), r: &r, dir: dir}
 	if err := r.ReadCluster(k.c.Dir); err != nil {
 		t.Fatal(err)
 	}
