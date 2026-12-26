@@ -157,17 +157,19 @@ func signalable(pid int) error {
 
 // Capture is a running tcpdump.
 type Capture struct {
-	interrupt func(int) error
-	ready     ReadyProtocol
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser // under ReadyStdin
-	out       *pcapWriter
-	pcapPath  string
-	done      chan struct{} // closed once the command is reaped
-	writeErr  error         // set before done is closed
-	mu        sync.Mutex
-	pid       int
-	stderr    strings.Builder
+	interrupt  func(int) error
+	ready      ReadyProtocol
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser // under ReadyStdin
+	out        *pcapWriter
+	pcapPath   string
+	errPath    string
+	done       chan struct{} // closed once the command is reaped
+	writeErr   error         // set before done is closed, as is errFileErr
+	errFileErr error
+	mu         sync.Mutex
+	pid        int
+	stderr     strings.Builder
 }
 
 // StopResult is how a capture ended.
@@ -218,7 +220,7 @@ func (td Tcpdump) StartFiles(ctx context.Context, iface, pcapPath, stderrPath st
 		_ = pcap.Close()
 		return nil, err
 	}
-	c := &Capture{interrupt: td.Interrupt, ready: td.Ready, cmd: td.Command(iface), done: make(chan struct{}), pcapPath: pcapPath}
+	c := &Capture{interrupt: td.Interrupt, ready: td.Ready, cmd: td.Command(iface), done: make(chan struct{}), pcapPath: pcapPath, errPath: stderrPath}
 	// A group of its own: a Ctrl-C at the terminal does not reach tcpdump
 	// before down stops it, and a failed start can end the wrapper's child.
 	if c.cmd.SysProcAttr == nil {
@@ -247,12 +249,13 @@ func (td Tcpdump) StartFiles(ctx context.Context, iface, pcapPath, stderrPath st
 	// user, a subuid here, and the host's AppArmor profile denies it the
 	// hidden directories under $HOME.
 	wg.Go(func() { _, _ = io.Copy(w, stdout) })
-	wg.Go(func() { c.readErr(stderr, errFile, started) })
+	var errWrite error
+	wg.Go(func() { errWrite = c.readErr(stderr, errFile, started) })
 	go func() {
 		wg.Wait()
 		_ = c.cmd.Wait() // the exit code is read from ProcessState
 		c.writeErr = errors.Join(w.err, pcap.Close())
-		_ = errFile.Close()
+		c.errFileErr = errors.Join(errWrite, errFile.Close())
 		close(c.done)
 	}()
 
@@ -315,12 +318,16 @@ func (c *Capture) signal(pid int) error {
 }
 
 // readErr keeps stderr and reports on started whether tcpdump got to
-// listening, under ReadyWrapperPID with its pid on the first line.
-func (c *Capture) readErr(r io.Reader, w io.Writer, started chan<- error) {
+// listening, under ReadyWrapperPID with its pid on the first line. It
+// returns the first error writing to w, after which it stops writing.
+func (c *Capture) readErr(r io.Reader, w io.Writer, started chan<- error) error {
+	var werr error
 	sc := bufio.NewScanner(r)
 	for first, reported := true, false; sc.Scan(); first = false {
 		l := sc.Text()
-		_, _ = fmt.Fprintln(w, l)
+		if werr == nil {
+			_, werr = fmt.Fprintln(w, l)
+		}
 		c.mu.Lock()
 		c.stderr.WriteString(l + "\n")
 		c.mu.Unlock()
@@ -343,6 +350,7 @@ func (c *Capture) readErr(r io.Reader, w io.Writer, started chan<- error) {
 		}
 	}
 	_, _ = io.Copy(io.Discard, r)
+	return werr
 }
 
 func (c *Capture) stderrText() string {
@@ -406,6 +414,9 @@ func (c *Capture) Stop() (StopResult, error) {
 	}
 	if c.writeErr != nil {
 		errs = append(errs, fmt.Errorf("writing %s: %w", c.pcapPath, c.writeErr))
+	}
+	if c.errFileErr != nil {
+		errs = append(errs, fmt.Errorf("writing %s: %w", c.errPath, c.errFileErr))
 	}
 	if res.ExitCode != 0 {
 		errs = append(errs, fmt.Errorf("tcpdump exited with %d:\n%s", res.ExitCode, res.Stderr))

@@ -411,6 +411,25 @@ func TestCaptureWriteError(t *testing.T) {
 	}
 }
 
+func TestCaptureStderrWriteError(t *testing.T) {
+	dir := captureDir(t)
+	if err := os.Symlink("/dev/full", filepath.Join(dir, "capture/tcpdump.stderr")); err != nil {
+		t.Fatal(err)
+	}
+	td := fakeTcpdump(`trap 'echo "0 packets dropped by kernel" >&2; exit 0' INT; echo "pid $$" >&2;` + listening + `while :; do sleep 0.01; done`)
+	c, err := td.Start(t.Context(), "fake0", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Stop()
+	if err == nil || !strings.Contains(err.Error(), "tcpdump.stderr: write") || !strings.Contains(err.Error(), "no space left on device") {
+		t.Errorf("Stop error = %v, want the write error of tcpdump.stderr", err)
+	}
+	if !res.DropsKnown {
+		t.Errorf("Stop = %+v; want the drops read from stderr all the same", res)
+	}
+}
+
 func TestCaptureEarlyExit(t *testing.T) {
 	td := fakeTcpdump(`echo "pid $$" >&2; echo "tcpdump: $1: No such device exists" >&2; exit 1`)
 	start := time.Now()
