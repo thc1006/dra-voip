@@ -678,6 +678,22 @@ func TestD13LabNodeDeleted(t *testing.T) {
 	}
 }
 
+// In fast-rejoin d13lab.sh deletes Node worker-a in T1 and worker-c joins
+// at once.
+func TestD13LabFastRejoin(t *testing.T) {
+	out, calls, err := runD13Lab(t, "D13_VARIANT=fast-rejoin")
+	if err != nil {
+		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	if !labfake.InOrder(calls, []string{"sleep 50\n", "delete node worker-a", "labctl join-worker-c", "g0run fence"}) ||
+		reads(calls, "delete node worker-a", "labctl join-worker-c", "pod node-a") != 0 {
+		t.Errorf("d13lab.sh's calls have no delete of Node worker-a right before the join:\n%s", calls)
+	}
+	if obs, err := D13(out); err != nil || len(obs) != 6 || strings.Contains(fmt.Sprint(obs[0].Reasons), "variant") {
+		t.Errorf("D13() of d13lab.sh's fast-rejoin run = %v, %v; want the variant known", obs, err)
+	}
+}
+
 // In node-deleted d13lab.sh joins worker-c and runs to its end when PodGC
 // leaves the old dra-voip-node Pod past the wait.
 func TestD13LabPodGCLate(t *testing.T) {
