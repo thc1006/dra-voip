@@ -1671,24 +1671,26 @@ func TestLabDryRunL5Rows(t *testing.T) {
 }
 
 // The gate fault cases run gatefault-lab.sh on the G2 path with the
-// relays' faults build and two blocks on each worker, and M17's replaced
-// variant adds the faults build to M17's install.
+// relays' faults build and two blocks on each worker, M10 without relays,
+// and M17's replaced variant adds the faults build to M17's install.
 func TestLabDryRunGateFaults(t *testing.T) {
-	for id, tc := range map[string]struct{ variant, install, driver string }{
-		"M16":  {"run", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M16 test/e2e/g2/gatefault-lab.sh"},
-		"NG05": {"run", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=NG05 test/e2e/g2/gatefault-lab.sh"},
-		"M17":  {"replaced", "g2 relays hold-relay blocks=2 relay-faults seed=7", "GATEFAULT_CASE=M17 test/e2e/g2/gatefault-lab.sh"},
+	for _, tc := range []struct{ id, variant, install, driver string }{
+		{"M10", "sigterm", "g2 relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=sigterm test/e2e/g2/gatefault-lab.sh"},
+		{"M10", "planned", "g2 relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=planned test/e2e/g2/gatefault-lab.sh"},
+		{"M16", "run", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M16 test/e2e/g2/gatefault-lab.sh"},
+		{"NG05", "run", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=NG05 test/e2e/g2/gatefault-lab.sh"},
+		{"M17", "replaced", "g2 relays hold-relay blocks=2 relay-faults seed=7", "GATEFAULT_CASE=M17 test/e2e/g2/gatefault-lab.sh"},
 	} {
 		ev, state := t.TempDir(), t.TempDir()
 		var out bytes.Buffer
-		args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "-seed=7", id, tc.variant}
+		args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + state, "-dry-run", "-seed=7", tc.id, tc.variant}
 		if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
 			t.Fatalf("run(%q) = %d, want 0", args, got)
 		}
-		dir := filepath.Join(ev, id, tc.variant)
+		dir := filepath.Join(ev, tc.id, tc.variant)
 		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " " + tc.install + "\n", "\n" + tc.driver + " " + dir + "\n"} {
 			if !strings.Contains(out.String(), want) {
-				t.Errorf("%s: dry run printed\n%s\nwithout %q", id, out.String(), want)
+				t.Errorf("%s %s: dry run printed\n%s\nwithout %q", tc.id, tc.variant, out.String(), want)
 			}
 		}
 	}
