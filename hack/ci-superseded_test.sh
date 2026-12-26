@@ -17,8 +17,8 @@
 # Usage: hack/ci-superseded_test.sh
 #
 # Runs hack/ci-superseded.sh against a fake gh on PATH that records its
-# arguments and prints a fixture. The real gh is never called. Set VERBOSE=1
-# to print passing checks too.
+# arguments and prints a fixture, for a pull request the one in GH_PULL. The
+# real gh is never called. Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -39,11 +39,18 @@ if [[ ${GH_FAIL:-} == 1 ]]; then
   echo "fake gh: failed" >&2
   exit 1
 fi
+if [[ $2 == */pulls/* ]]; then
+  jq -n --argjson stack "${GH_PULL:-null}" '{stack: $stack}' | jq -r "$4"
+  exit
+fi
 cat "$GH_FIXTURE"
 FAKE
 chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH" GH_ARGV=$tmp/argv GH_FIXTURE=$tmp/runs.json
 export GH_TOKEN=token GITHUB_EVENT_NAME=pull_request GITHUB_REPOSITORY=o/r GITHUB_HEAD_REF=b GITHUB_RUN_ID=20
+export GITHUB_EVENT_PATH=$tmp/event.json GITHUB_STEP_SUMMARY=$tmp/summary
+# The event's stack is from before the stack grew.
+echo '{"action": "opened", "pull_request": {"number": 7, "stack": {"position": 2, "size": 2}}}' >"$GITHUB_EVENT_PATH"
 
 # runs ID:SUITE:WORKFLOW:REPO[:PR,...]...: writes the fixture with these runs.
 runs() {
@@ -53,11 +60,12 @@ runs() {
      pull_requests: [.[4] // "" | split(",")[] | select(. != "") | {number: tonumber}]}]}' >"$GH_FIXTURE"
 }
 
-# check NAME WANT: runs the script and compares its output with WANT.
+# check NAME WANT [JOB]: runs the script and compares its output with WANT.
 check() {
   local got
   : >"$GH_ARGV"
-  got=$("$script" 2>"$tmp/err") || got="exit $?"
+  : >"$GITHUB_STEP_SUMMARY"
+  got=$("$script" ${3:+"$3"} 2>"$tmp/err") || got="exit $?"
   if [[ $got == "$2" ]]; then
     passes=$((passes + 1))
     if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $1"; fi
@@ -119,6 +127,32 @@ GH_TOKEN='' check "no token" superseded=false
 args "no token" ''
 GITHUB_EVENT_NAME=push check "a push" superseded=false
 args "a push" ''
+
+# summary NAME WANT: compares the job summary of the last run with WANT.
+summary() {
+  local got
+  got=$(cat "$GITHUB_STEP_SUMMARY")
+  if [[ $got == "$2" ]]; then
+    passes=$((passes + 1))
+  else
+    fails=$((fails + 1))
+    echo "FAIL $1: the summary says ${got:-nothing}, want ${2:-nothing}"
+  fi
+}
+
+runs 20:200:1:o/r
+below='{"position": 2, "size": 5}' top='{"position": 5, "size": 5}'
+GH_PULL=$below check "a layer now below the top" superseded=true unit
+summary "a layer now below the top" "- unit: not run, layer 2 of a stack of 5; the top layer's run does it"
+GH_PULL=$below check "the same without a job" superseded=false
+summary "the same without a job" ''
+GH_PULL=$top check "the top of a stack" superseded=false unit
+summary "the top of a stack" ''
+check "no stack" superseded=false unit
+GH_PULL='"broken"' check "a stack that cannot be read" superseded=false unit
+runs 21:201:1:o/r 20:200:1:o/r
+GH_PULL=$top check "a newer run, with a job" superseded=true unit
+summary "a newer run, with a job" "- unit: not run, a newer run of the pull request replaces this one"
 
 echo "${0##*/}: $passes passed, $fails failed"
 ((fails == 0))

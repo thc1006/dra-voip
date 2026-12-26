@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: hack/ci-superseded.sh
+# Usage: hack/ci-superseded.sh [JOB]
 #
 # Prints superseded=true when a newer run of the same workflow exists for
 # the pull request's head branch, and is not of another pull request on
@@ -25,15 +25,33 @@
 # Prints superseded=false otherwise, and also when it cannot tell: outside a
 # pull request, without GH_TOKEN, or when the query fails.
 #
+# With JOB, a job that only the top of a stack runs, it also prints
+# superseded=true when the pull request is now below the top: a stack can
+# be linked or grow after the changes job. The top's run does JOB on the
+# changes of every layer. The job summary then says why JOB did not run.
+#
 # Reads GH_TOKEN and the runner's GITHUB_EVENT_NAME, GITHUB_REPOSITORY,
-# GITHUB_HEAD_REF and GITHUB_RUN_ID.
+# GITHUB_HEAD_REF and GITHUB_RUN_ID, and with JOB what hack/ci-stack.sh
+# reads and GITHUB_STEP_SUMMARY.
 
 set -o errexit -o nounset -o pipefail
+
+job=${1:-}
 
 # newest REASON: prints the answer for a run it cannot tell about.
 newest() {
   echo "${0##*/}: $1; taking this run as the newest" >&2
   echo superseded=false
+  exit 0
+}
+
+# superseded REASON: prints the answer for a run that need not go on.
+superseded() {
+  if [[ -n $job ]]; then
+    echo "::notice title=$job::not run: $1"
+    echo "- $job: not run, $1" >>"$GITHUB_STEP_SUMMARY"
+  fi >&2
+  echo superseded=true
   exit 0
 }
 
@@ -59,9 +77,15 @@ newer=$(jq -r --argjson id "$GITHUB_RUN_ID" '
     .check_suite_id > $own.check_suite_id and
     ($pr == null or pr == null or pr == $pr)) | .id] | join(" ")' <<<"$runs") ||
   newest "this run is not in the list"
-if [[ -z $newer ]]; then
-  echo superseded=false
-  exit 0
+if [[ -n $newer ]]; then
+  echo "${0##*/}: newer runs: $newer" >&2
+  superseded "a newer run of the pull request replaces this one"
 fi
-echo "${0##*/}: newer runs: $newer" >&2
-echo superseded=true
+if [[ -n $job ]]; then
+  stack=$(CI_STACK_NOW=1 "$(dirname "${BASH_SOURCE[0]}")/ci-stack.sh") || stack=
+  read -r position size _ <<<"$stack"
+  if [[ -n $stack ]] && ((position < size)); then
+    superseded "layer $position of a stack of $size; the top layer's run does it"
+  fi
+fi
+echo superseded=false
