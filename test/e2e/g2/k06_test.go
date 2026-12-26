@@ -92,6 +92,25 @@ func TestSecondStartAs(t *testing.T) {
 			add(s, "authorize-result", `{"claim":"c1","result":"OK","epoch":"e2"}`)
 		}, "fail"},
 		{"another refusal", func(s *SecondStart) { add(s, "authorize-result", `{"claim":"c1","result":"SocketConflict"}`) }, "fail"},
+		{"another refusal, first start seen by its RelayEpoch", func(s *SecondStart) {
+			s.Record[0].Data, s.Record[3].Data = json.RawMessage(`{"claim":"c2"}`), json.RawMessage(`{"claim":"c1","result":"NotPrepared"}`)
+		}, "fail"},
+		{"another refusal, first start seen by its OK", func(s *SecondStart) {
+			s.Epochs, s.Record[3].Data = nil, json.RawMessage(`{"claim":"c1","result":"NotPrepared"}`)
+		}, "fail"},
+		{"another refusal, no first start seen", func(s *SecondStart) {
+			s.Epochs, s.Record[0].Data, s.Record[3].Data = nil, json.RawMessage(`{"claim":"c2"}`), json.RawMessage(`{"claim":"c1","result":"NotPrepared"}`)
+		}, "void"},
+		{"no RelayEpoch", func(s *SecondStart) { s.Epochs = s.Epochs[1:] }, "fail"},
+		{"no RelayEpoch, no first start seen", func(s *SecondStart) {
+			s.Epochs, s.Record[0].Data = s.Epochs[1:], json.RawMessage(`{"claim":"c2"}`)
+		}, "void"},
+		{"refused, then Unavailable and CallerRejected", func(s *SecondStart) {
+			add(s, "authorize-result", `{"claim":"c1","result":"Unavailable"}`)
+			add(s, "authorize-result", `{"claim":"c1","result":"CallerRejected"}`)
+		}, "holds"},
+		{"only Unavailable", func(s *SecondStart) { s.Record[3].Data = json.RawMessage(`{"claim":"c1","result":"Unavailable"}`) }, "void"},
+		{"only CallerRejected", func(s *SecondStart) { s.Record[3].Data = json.RawMessage(`{"claim":"c1","result":"CallerRejected"}`) }, "void"},
 		{"out of Quarantined", func(s *SecondStart) { add(s, "block-state", `{"block":"b1","from":"Quarantined","to":"Cleaning"}`) }, "fail"},
 		{"never quarantined", func(s *SecondStart) { s.Record[2].Data = json.RawMessage(`{"block":"b0","to":"Quarantined"}`) }, "fail"},
 		{"record ends before the BlockQuarantine", func(s *SecondStart) {
@@ -197,6 +216,8 @@ func TestJudgeSecondStart(t *testing.T) {
 	again := func(s *SecondStart) {
 		s.Record = append(s.Record, events.Event{Seq: 5, Realtime: 5, Kind: "authorize-result", Data: json.RawMessage(`{"claim":"c1","result":"OK","epoch":"e2"}`)})
 	}
+	conflict := func(s *SecondStart) { s.Record[3].Data = json.RawMessage(`{"claim":"c1","result":"SocketConflict"}`) }
+	unavailable := func(s *SecondStart) { s.Record[3].Data = json.RawMessage(`{"claim":"c1","result":"Unavailable"}`) }
 	engine := func(s *SecondStart) {
 		s.Samples = append(s.Samples, Process{PID: 60, Ticks: 310, Comm: "rtpengine"})
 	}
@@ -246,6 +267,10 @@ func TestJudgeSecondStart(t *testing.T) {
 		{"authorized, watched 40 s", again, short, "FAIL"},
 		{"authorized, relay-2 changed", again, relay2, "FAIL"},
 		{"authorized, binding not restored", again, binding, "FAIL"},
+		{"refused with SocketConflict", conflict, asPlanned, "FAIL"},
+		{"refused with SocketConflict, watched 40 s", conflict, short, "FAIL"},
+		{"refused with SocketConflict, a gap", conflict, gap, "FAIL"},
+		{"Unavailable, watched 40 s", unavailable, short, "INVALID"},
 		{"RTPengine started again, a gap", engine, gap, "FAIL"},
 		{"RTPengine started again, watched 40 s", engine, short, "FAIL"},
 		{"second RelayEpoch, a gap", epoch, gap, "FAIL"},

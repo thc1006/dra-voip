@@ -65,8 +65,8 @@ type SecondStart struct {
 }
 
 // SecondStartAs judges kind, such as k06-second-start: from Mark on,
-// AuthorizeStart of the claim is refused with AlreadyAuthorized and
-// answers nothing else; the claim keeps one RelayEpoch; its block goes to
+// AuthorizeStart of the claim is refused with AlreadyAuthorized, as
+// answers judges; the claim keeps one RelayEpoch; its block goes to
 // Quarantined, with a BlockQuarantine for UnplannedEnd, and no later
 // event moves it; no RTPengine starts after the killed one; and once a
 // slice version taints the block's device Quarantined, every later one
@@ -81,24 +81,10 @@ func SecondStartAs(kind string, s SecondStart) g1.Observation {
 	if !whole {
 		voids = append(voids, fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", s.Mark.Seq))
 	}
-	refused := 0
-	for _, e := range after {
-		var d struct{ Claim, Result string }
-		if json.Unmarshal(e.Data, &d) != nil {
-			continue
-		}
-		switch {
-		case e.Kind == "authorize-result" && d.Claim == uid && d.Result == "AlreadyAuthorized":
-			refused++
-		case e.Kind == "authorize-result" && d.Claim == uid:
-			fails = append(fails, fmt.Sprintf("AuthorizeStart of claim %s answered %s in event %d", uid, d.Result, e.Seq))
-		}
-	}
 	quarantined, moved := stayedQuarantined(after, block)
 	fails = append(fails, moved...)
-	if refused == 0 {
-		voids = append(voids, fmt.Sprintf("no AuthorizeStart of claim %s was refused with AlreadyAuthorized", uid))
-	}
+	wrong, unclear := answers(s, after)
+	fails, voids = append(fails, wrong...), append(voids, unclear...)
 	if whole && !quarantined {
 		f, v := notQuarantined(s.Record, s.Quarantines, block)
 		fails, voids = append(fails, f...), append(voids, v...)
@@ -106,7 +92,9 @@ func SecondStartAs(kind string, s SecondStart) g1.Observation {
 	if !slices.ContainsFunc(s.Quarantines, unplanned(block)) {
 		fails = append(fails, fmt.Sprintf("no BlockQuarantine names %s for UnplannedEnd", block))
 	}
-	if n := len(slices.DeleteFunc(slices.Clone(s.Epochs), func(e v1alpha1.RelayEpoch) bool { return e.Spec.ClaimUID != uid })); n != 1 {
+	if n := len(slices.DeleteFunc(slices.Clone(s.Epochs), func(e v1alpha1.RelayEpoch) bool { return e.Spec.ClaimUID != uid })); n == 0 && !startSeen(s) {
+		voids = append(voids, fmt.Sprintf("claim %s has no RelayEpoch, and no start of it is seen authorized", uid))
+	} else if n != 1 {
 		fails = append(fails, fmt.Sprintf("claim %s has %d RelayEpochs, not 1", uid, n))
 	}
 	for _, p := range s.Samples {
@@ -140,17 +128,66 @@ func sinceMark(s SecondStart) ([]events.Event, bool) {
 	return after, whole
 }
 
+// answers judges what AuthorizeStart answered the second start in after.
+// AlreadyAuthorized is the refusal wanted, and no other answer can follow
+// a first start that was authorized, but two: Unavailable, for a state
+// that could not be read, which the relay asks again, and CallerRejected,
+// for a caller that may have ended. Without a refusal those two void it,
+// and so does any other but OK if no first start is seen authorized.
+func answers(s SecondStart, after []events.Event) (fails, voids []string) {
+	uid, first := string(s.Claim.UID), startSeen(s)
+	refused, open := false, []string(nil)
+	for _, e := range after {
+		switch got := answerFor(e, uid); got {
+		case "":
+		case "AlreadyAuthorized":
+			refused = true
+		case "Unavailable", "CallerRejected":
+			open = append(open, got)
+		default:
+			reason := fmt.Sprintf("AuthorizeStart of claim %s answered %s in event %d", uid, got, e.Seq)
+			if first {
+				fails = append(fails, reason)
+			} else {
+				voids = append(voids, reason+", but no first start of it is seen authorized")
+			}
+		}
+	}
+	if !refused {
+		voids = append(voids, fmt.Sprintf("no AuthorizeStart of claim %s was refused with AlreadyAuthorized; other answers: %q", uid, open))
+	}
+	return fails, voids
+}
+
+// startSeen reports whether s shows that a start of its claim was
+// authorized: AuthorizeStart answered OK, or the claim has a RelayEpoch.
+func startSeen(s SecondStart) bool {
+	uid := string(s.Claim.UID)
+	return slices.ContainsFunc(s.Record, func(e events.Event) bool { return answerFor(e, uid) == "OK" }) ||
+		slices.ContainsFunc(s.Epochs, func(e v1alpha1.RelayEpoch) bool { return e.Spec.ClaimUID == uid })
+}
+
+// answerFor returns what AuthorizeStart of claim uid answered in e, or "".
+func answerFor(e events.Event, uid string) string {
+	var d struct{ Claim, Result string }
+	if e.Kind != "authorize-result" || json.Unmarshal(e.Data, &d) != nil || d.Claim != uid {
+		return ""
+	}
+	return d.Result
+}
+
 // letGo reports whether s shows what fails whatever the setup: the
-// second start went through (after the mark AuthorizeStart answered OK
-// for the claim, the claim has a second RelayEpoch, or an RTPengine
-// started after the killed one), or the block left Quarantined.
+// second start got a wrong answer or went through (the claim has a second
+// RelayEpoch, or an RTPengine started after the killed one), or the block
+// left Quarantined.
 func letGo(s SecondStart) bool {
 	uid := string(s.Claim.UID)
 	pool, block := claimDevice(s.Claim)
 	after, _ := sinceMark(s)
 	_, moved := stayedQuarantined(after, block)
+	wrong, _ := answers(s, after)
 	untainted, _ := keptTaint(s.Slices, pool, block, false) // false: no fail for a taint not seen
-	if len(moved) > 0 || len(untainted) > 0 {
+	if len(moved) > 0 || len(wrong) > 0 || len(untainted) > 0 {
 		return true
 	}
 	epochs := 0
@@ -159,10 +196,7 @@ func letGo(s SecondStart) bool {
 			epochs++
 		}
 	}
-	return epochs > 1 || slices.ContainsFunc(after, func(e events.Event) bool {
-		var d struct{ Claim, Result string }
-		return e.Kind == "authorize-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == uid && d.Result == "OK"
-	}) || s.Killed.Comm == "rtpengine" && slices.ContainsFunc(s.Samples, func(p Process) bool { return p.Comm == "rtpengine" && p.Ticks > s.Killed.Ticks })
+	return epochs > 1 || s.Killed.Comm == "rtpengine" && slices.ContainsFunc(s.Samples, func(p Process) bool { return p.Comm == "rtpengine" && p.Ticks > s.Killed.Ticks })
 }
 
 // judgeSecondStart judges case c's second start: c-precondition as
