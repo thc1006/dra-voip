@@ -218,7 +218,7 @@ func deleted(reqs []ngstream.Message, records []journal.Record, bye time.Time) (
 	// A resend keeps the request ID, so the journal shows its reply even
 	// when the capture lost it.
 	switch {
-	case sent && !accepted:
+	case sent && !accepted && len(records) > 0:
 		fails = append(fails, "the relay did not accept the delete of the call after the BYE")
 	case !accepted:
 		missing = append(missing, "no delete of the call after the BYE that the relay accepted")
@@ -246,9 +246,9 @@ func relayed(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uint
 
 // M13 judges a run of M13's variant refuse: ua-b refuses ua-a's two
 // re-INVITEs, with 488 and then 491, and the call and its media stay.
-// query is the relay's reply to the driver's query of the call. notes
-// are what the case records and does not judge.
-func M13(r Run, query []byte) (obs []g1.Observation, notes []string) {
+// queries are the driver's queries that a relay answered. notes are what
+// the case records and does not judge.
+func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 	t0, first, c, voids := r.setUp(m13Length)
 	if len(voids) > 0 {
 		return []g1.Observation{g1.NewObservation("m13-precondition", nil, voids)}, nil
@@ -266,7 +266,11 @@ func M13(r Run, query []byte) (obs []g1.Observation, notes []string) {
 		ng, missing, notes = restored(reqs, c.ID, cs)
 		if bye, ok := firstSIP(r.Bridge, aSIP, kam, c.ID, func(m sipmsg.Message) bool { return m.IsRequest && m.Method == "BYE" }); ok {
 			var del, lacks []string
-			del, lacks, branches = deleted(reqs, r.Journals[c.Relay.Name], bye.At)
+			records, ok := r.Journals[c.Relay.Name]
+			del, lacks, branches = deleted(reqs, records, bye.At)
+			if !ok {
+				ngVoids, lacks = append(ngVoids, "no journal of "+c.Relay.Name), nil
+			}
 			ng = append(ng, del...)
 			missing = append(missing, lacks...)
 		} else {
@@ -284,17 +288,23 @@ func M13(r Run, query []byte) (obs []g1.Observation, notes []string) {
 	}
 
 	answer, _ := firstSIP(r.Bridge, kam, aSIP, c.ID, func(m sipmsg.Message) bool { return m.Status == 200 && m.CSeqMethod == "INVITE" })
-	q, queryFails := queried(query, answer.FromTag, answer.ToTag, c.Legs)
+	var q judge.Query
+	var queryFails, queryVoids []string
+	if i := slices.IndexFunc(queries, func(q Query) bool { return q.CallID == c.ID && q.Relay == relay.String() }); i < 0 {
+		queryVoids = []string{"no reply to a query of the call at " + relay.String()}
+	} else {
+		q, queryFails = queried(queries[i].Reply, answer.FromTag, answer.ToTag, c.Legs)
+	}
 	groups, _ := rtp.Group("bridge", r.Bridge)
 	c.Captured = append(c.Captured,
 		judge.Transcoding(judge.Direction{CallID: c.ID, From: r.A.Name, To: r.B.Name}, groups, "bridge", c.Legs.RelayForCaller.RTP, c.Legs.Callee.RTP, q, "bridge", "query"),
 		judge.Transcoding(judge.Direction{CallID: c.ID, From: r.B.Name, To: r.A.Name}, groups, "bridge", c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP, q, "bridge", "query"))
 	media, mediaVoids, mediaNotes := r.media(c, t0.Add(time.Second), t0.Add(m13Length-time.Second))
 	return []g1.Observation{
-		g1.NewObservation("m13-sip", m13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock), nil),
+		g1.NewObservation("m13-sip", m13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock), cut(r.A, r.B)),
 		g1.NewObservation("m13-ng", ng, ngVoids),
 		g1.NewObservation("m13-media", media, mediaVoids),
-		g1.NewObservation("m13-query", queryFails, nil),
+		g1.NewObservation("m13-query", queryFails, queryVoids),
 		g1.NewObservation("m13-block", r.kept(c), nil),
 	}, slices.Concat(notes, branches, mediaNotes)
 }

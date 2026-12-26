@@ -18,6 +18,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,12 +50,14 @@ func writeRun(t *testing.T) string {
 		return b
 	}
 	top, _ := json.Marshal(topology.G0b())
+	reply, _ := json.Marshal(queryRecord{Relay: "10.77.0.11:25001", CallID: "LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQ", Reply: read("..", "sip", "testdata", "m13", "query.bencode")})
 	files := map[string][]byte{
 		"topology.json":         top,
 		"relayepochs.json":      []byte(`{"items": [{}]}`),
 		"blockquarantines.json": []byte(`{"items": []}`),
 		"capture/bridge.pcap":   read("..", "..", "..", "media", "g0b", "testdata", "m01-20261212T125517Z-5ade", "capture", "bridge.pcap"),
 		"capture/bridge.stderr": []byte(tcpdumpStderr),
+		"queries/queries.jsonl": append([]byte(`{"refused": "no offer"}`+"\n"), append(reply, '\n')...),
 	}
 	for _, ua := range []string{"ua-a", "ua-b"} {
 		files[ua+"/out/sip.log"] = read("..", "sip", "testdata", "m13", ua, "sip.log")
@@ -109,7 +112,7 @@ func TestReadRun(t *testing.T) {
 	if len(r.Epochs) != 1 || r.Topology.Kamailio.IP != topology.G0b().Kamailio.IP || r.Batch.Name != "g0b" {
 		t.Errorf("readRun() epochs %v, Kamailio %v, batch %s", r.Epochs, r.Topology.Kamailio, r.Batch.Name)
 	}
-	if got := r.Journals["relay-1"]; len(got) != 1 || got[0].ID != "r1" || r.Journals["relay-2"] != nil {
+	if got := r.Journals["relay-1"]; len(got) != 1 || got[0].ID != "r1" || len(r.Journals) != 1 {
 		t.Errorf("readRun() journals %v, want relay-1's record r1 and none of relay-2", r.Journals)
 	}
 	if r.A.Name != "ua-a" || r.B.Name != "ua-b" || r.A.Play.Freq != 643 || r.B.Play.Freq != 1031 || len(r.A.SIP) == 0 || len(r.B.In) == 0 || len(r.A.WAV) != 800 {
@@ -161,11 +164,23 @@ func TestReadRunMissing(t *testing.T) {
 	}
 }
 
+func TestReadRunEmptyJournal(t *testing.T) {
+	dir := writeRun(t)
+	if err := os.Truncate(filepath.Join(dir, "journals", "relay-1.journal"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := readRun(dir, approved, "g0b"); err != nil || len(r.Journals) > 0 {
+		t.Errorf("readRun() with an empty journal: journals %v (%v), want none", r.Journals, err)
+	}
+}
+
 func TestJudge(t *testing.T) {
 	dir := writeRun(t)
 	for _, c := range []struct {
 		name, kase, quarantines, want string
 	}{
+		{"m13", "m13", `{"items": []}`, "m13-sip: holds, m13-ng: fail, m13-media: fail, m13-query: holds, m13-block: holds"},
+		{"m13 quarantined", "m13", `{"items": [{}]}`, "m13-sip: holds, m13-ng: fail, m13-media: fail, m13-query: holds, m13-block: fail"},
 		{"ng13", "ng13", `{"items": []}`, "ng13-sip: fail, ng13-ng: void, ng13-media: fail, ng13-block: holds"},
 		{"ng13 quarantined", "ng13", `{"items": [{}]}`, "ng13-sip: fail, ng13-ng: void, ng13-media: fail, ng13-block: fail"},
 	} {
@@ -191,6 +206,43 @@ func TestJudgeUnapprovedOracle(t *testing.T) {
 	code := run(t.Context(), []string{"judge", "-oracle", "x", "-env", "g0b", "ng13", writeRun(t)}, &stdout, &stderr)
 	if code != 1 || stdout.String() != "" || !strings.HasPrefix(stderr.String(), "sipcase: judge: ") {
 		t.Errorf("judge exit %d, %q, stderr %q; want 1 and only an error", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestJudgeQueries(t *testing.T) {
+	dir := writeRun(t)
+	queries := filepath.Join(dir, "queries", "queries.jsonl")
+	b, err := os.ReadFile(queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, good, _ := strings.Cut(string(b), "\n")
+	const noReply = "\nm13-query: void\n\tobservation-requirement/m13-query: no reply to a query of the call at 10.77.0.11:25001\n"
+	const broken = "m13-precondition: void\n\tobservation-requirement/m13-precondition: queries/queries.jsonl line "
+	for _, c := range []struct{ name, queries, want string }{
+		{"a refused query, then the call's", string(b), "\nm13-query: holds\n"},
+		{"no queries.jsonl", "", noReply},
+		{"only a refused query", `{"refused": "no offer"}` + "\n", noReply},
+		{"a query with no outcome", `{"relay": "10.77.0.11:25001", "callID": "LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQ"}` + "\n", noReply},
+		{"refused, with a reply", strings.Replace(good, "{", `{"refused": "no offer", `, 1), noReply},
+		{"an error, with a reply", strings.Replace(good, "{", `{"error": "exit 1", `, 1), noReply},
+		{"another call's", strings.Replace(good, "LUHlm1gO", "LUHlm1gP", 1), noReply},
+		{"the other relay's", strings.Replace(good, "10.77.0.11", "10.77.0.12", 1), noReply},
+		{"a broken line", "{\n" + good, broken + "1: "},
+		{"a broken line after the call's", good + "{\n", broken + "2: "},
+	} {
+		err := os.Remove(queries)
+		if c.queries != "" {
+			err = os.WriteFile(queries, []byte(c.queries), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stdout strings.Builder
+		code := run(t.Context(), []string{"judge", "-oracle", approved, "-env", "g0b", "m13", dir}, &stdout, io.Discard)
+		if code != 1 || !strings.Contains(stdout.String(), c.want) {
+			t.Errorf("%s: judge exit %d, %q; want 1 and %q", c.name, code, stdout.String(), c.want)
+		}
 	}
 }
 

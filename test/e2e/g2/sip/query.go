@@ -25,6 +25,13 @@ import (
 	"github.com/thc1006/dra-voip/test/media/offline"
 )
 
+// A Query is a relay's reply to a query of call CallID, sent to its gate
+// at Relay.
+type Query struct {
+	Relay, CallID string
+	Reply         []byte
+}
+
 // queried returns reply, the relay's reply to a query of a call, as the
 // oracle reads it, and why it does not hold the call's tags ft and tt,
 // each with the relay's RTP address for its UA in l, and every media
