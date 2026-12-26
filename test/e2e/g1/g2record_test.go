@@ -18,6 +18,7 @@ package g1
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -35,7 +36,9 @@ import (
 func g2Record(t *testing.T, edits map[string]func(string) string) (string, []byte) {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS(filepath.Join("testdata", "g2record"))); err != nil {
+	rec := filepath.Join("testdata", "g2record")
+	// Kamailio's config was the same at the start.
+	if err := errors.Join(os.CopyFS(dir, os.DirFS(rec)), os.CopyFS(filepath.Join(dir, "record", "g2-start"), os.DirFS(filepath.Join(rec, "record", "g2")))); err != nil {
 		t.Fatal(err)
 	}
 	for name, f := range edits {
@@ -95,9 +98,14 @@ func TestNoteG2(t *testing.T) {
 		{name: "a Pod copy with final newlines", edits: map[string]func(string) string{cfg: func(s string) string { return s + "\n\n" }}},
 		{name: "kind's image ID", edits: map[string]func(string) string{"pods.json": replace(labID, `"imageID": "`+config+`"`)}},
 		{name: "a changed line", edits: map[string]func(string) string{cfg: replace(`t_reply("403", "Forbidden")`, `t_reply("403", "Refused")`)},
-			want: "the Kamailio Pod's g2.cfg has SHA-256 "},
+			want: " at the end, the stage's "},
+		{name: "another g2.cfg at the start", edits: map[string]func(string) string{"record/g2-start/kamailio/g2.cfg": replace("use_dns_failover=0", "use_dns_failover=1")},
+			want: " at the start, the stage's "},
+		{name: "no read at the start", edits: map[string]func(string) string{"record/g2-start/kamailio/g2.cfg": nil}, want: "g2-start/kamailio/g2.cfg: no such file"},
+		{name: "refused by kamailio -c", edits: map[string]func(string) string{"record/g2/logs/kamailio-check.log": replace("config file ok", "bad config file")},
+			want: "at the end: core.use_dns_failover: logs/kamailio-check.log has no \"config file ok\""},
 		// A stage from before g2.cfg logged its 403 replies.
-		{name: "no G2-FORBIDDEN line", edits: map[string]func(string) string{cfg: replace(forbidden, ""),
+		{name: "no G2-FORBIDDEN line", edits: map[string]func(string) string{cfg: replace(forbidden, ""), "record/g2-start/kamailio/g2.cfg": replace(forbidden, ""),
 			"record/g2/stage-g2.cfg.sha256": func(string) string { return "815903035b24a488322122d6db2a7b950d19965e1475250bfdf16d0d6d6ac991\n" }},
 			want: "the Kamailio Pod's g2.cfg logs no G2-FORBIDDEN line"},
 		{name: "no Kamailio Pod", edits: map[string]func(string) string{"pods.json": replace(`"app.kubernetes.io/name": "kamailio"`, `"app.kubernetes.io/name": "other"`)},
@@ -132,6 +140,16 @@ func TestNoteG2(t *testing.T) {
 			want := runjson.Kamailio{Image: config, CfgSHA256: "9b5568195d26ec9a3d98c17df123adbe97668981a671fec77e5f10935be0372b"}
 			if k := r.Kamailio; k == nil || k.Image != want.Image || k.CfgSHA256 != want.CfgSHA256 {
 				t.Errorf("kamailio = %+v, want %+v", k, want)
+			}
+			var got []string
+			for _, c := range r.Kamailio.CfgReads {
+				got = append(got, fmt.Sprintf("%s %s.%s=%s", c.At, c.Group, c.Name, c.Value))
+			}
+			if want := []string{"start core.use_dns_failover=0", "start tm.cancel_b_method=1", "end core.use_dns_failover=0", "end tm.cancel_b_method=1"}; !slices.Equal(got, want) {
+				t.Errorf("cfgReads = %q, want %q", got, want)
+			}
+			if m := r.Kamailio.Modparams; m["rtpengine.ping_interval"] != "0" || m["rtpengine.ping_mode"] != "0" {
+				t.Errorf("modparams = %v, want no pings", m)
 			}
 			wantG2 := runjson.G2{WitnessSource: "kamailio", UAListSHA256: "55510ba27f17c792016ef17727a5401bddaf5a9a2dee5911e01796fa3a1bf78a",
 				ExecutorImage: runjson.PodImage{Ref: "localhost/dra-voip/voip-kamailio-executor@" + executor, Digest: executor}}

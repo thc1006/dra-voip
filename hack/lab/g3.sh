@@ -40,7 +40,8 @@
 # cluster, the Pods, and each worker's containerd CDI module and
 # dra-voip-node log, read from the VM at the Node's address; a node
 # whose VM does not answer is listed in skipped.txt and not read. After
-# an install with g2 it also writes lib.sh's g2_record to OUT/record/g2.
+# an install with g2 it also writes lib.sh's g2_record to OUT/record/g2;
+# such an install writes Kamailio's config to OUT/record/g2-start.
 # preflight checks what a formal run needs of the host: STAGE matches
 # its SHA256SUMS, ~/dra-voip-remote/QUIET exists and no remote gate job
 # runs. Exit status 0, 2 for usage, 1 otherwise.
@@ -112,6 +113,8 @@ install() {
     g2_manifests
     g2_chart "$node" ${hold:+--set relay.startDeadlineSeconds=0} ${hash_table_tout:+--set kamailio.hashTableTout=$hash_table_tout}
     g2_kamailio
+    # record reads it again at the end.
+    g2_config "$out/record/g2-start"
     g2_blocks
     [[ " $* " != *" relays "* ]] || g2_relays
     return

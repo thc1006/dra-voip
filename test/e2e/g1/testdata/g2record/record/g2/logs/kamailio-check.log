@@ -1,0 +1,6 @@
+Listening on 
+             udp: 10.77.0.10 [10.77.0.10]:5060
+Aliases: 
+
+ 0(14) INFO: <core> [core/sctp_core.c:74]: sctp_core_check_support(): SCTP API not enabled - if you want to use it, load sctp module
+config file ok, exiting...
