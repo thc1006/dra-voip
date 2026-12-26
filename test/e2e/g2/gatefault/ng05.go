@@ -45,6 +45,8 @@ type Killed struct {
 	Hold        []HoldEvent
 	Journal     []journal.Record
 	Started     int
+	// Cut is why R's log is not whole.
+	Cut error
 	Kept
 }
 
@@ -140,7 +142,8 @@ func noStale(kind string, k Killed) g1.Observation {
 }
 
 // NG05Ended judges ng05-ended: the gate journaled no reply for X, and R
-// started RTPengine once. A log without the start cannot show a second.
+// started RTPengine once. A log without the start, or that was not read
+// whole, cannot show a second.
 func NG05Ended(k Killed) g1.Observation {
 	var fails, voids []string
 	if slices.ContainsFunc(k.Journal, func(r journal.Record) bool { return r.Kind == journal.Reply && r.CallID == k.Call }) {
@@ -151,6 +154,8 @@ func NG05Ended(k Killed) g1.Observation {
 		voids = append(voids, "R's log has no rtpengine started line")
 	case k.Started > 1:
 		fails = append(fails, fmt.Sprintf("R's log has %d rtpengine started lines, want 1", k.Started))
+	case k.Cut != nil:
+		voids = append(voids, "relay-R.log: "+k.Cut.Error())
 	}
 	return g1.NewObservation("ng05-ended", fails, voids)
 }
@@ -196,7 +201,7 @@ func readKilled(dir, point string) (Killed, error) {
 	if err != nil {
 		return Killed{}, err
 	}
-	k.Started = strings.Count(string(relayLog), `msg="rtpengine started"`)
+	k.Started, k.Cut = strings.Count(string(relayLog), `msg="rtpengine started"`), g1.LogCut(relayLog)
 	if k.Kept, err = readKept(dir); err != nil {
 		return Killed{}, err
 	}
