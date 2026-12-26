@@ -26,9 +26,13 @@ import (
 	"time"
 )
 
-// flushWait and a BYE's Timer F, 32 s, are less than the 40 s that a
-// stopped UA has to exit.
-const flushWait = 5 * time.Second
+const (
+	// queueLines is more than a minute of a UA's packets one way.
+	queueLines = 4096
+	// flushWait and a BYE's Timer F, 32 s, are less than the 40 s that a
+	// stopped UA has to exit.
+	flushWait = 5 * time.Second
+)
 
 // A logQueue writes a log's lines in a goroutine of its own, so that a
 // slow write delays no packet. Where the log lacks lines, it gets one that

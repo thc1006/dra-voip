@@ -30,7 +30,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/playfile"
@@ -102,21 +101,6 @@ type runner struct {
 	done    bool
 }
 
-// A logFile keeps its first write error, which the UA's loggers drop.
-type logFile struct {
-	*os.File
-	once sync.Once
-	err  error
-}
-
-func (f *logFile) Write(b []byte) (int, error) {
-	n, err := f.File.Write(b)
-	if err != nil {
-		f.once.Do(func() { f.err = err })
-	}
-	return n, err
-}
-
 // run runs c on the sockets sip and rtp until its call ends. When ctx ends
 // or a step fails, a BYE ends the call, or a CANCEL once our first INVITE
 // has a provisional response; with none, Timer B ends the INVITE. A first
@@ -125,24 +109,20 @@ func (f *logFile) Write(b []byte) (int, error) {
 // writes sip.log, rtp-out.tsv, rtp-in.tsv, recv.wav and steps.jsonl into
 // out, and fails when a step or a write did.
 func (c Call) run(ctx context.Context, sip, rtp *net.UDPConn, out string) (err error) {
-	var files []*logFile
-	defer func() {
-		for _, f := range files {
-			err = errors.Join(err, f.err, f.Close())
-		}
-	}()
+	logs := map[string]*logQueue{}
+	defer func() { err = errors.Join(err, closeLogs(logs)) }()
 	for _, name := range []string{"sip.log", "rtp-out.tsv", "rtp-in.tsv", "steps.jsonl"} {
 		f, err := os.Create(filepath.Join(out, name))
 		if err != nil {
 			return err
 		}
-		files = append(files, &logFile{File: f})
+		logs[name] = newLogQueue(f, queueLines)
 	}
-	r := &runner{Call: c, ua: UA{sip, files[0]}, self: sip.LocalAddr().(*net.UDPAddr).AddrPort(),
-		proxy: net.UDPAddrFromAddrPort(c.Proxy), steps: json.NewEncoder(files[3]), arm: len(c.Steps) > 0}
+	r := &runner{Call: c, ua: UA{sip, logs["sip.log"]}, self: sip.LocalAddr().(*net.UDPAddr).AddrPort(),
+		proxy: net.UDPAddrFromAddrPort(c.Proxy), steps: json.NewEncoder(logs["steps.jsonl"]), arm: len(c.Steps) > 0}
 	r.t1 = cmp.Or(r.t1, t1)
 	r.sdp = sdpSession{ip: r.self.Addr().String(), id: strconv.FormatInt(time.Now().Unix(), 10)}
-	r.media = newMedia(rtp, c.Play, files[1], files[2])
+	r.media = newMedia(rtp, c.Play, logs["rtp-out.tsv"], logs["rtp-in.tsv"])
 	r.loop(ctx)
 	pcm, err := r.media.close()
 	if err == nil {
