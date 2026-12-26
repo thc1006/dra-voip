@@ -257,6 +257,8 @@ evidence
 rc=0
 judge=(judge)
 [[ -z $stopped ]] || judge=(judge -stopped)
+# In X01's variant second ua-d answers the forked call; ua-b only rings.
+[[ " ${G0RUN_VARIANT:-} " != *" -case X01 "* || " ${G0RUN_VARIANT:-} " != *" -variant second "* ]] || judge=(judge -callee ua-d)
 "$stage/bin/path" "${judge[@]}" "$out" >"$out/verdict.txt" || rc=$?
 jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg relay "$p" --arg uid "$uid" \
   --arg g2cfg "$(g2cfg_sha256 "$stage/chart/files/g2.cfg")" --arg verdict "$(head -1 "$out/verdict.txt")" \

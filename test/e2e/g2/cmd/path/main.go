@@ -20,7 +20,8 @@ limitations under the License.
 // places the case's call, or call A or B of the active-drain case, and
 // leaves it in DIR, and judge judges the run in DIR, of the path case,
 // with -stopped of the path case whose relay the run stopped in the call
-// (M20's stop-relay), or with -drain of the active-drain case, and exits 1
+// (M20's stop-relay), with -callee of the path case whose call UA answered
+// in ua-b's place, or with -drain of the active-drain case, and exits 1
 // unless it passes. lab-ualist and lab-call do the same in the lab, where
 // SSH is the build's ssh directory.
 // judge -formal judges DIR/call, a formal G0b-format run, by the oracle
@@ -36,7 +37,7 @@ limitations under the License.
 //	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
 //	path lab-ualist
 //	path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
-//	path judge [-drain|-stopped|-formal] DIR
+//	path judge [-drain|-stopped|-formal|-callee UA] DIR
 package main
 
 import (
@@ -68,7 +69,7 @@ const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAS
        path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
        path lab-ualist
        path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
-       path judge [-drain|-stopped|-formal] DIR`
+       path judge [-drain|-stopped|-formal|-callee UA] DIR`
 
 var calls = map[string]g0a.Call{"path": g2.PathCall, "active": g2.ActiveCall, "new": g2.NewCall}
 
@@ -83,9 +84,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 3 && args[0] == "judge" && args[1] == "-formal" {
 		return judgeFormal(args[2], stdout, stderr)
 	}
-	if len(args) == 2 && args[0] == "judge" || len(args) == 3 && args[0] == "judge" && (args[1] == "-drain" || args[1] == "-stopped") {
+	if len(args) == 2 && args[0] == "judge" || len(args) == 3 && args[0] == "judge" && (args[1] == "-drain" || args[1] == "-stopped") ||
+		len(args) == 4 && args[0] == "judge" && args[1] == "-callee" {
 		name, judge := "path", g2.Path
 		switch {
+		case len(args) == 4:
+			judge = func(dir string) error { return g2.Answered(dir, args[2]) }
 		case len(args) == 3 && args[1] == "-drain":
 			name, judge = "active-drain", g2.ActiveDrain
 		case len(args) == 3:

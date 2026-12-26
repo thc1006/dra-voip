@@ -49,6 +49,14 @@ func Stopped(dir string) error {
 	return failed(StoppedChecks(dir))
 }
 
+// Answered judges, as Path does, a run of the path case whose call callee
+// answered in ua-b's place, as ua-d does when Kamailio forks X01's call.
+func Answered(dir, callee string) error {
+	c := PathCall
+	c.Callee = callee
+	return failed(checks(dir, c, false))
+}
+
 func failed(checks []Check, err error) error {
 	if err != nil {
 		return err
@@ -69,17 +77,17 @@ type Check struct {
 // Checks are Path's checks of dir, by name: drawn, in-block-ua-a,
 // in-block-ua-b, offered, heard and drained. The error is the setup's.
 func Checks(dir string) ([]Check, error) {
-	return checks(dir, false)
+	return checks(dir, PathCall, false)
 }
 
 // StoppedChecks are Stopped's checks of dir: drawn, in-block-ua-a,
 // in-block-ua-b, offered without the seal, which only a drain writes, and
 // quarantined in place of drained. Heard does not hold after the stop.
 func StoppedChecks(dir string) ([]Check, error) {
-	return checks(dir, true)
+	return checks(dir, PathCall, true)
 }
 
-func checks(dir string, stopped bool) ([]Check, error) {
+func checks(dir string, c g0a.Call, stopped bool) ([]Check, error) {
 	var eos v1alpha1.EndpointOwnershipList
 	var re v1alpha1.RelayEpoch
 	var bqs v1alpha1.BlockQuarantineList
@@ -91,12 +99,12 @@ func checks(dir string, stopped bool) ([]Check, error) {
 	block, err := BlockOf(eos.Items, re)
 	record, rerr := NodeRecord(filepath.Join(dir, "summary", "node-"+re.Spec.Node+"-events.jsonl"))
 	records, jerr := journal.Records(filepath.Join(dir, "ng.journal"))
-	caller, aerr := os.ReadFile(filepath.Join(dir, "call", PathCall.Caller, "out/pjsua.log"))
-	callee, berr := os.ReadFile(filepath.Join(dir, "call", PathCall.Callee, "out/pjsua.log"))
+	caller, aerr := os.ReadFile(filepath.Join(dir, "call", c.Caller, "out/pjsua.log"))
+	callee, berr := os.ReadFile(filepath.Join(dir, "call", c.Callee, "out/pjsua.log"))
 	if err := errors.Join(err, rerr, jerr, aerr, berr); err != nil {
 		return nil, fmt.Errorf("setup: %w", err)
 	}
-	inA, inB, off := "in-block-"+PathCall.Caller, "in-block-"+PathCall.Callee, "offered"
+	inA, inB, off := "in-block-"+c.Caller, "in-block-"+c.Callee, "offered"
 	checks := []Check{{"drawn", Drawn(eos.Items)}}
 	if sides, err := ReadSides(bytes.NewReader(caller), bytes.NewReader(callee)); err != nil {
 		checks = append(checks, Check{inA, err}, Check{inB, err}, Check{off, err})
@@ -105,14 +113,14 @@ func checks(dir string, stopped bool) ([]Check, error) {
 		if stopped {
 			o = OfferedUnsealed(records, sides.CallID)
 		}
-		checks = append(checks, Check{inA, InBlock(PathCall.Caller, sides.Caller, block)}, Check{inB, InBlock(PathCall.Callee, sides.Callee, block)},
+		checks = append(checks, Check{inA, InBlock(c.Caller, sides.Caller, block)}, Check{inB, InBlock(c.Callee, sides.Callee, block)},
 			Check{off, o})
 	}
 	if stopped {
 		return append(checks, Check{"quarantined", Quarantined(re, bqs.Items)}), nil
 	}
 	// Heard takes only the UAs' tones from the topology.
-	return append(checks, Check{"heard", Heard(filepath.Join(dir, "call"), topology.G0a(), PathCall)}, Check{"drained", Drained(re, record, bqs.Items)}), nil
+	return append(checks, Check{"heard", Heard(filepath.Join(dir, "call"), topology.G0a(), c)}, Check{"drained", Drained(re, record, bqs.Items)}), nil
 }
 
 // ReadJSON decodes dir's file name into v.

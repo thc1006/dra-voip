@@ -115,6 +115,7 @@ func (r run) write(t *testing.T) string {
 		}
 		u, err := topology.G0a().UA(of)
 		must(err)
+		must(os.MkdirAll(filepath.Join(dir, "call", ua, "out"), 0o755))
 		must(wav.Write(filepath.Join(dir, "call", ua, "out/rec.wav"), 8000, tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude, 0, 8000, int(r.recorded.Seconds())*8000)))
 	}
 	for relay, rs := range r.others {
@@ -180,6 +181,25 @@ func TestPath(t *testing.T) {
 				t.Errorf("Path() = %v: a setup error where none is wanted, or the reverse", err)
 			}
 		})
+	}
+}
+
+// A forked call that ua-d answered, while ua-b only rang, passes on ua-d.
+func TestAnswered(t *testing.T) {
+	r := passing()
+	r.heard = map[string]string{"ua-a": "ua-d", "ua-d": "ua-a"}
+	dir := r.write(t)
+	// Only ua-d's log has the call.
+	for ua, log := range map[string]string{"ua-b": "", "ua-d": r.callee} {
+		if err := os.WriteFile(filepath.Join(dir, "call", ua, "out/pjsua.log"), []byte(log), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Answered(dir, "ua-d"); err != nil {
+		t.Errorf("Answered(ua-d) = %v, want nil", err)
+	}
+	if err := Path(dir); err == nil || !strings.Contains(err.Error(), "ua-a does not hear ua-b") {
+		t.Errorf("Path() = %v, want ua-a not to hear ua-b", err)
 	}
 }
 
