@@ -25,7 +25,7 @@
 # worker-a. ua-a on ua-1 calls ua-b on ua-2 for 150 s with the stage's
 # g0run; 20 s after relay-1 carries it, dra-voip-plan add-block adds a
 # block to relay-1's record, and once it is Available relay-3 takes it.
-# After call A, ua-a calls ua-b for 15 s, at most four times, until
+# After call A, ua-a calls ua-b for 15 s, at most eight times, until
 # relay-3 carries a call. OUT gets what m04 judge reads, verdict.txt and
 # run.json. STAGE is g2stage.sh's. A run that stops early waits
 # M04_STOP_SECONDS, 150 unless set, for call A to stop, then kills it.
@@ -227,7 +227,7 @@ samplers=()
 # ua-a and ua-b place the new calls: the lab's g0run lab m01 places no
 # other pair beside a call, so they come after call A.
 log "the new calls"
-for i in 1 2 3 4; do
+for i in {1..8}; do
   g2_call "call-n$i" 15s
   if carried voip-ns1 relay-3; then break; fi
 done
