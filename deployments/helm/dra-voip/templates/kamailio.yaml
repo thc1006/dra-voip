@@ -16,6 +16,9 @@
 {{- if not (regexMatch "^(0|[1-9][0-9]*)?$" $tout) }}
 {{- fail (printf "kamailio.hashTableTout must be a number of seconds, not %q" $tout) }}
 {{- end }}
+{{- range $k := list "strictSource" "rollback" "codecChange" "fork" "natAlias" "srtp" "updateRefresh" }}
+{{- include "dra-voip.checkBool" (list (print "kamailio." $k) (index $.Values.kamailio $k)) }}
+{{- end }}
 {{- end }}
 {{- with include "dra-voip.metricsPort" (list . "kamailio") }}
 {{- if eq . (include "dra-voip.metricsPort" (list $ "node")) }}

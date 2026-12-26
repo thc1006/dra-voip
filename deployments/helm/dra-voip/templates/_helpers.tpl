@@ -26,16 +26,25 @@
 {{- end -}}
 
 {{/*
+Fails unless a switch is a boolean or has no value: include
+"dra-voip.checkBool" (list "kamailio.srtp" $v). An upgrade with
+--reuse-values from a chart without the switch leaves it no value.
+*/}}
+{{- define "dra-voip.checkBool" -}}
+{{- $v := index . 1 -}}
+{{- if not (or (kindIs "bool" $v) (kindIs "invalid" $v)) -}}
+{{- fail (printf "%s must be true or false, not the %s %q" (index . 0) (kindOf $v) (toString $v)) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 The relays' protocol: relay.protocol, 1 or 2, which relay.image needs; 2
 needs Kamailio's witness and no demo media. Without relay.image
 voip-controller creates no relays, and relay.protocol stays empty.
 */}}
 {{- define "dra-voip.relayProtocol" -}}
 {{- $p := ternary "" (toString .Values.relay.protocol) (kindIs "invalid" .Values.relay.protocol) -}}
-{{- $demo := .Values.relay.demoMedia -}}
-{{- if not (or (kindIs "bool" $demo) (kindIs "invalid" $demo)) -}}
-{{- fail (printf "relay.demoMedia must be true or false, not the %s %q" (kindOf $demo) (toString $demo)) -}}
-{{- end -}}
+{{- include "dra-voip.checkBool" (list "relay.demoMedia" .Values.relay.demoMedia) -}}
 {{- if not .Values.relay.image -}}
 {{- if $p -}}
 {{- fail (printf "relay.protocol %s needs relay.image: without it voip-controller creates no relays" $p) -}}
@@ -156,9 +165,8 @@ literal whose values have two types.
 {{- fail (printf "relayContainers: image must be NAME@sha256:<64 hex>, not %q" (toString .image)) -}}
 {{- else if not .command -}}
 {{- fail (printf "relayContainers: %s has no command" .image) -}}
-{{- else if not (or (kindIs "bool" .init) (kindIs "invalid" .init)) -}}
-{{- fail (printf "relayContainers: init of %s must be true or false, not the %s %q" .image (kindOf .init) (toString .init)) -}}
 {{- end -}}
+{{- include "dra-voip.checkBool" (list (print "relayContainers: init of " .image) .init) -}}
 {{- $init := list -}}
 {{- if .init -}}
 {{- $init = list "init" -}}
