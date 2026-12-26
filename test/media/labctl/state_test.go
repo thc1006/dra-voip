@@ -430,7 +430,7 @@ func TestWriteFile(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "state.json")
 	for _, data := range []string{"one\n", "two\n"} {
-		if err := writeFile(p, []byte(data)); err != nil {
+		if err := WriteFile(p, []byte(data)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -441,7 +441,7 @@ func TestWriteFile(t *testing.T) {
 		t.Errorf("state.json holds %q %v, want two", b, err)
 	}
 	failWrites(t, "state.json")
-	if err := writeFile(p, []byte("three\n")); !errors.Is(err, syscall.ENOSPC) {
+	if err := WriteFile(p, []byte("three\n")); !errors.Is(err, syscall.ENOSPC) {
 		t.Errorf("a write that stops halfway: %v, want ENOSPC", err)
 	}
 	if b, err := os.ReadFile(p); err != nil || string(b) != "two\n" {
@@ -455,10 +455,10 @@ func TestWriteFile(t *testing.T) {
 func TestCreateFile(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "pending")
-	if err := createFile(p, []byte("a\n")); err != nil {
+	if err := CreateFile(p, []byte("a\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := createFile(p, []byte("b\n")); !errors.Is(err, os.ErrExist) {
+	if err := CreateFile(p, []byte("b\n")); !errors.Is(err, os.ErrExist) {
 		t.Errorf("a second create: %v, want ErrExist", err)
 	}
 	if b, err := os.ReadFile(p); err != nil || string(b) != "a\n" {

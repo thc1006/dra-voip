@@ -244,7 +244,7 @@ func (t *teardown) saveSerialLogs(ctx context.Context) error {
 			err = os.MkdirAll(dir, 0o700)
 		}
 		if err == nil {
-			err = writeFile(filepath.Join(dir, name), out)
+			err = WriteFile(filepath.Join(dir, name), out)
 		}
 		if err != nil {
 			return fmt.Errorf("saving the serial log of %s: %w", vm, err)

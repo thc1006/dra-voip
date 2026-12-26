@@ -171,7 +171,7 @@ func startJob(state string, argv []string) (string, error) {
 	cmd := exec.Command(self[0], append(self[1:], "job", "supervise", "-state", state, id)...)
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := writeFile(filepath.Join(dir, "job.json"), mustJSON(rec)); err != nil {
+	if err := WriteFile(filepath.Join(dir, "job.json"), mustJSON(rec)); err != nil {
 		return "", err
 	}
 	if err := cmd.Start(); err != nil {
@@ -182,7 +182,7 @@ func startJob(state string, argv []string) (string, error) {
 		return "", err
 	}
 	_ = cmd.Process.Release()
-	return id, writeFile(filepath.Join(dir, "job.json"), mustJSON(rec))
+	return id, WriteFile(filepath.Join(dir, "job.json"), mustJSON(rec))
 }
 
 func mustJSON(v any) []byte {
@@ -238,7 +238,7 @@ func supervise(state, id string, stderr io.Writer) int {
 	}
 	close(stop)
 	done.Canceled, done.Ended = canceled.Load(), time.Now().UTC()
-	if err := writeFile(filepath.Join(dir, "done.json"), mustJSON(done)); err != nil {
+	if err := WriteFile(filepath.Join(dir, "done.json"), mustJSON(done)); err != nil {
 		_, _ = fmt.Fprintf(stderr, "labctl job: %v\n", err)
 		return 1
 	}

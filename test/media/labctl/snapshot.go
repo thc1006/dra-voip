@@ -123,7 +123,7 @@ func writeProgress(stateDir string, p *SnapshotProgress) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(filepath.Join(buildDir(stateDir, p.BuildID), progressFile(p.Op)), append(b, '\n'))
+	return WriteFile(filepath.Join(buildDir(stateDir, p.BuildID), progressFile(p.Op)), append(b, '\n'))
 }
 
 // SnapshotStatus is what g0run needs of build's snapshots: whether the
@@ -531,7 +531,7 @@ func saveSerial(ctx context.Context, e Env, buildID, vm, sub string) error {
 func keepNew(path string, data []byte) error {
 	p := path
 	for n := 1; ; n++ {
-		err := createFile(p, data)
+		err := CreateFile(p, data)
 		if !errors.Is(err, fs.ErrExist) {
 			return err
 		}
@@ -557,7 +557,7 @@ func keepSnapshot(ctx context.Context, e Env, p *SnapshotProgress, vm string) er
 		err = os.MkdirAll(dir, 0o700)
 	}
 	if err == nil {
-		err = writeFile(filepath.Join(dir, vm+".xml"), out)
+		err = WriteFile(filepath.Join(dir, vm+".xml"), out)
 	}
 	return err
 }
