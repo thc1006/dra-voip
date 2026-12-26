@@ -471,7 +471,9 @@ jobs:
     # hosted runner, so 20 minutes would end the job first.
     timeout-minutes: 30
     permissions:
+      actions: read
       contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -555,11 +557,20 @@ jobs:
             sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
             sudo modprobe -a "${mods[@]}"
           fi
+      # This job may wait for hours, and its layer may be below the top of a
+      # stack by then. The top's run tests its changes too, so it stops here.
+      - name: Check whether this run still has to test
+        id: superseded
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: hack/ci-superseded.sh unit | tee -a "$GITHUB_OUTPUT"
       # The runner's kernel changes, so every run records the node's startup
       # probes as the tests run them: SO_PEERPIDFD, without which the node
       # does not register, and whether a pidfd gives its process's network
       # namespace through PIDFD_GET_NET_NAMESPACE (ioctl) or /proc (proc).
       - name: Probe pidfd support
+        if: steps.superseded.outputs.superseded != 'true'
         run: |
           rc=0
           out=$(go test -race -count=1 -v -run '^(TestNoPeerPidfdRefusesRegistration|TestNetNSModeBothPaths)$' ./internal/proc/ 2>&1) || rc=$?
@@ -583,7 +594,7 @@ jobs:
           } | tee _output/pidfd-probe.md >>"$GITHUB_STEP_SUMMARY"
           ((rc == 0)) && [[ $peer == yes && -n $mode ]]
       - name: Upload the pidfd probe
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.superseded.outputs.superseded != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pidfd-probe-${{ github.run_id }}-${{ github.run_attempt }}
@@ -594,6 +605,7 @@ jobs:
       # under unshare --user --pid, in the host network namespace. It must run
       # on this runner and pass, so a name that matches no test fails too.
       - name: Check an allowed caller
+        if: steps.superseded.outputs.superseded != 'true'
         run: |
           rc=0
           out=$(go test -race -count=1 -v -run '^TestCheckCallerAllowsPrivatePIDNamespace$' ./internal/proc/ 2>&1) || rc=$?
@@ -604,6 +616,7 @@ jobs:
       # verify also needs python3 and openssl; the same check as in the
       # verify job, so a missing tool fails here first with its name.
       - name: Check the tools the fetch scripts use
+        if: steps.superseded.outputs.superseded != 'true'
         run: |
           for t in python3 openssl timeout dpkg-deb tar sha256sum; do
             command -v "$t" || { echo "::error::$t is not on PATH"; exit 1; }
@@ -613,14 +626,17 @@ jobs:
       # without them. A stalled download fails its step instead of the job
       # running into its timeout.
       - name: Fetch kube-apiserver and etcd
+        if: steps.superseded.outputs.superseded != 'true'
         timeout-minutes: 5
         run: hack/fetch-control-plane.sh
       - name: Fetch Helm
+        if: steps.superseded.outputs.superseded != 'true'
         timeout-minutes: 5
         run: hack/fetch-helm.sh
       # TestCloudInitSchema runs with the cloud-init this step fetches; with
       # CI=true it fails without one.
       - name: Fetch cloud-init
+        if: steps.superseded.outputs.superseded != 'true'
         timeout-minutes: 5
         run: |
           ci=$(hack/fetch-cloud-init.sh)
@@ -628,6 +644,7 @@ jobs:
       # What a failure of the cloud-init tests depends on, then the tests by
       # name: each must pass, not skip.
       - name: Check cloud-init on this runner
+        if: steps.superseded.outputs.superseded != 'true'
         timeout-minutes: 5
         run: |
           . /etc/os-release
@@ -646,6 +663,7 @@ jobs:
       # run's page. Names are printed only in Go's forms: the log holds the
       # tests' output.
       - name: Run make test
+        if: steps.superseded.outputs.superseded != 'true'
         run: |
           rc=0
           make test 2>&1 | tee "$RUNNER_TEMP/unit.log" || rc=$?
