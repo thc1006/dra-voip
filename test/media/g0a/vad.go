@@ -42,9 +42,9 @@ func runVAD(ctx context.Context, d deps, t topology.Topology, dir, runID string,
 	return runSession(ctx, d, t, dir, runID, c)
 }
 
-// writeTalk rewrites the play files of c's UAs in run directory dir: the
+// WriteTalk rewrites the play files of c's UAs in run directory dir: the
 // tone for talk, then digital silence.
-func writeTalk(dir string, t topology.Topology, c Call, seed uint64, talk time.Duration) error {
+func WriteTalk(dir string, t topology.Topology, c Call, seed uint64, talk time.Duration) error {
 	for _, ua := range []string{c.Caller, c.Callee} {
 		s, err := PlaySpec(t, ua, c, seed, DefaultTone)
 		if err != nil {
