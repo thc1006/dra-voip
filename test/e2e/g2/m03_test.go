@@ -92,6 +92,13 @@ func TestM03Rows(t *testing.T) {
 		{"scans hold", func(*Shared) {}, SharedScans, "holds"},
 		{"rtpengine restarted", func(s *Shared) { s.Relays[0].After[1].Ticks++ }, SharedScans, "fail"},
 		{"no voip-relay", func(s *Shared) { s.Relays[0].After = s.Relays[0].After[1:2] }, SharedScans, "fail"},
+		{"an rtpengine of neither relay", func(s *Shared) {
+			addSocket(s, "offers", `udp UNCONN 0 0 0.0.0.0:2223 0.0.0.0:* users:(("rtpengine",pid=99,fd=5))`)
+		}, SharedScans, "fail"},
+		{"an rtpengine of neither relay, a listing cut", func(s *Shared) {
+			s.Relays[0].Unlisted = []string{"procs-relay-1-after.txt was cut"}
+			addSocket(s, "offers", `udp UNCONN 0 0 0.0.0.0:2223 0.0.0.0:* users:(("rtpengine",pid=99,fd=5))`)
+		}, SharedScans, "void"},
 		{"ss failed", func(s *Shared) { s.Scans["idle"] = Scan{Sockets: s.Scans["idle"].Sockets, RC: 1} }, SharedScans, "void"},
 		{"scan missing", func(s *Shared) { delete(s.Scans, "offers") }, SharedScans, "void"},
 		{"media over tcp", func(s *Shared) { s.Scans["offers"].Sockets[5].Netid = "tcp" }, SharedScans, "fail"},
@@ -175,8 +182,15 @@ func TestM03Sockets(t *testing.T) {
 		}, SharedConfig, "holds"},
 		{"second port-max", func(s *Shared) { s.Relays[0].Argv = append(s.Relays[0].Argv, "--port-max=40000") }, SharedConfig, "fail"},
 		{"short ng listener", func(s *Shared) { s.Relays[1].Argv = append(s.Relays[1].Argv, "-n", "127.0.0.1:2223") }, SharedConfig, "fail"},
+		{"a second rtpengine before the scans", func(s *Shared) {
+			s.Relays[0].Before = append(s.Relays[0].Before, Process{PID: 13, Ticks: 6, Comm: "rtpengine"})
+		}, SharedConfig, "fail"},
 		{"disjoint holds", func(*Shared) {}, sockets("m03-disjoint"), "holds"},
 		{"listeners hold", func(*Shared) {}, sockets("m03-listeners"), "holds"},
+		{"a process gone by the second listing", func(s *Shared) {
+			s.Relays[0].Before = append(s.Relays[0].Before, Process{PID: 14, Ticks: 6, Comm: "voip-relay"})
+			addSocket(s, "idle", `udp UNCONN 0 0 10.77.0.31:30009 0.0.0.0:* users:(("voip-relay",pid=14,fd=3))`)
+		}, sockets("m03-disjoint"), "fail"},
 		{"one socket for both", func(s *Shared) {
 			addSocket(s, "offers", `udp UNCONN 0 0 10.77.0.31:30001 0.0.0.0:* users:(("rtpengine",pid=11,fd=21),("rtpengine",pid=21,fd=21))`)
 		}, sockets("m03-disjoint"), "fail"},
@@ -374,6 +388,28 @@ func TestM03CutFiles(t *testing.T) {
 			if (o.Result == "void") != (o.Kind == "m03-scan") || o.Result == "fail" {
 				t.Errorf("%s: %s is %s, want only m03-scan void: %v", tc.name, o.Kind, o.Result, o.Reasons)
 			}
+		}
+	}
+}
+
+// A second rtpengine that relay-1 starts after its offer, listed only
+// after the scans, fails the run with its sockets.
+func TestM03SecondRTPengine(t *testing.T) {
+	s := sharedRun()
+	s.Relays[0].After = append(s.Relays[0].After, Process{PID: 13, Ticks: 12, Comm: "rtpengine"})
+	addSocket(&s, "offers", `udp UNCONN 0 0 10.77.0.31:30009 0.0.0.0:* users:(("rtpengine",pid=13,fd=5))`)
+	addSocket(&s, "offers", `udp UNCONN 0 0 0.0.0.0:2223 0.0.0.0:* users:(("rtpengine",pid=13,fd=6))`)
+	obs, err := M03(sharedDir(t, s, "", "ok"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range obs {
+		want := "holds"
+		if slices.Contains([]string{"m03-config", "m03-disjoint", "m03-listeners"}, o.Kind) {
+			want = "fail"
+		}
+		if string(o.Result) != want {
+			t.Errorf("%s is %s, want %s: %v", o.Kind, o.Result, want, o.Reasons)
 		}
 	}
 }
