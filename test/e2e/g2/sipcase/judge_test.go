@@ -27,6 +27,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
@@ -104,27 +105,27 @@ func TestReadRun(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "ua-b", "out", "exit-status"), []byte("1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r, err := readRun(dir, approved, "g0b")
+	r, err := sip.ReadRun(dir, approved, "g0b")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(r.Bridge) == 0 || r.BridgeStats.Frames != 4089 || r.BridgeStderr != tcpdumpStderr {
-		t.Errorf("readRun() bridge %d datagrams, stats %+v, stderr %q", len(r.Bridge), r.BridgeStats, r.BridgeStderr)
+		t.Errorf("ReadRun() bridge %d datagrams, stats %+v, stderr %q", len(r.Bridge), r.BridgeStats, r.BridgeStderr)
 	}
 	if len(r.OnRelay) == 0 || len(r.OnRelay) == len(r.Bridge) {
-		t.Errorf("readRun() relay.pcap %d datagrams, bridge.pcap %d", len(r.OnRelay), len(r.Bridge))
+		t.Errorf("ReadRun() relay.pcap %d datagrams, bridge.pcap %d", len(r.OnRelay), len(r.Bridge))
 	}
 	if len(r.Epochs) != 1 || r.Topology.Kamailio.IP != topology.G0b().Kamailio.IP || r.Batch.Name != "g0b" {
-		t.Errorf("readRun() epochs %v, Kamailio %v, batch %s", r.Epochs, r.Topology.Kamailio, r.Batch.Name)
+		t.Errorf("ReadRun() epochs %v, Kamailio %v, batch %s", r.Epochs, r.Topology.Kamailio, r.Batch.Name)
 	}
 	if got := r.Journals["relay-1"]; len(got) != 1 || got[0].ID != "r1" || len(r.Journals) != 1 {
-		t.Errorf("readRun() journals %v, want relay-1's record r1 and none of relay-2", r.Journals)
+		t.Errorf("ReadRun() journals %v, want relay-1's record r1 and none of relay-2", r.Journals)
 	}
 	if r.A.Name != "ua-a" || r.B.Name != "ua-b" || r.A.Play.Freq != 643 || r.B.Play.Freq != 1031 || len(r.A.SIP) == 0 || len(r.B.In) == 0 || len(r.A.WAV) != 800 {
-		t.Errorf("readRun() UAs %s playing %+v, %s playing %+v", r.A.Name, r.A.Play, r.B.Name, r.B.Play)
+		t.Errorf("ReadRun() UAs %s playing %+v, %s playing %+v", r.A.Name, r.A.Play, r.B.Name, r.B.Play)
 	}
 	if r.A.Exit != "0" || r.B.Exit != "1" {
-		t.Errorf("readRun() exit statuses %q and %q, want 0 and 1", r.A.Exit, r.B.Exit)
+		t.Errorf("ReadRun() exit statuses %q and %q, want 0 and 1", r.A.Exit, r.B.Exit)
 	}
 
 }
@@ -161,7 +162,7 @@ func TestReadRunUnread(t *testing.T) {
 				t.Fatal(err)
 			}
 			tsv, statusOrStats := strings.HasSuffix(name, ".tsv"), strings.HasSuffix(name, "exit-status") || strings.HasSuffix(name, ".stderr")
-			r, err := readRun(dir, approved, "g0b")
+			r, err := sip.ReadRun(dir, approved, "g0b")
 			why, unread := r.Unread[name]
 			switch {
 			// These files may be empty, a relay may have no journal and a
@@ -169,10 +170,10 @@ func TestReadRunUnread(t *testing.T) {
 			// tcpdump left.
 			case state == "empty" && tsv, state != "broken" && (strings.HasSuffix(name, ".journal") || name == "capture/relay.pcap"), state == "broken" && statusOrStats:
 				if err != nil || len(r.Unread) > 0 {
-					t.Errorf("readRun() with %s %s: unread %q (%v), want none", name, state, r.Unread, err)
+					t.Errorf("ReadRun() with %s %s: unread %q (%v), want none", name, state, r.Unread, err)
 				}
 			case err != nil || !unread || len(r.Unread) != 1 || !tsv && !strings.Contains(why, want) || strings.Contains(why, dir):
-				t.Errorf("readRun() with %s %s: unread %q (%v), want only it, for %q and without the run's path", name, state, r.Unread, err, want)
+				t.Errorf("ReadRun() with %s %s: unread %q (%v), want only it, for %q and without the run's path", name, state, r.Unread, err, want)
 			}
 		}
 	}
@@ -191,10 +192,10 @@ func TestJudgeUnread(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, c.file), []byte(c.data), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		r, err := readRun(dir, approved, "g0b")
+		r, err := sip.ReadRun(dir, approved, "g0b")
 		why := r.Unread[c.file]
 		if err != nil || !strings.Contains(why, c.want) || strings.Contains(why, dir) {
-			t.Errorf("readRun() with %s: %s %q (%v); want %q and no path of the run", c.name, c.file, why, err, c.want)
+			t.Errorf("ReadRun() with %s: %s %q (%v); want %q and no path of the run", c.name, c.file, why, err, c.want)
 		}
 		var stdout strings.Builder
 		code := run(t.Context(), []string{"judge", "-oracle", approved, "-env", "g0b", "m13", dir}, &stdout, io.Discard)
@@ -209,8 +210,8 @@ func TestReadRunJournal(t *testing.T) {
 	if err := os.Truncate(filepath.Join(dir, "journals", "relay-1.journal"), 0); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := readRun(dir, approved, "g0b"); err != nil || len(r.Journals) > 0 {
-		t.Errorf("readRun() with an empty journal: journals %v (%v), want none", r.Journals, err)
+	if r, err := sip.ReadRun(dir, approved, "g0b"); err != nil || len(r.Journals) > 0 {
+		t.Errorf("ReadRun() with an empty journal: journals %v (%v), want none", r.Journals, err)
 	}
 
 	// One cut after a whole record reads without an error.
@@ -222,8 +223,8 @@ func TestReadRunJournal(t *testing.T) {
 	if rs, err := journal.Records(path); err != nil || len(rs) != 1 {
 		t.Fatalf("Records of the cut journal = %v (%v), want 1 record", rs, err)
 	}
-	if r, err := readRun(dir, approved, "g0b"); err != nil || r.Unread["journals/relay-1.journal"] != "cut short" || len(r.Journals) > 0 {
-		t.Errorf("readRun() with a cut journal: unread %q, journals %v (%v), want it cut short and none", r.Unread, r.Journals, err)
+	if r, err := sip.ReadRun(dir, approved, "g0b"); err != nil || r.Unread["journals/relay-1.journal"] != "cut short" || len(r.Journals) > 0 {
+		t.Errorf("ReadRun() with a cut journal: unread %q, journals %v (%v), want it cut short and none", r.Unread, r.Journals, err)
 	}
 }
 
