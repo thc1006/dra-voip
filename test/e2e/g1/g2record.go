@@ -105,38 +105,46 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 
 // guardLines counts g2.cfg's guard lines and 403 replies in the logs of
 // p's kamailio container in rec: its current one and, after a restart, the
-// one before. Both are absent when CountGuards refuses the logs, when a
-// log is gone after a second restart, or when kamailio-restarts.txt does
-// not show that the logs are p's and of different containers.
+// one before. Both are absent when kamailio-restarts.txt does not show that
+// the logs are p's, or when CountGuards refuses them. When the logs are not
+// of all p's containers, or may be of the same one, the counts are those of
+// the first log with a line to count, and absent without one.
 func guardLines(rec string, p corev1.Pod) (map[string]int64, *int64) {
 	// kamailio_restarts before the logs and after. A missing file reads as
 	// empty.
 	b, _ := os.ReadFile(filepath.Join(rec, "logs", "kamailio-restarts.txt"))
 	before, after, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
-	f := strings.Fields(before)
-	if before != after || len(f) != 4 || f[0] != string(p.UID) || f[2] == f[3] {
+	f, g := strings.Fields(before), strings.Fields(after)
+	if len(f) != 4 || f[0] != string(p.UID) || len(g) == 0 || g[0] != f[0] {
 		return nil, nil
 	}
 	restarts, err := strconv.Atoi(f[1])
-	// p is from before the first read, so its count is not greater.
-	if err != nil || restarts > 1 || slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
-		return s.Name == "kamailio" && int(s.RestartCount) > restarts
-	}) {
-		return nil, nil
+	names := []string{"kamailio.log"}
+	if restarts > 0 {
+		names = append(names, "kamailio-previous.log")
 	}
 	var logs [][]byte
-	for _, name := range []string{"kamailio.log", "kamailio-previous.log"}[:restarts+1] {
-		b, err := os.ReadFile(filepath.Join(rec, "logs", name))
-		if err != nil {
-			return nil, nil
-		}
+	for _, name := range names {
+		b, _ := os.ReadFile(filepath.Join(rec, "logs", name)) // a missing log is not whole either
 		logs = append(logs, b)
 	}
-	lines, forbidden, err := CountGuards(logs...)
-	if err != nil {
+	// p is from before the first read, so its count is not greater.
+	if err == nil && before == after && f[2] != f[3] && restarts <= 1 &&
+		!slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
+			return s.Name == "kamailio" && int(s.RestartCount) > restarts
+		}) {
+		if lines, forbidden, err := CountGuards(logs...); err == nil {
+			return lines, &forbidden
+		}
 		return nil, nil
 	}
-	return lines, &forbidden
+	for _, log := range logs {
+		// With nil, a log not read whole, only a log with a line to count passes.
+		if lines, forbidden, err := CountGuards(log, nil); err == nil {
+			return lines, &forbidden
+		}
+	}
+	return nil, nil
 }
 
 // CountGuards counts g2.cfg's guard lines and 403 replies in Kamailio's
