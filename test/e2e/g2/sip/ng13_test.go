@@ -276,6 +276,8 @@ func TestNG13CutLog(t *testing.T) {
 		want string
 	}{
 		{"whole logs", whole, "holds []"},
+		{"ua-a's log without its BYE", byeLost(whole, "ua-a"), "void [observation-requirement/ng13-sip: ua-a's sip.log has no BYE]"},
+		{"ua-b's log without its BYE", byeLost(whole, "ua-b"), "void [observation-requirement/ng13-sip: ua-b's sip.log has no BYE]"},
 		{"ua-a's log without re-INVITE 2", broken, "void [observation-requirement/ng13-sip: ua-a/out/sip.log: line 6]"},
 		{"ua-a's log up to re-INVITE 2's 488", short, "void [observation-requirement/ng13-sip: ua-a's sip.log has no BYE]"},
 		{"that and re-INVITE 2 at ua-b", odd, "fail [acceptance-limit/ng13-sip: re-INVITE 2 reached ua-b observation-requirement/ng13-sip: ua-a's sip.log has no BYE]"},
