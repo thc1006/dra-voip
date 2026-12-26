@@ -476,21 +476,16 @@ func TestCallSteps(t *testing.T) {
 	c := startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", CallID: "call-7"},
 		{ID: "end", File: stop, Timeout: time.Minute, Action: "bye"}}, nil, func(Msg) string { return "" })
 	waitFor(t, "RTP at the caller", func() bool { return len(fileLines(t, filepath.Join(c.outA, "rtp-in.tsv"))) > 0 })
-	// A copy of the 200 gets the ACK again.
-	// The callee's RTP can reach the caller before the proxy logs the 200.
-	var ok Msg
-	waitFor(t, "the 200 at the proxy", func() bool {
-		seen := c.proxy.seen()
-		i := slices.IndexFunc(seen, func(m Msg) bool { return m.Start == "SIP/2.0 200 OK" })
-		if i >= 0 {
-			ok = seen[i]
-		}
-		return i >= 0
-	})
+	// The caller sends its ACK again for a copy of the 200 only after its
+	// first ACK, and the callee's RTP can come before that.
+	waitFor(t, "first ACK", func() bool { return c.proxy.acks("1") > 0 })
+	seen := c.proxy.seen()
+	ok := seen[slices.IndexFunc(seen, func(m Msg) bool { return m.Start == "SIP/2.0 200 OK" })]
+	acks := c.proxy.acks("1")
 	if _, err := c.proxy.conn.WriteToUDP(ok.Bytes(), c.caller); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "second ACK", func() bool { return c.proxy.acks("1") == 2 })
+	waitFor(t, "ACK of the copy", func() bool { return c.proxy.acks("1") > acks })
 	if err := os.WriteFile(stop, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
