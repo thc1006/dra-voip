@@ -1,0 +1,93 @@
+{
+h_entry: 19
+h_id: 5873
+ref: 1
+call-id: early-1
+from_uri: sip:caller@127.0.0.1:53253
+to_uri: sip:callee@127.0.0.1:60258
+state: 2
+start_ts: 0
+init_ts: 1798204834
+end_ts: 0
+duration: 0
+timeout: 0
+lifetime: 14400
+dflags: 2688
+sflags: 0
+iflags: 1
+caller: {
+tag: f-early-1
+contact: sip:caller@127.0.0.1:53253
+cseq: 1
+route_set: 
+socket: udp:127.0.0.1:28341
+}
+callee: {
+tag: <null string>
+contact: <null string>
+cseq: <null string>
+route_set: <null string>
+socket: <null string>
+}
+profiles: {
+{
+epoch: claim-1:ep-1
+}
+}
+variables: {
+{
+xo0: 1:o:c:f-early-1::1:replace-origin:f370b0a6d7c074994dc79c5dd7cf78d72e4b506433cbd360889967cbb4068bc4:dj0wDQpvPS0gMSAxIElOIElQNCAxMjcuMC4wLjENCnM9LQ0KYz1JTiBJUDQgMTI3LjAuMC4xDQp0PTAgMA0KbT1hdWRpbyA0MDAwMCBSVFAvQVZQIDANCmE9cnRwbWFwOjAgUENNVS84MDAwDQphPXNlbmRyZWN2DQo=
+}
+{
+dra: 1:claim-1:ep-1:1798204834.514352:18f0dab325110592b7aa4eca3b20ebac-1-1-o
+}
+}
+}
+{
+h_entry: 3623
+h_id: 2175
+ref: 2
+call-id: answered-1
+from_uri: sip:caller@127.0.0.1:43896
+to_uri: sip:callee@127.0.0.1:60258
+state: 3
+start_ts: 1798204834
+init_ts: 1798204834
+end_ts: 0
+duration: 0
+timeout: 1798219234
+lifetime: 14400
+dflags: 2560
+sflags: 0
+iflags: 1
+caller: {
+tag: f-answered-1
+contact: sip:caller@127.0.0.1:43896
+cseq: 1
+route_set: 
+socket: udp:127.0.0.1:28341
+}
+callee: {
+tag: callee
+contact: sip:callee@127.0.0.1:60258
+cseq: 0
+route_set: 
+socket: udp:127.0.0.1:28341
+}
+profiles: {
+{
+epoch: claim-1:ep-1
+}
+}
+variables: {
+{
+xa0: 1:a:c:f-answered-1:callee:1:replace-origin:b6aa8d8957de9125f7b8e1c4d38db5627aec42df4c5f869675a252f693aa248a:dj0wDQpvPS0gMiAxIElOIElQNCAxMjcuMC4wLjENCnM9LQ0KYz1JTiBJUDQgMTI3LjAuMC4xDQp0PTAgMA0KbT1hdWRpbyA1MDAwMCBSVFAvQVZQIDANCmE9cnRwbWFwOjAgUENNVS84MDAwDQphPXNlbmRyZWN2DQo=
+}
+{
+xo0: 1:o:c:f-answered-1::1:replace-origin:f370b0a6d7c074994dc79c5dd7cf78d72e4b506433cbd360889967cbb4068bc4:dj0wDQpvPS0gMSAxIElOIElQNCAxMjcuMC4wLjENCnM9LQ0KYz1JTiBJUDQgMTI3LjAuMC4xDQp0PTAgMA0KbT1hdWRpbyA0MDAwMCBSVFAvQVZQIDANCmE9cnRwbWFwOjAgUENNVS84MDAwDQphPXNlbmRyZWN2DQo=
+}
+{
+dra: 1:claim-1:ep-1:1798204834.509954:aac9137c1343b132488f8e2abac91a2d-1-1-o
+}
+}
+}
