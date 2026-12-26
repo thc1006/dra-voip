@@ -124,11 +124,11 @@ forbid_port=$port
 # with SETTINGS fails with RC and ERROR on stderr within 10 s. stderr goes
 # through a pipe: on a busy disk, writing it to a file can take seconds.
 # SECONDS=0 keeps the start of the shell, which can take seconds on a busy
-# host, out of the budget.
+# host, out of the budget; SETTINGS can set SECONDS as time already spent.
 stall() {
   local s=$1 name=$2 rc=0 start=$SECONDS err took
   # shellcheck disable=SC2016 # expanded by the inner bash.
-  err=$(CURL_CA_BUNDLE="$tmp/cert.pem" bash -c 'source "$1" && eval "$3" && SECONDS=0 && fetch "https://127.0.0.1:$2/f" "$4"' \
+  err=$(CURL_CA_BUNDLE="$tmp/cert.pem" bash -c 'source "$1" && SECONDS=0 && eval "$3" && fetch "https://127.0.0.1:$2/f" "$4"' \
     _ "$hack/$s" "$3" "$4" "$tmp/stalled" 2>&1 >/dev/null) || rc=$?
   took=$((SECONDS - start))
   printf '%s\n' "$err" >"$tmp/err"
@@ -151,7 +151,7 @@ for s in fetch-control-plane.sh fetch-helm.sh fetch-cloud-init.sh; do
   stall "$s" "stalled handshake" "$tcp_port" "connect_timeout=1 max_time=60 budget=60 retries=0" 28 "curl: (28) "
   stall "$s" "stalled response" "$tls_port" "connect_timeout=10 max_time=2 budget=60 retries=0" 28 "Operation timed out after"
   stall "$s" "budget" "$tls_port" "connect_timeout=10 max_time=60 budget=2 retries=3" 124 "download budget ran out during https://127.0.0.1:$tls_port/f"
-  stall "$s" "budget used up" "$tls_port" "budget=0" 1 "download budget is used up before"
+  stall "$s" "budget used up" "$tls_port" "SECONDS=5 budget=5" 1 "download budget is used up before"
 done
 
 # shellcheck disable=SC2016 # expanded by the inner bash.
