@@ -99,6 +99,8 @@ var cases = []g3.Case{
 		{Name: "override", Driver: "test/e2e/g2/k05.sh", Env: []string{"K05_SET=k06"}},
 		{Name: "second-start", Also: []string{"NG06"}},
 	}},
+	{ID: "M03", Driver: "test/e2e/g2/m03.sh", LabDriver: "test/e2e/g2/m03.sh", G2: true, Blocks: 2, BlocksOn: "worker-a",
+		Variants: []g3.Variant{{Name: "run"}}},
 	{ID: "M16", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, Relays: true, RelayFaults: true, Blocks: 2,
 		Variants: []g3.Variant{{Name: "run", Env: []string{"GATEFAULT_CASE=M16"}, Also: []string{"NG10"}}}},
 	{ID: "M17", Driver: "test/e2e/g2/m17.sh", LabDriver: "test/e2e/g2/m17.sh", G2: true, Relays: true, HoldsRelay: true, Blocks: 2,

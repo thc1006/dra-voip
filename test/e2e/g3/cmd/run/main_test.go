@@ -108,7 +108,7 @@ func TestCases(t *testing.T) {
 // text says "As" one of them by theirs, from its variants' runs.
 func TestL5Judges(t *testing.T) {
 	for id, judge := range map[string]func(string) ([]g1.Observation, error){"K05": g2.K05, "K06": g2.K06, "NG08": g2.NG08,
-		"NG04": g2.NG04, "NG06": g2.NG06, "F06": g2.F06, "NG07": g2.NG07, "M18": g2.M18, "NG03": g2.NG03} {
+		"NG04": g2.NG04, "NG06": g2.NG06, "F06": g2.F06, "NG07": g2.NG07, "M18": g2.M18, "NG03": g2.NG03, "M03": g2.M03} {
 		if reflect.ValueOf(g3.Judges[id]).Pointer() != reflect.ValueOf(judge).Pointer() {
 			t.Errorf("g3.Judges[%q] is not g2.%s", id, id)
 		}
@@ -133,7 +133,7 @@ func TestL5Judges(t *testing.T) {
 		t.Errorf("variants judged for other cases too: %q, want %q", also, want)
 	}
 	// L5's drivers run on kind as on the lab.
-	for _, id := range []string{"K05", "K06", "NG08", "M17", "F06", "NG07", "M18", "NG03"} {
+	for _, id := range []string{"K05", "K06", "NG08", "M17", "F06", "NG07", "M18", "NG03", "M03"} {
 		c := cases[slices.IndexFunc(cases, func(c g3.Case) bool { return c.ID == id })]
 		if c.Driver == "" || c.Driver != c.LabDriver {
 			t.Errorf("%s runs %q on kind and %q on the lab, want one driver", id, c.Driver, c.LabDriver)
