@@ -92,15 +92,19 @@ if [[ -n ${STAGE:-} ]]; then
     guest_load ua-2 'sipua|pjsua'
     kc get endpointownerships -o json >"$out/endpointownerships.json"
     "$STAGE/bin/labcap" -state "$state" -out "$out" -relays "$out/endpointownerships.json" -ssh "$build/ssh" 2>"$out/labcap.stderr" 3>&- &
-    at_exit "labcap_stop $!"
+    labcap=$!
+    at_exit labcap_stop
     try_await "${LABCAP_WAIT:-120}" test -e "$out/capture/ready" || fail "labcap did not listen in time"
   }
-  # labcap_stop PID stops labcap, which then writes the captures' records,
-  # and keeps its exit status in labcap.exit.
+  # labcap_stop stops labcap, unless it did already. labcap then writes
+  # the captures' records; its exit status goes to labcap.exit.
   labcap_stop() {
     local rc=0
-    kill "$1"
-    wait "$1" || rc=$?
+    [[ -n $labcap ]] || return 0
+    # It may have failed and exited already.
+    kill "$labcap" || true
+    wait "$labcap" || rc=$?
+    labcap=
     echo "$rc" >"$out/labcap.exit"
   }
 else
