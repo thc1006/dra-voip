@@ -32,6 +32,10 @@ voip-controller creates no relays, and relay.protocol stays empty.
 */}}
 {{- define "dra-voip.relayProtocol" -}}
 {{- $p := ternary "" (toString .Values.relay.protocol) (kindIs "invalid" .Values.relay.protocol) -}}
+{{- $demo := .Values.relay.demoMedia -}}
+{{- if not (or (kindIs "bool" $demo) (kindIs "invalid" $demo)) -}}
+{{- fail (printf "relay.demoMedia must be true or false, not the %s %q" (kindOf $demo) (toString $demo)) -}}
+{{- end -}}
 {{- if not .Values.relay.image -}}
 {{- if $p -}}
 {{- fail (printf "relay.protocol %s needs relay.image: without it voip-controller creates no relays" $p) -}}
