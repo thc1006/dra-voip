@@ -51,6 +51,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -291,12 +292,12 @@ echo 'worker-a 10.78.0.11' >"$r/skipped.txt"
 }
 
 // A failed step of g3.sh record, such as g2_record's, still leaves the
-// cluster, Pods and images it recorded in the run.
+// cluster, Pods and images it recorded in the run, and the host's CPU model.
 func TestLabLookFailedRecord(t *testing.T) {
 	root, state, stage, dir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	labfake.WriteFiles(t, labBuild(t, state, stage))
 	labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(controllerPod) + "\nexit 1\n"})
-	var r g1.VariantRun
+	r := g1.VariantRun{Environment: "lab"}
 	t.Setenv("HOME", t.TempDir())
 	lock, err := labctl.Lock("g3run", state)
 	if err != nil {
@@ -307,6 +308,9 @@ func TestLabLookFailedRecord(t *testing.T) {
 	}
 	if len(r.Cluster) == 0 {
 		t.Errorf("cluster %q, want record/cluster.json's", r.Cluster)
+	}
+	if model, _ := g0a.CPUModel(); r.CPUModel != model {
+		t.Errorf("CPU model: got %q, want %q", r.CPUModel, model)
 	}
 	if !slices.ContainsFunc(r.Build.Images, func(im runjson.Image) bool { return im.Ref == "localhost/dra-voip/voip-controller@sha256:11" }) {
 		t.Errorf("images %+v, want voip-controller's", r.Build.Images)

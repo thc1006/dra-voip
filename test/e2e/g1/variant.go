@@ -53,8 +53,8 @@ type VariantRun struct {
 	// ranges, and a kind cluster's node image.
 	Cluster json.RawMessage `json:"cluster,omitempty"`
 	CDI     CDI             `json:"cdi"`
-	// CPUModel is the CPU model of a kind cluster's host. A D11-G1 run has
-	// its lab host's in build.platform.
+	// CPUModel is the CPU model of the host of a kind cluster or of a G3
+	// run's lab. A D11-G1 run has its lab host's in build.platform.
 	CPUModel string `json:"cpuModel,omitempty"`
 	// BootIDs holds, by node, the boot IDs of a lab VM before and after
 	// its reset.

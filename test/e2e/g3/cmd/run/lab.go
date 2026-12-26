@@ -34,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 )
@@ -224,8 +225,11 @@ func (l *labRun) look(ctx context.Context, r *g1.VariantRun, dir string) error {
 	return errors.Join(err, l.readRecord(r, dir))
 }
 
-// readRecord records in r what hack/lab/g3.sh record left in dir/record.
+// readRecord records in r the CPU model of this host, the lab's, or leaves
+// it empty when /proc/cpuinfo gives none, and what hack/lab/g3.sh record
+// left in dir/record.
 func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
+	r.CPUModel, _ = g0a.CPUModel()
 	rec := filepath.Join(dir, "record")
 	if err := r.ReadCluster(rec); err != nil {
 		return err
