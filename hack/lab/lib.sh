@@ -424,7 +424,8 @@ g2_call() {
 
 # clock_probes probes cp and each worker as labctl's epsilon check does,
 # every 2 ms for 10 s, into $1/clock/probe-VM.txt, but no VM that file $2
-# names. It returns 1 when a probe failed or had to be killed 5 s after TERM.
+# names. It returns 1 when a probe failed or had to be killed about 6 s after
+# TERM.
 clock_probes() {
   local rc=0 w ip p pids=()
   mkdir -p "$1/clock"
@@ -437,7 +438,11 @@ clock_probes() {
     pids+=($!)
   done
   sleep 10
-  for p in "${pids[@]}"; do kill -TERM "$p" || rc=1; done
+  # To the probe, not to its timeout: with -k, uutils' timeout returns 124
+  # when it gets a TERM, whatever the probe returned.
+  for p in "${pids[@]}"; do pkill -TERM -P "$p" || rc=1; done
+  # shellcheck disable=SC2016 # wait_for evaluates it
+  wait_for 5 '! kill -0 "${pids[@]}"' || for p in "${pids[@]}"; do pkill -KILL -P "$p"; done
   for p in "${pids[@]}"; do wait "$p" || rc=1; done
   return "$rc"
 }
