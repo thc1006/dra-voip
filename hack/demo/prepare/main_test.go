@@ -19,10 +19,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"net"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
@@ -39,12 +42,17 @@ type plugin struct {
 	reply      *drapb.NodePrepareResourcesResponse
 	unprepared *drapb.NodeUnprepareResourcesResponse
 	got        chan *drapb.NodePrepareResourcesRequest
+	err        error
+	stuck      bool
 	gotU       chan *drapb.NodeUnprepareResourcesRequest
 }
 
-func (p *plugin) NodeUnprepareResources(_ context.Context, req *drapb.NodeUnprepareResourcesRequest) (*drapb.NodeUnprepareResourcesResponse, error) {
+func (p *plugin) NodeUnprepareResources(ctx context.Context, req *drapb.NodeUnprepareResourcesRequest) (*drapb.NodeUnprepareResourcesResponse, error) {
 	p.gotU <- req
-	return p.unprepared, nil
+	if p.stuck {
+		<-ctx.Done()
+	}
+	return p.unprepared, p.err
 }
 
 func (p *plugin) NodePrepareResources(_ context.Context, req *drapb.NodePrepareResourcesRequest) (*drapb.NodePrepareResourcesResponse, error) {
@@ -136,5 +144,33 @@ func TestPrepareUsage(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if rc := cli(args[:4], "/nonexistent", &stdout, &stderr); rc != 2 || !strings.Contains(stderr.String(), "usage") {
 		t.Errorf("without -uid: exit %d, stderr %q; want 2 and the usage", rc, stderr.String())
+	}
+}
+
+// An Unprepare whose RPC fails prints the error, for the judge to read.
+func TestUnprepareRPCFails(t *testing.T) {
+	sock, p := serve(t, nil)
+	p.err = errors.New("state.db is closed")
+	var stdout, stderr bytes.Buffer
+	if code := cli(append([]string{"-unprepare"}, args...), sock, &stdout, &stderr); code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+	var got struct{ RPCError string }
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || !strings.Contains(got.RPCError, "state.db is closed") {
+		t.Errorf("printed %q, %v; want the RPC's error", stdout.String(), err)
+	}
+}
+
+func TestUnprepareNotAnswered(t *testing.T) {
+	defer func(d time.Duration) { timeout = d }(timeout)
+	timeout = 100 * time.Millisecond
+	sock, p := serve(t, nil)
+	p.stuck = true
+	var stdout, stderr bytes.Buffer
+	if code := cli(append([]string{"-unprepare"}, args...), sock, &stdout, &stderr); code != 1 {
+		t.Errorf("exit %d, want 1", code)
+	}
+	if !strings.Contains(stdout.String(), `"rpcError"`) || !strings.Contains(stdout.String(), "DeadlineExceeded") {
+		t.Errorf("printed %q, want the RPC's DeadlineExceeded", stdout.String())
 	}
 }

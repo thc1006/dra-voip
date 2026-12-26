@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	bolt "go.etcd.io/bbolt"
@@ -69,6 +70,25 @@ func revokedUnknown() Unknown {
 	}
 }
 
+const rpcFailed = `{"rpcError":"rpc error: code = Internal desc = state.db is closed"}`
+
+func TestD06Verdict(t *testing.T) {
+	u := revokedUnknown()
+	u.Reply = []byte(rpcFailed)
+	if got := verdict(NoopUnprepare(u)); got != "FAIL" {
+		t.Errorf("RPC error: %s, want FAIL", got)
+	}
+	if r := NoopUnprepare(u).Reasons; !strings.Contains(string(r[0]), "state.db is closed") {
+		t.Errorf("RPC error: reasons %q", r)
+	}
+	for _, reply := range []string{"", rpcFailed[:10]} {
+		u.Reply = []byte(reply)
+		if got := verdict(NoopUnprepare(u)); got != "INVALID" {
+			t.Errorf("the reply %q: %s, want INVALID", reply, got)
+		}
+	}
+}
+
 func TestNoopUnprepare(t *testing.T) {
 	// before gives relay-1's block one taint in the slices before.
 	before := func(key, value string, effect resourceapi.DeviceTaintEffect) func(*Unknown) {
@@ -84,6 +104,8 @@ func TestNoopUnprepare(t *testing.T) {
 	}{
 		{"revoked, with a heartbeat", func(*Unknown) {}, "holds"},
 		{"error", func(u *Unknown) { u.Reply = []byte(`{"claims":{"` + unknownUID + `":{"error":"EIO"}}}`) }, "fail"},
+		{"RPC error", func(u *Unknown) { u.Reply = []byte(rpcFailed) }, "fail"},
+		{"RPC error, UID a claim's", func(u *Unknown) { u.Reply, u.Known = []byte(rpcFailed), true }, "void"},
 		{"reply without the claim", func(u *Unknown) { u.Reply = []byte(`{}`) }, "fail"},
 		{"no revocation", func(u *Unknown) { delete(u.State[1], revokedKey) }, "fail"},
 		{"block changed", func(u *Unknown) { u.State[1][blockKey] = []byte(`{"state":"Cleaning"}`) }, "fail"},
@@ -131,6 +153,8 @@ func TestRetryableUnprepare(t *testing.T) {
 		{"success", []byte(`{"claims":{"` + unknownUID + `":{}}}`), 1, "fail"},
 		{"fault did not fire", failed, 0, "void"},
 		{"no reply", nil, 1, "void"},
+		{"RPC error", []byte(rpcFailed), 1, "void"},
+		{"a reply cut short", failed[:10], 1, "void"},
 	} {
 		u := revokedUnknown()
 		u.Reply, u.Hits = c.reply, c.hits
