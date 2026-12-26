@@ -19,7 +19,6 @@ limitations under the License.
 package relay
 
 import (
-	"context"
 	"fmt"
 	"math/rand/v2"
 	"net"
@@ -31,6 +30,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/containers/containertest"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -56,12 +56,7 @@ func startRTPengine263(t *testing.T) (*epochGate, topology.Relay, func()) {
 	e := files.Endpoint{LocalIP: ip, AdvertisedIP: ip, MediaFirst: int64(r.MediaMin), MediaLast: int64(r.MediaMax),
 		RelayBackend: files.EndpointListener{Transport: "TCP", BindIP: "127.0.0.1", Port: int64(port)}}
 	name := fmt.Sprintf("%srelay-rtpengine263-%d-%d", containers.Prefix, os.Getpid(), time.Now().UnixNano())
-	stop := func() {
-		if err := rt.Remove(context.Background(), name); err != nil {
-			t.Error(err)
-		}
-	}
-	t.Cleanup(stop)
+	t.Cleanup(func() { containertest.Remove(t, rt, name) })
 	err = rt.Start(t.Context(), containers.Spec{Name: name, Image: g0a.RTPengine263Image, HostNetwork: true,
 		Labels: map[string]string{"io.dravoip.tool": "relay-test"}, Args: append([]string{"rtpengine"}, rtpengineArgs(e)...)})
 	if err != nil {
@@ -72,7 +67,7 @@ func startRTPengine263(t *testing.T) (*epochGate, topology.Relay, func()) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return testEpochGate(t, conn), r, stop
+	return testEpochGate(t, conn), r, func() { containertest.RemoveEarly(t, rt, name) }
 }
 
 // sentTo returns the port RTPengine sends the first stream of tag's first

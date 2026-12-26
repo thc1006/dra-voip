@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/containers/containertest"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -54,11 +55,7 @@ func startRTPengine(t *testing.T, image string) *rtpengine {
 	ip := netip.AddrFrom4([4]byte{127, 77, byte(rand.IntN(256)), byte(1 + rand.IntN(254))})
 	r := &rtpengine{Relay: topology.Relay{Host: topology.Host{Name: "relay", IP: ip}, NGPort: 2223, MediaMin: 20000, MediaMax: 20255},
 		rt: rt, name: fmt.Sprintf("%sg2cfg-rtpengine-%d-%d", containers.Prefix, os.Getpid(), time.Now().UnixNano())}
-	t.Cleanup(func() {
-		if err := rt.Remove(context.Background(), r.name); err != nil {
-			t.Error(err)
-		}
-	})
+	t.Cleanup(func() { containertest.Remove(t, rt, r.name) })
 	err = rt.Start(t.Context(), containers.Spec{Name: r.name, Image: image,
 		Labels: map[string]string{"io.dravoip.tool": "g2cfg-test"}, HostNetwork: true,
 		// No media flows: the calls must outlive the default timeout of 60 s.

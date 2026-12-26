@@ -28,6 +28,7 @@ test/media/calib
 test/media/capture
 test/media/cmd/ngsend
 test/media/containers
+test/media/containers/containertest
 test/media/evidence
 test/media/g0a
 test/media/g711

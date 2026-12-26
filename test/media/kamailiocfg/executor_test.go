@@ -38,6 +38,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/executor"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/containers/containertest"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 )
@@ -117,7 +118,7 @@ func TestExecutor(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), kamailio.G2, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = rt.Remove(context.Background(), name) })
+	t.Cleanup(func() { containertest.Remove(t, rt, name) })
 	sip := fmt.Sprintf("udp:127.0.0.1:%d", freePort(t))
 	err = rt.Start(t.Context(), containers.Spec{Name: name, Image: kamailiocfg.Image,
 		Labels:      map[string]string{"io.dravoip.tool": "executor-test"},
@@ -255,7 +256,7 @@ func TestExecutorRestart(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfg, "g2.cfg"), kamailio.G2, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = rt.Remove(context.Background(), k.name) })
+	t.Cleanup(func() { containertest.Remove(t, rt, k.name) })
 	k.spec = containers.Spec{Name: k.name, Image: kamailiocfg.Image, HostNetwork: true, AsCaller: true, FollowLogs: true,
 		Labels: map[string]string{"io.dravoip.tool": "executor-test"},
 		Mounts: []containers.Mount{{Host: cfg, Container: "/cfg", ReadOnly: true}, {Host: run, Container: "/run/kamailio"}, listMount(t, uaList)},
