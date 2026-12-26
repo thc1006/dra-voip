@@ -60,18 +60,19 @@ X01, which needs -g2 and -purpose check, with FILE's sha256 and the seed
 N, random by default, and writes checks.txt in place of smoke.txt. g0run
 suite analyze judges the run; until then its outcome says it is not
 judged. A check run's outcome also says it counts toward no baseline.
-A calibration run records, in place of the outcome and FILE's sha256, that g0run suite analyze
-measures it. A robustness run is M20 port-block or stop-relay under
-netem jitter, of a delay of 150 ms and a jitter of 140 ms unless
--netem-delay-ms and -netem-jitter-ms give those of its suite. A formal
-run is attempt N, 1 by default, of series N of a case on the G2 path:
-it needs -g2 and -plan, whose file's sha256 run.json records, and runs
-under the netem flags, which must not give a stress run's jitter. path
-judge -formal judges it.
+A calibration run records, in place of the outcome and FILE's sha256,
+that g0run suite analyze measures it. A robustness run is M20 port-block
+or stop-relay under netem jitter, of a delay of 150 ms and a jitter of
+140 ms unless -netem-delay-ms and -netem-jitter-ms give those of its
+suite. A formal run is attempt N, 1 by default, of series N of a case on
+the G2 path: it needs -g2 and -plan, whose file's sha256 run.json
+records, and runs under the netem flags, which must not give a stress
+run's jitter. path judge -formal judges it.
 With -g2 the call goes through the chart's Kamailio and relays, which
 G2DIR's endpointownerships.json and relayepochs.json describe, in place
-of G0b's own, on the images its images-*.txt list; with -g2-mark it starts on, and leaves, the needs-revert
-mark of run ID, which installed them.
+of G0b's own, on the images its images-*.txt list; with -g2-mark it
+starts on, and leaves, the needs-revert mark of run ID, which installed
+them.
 Exit status: 0 when the verdict holds, 1 when the run or any part
 failed, 2 for a usage error.`
 
