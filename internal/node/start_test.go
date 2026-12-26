@@ -57,7 +57,7 @@ func testSocket(t *testing.T) string {
 	return fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name())
 }
 
-// acquireAs takes the lock under the abstract socket name, or fails at once.
+// acquireAs takes the lock under the abstract socket name, or fails.
 func acquireAs(name string) func(string) (*state.Lock, error) {
 	return func(path string) (*state.Lock, error) { return state.AcquireLock(name, path) }
 }

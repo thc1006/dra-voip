@@ -156,21 +156,67 @@ func TestSocketQueueFullFails(t *testing.T) {
 func TestSocketQueueDrains(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		name := socketName(t, "drains")
-		fd := fullQueue(t, name)
-		if err := syscall.SetNonblock(fd, true); err != nil {
+		var drained sync.WaitGroup
+		drainLater(t, fullQueue(t, name), &drained)
+		start := time.Now()
+		l, err := AcquireLock(name, filepath.Join(t.TempDir(), "lock"))
+		waited := time.Since(start)
+		drained.Wait()
+		if err == nil {
+			_ = l.Close()
+			t.Fatal("AcquireLock took a socket this process holds")
+		}
+		if !strings.Contains(err.Error(), "another dra-voip-node holds "+name) || waited < 200*time.Millisecond {
+			t.Errorf("error %q after %v, want the holder named a node after the drain at 200ms", err, waited)
+		}
+	})
+}
+
+// drainLater accepts and closes the connections queued on the listener
+// fd 200 ms from now, in a goroutine of drained.
+func drainLater(t *testing.T, fd int, drained *sync.WaitGroup) {
+	t.Helper()
+	if err := syscall.SetNonblock(fd, true); err != nil {
+		t.Fatal(err)
+	}
+	drained.Go(func() {
+		time.Sleep(200 * time.Millisecond) //nolint:forbidigo // synctest's clock: the holder accepts after the first dial
+		for {
+			c, _, err := syscall.Accept(fd)
+			if err != nil {
+				return
+			}
+			_ = syscall.Close(c)
+		}
+	})
+}
+
+// A holder that binds the name between the refused check and the second
+// bind gets the same wait for its full queue. Here the first listener
+// closes before the first dial, and this process binds the name with a
+// full queue right after it, draining it 200 ms later.
+func TestSocketRebindQueueDrains(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		name := socketName(t, "rebind")
+		first, err := net.ListenUnix("unix", &net.UnixAddr{Name: name, Net: "unix"})
+		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = first.Close() })
 		var drained sync.WaitGroup
-		drained.Go(func() {
-			time.Sleep(200 * time.Millisecond) //nolint:forbidigo // synctest's clock: the holder accepts after the first dial
-			for {
-				c, _, err := syscall.Accept(fd)
-				if err != nil {
-					return
-				}
-				_ = syscall.Close(c)
+		dials := 0
+		orig := dialUnix
+		t.Cleanup(func() { dialUnix = orig })
+		dialUnix = func(network string, laddr, raddr *net.UnixAddr) (*net.UnixConn, error) {
+			dials++
+			if dials > 1 {
+				return orig(network, laddr, raddr)
 			}
-		})
+			_ = first.Close()
+			c, err := orig(network, laddr, raddr)
+			drainLater(t, fullQueue(t, name), &drained)
+			return c, err
+		}
 		start := time.Now()
 		l, err := AcquireLock(name, filepath.Join(t.TempDir(), "lock"))
 		waited := time.Since(start)

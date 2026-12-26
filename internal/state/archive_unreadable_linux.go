@@ -32,7 +32,7 @@ import (
 // ArchiveUnreadable runs the corruption path on dir's state.db whatever
 // its verdict, as an administrator asks for a database the node refuses.
 // It holds the node's locks, socket and the lock file in dir, throughout,
-// and fails at once while a node holds them. It checks dir and recovers
+// and fails while a node holds them. It checks dir and recovers
 // what a crash left first, as a start does. A state.db that is a new
 // database with a marker is archived already. Before it archives, it
 // removes the commit-error marker at marker, whose transaction is the
