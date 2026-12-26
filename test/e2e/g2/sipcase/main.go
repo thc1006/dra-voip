@@ -47,7 +47,7 @@ limitations under the License.
 // that the gate answered ok. It appends what it did to
 // queries/queries.jsonl in -out and exits 1 unless it got a reply.
 //
-// judge judges the run of case ng13 in DIR, which kind and the
+// judge judges the run of case m13 or ng13 in DIR, which kind and the
 // driver left there, by the batch of environment -env of the approved
 // oracle whose SHA-256 is -oracle. It prints each observation and exits 1
 // unless all hold.
@@ -57,7 +57,7 @@ limitations under the License.
 //	sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-limit 3m]
 //	sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-limit 3m]
 //	sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
-//	sipcase judge -oracle SHA256 -env ENV ng13 DIR
+//	sipcase judge -oracle SHA256 -env ENV m13|ng13 DIR
 package main
 
 import (
@@ -80,7 +80,7 @@ import (
 const usage = `usage: sipcase kind -network NAME -subnet CIDR -kamailio IP -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-a-ua ua-a] [-b-ua ua-b] [-limit 3m]
        sipcase lab -ssh SSH_DIR -sipua BIN -out DIR [-a SCRIPT] [-b SCRIPT] [-limit 3m]
        sipcase query -capture PCAP -relay IP:PORT -claim UID -epoch EPOCH -call ID -out DIR NGQUERY [ARG]...
-       sipcase judge -oracle SHA256 -env ENV ng13 DIR
+       sipcase judge -oracle SHA256 -env ENV m13|ng13 DIR
 SSH_DIR is an absolute path.`
 
 func main() {

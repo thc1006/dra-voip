@@ -218,6 +218,8 @@ func TestM13Deleted(t *testing.T) {
 			"the relay did not accept the delete of the call after the BYE", "", ""},
 		{"no reply", []capture.UDP{after}, ok[:1],
 			"the relay did not accept the delete of the call after the BYE", "", ""},
+		{"another request's reply", []capture.UDP{after}, []journal.Record{reply("d2", "ok", false)},
+			"the relay did not accept the delete of the call after the BYE", "", ""},
 		{"only a branch's", []capture.UDP{del(31, "via-branch", "z9hG4bK1", "dra-request-id", "d1")}, ok,
 			"", "no delete of the call after the BYE that the relay accepted", ""},
 		{"no request ID", []capture.UDP{del(31)}, append(ok, reply("", "ok", false)),
@@ -276,17 +278,19 @@ func TestM13(t *testing.T) {
 	r.Bridge = append(slices.Clone(r.Bridge), capture.UDP{At: time.Date(2026, 12, 12, 12, 56, 0, 0, time.UTC),
 		Src: netip.MustParseAddrPort("10.77.0.10:37619"), Dst: netip.MustParseAddrPort("10.77.0.12:25001"),
 		Payload: []byte("c9 d7:command6:delete7:call-id32:LUHlm1gOWpCN4Vz8NeM4LqwBasonmXYQe")})
-	query, err := os.ReadFile(filepath.Join("testdata", "m13", "query.bencode"))
+	reply, err := os.ReadFile(filepath.Join("testdata", "m13", "query.bencode"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	const gate = "10.77.0.11:25001"
+	query := []Query{{gate, c.ID, reply}}
 	obs, notes := M13(r, query)
 	// m01 has no re-INVITEs, restores or gate journal.
 	want := "m13-sip holds, m13-ng fail, m13-media holds, m13-query holds, m13-block holds"
 	if got := kinds(obs); got != want || len(obs[1].Reasons) != 9 || !strings.Contains(string(obs[1].Reasons[0]), "re-INVITE 2: no offer") || notes != nil {
 		t.Fatalf("M13 of m01 = %s, m13-ng %q, m13-query %q, notes %q; want %s, nine NG reasons", got, obs[1].Reasons, obs[3].Reasons, notes, want)
 	}
-	pcma := bytes.Replace(query, []byte("9:PCMU/8000"), []byte("9:PCMA/8000"), 1)
+	pcma := []Query{{gate, c.ID, bytes.Replace(reply, []byte("9:PCMU/8000"), []byte("9:PCMA/8000"), 1)}}
 	if obs, _ := M13(r, pcma); obs[2].Result != "fail" || obs[3].Result != "holds" {
 		t.Errorf("a PCMA media in the query: got %s, want m13-media fail and m13-query holds", kinds(obs))
 	}
@@ -339,6 +343,8 @@ func TestM13(t *testing.T) {
 	cut.Bridge = held.Bridge[:slices.IndexFunc(held.Bridge, isBye)]
 	early.Bridge = del(held.Bridge, 2, "d0", bye.Add(-time.Second))
 	other.Journals = map[string][]journal.Record{"relay-2": accepted}
+	earlyOther, bare := early, held
+	earlyOther.Journals, bare.Journals = other.Journals, map[string][]journal.Record{c.Relay.Name: nil}
 	// gone's capture lost the delete after the BYE that the journal shows.
 	lossy, lossyEarly, gone, goneEarly, refused := held, early, held, held, held
 	gone.Bridge, goneEarly.Bridge = r.Bridge, del(r.Bridge, 2, "d0", bye.Add(-time.Second))
@@ -356,7 +362,9 @@ func TestM13(t *testing.T) {
 		{"a delete after the BYE", held, "holds", nil},
 		{"a capture that ends before the BYE", cut, "void", []string{"the bridge capture has no BYE from ua-a"}},
 		{"a delete before the BYE", early, "fail", nil},
-		{"the other relay's journal", other, "fail", nil},
+		{"only the other relay's journal", other, "void", []string{"no journal of relay-1"}},
+		{"that and a delete before the BYE", earlyOther, "fail", nil},
+		{"a journal with no record", bare, "fail", nil},
 		{"a capture with a fragment not put together", lossy, "void", []string{lost}},
 		{"a delete before the BYE in that capture", lossyEarly, "fail", nil},
 		{"that capture without the delete after the BYE", gone, "void", []string{"no delete of the call after the BYE that the relay accepted", lost}},
@@ -371,6 +379,25 @@ func TestM13(t *testing.T) {
 		if !ok {
 			t.Errorf("%s: m13-ng %s %q, want %s ending %q", h.name, obs[1].Result, obs[1].Reasons, h.want, h.why)
 		}
+	}
+	for _, q := range []struct {
+		name    string
+		queries []Query
+		want    string
+	}{
+		{"no reply", nil, "void"},
+		{"a reply about another call", []Query{{gate, "c2", reply}}, "void"},
+		{"the other relay's reply", []Query{{"10.77.0.12:25001", c.ID, reply}}, "void"},
+		{"a reply without tags", []Query{{gate, c.ID, []byte("de")}}, "fail"},
+	} {
+		if obs, _ := M13(r, q.queries); string(obs[3].Result) != q.want {
+			t.Errorf("%s: m13-query %s %q, want %s", q.name, obs[3].Result, obs[3].Reasons, q.want)
+		}
+	}
+	failed := r
+	failed.B.Exit = "1"
+	if obs, _ := M13(failed, query); obs[0].Result != "void" {
+		t.Errorf("ua-b exited with 1: m13-sip %s, want void", obs[0].Result)
 	}
 	r.A.SIP = slices.DeleteFunc(slices.Clone(r.A.SIP), func(l SIPLine) bool { return l.Status == 200 && l.CSeq == 1 })
 	if obs, _ := M13(r, query); kinds(obs) != "m13-precondition void" {

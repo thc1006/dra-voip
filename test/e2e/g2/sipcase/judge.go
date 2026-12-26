@@ -48,7 +48,7 @@ func judge(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(io.Discard)
 	sha := fs.String("oracle", "", "")
 	env := fs.String("env", "", "")
-	if fs.Parse(args) != nil || fs.NArg() != 2 || *sha == "" || *env == "" || fs.Arg(0) != "ng13" {
+	if fs.Parse(args) != nil || fs.NArg() != 2 || *sha == "" || *env == "" || fs.Arg(0) != "m13" && fs.Arg(0) != "ng13" {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
@@ -57,7 +57,15 @@ func judge(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "sipcase: judge: %v\n", err)
 		return 1
 	}
-	obs, notes := sip.NG13(r)
+	if fs.Arg(0) == "ng13" {
+		obs, notes := sip.NG13(r)
+		return report(stdout, obs, notes)
+	}
+	queries, err := answered(fs.Arg(1))
+	if err != nil {
+		r.Voids = append(r.Voids, err.Error())
+	}
+	obs, notes := sip.M13(r, queries)
 	return report(stdout, obs, notes)
 }
 
@@ -93,9 +101,13 @@ func readRun(dir, sha, env string) (sip.Run, error) {
 	stderr, serr := os.ReadFile(filepath.Join(dir, "capture", "bridge.stderr"))
 	r.BridgeStderr, errs = string(stderr), append(errs, serr)
 	for _, relay := range r.Topology.Relays {
-		rs, err := journal.Records(filepath.Join(dir, "journals", relay.Name+".journal"))
+		path := filepath.Join(dir, "journals", relay.Name+".journal")
 		// A relay that took no call may have no journal.
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if !kept(path) {
+			continue
+		}
+		rs, err := journal.Records(path)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s's journal: %w", relay.Name, err))
 		}
 		r.Journals[relay.Name] = rs
@@ -147,6 +159,31 @@ func readUA(dir, name string, t topology.Topology) (sip.UA, error) {
 	ua.In, errs[3] = sip.ReadPackets(filepath.Join(out, "rtp-in.tsv"))
 	_, ua.WAV, errs[4] = wav.Read(filepath.Join(out, "recv.wav"))
 	return ua, errors.Join(errs[:]...)
+}
+
+// answered returns the queries of dir's queries/queries.jsonl that a
+// relay answered, or an error when a line of it is broken.
+func answered(dir string) ([]sip.Query, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "queries", "queries.jsonl"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var qs []sip.Query
+	n := 0
+	for line := range strings.Lines(string(b)) {
+		n++
+		var rec queryRecord
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			return nil, fmt.Errorf("queries/queries.jsonl line %d: %w", n, err)
+		}
+		if rec.Refused == "" && rec.Error == "" && len(rec.Reply) > 0 {
+			qs = append(qs, sip.Query{Relay: rec.Relay, CallID: rec.CallID, Reply: rec.Reply})
+		}
+	}
+	return qs, nil
 }
 
 // report prints each observation, its reasons and the notes, and returns
