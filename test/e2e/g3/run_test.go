@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -238,6 +239,68 @@ func TestRunnerAlso(t *testing.T) {
 	}
 	if err != nil || sum.CaseID != "T98" || sum.Verdict != "PASS" || len(sum.Variants) != 1 {
 		t.Errorf("T98's summary: %+v (%v), want a PASS of T98 with variant one", sum, err)
+	}
+}
+
+// The guard lines and 403 replies of a run with a G2 record are judged for
+// its case and for each in Also. One above 0 fails the run also when the
+// precondition does not hold, and without a count the run is void.
+func TestRunnerGuards(t *testing.T) {
+	counts := func(line string, n, replies int64) *runjson.G2 {
+		g := &runjson.G2{GuardLines: map[string]int64{}, Replies403: &replies}
+		for _, k := range runjson.G2Guards {
+			g.GuardLines[k] = 0
+		}
+		if line != "" {
+			g.GuardLines[line] = n
+		}
+		return g
+	}
+	noReplies := counts("", 0, 0)
+	noReplies.Replies403 = nil
+	for _, tc := range []struct {
+		name         string
+		g2           *runjson.G2
+		precondition runjson.JudgmentResult
+		want, reason string
+	}{
+		{"no G2 record", nil, "holds", "PASS", ""},
+		{"none", counts("", 0, 0), "holds", "PASS", ""},
+		{"a guard line", counts("G2-SHARED-ADDRESS", 2, 0), "holds", "FAIL", "the log has 2 G2-SHARED-ADDRESS lines"},
+		{"a 403 reply", counts("", 0, 1), "holds", "FAIL", "the log has 1 G2-FORBIDDEN lines"},
+		{"not counted", &runjson.G2{}, "holds", "INVALID", "were not counted"},
+		{"403 replies not counted", noReplies, "holds", "INVALID", "were not counted"},
+		{"a guard line, the precondition void", counts("G2-SHARED-ADDRESS", 1, 0), "void", "FAIL", "the log has 1 G2-SHARED-ADDRESS lines"},
+		{"none, the precondition void", counts("", 0, 0), "void", "INVALID", "setup"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, dir := t.TempDir(), filepath.Join(t.TempDir(), "T00")
+			c := fakeCase(t, root)
+			c.Variants[0].Also = []string{"T98"}
+			judge := func(string) ([]g1.Observation, error) {
+				if tc.precondition == "holds" {
+					return []g1.Observation{{Kind: "t-precondition", Result: "holds"}}, nil
+				}
+				return []g1.Observation{{Kind: "t-precondition", Result: tc.precondition, Reasons: []runjson.Reason{"observation-requirement/t-precondition: setup"}},
+					{Kind: "t-other", Result: "fail", Reasons: []runjson.Reason{"content/t-other: unlike the plan"}}}, nil
+			}
+			Judges["T00"], Judges["T98"] = judge, judge
+			t.Cleanup(func() { delete(Judges, "T98") })
+			rn := &Runner{Root: root, Head: "c0ffee", Look: func(ctx context.Context, r *g1.VariantRun, dir string) error {
+				r.G2 = tc.g2
+				return recordAll(ctx, r, dir)
+			}}
+			a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one"}, Purpose: "check", Environment: "kind"}
+			if _, err := rn.Run(t.Context(), c, a, 5, dir); err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range []string{"one", filepath.Join("also", "T98", "one")} {
+				r := readRun(t, filepath.Join(dir, d, "run.json"))
+				if r.Verdict.Value != runjson.VerdictValue(tc.want) || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), tc.reason) {
+					t.Errorf("%s: verdict %s %q, want %s with %q", d, r.Verdict.Value, r.Verdict.Reasons, tc.want, tc.reason)
+				}
+			}
+		})
 	}
 }
 
