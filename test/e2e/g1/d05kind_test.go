@@ -157,7 +157,7 @@ func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (a
 	}
 	id := running(r.Pod)
 	k.installPrepare(node)
-	b, err := k.c.Exec(node, "timeout", "60", "dravoip-prepare", "-unprepare", "-namespace", r.Claim.Namespace, "-name", r.Claim.Name, "-uid", string(r.Claim.UID))
+	b, err := k.c.Exec(node, "timeout", "90", "dravoip-prepare", "-unprepare", "-namespace", r.Claim.Namespace, "-name", r.Claim.Name, "-uid", string(r.Claim.UID))
 	if err != nil {
 		k.t.Log(err)
 	}

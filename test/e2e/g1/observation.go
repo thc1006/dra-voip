@@ -17,7 +17,9 @@ limitations under the License.
 package g1
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,6 +65,30 @@ func (c *check) covers(record []events.Event, at time.Time) bool {
 		return false
 	}
 	return true
+}
+
+// unanswered judges claim uid, none of whose Unprepares was answered by
+// last, when the node was last looked at. dra-voip-node records an
+// Unprepare as it takes it: one that it took returnTime before last fails
+// c, and a later one, or none, voids it.
+func (c *check) unanswered(record []events.Event, uid string, last time.Time) {
+	i := slices.IndexFunc(record, func(e events.Event) bool {
+		var d struct{ Claims []string }
+		return e.Kind == "unprepare" && json.Unmarshal(e.Data, &d) == nil && slices.Contains(d.Claims, uid)
+	})
+	if i < 0 {
+		c.voidf("observation-requirement", "dra-voip-node recorded no Unprepare of claim %s", uid)
+		return
+	}
+	if !c.covers(record, last) {
+		return
+	}
+	since := last.Sub(time.Unix(0, record[i].Realtime))
+	if since < returnTime {
+		c.voidf("observation-requirement", "the Unprepare of claim %s came %s before the last look at the node, and has %s to be answered", uid, since, returnTime)
+		return
+	}
+	c.fail("the Unprepare of claim %s was not answered in %s", uid, since)
 }
 
 // gone reports whether err, from kubectl's read of the object name, is

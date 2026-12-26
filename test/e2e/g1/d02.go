@@ -78,21 +78,23 @@ func NoInherit(r Renamed) Observation {
 		}
 	}
 	switch {
-	case !unprepared && failed != "":
+	case !unprepared && failed == "":
+		c.unanswered(r.Record, r.Old, r.Last)
+		return c.done()
+	case !unprepared:
 		if c.covers(r.Record, r.Last) {
 			c.fail("no Unprepare of claim %s succeeded, the last got %q", r.Old, failed)
 		}
 		return c.done()
-	case unprepared && r.Left == path.Join(files.CDIDir, files.CDIFileName(r.Old)):
+	case r.Left == path.Join(files.CDIDir, files.CDIFileName(r.Old)):
 		c.fail("%s was left 300 s after the delete of claim %s, whose Unprepare succeeded", r.Left, r.Old)
 		return c.done()
 	case r.Left != "":
 		c.voidf("environment-assumption", "%s was still there 300 s after the delete of claim %s", r.Left, r.Old)
 		return c.done()
 	}
-	if !unprepared || cdi[r.Old] == "" || cdi[r.New] == "" || epoch[r.Old] == "" || epoch[r.New] == "" {
-		c.voidf("observation-requirement", "the record lacks an Unprepare of %s, a Prepare or an epoch of each UID: CDI IDs %v, epochs %v",
-			r.Old, cdi, epoch)
+	if cdi[r.Old] == "" || cdi[r.New] == "" || epoch[r.Old] == "" || epoch[r.New] == "" {
+		c.voidf("observation-requirement", "the record lacks a Prepare or an epoch of a UID: CDI IDs %v, epochs %v", cdi, epoch)
 		return c.done()
 	}
 	if cdi[r.New] != files.CDIID(r.New) {
@@ -145,9 +147,9 @@ const returnTime = 60 * time.Second
 // no sample from before then shows New's spec, config directory, hold or
 // grant intent; in a record without that event, a sample after its end is
 // not judged. Block never Available again fails it, if the record goes on
-// to the last sample and Old's Unprepare was answered returnTime before it.
+// to the last sample and Old's Unprepare came returnTime before it.
 // The allocation on another device, Block Available before New's first
-// Prepare, no answered Unprepare of Old, no Prepare of New that succeeds,
+// Prepare, no Unprepare of Old, no Prepare of New that succeeds,
 // another refusal, or kubelet's messages naming neither reason, voids it.
 func RejectUntilAvailable(f Forced) Observation {
 	c := check{kind: "d02-reject-until-available"}
@@ -205,7 +207,7 @@ func RejectUntilAvailable(f Forced) Observation {
 	switch since := last.Sub(time.Unix(0, answered)); {
 	case available != 0:
 	case answered == 0:
-		c.voidf("observation-requirement", "dra-voip-node recorded no answered Unprepare of claim %s", f.Old)
+		c.unanswered(f.Record, f.Old, last)
 	case !c.covers(f.Record, last): // void already
 	case since < returnTime:
 		c.voidf("observation-requirement", "claim %s was unprepared %s before the last sample, and %s has %s to be Available again", f.Old, since, f.Block, returnTime)

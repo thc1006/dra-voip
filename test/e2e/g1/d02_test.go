@@ -54,6 +54,14 @@ func unprepareOldFails(r *Renamed) {
 	r.Record[2].Data = []byte(`{"claim":"o","error":"busy"}`)
 }
 
+// unprepareOldStuck leaves the Unprepare of the old claim, taken at 3 s,
+// without an answer until the last look at 63 s.
+func unprepareOldStuck(r *Renamed) {
+	r.Record[2].Kind, r.Record[2].Data = "unprepare", []byte(`{"claims":["x","o"]}`)
+	r.Record[5].Realtime, r.Last = int64(63*time.Second), time.Unix(63, 0)
+	r.New, r.Left = "", "/var/run/cdi/dra.voip-claim-o.json"
+}
+
 func TestD02SequentialVerdict(t *testing.T) {
 	r := renamed()
 	unprepareOldFails(&r)
@@ -63,6 +71,11 @@ func TestD02SequentialVerdict(t *testing.T) {
 	r.Record = r.Record[:3]
 	if got := verdict(NoInherit(r)); got != "INVALID" {
 		t.Errorf("every Unprepare failed, in a record that ends early: %s, want INVALID", got)
+	}
+	stuck := renamed()
+	unprepareOldStuck(&stuck)
+	if got := verdict(NoInherit(stuck)); got != "FAIL" {
+		t.Errorf("the Unprepare of the old claim not answered: %s, want FAIL", got)
 	}
 	r.New = r.Old
 	if got := verdict(NoInherit(r)); got != "INVALID" {
@@ -88,6 +101,26 @@ func TestNoInherit(t *testing.T) {
 		{"Unprepare of the old UID succeeded, then failed", func(r *Renamed) {
 			r.Record = append(r.Record, events.Event{Seq: 7, Kind: "unprepare-result", Data: []byte(`{"claim":"o","error":"busy"}`)})
 		}, "holds"},
+		{"Unprepare of the old UID not answered", unprepareOldStuck, "fail"},
+		{"Unprepare of the old UID not answered yet", func(r *Renamed) {
+			unprepareOldStuck(r)
+			r.Record[2].Realtime++
+		}, "void"},
+		{"Unprepare of the old UID not answered, in a record that ends early", func(r *Renamed) {
+			unprepareOldStuck(r)
+			r.Record = r.Record[:5]
+		}, "void"},
+		{"only another UID's Unprepare not answered", func(r *Renamed) {
+			unprepareOldStuck(r)
+			r.Record[2].Data = []byte(`{"claims":["x"]}`)
+		}, "void"},
+		{"the old spec still there, an empty record", func(r *Renamed) {
+			r.Record, r.New, r.Left = nil, "", "/var/run/cdi/dra.voip-claim-o.json"
+		}, "void"},
+		{"the old spec still there, only the new UID's Unprepare succeeded", func(r *Renamed) {
+			r.Record[2].Data = []byte(`{"claim":"n"}`)
+			r.Left = "/var/run/cdi/dra.voip-claim-o.json"
+		}, "void"},
 		{"only the new UID's Unprepare failed", func(r *Renamed) { r.Record[2].Data = []byte(`{"claim":"n","error":"busy"}`) }, "void"},
 		{"no Unprepare of the old UID", func(r *Renamed) { r.Record[2].Kind = "unprepare" }, "void"},
 		{"the old spec still there, every Unprepare failed", func(r *Renamed) {
@@ -249,6 +282,27 @@ func TestRejectUntilAvailable(t *testing.T) {
 			f.Record[1].Data = []byte(`{"claim":"o","error":"busy"}`)
 		}, "fail"},
 		{"no Unprepare of the old claim", func(f *Forced) { f.Record = f.Record[:1] }, "void"},
+		{"the Unprepare of the old claim not answered", func(f *Forced) {
+			neverAvailable(f)
+			f.Record[1].Kind, f.Record[1].Data = "unprepare", []byte(`{"claims":["o"]}`)
+		}, "fail"},
+		{"the Unprepare of the old claim not answered yet", func(f *Forced) {
+			neverAvailable(f)
+			f.Record[1].Kind, f.Record[1].Data = "unprepare", []byte(`{"claims":["o"]}`)
+			f.Record[1].Realtime = int64(141 * time.Second)
+		}, "void"},
+		{"the Unprepare of the old claim not answered, in a record that ends early", func(f *Forced) {
+			neverAvailable(f)
+			f.Record[1].Kind, f.Record[1].Data = "unprepare", []byte(`{"claims":["o"]}`)
+			f.Record = f.Record[:4]
+		}, "void"},
+		{"another claim's Unprepare not answered", func(f *Forced) {
+			neverAvailable(f)
+			f.Record[1].Kind, f.Record[1].Data = "unprepare", []byte(`{"claims":["x"]}`)
+		}, "void"},
+		{"the Unprepare succeeded, then failed, then the block came back", func(f *Forced) {
+			f.Record[2].Kind, f.Record[2].Data = "unprepare-result", []byte(`{"claim":"o","error":"busy"}`)
+		}, "holds"},
 		{"never Available again, another claim's Unprepare", func(f *Forced) {
 			neverAvailable(f)
 			f.Record[1].Data = []byte(`{"claim":"x"}`)
