@@ -18,6 +18,7 @@ package relay
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -66,7 +67,15 @@ func call(c *Client, r authority.Request) <-chan error {
 	return ch
 }
 
+// accept is acceptRaw with a reader that leaves out each ReportStats,
+// which the test's node answers OK itself.
 func accept(t *testing.T, l *net.UnixListener) (*net.UnixConn, *bufio.Reader) {
+	t.Helper()
+	conn, r := acceptRaw(t, l)
+	return conn, bufio.NewReader(&statsHider{conn: conn, r: r})
+}
+
+func acceptRaw(t *testing.T, l *net.UnixListener) (*net.UnixConn, *bufio.Reader) {
 	t.Helper()
 	conn, err := l.AcceptUnix()
 	if err != nil {
@@ -74,6 +83,34 @@ func accept(t *testing.T, l *net.UnixListener) (*net.UnixConn, *bufio.Reader) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn, bufio.NewReader(conn)
+}
+
+// statsHider reads the requests on conn from r and answers ReportStats.
+// An error, such as a passed deadline, leaves it ready to read on.
+type statsHider struct {
+	conn       net.Conn
+	r          *bufio.Reader
+	part, line []byte // of a line cut by an error; of the line being read
+}
+
+func (h *statsHider) Read(p []byte) (int, error) {
+	for len(h.line) == 0 {
+		b, err := h.r.ReadBytes('\n')
+		h.part = append(h.part, b...)
+		if err != nil {
+			return 0, err
+		}
+		h.line, h.part = h.part, nil
+		if bytes.Contains(h.line, []byte(`"op":"ReportStats"`)) {
+			h.line = nil
+			if _, err := h.conn.Write(authority.EncodeReply(authority.Reply{V: 2, Op: authority.OpReportStats, Result: authority.OK})); err != nil {
+				return 0, err
+			}
+		}
+	}
+	n := copy(p, h.line)
+	h.line = h.line[n:]
+	return n, nil
 }
 
 // answer reads a request and writes pushes, then a reply with result.
