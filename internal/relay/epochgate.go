@@ -65,6 +65,9 @@ var ngDeadline = 500 * time.Millisecond
 // ngDrain bounds the further wait for a reply whose outcome is unknown.
 const ngDrain = 2 * time.Second
 
+// barrierHold is how long a round of the barrier starts queries for.
+const barrierHold = 100 * time.Millisecond
+
 // Journal records a request, a call and a re-INVITE may need.
 const (
 	recordsPerRequest  = 3                                          // request, unknown, reply
@@ -418,11 +421,15 @@ func (g *epochGate) cookie() string {
 // list of up to limit calls, more than the block can hold, and returns
 // the answer.
 // A call RTPengine dropped on its own, with no delete, ends in the
-// journal once its query and the list both miss it (design L544).
+// journal once its query and the list both miss it (design L544). A
+// round starts no query once it has run for barrierHold, so an NG request
+// waits for at most the list, barrierHold and one query; the calls left
+// are asked for in later rounds, in the map's random order.
 func (g *epochGate) barrier(limit int64) (string, bool, error) {
 	if !g.closed {
 		return "", false, nil
 	}
+	start := time.Now()
 	// A reply too large to keep tells nothing, and the stream is still framed.
 	r, err := g.ask(dict{{"command", "list"}, {"limit", limit}})
 	if errors.Is(err, errReplyOver) {
@@ -438,16 +445,18 @@ func (g *epochGate) barrier(limit int64) (string, bool, error) {
 		return answer, false, nil
 	}
 	ended, fullPage := true, int64(len(calls)) >= limit
+	queried := false
 	for call, c := range g.calls {
 		if !c.offered || c.gone || accepted(c.deleted) {
 			ended = ended && !c.tombstone
 			continue
 		}
 		// Only a call the list misses, when not a full page, may be gone.
-		if fullPage || slices.Contains(calls, any(call)) {
+		if fullPage || slices.Contains(calls, any(call)) || queried && time.Since(start) >= barrierHold {
 			ended = false
 			continue
 		}
+		queried = true
 		q, err := g.ask(dict{{"command", "query"}, {"call-id", call}})
 		if errors.Is(err, errReplyOver) {
 			ended = false

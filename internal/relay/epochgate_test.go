@@ -1923,6 +1923,51 @@ func TestEpochGateDropped(t *testing.T) {
 	}
 }
 
+// An NG request that comes during the barrier's queries waits for one
+// query, not all of them, and is answered within its deadline.
+func TestEpochGateBarrierLetsRequestsIn(t *testing.T) {
+	g, k := udp(t), udp(t)
+	gateSide, backend := net.Pipe()
+	t.Cleanup(func() { _ = backend.Close() })
+	queried := make(chan struct{}, 8)
+	go func() {
+		r := bufio.NewReader(backend)
+		for {
+			cookie, v, err := readNG(r)
+			if err != nil {
+				return
+			}
+			reply := emptyList
+			if value(v.(dict), "command") == "query" {
+				queried <- struct{}{}
+				time.Sleep(200 * time.Millisecond)
+				reply = "d6:result2:oke"
+			}
+			if _, err := io.WriteString(backend, cookie+" "+reply); err != nil {
+				return
+			}
+		}
+	}()
+	eg := testEpochGate(t, gateSide)
+	eg.deadline, eg.closed = ngDeadline, true
+	for _, call := range []string{"c1", "c2", "c3", "c4"} {
+		eg.calls[call] = &callState{offered: true}
+	}
+	go func() { _ = serveNG(g, eg.backend.log, eg.deadline, eg.handle) }()
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := eg.drained(129)
+		done <- err
+	}()
+	receive(t, queried)
+	if reply := ask(t, k, g, string(encodeNG("k1", dict{{"command", "ping"}}))); reply != "k1 d6:result4:ponge" {
+		t.Errorf("ping during the barrier: reply %q", reply)
+	}
+	if err := receive(t, done); err != nil {
+		t.Errorf("drained: %v", err)
+	}
+}
+
 // Once a call is dropped, the gate answers its delete and refuses what
 // would bring it back, and RTPengine and the journal see neither.
 func TestEpochGateAfterDropped(t *testing.T) {
