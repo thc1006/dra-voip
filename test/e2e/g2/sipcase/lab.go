@@ -72,7 +72,7 @@ func labMain(ctx context.Context, args []string, stderr io.Writer) int {
 // files, the run ID, the topology and the mirror's files. When the call
 // passes, it writes the mirror's error, if any, to stderr.
 func labCall(ctx context.Context, e lab.Exec, s lab.SSH, dir, sipua string, scripts map[string]string, limit time.Duration, stderr io.Writer) error {
-	l, t, runID := lab.G0b(), topology.G0b(), g0a.NewRunID()
+	l, t, runID := lab.G0b(), topology.G0b(), lab.NewRunID()
 	// Kamailio picks the relay, so the topology has none, as on kind.
 	t.Relays, t.Sets = nil, nil
 	bin, err := os.ReadFile(sipua)

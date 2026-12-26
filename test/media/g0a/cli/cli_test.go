@@ -36,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -313,7 +314,7 @@ func TestAnalyzeKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "run")
-	if err := g0a.Prepare(out, g0a.NewRunID(), k, g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}, 0, "podman"); err != nil {
+	if err := g0a.Prepare(out, lab.NewRunID(), k, g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}, 0, "podman"); err != nil {
 		t.Fatal(err)
 	}
 	code, stdout, stderr := run2("analyze", "-out", out)

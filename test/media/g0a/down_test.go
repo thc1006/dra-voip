@@ -293,13 +293,6 @@ func TestDownLogError(t *testing.T) {
 	}
 }
 
-func TestNewRunID(t *testing.T) {
-	id := NewRunID()
-	if !regexp.MustCompile(`^\d{8}T\d{6}Z-[0-9a-f]{4}$`).MatchString(id) {
-		t.Errorf("NewRunID() = %q", id)
-	}
-}
-
 func TestDownStorageOnly(t *testing.T) {
 	// Kamailio's creation was cut short: libpod does not know it, storage
 	// does. down says how to remove it and leaves it.

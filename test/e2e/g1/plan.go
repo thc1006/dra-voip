@@ -26,7 +26,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -60,7 +60,7 @@ func WritePlan(dir string, a Attempt, seed uint64) (Attempt, runjson.Seed, error
 func (a Attempt) Start(v string, s runjson.Seed, head string) VariantRun {
 	r := VariantRun{Run: runjson.Run{SchemaVersion: runSchema, CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt,
 		Series: a.Series, PlanSHA256: a.PlanSHA256, Role: a.Role, Purpose: a.Purpose, Environment: a.Environment, Seed: &s}}
-	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
+	r.RunID, r.Start = runjson.RunID(lab.NewRunID()), time.Now().UTC()
 	r.Commits.Test = runjson.Commit(head)
 	r.Commits.Analyzer = r.Commits.Test
 	return r
