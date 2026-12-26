@@ -236,19 +236,28 @@ func TestJudgeFormal(t *testing.T) {
 	}
 }
 
-// A run that failed for its content still says that its netem did not hold.
+// A run that failed for its content still says that its netem did not hold
+// or that a part of the lab's verdict failed.
 func TestEnvironment(t *testing.T) {
 	from, to := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 10, 8, 3, 0, 0, time.UTC)
 	failed := runjson.Judgment{ID: "path-drained", Kind: "path", Result: "fail", Reasons: []runjson.Reason{"content/path-drained: quarantined"},
 		EvidenceFrom: &from, EvidenceTo: &to}
-	for drops, want := range []string{"[]", "[execution/netem: lm-ua-2: netem sent 10 datagrams after the calibration, dropped 1"} {
-		dir := formalDir(t, "", "{}", drops)
+	for _, tc := range []struct {
+		lab   string
+		drops int
+		want  string
+	}{
+		{"{}", 0, "[]"},
+		{"{}", 1, "[execution/netem: lm-ua-2: netem sent 10 datagrams after the calibration, dropped 1"},
+		{`{"parts": [{"name": "cleanup", "ok": false, "reasons": ["the lab did not revert"]}]}`, 0, "[execution/premise: cleanup part"},
+	} {
+		dir := formalDir(t, "", tc.lab, tc.drops)
 		r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{failed}, nil, nil)
 		if err != nil || r.Verdict.Value != "FAIL" {
 			t.Fatalf("JudgeFormal() = %+v, %v; want FAIL", r.Verdict, err)
 		}
-		if why, err := Environment(dir, r); err != nil || !strings.HasPrefix(fmt.Sprint(why), want) {
-			t.Errorf("%d datagrams dropped: Environment() = %q, %v; want %q", drops, why, err, want)
+		if why, err := Environment(dir, r); err != nil || !strings.HasPrefix(fmt.Sprint(why), tc.want) {
+			t.Errorf("lab verdict %s, %d datagrams dropped: Environment() = %q, %v; want %q", tc.lab, tc.drops, why, err, tc.want)
 		}
 	}
 }
