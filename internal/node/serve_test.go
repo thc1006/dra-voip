@@ -225,6 +225,7 @@ func TestRelayEndedDuringRequest(t *testing.T) {
 	log := tn.Events
 	w := blockedWriter{"authorize-result", make(chan struct{}), make(chan struct{})}
 	tn.Events = events.New(w, testUID, 0, func() (int64, int64) { return 0, 0 })
+	tn.block(t) // the socket's goroutine views state.db first, so it reads Events after this
 	asked := make(chan struct{})
 	go func() {
 		_, _ = tn.ask(testUID)

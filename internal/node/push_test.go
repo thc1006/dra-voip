@@ -163,6 +163,7 @@ func TestDrainRequestOnConnecting(t *testing.T) {
 	// The socket's goroutine reads it, with no other ordering than the socket.
 	var gone atomic.Bool
 	tn.Alive = func(proc.Identity) (bool, error) { return !gone.Load(), nil }
+	tn.block(t) // the socket's goroutine views state.db first, so it reads Alive after this
 	if _, ps := tn.connect(t); len(ps) != 0 {
 		t.Errorf("pushes %+v before a drain is asked", ps)
 	}
@@ -187,6 +188,26 @@ func TestDrainRequestOnConnecting(t *testing.T) {
 	}
 	if _, ps := tn.connect(t); len(ps) != 0 {
 		t.Errorf("pushes %+v once Draining", ps)
+	}
+}
+
+// The events have each connection of the epoch's relay, and no other
+// process's.
+func TestRelayConnectedEvent(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	var gone atomic.Bool
+	tn.Alive = func(proc.Identity) (bool, error) { return !gone.Load(), nil }
+	tn.block(t) // the socket's goroutine views state.db first, so it reads Alive after this
+	want := fmt.Sprintf(`"kind":"relay-connected","data":{"claim":%q,"epoch":%q}`, testUID, epoch)
+	for i, other := range []bool{false, true, false} {
+		gone.Store(other)
+		tn.connect(t)
+		_ = tn.Events.Record("connected", nil) // its lock orders the read of log after the socket's writes
+		if n := strings.Count(tn.log.String(), want); n != []int{1, 1, 2}[i] {
+			t.Errorf("connection %d: %d events with %s, want %d; events %s", i, n, want, []int{1, 1, 2}[i], tn.log.String())
+		}
 	}
 }
 
