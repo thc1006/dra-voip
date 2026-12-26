@@ -91,6 +91,13 @@ func CommandContext(ctx context.Context, root, name string, args ...string) ([]b
 			_ = syscall.Kill(os.Getpid(), got.(syscall.Signal))
 		}
 	}()
+	return RunContext(ctx, root, name, args...)
+}
+
+// RunContext is CommandContext for a caller that handles SIGINT and
+// SIGTERM itself: only the end of ctx stops the program, and no signal is
+// raised again.
+func RunContext(ctx context.Context, root, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {

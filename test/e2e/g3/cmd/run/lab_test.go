@@ -1860,8 +1860,6 @@ func TestLabEndStops(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			if tc.term {
-				// CommandContext raises the SIGTERM again, which may land after end's stop.
-				signal.Notify(make(chan os.Signal, 1), syscall.SIGTERM)
 				go func() {
 					if _, ok := kind.WaitFor(30*time.Second, func() bool { _, err := os.Stat(started); return err == nil }); ok {
 						_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
@@ -1873,6 +1871,55 @@ func TestLabEndStops(t *testing.T) {
 				t.Errorf("end = %v after %v, want an error well before the fake labctl's 60 s", err, time.Since(begin))
 			}
 		})
+	}
+}
+
+// A SIGTERM during g3.sh record stops the record, is not raised again, and
+// leaves the revert and the check of the end alone.
+func TestLabTermInRecord(t *testing.T) {
+	root, state, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	calls, started := filepath.Join(state, "calls"), filepath.Join(state, "started")
+	if err := os.MkdirAll(filepath.Join(state, "builds", "b1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(state, "bin", "current", "labctl"): "#!/bin/sh\nsleep 0.2\necho \"$1\" >>" + calls + "\n",
+		filepath.Join(state, "current"):                  "b1\n",
+		filepath.Join(root, "hack", "lab", "g3.sh"):      "#!/bin/sh\n[ \"$1\" = record ] || exit 0\ntouch " + started + "\nexec sleep 60\n",
+	})
+	sig := make(chan os.Signal, 4)
+	signal.Notify(sig, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGTERM)
+	defer stop()
+	l := &labRun{root: root, state: state, stage: t.TempDir()}
+	if err := l.setup(ctx, &g1.VariantRun{}, dir); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(calls)
+	go func() {
+		if _, ok := kind.WaitFor(30*time.Second, func() bool { _, err := os.Stat(started); return err == nil }); ok {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		}
+	}()
+	begin := time.Now()
+	if err := l.look(ctx, &g1.VariantRun{}, dir); err == nil || time.Since(begin) > 40*time.Second {
+		t.Errorf("look = %v after %v, want an error before the record's 60 s", err, time.Since(begin))
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(10 * time.Second):
+		t.Error("the SIGTERM did not cancel the run")
+	}
+	if err := l.end(ctx, dir); err != nil {
+		t.Errorf("end after the SIGTERM: %v", err)
+	}
+	if b, _ := os.ReadFile(calls); string(b) != "revert\ncheck\n" {
+		t.Errorf("labctl ran %q, want revert and check", b)
+	}
+	if n := len(sig); n != 1 {
+		t.Errorf("got SIGTERM %d times, want 1", n)
 	}
 }
 

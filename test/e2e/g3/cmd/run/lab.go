@@ -97,7 +97,7 @@ func (l *labRun) step(ctx context.Context, name string, args ...string) error {
 		_, err := fmt.Fprintln(l.dry, strings.Join(append([]string{name}, args...), " "))
 		return err
 	}
-	_, err := kind.CommandContext(ctx, l.root, "env", append([]string{"LAB_STATE=" + l.state, name}, args...)...)
+	_, err := kind.RunContext(ctx, l.root, "env", append([]string{"LAB_STATE=" + l.state, name}, args...)...)
 	return err
 }
 
@@ -110,7 +110,7 @@ func (l *labRun) labctl(ctx context.Context, cmd, out string) error {
 	}
 	// As a step, so that labctl's group gets TERM and time to undo what it
 	// started; 2>&1 keeps its lines in the order it wrote them.
-	b, err := kind.CommandContext(ctx, l.root, "sh", "-c", `exec "$0" "$@" 2>&1`, name, cmd, "-state", l.state)
+	b, err := kind.RunContext(ctx, l.root, "sh", "-c", `exec "$0" "$@" 2>&1`, name, cmd, "-state", l.state)
 	if err != nil {
 		err = fmt.Errorf("labctl %s: %w", cmd, err)
 	}
@@ -205,13 +205,16 @@ func (l *labRun) preflight(ctx context.Context, c g3.Case) error {
 // look records what the run in dir ran on, from what hack/lab/g3.sh
 // record leaves in dir/record, also when ctx is canceled or a step of
 // g3.sh failed, and releases the lab lock. A run that never held the
-// lock has no lab of its own to record: the lab may be another run's.
+// lock has no lab of its own to record: the lab may be another run's. A
+// SIGINT or SIGTERM during the record stops it, but not the end after it.
 func (l *labRun) look(ctx context.Context, r *g1.VariantRun, dir string) error {
 	defer l.unlock()
 	if l.lock == nil && l.dry == nil {
 		return errors.New("the run did not hold the lab lock")
 	}
-	err := l.step(context.WithoutCancel(ctx), "hack/lab/g3.sh", "record", l.stage, dir)
+	ctx, stop := signal.NotifyContext(context.WithoutCancel(ctx), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	err := l.step(ctx, "hack/lab/g3.sh", "record", l.stage, dir)
 	if l.dry != nil {
 		return err
 	}
