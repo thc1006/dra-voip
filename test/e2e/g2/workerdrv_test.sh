@@ -57,6 +57,7 @@ case $* in
   p=${*: -1}
   echo "$p" >>"$T/patches"
   [[ $(jq -c '.[0].value' <<<"$p") == "$(cat "$T/binding")" ]] || { echo "Error: test failed" >&2; exit 1; }
+  [[ -z ${FAKE_RESTORE_FAILS:-} || $(cat "$T/binding") != '["voip-ns1"]' || -e $T/restore-failed ]] || { touch "$T/restore-failed"; exit 1; }
   jq -c '.[1].value' <<<"$p" >"$T/binding"
   binding ;;
 *--dry-run=server*requests/marker-ns2.json*)
@@ -65,6 +66,10 @@ case $* in
   echo '{"kind": "Pod"}' ;;
 *--dry-run=server*requests/marker-ns1.json*)
   [[ -z ${FAKE_NS1_ADMITTED:-} ]] || { echo '{"kind": "Pod"}'; exit 0; }
+  echo "Error from server: ValidatingAdmissionPolicy 'relay-pods.dra.voip' denied request: x" >&2
+  exit 1 ;;
+*--dry-run=server*requests/marker-ns2-restored.json*)
+  [[ -z ${FAKE_RESTORED_ADMITTED:-} ]] || { echo '{"kind": "Pod"}'; exit 0; }
   echo "Error from server: ValidatingAdmissionPolicy 'relay-pods.dra.voip' denied request: x" >&2
   exit 1 ;;
 # relay-1's relay container has ended from the second read after a kill.
@@ -417,7 +422,7 @@ for admitted in "" yes; do
   mkdir "$T/out"
   rc=0
   env T="$T" PATH="$T/bin:$PATH" STAGE=stage FAKE_NS1_ADMITTED=$admitted "$T/root/test/e2e/g2/k06.sh" "$T/out" >/dev/null 2>&1 || rc=$?
-  if [[ -z $admitted && $rc != 0 || -n $admitted && $rc == 0 ]]; then fail "k06 ns1 admitted '$admitted': exit $rc"; fi
+  ((rc == 0)) || fail "k06 ns1 admitted '$admitted': exit $rc"
   [[ $(cat "$T/binding") == '["voip-ns1","voip-ns2"]' ]] || fail "k06 ns1 admitted '$admitted': binding left at $(cat "$T/binding")"
   jq -e '.[0] == {op: "test", path: "/spec/matchResources/namespaceSelector/matchExpressions/0/values", value: ["voip-ns1", "voip-ns2"]}' \
     <<<"$(head -n 1 "$T/patches")" >/dev/null || fail "k06: first patch: $(head -n 1 "$T/patches")"
@@ -426,7 +431,25 @@ for admitted in "" yes; do
 done
 jq -e '.spec.matchResources.namespaceSelector.matchExpressions[0].values == ["voip-ns1"]' "$T/out/binding-narrowed.json" >/dev/null ||
   fail "k06: binding-narrowed.json: $(cat "$T/out/binding-narrowed.json")"
-# The last run stopped at the markers; run the second start whole.
+# The last run had marker-ns1 admitted, and left the replies and the
+# second start for the judge.
+[[ $(cat "$T/out/replies/marker-ns1.txt") == '{"kind": "Pod"}' && -s $T/out/window.json && -s $T/out/replies/marker-ns2-restored.txt ]] ||
+  fail "k06 ns1 admitted: $(ls -R "$T/out")"
+grep -qx 'log marker-ns1 not denied by relay-pods within 60 s' "$T/calls" || fail "k06 ns1 admitted: not logged"
+# So does one whose marker is admitted with the binding put back.
+echo '["voip-ns1","voip-ns2"]' >"$T/binding"
+rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen" "$T/sleeps"
+drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage FAKE_RELAY2_NODE=worker-b FAKE_RESTORED_ADMITTED=1
+[[ $(cat "$T/out/replies/marker-ns2-restored.txt") == '{"kind": "Pod"}' ]] || fail "k06 restored marker: $(cat "$T/out/replies/marker-ns2-restored.txt")"
+grep -qx 'log marker-ns2-restored not denied by relay-pods within 60 s' "$T/calls" || fail "k06 restored marker admitted: not logged"
+# When the binding is not put back at first, the exit puts it back, and the
+# file still has it as it was for the marker.
+echo '["voip-ns1","voip-ns2"]' >"$T/binding"
+rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen" "$T/sleeps"
+drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage FAKE_RELAY2_NODE=worker-b FAKE_RESTORE_FAILS=1 FAKE_RESTORED_ADMITTED=1
+[[ $(cat "$T/binding") == '["voip-ns1","voip-ns2"]' ]] || fail "k06 restore failed once: binding left at $(cat "$T/binding")"
+jq -e '.spec.matchResources.namespaceSelector.matchExpressions[0].values == ["voip-ns1"]' "$T/out/binding-restored.json" >/dev/null ||
+  fail "k06 restore failed once: binding-restored.json: $(cat "$T/out/binding-restored.json")"
 echo '["voip-ns1","voip-ns2"]' >"$T/binding"
 rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen" "$T/sleeps"
 drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage FAKE_RELAY2_NODE=worker-b

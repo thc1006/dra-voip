@@ -172,8 +172,6 @@ func TestRestarted(t *testing.T) {
 		{"binding not narrowed", func(u *Setup, _ *SecondStart) { u.Narrowed = u.Before }, "void"},
 		{"binding not restored", func(u *Setup, _ *SecondStart) { u.Restored = u.Narrowed }, "void"},
 		{"marker of voip-ns2 denied", func(u *Setup, _ *SecondStart) { u.Markers["marker-ns2"] = denied(relayPods, restartRule) }, "void"},
-		{"marker of voip-ns1 admitted", func(u *Setup, _ *SecondStart) { u.Markers["marker-ns1"] = `{"kind": "Pod"}` }, "void"},
-		{"restored marker admitted", func(u *Setup, _ *SecondStart) { u.Markers["marker-ns2-restored"] = `{"kind": "Pod"}` }, "void"},
 		{"marker of voip-ns2 answered with a Status", func(u *Setup, _ *SecondStart) {
 			u.Markers["marker-ns2"] = `{"kind": "Status", "status": "Failure", "reason": "Forbidden"}`
 		}, "void"},
@@ -206,6 +204,38 @@ func TestRestarted(t *testing.T) {
 		tc.change(&u, &s)
 		if o := Restarted("k06-steps", u, s); o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestMarkersDenied(t *testing.T) {
+	reply := func(name, r string) func(*Setup) { return func(u *Setup) { u.Markers[name] = r } }
+	const pod = `{"kind": "Pod"}`
+	for _, tc := range []struct {
+		name          string
+		change, other func(*Setup)
+		want          runjson.VerdictValue
+	}{
+		{name: "both denied", want: "PASS"},
+		{name: "marker-ns1 admitted", change: reply("marker-ns1", pod), want: "FAIL"},
+		{name: "marker-ns2-restored admitted", change: reply("marker-ns2-restored", pod), want: "FAIL"},
+		{"marker-ns1 admitted, no reply to the other", reply("marker-ns1", pod), reply("marker-ns2-restored", ""), "FAIL"},
+		{"marker-ns1 admitted, watched 40 s", reply("marker-ns1", pod), func(u *Setup) { u.Window = 40 * time.Second }, "FAIL"},
+		{"marker-ns1 admitted, binding not narrowed", reply("marker-ns1", pod), func(u *Setup) { u.Narrowed = u.Before }, "INVALID"},
+		{"marker-ns2-restored admitted, binding not put back", reply("marker-ns2-restored", pod), func(u *Setup) { u.Restored = u.Narrowed }, "INVALID"},
+		{name: "marker-ns1 refused by another policy", change: reply("marker-ns1", denied(relayImages, "x")), want: "INVALID"},
+		{name: "marker-ns1 answered with a Status", change: reply("marker-ns1", `{"kind": "Status", "status": "Failure"}`), want: "INVALID"},
+		{name: "marker-ns2-restored not answered", change: reply("marker-ns2-restored", "Unable to connect to the server: EOF"), want: "INVALID"},
+	} {
+		u := setup()
+		for _, change := range []func(*Setup){tc.change, tc.other} {
+			if change != nil {
+				change(&u)
+			}
+		}
+		r := g1.VariantRun{Observations: judgeSecondStart("k06", "k06-second-start", u, secondStart())}
+		if r.Judge(); r.Verdict.Value != tc.want {
+			t.Errorf("%s: verdict %s %q, want %s", tc.name, r.Verdict.Value, r.Verdict.Reasons, tc.want)
 		}
 	}
 }
@@ -381,23 +411,26 @@ func TestK06(t *testing.T) {
 		change func(*Setup, *SecondStart, map[string]any)
 		want   []runjson.JudgmentResult
 	}{
-		{"second start holds", func(*Setup, *SecondStart, map[string]any) {}, []runjson.JudgmentResult{"holds", "holds"}},
+		{"second start holds", func(*Setup, *SecondStart, map[string]any) {}, []runjson.JudgmentResult{"holds", "holds", "holds"}},
 		{"slice watch broke untainted", func(_ *Setup, _ *SecondStart, f map[string]any) {
 			delete(f, "watch-slices.whole")
 			f["watch-slices.json"] = strings.SplitAfter(f["watch-slices.json"].(string), "\n")[0]
-		}, []runjson.JudgmentResult{"holds", "void"}},
+		}, []runjson.JudgmentResult{"holds", "void", "holds"}},
 		{"killed process gone", func(_ *Setup, _ *SecondStart, f map[string]any) {
 			f["kill.json"] = map[string]any{"pid": 40, "startTicks": 100, "comm": "rtpengine", "alive": false}
-		}, []runjson.JudgmentResult{"void", "holds"}},
+		}, []runjson.JudgmentResult{"void", "holds", "holds"}},
 		{"samples ended before the window", func(_ *Setup, s *SecondStart, f map[string]any) {
 			f["window.json"] = map[string]any{"seconds": 70, "end": s.SampledUntil.Add(time.Second).UnixNano()}
-		}, []runjson.JudgmentResult{"holds", "void"}},
+		}, []runjson.JudgmentResult{"holds", "void", "holds"}},
 		{"a failed pass before the window ends", func(_ *Setup, s *SecondStart, f map[string]any) {
 			f["samples-scratch-1.tsv"] = strings.Replace(f["samples-scratch-1.tsv"].(string), "rc 0\n", "rc 1\n", 1)
-		}, []runjson.JudgmentResult{"holds", "void"}},
+		}, []runjson.JudgmentResult{"holds", "void", "holds"}},
 		{"new rtpengine sampled", func(_ *Setup, _ *SecondStart, f map[string]any) {
 			f["samples-scratch-1.tsv"] = f["samples-scratch-1.tsv"].(string) + "1766000000000000001\t60\t310\trtpengine\n"
-		}, []runjson.JudgmentResult{"holds", "fail"}},
+		}, []runjson.JudgmentResult{"holds", "fail", "holds"}},
+		{"restored marker not sent", func(_ *Setup, _ *SecondStart, f map[string]any) {
+			delete(f, "replies/marker-ns2-restored.txt")
+		}, []runjson.JudgmentResult{"holds", "holds", "void"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u, s := setup(), secondStart()
