@@ -30,7 +30,7 @@
 # those lines, and steps.txt the longest run that did not. After the cut
 # the run watches for F02_WINDOW seconds, 180 by default. pod and
 # claim are F03's: in claim the run then deletes relay-a's Pod and waits
-# up to 600 s for relay-a's end on record, and goes on also without it.
+# up to 660 s for relay-a's end on record, and goes on also without it.
 # OUT_DIR gets what go run ./test/e2e/g3/cmd/judge F02 (or F03) OUT_DIR
 # reads.
 
@@ -175,10 +175,12 @@ sleep "$window"
 if [[ $variant == claim ]]; then
   "${kubectl[@]}" delete -n "$ns" pod relay-a --wait=false
   # The run is judged also without relay-a's end or the heartbeat.
-  (wait_for 600 "relay-a's end on record" f02_ended) || true
+  # 60 s more than the judge gives the end, for relay-a to stop.
+  (wait_for 660 "relay-a's end on record" f02_ended) || true
   since=$(date -u +%FT%T.%NZ)
   (wait_for 60 "a heartbeat after relay-a's end" f02_listed "$since" '=[0-9,]*$') || true
 fi
+mark collect
 f02_unwatch
 f02_collect
 on "$a" 'sudo cat /tmp/g3-node.log' >"$out/node-stream.log" || log "no copy of dra-voip-node's log"

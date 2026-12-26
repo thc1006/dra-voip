@@ -619,7 +619,7 @@ func TestF03LabNoEnd(t *testing.T) {
 		t.Fatalf("f02lab.sh: %v\ncalls:\n%s", err, calls)
 	}
 	steps, err := os.ReadFile(filepath.Join(out, "steps.txt"))
-	if err != nil || !strings.Contains(string(steps), "no relay-a's end on record within 600 s") {
+	if err != nil || !strings.Contains(string(steps), "no relay-a's end on record within 660 s") {
 		t.Errorf("steps.txt = %s, %v; want the wait that ran out", steps, err)
 	}
 	if _, err := F03(out); err != nil {
