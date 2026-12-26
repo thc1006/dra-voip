@@ -42,6 +42,7 @@ func TestRelayDrainStructure(t *testing.T) {
 	checkFields(t, rdCRD, relayDrain, []fieldCase{
 		{"spec required", "spec", nil, field.ErrorTypeRequired, ""},
 		{"no requester", "spec.requester", nil, field.ErrorTypeRequired, ""},
+		{"empty requester", "spec.requester", "", field.ErrorTypeTooShort, ""},
 		{"relay without UID", "spec.target.relay.uid", nil, field.ErrorTypeRequired, ""},
 		{"empty relay namespace", "spec.target.relay.namespace", "", field.ErrorTypeTooShort, ""},
 		{"empty relay name", "spec.target.relay.name", "", field.ErrorTypeTooShort, ""},

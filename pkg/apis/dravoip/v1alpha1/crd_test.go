@@ -165,9 +165,9 @@ func TestValidateHarness(t *testing.T) {
 	}
 }
 
-// An object stored with an empty node or claim UID still takes updates.
+// An object stored with an empty node, UID or requester still takes updates.
 func TestStoredEmptyFields(t *testing.T) {
-	hr, bq, re := holderRelease(), blockQuarantine(), relayEpoch()
+	hr, bq, re, rd := holderRelease(), blockQuarantine(), relayEpoch(), relayDrain()
 	for _, c := range []struct {
 		crd    string
 		stored map[string]any
@@ -177,7 +177,8 @@ func TestStoredEmptyFields(t *testing.T) {
 	}{
 		{hrCRD, toMap(t, &hr), []string{"spec.node", "spec.claimUID"}, "status.result", "Cleared"},
 		{bqCRD, toMap(t, &bq), []string{"spec.node"}, "metadata.labels", map[string]any{"k": "v"}},
-		{reCRD, toMap(t, &re), []string{"spec.node", "spec.claimUID"}, "status.node.phase", "Serving"},
+		{reCRD, toMap(t, &re), []string{"spec.node", "spec.claimUID", "spec.podUID"}, "status.node.phase", "Serving"},
+		{rdCRD, toMap(t, &rd), []string{"spec.requester"}, "spec.force", true},
 	} {
 		for _, f := range c.empty {
 			set(c.stored, f, "")

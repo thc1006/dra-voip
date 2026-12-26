@@ -48,6 +48,7 @@ func TestRelayEpochStructure(t *testing.T) {
 		{"block not a device name", "spec.block", "ep-" + long(24)[:23] + "g", field.ErrorTypeInvalid, ""},
 		{"empty claim UID", "spec.claimUID", "", field.ErrorTypeTooShort, ""},
 		{"claim UID 37", "spec.claimUID", long(37), tooLong, ""},
+		{"empty pod UID", "spec.podUID", "", field.ErrorTypeTooShort, ""},
 		{"pod UID 37", "spec.podUID", long(37), tooLong, ""},
 		{"epoch 33", "spec.epoch", long(33), tooLong, ""},
 		{"epoch not hex", "spec.epoch", long(31) + "g", field.ErrorTypeInvalid, ""},
