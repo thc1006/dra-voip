@@ -288,11 +288,59 @@ func TestM18(t *testing.T) {
 	}
 }
 
-// A run with a file missing has nothing to judge, which voids it.
+// A run without one of its other files has nothing to judge, which voids it.
 func TestM18MissingFile(t *testing.T) {
 	files := accessFiles(accessRun())
-	delete(files, "nft-worker-a-tested.json")
-	if _, err := M18(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), "nft-worker-a-tested.json") {
-		t.Errorf("M18() without nft-worker-a-tested.json = %v, want an error naming it", err)
+	delete(files, "echo.txt")
+	if _, err := M18(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), "echo.txt") {
+		t.Errorf("M18() without echo.txt = %v, want an error naming it", err)
+	}
+}
+
+// A table that was not listed voids the run, but hides only what the
+// listing would have shown.
+func TestM18NoListing(t *testing.T) {
+	noPong := func(a *Access) { a.Pings["control"] = "timeout" }
+	gotIn := func(a *Access) { a.Connects["nobody"] = "connected c1 d6:result4:ponge" }
+	for _, tc := range []struct {
+		file   string
+		change func(*Access)
+		want   runjson.VerdictValue
+	}{
+		{"nft-worker-a-before.json", func(*Access) {}, "INVALID"},
+		{"nft-worker-a-before.json", gotIn, "FAIL"},
+		{"nft-worker-a-installed.json", func(*Access) {}, "INVALID"},
+		{"nft-worker-a-installed.json", gotIn, "INVALID"},
+		{"nft-worker-a-tested.json", func(*Access) {}, "INVALID"},
+		{"nft-worker-a-tested.json", gotIn, "INVALID"},
+		{"nft-worker-a-tested.json", noPong, "FAIL"},
+		{"nft-worker-a-removed.json", func(*Access) {}, "INVALID"},
+		{"nft-worker-a-removed.json", gotIn, "FAIL"},
+		{"nft-worker-b-tested.json", func(*Access) {}, "INVALID"},
+		{"nft-worker-b-tested.json", gotIn, "FAIL"},
+	} {
+		for how, text := range map[string]any{"missing": nil, "empty": "", "cut": `{"nftables": [{"table": `} {
+			a := accessRun()
+			tc.change(&a)
+			files := accessFiles(a)
+			if files[tc.file] = text; text == nil {
+				delete(files, tc.file)
+			}
+			obs, err := M18(writeFiles(t, files))
+			if err != nil {
+				t.Fatalf("%s %s: M18() = %v", tc.file, how, err)
+			}
+			r := g1.VariantRun{Observations: obs}
+			if r.Judge(); r.Verdict.Value != tc.want {
+				t.Errorf("%s %s: verdict %s %v, want %s", tc.file, how, r.Verdict.Value, obs, tc.want)
+			}
+			rules, setup := fmt.Sprint(obs[0].Reasons), obs[1].Reasons
+			if len(setup) != 1 || !strings.Contains(string(setup[0]), tc.file) {
+				t.Errorf("%s %s: m18-setup %v, want one reason that names the file", tc.file, how, setup)
+			}
+			if around := tc.file == "nft-worker-a-installed.json" || tc.file == "nft-worker-a-tested.json"; strings.Contains(rules, tc.file) != around {
+				t.Errorf("%s %s: m18-rules %s, want the file named: %v", tc.file, how, rules, around)
+			}
+		}
 	}
 }
