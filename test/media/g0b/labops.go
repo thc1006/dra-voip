@@ -419,8 +419,11 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []st
 			}
 			var out []byte
 			var cri RunningImage
-			if out, err = o.d.vm(ctx, p.vm, "sudo", "-n", "crictl", "inspect", "-o", "json", c.ContainerID); err == nil {
-				cri, err = CRIContainer(out)
+			// JoinCRI names a container that has not started.
+			if c.ContainerID != "" {
+				if out, err = o.d.vm(ctx, p.vm, "sudo", "-n", "crictl", "inspect", "-o", "json", c.ContainerID); err == nil {
+					cri, err = CRIContainer(out)
+				}
 			}
 			if err == nil {
 				c, err = JoinCRI(c, cri)

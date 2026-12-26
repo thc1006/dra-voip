@@ -71,8 +71,9 @@ func g0runExit(dir string) error {
 }
 
 // notStarted returns why the call in dir lacks a UA log: a failure when
-// the ControlTerm's admission is not Open or a relay's Pod is gone, else
-// exit, an ErrVoid, with g0run's reasons or the missing files.
+// the ControlTerm's admission is not Open, a relay's Pod is gone or a
+// container has not started, else exit, an ErrVoid, with g0run's reasons
+// or the missing files.
 func notStarted(dir string, exit error) error {
 	var terms v1alpha1.ControlTermList
 	var v lab.FinalVerdict
@@ -91,8 +92,8 @@ func notStarted(dir string, exit error) error {
 	}
 	for _, p := range v.Parts {
 		for _, r := range p.Reasons {
-			// The texts of startWorkload and runPods in test/media/g0b.
-			if strings.Contains(r, "has admission") || strings.Contains(r, "no Pod of relay") {
+			// The texts of startWorkload, runPods and JoinCRI in test/media/g0b.
+			if strings.Contains(r, "has admission") || strings.Contains(r, "no Pod of relay") || strings.Contains(r, "has no container ID yet") {
 				return errors.New("not placed: " + r)
 			}
 			why = append(why, r)
