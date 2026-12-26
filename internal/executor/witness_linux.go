@@ -360,12 +360,10 @@ func (e *Executor) outstanding(ctx context.Context, counts map[tuple]*v1alpha1.W
 		row(counts, t).TerminalOutstanding = int64(v.Int)
 	}
 	// A set has at most two tuples, its candidate one and a last one whose
-	// calls lack evidence, but for one more while a restarted executor
-	// waits for the set to close. An alert not recorded holds back nothing.
+	// calls lack evidence. An alert not recorded holds back nothing.
 	for _, s := range slices.Sorted(maps.Keys(tuples)) {
 		if tuples[s] > 2 {
-			_ = e.kube.Warn(ctx, "EvidenceBound", fmt.Sprintf("evo has %d tuples of set %d, more than two; "+
-				"a third is expected after a restart of the executor, until the set closes", tuples[s], s))
+			_ = e.kube.Warn(ctx, "EvidenceBound", fmt.Sprintf("evo has %d tuples of set %d, more than two", tuples[s], s))
 		}
 	}
 	if owed > 2*maxDialogs {
