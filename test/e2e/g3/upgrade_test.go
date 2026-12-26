@@ -164,6 +164,8 @@ func TestUpgradePrecondition(t *testing.T) {
 	c = stepCluster(noNode.Base)
 	c.Relays = append(c.Relays[:3], c.Relays[5])
 	noNode.After["rollback"] = c
+	noneBefore := upgraded(baseImages, headImages)
+	noneBefore.Before.Relays = noneBefore.Before.Relays[:5]
 	// dra-voip-node of the base refused HEAD's state after the rollback.
 	stalled := upgraded(baseImages, headImages)
 	stalled.Failed["rollback"] = "exit 1, Error: release dra-voip failed: resource DaemonSet/dra-voip-system/dra-voip-node not ready"
@@ -180,15 +182,16 @@ func TestUpgradePrecondition(t *testing.T) {
 		{name: "the base is HEAD", u: same, want: "void"},
 		{name: "the base's dra-voip-node is HEAD's", u: sameNode, want: "void"},
 		{name: "the base's voip-controller is HEAD's", u: sameController, want: "void"},
-		{name: "two voip-controller Pods after the rollback", u: twoControllers, want: "void"},
+		{name: "two voip-controller Pods after the rollback", u: twoControllers, want: "holds"},
 		{name: "the rollback ended after its call", u: late, want: "void"},
 		{name: "no mark of the second upgrade", u: unmarked, want: "void"},
 		{name: "the upgrade's call lost its capture", u: lost, want: "holds"},
 		{name: "HEAD's build before the first step", u: headFirst, want: "void"},
 		{name: "the base's build after the second upgrade", u: stayed, want: "void"},
 		{name: "HEAD's voip-controller after the rollback", u: half, want: "void"},
-		{name: "no voip-controller after the upgrade", u: noController, want: "void"},
-		{name: "no dra-voip-node after the rollback", u: noNode, want: "void"},
+		{name: "no voip-controller after the upgrade", u: noController, want: "holds"},
+		{name: "no dra-voip-node after the rollback", u: noNode, want: "holds"},
+		{name: "no voip-controller before the first step", u: noneBefore, want: "void"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := UpgradePrecondition(tc.u); got.Result != tc.want {
@@ -514,6 +517,57 @@ func TestJudgeUpgrade(t *testing.T) {
 	u.After["upgrade-2"].Claims[2] = claim("relay-3", "w", "b1")
 	if obs, err = JudgeUpgrade(writeUpgrade(t, u)); err != nil || verdict(obs) != "FAIL" || obs[5].Kind != "upgrade-blocks-kept" || obs[5].Result != "fail" {
 		t.Errorf("JudgeUpgrade() of relay-3 given relay-1's block = %s %+v, %v, want FAIL by upgrade-blocks-kept", verdict(obs), obs, err)
+	}
+
+	late := u.Calls["rollback"].NGRequests[1].At.Add(time.Second)
+	u.Marks["rollback-done"] = late
+	if obs, err = JudgeUpgrade(writeUpgrade(t, u)); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("JudgeUpgrade() of relay-3 given relay-1's block, and a rollback that ended late = %s %+v, %v, want FAIL", verdict(obs), obs, err)
+	}
+	u = upgraded(baseImages, headImages)
+	u.Marks["rollback-done"] = late
+	if obs, err = JudgeUpgrade(writeUpgrade(t, u)); err != nil || verdict(obs) != "INVALID" || obs[0].Kind != "upgrade-precondition" {
+		t.Errorf("JudgeUpgrade() of a rollback that ended late = %s %+v, %v, want INVALID", verdict(obs), obs, err)
+	}
+
+	past := rolledPast()
+	past.Marks["upgrade-done"], past.Failed["rollback"] = past.Calls["upgrade"].NGRequests[1].At.Add(time.Second), ""
+	if obs, err = JudgeUpgrade(writeUpgrade(t, past)); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("JudgeUpgrade() of a rollback past the schema that succeeded, and an upgrade that ended late = %s %+v, %v, want FAIL", verdict(obs), obs, err)
+	}
+
+	made := u.After["rollback"]
+	made.Relays = slices.Clone(made.Relays)
+	made.Relays[0].UID = "made-again"
+	u.After["rollback"] = made
+	if obs, err = JudgeUpgrade(writeUpgrade(t, u)); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("JudgeUpgrade() of a relay Pod made again, and a rollback that ended late = %s %+v, %v, want FAIL", verdict(obs), obs, err)
+	}
+
+	u = upgraded(baseImages, headImages)
+	u.Marks["rollback-done"] = late
+	u.After["rollback"].Objects[0].Status.AbortedPodUIDs = []string{"0", "2"}
+	if obs, err = JudgeUpgrade(writeUpgrade(t, u)); err != nil || verdict(obs) != "FAIL" || obs[0].Kind != "upgrade-steps" {
+		t.Errorf("JudgeUpgrade() of relay-2 aborted again, and a rollback that ended late = %s %+v, %v, want FAIL", verdict(obs), obs, err)
+	}
+
+	u = upgraded(baseImages, headImages)
+	c = u.Calls["upgrade"]
+	c.Smoke[0] = runjson.SmokeCheck{Name: "capture drops"}
+	after := u.After["rollback"]
+	after.Relays = after.Relays[:5]
+	u.After["rollback"] = after
+	if obs, err = JudgeUpgrade(writeUpgrade(t, u)); err != nil || verdict(obs) != "FAIL" {
+		t.Errorf("JudgeUpgrade() without voip-controller, and a capture with drops = %s %+v, %v, want FAIL", verdict(obs), obs, err)
+	}
+
+	// The base's voip-controller stays beside HEAD's.
+	u = upgraded(baseImages, headImages)
+	after = u.After["upgrade"]
+	after.Relays = append(slices.Clone(after.Relays), u.Before.Relays[5])
+	u.After["upgrade"] = after
+	if obs, err = JudgeUpgrade(writeUpgrade(t, u)); err != nil || verdict(obs) != "FAIL" || obs[0].Kind != "upgrade-steps" {
+		t.Errorf("JudgeUpgrade() with the base's voip-controller beside HEAD's = %s %+v, %v, want FAIL", verdict(obs), obs, err)
 	}
 
 	u = upgraded(baseImages, headImages)

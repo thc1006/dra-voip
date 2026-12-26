@@ -62,7 +62,8 @@ type Upgrade struct {
 // its call, and dra-voip-node and voip-controller ran the base's images
 // before the first step and after the rollback, and HEAD's after each
 // upgrade. It fails when a step's helm failed. A rollback past HEAD's
-// schema needs only to start during its call.
+// schema needs only to start during its call. How many Pods run after a
+// step is UpgradePodsRunning's to judge.
 func UpgradePrecondition(u Upgrade) g1.Observation {
 	var fails, voids []string
 	for _, s := range upgradeSteps {
@@ -76,6 +77,9 @@ func UpgradePrecondition(u Upgrade) g1.Observation {
 		}
 	}
 	voids = append(voids, u.Before.runs("before the first step", u.Base)...)
+	if n, c := len(appPods(u.Before, "dra-voip-node")), len(appPods(u.Before, "voip-controller")); n == 0 || c != 1 {
+		voids = append(voids, fmt.Sprintf("before the first step, %d dra-voip-node and %d voip-controller Pods", n, c))
+	}
 	for _, s := range upgradeSteps {
 		// helm waits for a refusing DaemonSet until its timeout.
 		if u.pastSchema(s.name) {
@@ -104,21 +108,16 @@ func (u Upgrade) pastSchema(step string) bool {
 func (c Cluster) runs(when string, images [2]string) []string {
 	var why []string
 	want := map[string]string{"dra-voip-node": images[0], "voip-controller": images[1]}
-	seen := map[string]int{}
 	for _, p := range c.Relays {
 		name := p.Labels["app.kubernetes.io/name"]
 		if want[name] == "" {
 			continue
 		}
-		seen[name]++
 		for _, ct := range p.Spec.Containers {
 			if ct.Image != want[name] {
 				why = append(why, fmt.Sprintf("%s, %s runs %s, not %s", when, p.Name, ct.Image, want[name]))
 			}
 		}
-	}
-	if seen["dra-voip-node"] == 0 || seen["voip-controller"] != 1 {
-		why = append(why, fmt.Sprintf("%s, %d dra-voip-node and %d voip-controller Pods", when, seen["dra-voip-node"], seen["voip-controller"]))
 	}
 	return why
 }
@@ -317,6 +316,15 @@ func exitedOnState(p corev1.Pod) bool {
 	return false
 }
 
+// besideFail returns pre, a precondition, as kind when it is void and one
+// of obs fails, so that it does not decide the run.
+func besideFail(pre g1.Observation, kind string, obs []g1.Observation) g1.Observation {
+	if pre.Result == "void" && slices.ContainsFunc(obs, func(o g1.Observation) bool { return o.Result == "fail" }) {
+		pre.Kind = kind
+	}
+	return pre
+}
+
 // JudgeUpgrade judges the run of test/e2e/g3/upgrade.sh in dir.
 func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 	u := Upgrade{Calls: map[string]runjson.Run{}, Failed: map[string]string{}, After: map[string]Cluster{}}
@@ -355,12 +363,13 @@ func JudgeUpgrade(dir string) ([]g1.Observation, error) {
 		}
 		media = append(media, lossless("upgrade-media-"+s.name, call))
 	}
-	obs := append([]g1.Observation{UpgradePrecondition(u)}, media...)
-	obs = append(obs, UpgradeRelaysKept(u), UpgradeBlocksKept(u), UpgradePodsRunning(u), UpgradeAbortedKept(u))
+	// None of these depends on when the steps ran.
+	kept := []g1.Observation{UpgradeRelaysKept(u), UpgradeBlocksKept(u), UpgradePodsRunning(u), UpgradeAbortedKept(u)}
 	if u.pastSchema("rollback") {
-		obs = append(obs, UpgradeSchemaRefusal(u))
+		kept = append(kept, UpgradeSchemaRefusal(u))
 	}
-	return obs, nil
+	obs := append([]g1.Observation{besideFail(UpgradePrecondition(u), "upgrade-steps", kept)}, media...)
+	return append(obs, kept...), nil
 }
 
 // readStep reads the cluster that upgrade.sh wrote for when, with its
