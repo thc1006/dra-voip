@@ -38,6 +38,7 @@ import (
 	planner "github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -246,17 +247,14 @@ func (r *VariantRun) NotePods(snapshot []byte, ours, tests []string, recs []kind
 	return nil
 }
 
-// Save writes b to path in the run directory dir, by way of path.tmp, and
-// lists it in the run's files, in place of an earlier listing of path.
+// Save writes b to path in the run directory dir and lists it in the
+// run's files, in place of an earlier listing of path.
 func (r *VariantRun) Save(dir string, id runjson.ID, kind runjson.FileKind, path string, b []byte) error {
 	name := filepath.Join(dir, filepath.FromSlash(path))
 	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(name+".tmp", b, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(name+".tmp", name); err != nil {
+	if err := labctl.WriteFile(name, b); err != nil {
 		return err
 	}
 	r.Files = slices.DeleteFunc(r.Files, func(f runjson.File) bool { return f.Path == runjson.RelPath(path) })
@@ -341,7 +339,7 @@ func (r *VariantRun) JudgeFiles(caseID, dir, out string, judge func(dir string) 
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(out, "verdict.json"), append(b, '\n'), 0o644)
+	return labctl.WriteFile(filepath.Join(out, "verdict.json"), append(b, '\n'))
 }
 
 // ReadCluster sets r's cluster from the cluster.json in dir, the kernel
@@ -396,5 +394,5 @@ func (r *VariantRun) Write(dir string) error {
 	if err != nil {
 		return err
 	}
-	return write(filepath.Join(dir, "run.json"), os.O_CREATE|os.O_EXCL, append(b, '\n'))
+	return labctl.CreateFile(filepath.Join(dir, "run.json"), append(b, '\n'))
 }

@@ -37,7 +37,7 @@ func TestJudged(t *testing.T) {
 	if len(k.r.Files) != 4 {
 		t.Errorf("run.json lists %d files, want 4", len(k.r.Files))
 	}
-	if left, _ := filepath.Glob(filepath.Join(k.dir, "judged", "*.tmp")); left != nil {
+	if left, _ := filepath.Glob(filepath.Join(k.dir, "judged", "*.tmp*")); left != nil {
 		t.Errorf("left %v", left)
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -48,7 +49,7 @@ func WritePlan(dir string, a Attempt, seed uint64) (Attempt, runjson.Seed, error
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return a, s, err
 	}
-	if err := write(filepath.Join(dir, "plan.json"), os.O_CREATE|os.O_EXCL, b); err != nil {
+	if err := labctl.CreateFile(filepath.Join(dir, "plan.json"), b); err != nil {
 		return a, s, err
 	}
 	a.PlanSHA256 = runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b)))

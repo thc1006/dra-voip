@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -172,6 +173,36 @@ func TestSaveAgain(t *testing.T) {
 		SHA256: "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881", Bytes: 1}
 	if len(r.Files) != 1 || r.Files[0] != want {
 		t.Errorf("files: got %+v, want %+v", r.Files, want)
+	}
+}
+
+// Save and JudgeFiles replace a file instead of writing into it, so what
+// opened the old one still reads all of it.
+func TestFilesReplaced(t *testing.T) {
+	dir := t.TempDir()
+	for name, write := range map[string]func(r *VariantRun, text string) error{
+		"node.log": func(r *VariantRun, text string) error {
+			return r.Save(dir, "node", "component-log", "node.log", []byte(text))
+		},
+		"verdict.json": func(r *VariantRun, text string) error {
+			return r.JudgeFiles("D12", dir, dir, func(string) ([]Observation, error) { return nil, errors.New(text) })
+		},
+	} {
+		if err := write(&VariantRun{}, "first"); err != nil {
+			t.Fatal(err)
+		}
+		old, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := write(&VariantRun{}, "second"); err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(old)
+		_ = old.Close()
+		if err != nil || !strings.Contains(string(b), "first") {
+			t.Errorf("the old %s reads %q, %v after the next was written; want first", name, b, err)
+		}
 	}
 }
 
