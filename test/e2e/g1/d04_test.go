@@ -19,6 +19,7 @@ package g1
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -31,7 +32,7 @@ func faulted() Faulted {
 	const spec, config = "/var/run/cdi/dra.voip-claim-u.json", "/var/lib/dra-voip/claims/u/endpoint.json"
 	in := state.Intent{Kind: state.IntentGrant, Body: state.IntentBody{Block: "b", ClaimUID: "u"}, CDISHA256: "s", EndpointSHA256: "e"}
 	return Faulted{UID: "u", Point: "prepare/cdi-write", Action: "error", Failed: 1, Checkpoint: "dra.voip/endpoint=claim-u",
-		Hits: 1, Pauses: 1,
+		Hits: 1, Pauses: 1, Last: time.Unix(3, 0),
 		Record: []events.Event{{Seq: 1, Kind: "prepare-result", Data: []byte(`{"claim":"u","error":"cdi: input/output error"}`)},
 			{Seq: 2, Kind: "prepare-result", Data: []byte(`{"claim":"u","cdiID":"dra.voip/endpoint=claim-u"}`)}},
 		Paused: Held{Files: map[string]string{spec: "s", config: "e"}, Grants: map[string]state.Intent{"u": in},
@@ -56,7 +57,16 @@ func TestFilesFirst(t *testing.T) {
 		}, []r{"fail", "holds", "holds"}},
 		{"kubelet saw no failure", func(f *Faulted) { f.Failed = 0 }, []r{"void", "holds", "holds"}},
 		{"checkpoint of another claim", func(f *Faulted) { f.Checkpoint = "dra.voip/endpoint=claim-v" }, []r{"holds", "fail", "holds"}},
-		{"never prepared", func(f *Faulted) { f.Record = f.Record[:1] }, []r{"holds", "fail", "holds"}},
+		{"never prepared", func(f *Faulted) {
+			f.Record[1] = events.Event{Seq: 2, Realtime: int64(3 * time.Second), Kind: "external-lock", Data: []byte("{}")}
+		}, []r{"holds", "fail", "holds"}},
+		{"a record that ends at the refusal", func(f *Faulted) { f.Record = f.Record[:1] }, []r{"holds", "void", "holds"}},
+		{"an empty record", func(f *Faulted) { f.Record = nil }, []r{"void", "void", "holds"}},
+		{"an empty record, nothing in the checkpoint", func(f *Faulted) { f.Record, f.Checkpoint = nil, "" }, []r{"void", "void", "holds"}},
+		{"nothing in the checkpoint", func(f *Faulted) { f.Checkpoint = "" }, []r{"holds", "fail", "holds"}},
+		{"an empty record, checkpoint of another claim", func(f *Faulted) {
+			f.Record, f.Checkpoint = nil, "dra.voip/endpoint=claim-v"
+		}, []r{"void", "fail", "holds"}},
 		{"a container while paused", func(f *Faulted) { f.Containers = 1 }, []r{"fail", "holds", "holds"}},
 		{"prepared again as another claim", func(f *Faulted) {
 			f.Record = append(f.Record, events.Event{Seq: 3, Kind: "prepare-result", Data: []byte(`{"claim":"u","cdiID":"v"}`)})

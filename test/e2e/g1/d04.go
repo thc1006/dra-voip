@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"path"
 	"slices"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/fault"
@@ -32,7 +33,8 @@ import (
 // its event record, the number of kubelet's FailedPrepareDynamicResources
 // events of the Pod, what the node held while paused and once relay-1
 // was Ready, the number of the Pod's containers on the node while
-// paused, and the CDI ID kubelet's checkpoint holds for the claim.
+// paused, and the CDI ID kubelet's checkpoint, read at Last after relay-1
+// was Ready, holds for the claim.
 type Faulted struct {
 	UID, Point, Action string
 	Hits, Pauses       int
@@ -41,6 +43,7 @@ type Faulted struct {
 	Paused, After      Held
 	Containers         int
 	Checkpoint         string
+	Last               time.Time
 }
 
 // FilesFirst judges d04-no-early-success, d04-final-cdi and
@@ -49,7 +52,8 @@ type Faulted struct {
 // succeeded gave the claim's own CDI ID, and its files have the hashes
 // its block's record holds; and while the commit was paused the files
 // already had the hashes of the grant intent and the block was not
-// Prepared for the claim. A fault point not hit voids all three.
+// Prepared for the claim. A fault point not hit voids all three, and a
+// record that shows no such Prepare and ends before Last voids the second.
 func FilesFirst(f Faulted) []Observation {
 	early, final, order := check{kind: "d04-no-early-success"}, check{kind: "d04-final-cdi"}, check{kind: "d04-commit-after-files"}
 	all := []*check{&early, &final, &order}
@@ -84,7 +88,9 @@ func FilesFirst(f Faulted) []Observation {
 		early.fail("the Pod had %d containers while the commit of claim %s was paused", f.Containers, f.UID)
 	}
 	other := func(id string) bool { return id != "" && id != want }
-	if !slices.Contains(results, want) || slices.ContainsFunc(results, other) || f.Checkpoint != want {
+	got := slices.Contains(results, want)
+	whole := got || final.covers(f.Record, f.Last)
+	if slices.ContainsFunc(append(results, f.Checkpoint), other) || whole && (!got || f.Checkpoint == "") {
 		final.fail("claim %s was prepared as %q, and kubelet's checkpoint holds %q, not %s", f.UID, results, f.Checkpoint, want)
 	}
 	spec, config := path.Join(files.CDIDir, files.CDIFileName(f.UID)), path.Join(files.ClaimsDir, f.UID, files.EndpointName)
