@@ -67,6 +67,9 @@ func TestNewClaimEpoch(t *testing.T) {
 		}, "holds"},
 		{"refused, not OK", func(n *NewClaim) { n.Record[1].Data = json.RawMessage(`{"claim":"c2","result":"AlreadyAuthorized"}`) }, "fail"},
 		{"OK with e1", func(n *NewClaim) { n.Record[1].Data = json.RawMessage(`{"claim":"c2","result":"OK","epoch":"e1"}`) }, "fail"},
+		{"OK with e1 after a gap", func(n *NewClaim) {
+			n.Record[1].Seq, n.Record[1].Data = 9, json.RawMessage(`{"claim":"c2","result":"OK","epoch":"e1"}`)
+		}, "fail"},
 	} {
 		n := newClaimRun()
 		tc.change(&n)

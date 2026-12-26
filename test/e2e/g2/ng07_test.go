@@ -79,6 +79,9 @@ func TestCrash(t *testing.T) {
 		{"Pod watch broke", func(c *Crash) { c.PodsWhole = false }, "void", "holds", "holds"},
 		{"slice watch broke", func(c *Crash) { c.SlicesWhole = false }, "void", "void", "holds"},
 		{"record with a gap", func(c *Crash) { c.Record = c.Record[1:] }, "holds", "void", "holds"},
+		{"out of Quarantined after a gap", func(c *Crash) {
+			c.Record = append(c.Record, events.Event{Seq: 9, Kind: "block-state", Data: json.RawMessage(`{"block":"b1","from":"Quarantined","to":"Cleaning"}`)})
+		}, "holds", "fail", "holds"},
 		{"never quarantined", func(c *Crash) { c.Record = c.Record[:1] }, "holds", "fail", "holds"},
 		{"out of Quarantined", func(c *Crash) { add(c, "block-state", `{"block":"b1","from":"Quarantined","to":"Cleaning"}`) }, "holds", "fail", "holds"},
 		{"no BlockQuarantine", func(c *Crash) { c.Quarantines = nil }, "holds", "fail", "holds"},

@@ -91,7 +91,7 @@ func (k *caseRun) d01(variant string) []Observation {
 		k.t.Fatalf("%s was not Ready in 300 s", name)
 	}
 	k.snapshot("1-running")
-	var stopped uint64
+	var stopped events.Event
 	switch variant {
 	case "sandbox-recreate":
 		before()
@@ -109,14 +109,13 @@ func (k *caseRun) d01(variant string) []Observation {
 	retry.Checkpoint, _ = checkpointCDI(b, retry.UID)
 	k.snapshot("2-prepared-again")
 	record := k.logs()[worker]
-	for i, e := range record {
-		retry.Gap = retry.Gap || e.Seq != uint64(i+1)
-	}
+	retry.Gap = gap(record) > 0
 	switch variant {
 	case "sandbox-recreate":
-		retry.Again = PreparedAgain(record, retry.UID, stopped)
+		after, whole := Since(record, stopped)
+		retry.Gap, retry.Again = !whole, PreparedAgain(after, retry.UID)
 	case "reply-timeout":
-		retry.Again = PreparedAgain(record, retry.UID, 0)
+		retry.Again = PreparedAgain(record, retry.UID)
 		retry.Hits = k.faultHits(worker, fault.PrepareBeforeReply, "delay")
 		var failed corev1.EventList
 		if err := k.get(&failed, "-n", "voip-ns1", "events", "--field-selector", "involvedObject.name="+name+",reason=FailedPrepareDynamicResources"); err != nil {
@@ -191,7 +190,7 @@ func (k *caseRun) sleeper(node, image string, bound bool) {
 // and prepares its claim again. It waits at most 300 s for the new one
 // and returns the sandboxes before and after, and the last event of
 // dra-voip-node on node before the stop.
-func (k *caseRun) recreate(node string, p corev1.Pod) (sandboxes [2]string, stopped uint64) {
+func (k *caseRun) recreate(node string, p corev1.Pod) (sandboxes [2]string, stopped events.Event) {
 	crictl := func(args ...string) string {
 		b, err := k.c.Exec(node, append([]string{"crictl", "--timeout", "30s"}, args...)...)
 		if err != nil {
@@ -218,7 +217,7 @@ func (k *caseRun) recreate(node string, p corev1.Pod) (sandboxes [2]string, stop
 	}); !ok {
 		k.t.Fatalf("dra-voip-node was not registered with kubelet on %s 120 s after its restart", node)
 	}
-	stopped = k.lastEvent(node, "before-stop").Seq
+	stopped = k.lastEvent(node, "before-stop")
 	crictl("stopp", old)
 	var now string
 	kind.WaitFor(300*time.Second, func() bool {

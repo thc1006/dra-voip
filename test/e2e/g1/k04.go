@@ -351,18 +351,22 @@ func kubeletLines(journal string, marks ...string) (calls []time.Time, first, la
 }
 
 // Since returns the events of record after mark, the last event of an
-// earlier read, or false unless record is one process's whole record
-// that still holds mark.
+// earlier read, and whether record holds mark, has no gap and shows a stop
+// of each process that a restart ended after mark: one that was killed may
+// have lost its last events.
 func Since(record []events.Event, mark events.Event) ([]events.Event, bool) {
-	for i, e := range record {
-		if e.Seq != uint64(i+1) {
-			return nil, false
-		}
-	}
-	if mark.Seq == 0 || uint64(len(record)) < mark.Seq || record[mark.Seq-1].Realtime != mark.Realtime {
+	i := slices.IndexFunc(record, func(e events.Event) bool { return e.Seq == mark.Seq && e.Realtime == mark.Realtime })
+	if i < 0 {
 		return nil, false
 	}
-	return record[mark.Seq:], true
+	after, stopped := record[i+1:], false
+	for _, e := range after {
+		if e.Seq == 1 && !stopped {
+			return after, false
+		}
+		stopped = e.Kind == "stop"
+	}
+	return after, gap(record) == 0
 }
 
 // Admin is what K04's adminaccess-prepare control saw. With the binding
