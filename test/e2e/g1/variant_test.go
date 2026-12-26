@@ -54,7 +54,7 @@ func TestJudge(t *testing.T) {
 		{"a void", []Observation{holds, void}, runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: void.Reasons}},
 		{"setup not K01's", []Observation{fail, setup}, runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: setup.Reasons}},
 		{"a void first is no precondition", []Observation{void, fail}, runjson.Verdict{Value: "FAIL", Cause: "unknown", Reasons: fail.Reasons}},
-		{"second layer not reached", []Observation{holds, {Kind: "d10-second-layer", Result: "void", Reasons: void.Reasons}}, runjson.Verdict{Value: "PASS"}},
+		{"second layer not reached", []Observation{holds, {Kind: "d10-second-layer", Result: "void", Reasons: []runjson.Reason{notReached}}}, runjson.Verdict{Value: "PASS"}},
 	} {
 		r := VariantRun{Observations: tc.obs}
 		r.Judge()
@@ -105,7 +105,7 @@ func TestJudgeResults(t *testing.T) {
 
 // A run needs an observation that holds to pass.
 func TestJudgeNoneHolds(t *testing.T) {
-	second := Observation{Kind: "d10-second-layer", Result: "void", Reasons: []runjson.Reason{"r"}}
+	second := Observation{Kind: "d10-second-layer", Result: "void", Reasons: []runjson.Reason{notReached}}
 	logs := Observation{Kind: nodeLogs, Result: "holds"}
 	for _, obs := range [][]Observation{nil, {second}, {logs}, {second, logs}} {
 		r := VariantRun{Observations: obs}
