@@ -17,6 +17,7 @@ limitations under the License.
 package g2
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -523,9 +524,9 @@ func Whole(dir, name string) bool {
 // readSamples reads what samples wrote to file. Each line: the time in
 // ns, PID, start ticks and comm. Each pass ends with "# at TIME rc
 // STATUS"; other comments are skipped. A pass that failed may miss a
-// process, so until is the last pass before it, but the processes after it
-// count too. With an error come the processes before the line that it is
-// about.
+// process, and a line that is no process may stand for one: until is the
+// last pass before either, but the processes after it count too. The
+// error is about the first such line.
 func readSamples(file string) (ps []Process, until time.Time, err error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -546,12 +547,14 @@ func readSamples(file string) (ps []Process, until time.Time, err error) {
 		if strings.HasPrefix(l, "#") {
 			continue
 		}
-		if _, err := fmt.Sscan(l, &at, &p.PID, &p.Ticks, &p.Comm); err != nil {
-			return ps, until, fmt.Errorf("%s: %q: %w", filepath.Base(file), l, err)
+		if _, lerr := fmt.Sscan(l, &at, &p.PID, &p.Ticks, &p.Comm); lerr != nil {
+			failed = true
+			err = cmp.Or(err, fmt.Errorf("%s: %q: %w", filepath.Base(file), l, lerr))
+			continue
 		}
 		ps = append(ps, p)
 	}
-	return ps, until, nil
+	return ps, until, err
 }
 
 // readRecord reads dra-voip-node's record from its log, name in dir.

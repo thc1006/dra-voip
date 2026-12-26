@@ -417,6 +417,8 @@ func TestNG07CutFile(t *testing.T) {
 		{"record cut before Quarantined", early, "node-end.log", events.Prefix + `{"seq":`, []string{"holds", "void", "holds"}},
 		{"no samples", crashRun(), "samples-relay-1.tsv", "", []string{"holds", "void", "holds"}},
 		{"cut samples", crashRun(), "samples-relay-1.tsv", "400 4", []string{"holds", "void", "holds"}},
+		{"bad sample line, then a good pass", crashRun(), "samples-relay-1.tsv", "400 4\n# at 401000000000 rc 0\n", []string{"holds", "void", "holds"}},
+		{"bad sample line, then rtpengine started again", crashRun(), "samples-relay-1.tsv", "400 4\n401000000000 41 6000000 rtpengine\n", []string{"holds", "fail", "holds"}},
 		{"no slices", crashRun(), "watch-slices.json", "", []string{"holds", "void", "holds"}},
 		{"cut slices", crashRun(), "watch-slices.json", object, []string{"holds", "void", "holds"}},
 		{"cut Pods", crashRun(), "watch-pods-voip-ns1.json", object, []string{"holds", "holds", "void"}},
