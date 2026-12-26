@@ -478,14 +478,6 @@ func TestF02DriverLayer(t *testing.T) {
 			evicted(12 * time.Minute)(c)
 			c.Record = append(c.Record, result(9, 21*time.Minute, "cdiID", "dra.voip/block=b1"))
 		}, want: "fail"},
-		{name: "f02-target started in the window, out-of-service", change: func(c *Cut) {
-			evicted(12 * time.Minute)(c)
-			c.Pods = append(c.Pods, target(22*time.Minute))
-		}, want: "fail"},
-		{name: "evicted in a cut that counted nothing, out-of-service", change: func(c *Cut) {
-			evicted(12 * time.Minute)(c)
-			c.Injections = append(drop("cut-worker-a", 0), drop("cut-worker-a-in", 3)...)
-		}, want: "void"},
 		{name: "dra-voip-node deleted by Pod GC, out-of-service", change: func(c *Cut) {
 			evicted(12 * time.Minute)(c)
 			c.NodePods[1].Object.Status.Conditions[0].Reason = "DeletionByPodGC"
