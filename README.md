@@ -313,13 +313,14 @@ The chart's RBAC rules let dra-voip-node write the ResourceSlices of any node;
 its admission policies limit it to the `dra.voip` slices of its own node.
 Every DeviceClass other than `dra.voip` needs a selector that starts with
 `device.driver ==` and the quoted name of another driver and adds only `&&`
-terms. Such a selector has no comment, backslash or triple quote, no `?`
-outside parentheses, and no parentheses more than four deep. The policies
-check a class when it is written, and `helm install` and `helm upgrade` check
-the classes that already exist; a client-side dry run, which is what
-`helm template` does by default, checks none. Classes listed in the value
-`uncheckedDeviceClasses` are not checked, so list only classes that select no
-`dra.voip` device.
+terms. Such a selector has no `//`, backslash or triple quote, not even inside
+a string, no `?` outside parentheses, and no parentheses more than four deep.
+While the policy and its binding exist, they check a class when it is written.
+Before `helm upgrade` changes anything, and before `helm install` creates
+anything but the chart's CRDs, both commands check the classes that exist; a
+client-side dry run, which is what `helm template` does by default, checks
+none. Classes listed in the value `uncheckedDeviceClasses` are not checked, so
+list only classes that select no `dra.voip` device.
 
 ## Running the media test
 

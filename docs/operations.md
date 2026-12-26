@@ -612,6 +612,20 @@ release's source tree.
      "\(.metadata.namespace)/\(.metadata.name)"'
    ```
 
+   Before it changes anything, `helm upgrade` stops at a DeviceClass other than
+   `dra.voip` that the chart's policy would refuse, and names that one class. To find
+   such classes before `make apply-crds`, run the `helm upgrade` below with
+   `--dry-run=server` first, and again until it names none. Add to the class it names a
+   selector that is only `device.driver ==` and the quoted driver, and keep the selectors
+   it has; a device must match them all. Or list the class with
+   `--set 'uncheckedDeviceClasses={<class>,<class>}'`. That replaces the whole list, so
+   name every class to be listed, in each run and in the upgrade itself. Until the
+   upgrade, the policy of a release without `uncheckedDeviceClasses` refuses a change that
+   leaves the class without such a selector. With `witness.source` kamailio and no
+   ControlTerm CRD in the cluster, the last run still fails, with
+   `ensure CRDs are installed first`: go on with `make apply-crds`. *Run against an API
+   server without nodes.*
+
    Then apply the CRDs and upgrade:
 
    ```
@@ -632,10 +646,6 @@ release's source tree.
    `relay.image` keeps that 1 and needs `--set relay.protocol=null`. Set `images.executor` only with
    `witness.source` kamailio. `images.kamailio` and `images.postgres`, when the install
    left them at their defaults, take the new chart's.
-
-   Before it changes anything, `helm upgrade` stops at a DeviceClass other than
-   `dra.voip` that the chart's policy would refuse, and names the class. Change the
-   class, or list it in `uncheckedDeviceClasses`.
 
    A relay that runs RTPengine, with `relay.protocol` 2 or `relay.demoMedia`, first reads
    `rtpengine --version`. It ends, and its termination message names the version, unless
@@ -704,6 +714,11 @@ release's source tree.
    ```
    helm rollback dra-voip <revision> -n dra-voip-system --wait
    ```
+
+   The policy of a release without `uncheckedDeviceClasses` wants a selector that is only
+   `device.driver ==` and the quoted driver. After going back to one, either way, it
+   refuses to create or update a class without such a selector, for example NVIDIA's
+   classes, until the next upgrade.
 
    A rollback that failed at the ControlTerm changed other objects, but neither the
    ControlTerm nor its term, and it did not remove the objects that only the newer release
