@@ -34,8 +34,8 @@ root=$tmp/root
 # The fake trivy logs its arguments, an empty one as '', fails the database
 # download when FAKE_DB_FAIL is set, finds a vulnerability in an image whose
 # ID is in FAKE_VULN, fails to scan one in FAKE_BROKEN, writes no report
-# for one in FAKE_NONE and an empty one for one in FAKE_EMPTY; the fake
-# runtime saves an image as its ID.
+# for one in FAKE_NONE, an empty one for one in FAKE_EMPTY and {} for one
+# in FAKE_OBJECT; the fake runtime saves an image as its ID.
 mkdir -p "$tmp/fake/pkg" "$tmp/bin"
 cat >"$tmp/fake/pkg/trivy" <<'TRIVY'
 #!/usr/bin/env bash
@@ -55,8 +55,9 @@ done
 [[ -n $id && " $FAKE_BROKEN " == *" $id "* ]] && exit 2
 [[ -n $id && " $FAKE_NONE " == *" $id "* ]] && exit 0
 [[ -n $id && " $FAKE_EMPTY " == *" $id "* ]] && { : >"$output"; exit 0; }
+[[ -n $id && " $FAKE_OBJECT " == *" $id "* ]] && { echo '{}' >"$output"; exit 0; }
 [[ -n $id && " $FAKE_VULN " == *" $id "* ]] && vulns='[{"VulnerabilityID":"CVE-2026-0001","Severity":"LOW"}]'
-[[ -n $output ]] && echo "{\"Results\":[{\"Vulnerabilities\":$vulns}]}" >"$output"
+[[ -n $output ]] && echo "{\"SchemaVersion\":2,\"Results\":[{\"Vulnerabilities\":$vulns}]}" >"$output"
 [[ $vulns != '[]' ]] && exit "$code"
 exit 0
 TRIVY
@@ -95,7 +96,7 @@ run() {
   rc=0
   env PATH="$tmp/bin:$PATH" SCRIPT="$script" FAKE_ROOT="$root" FAKE_HOST=Linux/x86_64 \
     FAKE_LOG="$tmp/trivy.log" FAKE_FETCH="$tmp/fetch.log" FAKE_TARBALL="$tmp/fake/trivy.tar.gz" \
-    FAKE_TGZ="$tgz" FAKE_BIN="$bin" FAKE_VULN= FAKE_BROKEN= FAKE_NONE= FAKE_EMPTY= FAKE_DB_FAIL= TMPDIR="$tmp/scratch" "${vars[@]}" \
+    FAKE_TGZ="$tgz" FAKE_BIN="$bin" FAKE_VULN= FAKE_BROKEN= FAKE_NONE= FAKE_EMPTY= FAKE_OBJECT= FAKE_DB_FAIL= TMPDIR="$tmp/scratch" "${vars[@]}" \
     bash "$tmp/driver.sh" "$@" >"$tmp/out" 2>"$tmp/err" || rc=$?
   out=$(<"$tmp/out") err=$(<"$tmp/err")
 }
@@ -171,7 +172,7 @@ done
 for flag in --severity --ignore-unfixed .trivyignore.yaml --exit-code; do
   check "report: no $flag" test "$(grep -- --input "$tmp/trivy.log" | grep -cF -- "$flag")" -eq 0
 done
-for bad in FAKE_NONE FAKE_EMPTY; do
+for bad in FAKE_NONE FAKE_EMPTY FAKE_OBJECT; do
   rm -f "$report"
   run $bad=sha256:relay -- --report "$report" voip-relay voip-controller
   check "report: a scan that exits 0 fails with $bad" test "$rc" -eq 1
