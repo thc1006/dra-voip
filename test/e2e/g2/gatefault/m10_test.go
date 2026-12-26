@@ -111,6 +111,7 @@ func TestM10(t *testing.T) {
 		{"A ended before the cutoff", "INVALID", "a1 ended before admission closed", func(l *Late) { l.Gate[4].At = ms(1500) }},
 		{"gate.pcap unreadable", "INVALID", "captures: gate", func(l *Late) { l.Gate, l.GateErr = nil, errors.New("gate.pcap: cut") }},
 		{"forwarded", "FAIL", "carries x1 under cookie e-12", forwarded},
+		{"forwarded, a packet lost", "FAIL", "carries x1 under cookie e-12", func(l *Late) { forwarded(l); l.BackendErr = errors.New("1 dropped") }},
 		{"in the list", "FAIL", "carries x1 under cookie e-11", func(l *Late) { l.Backend[1].Messages[0].Value["calls"] = []any{"x1"} }},
 		{"journaled", "FAIL", "a record of x1", func(l *Late) {
 			l.Journal = append(l.Journal, journal.Record{Seq: 8, Kind: journal.Request, CallID: "x1"})
@@ -232,6 +233,10 @@ func TestM10KindRun(t *testing.T) {
 		{"a packet dropped", func(dir string) {
 			heard(dir)
 			rewrite(t, filepath.Join(dir, "gate.pcap.stderr"), "0 packets dropped", "1 packets dropped")
+		}, "m10-held void", "m10-refused holds", "m10-barrier holds"},
+		{"a packet to RTPengine dropped", func(dir string) {
+			heard(dir)
+			rewrite(t, filepath.Join(dir, "backend.pcap.stderr"), "0 packets dropped", "1 packets dropped")
 		}, "m10-held void", "m10-refused holds", "m10-barrier holds"},
 		{"another answer and a packet dropped", func(dir string) {
 			heard(dir)

@@ -97,6 +97,13 @@ func TestNG05(t *testing.T) {
 			k.Segments = append(k.Segments, capture.TCP{At: t0.Add(1300 * time.Millisecond), Src: netip.MustParseAddrPort("127.0.0.1:40001"),
 				Dst: netip.MustParseAddrPort("127.0.0.1:2223"), SYN: true})
 		}},
+		{"reconnected, a packet lost", "FAIL", "a SYN from", func(k *Killed) {
+			k.Segments[4].SYN, k.Segments[4].Src, k.Segments[4].Dst = true, k.Segments[3].Src, k.Segments[3].Dst
+			k.SegmentsErr = errors.New("1 dropped")
+		}},
+		{"other connection, a packet lost", "INVALID", "1 dropped", func(k *Killed) {
+			k.Segments[3].Src, k.SegmentsErr = netip.MustParseAddrPort("127.0.0.1:40001"), errors.New("1 dropped")
+		}},
 		{"RTPengine answered", "FAIL", "RTPengine's side sent 8 bytes", func(k *Killed) { k.Segments[4].Payload = make([]byte, 8) }},
 		{"acknowledged", "FAIL", "acknowledged the gate's bytes", func(k *Killed) { k.Segments[4].ACK, k.Segments[4].Ack = true, 140 }},
 		{"other connection", "FAIL", "another connection", func(k *Killed) { k.Segments[3].Src = netip.MustParseAddrPort("127.0.0.1:40001") }},

@@ -126,7 +126,8 @@ func noStale(kind string, k Killed) g1.Observation {
 		case s.Src.Port() == k.Port && len(s.Payload) > 0:
 			fails = append(fails, fmt.Sprintf("RTPengine's side sent %d bytes at %s, after the kill", len(s.Payload), s.At.Format(time.RFC3339Nano)))
 		case s.Dst.Port() == k.Port && len(s.Payload) > 0:
-			if s.Src.Port() != conn {
+			// A lost packet may be the first of that connection.
+			if s.Src.Port() != conn && k.SegmentsErr == nil {
 				fails = append(fails, fmt.Sprintf("the gate sent on another connection, from %v, after the kill", s.Src))
 			}
 			if _, seen := first[s.Src.Port()]; !seen {
