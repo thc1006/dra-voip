@@ -107,7 +107,7 @@ func (s Seen) PauseMissed(it Item) bool {
 // when the declared result is missing. Outcome and Next both use it.
 func decide(it Item, js []judge.Judgment, mix *judge.Mix) (failure, held, seen bool, why string) {
 	if it.CaseID != "M01" {
-		js = slices.DeleteFunc(slices.Clone(js), rtcpMissing)
+		js = slices.DeleteFunc(slices.Clone(js), RTCPMissing)
 	}
 	if why, ok := failed(it, js); ok {
 		return true, false, true, why
@@ -160,8 +160,8 @@ func missing(it Item, js []judge.Judgment) (judge.Kind, bool) {
 	return "", false
 }
 
-// rtcpMissing reports whether j fails only for a leg without RTCP.
-func rtcpMissing(j judge.Judgment) bool {
+// RTCPMissing reports whether j fails only for a leg without RTCP.
+func RTCPMissing(j judge.Judgment) bool {
 	return j.Kind == judge.RTCP && len(j.Reasons) > 0 &&
 		!slices.ContainsFunc(j.Reasons, func(r string) bool { return judge.KeyOf(r) != judge.ContentRTCPMissing })
 }

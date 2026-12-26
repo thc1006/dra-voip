@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g2"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -42,7 +43,10 @@ import (
 // verdict comes from them; the lab's facts, its verdict's failed parts, a
 // netem that did not hold and a missing Kamailio record make a run without
 // failures INVALID, as does a judgment that the item needs and the analyzer
-// did not make. A run that did not start keeps its verdict.
+// did not make. In a run of M20, a failed judgment of the path, or of an
+// idle tap, voids: the run does not show that the oracle judged the call the
+// case needs. RTCP missing on a leg counts for M01 alone, as in
+// baseline.Outcome. A run that did not start keeps its verdict.
 func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []runjson.File, rec *runjson.G2) (runjson.Run, error) {
 	f, err := os.Open(filepath.Join(dir, "run.json"))
 	if err != nil {
@@ -69,13 +73,19 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 	}
 	r.Judgments = nil
 	for _, j := range res.Seen.Judgments {
-		r.Judgments = append(r.Judgments, g0a.Judgment(j))
+		if r.CaseID == "M01" || !baseline.RTCPMissing(j) {
+			r.Judgments = append(r.Judgments, g0a.Judgment(j))
+		}
 	}
 	idle, err := idleJudgments(dir, r)
 	if err != nil {
 		return r, err
 	}
-	r.Judgments = slices.Concat(r.Judgments, idle, path)
+	path = slices.Concat(idle, path)
+	if r.CaseID == "M20" {
+		path = premises(path)
+	}
+	r.Judgments = append(r.Judgments, path...)
 	runjson.SetWindows(&r)
 	sum, n, err := g0a.HashFile(filepath.Join(dir, analysis.File))
 	if err != nil {
@@ -106,6 +116,21 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: out.Reasons}
 	}
 	return r, g0a.WriteRunJSON(dir, r)
+}
+
+// premises are js with each failure as a void of its premise.
+func premises(js []runjson.Judgment) []runjson.Judgment {
+	js = slices.Clone(js)
+	for i, j := range js {
+		if j.Result != "fail" {
+			continue
+		}
+		js[i].Result, js[i].Reasons = "void", nil
+		for _, why := range j.Reasons {
+			js[i].Reasons = append(js[i].Reasons, runjson.Reason(judge.ExecutionPremise.Reason(string(why))))
+		}
+	}
+	return js
 }
 
 // idleJudgments are, for each tap of r in dir that was to stay idle,
