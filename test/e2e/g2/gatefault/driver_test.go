@@ -263,11 +263,10 @@ trap drv_exit EXIT
 # below one more shell.
 path() { (cd / && sh -c 'sleep 600 & echo $! >"$1"; wait' _ "$out/a.pid"); }
 await() { :; }
-landed() { x=a1; }
 add_relay() { :; }
 kc() { :; }
 claim() { echo '{}'; }
-name=n subnet=s cp_ip=c ns=ns ns2=ns2 worker2=w2
+name=n subnet=s cp_ip=c ns=ns ns2=ns2 worker2=w2 x=a1
 m10_a
 for _ in {1..50}; do [[ -s $out/a.pid ]] && break; sleep 0.1; done
 fail "an early way out"`
@@ -403,6 +402,25 @@ if landed; then echo "x=$x"; else echo "none x=$x"; fi`
 				t.Errorf("landed printed %q, %v; want %q", got, err, tc.want)
 			}
 		})
+	}
+}
+
+// The capture may show call A's offer only after R's log shows its media.
+func TestCallAOfferLate(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	script := `source "$1/test/e2e/g2/gatefault.sh" "$2"
+a_start() { (sleep 1; echo 'd7:call-id5:aaaaa7:command5:offere' >"$out/gate-live.txt") & }
+r2_add() { :; }
+ns2=ns2
+m10_a
+echo "a_call=$a_call x=$x"`
+	b, err := exec.Command("bash", "-c", script, "offerlate", repo, out).CombinedOutput()
+	if got := strings.TrimSpace(string(b)); err != nil || got != "a_call=aaaaa x=" {
+		t.Errorf("m10_a printed %q, %v; want call A's Call-ID and no X", got, err)
 	}
 }
 
