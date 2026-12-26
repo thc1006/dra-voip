@@ -65,7 +65,7 @@ func TestNodeBackLate(t *testing.T) {
 			if d := time.Since(start); d > time.Minute {
 				t.Errorf("nodeBack took %s to see a container that had started", d)
 			}
-			v := VariantRun{Observations: JudgeRecovery(r)}
+			v := VariantRun{Observations: JudgeRecovery(r, Exit{})}
 			if v.Judge(); v.Verdict.Value != "FAIL" {
 				t.Errorf("started %s after it was let back: %s %q, want FAIL", r.Return.Started.Sub(r.Return.Back), v.Verdict.Value, v.Verdict.Reasons)
 			}
