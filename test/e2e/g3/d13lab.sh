@@ -23,18 +23,20 @@
 # lab-mgmt from 0 s to 600 s (T1) and from 780 s to 1380 s (T2). Once
 # worker-a is NotReady in T1, the injection point sends 10 UDP datagrams
 # to worker-c's lab-media address, which the drop out to lm-worker-c
-# counts: no other traffic has to go there during the cut. In T1, once
-# worker-a has been NotReady for 50 s, worker-c joins as Node worker-a;
-# node-kept leaves the Node as it was, and node-deleted deletes it and
-# waits up to D13_PODGC_WAIT seconds, 120 by default, for PodGC to delete
-# the old dra-voip-node Pod before the join. Between T1 and T2 the run
-# follows the logs of the old machine's dra-voip-node over ssh, and in T2
-# g0run fences worker-a. From before the cuts, worker-a and worker-c also
-# copy their dra-voip-node logs to their serial consoles, which the lab
-# host keeps through both cuts and the fence. relay-1's Pod is deleted
-# with force 300 s after the fence, and the record is transferred to
-# worker-c before, if the Pod was still there, and after that. OUT_DIR
-# gets what go run ./test/e2e/g3/cmd/judge D13 OUT_DIR reads.
+# counts, and worker-c sends one to worker-a's, which the drop in from
+# lm-worker-c counts: no other traffic has to go either way during the
+# cut. In T1, once worker-a has been NotReady for 50 s, worker-c joins as
+# Node worker-a; node-kept leaves the Node as it was, and node-deleted
+# deletes it and waits up to D13_PODGC_WAIT seconds, 120 by default, for
+# PodGC to delete the old dra-voip-node Pod before the join. Between T1
+# and T2 the run follows the logs of the old machine's dra-voip-node over
+# ssh, and in T2 g0run fences worker-a. From before the cuts, worker-a
+# and worker-c also copy their dra-voip-node logs to their serial
+# consoles, which the lab host keeps through both cuts and the fence.
+# relay-1's Pod is deleted with force 300 s after the fence, and the
+# record is transferred to worker-c before, if the Pod was still there,
+# and after that. OUT_DIR gets what go run ./test/e2e/g3/cmd/judge D13
+# OUT_DIR reads.
 
 # wait_for evaluates its commands.
 # shellcheck disable=SC2016
@@ -186,6 +188,8 @@ injection ip neigh replace "$media_c" lladdr "$mac" dev media0 nud permanent
 injection "$stage/bin/injector" foreign -to "$media_c:9" -duration 200ms -unconnected >"$out/probe.txt"
 injection ip neigh del "$media_c" dev media0
 neigh=
+# The drop in from lm-worker-c counts this one, or the ARP request for it.
+on "$c" "bash -c 'echo d13 >/dev/udp/$media_a/9'"
 sleep 50
 if [[ $variant == node-deleted ]]; then
   k delete node worker-a

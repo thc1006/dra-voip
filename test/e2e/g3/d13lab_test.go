@@ -79,7 +79,8 @@ import (
 // watch-whole a link to a missing directory, and with FAKE_FAULTS it
 // writes that file as faults.json. sudo logs its arguments; the
 // injector's foreign adds the 10 datagrams it sends to the counter of
-// media-worker-c-in, or fails with FAKE_PROBE_FAILS. The lab's serial
+// media-worker-c-in, or fails with FAKE_PROBE_FAILS, and worker-c's
+// datagram adds 1 to that of media-worker-c. The lab's serial
 // logs are the files of FAKE_SERIAL. The fence stops worker-a at
 // FAKE_STOPPED when set. With FAKE_NO_MAC worker-c.json has no mediaMAC.
 // It returns the output directory, the lab's calls and the driver's
@@ -174,6 +175,9 @@ case "$1" in
   case ${FAKE_FOLLOW:-} in two | drop-c3 | late-c1) c="$c"', {"id": "c3", "labels": {"io.kubernetes.pod.uid": "u1"}}' ;; esac
   if [ "$h" = "dravoip@${FAKE_CRICTL_EMPTY:-}" ]; then echo '{"containers": []}'; else echo "{\"containers\": [$c]}"; fi ;;
 *"crictl ps -a -q"*) [ -z "${FAKE_CRICTL_RC:-}" ] || exit "$FAKE_CRICTL_RC"; [ "$h" = "dravoip@${FAKE_CRICTL_EMPTY:-}" ] || echo c1 ;;
+*/dev/udp/*)
+  f=$(cat ` + faults + `)/injections/faults.json
+  jq '(.[] | select(.id == "media-worker-c") | .nftCounter.after) += 1' "$f" >"$f.new" && mv "$f.new" "$f" ;;
 *"crictl logs -f"*)
   id=${1%" 2>&1"} && id=${id##* }
   echo "following $id $$ $PPID" >>` + calls + `
@@ -270,14 +274,20 @@ if ` + gone + `; then echo "transferred x"; else echo "x: Pods still use the cla
 	return out, string(c), err
 }
 
-// The drop out to lm-worker-c counted nothing in a lab run whose
-// counters testdata/d13lab-faults.json keeps. d13lab.sh now sends worker-c
-// 10 datagrams from the injection point once worker-a is not Ready, with
-// worker-c's MAC, and removes that neighbor after, also when the send
-// fails. Without worker-c's MAC it stops before the cuts.
+// The drop out to lm-worker-c counted nothing in the lab run of
+// testdata/d13lab-faults.json, and here the drop in from it counts
+// nothing either. d13lab.sh sends worker-c 10 datagrams from the injection
+// point once worker-a is not Ready, with worker-c's MAC, and removes that
+// neighbor after, also when the send fails. worker-c then sends worker-a
+// one. Without worker-c's MAC it stops before the cuts.
 func TestD13LabProbe(t *testing.T) {
-	fixture, err := filepath.Abs(filepath.Join("testdata", "d13lab-faults.json"))
+	b, err := os.ReadFile(filepath.Join("testdata", "d13lab-faults.json"))
 	if err != nil {
+		t.Fatal(err)
+	}
+	s := strings.Replace(string(b), `"after":3}`, `"after":0}`, 1)
+	fixture := filepath.Join(t.TempDir(), "faults.json")
+	if err := os.WriteFile(fixture, []byte(s), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out, calls, err := runD13Lab(t, "D13_VARIANT=node-kept", "FAKE_FAULTS="+fixture)
@@ -287,8 +297,8 @@ func TestD13LabProbe(t *testing.T) {
 	in := "sudo -n ip netns exec dravoip-lab-injector "
 	neigh := []string{in + "ip neigh replace 10.77.0.13 lladdr 52:54:00:4d:00:0d dev media0 nud permanent\n",
 		"/bin/injector foreign -to 10.77.0.13:9 -duration 200ms -unconnected\n", in + "ip neigh del 10.77.0.13 dev media0\n"}
-	if !labfake.InOrder(calls, append(neigh, "sleep 50\n", "labctl join-worker-c")) {
-		t.Errorf("calls\n%s\nwant in order %q, sleep 50 and the join", calls, neigh)
+	if !labfake.InOrder(calls, append(neigh, "ssh dravoip@10.78.0.13 bash -c 'echo d13 >/dev/udp/10.77.0.11/9'\n", "sleep 50\n", "labctl join-worker-c")) {
+		t.Errorf("calls\n%s\nwant in order %q, worker-c's datagram, sleep 50 and the join", calls, neigh)
 	}
 	var r Rejoined
 	if err := readJSON(filepath.Join(out, "injections", "faults.json"), &r.Injections); err != nil {
