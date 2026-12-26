@@ -473,3 +473,27 @@ func TestStopped(t *testing.T) {
 		t.Errorf("checks %q, %v; want %q", names, err, want)
 	}
 }
+
+// StoppedJudgments judge a stopped run by StoppedChecks: its journal has
+// no seal and its block is quarantined, which Judgments fail.
+func TestStoppedJudgments(t *testing.T) {
+	results := func(js []runjson.Judgment, _ []runjson.File, err error) map[string]string {
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]string{}
+		for _, j := range js {
+			m[string(j.ID)] = fmt.Sprintf("%s %v", j.Result, j.Evidence)
+		}
+		return m
+	}
+	dir := stopped().write(t)
+	call := filepath.Join(dir, "call")
+	got := results(StoppedJudgments(dir, call, time.Time{}, time.Time{}))
+	if want := "holds [g2-relayepoch g2-blockquarantines]"; got["path-quarantined"] != want || got["path-drained"] != "" || !strings.HasPrefix(got["path-offered"], "holds") {
+		t.Errorf("StoppedJudgments of a stopped run: %v; want path-quarantined %s, path-offered holds, no path-drained", got, want)
+	}
+	if got := results(Judgments(dir, call, time.Time{}, time.Time{})); !strings.HasPrefix(got["path-drained"], "fail") {
+		t.Errorf("Judgments of a stopped run: %v; want path-drained fail", got)
+	}
+}
