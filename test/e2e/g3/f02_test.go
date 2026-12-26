@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -167,15 +168,12 @@ func TestF02Precondition(t *testing.T) {
 		want   runjson.JudgmentResult
 	}{
 		{name: "held", change: func(*Cut) {}, want: "holds"},
-		{name: "a watch stopped", change: func(c *Cut) { c.Whole = false }, want: "void"},
 		{name: "a drop counted nothing", change: func(c *Cut) { c.Injections[2].NFTCounter.After = 0 }, want: "void"},
 		{name: "a drop not released", change: func(c *Cut) { c.Injections = c.Injections[:3] }, want: "void"},
 		{name: "one drop", change: func(c *Cut) { c.Injections = c.Injections[:2] }, want: "void"},
 		{name: "not Ready for 50 s only", change: func(c *Cut) { c.Nodes[1] = nodeReady(corev1.ConditionUnknown, 19*time.Minute+10*time.Second) }, want: "void"},
 		{name: "Ready again in the cut", change: func(c *Cut) { c.Nodes = append(c.Nodes, nodeReady(corev1.ConditionTrue, 15*time.Minute)) }, want: "void"},
 		{name: "lab, unreachable through the cut", change: func(c *Cut) { labRun(c, 10*time.Minute, 20*time.Minute) }, want: "holds"},
-		{name: "lab without probes", change: func(c *Cut) { labRun(c, 0, 0); c.Connects = nil }, want: "void"},
-		{name: "lab, never reachable", change: func(c *Cut) { labRun(c, 5*time.Minute, 25*time.Minute) }, want: "void"},
 		{name: "lab, always reachable", change: func(c *Cut) { labRun(c, 0, 0) }, want: "void"},
 		{name: "lab, unreachable for 52 s", change: func(c *Cut) { labRun(c, 11*time.Minute, 11*time.Minute+54*time.Second) }, want: "holds"},
 		{name: "lab, unreachable for 50 s only", change: func(c *Cut) { labRun(c, 11*time.Minute, 11*time.Minute+52*time.Second) }, want: "void"},
@@ -185,9 +183,11 @@ func TestF02Precondition(t *testing.T) {
 			labRun(c, 11*time.Minute, 12*time.Minute)
 			c.Connects[6*30+15].Status = 0
 		}, want: "void"},
-		{name: "lab, probes missing between two failures", change: func(c *Cut) {
+		{name: "lab, probes missing for 20 s while reachable", change: func(c *Cut) {
 			labRun(c, 0, 0)
-			c.Connects = []Connect{{At: t0.Add(9 * time.Minute)}, {At: t0.Add(11 * time.Minute), Status: 124}, {At: t0.Add(19 * time.Minute), Status: 124}}
+			c.Connects = slices.DeleteFunc(c.Connects, func(a Connect) bool {
+				return within(a.At, t0.Add(15*time.Minute), t0.Add(15*time.Minute+20*time.Second))
+			})
 		}, want: "void"},
 		{name: "relay-a's claim not reserved", change: func(c *Cut) { c.Claim.Status.ReservedFor = nil }, want: "void"},
 		{name: "published without a taint at the cut", change: func(c *Cut) { c.Slices = append(c.Slices, published(9*time.Minute)) }, want: "void"},
@@ -218,6 +218,55 @@ func TestF02Precondition(t *testing.T) {
 			tt.change(&c)
 			if got := F02Precondition(c); got.Result != tt.want {
 				t.Errorf("F02Precondition() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+		})
+	}
+}
+
+// Records that are not whole void f02-records and leave f02-precondition
+// as it is.
+func TestF02WholeRecords(t *testing.T) {
+	drop := func(c *Cut, from, until time.Duration) {
+		c.Connects = slices.DeleteFunc(c.Connects, func(a Connect) bool { return within(a.At, t0.Add(from), t0.Add(until)) })
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(*Cut)
+		want   runjson.JudgmentResult
+	}{
+		{name: "kind", change: func(*Cut) {}, want: "holds"},
+		{name: "a watch stopped", change: func(c *Cut) { c.Whole = false }, want: "void"},
+		{name: "unreachable through the cut", change: func(c *Cut) { labRun(c, 10*time.Minute, 20*time.Minute) }, want: "holds"},
+		{name: "enough failures before a gap", change: func(c *Cut) {
+			labRun(c, 10*time.Minute, 20*time.Minute)
+			drop(c, 12*time.Minute, 25*time.Minute)
+		}, want: "holds"},
+		{name: "no probes", change: func(c *Cut) { labRun(c, 0, 0); c.Connects = nil }, want: "void"},
+		{name: "never reachable", change: func(c *Cut) { labRun(c, 5*time.Minute, 25*time.Minute) }, want: "void"},
+		{name: "never reachable after a broken line", change: func(c *Cut) {
+			labRun(c, 5*time.Minute, 25*time.Minute)
+			c.Connects[0] = Connect{At: c.Connects[0].At, Broken: true}
+		}, want: "void"},
+		{name: "none between two failures", change: func(c *Cut) {
+			labRun(c, 0, 0)
+			c.Connects = []Connect{{At: t0.Add(9 * time.Minute)}, {At: t0.Add(11 * time.Minute), Status: 124}, {At: t0.Add(19 * time.Minute), Status: 124}}
+		}, want: "void"},
+		{name: "a broken line every 40 s", change: func(c *Cut) {
+			labRun(c, 10*time.Minute, 20*time.Minute)
+			for i := 0; i < len(c.Connects); i += 20 {
+				c.Connects[i].Broken = true
+			}
+		}, want: "void"},
+		{name: "none in the last minute", change: func(c *Cut) { labRun(c, 0, 0); drop(c, 19*time.Minute, 25*time.Minute) }, want: "void"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := cut(t)
+			tt.change(&c)
+			if got := WholeRecords("f02-records", c); got.Result != tt.want {
+				t.Errorf("WholeRecords() = %s %q, want %s", got.Result, got.Reasons, tt.want)
+			}
+			if got := F02Precondition(c); got.Result != "holds" {
+				t.Errorf("F02Precondition() = %s %q, want holds", got.Result, got.Reasons)
 			}
 		})
 	}
@@ -644,7 +693,7 @@ func TestF02(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []g1.Observation{F02Precondition(c), SchedulerLayer("f02-scheduler-layer", c), DriverLayer("f02-driver-layer", c)}
+		want := []g1.Observation{F02Precondition(c), SchedulerLayer("f02-scheduler-layer", c), DriverLayer("f02-driver-layer", c), WholeRecords("f02-records", c)}
 		if variant == "cut" {
 			want = slices.Insert(want, 2, AllocationKept(c))
 		}
@@ -673,22 +722,61 @@ func TestF02NoHeartbeatFile(t *testing.T) {
 	}
 }
 
-// A lab run is judged with its api.txt, and one with a line that is not a
-// probe is not judged.
-func TestF02ReadsConnects(t *testing.T) {
-	c := cut(t)
-	labRun(&c, 10*time.Minute, 20*time.Minute)
-	dir := t.TempDir()
-	writeCut(t, dir, c)
-	if got, err := F02(dir); err != nil || got[0].Kind != "f02-precondition" || got[0].Result != "holds" {
-		t.Errorf("F02() of a lab run = %+v, %v; want f02-precondition to hold", got, err)
-	}
-	for _, line := range []string{"g3-api 2026-12-18T10:09:00Z 10.78.0.10:6443\n", "g3-api yesterday 10.78.0.10:6443 0\n"} {
-		if err := os.WriteFile(filepath.Join(dir, "api.txt"), []byte(line), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := F02(dir); err == nil {
-			t.Errorf("F02() with %q in api.txt gave no error", line)
+// A lab run that broke a rule fails whatever its records lack, and one
+// that did not is INVALID when a watch stopped or the probes are missing.
+func TestF02ReadsRecords(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		stopped      bool
+		edit         func(api []byte) []byte // nil removes api.txt
+		sound, broke runjson.VerdictValue
+	}{
+		{name: "whole", edit: func(api []byte) []byte { return api }, sound: "PASS", broke: "FAIL"},
+		{name: "a watch stopped", stopped: true, edit: func(api []byte) []byte { return api }, sound: "INVALID", broke: "FAIL"},
+		{name: "two broken lines first", edit: func(api []byte) []byte {
+			return append([]byte("g3-api 2026-12-18T10:09:00Z 10.78.0.10:6443\ng3-api yesterday 10.78.0.10:6443 0\n"), api...)
+		}, sound: "PASS", broke: "FAIL"},
+		{name: "a broken line in the cut", edit: func(api []byte) []byte {
+			at := []byte(t0.Add(15*time.Minute).Format(time.RFC3339Nano) + " ")
+			return bytes.Replace(api, at, append([]byte("[ 12.3] "), at...), 1)
+		}, sound: "PASS", broke: "FAIL"},
+		{name: "last line cut", edit: func(api []byte) []byte { return api[:len(api)-30] }, sound: "PASS", broke: "FAIL"},
+		{name: "every line broken", edit: func(api []byte) []byte { return bytes.ReplaceAll(api, []byte("Z "), []byte(" ")) }, sound: "INVALID", broke: "FAIL"},
+		{name: "empty", edit: func([]byte) []byte { return []byte{} }, sound: "INVALID", broke: "FAIL"},
+		{name: "missing", sound: "INVALID", broke: "FAIL"},
+	} {
+		for _, want := range []runjson.VerdictValue{tt.sound, tt.broke} {
+			t.Run(fmt.Sprintf("%s, %s", tt.name, want), func(t *testing.T) {
+				c := cut(t)
+				labRun(&c, 10*time.Minute, 20*time.Minute)
+				c.Whole = !tt.stopped
+				if want == "FAIL" {
+					c.Claims = append(c.Claims, got(15*time.Minute, holding("cp")))
+				}
+				dir := t.TempDir()
+				writeCut(t, dir, c)
+				file := filepath.Join(dir, "api.txt")
+				api, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tt.edit == nil {
+					err = os.Remove(file)
+				} else {
+					err = os.WriteFile(file, tt.edit(api), 0o644)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				var r g1.VariantRun
+				if err := r.JudgeFiles("F02", dir, t.TempDir(), F02); err != nil {
+					t.Fatal(err)
+				}
+				void := slices.ContainsFunc(r.Observations, func(o g1.Observation) bool { return o.Kind == "f02-records" && o.Result == "void" })
+				if r.Verdict.Value != want || void != (tt.sound == "INVALID") {
+					t.Errorf("verdict %+v with %+v, want %s, and f02-records void only when they are not whole", r.Verdict, r.Observations, want)
+				}
+			})
 		}
 	}
 }

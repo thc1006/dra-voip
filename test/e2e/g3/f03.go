@@ -243,5 +243,6 @@ func F03(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	d.Quarantines = quarantines.Items
-	return []g1.Observation{F03Precondition(d), OwnerNotStopped(d), SchedulerLayer("f03-scheduler-layer", d.Cut), DriverLayer("f03-driver-layer", d.Cut)}, nil
+	return []g1.Observation{F03Precondition(d), OwnerNotStopped(d), SchedulerLayer("f03-scheduler-layer", d.Cut), DriverLayer("f03-driver-layer", d.Cut),
+		WholeRecords("f03-records", d.Cut)}, nil
 }
