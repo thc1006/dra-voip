@@ -396,6 +396,14 @@ Quarantined, so the old blocks are retired and new ones added.
    dra-voip-node Pod; the DaemonSet starts another, which takes the transfer as it
    starts. *Followed on kind; the quarantines came about a second after the transfer.*
 
+   Then wait until these two numbers are the same. dra-voip-node has then finished the
+   transfer; a block added before that can be Quarantined with the others.
+
+   ```
+   kubectl get endpointownership <realm>.<localIP> \
+     -o jsonpath='{.status.writerIncarnation} {.spec.owners[-1:].incarnation}'
+   ```
+
 6. Retire each block of the record, as [Retiring a block](#retiring-a-block) says; a block
    Quarantined by the transfer has no relay and retires in the next round. Then add new
    blocks, load their counters on the new node and ask for relays under new names with
