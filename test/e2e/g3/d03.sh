@@ -20,14 +20,17 @@
 # with its CONTAINER_RUNTIME and DEMO_KEEP. DRAVOIP_DEMO_CLUSTER names the
 # cluster, dravoip-g1-g3-d03 by default. dra-voip-node runs a build with
 # the dravoip_faults tag, and the first worker's faults.json kills it once
-# at each fault point of D03_POINTS. relay-1 and then relay-2 are listed
-# on that worker, whose one block relay-2 waits for. Once relay-1 is
-# Ready and its block tainted, or after 600 s and 30 s, it is deleted, and
-# the run waits up to 600 s for relay-2 to be Ready. OUT_DIR gets what
-# go run ./test/e2e/g3/cmd/judge D03 OUT_DIR reads: faults.json and
-# fault-hits.log, dra-voip-node's Pod on the worker at the end, watches of
-# the worker's slices and of the relays' Pods from before relay-1 on, and
-# watch-whole when both ran throughout.
+# at each fault point of D03_POINTS. relay-1 and, once it is on a node or
+# after 60 s, relay-2 are listed on that worker, whose one block relay-2
+# waits for. Once relay-1 is Ready and its block tainted, or after 600 s
+# and 30 s, it is deleted, and the run waits up to 600 s for relay-2 to be
+# Ready. OUT_DIR gets the files for
+# go run ./test/e2e/g3/cmd/judge D03 OUT_DIR: faults.json, fault-hits.log
+# and its copy from before relay-1's end, fault-hits-relay-1.log,
+# dra-voip-node's Pod on the worker at the end, watches of the worker, of
+# its slices and of the relays' Pods from before relay-1 on, watch-whole
+# when those of the slices and the Pods ran throughout, and
+# node-watch-whole when the worker's did.
 
 set -o errexit -o nounset -o pipefail
 
@@ -65,6 +68,8 @@ last_look() {
   if [[ -n ${faults:-} ]]; then "$runtime" rmi "$faults" >/dev/null || true; fi
 }
 
+fault_hits() { "$runtime" exec "$worker" sh -c 'cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true'; }
+
 # A script that sources this file gets the functions above and no run.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
@@ -92,7 +97,15 @@ watcher=("$!")
 "${kubectl[@]}" get pods -n "$ns" --watch --output-watch-events -o json >"$out/pods-watch.json" &
 watcher+=("$!")
 wait_for 30 "watch of the slices" test -s "$out/slices-watch.json"
+"${kubectl[@]}" get nodes "$worker" --watch --output-watch-events -o json >"$out/node-watch.json" &
+watcher+=("$!")
+wait_for 30 "watch of the worker" test -s "$out/node-watch.json"
 add_relay "$ns" relay-1 "$worker"
+# relay-1 goes first. If it is on no node after 60 s, that is judged.
+for _ in {1..30}; do
+  [[ -n $("${kubectl[@]}" get -n "$ns" pod relay-1 --ignore-not-found -o jsonpath='{.spec.nodeName}') ]] && break
+  sleep 2
+done
 add_relay "$ns" relay-2 "$worker"
 until_ready 600 "$ns" relay-1
 # A new taint takes up to 10 s to reach the slice; one never seen is judged.
@@ -102,14 +115,16 @@ for _ in {1..15}; do
 done
 
 step "relay-1's end"
+fault_hits >"$out/fault-hits-relay-1.log"
 "${kubectl[@]}" delete -n "$ns" pod/relay-1 --wait=false
 until_ready 600 "$ns" relay-2
 # The block's last state reaches the slice within 10 s.
 sleep 15
 if kill -0 "${watcher[0]}" 2>/dev/null && kill -0 "${watcher[1]}" 2>/dev/null; then touch "$out/watch-whole"; fi
+if kill -0 "${watcher[2]}" 2>/dev/null; then touch "$out/node-watch-whole"; fi
 kill "${watcher[@]}" 2>/dev/null || true
 watcher=()
-"$runtime" exec "$worker" sh -c 'cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true' >"$out/fault-hits.log"
+fault_hits >"$out/fault-hits.log"
 "${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$worker" \
   -o json >"$out/node-pods.json"
 "${kubectl[@]}" get blockquarantines -o json >"$out/blockquarantines.json"

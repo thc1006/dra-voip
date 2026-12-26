@@ -1524,10 +1524,31 @@ esac
 	}
 }
 
+// d03lab.sh creates relay-2 once relay-1 is on a node, or after 30 looks,
+// 2 s apart. A watch that ended leaves its marker out, and only its own.
 func TestD03LabDriver(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name, node string
+		ended      string // the watch that ends early
+		looks      int
+		absent     string
+	}{
+		{"whole", "worker-a", "none", 1, ""},
+		{"relay-1 on no node", "", "none", 30, ""},
+		{"node watch ended", "worker-a", "nodes", 1, "node-watch-whole"},
+		{"slice watch ended", "worker-a", "resourceslices", 1, "watch-whole"},
+		{"Pod watch ended", "worker-a", "pods", 1, "watch-whole"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { d03Lab(t, tc.node, tc.ended, tc.looks, tc.absent) })
+	}
+}
+
+func d03Lab(t *testing.T, node, ended string, looks int, absent string) {
 	kubectl := `case "$*" in
+*"get ` + ended + ` "*"--watch"*) echo '{"type": "ADDED", "object": {}}' ;;
 *"--watch"*) echo '{"type": "ADDED", "object": {}}'; exec sleep 60 ;;
+*"pod relay-1 --ignore-not-found"*) echo "` + node + `" ;;
 *"pod relay-"*) echo '{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}' ;;
 *"get resourceslices -o json"*) echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{"taints": [{}]}]}}]}' ;;
 *) echo '{}' ;;
@@ -1535,28 +1556,35 @@ esac
 `
 	env, calls := labfake.Lab(t, kubectl)
 	bin := strings.SplitN(strings.TrimPrefix(env[0], "PATH="), string(os.PathListSeparator), 2)[0]
-	labfake.WriteFiles(t, map[string]string{filepath.Join(bin, "ssh"): "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + "\n" +
+	noSleep := filepath.Join(t.TempDir(), "no-sleep.sh")
+	labfake.WriteFiles(t, map[string]string{noSleep: "sleep() { :; }\n", filepath.Join(bin, "ssh"): "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + "\n" +
 		"case \"$1\" in *tee*) cat >>" + calls + " ;; *fault-hits*) echo 'files/after-rename kill' ;; esac\n"})
 	out := t.TempDir()
 	cmd := exec.Command(filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "d03lab.sh"), out)
-	cmd.Env = append(append(os.Environ(), env...), "D03_POINTS=files/after-rename")
+	cmd.Env = append(append(os.Environ(), env...), "D03_POINTS=files/after-rename", "BASH_ENV="+noSleep)
 	// A watch left running holds the output open past the driver's end.
 	cmd.WaitDelay = 5 * time.Second
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("d03lab.sh: %v\n%s", err, b)
 	}
 	b, _ := os.ReadFile(calls)
-	if want := []string{"sudo tee /var/lib/dra-voip/faults.json.tmp >/dev/null && sudo mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json\n", `"point": "files/after-rename"`, "create -f", "create -f", "delete -n voip-ns1 pod/relay-1",
-		"fault-hits.log"}; !labfake.InOrder(string(b), want) {
+	if want := []string{"sudo tee /var/lib/dra-voip/faults.json.tmp >/dev/null && sudo mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json\n", `"point": "files/after-rename"`, "create -f",
+		"pod relay-1 --ignore-not-found -o jsonpath={.spec.nodeName}", "create -f", "fault-hits.log",
+		"delete -n voip-ns1 pod/relay-1", "fault-hits.log"}; !labfake.InOrder(string(b), want) {
 		t.Errorf("d03lab.sh's steps are not in the order %q:\n%s", want, b)
 	}
-	for _, f := range []string{"faults.json", "slices-watch.json", "pods-watch.json", "watch-whole", "node-pods.json", "blockquarantines.json"} {
-		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
-			t.Errorf("d03lab.sh left no %s: %v", f, err)
+	if n := strings.Count(string(b), "jsonpath={.spec.nodeName}"); n != looks {
+		t.Errorf("d03lab.sh looked %d times for relay-1's node, want %d", n, looks)
+	}
+	for _, f := range []string{"faults.json", "slices-watch.json", "pods-watch.json", "node-watch.json", "watch-whole", "node-watch-whole", "node-pods.json", "blockquarantines.json"} {
+		if _, err := os.Stat(filepath.Join(out, f)); (err == nil) == (f == absent) {
+			t.Errorf("%s: %v, want only %q missing", f, err, absent)
 		}
 	}
-	if hits, _ := os.ReadFile(filepath.Join(out, "fault-hits.log")); string(hits) != "files/after-rename kill\n" {
-		t.Errorf("fault-hits.log = %q, want worker-a's", hits)
+	for _, f := range []string{"fault-hits.log", "fault-hits-relay-1.log"} {
+		if hits, _ := os.ReadFile(filepath.Join(out, f)); string(hits) != "files/after-rename kill\n" {
+			t.Errorf("%s = %q, want worker-a's", f, hits)
+		}
 	}
 }
 

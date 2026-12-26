@@ -20,10 +20,11 @@
 # the chart that hack/lab/g3.sh installed with dra-voip-node's fault build
 # and one block on each worker, and with hack/lab/lib.sh's access to the
 # VMs. worker-a's faults.json kills dra-voip-node once at each fault point
-# of D03_POINTS. relay-1 and then relay-2 are listed on worker-a; once
-# relay-1 is Ready and its block tainted, or after 600 s and 30 s, it is
-# deleted, and the run waits up to 600 s for relay-2 to be Ready. OUT_DIR
-# gets what go run ./test/e2e/g3/cmd/judge D03 OUT_DIR reads, as on kind.
+# of D03_POINTS. relay-1 and, once it is on a node or after 60 s, relay-2
+# are listed on worker-a; once relay-1 is Ready and its block tainted, or
+# after 600 s and 30 s, it is deleted, and the run waits up to 600 s for
+# relay-2 to be Ready. OUT_DIR gets the files for
+# go run ./test/e2e/g3/cmd/judge D03 OUT_DIR, as on kind.
 
 set -o errexit -o nounset -o pipefail
 
@@ -44,6 +45,7 @@ add_relay() {
     spec: {nodeNames: ["worker-a"]}}' >"$out/$1.json"
   k create -f "$out/$1.json"
 }
+fault_hits() { on "$a" 'sudo cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true'; }
 watcher=()
 # shellcheck disable=SC2329 # the trap calls it
 finish() { if ((${#watcher[@]})); then kill "${watcher[@]}" 2>/dev/null || true; fi; }
@@ -64,7 +66,16 @@ kubectl --kubeconfig "$kc" get pods -n "$ns" --watch --output-watch-events -o js
 watcher+=("$!")
 # shellcheck disable=SC2016 # wait_for evaluates it
 wait_for 30 '[[ -s $out/slices-watch.json ]]'
+kubectl --kubeconfig "$kc" get nodes worker-a --watch --output-watch-events -o json >"$out/node-watch.json" &
+watcher+=("$!")
+# shellcheck disable=SC2016 # wait_for evaluates it
+wait_for 30 '[[ -s $out/node-watch.json ]]'
 add_relay relay-1
+# relay-1 goes first. If it is on no node after 60 s, that is judged.
+for _ in {1..30}; do
+  [[ -n $(k get -n "$ns" pod relay-1 --ignore-not-found -o jsonpath='{.spec.nodeName}') ]] && break
+  sleep 2
+done
 add_relay relay-2
 until_ready 600 relay-1
 # A new taint takes up to 10 s to reach the slice; one never seen is judged.
@@ -75,14 +86,16 @@ for _ in {1..15}; do
 done
 
 log "relay-1's end"
+fault_hits >"$out/fault-hits-relay-1.log"
 k delete -n "$ns" pod/relay-1 --wait=false
 until_ready 600 relay-2
 # The block's last state reaches the slice within 10 s.
 sleep 15
 if kill -0 "${watcher[0]}" 2>/dev/null && kill -0 "${watcher[1]}" 2>/dev/null; then touch "$out/watch-whole"; fi
+if kill -0 "${watcher[2]}" 2>/dev/null; then touch "$out/node-watch-whole"; fi
 kill "${watcher[@]}" 2>/dev/null || true
 watcher=()
-on "$a" 'sudo cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true' >"$out/fault-hits.log"
+fault_hits >"$out/fault-hits.log"
 k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json >"$out/node-pods.json"
 k get blockquarantines -o json >"$out/blockquarantines.json"
 log "done"
