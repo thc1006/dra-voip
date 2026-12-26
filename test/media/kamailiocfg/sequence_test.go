@@ -95,7 +95,7 @@ func delays(t *testing.T, rng *rand.Rand) string {
 // seqKamailio starts g2.cfg with rows in its set database, not in parallel:
 // a sequence sets the process's fault directory. It returns Kamailio, a
 // ctl client for the executor and the set database.
-func seqKamailio(t *testing.T, rows string) (*g2, *binrpc.Client, executor.Postgres) {
+func seqKamailio(t *testing.T, rows string) (*g2, *binrpc.Client, *executor.Postgres) {
 	t.Helper()
 	k := startSerial(t, kamailio.G2, uaList, rows)
 	c, err := binrpc.Dial(t.Context(), filepath.Join(k.ctl, "kamailio_ctl"))
@@ -104,7 +104,7 @@ func seqKamailio(t *testing.T, rows string) (*g2, *binrpc.Client, executor.Postg
 	}
 	t.Cleanup(func() { _ = c.Close() })
 	waitRTPEngine(t, c)
-	return k, c, executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + k.spec.Env["PGPORT"] + "/kamailio"}
+	return k, c, &executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + k.spec.Env["PGPORT"] + "/kamailio"}
 }
 
 // logErrors returns the ERROR, CRITICAL and ALERT lines of Kamailio's log

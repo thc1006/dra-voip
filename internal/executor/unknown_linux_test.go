@@ -433,7 +433,8 @@ func TestCtlDownUnknownRandomCtl(t *testing.T) {
 				last := ""
 				for _, a := range log {
 					if a == "Unknown" && (last == "Closed" || last == "ClosedUnconfirmed") {
-						t.Fatalf("seed %d: Unknown after %s with no answered tick between: %q", seed, last, log)
+						t.Fatalf("seed %d: Unknown after %s with no answered tick between: %q; status %+v, %d failed ticks since %v, last read %v",
+							seed, last, log, api.term.Status, e.ctlTicks, e.ctlDown, e.readErr)
 					}
 					last = a
 				}

@@ -233,7 +233,7 @@ func (k *g2) executor(kube executor.Kube) *executor.Executor {
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	db := executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + strings.TrimSpace(string(port)) + "/kamailio"}
+	db := &executor.Postgres{URL: "postgres://kamailio@127.0.0.1:" + strings.TrimSpace(string(port)) + "/kamailio"}
 	c, err := binrpc.Dial(k.t.Context(), filepath.Join(k.ctl, "kamailio_ctl"))
 	if err != nil {
 		k.t.Fatal(err)
