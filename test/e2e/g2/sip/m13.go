@@ -77,6 +77,10 @@ func reinvites(a []SIPLine, first uint32) []uint32 {
 	return cs
 }
 
+// nth returns which of ua-a's n re-INVITEs has CSeq cseq, from 0. sipua's
+// first INVITE has CSeq 1.
+func nth(cseq uint32, n int) int { return min(max(int(cseq)-2, 0), n-1) }
+
 // final returns the first final response to INVITE cseq that a UA's
 // lines show it sent, or received.
 func final(lines []SIPLine, sent bool, cseq uint32) SIPLine {
@@ -131,27 +135,24 @@ func m13SIP(a, b []SIPLine, t0 time.Time, cs []uint32, eps time.Duration) (fails
 	case len(cs) > len(m13Codes):
 		fails = append(fails, why)
 	}
-	for i, c := range cs[:min(len(cs), len(m13Codes))] {
+	for _, c := range cs[:min(len(cs), len(m13Codes))] {
 		if !reached(b, c) {
 			lacksB = append(lacksB, fmt.Sprintf("re-INVITE %d did not reach ua-b", c))
 		}
-		// Without all re-INVITEs it is not known which code is this one's.
-		if len(cs) < len(m13Codes) {
-			continue
-		}
+		want := m13Codes[nth(c, len(m13Codes))]
 		switch sent := final(b, true, c); {
 		case !reached(b, c):
 		case sent.Status == 0:
 			lacksB = append(lacksB, fmt.Sprintf("ua-b sent no final response to re-INVITE %d", c))
-		case sent.Status != m13Codes[i]:
-			fails = append(fails, fmt.Sprintf("ua-b answered re-INVITE %d with %d, want %d", c, sent.Status, m13Codes[i]))
+		case sent.Status != want:
+			fails = append(fails, fmt.Sprintf("ua-b answered re-INVITE %d with %d, want %d", c, sent.Status, want))
 		}
 		switch got := final(a, false, c); got.Status {
-		case m13Codes[i]:
+		case want:
 		case 0:
 			lacksA = append(lacksA, fmt.Sprintf("ua-a got no final response to re-INVITE %d", c))
 		default:
-			fails = append(fails, fmt.Sprintf("ua-a got %d to re-INVITE %d, want %d", got.Status, c, m13Codes[i]))
+			fails = append(fails, fmt.Sprintf("ua-a got %d to re-INVITE %d, want %d", got.Status, c, want))
 		}
 	}
 	// A log without a BYE may be cut short, which cut voids.
