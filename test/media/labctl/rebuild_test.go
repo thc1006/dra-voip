@@ -590,7 +590,12 @@ func TestRunG0runLeavesOrphan(t *testing.T) {
 		cancel()
 	}()
 	code, err := runG0run(ctx, []string{p}, nil)
-	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	t.Cleanup(func() {
+		// 0 is the test's own process group, if g0run never started.
+		if child > 1 {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+		}
+	})
 	if err == nil || code != -1 || !strings.Contains(err.Error(), "pid "+strconv.Itoa(child)) {
 		t.Errorf("exit %d, %v; want -1 and an error naming pid %d", code, err, child)
 	}
