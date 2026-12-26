@@ -83,6 +83,10 @@ func TestAdd(t *testing.T) {
 			a.SlicesAfter[0].Spec.Devices[1].Taints = []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: "Starting", Effect: resourceapi.DeviceTaintEffectNoSchedule}}
 		}, "holds"},
 		{"never Available", func(a *Added) { a.Record = record("register", `{}`) }, "fail"},
+		{"never Available, an event missing", func(a *Added) { a.Record[0] = events.Event{Seq: 2, Kind: "register"} }, "void"},
+		{"never Available, an event missing, relay-3 not Ready", func(a *Added) {
+			a.Record[0], a.Waiter.Pod.Status.Conditions = events.Event{Seq: 2, Kind: "register"}, nil
+		}, "fail"},
 		{"relay-3 on the old device", func(a *Added) { a.Waiter = running("relay-3", "pool-a", "a0") }, "fail"},
 		{"relay-3 not Ready", func(a *Added) { a.Waiter.Pod.Status.Conditions = nil }, "fail"},
 		{"relay-1 moved", func(a *Added) { a.After[0] = running("relay-1", "pool-a", "a1") }, "fail"},

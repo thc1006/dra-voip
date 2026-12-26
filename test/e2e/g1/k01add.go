@@ -152,7 +152,9 @@ func Add(a Added) Observation {
 		var d struct{ Block, To string }
 		return e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == added[0] && d.To == "Available"
 	}) {
-		c.fail("dra-voip-node on %s never made %s Available", a.Node, added[0])
+		if _, whole := c.untilGap(a.Record, anyEvent); whole {
+			c.fail("dra-voip-node on %s never made %s Available", a.Node, added[0])
+		}
 	}
 	w := a.Waiter
 	if al := w.Claim.Status.Allocation; !ready(w.Pod) || w.Pod.Spec.NodeName != a.Node || al == nil || len(al.Devices.Results) != 1 || al.Devices.Results[0].Device != added[0] {

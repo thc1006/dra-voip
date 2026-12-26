@@ -41,7 +41,8 @@ type Bound struct {
 // Consistency judges k01-consistency: for each relay, a slice of its Pod's
 // node publishes the pool and device of its claim's allocation, its
 // endpoint.json names its claim and device, and dra-voip-node saw a
-// socket bound to its gateIngress while the claim was prepared.
+// socket bound to its gateIngress while the claim was prepared. A record
+// that may have lost that event voids it.
 func Consistency(relays []Bound, published []resourceapi.ResourceSlice) Observation {
 	c := check{kind: "k01-consistency"}
 	for _, r := range relays {
@@ -60,8 +61,18 @@ func Consistency(relays []Bound, published []resourceapi.ResourceSlice) Observat
 		if r.Endpoint.ClaimUID != string(r.Claim.UID) || r.Endpoint.DeviceName != d.Device {
 			c.fail("%s read endpoint.json of claim %s and device %s, not %s and %s", r.Pod.Name, r.Endpoint.ClaimUID, r.Endpoint.DeviceName, r.Claim.UID, d.Device)
 		}
-		if !gateBound(r.Record, string(r.Claim.UID), d.Device, r.Endpoint.GateIngress) {
+		if len(r.Record) == 0 {
+			c.voidf("observation-requirement", "dra-voip-node on %s recorded no events", r.Pod.Spec.NodeName)
+			continue
+		}
+		lost := check{kind: c.kind}
+		record, whole := lost.untilGap(r.Record, ofClaim(string(r.Claim.UID)))
+		switch {
+		case gateBound(record, string(r.Claim.UID), d.Device, r.Endpoint.GateIngress):
+		case whole:
 			c.fail("dra-voip-node on %s saw no socket bound to %s's gateIngress %v", r.Pod.Spec.NodeName, r.Pod.Name, r.Endpoint.GateIngress)
+		default:
+			c.void = append(c.void, lost.void...)
 		}
 	}
 	return c.done()
