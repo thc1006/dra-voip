@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -93,11 +94,11 @@ func WriteSummary(dir string, a Attempt, files []string) (Summary, error) {
 	}
 	b = append(b, '\n')
 	name := fmt.Sprintf("series-%d-attempt-%d.json", a.Series, a.Attempt)
-	if err := write(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL, b); err != nil {
+	if err := labctl.CreateFile(filepath.Join(dir, name), b); err != nil {
 		return Summary{}, err
 	}
 	sum := fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(b), name)
-	return s, write(filepath.Join(dir, "SHA256SUMS"), os.O_CREATE|os.O_APPEND, sum)
+	return s, appendFile(filepath.Join(dir, "SHA256SUMS"), sum)
 }
 
 // appendTimings appends a table of s's timings, a row per variant, to the
@@ -108,7 +109,7 @@ func appendTimings(name string, s Summary) error {
 		b = fmt.Appendf(b, "| %s | %.0f | %.0f | %.0f | %.0f |\n", path.Join(s.CaseID, tm.Variant),
 			tm.SetupSeconds, tm.RunSeconds, tm.JudgeSeconds, tm.CleanupSeconds)
 	}
-	return write(name, os.O_CREATE|os.O_APPEND, b)
+	return appendFile(name, b)
 }
 
 // noteTimings appends s's timings to the step summary file name, if any.
@@ -122,8 +123,8 @@ func noteTimings(logf func(format string, args ...any), name string, s Summary) 
 	}
 }
 
-func write(path string, flag int, b []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|flag, 0o644)
+func appendFile(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
 	}
