@@ -84,6 +84,15 @@ func (c *check) noGap(record []events.Event) bool {
 	return i == 0
 }
 
+// untilGap returns the events of record before its first gap, and whether
+// it has none; a gap voids c.
+func (c *check) untilGap(record []events.Event) ([]events.Event, bool) {
+	if c.noGap(record) {
+		return record, true
+	}
+	return record[:gap(record)-1], false
+}
+
 // Whole returns the boottime up to which no process of record lost an
 // event, and why: a gap in a process's sequence numbers, or a process,
 // not the last, that wrote no stop. An empty record, or one of two boots,
