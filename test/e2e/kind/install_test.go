@@ -19,33 +19,58 @@ limitations under the License.
 package kind
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// TestInstallArgs installs the chart on a cluster with no workers, with
-// fake go, kubectl and helm, and reads helm's arguments: D01 and D04 need
-// relay.startDeadlineSeconds=0, and Metrics needs both metrics ports.
+// TestInstallArgs makes a cluster with and without the pool, with fake
+// commands, and reads helm's arguments: the chart's start deadline applies
+// unless a case sets it, as D01 and D04 do, and Metrics needs both metrics
+// ports.
 func TestInstallArgs(t *testing.T) {
-	root, bin := t.TempDir(), t.TempDir()
-	writeFiles(t, map[string]string{
-		filepath.Join(bin, "go"):                      "#!/bin/sh\n",
-		filepath.Join(bin, "kubectl"):                 "#!/bin/sh\n",
-		filepath.Join(root, "hack", "fetch-helm.sh"):  "#!/bin/sh\necho \"$(dirname \"$0\")\"\n",
-		filepath.Join(root, "hack", "v4.3.3", "helm"): "#!/bin/sh\necho \"$@\" >\"$(dirname \"$0\")/args\"\n",
-	})
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	c := &Cluster{Root: root, Dir: t.TempDir(), Images: []string{"node", "controller", "relay", "rtpengine"}}
-	c.install(t, 1)
-	b, err := os.ReadFile(filepath.Join(root, "hack", "v4.3.3", "args"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"--set relay.startDeadlineSeconds=0", "--set node.metricsPort=29400", "--set controller.metricsPort=9400"} {
-		if !strings.Contains(string(b), want) {
-			t.Errorf("helm %s, want %s", strings.TrimSpace(string(b)), want)
+	for _, on := range []bool{false, true} {
+		for _, values := range [][]string{nil, {"relay.startDeadlineSeconds=0"}} {
+			t.Run(fmt.Sprintf("pool %v, values %q", on, values), func(t *testing.T) {
+				p, _, hack := pool(t)
+				bin, helm := t.TempDir(), filepath.Join(p.root, "hack", "v4.3.3", "helm")
+				writeFiles(t, map[string]string{
+					filepath.Join(bin, "go"):                       "#!/bin/sh\n",
+					filepath.Join(bin, "kubectl"):                  "#!/bin/sh\n",
+					filepath.Join(bin, "podman"):                   "#!/bin/sh\necho id\n",
+					filepath.Join(hack, "nft.sh"):                  "#!/bin/sh\n",
+					filepath.Join(p.root, "hack", "fetch-helm.sh"): "#!/bin/sh\necho \"$(dirname \"$0\")\"\n",
+					helm: "#!/bin/sh\necho \"$@\" >\"$(dirname \"$0\")/args\"\n",
+				})
+				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+				t.Setenv("CONTAINER_RUNTIME", "podman")
+				p.on, p.runtime = on, "podman"
+				t.Cleanup(func() {
+					if err := p.close(context.WithoutCancel(t.Context())); err != nil {
+						t.Error(err)
+					}
+				})
+				var recs []ImageRecord
+				for _, n := range []string{"node", "controller", "relay", "rtpengine"} {
+					recs = append(recs, ImageRecord{Image: n, ImageID: "id"})
+				}
+				p.Cluster(t, filepath.Join(t.TempDir(), "cluster"), recs, 1, values...)
+				b, err := os.ReadFile(filepath.Join(filepath.Dir(helm), "args"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(string(b), "--set relay.startDeadlineSeconds=0"); got != (values != nil) {
+					t.Errorf("helm %s, want --set relay.startDeadlineSeconds=0 %v", strings.TrimSpace(string(b)), values != nil)
+				}
+				for _, want := range []string{"--set node.metricsPort=29400", "--set controller.metricsPort=9400"} {
+					if !strings.Contains(string(b), want) {
+						t.Errorf("helm %s, want %s", strings.TrimSpace(string(b)), want)
+					}
+				}
+			})
 		}
 	}
 }
