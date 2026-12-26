@@ -180,6 +180,8 @@ g2_up() {
   local count=${g2_blocks:-2} media_ports=${g2_media_ports:-} extra=() u at=() first=$worker second=$worker2
   local kamailio_node=${g2_kamailio_node:-$name-control-plane}
   tagged=() relays=() placing=()
+  [[ " $name-control-plane $worker $worker2 " == *" $kamailio_node "* ]] ||
+    fail "g2_kamailio_node $kamailio_node is not one of $name-control-plane, $worker and $worker2"
   cluster_up "$count"
 
   step "the Kamailio images"
