@@ -146,6 +146,14 @@ func QuitUA(ctx context.Context, rt *containers.Runtime, name string) (int, erro
 	return code, cut(ctx, err)
 }
 
+// AnswerUA has pjsua in container name answer the call that rings with 200.
+func AnswerUA(ctx context.Context, rt *containers.Runtime, name string) error {
+	if err := rt.Exec(ctx, name, "sh", "-c", `printf 'a\n200\n' > /run/pjsua/stdin`); err != nil {
+		return fmt.Errorf("%s: cannot answer: %w", name, err)
+	}
+	return nil
+}
+
 // WaitUAExit waits, within quitWait, for UA container name to exit without
 // a q and returns its exit code.
 func WaitUAExit(ctx context.Context, rt *containers.Runtime, name string) (int, error) {

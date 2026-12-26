@@ -1,0 +1,225 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"path/filepath"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// On the G2 path the second call of M20's stop-relay is placed again, up to
+// redials times and until redialFor after the first, until Kamailio picks
+// another relay for it than for the first. Both calls are redialExtra
+// longer, which leaves 10 s for the last try's answer.
+const (
+	redials     = 8
+	redialFor   = 50 * time.Second
+	redialExtra = 60 * time.Second
+)
+
+// secondCallFile is where such a run keeps its secondCall.
+const secondCallFile = "lab/second-call.json"
+
+// pick is a call, the relay Kamailio picked for it and when its INVITE was
+// captured.
+type pick struct {
+	CallID string    `json:"callId"`
+	Relay  string    `json:"relay"`
+	At     time.Time `json:"at"`
+}
+
+// secondCall is the pick of a run's first call and those of each try of
+// its second, the last of which is the call once its caller got a 2xx,
+// with To tag ToTag.
+type secondCall struct {
+	First pick   `json:"first"`
+	Tries []pick `json:"tries"`
+	ToTag string `json:"toTag,omitempty"`
+}
+
+func (s secondCall) write(dir string) error {
+	return lab.WriteRecord(filepath.Join(dir, secondCallFile), s)
+}
+
+// failed is why s's last try, without a relay of its own, is the last that
+// a run places, or nil.
+func (s secondCall) failed() error {
+	n := len(s.Tries)
+	p := s.Tries[n-1]
+	switch after := p.At.Sub(s.First.At); {
+	case after > redialFor:
+		return fmt.Errorf("the second call's try %d came %v after the first call, over %v", n, after, redialFor)
+	case p.Relay == s.First.Relay && n >= redials:
+		return fmt.Errorf("the relay was %s for the first call and for each of %d tries of the second", p.Relay, n)
+	}
+	return nil
+}
+
+// placeApart places the second call of the run in dir with place until its
+// relay is not first's, and gives up each other try n with drop. It keeps
+// each try in secondCallFile as it is placed, and returns them.
+func placeApart(dir string, first pick, place func(last string) (pick, error), drop func(n int) error) (secondCall, error) {
+	s := secondCall{First: first}
+	last := ""
+	for n := 1; ; n++ {
+		p, err := place(last)
+		if err != nil {
+			return s, err
+		}
+		s.Tries = append(s.Tries, p)
+		if err := errors.Join(s.write(dir), s.failed()); err != nil || p.Relay != first.Relay {
+			return s, err
+		}
+		if err := drop(n); err != nil {
+			return s, fmt.Errorf("give up try %d of the second call: %w", n, err)
+		}
+		last = p.CallID
+	}
+}
+
+// startApart starts uas, the callees and callers of two calls as uaRuns
+// orders them, with start, the second call as placeApart does. The second
+// callee only rings, so a try has a pick but no media, and one given up
+// ends at once: Kamailio would go on sending the INVITE of a canceled call
+// to a callee that sent no response. The last try is then answered.
+func (o labOps) startApart(ctx context.Context, rc RunContext, calls []g0a.Call, uas []uaRun, pcap string, start func(uaRun) error) error {
+	t := o.d.Topology
+	callee1, callee2, caller1, caller2 := uas[0], uas[1], uas[2], uas[3]
+	if err := errors.Join(start(callee1), start(caller1)); err != nil {
+		return err
+	}
+	first, err := o.waitPick(ctx, pcap, t, calls[0], "")
+	if err != nil {
+		return err
+	}
+	s, err := placeApart(rc.Dir, first, func(last string) (pick, error) {
+		if err := errors.Join(start(callee2), start(caller2)); err != nil {
+			return pick{}, err
+		}
+		return o.waitPick(ctx, pcap, t, calls[1], last)
+	}, func(n int) error {
+		// The caller first: its hang-up ends the call at the callee too.
+		return errors.Join(o.dropUA(ctx, rc, caller2, n), o.dropUA(ctx, rc, callee2, n))
+	})
+	if err != nil {
+		return err
+	}
+	vm, err := o.d.Lab.HostOf(callee2.name)
+	if err != nil {
+		return err
+	}
+	if err := g0a.AnswerUA(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), callee2.spec.Name); err != nil {
+		return err
+	}
+	if s.ToTag, err = o.waitAnswer(ctx, pcap, t, calls[1], s.Tries[len(s.Tries)-1].CallID); err != nil {
+		return err
+	}
+	return s.write(rc.Dir)
+}
+
+// waitPick waits up to 10 s for Kamailio's pick for call c, whose Call-ID
+// is not last, in pcap.
+func (o labOps) waitPick(ctx context.Context, pcap string, t topology.Topology, c g0a.Call, last string) (p pick, err error) {
+	err = o.pollCapture(ctx, pcap, func(udps []capture.UDP) error {
+		r, offer, err := g0a.ChosenRelay(udps, t, c)
+		if err != nil {
+			return err
+		}
+		if offer["call-id"] == last {
+			return errors.New("it placed no other call")
+		}
+		at, _, _, _ := g0a.CallTimes(udps, t, c)
+		p = pick{offer["call-id"], r.Name, at}
+		return nil
+	})
+	if err != nil {
+		return p, fmt.Errorf("no pick for %s's call: %w", c.Caller, err)
+	}
+	return p, nil
+}
+
+// waitAnswer waits up to 10 s for the 2xx to call id of c's caller in pcap
+// and returns its To tag.
+func (o labOps) waitAnswer(ctx context.Context, pcap string, t topology.Topology, c g0a.Call, id string) (tag string, err error) {
+	err = o.pollCapture(ctx, pcap, func(udps []capture.UDP) error {
+		invites, err := g0a.CallerInvites(udps, t, c)
+		if err != nil {
+			return err
+		}
+		for _, inv := range invites {
+			if m, ok := g0a.FinalResponse(udps, inv); ok && inv.Message().CallID == id && m.Status/100 == 2 {
+				tag = m.ToTag
+				return nil
+			}
+		}
+		return errors.New("no 2xx in the capture")
+	})
+	if err != nil {
+		return "", fmt.Errorf("%s's call %s was not answered: %w", c.Caller, id, err)
+	}
+	return tag, nil
+}
+
+// pollCapture reads pcap for up to 10 s, until done returns nil.
+func (o labOps) pollCapture(ctx context.Context, pcap string, done func([]capture.UDP) error) error {
+	var err error
+	for range 50 {
+		var udps []capture.UDP
+		if udps, _, err = capture.ReadUDP(pcap); err == nil {
+			err = done(udps)
+		}
+		if err == nil {
+			return nil
+		}
+		if err := o.d.Sleep(ctx, 200*time.Millisecond); err != nil {
+			return err
+		}
+	}
+	return err
+}
+
+// dropUA stops ua, which hangs up its try n, removes its container and
+// gives the next try an empty out directory; that of n stays beside it.
+func (o labOps) dropUA(ctx context.Context, rc RunContext, ua uaRun, n int) error {
+	vm, err := o.d.Lab.HostOf(ua.name)
+	if err != nil {
+		return err
+	}
+	rt := RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt)
+	code, err := ua.stop(ctx, rt, ua.spec.Name)
+	if err == nil && code != ua.exit {
+		err = fmt.Errorf("%s exited %d, want %d", ua.name, code, ua.exit)
+	}
+	if err == nil {
+		err = rt.Remove(ctx, ua.spec.Name)
+	}
+	if err != nil {
+		return err
+	}
+	out := path.Join(RunsDir, rc.RunID, ua.name, "out")
+	_, err = o.d.vm(ctx, vm.Name, "sh", "-c", `mv -- "$1" "$1-$2" && install -d -m 0777 -- "$1"`, "sh", out, fmt.Sprint(n))
+	return err
+}
