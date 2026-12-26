@@ -17,9 +17,9 @@ limitations under the License.
 // Command judge judges a G3 check that a script of test/e2e/g3, or for
 // D08 hack/demo/handover.sh, ran on kind, from the files in its directory.
 // It also judges a run of the G3 runner again; see g3.Rejudge. It writes
-// the observations and the verdict to verdict.json there, and exits 1
-// unless the run is PASS. It judges a directory that has a verdict.json
-// only with -overwrite.
+// the observations and the verdict to verdict.json there, and exits 1 for a
+// verdict other than PASS and 2 when it did not judge the run. It judges a
+// directory that has a verdict.json only with -overwrite.
 //
 // Usage: judge [-overwrite] CASE DIR
 package main
@@ -40,11 +40,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("judge", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	overwrite := fs.Bool("overwrite", false, "replace DIR's verdict.json")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 2 || g3.Judges[fs.Arg(0)] == nil {
+	if err := fs.Parse(args); err != nil || fs.NArg() != 2 {
 		_, _ = fmt.Fprintln(stderr, "usage: judge [-overwrite] CASE DIR")
 		return 2
 	}
 	caseID, dir := fs.Arg(0), fs.Arg(1)
+	if g3.Judges[caseID] == nil {
+		_, _ = fmt.Fprintf(stderr, "%s was not judged: no judge for case %q\n", dir, caseID)
+		return 2
+	}
 	verdict := filepath.Join(dir, "verdict.json")
 	if _, err := os.Lstat(verdict); err == nil && !*overwrite {
 		_, _ = fmt.Fprintf(stderr, "judge: %s exists; judge a copy of the directory without it, or replace it with -overwrite\n", verdict)
