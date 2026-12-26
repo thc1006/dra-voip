@@ -44,7 +44,7 @@ const afterReplay = 5 * time.Second
 // no BYE before row 20, nor from the replay row on another SIP request but
 // an ACK, so its SDP stands too. Over the whole run C has one RelayEpoch
 // epoch and one container of its relay. A capture with holes voids, and so
-// does a watch that stopped early. So does cut, why rs are not all.
+// does a watch that stopped early. So does cut, why rs may not be all.
 func callUnaffected(dir string, h Handover, call string, rs []replay, cut []string) g1.Observation {
 	fails, voids := sameRelay(dir, h.New)
 	f, v, err := replayWindow(dir, call, rs)
