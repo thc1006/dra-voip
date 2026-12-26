@@ -118,6 +118,55 @@ func HasBYE(log []byte, ref time.Time, callID string) bool {
 	return slices.ContainsFunc(ms, func(m message) bool { return m.IsRequest && m.Method == "BYE" && m.CallID == callID })
 }
 
+// hostsApart is far more than the clocks of two hosts of a run are apart and
+// far less than a UA waits before it hangs up.
+const hostsApart = time.Second
+
+// Dropped returns an error when a UA's pjsua log shows a BYE of the
+// caller's call that neither UA had sent. Both logs were written around
+// ref, maybe by the clocks of two hosts, so the UAs' times are compared with
+// a margin of hostsApart. The other UA's log must go on past that BYE, or it
+// does not show whether that UA sent it.
+func Dropped(caller, callee []byte, ref time.Time) error {
+	er, rerr := messages(bytes.NewReader(caller), ref)
+	ee, eerr := messages(bytes.NewReader(callee), ref)
+	invite, err := first(er, "caller sent no INVITE", func(m message) bool { return m.sent && m.IsRequest && m.Method == "INVITE" })
+	if errors.Join(rerr, eerr, err) != nil {
+		return nil
+	}
+	bye := func(ms []message, sent bool) (time.Time, bool) {
+		m, err := first(ms, "none", func(m message) bool {
+			return m.sent == sent && m.IsRequest && m.Method == "BYE" && m.CallID == invite.CallID
+		})
+		return m.at, err == nil
+	}
+	for _, p := range []struct {
+		ua          string
+		own, others []message
+		other       []byte
+	}{{"caller", er, ee, callee}, {"callee", ee, er, caller}} {
+		at, got := bye(p.own, false)
+		if !got || !ends(p.other, ref).After(at.Add(hostsApart)) {
+			continue
+		}
+		ownAt, own := bye(p.own, true)
+		otherAt, other := bye(p.others, true)
+		if (!own || ownAt.After(at)) && (!other || otherAt.After(at.Add(hostsApart))) {
+			return fmt.Errorf("the %s got a BYE at %s that neither UA had sent", p.ua, at.UTC().Format("15:04:05.000"))
+		}
+	}
+	return nil
+}
+
+// ends returns the time of the last line of a pjsua log, or a zero time.
+func ends(log []byte, ref time.Time) time.Time {
+	lines, err := pjlog.Parse(bytes.NewReader(log), ref)
+	if err != nil || len(lines) == 0 {
+		return time.Time{}
+	}
+	return lines[len(lines)-1].At
+}
+
 // Refused returns an error when the pjsua log of a call's caller or
 // callee shows a final response of 300 or more to an INVITE. A log that
 // does not parse shows none.

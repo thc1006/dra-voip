@@ -95,6 +95,42 @@ func TestSentAt(t *testing.T) {
 	}
 }
 
+func TestDropped(t *testing.T) {
+	bye := func(sec int, dir, callID string) string {
+		return sipAt(fmt.Sprintf("12:00:%d", sec), logged(dir, "BYE sip:ua-a@10.89.0.221 SIP/2.0", callID, "3 BYE", "", 0))
+	}
+	line := fmt.Sprintf("12:00:50.000 %22s  call ended\n", "pjsua_core.c")
+	const callerGot, calleeGot = "the caller got a BYE at 12:00:30.000 that neither UA had sent", "the callee got a BYE at 12:00:30.000 that neither UA had sent"
+	for _, tc := range []struct{ name, caller, callee, want string }{
+		{"both got one", bye(30, "RX", "c1") + line, bye(30, "RX", "c1") + line, callerGot},
+		{"the caller got one", bye(30, "RX", "c1") + line, line, callerGot},
+		{"the callee got one", line, bye(30, "RX", "c1") + line, calleeGot},
+		{"the caller got one and sent one later", bye(30, "RX", "c1") + bye(40, "TX", "c1") + line, line, callerGot},
+		{"the callee got one and the caller sent one later", bye(40, "TX", "c1") + line, bye(30, "RX", "c1") + line, calleeGot},
+		{"the caller sent it, by a later clock", bye(31, "TX", "c1") + line, bye(30, "RX", "c1") + line, ""},
+		{"the callee sent it, by a later clock", bye(30, "RX", "c1") + line, bye(31, "TX", "c1") + line, ""},
+		{"the callee's log ends within the margin", bye(49, "RX", "c1") + line, line, ""},
+		{"the caller sent it", bye(30, "TX", "c1") + line, bye(30, "RX", "c1") + line, ""},
+		{"the callee sent it", bye(30, "RX", "c1") + line, bye(30, "TX", "c1") + line, ""},
+		{"the caller sent one and got one", bye(30, "TX", "c1") + bye(31, "RX", "c1") + line, line, ""},
+		{"the callee sent one of another call", bye(30, "RX", "c1") + line, bye(30, "TX", "c0") + line, callerGot},
+		{"a BYE of another call", bye(30, "RX", "c0") + line, line, ""},
+		{"the callee's log ends before it", bye(30, "RX", "c1") + line, "", ""},
+		{"the caller's log ends before it", "", bye(30, "RX", "c1") + line, ""},
+		{"no BYE", line, line, ""},
+	} {
+		caller := logged("TX", "INVITE sip:ua-b@10.89.0.222 SIP/2.0", "c1", "2 INVITE", "10.89.0.221", 4000) + tc.caller
+		callee := logged("RX", "INVITE sip:ua-b@10.89.0.222 SIP/2.0", "c1", "2 INVITE", "10.89.0.3", 1100) + tc.callee
+		err := Dropped([]byte(caller), []byte(callee), time.Date(2026, 12, 17, 23, 0, 0, 0, time.UTC))
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || err.Error() != tc.want) {
+			t.Errorf("%s: Dropped() = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+	if err := Dropped(nil, nil, time.Now()); err != nil {
+		t.Errorf("Dropped() of no logs = %v", err)
+	}
+}
+
 func TestRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, log, want string
