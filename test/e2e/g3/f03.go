@@ -87,10 +87,25 @@ func F03Precondition(d Deleted) g1.Observation {
 // relayHas are the states in which a relay has the block.
 var relayHas = []string{"Prepared", "Starting", "Serving", "Draining"}
 
+// killAfter is how long after dra-voip-node records a block Quarantined
+// its relay may still run: the record can come before the kill.
+const killAfter = time.Second
+
+// leaving is when a block left the states in which a relay has it, and
+// from when its relay must have ended.
+type leaving struct{ at, ended time.Time }
+
+// leaves returns the leaving of a move to state to at at.
+func leaves(to string, at time.Time) leaving {
+	if to == "Quarantined" {
+		return leaving{at, at.Add(killAfter)}
+	}
+	return leaving{at, at}
+}
+
 // stateBefore returns the state that dra-voip-node last moved block to
-// before t, or "" when its record has none, and each time from which the
-// record has the block out of the states in which a relay has it.
-func (c Cut) stateBefore(block string, t time.Time) (state string, left []time.Time) {
+// before t, or "" when its record has none, and each leaving of the block.
+func (c Cut) stateBefore(block string, t time.Time) (state string, left []leaving) {
 	out := false
 	for _, e := range c.Record {
 		var x struct{ Block, From, To string }
@@ -100,7 +115,7 @@ func (c Cut) stateBefore(block string, t time.Time) (state string, left []time.T
 		}
 		state = x.To
 		if !out && (!slices.Contains(relayHas, x.From) || !slices.Contains(relayHas, state)) {
-			left = append(left, at)
+			left = append(left, leaves(state, at))
 		}
 		out = !slices.Contains(relayHas, state)
 	}
@@ -205,6 +220,18 @@ func (c Cut) endFrom(last time.Time) (from time.Time, twice bool) {
 	return from, twice
 }
 
+// prepared returns when dra-voip-node last granted relay-a's claim, or a
+// zero time when its record has no grant.
+func (c Cut) prepared() (at time.Time) {
+	for _, e := range c.Record {
+		var p prepareResult
+		if e.Kind == "prepare-result" && json.Unmarshal(e.Data, &p) == nil && p.Claim == string(c.Claim.UID) && p.CDIID != "" {
+			at = time.Unix(0, e.Realtime).UTC()
+		}
+	}
+	return at
+}
+
 // OwnerNotStopped judges f03-owner-not-stopped: from the delete until
 // relay-a ended, its block stays Starting, Serving or Draining, moved to
 // Draining only from Serving, which only a drain report does, stays
@@ -213,13 +240,15 @@ func (c Cut) endFrom(last time.Time) (from time.Time, twice bool) {
 // after the heartbeat last listed relay-a, and is Available only after
 // Cleaning and Cooling. A block that left Prepared and these states before
 // the delete fails the observation if the same voip-relay is in a heartbeat
-// before that and in one from then on, also when a relay had the block
-// again by the delete, and is void if none had. Without a move of the block
-// before the delete it is void too, and only what the record or the slices
-// show while relay-a ran, or a block Available without Cooling, fails it.
-// The same holds for what comes after events that the record lacks, from
-// relay-a's first heartbeat on. An end that is not on record by endBy
-// after endFrom fails it too, or voids it for what unended says.
+// before that and in one from then on, or for Quarantined from killAfter
+// later, also when a relay had the block again by the delete. It is void if
+// none had, or if relay-a's claim was not prepared after the block left.
+// Without a move of the block before the delete it is void too, and only
+// what the record or the slices show while relay-a ran, or a block
+// Available without Cooling, fails it. The same holds for what comes after
+// events that the record lacks, from relay-a's first heartbeat on. An end
+// that is not on record by endBy after endFrom fails it too, or voids it
+// for what unended says.
 func OwnerNotStopped(d Deleted) g1.Observation {
 	del := d.deleteAt()
 	if del.IsZero() {
@@ -244,9 +273,12 @@ func OwnerNotStopped(d Deleted) g1.Observation {
 	if s == "" {
 		voids = append(voids, fmt.Sprintf("the record has no move of %s before the delete", dev))
 	}
-	for _, at := range left {
-		if ran, after := d.alive(at); after {
-			fails = append(fails, fmt.Sprintf("%s left relay-a at %s, before the delete, while relay-a ran until %s", dev, at, ran))
+	prepared := d.prepared()
+	for _, l := range left {
+		if ran, after := d.alive(l.ended); after {
+			fails = append(fails, fmt.Sprintf("%s left relay-a at %s, before the delete, while relay-a ran until %s", dev, l.at, ran))
+		} else if prepared.IsZero() || l.at.After(prepared) {
+			voids = append(voids, fmt.Sprintf("%s left relay-a at %s, before the delete", dev, l.at))
 		}
 	}
 	if s != "" && !slices.Contains(relayHas, s) {
@@ -282,7 +314,7 @@ func OwnerNotStopped(d Deleted) g1.Observation {
 			fails = append(fails, fmt.Sprintf("%s went from %s to Draining without a drain report in event %d", dev, x.From, e.Seq))
 		default:
 			end, cleaned = at, x.To == "Cleaning"
-			if !at.After(last) {
+			if !leaves(x.To, at).ended.After(last) {
 				fails = append(fails, fmt.Sprintf("%s went to %s at %s, while relay-a ran until %s", dev, x.To, at, last))
 			}
 			switch why := d.endReason(dev, x.To); {
