@@ -71,7 +71,8 @@ type Run struct {
 	Epochs      []v1alpha1.RelayEpoch
 	Quarantines []v1alpha1.BlockQuarantine
 	// Params and Batch are the approved oracle's. Clock is how far the
-	// UAs' clocks may be apart.
+	// UAs' clocks may be apart. If Unread has one of clockRecords, it may
+	// be too much to compare them, or anyClock.
 	Params oracle.Params
 	Batch  oracle.Batch
 	Clock  time.Duration

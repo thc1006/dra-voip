@@ -353,6 +353,8 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 	media, mediaVoids, mediaNotes := r.callMedia(c, t0, m13Length)
 	sip, lacksA, lacksB := m13SIP(r.answers(c.ID, cs), r.B.SIP, t0, cs, r.Clock)
 	sip, sipVoids := r.logged(sip, lacksA, lacksB)
+	early, unclocked := r.ownBYE(m13Length)
+	sip, sipVoids = append(sip, early...), append(sipVoids, unclocked...)
 	for _, why := range []string{c.Refused, c.Early} {
 		if why != "" {
 			sip = append(sip, why)
