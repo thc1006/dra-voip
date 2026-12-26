@@ -37,7 +37,14 @@ func TestJudgeStopped(t *testing.T) {
 		unscheduled = `{"items": [{"metadata": {"name": "relay-3", "creationTimestamp": "2026-12-25T10:00:00Z"},
 			"status": {"conditions": [{"type": "PodScheduled", "status": "False", "message": "cannot allocate all claims"}]}}]}`
 		relay3 = `{"at": "2026-12-25T10:05:01Z", "why": "relay-3 did not come up", "relay": "relay-3"}`
+		// relay-3's Pod became Ready, and the driver waited for its set.
+		up = `{"items": [{"metadata": {"name": "relay-3", "creationTimestamp": "2026-12-25T10:00:00Z"},
+			"status": {"conditions": [{"type": "Ready", "status": "True", "lastTransitionTime": "2026-12-25T10:00:30Z"}]}}]}`
+		late = `{"at": "2026-12-25T10:10:40Z", "why": "relay-3 did not come up", "relay": "relay-3", "claim": "c3"}`
 	)
+	sets := func(claim string, candidate bool, applied int, readBack string) string {
+		return fmt.Sprintf(`{"items": [{"spec": {"claimUID": %q, "candidate": %t, "revision": 4}, "status": {"revision": %d, "readBack": %q}}]}`, claim, candidate, applied, readBack)
+	}
 	for _, tc := range []struct {
 		name   string
 		files  map[string]string // over a healthy Node, relay-3 without a Pod
@@ -71,13 +78,38 @@ func TestJudgeStopped(t *testing.T) {
 		{"the Pods not read", map[string]string{"stopped.json": relay3, "pods.json": ""}, Invalid, "m04-stopped: relay-3 did not come up: pods.json: "},
 		{"another stop while relay-3's container starts", map[string]string{"stopped.json": `{"at": "2026-12-25T10:05:01Z", "why": "stopped after: relay-3"}`, "pods.json": creates}, Invalid,
 			"m04-stopped: stopped after: relay-3"},
+		{"relay-3 no candidate", map[string]string{"stopped.json": late, "pods.json": up, "setauthorities.json": sets("c3", false, 4, "Matched")}, Fail,
+			`m04-stopped: relay-3 did not come up: its SetAuthority has candidate false, revision 4 of 4 applied and readBack "Matched"`},
+		{"relay-3 no candidate and the RelayEpochs not read", map[string]string{"stopped.json": late, "pods.json": up, "setauthorities.json": sets("c3", false, 4, "Matched"), "relayepochs.json": ""}, Fail,
+			`m04-stopped: relay-3 did not come up: its SetAuthority has candidate false, `},
+		{"relay-3 without a SetAuthority and the RelayEpochs not read", map[string]string{"stopped.json": late, "pods.json": up, "setauthorities.json": `{"items": []}`, "relayepochs.json": ""}, Invalid,
+			"m04-stopped: relay-3 did not come up: relayepochs.json: "},
+		{"relay-3's candidate set not applied", map[string]string{"stopped.json": late, "pods.json": up, "setauthorities.json": sets("c3", true, 3, "Matched")}, Fail,
+			`m04-stopped: relay-3 did not come up: its SetAuthority has candidate true, revision 3 of 4 applied and readBack "Matched"`},
+		{"relay-3's candidate set not matched", map[string]string{"stopped.json": late, "pods.json": up, "setauthorities.json": sets("c3", true, 4, "Unknown")}, Fail,
+			`m04-stopped: relay-3 did not come up: its SetAuthority has candidate true, revision 4 of 4 applied and readBack "Unknown"`},
+		{"relay-3 without a SetAuthority", map[string]string{"stopped.json": late, "pods.json": up, "setauthorities.json": sets("c1", true, 4, "Matched")}, Fail,
+			"m04-stopped: relay-3 did not come up: it has a RelayEpoch, but no SetAuthority has its claim"},
+		{"relay-3 without a SetAuthority or RelayEpoch", map[string]string{"stopped.json": late, "pods.json": up, "setauthorities.json": `{"items": []}`, "relayepochs.json": `{"items": [{"spec": {"claimUID": "c1"}}]}`}, Invalid,
+			"m04-stopped: relay-3 did not come up: no RelayEpoch and no SetAuthority has its claim"},
+		{"relay-3's claim not read", map[string]string{"stopped.json": strings.Replace(late, `"c3"`, `""`, 1), "pods.json": up, "setauthorities.json": sets("c3", false, 4, "Matched")}, Invalid,
+			"m04-stopped: relay-3 did not come up: stopped.json lacks its claim"},
+		{"relay-3 a candidate after the wait", map[string]string{"stopped.json": late, "pods.json": up, "setauthorities.json": sets("c3", true, 4, "Matched")}, Invalid,
+			"m04-stopped: relay-3 did not come up: its set became a candidate after the wait"},
+		{"relay-3 not Ready in between", map[string]string{"stopped.json": late, "pods.json": strings.Replace(up, "10:00:30", "10:05:00", 1), "setauthorities.json": sets("c3", false, 4, "Matched")}, Invalid,
+			"m04-stopped: relay-3 did not come up: its Pod was Ready for 5m40s only"},
+		{"the SetAuthorities not read", map[string]string{"stopped.json": late, "pods.json": up, "setauthorities.json": ""}, Invalid,
+			"m04-stopped: relay-3 did not come up: setauthorities.json: "},
 		{"no Node read", map[string]string{"stopped.json": relay3, "pods.json": creates, "nodes.json": `{"items": []}`}, Invalid,
 			"m04-stopped: relay-3 did not come up: nodes.json has no Node"},
 		{"stopped.json cut short", map[string]string{"stopped.json": "{"}, Invalid, "m04-stopped: stopped.json: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			write(t, dir, map[string]string{"nodes.json": nodes, "relays.json": relays, "pods.json": ready})
+			if err := os.Mkdir(filepath.Join(dir, "before"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(t, dir, map[string]string{"nodes.json": nodes, "relays.json": relays, "pods.json": ready, "relayepochs.json": `{"items": [{"spec": {"claimUID": "c3"}}]}`})
 			write(t, dir, tc.files)
 			result, reasons := Judge(dir)
 			if result != tc.result || len(reasons) != 1 || !strings.HasPrefix(reasons[0], tc.reason) {

@@ -31,15 +31,20 @@ import (
 )
 
 // Stop is m04lab.sh's stopped.json: when and why it stopped early, and the
-// relay or the block that did not come up, if that was why.
+// relay, with its claim's UID once its Pod was Ready, or the block that did
+// not come up, if that was why.
 type Stop struct {
-	At                time.Time
-	Why, Relay, Block string
-	err               error // why stopped.json could not be read
+	At                       time.Time
+	Why, Relay, Claim, Block string
+	err                      error // why stopped.json could not be read
 }
 
-// podWait is under the 300 s that m04lab.sh gives a relay's Pod.
-const podWait = 4 * time.Minute
+// podWait and candidateWait are under the 300 s that m04lab.sh gives a
+// relay's Pod and the 600 s it then gives its set to be a candidate.
+const (
+	podWait       = 4 * time.Minute
+	candidateWait = 9 * time.Minute
+)
 
 // readStop returns dir's stopped.json, or nil without one.
 func readStop(dir string) *Stop {
@@ -61,7 +66,8 @@ func (s *Stop) at() time.Time {
 
 // judge returns why the stop fails the run in dir: s.Relay got no Pod in a
 // minute, had one aborted by voip-controller or not Ready podWait after its
-// creation, or s.Block did not become Available. Any other stop is void, as
+// creation, or its set was no candidate candidateWait after its Pod became
+// Ready, or s.Block did not become Available. Any other stop is void, as
 // is one with a Node that was not Ready or is under pressure, an image not
 // pulled or a file it cannot read.
 func (s Stop) judge(dir string) error {
@@ -169,10 +175,13 @@ func (s Stop) relayFailure(dir string, r v1alpha1.Relay) (string, error) {
 		return "", nil
 	}
 	p := pods.Items[i]
+	for _, c := range p.Status.Conditions {
+		if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+			return s.candidateFailure(dir, c.LastTransitionTime.Time)
+		}
+	}
 	age := s.At.Sub(p.CreationTimestamp.Time)
-	if age < podWait || slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
-		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-	}) {
+	if age < podWait {
 		return "", nil
 	}
 	why := fmt.Sprintf("its Pod is not Ready %v after its creation", age)
@@ -190,4 +199,36 @@ func (s Stop) relayFailure(dir string, r v1alpha1.Relay) (string, error) {
 		}
 	}
 	return why, nil
+}
+
+// candidateFailure returns why the set of s.Relay, whose Pod is Ready since
+// ready, is no candidate, by the SetAuthorities read after the stop.
+func (s Stop) candidateFailure(dir string, ready time.Time) (string, error) {
+	if s.Claim == "" {
+		return "", errors.New("stopped.json lacks its claim")
+	}
+	if up := s.At.Sub(ready); up < candidateWait {
+		return "", fmt.Errorf("its Pod was Ready for %v only", up)
+	}
+	var sets v1alpha1.SetAuthorityList
+	if err := g2.ReadJSON(dir, "setauthorities.json", &sets); err != nil {
+		return "", err
+	}
+	i := slices.IndexFunc(sets.Items, func(a v1alpha1.SetAuthority) bool { return a.Spec.ClaimUID == s.Claim })
+	if i < 0 {
+		var epochs v1alpha1.RelayEpochList
+		if err := g2.ReadJSON(dir, "relayepochs.json", &epochs); err != nil {
+			return "", err
+		}
+		if !slices.ContainsFunc(epochs.Items, func(e v1alpha1.RelayEpoch) bool { return e.Spec.ClaimUID == s.Claim }) {
+			return "", errors.New("no RelayEpoch and no SetAuthority has its claim")
+		}
+		return "it has a RelayEpoch, but no SetAuthority has its claim", nil
+	}
+	a := sets.Items[i]
+	// As candidate in hack/lab/lib.sh.
+	if a.Spec.Candidate && a.Status.Revision >= a.Spec.Revision && a.Status.ReadBack == "Matched" {
+		return "", errors.New("its set became a candidate after the wait")
+	}
+	return fmt.Sprintf("its SetAuthority has candidate %t, revision %d of %d applied and readBack %q", a.Spec.Candidate, a.Status.Revision, a.Spec.Revision, a.Status.ReadBack), nil
 }
