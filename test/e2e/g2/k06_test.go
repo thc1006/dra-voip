@@ -563,6 +563,8 @@ func TestSecondStartCut(t *testing.T) {
 		}, kubelet, "FAIL"},
 		{"bad sample line", asPlanned, add(samples, "1766000000000000001\t60\n"), "INVALID"},
 		{"new rtpengine, bad sample line", asPlanned, add(samples, "201000000000\t60\t310\trtpengine\n1766000000000000001\t60\n"), "FAIL"},
+		{"bad sample line, then a good pass", asPlanned, add(samples, "1766000000000000001\t60\n# at 1766000000000000002 rc 0\n"), "INVALID"},
+		{"bad sample line, then a new rtpengine", asPlanned, add(samples, "1766000000000000001\t60\n1766000000000000002\t60\t310\trtpengine\n"), "FAIL"},
 		{"record ends early, no list of BlockQuarantines", func(_ *Setup, s *SecondStart) { s.Record = s.Record[:2] },
 			func(f map[string]any) { delete(f, quarantinesFile) }, "INVALID"},
 		{"never quarantined, no list of BlockQuarantines", func(_ *Setup, s *SecondStart) {
