@@ -36,11 +36,11 @@ var ErrForkMissing = errors.New("not in the capture")
 
 // ForkBranch checks the branch of call c that Kamailio forked to UA ring,
 // which only rang. In udps, a capture of Kamailio's SIP and NG, ring got
-// the caller's INVITE and a CANCEL and sent 180 and 487 but no 2xx, and
-// the relay deleted the branch's side: a delete names the via-branch of
-// the offer the answer does not name, and the relay replied ok. In
-// ringTap, a capture at ring, no datagram but SIP went to or from it: one
-// that did fails its check even when udps lacks the call.
+// the caller's INVITE and a CANCEL and sent 180 and 487 as its one final
+// answer, and the relay deleted the branch's side: a delete names the
+// via-branch of the offer the answer does not name, and the relay replied
+// ok. In ringTap, a capture at ring, no datagram but SIP went to or from
+// it: one that did fails its check even when udps lacks the call.
 func ForkBranch(udps, ringTap []capture.UDP, t topology.Topology, c Call, ring string) []Check {
 	checks := []Check{{Name: "fork sip canceled"}, {Name: "fork ng deleted"}, {Name: "fork no media"}}
 	caller, _, err := c.check(t)
@@ -83,8 +83,10 @@ func ForkBranch(udps, ringTap []capture.UDP, t topology.Topology, c Call, ring s
 }
 
 // canceled checks the branch to ring of the INVITE transaction cseq: Kamailio
-// sent it the INVITE and a CANCEL, and it sent 180 and 487, no 2xx.
+// sent it the INVITE and a CANCEL, and it sent 180 and 487. As an INVITE has
+// one final answer, another one shows that no 487 was sent.
 func canceled(call []SIPPacket, cseq uint32, kam, ring netip.AddrPort) error {
+	other := 0 // a final answer other than 487
 	seen := map[string]bool{}
 	for _, p := range call {
 		m := p.m
@@ -94,11 +96,13 @@ func canceled(call []SIPPacket, cseq uint32, kam, ring netip.AddrPort) error {
 			seen[m.Method] = true
 		case !m.IsRequest && m.CSeqMethod == "INVITE" && p.on(ring, kam):
 			seen[strconv.Itoa(m.Status)] = true
-			seen["2xx"] = seen["2xx"] || m.Status/100 == 2
+			if m.Status >= 200 && m.Status != 487 {
+				other = m.Status
+			}
 		}
 	}
-	if seen["2xx"] {
-		return fmt.Errorf("%s answered the INVITE", ring)
+	if other != 0 {
+		return fmt.Errorf("%s answered the INVITE with %d", ring, other)
 	}
 	for _, k := range []string{"INVITE", "180", "CANCEL", "487"} {
 		if !seen[k] {
