@@ -46,7 +46,7 @@ func TestLead(t *testing.T) {
 		before    func(*v1alpha1.ControlTerm)
 		onGet     func(int, *v1alpha1.ControlTerm) error
 		lose      bool // the Lease's renewals fail once this process leads
-		loseEarly bool // they fail from the raise on, before the ACK
+		loseEarly bool // they fail from the first read of the ControlTerm on, before the ACK
 		timeout   time.Duration
 		err       string
 		led       []int64
@@ -63,6 +63,10 @@ func TestLead(t *testing.T) {
 		// The ACK comes only after the Lease is lost, and no work runs.
 		{name: "Lease lost before the ACK", onGet: ackAt(20), loseEarly: true, timeout: time.Minute,
 			err: "lost the Lease dra-voip-system/voip-controller", writes: 1},
+		{name: "no ControlTerm yet", onGet: createdAt(3), timeout: time.Minute, err: "done", led: []int64{5}, writes: 1},
+		// Created only after the Lease is lost: the next leader raises the term.
+		{name: "Lease lost before the ControlTerm", onGet: createdAt(20), loseEarly: true, timeout: time.Minute,
+			err: "lost the Lease dra-voip-system/voip-controller"},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), c.timeout)

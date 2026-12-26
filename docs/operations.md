@@ -32,7 +32,7 @@ roles:
 
 | Section | Needs |
 |---|---|
-| What to look at | list `resourceslices`; get `pods` and `pods/log` in `dra-voip-system`; only to read `auth_ready`, get `deployments` and create `pods/exec` in Kamailio's namespace; for the `Opened` Event, list `events` there |
+| What to look at | list `resourceslices`; get `deployments`, `pods` and `pods/log` in `dra-voip-system`; only to read `auth_ready`, get `deployments` and create `pods/exec` in Kamailio's namespace; for the `Opened` Event, list `events` there |
 | Prepare retries with a stale witness | list `events` in every namespace; get `deployments`, `pods` and `pods/log` in `dra-voip-system` and in Kamailio's namespace |
 | Retiring a block | delete `pods` in the relays' namespaces |
 | Clearing a claim | delete `pods` and `resourceclaims` in the relays' namespaces |
@@ -145,6 +145,22 @@ dra-voip-node logs each change of a block's state as a line of JSON after
 kubectl logs -n dra-voip-system $(kubectl get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
   --field-selector spec.nodeName=<node> -o name) | grep '^dravoip-event ' | grep '"kind":"block-state"'
 ```
+
+With `witness.source` kamailio, voip-controller does not become Ready until its ControlTerm
+exists, and meanwhile logs once a minute that it waits for it:
+
+```
+kubectl logs -n dra-voip-system deploy/voip-controller | grep 'waiting for the ControlTerm'
+```
+
+Check first that the install has ended. The lines stay in the log after the wait. Then
+list the ControlTerms with `kubectl get controlterms`. Look there for the name in the log
+line, the chart's `kamailio.controlTerm`, `kamailio-0` by default. If it is missing, or the
+server doesn't have that resource type, run step 1 of
+[Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart) with the
+chart and the images of the installed release: it applies the CRDs, and Helm creates the
+ControlTerm. *Not yet run from this guide.* If Kamailio then stays closed, see
+[Reopening Kamailio after its executor closed it](#reopening-kamailio-after-its-executor-closed-it).
 
 ## Prepare retries with a stale witness
 
