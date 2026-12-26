@@ -516,11 +516,20 @@ func (c Cut) unlisted(t time.Time) string {
 	return fmt.Sprintf("the last heartbeat, at %s, still listed relay-a's voip-relay", prev)
 }
 
+// socketHeld is what dra-voip-node says when it ends because another one
+// holds the socket. It has not opened the state then.
+const socketHeld = "another dra-voip-node holds @dra-voip-node"
+
 // nodeStarts returns how often the watch saw dra-voip-node's container on
-// relay-a's node start after t, and whether a Pod of it is left there.
+// relay-a's node start after t, and whether a Pod of it is left there. A
+// container that ended with socketHeld does not count.
 func (c Cut) nodeStarts(t time.Time) (starts int, left bool) {
 	node, _ := block(c.Claim)
-	at, live := map[int64]bool{}, map[types.UID]bool{}
+	type start struct {
+		container string
+		at        int64
+	}
+	counts, live := map[start]bool{}, map[types.UID]bool{}
 	for _, p := range c.NodePods {
 		if p.Object.Spec.NodeName != node || p.Object.Labels["app.kubernetes.io/name"] != "dra-voip-node" {
 			continue
@@ -529,15 +538,20 @@ func (c Cut) nodeStarts(t time.Time) (starts int, left bool) {
 		for _, s := range p.Object.Status.ContainerStatuses {
 			for _, st := range []corev1.ContainerState{s.State, s.LastTerminationState} {
 				if st.Running != nil && st.Running.StartedAt.After(t) {
-					at[st.Running.StartedAt.Unix()] = true
+					counts[start{s.ContainerID, st.Running.StartedAt.Unix()}] = true
 				}
-				if st.Terminated != nil && st.Terminated.StartedAt.After(t) {
-					at[st.Terminated.StartedAt.Unix()] = true
+				if e := st.Terminated; e != nil && e.StartedAt.After(t) {
+					counts[start{e.ContainerID, e.StartedAt.Unix()}] = !strings.Contains(e.Message, socketHeld)
 				}
 			}
 		}
 	}
-	return len(at), slices.Contains(slices.Collect(maps.Values(live)), true)
+	for _, ok := range counts {
+		if ok {
+			starts++
+		}
+	}
+	return starts, slices.Contains(slices.Collect(maps.Values(live)), true)
 }
 
 // nodeRan reports whether the watch saw dra-voip-node's container on
@@ -599,6 +613,9 @@ func (c Cut) whole(t time.Time) (until time.Time, lost string) {
 			firstEnd = e.Boottime
 		}
 		procs[e.Process] = true
+		if e.Kind == "stop" && e.Process != record[0].Process && strings.Contains(string(e.Data), socketHeld) {
+			delete(procs, e.Process) // it never opened the state
+		}
 	}
 	if c.Held.Process != "" && c.Held.Lacks == "" {
 		record = c.Held.end(record)

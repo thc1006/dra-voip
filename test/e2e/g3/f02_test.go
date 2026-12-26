@@ -96,6 +96,22 @@ func nodePod(starts ...time.Duration) corev1.Pod {
 	return p
 }
 
+// refusalText is what a dra-voip-node that did not get the socket ends with.
+const refusalText = "another dra-voip-node holds @dra-voip-node in this network namespace, pid 2137: address already in use"
+
+// lockedOut is dra-voip-node's Pod at d and just before: its container c1,
+// started at 23m, ended because another held the socket, and c2 started at
+// next.
+func lockedOut(d, next time.Duration) []Seen[corev1.Pod] {
+	first, last := nodePod(23*time.Minute), nodePod(next)
+	first.Status.ContainerStatuses[0].ContainerID, last.Status.ContainerStatuses[0].ContainerID = "containerd://c1", "containerd://c2"
+	last.Status.ContainerStatuses[0].LastTerminationState.Terminated = &corev1.ContainerStateTerminated{
+		ContainerID: "containerd://c1", StartedAt: metav1.NewTime(t0.Add(23 * time.Minute)),
+		Message: refusalText,
+	}
+	return []Seen[corev1.Pod]{got(d-time.Second, first), got(d, last)}
+}
+
 func drop(id runjson.ID, counted int64) []runjson.Injection {
 	return []runjson.Injection{
 		{ID: id, Kind: "port-block", Observed: true, EMax: new(t0.Add(10 * time.Minute)), NFTCounter: &runjson.NFTCounter{After: counted}},
@@ -518,6 +534,7 @@ func target(d time.Duration) Seen[corev1.Pod] {
 func TestF02RecordNotWhole(t *testing.T) {
 	const relayRan = 20*time.Minute + 30*time.Second
 	const stopAt, freedAt = 2, 3 // in the record
+	refusedStop := []byte(`{"error":"` + refusalText + `"}`)
 	// second makes the events from freedAt on those of a second process.
 	second := func(c *Cut) {
 		for i := range c.Record[freedAt:] {
@@ -571,6 +588,41 @@ func TestF02RecordNotWhole(t *testing.T) {
 			p.Status.ContainerStatuses[0].LastTerminationState.Terminated = &corev1.ContainerStateTerminated{StartedAt: metav1.NewTime(t0.Add(23 * time.Minute))}
 			c.NodePods = append(c.NodePods, got(26*time.Minute, p))
 		}, 24 * time.Minute, "void"},
+		{"a second process, a start before it refused", func(c *Cut) {
+			second(c)
+			c.Record[stopAt].Kind = "stop"
+			c.NodePods = append(c.NodePods, lockedOut(26*time.Minute, 24*time.Minute)...)
+		}, 24 * time.Minute, "fail"},
+		{"a second process, a start refused in the same second", func(c *Cut) {
+			second(c)
+			c.Record[stopAt].Kind = "stop"
+			c.NodePods = append(c.NodePods, got(25*time.Minute, nodePod(22*time.Minute)))
+			c.NodePods = append(c.NodePods, lockedOut(26*time.Minute, 23*time.Minute)...)
+		}, 24 * time.Minute, "void"},
+		{"the first process refused before the cut", func(c *Cut) {
+			second(c)
+			c.Record[0].Kind, c.Record[1].Kind, c.Record[stopAt].Kind = "self-check", "self-check", "stop"
+			c.Record[stopAt].Data = refusedStop
+			c.NodePods = append(c.NodePods, got(26*time.Minute, nodePod(23*time.Minute)))
+		}, 24 * time.Minute, "fail"},
+		{"the second process refused, a start lost", func(c *Cut) {
+			second(c)
+			c.Record[stopAt].Kind, c.Record[freedAt].Kind, c.Record[freedAt+1].Kind = "stop", "self-check", "stop"
+			c.Record[freedAt+1].Data = refusedStop
+			c.NodePods = append(c.NodePods, lockedOut(26*time.Minute, 24*time.Minute)...)
+		}, 24 * time.Minute, "void"},
+		{"the second process failed its self-check", func(c *Cut) {
+			second(c)
+			c.Record[stopAt].Kind, c.Record[freedAt].Kind, c.Record[freedAt+1].Kind = "stop", "self-check", "stop"
+			c.Record[freedAt+1].Data = []byte(`{"error":"self check failed"}`)
+			c.NodePods = append(c.NodePods, got(26*time.Minute, nodePod(23*time.Minute)))
+		}, 24 * time.Minute, "fail"},
+		{"the second process just started", func(c *Cut) {
+			second(c)
+			c.Record[stopAt].Kind, c.Record[freedAt].Kind = "stop", "self-check"
+			c.Record = c.Record[:freedAt+1]
+			c.NodePods = append(c.NodePods, got(26*time.Minute, nodePod(23*time.Minute)))
+		}, 24 * time.Minute, "fail"},
 		{"only the second process, while relay-a ran", func(c *Cut) { second(c); c.Record = c.Record[freedAt:] }, relayRan, "fail"},
 		{"only the second process", func(c *Cut) { second(c); c.Record = c.Record[freedAt:] }, 24 * time.Minute, "void"},
 		{"two boots", func(c *Cut) { c.Record[freedAt].BootID = "2" }, 24 * time.Minute, "void"},
