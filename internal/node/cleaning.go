@@ -193,7 +193,8 @@ func (n *Node) checkSeal(epoch ids.EpochID, e state.Epoch) error {
 	return nil
 }
 
-// CleaningDeadline bounds Cleaning in one boot (design L711).
+// CleaningDeadline bounds Cleaning in one boot (design L711); a later boot
+// starts it again.
 const CleaningDeadline = 120 * time.Second
 
 // QuietWindow is the length of the quiet window (design L754).
@@ -211,9 +212,20 @@ func (n *Node) Clean(ctx context.Context) error {
 			return err
 		}
 		for _, b := range all {
+			if b.State != "Cleaning" {
+				continue
+			}
+			if b.StateBootID != n.BootID {
+				b.StateBootID, b.StateBoottime = n.BootID, n.Boottime()
+				if err := tx.tx.ChangeBlock(n.Record, b.Name, func(r *state.BlockRecord) error {
+					r.StateBootID, r.StateBoottime = b.StateBootID, b.StateBoottime
+					return nil
+				}); err != nil {
+					return err
+				}
+			}
 			switch {
-			case b.State != "Cleaning":
-			case b.StateBootID == n.BootID && time.Duration(n.Boottime()-b.StateBoottime) > CleaningDeadline:
+			case time.Duration(n.Boottime()-b.StateBoottime) > CleaningDeadline:
 				late = append(late, b.Name)
 			case b.Epoch == (ids.EpochID{}):
 				ready = append(ready, b.Name)
