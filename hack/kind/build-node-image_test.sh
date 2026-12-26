@@ -172,7 +172,6 @@ field() { [[ $(jq -r "$1" "$tmp/out/node-image.json") == "$2" ]]; }
 kind_tmpdir() { cat "$tmp/log/kind.tmpdir"; }
 built() { sed -n 's/.* --image \([^ ]*\) .*/\1/p' "$tmp/log/kind"; }
 not_called() { [[ -s $tmp/log/$1 ]] && ! grep -q -- "$2" "$tmp/log/$1"; }
-not_alive() { ! kill -0 "$1" 2>/dev/null; }
 # refused NAME MESSAGE: the run failed with MESSAGE and left nothing behind.
 refused() {
   check "$1 fails" test "$rc" -ne 0
@@ -230,7 +229,7 @@ wait "$pid" || rc=$?
 err=$(<"$tmp/err")
 check "TERM during the build exits 143" test "$rc" -eq 143
 check "TERM during the build shows kind output" has 'Starting to build Kubernetes'
-check "TERM during the build stops kind" not_alive "$(<"$tmp/log/kind.pid")"
+check "TERM during the build stops kind" not_alive "$(cat "$tmp/log/kind.pid")"
 check "TERM during the build removes the build container" called podman "rm --force --volumes kind-build-1"
 check "TERM during the build removes its temp dirs" tmpdir_empty
 

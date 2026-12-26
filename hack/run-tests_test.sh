@@ -136,9 +136,9 @@ for sig in TERM HUP INT; do
   [[ -e $tmp/hang.kept ]] || fail "the test lost its TMPDIR before it ended, after $sig"
   grep -qx "=== start $tmp/hang" "$tmp/$sig.out" || fail "the hanging test is not named: $(<"$tmp/$sig.out")"
   if grep -q "^--- $tmp/hang:" "$tmp/$sig.out"; then fail "the hanging test has an end line after $sig"; fi
-  if kill -0 "$(<"$tmp/hang.pid")" 2>/dev/null; then
-    fail "the test still runs after $sig"
-    kill "$(<"$tmp/hang.pid")"
+  if ! not_alive "$(cat "$tmp/hang.pid")"; then
+    fail "the test still runs, or its pid is missing, after $sig"
+    kill "$(cat "$tmp/hang.pid")" || true
   fi
 done
 
