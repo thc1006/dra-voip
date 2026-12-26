@@ -71,8 +71,9 @@ var (
 // gate's barrier holds and its journal is sealed, ReportDrainComplete's
 // OK ends Serve with nil. After SIGTERM the drain has until grace less
 // rStop, and ends with errDrainIncomplete there; a grace with no time for
-// a drain has SIGTERM end Serve at once with nil.
-func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, c *Client, epoch string, grace time.Duration, log *slog.Logger) error {
+// a drain has SIGTERM end Serve at once with nil. The relay is ready, on
+// the socket readyPath, once RTPengine passed its checks.
+func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, c *Client, epoch string, grace time.Duration, readyPath string, log *slog.Logger) error {
 	defer func() { _ = gate.Close() }()
 	id, err := ids.ParseEpochID(epoch)
 	if err != nil {
@@ -173,6 +174,11 @@ func Serve(ctx context.Context, e files.Endpoint, gate *net.UDPConn, j *journal.
 		}
 		return withRecord(cause, g.terminate)
 	}
+	l, err := ServeReady(readyPath)
+	if err != nil {
+		return withRecord(fmt.Errorf("ready socket: %w", err), g.terminate)
+	}
+	defer func() { _ = l.Close() }()
 	// A drain asked for in Starting skips ReadyToRegister (design L1148).
 	ready := authority.Request{Op: authority.OpReadyToRegister, Epoch: epoch}
 	drain, err := untilOK(sctx, c, ready, func() bool { return drainPushed(c, epoch) || sigterm != nil && ctx.Err() != nil }, log)
@@ -283,9 +289,9 @@ func awaitSeal(ctx context.Context, c *Client, g *epochGate, epoch string, limit
 
 // untilOK sends r until it gets OK, or until stop reports true before an
 // attempt, and says whether stop ended it. It retries Unavailable and
-// failed connections as retry does but without a budget: a relay that is
-// not registered only stays unready, and a drained one waits for its
-// report's OK. It warns once when retryBudget has passed.
+// failed connections as retry does but without a budget: a relay whose
+// ReadyToRegister is not answered only stays unregistered, and a drained
+// one waits for its report's OK. It warns once when retryBudget has passed.
 func untilOK(ctx context.Context, c *Client, r authority.Request, stop func() bool, log *slog.Logger) (bool, error) {
 	start, warned, wait := time.Now(), false, firstRetry
 	for {

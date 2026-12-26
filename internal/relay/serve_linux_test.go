@@ -21,9 +21,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -77,6 +79,9 @@ func serveGate(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, g
 	return serveGrace(t, ctx, c, e, gate, j, 0, log)
 }
 
+// readyName is the abstract ready socket of the relay that t runs.
+func readyName(t *testing.T) string { return fmt.Sprintf("@ready-%d-%s", os.Getpid(), t.Name()) }
+
 // serveGrace is serveGate for a Pod of the given grace period.
 func serveGrace(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, gate *net.UDPConn, j *journal.Journal, grace time.Duration, log io.Writer) (string, <-chan error) {
 	t.Helper()
@@ -90,7 +95,7 @@ func serveGrace(t *testing.T, ctx context.Context, c *Client, e files.Endpoint, 
 	e.ClaimUID = claimUID
 	done, ended := make(chan error, 1), make(chan struct{})
 	go func() {
-		done <- Serve(ctx, e, gate, j, c, epoch, grace, slog.New(slog.NewTextHandler(log, nil)))
+		done <- Serve(ctx, e, gate, j, c, epoch, grace, readyName(t), slog.New(slog.NewTextHandler(log, nil)))
 		close(ended)
 	}()
 	// ctx ends with the test, so Serve does too, and before the journal is
@@ -482,7 +487,7 @@ func TestRequestsInOrder(t *testing.T) {
 		defer close(ended)
 		got, err := Authorize(ctx, c)
 		if err == nil {
-			err = Serve(ctx, e, udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), c, got, 0, slog.New(slog.NewTextHandler(&log, nil)))
+			err = Serve(ctx, e, udp(t), newJournal(t, filepath.Join(t.TempDir(), "journal"), 1<<20), c, got, 0, readyName(t), slog.New(slog.NewTextHandler(&log, nil)))
 		}
 		serveErr = err
 		done <- err
@@ -791,7 +796,8 @@ func TestReservePointBeforeSeal(t *testing.T) {
 	}
 }
 
-// So is a reserve point that comes while RTPengine is checked.
+// So is a reserve point that comes while RTPengine is checked; the relay
+// is not ready there.
 func TestReservePointInCheck(t *testing.T) {
 	t.Setenv("RELAY_FAKE_NOLISTEN", "1")
 	c, _, conn, r := authorized(t)
@@ -804,6 +810,9 @@ func TestReservePointInCheck(t *testing.T) {
 	}
 	answer(t, conn, r, authority.OK)
 	waitStarted(t, starts)
+	if Probe(readyName(t)) == nil {
+		t.Error("ready before RTPengine passed its checks")
+	}
 	cancel()
 	if err := receive(t, done); !errors.Is(err, errDrainIncomplete) || !gone(t, starts) {
 		t.Errorf("Serve: %v, RTPengine gone %v; want drain incomplete and gone", err, gone(t, starts))
