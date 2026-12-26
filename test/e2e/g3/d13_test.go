@@ -212,6 +212,7 @@ func rejoined() Rejoined {
 		n.Status.NodeInfo.SystemUUID = uuid
 		return n
 	}
+	early := eventLine("p", 8, t0.Add(-time.Minute), "self-check", "{}") + "\n"
 	return Rejoined{
 		Variant:    "node-kept",
 		Injections: ins,
@@ -229,6 +230,7 @@ func rejoined() Rejoined {
 		LogOld: NodeLog{From: t0.Add(-time.Minute), To: t0.Add(15*time.Minute - time.Second),
 			Events: []events.Event{eventAt(-3*time.Second, "prepare-result", `{"cdiID": "dra.voip/block=b1"}`), eventAt(-2*time.Second, "cas", `{"ok": true}`),
 				eventAt(-time.Second, "authorize-result", `{"result": "OK"}`), eventAt(14*time.Minute, "external-lock", "{}")}},
+		OldLogs: map[types.UID]string{"p-old": early}, WorkerCLog: early,
 	}
 }
 
@@ -366,6 +368,45 @@ func TestNoGrantBeforeFence(t *testing.T) {
 	}
 }
 
+// An event from T1 to the fence that only the logs read over ssh have
+// voids the observation, and a grant fails it.
+func TestNoGrantInSSHLogs(t *testing.T) {
+	ok, line := `{"result": "OK"}`, func(d time.Duration, kind, data string) string {
+		return "INFO started\n" + eventLine("p", 9, t0.Add(d), kind, data) + "\n"
+	}
+	for _, tt := range []struct {
+		name, log string
+		copied    bool
+		want      runjson.JudgmentResult
+	}{
+		{name: "a grant", log: line(5*time.Minute, "authorize-result", ok), want: "fail"},
+		{name: "another event", log: line(5*time.Minute, "external-lock", "{}"), want: "void"},
+		{name: "an event the copy has", log: line(5*time.Minute, "external-lock", "{}"), copied: true, want: "holds"},
+		{name: "before T1", log: line(-time.Second, "authorize-result", ok), want: "holds"},
+		{name: "after the fence", log: line(16*time.Minute, "authorize-result", ok), want: "holds"},
+		{name: "a line cut short", log: line(-time.Second, "cas", "{}") + "dravoip-event {", want: "void"},
+		{name: "a grant before a line cut short", log: line(5*time.Minute, "authorize-result", ok) + "dravoip-event {", want: "fail"},
+		{name: "a grant after a line cut short", log: "dravoip-event {\n" + line(5*time.Minute, "authorize-result", ok), want: "fail"},
+		{name: "a grant before other text", log: strings.TrimSpace(line(5*time.Minute, "authorize-result", ok)) + " WARN x\n", want: "fail"},
+		{name: "no event", log: "INFO started\n", want: "void"},
+		{name: "an empty log", want: "void"},
+	} {
+		old, c := rejoined(), rejoined()
+		old.OldLogs, c.WorkerCLog = map[types.UID]string{"p-old": "-\n", "p-new": tt.log}, tt.log
+		if tt.copied {
+			for _, l := range []*NodeLog{&old.LogOld, &c.LogC} {
+				l.Events[len(l.Events)-1].Process, l.Events[len(l.Events)-1].Seq = "p", 9
+			}
+		}
+		for m, r := range map[string]Rejoined{"the old machine": old, "worker-c": c} {
+			got := NoGrantBeforeFence(r)
+			if got.Result != tt.want || tt.want == "void" && !strings.Contains(fmt.Sprint(got.Reasons), m+": ") {
+				t.Errorf("%s on %s: NoGrantBeforeFence() = %s %q, want %s", tt.name, m, got.Result, got.Reasons, tt.want)
+			}
+		}
+	}
+}
+
 func TestD13Transfer(t *testing.T) {
 	refused := "dra-voip-plan: voip.10.78.0.11: Pods still use the claims of node worker-a: voip-ns1/relay-1\n"
 	accepted := "transferred voip.10.78.0.11 to node worker-a; conflictAck 0 to 1 (1 conflicts acknowledged)\n"
@@ -495,7 +536,7 @@ func labDir(t *testing.T, r Rejoined) string {
 		edit(t, dir, name, string(b))
 	}
 	for name, s := range map[string]string{"variant": "node-kept\n", "conflict-wait": "120\n", "transfer-before.txt": "x\n", "transfer-after.txt": "x\n",
-		"marks.tsv": "join\t1797588120\n" + copies, "old-node-pod.json": "{}\n", "relay-1-before.json": "{}\n", "watch-whole": "-", "console-worker-a.log": consoleOf(r.LogOld), "console-worker-c.log": consoleOf(r.LogC), "old-node-p-old.log": "-\n",
+		"marks.tsv": "join\t1797588120\n" + copies, "old-node-pod.json": "{}\n", "relay-1-before.json": "{}\n", "watch-whole": "-", "console-worker-a.log": consoleOf(r.LogOld), "console-worker-c.log": consoleOf(r.LogC), "node-c.log": r.WorkerCLog, "old-node-p-old.log": r.OldLogs["p-old"],
 		"slices-watch.json": string(seenFile(t, []Seen[resourceapi.ResourceSlice]{published(time.Minute)})),
 		"nodes-watch.json":  string(seenFile(t, r.Nodes)), "pods-watch.json": string(seenFile(t, []Seen[corev1.Pod]{got(0, r.OldPod)}))} {
 		edit(t, dir, name, s)
@@ -569,6 +610,50 @@ func TestD13LabNoConsole(t *testing.T) {
 	}
 }
 
+// A grant between T1 and the fence that a console's copy shows fails
+// d13-no-grant-before-fence also when the copy is short of another line.
+func TestD13LabGrantInCopy(t *testing.T) {
+	r := rejoined()
+	r.LogOld.Events = slices.Insert(r.LogOld.Events, 3, eventAt(11*time.Minute, "authorize-result", `{"result": "OK"}`))
+	dir := labDir(t, r)
+	b, err := os.ReadFile(filepath.Join(dir, "console-worker-a.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit(t, dir, "console-worker-a.log", strings.Replace(string(b), "g3-nodelog 3 ", "x", 1))
+	obs, err := D13(dir)
+	if err != nil || len(obs) != 6 || obs[4].Result != "fail" || !strings.Contains(fmt.Sprint(obs[4].Reasons), "line 3 of the copied log came as line 4") {
+		t.Errorf("D13() with a grant in a copy without line 3 = %+v, %v; want d13-no-grant-before-fence to fail and name the line", obs, err)
+	}
+}
+
+// A grant between T1 and the fence that only a replaced copy shows fails
+// d13-no-grant-before-fence, and another event there voids it.
+func TestNoGrantInReplacedCopy(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		event events.Event
+		want  runjson.JudgmentResult
+	}{
+		{"a grant", eventAt(11*time.Minute, "authorize-result", `{"result": "OK"}`), "fail"},
+		{"another event", eventAt(11*time.Minute, "external-lock", "{}"), "void"},
+		{"a grant before T1", eventAt(-time.Hour, "authorize-result", `{"result": "OK"}`), "holds"},
+	} {
+		r := rejoined()
+		dir := labDir(t, r)
+		b, err := os.ReadFile(filepath.Join(dir, "console-worker-a.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := time.Unix(0, tt.event.Realtime)
+		replaced := console(r.LogOld.From, r.LogOld.From, eventLine("q", 1, at, tt.event.Kind, string(tt.event.Data)))
+		edit(t, dir, "console-worker-a.log", replaced+string(b))
+		if obs, err := D13(dir); err != nil || len(obs) != 6 || obs[4].Result != tt.want {
+			t.Errorf("D13() with %s in a replaced copy = %+v, %v; want d13-no-grant-before-fence %s", tt.name, obs, err, tt.want)
+		}
+	}
+}
+
 // The old machine's logs are read by Pod UID.
 func TestD13LabOldLogs(t *testing.T) {
 	dir := labDir(t, rejoined())
@@ -578,7 +663,7 @@ func TestD13LabOldLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[types.UID]string{"p-old": "-\n", "p-new": grant}
+	want := map[types.UID]string{"p-old": rejoined().OldLogs["p-old"], "p-new": grant}
 	if !maps.Equal(r.OldLogs, want) {
 		t.Errorf("readRejoined() OldLogs %q, want %q", r.OldLogs, want)
 	}

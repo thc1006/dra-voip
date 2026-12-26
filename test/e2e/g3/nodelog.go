@@ -40,7 +40,8 @@ import (
 type NodeLog struct {
 	From, To time.Time
 	Events   []events.Event
-	Voids    []string // how the copy is not whole
+	Voids    []string       // how the copy is not whole
+	Replaced []events.Event // of the copies before it on the console
 }
 
 // maxPassInterval is the most time between two passes, normally 0.2 s. The
@@ -51,8 +52,8 @@ var nodeLogLine = regexp.MustCompile(`(?s)^g3-nodelog (\d+) (\d+) (log (\S+) (\d
 
 // readNodeLog reads the copy in file, a serial console's log. Other
 // writers have lines there too. A copy that starts again replaces the one
-// before it, and a last line without its end is left out. Without the
-// file it is a copy of nothing.
+// before it, whose events go to Replaced. A last line without its end is
+// left out. Without the file it is a copy of nothing.
 func readNodeLog(file string) (NodeLog, error) {
 	b, err := os.ReadFile(file)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -69,7 +70,7 @@ func readNodeLog(file string) (NodeLog, error) {
 		}
 		n, _ := strconv.Atoi(m[1])
 		if n == 1 {
-			l, next = NodeLog{}, 1
+			l, next = NodeLog{Replaced: append(l.Replaced, l.Events...)}, 1
 			clear(restarts)
 		}
 		whole := strconv.Itoa(len(m[3])) == m[2]
@@ -163,6 +164,33 @@ func (l NodeLog) covers(start, end time.Time) []string {
 		voids = append(voids, fmt.Sprintf("the copy's last event by %s is %s at %s", utc(end), e.Kind, utc(time.Unix(0, e.Realtime))))
 	}
 	return voids
+}
+
+// rest returns the events from start to end that l does not have, of the
+// copies it replaced and of logs, read in another way. It names each of
+// them, and each line of logs that is not one whole event, and says when
+// logs have no event.
+func (l NodeLog) rest(logs []string, start, end time.Time) (rest []events.Event, voids []string) {
+	type id struct {
+		process string
+		seq     uint64
+	}
+	in := map[id]bool{}
+	for _, e := range l.Events {
+		in[id{e.Process, e.Seq}] = true
+	}
+	read, voids := readLines(strings.Join(logs, "\n"))
+	if len(read) == 0 {
+		voids = append(voids, "the logs read over ssh have no event")
+	}
+	for _, e := range slices.Concat(l.Replaced, read) {
+		if at := time.Unix(0, e.Realtime); !in[id{e.Process, e.Seq}] && within(at, start, end) {
+			in[id{e.Process, e.Seq}] = true
+			rest = append(rest, e)
+			voids = append(voids, fmt.Sprintf("the copy does not have event %d of process %s, %s at %s", e.Seq, e.Process, e.Kind, utc(at)))
+		}
+	}
+	return rest, voids
 }
 
 func utc(t time.Time) string { return t.UTC().Format(time.RFC3339) }
