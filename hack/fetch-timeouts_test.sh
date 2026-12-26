@@ -150,7 +150,7 @@ for s in fetch-control-plane.sh fetch-helm.sh fetch-cloud-init.sh; do
   # version; its exit code 28 and the "curl: (28)" prefix stay the same.
   stall "$s" "stalled handshake" "$tcp_port" "connect_timeout=1 max_time=60 budget=60 retries=0" 28 "curl: (28) "
   stall "$s" "stalled response" "$tls_port" "connect_timeout=10 max_time=2 budget=60 retries=0" 28 "Operation timed out after"
-  stall "$s" "budget" "$tls_port" "connect_timeout=10 max_time=60 budget=2 retries=3" 124 "download budget ran out during https://127.0.0.1:$tls_port/f"
+  stall "$s" "budget" "$tls_port" "connect_timeout=10 max_time=60 SECONDS=58 budget=60 retries=3" 124 "download budget ran out during https://127.0.0.1:$tls_port/f"
   stall "$s" "budget used up" "$tls_port" "SECONDS=5 budget=5" 1 "download budget is used up before"
 done
 
