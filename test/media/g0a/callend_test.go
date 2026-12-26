@@ -166,6 +166,39 @@ func TestWaitCallEndRejected(t *testing.T) {
 	}
 }
 
+// A registrar challenges the caller's INVITE, which pjsua then sends again
+// with credentials and the next CSeq.
+func TestWaitCallEndChallenged(t *testing.T) {
+	const inv, challenge = "INVITE sip:ua-b@10.77.10.22 SIP/2.0", "SIP/2.0 407 Proxy Authentication Required"
+	p := newPcapFile(t)
+	p.udp(sipA, sipKam, sipMsg(inv, "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipA, sipMsg(challenge, "1 INVITE", "c1", "ua-a", ""))
+	_, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 300*time.Millisecond)
+	wantErr(t, err, "no 200 for the BYE", "407")
+
+	p.udp(sipA, sipKam, sipMsg(inv, "2 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipA, sipMsg(challenge, "1 INVITE", "c1", "ua-a", "")) // retransmitted
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "2 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipA, sipKam, sipMsg("BYE sip:ua-b@10.77.10.22 SIP/2.0", "3 BYE", "c1", "ua-a", ""))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "3 BYE", "c1", "ua-a", ""))
+	if _, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 5*time.Second); err != nil {
+		t.Error(err)
+	}
+
+	// A second challenge refuses the credentials.
+	p = newPcapFile(t)
+	for _, cseq := range []string{"1 INVITE", "2 INVITE"} {
+		p.udp(sipA, sipKam, sipMsg(inv, cseq, "c1", "ua-a", "v=0\r\n"))
+		p.udp(sipKam, sipA, sipMsg(challenge, cseq, "c1", "ua-a", ""))
+	}
+	start := time.Now()
+	_, err = WaitCallEnd(t.Context(), p.path, sipA, nil, 5*time.Second)
+	wantErr(t, err, "the INVITE got 407")
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %v, want it before the timeout", d)
+	}
+}
+
 func TestWaitCallEndTime(t *testing.T) {
 	p := newPcapFile(t)
 	t0 := p.at
