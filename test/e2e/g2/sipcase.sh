@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: SIPCASE_VARIANT=VARIANT test/e2e/g2/sipcase.sh OUT_DIR
+#
+# One variant of the G2 cases M13 and NG13 on the kind cluster of the
+# path case, which test/e2e/g2/lib.sh makes, in a new OUT_DIR:
+# m13-refuse, m13-slow-refusal or ng13-refused. sipcase kind places the
+# variant's scripted UAs, with ua-a's INVITE sent to ua-b's address on
+# the cluster's network. Counted from the end of ua-a's call step in its
+# steps.jsonl, the driver creates the files that start ua-a's re-INVITEs
+# at 10 s and 20 s and its BYE at 30 s.
+
+set -o errexit -o nounset -o pipefail
+
+case ${SIPCASE_VARIANT:-} in
+m13-refuse | m13-slow-refusal) kase=m13 a=m13-ua-a.json b=${SIPCASE_VARIANT}-ua-b.json ;;
+ng13-refused) kase=ng13 a=ng13-refused-ua-a.json b= ;;
+*)
+  echo "sipcase.sh: SIPCASE_VARIANT is m13-refuse, m13-slow-refusal or ng13-refused" >&2
+  exit 2
+  ;;
+esac
+DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-sipcase}
+# shellcheck source=test/e2e/g2/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+[[ ! -e $out/scripts ]] || fail "$out holds an earlier run"
+
+# called: ua-a's call step has ended.
+called() {
+  jq -e -s 'any(.[]; .id == "call")' "$out/ua-a/out/steps.jsonl"
+}
+
+# at SECONDS COMMAND... runs COMMAND at t0 plus SECONDS.
+at() {
+  sleep "$(awk -v t0="$t0" -v s="$1" -v now="$(date +%s.%N)" 'BEGIN { w = t0 + s - now; printf "%.3f\n", (w > 0 ? w : 0) }')"
+  "${@:2}"
+}
+
+# trigger NAME creates the trigger file NAME that a script waits for.
+trigger() {
+  touch "$out/triggers/$1"
+}
+
+# The approved oracle bounds the transit of a call of ua-a only through
+# relay-1, and with both relays up Kamailio may pick either.
+g2_relays=1
+g2_up 2
+
+step "the binaries"
+bin=$out/bin
+mkdir -p "$bin"
+(cd "$root" && CGO_ENABLED=0 go build -o "$bin/sipua" ./test/media/cmd/sipua && go build -o "$bin/sipcase" ./test/e2e/g2/sipcase)
+
+step "the scripts"
+mkdir -p "$out/scripts"
+cp "$root/test/media/sipua/testdata/$a" "$out/scripts/ua-a.json"
+scripts=(-a "$out/scripts/ua-a.json")
+if [[ -n $b ]]; then
+  cp "$root/test/media/sipua/testdata/$b" "$out/scripts/ua-b.json"
+  scripts+=(-b "$out/scripts/ua-b.json")
+fi
+
+step "the call"
+# A pjsua container left on the network would take the UAs' addresses.
+left=$("$runtime" ps --filter "network=$name" --filter "ancestor=$pjsua" --format '{{.Names}}')
+[[ -z $left ]] || fail "pjsua containers run on $name: $left"
+"$bin/sipcase" kind -network "$name" -subnet "$subnet" -kamailio "$cp_ip" -sipua "$bin/sipua" -out "$out" "${scripts[@]}" \
+  >"$out/kind.log" 2>&1 &
+placing+=("$!")
+wait_for 60 "end of ua-a's call step" called
+t0=$(date -d "$(jq -r -s 'first(.[] | select(.id == "call")) | .end' "$out/ua-a/out/steps.jsonl")" +%s.%N)
+at 10 trigger "$kase-reinvite-1"
+at 20 trigger "$kase-reinvite-2"
+at 30 trigger "$kase-bye"
+kind=0
+wait "${placing[0]}" || kind=$?
+placing=()
+echo "sipcase kind exited with $kind; see $out/kind.log" | tee -a "$out/steps.txt"
+# The slow refusal is only recorded, whatever its UAs meet.
+if ((kind != 0)) && [[ $SIPCASE_VARIANT != m13-slow-refusal ]]; then
+  fail "sipcase kind exited with $kind"
+fi
+step "done"
