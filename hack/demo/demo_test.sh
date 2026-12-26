@@ -220,8 +220,9 @@ run() { # ARGS...
 detail() { echo "rc=$rc"; printf '%s\n' "$err"; }
 has() { grep -qF -- "$1" <<<"$err"; }
 steps() { [[ $(cat "$tmp/out/steps.txt") == "$1" ]]; }
-# gone PID: process PID has ended within 5 s.
+# gone PID: PID is not empty and its process has ended within 5 s.
 gone() {
+  [[ -n $1 ]] || return 1
   for _ in {1..50}; do
     case $(ps -o stat= -p "$1") in '' | Z*) return 0 ;; esac
     "$REAL_SLEEP" 0.1
@@ -377,7 +378,7 @@ check "a last state alone fails demo" has "no termination message of relay-1"
 repo
 FAKE_FAIL=gone KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a relay that stays fails demo" grep -qxF "demo: stopped at: the relay's end" "$tmp/out/steps.txt"
-check "a demo that fails stops its watch of relay-1" gone "$(<"$tmp/log/watch.pid")"
+check "a demo that fails stops its watch of relay-1" gone "$(cat "$tmp/log/watch.pid")"
 
 repo
 FAKE_FAIL=placed KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"

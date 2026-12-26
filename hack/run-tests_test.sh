@@ -56,8 +56,8 @@ for n in a b p{1..10}; do
   grep -qx "$n done" <<<"$out" || fail "no output of $n: $out"
   grep -q "^--- $tmp/$n: exit 0 after " <<<"$out" || fail "no end line of $n: $out"
 done
-a_tmp=$(cat "$tmp/a.tmp") b_tmp=$(cat "$tmp/b.tmp")
-if [[ $a_tmp == "${TMPDIR:-}" || $b_tmp == "${TMPDIR:-}" || $a_tmp == "$b_tmp" ]]; then
+a_tmp=$(cat "$tmp/a.tmp") b_tmp=$(cat "$tmp/b.tmp") || true
+if [[ -z $a_tmp || -z $b_tmp || $a_tmp == "${TMPDIR:-}" || $b_tmp == "${TMPDIR:-}" || $a_tmp == "$b_tmp" ]]; then
   fail "TMPDIR of a $a_tmp, of b $b_tmp, want one of their own each"
 fi
 
@@ -127,7 +127,7 @@ for sig in TERM HUP INT; do
   rc=0
   if kill -0 "$pid" 2>/dev/null; then
     fail "run-tests.sh still runs 5 s after $sig"
-    kill "$pid" "$(<"$tmp/hang.pid")"
+    kill "$pid" "$(cat "$tmp/hang.pid")" || true
   fi
   wait "$pid" || rc=$?
   want=143

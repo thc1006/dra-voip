@@ -732,6 +732,7 @@ for mode in STAGE= STAGE=stage; do
   ((rc == 1)) || fail "$mode helpers: exit $rc, want 1"
   [[ $(grep -x -e one -e two -e 'finish 1' "$T/calls" | tr '\n' ' ') == "two one $([[ $mode == STAGE= ]] && echo 'finish 1 ')" ]] ||
     fail "$mode exit commands: $(cat "$T/calls")"
+  [[ -s $T/bg.pid && -s $T/watch.pids ]] || fail "$mode: no PID of the background process or of the watches"
   while read -r p; do
     if running "$p"; then fail "$mode: process $p left running"; fi
   done < <(cat "$T/bg.pid" "$T/watch.pids")
@@ -1063,9 +1064,10 @@ grep -qx "put 10.78.0.21 $T/stage/bin/injector /tmp/injector" "$T/calls" || fail
   fail "bridge: injections: $(cat "$T/injects")"
 [[ $(grep -c '^sent ' "$T/out/injector-forge.txt") == 2 && $(grep -c '^sent ' "$T/out/injector-foreign.txt") == 1 ]] || fail "bridge: injector output not kept"
 [[ $(cat "$T/out/tcpdump.err") == *"0 packets dropped by kernel" ]] || fail "bridge: the driver ended before the capture's counts"
-if running "$(cat "$T/tcpdump.pid")"; then
-  fail "bridge: the capture was left running"
-  kill "$(cat "$T/tcpdump.pid")"
+capture=$(cat "$T/tcpdump.pid") || true
+if [[ -z $capture ]] || running "$capture"; then
+  fail "bridge: the capture was left running, or its PID is missing"
+  kill "$capture" || true
 fi
 rm -rf "$T/out" "$T/calls" "$T/scripts" && mkdir "$T/out"
 if env T="$T" PATH="$T/bin:$PATH" STAGE= M18_PART=bridge "$T/root/test/e2e/g2/m18.sh" "$T/out" >/dev/null 2>&1; then fail "bridge ran on kind"; fi

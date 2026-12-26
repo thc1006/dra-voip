@@ -201,7 +201,8 @@ check "kind extracts into the script's temp dir" test "$(kind_tmpdir)" != "$tmp/
 check "kind runs docker from the shim" test "$(<"$tmp/log/kind.docker")" == "$(kind_tmpdir)/bin/docker"
 check "shim runs podman with memory limits" called podman \
   "run --memory=16g --memory-swap=16g -d --name=kind-build-1 base infinity"
-check "only kind sees the shim" test "$(<"$tmp/log/save.docker")" != "$(kind_tmpdir)/bin/docker"
+# save.docker is empty when the save finds no docker.
+check "only kind sees the shim" test -e "$tmp/log/save.docker" -a "$(cat "$tmp/log/save.docker")" != "$(kind_tmpdir)/bin/docker"
 check "build container removed" called podman "rm --force --volumes kind-build-1"
 check "extraction and temp dirs removed" tmpdir_empty
 check "image saved" test "$(<"$tmp/out/$archive")" == "archive of $image"
