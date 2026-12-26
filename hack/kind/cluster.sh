@@ -218,7 +218,11 @@ create() { # NAME DIR
     ! in_session "$runtime" exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf \
       wait --for=condition=Ready node --all --timeout=300s ||
     ! in_session "$self" record "$1" "$2"; then
-    in_session timeout -s KILL 60 "$self" logs "$1" "$2" || echo "cluster.sh: $2/failed is not complete" >&2
+    if ! in_session timeout -s KILL 60 "$self" logs "$1" "$2"; then
+      # The timeout of uutils 0.10.0 kills only logs, not what logs started.
+      kill -KILL -- "-$child" 2>/dev/null || true
+      echo "cluster.sh: $2/failed is not complete" >&2
+    fi
     echo "cluster.sh: creating $1 failed; deleting it" >&2
     delete "$1" "$2" 7>&- 8>&- || true
     return 1
