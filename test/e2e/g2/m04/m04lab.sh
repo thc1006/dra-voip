@@ -115,6 +115,7 @@ evidence() {
     k get "$c" -o json >"$out/$c.json"
   done
   k get pods -A -o wide >"$out/summary/pods.txt"
+  previous_logs || log "the logs before a restart were not saved"
   node_state "$a" worker-a || log "worker-a's state.db was not copied"
 }
 

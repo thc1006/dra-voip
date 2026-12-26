@@ -111,6 +111,9 @@ func TestExec(t *testing.T) {
 		{"container ended 0", func(e *Exec) { e.After.Status.ContainerStatuses[0].State.Terminated.ExitCode = 0 }, "holds", "holds", "fail"},
 		{"samples end early", func(e *Exec) { e.SampledUntil = time.Unix(90, 0) }, "holds", "holds", "void"},
 		{"record with a gap", func(e *Exec) { e.Record = e.Record[1:] }, "holds", "holds", "void"},
+		{"out of Quarantined after a gap", func(e *Exec) {
+			e.Record = append(e.Record, events.Event{Seq: 9, Kind: "block-state", Data: json.RawMessage(`{"block":"b1","from":"Quarantined","to":"Cleaning"}`)})
+		}, "holds", "holds", "fail"},
 		{"never quarantined", func(e *Exec) { e.Record, e.Quarantines = e.Record[:1], nil }, "holds", "holds", "fail"},
 		{"record ends before the BlockQuarantine", func(e *Exec) {
 			e.Record, e.Quarantines[0].CreationTimestamp = e.Record[:1], metav1.NewTime(time.Unix(100, 0))

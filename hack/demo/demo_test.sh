@@ -54,8 +54,9 @@ REAL_SLEEP=$(command -v sleep)
 repo() {
   rm -rf "$tmp/root" "$tmp/out"
   r=$tmp/root
-  mkdir -p "$r"/hack/{demo,kind} "$r/bin" "$tmp/out"
+  mkdir -p "$r"/hack/{demo,kind,lab} "$r/bin" "$tmp/out"
   cp "$hack/demo.sh" "$r/hack/demo/"
+  cp "$hack/../lab/previous-logs.sh" "$r/hack/lab/"
   fake "$r" hack/kind/cluster.sh 'case $1 in
   create) [[ $FAKE_FAIL != exists ]] && mkdir -p "$3" && : >"$3/kubeconfig" ;;
   load) for i in "${@:3}"; do echo "$i@sha256:d"; done ;;

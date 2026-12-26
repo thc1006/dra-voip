@@ -59,11 +59,10 @@ func NoInherit(r Renamed) Observation {
 	cdi, epoch := map[string]string{}, map[string]string{}
 	var unprepared bool
 	var failed string
-	for i, e := range r.Record {
-		if e.Seq != uint64(i+1) {
-			c.voidf("observation-requirement", "event %d is missing from the record", i+1)
-			return c.done()
-		}
+	if !c.noGap(r.Record) {
+		return c.done()
+	}
+	for _, e := range r.Record {
 		var d struct{ Claim, CDIID, Error, Result, Epoch string }
 		if json.Unmarshal(e.Data, &d) != nil || d.Claim != r.Old && d.Claim != r.New {
 			continue
@@ -160,11 +159,10 @@ func RejectUntilAvailable(f Forced) Observation {
 	var released, tried, prepared bool
 	var answered, available int64
 	var failed string
-	for i, e := range f.Record {
-		if e.Seq != uint64(i+1) {
-			c.voidf("observation-requirement", "event %d is missing from the record", i+1)
-			return c.done()
-		}
+	if !c.noGap(f.Record) {
+		return c.done()
+	}
+	for _, e := range f.Record {
 		var d struct{ Block, To, Claim, CDIID, Error string }
 		if json.Unmarshal(e.Data, &d) != nil {
 			continue

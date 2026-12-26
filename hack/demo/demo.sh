@@ -124,7 +124,8 @@ snapshot() {
 }
 
 # node_logs writes the log of each dra-voip-node Pod, and the event lines
-# in it, to OUT_DIR/summary, named by the Pod's node.
+# in it, to OUT_DIR/summary, named by the Pod's node, and the logs of the
+# containers that ended before a restart to OUT_DIR/previous.
 node_logs() {
   local pods pod node f
   pods=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
@@ -138,6 +139,7 @@ node_logs() {
       (group_by(.kind) | map("\(.[0].kind) \(length)") | join(", "))' \
       "$out/summary/$f-events.jsonl" >>"$out/summary/summary.txt"
   done <<<"$pods"
+  "$root/hack/lab/previous-logs.sh" "$out/previous" "${kubectl[@]}"
 }
 
 # mark NAME records in OUT_DIR/marks.tsv when NAME happened, by the host's

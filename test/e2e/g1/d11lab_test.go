@@ -222,7 +222,7 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 		var claim resourceapi.ResourceClaim
 		_ = json.Unmarshal(read("c6-claim", "api-snapshot", "after/c6-claim.json"), &claim)
 		f := Forcing{UID: string(claim.UID), Block: x.Claims[0][x.UID], Written: device(claim),
-			Results: PreparedAgain(inBoot(x.Node, x.Boots[1]), string(claim.UID), 0)}
+			Results: PreparedAgain(inBoot(x.Node, x.Boots[1]), string(claim.UID))}
 		f.Spec, f.Config, checked = nodeFiles(read("c6-files", "harness-log", "after/c6-files.txt"))
 		db := stateDB("after/state-c6")
 		held, ok := holder(t, db, f.UID)

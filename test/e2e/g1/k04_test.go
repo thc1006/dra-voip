@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +73,7 @@ func TestRejectsAs(t *testing.T) {
 
 func TestSince(t *testing.T) {
 	r := record("register", `{}`, "prepare", `{}`, "prepare-result", `{}`)
+	earlier := processBefore()
 	for _, tc := range []struct {
 		name   string
 		record []events.Event
@@ -81,7 +83,10 @@ func TestSince(t *testing.T) {
 	}{
 		{"after the mark", r, r[0], 2, true},
 		{"mark is the last event", r, r[2], 0, true},
-		{"gap", []events.Event{r[0], r[2]}, r[0], 0, false},
+		{"a restart before the mark", slices.Concat(earlier, r), r[0], 2, true},
+		{"a restart after the mark", slices.Concat(r, []events.Event{{Seq: 4, Kind: "stop"}}, earlier), r[0], 5, true},
+		{"killed after the mark", slices.Concat(r, earlier), r[0], 4, false},
+		{"gap", []events.Event{r[0], r[2]}, r[0], 1, false},
 		{"mark absent", r[:2], r[2], 0, false},
 		{"mark of another process", r, events.Event{Seq: 1, Realtime: 7}, 0, false},
 		{"no mark", r, events.Event{}, 0, false},

@@ -37,7 +37,8 @@
 # hash-table-tout=N sets the chart's kamailio.hashTableTout to N s.
 # install keeps its words in OUT/install.txt.
 # record writes what the run ran on to OUT/record: the
-# cluster, the Pods, and each worker's containerd CDI module and
+# cluster, the Pods, the logs of containers that ended before a restart,
+# and each worker's containerd CDI module and
 # dra-voip-node log, read from the VM at the Node's address; a node
 # whose VM does not answer is listed in skipped.txt and not read. After
 # an install with g2 it also writes lib.sh's g2_record to OUT/record/g2;
@@ -152,6 +153,7 @@ record() {
   out=$out/record
   record_cluster
   k get pods -A -o json >"$out/pods.json"
+  previous_logs
   for w in worker-a worker-b; do
     # record_cluster named a VM that does not answer.
     if grep -q "^$w " "$out/skipped.txt" 2>/dev/null; then continue; fi

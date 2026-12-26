@@ -95,6 +95,12 @@ exit 1
 EOF
 }
 
+# previous_logs writes the logs of containers that ended before a restart
+# to OUT/previous.
+previous_logs() {
+  "$(dirname "${BASH_SOURCE[0]}")/previous-logs.sh" "$out/previous" kubectl --kubeconfig "$kc" --request-timeout=6m
+}
+
 # record_cluster writes OUT/cluster.json from the running cluster, as
 # cluster.sh record does on kind where it applies: the server version, the
 # NodePort range and, for each node, whether it is a control plane, its

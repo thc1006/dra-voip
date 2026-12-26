@@ -33,7 +33,7 @@ cp "$root/test/e2e/g2/gatefault-image.sh" "$C/test/e2e/g2/"
 echo hold >"$C/test/e2e/g2/gatefault-hold.sh"
 mkdir -p "$C/test/e2e/g2/m04"
 echo m04lab >"$C/test/e2e/g2/m04/m04lab.sh"
-for f in g2path lib relayident d11; do echo "echo $f" >"$C/hack/lab/$f.sh"; done
+for f in g2path lib previous-logs relayident d11; do echo "echo $f" >"$C/hack/lab/$f.sh"; done
 mkdir -p "$C/test/e2e/g1/cmd/observer"
 echo '[Unit]' >"$C/test/e2e/g1/cmd/observer/dra-voip-observer.service"
 printf 'images:\n  postgres: docker.io/library/postgres:17.12-alpine@sha256:69ba\n' >"$C/deployments/helm/dra-voip/values.yaml"
@@ -107,7 +107,7 @@ stage "$T/s"
 ((rc == 0)) || fail "a stage: exit $rc, $(cat "$T/out")"
 S=$T/s
 for f in images/dra-voip-node.oci.tar images/dra-voip-node-faults.oci.tar images/voip-kamailio-executor.oci.tar images/postgres.oci.tar \
-  voip-relay.json dra-voip-node-faults.buildinfo chart/values.yaml g2path.sh lib.sh relayident.sh d11.sh bin/g0run bin/probe bin/manifests bin/nftrules \
+  voip-relay.json dra-voip-node-faults.buildinfo chart/values.yaml g2path.sh lib.sh previous-logs.sh relayident.sh d11.sh bin/g0run bin/probe bin/manifests bin/nftrules \
   bin/path bin/prepare bin/observer bin/dra-voip-observer.service bin/ngsend; do
   [[ -s $S/$f ]] || fail "stage has no $f"
 done

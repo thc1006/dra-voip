@@ -20,7 +20,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"math"
 	"path"
 	"slices"
 	"strings"
@@ -354,20 +353,16 @@ func StaleHolder(record []events.Event, block, old, taker string, hits int) Obse
 		c.voidf("precondition", "the fault at %s did not fire", "unprepare/revoke-write")
 		return c.done()
 	}
-	released := uint64(math.MaxUint64)
-	for i, e := range record {
-		var d struct{ Claim, Error string }
-		if e.Seq != uint64(i+1) {
-			c.voidf("observation-requirement", "event %d is missing from the record", i+1)
-			return c.done()
-		}
-		if e.Kind == "unprepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == old && d.Error == "" {
-			released = min(released, e.Seq)
-		}
+	if !c.noGap(record) {
+		return c.done()
 	}
+	released := slices.IndexFunc(record, func(e events.Event) bool {
+		var d struct{ Claim, Error string }
+		return e.Kind == "unprepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == old && d.Error == ""
+	})
 	refused := 0
-	for _, e := range record {
-		if e.Seq > released {
+	for i, e := range record {
+		if released >= 0 && i > released {
 			break
 		}
 		var d struct{ Block, To, Claim, CDIID, Error string }
@@ -389,7 +384,7 @@ func StaleHolder(record []events.Event, block, old, taker string, hits int) Obse
 	if refused == 0 && len(c.fails) == 0 {
 		c.voidf("observation-requirement", "no Prepare of claim %s before kubelet's Unprepare of %s, in %d events", taker, old, len(record))
 	}
-	if released == math.MaxUint64 {
+	if released < 0 {
 		c.fail("kubelet's Unprepare of %s never succeeded, in %d events", old, len(record))
 	}
 	return c.done()
