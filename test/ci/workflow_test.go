@@ -375,7 +375,7 @@ func TestWorkflowContract(t *testing.T) {
 			continue
 		}
 		if _, ok := reportOnly[name]; ok {
-			const want = "github.event_name == 'pull_request' && needs.changes.outputs.kind == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'"
+			const want = "github.event_name == 'pull_request' && needs.changes.outputs.g2-path == 'true' && needs.changes.outputs.superseded != 'true' && needs.changes.outputs.stack-top != 'false'"
 			if j.If != want {
 				t.Errorf("job %s: if %q, want %q", name, j.If, want)
 			}
@@ -1210,9 +1210,9 @@ func TestPinsMatchCI(t *testing.T) {
 	}
 }
 
-// A script that a job runs starts that job when a pull request changes
-// only that script.
-func TestImageScriptPaths(t *testing.T) {
+// changedAreas returns the outputs, NAME=VALUE, of the changes step for a pull
+// request that changes only FILE.
+func changedAreas(t *testing.T, file string) []string {
 	filter := step(t, load(t, "ci.yml").Jobs["changes"], "Detect changed areas")
 	// git gives the filter a diff of FILE alone.
 	const git = `git() {
@@ -1223,6 +1223,30 @@ func TestImageScriptPaths(t *testing.T) {
   esac
 }
 `
+	dir := t.TempDir()
+	event := filepath.Join(dir, "event.json")
+	if err := os.WriteFile(event, []byte(`{"pull_request":{"number":1}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(dir, "output")
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", git+filter)
+	cmd.Dir = "../.."
+	cmd.Env = append(os.Environ(), "GITHUB_EVENT_NAME=pull_request", "GITHUB_EVENT_PATH="+event, "GH_TOKEN=",
+		"DEFAULT_BRANCH=main", "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+output, "FILE="+file)
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "1 changed files") {
+		t.Fatalf("%s: the filter did not read a one-file diff: %v; output: %s", file, err, out)
+	}
+	got, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(string(got), "\n")
+}
+
+// A script that a job runs starts that job when a pull request changes
+// only that script.
+func TestImageScriptPaths(t *testing.T) {
 	tests := []struct {
 		file string
 		want []string
@@ -1238,31 +1262,103 @@ func TestImageScriptPaths(t *testing.T) {
 		{file: "test/e2e/g2/load/load_test.sh", want: []string{"images", "image-names=sipp"}},
 	}
 	for _, tc := range tests {
-		dir := t.TempDir()
-		event := filepath.Join(dir, "event.json")
-		if err := os.WriteFile(event, []byte(`{"pull_request":{"number":1}}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		output := filepath.Join(dir, "output")
-		cmd := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", git+filter)
-		cmd.Dir = "../.."
-		cmd.Env = append(os.Environ(), "GITHUB_EVENT_NAME=pull_request", "GITHUB_EVENT_PATH="+event, "GH_TOKEN=",
-			"DEFAULT_BRANCH=main", "RUNNER_TEMP="+dir, "GITHUB_OUTPUT="+output, "FILE="+tc.file)
-		out, err := cmd.CombinedOutput()
-		if err != nil || !strings.Contains(string(out), "1 changed files") {
-			t.Fatalf("%s: the filter did not read a one-file diff: %v; output: %s", tc.file, err, out)
-		}
-		got, err := os.ReadFile(output)
-		if err != nil {
-			t.Fatal(err)
-		}
+		got := changedAreas(t, tc.file)
 		for _, k := range tc.want {
 			if !strings.Contains(k, "=") {
 				k += "=true"
 			}
-			if !slices.Contains(strings.Split(string(got), "\n"), k) {
-				t.Errorf("%s: want %s, got:\n%s", tc.file, k, got)
+			if !slices.Contains(got, k) {
+				t.Errorf("%s: want %s, got:\n%s", tc.file, k, strings.Join(got, "\n"))
 			}
+		}
+	}
+}
+
+// kindFiles are files that e2e-kind.yml, or a script or Go program it runs,
+// builds, runs or reads.
+var kindFiles = []string{
+	".github/workflows/ci.yml", ".github/workflows/e2e-kind.yml", "Makefile", "go.mod", "go.sum",
+	// Read by "Pull the Kamailio image", and run by the images' build.
+	"test/media/kamailiocfg/kamailiocfg.go", "hack/build-inputs_test.sh",
+	"hack/build-images.sh", "hack/ci-superseded.sh", "hack/fetch-helm.sh", "hack/go-mod-download.sh", "hack/pull-image.sh",
+	"hack/demo/demo.sh", "hack/demo/failures.sh", "hack/demo/inventory/inventory.go", "hack/demo/manifests/main.go", "hack/demo/prepare/main.go",
+	"hack/kind/build-node-image.sh", "hack/kind/cluster.sh", "hack/kind/cluster.yaml", "hack/kind/kept-images.sh",
+	"hack/kind/nft.sh", "hack/kind/nftrules/main.go", "hack/kind/pod-security.yaml",
+	"images/dra-voip-node/Containerfile", "images/pjsua/Containerfile", "images/rtpengine/Containerfile",
+	"images/voip-controller/Containerfile", "images/voip-relay/Containerfile",
+	"deployments/helm/dra-voip/values.yaml", "deployments/helm/dra-voip/templates/daemonset.yaml", "deployments/helm/dra-voip/crds/relays.yaml",
+	"cmd/dra-voip-node/main.go", "cmd/dra-voip-plan/main.go", "cmd/voip-controller/main.go", "cmd/voip-relay/main.go",
+	"internal/node/node.go", "internal/state/validate.go", "pkg/endpoint/collision.go",
+	"test/e2e/g1/k01_test.go", "test/e2e/g1/d01.go", "test/e2e/g1/testdata/k01-rev-add-4-added.json", "test/e2e/g1/cmd/observer/main.go",
+	"test/e2e/kind/cluster.go", "test/media/cmd/g0run/main.go", "test/e2e/g2/path.go",
+	// Built into g0run.
+	"config/kamailio/g0.cfg", "config/kamailio/g2.cfg", "test/media/runjson/run-v6.schema.json",
+	"test/media/oracle/approved/d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae.json",
+}
+
+// The kind jobs run for a pull request that changes a file they use, or one
+// that no rule names, but not for the files that the rules leave out.
+func TestKindPaths(t *testing.T) {
+	tests := map[string][]string{
+		// A module file there would take the directory out of the repository's module.
+		"true": append([]string{"test/e2e/g2/go.mod", "test/media/runjson/testdata/go.mod", "newdir/x.sh", "newdir/testdata/x", "test/e2e/g1/newdir/x.sh"}, kindFiles...),
+		"false": {
+			"internal/node/node_test.go", "cmd/voip-relay/main_test.go", "hack/demo/manifests/main_test.go", "test/e2e/kind/pool_test.go",
+			"test/e2e/g2/load/cmd/offers/main.go", "test/e2e/g2/path.sh", "test/e2e/g2/x04/x04lab.sh", "test/e2e/g2/testdata/x.json", "test/e2e/g2/m04/testdata/x.json",
+			"test/e2e/g3/run.go", "test/e2e/g3/d08lab.sh", "test/e2e/g3/f02-binder.yaml", "test/e2e/g3/testdata/x.json", "test/e2e/g3/cmd/run/testdata/x.json",
+			"test/media/runjson/testdata/x.json", "test/media/capture/testdata/fuzz/FuzzReadUDP/x",
+			"hack/ci-deps_test.sh", "hack/demo/demo_test.sh", "hack/kind/cluster_test.sh",
+			"docs/lab.md", "docs/cases/g1.md", "hack/lab/up.sh",
+		},
+	}
+	for want, files := range tests {
+		for _, f := range files {
+			if got := changedAreas(t, f); !slices.Contains(got, "kind="+want) {
+				t.Errorf("%s: want kind=%s, got:\n%s", f, want, strings.Join(got, "\n"))
+			}
+		}
+	}
+}
+
+// The kind jobs also run for a change to a file in these directories that
+// e2e-kind.yml or cluster.go names, or a script that these name.
+func TestKindFiles(t *testing.T) {
+	named := regexp.MustCompile(`\b(config|deployments|hack|images|test)/[\w./-]+\.\w+`)
+	files := slices.Clone(kindFiles)
+	for i := 0; i < len(files); i++ { // files grows
+		f := files[i]
+		b, err := os.ReadFile("../../" + f)
+		if err != nil {
+			t.Error(err)
+		}
+		if !strings.HasSuffix(f, ".sh") && f != ".github/workflows/e2e-kind.yml" && f != "test/e2e/kind/cluster.go" {
+			continue
+		}
+		for line := range strings.Lines(string(b)) {
+			if l := strings.TrimSpace(line); strings.HasPrefix(l, "#") || strings.HasPrefix(l, "//") {
+				continue
+			}
+			for _, m := range named.FindAllString(line, -1) {
+				if _, err := os.Stat("../../" + m); err != nil || slices.Contains(files, m) {
+					continue
+				}
+				files = append(files, m)
+				if !slices.Contains(changedAreas(t, m), "kind=true") {
+					t.Errorf("%s names %s, but a change to it does not run the kind jobs", f, m)
+				}
+			}
+		}
+	}
+}
+
+// The G2 path check runs when the kind jobs do, and for its own files.
+func TestG2PathPaths(t *testing.T) {
+	for f, want := range map[string]string{
+		"internal/node/node.go": "true", "test/e2e/g2/path.sh": "true", "test/e2e/g2/lib.sh": "true", "test/e2e/g2/cmd/path/main.go": "true",
+		"test/e2e/g2/k05.sh": "false", "docs/lab.md": "false",
+	} {
+		if got := changedAreas(t, f); !slices.Contains(got, "g2-path="+want) {
+			t.Errorf("%s: want g2-path=%s, got:\n%s", f, want, strings.Join(got, "\n"))
 		}
 	}
 }
