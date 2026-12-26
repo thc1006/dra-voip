@@ -361,8 +361,8 @@ func TestJudgeD11StateDB(t *testing.T) {
 				t.Errorf("%q differs: no raw/%s.db of kind state-db and SHA-256 %s in %+v", tc.differs, c, sum, r.Files)
 			}
 		}
-		got := [3]bool{read(obs, "d11-revoked-replay-rejected", "revocation"), read(obs, "d11-revoked-replay-rejected", "were not read"),
-			read(obs, "d11-quarantined-new-uid-rejected", "were not read")}
+		got := [3]bool{read(obs, "d11-revoked-replay-rejected", "revocation"), read(obs, "d11-revoked-replay-rejected", "were not all read"),
+			read(obs, "d11-quarantined-new-uid-rejected", "were not all read")}
 		if got != tc.want {
 			t.Errorf("%q differs, %q empty: revocation, relay-r's and C6's state.db read %v, want %v", tc.differs, tc.empty, got, tc.want)
 		}

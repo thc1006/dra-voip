@@ -322,6 +322,7 @@ func TestSameCDI(t *testing.T) {
 		{"not in the checkpoint before", false, func(r *Reset) { r.Checkpoint[0] = "" }, "void"},
 		{"gone from the checkpoint after", false, func(r *Reset) { r.Checkpoint[1] = "" }, "fail"},
 		{"the checkpoint after not read", false, func(r *Reset) { r.Checkpoint[1], r.Unread[1] = "", true }, "void"},
+		{"no hashes before", false, func(r *Reset) { r.Files = nil }, "void"},
 		{"in neither checkpoint", false, func(r *Reset) { r.Checkpoint = [2]string{} }, "void"},
 		{"no checkpoint read", false, func(r *Reset) { r.Checkpoint, r.Unread = [2]string{}, [2]bool{true, true} }, "void"},
 		{"the checkpoint before not read, not in the one after", false, func(r *Reset) {
@@ -385,6 +386,7 @@ func TestRevokedReplayRejected(t *testing.T) {
 			r.Revoked, r.Reply = false, []byte(`{"claims":{"r1":{"devices":[{"cdi_device_ids":["dra.voip/endpoint=claim-r1"]}]}}}`)
 		}, "void"},
 		{"not checked for what is left", func(r *Replay) { r.Checked = false }, "void"},
+		{"a spec left, state.db not read", func(r *Replay) { r.Spec, r.Checked = true, false }, "fail"},
 	} {
 		r := d11Replay()
 		tc.change(&r)
@@ -413,6 +415,8 @@ func TestQuarantinedRejected(t *testing.T) {
 		{"no Prepare", func(f *Forcing) { f.Results = nil }, "void"},
 		{"another device", func(f *Forcing) { f.Written = "ep-2" }, "void"},
 		{"state.db not read", func(f *Forcing) { f.State, f.Checked = "", false }, "void"},
+		{"a spec left, state.db not read", func(f *Forcing) { f.State, f.Spec, f.Checked = "", true, false }, "fail"},
+		{"not quarantined, the files not checked", func(f *Forcing) { f.State, f.Checked = "Starting", false }, "fail"},
 	} {
 		f := d11Forcing()
 		tc.change(&f)
