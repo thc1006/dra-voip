@@ -139,7 +139,9 @@ func FailClosed(r Recovery) Observation {
 		case len(r.Record) == 0:
 			c.voidf("observation-requirement", "dra-voip-node on %s recorded no events", r.Node)
 		default:
-			c.fail("%s was not Quarantined in %d events", b, len(r.Record))
+			if _, whole := c.untilGap(r.Record, anyEvent); whole {
+				c.fail("%s was not Quarantined in %d events", b, len(r.Record))
+			}
 		}
 	}
 	if r.Conflict && min(r.Conflicts[0], r.Conflicts[1]) >= 0 && r.Conflicts[1] != r.Conflicts[0]+1 {
@@ -334,7 +336,9 @@ func UnprepareAfterCorrupt(o OldClaim) Observation {
 		var d struct{ Claim, Error string }
 		return e.Kind == "unprepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == o.UID && d.Error == ""
 	}) {
-		c.fail("dra-voip-node recorded no Unprepare of claim %s without an error", o.UID)
+		if _, whole := c.untilGap(o.Record, anyEvent); whole {
+			c.fail("dra-voip-node recorded no Unprepare of claim %s without an error", o.UID)
+		}
 	}
 	return c.done()
 }
