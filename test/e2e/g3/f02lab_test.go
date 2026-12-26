@@ -46,8 +46,9 @@ import (
 // the driver's process group, ssh included. crictl on
 // worker-a lists FAKE_NODE_CONTAINERS when set, else c0ffee, and its
 // kubelet.conf names the API server FAKE_API_SERVER, else
-// 10.78.0.10:6443, which the serial log has probes of unless
-// FAKE_NO_PROBES is set. The API
+// 10.78.0.10:6443. The serial log has one probe of it a second, with the
+// statuses in FAKE_PROBES, or 0 124 124 0 1 when that is unset, and a NUL
+// byte before the third. The API
 // server never answers the cleanup's taint and delete: kubectl gives up
 // with its timeout flags, and without them it logs "kubectl hung". With
 // FAKE_BINDER_DELETES set the delete works, and kubectl names each object
@@ -107,11 +108,12 @@ echo 'g3-heartbeat 2026-12-21T00:10:01Z voip-relay=1 rtpengine=2'
 echo 'g3-heartbeat 2026-12-21T00:10:03Z voip-relay= rtpengine='
 [ "$(grep -c "^sudo -n cat" ` + calls + `)" -lt 2 ] && relay= || relay=3
 echo "g3-heartbeat $(date -u +%FT%T.%NZ) voip-relay=$relay rtpengine=4"
-` +
-			`[ -n "${FAKE_NO_PROBES:-}" ] && exit
-printf 'g3-api 2026-12-21T00:00:00Z 10.78.0.10:6443 0\r\ng3-api 2026-12-21T00:00:02Z 10.78.0.10:6443 124\r\n'
-printf '[ 9.1] g3-api 2026-12-21T00:00:04Z 10.78.0.10:6443 124\r\ng3-api 2026-12-21T00:00:05Z 10.78.0.10:6443 0\r\n'
-printf 'g3-api 2026-12-21T00:00:06Z 10.78.0.10:6443 1\r\n'
+i=0
+for rc in ${FAKE_PROBES-0 124 124 0 1}; do
+  [ $i != 2 ] || printf '[ 9.1]\000 '
+  printf 'g3-api 2026-12-21T00:00:0%dZ 10.78.0.10:6443 %d\r\n' $i "$rc"
+  i=$((i + 1))
+done
 `,
 		filepath.Join(bin, "ssh"): "#!/bin/sh\nshift $(($# - 1))\necho \"ssh $1\" >>" + calls + `
 cat >/dev/null
@@ -247,28 +249,35 @@ func TestF02LabCut(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(out, "watch-whole")); err != nil {
 		t.Errorf("f02lab.sh with every watch running: %v; want watch-whole", err)
 	}
-	probes := "g3-api 2026-12-21T00:00:00Z 10.78.0.10:6443 0\ng3-api 2026-12-21T00:00:02Z 10.78.0.10:6443 124\n" +
-		"g3-api 2026-12-21T00:00:04Z 10.78.0.10:6443 124\ng3-api 2026-12-21T00:00:05Z 10.78.0.10:6443 0\n" +
-		"g3-api 2026-12-21T00:00:06Z 10.78.0.10:6443 1\n"
+	probes := "g3-api 2026-12-21T00:00:00Z 10.78.0.10:6443 0\ng3-api 2026-12-21T00:00:01Z 10.78.0.10:6443 124\n" +
+		"g3-api 2026-12-21T00:00:02Z 10.78.0.10:6443 124\ng3-api 2026-12-21T00:00:03Z 10.78.0.10:6443 0\n" +
+		"g3-api 2026-12-21T00:00:04Z 10.78.0.10:6443 1\n"
 	if b, err := os.ReadFile(filepath.Join(out, "api.txt")); err != nil || string(b) != probes {
 		t.Errorf("api.txt = %q, %v; want %q", b, err, probes)
 	}
-	steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
-	if want := " API server unreachable in 2 probes, 2026-12-21T00:00:02Z to 2026-12-21T00:00:04Z\n"; !strings.Contains(string(steps), want) {
-		t.Errorf("steps.txt =\n%s\nwant a line ending %q", steps, want)
-	}
 }
 
-// A serial log without probes is not taken as an API server always
-// reached.
-func TestF02LabNoProbes(t *testing.T) {
-	out, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_NO_PROBES=1")
-	if err != nil {
-		t.Fatalf("f02lab.sh: %v\ncalls:\n%s", err, calls)
-	}
-	steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
-	if !strings.Contains(string(steps), " no API server probes in the serial log\n") || strings.Contains(string(steps), "reachable") {
-		t.Errorf("steps.txt =\n%s\nwant no API server probes named, and no reachable line", steps)
+// steps.txt has the longest run of probes that did not connect, whatever
+// their status and wherever it is, and says so when there was none or no
+// probe at all.
+func TestF02LabProbes(t *testing.T) {
+	for _, tc := range []struct{ name, probes, want string }{
+		{name: "longest first", probes: "0 124 124 0 1", want: "API server unreachable in 2 probes, 2026-12-21T00:00:01Z to 2026-12-21T00:00:02Z"},
+		{name: "longest last", probes: "0 124 0 1 124", want: "API server unreachable in 2 probes, 2026-12-21T00:00:03Z to 2026-12-21T00:00:04Z"},
+		{name: "none connected", probes: "124 1 124", want: "API server unreachable in 3 probes, 2026-12-21T00:00:00Z to 2026-12-21T00:00:02Z"},
+		{name: "all connected", probes: "0 0", want: "API server reachable in every probe"},
+		{name: "no probes", want: "no API server probes in the serial log"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, calls, err := runF02Lab(t, "F02_WINDOW=0", "FAKE_PROBES="+tc.probes)
+			if err != nil {
+				t.Fatalf("f02lab.sh: %v\ncalls:\n%s", err, calls)
+			}
+			steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+			if !strings.Contains(string(steps), " "+tc.want+"\n") || strings.Count(string(steps), "API server") != 1 {
+				t.Errorf("steps.txt =\n%s\nwant one line on the API server, ending %q", steps, tc.want)
+			}
+		})
 	}
 }
 
@@ -358,18 +367,19 @@ func TestF02LabNodeContainer(t *testing.T) {
 }
 
 // A cut that g0run did not finish fails the run, kubelet goes on and the
-// copy of dra-voip-node's log stops. In node-deleted kubelet restarts
-// first, once ssh reaches worker-a, which registers the deleted Node
-// worker-a again. A failed restart and an INT, TERM or HUP during it stop
-// neither, nor does an API server that no longer answers.
+// run's units on worker-a stop, the API probe too. In node-deleted kubelet
+// restarts first, once ssh reaches worker-a, which registers the deleted
+// Node worker-a again. A failed restart and an INT, TERM or HUP during it
+// stop neither, nor does an API server that no longer answers.
 func TestF02LabCutFailed(t *testing.T) {
+	stop := "ssh sudo systemctl stop g3-heartbeat g3-api; sudo systemctl stop g3-node-log\n"
 	restarted := []string{"ssh true\n", "ssh true\n", "ssh sudo systemctl restart kubelet",
-		"ssh sudo systemctl kill --signal CONT kubelet", "out-of-service-", "f02-binder.yaml", "sudo systemctl stop g3-node-log"}
+		"ssh sudo systemctl kill --signal CONT kubelet", "out-of-service-", "f02-binder.yaml", stop}
 	for _, tc := range []struct {
 		name, variant, signal string
 		want                  []string
 	}{
-		{name: "cut", variant: "cut", want: []string{"ssh sudo systemctl kill --signal CONT kubelet", "out-of-service-", "f02-binder.yaml", "sudo systemctl stop g3-node-log"}},
+		{name: "cut", variant: "cut", want: []string{"ssh sudo systemctl kill --signal CONT kubelet", "out-of-service-", "f02-binder.yaml", stop}},
 		{name: "node-deleted INT", variant: "node-deleted", signal: "INT", want: restarted},
 		{name: "node-deleted TERM", variant: "node-deleted", signal: "TERM", want: restarted},
 		{name: "node-deleted HUP", variant: "node-deleted", signal: "HUP", want: restarted},
