@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
 // Watched is a version of an EndpointOwnership that a watch got at At.
@@ -118,7 +119,8 @@ func lastRequest(watch []Watched, set int32) string {
 
 // NotHeld returns an error if, from from to to, nodeLog, a dra-voip-node's
 // log, has a periodic round that failed on dialogs on block1 or set1, or
-// if quarantines name block1 or block2.
+// if quarantines name block1 or block2. Without one, a log that was not
+// read whole is ErrVoid.
 func NotHeld(nodeLog []byte, from, to time.Time, block1, block2 string, set1 int32, quarantines []v1alpha1.BlockQuarantine) error {
 	var errs []error
 	onSet := regexp.MustCompile(fmt.Sprintf(`dialogs .*\bon set %d\b`, set1))
@@ -137,7 +139,13 @@ func NotHeld(nodeLog []byte, from, to time.Time, block1, block2 string, set1 int
 			errs = append(errs, fmt.Errorf("dialogs held back the addition: %s", l))
 		}
 	}
-	return errors.Join(append(errs, Quarantined(quarantines, block1, block2))...)
+	err := errors.Join(append(errs, Quarantined(quarantines, block1, block2))...)
+	if cut := g1.LogCut(nodeLog); cut != nil && err == nil {
+		return fmt.Errorf("the holder's log: %w: %w", cut, ErrVoid)
+	} else if cut != nil {
+		return errors.Join(err, fmt.Errorf("the holder's log: %w", cut))
+	}
+	return err
 }
 
 // Quarantined returns an error for each of quarantines that names one of
