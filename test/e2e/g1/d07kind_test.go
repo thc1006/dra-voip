@@ -235,13 +235,9 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 	plan("transfer", "transfer", "-realm", eo.Spec.Realm, "-ip", eo.Spec.LocalIP, "-node", node, "-machine-uuid", owner.MachineUUID,
 		"-statement", "the test removed or corrupted state.db; this machine has no other copy")
 	inits := func() bool {
-		x.Inits = nil
-		for _, q := range k.quarantines() {
-			if q.Spec.Node == node && q.Spec.Reason == "TransferInit" {
-				x.Inits = append(x.Inits, q.Spec.Block)
-			}
-		}
-		return len(x.Inits) >= len(x.Old)
+		var done bool
+		x.Inits, done = Initialized(node, x.Old, k.record(node), k.quarantines())
+		return done
 	}
 	if _, ok := kind.WaitFor(60*time.Second, inits); !ok {
 		x.Restarted, x.Record = true, k.logs()[node]

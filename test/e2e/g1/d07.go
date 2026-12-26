@@ -177,6 +177,21 @@ type Exit struct {
 	Record         []events.Event
 }
 
+// Initialized returns the blocks with a TransferInit BlockQuarantine of
+// node, and whether row 7 is done: every block of old has one, and the
+// last owner of eo has written its status. A block added before that
+// write can be Quarantined too.
+func Initialized(node string, old []string, eo v1alpha1.EndpointOwnership, bqs []v1alpha1.BlockQuarantine) ([]string, bool) {
+	var inits []string
+	for _, q := range bqs {
+		if q.Spec.Node == node && q.Spec.Reason == "TransferInit" {
+			inits = append(inits, q.Spec.Block)
+		}
+	}
+	owner := eo.Spec.Owners[len(eo.Spec.Owners)-1]
+	return inits, len(inits) >= len(old) && eo.Status.WriterIncarnation == owner.Incarnation
+}
+
 // TransferExit judges d07-transfer-exit: after a transfer to the same
 // machine dra-voip-node takes row 7 by itself, which Quarantines every
 // old block, the tools retire them and add a block, a relay runs on the
