@@ -22,6 +22,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
 func write(t *testing.T, name, s string) string {
@@ -84,5 +86,25 @@ func TestDrainedAt(t *testing.T) {
 	}
 	if got := DrainedAt([]byte(log), "eeee"); !got.IsZero() {
 		t.Errorf("DrainedAt of an epoch without the line = %v, want zero", got)
+	}
+}
+
+// A relay log without voip-relay's last line does not show how often the
+// relay started RTPengine, or that RTPengine passed no checks.
+func TestRelayLogEnd(t *testing.T) {
+	const killed = "voip-relay run: rtpengine exited: signal: killed\n"
+	for _, tc := range []struct {
+		run, last, void string
+		judge           func(dir string) ([]g1.Observation, error)
+	}{
+		{"m17", killed, "m17v2-ends void", M17},
+		{"m17bc", "voip-relay run: socket 127.0.0.1:26002 of relayBackend is not rtpengine's\n", "m17bc-refused void", M17BeforeChild},
+		{"ng05", killed, "ng05-ended void", NG05},
+	} {
+		dir := kindRun(t, tc.run)
+		rewrite(t, filepath.Join(dir, "relay-R.log"), tc.last, "")
+		if obs, err := tc.judge(dir); err != nil || !slices.Contains(kinds(obs), tc.void) {
+			t.Errorf("%s without the last line of R's log: %q, %v; want %s", tc.run, kinds(obs), err, tc.void)
+		}
 	}
 }

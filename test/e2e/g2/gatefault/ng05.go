@@ -203,7 +203,7 @@ func readKilled(dir, point string) (Killed, error) {
 	if err != nil {
 		return Killed{}, err
 	}
-	k.Started, k.Cut = strings.Count(string(relayLog), `msg="rtpengine started"`), g1.LogCut(relayLog)
+	k.Started, k.Cut = strings.Count(string(relayLog), `msg="rtpengine started"`), relayLogCut(relayLog)
 	if k.Kept, err = readKept(dir); err != nil {
 		return Killed{}, err
 	}
