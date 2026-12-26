@@ -17,7 +17,9 @@ limitations under the License.
 package g2
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -106,8 +108,41 @@ func TestThroughGate(t *testing.T) {
 	}
 }
 
+// ng03Dir writes the files of th's run, with the delete's record in
+// ngsend.jsonl or the journal cut if th says so.
+func ng03Dir(t *testing.T, th Through) string {
+	t.Helper()
+	files := accessFiles(th.Access)
+	for _, f := range []string{"ping-control.txt", "ping-foreign.txt", "echo.txt"} {
+		delete(files, f)
+	}
+	files["ng03.json"] = map[string]string{"callID": th.CallID, "offerID": th.OfferID, "deleteID": th.DeleteID}
+	files["ng03-unsent.txt"] = th.Unsent + "\n"
+	dir := writeFiles(t, files)
+	if th.Unsent == "no ngsend in the stage" {
+		return dir
+	}
+	var sent []byte
+	for _, n := range []string{"offer", "delete"} {
+		r, _ := json.Marshal(map[string]any{"name": n, "reply": th.Replies[n]})
+		sent = append(append(sent, r...), '\n')
+	}
+	if th.Last == "cut" {
+		sent = sent[:len(sent)-10]
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ngsend.jsonl"), sent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeJournal(t, filepath.Join(dir, "ng.journal"), th.Records...)
+	if th.NoJournal != "" {
+		if err := os.Truncate(filepath.Join(dir, "ng.journal"), 16); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
 func TestNG03(t *testing.T) {
-	const cutName = "the port-forward's record cut"
 	for _, tc := range []struct {
 		name   string
 		change func(*Through)
@@ -138,7 +173,6 @@ func TestNG03(t *testing.T) {
 		{"one packet to the backend", func(t *Through) {
 			t.Tables["worker-a"][tested].Counters["backend-relay"] = NftCounter{Handle: 10, Packets: 1}
 		}, []runjson.JudgmentResult{"holds", "holds"}},
-		{cutName, func(*Through) {}, []runjson.JudgmentResult{"void", "holds"}},
 		{"connected as nobody", func(t *Through) { t.Connects["nobody"] = "connected c1 d6:result4:ponge" }, []runjson.JudgmentResult{"fail", "holds"}},
 		{"connected as nobody, no rules after the requests", func(t *Through) {
 			rulesLost(&t.Access)
@@ -147,36 +181,7 @@ func TestNG03(t *testing.T) {
 	} {
 		th := throughRun()
 		tc.change(&th)
-		files := accessFiles(th.Access)
-		for _, f := range []string{"ping-control.txt", "ping-foreign.txt", "echo.txt"} {
-			delete(files, f)
-		}
-		files["ng03.json"] = map[string]string{"callID": th.CallID, "offerID": th.OfferID, "deleteID": th.DeleteID}
-		files["ng03-unsent.txt"] = th.Unsent + "\n"
-		if tc.name == cutName {
-			files["connect-port-forward.txt"] = "connected"
-		}
-		dir := writeFiles(t, files)
-		if th.Unsent != "no ngsend in the stage" {
-			var sent []byte
-			for _, n := range []string{"offer", "delete"} {
-				r, _ := json.Marshal(map[string]any{"name": n, "reply": th.Replies[n]})
-				sent = append(append(sent, r...), '\n')
-			}
-			if th.Last == "cut" {
-				sent = sent[:len(sent)-10]
-			}
-			if err := os.WriteFile(filepath.Join(dir, "ngsend.jsonl"), sent, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			writeJournal(t, filepath.Join(dir, "ng.journal"), th.Records...)
-			if th.NoJournal != "" {
-				if err := os.Truncate(filepath.Join(dir, "ng.journal"), 16); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		obs, err := NG03(dir)
+		obs, err := NG03(ng03Dir(t, th))
 		if err != nil {
 			t.Fatalf("%s: NG03() = %v", tc.name, err)
 		}
@@ -186,6 +191,57 @@ func TestNG03(t *testing.T) {
 		}
 		if !slices.Equal(got, tc.want) || obs[0].Kind != "ng03-direct-blocked" {
 			t.Errorf("%s: NG03() = %v %v, want %v", tc.name, got, obs, tc.want)
+		}
+	}
+}
+
+// NG03 without one of its files, or with it cut: what is left still
+// fails the run when it shows a violation, and is else no reason to.
+func TestNG03CutFile(t *testing.T) {
+	missing := func(p string, _ int64) error { return os.Remove(p) }
+	empty := func(p string, _ int64) error { return os.Truncate(p, 0) }
+	offerOnly := func(p string, _ int64) error {
+		b, err := os.ReadFile(p)
+		return errors.Join(err, os.Truncate(p, int64(bytes.IndexByte(b, '\n')+1)))
+	}
+	short := func(p string, size int64) error { return os.Truncate(p, size-1) }
+	offerRefused := func(t *Through) { t.Replies["offer"] = []byte("c1 d6:result5:errore") }
+	journalRefused := func(t *Through) { t.Records[1].Result = "error" }
+	for _, tc := range []struct {
+		name, file string
+		change     func(*Through)
+		cut        func(path string, size int64) error
+		want       []runjson.JudgmentResult
+	}{
+		{"cut", "connect-port-forward.txt", func(*Through) {}, short, []runjson.JudgmentResult{"void", "holds"}},
+		{"missing", "ngsend.jsonl", func(*Through) {}, missing, []runjson.JudgmentResult{"holds", "void"}},
+		{"missing, the offer refused in the journal", "ngsend.jsonl", journalRefused, missing, []runjson.JudgmentResult{"holds", "fail"}},
+		{"empty", "ngsend.jsonl", func(*Through) {}, empty, []runjson.JudgmentResult{"holds", "void"}},
+		{"without the delete", "ngsend.jsonl", func(*Through) {}, offerOnly, []runjson.JudgmentResult{"holds", "void"}},
+		{"without the delete, the offer refused", "ngsend.jsonl", offerRefused, offerOnly, []runjson.JudgmentResult{"holds", "fail"}},
+		{"cut after its records, the offer refused in it", "ng.journal", journalRefused, short, []runjson.JudgmentResult{"holds", "fail"}},
+	} {
+		th := throughRun()
+		tc.change(&th)
+		dir := ng03Dir(t, th)
+		f := filepath.Join(dir, tc.file)
+		fi, err := os.Stat(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tc.cut(f, fi.Size()); err != nil {
+			t.Fatal(err)
+		}
+		obs, err := NG03(dir)
+		if err != nil {
+			t.Fatalf("%s %s: NG03() = %v", tc.file, tc.name, err)
+		}
+		var got []runjson.JudgmentResult
+		for _, o := range obs {
+			got = append(got, o.Result)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s %s: NG03() = %v %v, want %v", tc.file, tc.name, got, obs, tc.want)
 		}
 	}
 }

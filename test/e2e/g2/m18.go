@@ -235,7 +235,7 @@ func BackendUID(kind string, a Access) g1.Observation {
 		switch {
 		case r == "":
 			voids = append(voids, fmt.Sprintf("no record of the connection as %s", by))
-		case cut && !strings.HasPrefix(r, "connected"):
+		case cut && r != "refused" && !strings.HasPrefix(r, "connected"):
 			// What is left does not show how it ended.
 		case strings.HasPrefix(r, "error "):
 			voids = append(voids, fmt.Sprintf("the connection as %s ended with %q", by, r))
