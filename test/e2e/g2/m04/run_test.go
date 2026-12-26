@@ -591,6 +591,10 @@ func TestJudge(t *testing.T) {
 			unrecorded(t, dir)
 		}, result: Fail, reason: "m04-media: ", more: true},
 		{name: "A's callee hears a gap", change: silent, result: Fail, reason: "m04-media: ua-b does not hear ua-a throughout"},
+		{name: "A's callee hears a gap and A not recorded", change: func(t *testing.T, dir string) {
+			silent(t, dir)
+			unrecorded(t, dir)
+		}, result: Fail, reason: "m04-media: ua-b does not hear ua-a throughout", more: true},
 		{name: "A's callee hears a gap and no counts", change: func(t *testing.T, dir string) {
 			silent(t, dir)
 			remove(t, dir, "counts.txt")

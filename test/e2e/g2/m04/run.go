@@ -32,8 +32,6 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
-	"github.com/thc1006/dra-voip/test/media/g0a"
-	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // AddPlan returns the plan that gives record name of eos one block more,
@@ -104,10 +102,6 @@ func Judge(dir string) (Result, []string) {
 		kept, served = append(kept, target.Name), append(served, Served{r.HolderJournal, r.HolderCut, target})
 	}
 	placed, up, pre := r.Placed(), r.Up(av), r.Precondition(av)
-	heard := r.heardA()
-	if errors.Is(heard, g0a.ErrFaintOwnTone) {
-		heard = nil // no reason for a gap
-	}
 	checks := []Check{
 		guarded,
 		{"m04-purpose", r.known()},
@@ -129,11 +123,11 @@ func Judge(dir string) (Result, []string) {
 			return cmp.Or(Kept(samples, r.Add, until, block1.Name, r.Relay.Spec.ClaimUID), void(serr), callA)
 		}),
 		check("m04-sdp", placed, nil, func() error { return cmp.Or(Unmoved(callerA, calleeA, r.Add, up == nil), callA) }),
-		check("m04-media", errors.Join(placed, up, heard), nil, func() error {
+		check("m04-media", errors.Join(placed, up), nil, func() error {
 			if !r.listens() {
 				return callA
 			}
-			return cmp.Or(g2.Steady(filepath.Join(dir, "call-a"), topology.G0a(), CallA, r.Add), callA)
+			return cmp.Or(r.Steady(), callA)
 		}),
 		check("m04-media", errors.Join(placed, up), avErr, func() error { return cmp.Or(Counted(counts, r.Add, av), void(cntErr)) }),
 	}

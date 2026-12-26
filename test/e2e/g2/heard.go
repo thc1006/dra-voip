@@ -40,28 +40,34 @@ const recordSlack = 2 * time.Second
 func Heard(dir string, t topology.Topology, c g0a.Call) error {
 	var errs, faint []error
 	for _, p := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
-		own, err := t.UA(p[0])
-		peer, perr := t.UA(p[1])
-		info, s, rerr := wav.Read(filepath.Join(dir, p[0], "out", filepath.Base(g0a.RecFile)))
-		if err = errors.Join(err, perr, rerr); err == nil {
-			err = wav.CheckPJMedia(info)
-		}
-		if err == nil {
-			err = g0a.CheckTone(s, tone.Frequencies[peer.Tone], tone.Frequencies[own.Tone], g0a.ToneAmplitude)
-		}
-		if err == nil || errors.Is(err, g0a.ErrFaintOwnTone) {
-			if d := time.Duration(len(s)) * time.Second / time.Duration(info.SampleRate); d < c.Duration-recordSlack {
-				err = fmt.Errorf("recorded %v of a %v call", d, c.Duration)
-			}
-		}
-		if err != nil {
-			err = fmt.Errorf("%s does not hear %s: %w", p[0], p[1], err)
-		}
-		if errors.Is(err, g0a.ErrFaintOwnTone) {
+		if err := HeardBy(dir, t, p[0], p[1], c.Duration); errors.Is(err, g0a.ErrFaintOwnTone) {
 			faint = append(faint, err)
 		} else {
 			errs = append(errs, err)
 		}
 	}
 	return cmp.Or(errors.Join(errs...), errors.Join(faint...))
+}
+
+// HeardBy is Heard for the recording of ua alone, in a call of duration d
+// with peer.
+func HeardBy(dir string, t topology.Topology, ua, peer string, d time.Duration) error {
+	own, err := t.UA(ua)
+	other, perr := t.UA(peer)
+	info, s, rerr := wav.Read(filepath.Join(dir, ua, "out", filepath.Base(g0a.RecFile)))
+	if err = errors.Join(err, perr, rerr); err == nil {
+		err = wav.CheckPJMedia(info)
+	}
+	if err == nil {
+		err = g0a.CheckTone(s, tone.Frequencies[other.Tone], tone.Frequencies[own.Tone], g0a.ToneAmplitude)
+	}
+	if err == nil || errors.Is(err, g0a.ErrFaintOwnTone) {
+		if n := time.Duration(len(s)) * time.Second / time.Duration(info.SampleRate); n < d-recordSlack {
+			err = fmt.Errorf("recorded %v of a %v call", n, d)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%s does not hear %s: %w", ua, peer, err)
+	}
+	return nil
 }
