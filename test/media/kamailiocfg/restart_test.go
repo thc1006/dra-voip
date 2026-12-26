@@ -37,12 +37,20 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
-// kill sends Kamailio signal sig, waits for it to exit and starts it
-// again on the same database.
+// kill stops Kamailio with signal sig and starts it again on the same
+// database.
 func (k *g2) kill(sig string) {
+	k.t.Helper()
+	k.stop(sig)
+	k.restart()
+}
+
+// stop sends Kamailio signal sig and waits for it to exit.
+func (k *g2) stop(sig string) {
 	k.t.Helper()
 	argv := k.rt.Argv("kill", "--signal", sig, k.name)
 	if out, err := exec.CommandContext(k.t.Context(), argv[0], argv[1:]...).CombinedOutput(); err != nil {
@@ -53,7 +61,6 @@ func (k *g2) kill(sig string) {
 	if _, err := k.rt.Wait(ctx, k.name); err != nil {
 		k.t.Fatalf("kamailio did not exit on SIG%s: %v", sig, err)
 	}
-	k.restart()
 }
 
 // m07Call is an answered call of M07, between UAs of its own.
@@ -265,9 +272,10 @@ func m07Invite(sip netip.AddrPort, id, callee string) (*net.UDPConn, []byte, err
 }
 
 // M07: initial INVITEs sent from the kill until one is answered after
-// the executor opened Kamailio again are refused, with 503 or no answer
-// and no session at the relay, or complete, and then end with the relay's
-// delete.
+// the executor opened Kamailio again are refused, with 503 or no answer,
+// or complete, and then end with the relay's delete. The relay may keep
+// the session of a refused one only if its last offer came before
+// Kamailio exited and its 503, if any, after.
 func TestG2RestartNewCalls(t *testing.T) {
 	for _, sig := range []string{"TERM", "KILL"} {
 		t.Run(sig, func(t *testing.T) {
@@ -306,7 +314,9 @@ func TestG2RestartNewCalls(t *testing.T) {
 					time.Sleep(200 * time.Millisecond) //nolint:forbidigo // the pace of new calls
 				}
 			})
-			k.kill(sig)
+			k.stop(sig)
+			exited := time.Now()
+			k.restart()
 			ready := time.Now()
 			k.open(cands)
 			opened.Store(new(time.Now()))
@@ -323,8 +333,11 @@ func TestG2RestartNewCalls(t *testing.T) {
 					t.Errorf("%s: %v", r.id, r.err)
 				// Refused: 503, or Timer B fired.
 				case r.final == nil || resp.Status == 503:
-					if !eventually(func() bool { return !m.session(r.id) }) {
-						t.Errorf("%s got %q, and the relay has a session of it", r.id, r.final)
+					at := m.lastOffer(r.id)
+					lost := !at.IsZero() && at.Before(exited) && (r.final == nil || r.at.After(exited))
+					if !lost && !eventually(func() bool { return !m.session(r.id) }) {
+						t.Errorf("%s got %q at %v, and the relay has a session of it: offer at %v, Kamailio exited at %v",
+							r.id, r.final, r.at, at, exited)
 					}
 					refused++
 				case resp.Status == 200:
@@ -343,6 +356,51 @@ func TestG2RestartNewCalls(t *testing.T) {
 			}
 			t.Logf("%d INVITEs, %d refused; Kamailio ready %v after the kill, opened %v, first call answered %v",
 				len(results), refused, ready.Sub(killed), opened.Load().Sub(killed), first.Sub(killed))
+		})
+	}
+}
+
+// M07: Kamailio does not keep a call that was ringing when it stopped. The
+// INVITE sent again after the restart gets 503, and the relay keeps the
+// call's session: the new calls that fill the relay get none of its ports.
+func TestG2RestartRinging(t *testing.T) {
+	for _, sig := range []string{"TERM", "KILL"} {
+		t.Run(sig, func(t *testing.T) {
+			r := startRTPengine(t, g0a.RTPengineImage)
+			k := startG2(t, fmt.Sprintf("INSERT INTO rtpengine (setid, url) VALUES (1, 'udp:%s:%d');\n", r.IP, r.NGPort))
+			cands := map[int]string{1: "1:1:claim-1:ep-1"}
+			k.open(cands)
+			caller, ringer, call := newUA(t, "", ""), newRawUA(t), "m07-ringing-"+sig
+			media := mediaAt(t, ringing(t, k, call, caller, ringer).b)
+			k.kill(sig)
+			held := r.sockets(t)
+			caller.send(k, inviteRequest(caller.addr, call, "callee@"+ringer.addr, offer))
+			caller.next(t, "SIP/2.0 503")
+			k.open(cands)
+
+			callee, calls := newUA(t, "callee", answerSDP), 0
+			for ; ; calls++ {
+				raw, m := k.inviteSDP(fmt.Sprintf("m07-fill-%s-%d", sig, calls), "callee@"+callee.addr, offer)
+				if m.Status != 200 {
+					break
+				}
+				if a, b := mediaAt(t, raw), mediaAt(t, callee.next(t, "INVITE")); a == media || b == media {
+					t.Errorf("call %d got %v and %v, and %v is the ringing call's", calls, a, b, media)
+				}
+			}
+			// Kamailio sends a delete for the call the full relay refused.
+			if !eventually(func() bool { return r.commands(t, "delete") == 1 }) {
+				t.Errorf("the relay got %d deletes, want the refused call's", r.commands(t, "delete"))
+			}
+			// Each call holds an RTP and an RTCP socket for each side.
+			if n := r.sockets(t); held == 0 || calls < 60 || n != held+4*calls {
+				t.Errorf("%d media sockets with %d new calls, want the ringing call's %d and 4 for each", n, calls, held)
+			}
+			for key, p := range k.deletes() {
+				if strings.HasSuffix(p, ":"+call) {
+					t.Errorf("a delete of the ringing call is recorded: %s %s", key, p)
+				}
+			}
 		})
 	}
 }

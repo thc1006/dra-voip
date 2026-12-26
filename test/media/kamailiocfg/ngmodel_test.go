@@ -48,6 +48,7 @@ type ngModel struct {
 
 	mu       sync.Mutex
 	sessions map[string]time.Time // call-id to the session's end, zero while none is due
+	offers   map[string]time.Time // call-id to when its last offer came
 	replies  map[string]*ngReply  // by cookie
 }
 
@@ -63,7 +64,7 @@ func newNGModel(t *testing.T) *ngModel {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	m := &ngModel{sessions: map[string]time.Time{}, replies: map[string]*ngReply{}}
+	m := &ngModel{sessions: map[string]time.Time{}, offers: map[string]time.Time{}, replies: map[string]*ngReply{}}
 	m.addr, m.got = c.LocalAddr().String(), make(chan []byte, 32)
 	go func() {
 		buf := make([]byte, 65535)
@@ -82,6 +83,9 @@ func newNGModel(t *testing.T) *ngModel {
 			if !seen {
 				r = &ngReply{ready: make(chan struct{})}
 				m.replies[string(cookie)] = r
+				if ngField(req, "command") == "offer" {
+					m.offers[ngField(req, "call-id")] = time.Now()
+				}
 			}
 			m.mu.Unlock()
 			go func() {
@@ -162,6 +166,13 @@ func (m *ngModel) session(id string) bool {
 	defer m.mu.Unlock()
 	end, ok := m.sessions[id]
 	return ok && (end.IsZero() || time.Now().Before(end))
+}
+
+// lastOffer returns when the last offer of call-id id came, or zero.
+func (m *ngModel) lastOffer(id string) time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.offers[id]
 }
 
 // noSession fails unless the session of id is gone within wait.
