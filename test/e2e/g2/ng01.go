@@ -250,11 +250,11 @@ func backends(call string, r runjson.Run) map[string]backend {
 
 // ng01Checks judges NG01 on r, the formal run in call, with eos, the
 // EndpointOwnerships of its path run. ng01-no-dra-keys judges draKeys on
-// each node that has a relay's block, the others forwarded on the gate of
-// the relay that took the call's first offer. Those are void unless the
-// bridge capture and that gate's capture are whole, but one that failed
-// still fails. It returns the backend captures it read and the notes of
-// forwarded.
+// each node that has a relay's block and is void when a relay has none, the
+// others forwarded on the gate of the relay that took the call's first
+// offer. Those are void unless the bridge capture and that gate's capture
+// are whole, but one that failed still fails. It returns the backend
+// captures it read and the notes of forwarded.
 func ng01Checks(call string, r runjson.Run, eos []v1alpha1.EndpointOwnership) (checks []ngCheck, read []runjson.ID, notes []string) {
 	bs := backends(call, r)
 	t, relay, offer, unknown := chosenOffer(call)
@@ -263,13 +263,14 @@ func ng01Checks(call string, r runjson.Run, eos []v1alpha1.EndpointOwnership) (c
 	var sent []ngstream.Message
 	var voids []error
 	var missed error // why sent may lack a message
-	nodes := map[string]bool{}
+	nodes, gates := map[string]bool{}, map[string]bool{}
 	for _, eo := range eos {
 		for _, b := range eo.Spec.Blocks {
 			gate := fmt.Sprintf("%s:%d", b.GateIngress.BindIP, b.GateIngress.Port)
 			if !slices.ContainsFunc(t.Relays, func(rl topology.Relay) bool { return gate == fmt.Sprintf("%s:%d", rl.IP, rl.NGPort) }) {
 				continue
 			}
+			gates[gate] = true
 			var node string
 			if o := eo.Spec.Owners; len(o) > 0 {
 				node = o[len(o)-1].NodeName
@@ -293,6 +294,17 @@ func ng01Checks(call string, r runjson.Run, eos []v1alpha1.EndpointOwnership) (c
 					}
 				}
 			}
+		}
+	}
+	for _, rl := range t.Relays {
+		gate := fmt.Sprintf("%s:%d", rl.IP, rl.NGPort)
+		if gates[gate] {
+			continue
+		}
+		err := fmt.Errorf("no EndpointOwnership has the gate %s", gate)
+		voids = append(voids, err)
+		if gate == pick && unknown == nil {
+			missed = err
 		}
 	}
 	var reqs []ngstream.Message
