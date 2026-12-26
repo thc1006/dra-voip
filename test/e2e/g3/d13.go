@@ -243,8 +243,8 @@ func (r Rejoined) drops(prefix string) []runjson.Injection {
 	return out
 }
 
-// Judged returns the variant r is judged as: node-deleted when PodGC
-// deleted the old dra-voip-node Pod before the join, node-kept for a
+// Judged returns the variant that r is a run of: node-deleted when PodGC
+// deleted the old dra-voip-node Pod before the join, fast-rejoin for a
 // node-deleted run in which it did not.
 func (r Rejoined) Judged() string {
 	for _, p := range r.Pods {
@@ -255,7 +255,7 @@ func (r Rejoined) Judged() string {
 		}
 	}
 	if r.Variant == "node-deleted" {
-		return "node-kept"
+		return "fast-rejoin"
 	}
 	return r.Variant
 }
@@ -264,8 +264,8 @@ func (r Rejoined) Judged() string {
 // control plane saw worker-a not Ready for more than 50 s before the
 // join; worker-c joined as worker-a with its own systemUUID inside T1;
 // and the fence stopped worker-a inside T2, or after T1 in old-back,
-// before lm-worker-c's release. A node-deleted run whose old Pod PodGC
-// did not delete is judged as node-kept, which its reasons say.
+// before lm-worker-c's release. A run that PodGC made one of another
+// variant than the one asked for is void.
 func LabPrecondition(r Rejoined) g1.Observation {
 	start, release, voids := span(r.drops("t1-"))
 	if !slices.Contains([]string{"node-deleted", "fast-rejoin", "node-kept", "old-back"}, r.Variant) {
@@ -294,11 +294,10 @@ func LabPrecondition(r Rejoined) g1.Observation {
 	if r.Fenced.Before(from) || !r.Fenced.Before(to) {
 		voids = append(voids, fmt.Sprintf("the fence stopped worker-a at %s, not between %s and %s", r.Fenced, from, to))
 	}
-	o := g1.NewObservation("d13-precondition", nil, voids)
 	if j := r.Judged(); j != r.Variant {
-		o.Reasons = append(o.Reasons, runjson.Reason("derivation/d13-precondition: judged as "+j))
+		voids = append(voids, fmt.Sprintf("the run is one of %s, not of %s", j, r.Variant))
 	}
-	return o
+	return g1.NewObservation("d13-precondition", nil, voids)
 }
 
 // OldSide judges d13-old-side: back after T1, the old machine's

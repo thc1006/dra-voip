@@ -256,14 +256,14 @@ func TestD13LabPrecondition(t *testing.T) {
 			r.Variant, r.Injections, r.Fenced = "old-back", slices.Delete(r.Injections, 4, 8), t0.Add(12*time.Minute)
 		}, want: "holds", judged: "old-back"},
 		{name: "node-deleted, PodGC first", change: func(r *Rejoined) { r.Variant, r.Pods = "node-deleted", []Seen[corev1.Pod]{gced} }, want: "holds", judged: "node-deleted"},
-		{name: "node-deleted, old Pod kept", change: func(r *Rejoined) { r.Variant = "node-deleted" }, want: "holds", judged: "node-kept"},
+		{name: "node-deleted, old Pod kept", change: func(r *Rejoined) { r.Variant = "node-deleted" }, want: "void", judged: "fast-rejoin"},
 		{name: "an unknown variant", change: func(r *Rejoined) { r.Variant = "node-gone" }, want: "void", judged: "node-gone"},
 		{name: "node-deleted, PodGC after the join", change: func(r *Rejoined) {
 			late := gced
 			late.Object.Status.Conditions = []corev1.PodCondition{{Type: corev1.DisruptionTarget, Reason: "DeletionByPodGC", LastTransitionTime: metav1.NewTime(t0.Add(4 * time.Minute))}}
 			r.Variant, r.Pods = "node-deleted", []Seen[corev1.Pod]{late}
-		}, want: "holds", judged: "node-kept"},
-		{name: "fast-rejoin beaten by PodGC", change: func(r *Rejoined) { r.Variant, r.Pods = "fast-rejoin", []Seen[corev1.Pod]{gced} }, want: "holds", judged: "node-deleted"},
+		}, want: "void", judged: "fast-rejoin"},
+		{name: "fast-rejoin beaten by PodGC", change: func(r *Rejoined) { r.Variant, r.Pods = "fast-rejoin", []Seen[corev1.Pod]{gced} }, want: "void", judged: "node-deleted"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := rejoined()
@@ -272,8 +272,8 @@ func TestD13LabPrecondition(t *testing.T) {
 			if got.Result != tt.want || r.Judged() != tt.judged {
 				t.Errorf("LabPrecondition() = %s %q judged as %s, want %s judged as %s", got.Result, got.Reasons, r.Judged(), tt.want, tt.judged)
 			}
-			if note := slices.Contains(got.Reasons, runjson.Reason("derivation/d13-precondition: judged as "+tt.judged)); note != (tt.judged != r.Variant) {
-				t.Errorf("LabPrecondition() reasons %q, want the judged branch %s noted only when it is not the variant", got.Reasons, tt.judged)
+			if other := strings.Contains(fmt.Sprint(got.Reasons), "the run is one of "+tt.judged+", not of "+r.Variant); other != (tt.judged != r.Variant) {
+				t.Errorf("LabPrecondition() reasons %q, want %s named only when it is not the variant", got.Reasons, tt.judged)
 			}
 		})
 	}
