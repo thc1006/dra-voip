@@ -99,6 +99,9 @@ type runner struct {
 	ending  bool // the call ends: no step starts
 	met     int  // steps met
 	done    bool
+	// rejected is set once a reject step has refused the first INVITE: the
+	// UA stays for its ACK.
+	rejected bool
 }
 
 // run runs c on the sockets sip and rtp until its call ends. When ctx ends
@@ -209,8 +212,8 @@ func (r *runner) begin() {
 			// RFC 3261 section 9.1 has a UA wait for a provisional response.
 			r.sendCancel(cancel(r.client.req))
 		}
-	case s.Action == "refuse":
-		// It waits for the next re-INVITE.
+	case s.Action == "refuse" || s.Action == "reject":
+		// It waits for the INVITE it refuses.
 	case s.Action == "answer":
 		// The first INVITE's 200, now or once it comes.
 		r.refuse = r.start
@@ -258,8 +261,7 @@ func (r *runner) hangUp() {
 		r.cancelInvite()
 	case r.dlg == nil:
 		r.ending, r.done = true, true
-	case r.server != nil && strings.HasPrefix(r.server.held.Start, "SIP/2.0 2"):
-		// The first INVITE, still unanswered.
+	case r.unanswered():
 		_, tag, _ := strings.Cut(r.dlg.local, ";tag=")
 		_ = r.ua.Send(Reply(r.server.req, "480 Temporarily Unavailable", tag, "", ""), r.peer)
 		r.ending, r.done = true, true
@@ -267,6 +269,11 @@ func (r *runner) hangUp() {
 		r.ending = true
 		r.request(r.dlg.request("BYE", newBranch()))
 	}
+}
+
+// unanswered reports whether a step holds the answer to the first INVITE.
+func (r *runner) unanswered() bool {
+	return r.server != nil && r.server.held.Start != "" && !strings.Contains(r.server.req.Get("to"), ";tag=")
 }
 
 // cancelInvite sends the CANCEL of our first INVITE, once its transaction
@@ -464,16 +471,18 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 		return
 	}
 	r.dlg.rcseq = n
-	if tag == "" && r.running && r.Steps[r.step].Action == "refuse" {
-		s := r.Steps[r.step]
-		r.server.held, _ = refusal(m, s.Code, "")
-		r.refuse = now.Add(s.Delay)
-		return
-	}
+	refuses := "refuse"
 	if tag != "" {
+		refuses = "reject"
 		ringing := Reply(m, "180 Ringing", tag, r.contact(), "")
 		r.server.respond(ringing, now)
 		_ = r.ua.Send(ringing, from)
+	}
+	if r.running && r.Steps[r.step].Action == refuses {
+		s := r.Steps[r.step]
+		r.server.held, _ = refusal(m, s.Code, tag)
+		r.refuse = now.Add(s.Delay)
+		return
 	}
 	offer, err := sipmsg.ParseSDP([]byte(m.Body))
 	dir := "sendrecv"
@@ -514,7 +523,7 @@ func (r *runner) canceled(m Msg, from *net.UDPAddr) {
 	if toInvite.Start == "" {
 		return
 	}
-	if strings.HasPrefix(r.server.held.Start, "SIP/2.0 2") {
+	if r.unanswered() {
 		r.ending, r.done = true, true
 	}
 	r.server.held, r.refuse = Msg{}, time.Time{}
@@ -559,8 +568,12 @@ func (r *runner) tick(now time.Time) {
 		}
 	}
 	if r.server != nil {
-		if resend, _ := r.server.tick(now); resend {
+		resend, timedOut := r.server.tick(now)
+		if resend {
 			_ = r.ua.Send(r.server.last, r.peer)
+		}
+		if r.rejected && (r.server.acked || timedOut) {
+			r.done = true
 		}
 		if r.server.held.Start != "" && !r.refuse.IsZero() && !now.Before(r.refuse) {
 			r.refuse = time.Time{}
@@ -571,6 +584,8 @@ func (r *runner) tick(now time.Time) {
 			_ = r.ua.Send(resp, r.peer)
 			// A stopped refuse step has ended already.
 			if r.running {
+				r.rejected = r.Steps[r.step].Action == "reject"
+				r.ending = r.rejected
 				r.end(resp.Start, true)
 			}
 		}
