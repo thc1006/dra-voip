@@ -43,10 +43,11 @@ import (
 // verdict comes from them; the lab's facts, its verdict's failed parts, a
 // netem that did not hold and a missing Kamailio record make a run without
 // failures INVALID, as does a judgment that the item needs and the analyzer
-// did not make. In a run of M20, a failed judgment of the path, or of an
-// idle tap, voids: the run does not show that the oracle judged the call the
-// case needs. RTCP missing on a leg counts for M01 alone, as in
-// baseline.Outcome. A run that did not start keeps its verdict.
+// did not make. M20's stop-relay is also judged on its second call's
+// preparation. In a run of M20, a failed judgment of the path, or of an idle
+// tap, voids: the run does not show that the oracle judged the call the case
+// needs. RTCP missing on a leg counts for M01 alone, as in baseline.Outcome.
+// A run that did not start keeps its verdict.
 func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []runjson.File, rec *runjson.G2) (runjson.Run, error) {
 	f, err := os.Open(filepath.Join(dir, "run.json"))
 	if err != nil {
@@ -82,6 +83,9 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 		return r, err
 	}
 	path = slices.Concat(idle, path)
+	if itemOf(r).apart() {
+		path = append(path, secondCallJudgment(dir, r))
+	}
 	if r.CaseID == "M20" {
 		path = premises(path)
 	}
@@ -118,6 +122,11 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 	return r, g0a.WriteRunJSON(dir, r)
 }
 
+// itemOf is the item r names.
+func itemOf(r runjson.Run) *Item {
+	return &Item{Item: baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)}}
+}
+
 // premises are js with each failure as a void of its premise.
 func premises(js []runjson.Judgment) []runjson.Judgment {
 	js = slices.Clone(js)
@@ -142,7 +151,7 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 	if err != nil {
 		return nil, err
 	}
-	call, _ = (&Item{Item: baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)}}).judged(call)
+	call, _ = itemOf(r).judged(call)
 	uas := []string{call.Caller, call.Callee}
 	var out []runjson.Judgment
 	for _, h := range r.CaptureHealth {
