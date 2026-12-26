@@ -331,8 +331,8 @@ func TestKamailioStrictSourceOff(t *testing.T) {
 	}
 }
 
-// Each value of a g2.cfg define adds it to Kamailio's arguments, and
-// every define of g2.cfg has a value.
+// Each value of a g2.cfg define adds it to Kamailio's arguments and must be
+// a boolean, and every define of g2.cfg has a value.
 func TestKamailioDefines(t *testing.T) {
 	defines := map[string]string{
 		"rollback":      "WITH_ROLLBACK",
@@ -355,6 +355,10 @@ func TestKamailioDefines(t *testing.T) {
 			if c.Name == "kamailio" && !slices.Equal(c.Args, want) {
 				t.Errorf("kamailio.%s true: args %q, want %q", value, c.Args, want)
 			}
+		}
+		refused := "kamailio." + value + ` must be true or false, not the string "false"`
+		if _, err := render(t, "--set-string", "kamailio."+value+"=false"); err == nil || !strings.Contains(err.Error(), refused) {
+			t.Errorf("kamailio.%s a string: %v, want %q", value, err, refused)
 		}
 	}
 	for _, m := range regexp.MustCompile(`(?m)^#!ifn?def (WITH_\w+)$`).FindAllStringSubmatch(string(kamailio.G2), -1) {
@@ -413,11 +417,16 @@ func TestKamailioValues(t *testing.T) {
 		{[]string{"--set", "kamailio.hashTableTout=x"}, `kamailio.hashTableTout must be a number of seconds, not "x"`},
 		{[]string{"--set", "kamailio.hashTableTout=-1"}, `kamailio.hashTableTout must be a number of seconds, not "-1"`},
 		{hashTableValues(t, "1.5"), `kamailio.hashTableTout must be a number of seconds, not "1.5"`},
+		{[]string{"--set-string", "kamailio.strictSource=false"}, `kamailio.strictSource must be true or false, not the string "false"`},
+		{[]string{"--set", "kamailio.rollback=off"}, `kamailio.rollback must be true or false, not the string "off"`},
+		{[]string{"--set", "kamailio.rollback=0"}, `kamailio.rollback must be true or false, not the int64 "0"`},
 	} {
 		if _, err := render(t, c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("render %q: %v, want %q", c.args, err, c.want)
 		}
 	}
+	// A value may be unset.
+	mustRender(t, "--set", "kamailio.codecChange=null")
 	// None of it with witness source none.
 	for _, o := range mustRender(t, "--set", "witness.source=none", "--set", "kamailio.listen=", "--set", "images.executor=") {
 		if o.namespace == "kamailio" {
