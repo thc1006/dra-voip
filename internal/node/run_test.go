@@ -1195,9 +1195,9 @@ func TestRunPublishesChangesOnly(t *testing.T) {
 	r.devices(t, 1)
 	writes := r.count("update", "resourceslices") + r.count("create", "resourceslices")
 	rounds := r.count("get", "nodes")
-	for deadline := time.Now().Add(10 * time.Second); r.count("get", "nodes") < rounds+10; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(publishWait); r.count("get", "nodes") < rounds+10; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("no 10 rounds")
+			t.Fatalf("%d rounds in %v, want 10", r.count("get", "nodes")-rounds, publishWait)
 		}
 	}
 	if got := r.count("update", "resourceslices") + r.count("create", "resourceslices"); got != writes {
