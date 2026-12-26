@@ -352,13 +352,20 @@ for w in "m01 -state $T/state -out $T/m01/m01 -lock-fd 9 -g2 $T/m01 -g2-mark g2p
   "variant -case M01 -purpose formal -seed 12 -state $T/state -out $T/variant/m01 -lock-fd 9 -g2 $T/variant -g2-mark g2path-12"; do
   grep -qxF "lab $w" "$T/g0run.args" || fail "g0run lab $w: not in $(cat "$T/g0run.args")"
 done
+# run.json has the variant's purpose, or check.
+for w in "m01 check" "variant formal" "x01 check"; do
+  read -r d want <<<"$w"
+  jq -e --arg want "$want" '.purpose == $want' "$T/$d/run.json" >/dev/null || fail "$d: run.json $(cat "$T/$d/run.json"), want purpose $want"
+done
 
-# Kamailio's label must match one Pod.
+# Kamailio's label must match one Pod. The run.json of a run that stops
+# there has the variant's purpose too.
 for n in 0 2; do
-  DEMO_SEED=$((20 + n)) FAKE_KAMAILIO_PODS=$n g2path "$T/stage" "$T/pods$n"
+  DEMO_SEED=$((20 + n)) FAKE_KAMAILIO_PODS=$n G0RUN_VARIANT='-case M01 -purpose formal' g2path "$T/stage" "$T/pods$n"
   ((rc == 1)) || fail "$n Kamailio Pods: exit $rc"
   grep -q "app.kubernetes.io/name=kamailio matches $n Pods in kamailio" "$T/pods$n/steps.txt" || fail "$n Kamailio Pods: no step says so"
   [[ ! -e $T/pods$n/kamailio-pod-at-call.json ]] || fail "$n Kamailio Pods: a Pod file kept"
+  jq -e '.purpose == "formal"' "$T/pods$n/run.json" >/dev/null || fail "$n Kamailio Pods: run.json $(cat "$T/pods$n/run.json")"
 done
 
 # A failed journal read leaves no file of it.

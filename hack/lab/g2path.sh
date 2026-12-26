@@ -15,8 +15,8 @@
 # limitations under the License.
 
 # g2path.sh runs the path case of docs/cases/g2.md on the lab host, as
-# test/e2e/g2/path.sh does on kind, and judges it with path judge. It is a
-# check of the G2 path in the lab, not a formal M01 run.
+# test/e2e/g2/path.sh does on kind, and judges it with path judge. A
+# formal run's verdict is path judge -formal's, which it does not run.
 #
 #   g2path.sh STAGE OUT
 #
@@ -39,10 +39,10 @@
 # variant with its words and -seed with the blocks' seed, as that item's
 # run; for X01 Kamailio forks the call to ua-b also to ua-d. OUT gets what
 # path judge reads, the other relay's journal as ng-RELAY.journal,
-# Kamailio's Pod after the call, verdict.txt and run.json. Once it holds
-# the lock the lab
-# is marked to revert, as it will hold the chart; at its end QUIET goes if
-# this run set it. DEMO_SEED must be a positive integer.
+# Kamailio's Pod after the call, verdict.txt and run.json, whose purpose
+# is G0RUN_VARIANT's, or check. Once it holds the lock the lab is marked
+# to revert, as it will hold the chart; at its end QUIET goes if this run
+# set it. DEMO_SEED must be a positive integer.
 # Exit status: 0 when the run passed (after M20's stop-relay: the call
 # went through the block of the relay Kamailio chose, and the stop ended
 # that relay and quarantined its block; G0's oracle judges the call
@@ -155,8 +155,10 @@ drained
 
 g2_images
 g2_manifests
-jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" \
-  '{case: "M01", purpose: "check", judge: "path judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
+purpose=check
+[[ ! " ${G0RUN_VARIANT:-} " =~ " -purpose "([a-z]+)" " ]] || purpose=${BASH_REMATCH[1]}
+jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg purpose "$purpose" \
+  '{case: "M01", purpose: $purpose, judge: "path judge", seed: ($seed | tonumber), commit: $commit}' >"$out/run.json"
 # X01 forks the call to ua-b also to ua-d: Kamailio runs with WITH_FORK,
 # and the call's R-URI gets an entry in its htable fork, read back here.
 fork=()
@@ -263,8 +265,8 @@ judge=(judge)
 jq -n --arg seed "$seed" --arg commit "$(cat "$stage/commit")" --arg relay "$p" --arg uid "$uid" \
   --arg g2cfg "$(g2cfg_sha256 "$stage/chart/files/g2.cfg")" --arg verdict "$(head -1 "$out/verdict.txt")" \
   --argjson callRC "$call_rc" --slurpfile re "$out/relayepoch.json" --slurpfile sa "$out/setauthorities-at-call.json" --slurpfile ct "$out/controlterms-at-call.json" \
-  --arg judge "path ${judge[*]}" \
-  '{case: "M01", purpose: "check", judge: $judge, seed: ($seed | tonumber), commit: $commit, g2cfgSHA256: $g2cfg,
+  --arg judge "path ${judge[*]}" --arg purpose "$purpose" \
+  '{case: "M01", purpose: $purpose, judge: $judge, seed: ($seed | tonumber), commit: $commit, g2cfgSHA256: $g2cfg,
     allocation: {relay: $relay, claimUID: $uid, node: $re[0].spec.node, block: $re[0].spec.block, epoch: $re[0].spec.epoch},
     setAuthorities: $sa[0].items, controlTerms: $ct[0].items, callExit: $callRC, verdict: $verdict}' >"$out/run.json"
 log "done: $(head -1 "$out/verdict.txt")"
