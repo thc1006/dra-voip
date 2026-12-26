@@ -79,6 +79,9 @@ type Run struct {
 	Params oracle.Params
 	Batch  oracle.Batch
 	Clock  time.Duration
+	// Stopped says that the driver stopped a UA before the call's planned
+	// end, or is "".
+	Stopped string
 }
 
 // call is what the bridge capture shows of a run's call.
@@ -122,6 +125,57 @@ func (r Run) open(length time.Duration) (call, error) {
 	d := judge.Direction{CallID: c.ID, From: r.A.Name, To: r.B.Name}
 	c.Captured, c.Legs, err = CaptureJudges(r.Bridge, "bridge", r.Topology, d, length, relay)
 	return c, err
+}
+
+// untilStop returns r without what the sip.logs and the bridge capture have
+// from after the driver first stopped a UA of the call, planned to last
+// length: the UA's BYE or CANCEL, and what followed from it. It sets Stopped
+// if that was before the planned end. If the UAs' clocks have no bound, each
+// sip.log ends before the first BYE or CANCEL of a UA that was stopped, and
+// the capture tells whether it came before the stop.
+func (r Run) untilStop(length time.Duration) Run {
+	var at time.Time
+	var why string
+	var stopped []UA
+	for _, u := range []UA{r.A, r.B} {
+		if u.Stopped.IsZero() {
+			continue
+		}
+		stopped = append(stopped, u)
+		if at.IsZero() || u.Stopped.Before(at) {
+			at, why = u.Stopped, u.stopped()
+		}
+	}
+	if len(stopped) == 0 {
+		return r
+	}
+	seen := r.onBridge(r.callID())
+	t0, _, ok := established(seen)
+	if !ok && len(seen) > 0 {
+		t0 = seen[0].At
+	}
+	if len(seen) == 0 || at.Before(t0.Add(length)) {
+		r.Stopped = why
+	}
+	r.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), func(p capture.UDP) bool { return !p.At.Before(at) })
+	clocked := r.unclocked() == nil
+	for _, l := range []*UA{&r.A, &r.B} {
+		i := slices.IndexFunc(l.SIP, func(m SIPLine) bool {
+			if clocked {
+				return !m.At.Before(at.Add(-r.Clock))
+			}
+			return slices.ContainsFunc(stopped, func(u UA) bool { return ends(*l, u, m) })
+		})
+		if i >= 0 {
+			l.SIP = l.SIP[:i]
+		}
+	}
+	return r
+}
+
+// ends reports whether m, a message of l's, is a BYE or CANCEL that u sent.
+func ends(l, u UA, m SIPLine) bool {
+	return m.Sent == (l.Name == u.Name) && m.Status == 0 && (m.Method == "BYE" || m.Method == "CANCEL")
 }
 
 func (u UA) stopped() string {
@@ -186,6 +240,10 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call) {
 		cs = slices.Compact(cs)
 	}
 	c.Lost = r.bridgeLost()
+	// Without an answer, the stop may have come before what set up the call.
+	if _, _, answered := established(r.onBridge(c.ID)); !answered {
+		c.Lost = cmp.Or(c.Lost, r.Stopped)
+	}
 	switch {
 	case err == nil:
 	case c.Lost != "":
@@ -323,7 +381,9 @@ func (r Run) ended(u UA, ps []Packet, dst netip.AddrPort, from, to time.Time) st
 }
 
 // byeKept returns that Kamailio did not send ua-a's BYE on to ua-b, if a
-// whole bridge capture goes on for a second after it and shows none.
+// whole bridge capture goes on for a second after it and shows none. A stop
+// of ua-b after that second shows that it went on, as the driver stops the
+// capture only after the UAs.
 func (r Run) byeKept(c call) []string {
 	a, _ := r.Topology.UA(r.A.Name)
 	b, _ := r.Topology.UA(r.B.Name)
@@ -334,7 +394,8 @@ func (r Run) byeKept(c call) []string {
 	if _, sent := firstSIP(r.Bridge, kam, bSIP, c.ID, isBYE); !ok || sent || c.Lost != "" {
 		return nil
 	}
-	if !slices.ContainsFunc(r.Bridge, func(u capture.UDP) bool { return u.At.After(bye.At.Add(time.Second)) }) {
+	later := bye.At.Add(time.Second)
+	if !r.B.Stopped.After(later) && !slices.ContainsFunc(r.Bridge, func(u capture.UDP) bool { return u.At.After(later) }) {
 		return nil
 	}
 	return []string{"Kamailio got ua-a's BYE and sent ua-b none"}
@@ -364,8 +425,11 @@ func talk(a, b []Packet) window {
 // before the end of a call of length. It starts earlier if both UAs had
 // sent media by then, and without t0 it is media while both sent. Without
 // t0, or with a Slack, it is void too. So is an unclocked run, which is
-// judged in its ownWindows.
+// judged in its ownWindows. A Stopped run is void.
 func (r Run) callMedia(c call, t0 time.Time, length time.Duration) (fails, voids, notes []string) {
+	if r.Stopped != "" {
+		return nil, []string{r.Stopped}, nil
+	}
 	if why := r.unclocked(); why != nil {
 		fails, voids, notes = r.media(c, r.ownWindows(c, length))
 		return fails, append(voids, why...), notes

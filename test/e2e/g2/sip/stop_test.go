@@ -1,0 +1,225 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sip
+
+import (
+	"bytes"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/rtp"
+	"github.com/thc1006/dra-voip/test/media/sipua"
+)
+
+// stops returns r as it is if UA by, stopped d after ua-a's 200, sends the
+// request start 1 ms later and the call ends with it.
+func stops(r Run, callID, by, start string, d time.Duration) Run {
+	at := r.A.SIP[3].At.Add(d)
+	late := func(p Packet) bool { return p.At.After(at) }
+	method, _, _ := strings.Cut(start, " ")
+	r.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), func(u capture.UDP) bool { return u.At.After(at) })
+	for _, u := range []*UA{&r.A, &r.B} {
+		u.Out, u.In = slices.DeleteFunc(slices.Clone(u.Out), late), slices.DeleteFunc(slices.Clone(u.In), late)
+		u.SIP = slices.DeleteFunc(slices.Clone(u.SIP), func(l SIPLine) bool { return l.At.After(at) })
+		sent := u.Name == by
+		l := SIPLine{At: at.Add(time.Millisecond), Sent: sent, Start: start, CSeq: 9, Method: method}
+		src, dst := kamSIP, uaASIP
+		if u.Name == "ua-b" {
+			dst = uaBSIP
+		}
+		if sent {
+			src, dst = dst, src
+		} else {
+			l.At = l.At.Add(time.Millisecond)
+		}
+		u.SIP = append(u.SIP, l)
+		m := sipua.Msg{Start: start, Hdrs: [][2]string{{"call-id", callID}, {"cseq", "9 " + method}}}
+		r.Bridge = append(r.Bridge, capture.UDP{At: l.At, Src: src, Dst: dst, Payload: m.Bytes()})
+	}
+	return r
+}
+
+// lacking returns r without the file name.
+func lacking(r Run, name string) Run {
+	r.Unread = maps.Clone(r.Unread)
+	if r.Unread == nil {
+		r.Unread = map[string]string{}
+	}
+	r.Unread[name] = "missing or empty"
+	return r
+}
+
+// TestStopped: a stop by the driver voids what it caused and what the run
+// then lacks, and hides no failure from before it.
+func TestStopped(t *testing.T) {
+	const bye, cancel = "BYE sip:ua@10.77.0.21 SIP/2.0", "CANCEL sip:ua-b@10.77.0.22 SIP/2.0"
+	good, c := ng13Run(t)
+	good = byeAfter(answeredAt(good, good.A.SIP[3].At), ng13Length)
+	t0 := good.A.SIP[3].At
+	// Some of the capture's media is m01's, of a week before.
+	drop(&good, func(u capture.UDP) bool {
+		_, _, err := rtp.Parse(u.Payload)
+		return err == nil && u.At.Before(t0.Add(-time.Hour))
+	})
+	// died has ua-a killed at 25 s, and ua-b, which goes on, stopped at 180 s.
+	died := good
+	end := t0.Add(25 * time.Second)
+	before := func(ps []Packet) []Packet {
+		return slices.DeleteFunc(slices.Clone(ps), func(p Packet) bool { return p.At.After(end) })
+	}
+	died.A.Out, died.A.In, died.B.In = before(good.A.Out), before(good.A.In), before(good.B.In)
+	died.A.SIP = slices.DeleteFunc(slices.Clone(good.A.SIP), func(l SIPLine) bool { return l.At.After(end) })
+	died.B.SIP = byeLost(good, "ua-b").B.SIP
+	died.Bridge = slices.DeleteFunc(slices.Clone(good.Bridge), func(u capture.UDP) bool {
+		m, err := sipua.Parse(u.Payload)
+		return err == nil && strings.HasSuffix(m.Get("cseq"), " BYE") || u.At.After(end) && (u.Src == c.Legs.Caller.RTP || u.Dst == c.Legs.Callee.RTP)
+	})
+	died = stops(died, c.ID, "ua-b", bye, 180*time.Second)
+	died.A.SIP, died.A.Exit = died.A.SIP[:len(died.A.SIP)-1], "137"
+	diedNoLog := lacking(died, "ua-b/out/sip.log")
+	diedNoLog.B.SIP = nil
+	// rings has no answer, and ua-a stopped 4 s after its INVITE.
+	rings := good
+	rings.Bridge = slices.DeleteFunc(slices.Clone(good.Bridge), func(u capture.UDP) bool {
+		return u.Src != uaASIP || !bytes.HasPrefix(u.Payload, []byte("INVITE ")) || !u.At.Before(t0)
+	})
+	rings = stops(rings, c.ID, "ua-a", cancel, 4*time.Second)
+	last := len(rings.A.SIP) - 1
+	rings.A.SIP, rings.B.SIP = []SIPLine{rings.A.SIP[0], rings.A.SIP[1], rings.A.SIP[last]}, nil
+	rings.A.In, rings.A.Out, rings.B.In, rings.B.Out, rings.A.Exit = nil, nil, nil, nil, "1"
+	ringsNoLog := lacking(rings, "ua-a/out/sip.log")
+	ringsNoLog.A.SIP = nil
+	cut := stops(good, c.ID, "ua-a", bye, 15*time.Second)
+	cut.A.Exit = "1"
+	b := stops(good, c.ID, "ua-b", bye, 15*time.Second)
+	// A 500 to re-INVITE 2, which came before the stop.
+	wrong := cut
+	wrong.A.SIP = slices.Clone(cut.A.SIP)
+	i := slices.IndexFunc(wrong.A.SIP, func(l SIPLine) bool { return l.Status == 488 })
+	wrong.A.SIP[i].Start, wrong.A.SIP[i].Status = "SIP/2.0 500 Server Internal Error", 500
+	// The proxy keeps ua-a's BYE, so ua-b goes on until its stop.
+	kept := byeKept(good)
+	kept = stops(kept, c.ID, "ua-b", bye, 180*time.Second)
+	// The proxy keeps ua-a's INVITE, which ends after Timer B; ua-b sends
+	// nothing when stopped.
+	unanswered := rings
+	unanswered.A.SIP, unanswered.Bridge = rings.A.SIP[:2], without(rings, "CANCEL ").Bridge
+	unanswered.A.Exit, unanswered.B.Exit = "1", "0"
+	apart := cut
+	apart.Clock = 20 * time.Millisecond
+	apart.B.SIP = slices.Clone(cut.B.SIP)
+	apart.B.SIP[len(apart.B.SIP)-1].At = t0.Add(15*time.Second - 15*time.Millisecond)
+	// No relay takes the offer of a call that ua-b answers.
+	bare := cut
+	bare.Bridge = slices.DeleteFunc(slices.Clone(cut.Bridge), func(u capture.UDP) bool { return u.Src == relayNG })
+	bareLossy := bare
+	bareLossy.BridgeStats.FragmentsDropped = 1
+	noClock := func(r Run) Run {
+		r.Clock = anyClock
+		return lacking(r, "clock/probe-ua-2.txt")
+	}
+	unclocked := noClock(cut)
+	// ringing has ua-b answer 2 s after the INVITE.
+	ringing := func(r Run) Run {
+		r.Bridge = slices.Clone(r.Bridge)
+		for i, u := range r.Bridge {
+			if u.Src == uaASIP && bytes.HasPrefix(u.Payload, []byte("INVITE ")) && u.At.Before(t0) {
+				r.Bridge[i].At = t0.Add(-2 * time.Second)
+			}
+		}
+		return r
+	}
+	slow := ringing(stops(good, c.ID, "ua-a", bye, 28500*time.Millisecond))
+	slow.A.Exit = "1"
+	early := ringing(byeAfter(good, 27*time.Second))
+	early = lacking(lacking(early, "ua-a/out/sip.log"), "ua-b/out/sip.log")
+	early.A.SIP, early.B.SIP = nil, nil
+	for _, tc := range []struct {
+		name          string
+		run           Run
+		ua            string
+		after         time.Duration
+		want, without string
+	}{
+		{"ua-a died at 25 s, ua-b stopped at 180 s", died, "ua-b", 180 * time.Second, "void void fail holds", "fail void fail holds"},
+		{"the same, no sip.log of ua-b", diedNoLog, "ua-b", 180 * time.Second, "void void fail holds", "fail void fail holds"},
+		{"no answer, ua-a stopped after 4 s", rings, "ua-a", 4 * time.Second, "void void void void", "fail void void fail"},
+		{"the same, no sip.log of ua-a", ringsNoLog, "ua-a", 4 * time.Second, "void void void void", "fail void void fail"},
+		{"ua-a stopped after 15 s", cut, "ua-a", 15 * time.Second, "void void void holds", "fail holds fail holds"},
+		{"ua-b stopped after 15 s", b, "ua-b", 15 * time.Second, "void void void holds", "fail void fail holds"},
+		{"a 500 to re-INVITE 2, ua-a stopped after 15 s", wrong, "ua-a", 15 * time.Second, "fail void void holds", "fail holds fail holds"},
+		{"a BYE after 15 s, ua-a stopped after 16 s", cut, "ua-a", 16 * time.Second, "fail holds void holds", "fail holds fail holds"},
+		{"no BYE to ua-b, which was stopped at 180 s", kept, "ua-b", 180 * time.Second, "fail holds holds holds", "fail holds holds holds"},
+		{"no INVITE to ua-b, which was stopped at 180 s", unanswered, "ua-b", 180 * time.Second, "void void void fail", "void void void fail"},
+		{"ua-a stopped after 15 s, ua-b's clock 15 ms behind", apart, "ua-a", 15 * time.Second, "void void void holds", "fail holds fail holds"},
+		{"ua-a stopped after 15 s, clocks without a bound", unclocked, "ua-a", 15 * time.Second, "void void void holds", "fail holds fail holds"},
+		{"a BYE after 15 s, ua-a stopped after 16 s, no capture", unread(cut), "ua-a", 16 * time.Second, "fail void void void", "fail void fail void"},
+		{"a BYE after 15 s, ua-a stopped after 16 s, clocks without a bound", unclocked, "ua-a", 16 * time.Second, "fail holds void holds", "fail holds fail holds"},
+		{"ua-a died at 25 s, ua-b stopped at 180 s, clocks without a bound", noClock(died), "ua-b", 180 * time.Second, "void void fail holds", "fail void fail holds"},
+		{"no answer, ua-a stopped after 4 s, clocks without a bound", noClock(rings), "ua-a", 4 * time.Second, "void void void void", "fail void void fail"},
+		{"a BYE after 15 s, ua-b stopped at 180 s, clocks without a bound, no capture", noClock(unread(cut)), "ua-b", 180 * time.Second, "fail void void void", "fail void fail void"},
+		{"no relay took the offer, ua-a stopped after 15 s", bare, "ua-a", 15 * time.Second, "void void void fail", "fail holds fail fail"},
+		{"the same, a fragment lost", bareLossy, "ua-a", 15 * time.Second, "void void void void", "fail void fail void"},
+		{"ua-b stopped after 15 s, no capture", unread(b), "ua-b", 15 * time.Second, "void void void void", "fail void fail void"},
+		{"ua-a stopped 28.5 s after a 200 that took 2 s", slow, "ua-a", 28500 * time.Millisecond, "void void void holds", "fail holds fail holds"},
+		{"a BYE after 27 s, which only the capture has, ua-a stopped after 27.1 s", early, "ua-a", 27100 * time.Millisecond, "fail holds void holds", "fail holds holds holds"},
+		{"a good call, ua-b stopped at 180 s", good, "ua-b", 180 * time.Second, "void holds holds holds", "holds holds holds holds"},
+	} {
+		// ng13-sip, ng13-ng, ng13-media and ng13-block.
+		obs, _ := NG13(tc.run)
+		if got := resultsOf(obs); got != tc.without {
+			t.Errorf("%s, without the record: NG13 %s, want %s: %q", tc.name, got, tc.without, obs)
+		}
+		if tc.ua == "ua-a" {
+			tc.run.A.Stopped = t0.Add(tc.after)
+		} else {
+			tc.run.B.Stopped = t0.Add(tc.after)
+		}
+		obs, _ = NG13(tc.run)
+		if got := resultsOf(obs); got != tc.want {
+			t.Errorf("%s: NG13 %s, want %s: %q", tc.name, got, tc.want, obs)
+		}
+		if why := "the driver stopped " + tc.ua; !strings.Contains(fmt.Sprint(obs[0].Reasons), why) {
+			t.Errorf("%s: ng13-sip %q, want %q in it", tc.name, obs[0].Reasons, why)
+		}
+	}
+	// The first stop counts, and M13 is judged the same way.
+	cut.A.Stopped, cut.B.Stopped = t0.Add(15*time.Second), t0.Add(16*time.Second)
+	b.A.Stopped, b.B.Stopped = cut.B.Stopped, cut.A.Stopped
+	// hung has ua-a stopped at 25 s without a BYE, and ua-b at 180 s.
+	hung := died
+	hung.A.Stopped, hung.B.Stopped = end, t0.Add(180*time.Second)
+	for _, r := range []Run{cut, b, hung, noClock(hung)} {
+		n, _ := NG13(r)
+		m, _ := M13(r, nil)
+		if got := resultsOf(n); got != "void void void holds" || strings.Contains(fmt.Sprint(m[0].Reasons), "BYE at") || strings.Contains(fmt.Sprint(m[0].Reasons), "came first") {
+			t.Errorf("both stopped, the first before the end: NG13 %s, m13-sip %q; want void void void holds and no BYE", got, m[0].Reasons)
+		}
+	}
+	// A delete before the stop came too early.
+	del := ngDatagram(0, kamNG, relayNG, "command", "delete", "call-id", c.ID, "from-tag", "fa")
+	del.At = t0.Add(12 * time.Second)
+	cut.Bridge = append(cut.Bridge, del)
+	if m, _ := M13(cut, nil); m[1].Result != "fail" {
+		t.Errorf("a delete 3 s before the stop: m13-ng %s, want fail: %q", m[1].Result, m[1].Reasons)
+	}
+}
