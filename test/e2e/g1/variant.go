@@ -327,19 +327,21 @@ func (r *VariantRun) SaveWaitError(dir string, id runjson.ID, err error) error {
 }
 
 // Judge sets the verdict from the observations. A case's precondition,
-// the observation whose kind ends in -precondition, decides it when it
-// does not hold; otherwise a fail makes it FAIL and a void INVALID, but
+// the observation whose kind ends in -precondition, decides it when it is
+// a fail or void; otherwise a fail makes it FAIL and a void INVALID, but
 // for one of unreached. A result that is not a known one counts as a void,
-// and a fail or void without a reason counts too.
-// The cause of either is unknown until looked into.
+// and a fail or void without a reason counts too. A run in which nothing
+// holds does not pass. The cause of a FAIL or an INVALID is unknown until
+// looked into.
 func (r *VariantRun) Judge() {
 	obs := r.Observations
 	if i := slices.IndexFunc(obs, func(o Observation) bool {
-		return strings.HasSuffix(o.Kind, "-precondition") && o.Result != "holds"
+		return strings.HasSuffix(o.Kind, "-precondition") && (o.Result == "fail" || o.Result == "void")
 	}); i >= 0 {
 		obs = obs[i : i+1]
 	}
 	var fails, voids []runjson.Reason
+	held := false
 	for _, o := range obs {
 		why := o.Reasons
 		if len(why) == 0 {
@@ -347,6 +349,7 @@ func (r *VariantRun) Judge() {
 		}
 		switch o.Result {
 		case "holds":
+			held = true
 		case "fail":
 			fails = append(fails, why...)
 		case "void":
@@ -354,8 +357,11 @@ func (r *VariantRun) Judge() {
 				voids = append(voids, why...)
 			}
 		default:
-			voids = append(voids, runjson.Reason(fmt.Sprintf("observation-requirement/%s: unknown result %q", o.Kind, o.Result)))
+			voids = append(voids, runjson.Reason(fmt.Sprintf("observation-requirement/%s: unknown result %+q", o.Kind, o.Result)))
 		}
+	}
+	if !held && len(voids) == 0 {
+		voids = append(voids, "observation-requirement/verdict: no observation holds")
 	}
 	r.Verdict = &runjson.Verdict{Value: "PASS"}
 	switch {
