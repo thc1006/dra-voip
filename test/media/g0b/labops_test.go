@@ -334,6 +334,8 @@ func TestLabOpsG2Images(t *testing.T) {
 		{"no relay-2", relay, cfgKam, []string{kam, relay1}, []string{"no Pod of relay relay-2"}},
 		{"relay-2 not started", relay, cfgKam, []string{kam, relay1, strings.Replace(relay2, "containerd://relay-2-1", "", 1)},
 			[]string{"voip-ns1/relay-2: relay-2/relay has no container ID yet", "relay-2/relay runs image"}},
+		{"relay-2's image not pulled", relay, cfgKam, []string{kam, relay1, strings.Replace(relay2, `"containerID":"containerd://relay-2-1"`, `"state":{"waiting":{"reason":"ErrImagePull"}}`, 1)},
+			[]string{"voip-ns1/relay-2: relay-2/relay has no container ID yet: ErrImagePull", "relay-2/relay runs image"}},
 		{"another image", "localhost/dra-voip/voip-relay@" + cfgRelay, cfgKam, []string{kam, relay1}, []string{"relay-1/install runs image", "relay-1/relay runs image", "no Pod of relay relay-2"}},
 		{"Kamailio of another build", relay, cfgOld, []string{kam, relay1}, []string{"kamailio/kamailio runs config digest", "no Pod of relay relay-2"}},
 	} {
