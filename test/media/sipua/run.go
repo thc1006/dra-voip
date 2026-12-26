@@ -205,6 +205,10 @@ func (r *runner) begin() {
 		r.callID = cmp.Or(s.CallID, rand.Text())
 		r.request(firstInvite{user: r.User, addr: r.self, to: s.To, proxy: r.Proxy, callID: r.callID,
 			tag: rand.Text(), branch: newBranch(), cseq: 1, sdp: r.offer(s)}.msg())
+		if s.Cancel == "early" {
+			// RFC 3261 section 9.1 has a UA wait for a provisional response.
+			r.sendCancel(cancel(r.client.req))
+		}
 	case s.Action == "refuse":
 		// It waits for the next re-INVITE.
 	case s.Action == "answer":
@@ -266,15 +270,24 @@ func (r *runner) hangUp() {
 }
 
 // cancelInvite sends the CANCEL of our first INVITE, once its transaction
-// lets it and only once.
+// lets it, and again only when an early one failed.
 func (r *runner) cancelInvite() {
-	if r.cancel != nil {
+	if r.canceling() {
 		return
 	}
 	if m, ok := r.client.cancel(r.t1, time.Now()); ok {
-		r.cancel = newClientTxn(m, r.t1, time.Now())
-		_ = r.ua.Send(m, r.proxy)
+		r.sendCancel(m)
 	}
+}
+
+// canceling reports whether we sent a CANCEL that has not failed.
+func (r *runner) canceling() bool {
+	return r.cancel != nil && (r.cancel.final.Start == "" || strings.HasPrefix(r.cancel.final.Start, "SIP/2.0 2"))
+}
+
+func (r *runner) sendCancel(m Msg) {
+	r.cancel = newClientTxn(m, r.t1, time.Now())
+	_ = r.ua.Send(m, r.proxy)
 }
 
 func newBranch() string { return "z9hG4bK" + rand.Text() }
@@ -527,6 +540,11 @@ func (r *runner) answered(sdp string) {
 // fails the step whose request timed out.
 func (r *runner) tick(now time.Time) {
 	if r.client != nil {
+		if r.canceling() && r.client.end.IsZero() {
+			// The INVITE's first provisional response came after an early
+			// CANCEL. The end is that of clientTxn.cancel.
+			r.client.end = now.Add(64 * r.t1)
+		}
 		resend, timedOut := r.client.tick(now)
 		if resend {
 			_ = r.ua.Send(r.client.req, r.proxy)
