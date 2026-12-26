@@ -354,6 +354,17 @@ func TestK06(t *testing.T) {
 		{"new rtpengine sampled", func(_ *Setup, _ *SecondStart, f map[string]any) {
 			f["samples-scratch-1.tsv"] = f["samples-scratch-1.tsv"].(string) + "1766000000000000001\t60\t310\trtpengine\n"
 		}, []runjson.JudgmentResult{"fail"}},
+		{"new rtpengine sampled after a failed pass", func(_ *Setup, _ *SecondStart, f map[string]any) {
+			f["samples-scratch-1.tsv"] = f["samples-scratch-1.tsv"].(string) + "# at 201000000000 rc 1\n202000000000\t60\t310\trtpengine\n# at 202000000000 rc 0\n"
+		}, []runjson.JudgmentResult{"fail"}},
+		{"the last pass failed after a process", func(_ *Setup, _ *SecondStart, f map[string]any) {
+			f["samples-scratch-1.tsv"] = strings.Replace(f["samples-scratch-1.tsv"].(string), "# at 200000000000 rc 0\n",
+				"200000000000\t30\t90\tvoip-relay\n# at 200000000000 rc 1\n", 1)
+		}, []runjson.JudgmentResult{"holds", "void"}},
+		{"a failed pass, then a good one", func(_ *Setup, _ *SecondStart, f map[string]any) {
+			f["samples-scratch-1.tsv"] = strings.Replace(f["samples-scratch-1.tsv"].(string), "# at 200000000000 rc 0\n",
+				"# at 189000000000 rc 1\n# at 200000000000 rc 0\n", 1)
+		}, []runjson.JudgmentResult{"holds", "void"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u, s := setup(), secondStart()

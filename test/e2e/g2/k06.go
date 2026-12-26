@@ -424,23 +424,25 @@ func Whole(dir, name string) bool {
 
 // readSamples reads what samples wrote to file. Each line: the time in
 // ns, PID, start ticks and comm. Each pass ends with "# at TIME rc
-// STATUS"; other comments are skipped. Both move until, and a pass that
-// failed ends what they show. With an error come the processes before the
-// line that it is about.
+// STATUS"; other comments are skipped. A pass that failed may miss a
+// process, so until is the last pass before it, but the processes after it
+// count too. With an error come the processes before the line that it is
+// about.
 func readSamples(file string) (ps []Process, until time.Time, err error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return nil, until, err
 	}
+	failed := false
 	for l := range strings.Lines(string(b)) {
 		var p Process
 		var at int64
 		var rc int
 		if _, err := fmt.Sscanf(l, "# at %d rc %d", &at, &rc); err == nil {
-			if rc != 0 {
-				break
+			failed = failed || rc != 0
+			if !failed {
+				until = time.Unix(0, at)
 			}
-			until = time.Unix(0, at)
 			continue
 		}
 		if strings.HasPrefix(l, "#") {
@@ -449,7 +451,7 @@ func readSamples(file string) (ps []Process, until time.Time, err error) {
 		if _, err := fmt.Sscan(l, &at, &p.PID, &p.Ticks, &p.Comm); err != nil {
 			return ps, until, fmt.Errorf("%s: %q: %w", filepath.Base(file), l, err)
 		}
-		ps, until = append(ps, p), time.Unix(0, at)
+		ps = append(ps, p)
 	}
 	return ps, until, nil
 }
