@@ -142,7 +142,8 @@ func registered(term, revision int64) v1alpha1.SetAuthoritySpec {
 // The leader of term 5 registers set 7 for its Registrable RelayEpoch
 // only while the relay Pod of the epoch's Pod UID runs and is not being
 // deleted, and only if a consistent read still finds the epoch
-// Registrable.
+// Registrable. When that read finds the drain forced, the set becomes no
+// candidate.
 func TestRegister(t *testing.T) {
 	terminated := runningPod()
 	terminated.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}}
@@ -152,6 +153,7 @@ func TestRegister(t *testing.T) {
 		name   string
 		listed string // the phase in the list, when it differs from the read
 		phase  string
+		forced bool // the read finds the drain forced, the list does not
 		pod    *corev1.Pod
 		set    func(*v1alpha1.SetAuthoritySpec)
 		writes []v1alpha1.SetAuthoritySpec
@@ -201,6 +203,10 @@ func TestRegister(t *testing.T) {
 		}},
 		{name: "Ready, ended since the list", listed: "Registrable", phase: "Ended", pod: readyPod(),
 			set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) }, log: `RelayEpoch re-1 is \"Ended\" now`},
+		{name: "Ready, drain forced", phase: "Registrable", forced: true, pod: readyPod(),
+			set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(5, 3) }},
+		{name: "older term, drain forced", phase: "Registrable", forced: true, pod: readyPod(),
+			set: func(s *v1alpha1.SetAuthoritySpec) { *s = registered(4, 3) }, writes: []v1alpha1.SetAuthoritySpec{registered(5, 4)}},
 		{name: "no Pod", phase: "Registrable", log: "no Pod of UID " + podUID + " on node worker-a"},
 		// kubelet unprepared the claim once the relay ended, and the
 		// node's projection still shows Registrable.
@@ -210,6 +216,10 @@ func TestRegister(t *testing.T) {
 		epochs := &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(c.phase)}}
 		if c.listed != "" {
 			epochs.listed = []v1alpha1.RelayEpoch{relayEpoch(c.listed)}
+		}
+		if c.forced {
+			epochs.listed = slices.Clone(epochs.items)
+			epochs.items[0].Spec.Drain.Force = true
 		}
 		sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(c.set)}}
 		kc := fake.NewClientset(workerA(corev1.ConditionTrue))

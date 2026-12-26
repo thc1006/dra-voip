@@ -273,6 +273,13 @@ func (r *Registrar) register(ctx context.Context, term int64, re *v1alpha1.Relay
 	if cur.Spec.Epoch != re.Spec.Epoch || cur.Status.Node.Phase != registrable {
 		return fmt.Errorf("RelayEpoch %s is %q now", re.Name, cur.Status.Node.Phase)
 	}
+	// A set whose drain is forced becomes no candidate.
+	if waits && cur.Spec.Drain.Force {
+		want.Candidate = false
+	}
+	if want == sa.Spec {
+		return nil
+	}
 	want.Revision++
 	sa.Spec = want
 	_, err = r.Sets.Update(ctx, sa)
