@@ -159,7 +159,9 @@ line, the chart's `kamailio.controlTerm`, `kamailio-0` by default. If it is miss
 server doesn't have that resource type, run step 1 of
 [Upgrading and rolling back the chart](#upgrading-and-rolling-back-the-chart) with the
 chart and the images of the installed release: it applies the CRDs, and Helm creates the
-ControlTerm. *Not yet run from this guide.* If Kamailio then stays closed, see
+ControlTerm. *Not yet run from this guide.* If the upgrade fails at the end of its
+`--wait`, the ControlTerm may be there all the same: check with
+`kubectl get controlterms`. If Kamailio stays closed, see
 [Reopening Kamailio after its executor closed it](#reopening-kamailio-after-its-executor-closed-it).
 
 ## Prepare retries with a stale witness
@@ -613,9 +615,10 @@ committed to and its term is not higher. The ControlTerm's `status.admissionReas
 starts with `the local record is lost`,
 `the ControlTerm's term went below the committed` or
 `the ControlTerm is not the one of the committed term`, and except in the first case
-`status.committedTerm` names that term. A restart of Kamailio ends the first case too;
-otherwise only an administrator's recovery request ends them. The ControlTerm is the
-chart's `kamailio.controlTerm`, `kamailio-0` by default.
+`status.committedTerm` names that term. In the first case a restart of Kamailio can take
+the place of step 1, and step 2 is still needed. The other two end only with an
+administrator's recovery request. The ControlTerm is the chart's `kamailio.controlTerm`,
+`kamailio-0` by default.
 
 1. Write the request in `spec.recovery`, with the ControlTerm's UID, the term it has now
    and a nonce not used before. The executor refuses a request with another UID.
