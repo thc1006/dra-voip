@@ -27,13 +27,17 @@
 # advertises, which its Service lacks, FAKE_FAIL=hostnetwork-address
 # on another node's and FAKE_FAIL=hostnetwork-dual on a node whose
 # first address is IPv6, FAKE_FAIL=pods gives the replica two Pods and FAKE_FAIL=gone a second one being deleted,
-# FAKE_FAIL=tone has ua-b not hear ua-a and FAKE_FAIL=tone-a leaves out
-# ua-a's tone line. Each run fails ua-a's two rtp legs, as on kind;
-# FAKE_FAIL=direct also fails rtp no direct path and FAKE_FAIL=legs
-# ua-b's legs. FAKE_FAIL=smoke and FAKE_FAIL=runjson leave out that file of
-# g0run's and FAKE_FAIL=log fails the read of kube-proxy's log; with -empty
-# the file is empty, and runjson-tone and log-tone fail a tone too. Set
-# VERBOSE=1 to print passing checks too.
+# FAKE_FAIL=tone has ua-b not hear ua-a and FAKE_FAIL=lost-X leaves out
+# the line that begins with "ok X". Unless FAKE_FAIL is smoke-ok or pass,
+# ua-a's two rtp legs fail, as on kind; FAKE_FAIL=direct also fails rtp no
+# direct path and FAKE_FAIL=legs ua-b's legs. FAKE_FAIL=smoke and
+# FAKE_FAIL=runjson leave out that file of g0run's and FAKE_FAIL=log fails
+# the read of kube-proxy's log; with -empty the file is empty, with -cut
+# its last line is cut, and with -tone a tone fails too.
+# FAKE_FAIL=smoke-cut-direct cuts the line of a failed check,
+# FAKE_FAIL=smoke-ok leaves out the failed checks, FAKE_FAIL=pass has g0run
+# pass, and FAKE_FAIL=log-kubelet and FAKE_FAIL=log-kubelet-open have
+# kubelet's error for a log. Set VERBOSE=1 to print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -97,21 +101,26 @@ while (($#)); do [[ $1 != -o ]] || echo "$m" >"$2"; shift; done'
 fake "$tmp/bin" go 'while (($#)); do [[ $1 != -out ]] || out=$2; shift; done
 mkdir -p "$out"
 [[ $FAKE_FAIL != *-tone ]] || tone=$FAKE_FAIL
+[[ $FAKE_FAIL != *-direct ]] || direct=$FAKE_FAIL
 line() { if [[ $FAKE_FAIL == "$1" ]]; then echo "failed $2: x"; else echo "ok $2"; fi; }
 {
   printf "%s\n" "ok run" "failed rtp ua-a to relay-1: x" "failed rtp relay-1 to ua-a: x"
-  [[ $FAKE_FAIL == tone-a ]] || echo "ok ua-a tone"
+  echo "ok ua-a tone"
   line "${tone:-tone}" "ua-b tone"
   line legs "rtp ua-b to relay-1"
   line legs "rtp relay-1 to ua-b"
-  line direct "rtp no direct path"
+  line "${direct:-direct}" "rtp no direct path"
 } >"$out/smoke.txt"
 [[ $FAKE_FAIL == runjson* ]] || echo "{}" >"$out/run.json"
 case $FAKE_FAIL in
   runjson-empty) : >"$out/run.json" ;;
   smoke) rm "$out/smoke.txt" ;;
   smoke-empty) : >"$out/smoke.txt" ;;
+  lost-*) sed -i "/^ok ${FAKE_FAIL#lost-}/d" "$out/smoke.txt" ;;
+  smoke-cut*) truncate -s -3 "$out/smoke.txt" ;;
+  smoke-ok | pass) sed -i "/^failed /d" "$out/smoke.txt" ;;
 esac
+[[ $FAKE_FAIL != pass ]] || exit 0
 exit 1'
 fake "$tmp/bin" git 'echo c1'
 fake "$tmp/bin" sleep ''
@@ -142,7 +151,13 @@ case "$3 $6" in
       *) echo "{\"items\": [$pod]}" ;;
     esac ;;
   "logs -l")
-    [[ $FAKE_FAIL == log-empty ]] || echo "I1225 kube-proxy"
+    case $FAKE_FAIL in
+      log-empty) ;;
+      log-cut) printf "I1225 kube-pr" ;;
+      log-kubelet) echo "unable to retrieve container logs for containerd://c1[pod/kube-proxy-b/kube-proxy] I1225 kube-proxy" ;;
+      log-kubelet-open) echo "failed to open log file \"/var/log/pods/a/0.log\": no such file[pod/kube-proxy-b/kube-proxy] I1225 kube-proxy" ;;
+      *) echo "I1225 kube-proxy" ;;
+    esac
     [[ $FAKE_FAIL != log && $FAKE_FAIL != log-tone ]] || exit 1 ;;
 esac'
 
@@ -198,6 +213,7 @@ check "kubevoip waits for the relay before the call" before "wait -n kubevoip --
 check "kubevoip calls through replica 0 at its Service's address" logged go \
   "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-kubevoip -subnet 10.89.1.0/24 -relay 10.89.1.240 -relay-ng-port 2223 -relay-media 20000-20255 -relay-image sha256:i1=k:v1@sha256:d"
 check "kubevoip keeps kube-proxy's log after the call" before "run ./test/media/cmd/g0run" "logs -n kube-system -l k8s-app=kube-proxy"
+check "kubevoip saves kube-proxy's log" grep -qx "I1225 kube-proxy" "$tmp/out/call-kube-proxy.log"
 check "kubevoip records the replica's argv" logged go '-relay-argv ["sh","-ec","exec rtpengine"]'
 check "kubevoip adds no offer flag for KubeVoIP 0.6.8" test "$(grep -c -- -offer-flag "$tmp/log/go")" -eq 0
 
@@ -224,11 +240,11 @@ again=1 run
 check "kubevoip refuses a call directory that a run left" test "$rc" -ne 0
 check "kubevoip names the call directory that exists" grep -qF "demo: $tmp/out/call exists" "$tmp/err"
 
+FAKE_FAIL=pass run
+check "kubevoip passes when g0run passes" test "$rc" -eq 0
 FAKE_FAIL=tone run
 check "kubevoip fails when a UA did not hear its peer" test "$rc" -ne 0
 check "kubevoip points to the call's checks" grep -qF "see $tmp/out/call/smoke.txt" "$tmp/err"
-FAKE_FAIL=tone-a run
-check "kubevoip fails without ua-a's tone" test "$rc" -ne 0
 FAKE_FAIL=direct run
 check "kubevoip fails on a failed check other than one UA's legs" test "$rc" -ne 0
 FAKE_FAIL=legs run
@@ -240,18 +256,29 @@ for f in smoke:smoke.txt smoke-empty:smoke.txt runjson:run.json runjson-empty:ru
   check "kubevoip exits with 1 for ${f%:*}" test "$rc" -eq 1
   check "kubevoip says that ${f%:*} is void" grep -qxF "demo: void: g0run exited 1 and left no $tmp/out/call/${f#*:}" "$tmp/err"
 done
-for f in log log-empty; do
+smoke=$tmp/out/call/smoke.txt
+for row in "smoke-cut:$smoke ends inside a line" "smoke-cut-direct:$smoke ends inside a line" \
+  "smoke-ok:g0run exited 1 and $smoke has no failed check" "lost-run:$smoke has no ok line for run" \
+  "lost-ua-a:$smoke has no ok line for ua-a tone" "lost-ua-b:$smoke has no ok line for ua-b tone"; do
+  f=${row%%:*}
   FAKE_FAIL=$f run
   check "kubevoip exits with 1 for $f" test "$rc" -eq 1
-  check "kubevoip says that $f is void" grep -qxF "demo: void: kube-proxy's log is empty or could not be read" "$tmp/err"
+  check "kubevoip says that $f is void" grep -qxF "demo: void: ${row#*:}" "$tmp/err"
+done
+for f in log log-empty log-cut log-kubelet log-kubelet-open; do
+  FAKE_FAIL=$f run
+  check "kubevoip exits with 1 for $f" test "$rc" -eq 1
+  check "kubevoip says that $f is void" grep -qxF "demo: void: kube-proxy's log is empty or cut, or could not be read" "$tmp/err"
   check "kubevoip keeps no kube-proxy log for $f" test ! -e "$tmp/out/call-kube-proxy.log"
 done
-for f in runjson-tone log-tone; do
+for f in runjson-tone log-tone smoke-cut-tone; do
   FAKE_FAIL=$f run
   check "kubevoip exits with 1 for $f" test "$rc" -eq 1
   check "kubevoip reports the failed call for $f" grep -qF "checks failed beyond one UA's rtp legs" "$tmp/err"
   check "kubevoip does not call $f void" test "$(grep -c 'demo: void' "$tmp/err")" -eq 0
 done
+FAKE_FAIL=runjson-tone run
+check "kubevoip names the lost run.json beside a failed check" grep -qxF "demo: g0run exited 1 and left no $tmp/out/call/run.json" "$tmp/err"
 
 CONTAINER_RUNTIME=docker run
 check "kubevoip on docker takes its pool from docker's network" grep -qx -- '  - 172.18.0.240-172.18.0.247' "$tmp/out/upstream/l2.yaml"
