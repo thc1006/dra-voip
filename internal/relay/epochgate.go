@@ -305,11 +305,12 @@ func (g *epochGate) forward(req *ngRequest, cmd, id string, d dict) error {
 	// reply is still recorded.
 	late := !req.stop()
 	switch {
-	case late || err == nil || errors.Is(err, errReplyOver):
-		// Answered by the timer, or below.
-	// A loaded host can run the timer after the drain: answer for it.
+	// On a loaded host the timer may not have answered when the drain
+	// ends: answer for it. If it has, this sends nothing.
 	case errors.Is(err, os.ErrDeadlineExceeded):
 		req.expire(g.deadline)
+	case late || err == nil || errors.Is(err, errReplyOver):
+		// Answered by the timer, or below.
 	// The gate ends on err, but an error lets Kamailio try the next set at once.
 	case !req.quiet:
 		req.send(errorReply(fmt.Errorf("NG backend: %w, outcome unknown", err)))
