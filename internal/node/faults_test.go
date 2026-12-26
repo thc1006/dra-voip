@@ -40,9 +40,7 @@ func init() {
 // next count hits of point fail with EIO.
 func faultsIn(t *testing.T) func(point string, count int) {
 	t.Helper()
-	old := fault.Dir
-	fault.Dir = t.TempDir()
-	t.Cleanup(func() { fault.Dir = old })
+	setVar(t, &fault.Dir, t.TempDir())
 	return func(point string, count int) {
 		t.Helper()
 		faults := fmt.Sprintf(`[{"point":%q,"action":"error","count":%d,"errno":5}]`, point, count)

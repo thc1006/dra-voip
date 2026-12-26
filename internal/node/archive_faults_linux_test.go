@@ -32,9 +32,7 @@ import (
 func TestRunArchiveStopped(t *testing.T) {
 	for _, point := range []string{fault.CorruptAfterNewDB, fault.CorruptAfterSwap, fault.CorruptAfterArchiveRename} {
 		t.Run(point, func(t *testing.T) {
-			old := fault.Dir
-			fault.Dir = t.TempDir()
-			defer func() { fault.Dir = old }()
+			setVar(t, &fault.Dir, t.TempDir())
 			err := os.WriteFile(filepath.Join(fault.Dir, "faults.json"), []byte(`[{"point":"`+point+`","action":"error","count":1,"errno":5}]`), 0o600)
 			if err != nil {
 				t.Fatal(err)

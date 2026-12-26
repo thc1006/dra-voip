@@ -78,9 +78,7 @@ func TestMain(m *testing.M) {
 // A state directory that differs from its baseline stops the start
 // before state.db is verified or made.
 func TestOpenStateChecksDir(t *testing.T) {
-	check := checkStateDir
-	checkStateDir = state.CheckStateDir
-	t.Cleanup(func() { checkStateDir = check })
+	setVar(t, &checkStateDir, state.CheckStateDir)
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -202,11 +200,9 @@ func TestOpenStateArchivesOverwrittenPage(t *testing.T) {
 // mismatch of this boot, and the start goes on; a second that does not
 // complete refuses the start.
 func TestVerifyCorroboratesCorrupt(t *testing.T) {
-	again := verifyAgain
-	t.Cleanup(func() { verifyAgain = again })
 	run := t.TempDir()
 	hostHealth := filepath.Join(run, "host-health")
-	verifyAgain = func(context.Context, string, string, uint64) state.Report { return state.Report{} }
+	setVar(t, &verifyAgain, func(context.Context, string, string, uint64) state.Report { return state.Report{} })
 	for i, tc := range []struct {
 		first []byte // state.db, which the first verification finds corrupt
 		count string // of host-health after the start
@@ -462,11 +458,9 @@ func TestOpenStateSettlesMarker(t *testing.T) {
 // verification excludes a mismatch too is refused, with an Event for
 // each, and counts none.
 func TestRunExcludedMismatchEvents(t *testing.T) {
-	first, again := verifyDB, verifyAgain
-	t.Cleanup(func() { verifyDB, verifyAgain = first, again })
-	verifyDB = func(context.Context, string, string, uint64) state.Report {
+	setVar(t, &verifyDB, func(context.Context, string, string, uint64) state.Report {
 		return state.Report{Verdict: state.Incomplete, Evidence: "crc32c mismatch", Excluded: "cpu"}
-	}
+	})
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
@@ -483,7 +477,7 @@ func TestRunExcludedMismatchEvents(t *testing.T) {
 		{state.Report{Verdict: state.Incomplete, Excluded: "page cache"}, "cpu page cache", 0},
 		{state.Report{}, "cpu", 1},
 	} {
-		verifyAgain = func(context.Context, string, string, uint64) state.Report { return c.second }
+		setVar(t, &verifyAgain, func(context.Context, string, string, uint64) state.Report { return c.second })
 		r := startRunIn(t, tn, dir)
 		if c.second.Verdict != 0 {
 			if _, ok := errors.AsType[*state.RefusalError](<-r.done); !ok {
@@ -1434,8 +1428,7 @@ func row3KillsHolder(t *testing.T, unread bool) {
 	}
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true, Sockets: []sockdiag.Socket{
 		{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:25001"), Inode: a}}}}
-	defer func(f func(int) ([]string, error)) { podUIDs = f }(podUIDs)
-	podUIDs = func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil }
+	setVar(t, &podUIDs, func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil })
 	tn.api.eo.Spec.Owners[0].MachineUUID = testUID
 	if _, ok := errors.AsType[*RowError](tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())); !ok {
 		t.Fatal("row 3 start: not refused")
@@ -1454,8 +1447,7 @@ func TestRow9ProcUnlisted(t *testing.T) {
 	tn.api.eo.Status.Generation, tn.api.eo.Status.WriterIncarnation = 3, 1
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true, Sockets: []sockdiag.Socket{
 		{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:25001"), Inode: a}}}}
-	defer func(f func(int) ([]string, error)) { podUIDs = f }(podUIDs)
-	podUIDs = func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil }
+	setVar(t, &podUIDs, func(int) ([]string, error) { return []string{"8e2ad1f4-1c2b-4f5e-9a7b-3c4d5e6f7a8b"}, nil })
 	links := testProcs(t)
 	procRoot = links + "/gone"
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrRetry) || len(tn.api.eo.Status.Conflicts) != 0 {

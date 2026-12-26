@@ -295,10 +295,26 @@ func newTestNode(t *testing.T) *testNode {
 	return tn
 }
 
+// setVar gives the package variable p the value v for the rest of the test.
+func setVar[T any](t *testing.T, p *T, v T) {
+	t.Helper()
+	serial(t)
+	old := *p
+	*p = v
+	t.Cleanup(func() { *p = old })
+}
+
+// serial makes the test panic if it is parallel, as t.Setenv does.
+func serial(t *testing.T) {
+	t.Helper()
+	t.Setenv("DRAVOIP_SERIAL_TEST", "1")
+}
+
 // captureLog sends the output of slog's default logger and of the log
 // package to the returned buffer until the test ends.
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
+	serial(t)
 	var b bytes.Buffer
 	def, w, flags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&b, nil)))
