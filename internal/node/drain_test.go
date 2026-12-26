@@ -310,7 +310,7 @@ func TestDrainReportConflict(t *testing.T) {
 			t.Errorf("reason %s from %s, want DrainReportConflict from Draining", s.Reason, s.BlockState)
 		}
 	}
-	err := relay.Wait()
+	err := waitKilled(relay)
 	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
 		t.Errorf("relay ended with %v, want SIGKILL", err)
 	}

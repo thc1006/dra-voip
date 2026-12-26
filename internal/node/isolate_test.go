@@ -77,7 +77,7 @@ func TestIsolateKillsHolder(t *testing.T) {
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
 		t.Fatal(err)
 	}
-	err := relay.Wait()
+	err := waitKilled(relay)
 	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
 		t.Errorf("relay ended with %v, want SIGKILL", err)
 	}
@@ -103,9 +103,7 @@ func TestIsolateKillsShownHolder(t *testing.T) {
 	if err := tn.killHolders(t.Context(), []endpoint.Block{{GateIngress: gate}}); err != nil {
 		t.Fatal(err)
 	}
-	// Ends a relay that was not killed.
-	_ = relay.Process.Signal(syscall.SIGTERM)
-	err := relay.Wait()
+	err := waitKilled(relay)
 	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
 		t.Errorf("relay ended with %v, want SIGKILL", err)
 	}
