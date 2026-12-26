@@ -81,8 +81,8 @@ func driver(t *testing.T, script string, env ...string) (calls, out string, ok b
 		if stage, ok := strings.CutPrefix(e, "STAGE="); ok {
 			labfake.WriteFiles(t, map[string]string{filepath.Join(stage, "bin", "x04"): "#!/bin/sh\necho \"x04 $*\" >>" + calls + `
 case $1 in steps) [ "$2" = main ] || exit 2; printf '%s\n' $FAKE_STEPS ;; guard) cat >/dev/null; exit ${FAKE_GUARD:-0} ;; esac
-`, filepath.Join(stage, "bin", "labcap"): "#!/bin/bash\necho \"labcap $*\" >>" + calls + `
-trap 'echo "labcap stopped" >>` + calls + `; kill $!; exit 1' TERM
+`, filepath.Join(stage, "bin", "labcap"): "#!/bin/bash\ntrap 'echo \"labcap stopped\" >>" + calls + `; kill $!; exit 1' TERM
+echo "labcap $*" >>` + calls + `
 [ -n "${FAKE_NO_READY:-}" ] || { mkdir -p "$4/capture" && : >"$4/capture/ready"; }
 sleep 60 & wait
 `})
@@ -166,7 +166,9 @@ func TestX04Capture(t *testing.T) {
 	if !ok || !labfake.InOrder(calls, want) || string(exit) != "1\n" {
 		t.Errorf("lab_capture: ok %t, labcap.exit %q, calls\n%s\nwant in order %q and exit 1", ok, exit, calls, want)
 	}
-	calls, _, ok = driver(t, `lab_capture; echo listening >>"$calls"`, "FAKE_NO_READY=1", "X04_CAP=0")
+	// The limit runs out once labcap can take the TERM.
+	calls, _, ok = driver(t, `try_await() { for _ in {1..1000}; do ! grep -q "^labcap -state" "$calls" || break; sleep 0.01; done; "${@:2}"; }
+lab_capture; echo listening >>"$calls"`, "FAKE_NO_READY=1")
 	if ok || strings.Contains(calls, "listening") || !strings.Contains(calls, "labcap stopped") {
 		t.Errorf("lab_capture with no capture ready: ok %t, calls\n%s\nwant a failure and labcap stopped", ok, calls)
 	}
