@@ -41,14 +41,8 @@
 
 set -o errexit -o nounset -o pipefail
 
-case ${SIPCASE_VARIANT:-} in
-m13-refuse | m13-slow-refusal) kase=m13 a=m13-ua-a.json b=${SIPCASE_VARIANT}-ua-b.json ;;
-ng13-refused) kase=ng13 a=ng13-refused-ua-a.json b= ;;
-*)
-  echo "sipcase.sh: SIPCASE_VARIANT is m13-refuse, m13-slow-refusal or ng13-refused" >&2
-  exit 2
-  ;;
-esac
+# shellcheck source=test/e2e/g2/siplib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/siplib.sh"
 DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-sipcase}
 # The cgroup mount; set before lib.sh, so that sipcase_test.sh's fake one
 # can move it.
@@ -56,44 +50,13 @@ cgroupfs=/sys/fs/cgroup
 # shellcheck source=test/e2e/g2/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 [[ ! -e $out/scripts ]] || fail "$out holds an earlier run"
+# shellcheck disable=SC2034 # siplib.sh reads them
+bin=$out/bin steps=$out/ua-a/out/steps.jsonl ng=$out/capture/ng.pcap.part
 if [[ $runtime != podman ]]; then
   fail "the capture runs through podman unshare; CONTAINER_RUNTIME must be podman"
 fi
 
-# called: ua-a's call step has ended.
-called() {
-  jq -e -s 'any(.[]; .id == "call")' "$out/ua-a/out/steps.jsonl"
-}
-
-# at SECONDS COMMAND... runs COMMAND at t0 plus SECONDS.
-at() {
-  sleep "$(awk -v t0="$t0" -v s="$1" -v now="$(date +%s.%N)" 'BEGIN { w = t0 + s - now; printf "%.3f\n", (w > 0 ? w : 0) }')"
-  "${@:2}"
-}
-
-# trigger NAME creates the trigger file NAME that a script waits for.
-trigger() {
-  touch "$out/triggers/$1"
-}
-
-# relay_block writes relay.json: the relay's name, Claim UID, epoch, node
-# and block.
-relay_block() {
-  local n p
-  read -r n p <<<"${relays[0]}"
-  relay_epoch "$(claim "$n" "$p" | jq -r .metadata.uid)" | jq --arg name "$p" --slurpfile eos "$out/endpointownerships.json" \
-    '.spec as $s | {name: $name, claimUID: $s.claimUID, epoch: $s.epoch, node: $s.node,
-      block: first($eos[0].items[].spec.blocks[] | select(.name == $s.block))}' >"$out/relay.json"
-}
-
-# query asks the relay about the call from Kamailio's node. sipcase query
-# sends nothing unless the capture shows the call's offer to the relay.
-query() {
-  local gate uid epoch
-  read -r gate uid epoch < <(jq -r '"\(.block.advertisedIP):\(.block.gateIngress.port) \(.claimUID) \(.epoch)"' "$out/relay.json")
-  "$bin/sipcase" query -capture "$out/capture/ng.pcap.part" -relay "$gate" -claim "$uid" -epoch "$epoch" -call "$call" -out "$out" \
-    "$runtime" exec "$name-control-plane" /usr/local/bin/ngquery
-}
+node_cat() { "$runtime" exec "$1" cat "$2"; }
 
 # capture NAME FILTER [PID] records the network's bridge as G0a does, from
 # the rootless network namespace, or with PID eth0 in the network
@@ -217,7 +180,6 @@ g2_relays=1
 g2_up 2
 
 step "the binaries"
-bin=$out/bin
 mkdir -p "$bin"
 (cd "$root" && CGO_ENABLED=0 go build -o "$bin/sipua" ./test/media/cmd/sipua && go build -o "$bin/sipcase" ./test/e2e/g2/sipcase)
 
@@ -228,13 +190,7 @@ if [[ $kase == m13 ]]; then
 fi
 
 step "the scripts"
-mkdir -p "$out/scripts"
-cp "$root/test/media/sipua/testdata/$a" "$out/scripts/ua-a.json"
-scripts=(-a "$out/scripts/ua-a.json")
-if [[ -n $b ]]; then
-  cp "$root/test/media/sipua/testdata/$b" "$out/scripts/ua-b.json"
-  scripts+=(-b "$out/scripts/ua-b.json")
-fi
+sip_scripts
 
 step "the captures"
 mkdir -p "$out/capture"
@@ -267,23 +223,12 @@ left=$("$runtime" ps --filter "network=$name" --filter "ancestor=$pjsua" --forma
   >"$out/kind.log" 2>&1 &
 placing+=("$!")
 wait_for 60 "end of ua-a's call step" called
-t0=$(date -d "$(jq -r -s 'first(.[] | select(.id == "call")) | .end' "$out/ua-a/out/steps.jsonl")" +%s.%N)
-call=$(jq -r -s 'first(.[] | select(.id == "call")) | .callID // ""' "$out/ua-a/out/steps.jsonl")
-at 10 trigger "$kase-reinvite-1"
-at 20 trigger "$kase-reinvite-2"
-if [[ $kase == m13 ]]; then
-  at 25 query || echo "the relay did not answer the query of the call; see $out/queries" >>"$out/steps.txt"
-fi
-at 30 trigger "$kase-bye"
+t0=$(date -d "$(jq -r -s 'first(.[] | select(.id == "call")) | .end' "$steps")" +%s.%N)
+drive_call "$runtime" exec "$name-control-plane" /usr/local/bin/ngquery
 kind=0
 wait "${placing[0]}" || kind=$?
 placing=()
-# Kamailio deletes the call on its relay after the BYE (0.55 s later in
-# one kind run); M13's judge needs that delete in the captures.
-for _ in {1..20}; do
-  [[ $(tcpdump -nn -A -r - <"$out/capture/ng.pcap.part" 2>/dev/null | grep -ac 'command6:delete') -gt 0 ]] && break
-  sleep 0.5
-done
+deleted
 stopped=$EPOCHREALTIME
 stop_samplers
 stop_captures
@@ -303,18 +248,8 @@ if ((kind != 0)) && [[ $SIPCASE_VARIANT != m13-slow-refusal ]]; then
 fi
 
 step "the verdict"
-# The topology names the relay as its Pod, with the set of ua-a's calls.
-jq --slurpfile r "$out/relay.json" '$r[0] as {$name, block: $b} | .G2 = true | .Sets = {"ua-a": $b.kamailioSetID} |
-  .Relays = [{Name: $name, IP: $b.advertisedIP, SetID: $b.kamailioSetID, NGPort: $b.gateIngress.port, MediaMin: $b.mediaFirst, MediaMax: $b.mediaLast}]' \
-  "$out/topology.json" >"$out/topology.json.part"
-mv "$out/topology.json.part" "$out/topology.json"
-mkdir -p "$out/journals"
-read -r p uid < <(jq -r '"\(.name) \(.claimUID)"' "$out/relay.json")
-if "$runtime" exec "$node" cat "/var/lib/dra-voip/journal/$uid/ng.journal" >"$out/journals/$p.journal.part"; then
-  mv "$out/journals/$p.journal.part" "$out/journals/$p.journal"
-else
-  echo "no journal of $p" >>"$out/steps.txt"
-fi
+sip_topology
+keep_journal
 # A log that cannot be read does not cost the run its verdict. errexit
 # would be off in evidence on the left of ||.
 collected=1
