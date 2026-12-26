@@ -101,3 +101,52 @@ wait`)
 		t.Errorf("Call-IDs %v, want three different ones and none", ids)
 	}
 }
+
+// fire may follow place at once: sipcase fails if the triggers directory
+// is there before it.
+func TestDriverFire(t *testing.T) {
+	out := t.TempDir()
+	driver(t, out, `name=net subnet=10.89.0.0/24 cp_ip=10.89.0.2
+mkdir "$out/bin"
+printf '#!/bin/sh\nfor a; do [ "$p" != -out ] || d=$a; p=$a; done\nsleep 0.3\nmkdir "$d/triggers"\n' >"$out/bin/sipcase"
+chmod +x "$out/bin/sipcase"
+place n1 1 ua-e ua-f
+fire n1-1 n1-invite
+wait "$!"
+[[ -e $out/n1-1/triggers/m05-n1-invite ]]`)
+}
+
+// calls_up places the calls and fires their steps in order, adds relay-2
+// before the BYE of c5, and logs the first four steps.
+func TestDriverSchedule(t *testing.T) {
+	out := t.TempDir()
+	driver(t, out, `log() { echo "$*" >>"$out/calls"; }
+place() { log place "$@"; }
+fire() { log fire "$@"; }
+await() { :; }
+r2_add() { log r2_add; }
+calls_up`)
+	b, err := os.ReadFile(filepath.Join(out, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `place c1 1 ua-a ua-b
+place c2 1 ua-c ua-d
+place c5 1 ua-e ua-f
+place c3 1 ua-g ua-h
+fire c2-1 c2-invite
+fire c5-1 c5-invite
+r2_add
+fire c5-1 c5-bye
+`
+	if string(b) != want {
+		t.Errorf("driver calls:\n%s\nwant:\n%s", b, want)
+	}
+	log, err := gatefault.ReadHold(filepath.Join(out, "trigger.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := steps(log); len(s) != 4 {
+		t.Errorf("steps = %v, want four", s)
+	}
+}
