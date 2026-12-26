@@ -58,7 +58,7 @@ func Analyze(in Input) (Result, error) {
 		return Result{}, err
 	}
 	cs := calls(r.Directions)
-	a, legs := network(in.Topology, cs, call.Duration, pts)
+	a, legs := network(in, cs, call.Duration, pts)
 	a.RunID = string(r.RunID)
 	if in.Fork != "" && len(cs) > 0 && len(pts) > 0 {
 		c := g0a.Call{Caller: cs[0].From, Callee: cs[0].To, Duration: call.Duration}
@@ -71,13 +71,13 @@ func Analyze(in Input) (Result, error) {
 			start, connects[c.CallID], byes[c.CallID], _ = g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 			p := sight.point(relay.Name)
-			a.Judgments = append(a.Judgments, queried(in.Dir, []judge.Direction{c}, legs, sight.legs[p], p, in.Item.Query)...)
+			a.Judgments = append(a.Judgments, in.byPick(c.From, queried(in.Dir, []judge.Direction{c}, legs, sight.legs[p], p, in.Item.Query))...)
 			if l, ok := legs[c.CallID]; ok && in.Item.CaseID == "M01" {
 				span := judge.CallInterval(connects[c.CallID], byes[c.CallID])
 				if span.From.IsZero() { // the capture has no ACK
 					span.From = start
 				}
-				a.Judgments = append(a.Judgments, everyLeg(c, l.Legs, pts, judge.Point{ID: p, Health: pointHealth(r.CaptureHealth, p), Need: span})...)
+				a.Judgments = append(a.Judgments, in.byPick(c.From, everyLeg(c, l.Legs, pts, judge.Point{ID: p, Health: pointHealth(r.CaptureHealth, p), Need: span}))...)
 			}
 		}
 	}
@@ -92,8 +92,8 @@ func Analyze(in Input) (Result, error) {
 			rules := injectionRules(r, ms(widthMax))
 			bc := netemBatch(b, in, cs, c, judge.Direction{CallID: c.CallID, From: c.To, To: c.From})
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
-			evs = events(r.Injections, c, l.Legs, relay.Name, sight, bc, rules, call)
-			evs = append(evs, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, sight, bc, call.To)...)
+			evs = in.eventsByPick(r.Injections, c.From, events(r.Injections, c, l.Legs, relay.Name, sight, bc, rules, call))
+			evs = append(evs, in.byPick(c.From, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, sight, bc, call.To))...)
 			if wrong {
 				evs = append(evs, wrongIP(in.Dir, c, l.Legs, r.CaptureHealth, sight, bc, call)...)
 			}
@@ -169,7 +169,7 @@ func Analyze(in Input) (Result, error) {
 				if s, ok := anchors.Checked(h.r, span.From.UnixNano(), span.To.Add(ms(tailMs(bd))).UnixNano(), h.clk.EpsilonRel); ok {
 					checked[d.To] = s
 				}
-				js = append(js, negativeAudio(d, h, in.Oracle, bd, span, inj.Kind, dDir, byes[d.CallID], from.Tone)...)
+				js = append(js, in.byPick(c.Caller, negativeAudio(d, h, in.Oracle, bd, span, inj.Kind, dDir, byes[d.CallID], from.Tone))...)
 			}
 			if wrong && d.CallID == cs[0].CallID {
 				js = append(js, negativeWhole(d, h, in.Oracle, bd, judge.Interval{From: connects[d.CallID], To: byes[d.CallID]}, from.Tone)...)
@@ -283,7 +283,7 @@ func Unobserved(in Input, r runjson.Run) ([]judge.Judgment, error) {
 		return nil, err
 	}
 	c := cs[0]
-	_, legs := network(in.Topology, cs[:1], call.Duration, pts)
+	_, legs := network(in, cs[:1], call.Duration, pts)
 	l, ok := legs[c.CallID]
 	if !ok {
 		return nil, nil
@@ -291,7 +291,7 @@ func Unobserved(in Input, r runjson.Run) ([]judge.Judgment, error) {
 	_, connect, bye, _ := g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
 	b = netemBatch(b, in, cs, c, judge.Direction{CallID: c.CallID, From: c.To, To: c.From})
 	relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
-	js := events(ins, c, l.Legs, relay.Name, sight, b, injectionRules(r, 0), judge.Interval{From: connect, To: bye})
+	js := in.eventsByPick(ins, c.From, events(ins, c, l.Legs, relay.Name, sight, b, injectionRules(r, 0), judge.Interval{From: connect, To: bye}))
 	number(js)
 	return js, nil
 }
@@ -413,11 +413,12 @@ func calls(ds []runjson.Direction) []judge.Direction {
 	return out
 }
 
-// network judges what the capture points saw of each call on t, of
-// duration dur: its SDPs, as the first point saw them, and the datagrams
+// network judges what the capture points saw of each call on in's topology,
+// of duration dur: its SDPs, as the first point saw them, and the datagrams
 // and RTCP at each point. A call whose SDPs are not all seen is not
 // measured, and those checks are void.
-func network(t topology.Topology, cs []judge.Direction, dur time.Duration, pts []seen) (analysis.Analysis, map[string]callLegs) {
+func network(in Input, cs []judge.Direction, dur time.Duration, pts []seen) (analysis.Analysis, map[string]callLegs) {
+	t := in.Topology
 	var a analysis.Analysis
 	legs := map[string]callLegs{}
 	for _, p := range pts {
@@ -438,6 +439,9 @@ func network(t topology.Topology, cs []judge.Direction, dur time.Duration, pts [
 			continue
 		}
 		l, js := judge.JudgeSDP(d, sdps, relay)
+		if slices.Contains(in.NoPick, c.Caller) {
+			voidPick(js, d, sdps, t.Relays)
+		}
 		legs[d.CallID] = callLegs{l, d.From, d.To}
 		a.SDPs = append(a.SDPs, analysis.SDPs(sdps)...)
 		for _, p := range pts {
@@ -460,6 +464,60 @@ func everyLeg(c judge.Direction, l judge.Legs, pts []seen, p judge.Point) []judg
 		return u.At.Before(p.Need.From) || u.At.After(p.Need.To)
 	})
 	return judge.RTCPLegs(c, l, []judge.RTCPPoint{{Point: p, RTCP: rtcp}})
+}
+
+// noPick is why a judgment that needs the relay Kamailio chose is void.
+var noPick = judge.ObservationInput.Reason("the relay that Kamailio chose is not known")
+
+// byPick returns js of caller's call, which read the tap or the bounds of
+// the relay of its set: void when Kamailio may have chosen another. The
+// sender's evidence and the capture completeness do not depend on the relay.
+func (in Input) byPick(caller string, js []judge.Judgment) []judge.Judgment {
+	if !slices.Contains(in.NoPick, caller) {
+		return js
+	}
+	for i, j := range js {
+		if j.Kind == judge.SenderEvidence || j.Kind == judge.CaptureCompleteness {
+			continue
+		}
+		if j.Result != judge.Void {
+			js[i].Result, js[i].Reasons = judge.Void, nil
+		}
+		js[i].Reasons = append(js[i].Reasons, noPick)
+	}
+	return js
+}
+
+// eventsByPick is byPick of js, what events returned for ins on caller's
+// call. An injection that was not observed is invalid on any relay.
+func (in Input) eventsByPick(ins []runjson.Injection, caller string, js []judge.Judgment) []judge.Judgment {
+	if !slices.Contains(in.NoPick, caller) {
+		return js
+	}
+	js = in.byPick(caller, js)
+	for i, j := range js {
+		if slices.ContainsFunc(ins, func(x runjson.Injection) bool { return !x.Observed && slices.Contains(j.Evidence, string(x.ID)) }) {
+			js[i].Result, js[i].Reasons = judge.InjectionInvalid, []string{noPick}
+		}
+	}
+	return js
+}
+
+// voidPick voids the SDP judgments of js, JudgeSDP's of call d, when all of
+// them hold on one of relays: whether Kamailio chose that one is not known.
+// SDPs that no single relay explains stay judged.
+func voidPick(js []judge.Judgment, d judge.Direction, s judge.CallSDPs, relays []topology.Relay) {
+	if !slices.ContainsFunc(relays, func(r topology.Relay) bool {
+		_, on := judge.JudgeSDP(d, s, r)
+		return !slices.ContainsFunc(on, func(j judge.Judgment) bool { return j.Kind == judge.SDP && j.Result != judge.Holds })
+	}) {
+		return
+	}
+	for i := range js {
+		if js[i].Kind == judge.SDP {
+			js[i].Result, js[i].Reasons = judge.Void, []string{noPick}
+		}
+	}
 }
 
 // callLegs are a call's legs, with its caller and callee.
