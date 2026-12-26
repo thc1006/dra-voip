@@ -1185,8 +1185,8 @@ esac
 			}
 		}
 		if tc.fail != "" {
-			if b, _ := os.ReadFile(filepath.Join(out, "call.exit")); len(b) == 0 || string(b) == "0\n" {
-				t.Errorf("%s: call.exit is %q, want the call stopped", name, b)
+			if b, _ := os.ReadFile(filepath.Join(out, "call.exit")); string(b) != "143\n" {
+				t.Errorf("%s: call.exit is %q, want 143, the call stopped by TERM", name, b)
 			}
 		}
 		if tc.rc != 0 {
@@ -1233,10 +1233,10 @@ esac
 }
 
 // callUntil is the shell code of a fake call that lasts until cond holds or
-// a signal stops it. After about five minutes it ends by itself with 0, so
-// that a driver that waits for it without stopping it does not hang.
+// a signal stops it. After about five minutes it ends by itself with 99, so
+// that a driver that only waits for it fails the test and does not hang.
 func callUntil(cond string) string {
-	return "i=0\nuntil " + cond + " || [ $((i += 1)) -gt 3000 ]; do sleep 0.1; done\n"
+	return "i=0\nuntil " + cond + "; do [ $((i += 1)) -le 3000 ] || exit 99; sleep 0.1; done\n"
 }
 
 // d08Kubectl is the fake cluster of D08's lab driver: relay-a on block b1
@@ -1424,8 +1424,8 @@ func TestD08LabDriverStops(t *testing.T) {
 			if tc.step == restart {
 				if b, err := os.ReadFile(filepath.Join(out, "call-a.exit")); err != nil {
 					t.Errorf("%s: no call-a.exit, want relay-a's call stopped and its exit kept: %v", tc.reason, err)
-				} else if tc.files == nil && string(b) == "0\n" {
-					t.Errorf("%s: call-a.exit is 0, want the call stopped", tc.reason)
+				} else if tc.files == nil && string(b) != "143\n" {
+					t.Errorf("%s: call-a.exit is %q, want 143, the call stopped by TERM", tc.reason, b)
 				}
 			}
 			if m, _ := os.ReadFile(filepath.Join(out, "marks.tsv")); tc.unmarked != "" && strings.Contains(string(m), tc.unmarked+"\t") {
