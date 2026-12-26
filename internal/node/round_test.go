@@ -122,10 +122,11 @@ func TestRunTransferWithoutRestart(t *testing.T) {
 		st := tn.api.eo.Status
 		tn.api.mu.Unlock()
 		if st.WriterIncarnation == 2 && st.Generation == 1 {
+			t.Logf("written at %s", r.at(time.Since(r.epoch)))
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("status %+v %v after the transfer, want generation 1 written by incarnation 2", st, publishWait)
+			t.Fatalf("status %+v %v after the transfer, want generation 1 written by incarnation 2; %s", st, publishWait, r.publications())
 		}
 	}
 	r.tainted(t)

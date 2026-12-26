@@ -200,8 +200,8 @@ func startRunIn(t *testing.T, tn *testNode, dir string, opts ...func(*Config)) *
 	return r
 }
 
-// publishWait bounds a wait for what Run publishes, a VM stall and a slow
-// disk included.
+// publishWait bounds a wait for what Run publishes or for its end, a VM
+// stall and a slow disk included.
 const publishWait = time.Minute
 
 // devices waits until the node's slices hold n devices and returns them.
@@ -588,7 +588,7 @@ func TestRunEventNamesArchive(t *testing.T) {
 	}
 	r := startRunIn(t, tn, dir)
 	arch, _ := filepath.Glob(filepath.Join(dir, "archive", "*"))
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(publishWait); ; time.Sleep(20 * time.Millisecond) {
 		evs, err := r.kube.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
 		if err != nil {
 			t.Fatal(err)
@@ -640,7 +640,7 @@ func TestRunArchivesEpochUnderAnotherClaim(t *testing.T) {
 	}
 	r := startRunIn(t, tn, dir)
 	var arch []string
-	for deadline := time.Now().Add(10 * time.Second); len(arch) != 1; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(publishWait); len(arch) != 1; time.Sleep(20 * time.Millisecond) {
 		if arch, _ = filepath.Glob(filepath.Join(dir, "archive", "*", state.DBName)); time.Now().After(deadline) {
 			t.Fatalf("archived %q, want the one state.db; %s", arch, r.publications())
 		}
@@ -678,7 +678,7 @@ func TestRunRefusesRow(t *testing.T) {
 		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 3 {
 			t.Fatalf("Run = %v, want row 3", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(publishWait):
 		t.Fatal("Run did not end")
 	}
 	if list, _ := r.kube.ResourceV1().ResourceSlices().List(t.Context(), metav1.ListOptions{}); len(list.Items) != 0 {
@@ -843,7 +843,7 @@ func TestRunRefusalAfterAck(t *testing.T) {
 			if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 3 {
 				t.Errorf("%s: Run = %v, want row 3", step.name, err)
 			}
-		case <-time.After(10 * time.Second):
+		case <-time.After(publishWait):
 			t.Errorf("%s: Run did not end", step.name)
 			_ = r.stop()
 		}
