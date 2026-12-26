@@ -50,16 +50,16 @@ func TestJudgeX04(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "slices.json"), []byte(tc.slices), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			// Every step recorded hides neither a void precondition nor a failed order.
+			// Every step recorded hides neither a void topology nor a failed order.
 			if err := os.WriteFile(filepath.Join(dir, "steps.txt"), []byte(stepsLog(rows(0, 20)...)), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			obs, err := JudgeX04(dir, "main")
-			if err != nil || len(obs) != 8 || obs[0].Kind != "x04-precondition" || string(obs[0].Result) != tc.pre ||
+			if err != nil || len(obs) != 8 || obs[0].Kind != "x04-topology" || string(obs[0].Result) != tc.pre ||
 				obs[1].Kind != "x04-order" || string(obs[1].Result) != tc.order || obs[2].Kind != "x04-records" || obs[2].Result != "holds" ||
 				obs[3].Kind != "x04-route" || obs[4].Kind != "x04-a-planned-end" || obs[5].Kind != "x04-a-c-isolation" ||
 				obs[6].Kind != "x04-a-restart-identity" || obs[7].Kind != "x04-b-control" {
-				t.Errorf("JudgeX04() = %+v, %v; want x04-precondition %s, x04-order %s, x04-records holds, x04-route, x04-a-planned-end, x04-a-c-isolation, x04-a-restart-identity, x04-b-control",
+				t.Errorf("JudgeX04() = %+v, %v; want x04-topology %s, x04-order %s, x04-records holds, x04-route, x04-a-planned-end, x04-a-c-isolation, x04-a-restart-identity, x04-b-control",
 					obs, err, tc.pre, tc.order)
 			}
 		})
@@ -125,7 +125,7 @@ func TestJudgeX04Stopped(t *testing.T) {
 		{"C prepared early, no slices.json", earlyPrepare, nil, []string{"slices.json"}, "FAIL", "x04-order"},
 		{"a packet of call a in the quiet window", quarantine[:2], fromA, []string{"claims.json", "slices.json"}, "FAIL", "x04-a-c-isolation"},
 		{"block 1 quarantined, no node log", quarantine, nil, []string{"node-worker-a-node-1.log"}, "FAIL", "x04-a-planned-end"},
-		{"nothing wrong, no slices.json", nil, nil, []string{"slices.json"}, "INVALID", "x04-evidence"},
+		{"nothing wrong, no slices.json", nil, nil, []string{"slices.json"}, "INVALID", "x04-topology"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := isolationRun(t, tc.record, tc.udps)
@@ -149,8 +149,7 @@ func TestJudgeX04Stopped(t *testing.T) {
 			}
 		})
 	}
-	// A cluster without two blocks decides a run alone only if nothing
-	// but what the driver missed fails.
+	// Without two blocks, what the driver missed does not fail the run.
 	for want, rec := range map[string][]events.Event{"FAIL": quarantine, "INVALID": nil} {
 		dir := isolationRun(t, rec, nil)
 		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "slices.json"): `{"items": []}`, filepath.Join(dir, "missed.txt"): "cluster: relay-c has no block within 120 s\n"})
@@ -159,11 +158,20 @@ func TestJudgeX04Stopped(t *testing.T) {
 			t.Fatal(err)
 		}
 		if string(r.Verdict.Value) != want || !strings.Contains(fmt.Sprint(r.Observations[0].Reasons), "the cluster has 0 blocks") {
-			t.Errorf("without blocks: verdict %+v of %+v, want %s and why x04-precondition does not hold", r.Verdict, r.Observations, want)
+			t.Errorf("without blocks: verdict %+v of %+v, want %s and why x04-topology does not hold", r.Verdict, r.Observations, want)
 		}
 	}
-	// The driver ended in order as C got no block.
+	// Nor does it without slices.json, which may have shown that.
 	dir := isolationRun(t, nil, nil)
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "missed.txt"): "cluster: relay-c has no block within 120 s\n"})
+	if err := os.Remove(filepath.Join(dir, "slices.json")); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := JudgeX04(dir, "main"); err != nil || obs[0].Result != "void" || obs[len(obs)-1].Kind != "x04-missed" || obs[len(obs)-1].Result != "void" {
+		t.Errorf("JudgeX04() of a run without slices.json whose C got no block = %+v, %v; want x04-topology and x04-missed void", obs, err)
+	}
+	// The driver ended in order as C got no block.
+	dir = isolationRun(t, nil, nil)
 	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "missed.txt"): "cluster: relay-c has no block within 120 s\n"})
 	if obs, err := JudgeX04(dir, "main"); err != nil || !first(obs[len(obs)-1], "x04-missed", "fail relay-c has no block") {
 		t.Errorf("JudgeX04() of a run whose C got no block = %+v, %v; want x04-missed to fail", obs, err)

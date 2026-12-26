@@ -35,9 +35,8 @@ import (
 // call, and the old relay's Claim UID and epoch. node-worker-a-POD.log are
 // the logs of dra-voip-node's Pods on worker-a,
 // journal-worker-a-CLAIM.ng.journal is the new relay's journal, and
-// replies.jsonl ngsend's record of the replay. A handover that did not
-// happen on X04's topology, in the order x04-order asks, leaves M12
-// nothing to judge: its precondition is void. endpointownerships.json and
+// replies.jsonl ngsend's record of the replay. x04-topology and
+// x04-order judge the handover, as in X04. endpointownerships.json and
 // labcap's capture of worker-a, capture/relay-worker-a.pcap, give what the
 // block's gates sent RTPengine. callUnaffected reads the bridge capture,
 // steps.txt, watch-relayepochs.json and watch-pods-voip-ns2.json.
@@ -64,18 +63,8 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 	if old.Old == "" || old.OldEpoch == "" {
 		return nil, errors.New("handover.json names no claim or epoch of A")
 	}
-	pre, err := Precondition(dir)
-	if err != nil {
-		return nil, err
-	}
-	var voids []string
-	for _, o := range []g1.Observation{pre, Order(h)} {
-		if o.Result != "holds" {
-			voids = append(voids, fmt.Sprintf("%s: %s %v", o.Kind, o.Result, o.Reasons))
-		}
-	}
 	jf, jv := ownCall(records, call)
-	return []g1.Observation{g1.NewObservation("m12-precondition", nil, voids), g1.NewObservation("m12-journal-clean", jf, jv),
+	return []g1.Observation{Topology(dir), Order(h), g1.NewObservation("m12-journal-clean", jf, jv),
 		replaySent(replayed), replayRefused(replayed, old.Old, old.OldEpoch), backendClean(dir, h.Block, call, old.OldEpoch),
 		callUnaffected(dir, h, call, replayed)}, nil
 }
