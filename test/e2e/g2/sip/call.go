@@ -80,8 +80,9 @@ type Run struct {
 	Batch  oracle.Batch
 	Clock  time.Duration
 	// Stopped says that the driver stopped a UA before the call's planned
-	// end, or is "".
+	// end, or is "". Stop is when, by the capture's clock.
 	Stopped string
+	Stop    time.Time
 }
 
 // call is what the bridge capture shows of a run's call.
@@ -130,9 +131,9 @@ func (r Run) open(length time.Duration) (call, error) {
 // untilStop returns r without what the sip.logs and the bridge capture have
 // from after the driver first stopped a UA of the call, planned to last
 // length: the UA's BYE or CANCEL, and what followed from it. It sets Stopped
-// if that was before the planned end. If the UAs' clocks have no bound, each
-// sip.log ends before the first BYE or CANCEL of a UA that was stopped, and
-// the capture tells whether it came before the stop.
+// and Stop if that was before the planned end. If the UAs' clocks have no
+// bound, each sip.log ends before the first BYE or CANCEL of a UA that was
+// stopped, and the capture tells whether it came before the stop.
 func (r Run) untilStop(length time.Duration) Run {
 	var at time.Time
 	var why string
@@ -155,7 +156,7 @@ func (r Run) untilStop(length time.Duration) Run {
 		t0 = seen[0].At
 	}
 	if len(seen) == 0 || at.Before(t0.Add(length)) {
-		r.Stopped = why
+		r.Stopped, r.Stop = why, at
 	}
 	r.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), func(p capture.UDP) bool { return !p.At.Before(at) })
 	clocked := r.unclocked() == nil
@@ -425,11 +426,9 @@ func talk(a, b []Packet) window {
 // before the end of a call of length. It starts earlier if both UAs had
 // sent media by then, and without t0 it is media while both sent. Without
 // t0, or with a Slack, it is void too. So is an unclocked run, which is
-// judged in its ownWindows. A Stopped run is void.
+// judged in its ownWindows. A Stopped run is void too, and judged up to a
+// second before the Stop.
 func (r Run) callMedia(c call, t0 time.Time, length time.Duration) (fails, voids, notes []string) {
-	if r.Stopped != "" {
-		return nil, []string{r.Stopped}, nil
-	}
 	if why := r.unclocked(); why != nil {
 		fails, voids, notes = r.media(c, r.ownWindows(c, length))
 		return fails, append(voids, why...), notes
@@ -442,7 +441,13 @@ func (r Run) callMedia(c call, t0 time.Time, length time.Duration) (fails, voids
 	case c.Slack > 0 && !both.from.IsZero() && both.from.Before(w.from):
 		w.from = both.from
 	}
+	if r.Stopped != "" {
+		w = w.until(r.Stop)
+	}
 	fails, voids, notes = r.media(c, windows{w, w, w})
+	if r.Stopped != "" {
+		voids = append(voids, r.Stopped)
+	}
 	if t0.IsZero() || c.Slack > 0 {
 		voids = append(voids, no200)
 	}

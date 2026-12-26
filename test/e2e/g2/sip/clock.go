@@ -87,6 +87,18 @@ func (w window) has(at time.Time) bool {
 	return !w.from.IsZero() && !at.Before(w.from) && !at.After(w.to)
 }
 
+// until returns w up to a second before end, or the zero window if none of
+// it is left.
+func (w window) until(end time.Time) window {
+	if end = end.Add(-time.Second); end.Before(w.to) {
+		w.to = end
+	}
+	if !w.from.Before(w.to) {
+		return window{}
+	}
+	return w
+}
+
 // windows are that part by the clocks of ua-a, ua-b and the bridge capture.
 type windows struct{ a, b, bridge window }
 
@@ -113,13 +125,22 @@ func ownWindow(lines []SIPLine, length time.Duration, both window) window {
 
 // ownWindows returns the windows of c, a call of length, each by the
 // messages and the media of its own place. What a UA got shows when the
-// other had sent. A broken sip.log may lack the first 200.
+// other had sent. A broken sip.log may lack the first 200. The capture tells
+// how long after the 200 a Stopped run ends. Without a 200 there, each
+// window ends a second before its media first ends in one direction.
 func (r Run) ownWindows(c call, length time.Duration) windows {
 	bridge := Way{Bridge: r.Bridge}
 	w := windows{
 		a:      talk(r.A.Out, r.A.In),
 		b:      talk(r.B.Out, r.B.In),
 		bridge: talk(bridge.packets(c.Legs.RelayForCaller.RTP), bridge.packets(c.Legs.RelayForCallee.RTP)),
+	}
+	if r.Stopped != "" {
+		t0, _, ok := established(r.onBridge(c.ID))
+		if !ok {
+			return w
+		}
+		length = min(length, r.Stop.Sub(t0))
 	}
 	w.bridge = ownWindow(r.onBridge(c.ID), length, w.bridge)
 	if r.Unread["ua-a/out/sip.log"] == "" {
