@@ -93,7 +93,7 @@ func TestRun(t *testing.T) {
 			stderr: "no owned EndpointOwnership demo.10.89.0.4"},
 		{args: []string{"judge"}, code: 2, stderr: "usage: m04"},
 		{args: []string{"judge", dir}, stdout: "PASS\n"},
-		{args: []string{"judge", "-load", dir}, code: 1, stdout: "INVALID\nsetup: "},
+		{args: []string{"judge", "-load", dir}, code: 1, stdout: "INVALID\nm04-load-rate: "},
 		{args: []string{"judge", "-x", t.TempDir()}, code: 2, stderr: "usage: m04"},
 	} {
 		var out, errOut bytes.Buffer

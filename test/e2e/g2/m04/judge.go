@@ -77,18 +77,19 @@ type Run struct {
 	HolderJournal []journal.Record
 	HolderCut     error // why HolderJournal, relay-2's, is not whole
 	HolderEvents  []events.Event
+	EventsErr     error // why a node's events could not be read
 }
 
-// Read reads the run in dir. A journal that is not whole is no error.
+// Read reads the run in dir. It returns an error when a file that every
+// check needs cannot be read.
 func Read(dir string) (Run, error) {
 	r := Run{Dir: dir}
 	var eos v1alpha1.EndpointOwnershipList
 	err := errors.Join(r.readPurpose(), g2.ReadJSON(dir, "before/endpointownerships.json", &eos),
 		g2.ReadJSON(dir, "before/relayepoch-1.json", &r.Relay), g2.ReadJSON(dir, "before/claim-1.json", &r.Claim))
 	r.Inventory = eos.Items
-	var eerr error
 	r.Journal, r.Cut = g2.WholeJournal(filepath.Join(dir, "ng-relay-1.journal"))
-	r.Events, eerr = g2.NodeRecord(filepath.Join(dir, "summary", "node-"+r.Relay.Spec.Node+"-events.jsonl"))
+	r.Events, r.EventsErr = g2.NodeRecord(filepath.Join(dir, "summary", "node-"+r.Relay.Spec.Node+"-events.jsonl"))
 	b, aerr := os.ReadFile(filepath.Join(dir, "add-time.txt"))
 	ns, nerr := strconv.ParseInt(string(bytes.TrimSpace(b)), 10, 64)
 	r.Add = time.Unix(0, ns).UTC()
@@ -98,14 +99,15 @@ func Read(dir string) (Run, error) {
 	}
 	if r.Variant != WorkerB {
 		r.Holder, r.HolderClaim, r.HolderJournal, r.HolderEvents = r.Relay, r.Claim, r.Journal, r.Events
-		return r, errors.Join(err, eerr, aerr, nerr)
+		return r, errors.Join(err, aerr, nerr)
 	}
 	// Decoded into zero values: relay-1's share their pointers.
 	herr := errors.Join(g2.ReadJSON(dir, "before/relayepoch-2.json", &r.Holder), g2.ReadJSON(dir, "before/claim-2.json", &r.HolderClaim))
 	var e2err error
 	r.HolderJournal, r.HolderCut = g2.WholeJournal(filepath.Join(dir, "ng-relay-2.journal"))
 	r.HolderEvents, e2err = g2.NodeRecord(filepath.Join(dir, "summary", "node-"+r.Holder.Spec.Node+"-events.jsonl"))
-	return r, errors.Join(err, eerr, aerr, nerr, herr, e2err)
+	r.EventsErr = errors.Join(r.EventsErr, e2err)
+	return r, errors.Join(err, aerr, nerr, herr)
 }
 
 // Available returns when the holder's node added block, new, as
@@ -124,8 +126,10 @@ func (r Run) Available(block string) (time.Time, bool) {
 // Precondition returns why the precondition does not hold, or nil: Placed,
 // Up, and both sides of call A heard each other for its whole time.
 func (r Run) Precondition(av time.Time) error {
-	return errors.Join(r.Placed(), r.Up(av), r.hears(filepath.Join(r.Dir, "call-a"), CallA))
+	return errors.Join(r.Placed(), r.Up(av), r.heardA())
 }
+
+func (r Run) heardA() error { return r.hears(filepath.Join(r.Dir, "call-a"), CallA) }
 
 // Placed returns an error unless relay-1 holds block 1, alone in its
 // record, and in WorkerB relay-2 its block the same way.
@@ -160,26 +164,15 @@ func holds(inventory []v1alpha1.EndpointOwnership, relay v1alpha1.RelayEpoch, cl
 	return errors.Join(errs...)
 }
 
-// Up returns an error unless call A, by its logs and relay-1's journal, or
-// by its SDPs if the journal lost its offer, went through relay-1, was set
-// up before the addition and lasted until Tail after av, with its callee
-// there until the end.
+// Up returns an error unless call A went through relay-1, was set up before
+// the addition and lasted until Tail after av, with its callee there until
+// the end.
 func (r Run) Up(av time.Time) error {
 	caller, callee, sides, err := r.callA()
 	if err != nil {
 		return err
 	}
-	offered := g2.OfferedUnsealed(r.Journal, sides.CallID)
-	if offered != nil && !g2.ReadToEnd(r.Journal, r.Cut) {
-		// Only relay-1 has block 1.
-		block, err := g2.BlockOf(r.Inventory, r.Relay)
-		offered = errors.Join(err, g2.InBlock(CallA.Caller, sides.Caller, block), g2.InBlock(CallA.Callee, sides.Callee, block))
-		if offered != nil {
-			offered = r.Cut
-		}
-	}
-	errs := []error{offered}
-	errs = append(errs, r.outside(caller, av))
+	errs := []error{r.through(sides), r.outside(caller, av)}
 	_, aerr := g2.SentAt(caller, r.Add, "ACK")
 	_, berr := g2.SentAt(caller, r.Add, "BYE")
 	// A callee that crashed leaves the caller to hang up a silent call.
@@ -187,6 +180,21 @@ func (r Run) Up(av time.Time) error {
 		berr = errors.Join(berr, fmt.Errorf("%s's log has no BYE of call A", CallA.Callee))
 	}
 	return errors.Join(append(errs, aerr, berr)...)
+}
+
+// through returns an error unless call A, with sides, went through relay-1,
+// by its journal, or by A's audio in block 1 if the journal lost its offer.
+func (r Run) through(sides g2.Sides) error {
+	err := g2.OfferedUnsealed(r.Journal, sides.CallID)
+	if err == nil || g2.ReadToEnd(r.Journal, r.Cut) {
+		return err
+	}
+	// Only relay-1 has block 1.
+	block, err := g2.BlockOf(r.Inventory, r.Relay)
+	if errors.Join(err, g2.InBlock(CallA.Caller, sides.Caller, block), g2.InBlock(CallA.Callee, sides.Callee, block)) != nil {
+		return r.Cut
+	}
+	return nil
 }
 
 // outside returns an error if caller, the caller's log of call A, shows that
@@ -208,7 +216,7 @@ func (r Run) outside(caller []byte, av time.Time) error {
 	return errors.Join(errs...)
 }
 
-// Carried returns an error unless call A, which relay-1's journal has, had
+// Carried returns an error unless call A, which went through relay-1, had
 // its audio in block 1 and both sides heard each other for as long as they
 // recorded. It leaves to Precondition a file that cannot be read, a
 // recording under a second or with too much of the own tone beside the
@@ -218,7 +226,7 @@ func (r Run) outside(caller []byte, av time.Time) error {
 func (r Run) Carried(up bool) error {
 	_, _, sides, err := r.callA()
 	block, berr := g2.BlockOf(r.Inventory, r.Relay)
-	if err != nil || berr != nil || g2.OfferedUnsealed(r.Journal, sides.CallID) != nil {
+	if err != nil || berr != nil || r.through(sides) != nil {
 		return nil
 	}
 	inBlock := errors.Join(g2.InBlock(CallA.Caller, sides.Caller, block), g2.InBlock(CallA.Callee, sides.Callee, block))

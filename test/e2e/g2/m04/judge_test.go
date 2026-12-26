@@ -19,6 +19,7 @@ package m04
 import (
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,7 +29,9 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -153,6 +156,34 @@ func TestPrecondition(t *testing.T) {
 				t.Errorf("Precondition() = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// With relay-1's journal cut, call A went through relay-1 only if both
+// sides' audio is in block 1.
+func TestThrough(t *testing.T) {
+	block := v1alpha1.BlockEntry{Name: "b1", AdvertisedIP: "10.89.0.3", MediaFirst: 1100, MediaLast: 1355}
+	relay := v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Block: "b1"}}
+	at := func(port uint16) sipmsg.SDP {
+		return sipmsg.SDP{ConnAddr: netip.MustParseAddr("10.89.0.3"), Audio: &sipmsg.Media{Port: port}}
+	}
+	cut := errors.New("ng.journal is cut")
+	for _, tc := range []struct {
+		name           string
+		cut            error
+		caller, callee uint16
+		want           string
+	}{
+		{"both in block 1", cut, 1100, 1102, ""},
+		{"the caller is not", cut, 1400, 1102, "is cut"},
+		{"the callee is not", cut, 1100, 1402, "is cut"},
+		{"the journal is whole", nil, 1100, 1102, "no request of call a"},
+	} {
+		r := Run{Relay: relay, Cut: tc.cut, Inventory: []v1alpha1.EndpointOwnership{{Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{block}}}}}
+		err := r.through(g2.Sides{CallID: "a", Caller: at(tc.caller), Callee: at(tc.callee)})
+		if (err != nil) != (tc.want != "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: through() = %v, want %q", tc.name, err, tc.want)
+		}
 	}
 }
 

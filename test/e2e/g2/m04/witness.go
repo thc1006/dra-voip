@@ -39,20 +39,23 @@ type Watched struct {
 }
 
 // ReadWatch reads b's lines, each a watch event of an EndpointOwnership
-// and "at", when the driver got it in Unix seconds.
+// and "at", when the driver got it in Unix seconds. It leaves out, and names
+// in its error, a line that it cannot read.
 func ReadWatch(b []byte) ([]Watched, error) {
 	var out []Watched
+	var errs []error
 	for i, l := range slices.Collect(bytes.Lines(b)) {
 		var line struct {
 			At    float64
 			Event struct{ Object v1alpha1.EndpointOwnership }
 		}
 		if err := json.Unmarshal(l, &line); err != nil {
-			return nil, fmt.Errorf("watch line %d: %w", i+1, err)
+			errs = append(errs, fmt.Errorf("watch line %d: %w", i+1, err))
+			continue
 		}
 		out = append(out, Watched{unix(line.At), line.Event.Object})
 	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // Witness returns an error unless the witness request of block 2's
@@ -62,7 +65,7 @@ func ReadWatch(b []byte) ([]Watched, error) {
 // watch is void.
 func Witness(watch []Watched, set1, set2 int32, claim, epoch string, dialog bool) error {
 	if len(watch) == 0 {
-		return fmt.Errorf("the watch of the records is empty: %w", ErrVoid)
+		return fmt.Errorf("eo-watch.jsonl has no version: %w", ErrVoid)
 	}
 	nonce := lastRequest(watch, set2)
 	if nonce == "" {

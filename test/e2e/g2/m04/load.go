@@ -18,6 +18,7 @@ package m04
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -68,8 +69,7 @@ func ReadIn(watch []Watched, av time.Time, set2 int32) error {
 
 // JudgeLoad judges a run of the load variant in dir: the main variant's
 // verdict, as Judge gives it, with the checks m04-load-rate, void when the
-// load fell short, and m04-read, left out when Placed fails. Without the
-// files of these two, a failure of the main variant still counts. The load
+// load fell short, and m04-read, left out when Placed fails. The load
 // calls' Call-IDs start with the prefix in load/prefix.txt.
 func JudgeLoad(dir string) (Result, []string) {
 	result, reasons := Judge(dir)
@@ -85,23 +85,21 @@ func JudgeLoad(dir string) (Result, []string) {
 		// precondition's does not.
 		main = fmt.Errorf("%s: %w", strings.TrimSuffix(strings.Join(reasons, "; "), ": "+ErrVoid.Error()), ErrVoid)
 	}
-	r, err := Read(dir)
+	// Judge has read these without an error, or the run fails already.
+	r, _ := Read(dir)
+	block1, _ := g2.BlockOf(r.Inventory, r.Relay)
 	prefix, perr := os.ReadFile(filepath.Join(dir, "load", "prefix.txt"))
 	log, lerr := os.ReadFile(filepath.Join(dir, "summary", "relay-relay-1.log"))
-	b, werr := os.ReadFile(filepath.Join(dir, "eo-watch.jsonl"))
-	watch, rerr := ReadWatch(b)
-	var after v1alpha1.EndpointOwnershipList
-	err = errors.Join(err, perr, lerr, werr, rerr, g2.ReadJSON(dir, "after/endpointownerships.json", &after))
 	offers, oerr := load.Offers(r.Journal, string(log), string(bytes.TrimSpace(prefix)))
-	block1, berr := g2.BlockOf(r.Inventory, r.Relay)
-	if err := errors.Join(err, oerr, berr); err != nil {
-		return Verdict(nil, []Check{{"m04", main}, {"setup", fmt.Errorf("%w: %w", err, ErrVoid)}})
-	}
+	watch, werr := readWith(ReadWatch, dir, "eo-watch.jsonl")
+	var after v1alpha1.EndpointOwnershipList
+	avErr := errors.Join(r.EventsErr, g2.ReadJSON(dir, "after/endpointownerships.json", &after))
 	block2 := nextOf(after.Items, block1.Name)
 	av, _ := r.Available(block2.Name)
-	checks := []Check{{"m04", main}, {"m04-load-rate", Loaded(offers, r.Add, av)}}
-	if r.Placed() == nil {
-		checks = append(checks, Check{"m04-read", ReadIn(watch, av, block2.KamailioSetID)})
-	}
-	return Verdict(nil, checks)
+	rateErr := errors.Join(avErr, cmp.Or(errors.Join(r.Cut, perr, lerr), oerr))
+	return Verdict(nil, []Check{
+		{"m04", main},
+		check("m04-load-rate", nil, rateErr, func() error { return Loaded(offers, r.Add, av) }),
+		check("m04-read", r.Placed(), avErr, func() error { return cmp.Or(ReadIn(watch, av, block2.KamailioSetID), void(werr)) }),
+	})
 }

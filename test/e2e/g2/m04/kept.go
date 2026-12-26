@@ -56,17 +56,20 @@ type Sample struct {
 	SetMember   string  `json:"setMember"`
 }
 
-// ReadSamples reads b's samples, one a line.
+// ReadSamples reads b's samples, one a line. It leaves out, and names in its
+// error, a line that it cannot read.
 func ReadSamples(b []byte) ([]Sample, error) {
 	var out []Sample
-	for l := range bytes.Lines(b) {
+	var errs []error
+	for i, l := range slices.Collect(bytes.Lines(b)) {
 		var s Sample
 		if err := json.Unmarshal(l, &s); err != nil {
-			return nil, fmt.Errorf("sample %d: %w", len(out)+1, err)
+			errs = append(errs, fmt.Errorf("sample %d: %w", i+1, err))
+			continue
 		}
 		out = append(out, s)
 	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // Kept returns an error unless the samples from Margin before add to
