@@ -43,6 +43,8 @@ cd "$repo"
 echo 'module example.invalid/m' >go.mod
 echo one >p/testdata/a
 echo one >"p/testdata/d/two words"
+echo two >p/testdata/d/$'two\nlines'
+ln -s a p/testdata/link
 echo two >q/b
 cat >p/p_test.go <<'GO'
 package p
@@ -58,12 +60,13 @@ func TestRead(t *testing.T) {
 	}
 }
 GO
-git init -q
+git init -q --object-format=sha1
 git add .
 $git commit -qm one
 
-# times: the mtime and path of each file and directory of the tree.
-times() { find . -name .git -prune -o -printf '%T@ %p\n' | LC_ALL=C sort -k 2; }
+# times: the mtime and path of each file and directory of the tree, with ?
+# for a newline in a path.
+times() { find . -name .git -prune -o -printf '%T@ %p\0' | tr '\n\0' '?\n' | LC_ALL=C sort -k 2; }
 # checkout: a new checkout of $repo at $tmp/w, with content's mtimes.
 checkout() {
   cd "$tmp"
@@ -80,6 +83,9 @@ now=$(date +%s)
 while read -r t p; do
   ((${t%.*} >= 946684800 && ${t%.*} < now - 3600)) || fail "the mtime of $p is $t"
 done <<<"$one"
+# a is blob 5626abf0f72e58d7a153368ba57db4c673c0e171. uutils' stat prints only microseconds.
+got=$(find p/testdata/a -printf '%T@')
+[[ $got == 1037020735.259188109* ]] || fail "the mtime of p/testdata/a is $got, not the one of its object ID"
 go test ./p >/dev/null
 checkout
 [[ $(times) == "$one" ]] || fail "two checkouts differ: $(diff <(echo "$one") <(times) || true)"
@@ -94,10 +100,27 @@ got=$({ diff <(echo "$one") <(times) || true; } | sed -n 's/^> [^ ]* //p' | xarg
 [[ $got == ". ./p ./p/testdata ./p/testdata/a" ]] || fail "after a change of p/testdata/a the mtimes of $got changed"
 [[ $(cached) == 0 ]] || fail "go test did not run for other content"
 
-echo three >q/b
-before=$(times)
-if "$hack/content-mtimes.sh" 2>/dev/null; then fail "a file that differs from HEAD: exit 0"; fi
-[[ $(times) == "$before" ]] || fail "a file that differs from HEAD: mtimes were set"
+# refused CASE: the script fails here and sets nothing.
+refused() {
+  local before
+  before=$(times)
+  if "$hack/content-mtimes.sh" 2>/dev/null; then fail "$1: exit 0"; fi
+  [[ $(times) == "$before" ]] || fail "$1: mtimes were set"
+}
+echo owt >q/b
+refused "a file that differs from HEAD"
+git add q/b
+refused "a staged change"
+git reset -q
+for bit in assume-unchanged skip-worktree; do
+  git update-index --"$bit" q/b
+  refused "a changed file marked $bit"
+  git update-index --no-"$bit" q/b
+done
+
+cd "$tmp"
+if err=$(GIT_CEILING_DIRECTORIES=$tmp "$hack/content-mtimes.sh" 2>&1); then fail "outside a repository: exit 0"; fi
+[[ $err == *'not a git repository'* && $err != *content-mtimes.sh* ]] || fail "outside a repository: $err"
 
 if ((fails)); then
   exit 1
