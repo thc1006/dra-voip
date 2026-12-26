@@ -873,12 +873,12 @@ func TestCallTopology(t *testing.T) {
 	writeFile(t, filepath.Join(dir, topologyFile), string(b))
 	for _, g2 := range []bool{false, true} {
 		d.G2 = g2
-		got, err := callTopology(d, dir)
-		if err != nil || (got.Sets["ua-a"] == 9) != g2 {
+		got, unknown, err := callTopology(d, dir, []g0a.Call{m01})
+		if err != nil || unknown != nil || (got.Sets["ua-a"] == 9) != g2 {
 			t.Errorf("G2 %v: caller's set %d, %v", g2, got.Sets["ua-a"], err)
 		}
 	}
-	if got, err := callTopology(d, t.TempDir()); err != nil || got.Sets["ua-a"] != d.Topology.Sets["ua-a"] {
+	if got, unknown, err := callTopology(d, t.TempDir(), []g0a.Call{m01}); err != nil || !slices.Equal(unknown, []string{"ua-a"}) || got.Sets["ua-a"] != d.Topology.Sets["ua-a"] {
 		t.Errorf("no topology.json: caller's set %d, %v; want the run's", got.Sets["ua-a"], err)
 	}
 }
@@ -1007,6 +1007,13 @@ func TestEvidenceBridgeCalls(t *testing.T) {
 	}
 	if want := fmt.Sprint(rc.Dir, []g0a.Call{evidenceCall}); !slices.Equal(got, []string{want}) || len(r.Directions) != 2 || len(r.Resolved.RelayPorts) != 2 {
 		t.Errorf("bridge calls read %q, want %q; directions %+v, relay ports %+v", got, want, r.Directions, r.Resolved.RelayPorts)
+	}
+	// The ports of a call whose relay is not known would name the wrong one.
+	d.G2 = true
+	writeFile(t, filepath.Join(rc.Dir, g0a.G2Cfg), strings.TrimSuffix(string(kamailio.G2), "\n"))
+	writeFile(t, filepath.Join(rc.Dir, g2Sets), `{"items": []}`)
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || len(r.Directions) != 2 || len(r.Resolved.RelayPorts) != 0 {
+		t.Errorf("without Kamailio's pick: directions %+v, relay ports %+v, %v; want no port", r.Directions, r.Resolved.RelayPorts, err)
 	}
 }
 
@@ -1378,7 +1385,7 @@ func TestRecordBuildG2(t *testing.T) {
 		t.Errorf("own topology: relays %+v, %v; want the run's", got.Relays, err)
 	}
 	// A timed step of the call kept Kamailio's pick.
-	if got, ok, err := runTopology(rc.Dir); !ok || err != nil || got.Sets["ua-a"] != 9 {
+	if got, ok, err := runTopology(rc.Dir, []g0a.Call{m01}); !ok || err != nil || got.Sets["ua-a"] != 9 {
 		t.Errorf("pick kept %v: sets %v, %v; want ua-a in set 9", ok, got.Sets, err)
 	}
 	own := filepath.Join(rc.Dir, ownTopologyFile)

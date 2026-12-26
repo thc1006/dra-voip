@@ -83,11 +83,23 @@ func finalVerdict(dir string) (lab.FinalVerdict, error) {
 	return v, err
 }
 
-// runTopology reads the topology with Kamailio's pick that a run of the G2
-// path keeps in dir, and reports whether there is one.
-func runTopology(dir string) (topology.Topology, bool, error) {
-	var t topology.Topology
+// keptTopology is what topologyFile holds: a G2 run's topology with the
+// relay Kamailio chose for each call. A caller in RelayUnknown has the
+// run's own set.
+type keptTopology struct {
+	topology.Topology
+	RelayUnknown []string
+}
+
+// runTopology reads the topologyFile of the run of calls in dir, and reports
+// whether there is one. In one without RelayUnknown, which g0run used to
+// write, only the relay of the first call is certain.
+func runTopology(dir string, calls []g0a.Call) (keptTopology, bool, error) {
+	var t keptTopology
 	ok, err := readTopology(filepath.Join(dir, topologyFile), &t)
+	if t.RelayUnknown == nil && len(calls) > 0 {
+		t.RelayUnknown = callers(calls[1:])
+	}
 	return t, ok, err
 }
 
@@ -144,11 +156,10 @@ func AnalysisInput(dir string, it baseline.Item, o oracle.Params) (offline.Input
 	item := &Item{Item: it}
 	t := item.Topology(topology.G0b())
 	c, cerr := g0a.ReadCall(dir)
-	var noPick []string
-	kept, g2, err := runTopology(dir)
+	kept, g2, err := runTopology(dir, item.calls(c))
 	if !g2 {
-		kept, g2, err = ownTopology(dir)
-		noPick = callers(item.calls(c))
+		kept.Topology, g2, err = ownTopology(dir)
+		kept.RelayUnknown = callers(item.calls(c))
 	}
 	if g2 {
 		err = cmp.Or(err, cerr)
@@ -157,7 +168,7 @@ func AnalysisInput(dir string, it baseline.Item, o oracle.Params) (offline.Input
 		return offline.Input{}, err
 	}
 	if g2 {
-		t = kept
+		t = kept.Topology
 	}
 	if su, _ := setupOf(item, t, g0a.Call{}); su.advertise.IsValid() {
 		i := slices.IndexFunc(t.Relays, func(r topology.Relay) bool { return r.Name == "relay-1" })
@@ -165,7 +176,7 @@ func AnalysisInput(dir string, it baseline.Item, o oracle.Params) (offline.Input
 	}
 	in := offline.Input{Dir: dir, Item: it, Oracle: o, Topology: t, HostPoints: map[string]string{}}
 	if g2 {
-		in.NoPick = noPick
+		in.NoPick = kept.RelayUnknown
 	}
 	if cerr == nil {
 		_, in.Fork = item.judged(c)

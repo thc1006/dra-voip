@@ -74,8 +74,8 @@ func TestAnalyzeG2LostReply(t *testing.T) {
 		for _, relay := range tc.late {
 			dropNGReplies(t, bridge, relay)
 		}
-		if err := (labOps{d}).chooseRelay(rc, m01); err == nil && slices.Contains(tc.want, judge.Void) {
-			t.Errorf("%s: chooseRelay(): no error", name)
+		if err := (labOps{d}).chooseRelay(rc, m01); (err != nil) != slices.Contains(tc.want, judge.Void) {
+			t.Errorf("%s: chooseRelay() = %v", name, err)
 		}
 		res, err := analyzeItem(rc.Dir, tc.it, rc.Item.Oracle)
 		if err != nil {

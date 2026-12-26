@@ -299,7 +299,7 @@ func TestAnalyzeStealWindow(t *testing.T) {
 
 func TestRunTopology(t *testing.T) {
 	dir := t.TempDir()
-	if _, ok, err := runTopology(dir); ok || err != nil {
+	if _, ok, err := runTopology(dir, []g0a.Call{m01}); ok || err != nil {
 		t.Errorf("runTopology() of a G0b run = %v, %v; want none", ok, err)
 	}
 	g2 := topology.G0b()
@@ -310,7 +310,7 @@ func TestRunTopology(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(dir, topologyFile), string(b))
-	got, ok, err := runTopology(dir)
+	got, ok, err := runTopology(dir, []g0a.Call{m01})
 	if !ok || err != nil || !slices.Equal(got.Relays, g2.Relays) || got.Sets["ua-a"] != 1101 {
 		t.Errorf("runTopology() = %+v, %v, %v; want %+v", got, ok, err, g2)
 	}
@@ -322,7 +322,7 @@ func TestRunTopology(t *testing.T) {
 		t.Errorf("AnalysisInput() relays %+v, want the run's %+v", in.Topology.Relays, g2.Relays)
 	}
 	writeFile(t, filepath.Join(dir, topologyFile), "{")
-	if _, ok, err := runTopology(dir); !ok || err == nil {
+	if _, ok, err := runTopology(dir, []g0a.Call{m01}); !ok || err == nil {
 		t.Errorf("runTopology() of a cut file = %v, %v; want an error", ok, err)
 	}
 }

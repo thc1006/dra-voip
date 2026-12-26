@@ -315,7 +315,7 @@ func (w *relayWatch) restartRecord(ctx context.Context) error {
 // rc on the G2 path, as the bridge capture shows it, in the namespace of
 // its Pod.
 func watchPick(ctx context.Context, d Deps, rc RunContext, c g0a.Call, timeout time.Duration) (*relayWatch, error) {
-	t, err := chosenTopology(rc.Dir, d.Topology, c)
+	t, err := chosenTopology(rc.Dir, d.Topology, rc.Item.calls(c), c)
 	var relay topology.Relay
 	if err == nil {
 		relay, err = t.Relay(t.Sets[c.Caller])

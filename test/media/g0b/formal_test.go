@@ -19,6 +19,7 @@ package g0b
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -189,6 +190,18 @@ func TestJudgeFormal(t *testing.T) {
 		b, err := os.ReadFile(filepath.Join(dir, "run.json"))
 		if err != nil || !bytes.Contains(b, []byte(`"path-idle-ua-1"`)) {
 			t.Errorf("%s: run.json has no path-idle-ua-1 judgment: %v", tc.name, err)
+		}
+	}
+}
+
+// path-idle is judged only when the relay of the first call is known.
+func TestJudgeFormalRelayUnknown(t *testing.T) {
+	for caller, want := range map[string]runjson.VerdictValue{"ua-a": "INVALID", "ua-c": "FAIL"} {
+		dir := formalDir(t, "ua-a", "{}", 0)
+		top, merr := json.Marshal(keptTopology{topology.G0b(), []string{caller}})
+		writeFile(t, filepath.Join(dir, topologyFile), string(top))
+		if r, err := JudgeFormal(dir, oracle.Params{}, nil, nil, nil); errors.Join(merr, err) != nil || r.Verdict.Value != want {
+			t.Errorf("relay of %s's call not known: verdict %+v, %v; want %s", caller, r.Verdict, err, want)
 		}
 	}
 }
