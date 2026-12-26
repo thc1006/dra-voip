@@ -147,7 +147,8 @@ kubectl)
   # A stopped relay's Pod is terminal and its claim goes after the call.
   *resourceClaimStatuses*) [[ ! -e $T/called ]] || { echo "NotFound" >&2; exit 1; }; p=${a#* pod }; echo "claim-${p%% *}" ;;
   *"resourceclaim -o json claim-"*) echo "{\"metadata\": {\"uid\": \"uid-${a##*claim-}\"}}" ;;
-  *"logs -n voip-ns1 relay-1 -c relay"*) echo "Confirmed peer address" ;;
+  *"logs -n voip-ns1 relay-1 -c relay"*) echo "Confirmed peer address as 10.77.0.21:4000" ;;
+  *"logs -n voip-ns2 relay-2 -c relay"*) [[ -z ${FAKE_PEER2:-} ]] || echo "Confirmed peer address as $FAKE_PEER2:4000" ;;
   *"logs -n kamailio deploy/kamailio -c executor"*) echo 'dravoip-event {"kind": "fence-ack"}' ;;
   *"jsonpath={.metadata.uid}"*) echo "pod-uid" ;;
   *"auth whoami"*) echo "admin" ;;
@@ -296,6 +297,10 @@ jq -e '.callExit == 3' "$T/call/run.json" >/dev/null || fail "a failed call: run
 [[ -e $H/dra-voip-remote/QUIET ]] || fail "a run removed QUIET that another set"
 rm "$H/dra-voip-remote/QUIET"
 
+DEMO_SEED=10 FAKE_PEER2=10.77.0.21 g2path "$T/stage" "$T/both"
+((rc == 1)) || fail "a call by both relays: exit $rc"
+grep -q 'both relays carried media of the one call' "$T/out" || fail "a call by both relays: $(tail -5 "$T/out")"
+
 # With bin/g0run, g0run places the call as M01, or with G0RUN_VARIANT as
 # the item its words name.
 # shellcheck disable=SC2016 # the fake's own expansion
@@ -307,7 +312,7 @@ DEMO_SEED=12 G0RUN_VARIANT='-case M01 -purpose formal' g2path "$T/stage" "$T/var
 # after the call, path judge -stopped, and OUT keeps the Pod and the
 # block's quarantine.
 : >"$T/created" && : >"$T/kubectl.args"
-DEMO_SEED=13 G0RUN_VARIANT='-case M20 -variant stop-relay -purpose formal' g2path "$T/stage" "$T/stop"
+DEMO_SEED=13 FAKE_PEER2=10.77.0.23 G0RUN_VARIANT='-case M20 -variant stop-relay -purpose formal' g2path "$T/stage" "$T/stop"
 ((rc == 0)) || fail "stop-relay: exit $rc, $(tail -5 "$T/out")"
 [[ $(cat "$T/judge.args") == "judge -stopped $T/stop" ]] || fail "stop-relay: path $(cat "$T/judge.args")"
 jq -e --arg uid uid-relay-1 '.allocation.claimUID == $uid and .judge == "path judge -stopped"' "$T/stop/run.json" >/dev/null ||

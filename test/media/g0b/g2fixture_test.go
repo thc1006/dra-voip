@@ -19,12 +19,16 @@ package g0b
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/offline"
@@ -91,6 +95,43 @@ func TestChooseRelayOfEachCall(t *testing.T) {
 	got, _, rerr := runTopology(rc.Dir)
 	if err != nil || rerr != nil || got.Sets["ua-a"] != 390960 || got.Sets["ua-c"] != 390960 {
 		t.Errorf("chooseRelay() keeps sets %v, %v, %v; want ua-a and ua-c in relay-1's set 390960", got.Sets, err, rerr)
+	}
+}
+
+// In M20 stop-relay ua-c's call has its own relay, which may be any,
+// whatever set the run gave ua-c.
+func TestChooseRelayPerCall(t *testing.T) {
+	ng := func(src, dst netip.AddrPort, cookie, dict string) capture.UDP {
+		return capture.UDP{Src: src, Dst: dst, Payload: []byte(cookie + " " + dict)}
+	}
+	gt := g2Topology()
+	gt.Sets["ua-c"] = 390960
+	kam := netip.AddrPortFrom(gt.Kamailio.IP, gt.SIPPort)
+	call := func(ua string, r topology.Relay) []capture.UDP {
+		caller, err := gt.UA(ua)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, gate := netip.AddrPortFrom(caller.IP, gt.SIPPort), netip.AddrPortFrom(r.IP, r.NGPort)
+		invite := fmt.Sprintf("INVITE sip:x@%s SIP/2.0\r\nVia: SIP/2.0/UDP %s;branch=z9hG4bK%s\r\nFrom: <sip:%s@x>;tag=f\r\nTo: <sip:x@x>\r\nCall-ID: %s\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n",
+			kam, src, ua, ua, ua)
+		return []capture.UDP{{Src: src, Dst: kam, Payload: []byte(invite)},
+			ng(kam, gate, ua, "d7:call-id4:"+ua+"7:command5:offere"), ng(gate, kam, ua, "d6:result2:oke")}
+	}
+	item := &Item{Item: baseline.Item{CaseID: "M20", Variant: "stop-relay"}}
+	for _, a := range gt.Relays {
+		for _, c := range gt.Relays {
+			rc := RunContext{Dir: t.TempDir(), Item: item}
+			if err := os.MkdirAll(filepath.Join(rc.Dir, "capture"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			pcaptest.WriteUDP(t, filepath.Join(rc.Dir, "capture/bridge.pcap"), slices.Concat(call("ua-a", a), call("ua-c", c)))
+			err := labOps{Deps{Topology: gt, G2: true}}.chooseRelay(rc, m01)
+			got, ok, rerr := runTopology(rc.Dir)
+			if err != nil || rerr != nil || !ok || got.Sets["ua-a"] != a.SetID || got.Sets["ua-c"] != c.SetID {
+				t.Errorf("ua-a by %s, ua-c by %s: %v, %v; sets %v", a.Name, c.Name, err, rerr, got.Sets)
+			}
+		}
 	}
 }
 

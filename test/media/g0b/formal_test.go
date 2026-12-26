@@ -285,6 +285,25 @@ func TestJudgeFormalIdleTap(t *testing.T) {
 	}
 }
 
+// In X01's variant second ua-d answers the call to ua-b.
+func TestIdleJudgmentsFork(t *testing.T) {
+	dir := formalDir(t, "ua-d", "{}", 0)
+	for variant, want := range map[runjson.Variant]runjson.JudgmentResult{"first": "holds", "second": "fail"} {
+		b, err := os.ReadFile(filepath.Join(dir, "run.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := runjson.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.CaseID, r.Variant = "X01", variant
+		if js, err := idleJudgments(dir, r); err != nil || len(js) != 1 || js[0].Result != want {
+			t.Errorf("X01 %s, ua-d on the idle tap: %+v, %v; want %s", variant, js, err, want)
+		}
+	}
+}
+
 // TestJudgeFormalStealWindow judges a formal run with a steal window in
 // the span of a failed path check, which names it.
 func TestJudgeFormalStealWindow(t *testing.T) {
@@ -501,6 +520,7 @@ func TestJudgeFormalM20(t *testing.T) {
 		{"offered to no gate", "", "", "", "", other, "INVALID"},
 		{"offered to no gate, audio in the window", judge.NegativeAudio, judge.Fail, "content/negative-audio: heard", "", other, "FAIL"},
 		{"the idle tap carried ua-a", "", "", "", "ua-a", offered, "INVALID"},
+		{"the second call by the other relay", "", "", "", "ua-c", offered, "PASS"},
 	} {
 		dir := formalDir(t, tc.idle, "{}", 0)
 		file := filepath.Join(dir, "run.json")

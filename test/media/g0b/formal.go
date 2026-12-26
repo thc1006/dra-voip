@@ -134,13 +134,16 @@ func premises(js []runjson.Judgment) []runjson.Judgment {
 }
 
 // idleJudgments are, for each tap of r in dir that was to stay idle,
-// whether its capture holds no datagram to or from a UA of r's calls. A
-// capture that may have missed datagrams is void.
+// whether its capture holds no datagram to or from a UA of r's call. M20's
+// stop-relay places a second call beside it, which may go through the
+// other relay. A capture that may have missed datagrams is void.
 func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
-	var uas []runjson.Name
-	for _, d := range r.Directions {
-		uas = append(uas, d.From, d.To)
+	call, err := g0a.ReadCall(dir)
+	if err != nil {
+		return nil, err
 	}
+	call, _ = (&Item{Item: baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)}}).judged(call)
+	uas := []string{call.Caller, call.Callee}
 	var out []runjson.Judgment
 	for _, h := range r.CaptureHealth {
 		if h.Expect != "idle" {
@@ -162,7 +165,7 @@ func idleJudgments(dir string, r runjson.Run) ([]runjson.Judgment, error) {
 		n := 0
 		for _, u := range udps {
 			for _, ua := range t.UAs {
-				if slices.Contains(uas, runjson.Name(ua.Name)) && (u.Src.Addr() == ua.IP || u.Dst.Addr() == ua.IP) {
+				if slices.Contains(uas, ua.Name) && (u.Src.Addr() == ua.IP || u.Dst.Addr() == ua.IP) {
 					n++
 				}
 			}
