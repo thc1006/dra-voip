@@ -89,16 +89,17 @@ refuse_leftover() {
 # start CASE [RUN_ARG]... runs the wrapper detached, with its outdir at
 # $work/CASE.
 start() {
-  local name=dravoip-test-pjsua-wrapper-$1 out=$work/$1 user=() state rc=0
+  local name=dravoip-test-pjsua-wrapper-$1 out=$work/$1 opts=() state rc=0
   shift
   mkdir "$out"
   case $runtime in
     # Maps the host user to the image's UID so the wrapper can write $out.
-    podman) user=("--userns=keep-id:uid=10001,gid=10001") ;;
+    # podman's default log can be the journal, which may store lines late or lose them.
+    podman) opts=("--userns=keep-id:uid=10001,gid=10001" --log-driver k8s-file) ;;
     *) chmod 0777 "$out" ;;
   esac
   refuse_leftover "$name"
-  rt run -d --name "$name" "${user[@]}" \
+  rt run -d --name "$name" "${opts[@]}" \
     --tmpfs /run/pjsua:rw,size=256m,mode=1777 \
     --memory=16g --memory-swap=16g --network none "$@" \
     -v "$out:/out" "$image" \
@@ -259,6 +260,10 @@ rt exec "$ctr" sh -c 'printf "q\n" > /run/pjsua/stdin' ||
 got=$(rt wait "$ctr") || fail "$ctr: did not exit"
 [[ $got == 1 ]] || fail "$ctr: wrapper exited $got, want 1"
 [[ ! -e $work/partial/exit-status ]] || fail "$ctr: exit-status in outdir after a failed copy"
+if [[ $runtime == podman ]]; then
+  got=$(rt inspect --type container --format '{{.HostConfig.LogConfig.Type}}' "$ctr") || fail "$ctr: could not read the log driver"
+  [[ $got == k8s-file ]] || fail "$ctr: log driver $got, want k8s-file"
+fi
 rt logs "$ctr" 2>&1 | grep -qF 'copying to /out failed' ||
   fail "$ctr: no copy failure in the wrapper's output"
 done_case partial
