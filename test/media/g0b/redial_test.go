@@ -33,6 +33,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -188,6 +190,77 @@ func TestRingingCallee(t *testing.T) {
 			if slices.Contains(args[ua], "--auto-answer=200") != want || slices.Contains(args[ua], "--auto-answer=180") == want {
 				t.Errorf("G2 %t: %s gets %q", g2, ua, args[ua])
 			}
+		}
+	}
+}
+
+func TestSecondCallJudgment(t *testing.T) {
+	gt := g2Topology()
+	set1, set2 := gt.Relays[1], gt.Relays[0]
+	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	stop := t0.Add(20 * time.Second)
+	ended := []string{"487 Request Terminated", "200 OK"}
+	for _, tc := range []struct {
+		name  string
+		last  topology.Relay
+		at    time.Duration // of the last try
+		tries []string      // recorded, none for no record
+		stop  *time.Time
+		ends  []string // of c1 and c2 at ua-c
+		tag   string   // added to the recorded To tag there
+		want  string   // in the reason of a void
+	}{
+		{"holds", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, ended, "", ""},
+		{"same relay", set1, 12 * time.Second, []string{"c1", "c2"}, &stop, ended, "", "both calls went through relay-1"},
+		{"placed after the stop", set2, 21 * time.Second, []string{"c1", "c2"}, &stop, ended, "", "not before the stop"},
+		{"a try not recorded", set2, 12 * time.Second, []string{"c2"}, &stop, ended, "", "the bridge saw"},
+		{"a try not captured", set2, 12 * time.Second, []string{"c1", "c0", "c2"}, &stop, ended, "", "the bridge saw"},
+		{"a given-up try answered", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, []string{"200 OK", "200 OK"}, "", "try 1, c1, was given up but not refused"},
+		{"a given-up try left open", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, []string{"180 Ringing", "200 OK"}, "", "try 1, c1, was given up but not refused"},
+		{"not answered", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, []string{"487 Request Terminated", "180 Ringing"}, "", "was not answered under the To tag"},
+		{"refused", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, []string{"487 Request Terminated", "486 Busy Here"}, "", "was not answered under the To tag"},
+		{"another answer", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, ended, "2", "was not answered under the To tag"},
+		{"no record", set2, 12 * time.Second, nil, &stop, ended, "", "the tries of the second call"},
+		{"no stop", set2, 12 * time.Second, []string{"c1", "c2"}, nil, ended, "", "no time"},
+	} {
+		dir := t.TempDir()
+		var udps []capture.UDP
+		for _, o := range []struct {
+			ua, id string
+			relay  topology.Relay
+			after  time.Duration
+		}{{"ua-a", "a1", set1, 0}, {"ua-c", "c1", set1, 5 * time.Second}, {"ua-c", "c2", tc.last, tc.at}} {
+			for _, u := range offered(t, gt, o.ua, o.id, o.relay) {
+				u.At = t0.Add(o.after)
+				udps = append(udps, u)
+			}
+		}
+		for i, status := range tc.ends {
+			udps = append(udps, response(t, gt, "ua-c", fmt.Sprintf("c%d", i+1), status, "d"+tc.tag))
+		}
+		top, err := json.Marshal(gt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, topologyFile), string(top))
+		writeFile(t, filepath.Join(dir, g0a.CallFile), `{"caller":"ua-a","callee":"ua-b","duration":"20s"}`)
+		writeFile(t, filepath.Join(dir, "capture", "bridge.pcap"), "")
+		pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), udps)
+		if tc.tries != nil {
+			s := secondCall{ToTag: "d"}
+			for _, id := range tc.tries {
+				s.Tries = append(s.Tries, pick{CallID: id})
+			}
+			b, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(dir, secondCallFile), string(b))
+		}
+		r := runjson.Run{CaseID: "M20", Variant: "stop-relay", Injections: []runjson.Injection{{ID: g0a.StopID, EMinMain: tc.stop}}}
+		j := secondCallJudgment(dir, r)
+		if tc.want == "" && j.Result != "holds" || tc.want != "" && (j.Result != "void" || !strings.Contains(string(j.Reasons[0]), tc.want)) {
+			t.Errorf("%s: %+v, want %q", tc.name, j, tc.want)
 		}
 	}
 }
