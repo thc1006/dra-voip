@@ -702,6 +702,59 @@ func TestCancelStep(t *testing.T) {
 	}
 }
 
+func TestEarlyCancel(t *testing.T) {
+	early := []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", Code: 487, Cancel: "early"}}
+	p := startCaller(t, early, 0)
+	inv := p.next(t, "INVITE ", "1 INVITE")
+	c := p.next(t, "CANCEL ", "1 CANCEL")
+	if branch(c) != branch(inv) {
+		t.Errorf("the CANCEL has branch %s, want the INVITE's %s", branch(c), branch(inv))
+	}
+	p.answer(t, c, "200 OK")
+	p.answer(t, inv, "180 Ringing")
+	p.answer(t, inv, "487 Request Terminated")
+	p.next(t, "ACK ", "1 ACK")
+	if err, got := p.wait(t), steps(t, p.out); err != nil || len(got) != 1 || got[0].Result != "SIP/2.0 487 Request Terminated" {
+		t.Errorf("run = %v, steps %+v; want the step met by the 487", err, got)
+	}
+
+	// Once a proxy refused that CANCEL, a stop cancels the INVITE again,
+	// as it rings.
+	p = startCaller(t, early, 0)
+	inv = p.next(t, "INVITE ", "1 INVITE")
+	p.answer(t, p.next(t, "CANCEL ", "1 CANCEL"), "481 Call/Transaction Does Not Exist")
+	p.stop()
+	p.answer(t, inv, "180 Ringing")
+	p.answer(t, p.next(t, "CANCEL ", "1 CANCEL"), "200 OK")
+	p.answer(t, inv, "487 Request Terminated")
+	p.next(t, "ACK ", "1 ACK")
+	if err, got := p.wait(t), steps(t, p.out); err == nil || len(got) != 1 || got[0].Result != "stopped" {
+		t.Errorf("run = %v, steps %+v; want the step stopped", err, got)
+	}
+}
+
+// An INVITE that rings and gets no final response after an early CANCEL
+// ends by itself, and after a stop.
+func TestEarlyCancelUnanswered(t *testing.T) {
+	early := []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1", Code: 487, Cancel: "early"}}
+	for _, answer := range []string{"200 OK", ""} {
+		for stop, want := range map[bool]string{false: "no final response", true: "stopped"} {
+			p := startCaller(t, early, 10*time.Millisecond)
+			p.answer(t, p.next(t, "INVITE ", "1 INVITE"), "180 Ringing")
+			c := p.next(t, "CANCEL ", "1 CANCEL")
+			if answer != "" {
+				p.answer(t, c, answer)
+			}
+			if stop {
+				p.stop()
+			}
+			if err, got := p.wait(t), steps(t, p.out); err == nil || len(got) != 1 || got[0].Result != want {
+				t.Errorf("CANCEL answered %q, stop %t: run = %v, steps %+v; want %q", answer, stop, err, got, want)
+			}
+		}
+	}
+}
+
 func TestHangUp(t *testing.T) {
 	call := Step{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}
 	never := filepath.Join(t.TempDir(), "never")

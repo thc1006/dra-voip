@@ -34,8 +34,9 @@ import (
 // invite or a reinvite with a Code is met by a final response with that
 // code instead of a 2xx; such an invite is the only step, as no call
 // follows it. An invite whose Cancel is "ringing" is canceled at its 180,
-// and expects 487. A reinvite offers audio of payload type Payload, and
-// video on port Video if set; the UA sends PCMU in any case.
+// and one whose Cancel is "early" at once, before any response; both
+// expect 487. A reinvite offers audio of payload type Payload, and video
+// on port Video if set; the UA sends PCMU in any case.
 type Step struct {
 	ID      string
 	File    string
@@ -100,7 +101,7 @@ func check(steps []Step) error {
 		return fmt.Errorf("%s after an invite that gets %d", s.Action, steps[0].Code)
 	case s.CallID != "" && s.Action != "invite":
 		return fmt.Errorf("Call-ID %q of action %q", s.CallID, s.Action)
-	case s.Cancel != "" && (s.Cancel != "ringing" || s.Action != "invite" || s.Code != 487):
+	case s.Cancel != "" && (!slices.Contains([]string{"ringing", "early"}, s.Cancel) || s.Action != "invite" || s.Code != 487):
 		return fmt.Errorf("cancel %q of action %q with code %d", s.Cancel, s.Action, s.Code)
 	case s.Action == "reinvite" && !slices.Contains([]string{"sendrecv", "sendonly", "recvonly", "inactive"}, s.Dir):
 		return fmt.Errorf("reinvite in direction %q", s.Dir)
