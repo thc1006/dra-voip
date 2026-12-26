@@ -59,9 +59,7 @@ func NoInherit(r Renamed) Observation {
 	cdi, epoch := map[string]string{}, map[string]string{}
 	var unprepared bool
 	var failed string
-	if !c.noGap(r.Record) {
-		return c.done()
-	}
+	whole := c.noGap(r.Record)
 	for _, e := range r.Record {
 		var d struct{ Claim, CDIID, Error, Result, Epoch string }
 		if json.Unmarshal(e.Data, &d) != nil || d.Claim != r.Old && d.Claim != r.New {
@@ -77,15 +75,16 @@ func NoInherit(r Renamed) Observation {
 		}
 	}
 	switch {
-	case !unprepared && failed == "":
-		c.unanswered(r.Record, r.Old, r.Last)
-		return c.done()
-	case !unprepared:
-		if c.covers(r.Record, r.Last) {
+	case whole && !unprepared:
+		if failed == "" {
+			c.unanswered(r.Record, r.Old, r.Last)
+		} else if c.covers(r.Record, r.Last) {
 			c.fail("no Unprepare of claim %s succeeded, the last got %q", r.Old, failed)
 		}
-		return c.done()
-	case r.Left == path.Join(files.CDIDir, files.CDIFileName(r.Old)):
+		if r.Left != "" {
+			return c.done()
+		}
+	case unprepared && r.Left == path.Join(files.CDIDir, files.CDIFileName(r.Old)):
 		c.fail("%s was left 300 s after the delete of claim %s, whose Unprepare succeeded", r.Left, r.Old)
 		return c.done()
 	case r.Left != "":
@@ -94,15 +93,17 @@ func NoInherit(r Renamed) Observation {
 	}
 	if cdi[r.Old] == "" || cdi[r.New] == "" || epoch[r.Old] == "" || epoch[r.New] == "" {
 		c.voidf("observation-requirement", "the record lacks a Prepare or an epoch of a UID: CDI IDs %v, epochs %v", cdi, epoch)
-		return c.done()
 	}
-	if cdi[r.New] != files.CDIID(r.New) {
+	if cdi[r.New] != "" && cdi[r.New] != files.CDIID(r.New) {
 		c.fail("claim %s got CDI ID %s, the old claim %s had %s", r.New, cdi[r.New], r.Old, cdi[r.Old])
 	}
-	if epoch[r.New] == epoch[r.Old] {
+	if epoch[r.New] != "" && epoch[r.New] == epoch[r.Old] {
 		c.fail("claim %s got epoch %s, which the old claim had", r.New, epoch[r.New])
 	}
 	for _, uid := range []string{r.Old, r.New} {
+		if uid == r.Old && !unprepared || uid == r.New && cdi[uid] == "" {
+			continue // what the node should hold of it is not known
+		}
 		spec, config := path.Join(files.CDIDir, files.CDIFileName(uid)), path.Join(files.ClaimsDir, uid, files.EndpointName)
 		if _, ok := r.After.Files[spec]; ok != (uid == r.New) {
 			c.fail("spec %s is there: %v", spec, ok)
@@ -111,7 +112,7 @@ func NoInherit(r Renamed) Observation {
 			c.fail("%s is there: %v", config, ok)
 		}
 	}
-	if _, ok := r.After.Revoked[r.Old]; !ok {
+	if _, ok := r.After.Revoked[r.Old]; !ok && unprepared {
 		c.fail("the old claim %s is not in claims.revoked", r.Old)
 	}
 	return c.done()
