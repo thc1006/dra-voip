@@ -129,9 +129,9 @@ while :; do
 done
 EOF
 on "$a" "sudo systemd-run --unit=g3-api bash /tmp/g3-api.sh $api"
-# The out-of-service taint evicts dra-voip-node from worker-a, and its log
-# goes with its Pod. The cut would end kubectl logs -f, so worker-a keeps
-# the copy.
+# The log of dra-voip-node goes with its Pod, which the out-of-service
+# taint evicts and a deleted Node takes along. The cut would end kubectl
+# logs -f, so worker-a keeps the copy.
 f02_timed "$out/node-pods-watch.json" pods -n dra-voip-system --field-selector "spec.nodeName=$worker"
 c=$(on "$a" 'sudo crictl ps -q --label io.kubernetes.pod.namespace=dra-voip-system --label io.kubernetes.container.name=node')
 [[ $c =~ ^[0-9a-f]+$ ]] || fail "not one dra-voip-node container on $worker: $c"
@@ -179,10 +179,11 @@ if [[ $variant == claim ]]; then
 fi
 f02_unwatch
 f02_collect
+on "$a" 'sudo cat /tmp/g3-node.log' >"$out/node-stream.log" || log "no copy of dra-voip-node's log"
 if [[ -n $(node_pod "$worker") ]]; then
   node_log "$worker" --all-containers >"$out/node-after.log"
 else
-  on "$a" 'sudo cat /tmp/g3-node.log' >"$out/node-after.log"
+  cp "$out/node-stream.log" "$out/node-after.log"
 fi
 on "$a" "sudo journalctl -u kubelet --no-pager --since @$start" >"$out/kubelet-worker-a.log" || true
 on "$a" 'sudo systemctl stop g3-heartbeat g3-api' || true
