@@ -183,7 +183,7 @@ func TestUpgradePrecondition(t *testing.T) {
 		{name: "two voip-controller Pods after the rollback", u: twoControllers, want: "void"},
 		{name: "the rollback ended after its call", u: late, want: "void"},
 		{name: "no mark of the second upgrade", u: unmarked, want: "void"},
-		{name: "the upgrade's call lost its capture", u: lost, want: "void"},
+		{name: "the upgrade's call lost its capture", u: lost, want: "holds"},
 		{name: "HEAD's build before the first step", u: headFirst, want: "void"},
 		{name: "the base's build after the second upgrade", u: stayed, want: "void"},
 		{name: "HEAD's voip-controller after the rollback", u: half, want: "void"},

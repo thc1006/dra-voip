@@ -81,26 +81,32 @@ func smokeFailed(c runjson.SmokeCheck) string {
 	return fmt.Sprintf("smoke check %q of the call failed: %s", c.Name, c.Detail+c.Error)
 }
 
-// D08Precondition judges d08-precondition: the call's evidence can be
-// used, and dra-voip-node's Pod was deleted and its next one was Ready
-// between the call's NG answer and NG delete.
+// D08Precondition judges d08-precondition: dra-voip-node's Pod was deleted
+// and its next one was Ready between the call's NG answer and NG delete.
 func D08Precondition(r Replacement) g1.Observation {
 	return g1.NewObservation("d08-precondition", nil, duringCall(r.Call, r.Marks, "node-delete", "node-ready"))
 }
 
-// duringCall says why marks do not all fall between the call's NG answer
-// and NG delete, or its first BYE without a delete, or why the call's
-// evidence cannot be used.
-func duringCall(call runjson.Run, at map[string]time.Time, marks ...string) []string {
-	var voids []string
+// lostEvidence says why call's evidence cannot be used.
+func lostEvidence(call runjson.Run) []string {
 	if len(call.Smoke) == 0 {
-		voids = append(voids, "run.json has no smoke check")
+		return []string{"run.json has no smoke check"}
 	}
+	var why []string
 	for _, c := range call.Smoke {
 		if unusable(c) {
-			voids = append(voids, smokeFailed(c))
+			why = append(why, smokeFailed(c))
 		}
 	}
+	return why
+}
+
+// duringCall says why marks do not all fall between the call's NG answer
+// and NG delete, or its first BYE without a delete. A call whose evidence
+// lacks one of these because it cannot be used says nothing of the marks;
+// lossless is void for it.
+func duringCall(call runjson.Run, at map[string]time.Time, marks ...string) []string {
+	var voids []string
 	var answer, bye time.Time
 	for _, n := range call.NGRequests {
 		switch {
@@ -116,6 +122,9 @@ func duringCall(call runjson.Run, at map[string]time.Time, marks ...string) []st
 		if e := h.Stop.IntervalEnd; bye.IsZero() && e != nil {
 			bye = *e
 		}
+	}
+	if (answer.IsZero() || bye.IsZero()) && len(lostEvidence(call)) > 0 {
+		return nil
 	}
 	for _, m := range marks {
 		t, ok := at[m]
@@ -154,16 +163,25 @@ func MediaUnaffected(r Replacement) g1.Observation {
 
 // lossless is an observation of kind that holds when no smoke check of
 // call's outcome failed, and both directions carried RTP and lost none of
-// it end to end. A failed check of a UA's own outputs leaves it void.
+// it end to end. A failed check of a UA's own outputs leaves it void, and so
+// does evidence that cannot be used, which then fails only for what a UA of
+// a run that worked heard.
 func lossless(kind string, call runjson.Run) g1.Observation {
-	var fails, voids []string
+	voids := lostEvidence(call)
+	lost := len(voids) > 0
+	ran := !slices.ContainsFunc(call.Smoke, func(c runjson.SmokeCheck) bool { return c.Name == "run" && !c.OK })
+	var fails []string
 	for _, c := range call.Smoke {
 		switch {
 		case unrecorded(c):
 			voids = append(voids, smokeFailed(c))
-		case !c.OK && !unusable(c):
+		case c.OK || unusable(c):
+		case !lost, ran && named(c, "tone", "crosstalk"):
 			fails = append(fails, smokeFailed(c))
 		}
+	}
+	if lost {
+		return g1.NewObservation(kind, fails, voids)
 	}
 	if len(call.Directions) != 2 {
 		voids = append(voids, fmt.Sprintf("the call has %d directions, not 2", len(call.Directions)))

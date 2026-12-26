@@ -136,12 +136,18 @@ func TestD08Precondition(t *testing.T) {
 	undeletedLate.Marks["node-ready"] = time.Unix(1063, 0)
 	unended := replacement()
 	unended.Call.NGRequests = unended.Call.NGRequests[:1]
+	unseen := failed(runjson.SmokeCheck{Name: "capture drops"})
+	unseen.Call.NGRequests = nil
+	lateLost := failed(runjson.SmokeCheck{Name: "capture drops"})
+	lateLost.Marks["node-ready"] = time.Unix(1062, 0)
 	tests := []d08Case{
 		{name: "during the call", r: replacement(), want: "holds"},
 		{name: "no answer", r: unanswered, want: "void"},
 		{name: "answered again after the delete of the node's Pod", r: again, want: "holds"},
 		{name: "ready after the first of two deletes", r: lateAgain, want: "void"},
-		{name: "no smoke check", r: unchecked, want: "void"},
+		{name: "no smoke check", r: unchecked, want: "holds"},
+		{name: "a capture that lost the answer and the delete", r: unseen, want: "holds"},
+		{name: "ready after the delete, a capture with drops", r: lateLost, want: "void"},
 		{name: "ready after the delete, before run.json's end", r: late, want: "void"},
 		{name: "deleted before the answer", r: early, want: "void"},
 		{name: "no delete", r: missing, want: "void"},
@@ -151,10 +157,7 @@ func TestD08Precondition(t *testing.T) {
 		{name: "the callee heard no tone", r: failed(noTone), want: "holds"},
 		{name: "kamailio log not read", r: failed(unreadLog), want: "holds"},
 	}
-	for _, c := range evidenceChecks {
-		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "void"})
-	}
-	for _, c := range uaOutputChecks {
+	for _, c := range slices.Concat(evidenceChecks, uaOutputChecks) {
 		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "holds"})
 	}
 	runD08(t, func(r Replacement) string { return string(D08Precondition(r).Result) }, tests)
@@ -182,7 +185,23 @@ func TestMediaUnaffected(t *testing.T) {
 	empty.Call.Directions[0].Loss.EndToEnd = runjson.LossResult{}
 	oneWay := replacement()
 	oneWay.Call.Directions = oneWay.Call.Directions[:1]
+	unchecked := replacement()
+	unchecked.Call.Smoke = nil
+	// with is a lossy call with the failed checks names.
+	with := func(names ...string) Replacement {
+		r := replacement()
+		r.Call.Directions[1].Loss.EndToEnd.Lost = 12
+		for _, n := range names {
+			r.Call.Smoke = append(r.Call.Smoke, runjson.SmokeCheck{Name: n})
+		}
+		return r
+	}
 	tests := []d08Case{
+		{name: "no smoke check", r: unchecked, want: "void"},
+		{name: "lost, a capture with drops", r: with("capture drops", "rtp relay-1 to ua-b"), want: "void"},
+		{name: "no tone, a capture with drops", r: with("capture drops", "ua-b tone"), want: "fail"},
+		{name: "crosstalk, a capture with drops", r: with("capture drops", "ua-b crosstalk"), want: "fail"},
+		{name: "no tone of a run that failed", r: with("run", "ua-b tone"), want: "void"},
 		{name: "no loss", r: replacement(), want: "holds"},
 		{name: "lost", r: lost, want: "fail"},
 		{name: "no estimate", r: silent, want: "void"},
@@ -194,10 +213,7 @@ func TestMediaUnaffected(t *testing.T) {
 		{name: "kamailio log without its ready line", r: failed(logFailed), want: "fail"},
 		{name: "kamailio log not read", r: failed(unreadLog), want: "void"},
 	}
-	for _, c := range evidenceChecks {
-		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "holds"})
-	}
-	for _, c := range uaOutputChecks {
+	for _, c := range slices.Concat(evidenceChecks, uaOutputChecks) {
 		tests = append(tests, d08Case{name: c.Name + " failed", r: failed(c), want: "void"})
 	}
 	runD08(t, func(r Replacement) string { return string(MediaUnaffected(r).Result) }, tests)
@@ -288,6 +304,8 @@ func TestD08(t *testing.T) {
 	smokeGone.Kept = false
 	conflictUnrecorded := failed(runjson.SmokeCheck{Name: "ua-b recording anchors"})
 	conflictUnrecorded.Conflicts = 1
+	conflictLost := failed(runjson.SmokeCheck{Name: "capture drops"})
+	conflictLost.Conflicts = 1
 	tone := failed(noTone)
 	cut := failed(noTone)
 	cut.Kept, cut.After = false, []string{identity[0], identity[1], identity[2], "rtpengine 202 9", identity[4]}
@@ -317,6 +335,7 @@ func TestD08(t *testing.T) {
 		{name: "Kamailio's log not read, every file there", r: failed(unreadLog), steps: done, want: "INVALID"},
 		{name: "a UA's recording failed, every file there", r: failed(runjson.SmokeCheck{Name: "ua-b recording"}), steps: done, want: "INVALID"},
 		{name: "a conflict beside a UA's failed recording", r: conflictUnrecorded, steps: done, want: "FAIL"},
+		{name: "a conflict beside a capture with drops", r: conflictLost, steps: done, want: "FAIL"},
 		{name: "the replacement cut the media and the script stopped", r: cut, steps: stopped, want: "FAIL"},
 		{name: "the replacement cut the call before its NG delete", r: cutShort, steps: stopped, want: "FAIL"},
 	}
