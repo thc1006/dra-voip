@@ -160,6 +160,20 @@ func TestNoteG2(t *testing.T) {
 	}
 }
 
+// Without a config digest a build record matches no Pod, neither by a
+// repo digest nor by an empty image ID.
+func TestNoteG2NoConfigDigest(t *testing.T) {
+	im := labImages[0]
+	im.ConfigDigest = ""
+	for _, id := range []string{im.RepoDigests[0], ""} {
+		dir, pods := g2Record(t, map[string]func(string) string{"pods.json": replace(`"imageID": "`+im.RepoDigests[0]+`"`, `"imageID": "`+id+`"`)})
+		var r VariantRun
+		if err := r.NoteG2(dir, pods, []lab.ImageRef{im}); err == nil || !strings.Contains(err.Error(), "with a config digest") {
+			t.Errorf("image ID %q: NoteG2() = %v, want an error for the config digest", id, err)
+		}
+	}
+}
+
 // The lab's Kamailio log has G2-READY and no guard or 403 line. The
 // restart counts that g2_record read before and after the logs, not
 // those in pods.json, which g3.sh record writes earlier, say which logs
