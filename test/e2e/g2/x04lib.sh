@@ -153,34 +153,14 @@ miss() {
   exit 0
 }
 
-# Row 0: the watches, the node's log, the lab's captures, the slices the
-# precondition reads and the EndpointOwnerships that name each gate.
+# Row 0: the watches, the node's log, the slices the precondition reads
+# and the EndpointOwnerships that name each gate.
 row_0() {
   at_exit x04_left
   x04_watch
   node_stream
-  kc get endpointownerships -o json >"$out/endpointownerships.json"
-  # shellcheck disable=SC2154 # hack/lab/lib.sh sets build
-  lab_capture -relays "$out/endpointownerships.json" -ssh "$build/ssh"
   kc get resourceslices -o json >"$out/slices.json"
-}
-
-# lab_capture [FLAGS...] starts labcap with FLAGS, which captures the
-# lab's bridge and each VM's tap in OUT_DIR/capture until the exit stops
-# it, and returns once every capture listens.
-lab_capture() {
-  "$STAGE/bin/labcap" -state "$state" -out "$out" "$@" 2>"$out/labcap.stderr" &
-  at_exit "labcap_stop $!"
-  try_await "$cap" test -e "$out/capture/ready" || fail "labcap did not listen within $cap s"
-}
-
-# labcap_stop PID stops labcap, which then writes the captures' records,
-# and keeps its exit status in labcap.exit.
-labcap_stop() {
-  local rc=0
-  kill "$1"
-  wait "$1" || rc=$?
-  echo "$rc" >"$out/labcap.exit"
+  kc get endpointownerships -o json >"$out/endpointownerships.json"
 }
 
 # Row 1: relay A in voip-ns1, which takes block 1.

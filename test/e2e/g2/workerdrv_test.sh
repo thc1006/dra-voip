@@ -209,7 +209,7 @@ fail() {
 }
 SH
 cat >"$T/root/hack/lab/lib.sh" <<'SH'
-a=10.0.0.11 b=10.0.0.12 kc=lab
+a=10.0.0.11 b=10.0.0.12 kc=lab state=$T/state build=$T/state/builds/b1
 # The script comes on stdin. K06's node commands get the answers of its
 # relay's node; any other runs under sh, as the VMs' login shell would.
 on() {
@@ -290,12 +290,24 @@ wait_for() {
   return 1
 }
 SH
+mkdir -p "$T/stage/bin"
+cat >"$T/stage/bin/labcap" <<'SH'
+#!/bin/bash
+echo "labcap $*" >>"$T/calls"
+[[ ! -e /dev/fd/3 ]] || echo "labcap has the lock" >>"$T/calls"
+trap 'echo "labcap stopped" >>"$T/calls"; exit 0' TERM
+mkdir "$4/capture" && : >"$4/capture/ready"
+while :; do /bin/sleep 0.1; done
+SH
+chmod +x "$T/stage/bin/labcap"
 cat >"$T/driver.sh" <<'SH'
 #!/bin/bash
 set -o errexit -o nounset -o pipefail
 source "$T/root/test/e2e/g2/workerdrv.sh"
 drv_up
 kc get pods >/dev/null
+bg bash -c '[[ ! -e /dev/fd/3 ]] || echo "bg has the lock" >>"$T/calls"'
+wait "${drv_pids[-1]}"
 echo '{"kind": "Pod"}' | dry good system:serviceaccount:x:y
 echo '{}' | dry bad ""
 dry_patch image "" voip-ns1 relay-1 '[{"op": "test"}]'
@@ -309,11 +321,11 @@ printf '#!/bin/bash\ncase $1 in 60 | 70 | 120) echo "$1" >>"%s/sleeps"; exit 0 ;
 chmod +x "$T/bin/sleep"
 
 # drive DRIVER ENV... runs DRIVER with ENV in a new OUT_DIR, $T/out, as
-# the G3 runner does: by its path.
+# the G3 runner does: by its path, with the lab lock as fd 3.
 drive() {
   rm -rf "$T/out" "$T/calls" "$T/markers"
   mkdir "$T/out"
-  env T="$T" PATH="$T/bin:$PATH" "${@:2}" "$1" "$T/out" || fail "$*: exit $?"
+  env T="$T" PATH="$T/bin:$PATH" "${@:2}" "$1" "$T/out" 3>"$T/lock" || fail "$*: exit $?"
 }
 
 drive "$T/driver.sh" STAGE=
@@ -321,7 +333,13 @@ grep -qx 'g2_up 2' "$T/calls" || fail "kind: no g2_up 2: $(cat "$T/calls")"
 grep -qx "kubectl 4: --kubeconfig $T/out/cluster/kubeconfig get pods" "$T/calls" || fail "kind: kc: $(cat "$T/calls")"
 grep -qx 'wait_for 10 a pod kc get pod relay 1' "$T/calls" || fail "kind: await: $(cat "$T/calls")"
 
-drive "$T/driver.sh" STAGE=stage
+drive "$T/driver.sh" STAGE="$T/stage"
+# labcap runs from before the driver's first step to its exit.
+want="labcap -state $T/state -out $T/out -relays $T/out/endpointownerships.json -ssh $T/state/builds/b1/ssh
+kubectl 4: --kubeconfig lab get pods
+labcap stopped"
+[[ $(grep -e '^labcap ' -e ' get pods$' "$T/calls") == "$want" && $(cat "$T/out/labcap.exit") == 0 ]] || fail "lab: labcap: $(cat "$T/calls")"
+if grep 'has the lock' "$T/calls"; then fail "lab: a background process keeps the lab lock"; fi
 if grep -q g2_up "$T/calls"; then fail "lab: drv_up made a cluster"; fi
 grep -qx 'kubectl 4: --kubeconfig lab get pods' "$T/calls" || fail "lab: kc: $(cat "$T/calls")"
 # The pod name keeps its space through the lab's eval.
@@ -339,7 +357,7 @@ grep -q '^Error from server (Forbidden): ' "$T/out/replies/bad.txt" || fail "dry
 
 # K05: the marker first, then each request as voip-controller but the
 # patch, each changed only as its rule needs, in the files K05 reads.
-drive "$T/root/test/e2e/g2/k05.sh" STAGE=stage
+drive "$T/root/test/e2e/g2/k05.sh" STAGE="$T/stage"
 creates=$(grep -n -e '--dry-run=server' "$T/calls" | cut -d: -f1)
 [[ $(grep -e '--dry-run=server' "$T/calls" | head -n 1) == *requests/marker.json* ]] || fail "k05: the marker is not first: $(cat "$T/calls")"
 grep -q "denied request" "$T/out/marker.txt" || fail "k05: marker.txt is not the denial: $(cat "$T/out/marker.txt")"
@@ -364,12 +382,12 @@ for f in policies.json bindings.json relay-1.json marker.txt replies/{claim-twic
 done
 
 # A marker that is never denied is left for the judge.
-drive "$T/root/test/e2e/g2/k05.sh" STAGE=stage FAKE_MARKER_ADMITTED=1
+drive "$T/root/test/e2e/g2/k05.sh" STAGE="$T/stage" FAKE_MARKER_ADMITTED=1
 [[ $(jq -r .kind "$T/out/marker.txt") == Pod && -s $T/out/replies/controller-copy.txt ]] || fail "k05 with the marker admitted: $(cat "$T/calls")"
 
 # NG08: each restart request in voip-ns1 as voip-controller, then its
 # control in ng08-free as the administrator, and both replays.
-drive "$T/root/test/e2e/g2/k05.sh" STAGE=stage K05_SET=ng08
+drive "$T/root/test/e2e/g2/k05.sh" STAGE="$T/stage" K05_SET=ng08
 jq -e '.kind == "Namespace"' "$T/out/namespace-ng08-free.json" >/dev/null || fail "ng08: no namespace: $(cat "$T/calls")"
 jq -e '.metadata.labels["pod-security.kubernetes.io/enforce"] == "privileged"' "$T/namespace.json" >/dev/null ||
   fail "ng08: namespace sent: $(cat "$T/namespace.json")"
@@ -393,7 +411,7 @@ done
 
 # K06's override variant: relay-2 with each restart override, as
 # voip-controller, in voip-ns2.
-drive "$T/root/test/e2e/g2/k05.sh" STAGE=stage K05_SET=k06
+drive "$T/root/test/e2e/g2/k05.sh" STAGE="$T/stage" K05_SET=k06
 jq -e '.metadata.namespace == "voip-ns2" and (.spec.containers[] | select(.name == "relay") | .restartPolicy) == "Always"' \
   "$r/override-container-always.json" >/dev/null || fail "k06 override: $(cat "$r/override-container-always.json")"
 jq -e '.metadata.namespace == "voip-ns2" and .spec.restartPolicy == "OnFailure"' "$r/override-pod-on-failure.json" >/dev/null ||
@@ -407,7 +425,7 @@ done
 # A marker refused by something else than relay-pods is not admitted.
 echo '["voip-ns1","voip-ns2"]' >"$T/binding"
 rm -rf "$T/out" && mkdir "$T/out"
-if env T="$T" PATH="$T/bin:$PATH" STAGE=stage FAKE_NS2_FORBIDDEN=1 "$T/root/test/e2e/g2/k06.sh" "$T/out" >/dev/null 2>&1; then
+if env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" FAKE_NS2_FORBIDDEN=1 "$T/root/test/e2e/g2/k06.sh" "$T/out" >/dev/null 2>&1; then
   fail "k06: went on with marker-ns2 forbidden by another check"
 fi
 for admitted in "" yes; do
@@ -416,7 +434,7 @@ for admitted in "" yes; do
   rm -rf "$T/out" "$T/calls"
   mkdir "$T/out"
   rc=0
-  env T="$T" PATH="$T/bin:$PATH" STAGE=stage FAKE_NS1_ADMITTED=$admitted "$T/root/test/e2e/g2/k06.sh" "$T/out" >/dev/null 2>&1 || rc=$?
+  env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" FAKE_NS1_ADMITTED=$admitted "$T/root/test/e2e/g2/k06.sh" "$T/out" >/dev/null 2>&1 || rc=$?
   if [[ -z $admitted && $rc != 0 || -n $admitted && $rc == 0 ]]; then fail "k06 ns1 admitted '$admitted': exit $rc"; fi
   [[ $(cat "$T/binding") == '["voip-ns1","voip-ns2"]' ]] || fail "k06 ns1 admitted '$admitted': binding left at $(cat "$T/binding")"
   jq -e '.[0] == {op: "test", path: "/spec/matchResources/namespaceSelector/matchExpressions/0/values", value: ["voip-ns1", "voip-ns2"]}' \
@@ -429,7 +447,7 @@ jq -e '.spec.matchResources.namespaceSelector.matchExpressions[0].values == ["vo
 # The last run stopped at the markers; run the second start whole.
 echo '["voip-ns1","voip-ns2"]' >"$T/binding"
 rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen" "$T/sleeps"
-drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage FAKE_RELAY2_NODE=worker-b
+drive "$T/root/test/e2e/g2/k06.sh" STAGE="$T/stage" FAKE_RELAY2_NODE=worker-b
 grep -q '/proc/11/stat.*== 101 .*kill -9 11' "$T/scripts" || fail "k06: the kill is not of rtpengine 11 at tick 101: $(grep 'kill' "$T/scripts")"
 jq -e '. == {pid: 11, startTicks: 101, comm: "rtpengine", alive: true, at: 1797000000000000005, atTicks: 5000}' "$T/out/kill.json" >/dev/null ||
   fail "k06: kill.json: $(cat "$T/out/kill.json")"
@@ -462,7 +480,7 @@ rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen"
 # evidence; only its claim is missing.
 echo '["voip-ns1","voip-ns2"]' >"$T/binding"
 rm -f "$T/sleeps"
-drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage FAKE_RELAY2_NODE=worker-b FAKE_S2_PENDING=1
+drive "$T/root/test/e2e/g2/k06.sh" STAGE="$T/stage" FAKE_RELAY2_NODE=worker-b FAKE_S2_PENDING=1
 for f in kill.json window.json node-end.log binding-restored.json objects/relayepochs.json node-scratch-2-end.log; do
   [[ -e $T/out/$f ]] || fail "k06 with scratch-2 Pending: no $f"
 done
@@ -471,13 +489,13 @@ grep -qx 'log scratch-2 not Ready within 300 s' "$T/calls" || fail "k06 with scr
 rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen" "$T/sleeps"
 # A second start that is authorized is left for the judge.
 echo '["voip-ns1","voip-ns2"]' >"$T/binding"
-drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage FAKE_RELAY2_NODE=worker-b FAKE_ANSWER=OK
+drive "$T/root/test/e2e/g2/k06.sh" STAGE="$T/stage" FAKE_RELAY2_NODE=worker-b FAKE_ANSWER=OK
 grep -q '"result":"OK"' "$T/out/node-end.log" || fail "k06 authorized: node-end.log: $(cat "$T/out/node-end.log")"
 (($(cat "$T/sleeps") >= 65)) || fail "k06 authorized: watched $(cat "$T/sleeps") s after the answer, want at least 65"
 rm -f "$T/killed" "$T/logreads" "$T/reads" "$T/restart-seen" "$T/sleeps"
 # So is one that never asked AuthorizeStart.
 echo '["voip-ns1","voip-ns2"]' >"$T/binding"
-drive "$T/root/test/e2e/g2/k06.sh" STAGE=stage FAKE_RELAY2_NODE=worker-b FAKE_ANSWER=none
+drive "$T/root/test/e2e/g2/k06.sh" STAGE="$T/stage" FAKE_RELAY2_NODE=worker-b FAKE_ANSWER=none
 grep -qx 'log no answer to AuthorizeStart of claim uid-s1 within 300 s' "$T/calls" || fail "k06 without an answer: not logged"
 for f in window.json node-end.log samples-scratch-1.tsv claim-scratch-2.json objects/relayepochs.json; do
   [[ -e $T/out/$f ]] || fail "k06 without an answer: no $f"
@@ -667,7 +685,7 @@ if ((${#pidns[@]})); then
   netns=(nsenter -t "$first" -U -n --preserve-credentials)
   "${netns[@]}" ip link set lo up
 fi
-for mode in STAGE= STAGE=stage; do
+for mode in STAGE= "STAGE=$T/stage"; do
   rm -rf "$T/out" "$T/calls" "$T/bg.pid" "$T/watch.pids"
   mkdir "$T/out"
   rc=0
@@ -678,10 +696,11 @@ for mode in STAGE= STAGE=stage; do
   while read -r p; do
     if running "$p"; then fail "$mode: process $p left running"; fi
   done < <(cat "$T/bg.pid" "$T/watch.pids")
+  [[ $mode == STAGE= ]] || [[ $(cat "$T/out/labcap.exit") == 0 ]] || fail "$mode: labcap was not stopped"
   [[ -e $T/out/watch-slices.whole && ! -e $T/out/watch-dead.whole ]] || fail "$mode watches: $(ls "$T/out")"
   [[ $(cat "$T/out/mark.json") == '{"seq":2}' ]] || fail "$mode mark: $(cat "$T/out/mark.json")"
   [[ $(cat "$T/out/node_sh.txt") == $'a b\nc' ]] || fail "$mode node_sh: $(cat "$T/out/node_sh.txt")"
-  [[ $mode == STAGE=stage ]] && continue
+  [[ $mode != STAGE= ]] && continue
   read -r loop _ < <(sed -n '1s/^# pid //p' "$T/out/samples.tsv")
   if [[ -z $loop ]] || running "$loop"; then fail "the sampling loop $loop is left running"; fi
   first=$(cat "$T/tree.pid")
@@ -758,10 +777,10 @@ bash -c 'exec -a /opt/voip-relay/voip-relay /bin/sleep 300' &
 argv=$!
 echo "$argv" >"$T/tree.pid"
 # A relay that runs on after the kill is left for the judge.
-drive "$T/root/test/e2e/g2/f06.sh" STAGE=stage FAKE_RUNS_ON=1
+drive "$T/root/test/e2e/g2/f06.sh" STAGE="$T/stage" FAKE_RUNS_ON=1
 [[ -s $T/out/relay-1.json && -s $T/out/node-end.log && -s $T/out/objects/blockquarantines.json ]] || fail "f06, relay-1 runs on: $(ls "$T/out")"
 rm -f "$T/killed" "$T/scripts" "$T/listings" "$T/reads" "$T/logreads" "$T/exec.args"
-drive "$T/root/test/e2e/g2/f06.sh" STAGE=stage
+drive "$T/root/test/e2e/g2/f06.sh" STAGE="$T/stage"
 kill "$argv"
 [[ $(cat "$T/exec.args" 2>/dev/null) == "c1 /opt/voip-relay/voip-relay 300" ]] ||
   fail "f06: the second voip-relay did not take the first's argv: $(cat "$T/exec.args" 2>/dev/null)"
@@ -789,7 +808,7 @@ done
 for pid in "$argv" "" 2; do
   echo "$pid" >"$T/tree.pid"
   rm -f "$T/killed" "$T/listings" "$T/reads" "$T/logreads" "$T/exec.args"
-  drive "$T/root/test/e2e/g2/f06.sh" STAGE=stage
+  drive "$T/root/test/e2e/g2/f06.sh" STAGE="$T/stage"
   jq -e '.rc == 126' "$T/out/exec.json" >/dev/null || fail "f06 with PID '$pid': exec.json: $(cat "$T/out/exec.json")"
   [[ ! -e $T/exec.args ]] || fail "f06 with PID '$pid': exec ran with $(cat "$T/exec.args")"
 done
@@ -799,7 +818,7 @@ rm -f "$T/killed"
 # start of the exited container, then voip-controller replaced before
 # relay-1 is deleted.
 rm -f "$T/listings" "$T/reads" "$T/logreads" "$T/sleeps" "$T/scripts"
-drive "$T/root/test/e2e/g2/ng07.sh" STAGE=stage
+drive "$T/root/test/e2e/g2/ng07.sh" STAGE="$T/stage"
 jq -e '.pid == 10 and .startTicks == 100 and .comm == "voip-relay" and .alive' "$T/out/crash.json" >/dev/null ||
   fail "ng07: crash.json: $(cat "$T/out/crash.json")"
 [[ $(cat "$T/out/kubelet-invocation.txt") == $'k1\nk2' ]] || fail "ng07: kubelet-invocation.txt: $(cat "$T/out/kubelet-invocation.txt")"
@@ -830,7 +849,7 @@ rm -f "$T/killed" "$T/kubelet-restarted" "$T/ctl-deleted" "$T/ctlreads" "$T/ctl-
 # Relay, and relay-m17 deleted before the holder stops.
 for mode in "" bound; do
   rm -f "$T/m17-deleted" "$T/scripts" "$T/Relay-relay-m17.json"
-  drive "$T/root/test/e2e/g2/m17.sh" STAGE=stage M17_HOLD=$mode
+  drive "$T/root/test/e2e/g2/m17.sh" STAGE="$T/stage" M17_HOLD=$mode
   grep -qx "}' ${mode:-listen} 26003" "$T/scripts" || fail "m17 '$mode': no holder of port 26003: $(grep -A 1 perl "$T/scripts" | tail -n 2)"
   jq -e --arg m "${mode:-listen}" '.pid == 9 and .startTicks == 99 and .mode == $m and .port == 26003 and .block == "b2"' "$T/out/holder.json" >/dev/null ||
     fail "m17 '$mode': holder.json: $(cat "$T/out/holder.json")"
@@ -853,7 +872,6 @@ if env T="$T" PATH="$T/bin:$PATH" STAGE= FAKE_ALL_TAKEN=1 "$T/root/test/e2e/g2/m
 grep -qx 'g2_up 2 --set relay.startDeadlineSeconds=0' "$T/calls" || fail "m17 on kind: $(grep g2_up "$T/calls")"
 # M18: on both workers the access batch is checked, then loaded, and
 # the removal is loaded on every way out.
-mkdir -p "$T/stage/bin"
 printf '#!/bin/sh\necho "batch $*"\n' >"$T/stage/bin/nftrules"
 chmod +x "$T/stage/bin/nftrules"
 for failing in "" yes; do
