@@ -17,6 +17,7 @@ limitations under the License.
 package journal
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
@@ -26,7 +27,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"syscall"
 	"time"
 
@@ -239,81 +239,120 @@ func (j *Journal) fail(err error) error {
 var ErrTorn = errors.New("journal: last record torn")
 
 // Records reads the records of the journal at path. They must be numbered
-// 1, 2 and on, and end where only zeros follow.
+// 1, 2 and on, and end where only zeros follow. With an error Records
+// returns the records before it.
 func Records(path string) ([]Record, error) {
-	rs, _, err := read(path)
+	var rs []Record
+	_, err := scan(path, func(r Record) { rs = append(rs, r) })
 	return rs, err
 }
 
-// Sealed reads the journal at path as Records does. Its last record must
-// be its one seal, with the digest of the records before it, and no
-// record may be a termination; Sealed returns that seal.
+// Sealed reads the journal at path as Records does, but keeps only the
+// last record. That must be its one seal, with the digest of the records
+// before it, and no record may be a termination; Sealed returns that seal.
 func Sealed(path string) (Record, error) {
-	rs, sum, err := read(path)
+	var last Record
+	var sealed, follows, terminated bool
+	sum, err := scan(path, func(r Record) {
+		follows = follows || sealed
+		sealed = sealed || r.Kind == Seal
+		terminated = terminated || r.Kind == Terminated
+		last = r
+	})
 	if err != nil {
 		return Record{}, err
 	}
-	switch i := slices.IndexFunc(rs, func(r Record) bool { return r.Kind == Seal }); {
-	case slices.ContainsFunc(rs, func(r Record) bool { return r.Kind == Terminated }):
+	switch {
+	case terminated:
 		return Record{}, errTerminated
-	case i < 0:
+	case !sealed:
 		return Record{}, errors.New("journal: not sealed")
-	case i != len(rs)-1:
+	case follows:
 		return Record{}, errors.New("journal: records after the seal")
-	case rs[len(rs)-1].Digest != sum:
+	case last.Digest != sum:
 		return Record{}, errors.New("journal: seal digest differs from the records")
 	}
-	return rs[len(rs)-1], nil
+	return last, nil
 }
 
-// read returns the records of the journal at path, and the SHA-256 of the
-// bytes of all records but the last.
-func read(path string) ([]Record, [sha256.Size]byte, error) {
+// scan calls add with each record of the journal at path, and returns the
+// SHA-256 of the bytes of all records but the last. It never holds the
+// whole file.
+func scan(path string, add func(Record)) (sum [sha256.Size]byte, err error) {
 	// The relay owns the file: it may be a FIFO or a link by now.
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, [sha256.Size]byte{}, err
+		return sum, err
 	}
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, [sha256.Size]byte{}, err
+		return sum, err
 	}
 	if !fi.Mode().IsRegular() || fi.Size() > Size {
-		return nil, [sha256.Size]byte{}, fmt.Errorf("journal: %v of %d bytes, not a regular file of up to %d", fi.Mode(), fi.Size(), Size)
+		return sum, fmt.Errorf("journal: %v of %d bytes, not a regular file of up to %d", fi.Mode(), fi.Size(), Size)
 	}
-	b, err := io.ReadAll(io.LimitReader(f, Size+1))
-	if err == nil && len(b) > Size {
-		err = fmt.Errorf("journal: over %d bytes", Size)
+	limited := &io.LimitedReader{R: f, N: Size + 1}
+	in := bufio.NewReaderSize(limited, 64<<10)
+	switch b, err := in.Peek(len(magic)); {
+	case err != nil && !errors.Is(err, io.EOF):
+		return sum, err
+	case string(b) != magic:
+		return sum, errors.New("journal: not a journal")
 	}
-	if err != nil {
-		return nil, [sha256.Size]byte{}, err
-	}
-	if !bytes.HasPrefix(b, []byte(magic)) {
-		return nil, [sha256.Size]byte{}, errors.New("journal: not a journal")
-	}
-	b = b[len(magic):]
-	var rs []Record
-	// last is where the last record read starts, end where it ends.
-	for last, end := 0, 0; ; {
-		rest := b[end:]
-		if len(rest) < 4 || binary.BigEndian.Uint32(rest) == 0 {
-			if len(bytes.TrimLeft(rest, "\x00")) != 0 {
-				return rs, [sha256.Size]byte{}, fmt.Errorf("journal: record %d is zeros, and records follow", len(rs)+1)
+	_, _ = in.Discard(len(magic))
+	digest := sha256.New()
+	var last []byte // the last record, not yet in digest
+	for seq := uint64(1); ; seq++ {
+		b, err := in.Peek(MaxRecord)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return sum, err
+		}
+		if len(b) < 4 || binary.BigEndian.Uint32(b) == 0 {
+			switch zeros, err := onlyZeros(in); {
+			case err != nil:
+				return sum, err
+			case !zeros:
+				return sum, fmt.Errorf("journal: record %d is zeros, and records follow", seq)
+			case limited.N == 0:
+				return sum, fmt.Errorf("journal: over %d bytes", Size)
 			}
-			return rs, sha256.Sum256(b[:last]), nil
+			return [sha256.Size]byte(digest.Sum(nil)), nil
 		}
-		r, n, err := readRecord(rest)
-		if err != nil && len(bytes.TrimLeft(rest[min(len(rest), MaxRecord):], "\x00")) == 0 {
-			return rs, [sha256.Size]byte{}, ErrTorn
+		r, n, bad := readRecord(b)
+		if bad != nil {
+			_, _ = in.Discard(len(b))
+			switch zeros, err := onlyZeros(in); {
+			case err != nil:
+				return sum, err
+			case zeros:
+				return sum, ErrTorn
+			}
+			return sum, fmt.Errorf("journal: record %d: %w", seq, bad)
 		}
-		if err != nil {
-			return rs, [sha256.Size]byte{}, fmt.Errorf("journal: record %d: %w", len(rs)+1, err)
+		if r.Seq != seq {
+			return sum, fmt.Errorf("journal: record %d has sequence number %d", seq, r.Seq)
 		}
-		if r.Seq != uint64(len(rs)+1) {
-			return rs, [sha256.Size]byte{}, fmt.Errorf("journal: record %d has sequence number %d", len(rs)+1, r.Seq)
+		digest.Write(last)
+		last = append(last[:0], b[:n]...)
+		_, _ = in.Discard(n)
+		add(r)
+	}
+}
+
+// onlyZeros reads r to its end or to the first byte that is not zero.
+func onlyZeros(r io.Reader) (bool, error) {
+	b := make([]byte, 32<<10)
+	for {
+		n, err := r.Read(b)
+		switch {
+		case len(bytes.TrimLeft(b[:n], "\x00")) != 0:
+			return false, nil
+		case errors.Is(err, io.EOF):
+			return true, nil
+		case err != nil:
+			return false, err
 		}
-		rs, last, end = append(rs, r), end, end+n
 	}
 }
 
