@@ -401,6 +401,8 @@ func TestNG07CutFile(t *testing.T) {
 		Data: json.RawMessage(`{"block":"b1","from":"Quarantined","to":"Cleaning"}`)})
 	early := crashRun()
 	early.Record = early.Record[:1]
+	once := crashRun()
+	once.Kubelet[1] = ""
 	const object = `{"type":"MOD`
 	for _, tc := range []struct {
 		name string
@@ -419,6 +421,7 @@ func TestNG07CutFile(t *testing.T) {
 		{"cut Pods", crashRun(), "watch-pods-voip-ns1.json", object, []string{"holds", "holds", "void"}},
 		{"relay-1 created again, no record", recreated, "node-end.log", "", []string{"holds", "void", "fail"}},
 		{"relay-1 created again, no kubelet invocation", recreated, "kubelet-invocation.txt", "", []string{"void", "holds", "fail"}},
+		{"cut kubelet invocation", once, "kubelet-invocation.txt", "k", []string{"void", "holds", "holds"}},
 		{"relay-1 created again, no crictl answer", recreated, "crictl-start.txt", "", []string{"void", "holds", "fail"}},
 		{"relay-1 created again, no samples", recreated, "samples-relay-1.tsv", "", []string{"holds", "void", "fail"}},
 		{"relay-1 created again, then the Pods cut", recreated, "watch-pods-voip-ns1.json", object, []string{"holds", "holds", "fail"}},
