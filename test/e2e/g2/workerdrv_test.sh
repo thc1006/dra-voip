@@ -987,7 +987,7 @@ env T="$T" PATH="$T/bin:$PATH" STAGE="$T/stage" FAKE_RELAY2_NODE=worker-b M18_PA
 for f in ping-control.txt ping-foreign.txt connect-root.txt connect-port-forward.txt listener.log keys-requests.json; do
   [[ ! -e $T/out/$f ]] || fail "bridge: $f"
 done
-[[ $(cut -d ' ' -f 2- "$T/sudo") == $'-n nft -j list table bridge dravoip_lab\n-n tcpdump -i lm-worker-a --immediate-mode -s 0 -U -w -\n-n nft -j list table bridge dravoip_lab' ]] ||
+[[ $(cut -d ' ' -f 2- "$T/sudo") == $'-n nft -j list table bridge dravoip_lab\n-n tcpdump -i lm-worker-a --immediate-mode -B 16384 -s 0 -U -w -\n-n nft -j list table bridge dravoip_lab' ]] ||
   fail "bridge: lab host commands: $(cat "$T/sudo")"
 jq -se '.[0].nftables[0].rule.expr[0].counter.packets == 0 and .[1].nftables[0].rule.expr[0].counter.packets == 2' \
   "$T/out/bridge-before.json" "$T/out/bridge-after.json" >/dev/null || fail "bridge: listings not kept"
