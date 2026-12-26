@@ -58,6 +58,21 @@ func TestToneQuiet(t *testing.T) { toneFails(t, sine(643, 600, 3*8000)) }
 
 func TestToneShort(t *testing.T) { toneFails(t, sine(643, ToneAmplitude, 4000)) }
 
+// CheckToneFloor passes the peer's tone beside too much of the own one.
+func TestToneFloor(t *testing.T) {
+	s := sine(643, ToneAmplitude, 3*8000)
+	for i, v := range sine(1031, ToneAmplitude/50, 3*8000) {
+		s[i] += v
+	}
+	toneFails(t, s)
+	if err := CheckToneFloor(s, 643, ToneAmplitude); err != nil {
+		t.Error(err)
+	}
+	if err := CheckToneFloor(s, 1031, ToneAmplitude); err == nil {
+		t.Error("CheckToneFloor passed a tone at a fiftieth of its amplitude")
+	}
+}
+
 // CheckToneStart allows 5 quiet stretches of 20 ms in the first 3 s, not 6.
 func TestToneStart(t *testing.T) {
 	for _, tc := range []struct {

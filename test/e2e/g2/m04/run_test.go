@@ -18,6 +18,7 @@ package m04
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,6 +29,9 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
 func TestAddPlan(t *testing.T) {
@@ -74,6 +78,60 @@ func records(t *testing.T, dir, when string, change func(*v1alpha1.EndpointOwner
 	}
 }
 
+// outside moves a record's first block away from call A's audio.
+func outside(eo *v1alpha1.EndpointOwnership) {
+	eo.Spec.Blocks[0].MediaFirst, eo.Spec.Blocks[0].MediaLast = 1024, 1027
+}
+
+// cutBYE ends the caller's log of call A before its BYE.
+func cutBYE(t *testing.T, dir string) {
+	edit(t, dir, "call-a/ua-a/out/pjsua.log", func(s string) string {
+		before, _, _ := strings.Cut(s, "Request msg BYE")
+		return before[:strings.LastIndex(before, "\n")+1]
+	})
+}
+
+// hungUp ends call A 3 s after the addition.
+func hungUp(t *testing.T, dir string) {
+	edit(t, dir, "call-a/ua-a/out/pjsua.log", func(s string) string { return strings.ReplaceAll(s, "\n19:31:31.", "\n19:29:25.") })
+	record(t, filepath.Join(dir, "call-a"), g0a.Call{Caller: CallA.Caller, Callee: CallA.Callee, Duration: 24 * time.Second})
+}
+
+// rec cuts ua's recording of call A to n samples.
+func rec(t *testing.T, dir, ua string, n int) {
+	t.Helper()
+	file := filepath.Join(dir, "call-a", ua, "out", filepath.Base(g0a.RecFile))
+	info, s, err := wav.Read(file)
+	if err == nil {
+		err = wav.Write(file, info.SampleRate, s[:n])
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// leaked adds a fiftieth of its own tone to ua-b's recording of call A.
+func leaked(t *testing.T, dir string) {
+	t.Helper()
+	file := filepath.Join(dir, "call-a", CallA.Callee, "out", filepath.Base(g0a.RecFile))
+	info, s, err := wav.Read(file)
+	u, uerr := topology.G0a().UA(CallA.Callee)
+	if err := errors.Join(err, uerr); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range tone.Sine(tone.Frequencies[u.Tone], g0a.ToneAmplitude/50, 0, 8000, len(s)) {
+		s[i] += v
+	}
+	if err := wav.Write(file, info.SampleRate, s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// noDialog has every witness count no dialog.
+func noDialog(t *testing.T, dir string) {
+	edit(t, dir, "eo-watch.jsonl", func(s string) string { return strings.ReplaceAll(s, `"dialogs":1`, `"dialogs":0`) })
+}
+
 func TestJudge(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -84,8 +142,38 @@ func TestJudge(t *testing.T) {
 		b      bool   // on testdata/runb
 	}{
 		{name: "passes", change: func(*testing.T, string) {}, result: Pass},
-		{name: "A ends before the addition", change: func(t *testing.T, dir string) {
-			edit(t, dir, "add-time.txt", func(string) string { return "1797795200000000000\n" })
+		{name: "A's caller log cut before its BYE", change: cutBYE, result: Invalid, reason: "m04-precondition: "},
+		{name: "A's caller log cut and block 1 quarantined", change: func(t *testing.T, dir string) {
+			cutBYE(t, dir)
+			edit(t, dir, "blockquarantines.json", func(string) string {
+				return `{"items": [{"metadata": {"name": "q1"}, "spec": {"block": "ep-902432758676033840c9ab3f"}}]}`
+			})
+		}, result: Fail, reason: "m04-not-held: ", more: true},
+		{name: "A hung up early", change: hungUp, result: Invalid, reason: "m04-precondition: "},
+		{name: "A hung up early and endpoint.json changed", change: func(t *testing.T, dir string) {
+			hungUp(t, dir)
+			edit(t, dir, "samples.jsonl", func(s string) string {
+				i := strings.Index(s, `{"at":1797794964.`)
+				return s[:i] + strings.Replace(s[i:], `"endpointSHA":"`, `"endpointSHA":"0`, 1)
+			})
+		}, result: Fail, reason: "m04-kept: ", more: true},
+		{name: "A hung up early and no answer to the addition's request", change: func(t *testing.T, dir string) {
+			hungUp(t, dir)
+			edit(t, dir, "eo-watch.jsonl", func(s string) string {
+				return strings.ReplaceAll(s, `"nonce":"cc9c98d3c7a63d877967e28d8f882fa9","readTime"`, `"nonce":"x","readTime"`)
+			})
+		}, result: Fail, reason: "m04-witness: ", more: true},
+		{name: "no dialog counted", change: noDialog, result: Fail, reason: "m04-witness: "},
+		{name: "A hung up early and no dialog counted", change: func(t *testing.T, dir string) {
+			hungUp(t, dir)
+			noDialog(t, dir)
+		}, result: Invalid, reason: "m04-precondition: "},
+		{name: "A in no journal of relay-1", change: func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "ng-relay-1.journal")); err != nil {
+				t.Fatal(err)
+			}
+			offers(t, filepath.Join(dir, "ng-relay-1.journal"))
+			records(t, dir, "before", outside)
 		}, result: Invalid, reason: "m04-precondition: "},
 		{name: "no answer to the addition's request", change: func(t *testing.T, dir string) {
 			edit(t, dir, "eo-watch.jsonl", func(s string) string {
@@ -135,12 +223,21 @@ func TestJudge(t *testing.T) {
 		{name: "A not heard", change: func(t *testing.T, dir string) {
 			// ua-a records its own tone.
 			record(t, filepath.Join(dir, "call-a"), g0a.Call{Caller: CallA.Caller, Callee: CallA.Caller, Duration: CallA.Duration})
+		}, result: Fail, reason: "m04-carried: ", more: true},
+		{name: "A heard beside its own tone", change: leaked, result: Invalid, reason: "m04-precondition: ua-b does not hear ua-a"},
+		{name: "A recorded for half a second", change: func(t *testing.T, dir string) { rec(t, dir, CallA.Caller, 4000) }, result: Invalid, reason: "m04-precondition: "},
+		{name: "A's callee recorded only the header", change: func(t *testing.T, dir string) { rec(t, dir, CallA.Callee, 0) }, result: Invalid, reason: "m04-precondition: "},
+		{name: "A not recorded", change: func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "call-a", CallA.Caller, "out", filepath.Base(g0a.RecFile))); err != nil {
+				t.Fatal(err)
+			}
 		}, result: Invalid, reason: "m04-precondition: "},
-		{name: "A outside block 1", change: func(t *testing.T, dir string) {
-			records(t, dir, "before", func(eo *v1alpha1.EndpointOwnership) {
-				eo.Spec.Blocks[0].MediaFirst, eo.Spec.Blocks[0].MediaLast = 1024, 1027
-			})
-		}, result: Invalid, reason: "m04-precondition: "},
+		{name: "A outside block 1", change: func(t *testing.T, dir string) { records(t, dir, "before", outside) },
+			result: Fail, reason: "m04-carried: "},
+		{name: "A outside block 1 and its caller log cut", change: func(t *testing.T, dir string) {
+			records(t, dir, "before", outside)
+			cutBYE(t, dir)
+		}, result: Fail, reason: "m04-carried: ", more: true},
 		{name: "A re-INVITEd to 10.89.0.99:9999", change: func(t *testing.T, dir string) {
 			sdp := "v=0\r\no=- 1 2 IN IP4 10.89.0.99\r\ns=-\r\nc=IN IP4 10.89.0.99\r\nt=0 0\r\nm=audio 9999 RTP/AVP 0\r\n"
 			edit(t, dir, "call-a/ua-a/out/pjsua.log", func(s string) string {

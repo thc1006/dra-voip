@@ -102,19 +102,29 @@ func Judge(dir string) (Result, []string) {
 	if r.Variant == WorkerB {
 		kept, served = append(kept, target.Name), append(served, Served{r.HolderJournal, target})
 	}
+	placed, timed := r.Placed(), r.Timed(av)
+	pre := errors.Join(placed, timed)
+	// given returns a check's err, or nil when pre, which alone can explain it, failed.
+	given := func(pre, err error) error {
+		if pre != nil {
+			return nil
+		}
+		return err
+	}
 	checks := []Check{
-		{"m04-witness", Witness(watch, target.KamailioSetID, block2.KamailioSetID, r.Holder.Spec.ClaimUID, r.Holder.Spec.Epoch, r.Variant != WorkerB)},
-		{"m04-not-held", NotHeld(holderLog, r.Add, av, target.Name, block2.Name, target.KamailioSetID, bqs.Items)},
-		{"m04-available", errors.Join(available, Gained(before.Items, now.Items, block2.Name, kept...))},
-		{"m04-new-call", NewCall(calls, relay3, j3, block2, served...)},
-		{"m04-kept", cmp.Or(errors.Join(Kept(samples, r.Add, av, block1.Name, r.Relay.Spec.ClaimUID), Unmoved(callerA, calleeA, r.Add)), callA)},
-		{"m04-media", cmp.Or(Media(filepath.Join(dir, "call-a"), counts, r.Add, av), callA)},
+		{"m04-witness", given(placed, Witness(watch, target.KamailioSetID, block2.KamailioSetID, r.Holder.Spec.ClaimUID, r.Holder.Spec.Epoch, r.Variant != WorkerB && timed == nil))},
+		{"m04-not-held", given(placed, NotHeld(holderLog, r.Add, av, target.Name, block2.Name, target.KamailioSetID, bqs.Items))},
+		{"m04-available", given(placed, errors.Join(available, Gained(before.Items, now.Items, block2.Name, kept...)))},
+		{"m04-new-call", given(placed, NewCall(calls, relay3, j3, block2, served...))},
+		{"m04-carried", r.Carried()},
+		{"m04-kept", given(placed, cmp.Or(errors.Join(Kept(samples, r.Add, av, block1.Name, r.Relay.Spec.ClaimUID), given(pre, Unmoved(callerA, calleeA, r.Add))), callA))},
+		{"m04-media", given(pre, cmp.Or(Media(filepath.Join(dir, "call-a"), counts, r.Add, av), callA))},
 	}
 	if r.Variant == WorkerB {
-		checks = append(checks, Check{"m04-other-record", errors.Join(Untouched(watch, recordOf(r.Inventory, block1.Name), block2.KamailioSetID),
-			Quarantined(bqs.Items, block1.Name))})
+		checks = append(checks, Check{"m04-other-record", given(placed, errors.Join(Untouched(watch, recordOf(r.Inventory, block1.Name), block2.KamailioSetID),
+			Quarantined(bqs.Items, block1.Name)))})
 	}
-	return Verdict(r.Precondition(av), checks)
+	return Verdict(pre, checks)
 }
 
 // nextOf returns the block after block1 in its record of eos when it is

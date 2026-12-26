@@ -36,7 +36,9 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
 // CallA is call A, which runs through the addition of block 2.
@@ -114,12 +116,14 @@ func (r Run) Available(block string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// Precondition returns why the run is void, or nil: relay-1 must hold
-// block 1, alone in its record, and carry call A, heard both ways, set up
-// before the addition and lasting until Tail after av. In WorkerB, relay-2
-// must also hold its block alone in its record and be Registrable.
-func (r Run) Precondition(av time.Time) error {
-	err := r.precondition(av)
+// Precondition returns why the precondition does not hold, or nil: Placed
+// and Timed.
+func (r Run) Precondition(av time.Time) error { return errors.Join(r.Placed(), r.Timed(av)) }
+
+// Placed returns an error unless relay-1 holds block 1, alone in its
+// record, and in WorkerB relay-2 its block the same way.
+func (r Run) Placed() error {
+	err := holds(r.Inventory, r.Relay, r.Claim, "relay-1", "block 1")
 	if r.Variant != WorkerB {
 		return err
 	}
@@ -149,22 +153,15 @@ func holds(inventory []v1alpha1.EndpointOwnership, relay v1alpha1.RelayEpoch, cl
 	return errors.Join(errs...)
 }
 
-func (r Run) precondition(av time.Time) error {
-	block, err := g2.BlockOf(r.Inventory, r.Relay)
+// Timed returns an error unless call A's logs and recordings can be read
+// and it went through relay-1, was heard both ways for its whole time, was
+// set up before the addition and lasted until Tail after av.
+func (r Run) Timed(av time.Time) error {
+	caller, sides, err := r.callA()
 	if err != nil {
 		return err
 	}
-	errs := []error{holds(r.Inventory, r.Relay, r.Claim, "relay-1", "block 1")}
-	caller, cerr := os.ReadFile(filepath.Join(r.Dir, "call-a", CallA.Caller, "out", "pjsua.log"))
-	callee, eerr := os.ReadFile(filepath.Join(r.Dir, "call-a", CallA.Callee, "out", "pjsua.log"))
-	if err := errors.Join(cerr, eerr); err != nil {
-		return errors.Join(append(errs, err)...)
-	}
-	sides, serr := g2.ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
-	if serr == nil {
-		errs = append(errs, g2.InBlock(CallA.Caller, sides.Caller, block), g2.InBlock(CallA.Callee, sides.Callee, block),
-			g2.OfferedUnsealed(r.Journal, sides.CallID))
-	}
+	errs := []error{g2.OfferedUnsealed(r.Journal, sides.CallID), g2.Heard(filepath.Join(r.Dir, "call-a"), topology.G0a(), CallA)}
 	ack, aerr := g2.SentAt(caller, r.Add, "ACK")
 	if aerr == nil && !ack.Before(r.Add) {
 		errs = append(errs, fmt.Errorf("call A was set up at %s, not before add-block at %s", clock(ack), clock(r.Add)))
@@ -177,7 +174,45 @@ func (r Run) precondition(av time.Time) error {
 	case bye.Before(av.Add(Tail)):
 		errs = append(errs, fmt.Errorf("call A ended at %s, before %s, %v after block 2 became Available", clock(bye), clock(av.Add(Tail)), Tail))
 	}
-	return errors.Join(append(errs, serr, aerr, berr, g2.Heard(filepath.Join(r.Dir, "call-a"), topology.G0a(), CallA))...)
+	return errors.Join(append(errs, aerr, berr)...)
+}
+
+// Carried returns an error unless call A, which relay-1's journal has, had
+// its audio in block 1 and both sides heard each other for as long as they
+// recorded. It leaves to Timed a file that cannot be read, a recording under
+// a second or with too much of the own tone beside the peer's, and a call
+// that ended early or went elsewhere.
+func (r Run) Carried() error {
+	_, sides, err := r.callA()
+	block, berr := g2.BlockOf(r.Inventory, r.Relay)
+	if err != nil || berr != nil || g2.OfferedUnsealed(r.Journal, sides.CallID) != nil {
+		return nil
+	}
+	inBlock := errors.Join(g2.InBlock(CallA.Caller, sides.Caller, block), g2.InBlock(CallA.Callee, sides.Callee, block))
+	errs := []error{inBlock}
+	for _, p := range [][2]string{{CallA.Caller, CallA.Callee}, {CallA.Callee, CallA.Caller}} {
+		peer, err := topology.G0a().UA(p[1])
+		info, s, rerr := wav.Read(filepath.Join(r.Dir, "call-a", p[0], "out", filepath.Base(g0a.RecFile)))
+		// A recording under a second says nothing of what p[0] heard.
+		if err := errors.Join(err, rerr, wav.CheckPJMedia(info)); err != nil || len(s) < int(info.SampleRate) {
+			return inBlock
+		}
+		if err := g0a.CheckToneFloor(s, tone.Frequencies[peer.Tone], g0a.ToneAmplitude); err != nil {
+			errs = append(errs, fmt.Errorf("%s does not hear %s: %w", p[0], p[1], err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// callA returns the caller's log of call A and what both logs say of it.
+func (r Run) callA() ([]byte, g2.Sides, error) {
+	caller, cerr := os.ReadFile(filepath.Join(r.Dir, "call-a", CallA.Caller, "out", "pjsua.log"))
+	callee, eerr := os.ReadFile(filepath.Join(r.Dir, "call-a", CallA.Callee, "out", "pjsua.log"))
+	if err := errors.Join(cerr, eerr); err != nil {
+		return nil, g2.Sides{}, err
+	}
+	sides, err := g2.ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
+	return caller, sides, err
 }
 
 func clock(t time.Time) string { return t.UTC().Format("15:04:05.000") }

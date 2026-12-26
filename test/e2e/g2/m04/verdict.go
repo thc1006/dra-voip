@@ -118,14 +118,11 @@ type Check struct {
 	Err  error
 }
 
-// Verdict returns the result of a run and why: INVALID when pre, the
-// precondition, failed, FAIL when a check failed, INVALID when a check
-// was void and none failed, else PASS. A failure wins over a void.
+// Verdict returns the result of a run and why: FAIL when a check failed,
+// else INVALID when pre, the precondition, failed or a check was void,
+// else PASS. Judge leaves out a check whose failure pre could explain.
 func Verdict(pre error, checks []Check) (Result, []string) {
-	if pre != nil {
-		return Invalid, []string{"m04-precondition: " + pre.Error()}
-	}
-	var fails, voids []string
+	var fails, voids, why []string
 	for _, c := range checks {
 		switch {
 		case errors.Is(c.Err, ErrVoid):
@@ -134,9 +131,14 @@ func Verdict(pre error, checks []Check) (Result, []string) {
 			fails = append(fails, c.Name+": "+c.Err.Error())
 		}
 	}
+	if pre != nil {
+		why = []string{"m04-precondition: " + pre.Error()}
+	}
 	switch {
 	case len(fails) > 0:
-		return Fail, fails
+		return Fail, append(fails, why...)
+	case pre != nil:
+		return Invalid, why
 	case len(voids) > 0:
 		return Invalid, voids
 	}

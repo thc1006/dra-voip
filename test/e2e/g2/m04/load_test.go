@@ -206,9 +206,7 @@ func TestJudgeLoad(t *testing.T) {
 		{name: "the main variant is void", change: func(t *testing.T, dir string) {
 			edit(t, dir, "samples.jsonl", func(s string) string { return s[:strings.Index(s, `{"at":179779496`)] })
 		}, result: Invalid, reason: "m04: m04-kept: the samples do not cover 19:29:17.604 to 19:29:31.340: void", whole: true},
-		{name: "A ends before the addition", change: func(t *testing.T, dir string) {
-			edit(t, dir, "add-time.txt", func(string) string { return "1797795200000000000\n" })
-		}, result: Invalid, reason: "m04-precondition: "},
+		{name: "A's caller log cut before its BYE", change: cutBYE, result: Invalid, reason: "m04-precondition: "},
 		{name: "no prefix", change: func(t *testing.T, dir string) {
 			if err := os.Remove(filepath.Join(dir, "load", "prefix.txt")); err != nil {
 				t.Fatal(err)
