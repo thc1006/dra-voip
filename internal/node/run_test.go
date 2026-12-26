@@ -1028,6 +1028,61 @@ func TestRunRefusalNoteNotWritten(t *testing.T) {
 	}
 }
 
+// A node does not register while its own record is not served, even with
+// no devices: a held claim's files may not be rebuilt yet (design L227).
+func TestRunRegistersAfterOwnRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// fail makes each round fail until undo is called.
+		fail func(tn *testNode, runDir string) (undo func() error)
+	}{
+		{"own record not written", func(tn *testNode, _ string) func() error {
+			tn.api.others, tn.api.statusErrs = nil, 1<<30
+			return func() error {
+				tn.api.mu.Lock()
+				defer tn.api.mu.Unlock()
+				tn.api.statusErrs = 0
+				return nil
+			}
+		}},
+		{"other record not refused", func(_ *testNode, runDir string) func() error {
+			note := filepath.Join(runDir, testRecord+".refused")
+			if err := os.Mkdir(note, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return func() error { return os.Remove(note) }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var undo func() error
+			s := startBesideOwn(t, func(tn *testNode, runDir string) {
+				tn.api.lists = 0
+				undo = tc.fail(tn, runDir)
+			})
+			// The third List comes after the second failed round, which
+			// would have registered.
+			for deadline := time.Now().Add(publishWait); ; time.Sleep(5 * time.Millisecond) {
+				s.tn.api.mu.Lock()
+				lists := s.tn.api.lists
+				s.tn.api.mu.Unlock()
+				if lists >= 3 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("%d lists after %s, want 3", lists, publishWait)
+				}
+			}
+			if _, err := os.Lstat(filepath.Join(s.r.pluginDir, "dra.sock")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("dra.sock before the node's own record is served: %v, want none", err)
+			}
+			if err := undo(); err != nil {
+				t.Fatal(err)
+			}
+			s.r.devices(t, 1)
+		})
+	}
+}
+
 // besideOwn is a node restarted with a record of its own, on 10.77.0.12,
 // and testRecord, which it served before and which another machine's
 // node now owns, with a relay on it.
