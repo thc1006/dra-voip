@@ -30,7 +30,8 @@ import (
 // Action is "invite" of the Request-URI To, with Call-ID CallID if set,
 // "reinvite" with the audio direction Dir, "bye", "refuse", which
 // answers the next re-INVITE with Code after Delay, "answer", which sends
-// the 200 to the first INVITE, held after its 180 until then, "reject",
+// the 200 to the first INVITE, held after its 180 until then or for
+// Delay, "reject",
 // which answers the first INVITE with Code, Delay after its 180, "ring",
 // which answers it with a 180 only and is met by its CANCEL, or "silent",
 // which answers nothing and ends after Delay. An
@@ -116,7 +117,7 @@ func check(steps []Step) error {
 		return fmt.Errorf("refusal %d", s.Code)
 	case s.Code != 0 && s.Action != "refuse" && s.Action != "reject" && (s.Action != "invite" && s.Action != "reinvite" || s.Code < 300 || s.Code > 699):
 		return fmt.Errorf("code %d of action %q", s.Code, s.Action)
-	case s.Delay < 0 || s.Delay > 0 && !slices.Contains([]string{"refuse", "reject", "silent"}, s.Action) || s.Delay == 0 && s.Action == "silent":
+	case s.Delay < 0 || s.Delay > 0 && !slices.Contains([]string{"refuse", "reject", "silent", "answer"}, s.Action) || s.Delay == 0 && s.Action == "silent" || s.Delay > 0 && s.Action == "answer" && s.File != "":
 		return fmt.Errorf("delay %v of action %q", s.Delay, s.Action)
 	case (s.Payload != 0 || s.Video != 0) && s.Action != "reinvite":
 		return fmt.Errorf("payload type %d or video port %d of action %q", s.Payload, s.Video, s.Action)
