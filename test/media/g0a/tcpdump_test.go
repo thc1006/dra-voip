@@ -221,6 +221,31 @@ func TestCaptureStop(t *testing.T) {
 	gone(t, c.PID())
 }
 
+// TestCaptureStopChild: as under podman unshare, the pid printed is not the
+// command's, and Stop must signal the printed one.
+func TestCaptureStopChild(t *testing.T) {
+	td := fakeTcpdump(`sh -c "$2"; exit $?`, `trap 'echo "0 packets dropped by kernel" >&2; exit 0' INT
+		echo "pid $$" >&2;`+listening+`while :; do sleep 0.01; done`)
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		select {
+		case <-c.Done():
+		default:
+			_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
+		}
+	})
+	if c.PID() == c.cmd.Process.Pid {
+		t.Fatalf("the fake printed its command's pid %d, want its child's", c.PID())
+	}
+	if _, err := c.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	gone(t, c.PID())
+}
+
 func TestStartFilesNames(t *testing.T) {
 	td := fakeTcpdump(`trap 'echo "0 packets dropped by kernel" >&2; exit 0' INT
 		echo "pid $$" >&2; printf "$1";` + listening + `while :; do sleep 0.01; done`)
