@@ -86,6 +86,8 @@ type call struct {
 	// Lacks says why the relay or the legs are not known. Lost says why
 	// the capture may have lost a packet of the call. Both are "" if not.
 	Lacks, Lost string
+	// Holds are the CSeqs of ua-a's INVITEs by which the case plans a hold.
+	Holds []uint32
 	// Refused says how ua-a's INVITE was refused, or is "".
 	Refused string
 }
@@ -321,7 +323,7 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 		}
 		ua, _ := r.Topology.UA(s.Name)
 		peer, _ := r.Topology.UA(h.Name)
-		way := Way{Sender: s.Name, SIP: netip.AddrPortFrom(ua.IP, r.Topology.SIPPort), Peer: h.Name, PeerSIP: netip.AddrPortFrom(peer.IP, r.Topology.SIPPort), Call: c.ID, Up: d.up, Down: d.down, Bridge: r.Bridge, Lost: lost, Bound: bound}
+		way := Way{Sender: s.Name, SIP: netip.AddrPortFrom(ua.IP, r.Topology.SIPPort), Peer: h.Name, PeerSIP: netip.AddrPortFrom(peer.IP, r.Topology.SIPPort), Call: c.ID, Holds: c.Holds, Up: d.up, Down: d.down, Bridge: r.Bridge, Lost: lost, Bound: bound}
 		gapFails, gapVoids := way.Gaps(h.In, from, end, to)
 		for _, why := range gapFails {
 			fails = append(fails, key+": "+why)
