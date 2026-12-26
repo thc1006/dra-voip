@@ -87,6 +87,8 @@ type call struct {
 	// the capture may have lost a packet of the call. Both are "" if not.
 	Lacks, Lost string
 	// Holds are the CSeqs of ua-a's INVITEs by which the case plans a hold.
+	// In a hold, an INVITE that would end it but that the proxy refuses
+	// counts as a lost resume.
 	Holds []uint32
 	// Refused says how ua-a's INVITE was refused, or is "".
 	Refused string
