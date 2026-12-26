@@ -207,7 +207,7 @@ func (f *labFake) exec(ctx context.Context, argv []string, _ []byte) ([]byte, []
 		case w[0] == "ps" && vm == f.noPs:
 			return nil, nil, &lab.ExitError{Code: 255}
 		case vm == f.left && strings.HasPrefix(args, "ps -a --filter label=io.dravoip.tool=g0run "):
-			return []byte("dravoip-g0b-ua-a\n"), nil, nil
+			return []byte("dravoip-g0b-left\n"), nil, nil
 		}
 		return nil, nil, nil
 	}
@@ -230,8 +230,11 @@ func (f *labFake) exec(ctx context.Context, argv []string, _ []byte) ([]byte, []
 	case w[0] == "run" && ua == f.taken:
 		return nil, nil, &lab.ExitError{Code: 125, Stderr: "the container name is already in use"}
 	case strings.HasPrefix(args, "container inspect") && strings.Contains(args, `"io.dravoip.run"`):
-		if ua == f.taken {
+		switch ua {
+		case f.taken:
 			return []byte("r0\n"), nil, nil
+		case "left":
+			return []byte("r2\n"), nil, nil
 		}
 		_, label, _ := strings.Cut(f.runs[ua], "io.dravoip.run=")
 		id, _, _ := strings.Cut(label, " ")
@@ -256,10 +259,11 @@ func TestLabRun(t *testing.T) {
 	waits := []string{"ua-2 wait ua-d", "ua-1 wait ua-a", "ua-1 wait ua-c", "ua-2 wait ua-b"}
 	end := []string{"pull", "ua-2 rm ua-b", "ua-1 rm ua-c", "ua-1 rm ua-a", "ua-2 rm ua-d"}
 	for _, tc := range []struct {
-		name string
-		f    labFake
-		want []string
-		err  string
+		name   string
+		f      labFake
+		beside []string
+		want   []string
+		err    string
 	}{
 		{name: "ok", want: slices.Concat(start, waits, end)},
 		{name: "caller fails", f: labFake{exit1: "ua-a"}, want: slices.Concat(start, waits, end), err: "dravoip-g0b-ua-a exited with 1"},
@@ -273,6 +277,9 @@ func TestLabRun(t *testing.T) {
 		{name: "read fails", f: labFake{lost: "ua-b"}, want: slices.Concat(start[:7], []string{"ua-1 stop ua-c", "ua-2 stop ua-b"}, end[:3]),
 			err: "waiting for ua-b's sip.log"},
 		{name: "leftover", f: labFake{left: "ua-1"}, want: start[:4], err: "cannot start on ua-1"},
+		{name: "beside a run", f: labFake{left: "ua-1"}, beside: []string{"r2", "r3"}, want: slices.Concat(start, waits, end)},
+		{name: "beside a run, another left", f: labFake{left: "ua-1"}, beside: []string{"r3"}, want: start[:4], err: `it has the containers ["dravoip-g0b-left"]`},
+		{name: "beside a run not read", f: labFake{left: "ua-1", down: "left"}, beside: []string{"r2"}, want: start[:4], err: "cannot start on ua-1"},
 		{name: "ps fails", f: labFake{noPs: "ua-1"}, want: start[:3], err: "cannot start on ua-1"},
 		{name: "name taken", f: labFake{taken: "ua-c"}, want: slices.Concat(start[:6], []string{"ua-2 stop ua-b"}, end[:2]), err: `ua-c is of run "r0", not r1`},
 		{name: "VM lost at a start", f: labFake{down: "ua-c"}, want: slices.Concat(start[:6], []string{"ua-2 stop ua-b"}, end[:2]), err: "container inspect"},
@@ -302,7 +309,7 @@ func TestLabRun(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			f.cancel = cancel
-			err := labRun(ctx, f.exec, s, lab.G0b(), topology.G0b(), dir, "r1", labCalls, []string{"ua-a", "ua-d"}, 100*time.Millisecond)
+			err := labRun(ctx, f.exec, s, lab.G0b(), topology.G0b(), dir, "r1", labCalls, []string{"ua-a", "ua-d"}, tc.beside, 100*time.Millisecond)
 			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("labRun() = %v, want %q", err, tc.err)
 			}
@@ -379,7 +386,7 @@ func TestLabCall(t *testing.T) {
 		}
 		return f.exec(ctx, argv, in)
 	}
-	if err := labCall(t.Context(), e, s, out, bin, map[string]string{"ua-a": script, "ua-b": ""}, time.Minute, io.Discard); err != nil {
+	if err := labCall(t.Context(), e, s, out, bin, labOptions{caller: "ua-a", callee: "ua-b", scripts: map[string]string{"ua-a": script}, runID: "r1", limit: time.Minute}, io.Discard); err != nil {
 		t.Fatalf("labCall() = %v", err)
 	}
 	want := []string{`ua-a [{"action":"invite","id":"call","to":"sip:ua-b@10.77.0.22"},{"action":"bye","file":"m13-bye","id":"bye"}]`, "ua-b "}
@@ -410,8 +417,57 @@ func TestLabCallUsedOut(t *testing.T) {
 	s, e := fakeSSH(t, &ran, "")
 	dir := t.TempDir()
 	newTriggers(t, dir, "m13-bye")
-	if err := labCall(t.Context(), e, s, dir, os.DevNull, nil, time.Minute, io.Discard); !errors.Is(err, fs.ErrExist) || len(ran) != 0 {
+	if err := labCall(t.Context(), e, s, dir, os.DevNull, labOptions{caller: "ua-a", callee: "ua-b", runID: "r1", limit: time.Minute}, io.Discard); !errors.Is(err, fs.ErrExist) || len(ran) != 0 {
 		t.Errorf("labCall() = %v and ran %q, want an error that triggers exists and nothing run", err, ran)
+	}
+}
+
+// TestLabCallBeside places a call of the other two UAs on another RTP port
+// beside run r2.
+func TestLabCallBeside(t *testing.T) {
+	s, _ := fakeSSH(t, new([]string), "")
+	push, pull := pushUAs, pullOutputs
+	t.Cleanup(func() { pushUAs, pullOutputs = push, pull })
+	pushUAs = func(context.Context, lab.Exec, lab.SSH, lab.Lab, string, string, ...g0a.Call) (map[string]lab.Manifest, error) {
+		return nil, nil
+	}
+	pullOutputs = pushUAs
+	dir := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "sipua")
+	if err := os.WriteFile(bin, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := &labFake{runs: map[string]string{}, left: "ua-1"}
+	e := func(ctx context.Context, argv []string, in []byte) ([]byte, []byte, error) {
+		switch c := argv[len(argv)-1]; {
+		case strings.HasPrefix(c, "'mkdir'"):
+			return nil, nil, nil
+		case strings.Contains(c, "/out/steps.jsonl"):
+			return nil, nil, &lab.ExitError{Code: 3}
+		}
+		return f.exec(ctx, argv, in)
+	}
+	o := labOptions{caller: "ua-c", callee: "ua-d", rtp: 4100, runID: "r1", beside: []string{"r2"}, limit: time.Minute}
+	if err := labCall(t.Context(), e, s, dir, bin, o, io.Discard); err != nil {
+		t.Fatalf("labCall() = %v", err)
+	}
+	for ua, addr := range map[string]string{"ua-c": "10.77.0.23:5060", "ua-d": "10.77.0.24:5060"} {
+		if want := "-ua " + ua + " -addr " + addr + " -proxy 10.77.0.10:5060 -rtp 4100 "; !strings.Contains(f.runs[ua], want) || !strings.Contains(f.runs[ua], "/runs/r1/"+ua+"/out") {
+			t.Errorf("%s ran %q, want %q in run r1", ua, f.runs[ua], want)
+		}
+	}
+	if len(f.runs) != 2 {
+		t.Errorf("labCall() ran the UAs of %q, want ua-c and ua-d", f.runs)
+	}
+	var top topology.Topology
+	b, err := os.ReadFile(filepath.Join(dir, "topology.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &top)
+	}
+	c, cerr := top.UA("ua-c")
+	u, uerr := top.UA("ua-a")
+	if err := errors.Join(err, cerr, uerr); err != nil || c.RTPPort != 4100 || u.RTPPort != 4000 {
+		t.Errorf("topology.json: %v, ua-c on port %d and ua-a on %d; want 4100 and 4000", err, c.RTPPort, u.RTPPort)
 	}
 }
 
@@ -459,7 +515,7 @@ func testTriggerFails(t *testing.T, exit1 string) {
 		t.Fatal(err)
 	}
 	var stderr strings.Builder
-	err := labCall(t.Context(), e, s, dir, bin, nil, time.Minute, &stderr)
+	err := labCall(t.Context(), e, s, dir, bin, labOptions{caller: "ua-a", callee: "ua-b", runID: "r1", limit: time.Minute}, &stderr)
 	const lost = "trigger m13-bye on ua-1"
 	if exit1 == "" {
 		if err != nil || !strings.Contains(stderr.String(), lost) {

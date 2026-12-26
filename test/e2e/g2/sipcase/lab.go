@@ -51,14 +51,25 @@ func labMain(ctx context.Context, args []string, stderr io.Writer) int {
 	a := fs.String("a", "", "")
 	b := fs.String("b", "", "")
 	limit := fs.Duration("limit", 3*time.Minute, "")
-	if fs.Parse(args) != nil || fs.NArg() > 0 || *sshDir == "" || *sipua == "" || *out == "" || *limit <= 0 {
+	caller := fs.String("a-ua", "ua-a", "")
+	callee := fs.String("b-ua", "ua-b", "")
+	rtp := fs.Uint("rtp", 0, "")
+	runID := fs.String("run", g0a.NewRunID(), "")
+	var beside []string
+	fs.Func("beside", "", func(id string) error {
+		beside = append(beside, id)
+		return nil
+	})
+	if fs.Parse(args) != nil || fs.NArg() > 0 || *sshDir == "" || *sipua == "" || *out == "" || *limit <= 0 ||
+		*caller == *callee || *rtp > 65534 {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	dir, err := filepath.Abs(*out)
 	if err == nil {
 		s := lab.SSH{User: "dravoip", Key: filepath.Join(*sshDir, "id_ed25519"), KnownHosts: filepath.Join(*sshDir, "known_hosts")}
-		err = labCall(ctx, lab.LocalExec(), s, dir, *sipua, map[string]string{"ua-a": *a, "ua-b": *b}, *limit, stderr)
+		err = labCall(ctx, lab.LocalExec(), s, dir, *sipua, labOptions{caller: *caller, callee: *callee,
+			scripts: map[string]string{*caller: *a, *callee: *b}, rtp: uint16(*rtp), runID: *runID, beside: beside, limit: *limit}, stderr)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "sipcase: %v\n", err)
@@ -67,24 +78,41 @@ func labMain(ctx context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
-// labCall places ua-a's call to ua-b on the lab with the scripts, empty
-// for none, and leaves in dir what kind leaves there, the UAs' play
-// files, the run ID, the topology and the mirror's files. When the call
-// passes, it writes the mirror's error, if any, to stderr.
-func labCall(ctx context.Context, e lab.Exec, s lab.SSH, dir, sipua string, scripts map[string]string, limit time.Duration, stderr io.Writer) error {
-	l, t, runID := lab.G0b(), topology.G0b(), g0a.NewRunID()
+// labOptions are the call that lab's flags ask for: each UA's script,
+// empty for none, the RTP port of both UAs, 0 for their own, and the runs
+// whose containers may be on their VMs.
+type labOptions struct {
+	caller, callee string
+	scripts        map[string]string
+	rtp            uint16
+	runID          string
+	beside         []string
+	limit          time.Duration
+}
+
+// labCall places the call of o on the lab, and leaves in dir what kind
+// leaves there, the UAs' play files, the run ID, the topology and
+// the mirror's files. When the call passes, it writes the mirror's
+// error, if any, to stderr.
+func labCall(ctx context.Context, e lab.Exec, s lab.SSH, dir, sipua string, o labOptions, stderr io.Writer) error {
+	l, t, runID := lab.G0b(), topology.G0b(), o.runID
+	for i, ua := range t.UAs {
+		if o.rtp != 0 && (ua.Name == o.caller || ua.Name == o.callee) {
+			t.UAs[i].RTPPort = o.rtp
+		}
+	}
 	// Kamailio picks the relay, so the topology has none, as on kind.
 	t.Relays, t.Sets = nil, nil
 	bin, err := os.ReadFile(sipua)
 	if err != nil {
 		return err
 	}
-	to, err := t.UA("ua-b")
+	to, err := t.UA(o.callee)
 	if err != nil {
 		return err
 	}
 	steps := map[string][]byte{}
-	for ua, p := range scripts {
+	for ua, p := range o.scripts {
 		if p == "" {
 			continue
 		}
@@ -111,16 +139,16 @@ func labCall(ctx context.Context, e lab.Exec, s lab.SSH, dir, sipua string, scri
 	}
 	// The scripts end the call. The duration is the least that g0a allows,
 	// for a play file that sipua does not read.
-	calls := []g0a.Call{{Caller: "ua-a", Callee: "ua-b", Duration: 5 * time.Second}}
+	calls := []g0a.Call{{Caller: o.caller, Callee: o.callee, Duration: 5 * time.Second}}
 	if err := labPush(ctx, e, s, l, t, dir, runID, calls, bin, steps); err != nil {
 		return err
 	}
-	m := &labMirror{e: e, s: s, l: l, uas: []string{"ua-a", "ua-b"}, dir: dir, runID: runID}
+	m := &labMirror{e: e, s: s, l: l, uas: []string{o.caller, o.callee}, dir: dir, runID: runID}
 	mctx, cancel := context.WithCancel(ctx)
 	var merr error
 	var wg sync.WaitGroup
 	wg.Go(func() { merr = m.run(mctx) })
-	err = labRun(ctx, e, s, l, t, dir, runID, calls, slices.Collect(maps.Keys(steps)), limit)
+	err = labRun(ctx, e, s, l, t, dir, runID, calls, slices.Collect(maps.Keys(steps)), o.beside, o.limit)
 	cancel()
 	wg.Wait()
 	if err != nil {
@@ -210,10 +238,10 @@ func labSpec(t topology.Topology, ua topology.UA, runID string, script bool) con
 // SIP socket. The UAs in scripted get their script. It stops a UA that
 // has not exited within limit of the wait for it, pulls every UA's
 // outputs into dir, also after a UA failed, and removes the containers.
-// It starts nothing on a VM that has a container of a G0b run or of
-// another lab run, running or not; the caller holds the lab lock, so no
+// It starts nothing on a VM that has a container of a G0b run or of a lab
+// run not in beside, running or not; the caller holds the lab lock, so no
 // other lab run starts one meanwhile.
-func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.Topology, dir, runID string, calls []g0a.Call, scripted []string, limit time.Duration) (err error) {
+func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.Topology, dir, runID string, calls []g0a.Call, scripted, beside []string, limit time.Duration) (err error) {
 	var callees, callers []string
 	for _, c := range calls {
 		callees, callers = append(callees, c.Callee), append(callers, c.Caller)
@@ -223,7 +251,18 @@ func labRun(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, t topology.To
 		return err
 	}
 	for _, vm := range vms {
-		left, _, err := g0b.RemoteRuntime(e, s, vm.Mgmt).Owned(ctx, "io.dravoip.tool=g0run")
+		rt := g0b.RemoteRuntime(e, s, vm.Mgmt)
+		found, _, err := rt.Owned(ctx, "io.dravoip.tool=g0run")
+		var left []string
+		for _, name := range found {
+			run := ""
+			if err == nil && len(beside) > 0 {
+				run, err = rt.Label(ctx, name, "io.dravoip.run")
+			}
+			if run == "" || !slices.Contains(beside, run) {
+				left = append(left, name)
+			}
+		}
 		if err == nil && len(left) > 0 {
 			err = fmt.Errorf("it has the containers %q", left)
 		}
