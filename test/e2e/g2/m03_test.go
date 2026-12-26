@@ -88,8 +88,17 @@ func TestM03Rows(t *testing.T) {
 		{"another node", func(s *Shared) { s.Relays[1].Pod.Spec.NodeName = "worker-b" }, SharedPlacement, "void"},
 		{"no node", func(s *Shared) { s.Relays[0].Pod.Spec.NodeName, s.Relays[1].Pod.Spec.NodeName = "", "" }, SharedPlacement, "void"},
 		{"not Ready", func(s *Shared) { s.Relays[0].Pod.Status.Conditions = nil }, SharedPlacement, "void"},
-		{"one block", func(s *Shared) { s.Relays[1].Block = s.Relays[0].Block }, SharedPlacement, "void"},
-		{"one device", func(s *Shared) { s.Relays[1].Claim.Status.Allocation = s.Relays[0].Claim.Status.Allocation }, SharedPlacement, "void"},
+		{"one block", func(s *Shared) { s.Relays[1].Block = s.Relays[0].Block }, SharedOwners, "fail"},
+		{"one device", func(s *Shared) { s.Relays[1].Claim.Status.Allocation = s.Relays[0].Claim.Status.Allocation }, SharedOwners, "fail"},
+		{"one block name on two nodes", func(s *Shared) {
+			s.Relays[1].Block, s.Relays[1].Pod.Spec.NodeName = s.Relays[0].Block, "worker-b"
+		}, SharedOwners, "holds"},
+		{"owners hold", func(*Shared) {}, SharedOwners, "holds"},
+		{"no block and no device of either relay", func(s *Shared) {
+			for i := range s.Relays {
+				s.Relays[i].Block, s.Relays[i].Claim.Status.Allocation = v1alpha1.BlockEntry{}, nil
+			}
+		}, SharedOwners, "holds"},
 		{"no block", func(s *Shared) { s.Relays[1].Block = v1alpha1.BlockEntry{} }, SharedPlacement, "void"},
 		{"no device", func(s *Shared) { s.Relays[0].Claim.Status.Allocation = nil }, SharedPlacement, "void"},
 		{"scans hold", func(*Shared) {}, SharedScans, "holds"},
@@ -366,7 +375,7 @@ func TestM03(t *testing.T) {
 				t.Errorf("%s: %s is %s, want %s: %v", tc.name, o.Kind, o.Result, want, o.Reasons)
 			}
 		}
-		if want := []string{"m03-precondition", "m03-scan", "m03-config", "m03-disjoint", "m03-listeners", "m03-relay-listeners"}; !slices.Equal(kinds, want) {
+		if want := []string{"m03-precondition", "m03-scan", "m03-config", "m03-owners", "m03-disjoint", "m03-listeners", "m03-relay-listeners"}; !slices.Equal(kinds, want) {
 			t.Errorf("%s: kinds %q, want %q", tc.name, kinds, want)
 		}
 	}
@@ -469,6 +478,18 @@ func TestM03CutJournal(t *testing.T) {
 		if obs, err := M03(dir); err != nil || len(obs) < 2 || obs[1].Kind != "m03-scan" || obs[1].Result != "void" {
 			t.Errorf("%s: M03() = %v, %v; want m03-scan void", name, obs, err)
 		}
+	}
+}
+
+// Relays that share a device fail the run even when one is not Ready.
+func TestM03SharedDevice(t *testing.T) {
+	s := sharedRun()
+	s.Relays[1].Claim.Status.Allocation, s.Relays[1].Pod.Status.Conditions = s.Relays[0].Claim.Status.Allocation, nil
+	obs, err := M03(sharedDir(t, s, "", "ok"))
+	r := g1.VariantRun{Observations: obs}
+	r.Judge()
+	if err != nil || r.Verdict.Value != "FAIL" {
+		t.Errorf("%+v, %v; want FAIL", r.Verdict, err)
 	}
 }
 
