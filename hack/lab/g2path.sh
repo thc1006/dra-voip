@@ -89,6 +89,7 @@ freed() {
 # journal IP UID FILE copies the gate journal of Claim UID UID from the VM
 # at IP to OUT/FILE, its zero blocks as holes; a failed read leaves no FILE.
 journal() {
+  rm -f "$out/$3"
   on "$1" "sudo cat /var/lib/dra-voip/journal/$2/ng.journal" |
     dd of="$out/$3.part" bs=64K iflag=fullblock conv=sparse status=none || { rm -f "$out/$3.part"; return 1; }
   mv "$out/$3.part" "$out/$3"

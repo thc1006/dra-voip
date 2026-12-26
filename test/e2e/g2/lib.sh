@@ -88,6 +88,7 @@ freed() {
 # journal NODE UID FILE copies the gate journal of Claim UID UID on NODE to
 # OUT_DIR/FILE, its zero blocks as holes; a failed read leaves no FILE.
 journal() {
+  rm -f "$out/$3"
   "$runtime" exec "$1" cat "/var/lib/dra-voip/journal/$2/ng.journal" |
     dd of="$out/$3.part" bs=64K iflag=fullblock conv=sparse status=none || { rm -f "$out/$3.part"; return 1; }
   mv "$out/$3.part" "$out/$3"

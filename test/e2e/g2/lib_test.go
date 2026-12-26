@@ -232,17 +232,21 @@ func TestG2UpExtraUAs(t *testing.T) {
 	}
 }
 
-// journal keeps a journal's zero blocks as holes, and nothing of a read
-// that fails.
+// journal keeps a journal's zero blocks as holes, gives it its name once
+// it is whole, and keeps nothing of a read that fails, nor the file of an
+// earlier run.
 func TestJournal(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := t.TempDir()
+	if err := os.WriteFile(filepath.Join(out, "ng-relay-2.journal"), []byte("earlier"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	script := `set -o pipefail
 source "$1/test/e2e/g2/lib.sh" "$2"
-fake_exec() { echo "$2"; head -c 1M /dev/zero; [[ $2 != bad ]]; }
+fake_exec() { echo "$2"; head -c 1M /dev/zero; [[ $2 != bad && ! -e $out/ng.journal ]]; }
 runtime=fake_exec
 journal good u1 ng.journal
 if journal bad u2 ng-relay-2.journal; then echo "the failed read succeeded"; fi`
