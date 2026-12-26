@@ -356,6 +356,31 @@ func TestF02Window(t *testing.T) {
 			freedAt(c, 14*time.Minute, 15*time.Minute)
 			c.Claims = append(c.Claims, got(17*time.Minute, holding("cp")))
 		}, want: "fail"},
+		{name: "relay-a's end and Cleaning before the cut", change: func(c *Cut) {
+			freedAt(c, 9*time.Minute+53*time.Second, 9*time.Minute+55*time.Second)
+			c.Beats = beating(9*time.Minute + 50*time.Second)
+			c.Claims = append(c.Claims, got(15*time.Minute, holding("cp")))
+		}, want: "void"},
+		{name: "relay-a's end and Cleaning before the cut, the next heartbeat without the PIDs", change: func(c *Cut) {
+			freedAt(c, 9*time.Minute+53*time.Second, 9*time.Minute+55*time.Second)
+			c.Beats = beating(9*time.Minute + 50*time.Second)
+			c.Beats[slices.IndexFunc(c.Beats, func(b Beat) bool { return len(b.Relays) == 0 })].Failed = true
+			c.Claims = append(c.Claims, got(15*time.Minute, holding("cp")))
+		}, want: "void"},
+		{name: "relay-a's end and Cleaning before the cut, no heartbeat after it", change: func(c *Cut) {
+			freedAt(c, 9*time.Minute+53*time.Second, 9*time.Minute+55*time.Second)
+			c.Beats = beating(9*time.Minute + 50*time.Second)
+			c.Beats = c.Beats[:slices.IndexFunc(c.Beats, func(b Beat) bool { return len(b.Relays) == 0 })]
+			c.Claims = append(c.Claims, got(15*time.Minute, holding("cp")))
+		}, want: "void"},
+		{name: "relay-a's end before the cut, Cleaning after it", change: func(c *Cut) {
+			c.Beats = beating(9*time.Minute + 50*time.Second)
+			c.Claims = append(c.Claims, got(15*time.Minute, holding("cp")))
+		}, want: "fail"},
+		{name: "Cleaning before the cut, while relay-a ran", change: func(c *Cut) {
+			freedAt(c, 9*time.Minute+53*time.Second, 9*time.Minute+55*time.Second)
+			c.Claims = append(c.Claims, got(15*time.Minute, holding("cp")))
+		}, want: "fail"},
 		{name: "Quarantined does not end the window", change: func(c *Cut) {
 			c.Record[1].Realtime, c.Record, c.Beats = t0.Add(14*time.Minute).UnixNano(), c.Record[:3], beating(13*time.Minute)
 			c.Claims = append(c.Claims, got(19*time.Minute, holding("cp")))
