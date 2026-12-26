@@ -334,7 +334,8 @@ func TestBlockQuarantineLost(t *testing.T) {
 // stands in for a relay or its RTPengine.
 func sleeper(t *testing.T, extra ...*os.File) *exec.Cmd {
 	t.Helper()
-	cmd := exec.Command("sleep", "60")
+	// Longer than two waits of publishWait.
+	cmd := exec.Command("sleep", "180")
 	cmd.ExtraFiles = extra
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

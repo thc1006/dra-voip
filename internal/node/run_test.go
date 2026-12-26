@@ -467,7 +467,7 @@ func TestRunRetriesFailedStartAfterPeriod(t *testing.T) {
 	tn.api.lostCAS = 1
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
 	tn.api.mu.Unlock()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(publishWait); ; time.Sleep(20 * time.Millisecond) {
 		tn.api.mu.Lock()
 		watchers, lost := len(tn.api.watchers), tn.api.lostCAS
 		tn.api.mu.Unlock()
@@ -475,7 +475,7 @@ func TestRunRetriesFailedStartAfterPeriod(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%d watchers and %d lost CASes left after 10 s, want none", watchers, lost)
+			t.Fatalf("%d watchers and %d lost CASes left after %s, want none", watchers, lost, publishWait)
 		}
 	}
 	if err := r.stop(); err != nil && !errors.Is(err, context.Canceled) {
@@ -755,9 +755,11 @@ func TestRunIsolatesRecordOfAnotherNode(t *testing.T) {
 			if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 3 {
 				t.Errorf("%s: Run = %v, want row 3", tc.name, err)
 			}
-		case <-time.After(10 * time.Second):
+		case <-time.After(publishWait):
 			t.Errorf("%s: Run did not end", tc.name)
 			_ = r.stop()
+			// The relay may still run, so do not wait for it.
+			continue
 		}
 		err := relay.Wait()
 		if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
@@ -1001,7 +1003,7 @@ func TestRunOwnRecordGoneBesideRefused(t *testing.T) {
 		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 3 {
 			t.Errorf("Run = %v, want row 3", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(publishWait):
 		t.Error("Run did not end")
 		_ = s.r.stop()
 	}
@@ -1540,7 +1542,7 @@ func TestRunWritesHeartbeat(t *testing.T) {
 	tn.api.mu.Lock()
 	before := tn.api.eo.Status
 	tn.api.mu.Unlock()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(publishWait); ; time.Sleep(10 * time.Millisecond) {
 		tn.api.mu.Lock()
 		after := tn.api.eo.Status
 		tn.api.mu.Unlock()
@@ -1552,7 +1554,7 @@ func TestRunWritesHeartbeat(t *testing.T) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("no heartbeat within 10 s")
+			t.Fatalf("no heartbeat within %s", publishWait)
 		}
 	}
 }
