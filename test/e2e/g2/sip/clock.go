@@ -88,12 +88,12 @@ func (w window) has(at time.Time) bool {
 }
 
 // until returns w up to a second before end, or the zero window if none of
-// it is left.
+// it is left or w is not known.
 func (w window) until(end time.Time) window {
 	if end = end.Add(-time.Second); end.Before(w.to) {
 		w.to = end
 	}
-	if !w.from.Before(w.to) {
+	if w.from.IsZero() || !w.from.Before(w.to) {
 		return window{}
 	}
 	return w
@@ -123,11 +123,23 @@ func ownWindow(lines []SIPLine, length time.Duration, both window) window {
 	return w
 }
 
+// last returns when u last sent or got a packet.
+func (u UA) last() (at time.Time) {
+	for _, ps := range [][]Packet{u.Out, u.In} {
+		if n := len(ps); n > 0 && ps[n-1].At.After(at) {
+			at = ps[n-1].At
+		}
+	}
+	return at
+}
+
 // ownWindows returns the windows of c, a call of length, each by the
 // messages and the media of its own place. What a UA got shows when the
 // other had sent. A broken sip.log may lack the first 200. The capture tells
-// how long after the 200 a Stopped run ends. Without a 200 there, each
-// window ends a second before its media first ends in one direction.
+// how long after the 200 a Stopped run ends. Without a 200 there or the
+// time of the stop, each window ends a second before its media first ends in
+// one direction. If the clocks have a bound, all end a second before the last
+// packet of the UA whose packets end first.
 func (r Run) ownWindows(c call, length time.Duration) windows {
 	bridge := Way{Bridge: r.Bridge}
 	w := windows{
@@ -137,7 +149,23 @@ func (r Run) ownWindows(c call, length time.Duration) windows {
 	}
 	if r.Stopped != "" {
 		t0, _, ok := established(r.onBridge(c.ID))
-		if !ok {
+		if r.unclocked() == nil {
+			// By one clock, all three end with the UA whose packets end first. A
+			// UA still sends when the relay sends it nothing.
+			end := r.A.last()
+			if b := r.B.last(); end.IsZero() || !b.IsZero() && b.Before(end) {
+				end = b
+			}
+			both := window{to: end}
+			for _, x := range []window{w.a, w.b, w.bridge} {
+				if both.from.IsZero() || !x.from.IsZero() && x.from.Before(both.from) {
+					both.from = x.from
+				}
+			}
+			both = both.until(end)
+			return windows{both, both, both}
+		}
+		if !ok || r.Stop.IsZero() {
 			return w
 		}
 		length = min(length, r.Stop.Sub(t0))

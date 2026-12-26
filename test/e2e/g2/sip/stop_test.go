@@ -147,11 +147,13 @@ func TestStopped(t *testing.T) {
 		return lacking(r, "clock/probe-ua-2.txt")
 	}
 	unclocked := noClock(cut)
-	// silent has the relay send ua-b nothing from 5 s on.
-	silent := cut
-	silent.B.In = slices.DeleteFunc(slices.Clone(cut.B.In), func(p Packet) bool { return p.At.After(t0.Add(5 * time.Second)) })
-	silent.Bridge = slices.Clone(cut.Bridge)
-	drop(&silent, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(t0.Add(5*time.Second)) })
+	// dead has the relay send ua-b nothing from 5 s on.
+	dead := func(r Run) Run {
+		r.B.In = slices.DeleteFunc(slices.Clone(r.B.In), func(p Packet) bool { return p.At.After(t0.Add(5 * time.Second)) })
+		drop(&r, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(t0.Add(5*time.Second)) })
+		return r
+	}
+	silent := dead(cut)
 	noIn := silent
 	noIn.B.In = nil
 	// gap has ua-b get nothing between 5 and 7 s.
@@ -238,13 +240,70 @@ func TestStopped(t *testing.T) {
 			t.Errorf("%s: ng13-sip %q, want %q in it", tc.name, obs[0].Reasons, why)
 		}
 	}
-	// The first stop counts, and M13 is judged the same way.
-	cut.A.Stopped, cut.B.Stopped = t0.Add(15*time.Second), t0.Add(16*time.Second)
-	b.A.Stopped, b.B.Stopped = cut.B.Stopped, cut.A.Stopped
 	// hung has ua-a stopped at 25 s without a BYE, and ua-b at 180 s.
 	hung := died
 	hung.A.Stopped, hung.B.Stopped = end, t0.Add(180*time.Second)
-	for _, r := range []Run{cut, b, hung, noClock(hung)} {
+	hungLost := hung
+	hungLost.A.Stopped = time.Time{}
+	hungGap := hungLost
+	hungGap.B.In = slices.DeleteFunc(slices.Clone(hungLost.B.In), func(p Packet) bool {
+		return p.At.After(t0.Add(5*time.Second)) && p.At.Before(t0.Add(7*time.Second))
+	})
+	hungShort := hungLost
+	hungShort.A.Out = slices.DeleteFunc(slices.Clone(hungLost.A.Out), func(p Packet) bool { return p.At.After(end.Add(-3 * time.Second)) })
+	hungMute, hungNoOut := hungLost, hungLost
+	hungMute.B.In = slices.DeleteFunc(slices.Clone(hungLost.B.In), func(p Packet) bool { return p.At.Before(t0.Add(4 * time.Second)) })
+	hungNoOut.A.Out = nil
+	brief := stops(good, c.ID, "ua-a", bye, time.Second)
+	brief.A.SIP, brief.B.SIP, brief.A.Exit = brief.A.SIP[:len(brief.A.SIP)-1], brief.B.SIP[:len(brief.B.SIP)-1], "137"
+	brief.Bridge = brief.Bridge[:len(brief.Bridge)-2]
+	// diedB has ua-b killed at 25 s, and ua-a, which goes on to its BYE.
+	diedB := good
+	diedB.B.Out, diedB.B.In, diedB.A.In = before(good.B.Out), before(good.B.In), before(good.A.In)
+	diedB.B.SIP, diedB.B.Exit = slices.DeleteFunc(slices.Clone(good.B.SIP), func(l SIPLine) bool { return l.At.After(end) }), "137"
+	drop(&diedB, func(u capture.UDP) bool {
+		return u.At.After(end) && (u.Src == c.Legs.Callee.RTP || u.Dst == c.Legs.Caller.RTP)
+	})
+	wrongOnly := good
+	wrongOnly.A.SIP = slices.Clone(good.A.SIP)
+	wrongOnly.A.SIP[i].Start, wrongOnly.A.SIP[i].Status = "SIP/2.0 500 Server Internal Error", 500
+	// The time of the stop could not be read.
+	for _, tc := range []struct {
+		name string
+		run  Run
+		ua   string
+		want string
+	}{
+		{"ua-a, a BYE after 15 s", cut, "ua-a", "void void void holds"},
+		{"ua-b, a BYE after 15 s", b, "ua-b", "void void void holds"},
+		{"ua-a, a CANCEL", rings, "ua-a", "void void void void"},
+		{"ua-a, no sip.log and a CANCEL", ringsNoLog, "ua-a", "void void void void"},
+		{"ua-a, a 500 to re-INVITE 2", wrong, "ua-a", "fail void void holds"},
+		{"ua-b, a BYE of ua-a after 15 s", cut, "ua-b", "fail holds void holds"},
+		{"ua-b, a BYE after 180 s", died, "ua-b", "void void fail holds"},
+		{"ua-a, which sent no BYE, with ua-b stopped at 180 s", hungLost, "ua-a", "void void void holds"},
+		{"ua-a, the same, clocks without a bound", noClock(hungLost), "ua-a", "void void void holds"},
+		{"ua-a, the same, no media to ua-b from 5 to 7 s", hungGap, "ua-a", "void void fail holds"},
+		{"ua-a, which sent no BYE, its rtp-out.tsv 3 s short", hungShort, "ua-a", "void void void holds"},
+		{"ua-a, which sent no BYE, no media to ua-b after 5 s", dead(hungLost), "ua-a", "void void fail holds"},
+		{"ua-a, which sent no BYE, no media to ua-b before 4 s, no recv.wav", lacking(hungMute, "ua-b/out/recv.wav"), "ua-a", "void void fail holds"},
+		{"ua-a, which sent no BYE, no rtp-out.tsv", lacking(hungNoOut, "ua-a/out/rtp-out.tsv"), "ua-a", "void void void holds"},
+		{"ua-a, which sent no BYE, media of 1 s", brief, "ua-a", "void void void holds"},
+		{"ua-a, which sent no BYE, media of 1 s, no capture", unread(brief), "ua-a", "void void void void"},
+		{"ua-b, which died at 25 s", diedB, "ua-b", "void holds void holds"},
+		{"ua-b, which sent no BYE, no media to ua-b after 5 s", dead(good), "ua-b", "void holds fail holds"},
+		{"ua-b, which sent no BYE, a 500 to re-INVITE 2", wrongOnly, "ua-b", "fail holds void holds"},
+		{"ua-a, no capture", unread(cut), "ua-a", "void void void void"},
+	} {
+		obs, _ := NG13(lacking(tc.run, tc.ua+"/stopped"))
+		if got := resultsOf(obs); got != tc.want || !strings.Contains(fmt.Sprint(obs[0].Reasons), tc.ua+"/stopped: missing or empty") {
+			t.Errorf("an unknown stop of %s: NG13 %s, want %s and the file named: %q", tc.name, got, tc.want, obs)
+		}
+	}
+	// The first stop counts, and M13 is judged the same way.
+	cut.A.Stopped, cut.B.Stopped = t0.Add(15*time.Second), t0.Add(16*time.Second)
+	b.A.Stopped, b.B.Stopped = cut.B.Stopped, cut.A.Stopped
+	for _, r := range []Run{cut, b, noClock(b), hung, noClock(hung)} {
 		n, _ := NG13(r)
 		m, _ := M13(r, nil)
 		if got := resultsOf(n); got != "void void void holds" || strings.Contains(fmt.Sprint(m[0].Reasons), "BYE at") || strings.Contains(fmt.Sprint(m[0].Reasons), "came first") {
