@@ -43,13 +43,15 @@ func consoleLine(n int, text string) string {
 	return fmt.Sprintf("g3-nodelog %d %d %s\r\n", n, len(text), text)
 }
 
-// console is a serial console's log with a copy by nodelog.pl: a pass at
-// from, the log lines, and a pass every 2 s and at to.
+// console is a serial console's log with a copy by nodelog.pl: the log
+// lines, which its first pass read, the end of that pass, which began at
+// from, and a pass every 2 s and at to.
 func console(from, to time.Time, log ...string) string {
-	texts := []string{fmt.Sprintf("read %d", from.Unix())}
+	var texts []string
 	for _, l := range log {
 		texts = append(texts, "log u1 0 "+l)
 	}
+	texts = append(texts, fmt.Sprintf("read %d", from.Unix()))
 	for at := from.Add(2 * time.Second); at.Before(to); at = at.Add(2 * time.Second) {
 		texts = append(texts, fmt.Sprintf("read %d", at.Unix()))
 	}
@@ -315,7 +317,7 @@ func TestNodeLogCovers(t *testing.T) {
 		{name: "ends 3 s early", console: console(t0, end.Add(-3*time.Second), e1), want: "ends at"},
 		{name: "started again", console: whole + console(t0.Add(time.Second), end, e1), want: "starts at"},
 		{name: "a line short", console: strings.Replace(whole, "g3-nodelog 3 ", "x", 1), want: "line 3 of the copied log came as line 4"},
-		{name: "a line cut by the kernel's", console: strings.Replace(whole, `"seq":2`, "[  9.1] eth0: up\r\n"+`"seq":2`, 1), want: "line 3 of the copied log came as line 3"},
+		{name: "a line cut by the kernel's", console: strings.Replace(whole, `"seq":2`, "[  9.1] eth0: up\r\n"+`"seq":2`, 1), want: "line 2 of the copied log came as line 2"},
 		{name: "an event short", console: console(t0, end, e1, e3), want: "event 3"},
 		{name: "a process without a stop event", console: console(t0, end, e1, b1), want: "process a wrote no stop event"},
 		{name: "a process with one", console: console(t0, end, eventLine("a", 1, t0, "stop", "{}"), b1)},
@@ -327,7 +329,7 @@ func TestNodeLogCovers(t *testing.T) {
 		{name: "passes 3 s apart", console: console(t0, t0, e1) + consoleLine(4, fmt.Sprintf("read %d", t0.Unix()+3)), want: "came 3s after"},
 		{name: "a pass before the one before it", console: console(t0, t0, e1) + consoleLine(4, fmt.Sprintf("read %d", t0.Unix()-1)), want: "came -1s after"},
 		{name: "a pass without a time", console: strings.Replace(whole, fmt.Sprintf("read %d", t0.Unix()+2), fmt.Sprintf("read x%d", (t0.Unix()+2)%1e9), 1), want: "line 5 of the copied log came as line 6"},
-		{name: "an event after an unfinished line", console: console(t0, end, e1, "WARN hea2026-01-01T00:00:00Z stdout F "+e2), want: "line 3 of the copied log: not one whole event"},
+		{name: "an event after an unfinished line", console: console(t0, end, e1, "WARN hea2026-01-01T00:00:00Z stdout F "+e2), want: "line 2 of the copied log: not one whole event"},
 		{name: "restarts in order", console: logs(0, 1, 2)},
 		{name: "from a later restart", console: logs(3, 4)},
 		{name: "a copy again from a later restart", console: logs(0) + logs(2)},
@@ -356,16 +358,18 @@ func TestNodeLogCovers(t *testing.T) {
 // read.
 func TestNodeLogKeeps(t *testing.T) {
 	end := t0.Add(time.Minute)
-	e1, e2 := eventLine("a", 1, t0, "cas", "{}"), eventLine("a", 2, t0, "cas", "{}")
+	e1, e2, e3 := eventLine("a", 1, t0, "cas", "{}"), eventLine("a", 2, t0, "cas", "{}"), eventLine("a", 3, t0, "cas", "{}")
 	for _, tt := range []struct{ name, console, want string }{
-		{"a line short before it", strings.Replace(console(t0, end, e1, "INFO x", e2), "g3-nodelog 3 ", "x", 1), "line 3 of the copied log came as line 4"},
-		{"after a cut event", console(t0, end, e1, events.Prefix+"{", e2), "line 3 of the copied log: not one whole event"},
-		{"after other text", console(t0, end, e1, "WARN hea"+e2), "line 3 of the copied log: not one whole event"},
-		{"before other text", console(t0, end, e1, e2+"WARN x"), "line 3 of the copied log: not one whole event"},
-		{"after a cut event in its line", console(t0, end, e1, events.Prefix+"{"+e2), "line 3 of the copied log: not one whole event"},
-		{"after a line with only the start of an event", console(t0, end, e1, events.Prefix, e2), "line 3 of the copied log: not one whole event"},
-		{"after the start of an event", console(t0, end, e1, events.Prefix+e2), "line 3 of the copied log: not one whole event"},
-		{"after an event in its line", console(t0, end, e1+e2), "line 2 of the copied log: not one whole event"},
+		{"a line short before it", strings.Replace(console(t0, end, e1, "INFO x", e2), "g3-nodelog 2 ", "x", 1), "line 2 of the copied log came as line 3"},
+		{"after a cut event", console(t0, end, e1, events.Prefix+"{", e2), "line 2 of the copied log: not one whole event"},
+		{"after other text", console(t0, end, e1, "WARN hea"+e2), "line 2 of the copied log: not one whole event"},
+		{"before other text", console(t0, end, e1, e2+"WARN x"), "line 2 of the copied log: not one whole event"},
+		{"after a cut event in its line", console(t0, end, e1, events.Prefix+"{"+e2), "line 2 of the copied log: not one whole event"},
+		{"after a line with only the start of an event", console(t0, end, e1, events.Prefix, e2), "line 2 of the copied log: not one whole event"},
+		{"after the start of an event", console(t0, end, e1, events.Prefix+e2), "line 2 of the copied log: not one whole event"},
+		{"after an event in its line", console(t0, end, e1+e2), "line 1 of the copied log: not one whole event"},
+		{"in a last line without its end", console(t0, t0, e1) + strings.TrimSpace(consoleLine(4, "log u1 0 "+e2)), ""},
+		{"before a line of another length", strings.Replace(console(t0, end, e1, e2, e3), "g3-nodelog 3 ", "g3-nodelog 3 1", 1), "line 3 of the copied log came as line 3"},
 	} {
 		file := filepath.Join(t.TempDir(), "console")
 		if err := os.WriteFile(file, []byte(tt.console), 0o600); err != nil {
@@ -375,5 +379,27 @@ func TestNodeLogKeeps(t *testing.T) {
 		if err != nil || len(l.Events) != 2 || l.Events[1].Seq != 2 || !strings.Contains(strings.Join(l.Voids, "; "), tt.want) {
 			t.Errorf("%s: readNodeLog() = %+v, %v; want events 1 and 2, and %q", tt.name, l, err, tt.want)
 		}
+	}
+}
+
+// An event was logged after the pass that comes before it in the copy,
+// also when it is dated before that.
+func TestNodeLogOrder(t *testing.T) {
+	end := t0.Add(time.Minute)
+	file := filepath.Join(t.TempDir(), "console")
+	text := console(t0, t0, eventLine("a", 1, t0.Add(-time.Hour), "cas", "{}"))
+	for i, s := range []string{fmt.Sprintf("read %d", end.Unix()), "log u1 0 " + eventLine("a", 2, t0, "cas", "{}"), "log u1 0 " + eventLine("a", 3, end.Add(time.Second), "cas", "{}")} {
+		text += consoleLine(4+i, s)
+	}
+	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := readNodeLog(file)
+	var got []time.Duration
+	for _, e := range l.Events {
+		got = append(got, time.Unix(0, e.Realtime).Sub(t0))
+	}
+	if want := []time.Duration{-time.Hour, time.Minute, time.Minute + time.Second}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("readNodeLog() has events at %v after t0, %v; want %v", got, err, want)
 	}
 }

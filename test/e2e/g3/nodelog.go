@@ -17,7 +17,6 @@ limitations under the License.
 package g3
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,7 +35,8 @@ import (
 
 // NodeLog is what nodelog.pl copied to a machine's serial console: every
 // dra-voip-node event that machine logged up to the pass at To. The first
-// pass was at From, by the machine's clock.
+// pass was at From, by the machine's clock. An event dated before the pass
+// that comes before it in the copy has that pass's time.
 type NodeLog struct {
 	From, To time.Time
 	Events   []events.Event
@@ -53,7 +53,7 @@ var nodeLogLine = regexp.MustCompile(`(?s)^g3-nodelog (\d+) (\d+) (log (\S+) (\d
 // readNodeLog reads the copy in file, a serial console's log. Other
 // writers have lines there too. A copy that starts again replaces the one
 // before it, whose events go to Replaced. A last line without its end is
-// left out. Without the file it is a copy of nothing.
+// read when its length is right. Without the file it is a copy of nothing.
 func readNodeLog(file string) (NodeLog, error) {
 	b, err := os.ReadFile(file)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -62,10 +62,13 @@ func readNodeLog(file string) (NodeLog, error) {
 	var l NodeLog
 	next := 1
 	restarts := map[string][]int{} // of the logs in the copy, by Pod UID
-	b = b[:bytes.LastIndexByte(b, '\n')+1]
 	for line := range strings.Lines(string(b)) {
 		m := nodeLogLine.FindStringSubmatch(strings.TrimRight(line, "\r\n"))
 		if m == nil {
+			continue
+		}
+		whole := strconv.Itoa(len(m[3])) == m[2]
+		if !whole && !strings.HasSuffix(line, "\n") {
 			continue
 		}
 		n, _ := strconv.Atoi(m[1])
@@ -73,7 +76,6 @@ func readNodeLog(file string) (NodeLog, error) {
 			l, next = NodeLog{Replaced: append(l.Replaced, l.Events...)}, 1
 			clear(restarts)
 		}
-		whole := strconv.Itoa(len(m[3])) == m[2]
 		if n != next || !whole {
 			l.Voids = append(l.Voids, fmt.Sprintf("line %d of the copied log came as line %d with %d of %s bytes", next, n, len(m[3]), m[2]))
 		}
@@ -84,6 +86,11 @@ func readNodeLog(file string) (NodeLog, error) {
 			r, _ := strconv.Atoi(m[5])
 			restarts[m[4]] = append(restarts[m[4]], r)
 			es, voids := readLines(m[6])
+			for i := range es {
+				if !l.To.IsZero() {
+					es[i].Realtime = max(es[i].Realtime, l.To.UnixNano())
+				}
+			}
 			l.Events = append(l.Events, es...)
 			for _, v := range voids {
 				l.Voids = append(l.Voids, fmt.Sprintf("line %d of the copied log: %s", n, v))
