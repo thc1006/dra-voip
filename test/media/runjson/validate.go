@@ -1679,8 +1679,8 @@ const maxEpsilonRelMs = 1_000_000_000
 // clockName matches the name of a clock, such as CLOCK_REALTIME.
 var clockName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
-// ruleKinds are the injections that load or delete an nft rule, and
-// counterKinds those whose rule counts its hits.
+// ruleKinds are the injections that load, delete or replace an nft rule,
+// and counterKinds those that record its count in nftCounter.
 var (
 	ruleKinds    = []InjectionKind{"port-block", "pre-block", "unblock", "half-block"}
 	counterKinds = []InjectionKind{"port-block", "pre-block", "half-block"}
