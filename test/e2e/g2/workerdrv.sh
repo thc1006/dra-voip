@@ -42,6 +42,7 @@ if [[ -n ${STAGE:-} ]]; then
     worker-a) echo "$a" ;;
     worker-b) echo "$b" ;;
     ua-1) echo 10.78.0.21 ;;
+    ua-2) echo 10.78.0.22 ;;
     *) fail "no address of node $1" ;;
     esac
   }
@@ -79,8 +80,12 @@ if [[ -n ${STAGE:-} ]]; then
   # the chart's values of the case's row.
   drv_up() {
     trap drv_exit EXIT
-    guest_load worker-a
-    guest_load worker-b
+    drv_start=$(date +%s)
+    bg bash -c "$load" load qemu-system-x86 $$ >"$out/host-load.txt"
+    guest_load worker-a rtpengine
+    guest_load worker-b rtpengine
+    guest_load ua-1 'sipua|pjsua'
+    guest_load ua-2 'sipua|pjsua'
   }
 else
   DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-$(basename "$0" .sh)}
@@ -140,12 +145,13 @@ stop() {
   done
 }
 
-# drv_exit runs the exit commands and stops the background PIDs; it
-# returns the status it was called with.
+# drv_exit runs the exit commands, stops the background PIDs and, on the
+# lab, keeps the logs; it returns the status it was called with.
 drv_exit() {
   local rc=$? c
   for c in "${drv_exits[@]}"; do eval "$c" || true; done
   stop "${drv_pids[@]}"
+  [[ -z ${STAGE:-} ]] || lab_logs || true
   return "$rc"
 }
 
@@ -224,28 +230,65 @@ samples() {
   at_exit "samples_stop $1 $4"
 }
 
-# guest_load NODE keeps in OUT_DIR/guest-NODE.txt, each second until the
-# exit, NODE's cpu line of /proc/stat, its pressure, and the state,
-# schedstat and name of each thread of an rtpengine, each line after the
-# node's time. They tell a node that stood still from a relay that did.
-# shellcheck disable=SC2016 # the node's shell expands it
-guest_load() {
-  bg node_sh "$1" 'read -r st <"/proc/$$/stat"
+# The script load COMM [PID] prints, about once a second, the cpu line of
+# /proc/stat, the pressure, and the state, schedstat and name of each
+# thread of the processes named COMM, each line after the time. They tell
+# a machine that stood still from a process that did. It ends when process
+# PID is gone.
+# shellcheck disable=SC2016 # its own shell expands it
+load='read -r st <"/proc/$$/stat"
 read -ra f <<<"${st##*) }"
 echo "# pid $$ ${f[19]}"
-while now=$EPOCHREALTIME && read -r l </proc/stat; do
+while [[ -z ${2:-} || -e /proc/$2 ]] && now=$EPOCHREALTIME && read -r l </proc/stat; do
   echo "$now $l" || exit 0
   for p in cpu io memory; do
     while read -r l; do echo "$now $p $l"; done <"/proc/pressure/$p"
   done
-  for t in $(pgrep -x rtpengine | sed "s|.*|/proc/&/task/*|"); do
+  for t in $(pgrep -x "$1" | sed "s|.*|/proc/&/task/*|"); do
     { read -r st <"$t/stat" && read -r l <"$t/schedstat"; } 2>/dev/null || continue
     p=${st#*(} st=${st##*) }
     echo "$now ${t#/proc/} ${st%% *} $l ${p%)*}"
   done
   sleep 1
-done' >"$out/guest-$1.txt"
+done'
+
+# guest_load NODE COMM keeps in OUT_DIR/guest-NODE.txt what load COMM
+# prints on NODE, until the exit.
+guest_load() {
+  bg node_sh "$1" "set -- '$2'
+$load" >"$out/guest-$1.txt"
   at_exit "samples_stop $1 guest-$1.txt"
+}
+
+# keep_log FILE COMMAND... keeps in FILE of OUT_DIR what COMMAND prints. If
+# it fails or prints nothing, missing-logs.txt gets FILE, the exit status
+# and the errors: journalctl can exit 0 when the user may not read the
+# journal.
+keep_log() {
+  local err rc=0 none=
+  err=$("${@:2}" 2>&1 >"$out/$1") || rc=$?
+  grep -qvx -e "-- No entries --" "$out/$1" || none=", no content"
+  [[ $rc$none == 0 ]] || echo "$1: exit $rc$none: ${err//$'\n'/ }" >>"$out/missing-logs.txt"
+}
+
+# lab_logs keeps the kernel messages of the lab host, of each worker and
+# of each UA's VM, and the kubelet and containerd journal of each worker,
+# all since drv_up. It also keeps the list of the qemu processes of the
+# host and, of each worker, the logs of the relay containers that are
+# still there, in which rtpengine writes too. The journal has the wall
+# clock when it got each message; dmesg computes it from the time since
+# boot, which can be far off.
+lab_logs() {
+  local n since="--since @$drv_start --no-pager -o short-iso-precise"
+  # shellcheck disable=SC2086 # options
+  keep_log kernel-host.txt timeout 20 journalctl -k $since
+  keep_log qemu.txt ps -ww -o pid,lstart,args -C qemu-system-x86
+  for n in worker-a worker-b ua-1 ua-2; do
+    keep_log "kernel-$n.txt" node_sh "$n" "timeout 20 journalctl -k $since"
+    [[ $n == worker-* ]] || continue
+    keep_log "units-$n.txt" node_sh "$n" "timeout 20 journalctl -u kubelet -u containerd $since"
+    keep_log "relay-logs-$n.txt" node_sh "$n" 'timeout 20 tail -v -n +1 /var/log/pods/*/relay/*.log'
+  done
 }
 
 # kill_listed NODE FILE COMM JSON kills with SIGKILL the first process

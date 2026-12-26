@@ -240,7 +240,17 @@ on() {
     fi ;;
   *"ss -Htanp"*) echo "LISTEN 0 16 127.0.0.1:26003 0.0.0.0:* users:((\"perl\",pid=9,fd=3))" ;;
   *"ss -Htan state all"*) ;;
-  *"pgrep -x rtpengine"*) echo "# pid 7 77$(! { : <&3; } 2>/dev/null || echo ' with the lab lock')" ;;
+  *'pgrep -x "$1"'*) echo "# pid 7 77 $(head -n 1 <<<"$s")$(! { : <&3; } 2>/dev/null || echo ' with the lab lock')" ;;
+  "timeout 20 journalctl -k --since @"[0-9]*" -o short-iso-precise")
+    case $1 in
+    10.78.0.21) echo "a warning of ssh" >&2 ;;
+    10.78.0.22) printf 'Hint: not allowed.\nPass -q.\n' >&2 && echo "-- No entries --" && return ;;
+    esac
+    echo "kernel of $1" ;;
+  "timeout 20 journalctl -u kubelet -u containerd --since @"[0-9]*)
+    [[ $1 != 10.0.0.12 ]] || { echo "no journal" >&2; return 124; }
+    echo "journal of $1" ;;
+  "timeout 20 tail "*"/var/log/pods/"*) echo "relay logs of $1" ;;
   # The rtpengine shows in the samples only after a second.
   *while*)
     printf '# pid 7 77\n1 10 100 voip-relay\n# at 1 rc 0\n'
@@ -295,6 +305,7 @@ cat >"$T/driver.sh" <<'SH'
 #!/bin/bash
 set -o errexit -o nounset -o pipefail
 source "$T/root/test/e2e/g2/workerdrv.sh"
+at_exit 'echo "exit command" >>"$T/calls"'
 drv_up
 kc get pods >/dev/null
 echo '{"kind": "Pod"}' | dry good system:serviceaccount:x:y
@@ -303,7 +314,11 @@ dry_patch image "" voip-ns1 relay-1 '[{"op": "test"}]'
 await 10 "a pod" kc get pod "relay 1"
 SH
 
-chmod +x "$T/driver.sh"
+cat >"$T/bin/journalctl" <<'SH'
+#!/bin/bash
+[[ $* != "-k --since @"[0-9]*" --no-pager -o short-iso-precise" ]] || echo "kernel of the host" | tee -a "$T/calls"
+SH
+chmod +x "$T/driver.sh" "$T/bin/journalctl"
 # sleep 70 is K06's watch after the first answer; the fake keeps it.
 # shellcheck disable=SC2016 # the fake's own expansions
 printf '#!/bin/bash\ncase $1 in 60 | 70 | 120) echo "$1" >>"%s/sleeps"; exit 0 ;; esac\nexec /bin/sleep "$@"\n' "$T" >"$T/bin/sleep"
@@ -325,7 +340,18 @@ grep -qx 'wait_for 10 a pod kc get pod relay 1' "$T/calls" || fail "kind: await:
 # As the runner, with the lab lock as fd 3.
 drive "$T/driver.sh" STAGE=stage 3</dev/null
 if grep -q g2_up "$T/calls"; then fail "lab: drv_up made a cluster"; fi
-[[ $(cat "$T/out/guest-worker-a.txt" "$T/out/guest-worker-b.txt") == $'# pid 7 77\n# pid 7 77' ]] || fail "lab: no guest_load of both workers, or one holds the lab lock: $(cat "$T/calls")"
+for n in worker-{a,b}:rtpengine 'ua-1:sipua|pjsua' 'ua-2:sipua|pjsua'; do
+  [[ $(cat "$T/out/guest-${n%:*}.txt") == "# pid 7 77 set -- '${n#*:}'" ]] || fail "lab: no guest_load of $n, or it holds the lab lock: $(cat "$T/calls")"
+done
+read -r loop _ < <(sed -n '1s/^# pid //p' "$T/out/host-load.txt")
+if [[ -z $loop ]] || running "$loop"; then fail "lab: the host's loop $loop did not run or is left running"; fi
+# The logs come after every exit command. One that failed or is empty is
+# named, and the driver passes.
+[[ $(grep -x -e "exit command" -e "kernel of the host" "$T/calls" | tail -n 1) == kernel* ]] || fail "lab: the logs come before an exit command: $(cat "$T/calls")"
+[[ $(cd "$T/out" && cat kernel-{host,worker-a,worker-b,ua-1,ua-2}.txt units-worker-{a,b}.txt relay-logs-worker-{a,b}.txt | tr '\n' ';') == \
+  "kernel of the host;kernel of 10.0.0.11;kernel of 10.0.0.12;kernel of 10.78.0.21;-- No entries --;journal of 10.0.0.11;relay logs of 10.0.0.11;relay logs of 10.0.0.12;" ]] ||
+  fail "lab: the logs at the exit: $(head "$T"/out/{kernel,units,relay-logs}-*)"
+[[ $(grep -v '^qemu' "$T/out/missing-logs.txt") == $'units-worker-b.txt: exit 124, no content: no journal\nkernel-ua-2.txt: exit 0, no content: Hint: not allowed. Pass -q.' ]] || fail "lab: missing-logs.txt: $(cat "$T/out/missing-logs.txt")"
 grep -qx 'kubectl 4: --kubeconfig lab get pods' "$T/calls" || fail "lab: kc: $(cat "$T/calls")"
 # The pod name keeps its space through the lab's eval.
 grep -qx 'kubectl 5: --kubeconfig lab get pod relay 1' "$T/calls" || fail "lab: await: $(cat "$T/calls")"
@@ -540,7 +566,9 @@ if [[ -z ${STAGE:-} ]]; then
     nsenter -t "$(cat "$T/tree.pid")" -p --preserve-credentials /bin/sleep 300 &
     echo "$!" >"$out/nsenter.pid"
   fi
-  guest_load worker-x
+  guest_load worker-x rtpengine
+  # The loop for a process that is gone.
+  timeout -k 5 30 bash -c "$load" load none "$(bash -c 'echo $$')" >"$out/load-gone.txt" || true
   samples worker-x sb1 300 samples.tsv
   FAKE_CRICTL_FAIL="ps inspect" samples worker-x sb1 300 samples-fail.tsv
   FAKE_CRICTL_FAIL=inspect samples worker-x sb1 300 samples-inspect-fail.tsv
@@ -711,6 +739,7 @@ for mode in STAGE= STAGE=stage; do
   fi
   grep -qE "^[0-9]+ ${joined// /} [0-9]+ sleep$" "$T/out/samples.tsv" || fail "samples miss process $joined outside the first's tree"
   [[ $(cat "$T/out/decoy.txt" 2>/dev/null) == alive ]] || fail "samples_stop stopped a PID with other start ticks"
+  [[ $(cat "$T/out/load-gone.txt") =~ ^"# pid "[0-9]+" "[0-9]+$ ]] || fail "load goes on without its process: $(head -n 3 "$T/out/load-gone.txt")"
   read -r loop _ < <(sed -n '1s/^# pid //p' "$T/out/guest-worker-x.txt")
   if [[ -z $loop ]] || running "$loop"; then fail "the loop $loop of guest_load is left running"; fi
   for l in 'cpu +([0-9]+ ?)+' 'cpu some avg10=.*' 'io full avg10=.*' 'memory some avg10=.*' "$first/task/$first [A-Z] [0-9]+ [0-9]+ [0-9]+ bash"; do
@@ -892,7 +921,8 @@ grep -q "c1 d6:result4:ponge" "$T/out/ping-control.txt" || fail "m18: ping-contr
 if ! grep -q "' 10.77.0.10 10.77.0.11 25001$" "$T/scripts" || ! grep -q "' 10.77.0.21 10.77.0.11 25001$" "$T/scripts"; then
   fail "m18: pings not from Kamailio's and the UA's address to the gate: $(grep -A 1 pinge "$T/scripts")"
 fi
-[[ $(grep -c '^on 10.78.0.10 ' "$T/calls") -ge 3 && $(grep -c '^on 10.78.0.21 ' "$T/calls") == 1 ]] || fail "m18: not on cp and ua-1: $(cat "$T/calls")"
+pings=$(sed -n "/^log Kamailio's sockets/,/^log connections/p" "$T/calls")
+[[ $(grep -c '^on 10.78.0.10 ' <<<"$pings") -ge 3 && $(grep -c '^on 10.78.0.21 ' <<<"$pings") == 1 ]] || fail "m18: not on cp and ua-1: $(cat "$T/calls")"
 # Each on relay-1's node; the port-forward's on the runner.
 [[ $(cat "$T/connects") == $'10.0.0.11 connect 26001\n10.0.0.11 connect 26001 65534\n10.0.0.11 connect 26003 10001' ]] ||
   fail "m18: connects: $(cat "$T/connects")"
