@@ -228,6 +228,7 @@ type job struct {
 		If              string            `json:"if"`
 		Uses            string            `json:"uses"`
 		Run             string            `json:"run"`
+		Shell           string            `json:"shell"`
 		With            map[string]any    `json:"with"`
 		Env             map[string]string `json:"env"`
 		ContinueOnError bool              `json:"continue-on-error"`
@@ -254,6 +255,11 @@ type workflow struct {
 		Group            string `json:"group"`
 		CancelInProgress any    `json:"cancel-in-progress"`
 	} `json:"concurrency"`
+	Defaults struct {
+		Run struct {
+			Shell string `json:"shell"`
+		} `json:"run"`
+	} `json:"defaults"`
 	Jobs map[string]job
 }
 
