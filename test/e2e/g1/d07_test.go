@@ -19,6 +19,7 @@ package g1
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -317,23 +318,25 @@ func TestStaleHolder(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		record []events.Event
-		gap    bool
+		lost   int // the event that is missing, from 1
 		want   runjson.JudgmentResult
 	}{
-		{"held until kubelet's Unprepare", []events.Event{refused, unprepared, blockState(0, blockA, "Cleaning"), prepared}, false, "holds"},
-		{"held, never released", []events.Event{refused, refused}, false, "fail"},
-		{"prepared first", []events.Event{prepared, unprepared}, false, "fail"},
-		{"relay ended, still held", []events.Event{blockState(0, blockA, "Cleaning"), blockState(0, blockA, "Cooling"), refused, unprepared}, false, "holds"},
-		{"freed at start", []events.Event{blockState(0, blockA, "Available"), refused, unprepared}, false, "fail"},
-		{"no Prepare before the Unprepare", []events.Event{unprepared, refused}, false, "void"},
-		{"refused for another reason", []events.Event{result("prepare-result", taker, "error", "not one allocated device"), unprepared}, false, "void"},
-		{"event missing", []events.Event{refused, refused, unprepared}, true, "void"},
+		{"held until kubelet's Unprepare", []events.Event{refused, unprepared, blockState(0, blockA, "Cleaning"), prepared}, 0, "holds"},
+		{"held, never released", []events.Event{refused, refused}, 0, "fail"},
+		{"prepared first", []events.Event{prepared, unprepared}, 0, "fail"},
+		{"relay ended, still held", []events.Event{blockState(0, blockA, "Cleaning"), blockState(0, blockA, "Cooling"), refused, unprepared}, 0, "holds"},
+		{"freed at start", []events.Event{blockState(0, blockA, "Available"), refused, unprepared}, 0, "fail"},
+		{"no Prepare before the Unprepare", []events.Event{unprepared, refused}, 0, "void"},
+		{"refused for another reason", []events.Event{result("prepare-result", taker, "error", "not one allocated device"), unprepared}, 0, "void"},
+		{"event missing", []events.Event{refused, refused, unprepared}, 1, "void"},
+		{"prepared first, then an event missing", []events.Event{prepared, refused, unprepared}, 2, "fail"},
+		{"released in a missing event, then prepared", []events.Event{refused, unprepared, prepared}, 2, "void"},
 	} {
 		for i := range c.record {
 			c.record[i].Seq = uint64(i + 1)
 		}
-		if c.gap {
-			c.record = c.record[1:]
+		if c.lost > 0 {
+			c.record = slices.Delete(c.record, c.lost-1, c.lost)
 		}
 		if got := StaleHolder(c.record, blockA, old, taker, 3); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)

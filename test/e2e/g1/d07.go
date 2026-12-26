@@ -353,9 +353,7 @@ func StaleHolder(record []events.Event, block, old, taker string, hits int) Obse
 		c.voidf("precondition", "the fault at %s did not fire", "unprepare/revoke-write")
 		return c.done()
 	}
-	if !c.noGap(record) {
-		return c.done()
-	}
+	record, whole := c.untilGap(record)
 	released := slices.IndexFunc(record, func(e events.Event) bool {
 		var d struct{ Claim, Error string }
 		return e.Kind == "unprepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == old && d.Error == ""
@@ -384,7 +382,7 @@ func StaleHolder(record []events.Event, block, old, taker string, hits int) Obse
 	if refused == 0 && len(c.fails) == 0 {
 		c.voidf("observation-requirement", "no Prepare of claim %s before kubelet's Unprepare of %s, in %d events", taker, old, len(record))
 	}
-	if released < 0 {
+	if released < 0 && whole {
 		c.fail("kubelet's Unprepare of %s never succeeded, in %d events", old, len(record))
 	}
 	return c.done()
