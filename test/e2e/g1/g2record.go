@@ -48,9 +48,25 @@ import (
 // needs the SetAuthorities, the ControlTerm, voip-controller's witness
 // source and the settings of g2.cfg at the start and at the end too, and no
 // field of r's Kamailio, G2 and images that run.json's schema requires may
-// be empty.
+// be empty. When the record does not hold but a guard line or 403 reply is
+// in Kamailio's log, r.G2 may have the counts alone.
 func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) error {
 	rec := filepath.Join(dir, "record", "g2")
+	p, err := kamailioPod(pods)
+	if err != nil {
+		return err
+	}
+	var g runjson.G2
+	g.GuardLines, g.Replies403 = guardLines(rec, p)
+	// A count of 0 means nothing until g2.cfg is known to be the stage's.
+	for _, n := range g.GuardLines {
+		if n > 0 {
+			r.G2 = &g
+		}
+	}
+	if n := g.Replies403; n != nil && *n > 0 {
+		r.G2 = &g
+	}
 	stage, err := os.ReadFile(filepath.Join(rec, "stage-g2.cfg.sha256"))
 	if err != nil {
 		return err
@@ -87,10 +103,6 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 	if err != nil {
 		return err
 	}
-	p, err := kamailioPod(pods)
-	if err != nil {
-		return err
-	}
 	kamailio, err := kamailioImage(p, images)
 	if err != nil {
 		return err
@@ -104,10 +116,9 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 		executor = digest
 	}
 	r.Kamailio = &runjson.Kamailio{Image: kamailio, CfgSHA256: runjson.SHA256(sum), Modparams: params, CfgReads: reads}
-	r.G2 = &runjson.G2{ExecutorImage: runjson.PodImage{Ref: ref, Digest: runjson.ImageID(executor)},
-		UAListSHA256: runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(ua)))}
-	// Counted before the reads below, whose errors do not hide a guard line.
-	r.G2.GuardLines, r.G2.Replies403 = guardLines(rec, p)
+	g.ExecutorImage = runjson.PodImage{Ref: ref, Digest: runjson.ImageID(executor)}
+	g.UAListSHA256 = runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(ua)))
+	r.G2 = &g
 	src, err := witnessSource(pods)
 	r.G2.WitnessSource = src
 	errs := []error{err}

@@ -251,6 +251,38 @@ func TestNoteG2CountsWithoutObjects(t *testing.T) {
 	}
 }
 
+// With another g2.cfg than the stage's, a line in Kamailio's log still
+// counts. That g2.cfg may not log them all, so counts of 0 are left out.
+func TestNoteG2CountsOtherCfg(t *testing.T) {
+	for _, tc := range []struct {
+		name, log       string
+		shared, replies int64
+	}{
+		{name: "no line"},
+		{"a guard line", " 9(16) WARNING: <script>: G2-SHARED-ADDRESS ea=10.77.0.12 ci=c1\n", 1, 0},
+		{"a 403 reply", " 9(16) WARNING: <script>: G2-FORBIDDEN src=udp:10.77.0.23:5060 ci=c3\n", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, pods := g2Record(t, map[string]func(string) string{
+				"record/g2/kamailio/g2.cfg":   replace("use_dns_failover=0", "use_dns_failover=1"),
+				"record/g2/logs/kamailio.log": func(s string) string { return s + tc.log }})
+			var r VariantRun
+			if err := r.NoteG2(dir, pods, labImages); err == nil || !strings.Contains(err.Error(), " at the end, the stage's ") {
+				t.Errorf("NoteG2() = %v, want an error for g2.cfg", err)
+			}
+			if tc.log == "" {
+				if r.G2 != nil {
+					t.Errorf("g2 = %+v, want none", r.G2)
+				}
+				return
+			}
+			if r.G2 == nil || r.G2.GuardLines["G2-SHARED-ADDRESS"] != tc.shared || r.G2.Replies403 == nil || *r.G2.Replies403 != tc.replies {
+				t.Errorf("g2 = %+v, want %d G2-SHARED-ADDRESS lines and %d 403 replies", r.G2, tc.shared, tc.replies)
+			}
+		})
+	}
+}
+
 // Without a config digest a build record matches no Pod, neither by a
 // repo digest nor by an empty image ID.
 func TestNoteG2NoConfigDigest(t *testing.T) {
