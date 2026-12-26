@@ -20,7 +20,6 @@ import (
 	"strings"
 	"testing"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -28,9 +27,9 @@ const ctCRD = crdDir + "controlterms.yaml"
 
 func controlTerm() ControlTerm {
 	return ControlTerm{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "ControlTerm"},
-		ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0"},
-		Spec:       ControlTermSpec{Term: 2, Recovery: Recovery{UID: "uid-1", Term: 1, Nonce: "n-1"}},
+		APIVersion: "dra.voip/v1alpha1", Kind: "ControlTerm",
+		Name: "kamailio-0",
+		Spec: ControlTermSpec{Term: 2, Recovery: Recovery{UID: "uid-1", Term: 1, Nonce: "n-1"}},
 		Status: ControlTermStatus{FenceAck: FenceAck{Term: 2, Incarnation: hex32, Time: "2026-12-12T00:00:00Z"},
 			Admission: "Closed", AdmissionReason: "the local record is lost", CommittedTerm: 3, Incarnation: hex32},
 	}

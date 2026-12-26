@@ -20,7 +20,6 @@ import (
 	"strings"
 	"testing"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -31,10 +30,10 @@ const (
 
 func holderRelease() HolderRelease {
 	return HolderRelease{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "HolderRelease"},
-		ObjectMeta: metav1.ObjectMeta{Name: "hr-1"},
-		Spec:       HolderReleaseSpec{Node: "worker-a", Block: labBlock(0).Name, ClaimUID: uid},
-		Status:     HolderReleaseStatus{Result: "Refused", Reason: "the claim is still in the API"},
+		APIVersion: "dra.voip/v1alpha1", Kind: "HolderRelease",
+		Name:   "hr-1",
+		Spec:   HolderReleaseSpec{Node: "worker-a", Block: labBlock(0).Name, ClaimUID: uid},
+		Status: HolderReleaseStatus{Result: "Refused", Reason: "the claim is still in the API"},
 	}
 }
 
