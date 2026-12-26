@@ -597,9 +597,10 @@ committed to and its term is not higher. The ControlTerm's `status.admissionReas
 starts with `the local record is lost`,
 `the ControlTerm's term went below the committed` or
 `the ControlTerm is not the one of the committed term`, and except in the first case
-`status.committedTerm` names that term. A restart of Kamailio ends the first case too;
-otherwise only an administrator's recovery request ends them. The ControlTerm is the
-chart's `kamailio.controlTerm`, `kamailio-0` by default.
+`status.committedTerm` names that term. An administrator's recovery request ends them or,
+when the admission stays `Closed` after steps 1 and 2, a restart of Kamailio's container.
+A restart of Kamailio ends the first case too. The ControlTerm is the chart's
+`kamailio.controlTerm`, `kamailio-0` by default.
 
 1. Write the request in `spec.recovery`, with the ControlTerm's UID, the term it has now
    and a nonce not used before. The executor refuses a request with another UID.
@@ -616,7 +617,7 @@ chart's `kamailio.controlTerm`, `kamailio-0` by default.
    executor. Run it again then.
 
 2. Read the highest `spec.term` of the SetAuthorities, then restart voip-controller:
-   each time it becomes leader, it raises the term. The executor ends the closed state
+   each time it becomes leader, it raises the term. The executor ends the closed state only
    once the term is above the request's and, when the term went below the committed one,
    also above `status.committedTerm`. Restart it until the term is also above the
    highest one read: voip-controller leaves a SetAuthority of a higher term as it is.
@@ -629,9 +630,9 @@ chart's `kamailio.controlTerm`, `kamailio-0` by default.
    kubectl get controlterm kamailio-0 -o jsonpath='{.spec.term} {.status.committedTerm}{"\n"}'
    ```
 
-3. When the admission is still `Closed` at such a term, restart Kamailio's container. A new
+3. When the admission stays `Closed` at such a term, restart Kamailio's container. A new
    Pod would lose Kamailio's dialogs ([known issues](known-issues.md#kamailios-dialogs-live-in-one-pods-emptydir)).
-   It is done once the admission is `Open`. *Not yet run from this guide.*
+   Kamailio is open again once the admission is `Open`. *Not yet run from this guide.*
 
 ## Upgrading and rolling back the chart
 
