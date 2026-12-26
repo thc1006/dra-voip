@@ -1083,6 +1083,10 @@ func TestNewEntriesPruned(t *testing.T) {
 			if at < 0 || p.Name != "Prune the build caches" || p.If != pushMiss || p.Run != want {
 				t.Errorf("job %s: the step before the save of %q is %q if %q, run %q; want the prune if %q, run %q", name, s.Name, p.Name, p.If, p.Run, pushMiss, want)
 			}
+			// A file that the job used is up to 60 minutes older than the job.
+			if 60+j.Timeout > 90 {
+				t.Errorf("job %s: timeout-minutes %d; want at most 30, or the prune may delete files that the job used", name, j.Timeout)
+			}
 		}
 	}
 }
