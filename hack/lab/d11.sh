@@ -191,16 +191,12 @@ probe() {
 # not in it.
 # shellcheck disable=SC2024 # the user writes the files, not root
 lab_state() {
-  local d=$out/lab/$1 h=$out.host/$1 l f v PATH=$PATH:/usr/sbin
+  local d=$out/lab/$1 h=$out.host/$1 l f PATH=$PATH:/usr/sbin
   mkdir -p "$d"
   (umask 077 && mkdir -p "$h")
   date -u +%FT%T.%NZ >"$d/at.txt"
   jq -r .commit "$build/build.json" >"$d/lab-commit.txt"
-  cat /proc/sys/kernel/osrelease >"$d/kernel-release.txt"
-  v=$(LC_ALL=C virsh -c qemu:///system version)
-  sed -n 's/^Using library: libvirt //p' <<<"$v" >"$d/libvirt-version.txt"
-  sed -n 's/^Running hypervisor: QEMU //p' <<<"$v" >"$d/qemu-version.txt"
-  sed -n '/^model name/{s/^model name[[:space:]]*: //p;q}' /proc/cpuinfo >"$d/cpu-model.txt"
+  host_platform "$d"
   sudo -n nft -s list table bridge dravoip_lab >"$d/nft-ruleset.txt"
   sudo -n nft -j list ruleset bridge >"$d/bridge-ruleset.json"
   lsmod >"$d/lsmod.txt"

@@ -257,7 +257,11 @@ func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 	if err != nil {
 		return err
 	}
-	var errs []error
+	host, err := g1.ReadLabHost(func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(rec, name)) })
+	if err == nil {
+		r.NoteLabHost(host)
+	}
+	errs := []error{err}
 	for _, w := range workers {
 		// g3.sh skips a worker whose VM does not answer, as after a fence.
 		if strings.Contains("\n"+string(skipped), "\n"+w+" ") {

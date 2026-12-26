@@ -36,8 +36,8 @@
 # the blocks on worker-a only, media-ports=N gives each N media ports, and
 # hash-table-tout=N sets the chart's kamailio.hashTableTout to N s.
 # install keeps its words in OUT/install.txt.
-# record writes what the run ran on to OUT/record: the
-# cluster, the Pods, and each worker's containerd CDI module and
+# record writes what the run ran on to OUT/record: the lab host's kernel
+# and platform, the cluster, the Pods, and each worker's containerd CDI module and
 # dra-voip-node log, read from the VM at the Node's address; a node
 # whose VM does not answer is listed in skipped.txt and not read. After
 # an install with g2 it also writes lib.sh's g2_record to OUT/record/g2;
@@ -150,6 +150,8 @@ record() {
   local w ip words
   words=$(cat "$out/install.txt" 2>/dev/null) || true
   out=$out/record
+  # The runner refuses a record without these files.
+  host_platform "$out" || log "the lab host's platform not read"
   record_cluster
   k get pods -A -o json >"$out/pods.json"
   for w in worker-a worker-b; do

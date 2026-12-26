@@ -39,12 +39,45 @@ import (
 // host's state, the commit the lab was built from, the host's kernel
 // release and its platform.
 type LabState struct {
-	At            time.Time
-	Bridge        bridgenf.State
-	HostSHA256    runjson.SHA256
-	Commit        runjson.Commit
+	At         time.Time
+	Bridge     bridgenf.State
+	HostSHA256 runjson.SHA256
+	Commit     runjson.Commit
+	LabHost
+}
+
+// LabHost is what host_platform in hack/lab/lib.sh reads of the lab host.
+type LabHost struct {
 	KernelRelease string
 	Platform      runjson.Platform
+}
+
+// labValue reads file name without its outer white space, and adds an
+// error to errs when it cannot be read or is empty.
+func labValue(read func(name string) ([]byte, error), name string, errs *[]error) string {
+	b, err := read(name)
+	v := strings.TrimSpace(string(b))
+	if err == nil && v == "" {
+		err = fmt.Errorf("%s is empty", name)
+	}
+	*errs = append(*errs, err)
+	return v
+}
+
+// ReadLabHost reads the files of host_platform; read returns a file's
+// bytes by name. An empty value is an error.
+func ReadLabHost(read func(name string) ([]byte, error)) (LabHost, error) {
+	var errs []error
+	value := func(name string) string { return labValue(read, name, &errs) }
+	h := LabHost{KernelRelease: value("kernel-release.txt"),
+		Platform: runjson.Platform{Libvirt: value("libvirt-version.txt"), QEMU: value("qemu-version.txt"), CPUModel: value("cpu-model.txt")}}
+	return h, errors.Join(errs...)
+}
+
+// NoteLabHost adds the lab host's kernel and sets the platform.
+func (r *VariantRun) NoteLabHost(h LabHost) {
+	r.Build.Kernels = append(r.Build.Kernels, runjson.Kernel{Host: lab.HostRole, Role: lab.HostRole, Release: h.KernelRelease})
+	r.Build.Platform = &h.Platform
 }
 
 // labBridges are the bridges of the lab.
@@ -60,21 +93,14 @@ func ReadLabState(read func(name string) ([]byte, error)) (LabState, error) {
 		return b
 	}
 	text := func(name string) string { return strings.TrimSpace(string(file(name))) }
-	// value is a file's text that run.json needs, and an error when empty.
-	value := func(name string) string {
-		v := text(name)
-		if v == "" {
-			errs = append(errs, fmt.Errorf("%s is empty", name))
-		}
-		return v
-	}
+	value := func(name string) string { return labValue(read, name, &errs) }
 	var s LabState
 	var err error
 	s.At, err = time.Parse(time.RFC3339Nano, text("at.txt"))
 	errs = append(errs, err)
 	s.HostSHA256, s.Commit = runjson.SHA256(value("host-state-sha256.txt")), runjson.Commit(value("lab-commit.txt"))
-	s.KernelRelease = value("kernel-release.txt")
-	s.Platform = runjson.Platform{Libvirt: value("libvirt-version.txt"), QEMU: value("qemu-version.txt"), CPUModel: value("cpu-model.txt")}
+	s.LabHost, err = ReadLabHost(read)
+	errs = append(errs, err)
 	b := &s.Bridge
 	b.BrNetfilterLoaded, b.NFConntrackBridgeLoaded = bridgenf.ParseLsmod(text("lsmod.txt"))
 	calls := map[string]string{}
@@ -149,8 +175,7 @@ func RecordLab(r *VariantRun, dir string) error {
 		return err
 	}
 	r.Lab, r.Commits.Lab = D11Lab(steps[0], steps[1]), steps[0].Commit
-	r.Build.Kernels = append(r.Build.Kernels, runjson.Kernel{Host: lab.HostRole, Role: lab.HostRole, Release: steps[0].KernelRelease})
-	r.Build.Platform = &steps[0].Platform
+	r.NoteLabHost(steps[0].LabHost)
 	return nil
 }
 

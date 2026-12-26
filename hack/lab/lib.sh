@@ -124,6 +124,17 @@ record_cluster() {
       nodeImage: {notApplicable: "kubeadm on the lab VMs", labBuild: $buildID, labBuildSHA256: $buildSHA256}}' >"$out/cluster.json"
 }
 
+# host_platform writes the lab host's kernel release, its libvirt and QEMU
+# versions and its CPU model to files in directory $1.
+host_platform() {
+  local v
+  cat /proc/sys/kernel/osrelease >"$1/kernel-release.txt"
+  v=$(LC_ALL=C virsh -c qemu:///system version) || return
+  sed -n 's/^Using library: libvirt //p' <<<"$v" >"$1/libvirt-version.txt"
+  sed -n 's/^Running hypervisor: QEMU //p' <<<"$v" >"$1/qemu-version.txt"
+  sed -n '/^model name/{s/^model name[[:space:]]*: //p;q}' /proc/cpuinfo >"$1/cpu-model.txt"
+}
+
 # node_ip prints Node $1's lab-mgmt address, worker-c's for worker-a after D13.
 node_ip() {
   local ip
