@@ -23,11 +23,19 @@
 # same in every checkout as long as the content is, and another when it is not.
 # The times lie between 2000 and 2008.
 #
-# Fails, with nothing set, if a tracked file differs from HEAD.
+# Fails, with nothing set, if a tracked file differs from HEAD or has the
+# assume-unchanged or skip-worktree bit, with which git diff skips it.
 
 set -o errexit -o nounset -o pipefail
 
-cd "$(git rev-parse --show-toplevel)"
+top=$(git rev-parse --show-toplevel)
+cd "$top"
+skipped=$(git ls-files -v | LC_ALL=C sed -n '/^[a-zS] /p')
+if [[ -n $skipped ]]; then
+  echo "content-mtimes.sh: git diff skips tracked files, marked assume-unchanged or skip-worktree:" >&2
+  echo "$skipped" >&2
+  exit 1
+fi
 if ! git diff --quiet HEAD --; then
   echo "content-mtimes.sh: tracked files differ from HEAD" >&2
   exit 1
