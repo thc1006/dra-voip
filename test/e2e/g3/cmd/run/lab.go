@@ -141,6 +141,9 @@ func (l *labRun) setup(ctx context.Context, r *g1.VariantRun, dir string) error 
 	// A variant that ended before look still holds the lock.
 	l.unlock()
 	l.marked = false
+	if err := l.kept(); err != nil {
+		return err
+	}
 	if err := l.labctl(ctx, "revert", filepath.Join(dir, "revert.txt")); err != nil {
 		return err
 	}
@@ -322,14 +325,15 @@ func (l *labRun) revertCmd() string {
 }
 
 // kept is an error when -keep-failed left the lab to be looked at, which
-// the first revert of an attempt would undo. A mark that cannot be read
-// does not count, as a revert is the safe way out.
+// a revert would undo. Each revert asks again, as another attempt may have
+// kept the lab since this one began. A mark that cannot be read does not
+// count, as a revert is the safe way out.
 func (l *labRun) kept() error {
-	id, err := l.build()
-	if err != nil {
-		return err
+	if l.dry != nil {
+		return nil
 	}
-	if n, err := labctl.ReadNeedsRevert(l.state, id); err == nil && n != nil && strings.HasPrefix(n.Reason, keptReason) {
+	id, _ := l.build()
+	if n, _ := labctl.ReadNeedsRevert(l.state, id); n != nil && strings.HasPrefix(n.Reason, keptReason) {
 		return fmt.Errorf("the lab is %s; to revert it, run %s", n.Reason, l.revertCmd())
 	}
 	return nil
@@ -367,8 +371,8 @@ func (l *labRun) keep(w io.Writer, dir string) error {
 
 // finish ends the attempt in dir. With keepFailed it keeps the lab of one
 // that failed without an error of the runner, but not of a canceled one or
-// one whose last variant stopped before its install. A lab it cannot keep
-// is reverted.
+// one whose last variant stopped before its install. A lab it cannot mark
+// as kept is reverted.
 func (l *labRun) finish(ctx context.Context, w io.Writer, dir string, failed bool) error {
 	var err error
 	if l.keepFailed && failed && l.marked && ctx.Err() == nil {
@@ -387,12 +391,15 @@ var endLimit = 10 * time.Minute
 // end reverts the lab after the attempt and checks it for residue,
 // keeping labctl's output in the attempt's directory dir. A canceled ctx
 // stops neither, since the lab must not keep dra-voip; a SIGINT or
-// SIGTERM during the end, or endLimit, does.
+// SIGTERM during the end, or endLimit, does. A kept lab stays.
 func (l *labRun) end(ctx context.Context, dir string) error {
 	ctx, stop := signal.NotifyContext(context.WithoutCancel(ctx), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, endLimit)
 	defer cancel()
 	l.unlock()
+	if err := l.kept(); err != nil {
+		return err
+	}
 	return errors.Join(l.labctl(ctx, "revert", filepath.Join(dir, "end-revert.txt")), l.labctl(ctx, "check", filepath.Join(dir, "end-check.txt")))
 }

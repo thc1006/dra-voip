@@ -235,6 +235,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				_, _ = fmt.Fprintln(stderr, "a formal attempt needs:", err)
 				return 1
 			}
+			// Another attempt may have kept the lab since.
+			if err := l.kept(); err != nil {
+				_, _ = fmt.Fprintln(stderr, err)
+				return 1
+			}
 		}
 		kc, err := l.kubeconfig()
 		if err != nil {
