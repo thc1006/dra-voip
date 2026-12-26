@@ -37,8 +37,8 @@ func TestReadWatch(t *testing.T) {
 	if err != nil || len(w) != 1 || !w[0].At.Equal(addAt.Add(250*time.Millisecond)) || w[0].EO.Status.WitnessRequest.Nonce != "n1" {
 		t.Errorf("ReadWatch() = %+v, %v; want one version at %v with request n1", w, err, addAt.Add(250*time.Millisecond))
 	}
-	if w, err := ReadWatch(slices.Concat(b, []byte("{\n"), b)); len(w) != 2 || err == nil || !strings.Contains(err.Error(), "watch line 2") {
-		t.Errorf("ReadWatch() with line 2 cut = %+v, %v; want the other two and an error of line 2", w, err)
+	if w, err := ReadWatch(slices.Concat(b, []byte("{\n"), b)); len(w) != 3 || w[1].EO.Name != "" || err == nil || !strings.Contains(err.Error(), "watch line 2") {
+		t.Errorf("ReadWatch() with line 2 cut = %+v, %v; want a zero version there and an error of line 2", w, err)
 	}
 }
 
@@ -47,6 +47,7 @@ func TestWitness(t *testing.T) {
 	// answer w.
 	version := func(gen int64, req v1alpha1.WitnessRequest, w v1alpha1.Witness) Watched {
 		return Watched{addAt, v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: "demo.10.89.0.3"},
+			Spec:   v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{{KamailioSetID: 5001}, {KamailioSetID: 5002}}},
 			Status: v1alpha1.EndpointOwnershipStatus{Generation: gen, WitnessRequest: req, Witness: w}}}
 	}
 	old := v1alpha1.Witness{Nonce: "n1", Source: "kamailio"}
@@ -65,7 +66,7 @@ func TestWitness(t *testing.T) {
 			commit: true, want: "no witness request named set 5002"},
 		{name: "no answer before the commit", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) { *w = old },
 			commit: true, want: "no witness request named set 5002"},
-		{name: "no commit", change: func(*v1alpha1.WitnessRequest, *v1alpha1.Witness) {}, want: "no witness request named set 5002"},
+		{name: "no commit", change: func(*v1alpha1.WitnessRequest, *v1alpha1.Witness) {}, want: "void"},
 		{name: "set 2 open", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) { w.ClosedSetIDs = nil },
 			commit: true, want: "closed sets [], want kamailio and set 5002"},
 		{name: "A not counted", change: func(_ *v1alpha1.WitnessRequest, w *v1alpha1.Witness) { w.Counts = nil },
@@ -113,7 +114,9 @@ func TestWitness(t *testing.T) {
 		{name: "another record steps before the commit", watch: []Watched{other(7), version(4, request, old), other(8),
 			version(4, request, answer), other(9), version(5, request, answer)}},
 		{name: "only another record steps", watch: []Watched{other(7), version(4, request, old), version(4, request, answer), other(8)},
-			want: "no witness request named set 5002"},
+			want: "advanced its generation: void"},
+		{name: "a lost line before an unasked commit", watch: []Watched{version(4, v1alpha1.WitnessRequest{}, old), {}, version(5, v1alpha1.WitnessRequest{}, old)},
+			want: "eo-watch.jsonl lacks a line, and shows no answered request that named set 5002: void"},
 	} {
 		if err := Witness(tc.watch, 5001, 5002, "u1", "e1", true); tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: Witness() = %v, want %q", tc.name, err, tc.want)

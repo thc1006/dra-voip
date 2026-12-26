@@ -55,11 +55,11 @@ func Loaded(offers map[int64]int, add, av time.Time) error {
 // executor's read and the relaxation finished within the age a witness
 // may have.
 func ReadIn(watch []Watched, av time.Time, set2 int32) error {
-	nonce := lastRequest(watch, set2)
-	i := slices.IndexFunc(watch, func(w Watched) bool { return nonce != "" && w.EO.Status.WitnessRequest.Nonce == nonce })
-	if i < 0 {
-		return fmt.Errorf("no witness request named set %d and was answered before its record's generation advanced", set2)
+	nonce, err := lastRequest(watch, set2)
+	if err != nil {
+		return err
 	}
+	i := slices.IndexFunc(watch, func(w Watched) bool { return w.EO.Status.WitnessRequest.Nonce == nonce })
 	if d := av.Sub(watch[i].At); d > reconcile.WitnessAge {
 		return fmt.Errorf("witness request %s appeared at %s, %v before block 2 became Available, over %v",
 			nonce, clock(watch[i].At), d, reconcile.WitnessAge)

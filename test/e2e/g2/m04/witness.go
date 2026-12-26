@@ -39,8 +39,8 @@ type Watched struct {
 }
 
 // ReadWatch reads b's lines, each a watch event of an EndpointOwnership
-// and "at", when the driver got it in Unix seconds. It leaves out, and names
-// in its error, a line that it cannot read.
+// and "at", when the driver got it in Unix seconds. It gives a zero Watched
+// for a line that it cannot read, and names it in its error.
 func ReadWatch(b []byte) ([]Watched, error) {
 	var out []Watched
 	var errs []error
@@ -51,6 +51,7 @@ func ReadWatch(b []byte) ([]Watched, error) {
 		}
 		if err := json.Unmarshal(l, &line); err != nil {
 			errs = append(errs, fmt.Errorf("watch line %d: %w", i+1, err))
+			out = append(out, Watched{})
 			continue
 		}
 		out = append(out, Watched{unix(line.At), line.Event.Object})
@@ -61,15 +62,11 @@ func ReadWatch(b []byte) ([]Watched, error) {
 // Witness returns an error unless the witness request of block 2's
 // addition, lastRequest's, got its answer: from Kamailio, with set2
 // closed, no dialog on set1 under a claim or epoch other than claim and
-// epoch, and, when dialog is set, call A's dialog counted there. An empty
-// watch is void.
+// epoch, and, when dialog is set, call A's dialog counted there.
 func Witness(watch []Watched, set1, set2 int32, claim, epoch string, dialog bool) error {
-	if len(watch) == 0 {
-		return fmt.Errorf("eo-watch.jsonl has no version: %w", ErrVoid)
-	}
-	nonce := lastRequest(watch, set2)
-	if nonce == "" {
-		return fmt.Errorf("no witness request named set %d and was answered before its record's generation advanced", set2)
+	nonce, err := lastRequest(watch, set2)
+	if err != nil {
+		return err
 	}
 	i := slices.IndexFunc(watch, func(w Watched) bool { return w.EO.Status.Witness.Nonce == nonce })
 	w := watch[i].EO.Status.Witness
@@ -97,17 +94,23 @@ func Witness(watch []Watched, set1, set2 int32, claim, epoch string, dialog bool
 // addition used, by the watch's order alone: the last request naming set
 // before its record's generation first advances after such a request,
 // which the node's commit of the addition does, if its answer came by
-// then; or "".
-func lastRequest(watch []Watched, set int32) string {
+// then. Else it returns an error, void if the watch lacks a line or ends
+// before a record with set advanced its generation.
+func lastRequest(watch []Watched, set int32) (string, error) {
 	gen := map[string]int64{}
 	record, asked, answered := "", "", ""
+	committed, lost := false, false
 	for _, w := range watch {
 		s, name := w.EO.Status, w.EO.Name
-		if g, ok := gen[name]; ok && name == record && s.Generation > g {
-			if answered == asked {
-				return asked
+		lost = lost || name == ""
+		if g, ok := gen[name]; ok && s.Generation > g {
+			if name == record && answered == asked {
+				return asked, nil
 			}
-			return ""
+			committed = committed || slices.ContainsFunc(w.EO.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.KamailioSetID == set })
+			if name == record {
+				break
+			}
 		}
 		gen[name] = s.Generation
 		if slices.Contains(s.WitnessRequest.SetIDs, set) {
@@ -117,7 +120,13 @@ func lastRequest(watch []Watched, set int32) string {
 			answered = asked
 		}
 	}
-	return ""
+	switch {
+	case lost:
+		return "", fmt.Errorf("eo-watch.jsonl lacks a line, and shows no answered request that named set %d: %w", set, ErrVoid)
+	case !committed:
+		return "", fmt.Errorf("eo-watch.jsonl ends before a record with set %d advanced its generation: %w", set, ErrVoid)
+	}
+	return "", fmt.Errorf("no witness request named set %d and was answered before its record's generation advanced", set)
 }
 
 // NotHeld returns an error if, from from to to, nodeLog, a dra-voip-node's

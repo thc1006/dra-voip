@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -119,9 +120,12 @@ func silent(t *testing.T, dir string) {
 	}
 }
 
-// countsStop ends block 1's counts in the step.
+// countsStop has block 1's counts stop rising in the step.
 func countsStop(t *testing.T, dir string) {
-	edit(t, dir, "counts.txt", func(s string) string { return s[:strings.Index(s, "179779496")] })
+	edit(t, dir, "counts.txt", func(s string) string {
+		i := strings.Index(s, "179779496")
+		return s[:i] + regexp.MustCompile(`packets \d+`).ReplaceAllString(s[i:], s[strings.LastIndex(s[:i], "packets"):i-1])
+	})
 }
 
 // records rewrites DIR/endpointownerships.json in dir with change of the
@@ -391,7 +395,7 @@ func TestJudge(t *testing.T) {
 				extra.Name = "ep-000000000000000000000000"
 				eo.Spec.Blocks = append(eo.Spec.Blocks, extra)
 			})
-		}, result: Fail, reason: "m04-witness: ", more: true},
+		}, result: Fail, reason: "m04-available: ", more: true},
 		{name: "held back on block 1", change: func(t *testing.T, dir string) {
 			r, err := Read(dir)
 			if err != nil {
@@ -527,12 +531,22 @@ func TestJudge(t *testing.T) {
 			edit(t, dir, "samples.jsonl", func(s string) string { return "{\n" + s })
 		}, result: Fail, reason: "m04-kept: at "},
 		{name: "the watch's last line cut", change: cutLast("eo-watch.jsonl"), result: Pass},
+		{name: "the watch ends before the addition", change: func(t *testing.T, dir string) {
+			edit(t, dir, "eo-watch.jsonl", func(s string) string { return strings.Join(strings.SplitAfter(s, "\n")[:6], "") })
+		}, result: Invalid, reason: "m04-witness: eo-watch.jsonl ends before "},
+		{name: "counts end before the addition", change: func(t *testing.T, dir string) {
+			edit(t, dir, "counts.txt", func(s string) string { return strings.Join(strings.SplitAfter(s, "\n")[:15], "") })
+		}, result: Invalid, reason: "m04-media: the counts go from "},
 		{name: "a broken line in the watch", change: func(t *testing.T, dir string) {
 			edit(t, dir, "eo-watch.jsonl", func(s string) string { return "{\n" + s })
 		}, result: Invalid, reason: "m04-witness: watch line 1: "},
 		{name: "a broken line in the counts", change: func(t *testing.T, dir string) {
 			edit(t, dir, "counts.txt", func(s string) string { return "x\n" + s })
 		}, result: Invalid, reason: "m04-media: count 1: "},
+		{name: "counts stop after a broken line in the counts", change: func(t *testing.T, dir string) {
+			countsStop(t, dir)
+			edit(t, dir, "counts.txt", func(s string) string { return "x\n" + s })
+		}, result: Fail, reason: "m04-media: 0 packets a second"},
 		{name: "no dialog counted after a broken line in the watch", change: func(t *testing.T, dir string) {
 			noDialog(t, dir)
 			edit(t, dir, "eo-watch.jsonl", func(s string) string { return "{\n" + s })

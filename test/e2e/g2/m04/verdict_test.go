@@ -268,20 +268,25 @@ func TestCounted(t *testing.T) {
 		}
 	}
 	early := slices.DeleteFunc(slices.Clone(counts), func(c g2.Count) bool { return c.At.After(av.Add(5 * time.Second)) })
+	before := slices.DeleteFunc(slices.Clone(counts), func(c g2.Count) bool { return c.At.After(r.Add.Add(-2 * Margin)) })
 	late := slices.DeleteFunc(slices.Clone(counts), func(c g2.Count) bool { return c.At.Before(r.Add) })
 	for _, tc := range []struct {
 		name   string
 		counts []g2.Count
 		want   string // in the error; "" for none
+		void   bool
 	}{
 		{name: "passes", counts: counts},
 		{name: "counts stop rising in the step", counts: flat, want: "packets a second"},
-		{name: "counts end before 10 s after Available", counts: early, want: "no counts"},
-		{name: "counts start after the addition", counts: late, want: "no counts"},
+		{name: "counts end before 10 s after Available", counts: early, want: "the counts go from ", void: true},
+		{name: "counts start after the addition", counts: late, want: "the counts go from ", void: true},
+		{name: "counts end before the addition", counts: before, want: "the counts go from ", void: true},
+		{name: "counts stop rising and end early", counts: slices.DeleteFunc(slices.Clone(flat), func(c g2.Count) bool { return c.At.After(av) }), want: "packets a second"},
+		{name: "no counts", want: "no counts", void: true},
 	} {
 		if err := Counted(tc.counts, r.Add, av); tc.want == "" && err != nil ||
-			tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-			t.Errorf("%s: Counted() = %v, want %q", tc.name, err, tc.want)
+			tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || errors.Is(err, ErrVoid) != tc.void {
+			t.Errorf("%s: Counted() = %v, want %q, void %v", tc.name, err, tc.want, tc.void)
 		}
 	}
 }
