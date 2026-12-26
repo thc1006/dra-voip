@@ -226,6 +226,14 @@ func deaf(t *testing.T, dir string) {
 	record(t, filepath.Join(dir, "call-a"), g0a.Call{Caller: CallA.Callee, Callee: CallA.Callee, Duration: CallA.Duration})
 }
 
+// dropped turns the BYE that ua-a sent in call A into one it got, after
+// ua-b's log has its own.
+func dropped(t *testing.T, dir string) {
+	edit(t, dir, "call-a/ua-a/out/pjsua.log", func(s string) string {
+		return strings.Replace(strings.ReplaceAll(s, "\n19:31:31.052 ", "\n19:31:31.062 "), "TX 536 bytes", "RX 536 bytes", 1)
+	})
+}
+
 // Each violation fails a run whose log of call A is cut, and none a run
 // whose relay-1 was not Registrable before the addition.
 func TestJudgeBesidePrecondition(t *testing.T) {
@@ -317,6 +325,21 @@ func TestJudge(t *testing.T) {
 		{name: "A heard beside its own tone", change: leaked, result: Invalid, reason: "m04-precondition: ua-b does not hear ua-a"},
 		{name: "A recorded for half a second", change: func(t *testing.T, dir string) { rec(t, dir, CallA.Caller, 4000) }, result: Invalid, reason: "m04-precondition: "},
 		{name: "A's callee recorded only the header", change: func(t *testing.T, dir string) { rec(t, dir, CallA.Callee, 0) }, result: Invalid, reason: "m04-precondition: "},
+		{name: "A's callee by a clock 10 ms slow", change: func(t *testing.T, dir string) {
+			edit(t, dir, "call-a/ua-b/out/pjsua.log", func(s string) string { return strings.ReplaceAll(s, "\n19:31:31.059 ", "\n19:31:31.049 ") })
+		}, result: Pass},
+		{name: "A dropped", change: dropped, result: Fail, reason: "m04-dropped: ", more: true},
+		{name: "A hung up by its callee", change: func(t *testing.T, dir string) {
+			dropped(t, dir)
+			edit(t, dir, "call-a/ua-b/out/pjsua.log", func(s string) string { return strings.Replace(s, "RX 567 bytes", "TX 567 bytes", 1) })
+		}, result: Invalid, reason: "m04-precondition: no BYE sent"},
+		{name: "A dropped and its callee log cut", change: func(t *testing.T, dir string) {
+			dropped(t, dir)
+			edit(t, dir, "call-a/ua-b/out/pjsua.log", func(s string) string {
+				before, _, _ := strings.Cut(s, "19:31:31.")
+				return before
+			})
+		}, result: Invalid, reason: "m04-precondition: no BYE sent"},
 		{name: "A not recorded", change: unrecorded, result: Invalid, reason: "m04-precondition: "},
 		{name: "A outside block 1", change: func(t *testing.T, dir string) { records(t, dir, "before", outside) },
 			result: Fail, reason: "m04-carried: "},

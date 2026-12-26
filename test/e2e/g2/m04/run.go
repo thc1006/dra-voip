@@ -116,6 +116,7 @@ func Judge(dir string) (Result, []string) {
 		{"m04-available", given(placed, errors.Join(available, Gained(before.Items, now.Items, block2.Name, kept...)))},
 		{"m04-new-call", given(placed, NewCall(calls, relay3, j3, block2, served...))},
 		{"m04-carried", r.Carried(up == nil)},
+		{"m04-dropped", g2.Dropped(callerA, calleeA, r.Add)},
 		{"m04-kept", given(placed, cmp.Or(Kept(samples, r.Add, av, block1.Name, r.Relay.Spec.ClaimUID), callA))},
 		{"m04-sdp", given(placed, cmp.Or(Unmoved(callerA, calleeA, r.Add, up == nil), callA))},
 		{"m04-media", given(pre, cmp.Or(Media(filepath.Join(dir, "call-a"), counts, r.Add, av), callA))},
