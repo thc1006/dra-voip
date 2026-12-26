@@ -219,3 +219,40 @@ func TestM05Scripts(t *testing.T) {
 		})
 	}
 }
+
+// TestM08Scripts runs the scripts in testdata of each call of the case
+// M08 that ends before its answer across the fake proxy. The proxy gives
+// the 408 that Kamailio gives when the callee stays silent.
+func TestM08Scripts(t *testing.T) {
+	for _, tc := range []struct{ call, callee, callerResult, calleeResult string }{
+		{"ringing", "ring", "SIP/2.0 487 Request Terminated", "canceled"},
+		{"early", "ring", "SIP/2.0 487 Request Terminated", "canceled"},
+		{"busy", "busy", "SIP/2.0 486 Busy Here", "SIP/2.0 486 Busy Here"},
+		{"timeout", "timeout", "SIP/2.0 408 Request Timeout", "silent"},
+	} {
+		t.Run(tc.call, func(t *testing.T) {
+			caller := readTestdata(t, t.TempDir(), "m08-"+tc.call+"-ua-a.json")
+			callee := readTestdata(t, t.TempDir(), "m08-"+tc.callee+"-ua-b.json")
+			refuse := func(Msg) string { return "" }
+			if tc.call == "timeout" {
+				// Past tm's 30 s; the test need not wait for it.
+				if callee[0].Delay <= 30*time.Second {
+					t.Errorf("silent for %v, want more than 30 s", callee[0].Delay)
+				}
+				callee[0].Delay = 100 * time.Millisecond
+				refuse = func(m Msg) string {
+					if strings.HasPrefix(m.Start, "INVITE ") {
+						return "408 Request Timeout"
+					}
+					return ""
+				}
+			}
+			c := startCall(t, caller, callee, refuse)
+			errA, errB := c.wait(t)
+			a, b := steps(t, c.outA), steps(t, c.outB)
+			if errA != nil || errB != nil || len(a) != 1 || len(b) != 1 || a[0].Result != tc.callerResult || b[0].Result != tc.calleeResult {
+				t.Errorf("run = %v at the caller, %v at the callee, steps %+v and %+v; want %q and %q", errA, errB, a, b, tc.callerResult, tc.calleeResult)
+			}
+		})
+	}
+}
