@@ -27,6 +27,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -51,6 +52,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -391,10 +393,12 @@ func TestLabLookCaptures(t *testing.T) {
 	c := g3.Case{LabDriver: "test/e2e/g2/m17.sh", Variants: []g3.Variant{{Name: "run"}, {Name: "g0run", Driver: "test/e2e/g3/d08lab.sh"}}}
 	for _, tc := range []struct {
 		name, file, content string
+		noINVITE            bool
 		want                string
 	}{
 		{name: "whole"},
 		{name: "no bridge", file: "capture/bridge.pcap", want: "bridge.pcap: no such file"},
+		{name: "no call on the bridge", noINVITE: true},
 		{name: "no capture on worker-b", file: "capture/relay-worker-b.pcap", want: "relay-worker-b.pcap: no such file"},
 		{name: "a lost packet", file: "capture/relay-worker-a.json", content: `{"Stop": {"Signaled": true, "DropsKnown": true, "KernelDrops": 1}}`,
 			want: "the relay-worker-a capture's tcpdump exited 0, signaled true, with kernel drops 1"},
@@ -409,9 +413,22 @@ func TestLabLookCaptures(t *testing.T) {
 				labfake.WriteFiles(t, labBuild(t, state, stage))
 				labfake.WriteFiles(t, map[string]string{filepath.Join(root, "hack", "lab", "g3.sh"): "#!/bin/sh\n" + record(`{"items": []}`) + "\n",
 					filepath.Join(dir, "labcap.exit"): "0\n"})
+				var udps []capture.UDP
+				// The second is the first sent again, as Kamailio does.
+				sip := []string{"INVITE c1", "INVITE c1", "INVITE c2", "BYE c1", "OPTIONS o1"}
+				if tc.noINVITE {
+					sip = sip[3:]
+				}
+				for _, s := range sip {
+					method, id, _ := strings.Cut(s, " ")
+					udps = append(udps, capture.UDP{At: time.Unix(1, 0), Src: netip.MustParseAddrPort("10.77.0.21:5060"),
+						Dst: netip.MustParseAddrPort("10.77.0.10:5060"), Payload: fmt.Appendf(nil, "%s sip:ua-b@10.77.0.10 SIP/2.0\r\n"+
+							"Via: SIP/2.0/UDP 10.77.0.21:5060;branch=z9hG4bK1\r\nFrom: <sip:ua-a@10.77.0.21>;tag=a\r\nTo: <sip:ua-b@10.77.0.10>\r\n"+
+							"Call-ID: %s\r\nCSeq: 1 %[1]s\r\nContent-Length: 0\r\n\r\n", method, id)})
+				}
 				for _, n := range names {
 					labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "capture", n+".json"): whole})
-					pcaptest.WriteUDP(t, filepath.Join(dir, "capture", n+".pcap"), nil)
+					pcaptest.WriteUDP(t, filepath.Join(dir, "capture", n+".pcap"), udps)
 				}
 				switch {
 				case tc.content != "":
@@ -436,6 +453,13 @@ func TestLabLookCaptures(t *testing.T) {
 				err = l.look(t.Context(), &r, dir)
 				if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 					t.Fatalf("look: %v, want %q", err, want)
+				}
+				var calls []string
+				if v.Driver == "" && !tc.noINVITE {
+					calls = []string{"c1", "c2"}
+				}
+				if err == nil && (!slices.Equal(r.Resolved.CallIDs, calls) || r.Events.Calls != len(calls)) {
+					t.Errorf("run.json has calls %v (%d), want %v", r.Resolved.CallIDs, r.Events.Calls, calls)
 				}
 				for _, n := range names {
 					listed := slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.Path == runjson.RelPath("capture/"+n+".pcap") })
