@@ -51,24 +51,36 @@ type Lock struct {
 // node holds it. The socket excludes only nodes in the same network
 // namespace, so the caller must run in the host's. Any process there may
 // bind the name: a holder that does not answer as this user is not a
-// node, and the flock alone decides. One whose queue stays full for
+// node, and the flock alone decides. One that refuses the connection is
+// asked again for up to queueWait first. One whose queue stays full for
 // queueWait fails the start instead.
 func AcquireLock(name, path string) (*Lock, error) {
 	if !strings.HasPrefix(name, "@") {
 		return nil, fmt.Errorf("single-instance socket %q is not an abstract name", name)
 	}
 	addr := &net.UnixAddr{Name: name, Net: "unix"}
-	sock, err := net.ListenUnix("unix", addr)
+	var sock *net.UnixListener
 	var pid, uid int
-	var perr error
-	if errors.Is(err, syscall.EADDRINUSE) {
-		pid, uid, perr = peerWait(name)
-		// A node that closes its listener refuses the check, then frees the name.
-		if errors.Is(perr, syscall.ECONNREFUSED) {
-			if sock, err = net.ListenUnix("unix", addr); errors.Is(err, syscall.EADDRINUSE) {
-				pid, uid, perr = peerWait(name)
-			}
+	var err, perr error
+	var deadline time.Time // queueWait after the first refusal
+	// Ask a holder that refuses again, at once and then until the deadline.
+	for {
+		sock, err = net.ListenUnix("unix", addr)
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			break
 		}
+		pid, uid, perr = peerWait(name)
+		if !errors.Is(perr, syscall.ECONNREFUSED) {
+			break
+		}
+		if deadline.IsZero() {
+			deadline = time.Now().Add(queueWait)
+			continue
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(queueStep)
 	}
 	switch {
 	// A queue that stays full may be a node's under a flood of connections:
@@ -109,7 +121,7 @@ func AcquireLock(name, path string) (*Lock, error) {
 }
 
 // queueWait and queueStep bound how long AcquireLock dials again a holder
-// whose queue is full.
+// that refuses the connection or whose queue is full.
 const (
 	queueWait = time.Second
 	queueStep = 50 * time.Millisecond
