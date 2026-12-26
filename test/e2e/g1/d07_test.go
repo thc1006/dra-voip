@@ -75,6 +75,18 @@ func TestFailClosed(t *testing.T) {
 		{"no BlockQuarantine", func(r *Recovery) { r.Quarantines = nil }, "fail"},
 		{"BlockQuarantine of another node", func(r *Recovery) { r.Quarantines[0].Spec.Node = "dravoip-g1-e2e-worker2" }, "fail"},
 		{"not Quarantined", func(r *Recovery) { r.Record = r.Record[:1] }, "fail"},
+		{"not Quarantined, an event missing", func(r *Recovery) { r.Record[1] = events.Event{Seq: 3, Kind: "publish-resources"} }, "void"},
+		{"not Quarantined, dra-voip-node killed", func(r *Recovery) { r.Record[1] = events.Event{Seq: 1, Kind: "register"} }, "void"},
+		{"not Quarantined, dra-voip-node started again", func(r *Recovery) {
+			r.Record = []events.Event{{Seq: 1, Kind: "register"}, {Seq: 2, Kind: "stop"}, {Seq: 1, Kind: "register"}}
+		}, "fail"},
+		{"Available again, an event missing", func(r *Recovery) { r.Record[1] = blockState(3, blockA, "Available") }, "fail"},
+		{"no BlockQuarantine, an event missing", func(r *Recovery) {
+			r.Record[1], r.Quarantines = events.Event{Seq: 3, Kind: "publish-resources"}, nil
+		}, "fail"},
+		{"Quarantined, a later event missing", func(r *Recovery) {
+			r.Record = append(r.Record, events.Event{Seq: 4, Kind: "publish-resources"})
+		}, "holds"},
 		{"no new conflict", func(r *Recovery) { r.Conflicts[1] = 0 }, "fail"},
 		{"relay not killed", func(r *Recovery) { r.Killed = false }, "fail"},
 		{"no conflict needed", func(r *Recovery) { r.Conflict, r.Conflicts[1] = false, 0 }, "holds"},
@@ -278,7 +290,7 @@ func unprepareResult(claim, err string) events.Event {
 // released returns a corrupt run in which relay-1's claim was released.
 func released() OldClaim {
 	return OldClaim{UID: releasedClaim, Gone: true, Journal: unprepareJournal(releasedClaim, "  ", ""), Start: unprepareStart, End: unprepareEnd,
-		Record: []events.Event{unprepareResult(releasedClaim, "")}}
+		Record: []events.Event{{Seq: 1, Kind: "register"}, unprepareResult(releasedClaim, "")}}
 }
 
 func TestUnprepareAfterCorrupt(t *testing.T) {
@@ -292,7 +304,12 @@ func TestUnprepareAfterCorrupt(t *testing.T) {
 		{"Pod stays Terminating", func(o *OldClaim) { o.Gone = false }, "fail"},
 		{"Pod not read", func(o *OldClaim) { o.Gone, o.Unseen = false, errors.New("The connection to the server was refused") }, "void"},
 		{"kubelet's Unprepare failed", func(o *OldClaim) { o.Journal = unprepareJournal(releasedClaim, "  ", `error:\"BlockHeld\"`) }, "fail"},
-		{"recorded with an error", func(o *OldClaim) { o.Record = []events.Event{unprepareResult(releasedClaim, "input/output error")} }, "fail"},
+		{"recorded with an error", func(o *OldClaim) { o.Record[1] = unprepareResult(releasedClaim, "input/output error") }, "fail"},
+		{"not recorded", func(o *OldClaim) { o.Record = o.Record[:1] }, "fail"},
+		{"not recorded, the first event missing", func(o *OldClaim) { o.Record = []events.Event{{Seq: 3, Kind: "publish-resources"}} }, "void"},
+		{"not recorded, the first event missing, Pod stays Terminating", func(o *OldClaim) {
+			o.Record, o.Gone = []events.Event{{Seq: 3, Kind: "publish-resources"}}, false
+		}, "fail"},
 		{"journal not read", func(o *OldClaim) { o.Journal = "" }, "void"},
 		{"journal starts late", func(o *OldClaim) { o.Start = unprepareStart.Add(-2 * time.Minute) }, "void"},
 		{"journal ends early", func(o *OldClaim) { o.End = unprepareEnd.Add(time.Minute) }, "void"},
