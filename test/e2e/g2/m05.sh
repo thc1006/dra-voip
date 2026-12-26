@@ -168,6 +168,57 @@ c3_lands() {
   echo "$id" >"$out/c3-call-id"
 }
 
+# r_drains runs steps 6 and 7: on the hit of c3's offer, or in a control
+# run on RTPengine's reply to it, R is drained as GATEFAULT_VARIANT says;
+# then the driver waits for admission closed in R's log, td, which also
+# makes the hold helper release c3.
+r_drains() {
+  if [[ -s $out/faults.json ]]; then
+    await 30 "the hit of c3's offer" r_sh "grep -qx '$(jq -r '.[0].point' "$out/faults.json") pause' \$d/fault-hits.log"
+  else
+    x=$(<"$out/c3-call-id")
+    await 30 "RTPengine's reply to c3" answered
+  fi
+  mark trigger 6
+  m10_drain
+  mark action 6
+  await 60 "admission closed in R's log" grep -q 'msg="admission closed"' "$out/relay-R.log"
+  mark trigger 7
+  td=$SECONDS
+  mark action 7
+}
+
+# after_td S sleeps until S seconds after td.
+after_td() {
+  local w=$((td + $1 - SECONDS))
+  ((w <= 0)) || sleep "$w"
+}
+
+# calls_after runs the calls after td: n1 at 3 s, once c3's UAs are
+# gone; c2 answered at 5 s and ended at 15 s; c1 held at 5 s, resumed at
+# 10 s and ended at 40 s. It stops n1 once c1 and c2 have ended.
+calls_after() {
+  local k c3=()
+  for k in "${!placed[@]}"; do [[ $k != c3-* ]] || c3+=("${placed[$k]}"); done
+  after_td 3
+  stop "${c3[@]}"
+  wait "${c3[@]}" || true
+  place n1 1 ua-e ua-f
+  fire n1-1 n1-invite
+  after_td 5
+  fire c2-1 c2-answer
+  fire c1-1 c1-hold
+  after_td 10
+  fire c1-1 c1-resume
+  after_td 15
+  fire c2-1 c2-bye
+  after_td 40
+  fire c1-1 c1-bye
+  wait "${placed[c1-1]}" "${placed[c2-1]}" || true
+  stop "${placed[n1-1]}"
+  wait "${placed[n1-1]}" || true
+}
+
 # A test that sources this file gets the functions and no run.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
@@ -184,6 +235,9 @@ if [[ -s $out/faults.json ]]; then
 else
   : >"$out/hold.log"
 fi
-step "M05 steps 5 to 7: c3 on R"
+step "M05 steps 5 to 7: c3 on R, R's drain and td"
 c3_lands
+r_drains
+step "M05: the calls after td"
+calls_after
 step "done"
