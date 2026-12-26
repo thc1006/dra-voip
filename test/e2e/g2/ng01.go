@@ -116,9 +116,10 @@ func KamailioRequests(udps []capture.UDP, kamailio netip.Addr, gate netip.AddrPo
 // forwarded judges ng01-offer, ng01-answer and ng01-delete: each request
 // of reqs, Kamailio's for the call, must be in exactly one message of
 // sent, what the gate sent RTPengine, without its dra-* keys and
-// otherwise equal. A command Kamailio did not send voids its judgment.
+// otherwise equal. A command Kamailio did not send voids its judgment, and
+// so does missed, why sent may lack a message; one sent twice still fails.
 // The notes list the messages of sent that are no request of reqs.
-func forwarded(reqs, sent []ngstream.Message) (checks []ngCheck, notes []string) {
+func forwarded(reqs, sent []ngstream.Message, missed error) (checks []ngCheck, notes []string) {
 	matched := make([]bool, len(sent))
 	for _, cmd := range ng01Commands {
 		c := ngCheck{id: "ng01-" + cmd}
@@ -131,11 +132,15 @@ func forwarded(reqs, sent []ngstream.Message) (checks []ngCheck, notes []string)
 			for _, i := range copies {
 				matched[i] = true
 			}
-			if len(copies) != 1 {
+			if missed != nil {
+				// TCP may have sent one message again, under its cookie.
+				copies = slices.CompactFunc(copies, func(i, j int) bool { return sent[i].Cookie == sent[j].Cookie })
+			}
+			if len(copies) > 1 || len(copies) == 0 && missed == nil {
 				errs = append(errs, fmt.Errorf("the %s from Kamailio under cookie %s reached RTPengine %d times, want once", cmd, r.Cookie, len(copies)))
 			}
 		}
-		c.err = errors.Join(errs...)
+		c.err, c.void = errors.Join(errs...), missed
 		if !slices.ContainsFunc(reqs, func(r ngstream.Message) bool { return r.Value["command"] == cmd }) {
 			c.void = fmt.Errorf("no %s from Kamailio for the call", cmd)
 		}
@@ -184,7 +189,7 @@ func draKeys(dirs []ngstream.Direction) error {
 }
 
 // backend is a capture of the connections from a gate to RTPengine on one
-// node's loopback, split into NG messages, or why it cannot be judged.
+// node's loopback, split into NG messages, and why it may lack some.
 type backend struct {
 	id   runjson.ID
 	dirs []ngstream.Direction
@@ -202,25 +207,25 @@ func backends(call string, r runjson.Run) map[string]backend {
 		}
 		b, h := backend{id: cp.ID}, r.CaptureHealth[i]
 		j := slices.IndexFunc(r.Files, func(f runjson.File) bool { return f.ID == cp.PCAP })
-		switch {
-		case !h.Ready.OK || !h.Stop.OK || !h.Drops.OK:
-			b.err = fmt.Errorf("capture %s is not whole", cp.ID)
-		case j < 0:
+		if j < 0 {
 			b.err = fmt.Errorf("capture %s has no pcap file", cp.ID)
-		default:
+		} else {
 			segs, cut, err := capture.ReadTCP(filepath.Join(call, string(r.Files[j].Path)))
 			if err == nil && cut {
 				err = errors.New("the file is cut inside a record")
 			}
-			if err == nil {
-				b.dirs, err = ngstream.Split(segs, ngstream.GateCookie)
-			}
+			var serr error
+			b.dirs, serr = ngstream.Split(segs, ngstream.GateCookie)
+			err = cmp.Or(err, serr)
 			if i := slices.IndexFunc(b.dirs, func(d ngstream.Direction) bool { return d.Cut > 0 }); err == nil && i >= 0 {
 				err = fmt.Errorf("it ends %d bytes inside a message from %v to %v", b.dirs[i].Cut, b.dirs[i].Src, b.dirs[i].Dst)
 			}
 			if err != nil {
 				b.err = fmt.Errorf("capture %s: %s", cp.ID, g0a.MaskText(call, err.Error()))
 			}
+		}
+		if !h.Ready.OK || !h.Stop.OK || !h.Drops.OK {
+			b.err = fmt.Errorf("capture %s is not whole", cp.ID)
 		}
 		out[string(cp.Host)] = b
 	}
@@ -230,9 +235,10 @@ func backends(call string, r runjson.Run) map[string]backend {
 // ng01Checks judges NG01 on r, the formal run in call, with eos, the
 // EndpointOwnerships of its path run. ng01-no-dra-keys judges draKeys on
 // each node that has a relay's block, the others forwarded on the gate of
-// the relay that took the call's first offer, void unless the bridge
-// capture is whole. It returns the backend captures it read and the notes
-// of forwarded.
+// the relay that took the call's first offer. Those are void unless the
+// bridge capture and that gate's capture are whole, but one that failed
+// still fails. It returns the backend captures it read and the notes of
+// forwarded.
 func ng01Checks(call string, r runjson.Run, eos []v1alpha1.EndpointOwnership) (checks []ngCheck, read []runjson.ID, notes []string) {
 	bs := backends(call, r)
 	t, relay, offer, unknown := chosenOffer(call)
@@ -240,6 +246,7 @@ func ng01Checks(call string, r runjson.Run, eos []v1alpha1.EndpointOwnership) (c
 	var dirs []ngstream.Direction
 	var sent []ngstream.Message
 	var voids []error
+	var missed error // why sent may lack a message
 	nodes := map[string]bool{}
 	for _, eo := range eos {
 		for _, b := range eo.Spec.Blocks {
@@ -255,22 +262,20 @@ func ng01Checks(call string, r runjson.Run, eos []v1alpha1.EndpointOwnership) (c
 			if !ok {
 				c.err = fmt.Errorf("no capture of the connections to RTPengine on node %q", node)
 			}
-			if c.err == nil && !nodes[node] {
+			if (c.err == nil || len(c.dirs) > 0) && !nodes[node] {
 				dirs, read = append(dirs, c.dirs...), append(read, c.id)
 			}
 			nodes[node] = true
-			switch {
-			case c.err != nil:
+			if c.err != nil {
 				voids = append(voids, c.err)
-			case gate == pick && unknown == nil:
+			}
+			if gate == pick && unknown == nil {
+				missed = cmp.Or(missed, c.err)
 				for _, d := range c.dirs {
 					if d.Dst.Port() == uint16(b.RelayBackend.Port) {
 						sent = append(sent, d.Messages...)
 					}
 				}
-			}
-			if gate == pick && unknown == nil {
-				unknown = c.err
 			}
 		}
 	}
@@ -284,7 +289,7 @@ func ng01Checks(call string, r runjson.Run, eos []v1alpha1.EndpointOwnership) (c
 		}
 	}
 	if unknown == nil {
-		checks, notes = forwarded(reqs, sent)
+		checks, notes = forwarded(reqs, sent, missed)
 		// The gate may have dropped a request that the capture lacks.
 		lost := bridgeWhole(r, st.Frames)
 		if err := st.Lost(); err != nil {
