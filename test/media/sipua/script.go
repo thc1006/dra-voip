@@ -33,8 +33,9 @@ import (
 // sends the 200 to the first INVITE, held after its 180 until then. An
 // invite or a reinvite with a Code is met by a final response with that
 // code instead of a 2xx; such an invite is the only step, as no call
-// follows it. A reinvite offers audio of payload type Payload, and video
-// on port Video if set; the UA sends PCMU in any case.
+// follows it. An invite whose Cancel is "ringing" is canceled at its 180,
+// and expects 487. A reinvite offers audio of payload type Payload, and
+// video on port Video if set; the UA sends PCMU in any case.
 type Step struct {
 	ID      string
 	File    string
@@ -42,6 +43,7 @@ type Step struct {
 	Action  string
 	To      string
 	CallID  string
+	Cancel  string
 	Dir     string
 	Code    int
 	Delay   time.Duration
@@ -55,15 +57,15 @@ func ReadScript(r io.Reader) ([]Step, error) {
 	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	var in []struct {
-		ID, File, Timeout, Action, To, CallID, Dir, Delay string
-		Code, Payload, Video                              int
+		ID, File, Timeout, Action, To, CallID, Cancel, Dir, Delay string
+		Code, Payload, Video                                      int
 	}
 	if err := dec.Decode(&in); err != nil {
 		return nil, err
 	}
 	steps := make([]Step, len(in))
 	for i, s := range in {
-		steps[i] = Step{ID: s.ID, File: s.File, Action: s.Action, To: s.To, CallID: s.CallID, Dir: s.Dir, Code: s.Code, Payload: s.Payload, Video: s.Video}
+		steps[i] = Step{ID: s.ID, File: s.File, Action: s.Action, To: s.To, CallID: s.CallID, Cancel: s.Cancel, Dir: s.Dir, Code: s.Code, Payload: s.Payload, Video: s.Video}
 		var err error
 		if s.Timeout != "" {
 			steps[i].Timeout, err = time.ParseDuration(s.Timeout)
@@ -98,6 +100,8 @@ func check(steps []Step) error {
 		return fmt.Errorf("%s after an invite that gets %d", s.Action, steps[0].Code)
 	case s.CallID != "" && s.Action != "invite":
 		return fmt.Errorf("Call-ID %q of action %q", s.CallID, s.Action)
+	case s.Cancel != "" && (s.Cancel != "ringing" || s.Action != "invite" || s.Code != 487):
+		return fmt.Errorf("cancel %q of action %q with code %d", s.Cancel, s.Action, s.Code)
 	case s.Action == "reinvite" && !slices.Contains([]string{"sendrecv", "sendonly", "recvonly", "inactive"}, s.Dir):
 		return fmt.Errorf("reinvite in direction %q", s.Dir)
 	case s.Action != "reinvite" && s.Dir != "":
