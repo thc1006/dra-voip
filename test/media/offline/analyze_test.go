@@ -353,19 +353,23 @@ func TestUnobservedRelayTap(t *testing.T) {
 	dir := t.TempDir()
 	udps := directCall()
 	at := udps[len(udps)-1].At
-	bye := capture.UDP{At: at.Add(10 * time.Millisecond), Src: sipA, Dst: sipKam,
-		Payload: sipMsg("BYE sip:ua-b@10.77.10.22 SIP/2.0", "2 BYE", "10.77.10.21:4000")}
 	toA := capture.UDP{At: at, Src: netip.MustParseAddrPort("10.77.10.22:4000"), Dst: netip.MustParseAddrPort("10.77.10.21:4000"),
 		Payload: append([]byte{0x80, 0, 0, 1, 0, 0, 0, 160, 0, 0, 0, 8}, make([]byte, 160)...)}
 	points := []Point{{ID: "bridge", Path: "capture/bridge.pcap"}, {ID: "tap-relay", Path: "capture/tap-relay.pcap"},
 		{ID: "tap-ua-a", Path: "capture/tap-ua-a.pcap"}, {ID: "tap-ua-b", Path: "capture/tap-ua-b.pcap"}}
-	for _, pt := range points {
-		us := append(slices.Clone(udps), bye)
-		if pt.ID == "tap-relay" {
-			us = append(us, toA)
+	// record writes the captures, with the BYE after the relay's last packet.
+	record := func(after time.Duration) {
+		bye := capture.UDP{At: at.Add(after), Src: sipA, Dst: sipKam,
+			Payload: sipMsg("BYE sip:ua-b@10.77.10.22 SIP/2.0", "2 BYE", "10.77.10.21:4000")}
+		for _, pt := range points {
+			us := slices.Clone(udps)
+			if pt.ID == "tap-relay" {
+				us = append(us, toA)
+			}
+			writePcap(t, dir, pt.Path, append(us, bye))
 		}
-		writePcap(t, dir, pt.Path, us)
 	}
+	record(10 * time.Millisecond)
 	if err := os.WriteFile(filepath.Join(dir, "call.json"), []byte(`{"caller":"ua-a","callee":"ua-b","duration":"20s"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -384,17 +388,24 @@ func TestUnobservedRelayTap(t *testing.T) {
 		t.Errorf("judgments %q (%v), want %q", got, err, want)
 	}
 	// Without Kamailio's pick the tap may be of another relay, but the stop
-	// was not observed on any.
+	// was not observed on any. The relay stopped forwarding 5 s before the
+	// BYE, so the run must not hold as T3's no-stop.
+	record(5 * time.Second)
+	noStop, _ := baseline.Find("g0b", "T3", "no-stop")
 	in.NoPick = []string{"ua-a"}
+	want = []string{judge.ObservationInput.Reason("the injection was not observed"), noPick}
 	for _, in.Topology.Sets = range []map[string]int{in.Topology.Sets, nil} {
 		js, err = Unobserved(in, r)
 		if err != nil || len(js) != 2 {
 			t.Fatalf("without a pick, sets %v: judgments %+v, %v; want 2", in.Topology.Sets, js, err)
 		}
 		for _, j := range js {
-			if j.Result != judge.InjectionInvalid || !slices.Equal(j.Reasons, []string{noPick}) {
-				t.Errorf("without a pick, sets %v: %s %s %q, want injection-invalid", in.Topology.Sets, j.ID, j.Result, j.Reasons)
+			if j.Result != judge.InjectionInvalid || !slices.Equal(j.Reasons, want) {
+				t.Errorf("without a pick, sets %v: %s %s %q, want injection-invalid with %q", in.Topology.Sets, j.ID, j.Result, j.Reasons, want)
 			}
+		}
+		if o, why := baseline.Outcome(noStop, baseline.Seen{Judgments: js, Premises: noStop.Premises}); o.Holds {
+			t.Errorf("without a pick, sets %v: T3 no-stop holds (%s)", in.Topology.Sets, why)
 		}
 	}
 }
