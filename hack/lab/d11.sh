@@ -347,7 +347,7 @@ node_log worker-a >"$out/before/dra-voip-node.log"
 if [[ $variant == register-early ]]; then
   # Its hits are counted across restarts: the point fires in the new boot,
   # once the file is on the disk the reset keeps.
-  on "$a" 'echo "[{\"point\":\"start/register-early\",\"action\":\"reorder\",\"count\":1}]" | sudo tee /var/lib/dra-voip/faults.json && sudo sync -f /var/lib/dra-voip' >>"$out/steps.txt"
+  on "$a" 'echo "[{\"point\":\"start/register-early\",\"action\":\"reorder\",\"count\":1}]" | sudo tee /var/lib/dra-voip/faults.json.tmp && sudo mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json && sudo sync -f /var/lib/dra-voip' >>"$out/steps.txt"
 fi
 if [[ $variant == boot-* ]]; then
   log "relay-1 deleted"
