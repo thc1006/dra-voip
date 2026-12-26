@@ -143,13 +143,15 @@ func TestG2UpKamailioNode(t *testing.T) {
 // A g2_kamailio_node that is no node of the cluster stops g2_up before it
 // makes the cluster.
 func TestG2UpUnknownKamailioNode(t *testing.T) {
-	out := g2Up(t, `name=c; fail() { echo "fail $*" >>"$out/calls"; exit 0; }; g2_kamailio_node=w3`)
-	b, err := os.ReadFile(filepath.Join(out, "calls"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "fail g2_kamailio_node w3 is not one of c-control-plane, w1 and w2\n"; string(b) != want {
-		t.Errorf("g2_up called %q, want %q", b, want)
+	for _, node := range []string{"w3", "w", "w1 w2"} {
+		out := g2Up(t, `name=c; fail() { echo "fail $*" >>"$out/calls"; exit 0; }; g2_kamailio_node='`+node+`'`)
+		b, err := os.ReadFile(filepath.Join(out, "calls"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "fail g2_kamailio_node " + node + " is not one of c-control-plane, w1 and w2\n"; string(b) != want {
+			t.Errorf("g2_up called %q, want %q", b, want)
+		}
 	}
 }
 
