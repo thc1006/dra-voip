@@ -14,6 +14,12 @@ D11-G1 is the part of D11 that rebuilds the CDI spec and configuration after a r
 judged in G1; the D11 row is the whole case, judged in G2. Cases NG01 to NG15 overlap some
 other cases, for example NG12 and M14, and each row gets its own verdict.
 
+X04 is not core, but eight of its observations are safety checks, named in
+[its section](cases/g2.md#x04). G2 is complete only when each of the eight has a judge and
+has held in a valid run of every variant in which it is judged. A failure of one of them in
+any valid run blocks G2 until it is fixed. A failure of any other observation needs only an
+issue, as for a case that is not core.
+
 | Verdict | Meaning |
 |---|---|
 | PASS | All three runs meet the required observation. |
@@ -97,6 +103,7 @@ describes.
 | [NG11](cases/g2.md#ng11) | G2 | Yes | lab | PENDING | | |
 | [NG12](cases/g2.md#ng12) | G2 | Yes | lab | PENDING | | |
 | [NG13](cases/g2.md#ng13) | G2 | Yes | lab | PENDING | | |
+| [X04](cases/g2.md#x04) | G2 | No (safety checks) | lab | PENDING | | |
 | [D03](cases/g3.md#d03) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#d03) | |
 | [D08](cases/g3.md#d08) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#d08) | |
 | [D12](cases/g3.md#d12) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#d12) | |

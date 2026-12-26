@@ -61,7 +61,7 @@ const help = "Check the draft with hack/verify-evidence-mask.sh DIR before posti
 // under 18 KB. A file over maxSize is likely the wrong one, such as a pcap.
 const maxSize = 4 << 20
 
-// maxTable bounds docs/acceptance.md, which is under 8 KB.
+// maxTable bounds docs/acceptance.md, which is under 16 KB.
 const maxTable = 1 << 20
 
 // failAssumes says what a FAIL draft without -attempt takes on trust.
