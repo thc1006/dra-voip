@@ -203,6 +203,36 @@ func TestRelayEpochNeedsHolder(t *testing.T) {
 	}
 }
 
+// An object whose name is not recorded goes to Ended as well once the
+// relay has ended. Another epoch's object is left alone.
+func TestEpochStatusWithoutName(t *testing.T) {
+	for _, long := range []bool{false, true} {
+		tn := newTestNode(t)
+		tn.prepared(t)
+		epoch := tn.addEpoch(t, testUID)
+		tn.setBlock(t, "Starting", false)
+		tn.setHolder(t, "")
+		object := func(epoch string, long bool) *v1alpha1.RelayEpoch {
+			return &v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.RelayEpochName("worker-a", testBlock, epoch, long)},
+				Spec: v1alpha1.RelayEpochSpec{Node: "worker-a", Block: testBlock, ClaimUID: testUID, PodUID: testPod, Epoch: epoch, SetID: 1, Incarnation: 1}}
+		}
+		own, other := object(epoch.String(), long), object(epoch.String(), !long)
+		other.Spec.Epoch = "0123456789abcdef0123456789abcdef"
+		tn.res.objs = map[string]*v1alpha1.RelayEpoch{own.Name: own, other.Name: other}
+		tn.watch(epoch, proc.Identity{PID: 1})
+		tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
+		if err := errors.Join(tn.WatchEpochs(t.Context()), tn.SyncEpochStatus(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+		if got := tn.res.objs[own.Name].Status.Node.Phase; got != "Ended" {
+			t.Errorf("long %v: phase %q, want Ended", long, got)
+		}
+		if got := tn.res.objs[other.Name].Status.Node.Phase; got != "" {
+			t.Errorf("long %v: phase %q of another epoch, want none", long, got)
+		}
+	}
+}
+
 // A name taken for the same node, block and epoch is reused; for another
 // the long name is used, and a second collision leaves no name recorded.
 func TestRelayEpochNameCollision(t *testing.T) {

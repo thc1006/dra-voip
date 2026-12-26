@@ -20,6 +20,7 @@ package node
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -37,6 +38,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -208,6 +210,28 @@ func TestRelayConnectedEvent(t *testing.T) {
 		if n := strings.Count(tn.log.String(), want); n != []int{1, 1, 2}[i] {
 			t.Errorf("connection %d: %d events with %s, want %d; events %s", i, n, want, []int{1, 1, 2}[i], tn.log.String())
 		}
+	}
+}
+
+// The drain asked of a RelayEpoch whose name is not recorded goes to the
+// relay too.
+func TestDrainRequestWithoutName(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.serving(t, &alive)
+	tn.askDrain(t, epoch, v1alpha1.Drain{Requested: true})
+	err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) error {
+		return tx.tx.ChangeEpoch(tn.Record, epoch, func(e *state.Epoch) error {
+			e.RelayEpoch = ""
+			return nil
+		})
+	})
+	if err := errors.Join(err, tn.SyncEpochStatus(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	want := authority.Push{V: 2, Push: authority.PushDrainRequest, Epoch: epoch.String(), DeadlineMs: authority.MaxDeadlineMs}
+	if _, ps := tn.connect(t); !slices.Equal(ps, []authority.Push{want}) {
+		t.Errorf("pushes %+v, want %+v", ps, want)
 	}
 }
 
