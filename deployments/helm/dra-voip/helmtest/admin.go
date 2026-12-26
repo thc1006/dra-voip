@@ -40,6 +40,7 @@ var AdminUses = []AdminUse{
 	{"dra.voip/holderreleases get", "cli:clear-holder"},
 	{"dra.voip/holderreleases create", "cli:clear-holder"},
 	{"dra.voip/holderreleases delete", "help:clear-holder"},
+	{"dra.voip/holderreleases delete", "doc:clearing-a-claim-that-kubelet-never-unprepares"},
 	{"dra.voip/relaydrains list", "doc:maintenance-of-a-node-with-relays"},
 	{"dra.voip/relaydrains get", "cli:drain"},
 	{"dra.voip/relaydrains get", "doc:maintenance-of-a-node-with-relays"},
