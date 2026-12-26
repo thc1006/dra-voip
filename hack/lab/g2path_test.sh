@@ -229,12 +229,14 @@ for w in worker-a worker-b; do
     fail "no state.db of $w"
 done
 if grep -q 'state.db\|differs' "$T/ok/steps.txt"; then fail "state.db: $(grep 'state.db\|differs' "$T/ok/steps.txt")"; fi
-# Clock probes to cp and each worker, then their sleep 10, as g2_record takes.
-want="ip-cp 9500 2000 $T/ok/clock/probe-cp.txt
+# Clock probes to each VM, then their sleep 10, as g2_record takes.
+want="10.78.0.21 9500 2000 $T/ok/clock/probe-ua-1.txt
+10.78.0.22 9500 2000 $T/ok/clock/probe-ua-2.txt
+ip-cp 9500 2000 $T/ok/clock/probe-cp.txt
 ip-worker-a 9500 2000 $T/ok/clock/probe-worker-a.txt
 ip-worker-b 9500 2000 $T/ok/clock/probe-worker-b.txt
 10"
-[[ $(head -3 "$T/probe.args" | sort; tail -n +4 "$T/probe.args") == "$want" ]] || fail "clock probes: $(cat "$T/probe.args")"
+[[ $(head -5 "$T/probe.args" | sort; tail -n +6 "$T/probe.args") == "$want" ]] || fail "clock probes: $(cat "$T/probe.args")"
 if grep -q 'clock probe' "$T/ok/steps.txt"; then fail "clock probes: $(grep 'clock probe' "$T/ok/steps.txt")"; fi
 jq -e --arg cfg "$(printf cfg | sha256sum | cut -d' ' -f1)" \
   '.seed == 7 and .callExit == 0 and .allocation.claimUID == "uid-relay-1" and .g2cfgSHA256 == $cfg' "$T/ok/run.json" >/dev/null ||
