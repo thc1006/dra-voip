@@ -33,7 +33,8 @@
 # make lab-tools: g0run and the tools it runs from its own directory.
 # SHA256SUMS, written last, lists every other file. A formal stage comes
 # from a clone whose .git is a directory; -check also takes a git
-# worktree, where Go records the commit in a binary too.
+# worktree, where Go records the commit in a binary too. A STAGE
+# inside the clone must be in a directory that git ignores.
 # Exit status: 0 when the stage is made, 2 for a usage error or a tree it
 # does not take, and that of the failed step when one fails, which is 2
 # too for make.
@@ -98,9 +99,17 @@ CGO_ENABLED=0 go build -trimpath -o "$S/bin/" ./hack/demo/manifests ./hack/kind/
 cp test/e2e/g1/cmd/observer/dra-voip-observer.service "$S/bin/"
 cp -r deployments/helm/dra-voip "$S/chart"
 cp hack/lab/g2path.sh hack/lab/lib.sh hack/lab/relayident.sh hack/lab/d11.sh test/e2e/g2/gatefault-hold.sh test/e2e/g2/m04/m04lab.sh "$S/"
+# In this order a commit between the two shows as a moved HEAD.
+changes=$(git status --porcelain)
 now=$(git rev-parse HEAD)
+why=
 if [[ $now != "$commit" ]]; then
-  echo "g2stage.sh: HEAD moved from $commit to $now in the build" >&2
+  why="HEAD moved from $commit to $now in the build"
+elif [[ -n $changes ]]; then
+  why="the tree has changes after the build:"$'\n'"$changes"
+fi
+if [[ -n $why ]]; then
+  echo "g2stage.sh: $why" >&2
   rm -rf "$S"
   exit 2
 fi

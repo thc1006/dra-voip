@@ -59,6 +59,7 @@ cat >"$T/bin/make" <<'SH'
 mkdir -p _output/lab/bin
 for b in g0run labctl probe resp; do echo "$b" >"_output/lab/bin/$b"; done
 [[ -z ${MOVE_HEAD:-} ]] || git -c user.name=t -c user.email=t@t commit -q --allow-empty -m moved
+[[ -z ${CHANGE:-} ]] || echo change >>"$CHANGE"
 SH
 # go build writes each package's path to its binary, in -o's directory or
 # file; go version prints the build tags, and for voip-relay the commit
@@ -158,6 +159,14 @@ stage "$T/s"
 if ! { ((rc == 2)) && grep -q 'exists' "$T/out"; }; then fail "existing STAGE: exit $rc, $(cat "$T/out")"; fi
 MOVE_HEAD=1 stage "$T/moved"
 if ! { ((rc == 2)) && grep -q 'HEAD moved' "$T/out" && [[ ! -e $T/moved ]]; }; then fail "HEAD moved in the build: exit $rc, $(cat "$T/out")"; fi
+for f in hack/lab/g2path.sh hack/lab/new.go; do
+  CHANGE=$f stage "$T/${f##*/}"
+  if ! { ((rc == 2)) && grep -q "has changes after" "$T/out" && grep -q "$f" "$T/out" && [[ ! -e $T/${f##*/} ]]; }; then
+    fail "$f changed in the build: exit $rc, $(cat "$T/out")"
+  fi
+  git -C "$C" checkout -q .
+  rm -f "$C/hack/lab/new.go"
+done
 
 ((fails == 0)) || exit 1
 echo "g2stage_test: ok"
