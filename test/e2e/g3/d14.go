@@ -466,6 +466,9 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 	} else if d := end.Sub(ready); d < backWait {
 		ret.Lacks = append(ret.Lacks, fmt.Sprintf("the wait ended %s after the Node was Ready again, not %s or more", d.Round(time.Second), backWait))
 	}
+	if _, lost := g1.Whole(r.Record); lost != "" && len(r.Record) > 0 {
+		ret.Lacks = append(ret.Lacks, "whether it registered is not known: "+lost)
+	}
 	for _, e := range r.Record {
 		var d struct{ Error json.RawMessage }
 		if at := time.Unix(0, e.Realtime); e.Kind == "register-result" && later[e.BootID] &&
