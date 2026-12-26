@@ -166,22 +166,50 @@ var readSchema = sync.OnceValues(func() ([]byte, error) {
 	return out, err
 })
 
-// startDB starts the pinned PostgreSQL on 127.0.0.1 with the tables of
-// g2.cfg, from the Kamailio image's own schema files, and rows, SQL that
-// fills them. It returns the server's port.
+// dataDir makes a PostgreSQL data directory with the tables of g2.cfg, from
+// the Kamailio image's own schema files, once per test process. It returns
+// it as a tar.gz.
+var dataDir = sync.OnceValues(func() ([]byte, error) {
+	schema, err := readSchema()
+	if err != nil {
+		return nil, err
+	}
+	rt, err := containers.New()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "g2schema")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	// The image's init script reads the file as the postgres user.
+	if err := errors.Join(os.Chmod(dir, 0o755), os.WriteFile(filepath.Join(dir, "g2.sql"), schema, 0o644)); err != nil {
+		return nil, err
+	}
+	out, _, err := rt.Cmd(context.Background(), "run", "--rm", "--pull=never", "--network", "none", "--log-driver", "none",
+		"--name", fmt.Sprintf("%sg2cfg-data-%d", containers.Prefix, os.Getpid()), "--label", "io.dravoip.tool=g2cfg-test",
+		"-v", dir+":/docker-entrypoint-initdb.d:ro", "--tmpfs", pgTmpfs,
+		"-e", "POSTGRES_USER=kamailio", "-e", "POSTGRES_DB=kamailio", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
+		kamailiocfg.PostgresImage, "sh", "-c", `docker-ensure-initdb.sh >&2 && tar -cz -C "$PGDATA" .`)
+	return out, err
+})
+
+// pgTmpfs is in place of the PostgreSQL image's volume, which rm -f would
+// leave behind.
+const pgTmpfs = "/var/lib/postgresql/data:rw,size=512m"
+
+// startDB starts the pinned PostgreSQL on 127.0.0.1 on a copy of dataDir,
+// and runs rows, SQL that fills its tables. It returns the server's port.
 func (k *g2) startDB(rows string) string {
 	t := k.t
 	t.Helper()
-	schema, err := readSchema()
+	data, err := dataDir()
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	// The server reads the files as its own user, in name order.
-	if err := os.Chmod(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for name, b := range map[string][]byte{"g2.sql": schema, "rows.sql": []byte(rows)} {
+	for name, b := range map[string][]byte{"data.tar.gz": data, "rows.sql": []byte(rows)} {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -198,22 +226,21 @@ func (k *g2) startDB(rows string) string {
 		Image:       kamailiocfg.PostgresImage,
 		Labels:      map[string]string{"io.dravoip.tool": "g2cfg-test"},
 		HostNetwork: true,
-		Mounts:      []containers.Mount{{Host: dir, Container: "/docker-entrypoint-initdb.d", ReadOnly: true}},
-		// In place of the image's volume, which rm -f would leave behind.
-		Tmpfs: []string{"/var/lib/postgresql/data:rw,size=512m"},
+		Mounts:      []containers.Mount{{Host: dir, Container: "/start", ReadOnly: true}},
+		Tmpfs:       []string{pgTmpfs},
 		// The server takes its port from PGPORT, as psql in the container does.
-		Env:  map[string]string{"POSTGRES_USER": "kamailio", "POSTGRES_DB": "kamailio", "POSTGRES_HOST_AUTH_METHOD": "trust", "PGPORT": port},
-		Args: []string{"-c", "listen_addresses=127.0.0.1"},
+		Env:  map[string]string{"PGPORT": port},
+		Args: []string{"sh", "-c", `tar -xz -f /start/data.tar.gz -C "$PGDATA" && exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1`},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The image fills the database through a server without TCP, then
-	// starts the one that listens. Its pid file shows when it listens: a
-	// TCP check could reach another server that took the port.
+	// The pid file shows when the server listens: a TCP check could reach
+	// another server that took the port.
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	ready := `until awk 'NR == 6 { a = $1 } NR == 8 { s = $1 } END { exit !(a == "127.0.0.1" && s == "ready") }' "$PGDATA/postmaster.pid" 2>/dev/null; do sleep 0.2; done`
+	ready := `until awk 'NR == 6 { a = $1 } NR == 8 { s = $1 } END { exit !(a == "127.0.0.1" && s == "ready") }' "$PGDATA/postmaster.pid" 2>/dev/null; do sleep 0.2; done
+if [ -s /start/rows.sql ]; then psql -q -v ON_ERROR_STOP=1 -U kamailio -f /start/rows.sql; fi`
 	if err := k.rt.Exec(ctx, k.db, "sh", "-c", ready); err != nil {
 		log, _ := k.rt.Logs(context.Background(), k.db)
 		t.Fatalf("PostgreSQL is not ready: %v\n%s", err, log)
