@@ -76,7 +76,7 @@ type stream struct {
 // message. A SYN after a FIN or a reset starts a new direction, and so
 // does a segment after bytes that the capture missed, whose messages count
 // from the first segment that begins one. Missed bytes, and a segment
-// before a direction's start, are an ErrMissed, beside the directions. When
+// before a direction's start, are an errMissed, beside the directions. When
 // only an ACK shows the missed bytes, a message sent again after it counts
 // twice.
 func Split(segs []capture.TCP, cookie *regexp.Regexp) ([]Direction, error) {
@@ -109,9 +109,9 @@ func Split(segs []capture.TCP, cookie *regexp.Regexp) ([]Direction, error) {
 	return out, first
 }
 
-// ErrMissed is in Split's error: the capture missed bytes, so what it has
+// errMissed is in Split's error: the capture missed bytes, so what it has
 // may not be the first of its kind.
-var ErrMissed = errors.New("the capture missed bytes")
+var errMissed = errors.New("the capture missed bytes")
 
 func (s *stream) add(seg capture.TCP) error {
 	switch {
@@ -127,12 +127,12 @@ func (s *stream) add(seg capture.TCP) error {
 	}
 	// Signed, so that a stream past 2^32 compares right.
 	if int32(seg.Seq-s.first) < 0 {
-		return fmt.Errorf("%w: a segment at sequence %d is before the stream's start at %d", ErrMissed, seg.Seq, s.first)
+		return fmt.Errorf("%w: a segment at sequence %d is before the stream's start at %d", errMissed, seg.Seq, s.first)
 	}
 	p := seg.Payload
 	switch d := int32(s.next - seg.Seq); {
 	case d < 0:
-		return fmt.Errorf("%w: %d bytes before sequence %d", ErrMissed, -d, seg.Seq)
+		return fmt.Errorf("%w: %d bytes before sequence %d", errMissed, -d, seg.Seq)
 	case d > 0:
 		p = p[min(int(d), len(p)):]
 	}
