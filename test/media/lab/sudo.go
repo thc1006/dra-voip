@@ -177,7 +177,7 @@ func allowed(c SudoCall, stateDir string) error {
 			return fmt.Errorf("nftclock %s is not the one beside this tool: %v", a[0], err)
 		}
 		return nil
-	case n == 9 && a[0] == "tcpdump" && a[1] == "-i" && slices.Equal(a[3:], []string{"--immediate-mode", "-s", "0", "-U", "-w", "-"}):
+	case n == 11 && a[0] == "tcpdump" && a[1] == "-i" && slices.Equal(a[3:], []string{"--immediate-mode", "-B", "16384", "-s", "0", "-U", "-w", "-"}):
 		if slices.Contains(captureIfaces(), a[2]) {
 			return nil
 		}
