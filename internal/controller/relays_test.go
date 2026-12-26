@@ -728,6 +728,53 @@ func TestRefusedCreateAfterUpgrade(t *testing.T) {
 	}
 }
 
+// TestRefusedRecordedAfterConflict checks that a refused relay is recorded
+// when another writer changes the ledger at the same time, unless that
+// writer recorded the relay's Pod.
+func TestRefusedRecordedAfterConflict(t *testing.T) {
+	const uid = "5f0c3c2e-7c1e-4bb4-9d7e-3a0e1b2c4d5e"
+	for _, tc := range []struct {
+		relay, value string // what the other writer writes
+		want         string // relay-1's value then
+		updates      int
+	}{
+		{"relay-2", "", createRefused, 2},
+		{"relay-1", uid, uid, 1},
+	} {
+		c := cluster(ledger(nil))
+		c.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), "relay-1", nil)
+		})
+		r := NewRelays(c, relaysOf(map[string]string{"relay-1": ""}), images, new(events).warn, quiet)
+		if err := r.sync(t.Context(), "voip-ns1"); !apierrors.IsInvalid(err) {
+			t.Fatalf("sync: %v, want the refusal", err)
+		}
+		updates := 0
+		c.PrependReactor("update", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			if updates++; updates > 1 {
+				return false, nil, nil
+			}
+			gvr := a.GetResource()
+			obj, err := c.Tracker().Get(gvr, "voip-ns1", ledgerName)
+			if err != nil {
+				return true, nil, err
+			}
+			l := obj.(*corev1.ConfigMap).DeepCopy()
+			l.Data[tc.relay] = tc.value
+			if err := c.Tracker().Update(gvr, l, "voip-ns1"); err != nil {
+				return true, nil, err
+			}
+			return true, nil, apierrors.NewConflict(gvr.GroupResource(), ledgerName, nil)
+		})
+		r.recordRefused(t.Context())
+		got := ledgerData(t, c)
+		if _, ok := got[tc.relay]; got["relay-1"] != tc.want || !ok || updates != tc.updates {
+			t.Errorf("another writes %s %q: ledger %q after %d updates, want relay-1 %q after %d",
+				tc.relay, tc.value, got, updates, tc.want, tc.updates)
+		}
+	}
+}
+
 // ctxClient fails calls whose context has ended, as a real client does.
 type ctxClient struct{ *fake.Clientset }
 
