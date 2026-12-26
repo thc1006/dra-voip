@@ -64,7 +64,7 @@ func TestNew(t *testing.T) {
 }
 
 func TestStartArgs(t *testing.T) {
-	base := " --memory=16g --memory-swap=16g"
+	base := " --memory=16g --memory-swap=16g --log-driver k8s-file"
 	for _, tc := range []struct {
 		name string
 		spec containers.Spec
@@ -141,15 +141,15 @@ func TestStartArgsDocker(t *testing.T) {
 
 func TestStartArgsAsCaller(t *testing.T) {
 	for _, tc := range []struct{ runtime, want string }{
-		{"podman", ""},
-		{"docker", fmt.Sprintf(" --hostname dravoip --add-host dravoip:127.0.0.1 --user %d:%d", os.Getuid(), os.Getgid())},
+		{"podman", " --log-driver k8s-file --network none"},
+		{"docker", fmt.Sprintf(" --network none --hostname dravoip --add-host dravoip:127.0.0.1 --user %d:%d", os.Getuid(), os.Getgid())},
 	} {
 		rt, calls := fakeRuntime("", "", nil)
 		rt.Name = tc.runtime
 		if err := rt.Start(t.Context(), containers.Spec{Name: "dravoip-x", Image: "img", AsCaller: true}); err != nil {
 			t.Fatal(err)
 		}
-		want := "run -d --pull=never --name dravoip-x --memory=16g --memory-swap=16g --network none" + tc.want + " img"
+		want := "run -d --pull=never --name dravoip-x --memory=16g --memory-swap=16g" + tc.want + " img"
 		if got := strings.Join((*calls)[0], " "); got != want {
 			t.Errorf("%s argv\n got %s\nwant %s", tc.runtime, got, want)
 		}
@@ -163,7 +163,7 @@ func TestStartArgsHostName(t *testing.T) {
 		spec    containers.Spec
 		want    string
 	}{
-		{"podman", containers.Spec{}, " --network none"},
+		{"podman", containers.Spec{}, " --log-driver k8s-file --network none"},
 		{"docker", containers.Spec{}, " --network none" + hosts},
 		{"docker", containers.Spec{Network: "dravoip-g0a"}, " --network dravoip-g0a"},
 		{"docker", containers.Spec{NetnsOf: "dravoip-y"}, " --network container:dravoip-y"},
@@ -215,7 +215,7 @@ func TestRunArgsHostNetwork(t *testing.T) {
 	if err := rt.Start(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
-	want := "run -d --pull=never --name dravoip-g0b-ua-a --memory=16g --memory-swap=16g --network host img a"
+	want := "run -d --pull=never --name dravoip-g0b-ua-a --memory=16g --memory-swap=16g --log-driver k8s-file --network host img a"
 	if got := strings.Join((*calls)[0], " "); got != want {
 		t.Errorf("argv\n got %s\nwant %s", got, want)
 	}
@@ -246,7 +246,7 @@ func TestRunOnce(t *testing.T) {
 	if string(out) != "out boom" {
 		t.Errorf("output %q, want stdout then stderr", out)
 	}
-	want := "run --rm --pull=never --name dravoip-x --memory=16g --memory-swap=16g --network none img -c"
+	want := "run --rm --pull=never --name dravoip-x --memory=16g --memory-swap=16g --log-driver k8s-file --network none img -c"
 	if got := strings.Join((*calls)[0], " "); got != want {
 		t.Errorf("argv\n got %s\nwant %s", got, want)
 	}
@@ -283,7 +283,7 @@ func TestRun(t *testing.T) {
 	if err != nil || string(out) != "out err" {
 		t.Errorf("Run = %q, %v; want stdout then stderr", out, err)
 	}
-	want := "run --pull=never --name dravoip-x --memory=16g --memory-swap=16g --network none img -c"
+	want := "run --pull=never --name dravoip-x --memory=16g --memory-swap=16g --log-driver k8s-file --network none img -c"
 	if got := strings.Join((*calls)[0], " "); got != want {
 		t.Errorf("argv\n got %s\nwant %s", got, want)
 	}

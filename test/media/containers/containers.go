@@ -275,6 +275,11 @@ func runArgs(s Spec, docker bool, modes ...string) ([]string, error) {
 		args = append(args, "--label", k+"="+s.Labels[k])
 	}
 	args = append(args, "--memory=16g", "--memory-swap=16g")
+	// podman's default can be the systemd journal, which may store lines
+	// seconds late on a busy host.
+	if !docker {
+		args = append(args, "--log-driver", "k8s-file")
+	}
 	network := cmp.Or(s.Network, "none")
 	if s.NetnsOf != "" {
 		network = "container:" + s.NetnsOf
