@@ -67,13 +67,7 @@ func TestVersionM(t *testing.T) {
 		t.Skip("no go command")
 	}
 	bin := filepath.Join(t.TempDir(), "voip-relay")
-	b, err := os.ReadFile(os.Args[0])
-	if err == nil {
-		err = os.WriteFile(bin, b, 0o700)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	linkTestBinary(t, bin)
 	cmd := exec.Command(go1, "version", "-m", "voip-relay")
 	cmd.Dir = filepath.Dir(bin)
 	want, err := cmd.Output()

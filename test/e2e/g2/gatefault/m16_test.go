@@ -190,15 +190,11 @@ func TestM16(t *testing.T) {
 // and the install container ran the faults image the driver loaded.
 func TestKeptImage(t *testing.T) {
 	dir := t.TempDir()
-	bin, err := os.ReadFile(os.Args[0])
-	if err != nil {
-		t.Fatal(err)
-	}
 	pod := `{"spec": {"nodeName": "worker-a"}, "status": {
   "initContainerStatuses": [{"name": "install", "imageID": "localhost:43747/dra-voip/voip-relay-faults@sha256:2c86"}],
   "containerStatuses": [{"name": "relay", "imageID": "localhost:43747/dra-voip/rtpengine@sha256:f4ca"}]}}`
 	for name, b := range map[string]string{"relay-pod.json": pod, "r-block": "b1\n", "node.log": "", "quarantines.json": `{"items": []}`,
-		"slices-watch.json": "", "claims-watch.json": "", "reuse-missed.txt": "none\n", "image/voip-relay": string(bin), "image/sbom.txt": "",
+		"slices-watch.json": "", "claims-watch.json": "", "reuse-missed.txt": "none\n", "image/sbom.txt": "",
 		"image/digest": "sha256:2c86\n", "commit": "eafcf2f30c1d\n", "leaked-faults": ""} {
 		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
 			t.Fatal(err)
@@ -207,6 +203,7 @@ func TestKeptImage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	linkTestBinary(t, filepath.Join(dir, "image", "voip-relay"))
 	k, err := readKept(dir)
 	if err != nil {
 		t.Fatal(err)
