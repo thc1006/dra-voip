@@ -33,7 +33,8 @@
 # the lab was locked, not marked for its revert or not drained.
 # The times of OUT's samples are this host's and the events' the VMs'.
 # Exit status: 0 when the run passed, 1 when it did not, 2 for a usage
-# error, 75 when the lab is locked or remote jobs did not drain.
+# error or an OUT that holds a run, 75 when the lab is locked or remote
+# jobs did not drain. After 75 a new try needs a new OUT, too.
 
 # Commands for the VMs and for wait_for expand there, not here, and
 # wait_for calls the waits' functions.
@@ -60,9 +61,12 @@ for b in m04 dra-voip-plan g0run nftrules; do
     exit 2
   }
 done
+[[ ! -e $out/run.json ]] || {
+  echo "m04lab.sh: $out holds a run already" >&2
+  exit 2
+}
 mkdir -p "$out/summary"
 out=$(realpath -e "$out")
-rm -f "$out/stopped.json" "$out/verdict.txt" "$out/call-a.exit"
 exec 2> >(tee -a "$out/stderr.txt" >&2)
 # shellcheck source=hack/lab/lib.sh
 . "$stage/lib.sh"

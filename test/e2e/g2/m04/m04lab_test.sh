@@ -112,9 +112,6 @@ wait_for() { until [[ -s $T/g0run.pid ]]; do sleep 0.1; done; log "not within \$
 SH
 # shellcheck disable=SC2016 # the fake's own expansion
 printf '#!/bin/sh\n[ "$1" != plan ] || { echo "{\\"records\\": [{\\"blocks\\": [{\\"name\\": \\"b2\\"}]}]}"; exit 0; }\necho INVALID\nexit 1\n' >"$T/stage/bin/m04"
-# An older run left its call A's exit status in OUT.
-mkdir "$T/stopped"
-echo 0 >"$T/stopped/call-a.exit"
 touch "$T/no-log"
 PATH=$T/bin:$PATH m04lab "$T/stage" "$T/stopped"
 rm "$T/no-log"
@@ -134,6 +131,11 @@ judged() {
   fi
 }
 judged stopped "stopped after: relay-1 carried no media of call A" "" ""
+steps=$(wc -l <"$T/stopped/steps.txt")
+PATH=$T/bin:$PATH m04lab "$T/stage" "$T/stopped"
+if ((rc != 2)) || ! grep -q 'holds a run already' "$T/out" || [[ $(wc -l <"$T/stopped/steps.txt") != "$steps" ]]; then
+  fail "a second run into the same OUT: exit $rc, $(cat "$T/out")"
+fi
 [[ ! -e $T/stopped/summary/node-worker-a.log ]] || fail "a log that kubectl did not read whole was kept"
 for f in nodes relays pods resourceslices; do
   [[ -s $T/stopped/$f.json ]] || fail "a stopped run has no $f.json"
