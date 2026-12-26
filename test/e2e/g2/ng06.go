@@ -88,7 +88,7 @@ func NewClaimEpoch(n NewClaim) g1.Observation {
 }
 
 // NG06 judges a K06 second-start run in dir as NG06, whose text is "As
-// K06's second start" with a new Claim's epoch: K06's precondition and
+// K06's second start" with a new Claim's epoch: K06's steps and
 // second start under NG06's kinds, and NewClaimEpoch, which a missing
 // file of scratch-2 voids alone.
 func NG06(dir string) ([]g1.Observation, error) {

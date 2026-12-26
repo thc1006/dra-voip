@@ -90,16 +90,40 @@ func TestNG06(t *testing.T) {
 	for _, o := range obs {
 		got = append(got, o.Kind+" "+string(o.Result))
 	}
-	if want := []string{"ng06-precondition holds", "ng06-second-start holds", "ng06-new-claim-epoch holds"}; !slices.Equal(got, want) {
+	if want := []string{"ng06-steps holds", "ng06-second-start holds", "ng06-new-claim-epoch holds"}; !slices.Equal(got, want) {
 		t.Errorf("NG06() = %v, want %v", got, want)
 	}
-	// K06's precondition holds NG06 too: a short window voids it.
-	u.Window = 10 * time.Second
-	files = secondStartFiles(t, u, s)
-	files["scratch-2.json"], files["claim-scratch-2.json"], files["mark-scratch-2.json"] = n.Pod, n.New, n.Mark
-	files["node-scratch-2-end.log"] = logFile(t, n.Record)
-	if obs, err = NG06(writeFiles(t, files)); err != nil || obs[0].Kind != "ng06-precondition" || obs[0].Result != "void" {
-		t.Errorf("NG06() with a 10 s window = %v, %v, want ng06-precondition void", obs, err)
+}
+
+// A second start watched for less than 65 s voids the run, unless the new
+// Claim has a wrong epoch or none, which fails it.
+func TestNG06ShortWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*NewClaim)
+		want   runjson.VerdictValue
+	}{
+		{"as it should", func(*NewClaim) {}, "INVALID"},
+		{"scratch-2 not Ready", func(n *NewClaim) { n.Pod.Status.Conditions = nil }, "INVALID"},
+		{"both Claims with one epoch", func(n *NewClaim) { n.Epochs[1].Spec.Epoch = "e1" }, "FAIL"},
+		{"no OK for the new Claim", func(n *NewClaim) { n.Record = n.Record[:1] }, "FAIL"},
+		{"new Claim without an epoch", func(n *NewClaim) { n.Epochs = n.Epochs[:1] }, "FAIL"},
+	} {
+		u, s, n := setup(), secondStart(), newClaimRun()
+		u.Window = 10 * time.Second
+		tc.change(&n)
+		s.Epochs = n.Epochs
+		files := secondStartFiles(t, u, s)
+		files["scratch-2.json"], files["claim-scratch-2.json"], files["mark-scratch-2.json"] = n.Pod, n.New, n.Mark
+		files["node-scratch-2-end.log"] = logFile(t, n.Record)
+		obs, err := NG06(writeFiles(t, files))
+		if err != nil {
+			t.Fatalf("%s: NG06() = %v", tc.name, err)
+		}
+		r := g1.VariantRun{Observations: obs}
+		if r.Judge(); r.Verdict.Value != tc.want || obs[0].Kind != "ng06-steps" || obs[0].Result != "void" {
+			t.Errorf("%s: verdict %s %+v, want %s and ng06-steps void", tc.name, r.Verdict.Value, obs, tc.want)
+		}
 	}
 }
 
