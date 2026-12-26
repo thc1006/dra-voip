@@ -33,6 +33,9 @@ func refusal(msg string) bool {
 	return strings.Contains(msg, refusals[0]) || strings.Contains(msg, refusals[1])
 }
 
+// heldStates are the states of a block that a claim holds.
+var heldStates = []string{"Prepared", "Starting", "Serving", "Draining"}
+
 // DelOrder judges k01-del-order on the event record of the node of block,
 // whose relay was deleted while the waiter's claim waited for it. The
 // round starts when block first leaves Available and ends with its
@@ -44,7 +47,7 @@ func DelOrder(record []events.Event, block, waiter string) Observation {
 	c := check{kind: "k01-del-order"}
 	record, _ = c.untilGap(record, func(e events.Event) bool {
 		var d struct{ Block, From string }
-		return e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == block && d.From == "Available"
+		return e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == block && (d.From == "Available" || slices.Contains(heldStates, d.From))
 	})
 	var left, free int // places in record, from 1
 	// Of each kind, whether an event after left showed block with a taint,
@@ -76,9 +79,13 @@ func DelOrder(record []events.Event, block, waiter string) Observation {
 		case free != 0:
 		case d.Block == block && left == 0 && d.From == "Available":
 			left = i + 1
+		case d.Block == block && left == 0 && slices.Contains(heldStates, d.From):
+			// The round has begun; the next leave may be the waiter's.
+			c.voidf("observation-requirement", "%s was %s in event %d, and the record does not show it leave Available", block, d.From, e.Seq)
+			left = i + 1
 		case d.Block == block && left != 0 && d.From == "Cooling" && d.To == "Available":
 			free = i + 1
-		case d.Claim != waiter:
+		case d.Claim != waiter || left == 0:
 		case d.CDIID != "":
 			c.fail("claim %s was prepared in event %d, before %s was Available again", waiter, e.Seq, block)
 		case !refusal(d.Error):
