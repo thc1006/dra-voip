@@ -29,6 +29,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/internal/proc/proctest"
 )
 
 // TestCommandContextTerm ends the context of a script that traps SIGTERM,
@@ -64,12 +66,14 @@ func TestCommandContextGroup(t *testing.T) {
 		WaitFor(30*time.Second, func() bool { _, err := os.Stat(filepath.Join(dir, "child")); return err == nil })
 		cancel()
 	})
-	_, err := CommandContext(ctx, dir, "sh", "-c", `sleep 300 & echo $! >pid; mv pid child; wait`)
+	_, err := CommandContext(ctx, dir, "sh", "-c", `sleep 300 & echo $$ >pid; mv pid child; wait`)
 	b, _ := os.ReadFile(filepath.Join(dir, "child"))
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-	_, gone := WaitFor(10*time.Second, func() bool { return syscall.Kill(pid, 0) != nil })
-	if pid <= 0 || !gone || err == nil {
-		t.Errorf("CommandContext() = %v; child %d gone 10 s later: %v, want an error and the child gone", err, pid, gone)
+	pgid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	if pgid <= 0 || err == nil {
+		t.Fatalf("CommandContext() = %v in group %d, want an error and a group", err, pgid)
+	}
+	if left := proctest.WaitGroup(t, pgid, 10*time.Second); len(left) > 0 {
+		t.Errorf("still running 10 s later: %q", left)
 	}
 }
 
