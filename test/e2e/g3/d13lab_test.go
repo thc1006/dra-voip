@@ -694,6 +694,28 @@ func TestD13LabFastRejoin(t *testing.T) {
 	}
 }
 
+// In old-back d13lab.sh has no T2 and fences worker-a at 900 s.
+func TestD13LabOldBack(t *testing.T) {
+	out, calls, err := runD13Lab(t, "D13_VARIANT=old-back")
+	if err != nil {
+		t.Fatalf("d13lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	if !regexp.MustCompile(`(?s)sleep (89\d|90\d)\n.*g0run fence`).MatchString(calls) || strings.Contains(calls, "delete node") {
+		t.Errorf("d13lab.sh's calls have no wait until 900 s before the fence, or delete a Node:\n%s", calls)
+	}
+	var plan struct{ Steps []struct{ ID string } }
+	if err := readJSON(filepath.Join(out, "plan.json"), &plan); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range plan.Steps {
+		got = append(got, s.ID)
+	}
+	if want := []string{"media-worker-c", "media-worker-c-in", "t1-worker-a", "t1-worker-a-in"}; !slices.Equal(got, want) {
+		t.Errorf("plan.json step IDs = %q, want %q", got, want)
+	}
+}
+
 // In node-deleted d13lab.sh joins worker-c and runs to its end when PodGC
 // leaves the old dra-voip-node Pod past the wait.
 func TestD13LabPodGCLate(t *testing.T) {

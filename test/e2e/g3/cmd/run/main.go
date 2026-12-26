@@ -70,6 +70,7 @@ var cases = []g3.Case{
 			{Name: "node-kept", Env: []string{"D13_VARIANT=node-kept"}},
 			{Name: "node-deleted", Env: []string{"D13_VARIANT=node-deleted"}},
 			{Name: "fast-rejoin", Env: []string{"D13_VARIANT=fast-rejoin"}},
+			{Name: "old-back", Env: []string{"D13_VARIANT=old-back"}},
 		}}},
 	{ID: "D14", Driver: "test/e2e/g3/d14.sh", LabDriver: "test/e2e/g3/d14lab.sh", Variants: []g3.Variant{{Name: "before-grant"}},
 		Lab: &g3.Case{HoldsRelay: true, Faults: true, Variants: []g3.Variant{
