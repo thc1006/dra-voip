@@ -179,6 +179,7 @@ install() {
     # record reads both again at the end.
     g2_config "$out/record/g2-start"
     kamailio_restarts >"$out/record/g2-start/logs/kamailio-restarts.txt"
+    [[ -z $chart ]] || g2cfg_sha256 "$stage/$chart/files/g2.cfg" >"$out/record/g2-start/stage-g2.cfg.sha256"
     g2_blocks
     [[ " $* " != *" relays "* ]] || g2_relays
     [[ -z ${kubevoip:-} ]] || kv_install "$kubevoip"

@@ -76,19 +76,24 @@ func (r *VariantRun) NoteG2(dir string, pods []byte, images []lab.ImageRef) erro
 		return err
 	}
 	// The chart's block scalar drops the final newlines, and g2cfg_sha256
-	// hashes the stage's file without them.
+	// hashes the stage's file without them. A run that starts with an older
+	// chart has that one's hash beside its first read.
 	sum := strings.TrimSpace(string(stage))
+	first := sum
+	if b, err := os.ReadFile(filepath.Join(rec+"-start", "stage-g2.cfg.sha256")); err == nil {
+		first = strings.TrimSpace(string(b))
+	}
 	var reads []runjson.CfgRead
 	for _, read := range []struct {
-		at  runjson.CfgReadAt
-		dir string
-	}{{"start", rec + "-start"}, {"end", rec}} {
+		at       runjson.CfgReadAt
+		dir, sum string
+	}{{"start", rec + "-start", first}, {"end", rec, sum}} {
 		cfg, err := os.ReadFile(filepath.Join(read.dir, g0a.G2Cfg))
 		if err != nil {
 			return err
 		}
-		if got := fmt.Sprintf("%x", sha256.Sum256(bytes.TrimRight(cfg, "\n"))); got != sum {
-			return fmt.Errorf("the Kamailio Pod's g2.cfg has SHA-256 %s at the %s, the stage's %s", got, read.at, sum)
+		if got := fmt.Sprintf("%x", sha256.Sum256(bytes.TrimRight(cfg, "\n"))); got != read.sum {
+			return fmt.Errorf("the Kamailio Pod's g2.cfg has SHA-256 %s at the %s, the stage's %s", got, read.at, read.sum)
 		}
 		if !bytes.Contains(cfg, []byte("G2-FORBIDDEN")) {
 			return errors.New("the Kamailio Pod's g2.cfg logs no G2-FORBIDDEN line")
