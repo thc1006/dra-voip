@@ -125,7 +125,8 @@ hold; its message names the item.
   needs room for all of the VM's memory: a lab host VM that was partly swapped out stopped
   with the kernel panic `Host injected async #PF in kernel mode` during `up`.
 - CPUs that no other load takes. A G0b run fails with `maintenance/steal-time` when steal
-  takes 10% or more of the lab host's CPU time in any second of it.
+  takes 10% or more of the lab host's CPU time in any second of it. On a bare-metal lab host
+  steal is always 0, so this check does not see other load there.
 - Free space on the file systems of `/var/lib/libvirt/images/dravoip-lab` (27 GiB),
   `dra-voip-lab` (5 GiB) and `dra-voip-evidence` (3 GiB), added up where they share one,
   with 100,000 free inodes on each (`precondition/disk-space`, `precondition/inodes`).
