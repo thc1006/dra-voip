@@ -73,8 +73,13 @@ m14-cancel-in-offer) kase=m14 script_d=m08-ring-ua-b.json held=1 ;;
 m14-crossing-cancel-first) kase=m14 script_d=m14-cross-ua-b.json ;;
 m14-crossing-200-first) kase=m14 script_d=m14-answer-ua-b.json ;;
 m14-reinvite-cancel) kase=m14 script_d=m14-reinvite-cancel-ua-b.json ;;
+ng15-rtpengine | ng15-gate)
+  # The kill comes while ua-b holds its refusal. No relay is left to query.
+  kase=ng15 script_a=ng15-killed-ua-a.json script_b=ng15-killed-ua-b.json
+  plan=(8:procs 10:reinvite-1 "11:kill-${SIPCASE_VARIANT#ng15-}")
+  ;;
 *)
-  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, ng15-untracked, ng15-node, ng15-controller, m06-long, m06-hold, m08, m09 or m14- and a variant of M14" >&2
+  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, ng15-untracked, ng15-node, ng15-controller, ng15-rtpengine, ng15-gate, m06-long, m06-hold, m08, m09 or m14- and a variant of M14" >&2
   exit 2
   ;;
 esac
@@ -237,13 +242,13 @@ m06_second() {
 
 # drive_call COMMAND... reads the Call-ID, creates plan's triggers after t0,
 # which the driver sets, and the BYE's at bye, and queries through COMMAND or
-# restarts Kamailio or, for NG15, a layer when plan says so. For M19 and NG15
-# it also counts the relay's sockets then. M13's scripts have its triggers,
-# and M06's variants share theirs. For M06's held call it places the second
-# one and, after the BYE, keeps Kamailio's Pod. For M08 it runs m08_calls and
-# creates the trigger of the BYE after that, at 125 s or later: the judge
-# wants ua-a's call to last two minutes. For M14 it does so with m14_call and
-# at 45 s, as that judge wants 40 s.
+# restarts Kamailio or, for NG15, restarts or kills a layer when plan says
+# so. For M19 and NG15 it also counts the relay's sockets then. M13's scripts
+# have its triggers, and M06's variants share theirs. For M06's held call it
+# places the second one and, after the BYE, keeps Kamailio's Pod. For M08 it
+# runs m08_calls and creates the trigger of the BYE after that, at 125 s or
+# later: the judge wants ua-a's call to last two minutes. For M14 it does so
+# with m14_call and at 45 s, as that judge wants 40 s.
 drive_call() {
   local e t=${kase/#m06-*/m06}
   [[ $script_a != m13-* ]] || t=m13
@@ -264,6 +269,8 @@ drive_call() {
     restart) at "${e%%:*}" restart_kamailio ;;
     second) at "${e%%:*}" m06_second ;;
     restart-*) at "${e%%:*}" restart_layer "${e#*:restart-}" ;;
+    procs) at "${e%%:*}" relay_procs || echo "no processes of the relay" >>"$out/steps.txt" ;;
+    kill-*) at "${e%%:*}" kill_relay "${e#*:kill-}" || echo "no record of the kill" >>"$out/steps.txt" ;;
     sockets-*) at "${e%%:*}" sockets "${e#*:sockets-}" ;;
     *) at "${e%%:*}" trigger "$t-${e#*:}" ;;
     esac

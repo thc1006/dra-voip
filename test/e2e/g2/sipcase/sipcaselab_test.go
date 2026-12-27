@@ -46,7 +46,8 @@ case "$*" in
   *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "epoch": "e1", "node": "worker-a", "block": "b1"}}]}' ;;
   *"kamcmd rtpengine.get_hash_total") if [ -e "$OUT/total-after.txt" ]; then echo 0; else echo 1; fi ;;
   *"get pod -n dra-voip-system -l "*) echo '{"items": [{"metadata": {"name": "layer-1"}}]}' ;;
-  *"get blockquarantines -o json") echo '{"items": []}' ;;
+  *"get blockquarantines -o json") echo "{\"items\": [${QUARANTINE:-}]}" ;;
+  *"logs -n kamailio deploy/kamailio -c kamailio") echo "G2-READY" ;;
   *"get resourceslices -o json") echo '{"items": [{"spec": {"devices": [
     {"name": "b2", "attributes": {"relayBackendPort": {"int": 25212}}}, {"name": "b1", "attributes": {"relayBackendPort": {"int": 25111}}}]}}]}' ;;
   *"get controlterm kamailio-0 -o json") i=1-a; ! grep -q "crictl stop" "$CALLS" || i=2-b; echo '{"status": {"admission": "Open", "incarnation": "'$i'"}}' ;;
@@ -77,6 +78,11 @@ if [[ $cmd == "ss "* ]]; then
   printf 'UNCONN 0 0 10.77.0.11:%d 0.0.0.0:*\n' 25101 30000 30099 30100
   exit
 fi
+case $cmd in
+"crictl pods "*) echo sandbox-1; exit ;;
+"procs() {"*) printf '41 900 voip-relay\n42 950 rtpengine\n'; exit ;;
+"read -r up _ "*) echo true 1798156811000000000 1000; exit ;;
+esac
 if [[ $cmd == *"exec tcpdump"* ]]; then
   echo "listening on it" >&2
   counted=
@@ -329,6 +335,33 @@ func TestSipcaseLabRestart(t *testing.T) {
 		for f, want := range map[string]string{"before.json": "layer-1", "after.json": "layer-1", "deleted-at.txt": "1798156800.000000000\n"} {
 			if b, err := os.ReadFile(filepath.Join(out, "restart", f)); err != nil || !strings.Contains(string(b), want) {
 				t.Errorf("%s: restart/%s = %q, %v; want %q in it", variant, f, b, err, want)
+			}
+		}
+	}
+}
+
+// ng15-rtpengine and ng15-gate kill that process of the relay once, 1 s
+// after the re-INVITE's trigger, and keep the quarantine and Kamailio's log.
+func TestSipcaseLabKill(t *testing.T) {
+	for variant, pid := range map[string]int{"ng15-rtpengine": 42, "ng15-gate": 41} {
+		out, calls, err := sipcaseLab(t, variant, `QUARANTINE={"spec": {}}`)
+		if got, want := sleeps(calls), []string{"8.000", "10.000", "11.000", "30.000"}; err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: %v, waits %q, want %q", variant, err, got, want)
+		}
+		if want := []string{"sleep 8.000\n", "ssh dravoip@10.78.0.11 procs() {\n", "sleep 11.000\n", "ssh dravoip@10.78.0.11 read -r up _ ", "sleep 30.000\n"}; !labfake.InOrder(calls, want) || strings.Count(calls, "read -r up _ ") != 1 || strings.Contains(calls, "sipcase query") {
+			t.Errorf("%s: calls\n%s\nwant in order %q, one kill and no query", variant, calls, want)
+		}
+		var k struct {
+			PID   int
+			Alive bool
+		}
+		b, _ := os.ReadFile(filepath.Join(out, "kill.json"))
+		if err := json.Unmarshal(b, &k); err != nil || k.PID != pid || !k.Alive {
+			t.Errorf("%s: kill.json = %s, %v; want PID %d alive", variant, b, err, pid)
+		}
+		for f, want := range map[string]string{"kill-times.txt": "1798156800.000000000 1798156800.000000000\n", "kamailio.log": "G2-READY\n", "blockquarantines.json": "spec"} {
+			if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || !strings.Contains(string(b), want) {
+				t.Errorf("%s: %s = %q, %v; want %q in it", variant, f, b, err, want)
 			}
 		}
 	}

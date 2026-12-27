@@ -420,7 +420,7 @@ for i in 0 1 2; do
   ((n == want[i])) || fail "filter ${filters[i]} takes $n of the six packets, want ${want[i]}"
 done
 
-for v in m19-refuse ng15-untracked ng15-node ng15-controller; do
+for v in m19-refuse ng15-untracked ng15-node ng15-controller ng15-rtpengine ng15-gate; do
   drive "$v"
   if ((rc != 2)) || [[ -e $T/calls ]]; then fail "$v on kind: exit $rc, $(cat "$T/stderr")"; fi
 done

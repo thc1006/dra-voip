@@ -23,8 +23,8 @@
 # The G3 runner starts it and holds the lab lock. The driver starts
 # relay-1 alone, on worker-a, since the approved oracle bounds the transit
 # of ua-a's call only there. sipcase lab places the variant's scripted UAs
-# on the UA VMs, labcap captures the media bridge, and the queries go out
-# from cp. M08's calls beside ua-a's run in calls/NAME, and tcpdump on
+# on the UA VMs, labcap captures the media bridge, and the queries, which
+# NG13 and a killed relay do not get, go out from cp. M08's calls beside ua-a's run in calls/NAME, and tcpdump on
 # worker-a records the gate's connection to RTPengine for that case. For M14
 # one call runs there, and tcpdump records the gate's NG too; in retransmit
 # and cancel-in-offer the gate, whose test build the runner installs then,
@@ -80,6 +80,25 @@ layer_pods() {
   controller) kc get pod -n dra-voip-system -l app.kubernetes.io/name=voip-controller -o json ;;
   esac
 }
+
+# relay_procs lists the processes of relay-1's container.
+relay_procs() {
+  local s
+  s=$(node_sh worker-a "crictl pods --name relay-1 --namespace voip-ns1 --state ready -q") && [[ -n $s ]] &&
+    node_sh worker-a "$procs; procs $s" >"$out/procs-before.txt"
+}
+
+# kill_relay rtpengine|gate kills relay-1's rtpengine, or the voip-relay
+# that is its gate, and keeps the host's time before and after.
+kill_relay() {
+  local comm=rtpengine from
+  [[ $1 != gate ]] || comm=voip-relay
+  from=$(date +%s.%N)
+  kill_listed worker-a procs-before.txt "$comm" kill.json &&
+    echo "$from $(date +%s.%N)" >"$out/kill-times.txt"
+}
+
+quarantined() { kc get blockquarantines -o json | jq -e '.items != []'; }
 
 lab='' beside_pid=''
 # sip_stop ends each sipcase lab, which stops its UAs first.
@@ -155,6 +174,14 @@ cp "$out/capture/tcpdump.stderr" "$out/capture/bridge.stderr" || step "no stderr
 sip_topology
 keep_journal
 ! rolls || keep_relay
+if [[ -e $out/kill.json ]]; then
+  try_await 120 quarantined || step "no BlockQuarantine within 120 s"
+  if kc logs -n kamailio deploy/kamailio -c kamailio >"$out/kamailio.log.part"; then
+    mv "$out/kamailio.log.part" "$out/kamailio.log"
+  else
+    step "no log of Kamailio"
+  fi
+fi
 [[ ! -e $out/restart ]] || layer_pods "${SIPCASE_VARIANT#ng15-}" >"$out/restart/after.json" || step "no Pod after the restart"
 keep_restores
 keep_objects relayepochs blockquarantines
