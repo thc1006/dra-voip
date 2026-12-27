@@ -55,6 +55,7 @@ type heard struct {
 // relay got the offer for its own set and answered it ok, and both sides
 // got SDP in its block. The offer that R's fault hit needs only the request
 // at R. That R may answer it ok, as in M11, is for the case's judge to say.
+// A call that a run of g0run gave up has its logs in out-N, not in out.
 func Calls(dir string) g1.Observation {
 	var p placing
 	var fails, voids []string
@@ -73,14 +74,15 @@ func Calls(dir string) g1.Observation {
 		void(errors.New("record/g2 has no RelayEpoch and journal of R's epoch " + p.epoch))
 	}
 	seen := map[string]bool{}
-	xs, _ := filepath.Glob(filepath.Join(dir, "x-*", g2.PathCall.Caller))
-	for _, x := range xs {
-		caller, callerCut := readUALog(filepath.Join(x, "out", "pjsua.log"))
-		callee, calleeCut := readUALog(filepath.Join(filepath.Dir(x), g2.PathCall.Callee, "out", "pjsua.log"))
+	outs, _ := filepath.Glob(filepath.Join(dir, "x-*", g2.PathCall.Caller, "out*"))
+	for _, out := range outs {
+		x := filepath.Dir(filepath.Dir(out))
+		caller, callerCut := readUALog(filepath.Join(out, "pjsua.log"))
+		callee, calleeCut := readUALog(filepath.Join(x, g2.PathCall.Callee, filepath.Base(out), "pjsua.log"))
 		void(errors.Join(callerCut, calleeCut))
 		sides, err := g2.ReadSides(bytes.NewReader(caller), bytes.NewReader(callee))
 		if sides.CallID == "" {
-			void(fmt.Errorf("%s: %w", filepath.Dir(x), err))
+			void(fmt.Errorf("%s: %w", out, err))
 			continue
 		}
 		seen[sides.CallID] = true
