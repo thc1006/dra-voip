@@ -535,6 +535,7 @@ func TestSecondCallJudgment(t *testing.T) {
 		{"no record", set2, 12 * time.Second, nil, &stop, ended, "", "the tries of the second call", ""},
 		{"no stop", set2, 12 * time.Second, []string{"c1", "c2"}, nil, ended, "", "no time", ""},
 		{"no stop, different-relay", set2, 12 * time.Second, []string{"c1", "c2"}, nil, ended, "", "", "different-relay"},
+		{"no offers", set2, 12 * time.Second, []string{"c1", "c2"}, &stop, ended, "", "an offer of call a1; no relay", ""},
 	} {
 		dir := t.TempDir()
 		var udps []capture.UDP
@@ -547,6 +548,9 @@ func TestSecondCallJudgment(t *testing.T) {
 				u.At = t0.Add(o.after)
 				udps = append(udps, u)
 			}
+		}
+		if tc.name == "no offers" {
+			udps = slices.DeleteFunc(udps, func(u capture.UDP) bool { return strings.Contains(string(u.Payload), "5:offer") })
 		}
 		for i, status := range tc.ends {
 			udps = append(udps, response(t, gt, "ua-c", fmt.Sprintf("c%d", i+1), status, "d"+tc.tag))

@@ -350,7 +350,7 @@ func secondCallJudgment(dir string, r runjson.Run) runjson.Judgment {
 	}
 	if err := checkSecondCall(dir, r); err != nil {
 		j.Result = "void"
-		j.Reasons = []runjson.Reason{runjson.Reason(judge.ExecutionPremise.Reason(g0a.MaskText(dir, err.Error())))}
+		j.Reasons = []runjson.Reason{runjson.Reason(judge.ExecutionPremise.Reason(runjson.Line(g0a.MaskText(dir, err.Error()))))}
 	}
 	return j
 }
