@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,7 +99,7 @@ func TestAudio(t *testing.T) {
 		if tc.edit != nil {
 			tc.edit(&h)
 		}
-		m, js, _ := audio(d, h, p, b, t0.UnixNano(), t0.Add(6*time.Second).UnixNano(), 1, 0, true)
+		m, js, _ := audio(d, h, p, b, judge.Interval{From: t0, To: t0.Add(6 * time.Second)}, nil, 1, 0, true)
 		var got []string
 		for _, j := range js {
 			s := fmt.Sprintf("%s %s", j.Kind, j.Result)
@@ -134,6 +135,75 @@ func onVM(h *heard, theta time.Duration) {
 	h.clk = judge.Clocks{VM: true, EpsilonRel: int64(max(theta, -theta))}
 }
 
+// TestReaches compares reaches with grid.Pass from each start, every half
+// cell. In the recordings each letter is a cell: p has the peer's tone, s
+// is silent and x is a marker's.
+func TestReaches(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	th := grid.Thresholds{CellDb: b.Detection.Cell.MidpointDb, SubDb: b.Detection.Subwindow.MidpointDb}
+	cover := grid.Coverage{MinCells: p.Counts.MinCells, CMin: p.Coverage.CMin, GMax: int64(p.Coverage.GMaxMs * 8)}
+	const cell = 800
+	run := strings.Repeat
+	for _, tc := range []struct {
+		rec  string
+		want bool
+	}{
+		{run("p", 40), true},
+		{run("s", 40), false},
+		{run("p", 20) + run("s", 20), false},
+		{run("s", 20) + run("p", 20), true},
+		{run("s", 38) + "pp", true}, // enough, in too few cells for a PASS
+		{run("p", 39) + "s", true},
+		{run("p", 38) + "ss", false},
+		{run("p", 5) + run("s", 35), false},
+		{run("sp", 20), true},
+		{run("ps", 20), false},
+		{run("p", 5), true},
+		{run("s", 5), false},
+		{run("s", 20) + run("x", 20), false},
+		{run("s", 20) + run("x", 10) + run("p", 10), true},
+		{run("x", 40), false},
+	} {
+		var masks []grid.Exclude
+		for i, c := range tc.rec {
+			if c == 'x' {
+				masks = append(masks, grid.Exclude{Span: grid.Span{From: int64(i) * cell, To: int64(i+1) * cell}})
+			}
+		}
+		n := int64(len(tc.rec)) * cell
+		plan := func(from int64) ([]grid.Cell, grid.Levels) {
+			cells := grid.Plan(n, grid.Span{From: from, To: n}, masks, p.Grid)
+			var l grid.Levels
+			for _, c := range cells {
+				v := [4]float64{-90, -90, -90, -90}
+				l.Subs = append(l.Subs, slices.Repeat([][4]float64{v}, len(c.Subs)))
+				if tc.rec[c.Index] == 'p' {
+					v[0] = 0
+				}
+				l.Cells = append(l.Cells, v)
+			}
+			return cells, l
+		}
+		want := false
+		for from := int64(0); from < n; from += cell / 2 {
+			cells, l := plan(from)
+			res := grid.Pass(grid.Span{From: from, To: n}, cells, l, Roles(p, 0), th, cover, b.P)
+			want = want || res.Participating > 0 && !slices.Contains(res.Reasons, string(judge.AcceptancePPercent))
+		}
+		cells, l := plan(0)
+		if got := reaches(cells, l, 0, th.CellDb, b.P); got != want || got != tc.want {
+			t.Errorf("%s: reaches is %v, by grid.Pass %v, want %v", tc.rec, got, want, tc.want)
+		}
+	}
+}
+
 // TestAudioVMClock judges recordings whose anchors and recorder
 // disconnect are read on a VM's clock 400 ms ahead of the host's.
 func TestAudioVMClock(t *testing.T) {
@@ -167,7 +237,7 @@ func TestAudioVMClock(t *testing.T) {
 		h.play, h.own, h.probes = a, own, "probe-ua-2"
 		tc.edit(&h)
 		onVM(&h, 400*time.Millisecond)
-		_, js, _ := audio(d, h, p, b, t0.UnixNano(), t0.Add(6*time.Second).UnixNano(), 1, 0, tc.clean)
+		_, js, _ := audio(d, h, p, b, judge.Interval{From: t0, To: t0.Add(6 * time.Second)}, nil, 1, 0, tc.clean)
 		var got []string
 		for _, j := range js {
 			s := fmt.Sprintf("%s %s", j.Kind, j.Result)
@@ -201,7 +271,7 @@ func TestAudioMix(t *testing.T) {
 		Mix: &playfile.Mix{Freq: p.Tone.Frequencies[2], FromSecond: 3}}
 	h := played(p, a)
 	h.play, h.own = a, playfile.Spec{UA: "ua-b", Freq: p.Tone.Frequencies[1], Amplitude: p.Tone.Amplitude, Seconds: 6}
-	m, js, mix := audio(judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}, h, p, b, t0.UnixNano(), t0.Add(6*time.Second).UnixNano(), 1, 0, false)
+	m, js, mix := audio(judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}, h, p, b, judge.Interval{From: t0, To: t0.Add(6 * time.Second)}, nil, 1, 0, false)
 	if js[2].Kind != judge.Crosstalk || js[2].Result != judge.Fail {
 		t.Errorf("crosstalk %+v, want it to fail", js[2])
 	}
