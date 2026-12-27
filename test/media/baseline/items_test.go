@@ -100,6 +100,7 @@ func TestFind(t *testing.T) {
 		{"g0a-podman", "N01", "preserve", true, "pass"},
 		{"g0a-podman", "N02", "rewrite", true, "pass"},
 		{"g0a-docker", "N01", "preserve", false, ""},
+		{"g0b", "N01", "preserve", true, "pass"},
 		{"g0b", "N02", "rewrite", false, ""},
 		{"g0a-podman", "N01", "rewrite", false, ""},
 		{"g0a-docker", "M20", "port-block", true, "negative"},

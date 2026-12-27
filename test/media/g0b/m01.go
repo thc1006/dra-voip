@@ -124,7 +124,7 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 	if err != nil {
 		return s, err
 	}
-	// G0's Kamailio does not fork and takes no caller behind a NAT.
+	// G0's Kamailio does not fork and adds no alias behind a NAT.
 	if (rc.Item.fork() != nil || su.nat != nil) && !d.G2 {
 		return s, fmt.Errorf("%s runs only on the G2 path", rc.Item.CaseID)
 	}
