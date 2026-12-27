@@ -290,3 +290,27 @@ func TestReleaseRange(t *testing.T) {
 		t.Errorf("recB's range: released %v, %v, %d writes; want an error", ok, err, parts.writes)
 	}
 }
+
+// ReleaseRange fails if the record has a block on the range it retired,
+// and add-block then claims a new range for the block.
+func TestReleaseRangeRacesAddBlock(t *testing.T) {
+	out, f := sharedCluster(t)
+	e := out.Records[0].Blocks[0]
+	out.Records[0].Blocks = out.Records[0].Blocks[:1]
+	parts := newPartitions(rangeOf(e, recA))
+	claims := &Claimer{Partitions: parts}
+	add := func() {
+		if _, err := AddBlock(t.Context(), f, nil, claims, out, recA); err != nil {
+			t.Error(err)
+		}
+	}
+	parts.meddle = func(*fakePartitions) { add() }
+	ok, err := ReleaseRange(t.Context(), f, parts, recA, sharedIP, e.MediaFirst)
+	if !ok || err == nil || !strings.Contains(err.Error(), e.Name) {
+		t.Errorf("released %v, %v; want true and an error that names the block", ok, err)
+	}
+	add()
+	if rs := parts.items["lab."+sharedIP].Spec.Ranges; len(rs) != 2 || !rs[0].Retired || rs[1] != rangeOf(e, recA) {
+		t.Errorf("ranges %+v, want a second one of %s after add-block ran again", rs, recA)
+	}
+}

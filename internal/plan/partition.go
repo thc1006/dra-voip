@@ -149,8 +149,9 @@ func (c *Claimer) add(s *v1alpha1.AddressPartitionSpec, record string, e v1alpha
 
 // ReleaseRange retires the range in effect of record name that starts at
 // port first of the advertised address ip, so that another record can
-// claim its ports. It fails while the record has a block on them that is
-// not retired clean, and reports whether the range was in effect before.
+// claim its ports, and reports whether it retired the range. It fails if a
+// range in effect has a block of the record that is not retired clean, and
+// looks for one again after the release.
 func ReleaseRange(ctx context.Context, c Client, parts Partitions, name, ip string, first int64) (bool, error) {
 	for {
 		r, err := c.Get(ctx, name)
@@ -173,16 +174,35 @@ func ReleaseRange(ctx context.Context, c Client, parts Partitions, name, ip stri
 			}
 			return false, nil
 		}
-		a := &ap.Spec.Ranges[i]
-		for _, e := range r.Blocks {
-			if e.AdvertisedIP == ip && a.Overlaps(e.MediaFirst, e.MediaLast) && (!e.Retired || !r.RetiredClean[e.Name]) {
-				return false, fmt.Errorf("%s still has block %s on ports %d to %d; retire it, and wait until its node reports it retired clean",
-					name, e.Name, e.MediaFirst, e.MediaLast)
-			}
+		a := ap.Spec.Ranges[i]
+		if err := unused(r, ip, a); err != nil {
+			return false, fmt.Errorf("%w; retire it, and wait until its node reports it retired clean", err)
 		}
-		a.Retired = true
-		if _, err = parts.Update(ctx, ap); !errors.Is(kubeError(err), ErrConflict) {
-			return err == nil, err
+		ap.Spec.Ranges[i].Retired = true
+		_, err = parts.Update(ctx, ap)
+		if errors.Is(kubeError(err), ErrConflict) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		// Read the record again once the range is retired.
+		if r, err = c.Get(ctx, name); err != nil {
+			return true, fmt.Errorf("the range is released, but reading %s again failed: %w; look for a block on its ports", name, err)
+		}
+		if err := unused(r, ip, a); err != nil {
+			return true, fmt.Errorf("the range is released, but %w; run add-block -address-partitions again to claim its ports", err)
+		}
+		return true, nil
+	}
+}
+
+// unused fails if r has a block on range a of ip that is not retired clean.
+func unused(r *Record, ip string, a v1alpha1.AddressRange) error {
+	for _, e := range r.Blocks {
+		if e.AdvertisedIP == ip && a.Overlaps(e.MediaFirst, e.MediaLast) && (!e.Retired || !r.RetiredClean[e.Name]) {
+			return fmt.Errorf("%s still has block %s on ports %d to %d, which is not retired clean", r.Name, e.Name, e.MediaFirst, e.MediaLast)
 		}
 	}
+	return nil
 }
