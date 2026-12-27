@@ -277,6 +277,11 @@ func formal(dir, call string) (runjson.Run, error) {
 	if r.CaseID == "M20" && r.Variant == "stop-relay" {
 		judgments = g2.StoppedJudgments
 	}
+	if c := g0b.Answered(r, g2.PathCall); c != g2.PathCall {
+		judgments = func(dir, call string, from, to time.Time) ([]runjson.Judgment, []runjson.File, error) {
+			return g2.AnsweredJudgments(dir, call, c.Callee, from, to)
+		}
+	}
 	js, files, err := judgments(dir, call, r.Start, r.End)
 	if err != nil {
 		return runjson.Run{}, err

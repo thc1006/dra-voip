@@ -86,12 +86,12 @@ func lab5a(t *testing.T) (run, topology.Topology) {
 	return r, tp
 }
 
-// judged lays out r with tp and, if captured, the bridge capture fixture
-// as a formal run, and returns its judgment id, of kind path.
-func judged(t *testing.T, r run, tp topology.Topology, captured bool, id string) runjson.Judgment {
+// writeFormal lays out r with tp and, if captured, the bridge capture
+// fixture as a formal run.
+func writeFormal(t *testing.T, r run, tp topology.Topology, captured bool) (dir, call string) {
 	t.Helper()
-	dir := r.write(t)
-	call := filepath.Join(dir, "call")
+	dir = r.write(t)
+	call = filepath.Join(dir, "call")
 	b, err := json.Marshal(tp)
 	if err == nil {
 		err = os.WriteFile(filepath.Join(call, "topology.json"), b, 0o644)
@@ -108,6 +108,14 @@ func judged(t *testing.T, r run, tp topology.Topology, captured bool, id string)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return dir, call
+}
+
+// judged returns the judgment id, of kind path, of r laid out by
+// writeFormal.
+func judged(t *testing.T, r run, tp topology.Topology, captured bool, id string) runjson.Judgment {
+	t.Helper()
+	dir, call := writeFormal(t, r, tp, captured)
 	js, _, err := Judgments(dir, call, time.Time{}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
