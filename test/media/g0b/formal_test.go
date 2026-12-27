@@ -556,3 +556,51 @@ func TestJudgeFormalM20(t *testing.T) {
 		}
 	}
 }
+
+// A formal run of X01 passes when both the call and the branch that only
+// rang are judged, fails when that branch got media, and is INVALID
+// without its judgment.
+func TestJudgeFormalX01(t *testing.T) {
+	offered := runjson.Judgment{ID: "path-offered", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
+	files := []runjson.File{{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json",
+		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
+	kinds := []judge.Kind{judge.SDP, judge.Packets, judge.RTCP, judge.RecordingLength, judge.WAVAnchors, judge.Pass, judge.OwnFrequency, judge.Crosstalk}
+	for _, tc := range []struct {
+		variant string
+		fork    judge.Result // none if empty
+		want    runjson.VerdictValue
+		reason  string
+	}{
+		{"first", judge.Holds, "PASS", ""},
+		{"first", judge.Fail, "FAIL", "content/fork: ua-d got media"},
+		{"first", "", "INVALID", "fork"},
+		{"second", judge.Holds, "FAIL", "content/path-idle: tap-lm-ua-1 saw 1 datagrams"},
+	} {
+		// The tap that was to stay idle holds a datagram of ua-d.
+		dir := formalDir(t, "ua-d", "{}", 0)
+		file := filepath.Join(dir, "run.json")
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, file, strings.Replace(string(b), `"caseID": "M01",`, `"caseID": "X01", "variant": "`+tc.variant+`",`, 1))
+		analyzeRun = func(in offline.Input) (offline.Result, error) {
+			s := seen(kinds...)
+			if tc.fork != "" {
+				j := seen(judge.Fork).Judgments[0]
+				if j.Result = tc.fork; tc.fork == judge.Fail {
+					j.Reasons = []string{"content/fork: ua-d got media"}
+				}
+				s.Judgments = append(s.Judgments, j)
+			}
+			return offline.Result{Seen: s}, analysis.Write(in.Dir, analysis.Analysis{RunID: "r"})
+		}
+		r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{offered}, files, nil)
+		if err != nil {
+			t.Fatalf("%s, fork %q: %v", tc.variant, tc.fork, err)
+		}
+		if v := r.Verdict; v.Value != tc.want || !strings.Contains(fmt.Sprint(v.Reasons), tc.reason) {
+			t.Errorf("%s, fork %q: verdict %+v, want %s with %q", tc.variant, tc.fork, *v, tc.want, tc.reason)
+		}
+	}
+}

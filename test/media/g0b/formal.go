@@ -63,12 +63,11 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 	if len(r.NotStarted) > 0 {
 		return r, nil
 	}
-	items := baseline.Items("g0b")
-	i := slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == r.CaseID && runjson.Variant(it.Variant) == r.Variant })
-	if i < 0 {
-		return r, fmt.Errorf("run %s: G0b has no item of case %s", r.RunID, r.CaseID)
+	it, ok := baseline.Find("g0b", r.CaseID, string(r.Variant))
+	if !ok {
+		return r, fmt.Errorf("run %s: G0b has no item of case %s, variant %q", r.RunID, r.CaseID, r.Variant)
 	}
-	res, err := analyzeItem(dir, items[i], o)
+	res, err := analyzeItem(dir, it, o)
 	if err != nil {
 		return r, err
 	}
@@ -116,7 +115,7 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 	if r.Verdict.Value == "PASS" && len(parts) > 0 {
 		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: parts}
 	}
-	if out, _ := baseline.Outcome(items[i], res.Seen); r.Verdict.Value == "PASS" && !out.Holds {
+	if out, _ := baseline.Outcome(it, res.Seen); r.Verdict.Value == "PASS" && !out.Holds {
 		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: out.Reasons}
 	}
 	return r, g0a.WriteRunJSON(dir, r)
