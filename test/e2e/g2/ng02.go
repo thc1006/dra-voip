@@ -66,6 +66,7 @@ func BadRefused(b Bad) g1.Observation {
 	} else {
 		voids = append(voids, "no record that the gate answered the right offer ok")
 	}
+	voids = append(voids, b.unknown(names...)...)
 	for _, name := range names {
 		fail, void := b.unrefused(name, "offer "+name, badRefusal(name, b.Entries[name]))
 		fails, voids = append(fails, fail...), append(voids, void...)
@@ -118,7 +119,7 @@ func badRefusal(name string, entries [][2]any) string {
 // right one.
 func BadNotForwarded(b Bad) g1.Observation {
 	var fails []string
-	voids := slices.Clone(b.NoBackend)
+	voids := slices.Concat(b.NoBackend, b.unknown(badOffers...))
 	call, sdp := key(b.Entries["offer"], "call-id"), key(b.Entries["offer"], "sdp")
 	seen := map[any]bool{}
 	for _, m := range b.Backend {
@@ -146,11 +147,7 @@ func BadNotForwarded(b Bad) g1.Observation {
 // NG02 judges the run of NG02 in dir, which test/e2e/g2/m18.sh drives
 // with M18_PART=ng02 on the lab.
 func NG02(dir string) ([]g1.Observation, error) {
-	k, err := readKeys(dir, "ng02")
-	if err != nil {
-		return nil, err
-	}
-	b := Bad{Keys: k}
+	b := Bad{Keys: readKeys(dir, "ng02")}
 	var relay struct{ Device string }
 	var errs []error
 	if err := ReadJSON(dir, "relay-1-block.json", &relay); err != nil {

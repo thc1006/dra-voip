@@ -100,6 +100,7 @@ func TestBadRefused(t *testing.T) {
 		{"as it should", nil, "holds"},
 		{"the sender failed", []func(*Bad){unsent}, "void"},
 		{"no record of one", []func(*Bad){func(b *Bad) { delete(b.Replies, "6") }}, "void"},
+		{"no record of what one asked", []func(*Bad){func(b *Bad) { delete(b.Entries, "6") }}, "void"},
 		{"no reply to one", []func(*Bad){func(b *Bad) { b.Replies["6"] = nil }}, "fail"},
 		{"no reply to the last of a sender that failed", []func(*Bad){unsent, func(b *Bad) { b.Replies["6"], b.Last = nil, "6" }}, "void"},
 		{"one answered ok", []func(*Bad){okReply("9")}, "fail"},
@@ -207,6 +208,16 @@ func TestNG02(t *testing.T) {
 	remove := func(name string) func(string) error {
 		return func(dir string) error { return os.Remove(filepath.Join(dir, name)) }
 	}
+	// keep leaves the first n lines of a file.
+	keep := func(name string, n int) func(string) error {
+		return func(dir string) error {
+			b, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(dir, name), []byte(strings.Join(strings.SplitAfter(string(b), "\n")[:n], "")), 0o644)
+		}
+	}
 	for _, tc := range []struct {
 		name string
 		msgs []string
@@ -222,6 +233,9 @@ func TestNG02(t *testing.T) {
 		{"one forwarded, the capture ends inside a message", []string{rightOffer, badOffer, rightDelete, cookie + "-4 d7:comm"}, nil, "ng02-refused holds, ng02-not-forwarded fail"},
 		{"no record of ngsend", []string{rightOffer, rightDelete}, remove("ngsend.jsonl"), "ng02-refused void, ng02-not-forwarded holds"},
 		{"no journal", []string{rightOffer, rightDelete}, remove("ng.journal"), "ng02-refused void, ng02-not-forwarded holds"},
+		{"no word of how ngsend ended", []string{rightOffer, rightDelete}, keep("ng02-unsent.txt", 0), "ng02-refused void, ng02-not-forwarded holds"},
+		{"no requests", []string{rightOffer, rightDelete}, keep("ng02-requests.json", 0), "ng02-refused void, ng02-not-forwarded void"},
+		{"the right offer's request alone, one forwarded", []string{rightOffer, badOffer, rightDelete}, keep("ng02-requests.json", 1), "ng02-refused void, ng02-not-forwarded void"},
 	} {
 		dir := badDir(t, badRun(), tc.msgs...)
 		if tc.cut != nil {
@@ -241,7 +255,8 @@ func TestNG02(t *testing.T) {
 
 // A run with offer 9 answered ok and offer 3 forwarded, without a file.
 func TestNG02MissingFile(t *testing.T) {
-	for file, want := range map[string][2]runjson.JudgmentResult{"relay-1-block.json": {"fail", "void"}, "ng02-unsent.txt": {"fail", "fail"}} {
+	for file, want := range map[string][2]runjson.JudgmentResult{"relay-1-block.json": {"fail", "void"}, "ng02-unsent.txt": {"fail", "fail"},
+		"ng02-requests.json": {"fail", "void"}} {
 		b := badRun()
 		b.Replies["9"] = []byte("c1 d6:result2:oke")
 		dir := badDir(t, b, rightOffer, badOffer, rightDelete)
