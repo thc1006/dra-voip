@@ -385,22 +385,24 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 			notes = append(notes, fmt.Sprintf("%s: on its own interface the relay took up to %v, over %d packets", key, tr.Max, len(tr.Times)))
 		}
 		// The other rules judge what arrived by what the sender logged.
-		if outCut {
-			continue
-		}
-		if !slices.ContainsFunc(s.Out, func(p Packet) bool { return !outside(p.At) }) {
+		in := slices.DeleteFunc(slices.Clone(h.In), func(p Packet) bool { return outside(p.At) })
+		switch {
+		case outCut:
+			// The log may lack a packet that was sent.
+			logged := sent(s.Out)
+			in = slices.DeleteFunc(in, func(p Packet) bool { _, ok := logged[p.id()]; return !ok })
+		case !slices.ContainsFunc(s.Out, func(p Packet) bool { return !outside(p.At) }):
 			voids = append(voids, key+": the sender logged no packet in the window")
 			continue
 		}
-		in := slices.DeleteFunc(slices.Clone(h.In), func(p Packet) bool { return outside(p.At) })
-		if err := Transit(s.Out, in, bound, r.Clock); ok && err != nil && !inCut {
+		if err := Transit(s.Out, in, bound, r.Clock); ok && err != nil && !inCut && !outCut {
 			notes = append(notes, key+": from the UA's log to its peer's, "+err.Error())
 		}
 		if err := Payloads(s.Out, in); err != nil {
 			fails = append(fails, key+": "+err.Error())
 		}
 		// The topology has the tone each UA plays.
-		if inCut || r.unread("topology.json", wavFile) != nil {
+		if inCut || outCut || r.unread("topology.json", wavFile) != nil {
 			continue
 		}
 		res, err := Heard{WAV: h.WAV, In: h.In, Out: s.Out, Play: s.Play}.Pass(from, to, r.Params, r.Batch)

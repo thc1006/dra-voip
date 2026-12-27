@@ -424,6 +424,13 @@ func TestMedia(t *testing.T) {
 			relayLate(r, c, 100, 21*time.Millisecond)
 		}, "ua-a/relay-1/ua-b: the relay took up to 21ms between the bridge capture's points, want at most 17.776ms",
 			"ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv: missing", ""},
+		{"a broken line in rtp-out.tsv of ua-b", func(r *Run, _ *call) {
+			r.B.Out, r.Unread = slices.Delete(r.B.Out, 100, 101), map[string]string{"ua-b/out/rtp-out.tsv": "line 101"}
+		}, "", "ua-b/relay-1/ua-a: ua-b/out/rtp-out.tsv: line 101", ""},
+		{"the same, and a changed payload", func(r *Run, _ *call) {
+			r.B.Out, r.Unread = slices.Delete(r.B.Out, 100, 101), map[string]string{"ua-b/out/rtp-out.tsv": "line 101"}
+			r.A.In[60].Sum = "x"
+		}, "ua-b/relay-1/ua-a: packet 63 of SSRC 8 arrived with payload type 0 and payload x, sent with 0 and 63", "ua-b/relay-1/ua-a: ua-b/out/rtp-out.tsv: line 101", ""},
 		{"no rtp-out.tsv of ua-b and a gap", func(r *Run, _ *call) {
 			r.B.Out, r.Unread = nil, map[string]string{"ua-b/out/rtp-out.tsv": "missing"}
 			r.A.In = slices.Delete(r.A.In, 100, 120)
