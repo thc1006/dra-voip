@@ -35,7 +35,6 @@ import (
 // R, of epoch e1, with the termination that names it.
 func squatted() Squatted {
 	return Squatted{
-		Hits:     []string{"relay/before-child pause"},
 		Hold:     []HoldEvent{{t0, "hit relay/before-child"}, {ms(40), "squatting"}, {ms(41), "released relay/before-child"}},
 		Port:     2223,
 		Squatter: "999",
@@ -51,7 +50,7 @@ func epochReady(epoch string) events.Event {
 }
 
 func m17bc(s Squatted) []g1.Observation {
-	return []g1.Observation{Precondition(s.Hits, "relay/before-child pause"), M17Squatted(s), M17Refused(s), quarantined("m17bc-quarantined", s.Kept, true)}
+	return s.rows()
 }
 
 func TestM17BeforeChild(t *testing.T) {
@@ -108,7 +107,38 @@ func TestM17BeforeChild(t *testing.T) {
 		}},
 		{"container running", "FAIL", "did not end", func(s *Squatted) { s.Relay.State.Terminated = nil }},
 		{"no quarantine", "FAIL", "no BlockQuarantine", func(s *Squatted) { s.Quarantines = nil }},
-		{"control: no hit", "INVALID", "fault-hits.log has []", func(s *Squatted) { s.Hits = nil }},
+		// RTPengine has the port, and the squatter cannot bind it.
+		{"control: no hit", "INVALID", "fault-hits.log has []", func(s *Squatted) {
+			s.Hit, s.Squatter, s.Journal, s.Relay.State.Terminated, s.Quarantines = noHit(), "", []journal.Record{{Kind: journal.Request, CallID: "x1"}}, nil, nil
+			s.Events = append(s.Events, epochReady("e1"))
+		}},
+		{"no hit, served a call", "FAIL", "of kind", func(s *Squatted) {
+			s.Hit, s.Journal = noHit(), append([]journal.Record{{Seq: 1, Kind: journal.Request, CallID: "x1"}}, s.Journal...)
+		}},
+		{"no hit, no termination", "FAIL", "no termination", func(s *Squatted) { s.Hit, s.Journal = noHit(), nil }},
+		{"no hit, ready to register", "FAIL", "e1 was ready to register", func(s *Squatted) { s.Hit, s.Events = noHit(), append(s.Events, epochReady("e1")) }},
+		{"no hit, container running", "FAIL", "did not end", func(s *Squatted) { s.Hit, s.Relay.State.Terminated = noHit(), nil }},
+		{"no hit, no termination, block given out", "FAIL", "claim relay-4-claim got b1", func(s *Squatted) {
+			s.Hit, s.Journal = noHit(), nil
+			s.given()
+		}},
+		{"no hit, journal cut, block given out", "FAIL", "claim relay-4-claim got b1", func(s *Squatted) {
+			s.Hit, s.Journal, s.JournalCut = noHit(), nil, errJournalCut
+			s.given()
+		}},
+		{"no hit, no squatter, block given out", "FAIL", "claim relay-4-claim got b1", func(s *Squatted) {
+			s.Hit, s.Squatter, s.Listing = noHit(), "", ""
+			s.given()
+		}},
+		{"no hit, ended before its start was confirmed", "INVALID", "nothing shows the fault", func(s *Squatted) {
+			s.Hit, s.Squatter, s.Listing, s.Journal = noHit(), "", "", nil
+			s.given()
+		}},
+		{"no hit, no squatter, journal cut", "INVALID", "nothing shows the fault", func(s *Squatted) {
+			s.Hit, s.Squatter, s.Listing, s.Journal, s.JournalCut = noHit(), "", "", nil, errJournalCut
+			s.given()
+		}},
+		{"no hit, checks passed", "FAIL", "passed its checks", func(s *Squatted) { s.Hit, s.Checked = noHit(), true }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := squatted()
@@ -156,7 +186,7 @@ func TestM17BeforeChildKindRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"gatefault-precondition holds", "m17bc-squatter holds", tc.refused, "m17bc-quarantined holds",
+			want := []string{"gatefault-hits holds", "m17bc-squatter holds", tc.refused, "m17bc-quarantined holds",
 				"gatefault-image void", "gatefault-leak holds"}
 			if got := kinds(obs); !slices.Equal(got, want) {
 				t.Errorf("observations %q, want %q", got, want)
