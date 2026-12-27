@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
 // Kill is the driver's record of the kill of a process of the call's relay,
@@ -90,12 +91,32 @@ func ReadNG15Killed(dir, sha, env string) ([]g1.Observation, []string, error) {
 // restoreLine is what g2.cfg logs of a rollback or restore that failed.
 var restoreLine = regexp.MustCompile(`(?m)<script>: ((?:G2-RESTORE-|G2-PENDING-OFFER-FAILED|G4-ROLLBACK-REFUSED).*) ci=(\S+)$`)
 
+// kamailioError is an error in Kamailio's log, with the process that wrote it.
+var kamailioError = regexp.MustCompile(`(?m)^ *(\d+\(\d+\)) ERROR: (.*)$`)
+
+// relayOff reports whether log has line, and before it as the last error of
+// the same process that the set had no relay enabled to ask. Kamailio logs
+// that too when a request got no reply, but then that request's error first.
+// An error of g2.cfg ends what the process did before.
+func relayOff(log, line string) bool {
+	last, sent := map[string]string{}, map[string]bool{}
+	for _, m := range kamailioError.FindAllStringSubmatch(log, -1) {
+		if m[2] == line {
+			return strings.HasSuffix(last[m[1]], "rtpp_function_call(): no available proxies") && !sent[m[1]]
+		}
+		last[m[1]] = m[2]
+		sent[m[1]] = strings.Contains(m[2], "send_rtpp_command(): ") || sent[m[1]] && !strings.HasPrefix(m[2], "<script>: ")
+	}
+	return false
+}
+
 // NG15Killed judges a call whose relay's RTPengine or gate is killed after
 // the offer of its re-INVITE and before ua-b refuses it. The relay ends with
 // either, so the rollback gets no reply: Kamailio must send it with the
 // call's claim and epoch, log its outcome as unknown and send no restore,
 // ua-b's refusal must reach ua-a, and the relay's block must be quarantined.
-// log is Kamailio's.
+// If the executor disabled the relay before the refusal, no rollback can go
+// out, and the run does not show one. log is Kamailio's.
 func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string) {
 	const kase = "ng15"
 	_, cs, c := r.setUp(m13Length)
@@ -121,6 +142,11 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 	}
 	queries, _ := requests(r.Bridge, r.Topology.Kamailio.IP, gate, rollbackCall+c.ID)
 	offers, rollbacks := at(reqs, "-ro"), at(queries, "-rb")
+	unknown := fmt.Sprintf("G2-RESTORE-UNKNOWN rc=-6 set=%d", c.Relay.SetID)
+
+	b, _ := r.Topology.UA(r.B.Name)
+	_, refused := firstSIP(r.Bridge, netip.AddrPortFrom(b.IP, r.Topology.SIPPort), netip.AddrPortFrom(r.Topology.Kamailio.IP, r.Topology.SIPPort), c.ID,
+		func(m sipmsg.Message) bool { return m.Status >= 300 && m.CSeqMethod == "INVITE" && m.CSeqNum == cs[0] })
 
 	// The kill is the driver's to place.
 	killed := r.unread(killFile, killTimesFile)
@@ -130,7 +156,7 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 			killed = append(killed, "the relay's "+k.Comm+" was gone before the kill")
 		case len(offers) == 0 || !offers[0].At.Before(k.From) || len(rollbacks) > 0 && !k.To.Before(rollbacks[0].At):
 			killed = append(killed, "the kill did not fall between the re-INVITE's offer and its rollback")
-		case len(rollbacks) == 0 && final(r.B.SIP, true, cs[0]).Status == 0:
+		case len(rollbacks) == 0 && !refused && final(r.B.SIP, true, cs[0]).Status < 300:
 			killed = append(killed, "ua-b refused no re-INVITE, so no rollback was due")
 		case len(rollbacks) > 0:
 			notes = append(notes, fmt.Sprintf("%s was killed %v before the rollback", k.Comm, rollbacks[0].At.Sub(k.To)))
@@ -140,6 +166,10 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 	switch {
 	case len(rollbacks) == 0:
 		missing = append(missing, "no query "+prefix+"...-rb")
+		voids = append(voids, r.unread(kamailioLog)...)
+		if relayOff(log, "<script>: "+unknown+" ci="+c.ID) {
+			voids = append(voids, "the relay was disabled in Kamailio before the refusal")
+		}
 	default:
 		for _, key := range []string{"dra-claim-uid", "dra-relay-epoch"} {
 			if got := ngString(rollbacks[0], key); got != c.Keys[key] {
@@ -153,9 +183,8 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 	if len(at(reqs, "-xo"))+len(at(reqs, "-xa")) > 0 {
 		fails = append(fails, "Kamailio restored the call's last exchange")
 	}
-	obs = append(obs, r.judged(kase+"-ng", fails, missing, voids))
+	obs = append(obs, judged(kase+"-ng", fails, missing, voids))
 
-	want := fmt.Sprintf("G2-RESTORE-UNKNOWN rc=-6 set=%d", c.Relay.SetID)
 	fails, missing = nil, nil
 	var lines []string
 	for _, m := range restoreLine.FindAllStringSubmatch(log, -1) {
@@ -164,17 +193,17 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 		}
 	}
 	for _, l := range lines {
-		if l != want {
+		if l != unknown {
 			fails = append(fails, "Kamailio logged "+l)
 		}
 	}
 	switch n := len(lines); {
 	case n == 0:
-		missing = append(missing, "Kamailio's log has no "+want+" of the call")
+		missing = append(missing, "Kamailio's log has no "+unknown+" of the call")
 	case n > 1:
 		fails = append(fails, fmt.Sprintf("Kamailio logged %d outcomes of one rollback", n))
 	}
-	obs = append(obs, r.judged(kase+"-unknown", fails, missing, r.unread(kamailioLog)))
+	obs = append(obs, judged(kase+"-unknown", fails, missing, r.unread(kamailioLog)))
 
 	fails, missing = nil, nil
 	for _, ua := range []struct {
@@ -188,7 +217,7 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 			fails = append(fails, fmt.Sprintf("the re-INVITE ended with %d at %s, want 488", got, ua.Name))
 		}
 	}
-	obs = append(obs, r.judged(kase+"-sip", fails, missing, slices.Concat(r.cut(r.A), r.cut(r.B))))
+	obs = append(obs, judged(kase+"-sip", fails, missing, slices.Concat(r.cut(r.A), r.cut(r.B))))
 
 	missing = nil
 	epoch := c.Keys["dra-relay-epoch"]
@@ -199,15 +228,12 @@ func NG15Killed(r Run, k Kill, log string) (obs []g1.Observation, notes []string
 	if epoch == "" {
 		voids = append(voids, "the epoch of the call's relay is not known")
 	}
-	return append(obs, r.judged(kase+"-block", nil, missing, voids), g1.NewObservation(kase+"-precondition", nil, killed)), notes
+	return append(obs, judged(kase+"-block", nil, missing, voids), g1.NewObservation(kase+"-precondition", nil, killed)), notes
 }
 
 // judged is the observation of kind for fails and missing, which only voids
-// it beside voids or when the driver stopped a UA.
-func (r Run) judged(kind string, fails, missing, voids []string) g1.Observation {
-	if r.Stopped != "" {
-		voids = append(voids, r.Stopped)
-	}
+// it beside voids.
+func judged(kind string, fails, missing, voids []string) g1.Observation {
 	if len(voids) > 0 {
 		return g1.NewObservation(kind, fails, slices.Concat(voids, missing))
 	}
