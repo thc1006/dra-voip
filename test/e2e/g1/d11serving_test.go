@@ -157,9 +157,11 @@ func judgeServing(raw labRaw, device string) []Observation {
 		raw.t.Fatal(err)
 	}
 	quarantines, err := blockQuarantines(raw.read("snapshot-after", "api-snapshot", "after/snapshot.json"))
-	// When d11.sh stops, it may take the snapshot before the block is quarantined.
-	if steps := raw.read("timeline", "timeline", "steps.txt"); len(steps) > 0 && !bytes.Contains(steps, []byte(" dra-voip-node registered\n")) {
-		quarantines, err = nil, errors.New("d11.sh stopped before dra-voip-node registered")
+	// A d11.sh that stops may take the snapshot before the block is
+	// quarantined. A quarantine that the snapshot shows is judged.
+	seen := slices.ContainsFunc(quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Block == block })
+	if steps := raw.read("timeline", "timeline", "steps.txt"); !seen && !bytes.Contains(steps, []byte(" dra-voip-node registered\n")) {
+		quarantines, err = nil, errors.New("steps.txt does not show that dra-voip-node registered")
 	}
 	if err != nil {
 		raw.t.Logf("after/snapshot.json: %v", err)
@@ -215,9 +217,10 @@ func blockQuarantines(snapshot []byte) ([]v1alpha1.BlockQuarantine, error) {
 	return out, nil
 }
 
-// TestJudgeServing changes one record of a serving run at a time and
-// wants, of the five observations only serving has, just those that
-// read it to change. A check that fails makes the run FAIL.
+// TestJudgeServing changes one record of a serving run at a time, in three
+// cases steps.txt too, and wants, of the five observations only serving
+// has, just those that read it to change. A check that fails makes the run
+// FAIL.
 func TestJudgeServing(t *testing.T) {
 	restore(t, &judgeFormal)
 	judgeFormal = func(_ string, _ oracle.Params, path []runjson.Judgment, _ []runjson.File, g *runjson.G2) (runjson.Run, error) {
@@ -259,7 +262,9 @@ func TestJudgeServing(t *testing.T) {
 		{"another reason", "after/snapshot.json", `{"kind":"List","items":[` + strings.Replace(quarantined, "BootChange", "UnplannedEnd", 1) + `]}`, "d11-boot-change", "fail"},
 		{"no quarantine", "after/snapshot.json", `{"kind":"List","items":[` + pod + `]}`, "d11-boot-change", "fail"},
 		{"no snapshot", "after/snapshot.json", "", "d11-boot-change", "void"},
-		{"stopped before dra-voip-node registered", "steps.txt", "2026-12-27T04:10:31.201Z new boot new\n", "d11-boot-change", "void"},
+		{"stopped early, no quarantine", "after/snapshot.json", `{"kind":"List","items":[` + pod + `]}`, "d11-boot-change", "void"},
+		{"no steps.txt, no quarantine", "after/snapshot.json", `{"kind":"List","items":[` + pod + `]}`, "d11-boot-change", "void"},
+		{"stopped early, another reason", "after/snapshot.json", `{"kind":"List","items":[` + strings.Replace(quarantined, "BootChange", "UnplannedEnd", 1) + `]}`, "d11-boot-change", "fail"},
 		{"not a list", "after/snapshot.json", `{"kind":"Status","status":"Failure"}`, "d11-boot-change", "void"},
 		{"relay-1 ran again", "after/relay-1-containers.txt", "1\n", "d11-relay-not-restarted", "fail"},
 		{"relay-1 ran again later", "record/relay-1-containers.txt", "1\n", "d11-relay-not-restarted", "fail"},
@@ -292,9 +297,14 @@ func TestJudgeServing(t *testing.T) {
 		files := map[string]string{"relay-1.txt": "claim c1\n", "lab-images.json": string(images), "record/pods.json": string(pods),
 			"before/claims.json":  `{"kind":"List","items":[{"metadata":{"uid":"c1"},"status":{"allocation":{"devices":{"results":[{"pool":"p","device":"b0"}]}}}}]}`,
 			"after/snapshot.json": `{"kind":"List","items":[` + pod + "," + quarantined + `]}`, "before/relay-1-containers.txt": "2\n", "after/relay-1-containers.txt": "0\n", "record/relay-1-containers.txt": "0\n",
-			"before/call-2.txt": "running\n", "before/packets-first.txt": "100 1\n", "before/packets.txt": "150 2\n"}
+			"steps.txt": "2026-12-27T04:10:31.201Z dra-voip-node registered\n", "before/call-2.txt": "running\n", "before/packets-first.txt": "100 1\n", "before/packets.txt": "150 2\n"}
 		if tc.file != "" {
 			files[tc.file] = tc.data
+		}
+		if strings.HasPrefix(tc.name, "stopped early") {
+			files["steps.txt"] = "2026-12-27T04:10:31.201Z new boot new\n"
+		} else if strings.HasPrefix(tc.name, "no steps.txt") {
+			delete(files, "steps.txt")
 		}
 		for name, data := range files {
 			p := filepath.Join(raw, name)
