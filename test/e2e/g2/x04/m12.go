@@ -33,12 +33,16 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
+// noCall voids the checks of M12 that need the Call-ID of the new relay's
+// call.
+const noCall = "handover.json names no call"
+
 // JudgeM12 judges the run of M12 in dir. handover.json names the block of
 // the handover, the Claim UID of the relay that took it, that relay's
-// call, and the old relay's Claim UID and epoch. node-worker-a-POD.log are
-// the logs of dra-voip-node's Pods on worker-a,
-// journal-worker-a-CLAIM.ng.journal is the new relay's journal, and
-// replies.jsonl ngsend's record of the replay, with its exit status in
+// call, if the driver came that far, and the old relay's Claim UID and
+// epoch. node-worker-a-POD.log are the logs of dra-voip-node's Pods on
+// worker-a, journal-worker-a-CLAIM.ng.journal is the new relay's journal,
+// and replies.jsonl ngsend's record of the replay, with its exit status in
 // replay.exit. x04-topology and x04-order judge the handover, as in X04.
 // endpointownerships.json and labcap's capture of worker-a,
 // capture/relay-worker-a.pcap, give what the block's gates sent RTPengine.
@@ -46,22 +50,30 @@ import (
 // watch-relayepochs.json and watch-pods-voip-ns2.json.
 func JudgeM12(dir string) ([]g1.Observation, error) {
 	h, call, err := readHandover(dir)
-	if err == nil && call == "" {
-		err = errors.New("handover.json names no call")
-	}
 	if err != nil {
 		return nil, err
 	}
 	// What was read before an error is judged beside its void.
-	records, err := journal.Records(filepath.Join(dir, "journal-worker-a-"+h.New+".ng.journal"))
-	jf, jv := ownCall(records, call)
-	if err != nil {
-		jv = append(jv, g0a.MaskText(dir, err.Error()))
-	}
 	replayed, err := readReplays(filepath.Join(dir, "replies.jsonl"))
 	var cut []string
 	if err != nil {
 		cut = append(cut, g0a.MaskText(dir, err.Error()))
+	}
+	records, err := journal.Records(filepath.Join(dir, "journal-worker-a-"+h.New+".ng.journal"))
+	own := call
+	if call == "" {
+		var ids []string
+		for _, r := range records {
+			ids = append(ids, r.CallID)
+		}
+		own = notReplayed(ids, replayed)
+	}
+	jf, jv := ownCall(records, own)
+	if call == "" {
+		jv = append(jv, noCall)
+	}
+	if err != nil {
+		jv = append(jv, g0a.MaskText(dir, err.Error()))
 	}
 	// A record that parses can still lack the last requests.
 	exit, err := os.ReadFile(filepath.Join(dir, "replay.exit"))
@@ -78,7 +90,7 @@ func JudgeM12(dir string) ([]g1.Observation, error) {
 		return nil, errors.New("handover.json names no claim or epoch of A")
 	}
 	return []g1.Observation{Topology(dir), Order(h), g1.NewObservation("m12-journal-clean", jf, jv),
-		replaySent(replayed, cut), replayRefused(replayed, cut, old.Old, old.OldEpoch), backendClean(dir, h.Block, call, old.OldEpoch),
+		replaySent(replayed, cut), replayRefused(replayed, cut, old.Old, old.OldEpoch), backendClean(dir, h.Block, call, old.OldEpoch, replayed),
 		callUnaffected(dir, h, call, replayed, cut)}, nil
 }
 
@@ -107,6 +119,18 @@ func readReplays(path string) ([]replay, error) {
 		}
 		rs = append(rs, r)
 	}
+}
+
+// notReplayed returns the first Call-ID of ids that no request of rs has,
+// or "". It stands for the call of C's gate when noCall: any other call
+// that the gate took is a violation, whichever of the two is C's.
+func notReplayed(ids []string, rs []replay) string {
+	for _, id := range ids {
+		if id != "" && !slices.ContainsFunc(rs, func(r replay) bool { return g2.NGDict(r.Sent)["call-id"] == id }) {
+			return id
+		}
+	}
+	return ""
 }
 
 // replaySent judges m12-replay-sent: void unless an offer, an answer and a

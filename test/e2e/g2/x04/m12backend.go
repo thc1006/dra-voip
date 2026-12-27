@@ -43,12 +43,23 @@ var backendCookie = regexp.MustCompile(`^(ping|[0-9a-f]{32}-[0-9]+)$`)
 // there before the first request of another epoch; the rest is C's, and
 // must be a ping, a list or of call. What the capture lacks voids it, and
 // so does one without call's offer and delete: the replay came between
-// them, on the one connection the gate keeps.
-func backendClean(dir, block, call, oldEpoch string) g1.Observation {
+// them, on the one connection the gate keeps. Without call it is void, but
+// a request of rs or of a second call of C still fails it.
+func backendClean(dir, block, call, oldEpoch string, rs []replay) g1.Observation {
 	reqs, errs := backendRequests(dir, block)
 	_, voids := captureHoles(dir, "relay-worker-a", capture.Stats{})
 	for _, err := range errs {
 		voids = append(voids, fmt.Sprintf("the backend is not judged whole: %v", g0a.MaskText(dir, err.Error())))
+	}
+	if call == "" {
+		voids = append(voids, noCall)
+		var ids []string
+		for _, m := range reqs {
+			if id, _ := m.Value["call-id"].(string); !strings.HasPrefix(m.Cookie, oldEpoch+"-") {
+				ids = append(ids, id)
+			}
+		}
+		call = notReplayed(ids, rs)
 	}
 	var fails, seen []string
 	handedOver := false
@@ -65,7 +76,7 @@ func backendClean(dir, block, call, oldEpoch string) g1.Observation {
 		}
 	}
 	for _, cmd := range []string{"offer", "delete"} {
-		if !slices.Contains(seen, cmd) {
+		if call != "" && !slices.Contains(seen, cmd) {
 			voids = append(voids, fmt.Sprintf("the capture has no %s of call %s to RTPengine", cmd, call))
 		}
 	}
