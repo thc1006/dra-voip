@@ -39,7 +39,9 @@ func g2Up(t *testing.T, vars string, args ...string) string {
 	}
 	fake, out := t.TempDir(), t.TempDir()
 	for name, b := range map[string]string{
-		"hack/kind/cluster.sh":                       "#!/bin/sh\necho e@sha256:1; echo k@sha256:2; echo p@sha256:3\n",
+		"hack/kind/cluster.sh":                       "#!/bin/sh\n[ $3 != faults-of-r:1 ] || { echo f@sha256:4; exit; }\necho e@sha256:1; echo k@sha256:2; echo p@sha256:3\n",
+		"test/e2e/g2/gatefault-image.sh":             "#!/bin/sh\necho faults-of-$1\n",
+		"_output/images/voip-relay.json":             `{"image": "r:1"}`,
 		"_output/images/voip-kamailio-executor.json": `{"image": "localhost/dra-voip/voip-kamailio-executor:c0ffee"}`,
 		"deployments/helm/dra-voip/values.yaml":      "images:\n  kamailio: k:1@sha256:2\n  postgres: p:1@sha256:3\n",
 	} {
@@ -79,6 +81,17 @@ func TestG2UpHelmArgs(t *testing.T) {
 	args := strings.Split(strings.TrimSpace(string(b)), "\n")
 	if n := len(args); n < 4 || args[0] != "--set" || args[1] != "witness.source=kamailio" || args[n-2] != "--set" || args[n-1] != "relay.startDeadlineSeconds=0" {
 		t.Errorf("the chart got %q, want G2's values and then relay.startDeadlineSeconds=0", args)
+	}
+}
+
+// With g2_relay_faults the chart's relays run the faults image built from
+// the release one, by its digest in the cluster.
+func TestG2UpRelayFaults(t *testing.T) {
+	for vars, want := range map[string]bool{"": false, "g2_relay_faults=1": true, "g2_relay_faults=1 g2_kamailio_node=w1": true} {
+		b, err := os.ReadFile(filepath.Join(g2Up(t, vars), "chart-args"))
+		if err != nil || strings.Contains(string(b), "--set\nrelay.image=f@sha256:4\n") != want {
+			t.Errorf("after %q the chart got\n%s\n%v; want the faults image %t", vars, b, err, want)
+		}
 	}
 }
 
