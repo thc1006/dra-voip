@@ -18,6 +18,7 @@ package g1
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -62,24 +63,43 @@ func TestVisibleAndReadiness(t *testing.T) {
 
 func TestSecondLayer(t *testing.T) {
 	const claim = "b9cec4c4-0000-4000-8000-000000000002"
-	prepared := func(seq uint64, cdi string) events.Event {
+	prepared := func(cdi string) events.Event {
 		b, _ := json.Marshal(map[string]string{"claim": claim, "cdiID": cdi})
-		return events.Event{Seq: seq, Kind: "prepare-result", Data: b}
+		return events.Event{Kind: "prepare-result", Data: b}
 	}
-	freed := []events.Event{blockState(10, blockA, "Starting"), blockState(11, blockA, "Cleaning"), blockState(12, blockA, "Cooling")}
+	freed := []events.Event{blockState(0, blockA, "Starting"), blockState(0, blockA, "Cleaning"), blockState(0, blockA, "Cooling")}
 	for _, c := range []struct {
 		name   string
 		record []events.Event
+		lost   int // the event that is missing, from 1
 		want   runjson.JudgmentResult
+		run    runjson.VerdictValue // of a run whose other observations hold
 	}{
-		{"refused, then prepared", append(freed, prepared(13, ""), blockState(14, blockA, "Available"), prepared(15, "dra.voip/endpoint=claim-"+claim)), "holds"},
-		{"prepared while Cooling", append(freed, prepared(13, "dra.voip/endpoint=claim-"+claim), blockState(14, blockA, "Available")), "fail"},
-		{"prepared once Available", append(freed, blockState(14, blockA, "Available"), prepared(15, "dra.voip/endpoint=claim-"+claim)), "void"},
-		{"never freed", []events.Event{prepared(13, "")}, "void"},
+		{"refused, then prepared", append(freed, prepared(""), blockState(0, blockA, "Available"), prepared("dra.voip/endpoint=claim-"+claim)), 0, "holds", "PASS"},
+		{"prepared while Cooling", append(freed, prepared("dra.voip/endpoint=claim-"+claim), blockState(0, blockA, "Available")), 0, "fail", "FAIL"},
+		{"prepared once Available", append(freed, blockState(0, blockA, "Available"), prepared("dra.voip/endpoint=claim-"+claim)), 0, "void", "PASS"},
+		{"ends while Cooling", freed, 0, "void", "INVALID"},
+		{"refused, then ends", append(freed, prepared("")), 0, "void", "INVALID"},
+		{"never freed", []events.Event{prepared("")}, 0, "void", "INVALID"},
+		{"a Prepare missing", append(freed, prepared(""), prepared("dra.voip/endpoint=claim-"+claim), blockState(0, blockA, "Available")), 5, "void", "INVALID"},
+		{"the only Prepare missing", append(freed, prepared("dra.voip/endpoint=claim-"+claim), blockState(0, blockA, "Available")), 4, "void", "INVALID"},
+		{"Available missing, then prepared", append(freed, prepared(""), blockState(0, blockA, "Available"), prepared("dra.voip/endpoint=claim-"+claim)), 5, "void", "INVALID"},
+		{"prepared while Cooling, then an event missing", append(freed, prepared("dra.voip/endpoint=claim-"+claim), prepared(""), blockState(0, blockA, "Available")), 5, "fail", "FAIL"},
 	} {
-		if got := SecondLayer(c.record, blockA, claim); got.Result != c.want {
-			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		for i := range c.record {
+			c.record[i].Seq = uint64(i + 1)
 		}
+		if c.lost > 0 {
+			c.record = slices.Delete(c.record, c.lost-1, c.lost)
+		}
+		got := SecondLayer(c.record, blockA, claim)
+		r := VariantRun{Observations: []Observation{{Kind: "d10-visible", Result: "holds"}, got}}
+		if r.Judge(); got.Result != c.want || r.Verdict.Value != c.run {
+			t.Errorf("%s: %s %q in a %s run, want %s in a %s run", c.name, got.Result, got.Reasons, r.Verdict.Value, c.want, c.run)
+		}
+	}
+	if got := SecondLayer(append(freed, blockState(4, blockA, "Available")), blockA, ""); got.Result != "void" || unreached(got) {
+		t.Errorf("claim not read: %s %q, want a void that counts", got.Result, got.Reasons)
 	}
 }
 

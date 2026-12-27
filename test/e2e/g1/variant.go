@@ -311,9 +311,11 @@ func unlisted(dir string, files []runjson.File) ([]string, error) {
 	return rest, err
 }
 
-// unreached are the observations whose void does not change a verdict:
-// the design lets D10's second layer go unreached.
-var unreached = []string{"d10-second-layer"}
+// unreached reports whether o is D10's second layer, void only because the
+// run did not reach it. The design allows that, so it does not change a verdict.
+func unreached(o Observation) bool {
+	return o.Kind == "d10-second-layer" && len(o.Reasons) == 1 && strings.HasSuffix(string(o.Reasons[0]), notReached)
+}
 
 // SaveWaitError keeps err, why a wait ended without seeing its target, as
 // the harness log id in the run directory dir; a nil err keeps nothing.
@@ -331,7 +333,7 @@ const nodeLogs = "dra-voip-node-logs"
 // Judge sets the verdict from the observations. A case's precondition,
 // the observation whose kind ends in -precondition, decides it when it is
 // a fail or void; otherwise a fail makes it FAIL and a void INVALID, but
-// for one of unreached. A result that is not a known one counts as a void,
+// for an unreached one. A result that is not a known one counts as a void,
 // and a fail or void without a reason counts too. A run in which nothing
 // holds, or only nodeLogs, does not pass. The cause of a FAIL or an INVALID
 // is unknown until looked into.
@@ -355,7 +357,7 @@ func (r *VariantRun) Judge() {
 		case "fail":
 			fails = append(fails, why...)
 		case "void":
-			if !slices.Contains(unreached, o.Kind) {
+			if !unreached(o) {
 				voids = append(voids, why...)
 			}
 		default:

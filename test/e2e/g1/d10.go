@@ -84,12 +84,25 @@ func Readiness(d Denied) Observation {
 	return c.done()
 }
 
+// notReached ends the reason of a second layer that no Prepare tried.
+const notReached = "so the second layer was not reached"
+
 // SecondLayer judges d10-second-layer: once relay-1 freed block, the
 // Prepares of claim, which the scheduler gave the block from its stale
-// slice, fail until the record makes the block Available again. It is
-// void when no Prepare of claim came before that.
+// slice, fail until the record makes the block Available again. It is void
+// when no Prepare of claim came before that, or when the record ends first
+// and shows no violation. A record with a gap is judged up to it, and is
+// void at best.
 func SecondLayer(record []events.Event, block, claim string) Observation {
 	c := check{kind: "d10-second-layer"}
+	if claim == "" {
+		c.voidf("observation-requirement", "the claim that waited for a block was not read")
+		return c.done()
+	}
+	record, _ = c.untilGap(record, func(e events.Event) bool {
+		var d struct{ Block, To string }
+		return e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == block && d.To == "Cleaning"
+	})
 	var freed, available int // places in record, from 1
 	for i, e := range record {
 		var d struct{ Block, To string }
@@ -118,8 +131,12 @@ func SecondLayer(record []events.Event, block, claim string) Observation {
 			refused++
 		}
 	}
-	if refused == 0 && len(c.fails) == 0 {
-		c.voidf("observation-requirement", "no Prepare of claim %s between events %d and %d, so the second layer was not reached", claim, freed, available)
+	switch {
+	case len(c.fails) > 0:
+	case available == 0:
+		c.voidf("observation-requirement", "the record does not show %s Available again before it ends or has a gap", block)
+	case refused == 0:
+		c.voidf("observation-requirement", "no Prepare of claim %s between events %d and %d, "+notReached, claim, freed, available)
 	}
 	return c.done()
 }
