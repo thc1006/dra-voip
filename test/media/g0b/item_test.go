@@ -125,7 +125,8 @@ func TestJBArgsSeedOracle(t *testing.T) {
 }
 
 // TestFormalJitterBuffer gives every UA of a formal run a jitter buffer
-// that covers its netem, and leaves the buffers of other runs as they are.
+// that covers its netem, as started and as run.json records it, and leaves
+// the buffers of other runs as they are.
 func TestFormalJitterBuffer(t *testing.T) {
 	formal := lab.Netem{DelayMs: 150, JitterMs: 70}
 	for _, tc := range []struct {
@@ -136,22 +137,37 @@ func TestFormalJitterBuffer(t *testing.T) {
 		want            string
 	}{
 		{"M01", "", "formal", formal, 2, "160"},
+		{"N01", "preserve", "formal", formal, 2, "160"},
 		{"X01", "first", "formal", formal, 3, "160"},
 		{"X01", "second", "formal", formal, 3, "160"},
 		{"crosstalk", "different-relay", "formal", formal, 4, "160"},
-		{"M01", "", "formal", lab.Netem{DelayMs: 60, JitterMs: 20}, 2, "40"},
+		{"M20", "stop-relay", "formal", formal, 4, "160"},
+		{"M01", "", "formal", lab.Netem{DelayMs: 150, JitterMs: 20}, 2, "40"},
+		{"M01", "", "formal", lab.Netem{DelayMs: 100, JitterMs: 70}, 2, "40"},
 		{"M01", "", "check", formal, 2, "40"},
 		{"M20", "stop-relay", "robustness", formal, 4, "40"},
 	} {
-		tp := topology.G0b()
-		it := &Item{Item: baseline.Item{CaseID: tc.caseID, Variant: tc.variant}, Purpose: tc.purpose, Netem: &tc.netem}
-		su, err := setupOf(it, tp, m01)
+		item, ok := baseline.Find("g0b", tc.caseID, tc.variant)
+		if !ok {
+			t.Fatalf("no item %s %s", tc.caseID, tc.variant)
+		}
+		it := &Item{Item: item, Purpose: tc.purpose, Netem: &tc.netem}
+		d := testDeps(t, newLabFake(t))
+		d.Topology.G2 = tc.purpose == "formal"
+		uas, err := uaRuns(d.Topology, RunContext{RunID: testRunID, Item: it}, m01)
 		if err != nil {
 			t.Fatalf("%+v: %v", tc, err)
 		}
-		args, err := callArgs(tp, it, m01, su)
-		if err != nil || len(args) != tc.uas {
-			t.Fatalf("%+v: args %q, %v", tc, args, err)
+		recorded, _, err := processes(d, m01, it, func(id string) runjson.ID { return runjson.ID(id) })
+		if err != nil || len(uas) != tc.uas || len(recorded) != tc.uas {
+			t.Fatalf("%+v: %d UAs, %d recorded, %v", tc, len(uas), len(recorded), err)
+		}
+		args := map[string][]string{}
+		for _, ua := range uas {
+			args["started "+ua.name] = ua.spec.Args
+		}
+		for _, ua := range recorded {
+			args["recorded "+string(ua.Name)] = ua.Argv
 		}
 		want := []string{"--jb-init=" + tc.want, "--jb-min-pre=" + tc.want, "--jb-discard=0"}
 		for ua, argv := range args {
@@ -159,7 +175,7 @@ func TestFormalJitterBuffer(t *testing.T) {
 				return !strings.HasPrefix(a, "--jb-") || strings.HasPrefix(a, "--jb-max-size=")
 			})
 			if !slices.Equal(got, want) {
-				t.Errorf("%+v: %s has %q, want %q", tc, ua, got, want)
+				t.Errorf("%+v: %s with %q, want %q", tc, ua, got, want)
 			}
 		}
 	}
