@@ -44,11 +44,16 @@ func D13Call(dir string) ([]g1.Observation, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		voids = append(voids, err.Error())
 	}
-	var fence struct{ Stopped time.Time }
+	var fence struct {
+		Stopped time.Time
+		Check   string
+	}
 	if err := readJSON(filepath.Join(dir, "fence.json"), &fence); err != nil {
 		voids = append(voids, err.Error())
 	} else if fence.Stopped.IsZero() {
 		return []g1.Observation{g1.NewObservation("d13-call-precondition", nil, []string{"the fence did not stop worker-a"})}, nil
+	} else if fence.Check != "" {
+		return []g1.Observation{g1.NewObservation("d13-call-precondition", nil, []string{"the record does not prove the fence: " + fence.Check})}, nil
 	}
 	return []g1.Observation{callTransfer(dir, stopped, voids), callThroughC(filepath.Join(dir, "call"), stopped)}, nil
 }

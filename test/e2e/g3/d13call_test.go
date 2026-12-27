@@ -113,9 +113,11 @@ func TestD13CallTransfer(t *testing.T) {
 		}
 	}
 	files := d13CallFiles()
-	files["fence.json"] = `{}`
-	if got, _ := d13Call(t, files); !maps.Equal(got, map[string]string{"d13-call-precondition": "void"}) {
-		t.Errorf("a fence that was not proven: %v", got)
+	for _, fence := range []string{`{}`, `{"stopped": "2026-12-27T10:00:00Z", "check": "no destroy in the log"}`} {
+		files["fence.json"] = fence
+		if got, _ := d13Call(t, files); !maps.Equal(got, map[string]string{"d13-call-precondition": "void"}) {
+			t.Errorf("fence.json is %s: %v", fence, got)
+		}
 	}
 	for stopped, want := range map[string]map[string]string{
 		"relay\n":  {transfer: "holds", "d13-call": "fail"},
