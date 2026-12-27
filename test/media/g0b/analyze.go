@@ -139,7 +139,8 @@ func readTopology(path string, v any) (bool, error) {
 // the items whose relay-1 advertises a wrong address, that address is
 // relay-1's, as G0a's analysis has it. In X01, Fork is the UA that only
 // rang. In N01 and N02 the taps are read through the NAT: ua-a is at its
-// address inside, and still seen at its VM's tap, on the lab host's clock.
+// address inside, and still seen at its VM's tap, on the lab host's clock;
+// where the NAT drops the RTP to it, it is seen inside.
 func AnalysisInput(dir string, it baseline.Item, o oracle.Params) (offline.Input, error) {
 	l := lab.G0b()
 	item := &Item{Item: it}
@@ -198,6 +199,11 @@ func AnalysisInput(dir string, it baseline.Item, o oracle.Params) (offline.Input
 		if vm, err := l.HostOf(h); err == nil {
 			in.HostPoints[h] = tapID(vm.Name)
 		}
+	}
+	// The VM's tap still sees the RTP that the NAT behind it drops.
+	if in.NAT != nil && in.NAT.DropReturn.IsValid() {
+		in.HostPoints[offline.NATHost] = in.HostPoints[c.Caller]
+		in.HostPoints[c.Caller] = offline.NATPoints[1].ID
 	}
 	return in, nil
 }

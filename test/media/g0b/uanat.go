@@ -22,8 +22,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/nat"
@@ -78,8 +80,12 @@ func (o labOps) saveNAT(ctx context.Context, rc RunContext, when string) error {
 	return errors.Join(errs...)
 }
 
+// dropCounter finds the packets that nat.NAT's drop rule dropped.
+var dropCounter = regexp.MustCompile(`udp dport \d+ counter packets (\d+) bytes \d+ drop`)
+
 // natChecks says why the run r in dir did not run behind its item's NAT:
-// no datagram of ua-a crossed it, or it mapped a port as its mode does not.
+// no datagram of ua-a crossed it, it mapped a port as its mode does not, or
+// its drop rule dropped nothing.
 func natChecks(dir string, r runjson.Run) []runjson.Reason {
 	it := itemOf(r)
 	if !it.behindNAT() {
@@ -101,6 +107,18 @@ func natChecks(dir string, r runjson.Run) []runjson.Reason {
 		return []runjson.Reason{why("no datagram of ua-a crossed the NAT")}
 	}
 	var out []runjson.Reason
+	if n.DropReturn.IsValid() {
+		rules, err := os.ReadFile(filepath.Join(dir, "nat", "ruleset-call.txt"))
+		m := dropCounter.FindSubmatch(rules)
+		switch {
+		case err != nil:
+			out = append(out, why("%s", g0a.MaskText(dir, err.Error())))
+		case m == nil:
+			out = append(out, why("nat/ruleset-call.txt has no drop rule"))
+		case string(m[1]) == "0":
+			out = append(out, why("the NAT dropped no RTP to ua-a"))
+		}
+	}
 	for _, f := range flows {
 		if err := n.Check(f.Inner, f.Outer); err != nil {
 			out = append(out, why("%v", err))

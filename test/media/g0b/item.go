@@ -83,10 +83,19 @@ func (it *Item) relayMedia() bool {
 func (it *Item) behindNAT() bool { return it != nil && g0a.NATModes[it.CaseID] != "" }
 
 // behind returns the NAT that UA caller of t is behind in a run of it, and
-// the UA at its address inside.
+// the UA at its address inside. In N02's return-dropped the NAT drops the
+// RTP to the caller.
 func (it *Item) behind(t topology.Topology, caller string) (nat.NAT, topology.UA, error) {
-	return nat.Behind(t, caller, g0a.NATModes[it.CaseID])
+	n, inner, err := nat.Behind(t, caller, g0a.NATModes[it.CaseID])
+	if it.dropsReturn() {
+		n.DropReturn = netip.AddrPortFrom(inner.IP, inner.RTPPort)
+	}
+	return n, inner, err
 }
+
+// dropsReturn reports whether the caller's NAT in a run of it drops the RTP
+// to the caller.
+func (it *Item) dropsReturn() bool { return it.CaseID == "N02" && it.Variant == "return-dropped" }
 
 // setup is how an item's run differs from M01's: its Kamailio config, a
 // tone mixed into the callee's play file, the environment of the callee's
@@ -201,7 +210,7 @@ func itemSetup(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	case it.CaseID == "X01" && (it.Variant == "first" || it.Variant == "second"):
 		// fork adds the further branch's UA.
 		return setup{}, nil
-	case it.behindNAT() && it.Variant == string(g0a.NATModes[it.CaseID]):
+	case it.behindNAT() && (it.Variant == string(g0a.NATModes[it.CaseID]) || it.dropsReturn()):
 		n, inner, err := it.behind(t, c.Caller)
 		return setup{nat: &n, inner: inner}, err
 	case it.CaseID == "M15-P2" && it.Variant == "update":

@@ -34,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/offline"
@@ -45,6 +46,7 @@ import (
 var (
 	n01 = &Item{Item: baseline.Item{CaseID: "N01", Variant: "preserve"}}
 	n02 = &Item{Item: baseline.Item{CaseID: "N02", Variant: "rewrite"}}
+	cut = &Item{Item: baseline.Item{CaseID: "N02", Variant: "return-dropped"}}
 )
 
 // The NAT is up before the captures start and its state is kept once the
@@ -111,6 +113,10 @@ func TestStartNAT(t *testing.T) {
 			t.Errorf("%s: %q, %v; want %q", name, b, err, want)
 		}
 	}
+	if err := (labOps{d}).startNAT(t.Context(), RunContext{Dir: t.TempDir(), Item: cut}); err != nil ||
+		!strings.Contains(strings.Join(f.calls, "\n"), "ip daddr 10.77.1.21 udp dport 4000 counter drop") {
+		t.Errorf("startNAT of N02 return-dropped: %v, commands %q; want a NAT that drops ua-a's RTP", err, f.calls)
+	}
 	flow = "ipv4     2 udp      17 x src=10.77.1.21\n"
 	if err := (labOps{d}).saveNAT(t.Context(), rc, "call"); err == nil || !strings.Contains(err.Error(), "the NAT's conntrack") {
 		t.Errorf("a bad conntrack line: %v, want an error", err)
@@ -163,15 +169,9 @@ func natRunDir(t *testing.T) string {
 	return dir
 }
 
-// rewritePorts puts a port of mode Rewrite in place of ua-a's own in dir's
-// bridge capture.
-func rewritePorts(t *testing.T, dir string) {
-	t.Helper()
-	pcap, outer := filepath.Join(dir, "capture", "bridge.pcap"), netip.MustParseAddr("10.77.0.21")
-	out, _, err := capture.ReadUDP(pcap)
-	if err != nil {
-		t.Fatal(err)
-	}
+// rewritten puts a port of mode Rewrite in place of ua-a's own in out.
+func rewritten(out []capture.UDP) []capture.UDP {
+	outer := netip.MustParseAddr("10.77.0.21")
 	for i, u := range out {
 		if u.Src.Addr() == outer {
 			out[i].Src = netip.AddrPortFrom(outer, 40000+u.Src.Port()%1000)
@@ -180,21 +180,26 @@ func rewritePorts(t *testing.T, dir string) {
 			out[i].Dst = netip.AddrPortFrom(outer, 40000+u.Dst.Port()%1000)
 		}
 	}
-	pcaptest.WriteUDP(t, pcap, out)
+	return out
 }
 
 // A caller whose NAT rewrites its SIP port is found at the port the NAT
 // gave it: for the end of its call and for Kamailio's pick.
 func TestCallAtMappedPort(t *testing.T) {
 	top, dir := g2Topology(), natRunDir(t)
-	rewritePorts(t, dir)
+	pcap := filepath.Join(dir, "capture", "bridge.pcap")
+	out, _, err := capture.ReadUDP(pcap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcaptest.WriteUDP(t, pcap, rewritten(out))
 	n, _, err := n02.behind(top, "ua-a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ended := make(chan struct{})
 	close(ended)
-	if end, err := (labOps{Deps{Topology: top}}).waitEnd(t.Context(), filepath.Join(dir, "capture", "bridge.pcap"), &n, m01, ended); err != nil || end.IsZero() {
+	if end, err := (labOps{Deps{Topology: top}}).waitEnd(t.Context(), pcap, &n, m01, ended); err != nil || end.IsZero() {
 		t.Errorf("waitEnd() = %v, %v; want the end of the call", end, err)
 	}
 	got, err := chosenTopology(dir, top, m01)
@@ -267,6 +272,9 @@ func TestAnalysisInputNAT(t *testing.T) {
 		in.Points[0].ID != "tap-lm-cp" || in.Points[len(in.Points)-1] != offline.NATPoints[1] {
 		t.Errorf("N01: ua-a %+v, %v, NAT %+v, points %+v, hosts %v; want ua-a inside, seen at ua-1's tap", ua, err, in.NAT, in.Points, in.HostPoints)
 	}
+	if in := analysisInput(t, dir, cut.Item); in.NAT == nil || in.NAT.DropReturn != netip.MustParseAddrPort("10.77.1.21:4000") || in.HostPoints["ua-a"] != "nat-inside" || in.HostPoints[offline.NATHost] != "tap-lm-ua-1" {
+		t.Errorf("N02 return-dropped: NAT %+v, hosts %v; want its RTP dropped, ua-a seen inside and the NAT at ua-1's tap", in.NAT, in.HostPoints)
+	}
 	if in := analysisInput(t, dir, baseline.Item{CaseID: "M01"}); in.NAT != nil || len(in.Points) != 5 {
 		t.Errorf("M01: NAT %+v, points %+v; want the taps alone", in.NAT, in.Points)
 	}
@@ -297,22 +305,29 @@ func TestAnalysisInputNATNoPick(t *testing.T) {
 	}
 }
 
-// A formal run of N01 passes only when its captures show ua-a's datagrams
-// cross the NAT at their own ports; a run that fails otherwise stays FAIL.
-func TestJudgeFormalN01(t *testing.T) {
+// A formal run of a NAT item passes only when its captures show ua-a's
+// datagrams cross the NAT at the ports its mode gives, and its drop rule, if
+// it has one, dropped some; a run that fails otherwise stays FAIL.
+func TestJudgeFormalNAT(t *testing.T) {
+	const drop = "\t\tip daddr 10.77.1.21 udp dport 4000 counter packets %d bytes 0 drop\n"
 	offered := runjson.Judgment{ID: "path-offered", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}}
 	files := []runjson.File{{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json",
 		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
 	bridge, inside := "capture/bridge.pcap", "capture/nat-inside.pcap"
+	rewrite := func(in, out []capture.UDP) ([]capture.UDP, []capture.UDP) {
+		return in, rewritten(out)
+	}
 	for _, tc := range []struct {
 		name   string
+		it     *Item
+		rules  string                                                     // of the NAT after the call
 		change func(in, out []capture.UDP) ([]capture.UDP, []capture.UDP) // of the captures inside and outside the NAT
 		failed bool
 		want   runjson.VerdictValue
 		reason string
 	}{
-		{"kept ports", nil, false, "PASS", ""},
-		{"another SIP port", func(in, out []capture.UDP) ([]capture.UDP, []capture.UDP) {
+		{"kept ports", n01, "", nil, false, "PASS", ""},
+		{"another SIP port", n01, "", func(in, out []capture.UDP) ([]capture.UDP, []capture.UDP) {
 			for i, u := range out {
 				if u.Src == netip.MustParseAddrPort("10.77.0.21:5060") {
 					out[i].Src = netip.MustParseAddrPort("10.77.0.21:1024")
@@ -320,15 +335,22 @@ func TestJudgeFormalN01(t *testing.T) {
 			}
 			return in, out
 		}, false, "INVALID", "execution/nat: 10.77.1.21:5060 is mapped to port 1024"},
-		{"another RTP port", func(in, out []capture.UDP) ([]capture.UDP, []capture.UDP) {
+		{"another RTP port", n01, "", func(in, out []capture.UDP) ([]capture.UDP, []capture.UDP) {
 			u := in[len(in)-1]
 			u.Src, u.Dst, u.Payload = netip.MustParseAddrPort("10.77.1.21:4000"), netip.MustParseAddrPort("10.77.0.11:30000"), []byte("rtp")
 			in = append(in, u)
 			u.Src = netip.MustParseAddrPort("10.77.0.21:1025")
 			return in, append(out, u)
 		}, false, "INVALID", "execution/nat: 10.77.1.21:4000 is mapped to port 1025"},
-		{"nothing inside", func(_, out []capture.UDP) ([]capture.UDP, []capture.UDP) { return nil, out }, false, "INVALID", "execution/nat: no datagram of ua-a crossed the NAT"},
-		{"nothing inside, a failure", func(_, out []capture.UDP) ([]capture.UDP, []capture.UDP) { return nil, out }, true, "FAIL", "content/packets"},
+		{"nothing inside", n01, "", func(_, out []capture.UDP) ([]capture.UDP, []capture.UDP) { return nil, out }, false, "INVALID", "execution/nat: no datagram of ua-a crossed the NAT"},
+		{"nothing inside, a failure", n01, "", func(_, out []capture.UDP) ([]capture.UDP, []capture.UDP) { return nil, out }, true, "FAIL", "content/packets"},
+		{"N02, rewritten ports", n02, "", rewrite, false, "PASS", ""},
+		{"N02, kept ports", n02, "", nil, false, "INVALID", "execution/nat: 10.77.1.21:5060 is mapped to port 5060, outside 40000-40999"},
+		{"RTP dropped", cut, fmt.Sprintf(drop, 900), rewrite, false, "PASS", ""},
+		{"none dropped", cut, fmt.Sprintf(drop, 0), rewrite, false, "INVALID", "execution/nat: the NAT dropped no RTP to ua-a"},
+		{"no drop rule", cut, "table ip dravoip_nat {\n}\n", rewrite, false, "INVALID", "execution/nat: nat/ruleset-call.txt has no drop rule"},
+		{"no ruleset", cut, "", rewrite, false, "INVALID", "execution/nat: open ./nat/ruleset-call.txt"},
+		{"none dropped, a failure", cut, fmt.Sprintf(drop, 0), rewrite, true, "FAIL", "content/packets"},
 	} {
 		dir := formalDir(t, "", "{}", 0)
 		nd := natRunDir(t)
@@ -351,10 +373,17 @@ func TestJudgeFormalN01(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			writeFile(t, filepath.Join(dir, f), strings.Replace(string(b), `"caseID": "M01",`, `"caseID": "N01", "variant": "preserve",`, 1))
+			writeFile(t, filepath.Join(dir, f), strings.Replace(string(b), `"caseID": "M01",`, fmt.Sprintf(`"caseID": %q, "variant": %q,`, tc.it.CaseID, tc.it.Variant), 1))
+		}
+		if tc.rules != "" {
+			writeFile(t, filepath.Join(dir, "nat", "ruleset-call.txt"), tc.rules)
 		}
 		analyzeRun = func(in offline.Input) (offline.Result, error) {
-			s := seen(m01Kinds...)
+			kinds := m01Kinds
+			if tc.it == cut {
+				kinds = slices.Concat(kinds, []judge.Kind{judge.NegativeArrival, judge.NegativeAudio, judge.SenderEvidence, judge.Path})
+			}
+			s := seen(kinds...)
 			for i := range s.Judgments {
 				if j := &s.Judgments[i]; tc.failed && j.Kind == "packets" {
 					j.Result, j.Reasons = "fail", []string{"content/packets: x"}
