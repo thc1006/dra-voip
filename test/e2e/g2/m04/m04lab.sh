@@ -288,8 +288,10 @@ for i in {1..8}; do
 done
 called=1
 relay_epoch "$uid3" >"$out/relayepoch-3.json"
-on "$a" "sudo cat /var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng-relay-1.journal"
-on "$a" "sudo cat /var/lib/dra-voip/journal/$uid3/ng.journal" >"$out/ng-relay-3.journal"
+for j in "$uid ng-relay-1" "$uid3 ng-relay-3"; do
+  on "$a" "sudo cat /var/lib/dra-voip/journal/${j% *}/ng.journal" >"$out/journal.part"
+  mv "$out/journal.part" "$out/${j#* }.journal"
+done
 
 log "the verdict"
 evidence

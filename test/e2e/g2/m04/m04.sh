@@ -169,9 +169,9 @@ placing=()
 kill "${watcher[@]}" 2>/dev/null || true
 watcher=()
 relay_epoch "$uid3" >"$out/relayepoch-3.json"
-"$runtime" exec "$node" cat "/var/lib/dra-voip/journal/$uid/ng.journal" >"$out/ng-relay-1.journal"
-"$runtime" exec "$tnode" cat "/var/lib/dra-voip/journal/$uid3/ng.journal" >"$out/ng-relay-3.journal"
-if [[ -n $workerb ]]; then "$runtime" exec "$tnode" cat "/var/lib/dra-voip/journal/$tuid/ng.journal" >"$out/ng-relay-2.journal"; fi
+journal "$node" "$uid" ng-relay-1.journal
+journal "$tnode" "$uid3" ng-relay-3.journal
+if [[ -n $workerb ]]; then journal "$tnode" "$tuid" ng-relay-2.journal; fi
 # carried saved the relays' logs earlier; evidence keeps a log it has.
 relay_log "$n" "$p"
 relay_log "$tn" relay-3
