@@ -180,6 +180,20 @@ func RecordLab(r *VariantRun, dir string) error {
 	return nil
 }
 
+// NotRecorded adds the void observation lab-record for err, which left
+// the record of the lab or of what the run ran on incomplete. A PASS
+// becomes INVALID; any other verdict stays, with the reason beside it.
+func (r *VariantRun) NotRecorded(err error) {
+	c := check{kind: "lab-record"}
+	c.voidf("execution", "%s", strings.ReplaceAll(err.Error(), "\n", "; "))
+	o := c.done()
+	r.Observations = append(r.Observations, o)
+	if r.Verdict.Value == "PASS" {
+		r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "unknown"}
+	}
+	r.Verdict.Reasons = append(r.Verdict.Reasons, o.Reasons...)
+}
+
 // RecordRanOn sets what a D11-G1 run ran on from the files d11.sh saved
 // in dir/raw, and lists the files: the cluster as installed, the CDI
 // module of each worker's containerd, the images and witness sources of

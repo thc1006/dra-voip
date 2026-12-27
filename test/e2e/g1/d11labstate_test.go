@@ -126,8 +126,7 @@ func TestReadLabStateFails(t *testing.T) {
 
 // TestRecordLab checks that RecordLab takes the host state's hash, the lab
 // commit, the kernel and the platform from the step before the variant, and
-// gives a variant no lab block when a step's state is missing, so that its
-// run.json is not written.
+// gives a variant no lab block when a step's state is missing.
 func TestRecordLab(t *testing.T) {
 	dir := t.TempDir()
 	for _, step := range []string{"before", "after"} {

@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,16 +46,21 @@ esac
 
 // TestLabCaseExit runs labCase in a child test with a fake ssh and wants
 // the child to fail unless the attempt is PASS, after it wrote the summary
-// and the variant's run.json.
+// and the variant's run.json. An empty file of the lab's or cluster's
+// record makes a PASS INVALID and leaves a FAIL.
 func TestLabCaseExit(t *testing.T) {
 	for _, tc := range []struct {
-		mode string
-		want runjson.VerdictValue
+		mode  string
+		empty string
+		want  runjson.VerdictValue
 	}{
-		{"pass", "PASS"}, {"fail", "FAIL"}, {"invalid", "INVALID"}, {"blocked", "BLOCKED"},
-		{"control", "PASS"}, {"missed-control", "INVALID"},
+		{"pass", "", "PASS"}, {"fail", "", "FAIL"}, {"invalid", "", "INVALID"}, {"blocked", "", "BLOCKED"},
+		{"control", "", "PASS"}, {"missed-control", "", "INVALID"},
+		{"fail", "lab/before/lab-commit.txt", "FAIL"}, {"fail", "cluster.json", "FAIL"},
+		{"pass", "lab/before/lab-commit.txt", "INVALID"}, {"pass", "cluster.json", "INVALID"},
+		{"control", "lab/before/lab-commit.txt", "INVALID"},
 	} {
-		t.Run(tc.mode, func(t *testing.T) {
+		t.Run(tc.mode+" "+tc.empty, func(t *testing.T) {
 			dir := t.TempDir()
 			raw := filepath.Join(dir, "raw")
 			files := ranOnFiles()
@@ -65,6 +71,9 @@ func TestLabCaseExit(t *testing.T) {
 				for name, s := range lab {
 					files[filepath.Join("lab", step, name)] = s
 				}
+			}
+			if tc.empty != "" {
+				files[tc.empty] = ""
 			}
 			for name, s := range files {
 				p := filepath.Join(raw, name)
@@ -97,6 +106,10 @@ func TestLabCaseExit(t *testing.T) {
 			}
 			if sumErr != nil || runErr != nil || sum.Verdict != tc.want || r.Verdict == nil || r.Verdict.Value != tc.want {
 				t.Fatalf("%s: summary %s (%v), run %+v (%v); want both %s:\n%s", tc.mode, sum.Verdict, sumErr, r.Verdict, runErr, tc.want, out)
+			}
+			noted := slices.ContainsFunc(r.Verdict.Reasons, func(s runjson.Reason) bool { return strings.HasPrefix(string(s), "execution/lab-record: ") })
+			if noted != (tc.empty != "") {
+				t.Errorf("%s with %q empty: reasons %q; want an execution/lab-record one only for an empty file", tc.mode, tc.empty, r.Verdict.Reasons)
 			}
 			pass := tc.want == "PASS"
 			failed := strings.Contains(string(out), "D11-G1 series 1 attempt 1 is "+string(tc.want))

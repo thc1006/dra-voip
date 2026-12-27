@@ -160,11 +160,8 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run, judge func(*testing.T, 
 		t.Fatal(err)
 	}
 	r.Observations = judge(t, &r, dir)
-	if err := RecordLab(&r, dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := RecordRanOn(&r, dir); err != nil {
-		t.Fatal(err)
+	if err := errors.Join(RecordLab(&r, dir), RecordRanOn(&r, dir)); err != nil {
+		r.NotRecorded(err)
 	}
 	r.End = time.Now().UTC()
 	if err := r.Write(dir); err != nil {
