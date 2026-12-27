@@ -106,10 +106,10 @@ type Reverted struct {
 // was Ready before the revert.
 func D14Precondition(m Reverted) g1.Observation {
 	var voids []string
-	if !slices.Contains(m.Hits, m.Point+" pause") {
+	if !m.paused() {
 		voids = append(voids, "fault point "+m.Point+" was not hit before the snapshot")
 	}
-	if m.Snapshot.State != "running" || m.Revert.Op != "revert" || m.Revert.Name != m.Snapshot.Name {
+	if !m.toSnapshot() {
 		voids = append(voids, fmt.Sprintf("snapshot %s taken %q, revert to %q", m.Snapshot.Name, m.Snapshot.State, m.Revert.Name))
 	}
 	if m.Generations[1] <= m.Generations[0] {
@@ -121,6 +121,14 @@ func D14Precondition(m Reverted) g1.Observation {
 		voids = append(voids, "relay-2 was not Ready before the revert")
 	}
 	return g1.NewObservation("d14-precondition", nil, voids)
+}
+
+// paused reports whether the Prepare waited at the variant's fault point.
+func (m Reverted) paused() bool { return slices.Contains(m.Hits, m.Point+" pause") }
+
+// toSnapshot reports whether the revert went back to the memory snapshot.
+func (m Reverted) toSnapshot() bool {
+	return m.Snapshot.State == "running" && m.Revert.Op == "revert" && m.Revert.Name == m.Snapshot.Name
 }
 
 // NoNewGrant judges d14-no-new-grant for a memory variant: nothing is
@@ -446,35 +454,49 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 	return nil
 }
 
-// D14 judges the run of test/e2e/g3/d14.sh, or of a lab variant, in dir
-// with D07's checks of the node's return and StaleReason; a lab variant
-// first by Placement, and by Placement alone when it is void, then by
-// RelayGone; and last by NoNewGrant or NoGrantBack. The file variant names
-// the variant.
+// D14 judges the run of test/e2e/g3/d14.sh, or of a lab variant, in dir by
+// d14State; a lab variant first by Placement, and by Placement alone when
+// it is void and nothing else fails the run. The file variant names the
+// variant.
 func D14(dir string) ([]g1.Observation, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "variant"))
 	if err != nil {
 		return nil, err
 	}
 	variant := strings.TrimSpace(string(b))
-	point, memory := memoryPoints[variant]
-	if !memory && variant != "before-grant" && variant != "disk" {
+	if _, memory := memoryPoints[variant]; !memory && variant != "before-grant" && variant != "disk" {
 		return nil, fmt.Errorf("variant %q", variant)
 	}
-	var obs []g1.Observation
-	if variant != "before-grant" {
-		var snapshot labctl.WorkerStep
-		if err := readJSON(filepath.Join(dir, "snapshot.json"), &snapshot); err != nil {
-			return nil, err
-		}
-		nodes, err := listed(dir, "controller-node.txt")
-		// A run that Placement voids may lack the files below.
-		p := Placement(nodes, err, snapshot.VM)
-		if p.Result == "void" {
-			return []g1.Observation{p}, nil
-		}
-		obs = append(obs, p)
+	if variant == "before-grant" {
+		return d14State(dir, variant)
 	}
+	var snapshot labctl.WorkerStep
+	if err := readJSON(filepath.Join(dir, "snapshot.json"), &snapshot); err != nil {
+		return nil, err
+	}
+	nodes, err := listed(dir, "controller-node.txt")
+	p := Placement(nodes, err, snapshot.VM)
+	obs, err := d14State(dir, variant)
+	run := g1.VariantRun{Observations: obs}
+	run.Judge()
+	// A run that Placement voids may lack files.
+	if p.Result == "void" && (err != nil || run.Verdict.Value != "FAIL") {
+		return []g1.Observation{p}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return append([]g1.Observation{p}, obs...), nil
+}
+
+// d14State judges the worker of D14's variant in dir by D07's checks of the
+// node's return, StaleReason, and NoNewGrant or NoGrantBack; on the lab
+// first by RelayGone. Once the worker's state is older than the record, a
+// block released or granted fails the run whatever its setup. In a memory
+// variant whose Prepare did not pause, only a new txnID shows such a grant.
+func d14State(dir, variant string) ([]g1.Observation, error) {
+	point, memory := memoryPoints[variant]
+	var obs []g1.Observation
 	var copied, granted, after v1alpha1.EndpointOwnership
 	var epochs v1alpha1.RelayEpochList
 	var before, quarantines v1alpha1.BlockQuarantineList
@@ -495,7 +517,7 @@ func D14(dir string) ([]g1.Observation, error) {
 	for _, b := range granted.Spec.Blocks {
 		r.Blocks = append(r.Blocks, b.Name)
 	}
-	_, err = os.Stat(filepath.Join(dir, "node-back"))
+	_, err := os.Stat(filepath.Join(dir, "node-back"))
 	r.Restarted = err == nil
 	if variant != "before-grant" {
 		obs = append(obs, RelayGone(listed(dir, "relay-1-crictl.txt")))
@@ -539,12 +561,27 @@ func D14(dir string) ([]g1.Observation, error) {
 			}
 		}
 		grant := newTxn(NoGrantBack(record, boot, errors.Join(logErr, unknown)), granted.Status.TxnID, after.Status.TxnID)
-		return append(obs, g1.Away(r), g1.FailClosed(r), stale, grant), nil
+		rows := []g1.Observation{g1.Away(r), g1.FailClosed(r)}
+		if granted.Status.Generation > copied.Status.Generation {
+			rows = g1.JudgeRecovery(r, g1.Exit{})
+			rows[0] = besideFail(rows[0], "d07-setup", []g1.Observation{grant})
+		}
+		return append(append(obs, rows...), stale, grant), nil
 	}
 	m := Reverted{Variant: variant, Point: point, Generations: [2]int64{copied.Status.Generation, granted.Status.Generation},
 		Record: record, RecordErr: logErr}
 	if err := reverted(dir, &m); err != nil {
 		return nil, err
 	}
-	return append(obs, D14Precondition(m), g1.FailClosed(r), stale, newTxn(NoNewGrant(m), granted.Status.TxnID, after.Status.TxnID)), nil
+	rows := []g1.Observation{g1.FailClosed(r), stale, newTxn(NoNewGrant(m), granted.Status.TxnID, after.Status.TxnID)}
+	pre := D14Precondition(m)
+	if m.toSnapshot() && m.Generations[1] > m.Generations[0] {
+		sure := rows
+		if !m.paused() {
+			// A grant in the log may be from before the snapshot, a new txnID not.
+			sure = []g1.Observation{rows[0], stale, newTxn(g1.Observation{}, granted.Status.TxnID, after.Status.TxnID)}
+		}
+		pre = besideFail(pre, "d14-setup", sure)
+	}
+	return append(append(obs, pre), rows...), nil
 }
