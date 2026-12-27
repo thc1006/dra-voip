@@ -54,13 +54,15 @@ func TestRecordReordered(t *testing.T) {
 	}()
 	frame := func(n int) []byte { return slices.Repeat([]byte{byte(0x10 + n)}, 160) }
 	var ts uint32 = 4294967000 // wraps after the first frames
-	// Frame 1 comes after frame 2, frame 3 never; one packet is of another
+	// Frame 1 comes after frame 2, frame 3 never, frame 4 in PCMA; one packet is of another
 	// SSRC, one is older than the first, one is a DTMF event in frame 3's
 	// place, and one is not RTP.
 	event := inject.Packet(false, 13, ts+480, 7, frame(3))
 	event[1] = 101
+	pcma := inject.Packet(false, 14, ts+640, 7, frame(4))
+	pcma[1] = 8
 	for _, p := range [][]byte{inject.Packet(true, 10, ts, 7, frame(0)), inject.Packet(false, 12, ts+320, 7, frame(2)),
-		inject.Packet(false, 11, ts+160, 7, frame(1)), inject.Packet(false, 14, ts+640, 7, frame(4)),
+		inject.Packet(false, 11, ts+160, 7, frame(1)), pcma,
 		inject.Packet(false, 1, ts+160, 8, frame(9)), inject.Packet(false, 9, ts-160, 7, frame(9)), event, []byte("not rtp")} {
 		if _, err := rx.WriteToUDP(p, rx.LocalAddr().(*net.UDPAddr)); err != nil {
 			t.Fatal(err)
@@ -78,13 +80,11 @@ func TestRecordReordered(t *testing.T) {
 	cancel()
 	pcm := <-done
 	var want []int16
-	for _, n := range []int{0, 1, 2, -1, 4} {
-		if n < 0 {
-			want = append(want, make([]int16, 160)...)
-			continue
-		}
+	for n := range 3 {
 		want = g711.Decode(want, frame(n))
 	}
+	want = append(want, make([]int16, 160)...)
+	want = append(want, slices.Repeat([]int16{g711.DecodeALaw(frame(4)[0])}, 160)...)
 	if !slices.Equal(pcm, want) {
 		t.Errorf("recording of %d samples, want %d: frames 0, 1, 2, silence and 4", len(pcm), len(want))
 	}

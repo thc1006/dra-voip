@@ -65,18 +65,18 @@ func TestSendPlayFile(t *testing.T) {
 	s := newSender(slowConn{tx}, play, &log)
 	var starts [2]time.Time
 	synctest.Test(t, func(t *testing.T) {
-		// Media stops after five frames and starts again a second later.
+		// Media stops after five frames and starts again a second later, in PCMA.
 		ctx, cancel := context.WithCancel(t.Context())
 		time.AfterFunc(90*time.Millisecond, cancel)
 		starts = [2]time.Time{time.Now(), time.Now().Add(time.Second)}
-		for _, start := range starts {
-			if err := s.send(ctx, rx.LocalAddr().(*net.UDPAddr), start); err != nil {
+		for i, start := range starts {
+			if err := s.send(ctx, rx.LocalAddr().(*net.UDPAddr), 8*i, start); err != nil {
 				t.Fatal(err)
 			}
 			ctx = t.Context()
 		}
 	})
-	pcmu := g711.Encode(nil, playfile.Build(play))
+	pcm := playfile.Build(play)
 	lines := strings.Split(strings.TrimSuffix(log.String(), "\n"), "\n")
 	buf := make([]byte, 2048)
 	var first rtp.Header
@@ -95,15 +95,23 @@ func TestSendPlayFile(t *testing.T) {
 			at = starts[1].Add(time.Duration(i-5) * 20 * time.Millisecond)
 		}
 		marker := i == 0 || i == 5
+		pt, encode := uint8(0), g711.EncodeULaw
+		if i >= 5 {
+			pt, encode = 8, g711.EncodeALaw
+		}
+		var frame []byte
+		for _, x := range pcm[160*i : 160*(i+1)] {
+			frame = append(frame, encode(x))
+		}
 		switch {
-		case err != nil || h.PayloadType != 0 || h.SSRC != first.SSRC || h.Marker != marker:
-			t.Errorf("packet %d: %+v, %v; want PCMU of one SSRC, marker %v", i, h, err, marker)
+		case err != nil || h.PayloadType != pt || h.SSRC != first.SSRC || h.Marker != marker:
+			t.Errorf("packet %d: %+v, %v; want payload type %d of one SSRC, marker %v", i, h, err, pt, marker)
 		case h.Seq != first.Seq+uint16(i) || h.Timestamp != first.Timestamp+uint32(160*i):
 			t.Errorf("packet %d: sequence %d, timestamp %d; want %d and %d", i, h.Seq, h.Timestamp, first.Seq+uint16(i), first.Timestamp+uint32(160*i))
-		case string(payload) != string(pcmu[160*i:160*(i+1)]):
+		case string(payload) != string(frame):
 			t.Errorf("packet %d: payload is not frame %d of the play file", i, i)
 		case !strings.HasPrefix(lines[i], at.UTC().Format(time.RFC3339Nano)+"\t") ||
-			!strings.HasSuffix(lines[i], fmt.Sprintf("\t%d\t%d\t%d\t0\t%t\t%x", h.SSRC, h.Seq, h.Timestamp, marker, sha256.Sum256(payload))):
+			!strings.HasSuffix(lines[i], fmt.Sprintf("\t%d\t%d\t%d\t%d\t%t\t%x", h.SSRC, h.Seq, h.Timestamp, pt, marker, sha256.Sum256(payload))):
 			t.Errorf("rtp-out.tsv line %d = %q, want it sent at %v with the packet's header and payload hash", i, lines[i], at)
 		}
 	}

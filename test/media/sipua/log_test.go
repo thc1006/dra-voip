@@ -179,8 +179,8 @@ func TestMediaLogHeld(t *testing.T) {
 	var sent strings.Builder
 	came := make(lines, 1000)
 	ma, mb := newMedia(a, play, qOut, qIn), newMedia(b, play, &sent, came)
-	ma.set(true, b.LocalAddr().(*net.UDPAddr))
-	mb.set(true, a.LocalAddr().(*net.UDPAddr))
+	ma.set(true, b.LocalAddr().(*net.UDPAddr), 0)
+	mb.set(true, a.LocalAddr().(*net.UDPAddr), 0)
 	for range 20 {
 		select {
 		case <-came:

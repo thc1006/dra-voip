@@ -505,7 +505,7 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 		return
 	}
 	offer, err := sipmsg.ParseSDP([]byte(m.Body))
-	dir := "sendrecv"
+	dir, pt := "sendrecv", payloadType(offer)
 	switch {
 	case err != nil || offer.Audio == nil:
 	case offer.ConnAddr.IsUnspecified():
@@ -514,7 +514,7 @@ func (r *runner) invite(m Msg, from *net.UDPAddr) {
 	default:
 		dir = answerDir(offer.Audio.Dir)
 	}
-	sdp, _ := r.sdp.next(sdpMedia{"audio", r.media.port(), []int{0}, dir}) // PCMU has an rtpmap
+	sdp, _ := r.sdp.next(sdpMedia{"audio", r.media.port(), []int{pt}, dir}) // each codec has an rtpmap
 	ok := Reply(m, "200 OK", tag, r.contact(), sdp)
 	if tag != "" && len(r.Steps) > 0 && slices.Contains([]string{"answer", "cross", "ring"}, r.Steps[0].Action) {
 		r.server.held = ok
@@ -561,15 +561,27 @@ func (r *runner) canceled(m Msg, from *net.UDPAddr) {
 	}
 }
 
+// payloadType is the first codec of s that the UA speaks, or PCMU.
+func payloadType(s sipmsg.SDP) int {
+	if s.Audio != nil {
+		for _, pt := range s.Audio.PayloadTypes {
+			if _, ok := codecs[int(pt)]; ok {
+				return int(pt)
+			}
+		}
+	}
+	return 0
+}
+
 // answered sets the media by the peer's SDP sdp, which pairs with our
-// last: the UA sends while the peer receives.
+// last: the UA sends while the peer receives, in the SDP's codec.
 func (r *runner) answered(sdp string) {
 	p, err := sipmsg.ParseSDP([]byte(sdp))
 	if err != nil || p.Audio == nil || p.Audio.Dir == "sendonly" || p.Audio.Dir == "inactive" || p.ConnAddr.IsUnspecified() {
-		r.media.set(false, nil)
+		r.media.set(false, nil, 0)
 		return
 	}
-	r.media.set(true, net.UDPAddrFromAddrPort(netip.AddrPortFrom(p.ConnAddr, p.Audio.Port)))
+	r.media.set(true, net.UDPAddrFromAddrPort(netip.AddrPortFrom(p.ConnAddr, p.Audio.Port)), payloadType(p))
 }
 
 // tick sends our request or the last INVITE's final response again when

@@ -24,14 +24,13 @@ import (
 	"net"
 	"time"
 
-	"github.com/thc1006/dra-voip/test/media/g711"
 	"github.com/thc1006/dra-voip/test/media/rtp"
 )
 
 // record reads RTP on conn until ctx ends, writes a line of rtp-in.tsv to
 // log for each packet, with the columns of rtp-out.tsv and the time it
-// came, and returns the PCMU audio laid out by RTP timestamp from the
-// first packet, frames that never came silent. Packets of another SSRC
+// came, and returns the PCMU and PCMA audio laid out by RTP timestamp from
+// the first packet, frames that never came silent. Packets of another SSRC
 // than the first, or before its first timestamp, are logged only.
 func record(ctx context.Context, conn *net.UDPConn, log io.Writer) ([]int16, error) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
@@ -59,14 +58,15 @@ func record(ctx context.Context, conn *net.UDPConn, log io.Writer) ([]int16, err
 			first, pcm = h, []int16{}
 		}
 		off := int(int32(h.Timestamp - first.Timestamp))
-		if h.SSRC != first.SSRC || h.PayloadType != 0 || off < 0 {
+		c, ok := codecs[int(h.PayloadType)]
+		if h.SSRC != first.SSRC || !ok || off < 0 {
 			continue
 		}
 		if end := off + len(payload); end > len(pcm) {
 			pcm = append(pcm, make([]int16, end-len(pcm))...)
 		}
 		for i, b := range payload {
-			pcm[off+i] = g711.DecodeULaw(b)
+			pcm[off+i] = c.decode(b)
 		}
 	}
 }

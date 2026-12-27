@@ -32,6 +32,7 @@ type media struct {
 	conn     *net.UDPConn
 	snd      *sender
 	peer     *net.UDPAddr
+	pt       int
 	stop     context.CancelFunc // ends the sending, if on
 	sent     chan error
 	err      error
@@ -57,12 +58,12 @@ func newMedia(conn *net.UDPConn, play playfile.Spec, out, in io.Writer) *media {
 
 func (m *media) port() int { return m.conn.LocalAddr().(*net.UDPAddr).Port }
 
-// set sends to peer from now on, or stops sending. The play file goes on
-// where it stopped, so the stream keeps its SSRC, sequence numbers and
-// timestamps.
-func (m *media) set(on bool, peer *net.UDPAddr) {
+// set sends to peer with payload type pt from now on, or stops sending. The
+// play file goes on where it stopped, so the stream keeps its SSRC, sequence
+// numbers and timestamps.
+func (m *media) set(on bool, peer *net.UDPAddr, pt int) {
 	if m.stop != nil {
-		if on && peer.String() == m.peer.String() {
+		if on && peer.String() == m.peer.String() && pt == m.pt {
 			return
 		}
 		m.stop()
@@ -74,13 +75,13 @@ func (m *media) set(on bool, peer *net.UDPAddr) {
 	}
 	var ctx context.Context
 	ctx, m.stop = context.WithCancel(context.Background())
-	m.peer = peer
-	go func() { m.sent <- m.snd.send(ctx, peer, time.Now()) }()
+	m.peer, m.pt = peer, pt
+	go func() { m.sent <- m.snd.send(ctx, peer, pt, time.Now()) }()
 }
 
 // close stops the sending and the recording, and returns the recording.
 func (m *media) close() ([]int16, error) {
-	m.set(false, nil)
+	m.set(false, nil, 0)
 	m.endRecv()
 	r := <-m.recorded
 	return r.pcm, errors.Join(m.err, r.err)
