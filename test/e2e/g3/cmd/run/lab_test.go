@@ -2186,6 +2186,7 @@ func d03Lab(t *testing.T, node, ended, behind string, looks int, absent string) 
 *"pod relay-1 --ignore-not-found"*) echo "` + node + `" ;;
 *"pod relay-"*) echo '{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}' ;;
 *"get resourceslices -o json"*) echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{"taints": [{}]}]}}]}' ;;
+*"logs "*"--previous"*) echo killed ;;
 *) echo '{}' ;;
 esac
 `
@@ -2211,7 +2212,8 @@ esac
 	if n := strings.Count(string(b), "jsonpath={.spec.nodeName}"); n != looks {
 		t.Errorf("d03lab.sh looked %d times for relay-1's node, want %d", n, looks)
 	}
-	for _, f := range []string{"faults.json", "slices-watch.json", "pods-watch.json", "node-watch.json", "watch-whole", "node-watch-whole", "node-pods.json", "blockquarantines.json"} {
+	for _, f := range []string{"faults.json", "slices-watch.json", "pods-watch.json", "node-watch.json", "watch-whole", "node-watch-whole", "node-pods.json", "blockquarantines.json",
+		"endpointownerships-before.json", "endpointownerships-after.json"} {
 		if _, err := os.Stat(filepath.Join(out, f)); (err == nil) == (f == absent) {
 			t.Errorf("%s: %v, want only %q missing", f, err, absent)
 		}
@@ -2220,6 +2222,9 @@ esac
 		if hits, _ := os.ReadFile(filepath.Join(out, f)); string(hits) != "files/after-rename kill\n" {
 			t.Errorf("%s = %q, want worker-a's", f, hits)
 		}
+	}
+	if killed, _ := os.ReadFile(filepath.Join(out, "node-killed.log")); string(killed) != "killed\n" {
+		t.Errorf("node-killed.log = %q, want the killed container's", killed)
 	}
 }
 

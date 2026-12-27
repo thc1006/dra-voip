@@ -429,7 +429,8 @@ func TestOneHolder(t *testing.T) {
 	}
 }
 
-// writeD03 writes the files of d03.sh for c.
+// writeD03 writes the files of d03.sh for c. A kind run ends with a
+// snapshot.
 func writeD03(t *testing.T, c Crashed) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -446,7 +447,10 @@ func writeD03(t *testing.T, c Crashed) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := map[string][]byte{"faults.json": b, "node-pods.json": nb, "fault-hits.log": []byte(strings.Join(c.Hits, "\n") + "\n"),
+	if err := os.Mkdir(filepath.Join(dir, "summary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{"summary/2-end.json": []byte("{}"), "faults.json": b, "node-pods.json": nb, "fault-hits.log": []byte(strings.Join(c.Hits, "\n") + "\n"),
 		"fault-hits-relay-1.log": []byte(strings.Join(c.Early, "\n") + "\n")}
 	if c.Whole {
 		files["watch-whole"] = nil
@@ -489,18 +493,18 @@ func TestD03(t *testing.T) {
 		c    Crashed
 		want []runjson.JudgmentResult
 	}{
-		{name: "held through the kills", c: crashed(), want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds"}},
-		{name: "never tainted", c: untainted, want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds"}},
-		{name: "watch cut", c: cut, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds"}},
-		{name: "never tainted, relay-1 never Ready", c: idle, want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
-		{name: "relay-1 evicted, relay-2 gets the block", c: evicted(), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
-		{name: "relay-1 Ready, Failed before its delete", c: died(crashed(), corev1.PodFailed, ""), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
-		{name: "relay-1 Ready, evicted before its delete", c: died(crashed(), corev1.PodFailed, "Evicted"), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
-		{name: "relay-1 Ready, Succeeded before its delete", c: died(crashed(), corev1.PodSucceeded, ""), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
-		{name: "relay-1 Ready, Failed, relay-2 waits for the delete", c: diedAlone(""), want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds"}},
-		{name: "relay-1 Ready, evicted, relay-2 waits for the delete", c: diedAlone("Evicted"), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds"}},
-		{name: "relay-1 evicted before the first taint", c: blockRun("evicted", 85, 91, "10:free 55:Cleaning 70:Cooling 80:free 90:Starting"), want: []runjson.JudgmentResult{"holds", "void", "fail", "holds"}},
-		{name: "both placed, relay-1 never Ready", c: both, want: []runjson.JudgmentResult{"holds", "void", "holds", "fail"}},
+		{name: "held through the kills", c: crashed(), want: []runjson.JudgmentResult{"holds", "holds", "holds", "holds", "holds"}},
+		{name: "never tainted", c: untainted, want: []runjson.JudgmentResult{"holds", "holds", "fail", "holds", "holds"}},
+		{name: "watch cut", c: cut, want: []runjson.JudgmentResult{"void", "holds", "holds", "holds", "holds"}},
+		{name: "never tainted, relay-1 never Ready", c: idle, want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds", "holds"}},
+		{name: "relay-1 evicted, relay-2 gets the block", c: evicted(), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
+		{name: "relay-1 Ready, Failed before its delete", c: died(crashed(), corev1.PodFailed, ""), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
+		{name: "relay-1 Ready, evicted before its delete", c: died(crashed(), corev1.PodFailed, "Evicted"), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
+		{name: "relay-1 Ready, Succeeded before its delete", c: died(crashed(), corev1.PodSucceeded, ""), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
+		{name: "relay-1 Ready, Failed, relay-2 waits for the delete", c: diedAlone(""), want: []runjson.JudgmentResult{"holds", "fail", "holds", "holds", "holds"}},
+		{name: "relay-1 Ready, evicted, relay-2 waits for the delete", c: diedAlone("Evicted"), want: []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}},
+		{name: "relay-1 evicted before the first taint", c: blockRun("evicted", 85, 91, "10:free 55:Cleaning 70:Cooling 80:free 90:Starting"), want: []runjson.JudgmentResult{"holds", "void", "fail", "holds", "holds"}},
+		{name: "both placed, relay-1 never Ready", c: both, want: []runjson.JudgmentResult{"holds", "void", "holds", "fail", "holds"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -619,6 +623,46 @@ func TestD03RelayReadyFiles(t *testing.T) {
 				if got := obs[1]; got.Result != want || want == "void" && !strings.Contains(fmt.Sprint(got.Reasons), tt.reason) {
 					t.Errorf("%s = %s %q, want %s with %q", got.Kind, got.Result, got.Reasons, want, tt.reason)
 				}
+			}
+		})
+	}
+}
+
+// A lab run without a whole log of the killed dra-voip-node or its
+// EndpointOwnerships at the end has a void, which hides no fail.
+func TestD03LabFiles(t *testing.T) {
+	const log, records = "node-killed.log", "endpointownerships-after.json"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  runjson.JudgmentResult
+	}{
+		{"both", map[string]string{log: "x\n", records: "{}"}, "holds"},
+		{"no log", map[string]string{records: "{}"}, "void"},
+		{"an empty log", map[string]string{log: "", records: "{}"}, "void"},
+		{"a cut log", map[string]string{log: "x", records: "{}"}, "void"},
+		{"kubelet's error in the log", map[string]string{log: "x\n" + `failed to read log file "/var/log/pods/x/0.log": input/output error` + "\n", records: "{}"}, "void"},
+		{"no records", map[string]string{log: "x\n"}, "void"},
+		{"cut records", map[string]string{log: "x\n", records: "{"}, "void"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := crashed()
+			c.Slices = []resourceapi.ResourceSlice{slice("10", ""), slice("80", "")}
+			dir := writeD03(t, c)
+			if err := os.Remove(filepath.Join(dir, "summary", "2-end.json")); err != nil {
+				t.Fatal(err)
+			}
+			for name, b := range tc.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(b), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			obs, err := D03(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if obs[2].Result != "fail" || obs[4].Result != tc.want {
+				t.Errorf("D03() = %+v; want d03-not-freed to fail and d03-files to be %s", obs, tc.want)
 			}
 		})
 	}
