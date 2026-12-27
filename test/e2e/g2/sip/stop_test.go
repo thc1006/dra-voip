@@ -68,6 +68,15 @@ func lacking(r Run, name string) Run {
 	return r
 }
 
+func TestUntil(t *testing.T) {
+	at := func(s int) time.Time { return time.Unix(int64(s), 0) }
+	for end, want := range map[int]window{10: {at(5), at(9)}, 30: {at(5), at(20)}, 6: {}, 1: {}} {
+		if got := (window{at(5), at(20)}).until(at(end)); got != want {
+			t.Errorf("until(%d) = %v, want %v", end, got, want)
+		}
+	}
+}
+
 // TestStopped: a stop by the driver voids what it caused and what the run
 // then lacks, and hides no failure from before it.
 func TestStopped(t *testing.T) {
@@ -138,6 +147,26 @@ func TestStopped(t *testing.T) {
 		return lacking(r, "clock/probe-ua-2.txt")
 	}
 	unclocked := noClock(cut)
+	// silent has the relay send ua-b nothing from 5 s on.
+	silent := cut
+	silent.B.In = slices.DeleteFunc(slices.Clone(cut.B.In), func(p Packet) bool { return p.At.After(t0.Add(5 * time.Second)) })
+	silent.Bridge = slices.Clone(cut.Bridge)
+	drop(&silent, func(u capture.UDP) bool { return u.Dst == c.Legs.Callee.RTP && u.At.After(t0.Add(5*time.Second)) })
+	noIn := silent
+	noIn.B.In = nil
+	// gap has ua-b get nothing between 5 and 7 s.
+	gap := cut
+	gap.B.In = slices.DeleteFunc(slices.Clone(cut.B.In), func(p Packet) bool {
+		return p.At.After(t0.Add(5*time.Second)) && p.At.Before(t0.Add(7*time.Second))
+	})
+	// late has ua-b log what came between 5 and 6 s at 6 s.
+	late := cut
+	late.B.In = slices.Clone(cut.B.In)
+	for i, p := range late.B.In {
+		if p.At.After(t0.Add(5*time.Second)) && p.At.Before(t0.Add(6*time.Second)) {
+			late.B.In[i].At = t0.Add(6 * time.Second)
+		}
+	}
 	// ringing has ua-b answer 2 s after the INVITE.
 	ringing := func(r Run) Run {
 		r.Bridge = slices.Clone(r.Bridge)
@@ -179,6 +208,13 @@ func TestStopped(t *testing.T) {
 		{"a BYE after 15 s, ua-b stopped at 180 s, clocks without a bound, no capture", noClock(unread(cut)), "ua-b", 180 * time.Second, "fail void void void", "fail void fail void"},
 		{"no relay took the offer, ua-a stopped after 15 s", bare, "ua-a", 15 * time.Second, "void void void fail", "fail holds fail fail"},
 		{"the same, a fragment lost", bareLossy, "ua-a", 15 * time.Second, "void void void void", "fail void fail void"},
+		{"no media to ua-b after 5 s, ua-a stopped after 15 s", silent, "ua-a", 15 * time.Second, "void void fail holds", "fail holds fail holds"},
+		{"the same, clocks without a bound", noClock(silent), "ua-a", 15 * time.Second, "void void fail holds", "fail holds fail holds"},
+		{"the same, no capture", noClock(unread(silent)), "ua-a", 15 * time.Second, "void void void void", "fail void fail void"},
+		{"the same, no rtp-in.tsv of ua-b", lacking(noIn, "ua-b/out/rtp-in.tsv"), "ua-a", 15 * time.Second, "void void fail holds", "fail holds fail holds"},
+		{"no media to ua-b from 5 to 7 s, ua-a stopped after 15 s, clocks without a bound, no capture", noClock(unread(gap)), "ua-a", 15 * time.Second, "void void fail void", "fail void fail void"},
+		{"ua-b's log a second late, ua-a stopped after 15 s", late, "ua-a", 15 * time.Second, "void void void holds", "fail holds fail holds"},
+		{"ua-a stopped after 10 ms", stops(good, c.ID, "ua-a", bye, 10*time.Millisecond), "ua-a", 10 * time.Millisecond, "void void void holds", "fail holds fail holds"},
 		{"ua-b stopped after 15 s, no capture", unread(b), "ua-b", 15 * time.Second, "void void void void", "fail void fail void"},
 		{"ua-a stopped 28.5 s after a 200 that took 2 s", slow, "ua-a", 28500 * time.Millisecond, "void void void holds", "fail holds fail holds"},
 		{"a BYE after 27 s, which only the capture has, ua-a stopped after 27.1 s", early, "ua-a", 27100 * time.Millisecond, "fail holds void holds", "fail holds holds holds"},
