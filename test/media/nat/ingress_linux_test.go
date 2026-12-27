@@ -48,8 +48,12 @@ func TestIngressInNetns(t *testing.T) {
 	if why != "" {
 		t.Fatal(why)
 	}
-	if _, err := os.Stat("/proc/net/nf_conntrack"); err != nil {
-		t.Skip("without /proc/net/nf_conntrack nothing says when the flow is gone")
+	// Flows would make the kernel load it.
+	if why, err = g0a.MissingModules("nf_conntrack_netlink"); err != nil {
+		t.Fatal(err)
+	}
+	if why != "" {
+		t.Skip(why)
 	}
 	cmd := exec.CommandContext(t.Context(), "unshare", "--user", "--map-root-user", "--net", "--",
 		os.Args[0], "-test.run=^TestIngressInNetns$", "-test.count=1", "-test.v")
@@ -94,6 +98,11 @@ func moveRange(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	ns, err := os.Open("/proc/" + router + "/ns/net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ns.Close() }()
 
 	load(atA.Addr())
 	send()
@@ -111,7 +120,7 @@ func moveRange(t *testing.T) {
 	load(netip.Addr{})
 	for deadline := time.Now().Add(20 * time.Second); ; {
 		send()
-		ms, err := nat.ParseConntrack(run(t, "", router, "cat", "/proc/net/nf_conntrack"))
+		ms, err := nat.Flows(int(ns.Fd()))
 		if err != nil {
 			t.Fatal(err)
 		}
