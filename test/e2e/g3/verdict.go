@@ -66,6 +66,8 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"UPGRADE": JudgeUpgrade,
 	"X02":     X02,
 	"X03":     X03,
+
+	"D13-CALL": D13Call,
 }
 
 // NG11 judges a run of NG11's variant that dir is named after.
