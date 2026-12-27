@@ -480,7 +480,11 @@ func TestServeReportsStatsAtEnd(t *testing.T) {
 	}
 	answer(t, conn, r, authority.OK)
 	answer(t, conn, r, authority.OK)
+	// A Call holds c.mu until it has its reply. One still waiting when the
+	// gate ends is canceled, and the report then comes over a new connection.
+	c.mu.Lock()
 	send(t, g, withKey(testOffer, "dra-relay-epoch", epoch))
+	c.mu.Unlock()
 	line, err := r.ReadString('\n')
 	if !strings.Contains(line, `"op":"ReportStats"`) || !strings.Contains(line, `"unknown":1`) {
 		t.Errorf("request %q, %v; want ReportStats with 1 unknown outcome", line, err)
