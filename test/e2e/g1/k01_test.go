@@ -59,8 +59,11 @@ type caseRun struct {
 	records map[string][]events.Event
 	// lostLogs say why the records that logs returned lack events of
 	// dra-voip-node, if they do, and unread why the last read of a Pod does.
+	// reads are the last reads by Pod, and judged those of the last logs.
 	lostLogs []string
 	unread   map[types.UID]string
+	reads    map[types.UID]logRead
+	judged   map[types.UID]logRead
 	first    firstPods
 }
 
@@ -698,7 +701,29 @@ func (k *caseRun) lostLog(p corev1.Pod, log []byte, ended int32) string {
 	if err := k.get(&now, "-n", p.Namespace, "pod", p.Name); err != nil {
 		return fmt.Sprintf("Pod %s was not read again after its logs: %v", p.Name, err)
 	}
+	if r, ok := k.judged[now.UID]; ok {
+		k.lost(r.missed(now))
+	}
 	return LostLogs(now, log, ended)
+}
+
+// logRead is one read of a Pod's logs: when it ended, and how many ended
+// containers' logs it had.
+type logRead struct {
+	at    time.Time
+	ended int32
+}
+
+// missed returns why r lacks a container, by pod, a later read of its Pod:
+// the API can show a restart later than kubectl logs does.
+func (r logRead) missed(pod corev1.Pod) string {
+	for _, c := range pod.Status.ContainerStatuses {
+		if t := c.LastTerminationState.Terminated; t != nil && c.RestartCount > r.ended && t.FinishedAt.Time.Before(r.at) {
+			return fmt.Sprintf("container %s of Pod %s ended at %s, before a judge's read of its log at %s, which had %d logs of ended containers",
+				c.Name, pod.Name, t.FinishedAt.UTC().Format(time.TimeOnly), r.at.UTC().Format(time.TimeOnly), r.ended)
+		}
+	}
+	return ""
 }
 
 // podLog returns what kubectl logs gives of Pod name of dra-voip-system. A
@@ -722,6 +747,7 @@ func (k *caseRun) logsAs(prefix string) map[string][]events.Event {
 	for _, uid := range slices.Sorted(maps.Keys(k.unread)) {
 		k.lost(k.unread[uid])
 	}
+	k.judged = maps.Clone(k.reads)
 	return records
 }
 
@@ -746,6 +772,8 @@ func (k *caseRun) saveLogs(prefix string) map[string][]events.Event {
 	for i, p := range pods.Items {
 		logs[i], errs[i] = k.podLog(p.Name, "--all-containers")
 	}
+	at := time.Now()
+	// podLog waited until kubelet knew the Pods.
 	ended := k.endedLogs()
 	records := map[string][]events.Event{}
 	for i, p := range pods.Items {
@@ -776,9 +804,9 @@ func (k *caseRun) saveLogs(prefix string) map[string][]events.Event {
 				why = strings.TrimPrefix(fmt.Sprintf("%s; the log of Pod %s: %v", why, p.Name, err), "; ")
 			}
 			if k.unread == nil {
-				k.unread = map[types.UID]string{}
+				k.unread, k.reads = map[types.UID]string{}, map[types.UID]logRead{}
 			}
-			k.unread[p.UID] = why
+			k.unread[p.UID], k.reads[p.UID] = why, logRead{at, n}
 			k.r.NoteSelfChecks(p.Spec.NodeName, records[p.Spec.NodeName])
 		}
 		name := prefix + p.Labels["app.kubernetes.io/name"] + "-" + p.Spec.NodeName
