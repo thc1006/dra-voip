@@ -16,11 +16,11 @@
 
 # Usage: SIPCASE_VARIANT=VARIANT test/e2e/g2/sipcase.sh OUT_DIR
 #
-# One variant of the cases M09, M09-MVP, M13, NG13, NG14, M08 and M14 on the
-# kind cluster of the path case, which test/e2e/g2/lib.sh makes, in a new
+# One variant of the cases M06, M08, M09, M09-MVP, M13, M14, NG13 and NG14 on
+# the kind cluster of the path case, which test/e2e/g2/lib.sh makes, in a new
 # OUT_DIR: m09-change, m09-refused, m09-restart, m09 for M09-MVP, m13-refuse,
-# m13-slow-refusal, ng13-refused, ng14-cancel, m08 or, for M14,
-# m14-retransmit, m14-cancel-in-offer, m14-crossing-cancel-first,
+# m13-slow-refusal, ng13-refused, ng14-cancel, m06-long, m06-hold, m08 or,
+# for M14, m14-retransmit, m14-cancel-in-offer, m14-crossing-cancel-first,
 # m14-crossing-200-first or m14-reinvite-cancel. The first three install the
 # chart with kamailio.codecChange=true. sipcase kind places the variant's
 # scripted UAs, with ua-a's INVITE sent to ua-b's address on the cluster's
@@ -44,11 +44,14 @@
 # the relay's gate to RTPengine. For M14 it places the variant's one call
 # there, and capture/gate.pcap gets the NG at the gate, on the relay's node;
 # in M14's first two variants the gate's test build holds the call's offer.
-# Then the driver keeps the relay's journal, Kamailio's counts of failed
-# restores, the cluster's objects and logs, and sipcase judge's observations
-# in verdict.txt, and exits 1 unless the UAs met every step and all hold, or
-# for m13-slow-refusal unless the run could be judged. The capture runs
-# through podman unshare, so CONTAINER_RUNTIME must be podman.
+# For m06-hold it places a second call in second, whose Call-ID falls in the
+# first one's row of the rtpengine module's hash table, and keeps the module's
+# count of entries from before and after it. Then the driver keeps the
+# relay's journal, Kamailio's counts of failed restores, the cluster's
+# objects and logs, and sipcase judge's observations in verdict.txt, and
+# exits 1 unless the UAs met every step and all hold, or for m13-slow-refusal
+# unless the run could be judged. The capture runs through podman unshare, so
+# CONTAINER_RUNTIME must be podman.
 
 set -o errexit -o nounset -o pipefail
 

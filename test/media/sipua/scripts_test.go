@@ -108,6 +108,10 @@ func TestScripts(t *testing.T) {
 			offers:        []string{"a=sendonly", "a=sendonly"},
 		},
 		{
+			name: "m06 long", caller: "m06-long-ua-a.json", refuse: func(Msg) string { return "" },
+			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 200 OK"},
+		},
+		{
 			name: "m09", caller: "m09-ua-a.json", refuse: outside488,
 			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 200 OK", "SIP/2.0 200 OK", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 200 OK"},
 			offers:        []string{"a=sendonly", "a=sendrecv", "RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\n", "m=video 4002 RTP/AVP 96\r\n"},
