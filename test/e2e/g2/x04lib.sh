@@ -94,16 +94,65 @@ guard() {
 }
 guard_holds() { kc get setauthorities -o json | "$STAGE/bin/x04" guard "$2" "$3" >"$out/guard-$1.txt"; }
 
-# ua_start NAME VM SCRIPT ARGS... starts sipua NAME on UA VM with sipua's
-# ARGS and, unless SCRIPT is empty, the steps in SCRIPT, whose files name
-# files in NAME's directory. ua_file NAME FILE writes such a file,
-# ua_done NAME STEP holds once NAME's STEP ended with result ok, and
-# ua_get DIR copies each UA's directory to DIR/NAME. The lab's helper
-# that runs sipua on a UA VM is not there yet.
-ua_start() { fail "no helper runs sipua on $2 yet"; }
-ua_file() { fail "no helper runs sipua yet"; }
-ua_done() { fail "no helper runs sipua yet"; }
-ua_get() { fail "no helper runs sipua yet"; }
+# call_pid, call_run and call_uas are the PID of sipcase lab, the run ID
+# and the caller and callee of each call placed, by name; a call's
+# directory is OUT_DIR/calls/NAME.
+declare -A call_pid=() call_run=() call_uas=()
+
+# call_start NAME CALLER CALLEE SCRIPT [FLAGS...] places call NAME, a, b
+# or c, on the lab beside those placed before it: sipcase lab runs CALLER
+# with the steps SCRIPT and CALLEE, which answers, with FLAGS added.
+# call_file NAME FILE creates the file /triggers/FILE of its UAs, and
+# call_done NAME STEP holds once CALLER's STEP ended with a 2xx.
+call_start() {
+  local d=$out/calls/$1 r beside=()
+  mkdir -p "$d"
+  printf '%s\n' "$4" >"$d/script.json"
+  for r in "${call_run[@]}"; do beside+=(-beside "$r"); done
+  call_run[$1]=$(date -u +%Y%m%dT%H%M%SZ)-000$1
+  # shellcheck disable=SC2154 # hack/lab/lib.sh sets build
+  "$STAGE/bin/sipcase" lab -ssh "$build/ssh" -sipua "$STAGE/bin/sipua" -out "$d" -a "$d/script.json" -a-ua "$2" -b-ua "$3" \
+    -run "${call_run[$1]}" -limit 30m "${beside[@]}" "${@:5}" >"$d/sipcase.log" 2>&1 3<&- &
+  call_pid[$1]=$! call_uas[$1]="$2 $3"
+  at_exit "call_stop $1"
+}
+call_file() { : >"$out/calls/$1/triggers/$2"; }
+call_done() {
+  cat "$out/calls/$1"/live/*/steps.jsonl | jq -s -e --arg s "$2" 'any(.[]; .id == $s and (.result | startswith("SIP/2.0 2")))' >/dev/null
+}
+
+# call_end NAME waits until call NAME's UAs have ended, and keeps their
+# files.
+call_end() {
+  try_await "$cap" call_over "$1" || fail "the UAs of call $1 did not end within $cap s"
+  call_keep "$1"
+}
+call_over() { ! kill -0 "${call_pid[$1]}"; }
+
+# call_keep NAME waits until sipcase lab has removed call NAME's UAs,
+# keeps its exit status in calls/NAME/exit, and copies the UAs' files to
+# ua/NAME-caller and ua/NAME-callee, with the steps last seen of a UA
+# whose own steps.jsonl did not come back.
+call_keep() {
+  local rc=0 d=$out/calls/$1 caller callee r to
+  wait "${call_pid[$1]}" || rc=$?
+  unset "call_pid[$1]"
+  echo "$rc" >"$d/exit"
+  read -r caller callee <<<"${call_uas[$1]}"
+  for r in "caller $caller" "callee $callee"; do
+    to=$out/ua/$1-${r% *}
+    mkdir -p "$to"
+    cp -r "$d/${r#* }/out/." "$to" || log "call $1 has no files of ${r#* }"
+    [[ -e $to/steps.jsonl || ! -e $d/live/${r#* }/steps.jsonl ]] || cp "$d/live/${r#* }/steps.jsonl" "$to"
+  done
+}
+
+# call_stop NAME stops call NAME if it is still up, and keeps its files.
+call_stop() {
+  [[ -n ${call_pid[$1]:-} ]] || return 0
+  kill "${call_pid[$1]}" || true
+  call_keep "$1"
+}
 
 # epoch_of UID prints the epoch of claim UID; device_of NS POD the block
 # of POD's claim; claimed NS POD holds once POD has a claim, pending NS POD
@@ -130,13 +179,12 @@ x04_ids() {
 }
 
 # x04_left keeps, when a step ended the driver before the end of row 20,
-# what the run left by then: the watches, the UAs' files, call c's Call-ID
-# and the gate journals.
+# what the run left by then: the watches, call c's Call-ID and the gate
+# journals.
 x04_left() {
   local c
   [[ -z ${x04_whole:-} ]] || return 0
   end_watches
-  (ua_get "$out/ua") || true
   # A last line cut short fails jq after it gave the Call-ID.
   [[ -z ${c_claim:-} ]] || call_c || true
   [[ -z ${c_call:-} ]] || x04_ids
@@ -184,19 +232,18 @@ row_1() {
 row_2() {
   local s='[{"id": "invite", "action": "invite", "to": "sip:ua-b@10.77.0.22"},'
   if [[ " ${steps[*]} " == *" 7 "* ]]; then
-    s+='{"id": "hold", "action": "reinvite", "dir": "inactive", "file": "hold", "timeout": "30m"},
-      {"id": "resume", "action": "reinvite", "dir": "sendrecv", "file": "resume", "timeout": "30m"},'
+    s+='{"id": "hold", "action": "reinvite", "dir": "inactive", "file": "/triggers/hold", "timeout": "30m"},
+      {"id": "resume", "action": "reinvite", "dir": "sendrecv", "file": "/triggers/resume", "timeout": "30m"},'
   fi
-  s+='{"id": "bye", "action": "bye", "file": "bye-a", "timeout": "30m"}]'
+  s+='{"id": "bye", "action": "bye", "file": "/triggers/bye-a", "timeout": "30m"}]'
   if [[ " ${steps[*]} " == *" replay "* ]]; then
     gate1=$(kc get endpointownerships -o json | jq -er --arg b "$block1" \
       'first(.items[].spec.blocks[] | select(.name == $b)) | "\(.gateIngress.bindIP):\(.gateIngress.port)"') || fail "no gateIngress of $block1"
     ng_capture "$gate1"
   fi
   guard a "$a_claim" "$a_epoch"
-  ua_start a-callee ua-2 "" -ua ua-b -addr 10.77.0.22:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 1
-  ua_start a-caller ua-1 "$s" -ua ua-a -addr 10.77.0.21:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 0
-  try_await "$cap" ua_done a-caller invite || miss "call a-caller invite" "call a was not set up within $cap s"
+  call_start a ua-a ua-b "$s"
+  try_await "$cap" call_done a invite || miss "call a-caller invite" "call a was not set up within $cap s"
 }
 
 # Row 3: relay B in voip-ns2, which takes block 2.
@@ -240,17 +287,16 @@ row_6() {
   local e
   e=$(epoch_of "${uids[relay-b]}") || fail "relay-b has no RelayEpoch"
   guard b "${uids[relay-b]}" "$e"
-  ua_start b-callee ua-2 "" -ua ua-d -addr 10.77.0.24:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 3
-  ua_start b-caller ua-1 '[{"id": "invite", "action": "invite", "to": "sip:ua-d@10.77.0.24"},
-    {"id": "bye", "action": "bye", "file": "bye-b", "timeout": "30m"}]' -ua ua-c -addr 10.77.0.23:5060 -proxy 10.77.0.10:5060 -rtp 4000 -tone 2
-  try_await "$cap" ua_done b-caller invite || miss "call b-caller invite" "call b was not set up within $cap s"
+  call_start b ua-c ua-d '[{"id": "invite", "action": "invite", "to": "sip:ua-d@10.77.0.24"},
+    {"id": "bye", "action": "bye", "file": "/triggers/bye-b", "timeout": "30m"}]'
+  try_await "$cap" call_done b invite || miss "call b-caller invite" "call b was not set up within $cap s"
   up=(b "${up[@]}")
 }
 
 # Row 7: ua-a holds call a.
 row_7() {
-  ua_file a-caller hold
-  try_await "$cap" ua_done a-caller hold || miss "call a-caller hold" "call a was not held within $cap s"
+  call_file a hold
+  try_await "$cap" call_done a hold || miss "call a-caller hold" "call a was not held within $cap s"
 }
 
 # Row 8: dra-voip-node on worker-a restarts in the same boot; the new
@@ -279,14 +325,15 @@ identity() {
 
 # Row 9: ua-a resumes call a.
 row_9() {
-  ua_file a-caller resume
-  try_await "$cap" ua_done a-caller resume || miss "call a-caller resume" "call a was not resumed within $cap s"
+  call_file a resume
+  try_await "$cap" call_done a resume || miss "call a-caller resume" "call a was not resumed within $cap s"
 }
 
 # Row 10: ua-a ends call a.
 row_10() {
-  ua_file a-caller bye-a
-  try_await "$cap" ua_done a-caller bye || miss "call a-caller bye" "call a did not end within $cap s"
+  call_file a bye-a
+  try_await "$cap" call_done a bye || miss "call a-caller bye" "call a did not end within $cap s"
+  call_end a
 }
 
 # Row 11 does nothing yet: the driver takes no capture of call a's media.
@@ -350,10 +397,9 @@ row_18() { relay_drain voip-ns2 relay-b "${uids[relay-b]}"; }
 # bye-c.
 row_19() {
   guard c "$c_claim" "$c_epoch"
-  ua_start c-callee ua-2 "" -ua ua-b -addr 10.77.0.22:5060 -proxy 10.77.0.10:5060 -rtp 4100 -tone 1
-  ua_start c-caller ua-1 '[{"id": "invite", "action": "invite", "to": "sip:ua-b@10.77.0.22"},
-    {"id": "bye", "action": "bye", "file": "bye-c", "timeout": "30m"}]' -ua ua-a -addr 10.77.0.21:5060 -proxy 10.77.0.10:5060 -rtp 4100 -tone 0
-  try_await "$cap" ua_done c-caller invite || miss "call c-caller invite" "call c was not set up within $cap s"
+  call_start c ua-a ua-b '[{"id": "invite", "action": "invite", "to": "sip:ua-b@10.77.0.22"},
+    {"id": "bye", "action": "bye", "file": "/triggers/bye-c", "timeout": "30m"}]' -rtp 4100
+  try_await "$cap" call_done c invite || miss "call c-caller invite" "call c was not set up within $cap s"
   up=(c "${up[@]}")
 }
 
@@ -364,10 +410,10 @@ row_20() {
   local c now
   now=$(date +%s%N)
   for c in "${up[@]}"; do
-    ua_file "$c-caller" "bye-$c"
-    try_await "$cap" ua_done "$c-caller" bye || miss "call $c-caller bye" "call $c did not end within $cap s"
+    call_file "$c" "bye-$c"
+    try_await "$cap" call_done "$c" bye || miss "call $c-caller bye" "call $c did not end within $cap s"
   done
-  ua_get "$out/ua"
+  for c in "${up[@]}"; do call_end "$c"; done
   journal "${uids[relay-b]}"
   journal "$c_claim"
   call_c || fail "call c has no Call-ID in its steps.jsonl"
