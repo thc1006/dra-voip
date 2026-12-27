@@ -85,7 +85,6 @@ records() {
 }
 
 g2_up 4
-bin=$root/_output/bin
 (cd "$root" && go build -o "$bin/g2-path" ./test/e2e/g2/cmd/path && go build -o "$bin/m04" ./test/e2e/g2/m04/cmd/m04 &&
   go build -o "$bin/dra-voip-plan" ./cmd/dra-voip-plan)
 read -r n p <<<"${relays[0]}"
