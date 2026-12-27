@@ -132,13 +132,18 @@ func leaves(moves, want []string) bool {
 // being Ended for UnplannedEnd, and a BlockQuarantine of re's node holds
 // its block for that reason.
 func Quarantined(re v1alpha1.RelayEpoch, quarantines []v1alpha1.BlockQuarantine) error {
-	if s := re.Status.Node; s.EndReason != "UnplannedEnd" {
-		return fmt.Errorf("RelayEpoch %s is %q for %q, want Ended for UnplannedEnd", re.Name, s.Phase, s.EndReason)
+	return quarantinedFor("UnplannedEnd", re, quarantines)
+}
+
+// quarantinedFor is Quarantined for an end and a quarantine for reason.
+func quarantinedFor(reason string, re v1alpha1.RelayEpoch, quarantines []v1alpha1.BlockQuarantine) error {
+	if s := re.Status.Node; s.EndReason != reason {
+		return fmt.Errorf("RelayEpoch %s is %q for %q, want Ended for %s", re.Name, s.Phase, s.EndReason, reason)
 	}
 	for _, q := range quarantines {
-		if q.Spec.Node == re.Spec.Node && q.Spec.Block == re.Spec.Block && q.Spec.Reason == "UnplannedEnd" {
+		if q.Spec.Node == re.Spec.Node && q.Spec.Block == re.Spec.Block && q.Spec.Reason == reason {
 			return nil
 		}
 	}
-	return fmt.Errorf("no BlockQuarantine holds block %s of node %s for UnplannedEnd", re.Spec.Block, re.Spec.Node)
+	return fmt.Errorf("no BlockQuarantine holds block %s of node %s for %s", re.Spec.Block, re.Spec.Node, reason)
 }

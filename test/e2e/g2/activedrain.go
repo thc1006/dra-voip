@@ -82,7 +82,7 @@ func ActiveDrain(dir string) error {
 	if err := errors.Join(err, oerr); err != nil {
 		return fmt.Errorf("setup: %w", err)
 	}
-	d, ok := drainedAt(record, a)
+	d, ok := wentTo(record, a, "Draining")
 	if !ok {
 		return fmt.Errorf("block %s of epoch %s never went to Draining", a.Spec.Block, a.Spec.Epoch)
 	}
@@ -119,8 +119,9 @@ func ActiveDrain(dir string) error {
 	return errors.Join(append(errs, Drained(a, record, bqs.Items))...)
 }
 
-// drainedAt returns when record moved the block of a's epoch to Draining.
-func drainedAt(record []events.Event, a v1alpha1.RelayEpoch) (time.Time, bool) {
+// wentTo returns when record moved the block of a's epoch to state, the
+// first time after the epoch was ready.
+func wentTo(record []events.Event, a v1alpha1.RelayEpoch, state string) (time.Time, bool) {
 	ready := false
 	for _, e := range record {
 		var d struct{ Epoch, Block, To string }
@@ -128,7 +129,7 @@ func drainedAt(record []events.Event, a v1alpha1.RelayEpoch) (time.Time, bool) {
 			continue
 		}
 		ready = ready || e.Kind == "epoch-ready" && d.Epoch == a.Spec.Epoch
-		if ready && e.Kind == "block-state" && d.To == "Draining" {
+		if ready && e.Kind == "block-state" && d.To == state {
 			return time.Unix(0, e.Realtime).UTC(), true
 		}
 	}

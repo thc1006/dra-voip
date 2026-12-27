@@ -98,6 +98,12 @@ func TestSentAt(t *testing.T) {
 	if _, err := SentAt(log, ref, "BYE"); err == nil || err.Error() != "no BYE sent" {
 		t.Errorf("SentAt(BYE) = %v, want no BYE sent", err)
 	}
+	if got, err := GotAt(log, ref, "INVITE"); err != nil || !got.Equal(time.Date(2026, 12, 17, 12, 0, 1, 0, time.UTC)) {
+		t.Errorf("GotAt(INVITE) = %v, %v; want 2026-12-17 12:00:01", got, err)
+	}
+	if _, err := GotAt(log, ref, "BYE"); err == nil || err.Error() != "no BYE got" {
+		t.Errorf("GotAt(BYE) = %v, want no BYE got", err)
+	}
 	if HasBYE(log, ref, "c1") {
 		t.Error("HasBYE found one in a log without")
 	}
