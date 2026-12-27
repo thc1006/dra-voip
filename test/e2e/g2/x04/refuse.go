@@ -42,11 +42,11 @@ import (
 // state other than Available. A watch of the claims that did not run to
 // the end or never showed A's claim with the block, or a record that lost
 // an event before the block was Available or never shows that, voids it,
-// as does a start for which tooEarly finds no proof. In stale-sender the
-// record must go on past row 20 instead, and the watch must show New as
-// relay C's. In refuse, whose driver writes such an allocation for New,
-// that one must be there and does not fail it, and refusals judges the
-// node too.
+// as does a start for which tooEarly finds no proof. In stale-sender an
+// event past row 20 of the process that logged the block's first Cleaning
+// does instead, if the watch shows New as relay C's. In refuse, whose
+// driver writes such an allocation for New, that one must be there and
+// does not fail it, and refusals judges the node too.
 func RefuseLayers(dir, variant string) (g1.Observation, error) {
 	const kind = "x04-refuse-layers"
 	var h struct{ Block, Old, New string }
@@ -102,8 +102,8 @@ func RefuseLayers(dir, variant string) (g1.Observation, error) {
 	} else if until == math.MaxInt64 {
 		// In stale-sender the wait ends with row 20.
 		end, holes := waits(dir, h.New)
-		if voids = append(voids, holes...); endedBefore(record, end) {
-			voids = append(voids, fmt.Sprintf("the record has no event later than %s, when the wait of claim %s ended", end.Format(time.RFC3339Nano), h.New))
+		if voids = append(voids, holes...); !time.Unix(0, lastOfCleaner(record, h.Block).Realtime).After(end) {
+			voids = append(voids, fmt.Sprintf("the process that logged Cleaning has no event later than %s, when the wait of claim %s ended", end.Format(time.RFC3339Nano), h.New))
 		}
 	}
 	for _, e := range record {
