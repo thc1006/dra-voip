@@ -556,9 +556,11 @@ g2_kept() {
 # too: Kamailio's g2.cfg, UA list, kamailio -c log, cfg.get answers,
 # logs and restart counts, the stage's g2.cfg hash, the executor's log
 # and Events, the log of each relay whose container ran, the
-# SetAuthorities, ControlTerms and RelayEpochs, each epoch's NG journal,
+# SetAuthorities, ControlTerms and RelayEpochs, the NG journal of each
+# epoch, but of no owner that another replaced under the same Node name,
 # 10 s of clock probes to each VM, and last each worker's state.db. It
-# reads no VM that OUT/skipped.txt names, and no journal of a claim UID that is not a UID.
+# reads no VM that OUT/skipped.txt names, and no journal of a claim UID
+# that is not a UID.
 # It takes a journal that a driver kept as OUT/journal-NODE-UID.ng.journal
 # and a relay's log as OUT/relay-NAMESPACE-NAME.log from there.
 # A failed step does not stop the others; then it returns 1.
@@ -584,7 +586,7 @@ g2_record() {
     g2_kept "$f" "$out/logs/$f" || k logs -n "$n" "$c" -c relay >"$out/logs/$f" || rc=1
   done < <(jq -r '.items[] | select(any(.status.containerStatuses[]?; .name == "relay" and .containerID)) |
     "\(.spec.nodeName) \(.metadata.namespace) \(.metadata.name)"' <<<"$pods")
-  for c in setauthorities controlterms relayepochs; do k get "$c" -o json >"$out/$c.json" || rc=1; done
+  for c in setauthorities controlterms relayepochs endpointownerships; do k get "$c" -o json >"$out/$c.json" || rc=1; done
   while read -r node uid; do
     grep -q "^$node " "$skipped" 2>/dev/null && continue
     # The UID goes into a shell command on the VM.
@@ -592,7 +594,10 @@ g2_record() {
     f=journal-$node-$uid.ng.journal
     g2_kept "$f" "$out/$f" ||
       on "$(node_ip "$node")" "sudo cat /var/lib/dra-voip/journal/$uid/ng.journal" </dev/null >"$out/$f" || rc=1
-  done < <(jq -r '.items[].spec | "\(.node) \(.claimUID)"' "$out/relayepochs.json" 2>/dev/null)
+  done < <(jq -r --slurpfile eos "$out/endpointownerships.json" '.items[].spec as $re |
+    select(any($eos[].items[]?.spec; .owners[-1].nodeName == $re.node and (.owners[-1].incarnation // 0) > ($re.incarnation // 0) and
+      any(.blocks[]?; .name == $re.block)) | not) |
+    "\($re.node) \($re.claimUID)"' "$out/relayepochs.json" 2>/dev/null)
   clock_probes "$out" "$skipped" || rc=1
   for w in worker-a worker-b; do
     grep -q "^$w " "$skipped" 2>/dev/null && continue
