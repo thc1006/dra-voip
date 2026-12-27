@@ -152,3 +152,45 @@ func TestPreflightSaysWhatItDoesNotCheck(t *testing.T) {
 		t.Errorf("OK %v, last line %q", r.OK(), last)
 	}
 }
+
+// The inventory must list dra-voip-node's metrics listener of each of its
+// nodes at the chart's node.metricsPort, on the Node's InternalIP. Each of
+// its nodes must be a Node.
+func TestMetricsAddress(t *testing.T) {
+	internal := func(name, ip string) *corev1.Node {
+		n := node(name, nil)
+		n.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeHostName, Address: name}, {Type: corev1.NodeInternalIP, Address: ip}}
+		return n
+	}
+	kc := fake.NewClientset(internal("worker-a", "10.78.0.11"), internal("worker-b", "10.77.0.12"), internal("worker-c", "10.78.0.13"))
+	inv, err := Load(labFile(t, func(_, _ map[string]any) {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		port uint16
+		want []string
+	}{
+		{0, []string{"warn metrics-address inventory: not checked: no node.metricsPort given"}},
+		{9400, []string{"ok   metrics-address worker-a",
+			"FAIL metrics-address worker-b: node.metricsPort binds TCP 10.77.0.12:9400, which the inventory does not list under the node's metrics"}},
+		{9401, []string{"FAIL metrics-address worker-a: node.metricsPort binds TCP 10.78.0.11:9401, which the inventory does not list under the node's metrics",
+			"FAIL metrics-address worker-b: node.metricsPort binds TCP 10.77.0.12:9401, which the inventory does not list under the node's metrics"}},
+	} {
+		r, err := MetricsAddress(t.Context(), kc, inv, tc.port)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := lines(t, r); !slices.Equal(got, tc.want) {
+			t.Errorf("port %d: report %q, want %q", tc.port, got, tc.want)
+		}
+	}
+	r, err := MetricsAddress(t.Context(), fake.NewClientset(internal("worker-a", "10.78.0.11")), inv, 9400)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ok   metrics-address worker-a", "FAIL metrics-address worker-b: the inventory names it, but the cluster has no such Node"}
+	if got := lines(t, r); !slices.Equal(got, want) {
+		t.Errorf("without worker-b: report %q, want %q", got, want)
+	}
+}
