@@ -17,6 +17,7 @@ limitations under the License.
 package offline
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -32,9 +33,11 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
@@ -288,6 +291,153 @@ func TestVoidUnseen(t *testing.T) {
 		if j := js[0]; j.Result != tc.want || (j.Reasons == nil) != (tc.want == judge.Holds) {
 			t.Errorf("%s: %s %q, want %s", tc.name, j.Result, j.Reasons, tc.want)
 		}
+	}
+}
+
+// TestAnalyzeReturnDropped judges a call whose caller's NAT drops the RTP
+// to it: ua-b hears ua-a, and ua-a hears nothing.
+func TestAnalyzeReturnDropped(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, inner, err := nat.Behind(topology.G0b(), "ua-a", nat.Rewrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.DropReturn = netip.AddrPortFrom(inner.IP, inner.RTPPort)
+	const there, back = "pass holds, own-frequency holds, crosstalk holds", "negative-arrival holds, negative-audio holds, path holds"
+	const all = 1000
+	for _, tc := range []struct {
+		name        string
+		leak, whole bool // ua-b's RTP inside the NAT; that capture is whole
+		tone        bool // ua-b's in ua-a's recording
+		silent      bool // ua-b's recording
+		on          int  // of ua-b's packets, how many the relay sends on
+		there, back string
+	}{
+		{"one way", false, true, false, false, all, there, back},
+		{"RTP inside", true, true, false, false, all, there, "negative-arrival fail, negative-audio holds, path holds"},
+		{"RTP inside a cut capture", true, false, false, false, all, there, "negative-arrival fail, negative-audio holds, capture-completeness void, path holds"},
+		{"a cut capture", false, false, false, false, all, there, "negative-audio holds, capture-completeness void, path holds"},
+		{"ua-a hears ua-b", false, true, true, false, all, there, "negative-arrival holds, negative-audio fail, path holds"},
+		{"ua-b hears nothing", false, true, false, true, all, "pass fail, own-frequency holds, crosstalk holds", back},
+		{"the relay sends nothing on", false, true, false, false, 0, there, "negative-arrival holds, negative-audio holds, path fail"},
+		{"the relay stops midway", false, true, false, false, 150, there, "negative-arrival holds, negative-audio holds, path fail"},
+	} {
+		in := openCall(t, p, "ua-a", "")
+		rec := func(ua string) string { return filepath.Join(in.Dir, ua, "out", "rec.wav") }
+		_, s, err := wav.Read(rec("ua-b"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		clear(s)
+		if tc.silent {
+			err = wav.Write(rec("ua-b"), 8000, s)
+		}
+		if tc.tone {
+			s = tone.Sine(p.Tone.Frequencies[1], float64(p.Tone.Amplitude), 0, 8000, len(s))
+		}
+		if err := errors.Join(err, os.CopyFS(filepath.Dir(rec("ua-a")), os.DirFS(filepath.Dir(rec("ua-b")))), wav.Write(rec("ua-a"), 8000, s)); err != nil {
+			t.Fatal(err)
+		}
+		insideNAT(t, &in, inner.IP, tc.leak, tc.whole)
+		answer(t, in, tc.on)
+		in.Oracle, in.NAT, in.Topology = p, &n, g0a.WithUA(in.Topology, inner)
+		in.Item = baseline.Item{CaseID: "N02", Variant: "return-dropped", Declared: "negative"}
+		res, err := Analyze(in)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		got := map[string][]string{}
+		for _, j := range res.Analysis.Judgments {
+			if slices.Contains([]judge.Kind{judge.Pass, judge.OwnFrequency, judge.Crosstalk, judge.NegativeArrival, judge.NegativeAudio, judge.CaptureCompleteness, judge.Path}, j.Kind) {
+				got[j.Direction.To] = append(got[j.Direction.To], fmt.Sprintf("%s %s", j.Kind, j.Result))
+			}
+		}
+		if a, b := strings.Join(got["ua-a"], ", "), strings.Join(got["ua-b"], ", "); a != tc.back || b != tc.there {
+			t.Errorf("%s: to ua-a %q, to ua-b %q; want %q and %q", tc.name, a, b, tc.back, tc.there)
+		}
+	}
+}
+
+// insideNAT puts the caller of in's call at inner, behind a NAT whose
+// inside it adds as a capture point, whole or not, that sees it. With leak
+// a packet of the callee's reached it there.
+func insideNAT(t *testing.T, in *Input, inner netip.Addr, leak, whole bool) {
+	t.Helper()
+	outer := netip.MustParseAddr("10.77.0.21")
+	var inside []capture.UDP
+	for _, p := range in.Points[:2] { // Kamailio's tap and the caller's
+		udps, _, err := capture.ReadUDP(filepath.Join(in.Dir, p.Path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, u := range udps {
+			u.Payload = bytes.ReplaceAll(u.Payload, []byte(outer.String()), []byte(inner.String()))
+			udps[i] = u
+			switch outer {
+			case u.Src.Addr():
+				u.Src = netip.AddrPortFrom(inner, u.Src.Port())
+			case u.Dst.Addr():
+				u.Dst = netip.AddrPortFrom(inner, u.Dst.Port())
+			default:
+				continue
+			}
+			inside = append(inside, u)
+		}
+		writePcap(t, in.Dir, p.Path, udps)
+	}
+	if leak {
+		u := inside[len(inside)-1]
+		u.Src, u.Dst = u.Dst, u.Src
+		inside = append(inside, u)
+	}
+	slices.SortStableFunc(inside, func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+	writePcap(t, in.Dir, NATPoints[1].Path, inside)
+	in.Points, in.HostPoints["ua-a"] = append(slices.Clone(in.Points), NATPoints[1]), NATPoints[1].ID
+	in.HostPoints[NATHost] = "tap-ua-1"
+	r, _, _, _, err := load(Input{Dir: in.Dir, Topology: in.Topology})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, h := r.Captures[0], r.CaptureHealth[0]
+	c.ID, h.Capture = g0a.NATInsideID, g0a.NATInsideID
+	if !whole {
+		c.Stop.ExitCode, h.Stop.OK = 1, false
+	}
+	r.Captures, r.CaptureHealth = append(r.Captures, c), append(r.CaptureHealth, h)
+	if !whole {
+		g0a.AddIncomplete(&r, h.Capture)
+	}
+	if err := g0a.WriteRunJSON(in.Dir, r); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// answer has ua-b send as ua-a does in in's call, and the relay send the
+// first n packets of it on to ua-a's NAT.
+func answer(t *testing.T, in Input, n int) {
+	t.Helper()
+	var taps [2][]capture.UDP
+	for i, p := range in.Points[1:3] {
+		var err error
+		if taps[i], _, err = capture.ReadUDP(filepath.Join(in.Dir, p.Path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, u := range taps[0] {
+		u.Src, u.Dst = netip.MustParseAddrPort("10.77.0.22:4000"), netip.MustParseAddrPort("10.77.0.11:20002")
+		taps[1] = append(taps[1], u)
+		if i < n {
+			u.At = u.At.Add(time.Millisecond)
+			u.Src, u.Dst = netip.MustParseAddrPort("10.77.0.11:20000"), netip.MustParseAddrPort("10.77.0.21:4000")
+			taps[0] = append(taps[0], u)
+		}
+	}
+	for i, p := range in.Points[1:3] {
+		slices.SortStableFunc(taps[i], func(a, b capture.UDP) int { return a.At.Compare(b.At) })
+		writePcap(t, in.Dir, p.Path, taps[i])
 	}
 }
 

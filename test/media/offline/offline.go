@@ -67,6 +67,10 @@ type Point struct {
 // G0aPoints are the capture points of a G0a run: the bridge.
 var G0aPoints = []Point{{ID: "bridge", Path: "capture/bridge.pcap"}}
 
+// NATHost is the caller's NAT in Input.HostPoints: its point sees what
+// reaches the NAT from outside.
+const NATHost = "nat"
+
 // NATPoints are the capture points of a G0a run behind a NAT: the bridge
 // and the caller's private network, as run.json names them.
 var NATPoints = []Point{G0aPoints[0], {ID: g0a.NATInsideID, Path: "capture/nat-inside.pcap"}}
