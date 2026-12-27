@@ -179,9 +179,7 @@ var phases = []string{"Starting", "Serving", "Registrable", "Draining", "DrainCo
 // phase state.db gives its epoch, when that is later than the object's
 // (design L569). It never moves a phase back. A drain the object asks for
 // goes to the relay, and so does Kamailio's first registration; a forced
-// one stops it. A Cleaning block's epoch gets its evidence request. The
-// object of an epoch without a recorded name is looked for under both of
-// the epoch's names.
+// one stops it. A Cleaning block's epoch gets its evidence request.
 func (n *Node) SyncEpochStatus(ctx context.Context) error {
 	due := map[string]ids.EpochID{}
 	err := n.Ledger.view(func(tx *ledgerTx) error {
@@ -206,12 +204,8 @@ func (n *Node) SyncEpochStatus(ctx context.Context) error {
 				if err != nil {
 					return err
 				}
-				if e.RelayEpoch != "" {
-					due[e.RelayEpoch] = epoch
-					continue
-				}
-				for _, long := range []bool{false, true} {
-					due[v1alpha1.RelayEpochName(n.NodeName, e.Block, epoch.String(), long)] = epoch
+				for _, name := range n.relayEpochNames(e, epoch) {
+					due[name] = epoch
 				}
 			}
 		}
@@ -234,6 +228,15 @@ func (n *Node) SyncEpochStatus(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// relayEpochNames returns the name recorded for the RelayEpoch of epoch e,
+// or both names it may have.
+func (n *Node) relayEpochNames(e state.Epoch, epoch ids.EpochID) []string {
+	if e.RelayEpoch != "" {
+		return []string{e.RelayEpoch}
+	}
+	return []string{v1alpha1.RelayEpochName(n.NodeName, e.Block, epoch.String(), false), v1alpha1.RelayEpochName(n.NodeName, e.Block, epoch.String(), true)}
 }
 
 // syncEpochStatus writes the phase of epoch, and its request for cleaning

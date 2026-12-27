@@ -253,7 +253,8 @@ back in service. It also takes an Available block out of service for good. A blo
 record marks retired moves to Retired from Available, from Cooling once it has cooled,
 and from Quarantined once its relay has ended. A Retired block is never published again.
 Its ports may go to a new block only when it was retired clean, from Available or
-Cooling.
+Cooling. A cooled block whose relay was ready to register, but was not registered, stays
+Cooling while its RelayEpoch does not exist. Marked retired, it is then not retired clean.
 
 1. Mark the block retired in its record, with the chart's `witness.source`, `kamailio` or
    `none`, as `<source>`. *Followed on kind with `none`.*

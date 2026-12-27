@@ -30,6 +30,8 @@ import (
 	"slices"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/journal"
@@ -481,23 +483,70 @@ var errCounterMoved = errors.New("media counter moved")
 // errRetires marks a cooled block its record retires.
 var errRetires = errors.New("retired by its record")
 
-// quarantineUnregistered quarantines Cooling block b if state.db has its
-// epoch as Unregistered, and reports whether the epoch is.
+// errRelayEpochGone marks an epoch whose RelayEpoch does not exist.
+var errRelayEpochGone = errors.New("its RelayEpoch does not exist")
+
+// quarantineUnregistered quarantines Cooling block b if its epoch is
+// Unregistered, and reports whether the epoch is. It first reads the
+// RelayEpoch of an epoch that was ready to register and has no token, and
+// fails if it cannot. Any other epoch without one has no mark: Kamailio's
+// executor marks only those a SetAuthority names, and voip-controller
+// names only Registrable ones.
 func (n *Node) quarantineUnregistered(ctx context.Context, name string, b state.BlockRecord) (bool, error) {
 	var e state.Epoch
 	err := n.Ledger.view(func(tx *ledgerTx) (err error) { e, _, err = tx.tx.Epoch(n.Record, b.Epoch); return err })
-	if err != nil || e.RegisteredToken != state.Unregistered {
+	if err != nil {
 		return false, err
+	}
+	unregistered := e.RegisteredToken == state.Unregistered
+	if e.RegisteredToken == "" && e.ReadyToRegister {
+		k, err := n.readKamailio(ctx, b.Epoch, e)
+		if err == nil {
+			err = n.registered(ctx, b.Epoch, k)
+		}
+		if err != nil {
+			return false, fmt.Errorf("cooled block %s: %w", name, err)
+		}
+		unregistered = k.Candidate
+	}
+	if !unregistered {
+		return false, nil
 	}
 	return true, n.quarantine(ctx, name, "Cooling", "KamailioDistrusted")
 }
 
+// readKamailio reads what Kamailio's executor wrote to the RelayEpoch of
+// epoch e.
+func (n *Node) readKamailio(ctx context.Context, epoch ids.EpochID, e state.Epoch) (v1alpha1.RelayKamailioStatus, error) {
+	for _, name := range n.relayEpochNames(e, epoch) {
+		re, err := n.RelayEpochs.Get(ctx, name)
+		switch {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return v1alpha1.RelayKamailioStatus{}, fmt.Errorf("%w: RelayEpoch %s: %w", reconcile.ErrRetry, name, err)
+		case re.Spec.Epoch == epoch.String():
+			return re.Status.Kamailio, nil
+		}
+	}
+	return v1alpha1.RelayKamailioStatus{}, errRelayEpochGone
+}
+
 // offer moves cooled block b to Available, to Quarantined when it is
 // Unregistered or its counter moved, or to Retired when the base read
-// under the external lock retires it (design L699). The last read of the
-// counter is under the external lock, recorded in a cooling-read event.
+// under the external lock retires it (design L699). It stays Cooling while
+// its RelayEpoch cannot be read. The last read of the counter is under the
+// external lock, recorded in a cooling-read event.
 func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
-	if done, err := n.quarantineUnregistered(ctx, b.Name, b.BlockRecord); err != nil || done {
+	done, err := n.quarantineUnregistered(ctx, b.Name, b.BlockRecord)
+	if errors.Is(err, errRelayEpochGone) {
+		// Only a retirement takes it out of Cooling, and not as a clean one.
+		eo, rerr := n.readRecord(ctx)
+		if rerr == nil && retires(eo, b.Name) {
+			return n.retire(ctx, b.Name, "Cooling", false)
+		}
+		return errors.Join(err, rerr)
+	}
+	if err != nil || done {
 		return err
 	}
 	reason, err := n.moved(ctx, b)
@@ -527,7 +576,7 @@ func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
 		return n.quarantine(ctx, b.Name, "Cooling", reason)
 	}
 	if errors.Is(err, errRetires) {
-		return n.retire(ctx, b.Name, "Cooling")
+		return n.retire(ctx, b.Name, "Cooling", true)
 	}
 	if err != nil {
 		return err
