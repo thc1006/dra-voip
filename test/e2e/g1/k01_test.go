@@ -692,14 +692,14 @@ func (k *caseRun) lost(why string) {
 // why a container's log is missing, if one is. ended is the number of
 // logs read of ended containers.
 func (k *caseRun) lostLog(p corev1.Pod, log []byte, ended int32) string {
+	now := p
 	// kubelet restarts no container of a Pod being deleted, which may be
 	// gone by now.
-	if p.DeletionTimestamp != nil {
-		return LostLogs(p, log, ended)
-	}
-	var now corev1.Pod
-	if err := k.get(&now, "-n", p.Namespace, "pod", p.Name); err != nil {
-		return fmt.Sprintf("Pod %s was not read again after its logs: %v", p.Name, err)
+	if p.DeletionTimestamp == nil {
+		now = corev1.Pod{}
+		if err := k.get(&now, "-n", p.Namespace, "pod", p.Name); err != nil {
+			return fmt.Sprintf("Pod %s was not read again after its logs: %v", p.Name, err)
+		}
 	}
 	if r, ok := k.judged[now.UID]; ok {
 		k.lost(r.missed(now))
