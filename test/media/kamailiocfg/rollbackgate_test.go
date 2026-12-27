@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -65,11 +66,35 @@ func dialNG(t *testing.T, r *rtpengine) net.Conn {
 func serveGate(t *testing.T, backend net.Conn, claim string) *net.UDPConn {
 	t.Helper()
 	udp := loopbackUDP(t)
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	out := &gateOutput{w: t.Output()}
+	log := slog.New(slog.NewTextHandler(out, nil))
+	journal, done := filepath.Join(t.TempDir(), "journal"), make(chan struct{})
 	go func() {
-		_ = relay.ServeEpochGate(udp, backend, claim, gateEpoch, filepath.Join(t.TempDir(), "journal"), log)
+		defer close(done)
+		err := relay.ServeEpochGate(udp, backend, claim, gateEpoch, journal, log)
+		log.Info("gate ended", "err", err)
 	}()
+	t.Cleanup(func() {
+		_ = udp.Close()
+		<-done
+		out.mu.Lock()
+		defer out.mu.Unlock()
+		out.w = io.Discard
+	})
 	return udp
+}
+
+// gateOutput guards w, which the cleanup replaces: a request still queued when
+// the gate ends can log at its deadline, when t.Output may be closed to writes.
+type gateOutput struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (o *gateOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.w.Write(p)
 }
 
 // loopbackUDP returns a UDP socket on 127.0.0.1.
