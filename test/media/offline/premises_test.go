@@ -35,7 +35,7 @@ import (
 )
 
 func health(edit func(h *runjson.CaptureHealth)) []runjson.CaptureHealth {
-	h := runjson.CaptureHealth{Capture: "bridge", Ready: runjson.Ready{OK: true}, Stop: runjson.StopHealth{OK: true},
+	h := runjson.CaptureHealth{Capture: "bridge", Ready: runjson.Ready{OK: true, ConnectAt: &t0}, Stop: runjson.StopHealth{OK: true},
 		Drops: runjson.Drops{OK: true}, Continuity: runjson.Continuity{Control: "ua-b rtp"}}
 	edit(&h)
 	return []runjson.CaptureHealth{h}
@@ -52,8 +52,11 @@ func TestCaptures(t *testing.T) {
 		{"not ready", health(func(h *runjson.CaptureHealth) { h.Ready.OK = false }), ""},
 		{"not stopped cleanly", health(func(h *runjson.CaptureHealth) { h.Stop.OK = false }), ""},
 		{"drops", health(func(h *runjson.CaptureHealth) { h.Drops.OK = false }), ""},
+		{"no connect", health(func(h *runjson.CaptureHealth) { h.Ready.ConnectAt = nil }), ""},
 		{"control gap", health(func(h *runjson.CaptureHealth) { h.Continuity.Gaps = []runjson.Gap{{From: t0, To: t0}} }), ""},
-		{"by markers", health(func(h *runjson.CaptureHealth) { h.Continuity = runjson.Continuity{Markers: seen} }), baseline.PremiseCaptureByMarkers},
+		{"by markers, no connect", health(func(h *runjson.CaptureHealth) {
+			h.Continuity, h.Ready.ConnectAt = runjson.Continuity{Markers: seen}, nil
+		}), baseline.PremiseCaptureByMarkers},
 		{"marker after not seen", health(func(h *runjson.CaptureHealth) {
 			h.Continuity = runjson.Continuity{Markers: []runjson.Marker{seen[0], {ID: "mark-after", Side: "after"}}}
 		}), ""},

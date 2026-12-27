@@ -458,6 +458,7 @@ func TestAnalyzeRTCPLegs(t *testing.T) {
 	none := []string{missing + "10.77.0.21 to 10.77.0.11", missing + "10.77.0.11 to 10.77.0.21",
 		missing + "10.77.0.22 to 10.77.0.11", missing + "10.77.0.11 to 10.77.0.22"}
 	const drops = "observation-requirement/capture-drops: not ok in run.json"
+	const gaps = "observation-requirement/capture-continuity: the start of the call is not known, so gaps were not looked for"
 	for _, tc := range []struct {
 		name, caseID string
 		legs         [][2]string // with RTCP at relay-1's tap
@@ -471,7 +472,7 @@ func TestAnalyzeRTCPLegs(t *testing.T) {
 		{"no RTCP", "M01", nil, 0, 0, false, none},
 		{"RTCP before the ACK only", "M01", legs, 1050 * time.Millisecond, 0, false, none},
 		{"RTCP after the BYE only", "M01", legs, 31 * time.Second, 0, false, none},
-		{"no RTCP from the relay to ua-b, and no ACK", "M01", legs[:3], 25 * time.Second, 0, true, none[3:]},
+		{"no RTCP from the relay to ua-b, and no ACK", "M01", legs[:3], 25 * time.Second, 0, true, []string{"rtcp void " + gaps, "capture-completeness void " + gaps}},
 		{"no RTCP in a capture with a drop", "M01", nil, 0, 1, false, []string{"rtcp void " + drops, "capture-completeness void " + drops}},
 		{"no RTCP in crosstalk", "crosstalk", nil, 0, 0, false, nil},
 	} {
@@ -481,6 +482,9 @@ func TestAnalyzeRTCPLegs(t *testing.T) {
 		c, h := run.Captures[0], run.CaptureHealth[0]
 		c.ID, h.Capture = "tap-worker-a", "tap-worker-a"
 		c.KernelDrops, h.Drops.OK = &tc.dropped, tc.dropped == 0
+		if tc.noACK {
+			h.Ready.ConnectAt = nil
+		}
 		run.Captures, run.CaptureHealth = append(run.Captures, c), append(run.CaptureHealth, h)
 		for i := range run.Directions {
 			if l := &run.Directions[i].Loss; tc.dropped > 0 {
@@ -518,7 +522,7 @@ func TestAnalyzeRTCPLegs(t *testing.T) {
 				if k == judge.ContentRTCPMissing && j.EvidenceFrom.IsZero() {
 					t.Errorf("%s: %s has no start of its evidence", tc.name, j.ID)
 				}
-				if k == judge.ContentRTCPMissing || k == judge.ObservationCaptureDrops {
+				if k == judge.ContentRTCPMissing || k == judge.ObservationCaptureDrops || k == judge.ObservationCaptureContinuity {
 					got = append(got, fmt.Sprintf("%s %s %s", j.Kind, j.Result, r))
 				}
 			}
