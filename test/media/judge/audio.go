@@ -35,8 +35,8 @@ func Audio(d Direction, wav string, over Interval, res grid.PassResult, own int,
 	var cover []string
 	for _, r := range res.Reasons {
 		if k := Key(r); k == ObservationCoverage || k == LimitGap {
-			cover = append(cover, k.Reason(fmt.Sprintf("%d of %d nominal cells take part, longest unchecked run %d frames",
-				res.Participating, res.Nominal, res.LongestUnchecked)))
+			cover = append(cover, k.Reason(fmt.Sprintf("%d of %d nominal cells take part, %d with the peer's tone, %d in a marker's bracket, longest unchecked run %d frames",
+				res.Participating, res.Nominal, res.WithPeer, res.Bracketed, res.LongestUnchecked)))
 		}
 	}
 	pass := Judgment{Direction: d, Kind: Pass, Result: Holds, Evidence: []string{wav}, EvidenceFrom: over.From, EvidenceTo: over.To}

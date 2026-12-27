@@ -39,9 +39,9 @@ type PreRules struct {
 // injection. From the last cell that ends by before, the injection's
 // lower bound in frames, it goes back to the N-th participating cell.
 // Those cells and every subwindow between must meet PASS's tone
-// conditions, without PASS's coverage; they may span at most Span
-// nominal cells, and leave no run over GMax unchecked. Short of any of
-// these, the injection is invalid.
+// conditions, without PASS's coverage but for its rule on bracketed
+// cells; they may span at most Span nominal cells, and leave no run over
+// GMax unchecked. Short of any of these, the injection is invalid.
 func PreInjection(d Direction, wav string, cells []grid.Cell, l grid.Levels, before int64, r PreRules) Judgment {
 	j := Judgment{Direction: d, Kind: InjectionPreconditions, Result: Holds, Evidence: []string{wav}}
 	last := -1
@@ -68,6 +68,9 @@ func PreInjection(d Direction, wav string, cells []grid.Cell, l grid.Levels, bef
 		res := grid.Pass(span, in, lv, r.Roles, r.Thresholds, grid.Coverage{GMax: r.GMax}, r.P)
 		if res.Result == "fail" {
 			why = append(why, ObservationPreInjectionCells.Reason("they fail PASS's tone conditions: "+strings.Join(res.Reasons, ", ")))
+		}
+		if slices.Contains(res.Reasons, string(ObservationCoverage)) {
+			why = append(why, ObservationPreInjectionCells.Reason(fmt.Sprintf("%d more lie in a marker's bracket", res.Bracketed)))
 		}
 		if len(in) > r.Span {
 			why = append(why, LimitPreInjectionSpan.Reason(fmt.Sprintf("they span %d nominal cells, at most %d", len(in), r.Span)))
