@@ -33,6 +33,7 @@ func TestPoliciesBound(t *testing.T) {
 	want := map[string][]string{
 		"relay-ledger.dra.voip":             relays,
 		"endpointownerships.dra.voip":       nil,
+		"addresspartitions.dra.voip":        nil,
 		"endpointownership-status.dra.voip": nil,
 		"relayepochs.dra.voip":              nil,
 		"blockquarantines.dra.voip":         nil,
