@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -245,7 +246,9 @@ func TestNG13CutLog(t *testing.T) {
 	}
 }
 
-func TestNG13Lost(t *testing.T) {
+// ng13Run returns the run of an NG13 call that holds, and its call.
+func ng13Run(t *testing.T) (Run, call) {
+	t.Helper()
 	r, c := m01Run(t)
 	r.A.SIP, r.B.SIP = ng13Logs(t)
 	t0, _, _ := established(r.A.SIP)
@@ -258,11 +261,83 @@ func TestNG13Lost(t *testing.T) {
 		if !l.Sent {
 			src, dst = kamSIP, uaASIP
 		}
-		m := sipua.Msg{Start: l.Start, Hdrs: [][2]string{{"call-id", c.ID}, {"cseq", fmt.Sprint(l.CSeq, " ", l.Method)}}}
+		m := sipua.Msg{Start: l.Start, Hdrs: [][2]string{{"call-id", c.ID}, {"to", "<sip:ua-b@10.77.0.22>;tag=b"}, {"cseq", fmt.Sprint(l.CSeq, " ", l.Method)}}}
 		r.Bridge = append(r.Bridge, capture.UDP{At: l.At, Src: src, Dst: dst, Payload: m.Bytes()})
 	}
 	r.BridgeStats.Frames += 4
 	r.BridgeStderr = tcpdumpStderr(r.BridgeStats.Frames, r.BridgeStats.Frames, 0)
+	return r, c
+}
+
+var toHeader = regexp.MustCompile(`(?m)^(To: [^\r]*)\r\n`)
+
+func TestNG13Unread(t *testing.T) {
+	r, c := ng13Run(t)
+	query := func(r *Run) {
+		q := ngDatagram(1, kamNG, relayNG, "command", "query", "call-id", c.ID)
+		q.At = r.A.SIP[5].At.Add(time.Millisecond)
+		r.Bridge = append(slices.Clone(r.Bridge), q)
+	}
+	timer := func(r *Run) {
+		m := sipua.Msg{Start: "SIP/2.0 200 OK", Hdrs: [][2]string{{"call-id", c.ID}, {"min-se", "90"}}}
+		r.Bridge = append(slices.Clone(r.Bridge), capture.UDP{Src: kamSIP, Dst: uaASIP, Payload: m.Bytes()})
+	}
+	garbled := r
+	garbled.Bridge = append(slices.Clone(r.Bridge), capture.UDP{At: r.A.SIP[5].At, Src: kamNG, Dst: relayNG, Payload: []byte("c9 d7:command")})
+	// Without the relay's reply, no relay is known to have taken the offer.
+	refused := r
+	refused.Bridge = slices.DeleteFunc(slices.Clone(r.Bridge), func(u capture.UDP) bool { return u.Src == relayNG })
+	// m01's INVITE to Kamailio, with the To tag of a re-INVITE.
+	started := r
+	started.Bridge = slices.Clone(r.Bridge)
+	for i, u := range r.Bridge {
+		if u.Dst == kamSIP && bytes.HasPrefix(u.Payload, []byte("INVITE ")) {
+			started.Bridge[i].Payload = toHeader.ReplaceAll(u.Payload, []byte("$1;tag=x\r\n"))
+		}
+	}
+	lossy := refused
+	lossy.BridgeStats.FragmentsDropped = 1
+	for _, tc := range []struct {
+		name string
+		run  Run
+		edit func(r *Run)
+		want string
+	}{
+		{"no capture", unread(r), nil, "void void void void"},
+		{"no capture, re-INVITE 3 at ua-b", unread(r), func(r *Run) {
+			r.B.SIP = append(slices.Clone(r.B.SIP), SIPLine{Start: "INVITE", CSeq: 3, Method: "INVITE"})
+		}, "fail void void void"},
+		{"no capture, a silent second at ua-b", unread(r), func(r *Run) {
+			r.B.WAV = slices.Clone(r.B.WAV)
+			clear(r.B.WAV[2*8000 : 3*8000])
+		}, "void void fail void"},
+		{"no BYE captured", without(r, "BYE "), nil, "void void holds holds"},
+		{"no BYE captured, a query", without(r, "BYE "), query, "void fail holds holds"},
+		{"a capture that starts at re-INVITE 2", started, nil, "void void void void"},
+		{"no INVITE captured", without(r, "INVITE"), nil, "void void void void"},
+		{"no 200 captured", without(r, "SIP/2.0 200 OK"), nil, "holds holds void holds"},
+		{"no 200 captured, a query", without(r, "SIP/2.0 200 OK"), query, "holds fail void holds"},
+		{"no 200 captured, a Min-SE", without(r, "SIP/2.0 200 OK"), timer, "fail holds void holds"},
+		{"no 200 captured, no RelayEpoch", without(r, "SIP/2.0 200 OK"), func(r *Run) { r.Epochs = nil }, "holds holds void fail"},
+		{"a garbled NG datagram", garbled, nil, "holds void holds holds"},
+		{"a garbled NG datagram and a query", garbled, query, "holds fail holds holds"},
+		{"no relay took the offer", refused, nil, "holds holds void fail"},
+		{"the same, a fragment lost", lossy, nil, "void void void void"},
+		{"the same, a query", lossy, query, "void fail void void"},
+		{"the same, a Min-SE", lossy, timer, "fail void void void"},
+	} {
+		if tc.edit != nil {
+			tc.edit(&tc.run)
+		}
+		obs, _ := NG13(tc.run)
+		if got := resultsOf(obs); got != tc.want {
+			t.Errorf("%s: NG13 %s, want %s: %q", tc.name, got, tc.want, obs)
+		}
+	}
+}
+
+func TestNG13Lost(t *testing.T) {
+	r, c := ng13Run(t)
 	if obs, _ := NG13(r); kinds(obs) != "ng13-sip holds, ng13-ng holds, ng13-media holds, ng13-block holds" {
 		t.Fatalf("NG13 with its re-INVITEs: got %s, want every observation to hold", kinds(obs))
 	}

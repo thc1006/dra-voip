@@ -394,6 +394,32 @@ func TestM13(t *testing.T) {
 			t.Errorf("%s: m13-query %s %q, want %s", q.name, obs[3].Result, obs[3].Reasons, q.want)
 		}
 	}
+	garbledEarly, cutEarly, silent := early, early, unread(r)
+	garbledEarly.Bridge = append(slices.Clone(early.Bridge), garbled.Bridge[len(garbled.Bridge)-1])
+	cutEarly.Bridge = early.Bridge[:slices.IndexFunc(early.Bridge, isBye)]
+	silent.B.WAV = slices.Clone(r.B.WAV)
+	clear(silent.B.WAV[2*8000 : 3*8000])
+	busy := unread(r)
+	busy.B.SIP = slices.Clone(r.B.SIP)
+	busy.B.SIP[slices.IndexFunc(busy.B.SIP, func(l SIPLine) bool { return l.Status == 488 })].Status = 486
+	noEpoch := without(early, "SIP/2.0 200 OK")
+	noEpoch.Epochs = nil
+	for _, u := range []struct {
+		name string
+		run  Run
+		want string
+	}{
+		{"no capture", unread(held), "fail void void void void"},
+		{"no capture, a 486 of ua-b's", busy, "fail void void void void"},
+		{"no capture, a silent second at ua-b", silent, "holds void fail void void"},
+		{"no 200 captured, a delete before the BYE, no RelayEpoch", noEpoch, "fail fail void void fail"},
+		{"a garbled NG datagram and a delete before the BYE", garbledEarly, "fail fail holds holds holds"},
+		{"no BYE captured and a delete before it", cutEarly, "fail fail void holds holds"},
+	} {
+		if obs, _ := M13(u.run, query); resultsOf(obs) != u.want {
+			t.Errorf("%s: M13 %s, want %s: %q", u.name, resultsOf(obs), u.want, obs)
+		}
+	}
 	failed := r
 	failed.B.Exit = "1"
 	if obs, _ := M13(failed, query); obs[0].Result != "void" {
@@ -415,6 +441,15 @@ func quietEdges(r Run, t0 time.Time) Run {
 		u.In = slices.DeleteFunc(u.In, func(p Packet) bool { return p.At.After(t0.Add(29100 * time.Millisecond)) })
 	}
 	return r
+}
+
+// resultsOf returns obs's results in order.
+func resultsOf(obs []g1.Observation) string {
+	var s []string
+	for _, o := range obs {
+		s = append(s, string(o.Result))
+	}
+	return strings.Join(s, " ")
 }
 
 func kinds(obs []g1.Observation) string {

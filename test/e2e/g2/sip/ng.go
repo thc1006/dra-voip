@@ -17,9 +17,12 @@ limitations under the License.
 package sip
 
 import (
+	"cmp"
 	"net/netip"
+	"slices"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
@@ -29,6 +32,18 @@ import (
 func ngString(m ngstream.Message, k string) string {
 	s, _ := m.Value[k].(string)
 	return s
+}
+
+// requests is g2.KamailioRequests, but a datagram that is not an NG
+// request loses only itself: err names the first one.
+func requests(udps []capture.UDP, kam netip.Addr, gate netip.AddrPort, callID string) (reqs []ngstream.Message, err error) {
+	udps = slices.DeleteFunc(slices.Clone(udps), func(u capture.UDP) bool {
+		_, bad := g2.KamailioRequests([]capture.UDP{u}, kam, gate, callID)
+		err = cmp.Or(err, bad)
+		return bad != nil
+	})
+	reqs, _ = g2.KamailioRequests(udps, kam, gate, callID)
+	return reqs, err
 }
 
 // sipMessage is a SIP message a capture saw.
