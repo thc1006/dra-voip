@@ -93,8 +93,8 @@ func (it *Item) behindNAT() bool { return it != nil && it.CaseID == "N01" }
 // relay-1 advertises if not its own, and whether
 // the injector marks the bridge capture before and after the call, the
 // taps of a robustness run's netem, the NAT the caller is behind, with the
-// caller at its address inside, and whether both UAs require session
-// timers.
+// caller at its address inside, whether both UAs require session timers,
+// and whether every UA's jitter buffer covers the netem of a formal run.
 type setup struct {
 	kamailio  kamailiocfg.Variant
 	mix       *playfile.Mix
@@ -112,6 +112,7 @@ type setup struct {
 	nat       *nat.NAT
 	inner     topology.UA
 	timers    bool
+	formalJB  bool
 }
 
 // relayArgs is relay r's command line on t in a run of su: relay-1 puts
@@ -158,6 +159,7 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		su.netem, err = netemTaps(t, c, su)
 	case err == nil && it != nil && it.Purpose == "formal":
 		su.netem, err = formalNetemTaps(t, c, it)
+		su.formalJB = err == nil && *it.Netem == formalNetem
 	}
 	if err != nil || it == nil || !it.Query || it.Purpose == "calibration" {
 		return su, err
@@ -355,12 +357,13 @@ func (it *Item) uas(c g0a.Call) []string {
 }
 
 // callArgs returns pjsua's argv of each UA of the calls of a run of it
-// with call c on t, by name: setup su changes c's alone.
+// with call c on t, by name: setup su changes c's alone, but for the
+// jitter buffers.
 func callArgs(t topology.Topology, it *Item, c g0a.Call, su setup) (map[string][]string, error) {
 	args := map[string][]string{}
 	for i, call := range it.calls(c) {
 		if i > 0 {
-			su = setup{}
+			su = setup{formalJB: su.formalJB}
 		}
 		caller, callee, err := uaArgs(t, call, su)
 		if err != nil {
@@ -377,7 +380,7 @@ func callArgs(t topology.Topology, it *Item, c g0a.Call, su setup) (map[string][
 		if err != nil {
 			return nil, err
 		}
-		args[c.Callee], args[f.To] = append(callee, jbArgs...), append(to, jbArgs...)
+		args[c.Callee], args[f.To] = append(callee, su.jbArgs()...), append(to, su.jbArgs()...)
 	}
 	return args, nil
 }
@@ -385,6 +388,21 @@ func callArgs(t topology.Topology, it *Item, c g0a.Call, su setup) (map[string][
 // jbArgs make pjsua wait for 40 ms, two packets, before it plays at the
 // start and after an empty buffer, and never discard a frame.
 var jbArgs = []string{"--jb-init=40", "--jb-min-pre=40", "--jb-discard=0"}
+
+// formalNetem is the netem of the formal runs (docs/cases/g2.md).
+var formalNetem = lab.Netem{DelayMs: 150, JitterMs: 70}
+
+// formalJBArgs are jbArgs with 160 ms: the 140 ms between formalNetem's
+// shortest and longest delay, and one packet.
+var formalJBArgs = []string{"--jb-init=160", "--jb-min-pre=160", "--jb-discard=0"}
+
+// jbArgs are the jitter buffer options of the UAs of a run of su.
+func (su setup) jbArgs() []string {
+	if su.formalJB {
+		return formalJBArgs
+	}
+	return jbArgs
+}
 
 // timerCall is how long M15-P2's call lasts, more than the 10 minutes it
 // needs. pjsua refreshes every 45 s, so it ends between two refreshes.
@@ -401,8 +419,8 @@ func uaArgs(t topology.Topology, c g0a.Call, su setup) (caller, callee []string,
 	}
 	caller, _ = g0a.CallerArgs(t, c)
 	// The caller's last argument is the URI it calls.
-	caller = slices.Insert(caller, len(caller)-1, jbArgs...)
-	callee = append(callee, jbArgs...)
+	caller = slices.Insert(caller, len(caller)-1, su.jbArgs()...)
+	callee = append(callee, su.jbArgs()...)
 	if su.noAutoRec {
 		callee = slices.DeleteFunc(callee, func(a string) bool { return a == "--auto-rec" })
 	}
