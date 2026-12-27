@@ -2002,6 +2002,26 @@ func TestX03LabFilesWhole(t *testing.T) {
 	}
 }
 
+// M13 and NG13 run sipcaselab.sh on the G2 path without relays, as the
+// driver starts relay-1 alone.
+func TestLabDryRunSIP(t *testing.T) {
+	for id, variant := range map[string]string{"M13": "m13-refuse", "NG13": "ng13-refused"} {
+		ev := t.TempDir()
+		var out bytes.Buffer
+		args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + t.TempDir(), "-dry-run", "-seed=7", id}
+		if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
+			t.Fatalf("run(%q) = %d, want 0", args, got)
+		}
+		_, name, _ := strings.Cut(variant, "-")
+		dir := filepath.Join(ev, id, name)
+		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 blocks=2 seed=7\n", "\nSIPCASE_VARIANT=" + variant + " test/e2e/g2/sipcaselab.sh " + dir + "\n"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("%s: dry run printed\n%s\nwithout %q", id, out.String(), want)
+			}
+		}
+	}
+}
+
 // X03 runs on the lab on the G2 path, one block on each worker, with its
 // lab driver for each variant.
 func TestLabDryRunX03(t *testing.T) {
