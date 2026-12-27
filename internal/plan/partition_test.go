@@ -146,6 +146,21 @@ func TestAddBlockClaimsRanges(t *testing.T) {
 	}
 }
 
+func TestAddBlockClaimsAtEachAddress(t *testing.T) {
+	out, f := sharedCluster(t)
+	r := &out.Records[0]
+	r.Blocks[1].AdvertisedIP = "192.0.2.11"
+	parts := newPartitions()
+	if err := (&Claimer{Partitions: parts}).claim(t.Context(), f, f.records[recA], r.Blocks); err != nil {
+		t.Fatal(err)
+	}
+	for ip, n := range map[string]int{sharedIP: len(r.Blocks) - 1, "192.0.2.11": 1} {
+		if ap := parts.items["lab."+ip]; ap == nil || len(ap.Spec.Ranges) != n {
+			t.Errorf("AddressPartition of %s: %+v, want %d ranges", ip, ap, n)
+		}
+	}
+}
+
 // recA gains a block on the ports after recB's add-block read the records
 // and before it writes its range.
 func TestAddBlockChecksAfterClaim(t *testing.T) {

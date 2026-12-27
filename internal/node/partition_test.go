@@ -101,6 +101,39 @@ func TestAddBlocksNeedsRange(t *testing.T) {
 	}
 }
 
+// partitionsByName answers from the fakePartitions of the name.
+type partitionsByName map[string]*fakePartitions
+
+func (p partitionsByName) Get(ctx context.Context, name string) (*v1alpha1.AddressPartition, error) {
+	return p[name].Get(ctx, name)
+}
+
+// A record's blocks can have two advertised addresses. A failed read of one
+// adds no block.
+func TestAddBlocksReadsEachAddress(t *testing.T) {
+	tn, f, _ := partitioned(t)
+	e := &tn.api.eo.Spec.Blocks[1]
+	e.AdvertisedIP = "192.0.2.10"
+	b, _ := endpoint.ParseBlockEntry(tn.api.eo.Spec, *e)
+	e.Name = endpoint.DeviceName(b)
+	second := &fakePartitions{name: "lab.192.0.2.10", ranges: f.ranges[1:], err: errors.New("no answer")}
+	f.ranges = f.ranges[:1]
+	tn.AddressPartitions = partitionsByName{f.name: f, second.name: second}
+	if err := tn.AddBlocks(t.Context()); err == nil {
+		t.Error("a failed read is no error")
+	}
+	if _, ok := tn.stored(t, e.Name); ok {
+		t.Error("added a block after a failed read")
+	}
+	second.err = nil
+	if err := tn.AddBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tn.stored(t, e.Name); !ok {
+		t.Error("did not add the block at the second address")
+	}
+}
+
 // The record is read before its AddressPartition: a block that the record
 // gains during the read of the partition waits for the next round.
 func TestAddBlocksReadsRecordFirst(t *testing.T) {
@@ -183,5 +216,12 @@ func TestPrepareNeedsRange(t *testing.T) {
 	}
 	if _, err := tn.prepare(t); err != nil {
 		t.Errorf("Prepare in its own range: %v", err)
+	}
+	f.ranges = nil
+	if err := tn.AddBlocks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tn.prepare(t); err != nil {
+		t.Errorf("Prepare again, without a range, of the claim that holds the block: %v", err)
 	}
 }
