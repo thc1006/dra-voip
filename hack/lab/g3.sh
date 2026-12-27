@@ -156,8 +156,9 @@ install() {
   wait_for 180 '[[ $(k get resourceslices -o json | jq "[.items[] | select(.spec.driver == \"dra.voip\") | .spec.devices[]] | length") == $((2 * blocks)) ]]'
 }
 
+# A worker's read that fails does not keep record from the others.
 record() {
-  local w ip words
+  local w ip words rc=0
   words=$(cat "$out/install.txt" 2>/dev/null) || true
   out=$out/record
   # The runner refuses a record without these files.
@@ -169,11 +170,12 @@ record() {
     # record_cluster named a VM that does not answer.
     if grep -q "^$w " "$out/skipped.txt" 2>/dev/null; then continue; fi
     ip=$(node_ip "$w")
-    cdi_module "$ip" >"$out/containerd-$w.txt"
-    on "$ip" 'sudo crictl images -o json' </dev/null >"$out/images-$w.json"
-    node_log "$w" --all-containers >"$out/dra-voip-node-$w.log"
+    cdi_module "$ip" >"$out/containerd-$w.txt" || rc=1
+    on "$ip" 'sudo crictl images -o json' </dev/null >"$out/images-$w.json" || rc=1
+    node_log "$w" --all-containers >"$out/dra-voip-node-$w.log" || rc=1
   done
-  [[ " $words " != *" g2 "* ]] || g2_record "$out/g2"
+  [[ " $words " != *" g2 "* ]] || g2_record "$out/g2" || rc=1
+  return "$rc"
 }
 
 preflight() {
