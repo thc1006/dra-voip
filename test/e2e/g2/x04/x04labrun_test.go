@@ -1,0 +1,187 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package x04
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+)
+
+// runKubectl is a cluster that goes through a handover: relay-a's block
+// is cleaned once a RelayDrain names it, and goes to relay-c once
+// relay-a's Pod is deleted. FAKE_NO_DRAIN refuses the RelayDrains,
+// FAKE_PHASE is the RelayEpochs' phase, FAKE_NO_CLEANING leaves the block
+// as it is, FAKE_POD_PHASE is relay-a's Pod's phase, FAKE_NOT_GONE keeps
+// that Pod, FAKE_C is relay-c's block, FAKE_C_NOT_READY keeps relay-c's Pod
+// from Ready, and FAKE_NOT_CANDIDATE leaves its set out.
+const runKubectl = `case "$*" in
+  *"get pod -n dra-voip-system"*"-o name") echo pod/node-a ;;
+  *"--watch"*) exec /bin/sleep 60 ;;
+  *"logs -f "*)
+    until [ -e "$LAB_STATE/drained" ] && [ -z "${FAKE_NO_CLEANING:-}" ]; do /bin/sleep 0.02; done
+    for s in 1:Cleaning 2:Cooling 3:Available; do
+      echo "dravoip-event {\"kind\": \"block-state\", \"boottime\": ${s%:*}, \"data\": {\"block\": \"b-relay-a\", \"to\": \"${s#*:}\"}}"
+    done
+    while /bin/sleep 0.2; do echo "dravoip-event {\"kind\": \"external-lock\", \"realtime\": $(date +%s%N)}"; done ;;
+  *"create -f -")
+    body=$(cat)
+    echo "$body" >>"$LAB_STATE/calls"
+    case $body in *'"RelayDrain"'*) [ -z "${FAKE_NO_DRAIN:-}" ] || exit 1; case $body in *x04-relay-a*) touch "$LAB_STATE/drained" ;; esac ;; esac ;;
+  *"get relayepochs -o json") for c in a b c; do echo "{\"spec\": {\"claimUID\": \"u-relay-$c\", \"epoch\": \"e$c\"},
+    \"status\": {\"node\": {\"phase\": \"${FAKE_PHASE:-Draining}\"}}}"; done | jq -s '{items: .}' ;;
+  *"get setauthorities -o json") for c in a b ${FAKE_NOT_CANDIDATE:-c}; do echo "{\"spec\": {\"claimUID\": \"u-relay-$c\", \"candidate\": true, \"revision\": 1},
+    \"status\": {\"revision\": 1, \"readBack\": \"Matched\"}}"; done | jq -s '{items: .}' ;;
+  *"get endpointownerships -o json") echo '{"items": [{"spec": {"blocks": [{"name": "b-relay-a", "gateIngress": {"bindIP": "10.77.0.11", "port": 2000}}]}}]}' ;;
+  *"-o jsonpath={.status.resourceClaimStatuses"*) for w; do case $w in relay-*) echo "$w" ;; esac; done ;;
+  *" resourceclaim -o json relay-c") [ -e "$LAB_STATE/deleted" ] && d=${FAKE_C:-b-relay-a} || d=
+    echo "{\"metadata\": {\"uid\": \"u-relay-c\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"$d\"}]}}}}" |
+      jq 'if .status.allocation.devices.results[0].device == "" then del(.status) else . end' ;;
+  *" resourceclaim -o json relay-"*) for w; do :; done
+    echo "{\"metadata\": {\"name\": \"$w\", \"uid\": \"u-$w\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"b-$w\"}]}}}}" ;;
+  *"wait "*"pod/relay-c "*) [ -z "${FAKE_C_NOT_READY:-}" ] ;;
+  *"-o jsonpath={.metadata.uid}") echo pod-uid ;;
+  *"pod relay-a -o jsonpath={.status.phase}") echo "${FAKE_POD_PHASE:-Succeeded}" ;;
+  *"auth whoami"*) echo admin ;;
+  *"delete -n voip-ns1 pod relay-a "*) [ -n "${FAKE_NOT_GONE:-}" ] || touch "$LAB_STATE/deleted" ;;
+  *"get -n voip-ns1 pod relay-a -o name") [ ! -e "$LAB_STATE/deleted" ] ;;
+  *"get -n voip-ns2 pod relay-c -o json") echo '{"spec": {}, "status": {"conditions": [{"type": "PodScheduled", "reason": "Unschedulable",
+    "message": "0/3 nodes: '"${FAKE_WHY:-cannot allocate all claims}"'"}]}}' ;;
+  *" -o json") echo '{"items": []}' ;;
+esac`
+
+// runSSH answers on the VMs: the capture on cp listens unless FAKE_DEAF,
+// ngsend exits with FAKE_NGSEND, and a gate journal is one line.
+const runSSH = `#!/bin/bash
+script=$(cat)
+case $script in
+*"exec tcpdump"*) echo "# pid 1 1"; [[ -n ${FAKE_DEAF:-} ]] || echo "listening on any" >&2; exec /bin/sleep 60 ;;
+*"x04-ngsend -ng"*) echo "$script" >>"$LAB_STATE/calls"; echo '{"name": "1"}'; exit "${FAKE_NGSEND:-0}" ;;
+*ng.journal) echo "$script" ;;
+esac
+`
+
+// runLab runs x04lab.sh's variant with fakes of kubectl, ssh, scp, the
+// stage's programs and sleep, which is short. It returns the fakes' log,
+// OUT_DIR, steps.txt and whether it succeeded.
+func runLab(t *testing.T, variant, limit string, env ...string) (calls, out, steps string, ok bool) {
+	t.Helper()
+	lab, log := labfake.Lab(t, runKubectl)
+	writeStage(t, lab, log)
+	bin, _, _ := strings.Cut(strings.TrimPrefix(lab[0], "PATH="), string(os.PathListSeparator))
+	labfake.WriteFiles(t, map[string]string{filepath.Join(bin, "ssh"): runSSH, filepath.Join(bin, "sleep"): "#!/bin/sh\nexec /bin/sleep 0.05\n"})
+	want, err := Steps(variant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = t.TempDir()
+	cmd := exec.Command("test/e2e/g2/x04lab.sh", out)
+	cmd.Dir = "../../../.."
+	cmd.Env = slices.Concat(os.Environ(), lab, []string{"X04_VARIANT=" + variant, "X04_CAP=" + limit, "LABCAP_WAIT=" + limit, "FAKE_STEPS=" + strings.Join(want, " ")}, env)
+	b, err := cmd.CombinedOutput()
+	t.Logf("%s", b)
+	c, _ := os.ReadFile(log)
+	s, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+	return string(c), out, string(s), err == nil
+}
+
+func TestX04LabReplay(t *testing.T) {
+	for _, exit := range []string{"0", "2"} {
+		t.Run("ngsend exits with "+exit, func(t *testing.T) {
+			t.Parallel()
+			calls, out, steps, ok := runLab(t, "replay", "30", "FAKE_NGSEND="+exit)
+			rows, _ := Steps("replay")
+			for i := range rows {
+				rows[i] = " row " + rows[i] + "\n"
+			}
+			want := []string{"labcap -state", "sipcase a invite\n", "sipcase a bye\n", "sipcase c invite\n",
+				"x04-ngsend -ng 10.77.0.11:2000 -replay /var/tmp/x04-ng.pcap -claim u-relay-a -epoch ea\n", "sipcase c bye\n", "labcap stopped\n"}
+			if !ok || !labfake.InOrder(steps, append(rows, " done\n")) || !labfake.InOrder(calls, want) || strings.Contains(calls, "sipcase stopped") {
+				t.Fatalf("ok %t, steps\n%s\ncalls\n%s\nwant in order %q and %q", ok, steps, calls, rows, want)
+			}
+			for file, want := range map[string]string{"replay.exit": exit + "\n", "replies.jsonl": `{"name": "1"}` + "\n", "calls/a/exit": "0\n", "calls/c/exit": "0\n",
+				"journal-worker-a-u-relay-a.ng.journal": "", "journal-worker-a-u-relay-b.ng.journal": "", "journal-worker-a-u-relay-c.ng.journal": "",
+				"ua/a-caller/steps.jsonl": "", "ua/a-callee/steps.jsonl": "", "ua/c-caller/steps.jsonl": "", "ua/c-callee/steps.jsonl": "",
+				"guard-a.txt": "held\n", "guard-c.txt": "held\n", "slices.json": "", "endpointownerships.json": "", "claims.json": "", "heartbeat.txt": "", "watch-relayepochs.whole": "-"} {
+				b, err := os.ReadFile(filepath.Join(out, file))
+				if err != nil || want == "" && len(b) == 0 || want != "" && want != "-" && string(b) != want {
+					t.Errorf("%s = %q, %v; want %q", file, b, err, want)
+				}
+			}
+			h, _ := os.ReadFile(filepath.Join(out, "handover.json"))
+			if want := `{"block":"b-relay-a","new":"u-relay-c","call":"call-c","old":"u-relay-a","oldEpoch":"ea"}`; compact(t, h) != want {
+				t.Errorf("handover.json = %s, want %s", h, want)
+			}
+		})
+	}
+}
+
+// TestX04LabReplayFails has a wait of the replay variant run out, or
+// another step fail: the driver says why, stops the captures and the calls
+// still up, and ends in order only when it is the product that fell short.
+func TestX04LabReplayFails(t *testing.T) {
+	for _, tc := range []struct{ env, why, up, missed string }{
+		{"FAKE_NO_READY=1", "labcap did not listen", "", ""},
+		{"FAKE_DEAF=1", "tcpdump on cp did not listen", "", ""},
+		{"FAKE_STUCK=a-invite", "call a was not set up", "a", "call a-caller invite"},
+		{"FAKE_WHY=untolerated taint", "relay-c is not Pending", "a", ""},
+		{"FAKE_NO_DRAIN=1", "the RelayDrain of relay-a was not created", "a", ""},
+		{"FAKE_PHASE=Serving", "relay-a is not Draining", "a", "cluster"},
+		{"FAKE_STUCK=a-bye", "call a did not end", "a", "call a-caller bye"},
+		{"FAKE_LINGER=1", "the UAs of call a did not end", "a", ""},
+		{"FAKE_NO_CLEANING=1", "b-relay-a did not go to Cleaning", "", "cluster"},
+		{"FAKE_POD_PHASE=Running", "relay-a did not end", "", "cluster"},
+		{"FAKE_NOT_GONE=1", "relay-a's Pod is still there", "", "cluster"},
+		{"FAKE_C=b-relay-b", "relay-c did not take block 1", "", "cluster"},
+		{"FAKE_C_NOT_READY=1", "relay-c is not Ready", "", "cluster"},
+		{"FAKE_NOT_CANDIDATE=b", "relay-c's set is not a candidate", "", "cluster"},
+		{"FAKE_STUCK=c-invite", "call c was not set up", "c", "call c-caller invite"},
+		{"FAKE_STUCK=c-bye", "call c did not end", "c", "call c-caller bye"},
+		{"FAKE_CALL=", "call c has no Call-ID", "", ""},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			t.Parallel()
+			wantEnd(t, "replay", tc.env, tc.why, tc.up, tc.missed)
+		})
+	}
+}
+
+// wantEnd runs variant with env and wants the driver to say why, and to
+// stop labcap and the calls up. It ends in order, with missed.txt
+// starting with missed, or fails if missed is empty. It returns the
+// fakes' log.
+func wantEnd(t *testing.T, variant, env, why, up, missed string) string {
+	t.Helper()
+	calls, out, steps, ok := runLab(t, variant, "5", env)
+	m, _ := os.ReadFile(filepath.Join(out, "missed.txt"))
+	var stopped string
+	for _, c := range []string{"a", "b", "c"} {
+		if strings.Contains(calls, "sipcase stopped "+c+"\n") {
+			stopped += c
+		}
+	}
+	if ok != (missed != "") || missed == "" && len(m) > 0 || missed != "" && !strings.HasPrefix(string(m), missed+": "+why) ||
+		!strings.Contains(steps, why) || strings.Contains(steps, " done\n") || stopped != up || !strings.Contains(calls, "labcap stopped\n") {
+		t.Errorf("ok %t, missed.txt %q, calls stopped %q, steps\n%s\ncalls\n%s\nwant missed %q, %q, calls %q and labcap stopped", ok, m, stopped, steps, calls, missed, why, up)
+	}
+	return calls
+}
