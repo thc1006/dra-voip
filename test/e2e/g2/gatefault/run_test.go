@@ -76,9 +76,12 @@ func TestAnsweredByR(t *testing.T) {
 		return []journal.Record{record(journal.Request, id, call), record(journal.Unknown, id, call), record(journal.TombstoneSet, id, call)}
 	}
 	ended := journal.Record{Kind: journal.Terminated, Result: "gate: NG backend: i/o timeout"}
-	back := func(hold []HoldEvent) {
-		for i := range hold {
-			hold[i].At = t0.Add(-hold[i].At.Sub(t0))
+	back := func(k *Killed) {
+		for i := range k.Hold {
+			k.Hold[i].At = k.Hold[i].At.Add(-time.Hour)
+		}
+		for i := range k.Segments {
+			k.Segments[i].At = k.Segments[i].At.Add(-time.Hour)
 		}
 	}
 	judges := map[string]func(j []journal.Record, clocksBack bool) []g1.Observation{
@@ -94,7 +97,7 @@ func TestAnsweredByR(t *testing.T) {
 			k := killed()
 			k.Journal = j
 			if clocksBack {
-				back(k.Hold)
+				back(&k)
 			}
 			return ng05(k)
 		},
@@ -102,7 +105,7 @@ func TestAnsweredByR(t *testing.T) {
 			r := replaced()
 			r.Journal = j
 			if clocksBack {
-				back(r.Hold)
+				back(&r.Killed)
 			}
 			return m17(r)
 		},
@@ -174,7 +177,7 @@ func TestAnsweredByRKindRun(t *testing.T) {
 			journal.Record{Kind: journal.Reply, ID: "h-2-1-o", CallID: x, Result: "ok"}, journal.Record{Kind: journal.Unknown, ID: "h-3-1-o", CallID: x})
 		obs, err := judge(dir)
 		if err != nil || obs[0].Result != "void" || !strings.Contains(fmt.Sprint(obs[0].Reasons), "the fault did not hit the first offer of call "+x) {
-			t.Errorf("%s: %+v, %v; want gatefault-precondition void, as the fault did not hit the first offer of %s", run, obs, err, x)
+			t.Errorf("%s: %+v, %v; want the first observation void, as the fault did not hit the first offer of %s", run, obs, err, x)
 		}
 	}
 }
@@ -471,6 +474,50 @@ func TestHits(t *testing.T) {
 						t.Errorf("verdict %s %q, want %s with %q", v, reasons, want, tc.reason)
 					}
 				})
+			}
+		}
+	}
+}
+
+// kindJudges are the judges of the kind runs in testdata.
+var kindJudges = map[string]func(string) ([]g1.Observation, error){"m16": M16}
+
+// A lab run whose fault did not hit, or whose fault-hits.log is missing, is
+// INVALID, and a violation that needs no fault still fails it.
+func TestHitsBesideCalls(t *testing.T) {
+	for run, judge := range kindJudges {
+		for _, tc := range []struct {
+			name, reason string
+			mod          func(file string) error
+		}{
+			{"no file", "gatefault-hits: open ./fault-hits.log: no such file", os.Remove},
+			{"no hit", "gatefault-hits: fault-hits.log has [], want [", func(f string) error { return os.Truncate(f, 0) }},
+			{"another hit", `gatefault-hits: fault-hits.log has ["drain/before-close pause"], want [`, func(f string) error {
+				return os.WriteFile(f, []byte("drain/before-close pause\n"), 0o600)
+			}},
+		} {
+			for _, port := range []int{1202, 1300} {
+				dir := kindRun(t, run)
+				if err := tc.mod(filepath.Join(dir, "fault-hits.log")); err != nil {
+					t.Fatal(err)
+				}
+				obs, err := judge(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Calls has a run of its own call, c1. At port 1300 the callee's
+				// SDP is in no block.
+				c := passed()
+				c.sent = port
+				c.write(t, dir)
+				want, reason := "INVALID", tc.reason
+				if port == 1300 {
+					want, reason = "FAIL", "the callee got audio"
+				}
+				v, reasons := verdict(append(obs, Calls(dir))...)
+				if v != want || !strings.Contains(strings.Join(reasons, "\n"), reason) {
+					t.Errorf("%s, %s, port %d: verdict %s %q, want %s with %q", run, tc.name, port, v, reasons, want, reason)
+				}
 			}
 		}
 	}

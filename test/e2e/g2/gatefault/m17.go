@@ -152,7 +152,7 @@ func M17(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{hitFirst(k.Hits, k.Point+" pause", k.Journal, k.Call), held("m17v2-held", k), M17Replaced(r),
+	return append([]g1.Observation{hitFirst(Precondition(k.Hits, k.Point+" pause"), k.Journal, k.Call), held("m17v2-held", k), M17Replaced(r),
 		written("m17v2-written", k), noStale("m17v2-no-stale", k), M17NoAccept(r), M17Ends(r),
-		quarantined("m17v2-quarantined", k.Kept)}, obs...), nil
+		quarantined("m17v2-quarantined", k.Kept, true)}, obs...), nil
 }

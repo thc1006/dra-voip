@@ -42,9 +42,9 @@ func replaced() Replaced {
 }
 
 func m17(r Replaced) []g1.Observation {
-	return []g1.Observation{hitFirst(r.Hits, "gate/offer-before-exchange pause", r.Journal, r.Call), held("m17v2-held", r.Killed), M17Replaced(r),
+	return []g1.Observation{hitFirst(Precondition(r.Hits, "gate/offer-before-exchange pause"), r.Journal, r.Call), held("m17v2-held", r.Killed), M17Replaced(r),
 		written("m17v2-written", r.Killed), noStale("m17v2-no-stale", r.Killed), M17NoAccept(r), M17Ends(r),
-		quarantined("m17v2-quarantined", r.Kept)}
+		quarantined("m17v2-quarantined", r.Kept, true)}
 }
 
 func TestM17(t *testing.T) {

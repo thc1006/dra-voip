@@ -121,11 +121,10 @@ func misfired(hits, want []string) []string {
 	return []string{fmt.Sprintf("fault-hits.log has %q, want %q", hits, want)}
 }
 
-// hitFirst is Precondition of a fault that must hit the first offer of
-// call. When R, whose journal is records, had answered that offer, ok or
-// not, and a later one is Unknown, the fault hit the later one.
-func hitFirst(hits []string, want string, records []journal.Record, call string) g1.Observation {
-	o := Precondition(hits, want)
+// hitFirst is o, gatefault-hits, of a fault that must hit the first offer
+// of call. When R, whose journal is records, had answered that offer, ok
+// or not, and a later one is Unknown, the fault hit the later one.
+func hitFirst(o g1.Observation, records []journal.Record, call string) g1.Observation {
 	i := slices.IndexFunc(records, func(r journal.Record) bool { return r.Kind == journal.Request && r.CallID == call })
 	if o.Result != "holds" || i < 0 {
 		return o
@@ -141,6 +140,11 @@ func hitFirst(hits []string, want string, records []journal.Record, call string)
 		return o
 	}
 	return g1.NewObservation(o.Kind, nil, []string{fmt.Sprintf("the fault did not hit the first offer of call %s, which R had answered with %q", call, records[i].Result)})
+}
+
+// hasKind reports whether records has one of kind.
+func hasKind(records []journal.Record, kind journal.Kind) bool {
+	return slices.ContainsFunc(records, func(r journal.Record) bool { return r.Kind == kind })
 }
 
 // Common returns the observations every case has: gatefault-image, from

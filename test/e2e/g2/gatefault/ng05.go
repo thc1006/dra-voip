@@ -184,8 +184,8 @@ func NG05(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]g1.Observation{hitFirst(k.Hits, k.Point+" pause", k.Journal, k.Call), held("ng05-held", k), written("ng05-written", k),
-		noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept)}, obs...), nil
+	return append([]g1.Observation{hitFirst(Precondition(k.Hits, k.Point+" pause"), k.Journal, k.Call), held("ng05-held", k), written("ng05-written", k),
+		noStale("ng05-no-stale-command", k), NG05Ended(k), quarantined("ng05-quarantined", k.Kept, true)}, obs...), nil
 }
 
 // readKilled reads what a run left in dir whose helper killed RTPengine
