@@ -89,7 +89,7 @@ func M19(r Run, queries []Query, relay RelayLog) (obs []g1.Observation, notes []
 	if len(unread) == 0 && !strings.Contains(relay.Image, "/rtpengine-26.3") {
 		return r.otherImage(queries, fmt.Sprintf("the relay ran the image %q, not RTPengine 26.3", relay.Image))
 	}
-	obs, notes = r.refusals("m19", m13Codes, queries, rolledBack)
+	obs, notes = r.reinvited("m19", m13Codes, nil, queries, rolledBack)
 	r = r.untilStop(m13Length)
 	_, cs, c := r.setUp(m13Length)
 	gate, missing, voids, logged := relay.rollbacks(c.ID, c.Keys["dra-relay-epoch"], cs)
@@ -109,7 +109,7 @@ func M19(r Run, queries []Query, relay RelayLog) (obs []g1.Observation, notes []
 // otherImage judges M19 when, as why says, the relay had no RTPengine 26.3
 // to roll back: all but how the re-INVITEs were undone.
 func (r Run) otherImage(queries []Query, why string) (obs []g1.Observation, notes []string) {
-	obs, notes = r.refusals("m19", m13Codes, queries, nil)
+	obs, notes = r.reinvited("m19", m13Codes, nil, queries, nil)
 	for i, o := range obs {
 		if o.Kind == "m19-ng" && o.Result == "holds" {
 			obs[i] = g1.NewObservation(o.Kind, nil, []string{why})

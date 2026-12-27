@@ -1,0 +1,287 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sip
+
+import (
+	"bytes"
+	"crypto/md5"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/sipua"
+)
+
+// m09P2Run returns a run of variant of M09's codec change that holds, with a
+// re-INVITE every 4 s and a query 2 s after each.
+func m09P2Run(t *testing.T, variant string) (Run, []Query) {
+	t.Helper()
+	reply, err := os.ReadFile(filepath.Join("testdata", "m13", "query.bencode"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, c := m01Run(t)
+	r.A.SIP, r.B.SIP = m13Logs(t)
+	t0, _, _ := established(r.A.SIP)
+	b, _ := r.Topology.UA("ua-b")
+	bSIP := netip.AddrPortFrom(b.IP, r.Topology.SIPPort)
+	relay := netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort)
+	codes := m09P2Codes[variant]
+	var added []capture.UDP
+	sip := func(at time.Time, src, dst netip.AddrPort, start, method string, cseq int, body string) {
+		m := sipua.Msg{Start: start, Body: body, Hdrs: [][2]string{{"call-id", c.ID}, {"to", "<sip:ua-b@10.77.0.22>;tag=b"}, {"cseq", fmt.Sprint(cseq, " ", method)}}}
+		added = append(added, capture.UDP{At: at, Src: src, Dst: dst, Payload: m.Bytes()})
+	}
+	ng := func(at time.Time, cmd, id, sdp string) {
+		u := ngDatagram(int(at.Sub(testTime).Milliseconds()), kamNG, relay, "command", cmd, "call-id", c.ID, "from-tag", "a", "to-tag", "b", "sdp", sdp, "dra-request-id", id)
+		u.At = at
+		added = append(added, u)
+	}
+	scripted(&r, t0, 31)
+	var reA, reB []SIPLine
+	var queries []Query
+	journaled := []journal.Record{{Kind: journal.Request, ID: "d1", CallID: c.ID}, {Kind: journal.Reply, ID: "d1", CallID: c.ID, Result: "ok"}}
+	restore := func(at time.Time, cmd, id, sdp string) {
+		ng(at, cmd, id, sdp)
+		journaled = append(journaled, journal.Record{Kind: journal.Reply, ID: id, CallID: c.ID, Result: "ok"})
+	}
+	for i, code := range codes {
+		at, cseq := t0.Add(time.Duration(4*(i+1))*time.Second), i+2
+		id := fmt.Sprintf("%x-%d-", md5.Sum([]byte(c.ID)), cseq)
+		pcma := variant != "change" || i == 0
+		sdp := func(l netip.AddrPort) string {
+			pt := 0
+			if i == 0 {
+				pt = 8
+			}
+			return fmt.Sprintf("v=0\r\nc=IN IP4 %s\r\nm=audio %d RTP/AVP %d\r\n", l.Addr(), l.Port(), pt)
+		}
+		line := func(ms int, sent bool, start string, status int, method string) {
+			l := SIPLine{At: at.Add(time.Duration(ms) * time.Millisecond), Sent: sent, Start: start, Status: status, CSeq: uint32(cseq), Method: method}
+			reA = append(reA, l)
+			src, dst := uaASIP, kamSIP
+			if !sent {
+				src, dst = dst, src
+			}
+			body := ""
+			if status == 0 && method == "INVITE" {
+				body = sdp(c.Legs.Caller.RTP)
+			}
+			sip(l.At, src, dst, start, method, cseq, body)
+			l.Sent = !sent
+			reB = append(reB, l)
+		}
+		const invite, cancel = "INVITE sip:ua-b@10.77.0.22:5060 SIP/2.0", "CANCEL sip:ua-b@10.77.0.22:5060 SIP/2.0"
+		line(0, true, invite, 0, "INVITE")
+		ng(at.Add(time.Millisecond), "offer", id+"c-ro", fmt.Sprint("a", cseq))
+		sip(at.Add(2*time.Millisecond), kamSIP, bSIP, invite, "INVITE", cseq, sdp(c.Legs.RelayForCallee.RTP))
+		sip(at.Add(3*time.Millisecond), bSIP, kamSIP, "SIP/2.0 100 Trying", "INVITE", cseq, "")
+		if code == 487 {
+			line(10, true, cancel, 0, "CANCEL")
+			sip(at.Add(11*time.Millisecond), kamSIP, bSIP, cancel, "CANCEL", cseq, "")
+			line(12, false, "SIP/2.0 200 OK", 200, "CANCEL")
+		}
+		if code == 200 {
+			ng(at.Add(15*time.Millisecond), "answer", id+"tb-a", fmt.Sprint("b", cseq))
+		} else {
+			restore(at.Add(15*time.Millisecond), "offer", id+"c-v2-xo", "a2")
+			restore(at.Add(16*time.Millisecond), "answer", id+"c-v2-xa", "b2")
+		}
+		line(20, false, fmt.Sprintf("SIP/2.0 %d Answer", code), code, "INVITE")
+		line(21, true, "ACK sip:ua-b@10.77.0.22:5060 SIP/2.0", 0, "ACK")
+		q := Query{Relay: relay.String(), CallID: c.ID, Reply: reply, At: at.Add(2 * time.Second)}
+		if pcma {
+			q.Reply = bytes.ReplaceAll(reply, []byte("PCMU"), []byte("PCMA"))
+		}
+		queries = append(queries, q)
+		for _, ps := range [][]Packet{r.A.Out, r.A.In, r.B.Out, r.B.In} {
+			for k := range ps {
+				if !ps[k].At.Before(at.Add(20 * time.Millisecond)) {
+					ps[k].PT = 0
+					if pcma {
+						ps[k].PT = 8
+					}
+				}
+			}
+		}
+	}
+	for _, ua := range []struct {
+		lines *[]SIPLine
+		re    []SIPLine
+	}{{&r.A.SIP, reA}, {&r.B.SIP, reB}} {
+		first := slices.IndexFunc(*ua.lines, func(l SIPLine) bool { return l.CSeq == 2 })
+		bye := slices.IndexFunc(*ua.lines, func(l SIPLine) bool { return l.Method == "BYE" })
+		*ua.lines = slices.Concat((*ua.lines)[:first], ua.re, (*ua.lines)[bye:])
+	}
+	bridged(&r, c.Legs)
+	r.Epochs = []v1alpha1.RelayEpoch{{}}
+	r = byeAfter(answeredAt(r, t0), m13Length)
+	ng(t0.Add(m13Length+time.Second), "delete", "d1", "")
+	r.Bridge = append(r.Bridge, added...)
+	slices.SortStableFunc(r.Bridge, func(x, y capture.UDP) int { return x.At.Compare(y.At) })
+	r.Journals = map[string][]journal.Record{c.Relay.Name: journaled}
+	return r, queries
+}
+
+func TestM09P2(t *testing.T) {
+	const good = "m09-sip holds, m09-ng holds, m09-media holds, m09-query holds, m09-block holds"
+	request := func(suffix string) func(capture.UDP) bool {
+		return func(u capture.UDP) bool { return bytes.Contains(u.Payload, []byte(suffix+"e")) }
+	}
+	// addRestore puts an offer id after the accepted answer.
+	addRestore := func(r *Run, answer, id string) {
+		i := slices.IndexFunc(r.Bridge, request(answer))
+		u := r.Bridge[i]
+		// With a cookie of its own, or it is a resend.
+		u.Payload = []byte("x" + strings.NewReplacer("6:answer", "5:offer", "id39:", "id42:", answer, id).Replace(string(u.Payload)))
+		r.Bridge = slices.Insert(slices.Clone(r.Bridge), i+1, u)
+	}
+	// logUntil ends a UA's sip.log with ua-b's final response to re-INVITE 3.
+	logUntil := func(u *UA, sent bool) {
+		u.SIP = u.SIP[:1+slices.IndexFunc(u.SIP, func(l SIPLine) bool { return l.Sent == sent && l.Status == 488 })]
+	}
+	for _, tc := range []struct {
+		name, variant string
+		edit          func(r *Run, qs *[]Query)
+		row           int
+		want, why     string
+	}{
+		{"the change", "change", func(*Run, *[]Query) {}, 0, "holds", ""},
+		{"the refusals", "refused", func(*Run, *[]Query) {}, 0, "holds", ""},
+		{"no query after the first change", "change", func(_ *Run, qs *[]Query) { *qs = (*qs)[1:] }, 3, "void", "end of re-INVITE 2"},
+		{"the second re-INVITE not captured, no query before it", "change", func(r *Run, qs *[]Query) {
+			drop(r, func(u capture.UDP) bool { return u.Src == uaASIP && bytes.Contains(u.Payload, []byte("3 INVITE")) })
+			*qs = (*qs)[1:]
+		}, 3, "void", "end of re-INVITE 2"},
+		{"no query after the last", "refused", func(_ *Run, qs *[]Query) { *qs = (*qs)[:3] }, 3, "void", "end of re-INVITE 5"},
+		{"PCMU at the relay after a refusal", "refused", func(_ *Run, qs *[]Query) {
+			(*qs)[1].Reply = bytes.ReplaceAll((*qs)[1].Reply, []byte("PCMA"), []byte("PCMU"))
+		}, 3, "fail", "after re-INVITE 3 the relay has codec"},
+		{"that, and no query after the last", "refused", func(_ *Run, qs *[]Query) {
+			(*qs)[1].Reply = bytes.ReplaceAll((*qs)[1].Reply, []byte("PCMA"), []byte("PCMU"))
+			*qs = (*qs)[:3]
+		}, 3, "fail", "after re-INVITE 3 the relay has codec"},
+		{"ua-b on PCMU after a refusal", "refused", func(r *Run, _ *[]Query) {
+			r.B.Out = slices.Clone(r.B.Out)
+			r.B.Out[len(r.B.Out)/2].PT = 0
+		}, 2, "fail", "ua-b sent payload type 0"},
+		{"no restore of the last", "refused", func(r *Run, _ *[]Query) { drop(r, request("-5-c-v2-xa")) }, 1, "fail", "re-INVITE 5: no answer"},
+		{"the last restore refused by the relay", "refused", func(r *Run, _ *[]Query) {
+			for _, js := range r.Journals {
+				js[len(js)-1].Result = "error"
+			}
+		}, 1, "fail", `-5-c-v2-xa with "error", want ok`},
+		{"a restore after the change", "change", func(r *Run, _ *[]Query) {
+			addRestore(r, "-2-tb-a", "-2-c-v1-xo")
+		}, 1, "fail", "re-INVITE 2: a restore, but ua-b accepts it"},
+		{"a restore after the change back", "change", func(r *Run, _ *[]Query) {
+			addRestore(r, "-3-tb-a", "-3-c-v2-xo")
+		}, 1, "fail", "re-INVITE 3: a restore, but ua-b accepts it"},
+		{"no answer of the change", "change", func(r *Run, _ *[]Query) { drop(r, request("-2-tb-a")) }, 1, "fail", "answer of re-INVITE 2"},
+		{"no answer of the change back", "change", func(r *Run, _ *[]Query) { drop(r, request("-3-tb-a")) }, 1, "fail", "answer of re-INVITE 3"},
+		{"the change's answer before its offer", "change", func(r *Run, _ *[]Query) {
+			r.Bridge = slices.Clone(r.Bridge)
+			i, j := slices.IndexFunc(r.Bridge, request("-2-c-ro")), slices.IndexFunc(r.Bridge, request("-2-tb-a"))
+			r.Bridge[i].Payload, r.Bridge[j].Payload = r.Bridge[j].Payload, r.Bridge[i].Payload
+		}, 1, "fail", "no offer and then an answer of re-INVITE 2"},
+		{"the second re-INVITE offers PCMA", "refused", func(r *Run, _ *[]Query) {
+			r.Bridge = slices.Clone(r.Bridge)
+			i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return u.Src == uaASIP && bytes.Contains(u.Payload, []byte("3 INVITE")) })
+			r.Bridge[i].Payload = bytes.Replace(r.Bridge[i].Payload, []byte("AVP 0"), []byte("AVP 8"), 1)
+		}, 0, "void", "no re-INVITE 3 from ua-a that offers only payload type 0"},
+		{"a reply without media after a refusal", "refused", func(_ *Run, qs *[]Query) { (*qs)[1].Reply = []byte("d6:result2:ok4:tagsdee") },
+			3, "fail", "after re-INVITE 3 tag "},
+		{"another port of the relay after a refusal", "refused", func(_ *Run, qs *[]Query) {
+			(*qs)[1].Reply = bytes.ReplaceAll((*qs)[1].Reply, []byte("local porti2"), []byte("local porti3"))
+		}, 3, "fail", "after re-INVITE 3 tag "},
+		{"ua-a on PCMU after a refusal", "refused", func(r *Run, _ *[]Query) {
+			r.A.Out = slices.Clone(r.A.Out)
+			r.A.Out[len(r.A.Out)/2].PT = 0
+		}, 2, "fail", "ua-a sent payload type 0"},
+		{"ua-a's sip.log cut", "refused", func(r *Run, _ *[]Query) { logUntil(&r.A, false) }, 2, "void", "ua-a's sip.log does not show when re-INVITE 3 ended"},
+		{"ua-b's sip.log cut", "refused", func(r *Run, _ *[]Query) { logUntil(&r.B, true) }, 2, "void", "ua-b's sip.log does not show when re-INVITE 3 ended"},
+		{"the change refused", "change", func(r *Run, _ *[]Query) {
+			r.A.SIP, r.B.SIP = slices.Clone(r.A.SIP), slices.Clone(r.B.SIP)
+			for _, ls := range [][]SIPLine{r.A.SIP, r.B.SIP} {
+				ls[slices.IndexFunc(ls, func(l SIPLine) bool { return l.Status == 200 && l.CSeq == 2 })].Status = 488
+			}
+		}, 0, "fail", "ua-b answered re-INVITE 2 with 488, want 200"},
+	} {
+		r, queries := m09P2Run(t, tc.variant)
+		tc.edit(&r, &queries)
+		obs, _ := M09P2(r, tc.variant, queries)
+		if got := obs[tc.row]; string(got.Result) != tc.want || !strings.Contains(fmt.Sprint(got.Reasons), tc.why) || tc.want == "holds" && kinds(obs) != good {
+			t.Errorf("%s: %s %q; %s, want %s with %q", tc.name, got.Kind, got.Reasons, kinds(obs), tc.want, tc.why)
+			for _, o := range obs {
+				t.Logf("%s %s %.600q", o.Kind, o.Result, o.Reasons)
+			}
+		}
+	}
+}
+
+// Each UA sends the codec agreed on, from a second after a
+// re-INVITE's final response to the next request.
+func TestSentCodecs(t *testing.T) {
+	a, b := m13Logs(t)
+	at := func(lines []SIPLine, sent bool, cseq uint32) time.Time { return final(lines, sent, cseq).At }
+	// packets sends PCMU every 20 ms of the call, and PCMA from from to to.
+	packets := func(from, to time.Time) []Packet {
+		var ps []Packet
+		for i := range 1600 {
+			p := Packet{At: a[3].At.Add(time.Duration(i) * 20 * time.Millisecond)}
+			if !p.At.Before(from) && p.At.Before(to) {
+				p.PT = 8
+			}
+			ps = append(ps, p)
+		}
+		return ps
+	}
+	change, back := at(a, false, 2), at(a, false, 3)
+	lost := slices.Clone(a)
+	lost[slices.Index(lost, final(lost, false, 2))+1].Missing = 1
+	uaOf := func(name string, lines []SIPLine, out []Packet) UA { return UA{Name: name, SIP: lines, Out: out} }
+	for _, c := range []struct {
+		name        string
+		ua          UA
+		fail, lacks string
+	}{
+		{"the change and back", uaOf("ua-a", a, packets(change, back)), "", ""},
+		{"ua-b, by the responses it sent", uaOf("ua-b", b, packets(at(b, true, 2), at(b, true, 3))), "", ""},
+		{"PCMU for half a second more", uaOf("ua-a", a, packets(change.Add(500*time.Millisecond), back.Add(500*time.Millisecond))), "", ""},
+		{"no change", uaOf("ua-a", a, packets(back, back)), "ua-a sent payload type 0 at ", ""},
+		{"no change back", uaOf("ua-a", a, packets(change, back.Add(time.Minute))), "ua-a sent payload type 8 at ", ""},
+		{"no packet", uaOf("ua-a", a, nil), "", "ua-a's rtp-out.tsv has no packet after re-INVITE 2; ua-a's rtp-out.tsv has no packet after re-INVITE 3"},
+		{"no change back and no BYE", uaOf("ua-a", a[:len(a)-2], packets(change, back.Add(time.Minute))), "", "ua-a's sip.log does not show when re-INVITE 3 ended and what came next"},
+		{"no change and no BYE", uaOf("ua-a", a[:len(a)-2], packets(back, back)), "ua-a sent payload type 0 at ", "ua-a's sip.log does not show when re-INVITE 3 ended and what came next"},
+		{"no sip.log", uaOf("ua-a", nil, packets(back, back)), "", "ua-a's sip.log does not show when re-INVITE 2 ended and what came next; ua-a's sip.log does not show when re-INVITE 3 ended and what came next"},
+		{"a line lost right after the change", uaOf("ua-a", lost, packets(change, back)), "", "ua-a's rtp-out.tsv has no packet after re-INVITE 2"},
+	} {
+		fails, lacks := sentCodecs(c.ua, c.ua.Name == "ua-b", []uint32{2, 3}, []string{judge.PCMA, judge.PCMU})
+		if got, lack := strings.Join(fails, "; "), strings.Join(lacks, "; "); (got == "") != (c.fail == "") || !strings.HasPrefix(got, c.fail) || lack != c.lacks {
+			t.Errorf("%s: got %q and lacks %q, want %q and %q", c.name, got, lack, c.fail, c.lacks)
+		}
+	}
+}

@@ -398,7 +398,7 @@ func TestM13Due(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := r.due(call{ID: "m13", Lacks: tc.lacks}, reqs, []uint32{2}, kamSIP, uaBSIP, relayNG, restored); !slices.Equal(got, tc.want) {
+		if got := r.due(call{ID: "m13", Lacks: tc.lacks}, reqs, []uint32{2}, nil, kamSIP, uaBSIP, relayNG, restored); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: due %q, want %q", tc.name, got, tc.want)
 		}
 	}

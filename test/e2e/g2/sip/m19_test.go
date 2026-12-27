@@ -75,7 +75,7 @@ func TestM19RolledBack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// In the order of udps, as refusals sorts by time.
+		// In the order of udps, as reinvited sorts by time.
 		reqs = append(reqs, rollbacks...)
 		slices.SortStableFunc(reqs, func(x, y ngstream.Message) int {
 			at := func(m ngstream.Message) int {
@@ -258,7 +258,7 @@ func TestM19Due(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := r.due(call{ID: "m13", Lacks: "no legs"}, offer, []uint32{2}, kamSIP, uaBSIP, relayNG, rolledBack); !slices.Equal(got, want) {
+		if got := r.due(call{ID: "m13", Lacks: "no legs"}, offer, []uint32{2}, nil, kamSIP, uaBSIP, relayNG, rolledBack); !slices.Equal(got, want) {
 			t.Errorf("stopped %d ms after the offer: due %q, want %q", stop, got, want)
 		}
 	}

@@ -125,6 +125,18 @@ func byeFirst(lines []SIPLine, sent bool, end time.Time) error {
 	return nil
 }
 
+// byCode returns which of re-INVITEs cs end with a 200 by codes, and which not.
+func byCode(cs []uint32, codes []int) (accepted, refused []uint32) {
+	for _, c := range cs {
+		if codes[nth(c, 2, len(codes))] == 200 {
+			accepted = append(accepted, c)
+		} else {
+			refused = append(refused, c)
+		}
+	}
+	return accepted, refused
+}
+
 // m13SIP returns why a and b, ua-a's and ua-b's sip.log, do not show M13
 // from t0 with re-INVITEs cs: each reached ua-b, which refused it with
 // its code of codes, and ua-a got that code; then the call ended with
@@ -366,8 +378,8 @@ func relayed(udps []capture.UDP, kam, b netip.AddrPort, callID string, cs []uint
 // b, refused, and that Kamailio, kam, had to send before the Stop: the offer
 // and the re-INVITE before the refusal, the restore's offer or the rollback
 // within a second of it, and the restore's answer within a second of relay's
-// reply to that.
-func (r Run) due(c call, reqs []ngstream.Message, cs []uint32, kam, b, relay netip.AddrPort, undone undo) []string {
+// reply to that. accepted are the re-INVITEs that ua-b accepted.
+func (r Run) due(c call, reqs []ngstream.Message, cs, accepted []uint32, kam, b, relay netip.AddrPort, undone undo) []string {
 	early := func(at time.Time) bool { return at.Before(r.Stop.Add(-time.Second)) }
 	var due []string
 	for _, cseq := range cs {
@@ -379,7 +391,7 @@ func (r Run) due(c call, reqs []ngstream.Message, cs []uint32, kam, b, relay net
 		}
 		var lacks []string
 		if undone != nil {
-			_, lacks, _ = undone(reqs, c.ID, []uint32{cseq}, nil)
+			_, lacks, _ = undone(reqs, c.ID, []uint32{cseq}, accepted)
 		}
 		if c.Lacks == "" {
 			_, more := relayed(r.Bridge, kam, b, c.ID, []uint32{cseq}, c.Legs.RelayForCallee.RTP)
@@ -407,17 +419,18 @@ func (r Run) due(c call, reqs []ngstream.Message, cs []uint32, kam, b, relay net
 // queries are the driver's queries that a relay answered. notes are what
 // the case records and does not judge.
 func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
-	return r.refusals("m13", m13Codes, queries, restored)
+	return r.reinvited("m13", m13Codes, nil, queries, restored)
 }
 
 // undo is restored, or what a case checks in its place, or nil to check
 // neither that nor the replies to restores.
 type undo func(reqs []ngstream.Message, callID string, cs, accepted []uint32) (fails, missing, notes []string)
 
-// refusals judges case kase, a call like M13's whose two re-INVITEs end
-// with codes, and are undone at the relay as undone checks. ua-a cancels
-// each that ends with 487.
-func (r Run) refusals(kase string, codes []int, queries []Query, undone undo) (obs []g1.Observation, notes []string) {
+// reinvited judges case kase, a call like M13's whose re-INVITEs end with
+// codes, and the refused ones are undone at the relay as undone checks. ua-a
+// cancels each that ends with 487. codecs has the codec that both UAs send
+// after each, or is nil if none changes it.
+func (r Run) reinvited(kase string, codes []int, codecs []string, queries []Query, undone undo) (obs []g1.Observation, notes []string) {
 	recorded := r
 	r, noCancelA, noCancelB := r.canceled(codes)
 	r = r.untilStop(m13Length)
@@ -431,14 +444,26 @@ func (r Run) refusals(kase string, codes []int, queries []Query, undone undo) (o
 	rollbacks, _ := requests(r.Bridge, kam.Addr(), relay, rollbackCall+c.ID)
 	reqs = append(reqs, rollbacks...)
 	slices.SortStableFunc(reqs, func(x, y ngstream.Message) int { return x.At.Compare(y.At) })
+	accepted, refused := byCode(cs, codes)
 	records, kept := r.Journals[c.Relay.Name]
 	var ng, missing []string
 	if undone != nil {
-		ng, missing, notes = undone(reqs, c.ID, cs, nil)
+		ng, missing, notes = undone(reqs, c.ID, refused, accepted)
 		denied, noReply := restoreReplies(reqs, records, r.Bridge, relay)
 		ng = append(ng, denied...)
 		if kept {
 			missing = append(missing, noReply...)
+		}
+	}
+	for _, a := range accepted {
+		if offer, answer, what := lastExchange(reqs, c.ID, a+1, cs, accepted); offer < 0 || answer < offer {
+			missing = append(missing, "no offer and then an answer of "+what)
+		}
+		if slices.ContainsFunc(reqs, func(q ngstream.Message) bool {
+			id := ngString(q, "dra-request-id")
+			return strings.HasPrefix(id, requestPrefix(c.ID, a)) && strings.HasSuffix(id, "-xo")
+		}) {
+			ng = append(ng, fmt.Sprintf("re-INVITE %d: a restore, but ua-b accepts it", a))
 		}
 	}
 	var ngVoids, branches []string
@@ -478,7 +503,7 @@ func (r Run) refusals(kase string, codes []int, queries []Query, undone undo) (o
 		missing = append(missing, lacks...)
 	}
 	if r.Stopped != "" && c.Lost == "" && err == nil {
-		due := r.due(c, reqs, cs, kam, bSIP, relay, undone)
+		due := r.due(c, reqs, refused, accepted, kam, bSIP, relay, undone)
 		ng = append(ng, due...)
 		missing = slices.DeleteFunc(missing, func(why string) bool { return slices.Contains(due, why) })
 	}
@@ -495,26 +520,53 @@ func (r Run) refusals(kase string, codes []int, queries []Query, undone undo) (o
 
 	answer, _ := firstSIP(r.Bridge, kam, aSIP, c.ID, func(m sipmsg.Message) bool { return m.Status == 200 && m.CSeqMethod == "INVITE" })
 	var q judge.Query
-	var queryFails []string
+	var queryFails, changeFails []string
 	queryVoids := r.unread("queries/queries.jsonl")
-	i := slices.IndexFunc(queries, func(q Query) bool { return q.CallID == c.ID && q.Relay == relay.String() })
+	queries = slices.DeleteFunc(slices.Clone(queries), func(q Query) bool { return q.CallID != c.ID || q.Relay != relay.String() })
+	codec := judge.PCMU
+	if codecs != nil && len(cs) > 0 {
+		codec = codecs[nth(cs[len(cs)-1], 2, len(codecs))]
+		seen := r.onBridge(c.ID)
+		legs := &c.Legs
+		if c.Lacks != "" {
+			legs = nil
+		}
+		fails, lacks := queriedCodecs(queries, seen, cs, codecs, answer.FromTag, answer.ToTag, legs)
+		changeFails, queryVoids = fails, append(queryVoids, lacks...)
+		last, err := queryAfter(queries, seen, cs, len(cs)-1)
+		queries = nil
+		if err == nil {
+			queries = []Query{last}
+		}
+	}
 	switch {
 	case c.Lacks != "":
 		queryVoids = append(queryVoids, c.Lacks)
-	case i < 0:
+	case len(queries) == 0:
 		queryVoids = append(queryVoids, "no reply to a query of the call at "+relay.String())
 	default:
-		q, queryFails = queried(queries[i].Reply, answer.FromTag, answer.ToTag, c.Legs)
+		q, queryFails = queried(queries[0].Reply, answer.FromTag, answer.ToTag, c.Legs)
+	}
+	if codecs != nil {
+		queryFails = changeFails // of the last query too
 	}
 	if c.Lacks == "" {
 		groups, _ := rtp.Group("bridge", r.Bridge)
 		c.Captured = append(c.Captured,
-			judge.Transcoding(judge.Direction{CallID: c.ID, From: r.A.Name, To: r.B.Name}, groups, "bridge", c.Legs.RelayForCaller.RTP, c.Legs.Callee.RTP, judge.PCMU, q, "bridge", "query"),
-			judge.Transcoding(judge.Direction{CallID: c.ID, From: r.B.Name, To: r.A.Name}, groups, "bridge", c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP, judge.PCMU, q, "bridge", "query"))
+			judge.Transcoding(judge.Direction{CallID: c.ID, From: r.A.Name, To: r.B.Name}, groups, "bridge", c.Legs.RelayForCaller.RTP, c.Legs.Callee.RTP, codec, q, "bridge", "query"),
+			judge.Transcoding(judge.Direction{CallID: c.ID, From: r.B.Name, To: r.A.Name}, groups, "bridge", c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP, codec, q, "bridge", "query"))
 	}
 	media, mediaVoids, mediaNotes := r.callMedia(c, t0, m13Length)
+	if codecs != nil {
+		failsA, lacksA := sentCodecs(r.A, false, cs, codecs)
+		failsB, lacksB := sentCodecs(r.B, true, cs, codecs)
+		media, mediaVoids = slices.Concat(media, failsA, failsB), slices.Concat(mediaVoids, lacksA, lacksB)
+	}
 	sip, lacksA, lacksB := m13SIP(r.answers(c.ID, cs), r.B.SIP, t0, cs, codes, r.Clock)
 	sip, sipVoids := r.logged(sip, append(lacksA, noCancelA...), append(lacksB, noCancelB...))
+	if codecs != nil {
+		sipVoids = append(sipVoids, notOffered(r.Bridge, aSIP, kam, c.ID, cs, len(codecs))...)
+	}
 	early, unclocked := r.ownBYE(m13Length)
 	sip, sipVoids = append(sip, early...), append(sipVoids, unclocked...)
 	for _, why := range []string{c.Refused, c.Early} {
