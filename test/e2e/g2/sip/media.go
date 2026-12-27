@@ -140,25 +140,59 @@ type Way struct {
 	Bound    time.Duration // the most the relay may take, or 0 if unknown
 }
 
-// LogGaps judges the gaps of more than MaxGap from from to to in in, the
-// receiving UA's log. Such a gap fails, unless the capture shows that it is
-// not the relay's: Lost is empty, the capture has the packets logged before
-// and after the gap and none between them that the UA did not log, and each
-// gap of more than MaxGap from from to to in what the relay sent is the
-// sender's own; a late read can hide one that follows it. The UA's gap is
-// then void.
-func (w Way) LogGaps(in []Packet, from, to time.Time) (fails, voids []string) {
-	gs := gaps(in, from, to)
-	if len(gs) == 0 {
+// Gaps judges the gaps of more than MaxGap in what the relay sent from
+// from to to, and in in, the receiving UA's log, from from to end, where
+// the log ends. Each counts: a late read can shorten the relay's gap in
+// the log.
+func (w Way) Gaps(in []Packet, from, end, to time.Time) (fails, voids []string) {
+	fails, voids = w.relayGaps(in, from, to)
+	logFails, logVoids := w.logGaps(in, from, end)
+	return append(fails, logFails...), append(voids, logVoids...)
+}
+
+// relayGaps fails each gap in what the relay sent, unless the sender sent
+// nothing either or the capture is not whole; the gap is then void.
+func (w Way) relayGaps(in []Packet, from, to time.Time) (fails, voids []string) {
+	if !w.Up.IsValid() || !w.Down.IsValid() {
+		return nil, []string{"the relay's address is not known"}
+	}
+	up, down := w.packets(w.Up), w.packets(w.Down)
+	relayed := sent(down)
+	for _, g := range gaps(down, from, to) {
+		why := "in the bridge capture, " + g.String()
+		var pause *gap
+		if i := slices.IndexFunc(down, func(p Packet) bool { return !p.At.Before(g.to) }); i > 0 {
+			pause = w.paused(up, down[i-1], down[i])
+		}
+		missed := slices.ContainsFunc(in, func(p Packet) bool {
+			_, ok := relayed[p.id()]
+			return !ok && p.At.After(g.from) && p.At.Before(g.to)
+		})
+		switch {
+		case w.Lost != "":
+			voids = append(voids, why+", but "+w.Lost)
+		case missed:
+			voids = append(voids, why+", but the UA logged packets there that the capture lacks")
+		case pause != nil:
+			voids = append(voids, fmt.Sprintf("%s, but %s sent the relay %v", why, w.Sender, pause))
+		default:
+			fails = append(fails, why)
+		}
+	}
+	return fails, voids
+}
+
+// logGaps fails each gap in in, unless the capture shows that it is not the
+// relay's: Lost is empty, and the capture has the packets logged before and
+// after the gap, none between them that the UA did not log, and between
+// them no gap that is not the sender's own. The gap is then void.
+func (w Way) logGaps(in []Packet, from, end time.Time) (fails, voids []string) {
+	if !end.After(from) {
 		return nil, nil
 	}
 	up, down := w.packets(w.Up), w.packets(w.Down)
-	held := slices.DeleteFunc(gaps(down, from, to), func(g gap) bool {
-		i := slices.IndexFunc(down, func(p Packet) bool { return !p.At.Before(g.to) })
-		return i > 0 && w.paused(up, down[i-1], down[i]) != nil
-	})
 	logged := sent(in)
-	for _, g := range gs {
+	for _, g := range gaps(in, from, end) {
 		between := around(down, in, g)
 		unread := slices.DeleteFunc(slices.Clone(between), func(p Packet) bool { _, ok := logged[p.id()]; return ok })
 		var most time.Duration
@@ -175,8 +209,6 @@ func (w Way) LogGaps(in []Packet, from, to time.Time) (fails, voids []string) {
 		switch {
 		case w.Lost != "" || between == nil || relayGap:
 			fails = append(fails, g.String())
-		case len(held) > 0:
-			fails = append(fails, fmt.Sprintf("%v, and in the bridge capture %v", g, held[0]))
 		case len(unread) > 0:
 			fails = append(fails, fmt.Sprintf("%v, and packets of the bridge capture there that its log lacks: %d", g, len(unread)))
 		case pause != nil:

@@ -90,9 +90,9 @@ func TestReadCut(t *testing.T) {
 	}
 }
 
-// TestLogGaps has packets of a kind run of M13 to ua-a: ua-b sent none for
+// TestGaps has packets of a kind run of M13 to ua-a: ua-b sent none for
 // 220 ms, and ua-a then read the next one 84 ms late.
-func TestLogGaps(t *testing.T) {
+func TestGaps(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "media", "late-read.tsv"))
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +230,8 @@ func TestLogGaps(t *testing.T) {
 		{"300 ms in the capture too", in, waited(MaxGap), "", dst, "", gap + ", but at most 300ms without one in the bridge capture, 3.955431ms less: the UA read them late"},
 		{"more than 300 ms in the capture too", in, waited(MaxGap + time.Microsecond), "", dst, gap, ""},
 		{"304 ms in the capture too", in, waited(304 * time.Millisecond), "", dst, gap, ""},
-		{"the relay stops after the late packet", inStopped, stopped, "", dst, gap + ", and in the bridge capture no packet for 320.037ms from 10:24:19.490", ""},
+		{"the relay stops after the late packet", inStopped, stopped, "", dst, "",
+			gap + ", but at most 219.855ms without one in the bridge capture, 84.100431ms less: the UA read them late"},
 		{"the relay stops, then sends the last packet again", inLast, sentLast, "", dst, "no packet for 401ms from 10:24:19.271", ""},
 		{"the relay stops, then sends one of two resent packets", inTwo, sentTwo, "", dst, "no packet for 401ms from 10:24:19.258", ""},
 		{"a capture that lost a frame", in, bridge, "dropped", dst, gap, ""},
@@ -257,10 +258,51 @@ func TestLogGaps(t *testing.T) {
 		{"no gap", prompt, bridge, "lost", dst, "", ""},
 	} {
 		fails, voids := Way{Sender: "ua-b", Up: dst2, Down: c.dst, Bridge: c.bridge, Lost: c.lost, Bound: 2 * time.Millisecond}.
-			LogGaps(c.in, in[0].At, in[len(in)-1].At)
+			logGaps(c.in, in[0].At, in[len(in)-1].At)
 		if got, void := strings.Join(fails, "; "), strings.Join(voids, "; "); got != c.fails || void != c.void {
 			t.Errorf("%s: got %q, void %q; want %q, void %q", c.name, got, void, c.fails, c.void)
 		}
+	}
+
+	// In hidden, the relay stops for 320 ms after a packet that the UA reads
+	// 84 ms late, so that no gap in the UA's log is over 300 ms.
+	hidden := relayed(bridge, 0)
+	for i := range hidden {
+		if i >= 2*(first+2) && i%2 == 1 {
+			hidden[i].At = hidden[i].At.Add(320 * time.Millisecond)
+		}
+	}
+	inHidden := read(hidden)
+	inHidden[first+1].At = inHidden[first+1].At.Add(84 * time.Millisecond)
+	for _, c := range []struct {
+		name        string
+		in          []Packet
+		bridge      []capture.UDP
+		lost        string
+		fails, void string
+	}{
+		{"a stop that a late read hides", inHidden, hidden, "", "in the bridge capture, no packet for 320.055ms from 10:24:19.490", ""},
+		{"the same in a capture that lost a frame", inHidden, hidden, "dropped", "", "in the bridge capture, no packet for 320.055ms from 10:24:19.490, but dropped"},
+		{"ua-b stops", inPaused, sentOn, "", "", "in the bridge capture, no packet for 320ms from 10:24:19.270, but ua-b sent the relay no packet for 320ms from 10:24:19.269"},
+		{"ua-b stops, then the relay", read(heldOn), heldOn, "", "in the bridge capture, no packet for 520ms from 10:24:19.270", ""},
+		{"ua-b sends, the relay stops", read(dropped), dropped, "", "in the bridge capture, no packet for 320.11ms from 10:24:19.490", ""},
+		{"ua-b stops for good", read(ended), ended, "", "in the bridge capture, no packet for 719.629157ms from 10:24:19.270", ""},
+		{"the relay sends no more", read(unsent(flowing, first, len(in))), unsent(flowing, first, len(in)), "", "in the bridge capture, no packet for 719.629157ms from 10:24:19.270", ""},
+		{"the relay sends nothing before", read(unsent(flowing, 0, first)), unsent(flowing, 0, first), "", "in the bridge capture, no packet for 579.657602ms from 10:24:18.911", ""},
+		{"the capture lacks packets that the UA logged", read(flowing), dropped, "", "", "in the bridge capture, no packet for 320.11ms from 10:24:19.490, but the UA logged packets there that the capture lacks"},
+		{"the relay stops, and the capture lacks an earlier packet", read(dropped), unsent(dropped, 5, 6), "", "in the bridge capture, no packet for 320.11ms from 10:24:19.490", ""},
+		{"the UA read late", in, flowing, "", "", ""},
+		{"no gap", read(flowing), flowing, "", "", ""},
+	} {
+		w := Way{Sender: "ua-b", Up: dst2, Down: dst, Bridge: c.bridge, Lost: c.lost, Bound: 2 * time.Millisecond}
+		fails, voids := w.relayGaps(c.in, in[0].At, in[len(in)-1].At)
+		if got, void := strings.Join(fails, "; "), strings.Join(voids, "; "); got != c.fails || void != c.void {
+			t.Errorf("%s: got %q, void %q; want %q, void %q", c.name, got, void, c.fails, c.void)
+		}
+	}
+	w := Way{Up: dst2, Down: dst, Bridge: hidden, Bound: 2 * time.Millisecond}
+	if fails, voids := w.logGaps(inHidden, in[0].At, in[len(in)-1].At); len(fails)+len(voids) != 0 {
+		t.Errorf("the hidden stop: the log alone gives %q, void %q, want nothing", fails, voids)
 	}
 }
 
