@@ -148,6 +148,7 @@ func loadRun(t *testing.T, rate func(s int64) (int, bool)) string {
 }
 
 func TestJudgeLoad(t *testing.T) {
+	t.Parallel()
 	full := func(int64) (int, bool) { return 0, false }
 	quarantined := func(t *testing.T, dir string) {
 		edit(t, dir, "blockquarantines.json", func(string) string {
@@ -237,6 +238,7 @@ func TestJudgeLoad(t *testing.T) {
 		}, result: Invalid, reason: "setup: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rate := full
 			if tc.rate != nil {
 				rate = tc.rate(t)

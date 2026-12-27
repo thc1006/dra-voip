@@ -237,30 +237,35 @@ func dropped(t *testing.T, dir string) {
 // Each violation fails a run whose log of call A is cut, and none a run
 // whose relay-1 was not Registrable before the addition.
 func TestJudgeBesidePrecondition(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		check  string
 		b      bool
 		change func(*testing.T, string)
 	}{{"m04-witness", false, unanswered}, {"m04-not-held", false, quarantined}, {"m04-available", false, noDevice}, {"m04-new-call", false, unjournaled},
 		{"m04-kept", false, rewritten}, {"m04-sdp", false, reinvited}, {"m04-other-record", true, quarantinedB}} {
-		run := fullRun
-		if tc.b {
-			run = runB
-		}
-		dir := run(t)
-		cutBYE(t, dir)
-		tc.change(t, dir)
-		if result, reasons := Judge(dir); result != Fail || !strings.HasPrefix(reasons[0], tc.check+": ") {
-			t.Errorf("%s beside a cut log: %s %q, want FAIL", tc.check, result, reasons)
-		}
-		edit(t, dir, "before/relayepoch-1.json", func(s string) string { return strings.Replace(s, `"Registrable"`, `"Starting"`, 1) })
-		if result, reasons := Judge(dir); result != Invalid || len(reasons) != 1 || !strings.HasPrefix(reasons[0], "m04-precondition: ") {
-			t.Errorf("%s beside a relay-1 that is Starting: %s %q, want INVALID", tc.check, result, reasons)
-		}
+		t.Run(tc.check, func(t *testing.T) {
+			t.Parallel()
+			run := fullRun
+			if tc.b {
+				run = runB
+			}
+			dir := run(t)
+			cutBYE(t, dir)
+			tc.change(t, dir)
+			if result, reasons := Judge(dir); result != Fail || !strings.HasPrefix(reasons[0], tc.check+": ") {
+				t.Errorf("beside a cut log: %s %q, want FAIL", result, reasons)
+			}
+			edit(t, dir, "before/relayepoch-1.json", func(s string) string { return strings.Replace(s, `"Registrable"`, `"Starting"`, 1) })
+			if result, reasons := Judge(dir); result != Invalid || len(reasons) != 1 || !strings.HasPrefix(reasons[0], "m04-precondition: ") {
+				t.Errorf("beside a relay-1 that is Starting: %s %q, want INVALID", result, reasons)
+			}
+		})
 	}
 }
 
 func TestJudge(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(t *testing.T, dir string)
@@ -514,6 +519,7 @@ func TestJudge(t *testing.T) {
 		}, result: Fail, reason: "m04-not-held: ", b: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			run := fullRun
 			if tc.b {
 				run = runB

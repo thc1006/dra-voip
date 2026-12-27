@@ -87,6 +87,7 @@ func record(t *testing.T, dir string, c g0a.Call) {
 }
 
 func TestPrecondition(t *testing.T) {
+	t.Parallel()
 	r, err := Read(passing(t))
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +143,7 @@ func TestPrecondition(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r, err := Read(r.Dir)
 			if err != nil {
 				t.Fatal(err)
