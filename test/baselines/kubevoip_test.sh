@@ -36,8 +36,10 @@
 # its last line is cut, and with -tone a tone fails too.
 # FAKE_FAIL=smoke-cut-direct cuts the line of a failed check,
 # FAKE_FAIL=smoke-ok leaves out the failed checks, FAKE_FAIL=pass has g0run
-# pass, and FAKE_FAIL=log-kubelet and FAKE_FAIL=log-kubelet-open have
-# kubelet's error for a log. Set VERBOSE=1 to print passing checks too.
+# pass, FAKE_FAIL=log-kubelet and FAKE_FAIL=log-kubelet-open have
+# kubelet's error for a log, and FAKE_FAIL=log-cut-pod cuts the first of two
+# Pods' logs. FAKE_LINE is added to the end of smoke.txt. Set VERBOSE=1 to
+# print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -48,7 +50,7 @@ src=${here%/test/baselines}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=
-export FAKE_LOG=$tmp/log FAKE_FAIL=''
+export FAKE_LOG=$tmp/log FAKE_FAIL='' FAKE_LINE=''
 # The script reads these, and gate.sh sets DRAVOIP_DEMO_CLUSTER for kind jobs.
 unset DRAVOIP_DEMO_CLUSTER CONTAINER_RUNTIME DEMO_KEEP
 
@@ -111,6 +113,7 @@ line() { if [[ $FAKE_FAIL == "$1" ]]; then echo "failed $2: x"; else echo "ok $2
   line legs "rtp ua-b to relay-1"
   line legs "rtp relay-1 to ua-b"
   line "${direct:-direct}" "rtp no direct path"
+  [[ -z $FAKE_LINE ]] || echo "$FAKE_LINE"
 } >"$out/smoke.txt"
 [[ $FAKE_FAIL == runjson* ]] || echo "{}" >"$out/run.json"
 case $FAKE_FAIL in
@@ -155,8 +158,9 @@ case "$3 $6" in
     case $FAKE_FAIL in
       log-empty) ;;
       log-cut) printf "I1225 kube-pr" ;;
-      log-kubelet) echo "unable to retrieve container logs for containerd://c1[pod/kube-proxy-b/kube-proxy] I1225 kube-proxy" ;;
-      log-kubelet-open) echo "failed to open log file \"/var/log/pods/a/0.log\": no such file[pod/kube-proxy-b/kube-proxy] I1225 kube-proxy" ;;
+      log-kubelet) echo "unable to retrieve container logs for containerd://c1" ;;
+      log-kubelet-open) echo "failed to open log file \"/var/log/pods/a/0.log\": no such file" ;;
+      log-cut-pod) echo "[pod/a/kube-proxy] I1225 kube-pr[pod/b/kube-proxy] I1225 kube-proxy" ;;
       *) echo "I1225 kube-proxy" ;;
     esac
     [[ $FAKE_FAIL != log && $FAKE_FAIL != log-tone ]] || exit 1 ;;
@@ -265,7 +269,7 @@ for row in "smoke-cut:$smoke ends inside a line" "smoke-cut-direct:$smoke ends i
   check "kubevoip exits with 1 for $f" test "$rc" -eq 1
   check "kubevoip says that $f is void" grep -qxF "demo: void: ${row#*:}" "$tmp/err"
 done
-for f in log log-empty log-cut log-kubelet log-kubelet-open; do
+for f in log log-empty log-cut log-kubelet log-kubelet-open log-cut-pod; do
   FAKE_FAIL=$f run
   check "kubevoip exits with 1 for $f" test "$rc" -eq 1
   check "kubevoip says that $f is void" grep -qxF "demo: void: kube-proxy's log is empty or cut, or could not be read" "$tmp/err"
@@ -277,6 +281,23 @@ for f in runjson-tone log-tone smoke-cut-tone; do
   check "kubevoip reports the failed call for $f" grep -qF "checks failed beyond one UA's rtp legs" "$tmp/err"
   check "kubevoip does not call $f void" test "$(grep -c 'demo: void' "$tmp/err")" -eq 0
 done
+check "kubevoip names the cut smoke.txt beside a failed check" grep -qxF "demo: $smoke ends inside a line" "$tmp/err"
+for line in "run: x" "capture drops: tcpdump printed no kernel drop count" "capture read: x" "link-stats: x" "rtp link type: x" \
+  "rtp no direct path: not judged (void: the capture dropped 16 packets)" "sip no stray message: not judged (void: x)" \
+  "rtp ua-b to relay-1: capture not read: x"; do
+  FAKE_LINE="failed $line" run
+  check "kubevoip exits with 1 for $line" test "$rc" -eq 1
+  check "kubevoip says that the call is void for $line" grep -qxF "demo: void: the call's evidence cannot be used: $line" "$tmp/err"
+  FAKE_FAIL=tone FAKE_LINE="failed $line" run
+  check "kubevoip reports a failed tone beside $line" grep -qF "checks failed beyond one UA's rtp legs" "$tmp/err"
+  check "kubevoip names $line beside a failed tone" grep -qxF "demo: the call's evidence cannot be used: $line" "$tmp/err"
+done
+FAKE_LINE=$'failed link-stats: x\nfailed run: x' run
+check "kubevoip names the first of two checks that void the call" grep -qxF "demo: void: the call's evidence cannot be used: link-stats: x" "$tmp/err"
+FAKE_FAIL=lost-run FAKE_LINE="failed run: x" run
+check "kubevoip names a failed run, not its missing ok line" grep -qxF "demo: void: the call's evidence cannot be used: run: x" "$tmp/err"
+FAKE_FAIL=smoke-cut FAKE_LINE="failed run: cut" run
+check "kubevoip does not read a check whose line is cut" grep -qxF "demo: void: $smoke ends inside a line" "$tmp/err"
 FAKE_FAIL=runjson-tone run
 check "kubevoip names the lost run.json beside a failed check" grep -qxF "demo: g0run exited 1 and left no $tmp/out/call/run.json" "$tmp/err"
 
