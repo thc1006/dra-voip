@@ -134,6 +134,10 @@ about a relay's last report holds for them too.
   here reads up to 1 ms low. For a stream with more than about ten reports, or
   with fewer that came unevenly, it is an estimate: RTPengine then lists only
   some of them, spread over the stream's time.
+- With an RTPengine older than mr13.4.1.1, which a relay runs only when
+  `relay.acceptRTPengineVersion` names it, all three stay at 0: its reply does
+  not have the figures where the relay reads them. This is from RTPengine's
+  source and was not run.
 
 ## voip-controller
 

@@ -27,12 +27,26 @@ type rtpStats struct {
 	reports  uint64
 }
 
-// add adds the figures of each SSRC in RTPengine's reply to a delete.
+// add adds the figures of each SSRC that a media received, in RTPengine's
+// reply to a delete. The reply's SSRC dictionary has one entry of each SSRC,
+// which may be the empty one that the other side's RTCP XR leaves.
 func (s *rtpStats) add(reply any) {
 	d, _ := reply.(dict)
-	ssrcs, _ := get(d, "SSRC").(dict)
+	tags, _ := get(d, "tags").(dict)
+	for _, t := range tags {
+		tag, _ := t.val.(dict)
+		medias, _ := get(tag, "medias").([]any)
+		for _, m := range medias {
+			media, _ := m.(dict)
+			ssrcs, _ := get(media, "ingress SSRCs").([]any)
+			s.addSSRCs(ssrcs)
+		}
+	}
+}
+
+func (s *rtpStats) addSSRCs(ssrcs []any) {
 	for _, e := range ssrcs {
-		ssrc, _ := e.val.(dict)
+		ssrc, _ := e.(dict)
 		s.packets += count(ssrc, "packets")
 		// RTCP counts in 24 bits with a sign, which RTPengine drops: a
 		// receiver of duplicates may have lost less than none.
