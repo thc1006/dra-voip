@@ -47,6 +47,7 @@ type options struct {
 	node, source, kubeconfig string
 	namespaces               []string
 	metrics                  netip.AddrPort // the metrics listener's, if valid
+	handoverDir, podUID      string
 }
 
 // commitErrorExit is the exit status of a node that stopped on a commit
@@ -59,6 +60,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "state" {
 		return state.Command(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "probe" {
+		return probe(args[1:], stderr)
+	}
 	f := flag.NewFlagSet("dra-voip-node", flag.ContinueOnError)
 	f.SetOutput(stderr)
 	nodeName := f.String("node-name", os.Getenv("NODE_NAME"), "the Node this runs on (default $NODE_NAME)")
@@ -66,6 +70,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	namespaces := f.String("managed-namespaces", "", "comma-separated namespaces whose relay Pods get blocks (required)")
 	kubeconfig := f.String("kubeconfig", "", "kubeconfig file; in a Pod, the in-cluster config")
 	metricsAddr := f.String("metrics-address", "", "IP:port of the metrics listener, the node's address the inventory names; none if empty")
+	handoverDir := f.String("handover-dir", "", "a directory of this Pod alone that outlives the container: the node waits for another one's lock, asks it to yield and yields its own; if empty, a held lock ends it")
+	podUID := f.String("pod-uid", os.Getenv("POD_UID"), "this Pod's UID, for --handover-dir (default $POD_UID)")
 	if err := f.Parse(args); err != nil {
 		return 2
 	}
@@ -83,6 +89,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case *namespaces == "":
 		warn(fmt.Errorf("no --managed-namespaces"))
 		return 2
+	case *handoverDir != "" && *podUID == "":
+		warn(fmt.Errorf("--handover-dir needs --pod-uid or $POD_UID"))
+		return 2
+	case *handoverDir != "" && *metricsAddr != "":
+		warn(fmt.Errorf("--metrics-address is one listener of the node, which two Pods in a handover cannot share: leave it or --handover-dir out"))
+		return 2
 	}
 	managed, err := kube.ParseManagedNamespaces(*namespaces)
 	if err != nil {
@@ -99,7 +111,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	o := options{node: *nodeName, source: *source, kubeconfig: *kubeconfig, namespaces: managed, metrics: addr}
+	o := options{node: *nodeName, source: *source, kubeconfig: *kubeconfig, namespaces: managed, metrics: addr,
+		handoverDir: *handoverDir, podUID: *podUID}
 	if err := serve(ctx, o, stdout); err != nil {
 		warn(err)
 		_ = os.WriteFile(terminationLog, []byte(err.Error()), 0o644)

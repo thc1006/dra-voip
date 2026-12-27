@@ -50,6 +50,9 @@ type Handover struct {
 	ready time.Duration // handoverTimes.ready, or less in a test
 }
 
+// HandoverSocket is Handover's Socket outside tests.
+const HandoverSocket = "/run/dra-voip/handover"
+
 // handoverTimes are the waits of a handover, shorter in tests. After a
 // yield the new Pod tries the lock first; after a new Pod that failed, the
 // one that yielded to it does.
