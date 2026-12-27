@@ -67,10 +67,10 @@ describes.
 | [D09-MVP](cases/g1.md#d09-mvp) | G1 | No | kind | PENDING | | |
 | [D10](cases/g1.md#d10) | G1 | No | kind | PASS | [G1 baseline](baselines/g1.md#d10) | |
 | [D11-G1](cases/g1.md#d11-g1) | G1 | Yes | lab | PASS | [G1 baseline](baselines/g1.md#d11-g1) | |
-| [M01](cases/g2.md#m01) | G2 | Yes | lab | PENDING | | |
-| [M02](cases/g2.md#m02) | G2 | Yes | lab | PENDING | | |
+| [M01](cases/g2.md#m01) | G2 | Yes | lab | INVALID | [G2 baseline](baselines/g2.md#m02) | [#2627](https://github.com/thc1006/dra-voip/issues/2627) |
+| [M02](cases/g2.md#m02) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#m02) | |
 | [M20](cases/g2.md#m20) | G2 | Yes | lab | PENDING | | |
-| [M21](cases/g2.md#m21) | G2 | Yes | lab | PENDING | | |
+| [M21](cases/g2.md#m21) | G2 | Yes | lab | INVALID | [G2 baseline](baselines/g2.md#m02) | [#2627](https://github.com/thc1006/dra-voip/issues/2627) |
 | [M03](cases/g2.md#m03) | G2 | No | lab | PENDING | | |
 | [M04](cases/g2.md#m04) | G2 | Yes | lab | PENDING | | |
 | [M05](cases/g2.md#m05) | G2 | Yes | lab | PENDING | | |
@@ -82,7 +82,7 @@ describes.
 | [M12](cases/g2.md#m12) | G2 | Yes | lab | PENDING | | |
 | [M13](cases/g2.md#m13) | G2 | Yes | lab | PENDING | | |
 | [M14](cases/g2.md#m14) | G2 | Yes | lab | PENDING | | |
-| [M15-MVP](cases/g2.md#m15-mvp) | G2 | No | lab | PENDING | | |
+| [M15-MVP](cases/g2.md#m15-mvp) | G2 | No | lab | PASS | [G2 baseline](baselines/g2.md#m15-mvp) | |
 | [M16](cases/g2.md#m16) | G2 | Yes | lab | PENDING | | |
 | [M17](cases/g2.md#m17) | G2 | Yes | lab | PENDING | | |
 | [M18](cases/g2.md#m18) | G2 | Yes | lab | PENDING | | |
@@ -90,7 +90,7 @@ describes.
 | [K06](cases/g2.md#k06) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#k06) | |
 | [F06](cases/g2.md#f06) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#f06) | |
 | [D11](cases/g2.md#d11) | G2 | Yes | lab | PENDING | | |
-| [NG01](cases/g2.md#ng01) | G2 | Yes | lab | PENDING | | |
+| [NG01](cases/g2.md#ng01) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng01) | |
 | [NG02](cases/g2.md#ng02) | G2 | Yes | lab | PENDING | | |
 | [NG03](cases/g2.md#ng03) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng03) | |
 | [NG04](cases/g2.md#ng04) | G2 | Yes | lab | PASS | [G2 baseline](baselines/g2.md#ng04) | |
