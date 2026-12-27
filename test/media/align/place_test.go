@@ -19,6 +19,7 @@ package align_test
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/align"
 )
@@ -268,5 +269,128 @@ func TestExactBetweenMarkerHalves(t *testing.T) {
 	ps := align.Place(wav, one, cm, []align.MarkerHit{markers[0], markers[4]}, spec, align.Method2{})
 	if p := frameAt(t, ps, 9600, 0); p.Method != align.Exact || p.Pos != lead+9600 {
 		t.Errorf("frame 0 = %+v, want exact at %d", p, lead+9600)
+	}
+}
+
+// catchUp is what the recorder makes up for at most.
+const catchUp = 300 * time.Millisecond
+
+// Without marker 2 in the recording, the tone of seconds 1 and 2 is still
+// placed, in time with the markers around it, and its marker is bracketed
+// by the tone on each side. A packet the recording lacks is not placed at
+// the copy of its tone a second on.
+func TestExactToneAroundLostMarker(t *testing.T) {
+	spec, st, cm, wav := call()
+	clear(wav[lead+16000 : lead+16160])
+	clear(wav[lead+9600 : lead+9760])
+	ps := align.PlaceTimed(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{}, catchUp)
+	lost := map[int64][2]int64{9600: {9520, 9760}, 9680: {9520, 9760}, 16000: {15920, 16160}, 16080: {15920, 16160}}
+	for _, p := range ps {
+		if b, ok := lost[p.Content]; ok {
+			if p.Method != align.Bracketed || p.Lo != lead+b[0] || p.Hi != lead+b[1] {
+				t.Errorf("lost frame %+v, want bracketed in [%d, %d]", p, lead+b[0], lead+b[1])
+			}
+		} else if p.Method != align.Exact || p.Pos != lead+p.Content {
+			t.Fatalf("frame %+v, want exact at %d", p, lead+p.Content)
+		}
+	}
+	ps = align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{})
+	if p := frameAt(t, ps, 12000, 0); p.Method == align.Exact {
+		t.Errorf("frame %+v, want it not placed without a known catch-up", p)
+	}
+}
+
+// Packets 60 and 110 carry the same tone, a second apart, between markers 1
+// and 3. The recording holds it once, and only the packet that must have
+// been played there by its arrival is placed.
+func TestExactOnlyInTime(t *testing.T) {
+	const at60, at110 = 9600, 17600
+	for _, c := range []struct {
+		name  string
+		pos   int64         // where the tone is
+		late  map[int]int64 // samples packets arrive late
+		m3    int64         // samples marker 3 is recorded late
+		found int64         // the content placed there, or 0
+	}{
+		{"packet 60", at60, nil, 0, at60},
+		{"packet 110", at110, nil, 0, at110},
+		{"800 ms after its arrival", at60 + 6400, map[int]int64{110: 8000}, 0, at60},
+		{"over 800 ms after its arrival", at60 + 6401, map[int]int64{110: 8000}, 0, 0},
+		{"800 ms before its arrival", at60, map[int]int64{60: 6400, 110: 8000}, 0, at60},
+		{"over 800 ms before its arrival", at60, map[int]int64{60: 6401, 110: 8000}, 0, 0},
+		{"both in time after a hold of a second", at110, map[int]int64{60: 8000}, 0, 0},
+		{"the other 800 ms before its arrival", at60, map[int]int64{110: -1600}, 0, 0},
+		{"the other over 800 ms before its arrival", at60, map[int]int64{110: -1599}, 0, at60},
+		{"900 ms as packet 65 came late", at60 + 7200, map[int]int64{65: 800}, 0, 0},
+		{"900 ms as packet 85 came late", at60 + 7200, map[int]int64{85: 800}, 0, 0},
+		{"900 ms, packet 65 less late", at60 + 7200, map[int]int64{65: 799}, 0, at110},
+		{"900 ms, packet 86 late", at60 + 7200, map[int]int64{86: 800}, 0, at110},
+		{"900 ms, packet 55 late", at60 + 7200, map[int]int64{55: 800}, 0, at110},
+		{"marker 3 held by packet 155", at60, map[int]int64{155: 1600}, 0, 0},
+		{"marker 3 held less by packet 155", at60, map[int]int64{155: 1599}, 0, at60},
+		{"the recorder stopped for a second", at60, nil, -8000, 0},
+		{"the recorder stopped for 200 ms", at60, nil, -1600, 0},
+		{"the recorder stopped for less", at60, nil, -1599, at60},
+		{"marker 3 over 800 ms after marker 1", at60 + 2400, map[int]int64{110: 8000}, 6401, 0},
+		{"marker 3 800 ms after marker 1", at60 + 2400, map[int]int64{110: 8000}, 6400, at60},
+	} {
+		spec, st, cm, wav := call()
+		markers := align.LocateMarkers(wav, st, cm, spec, align.Method2{})
+		markers[3].Pos += c.m3
+		pos := map[int]int64{50: 8000, 60: c.pos, 110: c.pos, 150: 24000 + c.m3}
+		one, w := st, make([]int16, len(wav))
+		one.Pkts = nil
+		for i, p := range st.Pkts {
+			late, moved := c.late[i]
+			at, heard := pos[i]
+			if !moved && !heard {
+				continue
+			}
+			p.At = p.At.Add(time.Duration(late) * time.Second / 8000)
+			one.Pkts = append(one.Pkts, p)
+			if heard {
+				copy(w[lead+at:], p.Samples)
+			}
+		}
+		ps := align.PlaceTimed(w, one, cm, []align.MarkerHit{markers[1], markers[3]}, spec, align.Method2{}, catchUp)
+		for _, content := range []int64{at60, at110} {
+			p := frameAt(t, ps, content, 0)
+			if (p.Method == align.Exact) != (content == c.found) || content == c.found && p.Pos != lead+c.pos {
+				t.Errorf("%s: %+v, want content %d alone placed at %d", c.name, p, c.found, lead+c.pos)
+			}
+		}
+	}
+}
+
+// The recording holds the tone of packets 60 and 110 where either can have
+// been played. A second copy, which pjmedia drops, rules out neither.
+func TestExactSecondCopy(t *testing.T) {
+	for pkt, late := range map[int]time.Duration{50: 600 * time.Millisecond, 60: 1100 * time.Millisecond} {
+		spec, st, cm, wav := call()
+		markers := align.LocateMarkers(wav, st, cm, spec, align.Method2{})
+		one, w := only(st, wav, 50, 150)
+		copy(w[lead+11600:], st.Pkts[60].Samples)
+		again := st.Pkts[pkt]
+		again.At = again.At.Add(late)
+		one.Pkts = append(one.Pkts, st.Pkts[60], st.Pkts[110], again)
+		ps := align.PlaceTimed(w, one, cm, []align.MarkerHit{markers[1], markers[3]}, spec, align.Method2{}, catchUp)
+		for _, content := range []int64{9600, 17600} {
+			if p := frameAt(t, ps, content, 0); p.Method == align.Exact {
+				t.Errorf("packet %d twice: %+v, want it not placed", pkt, p)
+			}
+		}
+	}
+}
+
+// After the last located marker nothing bounds the time of a packet from
+// behind, so the tone of a second without a marker stays unplaced there.
+func TestExactAfterLastMarker(t *testing.T) {
+	spec, st, cm, wav := call()
+	markers := align.LocateMarkers(wav, st, cm, spec, align.Method2{})
+	one, w := only(st, wav, 50, 60)
+	one.Pkts = append(one.Pkts, st.Pkts[110])
+	ps := align.PlaceTimed(w, one, cm, markers[1:2], spec, align.Method2{}, catchUp)
+	if p := frameAt(t, ps, 9600, 0); p.Method == align.Exact {
+		t.Errorf("frame 0 = %+v, want it not placed", p)
 	}
 }
