@@ -35,13 +35,15 @@ var kubeletError = regexp.MustCompile(`unable to retrieve container logs for |co
 	`failed to (?:try resolving symlinks in path|resolve log path|open log file|tail -?\d+ lines of log file|` +
 	`seek \d+ in log file|read log file|get parse function: unsupported log format:) "`)
 
+var errKubelet = errors.New("kubelet did not read all of the log")
+
 // LogCut returns an error unless log, what kubectl logs printed, can be
 // all of a container's log: it is empty, has an error of kubelet, or its
 // last line is not whole.
 func LogCut(log []byte) error {
 	for text := range strings.Lines(string(log)) {
 		if kubeletError.MatchString(text) {
-			return fmt.Errorf("kubelet did not read all of the log: %q", text)
+			return fmt.Errorf("%w: %q", errKubelet, text)
 		}
 		if !strings.HasSuffix(text, "\n") {
 			return fmt.Errorf("the log ends in %q without a newline", text)
