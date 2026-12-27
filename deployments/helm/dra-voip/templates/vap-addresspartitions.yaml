@@ -1,0 +1,37 @@
+# Only an administrator creates and updates an AddressPartition, with its
+# finalizer kept and ranges only appended; no one deletes one.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: addresspartitions.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [dra.voip]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [addresspartitions]
+  validations:
+    - expression: request.operation != 'DELETE'
+      message: no one deletes an AddressPartition
+    - expression: >-
+        request.operation == 'DELETE' || {{ include "dra-voip.isAdmin" . }}
+      message: only an administrator creates or updates an AddressPartition
+    - expression: >-
+        request.operation == 'DELETE' ||
+        (has(object.metadata.finalizers) && 'dra.voip/address-partition' in object.metadata.finalizers)
+      message: an AddressPartition keeps its finalizer dra.voip/address-partition
+    - expression: >-
+        request.operation != 'UPDATE' || (size(object.spec.ranges) >= size(oldObject.spec.ranges) &&
+        oldObject.spec.ranges.all(i, o, object.spec.ranges[i].first == o.first && object.spec.ranges[i].last == o.last &&
+        object.spec.ranges[i].record == o.record && (!o.retired || object.spec.ranges[i].retired)))
+      message: ranges can only be appended, and a range can only become retired
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: addresspartitions.dra.voip
+spec:
+  policyName: addresspartitions.dra.voip
+  validationActions: [Deny]
