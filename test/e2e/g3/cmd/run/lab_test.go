@@ -2506,9 +2506,12 @@ func TestX03LabFilesWhole(t *testing.T) {
 }
 
 // The SIP cases run sipcaselab.sh on the G2 path without relays, as the
-// driver starts relay-1 alone. Two of M14's variants need its faults build.
+// driver starts relay-1 alone. Two of M14's variants need its faults build,
+// and M09 codec changes on.
 func TestLabDryRunSIP(t *testing.T) {
 	for _, tc := range []struct{ id, variant, install string }{
+		{"M09", "m09-change", "blocks=2 codec-change"},
+		{"M09", "m09-refused", "blocks=2 codec-change"},
 		{"M13", "m13-refuse", "blocks=2"},
 		{"M14", "m14-retransmit", "blocks=2 relay-faults"},
 		{"M14", "m14-cancel-in-offer", "blocks=2 relay-faults"},

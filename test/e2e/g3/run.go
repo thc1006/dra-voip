@@ -299,7 +299,7 @@ const guardsKind = "g3-kamailio-guards"
 func judgeOf(id string, r g1.VariantRun) func(dir string) ([]g1.Observation, error) {
 	judge := Judges[id]
 	switch id {
-	case "M13", "M14", "M19", "NG13", "NG14": // sipcaselab.sh runs them
+	case "M09", "M13", "M14", "M19", "NG13", "NG14": // sipcaselab.sh runs them
 		judge = withNetem(id, r.Purpose == "formal", judge)
 	}
 	if !slices.ContainsFunc(r.Observations, func(o g1.Observation) bool { return o.Kind == guardsKind && o.Result == "fail" }) {

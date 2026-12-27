@@ -56,7 +56,8 @@ import (
 // case T01 and the quiet window's checks Q01 to Q04 on the lab, the G2
 // cases of L5's drivers, which run on kind and on the lab, and on the lab
 // NG02, M12, the gate fault cases M10, M11, M16, NG05 and NG11, M07's
-// restart of Kamailio and the SIP cases M13, M14, M19, NG13 and NG14.
+// restart of Kamailio and the SIP cases M09, M13, M14, M19, NG13 and
+// NG14.
 var cases = []g3.Case{
 	{ID: "B01", LabDriver: "test/e2e/g3/b02lab.sh", G2: true, Relays: true, Blocks: 2, MediaPorts: 256, Variants: []g3.Variant{
 		{Name: "dra", Env: []string{"B01_ARM=dra"}},
@@ -155,6 +156,10 @@ var cases = []g3.Case{
 		{Name: "ringing-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=ringing"}},
 		{Name: "bye-sigterm", Env: []string{"M07_VARIANT=sigterm", "M07_CALL=bye"}},
 		{Name: "bye-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=bye"}},
+	}},
+	{ID: "M09", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2, Variants: []g3.Variant{
+		{Name: "change", Env: []string{"SIPCASE_VARIANT=m09-change"}, Install: []string{"codec-change"}},
+		{Name: "refused", Env: []string{"SIPCASE_VARIANT=m09-refused"}, Install: []string{"codec-change"}},
 	}},
 	// M10's driver starts the relays itself.
 	{ID: "M10", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, RelayFaults: true, Blocks: 2, Variants: []g3.Variant{

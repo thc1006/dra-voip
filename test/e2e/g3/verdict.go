@@ -47,6 +47,7 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"K06":     g2.K06,
 	"M03":     g2.M03,
 	"M07":     M07,
+	"M09":     M09P2,
 	"M10":     gatefault.M10,
 	"M11":     withCalls(gatefault.M11),
 	"M12":     x04.JudgeM12,
@@ -98,6 +99,12 @@ func NG11(dir string) ([]g1.Observation, error) {
 
 // oracleG0b is the approved oracle, whose g0b batch is the lab's.
 const oracleG0b = "d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae"
+
+// M09P2 judges a run of sipcaselab.sh's m09-change or m09-refused.
+func M09P2(dir string) ([]g1.Observation, error) {
+	obs, _, err := sip.ReadM09P2(dir, oracleG0b, "g0b", filepath.Base(dir))
+	return obs, err
+}
 
 // M13 judges a run of sipcaselab.sh's m13-refuse.
 func M13(dir string) ([]g1.Observation, error) {
