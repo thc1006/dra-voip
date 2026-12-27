@@ -109,8 +109,24 @@ func TestOwnWindowsBroken(t *testing.T) {
 	r, c := ng13Run(t)
 	r.Unread = map[string]string{"ua-a/out/sip.log": "line 3: broken", "ua-b/out/sip.log": "line 3: broken"}
 	got := r.ownWindows(c, ng13Length)
-	if got.a != (window{}) || got.b != (window{}) {
-		t.Errorf("broken logs: windows %v and %v, want none", got.a, got.b)
+	if a, b := talk(r.A.Out, r.A.In), talk(r.B.Out, r.B.In); got.a != a || got.b != b {
+		t.Errorf("broken logs: windows %v and %v, want %v and %v of the media", got.a, got.b, a, b)
+	}
+}
+
+func TestUntilEnd(t *testing.T) {
+	out := []Packet{{SSRC: 7, Seq: 65534, TS: 1<<32 - 320}, {SSRC: 7, Seq: 65535, TS: 1<<32 - 160}}
+	in := slices.Concat(out, []Packet{
+		{SSRC: 8, Seq: 0, TS: 0},
+		{SSRC: 7, Seq: 0, TS: 160}, // not in step
+		{SSRC: 7, Seq: 0, TS: 0},
+		{SSRC: 7, Seq: 1, TS: 160},
+	})
+	if got := untilEnd(out, slices.Clone(in)); !slices.Equal(got, in[:4]) {
+		t.Errorf("got %v, want %v without what is after the log's last packet", got, in[:4])
+	}
+	if got := untilEnd(nil, slices.Clone(in)); !slices.Equal(got, in) {
+		t.Errorf("an empty log: got %v, want %v", got, in)
 	}
 }
 
@@ -119,12 +135,16 @@ func TestOwnWindowsBroken(t *testing.T) {
 func TestUnclocked(t *testing.T) {
 	r, c := ng13Run(t)
 	t0 := r.A.SIP[3].At
-	// The capture's SIP is m01's, of a week before.
+	// The capture's SIP is m01's, of a week before. So is some media.
 	r.Bridge = slices.Clone(r.Bridge)
 	i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool {
 		return u.Dst == uaASIP && strings.HasPrefix(string(u.Payload), "SIP/2.0 200 OK")
 	})
 	late := t0.Sub(r.Bridge[i].At)
+	drop(&r, func(u capture.UDP) bool {
+		_, _, err := rtp.Parse(u.Payload)
+		return err == nil && u.At.Before(t0.Add(-time.Hour))
+	})
 	for i, u := range r.Bridge {
 		if _, err := sipmsg.Parse(u.Payload); err == nil && u.At.Before(t0.Add(-time.Hour)) {
 			r.Bridge[i].At = u.At.Add(late)
@@ -141,6 +161,28 @@ func TestUnclocked(t *testing.T) {
 		for i := range r.B.In {
 			r.B.In[i].SSRC++
 		}
+	}
+	ahead := func(r *Run) {
+		r.B.In = slices.Clone(r.B.In)
+		for i, p := range r.B.In {
+			if since(p.At) {
+				r.B.In[i].TS += 1 << 24
+			}
+		}
+	}
+	no200 := func(r *Run) {
+		r.A.SIP, r.B.SIP = nil, nil
+		r.Unread["ua-a/out/sip.log"], r.Unread["ua-b/out/sip.log"] = "missing or empty", "missing or empty"
+		drop(r, func(u capture.UDP) bool { return strings.HasPrefix(string(u.Payload), "SIP/2.0 200 ") })
+	}
+	lateMedia := func(r *Run) {
+		r.Bridge = nil
+		r.Unread["capture/bridge.pcap"] = "missing or empty"
+		at := t0.Add(5 * time.Second)
+		r.B.SIP = slices.Clone(r.B.SIP)
+		r.B.SIP[slices.IndexFunc(r.B.SIP, func(l SIPLine) bool { return l.Method == "ACK" })].At = at
+		r.B.In = slices.DeleteFunc(slices.Clone(r.B.In), func(p Packet) bool { return p.At.Before(at) })
+		r.A.Out = slices.DeleteFunc(slices.Clone(r.A.Out), func(p Packet) bool { return p.At.After(t0.Add(3 * time.Second)) })
 	}
 	for n, tc := range []struct {
 		name string
@@ -192,6 +234,17 @@ func TestUnclocked(t *testing.T) {
 				}
 			}
 		}, "void holds fail holds", "was never sent"},
+		{"later timestamps in ua-b's log from 10 s on", ahead, "void holds fail holds", "was never sent"},
+		{"later timestamps from 10 s on, also in the capture", func(r *Run) {
+			ahead(r)
+			r.Bridge = slices.Clone(r.Bridge)
+			for i, u := range r.Bridge {
+				if _, _, err := rtp.Parse(u.Payload); err == nil && u.Dst == c.Legs.Callee.RTP && since(u.At) {
+					r.Bridge[i].Payload = slices.Clone(u.Payload)
+					r.Bridge[i].Payload[4]++ // of the timestamp
+				}
+			}
+		}, "void holds fail holds", "was never sent"},
 		{"no sip.log of ua-a, its log of what it got ends early, and a changed payload at ua-b", func(r *Run) {
 			r.A.SIP, r.Unread["ua-a/out/sip.log"] = nil, "missing or empty"
 			r.A.In = slices.DeleteFunc(slices.Clone(r.A.In), func(p Packet) bool { return p.At.After(t0.Add(500 * time.Millisecond)) })
@@ -215,10 +268,61 @@ func TestUnclocked(t *testing.T) {
 			r.Unread["ua-a/out/sip.log"], r.Unread["capture/bridge.pcap"] = "missing or empty", "missing or empty"
 			silent(&r.B)
 			r.B.SIP = slices.DeleteFunc(slices.Clone(r.B.SIP), func(l SIPLine) bool { return l.Method == "ACK" })
-		}, "void void void void", ""},
+		}, "void void fail void", ""},
+		{"an ACK that ua-b got after 20 s, and its log lacks the 10 s before", func(r *Run) {
+			r.B.SIP = slices.Clone(r.B.SIP)
+			i := slices.IndexFunc(r.B.SIP, func(l SIPLine) bool { return l.Method == "ACK" })
+			r.B.SIP[i].At = t0.Add(20 * time.Second)
+			r.B.In = slices.DeleteFunc(slices.Clone(r.B.In), func(p Packet) bool { return during(p.At) })
+		}, "void holds fail holds", "ua-a/relay-1/ua-b: no packet for 10.0"},
+		{"no 200 in any log or the capture", no200, "void holds void holds", ""},
+		{"no 200, and a silent second in ua-b's recording", func(r *Run) {
+			no200(r)
+			silent(&r.B)
+		}, "void holds fail holds", ""},
+		{"no 200, and ua-a's log lacks 10 s", func(r *Run) {
+			no200(r)
+			r.A.In = slices.DeleteFunc(slices.Clone(r.A.In), func(p Packet) bool { return during(p.At) })
+		}, "void holds fail holds", "ua-b/relay-1/ua-a: no packet for 10.0"},
+		{"no ACK in the capture, and the relay sends ua-b nothing for 10 s", func(r *Run) {
+			drop(r, func(u capture.UDP) bool {
+				return strings.HasPrefix(string(u.Payload), "ACK ") || u.Dst == c.Legs.Callee.RTP && during(u.At)
+			})
+			r.B.In = slices.DeleteFunc(slices.Clone(r.B.In), func(p Packet) bool { return during(p.At) })
+		}, "void holds fail holds", "ua-a/relay-1/ua-b: in the bridge capture, no packet for 10.0"},
+		{"no 200, and ua-a's log of what it sent ends after 10 s", func(r *Run) {
+			no200(r)
+			r.A.Out = slices.DeleteFunc(slices.Clone(r.A.Out), func(p Packet) bool { return since(p.At) })
+		}, "void holds void holds", ""},
+		{"no 200, and other packets reach ua-b from 10 s on", func(r *Run) {
+			no200(r)
+			r.B.In = slices.Clone(r.B.In)
+			for i, p := range r.B.In {
+				if since(p.At) {
+					r.B.In[i].SSRC++
+				}
+			}
+		}, "void holds fail holds", "was never sent"},
+		{"a sip.log of ua-b without its 200, and a silent second in its recording", func(r *Run) {
+			r.B.SIP = slices.Delete(slices.Clone(r.B.SIP), 2, 3)
+			silent(&r.B)
+		}, "void holds fail holds", ""},
+		{"ua-b's log lacks the first 5 s", func(r *Run) {
+			r.B.In = slices.DeleteFunc(slices.Clone(r.B.In), func(p Packet) bool { return p.At.Before(t0.Add(5 * time.Second)) })
+		}, "void holds fail holds", "ua-a/relay-1/ua-b: no packet for "},
 		{"ua-a got ua-b's 200 after 5 s", func(r *Run) {
 			r.B.SIP = slices.Clone(r.B.SIP)
 			r.B.SIP[2].At = r.B.SIP[2].At.Add(-5 * time.Second)
+		}, "void holds void holds", ""},
+		{"no capture, and ua-b got the ACK and media only after ua-a's log of what it sent ends", lateMedia, "void void void void", ""},
+		{"that, and no sip.log of ua-a", func(r *Run) {
+			lateMedia(r)
+			r.A.SIP, r.Unread["ua-a/out/sip.log"] = nil, "missing or empty"
+		}, "void void void void", ""},
+		{"ua-a got ua-b's 200 after 5 s, and ua-b's log of what it sent ends after 25 s", func(r *Run) {
+			r.B.SIP = slices.Clone(r.B.SIP)
+			r.B.SIP[2].At = r.B.SIP[2].At.Add(-5 * time.Second)
+			r.B.Out = slices.DeleteFunc(slices.Clone(r.B.Out), func(p Packet) bool { return p.At.After(t0.Add(25 * time.Second)) })
 		}, "void holds void holds", ""},
 		{"a broken sip.log of ua-b with a copy of its 200 that it sent 3 s later", func(r *Run) {
 			r.Unread["ua-b/out/sip.log"] = "line 3: broken"

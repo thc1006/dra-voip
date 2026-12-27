@@ -46,30 +46,42 @@ func (w window) has(at time.Time) bool {
 type windows struct{ a, b, bridge window }
 
 // ownWindow returns the window of a call of length by the clock of lines,
-// its messages as ua-a's sip.log would have them. ua-a got the 200 after
-// the first copy of it here and before its ACK.
-func ownWindow(lines []SIPLine, length time.Duration) window {
+// its messages as ua-a's sip.log would have them, and of both. ua-a got the
+// 200 after the first copy of it here and before its ACK. The window starts
+// no later than both does, and is both without a 200.
+func ownWindow(lines []SIPLine, length time.Duration, both window) window {
 	t0, _, ok := established(lines)
-	i := slices.IndexFunc(lines, func(l SIPLine) bool { return l.Sent && l.Method == "ACK" })
-	if !ok || i < 0 {
-		return window{}
+	if !ok {
+		return both
 	}
-	w := window{lines[i].At.Add(time.Second), t0.Add(length - time.Second)}
-	if !w.from.Before(w.to) {
+	w := window{both.from, t0.Add(length - time.Second)}
+	if i := slices.IndexFunc(lines, func(l SIPLine) bool { return l.Sent && l.Method == "ACK" }); i >= 0 {
+		if at := lines[i].At.Add(time.Second); w.from.IsZero() || at.Before(w.from) {
+			w.from = at
+		}
+	}
+	if w.from.IsZero() || !w.from.Before(w.to) {
 		return window{}
 	}
 	return w
 }
 
 // ownWindows returns the windows of c, a call of length, each by the
-// messages of its own place. A broken sip.log may lack the first 200.
+// messages and the media of its own place. What a UA got shows when the
+// other had sent. A broken sip.log may lack the first 200.
 func (r Run) ownWindows(c call, length time.Duration) windows {
-	w := windows{bridge: ownWindow(r.onBridge(c.ID), length)}
+	bridge := Way{Bridge: r.Bridge}
+	w := windows{
+		a:      talk(r.A.Out, r.A.In),
+		b:      talk(r.B.Out, r.B.In),
+		bridge: talk(bridge.packets(c.Legs.RelayForCaller.RTP), bridge.packets(c.Legs.RelayForCallee.RTP)),
+	}
+	w.bridge = ownWindow(r.onBridge(c.ID), length, w.bridge)
 	if r.Unread["ua-a/out/sip.log"] == "" {
-		w.a = ownWindow(r.A.SIP, length)
+		w.a = ownWindow(r.A.SIP, length, w.a)
 	}
 	if r.Unread["ua-b/out/sip.log"] == "" {
-		w.b = ownWindow(peerOf(r.B.SIP), length)
+		w.b = ownWindow(peerOf(r.B.SIP), length, w.b)
 	}
 	return w
 }
@@ -97,6 +109,19 @@ func (r Run) lastSeen(ps []Packet, dst netip.AddrPort) time.Time {
 		return time.Time{}
 	}
 	return sent(Way{Bridge: r.Bridge}.packets(dst))[ps[len(ps)-1].id()].At
+}
+
+// untilEnd returns in without the packets that go on from the last of out,
+// the sender's log, which may be cut there.
+func untilEnd(out, in []Packet) []Packet {
+	if len(out) == 0 {
+		return in
+	}
+	last := out[len(out)-1]
+	return slices.DeleteFunc(in, func(p Packet) bool {
+		n := p.Seq - last.Seq // wraps
+		return p.SSRC == last.SSRC && n != 0 && p.TS-last.TS == 160*uint32(n)
+	})
 }
 
 // sentIn returns when the sender sent the first and the last packet of in,
