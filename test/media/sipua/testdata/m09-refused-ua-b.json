@@ -1,0 +1,5 @@
+[
+  {"id": "refuse-488", "file": "/triggers/m09-refused-refuse", "timeout": "2m", "action": "refuse", "code": 488},
+  {"id": "refuse-491", "action": "refuse", "code": 491},
+  {"id": "canceled", "action": "refuse", "code": 487}
+]

@@ -1,0 +1,8 @@
+[
+  {"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22"},
+  {"id": "pcma", "file": "/triggers/m09-refused-reinvite-1", "timeout": "2m", "action": "reinvite", "dir": "sendrecv", "payload": 8},
+  {"id": "pcmu-488", "file": "/triggers/m09-refused-reinvite-2", "timeout": "2m", "action": "reinvite", "dir": "sendrecv", "code": 488},
+  {"id": "pcmu-491", "file": "/triggers/m09-refused-reinvite-3", "timeout": "2m", "action": "reinvite", "dir": "sendrecv", "code": 491},
+  {"id": "pcmu-cancel", "file": "/triggers/m09-refused-reinvite-4", "timeout": "2m", "action": "reinvite", "dir": "sendrecv", "cancel": "pending", "code": 487},
+  {"id": "end", "file": "/triggers/m09-refused-bye", "timeout": "2m", "action": "bye"}
+]
