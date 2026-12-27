@@ -45,6 +45,9 @@ const (
 	RTCP                   Kind = "rtcp"
 	// Fork is X01's branch that only rang.
 	Fork Kind = "fork"
+	// Path is whether the relay sent a direction's RTP on to the NAT that
+	// is to drop it.
+	Path Kind = "path"
 )
 
 // Kinds returns every kind.
@@ -53,7 +56,7 @@ func Kinds() []Kind {
 		Pass, NegativeArrival, NegativeDelivery, NegativeAudio,
 		InjectionPreconditions, RecordingLength, LogAnchor, WAVAnchors,
 		Timing, SDP, Packets, NoTranscoding, OwnFrequency, Crosstalk,
-		SenderEvidence, CaptureCompleteness, Clock, RTCP, Fork,
+		SenderEvidence, CaptureCompleteness, Clock, RTCP, Fork, Path,
 	}
 }
 

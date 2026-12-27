@@ -84,12 +84,13 @@ func Analyze(in Input) (Result, error) {
 			}
 		}
 	}
-	// The run's first call is the one its injections cut, or whose relay
-	// advertised a wrong address.
-	wrong := in.Item.Variant == "wrong-advertised-ip" || in.Item.Variant == "wrong-ip-no-auto-rec"
+	// The run's first call is the one its injections cut, or that has a
+	// direction without RTP all through.
+	var never []judge.Direction
 	var evs []judge.Judgment
 	if len(cs) > 0 {
 		c := cs[0]
+		never = neverCarried(in, c)
 		voidUnseen(r.CaptureHealth, a.Judgments, in.Topology, sight, c.CallID, spans, legs)
 		if l, ok := legs[c.CallID]; ok {
 			call := judge.Interval{From: connects[c.CallID], To: byes[c.CallID]}
@@ -98,8 +99,10 @@ func Analyze(in Input) (Result, error) {
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 			evs = in.eventsByPick(r.Injections, c.From, events(r.Injections, c, l.Legs, relay.Name, sight, bc, rules, call))
 			evs = append(evs, in.byPick(c.From, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, sight, bc, call.To))...)
-			if wrong {
-				evs = append(evs, wrongIP(in.Dir, c, l.Legs, r.CaptureHealth, sight, bc, spans[c.CallID], open[c.CallID])...)
+			evs = append(evs, wholeNegative(in.Dir, c, never, l.Legs, r.CaptureHealth, sight, bc, spans[c.CallID], open[c.CallID])...)
+			// What only the NAT is to stop must have reached it.
+			if len(never) == 1 {
+				evs = append(evs, forwarded(never[0], c, l.Legs, r.CaptureHealth, sight, spans[c.CallID]))
 			}
 		}
 	}
@@ -135,9 +138,11 @@ func Analyze(in Input) (Result, error) {
 			to, _ := in.Topology.UA(d.To)
 			var err error
 			h.play, h.own, err = playFiles(in.Topology, in.Item, d.From, d.To, c, r.Seed.Value, g0a.OracleTone(in.Oracle))
-			// A run with an injection has no PASS over the whole call.
-			if err == nil && len(r.Injections) == 0 && (in.Item.Declared == "pass" || in.Item.Declared == "fail") {
-				am, ajs, x := audio(d, h, in.Oracle, bd, spans[d.CallID], open[d.CallID], to.Tone, from.Tone, in.Item.Declared == "pass")
+			// A run with an injection has no PASS over the whole call, and
+			// a negative one only in a direction beside one without RTP.
+			beside := len(never) > 0 && !slices.Contains(never, d)
+			if err == nil && len(r.Injections) == 0 && (in.Item.Declared == "pass" || in.Item.Declared == "fail" || beside) {
+				am, ajs, x := audio(d, h, in.Oracle, bd, spans[d.CallID], open[d.CallID], to.Tone, from.Tone, in.Item.Declared != "fail")
 				m.Frames, m.Coverage, m.Mix = am.Frames, am.Coverage, am.Mix
 				mix = cmp.Or(mix, x)
 				js = append(js, ajs...)
@@ -170,7 +175,7 @@ func Analyze(in Input) (Result, error) {
 				}
 				js = append(js, in.byPick(c.Caller, negativeAudio(d, h, in.Oracle, bd, span, inj.Kind, dDir, byes[d.CallID], from.Tone))...)
 			}
-			if wrong && d.CallID == cs[0].CallID {
+			if slices.Contains(never, d) {
 				js = append(js, negativeWhole(d, h, in.Oracle, bd, spans[d.CallID], from.Tone)...)
 			}
 			if in.Item.Declared == "condition" {

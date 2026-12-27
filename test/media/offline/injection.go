@@ -18,6 +18,7 @@ package offline
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -124,12 +125,7 @@ func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direc
 					Reasons: []string{judge.ObservationInput.Reason("no BYE to end the negative window")}})
 				continue
 			}
-			var sent []rtp.Packet
-			for _, g := range s.legs[from] {
-				if g.Key.Src == src && g.Key.Dst == up {
-					sent = append(sent, g.Packets...)
-				}
-			}
+			sent := packets(s.legs[from], src, up)
 			span := judge.Upto(inj.To, bye.Add(-500*time.Millisecond))
 			w := judge.NegativeWindow{From: span.From, To: span.To}
 			out = append(out, judge.SenderCells(d, w, sent, from))
@@ -138,16 +134,29 @@ func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direc
 	return out
 }
 
-// wrongIP judges both directions of call c, with legs l, whose relay put
-// an address in the SDP that neither UA can reach, as negative over the
-// whole call, from the connect to the BYE: no RTP of c reaches
-// either UA at its capture point in s, and each sender's evidence, its
+// neverCarried returns the directions of call c that a run of in is to
+// carry no RTP in: both when the relay put an address in the SDP that
+// neither UA can reach, the one to a caller whose NAT drops what returns.
+func neverCarried(in Input, c judge.Direction) []judge.Direction {
+	back := judge.Direction{CallID: c.CallID, From: c.To, To: c.From}
+	switch {
+	case in.Item.Variant == "wrong-advertised-ip" || in.Item.Variant == "wrong-ip-no-auto-rec":
+		return []judge.Direction{c, back}
+	case in.NAT != nil && in.NAT.DropReturn.IsValid():
+		return []judge.Direction{back}
+	}
+	return nil
+}
+
+// wholeNegative judges directions ds of call c, with legs l, as negative
+// over the whole call, from the connect to the BYE: no RTP reaches the
+// receiver at its capture point in s, and the sender's evidence, its
 // packets or the Error sending RTP lines in its out directory under dir,
 // covers the call. hs is the run's capture health. If open says why the
 // start of the call is not known, only RTP seen at a UA is judged.
-func wrongIP(dir string, c judge.Direction, l judge.Legs, hs []runjson.CaptureHealth, s sights, b oracle.Batch, call judge.Interval, open []string) []judge.Judgment {
+func wholeNegative(dir string, c judge.Direction, ds []judge.Direction, l judge.Legs, hs []runjson.CaptureHealth, s sights, b oracle.Batch, call judge.Interval, open []string) []judge.Judgment {
 	var out []judge.Judgment
-	for _, d := range []judge.Direction{c, {CallID: c.CallID, From: c.To, To: c.From}} {
+	for _, d := range ds {
 		_, ua := legTo(l, c, d.To)
 		up, src := legTo(l, c, d.From)
 		at, from := s.point(d.To), s.point(d.From)
@@ -158,12 +167,7 @@ func wrongIP(dir string, c judge.Direction, l judge.Legs, hs []runjson.CaptureHe
 			out = append(out, judge.Judgment{Direction: d, Kind: judge.SenderEvidence, Result: judge.Void, Reasons: slices.Clone(open)})
 			continue
 		}
-		var sent []rtp.Packet
-		for _, g := range s.legs[from] {
-			if g.Key.Src == src && g.Key.Dst == up {
-				sent = append(sent, g.Packets...)
-			}
-		}
+		sent := packets(s.legs[from], src, up)
 		lines, err := readLog(filepath.Join(dir, d.From, "out"), "stdout.log", call.To)
 		var errs []time.Time
 		if err == nil {
@@ -175,6 +179,55 @@ func wrongIP(dir string, c judge.Direction, l judge.Legs, hs []runjson.CaptureHe
 			continue
 		}
 		out = append(out, judge.NoRTPSender(d, call, sent, from, errs, d.From+"-stdout", ms(b.SendErrorTolMs)))
+	}
+	return out
+}
+
+// forwardGap is how long the relay may take to send on what it got.
+const forwardGap = 100 * time.Millisecond
+
+// forwarded judges that the relay of call c, with legs l, sent RTP on to
+// the NAT of direction d's receiver as long as d's sender sent: each of the
+// sender's packets, from the receiver's first one at the NAT, which tells
+// the relay where to send, to forwardGap before the end of call, has one
+// after it within forwardGap. hs is the run's capture health.
+func forwarded(d, c judge.Direction, l judge.Legs, hs []runjson.CaptureHealth, s sights, call judge.Interval) judge.Judgment {
+	relay, ua := legTo(l, c, d.To)
+	up, src := legTo(l, c, d.From)
+	at, from := s.point(NATHost), s.point(d.From)
+	j := judge.Judgment{Direction: d, Kind: judge.Path, Result: judge.Void, Evidence: slices.Compact([]string{at, from}), EvidenceFrom: call.From, EvidenceTo: call.To}
+	if j.Reasons = lost(hs, at, call, false); j.Reasons != nil {
+		return j
+	}
+	known := packets(s.legs[at], ua, relay)
+	if len(known) == 0 {
+		j.Reasons = []string{judge.ObservationInput.Reason(at + " has no RTP from " + d.To)}
+		return j
+	}
+	learnt := slices.MinFunc(known, func(a, b rtp.Packet) int { return a.At.Compare(b.At) }).At
+	on := packets(s.legs[at], relay, ua)
+	j.Reasons = []string{judge.ObservationInput.Reason(from + " has no RTP from " + d.From + " to send on")}
+	for _, p := range packets(s.legs[from], src, up) {
+		end := p.At.Add(forwardGap)
+		if p.At.Before(call.From) || p.At.Before(learnt) || end.After(call.To) {
+			continue
+		}
+		if !slices.ContainsFunc(on, func(q rtp.Packet) bool { return !q.At.Before(p.At) && !q.At.After(end) }) {
+			j.Result, j.Reasons = judge.Fail, []string{judge.Content(judge.Path).Reason(fmt.Sprintf("the relay sent %s no RTP in the %v from %s, with %s sending", d.To, forwardGap, p.At.Format("15:04:05.000"), d.From))}
+			return j
+		}
+		j.Result, j.Reasons = judge.Holds, nil
+	}
+	return j
+}
+
+// packets returns the packets of legs from src to dst.
+func packets(legs []rtp.Leg, src, dst netip.AddrPort) []rtp.Packet {
+	var out []rtp.Packet
+	for _, g := range legs {
+		if g.Key.Src == src && g.Key.Dst == dst {
+			out = append(out, g.Packets...)
+		}
 	}
 	return out
 }
