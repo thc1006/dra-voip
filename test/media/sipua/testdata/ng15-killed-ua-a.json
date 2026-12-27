@@ -1,0 +1,5 @@
+[
+  {"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22"},
+  {"id": "reinvite-488", "file": "/triggers/ng15-reinvite-1", "timeout": "2m", "action": "reinvite", "dir": "sendonly", "code": 488},
+  {"id": "end", "file": "/triggers/ng15-bye", "timeout": "2m", "action": "bye"}
+]

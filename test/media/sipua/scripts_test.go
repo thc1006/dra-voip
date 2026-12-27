@@ -66,8 +66,8 @@ func outside488(m Msg) string {
 }
 
 // TestScripts runs the scripts in testdata that the cases M06, M08,
-// M09-MVP, M13 and NG13 give the UAs, across the fake proxy, with every
-// trigger file there from the start.
+// M09-MVP, M13 and NG13 to NG15 give the UAs, across the fake proxy, with
+// every trigger file there from the start.
 func TestScripts(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -90,6 +90,13 @@ func TestScripts(t *testing.T) {
 			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 491 Request Pending", "SIP/2.0 200 OK"},
 			calleeResults: []string{"SIP/2.0 488 Not Acceptable Here", "SIP/2.0 491 Request Pending"},
 			offers:        []string{"a=sendonly", "a=sendonly"},
+			late:          2 * time.Second,
+		},
+		{
+			name: "ng15 killed", caller: "ng15-killed-ua-a.json", callee: "ng15-killed-ua-b.json", refuse: func(Msg) string { return "" },
+			callerResults: []string{"SIP/2.0 200 OK", "SIP/2.0 488 Not Acceptable Here", "SIP/2.0 200 OK"},
+			calleeResults: []string{"SIP/2.0 488 Not Acceptable Here"},
+			offers:        []string{"a=sendonly"},
 			late:          2 * time.Second,
 		},
 		{
