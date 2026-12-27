@@ -268,6 +268,22 @@ func TestF06(t *testing.T) {
 			runsOn(&e)
 			return execFiles(t, e)
 		}(), []string{"f06-steps holds", "f06-exec-refused holds", "f06-no-child-restart void"}},
+		{"exec, container runs on after a failed pass", "exec", func() map[string]any {
+			e := execRun()
+			runsOn(&e)
+			files := execFiles(t, e)
+			files["samples-relay-1.tsv"] = samplesFile(e.Samples, time.Unix(100, 0)) +
+				"# at 150000000000 rc 1\n399000000000 30 90 voip-relay\n# at 399000000000 rc 0\n# at 400000000000 rc 1\n"
+			return files
+		}(), []string{"f06-steps holds", "f06-exec-refused holds", "f06-no-child-restart fail"}},
+		{"exec, container gone after a failed pass, not yet in the API", "exec", func() map[string]any {
+			e := execRun()
+			runsOn(&e)
+			files := execFiles(t, e)
+			files["samples-relay-1.tsv"] = samplesFile(e.Samples, time.Unix(100, 0)) +
+				"391000000000 30 90 voip-relay\n# at 391000000000 rc 0\n# at 392000000000 rc 1\n# at 399000000000 rc 0\n"
+			return files
+		}(), []string{"f06-steps holds", "f06-exec-refused holds", "f06-no-child-restart void"}},
 		{"exec could not start", "exec", func() map[string]any {
 			e := execRun()
 			e.ExecRC, e.ExecOutput = 125, "Error: no container"

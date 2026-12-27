@@ -39,7 +39,7 @@ import (
 // before the kill, and KilledAt on its clock. Before and After are
 // relay-1 before the faults and at the end, Claim its claim, Samples
 // every process of the container's PID namespace but an rtpengine
-// --version until SampledUntil, the last of them listed at ListedAt,
+// --version until SampledUntil, ListedAt what lastListed gives for them,
 // Record dra-voip-node's record from Mark, its last event before the
 // faults, and Quarantines the BlockQuarantines at the end. Cut says why
 // Record is not whole, and NoSamples why Samples is not.
@@ -140,14 +140,14 @@ const exitWait = 290 * time.Second
 // the kill while the container ran, the container ended non-zero,
 // and from Mark on the block went to Quarantined, with a BlockQuarantine
 // for UnplannedEnd, and stayed there. A container whose end the API does
-// not show ran on only if the last sample, exitWait after the kill or
-// later, lists it. A record with a gap or that ends before the
-// BlockQuarantine, samples that end before the container did, or a kill
-// that hit no live RTPengine void it. When the kill named another process,
-// or the exec ran in another container than relay-1's before the faults,
-// neither the container nor the block had to end. When it found RTPengine
-// gone and plannedEnd voids that, neither the exit code nor a block that
-// did not go to Quarantined fails it.
+// not show ran on only if a sample exitWait after the kill or later lists
+// it and no good pass after that lists nothing. A record with a gap or
+// that ends before the BlockQuarantine, samples that end before the
+// container did, or a kill that hit no live RTPengine void it. When the
+// kill named another process, or the exec ran in another container than
+// relay-1's before the faults, neither the container nor the block had to
+// end. When it found RTPengine gone and plannedEnd voids that, neither the
+// exit code nor a block that did not go to Quarantined fails it.
 func NoChildRestart(e Exec) g1.Observation {
 	var voids []string
 	_, block := claimDevice(e.Claim)
@@ -174,7 +174,7 @@ func NoChildRestart(e Exec) g1.Observation {
 		f, v = plannedEnd(after, block, whole, e.Before, e.After)
 	}
 	if t := relayStatus(e.After).State.Terminated; t == nil {
-		if e.ListedAt.Before(e.SampledUntil) || e.SampledUntil.Before(e.KilledAt.Add(exitWait)) {
+		if e.ListedAt.Before(e.KilledAt.Add(exitWait)) {
 			voids = append(voids, fmt.Sprintf("the API does not show the end of relay-1's relay container, and the samples, which end at %s, do not show it running %s after the kill", e.SampledUntil, exitWait))
 		} else {
 			fails = append(fails, fmt.Sprintf("relay-1's relay container still ran at %s", e.ListedAt))
@@ -209,11 +209,16 @@ func NoChildRestart(e Exec) g1.Observation {
 }
 
 // lastListed returns the time of the last process in file, as samples
-// wrote it.
+// wrote it, or the Unix epoch if a good pass after it lists none.
 func lastListed(file string) (time.Time, error) {
 	b, err := os.ReadFile(file)
 	var at int64
 	for l := range strings.Lines(string(b)) {
+		var pass int64
+		var rc int
+		if _, err := fmt.Sscanf(l, "# at %d rc %d", &pass, &rc); err == nil && rc == 0 && pass > at {
+			at = 0
+		}
 		if !strings.HasPrefix(l, "#") {
 			// readSamples reports a bad line.
 			var p Process
