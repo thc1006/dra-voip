@@ -966,7 +966,7 @@ func TestLabScriptUsage(t *testing.T) {
 		{"install", "/s", "/o", "learning-delayed"}, {"install", "/s", "/o", "no-strict-source"}, {"install", "/s", "/o", "g2", "seed=7", "rollback", "learning-delayed"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "learning-delayed"},
 		{"install", "/s", "/o", "base"}, {"install", "/s", "/o", "g2", "seed=7", "base", "base-node"}, {"install", "/s", "/o", "g2", "seed=7", "base", "rollback"}, {"install", "/s", "/o", "g2", "seed=7", "base", "baseline"}, {"install", "/s", "/o", "g2", "seed=7", "base", "learning-delayed"},
 		{"install", "/s", "/o", "g2", "seed=7", "base-node", "faults"},
-		{"install", "/s", "/o", "kubevoip"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "kubevoip"}, {"install", "/s", "/o", "g2", "seed=7", "kubevoip", "learning-delayed"}, {"install", "/s", "/o", "g2", "seed=7", "base-node", "kubevoip"},
+		{"install", "/s", "/o", "kubevoip"}, {"install", "/s", "/o", "g2", "seed=7", "baseline", "kubevoip"}, {"install", "/s", "/o", "g2", "seed=7", "kubevoip", "learning-delayed"}, {"install", "/s", "/o", "g2", "seed=7", "base-node", "kubevoip"}, {"install", "/s", "/o", "g2", "seed=7", "kubevoip=x"},
 		{"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=0"}, {"install", "/s", "/o", "g2", "seed=7", "hash-table-tout=3x"},
 		{"record", "/s", "/o", "x"}, {"remove", "/s", "/o"},
 		{"install", "/s"}, {"preflight", "/s", "/o"}} {
@@ -1230,7 +1230,9 @@ func TestLabInstall(t *testing.T) {
 		{[]string{"g2", "seed=7", "kubevoip"}, "{}", []string{"images-kubevoip/kubevoip-kubevoip.oci.tar dravoip@10.78.0.10:/tmp/", "helm install dra-voip ",
 			"/kubevoip/metallb.yaml", "rollout status daemonset/speaker", "/kubevoip/l2.yaml", "helm install kubevoip ", "/kubevoip-0.6.8.tgz ",
 			"image.repository=localhost/dra-voip/kubevoip-kubevoip,image.tag=v0.6.8 ", "rtpengineImage.repository=localhost/dra-voip/kubevoip-kubevoip-rtpengine,rtpengineImage.tag=v0.5.0",
-			"/kubevoip/relay.yaml", "/kubevoip/gateway.yaml", "mediarelay/relay", "wait -n kubevoip --for=condition=Ready sipgateways,"}, []string{"create -f -"}},
+			"/kubevoip/relay.yaml", "mediarelay/relay", "/kubevoip/gateway.yaml", "wait -n kubevoip --for=condition=Ready sipgateways,"}, []string{"create -f -"}},
+		{[]string{"g2", "seed=7", "kubevoip=hostnetwork"}, "{}", []string{"helm install kubevoip ", "taint node worker-b dravoip.test/kubevoip:NoSchedule\n", "/kubevoip/relay.yaml",
+			"mediarelay/relay", "taint node worker-b dravoip.test/kubevoip:NoSchedule-\n", "/kubevoip/gateway.yaml"}, []string{"create -f -"}},
 		{[]string{"g2", "seed=7", "relays", "blocks=2"}, "{}, {}", []string{"manifests -seed 7 -blocks 2 ", "-sets",
 			"images.node=localhost/dra-voip/dra-voip-node@sha256:aa", "relay.image=localhost/dra-voip/voip-relay@sha256:rr", "create -f -", "create -f -", "get endpointownerships"}, []string{"witness.source=none"}},
 		// A variant's blocks replace the case's.
@@ -1334,8 +1336,15 @@ esac
 			}
 		}
 		charts := 1
-		if slices.Contains(tc.opts, "kubevoip") {
+		if i := slices.IndexFunc(tc.opts, func(o string) bool { return strings.HasPrefix(o, "kubevoip") }); i >= 0 {
 			charts = 2
+			end := "end: 22511\n"
+			if tc.opts[i] == "kubevoip=hostnetwork" {
+				end = "end: 22255\n  network:\n    mode: HostNetwork\n    service:\n      type: ClusterIP\n    replicaOverrides:\n    - replica: 0\n      externalAddress: 10.78.0.11\n"
+			}
+			if b, _ := os.ReadFile(filepath.Join(out, "kubevoip", "relay.yaml")); !strings.Contains(string(b), end) {
+				t.Errorf("g3.sh install %q wrote relay.yaml %q without %q", tc.opts, b, end)
+			}
 			for f, want := range map[string]string{"metallb.yaml": "image: localhost/dra-voip/metallb-speaker:v0.16.2\n", "l2.yaml": "- 10.77.0.240-10.77.0.247\n",
 				"relay.yaml": "image: localhost/dra-voip/kubevoip-kubevoip-rtpengine:v0.5.0\n"} {
 				if b, err := os.ReadFile(filepath.Join(out, "kubevoip", f)); !strings.Contains(string(b), want) {
