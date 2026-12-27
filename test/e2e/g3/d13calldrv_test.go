@@ -47,13 +47,16 @@ func runD13Call(t *testing.T, stop string) (string, string, error) {
   echo "{\"items\": [{\"spec\": {\"claimUID\": \"u1\", \"candidate\": $c, \"revision\": 1}, \"status\": {\"revision\": 1, \"readBack\": \"Matched\"}}]}" ;;
 *resourceClaimStatuses*) echo claim ;;
 *"resourceclaim -o json claim"*) echo '{"metadata": {"uid": "u1"}}' ;;
+*"pod relay-2 -o json") echo '{"metadata": {"uid": "p2"}}' ;;
+*relayepochs*) echo '{"items": [{"spec": {"block": "b1", "podUID": "p2"}}]}' ;;
 *blockquarantines*)
   if [ "` + stop + `" = takeover ]; then echo '{"items": []}'; else echo '{"items": [{"spec": {"node": "worker-a", "block": "b0", "reason": "TransferInit"}}]}'; fi ;;
 *resourceslices*)
   b=b1 && [ "` + stop + `" != slice ] || b=b0
   echo "{\"items\": [{\"spec\": {\"nodeName\": \"worker-a\", \"devices\": [{\"name\": \"$b\"}]}}]}" ;;
 *endpointownership*)
-  eo='{"metadata": {"name": "demo.ip"}, "spec": {"realm": "demo", "localIP": "10.77.0.11", "blocks": [{"name": "b0"}], "owners": [{"incarnation": 1, "machineUUID": "a"}'
+  b1= && [ ! -e ` + moved + ` ] || b1=', {"name": "b1"}'
+  eo='{"metadata": {"name": "demo.ip"}, "spec": {"realm": "demo", "localIP": "10.77.0.11", "blocks": [{"name": "b0"}'"$b1"'], "owners": [{"incarnation": 1, "machineUUID": "a"}'
   if [ -e ` + moved + ` ]; then
     eo="$eo"', {"incarnation": 2, "machineUUID": "c"}]}, "status": {"writerIncarnation": 2, "retiredBlocks": [{"name": "b0"}]}}'
   elif [ -e ` + started + ` ] && [ "` + stop + `" != conflict ]; then

@@ -26,8 +26,11 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -73,9 +76,9 @@ func readLine(file string) (string, error) {
 
 // callTransfer judges d13-call-transfer: each step of the transfer
 // succeeded, each block of the record before it had a TransferInit
-// BlockQuarantine and is Retired, and the record's last owner is worker-c's
-// machine. stopped is the step that did not succeed, if any, and voids what
-// was not read yet.
+// BlockQuarantine and is Retired, the record's last owner is worker-c's
+// machine, and relay-2 has a block added since. stopped is the step that did
+// not succeed, if any, and voids what was not read yet.
 func callTransfer(dir, stopped string, voids []string) g1.Observation {
 	var fails []string
 	if stopped != "" && stopped != "relay" {
@@ -120,6 +123,21 @@ func callTransfer(dir, stopped string, voids []string) g1.Observation {
 		voids = append(voids, "worker-c.json names no machine")
 	case len(owners) == 0 || !strings.EqualFold(owners[len(owners)-1].MachineUUID, workerC[0].UUID):
 		fails = append(fails, fmt.Sprintf("the record's owners are %+v, the last not worker-c's machine %s", owners, workerC[0].UUID))
+	}
+	if stopped != "" {
+		return g1.NewObservation("d13-call-transfer", fails, voids)
+	}
+	var pod corev1.Pod
+	var epochs v1alpha1.RelayEpochList
+	read("pod.json", &pod)
+	read("call-relayepochs.json", &epochs)
+	i := slices.IndexFunc(epochs.Items, func(re v1alpha1.RelayEpoch) bool { return re.Spec.PodUID == string(pod.UID) })
+	if i < 0 {
+		voids = append(voids, "call-relayepochs.json has no epoch of the Pod in pod.json")
+	} else if _, err := g2.BlockOf([]v1alpha1.EndpointOwnership{before}, epochs.Items[i]); err == nil {
+		fails = append(fails, "relay-2 has "+epochs.Items[i].Spec.Block+", a block from before the transfer")
+	} else if _, err := g2.BlockOf([]v1alpha1.EndpointOwnership{end}, epochs.Items[i]); err != nil && hasEnd {
+		fails = append(fails, "relay-2: "+err.Error())
 	}
 	return g1.NewObservation("d13-call-transfer", fails, voids)
 }
