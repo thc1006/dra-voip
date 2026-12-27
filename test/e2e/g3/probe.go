@@ -77,12 +77,21 @@ func ReadProbes(dir string) ([]Probe, error) {
 	return ps, errors.Join(errs...)
 }
 
+// wholeLogs fails unless the UA that wrote dir left whole logs: sipua
+// writes exit-status last, 0 or 1 when no log lacks a line.
+func wholeLogs(dir string) error {
+	b, err := os.ReadFile(filepath.Join(dir, "exit-status"))
+	if s := string(b); err == nil && s != "0\n" && s != "1\n" {
+		err = fmt.Errorf("%s: exit-status %q: the logs may lack lines", dir, s)
+	}
+	return err
+}
+
 // readCall returns what the caller and the callee in dir got and sent.
-// sipua writes exit-status last, so a UA without one left no whole log.
 func readCall(dir, caller, callee string) (in, out [2][]sip.Packet, err error) {
 	for i, ua := range []string{caller, callee} {
 		d := filepath.Join(dir, ua, "out")
-		_, serr := os.Stat(filepath.Join(d, "exit-status"))
+		serr := wholeLogs(d)
 		var ierr, oerr error
 		in[i], ierr = sip.ReadPackets(filepath.Join(d, "rtp-in.tsv"))
 		out[i], oerr = sip.ReadPackets(filepath.Join(d, "rtp-out.tsv"))

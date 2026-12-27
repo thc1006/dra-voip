@@ -161,7 +161,7 @@ func TestCloseLogs(t *testing.T) {
 		}
 		start := time.Now()
 		err := closeLogs(logs)
-		if err == nil || err.Error() != "rtp-in.tsv: not every line was written in time" || time.Since(start) != flushWait {
+		if !errors.Is(err, ErrLog) || !strings.HasSuffix(err.Error(), ": rtp-in.tsv: not every line was written in time") || time.Since(start) != flushWait {
 			t.Errorf("closeLogs = %v after %v, want an error for rtp-in.tsv only after %v", err, time.Since(start), flushWait)
 		}
 		close(stuck.free) // ends its goroutine

@@ -119,6 +119,9 @@ func (q *logQueue) close(ctx context.Context) error {
 	return err
 }
 
+// ErrLog is in the error of a call whose logs lack a line.
+var ErrLog = errors.New("a log is not whole")
+
 // closeLogs closes the logs of a run, all within flushWait.
 func closeLogs(logs map[string]*logQueue) (err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), flushWait)
@@ -128,7 +131,7 @@ func closeLogs(logs map[string]*logQueue) (err error) {
 		go func() {
 			err := q.close(ctx)
 			if err != nil {
-				err = fmt.Errorf("%s: %w", name, err)
+				err = fmt.Errorf("%w: %s: %w", ErrLog, name, err)
 			}
 			errs <- err
 		}()

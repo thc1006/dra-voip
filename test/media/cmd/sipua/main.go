@@ -54,7 +54,7 @@ caller cancels it.
 It writes sip.log, steps.jsonl, rtp-out.tsv, rtp-in.tsv and recv.wav into
 DIR, and exit-status last.
 Exit status: 0 when every step was met, 1 when one was not, 2 for a
-usage error.`
+usage error, 3 when a log lacks a line, whatever the steps did.`
 
 // playSeconds is the length of the play file, longer than any call of a
 // case.
@@ -109,6 +109,9 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	if err := c.Run(ctx, *out); err != nil {
 		_, _ = fmt.Fprintf(stderr, "sipua: %v\n", err)
 		code = 1
+		if errors.Is(err, sipua.ErrLog) {
+			code = 3
+		}
 	}
 	if err := os.WriteFile(filepath.Join(*out, "exit-status"), fmt.Appendf(nil, "%d\n", code), 0o644); err != nil {
 		_, _ = fmt.Fprintf(stderr, "sipua: %v\n", err)
