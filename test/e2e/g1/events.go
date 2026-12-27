@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"math"
 	"slices"
 	"strings"
@@ -39,26 +40,47 @@ import (
 // come the events before the line that it is about.
 func ReadEvents(log io.Reader) ([]events.Event, error) {
 	var out []events.Event
-	r := bufio.NewReader(log)
-	for {
-		text, err := r.ReadString('\n')
-		switch {
-		case errors.Is(err, io.EOF) && text == "":
-			return out, nil
-		case errors.Is(err, io.EOF):
-			return out, fmt.Errorf("the log ends in %q without a newline", text)
-		case err != nil:
-			return nil, err
-		}
-		line, ok := strings.CutPrefix(strings.TrimLeft(text, "\x00"), events.Prefix)
-		if !ok {
-			continue
-		}
-		var e events.Event
-		if err := json.Unmarshal([]byte(line), &e); err != nil {
-			return out, fmt.Errorf("event line %q: %w", line, err)
+	for e, err := range eventLines(log) {
+		if err != nil {
+			return out, err
 		}
 		out = append(out, e)
+	}
+	return out, nil
+}
+
+// eventLines yields what ReadEvents reads, goes on after an event line it
+// cannot read, and yields an error for each.
+func eventLines(log io.Reader) iter.Seq2[events.Event, error] {
+	return func(yield func(events.Event, error) bool) {
+		r := bufio.NewReader(log)
+		for n := 1; ; n++ {
+			text, err := r.ReadString('\n')
+			switch {
+			case errors.Is(err, io.EOF) && text == "":
+				return
+			case errors.Is(err, io.EOF):
+				yield(events.Event{}, fmt.Errorf("the log ends at line %d in %q without a newline", n, text))
+				return
+			case err != nil:
+				yield(events.Event{}, err)
+				return
+			}
+			line, ok := strings.CutPrefix(strings.TrimLeft(text, "\x00"), events.Prefix)
+			if !ok {
+				continue
+			}
+			var e events.Event
+			if err := json.Unmarshal([]byte(line), &e); err != nil {
+				if !yield(events.Event{}, fmt.Errorf("event line %d: %w", n, err)) {
+					return
+				}
+				continue
+			}
+			if !yield(e, nil) {
+				return
+			}
+		}
 	}
 }
 
