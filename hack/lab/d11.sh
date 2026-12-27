@@ -37,7 +37,8 @@
 # with the words in G0RUN_VARIANT and -seed DEMO_SEED, runs to its end;
 # call 2, lab m01, is in progress at the reset, and relay-r's steps come
 # after its offer. Then it goes on as starting, and at its end lib.sh's
-# g2_record writes OUT/record/g2.
+# g2_record writes OUT/record/g2. The install writes Kamailio's g2.cfg
+# and Pod to OUT/record/g2-start.
 # A boot variant counts a media packet of relay-1's block, deletes relay-1,
 # resets worker-a while the block cools and, in the new boot, loads table
 # inet dravoip again: at once, or in boot-table-late 45 s after
@@ -143,6 +144,9 @@ install_g2() {
   # shellcheck disable=SC2153 # images.env sets NODE
   g2_chart "$NODE" --set relay.startDeadlineSeconds=0
   g2_kamailio
+  # g2_record reads both again at the end.
+  g2_config "$out/record/g2-start"
+  kamailio_restarts >"$out/record/g2-start/logs/kamailio-restarts.txt"
   g2_blocks
 }
 
