@@ -31,9 +31,9 @@ import (
 // JudgeM12: x04-topology, x04-order on the handover that handover.json
 // names, x04-records, x04-route, x04-a-planned-end, x04-a-c-isolation,
 // x04-crosstalk and, in a variant with the node's restart, row 8,
-// x04-a-restart-identity and x04-b-control. A file that is missing or does
-// not parse voids only the observations that need it, so that what the
-// others show of a driver that stopped early still fails.
+// x04-a-restart-identity, x04-b-control and x04-a-resume-audio. A file that
+// is missing or does not parse voids only the observations that need it, so
+// that what the others show of a driver that stopped early still fails.
 func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	steps, err := Steps(variant)
 	if err != nil {
@@ -59,6 +59,7 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 	if slices.Contains(steps, "8") {
 		add("x04-a-restart-identity", func() (g1.Observation, error) { return RestartIdentity(dir) })
 		add("x04-b-control", func() (g1.Observation, error) { return BControl(dir) })
+		add("x04-a-resume-audio", func() (g1.Observation, error) { return ResumeAudio(dir, variant) })
 	}
 	// Only a run whose driver missed a step has x04-missed.
 	if o, ok, err := Missed(dir); ok {
