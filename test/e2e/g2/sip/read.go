@@ -93,6 +93,16 @@ func ReadNG13(dir, sha, env string) ([]g1.Observation, []string, error) {
 	return obs, notes, nil
 }
 
+// ReadM09 judges M09-MVP as ReadM13 does M13.
+func ReadM09(dir, sha, env string) ([]g1.Observation, []string, error) {
+	r, err := ReadRun(dir, sha, env)
+	if err != nil {
+		return nil, nil, err
+	}
+	obs, notes := M09(r)
+	return obs, notes, nil
+}
+
 // ReadRun reads the run that sipcase and its driver left in dir, with the
 // batch of environment env of the approved oracle sha. The Run's Unread
 // names each file that it cannot read.

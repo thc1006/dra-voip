@@ -29,9 +29,10 @@
 
 # shellcheck disable=SC2034,SC2154 # the driver sets and reads them
 
-# limit is how long ua-a and ua-b may run. held says that the gate of the
-# relay, its test build, holds the offer of M14's call.
-script_b='' uas=2 limit=3m held=''
+# limit is how long ua-a and ua-b may run, main the check that shows that the
+# run was judged. held says that the gate of the relay, its test build, holds
+# the offer of M14's call.
+script_b='' uas=2 limit=3m main=sip held=''
 # The seconds after t0 of the triggers and queries, with the BYE's in bye,
 # and what the variant needs of the chart. A query names the codec with the
 # most packets in the call so far, so M09's have to come when that is the last
@@ -58,6 +59,7 @@ m19-refuse)
   ;;
 ng13-refused) kase=ng13 script_a=ng13-refused-ua-a.json plan=(10:reinvite-1 20:reinvite-2) ;;
 ng14-cancel) kase=ng14 script_a=ng14-cancel-ua-a.json script_b=ng14-cancel-ua-b.json ;;
+m09) kase=m09 script_a=m09-ua-a.json main=direction plan=(10:hold 20:resume 30:reinvite-1 40:reinvite-2) bye=50 ;;
 m08) kase=m08 script_a=bystander-ua-a.json uas=4 limit=6m ;;
 m14-retransmit) kase=m14 script_d=m14-answer-ua-b.json held=1 ;;
 m14-cancel-in-offer) kase=m14 script_d=m08-ring-ua-b.json held=1 ;;
@@ -65,7 +67,7 @@ m14-crossing-cancel-first) kase=m14 script_d=m14-cross-ua-b.json ;;
 m14-crossing-200-first) kase=m14 script_d=m14-answer-ua-b.json ;;
 m14-reinvite-cancel) kase=m14 script_d=m14-reinvite-cancel-ua-b.json ;;
 *)
-  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, m08 or m14- and a variant of M14" >&2
+  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, m08, m09 or m14- and a variant of M14" >&2
   exit 2
   ;;
 esac

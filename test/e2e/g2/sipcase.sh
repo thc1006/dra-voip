@@ -16,18 +16,18 @@
 
 # Usage: SIPCASE_VARIANT=VARIANT test/e2e/g2/sipcase.sh OUT_DIR
 #
-# One variant of the cases M09, M13, NG13, NG14, M08 and M14 on the kind
-# cluster of the path case, which test/e2e/g2/lib.sh makes, in a new OUT_DIR:
-# m09-change, m09-refused, m09-restart, m13-refuse, m13-slow-refusal,
-# ng13-refused, ng14-cancel, m08 or, for M14, m14-retransmit,
-# m14-cancel-in-offer, m14-crossing-cancel-first, m14-crossing-200-first or
-# m14-reinvite-cancel. The first three install the chart with
-# kamailio.codecChange=true. sipcase kind places the variant's scripted UAs,
-# with ua-a's INVITE sent to ua-b's address on the cluster's network. Counted
-# from the end of ua-a's call step in its steps.jsonl, the driver creates the
-# files that start ua-a's re-INVITEs at the times of siplib.sh's plan and its
-# BYE. For m09-restart it stops Kamailio's container between the two
-# re-INVITEs. tcpdump records the network's
+# One variant of the cases M09, M09-MVP, M13, NG13, NG14, M08 and M14 on the
+# kind cluster of the path case, which test/e2e/g2/lib.sh makes, in a new
+# OUT_DIR: m09-change, m09-refused, m09-restart, m09 for M09-MVP, m13-refuse,
+# m13-slow-refusal, ng13-refused, ng14-cancel, m08 or, for M14,
+# m14-retransmit, m14-cancel-in-offer, m14-crossing-cancel-first,
+# m14-crossing-200-first or m14-reinvite-cancel. The first three install the
+# chart with kamailio.codecChange=true. sipcase kind places the variant's
+# scripted UAs, with ua-a's INVITE sent to ua-b's address on the cluster's
+# network. Counted from the end of ua-a's call step in its steps.jsonl, the
+# driver creates the files that start ua-a's re-INVITEs at the times of
+# siplib.sh's plan and its BYE. For m09-restart it stops Kamailio's container
+# between the two re-INVITEs. tcpdump records the network's
 # bridge: SIP, RTP and Kamailio's NG to the gates in
 # capture/bridge.pcap, the NG alone in capture/ng.pcap, and the UAs'
 # packets on the relay's interface, in the network namespace its Pod
@@ -186,7 +186,7 @@ if [[ -n $held ]]; then
   (cd "$root" && go build -o "$bin/gatefault" ./test/e2e/g2/gatefault/cmd/gatefault)
   arm
 fi
-if [[ $kase != ng13 ]]; then
+if [[ $kase == m08 || $kase == m14 || ${plan[*]} == *:query* ]]; then
   (cd "$root" && CGO_ENABLED=0 go build -o "$bin/ngquery" ./test/media/cmd/ngquery)
   "$runtime" cp "$bin/ngquery" "$name-control-plane:/usr/local/bin/ngquery"
 fi
@@ -283,7 +283,7 @@ verdict=0
 "$bin/sipcase" judge -oracle d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae -env g0a-podman "$kase" "$out" >"$out/verdict.txt.part" || verdict=$?
 cat "$out/verdict.txt.part"
 # A run with no SIP judged and no failure was not judged.
-if grep -Eq "^${kase%%-*}-(sip: holds|[a-z]+: fail)$" "$out/verdict.txt.part"; then
+if grep -Eq "^${kase%%-*}-($main: holds|[a-z]+: fail)$" "$out/verdict.txt.part"; then
   mv "$out/verdict.txt.part" "$out/verdict.txt"
 else
   failed+=("sipcase judge could not judge the run")

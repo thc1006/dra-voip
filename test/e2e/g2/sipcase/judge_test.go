@@ -293,6 +293,7 @@ func TestJudge(t *testing.T) {
 		{"m09 refused", "m09-refused", `{"items": []}`, "m09-sip: fail, m09-ng: fail, m09-media: fail, m09-query: void, m09-block: holds"},
 		{"m09 restart", "m09-restart", `{"items": []}`, "m09-sip: fail, m09-ng: fail, m09-media: fail, m09-query: void, m09-block: holds, m09-restart: void"},
 		{"ng13", "ng13", `{"items": []}`, "ng13-sip: fail, ng13-ng: void, ng13-media: fail, ng13-block: holds"},
+		{"m09", "m09", `{"items": []}`, "m09-direction: fail, m09-refused: fail, m09-ng: void, m09-media: fail, m09-block: holds"},
 		{"ng13 quarantined", "ng13", `{"items": [{}]}`, "ng13-sip: fail, ng13-ng: void, ng13-media: fail, ng13-block: fail"},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, "blockquarantines.json"), []byte(c.quarantines), 0o644); err != nil {
