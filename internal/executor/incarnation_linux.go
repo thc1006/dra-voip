@@ -19,13 +19,17 @@ package executor
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/binrpc"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // incarnation returns the lifecycle token of Kamailio's incarnation, the
@@ -105,8 +109,8 @@ func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 
 // Reopen opens Kamailio to new calls when its record is closed, once the
 // executor is fenced in this incarnation: it applies each SetAuthority
-// again, writes the token and sets auth_ready to 1 last. A set it refuses
-// is no candidate.
+// again, takes each set that is still pending out of the candidates, writes
+// the token and sets auth_ready to 1 last.
 func (e *Executor) Reopen(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -137,6 +141,21 @@ func (e *Executor) Reopen(ctx context.Context) error {
 	restarted := fmt.Errorf("kamailio restarted while incarnation %s opened", inc)
 	if r.Incarnation != inc {
 		return restarted
+	}
+	// No pending set is a candidate when Kamailio opens. It stays pending,
+	// so that Apply applies all of its revision.
+	for _, id := range slices.Sorted(maps.Keys(r.Sets)) {
+		a := r.Sets[id]
+		if !a.Pending {
+			continue
+		}
+		var s v1alpha1.SetAuthoritySpec
+		_ = json.Unmarshal([]byte(a.Content), &s)
+		s.Candidate, s.Revision, a.Candidate = false, a.Revision, false
+		r.Sets[id] = a
+		if err := e.put(ctx, &r, id, s); err != nil {
+			return fmt.Errorf("set %d: not withdrawn: %w", id, err)
+		}
 	}
 	// Kamailio opens with the sets of the term it was fenced at only.
 	if ct, err = e.kube.ControlTerms.Get(ctx, e.kube.Term); err != nil {
