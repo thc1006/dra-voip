@@ -45,6 +45,7 @@ func Rejudge(id, dir string) (g1.VariantRun, error) {
 	var run struct {
 		Variant      string
 		Environment  string
+		Purpose      runjson.Purpose
 		G2           *runjson.G2
 		Observations []g1.Observation
 	}
@@ -56,6 +57,7 @@ func Rejudge(id, dir string) (g1.VariantRun, error) {
 	if name := filepath.Base(dir); run.Variant != "" && run.Variant != name {
 		return r, fmt.Errorf("%s has a run of variant %q, not %q", dir, run.Variant, name)
 	}
+	r.Purpose = run.Purpose
 	g2 := run.G2 != nil || exists(dir, "record", "g2")
 	for _, o := range run.Observations {
 		if strings.HasPrefix(o.Kind, "g3-") && (o.Kind != guardsKind || !g2) {

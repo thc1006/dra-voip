@@ -17,8 +17,15 @@ limitations under the License.
 package g3
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // M13 and NG13 each have their own judge, which voids every row of a run
@@ -39,5 +46,92 @@ func TestSIPCaseJudges(t *testing.T) {
 		if err != nil || strings.Join(got, " ") != want {
 			t.Errorf("%s of an empty directory: rows %q, %v; want %s", id, got, err, want)
 		}
+	}
+}
+
+// A formal run of M13 or NG13 counts only under netem, and a check that has
+// netem is held to it. No other case is, and run.json lists the netem
+// records of a run that has them.
+func TestRunnerNetem(t *testing.T) {
+	for _, tc := range []struct {
+		name, id string
+		purpose  runjson.Purpose
+		netem    bool   // the driver leaves its records
+		off      string // what the check of them finds
+		result   runjson.JudgmentResult
+		want     string
+		row      bool
+	}{
+		{"formal under netem", "M13", "formal", true, "", "holds", "PASS", true},
+		{"formal without netem", "M13", "formal", false, "", "holds", "INVALID", true},
+		{"NG13 without netem", "NG13", "formal", false, "", "holds", "INVALID", true},
+		{"formal under another netem", "NG13", "formal", true, "off", "holds", "INVALID", true},
+		{"a violation without netem", "M13", "formal", false, "", "fail", "FAIL", true},
+		{"check without netem", "M13", "check", false, "", "holds", "PASS", false},
+		{"check under netem", "M13", "check", true, "", "holds", "PASS", true},
+		{"check under another netem", "M13", "check", true, "off", "holds", "INVALID", true},
+		{"another case", "T00", "formal", false, "", "holds", "PASS", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, dir := t.TempDir(), filepath.Join(t.TempDir(), tc.id)
+			c := fakeCase(t, root)
+			driver := "#!/bin/sh\n[ -z \"$NETEM\" ] || { mkdir -p \"$1/lab/netem\" && echo '{}' | tee \"$1/lab/netem/calibration.json\" >\"$1/lab/netem/tc-qdisc.json\"; }\n"
+			if err := os.WriteFile(filepath.Join(root, "driver.sh"), []byte(driver), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c.ID, c.Variants = tc.id, []Variant{{Name: "one"}}
+			if tc.netem {
+				c.Variants[0].Env = []string{"NETEM=1"}
+			}
+			oldJudge, oldChecks := Judges[tc.id], netemChecks
+			t.Cleanup(func() { Judges[tc.id], netemChecks = oldJudge, oldChecks })
+			Judges[tc.id] = func(string) ([]g1.Observation, error) {
+				o := g1.Observation{Kind: "call", Result: tc.result}
+				if tc.result != "holds" {
+					o.Reasons = []runjson.Reason{"acceptance-limit/call: silent"}
+				}
+				return []g1.Observation{o}, nil
+			}
+			netemChecks = func(d string, uas ...string) []runjson.Reason {
+				if d != filepath.Join(dir, "one") || !slices.Equal(uas, []string{"ua-a", "ua-b"}) {
+					t.Errorf("checked the netem of %q in %s", uas, d)
+				}
+				if !exists(d, "lab", "netem", "calibration.json") {
+					return []runjson.Reason{"execution/netem: no record"}
+				}
+				if tc.off != "" {
+					return []runjson.Reason{"execution/netem: another"}
+				}
+				return nil
+			}
+			a := g1.Attempt{CaseID: tc.id, Series: 1, Attempt: 1, Variants: []string{"one"}, Purpose: tc.purpose, Environment: "lab"}
+			if tc.purpose == "formal" {
+				a.Role = "formal"
+			}
+			if _, err := (&Runner{Root: root, Head: "c0ffee", Look: recordAll}).Run(t.Context(), c, a, 5, dir); err != nil {
+				t.Fatal(err)
+			}
+			r := readRun(t, filepath.Join(dir, "one", "run.json"))
+			row := slices.ContainsFunc(r.Observations, func(o g1.Observation) bool { return strings.HasSuffix(o.Kind, "-netem") })
+			if string(r.Verdict.Value) != tc.want || row != tc.row {
+				t.Errorf("verdict %s %q, a netem row %v; want %s, %v", r.Verdict.Value, r.Verdict.Reasons, row, tc.want, tc.row)
+			}
+			var listed []string
+			for _, f := range r.Files {
+				if strings.HasPrefix(string(f.Path), "lab/netem/") {
+					listed = append(listed, fmt.Sprintf("%s %s %s", f.ID, f.Kind, f.Path))
+				}
+			}
+			var want []string
+			if tc.netem {
+				want = []string{"netem-calibration netem-calibration lab/netem/calibration.json", "tc-qdisc tc-qdisc lab/netem/tc-qdisc.json"}
+			}
+			if !slices.Equal(listed, want) {
+				t.Errorf("run.json lists %q, want %q", listed, want)
+			}
+			if again, err := Rejudge(tc.id, filepath.Join(dir, "one")); err != nil || string(again.Verdict.Value) != tc.want {
+				t.Errorf("judged again: %+v, %v; want %s", again.Verdict, err, tc.want)
+			}
+		})
 	}
 }
