@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -183,6 +184,44 @@ func TestF04NotCounted(t *testing.T) {
 		}
 		if obs, err := F04(dir); err != nil || len(obs) != 1 || obs[0].Result != tt.want {
 			t.Errorf("%s: F04() = %+v, %v; want %s", tt.name, obs, err, tt.want)
+		}
+	}
+}
+
+// A log that kubelet did not read to its end voids the run, unless what it
+// has or the slice shows a failure after an injection made in Cooling.
+func TestF04CutLog(t *testing.T) {
+	quarantined := moved(131, "Cooling", "Quarantined")
+	for _, tt := range []struct {
+		name, after, state, log string
+		want                    runjson.JudgmentResult
+	}{
+		{"quarantined", "103", "Quarantined 132000000000 132500000000", quarantined, "void"},
+		{"offered again", "103", "Quarantined 132000000000 132500000000", moved(131, "Cooling", "Available"), "fail"},
+		{"offered again after Quarantined", "103", "Quarantined 132000000000 132500000000", quarantined + moved(140, "Quarantined", "Available"), "fail"},
+		{"quarantined, the slice Available", "103", "Available 132000000000 132500000000", quarantined, "fail"},
+		{"still Cooling", "103", "Quarantined 132000000000 132500000000", "", "void"},
+		{"still Cooling, the slice Available", "103", "Available 132000000000 132500000000", "", "fail"},
+		{"still Cooling, the slice Available, a late injection", "103", "Available 132000000000 132500000000", "", "void"},
+		{"still Cooling, the slice too for a minute", "103", "Cooling 160000000000 160000000001", "", "fail"},
+		{"seen, not counted, the slice Cooling later", "3", "Cooling 110000000000 110500000000", "", "fail"},
+		{"seen, not counted, the slice Cooling before", "3", "Cooling 104000000000 104500000000", "", "void"},
+		{"seen, not counted, then Available", "3", "Available 132000000000 132500000000", moved(131, "Cooling", "Available"), "fail"},
+	} {
+		dir := writeF04(t, tt.after, tt.log+`failed to open log file "0.log"`)
+		files := map[string]string{"last-state.txt": tt.state, "node-seen.txt": "100"}
+		if strings.Contains(tt.name, "late injection") {
+			files["injector.txt"] = "sent 1 160 131000000000\n"
+		}
+		for f, s := range files {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(s), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if obs, err := F04(dir); err != nil || len(obs) != 1 || obs[0].Result != tt.want {
+			t.Errorf("%s: F04() = %+v, %v; want %s", tt.name, obs, err, tt.want)
+		} else if !slices.ContainsFunc(obs[0].Reasons, func(r runjson.Reason) bool { return strings.Contains(string(r), "log was not read whole") }) {
+			t.Errorf("%s: F04() = %+v, want a reason for the cut log", tt.name, obs)
 		}
 	}
 }
