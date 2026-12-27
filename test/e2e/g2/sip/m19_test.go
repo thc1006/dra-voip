@@ -215,6 +215,20 @@ func TestM19(t *testing.T) {
 	slices.SortStableFunc(early.Bridge, func(x, y capture.UDP) int { return x.At.Compare(y.At) })
 	quarantined.Epochs = []v1alpha1.RelayEpoch{{Spec: v1alpha1.RelayEpochSpec{Epoch: "ep-1", Block: "block-1"}}}
 	quarantined.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "block-1"}}}
+	// After a refused rollback Kamailio restores the call.
+	unanswered := good
+	prefix := requestPrefix(id, 2)
+	for i, cmd := range []string{"offer", "answer"} {
+		q := ngDatagram(0, kamNG, netip.MustParseAddrPort(queries[0].Relay), "command", cmd, "call-id", id, "dra-request-id", prefix+"c-v1-x"+cmd[:1])
+		q.At = del.At.Add(-5*time.Second + time.Duration(i)*time.Millisecond)
+		unanswered.Bridge = append(slices.Clone(unanswered.Bridge), q)
+	}
+	slices.SortStableFunc(unanswered.Bridge, func(x, y capture.UDP) int { return x.At.Compare(y.At) })
+	refused := unanswered
+	refused.Journals = maps.Clone(good.Journals)
+	for name := range refused.Journals {
+		refused.Journals[name] = append(slices.Clone(refused.Journals[name]), journal.Record{Kind: journal.Reply, ID: prefix + "c-v1-xo", CallID: id, Result: "error"})
+	}
 	for _, tc := range []struct {
 		name string
 		run  Run
@@ -222,6 +236,8 @@ func TestM19(t *testing.T) {
 	}{
 		{"a refused rollback", good, "holds void holds holds holds void void"},
 		{"no rollback", restored, "holds void holds holds holds void void"},
+		{"a restore without a reply", unanswered, "holds void holds holds holds void void"},
+		{"a refused restore", refused, "holds void holds holds holds void void"},
 		{"a delete before the BYE", early, "holds fail holds holds holds void void"},
 		{"a quarantined block", quarantined, "holds void holds holds fail void void"},
 	} {

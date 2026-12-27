@@ -109,7 +109,7 @@ func M19(r Run, queries []Query, relay RelayLog) (obs []g1.Observation, notes []
 // otherImage judges M19 when, as why says, the relay had no RTPengine 26.3
 // to roll back: all but how the re-INVITEs were undone.
 func (r Run) otherImage(queries []Query, why string) (obs []g1.Observation, notes []string) {
-	obs, notes = r.refusals("m19", m13Codes, queries, func([]ngstream.Message, string, []uint32, []uint32) (_, _, _ []string) { return nil, nil, nil })
+	obs, notes = r.refusals("m19", m13Codes, queries, nil)
 	for i, o := range obs {
 		if o.Kind == "m19-ng" && o.Result == "holds" {
 			obs[i] = g1.NewObservation(o.Kind, nil, []string{why})

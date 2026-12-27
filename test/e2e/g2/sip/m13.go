@@ -32,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
+	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
@@ -274,6 +275,42 @@ func lastExchange(reqs []ngstream.Message, callID string, c uint32, all, accepte
 	return of("offer", "-ro"), of("answer", "-a"), fmt.Sprintf("re-INVITE %d", last)
 }
 
+// restoreReplies returns why the replies to the restores among reqs, a call's
+// NG requests to relay, are not ok, by their request IDs in the relay's
+// journal, records, and by their cookies in udps. missing names each restore
+// without a reply.
+func restoreReplies(reqs []ngstream.Message, records []journal.Record, udps []capture.UDP, relay netip.AddrPort) (fails, missing []string) {
+	for _, q := range reqs {
+		id := ngString(q, "dra-request-id")
+		if !strings.HasSuffix(id, "-xo") && !strings.HasSuffix(id, "-xa") {
+			continue
+		}
+		var results []string
+		for _, j := range records {
+			if j.Kind == journal.Reply && j.ID == id {
+				results = append(results, j.Result)
+			}
+		}
+		for _, u := range udps {
+			cookie, rest, _ := bytes.Cut(u.Payload, []byte(" "))
+			if u.Src != relay || string(cookie) != q.Cookie {
+				continue
+			}
+			v, _, _ := offline.DecodeBencode(rest, 0)
+			d, _ := v.(map[string]any)
+			if result, ok := d["result"].(string); ok {
+				results = append(results, result)
+			}
+		}
+		if i := slices.IndexFunc(results, func(s string) bool { return s != "ok" }); i >= 0 {
+			fails = append(fails, fmt.Sprintf("the relay answered the %s %s with %q, want ok", ngString(q, "command"), id, results[i]))
+		} else if len(results) == 0 {
+			missing = append(missing, fmt.Sprintf("no reply of the relay to the %s %s", ngString(q, "command"), id))
+		}
+	}
+	return fails, missing
+}
+
 // deleted returns why reqs, the NG requests of a call to its relay, hold
 // a delete of the call before bye, Kamailio's receipt of the BYE, or
 // only deletes of the call after it, each with a request ID, that the
@@ -340,7 +377,10 @@ func (r Run) due(c call, reqs []ngstream.Message, cs []uint32, kam, b, relay net
 		if !ok {
 			continue
 		}
-		_, lacks, _ := undone(reqs, c.ID, []uint32{cseq}, nil)
+		var lacks []string
+		if undone != nil {
+			_, lacks, _ = undone(reqs, c.ID, []uint32{cseq}, nil)
+		}
 		if c.Lacks == "" {
 			_, more := relayed(r.Bridge, kam, b, c.ID, []uint32{cseq}, c.Legs.RelayForCallee.RTP)
 			lacks = append(lacks, more...)
@@ -370,7 +410,8 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 	return r.refusals("m13", m13Codes, queries, restored)
 }
 
-// undo is restored, or what a case checks in its place.
+// undo is restored, or what a case checks in its place, or nil to check
+// neither that nor the replies to restores.
 type undo func(reqs []ngstream.Message, callID string, cs, accepted []uint32) (fails, missing, notes []string)
 
 // refusals judges case kase, a call like M13's whose two re-INVITEs end
@@ -390,7 +431,16 @@ func (r Run) refusals(kase string, codes []int, queries []Query, undone undo) (o
 	rollbacks, _ := requests(r.Bridge, kam.Addr(), relay, rollbackCall+c.ID)
 	reqs = append(reqs, rollbacks...)
 	slices.SortStableFunc(reqs, func(x, y ngstream.Message) int { return x.At.Compare(y.At) })
-	ng, missing, notes := undone(reqs, c.ID, cs, nil)
+	records, kept := r.Journals[c.Relay.Name]
+	var ng, missing []string
+	if undone != nil {
+		ng, missing, notes = undone(reqs, c.ID, cs, nil)
+		denied, noReply := restoreReplies(reqs, records, r.Bridge, relay)
+		ng = append(ng, denied...)
+		if kept {
+			missing = append(missing, noReply...)
+		}
+	}
 	var ngVoids, branches []string
 	if err != nil {
 		ngVoids = append(ngVoids, "the bridge capture: "+err.Error())
@@ -411,7 +461,6 @@ func (r Run) refusals(kase string, codes []int, queries []Query, undone undo) (o
 		}
 	}
 	if !bye.At.IsZero() {
-		records, kept := r.Journals[c.Relay.Name]
 		var del, lacks []string
 		del, lacks, branches = deleted(reqs, records, kept, bye.At)
 		if !kept {
