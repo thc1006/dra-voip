@@ -71,14 +71,15 @@ func (c *checker) maintenance(r *Run) {
 	}
 	// The samples start with the monitors, which a gate may stop first.
 	if len(l.StealTime) > 0 || len(r.NotStarted) == 0 {
-		c.machines("lab.stealTime", hosts)
+		c.machines(r, "lab.stealTime", hosts)
 	}
 }
 
-// machines reports hosts unless they are exactly labMachines.
-func (c *checker) machines(path string, hosts []Name) {
-	if !slices.Equal(slices.Sorted(slices.Values(hosts)), labMachines) {
-		c.add(path, "are for %v, want lab-host and the five lab VMs, %v", hosts, labMachines)
+// machines reports hosts unless they are exactly the lab host and r's lab
+// VMs.
+func (c *checker) machines(r *Run, path string, hosts []Name) {
+	if want := slices.Sorted(slices.Values(append(r.vms(), "lab-host"))); !slices.Equal(slices.Sorted(slices.Values(hosts)), want) {
+		c.add(path, "are for %v, want lab-host and the five lab VMs, %v", hosts, want)
 	}
 }
 

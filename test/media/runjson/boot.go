@@ -53,7 +53,7 @@ func (c *checker) bootBaseline(r *Run) {
 			}
 		}
 	}
-	if want := slices.Sorted(slices.Values(labVMs)); !slices.Equal(slices.Sorted(slices.Values(vms)), want) {
+	if want := slices.Sorted(slices.Values(r.vms())); !slices.Equal(slices.Sorted(slices.Values(vms)), want) {
 		c.add("lab.boot", "are for %v, want the five lab VMs, %v", vms, want)
 	}
 	differs := false

@@ -17,9 +17,24 @@ limitations under the License.
 package runjson
 
 import (
+	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
+
+// rename gives VM from the name to all over r.
+func rename(t *testing.T, r *Run, from, to string) {
+	b, err := json.Marshal(r)
+	if err == nil {
+		*r = Run{}
+		err = json.Unmarshal([]byte(strings.ReplaceAll(string(b), from, to)), r)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestBootBaseline(t *testing.T) {
 	const reason = "precondition/boot-files: ua-1 differs from the baseline"
@@ -60,6 +75,11 @@ func TestBootBaseline(t *testing.T) {
 			change{tc.name + ", not started", func(r *Run) { tc.mod(r); notStartedG0b(r, reason) }, "", ""})
 	}
 	changes = append(changes,
+		change{"worker-c for worker-a", func(r *Run) { rename(t, r, "worker-a", "worker-c") }, "", ""},
+		change{"worker-c for worker-b", func(r *Run) { rename(t, r, "worker-b", "worker-c") }, "lab.boot", "want the five lab VMs"},
+		change{"worker-c in lab.boot alone", func(r *Run) {
+			r.Lab.Boot[slices.IndexFunc(r.Lab.Boot, func(b BootBaseline) bool { return b.VM == "worker-a" })].VM = "worker-c"
+		}, "lab.stealTime", "want lab-host and the five lab VMs"},
 		change{"no baseline for a VM", func(r *Run) { r.Lab.Boot = r.Lab.Boot[1:] }, "lab.boot", "want the five lab VMs"},
 		change{"no baseline", func(r *Run) { r.Lab.Boot = nil }, "lab.boot", "want the five lab VMs"},
 		change{"VM without baseline", func(r *Run) {
