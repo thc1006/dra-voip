@@ -20,7 +20,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +90,23 @@ func writeF01Lab(t *testing.T, dir string) []capture.UDP {
 		"blockquarantines.json": `{"items": [{"spec": {"block": "b1", "reason": "UnplannedEnd"}}]}`,
 		"pods-watch.json":       pod(relayA("p1", corev1.PodFailed, &corev1.ContainerStateTerminated{ExitCode: 1, Message: "rtpengine exited: signal: killed"})),
 	}
+	set := func(s float64, version, spec string) string {
+		return fmt.Sprintf("%s {\"type\": \"MODIFIED\", \"object\": {\"metadata\": {\"name\": \"set-1\", \"uid\": \"s1\", \"resourceVersion\": \"%s\"}, \"spec\": {\"setID\": 1, %s}}}\n",
+			at(s).Format(time.RFC3339Nano), version, spec)
+	}
+	files["setauthorities-watch.json"] = set(15, "1", `"claimUID": "u1", "candidate": true`) + set(23, "2", `"claimUID": "u1"`)
+	sample := func(s float64, call string) string {
+		return fmt.Sprintf("at %d\n{\n\tcall-id: %s\n}\nend\n", at(s).UnixNano(), call)
+	}
+	files["dialogs.log"] = sample(19, "c1") + sample(79, "c1") + sample(80, "c2") + sample(81, "c0")
+	files["other.json"] = `{"call": [], "new-0": [], "new-1": [], "new-2": [], "new-3": []}`
+	for i, result := range []string{"SIP/2.0 503 Media Relay Timeout", "SIP/2.0 200 OK", "SIP/2.0 200 OK", "SIP/2.0 200 OK"} {
+		call := fmt.Sprintf("other/calls/new-%d", i)
+		files[call+"/ua-c/out/steps.jsonl"] = fmt.Sprintf(`{"id": "call", "start": %q, "result": %q}`+"\n", at(20.5+float64(i)).Format(time.RFC3339Nano), result)
+		if i > 0 {
+			writeProbe(t, filepath.Join(dir, call), "10.77.0.12:30004", at(22), at(23), 49+i-1)
+		}
+	}
 	var udps []capture.UDP
 	for i, call := range f01Held {
 		files[call+"/ua-a/out/steps.jsonl"] = fmt.Sprintf(`{"id": "call", "callID": "c%d", "result": "SIP/2.0 200 OK"}`+"\n"+`{"id": "bye", "start": %q, "result": "SIP/2.0 200 OK"}`+"\n",
@@ -105,7 +124,7 @@ func writeF01Lab(t *testing.T, dir string) []capture.UDP {
 }
 
 func TestF01LabJudge(t *testing.T) {
-	const good = "f01-precondition holds, f01-kill holds, f01-one-rtpengine holds, f01-media-stopped holds, f01-other-call void, f01-relay-end holds, f01-block-end holds"
+	const good = "f01-precondition holds, f01-kill holds, f01-one-rtpengine holds, f01-media-stopped holds, f01-other-call void, f01-relay-end holds, f01-block-end holds, f01-record holds"
 	with := func(kind, result string) string {
 		i := strings.Index(good, kind)
 		_, rest, _ := strings.Cut(good[i+len(kind)+1:], ",")
@@ -114,6 +133,7 @@ func TestF01LabJudge(t *testing.T) {
 		}
 		return good[:i] + kind + " " + result + rest
 	}
+	noRecord := func(want string) string { return strings.Replace(want, "f01-record holds", "f01-record void", 1) }
 	file := func(name, s string) func(*testing.T, string) {
 		return func(t *testing.T, dir string) { writeFile(t, filepath.Join(dir, name), s) }
 	}
@@ -126,16 +146,16 @@ func TestF01LabJudge(t *testing.T) {
 	}{
 		{name: "as F01 expects", want: good},
 		{name: "relay-a goes on", more: []capture.UDP{late}, want: with("f01-media-stopped", "fail")},
-		{name: "labcap failed", edit: file("labcap.exit", "1\n"), want: with("f01-media-stopped", "void")},
+		{name: "labcap failed", edit: file("labcap.exit", "1\n"), want: noRecord(with("f01-media-stopped", "void"))},
 		{name: "relay-a goes on, and packets dropped", edit: file("capture/bridge.json", `{"Stop": {"Signaled": true, "DropsKnown": true, "KernelDrops": 3}}`), more: []capture.UDP{late},
-			want: with("f01-media-stopped", "fail")},
+			want: noRecord(with("f01-media-stopped", "fail"))},
 		{name: "relay-a goes on with no RTPengine killed", edit: file("kill.json", `{"alive": false, "at": 1020050000000}`), more: []capture.UDP{late},
 			want: strings.Replace(with("f01-media-stopped", "fail"), "f01-precondition holds", "f01-precondition void", 1)},
 		{name: "media only from the kill on", edit: file("marks.tsv", "kill\t1010.0\nkilled\t1010.1\nhangup\t1080.0\n"),
-			want: strings.Replace(with("f01-media-stopped", "fail"), "f01-kill holds", "f01-kill void", 1)},
+			want: noRecord(strings.Replace(with("f01-media-stopped", "fail"), "f01-kill holds", "f01-kill void", 1))},
 		{name: "two RTPengines", edit: file("procs-before.txt", "11 6 rtpengine\n12 7 rtpengine\n"), want: with("f01-one-rtpengine", "fail")},
 		{name: "no RTPengine listed", edit: file("procs-before.txt", "10 5 voip-relay\n"), want: with("f01-one-rtpengine", "void")},
-		{name: "a call without media", edit: file(f01Held[1]+"/ua-b/out/rtp-in.tsv", ""), want: with("f01-kill", "void")},
+		{name: "a call without media", edit: file(f01Held[1]+"/ua-b/out/rtp-in.tsv", ""), want: noRecord(with("f01-kill", "void"))},
 		{name: "relay-b's block moves", edit: func(t *testing.T, dir string) {
 			writeFile(t, filepath.Join(dir, "node-worker-b.log"), labEvents(t, "b2", "6 Starting Serving", "30 Serving Quarantined"))
 		}, want: with("f01-other-call", "fail")},
@@ -149,7 +169,7 @@ func TestF01LabJudge(t *testing.T) {
 		}, want: with("f01-block-end", "fail")},
 		{name: "no BlockQuarantine", edit: file("blockquarantines.json", `{"items": []}`), want: with("f01-block-end", "fail")},
 		{name: "quarantines not read", edit: file("blockquarantines.json", "{"), want: with("f01-block-end", "void")},
-		{name: "epochs not read", edit: file("relayepochs.json", ""), want: with("f01-block-end", "void")},
+		{name: "epochs not read", edit: file("relayepochs.json", ""), want: noRecord(with("f01-block-end", "void"))},
 		{name: "another end reason", edit: file("relayepochs.json", `{"items": [{"spec": {"claimUID": "u1"}, "status": {"node": {"endReason": "PlannedEnd"}}}]}`), want: with("f01-block-end", "fail")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -221,6 +241,72 @@ func TestF01LabOtherBlock(t *testing.T) {
 		if tc.want == "" && strings.Contains(got, "node-worker-b.log") || !strings.Contains(got, tc.want) {
 			t.Errorf("a log %s: %s, want %q in it", tc.name, got, tc.want)
 		}
+	}
+}
+
+// f01-record has in its reasons what F01 asks for, also when it is void.
+func TestF01LabRecord(t *testing.T) {
+	record := func(t *testing.T, name, s string) g1.Observation {
+		t.Helper()
+		dir := t.TempDir()
+		udps := writeF01Lab(t, dir)
+		pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), udps)
+		if name != "" {
+			writeFile(t, filepath.Join(dir, name), s)
+		}
+		return readF01Lab(dir).record(dir)
+	}
+	const pre = "derivation/f01-record: "
+	want := []string{
+		pre + `held/calls/held-1: the last media came to ua-a -0.1 s after the kill and to ua-b -0.1 s after the kill; its BYE, sent 60.0 s after the kill, ended with "SIP/2.0 200 OK"; its dialog was last listed 59.0 s after the kill`,
+		pre + `held/calls/held-2: the last media came to ua-a -0.1 s after the kill and to ua-b -0.1 s after the kill; its BYE, sent 60.0 s after the kill, ended with "SIP/2.0 200 OK"; its dialog was last listed 60.0 s after the kill`,
+		pre + `"SIP/2.0 200 OK without a second of media both ways": new-1`,
+		pre + `"SIP/2.0 503 Media Relay Timeout": new-0`,
+		pre + `new-2, placed 2.5 s after the kill, was the first of 4 new calls that passed, through set 0 (relay-2); both UAs heard each other 3.0 s after the kill`,
+		pre + `relay-a's block b1, whose RelayEpoch ended with "UnplannedEnd", Quarantined 0.9 s after the kill`,
+		pre + `voip-controller took set 1 off the candidates 3.0 s after the kill`,
+	}
+	if o := record(t, "", ""); o.Result != "holds" || !slices.Equal(strings.Split(strings.Join(reasons(o), "\n"), "\n"), want) {
+		t.Errorf("record() = %s\n%s\nwant\n%s", o.Result, strings.Join(reasons(o), "\n"), strings.Join(want, "\n"))
+	}
+	for _, tc := range []struct{ file, s, void, note string }{
+		{"dialogs.log", "", "dialogs.log: the samples do not go", "its dialog was last listed never"},
+		{"dialogs.log", "at 1019000000000\nend\n", "dialogs.log: the samples do not go", "its dialog was last listed never"},
+		{"dialogs.log", "at 1019000000000\nend\nat 1081000000000\n\tcall-id: c1\nend\n", "", "its dialog was still listed in the last sample, 61.0 s after the kill"},
+		{"dialogs.log", "at 1021000000000\nend\nat 1081000000000\nend\n", "dialogs.log: the samples do not go", ""},
+		{f01Held[1] + "/ua-b/out/rtp-in.tsv", "", "held-2: no packet at ua-b", "to ua-a -0.1 s after the kill and to ua-b at a time not known; its BYE"},
+		{"relayepochs.json", "", "relayepochs.json: ", "relay-a's block b1"},
+		{"node-worker-a.log", "", "node-worker-a.log: the record has no events", "relay-a's block b1"},
+		{"other/calls/new-2/ua-d/out/rtp-in.tsv", "x\n", "new-2: ", "new-3, placed"},
+		{"other/calls/new-0/ua-c/out/steps.jsonl", "", "new-0: its steps cannot be read", "new-2, placed"},
+		{"other.json", `{"call": []}`, "no call was placed after the kill", "relay-a's block b1"},
+		{"setauthorities-watch.json", "", "the watch never saw relay-a's set as a candidate", "relay-a's block b1"},
+	} {
+		o := record(t, tc.file, tc.s)
+		got := strings.Join(reasons(o), "\n")
+		if (o.Result == "void") != (tc.void != "") || !strings.Contains(got, tc.void) || !strings.Contains(got, tc.note) {
+			t.Errorf("record() with %s %q = %s %s, want void for %q and the note %q", tc.file, tc.s, o.Result, got, tc.void, tc.note)
+		}
+	}
+
+	// Only watches that ran throughout show that the set stayed.
+	dir := t.TempDir()
+	pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), writeF01Lab(t, dir))
+	sets := filepath.Join(dir, "setauthorities-watch.json")
+	b, err := os.ReadFile(sets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, _ := strings.Cut(string(b), "\n")
+	writeFile(t, sets, first+"\n")
+	if o := readF01Lab(dir).record(dir); o.Result != "holds" || !strings.Contains(strings.Join(reasons(o), "\n"), "relay-a's set stayed a candidate") {
+		t.Errorf("record() with a set that stayed = %+v", o)
+	}
+	if err := os.Remove(filepath.Join(dir, "watch-whole")); err != nil {
+		t.Fatal(err)
+	}
+	if o := readF01Lab(dir).record(dir); o.Result != "void" || !strings.Contains(strings.Join(reasons(o), "\n"), "a watch ended early") {
+		t.Errorf("record() with a set that stayed, and a watch that ended = %+v", o)
 	}
 }
 
