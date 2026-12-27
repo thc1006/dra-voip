@@ -51,7 +51,7 @@ func applier(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 			Available: true}}
 	api := &fakeAPI{sets: map[string]*v1alpha1.SetAuthority{"set-7": set}, set: set,
 		term: v1alpha1.ControlTerm{ObjectMeta: metav1.ObjectMeta{Name: "kamailio-0", UID: "uid-1"}, Spec: v1alpha1.ControlTermSpec{Term: 3}},
-		epochs: []v1alpha1.RelayEpoch{{ObjectMeta: metav1.ObjectMeta{Name: "re-1"},
+		epochs: []v1alpha1.RelayEpoch{{ObjectMeta: metav1.ObjectMeta{Name: "re-1", CreationTimestamp: metav1.Unix(1, 0)},
 			Spec:   v1alpha1.RelayEpochSpec{Node: "worker-a", Block: "ep-7", Incarnation: 1, ClaimUID: "claim-1", Epoch: epoch, SetID: 7},
 			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}},
 		eos: []v1alpha1.EndpointOwnership{{ObjectMeta: metav1.ObjectMeta{Name: "eo-1"}, Spec: v1alpha1.EndpointOwnershipSpec{

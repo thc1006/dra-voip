@@ -124,7 +124,7 @@ func (e *Executor) apply(ctx context.Context, id int32) error {
 		}
 		// Before its first call, so that the token is older than each.
 		if err == nil && unregistered {
-			err = e.register(ctx, r.Incarnation, re, s)
+			err = e.register(ctx, r.Incarnation, re, s, sa.CreationTimestamp)
 		}
 		// Without a token there is no evidence of its calls' end, so the
 		// node quarantines the block of a relay with this mark.

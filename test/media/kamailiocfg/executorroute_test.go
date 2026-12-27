@@ -133,7 +133,7 @@ func (l relayEpochs) UpdateStatus(_ context.Context, re *v1alpha1.RelayEpoch) (*
 func registrable(sas ...v1alpha1.SetAuthority) relayEpochs {
 	var l relayEpochs
 	for _, sa := range sas {
-		l = append(l, v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: sa.Name},
+		l = append(l, v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: sa.Name, CreationTimestamp: metav1.Unix(1, 0)},
 			Spec: v1alpha1.RelayEpochSpec{Node: "worker-a", Block: blockOf(sa.Spec.SetID), Incarnation: 1,
 				SetID: sa.Spec.SetID, ClaimUID: sa.Spec.ClaimUID, Epoch: sa.Spec.Epoch},
 			Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}})

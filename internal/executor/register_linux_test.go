@@ -328,6 +328,27 @@ func TestRegisterNotCandidate(t *testing.T) {
 	}
 }
 
+// A relay that is not newer than its SetAuthority is not registered. Before
+// Kamailio gives it a call, its RelayEpoch says that it is a candidate, for
+// which its node quarantines the block.
+func TestRegisterCreatedAgain(t *testing.T) {
+	for _, candidate := range []bool{false, true} {
+		e, ctl, api := applier(t)
+		api.set.CreationTimestamp, api.set.Spec.Candidate = api.epochs[0].CreationTimestamp, candidate
+		onCall(ctl, "htable.sets cand 7", func() {
+			if candidate && !api.epochs[0].Status.Kamailio.Candidate {
+				t.Error("a candidate before its RelayEpoch says so")
+			}
+		})
+		if err := e.reconcile(t.Context()); err != nil || (ctl.tables["cand"]["sets"] == "7") != candidate {
+			t.Fatalf("reconcile = %v, cand sets %q; want set 7 a candidate: %t", err, ctl.tables["cand"]["sets"], candidate)
+		}
+		if k := api.epochs[0].Status.Kamailio; k.Registered || k.Token != "" || k.Candidate != candidate {
+			t.Errorf("candidate %t: status.kamailio %+v, want it not registered", candidate, k)
+		}
+	}
+}
+
 // A set's next relay is registered too. But the record is the node's: once
 // Kamailio ran on another node, whose executor acknowledged a later
 // revision, the relay may have had a call there, and is not registered.
