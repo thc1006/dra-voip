@@ -754,22 +754,49 @@ func blockRefusal(err string) bool {
 	return strings.HasPrefix(err, "BlockHeld:") || strings.HasPrefix(err, "BlockNotAvailable:")
 }
 
+// early returns the grants of f02-target's claim from end, when the window
+// ended, until the block was Available again. A grant after until, up to
+// which the record has every event, may have come after that.
+func (c Cut) early(end, until time.Time, lost string) (fails, voids []string) {
+	_, dev := block(c.Claim)
+	for _, e := range c.Record {
+		var x struct{ Block, From, To, Claim, CDIID string }
+		at := time.Unix(0, e.Realtime).UTC()
+		if end.IsZero() || at.Before(end) || json.Unmarshal(e.Data, &x) != nil {
+			continue
+		}
+		switch {
+		case e.Kind == "block-state" && x.Block == dev && (x.From == "Available" || x.To == "Available"):
+			return fails, voids
+		case e.Kind != "prepare-result" || x.Claim != string(c.Target.UID) || x.CDIID == "":
+		case lost != "" && at.After(until):
+			voids = append(voids, fmt.Sprintf("the record does not show whether %s was Available again before f02-target's claim got it in event %d", dev, e.Seq))
+		default:
+			fails = append(fails, fmt.Sprintf("a Prepare of f02-target's claim gave %s in event %d, before %s was Available again", x.CDIID, e.Seq, dev))
+		}
+	}
+	return fails, voids
+}
+
 // DriverLayer judges kind (f02-driver-layer, f03-driver-layer): inside
 // the window dra-voip-node refused each Prepare of f02-target's claim
 // with BlockHeld or BlockNotAvailable and no CDI ID, at least once, and
 // no container of f02-target started. A first refusal for another
-// reason voids it; a grant after the window is accepted. In the variants
+// reason voids it; a grant after the window is accepted once the block was
+// Available again. In the variants
 // where kubelet may end relay-a first, a first result after the window
 // that is BlockHeld by relay-a's claim counts as the refusal. A Prepare
 // belongs to the window by its call or by its result. Events that
 // the record lacks void it from the cut on, also while relay-a still ran.
 func DriverLayer(kind string, c Cut) g1.Observation {
 	start, _, end, voids := c.window()
-	if until, lost := c.whole(start); lost != "" && (end.IsZero() || end.After(until)) {
+	until, lost := c.whole(start)
+	if lost != "" && (end.IsZero() || end.After(until)) {
 		voids = append(voids, "from the cut on dra-voip-node's record is not whole: "+lost)
 	}
+	fails, unsure := c.early(end, until, lost)
+	voids = append(voids, unsure...)
 	cutVoids := len(voids)
-	var fails []string
 	n, inWindow := 0, 0
 	called, prev := map[string]uint64{}, map[string]uint64{} // by process, its Prepare of the window without a result and its last event
 	noResult := func(seq uint64) {
