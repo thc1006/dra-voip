@@ -14,8 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The steps that the drivers of the cases M13, M19, NG13 and NG14 share. A driver
-# sources this file first, which sets kase and the UAs' scripts, script_a
+# The steps that the drivers of the cases M08, M09, M13, M14, M19, NG13 and
+# NG14 share. A driver sources this file first, which sets kase and the UAs' scripts, script_a
 # and script_b, for SIPCASE_VARIANT. The driver then sets out and root;
 # relays, with the relay's namespace and name; bin, where sipcase is;
 # steps, ua-a's steps.jsonl; and ng, a capture of Kamailio's NG to the
@@ -31,10 +31,26 @@
 # limit is how long ua-a and ua-b may run. held says that the gate of the
 # relay, its test build, holds the offer of M14's call.
 script_b='' uas=2 limit=3m held=''
+# The seconds after t0 of the triggers and queries but the BYE, and what
+# the variant needs of the chart. A query names the codec with the most
+# packets in the call so far, so M09's have to come when that is the last one.
+# M08 and M14 do not use plan.
+plan=(10:reinvite-1 20:reinvite-2 25:query) chartargs=()
 case ${SIPCASE_VARIANT:-} in
+m09-change)
+  kase=m09-change script_a=m09-change-ua-a.json
+  plan=(5:reinvite-1 13:query 15:reinvite-2 27:query) chartargs=(--set kamailio.codecChange=true)
+  ;;
+m09-refused)
+  kase=m09-refused script_a=m09-refused-ua-a.json script_b=m09-refused-ua-b.json
+  plan=(5:reinvite-1 13:query 14:refuse 16:reinvite-2 18:query 20:reinvite-3 22:query 25:reinvite-4 28:query) chartargs=(--set kamailio.codecChange=true)
+  ;;
 m13-refuse | m13-slow-refusal) kase=m13 script_a=m13-ua-a.json script_b=${SIPCASE_VARIANT}-ua-b.json ;;
-m19-refuse) kase=m19 script_a=m13-ua-a.json script_b=m13-refuse-ua-b.json ;;
-ng13-refused) kase=ng13 script_a=ng13-refused-ua-a.json ;;
+m19-refuse)
+  kase=m19 script_a=m13-ua-a.json script_b=m13-refuse-ua-b.json
+  plan=(8:sockets-before 10:reinvite-1 15:sockets-after-1 20:reinvite-2 25:query 26:sockets-after-2)
+  ;;
+ng13-refused) kase=ng13 script_a=ng13-refused-ua-a.json plan=(10:reinvite-1 20:reinvite-2) ;;
 ng14-cancel) kase=ng14 script_a=ng14-cancel-ua-a.json script_b=ng14-cancel-ua-b.json ;;
 m08) kase=m08 script_a=bystander-ua-a.json uas=4 limit=6m ;;
 m14-retransmit) kase=m14 script_d=m14-answer-ua-b.json held=1 ;;
@@ -43,7 +59,7 @@ m14-crossing-cancel-first) kase=m14 script_d=m14-cross-ua-b.json ;;
 m14-crossing-200-first) kase=m14 script_d=m14-answer-ua-b.json ;;
 m14-reinvite-cancel) kase=m14 script_d=m14-reinvite-cancel-ua-b.json ;;
 *)
-  echo "${0##*/}: SIPCASE_VARIANT is m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, m08 or m14- and a variant of M14" >&2
+  echo "${0##*/}: SIPCASE_VARIANT is m09-change, m09-refused, m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, m08 or m14- and a variant of M14" >&2
   exit 2
   ;;
 esac
@@ -168,15 +184,15 @@ m14_triggers() {
   [[ $1 == */cancel-in-offer ]] || at $((s + 10)) touch "$out/$1/triggers/m14-bye"
 }
 
-# drive_call COMMAND... reads the Call-ID, creates the triggers of the
-# re-INVITEs 10 s and 20 s after t0, which the driver sets, and of the BYE
-# at 30 s, and for M13, M19 and NG14 queries through COMMAND at 25 s. For
-# M19 it counts the relay's sockets before and after each re-INVITE. For M08
-# it runs m08_calls and creates the trigger of the BYE after that, at 125 s or
-# later: the judge wants ua-a's call to last two minutes. For M14 it does so
-# with m14_call and at 45 s, as that judge wants 40 s.
+# drive_call COMMAND... reads the Call-ID, creates plan's triggers after t0,
+# which the driver sets, and the BYE's at 30 s, and queries through COMMAND
+# when plan says so. For M19 it also counts the relay's sockets then. M19 has
+# M13's scripts and so its triggers. For M08 it runs m08_calls and creates
+# the trigger of the BYE after that, at 125 s or later: the judge wants
+# ua-a's call to last two minutes. For M14 it does so with m14_call and at
+# 45 s, as that judge wants 40 s.
 drive_call() {
-  local t=${script_a%%-*}
+  local e t=${kase/#m19/m13}
   call=$(call_id "$steps")
   if [[ $kase == m08 ]]; then
     m08_calls "$@"
@@ -188,12 +204,13 @@ drive_call() {
     at 45 trigger bystander-bye
     return
   fi
-  [[ $kase != m19 ]] || at 8 sockets before
-  at 10 trigger "$t-reinvite-1"
-  [[ $kase != m19 ]] || at 15 sockets after-1
-  at 20 trigger "$t-reinvite-2"
-  [[ $kase == ng13 ]] || at 25 query "$call" "$@"
-  [[ $kase != m19 ]] || at 26 sockets after-2
+  for e in "${plan[@]}"; do
+    case ${e#*:} in
+    query) at "${e%%:*}" query "$call" "$@" ;;
+    sockets-*) at "${e%%:*}" sockets "${e#*:sockets-}" ;;
+    *) at "${e%%:*}" trigger "$t-${e#*:}" ;;
+    esac
+  done
   at 30 trigger "$t-bye"
 }
 

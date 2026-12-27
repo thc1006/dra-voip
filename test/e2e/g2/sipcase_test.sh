@@ -43,7 +43,8 @@ pjsua=localhost/dra-voip/pjsua:x
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 g2_up() {
-  echo "g2_up $* relays ${g2_relays:-2}${g2_relay_faults:+ with faults}" >>"$T/calls"
+  # install_chart takes the path of the chart from chart, if set.
+  echo "g2_up $* relays ${g2_relays:-2}${g2_relay_faults:+ with faults}${chart:+ of $chart}" >>"$T/calls"
   local i
   for ((i = 1; i <= $1; i++)); do echo "1 10.89.0.22$i 32 5060"; done >"$out/ua.list"
   jq -n '{items: [{spec: {blocks: [{name: "b1", advertisedIP: "10.89.0.2", gateIngress: {bindIP: "10.89.0.2", port: 25101},
@@ -138,7 +139,8 @@ kind)
   ;;
 query) exit "${QUERY_EXIT:-0}" ;;
 judge)
-  echo "${*: -2:1}-${JUDGED:-sip: holds}"
+  kase=${*: -2:1}
+  echo "${kase%%-*}-${JUDGED:-sip: holds}"
   exit "${JUDGE_EXIT:-0}"
   ;;
 esac
@@ -489,6 +491,21 @@ if ((rc != 0)) || ! grep -q "sipcase kind of cancel-in-offer exited with 1" "$T/
   fail "m14, a call that failed: exit $rc, $(cat "$T/out/steps.txt")"
 fi
 stops m14-cancel-in-offer cancel-in-offer || fail "m14, a SIGTERM: $(cat "$T/calls")"
+
+# M09's variants install the chart with codec changes on, and query the
+# relay after each re-INVITE.
+drive m09-change
+((rc == 0)) || fail "m09-change: exit $rc: $(cat "$T/out/steps.txt")"
+grep -qx "g2_up 2 --set kamailio.codecChange=true relays 1" "$T/calls" || fail "m09-change: the chart: $(cat "$T/calls")"
+grep -qx "sipcase $kind -a $T/out/scripts/ua-a.json" "$T/calls" || fail "m09-change: kind: $(cat "$T/calls")"
+sleeps 5 13 15 27 30 || fail "m09-change: slept $(paste -s "$T/sleeps"), want ends at 5 13 15 27 30"
+[[ $(grep -c '^sipcase query' "$T/calls") == 2 ]] || fail "m09-change: queries: $(cat "$T/calls")"
+drive m09-refused
+((rc == 0)) || fail "m09-refused: exit $rc: $(cat "$T/out/steps.txt")"
+grep -qx "sipcase $kind -a $T/out/scripts/ua-a.json -b $T/out/scripts/ua-b.json" "$T/calls" || fail "m09-refused: kind: $(cat "$T/calls")"
+sleeps 5 13 14 16 18 20 22 25 28 30 || fail "m09-refused: slept $(paste -s "$T/sleeps"), want ends at 5 13 14 16 18 20 22 25 28 30"
+[[ $(grep -c '^sipcase query' "$T/calls") == 4 ]] || fail "m09-refused: queries: $(cat "$T/calls")"
+grep -q " -env g0a-podman m09-refused $T/out$" "$T/calls" || fail "m09-refused: judge: $(cat "$T/calls")"
 
 # A failing judgment fails the run, but not that of the slow refusal,
 # which is only recorded.

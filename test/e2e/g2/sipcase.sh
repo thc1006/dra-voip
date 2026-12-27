@@ -16,15 +16,17 @@
 
 # Usage: SIPCASE_VARIANT=VARIANT test/e2e/g2/sipcase.sh OUT_DIR
 #
-# One variant of the cases M13, NG13, NG14, M08 and M14 on the kind cluster of
-# the path case, which test/e2e/g2/lib.sh makes, in a new OUT_DIR:
-# m13-refuse, m13-slow-refusal, ng13-refused, ng14-cancel, m08 or, for M14,
-# m14-retransmit, m14-cancel-in-offer, m14-crossing-cancel-first,
-# m14-crossing-200-first or m14-reinvite-cancel. sipcase kind places the
-# variant's scripted UAs, with ua-a's INVITE sent to ua-b's address on
-# the cluster's network. Counted from the end of ua-a's call step in its
-# steps.jsonl, the driver creates the files that start ua-a's re-INVITEs
-# at 10 s and 20 s and its BYE at 30 s. tcpdump records the network's
+# One variant of the cases M09, M13, NG13, NG14, M08 and M14 on the kind
+# cluster of the path case, which test/e2e/g2/lib.sh makes, in a new OUT_DIR:
+# m09-change, m09-refused, m13-refuse, m13-slow-refusal, ng13-refused,
+# ng14-cancel, m08 or, for M14, m14-retransmit, m14-cancel-in-offer,
+# m14-crossing-cancel-first, m14-crossing-200-first or m14-reinvite-cancel.
+# The first two install the chart with kamailio.codecChange=true. sipcase
+# kind places the variant's scripted UAs, with ua-a's INVITE sent to ua-b's
+# address on the cluster's network. Counted from the end of ua-a's call step
+# in its steps.jsonl, the driver creates the files that start ua-a's
+# re-INVITEs at the times of siplib.sh's plan and its BYE. tcpdump records
+# the network's
 # bridge: SIP, RTP and Kamailio's NG to the gates in
 # capture/bridge.pcap, the NG alone in capture/ng.pcap, and the UAs'
 # packets on the relay's interface, in the network namespace its Pod
@@ -34,8 +36,8 @@
 # container and its node, and their cpu.stat, every 100 ms; steps.txt
 # says the longest time between two of its rows and when it began.
 # Evidence has the name .part until the command that wrote it
-# succeeded. For M13 and NG14 the driver queries the call's relay at 25 s
-# through sipcase query. For M08 the call has no re-INVITE. siplib.sh places
+# succeeded. For M09, M13 and NG14 the driver queries the call's relay by the
+# plan too, through sipcase query. For M08 the call has no re-INVITE. siplib.sh places
 # the case's four calls beside it, in calls/NAME, and queries the relay about
 # all five, while capture/backend.pcap gets the connection of the relay's
 # gate to RTPengine. For M14 it places the variant's one call there, and
@@ -170,7 +172,7 @@ end_run() {
 # The approved oracle bounds the transit of a call of ua-a only through
 # relay-1, and with both relays up Kamailio may pick either.
 g2_relays=1 g2_relay_faults=$held
-g2_up "$uas"
+g2_up "$uas" "${chartargs[@]}"
 
 step "the binaries"
 mkdir -p "$bin"
@@ -277,7 +279,7 @@ verdict=0
 "$bin/sipcase" judge -oracle d2de695de4a5453244f0b9bd6043477b045462daa900ecf7db15f9327bb42fae -env g0a-podman "$kase" "$out" >"$out/verdict.txt.part" || verdict=$?
 cat "$out/verdict.txt.part"
 # A run with no SIP judged and no failure was not judged.
-if grep -Eq "^$kase-(sip: holds|[a-z]+: fail)$" "$out/verdict.txt.part"; then
+if grep -Eq "^${kase%%-*}-(sip: holds|[a-z]+: fail)$" "$out/verdict.txt.part"; then
   mv "$out/verdict.txt.part" "$out/verdict.txt"
 else
   failed+=("sipcase judge could not judge the run")
