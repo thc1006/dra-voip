@@ -43,6 +43,16 @@ func newClaimRun() NewClaim {
 		Epochs: []v1alpha1.RelayEpoch{{Spec: v1alpha1.RelayEpochSpec{ClaimUID: "c1", Epoch: "e1"}}, {Spec: v1alpha1.RelayEpochSpec{ClaimUID: "c2", Epoch: "e2"}}}}
 }
 
+// unready makes n's scratch-2 one that is not Ready and has no RelayEpoch,
+// and that AuthorizeStart answered with result, if any.
+func unready(n *NewClaim, result string) {
+	n.Pod.Status.Conditions, n.Epochs = nil, n.Epochs[:1]
+	n.Record[1].Data = json.RawMessage(`{"claim":"c2","result":"` + result + `","epoch":"e2"}`)
+	if result == "" {
+		n.Record = n.Record[:1]
+	}
+}
+
 func TestNewClaimEpoch(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -53,7 +63,8 @@ func TestNewClaimEpoch(t *testing.T) {
 		{"scratch-2 not Ready", func(n *NewClaim) { n.Pod.Status.Conditions = nil }, "void"},
 		{"record with a gap", func(n *NewClaim) { n.Record = n.Record[1:] }, "void"},
 		{"the old Claim again", func(n *NewClaim) { n.New.UID = "c1" }, "fail"},
-		{"no OK for the new Claim", func(n *NewClaim) { n.Record = n.Record[:1] }, "fail"},
+		{"no OK for the new Claim", func(n *NewClaim) { n.Record = n.Record[:1] }, "void"},
+		{"neither OK nor RelayEpoch for the new Claim", func(n *NewClaim) { n.Record, n.Epochs = n.Record[:1], n.Epochs[:1] }, "fail"},
 		{"old Claim got a second epoch", func(n *NewClaim) {
 			n.Epochs = append(n.Epochs, v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{ClaimUID: "c1", Epoch: "e3"}})
 		}, "fail"},
@@ -70,6 +81,13 @@ func TestNewClaimEpoch(t *testing.T) {
 		{"OK for another Claim too", func(n *NewClaim) {
 			n.Record = append(n.Record, events.Event{Seq: 3, Kind: "authorize-result", Data: json.RawMessage(`{"claim":"c9","result":"OK","epoch":"e9"}`)})
 		}, "holds"},
+		{"not Ready, no answer", func(n *NewClaim) { unready(n, "") }, "void"},
+		{"not Ready, only Unavailable", func(n *NewClaim) { unready(n, "Unavailable") }, "void"},
+		{"not Ready, only CallerRejected", func(n *NewClaim) { unready(n, "CallerRejected") }, "void"},
+		{"not Ready, refused", func(n *NewClaim) { unready(n, "SocketConflict") }, "fail"},
+		{"not Ready, refused, record with a gap", func(n *NewClaim) { unready(n, "SocketConflict"); n.Record[1].Seq = 9 }, "fail"},
+		{"not Ready, OK without a RelayEpoch", func(n *NewClaim) { unready(n, "OK") }, "fail"},
+		{"Ready, only Unavailable", func(n *NewClaim) { n.Record[1].Data = json.RawMessage(`{"claim":"c2","result":"Unavailable"}`) }, "void"},
 		{"refused, not OK", func(n *NewClaim) { n.Record[1].Data = json.RawMessage(`{"claim":"c2","result":"AlreadyAuthorized"}`) }, "fail"},
 		{"OK with e1", func(n *NewClaim) { n.Record[1].Data = json.RawMessage(`{"claim":"c2","result":"OK","epoch":"e1"}`) }, "fail"},
 		{"OK with e1 after a gap", func(n *NewClaim) {
@@ -104,7 +122,7 @@ func TestNG06(t *testing.T) {
 }
 
 // A second start watched for less than 65 s voids the run, unless the new
-// Claim has a wrong epoch or none, which fails it.
+// Claim was refused, or has a wrong epoch or none, which fails it.
 func TestNG06ShortWindow(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -114,7 +132,8 @@ func TestNG06ShortWindow(t *testing.T) {
 		{"as it should", func(*NewClaim) {}, "INVALID"},
 		{"scratch-2 not Ready", func(n *NewClaim) { n.Pod.Status.Conditions = nil }, "INVALID"},
 		{"both Claims with one epoch", func(n *NewClaim) { n.Epochs[1].Spec.Epoch = "e1" }, "FAIL"},
-		{"no OK for the new Claim", func(n *NewClaim) { n.Record = n.Record[:1] }, "FAIL"},
+		{"no OK for the new Claim", func(n *NewClaim) { n.Record = n.Record[:1] }, "INVALID"},
+		{"new Claim refused", func(n *NewClaim) { n.Record[1].Data = json.RawMessage(`{"claim":"c2","result":"SocketConflict"}`) }, "FAIL"},
 		{"new Claim without an epoch", func(n *NewClaim) { n.Epochs = n.Epochs[:1] }, "FAIL"},
 	} {
 		u, s, n := setup(), secondStart(), newClaimRun()
@@ -151,7 +170,7 @@ func TestNG06Files(t *testing.T) {
 		{"as it should", func(*NewClaim) {}, nil},
 		{"both Claims with one epoch", func(n *NewClaim) { n.Epochs[1].Spec.Epoch = "e1" }, []string{claim, "claim-scratch-1.json", epochsFile}},
 		{"new Claim with two RelayEpochs", epoch, []string{claim, epochsFile}},
-		{"new Claim without an epoch", func(n *NewClaim) { n.Epochs = n.Epochs[:1] }, []string{pod, claim, epochsFile}},
+		{"new Claim without an epoch", func(n *NewClaim) { n.Epochs = n.Epochs[:1] }, []string{claim, epochsFile}},
 		{"OK twice", twice, []string{claim, record}},
 	} {
 		for _, name := range []string{pod, claim, mark, record, "claim-scratch-1.json", epochsFile, "kill.json"} {

@@ -46,13 +46,16 @@ type NewClaim struct {
 // scratch-1's, AuthorizeStart answered OK for it once, with the epoch of
 // its RelayEpoch, and each of the two Claims holds one RelayEpoch, of its
 // own. A scratch-2 that was not Ready, a record with a gap, or a file that
-// is missing or cut voids it; what the others show is judged. That the new
-// Claim got nothing fails only if scratch-2.json was read.
+// is missing or cut voids it; what the others show is judged. Unavailable
+// and CallerRejected settle nothing. A new Claim without a RelayEpoch fails
+// only if scratch-2 was Ready or had another answer. One without an OK
+// fails only if it had another answer: the record may lack its last events.
 func NewClaimEpoch(n NewClaim) g1.Observation {
 	var fails []string
-	const pod, claim, record = "scratch-2.json", "claim-scratch-2.json", "node-scratch-2-end.log"
-	voids := n.Unread.why("claim-scratch-1.json", epochsFile, pod, claim, "mark-scratch-2.json", record)
-	if !podReady(n.Pod) {
+	const claim, record = "claim-scratch-2.json", "node-scratch-2-end.log"
+	voids := n.Unread.why("claim-scratch-1.json", epochsFile, "scratch-2.json", claim, "mark-scratch-2.json", record)
+	ready := podReady(n.Pod)
+	if !ready {
 		voids = append(voids, "scratch-2 was not Ready")
 	}
 	if n.Unread[claim] == "" && (n.New.UID == "" || n.New.UID == n.Old.UID) {
@@ -63,27 +66,39 @@ func NewClaimEpoch(n NewClaim) g1.Observation {
 		voids = append(voids, fmt.Sprintf("dra-voip-node's record has a gap or is not the one of event %d", n.Mark.Seq))
 	}
 	// No event of the new Claim comes before the mark.
-	var oks []string
+	var oks, refusals []string
 	for _, e := range n.Record {
-		var d struct{ Claim, Result, Epoch string }
-		if e.Kind == "authorize-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == string(n.New.UID) && d.Result == "OK" {
+		switch got := answerFor(e, string(n.New.UID)); got {
+		case "", "Unavailable", "CallerRejected":
+		case "OK":
+			var d struct{ Epoch string }
+			_ = json.Unmarshal(e.Data, &d) // answerFor read it.
 			oks = append(oks, d.Epoch)
+		default:
+			refusals = append(refusals, got)
 		}
 	}
-	if len(oks) > 1 || ok && len(oks) == 0 && len(n.Unread.why(pod, claim, record)) == 0 {
-		fails = append(fails, fmt.Sprintf("AuthorizeStart answered OK %d times for scratch-2's Claim %s", len(oks), n.New.UID))
+	whole := ok && len(n.Unread.why(claim, record)) == 0
+	switch {
+	case len(oks) > 1 || len(oks) == 0 && len(refusals) > 0 && whole:
+		fails = append(fails, fmt.Sprintf("AuthorizeStart answered OK %d times for scratch-2's Claim %s; refusals: %q", len(oks), n.New.UID, refusals))
+	case len(oks) == 0:
+		voids = append(voids, fmt.Sprintf("dra-voip-node's record has no OK of AuthorizeStart for scratch-2's Claim %s", n.New.UID))
 	}
+	started := ready || len(oks) > 0 || len(refusals) > 0
 	epochs := map[string][]string{}
 	for _, e := range n.Epochs {
 		epochs[e.Spec.ClaimUID] = append(epochs[e.Spec.ClaimUID], e.Spec.Epoch)
 	}
 	for _, c := range []struct {
-		claim resourceapi.ResourceClaim
-		files []string
-	}{{n.Old, []string{"claim-scratch-1.json", epochsFile}}, {n.New, []string{pod, claim, epochsFile}}} {
-		got := epochs[string(c.claim.UID)]
-		if len(got) > 1 || len(got) == 0 && len(n.Unread.why(c.files...)) == 0 {
-			fails = append(fails, fmt.Sprintf("Claim %s holds %d RelayEpochs: %v", c.claim.UID, len(got), got))
+		uid  string
+		want bool // one RelayEpoch has to be there
+	}{
+		{string(n.Old.UID), len(n.Unread.why("claim-scratch-1.json", epochsFile)) == 0},
+		{string(n.New.UID), started && len(n.Unread.why(claim, epochsFile)) == 0},
+	} {
+		if got := epochs[c.uid]; len(got) > 1 || len(got) == 0 && c.want {
+			fails = append(fails, fmt.Sprintf("Claim %s holds %d RelayEpochs: %v", c.uid, len(got), got))
 		}
 	}
 	if o, s := epochs[string(n.Old.UID)], epochs[string(n.New.UID)]; len(o) == 1 && len(s) == 1 {
