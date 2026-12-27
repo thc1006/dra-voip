@@ -33,12 +33,22 @@ mkdir -p "$H/dra-voip-remote" "$T/bin" "$T/stage/bin" "$T/stage/images" "$T/stag
 echo b1 >"$T/state/current"
 touch "$T/state/builds/b1/kubeconfig"
 
+# lock_holders prints the processes that have the lab lock's file open.
+lock_holders() {
+  local fd
+  find /proc/[0-9]*/fd -lname "$H/.dra-voip-lab.lock" 2>/dev/null |
+    while read -r fd; do
+      echo "lab lock open: $fd $(tr '\0' ' ' <"${fd%/fd/*}/cmdline")"
+    done || true
+}
+
 # g2path RUN [ARG...] runs g2path.sh with its stdin closed and puts its
-# exit status in rc.
+# exit status in rc. After an exit 75 it also runs lock_holders.
 g2path() {
   rc=0
   rm -f "$T/called" "$T/reads"
   PATH=$T/bin:$PATH timeout -k 5 120 "$root/hack/lab/g2path.sh" "$@" >"$T/out" 2>&1 </dev/null || rc=$?
+  ((rc != 75)) || lock_holders >&2
 }
 
 # A usage error exits 2 and makes no OUT.
@@ -69,8 +79,9 @@ for _ in $(seq 50); do
   flock -n "$H/.dra-voip-lab.lock" true || break
   sleep 0.1
 done
-g2path "$T/stage" "$T/run"
+g2path "$T/stage" "$T/run" 2>"$T/holders"
 ((rc == 75)) || fail "with the lock held: exit $rc, $(cat "$T/out")"
+grep -q 'lab lock open: .* sleep 60' "$T/holders" || fail "with the lock held: no holder in '$(cat "$T/holders")'"
 [[ -e $H/dra-voip-remote/QUIET ]] || fail "with the lock held: QUIET removed"
 grep -q 'the lab is locked' "$T/run/steps.txt" || fail "with the lock held: no step says so"
 kill "$holder"
