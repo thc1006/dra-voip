@@ -98,7 +98,8 @@ func TestUseWorkerC(t *testing.T) {
 	if built[1].Name != "worker-a" {
 		t.Error("the build's own records changed")
 	}
-	for _, text := range []string{`[]`, `[{"name": "worker-a", "boot": {"release": "6.12"}}]`, `[{"name": "worker-c"}]`, `{`} {
+	const one = `{"name": "worker-c", "boot": {"release": "6.12"}}`
+	for _, text := range []string{`[]`, `[{"name": "worker-a", "boot": {"release": "6.12"}}]`, `[{"name": "worker-c"}]`, `[` + one + `, ` + one + `]`, `{`} {
 		writeFile(t, file, text)
 		if err := d.UseWorkerC(file); err == nil {
 			t.Errorf("worker-c.json %s: no error", text)
