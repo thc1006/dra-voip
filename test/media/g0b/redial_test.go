@@ -545,6 +545,25 @@ func TestQueryCountsFromSecondCall(t *testing.T) {
 	}
 }
 
+// The calls of an item that is apart last redialExtra longer on the G2 path.
+func TestApartCallLength(t *testing.T) {
+	for _, tc := range []struct {
+		variant string
+		g2      bool
+		want    time.Duration
+	}{
+		{"different-relay", true, 20*time.Second + redialExtra},
+		{"different-relay", false, 20 * time.Second},
+		{"same-relay", true, 20 * time.Second},
+	} {
+		o := &fakeOps{g2: tc.g2}
+		runFakeItem(t, o, &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: tc.variant}, Purpose: "check"})
+		if o.callLen != tc.want {
+			t.Errorf("%s, G2 %t: a call of %v, want %v", tc.variant, tc.g2, o.callLen, tc.want)
+		}
+	}
+}
+
 // Only on the G2 path is the callee of a second call that needs its own
 // relay told to ring.
 func TestRingingCallee(t *testing.T) {
