@@ -606,6 +606,7 @@ func TestX04RowsHandover(t *testing.T) {
 // TestX04Left stops the driver in a row and wants the files that the
 // judges need of what it saw.
 func TestX04Left(t *testing.T) {
+	const cutSteps = `eval "whole_$(declare -f ua_get)"; ua_get() { whole_ua_get "$1"; printf '{"id": "by' >>"$1/c-caller/steps.jsonl"; }; `
 	calls, out, ok := driver(t, journalSh+"steps=(7); row_0; row_1; row_3; row_4; "+nodeLog("Cleaning", "Quarantined")+"cap=0; row_13", "FAKE_WATCH=1")
 	if missed, _ := os.ReadFile(filepath.Join(out, "missed.txt")); !ok || string(missed) != "cluster: b-relay-a was not Available again within 0 s\n" {
 		t.Fatalf("row 13 with block 1 Quarantined: ok %t, missed.txt %q, calls\n%s", ok, missed, calls)
@@ -623,6 +624,15 @@ func TestX04Left(t *testing.T) {
 	}
 	if o, err := PlannedEnd(out, "main"); err != nil || o.Result != "fail" {
 		t.Errorf("PlannedEnd() of what is left = %+v, %v; want fail", o, err)
+	}
+	// Call c is known also when it does not end in row 20, and with a last
+	// line of its steps cut short.
+	calls, out, ok = driver(t, journalSh+cutSteps+"steps=(); row_0; row_1; row_3; row_15; row_16; row_17; row_19; cap=0; row_20", "FAKE_WATCH=1", "FAKE_NOT_DONE=c-caller bye")
+	b, _ := os.ReadFile(filepath.Join(out, "handover.json"))
+	missed, _ := os.ReadFile(filepath.Join(out, "missed.txt"))
+	if want := `{"block":"b-relay-a","new":"u-relay-c","call":"call-c","old":"u-relay-a","oldEpoch":"ea"}`; !ok || compact(t, b) != want ||
+		string(missed) != "call c-caller bye: call c did not end within 0 s\n" {
+		t.Errorf("row 20 without the end of call c: ok %t, missed.txt %q, handover.json %s, calls\n%s\nwant %s", ok, missed, b, calls, want)
 	}
 	// Before the first relay, nothing is known of either file.
 	calls, out, ok = driver(t, "g2_relay() { return 1; }; row_0; row_1")
