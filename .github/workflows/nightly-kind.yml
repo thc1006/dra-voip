@@ -116,8 +116,11 @@ jobs:
             ${{ runner.temp }}/run/modules-diff.txt
             ${{ runner.temp }}/run/summary/summary.txt
             ${{ runner.temp }}/run/summary/sharedip.json
+            ${{ runner.temp }}/run/blocks.json
             ${{ runner.temp }}/run/packets.txt
             ${{ runner.temp }}/run/sockets-*.err
+            ${{ runner.temp }}/run/sockets-*.txt
+            ${{ runner.temp }}/run/worker-tcpdump.stderr
             ${{ runner.temp }}/run/call*/smoke.txt
           if-no-files-found: warn
           retention-days: 14
