@@ -40,6 +40,15 @@ acked() {
     jq -e '.items | length > 0 and all(.status.revision >= .spec.revision and .status.readBack == "Matched")'
 }
 
+# set_times writes to OUT_DIR/set-times.txt how many seconds after the
+# first set's creation each was created and read back.
+set_times() {
+  "${kubectl[@]}" get setauthorities -o json |
+    jq -r '(.items | map(.metadata.creationTimestamp | fromdate) | min) as $t | .items[] |
+      "\(.metadata.name) created \((.metadata.creationTimestamp | fromdate) - $t) read back \((.status.time | fromdate) - $t)"' >"$out/set-times.txt"
+  step "the last of $(wc -l <"$out/set-times.txt") sets read back after $(sort -n -k6 "$out/set-times.txt" | tail -n 1 | cut -d' ' -f6) s"
+}
+
 # candidate UID: Kamailio holds a candidate set under Claim UID UID.
 candidate() {
   "${kubectl[@]}" get setauthorities -o json | jq -e --arg c "$1" 'any(.items[];
@@ -247,6 +256,7 @@ g2_up() {
   step "the sets, then the blocks"
   "${kubectl[@]}" apply -f "$out/sets.yaml"
   wait_for 120 "read-back of every set from Kamailio" acked
+  set_times
   blocks
 
   step "the relays"
