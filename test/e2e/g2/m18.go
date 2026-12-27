@@ -65,7 +65,8 @@ const (
 // relay-1's gate, KamailioIP Kamailio's address in the release,
 // KamailioSockets the local addresses of its UDP sockets, RouteSources
 // the source its node's routes give to each gate's address, and
-// Quarantines the BlockQuarantines at the end.
+// Quarantines the BlockQuarantines at the end. Unread says which of the
+// files behind these last four could not be read whole, and why.
 type Access struct {
 	Tables          map[string][4]NftTable
 	Worker, Gate    string
@@ -77,6 +78,7 @@ type Access struct {
 	KamailioSockets []string
 	RouteSources    map[string]string
 	Quarantines     []v1alpha1.BlockQuarantine
+	Unread          []string
 }
 
 // accessRules reports whether t has the access rules of nftrules.
@@ -132,10 +134,10 @@ func (a Access) gotThrough(kind string, fails, through, voids []string) g1.Obser
 // access rules were listed once installed
 // and gone once removed, and each worker's table and media counters kept
 // their handles, with no counter reset quarantining a block. It only
-// voids, also for a listing that is missing or cut, and hides no request
+// voids, also for a file that is missing or cut, and hides no request
 // that got through.
 func AccessSetup(a Access) g1.Observation {
-	var voids []string
+	voids := slices.Clone(a.Unread)
 	if len(a.KamailioSockets) == 0 {
 		voids = append(voids, "no socket of Kamailio was listed")
 	}
@@ -326,9 +328,15 @@ func readAccess(dir string) (Access, error) {
 		}
 	}
 	var quarantines v1alpha1.BlockQuarantineList
-	for name, v := range map[string]any{"relay-1-block.json": &block, "kamailio.json": &kamailio, "objects/blockquarantines.json": &quarantines} {
-		if err := ReadJSON(dir, name, v); err != nil {
-			return a, err
+	if err := ReadJSON(dir, "relay-1-block.json", &block); err != nil {
+		return a, err
+	}
+	for _, f := range []struct {
+		name string
+		v    any
+	}{{"kamailio.json", &kamailio}, {"objects/blockquarantines.json", &quarantines}} {
+		if err := ReadJSON(dir, f.name, f.v); err != nil {
+			a.Unread = append(a.Unread, inRun(dir, err))
 		}
 	}
 	a.Worker, a.Gate, a.Quarantines = block.Worker, nftcount.GateCounter(block.Device), quarantines.Items
@@ -339,17 +347,22 @@ func readAccess(dir string) (Access, error) {
 			}
 		}
 	}
-	text, err := readTexts(dir, "kamailio-sockets", "routes-kamailio")
-	if err != nil {
-		return a, err
+	list := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			a.Unread = append(a.Unread, inRun(dir, err))
+		} else if len(b) > 0 && !bytes.HasSuffix(b, []byte("\n")) {
+			a.Unread = append(a.Unread, name+" is cut")
+		}
+		return string(b)
 	}
-	for l := range strings.Lines(text["kamailio-sockets"]) {
+	for l := range strings.Lines(list("kamailio-sockets.txt")) {
 		if f := strings.Fields(l); len(f) > 3 {
 			a.KamailioSockets = append(a.KamailioSockets, f[3])
 		}
 	}
 	a.RouteSources = map[string]string{}
-	for l := range strings.Lines(text["routes-kamailio"]) {
+	for l := range strings.Lines(list("routes-kamailio.txt")) {
 		f := strings.Fields(l)
 		if i := slices.Index(f, "src"); i > 0 && i+1 < len(f) {
 			a.RouteSources[f[0]] = f[i+1]
@@ -370,13 +383,16 @@ func readAccess(dir string) (Access, error) {
 		var ts [4]NftTable
 		for i, when := range []string{"before", "installed", "tested", "removed"} {
 			if ts[i], err = readNft(filepath.Join(dir, "nft-"+w+"-"+when+".json")); err != nil {
-				ts[i] = NftTable{Unread: strings.ReplaceAll(err.Error(), dir+"/", "")}
+				ts[i] = NftTable{Unread: inRun(dir, err)}
 			}
 		}
 		a.Tables[w] = ts
 	}
 	return a, nil
 }
+
+// inRun is the text of err, with the files of the run in dir named from there.
+func inRun(dir string, err error) string { return strings.ReplaceAll(err.Error(), dir+"/", "") }
 
 // readResults reads how the pings and the connections ended, each from
 // its own file in dir. One that cannot be read leaves no record.

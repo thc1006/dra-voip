@@ -17,8 +17,11 @@ limitations under the License.
 package g2
 
 import (
+	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -288,12 +291,59 @@ func TestM18(t *testing.T) {
 	}
 }
 
-// A run without one of its other files has nothing to judge, which voids it.
-func TestM18MissingFile(t *testing.T) {
+// A run that does not say which block and worker it tested has nothing to
+// judge, which voids it.
+func TestM18NoBlock(t *testing.T) {
 	files := accessFiles(accessRun())
-	delete(files, "kamailio.json")
-	if _, err := M18(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), "kamailio.json") {
-		t.Errorf("M18() without kamailio.json = %v, want an error naming it", err)
+	delete(files, "relay-1-block.json")
+	if _, err := M18(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), "relay-1-block.json") {
+		t.Errorf("M18() without relay-1-block.json = %v, want an error naming it", err)
+	}
+}
+
+// A file of the setup that is missing, empty or cut voids m18-setup, and
+// hides no request that got through.
+func TestM18SetupFile(t *testing.T) {
+	for _, file := range []string{"kamailio.json", "objects/blockquarantines.json", "kamailio-sockets.txt", "routes-kamailio.txt"} {
+		for _, how := range []string{"missing", "empty", "cut"} {
+			for _, nobody := range []string{"timeout", "connected"} {
+				a := accessRun()
+				a.Connects["nobody"] = nobody
+				dir := writeFiles(t, accessFiles(a))
+				f := filepath.Join(dir, file)
+				b, err := os.ReadFile(f)
+				switch how {
+				case "missing":
+					err = errors.Join(err, os.Remove(f))
+				case "empty":
+					err = errors.Join(err, os.WriteFile(f, nil, 0o644))
+				default:
+					err = errors.Join(err, os.WriteFile(f, b[:len(b)-1], 0o644))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				obs, err := M18(dir)
+				if err != nil {
+					t.Fatalf("%s %s: M18() = %v", file, how, err)
+				}
+				want := []runjson.JudgmentResult{"holds", "void", "holds", "holds", "holds"}
+				if nobody == "connected" {
+					want[3] = "fail"
+				}
+				var got []runjson.JudgmentResult
+				for _, o := range obs {
+					got = append(got, o.Result)
+				}
+				if !slices.Equal(got, want) || strings.Contains(fmt.Sprint(obs), dir) {
+					t.Errorf("%s %s, as nobody %s: M18() = %v %v, want %v, and no directory", file, how, nobody, got, obs, want)
+				}
+				// An empty list is whole, and has no socket or route.
+				if (how != "empty" || strings.HasSuffix(file, ".json")) && !strings.Contains(fmt.Sprint(obs[1].Reasons), filepath.Base(file)) {
+					t.Errorf("%s %s: reasons %q do not name it", file, how, obs[1].Reasons)
+				}
+			}
+		}
 	}
 }
 
