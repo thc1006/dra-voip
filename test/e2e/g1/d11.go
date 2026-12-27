@@ -475,11 +475,11 @@ func RevokedReplayRejected(r Replay) Observation {
 	return c.done()
 }
 
-// Forcing is C6 of D11-G1, in starting only: the relay's block and its
-// state after the boot, the new claim that was allocated the device
-// Written, what dra-voip-node's Prepares of it gave (see PreparedAgain),
-// and, if Checked, whether worker-a then had a block held by it, its CDI
-// spec or its config directory.
+// Forcing is C6 of D11-G1, in starting and in D11's serving: the relay's
+// block and its state after the boot, the new claim that was allocated the
+// device Written, what dra-voip-node's Prepares of it gave (see
+// PreparedAgain), and, if Checked, whether worker-a then had a block held
+// by it, its CDI spec or its config directory.
 type Forcing struct {
 	Block, State, UID, Written    string
 	Results                       []string
@@ -524,10 +524,10 @@ func QuarantinedRejected(f Forcing) Observation {
 	return c.done()
 }
 
-// JudgeD11 sets the verdict of D11-G1's starting and prepared. It is
-// INVALID when the evidence shows that the setup or the reset g1.md
-// requires did not happen, whatever the observations show; otherwise as
-// Judge.
+// JudgeD11 sets the verdict of D11-G1's starting and prepared and of
+// D11's serving. It is INVALID when the evidence shows that the setup or
+// the reset g1.md requires did not happen, whatever the observations show;
+// otherwise as Judge.
 func (r *VariantRun) JudgeD11() {
 	voids := slices.DeleteFunc(d11Voids(r.Observations), func(v runjson.Reason) bool { return !strings.HasPrefix(string(v), "environment-assumption/") })
 	if len(voids) > 0 {

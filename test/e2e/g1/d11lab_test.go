@@ -185,14 +185,10 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 		NodeBoots: [2]string{field("harness-log", "before/node-boot-id.txt", 0), field("harness-log", "after/node-boot-id.txt", 0)},
 		Node: append(record("dra-voip-node-previous", "component-log", nodeLogs[0]),
 			record("dra-voip-node-after", "component-log", nodeLogs[1])...),
-		Observer:  record("observer-readings", "observer-readings", "after/observer.txt"),
-		Journal:   string(read("journal-after", "component-log", "after/journal.txt")),
-		Container: containerSum(field("harness-log", "after/container-endpoint-sha256.txt", 0))}
-	n, err := strconv.Atoi(field("harness-log", "before/relay-1-containers.txt", 0))
-	if err != nil {
-		n = -1
-	}
-	x.Containers = n
+		Observer:   record("observer-readings", "observer-readings", "after/observer.txt"),
+		Journal:    string(read("journal-after", "component-log", "after/journal.txt")),
+		Containers: int(raw.count("before/relay-1-containers.txt")),
+		Container:  containerSum(field("harness-log", "after/container-endpoint-sha256.txt", 0))}
 	for i, step := range []string{"before", "after"} {
 		var whole bool
 		x.Checkpoint[i], whole = checkpointCDI(read(runjson.ID("kubelet-checkpoint-"+step), "kubelet-checkpoint", step+"/checkpoint.json"), x.UID)
@@ -203,7 +199,7 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 	reset := runjson.Injection{ID: "vm-reset", Kind: "vm-reset", Observer: "lab-host", Host: "worker-a", Clock: "CLOCK_REALTIME",
 		Observed: x.Boots[1] != "" && x.Boots[0] != x.Boots[1]}
 	r.Injections = append(r.Injections, reset)
-	obs := []Observation{RebuildBeforeRegister(x), SameCDI(x, r.Variant != "starting"), NoNewAllocation(x), BootChanged(x)}
+	obs := []Observation{RebuildBeforeRegister(x), SameCDI(x, r.Variant == "prepared" || r.Variant == "register-early"), NoNewAllocation(x), BootChanged(x)}
 	raw.void(&obs[0], append(nodeLogs, "after/observer.txt")...)
 	raw.void(&obs[1], nodeLogs...)
 	if r.Variant == "register-early" {
@@ -224,7 +220,7 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 	held, ok := holder(t, stateDB("after/state-relay-r"), rclaim)
 	replay.Holder, replay.Checked = held != "", checked && ok
 	obs = append(obs, RevokedReplayRejected(replay))
-	if r.Variant == "starting" {
+	if r.Variant == "starting" || r.Variant == "serving" {
 		var claim resourceapi.ResourceClaim
 		_ = json.Unmarshal(read("c6-claim", "api-snapshot", "after/c6-claim.json"), &claim)
 		f := Forcing{UID: string(claim.UID), Block: x.Claims[0][x.UID], Written: device(claim),
@@ -237,6 +233,9 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 		o := QuarantinedRejected(f)
 		raw.void(&o, nodeLogs...)
 		obs = append(obs, o)
+	}
+	if r.Variant == "serving" {
+		obs = append(obs, judgeServing(raw, x.Claims[0][x.UID])...)
 	}
 	r.Observations = obs
 	r.JudgeD11()
@@ -281,6 +280,15 @@ func (l labRaw) field(kind runjson.FileKind, name string, i int) string {
 		return ""
 	}
 	return f[i]
+}
+
+// count returns the number that name starts with, -1 when it has none.
+func (l labRaw) count(name string) int64 {
+	n, err := strconv.ParseInt(l.field("harness-log", name, 0), 10, 64)
+	if err != nil {
+		return -1
+	}
+	return n
 }
 
 // record returns the event record in name without the lines that cannot

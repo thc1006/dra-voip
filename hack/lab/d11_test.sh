@@ -111,6 +111,7 @@ F=$T/fake
 mkdir -p "$F" "$T/s2/builds/b1" "$T/s2/bin/current" "$T/h2" "$T/stage2/bin"
 echo b1 >"$T/s2/current"
 echo '{"commit": "c"}' >"$T/s2/builds/b1/build.json"
+echo '{"images": []}' >"$T/s2/builds/b1/images.json"
 cp "$T/state/bin/current/labctl" "$T/s2/bin/current/"
 printf 'NODE=n\nNODE_FAULTS=f\nCONTROLLER=c\nRELAY=r\nEXECUTOR=e\nPOSTGRES=p\n' >"$T/stage2/images.env"
 echo c >"$T/stage2/commit"
@@ -123,6 +124,7 @@ source "$root/hack/lab/fakeprobes.sh"
 fake_probes "$F/sleep" "$T/stage2/bin/probe" "$T/probe.args"
 # Each g0run logs its words. With $T/hold, call 2's runs past the reset
 # until a second after the journal is read, and logs a stop under QUIET.
+# call2.over marks its end.
 cat >"$T/stage2/bin/g0run" <<SH
 #!/bin/bash
 echo "g0run \$*" >>"$T/calls"
@@ -130,10 +132,11 @@ echo "g0run \$*" >>"$T/calls"
 echo \$\$ >"$T/g0run.pid"
 trap '[[ ! -e $T/h2/dra-voip-remote/QUIET ]] || echo "g0run stopped under QUIET" >>"$T/calls"; exit 143' TERM
 : >"$T/call2"
-[[ -e $T/hold ]] || exit 0
+[[ -e $T/hold ]] || { : >"$T/call2.over"; exit 0; }
 while [[ -e $T/hold ]]; do sleep 0.1; done
 until [[ -e $T/journal ]]; do sleep 0.1; done
 sleep 1
+: >"$T/call2.over"
 SH
 printf '#!/bin/sh\necho []\n' >"$F/ip"
 # virsh version is read for the lab's state; any other call is the reset.
@@ -163,7 +166,8 @@ case \$* in
 esac
 cat >/dev/null
 SH
-# worker-a's relay-1 has a container of the boot before and one of this.
+# worker-a's relay-1 has a container of the boot before and one of this,
+# and one more once kubelet has tried its Pod again.
 mkdir "$T/vm"
 printf '#!/bin/sh\nexec "$@"\n' >"$T/vm/sudo"
 b=$(awk '/^btime /{print $2}' /proc/stat)
@@ -175,19 +179,22 @@ pods*) echo p1 ;;
 *-q) printf 'c1\\nc2\\n' ;;
 *) printf '{\\n  "containers": [\\n'
   printf '    {\\n      "id": "%s",\\n      "createdAt": "%s000000000"\\n    },\\n' c1 $((b - 60)) c2 $((b + 60))
+  [[ ! -e $T/tried ]] || printf '    {\\n      "id": "c3",\\n      "createdAt": "%s000000000"\\n    },\\n' $((b + 120))
   printf '  ]\\n}\\n' ;;
 esac
 SH
-# With $T/nonft it fails once relay-r is made.
+# With $T/nonft it fails once call 2 has started.
 cat >"$T/vm/nft" <<SH
 #!/bin/bash
-[[ ! -e $T/nonft ]] || ! grep -q 'create relay-r' "$T/calls" || exit 1
+[[ ! -e $T/nonft || ! -e $T/call2 ]] || exit 1
 if [[ ! -e $T/frozen ]]; then
   echo >>"$T/packets"
 elif [[ -e $T/call2 ]]; then
-  # Call 2's media reaches the counter at the second read since it started.
+  # Call 2's media reaches the counter from the second read since it started.
   echo >>"$T/call2"
-  [[ \$(wc -l <"$T/call2") != 2 ]] || { echo >>"$T/packets"; echo media >>"$T/calls"; }
+  n=\$(wc -l <"$T/call2")
+  ((n < 2)) || echo >>"$T/packets"
+  ((n != 2)) || echo media >>"$T/calls"
 fi
 printf 'table inet dravoip {\n\tcounter media-x {\n\t\tpackets %s bytes 0\n\t}\n}\n' "\$(wc -l <"$T/packets")"
 SH
@@ -230,7 +237,12 @@ case \$* in
   [[ ! -e $T/reset ]] || printf '%s\n' 'dravoip-event {"bootID":"b2","kind":"register"}' \
     'dravoip-event {"bootID":"b2","kind":"block-state","data":{"block":"allocated","from":"Cooling","to":"Available"}}' \
     'dravoip-event {"bootID":"b2","kind":"prepare-result","data":{"claim":"uid"}}' ;;
+# kubelet tries relay-1 again after call 2 is over, and the Pod fails.
+*status.phase*)
+  if [[ -e $T/tried ]]; then echo Failed; else echo Running; fi
+  [[ ! -e $T/call2.over ]] || : >"$T/tried" ;;
 *"get pods -n kamailio"*) echo '{"items": [{"metadata": {"uid": "u1"}, "status": {"containerStatuses": [{"name": "kamailio", "restartCount": 0, "containerID": "c1"}]}}]}' ;;
+*"get pods -A -o json") echo "{\"items\": [], \"reset\": \"\$([[ ! -e $T/reset ]] || echo done)\"}" ;;
 *"-o name") echo pod/node ;;
 *resourceClaimStatuses*) [[ \$* =~ relay-[a-z0-9]+ ]] && echo "claim-\${BASH_REMATCH[0]}" ;;
 *allocation*) echo allocated ;;
@@ -382,7 +394,7 @@ fi
 # hold the lab lock on fd 9. A run that stops stops call 2's g0run before
 # it removes QUIET. Only call 2 moves the counter.
 serving() {
-  rm -f "$T/reset" "$T/calls" "$T/g0run.pid" "$T/call2" "$T/journal"
+  rm -f "$T/reset" "$T/calls" "$T/g0run.pid" "$T/call2" "$T/call2.over" "$T/tried" "$T/journal"
   : >"$T/probe.args"
   echo "$1" >"$T/run"
   touch "$T/frozen"
@@ -404,6 +416,8 @@ done
 order=$(grep -E -o '^(g0run lab variant|g0run lab m01|media|create relay-r|virsh|record/g2, call 2 ended)' "$T/calls" | tr '\n' '|')
 [[ $order == "g0run lab variant|g0run lab m01|media|create relay-r|virsh|record/g2, call 2 ended|" ]] || { echo "FAIL: serving: steps $order" >&2; fails=$((fails + 1)); }
 [[ $(cat "$T/serving/before/call-2.txt" 2>/dev/null) == running ]] || { echo "FAIL: serving: call 2 not in progress at the reset" >&2; fails=$((fails + 1)); }
+cmp -s "$T/s2/builds/b1/images.json" "$T/serving/lab-images.json" || { echo "FAIL: serving: no lab-images.json" >&2; fails=$((fails + 1)); }
+[[ $(jq -r .reset "$T/serving/record/pods.json") == "done" ]] || { echo "FAIL: serving: no Pods from after the reset" >&2; fails=$((fails + 1)); }
 [[ -e $T/serving/record/g2/kamailio/g2.cfg ]] || { echo "FAIL: serving: no record/g2" >&2; fails=$((fails + 1)); }
 # Kamailio's g2.cfg and Pod as installed, which NoteG2 needs.
 got=$(cat "$T/serving/record/g2-start/logs/kamailio-restarts.txt" 2>/dev/null || true)
@@ -420,6 +434,13 @@ want="10.78.0.11 9500 2000 $T/serving/record/g2/clock/probe-cp.txt
   { echo "FAIL: serving: clock probes $(cat "$T/probe.args")" >&2; fails=$((fails + 1)); }
 n=$(cat "$T/serving/after/relay-1-containers.txt" 2>/dev/null)
 [[ $n == 1 ]] || { echo "FAIL: serving: relay-1's containers of this boot: got '$n', want 1" >&2; fails=$((fails + 1)); }
+n=$(cat "$T/serving/record/relay-1-containers.txt" 2>/dev/null || true)
+[[ $n == 2 ]] || { echo "FAIL: serving: relay-1's containers after its Pod failed: got '$n', want 2" >&2; fails=$((fails + 1)); }
+n=$(cat "$T/serving/before/packets-first.txt" "$T/serving/before/packets.txt" 2>/dev/null | tr '\n' ' ' || true)
+if ! [[ $n =~ ^([0-9]+)\ [0-9]+\ ([0-9]+)\ [0-9]+\ $ ]] || ((BASH_REMATCH[2] <= BASH_REMATCH[1])); then
+  echo "FAIL: serving: relay-1's packets before the reset: got '$n', want a count and a time twice, the count growing" >&2
+  fails=$((fails + 1))
+fi
 v=$(cat "$T/serving/lab/before/libvirt-version.txt" "$T/serving/lab/before/qemu-version.txt" 2>/dev/null | tr '\n' ' ' || true)
 [[ $v == "11.3.0 10.0.2 " ]] || { echo "FAIL: serving: libvirt and QEMU: got '$v', want 11.3.0 10.0.2" >&2; fails=$((fails + 1)); }
 n=$(wc -l 2>/dev/null <"$T/serving/lab/before/cpu-model.txt" || true)
@@ -431,8 +452,10 @@ serving ended
 rm "$T/nonft"
 ((rc == 0)) || { echo "FAIL: serving ended: exit $rc, $(tail -3 "$T/out")" >&2; fails=$((fails + 1)); }
 [[ $(cat "$T/ended/before/call-2.txt" 2>/dev/null) == ended ]] || { echo "FAIL: serving: call 2 ended, not recorded so" >&2; fails=$((fails + 1)); }
-[[ -e $T/ended/before/packets.txt && ! -s $T/ended/before/packets.txt ]] ||
-  { echo "FAIL: serving: the counter was not read, packets.txt is '$(cat "$T/ended/before/packets.txt")'" >&2; fails=$((fails + 1)); }
+for f in packets-first packets; do
+  [[ -e $T/ended/before/$f.txt && ! -s $T/ended/before/$f.txt ]] ||
+    { echo "FAIL: serving: the counter was not read, $f.txt is '$(cat "$T/ended/before/$f.txt")'" >&2; fails=$((fails + 1)); }
+done
 touch "$T/norelayr" "$T/hold"
 serving stopped
 p=$(cat "$T/g0run.pid" 2>/dev/null) || true
