@@ -19,6 +19,7 @@ package g3
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -312,6 +313,102 @@ func TestM07Refused(t *testing.T) {
 			at, err := marks(filepath.Join(dir, "marks.tsv"))
 			if o := refusedUntil(dir, at); err != nil || string(o.Result) != tc.want {
 				t.Errorf("refusedUntil() = %+v, %v; want %s", o, err, tc.want)
+			}
+		})
+	}
+}
+
+// What the UAs and relay-1 log of the call of a ringing-* or bye-* run, up
+// to the kill and after it.
+const (
+	ringA = "2026-12-27T10:00:00Z send INVITE sip:ua-b@10.77.0.22 SIP/2.0 (1 INVITE)\n2026-12-27T10:00:00.1Z recv SIP/2.0 180 Ringing (1 INVITE)\n"
+	ringB = "2026-12-27T10:00:00Z recv INVITE sip:ua-b@10.77.0.22 SIP/2.0 (1 INVITE)\n2026-12-27T10:00:00Z send SIP/2.0 180 Ringing (1 INVITE)\n"
+	okB   = "2026-12-27T10:01:00Z send SIP/2.0 200 OK (1 INVITE)\n"
+	okA   = "2026-12-27T10:01:00.1Z recv SIP/2.0 200 OK (1 INVITE)\n"
+	stopA = "2026-12-27T10:01:10Z send CANCEL sip:ua-b@10.77.0.22 SIP/2.0 (1 CANCEL)\n"
+
+	byeA       = ringA + "2026-12-27T10:00:01Z recv SIP/2.0 200 OK (1 INVITE)\n2026-12-27T10:00:01Z send ACK sip:ua-b@10.77.0.22 SIP/2.0 (1 ACK)\n"
+	byeB       = ringB + "2026-12-27T10:00:01Z send SIP/2.0 200 OK (1 INVITE)\n2026-12-27T10:00:01Z recv ACK sip:ua-b@10.77.0.22 SIP/2.0 (1 ACK)\n"
+	hungA      = "2026-12-27T10:00:09Z send BYE sip:ua-b@10.77.0.22 SIP/2.0 (2 BYE)\n"
+	hungB      = "2026-12-27T10:00:09Z recv BYE sip:ua-b@10.77.0.22 SIP/2.0 (2 BYE)\n"
+	endB       = "2026-12-27T10:01:00Z send SIP/2.0 200 OK (2 BYE)\n"
+	offerLine  = "[1798336800.1] INFO: [m07-held]: [control] Received command 'offer' from 10.77.0.10:2223\n"
+	deleteLine = "[1798336810.1] INFO: [m07-held/tag/0]: [control] Received command 'delete' from 10.77.0.10:2223\n"
+)
+
+// The held call is judged by what came after the copies from before the
+// kill, and a cut or missing file hides no failure that the others show.
+func TestM07HeldCall(t *testing.T) {
+	ringing := map[string]string{"ua-a-before.log": ringA, "ua-b-before.log": ringB,
+		"held/ua-a/out/sip.log": ringA + stopA, "held/ua-b/out/sip.log": ringB + okB}
+	bye := map[string]string{"ua-a-before.log": byeA + hungA, "ua-b-before.log": byeB + hungB,
+		"held/ua-a/out/sip.log": byeA + hungA, "held/ua-b/out/sip.log": byeB + hungB + endB,
+		"relay-1-before.log": offerLine, "relay-1-after.log": offerLine + deleteLine + "# end\n"}
+	at := map[string]time.Time{"kill": time.Date(2026, 12, 27, 10, 0, 30, 0, time.UTC), "ready": time.Date(2026, 12, 27, 10, 0, 50, 0, time.UTC)}
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		edit  map[string]string // "" for a file that is missing
+		want  string
+	}{
+		{"dropped", ringing, nil, "holds"},
+		{"a 200 for the caller", ringing, map[string]string{"held/ua-a/out/sip.log": ringA + okA + stopA}, "fail"},
+		{"a 200 for the caller, its log cut", ringing, map[string]string{"held/ua-a/out/sip.log": ringA + okA + "2026"}, "fail"},
+		{"a 200 for the caller, the callee's log missing", ringing,
+			map[string]string{"held/ua-a/out/sip.log": ringA + okA, "held/ua-b/out/sip.log": ""}, "fail"},
+		{"the caller's log ends early", ringing, map[string]string{"held/ua-a/out/sip.log": ringA + strings.Replace(stopA, "10:01:10Z", "10:01:04Z", 1)}, "void"},
+		{"nothing in the caller's log after the kill", ringing, map[string]string{"held/ua-a/out/sip.log": ringA}, "void"},
+		{"the caller's log cut", ringing, map[string]string{"held/ua-a/out/sip.log": ringA + stopA + "2026"}, "void"},
+		{"no 200 of the callee", ringing, map[string]string{"held/ua-b/out/sip.log": ringB}, "void"},
+		{"answered before the kill", ringing, map[string]string{"ua-b-before.log": ringB + okB, "held/ua-b/out/sip.log": ringB + okB + okB}, "void"},
+		{"the caller got the 200 before the kill", ringing,
+			map[string]string{"ua-a-before.log": ringA + okA, "held/ua-a/out/sip.log": ringA + okA + stopA}, "void"},
+		{"no copy of the callee's log", ringing, map[string]string{"ua-b-before.log": ""}, "void"},
+		{"no copy of the caller's log", ringing, map[string]string{"ua-a-before.log": ""}, "void"},
+		{"another log than the copy's", ringing, map[string]string{"held/ua-a/out/sip.log": stopA + stopA + stopA}, "void"},
+		{"the 200 sent before Kamailio was Ready", ringing, map[string]string{"held/ua-b/out/sip.log": ringB + strings.Replace(okB, "10:01:00Z", "10:00:40Z", 1)}, "void"},
+		{"the 200 sent before the kill", ringing, map[string]string{"held/ua-a/out/sip.log": ringA + strings.Replace(okA, "10:01:00", "10:00:20", 1) + stopA,
+			"held/ua-b/out/sip.log": ringB + strings.Replace(okB, "10:01:00Z", "10:00:20Z", 1)}, "void"},
+		{"the INVITE after the kill", ringing, map[string]string{"ua-b-before.log": strings.ReplaceAll(ringB, "10:00:00Z", "10:00:35Z"),
+			"held/ua-b/out/sip.log": strings.ReplaceAll(ringB, "10:00:00Z", "10:00:35Z") + okB}, "void"},
+		{"deleted", bye, nil, "holds"},
+		{"no delete", bye, map[string]string{"relay-1-after.log": offerLine + "# end\n"}, "fail"},
+		{"no delete, the callee's log cut", bye, map[string]string{"relay-1-after.log": offerLine + "# end\n", "held/ua-b/out/sip.log": byeB + hungB + endB + "2026"}, "fail"},
+		{"only a delete before the BYE", bye, map[string]string{"relay-1-before.log": offerLine + deleteLine}, "fail"},
+		{"another call's delete", bye, map[string]string{"relay-1-after.log": offerLine + strings.Replace(deleteLine, "m07-held", "m07-other", 1) + "# end\n"}, "fail"},
+		{"relay-1's log cut", bye, map[string]string{"relay-1-after.log": offerLine}, "void"},
+		{"relay-1's log cut in a line", bye, map[string]string{"relay-1-after.log": offerLine + "[1798336810.1] INFO: [m07-held/tag/0]: [control] Rece# end\n"}, "void"},
+		{"relay-1's log not read to its end", bye,
+			map[string]string{"relay-1-after.log": offerLine + `failed to read log file "/var/log/pods/x/relay/0.log": input/output error` + "# end\n"}, "void"},
+		{"relay-1's log not found", bye, map[string]string{"relay-1-after.log": offerLine + "unable to retrieve container logs for containerd://a1\n# end\n"}, "void"},
+		{"no log of relay-1", bye, map[string]string{"relay-1-after.log": ""}, "void"},
+		{"no copy of relay-1's log", bye, map[string]string{"relay-1-before.log": ""}, "void"},
+		{"no offer", bye, map[string]string{"relay-1-before.log": "x\n", "relay-1-after.log": "x\n# end\n"}, "void"},
+		{"no BYE before the kill", bye, map[string]string{"ua-b-before.log": byeB}, "void"},
+		{"no 200 to the BYE", bye, map[string]string{"held/ua-b/out/sip.log": byeB + hungB}, "void"},
+		{"the BYE answered before the kill", bye, map[string]string{"ua-b-before.log": byeB + hungB + endB}, "void"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{}
+			for name, s := range tc.files {
+				if e, ok := tc.edit[name]; ok {
+					s = e
+				}
+				if s != "" {
+					files[filepath.Join(dir, name)] = s
+				}
+			}
+			labfake.WriteFiles(t, files)
+			if o := heldCall(dir, at, tc.files["relay-1-before.log"] != ""); string(o.Result) != tc.want {
+				t.Errorf("heldCall() = %+v, want %s", o, tc.want)
+			}
+			for mark := range at {
+				one := maps.Clone(at)
+				delete(one, mark)
+				if o := heldCall(dir, one, tc.files["relay-1-before.log"] != ""); o.Result == "holds" {
+					t.Errorf("heldCall() without the mark %s = %+v, want no holds", mark, o)
+				}
 			}
 		})
 	}
