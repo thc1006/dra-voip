@@ -46,13 +46,13 @@ set -o errexit -o nounset -o pipefail
 }
 # shellcheck source=test/e2e/g2/gatefault.sh
 source "$(dirname "${BASH_SOURCE[0]}")/gatefault.sh"
-ns=voip-ns1 ns2=voip-ns2 worker=worker-a worker2=worker-b r_pod=relay-1 pid_dir=/run
+ns=voip-ns1 ns2=voip-ns2 worker=worker-a worker2=worker-b r_pod=relay-1 pid_dir=/run cp_ip=10.77.0.10
 helper=$(<"$STAGE/gatefault-hold.sh")
 [[ -z $bc ]] || r_pod="relay-3"
 gatefault() { "$STAGE/bin/gatefault" "$@"; }
 
 capture() {
-  bg node_sh "$worker" "echo \$\$ >$pid_dir/gatefault-$1.pid; exec tcpdump -i $2 -l -U --immediate-mode -B 16384 -s 0 ${*:3}" \
+  bg node_sh "$worker" "echo \$\$ >$pid_dir/gatefault-$1.pid; exec tcpdump -i $2 -l -U --immediate-mode -B 16384 -s 0$(printf ' %q' "${@:3}")" \
     >"$out/$1" 2>"$out/$1.stderr"
   at_exit "capture_kill $1"
   await 10 "capture $1" grep -q "listening on" "$out/$1.stderr"
