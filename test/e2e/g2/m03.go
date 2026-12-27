@@ -111,16 +111,55 @@ func (r SharedRelay) inMedia(k Socket) bool {
 	return k.Netid == "udp" && host == r.LocalIP && int64(port) >= r.Block.MediaFirst && int64(port) <= r.Block.MediaLast
 }
 
+// wild reports whether host is every address of the node.
+func wild(host string) bool {
+	return host == "*" || host == "0.0.0.0" || host == "[::]"
+}
+
+// onEngine reports whether k is on r's backend or media ports or, when r
+// has no block, where a block could put them.
+func (r SharedRelay) onEngine(k Socket) bool {
+	if r.Block.Name == "" {
+		host, _ := k.hostPort(k.Local)
+		return k.Netid == "tcp" && host == "127.0.0.1" || k.Netid == "udp" && !wild(host)
+	}
+	return k.Netid == "tcp" && k.Local == fmt.Sprintf("127.0.0.1:%d", r.Block.RelayBackend.Port) || r.inMedia(k)
+}
+
+// onGate reports whether k is on r's gate or, when r has no block, where
+// a block could put it.
+func (r SharedRelay) onGate(k Socket) bool {
+	if r.Block.Name == "" {
+		host, _ := k.hostPort(k.Local)
+		return k.Netid == "udp" && !wild(host)
+	}
+	return k.Netid == "udp" && k.Local == fmt.Sprintf("%s:%d", r.Block.GateIngress.BindIP, r.Block.GateIngress.Port)
+}
+
+// argvFits reports whether r's RTPengine has exactly the argv of r's block
+// or, when r has no block, the form of a block's argv.
+func (r SharedRelay) argvFits() bool {
+	fixed := []string{"--config-file=none", "--foreground", "--log-stderr", "--table=-1"}
+	block := []string{"--interface=" + r.LocalIP + "!" + r.Block.AdvertisedIP,
+		fmt.Sprintf("--port-min=%d", r.Block.MediaFirst), fmt.Sprintf("--port-max=%d", r.Block.MediaLast),
+		fmt.Sprintf("--listen-tcp-ng=127.0.0.1:%d", r.Block.RelayBackend.Port)}
+	args := r.Argv[1:]
+	if r.Block.Name != "" {
+		return slices.Equal(args, slices.Concat(fixed, block))
+	}
+	names := []string{"--interface=", "--port-min=", "--port-max=", "--listen-tcp-ng=127.0.0.1:"}
+	return len(args) > len(fixed) && slices.Equal(args[:len(fixed)], fixed) && slices.EqualFunc(args[len(fixed):], names, strings.HasPrefix)
+}
+
 // onPorts reports whether k's local or peer address is on r's gate,
 // backend or media ports, at r's address or any.
 func (r SharedRelay) onPorts(k Socket) bool {
 	for _, addr := range []string{k.Local, k.Peer} {
 		host, port := k.hostPort(addr)
-		wild := host == "*" || host == "0.0.0.0" || host == "[::]"
 		switch {
-		case k.Netid == "tcp" && (host == "127.0.0.1" || wild) && port == int(r.Block.RelayBackend.Port):
+		case k.Netid == "tcp" && (host == "127.0.0.1" || wild(host)) && port == int(r.Block.RelayBackend.Port):
 			return true
-		case k.Netid == "udp" && (host == r.LocalIP || wild) &&
+		case k.Netid == "udp" && (host == r.LocalIP || wild(host)) &&
 			(port == int(r.Block.GateIngress.Port) || int64(port) >= r.Block.MediaFirst && int64(port) <= r.Block.MediaLast):
 			return true
 		}
@@ -145,11 +184,27 @@ func SharedOwners(s Shared) g1.Observation {
 	return g1.NewObservation("m03-owners", fails, nil)
 }
 
-// SharedPlacement judges m03-precondition: both relays are Ready on one
+// noBlock says that r's claim has no block, or is empty.
+func (r SharedRelay) noBlock() []string {
+	if r.Block.Name != "" {
+		return nil
+	}
+	return []string{fmt.Sprintf("no block of %s's claim", r.Pod.Name)}
+}
+
+// apart says that the relays do not run on one node, or is empty.
+func (s Shared) apart() []string {
+	a, b := s.Relays[0].Pod.Spec.NodeName, s.Relays[1].Pod.Spec.NodeName
+	if a != "" && a == b {
+		return nil
+	}
+	return []string{fmt.Sprintf("the relays run on nodes %q and %q, not on one", a, b)}
+}
+
+// SharedPlacement judges m03-placement: both relays are Ready on one
 // node, each with one device and its block.
 func SharedPlacement(s Shared) g1.Observation {
-	var voids []string
-	a, b := s.Relays[0], s.Relays[1]
+	voids := s.apart()
 	for _, r := range s.Relays {
 		if !podReady(r.Pod) {
 			voids = append(voids, fmt.Sprintf("%s is not Ready", r.Pod.Name))
@@ -157,14 +212,9 @@ func SharedPlacement(s Shared) g1.Observation {
 		if _, d := claimDevice(r.Claim); d == "" {
 			voids = append(voids, fmt.Sprintf("claim %s has not one device", r.Claim.Name))
 		}
-		if r.Block.Name == "" {
-			voids = append(voids, fmt.Sprintf("no block of %s's claim", r.Pod.Name))
-		}
+		voids = append(voids, r.noBlock()...)
 	}
-	if a.Pod.Spec.NodeName == "" || a.Pod.Spec.NodeName != b.Pod.Spec.NodeName {
-		voids = append(voids, fmt.Sprintf("the relays run on nodes %q and %q, not on one", a.Pod.Spec.NodeName, b.Pod.Spec.NodeName))
-	}
-	return g1.NewObservation("m03-precondition", nil, voids)
+	return g1.NewObservation("m03-placement", nil, voids)
 }
 
 // SharedScans judges m03-scan: each relay ran one voip-relay and one
@@ -172,10 +222,12 @@ func SharedPlacement(s Shared) g1.Observation {
 // its RTPengine's sockets, with the offers open those of media too. It is
 // void when an offer was not sent, a scan failed, was cut or names no
 // holder of any socket or of a UDP or listening socket on a relay's ports,
-// or when a listing, a journal or an argv was not read.
+// or when a listing, a journal or an argv was not read or a relay has no
+// block.
 func SharedScans(s Shared) g1.Observation {
 	var fails, voids []string
 	for _, r := range s.Relays {
+		voids = append(voids, r.noBlock()...)
 		// A readiness probe comes and goes between the listings.
 		var comms []string
 		for _, p := range r.Before {
@@ -229,7 +281,7 @@ func SharedScans(s Shared) g1.Observation {
 			if len(held) == 0 && len(r.Unlisted) == 0 {
 				fails = append(fails, fmt.Sprintf("scan %s shows no socket of %s's rtpengine", name, r.Pod.Name))
 			}
-			if name == "offers" && r.Unknown == "" && len(r.Unlisted) == 0 && !slices.ContainsFunc(held, r.inMedia) {
+			if name == "offers" && r.Unknown == "" && r.Block.Name != "" && len(r.Unlisted) == 0 && !slices.ContainsFunc(held, r.inMedia) {
 				fails = append(fails, fmt.Sprintf("scan offers shows no media socket of %s", r.Pod.Name))
 			}
 		}
@@ -240,9 +292,11 @@ func SharedScans(s Shared) g1.Observation {
 // SharedConfig judges m03-config: the blocks' gates, backends and media
 // ports do not overlap, and each relay runs one RTPengine, with exactly
 // the argv of its block, which names no config file and no listener but
-// its backend.
+// its backend. It is void when the relays are not on one node or one has
+// no block, unless its argv fits no block.
 func SharedConfig(s Shared) g1.Observation {
 	var fails []string
+	voids := slices.Concat(s.apart(), s.Relays[0].noBlock(), s.Relays[1].noBlock())
 	a, b := s.Relays[0].Block, s.Relays[1].Block
 	overlap := a.GateIngress == b.GateIngress || a.RelayBackend.Port == b.RelayBackend.Port ||
 		s.Relays[0].LocalIP == s.Relays[1].LocalIP && a.MediaFirst <= b.MediaLast && b.MediaFirst <= a.MediaLast
@@ -252,7 +306,7 @@ func SharedConfig(s Shared) g1.Observation {
 			overlap = true
 		}
 	}
-	if overlap {
+	if overlap && len(voids) == 0 {
 		fails = append(fails, fmt.Sprintf("blocks %s and %s overlap: %+v, %+v", a.Name, b.Name, a, b))
 	}
 	for _, r := range s.Relays {
@@ -260,52 +314,49 @@ func SharedConfig(s Shared) g1.Observation {
 			fails = append(fails, fmt.Sprintf("%s runs %d rtpengines", r.Pod.Name, n))
 		}
 		// m03-scan voids a run without the argv.
-		if len(r.Argv) < 2 {
-			continue
-		}
-		want := []string{"--config-file=none", "--foreground", "--log-stderr", "--table=-1",
-			"--interface=" + r.LocalIP + "!" + r.Block.AdvertisedIP,
-			fmt.Sprintf("--port-min=%d", r.Block.MediaFirst), fmt.Sprintf("--port-max=%d", r.Block.MediaLast),
-			fmt.Sprintf("--listen-tcp-ng=127.0.0.1:%d", r.Block.RelayBackend.Port)}
-		if !slices.Equal(r.Argv[1:], want) {
-			fails = append(fails, fmt.Sprintf("%s's rtpengine runs %q, want %q", r.Pod.Name, r.Argv[1:], want))
+		if len(r.Argv) >= 2 && !r.argvFits() {
+			block := "any block"
+			if r.Block.Name != "" {
+				block = fmt.Sprintf("block %+v on %s", r.Block, r.LocalIP)
+			}
+			fails = append(fails, fmt.Sprintf("%s's rtpengine runs %q, not the argv of %s", r.Pod.Name, r.Argv[1:], block))
 		}
 	}
-	return g1.NewObservation("m03-config", fails, nil)
+	return g1.NewObservation("m03-config", fails, voids)
 }
 
 // SharedSockets judges m03-disjoint: in no scan does a socket of one
 // relay belong to the other or sit on its ports, m03-listeners: each
 // RTPengine listens only on its backend and its media ports, and
 // m03-relay-listeners: each voip-relay only on its gate and ready.sock.
+// All are void when a relay has no block, m03-disjoint also when the
+// relays are not on one node, but a listener that no block could name
+// fails.
 func SharedSockets(s Shared) []g1.Observation {
 	var shared, listens, relayListens []string
+	apart, noBlock := s.apart(), slices.Concat(s.Relays[0].noBlock(), s.Relays[1].noBlock())
 	for _, name := range m03Scans {
 		for i, r := range s.Relays {
 			other := s.Relays[1-i]
-			backend := fmt.Sprintf("127.0.0.1:%d", r.Block.RelayBackend.Port)
 			for _, k := range r.held(s.Scans[name], "rtpengine") {
-				named := k.Netid == "tcp" && k.Local == backend || r.inMedia(k)
-				if k.listens() && !named {
+				if k.listens() && !r.onEngine(k) {
 					listens = append(listens, fmt.Sprintf("scan %s: %s's rtpengine listens on %s %s", name, r.Pod.Name, k.Netid, k.Local))
 				}
 			}
-			gate := fmt.Sprintf("%s:%d", r.Block.GateIngress.BindIP, r.Block.GateIngress.Port)
 			for _, k := range r.held(s.Scans[name], "voip-relay") {
-				named := k.Netid == "udp" && k.Local == gate || k.Netid == "u_str" && k.Local == relay.ReadySocket
-				if k.listens() && !named {
+				if k.listens() && !r.onGate(k) && (k.Netid != "u_str" || k.Local != relay.ReadySocket) {
 					relayListens = append(relayListens, fmt.Sprintf("scan %s: %s's voip-relay listens on %s %s", name, r.Pod.Name, k.Netid, k.Local))
 				}
 			}
 			for _, k := range r.held(s.Scans[name], "") {
-				if other.holds(k, "") || other.onPorts(k) {
+				if other.holds(k, "") || len(apart) == 0 && other.onPorts(k) {
 					shared = append(shared, fmt.Sprintf("scan %s: %s's socket %s %s to %s is %s's too", name, r.Pod.Name, k.Netid, k.Local, k.Peer, other.Pod.Name))
 				}
 			}
 		}
 	}
-	return []g1.Observation{g1.NewObservation("m03-disjoint", shared, nil), g1.NewObservation("m03-listeners", listens, nil),
-		g1.NewObservation("m03-relay-listeners", relayListens, nil)}
+	return []g1.Observation{g1.NewObservation("m03-disjoint", shared, slices.Concat(apart, noBlock)),
+		g1.NewObservation("m03-listeners", listens, noBlock), g1.NewObservation("m03-relay-listeners", relayListens, noBlock)}
 }
 
 // M03 judges the run of M03 that its driver left in dir.
@@ -314,13 +365,11 @@ func M03(dir string) ([]g1.Observation, error) {
 	if err != nil {
 		return nil, err
 	}
-	place, owners := SharedPlacement(s), SharedOwners(s)
-	if owners.Result == "fail" {
-		// A relay without a block of its own need not become Ready, so the
-		// placement does not decide the run alone.
-		place.Kind = "m03-placement"
-	}
-	return append([]g1.Observation{place, SharedScans(s), SharedConfig(s), owners}, SharedSockets(s)...), nil
+	return judgeShared(s), nil
+}
+
+func judgeShared(s Shared) []g1.Observation {
+	return append([]g1.Observation{SharedPlacement(s), SharedScans(s), SharedConfig(s), SharedOwners(s)}, SharedSockets(s)...)
 }
 
 // readShared reads the run of M03 in dir.
