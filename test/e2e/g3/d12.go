@@ -40,13 +40,14 @@ import (
 
 // Refused is what D12's run saw: relay-x's Pod and claim once the Pod was
 // bound, before its first Prepare; the event record of dra-voip-node on
-// its node; and each version of the namespace's Pods that a watch saw
-// from before kubelet was thawed to the end of the window (Whole when it
-// ran throughout).
+// its node, and why it is not whole, if so; and each version of the
+// namespace's Pods that a watch saw from before kubelet was thawed to the
+// end of the window (Whole when it ran throughout).
 type Refused struct {
 	Pod    corev1.Pod
 	Claim  resourceapi.ResourceClaim
 	Record []events.Event
+	Lost   string
 	Pods   []corev1.Pod
 	Whole  bool
 }
@@ -111,7 +112,8 @@ func D12Precondition(r Refused) g1.Observation {
 }
 
 // SafeRefusal judges d12-safe-refusal: no Prepare of the claim gave a CDI
-// ID, and relay-x's container never ran.
+// ID, and relay-x's container never ran. A record that is not whole may
+// lack such a Prepare.
 func SafeRefusal(r Refused) g1.Observation {
 	var fails []string
 	for _, p := range r.results() {
@@ -129,6 +131,9 @@ func SafeRefusal(r Refused) g1.Observation {
 	var voids []string
 	if !r.Whole {
 		voids = append(voids, "the watch of the Pods did not run throughout")
+	}
+	if r.Lost != "" {
+		voids = append(voids, "the event record is not whole: "+r.Lost)
 	}
 	return g1.NewObservation("d12-safe-refusal", fails, voids)
 }
@@ -336,6 +341,7 @@ func D12(dir string) ([]g1.Observation, error) {
 	log, err := os.ReadFile(filepath.Join(dir, "node-after.log"))
 	if err == nil {
 		r.Record, err = g1.ReadEvents(bytes.NewReader(log))
+		_, r.Lost = g1.Whole(r.Record)
 	}
 	unread.Note("node-after.log", err)
 	r.Pods, err = g1.Watched[corev1.Pod](filepath.Join(dir, "pods-watch.json"))
