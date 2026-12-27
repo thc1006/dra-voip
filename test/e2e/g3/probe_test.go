@@ -130,6 +130,83 @@ func TestReadProbes(t *testing.T) {
 	}
 }
 
+func TestCallGaps(t *testing.T) {
+	const relay, a, b = "10.77.0.11:20512", "10.77.0.21:4000", "10.77.0.22:4000"
+	// Each UA sends for 2 s from at(0), and the call ends with that.
+	files := map[string]string{"ua-a/out/rtp-out.tsv": packets(at(0), 100, relay, "a"), "ua-b/out/rtp-out.tsv": packets(at(0), 100, relay, "b"),
+		"ua-a/out/rtp-in.tsv": packets(at(0), 100, a, "b"), "ua-b/out/rtp-in.tsv": packets(at(0), 100, b, "a"),
+		"ua-a/out/exit-status": "0\n", "ua-b/out/exit-status": "0\n", "until": at(1.98).Format(time.RFC3339Nano) + "\n"}
+	lines := func(s string, from, to int) string { return strings.Join(strings.SplitAfter(s, "\n")[from:to], "") }
+	in, inA, outA, outB := files["ua-b/out/rtp-in.tsv"], files["ua-a/out/rtp-in.tsv"], files["ua-a/out/rtp-out.tsv"], files["ua-b/out/rtp-out.tsv"]
+	ms := func(d int) time.Time { return at(0).Add(time.Duration(d) * time.Millisecond) }
+	for _, tc := range []struct {
+		name       string
+		in         string // what ua-b got
+		since      time.Time
+		start, end time.Time // of the gap from ua-a
+	}{
+		{"a gap", lines(in, 0, 50) + lines(in, 70, 100), ms(500), ms(980), ms(1400)},
+		{"a gap before the request", lines(in, 0, 10) + lines(in, 40, 100), ms(1000), ms(1000), ms(1020)},
+		{"a gap over the request", lines(in, 0, 10) + lines(in, 40, 100), ms(500), ms(500), ms(800)},
+		{"no more media", lines(in, 0, 50), ms(500), ms(980), ms(1980)},
+		{"another call's media in the gap", lines(in, 0, 50) + lines(packets(at(0), 100, b, "x"), 50, 70) + lines(in, 70, 100), ms(500), ms(980), ms(1400)},
+		{"media after the end", lines(in, 0, 50) + packets(ms(3000), 100, b, "a"), ms(500), ms(980), ms(1980)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for f, s := range files {
+				writeFile(t, filepath.Join(dir, f), s)
+			}
+			writeFile(t, filepath.Join(dir, "ua-b/out/rtp-in.tsv"), tc.in)
+			got, err := CallGaps(dir, tc.since)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := Gap{From: "ua-a", Start: tc.start, End: tc.end}
+			if len(got) != 2 || got[0] != want || got[1].From != "ua-b" || got[1].End.Sub(got[1].Start) != 20*time.Millisecond {
+				t.Errorf("CallGaps = %+v, want %+v and 20 ms from ua-b", got, want)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		edit map[string]string
+		want string // each direction's sender and gap in ms
+		err  string // "" for none
+	}{
+		{"ended early, a step not met", map[string]string{"ua-a/out/rtp-out.tsv": lines(outA, 0, 55), "ua-b/out/rtp-in.tsv": lines(in, 0, 55),
+			"ua-b/out/rtp-out.tsv": lines(outB, 0, 55), "ua-a/out/rtp-in.tsv": lines(inA, 0, 55), "ua-a/out/exit-status": "1\n"}, "ua-a 900 ua-b 900", ""},
+		{"a UA that ended early", map[string]string{"ua-a/out/rtp-out.tsv": lines(outA, 0, 55), "ua-b/out/rtp-in.tsv": lines(in, 0, 55)}, "ua-a 900 ua-b 20", ""},
+		{"a log cut in a line", map[string]string{"ua-b/out/rtp-in.tsv": strings.TrimSuffix(in, "\n")}, "ua-b 20", "the media from ua-a: "},
+		{"a log that lacks lines", map[string]string{"ua-b/out/rtp-in.tsv": lines(in, 0, 40), "ua-b/out/exit-status": "3\n"}, "", "the logs may lack lines"},
+		{"one UA silent at the request", map[string]string{"ua-a/out/rtp-out.tsv": lines(outA, 60, 100)}, "ua-b 20", "the media from ua-a: none had arrived"},
+		{"nothing sent", map[string]string{"ua-a/out/rtp-out.tsv": ""}, "ua-b 20", "the media from ua-a: none had arrived"},
+		{"nothing arrived until after the request", map[string]string{"ua-b/out/rtp-in.tsv": lines(in, 60, 100)}, "ua-b 20", "the media from ua-a: none had arrived"},
+		{"no end, ua-a ended first", map[string]string{"until": "", "ua-a/out/rtp-out.tsv": lines(outA, 0, 55), "ua-b/out/rtp-in.tsv": lines(in, 0, 55),
+			"ua-a/out/rtp-in.tsv": lines(inA, 0, 55)}, "ua-a 20 ua-b 20", "parsing time"},
+		{"no end, a gap", map[string]string{"until": "", "ua-b/out/rtp-in.tsv": lines(in, 0, 50) + lines(in, 70, 100)}, "ua-a 420 ua-b 20", "parsing time"},
+		{"an end before the request", map[string]string{"until": ms(400).Format(time.RFC3339Nano) + "\n"}, "ua-a 0 ua-b 0", "not after"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for f, s := range files {
+				writeFile(t, filepath.Join(dir, f), s)
+			}
+			for f, s := range tc.edit {
+				writeFile(t, filepath.Join(dir, f), s)
+			}
+			gs, err := CallGaps(dir, ms(500))
+			var got []string
+			for _, g := range gs {
+				got = append(got, fmt.Sprintf("%s %d", g.From, g.End.Sub(g.Start).Milliseconds()))
+			}
+			if strings.Join(got, " ") != tc.want || err == nil && tc.err != "" || err != nil && (tc.err == "" || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("CallGaps = %q, %v; want %q and an error with %q", got, err, tc.want, tc.err)
+			}
+		})
+	}
+}
+
 func TestAddProbes(t *testing.T) {
 	media, err := ParseMedia("10.77.0.11:20512-20767")
 	if err != nil {

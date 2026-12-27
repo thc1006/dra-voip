@@ -142,24 +142,36 @@ func TestProbes(t *testing.T) {
 		at := time.Date(2026, 12, 22, 1, 0, 4, ms*int(time.Millisecond), time.UTC).Add(time.Duration(i) * 20 * time.Millisecond)
 		return fmt.Sprintf("%s\t10.77.0.23:4000\t%s\t7\t%d\t0\t0\tfalse\t%064d\n", at.Format(time.RFC3339Nano), to, i, i)
 	}
-	var in, out strings.Builder
+	var in, out, callIn, callOut strings.Builder
 	for i := range 60 {
+		callOut.WriteString(line(-5000, "10.77.0.11:20600", i))
+		callIn.WriteString(line(-4750, "10.77.0.24:4000", i))
 		out.WriteString(line(0, "10.77.0.11:20600", i))
 		in.WriteString(line(250, "10.77.0.24:4000", i))
 	}
 	files := maps.Clone(watches)
 	files["probes.tsv"] = "1\t2026-12-22T01:00:04Z"
 	dir := writeWatches(t, files)
-	for _, ua := range []string{"ua-c", "ua-d"} {
-		d := filepath.Join(dir, "probes", "1", ua, "out")
+	for _, ua := range []string{"probes/1/ua-c", "probes/1/ua-d", "call/ua-a", "call/ua-b"} {
+		d := filepath.Join(dir, ua, "out")
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		for f, s := range map[string]string{"rtp-in.tsv": in.String(), "rtp-out.tsv": out.String(), "exit-status": "0\n"} {
+			switch {
+			case strings.HasPrefix(ua, "probes"):
+			case f == "rtp-in.tsv":
+				s = callIn.String()
+			case f == "rtp-out.tsv":
+				s = callOut.String()
+			}
 			if err := os.WriteFile(filepath.Join(d, f), []byte(s), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "call", "until"), []byte("2026-12-22T01:00:01Z\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	var got bytes.Buffer
 	if rc := run([]string{"-media", media, dir, "relay-3"}, &got, io.Discard); rc != 0 {
@@ -169,6 +181,21 @@ func TestProbes(t *testing.T) {
 		`"probes":[{"name":"1","start":"2026-12-22T01:00:04Z","passed":"2026-12-22T01:00:04.25Z","to":["10.77.0.11:20600","10.77.0.11:20600"]}]}` + "\n"
 	if got.String() != want {
 		t.Errorf("run(-media) wrote %s, want %s", got.String(), want)
+	}
+	got.Reset()
+	// Each got the last of the other's media at 0.43 s, and the call ended at 1 s.
+	wantGaps := `,"gaps":[{"from":"ua-a","start":"2026-12-22T01:00:00.43Z","end":"2026-12-22T01:00:01Z"},` +
+		`{"from":"ua-b","start":"2026-12-22T01:00:00.43Z","end":"2026-12-22T01:00:01Z"}]}` + "\n"
+	if rc := run([]string{"-call", "call", dir, "relay-3"}, &got, io.Discard); rc != 0 || got.String() != steps+wantGaps {
+		t.Errorf("run(-call) = %d and wrote %s, want 0 and %s%s", rc, got.String(), steps, wantGaps)
+	}
+	got.Reset()
+	if rc := run([]string{"-call", "none", dir, "relay-3"}, &got, io.Discard); rc != 1 || got.String() != steps+"}\n" {
+		t.Errorf("run(-call) without the call = %d and wrote %s, want 1 and %s}", rc, got.String(), steps)
+	}
+	got.Reset()
+	if rc := run([]string{"-call", "call", dir, "relay-4"}, &got, io.Discard); rc != 1 || got.String() != "{}\n" {
+		t.Errorf("run(-call) without the request = %d and wrote %s, want 1 and {}", rc, got.String())
 	}
 	if err := os.Remove(filepath.Join(dir, "probes", "1", "ua-d", "out", "exit-status")); err != nil {
 		t.Fatal(err)
