@@ -847,8 +847,10 @@ func writeStop(t *testing.T, pods []corev1.Pod, files map[string]string) string 
 	c.Objects[0].Spec.NodeNames = []string{"w2"}
 	writeCluster(t, dir, "before", c)
 	const up = `{"items":[{"metadata":{"name":"w2"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`
+	stat := "7 (kubelet) T" + strings.Repeat(" 0", 18) + " 900 0\n"
 	usual := map[string]string{"stopped.txt": "voip-ns2/relay-2: no Pod relay-2.2\n", "nodes-before.json": up, "nodes-stopped.json": up,
-		"digests-base.txt": "node\nvc\nrelay@sha256:b\n", "digests.txt": "node\nvc\nrelay\nrtpengine\n"}
+		"digests-base.txt": "node\nvc\nrelay@sha256:b\n", "digests.txt": "node\nvc\nrelay\nrtpengine\n",
+		"kubelet-frozen.txt": stat, "kubelet-unprepared.txt": stat, "pod-relay-2.json": `{"metadata":{"uid":"1"}}`}
 	maps.Copy(usual, files)
 	for name, s := range usual {
 		file := filepath.Join(dir, name)
@@ -897,14 +899,27 @@ func TestJudgeStopped(t *testing.T) {
 	waiting := func(reason string) corev1.ContainerState {
 		return corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}
 	}
+	started := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, StartedAt: metav1.Unix(1, 0)}}
+	running := corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Unix(1, 0)}}
+	unstarted := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "ContainerStatusUnknown"}}
 	const yes, no = corev1.ConditionTrue, corev1.ConditionFalse
 
-	refused := pod("relay-2", "1", no, waiting("ContainerCreating"))
-	unbound, elsewhere := refused, refused
+	// The Relay's status has UID 0 as aborted, and the freeze is of UID 1.
+	refused, ready := pod("relay-2", "1", no, waiting("ContainerCreating")), pod("relay-2", "1", yes, waiting("ContainerCreating"))
+	ended, aborted := pod("relay-2", "1", no, started), pod("relay-2", "0", yes, waiting("ContainerCreating"))
+	installed, again := refused, pod("relay-2", "1", no, waiting("CrashLoopBackOff"))
+	installed.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: "install", State: started}}
+	again.Status.ContainerStatuses[0].LastTerminationState = started
+	unbound, elsewhere := refused, aborted
 	unbound.Spec.NodeName, elsewhere.Namespace = "", "voip-ns1"
+	frozenPod := func(p corev1.Pod) string { return strings.TrimSuffix(strings.TrimPrefix(list(p), `{"items":[`), "]}") }
+	stat := func(state, start string) string {
+		return "7 (kubelet) " + state + strings.Repeat(" 0", 18) + " " + start + " 0\n"
+	}
 	rtpengine := pod("relay-2.2", "2", yes, waiting("ImagePullBackOff"))
 	rtpengine.Status.ContainerStatuses[0].Image = "rtpengine"
 	down, bothDown := list(node("w2")), list(node("w1"), node("w2"))
+	const after, before = "prepared after the Unprepare", "before kubelet was thawed"
 	type files map[string]string
 	for _, tc := range []struct {
 		name  string
@@ -942,14 +957,43 @@ func TestJudgeStopped(t *testing.T) {
 			why: []string{"!was not made"}},
 		{name: "stopped.txt cut in the Relay's name", files: files{"stopped.txt": "voip-ns2/rel"}, want: "INVALID", why: []string{"!was not made"}},
 
+		{name: "aborted and prepared", pods: []corev1.Pod{aborted}, want: "FAIL", why: []string{"was aborted and is prepared"}},
+		{name: "aborted, no container started", pods: []corev1.Pod{pod("relay-2", "0", no, unstarted)},
+			files: files{"nodes-before.json": down}, want: "INVALID"},
+		{name: "prepared after the Unprepare", pods: []corev1.Pod{ready}, want: "FAIL", why: []string{after}},
+		{name: "prepared and ended, a node not Ready", pods: []corev1.Pod{ended}, files: files{"nodes-before.json": down}, want: "FAIL",
+			why: []string{after, "node w2 is not Ready"}},
+		{name: "prepared after the Unprepare, another node not Ready", pods: []corev1.Pod{ready}, files: files{"nodes-stopped.json": bothDown}, want: "FAIL",
+			why: []string{after, "node w1 is not Ready", "!node w2"}},
+		{name: "only the init container started", pods: []corev1.Pod{installed}, want: "FAIL", why: []string{after}},
+		{name: "a container runs", pods: []corev1.Pod{pod("relay-2", "1", no, running)}, want: "FAIL", why: []string{after}},
+		{name: "a container ran before", pods: []corev1.Pod{again}, want: "FAIL", why: []string{after}},
+		{name: "prepared and ended, no record of kubelet", pods: []corev1.Pod{ended}, files: files{"kubelet-frozen.txt": gone}, want: "INVALID",
+			why: []string{"kubelet-frozen.txt is missing or cut"}},
+		{name: "prepared, the record of kubelet cut", pods: []corev1.Pod{ready}, files: files{"kubelet-unprepared.txt": "7 (kubelet) T 0"}, want: "INVALID",
+			why: []string{"kubelet-unprepared.txt is missing or cut"}},
+		{name: "prepared, kubelet not stopped", pods: []corev1.Pod{ready}, files: files{"kubelet-frozen.txt": stat("S", "900")}, want: "INVALID",
+			why: []string{"kubelet-frozen.txt has kubelet in state S"}},
+		{name: "prepared, kubelet restarted", pods: []corev1.Pod{ready}, files: files{"kubelet-unprepared.txt": stat("T", "950")}, want: "INVALID",
+			why: []string{"restarted"}},
+		{name: "prepared before the thaw", pods: []corev1.Pod{ready}, files: files{"pod-relay-2.json": frozenPod(ready)}, want: "INVALID", why: []string{before}},
+		{name: "ended before the thaw", pods: []corev1.Pod{ended}, files: files{"pod-relay-2.json": frozenPod(ended)}, want: "INVALID", why: []string{before}},
+		{name: "prepared, the record of another Pod", pods: []corev1.Pod{ready}, files: files{"pod-relay-2.json": frozenPod(elsewhere)}, want: "INVALID",
+			why: []string{"of another Pod"}},
+		{name: "prepared, the record of the Pod cut", pods: []corev1.Pod{ready}, files: files{"pod-relay-2.json": frozenPod(refused)[:40]}, want: "INVALID",
+			why: []string{"pod-relay-2.json is missing"}},
+
 		{name: "files that are not judged", pods: []corev1.Pod{refused}, files: files{"leases-before.json": "{", "resourceclaims-before.json": gone}, want: "FAIL"},
+		{name: "aborted and prepared, no Relays", pods: []corev1.Pod{aborted}, files: files{"relayobjects-before.json": gone}, want: "INVALID",
+			why: []string{"relayobjects-before.json"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			judgeStop(t, tc.pods, tc.files, tc.want, tc.why...)
 		})
 	}
 
-	// Each file that cannot be read voids the run.
+	// Each file that cannot be read voids the run, unless the Pod was
+	// prepared after the Unprepare.
 	for name, contents := range map[string][]string{"stopped.txt": {"", "voip-ns2/rel", "voip-ns2/relay-2: no Pod"},
 		"relayobjects-before.json": {gone, "", `{"items":[`}, "nodes-before.json": {gone, "", `{"items":[`, `{"items":[]}`},
 		"nodes-stopped.json": {gone, "", `{"items":[`, `{"items":[]}`}, "digests-base.txt": {gone, "", "node\nvc\n", "node\nvc\nrelay@sha2", "node vc relay\n"},
@@ -957,6 +1001,7 @@ func TestJudgeStopped(t *testing.T) {
 		for _, content := range contents {
 			t.Run(fmt.Sprintf("%s is %q", name, content), func(t *testing.T) {
 				judgeStop(t, []corev1.Pod{refused}, files{name: content}, "INVALID", name)
+				judgeStop(t, []corev1.Pod{ready}, files{name: content}, "FAIL", name, after)
 			})
 		}
 	}

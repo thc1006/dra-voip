@@ -37,6 +37,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
+// freezeStats are the files of Freeze.Stat, in its order.
+var freezeStats = [2]string{"kubelet-frozen.txt", "kubelet-unprepared.txt"}
+
 // upgradeSteps are upgrade.sh's steps in order, and whether each leaves
 // HEAD's build running rather than the base's.
 var upgradeSteps = []struct {
@@ -304,6 +307,7 @@ type Stop struct {
 	Nodes, NodesThen []corev1.Node
 	Loaded           []string // the images that upgrade.sh loaded
 	Unread           []string // the errors of files of the above
+	Freeze           Freeze
 }
 
 // UpgradeSetup judges upgrade-setup of s. The base's build is at fault, and
@@ -311,6 +315,10 @@ type Stop struct {
 // another cause, which voids it: the Relay was not made, or one of
 // g1.OtherCauses. relay-2's node, whose kubelet the run freezes, counts as
 // it was before the freeze, unless a Pod of the Relay has no node.
+//
+// If relay-2's first Pod was prepared, the observation fails, with any void
+// beside it, when the Pod was aborted or s.Freeze shows that the Unprepare
+// came first, and is void when neither holds.
 func UpgradeSetup(s Stop) g1.Observation {
 	voids := slices.Concat(s.Unread, g1.OtherCauses(s.Pods, s.Nodes, s.Loaded))
 	relay, _, whole := strings.Cut(s.At, ": ")
@@ -325,7 +333,17 @@ func UpgradeSetup(s Stop) g1.Observation {
 	state := at
 	relay2 := abortedRelay(s.Relays)
 	frozen := relay2.Spec.NodeNames
+	var fails []string
 	for _, p := range s.Pods {
+		if p.Namespace == "voip-ns2" && p.Name == "relay-2" && prepared(p) {
+			if slices.Contains(relay2.Status.AbortedPodUIDs, string(p.UID)) {
+				fails = append(fails, "relay-2's first Pod was aborted and is prepared")
+			} else if gap := s.Freeze.gap(p); gap != "" {
+				voids = append(voids, "relay-2's first Pod was prepared, and "+gap)
+			} else {
+				fails = append(fails, "relay-2's first Pod was prepared after the Unprepare of its claim")
+			}
+		}
 		if p.Namespace != ns || p.Name != name && !strings.HasPrefix(p.Name, name+".") {
 			continue
 		}
@@ -344,15 +362,81 @@ func UpgradeSetup(s Stop) g1.Observation {
 		state += "; neither " + name + " nor " + name + ".2 is there"
 	}
 	if len(voids) > 0 {
-		return g1.NewObservation("upgrade-setup", nil, append(voids, state))
+		voids = append(voids, state)
+	} else {
+		fails = append(fails, state)
 	}
-	return g1.NewObservation("upgrade-setup", []string{state}, nil)
+	return g1.NewObservation("upgrade-setup", fails, voids)
+}
+
+// Freeze is what upgrade.sh kept while kubelet on the second worker was
+// frozen: kubelet's /proc/PID/stat before relay-2 was made and after the
+// Unprepare of its claim, and relay-2's first Pod after the Unprepare.
+type Freeze struct {
+	Stat [2]string
+	Pod  corev1.Pod
+}
+
+// gap returns why f does not show that kubelet had yet to prepare p when
+// the claim was unprepared, or "" if it does.
+func (f Freeze) gap(p corev1.Pod) string {
+	var starts [2]string
+	for i, s := range f.Stat {
+		// After the command's name come the state and, 19 fields on, the start.
+		_, rest, _ := strings.Cut(s, ") ")
+		v := strings.Fields(rest)
+		if len(v) < 20 || !strings.HasSuffix(s, "\n") {
+			return freezeStats[i] + " is missing or cut"
+		}
+		if v[0] != "T" {
+			return freezeStats[i] + " has kubelet in state " + v[0] + ", not stopped"
+		}
+		starts[i] = v[19]
+	}
+	switch {
+	case starts[0] != starts[1]:
+		return "kubelet was restarted while frozen"
+	case f.Pod.UID == "" || f.Pod.UID != p.UID:
+		return "pod-relay-2.json is missing, cut or of another Pod"
+	case prepared(f.Pod):
+		return "it was so before kubelet was thawed"
+	}
+	return ""
+}
+
+// readFreeze reads the Freeze in dir. What it cannot read stays empty.
+func readFreeze(dir string) Freeze {
+	var f Freeze
+	for i, name := range freezeStats {
+		b, _ := os.ReadFile(filepath.Join(dir, name))
+		f.Stat[i] = string(b)
+	}
+	if readJSON(filepath.Join(dir, "pod-relay-2.json"), &f.Pod) != nil {
+		f.Pod = corev1.Pod{}
+	}
+	return f
+}
+
+// prepared reports whether p has its sandbox, which kubelet makes only
+// once p's claims are prepared, or had it: a container of p started. A
+// container that never did may be terminated too, without a start.
+func prepared(p corev1.Pod) bool {
+	for _, cs := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
+		for _, st := range []corev1.ContainerState{cs.State, cs.LastTerminationState} {
+			if st.Running != nil && !st.Running.StartedAt.IsZero() || st.Terminated != nil && !st.Terminated.StartedAt.IsZero() {
+				return true
+			}
+		}
+	}
+	return slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReadyToStartContainers && c.Status == corev1.ConditionTrue
+	})
 }
 
 // judgeStopped judges a run that upgrade.sh ended at a relay. Without the
 // Pods there is nothing to judge.
 func judgeStopped(dir, stopped string) ([]g1.Observation, error) {
-	s := Stop{At: stopped}
+	s := Stop{At: stopped, Freeze: readFreeze(dir)}
 	if err := readItems(dir, "relays-before.json", &s.Pods); err != nil {
 		return nil, err
 	}
