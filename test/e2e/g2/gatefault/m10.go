@@ -199,10 +199,11 @@ func Barrier(kind string, l Late, calls ...string) g1.Observation {
 }
 
 // sealedEarly reports whether journal j has a seal but not before it the
-// accepted reply to a delete of call that Kamailio sent through gate. The
-// journal does not name commands: the delete is found by its request ID.
-// When gate is not whole, no such reply is a sign of that only if gate
-// has each request of call that j accepted before the seal.
+// end of call: the accepted reply to its delete, or its tombstone's clear.
+// The journal does not name commands: gate has the request ID of
+// Kamailio's delete, and only a delete of the gate's own has none. When
+// gate is not whole, no such reply is a sign of that only if gate has each
+// request of call that j accepted before the seal.
 func sealedEarly(gate []capture.UDP, whole bool, j []journal.Record, call string) bool {
 	var ids, others []any
 	for _, u := range gate {
@@ -215,7 +216,9 @@ func sealedEarly(gate []capture.UDP, whole bool, j []journal.Record, call string
 		}
 	}
 	deleted := slices.IndexFunc(j, func(r journal.Record) bool {
-		return r.Kind == journal.Reply && r.Result == "ok" && !r.Warning && slices.Contains(ids, any(r.ID))
+		own := r.CallID == call && r.ID == ""
+		return r.Kind == journal.TombstoneClear && r.CallID == call ||
+			r.Kind == journal.Reply && r.Result == "ok" && !r.Warning && (own || slices.Contains(ids, any(r.ID)))
 	})
 	s := slices.IndexFunc(j, func(r journal.Record) bool { return r.Kind == journal.Seal })
 	if s < 0 || deleted >= 0 {
