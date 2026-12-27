@@ -32,7 +32,7 @@ var RelayStartsTimedOut = prometheus.NewCounter(prometheus.CounterOpts{Namespace
 
 // DrainSeconds is the time from voip-controller's write of a RelayEpoch's
 // spec.drain to the first pass that finds the RelayEpoch Ended. The bucket
-// 14734 is the drain deadline.
+// 14734 is the drain deadline of the default call limit.
 var DrainSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: namespace, Subsystem: "controller", Name: "drain_duration_seconds",
 	Help:    "Time from the write of a RelayEpoch's spec.drain to the first pass that finds the RelayEpoch Ended.",
 	Buckets: []float64{1, 5, 15, 30, 60, 300, 600, 1800, 3600, 7200, 14400, 14734, 18000}})

@@ -100,7 +100,7 @@ func newDrainer(phase string, edit func(*v1alpha1.SetAuthoritySpec)) (*Drainer, 
 	epochs := &fakeEpochs{items: []v1alpha1.RelayEpoch{relayEpoch(phase)}}
 	sets := &fakeSets{sets: map[string]*v1alpha1.SetAuthority{"set-7": set7(edit)}}
 	d := &Drainer{Requests: reqs, Owners: ownedBy("worker-a"), Epochs: epochs, Sets: sets, Drains: &fakeDrains{epochs: epochs}, Pods: fake.NewClientset(runningPod()).CoreV1(),
-		Namespaces: []string{"voip-ns1"}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		Namespaces: []string{"voip-ns1"}, CallLimit: CallLimit, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	d.Note = func(context.Context, string, string) error { return nil }
 	return d, reqs, epochs, sets
 }
@@ -329,8 +329,8 @@ func TestDrainOrder(t *testing.T) {
 		for range 2 {
 			d.sync(t.Context(), 5)
 		}
-		// The deadline is drainBudget after the write; synctest's clock
-		// starts at midnight.
+		// The deadline is 14734 s after the write; synctest's clock starts
+		// at midnight.
 		if got, want := epochs.items[0].Spec.Drain, (v1alpha1.Drain{Requested: true, Deadline: "2000-01-01T04:05:34Z"}); got != want {
 			t.Errorf("spec.drain %+v, want %+v", got, want)
 		}

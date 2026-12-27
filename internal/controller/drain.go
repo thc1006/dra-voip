@@ -54,8 +54,13 @@ var (
 	_ EpochDrains = (*kube.EpochDrains)(nil)
 )
 
-// drainBudget is the drain deadline for the default call limit of 4 hours.
-const drainBudget = 14734 * time.Second
+// The call limit of g2.cfg, which counts from the ACK, and what a drain
+// needs besides: ringing 180 s, the wait for the ACK 32, the BYE's
+// transaction 32, RTPengine's delete delay 30 and 60 to spare.
+const (
+	CallLimit   = 4 * time.Hour
+	drainMargin = 334 * time.Second
+)
 
 // The conditions of a RelayDrain.
 const (
@@ -89,7 +94,10 @@ type Drainer struct {
 	Pods       typedcorev1.PodsGetter
 	Nodes      typedcorev1.NodesGetter
 	Namespaces []string
-	Log        *slog.Logger
+	// CallLimit is how long Kamailio lets a call last. A drain's deadline
+	// is drainMargin longer.
+	CallLimit time.Duration
+	Log       *slog.Logger
 	// Note records a Normal Event about the controller's Pod.
 	Note func(ctx context.Context, reason, message string) error
 
@@ -541,12 +549,12 @@ func (d *Drainer) retired(re *v1alpha1.RelayEpoch) bool {
 	})
 }
 
-// askDrain asks the relay of re to drain within drainBudget, or with
+// askDrain asks the relay of re to drain by its deadline, or with
 // force to stop, records that with set and reports whether the condition
 // changed.
 func (d *Drainer) askDrain(ctx context.Context, re *v1alpha1.RelayEpoch, force bool, set conditionFunc) (bool, error) {
 	now := time.Now()
-	drain := v1alpha1.Drain{Requested: true, Deadline: now.Add(drainBudget).UTC().Format(time.RFC3339), Force: force}
+	drain := v1alpha1.Drain{Requested: true, Deadline: now.Add(d.CallLimit + drainMargin).UTC().Format(time.RFC3339), Force: force}
 	if _, err := d.Drains.Patch(ctx, re.Name, drain); err != nil {
 		return false, err
 	}
