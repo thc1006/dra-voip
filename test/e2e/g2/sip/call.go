@@ -336,6 +336,21 @@ func (r Run) answers(callID string, cs []uint32) []SIPLine {
 	return a
 }
 
+// wrongEnd returns how r shows that ua-a's call c, for length from t0 on,
+// was refused, or ended early or otherwise than with ua-a's BYE.
+func (r Run) wrongEnd(c call, t0 time.Time, length time.Duration) []string {
+	var whys []string
+	if err := byeFirst(r.A.SIP, true, t0.Add(length)); err != nil && !errors.Is(err, errNoBYE) {
+		whys = append(whys, r.A.Name+": "+err.Error())
+	}
+	for _, why := range []string{c.Refused, c.Early} {
+		if why != "" {
+			whys = append(whys, why)
+		}
+	}
+	return whys
+}
+
 // unread returns which of names r could not read, and why.
 func (r Run) unread(names ...string) []string {
 	var whys []string
