@@ -119,7 +119,7 @@ func NG03(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	t.Unsent = text["ng03-unsent"]
-	t.Replies, t.Last = readReplies(dir, &t.Unsent)
+	t.Replies, t.Last = readReplies(filepath.Join(dir, "ngsend.jsonl"), &t.Unsent)
 	t.Records, t.NoJournal = wholeJournal(filepath.Join(dir, "ng.journal"))
 	return []g1.Observation{BackendUID("ng03-direct-blocked", a), ThroughGate(t)}, nil
 }
