@@ -81,7 +81,8 @@ if [[ -n ${STAGE:-} ]]; then
   # the lab's bridge, with both hops of SIP, and on the workers both hops
   # of NG and the media of every block, into OUT_DIR/capture. All of them
   # listen within LABCAP_WAIT seconds, 120 unless set. Fd 3, the lab lock,
-  # is closed for labcap, so that the lock ends with the driver.
+  # is closed for labcap, so that the lock ends with the driver. labcap gets
+  # the driver's drv_labcap flags too.
   drv_up() {
     trap drv_exit EXIT
     drv_start=$(date +%s)
@@ -91,7 +92,7 @@ if [[ -n ${STAGE:-} ]]; then
     guest_load ua-1 'sipua|pjsua'
     guest_load ua-2 'sipua|pjsua'
     kc get endpointownerships -o json >"$out/endpointownerships.json"
-    "$STAGE/bin/labcap" -state "$state" -out "$out" -relays "$out/endpointownerships.json" -ssh "$build/ssh" 2>"$out/labcap.stderr" 3>&- &
+    "$STAGE/bin/labcap" -state "$state" -out "$out" -relays "$out/endpointownerships.json" -ssh "$build/ssh" "${drv_labcap[@]}" 2>"$out/labcap.stderr" 3>&- &
     labcap=$!
     at_exit labcap_stop
     try_await "${LABCAP_WAIT:-120}" test -e "$out/capture/ready" || fail "labcap did not listen in time"
@@ -175,7 +176,7 @@ else
   }
 fi
 
-drv_pids=() drv_exits=() drv_chart=()
+drv_pids=() drv_exits=() drv_chart=() drv_labcap=()
 declare -A drv_watches=()
 
 # at_exit CMD runs the command line CMD when the driver exits, the last

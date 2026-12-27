@@ -23,6 +23,8 @@
 # of ua-a's call only there. sipcase lab places the variant's scripted UAs
 # on the UA VMs, labcap captures the media bridge, and M13's query goes
 # out from cp. OUT_DIR gets what the runner's judges of M13 and NG13 read.
+# In a formal run, or a check with SIPCASE_NETEM=1, labcap puts the formal
+# runs' netem on both UAs' RTP ports for the whole call.
 # The driver fails at once if relay-1, the start of the captures or the
 # start of the call did, and if a capture failed later, once everything else
 # is kept. The rest it notes in steps.txt, such as sipcase lab's exit status
@@ -66,6 +68,8 @@ probes_stop() {
   probes=()
 }
 
+# shellcheck disable=SC2034 # drv_up reads it
+[[ ${G3_PURPOSE:-} != formal && -z ${SIPCASE_NETEM:-} ]] || drv_labcap=(-netem "ua-a,ua-b")
 drv_up
 step "relay-1"
 g2_relay voip-ns1 relay-1 worker-a || fail "relay-1 is not Ready with a candidate set"

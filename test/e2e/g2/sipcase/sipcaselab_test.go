@@ -233,6 +233,23 @@ func TestSipcaseLab(t *testing.T) {
 	}
 }
 
+// Only a formal run, or a check that asks for it, has netem on the UAs.
+func TestSipcaseLabNetem(t *testing.T) {
+	for _, tc := range []struct {
+		env  []string
+		want bool
+	}{
+		{[]string{"G3_PURPOSE=formal"}, true},
+		{[]string{"G3_PURPOSE=check"}, false},
+		{[]string{"G3_PURPOSE=check", "SIPCASE_NETEM=1"}, true},
+	} {
+		_, calls, err := sipcaseLab(t, "ng13-refused", tc.env...)
+		if err != nil || !strings.Contains(calls, "labcap -state ") || strings.Contains(calls, "/ssh -netem ua-a,ua-b\n") != tc.want || strings.Contains(calls, "-netem") != tc.want {
+			t.Errorf("%q: %v, calls\n%s\nwant netem from labcap: %v", tc.env, err, calls, tc.want)
+		}
+	}
+}
+
 func TestSipcaseLabFails(t *testing.T) {
 	// The judges read these from what the run kept.
 	for env, want := range map[string]string{"LAB_EXIT=1": "sipcase lab exited with 1; see ", "QUERY_EXIT=1": "the relay did not answer the query", "JOURNAL=": "no journal of relay-1", "PROBE_DIES=10.78.0.21": "a clock probe failed"} {
