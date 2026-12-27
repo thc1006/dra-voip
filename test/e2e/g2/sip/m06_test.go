@@ -162,6 +162,11 @@ func TestM06Hold(t *testing.T) {
 			r.add(capture.UDP{At: t0.Add(400 * time.Second), Src: kamNG, Dst: other, Payload: []byte("x")})
 		}, "m06-resume void, m06-media void, m06-block holds"},
 		{"ua-b silent for the last 10 s", func(r *M06HoldRun) { silent(&r.Run, c, t0.Add(590*time.Second)) }, "m06-resume holds, m06-media fail, m06-block holds"},
+		{"no answer for the resume, stopped at 500 s", func(r *M06HoldRun) {
+			r.dropNG("answer")
+			r.Run = stops(r.Run, c.ID, "ua-b", "BYE sip:ua@10.77.0.21 SIP/2.0", 500*time.Second)
+			r.B.Stopped, r.B.Exit = r.A.SIP[3].At.Add(500*time.Second), "1"
+		}, "m06-resume fail, m06-media void, m06-block holds"},
 		{"no RelayEpoch at the end", func(r *M06HoldRun) { r.Epochs = nil }, "m06-resume holds, m06-media void, m06-block fail"},
 	} {
 		x := r

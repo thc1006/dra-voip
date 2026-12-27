@@ -199,6 +199,19 @@ func (r Run) heldMedia(c call, t0 time.Time, length time.Duration) (fails, voids
 	return append(fails, f...), append(voids, v...), notes
 }
 
+// dueMoves returns which offers and answers reqs lack for ua-a's hold and
+// resume in r's call c, if ua-a got its final response a second or more
+// before the Stop: Kamailio sends the NG requests before that.
+func (r Run) dueMoves(c call, reqs []ngstream.Message) []string {
+	seen := r.onBridge(c.ID)
+	done := slices.DeleteFunc(slices.Clone(m09Moved), func(cseq uint32) bool {
+		got := final(seen, false, cseq)
+		return got.Status == 0 || !got.At.Before(r.Stop.Add(-time.Second))
+	})
+	_, missing := exchanged(reqs, nil, false, c.ID, done)
+	return missing
+}
+
 // moved returns why ua-a's hold and resume in r's call c, for length from t0
 // on, did not succeed, each with an offer and an answer at the call's relay,
 // or how the call ended wrongly; or why that is not known. lost says why the
@@ -209,13 +222,19 @@ func (r Run) moved(c call, t0 time.Time, length time.Duration, lost string) (fai
 	reqs, err := requests(r.Bridge, r.Topology.Kamailio.IP, netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort), c.ID)
 	records, kept := r.Journals[c.Relay.Name]
 	more, missing := exchanged(reqs, records, kept, c.ID, m09Moved)
-	fails = slices.Concat(fails, r.wrongEnd(c, t0, length), more, r.byeKept(c))
+	early, unclocked := r.ownBYE(length)
+	fails, voids = slices.Concat(fails, r.wrongEnd(c, t0, length), early, more, r.byeKept(c)), append(voids, unclocked...)
 	if !kept {
 		voids = append(voids, "no journal of "+cmp.Or(c.Relay.Name, "the call's relay"))
 		voids = append(voids, r.unread("journals/"+c.Relay.Name+".journal")...)
 	}
 	if err != nil {
 		voids = append(voids, "the bridge capture: "+err.Error())
+	}
+	if r.Stopped != "" && c.Lost == "" && err == nil {
+		due := r.dueMoves(c, reqs)
+		fails = append(fails, due...)
+		missing = slices.DeleteFunc(missing, func(why string) bool { return slices.Contains(due, why) })
 	}
 	// A lost datagram may be a second offer.
 	if lost != "" {
@@ -235,6 +254,7 @@ func (r Run) moved(c call, t0 time.Time, length time.Duration, lost string) (fai
 // stays on the relay the call started with. notes are what the case
 // records and does not judge.
 func M09(r Run) (obs []g1.Observation, notes []string) {
+	r = r.untilStop(m09Length)
 	t0, cs, c := r.setUp(m09Length)
 	t := r.Topology
 	a, _ := t.UA(r.A.Name)

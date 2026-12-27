@@ -139,6 +139,7 @@ func (r Run) elsewhere(c call) (fails, voids []string) {
 // went wrong fails whether or not the entry was gone. notes are what the
 // case records and does not judge.
 func M06Hold(r M06HoldRun) (obs []g1.Observation, notes []string) {
+	r.Run = r.untilStop(m06HeldLength)
 	t0, cs, c := r.setUp(m06HeldLength)
 	resume, resumeVoids := r.moved(c, t0, m06HeldLength, r.besideLost(c))
 	moved, movedVoids := r.elsewhere(c)
@@ -161,6 +162,7 @@ func M06Long(r Run) ([]g1.Observation, []string) { return r.m06Up(m06Length) }
 
 // m06Up is M06Long for a call of length.
 func (r Run) m06Up(length time.Duration) (obs []g1.Observation, notes []string) {
+	r = r.untilStop(length)
 	t0, _, c := r.setUp(length)
 	media, mediaVoids, notes := r.callMedia(c, t0, length)
 	media = append(media, r.wrongEnd(c, t0, length)...)
