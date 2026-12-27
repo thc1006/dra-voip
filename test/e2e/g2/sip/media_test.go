@@ -17,6 +17,7 @@ limitations under the License.
 package sip
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -162,6 +163,56 @@ func TestLogGaps(t *testing.T) {
 	for i := range prompt {
 		prompt[i].At = bridge[i].At
 	}
+	// relayed adds what ua-b sent the relay, each packet 1 ms before the
+	// relay sent it on, and then has the relay send those from first on
+	// another hold later.
+	dst2 := netip.MustParseAddrPort("10.89.0.223:30000")
+	relayed := func(down []capture.UDP, hold time.Duration) []capture.UDP {
+		var c []capture.UDP
+		for i, u := range down {
+			up := u
+			up.At, up.Dst = u.At.Add(-time.Millisecond), dst2
+			if i >= first {
+				u.At = u.At.Add(hold)
+			}
+			c = append(c, up, u)
+		}
+		return c
+	}
+	paused := waited(320 * time.Millisecond)
+	// read has the UA log each packet of the capture 0.1 ms after the relay
+	// sent it.
+	read := func(c []capture.UDP) (ps []Packet) {
+		for _, p := range (Way{Bridge: c}).packets(dst) {
+			p.At = p.At.Add(100 * time.Microsecond)
+			ps = append(ps, p)
+		}
+		return ps
+	}
+	sentOn, inPaused := relayed(paused, 0), read(paused)
+	heldOn := relayed(paused, 200*time.Millisecond)
+	// unsent lacks what the relay sent of the packets from i to j.
+	unsent := func(c []capture.UDP, i, j int) []capture.UDP {
+		c = slices.Clone(c)
+		for k := j - 1; k >= i; k-- {
+			c = slices.Delete(c, 2*k+1, 2*k+2)
+		}
+		return c
+	}
+	// sentUp is sentOn with only those of ua-b's packets that keep accepts.
+	sentUp := func(keep func(at time.Time) bool) []capture.UDP {
+		return slices.DeleteFunc(slices.Clone(sentOn), func(u capture.UDP) bool { return u.Dst == dst2 && !keep(u.At) })
+	}
+	flowing, ended := relayed(bridge, 0), relayed(bridge[:first], 0)
+	dropped, oneDropped := unsent(flowing, first+1, first+26), unsent(sentOn, first, first+1)
+	// In astray, ua-b sent the packets that the relay did not send on to
+	// another port.
+	astray := slices.Clone(dropped)
+	for i, u := range astray {
+		if u.Dst == dst2 && !slices.ContainsFunc(astray, func(v capture.UDP) bool { return v.Dst == dst && bytes.Equal(v.Payload, u.Payload) }) {
+			astray[i].Dst = netip.AddrPortFrom(dst2.Addr(), dst2.Port()+2)
+		}
+	}
 	without := func(i int) []capture.UDP { return slices.Delete(slices.Clone(bridge), i, i+1) }
 	extra := in[first]
 	extra.Seq--
@@ -191,9 +242,22 @@ func TestLogGaps(t *testing.T) {
 		{"none logged after the gap", in[:first], bridge, "", dst, "no packet for 719.595757ms from 10:24:19.270", ""},
 		{"no capture", in, nil, "", dst, gap, ""},
 		{"packets to another UA", in, bridge, "", netip.MustParseAddrPort("10.89.0.222:4000"), gap, ""},
+		{"ua-b stops", inPaused, sentOn, "", dst, "", "no packet for 320ms from 10:24:19.271, but ua-b sent the relay no packet for 320ms from 10:24:19.269"},
+		{"ua-b stops, in a capture that lost a frame", inPaused, sentOn, "dropped", dst, "no packet for 320ms from 10:24:19.271", ""},
+		{"ua-b stops, the capture lacks what it sent", inPaused, paused, "", dst, "no packet for 320ms from 10:24:19.271", ""},
+		{"ua-b stops, the capture lacks what it sent before", inPaused, sentUp(func(at time.Time) bool { return at.After(paused[first-1].At) }), "", dst,
+			"no packet for 320ms from 10:24:19.271", ""},
+		{"ua-b stops, the capture lacks what it sent after", inPaused, sentUp(func(at time.Time) bool { return at.Before(paused[first-1].At) }), "", dst,
+			"no packet for 320ms from 10:24:19.271", ""},
+		{"ua-b stops for good", read(ended), ended, "", dst, "no packet for 719.529157ms from 10:24:19.271", ""},
+		{"ua-b stops, then the relay", read(heldOn), heldOn, "", dst, "no packet for 520ms from 10:24:19.271", ""},
+		{"ua-b stops, then the relay drops a packet", read(oneDropped), oneDropped, "", dst, "no packet for 320.037ms from 10:24:19.271", ""},
+		{"ua-b sends to another port", read(astray), astray, "", dst, "no packet for 320.11ms from 10:24:19.490", ""},
+		{"ua-b sends, the relay stops", read(dropped), dropped, "", dst, "no packet for 320.11ms from 10:24:19.490", ""},
 		{"no gap", prompt, bridge, "lost", dst, "", ""},
 	} {
-		fails, voids := LogGaps(c.in, c.bridge, c.lost, c.dst, in[0].At, in[len(in)-1].At)
+		fails, voids := Way{Sender: "ua-b", Up: dst2, Down: c.dst, Bridge: c.bridge, Lost: c.lost, Bound: 2 * time.Millisecond}.
+			LogGaps(c.in, in[0].At, in[len(in)-1].At)
 		if got, void := strings.Join(fails, "; "), strings.Join(voids, "; "); got != c.fails || void != c.void {
 			t.Errorf("%s: got %q, void %q; want %q, void %q", c.name, got, void, c.fails, c.void)
 		}
