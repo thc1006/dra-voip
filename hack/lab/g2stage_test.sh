@@ -33,6 +33,8 @@ cp "$root/test/e2e/g2/gatefault-image.sh" "$C/test/e2e/g2/"
 echo hold >"$C/test/e2e/g2/gatefault-hold.sh"
 mkdir -p "$C/test/e2e/g2/m04"
 echo m04lab >"$C/test/e2e/g2/m04/m04lab.sh"
+mkdir -p "$C/test/e2e/g2/load"
+for f in uac uas; do echo "$f" >"$C/test/e2e/g2/load/$f.xml"; done
 for f in g2path lib previous-logs relayident d11; do echo "echo $f" >"$C/hack/lab/$f.sh"; done
 mkdir -p "$C/test/e2e/g1/cmd/observer"
 echo '[Unit]' >"$C/test/e2e/g1/cmd/observer/dra-voip-observer.service"
@@ -118,6 +120,7 @@ done
 [[ $(cat "$S/bin/m04") == ./test/e2e/g2/m04/cmd/m04 ]] || fail "bin/m04 is $(cat "$S/bin/m04")"
 [[ $(cat "$S/bin/dra-voip-plan") == ./cmd/dra-voip-plan ]] || fail "bin/dra-voip-plan is $(cat "$S/bin/dra-voip-plan")"
 [[ $(cat "$S/m04lab.sh" 2>/dev/null) == m04lab ]] || fail "the stage has no m04lab.sh"
+[[ $(cat "$S/load/uac.xml" "$S/load/uas.xml" 2>&1) == $'uac\nuas' ]] || fail "the stage has not the scenarios of M04's load: $(ls "$S/load" 2>&1)"
 # The gate fault cases' lab driver runs the hold helper on a worker and
 # arms and judges with gatefault.
 [[ $(cat "$S/gatefault-hold.sh" 2>/dev/null) == hold ]] || fail "the stage has no gatefault-hold.sh"
