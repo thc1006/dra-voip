@@ -173,21 +173,62 @@ func Replaced(r Refused) []g1.Observation {
 	return []g1.Observation{g1.NewObservation("d12-bounded-abort", abort, voids), g1.NewObservation("d12-alternative", alt, voids)}
 }
 
-// newClaim names the claim of the last Pod other than relay-x that the
-// watch saw Ready.
-func (r Refused) newClaim() string {
-	name := ""
-	for _, p := range r.Pods {
+// newClaims names the claims of the Pods of pods, relay-x left out, that
+// are Ready.
+func (r Refused) newClaims(pods []corev1.Pod) []string {
+	var names []string
+	for _, p := range pods {
 		if p.UID == r.Pod.UID || podReady(p) != corev1.ConditionTrue {
 			continue
 		}
 		for _, s := range p.Status.ResourceClaimStatuses {
 			if s.ResourceClaimName != nil {
-				name = *s.ResourceClaimName
+				names = append(names, *s.ResourceClaimName)
 			}
 		}
 	}
-	return name
+	return names
+}
+
+// noCandidate checks relay.exit by what d12lab.sh read next: fails when no
+// Ready relay but relay-x has a set that is a candidate as candidate in
+// hack/lab/lib.sh has it, voids when one has or the files cannot tell. A
+// set of the refused claim is a fail beside either.
+func noCandidate(r Refused, dir string) (fails, voids []string) {
+	var pods corev1.PodList
+	var claims resourceapi.ResourceClaimList
+	var sets v1alpha1.SetAuthorityList
+	perr := readList(filepath.Join(dir, "relay-pods.json"), &pods)
+	cerr := readList(filepath.Join(dir, "relay-claims.json"), &claims)
+	serr := readList(filepath.Join(dir, "relay-setauthorities.json"), &sets)
+	fails = refusedSets(dir, r)
+	ready := r.newClaims(pods.Items)
+	candidates := map[string]bool{}
+	for _, s := range sets.Items {
+		if s.Spec.Candidate && s.Status.Revision >= s.Spec.Revision && s.Status.ReadBack == "Matched" {
+			candidates[s.Spec.ClaimUID] = true
+		}
+	}
+	switch err := errors.Join(perr, cerr, serr); {
+	case perr == nil && len(ready) == 0:
+		return append(fails, "no relay with a new claim was Ready"), nil
+	case serr == nil && len(candidates) == 0:
+		return append(fails, "no set was a candidate"), nil
+	case err != nil:
+		return fails, []string{err.Error()}
+	}
+	for _, name := range ready {
+		i := slices.IndexFunc(claims.Items, func(c resourceapi.ResourceClaim) bool { return c.Name == name })
+		if i < 0 {
+			voids = append(voids, fmt.Sprintf("relay-claims.json has no claim %q of a Ready relay", name))
+		} else if candidates[string(claims.Items[i].UID)] {
+			voids = append(voids, fmt.Sprintf("the relay of claim %q was a candidate, but relay.exit says none was", name))
+		}
+	}
+	if len(voids) == 0 {
+		fails = append(fails, "no relay with a new claim became a candidate")
+	}
+	return fails, voids
 }
 
 // servedSet returns the set that call-setauthorities.json in dir has under
@@ -225,17 +266,22 @@ func servedSet(dir, name string) (set int, voids []string) {
 	return set, voids
 }
 
-// refusedSets returns a fail for each set that call-setauthorities.json in
-// dir has with the refused claim.
+// refusedSets returns a fail for each set that the SetAuthorities read after
+// the call, or without one beside relay.exit, have with the refused claim.
 func refusedSets(dir string, r Refused) []string {
-	var sets v1alpha1.SetAuthorityList
-	if r.Claim.UID == "" || readJSON(filepath.Join(dir, "call-setauthorities.json"), &sets) != nil {
+	if r.Claim.UID == "" {
 		return nil
 	}
 	var fails []string
-	for _, s := range sets.Items {
-		if s.Spec.ClaimUID == string(r.Claim.UID) {
-			fails = append(fails, fmt.Sprintf("set %d has the refused claim", s.Spec.SetID))
+	for _, name := range []string{"call-setauthorities.json", "relay-setauthorities.json"} {
+		var sets v1alpha1.SetAuthorityList
+		if readJSON(filepath.Join(dir, name), &sets) != nil {
+			continue
+		}
+		for _, s := range sets.Items {
+			if s.Spec.ClaimUID == string(r.Claim.UID) {
+				fails = append(fails, fmt.Sprintf("set %d has the refused claim", s.Spec.SetID))
+			}
 		}
 	}
 	return fails
@@ -261,10 +307,15 @@ func callSet(dir, name string) (int, error) {
 // install.txt cannot be read.
 func NewRelayCall(r Refused, dir string, voids []string) []g1.Observation {
 	if _, err := os.Stat(filepath.Join(dir, "relay.exit")); err == nil {
-		return []g1.Observation{g1.NewObservation("d12-served", []string{"no relay with a new claim became a candidate"}, voids)}
+		fails, why := noCandidate(r, dir)
+		return []g1.Observation{g1.NewObservation("d12-served", fails, append(voids, why...))}
+	}
+	name := ""
+	if names := r.newClaims(r.Pods); len(names) > 0 {
+		name = names[len(names)-1]
 	}
 	fails := refusedSets(dir, r)
-	set, why := servedSet(dir, r.newClaim())
+	set, why := servedSet(dir, name)
 	voids = append(voids, why...)
 	if to, err := callSet(dir, "call"); err != nil {
 		voids = append(voids, err.Error())

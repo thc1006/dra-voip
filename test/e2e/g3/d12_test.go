@@ -406,6 +406,7 @@ func TestD12RefusedSet(t *testing.T) {
 	held.Record[len(held.Record)-1] = result(t, "u1", "", "BlockHeld: b1")
 	refusedSet := d12Sets(fmt.Sprintf(d12Set, 1, "u2", true), fmt.Sprintf(d12Set, 2, "u1", false))
 	otherSet := map[string]string{"call/topology.json": `{"Sets": {"ua-a": 2}}`}
+	noCall := map[string]string{"relay.exit": "1\n", "relay-setauthorities.json": refusedSet}
 	for _, tc := range []struct {
 		name  string
 		r     Refused
@@ -421,6 +422,8 @@ func TestD12RefusedSet(t *testing.T) {
 		{"no log", refused(t), "node-after.log", nil, "INVALID"},
 		{"no claim", refused(t), "claim-before.json", nil, "INVALID"},
 		{"a call to another set, no answer of the Prepare", unprepared, "", otherSet, "INVALID"},
+		{"no call, no answer of the Prepare", unprepared, "", noCall, "FAIL"},
+		{"no call and no set of the refused claim, no answer of the Prepare", unprepared, "", map[string]string{"relay.exit": "1\n"}, "INVALID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := tc.files
@@ -489,8 +492,6 @@ func TestD12Call(t *testing.T) {
 		{"empty marks", map[string]string{"marks.tsv": ""}, results{"void", "holds"}},
 		{"no files", map[string]string{"call-setauthorities.json": no, "claims-after.json": no, "marks.tsv": no, "call/run.json": no, "call/topology.json": no}, results{"void", "void"}},
 		{"empty files", map[string]string{"call-setauthorities.json": "", "claims-after.json": "", "call/run.json": "", "call/topology.json": ""}, results{"void", "void"}},
-		{"no candidate", map[string]string{"relay.exit": "1\n"}, results{"fail"}},
-		{"no candidate, install.txt cut", map[string]string{"relay.exit": "1\n", "install.txt": "g"}, results{"fail"}},
 		{"a lost packet, no install.txt", map[string]string{"install.txt": no, "call/run.json": lossy}, results{"holds", "fail"}},
 		{"a lost packet, install.txt empty", map[string]string{"install.txt": "", "call/run.json": lossy}, results{"void", "fail"}},
 		{"install.txt cut", map[string]string{"install.txt": "g2 blocks"}, results{"void", "holds"}},
@@ -502,6 +503,58 @@ func TestD12Call(t *testing.T) {
 			dir := writeD12Call(t, refused(t), tt.files)
 			if got := callResults(t, dir); !slices.Equal(got, tt.want) {
 				t.Errorf("d12-served and d12-call are %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// Without a call, relay.exit is a fail only when the Pods, claims and sets
+// read with it show no Ready new relay whose set is a candidate, or a set of
+// the refused claim.
+func TestD12NoCandidate(t *testing.T) {
+	const (
+		pod  = `{"kind": "List", "items": [{"metadata": {"uid": "p1"}, "status": {"conditions": [{"type": "Ready", "status": "True"}], "resourceClaimStatuses": [{"name": "e", "resourceClaimName": "c"}]}}, {"metadata": {"uid": "p2"}, "status": {"conditions": [{"type": "Ready", "status": "%s"}], "resourceClaimStatuses": [{"name": "e", "resourceClaimName": "c2"}]}}]}`
+		set  = `{"kind": "List", "items": [{"spec": {"claimUID": "%s", "candidate": %t, "revision": 2}, "status": {"revision": %d, "readBack": "%s"}}]}`
+		none = "-"
+	)
+	ready, applied := fmt.Sprintf(pod, "True"), fmt.Sprintf(set, "u2", true, 2, "Matched")
+	other := fmt.Sprintf(set, "u3", true, 2, "Matched")
+	refusedToo := strings.Replace(applied, `[`, `[{"spec": {"claimUID": "u1", "setID": 1}}, `, 1)
+	for _, tt := range []struct {
+		name  string
+		files map[string]string
+		want  runjson.JudgmentResult
+	}{
+		{"a Ready relay whose set is a candidate", nil, "void"},
+		{"relay-x alone Ready", map[string]string{"relay-pods.json": fmt.Sprintf(pod, "False")}, "fail"},
+		{"relay-x alone Ready, no other file", map[string]string{"relay-pods.json": fmt.Sprintf(pod, "False"), "relay-claims.json": none, "relay-setauthorities.json": none}, "fail"},
+		{"no candidate", map[string]string{"relay-setauthorities.json": fmt.Sprintf(set, "u2", false, 2, "Matched")}, "fail"},
+		{"no candidate, no other file", map[string]string{"relay-setauthorities.json": fmt.Sprintf(set, "u2", false, 2, "Matched"), "relay-pods.json": none, "relay-claims.json": none}, "fail"},
+		{"an old revision", map[string]string{"relay-setauthorities.json": fmt.Sprintf(set, "u2", true, 1, "Matched")}, "fail"},
+		{"read back otherwise", map[string]string{"relay-setauthorities.json": fmt.Sprintf(set, "u2", true, 2, "Mismatched")}, "fail"},
+		{"a candidate of another claim", map[string]string{"relay-setauthorities.json": other}, "fail"},
+		{"a candidate of another claim, install.txt cut", map[string]string{"relay-setauthorities.json": other, "install.txt": "g"}, "fail"},
+		{"a candidate of another claim, no claims", map[string]string{"relay-setauthorities.json": other, "relay-claims.json": none}, "void"},
+		{"a claim not in the list", map[string]string{"relay-setauthorities.json": other, "relay-claims.json": `{"kind": "List", "items": []}`}, "void"},
+		{"a set of the refused claim beside the candidate", map[string]string{"relay-setauthorities.json": refusedToo}, "fail"},
+		{"a set of the refused claim, no Pods", map[string]string{"relay-setauthorities.json": refusedToo, "relay-pods.json": none}, "fail"},
+		{"a set without a claim, the refused claim cut", map[string]string{"relay-setauthorities.json": strings.Replace(applied, `[`, `[{"spec": {"setID": 1}}, `, 1), "claim-before.json": "{"}, "void"},
+		{"no Pods", map[string]string{"relay-pods.json": none}, "void"},
+		{"the Pods cut", map[string]string{"relay-pods.json": ready[:40]}, "void"},
+		{"no sets", map[string]string{"relay-setauthorities.json": none}, "void"},
+		{"the sets empty", map[string]string{"relay-setauthorities.json": ""}, "void"},
+		{"no list of Pods", map[string]string{"relay-pods.json": `{"kind": "Status", "status": "Failure"}`}, "void"},
+		{"no list of sets", map[string]string{"relay-setauthorities.json": "{}"}, "void"},
+		{"no files", map[string]string{"relay-pods.json": none, "relay-claims.json": none, "relay-setauthorities.json": none}, "void"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeD12(t, refused(t))
+			files := map[string]string{"install.txt": "g2 blocks=1 seed=7\n", "relay.exit": "1\n", "relay-pods.json": ready,
+				"relay-claims.json": `{"kind": "List", "items": [{"metadata": {"name": "c2", "uid": "u2"}}]}`, "relay-setauthorities.json": applied}
+			maps.Copy(files, tt.files)
+			writeD12Files(t, dir, files)
+			if got := callResults(t, dir); !slices.Equal(got, []runjson.JudgmentResult{tt.want}) {
+				t.Errorf("the call's observations are %q, want %s", got, tt.want)
 			}
 		})
 	}

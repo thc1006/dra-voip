@@ -963,7 +963,7 @@ esac
 			files = append(files, "call.exit", "call-setauthorities.json")
 			want = append(want, "logs -n dra-voip-system", "g0run lab m01 ", " -out "+out+"/call ", "-duration 20s\n")
 		} else {
-			files = append(files, "relay.exit")
+			files = append(files, "relay-pods.json", "relay-claims.json", "relay-setauthorities.json", "relay.exit")
 			if strings.Contains(string(b), "g0run") {
 				t.Errorf("d12lab.sh with relay-x.2 Ready %s and candidate %s placed a call:\n%s", ready, candidate, b)
 			}
