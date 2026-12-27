@@ -171,7 +171,7 @@ func (d *Drainer) sync(ctx context.Context, term int64) {
 		// marked drained for the epoch.
 		if named[nodePod{re.Spec.Node, re.Spec.PodUID}] || nodes[re.Spec.Node] || !slices.ContainsFunc(sets.Items, func(sa v1alpha1.SetAuthority) bool {
 			return (sa.Spec.Drained || sa.Spec.Candidate && re.Spec.Drain.Requested) && sa.Spec.ClaimUID == re.Spec.ClaimUID && sa.Spec.Epoch == re.Spec.Epoch
-		}) || kube.EpochOwned(d.records, re) != nil {
+		}) {
 			continue
 		}
 		_, err := d.drainEpoch(ctx, term, nil, re, noCondition)

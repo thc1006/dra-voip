@@ -1138,12 +1138,14 @@ func TestDrainNotOwned(t *testing.T) {
 			t.Errorf("force %v: spec.drain %+v without a set, want asked", force, got)
 		}
 		sets.sets["set-7"] = sa
-		// Nor does it change the set once the request is gone.
+		// A drain that began goes on without its request, and changes no
+		// set either.
 		reqs.items = nil
-		sa.Spec.Drained = true
+		epochs.items[0].Spec.Drain = v1alpha1.Drain{}
+		sa.Spec.Candidate, sa.Spec.Drained, sa.Status.Term = false, true, 5
 		d.sync(t.Context(), 5)
-		if len(sets.writes) != 0 {
-			t.Errorf("force %v, without the request: set writes %+v, want none", force, sets.writes)
+		if got := epochs.items[0].Spec.Drain; !got.Requested || len(sets.writes) != 0 {
+			t.Errorf("force %v, without the request: spec.drain %+v, set writes %+v; want asked and no write", force, got, sets.writes)
 		}
 	}
 }
