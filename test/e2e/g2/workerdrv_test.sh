@@ -978,7 +978,7 @@ for sender in yes ""; do
     if grep -q /tmp/ngsend "$T/scripts"; then fail "ng03 ran an ngsend the stage does not have"; fi
     continue
   fi
-  [[ -z $(cat "$T/out/ng03-unsent.txt") ]] || fail "ng03: unsent $(cat "$T/out/ng03-unsent.txt")"
+  [[ -s $T/out/ng03-unsent.txt && -z $(cat "$T/out/ng03-unsent.txt") ]] || fail "ng03: unsent $(cat "$T/out/ng03-unsent.txt")"
   grep -qx "/tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/ng03-requests.json -claim uid-1 -epoch e1 -known $call" "$T/scripts" ||
     fail "ng03: ngsend: $(grep ngsend "$T/scripts")"
   grep -qx "put 10.78.0.10 $T/stage/bin/ngsend /tmp/ngsend" "$T/calls" || fail "ng03: ngsend not put on cp: $(grep put "$T/calls")"
@@ -1014,7 +1014,7 @@ jq -se 'def has($k; $v): any(.entries[]; . == [$k, $v]); def id: any(.entries[];
   "$T/out/keys-requests.json" >/dev/null || fail "keys: an offer breaks more than its key: $(cat "$T/out/keys-requests.json")"
 grep -q "cat /var/lib/dra-voip/journal/uid-1/ng.journal" "$T/scripts" || fail "keys: the journal of uid-1 was not read"
 grep -qx "/tmp/ngsend -ng 10.77.0.11:25001 -requests /tmp/keys-requests.json -claim uid-1 -epoch e1" "$T/scripts" || fail "keys: ngsend: $(grep ngsend "$T/scripts")"
-[[ -z $(cat "$T/out/keys-unsent.txt") ]] || fail "keys: unsent $(cat "$T/out/keys-unsent.txt")"
+[[ -s $T/out/keys-unsent.txt && -z $(cat "$T/out/keys-unsent.txt") ]] || fail "keys: unsent $(cat "$T/out/keys-unsent.txt")"
 
 # A journal read that fails ends neither M18's keys variant nor M03, and
 # leaves no file, nor an earlier run's.
