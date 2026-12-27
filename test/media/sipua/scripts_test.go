@@ -257,6 +257,62 @@ func TestM08Scripts(t *testing.T) {
 	}
 }
 
+// TestM14Scripts runs the scripts in testdata of each variant of the case
+// M14 across the fake proxy, with every trigger file there from the start.
+func TestM14Scripts(t *testing.T) {
+	const ok, terminated = "SIP/2.0 200 OK", "SIP/2.0 487 Request Terminated"
+	for _, tc := range []struct {
+		variant, callee              string
+		callerResults, calleeResults []string
+		order                        []string // of the first 200 to an INVITE and the first CANCEL at the proxy
+	}{
+		{"retransmit", "m14-answer", []string{ok, ok}, []string{ok}, []string{ok}},
+		{"cancel-in-offer", "m08-ring", []string{terminated}, []string{"canceled"}, []string{"CANCEL"}},
+		{"crossing-cancel-first", "m14-cross", []string{ok, ok}, []string{ok}, []string{"CANCEL", ok}},
+		{"crossing-200-first", "m14-answer", []string{ok, ok}, []string{ok}, []string{ok, "CANCEL"}},
+		{"reinvite-cancel", "m14-reinvite-cancel", []string{ok, terminated, ok}, []string{"canceled"}, []string{ok, "CANCEL"}},
+	} {
+		t.Run(tc.variant, func(t *testing.T) {
+			triggers := t.TempDir()
+			caller := readTestdata(t, triggers, "m14-"+tc.variant+"-ua-a.json")
+			// The gate holds the offers of these Call-IDs only.
+			held := tc.variant == "retransmit" || tc.variant == "cancel-in-offer"
+			if got := strings.HasPrefix(caller[0].CallID, "m14h-"); got != held {
+				t.Errorf("Call-ID %q, want prefix m14h- %v", caller[0].CallID, held)
+			}
+			c := startCall(t, caller, readTestdata(t, triggers, tc.callee+"-ua-b.json"), func(Msg) string { return "" })
+			if errA, errB := c.wait(t); errA != nil || errB != nil {
+				t.Fatalf("run = %v at the caller, %v at the callee; want nil", errA, errB)
+			}
+			for _, ua := range []struct {
+				out  string
+				want []string
+			}{{c.outA, tc.callerResults}, {c.outB, tc.calleeResults}} {
+				var got []string
+				for _, s := range steps(t, ua.out) {
+					got = append(got, s.Result)
+				}
+				if !slices.Equal(got, ua.want) {
+					t.Errorf("results in %s %q, want %q", ua.out, got, ua.want)
+				}
+			}
+			var order []string
+			for _, m := range c.proxy.seen() {
+				s := m.Start
+				if strings.HasPrefix(s, "CANCEL ") {
+					s = "CANCEL"
+				}
+				if (s == "CANCEL" || s == ok && cseqMethod(m) == "INVITE") && !slices.Contains(order, s) {
+					order = append(order, s)
+				}
+			}
+			if !slices.Equal(order, tc.order) {
+				t.Errorf("the proxy got %q, want %q", order, tc.order)
+			}
+		})
+	}
+}
+
 // TestNG11EarlyScripts runs the scripts of NG11's early variant across the
 // fake proxy: ua-b rings until ua-a is stopped and cancels its INVITE.
 func TestNG11EarlyScripts(t *testing.T) {

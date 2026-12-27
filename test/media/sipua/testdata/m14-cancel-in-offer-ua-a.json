@@ -1,0 +1,3 @@
+[
+  {"id": "call", "action": "invite", "to": "sip:ua-b@10.77.0.22", "callID": "m14h-cancel-in-offer", "code": 487, "cancel": "early", "delay": "200ms"}
+]
