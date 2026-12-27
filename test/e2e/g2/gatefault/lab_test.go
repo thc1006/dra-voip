@@ -98,6 +98,38 @@ func TestLabR(t *testing.T) {
 	}
 }
 
+// X is sipcase lab's call in NG11's early variant alone, with the scripts
+// of the kind driver.
+func TestLabNG11Call(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for variant, want := range map[string]string{
+		"early": "sipcase lab -ssh BUILD/ssh -sipua STAGE/bin/sipua -limit 25s -a " + repo + "/test/e2e/g2/../../media/sipua/testdata/ng11-early-ua-a.json -b " +
+			repo + "/test/e2e/g2/../../media/sipua/testdata/ng11-early-ua-b.json -out OUT/x-1\n",
+		"delete-delay": "path lab-call -ssh BUILD/ssh -duration 10s -out OUT/x-1\n",
+		"tombstone":    "path lab-call -ssh BUILD/ssh -duration 10s -out OUT/x-1\n",
+	} {
+		out := t.TempDir()
+		// $build is below the lab state.
+		b, stage, err := labRun(t, out, `for c in path sipcase; do
+  printf '#!/bin/sh\necho %s "$@"\n' "$c" >"$STAGE/bin/$c"
+  chmod +x "$STAGE/bin/$c"
+done
+x_start 1
+wait "${placing[0]}"
+echo "$build"`, "GATEFAULT_CASE=NG11", "GATEFAULT_VARIANT="+variant)
+		if err != nil {
+			t.Fatalf("%s: x_start = %v:\n%s", variant, err, b)
+		}
+		want = strings.NewReplacer("BUILD", strings.TrimSpace(b), "STAGE", stage, "OUT", out).Replace(want)
+		if got, err := os.ReadFile(filepath.Join(out, "x-1.log")); err != nil || string(got) != want {
+			t.Errorf("%s placed\n%s%v; want\n%s", variant, got, err, want)
+		}
+	}
+}
+
 // M17's before-child variant starts R as relay-3 beside relay-1: armed
 // and held before RTPengine, with the journal directories listed before R
 // is added, or in its control run as it is and Ready.

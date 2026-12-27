@@ -15,7 +15,7 @@
 # limitations under the License.
 
 
-# Usage: STAGE=DIR GATEFAULT_CASE=M10|M11|M16|NG05|M17 [GATEFAULT_VARIANT=V] [GATEFAULT_ARM=0]
+# Usage: STAGE=DIR GATEFAULT_CASE=M10|M11|M16|NG05|M17|NG11 [GATEFAULT_VARIANT=V] [GATEFAULT_ARM=0]
 #        test/e2e/g2/gatefault-lab.sh OUT_DIR
 #
 # gatefault.sh's run_case on the lab, as the G3 runner runs it with STAGE
@@ -24,8 +24,9 @@
 # running STAGE's RELAY_FAULTS, and relay-2 on worker-b is Kamailio's
 # other candidate. The image's files and the commit come from STAGE, and
 # the digest from worker-a's containerd, under the name the chart took.
-# X is path lab-call's call. Relays run in the host's network, so
-# tcpdump runs on worker-a, with its PID in pid_dir there for the exit.
+# X is path lab-call's call, and in NG11's early variant sipcase lab's.
+# Relays run in the host's network, so tcpdump runs on worker-a, with its
+# PID in pid_dir there for the exit.
 #
 # M10 needs R as the only candidate while call A lands, so its install
 # has no relays: the driver starts R, places A with lab-call -call
@@ -39,8 +40,8 @@
 # shellcheck disable=SC2016
 set -o errexit -o nounset -o pipefail
 
-[[ -n ${STAGE:-} && ${GATEFAULT_CASE:-} == @(M10|M11|M16|NG05|M17) ]] || {
-  echo "usage: STAGE=DIR GATEFAULT_CASE=M10|M11|M16|NG05|M17 [GATEFAULT_VARIANT=V] [GATEFAULT_ARM=0] gatefault-lab.sh OUT_DIR" >&2
+[[ -n ${STAGE:-} && ${GATEFAULT_CASE:-} == @(M10|M11|M16|NG05|M17|NG11) ]] || {
+  echo "usage: STAGE=DIR GATEFAULT_CASE=M10|M11|M16|NG05|M17|NG11 [GATEFAULT_VARIANT=V] [GATEFAULT_ARM=0] gatefault-lab.sh OUT_DIR" >&2
   exit 2
 }
 # shellcheck source=test/e2e/g2/gatefault.sh
@@ -62,7 +63,13 @@ capture_kill() {
 }
 
 x_start() {
-  local call=()
+  local call=() scripts=$here/../../media/sipua/testdata
+  if [[ $judged == NG11/early ]]; then
+    "$STAGE/bin/sipcase" lab -ssh "$build/ssh" -sipua "$STAGE/bin/sipua" -limit 25s \
+      -a "$scripts/ng11-early-ua-a.json" -b "$scripts/ng11-early-ua-b.json" -out "$out/x-$1" >"$out/x-$1.log" 2>&1 &
+    placing=("$!")
+    return
+  fi
   [[ $case_id != M10 ]] || call=(-call new)
   "$STAGE/bin/path" lab-call -ssh "$build/ssh" "${call[@]}" -duration 10s -out "$out/x-$1" >"$out/x-$1.log" 2>&1 &
   placing=("$!")

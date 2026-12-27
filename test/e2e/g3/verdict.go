@@ -17,11 +17,13 @@ limitations under the License.
 package g3
 
 import (
+	"fmt"
 	"path/filepath"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
+	"github.com/thc1006/dra-voip/test/e2e/g2/ng11"
 )
 
 // Judges judge a G3 case, by its ID, from the files its run left in a
@@ -52,10 +54,25 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"NG08":    g2.NG08,
 	"NG09":    gatefault.M10,
 	"NG10":    withCalls(gatefault.M16),
+	"NG11":    NG11,
 	"Q01":     Q01,
 	"T01":     T01,
 	"UPGRADE": JudgeUpgrade,
 	"X03":     X03,
+}
+
+// NG11 judges a run of NG11's variant that dir is named after.
+func NG11(dir string) ([]g1.Observation, error) {
+	switch v := filepath.Base(dir); v {
+	case "delete-delay":
+		return ng11.DeleteDelay(dir)
+	case "early":
+		return ng11.Early(dir)
+	case "tombstone":
+		return ng11.Tombstone(dir)
+	default:
+		return nil, fmt.Errorf("NG11 has no variant %q", v)
+	}
 }
 
 // M17 judges a run of M17's replaced or before-child variant as the gate
