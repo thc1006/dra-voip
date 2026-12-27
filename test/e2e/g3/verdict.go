@@ -25,6 +25,7 @@ import (
 	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/e2e/g2/ng11"
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
+	"github.com/thc1006/dra-voip/test/e2e/g2/x04"
 )
 
 // Judges judge a G3 case, by its ID, from the files its run left in a
@@ -47,6 +48,7 @@ var Judges = map[string]func(dir string) ([]g1.Observation, error){
 	"M07":     M07,
 	"M10":     gatefault.M10,
 	"M11":     withCalls(gatefault.M11),
+	"M12":     x04.JudgeM12,
 	"M13":     M13,
 	"M16":     withCalls(gatefault.M16),
 	"M17":     M17,
