@@ -244,6 +244,8 @@ func nodeLog(dir, name string) (log []byte, record []events.Event, err error) {
 	return log, record, err
 }
 
+const noBootBefore = "boot-before.txt does not have a whole boot ID"
+
 // bootBefore returns the boot ID from before the revert of a disk run in
 // dir, "" when boot-before.txt does not have it whole.
 func bootBefore(dir string) (string, error) {
@@ -259,7 +261,7 @@ func bootBefore(dir string) (string, error) {
 func beforeRevert(dir string) (string, error) {
 	boot, err := bootBefore(dir)
 	if err == nil && boot == "" {
-		err = errors.New("boot-before.txt does not have a whole boot ID")
+		err = errors.New(noBootBefore)
 	}
 	m, markErr := marks(filepath.Join(dir, "marks.tsv"))
 	if markErr == nil && m["revert"].IsZero() {
@@ -403,14 +405,13 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 		return err
 	}
 	var m map[string]time.Time
-	again, later := -1, map[string]bool{} // the boots after boot-before.txt's
+	before, again, later := "", -1, map[string]bool{} // later has the new boots that the watch saw
 	if variant == "disk" {
 		if m, err = marks(filepath.Join(dir, "marks.tsv")); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 		if ret != nil {
-			before, err := bootBefore(dir)
-			if err != nil {
+			if before, err = bootBefore(dir); err != nil {
 				return err
 			}
 			for i, n := range ret.Nodes {
@@ -455,11 +456,19 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 			ret.Lacks = append(ret.Lacks, why)
 		}
 	}
+	if before == "" {
+		ret.Lacks = append(ret.Lacks, noBootBefore)
+		return nil
+	}
 	if again < 0 {
 		ret.Lacks = append(ret.Lacks, "the Node was not Ready in a boot after the revert")
 		return nil
 	}
 	ret.Nodes = ret.Nodes[again:]
+	boot := ret.Nodes[0].Status.NodeInfo.BootID
+	if slices.ContainsFunc(ret.Nodes, func(n corev1.Node) bool { return n.Status.NodeInfo.BootID != boot }) {
+		ret.Lacks = append(ret.Lacks, "the Node did not stay in boot "+boot+" until the wait ended")
+	}
 	ready, end := m["node-ready"], m["wait-end"]
 	if m["revert"].IsZero() || ready.IsZero() || end.IsZero() {
 		ret.Lacks = append(ret.Lacks, "when the revert began, the Node was Ready again or the wait ended was not marked")
@@ -471,7 +480,7 @@ func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
 	}
 	for _, e := range r.Record {
 		var d struct{ Error json.RawMessage }
-		if at := time.Unix(0, e.Realtime); e.Kind == "register-result" && later[e.BootID] &&
+		if at := time.Unix(0, e.Realtime); e.Kind == "register-result" && e.BootID != before &&
 			json.Unmarshal(e.Data, &d) == nil && d.Error == nil && !at.After(end) {
 			ret.Lacks = append(ret.Lacks, fmt.Sprintf("the wait did not see that it registered at %s", at.UTC().Format(time.RFC3339)))
 			break
