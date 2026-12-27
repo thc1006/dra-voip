@@ -225,6 +225,7 @@ verify-hack: fetch-codegen
 		hack/lab/lib_test.sh \
 		hack/lab/no-lab_test.sh \
 		hack/lab/previous-logs_test.sh \
+		hack/lab/vm/etcd_test.sh \
 		test/e2e/g2/workerdrv_test.sh \
 		test/e2e/g2/m04/m04lab_test.sh \
 		test/e2e/g2/sipcase_test.sh \
