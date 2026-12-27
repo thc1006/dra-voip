@@ -36,7 +36,11 @@
 # run waits D14_WRITE seconds, 60 by default, for each change, and stops
 # without it. The revert leaves the connections that came back with
 # worker-a's memory alone, and connections-after-revert.txt lists those to
-# port 443.
+# port 443. times.tsv then has on one timeline the first event of
+# dra-voip-node after the revert that shows an answer of the API server,
+# each warning in its log that follows the last event from before the
+# snapshot, each block Quarantined, and each new BlockQuarantine. Nothing
+# judges it.
 # controller-node.txt lists the nodes of voip-controller's Pods just
 # before the snapshot, and relay-1-crictl.txt relay-1's containers on
 # worker-a after the revert; a last line, listed, says that each is whole.
@@ -103,6 +107,28 @@ rewritten() {
 containers() {
   on "$a" "sudo crictl ps -q --label io.kubernetes.pod.namespace=$ns --label io.kubernetes.pod.name=relay-1 && echo listed" >"$out/relay-1-crictl.txt"
 }
+# times writes times.tsv. worker-a's clocks went back with its memory:
+# clocks.txt has the host's time, worker-a's uptime and time, and the host's
+# again. What the log has up to the last event at or before the uptime from
+# before the snapshot is left out. Zero is the end of the revert.
+times() {
+  local zero
+  zero=$(date -d "$(jq -r .ended "$out/revert.json")" +%s.%N)
+  jq -rn --argjson zero "$zero" --slurpfile c "$out/clocks.txt" --slurpfile up "$out/uptime-before-snapshot.txt" --rawfile log "$out/node-after.log" \
+    --slurpfile old "$out/blockquarantines-before.json" --slurpfile new "$out/blockquarantines-after.json" '
+    def event: select(startswith("dravoip-event ")) | .[14:] | fromjson? | .boottime /= 1e9;
+    (($c[0] + $c[3]) / 2 - $zero) as $since | ($c[1] - $since) as $boot | ($c[2] - $since) as $real |
+    ($log | split("\n")) as $l |
+    ([range($l | length) | select(any($l[.] | event; .boottime <= $up[0]))] | last // -1) as $i |
+    $l[$i + 1:] as $l | [$l[] | event] as $e |
+    (first($e[] | select(.kind == "slice-seen" or .kind == "epoch-status" or
+      .kind == "block-state" and .data.to == "Quarantined")) | ["first-answer", .boottime - $boot, .kind]),
+    ($l[] | select(test("^[0-9/]{10} [0-9:]{8} WARN ")) | ["warning", (.[:19] | strptime("%Y/%m/%d %H:%M:%S") | mktime) - $real, .[20:]]),
+    ($e[] | select(.kind == "block-state" and .data.to == "Quarantined") | ["quarantined", .boottime - $boot, .data.block]),
+    ([$old[0].items[].metadata.name] as $o | $new[0].items[] | select(.metadata.name | IN($o[]) | not) |
+      ["blockquarantine", (.metadata.creationTimestamp | fromdateiso8601) - $zero, .metadata.name]) |
+    .[1] |= (. * 1000 | round / 1000) | @tsv' >"$out/times.tsv"
+}
 hits() { on "$a" 'sudo cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true'; }
 tainted() {
   k get resourceslices -o json | jq -e --arg d "$1" 'any(.items[] | select(.spec.nodeName == "worker-a") | .spec.devices[]?;
@@ -152,6 +178,7 @@ if [[ $variant == disk ]]; then
   nft_table
   relay relay-1
 else
+  if [[ -z $point ]]; then on "$a" 'cut -d" " -f1 /proc/uptime' >"$out/uptime-before-snapshot.txt" || true; fi
   worker worker-snapshot -memory >"$out/snapshot.json"
   if [[ -n $point ]]; then
     on "$a" "sudo touch $release"
@@ -206,6 +233,7 @@ if [[ $variant == disk ]]; then
   k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json >"$out/node-pods.json"
   nodes_unwatch
 elif [[ $variant == memory-call ]]; then
+  { date +%s.%N && on "$a" 'cut -d" " -f1 /proc/uptime && date +%s.%N' && date +%s.%N; } >"$out/clocks.txt" || true
   on "$a" 'sudo ss -Htnp dport = :443' >"$out/connections-after-revert.txt" || true
 else
   # The reverted disk has no release file.
@@ -246,4 +274,5 @@ if [[ -n $point ]]; then
   on "$a" "sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/faults.json.tmp $release /var/lib/dra-voip/fault-hits.log"
   armed=
 fi
+if [[ $variant == memory-call ]]; then times || log "times.tsv is not whole"; fi
 log "done"

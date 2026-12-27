@@ -65,7 +65,7 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
   echo '{"items": [{"spec": {"owners": [{"nodeName": "worker-a"}], "blocks": [{"name": "b1"}]}, "status": {"writeID": "w'"$(cat ` + filepath.Join(fake, "writes") + ` 2>/dev/null | wc -l)"'"}}]}' ;;
 *"get setauthorities"*) echo '{"items": [{"spec": {"claimUID": "c1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
 *"get relayepochs"*) if [ -e ` + filepath.Join(fake, "relay") + ` ]; then echo '{"items": [{"spec": {"claimUID": "c1"}}]}'; else echo '{"items": []}'; fi ;;
-*"get blockquarantines"*) if [ "$boot" = 2 ] && second 2 bq; then echo '{"items": [{}]}'; else echo '{"items": []}'; fi ;;
+*"get blockquarantines"*) if [ "$boot" = 2 ] && second 2 bq; then echo '{"items": [{"metadata": {"name": "q1", "creationTimestamp": "1970-01-01T00:02:57Z"}}]}'; else echo '{"items": []}'; fi ;;
 *"get node worker-a -o json")
   ready=True; [ "$boot${FAKE_NOT_READY:-}" != 21 ] || ready=False
   echo '{"status": {"nodeInfo": {"bootID": "boot-'$boot'"}, "conditions": [{"type": "Ready", "status": "'$ready'"}]}}' ;;
@@ -74,7 +74,7 @@ func runD14Lab(t *testing.T, extra ...string) (string, string, error) {
 *"get -n dra-voip-system pod/node-a -o jsonpath"*) echo dra-voip-node:t ;;
 *"get pod -n dra-voip-system"*) echo pod/node-a ;;
 *"get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node"*) echo '{"items": [{"spec": {"nodeName": "worker-a"}}]}' ;;
-*"logs -n dra-voip-system"*) [ "$boot${FAKE_NOT_BACK:-}" != 21 ] || exit 0; echo "dravoip-event {\"kind\": \"register-result\", \"bootID\": \"boot-$boot\", \"data\": {}}" ;;
+*"logs -n dra-voip-system"*) [ -z "${FAKE_NODE_LOG:-}" ] || { cat "$FAKE_NODE_LOG"; exit; }; [ "$boot${FAKE_NOT_BACK:-}" != 21 ] || exit 0; echo "dravoip-event {\"kind\": \"register-result\", \"bootID\": \"boot-$boot\", \"data\": {}}" ;;
 *"create -f -") cat >/dev/null; touch ` + filepath.Join(fake, "relay") + ` ;;
 *"create -f"*) [ -z "${FAKE_CREATE_FAIL:-}" ] || exit 1; touch ` + filepath.Join(fake, "relay") + ` ;;
 *"pod relay-1 -o jsonpath"*) echo claim-1 ;;
@@ -97,6 +97,8 @@ echo "ssh $h $1" >>` + calls + `
 ${FAKE_SSH_FAIL:-""}) second "${FAKE_SSH_FAIL_FROM:-1}" sshfail && exit 1 ;;
 *"tee /var/lib/dra-voip/faults.json"*) cat >` + filepath.Join(fake, "faults.json") + `; exit ;;
 *"crictl ps -q"*"relay-1 && echo listed") echo listed ;;
+*"/proc/uptime && date"*) echo 50; echo 95 ;;
+*"/proc/uptime"*) echo 48 ;;
 *"cat /var/lib/dra-voip/fault-hits.log"*) echo "$(jq -r '.[0].point' ` + filepath.Join(fake, "faults.json") + `) pause" ;;
 esac
 in=$(cat)
@@ -106,7 +108,10 @@ echo "labctl $*" >>` + calls + `
 [ "$1" = worker-revert ] && [ -n "${FAKE_REVERT_FAIL:-}" ] && exit 1
 [ "$1" = worker-snapshot ] && [ -n "${FAKE_SNAPSHOT_FAIL:-}" ] && exit 1
 [ "$1" = worker-snapshot-delete ] || echo $(($(cat ` + boot + ` 2>/dev/null || echo 0) + 1)) >` + boot + `
-echo '{"vm": "worker-a", "name": "d14", "op": "'"${1#worker-}"'", "state": "running", "started": "1970-01-01T00:02:50Z", "ended": "1970-01-01T00:01:30Z"}'
+echo '{"vm": "worker-a", "name": "d14", "op": "'"${1#worker-}"'", "state": "running", "started": "1970-01-01T00:02:50Z", "ended": "'"$([ "$1" = worker-revert ] && echo 1970-01-01T00:02:55Z || echo 1970-01-01T00:01:30Z)"'"}'
+`, filepath.Join(bin, "date"): `#!/bin/sh
+[ "$*" != +%s.%N ] || { echo 175.5; exit; }
+exec /usr/bin/date "$@"
 `, filepath.Join(state, "stage", "bin", "g0run"): `#!/bin/sh
 echo "g0run $*" >>` + calls + `
 while [ "$1" != -out ]; do shift; done
@@ -208,6 +213,31 @@ func TestD14LabCall(t *testing.T) {
 		if o.Result != "holds" {
 			t.Errorf("%s = %s %q, want holds", o.Kind, o.Result, o.Reasons)
 		}
+	}
+}
+
+// times.tsv has the events, the warnings and the BlockQuarantines on one
+// timeline. Its zero is the revert's end at 175 s, and the lab host's clock
+// was at 175.5 s when worker-a's were at 50 s and 95 s. What the log has from
+// before the snapshot is left out, and a claim-get, which a failed read gives
+// too, is no answer.
+func TestD14LabCallTimes(t *testing.T) {
+	t.Parallel()
+	event := func(boot, kind, data string) string {
+		return `dravoip-event {"seq":1,"boottime":` + boot + `00000000,"kind":"` + kind + `","data":` + data + "}\n"
+	}
+	log := filepath.Join(t.TempDir(), "log")
+	labfake.WriteFiles(t, map[string]string{log: `1970/01/01 00:01:20 WARN heartbeat not written err="before"` + "\n" +
+		event("470", "slice-seen", "{}") + event("475", "block-state", `{"block":"b0","to":"Quarantined"}`) +
+		`1970/01/01 00:01:35 WARN heartbeat not written err="connection reset"` + "\n1970/01/01 00:01:35 INFO a line\n" +
+		event("507", "external-lock", "{}") + event("508", "claim-get", "{}") + event("510", "slice-seen", "{}") + event("520", "block-state", `{"block":"b1","to":"Quarantined"}`) + "dravoip-event {cut"})
+	out, calls, err := runD14Lab(t, "D14_VARIANT=memory-call", "FAKE_NODE_LOG="+log)
+	if err != nil {
+		t.Fatalf("d14lab.sh: %v\ncalls:\n%s", err, calls)
+	}
+	want := "first-answer\t1.5\tslice-seen\nwarning\t0.5\tWARN heartbeat not written err=\"connection reset\"\nquarantined\t2.5\tb1\nblockquarantine\t2\tq1\n"
+	if b, err := os.ReadFile(filepath.Join(out, "times.tsv")); err != nil || string(b) != want {
+		t.Errorf("times.tsv is %q, %v; want %q", b, err, want)
 	}
 }
 
