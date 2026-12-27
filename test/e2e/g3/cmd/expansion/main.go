@@ -20,9 +20,11 @@ limitations under the License.
 // its replica REPLICA. With -media, the media address of the added relay,
 // it also gives the probe calls in DIR and when the first of them passed.
 // A probe call whose evidence is not whole is named on stderr, and the
-// exit status is 1.
+// exit status is 1. With -call, the directory in DIR of the call in
+// progress between ua-a and ua-b, it also gives the longest gap in the
+// media of each direction from the request to the time in CALL/until.
 //
-// Usage: expansion [-kubevoip REPLICA] [-media IP:START-END] DIR NAME
+// Usage: expansion [-kubevoip REPLICA] [-media IP:START-END] [-call CALL] DIR NAME
 package main
 
 import (
@@ -32,13 +34,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/thc1006/dra-voip/test/e2e/g3"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-const usage = "usage: expansion [-kubevoip REPLICA] [-media IP:START-END] DIR NAME"
+const usage = "usage: expansion [-kubevoip REPLICA] [-media IP:START-END] [-call CALL] DIR NAME"
 
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("expansion", flag.ContinueOnError)
@@ -50,6 +53,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		media = &m
 		return err
 	})
+	call := fs.String("call", "", "the call in progress")
 	err := fs.Parse(args)
 	kubevoip := false
 	fs.Visit(func(f *flag.Flag) { kubevoip = kubevoip || f.Name == "kubevoip" })
@@ -60,21 +64,29 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var e struct {
 		g3.Expansion
 		Probes []g3.Probe `json:"probes,omitempty"`
+		Gaps   []g3.Gap   `json:"gaps,omitempty"`
 	}
 	if kubevoip {
 		e.Expansion, err = g3.ReadKubeVoIPExpansion(fs.Arg(0), fs.Arg(1), *replica)
 	} else {
 		e.Expansion, err = g3.ReadExpansion(fs.Arg(0), fs.Arg(1))
 	}
-	var perr error
+	var perr, gerr error
 	if err == nil && media != nil {
 		e.Probes, perr = g3.ReadProbes(fs.Arg(0))
 		e.AddProbes(e.Probes, *media)
 	}
+	if err == nil && *call != "" {
+		if e.Accepted.IsZero() {
+			gerr = errors.New("no gaps of the call: the watches do not show the request")
+		} else {
+			e.Gaps, gerr = g3.CallGaps(filepath.Join(fs.Arg(0), *call), e.Accepted)
+		}
+	}
 	if err == nil {
 		err = json.NewEncoder(stdout).Encode(e)
 	}
-	err = errors.Join(err, perr)
+	err = errors.Join(err, perr, gerr)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1

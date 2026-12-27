@@ -87,24 +87,25 @@ func wholeLogs(dir string) error {
 	return err
 }
 
-// readCall returns what the caller and the callee in dir got and sent.
-func readCall(dir, caller, callee string) (in, out [2][]sip.Packet, err error) {
-	for i, ua := range []string{caller, callee} {
-		d := filepath.Join(dir, ua, "out")
-		serr := wholeLogs(d)
-		var ierr, oerr error
-		in[i], ierr = sip.ReadPackets(filepath.Join(d, "rtp-in.tsv"))
-		out[i], oerr = sip.ReadPackets(filepath.Join(d, "rtp-out.tsv"))
-		err = errors.Join(err, serr, ierr, oerr)
+// readUA returns the packets in file of ua in dir.
+func readUA(dir, ua, file string) ([]sip.Packet, error) {
+	d := filepath.Join(dir, ua, "out")
+	if err := wholeLogs(d); err != nil {
+		return nil, err
 	}
-	return in, out, err
+	return sip.ReadPackets(filepath.Join(d, file))
 }
 
 // readProbe judges the call in dir.
 func readProbe(dir string) (Probe, error) {
-	in, out, err := readCall(dir, probeCaller, probeCallee)
-	if err != nil {
-		return Probe{}, err
+	var in, out [2][]sip.Packet
+	for i, ua := range []string{probeCaller, probeCallee} {
+		var ierr, oerr error
+		in[i], ierr = readUA(dir, ua, "rtp-in.tsv")
+		out[i], oerr = readUA(dir, ua, "rtp-out.tsv")
+		if err := errors.Join(ierr, oerr); err != nil {
+			return Probe{}, err
+		}
 	}
 	var p Probe
 	atCallee, atCaller := matched(out[0], in[1]), matched(out[1], in[0])
@@ -141,6 +142,76 @@ func matched(out, in []sip.Packet) []sip.Packet {
 		}
 	}
 	return ps
+}
+
+// Gap is the longest time in which a UA of a call got none of the media
+// that the other UA, From, sent.
+type Gap struct {
+	From  string    `json:"from"`
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+}
+
+// CallGaps returns the Gap of each direction of the call between ua-a and
+// ua-b in dir, from since until the time in dir/until, when the run was
+// about to end the call. The media of a call that ended before that is
+// missing for the rest. Without until, the time counts until one of the
+// UAs sent its last packet. The error says so, and names each direction
+// left out: one whose logs are not whole, or without media before since.
+func CallGaps(dir string, since time.Time) ([]Gap, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "until"))
+	var until time.Time
+	if err == nil {
+		until, err = time.Parse(time.RFC3339Nano+"\n", string(b))
+	}
+	if err == nil && !until.After(since) {
+		err = fmt.Errorf("%s: the call was to end at %s, not after %s", dir, until, since)
+	}
+	errs := []error{err}
+	var gs []Gap
+	for _, way := range [][2]string{{"ua-a", "ua-b"}, {"ua-b", "ua-a"}} {
+		sent, serr := readUA(dir, way[0], "rtp-out.tsv")
+		got, gerr := readUA(dir, way[1], "rtp-in.tsv")
+		err := errors.Join(serr, gerr)
+		ps := matched(sent, got)
+		if err == nil && (len(ps) == 0 || ps[0].At.After(since)) {
+			err = fmt.Errorf("none had arrived at %s", since.Format(time.RFC3339Nano))
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: the media from %s: %w", dir, way[0], err))
+			continue
+		}
+		end := until
+		if end.IsZero() {
+			end = sent[len(sent)-1].At
+			// A UA hears nothing more once it has ended.
+			if back, err := readUA(dir, way[1], "rtp-out.tsv"); err == nil && len(back) > 0 && back[len(back)-1].At.Before(end) {
+				end = back[len(back)-1].At
+			}
+		}
+		g := longestGap(ps, since, end)
+		g.From = way[0]
+		gs = append(gs, g)
+	}
+	return gs, errors.Join(errs...)
+}
+
+// longestGap returns the longest time without one of ps from since to end.
+func longestGap(ps []sip.Packet, since, end time.Time) Gap {
+	g := Gap{Start: since, End: since}
+	last := since
+	for _, p := range append(ps, sip.Packet{At: end}) {
+		if p.At.After(end) {
+			p.At = end
+		}
+		if p.At.After(last) {
+			if p.At.Sub(last) > g.End.Sub(g.Start) {
+				g.Start, g.End = last, p.At
+			}
+			last = p.At
+		}
+	}
+	return g
 }
 
 // Media is the address and the ports on which a relay takes media.
