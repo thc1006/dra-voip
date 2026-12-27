@@ -19,6 +19,8 @@ package g0a
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -114,6 +116,29 @@ func CfgReads(cfg, answers string, at runjson.CfgReadAt) ([]runjson.CfgRead, err
 		return out, errors.New(strings.Join(bad, "; "))
 	}
 	return out, nil
+}
+
+// G2CfgReads returns the value of each setting of Kamailio's g2.cfg at the
+// start and at the end, by what lib.sh's g2_config kept of both in dir's
+// record/g2-start and record/g2.
+func G2CfgReads(dir string) ([]runjson.CfgRead, error) {
+	var reads []runjson.CfgRead
+	var errs []error
+	for _, at := range []struct {
+		at  runjson.CfgReadAt
+		dir string
+	}{{"start", "g2-start"}, {"end", "g2"}} {
+		kam := filepath.Join(dir, "record", at.dir, "kamailio")
+		cfg, err := os.ReadFile(filepath.Join(kam, "g2.cfg"))
+		answers, aerr := os.ReadFile(filepath.Join(kam, "cfg-get.txt"))
+		if err := errors.Join(err, aerr); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		c, err := CfgReads(string(cfg), string(answers), at.at)
+		reads, errs = append(reads, c...), append(errs, err)
+	}
+	return reads, errors.Join(errs...)
 }
 
 // CfgSettingNames returns the settings of cfg, a Kamailio config, as group

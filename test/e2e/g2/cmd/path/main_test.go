@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -409,6 +410,14 @@ func recordRun(t *testing.T, digest, log string) (dir, call string) {
 			t.Fatal(err)
 		}
 	}
+	for _, d := range []string{"g2-start", "g2"} {
+		if err := os.CopyFS(filepath.Join(dir, "record", d, "kamailio"), os.DirFS("../../../g1/testdata/g2record/record/g2/kamailio")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := run(t.Context(), []string{"cfg-reads", dir}, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("cfg-reads = %d, want 0", code)
+	}
 	return dir, call
 }
 
@@ -606,6 +615,39 @@ func TestJudgeFormalEnvironment(t *testing.T) {
 		}
 		if v := readRun(t, filepath.Join(dir, "m02")).Verdict; v.Value != tc.m02 || v.Cause != tc.cause || !slices.Equal(v.Reasons, tc.why) {
 			t.Errorf("environment %q: M02's verdict %+v, want %s", tc.why, v, tc.m02)
+		}
+	}
+}
+
+// Without cfg-reads.json no run of M01's call passes, M02's neither, which
+// keeps no path judgment. Of the plain judge's runs, only the lab's need it.
+func TestJudgeCfgReads(t *testing.T) {
+	dir, _ := recordRun(t, "sha256:"+strings.Repeat("7", 64), "1(7) NOTICE: <script>: G2-READY\n")
+	if err := os.Remove(filepath.Join(dir, "record", "g2", "cfg-reads.json")); err != nil {
+		t.Fatal(err)
+	}
+	fakeJudge(t, func(js []runjson.Judgment) *runjson.Verdict {
+		i := slices.IndexFunc(js, func(j runjson.Judgment) bool { return j.ID == "path-cfg-reads" })
+		return &runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: js[i].Reasons}
+	}, nil)
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"judge", "-formal", dir}, &stdout, &stderr); code != 1 || !strings.HasPrefix(stdout.String(), "path: INVALID") {
+		t.Fatalf("judge -formal = %d, stdout %q, stderr %q; want 1 and INVALID", code, stdout.String(), stderr.String())
+	}
+	for _, sub := range []string{"m02", "m15", "m21", "ng01"} {
+		if v := readRun(t, filepath.Join(dir, sub)).Verdict; v.Value == "PASS" || sub == "m02" && v.Value != "INVALID" {
+			t.Errorf("%s: verdict %+v, want INVALID for m02 and no PASS", sub, v)
+		}
+	}
+	// A run that fails its checks is FAIL without the file too.
+	for _, tc := range []struct{ flag, want string }{{"-stopped", "path-stopped: PASS\n"}, {"-stopped", "path-stopped: INVALID\n"}, {"-blocked", "path-blocked: FAIL\n"}} {
+		stdout.Reset()
+		code := run(t.Context(), []string{"judge", tc.flag, dir}, &stdout, &stderr)
+		if pass := strings.HasSuffix(tc.want, "PASS\n"); !strings.HasPrefix(stdout.String(), tc.want) || (code == 0) != pass || strings.Contains(stdout.String(), "cfg-reads.json") == pass {
+			t.Errorf("judge %s = %d, %q; want %s and, unless it passes, 1 and the missing file named", tc.flag, code, stdout.String(), tc.want)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "run.json"), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
