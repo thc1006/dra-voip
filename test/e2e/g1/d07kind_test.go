@@ -83,7 +83,7 @@ func (k *caseRun) d07(variant string) []Observation {
 	// keeps the watch from starting on a version from before relay-1.
 	block := rl.Claim.Status.Allocation.Devices.Results[0].Device
 	if _, ok := kind.WaitFor(15*time.Second, func() bool { return k.taint(worker, block) != "" }); !ok {
-		r.Untainted, r.Served = block, !startedAt(k.nodePods(worker)).IsZero()
+		r.Untainted, r.Served = block, !StartedAt(k.nodePods(worker)).IsZero()
 	}
 	file := filepath.Join(k.dir, "watches", "slices.json")
 	sw, err := k.c.Watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
@@ -254,7 +254,7 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool,
 			}
 			maps.DeleteFunc(k.first, func(_ podKey, uid types.UID) bool { return uid == p.UID })
 		}
-		kind.WaitFor(180*time.Second, func() bool { return !startedAt(k.nodePods(node)).IsZero() })
+		kind.WaitFor(180*time.Second, func() bool { return !StartedAt(k.nodePods(node)).IsZero() })
 		kind.WaitFor(120*time.Second, inits)
 	}
 	k.snapshot("5-transferred")
@@ -529,7 +529,7 @@ func (k *caseRun) nodeBack(node string) *Return {
 	k.nodeAway(node, false)
 	kind.WaitFor(startWithin+10*time.Second, func() bool {
 		pods := k.nodePods(node)
-		r.Pod, r.Started = len(pods) > 0, startedAt(pods)
+		r.Pod, r.Started = len(pods) > 0, StartedAt(pods)
 		return !r.Started.IsZero()
 	})
 	r.Whole = w.Stop()

@@ -18,8 +18,17 @@ package g3
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
 )
 
 // readJSON decodes the file into v.
@@ -32,4 +41,27 @@ func readJSON(file string, v any) error {
 		return fmt.Errorf("%s: %w", file, err)
 	}
 	return nil
+}
+
+// readReturn reads what nodes_watch and nodes_unwatch left in dir of node,
+// or nil if they did not run. pod says whether the component that was to
+// come back has a Pod there. A watch that cannot be read did not run
+// throughout.
+func readReturn(dir, node string, pod bool) (*g1.Return, error) {
+	images, err := os.ReadFile(filepath.Join(dir, "image-nodes.txt"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	r := &g1.Return{Pod: pod, Image: slices.Contains(strings.Fields(string(images)), node)}
+	nodes, err := g1.Watched[corev1.Node](filepath.Join(dir, "nodes-watch.json"))
+	_, werr := os.Stat(filepath.Join(dir, "nodes-whole"))
+	r.Whole = err == nil && werr == nil
+	for _, n := range nodes {
+		if n.Name == node {
+			r.Nodes = append(r.Nodes, n)
+		}
+	}
+	return r, nil
 }

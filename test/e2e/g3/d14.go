@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
@@ -219,6 +220,82 @@ func reverted(dir string, m *Reverted) error {
 	return err
 }
 
+// backWait is the least time that dra-voip-node has to come back once its
+// Node is Ready: that of d14.sh.
+const backWait = 180 * time.Second
+
+// d14Return sets r.Return to what was seen of the Node, where
+// dra-voip-node did not come back. A disk revert boots the node again, so
+// there it counts from the Node's first Ready version of the new boot on.
+// The driver looks for the return in the Pod's status, or for a disk
+// revert in dra-voip-node's log alone. The Pods, the log and its events
+// (r.Record) are read after the wait and have to agree with what it saw.
+// After a disk revert kubelet may give the log of a container from before
+// the snapshot, so the events and starts before the revert are left out.
+func d14Return(dir, variant string, log []byte, r *g1.Recovery) error {
+	var pods corev1.PodList
+	if err := readJSON(filepath.Join(dir, "node-pods.json"), &pods); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	var m map[string]time.Time
+	var err error
+	started := g1.StartedAt(pods.Items)
+	if variant == "disk" {
+		if m, err = marks(filepath.Join(dir, "marks.tsv")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		n := len(r.Record)
+		r.Record = slices.DeleteFunc(r.Record, func(e events.Event) bool { return time.Unix(0, e.Realtime).Before(m["revert"]) })
+		if len(r.Record) < n {
+			log = nil // of a container from before the snapshot
+		}
+		started = g1.StartedAfter(pods.Items, m["revert"])
+	}
+	ret, err := readReturn(dir, r.Node, len(pods.Items) > 0)
+	if err != nil || ret == nil {
+		return err
+	}
+	r.Return = ret
+	if variant != "disk" {
+		if !started.IsZero() {
+			ret.Lacks = append(ret.Lacks, "the wait did not see that its container started at "+started.UTC().Format(time.RFC3339))
+		}
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(dir, "relay-1-crictl.txt")); err != nil {
+		ret.Lacks = append(ret.Lacks, "relay-1's containers there were not read")
+	}
+	if !started.IsZero() && len(r.Record) == 0 && !bytes.Contains(log, []byte("dra-voip-node: ")) {
+		ret.Lacks = append(ret.Lacks, "its log shows nothing of the container that started at "+started.UTC().Format(time.RFC3339))
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "boot-before.txt"))
+	if err != nil {
+		return err
+	}
+	before := strings.TrimSpace(string(b))
+	i := slices.IndexFunc(ret.Nodes, func(n corev1.Node) bool { return n.Status.NodeInfo.BootID != before && isReady(n) })
+	if i < 0 {
+		ret.Lacks = append(ret.Lacks, "the Node was not Ready in a boot after the revert")
+		return nil
+	}
+	ret.Nodes = ret.Nodes[i:]
+	ready, end := m["node-ready"], m["wait-end"]
+	if m["revert"].IsZero() || ready.IsZero() || end.IsZero() {
+		ret.Lacks = append(ret.Lacks, "when the revert began, the Node was Ready again or the wait ended was not marked")
+	} else if d := end.Sub(ready); d < backWait {
+		ret.Lacks = append(ret.Lacks, fmt.Sprintf("the wait ended %s after the Node was Ready again, not %s or more", d.Round(time.Second), backWait))
+	}
+	for _, e := range r.Record {
+		var d struct{ Error json.RawMessage }
+		if at := time.Unix(0, e.Realtime); e.Kind == "register-result" && e.BootID == ret.Nodes[0].Status.NodeInfo.BootID &&
+			json.Unmarshal(e.Data, &d) == nil && d.Error == nil && !at.After(end) {
+			ret.Lacks = append(ret.Lacks, fmt.Sprintf("the wait did not see that it registered at %s", at.UTC().Format(time.RFC3339)))
+			break
+		}
+	}
+	return nil
+}
+
 // D14 judges the run of test/e2e/g3/d14.sh, or of a lab variant, in dir
 // with D07's checks of the node's return and StaleReason; a lab variant
 // first by Placement, and by Placement alone when it is void.
@@ -274,9 +351,13 @@ func D14(dir string) ([]g1.Observation, error) {
 	for _, b := range granted.Spec.Blocks {
 		r.Blocks = append(r.Blocks, b.Name)
 	}
+	_, err = os.Stat(filepath.Join(dir, "node-back"))
+	r.Restarted = err == nil
 	var relay1 []byte
 	if variant != "before-grant" {
-		if relay1, err = os.ReadFile(filepath.Join(dir, "relay-1-crictl.txt")); err != nil {
+		relay1, err = os.ReadFile(filepath.Join(dir, "relay-1-crictl.txt"))
+		// d14Return notes one that was not written.
+		if err != nil && (memory || r.Restarted || !errors.Is(err, fs.ErrNotExist)) {
 			return nil, err
 		}
 	}
@@ -288,10 +369,13 @@ func D14(dir string) ([]g1.Observation, error) {
 	case len(bytes.TrimSpace(relay1)) > 0:
 		r.Setup = "relay-1 runs on the worker after the revert: " + string(bytes.TrimSpace(relay1))
 	}
-	_, err = os.Stat(filepath.Join(dir, "node-back"))
-	r.Restarted = err == nil
 	if r.Record, err = g1.ReadEvents(bytes.NewReader(log)); err != nil {
 		return nil, err
+	}
+	if !memory && !r.Restarted {
+		if err := d14Return(dir, variant, log, &r); err != nil {
+			return nil, err
+		}
 	}
 	if r.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "slices-watch.json")); err != nil {
 		return nil, err

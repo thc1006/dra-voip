@@ -304,15 +304,18 @@ func TestStartedAt(t *testing.T) {
 		{"started at the second try", ended(time.Unix(0, 0)), running(second), second},
 	} {
 		pods := []corev1.Pod{{}, {Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{LastTerminationState: c.last, State: c.state}}}}}
-		if got := startedAt(pods); !got.Equal(c.want) {
+		if got := StartedAt(pods); !got.Equal(c.want) {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}
 	}
 	pod := func(at time.Time) corev1.Pod {
 		return corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{State: running(at)}}}}
 	}
-	if got := startedAt([]corev1.Pod{pod(second), pod(first)}); !got.Equal(first) {
+	if got := StartedAt([]corev1.Pod{pod(second), pod(first)}); !got.Equal(first) {
 		t.Errorf("two Pods: %s, want the earlier start %s", got, first)
+	}
+	if got := StartedAfter([]corev1.Pod{pod(first), pod(second)}, first); !got.Equal(second) {
+		t.Errorf("after %s: %s, want %s", first, got, second)
 	}
 }
 
