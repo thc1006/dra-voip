@@ -93,15 +93,19 @@ func readyOK(h CaptureHealth) bool {
 		(h.Expect == "ng-backend" || h.Expect == "relay-vm" || r.CarriesSIP && r.InviteAndOK || !r.CarriesSIP && r.RTPBothWays)
 }
 
-// stopOK reports whether tcpdump in immediate mode got SIGINT or SIGTERM at
-// least a second after the first BYE, wrote a packet after it, printed its
-// statistics, exited 0 and left a whole last record; and the capture ran
-// past the BYE, as evidence.Assess requires too.
+// stopOK reports whether cp ran past the first BYE, as RanPast has it,
+// and wrote a packet after it, as evidence.Assess requires too.
 func stopOK(cp Capture, s StopHealth) bool {
+	return RanPast(cp, s) && cp.LastPacketAt != nil && cp.LastPacketAt.After(*s.IntervalEnd)
+}
+
+// RanPast reports whether tcpdump in immediate mode got SIGINT or SIGTERM
+// at least a second after the first BYE, printed its statistics, exited 0
+// and left a whole last record; and the capture ran past the BYE.
+func RanPast(cp Capture, s StopHealth) bool {
 	end := s.IntervalEnd
 	return end != nil && (cp.Stop.Signal == "SIGINT" || cp.Stop.Signal == "SIGTERM") && cp.ImmediateMode &&
-		cp.Stop.At != nil && !cp.Stop.At.Before(end.Add(time.Second)) &&
-		cp.LastPacketAt != nil && cp.LastPacketAt.After(*end) && !cp.End.Before(*end) &&
+		cp.Stop.At != nil && !cp.Stop.At.Before(end.Add(time.Second)) && !cp.End.Before(*end) &&
 		cp.StatsPrinted && cp.TailComplete && cp.Stop.ExitCode == 0
 }
 

@@ -201,9 +201,10 @@ func TestDRAKeys(t *testing.T) {
 // node's loopback: from the gate if out, else from RTPengine. A lost
 // one is not in the capture.
 type segment struct {
-	out  bool
-	data string
-	lost bool
+	out      bool
+	data     string
+	lost     bool
+	fin, rst bool
 }
 
 // backendPCAP returns a capture of the connection from port 40000 to
@@ -218,7 +219,7 @@ func backendPCAP(t *testing.T, port uint16, segs []segment) []byte {
 	seq := map[bool]uint32{true: 1000, false: 5000}
 	for i, s := range segs {
 		ip := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolTCP, SrcIP: []byte{127, 0, 0, 1}, DstIP: []byte{127, 0, 0, 1}}
-		tcp := &layers.TCP{SrcPort: 40000, DstPort: layers.TCPPort(port), Seq: seq[s.out], Ack: seq[!s.out], ACK: true, PSH: true, Window: 65535}
+		tcp := &layers.TCP{SrcPort: 40000, DstPort: layers.TCPPort(port), Seq: seq[s.out], Ack: seq[!s.out], ACK: true, PSH: true, FIN: s.fin, RST: s.rst, Window: 65535}
 		if !s.out {
 			tcp.SrcPort, tcp.DstPort = tcp.DstPort, tcp.SrcPort
 		}
@@ -293,6 +294,47 @@ func TestNG01Checks(t *testing.T) {
 			r.Files = append(r.Files, runjson.File{ID: "tap-worker-b-pcap", Path: "capture/bridge.pcap"})
 			*b = append(*b, segment{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"})
 		}, "holds holds holds fail", 1, nil},
+		{"no packet after the BYE on the other node", func(r *runjson.Run, _, _ *[]segment) { quiet(r, 1) }, "holds holds holds holds", 1, nil},
+		{"a key on the other node before the BYE and no packet after it", func(r *runjson.Run, _, b *[]segment) {
+			quiet(r, 1)
+			*b = append(*b, segment{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"})
+		}, "holds holds holds fail", 1, nil},
+		{"no packet after the BYE and drops on the other node", func(r *runjson.Run, _, _ *[]segment) {
+			quiet(r, 1)
+			r.CaptureHealth[1].Drops.OK = false
+		}, "holds holds holds void", 1, nil},
+		{"no packet after the BYE and one unread on the other node", func(r *runjson.Run, _, _ *[]segment) {
+			quiet(r, 1)
+			r.Captures[1].Stderr = loStderr(1, 4)
+		}, "holds holds holds void", 1, nil},
+		{"no packet after the BYE and a frame lost on the other node", func(r *runjson.Run, _, _ *[]segment) {
+			quiet(r, 1)
+			r.Captures[1].Stderr = loStderr(2, 4)
+		}, "holds holds holds void", 1, nil},
+		{"no packet after the BYE on the other node, stopped too soon", func(r *runjson.Run, _, _ *[]segment) {
+			quiet(r, 1)
+			r.Captures[1].Stop.At = new(r.CaptureHealth[1].Stop.IntervalEnd.Add(999 * time.Millisecond))
+		}, "holds holds holds void", 1, nil},
+		{"no packet for over 16 s on the other node", func(r *runjson.Run, _, _ *[]segment) {
+			quiet(r, 1)
+			r.Captures[1].LastPacketAt = new(r.Captures[1].LastPacketAt.Add(-time.Millisecond))
+		}, "holds holds holds void", 1, nil},
+		{"no packet after the BYE and the connection closed on the other node", func(r *runjson.Run, _, b *[]segment) {
+			quiet(r, 1)
+			*b = append(*b, segment{fin: true}, segment{out: true})
+		}, "holds holds holds void", 1, nil},
+		{"no packet after the BYE and the connection reset on the other node", func(r *runjson.Run, _, b *[]segment) {
+			quiet(r, 1)
+			*b = append(*b, segment{rst: true})
+		}, "holds holds holds void", 1, nil},
+		{"no packet at all on the other node", func(r *runjson.Run, _, b *[]segment) {
+			quiet(r, 1)
+			r.Captures[1].LastPacketAt, *b = nil, nil
+		}, "holds holds holds void", 1, nil},
+		{"no packet after the BYE on the pick's node", func(r *runjson.Run, a, _ *[]segment) {
+			quiet(r, 0)
+			*a = append((*a)[:5], (*a)[7:]...)
+		}, "holds holds fail holds", 1, nil},
 		{"no capture on the pick's node", func(r *runjson.Run, _, _ *[]segment) { r.Captures = r.Captures[1:] }, "void void void void", 0, nil},
 		{"a key on the other node", func(_ *runjson.Run, _, b *[]segment) {
 			*b = append(*b, segment{out: true, data: "bd84b48c13d892e0dfbd4010cffde4df-1 d7:command4:ping9:dra-proto1:2e"})
@@ -457,8 +499,25 @@ func countFrames(t *testing.T, r *runjson.Run, dir string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.Captures[i].Stderr = m15Run(runjson.Verdict{}, st.Frames).Captures[0].Stderr
+		r.Captures[i].Stderr = loStderr(st.Frames, 2*st.Frames)
 	}
+}
+
+// loStderr is what a tcpdump on lo that dropped nothing prints.
+func loStderr(captured, received int) runjson.Text {
+	return runjson.Text(fmt.Sprintf("tcpdump: listening on lo, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n"+
+		"%d packets captured\n%d packets received by filter\n0 packets dropped by kernel\n", captured, received))
+}
+
+// quiet makes r's capture i one that ran for 10 s after the BYE and saw
+// its last packet 6 s before it, as long before the stop as may be.
+func quiet(r *runjson.Run, i int) {
+	bye := time.Date(2026, 12, 17, 4, 34, 41, 0, time.UTC)
+	cp := &r.Captures[i]
+	cp.ImmediateMode, cp.StatsPrinted, cp.TailComplete = true, true, true
+	cp.LastPacketAt, cp.End = new(bye.Add(-6*time.Second)), bye.Add(10*time.Second)
+	cp.Stop = runjson.CaptureStop{Signal: "SIGINT", At: &cp.End}
+	r.CaptureHealth[i].Stop = runjson.StopHealth{IntervalEnd: &bye}
 }
 
 func TestNG01(t *testing.T) {
