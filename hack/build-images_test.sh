@@ -1357,10 +1357,10 @@ check "go image, uncommitted change: record kept" \
 # pjsua requires the labels of its main, and its record carries them.
 copy "$tmp/pjsua"
 printf '#!/bin/sh\n' >"$tmp/pjsua/hack/build-inputs_test.sh"
-pjsua_run() { # ATTEMPT [UNSET LABEL]
+pjsua_run() { # ATTEMPT [UNSET LABEL [NAME]]
   rc=0
   FAKE_ATTEMPT=$1 FAKE_FAIL=pjsua FAKE_UNSET=${2:-} CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/bin:$PATH \
-    "$tmp/pjsua/hack/build-images.sh" pjsua >"$tmp/out" 2>&1 || rc=$?
+    "$tmp/pjsua/hack/build-images.sh" "${3:-pjsua}" >"$tmp/out" 2>&1 || rc=$?
   err=$(<"$tmp/out")
 }
 pjsua_run pjone
@@ -1373,6 +1373,12 @@ for key in pjsua.main pjsua.main.sha256; do
   check "pjsua without $key: exit 1" rc_is 1
   check "pjsua without $key: names it" says "label dra-voip.$key is empty"
 done
+# pjsua-dtls builds pjsua's Containerfile with OpenSSL and its own sbom.txt.
+FAKE_COMMIT=24abb0677caced2713848078e24611a7ce6d1692 pjsua_run pjdtls "" pjsua-dtls
+check "pjsua-dtls: exit 0" rc_is 0
+check "pjsua-dtls: pjsua's Containerfile" \
+  grep -qF -- "-f $tmp/pjsua/images/pjsua/Containerfile $tmp/pjsua/images/pjsua" "$FAKE_STORE.build"
+check "pjsua-dtls: its arguments" grep -qE -- '--build-arg DTLS=1 --build-arg SBOM_SHA256=[0-9a-f]{64}' "$FAKE_STORE.build"
 
 # The variant rtpengine-26.3 builds RTPengine's Containerfile with its tag and
 # the commit that tag names, which the image's label must carry.

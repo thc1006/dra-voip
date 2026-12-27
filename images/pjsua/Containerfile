@@ -15,7 +15,8 @@
 # pjsua from pjproject's 2.18.x branch with the default configure and a
 # two-line patch that flushes the recorder, linked with our own main that
 # adds jitter buffer options, run by pjsua-wrapper.
-# Build with hack/build-images.sh pjsua.
+# Build with hack/build-images.sh pjsua. pjsua-dtls is the same with DTLS=1:
+# linked with OpenSSL, for DTLS-SRTP.
 
 ARG BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 # Resolved from snapshot.debian.org 20261201T000000Z (debian) and
@@ -34,6 +35,7 @@ ARG PJ_COMMIT=24abb0677caced2713848078e24611a7ce6d1692
 ARG FLUSH_PATCH_SHA256=9551067d066e7a2d84ba3d2925ff810dcdf8c38d2ac0d3842cbd1d5065ea41d5
 ARG JBMAIN_SHA256=e00588ef2766b6f80ef6a8db51a151ee4e40ba7e87b49dbf84eb3a3cde53458f
 ARG SBOM_SHA256=9d154939c06a20067d0feb0684ec42223658af33d77fd725fcd5a52d3ec5fc54
+ARG DTLS=
 
 FROM ${BASE} AS apt
 ARG DEBIAN_SNAPSHOT
@@ -69,9 +71,10 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 FROM apt AS build
+ARG DTLS
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    build-essential ca-certificates git \
+    build-essential ca-certificates git ${DTLS:+libssl-dev} \
  && rm -rf /var/lib/apt/lists/*
 
 ARG PJ_REF
@@ -112,9 +115,11 @@ RUN set -eu; f=pjmedia/src/pjmedia/wav_writer.c; p=/src/flush-patch.txt; \
     git diff
 
 # configure-args.txt holds the arguments for ./configure, one per line; none.
+# configure finds OpenSSL if libssl-dev is there.
 COPY config_site.h /src/config_site.h
 ARG JOBS=8
-RUN cp /src/config_site.h pjlib/include/pj/config_site.h \
+RUN if [ -n "$DTLS" ]; then echo '#define PJMEDIA_SRTP_HAS_DTLS 1' >> /src/config_site.h; fi \
+ && cp /src/config_site.h pjlib/include/pj/config_site.h \
  && (cd /src && sha256sum config_site.h > config-site.sha256) \
  && : > /src/configure-args.txt \
  && xargs -a /src/configure-args.txt -d '\n' ./configure \
@@ -172,6 +177,15 @@ RUN set -eu; \
     /usr/local/bin/pjsua --help > /src/help.txt; \
     for opt in jb-init jb-min-pre jb-max-pre jb-discard; do \
       grep -q -e "^  --$opt=N " /src/help.txt; \
+    done
+
+# pjmedia turns DTLS-SRTP off without OpenSSL and only says so in the build's
+# output, so the INVITE must have an offer with a fingerprint.
+RUN set -eu; [ -n "$DTLS" ] || exit 0; \
+    { sleep 3; echo q; } | timeout 20 /usr/local/bin/pjsua --null-audio --no-tcp --local-port=0 --log-level=5 \
+      --app-log-level=5 --use-srtp=2 --srtp-secure=0 --srtp-keying=1 sip:dtls@127.0.0.1:9 > /src/dtls.log 2>&1 || true; \
+    for l in '^m=audio [0-9]* UDP/TLS/RTP/SAVP ' '^a=fingerprint:SHA-256 ' '^a=setup:actpass'; do \
+      grep -q "$l" /src/dtls.log || { cat /src/dtls.log >&2; echo "no line $l in pjsua's offer" >&2; exit 1; }; \
     done
 
 # Every recorder batch must reach the tmpfs when written, and every closed
@@ -344,7 +358,12 @@ COPY --from=build /usr/local/bin/pjsua /usr/local/bin/pjsua
 COPY --from=build /src/wavpoll /usr/local/bin/wavpoll
 COPY --from=build /src/plcgen /usr/local/bin/plcgen
 COPY pjsua-wrapper.sh /usr/local/bin/pjsua-wrapper
-# pjsua and plcgen link only glibc (libc, libm), which the base has.
+ARG DTLS
+RUN [ -z "$DTLS" ] || { apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libssl3t64 \
+ && rm -rf /var/lib/apt/lists/*; }
+# pjsua and plcgen link only glibc (libc, libm), which the base has, and
+# with DTLS OpenSSL.
 # ldd goes to a file so its own failure is not read as a pass.
 RUN ldd /usr/local/bin/pjsua /usr/local/bin/plcgen > /tmp/ldd \
  && ! grep -q 'not found' /tmp/ldd \
