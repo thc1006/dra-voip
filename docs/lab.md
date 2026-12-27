@@ -18,6 +18,12 @@ which. Build the lab from main, not from that commit.
 follows this guide on a clean host, using only the public documentation, and keeps the
 output of each command.
 
+On 2026-12-24 `lab.sh push`, `down`, `up`, `snapshot`, `check`, `g0run lab m01` and `revert`
+ran in that order with the commands below, except that the call had another `-out`, from main
+at `12892983f73d61599edf95c2fe4611222e38e7ad18c1d859042bb8dec06f758c`, and each exited 0. The
+build is `lab-20261224T184654Z-3360`. That lab host had been set up for earlier builds, so this
+was not the run on a clean host.
+
 | VM | Runs | vCPUs | Memory | Disk | lab-mgmt | lab-media |
 |---|---|---|---|---|---|---|
 | `cp` | the control plane and Kamailio | 4 | 8 GiB | 20 GiB | 10.78.0.10 | 10.77.0.10 |
@@ -248,7 +254,6 @@ Each VM installs them on its first boot with
 `hack/lab/lab.sh push` makes `dra-voip-lab`, `dra-voip-lab/bin` and `dra-voip-lab/images`
 with mode 0700 when they are missing, as labctl wants, then a new directory for the lab
 tools with `mktemp -d` under `dra-voip-lab/bin`.
-*Not yet run from this guide*; `make lab-tools`, which `push` runs, was run as written.
 
 ```
 LAB_HOST=<lab-host> hack/lab/lab.sh push
@@ -289,8 +294,7 @@ Kamailio needs no archive: the build pulls it on `cp` by its digest.
 
 `labctl up` downloads the pinned Debian cloud image into `.cache/dra-voip-lab` on the lab
 host, unless a copy with the pinned SHA-512 is there; `-base-image FILE` takes a copy
-already on the lab host instead, which must have the pinned SHA-512 too. *Not yet run from
-this guide.*
+already on the lab host instead, which must have the pinned SHA-512 too.
 
 ```
 LAB_HOST=<lab-host> hack/lab/lab.sh run up
@@ -333,7 +337,7 @@ name. `dra-voip-lab/builds/<build>/` holds `build.json`, the cluster's admin `ku
 in `ssh/` the key and `known_hosts` for the VMs, whose user is `dravoip`, and in `images/`
 a copy of each media archive the build loaded, which `down` leaves in place;
 `dra-voip-evidence/lab-build/<build>/build.json` is a copy of `build.json`. From the lab
-host, with a `kubectl` within one minor version of v1.38:
+host, with a `kubectl` within one minor version of v1.38 (*not yet run from this guide*):
 
 ```
 kubectl --kubeconfig dra-voip-lab/builds/$(cat dra-voip-lab/current)/kubeconfig get nodes
@@ -343,8 +347,6 @@ A failed phase leaves the build pending and failed, with the reason in `build.js
 `labctl down` removes it.
 
 ### Checks, base snapshot and a first call
-
-*Not yet run from this guide.*
 
 ```
 LAB_HOST=<lab-host> hack/lab/lab.sh run check
@@ -381,7 +383,7 @@ labctl prints `labctl: ` and the error, and exits 1. A step that failed can be r
 
 ### Revert, rebuild and removal
 
-*Not yet run from this guide.*
+`rebuild` has not yet been run from this guide.
 
 ```
 LAB_HOST=<lab-host> hack/lab/lab.sh run revert
