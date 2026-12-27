@@ -11,8 +11,10 @@ when it fails, also when the API server goes away halfway.
 the steps change. The cluster should run the Kubernetes, containerd and runc versions that
 [README.md](../README.md#scope-and-assumptions) names.
 
-The steps use `kubectl`, `jq` and [dra-voip-plan](../cmd/dra-voip-plan), built with
-`go build -o _output/bin/ ./cmd/dra-voip-plan`. dra-voip-plan reaches the cluster with
+The steps use `kubectl`, `jq`, [dra-voip-plan](../cmd/dra-voip-plan) and
+[nftrules](../hack/kind/nftrules), built with
+`go build -o _output/bin/ ./cmd/dra-voip-plan ./hack/kind/nftrules`.
+dra-voip-plan reaches the cluster with
 `-kubeconfig FILE`, or else `$KUBECONFIG` or `~/.kube/config`, and its writes need an
 identity in the chart's `adminGroup`. `transfer` also lists Pods and ResourceClaims in
 every namespace, and RelayEpochs. `enroll` and `reenroll` list the nodes' Events in
@@ -274,9 +276,13 @@ Cooling.
    [internal/plan/testdata/base-lab.json](../internal/plan/testdata/base-lab.json) and
    writes a plan, and
    `dra-voip-plan add-block -plan <plan> -record <record> -witness-source <source>` appends
-   its new blocks. Then load the counters of the new blocks on the node, as `add-block` says,
-   with the batch that `go run ./hack/kind/nftrules -node <node>` prints from the record's
-   YAML or JSON on its input. *Not yet run from this guide.*
+   its new blocks. Then load the counters of the new blocks on the node, as `add-block` says:
+   write the batch, and load it there with `nft -f counters.nft`. A counter that is there
+   keeps its value. *Not yet run from this guide.*
+
+   ```
+   kubectl get endpointownership <record> -o json | nftrules -node <node> >counters.nft
+   ```
 
    When `add-block` refuses after it created the new blocks' SetAuthorities, after its wait
    for them for example, those sets stay behind, with no block and no candidate. For
@@ -536,9 +542,9 @@ Kamailio ends a call. A relay Pod of protocol 2 has a grace period of 600 second
 the relay keeps the last 30 of them to stop, which leaves the 570 seconds below. No Helm
 value changes these three bounds in this release.
 
-The steps below end the relays by deleting their Pods, and have not been followed with a
-RelayDrain request. With `relay.protocol` 1, a relay ends its calls at once, and
-without demo media voip-relay does not start RTPengine, so it carries none. A relay of
+The steps below drain the relays with a RelayDrain request, or, where there can be none,
+end them by deleting their Pods. With `relay.protocol` 1, a relay ends its calls at once,
+and without demo media voip-relay does not start RTPengine, so it carries none. A relay of
 protocol 2 drains on SIGTERM for up to 570 seconds, then ends the calls that are left.
 voip-controller never creates a relay name again, so the relays come back only under new
 names.
@@ -554,24 +560,35 @@ names.
    step 5, with the reason `Unschedulable`: kube-scheduler leaves an unschedulable node out
    before it allocates a claim.
 
-2. End the node's relays: delete each relay Pod that the list above shows.
-   *Followed on kind.*
+2. End the node's relays. With `relay.protocol` 2, `witness.source` kamailio and
+   `relay.image` set, ask to drain the node, so that each call can end first. *Not yet run
+   from this guide.*
 
    ```
-   kubectl delete pod -n <namespace> <pod>
+   dra-voip-plan drain -node <node>
    ```
 
-   With `relay.protocol` 2, a RelayDrain request for the node lets each call end first:
-   before the delete, wait until the RelayEpoch of each relay on the node has
-   `status.node.phase` `DrainComplete` or `Ended`:
+   Then wait until each RelayEpoch of the node has the phase `Ended` or `Quarantined`. Step 3
+   retires the block of a Quarantined one. A relay ends after its last call. At the deadline
+   above the request only gets the condition `DeadlineReached`. To end the calls earlier, or
+   those that are left then, use `dra-voip-plan end-calls -node <node>`.
+   `dra-voip-plan force-stop -node <node>` stops every relay on the node that has not ended,
+   also one with calls, and each costs its block.
 
    ```
    kubectl get relayepochs -o json |
      jq -r '.items[] | select(.spec.node == "<node>") | [.metadata.name, .status.node.phase] | @tsv'
    ```
 
-   voip-controller deletes the Pod of a relay whose `status.node.endReason` is `PlannedEnd`,
-   so `kubectl delete pod` may answer `NotFound` for it.
+   voip-controller deletes the Pod of a relay whose `status.node.endReason` is `PlannedEnd`.
+   Delete each other relay Pod that the relay Pods list above still shows. If one of protocol 2
+   still has calls, they get the 570 seconds above. Without a request, as with
+   `relay.protocol` 1, that is every relay Pod on the node.
+   *Followed on kind.*
+
+   ```
+   kubectl delete pod -n <namespace> <pod>
+   ```
 
 3. Wait until no relay Pod is left on the node and each of its blocks is Cooling,
    Available or Retired, as the blocks list above shows. A block goes from Cleaning to
@@ -591,8 +608,22 @@ names.
    kubectl drain <node> --ignore-daemonsets
    ```
 
-5. After the maintenance, check that dra-voip-node runs on the node again, that every
+5. After a reboot, load the counters of the node's blocks again: the table `inet dravoip`
+   went with it, and without it no block that cools returns to Available and no relay
+   starts. Write the batch, and load it on the node with `nft -f counters.nft`. *Not yet run
+   from this guide.*
+
+   ```
+   kubectl get endpointownership <record> -o json | nftrules -node <node> >counters.nft
+   ```
+
+   After the maintenance, check that dra-voip-node runs on the node again, that every
    block is back to Available once cooled, and that the quarantines list has nothing new.
+
+   ```
+   kubectl get pods -n dra-voip-system -o wide --field-selector spec.nodeName=<node>
+   ```
+
    If a RelayDrain request named the node, delete it before the uncordon: while it exists,
    a relay that starts on the node is drained too. Deleting it does not cancel a drain that
    began. Then uncordon the node. *Followed on kind without a request.*
