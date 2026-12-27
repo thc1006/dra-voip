@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2"
 )
 
 // checkedLine is what voip-relay logs once RTPengine passed its checks.
@@ -52,6 +53,8 @@ type Squatted struct {
 	// Cut is why R's log is not whole.
 	Cut     error
 	Journal []journal.Record
+	// JournalCut is why Journal is not whole.
+	JournalCut error
 	Kept
 }
 
@@ -94,6 +97,9 @@ func M17Squatted(s Squatted) g1.Observation {
 func M17Refused(s Squatted) g1.Observation {
 	var fails, voids []string
 	want := fmt.Sprintf("socket 127.0.0.1:%d of relayBackend is not rtpengine's", s.Port)
+	if s.JournalCut != nil {
+		voids = append(voids, s.JournalCut.Error())
+	}
 	for _, r := range s.Journal {
 		switch {
 		case r.Kind != journal.Terminated:
@@ -123,6 +129,7 @@ func M17Refused(s Squatted) g1.Observation {
 	case slices.ContainsFunc(s.Journal, func(r journal.Record) bool { return r.Kind == journal.Terminated }):
 	case scanned && !ready:
 		voids = append(voids, "the node's scan found the squatter first")
+	case s.JournalCut != nil: // void already
 	default:
 		fails = append(fails, "the journal has no termination")
 	}
@@ -167,9 +174,7 @@ func M17BeforeChild(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	s.Listing = string(listing)
-	if s.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
-		return nil, err
-	}
+	s.Journal, s.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
 	if s.Kept, err = readKept(dir); err != nil {
 		return nil, err
 	}

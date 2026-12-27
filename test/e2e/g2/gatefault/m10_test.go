@@ -119,6 +119,13 @@ func TestM10(t *testing.T) {
 		{"journaled", "FAIL", "a record of x1", func(l *Late) {
 			l.Journal = append(l.Journal, journal.Record{Seq: 8, Kind: journal.Request, CallID: "x1"})
 		}},
+		{"journal cut", "INVALID", "journal cut", func(l *Late) { l.Journal, l.JournalCut = l.Journal[:1], errJournalCut }},
+		{"journaled, journal cut", "FAIL", "a record of x1", func(l *Late) {
+			l.Journal, l.JournalCut = []journal.Record{{Seq: 1, Kind: journal.Request, CallID: "x1"}}, errJournalCut
+		}},
+		{"sealed first, journal cut", "FAIL", "sealed before a1", func(l *Late) {
+			l.Journal, l.JournalCut = []journal.Record{l.Journal[0], l.Journal[2]}, errJournalCut
+		}},
 		{"not refused", "FAIL", "did not refuse x1", func(l *Late) { l.Gate = append(l.Gate[:3], l.Gate[4]) }},
 		{"refused for another reason", "FAIL", "answered x1's offer", func(l *Late) {
 			l.Gate[3].Payload = ng("k9", "result", "error", "error-reason", "NG request not sent within 500ms")

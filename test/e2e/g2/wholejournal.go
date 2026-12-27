@@ -21,9 +21,32 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"slices"
 
 	"github.com/thc1006/dra-voip/internal/journal"
 )
+
+// WholeJournal returns the records read of file, the copy of a gate's
+// journal, and an error if they are not the whole journal. A missing file
+// gives fs.ErrNotExist.
+func WholeJournal(file string) ([]journal.Record, error) {
+	if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%s: %w", filepath.Base(file), fs.ErrNotExist)
+	}
+	records, why := wholeJournal(file)
+	if why != "" {
+		return records, errors.New(why)
+	}
+	return records, nil
+}
+
+// ReadToEnd reports whether a record that records, WholeJournal's with
+// its error cut, do not have is not in the journal either: it was read
+// whole, or up to the seal or the termination that ends it.
+func ReadToEnd(records []journal.Record, cut error) bool {
+	return cut == nil || slices.ContainsFunc(records, func(r journal.Record) bool { return r.Kind == journal.Seal || r.Kind == journal.Terminated })
+}
 
 // wholeJournal returns the records of file, the copy of a gate's journal,
 // and why it cannot show what the gate did not journal, or "". A journal

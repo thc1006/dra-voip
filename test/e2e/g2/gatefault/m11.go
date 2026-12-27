@@ -51,6 +51,7 @@ type Raced struct {
 	Backend     []ngstream.Direction
 	BackendErr  error
 	Journal     []journal.Record
+	JournalCut  error // why Journal is not whole
 	Argv        []string
 	Node, Block string
 	Quarantines []v1alpha1.BlockQuarantine
@@ -95,6 +96,8 @@ func M11Held(r Raced) g1.Observation {
 	}
 	if slices.ContainsFunc(r.Journal, func(j journal.Record) bool { return j.Kind == journal.Terminated }) {
 		voids = append(voids, "R's journal has a termination record")
+	} else if r.JournalCut != nil {
+		voids = append(voids, r.JournalCut.Error())
 	}
 	if slices.ContainsFunc(r.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == r.Node && q.Spec.Block == r.Block }) {
 		voids = append(voids, r.Block+" was quarantined")
@@ -171,6 +174,9 @@ func M11OnePoint(r Raced) g1.Observation {
 	if sealedEarly(r.Gate, r.GateErr == nil, r.Journal, r.X) {
 		fails = append(fails, "the journal is sealed before "+r.X+"'s accepted delete")
 	}
+	if r.JournalCut != nil {
+		voids = append(voids, r.JournalCut.Error())
+	}
 	return g1.NewObservation("m11-one-point", fails, voids)
 }
 
@@ -200,9 +206,7 @@ func M11(dir string) ([]g1.Observation, error) {
 	}
 	r.Gate, r.GateErr = g2.ReadCapture(dir, "gate.pcap", "gate.pcap.stderr", g0a.TcpdumpLoopbackStats)
 	r.Backend, r.BackendErr = CountedBackend(dir)
-	if r.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
-		return nil, err
-	}
+	r.Journal, r.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
 	argv, err := os.ReadFile(filepath.Join(dir, "rtpengine-argv"))
 	if err != nil {
 		return nil, err

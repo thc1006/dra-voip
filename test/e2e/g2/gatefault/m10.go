@@ -56,6 +56,7 @@ type Late struct {
 	Backend    []ngstream.Direction
 	BackendErr error
 	Journal    []journal.Record
+	JournalCut error // why Journal is not whole
 	AHeard     error
 }
 
@@ -113,9 +114,12 @@ func M10Held(l Late) g1.Observation {
 // call after the cutoff, and for that reason only, and X never reached
 // RTPengine or the journal. Without a whole capture of the gate's
 // traffic, a missing refusal is no failure: another row of the case,
-// m10-held in M10, voids the run.
+// m10-held in M10, voids the run. A journal that is not whole voids it.
 func Refused(kind string, l Late) g1.Observation {
-	var fails []string
+	var fails, voids []string
+	if l.JournalCut != nil {
+		voids = append(voids, l.JournalCut.Error())
+	}
 	_, cookie, _ := firstOffer(l.Gate, l.X)
 	released, _ := At(l.Hold, "released "+fault.GateRequestRead)
 	n := 0
@@ -144,15 +148,19 @@ func Refused(kind string, l Late) g1.Observation {
 	if slices.ContainsFunc(l.Journal, func(r journal.Record) bool { return r.CallID == l.X }) {
 		fails = append(fails, "the journal has a record of "+l.X)
 	}
-	return g1.NewObservation(kind, fails, nil)
+	return g1.NewObservation(kind, fails, voids)
 }
 
 // Barrier judges kind, m10-barrier in M10: the journal is sealed only
 // after the accepted delete of each of calls, and the drain ends only
 // after X's refusal. Without a whole capture of the gate's traffic, only
 // a delete accepted after the seal fails it, as another row voids the run.
+// A journal that is not whole voids it.
 func Barrier(kind string, l Late, calls ...string) g1.Observation {
-	var fails []string
+	var fails, voids []string
+	if l.JournalCut != nil {
+		voids = append(voids, l.JournalCut.Error())
+	}
 	for _, call := range calls {
 		if sealedEarly(l.Gate, l.GateErr == nil, l.Journal, call) {
 			fails = append(fails, "the journal is sealed before "+call+"'s accepted delete")
@@ -168,7 +176,7 @@ func Barrier(kind string, l Late, calls ...string) g1.Observation {
 			}
 		}
 	}
-	return g1.NewObservation(kind, fails, nil)
+	return g1.NewObservation(kind, fails, voids)
 }
 
 // sealedEarly reports whether journal j has a seal but not before it the
@@ -221,9 +229,7 @@ func M10(dir string) ([]g1.Observation, error) {
 	l.Drained = DrainedAt(relayLog, epoch)
 	l.Gate, l.GateErr = g2.ReadCapture(dir, "gate.pcap", "gate.pcap.stderr", g0a.TcpdumpLoopbackStats)
 	l.Backend, l.BackendErr = CountedBackend(dir)
-	if l.Journal, err = journal.Records(filepath.Join(dir, "ng.journal")); err != nil {
-		return nil, err
-	}
+	l.Journal, l.JournalCut = g2.WholeJournal(filepath.Join(dir, "ng.journal"))
 	var pod corev1.Pod
 	if err := g2.ReadJSON(dir, "relay-pod.json", &pod); err != nil {
 		return nil, err

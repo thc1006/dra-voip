@@ -127,6 +127,14 @@ func TestM16(t *testing.T) {
 		{"record after termination", "FAIL", "follows the termination", func(l *Lost) {
 			l.Journal = append(l.Journal, journal.Record{Seq: 5, Kind: journal.Request, CallID: "x2"})
 		}},
+		{"journal cut", "INVALID", "journal cut", func(l *Lost) { l.Journal, l.JournalCut = l.Journal[:1], errJournalCut }},
+		{"reply journaled, journal cut", "FAIL", "Reply for x1: true", func(l *Lost) {
+			l.Journal, l.JournalCut = l.Journal[:2], errJournalCut
+			l.Journal[1].Kind = journal.Reply
+		}},
+		{"no unknown, journal cut after its end", "FAIL", "Unknown for x1: false", func(l *Lost) {
+			l.Journal[1].Kind, l.JournalCut = journal.NotSent, errJournalCut
+		}},
 		{"no quarantine", "FAIL", "no BlockQuarantine", func(l *Lost) { l.Quarantines = nil }},
 		{"quarantine on another node", "FAIL", "no BlockQuarantine", func(l *Lost) { l.Quarantines[0].Spec.Node = "worker-b" }},
 		{"other taint", "FAIL", "without its Quarantined taint", func(l *Lost) { l.Slices[0].Spec.Devices[0].Taints[0].Value = "Cooling" }},
@@ -258,7 +266,7 @@ func TestM16KindRun(t *testing.T) {
 			}
 		})
 	}
-	for _, f := range []string{"fault-hits.log", "x-call-id", "ng.journal", "relay-pod.json", "r-block", "node.log", "quarantines.json", "slices-watch.json", "claims-watch.json",
+	for _, f := range []string{"fault-hits.log", "x-call-id", "relay-pod.json", "r-block", "node.log", "quarantines.json", "slices-watch.json", "claims-watch.json",
 		"reuse-missed.txt", "leaked-faults"} {
 		dir := kindRun(t, "m16")
 		if err := os.Remove(filepath.Join(dir, f)); err != nil {
