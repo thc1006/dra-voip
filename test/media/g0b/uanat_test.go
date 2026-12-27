@@ -17,16 +17,26 @@ limitations under the License.
 package g0b
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/nat"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 var n01 = &Item{Item: baseline.Item{CaseID: "N01", Variant: "preserve"}}
@@ -103,5 +113,91 @@ func TestStartNAT(t *testing.T) {
 	del := slices.IndexFunc(f.calls, func(c string) bool { return strings.Contains(c, "ip netns delete") })
 	if up || rm < 0 || del < rm {
 		t.Errorf("after the teardown: namespace %v, commands %q; want it removed after ua-a's container", up, f.calls)
+	}
+}
+
+// natRunDir is g2RunDir's run with ua-a behind the NAT, whose SDP names its
+// address inside, with the capture inside the NAT.
+func natRunDir(t *testing.T) string {
+	t.Helper()
+	outside, _, err := capture.ReadUDP(g2SIPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, outer, inner := t.TempDir(), netip.MustParseAddr("10.77.0.21"), netip.MustParseAddr("10.77.1.21")
+	var inside []capture.UDP
+	for i, u := range outside {
+		u.Payload = bytes.ReplaceAll(u.Payload, []byte(outer.String()), []byte(inner.String()))
+		outside[i] = u
+		switch outer {
+		case u.Src.Addr():
+			u.Src = netip.AddrPortFrom(inner, u.Src.Port())
+		case u.Dst.Addr():
+			u.Dst = netip.AddrPortFrom(inner, u.Dst.Port())
+		default:
+			continue
+		}
+		inside = append(inside, u)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "capture"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pcap, stderr, exit, record := natFiles(dir)
+	pcaptest.WriteUDP(t, filepath.Join(dir, "capture", "bridge.pcap"), outside)
+	pcaptest.WriteUDP(t, pcap, inside)
+	start, end := inside[0].At.Add(-time.Second), inside[len(inside)-1].At.Add(5*time.Second)
+	writeFile(t, stderr, "tcpdump: listening on uanat0, link-type EN10MB (Ethernet)\n1 packet captured\n0 packets dropped by kernel\n")
+	writeFile(t, exit, "0\n")
+	writeFile(t, record, fmt.Sprintf(`{"Start":%q,"SignalAt":%q,"End":%q,"Tcpdump":"4.99.5","Libpcap":"1.10.5","Argv":["sh","-c","tcpdump --immediate-mode"],"Interface":"uanat0","LastWriteAt":%q}`,
+		start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), end.Add(-time.Second).Format(time.RFC3339Nano)))
+	return dir
+}
+
+// run.json has the capture inside the NAT, and the captures outside are
+// read as ua-a sent and got their datagrams at its address inside.
+func TestNATCapture(t *testing.T) {
+	dir := natRunDir(t)
+	var r runjson.Run
+	in, n, err := natCapture(&r, dir, lab.G0b(), g2Topology(), m01)
+	if err != nil || len(r.Captures) != 1 {
+		t.Fatalf("natCapture: %v, captures %+v", err, r.Captures)
+	}
+	if c := r.Captures[0]; c.ID != "nat-inside" || c.Host != "ua-1" || c.Interface != "uanat0" || c.Filter != "" || c.LastPacketAt == nil || !c.LastPacketAt.Equal(c.End.Add(-time.Second)) {
+		t.Errorf("capture %+v, want ua-1's uanat0 with the last packet when it reached the host", c)
+	}
+	bridge := filepath.Join(dir, "capture", "bridge.pcap")
+	if _, legs, ok := g0a.SIPCall(readTap(dir, bridge, n), in, m01); !ok || legs.Caller != netip.MustParseAddrPort("10.77.1.21:4000") {
+		t.Errorf("the call through the NAT: %v, ua-a at %v; want 10.77.1.21:4000", ok, legs.Caller)
+	}
+	if _, _, ok := g0a.SIPCall(readTap(dir, bridge, nil), in, m01); ok {
+		t.Error("the bridge holds ua-a's address inside before the NAT is undone")
+	}
+}
+
+// Evidence reads an N01 run's captures through the NAT and names its files.
+func TestEvidenceNAT(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.Item = &Item{Item: baseline.Item{CaseID: "N01", Variant: "preserve", Declared: "pass"}, OracleSHA256: strings.Repeat("b", 64)}
+	rc.Item = s.Item
+	for _, f := range evidenceFiles(rc, evidenceCall, false) {
+		if strings.HasPrefix(f.id, "nat-") {
+			writeFile(t, filepath.Join(rc.Dir, f.path), f.id+"\n")
+		}
+	}
+	old := recordBridgeCalls
+	t.Cleanup(func() { recordBridgeCalls = old })
+	var at string
+	recordBridgeCalls = func(_ *runjson.Run, _ string, t topology.Topology, _ []g0a.Call, _ []runjson.Marker, n *nat.NAT) error {
+		at = fmt.Sprint(n != nil, " ", t.UAs[0].IP)
+		return nil
+	}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil || at != "true 10.77.1.21" {
+		t.Fatalf("the calls recorded %q, %v; want through the NAT with ua-a at 10.77.1.21", at, err)
+	}
+	for _, id := range []runjson.ID{"nat-inside-pcap", "nat-inside-stderr", "nat-ruleset-setup", "nat-conntrack-setup", "nat-ruleset-call", "nat-conntrack-call"} {
+		if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == id }) {
+			t.Errorf("run.json has no file %s", id)
+		}
 	}
 }

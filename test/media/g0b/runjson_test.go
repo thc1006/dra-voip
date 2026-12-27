@@ -1468,7 +1468,7 @@ func TestRelayCaptures(t *testing.T) {
 			map[string]string{"worker-a": "lo", "worker-b": "any"}[vm], end.Add(-2*time.Millisecond).Format(time.RFC3339Nano)))
 	}
 	r := runjson.Run{Directions: []runjson.Direction{{CallID: "c1"}}}
-	if err := relayCaptures(&r, dir, lab.G0b(), g2Topology(), m01); err != nil {
+	if err := relayCaptures(&r, dir, lab.G0b(), g2Topology(), m01, nil); err != nil {
 		t.Fatal(err)
 	}
 	// worker-b's pcap has no packet after the BYE and it listened late.
@@ -1521,7 +1521,7 @@ func TestRelayCaptures(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = runjson.Run{Start: invite.Add(-time.Minute)}
-	err = relayCaptures(&r, dir, lab.G0b(), g2Topology(), m01)
+	err = relayCaptures(&r, dir, lab.G0b(), g2Topology(), m01, nil)
 	if err != nil || len(r.Captures) != 2 || len(r.CaptureHealth) != 2 || slices.ContainsFunc(r.CaptureHealth, func(h runjson.CaptureHealth) bool {
 		return h.Ready.OK || !h.Ready.CallStartAt.Equal(r.Start) || h.Expect == ""
 	}) {
