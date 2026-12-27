@@ -135,17 +135,18 @@ kubevoip_flags() {
 }
 
 # kubevoip_call DIR places the demo's call through replica 0 into DIR,
-# with the flags of kubevoip_flags. It passes when g0run wrote run.json and
-# its smoke.txt has the run and both tones ok and no failed check but the
-# two rtp legs of one UA: g0run fails the run, as the replica's first
-# packets to a UA come from the node's address, so that UA's legs run via
-# the node. kube-proxy's log, which says whether it could sync the
-# Services, goes to DIR-kube-proxy.log. If no other check failed, the
-# call is void when one of these three files is missing or empty, when
-# smoke.txt or the log is cut, when smoke.txt has no ok line for the run
-# or a tone, or no failed check though g0run failed, and when the log
-# says that kubelet could not read a container's log. It is also void when
-# the only other failed checks say that the evidence cannot be used.
+# with the flags of kubevoip_flags. It passes when g0run wrote run.json
+# and its smoke.txt has the run and both tones ok and no failed check
+# but the two rtp legs of one UA: g0run exits with 1, as the replica's
+# first packets to a UA come from the node's address, so that UA's legs
+# run via the node. kube-proxy's log, which says whether it could sync
+# the Services, goes to DIR-kube-proxy.log. If no other check failed,
+# the call is void when one of these three files is missing or empty,
+# when smoke.txt or the log is cut, when smoke.txt has no ok line for
+# the run or a tone, or no failed check though g0run failed, and when
+# the log says that kubelet could not read a container's log. It is also
+# void when the only other failed checks say that the evidence cannot be
+# used.
 kubevoip_call() {
   local rc=0 smoke=$1/smoke.txt log=$1-kube-proxy.log void='' legs='^failed rtp (ua-[ab] to relay-1|relay-1 to ua-[ab]): ' lines others uas line
   # kubeletError of test/e2e/g1/logcut.go, or a Pod's log that is cut before the next Pod's.
