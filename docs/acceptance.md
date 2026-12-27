@@ -107,7 +107,7 @@ describes.
 | [D03](cases/g3.md#d03) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#d03) | |
 | [D08](cases/g3.md#d08) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#d08) | |
 | [D12](cases/g3.md#d12) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#d12) | |
-| D13 | G3 | Yes | lab | PENDING | | |
+| [D13](cases/g3.md#d13) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#d13) | |
 | D14 | G3 | Yes | lab | PENDING | | |
 | F01 | G3 | No | lab | PENDING | | |
 | F02 | G3 | Yes | lab | PENDING | | |
