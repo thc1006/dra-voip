@@ -278,6 +278,37 @@ func TestRecordRanOn(t *testing.T) {
 	if err := RecordRanOn(&r, dir); err != nil || r.BootIDs["worker-a"] != boots {
 		t.Errorf("without after/boot-id.txt: boot IDs %q (%v), want %q", r.BootIDs["worker-a"], err, boots)
 	}
+	const node, previous = "after/dra-voip-node.log", "after/dra-voip-node-previous.log"
+	for _, c := range []struct {
+		name, data string // "" for no file
+		want       string // the processes with a self-check
+	}{
+		{previous, files[previous] + `dravoip-event {"seq":2,"pro`, "P1 P2 P3 P4"},
+		{previous, files[previous][:40], "P1 P3 P4"},
+		{previous, "", "P1 P3 P4"},
+		{node, files[node][:40], "P1 P2 P4"},
+	} {
+		path := filepath.Join(dir, "raw", c.name)
+		err := os.Remove(path)
+		if c.data != "" {
+			err = errors.Join(err, os.WriteFile(path, []byte(c.data), 0o644))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r VariantRun
+		err = RecordRanOn(&r, dir)
+		var got []string
+		for _, s := range r.DRAVoIP.SelfChecks {
+			got = append(got, s.Process)
+		}
+		if strings.Join(got, " ") != c.want || err == nil || !strings.Contains(err.Error(), filepath.Base(c.name)) {
+			t.Errorf("%s of %d bytes: self-checks of %q (%v), want %s and an error naming it", c.name, len(c.data), got, err, c.want)
+		}
+		if err := os.WriteFile(path, []byte(files[c.name]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, c := range []struct{ file, old, new, image string }{
 		{"images-worker-a.json", `"dra-voip.upstream.commit":"bb"`, `"x":"y"`, "rtpengine@sha256:ee"},
 		{"images-worker-a.json", `"dra-voip.upstream.version":"mr26.0.1.33"`, `"x":"y"`, "rtpengine@sha256:ee"},
