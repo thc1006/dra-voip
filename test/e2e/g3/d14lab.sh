@@ -279,7 +279,15 @@ watcher=()
 k get -n "$ns" pod relay-1 -o json >"$out/relay-1-after.json"
 k get blockquarantines -o json >"$out/blockquarantines-after.json"
 eo >"$out/eo-after.json"
-node_log worker-a --all-containers >"$out/node-after.log" || [[ $variant == disk && ! -e $out/node-back ]]
+# A container that was never made has no log. The judge takes the part as a
+# log that was not read to its end.
+part=$out/node-after.log.part
+if node_log worker-a --all-containers >"$part" || [[ $variant == disk && ! -e $out/node-back && ! -s $part ]]; then
+  mv "$part" "$out/node-after.log"
+else
+  [[ $variant == disk && ! -e $out/node-back ]]
+  log "node-after.log.part is not the whole log of dra-voip-node"
+fi
 if [[ $variant != disk ]]; then
   on "$a" "sudo journalctl -u kubelet --no-pager --since @$since" >"$out/kubelet-worker-a.log" || true
 fi

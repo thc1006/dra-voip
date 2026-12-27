@@ -133,7 +133,16 @@ kill "${watcher[@]}" 2>/dev/null || true
 watcher=()
 "${kubectl[@]}" get blockquarantines -o json >"$out/blockquarantines-after.json"
 eo >"$out/eo-after.json"
-"${kubectl[@]}" logs -n dra-voip-system "$(node_pods | jq -r '.items[0].metadata.name')" --all-containers >"$out/node-after.log" || [[ ! -e $out/node-back ]]
+# A container that was never made has no log. The judge takes the part as a
+# log that was not read to its end.
+part=$out/node-after.log.part
+if "${kubectl[@]}" logs -n dra-voip-system "$(node_pods | jq -r '.items[0].metadata.name')" --all-containers >"$part" ||
+  [[ ! -e $out/node-back && ! -s $part ]]; then
+  mv "$part" "$out/node-after.log"
+else
+  [[ ! -e $out/node-back ]]
+  step "node-after.log.part is not the whole log of dra-voip-node"
+fi
 snapshot 3-back "the old state.db back"
 # dra-voip-node that did not come back may have no log.
 if [[ -e $out/node-back ]]; then node_logs; else node_logs || true; fi

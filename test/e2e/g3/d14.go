@@ -331,18 +331,27 @@ func newTxn(row g1.Observation, before, after string) g1.Observation {
 	return row
 }
 
-// nodeLog returns dir's file name, a log of dra-voip-node, and its events.
-// err says why they may not be all. An empty log has no events and no err.
+// nodeLog returns dir's file name, a log of dra-voip-node, and its events,
+// or those of name.part, which kubectl logs left when it failed. err says
+// why they may not be all. An empty log has no events and no err.
 func nodeLog(dir, name string) (log []byte, record []events.Event, err error) {
-	if log, err = os.ReadFile(filepath.Join(dir, name)); err != nil || len(log) == 0 {
-		return log, nil, err
+	var part error
+	log, err = os.ReadFile(filepath.Join(dir, name))
+	if errors.Is(err, fs.ErrNotExist) {
+		if b, perr := os.ReadFile(filepath.Join(dir, name+".part")); perr == nil {
+			name += ".part"
+			log, part, err = b, fmt.Errorf("%s: kubectl logs did not read all of the log", name), nil
+		}
+	}
+	if err != nil || len(log) == 0 {
+		return log, nil, cmp.Or(err, part)
 	}
 	// ReadEvents skips a last line without a newline, which may be a whole event.
 	record, err = g1.ReadEvents(strings.NewReader(string(log) + "\n"))
 	if err = cmp.Or(g1.LogCut(log), err); err != nil {
 		err = fmt.Errorf("%s: %w", name, err)
 	}
-	return log, record, err
+	return log, record, cmp.Or(part, err)
 }
 
 const noBootBefore = "boot-before.txt does not have a whole boot ID"
