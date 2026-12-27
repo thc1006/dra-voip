@@ -397,6 +397,9 @@ func (unreadRelayEpochs) Get(context.Context, string) (*v1alpha1.RelayEpoch, err
 // the read.
 func TestCoolingRelayEpochUnread(t *testing.T) {
 	marked := func(re *v1alpha1.RelayEpoch) { re.Status.Kamailio.Candidate = true }
+	registered := func(re *v1alpha1.RelayEpoch) {
+		re.Status.Kamailio = v1alpha1.RelayKamailioStatus{Registered: true, Token: "t1"}
+	}
 	other := func(re *v1alpha1.RelayEpoch) { re.Spec.Epoch = testUID }
 	for _, c := range []struct {
 		name  string
@@ -409,6 +412,7 @@ func TestCoolingRelayEpochUnread(t *testing.T) {
 		{"not marked, read fails", true, func(*v1alpha1.RelayEpoch) {}, true, "Cooling", "Available"},
 		{"marked, read fails", true, marked, true, "Cooling", "Quarantined"},
 		{"marked", true, marked, false, "Quarantined", "Quarantined"},
+		{"registered", true, registered, false, "Quarantined", "Quarantined"},
 		{"gone", true, nil, false, "Cooling", "Cooling"},
 		{"another epoch's", true, other, false, "Cooling", "Cooling"},
 		{"never ready, read fails", false, func(*v1alpha1.RelayEpoch) {}, true, "Available", "Available"},
@@ -446,6 +450,9 @@ func TestCoolingRelayEpochUnread(t *testing.T) {
 				if open := tn.openIntents(t); len(open) != 0 {
 					t.Errorf("open intents %+v", open)
 				}
+				if token := tn.epochOf(t, epoch).RegisteredToken; token != "" && token != state.Unregistered {
+					t.Errorf("token %q recorded before the quarantine", token)
+				}
 				tn.RelayEpochs = &tn.res
 				err := errors.Join(tn.Reconcile.SyncTightenings(ctx), tn.FinishCooling(ctx))
 				if got := tn.block(t).State; got != c.want || errors.Is(err, errRelayEpochGone) != (c.want == "Cooling") {
@@ -453,6 +460,61 @@ func TestCoolingRelayEpochUnread(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// slowRelayEpochs answers a Get after the deadline that the node sets, or
+// late if there is none.
+type slowRelayEpochs struct{ *fakeRelayEpochs }
+
+func (s slowRelayEpochs) Get(ctx context.Context, name string) (*v1alpha1.RelayEpoch, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(5 * reconcile.TAPI):
+		return s.fakeRelayEpochs.Get(ctx, name)
+	}
+}
+
+// The read of the RelayEpoch ends after TAPI, and the block stays Cooling.
+func TestCoolingRelayEpochSlow(t *testing.T) {
+	tn := newTestNode(t)
+	tn.cooledRelay(t, false)
+	tn.RelayEpochs = slowRelayEpochs{&tn.res}
+	if err := tn.FinishCooling(t.Context()); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, reconcile.ErrRetry) || tn.block(t).State != "Cooling" {
+		t.Errorf("%v, block %s, want Cooling and a retry", err, tn.block(t).State)
+	}
+}
+
+// A RelayEpoch that went back to an older phase says nothing until it is
+// Ended again.
+func TestCoolingRelayEpochNotEnded(t *testing.T) {
+	tn := newTestNode(t)
+	re := tn.res.objs[tn.recorded(t, tn.cooledRelay(t, false))]
+	re.Status.Node.Phase = "Registrable"
+	if err := tn.FinishCooling(t.Context()); !errors.Is(err, reconcile.ErrRetry) || tn.block(t).State != "Cooling" {
+		t.Errorf("%v, block %s, want Cooling and a retry", err, tn.block(t).State)
+	}
+	if err := errors.Join(tn.SyncEpochStatus(t.Context()), tn.FinishCooling(t.Context())); err != nil || tn.block(t).State != "Available" {
+		t.Errorf("ended again: %v, block %s, want Available", err, tn.block(t).State)
+	}
+}
+
+// The mark is also read from a RelayEpoch under the long name when state.db
+// has no name, and is recorded.
+func TestCoolingRelayEpochLongName(t *testing.T) {
+	tn := newTestNode(t)
+	epoch := tn.cooledRelay(t, false)
+	short := tn.recorded(t, epoch)
+	re := tn.res.objs[short]
+	delete(tn.res.objs, short)
+	re.Name = v1alpha1.RelayEpochName(tn.NodeName, testBlock, epoch.String(), true)
+	re.Status.Kamailio.Candidate = true
+	tn.res.objs[re.Name] = re
+	tn.changeEpoch(t, epoch, func(e *state.Epoch) { e.RelayEpoch = "" })
+	err := tn.FinishCooling(t.Context())
+	if token := tn.epochOf(t, epoch).RegisteredToken; err != nil || tn.block(t).State != "Quarantined" || token != state.Unregistered {
+		t.Errorf("%v, block %s, token %q", err, tn.block(t).State, token)
 	}
 }
 
