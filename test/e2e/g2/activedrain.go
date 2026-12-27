@@ -67,8 +67,8 @@ func ActiveDrain(dir string) error {
 	relayLog, watch, boots, snap := file("summary/relay-drained.log"), file("relayepochs-watch.json"), file("boot-ids.txt"), file("during-time.txt")
 	counts, cerr := ReadCounts(file("counts.txt"))
 	record, rerr := NodeRecord(filepath.Join(dir, "summary", "node-"+a.Spec.Node+"-events.jsonl"))
-	drained, jerr := journal.Records(filepath.Join(dir, "ng.journal"))
-	others, oerr := journal.Records(filepath.Join(dir, "ng-other.journal"))
+	drained, jerr := WholeJournal(filepath.Join(dir, "ng.journal"))
+	others, oerr := WholeJournal(filepath.Join(dir, "ng-other.journal"))
 	ns, nerr := strconv.ParseInt(string(bytes.TrimSpace(snap)), 10, 64)
 	bs, _ := filepath.Glob(filepath.Join(dir, "call-b*"))
 	if len(bs) == 0 {

@@ -46,11 +46,12 @@ func TestVerdict(t *testing.T) {
 	}{
 		{name: "passes", checks: []Check{passed, {"m04-witness", nil}}, want: Pass},
 		{name: "precondition", pre: errors.New("call A ended"), checks: []Check{void, passed}, want: Invalid,
-			reasons: []string{"m04-precondition: call A ended"}},
+			reasons: []string{"m04-precondition: call A ended", "m04-new-call: none of 4 new calls went to block 2: void"}},
 		{name: "a failure beats the precondition", pre: errors.New("call A ended"), checks: []Check{failed}, want: Fail,
 			reasons: []string{"m04-kept: endpoint.json changed", "m04-precondition: call A ended"}},
 		{name: "void", checks: []Check{passed, void}, want: Invalid, reasons: []string{"m04-new-call: none of 4 new calls went to block 2: void"}},
-		{name: "a failure beats a void", checks: []Check{void, failed, passed}, want: Fail, reasons: []string{"m04-kept: endpoint.json changed"}},
+		{name: "a failure beside a void", checks: []Check{void, failed, passed}, want: Fail,
+			reasons: []string{"m04-kept: endpoint.json changed", "m04-new-call: none of 4 new calls went to block 2: void"}},
 	} {
 		got, reasons := Verdict(tc.pre, tc.checks)
 		if got != tc.want || !slices.Equal(reasons, tc.reasons) {
@@ -128,6 +129,7 @@ func TestNewCall(t *testing.T) {
 	// relay-2's block, on worker-b's address: call N2's SDPs are not in it.
 	blockW := v1alpha1.BlockEntry{Name: "w", AdvertisedIP: "10.89.0.4", MediaFirst: 1400, MediaLast: 1655}
 	relay3 := v1alpha1.RelayEpoch{Spec: v1alpha1.RelayEpochSpec{Block: "b2"}, Status: v1alpha1.RelayEpochStatus{Node: v1alpha1.RelayNodeStatus{Phase: "Registrable"}}}
+	cut := errors.New("ng.journal is cut")
 	pending, other := relay3, relay3
 	pending.Status.Node.Phase = "Starting"
 	other.Spec.Block = "b9"
@@ -136,6 +138,7 @@ func TestNewCall(t *testing.T) {
 		calls      []string
 		relay3     v1alpha1.RelayEpoch
 		j1, j2, j3 []journal.Record
+		cut1, cut3 error  // of j1 and j3
 		want       string // in the error; "" for none
 		void       bool
 	}{
@@ -145,6 +148,15 @@ func TestNewCall(t *testing.T) {
 			want: "not in block b2"},
 		{name: "a call on block 1 out of block 1", calls: []string{n2}, relay3: relay3, j1: offer("n2"), want: "not in block b1"},
 		{name: "in no journal", calls: []string{n1}, relay3: relay3, want: "no relay's journal has the offer"},
+		{name: "on block 1, relay-1's journal cut", calls: []string{n1}, relay3: relay3, cut1: cut, want: "the journal read has no offer", void: true},
+		{name: "on block 1, relay-3's journal cut", calls: []string{n1}, relay3: relay3, cut3: cut, want: "no relay's journal has the offer"},
+		{name: "on block 1, relay-1's journal cut after its seal", calls: []string{n1}, relay3: relay3, j1: []journal.Record{{Kind: journal.Seal}}, cut1: cut,
+			want: "no relay's journal has the offer"},
+		{name: "on block 2, relay-3's journal cut", calls: []string{n2}, relay3: relay3, cut3: cut, want: "the journal read has no offer", void: true},
+		{name: "on block 2, relay-1's journal cut", calls: []string{n2}, relay3: relay3, cut1: cut, want: "no relay's journal has the offer"},
+		{name: "a failing call on block 2, relay-3's journal cut", calls: []string{lab2}, relay3: relay3, cut3: cut, want: "does not hear"},
+		{name: "on block 1, relay-1's journal cut, then a failing call on block 2", calls: []string{n1, lab2}, relay3: relay3, j3: offer("n2"),
+			cut1: cut, want: "does not hear"},
 		{name: "relay-3 on another block", calls: []string{n2}, relay3: other, j3: offer("n2"), want: "on block b9"},
 		{name: "relay-3 not Registrable", calls: []string{n2}, relay3: pending, j3: offer("n2"), want: `"Starting", want b2 and Registrable`},
 		{name: "the lab's call between ua-a and ua-b", calls: []string{lab}, relay3: relay3, j3: offer("n2")},
@@ -173,7 +185,7 @@ func TestNewCall(t *testing.T) {
 		{name: "first call on relay-2's block", calls: []string{n2, n1}, relay3: relay3, j1: offer("x"), j2: offer("n2"), j3: offer("n1"),
 			want: "not in block w"},
 	} {
-		err := NewCall(tc.calls, tc.relay3, tc.j3, block2, Served{tc.j1, block1}, Served{tc.j2, blockW})
+		err := NewCall(tc.calls, tc.relay3, Served{tc.j3, tc.cut3, block2}, Served{tc.j1, tc.cut1, block1}, Served{tc.j2, nil, blockW})
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || errors.Is(err, ErrVoid) != tc.void {
 			t.Errorf("%s: NewCall() = %v, want %q, void %v", tc.name, err, tc.want, tc.void)
 		}
@@ -181,9 +193,17 @@ func TestNewCall(t *testing.T) {
 	// Call N1's caller got port 1100 and its callee 1102.
 	narrow := block1
 	narrow.MediaLast = 1101
-	err := NewCall([]string{n1}, relay3, nil, block2, Served{offer("n1"), narrow})
-	if want := "ua-d got audio at 10.89.0.3 port 1102"; err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("NewCall() with block 1 up to port 1101 = %v, want %q", err, want)
+	for _, tc := range []struct {
+		on1  Served
+		want string
+	}{
+		{Served{offer("n1"), nil, narrow}, "ua-d got audio at 10.89.0.3 port 1102"},
+		{Served{nil, cut, narrow}, "no relay's journal has the offer"},
+	} {
+		err := NewCall([]string{n1}, relay3, Served{nil, nil, block2}, tc.on1)
+		if err == nil || errors.Is(err, ErrVoid) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("NewCall() with block 1 up to port 1101 and its journal cut %v = %v, want %q", tc.on1.Cut, err, tc.want)
+		}
 	}
 }
 

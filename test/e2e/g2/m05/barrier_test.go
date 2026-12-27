@@ -69,9 +69,9 @@ func TestM05C5Dropped(t *testing.T) {
 }
 
 func TestM05Drain(t *testing.T) {
-	want(t, "in order", "m05-drain", drain(nil, nil), "fail", "")
+	want(t, "in order", "m05-drain", drain(nil, nil, nil), "fail", "")
 	quarantined := errors.Join(errors.New("block b1 went from Draining to Quarantined"), errors.New("BlockQuarantine q1 names block b1"))
-	o := drain(quarantined, errors.New("the relay's log has no drain complete of epoch e1"))
+	o := drain(nil, quarantined, errors.New("the relay's log has no drain complete of epoch e1"))
 	if r := fmt.Sprint(o.Reasons); o.Kind != "m05-drain" || o.Result != "fail" || len(o.Reasons) != 3 || !strings.Contains(r, "to Quarantined") ||
 		!strings.Contains(r, "names block b1") || !strings.Contains(r, "no drain complete") {
 		t.Errorf("drain of a quarantined block, out of order = %+v, want 3 fails, one a line", o)

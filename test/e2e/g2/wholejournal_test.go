@@ -18,6 +18,8 @@ package g2
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/journal"
@@ -55,4 +57,17 @@ var journalCuts = map[string]func(path string) error{
 	"only its first line":   func(p string) error { return os.Truncate(p, 16) },
 	"empty":                 func(p string) error { return os.Truncate(p, 0) },
 	"missing":               os.Remove,
+}
+
+// A journal that cannot be opened is named without its directory.
+func TestWholeJournalNoPath(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "ng.journal")
+	writeJournal(t, filepath.Join(dir, "real"))
+	if err := os.Symlink("real", file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WholeJournal(file); err == nil || !strings.HasPrefix(err.Error(), "ng.journal") || strings.Contains(err.Error(), dir) {
+		t.Errorf("WholeJournal of a link = %v, want an error without %s", err, dir)
+	}
 }

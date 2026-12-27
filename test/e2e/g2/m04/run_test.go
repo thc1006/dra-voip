@@ -392,7 +392,7 @@ func TestJudge(t *testing.T) {
 		{name: "A re-INVITEd and the samples cut", change: func(t *testing.T, dir string) {
 			edit(t, dir, "samples.jsonl", func(s string) string { return s[:strings.Index(s, `{"at":179779496`)] })
 			reinvited(t, dir)
-		}, result: Fail, reason: "m04-sdp: "},
+		}, result: Fail, reason: "m04-sdp: ", more: true},
 		{name: "A's callee log empty", change: func(t *testing.T, dir string) {
 			edit(t, dir, "call-a/ua-b/out/pjsua.log", func(string) string { return "" })
 		}, result: Invalid, reason: "m04-precondition: "},
@@ -406,7 +406,7 @@ func TestJudge(t *testing.T) {
 				}
 				return strings.Join(keep, "")
 			})
-		}, result: Fail, reason: "m04-available: "},
+		}, result: Fail, reason: "m04-available: ", more: true},
 		{name: "counts stop in the step", change: func(t *testing.T, dir string) {
 			edit(t, dir, "counts.txt", func(s string) string { return s[:strings.Index(s, "179779496")] })
 		}, result: Fail, reason: "m04-media: "},
@@ -422,14 +422,14 @@ func TestJudge(t *testing.T) {
 		{name: "counts stop and call A's g0run exited 1", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"call-a.exit": "1\n"})
 			edit(t, dir, "counts.txt", func(s string) string { return s[:strings.Index(s, "179779496")] })
-		}, result: Fail, reason: "m04-media: "},
+		}, result: Fail, reason: "m04-media: ", more: true},
 		{name: "endpoint.json changed and call A's g0run exited 1", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"call-a.exit": "1\n"})
 			edit(t, dir, "samples.jsonl", func(s string) string {
 				i := strings.Index(s, `{"at":1797794964.`)
 				return s[:i] + strings.Replace(s[i:], `"endpointSHA":"`, `"endpointSHA":"0`, 1)
 			})
-		}, result: Fail, reason: "m04-kept: "},
+		}, result: Fail, reason: "m04-kept: ", more: true},
 		{name: "call A's log without its exit status", change: func(t *testing.T, dir string) {
 			write(t, dir, map[string]string{"call-a.log": ""})
 		}, result: Invalid, reason: "m04-kept: call-a: no exit status of g0run", more: true},
@@ -484,6 +484,24 @@ func TestJudge(t *testing.T) {
 				return s[:i] + strings.Replace(s[i:], `"Serving"`, `"Draining"`, 1)
 			})
 		}, result: Fail, reason: "m04-available: ", b: true},
+		{name: "worker-b: relay-2's journal cut", change: func(t *testing.T, dir string) {
+			if err := os.Truncate(filepath.Join(dir, "ng-relay-2.journal"), 1<<16); err != nil {
+				t.Fatal(err)
+			}
+		}, result: Invalid, reason: "m04-journal: ng-relay-2.journal has 65536 of ", b: true},
+		{name: "worker-b: N2 not in relay-3's journal, relay-2's cut", change: func(t *testing.T, dir string) {
+			relay3 := filepath.Join(dir, "ng-relay-3.journal")
+			if err := errors.Join(os.Remove(relay3), os.Truncate(filepath.Join(dir, "ng-relay-2.journal"), 1<<16)); err != nil {
+				t.Fatal(err)
+			}
+			offers(t, relay3, "another call")
+		}, result: Fail, reason: "m04-new-call: call-n2: no relay's journal has the offer", more: true, b: true},
+		{name: "worker-b: block 1 quarantined and relay-2's journal cut", change: func(t *testing.T, dir string) {
+			quarantinedB(t, dir)
+			if err := os.Truncate(filepath.Join(dir, "ng-relay-2.journal"), 1<<16); err != nil {
+				t.Fatal(err)
+			}
+		}, result: Fail, reason: "m04-other-record: ", more: true, b: true},
 		{name: "worker-b: held back on relay-2's set", change: func(t *testing.T, dir string) {
 			r, err := Read(dir)
 			if err != nil {

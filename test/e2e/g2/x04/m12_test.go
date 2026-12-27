@@ -96,7 +96,7 @@ func writeJournal(t *testing.T, path string, records []journal.Record) {
 	for _, r := range records {
 		err = errors.Join(err, j.Append(r))
 	}
-	if err = errors.Join(err, j.Close()); err != nil {
+	if err = errors.Join(err, j.Close(), os.Truncate(path, journal.Size)); err != nil {
 		t.Fatal(err)
 	}
 }

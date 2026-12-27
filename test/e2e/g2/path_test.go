@@ -143,6 +143,7 @@ func (r run) write(t *testing.T) string {
 		must(err)
 	}
 	must(j.Close())
+	must(os.Truncate(filepath.Join(dir, "ng.journal"), journal.Size))
 	return dir
 }
 
@@ -548,5 +549,16 @@ func TestStoppedJudgments(t *testing.T) {
 	}
 	if got := results(Judgments(dir, call, time.Time{}, time.Time{})); !strings.HasPrefix(got["path-drained"], "fail") {
 		t.Errorf("Judgments of a stopped run: %v; want path-drained fail", got)
+	}
+}
+
+func TestPathCutJournal(t *testing.T) {
+	r := passing()
+	dir := r.write(t)
+	if err := os.Truncate(filepath.Join(dir, "ng.journal"), 1<<16); err != nil {
+		t.Fatal(err)
+	}
+	if err := Path(dir); err == nil || !strings.Contains(err.Error(), "setup: ng.journal has 65536 of ") {
+		t.Errorf("Path() = %v, want a setup error for the cut journal", err)
 	}
 }

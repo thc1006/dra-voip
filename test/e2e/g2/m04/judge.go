@@ -63,6 +63,7 @@ type Run struct {
 	Relay     v1alpha1.RelayEpoch          // relay-1's, before the addition
 	Claim     resourceapi.ResourceClaim    // relay-1's
 	Journal   []journal.Record             // relay-1's gate journal
+	Cut       error                        // why Journal is not whole
 	Events    []events.Event               // of dra-voip-node on relay-1's node
 	Add       time.Time                    // when add-block started
 	// The relay of the record that gets block 2, before the addition:
@@ -71,18 +72,19 @@ type Run struct {
 	Holder        v1alpha1.RelayEpoch
 	HolderClaim   resourceapi.ResourceClaim
 	HolderJournal []journal.Record
+	HolderCut     error // why HolderJournal, relay-2's, is not whole
 	HolderEvents  []events.Event
 }
 
-// Read reads the run in dir.
+// Read reads the run in dir. A journal that is not whole is no error.
 func Read(dir string) (Run, error) {
 	r := Run{Dir: dir}
 	var eos v1alpha1.EndpointOwnershipList
 	err := errors.Join(g2.ReadJSON(dir, "before/endpointownerships.json", &eos),
 		g2.ReadJSON(dir, "before/relayepoch-1.json", &r.Relay), g2.ReadJSON(dir, "before/claim-1.json", &r.Claim))
 	r.Inventory = eos.Items
-	var jerr, eerr error
-	r.Journal, jerr = journal.Records(filepath.Join(dir, "ng-relay-1.journal"))
+	var eerr error
+	r.Journal, r.Cut = g2.WholeJournal(filepath.Join(dir, "ng-relay-1.journal"))
 	r.Events, eerr = g2.NodeRecord(filepath.Join(dir, "summary", "node-"+r.Relay.Spec.Node+"-events.jsonl"))
 	b, aerr := os.ReadFile(filepath.Join(dir, "add-time.txt"))
 	ns, nerr := strconv.ParseInt(string(bytes.TrimSpace(b)), 10, 64)
@@ -93,14 +95,14 @@ func Read(dir string) (Run, error) {
 	}
 	if r.Variant != WorkerB {
 		r.Holder, r.HolderClaim, r.HolderJournal, r.HolderEvents = r.Relay, r.Claim, r.Journal, r.Events
-		return r, errors.Join(err, jerr, eerr, aerr, nerr)
+		return r, errors.Join(err, eerr, aerr, nerr)
 	}
 	// Decoded into zero values: relay-1's share their pointers.
 	herr := errors.Join(g2.ReadJSON(dir, "before/relayepoch-2.json", &r.Holder), g2.ReadJSON(dir, "before/claim-2.json", &r.HolderClaim))
-	var j2err, e2err error
-	r.HolderJournal, j2err = journal.Records(filepath.Join(dir, "ng-relay-2.journal"))
+	var e2err error
+	r.HolderJournal, r.HolderCut = g2.WholeJournal(filepath.Join(dir, "ng-relay-2.journal"))
 	r.HolderEvents, e2err = g2.NodeRecord(filepath.Join(dir, "summary", "node-"+r.Holder.Spec.Node+"-events.jsonl"))
-	return r, errors.Join(err, jerr, eerr, aerr, nerr, herr, j2err, e2err)
+	return r, errors.Join(err, eerr, aerr, nerr, herr, e2err)
 }
 
 // Available returns when the holder's node added block, new, as
@@ -155,15 +157,25 @@ func holds(inventory []v1alpha1.EndpointOwnership, relay v1alpha1.RelayEpoch, cl
 	return errors.Join(errs...)
 }
 
-// Up returns an error unless call A, by its logs and relay-1's journal, went
-// through relay-1, was set up before the addition and lasted until Tail
-// after av, with its callee there until the end.
+// Up returns an error unless call A, by its logs and relay-1's journal, or
+// by its SDPs if the journal lost its offer, went through relay-1, was set
+// up before the addition and lasted until Tail after av, with its callee
+// there until the end.
 func (r Run) Up(av time.Time) error {
 	caller, callee, sides, err := r.callA()
 	if err != nil {
 		return err
 	}
-	errs := []error{g2.OfferedUnsealed(r.Journal, sides.CallID)}
+	offered := g2.OfferedUnsealed(r.Journal, sides.CallID)
+	if offered != nil && !g2.ReadToEnd(r.Journal, r.Cut) {
+		// Only relay-1 has block 1.
+		block, err := g2.BlockOf(r.Inventory, r.Relay)
+		offered = errors.Join(err, g2.InBlock(CallA.Caller, sides.Caller, block), g2.InBlock(CallA.Callee, sides.Callee, block))
+		if offered != nil {
+			offered = r.Cut
+		}
+	}
+	errs := []error{offered}
 	ack, aerr := g2.SentAt(caller, r.Add, "ACK")
 	if aerr == nil && !ack.Before(r.Add) {
 		errs = append(errs, fmt.Errorf("call A was set up at %s, not before add-block at %s", clock(ack), clock(r.Add)))

@@ -109,8 +109,8 @@ func TestRun(t *testing.T) {
 		{name: "judge -callee of an empty directory", args: []string{"judge", "-callee", "ua-d", t.TempDir()}, code: 1,
 			stdout: "path: FAIL\nsetup: open "},
 		{name: "judge -callee without a directory", args: []string{"judge", "-callee", "ua-d"}, code: 2, stderr: "usage: path ualist"},
-		{name: "judge -stopped of an M20 stop-relay run", args: []string{"judge", "-stopped", "testdata/stopped"}, stdout: "path-stopped: PASS\n"},
-		{name: "judge of an M20 stop-relay run", args: []string{"judge", "testdata/stopped"}, code: 1, stdout: "path: FAIL\n"},
+		{name: "judge -stopped of an M20 stop-relay run", args: []string{"judge", "-stopped", stoppedRun(t)}, stdout: "path-stopped: PASS\n"},
+		{name: "judge of an M20 stop-relay run", args: []string{"judge", stoppedRun(t)}, code: 1, stdout: "path: FAIL\n"},
 		{name: "judge -stopped of an empty directory", args: []string{"judge", "-stopped", t.TempDir()}, code: 1,
 			stdout: "path-stopped: FAIL\nsetup: open "},
 		{name: "judge -blocked of an empty directory", args: []string{"judge", "-blocked", t.TempDir()}, code: 1,
@@ -335,15 +335,23 @@ func TestWriteM15(t *testing.T) {
 	}
 }
 
+// stoppedRun copies testdata/stopped, whose journal is only the start of
+// the run's, and gives the journal its size back.
+func stoppedRun(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := errors.Join(os.CopyFS(dir, os.DirFS("testdata/stopped")), os.Truncate(filepath.Join(dir, "ng.journal"), journal.Size)); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // recordRun is a path run with its formal run in call, the Kamailio Pod
 // at the call and the other files the G2 record reads, with log as
 // Kamailio's log. Its journal ends with the drain's seal.
 func recordRun(t *testing.T, digest, log string) (dir, call string) {
-	dir = t.TempDir()
+	dir = stoppedRun(t)
 	call = filepath.Join(dir, "call")
-	if err := os.CopyFS(dir, os.DirFS("testdata/stopped")); err != nil {
-		t.Fatal(err)
-	}
 	path := filepath.Join(dir, "ng.journal")
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
@@ -363,7 +371,7 @@ func recordRun(t *testing.T, digest, log string) (dir, call string) {
 	if _, err := j.Seal("e1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.Close(); err != nil {
+	if err := errors.Join(j.Close(), os.Truncate(path, journal.Size)); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile("../../../../media/runjson/testdata/lab-formal.json")

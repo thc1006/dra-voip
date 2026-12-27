@@ -173,6 +173,7 @@ func (r drainRun) write(t *testing.T) string {
 			file("summary/relay-drained.log", []byte(fmt.Sprintf("time=2026-12-17T%s.000Z level=INFO msg=drained epoch=e1 seq=%d\n", r.drainedAt, seal.Seq)))
 		}
 		must(j.Close())
+		must(os.Truncate(filepath.Join(dir, name), journal.Size))
 	}
 	return dir
 }
@@ -229,5 +230,18 @@ func TestActiveDrain(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestActiveDrainCutJournal(t *testing.T) {
+	for _, name := range []string{"ng.journal", "ng-other.journal"} {
+		r := passingDrain()
+		dir := r.write(t)
+		if err := os.Truncate(filepath.Join(dir, name), 1<<16); err != nil {
+			t.Fatal(err)
+		}
+		if err := ActiveDrain(dir); err == nil || !strings.Contains(err.Error(), "setup: "+name+" has 65536 of ") {
+			t.Errorf("ActiveDrain() with %s cut = %v, want a setup error", name, err)
+		}
 	}
 }

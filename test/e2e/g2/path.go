@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
-	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -106,7 +105,7 @@ func checks(dir string, c g0a.Call, stopped bool) ([]Check, error) {
 	}
 	block, err := BlockOf(eos.Items, re)
 	record, rerr := NodeRecord(filepath.Join(dir, "summary", "node-"+re.Spec.Node+"-events.jsonl"))
-	records, jerr := journal.Records(filepath.Join(dir, "ng.journal"))
+	records, jerr := WholeJournal(filepath.Join(dir, "ng.journal"))
 	caller, aerr := os.ReadFile(filepath.Join(dir, "call", c.Caller, "out/pjsua.log"))
 	callee, berr := os.ReadFile(filepath.Join(dir, "call", c.Callee, "out/pjsua.log"))
 	if err := errors.Join(err, rerr, jerr, aerr, berr); err != nil {

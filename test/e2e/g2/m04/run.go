@@ -27,7 +27,6 @@ import (
 
 	resourceapi "k8s.io/api/resource/v1"
 
-	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
@@ -49,7 +48,8 @@ func AddPlan(eos []v1alpha1.EndpointOwnership, name string) (plan.Output, error)
 }
 
 // Judge judges the run in dir: its precondition and every check, as
-// Verdict combines them. A file it cannot read makes the run INVALID.
+// Verdict combines them. A file it cannot read makes the run INVALID, but
+// a relay's journal only voids m04-journal and what needs its records.
 func Judge(dir string) (Result, []string) {
 	r, err := Read(dir)
 	var after v1alpha1.EndpointOwnershipList
@@ -69,7 +69,7 @@ func Judge(dir string) (Result, []string) {
 	counts, cerr := g2.ReadCounts(file("counts.txt"))
 	holderLog := file(filepath.Join("summary", "node-"+r.Holder.Spec.Node+".log"))
 	callerA, calleeA := file("call-a/"+CallA.Caller+"/out/pjsua.log"), file("call-a/"+CallA.Callee+"/out/pjsua.log")
-	j3, jerr := journal.Records(filepath.Join(dir, "ng-relay-3.journal"))
+	j3, j3Cut := g2.WholeJournal(filepath.Join(dir, "ng-relay-3.journal"))
 	block1, berr := g2.BlockOf(r.Inventory, r.Relay)
 	calls, _ := filepath.Glob(filepath.Join(dir, "call-n*"))
 	// The lab's g2_call writes call-nK.exit, .log and -*.json beside each call.
@@ -82,7 +82,7 @@ func Judge(dir string) (Result, []string) {
 		}
 	}
 	slices.Sort(calls)
-	if err := errors.Join(err, werr, serr, cerr, jerr, berr); err != nil {
+	if err := errors.Join(err, werr, serr, cerr, berr); err != nil {
 		return Invalid, []string{"setup: " + err.Error()}
 	}
 	// The target is the block whose record gets block 2: block 1, or
@@ -97,10 +97,14 @@ func Judge(dir string) (Result, []string) {
 	if !ok || block2.Name == "" {
 		available = fmt.Errorf("no block after %s in its record became Available after add-block", target.Name)
 	}
-	kept, served := []string{block1.Name}, []Served{{r.Journal, block1}}
+	kept, served := []string{block1.Name}, []Served{{r.Journal, r.Cut, block1}}
 	callA := g0runExit(filepath.Join(dir, "call-a"))
 	if r.Variant == WorkerB {
-		kept, served = append(kept, target.Name), append(served, Served{r.HolderJournal, target})
+		kept, served = append(kept, target.Name), append(served, Served{r.HolderJournal, r.HolderCut, target})
+	}
+	cut := errors.Join(r.Cut, r.HolderCut, j3Cut)
+	if cut != nil {
+		cut = fmt.Errorf("%w: %w", cut, ErrVoid)
 	}
 	placed, up, pre := r.Placed(), r.Up(av), r.Precondition(av)
 	// given returns a check's err, or nil when pre, which alone can explain it, failed.
@@ -111,10 +115,11 @@ func Judge(dir string) (Result, []string) {
 		return err
 	}
 	checks := []Check{
+		{"m04-journal", cut},
 		{"m04-witness", given(placed, Witness(watch, target.KamailioSetID, block2.KamailioSetID, r.Holder.Spec.ClaimUID, r.Holder.Spec.Epoch, r.Variant != WorkerB && up == nil))},
 		{"m04-not-held", given(placed, NotHeld(holderLog, r.Add, av, target.Name, block2.Name, target.KamailioSetID, bqs.Items))},
 		{"m04-available", given(placed, errors.Join(available, Gained(before.Items, now.Items, block2.Name, kept...)))},
-		{"m04-new-call", given(placed, NewCall(calls, relay3, j3, block2, served...))},
+		{"m04-new-call", given(placed, NewCall(calls, relay3, Served{j3, j3Cut, block2}, served...))},
 		{"m04-carried", r.Carried(up == nil)},
 		{"m04-dropped", g2.Dropped(callerA, calleeA, r.Add)},
 		{"m04-kept", given(placed, cmp.Or(Kept(samples, r.Add, av, block1.Name, r.Relay.Spec.ClaimUID), callA))},
