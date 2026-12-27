@@ -506,16 +506,7 @@ func TestNoPick(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	void := map[judge.Kind]bool{}
-	for _, j := range res.Seen.Judgments {
-		void[j.Kind] = void[j.Kind] || slices.Contains(j.Reasons, noPick)
-	}
-	for k, want := range map[judge.Kind]bool{judge.SDP: true, judge.InjectionPreconditions: true, judge.NegativeArrival: true, judge.NegativeDelivery: true,
-		judge.NoTranscoding: true, judge.NegativeAudio: true, judge.SenderEvidence: false, judge.Packets: false} {
-		if got, ok := void[k]; !ok || got != want {
-			t.Errorf("%s: judged %v, void for the pick %v; want %v", k, ok, got, want)
-		}
-	}
+	checkPickVoids(t, res)
 	r, _, err := Calibrate(in, nil, calib.Gate{})
 	if err != nil || r.Included || !slices.Contains(r.Reasons, noPick) {
 		t.Errorf("Calibrate() reasons %q, %v; want the run left out for the pick", r.Reasons, err)
@@ -526,6 +517,95 @@ func TestNoPick(t *testing.T) {
 	}
 	if got, _, err := Calibrate(in, nil, calib.Gate{}); err != nil || !reflect.DeepEqual(got, r) {
 		t.Errorf("Calibrate() without a set = %+v, %v; want %+v", got, err, r)
+	}
+}
+
+// checkPickVoids checks which judgments of res, of a call whose relay is
+// not known, are void for that.
+func checkPickVoids(t *testing.T, res Result) {
+	t.Helper()
+	void := map[judge.Kind]bool{}
+	for _, j := range res.Seen.Judgments {
+		void[j.Kind] = void[j.Kind] || slices.Contains(j.Reasons, noPick)
+	}
+	for k, want := range map[judge.Kind]bool{judge.SDP: true, judge.InjectionPreconditions: true, judge.NegativeArrival: true, judge.NegativeDelivery: true,
+		judge.NoTranscoding: true, judge.NegativeAudio: true, judge.SenderEvidence: false, judge.Packets: false} {
+		if got, ok := void[k]; !ok || got != want {
+			t.Errorf("%s: judged %v, void for the pick %v; want %v", k, ok, got, want)
+		}
+	}
+}
+
+// TestNoPickOneRelay is TestNoPick with relay-2 alone, which has no d_dir in
+// the oracle. A call through an address that no relay has fails its SDP.
+func TestNoPickOneRelay(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []bool{false, true} {
+		run, pcaps, udps := leakG0b(t)
+		if !other {
+			viaRelay2(udps)
+		}
+		in := g0bRunDir(t, run, pcaps, udps)
+		in.Topology.Relays, in.Topology.Sets = in.Topology.Relays[1:], nil
+		in.Oracle, in.NoPick = p, []string{"ua-a"}
+		in.Item = baseline.Item{CaseID: "M20", Variant: "port-block", Query: true}
+		res, err := Analyze(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !other {
+			checkPickVoids(t, res)
+		}
+		if got := slices.ContainsFunc(res.Seen.Judgments, func(j judge.Judgment) bool { return j.Kind == judge.SDP && j.Result == judge.Fail }); got != other {
+			t.Errorf("through another address %v: an SDP judgment fails %v", other, got)
+		}
+	}
+}
+
+// TestNoPickPause judges T8 on a call through relay-2, not known, during
+// which ua-b's recorder paused for 400 ms. The pause is read and T8 holds
+// whichever relay comes first; the oracle has a d_dir for relay-1 alone.
+func TestNoPickPause(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, ok := baseline.Find("g0b", "T8", "400ms")
+	if !ok {
+		t.Fatal("no item T8 400ms")
+	}
+	item.Premises = slices.DeleteFunc(slices.Clone(item.Premises), func(p baseline.Premise) bool { return p == baseline.PremiseCapture })
+	run, pcaps, udps := leakG0b(t)
+	viaRelay2(udps)
+	in := g0bRunDir(t, run, pcaps, udps)
+	in.Oracle, in.Item, in.NoPick, in.Topology.Sets = p, item, []string{"ua-a"}, nil
+
+	eMax := *run.Injections[0].EMaxMain
+	stop, cont := eMax.Add(10*time.Millisecond), eMax.Add(410*time.Millisecond)
+	var polls strings.Builder
+	for i := range 30 {
+		at := eMax.Add(time.Duration(i-10) * 240 * time.Millisecond)
+		if at.After(stop) {
+			at = at.Add(400 * time.Millisecond)
+		}
+		fmt.Fprintf(&polls, "%d %d %d\n", at.UnixNano(), at.UnixNano()+1000, 44+3840*i)
+	}
+	epoch := func(t time.Time) string { return fmt.Sprintf("%d.%06d", t.Unix(), t.Nanosecond()/1000) }
+	wrapper := fmt.Sprintf("%s %s STOP 6\n%s %s CONT 6\n", epoch(stop), epoch(stop), epoch(cont), epoch(cont))
+	out := filepath.Join(in.Dir, "ua-b", "out")
+	if err := errors.Join(os.MkdirAll(out, 0o755), os.WriteFile(filepath.Join(out, "wavpoll.txt"), []byte(polls.String()), 0o644),
+		os.WriteFile(filepath.Join(out, "wrapper.log"), []byte(wrapper), 0o644), wav.Write(filepath.Join(out, "rec.wav"), 8000, make([]int16, 8000))); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		res, err := Analyze(in)
+		if err != nil || !res.Outcome.Holds {
+			t.Errorf("%s first: T8 does not hold: %s, %v", in.Topology.Relays[0].Name, res.Why, err)
+		}
+		slices.Reverse(in.Topology.Relays)
 	}
 }
 

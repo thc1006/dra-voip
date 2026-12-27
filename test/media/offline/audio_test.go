@@ -409,7 +409,7 @@ func TestNegativeAudio(t *testing.T) {
 		}
 		inj := judge.Interval{From: t0.Add(tc.at), To: t0.Add(tc.at + time.Millisecond)}
 		var got []string
-		for _, j := range negativeAudio(d, h, p, b, inj, "port-block", 5*time.Millisecond, bye, 0) {
+		for _, j := range negativeAudio(d, h, p, b, inj, "port-block", "relay-1", bye, 0) {
 			got = append(got, key(j))
 		}
 		if !slices.Equal(got, tc.want) {
@@ -425,13 +425,13 @@ func TestNegativeAudio(t *testing.T) {
 	at4 := judge.Interval{From: t0.Add(4 * time.Second), To: t0.Add(4*time.Second + time.Millisecond)}
 	derived := b
 	derived.BracketWidthTolMs = -1
-	if js := negativeAudio(d, delayed, p, derived, at4, "port-block", 5*time.Millisecond, bye, 0); len(js) != 1 || key(js[0]) != "negative-audio void derivation/tail-bound-exceeded" {
+	if js := negativeAudio(d, delayed, p, derived, at4, "port-block", "relay-1", bye, 0); len(js) != 1 || key(js[0]) != "negative-audio void derivation/tail-bound-exceeded" {
 		t.Errorf("own delay over the derived one: %+v, want negative-audio void for the tail bound", js)
 	}
-	if js := negativeAudio(d, delayed, p, b, at4, "port-block", 5*time.Millisecond, bye, 0); slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Void }) {
+	if js := negativeAudio(d, delayed, p, b, at4, "port-block", "relay-1", bye, 0); slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Void }) {
 		t.Errorf("own delay over the derived one, measured tail: %+v, want no void", js)
 	}
-	js := negativeAudio(d, cut(played(p, a), 2*time.Second), p, b, inj, "port-block", 5*time.Millisecond, time.Time{}, 0)
+	js := negativeAudio(d, cut(played(p, a), 2*time.Second), p, b, inj, "port-block", "relay-1", time.Time{}, 0)
 	if got := key(js[0]); len(js) != 1 || got != "negative-audio void observation-requirement/input" {
 		t.Errorf("no BYE: %q of %d, want negative-audio void observation-requirement/input alone", got, len(js))
 	}
@@ -439,11 +439,19 @@ func TestNegativeAudio(t *testing.T) {
 	// voids with that clock.
 	h := cut(played(p, a), 2*time.Second)
 	h.play, h.own, h.clk, h.probes = a, own, judge.Clocks{VM: true, EpsilonRel: 1e6}, "probe-ua-2"
-	js = negativeAudio(d, h, p, b, inj, "port-block", 5*time.Millisecond, bye, 0)
+	js = negativeAudio(d, h, p, b, inj, "port-block", "relay-1", bye, 0)
 	for _, j := range js {
 		if !slices.Equal(j.Evidence, []string{"ua-b-wav", "probe-ua-2"}) {
 			t.Errorf("on a VM's clock: %s on %q, want ua-b-wav and probe-ua-2", j.Kind, j.Evidence)
 		}
+	}
+	// Only the window needs the d_dir, which relay-2 has none of.
+	if js := negativeAudio(d, h, p, b, inj, "port-block", "relay-2", bye, 0); len(js) != 1 || key(js[0]) != "negative-audio void observation-requirement/input" {
+		t.Errorf("without a d_dir: %+v, want negative-audio void for the input", js)
+	}
+	stall(2100 * time.Millisecond)(&h)
+	if js := negativeAudio(d, h, p, b, inj, "port-block", "relay-2", bye, 0); len(js) != 1 || key(js[0]) != "negative-audio void sample-tolerance/anchor-gap" {
+		t.Errorf("without a d_dir, recorder stopped 400 ms: %+v, want negative-audio void for the anchor gap", js)
 	}
 	// The PASS from E_max of a direction the injection leaves alone.
 	for _, tc := range []struct {

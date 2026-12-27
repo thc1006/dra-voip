@@ -168,17 +168,11 @@ func Analyze(in Input) (Result, error) {
 				if !slices.Contains(Cut(inj, cs[0]), d) {
 					continue
 				}
-				relay, _ := in.Topology.Relay(in.Topology.Sets[c.Caller])
-				dDir, err := dDirOf(bd, d, relay.Name)
-				if err != nil {
-					js = append(js, judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Evidence: h.evidence(d),
-						Reasons: []string{judge.ObservationInput.Reason(err.Error())}})
-					continue
-				}
 				if s, ok := anchors.Checked(h.r, span.From.UnixNano(), span.To.Add(ms(tailMs(bd))).UnixNano(), h.clk.EpsilonRel); ok {
 					checked[d.To] = s
 				}
-				js = append(js, in.byPick(c.Caller, negativeAudio(d, h, in.Oracle, bd, span, inj.Kind, dDir, byes[d.CallID], from.Tone))...)
+				relay, _ := in.Topology.Relay(in.Topology.Sets[c.Caller])
+				js = append(js, in.byPick(c.Caller, negativeAudio(d, h, in.Oracle, bd, span, inj.Kind, relay.Name, byes[d.CallID], from.Tone))...)
 			}
 			if slices.Contains(never, d) {
 				js = append(js, negativeWhole(d, h, in.Oracle, bd, spans[d.CallID], from.Tone)...)
