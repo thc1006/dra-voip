@@ -77,9 +77,10 @@ type Bins struct{ Nftclock, Pidwatch, Ngquery, Injector string }
 
 // RunItem runs call c as RunM01 does, as variant of item caseID of the G0
 // baseline, with the tools at bins, for purpose. seed picks what the item
-// leaves to chance.
-func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bins Bins, caseID, variant string, seed uint64, purpose runjson.Purpose) (Session, error) {
+// leaves to chance, and the play files have tone tn.
+func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bins Bins, caseID, variant string, seed uint64, purpose runjson.Purpose, tn Tone) (Session, error) {
 	d := defaultDeps(rt, td)
+	d.tone = tn
 	// Validate holds these runs to a netns without ct rules or a nat chain.
 	d.cleanNetns = rt.Name != "docker" && (purpose == "baseline" || purpose == "calibration")
 	return runItem(ctx, d, dir, runID, c, bins, caseID, variant, seed)

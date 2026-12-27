@@ -62,7 +62,7 @@ func TestF05(t *testing.T) {
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "run")
-			s, err := RunItem(t.Context(), rt, TcpdumpFor(rt), dir, NewRunID(), c, bins, "F05", tc.variant, 1, "")
+			s, err := RunItem(t.Context(), rt, TcpdumpFor(rt), dir, NewRunID(), c, bins, "F05", tc.variant, 1, "", DefaultTone)
 			if err != nil {
 				t.Error(err)
 			}
