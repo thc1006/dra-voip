@@ -1,0 +1,255 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// labKubectl has relay-1 on worker-a, once created, and worker-b's free
+// block b2. After the call it cannot get NO_KIND.
+const labKubectl = `case "$*" in
+  *"get ${NO_KIND:-none} -o json") [ ! -e "$OUT/labcap.exit" ] || exit 1 ;;
+esac
+case "$*" in
+  *" create -f -") jq -r '"relay \(.metadata.namespace)/\(.metadata.name) on \(.spec.nodeNames)"' >>"$CALLS" ;;
+  *"get -n voip-ns1 pod relay-1 -o jsonpath"*) echo claim-relay-1 ;;
+  *" resourceclaim -o json claim-relay-1") echo '{"metadata": {"uid": "claim-relay-1"}}' ;;
+  *"get setauthorities -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "candidate": true, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
+  *"get relayepochs -o json") echo '{"items": [{"spec": {"claimUID": "claim-relay-1", "epoch": "e1", "node": "worker-a", "block": "b1"}}]}' ;;
+  *"get blockquarantines -o json") echo '{"items": []}' ;;
+  *"get endpointownerships -o json") echo '{"items": [
+    {"spec": {"blocks": [{"name": "b2", "advertisedIP": "10.77.0.12", "gateIngress": {"port": 25202}, "mediaFirst": 31000, "mediaLast": 31099, "kamailioSetID": 8}]}},
+    {"spec": {"blocks": [{"name": "b1", "advertisedIP": "10.77.0.11", "gateIngress": {"port": 25101}, "mediaFirst": 30000, "mediaLast": 30099, "kamailioSetID": 7}]}}]}' ;;
+esac`
+
+// sipcaseLab runs sipcaselab.sh for variant on a fake lab. END is the end
+// of ua-a's call step by its clock, NOW the host's time, LABCAP_EXIT
+// labcap's exit status, and JOURNAL the relay's journal on worker-a. The
+// fakes end by themselves after a while, so that a driver that leaves one
+// running does not hang the test.
+func sipcaseLab(t *testing.T, variant string, env ...string) (out, calls string, err error) {
+	t.Helper()
+	lenv, log := labfake.Lab(t, labKubectl)
+	state := filepath.Dir(log)
+	bin, _, _ := strings.Cut(strings.TrimPrefix(lenv[0], "PATH="), string(os.PathListSeparator))
+	labfake.WriteFiles(t, map[string]string{
+		filepath.Join(bin, "ssh"): `#!/bin/bash
+read -r cmd
+echo "ssh ${*: -3:1} $cmd" >>"$CALLS"
+[[ ${*: -3:1} == dravoip@10.78.0.11 && -n $JOURNAL ]] && echo "$JOURNAL"
+`,
+		filepath.Join(bin, "scp"): `#!/bin/bash
+echo "scp ${*: -2}" >>"$CALLS"
+`,
+		// The driver's polls sleep 2 s or 0.5 s; its waits for a trigger's
+		// time are not slept.
+		filepath.Join(bin, "sleep"): `#!/bin/bash
+[[ $1 != 2 && $1 != 0.5 ]] || exec /bin/sleep 0.05
+echo "sleep $1" >>"$CALLS"
+`,
+		// The host's time stands still at NOW.
+		filepath.Join(bin, "date"): `#!/bin/bash
+[[ $1 != +%s.%N ]] || set -- -d "$NOW" "$@"
+exec /bin/date "$@"
+`,
+		filepath.Join(bin, "tcpdump"): `#!/bin/bash
+echo "7:command6:delete"
+`,
+		filepath.Join(state, "stage", "bin", "labcap"): `#!/bin/bash
+echo "labcap $*" >>"$CALLS"
+mkdir -p "$OUT/capture"
+touch "$OUT/capture/bridge.pcap" "$OUT/capture/ready"
+echo "0 packets captured" >"$OUT/capture/tcpdump.stderr"
+[[ -z $LABCAP_DIES ]] || exit 1
+trap 'echo "labcap stopped" >>"$CALLS"; exit $LABCAP_EXIT' TERM
+for _ in {1..400}; do /bin/sleep 0.05; done
+`,
+		filepath.Join(state, "stage", "bin", "sipcase"): `#!/bin/bash
+echo "sipcase $*" >>"$CALLS"
+[[ $1 == lab ]] || exit "$QUERY_EXIT"
+trap 'echo "sipcase lab stopped" >>"$CALLS"; exit 1' TERM
+mkdir -p "$OUT/live/ua-a"
+mkdir "$OUT/triggers" || exit 1
+echo '{"Network": "dravoip-g0b", "Relays": null}' >"$OUT/topology.json"
+echo "{\"id\": \"call\", \"end\": \"$END\", \"callID\": \"call-1\"}" >"$OUT/live/ua-a/steps.jsonl"
+for _ in {1..200}; do
+  ! ls "$OUT"/triggers/*-bye >/dev/null 2>&1 || exit "$LAB_EXIT"
+  /bin/sleep 0.05
+done
+`})
+	out = t.TempDir()
+	if slices.Contains(env, "USED=1") {
+		if err := os.Mkdir(filepath.Join(out, "scripts"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), filepath.Join("..", "sipcaselab.sh"), out)
+	cmd.Env = slices.Concat(os.Environ(), lenv, []string{"CALLS=" + log, "OUT=" + out, "SIPCASE_VARIANT=" + variant,
+		"END=2026-12-25T00:00:00Z", "NOW=2026-12-25T00:00:00Z", "JOURNAL=journal-1", "LABCAP_EXIT=0", "LABCAP_DIES=", "LAB_EXIT=0", "QUERY_EXIT=0"}, env)
+	msg, err := cmd.CombinedOutput()
+	if werr := os.WriteFile(filepath.Join(out, "driver.log"), msg, 0o644); werr != nil {
+		t.Fatal(werr)
+	}
+	if err != nil {
+		err = fmt.Errorf("%w: %s", err, msg)
+	}
+	b, _ := os.ReadFile(log)
+	return out, string(b), err
+}
+
+// sleeps returns how long the driver waited before each trigger and query,
+// without the whole seconds between two samples of the host's load.
+func sleeps(calls string) (got []string) {
+	for _, m := range regexp.MustCompile(`sleep (\d+\.\d{3})\n`).FindAllStringSubmatch(calls, -1) {
+		got = append(got, m[1])
+	}
+	return got
+}
+
+// ua-a's clock does not move the triggers.
+func TestSipcaseLabClock(t *testing.T) {
+	for _, end := range []string{"2026-12-24T23:00:00Z", "2026-12-24T23:59:58Z", "2026-12-25T00:00:02Z", "2026-12-25T01:00:00Z"} {
+		_, calls, err := sipcaseLab(t, "ng13-refused", "END="+end)
+		if got, want := sleeps(calls), []string{"10.000", "20.000", "30.000"}; err != nil || !slices.Equal(got, want) {
+			t.Errorf("ua-a's call step ended at %s by its clock: %v, waits %q, want %q", end, err, got, want)
+		}
+	}
+}
+
+func TestSipcaseLab(t *testing.T) {
+	for _, c := range []struct {
+		variant, scripts string
+		triggers         []string
+		queried          bool
+	}{
+		{"m13-refuse", " -a OUT/scripts/ua-a.json -b OUT/scripts/ua-b.json", []string{"m13-bye", "m13-reinvite-1", "m13-reinvite-2"}, true},
+		{"ng13-refused", " -a OUT/scripts/ua-a.json", []string{"ng13-bye", "ng13-reinvite-1", "ng13-reinvite-2"}, false},
+	} {
+		t.Run(c.variant, func(t *testing.T) {
+			out, calls, err := sipcaseLab(t, c.variant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls = strings.ReplaceAll(calls, out, "OUT")
+			state := calls[strings.Index(calls, "labcap -state ")+len("labcap -state "):]
+			state, _, _ = strings.Cut(state, " ")
+			calls = strings.ReplaceAll(calls, state, "STATE")
+			want := []string{"labcap -state STATE -out OUT -relays OUT/endpointownerships.json -ssh STATE/builds/b1/ssh\n", "relay voip-ns1/relay-1 on [\"worker-a\"]\n",
+				"sipcase lab -ssh STATE/builds/b1/ssh -sipua STATE/stage/bin/sipua -out OUT" + c.scripts + "\n",
+				"labcap stopped\n", "ssh dravoip@10.78.0.11 cat /var/lib/dra-voip/journal/claim-relay-1/ng.journal\n"}
+			if !labfake.InOrder(calls, want) {
+				t.Errorf("calls\n%s\nwant in order %q", calls, want)
+			}
+			query := "sipcase query -capture OUT/capture/bridge.pcap -relay 10.77.0.11:25101 -claim claim-relay-1 -epoch e1 -call call-1 -out OUT ssh "
+			put := "scp STATE/stage/bin/ngquery dravoip@10.78.0.10:/tmp/ngquery\n"
+			if strings.Contains(calls, query) != c.queried || strings.Contains(calls, " dravoip@10.78.0.10 /tmp/ngquery\n") != c.queried || strings.Contains(calls, put) != c.queried {
+				t.Errorf("calls\n%s\nwant ngquery put on cp and the query of relay-1 from there: %t", calls, c.queried)
+			}
+			waits := []string{"10.000", "20.000", "25.000", "30.000"}
+			if !c.queried {
+				waits = slices.Delete(waits, 2, 3)
+			}
+			if got := sleeps(calls); !slices.Equal(got, waits) {
+				t.Errorf("waits %q, want %q", got, waits)
+			}
+			var got []string
+			ents, _ := os.ReadDir(filepath.Join(out, "triggers"))
+			for _, e := range ents {
+				got = append(got, e.Name())
+			}
+			if !slices.Equal(got, c.triggers) {
+				t.Errorf("triggers %q, want %q", got, c.triggers)
+			}
+			// A second stop could signal another process.
+			if b, err := os.ReadFile(filepath.Join(out, "driver.log")); err != nil || strings.Contains(string(b), "No such process") {
+				t.Errorf("the driver printed %q, %v; want no signal to a process that ended", b, err)
+			}
+			if strings.Count(calls, "labcap stopped\n") != 1 || strings.Contains(calls, "relay-2") {
+				t.Errorf("calls\n%s\nwant labcap stopped once and no relay-2", calls)
+			}
+			var top topology.Topology
+			b, _ := os.ReadFile(filepath.Join(out, "topology.json"))
+			if err := json.Unmarshal(b, &top); err != nil || !top.G2 || top.Sets["ua-a"] != 7 || len(top.Relays) != 1 || top.Relays[0].Name != "relay-1" || top.Relays[0].SetID != 7 {
+				t.Errorf("topology.json = %s, %v; want the G2 path with relay-1 alone", b, err)
+			}
+			for f, want := range map[string]string{"journals/relay-1.journal": "journal-1\n", "capture/bridge.stderr": "0 packets captured\n", "relayepochs.json": "claim-relay-1", "blockquarantines.json": "items", "labcap.exit": "0\n"} {
+				if b, err := os.ReadFile(filepath.Join(out, f)); err != nil || !strings.Contains(string(b), want) {
+					t.Errorf("%s = %q, %v; want %q in it", f, b, err, want)
+				}
+			}
+			if parts, _ := filepath.Glob(filepath.Join(out, "*.part")); len(parts) > 0 {
+				t.Errorf("left %q", parts)
+			}
+		})
+	}
+}
+
+func TestSipcaseLabFails(t *testing.T) {
+	// The judges read these from what the run kept.
+	for env, want := range map[string]string{"LAB_EXIT=1": "sipcase lab exited with 1; see ", "QUERY_EXIT=1": "the relay did not answer the query", "JOURNAL=": "no journal of relay-1"} {
+		out, _, err := sipcaseLab(t, "m13-refuse", env)
+		steps, _ := os.ReadFile(filepath.Join(out, "steps.txt"))
+		if err != nil || !strings.Contains(string(steps), want) {
+			t.Errorf("%s: %v, steps\n%s\nwant %q in them and no error", env, err, steps, want)
+		}
+	}
+	for _, c := range []struct {
+		name, env, err string
+		calls          []string
+	}{
+		{"a used OUT_DIR", "USED=1", "holds an earlier run", nil},
+		{"labcap ends before the call", "LABCAP_DIES=1", "labcap failed; see ", nil},
+		{"labcap fails", "LABCAP_EXIT=1", "labcap failed; see ", []string{"labcap stopped"}},
+		{"no time from the host", "NOW=none", "invalid date", []string{"sipcase lab stopped", "labcap stopped"}},
+	} {
+		if _, calls, err := sipcaseLab(t, "m13-refuse", c.env); err == nil || !strings.Contains(err.Error(), c.err) || !labfake.InOrder(calls, c.calls) {
+			t.Errorf("%s: error %v, calls\n%s\nwant %q and in order %q", c.name, err, calls, c.err, c.calls)
+		}
+	}
+	// What the run did is kept whatever a capture or a query of the API met.
+	for _, c := range []struct{ env, lost string }{
+		{"LABCAP_EXIT=1", ""},
+		{"LABCAP_DIES=1", ""},
+		{"NO_KIND=relayepochs", "relayepochs.json"},
+	} {
+		out, _, err := sipcaseLab(t, "m13-refuse", c.env)
+		if (err == nil) != (c.lost != "") {
+			t.Errorf("%s: error %v", c.env, err)
+		}
+		for f, want := range map[string]string{"capture/bridge.pcap": "", "capture/bridge.stderr": "0 packets", "relayepochs.json": "claim-relay-1", "blockquarantines.json": "items", "journals/relay-1.journal": "journal-1", "topology.json": "relay-1"} {
+			b, err := os.ReadFile(filepath.Join(out, f))
+			if (err != nil) != (f == c.lost) || err == nil && !strings.Contains(string(b), want) {
+				t.Errorf("%s: %s = %q, %v; want %q in it, or only %q lost", c.env, f, b, err, want, c.lost)
+			}
+		}
+	}
+	if _, _, err := sipcaseLab(t, "m13"); err == nil || !strings.Contains(err.Error(), "SIPCASE_VARIANT is") {
+		t.Errorf("variant m13: %v, want the variants named", err)
+	}
+}
