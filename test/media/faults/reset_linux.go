@@ -69,6 +69,7 @@ func ProbeResets(ctx context.Context, nft string) (r ResetReport, err error) {
 			return r, err
 		}
 	}
+	var ops []string
 	b := make([]byte, 65536)
 	for {
 		n, _, err := unix.Recvfrom(fd, b, 0)
@@ -78,10 +79,9 @@ func ProbeResets(ctx context.Context, nft string) (r ResetReport, err error) {
 		if err != nil {
 			return r, err
 		}
-		r.Ops = auditOps(b[:n], probeTable, r.Ops)
+		ops = auditOps(b[:n], probeTable, ops)
 	}
-	r.Missing = missing(r.Ops)
-	return r, nil
+	return report(r.AuditEnabled, ops), nil
 }
 
 // auditEnabled asks the kernel for audit's status, struct audit_status,

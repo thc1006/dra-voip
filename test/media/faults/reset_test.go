@@ -18,6 +18,7 @@ package faults
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"slices"
 	"testing"
 )
@@ -55,5 +56,20 @@ func TestAuditOps(t *testing.T) {
 	}
 	if m := missing(ops); !slices.Equal(m, []string{"nft_reset_setelem"}) {
 		t.Errorf("missing = %q, want nft_reset_setelem", m)
+	}
+}
+
+func TestReportJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ops  []string
+		want string
+	}{
+		{"no record", nil, `{"auditEnabled":false,"ops":[],"missing":["nft_reset_obj","nft_reset_rule","nft_reset_setelem"]}`},
+		{"every record", ResetOps, `{"auditEnabled":false,"ops":["nft_reset_obj","nft_reset_rule","nft_reset_setelem"],"missing":[]}`},
+	} {
+		if b, err := json.Marshal(report(false, tc.ops)); err != nil || string(b) != tc.want {
+			t.Errorf("%s: %s, %v; want %s", tc.name, b, err, tc.want)
+		}
 	}
 }

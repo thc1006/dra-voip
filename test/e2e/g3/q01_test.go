@@ -28,7 +28,7 @@ import (
 )
 
 // offReport is resetprobe's report on a node without audit.
-const offReport = `{"auditEnabled": false, "ops": null, "missing": ["nft_reset_obj", "nft_reset_rule", "nft_reset_setelem"]}`
+const offReport = `{"auditEnabled": false, "ops": [], "missing": ["nft_reset_obj", "nft_reset_rule", "nft_reset_setelem"]}`
 
 func TestQ01(t *testing.T) {
 	for _, tc := range []struct {
