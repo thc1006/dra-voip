@@ -118,7 +118,7 @@ wait "$!"
 
 // The schedule places and fires the calls in the order of its steps,
 // places c3's UAs before the try, waits for them, places c3 again after a
-// try that ended elsewhere, and logs the first five steps.
+// try that ended elsewhere, and logs the seven steps.
 func TestDriverSchedule(t *testing.T) {
 	out := t.TempDir()
 	driver(t, out, `log() { echo "$*" >>"$out/calls"; }
@@ -143,9 +143,13 @@ await() { :; }
 r2_add() { log r2_add; }
 round_at() { echo 7; }
 to_round() { log to_round "$@" "$caller"; }
+m10_drain() { log m10_drain; }
 on_r() { [[ $1 == m05c3-2-x ]]; }
+after_td() { log after_td "$1"; }
 calls_up
-c3_lands`)
+c3_lands
+r_drains
+calls_after`)
 	b, err := os.ReadFile(filepath.Join(out, "calls"))
 	if err != nil {
 		t.Fatal(err)
@@ -166,6 +170,19 @@ place c3 3 ua-g ua-h
 up c3 2 ua-e ua-f
 to_round 7 ua-e
 fire c3-2 c3-invite
+m10_drain
+after_td 3
+place n1 1 ua-e ua-f
+fire n1-1 n1-invite
+after_td 5
+fire c2-1 c2-answer
+fire c1-1 c1-hold
+after_td 10
+fire c1-1 c1-resume
+after_td 15
+fire c2-1 c2-bye
+after_td 40
+fire c1-1 c1-bye
 `
 	if string(b) != want {
 		t.Errorf("driver calls:\n%s\nwant:\n%s", b, want)
@@ -174,8 +191,8 @@ fire c3-2 c3-invite
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := steps(log); len(s) != 5 {
-		t.Errorf("steps = %v, want five", s)
+	if s := steps(log); len(s) != scheduleSteps {
+		t.Errorf("steps = %v, want %d", s, scheduleSteps)
 	}
 	if b, err := os.ReadFile(filepath.Join(out, "c3-call-id")); err != nil || string(b) != "m05c3-2-x\n" {
 		t.Errorf("c3-call-id = %q, %v; want the second try's", b, err)
