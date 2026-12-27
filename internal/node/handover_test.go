@@ -551,7 +551,12 @@ func TestRunYieldsInFirstRound(t *testing.T) {
 	tn.api.onCAS = func() {
 		tn.api.onCAS = nil
 		asker := &handover{Handover: Handover{PodUID: "new", Socket: socket}}
-		if got := asker.ask(); got != "yield" {
+		// Run opens the socket beside its first round.
+		got := asker.ask()
+		for deadline := time.Now().Add(publishWait); got == "" && time.Now().Before(deadline); got = asker.ask() {
+			time.Sleep(time.Millisecond)
+		}
+		if got != "yield" {
 			t.Errorf("answer %q, want yield", got)
 		}
 		time.Sleep(200 * time.Millisecond) // the yield cancels the round
