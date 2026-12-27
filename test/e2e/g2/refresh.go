@@ -17,8 +17,11 @@ limitations under the License.
 package g2
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipua"
 )
 
@@ -34,6 +38,34 @@ const refreshFor = 10 * time.Minute
 
 // refresh is the kind of M15-P2's observation.
 const refresh = "m15-session-refresh"
+
+// Refreshed judges, as Path does, a run of the path case whose UAs refresh
+// the session, and sessionRefresh on its bridge capture.
+func Refreshed(dir string) error {
+	call := filepath.Join(dir, "call")
+	f, err := os.Open(filepath.Join(call, "run.json"))
+	if err != nil {
+		return errors.Join(Path(dir), err)
+	}
+	r, err := runjson.Decode(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return errors.Join(Path(dir), err)
+	}
+	err = Path(dir)
+	if o := callRefresh(call, r); o.Result != "holds" {
+		err = errors.Join(err, fmt.Errorf("%s %s: %q", o.Kind, o.Result, o.Reasons))
+	}
+	return err
+}
+
+// callRefresh judges sessionRefresh from the bridge capture of r in call.
+func callRefresh(call string, r runjson.Run) g1.Observation {
+	hops, st, voids, err := bridgeHops(call, r)
+	if err != nil {
+		return g1.NewObservation(refresh, nil, []string{err.Error()})
+	}
+	return sessionRefresh(hops, st, voids)
+}
 
 // sessionRefresh judges M15-P2's m15-session-refresh on the hops of a call,
 // the caller's first, read with st. Each INVITE and UPDATE of a UA reaches
