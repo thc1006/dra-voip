@@ -385,3 +385,34 @@ func TestReopenOtherControlTerm(t *testing.T) {
 		t.Errorf("Reopen: %v, auth_ready %d, ControlTerm %s; want an error, 0, uid-2", err, ctl.shv["auth_ready"], api.term.UID)
 	}
 }
+
+// A set that Apply writes as Kamailio restarts is no candidate of the new
+// incarnation when its term is over.
+func TestReopenRestartInApply(t *testing.T) {
+	e, ctl, api := applier(t)
+	api.set.Spec.Candidate = true
+	ctl.hook = func() {
+		if strings.HasPrefix(ctl.calls[len(ctl.calls)-1], "htable.sets cand") {
+			ctl.hook = nil
+			calls := ctl.calls
+			restart(ctl)
+			ctl.calls = calls
+		}
+	}
+	if err := e.Apply(t.Context(), 7); err != nil || ctl.tables["cand"]["sets"] != "7" {
+		t.Fatalf("Apply: %v, cand %q; want set 7 written after the restart", err, ctl.tables["cand"])
+	}
+	api.term.Spec.Term = 4
+	// Until they are cleared, the incarnation does not start.
+	ctl.fail["htable.flush"] = errors.New("ctl: i/o timeout")
+	if err := e.Fence(t.Context()); !errors.Is(err, ctl.fail["htable.flush"]) || ctl.tables["tok"]["boot"] != "" {
+		t.Errorf("Fence without htable.flush: %v, tok %q; want its error and no boot", err, ctl.tables["tok"])
+	}
+	clear(ctl.fail)
+	if err := errors.Join(e.Fence(t.Context()), e.Reopen(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if ctl.shv["auth_ready"] != 1 || len(ctl.tables["cand"]) != 0 {
+		t.Errorf("auth_ready %d, cand %q; want Kamailio open without a candidate", ctl.shv["auth_ready"], ctl.tables["cand"])
+	}
+}

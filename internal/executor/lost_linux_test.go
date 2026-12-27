@@ -113,7 +113,7 @@ func TestRecordLostWithoutToken(t *testing.T) {
 	if err != nil || r.Term != 0 || r.FenceAbove != 3 || len(r.Sets) != 0 || !r.Closed || r.Incarnation == "" {
 		t.Errorf("record %+v, %v; want a new one, closed, fenced above 3", r, err)
 	}
-	want := []string{"pv.shvSet auth_ready int 0", "htable.delete tok token", "htable.sets tok boot " + r.Incarnation}
+	want := []string{"pv.shvSet auth_ready int 0", "htable.sets cand sets", "htable.flush cand", "htable.delete tok token", "htable.sets tok boot " + r.Incarnation}
 	if st := api.term.Status; !slices.Equal(ctl.writes(), want) || st.Admission != "Closed" || !strings.Contains(st.AdmissionReason, r.Incarnation) || len(api.warnings) != 0 {
 		t.Errorf("writes %q, ControlTerm status %+v, warnings %q; want %q only, Closed in incarnation %s", ctl.writes(), st, api.warnings, want, r.Incarnation)
 	}

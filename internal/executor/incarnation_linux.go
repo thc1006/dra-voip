@@ -54,9 +54,10 @@ func (e *Executor) readIncarnation(ctx context.Context) (string, error) {
 }
 
 // startIncarnation starts r anew for a new incarnation of Kamailio: a
-// token never used before, each set to apply again, no admission counters,
-// and Kamailio closed until it opens it, as the ControlTerm says. Kamailio
-// holds the token under boot from now on, and under token once open.
+// token never used before, each set to apply again, no candidates and no
+// admission counters, and Kamailio closed until it opens it, as the
+// ControlTerm says. Kamailio holds the token under boot from now on, and
+// under token once open.
 func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 	if err := e.setGate(ctx, 0); err != nil {
 		// Kamailio starts closed, but the ControlTerm may say the last
@@ -85,6 +86,10 @@ func (e *Executor) startIncarnation(ctx context.Context, r *Record) error {
 		r.Sets[id] = a
 	}
 	if err := e.save(*r); err != nil {
+		return err
+	}
+	// A set may have been written as Kamailio restarted.
+	if err := e.clearCandidates(ctx); err != nil {
 		return err
 	}
 	// Fault 404 means there was no token to delete.
