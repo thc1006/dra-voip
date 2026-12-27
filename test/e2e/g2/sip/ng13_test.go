@@ -86,6 +86,17 @@ func TestNG13SIP(t *testing.T) {
 		{"one re-INVITE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			return slices.Delete(a, 8, 11), b
 		}, "ua-a sent re-INVITEs [2], want 2"},
+		{"only the other re-INVITE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			return slices.Delete(a, 5, 8), b
+		}, "ua-a sent re-INVITEs [3], want 2"},
+		{"the same with the first one's reason", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			a[9].Start = a[6].Start
+			return slices.Delete(a, 5, 8), b
+		}, `ua-a got "SIP/2.0 488 Codec Change" to re-INVITE 3, want 488 Outside Profile; ua-a sent re-INVITEs [3], want 2`},
+		{"one re-INVITE and a 200 to it", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			a[6].Start, a[6].Status = "SIP/2.0 200 OK", 200
+			return slices.Delete(a, 8, 11), b
+		}, `ua-a got "SIP/2.0 200 OK" to re-INVITE 2, want 488 Codec Change; ua-a sent re-INVITEs [2], want 2`},
 	} {
 		ca, cb := c.edit(slices.Clone(a), slices.Clone(b))
 		fails, lacks := ng13SIP(ca, cb, t0, reinvites(ca, 1), 0)
@@ -123,7 +134,7 @@ func TestUnsent(t *testing.T) {
 		{"at the 488", []capture.UDP{ng(20004, "command", "query")}, "a query at 04:00:20.004, while Kamailio held re-INVITE 3", ""},
 		{"another call's", []capture.UDP{ngDatagram(10002, kamNG, relayNG, "command", "query", "call-id", "other")}, "", ""},
 		{"an offer later", []capture.UDP{ng(20050, "command", "offer", "to-tag", "tb", "dra-request-id", h+"-3-c-ro")},
-			"an offer " + h + "-3-c-ro for re-INVITE 3", ""},
+			"an offer " + h + "-3-c-ro for a re-INVITE", ""},
 		{"at the other relay", []capture.UDP{ngDatagram(10002, kamNG, other, "command", "query", "call-id", "m13")},
 			"a query at 04:00:10.002, while Kamailio held re-INVITE 2", ""},
 		{"no NG request", []capture.UDP{{At: testTime.Add(10003 * time.Millisecond), Src: kamNG, Dst: relayNG, Payload: []byte("c9 d7:command")}},
@@ -139,6 +150,18 @@ func TestUnsent(t *testing.T) {
 	if _, voids := unsent(slices.Delete(slices.Clone(call), 5, 6), kamSIP, uaASIP, relays, "m13", []uint32{2, 3}); !slices.Equal(voids,
 		[]string{"the bridge capture lacks re-INVITE 3 or its final response"}) {
 		t.Errorf("no 488 to re-INVITE 3: void %q", voids)
+	}
+	offer := ng(20002, "command", "offer", "to-tag", "tb", "dra-request-id", h+"-3-c-ro")
+	fails, voids := unsent(append(slices.Delete(slices.Clone(call), 5, 6), offer), kamSIP, uaASIP, relays, "m13", []uint32{2, 3})
+	if !slices.Equal(fails, []string{"an offer " + h + "-3-c-ro for a re-INVITE"}) || len(voids) != 1 {
+		t.Errorf("no 488 to re-INVITE 3 and an offer for it: got %q, void %q; want the offer to fail and one void", fails, voids)
+	}
+	if fails, _ := unsent(append(slices.Clone(call[:4]), offer), kamSIP, uaASIP, relays, "m13", []uint32{2}); len(fails) != 1 {
+		t.Errorf("no re-INVITE 3, only an offer for it: got %q, want the offer to fail", fails)
+	}
+	fails, voids = unsent(slices.Delete(slices.Clone(call), 4, 5), kamSIP, uaASIP, relays, "m13", []uint32{2, 3})
+	if fails != nil || len(voids) != 1 {
+		t.Errorf("no re-INVITE 3, only its 488: got %q, void %q; want one void", fails, voids)
 	}
 }
 

@@ -94,6 +94,11 @@ func TestM13SIP(t *testing.T) {
 		{"only the other re-INVITE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			return slices.Delete(a, at(a, "INVITE", 2), at(a, "ACK", 2)+1), b
 		}, "ua-a sent re-INVITEs [3], want 2"},
+		{"only the other re-INVITE, a 486 of ua-b's and a 500 at ua-a", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
+			b[at(b, "SIP/2.0 491", 3)].Status = 486
+			a[at(a, "SIP/2.0 491", 3)].Status = 500
+			return slices.Delete(a, at(a, "INVITE", 2), at(a, "ACK", 2)+1), b
+		}, "ua-b answered re-INVITE 3 with 486, want 491; ua-a got 500 to re-INVITE 3, want 491; ua-a sent re-INVITEs [3], want 2"},
 		{"an early BYE", func(a, b []SIPLine) ([]SIPLine, []SIPLine) {
 			a[at(a, "BYE", 4)].At = t0.Add(29 * time.Second)
 			return a, b
