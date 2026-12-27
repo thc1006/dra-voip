@@ -167,6 +167,7 @@ func TestStartArgsHostName(t *testing.T) {
 		{"docker", containers.Spec{}, " --network none" + hosts},
 		{"docker", containers.Spec{Network: "dravoip-g0a"}, " --network dravoip-g0a"},
 		{"docker", containers.Spec{NetnsOf: "dravoip-y"}, " --network container:dravoip-y"},
+		{"podman", containers.Spec{Netns: "dravoip-lab-uanat"}, " --log-driver k8s-file --network ns:/run/netns/dravoip-lab-uanat"},
 		{"docker", containers.Spec{HostNetwork: true}, " --network host"},
 	} {
 		rt, calls := fakeRuntime("", "", nil)
@@ -190,6 +191,8 @@ func TestStartRefusesBadSpec(t *testing.T) {
 		"image as option":  func(s *containers.Spec) { s.Image = "--privileged" },
 		"no image":         func(s *containers.Spec) { s.Image = "" },
 		"host network":     func(s *containers.Spec) { s.Network = "host" },
+		"foreign netns":    func(s *containers.Spec) { s.Network, s.Netns = "", "uanat" },
+		"netns, network":   func(s *containers.Spec) { s.Netns = "dravoip-lab-uanat" },
 		"named volume":     func(s *containers.Spec) { s.Mounts[0].Host = "cfg" },
 		"colon in host":    func(s *containers.Spec) { s.Mounts[0].Host = "/d:/etc" },
 		"relative target":  func(s *containers.Spec) { s.Mounts[0].Container = "cfg" },
@@ -225,6 +228,7 @@ func TestHostNetworkConflicts(t *testing.T) {
 	for name, change := range map[string]func(*containers.Spec){
 		"network": func(s *containers.Spec) { s.Network = "dravoip-g0a" },
 		"netns":   func(s *containers.Spec) { s.NetnsOf = "dravoip-g0a-relay-1" },
+		"named":   func(s *containers.Spec) { s.Netns = "dravoip-lab-uanat" },
 		"ip":      func(s *containers.Spec) { s.IP = netip.MustParseAddr("10.77.0.21") },
 		"keep-id": func(s *containers.Spec) { s.KeepID = true },
 	} {
