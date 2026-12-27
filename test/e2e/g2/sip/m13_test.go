@@ -63,6 +63,9 @@ func TestM13SIP(t *testing.T) {
 	if _, _, ok := established(a[1:]); ok {
 		t.Error("the 200 before the first INVITE of ua-a's log: the call was established")
 	}
+	if _, _, ok := established(slices.Concat(a[:3], a[4:5], a[3:4], a[5:])); ok {
+		t.Error("only a later copy of the 200, after the ACK: the call was established")
+	}
 	at := func(lines []SIPLine, start string, cseq uint32) int {
 		return slices.IndexFunc(lines, func(l SIPLine) bool { return strings.HasPrefix(l.Start, start) && l.CSeq == cseq })
 	}
@@ -523,7 +526,7 @@ func TestM13(t *testing.T) {
 		t.Errorf("ua-b exited with 1: m13-sip %s, want void", obs[0].Result)
 	}
 	r.A.SIP = slices.DeleteFunc(slices.Clone(r.A.SIP), func(l SIPLine) bool { return l.Status == 200 && l.CSeq == 1 })
-	if obs, _ := M13(r, query); !strings.Contains(fmt.Sprint(obs[0].Reasons), "requirement/m13-sip: ua-a's sip.log has no final response to its first INVITE") {
+	if obs, _ := M13(r, query); !strings.Contains(fmt.Sprint(obs[0].Reasons), "requirement/m13-sip: ua-a's sip.log has no final response to its first INVITE before an ACK") {
 		t.Errorf("no 200 at ua-a: m13-sip %s %q, want it void for that", obs[0].Result, obs[0].Reasons)
 	}
 }

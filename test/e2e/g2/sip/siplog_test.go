@@ -32,6 +32,7 @@ func TestReadSIPLog(t *testing.T) {
 		t.Fatalf("got %d lines, the seventh %+v, the first two %+v, error %v; want 13 and %+v", len(ls), ls[6], ls[:min(2, len(ls))], err, want)
 	}
 	for _, bad := range []string{
+		"2026-12-19T04:00:00Z send BY\n1 lines lost",
 		"2026-12-19T04:00:00Z sent BYE sip:ua-b@10.77.0.10 SIP/2.0 (4 BYE)",
 		"2026-12-19T04:00:00Z send BYE sip:ua-b@10.77.0.10 SIP/2.0",
 		"2026-12-19T04:00:00Z send BYE sip:ua-b@10.77.0.10 SIP/2.0 (BYE)",
@@ -45,6 +46,17 @@ func TestReadSIPLog(t *testing.T) {
 		}
 		if _, err := ReadSIPLog(path); err == nil {
 			t.Errorf("ReadSIPLog of %q: got no error", bad)
+		}
+		good := "2026-12-19T04:00:00Z send BYE sip:ua-b@10.77.0.10 SIP/2.0 (4 BYE)\n"
+		if err := os.WriteFile(path, []byte(good+bad+"\n"+good), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		want := 1
+		if bad == "2 lines lost" {
+			want = 2
+		}
+		if ls, _ := ReadSIPLog(path); len(ls) != 2 || ls[0].Missing != 0 || ls[1].Missing != want {
+			t.Errorf("%q between two good lines: got %+v, want %d missing above the second", bad, ls, want)
 		}
 	}
 }
