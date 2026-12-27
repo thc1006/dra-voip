@@ -353,6 +353,13 @@ func TestJudgeFormalNAT(t *testing.T) {
 		{"none dropped, a failure", cut, fmt.Sprintf(drop, 0), rewrite, true, "FAIL", "content/packets"},
 	} {
 		dir := formalDir(t, "", "{}", 0)
+		if tc.it != n01 {
+			taps := readCapture
+			readCapture = func(p string) ([]capture.UDP, capture.Stats, error) {
+				udps, st, err := taps(p)
+				return rewritten(udps), st, err
+			}
+		}
 		nd := natRunDir(t)
 		if tc.change != nil {
 			in, _, ierr := capture.ReadUDP(filepath.Join(nd, inside))

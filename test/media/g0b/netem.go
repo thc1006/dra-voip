@@ -35,6 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/netem"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -42,21 +43,49 @@ import (
 )
 
 // netemTap is netem on the media tap of UA's VM, which delays what Src,
-// or with AnySrc any host, sends UA at Port and Port+1. The calibration
-// sends from Src.
+// or with AnySrc any host, sends UA at Port and Port+1. For a UA behind a
+// NAT that rewrites its ports, Relays are the sources, and Port is one of
+// the NAT's: Kamailio's SIP goes to such a port too. The calibration sends
+// from Src.
 type netemTap struct {
 	Tap, UA  string
 	Src, Dst netip.Addr
 	Port     uint16
 	AnySrc   bool
+	Relays   []netip.Addr
 }
 
-// filterSrc is the source tp's tc filter matches; none for any.
-func (tp netemTap) filterSrc() netip.Addr {
-	if tp.AnySrc {
-		return netip.Addr{}
+// mask is the mask of Port in tp's filters.
+func (tp netemTap) mask() uint16 {
+	if tp.Relays != nil {
+		return lab.NATMask
 	}
-	return tp.Src
+	return lab.RTPMask
+}
+
+// control is the first port above those tp's filters match.
+func (tp netemTap) control() uint16 { return (tp.Port | ^tp.mask()) + 1 }
+
+// filters are the tc commands of tp's filters.
+func (tp netemTap) filters() [][]string {
+	srcs := tp.Relays
+	if srcs == nil {
+		srcs = []netip.Addr{tp.Src}
+	}
+	if tp.AnySrc {
+		srcs = []netip.Addr{{}}
+	}
+	var out [][]string
+	for _, src := range srcs {
+		out = append(out, lab.NetemFilter(tp.Tap, src, tp.Dst, tp.Port, tp.mask()))
+	}
+	return out
+}
+
+// delays reports whether tp's filters match u.
+func (tp netemTap) delays(u capture.UDP) bool {
+	src := tp.AnySrc || u.Src.Addr() == tp.Src || slices.Contains(tp.Relays, u.Src.Addr())
+	return src && u.Dst.Addr() == tp.Dst && u.Dst.Port()&tp.mask() == tp.Port&tp.mask()
 }
 
 // netemTaps are the taps a robustness run of call c with setup su puts
@@ -87,7 +116,15 @@ func formalNetemTaps(t topology.Topology, c g0a.Call, it *Item) ([]netemTap, err
 		return nil, fmt.Errorf("netem jitter %d ms is a stress run's, over %d ms", it.Netem.JitterMs, lab.StressJitterMs)
 	}
 	c, _ = it.judged(c)
-	return receiverTaps(t, c, []string{c.Callee, c.Caller}, true)
+	taps, err := receiverTaps(t, c, []string{c.Callee, c.Caller}, true)
+	if err == nil && g0a.NATModes[it.CaseID] == nat.Rewrite {
+		tp := &taps[1]
+		tp.Port, tp.AnySrc = nat.RewriteMin, false
+		for _, r := range t.Relays {
+			tp.Relays = append(tp.Relays, r.IP)
+		}
+	}
+	return taps, err
 }
 
 // receiverTaps are the netem taps of uas, receivers of call c on t, for
@@ -167,7 +204,7 @@ func startNetem(ctx context.Context, d Deps, dir string, taps []netemTap, nm lab
 	}
 	n.read(ctx, "before", taps)
 	for _, tp := range taps {
-		for i, cmd := range lab.NetemAdd(tp.Tap, tp.filterSrc(), tp.Dst, tp.Port, nm) {
+		for i, cmd := range slices.Concat(lab.NetemAdd(tp.Tap, tp.Src, tp.Dst, tp.Port, nm)[:3], tp.filters()) {
 			if _, err := d.sudo(ctx, cmd...); err != nil {
 				return n, nil, err
 			}
@@ -260,8 +297,8 @@ type netemCalibration struct {
 	Accepted bool             `json:"accepted"`
 }
 
-// tapCalibration is what the probes of a tap showed: its filter, the
-// probe stream netem delays, the control stream two ports up, which it
+// tapCalibration is what the probes of a tap showed: its filters, the
+// probe stream netem delays, the control stream above their ports, which it
 // must not, netem's drops after both, and why the tap does not hold.
 type tapCalibration struct {
 	Tap     string       `json:"tap"`
@@ -274,7 +311,7 @@ type tapCalibration struct {
 }
 
 // calibrate sends, with the injector on the relay's VM, a probe stream to
-// each tap's UA port and a control stream two ports up, while the lab
+// each tap's port and a control stream above its filters', while the lab
 // host captures the relay VM's tap and the netem taps, and writes what
 // the probes showed to calibration.json. It returns why the netem does
 // not hold.
@@ -318,7 +355,7 @@ func (n *hostNetem) calibrate(ctx context.Context, runID string) (why []string, 
 	}
 	sent := map[netip.AddrPort]int{}
 	for _, tp := range n.taps {
-		for _, dst := range []netip.AddrPort{netip.AddrPortFrom(tp.Dst, tp.Port), netip.AddrPortFrom(tp.Dst, tp.Port+2)} {
+		for _, dst := range []netip.AddrPort{netip.AddrPortFrom(tp.Dst, tp.Port), netip.AddrPortFrom(tp.Dst, tp.control())} {
 			var out []byte
 			if err == nil {
 				// Nothing listens on either port yet.
@@ -345,8 +382,12 @@ func (n *hostNetem) calibrate(ctx context.Context, runID string) (why []string, 
 	}
 	n.read(ctx, "calibrated", n.taps)
 	for k, tp := range n.taps {
-		t := tapCalibration{Tap: tp.Tap, UA: tp.UA, Filter: strings.Join(lab.NetemAdd(tp.Tap, tp.filterSrc(), tp.Dst, tp.Port, n.netem)[3], " ")}
-		probe, control := netip.AddrPortFrom(tp.Dst, tp.Port), netip.AddrPortFrom(tp.Dst, tp.Port+2)
+		var filters []string
+		for _, f := range tp.filters() {
+			filters = append(filters, strings.Join(f, " "))
+		}
+		t := tapCalibration{Tap: tp.Tap, UA: tp.UA, Filter: strings.Join(filters, "; ")}
+		probe, control := netip.AddrPortFrom(tp.Dst, tp.Port), netip.AddrPortFrom(tp.Dst, tp.control())
 		var pw, cw []string
 		t.Probe, pw = netem.Judge(n.netem, probe, sent[probe], netem.Delays(udps[ifaces[0]], udps[tp.Tap], src, probe), false)
 		t.Control, cw = netem.Judge(n.netem, control, sent[control], netem.Delays(udps[ifaces[0]], udps[tp.Tap], src, control), true)
@@ -493,7 +534,7 @@ func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 		}
 		var n int64
 		for _, u := range udps {
-			if (tp.AnySrc || u.Src.Addr() == tp.Src) && u.Dst.Addr() == tp.Dst && u.Dst.Port()&^1 == tp.Port {
+			if tp.delays(u) {
 				n++
 			}
 		}
