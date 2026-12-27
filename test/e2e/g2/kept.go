@@ -60,16 +60,16 @@ func Kept(before v1alpha1.RelayEpoch, during []v1alpha1.RelayEpoch, a v1alpha1.R
 	return errors.Join(errs...)
 }
 
-// Only returns an error unless records hold no call but callID.
-func Only(records []journal.Record, callID string) error {
+// Only returns an error unless records hold no call but callIDs.
+func Only(records []journal.Record, callIDs ...string) error {
 	var others []string
 	for _, r := range records {
-		if r.CallID != "" && r.CallID != callID && !slices.Contains(others, r.CallID) {
+		if r.CallID != "" && !slices.Contains(callIDs, r.CallID) && !slices.Contains(others, r.CallID) {
 			others = append(others, r.CallID)
 		}
 	}
 	if len(others) > 0 {
-		return fmt.Errorf("the journal has calls %q besides %s", others, callID)
+		return fmt.Errorf("the journal has calls %q besides %s", others, strings.Join(callIDs, " "))
 	}
 	return nil
 }

@@ -44,6 +44,7 @@ type controlRun struct {
 	record   []events.Event // of node w1
 	journals map[string][]journal.Record
 	drained  map[string]string // when the relay logged its drain complete, by case
+	logged   map[string]string // lines the relay logged before that
 	calls    map[string]placedCall
 }
 
@@ -126,20 +127,25 @@ func (r controlRun) write(t *testing.T) string {
 	}
 	file("summary/node-w1-events.jsonl", lines.Bytes())
 	for name, rs := range r.journals {
-		must(os.MkdirAll(filepath.Join(dir, name), 0o755))
-		j, err := journal.Create(filepath.Join(dir, name, "ng.journal"), 1<<16)
+		path := filepath.Join(dir, name)
+		if filepath.Ext(name) == "" {
+			path = filepath.Join(path, "ng.journal")
+		}
+		must(os.MkdirAll(filepath.Dir(path), 0o755))
+		j, err := journal.Create(path, 1<<16)
 		must(err)
 		must(j.Reserve(len(rs)))
 		for _, rec := range rs {
 			must(j.Append(rec))
 		}
 		if at := r.drained[name]; at != "" {
-			seal, err := j.Seal("e1")
+			epoch := r.files[name+"/relayepoch.json"].(v1alpha1.RelayEpoch).Spec.Epoch
+			seal, err := j.Seal(epoch)
 			must(err)
-			file(name+"/relay.log", fmt.Appendf(nil, "time=2026-12-17T%s.000Z level=INFO msg=drained epoch=e1 seq=%d\n", at, seal.Seq))
+			file(name+"/relay.log", fmt.Appendf(nil, "%stime=2026-12-17T%s.000Z level=INFO msg=drained epoch=%s seq=%d\n", r.logged[name], at, epoch, seal.Seq))
 		}
 		must(j.Close())
-		must(os.Truncate(filepath.Join(dir, name, "ng.journal"), journal.Size))
+		must(os.Truncate(path, journal.Size))
 	}
 	for name, c := range r.calls {
 		in := "INVITE sip:ua-b@10.89.0.222 SIP/2.0"
