@@ -60,7 +60,7 @@ func TestStaleReason(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := StaleReason("w", tt.blocks, tt.before, tt.after); got.Result != tt.want {
+			if got, _ := StaleReason("w", tt.blocks, tt.before, tt.after); got.Result != tt.want {
 				t.Errorf("StaleReason() = %s %q, want %s", got.Result, got.Reasons, tt.want)
 			}
 		})
@@ -317,6 +317,9 @@ func TestD14NotBack(t *testing.T) {
 func TestD14NotBackSilent(t *testing.T) {
 	const ran, wrote, stale = "nothing of the container that started at", "created BlockQuarantine q1", "status is from before the revert"
 	const oldLog = `dravoip-event {"seq":1,"kind":"register-result","bootID":"b0","realtime":600000000000,"data":{"attempt":1}}` + "\n"
+	quarantine := func(name, node, created string) string {
+		return fmt.Sprintf(`{"metadata":{"name":%q,"creationTimestamp":"1970-01-01T%sZ"},"spec":{"node":%q,"block":"b1","reason":"LocalStateStale"}}`, name, created, node)
+	}
 	for _, tt := range []struct{ state, created, void string }{
 		{`"waiting":{"reason":"CreateContainerError"}`, "", ""},
 		{`"waiting":{"reason":"CreateContainerError"}`, "00:18:20", wrote},
@@ -330,10 +333,12 @@ func TestD14NotBackSilent(t *testing.T) {
 		{`"running":{"startedAt":"1970-01-01T00:17:00Z"}`, "00:18:20", ran},
 		{`"running":{"startedAt":"1970-01-01T00:17:00Z"}`, "00:20:51", ran},
 	} {
-		files := map[string]string{"node-pods.json": `{"items":[{"status":{"containerStatuses":[{"state":{` + tt.state + `}}]}}]}`}
+		items := quarantine("q0", "w2", "00:18:20") // another node's says nothing of w
 		if tt.created != "" {
-			files["blockquarantines-after.json"] = `{"items":[{"metadata":{"name":"q1","creationTimestamp":"1970-01-01T` + tt.created + `Z"},"spec":{"node":"w","block":"b1","reason":"LocalStateStale"}}]}`
+			items += "," + quarantine("q1", "w", tt.created)
 		}
+		files := map[string]string{"node-pods.json": `{"items":[{"status":{"containerStatuses":[{"state":{` + tt.state + `}}]}}]}`,
+			"blockquarantines-after.json": `{"items":[` + items + `]}`}
 		for name, log := range map[string]string{"empty": "", "an empty line": "\n", "from before the snapshot": oldLog} {
 			dir, want, reason := writeNotBack(t, "disk", files), "FAIL", "dra-voip-node did not start again on w"
 			if err := os.WriteFile(filepath.Join(dir, "node-after.log"), []byte(log), 0o644); err != nil {
@@ -738,6 +743,27 @@ func TestD14StaleReasonVerdict(t *testing.T) {
 			edit(t, dir, "blockquarantines-after.json", `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"LocalStateUntrusted"}}]}`)
 			if obs, err := D14(dir); err != nil || verdict(obs) != "FAIL" {
 				t.Errorf("%s with relay-1-crictl.txt %q: %v, %v, want FAIL", variant, containers, obs, err)
+			}
+		}
+	}
+}
+
+// It does so also when dra-voip-node did not come back and something is
+// missing to blame it, but not when the copy was taken after the grant.
+func TestD14WrongReasonBesideSetup(t *testing.T) {
+	for _, variant := range []string{"before-grant", "disk"} {
+		for _, tt := range []struct{ file, content, want string }{
+			{"image-nodes.txt", "other\n", "FAIL"},
+			{"node-after.log", "dravoip-ev", "FAIL"},
+			{"relayepochs-copy.json", `{"items":[{"metadata":{"name":"e1"}}]}`, "INVALID"},
+			{"eo-copy.json", `{"status":{"generation":3}}`, "INVALID"},
+		} {
+			for reason, want := range map[string]string{"LocalStateUntrusted": tt.want, "LocalStateStale": "INVALID"} {
+				dir := writeNotBack(t, variant, map[string]string{"image-nodes.txt": "other\n", tt.file: tt.content,
+					"blockquarantines-after.json": `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"` + reason + `"}}]}`})
+				if obs, err := D14(dir); err != nil || verdict(obs) != want {
+					t.Errorf("%s with %s %q and reason %s: %v, %v, want %s", variant, tt.file, tt.content, reason, obs, err, want)
+				}
 			}
 		}
 	}
