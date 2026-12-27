@@ -228,6 +228,20 @@ func servedSet(dir, name, refused string) (set int, fails, voids []string) {
 	return set, fails, voids
 }
 
+// callSet returns the set that Kamailio sent the call in dir's directory
+// name to.
+func callSet(dir, name string) (int, error) {
+	var top topology.Topology
+	if err := readJSON(filepath.Join(dir, name, "topology.json"), &top); err != nil {
+		return 0, err
+	}
+	set := top.Sets[g2.PathCall.Caller]
+	if set == 0 {
+		return 0, errors.New("topology.json has no set of the call")
+	}
+	return set, nil
+}
+
 // NewRelayCall judges what d12lab.sh left in dir of the call after the
 // window: d12-served, the call went to the set of the relay that took
 // relay-x's place, and d12-call, the call lost nothing. voids are why
@@ -238,11 +252,8 @@ func NewRelayCall(r Refused, dir string, voids []string) []g1.Observation {
 	}
 	set, fails, why := servedSet(dir, r.newClaim(), string(r.Claim.UID))
 	voids = append(voids, why...)
-	var top topology.Topology
-	if err := readJSON(filepath.Join(dir, "call", "topology.json"), &top); err != nil {
+	if to, err := callSet(dir, "call"); err != nil {
 		voids = append(voids, err.Error())
-	} else if to := top.Sets[g2.PathCall.Caller]; to == 0 {
-		voids = append(voids, "topology.json has no set of the call")
 	} else if set != 0 && to != set {
 		fails = append(fails, fmt.Sprintf("the call went to set %d, not to set %d of the new relay", to, set))
 	}
