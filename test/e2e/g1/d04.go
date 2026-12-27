@@ -74,8 +74,8 @@ func FilesFirst(f Faulted) []Observation {
 		return ids
 	}
 	// An answer after a gap may not be the first.
-	before, whole := early.untilGap(f.Record)
-	final.noGap(f.Record)
+	before, whole := early.untilGap(f.Record, ofClaim(f.UID))
+	final.untilGap(f.Record, ofClaim(f.UID))
 	first, results := answers(before), answers(f.Record)
 	want := files.CDIID(f.UID)
 	switch {

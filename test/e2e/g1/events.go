@@ -75,22 +75,39 @@ func gap(record []events.Event) int {
 	return 0
 }
 
-// noGap reports whether record has no gap, and voids c when it has one.
-func (c *check) noGap(record []events.Event) bool {
-	i := gap(record)
-	if i > 0 {
-		c.voidf("observation-requirement", "event %d is missing from the record", i)
+// untilGap returns the events of record before its first gap, and whether
+// it has none; a gap voids c. A process that wrote no stop may have lost
+// its last events, which is a gap from the first event that begun reports.
+func (c *check) untilGap(record []events.Event, begun func(events.Event) bool) ([]events.Event, bool) {
+	end, why := len(record), ""
+	if i := gap(record); i > 0 {
+		end, why = i-1, fmt.Sprintf("event %d is missing from the record", i)
 	}
-	return i == 0
+	began := false
+	for i, e := range record[:end] {
+		if began && e.Seq == 1 && record[i-1].Kind != "stop" {
+			end, why = i, fmt.Sprintf("the process before event %d of the record wrote no stop", i+1)
+			break
+		}
+		began = began || begun(e)
+	}
+	if why != "" {
+		c.voidf("observation-requirement", "%s", why)
+	}
+	return record[:end], why == ""
 }
 
-// untilGap returns the events of record before its first gap, and whether
-// it has none; a gap voids c.
-func (c *check) untilGap(record []events.Event) ([]events.Event, bool) {
-	if c.noGap(record) {
-		return record, true
+// ofClaim reports, for untilGap, an event of one of the claims, the call
+// of a Prepare or an Unprepare included.
+func ofClaim(uids ...string) func(events.Event) bool {
+	return func(e events.Event) bool {
+		var d struct {
+			Claim  string
+			Claims []string
+		}
+		return json.Unmarshal(e.Data, &d) == nil &&
+			slices.ContainsFunc(append(d.Claims, d.Claim), func(uid string) bool { return slices.Contains(uids, uid) })
 	}
-	return record[:gap(record)-1], false
 }
 
 // Whole returns the boottime up to which no process of record lost an
