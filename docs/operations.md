@@ -1,14 +1,15 @@
 # Maintenance, retirement and transfer
 
-This guide is for the administrator of a cluster that runs DRA VoIP. It gives eight
+This guide is for the administrator of a cluster that runs DRA VoIP. It gives nine
 procedures: retiring a block, clearing a claim that kubelet never unprepares,
 transferring an address to a new machine, maintenance of a node with relays, stopping
-dra-voip-node on a node, reopening Kamailio after its executor closed it, an upgrade or a
-rollback of the chart, and the upgrade from a release that reads `voip-relays`. Each step
-says what to check after it and how to go on when it fails, also when the API server goes away
-halfway. [ARCHITECTURE.md](../ARCHITECTURE.md) explains the records and the states of a
-block that the steps change. The cluster should run the Kubernetes, containerd and runc
-versions that [README.md](../README.md#scope-and-assumptions) names.
+dra-voip-node on a node, reopening Kamailio after its executor closed it, replacing blocks
+after a restart of Kamailio, an upgrade or a rollback of the chart, and the upgrade from a
+release that reads `voip-relays`. Each step says what to check after it and how to go on
+when it fails, also when the API server goes away halfway.
+[ARCHITECTURE.md](../ARCHITECTURE.md) explains the records and the states of a block that
+the steps change. The cluster should run the Kubernetes, containerd and runc versions that
+[README.md](../README.md#scope-and-assumptions) names.
 
 The steps use `kubectl`, `jq` and [dra-voip-plan](../cmd/dra-voip-plan), built with
 `go build -o _output/bin/ ./cmd/dra-voip-plan`. dra-voip-plan reaches the cluster with
@@ -40,6 +41,7 @@ roles:
 | Maintenance of a node | patch `nodes`; delete `pods`; for the drain, get `pods` and `daemonsets` and create `pods/eviction` |
 | Stopping dra-voip-node | patch `nodes` and delete `pods`, as for maintenance; get `nodes/proxy`; what Helm needs |
 | Reopening Kamailio | delete `pods` in `dra-voip-system` |
+| Replacing blocks after a restart of Kamailio | patch `nodes` and delete `pods`, as for maintenance |
 | Upgrades | cluster-admin for `make apply-crds` and Helm; get `configmaps` in the managed namespaces for `voip-relays` |
 
 The guide follows the code on main at
@@ -573,8 +575,9 @@ names.
 
 3. Wait until no relay Pod is left on the node and each of its blocks is Cooling,
    Available or Retired, as the blocks list above shows. A block goes from Cleaning to
-   Cooling once no socket is left on its ports, and to Available after 30 seconds of
-   cooling. A block quarantined here has its reason in the quarantines list; retire it as
+   Cooling once no socket is left on its ports and, for a relay registered with Kamailio,
+   once the evidence shows that its calls have ended. It goes to Available after 30 seconds
+   of cooling. A block quarantined here has its reason in the quarantines list; retire it as
    [Retiring a block](#retiring-a-block) says. *Followed on kind.*
 
 4. Drain the node or reboot it. dra-voip-node is a DaemonSet Pod, which `kubectl drain`
@@ -603,12 +606,15 @@ names.
 
 6. Ask for the relays again under new names with `Relay` objects. *Followed on kind.*
 
-If the API server goes away halfway, the node keeps its relays and blocks as they are:
-dra-voip-node logs `periodic round failed` each round and quarantines nothing for the
-lost API server. A block that cools stays in Cooling, since its return to Available is
-written to the record first. `kubectl` steps fail and are run again once the API server
-answers. Wait for it before the reboot of step 4: after a boot, dra-voip-node registers
-with the kubelet only once it has read the records, and retries each round until then.
+If the API server goes away halfway, the relays keep running, and dra-voip-node logs
+`periodic round failed` each round. A relay that is ending then can lose its block: when
+the relay was registered with Kamailio, its block in Cleaning needs the executor's
+evidence, which comes through the API server, and without it for 120 seconds the block
+goes to Quarantined with the reason `CleaningDeadline`. A block that cools stays in
+Cooling, since its return to Available is written to the record first. `kubectl` steps
+fail and are run again once the API server answers. Wait for it before the reboot of step
+4: after a boot, dra-voip-node registers with the kubelet only once it has read the
+records, and retries each round until then.
 
 ## Stopping dra-voip-node on a node
 
@@ -680,8 +686,9 @@ starts with `the local record is lost`,
 closed state or, when the admission stays `Closed` after steps 1 and 2, a restart of
 Kamailio's container. In the first case a restart of the container can take the place of
 step 1. The reason then starts with `Kamailio started incarnation`, and step 2 is needed
-after the restart. The ControlTerm is the chart's `kamailio.controlTerm`, `kamailio-0` by
-default.
+after the restart. A restart costs the blocks of the relays registered before it: see
+[Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio).
+The ControlTerm is the chart's `kamailio.controlTerm`, `kamailio-0` by default.
 
 After a restart of Kamailio in the first case, restart voip-controller too, as in step 2:
 the executor waits for a higher term, and voip-controller raises the term only when it
@@ -729,6 +736,74 @@ kubectl get setauthorities -o jsonpath='{range .items[*]}{.metadata.name} {.stat
    Kamailio is open again once the admission is `Open`. When the reason keeps starting
    with `Kamailio started incarnation`, do step 2 again. *Not yet run from this guide.*
 
+## Replacing blocks after a restart of Kamailio
+
+When the executor registers a relay, it writes Kamailio's incarnation to
+`status.kamailio.token` of the relay's RelayEpoch, and that value never changes. Each start
+of Kamailio is a new incarnation. After a registered relay ends, dra-voip-node puts its
+block back in service only with evidence from the same incarnation that the relay's calls
+have ended. So a relay registered before a restart of Kamailio stays in service, but once
+it ends, after a drain or a delete of its Pod, its block goes to Quarantined with the
+reason `KamailioDistrusted`.
+
+Kamailio and its executor share one Pod. Kamailio starts again when its container
+restarts, as after a crash, and in each new Pod: after a delete or an eviction of the Pod,
+an upgrade or a rollback of one of its images, or any other change to its template. A
+restart of the executor's container alone does not restart Kamailio.
+
+1. Before a planned restart, end the relays whose blocks you want to keep, as steps 1 to 3
+   of [Maintenance of a node with relays](#maintenance-of-a-node-with-relays) say. A block
+   that is in Cooling or Available when Kamailio stops is not affected. While the
+   executor's local record is lost, it gives no evidence, and the block of a registered
+   relay that ends then goes to Quarantined too. To keep blocks in that case, first end the
+   closed state with the recovery request of
+   [Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it). Once Kamailio is
+   open again, as step 2 says, go on with steps 5 and 6 there: the node stays cordoned
+   until then. *Not yet run from this guide.*
+
+2. After a restart, once the ControlTerm's admission is `Open` with the new incarnation in
+   the reason, print the incarnation, and with it as `<incarnation>` list the blocks that
+   go to Quarantined when their relays end, each with its node, its set and the phase of
+   its relay. If the admission stays `Closed`, go on as
+   [Reopening Kamailio](#reopening-kamailio-after-its-executor-closed-it) says.
+
+   ```
+   kubectl get controlterm kamailio-0 -o jsonpath='{.status.fenceAck.incarnation}{"\n"}'
+   kubectl get relayepochs -o json |
+     jq -r --arg now "<incarnation>" '.items[] |
+       select(.status.kamailio.registered and .status.kamailio.token != $now and
+         (.status.node.phase | IN("Registrable", "Draining", "DrainComplete"))) |
+       [.spec.node, .spec.block, .spec.setID, .status.node.phase] | @tsv'
+   ```
+
+3. Drain and end these relays when it suits their calls. Each block then shows in the
+   quarantines list of [What to look at](#what-to-look-at). *Not yet run from this guide.*
+
+4. Retire each of these blocks, then add a new block in its place, as
+   [Retiring a block](#retiring-a-block) says. Give the new block a `kamailioSetID` that no
+   block has had, on ports that no block has used or on another address. *Not yet run from
+   this guide.*
+
+The executor's answer to dra-voip-node is in `status.kamailio.evidence` of the RelayEpoch:
+
+```
+kubectl get relayepochs -o json |
+  jq '.items[] | select(.spec.node == "<node>" and .spec.block == "<block>") |
+    {name: .metadata.name, evidence: .status.kamailio.evidence}'
+```
+
+`untrusted` is `true` when Kamailio's incarnation is not the relay's. A block whose
+evidence is not complete within 120 seconds goes to Quarantined with the reason
+`CleaningDeadline`. Then `profiles` above 0 means dialogs that Kamailio still had,
+`unterminated` above 0 calls without evidence of their end, and `outOfCandidates` `false`
+that the relay's set was still a candidate, or that Kamailio's counts of the set's
+admissions did not match. Without `evidence`, the executor did not answer: read its log.
+Replace such a block as in step 4.
+
+If the API server goes away halfway, wait until it answers before you end more relays,
+then run the `kubectl` step again: a block in Cleaning needs the evidence within the 120
+seconds.
+
 ## Upgrading and rolling back the chart
 
 An upgrade or a rollback replaces voip-controller and dra-voip-node, the latter one node
@@ -737,8 +812,10 @@ running with the image and the command they were created with, and their calls k
 media. With `kamailio`, the executor and Kamailio share one Pod of a `Recreate` Deployment,
 so a new executor image, a new default of `images.kamailio` or `images.postgres`, or any
 other change to that Pod's template ends the Pod and starts Kamailio again; what that does
-to the calls has not been run from this guide. `<chart>` is the chart's directory in the new
-release's source tree.
+to the calls has not been run from this guide. A relay registered before such a restart
+stays in service, but its block goes to Quarantined when it ends: read
+[Replacing blocks after a restart of Kamailio](#replacing-blocks-after-a-restart-of-kamailio)
+first. `<chart>` is the chart's directory in the new release's source tree.
 
 1. Apply the CRDs of the new release, since Helm does not upgrade them, then upgrade the
    release with its values and the new images. *Followed on kind with `witness.source`
