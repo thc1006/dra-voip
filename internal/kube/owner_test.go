@@ -45,6 +45,7 @@ func TestEpochOwned(t *testing.T) {
 		{"former owner", func(eo *v1alpha1.EndpointOwnership, _ *v1alpha1.RelayEpoch) {
 			eo.Spec.Owners = append(eo.Spec.Owners, v1alpha1.Owner{NodeName: "worker-b", Incarnation: 2})
 		}, "block " + block + " is owned by node worker-b at incarnation 2, not by worker-a at 1"},
+		{"another node at the owner's incarnation", func(_ *v1alpha1.EndpointOwnership, re *v1alpha1.RelayEpoch) { re.Spec.Node = "worker-b" }, "block " + block + " is owned by node worker-a at incarnation 1, not by worker-b at 1"},
 		{"new machine of the node's name", func(eo *v1alpha1.EndpointOwnership, _ *v1alpha1.RelayEpoch) {
 			eo.Spec.Owners = append(eo.Spec.Owners, v1alpha1.Owner{NodeName: "worker-a", Incarnation: 2})
 			eo.Status.WriterIncarnation = 2
