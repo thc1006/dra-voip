@@ -291,7 +291,7 @@ func (it *Item) Topology(t topology.Topology) topology.Topology {
 // calls are the calls of a run of it: c and, in a crosstalk item and M20
 // stop-relay, ua-c's call of ua-d beside it.
 func (it *Item) calls(c g0a.Call) []g0a.Call {
-	if it != nil && (it.CaseID == "crosstalk" || it.apart()) {
+	if it != nil && (it.CaseID == "crosstalk" || it.stops()) {
 		return []g0a.Call{c, {Caller: "ua-c", Callee: "ua-d", Duration: c.Duration}}
 	}
 	return []g0a.Call{c}
@@ -300,6 +300,11 @@ func (it *Item) calls(c g0a.Call) []g0a.Call {
 // apart reports whether a run of it on the G2 path needs its two calls on
 // two relays: M20's stop-relay stops the relay of the first.
 func (it *Item) apart() bool {
+	return it.stops() || it != nil && it.CaseID == "crosstalk" && it.Variant == "different-relay"
+}
+
+// stops reports whether it is M20's stop-relay.
+func (it *Item) stops() bool {
 	return it != nil && it.CaseID == "M20" && it.Variant == "stop-relay"
 }
 
@@ -307,7 +312,7 @@ func (it *Item) apart() bool {
 // oracle bounds the transit time that such a cut needs only for the relay
 // that the call has in G0b.
 func (it *Item) cut() bool {
-	return it.apart() || it != nil && it.CaseID == "M20" && it.Variant == "port-block"
+	return it.stops() || it != nil && it.CaseID == "M20" && it.Variant == "port-block"
 }
 
 // uaNames are the UAs of calls, each caller before its callee.

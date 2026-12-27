@@ -633,17 +633,12 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	}
 	pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
 	counted := c // the timed steps count from its connect
-	if o.d.G2 && rc.Item.cut() {
-		calls := rc.Item.calls(c)
-		var first pick
-		if first, ended, err = o.placeFirst(ctx, rc, c, uas[0], uas[len(calls)], start, redo, ended); err != nil {
+	if o.d.G2 && (rc.Item.cut() || rc.Item.apart()) {
+		if ended, err = o.placeByPick(ctx, rc, c, uas, start, redo, ended); err != nil {
 			return time.Time{}, err
 		}
-		if rc.Item.apart() {
-			if err := o.startApart(ctx, rc, calls, first, uas[1], uas[3], pcap, start); err != nil {
-				return time.Time{}, err
-			}
-			counted = calls[1]
+		if rc.Item.stops() {
+			counted = rc.Item.calls(c)[1]
 		}
 	} else {
 		for _, ua := range uas {
