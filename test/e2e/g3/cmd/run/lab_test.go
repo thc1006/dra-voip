@@ -1816,29 +1816,38 @@ esac
 }
 
 // d03lab.sh creates relay-2 once relay-1 is on a node, or after 30 looks,
-// 2 s apart. A watch that ended leaves its marker out, and only its own.
+// 2 s apart. A watch that ended, or whose events do not reach the last
+// version, leaves its marker out, and only its own.
 func TestD03LabDriver(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, node string
 		ended      string // the watch that ends early
+		behind     string // the watch that lacks the last version
 		looks      int
 		absent     string
 	}{
-		{"whole", "worker-a", "none", 1, ""},
-		{"relay-1 on no node", "", "none", 30, ""},
-		{"node watch ended", "worker-a", "nodes", 1, "node-watch-whole"},
-		{"slice watch ended", "worker-a", "resourceslices", 1, "watch-whole"},
-		{"Pod watch ended", "worker-a", "pods", 1, "watch-whole"},
+		{"whole", "worker-a", "none", "none", 1, ""},
+		{"relay-1 on no node", "", "none", "none", 30, ""},
+		{"node watch ended", "worker-a", "nodes", "none", 1, "node-watch-whole"},
+		{"node watch behind", "worker-a", "none", "nodes", 1, "node-watch-whole"},
+		{"slice watch ended", "worker-a", "resourceslices", "none", 1, "watch-whole"},
+		{"slice watch behind", "worker-a", "none", "resourceslices", 1, "watch-whole"},
+		{"Pod watch ended", "worker-a", "pods", "none", 1, "watch-whole"},
+		{"Pod watch behind", "worker-a", "none", "pods", 1, "watch-whole"},
 	} {
-		t.Run(tc.name, func(t *testing.T) { d03Lab(t, tc.node, tc.ended, tc.looks, tc.absent) })
+		t.Run(tc.name, func(t *testing.T) { d03Lab(t, tc.node, tc.ended, tc.behind, tc.looks, tc.absent) })
 	}
 }
 
-func d03Lab(t *testing.T, node, ended string, looks int, absent string) {
+func d03Lab(t *testing.T, node, ended, behind string, looks int, absent string) {
+	const at1 = `{"metadata": {"uid": "u1", "resourceVersion": "1"}}`
 	kubectl := `case "$*" in
-*"get ` + ended + ` "*"--watch"*) echo '{"type": "ADDED", "object": {}}' ;;
-*"--watch"*) echo '{"type": "ADDED", "object": {}}'; exec sleep 60 ;;
+*"get ` + ended + ` "*"--watch"*) echo '{"type": "ADDED", "object": ` + at1 + `}' ;;
+*"--watch"*) echo '{"type": "ADDED", "object": ` + at1 + `}'; exec sleep 60 ;;
+*"get ` + behind + ` "*) echo '{"items": [` + strings.Replace(at1, `"1"`, `"2"`, 1) + `]}' ;;
+*"--field-selector spec.nodeName=worker-a -o json"* | *"get pods -n voip-ns1 -o json"*) echo '{"items": [` + at1 + `]}' ;;
+*"get nodes worker-a -o json"*) echo '` + at1 + `' ;;
 *"pod relay-1 --ignore-not-found"*) echo "` + node + `" ;;
 *"pod relay-"*) echo '{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}' ;;
 *"get resourceslices -o json"*) echo '{"items": [{"spec": {"nodeName": "worker-a", "devices": [{"taints": [{}]}]}}]}' ;;
