@@ -171,8 +171,10 @@ func TestInstallGuards(t *testing.T) {
 		{append(relays, "--set-string", "relay.demoMedia=false"), `relay.demoMedia must be true or false, not the string "false"`},
 		{append(relays, "--set", "relay.protocol=2", "--set", "witness.source=none"), "relay.protocol 2 needs witness.source kamailio"},
 		{[]string{"--set", "node.updateStrategy.maxSurge=1", "--set", "node.updateStrategy.maxUnavailable=0"},
-			`node.updateStrategy.maxSurge must be 0, not "1": dra-voip-node has no lock handover; set node.updateStrategy.maxSurge=0 and node.updateStrategy.maxUnavailable=1`},
-		{[]string{"--set", "node.updateStrategy.maxSurge=10%"}, `node.updateStrategy.maxSurge must be 0, not "10%"`},
+			`node.updateStrategy.maxSurge must be 0, not "1", without node.handover`},
+		{[]string{"--set", "node.updateStrategy.maxSurge=10%", "--set", "node.handover=true"}, "node.updateStrategy.maxUnavailable must be 0 with maxSurge 10%"},
+		{[]string{"--set", "node.handover=true", "--set", "node.metricsPort=9100"}, "node.metricsPort must be 0 with node.handover"},
+		{[]string{"--set-string", "node.handover=false"}, `node.handover must be true or false, not "false"`},
 		{[]string{"--set", "node.updateStrategy.maxSurge=0", "--set", "node.updateStrategy.maxUnavailable=0"},
 			"node.updateStrategy.maxUnavailable must be above 0 with maxSurge 0: set node.updateStrategy.maxSurge=0 and node.updateStrategy.maxUnavailable=1"},
 	} {

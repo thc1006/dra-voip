@@ -71,9 +71,15 @@ node:
   metricsPort: 0
   nodeSelector:
     kubernetes.io/os: linux
+  # Has dra-voip-node yield the node to a new Pod that asks for it, and ask
+  # so itself, which maxSurge below needs. Every running Pod must have it
+  # before maxSurge goes above 0: docs/operations.md.
+  handover: false
   # The DaemonSet's rolling update: the old Pod stops before the new one
-  # starts, on maxUnavailable nodes at a time.
+  # starts, on maxUnavailable nodes at a time; or, with maxUnavailable 0 and
+  # maxSurge above 0, once the new one is ready, on maxSurge nodes at a time.
   updateStrategy:
+    maxSurge: 0
     maxUnavailable: 1
   resources:
     requests:
