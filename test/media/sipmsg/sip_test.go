@@ -63,13 +63,24 @@ func TestParseInvite(t *testing.T) {
 	want := Message{
 		IsRequest: true, Method: "INVITE", RequestURI: "sip:ua-b@10.77.10.11",
 		CallID: "call-1@10.77.10.21", FromUser: "ua-a", FromTag: "abc",
-		CSeqNum: 1, CSeqMethod: "INVITE", ContentType: "application/sdp", Body: []byte(sdpBody),
+		CSeqNum: 1, CSeqMethod: "INVITE", Via: "SIP/2.0/UDP 10.77.10.11:5060;branch=z9hG4bK1",
+		ContentType: "application/sdp", Body: []byte(sdpBody),
 	}
 	if !reflect.DeepEqual(m, want) {
 		t.Errorf("got  %+v\nwant %+v", m, want)
 	}
 	if _, err := ParseSDP(m.Body); err != nil {
 		t.Errorf("body SDP: %v", err)
+	}
+}
+
+func TestTopVia(t *testing.T) {
+	top, below := "SIP/2.0/UDP 10.77.10.11:5060;branch=z9hG4bK2", "SIP/2.0/UDP 10.77.10.21:5060;branch=z9hG4bK1"
+	for _, vias := range [][]string{{"Via: " + top, "Via: " + below}, {"v: " + top + ", " + below}} {
+		h := append(vias, inviteHeaders(0)[1:]...)
+		if m, err := Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", h, "")); err != nil || m.Via != top {
+			t.Errorf("%q: Via %q, %v; want %q", vias, m.Via, err, top)
+		}
 	}
 }
 
