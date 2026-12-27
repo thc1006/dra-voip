@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
 	"errors"
 	"io"
 	"maps"
@@ -104,19 +105,28 @@ func TestCases(t *testing.T) {
 }
 
 // G0's oracle judges the calls of the rows whose driver places them with
-// g0run.
+// g0run. Of gatefault-lab.sh's, only the variants that place none under
+// netem name none.
 func TestOracleCalls(t *testing.T) {
-	var got []string
+	var got, without []string
 	for _, c := range cases {
-		for _, v := range c.OnLab().Variants {
+		c = c.OnLab()
+		for _, v := range c.Variants {
+			if v.OracleCall == "" && cmp.Or(v.Driver, c.Driver) == "test/e2e/g2/gatefault-lab.sh" {
+				without = append(without, c.ID+" "+v.Name)
+			}
 			if v.OracleCall == "x-1" || v.OracleCall == "call-a" {
 				got = append(got, c.ID+" "+v.Name+" "+v.OracleCall)
 			}
 		}
 	}
-	want := []string{"M10 planned call-a", "M10 sigterm call-a", "M16 run x-1", "M17 replaced x-1", "NG05 run x-1"}
+	want := []string{"M10 planned call-a", "M10 sigterm call-a", "M11 run x-1", "M16 run x-1", "M17 replaced x-1", "NG05 run x-1"}
 	if !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 		t.Errorf("the oracle judges %q, want %q", got, want)
+	}
+	want = []string{"M17 before-child", "NG11 delete-delay", "NG11 early", "NG11 tombstone"}
+	if !slices.Equal(slices.Sorted(slices.Values(without)), want) {
+		t.Errorf("gatefault-lab.sh's variants without an OracleCall are %q, want %q", without, want)
 	}
 }
 

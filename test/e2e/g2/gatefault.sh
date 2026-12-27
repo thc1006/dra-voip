@@ -463,6 +463,10 @@ x_start() {
   placing=("$!")
 }
 
+# x_ahead starts what has to be up for X before M11 holds R's drain. On kind
+# that is nothing.
+x_ahead() { :; }
+
 # r_files keeps R's claim, block and ports, follows its log, checks for
 # leaked faults.json files and starts the captures of R's gate and
 # backend.
@@ -533,6 +537,7 @@ run_case() {
     ;;
   M11)
     if [[ -s $out/faults.json ]]; then
+      x_ahead
       start_helper "" race "$(r_log)"
       m11_drain
       await 30 "the hold of R's drain" r_sh 'grep -qx "drain/before-close pause" $d/fault-hits.log'

@@ -150,7 +150,7 @@ var cases = []g3.Case{
 		{Name: "planned", Env: []string{"GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=planned"}, Also: []string{"NG09"}, OracleCall: "call-a"},
 	}},
 	{ID: "M11", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, Relays: true, RelayFaults: true, Blocks: 2,
-		Variants: []g3.Variant{{Name: "run", Env: []string{"GATEFAULT_CASE=M11"}}}},
+		Variants: []g3.Variant{{Name: "run", Env: []string{"GATEFAULT_CASE=M11"}, OracleCall: "x-1"}}},
 	{ID: "M12", LabDriver: "test/e2e/g2/x04lab.sh", G2: true, Blocks: 2, BlocksOn: "worker-a", MediaPorts: 4,
 		Variants: []g3.Variant{{Name: "replay", Env: []string{"X04_VARIANT=replay"}}}},
 	{ID: "M13", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2,
