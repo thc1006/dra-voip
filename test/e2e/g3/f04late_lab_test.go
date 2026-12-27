@@ -84,7 +84,7 @@ exit 1
 `,
 		filepath.Join(bin, "sudo"):  "#!/bin/sh\necho \"sudo $*\" >>\"$RUN/log\"\necho 'sent 0 0 1766275200000000000'\n",
 		filepath.Join(bin, "sleep"): "#!/bin/sh\nexec /usr/bin/sleep 0.05\n",
-		filepath.Join(bin, "ssh"):   "#!/bin/bash\ncat >/dev/null\n[[ $* != *'pgrep -x rtpengine'*/exe* ]] || { [[ -z $NO_RTPENGINE ]] && echo \"git-$(printf 'a%.0s' {1..40})${LEARNING- endpoint-learning=delayed}\"; }\n",
+		filepath.Join(bin, "ssh"):   "#!/bin/bash\ncat >/dev/null\n[[ $* != *'pgrep -x rtpengine'*/exe* ]] || { [[ -z $NO_RTPENGINE ]] && if [[ -n $STOCK_RELAY2 && -e $RUN/deleted ]]; then LEARNING=; fi && echo \"git-$(printf 'a%.0s' {1..40})${LEARNING- endpoint-learning=delayed}\"; }\n",
 	})
 	out = filepath.Join(run, "out")
 	if err := os.Mkdir(out, 0o755); err != nil {
@@ -133,6 +133,9 @@ func TestF04LateLabMedia(t *testing.T) {
 	}
 	if _, log, err := runF04LateLab(t, "delayed strict", "LEARNING="); err == nil || strings.Contains(log, "sipcase") {
 		t.Errorf("f04late.sh = %v on an install with default learning, want it to fail before a call:\n%s", err, log)
+	}
+	if _, log, err := runF04LateLab(t, "delayed strict", "STOCK_RELAY2=1"); err == nil || !strings.Contains(log, "available") || strings.Contains(log, "-a-ua ua-c") {
+		t.Errorf("f04late.sh = %v with default learning in relay-2, want it to fail before the second call:\n%s", err, log)
 	}
 	// What cannot be read is not an install without strict source, or with
 	// default learning.
