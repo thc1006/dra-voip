@@ -25,6 +25,8 @@ limitations under the License.
 // UAs refresh the session (M15-P2), with -callee of the path case whose
 // call UA answered in ua-b's place, with -drain of the active-drain case,
 // or with -transfer of the transfer case, and exits 1 unless it passes.
+// judge -control judges each case of a run of control.sh, and probe
+// sends Kamailio INVITEs until one gets through and prints each answer.
 // lab-ualist and lab-call do the same in the lab, where SSH is the build's
 // ssh directory; -load adds SIPp's UAs.
 // judge -formal judges DIR/call, a formal G0b-format run, by the oracle
@@ -41,7 +43,8 @@ limitations under the License.
 //	path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
 //	path lab-ualist [-load]
 //	path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
-//	path judge [-drain|-transfer|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR
+//	path probe -addr IP:PORT -callee IP:PORT -kamailio IP:PORT [-limit 1m]
+//	path judge [-drain|-transfer|-control|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR
 package main
 
 import (
@@ -50,6 +53,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -68,6 +72,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/sipua"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -75,7 +80,8 @@ const usage = `usage: path ualist -subnet CIDR -kamailio IP [-uas N] [-extra LAS
        path call -network NAME -subnet CIDR -kamailio IP -out DIR [-uas N] [-call path|active|new] [-duration D]
        path lab-ualist [-load]
        path lab-call -ssh SSH -out DIR [-call path|active|new] [-duration D]
-       path judge [-drain|-transfer|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR`
+       path probe -addr IP:PORT -callee IP:PORT -kamailio IP:PORT [-limit 1m]
+       path judge [-drain|-transfer|-control|-stopped|-blocked|-refreshed|-formal|-callee UA] DIR`
 
 var calls = map[string]g0a.Call{"path": g2.PathCall, "active": g2.ActiveCall, "new": g2.NewCall}
 
@@ -114,6 +120,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stdout, "%s: PASS\n", name)
 		return 0
 	}
+	if len(args) == 3 && args[0] == "judge" && args[1] == "-control" {
+		return judgeControl(args[2], stdout)
+	}
+	if len(args) > 0 && args[0] == "probe" {
+		return probe(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) == 1 && args[0] == "lab-ualist" || len(args) == 2 && args[0] == "lab-ualist" && args[1] == "-load" {
 		_, _ = io.WriteString(stdout, g2.UAList(topology.G0b()))
 		if len(args) == 2 {
@@ -146,6 +158,51 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if err := place(ctx, args[0] == "call", *network, *subnet, *kamailio, *out, *uas, extra, c, stdout); err != nil {
+		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// judgeControl prints the verdict of each of control.sh's cases on dir, and
+// exits 0 only if all pass.
+func judgeControl(dir string, stdout io.Writer) int {
+	code := 0
+	for _, c := range g2.ControlCases {
+		if err := c.Judge(dir); err != nil {
+			_, _ = fmt.Fprintf(stdout, "%s: FAIL\n%v\n", c.Name, err)
+			code = 1
+			continue
+		}
+		_, _ = fmt.Fprintf(stdout, "%s: PASS\n", c.Name)
+	}
+	return code
+}
+
+// probe runs sipua.Probe from -addr to -callee and prints the answers.
+func probe(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	addr := fs.String("addr", "", "")
+	callee := fs.String("callee", "", "")
+	kamailio := fs.String("kamailio", "", "")
+	limit := fs.Duration("limit", time.Minute, "")
+	err := fs.Parse(args)
+	a, aerr := netip.ParseAddrPort(*addr)
+	b, berr := netip.ParseAddrPort(*callee)
+	k, kerr := netip.ParseAddrPort(*kamailio)
+	if err := errors.Join(err, aerr, berr, kerr); err != nil || fs.NArg() > 0 {
+		_, _ = fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	from, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(a))
+	to, terr := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(b))
+	if err = errors.Join(err, terr); err == nil {
+		ctx, cancel := context.WithTimeout(ctx, *limit)
+		defer cancel()
+		err = errors.Join(sipua.Probe(ctx, from, to, k, stdout), from.Close(), to.Close())
+	}
+	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "path: %v\n", err)
 		return 1
 	}
