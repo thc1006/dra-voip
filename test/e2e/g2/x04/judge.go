@@ -70,15 +70,7 @@ func JudgeX04(dir, variant string) ([]g1.Observation, error) {
 		add("x04-b-control", func() (g1.Observation, error) { return BControl(dir) })
 		add("x04-a-resume-audio", func() (g1.Observation, error) { return ResumeAudio(dir, variant) })
 	}
-	// Only a run whose driver missed a step has x04-missed.
-	if o, ok, err := Missed(dir); ok {
-		// Another topology may be why.
-		if o.Result == "fail" && obs[0].Result != "holds" {
-			o = g1.NewObservation(o.Kind, nil, []string{fmt.Sprintf("x04-topology does not hold beside %v", o.Reasons)})
-		}
-		add("x04-missed", func() (g1.Observation, error) { return o, err })
-	}
-	return obs, nil
+	return append(obs, missedRow(dir, obs[0])...), nil
 }
 
 // waits returns when row 20 ended the wait of claim, relay C's, and why

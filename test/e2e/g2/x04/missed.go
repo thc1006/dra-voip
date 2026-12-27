@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
 // Missed judges x04-missed on missed.txt, where the driver names what the
@@ -64,6 +65,22 @@ func Missed(dir string) (g1.Observation, bool, error) {
 		}
 	}
 	return g1.NewObservation("x04-missed", fails, voids), true, nil
+}
+
+// missedRow returns x04-missed for a run whose driver missed a step, and
+// nothing for another run. When topology does not hold, that may be why,
+// so a fail is void.
+func missedRow(dir string, topology g1.Observation) []g1.Observation {
+	o, ok, err := Missed(dir)
+	switch {
+	case !ok:
+		return nil
+	case err != nil:
+		o = g1.NewObservation("x04-missed", nil, []string{g0a.MaskText(dir, err.Error())})
+	case o.Result == "fail" && topology.Result != "holds":
+		o = g1.NewObservation("x04-missed", nil, []string{fmt.Sprintf("x04-topology does not hold beside %v", o.Reasons)})
+	}
+	return []g1.Observation{o}
 }
 
 // stepResult returns the result of step id in the steps.jsonl of UA name,

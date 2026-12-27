@@ -245,6 +245,41 @@ func TestJudgeM12NoCall(t *testing.T) {
 	}
 }
 
+// TestJudgeM12Missed has a driver that stopped because relay C did not get
+// A's block, also before handover.json named all.
+func TestJudgeM12Missed(t *testing.T) {
+	oneBlock := `{"items": [` + slice("dra.voip", "worker-a", "10.77.0.11", 4) + `]}`
+	for _, tc := range []struct {
+		name, missed, want string
+		files              map[string]string
+		rows               int
+	}{
+		{"every name", "cluster: relay-c did not take block 1, b-1\n", "fail relay-c did not take block 1", nil, 8},
+		{"no claim of C", "cluster: relay-b took relay-a's block\n", "fail relay-b took", map[string]string{"handover.json": `{"block": "b-1", "old": "a", "oldEpoch": "e"}`}, 3},
+		{"no epoch of A", "cluster: relay-a has no RelayEpoch\n", "fail relay-a has no", map[string]string{"handover.json": `{"block": "b-1", "new": "c", "old": "a"}`}, 3},
+		{"one block", "cluster: relay-c did not take block 1, b-1\n", "void x04-topology does not hold beside", map[string]string{"slices.json": oneBlock}, 8},
+		{"an empty missed.txt", "", "void missed.txt is empty", nil, 8},
+	} {
+		dir := writeRun(t, nil, callC)
+		labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "missed.txt"): tc.missed})
+		for name, content := range tc.files {
+			labfake.WriteFiles(t, map[string]string{filepath.Join(dir, name): content})
+		}
+		obs, err := JudgeM12(dir)
+		if err != nil || len(obs) != tc.rows || obs[0].Kind != "x04-topology" || obs[1].Kind != "x04-order" || !first(obs[len(obs)-1], "x04-missed", tc.want) {
+			t.Errorf("JudgeM12() with %s = %+v, %v; want %d rows with x04-missed %q", tc.name, obs, err, tc.rows, tc.want)
+		}
+	}
+	// A missed.txt that cannot be read may name a miss.
+	dir := writeRun(t, nil, callC)
+	if err := os.Mkdir(filepath.Join(dir, "missed.txt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if obs, err := JudgeM12(dir); err != nil || len(obs) != 8 || !first(obs[7], "x04-missed", "void ") {
+		t.Errorf("JudgeM12() with an unreadable missed.txt = %+v, %v; want x04-missed void", obs, err)
+	}
+}
+
 func TestJudgeM12Replay(t *testing.T) {
 	refused := refusal(claimA, epochA)
 	all := replies(refused, "offer", "answer", "delete")
