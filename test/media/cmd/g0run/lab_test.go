@@ -297,15 +297,21 @@ func TestLabM01Commits(t *testing.T) {
 	}
 }
 
-// X01 is no baseline item; on the G2 path lab variant runs it as a check.
+// X01 is no baseline item; on the G2 path lab variant runs it as a check
+// or a formal run.
 func TestLabVariantX01(t *testing.T) {
 	a, err := parseLab([]string{"variant", "-case", "X01", "-variant", "second", "-purpose", "check", "-oracle", "f", "-state", "s", "-out", "o", "-g2", "g"})
 	if err != nil || a.item == nil || a.item.CaseID != "X01" || a.item.Variant != "second" || a.item.Declared != "pass" {
 		t.Errorf("parseLab() = %+v, %v; want X01 second, declared pass", a.item, err)
 	}
-	for _, p := range []string{"formal", "baseline"} {
-		_, err := parseLab([]string{"variant", "-case", "X01", "-variant", "second", "-purpose", p, "-oracle", "f", "-state", "s", "-out", "o", "-g2", "g", "-plan", "f"})
-		if err == nil || !strings.Contains(err.Error(), "runs only with -purpose check") {
+	a, err = parseLab([]string{"variant", "-case", "X01", "-variant", "first", "-purpose", "formal", "-oracle", "f", "-state", "s", "-out", "o", "-g2", "g",
+		"-plan", "p", "-attempt", "2", "-netem-delay-ms", "150", "-netem-jitter-ms", "70"})
+	if err != nil || a.item == nil || a.item.Purpose != "formal" || a.item.Attempt != 2 {
+		t.Errorf("parseLab(-purpose formal) = %+v, %v; want attempt 2 of X01 first", a.item, err)
+	}
+	for _, p := range []string{"baseline", "calibration", "robustness"} {
+		_, err := parseLab([]string{"variant", "-case", "X01", "-variant", "second", "-purpose", p, "-oracle", "f", "-state", "s", "-out", "o", "-g2", "g"})
+		if err == nil || !strings.Contains(err.Error(), "runs only with -purpose check or formal") {
 			t.Errorf("parseLab(-purpose %s) error %v, want X01 refused", p, err)
 		}
 	}
