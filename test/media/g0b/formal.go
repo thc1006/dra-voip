@@ -107,6 +107,7 @@ func JudgeFormal(dir string, o oracle.Params, path []runjson.Judgment, files []r
 	}
 	facts, parts := labFacts(r, v)
 	parts = append(parts, netemChecks(dir, r)...)
+	parts = append(parts, natChecks(dir, r)...)
 	// run.json needs this record of G0's runs alone.
 	if r.Kamailio == nil {
 		parts = append(parts, "observation-requirement/kamailio-record: run.json has no kamailio record, which comes from logs/kamailio-check.log")
