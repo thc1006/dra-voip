@@ -505,6 +505,11 @@ stopped this way. dra-voip-node moves the block to Quarantined, with the reason
 executor is down, Kamailio can still pick that relay for new calls, and they can fail
 until the executor runs again and has applied the change.
 
+The deadline of 14,734 seconds is longer than the 14,400 seconds after its ACK at which
+Kamailio ends a call. A relay Pod of protocol 2 has a grace period of 600 seconds, and
+the relay keeps the last 30 of them to stop, which leaves the 570 seconds below. No Helm
+value changes these three bounds in this release.
+
 The steps below end the relays by deleting their Pods, and have not been followed with a
 RelayDrain request. With `relay.protocol` 1, a relay ends its calls at once, and
 without demo media voip-relay does not start RTPengine, so it carries none. A relay of
