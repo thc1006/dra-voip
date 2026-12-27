@@ -45,8 +45,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-g2 G2DIR [-g2-mark ID]]
-       g0run lab variant -case C [-variant V] -purpose baseline|check|calibration|robustness|formal [-netem-delay-ms N] [-netem-jitter-ms N] [-plan PLAN [-series N] [-attempt N]] -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-g2 G2DIR [-g2-mark ID]]
+const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-g2 G2DIR [-g2-mark ID] [-worker-c FILE]]
+       g0run lab variant -case C [-variant V] -purpose baseline|check|calibration|robustness|formal [-netem-delay-ms N] [-netem-jitter-ms N] [-plan PLAN [-series N] [-attempt N]] -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID] [-g2 G2DIR [-g2-mark ID] [-worker-c FILE]]
 
 lab m01 calls ua-b from ua-a on the G0b lab of the current build in the
 state directory DIR, then writes the smoke checks, each gate and the
@@ -73,7 +73,8 @@ With -g2 the call goes through the chart's Kamailio and relays, which
 G2DIR's endpointownerships.json and relayepochs.json describe, in place
 of G0b's own, on the images its images-*.txt list; with -g2-mark it
 starts on, and leaves, the needs-revert mark of run ID, which installed
-them.
+them. With -worker-c the lab has worker-c, whose record labctl
+create-worker-c wrote to FILE, in place of worker-a.
 Exit status: 0 when the verdict holds, 1 when the run or any part
 failed, 2 for a usage error.`
 
@@ -88,9 +89,9 @@ var (
 )
 
 type labArgs struct {
-	kind, state, out, runID, g2, g2Mark string
-	lockFD                              int
-	call                                g0a.Call
+	kind, state, out, runID, g2, g2Mark, workerC string
+	lockFD                                       int
+	call                                         g0a.Call
 	// item is lab variant's; its oracle and plan are read before the run.
 	item         *g0b.Item
 	oracle, plan string
@@ -110,6 +111,7 @@ func parseLab(args []string) (labArgs, error) {
 	f.IntVar(&a.lockFD, "lock-fd", -1, "")
 	f.StringVar(&a.g2, "g2", "", "")
 	f.StringVar(&a.g2Mark, "g2-mark", "", "")
+	f.StringVar(&a.workerC, "worker-c", "", "")
 	f.DurationVar(&a.call.Duration, "duration", 20*time.Second, "")
 	var caseID, variant, purpose string
 	var seed uint64
@@ -168,6 +170,8 @@ func parseLab(args []string) (labArgs, error) {
 	switch {
 	case a.state == "" || a.out == "":
 		return a, fmt.Errorf("lab %s needs -state and -out", a.kind)
+	case a.workerC != "" && a.g2 == "":
+		return a, errors.New("-worker-c needs -g2")
 	case f.NArg() > 0:
 		return a, fmt.Errorf("unexpected %q", f.Args())
 	case a.runID != "" && !lab.RunIDForm.MatchString(a.runID):
@@ -270,6 +274,12 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 	}
 	d := labDeps(a.state)
 	d.Topology = a.item.Topology(d.Topology)
+	if a.workerC != "" {
+		if err := d.UseWorkerC(a.workerC); err != nil {
+			warn(err)
+			return 1
+		}
+	}
 	if a.g2 != "" {
 		d.G2, d.G2Mark = true, a.g2Mark
 		if d.Topology, err = g2Topology(a.g2, d.Topology); err == nil {
@@ -374,7 +384,8 @@ func cancelOnSignals(parent context.Context, sig <-chan os.Signal) (context.Cont
 }
 
 // g2Topology is t with the relays of the G2 path that dir's
-// endpointownerships.json and relayepochs.json describe.
+// endpointownerships.json and relayepochs.json describe, but no relay of
+// an owner before a record's last, which D13's transfer leaves behind.
 func g2Topology(dir string, t topology.Topology) (topology.Topology, error) {
 	var eos v1alpha1.EndpointOwnershipList
 	var epochs v1alpha1.RelayEpochList
@@ -387,7 +398,7 @@ func g2Topology(dir string, t topology.Topology) (topology.Topology, error) {
 			return topology.Topology{}, fmt.Errorf("the G2 path: %w", err)
 		}
 	}
-	return g2.Relays(t, eos.Items, epochs.Items)
+	return g2.Relays(t, eos.Items, g2.OfOwner(eos.Items, epochs.Items))
 }
 
 // stageImages are the images the G2 path's stage loaded on cp and both

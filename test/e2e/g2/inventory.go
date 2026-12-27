@@ -50,6 +50,18 @@ func Drawn(eos []v1alpha1.EndpointOwnership) error {
 	return errors.Join(errs...)
 }
 
+// OfOwner returns the epochs but those that began under an owner before
+// the last one of their block's record, on the same machine too.
+func OfOwner(eos []v1alpha1.EndpointOwnership, epochs []v1alpha1.RelayEpoch) []v1alpha1.RelayEpoch {
+	return slices.DeleteFunc(slices.Clone(epochs), func(re v1alpha1.RelayEpoch) bool {
+		return slices.ContainsFunc(eos, func(eo v1alpha1.EndpointOwnership) bool {
+			n := len(eo.Spec.Owners)
+			return n > 0 && re.Spec.Incarnation < eo.Spec.Owners[n-1].Incarnation &&
+				slices.ContainsFunc(eo.Spec.Blocks, func(b v1alpha1.BlockEntry) bool { return b.Name == re.Spec.Block })
+		})
+	})
+}
+
 // Relays returns t with a relay for each of epochs in place of its own:
 // at its block's address in eos, with the gate's port as its NG port and
 // the block's media ports, backend port and set and the epoch's Pod UID,
