@@ -16,13 +16,15 @@
 
 # Usage: KUBECONFIG=FILE LAB_STATE=DIR STAGE=DIR test/e2e/g3/d08lab.sh OUT_DIR 3<LAB_LOCK
 #
-# D08's node-pod-deleted on the lab, as hack/demo/handover.sh runs it on
-# kind, on the G2 path that hack/lab/g3.sh installed with one block on
+# D08_VARIANT of D08 on the lab, node-pod-deleted by default, as
+# hack/demo/handover.sh runs it on kind, on the G2 path that hack/lab/g3.sh installed with one block on
 # each worker. relay-a on worker-a is the only candidate, and relay-b,
 # which only worker-a may run, waits Pending for its block. During
 # relay-a's call of 60 s, once both sides' media reach it,
-# dra-voip-node's Pod on worker-a is replaced, its new Pod is Ready, and
-# relay-a's identity is read before and after. Then relay-a's Pod is
+# dra-voip-node's Pod on worker-a is replaced, or with node-sigkill its
+# process killed, or with kubelet-restarted or containerd-restarted that
+# service restarted. dra-voip-node is Ready again, and relay-a's identity
+# and the blocks are read before and after. Then relay-a's Pod is
 # deleted, relay-b gets its block on worker-a, and a call of 20 s goes
 # through relay-b; voip-controller must not make relay-a again for
 # D08_SETTLE seconds, 30 by default, as on kind. OUT_DIR gets what go run
@@ -37,6 +39,17 @@ set -o errexit -o nounset -o pipefail
 out=$(realpath -e "$1") stage=${STAGE:?} settle=${D08_SETTLE:-30}
 # shellcheck source=hack/lab/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../hack/lab/lib.sh"
+# shellcheck source=hack/keep.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../../hack/keep.sh"
+
+variant=${D08_VARIANT:-node-pod-deleted}
+case $variant in
+  node-pod-deleted | node-sigkill | kubelet-restarted | containerd-restarted) ;;
+  *)
+    log "D08_VARIANT=$variant is no variant of D08 on the lab"
+    exit 2
+    ;;
+esac
 
 current=start
 step() {
@@ -72,6 +85,44 @@ identity() {
   on "$a" 'sudo bash -s' <<<"$(declare -f relay_ident)"$'\n'"relay_ident ${id#containerd://}"
 }
 
+# cluster WHEN writes dra-voip-node's Pods on worker-a and the blocks.
+cluster() {
+  local r
+  keep "$out/node-$1.json" k get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o json
+  for r in relayepochs resourceslices blockquarantines; do keep "$out/$r-$1.json" k get "$r" -o json; done
+}
+
+# unit WHEN writes the InvocationID of the variant's service, which a
+# restart changes.
+unit() { keep "$out/unit-$1.txt" on "$a" "systemctl show -P InvocationID ${variant%-restarted}"; }
+
+restarts() { k get -n dra-voip-system "$old" -o json | jq '.status.containerStatuses[0].restartCount'; }
+
+# act does what the variant does to dra-voip-node, whose Pod on worker-a
+# is $old, and waits until it shows.
+act() {
+  local n
+  case $variant in
+    node-pod-deleted) node_restart worker-a 300 ;;
+    node-sigkill)
+      n=$(restarts)
+      on "$a" 'sudo pkill -KILL -x dra-voip-node' && wait_for 300 "(( \$(restarts) > $n ))"
+      ;;
+    *)
+      unit before && on "$a" "sudo systemctl restart ${variant%-restarted}" && unit after
+      # The Pods' status is from before the restart until kubelet writes it again.
+      sleep "${D08_KUBELET:-15}"
+      ;;
+  esac
+}
+
+# connected: relay-a has connected to the dra-voip-node of Pod $new, which
+# records it with the relay's epoch.
+connected() {
+  k logs -n dra-voip-system "$new" | sed -n 's/^dravoip-event //p' | jq -s -e --arg e "$(awk '$1 == "epoch" { print $3 }' "$out/identity-before.txt")" \
+    'any(.[]; .kind == "relay-connected" and .data.epoch == $e)'
+}
+
 call=
 # g2_call runs in a subshell; its g0run holds the lab lock on fd 3.
 # placed: relay-b's claim has a device and its Pod a node.
@@ -89,6 +140,8 @@ finish() {
 }
 trap finish EXIT
 : >"$out/marks.tsv"
+echo "$variant" >"$out/variant"
+echo 2 >"$out/relay-protocol" # g3.sh installs the G2 path with it
 
 step "relay-a"
 g2_relay voip-ns1 relay-a worker-a
@@ -111,23 +164,29 @@ call=$!
 wait_for 120 media || fail "the media of both sides did not reach relay-a"
 identity voip-ns1 relay-a >"$out/identity-before.txt"
 mark identity-before
+cluster before
 mark node-delete
 # Registered is not Ready: the new Pod is Ready once it has published its slices.
 # Its status is kept, as the waits also fail when they cannot be made.
-if node_restart worker-a 300 && mark node-wait && k wait -n dra-voip-system --for=condition=Ready "$(node_pod worker-a)" --timeout=120s; then
+if act && mark node-wait && k wait -n dra-voip-system --for=condition=Ready "$(node_pod worker-a)" --timeout=120s; then
   mark node-ready
 else
   mark node-not-ready
 fi
 nodes_unwatch
 new=$(node_pod worker-a)
-[[ -n $new && $new != "$old" ]] || fail "dra-voip-node's Pod on worker-a was not replaced"
+[[ -n $new && ($variant != node-pod-deleted || $new != "$old") ]] || fail "dra-voip-node's Pod on worker-a was not replaced"
 k get -n dra-voip-system "$new" -o json >"$out/node-pod-after.json" || true
 identity voip-ns1 relay-a >"$out/identity-after.txt"
 mark identity-after
+cluster after
+# The judge fails a relay that had 60 s for it and did not connect.
+if [[ $variant != *-restarted ]]; then wait_for "${D08_CONNECT:-65}" connected || mark connect-wait; fi
+keep "$out/node-after.log" k logs -n dra-voip-system "$new" || true
 wait "$call"
 call=
-grep -q ^node-ready "$out/marks.tsv" || fail "dra-voip-node's new Pod on worker-a is not Ready"
+grep -q ^node-ready "$out/marks.tsv" || fail "dra-voip-node's Pod on worker-a is not Ready"
+! grep -q ^connect-wait "$out/marks.tsv" || fail "relay-a did not connect to dra-voip-node again"
 heard "$out/call-a/run.json" || fail "packets of the call through relay-a were lost; see $out/call-a/run.json"
 for f in epoch taints relay rtpengine gate; do
   (($(grep -c "^$f " "$out/identity-before.txt") == 1)) || fail "relay-a has not one $f; see $out/identity-before.txt"

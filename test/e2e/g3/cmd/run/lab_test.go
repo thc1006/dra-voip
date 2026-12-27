@@ -1611,7 +1611,13 @@ case "$*" in
 *"pod/old -o jsonpath={.spec.containers[0].image}"*) echo dra-voip-node:t ;;
 *"--field-selector spec.nodeName=worker-a -o name"*) if [ -e "$LAB_STATE/deleted" ]; then echo pod/new; else echo pod/old; fi ;;
 *"delete -n dra-voip-system pod/old"*) touch "$LAB_STATE/deleted" ;;
-*"logs -n dra-voip-system pod/new"*) echo 'dravoip-event {"kind": "register-result", "bootID": "b1", "data": {"attempt": 1}}' ;;
+*"logs -n dra-voip-system pod/new"*) echo 'dravoip-event {"kind": "register-result", "bootID": "b1", "data": {"attempt": 1}}'
+  echo 'dravoip-event {"kind": "relay-connected", "data": {"claim": "u1", "epoch": "e1"}}' ;;
+*"logs -n dra-voip-system pod/old"*) echo 'dravoip-event {"kind": "relay-connected", "data": {"claim": "u1", "epoch": "e1"}}' ;;
+*"get -n dra-voip-system pod/old -o json"*)
+  n=0
+  [ ! -e "$LAB_STATE/acted" ] || n=1
+  echo '{"metadata": {"name": "node-old"}, "status": {"containerStatuses": [{"restartCount": '$n'}]}}' ;;
 *"create -f -"*) jq -c . >>"$LAB_STATE/calls" ;;
 *) echo '{}' ;;
 esac
@@ -1643,10 +1649,12 @@ func d08Lab(t *testing.T, first string, files ...string) (env []string, calls, o
 			callUntil(`[ -e "$LAB_STATE/identity-after" ]`),
 		filepath.Join(out, "x"): "",
 		filepath.Join(bin, "ssh"): "#!/bin/bash\nfor a; do case $a in dravoip@*) h=$a ;; esac; done\necho \"ssh $h ${@: -1}\" >>" + calls + "\nin=$(cat)\n" +
+			"case ${@: -1} in\n*'pkill -KILL -x dra-voip-node' | *'systemctl restart '*) touch \"$LAB_STATE/acted\" ;;\n" +
+			"*InvocationID*) if [ -e \"$LAB_STATE/acted\" ]; then echo bb; else echo aa; fi ;;\nesac\n" +
 			"if [[ ${@: -1} == 'sudo bash -s' && $in == 'relay_ident ()'*$'\\n''relay_ident cid' ]]; then\n  pid=100\n  [ ! -e \"$LAB_STATE/deleted\" ] || [ ! -e \"$LAB_STATE/unread\" ] || exit 1\n  [ ! -e \"$LAB_STATE/deleted\" ] || [ ! -e \"$LAB_STATE/changed\" ] || pid=200\n" +
-			"  printf 'relay %s 5\\nrtpengine 101 6\\n' $pid\n  [ -e \"$LAB_STATE/nogate\" ] || echo 'gate 777'\n  [ ! -e \"$LAB_STATE/deleted\" ] || touch \"$LAB_STATE/identity-after\"\nfi\n",
+			"  printf 'relay %s 5\\nrtpengine 101 6\\n' $pid\n  [ -e \"$LAB_STATE/nogate\" ] || echo 'gate 777'\n  [ ! -e \"$LAB_STATE/deleted\" ] && [ ! -e \"$LAB_STATE/acted\" ] || touch \"$LAB_STATE/identity-after\"\nfi\n",
 	})
-	return append(env, "D08_SETTLE=2"), calls, out
+	return append(env, "D08_SETTLE=2", "D08_KUBELET=0", "D08_CONNECT=1"), calls, out
 }
 
 // runD08 runs d08lab.sh on env into out, with its output in a file, not a
@@ -1736,6 +1744,46 @@ func TestD08LabDriverWatch(t *testing.T) {
 	}
 }
 
+// Each other variant does its act between the two reads of relay-a, leaves
+// dra-voip-node's Pod and writes what the judge takes the act from.
+func TestD08LabVariants(t *testing.T) {
+	t.Parallel()
+	for variant, act := range map[string]string{"node-sigkill": "sudo pkill -KILL -x dra-voip-node",
+		"kubelet-restarted": "sudo systemctl restart kubelet", "containerd-restarted": "sudo systemctl restart containerd"} {
+		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
+			env, calls, out := d08Lab(t, "")
+			if b, err := runD08(t, append(env, "D08_VARIANT="+variant), out); err != nil {
+				t.Fatalf("d08lab.sh: %v\n%s", err, b)
+			}
+			b, _ := os.ReadFile(calls)
+			want := []string{"ssh dravoip@10.78.0.11 sudo bash -s", "get blockquarantines -o json", "ssh dravoip@10.78.0.11 " + act,
+				"wait -n dra-voip-system --for=condition=Ready pod/old", "ssh dravoip@10.78.0.11 sudo bash -s", "get blockquarantines -o json"}
+			if !labfake.InOrder(string(b), want) || strings.Contains(string(b), "delete -n dra-voip-system") {
+				t.Errorf("the steps are not %q in order without a deletion of dra-voip-node:\n%s", want, b)
+			}
+			files := map[string]string{"variant": variant + "\n", "relay-protocol": "2\n"}
+			if variant != "node-sigkill" {
+				files["unit-before.txt"], files["unit-after.txt"] = "aa\n", "bb\n"
+			}
+			for f, want := range files {
+				if b, _ := os.ReadFile(filepath.Join(out, f)); string(b) != want {
+					t.Errorf("%s is %q, want %q", f, b, want)
+				}
+			}
+			for _, f := range []string{"node-before.json", "node-after.json", "resourceslices-after.json", "relayepochs-after.json", "node-after.log"} {
+				if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	env, _, out := d08Lab(t, "")
+	if b, err := runD08(t, append(env, "D08_VARIANT=node-upgraded"), out); err == nil || !strings.Contains(string(b), "is no variant of D08 on the lab") {
+		t.Errorf("d08lab.sh with a variant it does not have: %v\n%s", err, b)
+	}
+}
+
 // A failed step leaves its reason and the step it stopped at in steps.txt
 // as handover.sh does, so the D08 judge reads lab runs as kind runs. One
 // during relay-a's call stops the call, whose exit is kept, and the watch
@@ -1756,9 +1804,11 @@ func TestD08LabDriverStops(t *testing.T) {
 			reason: "the block of worker-b is not free", step: "relay-b waits"},
 		{first: `*"wait -n dra-voip-system --for=condition=Ready pod/new"*) exit 1 ;;
   *"get -n dra-voip-system pod/new -o json"*) echo '{"metadata": {"name": "node-new"}}'; exit 0 ;;`,
-			reason: "dra-voip-node's new Pod on worker-a is not Ready", step: restart, unmarked: "node-ready"},
+			reason: "dra-voip-node's Pod on worker-a is not Ready", step: restart, unmarked: "node-ready"},
 		{first: `*"delete -n dra-voip-system pod/old"*) exit 1 ;;`,
 			reason: "dra-voip-node's Pod on worker-a was not replaced", step: restart, unmarked: "node-ready"},
+		{first: `*"logs -n dra-voip-system pod/new"*) echo 'dravoip-event {"kind": "register-result", "bootID": "b1", "data": {"attempt": 1}}'; exit 0 ;;`,
+			reason: "relay-a did not connect to dra-voip-node again", step: restart},
 		{files: []string{"nogate"}, reason: "relay-a has not one gate", step: restart},
 		{files: []string{"changed"}, reason: "relay-a changed in the restart of dra-voip-node", step: restart},
 		{files: []string{"lost-call-a"}, reason: "packets of the call through relay-a were lost", step: restart},
@@ -1817,7 +1867,7 @@ func TestD08LabDriverStops(t *testing.T) {
 			if tc.unmarked != "" && strings.Contains(string(m), tc.unmarked+"\t") {
 				t.Errorf("%s: marks.tsv has %s:\n%s", tc.reason, tc.unmarked, m)
 			}
-			if strings.HasSuffix(tc.reason, "new Pod on worker-a is not Ready") {
+			if strings.HasSuffix(tc.reason, "Pod on worker-a is not Ready") {
 				// D08's judge tells a wait that failed by these.
 				if !labfake.InOrder(string(m), []string{"node-delete\t", "node-wait\t", "node-not-ready\t", "identity-after\t"}) {
 					t.Errorf("%s: marks.tsv is %q, want node-wait and node-not-ready between node-delete and identity-after", tc.reason, m)
