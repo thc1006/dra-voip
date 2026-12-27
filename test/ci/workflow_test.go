@@ -53,6 +53,8 @@ var (
 	}
 	light   = []string{"vuln", "state-compat", "workflow-lint", "g0a-docker"}
 	topOnly = []string{"unit", "media", "rollback", "images", "e2e-kind"}
+	// lateStop are the jobs of the topOnly ones that ask again when they start.
+	lateStop = []string{"unit"}
 	// pathRules are the outputs the changes step sets from file patterns
 	// alone; every other gating output also reads hack/ci-deps/OUTPUT.txt.
 	pathRules = []string{"code", "images", "workflows"}
@@ -593,6 +595,39 @@ func TestStackLookup(t *testing.T) {
 		return
 	}
 	t.Errorf("the changes job has no step \"Detect changed areas\"")
+}
+
+// A topOnly job that waited may start below the top of a stack. Each job of
+// lateStop asks hack/ci-superseded.sh, and then runs no step without its
+// answer.
+func TestLateStop(t *testing.T) {
+	jobs := ciJobs(t)
+	for _, name := range lateStop {
+		j := jobs[name]
+		for _, scope := range []string{"actions", "pull-requests"} {
+			if j.Permissions[scope] != "read" {
+				t.Errorf("job %s: permission %s: %q, want read for hack/ci-superseded.sh", name, scope, j.Permissions[scope])
+			}
+		}
+		at := -1
+		for i, s := range j.Steps {
+			switch {
+			case s.ID == "superseded":
+				at = i
+				if want := "hack/ci-superseded.sh " + name + ` | tee -a "$GITHUB_OUTPUT"`; s.Run != want || s.Env["GH_TOKEN"] != "${{ github.token }}" {
+					t.Errorf("job %s: the superseded step runs %q with GH_TOKEN %q, want %q with the job's token", name, s.Run, s.Env["GH_TOKEN"], want)
+				}
+			// A step may also test the outcome of one that did not run.
+			case at >= 0 && !strings.Contains(s.If, "steps."):
+				t.Errorf("job %s, step %q: if %q, want steps.superseded.outputs.superseded != 'true'", name, s.Name, s.If)
+			case at < 0 && s.Name == "Run make test":
+				t.Errorf("job %s: step %q comes before the superseded step", name, s.Name)
+			}
+		}
+		if at < 0 {
+			t.Errorf("job %s: no step with id superseded", name)
+		}
+	}
 }
 
 // The demo's first demo does not count; its step records what it loaded and
