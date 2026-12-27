@@ -45,6 +45,25 @@ add rule inet f04 prerouting $to counter name seen"
   return "$rc"
 }
 
+# media_config, for the lab, keeps in media.txt RTPengine's endpoint
+# learning on worker-a and whether Kamailio asks for strict source. It
+# fails unless they are F04_MEDIA, "heuristic strict" unless set. A build
+# with another learning than heuristic has it after the commit in its
+# version, which is read from the running binary: no one may exec into a
+# relay Pod.
+media_config() {
+  local version kamailio learning strict=
+  version=$(on "$a" "sudo grep -aoh 'git-[0-9a-f]\{40\}[ a-z=-]*' \"/proc/\$(pgrep -x rtpengine)/exe\"") || return
+  learning=$(sed -n 's/.* endpoint-learning=//p' <<<"$version" | sort -u)
+  kamailio=$(k get deployment -n kamailio kamailio -o json) || return
+  jq -e 'any(.spec.template.spec.containers[].args[]?; . == "WITH_STRICT_SOURCE")' <<<"$kamailio" >/dev/null && strict=" strict"
+  echo "${learning:-heuristic}$strict" >"$out/media.txt"
+  [[ $(<"$out/media.txt") == "${F04_MEDIA:-heuristic strict}" ]] || {
+    echo "the install has $(<"$out/media.txt"), not ${F04_MEDIA:-heuristic strict}" >&2
+    return 1
+  }
+}
+
 # state DEVICE prints the state that worker's slice gives DEVICE in its
 # taint, or Available without one. It fails when it read no such device.
 state() {
