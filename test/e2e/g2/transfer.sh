@@ -53,8 +53,6 @@ blocks() {
   wait_for 120 "ResourceSlice of $worker" slice "$worker"
 }
 
-plan() { "$bin/dra-voip-plan" "$@" -kubeconfig "$out/cluster/kubeconfig" | tee -a "$out/plan.txt"; }
-
 not_ready() {
   "${kubectl[@]}" get node "$worker" -o json | jq -e 'any(.status.conditions[]; .type == "Ready" and .status != "True")'
 }
@@ -91,7 +89,6 @@ rolled() {
 cp="node-role.kubernetes.io/control-plane"
 g2_up 2 --set-string "controller.nodeSelector.${cp//./\\.}=" \
   --set "controller.tolerations[0].key=$cp" --set 'controller.tolerations[0].operator=Exists'
-bin=$root/_output/bin
 (cd "$root" && go build -o "$bin/m04" ./test/e2e/g2/m04/cmd/m04 && go build -o "$bin/dra-voip-plan" ./cmd/dra-voip-plan)
 uid1=$(claim "$ns" relay-1 | jq -r .metadata.uid)
 relay_epoch "$uid1" >"$out/relayepoch-old.json"

@@ -53,10 +53,6 @@ counted() {
   (($(wc -l <"$out/counts.txt") >= $1))
 }
 
-draining() {
-  relay_epoch "$1" | jq -e '.status.node.phase == "Draining"'
-}
-
 # running: call A has not ended.
 running() {
   kill -0 "${placing[0]}" 2>/dev/null
