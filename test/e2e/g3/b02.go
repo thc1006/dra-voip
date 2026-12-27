@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,11 +35,20 @@ import (
 const b02Given = 55 * time.Second
 
 // B01 judges a run of B01 on the lab as B02 does one of its DRA arm, with
-// observations named b01-*. OUT_DIR/plan.json says which arm the run is.
+// observations named b01-*. Its arm is in plan.json; the directory's name
+// and the options of the install must say the same.
 func B01(dir string) ([]g1.Observation, error) {
 	var plan struct{ Arm string }
 	if err := readJSON(filepath.Join(dir, "plan.json"), &plan); err != nil {
 		return nil, err
+	}
+	install, err := os.ReadFile(filepath.Join(dir, "install.txt"))
+	if err != nil {
+		return nil, err
+	}
+	baseline := slices.Contains(strings.Fields(string(install)), "baseline")
+	if plan.Arm != filepath.Base(dir) || baseline != (plan.Arm == "baseline") {
+		return nil, fmt.Errorf("plan.json has arm %q in %s, installed with %q", plan.Arm, dir, install)
 	}
 	switch plan.Arm {
 	case "dra":
