@@ -59,7 +59,8 @@ func TestReadScript(t *testing.T) {
 	for _, s := range []string{`[{"id": "a", "action": "answer", "delay": "1s"}]`, `[{"id": "ring", "action": "ring"}]`, `[{"id": "a", "action": "cross"}]`, `[{"id": "a", "action": "refuse", "code": 487}]`,
 		`[{"id": "a", "action": "invite", "to": "sip:b@x", "code": 487, "cancel": "early", "delay": "200ms"}]`,
 		`[{"id": "a", "action": "reinvite", "dir": "sendonly", "code": 487, "cancel": "pending", "delay": "1s"}]`,
-		`[{"id": "a", "action": "invite", "to": "sip:b@x", "cancel": "ringing"}]`, `[{"id": "a", "action": "invite", "to": "sip:b@x", "cancel": "answered"}]`, `[{"id": "none", "action": "silent", "delay": "45s"}]`} {
+		`[{"id": "a", "action": "invite", "to": "sip:b@x", "cancel": "ringing"}]`, `[{"id": "a", "action": "invite", "to": "sip:b@x", "cancel": "answered"}]`, `[{"id": "none", "action": "silent", "delay": "45s"}]`,
+		`[{"id": "a", "action": "bye", "delay": "2s"}]`} {
 		if got, err := ReadScript(strings.NewReader(s)); err != nil || len(got) != 1 {
 			t.Errorf("ReadScript(%s) = %+v, %v; want one step", s, got, err)
 		}
@@ -96,6 +97,7 @@ func TestReadScript(t *testing.T) {
 		`[{"id": "a", "action": "ring"}, {"id": "b", "action": "bye"}]`,
 		`[{"id": "a", "action": "ring", "delay": "1s"}]`,
 		`[{"id": "a", "action": "answer", "delay": "1s", "file": "/f", "timeout": "1s"}]`,
+		`[{"id": "a", "action": "bye", "delay": "1s", "file": "/f", "timeout": "1s"}]`,
 		`[{"id": "a", "action": "silent"}]`,
 		`[{"id": "a", "action": "bye"}, {"id": "b", "action": "silent", "delay": "1s"}]`,
 		`[{"id": "a", "action": "reinvite"}]`,

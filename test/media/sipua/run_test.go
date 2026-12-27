@@ -1485,6 +1485,23 @@ func TestAnswerDelay(t *testing.T) {
 	}
 }
 
+// A bye with a delay goes out that long after the step before it, and
+// does not hold up a call that the callee ended.
+func TestByeDelay(t *testing.T) {
+	const delay = 300 * time.Millisecond
+	call := Step{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}
+	c := startCall(t, []Step{call, {ID: "end", Action: "bye", Delay: delay}}, nil, func(Msg) string { return "" })
+	errA, errB := c.wait(t)
+	if s := steps(t, c.outA); errA != nil || errB != nil || len(s) != 2 || s[1].Start.Sub(s[0].End) < delay {
+		t.Errorf("run = %v at the caller, %v at the callee, steps %+v; want the bye %v after the call's answer", errA, errB, s, delay)
+	}
+	c = startCall(t, []Step{call, {ID: "end", Action: "bye", Delay: time.Minute}},
+		[]Step{{ID: "answer", Action: "answer"}, {ID: "end", Action: "bye"}}, func(Msg) string { return "" })
+	if errA, _ := c.wait(t); errA == nil || len(steps(t, c.outA)) != 1 {
+		t.Errorf("run = %v at the caller, steps %+v; want its bye step not met", errA, steps(t, c.outA))
+	}
+}
+
 func TestOfferCodecAndVideo(t *testing.T) {
 	c := startCall(t, []Step{
 		{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"},
