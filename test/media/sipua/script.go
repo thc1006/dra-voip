@@ -32,8 +32,8 @@ import (
 //
 //   - invite: calls the Request-URI To, with Call-ID CallID if set.
 //   - reinvite: offers audio in the direction Dir with payload type
-//     Payload, and video on port Video if set. The UA sends PCMU in any
-//     case.
+//     Payload, and video on port Video if set. Each UA sends the codec
+//     of the last SDP it got.
 //   - bye: ends the call, Delay after the step before it.
 //   - answer: sends the 200 to the first INVITE, held after its 180 until
 //     File exists or Delay has passed.

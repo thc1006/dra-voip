@@ -531,6 +531,51 @@ func TestCallSteps(t *testing.T) {
 	}
 }
 
+// Both UAs send the codec of the last re-INVITE that was accepted.
+func TestReinviteCodecChange(t *testing.T) {
+	dir := t.TempDir()
+	step := func(id, action string, payload, code int) Step {
+		s := Step{ID: id, File: filepath.Join(dir, id), Timeout: time.Minute, Action: action, Payload: payload, Code: code}
+		if action == "reinvite" {
+			s.Dir = "sendrecv"
+		}
+		return s
+	}
+	c := startCall(t, []Step{{ID: "call", Action: "invite", To: "sip:ua-b@127.0.0.1"}, step("pcma", "reinvite", 8, 0),
+		step("refused", "reinvite", 0, 488), step("pcmu", "reinvite", 0, 0), step("end", "bye", 0, 0)}, nil, func(m Msg) string {
+		if strings.HasPrefix(m.Start, "INVITE ") && cseqNum(m) == "3" {
+			return "488 Not Acceptable Here"
+		}
+		return ""
+	})
+	// come waits for a packet of payload type pt that each UA gets from now on.
+	come := func(when, pt string) {
+		t.Helper()
+		for _, out := range []string{c.outA, c.outB} {
+			in := filepath.Join(out, "rtp-in.tsv")
+			n := len(fileLines(t, in))
+			waitFor(t, "payload type "+pt+" "+when, func() bool {
+				lines := fileLines(t, in)
+				return len(lines) > n+5 && strings.Split(lines[len(lines)-1], "\t")[6] == pt
+			})
+		}
+	}
+	come("at the start", "0")
+	for i, s := range []struct{ id, pt string }{{"pcma", "8"}, {"refused", "8"}, {"pcmu", "0"}} {
+		if err := os.WriteFile(filepath.Join(dir, s.id), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the end of step "+s.id, func() bool { return len(steps(t, c.outA)) == i+2 })
+		come("after "+s.id, s.pt)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "end"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if errA, errB := c.wait(t); errA != nil || errB != nil {
+		t.Errorf("run = %v at the caller, %v at the callee; want nil", errA, errB)
+	}
+}
+
 func TestStepFails(t *testing.T) {
 	busy := func(m Msg) string {
 		if strings.HasPrefix(m.Start, "INVITE ") {

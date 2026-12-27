@@ -40,9 +40,10 @@ import (
 const usage = `usage: sipua -ua NAME -addr IP:PORT -proxy IP:PORT -tone N -out DIR [-rtp 4000] [-script FILE]
 
 sipua runs one UA of a call as SIP user NAME on the SIP address and the
-RTP port, and sends each request through the proxy. It sends PCMU of a
-play file of tone N of tone.Frequencies with NAME's markers, and records
-the RTP that comes. With a script it runs the script's steps, a JSON
+RTP port, and sends each request through the proxy. It sends a play file
+of tone N of tone.Frequencies with NAME's markers, in PCMU or PCMA as the
+peer's last SDP says, and records the RTP that comes in either. With a
+script it runs the script's steps, a JSON
 list of {"id", "action", "to", "callid", "dir", "code", "delay",
 "payload", "video", "file", "timeout"}; it answers the first INVITE it
 gets in any case, with the 200 held until an answer step if the script

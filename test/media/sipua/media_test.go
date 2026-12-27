@@ -61,11 +61,11 @@ func TestMediaPausesStream(t *testing.T) {
 		return h
 	}
 	var got []rtp.Header
-	m.set(true, peer)
+	m.set(true, peer, 0)
 	for i := range 6 {
 		got = append(got, next())
 		if i == 2 {
-			m.set(true, peer) // already sending there: goes on
+			m.set(true, peer, 0) // already sending there: goes on
 		}
 	}
 	// Once the sender has stopped, its log counts the packets it sent.
@@ -79,10 +79,10 @@ func TestMediaPausesStream(t *testing.T) {
 			t.Errorf("RTP after %s", when)
 		}
 	}
-	m.set(false, nil)
+	m.set(false, nil, 0)
 	stopped("the stop")
 	restart := len(got)
-	m.set(true, peer)
+	m.set(true, peer, 0)
 	for range 2 {
 		got = append(got, next())
 	}

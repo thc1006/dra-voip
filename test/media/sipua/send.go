@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g711"
@@ -37,13 +38,22 @@ type packetConn interface {
 	LocalAddr() net.Addr
 }
 
-// A sender sends a UA's play file as PCMU, a 20 ms frame per packet, and
+// A codec is one of the audio codecs a UA speaks.
+type codec struct {
+	encode func(int16) byte
+	decode func(byte) int16
+}
+
+// codecs holds the codecs by their static payload types (RFC 3551).
+var codecs = map[int]codec{0: {g711.EncodeULaw, g711.DecodeULaw}, 8: {g711.EncodeALaw, g711.DecodeALaw}}
+
+// A sender sends a UA's play file in PCMU or PCMA, a 20 ms frame per packet, and
 // writes a line of rtp-out.tsv for each packet: the time its send began,
 // source, destination, SSRC, sequence number, timestamp, payload type,
 // marker bit and the payload's SHA-256.
 type sender struct {
 	conn   packetConn
-	frames [][]byte
+	frames [][]int16
 	ssrc   uint32
 	seq    uint16
 	ts     uint32
@@ -52,10 +62,9 @@ type sender struct {
 }
 
 func newSender(conn packetConn, play playfile.Spec, log io.Writer) *sender {
-	pcmu := g711.Encode(nil, playfile.Build(play))
 	s := &sender{conn: conn, log: log}
-	for i := 0; i+inject.Samples <= len(pcmu); i += inject.Samples {
-		s.frames = append(s.frames, pcmu[i:i+inject.Samples])
+	for f := range slices.Chunk(playfile.Build(play), inject.Samples) {
+		s.frames = append(s.frames, f)
 	}
 	var b [10]byte
 	_, _ = rand.Read(b[:]) // never fails
@@ -63,10 +72,11 @@ func newSender(conn packetConn, play playfile.Spec, log io.Writer) *sender {
 	return s
 }
 
-// send sends the next frames to to, the first at start and each 20 ms
-// after the one before by the clock, not by the last send, until ctx ends
-// or the play file does. The first packet has the marker bit.
-func (s *sender) send(ctx context.Context, to *net.UDPAddr, start time.Time) error {
+// send sends the next frames to to with payload type pt, the first at start
+// and each 20 ms after the one before by the clock, not by the last send,
+// until ctx ends or the play file does. The first packet has the marker bit.
+func (s *sender) send(ctx context.Context, to *net.UDPAddr, pt int, start time.Time) error {
+	encode := codecs[pt].encode
 	t := time.NewTimer(time.Until(start))
 	defer t.Stop()
 	for k := 0; s.next < len(s.frames); k++ {
@@ -75,16 +85,20 @@ func (s *sender) send(ctx context.Context, to *net.UDPAddr, start time.Time) err
 		case <-ctx.Done():
 			return nil
 		}
-		f := s.frames[s.next]
+		f := make([]byte, 0, inject.Samples)
+		for _, x := range s.frames[s.next] {
+			f = append(f, encode(x))
+		}
 		p := inject.Packet(k == 0, s.seq, s.ts, s.ssrc, f)
+		p[1] |= byte(pt)
 		// Taken before the write, so that no receiver logs the packet earlier.
 		at := time.Now()
 		if _, err := s.conn.WriteToUDP(p, to); err != nil {
 			return err
 		}
 		sum := sha256.Sum256(f)
-		_, _ = fmt.Fprintf(s.log, "%s\t%s\t%s\t%d\t%d\t%d\t0\t%t\t%x\n", at.UTC().Format(time.RFC3339Nano),
-			s.conn.LocalAddr(), to, s.ssrc, s.seq, s.ts, k == 0, sum)
+		_, _ = fmt.Fprintf(s.log, "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%t\t%x\n", at.UTC().Format(time.RFC3339Nano),
+			s.conn.LocalAddr(), to, s.ssrc, s.seq, s.ts, pt, k == 0, sum)
 		s.next, s.seq, s.ts = s.next+1, s.seq+1, s.ts+inject.Samples
 		t.Reset(time.Until(start.Add(time.Duration(k+1) * inject.PTime)))
 	}
