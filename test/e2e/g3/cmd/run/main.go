@@ -56,8 +56,8 @@ import (
 // case T01 and the quiet window's checks Q01 to Q04 on the lab, the G2
 // cases of L5's drivers, which run on kind and on the lab, and on the lab
 // NG02, M12, the gate fault cases M10, M11, M16, NG05 and NG11, M07's
-// restart of Kamailio, X04 and the SIP cases M09, M13, M14, M19, NG13
-// and NG14.
+// restart of Kamailio, X04 and the SIP cases M06, M08, M09, M09-MVP, M13,
+// M14, M19, NG13 and NG14.
 var cases = []g3.Case{
 	{ID: "B01", LabDriver: "test/e2e/g3/b02lab.sh", G2: true, Relays: true, Blocks: 2, MediaPorts: 256, Variants: []g3.Variant{
 		{Name: "dra", Env: []string{"B01_ARM=dra"}},
@@ -156,6 +156,10 @@ var cases = []g3.Case{
 	{ID: "UPGRADE", LabDriver: "test/e2e/g3/upgradelab.sh", G2: true, Blocks: 2, Variants: []g3.Variant{{Name: "run", Install: []string{"base"}}}},
 	{ID: "M03", Driver: "test/e2e/g2/m03.sh", LabDriver: "test/e2e/g2/m03.sh", G2: true, Blocks: 2, BlocksOn: "worker-a",
 		Variants: []g3.Variant{{Name: "run"}}},
+	{ID: "M06", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2, Variants: []g3.Variant{
+		{Name: "long", Env: []string{"SIPCASE_VARIANT=m06-long"}},
+		{Name: "hold", Env: []string{"SIPCASE_VARIANT=m06-hold"}, Install: []string{"hash-table-tout=300"}},
+	}},
 	{ID: "M07", LabDriver: "test/e2e/g3/m07lab.sh", G2: true, Variants: []g3.Variant{
 		{Name: "sigterm", Env: []string{"M07_VARIANT=sigterm"}, Install: withSIPp},
 		{Name: "sigkill", Env: []string{"M07_VARIANT=sigkill"}, Install: withSIPp},
@@ -169,11 +173,15 @@ var cases = []g3.Case{
 		{Name: "ack-sigterm", Env: []string{"M07_VARIANT=sigterm", "M07_CALL=ack"}, Install: withSIPp},
 		{Name: "ack-sigkill", Env: []string{"M07_VARIANT=sigkill", "M07_CALL=ack"}, Install: withSIPp},
 	}},
+	{ID: "M08", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2,
+		Variants: []g3.Variant{{Name: "run", Env: []string{"SIPCASE_VARIANT=m08"}}}},
 	{ID: "M09", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2, Variants: []g3.Variant{
 		{Name: "change", Env: []string{"SIPCASE_VARIANT=m09-change"}, Install: []string{"codec-change"}},
 		{Name: "refused", Env: []string{"SIPCASE_VARIANT=m09-refused"}, Install: []string{"codec-change"}},
 		{Name: "restart", Env: []string{"SIPCASE_VARIANT=m09-restart"}, Install: []string{"codec-change"}},
 	}},
+	{ID: "M09-MVP", LabDriver: "test/e2e/g2/sipcaselab.sh", G2: true, Blocks: 2,
+		Variants: []g3.Variant{{Name: "run", Env: []string{"SIPCASE_VARIANT=m09"}}}},
 	// M10's driver starts the relays itself.
 	{ID: "M10", LabDriver: "test/e2e/g2/gatefault-lab.sh", G2: true, RelayFaults: true, Blocks: 2, Variants: []g3.Variant{
 		{Name: "sigterm", Env: []string{"GATEFAULT_CASE=M10", "GATEFAULT_VARIANT=sigterm"}, Also: []string{"NG09"}, OracleCall: "call-a"},
