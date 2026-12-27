@@ -165,8 +165,8 @@ func TestEvidenceKeyMissing(t *testing.T) {
 	for _, key := range [][2]string{{"evt", "now"}, {"evo", k}, {"evt", k + ":b"}, {"evt", k + ":r"}} {
 		e, ctl, api := asker(t)
 		delete(ctl.tables[key[0]], key[1])
-		if err := e.Evidence(t.Context()); err == nil || api.answers != 0 {
-			t.Errorf("without %s %s: %v and %d answers, want an error and none", key[0], key[1], err, api.answers)
+		if err := e.Evidence(t.Context()); err == nil || strings.Contains(err.Error(), "witness") || api.answers != 0 {
+			t.Errorf("without %s %s: %v and %d answers, want an error that names no witness and none", key[0], key[1], err, api.answers)
 		}
 	}
 }
