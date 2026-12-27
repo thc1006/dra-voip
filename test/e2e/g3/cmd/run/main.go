@@ -157,6 +157,8 @@ var cases = []g3.Case{
 		{Name: "reset", Env: []string{"Q01_VARIANT=reset"}},
 	}},
 	{ID: "T01", LabDriver: "test/e2e/g3/t01.sh", Variants: []g3.Variant{{Name: "relay-ready"}}, G2: true, Blocks: 2},
+	{ID: "X02", LabDriver: "test/e2e/g3/x02lab.sh", G2: true, BlocksOn: "worker-a", MediaPorts: 256,
+		Variants: []g3.Variant{{Name: "ladder", Install: []string{"load-uas"}}}},
 	{ID: "X03", Driver: "test/e2e/g3/x03.sh", LabDriver: "test/e2e/g3/x03lab.sh", G2: true, Variants: []g3.Variant{
 		{Name: "sigterm", Env: []string{"X03_VARIANT=sigterm"}},
 		{Name: "sigkill", Env: []string{"X03_VARIANT=sigkill"}},

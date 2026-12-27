@@ -24,8 +24,8 @@
 state=${LAB_STATE:-$HOME/dra-voip-lab}
 build=$state/builds/$(cat "$state/current")
 kc=$build/kubeconfig
-# cp, worker-a and worker-b on lab-mgmt (lab.G0b()); the workers on lab-media.
-cp=10.78.0.10 a=10.78.0.11 b=10.78.0.12 media_a=10.77.0.11 media_b=10.77.0.12
+# cp, worker-a, worker-b, ua-1 and ua-2 on lab-mgmt (lab.G0b()); the workers on lab-media.
+cp=10.78.0.10 a=10.78.0.11 b=10.78.0.12 ua1=10.78.0.21 ua2=10.78.0.22 media_a=10.77.0.11 media_b=10.77.0.12
 ssh_opts=(-F none -o BatchMode=yes -o IdentitiesOnly=yes -i "$build/ssh/id_ed25519" -o "UserKnownHostsFile=$build/ssh/known_hosts"
   -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 
@@ -72,6 +72,32 @@ sipp_load() {
   got=$(on "$1" "sudo podman load -q -i /tmp/sipp.oci.tar >/dev/null && rm /tmp/sipp.oci.tar && sudo podman image inspect --format '{{.Id}}' $img") || return
   [[ ${got#sha256:} == "${id#sha256:}" ]] || { log "$img on $1 is $got, not the stage's $id"; return 1; }
   echo "$img"
+}
+
+# sipp_vms loads SIPp on ua-1 and ua-2, with the scenarios of
+# test/e2e/g2/load in /tmp/load, and starts the UAS on ua-2.
+sipp_vms() {
+  local ip f
+  for ip in "$ua1" "$ua2"; do
+    sipp=$(sipp_load "$ip") || return
+    on "$ip" 'mkdir -m 0777 /tmp/load' || return
+    for f in uac uas; do put "$ip" "$(dirname "${BASH_SOURCE[0]}")/../../test/e2e/g2/load/$f.xml" /tmp/load/ || return; done
+  done
+  sipp_ua "$ua2" uas 10.77.0.22 -sf uas.xml
+}
+
+# sipp_ua VM NAME IP ARG... starts SIPp in container dravoip-load-NAME of
+# the VM, on the VM's network and in /tmp/load.
+sipp_ua() {
+  on "$1" "sudo podman run -d --name dravoip-load-$2 --network host -v /tmp/load:/load -w /load $sipp \
+    sipp -i $3 -p 5070 -nostdin -trace_err -error_file $2.err ${*:4}" >/dev/null
+}
+
+# sipp_answers says whether the UAS on ua-2 still runs. A call that fails
+# without it says nothing about the relay.
+sipp_answers() {
+  [[ $(on "$ua2" "sudo podman inspect --format '{{.State.Running}}' dravoip-load-uas" </dev/null) == true ]] ||
+    { log "SIPp's UAS on ua-2 has ended"; return 1; }
 }
 
 # digest prints the digest name of image $1 in list $2.
