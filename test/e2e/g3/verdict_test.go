@@ -70,6 +70,7 @@ func TestGateFaultJudges(t *testing.T) {
 	}{
 		{"M10", "sigterm", "m10", "m10-held", false},
 		{"NG09", "sigterm", "m10", "m10-held", false},
+		{"M11", "", "m11", "m11-held", true},
 		{"M16", "", "m16", "m16-gate-ends", true},
 		{"NG10", "", "m16", "m16-gate-ends", true},
 		{"NG05", "", "ng05", "ng05-held", true},

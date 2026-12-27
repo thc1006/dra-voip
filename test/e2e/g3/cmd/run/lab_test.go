@@ -2013,6 +2013,7 @@ func TestLabDryRunGateFaults(t *testing.T) {
 	for _, tc := range []struct{ id, variant, install, driver string }{
 		{"M10", "sigterm", "g2 relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=sigterm test/e2e/g2/gatefault-lab.sh"},
 		{"M10", "planned", "g2 relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M10 GATEFAULT_VARIANT=planned test/e2e/g2/gatefault-lab.sh"},
+		{"M11", "run", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M11 test/e2e/g2/gatefault-lab.sh"},
 		{"M16", "run", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=M16 test/e2e/g2/gatefault-lab.sh"},
 		{"NG05", "run", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=NG05 test/e2e/g2/gatefault-lab.sh"},
 		{"NG11", "delete-delay", "g2 relays relay-faults blocks=2 seed=7", "GATEFAULT_CASE=NG11 GATEFAULT_VARIANT=delete-delay test/e2e/g2/gatefault-lab.sh"},
