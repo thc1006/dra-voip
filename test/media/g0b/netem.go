@@ -439,7 +439,7 @@ func netemDelays(dir string) (map[string]time.Duration, error) {
 // from the relay to the UA, or it dropped or kept one.
 func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 	why := func(format string, a ...any) runjson.Reason {
-		return runjson.Reason("execution/netem: " + g0a.MaskText(dir, fmt.Sprintf(format, a...)))
+		return runjson.Reason("execution/netem: " + runjson.Line(g0a.MaskText(dir, fmt.Sprintf(format, a...))))
 	}
 	var c netemCalibration
 	var reads []tcRead
