@@ -281,13 +281,19 @@ func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
+		// A Pod's image is looked up by its tag, on whichever worker.
+		for _, id := range ids {
+			if i := slices.IndexFunc(loaded, func(o kind.ImageRecord) bool { return o.Image == id.Image && o.ImageID != id.ImageID }); i >= 0 {
+				errs = append(errs, fmt.Errorf("%s: %s is %s, but %s on another worker", name, id.Image, id.ImageID, loaded[i].ImageID))
+			}
+		}
 		loaded = append(loaded, ids...)
 	}
 	if _, err := notePods(r, dir, pods, recs, loaded, slices.Contains(l.install, "hold-relay")); err != nil {
-		return err
+		return errors.Join(append(errs, err)...)
 	}
 	if err := faults(r, dir, "worker-a"); err != nil {
-		return err
+		return errors.Join(append(errs, err)...)
 	}
 	skipped, err := os.ReadFile(filepath.Join(rec, "skipped.txt"))
 	switch {
@@ -297,7 +303,7 @@ func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 		err = nil
 	}
 	if err != nil {
-		return err
+		return errors.Join(append(errs, err)...)
 	}
 	host, err := g1.ReadLabHost(func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(rec, name)) })
 	if err == nil {
