@@ -61,9 +61,9 @@ type Upgrade struct {
 // UpgradePrecondition judges upgrade-precondition: each step ran during
 // its call, and dra-voip-node and voip-controller ran the base's images
 // before the first step and after the rollback, and HEAD's after each
-// upgrade. It fails when a step's helm failed. A rollback past HEAD's
-// schema needs only to start during its call. How many Pods run after a
-// step is UpgradePodsRunning's to judge.
+// upgrade. It fails when a step's helm failed, or passed and left other
+// images. A rollback past HEAD's schema needs only to start during its call.
+// How many Pods run after a step is UpgradePodsRunning's to judge.
 func UpgradePrecondition(u Upgrade) g1.Observation {
 	var fails, voids []string
 	for _, s := range upgradeSteps {
@@ -91,7 +91,7 @@ func UpgradePrecondition(u Upgrade) g1.Observation {
 		if s.head {
 			want = u.Head
 		}
-		voids = append(voids, u.After[s.name].runs("after the "+s.name, want)...)
+		fails = append(fails, u.After[s.name].runs("after the "+s.name, want)...)
 	}
 	return g1.NewObservation("upgrade-precondition", fails, voids)
 }
@@ -246,13 +246,15 @@ func appPods(c Cluster, name string) []corev1.Pod {
 
 // UpgradeAbortedKept judges upgrade-aborted-kept: after each step, the
 // Relay relay-2 of voip-ns2, whose first Pod voip-controller aborted,
-// keeps the aborted Pod UIDs and the Pod UID of its status. It is void
-// without both before the first step.
+// keeps the aborted Pod UIDs and the Pod UID of its status. It fails
+// without both before the first step: voip-controller lists the aborted
+// Pod before it makes relay-2.2, and writes relay-2.2's UID once that Pod
+// exists, and relay-2.2 is Ready by then.
 func UpgradeAbortedKept(u Upgrade) g1.Observation {
-	var fails, voids []string
+	var fails []string
 	before := abortedStatus(u.Before)
 	if len(before.AbortedPodUIDs) == 0 || before.PodUID == "" {
-		voids = append(voids, fmt.Sprintf("relay-2 before the first step: aborted %q, Pod UID %q, want both", before.AbortedPodUIDs, before.PodUID))
+		fails = append(fails, fmt.Sprintf("relay-2 before the first step: aborted %q, Pod UID %q, want both", before.AbortedPodUIDs, before.PodUID))
 	}
 	for _, s := range upgradeSteps {
 		after := abortedStatus(u.After[s.name])
@@ -261,7 +263,7 @@ func UpgradeAbortedKept(u Upgrade) g1.Observation {
 				before.AbortedPodUIDs, before.PodUID, after.AbortedPodUIDs, after.PodUID, s.name))
 		}
 	}
-	return g1.NewObservation("upgrade-aborted-kept", fails, voids)
+	return g1.NewObservation("upgrade-aborted-kept", fails, nil)
 }
 
 // abortedStatus returns the status of the Relay relay-2 of voip-ns2 in c.
@@ -390,9 +392,13 @@ func readStep(dir, when string) (Cluster, error) {
 // helmFailed returns the exit code and the output of step's helm, or
 // nothing when it exited 0.
 func helmFailed(dir, step string) (string, error) {
-	rc, err := os.ReadFile(filepath.Join(dir, "helm-"+step+"-rc.txt"))
+	file := filepath.Join(dir, "helm-"+step+"-rc.txt")
+	rc, err := os.ReadFile(file)
 	if err != nil || strings.TrimSpace(string(rc)) == "0" {
 		return "", err
+	}
+	if len(strings.TrimSpace(string(rc))) == 0 {
+		return "", fmt.Errorf("%s is empty", file)
 	}
 	out, err := os.ReadFile(filepath.Join(dir, "helm-"+step+".log"))
 	return fmt.Sprintf("exit %s, %s", strings.TrimSpace(string(rc)), strings.Join(strings.Fields(string(out)), " ")), err
