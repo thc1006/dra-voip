@@ -395,6 +395,11 @@ func TestNG13Unread(t *testing.T) {
 	noACK := func(r *Run) {
 		r.B.SIP = slices.DeleteFunc(slices.Clone(r.B.SIP), func(l SIPLine) bool { return l.Method == "ACK" })
 	}
+	// noOut drops ua-b's rtp-out.tsv, so only its sip.log gives the time.
+	noOut := func(r *Run) {
+		r.B.Out, r.Unread = nil, maps.Clone(r.Unread)
+		r.Unread["ua-b/out/rtp-out.tsv"] = "missing"
+	}
 	editB := func(r *Run, method string, edit func(l *SIPLine)) {
 		r.B.SIP = slices.Clone(r.B.SIP)
 		edit(&r.B.SIP[slices.IndexFunc(r.B.SIP, func(l SIPLine) bool { return !l.Sent && l.Method == method })])
@@ -424,13 +429,28 @@ func TestNG13Unread(t *testing.T) {
 		{"the same, but ua-b got the ACK only after 2.5 s", neither, func(r *Run) {
 			quietB(r)
 			editB(r, "ACK", func(l *SIPLine) { l.At = l.At.Add(2500 * time.Millisecond) })
+		}, "void void fail void"},
+		{"that and no rtp-out.tsv of ua-b", neither, func(r *Run) {
+			quietB(r)
+			noOut(r)
+			editB(r, "ACK", func(l *SIPLine) { l.At = l.At.Add(2500 * time.Millisecond) })
 		}, "void void void void"},
-		{"the same, but ua-b got no ACK", neither, func(r *Run) {
+		{"no 200 at ua-a, no ACK and a silent second at ua-b", neither, func(r *Run) {
 			quietB(r)
 			noACK(r)
-		}, "void void void void"},
-		{"the same, but ua-b got the ACK only after 27.9 s", neither, func(r *Run) {
+		}, "void void fail void"},
+		{"no 200 at ua-a or ua-b, a silent second at ua-b", neither, func(r *Run) {
 			quietB(r)
+			r.B.SIP = nil
+		}, "void void fail void"},
+		{"that and no rtp-out.tsv of ua-b", neither, func(r *Run) {
+			quietB(r)
+			noOut(r)
+			r.B.SIP = nil
+		}, "void void void void"},
+		{"no 200 at ua-a, no rtp-out.tsv and a silent second at ua-b, its ACK after 27.9 s", neither, func(r *Run) {
+			quietB(r)
+			noOut(r)
 			editB(r, "ACK", func(l *SIPLine) { l.At = l.At.Add(27900 * time.Millisecond) })
 		}, "void void void void"},
 		{"no 200 at ua-a, a BYE at ua-b after 20 s", neither, func(r *Run) {
@@ -448,7 +468,8 @@ func TestNG13Unread(t *testing.T) {
 			r.B.In = slices.Clone(r.B.In)
 			r.B.In[100].Sum = "x"
 		}, "void void fail void"},
-		{"the same, but ua-b got the ACK 1.01 s before it, by clocks 20 ms apart", neither, func(r *Run) {
+		{"the same, but ua-b has no rtp-out.tsv and got the ACK 1.01 s before it, by clocks 20 ms apart", neither, func(r *Run) {
+			noOut(r)
 			r.Clock = 20 * time.Millisecond
 			r.B.In = slices.Clone(r.B.In)
 			r.B.In[100].Sum = "x"
@@ -526,13 +547,37 @@ func TestNG13Unread(t *testing.T) {
 		t.Errorf("no 200 at ua-a, a silent second at ua-b: ng13-media %q, want the missing 200 beside the failure", obs[2].Reasons)
 	}
 	noACK(&neither)
-	if obs, _ := NG13(neither); len(obs[2].Reasons) != 1 || !strings.HasSuffix(string(obs[2].Reasons[0]), no200) {
-		t.Errorf("no 200 at ua-a and no ACK at ua-b: ng13-media %q, want it void only for the missing 200", obs[2].Reasons)
+	if obs, _ := NG13(neither); obs[2].Result != "fail" || !strings.Contains(fmt.Sprint(obs[2].Reasons), no200) {
+		t.Errorf("no 200 at ua-a and no ACK at ua-b: ng13-media %s %q, want fail and the missing 200 beside it", obs[2].Result, obs[2].Reasons)
+	}
+	neither.B.SIP = nil
+	if obs, _ := NG13(neither); obs[2].Result != "fail" || !strings.Contains(fmt.Sprint(obs[2].Reasons), no200) {
+		t.Errorf("no 200 at ua-a or ua-b: ng13-media %s %q, want fail and the missing 200 beside it", obs[2].Result, obs[2].Reasons)
 	}
 	obs, _ = NG13(unread(r))
 	for _, o := range obs {
 		if !strings.Contains(fmt.Sprint(o.Reasons), "capture/bridge.pcap: missing or empty") {
 			t.Errorf("no capture: %s %q, want the missing file named", o.Kind, o.Reasons)
+		}
+	}
+}
+
+func TestTalk(t *testing.T) {
+	at := func(ms ...int) (ps []Packet) {
+		for _, m := range ms {
+			ps = append(ps, Packet{At: testTime.Add(time.Duration(m) * time.Millisecond)})
+		}
+		return ps
+	}
+	long, short := at(0, 5000, 30000), at(500, 5000, 29500)
+	for _, r := range []Run{{A: UA{Out: long}, B: UA{Out: short}}, {A: UA{Out: short}, B: UA{Out: long}}} {
+		if from, to := r.talk(); !from.Equal(testTime.Add(1500*time.Millisecond)) || !to.Equal(testTime.Add(28500*time.Millisecond)) {
+			t.Errorf("one UA sent from 0 to 30 s, the other from 0.5 to 29.5 s: got %s to %s, want 1.5 to 28.5 s", from, to)
+		}
+	}
+	for _, r := range []Run{{A: UA{Out: long}}, {B: UA{Out: long}}} {
+		if from, to := r.talk(); !from.IsZero() || !to.IsZero() {
+			t.Errorf("only one UA sent: got %s to %s, want none", from, to)
 		}
 	}
 }

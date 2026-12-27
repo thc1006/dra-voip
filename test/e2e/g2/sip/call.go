@@ -284,16 +284,39 @@ func (r Run) byeKept(c call) []string {
 	return []string{"Kamailio got ua-a's BYE and sent ua-b none"}
 }
 
+// talk returns a second after both UAs had logged a packet they sent, and
+// a second before the first of them logged its last. Both are zero if one
+// of them logged none.
+func (r Run) talk() (from, to time.Time) {
+	a, b := r.A.Out, r.B.Out
+	if len(a) == 0 || len(b) == 0 {
+		return time.Time{}, time.Time{}
+	}
+	from, to = a[0].At, a[len(a)-1].At
+	if first := b[0].At; first.After(from) {
+		from = first
+	}
+	if last := b[len(b)-1].At; last.Before(to) {
+		to = last
+	}
+	return from.Add(time.Second), to.Add(-time.Second)
+}
+
 // callMedia is media from a second after t0 and c's Slack to a second
-// before the end of a call of length, and void too with a Slack.
+// before the end of a call of length. It starts earlier if both UAs had
+// sent media by then, and without t0 it is media while both sent. Without
+// t0, or with a Slack, it is void too.
 func (r Run) callMedia(c call, t0 time.Time, length time.Duration) (fails, voids, notes []string) {
 	const no200 = "neither ua-a's sip.log nor the bridge capture has a 200 to its INVITE"
 	from, to := t0.Add(c.Slack+time.Second), t0.Add(length-time.Second)
-	if t0.IsZero() || !from.Before(to) {
-		return nil, []string{no200}, nil
+	switch first, last := r.talk(); {
+	case t0.IsZero():
+		from, to = first, last
+	case c.Slack > 0 && !first.IsZero() && first.Before(from):
+		from = first
 	}
 	fails, voids, notes = r.media(c, from, to)
-	if c.Slack > 0 {
+	if t0.IsZero() || c.Slack > 0 {
 		voids = append(voids, no200)
 	}
 	return fails, voids, notes
