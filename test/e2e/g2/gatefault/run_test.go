@@ -424,3 +424,54 @@ func TestCutJournal(t *testing.T) {
 		}
 	}
 }
+
+// Without its hits a run of M10 or M11 is INVALID, unless it has a
+// violation, which fails it.
+func TestHits(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		judge   func(string) ([]g1.Observation, error)
+		violate func(t *testing.T, dir string)
+	}{
+		{"m10", M10, func(t *testing.T, dir string) {
+			rewrite(t, filepath.Join(dir, "relay-R.log"), "time=2026-12-25T13:55:35.406Z level=INFO msg=drained ", "time=2026-12-25T13:54:21.000Z level=INFO msg=drained ")
+		}},
+		{"m11", M11, func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "rtpengine-argv"), []byte("rtpengine --max-sessions=10\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		for _, tc := range []struct {
+			name   string
+			mod    func(file string) error
+			reason string
+		}{
+			{"whole", func(string) error { return nil }, ""},
+			{"no file", os.Remove, "gatefault-hits: open ./fault-hits.log: no such file"},
+			{"another hit", func(f string) error { return os.WriteFile(f, []byte("gate/offer-reply-lost drop\n"), 0o600) },
+				`gatefault-hits: fault-hits.log has ["gate/offer-reply-lost drop"], want [`},
+		} {
+			for _, want := range []string{"INVALID", "FAIL"} {
+				t.Run(c.name+" "+tc.name+" "+want, func(t *testing.T) {
+					dir := kindRun(t, c.name)
+					if err := tc.mod(filepath.Join(dir, "fault-hits.log")); err != nil {
+						t.Fatal(err)
+					}
+					if want == "FAIL" {
+						c.violate(t, dir)
+					}
+					obs, err := c.judge(dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					// The test binary voids gatefault-image, so no run passes.
+					v, reasons := verdict(obs...)
+					if v != want || want == "INVALID" && !strings.Contains(strings.Join(reasons, "\n"), tc.reason) {
+						t.Errorf("verdict %s %q, want %s with %q", v, reasons, want, tc.reason)
+					}
+				})
+			}
+		}
+	}
+}

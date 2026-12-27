@@ -56,7 +56,6 @@ func ms(n int) time.Time { return t0.Add(time.Duration(n) * time.Millisecond) }
 // refused at 2.6 s; A deleted at 10 s, then the seal and the drain's end.
 func late() Late {
 	return Late{
-		Hits:    []string{"gate/request-read pause"},
 		X:       "x1",
 		A:       "a1",
 		Hold:    []HoldEvent{{ms(200), "hit gate/request-read"}, {ms(2500), "released gate/request-read"}},
@@ -78,7 +77,7 @@ func late() Late {
 }
 
 func m10(l Late) []g1.Observation {
-	return []g1.Observation{Precondition(l.Hits, "gate/request-read pause"), M10Held(l), Refused("m10-refused", l), Barrier("m10-barrier", l, l.A)}
+	return []g1.Observation{M10Held(l), Refused("m10-refused", l), Barrier("m10-barrier", l, l.A)}
 }
 
 // Barrier needs each call it is given deleted before the seal, and both
@@ -156,7 +155,24 @@ func TestM10(t *testing.T) {
 			l.Gate = slices.Insert(l.Gate, 4, again)
 		}},
 		{"drained first, a packet lost", "INVALID", "1 dropped", func(l *Late) { l.Drained, l.GateErr = t0.Add(2550*time.Millisecond), errors.New("1 dropped") }},
-		{"no hit", "INVALID", "fault-hits.log has []", func(l *Late) { l.Hits = nil; forwarded(l) }},
+		{"not held, forwarded before the cutoff", "INVALID", "not held until after", func(l *Late) {
+			l.Hold = nil
+			forwarded(l)
+			l.Backend[0].Messages[1].Cookie = "e-9"
+		}},
+		{"not held, forwarded after the cutoff", "FAIL", "first offer of x1 went to RTPengine under cookie e-12, after 9", func(l *Late) { l.Hold = nil; forwarded(l) }},
+		{"released but never hit, forwarded before the cutoff", "INVALID", "not held until after", func(l *Late) {
+			l.Hold = l.Hold[1:]
+			forwarded(l)
+			l.Backend[0].Messages[1].Cookie = "e-9"
+		}},
+		{"no release, forwarded after the cutoff", "FAIL", "under cookie e-12, after 9", func(l *Late) { l.Hold = l.Hold[:1]; forwarded(l) }},
+		{"no cutoff, forwarded", "INVALID", "not held until after", func(l *Late) { l.Closed = Closed{}; forwarded(l) }},
+		{"hit after the cutoff, forwarded", "FAIL", "carries x1 under cookie e-12", func(l *Late) { l.Hold[0].At = ms(2100); forwarded(l) }},
+		{"not held, refused as the drain ended", "INVALID", "not held until after", func(l *Late) { l.Hold, l.Drained = nil, ms(2550) }},
+		{"not held, sealed first", "FAIL", "sealed before a1", func(l *Late) {
+			l.Hold, l.Journal[1].Kind, l.Journal[2].Kind = nil, journal.Seal, journal.Reply
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := late()
@@ -226,7 +242,7 @@ func TestM10KindRun(t *testing.T) {
 			// The log's millisecond is in the hold; the record's own time,
 			// 24 µs after the release, is not.
 			rewrite(t, filepath.Join(dir, "relay-R.log"), " at=2026-12-25T13:54:21.232797Z\n", " at=2026-12-25T13:54:21.240067Z\n")
-		}, "m10-held void", "m10-refused holds", "m10-barrier holds"},
+		}, "m10-held void", "m10-refused void", "m10-barrier holds"},
 		{"no backend.pcap", func(dir string) {
 			heard(dir)
 			if err := os.Remove(filepath.Join(dir, "backend.pcap")); err != nil {
@@ -283,7 +299,7 @@ func TestM10KindRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"gatefault-precondition holds", tc.held, tc.refused, tc.barrier, "gatefault-image void", "gatefault-leak holds"}
+			want := []string{"gatefault-hits holds", tc.held, tc.refused, tc.barrier, "gatefault-image void", "gatefault-leak holds"}
 			if got := kinds(obs); !slices.Equal(got, want) {
 				t.Errorf("observations %q, want %q", got, want)
 			}
