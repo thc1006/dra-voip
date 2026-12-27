@@ -72,13 +72,6 @@ func TestMain(m *testing.M) {
 	// TestOpenStateChecksDir runs the real check.
 	checkStateDir = func(string) error { return nil }
 	procRoot = noProcs
-	// A child that another test is starting holds a copy of the lock until its
-	// exec, and a restart would be refused.
-	closeLock = func(l *state.Lock) error {
-		syscall.ForkLock.RLock()
-		defer syscall.ForkLock.RUnlock()
-		return l.Close()
-	}
 	os.Exit(m.Run())
 }
 

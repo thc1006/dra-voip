@@ -133,8 +133,55 @@ func startRun(t *testing.T, tn *testNode) *testRun {
 }
 
 // startRunIn is startRun on the state directory dir, with each of opts
-// applied to Run's Config.
+// applied to Run's Config. It first waits until the lock of an earlier run
+// is free.
 func startRunIn(t *testing.T, tn *testNode, dir string, opts ...func(*Config)) *testRun {
+	t.Helper()
+	waitUnlocked(t, dir)
+	return startRunNow(t, tn, dir, opts...)
+}
+
+// waitUnlocked waits until the test's socket and the lock file in dir are
+// free. A child that another test starts has copies of both until its exec
+// closes them. The wait binds no socket, as a child could copy that too.
+func waitUnlocked(t *testing.T, dir string) {
+	t.Helper()
+	held := func() error {
+		c, err := net.Dial("unix", testSocket(t))
+		if err == nil {
+			_ = c.Close()
+			return errors.New("the socket still answers")
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			return err
+		}
+		f, err := os.Open(filepath.Join(dir, filepath.Base(state.LockPath)))
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return fmt.Errorf("flock: %w", err)
+		}
+		// Unlocks the copies too.
+		return syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	}
+	for deadline := time.Now().Add(publishWait); ; time.Sleep(time.Millisecond) {
+		err := held()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the lock of an earlier run is not free after %s: %v", publishWait, err)
+		}
+	}
+}
+
+// startRunNow is startRunIn without the wait, for a test that holds the lock.
+func startRunNow(t *testing.T, tn *testNode, dir string, opts ...func(*Config)) *testRun {
 	t.Helper()
 	short := func() string {
 		d, err := os.MkdirTemp("", "dv")
@@ -2784,7 +2831,7 @@ func TestRunListensAfterLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = held.Close() }()
-	r := startRunIn(t, tn, dir)
+	r := startRunNow(t, tn, dir)
 	select {
 	case err := <-r.done:
 		r.done <- nil
@@ -2931,7 +2978,7 @@ func TestRunSelfCheckBeforeLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = held.Close() }()
-	r := startRunIn(t, tn, dir)
+	r := startRunNow(t, tn, dir)
 	select {
 	case err := <-r.done:
 		r.done <- nil
