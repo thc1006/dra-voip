@@ -98,8 +98,9 @@ func (c Crashed) placed(name string, end uint64) (corev1.Pod, bool) {
 
 // D03Precondition judges d03-precondition: every fault point killed
 // dra-voip-node once, it restarted at least as often, the watches ran
-// throughout, and relay-1 was deleted. A point that was not hit does not
-// count when d03-relay-ready fails: a relay-1 that stops may not reach it.
+// throughout, relay-1 was deleted, and the worker never had more than one
+// block. A point that was not hit does not count when d03-relay-ready
+// fails: a relay-1 that stops may not reach it.
 func D03Precondition(c Crashed) g1.Observation {
 	var voids []string
 	if len(c.Points) == 0 {
@@ -119,6 +120,9 @@ func D03Precondition(c Crashed) g1.Observation {
 	}
 	if !c.Whole {
 		voids = append(voids, "a watch did not run throughout")
+	}
+	if slices.ContainsFunc(c.Slices, func(s resourceapi.ResourceSlice) bool { return len(s.Spec.Devices) > 1 }) {
+		voids = append(voids, "the worker has more than one block")
 	}
 	return g1.NewObservation("d03-precondition", nil, voids)
 }
@@ -229,38 +233,95 @@ func (c Crashed) workerGaps(p corev1.Pod) []string {
 	return gaps
 }
 
-// NotFreed judges d03-not-freed: a block is published with a taint before
-// the end of relay-1, once Ready, not without one until then, and after
-// that only once it was Cooling. Kubelet gives a claim back before it says
-// that the Pod Failed or Succeeded, so a block that was Cooling when
-// relay-1 died, and is then published without a taint, voids it.
+// given is the resourceVersion at which relay-2 was first seen with its
+// claim prepared, or 0. Kubelet starts the sandbox only after Prepare.
+func (c Crashed) given() uint64 {
+	for _, p := range c.Pods {
+		if p.Name == "relay-2" && slices.ContainsFunc(p.Status.Conditions, func(cd corev1.PodCondition) bool {
+			return cd.Type == corev1.PodReadyToStartContainers && cd.Status == corev1.ConditionTrue
+		}) {
+			return rv(p.ResourceVersion)
+		}
+	}
+	return 0
+}
+
+// slicesWith returns the slices with a copy of the last one before the
+// resourceVersion at added at that version.
+func (c Crashed) slicesWith(at uint64) []resourceapi.ResourceSlice {
+	i := 0
+	for i < len(c.Slices) && rv(c.Slices[i].ResourceVersion) < at {
+		i++
+	}
+	if i == 0 {
+		return c.Slices
+	}
+	s := c.Slices[i-1]
+	s.ResourceVersion = strconv.FormatUint(at, 10)
+	return slices.Insert(slices.Clone(c.Slices), i, s)
+}
+
+// NotFreed judges d03-not-freed: a block has a taint before the end of a
+// Ready relay-1, and keeps one until then. After that a block with a taint
+// goes free, or to relay-2, only straight from a later Cooling, and a free
+// one may go to relay-2 at once. A last Cooling from before relay-1 died
+// voids it, as kubelet gives a claim back before it says that the Pod
+// Failed or Succeeded.
 func NotFreed(c Crashed) g1.Observation {
-	end := c.ended()
+	type version struct {
+		state string // of the taint, "" for none
+		at    uint64
+	}
+	type block struct {
+		last     version
+		known    version // the last one before a use that may be relay-1's or relay-2's
+		released bool    // by relay-1, since its end
+		taken    bool    // by relay-2
+	}
+	end, given := c.ended(), c.given()
 	var fails, voids []string
 	held := false
-	// tainted has the last taint of each block.
-	tainted, cooled := map[string]string{}, map[string]bool{}
-	for _, s := range c.Slices {
+	blocks := map[string]*block{}
+	for _, s := range c.slicesWith(given) {
+		at := rv(s.ResourceVersion)
+		after, has := end > 0 && at > end, given > 0 && at >= given
 		for _, d := range s.Spec.Devices {
-			state := ""
+			now, is := version{at: at}, "published without a taint"
 			for _, t := range d.Taints {
 				if t.Key == "dra.voip/state" {
-					state = t.Value
+					now.state = t.Value
 				}
 			}
-			after := end > 0 && rv(s.ResourceVersion) > end
+			// Only an Available block is published Frozen.
+			if now.state == "Frozen" {
+				now.state, is = "", "published Frozen"
+			}
+			b := blocks[d.Name]
+			if b == nil {
+				b = &block{}
+				blocks[d.Name] = b
+			}
+			idle := slices.Contains([]string{"Cleaning", "Cooling", "Quarantined"}, now.state)
+			used := now.state != "" && !idle
+			takes, from := after && !b.taken && (has || used && b.released), b.last
+			if takes {
+				from, is = b.known, "relay-2's"
+			}
+			b.taken = b.taken || has || takes
 			switch {
-			case state == "Cooling" && after:
-				cooled[d.Name] = true
-			case state != "":
-				tainted[d.Name] = state
-				held = held || !after
-			case tainted[d.Name] != "" && !after:
-				fails = append(fails, fmt.Sprintf("%s is published without a taint at resourceVersion %s, before relay-1's end at %d", d.Name, s.ResourceVersion, end))
-			case tainted[d.Name] == "Cooling" && !cooled[d.Name] && c.died():
+			case now.state != "" && !takes, from.state == "", after && from.state == "Cooling" && from.at > end:
+			case !after:
+				fails = append(fails, fmt.Sprintf("%s is %s at resourceVersion %d, before relay-1's end at %d", d.Name, is, at, end))
+			case from.state == "Cooling" && c.died():
 				voids = append(voids, fmt.Sprintf("%s was Cooling before relay-1 was seen to end at %d, not deleted", d.Name, end))
-			case tainted[d.Name] != "" && !cooled[d.Name]:
-				fails = append(fails, fmt.Sprintf("%s is published without a taint at resourceVersion %s, never Cooling after relay-1's end", d.Name, s.ResourceVersion))
+			default:
+				fails = append(fails, fmt.Sprintf("%s is %s at resourceVersion %d, straight after %s at %d and not Cooling since relay-1's end at %d", d.Name, is, at, from.state, from.at, end))
+			}
+			held = held || now.state != "" && !after
+			b.released = b.released || after && idle
+			b.last = now
+			if !used || !after || b.taken {
+				b.known = now
 			}
 		}
 	}

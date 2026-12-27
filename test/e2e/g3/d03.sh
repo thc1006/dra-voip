@@ -113,7 +113,7 @@ for _ in {1..30}; do
 done
 add_relay "$ns" relay-2 "$worker"
 until_ready 600 "$ns" relay-1
-# A new taint takes up to 10 s to reach the slice; one never seen is judged.
+# The taint is on the slice before relay-1 is Ready; one never seen is judged.
 for _ in {1..15}; do
   slice "$worker" | jq -s -e 'any(.[].spec.devices[]?; (.taints // []) != [])' >/dev/null && break
   sleep 2
