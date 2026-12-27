@@ -40,6 +40,7 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // staleReasons are the reasons of reconcile rows 10 and 13.
@@ -82,6 +83,10 @@ var memoryPoints = map[string]string{
 	"memory-after-cas":       fault.PrepareAfterCAS,
 }
 
+// memoryCall is D14's memory variant that pauses no Prepare: relay-1 runs
+// before the snapshot, and only a call follows it.
+const memoryCall = "memory-call"
+
 // Reverted is what a memory variant of D14 saw: its variant, the fault
 // point the paused Prepare waits at and the lines of fault-hits.log after
 // the revert, the snapshot and revert steps, the record's generation at
@@ -110,7 +115,7 @@ func D14Precondition(m Reverted) g1.Observation {
 		voids = append(voids, "fault point "+m.Point+" was not hit before the snapshot")
 	}
 	if !m.toSnapshot() {
-		voids = append(voids, fmt.Sprintf("snapshot %s taken %q, revert to %q", m.Snapshot.Name, m.Snapshot.State, m.Revert.Name))
+		voids = append(voids, m.otherSnapshot())
 	}
 	if m.Generations[1] <= m.Generations[0] {
 		voids = append(voids, fmt.Sprintf("the record's generation went from %d to %d, not on", m.Generations[0], m.Generations[1]))
@@ -129,6 +134,59 @@ func (m Reverted) paused() bool { return slices.Contains(m.Hits, m.Point+" pause
 // toSnapshot reports whether the revert went back to the memory snapshot.
 func (m Reverted) toSnapshot() bool {
 	return m.Snapshot.State == "running" && m.Revert.Op == "revert" && m.Revert.Name == m.Snapshot.Name
+}
+
+// CallAfter is what memory-call saw between the snapshot and the revert:
+// the record's writeID after the one, before the call and before the other,
+// relay-1's Pod before the revert, the call's run and the RelayEpochs at its
+// start. Err says why these may not be known.
+type CallAfter struct {
+	WriteIDs [3]string
+	Relay1   corev1.Pod
+	Call     runjson.Run
+	Epochs   []v1alpha1.RelayEpoch
+	Err      error
+}
+
+// moved reports whether the record's writeID changed twice.
+func (c CallAfter) moved() bool {
+	w := c.WriteIDs
+	return !slices.Contains(w[:], "") && w[0] != w[1] && w[1] != w[2] && w[0] != w[2]
+}
+
+// CallPrecondition judges d14-precondition for memory-call: the revert went
+// back to the memory snapshot, and between the two a call went through
+// relay-1, which was still Ready before the revert, and the record's
+// writeID changed twice.
+func CallPrecondition(m Reverted, c CallAfter) g1.Observation {
+	var voids []string
+	if !m.toSnapshot() {
+		voids = append(voids, m.otherSnapshot())
+	}
+	if !c.moved() {
+		voids = append(voids, fmt.Sprintf("the record's writeID was %q after the snapshot, %q before the call and %q before the revert, not another each time", c.WriteIDs[0], c.WriteIDs[1], c.WriteIDs[2]))
+	}
+	if podReady(c.Relay1) != corev1.ConditionTrue {
+		voids = append(voids, "relay-1 was not Ready before the revert")
+	}
+	if c.Err != nil {
+		return g1.NewObservation("d14-precondition", nil, append(voids, c.Err.Error()))
+	}
+	voids = append(voids, lostEvidence(c.Call)...)
+	answer, bye := callTimes(c.Call)
+	// An answer that was not seen is before the snapshot too.
+	if bye.IsZero() || answer.Before(m.Snapshot.Ended) || bye.After(m.Revert.Started) {
+		voids = append(voids, fmt.Sprintf("the call from %s to %s is not between the snapshot's end at %s and the revert at %s", answer, bye, m.Snapshot.Ended, m.Revert.Started))
+	}
+	if len(c.Epochs) != 1 || c.Epochs[0].Spec.ClaimUID != m.Paused {
+		voids = append(voids, "relay-1's RelayEpoch was not the only one when the call began")
+	}
+	return g1.NewObservation("d14-precondition", nil, voids)
+}
+
+// otherSnapshot says which snapshot was taken and which reverted to.
+func (m Reverted) otherSnapshot() string {
+	return fmt.Sprintf("snapshot %s taken %q, revert to %q", m.Snapshot.Name, m.Snapshot.State, m.Revert.Name)
 }
 
 // NoNewGrant judges d14-no-new-grant for a memory variant: nothing is
@@ -325,6 +383,20 @@ func RelayGone(containers []string, err error) g1.Observation {
 	return g1.NewObservation("d14-relay-gone", nil, voids)
 }
 
+// RelayKilled judges d14-relay-gone for memory-call, whose snapshot has
+// relay-1 running: after the quarantine none of its containers runs. It is
+// void when err says that the list is not whole.
+func RelayKilled(containers []string, err error) g1.Observation {
+	var fails, voids []string
+	switch {
+	case err != nil:
+		voids = append(voids, err.Error())
+	case len(containers) > 0:
+		fails = append(fails, "relay-1 still runs on the worker after the revert: "+strings.Join(containers, " "))
+	}
+	return g1.NewObservation("d14-relay-gone", fails, voids)
+}
+
 // listed returns the words of dir's file name before its last line, which
 // d14lab.sh writes as "listed" once it has them all.
 func listed(dir, name string) ([]string, error) {
@@ -342,13 +414,20 @@ func listed(dir, name string) ([]string, error) {
 // reverted reads what a memory variant of D14 left in dir.
 func reverted(dir string, m *Reverted) error {
 	var paused resourceapi.ResourceClaim
-	for name, v := range map[string]any{"snapshot.json": &m.Snapshot, "revert.json": &m.Revert, "relay-2.json": &m.Relay2,
-		"relay-1-claim.json": &paused} {
+	files := map[string]any{"snapshot.json": &m.Snapshot, "revert.json": &m.Revert, "relay-1-claim.json": &paused}
+	if m.Variant != memoryCall {
+		files["relay-2.json"] = &m.Relay2
+	}
+	for name, v := range files {
 		if err := readJSON(filepath.Join(dir, name), v); err != nil {
 			return err
 		}
 	}
 	m.Paused = string(paused.UID)
+	_, m.Before, m.BeforeErr = nodeLog(dir, "node-before-snapshot.log")
+	if m.Variant == memoryCall {
+		return nil
+	}
 	hits, err := os.ReadFile(filepath.Join(dir, "fault-hits.log"))
 	if err != nil {
 		return err
@@ -356,8 +435,19 @@ func reverted(dir string, m *Reverted) error {
 	for l := range strings.Lines(string(hits)) {
 		m.Hits = append(m.Hits, strings.TrimSuffix(l, "\n"))
 	}
-	_, m.Before, m.BeforeErr = nodeLog(dir, "node-before-snapshot.log")
 	return nil
+}
+
+// callAfter reads what memory-call left in dir of the call and of the
+// record before it. A file that is missing or cut leaves these not known.
+func callAfter(dir string) CallAfter {
+	var c CallAfter
+	var next v1alpha1.EndpointOwnership
+	var epochs v1alpha1.RelayEpochList
+	c.Err = errors.Join(readJSON(filepath.Join(dir, "eo-next.json"), &next), readJSON(filepath.Join(dir, "relay-1-before.json"), &c.Relay1),
+		readJSON(filepath.Join(dir, "call", "run.json"), &c.Call), readJSON(filepath.Join(dir, "call-relayepochs.json"), &epochs))
+	c.WriteIDs[1], c.Epochs = next.Status.WriteID, epochs.Items
+	return c
 }
 
 // backWait is the least time that dra-voip-node has to come back once its
@@ -499,7 +589,7 @@ func D14(dir string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	variant := strings.TrimSpace(string(b))
-	if _, memory := memoryPoints[variant]; !memory && variant != "before-grant" && variant != "disk" {
+	if _, memory := memoryPoints[variant]; !memory && !slices.Contains([]string{"before-grant", "disk", memoryCall}, variant) {
 		return nil, fmt.Errorf("variant %q", variant)
 	}
 	if variant == "before-grant" {
@@ -526,13 +616,15 @@ func D14(dir string) ([]g1.Observation, error) {
 
 // d14State judges the worker of D14's variant in dir by D07's checks of the
 // node's return, StaleReason, and NoNewGrant or NoGrantBack; on the lab
-// first by RelayGone. Once the worker's state is older than the record, a
-// block released or granted fails the run whatever its setup. In a memory
-// variant whose Prepare did not pause, only a new txnID shows such a grant.
+// first by RelayGone, or RelayKilled in memory-call. Once the worker's
+// state is older than the record, a block released or granted fails the run
+// whatever its setup. In a memory variant whose Prepare did not pause, only
+// a new txnID shows such a grant.
 // A BlockQuarantine for a wrong reason fails it when the copy was taken
 // before the grant.
 func d14State(dir, variant string) ([]g1.Observation, error) {
 	point, memory := memoryPoints[variant]
+	memory = memory || variant == memoryCall
 	var obs []g1.Observation
 	var copied, granted, after v1alpha1.EndpointOwnership
 	var epochs v1alpha1.RelayEpochList
@@ -549,14 +641,18 @@ func d14State(dir, variant string) ([]g1.Observation, error) {
 		return nil, errors.New("eo-granted.json: the record has no owner")
 	}
 	node := granted.Spec.Owners[len(granted.Spec.Owners)-1].NodeName
-	// On the lab relay-1 does not run on the reverted VM, so nothing kills it.
+	// On the lab relay-1 is judged by its containers, not by its Pod.
 	r := g1.Recovery{Node: node, Kill: variant == "before-grant", Conflicts: [2]int{len(granted.Status.Conflicts), len(after.Status.Conflicts)}}
 	for _, b := range granted.Spec.Blocks {
 		r.Blocks = append(r.Blocks, b.Name)
 	}
 	_, err := os.Stat(filepath.Join(dir, "node-back"))
 	r.Restarted = err == nil
-	if variant != "before-grant" {
+	switch variant {
+	case "before-grant":
+	case memoryCall:
+		obs = append(obs, RelayKilled(listed(dir, "relay-1-crictl.txt")))
+	default:
 		obs = append(obs, RelayGone(listed(dir, "relay-1-crictl.txt")))
 	}
 	switch {
@@ -612,6 +708,15 @@ func d14State(dir, variant string) ([]g1.Observation, error) {
 		return nil, err
 	}
 	rows := []g1.Observation{g1.FailClosed(r), stale, newTxn(NoNewGrant(m), granted.Status.TxnID, after.Status.TxnID)}
+	if variant == memoryCall {
+		c := callAfter(dir)
+		c.WriteIDs[0], c.WriteIDs[2] = copied.Status.WriteID, granted.Status.WriteID
+		pre := CallPrecondition(m, c)
+		if m.toSnapshot() && c.moved() {
+			pre = besideFail(pre, "d14-setup", append(slices.Clone(obs), rows...))
+		}
+		return append(append(obs, pre), rows...), nil
+	}
 	pre := D14Precondition(m)
 	if m.toSnapshot() && m.Generations[1] > m.Generations[0] {
 		sure := rows

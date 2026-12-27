@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g3/labfake"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -465,6 +467,103 @@ func TestD14Variants(t *testing.T) {
 				if o.Result != tt.want[i] {
 					t.Errorf("%s = %s %q, want %s", o.Kind, o.Result, o.Reasons, tt.want[i])
 				}
+			}
+		})
+	}
+}
+
+// writeCall writes the files of a run of memory-call over writeLab's: relay-1
+// ran before the snapshot, a call went through it from 100 s to 160 s,
+// between the snapshot and the revert, and the writeID changed before the
+// call and after it.
+func writeCall(t *testing.T) string {
+	t.Helper()
+	dir := writeLab(t, memoryCall)
+	for _, name := range []string{"fault-hits.log", "relay-2.json"} {
+		edit(t, dir, name, "")
+	}
+	eo := func(w string) string {
+		return `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3,"txnID":"t3","writeID":"` + w + `"}}`
+	}
+	step := func(op string, from, to int64) string {
+		at := func(s int64) string { return time.Unix(s, 0).UTC().Format(time.RFC3339) }
+		return fmt.Sprintf(`{"vm":"worker-a","name":"d14","op":%q,"state":"running","started":%q,"ended":%q}`, op, at(from), at(to))
+	}
+	for name, s := range map[string]string{
+		"eo-copy.json": eo("w1"), "eo-next.json": eo("w2"), "eo-granted.json": eo("w3"), "eo-after.json": eo("w3"),
+		"snapshot.json": step("snapshot", 80, 90), "revert.json": step("revert", 170, 175),
+		"relayepochs-copy.json": `{"items":[{"spec":{"claimUID":"c1"}}]}`, "call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c1"}}]}`,
+		"relay-1-before.json":         `{"status":{"conditions":[{"type":"Ready","status":"True"}]}}`,
+		"blockquarantines-after.json": `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"DuplicateIdentity"}}]}`,
+	} {
+		edit(t, dir, name, s)
+	}
+	labfake.WriteFiles(t, map[string]string{filepath.Join(dir, "call", "run.json"): m07Run(t, 100, 160)})
+	return dir
+}
+
+func TestD14MemoryCall(t *testing.T) {
+	const (
+		granted = `dravoip-event {"seq":1,"kind":"block-state","data":{"block":"b1","from":"Starting","to":"Quarantined"}}` + "\n" +
+			`dravoip-event {"seq":2,"kind":"cas","data":{"kind":"Grant","ok":true}}` + "\n"
+		first   = `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3,"txnID":"t3","writeID":"w1"}}`
+		second  = `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3,"txnID":"t3","writeID":"w2"}}`
+		noWrite = `{"spec":{"owners":[{"nodeName":"w"}],"blocks":[{"name":"b1"}]},"status":{"generation":3,"txnID":"t3"}}`
+		other   = `{"vm":"worker-a","name":"d14","op":"snapshot","state":"shutoff","ended":"1970-01-01T00:01:30Z"}`
+		running = "3f2a\nlisted\n"
+	)
+	for _, tc := range []struct {
+		name  string
+		files map[string]string // to change; "" removes one
+		want  runjson.VerdictValue
+		why   string // in its reasons
+	}{
+		{name: "quarantined", want: "PASS"},
+		{name: "writeID never changed", files: map[string]string{"eo-next.json": first, "eo-granted.json": first}, want: "INVALID", why: `writeID was "w1" after the snapshot, "w1" before the call and "w1" before the revert`},
+		{name: "writeID changed before the call only", files: map[string]string{"eo-granted.json": second}, want: "INVALID", why: `"w2" before the call and "w2" before the revert`},
+		{name: "writeID changed after the call began only", files: map[string]string{"eo-next.json": first}, want: "INVALID", why: `"w1" before the call and "w3" before the revert`},
+		{name: "writeID back to the first", files: map[string]string{"eo-granted.json": first}, want: "INVALID", why: `"w2" before the call and "w1" before the revert`},
+		{name: "writeID changed once, relay-1 runs", files: map[string]string{"eo-granted.json": second, "relay-1-crictl.txt": running}, want: "INVALID", why: "writeID"},
+		{name: "writeID changed once, not quarantined", files: map[string]string{"eo-granted.json": second, "blockquarantines-after.json": `{"items":[]}`}, want: "INVALID", why: "writeID"},
+		{name: "no writeID after the snapshot", files: map[string]string{"eo-copy.json": noWrite}, want: "INVALID", why: `writeID was ""`},
+		{name: "no writeID before the call", files: map[string]string{"eo-next.json": noWrite}, want: "INVALID", why: `"" before the call`},
+		{name: "no writeID before the revert", files: map[string]string{"eo-granted.json": noWrite}, want: "INVALID", why: `and "" before`},
+		{name: "record before the call not read", files: map[string]string{"eo-next.json": ""}, want: "INVALID", why: "eo-next.json"},
+		{name: "record before the call cut", files: map[string]string{"eo-next.json": `{"status":{`}, want: "INVALID", why: "eo-next.json"},
+		{name: "disk snapshot", files: map[string]string{"snapshot.json": other}, want: "INVALID", why: `taken "shutoff"`},
+		{name: "relay-1 not Ready before", files: map[string]string{"relay-1-before.json": `{"status":{"phase":"Failed"}}`}, want: "INVALID", why: "relay-1 was not Ready"},
+		{name: "relay-1 before not read", files: map[string]string{"relay-1-before.json": ""}, want: "INVALID", why: "relay-1-before.json"},
+		{name: "answered before the snapshot's end", files: map[string]string{"call/run.json": m07Run(t, 89, 160)}, want: "INVALID", why: "is not between"},
+		{name: "ended after the revert", files: map[string]string{"call/run.json": m07Run(t, 100, 170)}, want: "INVALID", why: "is not between"},
+		{name: "never answered", files: map[string]string{"call/run.json": `{"smoke":[{"name":"run","ok":true}]}`}, want: "INVALID", why: "is not between"},
+		{name: "end not seen", files: map[string]string{"call/run.json": `{"smoke":[{"name":"run","ok":true}],"ngRequests":[{"at":"1970-01-01T00:01:40Z","command":"answer"}]}`}, want: "INVALID", why: "is not between"},
+		{name: "call not judged", files: map[string]string{"call/run.json": strings.Replace(m07Run(t, 100, 160), `"ok":true`, `"ok":false`, 1)}, want: "INVALID", why: `smoke check "run"`},
+		{name: "call missing", files: map[string]string{"call/run.json": ""}, want: "INVALID", why: "run.json"},
+		{name: "call cut", files: map[string]string{"call/run.json": `{"smoke":[`}, want: "INVALID", why: "run.json"},
+		{name: "another relay", files: map[string]string{"call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c1"}},{"spec":{"claimUID":"c2"}}]}`}, want: "INVALID", why: "not the only one"},
+		{name: "another relay alone", files: map[string]string{"call-relayepochs.json": `{"items":[{"spec":{"claimUID":"c2"}}]}`}, want: "INVALID", why: "not the only one"},
+		{name: "relay-1 runs", files: map[string]string{"relay-1-crictl.txt": running}, want: "FAIL", why: "relay-1 still runs"},
+		{name: "relay-1 runs, call missing", files: map[string]string{"relay-1-crictl.txt": running, "call/run.json": ""}, want: "FAIL", why: "relay-1 still runs"},
+		{name: "containers not read", files: map[string]string{"relay-1-crictl.txt": ""}, want: "INVALID", why: "relay-1-crictl.txt"},
+		{name: "containers cut", files: map[string]string{"relay-1-crictl.txt": "3f2a\n"}, want: "INVALID", why: "does not end with the line listed"},
+		{name: "granted", files: map[string]string{"node-after.log": granted}, want: "FAIL", why: "a Grant CAS took effect"},
+		{name: "granted, call cut", files: map[string]string{"node-after.log": granted, "call/run.json": "{"}, want: "FAIL", why: "a Grant CAS took effect"},
+		{name: "not quarantined", files: map[string]string{"blockquarantines-after.json": `{"items":[]}`}, want: "FAIL", why: "b1 on w has no BlockQuarantine"},
+		{name: "another reason", files: map[string]string{"blockquarantines-after.json": `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"SocketLeft"}}]}`}, want: "FAIL", why: "SocketLeft"},
+		{name: "controller on the snapshot's VM", files: map[string]string{"controller-node.txt": "worker-a\nlisted\n"}, want: "INVALID", why: "voip-controller ran on worker-a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeCall(t)
+			for name, s := range tc.files {
+				edit(t, dir, name, s)
+			}
+			obs, err := D14(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := g1.VariantRun{Observations: obs}
+			if r.Judge(); r.Verdict.Value != tc.want || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), tc.why) {
+				t.Errorf("D14() = %v, %s %q, want %s with %q", obs, r.Verdict.Value, r.Verdict.Reasons, tc.want, tc.why)
 			}
 		})
 	}
