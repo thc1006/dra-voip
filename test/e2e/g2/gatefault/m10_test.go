@@ -84,6 +84,7 @@ func m10(l Late) []g1.Observation {
 // rows take the kind they are given.
 func TestBarrierCalls(t *testing.T) {
 	l := late()
+	l.Gate = append(l.Gate, capture.UDP{At: ms(60), Payload: ng("k7", "command", "offer", "call-id", "c9")})
 	for _, calls := range [][]string{{"a1", "c9"}, {"c9", "a1"}} {
 		o := Barrier("m05-barrier", l, calls...)
 		if want := "acceptance-limit/m05-barrier: the journal is sealed before c9's accepted delete"; o.Result != "fail" || !slices.Contains(o.Reasons, runjson.Reason(want)) {
@@ -107,10 +108,28 @@ func TestM10(t *testing.T) {
 		{"cutoff after the release", "INVALID", "not in that order", func(l *Late) { l.Closed.At = t0.Add(3 * time.Second) }},
 		{"offered after the cutoff", "INVALID", "no offer of x1 before", func(l *Late) { l.Gate[1].At, l.Gate[2].At = l.Gate[3].At, l.Gate[3].At }},
 		{"A not heard", "INVALID", "call a1: ua-a does not hear ua-b", func(l *Late) { l.AHeard = errors.New("ua-a does not hear ua-b") }},
-		{"A not carried by R", "INVALID", "R did not carry A", func(l *Late) { l.Gate = l.Gate[1:] }},
+		{"A not carried by R", "INVALID", "R did not carry A", func(l *Late) { l.Gate, l.Journal = l.Gate[1:4], l.Journal[2:] }},
 		{"A ended before the cutoff", "INVALID", "a1 ended before admission closed", func(l *Late) { l.Gate[4].At = ms(1500) }},
 		{"another call ended before the cutoff", "PASS", "", func(l *Late) {
 			l.Gate = slices.Insert(l.Gate, 3, capture.UDP{At: ms(1500), Payload: ng("k15", "command", "delete", "call-id", "b1")})
+		}},
+		{"A in the journal alone, never deleted", "FAIL", "sealed before a1", func(l *Late) {
+			l.Gate, l.Journal = l.Gate[1:4], []journal.Record{{Kind: journal.Request, ID: "r8", CallID: "a1"}, {Kind: journal.Seal}}
+		}},
+		{"A at RTPengine alone, never deleted", "FAIL", "sealed before a1", func(l *Late) {
+			l.Gate, l.Journal, l.Backend[0].Messages[0].Value["command"] = l.Gate[1:4], l.Journal[2:], "offer"
+		}},
+		{"A at RTPengine alone, gate.pcap unreadable", "FAIL", "sealed before a1", func(l *Late) {
+			l.Gate, l.GateErr = nil, errors.New("gate.pcap: missing")
+			l.Journal, l.Backend[0].Messages[0].Value["command"] = l.Journal[2:], "offer"
+		}},
+		{"X's refusal lost", "INVALID", "1 dropped", func(l *Late) {
+			l.Gate, l.GateErr = slices.Delete(l.Gate, 3, 4), errors.New("1 dropped")
+		}},
+		{"X never sent to R", "INVALID", "gate.pcap has no offer of x1", func(l *Late) { l.Gate = slices.Delete(l.Gate, 1, 4) }},
+		{"X never sent to R, but in the journal", "FAIL", "a record of x1", func(l *Late) {
+			l.Gate = slices.Delete(l.Gate, 1, 4)
+			l.Journal = append(l.Journal, journal.Record{Seq: 8, Kind: journal.Request, CallID: "x1"})
 		}},
 		{"A's delete by the gate", "PASS", "", func(l *Late) { l.Journal[0].ID, l.Journal[1].ID = "", "" }},
 		{"another call's delete by the gate", "FAIL", "sealed before a1", func(l *Late) { l.Journal[1].ID, l.Journal[1].CallID = "", "c9" }},
