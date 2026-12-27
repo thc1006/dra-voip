@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -300,18 +301,24 @@ func (c *Cluster) install(t *testing.T, seed uint64, values ...string) {
 }
 
 // Metrics scrapes the metrics of each dra-voip-node and voip-controller
-// Pod through the API server's Pod proxy, by app name and node, as
-// dra-voip-node-NODE.
+// Pod by app name and node, as dra-voip-node-NODE. It reads dra-voip-node
+// through the API server's Pod proxy, and voip-controller from the Pod's
+// own node, which the chart's NetworkPolicy always admits. It leaves out a
+// Pod that is being deleted.
 func (c *Cluster) Metrics() (map[string][]byte, error) {
 	var pods struct {
 		Items []struct {
 			Metadata struct {
-				Name   string            `json:"name"`
-				Labels map[string]string `json:"labels"`
+				Name    string            `json:"name"`
+				Labels  map[string]string `json:"labels"`
+				Deleted string            `json:"deletionTimestamp"`
 			} `json:"metadata"`
 			Spec struct {
 				NodeName string `json:"nodeName"`
 			} `json:"spec"`
+			Status struct {
+				PodIP string `json:"podIP"`
+			} `json:"status"`
 		} `json:"items"`
 	}
 	if err := c.Get(&pods, "pods", "-n", "dra-voip-system", "-l", "app.kubernetes.io/name in (dra-voip-node,voip-controller)"); err != nil {
@@ -320,12 +327,18 @@ func (c *Cluster) Metrics() (map[string][]byte, error) {
 	out := map[string][]byte{}
 	var errs []error
 	for _, p := range pods.Items {
-		app := p.Metadata.Labels["app.kubernetes.io/name"]
-		port := NodeMetricsPort
-		if app == "voip-controller" {
-			port = ControllerMetricsPort
+		if p.Metadata.Deleted != "" {
+			continue
 		}
-		b, err := c.Kubectl("get", "--raw", fmt.Sprintf("/api/v1/namespaces/dra-voip-system/pods/%s:%d/proxy/metrics", p.Metadata.Name, port))
+		app := p.Metadata.Labels["app.kubernetes.io/name"]
+		var b []byte
+		var err error
+		if app == "voip-controller" {
+			b, err = c.Exec(p.Spec.NodeName, "curl", "-fsS", "--max-time", "20",
+				"http://"+net.JoinHostPort(p.Status.PodIP, fmt.Sprint(ControllerMetricsPort))+"/metrics")
+		} else {
+			b, err = c.Kubectl("get", "--raw", fmt.Sprintf("/api/v1/namespaces/dra-voip-system/pods/%s:%d/proxy/metrics", p.Metadata.Name, NodeMetricsPort))
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("metrics of %s: %w", p.Metadata.Name, err))
 			continue
