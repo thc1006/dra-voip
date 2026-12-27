@@ -18,12 +18,15 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 const podAdded = `2026-12-22T01:00:00.2Z {"type":"ADDED","object":{"metadata":{"name":"relay-3","uid":"p3","resourceVersion":"2"}}}`
@@ -65,7 +68,8 @@ func writeWatches(t *testing.T, files map[string]string) string {
 
 func TestUsage(t *testing.T) {
 	for _, args := range [][]string{nil, {t.TempDir()}, {t.TempDir(), "relay-3", "relay-4"},
-		{"-kubevoip", "x", t.TempDir(), "relay"}, {"-kubevoip", "-1", t.TempDir(), "relay"}} {
+		{"-kubevoip", "x", t.TempDir(), "relay"}, {"-kubevoip", "-1", t.TempDir(), "relay"},
+		{"-media", "10.77.0.11", t.TempDir(), "relay-3"}} {
 		if got := run(args, io.Discard, io.Discard); got != 2 {
 			t.Errorf("run(%q) = %d, want 2", args, got)
 		}
@@ -128,5 +132,49 @@ func TestKubeVoIPExpansion(t *testing.T) {
 		if out.String() != tc.want+"\n" {
 			t.Errorf("run(-kubevoip %s) wrote %s, want %s", tc.replica, out.String(), tc.want)
 		}
+	}
+}
+
+func TestProbes(t *testing.T) {
+	const steps = `{"accepted":"2026-12-22T01:00:00.1Z","allocated":"2026-12-22T01:00:00.3Z","ready":"2026-12-22T01:00:03.5Z"`
+	const media = "10.77.0.11:20512-20767"
+	line := func(ms int, to string, i int) string {
+		at := time.Date(2026, 12, 22, 1, 0, 4, ms*int(time.Millisecond), time.UTC).Add(time.Duration(i) * 20 * time.Millisecond)
+		return fmt.Sprintf("%s\t10.77.0.23:4000\t%s\t7\t%d\t0\t0\tfalse\t%064d\n", at.Format(time.RFC3339Nano), to, i, i)
+	}
+	var in, out strings.Builder
+	for i := range 60 {
+		out.WriteString(line(0, "10.77.0.11:20600", i))
+		in.WriteString(line(250, "10.77.0.24:4000", i))
+	}
+	files := maps.Clone(watches)
+	files["probes.tsv"] = "1\t2026-12-22T01:00:04Z"
+	dir := writeWatches(t, files)
+	for _, ua := range []string{"ua-c", "ua-d"} {
+		d := filepath.Join(dir, "probes", "1", ua, "out")
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for f, s := range map[string]string{"rtp-in.tsv": in.String(), "rtp-out.tsv": out.String(), "exit-status": "0\n"} {
+			if err := os.WriteFile(filepath.Join(d, f), []byte(s), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var got bytes.Buffer
+	if rc := run([]string{"-media", media, dir, "relay-3"}, &got, io.Discard); rc != 0 {
+		t.Errorf("run(-media) = %d, want 0", rc)
+	}
+	want := steps + `,"probe":"2026-12-22T01:00:04.25Z","first":"2026-12-22T01:00:04.25Z",` +
+		`"probes":[{"name":"1","start":"2026-12-22T01:00:04Z","passed":"2026-12-22T01:00:04.25Z","to":["10.77.0.11:20600","10.77.0.11:20600"]}]}` + "\n"
+	if got.String() != want {
+		t.Errorf("run(-media) wrote %s, want %s", got.String(), want)
+	}
+	if err := os.Remove(filepath.Join(dir, "probes", "1", "ua-d", "out", "exit-status")); err != nil {
+		t.Fatal(err)
+	}
+	got.Reset()
+	if rc := run([]string{"-media", media, dir, "relay-3"}, &got, io.Discard); rc != 1 || got.String() != steps+"}\n" {
+		t.Errorf("run(-media) without a UA's exit-status = %d and wrote %s, want 1 and %s}", rc, got.String(), steps)
 	}
 }

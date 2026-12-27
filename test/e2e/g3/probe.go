@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -131,4 +132,44 @@ func matched(out, in []sip.Packet) []sip.Packet {
 		}
 	}
 	return ps
+}
+
+// Media is the address and the ports on which a relay takes media.
+type Media struct {
+	IP         netip.Addr
+	Start, End uint16
+}
+
+// ParseMedia parses IP:START-END.
+func ParseMedia(s string) (Media, error) {
+	first, last, _ := strings.Cut(s, "-")
+	from, err := netip.ParseAddrPort(first)
+	end, eerr := strconv.ParseUint(last, 10, 16)
+	if err := errors.Join(err, eerr); err != nil {
+		return Media{}, fmt.Errorf("%q is not IP:START-END: %w", s, err)
+	}
+	return Media{IP: from.Addr(), Start: from.Port(), End: uint16(end)}, nil
+}
+
+// has reports whether a is one of m's.
+func (m Media) has(a netip.AddrPort) bool {
+	return a.Addr() == m.IP && a.Port() >= m.Start && a.Port() <= m.End
+}
+
+// AddProbes sets e's Probe, the first of ps to pass that began after the
+// request, and e's First, the first of those whose media went both ways
+// through m, the added relay's.
+func (e *Expansion) AddProbes(ps []Probe, m Media) {
+	for _, p := range ps {
+		if e.Accepted.IsZero() || p.Start.Before(e.Accepted) || p.Passed.IsZero() {
+			continue
+		}
+		if e.Probe.IsZero() {
+			e.Probe = p.Passed
+		}
+		if m.has(p.To[0]) && m.has(p.To[1]) {
+			e.First = p.Passed
+			return
+		}
+	}
 }

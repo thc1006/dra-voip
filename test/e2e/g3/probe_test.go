@@ -120,3 +120,47 @@ func TestReadProbes(t *testing.T) {
 		})
 	}
 }
+
+func TestAddProbes(t *testing.T) {
+	media, err := ParseMedia("10.77.0.11:20512-20767")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := func(start, passed float64, to, back string) Probe {
+		p := Probe{Start: at(start), To: [2]netip.AddrPort{netip.MustParseAddrPort(to), netip.MustParseAddrPort(back)}}
+		if passed > 0 {
+			p.Passed = at(passed)
+		}
+		return p
+	}
+	const added, end, old, over = "10.77.0.11:20512", "10.77.0.11:20767", "10.77.0.11:20511", "10.77.0.11:20768"
+	for _, tc := range []struct {
+		name          string
+		accepted      time.Time
+		probes        []Probe
+		probed, first time.Time
+	}{
+		{"through an old relay, then the new one", at(2), []Probe{probe(1, 2.5, added, added), probe(3, 0, added, added), probe(4, 5, old, old),
+			probe(6, 7, added, end), probe(8, 9, added, added)}, at(5), at(7)},
+		{"past the range", at(2), []Probe{probe(3, 4, over, over)}, at(4), time.Time{}},
+		{"one side on another relay", at(2), []Probe{probe(3, 4, added, old)}, at(4), time.Time{}},
+		{"on another node", at(2), []Probe{probe(3, 4, "10.77.0.12:20512", "10.77.0.12:20512")}, at(4), time.Time{}},
+		{"no request seen", time.Time{}, []Probe{probe(3, 4, added, added)}, time.Time{}, time.Time{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := Expansion{Accepted: tc.accepted}
+			e.AddProbes(tc.probes, media)
+			if want := (Expansion{Accepted: tc.accepted, Probe: tc.probed, First: tc.first}); e != want {
+				t.Errorf("AddProbes gave %+v, want %+v", e, want)
+			}
+		})
+	}
+}
+
+func TestParseMedia(t *testing.T) {
+	for _, s := range []string{"", "10.77.0.11", "10.77.0.11:20512", "10.77.0.11:20512-", "10.77.0.11:20512-70000", "relay:1-2"} {
+		if m, err := ParseMedia(s); err == nil {
+			t.Errorf("ParseMedia(%q) = %+v, want an error", s, m)
+		}
+	}
+}

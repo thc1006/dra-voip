@@ -17,13 +17,17 @@ limitations under the License.
 // Command expansion writes as JSON when the watches of a G3 run got each
 // step of adding Relay NAME (g3.Expansion), from the watch files in DIR.
 // With -kubevoip, NAME is a KubeVoIP MediaRelay and the step is adding
-// its replica REPLICA.
+// its replica REPLICA. With -media, the media address of the added relay,
+// it also gives the probe calls in DIR and when the first of them passed.
+// A probe call whose evidence is not whole is named on stderr, and the
+// exit status is 1.
 //
-// Usage: expansion [-kubevoip REPLICA] DIR NAME
+// Usage: expansion [-kubevoip REPLICA] [-media IP:START-END] DIR NAME
 package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -34,26 +38,43 @@ import (
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
+const usage = "usage: expansion [-kubevoip REPLICA] [-media IP:START-END] DIR NAME"
+
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("expansion", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	replica := fs.Int("kubevoip", 0, "the KubeVoIP replica added")
+	var media *g3.Media
+	fs.Func("media", "where the added relay takes media", func(s string) error {
+		m, err := g3.ParseMedia(s)
+		media = &m
+		return err
+	})
 	err := fs.Parse(args)
 	kubevoip := false
-	fs.Visit(func(*flag.Flag) { kubevoip = true }) // -kubevoip is the only flag
+	fs.Visit(func(f *flag.Flag) { kubevoip = kubevoip || f.Name == "kubevoip" })
 	if err != nil || fs.NArg() != 2 || kubevoip && *replica < 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: expansion [-kubevoip REPLICA] DIR NAME")
+		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	var e g3.Expansion
+	var e struct {
+		g3.Expansion
+		Probes []g3.Probe `json:"probes,omitempty"`
+	}
 	if kubevoip {
-		e, err = g3.ReadKubeVoIPExpansion(fs.Arg(0), fs.Arg(1), *replica)
+		e.Expansion, err = g3.ReadKubeVoIPExpansion(fs.Arg(0), fs.Arg(1), *replica)
 	} else {
-		e, err = g3.ReadExpansion(fs.Arg(0), fs.Arg(1))
+		e.Expansion, err = g3.ReadExpansion(fs.Arg(0), fs.Arg(1))
+	}
+	var perr error
+	if err == nil && media != nil {
+		e.Probes, perr = g3.ReadProbes(fs.Arg(0))
+		e.AddProbes(e.Probes, *media)
 	}
 	if err == nil {
 		err = json.NewEncoder(stdout).Encode(e)
 	}
+	err = errors.Join(err, perr)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
