@@ -61,6 +61,10 @@ func Analyze(in Input) (Result, error) {
 	cs := calls(r.Directions)
 	a, legs := network(in, cs, call.Duration, pts)
 	a.RunID = string(r.RunID)
+	if len(sight.lost) > 0 {
+		a.Judgments = append(a.Judgments, judge.Judgment{Kind: judge.CaptureCompleteness, Result: judge.Void, Reasons: sight.lost,
+			Evidence: []string{NATPoints[1].ID}, EvidenceFrom: r.Start, EvidenceTo: r.End})
+	}
 	if in.Fork != "" && len(cs) > 0 && len(pts) > 0 {
 		c := g0a.Call{Caller: cs[0].From, Callee: cs[0].To, Duration: call.Duration}
 		a.Judgments = append(a.Judgments, forked(r, in, c, pts, sight)...)
@@ -317,10 +321,27 @@ func points(in Input) ([]seen, sights, error) {
 		if i < 0 {
 			return nil, sights{}, errors.New("a run behind a NAT needs the capture point " + NATPoints[1].ID)
 		}
+		u := slices.IndexFunc(in.Topology.UAs, func(u topology.UA) bool { return in.NAT.Inside.Contains(u.IP) })
+		if u < 0 {
+			return nil, sights{}, fmt.Errorf("no UA of the topology is in %v, behind the NAT", in.NAT.Inside)
+		}
 		for j := range pts {
-			if j != i {
-				pts[j].udps = nat.Unmap(pts[j].udps, in.NAT.Align(pts[i].udps, pts[j].udps))
+			if j == i {
+				continue
 			}
+			flows := in.NAT.Align(pts[i].udps, pts[j].udps)
+			lost := in.NAT.Unpaired(in.Topology.UAs[u].IP, pts[j].udps, flows)
+			for _, f := range lost {
+				why := judge.ObservationInput.Reason(fmt.Sprintf("the capture %s has no datagram of the flow %v to %v", pts[i].ID, f.Outer, f.Remote))
+				if !slices.Contains(sight.lost, why) {
+					sight.lost = append(sight.lost, why)
+				}
+			}
+			// Only a NAT that keeps the ports tells where a lost flow is inside.
+			if in.NAT.Mode == nat.Preserve {
+				flows = append(flows, lost...)
+			}
+			pts[j].udps = nat.Unmap(pts[j].udps, flows)
 		}
 	}
 	for _, p := range pts {
@@ -384,10 +405,12 @@ func uaHealth(r runjson.Run, s sights) []runjson.CaptureHealth {
 
 // sights are the RTP legs each capture point saw, by its ID, and the
 // point that sees each host's own traffic; first for a host not in hosts.
+// lost has a reason for each flow through in.NAT that its inside lacks.
 type sights struct {
 	legs  map[string][]rtp.Leg
 	hosts map[string]string
 	first string
+	lost  []string
 }
 
 // point returns the ID of the capture point that sees host.

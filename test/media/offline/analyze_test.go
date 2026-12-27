@@ -35,6 +35,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/nat"
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -207,12 +208,12 @@ func TestPointsNAT(t *testing.T) {
 	const relay = "10.77.10.11:20000"
 	writePcap(t, dir, "capture/nat-inside.pcap", []capture.UDP{u("10.77.11.21:4000", relay, "a"), u(relay, "10.77.11.21:4000", "b")})
 	writePcap(t, dir, "capture/bridge.pcap", []capture.UDP{u("10.77.10.21:40002", relay, "a"), u(relay, "10.77.10.21:40002", "b"),
-		u("10.77.10.22:4000", relay, "c")})
-	n, _, err := nat.Behind(topology.G0a(), "ua-a", nat.Rewrite)
+		u("10.77.10.22:4000", relay, "c"), u("10.77.10.21:40006", relay, "d")})
+	n, inner, err := nat.Behind(topology.G0a(), "ua-a", nat.Rewrite)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pts, _, err := points(Input{Dir: dir, Points: NATPoints, NAT: &n})
+	pts, sight, err := points(Input{Dir: dir, Topology: g0a.WithUA(topology.G0a(), inner), Points: NATPoints, NAT: &n})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,12 +221,87 @@ func TestPointsNAT(t *testing.T) {
 	for _, x := range pts[0].udps {
 		got = append(got, x.Src.String()+">"+x.Dst.String())
 	}
-	want := []string{"10.77.11.21:4000>" + relay, relay + ">10.77.11.21:4000", "10.77.10.22:4000>" + relay}
+	want := []string{"10.77.11.21:4000>" + relay, relay + ">10.77.11.21:4000", "10.77.10.22:4000>" + relay, "10.77.10.21:40006>" + relay}
 	if pts[0].ID != "bridge" || !slices.Equal(got, want) {
 		t.Errorf("point %s has %q, want bridge with %q", pts[0].ID, got, want)
 	}
+	if len(sight.lost) != 1 || !strings.Contains(sight.lost[0], "10.77.10.21:40006 to "+relay) {
+		t.Errorf("flows missing inside: %q, want the one from port 40006", sight.lost)
+	}
 	if _, _, err := points(Input{Dir: dir, Points: G0aPoints, NAT: &n}); err == nil {
 		t.Error("a NAT run without nat-inside read")
+	}
+}
+
+// TestAnalyzeNATLostFlow judges a call behind a NAT that kept its ports,
+// with a stranger's datagram at the relay's tap. A flow that the capture
+// inside the NAT lacks changes no judgment and adds one that is void.
+func TestAnalyzeNATLostFlow(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, inner, err := nat.Behind(topology.G0b(), "ua-a", nat.Preserve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	judged := func(lost string) (js []string, void []string) {
+		run, pcaps, udps := portBlockG0b(t)
+		run.CaseID, run.Variant, run.Injections, run.Outcome.Declared = "M01", "", nil, "pass"
+		run.Events.FaultInjections = 0
+		relay := udps["tap-worker-a"][0]
+		relay.Src = netip.MustParseAddrPort("10.77.0.99:4000")
+		udps["tap-worker-a"] = append(udps["tap-worker-a"], relay)
+		var inside []capture.UDP
+		for _, id := range []string{"tap-cp", "tap-ua-1"} {
+			for i, u := range udps[id] {
+				u.Payload = bytes.ReplaceAll(u.Payload, []byte("10.77.0.21"), []byte("10.77.1.21"))
+				udps[id][i] = u
+				switch n.Outside {
+				case u.Src.Addr():
+					u.Src = netip.AddrPortFrom(inner.IP, u.Src.Port())
+				case u.Dst.Addr():
+					u.Dst = netip.AddrPortFrom(inner.IP, u.Dst.Port())
+				default:
+					continue
+				}
+				if id != lost {
+					inside = append(inside, u)
+				}
+			}
+		}
+		udps[NATPoints[1].ID] = inside
+		in := g0bRunDir(t, run, append(pcaps, NATPoints[1]), udps)
+		in.Oracle, in.NAT, in.Topology = p, &n, g0a.WithUA(in.Topology, inner)
+		in.Item, _ = baseline.Find("g0b", "N01", "preserve")
+		res, err := Analyze(in)
+		if err != nil {
+			t.Fatalf("lost %q: %v", lost, err)
+		}
+		for _, j := range res.Seen.Judgments {
+			if j.Kind == judge.CaptureCompleteness && j.Result == judge.Void {
+				void = append(void, j.Reasons...)
+				continue
+			}
+			js = append(js, fmt.Sprint(j.Kind, j.Direction, j.Result, j.Reasons, j.Evidence))
+		}
+		return js, void
+	}
+	whole, void := judged("")
+	stranger := func(s string) bool {
+		return strings.Contains(s, "fail") && strings.Contains(s, "1 from outside the call, first 10.77.0.99:4000")
+	}
+	if len(void) > 0 || !slices.ContainsFunc(whole, stranger) {
+		t.Fatalf("with every flow: void %q, judgments %q; want the stranger's datagram to fail alone", void, whole)
+	}
+	for lost, flow := range map[string]string{"tap-ua-1": "10.77.0.21:4000 to 10.77.0.11:20000", "tap-cp": "10.77.0.21:5060 to 10.77.0.10:5060"} {
+		js, void := judged(lost)
+		if !slices.Equal(js, whole) {
+			t.Errorf("without %s inside:\n%s\nwant\n%s", flow, strings.Join(js, "\n"), strings.Join(whole, "\n"))
+		}
+		if len(void) != 1 || !strings.Contains(void[0], flow) {
+			t.Errorf("without %s inside: void for %q", flow, void)
+		}
 	}
 }
 

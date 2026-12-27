@@ -89,6 +89,21 @@ func (n NAT) Align(inside, outside []capture.UDP) []Flow {
 	return flows
 }
 
+// Unpaired returns a flow for each source and destination of outside whose
+// datagrams left Outside but are in none of flows: the capture of Inside
+// lacks them. Its Inner is addr at the port seen outside, as in mode
+// Preserve.
+func (n NAT) Unpaired(addr netip.Addr, outside []capture.UDP, flows []Flow) []Flow {
+	var lost []Flow
+	for _, u := range outside {
+		same := func(f Flow) bool { return f.Outer == u.Src && f.Remote == u.Dst }
+		if u.Src.Addr() == n.Outside && !slices.ContainsFunc(flows, same) && !slices.ContainsFunc(lost, same) {
+			lost = append(lost, Flow{Inner: netip.AddrPortFrom(addr, u.Src.Port()), Outer: u.Src, Remote: u.Dst})
+		}
+	}
+	return lost
+}
+
 // Unmap returns outside with each flow's Outer replaced by its Inner, so
 // that a check reads the flows as Inner sent and got them.
 func Unmap(outside []capture.UDP, flows []Flow) []capture.UDP {
