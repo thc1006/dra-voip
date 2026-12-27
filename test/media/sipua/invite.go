@@ -17,6 +17,7 @@ limitations under the License.
 package sipua
 
 import (
+	"cmp"
 	"net/netip"
 	"strconv"
 )
@@ -27,7 +28,7 @@ const userAgent = "dra-voip-sipua"
 // A firstInvite is an initial INVITE from user at addr to the Request-URI
 // to, sent through the outbound proxy.
 type firstInvite struct {
-	user                string
+	user, domain        string // of its URI; without a domain, addr's IP
 	addr, proxy         netip.AddrPort
 	to                  string
 	callID, tag, branch string
@@ -46,7 +47,7 @@ func (i firstInvite) msg() Msg {
 	return Msg{Start: "INVITE " + i.to + " SIP/2.0", Body: i.sdp, Hdrs: [][2]string{
 		{"via", "SIP/2.0/UDP " + i.addr.String() + ";rport;branch=" + i.branch},
 		{"max-forwards", "70"},
-		{"from", "sip:" + i.user + "@" + i.addr.Addr().String() + ";tag=" + i.tag},
+		{"from", "sip:" + i.user + "@" + cmp.Or(i.domain, i.addr.Addr().String()) + ";tag=" + i.tag},
 		{"to", i.to},
 		{"contact", "<sip:" + i.user + "@" + i.addr.String() + ";ob>"},
 		{"call-id", i.callID},

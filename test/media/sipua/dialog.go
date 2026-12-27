@@ -34,6 +34,7 @@ type dialog struct {
 	rcseq   int      // the CSeq number of the peer's last INVITE
 	via     string   // our Via, without its branch
 	contact string
+	auth    [][2]string // the INVITE's credentials, for the ACK of its 2xx
 }
 
 // uacDialog is the dialog that the 2xx resp to the INVITE inv sets up at
@@ -44,6 +45,11 @@ func uacDialog(inv, resp Msg) *dialog {
 		target: uri(resp.Get("contact")), route: routes(resp), cseq: n, contact: inv.Get("contact")}
 	d.via, _, _ = strings.Cut(inv.Get("via"), ";")
 	slices.Reverse(d.route)
+	for _, h := range inv.Hdrs {
+		if slices.Contains(credentials, h[0]) {
+			d.auth = append(d.auth, h)
+		}
+	}
 	return d
 }
 
@@ -63,7 +69,11 @@ func (d *dialog) request(method, br string) Msg {
 
 // ack is the ACK of a 2xx to d's INVITE with CSeq number n: a transaction
 // of its own (RFC 3261 section 13.2.2.4).
-func (d *dialog) ack(n int, br string) Msg { return d.build("ACK", br, n) }
+func (d *dialog) ack(n int, br string) Msg {
+	m := d.build("ACK", br, n)
+	m.Hdrs = append(m.Hdrs, d.auth...)
+	return m
+}
 
 func (d *dialog) build(method, br string, n int) Msg {
 	m := Msg{Start: method + " " + d.target + " SIP/2.0", Hdrs: [][2]string{{"via", d.via + ";branch=" + br}, {"max-forwards", "70"}}}
