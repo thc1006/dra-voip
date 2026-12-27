@@ -102,6 +102,12 @@ func (o *fakeOps) push(context.Context, RunContext, g0a.Call) error {
 	return o.step("push")
 }
 
+func (o *fakeOps) startNAT(context.Context, RunContext) error { return o.step("startNAT") }
+
+func (o *fakeOps) saveNAT(_ context.Context, _ RunContext, when string) error {
+	return o.step("saveNAT " + when)
+}
+
 func (o *fakeOps) startNetem(context.Context, RunContext, []netemTap) (netemSet, []string, error) {
 	return fakeNetem{o}, o.why["startNetem"], o.step("startNetem")
 }

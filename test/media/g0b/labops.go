@@ -923,6 +923,10 @@ func (o labOps) teardown(ctx context.Context, rc RunContext) (cleanup, evidence 
 			}
 		}
 	}
+	// After the containers, which hold the namespace.
+	if rc.Item.behindNAT() {
+		errs = append(errs, labctl.UANatDown(ctx, o.d.env()))
+	}
 	for _, left := range leftovers(ctx, o.d) {
 		if !strings.Contains(left, "dravoip-mon-") {
 			errs = append(errs, errors.New(left))
