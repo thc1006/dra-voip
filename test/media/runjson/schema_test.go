@@ -57,7 +57,7 @@ func TestSchemaIsJSON(t *testing.T) {
 }
 
 // schemaSHA256 holds the SHA-256 of the schema of each version. Versions
-// 1 to 6 are frozen: a change to the schema bumps SchemaVersion and adds a
+// 1 to 7 are frozen: a change to the schema bumps SchemaVersion and adds a
 // hash here.
 var schemaSHA256 = map[int]string{
 	1: "d63625ed1f1dfc71f5dab4f98fa7e0abd054fcf5b0ef508b0bb1f0213dc59cf2",
@@ -66,6 +66,7 @@ var schemaSHA256 = map[int]string{
 	4: "19c97edb74629c5e30e5d3d46622925b4828b62c24ed73f7b64f790ff7f10751",
 	5: "a227003405172891a471cd6fcabada054309cf5c637d9770a10507d8c1762e3f",
 	6: "2622aea9fee4a92548794967ccb95c4a758abe51932043f632a2a4fe520b00d0",
+	7: "18a1c8adc34050e486d08cd7122e56f9d7b8d0235c53d4080932e897e472c474",
 }
 
 func TestSchemaPinned(t *testing.T) {

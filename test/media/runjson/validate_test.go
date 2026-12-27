@@ -79,8 +79,8 @@ func checkChanges(t *testing.T, base string, cases []change) {
 
 func TestSchemaVersion(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
-		{"0", func(r *Run) { r.SchemaVersion = 0 }, "schemaVersion", "want 6"},
-		{"99", func(r *Run) { r.SchemaVersion = 99 }, "schemaVersion", "want 6"},
+		{"0", func(r *Run) { r.SchemaVersion = 0 }, "schemaVersion", "want 7"},
+		{"99", func(r *Run) { r.SchemaVersion = 99 }, "schemaVersion", "want 7"},
 	})
 }
 

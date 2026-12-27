@@ -61,13 +61,22 @@ func TestClockSet(t *testing.T) {
 
 func TestClocksource(t *testing.T) {
 	const reason = "precondition/clocksource: ua-1 uses tsc"
+	metal := func(r *Run, source string) {
+		r.Build.Platform.BareMetal, r.Clocks.Clocksource[0].Value = true, source
+	}
 	checkChanges(t, "g0b-baseline", []change{
 		{"tsc", func(r *Run) { r.Clocks.Clocksource[1].Value = "tsc" }, "notStarted", "precondition/clocksource"},
 		{"tsc, not started", func(r *Run) {
 			r.Clocks.Clocksource[1].Value = "tsc"
 			notStartedG0b(r, reason)
 		}, "", ""},
-		{"host tsc", func(r *Run) { r.Clocks.Clocksource[0].Value = "tsc" }, "notStarted", "precondition/clocksource"},
+		{"VM host on tsc", func(r *Run) { r.Clocks.Clocksource[0].Value = "tsc" }, "notStarted", "lab-host uses tsc"},
+		{"bare-metal host on tsc", func(r *Run) { metal(r, "tsc") }, "", ""},
+		{"bare-metal host on acpi_pm", func(r *Run) { metal(r, "acpi_pm") }, "notStarted", "lab-host uses acpi_pm"},
+		{"VM on tsc, bare-metal host", func(r *Run) {
+			metal(r, "tsc")
+			r.Clocks.Clocksource[1].Value = "tsc"
+		}, "notStarted", "ua-1 uses tsc"},
 	})
 }
 

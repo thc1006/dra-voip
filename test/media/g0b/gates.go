@@ -86,6 +86,7 @@ type HostFacts struct {
 	Bridge                                bridgenf.State
 	BridgeAt                              time.Time
 	Clocksource, Libvirt, QEMU            string
+	BareMetal                             bool
 	IPv4Forward                           int
 	MemAvailableKiB                       int64
 	ProbeCounterBefore, ProbeCounterAfter uint64
@@ -158,7 +159,9 @@ func hostGates(ctx context.Context, d Deps) (h HostFacts, ran, why []string) {
 	} else {
 		why = append(why, labeled(lab.HostRole, lab.CheckKernel(h.Kernel, 0, base.Kernel.Release))...)
 	}
-	h.Clocksource, _ = clock.Clocksource(hostRoot) // recorded only: the host's is not kvm-clock
+	// Recorded only. A host whose CPU flags cannot be read counts as a VM.
+	h.Clocksource, _ = clock.Clocksource(hostRoot)
+	h.BareMetal, _ = clock.BareMetal(hostRoot)
 	out, err := d.host(ctx, "env", "LC_ALL=C", "virsh", "-c", "qemu:///system", "version")
 	h.Libvirt, h.QEMU = versionOf(out, "Using library: libvirt "), versionOf(out, "Running hypervisor: QEMU ")
 	take("libvirt-version", err, when(h.Libvirt != base.Libvirt || h.QEMU != base.QEMU || h.Libvirt == "",

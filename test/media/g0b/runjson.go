@@ -822,7 +822,7 @@ func build(s Session, d Deps) runjson.Build {
 	b := runjson.Build{
 		Tools:    runjson.Tools{Go: runtime.Version(), ContainerRuntime: "containerd " + v.Containerd},
 		Kernels:  []runjson.Kernel{{Host: lab.HostRole, Role: lab.HostRole, Release: s.Gates.Host.Kernel.Release}},
-		Platform: &runjson.Platform{Libvirt: s.Gates.Host.Libvirt, QEMU: s.Gates.Host.QEMU, CPUModel: cpuModel()},
+		Platform: &runjson.Platform{Libvirt: s.Gates.Host.Libvirt, QEMU: s.Gates.Host.QEMU, CPUModel: cpuModel(), BareMetal: s.Gates.Host.BareMetal},
 		// The build's checks hold SystemdCgroup to true.
 		Kubernetes: &runjson.Kubernetes{Version: v.Kubernetes, Containerd: v.Containerd, Runc: v.Runc,
 			CNIPlugins: strings.Split(v.KubernetesCNIDeb, "-")[0], Flannel: v.Flannel, SystemdCgroup: true},

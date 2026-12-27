@@ -40,7 +40,7 @@ func TestHostGatesPass(t *testing.T) {
 		t.Errorf("ran %q, want %q", ran, want)
 	}
 	if h.ProbeCounterAfter != h.ProbeCounterBefore+1 || h.Libvirt != "11.3.0" || h.QEMU != "10.0.13" ||
-		h.MemAvailableKiB != 40000000 || h.IPv4Forward != 1 || h.Clocksource != "tsc" {
+		h.MemAvailableKiB != 40000000 || h.IPv4Forward != 1 || h.Clocksource != "tsc" || !h.BareMetal {
 		t.Errorf("facts %+v", h)
 	}
 }
