@@ -70,7 +70,7 @@ func TestNamedRunsPass(t *testing.T) {
 		env   []string
 	}{
 		{
-			tests: []string{"TestOtherAuthorityRefused", "TestBaselineRunReadyWhenStarted", "TestBaselineRunNotReadyBeforeRound", "TestOverlapAcrossAuthorities"},
+			tests: []string{"TestOtherAuthorityRefused", "TestAuthorizeOtherAuthority", "TestBaselineRunReadyWhenStarted", "TestBaselineRunNotReadyBeforeRound", "TestOverlapAcrossAuthorities"},
 			cmd:   []string{"make", "--no-print-directory", "-C", "../..", "test", "GO=" + fake},
 		},
 		{

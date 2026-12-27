@@ -574,8 +574,9 @@ type refusal struct{ authority.Reply }
 func (r refusal) Error() string { return r.Result + " " + r.Detail }
 
 // recheckStart is Ledger.StartCheck: rows 2 to 4 again, in the
-// transaction of the intent (design L267). A start committed since the
-// read gets Unavailable, and the relay asks again for row 1.
+// transaction of the intent (design L267), and that the block is of the
+// build's authority. A start committed since the read gets Unavailable,
+// and the relay asks again for row 1.
 func (n *Node) recheckStart(tx *state.LocalTx, body reconcile.Body) error {
 	b, _, err := tx.Block(n.Record, body.Block)
 	if err != nil {
@@ -591,6 +592,13 @@ func (n *Node) recheckStart(tx *state.LocalTx, body reconcile.Body) error {
 		return refusal{authority.Reply{Result: authority.Revoked}}
 	case b.ClaimUID != body.ClaimUID || b.State != "Prepared":
 		return refusal{authority.Reply{Result: authority.NotPrepared, Detail: "block " + body.Block + " is " + b.State}}
+	}
+	blk, err := n.blockOf(tx, body.Block)
+	if err != nil {
+		return err
+	}
+	if err := served(body.Block, blk); err != nil {
+		return refusal{authority.Reply{Result: authority.NotPrepared, Detail: err.Error()}}
 	}
 	return nil
 }
