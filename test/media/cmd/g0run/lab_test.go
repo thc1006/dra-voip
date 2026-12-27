@@ -317,6 +317,27 @@ func TestLabVariantX01(t *testing.T) {
 	}
 }
 
+// N01 runs in the lab only formally, on the G2 path.
+func TestLabVariantN01(t *testing.T) {
+	args := func(purpose string, more ...string) []string {
+		return append([]string{"variant", "-case", "N01", "-variant", "preserve", "-purpose", purpose, "-oracle", "f", "-state", "s", "-out", "o"}, more...)
+	}
+	for _, tc := range []struct {
+		args []string
+		why  string
+	}{
+		{args("formal", "-g2", "g", "-plan", "p", "-netem-delay-ms", "150", "-netem-jitter-ms", "70"), ""},
+		{args("formal", "-plan", "p"), "-purpose formal needs -g2 and -plan"},
+		{args("check", "-g2", "g"), "-case N01 runs only with -purpose formal"},
+		{args("baseline", "-g2", "g"), "-case N01 runs only with -purpose formal"},
+	} {
+		a, err := parseLab(tc.args)
+		if tc.why == "" && (err != nil || a.item == nil || a.item.CaseID != "N01") || tc.why != "" && (err == nil || !strings.Contains(err.Error(), tc.why)) {
+			t.Errorf("parseLab(%q) = %+v, %v; want %q", tc.args, a.item, err, tc.why)
+		}
+	}
+}
+
 // labctl rebuild holds the gates of the M01 it starts to the lab's UA
 // VMs, in inventory order, as the clock VMs; they must be those of the
 // call g0run makes when no flag names one.
