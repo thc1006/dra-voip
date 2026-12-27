@@ -70,6 +70,29 @@ kv_install() {
   k wait -n "$kv_ns" --for=condition=Ready sipgateways,callscopes,dialpolicies,sipusers,callroutes --all --timeout=300s
 }
 
+# kv_login puts into login the options with which sipcase lab registers
+# its UAs at KubeVoIP's gateway.
+# shellcheck disable=SC2034 # the driver reads login
+kv_login() {
+  local ip pw
+  ip=$(k get -n "$kv_ns" sipgateway home -o jsonpath='{.status.resolvedAddress}')
+  pw=$(k get -n "$kv_ns" secret sip -o jsonpath='{.data.password}' | base64 -d)
+  [[ -n $ip && -n $pw ]] || { log "KubeVoIP's gateway has no address or its users no password"; return 1; }
+  login=(-registrar "$ip" -realm home -password "$pw")
+}
+
+# kv_replicas N holds when the gateway's configuration has N relays, and
+# each Deployment of KubeVoIP runs only Pods of its last version, all
+# available.
+kv_replicas() {
+  k get -n "$kv_ns" configmap home-sip-gateway-config -o json |
+    jq -e --argjson n "$1" '[.data["kamailio.cfg"] | scan("relay-rtpengine-([0-9]+)\\.")[0]] | unique | length == $n' &&
+    k get -n "$kv_ns" deployments -o json | jq -e --argjson n "$1" '
+      ([.items[] | select(.metadata.name | startswith("relay-rtpengine-"))] | length) == $n and
+      all(.items[]; .spec.replicas as $r | .metadata.generation as $g | .status |
+        .observedGeneration == $g and .replicas == $r and .updatedReplicas == $r and .availableReplicas == $r)'
+}
+
 # kv_record writes KubeVoIP's objects and the logs of its Pods into $1. A
 # Pod whose container has not started has no log.
 kv_record() {

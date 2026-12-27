@@ -21,6 +21,9 @@
 
 # shellcheck disable=SC2154 # the driver sets root, out and stage, lib.sh build
 held='' probing=''
+# A driver may set further options of sipcase lab for the call that runs on
+# and for the probes, such as a login.
+call_to=() probe_to=()
 
 sipcase() { "$stage/bin/sipcase" lab -ssh "$build/ssh" -sipua "$stage/bin/sipua" "$@"; }
 
@@ -30,7 +33,7 @@ call_up() { jq -se 'any(.[]; .id == "call" and (.result | startswith("SIP/2.0 20
 # it is answered.
 call_start() {
   echo '[{"id": "call", "action": "invite"}, {"id": "end", "action": "bye", "file": "/triggers/bye", "timeout": "30m"}]' >"$out/call-script.json"
-  sipcase -a "$out/call-script.json" -out "$out/call" -limit 30m >"$out/call.log" 2>&1 &
+  sipcase -a "$out/call-script.json" -out "$out/call" "${call_to[@]}" -limit 30m >"$out/call.log" 2>&1 &
   held=$!
   wait_for 60 call_up
 }
@@ -58,7 +61,7 @@ probes_start() {
       n=$((n + 1)) next=$((next + $1))
       printf '%d\t%s\n' "$n" "$(date -u +%FT%T.%NZ)" >>"$out/probes.tsv"
       sipcase -a-ua ua-c -b-ua ua-d -a "$out/probe-script.json" -out "$out/probes/$n" \
-        -beside "$(<"$out/call/run-id")" -limit 45s >>"$out/probes.log" 2>&1 || true
+        -beside "$(<"$out/call/run-id")" "${probe_to[@]}" -limit 45s >>"$out/probes.log" 2>&1 || true
       if ((SECONDS >= next)); then next=$SECONDS; else sleep "$((next - SECONDS))"; fi
     done
   ) &
