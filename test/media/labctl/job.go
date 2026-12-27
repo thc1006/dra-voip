@@ -28,7 +28,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -204,29 +203,15 @@ func supervise(state, id string, stderr io.Writer) int {
 	signal.Ignore(syscall.SIGHUP)
 	sig := make(chan os.Signal, 4)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	var canceled atomic.Bool
-	stop := make(chan struct{})
-	timeUp := time.After(time.Duration(rec.MaxSeconds) * time.Second)
-	// forward passes the first cancel on to to, once.
-	forward := func(to func(signaled bool)) {
-		select {
-		case <-sig:
-			canceled.Store(true)
-			to(true)
-		case <-timeUp:
-			canceled.Store(true)
-			to(false)
-		case <-stop:
-		}
-	}
+	c := canceler{sig: sig, timeUp: time.After(time.Duration(rec.MaxSeconds) * time.Second), stop: make(chan struct{})}
 	done := JobDone{Schema: 1, JobID: id}
 	if rec.Argv[0] == "g0run" {
-		done.ExitCode = superviseG0run(rec.Argv[1:], forward)
+		done.ExitCode = superviseG0run(rec.Argv[1:], c.forward)
 	} else {
 		self, _ := os.FindProcess(os.Getpid())
 		// A signal reaches the subcommand's own handler too; only the
 		// time running out needs one sent.
-		go forward(func(signaled bool) {
+		c.forward(func(signaled bool) {
 			if !signaled {
 				_ = self.Signal(os.Interrupt)
 			}
@@ -236,13 +221,45 @@ func supervise(state, id string, stderr io.Writer) int {
 		done.StillRunning = leftRunning.procs
 		leftRunning.Unlock()
 	}
-	close(stop)
-	done.Canceled, done.Ended = canceled.Load(), time.Now().UTC()
+	done.Canceled, done.Ended = c.end(), time.Now().UTC()
 	if err := WriteFile(filepath.Join(dir, "done.json"), mustJSON(done)); err != nil {
 		_, _ = fmt.Fprintf(stderr, "labctl job: %v\n", err)
 		return 1
 	}
 	return done.ExitCode
+}
+
+// canceler notes the first cancel of a job: a signal, or its time running out.
+type canceler struct {
+	sig      <-chan os.Signal
+	timeUp   <-chan time.Time
+	stop     chan struct{}
+	running  sync.WaitGroup
+	canceled bool // read it after running.Wait
+}
+
+// forward waits in a goroutine for the first cancel and calls to, once.
+func (c *canceler) forward(to func(signaled bool)) {
+	c.running.Go(func() {
+		select {
+		case <-c.sig:
+			c.canceled = true
+			to(true)
+		case <-c.timeUp:
+			c.canceled = true
+			to(false)
+		case <-c.stop:
+			// The signal that ended a subcommand may still be in sig.
+			c.canceled = len(c.sig) > 0
+		}
+	})
+}
+
+// end stops forwarding and says whether the job was canceled.
+func (c *canceler) end() bool {
+	close(c.stop)
+	c.running.Wait()
+	return c.canceled
 }
 
 // superviseG0run runs g0run in a process group of its own, so that a
@@ -260,7 +277,7 @@ func superviseG0run(args []string, forward func(func(bool))) int {
 		_, _ = fmt.Fprintf(os.Stderr, "labctl job: %v\n", err)
 		return 1
 	}
-	go forward(func(bool) { _ = cmd.Process.Signal(os.Interrupt) })
+	forward(func(bool) { _ = cmd.Process.Signal(os.Interrupt) })
 	return exitStatus(cmd.Wait())
 }
 

@@ -79,6 +79,19 @@ func TestSuperviseMaxSeconds(t *testing.T) {
 	}
 }
 
+func TestCancelerSignalAtEnd(t *testing.T) {
+	// The signal is there, but forward's goroutine may not have run yet.
+	for i := range 100 {
+		sig := make(chan os.Signal, 1)
+		c := canceler{sig: sig, stop: make(chan struct{})}
+		sig <- os.Interrupt
+		c.forward(func(bool) {})
+		if !c.end() {
+			t.Fatalf("round %d: the signal is not a cancel", i)
+		}
+	}
+}
+
 // TestJobHelper is labctl for the jobs of the other job tests: the args
 // after -- are its own.
 func TestJobHelper(t *testing.T) {
