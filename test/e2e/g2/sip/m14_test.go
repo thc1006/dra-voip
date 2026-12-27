@@ -1,0 +1,328 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sip
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/journal"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+const (
+	m14Up    = "SIP/2.0/UDP a;branch=z9hG4bKup"
+	m14Down  = "SIP/2.0/UDP k;branch=z9hG4bKdown"
+	m14Up2   = m14Up + "2"
+	m14Down2 = m14Down + "2"
+)
+
+// pendingDelete adds the delete that Kamailio sends relay for the failed call
+// m14 at at, which the gate and RTPengine accept.
+func (r *BesideRun) pendingDelete(at time.Time, relay topology.Relay) {
+	id := requestPrefix("m14", 1) + fmt.Sprintf("%d-d", relay.SetID)
+	u := ngDatagram(0, kamNG, netip.AddrPortFrom(relay.IP, relay.NGPort), "command", "delete", "call-id", "m14", "from-tag", "f", "dra-request-id", id)
+	u.At = at
+	r.add(u)
+	r.backend(at.Add(time.Millisecond), "delete", "m14", "ok", "")
+	r.Journals[relay.Name] = append(r.Journals[relay.Name], journal.Record{Kind: journal.Reply, ID: id, Result: "ok"})
+}
+
+// m14Run returns a run of M14's variant name that holds, with the call m14
+// from ua-c to ua-d 10 s after the bystander's answer.
+func m14Run(t *testing.T, name string) BesideRun {
+	t.Helper()
+	r, c := bystander(t)
+	t0, _, _ := established(r.A.SIP)
+	start := t0.Add(10 * time.Second)
+	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
+	kam, a := r.kamailio("ua-c")
+	_, b := r.kamailio("ua-d")
+	gate := netip.AddrPortFrom(c.Relay.IP, c.Relay.NGPort)
+	e := BesideCall{Name: name, ID: "m14", A: UA{Name: "ua-c", Exit: "0"}, B: UA{Name: "ua-d", Exit: "0"}}
+	var js []journal.Record
+	ng := func(ms int, cmd, id string, kv ...string) {
+		req := ngDatagram(ms, kamNG, gate, append([]string{"command", cmd, "call-id", "m14", "from-tag", "f", "to-tag", "t", "dra-request-id", id}, kv...)...)
+		req.At = at(ms)
+		reply := ngDatagram(ms, gate, kamNG, "result", "ok")
+		reply.At = at(ms + 1)
+		if m14Variants[name].held && cmd == "offer" {
+			reply.At = at(ms + 750)
+			req.At = at(ms + 1)
+			r.Gate = append(r.Gate, req)
+			req.At = at(ms)
+			r.backend(at(ms+741), "offer", "m14", "ok", "")
+		} else {
+			r.backend(at(ms), cmd, "m14", "ok", "")
+		}
+		r.add(req)
+		r.add(reply)
+		js = append(js, journal.Record{Kind: journal.Request, ID: id}, journal.Record{Kind: journal.Reply, ID: id, Result: "ok"})
+	}
+	const uri = " sip:ua-b@10.77.0.24 SIP/2.0"
+	final := func(ms int, cseq uint32, status int, via string) {
+		s := fmt.Sprintf("SIP/2.0 %d x", status)
+		r.sip(at(ms), kam, a, s, "m14", fmt.Sprintf("%d INVITE", cseq), via)
+		r.sip(at(ms+2), a, kam, "ACK"+uri, "m14", fmt.Sprintf("%d ACK", cseq), via)
+		e.A.SIP = append(e.A.SIP, SIPLine{At: at(ms), Start: s, Status: status, CSeq: cseq, Method: "INVITE"},
+			SIPLine{At: at(ms + 2), Sent: true, Start: "ACK" + uri, CSeq: cseq, Method: "ACK"})
+	}
+	// callee is what ua-d does at ms: the INVITE cseq comes, and status goes
+	// at done.
+	callee := func(ms, done int, cseq uint32, status int, via string) {
+		s, method := fmt.Sprintf("SIP/2.0 %d x", status), fmt.Sprintf("%d INVITE", cseq)
+		r.sip(at(ms), kam, b, "INVITE"+uri, "m14", method, via)
+		r.sip(at(done), b, kam, s, "m14", method, via)
+		e.B.SIP = append(e.B.SIP, SIPLine{At: at(ms), Start: "INVITE" + uri, CSeq: cseq, Method: "INVITE"},
+			SIPLine{At: at(done), Sent: true, Start: s, Status: status, CSeq: cseq, Method: "INVITE"})
+	}
+	prefix := requestPrefix("m14", 1)
+	r.sip(at(0), a, kam, "INVITE"+uri, "m14", "1 INVITE", m14Up)
+	ng(2, "offer", prefix+"1-o", "sdp", "v=o")
+	if name == "retransmit" {
+		r.sip(at(500), a, kam, "INVITE"+uri, "m14", "1 INVITE", m14Up)
+	}
+	if name == "cancel-in-offer" {
+		r.sip(at(200), a, kam, "CANCEL"+uri, "m14", "1 CANCEL", m14Up)
+	}
+	switch name {
+	case "cancel-in-offer":
+		callee(760, 790, 1, 487, m14Down)
+		r.sip(at(780), kam, b, "CANCEL"+uri, "m14", "1 CANCEL", m14Down)
+		final(800, 1, 487, m14Up)
+	case "crossing-cancel-first":
+		r.sip(at(900), a, kam, "CANCEL"+uri, "m14", "1 CANCEL", m14Up)
+		r.sip(at(901), kam, b, "CANCEL"+uri, "m14", "1 CANCEL", m14Down)
+	}
+	if name != "cancel-in-offer" {
+		callee(760, 1000, 1, 200, m14Down)
+		ng(1001, "answer", prefix+"1-t-a", "sdp", "v=a")
+		final(1003, 1, 200, m14Up)
+	}
+	if name == "crossing-200-first" {
+		r.sip(at(1004), a, kam, "CANCEL"+uri, "m14", "1 CANCEL", m14Up)
+	}
+	if name == "reinvite-cancel" {
+		re := requestPrefix("m14", 2)
+		r.sip(at(5000), a, kam, "INVITE"+uri, "m14", "2 INVITE", m14Up2)
+		ng(5001, "offer", re+"c-ro", "sdp", "v=hold")
+		callee(5003, 5502, 2, 487, m14Down2)
+		r.sip(at(5500), a, kam, "CANCEL"+uri, "m14", "2 CANCEL", m14Up2)
+		r.sip(at(5501), kam, b, "CANCEL"+uri, "m14", "2 CANCEL", m14Down2)
+		ng(5503, "offer", re+"v1-xo", "sdp", "v=o")
+		ng(5505, "answer", re+"v1-xa", "sdp", "v=a")
+		final(5507, 2, 487, m14Up2)
+	}
+	if name != "cancel-in-offer" {
+		r.sip(at(15000), a, kam, "BYE"+uri, "m14", "3 BYE", "SIP/2.0/UDP a;branch=z9hG4bKbye")
+		ng(15001, "delete", requestPrefix("m14", 3)+"d")
+	}
+	r.Calls = []BesideCall{e}
+	r.Journals = map[string][]journal.Record{c.Relay.Name: js, r.Topology.Relays[1].Name: nil}
+	if name == "cancel-in-offer" {
+		r.pendingDelete(at(900), c.Relay)
+	}
+	r.backend(at(20000), "query", c.ID, "ok", "")
+	return r
+}
+
+func TestM14(t *testing.T) {
+	a, _ := ng13Logs(t)
+	t0, _, _ := established(a)
+	start := t0.Add(10 * time.Second)
+	// at changes r's datagram that m14Run put ms after the call's start.
+	at := func(r *BesideRun, ms int, change func(u *capture.UDP)) {
+		i := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool {
+			return u.At.Equal(start.Add(time.Duration(ms)*time.Millisecond)) && strings.Contains(string(u.Payload), "m14")
+		})
+		change(&r.Bridge[i])
+	}
+	drop := func(u *capture.UDP) { u.Payload = nil }
+	later := func(d time.Duration) func(*capture.UDP) { return func(u *capture.UDP) { u.At = u.At.Add(d) } }
+	replace := func(from, to string) func(*capture.UDP) {
+		return func(u *capture.UDP) { u.Payload = []byte(strings.Replace(string(u.Payload), from, to, 1)) }
+	}
+	other := func(r *BesideRun) netip.AddrPort {
+		return netip.AddrPortFrom(r.Topology.Relays[1].IP, r.Topology.Relays[1].NGPort)
+	}
+	twoINVITEs := func(r *BesideRun) {
+		r.sip(start.Add(770*time.Millisecond), kamSIP, netip.MustParseAddrPort("10.77.0.24:5060"), "INVITE sip:ua-b@10.77.0.24 SIP/2.0", "m14", "1 INVITE", m14Down2)
+	}
+	// offer is another offer of the first INVITE, to gate under cookie c<ms>.
+	offer := func(r *BesideRun, ms int, gate netip.AddrPort) {
+		u := ngDatagram(ms, kamNG, gate, "command", "offer", "call-id", "m14", "dra-request-id", requestPrefix("m14", 1)+"1-o")
+		u.At = start.Add(time.Duration(ms) * time.Millisecond)
+		r.add(u)
+	}
+	// failed makes Kamailio give the caller status in place of the 200, ms
+	// after the call's start, and then delete the call.
+	failed := func(r *BesideRun, ms, status int) {
+		at(r, 1001, func(u *capture.UDP) { u.Dst = kamNG })
+		at(r, 1003, func(u *capture.UDP) {
+			replace("200", fmt.Sprint(status))(u)
+			u.At = start.Add(time.Duration(ms) * time.Millisecond)
+		})
+		at(r, 15000, drop)
+		at(r, 15001, func(u *capture.UDP) { u.Dst = kamNG })
+		r.pendingDelete(start.Add(time.Duration(ms+100)*time.Millisecond), r.Topology.Relays[0])
+		r.Calls[0].A.SIP[0].Status = status
+	}
+	// silent has the callee send no 200, so the caller gets status.
+	silent := func(r *BesideRun, ms, status int) {
+		at(r, 1000, drop)
+		r.Calls[0].B.SIP = r.Calls[0].B.SIP[:1]
+		failed(r, ms, status)
+	}
+	// answers makes RTPengine answer the first offer at engine and the gate
+	// reply at gate, both counted from it.
+	answers := func(r *BesideRun, engine, gate time.Duration) {
+		reply := slices.IndexFunc(r.Bridge, func(u capture.UDP) bool { return u.At.Equal(start.Add(752 * time.Millisecond)) })
+		r.Backend[1].Messages[0].At, r.Bridge[reply].At = start.Add(engine), start.Add(gate)
+	}
+	// refused has no reply of the gate in 5 s, so Kamailio gives the caller
+	// 503 and the callee nothing.
+	refused := func(r *BesideRun) {
+		answers(r, 742*time.Millisecond, 6*time.Second)
+		at(r, 760, drop)
+		silent(r, 5000, 503)
+		r.Calls[0].B.SIP = nil
+	}
+	// late has the gate hold the first offer 6 s.
+	late := func(r *BesideRun) {
+		refused(r)
+		r.Backend[0].Messages[0].At, r.Backend[1].Messages[0].At = start.Add(5990*time.Millisecond), start.Add(5991*time.Millisecond)
+	}
+	noReply := func(r *BesideRun) { r.edit(drop, "result", "c2 ") }
+	// sent adds the gate's reply to the capture on its host.
+	sent := func(r *BesideRun) {
+		u := ngDatagram(2, r.Gate[0].Dst, kamNG, "result", "ok")
+		u.At = start.Add(750 * time.Millisecond)
+		r.Gate = append(r.Gate, u)
+	}
+	const holds = "m14-placed holds"
+	const noCall = "m14-precondition void"
+	const void = "m14-placed void"
+	for _, tc := range []struct {
+		name, variant string
+		edit          func(r *BesideRun)
+		want          string
+	}{
+		{"as it should", "retransmit", func(*BesideRun) {}, holds},
+		{"as it should", "cancel-in-offer", func(*BesideRun) {}, holds},
+		{"as it should", "crossing-cancel-first", func(*BesideRun) {}, holds},
+		{"as it should", "crossing-200-first", func(*BesideRun) {}, holds},
+		{"as it should", "reinvite-cancel", func(*BesideRun) {}, holds},
+
+		{"another variant's call", "retransmit", func(r *BesideRun) { r.Calls[0].Name = "crossing-200-first" }, noCall},
+		{"two calls", "retransmit", func(r *BesideRun) { r.Calls = append(r.Calls, r.Calls[0]) }, noCall},
+		{"no INVITE at the callee", "retransmit", func(r *BesideRun) { at(r, 760, drop) },
+			"m14-placed fail"},
+		{"the same, a gate capture not whole", "retransmit", func(r *BesideRun) { at(r, 760, drop); r.GateErr = errors.New("cut") },
+			"m14-placed fail"},
+		{"an offer not journaled, a frame cut short", "retransmit", func(r *BesideRun) { r.Journals[r.Topology.Relays[0].Name] = nil; cut(r) },
+			"m14-placed fail"},
+		{"the same, an NG request that cannot be read", "retransmit", func(r *BesideRun) {
+			at(r, 760, drop)
+			u := r.Gate[0]
+			u.Src, u.Payload = kamNG, []byte("c77 d7:command5:offer7:call-id3:m14")
+			r.add(u)
+		}, "m14-placed void"},
+		{"no INVITE from the caller", "retransmit", func(r *BesideRun) { at(r, 0, drop); at(r, 500, drop) }, void},
+		{"nothing of the call but its sip.log", "retransmit", func(r *BesideRun) {
+			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return strings.Contains(string(u.Payload), "m14") })
+		}, void},
+		{"no copy in the hold", "retransmit", func(r *BesideRun) { at(r, 500, later(300*time.Millisecond)) }, void},
+		// The gate had sent RTPengine the offer, 740 ms after it came.
+		{"a copy between the hold and the reply", "retransmit", func(r *BesideRun) { at(r, 500, later(245*time.Millisecond)) }, void},
+		{"a reply after 1.2 s", "retransmit", func(r *BesideRun) { answers(r, 1190*time.Millisecond, 1200*time.Millisecond) }, void},
+		{"the same, RTPengine's in time", "retransmit", func(r *BesideRun) { answers(r, 742*time.Millisecond, 1200*time.Millisecond) }, holds},
+		{"a hold of 6 s", "retransmit", late, void},
+		{"the same, a gate capture not whole", "retransmit", func(r *BesideRun) { late(r); r.Gate, r.GateErr = nil, errors.New("cut") }, void},
+		{"the same, not journaled", "retransmit", func(r *BesideRun) {
+			late(r)
+			r.Journals[r.Topology.Relays[0].Name] = r.Journals[r.Topology.Relays[0].Name][4:]
+		}, void},
+		{"the same, no reply", "retransmit", func(r *BesideRun) { late(r); noReply(r) }, void},
+		{"the same, a frame cut short", "retransmit", func(r *BesideRun) { late(r); noReply(r); cut(r) }, void},
+		{"the same, no capture at the gate", "retransmit", func(r *BesideRun) { late(r); noReply(r); cut(r); r.Gate, r.GateErr = nil, errors.New("cut") }, void},
+		// The gate had RTPengine's answer after 742 ms.
+		{"a reply after 6 s", "retransmit", refused, "m14-placed fail"},
+		{"no reply", "retransmit", func(r *BesideRun) { refused(r); noReply(r) }, "m14-placed fail"},
+		{"no reply, nor RTPengine's", "retransmit", func(r *BesideRun) { refused(r); noReply(r); r.Backend[1].Messages[0].Cookie = "x" }, void},
+		{"a reply lost on its way", "retransmit", func(r *BesideRun) { refused(r); noReply(r); sent(r) }, void},
+		{"the same, a frame cut short", "retransmit", func(r *BesideRun) { refused(r); noReply(r); sent(r); cut(r) },
+			"m14-placed void"},
+		// RTPengine took the rest of the 750 ms.
+		{"a hold of 0.6 s", "retransmit", func(r *BesideRun) { r.Backend[0].Messages[0].At = start.Add(603 * time.Millisecond) }, void},
+		{"no offer at the gate", "retransmit", func(r *BesideRun) { r.Gate = nil }, void},
+		{"a gate capture not whole", "retransmit", func(r *BesideRun) { r.GateErr = errors.New("gate.pcap ends inside a record") }, void},
+		{"no request to RTPengine", "retransmit", func(r *BesideRun) { r.Backend[0].Messages[0].Value["call-id"] = "x" }, void},
+		{"the CANCEL before the offer", "cancel-in-offer", func(r *BesideRun) { at(r, 200, later(-199*time.Millisecond)) }, void},
+		{"the 200 first", "crossing-cancel-first", func(r *BesideRun) { at(r, 900, later(200*time.Millisecond)) }, void},
+		{"the CANCEL first", "crossing-200-first", func(r *BesideRun) { at(r, 1004, later(-10*time.Millisecond)) }, void},
+		{"no CANCEL of the re-INVITE", "reinvite-cancel", func(r *BesideRun) { at(r, 5500, drop) }, void},
+		{"the call on the other relay", "retransmit", func(r *BesideRun) { at(r, 2, func(u *capture.UDP) { u.Dst = other(r) }) }, void},
+		{"a frame cut short", "retransmit", cut, "m14-placed void"},
+
+		{"the INVITE sent to the callee again", "retransmit", func(r *BesideRun) {
+			r.sip(start.Add(900*time.Millisecond), kamSIP, netip.MustParseAddrPort("10.77.0.24:5060"), "INVITE sip:ua-b@10.77.0.24 SIP/2.0", "m14", "1 INVITE", m14Down)
+		}, holds},
+		{"a second offer to the relay", "retransmit", func(r *BesideRun) {
+			offer(r, 501, netip.AddrPortFrom(r.Topology.Relays[0].IP, r.Topology.Relays[0].NGPort))
+		},
+			"m14-placed fail"},
+		{"a second offer to the other relay", "retransmit", func(r *BesideRun) { offer(r, 501, other(r)) },
+			"m14-placed fail"},
+		{"the offer journaled twice", "retransmit", func(r *BesideRun) {
+			r.Journals[r.Topology.Relays[1].Name] = r.Journals[r.Topology.Relays[0].Name][:1]
+		}, "m14-placed fail"},
+		{"two INVITEs at the callee", "retransmit", twoINVITEs, "m14-placed fail"},
+		// What is wrong with any call fails, whatever else is missing.
+		{"two INVITEs at the callee, no copy in the hold", "retransmit", func(r *BesideRun) { twoINVITEs(r); at(r, 500, later(300*time.Millisecond)) },
+			"m14-placed fail"},
+		{"two INVITEs at the callee, a frame cut short", "retransmit", func(r *BesideRun) { twoINVITEs(r); cut(r) },
+			"m14-placed fail"},
+		{"no journals", "retransmit", func(r *BesideRun) { r.Journals = nil }, "m14-placed void"},
+		// A callee that did not do its part.
+		{"no 200 of the callee", "retransmit", func(r *BesideRun) { silent(r, 30760, 408) }, void},
+		{"the same, a frame cut short", "retransmit", func(r *BesideRun) { silent(r, 30760, 408); cut(r) }, void},
+		{"a 500 of the callee", "retransmit", func(r *BesideRun) {
+			silent(r, 1003, 500)
+			at(r, 760, func(u *capture.UDP) {
+				r.sip(start.Add(time.Second), u.Dst, u.Src, "SIP/2.0 500 x", "m14", "1 INVITE", m14Down)
+			})
+		}, void},
+		{"no response of the callee", "cancel-in-offer", func(r *BesideRun) { at(r, 790, drop) }, void},
+		{"no response to the re-INVITE", "reinvite-cancel", func(r *BesideRun) { at(r, 5502, drop) }, void},
+		{"no 200 to the first INVITE", "reinvite-cancel", func(r *BesideRun) { at(r, 1000, drop) }, void},
+	} {
+		r := m14Run(t, tc.variant)
+		tc.edit(&r)
+		if obs := M14(r, tc.variant); kinds(obs) != tc.want {
+			t.Errorf("%s, %s: got %s, want %s: %v", tc.variant, tc.name, kinds(obs), tc.want, obs)
+		}
+	}
+	if obs := M14(m14Run(t, "retransmit"), "retry"); kinds(obs) != noCall {
+		t.Errorf("an unknown variant: got %s", kinds(obs))
+	}
+}

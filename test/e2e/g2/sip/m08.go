@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -57,6 +58,10 @@ type BesideRun struct {
 	// its RTPengine, and BackendErr why they are not all there.
 	Backend    []ngstream.Direction
 	BackendErr error
+	// Gate are the datagrams of that gate's NG port, seen on the relay's
+	// host as Backend is, and GateErr why they are not all there.
+	Gate    []capture.UDP
+	GateErr error
 }
 
 const (
