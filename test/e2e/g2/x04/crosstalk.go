@@ -55,6 +55,9 @@ func (c placed) ports() []netip.AddrPort {
 	return ps
 }
 
+// callCPort is the RTP port of both UAs in call c.
+const callCPort = 4100
+
 // placedCalls returns the calls that variant places, in order, with an
 // error for each file it cannot read and each block it cannot find. A
 // call's block has no name then.
@@ -73,7 +76,7 @@ func placedCalls(dir, variant string) ([]placed, error) {
 	for _, c := range []struct {
 		name, row, caller, callee string
 		port                      uint16
-	}{{"a", "2", "ua-a", "ua-b", 4000}, {"b", "6", "ua-c", "ua-d", 4000}, {"c", "19", "ua-a", "ua-b", 4100}} {
+	}{{"a", "2", "ua-a", "ua-b", 4000}, {"b", "6", "ua-c", "ua-d", 4000}, {"c", "19", "ua-a", "ua-b", callCPort}} {
 		if !slices.Contains(steps, c.row) {
 			continue
 		}

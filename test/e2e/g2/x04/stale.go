@@ -191,7 +191,7 @@ func sureUntil(record []events.Event, block, epoch string) time.Time {
 // ua-b's RTP port to block's media range between from and to. With an
 // error there may be more.
 func forged(dir, block string, from, to time.Time) (int, error) {
-	first, last, err := mediaRange(dir, block)
+	entry, err := mediaBlock(dir, block)
 	if err != nil {
 		return 0, err
 	}
@@ -230,7 +230,7 @@ func forged(dir, block string, from, to time.Time) (int, error) {
 	}
 	n := 0
 	for _, u := range udps {
-		if u.Src.Addr() == b.IP && u.Src.Port() == b.RTPPort && int64(u.Dst.Port()) >= first && int64(u.Dst.Port()) <= last && len(u.Payload) >= 8 &&
+		if u.Src.Addr() == b.IP && u.Src.Port() == b.RTPPort && inMedia(entry, u.Dst) && len(u.Payload) >= 8 &&
 			!u.At.Before(from) && !u.At.After(to) && sent[packet{binary.BigEndian.Uint16(u.Payload[2:]), binary.BigEndian.Uint32(u.Payload[4:])}] {
 			n++
 		}
