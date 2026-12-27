@@ -32,9 +32,10 @@ type Forward struct {
 
 // Ingress shares the address Public among relays by port range. Moving a
 // range from one relay to another takes three rulesets: with the first
-// relay as To, without a To until Tracked returns nothing, then with the
-// second as To. A new ruleset alone does not reach a flow in conntrack,
-// which goes on to the first relay.
+// relay as To, without a To, and with the second as To. Before the third,
+// DeleteFlows deletes what Tracked returns of Flows, until that is nothing.
+// A new ruleset alone does not reach a flow in conntrack, which goes on to
+// the first relay and which that relay's own packets keep alive.
 type Ingress struct {
 	Public   netip.Addr
 	Forwards []Forward
@@ -76,6 +77,7 @@ table ip %[1]s {
 }
 
 // Tracked returns the flows of ms to ports first to last of in's Public.
+// They are all there are only while no source NAT acts on a relay's packets.
 func (in Ingress) Tracked(ms []Mapping, first, last uint16) []Mapping {
 	return slices.DeleteFunc(slices.Clone(ms), func(m Mapping) bool {
 		p := m.Remote.Port()

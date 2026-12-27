@@ -31,8 +31,8 @@ import (
 
 const ingressEnv = "DRAVOIP_INGRESS_NETNS_CHILD"
 
-// TestIngressInNetns moves a port range between two relays under one
-// flow, as root of a new user namespace. It runs only with CI=true.
+// TestIngressInNetns moves a port range between two relays under live
+// flows, as root of a new user namespace. It runs only with CI=true.
 func TestIngressInNetns(t *testing.T) {
 	if os.Getenv(ingressEnv) != "" {
 		moveRange(t)
@@ -64,8 +64,9 @@ func TestIngressInNetns(t *testing.T) {
 	}
 }
 
-// moveRange keeps one five-tuple sending while the range goes from relay A
-// to relay B, first with a new ruleset alone, then as Ingress says.
+// moveRange keeps 40 flows sending while their range goes from relay A to
+// relay B, first with a new ruleset alone, then as Ingress says, with relay
+// A sending while the range is dropped. Another range stays there.
 func moveRange(t *testing.T) {
 	router, ua, relayA, relayB := netns(t), netns(t), netns(t), netns(t)
 	for _, l := range []struct{ ns, dev, net string }{{ua, "out0", "10.0.2."}, {relayA, "a0", "10.0.3."}, {relayB, "b0", "10.0.4."}} {
@@ -76,26 +77,56 @@ func moveRange(t *testing.T) {
 		run(t, "", l.ns, "ip", "link", "set", "eth0", "up")
 		run(t, "", l.ns, "ip", "route", "add", "default", "via", l.net+"1")
 	}
-	run(t, "", router, "sysctl", "-w", "net.ipv4.ip_forward=1", "net.netfilter.nf_conntrack_udp_timeout=2",
-		"net.netfilter.nf_conntrack_udp_timeout_stream=2")
+	run(t, "", router, "sysctl", "-w", "net.ipv4.ip_forward=1")
 
 	public := netip.MustParseAddrPort("10.0.2.1:20000")
-	atA, atB := netip.MustParseAddrPort("10.0.3.2:20000"), netip.MustParseAddrPort("10.0.4.2:20000")
+	atA, atB := netip.MustParseAddr("10.0.3.2"), netip.MustParseAddr("10.0.4.2")
+	kept, atKept := netip.MustParseAddrPort("10.0.2.1:20256"), netip.MustParseAddrPort("10.0.3.2:20256")
 	in := nat.Ingress{Public: public.Addr()}
 	load := func(to netip.Addr) {
 		t.Helper()
-		in.Forwards = []nat.Forward{{First: 20000, Last: 20255, To: to}}
+		in.Forwards = []nat.Forward{{First: 20000, Last: 20255, To: to}, {First: 20256, Last: 20511, To: atA}}
 		rules, err := in.Ruleset()
 		if err != nil {
 			t.Fatal(err)
 		}
 		run(t, rules, router, "nft", "-f", "-")
 	}
-	phone, a, b := listenIn(t, ua, netip.MustParseAddrPort("10.0.2.2:4000")), listenIn(t, relayA, atA), listenIn(t, relayB, atB)
+	listen := func(ns string, ip netip.Addr, first, n uint16) []*net.UDPConn {
+		t.Helper()
+		var cs []*net.UDPConn
+		for i := range n {
+			cs = append(cs, listenIn(t, ns, netip.AddrPortFrom(ip, first+i)))
+		}
+		return cs
+	}
+	const ports = 10
+	phoneAddr := netip.MustParseAddrPort("10.0.2.2:4000")
+	phones := listen(ua, phoneAddr.Addr(), phoneAddr.Port(), 4)
+	a, b, aKept := listen(relayA, atA, public.Port(), ports), listen(relayB, atB, public.Port(), ports), listenIn(t, relayA, atKept)
+	write := func(c *net.UDPConn, to netip.AddrPort) {
+		t.Helper()
+		if _, err := c.WriteToUDPAddrPort([]byte("rtp"), to); err != nil {
+			t.Fatal(err)
+		}
+	}
 	send := func() {
 		t.Helper()
-		if _, err := phone.WriteToUDPAddrPort([]byte("rtp"), public); err != nil {
-			t.Fatal(err)
+		for _, c := range phones {
+			for i := range uint16(ports) {
+				write(c, netip.AddrPortFrom(public.Addr(), public.Port()+i))
+			}
+		}
+	}
+	// readAll reads what one send brings to a relay.
+	readAll := func(cs []*net.UDPConn) {
+		t.Helper()
+		for _, c := range cs {
+			for range phones {
+				if from := read(t, c); from.Addr() != phoneAddr.Addr() {
+					t.Errorf("%v got a packet from %v, want the phone's", c.LocalAddr(), from)
+				}
+			}
 		}
 	}
 	ns, err := os.Open("/proc/" + router + "/ns/net")
@@ -103,52 +134,76 @@ func moveRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ns.Close() }()
-
-	load(atA.Addr())
-	send()
-	if _, err := a.WriteToUDPAddrPort([]byte("rtp"), read(t, a)); err != nil {
-		t.Fatal(err)
-	}
-	if from := read(t, phone); from != public {
-		t.Fatalf("relay A's answer came from %v, want %v", from, public)
-	}
-	load(atB.Addr())
-	send()
-	read(t, a) // the flow is in conntrack still
-	silent(t, b)
-
-	load(netip.Addr{})
-	for deadline := time.Now().Add(20 * time.Second); ; {
-		send()
+	tracked := func(first, last uint16) []nat.Mapping {
+		t.Helper()
 		ms, err := nat.Flows(int(ns.Fd()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		ms = in.Tracked(ms, 20000, 20255)
-		if len(ms) == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("still tracked after 20 s without a forward: %+v", ms)
-		}
-		time.Sleep(100 * time.Millisecond) //nolint:forbidigo // poll interval
+		return in.Tracked(ms, first, last)
 	}
-	silent(t, a)
-	load(atB.Addr())
-	send()
-	if from := read(t, b); from.Addr() != netip.MustParseAddr("10.0.2.2") {
-		t.Errorf("relay B got a packet from %v, want the phone's", from)
-	}
-	silent(t, a)
-}
 
-// silent fails if c gets a datagram within 300 ms.
-func silent(t *testing.T, c *net.UDPConn) {
-	t.Helper()
-	if err := c.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
+	load(atA)
+	send()
+	readAll(a)
+	write(a[0], phoneAddr)
+	if from := read(t, phones[0]); from != public {
+		t.Fatalf("relay A's answer came from %v, want %v", from, public)
+	}
+	load(atB)
+	send()
+	readAll(a) // the flows are in conntrack still
+	silent(t, b...)
+
+	write(phones[0], kept)
+	read(t, aKept)
+	load(netip.Addr{})
+	both := func() {
+		t.Helper()
+		send()
+		for _, c := range a {
+			write(c, phoneAddr)
+		}
+	}
+	both()
+	ms := tracked(20000, 20255)
+	if len(ms) != len(phones)*ports {
+		t.Errorf("%d flows tracked, want %d", len(ms), len(phones)*ports)
+	}
+	for _, m := range ms {
+		if m.Outer != m.Inner || m.Timeout == 0 {
+			t.Errorf("flow %+v, want the phone's own address outside and a timeout", m)
+		}
+	}
+	gone := nat.Mapping{Inner: netip.AddrPortFrom(phoneAddr.Addr(), 4999), Remote: public}
+	if err := nat.DeleteFlows(int(ns.Fd()), append([]nat.Mapping{gone}, ms...)); err != nil {
 		t.Fatal(err)
 	}
-	if _, from, err := c.ReadFromUDPAddrPort(make([]byte, 64)); err == nil {
-		t.Errorf("%v got a datagram from %v", c.LocalAddr(), from)
+	both() // brings no flow of the range back
+	if ms := tracked(20000, 20255); len(ms) != 0 {
+		t.Errorf("tracked after the deletion: %+v", ms)
+	}
+	if ms := tracked(20256, 20511); len(ms) != 1 {
+		t.Errorf("flows of the other range %+v, want its one", ms)
+	}
+	silent(t, a...)
+	load(atB)
+	send()
+	readAll(b)
+	silent(t, a...)
+}
+
+// silent fails if one of cs gets a datagram within 300 ms.
+func silent(t *testing.T, cs ...*net.UDPConn) {
+	t.Helper()
+	wait := 300 * time.Millisecond
+	for _, c := range cs {
+		if err := c.SetReadDeadline(time.Now().Add(wait)); err != nil {
+			t.Fatal(err)
+		}
+		wait = 10 * time.Millisecond // the first has waited for all
+		if _, from, err := c.ReadFromUDPAddrPort(make([]byte, 64)); err == nil {
+			t.Errorf("%v got a datagram from %v", c.LocalAddr(), from)
+		}
 	}
 }
