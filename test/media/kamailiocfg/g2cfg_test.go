@@ -218,7 +218,7 @@ func TestCodeKeepsPreprocessorLines(t *testing.T) {
 func TestG2ConfigSettings(t *testing.T) {
 	modules, params := settings(t, optionsOff(code(kamailio.G2)))
 	slices.Sort(modules)
-	want := []string{"cfg_rpc", "ctl", "db_postgres", "dialog", "htable", "maxfwd", "mqueue", "permissions", "pv", "rr", "rtimer", "rtpengine",
+	want := []string{"cfg_rpc", "ctl", "db_postgres", "dialog", "htable", "kex", "maxfwd", "mqueue", "permissions", "pv", "rr", "rtimer", "rtpengine",
 		"sanity", "sdpops", "siputils", "sl", "sqlops", "textops", "textopsx", "tm", "tmx", "xlog"}
 	if !slices.Equal(modules, want) {
 		t.Errorf("g2.cfg loads %q, want %q", modules, want)
