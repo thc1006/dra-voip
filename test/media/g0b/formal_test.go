@@ -557,6 +557,30 @@ func TestJudgeFormalM20(t *testing.T) {
 	}
 }
 
+// answeredBy makes the call of the run formalDir laid out in dir one that
+// ua answered in ua-b's place.
+func answeredBy(t *testing.T, dir, ua string) {
+	t.Helper()
+	ip := netip.AddrFrom4([4]byte(topologyIP(t, ua)))
+	for _, name := range []string{"run.json", netemCalibrationFile} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, name), strings.NewReplacer("ua-b", ua, "10.77.0.22", ip.String()).Replace(string(b)))
+	}
+	read := readCapture
+	readCapture = func(p string) ([]capture.UDP, capture.Stats, error) {
+		udps, st, err := read(p)
+		for i := range udps {
+			if udps[i].Dst.Addr() == netip.MustParseAddr("10.77.0.22") {
+				udps[i].Dst = netip.AddrPortFrom(ip, udps[i].Dst.Port())
+			}
+		}
+		return udps, st, err
+	}
+}
+
 // A formal run of X01 passes when both the call and the branch that only
 // rang are judged, fails when that branch got media, and is INVALID
 // without its judgment.
@@ -567,17 +591,21 @@ func TestJudgeFormalX01(t *testing.T) {
 	kinds := []judge.Kind{judge.SDP, judge.Packets, judge.RTCP, judge.RecordingLength, judge.WAVAnchors, judge.Pass, judge.OwnFrequency, judge.Crosstalk}
 	for _, tc := range []struct {
 		variant string
+		src     string       // the UA on the idle tap
 		fork    judge.Result // none if empty
 		want    runjson.VerdictValue
 		reason  string
 	}{
-		{"first", judge.Holds, "PASS", ""},
-		{"first", judge.Fail, "FAIL", "content/fork: ua-d got media"},
-		{"first", "", "INVALID", "fork"},
-		{"second", judge.Holds, "FAIL", "content/path-idle: tap-lm-ua-1 saw 1 datagrams"},
+		{"first", "ua-d", judge.Holds, "PASS", ""},
+		{"first", "ua-d", judge.Fail, "FAIL", "content/fork: the branch got media"},
+		{"first", "ua-d", "", "INVALID", "fork"},
+		{"second", "ua-b", judge.Holds, "PASS", ""},
+		{"second", "ua-d", judge.Holds, "FAIL", "content/path-idle: tap-lm-ua-1 saw 1 datagrams"},
 	} {
-		// The tap that was to stay idle holds a datagram of ua-d.
-		dir := formalDir(t, "ua-d", "{}", 0)
+		dir := formalDir(t, tc.src, "{}", 0)
+		if tc.variant == "second" {
+			answeredBy(t, dir, "ua-d")
+		}
 		file := filepath.Join(dir, "run.json")
 		b, err := os.ReadFile(file)
 		if err != nil {
@@ -589,9 +617,15 @@ func TestJudgeFormalX01(t *testing.T) {
 			if tc.fork != "" {
 				j := seen(judge.Fork).Judgments[0]
 				if j.Result = tc.fork; tc.fork == judge.Fail {
-					j.Reasons = []string{"content/fork: ua-d got media"}
+					j.Reasons = []string{"content/fork: the branch got media"}
 				}
 				s.Judgments = append(s.Judgments, j)
+			}
+			if tc.variant == "second" {
+				for i := range s.Judgments {
+					d := &s.Judgments[i].Direction
+					d.From, d.To = strings.Replace(d.From, "ua-b", "ua-d", 1), strings.Replace(d.To, "ua-b", "ua-d", 1)
+				}
 			}
 			return offline.Result{Seen: s}, analysis.Write(in.Dir, analysis.Analysis{RunID: "r"})
 		}

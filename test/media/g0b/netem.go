@@ -77,8 +77,8 @@ func netemTaps(t topology.Topology, c g0a.Call, su setup) ([]netemTap, error) {
 }
 
 // formalNetemTaps are the taps a formal run of it puts the netem of its
-// plan on: both UAs', for what any relay sends them, since on the G2 path
-// Kamailio picks the relay. Its plan must give a netem of a judged cell.
+// plan on: those of c's caller and of the UA that answers, for what any relay
+// sends them, since on the G2 path Kamailio picks the relay. Its plan must give a netem of a judged cell.
 func formalNetemTaps(t topology.Topology, c g0a.Call, it *Item) ([]netemTap, error) {
 	switch {
 	case it.Netem == nil:
@@ -86,6 +86,7 @@ func formalNetemTaps(t topology.Topology, c g0a.Call, it *Item) ([]netemTap, err
 	case it.Netem.Stress():
 		return nil, fmt.Errorf("netem jitter %d ms is a stress run's, over %d ms", it.Netem.JitterMs, lab.StressJitterMs)
 	}
+	c, _ = it.judged(c)
 	return receiverTaps(t, c, []string{c.Callee, c.Caller}, true)
 }
 
@@ -448,6 +449,7 @@ func netemChecks(dir string, r runjson.Run) []runjson.Reason {
 	// A formal run's taps need the netem of its plan, which the record has.
 	nm := lab.Netem{DelayMs: c.DelayMs, JitterMs: c.JitterMs}
 	su, serr := setupOf(&Item{Item: baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)}, Purpose: r.Purpose, Netem: &nm}, topology.G0b(), call)
+	call, _ = itemOf(r).judged(call)
 	if err = errors.Join(err, cerr, serr); err != nil {
 		return []runjson.Reason{why("%v", err)}
 	}

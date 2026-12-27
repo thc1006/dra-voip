@@ -430,6 +430,13 @@ func TestFormalNetemTaps(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("formal netem filters\n%q\nwant\n%q", got, want)
 	}
+	// ua-d answers X01's variant second in ua-b's place.
+	x01 := formal(&lab.Netem{DelayMs: 150, JitterMs: 70})
+	x01.CaseID, x01.Variant = "X01", "second"
+	su, err = setupOf(x01, top, testCall)
+	if err != nil || len(su.netem) != 2 || su.netem[0].UA != "ua-d" || su.netem[0].Dst != netip.MustParseAddr("10.77.0.24") {
+		t.Errorf("X01 second: netem taps %+v, %v; want ua-d's and ua-a's", su.netem, err)
+	}
 	for _, n := range []*lab.Netem{nil, &lab.DefaultNetem} {
 		if _, err := setupOf(formal(n), top, testCall); err == nil {
 			t.Errorf("netem %+v: a formal run took it", n)
