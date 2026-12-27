@@ -406,11 +406,15 @@ func BootQuarantined(block string, quarantines []v1alpha1.BlockQuarantine) Obser
 // RelayNotRestarted judges d11-relay-not-restarted, in D11's serving: no
 // container of relay-1 ran in the new boot. after counts them once
 // dra-voip-node registered, end after call 2 ended, since kubelet may try
-// the Pod again only about a minute later; -1 if not counted.
-func RelayNotRestarted(after, end int) Observation {
+// the Pod again only about a minute later; -1 if not counted. before, from
+// the boot before, shows that the count finds relay-1.
+func RelayNotRestarted(before, after, end int) Observation {
 	c := check{kind: "d11-relay-not-restarted"}
 	if after > 0 || end > 0 {
 		c.fail("relay-1 ran containers in the new boot: %d when dra-voip-node registered, %d after call 2 ended", after, end)
+	}
+	if before < 1 {
+		c.voidf("observation-requirement", "the count of relay-1's containers before the reset is %d, so a 0 after it shows nothing", before)
 	}
 	if after < 0 || end < 0 {
 		c.voidf("observation-requirement", "relay-1's containers in the new boot were not counted twice: %d, %d", after, end)

@@ -170,7 +170,7 @@ func judgeServing(raw labRaw, device string) []Observation {
 	running := raw.field("harness-log", "before/call-2.txt", 0) == "running"
 	obs := []Observation{
 		BootQuarantined(block, quarantines),
-		RelayNotRestarted(int(raw.count("after/relay-1-containers.txt")), int(raw.count("record/relay-1-containers.txt"))),
+		RelayNotRestarted(int(raw.count("before/relay-1-containers.txt")), int(raw.count("after/relay-1-containers.txt")), int(raw.count("record/relay-1-containers.txt"))),
 		FirstCall(filepath.Join(raw.dir, "raw"), raw.r.G2, recErr),
 		CallCarried(running, packets("before/packets-first.txt"), packets("before/packets.txt")),
 	}
@@ -250,6 +250,7 @@ func TestJudgeServing(t *testing.T) {
 		{"relay-1 ran again", "after/relay-1-containers.txt", "1\n", "d11-relay-not-restarted", "fail"},
 		{"relay-1 ran again later", "record/relay-1-containers.txt", "1\n", "d11-relay-not-restarted", "fail"},
 		{"containers not counted at the end", "record/relay-1-containers.txt", "", "d11-relay-not-restarted", "void"},
+		{"relay-1 not found before the reset", "before/relay-1-containers.txt", "0\n", "d11-relay-not-restarted", "void"},
 		{"containers not counted", "after/relay-1-containers.txt", "", "d11-relay-not-restarted", "void"},
 		{"relay-1 not allocated", "before/claims.json", `{"kind":"List","items":[]}`, "d11-boot-change", "void"},
 		{"no G2 record", "lab-images.json", "", "d11-call-1", "void"},
