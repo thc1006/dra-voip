@@ -201,12 +201,15 @@ func TestCleaningRegistrationUnread(t *testing.T) {
 }
 
 // A candidate without a registration stays one for the node when its
-// RelayEpoch is created again or goes back to an older version. The relay
-// is not told that it is registered.
+// RelayEpoch is created again, goes back to an older version or says that
+// it is registered. The relay is not told so.
 func TestCleaningUnregisteredKept(t *testing.T) {
 	for name, lose := range map[string]func(*testNode, string){
 		"created again":    func(tn *testNode, re string) { delete(tn.res.objs, re) },
 		"an older version": func(tn *testNode, re string) { tn.res.objs[re].Status = v1alpha1.RelayEpochStatus{} },
+		"registered": func(tn *testNode, re string) {
+			tn.res.objs[re].Status.Kamailio = v1alpha1.RelayKamailioStatus{Registered: true, Token: "t1"}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tn := newTestNode(t)
