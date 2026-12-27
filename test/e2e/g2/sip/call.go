@@ -84,6 +84,8 @@ type call struct {
 	// Lacks says why the relay or the legs are not known. Lost says why
 	// the capture may have lost a packet of the call. Both are "" if not.
 	Lacks, Lost string
+	// Refused says how ua-a's INVITE was refused, or is "".
+	Refused string
 }
 
 // open finds r's call, planned to last length, in the bridge capture.
@@ -126,14 +128,11 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call, voi
 	}
 	c, err := r.open(length)
 	t0, first, ok := established(r.A.SIP)
-	whole := cut(r.A) == nil
-	if !ok && whole {
-		return t0, nil, c, []string{"ua-a got no 200 to its INVITE"}
-	}
+	c.Refused = refused(r.A.SIP)
 	if ok {
 		cs = reinvites(r.A.SIP, first)
 	}
-	if !whole {
+	if cut(r.A) != nil {
 		seen := r.onBridge(c.ID)
 		at, first, found := established(seen)
 		if found {
@@ -142,6 +141,7 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call, voi
 				t0 = at.Add(-r.Clock)
 			}
 		}
+		c.Refused = cmp.Or(c.Refused, refused(seen))
 		slices.Sort(cs)
 		cs = slices.Compact(cs)
 	}
@@ -308,7 +308,7 @@ func (r Run) kept(c call) (fails, voids []string) {
 }
 
 // cut returns why u's sip.log may lack messages: sipua did not exit with
-// 0, or the log lacks the call's INVITE or BYE.
+// 0, or the log lacks the call's INVITE, its final response or the BYE.
 func cut(u UA) []string {
 	var voids []string
 	if u.Exit != "0" {
@@ -318,6 +318,10 @@ func cut(u UA) []string {
 		if !slices.ContainsFunc(u.SIP, func(l SIPLine) bool { return l.Status == 0 && l.Method == m }) {
 			voids = append(voids, fmt.Sprintf("%s's sip.log has no %s", u.Name, m))
 		}
+	}
+	i := slices.IndexFunc(u.SIP, func(l SIPLine) bool { return l.Status == 0 && l.Method == "INVITE" })
+	if i >= 0 && final(u.SIP, !u.SIP[i].Sent, u.SIP[i].CSeq).Status == 0 {
+		voids = append(voids, u.Name+"'s sip.log has no final response to its first INVITE")
 	}
 	return voids
 }

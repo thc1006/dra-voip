@@ -151,8 +151,7 @@ func TestSetUpVoid(t *testing.T) {
 		want  string
 	}{
 		{[]string{"topology.json missing", "sip.log missing"}, "0", "topology.json missing; sip.log missing"},
-		{nil, "0", "ua-a got no 200 to its INVITE"},
-		{nil, "1", ""},
+		{nil, "0", ""},
 	} {
 		r.Voids, r.A.Exit = c.voids, c.exit
 		if _, _, _, voids := r.setUp(m13Length); strings.Join(voids, "; ") != c.want {
