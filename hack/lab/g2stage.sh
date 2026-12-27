@@ -28,7 +28,8 @@
 # buildinfo, the relay fault build's voip-relay and sbom.txt in
 # relay-faults/, SIPp's image and its record in sipp/, which only the load
 # case takes to its UA VMs, chart/, g2path.sh, lib.sh, previous-logs.sh,
-# relayident.sh, d11.sh, gatefault-hold.sh, m04lab.sh, commit, and bin/
+# relayident.sh, d11.sh, gatefault-hold.sh, m04lab.sh, SIPp's two scenarios
+# for M04's load in load/, commit, and bin/
 # with manifests, nftrules, path, prepare, observer and its unit, ngsend, m04,
 # dra-voip-plan, gatefault, x04, sipua, sipcase, and the lab tools of
 # make lab-tools: g0run and the tools it runs from its own directory.
@@ -66,7 +67,7 @@ if [[ -e $S ]]; then
   echo "g2stage.sh: $S exists" >&2
   exit 2
 fi
-mkdir -p "$S/bin" "$S/images" "$S/sipp"
+mkdir -p "$S/bin" "$S/images" "$S/sipp" "$S/load"
 
 go=(dra-voip-node voip-controller voip-relay voip-kamailio-executor)
 hack/build-images.sh "${go[@]}" sipp ${rollback:+rtpengine-26.3}
@@ -95,6 +96,7 @@ done
 podman save --format oci-archive -o "$S/images/postgres.oci.tar" "$pgl"
 podman save --format oci-archive -o "$S/sipp/sipp.oci.tar" "$(img sipp)"
 cp _output/images/sipp.json "$S/sipp/"
+cp test/e2e/g2/load/uac.xml test/e2e/g2/load/uas.xml "$S/load/"
 podman untag "$pgl" "$pgl"
 if [[ -n $rollback ]]; then
   echo "RTPENGINE_ROLLBACK=$(img rtpengine-26.3)" >>"$S/images.env"
