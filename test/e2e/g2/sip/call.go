@@ -49,11 +49,9 @@ type UA struct {
 
 // Run is the evidence of a call that scripted UA A places to B.
 type Run struct {
-	// Voids says why the run cannot be judged at all, as when a file of
-	// its evidence is missing. The judges then look at nothing else.
-	Voids []string
 	// Unread says why files of the evidence could not be read, by their
-	// path in the run directory. They void only the checks that read them.
+	// path in the run directory. They void only the checks that read
+	// them. Nothing in the capture is judged without topology.json.
 	Unread map[string]string
 
 	Topology topology.Topology
@@ -123,20 +121,17 @@ func (r Run) callID() string {
 }
 
 // setUp returns t0 and the CSeqs of ua-a's re-INVITEs from its sip.log,
-// and r's call, planned to last length; voids says why the run is void.
-// What ua-a's sip.log lacks when it is not whole comes from the bridge
-// capture, less r.Clock for t0, which is zero if that lacks it too.
-func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call, voids []string) {
-	if len(r.Voids) > 0 {
-		return t0, nil, c, r.Voids
-	}
+// and r's call, planned to last length. What ua-a's sip.log lacks when it
+// is not whole comes from the bridge capture, less r.Clock for t0, which
+// is zero if that lacks it too.
+func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call) {
 	c, err := r.open(length)
 	t0, first, ok := established(r.A.SIP)
 	c.Refused = refused(r.A.SIP)
 	if ok {
 		cs = reinvites(r.A.SIP, first)
 	}
-	if cut(r.A) != nil {
+	if r.cut(r.A) != nil {
 		seen := r.onBridge(c.ID)
 		at, first, found := established(seen)
 		if found {
@@ -160,7 +155,7 @@ func (r Run) setUp(length time.Duration) (t0 time.Time, cs []uint32, c call, voi
 	if c.ID == "" {
 		c.Lost = c.Lacks
 	}
-	return t0, cs, c, nil
+	return t0, cs, c
 }
 
 // onBridge returns the messages of call callID between ua-a and Kamailio
@@ -192,10 +187,10 @@ func (r Run) unread(names ...string) []string {
 	return whys
 }
 
-// bridgeLost returns why r's bridge capture may have lost a packet, or ""
-// if it shows none lost.
+// bridgeLost returns why r's bridge capture may have lost a packet or
+// cannot be judged, or "" if it shows none lost.
 func (r Run) bridgeLost() string {
-	if why := r.unread("capture/bridge.pcap", "capture/bridge.stderr"); why != nil {
+	if why := r.unread("topology.json", "capture/bridge.pcap", "capture/bridge.stderr"); why != nil {
 		return strings.Join(why, "; ")
 	}
 	captured, err := g0a.TcpdumpStats(r.BridgeStderr)
@@ -255,7 +250,11 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 	}{{r.A, r.B, c.Legs.RelayForCaller.RTP, c.Legs.Callee.RTP}, {r.B, r.A, c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP}} {
 		s, h := d.s, d.h
 		key := judge.DirKey(s.Name, cmp.Or(c.Relay.Name, "?"), h.Name)
-		if err := ArrivalGap(h.In, from, to); err != nil {
+		inFile, outFile, wavFile := h.Name+"/out/rtp-in.tsv", s.Name+"/out/rtp-out.tsv", h.Name+"/out/recv.wav"
+		for _, why := range r.unread(inFile, outFile, wavFile) {
+			voids = append(voids, key+": "+why)
+		}
+		if err := ArrivalGap(h.In, from, to); err != nil && r.Unread[inFile] == "" {
 			fails = append(fails, key+": "+err.Error())
 		}
 		ms, ok := r.Batch.DDirMs[key]
@@ -277,19 +276,27 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 			notes = append(notes, fmt.Sprintf("%s: on its own interface the relay took up to %v, over %d packets", key, tr.Max, len(tr.Times)))
 		}
 		// The other rules judge what arrived by what the sender logged.
+		if r.Unread[outFile] != "" {
+			continue
+		}
 		if !slices.ContainsFunc(s.Out, func(p Packet) bool { return !outside(p.At) }) {
 			voids = append(voids, key+": the sender logged no packet in the window")
 			continue
 		}
 		in := slices.DeleteFunc(slices.Clone(h.In), func(p Packet) bool { return outside(p.At) })
-		if err := Transit(s.Out, in, bound, r.Clock); ok && err != nil {
+		if err := Transit(s.Out, in, bound, r.Clock); ok && err != nil && r.Unread[inFile] == "" {
 			notes = append(notes, key+": from the UA's log to its peer's, "+err.Error())
 		}
+		if err := Payloads(s.Out, in); err != nil {
+			fails = append(fails, key+": "+err.Error())
+		}
+		// The topology has the tone each UA plays.
+		if r.unread("topology.json", inFile, wavFile) != nil {
+			continue
+		}
 		res, err := Heard{WAV: h.WAV, In: h.In, Out: s.Out, Play: s.Play}.Pass(from, to, r.Params, r.Batch)
-		for _, err := range []error{Payloads(s.Out, in), err} {
-			if err != nil {
-				fails = append(fails, key+": "+err.Error())
-			}
+		if err != nil {
+			fails = append(fails, key+": "+err.Error())
 		}
 		for _, why := range res.Reasons {
 			if res.Result == "void" {
@@ -304,7 +311,7 @@ func (r Run) media(c call, from, to time.Time) (fails, voids, notes []string) {
 
 // kept returns why the relay of c no longer has the Claim UID and epoch
 // of its first offer at the end of r, or why its block is quarantined;
-// and why the bridge capture may have lost that offer.
+// and why the evidence of that is not whole.
 func (r Run) kept(c call) (fails, voids []string) {
 	switch {
 	case c.Keys == nil && c.Lost != "":
@@ -313,6 +320,14 @@ func (r Run) kept(c call) (fails, voids []string) {
 		return []string{c.Lacks}, nil
 	}
 	claim, epoch := c.Keys["dra-claim-uid"], c.Keys["dra-relay-epoch"]
+	if why := r.unread("relayepochs.json"); why != nil {
+		for _, q := range r.Quarantines {
+			if slices.Contains(q.Spec.Epochs, epoch) {
+				fails = append(fails, fmt.Sprintf("BlockQuarantine %s names epoch %s for %s", q.Name, epoch, q.Spec.Reason))
+			}
+		}
+		return fails, append(why, r.unread("blockquarantines.json")...)
+	}
 	i := slices.IndexFunc(r.Epochs, func(re v1alpha1.RelayEpoch) bool { return re.Spec.ClaimUID == claim && re.Spec.Epoch == epoch })
 	if i < 0 {
 		return []string{fmt.Sprintf("no RelayEpoch has Claim UID %s and epoch %s at the end", claim, epoch)}, nil
@@ -322,23 +337,25 @@ func (r Run) kept(c call) (fails, voids []string) {
 			fails = append(fails, fmt.Sprintf("BlockQuarantine %s holds block %s for %s", q.Name, q.Spec.Block, q.Spec.Reason))
 		}
 	}
-	return fails, nil
+	return fails, r.unread("blockquarantines.json")
 }
 
-// cut returns why u's sip.log may lack messages: sipua did not exit with
-// 0, or the log lacks the call's INVITE, its final response or the BYE.
-func cut(u UA) []string {
-	var voids []string
-	if u.Exit != "0" {
+// cut returns why u's sip.log may lack messages: it or sipua's exit
+// status could not be read, sipua did not exit with 0, or the log lacks
+// the call's INVITE, its final response or the BYE.
+func (r Run) cut(u UA) []string {
+	exit, log := u.Name+"/out/exit-status", u.Name+"/out/sip.log"
+	voids := r.unread(exit, log)
+	if u.Exit != "0" && r.Unread[exit] == "" {
 		voids = append(voids, fmt.Sprintf("%s's sipua exited with %q, want 0", u.Name, u.Exit))
 	}
 	for _, m := range []string{"INVITE", "BYE"} {
-		if !slices.ContainsFunc(u.SIP, func(l SIPLine) bool { return l.Status == 0 && l.Method == m }) {
+		if r.Unread[log] == "" && !slices.ContainsFunc(u.SIP, func(l SIPLine) bool { return l.Status == 0 && l.Method == m }) {
 			voids = append(voids, fmt.Sprintf("%s's sip.log has no %s", u.Name, m))
 		}
 	}
 	i := slices.IndexFunc(u.SIP, func(l SIPLine) bool { return l.Status == 0 && l.Method == "INVITE" })
-	if i >= 0 && final(u.SIP, !u.SIP[i].Sent, u.SIP[i].CSeq).Status == 0 {
+	if r.Unread[log] == "" && i >= 0 && final(u.SIP, !u.SIP[i].Sent, u.SIP[i].CSeq).Status == 0 {
 		voids = append(voids, u.Name+"'s sip.log has no final response to its first INVITE")
 	}
 	return voids
@@ -351,7 +368,7 @@ func (r Run) logged(fails, a, b []string) (all, voids []string) {
 		ua    UA
 		lacks []string
 	}{{r.A, a}, {r.B, b}} {
-		if why := cut(l.ua); why != nil {
+		if why := r.cut(l.ua); why != nil {
 			voids = append(voids, why...)
 		} else {
 			fails = append(fails, l.lacks...)

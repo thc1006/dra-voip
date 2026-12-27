@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"os"
@@ -91,7 +92,7 @@ func writeRun(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := j.Close(); err != nil {
+	if err := cmp.Or(j.Close(), os.Truncate(filepath.Join(dir, "journals", "relay-1.journal"), journal.Size)); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -122,77 +123,102 @@ func TestReadRun(t *testing.T) {
 		t.Errorf("readRun() exit statuses %q and %q, want 0 and 1", r.A.Exit, r.B.Exit)
 	}
 
-	for _, c := range []struct{ name, file, data, want string }{
-		{"no rtp-in.tsv of ua-b", "ua-b/out/rtp-in.tsv", "", "rtp-in.tsv"},
-		{"a broken topology", "topology.json", "{", "unexpected end of JSON input"},
-		{"a broken journal", "journals/relay-1.journal", "x", "relay-1's journal: journal: not a journal"},
-	} {
-		dir := writeRun(t)
-		err := os.Remove(filepath.Join(dir, c.file))
-		if c.data != "" {
-			err = os.WriteFile(filepath.Join(dir, c.file), []byte(c.data), 0o644)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := readRun(dir, approved, "g0b"); err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("readRun() with %s = %v, want an error with %q", c.name, err, c.want)
-		}
-	}
 }
 
-func TestReadRunMissing(t *testing.T) {
-	names := []string{"topology.json", "relayepochs.json", "blockquarantines.json"}
+// TestReadRunUnread takes each file from a run, empties it and breaks it.
+func TestReadRunUnread(t *testing.T) {
+	names := []string{"topology.json", "relayepochs.json", "blockquarantines.json", "capture/bridge.pcap", "capture/bridge.stderr", "journals/relay-1.journal"}
 	for _, ua := range []string{"ua-a", "ua-b"} {
-		names = append(names, ua+"/out/exit-status", ua+"/out/sip.log", ua+"/out/recv.wav")
+		for _, f := range []string{"exit-status", "sip.log", "recv.wav", "rtp-out.tsv", "rtp-in.tsv"} {
+			names = append(names, ua+"/out/"+f)
+		}
 	}
 	for _, name := range names {
-		dir := writeRun(t)
-		path := filepath.Join(dir, name)
-		for _, c := range []struct {
-			state string
-			make  func() error
-		}{{"empty", func() error { return os.Truncate(path, 0) }}, {"missing", func() error { return os.Remove(path) }}} {
-			if err := c.make(); err != nil {
+		for _, state := range []string{"missing", "empty", "broken"} {
+			dir := writeRun(t)
+			path := filepath.Join(dir, name)
+			// Reading a journal of its full size takes 0.2 s.
+			if j := filepath.Join(dir, "journals", "relay-1.journal"); j != path {
+				if err := os.Remove(j); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := "missing or empty"
+			var err error
+			switch state {
+			case "missing":
+				err = os.Remove(path)
+			case "empty":
+				err = os.Truncate(path, 0)
+			default:
+				err, want = os.WriteFile(path, []byte("broken"), 0o644), ""
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
-			if r, err := readRun(dir, approved, "g0b"); err != nil || strings.Join(r.Voids, "; ") != name+" missing or empty" {
-				t.Errorf("readRun() with %s %s: voids %q (%v), want only it", name, c.state, r.Voids, err)
+			tsv, statusOrStats := strings.HasSuffix(name, ".tsv"), strings.HasSuffix(name, "exit-status") || strings.HasSuffix(name, ".stderr")
+			r, err := readRun(dir, approved, "g0b")
+			why, unread := r.Unread[name]
+			switch {
+			// These files may be empty, a relay may have no journal, and
+			// the judges read what sipua and tcpdump left.
+			case state == "empty" && tsv, state != "broken" && strings.HasSuffix(name, ".journal"), state == "broken" && statusOrStats:
+				if err != nil || len(r.Unread) > 0 {
+					t.Errorf("readRun() with %s %s: unread %q (%v), want none", name, state, r.Unread, err)
+				}
+			case err != nil || !unread || len(r.Unread) != 1 || !tsv && !strings.Contains(why, want) || strings.Contains(why, dir):
+				t.Errorf("readRun() with %s %s: unread %q (%v), want only it, for %q and without the run's path", name, state, r.Unread, err, want)
 			}
 		}
 	}
 }
 
-func TestReadRunCapture(t *testing.T) {
+func TestJudgeUnread(t *testing.T) {
 	for _, c := range []struct{ name, file, data, want string }{
-		{"no capture", "bridge.pcap", "", "missing or empty"},
-		{"a broken capture", "bridge.pcap", "xxxxx", "/capture/bridge.pcap: "},
-		{"no statistics", "bridge.stderr", "", "missing or empty"},
+		{"no topology", "topology.json", "", "missing or empty"},
+		{"a topology without UAs", "topology.json", "{}", "ua-a"},
+		{"no capture", "capture/bridge.pcap", "", "missing or empty"},
+		{"a broken capture", "capture/bridge.pcap", "xxxxx", "/capture/bridge.pcap: "},
+		{"no statistics", "capture/bridge.stderr", "", "missing or empty"},
+		{"a cut journal", "journals/relay-1.journal", "DRAVOIPJ", "cut short"},
 	} {
 		dir := writeRun(t)
-		if err := os.WriteFile(filepath.Join(dir, "capture", c.file), []byte(c.data), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, c.file), []byte(c.data), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		r, err := readRun(dir, approved, "g0b")
-		why := r.Unread["capture/"+c.file]
-		if err != nil || len(r.Voids) > 0 || !strings.Contains(why, c.want) || strings.Contains(why, dir) {
-			t.Errorf("readRun() with %s: %s %q, voids %q (%v); want %q and no path of the run", c.name, c.file, why, r.Voids, err, c.want)
+		why := r.Unread[c.file]
+		if err != nil || !strings.Contains(why, c.want) || strings.Contains(why, dir) {
+			t.Errorf("readRun() with %s: %s %q (%v); want %q and no path of the run", c.name, c.file, why, err, c.want)
 		}
 		var stdout strings.Builder
 		code := run(t.Context(), []string{"judge", "-oracle", approved, "-env", "g0b", "m13", dir}, &stdout, io.Discard)
-		if code != 1 || !strings.Contains(stdout.String(), "m13-sip: holds\n") || !strings.Contains(stdout.String(), "observation-requirement/m13-ng: capture/"+c.file+": ") {
+		if code != 1 || !strings.Contains(stdout.String(), "m13-sip: holds\n") || !strings.Contains(stdout.String(), "observation-requirement/m13-ng: "+c.file+": ") {
 			t.Errorf("judge with %s: exit %d, %q; want 1, m13-sip judged and m13-ng void", c.name, code, stdout.String())
 		}
 	}
 }
 
-func TestReadRunEmptyJournal(t *testing.T) {
+func TestReadRunJournal(t *testing.T) {
 	dir := writeRun(t)
 	if err := os.Truncate(filepath.Join(dir, "journals", "relay-1.journal"), 0); err != nil {
 		t.Fatal(err)
 	}
 	if r, err := readRun(dir, approved, "g0b"); err != nil || len(r.Journals) > 0 {
 		t.Errorf("readRun() with an empty journal: journals %v (%v), want none", r.Journals, err)
+	}
+
+	// One cut after a whole record reads without an error.
+	dir = writeRun(t)
+	path := filepath.Join(dir, "journals", "relay-1.journal")
+	if err := os.Truncate(path, 1<<16); err != nil {
+		t.Fatal(err)
+	}
+	if rs, err := journal.Records(path); err != nil || len(rs) != 1 {
+		t.Fatalf("Records of the cut journal = %v (%v), want 1 record", rs, err)
+	}
+	if r, err := readRun(dir, approved, "g0b"); err != nil || r.Unread["journals/relay-1.journal"] != "cut short" || len(r.Journals) > 0 {
+		t.Errorf("readRun() with a cut journal: unread %q, journals %v (%v), want it cut short and none", r.Unread, r.Journals, err)
 	}
 }
 
@@ -240,7 +266,7 @@ func TestJudgeQueries(t *testing.T) {
 	}
 	_, good, _ := strings.Cut(string(b), "\n")
 	const noReply = "\nm13-query: void\n\tobservation-requirement/m13-query: no reply to a query of the call at 10.77.0.11:25001\n"
-	const broken = "m13-precondition: void\n\tobservation-requirement/m13-precondition: queries/queries.jsonl line "
+	const broken = "\nm13-query: void\n\tobservation-requirement/m13-query: queries/queries.jsonl: line "
 	for _, c := range []struct{ name, queries, want string }{
 		{"a refused query, then the call's", string(b), "\nm13-query: holds\n"},
 		{"no queries.jsonl", "", noReply},
@@ -252,6 +278,7 @@ func TestJudgeQueries(t *testing.T) {
 		{"the other relay's", strings.Replace(good, "10.77.0.11", "10.77.0.12", 1), noReply},
 		{"a broken line", "{\n" + good, broken + "1: "},
 		{"a broken line after the call's", good + "{\n", broken + "2: "},
+		{"the call's cut short", strings.TrimSuffix(good, "\n"), broken + "1: no newline"},
 	} {
 		err := os.Remove(queries)
 		if c.queries != "" {

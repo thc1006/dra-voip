@@ -142,20 +142,12 @@ func TestOpen(t *testing.T) {
 	}
 }
 
-func TestSetUpVoid(t *testing.T) {
-	r, _ := m01Run(t)
-	r.A.SIP = []SIPLine{{Sent: true, CSeq: 1, Method: "INVITE"}, {Sent: true, CSeq: 2, Method: "BYE"}}
-	for _, c := range []struct {
-		voids []string
-		exit  string
-		want  string
-	}{
-		{[]string{"topology.json missing", "sip.log missing"}, "0", "topology.json missing; sip.log missing"},
-		{nil, "0", ""},
-	} {
-		r.Voids, r.A.Exit = c.voids, c.exit
-		if _, _, _, voids := r.setUp(m13Length); strings.Join(voids, "; ") != c.want {
-			t.Errorf("setUp() with Voids %q and exit status %s: voids %q, want %q", c.voids, c.exit, voids, c.want)
+func TestCutUnread(t *testing.T) {
+	r, _ := ng13Run(t)
+	for _, f := range []string{"ua-a/out/sip.log", "ua-a/out/exit-status"} {
+		r.Unread = map[string]string{f: "broken"}
+		if a, b := r.cut(r.A), r.cut(r.B); !slices.Equal(a, []string{f + ": broken"}) || b != nil {
+			t.Errorf("%s unread: ua-a's log %q, ua-b's %q; want only ua-a's cut, for that", f, a, b)
 		}
 	}
 }
@@ -164,6 +156,12 @@ func TestSetUpVoid(t *testing.T) {
 func unread(r Run) Run {
 	r.Bridge, r.BridgeStats, r.BridgeStderr = nil, capture.Stats{}, ""
 	r.Unread = map[string]string{"capture/bridge.pcap": "missing or empty"}
+	return r
+}
+
+// noTopology returns r without its topology.json.
+func noTopology(r Run) Run {
+	r.Topology, r.Unread = topology.Topology{}, map[string]string{"topology.json": "missing or empty"}
 	return r
 }
 
@@ -253,6 +251,27 @@ func TestMedia(t *testing.T) {
 		{"nothing relayed to ua-a", func(r *Run, c *call) {
 			r.Bridge = slices.DeleteFunc(r.Bridge, func(u capture.UDP) bool { return u.Dst == c.Legs.Caller.RTP })
 		}, "", "ua-b/relay-1/ua-a: the bridge capture shows no packet both sent to the relay and relayed", ""},
+		{"no rtp-in.tsv of ua-b", func(r *Run, _ *call) {
+			r.B.In, r.Unread = nil, map[string]string{"ua-b/out/rtp-in.tsv": "missing"}
+		}, "", "ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv: missing", ""},
+		{"rtp-in.tsv of ua-b cut after a wrong payload", func(r *Run, _ *call) {
+			r.B.In, r.Unread = r.B.In[:100], map[string]string{"ua-b/out/rtp-in.tsv": "line 101 is cut short"}
+			r.B.In[60].Sum = "x"
+		}, "ua-a/relay-1/ua-b: packet 63 of SSRC 7 arrived with payload type 0 and payload x, sent with 0 and 63",
+			"ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv: line 101 is cut short", ""},
+		{"no rtp-in.tsv of ua-b and a late relayed packet", func(r *Run, c *call) {
+			r.B.In, r.Unread = nil, map[string]string{"ua-b/out/rtp-in.tsv": "missing"}
+			relayLate(r, c, 100, 21*time.Millisecond)
+		}, "ua-a/relay-1/ua-b: the relay took up to 21ms between the bridge capture's points, want at most 17.776ms",
+			"ua-a/relay-1/ua-b: ua-b/out/rtp-in.tsv: missing", ""},
+		{"no rtp-out.tsv of ua-b and a gap", func(r *Run, _ *call) {
+			r.B.Out, r.Unread = nil, map[string]string{"ua-b/out/rtp-out.tsv": "missing"}
+			r.A.In = slices.Delete(r.A.In, 100, 120)
+		}, "ua-b/relay-1/ua-a: no packet for 420ms from 04:00:02.045", "ua-b/relay-1/ua-a: ua-b/out/rtp-out.tsv: missing", ""},
+		{"no recv.wav of ua-a and a payload", func(r *Run, _ *call) {
+			r.A.WAV, r.Unread = nil, map[string]string{"ua-a/out/recv.wav": "missing"}
+			r.A.In[60].Sum = "x"
+		}, "ua-b/relay-1/ua-a: packet 63 of SSRC 8 arrived with payload type 0 and payload x, sent with 0 and 63", "ua-b/relay-1/ua-a: ua-a/out/recv.wav: missing", ""},
 		{"a packet late at the UA", func(r *Run, _ *call) { r.B.In[100].At = r.B.In[100].At.Add(14 * time.Millisecond) },
 			"", "", "ua-a/relay-1/ua-b: from the UA's log to its peer's, packet 103 of SSRC 7 took 19ms, want 0 to 17.776ms within 1ms"},
 		{"late before the window", func(r *Run, _ *call) { r.B.In[0].At = r.B.In[0].At.Add(30 * time.Millisecond) }, "", "", ""},
@@ -390,5 +409,19 @@ func TestKept(t *testing.T) {
 		if got := strings.Join(fails, "; "); got != tc.want || voids != nil {
 			t.Errorf("%s: got %q, void %q; want %q", tc.name, got, voids, tc.want)
 		}
+	}
+	// r's block is quarantined still.
+	r.Unread = map[string]string{"blockquarantines.json": "cut"}
+	if fails, voids := r.kept(c); len(fails) != 1 || !slices.Equal(voids, []string{"blockquarantines.json: cut"}) {
+		t.Errorf("blockquarantines.json cut: got %q, void %q; want the quarantine and the file", fails, voids)
+	}
+	r.Unread, r.Epochs = map[string]string{"relayepochs.json": "cut"}, nil
+	quarantined := r
+	quarantined.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Epochs: []string{c.Keys["dra-relay-epoch"]}}}}
+	if fails, _ := quarantined.kept(c); len(fails) != 1 {
+		t.Errorf("relayepochs.json cut and a quarantine of the epoch: got %q, want it", fails)
+	}
+	if fails, voids := r.kept(c); fails != nil || !slices.Equal(voids, []string{"relayepochs.json: cut"}) {
+		t.Errorf("relayepochs.json cut: got %q, void %q; want only the file", fails, voids)
 	}
 }

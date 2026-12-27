@@ -148,10 +148,7 @@ const ng13Length = 30 * time.Second
 // the call and its media stay, and no session timer appears. notes are
 // what the case records and does not judge.
 func NG13(r Run) (obs []g1.Observation, notes []string) {
-	t0, cs, c, voids := r.setUp(ng13Length)
-	if len(voids) > 0 {
-		return []g1.Observation{g1.NewObservation("ng13-precondition", nil, voids)}, nil
-	}
+	t0, cs, c := r.setUp(ng13Length)
 	t := r.Topology
 	a, _ := t.UA(r.A.Name)
 	b, _ := t.UA(r.B.Name)
