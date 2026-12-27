@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/proc/proctest"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/kind"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -432,6 +433,70 @@ func TestRunnerStopsDriver(t *testing.T) {
 	if _, gone := kind.WaitFor(10*time.Second, func() bool { return syscall.Kill(pid, 0) != nil }); !gone {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 		t.Errorf("the driver's step, pid %d, outlived the canceled run", pid)
+	}
+}
+
+// A canceled run ends after the step of a driver that TERM ended first,
+// and kills a step that ignores TERM.
+func TestRunnerWaitsForStep(t *testing.T) {
+	for _, tc := range []struct {
+		name, trap string
+		wait       time.Duration
+		ended      bool
+		says       string
+	}{
+		{"ends late", `sleep 1; touch "$0/ended"; exit`, time.Minute, true, "signal: terminated"},
+		{"ignores TERM", "", time.Second, false, "killed after the canceled driver"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, dir := t.TempDir(), t.TempDir()
+			c := fakeCase(t, root)
+			step := "trap '" + tc.trap + "' TERM\necho $PPID >\"$0/driver\"\ntouch \"$0/started\"\nfor i in {1..600}; do sleep 0.1; done\n"
+			for name, b := range map[string]string{"step.sh": step, "driver.sh": "#!/bin/bash\nbash -c \"$(<step.sh)\" \"$1\"\nexit 0\n"} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(b), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go func() {
+				defer cancel()
+				kind.WaitFor(30*time.Second, func() bool {
+					_, err := os.Stat(filepath.Join(dir, "one", "started"))
+					return err == nil
+				})
+			}()
+			a := g1.Attempt{CaseID: "T00", Series: 1, Attempt: 1, Variants: []string{"one"}, Purpose: "check", Environment: "kind"}
+			if _, err := (&Runner{Root: root, Head: "c0ffee", StopWait: tc.wait}).Run(ctx, c, a, 5, dir); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "one", "ended")); (err == nil) != tc.ended {
+				t.Errorf("the step's own end when Run() returned: %v, want it %t", err, tc.ended)
+			}
+			b, err := os.ReadFile(filepath.Join(dir, "one", "driver"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pgid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if left, err := proctest.Running(pgid); err != nil || len(left) > 0 {
+				t.Errorf("left when Run() returned: %q, %v", left, err)
+			}
+			if r := readRun(t, filepath.Join(dir, "one", "run.json")); r.Verdict.Value != "INVALID" || !strings.Contains(fmt.Sprint(r.Observations[0].Reasons), tc.says) {
+				t.Errorf("verdict %s, %+v, want INVALID for %q", r.Verdict.Value, r.Observations, tc.says)
+			}
+		})
+	}
+}
+
+// Signal 0 only asks, should the guard be gone.
+func TestSignalGroupRefuses(t *testing.T) {
+	for _, pgid := range []int{1, 0, -1} {
+		if err := signalGroup(pgid, 0); err == nil || !strings.Contains(err.Error(), "not a driver's process group") {
+			t.Errorf("signalGroup(%d) = %v, want it refused", pgid, err)
+		}
 	}
 }
 
