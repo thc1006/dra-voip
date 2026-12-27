@@ -392,8 +392,10 @@ func TestLabLookG2(t *testing.T) {
 	for _, tc := range []struct {
 		name, script, want string
 		noRecord           bool
+		variant            bool // g2 is the variant's
 	}{
 		{name: "the stage's g2.cfg"},
+		{name: "a variant with g2", variant: true},
 		{name: "another g2.cfg", script: `echo 0000 >"$r/g2/stage-g2.cfg.sha256"`, want: "g2.cfg has SHA-256 9b556819", noRecord: true},
 		{name: "an image without an ID", script: `rm "$r/images-worker-b.json"`, want: ".id: is required"},
 		{name: "image IDs that are not JSON", script: `echo x >"$r/images-worker-b.json"`, want: "images-worker-b.json: invalid character"},
@@ -417,7 +419,12 @@ echo '{"images": [{"id": "sha256:` + postgresID + `", "repoTags": ["localhost/dr
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = (&labRun{root: root, state: state, stage: stage, install: []string{"g2"}, lock: lock}).look(t.Context(), &r, dir)
+			l := &labRun{root: root, state: state, stage: stage, install: []string{"g2"}, lock: lock}
+			if tc.variant {
+				r.Variant = "one"
+				l.install, l.variantInstall = nil, map[string][]string{"one": {"g2"}}
+			}
+			err = l.look(t.Context(), &r, dir)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("look: %v, want %q", err, tc.want)
 			}
@@ -947,8 +954,8 @@ func TestNewLabRun(t *testing.T) {
 	}
 }
 
-// With g2 the install takes the run's seed, and the run records that the
-// seed draws the inventory too.
+// With g2, the case's or the variant's, the install takes the run's seed,
+// and the run records that the seed draws the inventory too.
 func TestLabSetupSeed(t *testing.T) {
 	for _, tc := range []struct {
 		c        g3.Case
@@ -957,11 +964,13 @@ func TestLabSetupSeed(t *testing.T) {
 	}{
 		{g3.Case{G2: true, Blocks: 2}, " g2 blocks=2 seed=7\n", []runjson.SeedControl{"test-order", "inventory"}},
 		{g3.Case{Blocks: 2}, " blocks=2\n", []runjson.SeedControl{"test-order"}},
+		{g3.Case{Blocks: 2, Variants: []g3.Variant{{Name: "one", Install: []string{"g2"}}}}, " blocks=2 g2 seed=7\n", []runjson.SeedControl{"test-order", "inventory"}},
+		{g3.Case{Blocks: 2, Variants: []g3.Variant{{Name: "two", Install: []string{"g2"}}}}, " blocks=2\n", []runjson.SeedControl{"test-order"}},
 	} {
 		var out bytes.Buffer
 		l := newLabRun("/r", "/st", "/stage", tc.c)
 		l.dry = &out
-		r := g1.VariantRun{Run: runjson.Run{Seed: &runjson.Seed{Value: 7, Controls: []runjson.SeedControl{"test-order"}}}}
+		r := g1.VariantRun{Run: runjson.Run{Variant: "one", Seed: &runjson.Seed{Value: 7, Controls: []runjson.SeedControl{"test-order"}}}}
 		if err := l.setup(t.Context(), &r, "/ev/T00/one"); err != nil {
 			t.Fatal(err)
 		}
@@ -2325,6 +2334,7 @@ func TestLabFormalPreflight(t *testing.T) {
 		{"clean", g3.Case{}, g1.StageImages, "0", false, true},
 		{"G2", g3.Case{G2: true}, append(slices.Clone(g1.StageImages), "voip-kamailio-executor.json"), "0", false, true},
 		{"G2 without the executor's record", g3.Case{G2: true}, g1.StageImages, "0", false, false},
+		{"a G2 variant without the executor's record", g3.Case{Variants: []g3.Variant{{Name: "one"}, {Name: "two", Install: []string{"g2"}}}}, g1.StageImages, "0", false, false},
 		{"no relay record", g3.Case{}, g1.StageImages[:2], "0", false, false},
 		{"a changed checkout", g3.Case{}, g1.StageImages, "0", true, false},
 		{"a host not quiet", g3.Case{}, g1.StageImages, "1", false, false},
