@@ -20,6 +20,7 @@ package g1
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 	"time"
 
@@ -114,6 +115,20 @@ func CoolingBootNoTable(c Rebooted) Observation {
 		o.fail("%s left Cooling for %s at %d ns of boot %s, before the table was loaded at %d ns", c.Block, to, e.Boottime, c.Boots[1], c.Table)
 	}
 	return o.done()
+}
+
+// wentOn reports whether the record of boot has no gap and goes on for a
+// cooling time and two rounds after the table was loaded, at boottime
+// table, and after sent, if not zero: a block that still cools then did
+// not leave.
+func wentOn(record []events.Event, boot string, table int64, sent time.Time) bool {
+	record = inBoot(record, boot)
+	if complete, _ := Whole(record); complete != math.MaxInt64 || table == 0 {
+		return false
+	}
+	const limit = node.CoolingTime + 2*reconcile.Period
+	last := record[len(record)-1]
+	return time.Duration(last.Boottime-table) >= limit && (sent.IsZero() || time.Unix(0, last.Realtime).Sub(sent) >= limit)
 }
 
 // leftCooling returns the first event in record that moves block out of
