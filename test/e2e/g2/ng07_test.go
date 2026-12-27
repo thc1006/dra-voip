@@ -62,7 +62,7 @@ func crashRun() Crash {
 
 func TestCrash(t *testing.T) {
 	add := func(c *Crash, kind, data string) {
-		c.Record = append(c.Record, events.Event{Seq: uint64(len(c.Record) + 1), Kind: kind, Data: json.RawMessage(data)})
+		c.Record = append(c.Record, events.Event{Seq: uint64(len(c.Record) + 1), Realtime: int64(len(c.Record) + 1), Kind: kind, Data: json.RawMessage(data)})
 	}
 	// controller gives the new voip-controller a container that started age
 	// seconds before the window's end, after restarts.
@@ -101,6 +101,10 @@ func TestCrash(t *testing.T) {
 		{"record with a gap", func(c *Crash) { c.Record = c.Record[1:] }, "holds", "void", "holds"},
 		{"out of Quarantined after a gap", func(c *Crash) {
 			c.Record = append(c.Record, events.Event{Seq: 9, Kind: "block-state", Data: json.RawMessage(`{"block":"b1","from":"Quarantined","to":"Cleaning"}`)})
+		}, "holds", "fail", "holds"},
+		{"prepared after the crash, record with a gap", func(c *Crash) {
+			add(c, "prepare", `{"claims":["c1"]}`)
+			c.Record = c.Record[1:]
 		}, "holds", "fail", "holds"},
 		{"never quarantined", func(c *Crash) { c.Record[1].Data = json.RawMessage(`{"block":"b2","to":"Quarantined"}`) }, "holds", "fail", "holds"},
 		{"record ends before the window", func(c *Crash) { c.Record[2].Realtime-- }, "holds", "void", "holds"},

@@ -353,11 +353,21 @@ func kubeletLines(journal string, marks ...string) (calls []time.Time, first, la
 // Since returns the events of record after mark, the last event of an
 // earlier read, and whether record holds mark, has no gap and shows a stop
 // of each process that a restart ended after mark: one that was killed may
-// have lost its last events.
+// have lost its last events. If record lacks mark, the events after it are
+// those of its process with a higher sequence number and those of others
+// with a later time; there are none for a mark without a time.
 func Since(record []events.Event, mark events.Event) ([]events.Event, bool) {
 	i := slices.IndexFunc(record, func(e events.Event) bool { return e.Seq == mark.Seq && e.Realtime == mark.Realtime })
-	if i < 0 {
+	switch {
+	case i < 0 && mark.Realtime == 0:
 		return nil, false
+	case i < 0:
+		return slices.DeleteFunc(slices.Clone(record), func(e events.Event) bool {
+			if mark.Process != "" && e.Process == mark.Process {
+				return e.Seq <= mark.Seq
+			}
+			return e.Realtime <= mark.Realtime
+		}), false
 	}
 	after, stopped := record[i+1:], false
 	for _, e := range after {

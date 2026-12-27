@@ -65,6 +65,14 @@ func (w *Twice) add(kindData ...string) {
 	}
 }
 
+// loseFirst drops the first event of w's record, its mark.
+func (w *Twice) loseFirst() {
+	for i := range w.Record {
+		w.Record[i].Realtime = int64(i + 1)
+	}
+	w.Mark, w.Record = w.Record[0], w.Record[1:]
+}
+
 func TestTwoContainers(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -88,7 +96,24 @@ func TestTwoContainers(t *testing.T) {
 			w.add("authorize-result", `{"claim":"c4","result":"Unavailable"}`)
 		}, "void"},
 		{"record with a gap", func(w *Twice) { w.Record = w.Record[1:] }, "void"},
+		{"record with a gap, two epochs", func(w *Twice) {
+			w.add("authorize-result", `{"claim":"c4","result":"OK","epoch":"e2"}`)
+			w.loseFirst()
+		}, "fail"},
+		{"record with a gap, foreign socket left alone", func(w *Twice) {
+			w.add("socket-set", gateSet(10))
+			w.loseFirst()
+		}, "fail"},
+		{"record with a gap, foreign socket's BlockQuarantine", func(w *Twice) {
+			w.add("socket-set", gateSet(10))
+			w.loseFirst()
+			w.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: "a0", Reason: "ForeignSocket"}}}
+		}, "void"},
 		{"two epochs", func(w *Twice) { w.add("authorize-result", `{"claim":"c4","result":"OK","epoch":"e2"}`) }, "fail"},
+		{"two epochs, no sign of the second", func(w *Twice) {
+			w.Pod.Status.ContainerStatuses[1].State = corev1.ContainerState{}
+			w.add("authorize-result", `{"claim":"c4","result":"OK","epoch":"e2"}`)
+		}, "fail"},
 		{"two RelayEpochs", func(w *Twice) { w.Epochs = append(w.Epochs, w.Epochs[0]) }, "fail"},
 		{"two gateIngress sockets", func(w *Twice) { w.add("socket-set", gateSet(9, 9)) }, "fail"},
 		{"foreign socket left alone", func(w *Twice) { w.add("socket-set", gateSet(9), "socket-set", gateSet(10)) }, "fail"},
@@ -99,8 +124,12 @@ func TestTwoContainers(t *testing.T) {
 	} {
 		w := twice()
 		tc.change(&w)
-		if o := TwoContainers(w); o.Result != tc.want {
+		o := TwoContainers(w)
+		if o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+		if slices.Contains(o.Reasons, "content/k04-two-containers: ") {
+			t.Errorf("%s: an empty reason in %q", tc.name, o.Reasons)
 		}
 	}
 }

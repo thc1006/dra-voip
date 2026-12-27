@@ -76,6 +76,12 @@ func TestSince(t *testing.T) {
 	earlier := processBefore()
 	stop := events.Event{Seq: 4, Kind: "stop"}
 	other := events.Event{Seq: 4, Process: "p2", Kind: "prepare"}
+	timed := record("register", `{}`, "prepare", `{}`, "prepare-result", `{}`)
+	for i := range timed {
+		timed[i].Realtime = int64(i + 1)
+	}
+	// The clock was set back after its first event.
+	back := []events.Event{{Seq: 1, Process: "p1", Realtime: 300}, {Seq: 2, Process: "p1", Realtime: 100}, {Seq: 3, Process: "p1", Realtime: 110}}
 	for _, tc := range []struct {
 		name   string
 		record []events.Event
@@ -92,9 +98,14 @@ func TestSince(t *testing.T) {
 		{"stopped, then killed", slices.Concat(r, []events.Event{stop}, earlier, r), r[0], 8, false},
 		{"start of the next process lost", append(slices.Clip(r), other), r[0], 3, false},
 		{"gap", []events.Event{r[0], r[2]}, r[0], 1, false},
+		{"gap, times", []events.Event{timed[0], timed[2]}, timed[0], 1, false},
+		{"first event lost, times", timed[1:], timed[0], 2, false},
+		{"mark absent, times", timed[:2], timed[2], 0, false},
+		{"mark absent, clock set back", []events.Event{back[0], back[2]}, back[1], 1, false},
+		{"mark absent, another process", append(slices.Clip(back[:1]), events.Event{Seq: 1, Process: "p2", Realtime: 120}), back[1], 1, false},
 		{"mark absent", r[:2], r[2], 0, false},
 		{"mark of another process", r, events.Event{Seq: 1, Realtime: 7}, 0, false},
-		{"no mark", r, events.Event{}, 0, false},
+		{"no mark", timed, events.Event{}, 0, false},
 	} {
 		after, ok := Since(tc.record, tc.mark)
 		if len(after) != tc.want || ok != tc.ok {
