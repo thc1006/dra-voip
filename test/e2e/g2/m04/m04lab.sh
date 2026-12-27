@@ -130,6 +130,7 @@ evidence() {
   k get nodes -o json >"$out/nodes.json"
   k get relays -n voip-ns1 -o json >"$out/relays.json"
   k get pods -n voip-ns1 -o json >"$out/pods.json"
+  previous_logs || log "the logs before a restart were not saved"
   node_state "$a" worker-a || log "worker-a's state.db was not copied"
   collected=1
 }
