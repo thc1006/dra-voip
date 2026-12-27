@@ -34,7 +34,8 @@ type Socket struct {
 // holder matches a process in ss's users:((...)) column.
 var holder = regexp.MustCompile(`\("([^"]*)",pid=(\d+),fd=\d+\)`)
 
-// parseSockets parses what ss -H -a -n -p -O printed.
+// parseSockets parses what ss -H -a -n -p -O printed, up to a line that it
+// cannot read, which is an error.
 func parseSockets(text string) ([]Socket, error) {
 	var out []Socket
 	for l := range strings.Lines(text) {
@@ -48,7 +49,7 @@ func parseSockets(text string) ([]Socket, error) {
 			n = 8
 		}
 		if len(f) < n {
-			return nil, fmt.Errorf("ss line %q has %d fields, want at least %d", strings.TrimSpace(l), len(f), n)
+			return out, fmt.Errorf("ss line %q has %d fields, want at least %d", strings.TrimSpace(l), len(f), n)
 		}
 		s := Socket{Netid: f[0], State: f[1], Local: f[4], Peer: f[5]}
 		if n == 8 {
@@ -57,7 +58,7 @@ func parseSockets(text string) ([]Socket, error) {
 		for _, m := range holder.FindAllStringSubmatch(strings.Join(f[n:], " "), -1) {
 			pid, err := strconv.Atoi(m[2])
 			if err != nil {
-				return nil, fmt.Errorf("ss line %q: %w", strings.TrimSpace(l), err)
+				return out, fmt.Errorf("ss line %q: %w", strings.TrimSpace(l), err)
 			}
 			s.Holders = append(s.Holders, Process{PID: pid, Comm: m[1]})
 		}
