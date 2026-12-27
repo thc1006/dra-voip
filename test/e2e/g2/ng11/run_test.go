@@ -1,0 +1,223 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package ng11
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/e2e/g1"
+	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+const (
+	m10Claim = "d317bf1a-a67b-48dd-82a0-94a6f6ef819f"
+	m10Epoch = "a5e34bc64d8e4e2f9a263691a88d329e"
+	m10CallA = "fBrYDWY7sJJiusXjbKO0fag8Yzp-1CCd"
+
+	stamp = "2006-01-02T15:04:05.000Z" // the relay's log
+)
+
+// dialog is what readSamples needs of kamcmd's dialog of call A.
+func dialog(state string) string {
+	return "{\ncall-id: " + m10CallA + "\nstate: " + state + "\nprofiles: {\n{\nepoch: " + m10Claim + ":" + m10Epoch + "\n}\n}\n}\n"
+}
+
+// runDir lays out M10's kind run as a run of NG11 whose call X is call A,
+// which hung up 1.5 s before gone, the first sample without it. The
+// samples go from a minute before the drain's end to 5 s after it.
+func runDir(t *testing.T, gone time.Duration, state string) string {
+	t.Helper()
+	const m10 = "../gatefault/testdata/m10"
+	dir := t.TempDir()
+	bin, err := os.Executable()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(err)
+	must(os.CopyFS(dir, os.DirFS(m10)))
+	must(os.Mkdir(filepath.Join(dir, "image"), 0o755))
+	must(os.Symlink(bin, filepath.Join(dir, "image", "voip-relay")))
+	relayLog, err := os.ReadFile(filepath.Join(dir, "relay-R.log"))
+	must(err)
+	drained := gatefault.DrainedAt(relayLog, m10Epoch)
+	var log bytes.Buffer
+	for d := -time.Minute; d <= 5*time.Second; d += time.Second {
+		fmt.Fprintf(&log, "at %d\n", drained.Add(d).UnixNano())
+		if d < gone {
+			log.WriteString(dialog(state))
+		}
+		log.WriteString("end\n")
+	}
+	for name, s := range map[string]string{"x-call-id": m10CallA + "\n", "r-claim.json": `{"metadata":{"uid":"` + m10Claim + `"}}`,
+		"image/sbom.txt": "", "image/digest": "sha256:4c2c\n", "commit": "c0ffee\n", "dialogs.log": log.String()} {
+		must(os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600))
+	}
+	return dir
+}
+
+// closeAt moves the close of admission in dir's relay-R.log to d before
+// the drain's end.
+func closeAt(t *testing.T, dir string, d time.Duration) {
+	t.Helper()
+	name := filepath.Join(dir, "relay-R.log")
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := gatefault.DrainedAt(b, m10Epoch).Add(-d).Format(stamp)
+	lines := strings.SplitAfter(string(b), "\n")
+	i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, `msg="admission closed"`) })
+	if i < 0 {
+		t.Fatal("relay-R.log has no admission closed")
+	}
+	_, rest, _ := strings.Cut(lines[i], " ")
+	lines[i] = "time=" + at + " " + rest
+	if err := os.WriteFile(name, []byte(strings.Join(lines, "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJudge(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		early  bool
+		gone   time.Duration // of the call, from the drain's end
+		mod    func(t *testing.T, dir string)
+		result [3]string // of ng11-dialogs, ng11-held and ng11-released
+	}{
+		{"delete-delay", false, -30 * time.Second, nil, [3]string{"holds", "holds", "holds"}},
+		{"early", true, -20 * time.Second, nil, [3]string{"holds", "holds", "holds"}},
+		{"early judged as delete-delay", false, -20 * time.Second, nil, [3]string{"holds", "void", "holds"}},
+		{"still ringing after the drain", true, 3 * time.Second, nil, [3]string{"holds", "holds", "fail"}},
+		{"a sample cut", true, 3 * time.Second, func(t *testing.T, dir string) {
+			name := filepath.Join(dir, "dialogs.log")
+			b, err := os.ReadFile(name)
+			if err == nil {
+				err = os.WriteFile(name, bytes.Replace(b, []byte("end\n"), nil, 1), 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, [3]string{"void", "holds", "fail"}},
+		{"no dialogs.log", true, -20 * time.Second, func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "dialogs.log")); err != nil {
+				t.Fatal(err)
+			}
+		}, [3]string{"void", "void", "void"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, judge := "3", DeleteDelay
+			if tc.name != "delete-delay" {
+				state = "2"
+			}
+			if tc.early {
+				judge = Early
+			}
+			dir := runDir(t, tc.gone, state)
+			closeAt(t, dir, 28*time.Second)
+			if tc.mod != nil {
+				tc.mod(t, dir)
+			}
+			obs, err := judge(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, kind := range []string{"ng11-dialogs", "ng11-held", "ng11-released"} {
+				if obs[i].Kind != kind || string(obs[i].Result) != tc.result[i] {
+					t.Errorf("%s %s %q, want %s %s", obs[i].Kind, obs[i].Result, obs[i].Reasons, kind, tc.result[i])
+				}
+			}
+			if len(obs) != 6 {
+				t.Errorf("%d observations, want also gatefault's two and ng11-image-files", len(obs))
+			}
+		})
+	}
+	if _, err := Early(t.TempDir()); err == nil {
+		t.Error("an empty directory was judged")
+	}
+}
+
+// Without one of these files a call that outlives the drain still fails
+// the run, and a run without such a call is INVALID.
+func TestJudgeMissingFile(t *testing.T) {
+	for _, tc := range []struct{ file, void string }{
+		{"relay-pod.json", "ng11-image-files"}, {"image/sbom.txt", "ng11-image-files"}, {"r-claim.json", "ng11-dialogs"}, {"dialogs.log", "ng11-dialogs"},
+	} {
+		for _, listed := range []bool{false, true} {
+			dir := runDir(t, -30*time.Second, "3")
+			closeAt(t, dir, 28*time.Second)
+			if listed {
+				// RTPengine listed the call until the drain's real end.
+				name := filepath.Join(dir, "relay-R.log")
+				b, err := os.ReadFile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				at := gatefault.DrainedAt(b, m10Epoch)
+				old, early := "time="+at.Format(stamp)+" level=INFO msg=drained", "time="+at.Add(-5*time.Second).Format(stamp)+" level=INFO msg=drained"
+				if !bytes.Contains(b, []byte(old)) {
+					t.Fatalf("relay-R.log has no %q", old)
+				}
+				if err := os.WriteFile(name, bytes.Replace(b, []byte(old), []byte(early), 1), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Remove(filepath.Join(dir, tc.file)); err != nil {
+				t.Fatal(err)
+			}
+			obs, err := DeleteDelay(dir)
+			if err != nil {
+				t.Fatalf("without %s: %v", tc.file, err)
+			}
+			r := g1.VariantRun{Observations: obs}
+			r.Judge()
+			if want := map[bool]runjson.VerdictValue{false: "INVALID", true: "FAIL"}[listed]; r.Verdict.Value != want {
+				t.Errorf("without %s, listed %v: %s %q, want %s", tc.file, listed, r.Verdict.Value, r.Verdict.Reasons, want)
+			}
+			i := slices.IndexFunc(obs, func(o g1.Observation) bool { return o.Kind == tc.void })
+			if i < 0 || obs[i].Result != "void" || strings.Contains(fmt.Sprint(obs[i].Reasons), dir) {
+				t.Errorf("without %s: observations %+v, want %s void without the directory's path", tc.file, obs, tc.void)
+			}
+		}
+	}
+}
+
+// A claim without a UID voids ng11-dialogs: no dialog would be R's.
+func TestJudgeClaimUID(t *testing.T) {
+	dir := runDir(t, -30*time.Second, "3")
+	if err := os.WriteFile(filepath.Join(dir, "r-claim.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	obs, err := DeleteDelay(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := obs[0]; o.Kind != "ng11-dialogs" || o.Result != "void" || !strings.Contains(fmt.Sprint(o.Reasons), "has no UID") {
+		t.Errorf("%s %s %q, want ng11-dialogs void for the UID", o.Kind, o.Result, o.Reasons)
+	}
+}
