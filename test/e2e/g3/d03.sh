@@ -30,7 +30,8 @@
 # fault-hits-relay-1.log, dra-voip-node's Pod on the worker at the end,
 # watches of the worker, of its slices and of the relays' Pods from before
 # relay-1 on, watch-whole when those of the slices and the Pods ran
-# throughout, and node-watch-whole when the worker's did.
+# throughout and end with the objects as they are then, and
+# node-watch-whole when the worker's did.
 
 set -o errexit -o nounset -o pipefail
 
@@ -38,6 +39,8 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g3-d03}
 # shellcheck source=hack/demo/demo.sh
 source "$root/hack/demo/demo.sh"
+# shellcheck source=test/e2e/g3/watchlib.sh
+source "$root/test/e2e/g3/watchlib.sh"
 
 # ready NS POD: POD is Ready.
 ready() {
@@ -125,8 +128,10 @@ fault_hits >"$out/fault-hits-relay-1.log"
 until_ready 600 "$ns" relay-2
 # The block's last state reaches the slice within 10 s.
 sleep 15
-if kill -0 "${watcher[0]}" 2>/dev/null && kill -0 "${watcher[1]}" 2>/dev/null; then touch "$out/watch-whole"; fi
-if kill -0 "${watcher[2]}" 2>/dev/null; then touch "$out/node-watch-whole"; fi
+if kill -0 "${watcher[0]}" 2>/dev/null && kill -0 "${watcher[1]}" 2>/dev/null &&
+  watch_current "$out/slices-watch.json" "${kubectl[@]}" get resourceslices --field-selector "spec.nodeName=$worker" -o json &&
+  watch_current "$out/pods-watch.json" "${kubectl[@]}" get pods -n "$ns" -o json; then touch "$out/watch-whole"; fi
+if kill -0 "${watcher[2]}" 2>/dev/null && watch_current "$out/node-watch.json" "${kubectl[@]}" get nodes "$worker" -o json; then touch "$out/node-watch-whole"; fi
 kill "${watcher[@]}" 2>/dev/null || true
 watcher=()
 fault_hits >"$out/fault-hits.log"

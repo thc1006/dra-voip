@@ -18,7 +18,7 @@
 #
 # Checks, with a fake runtime and no cluster, that test/e2e/g3/d03.sh
 # removes its fault build when the run ends and renames faults.json into
-# place on the worker.
+# place on the worker, and which objects watch_current wants.
 # Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
@@ -68,6 +68,24 @@ d03 'worker=w; put_faults'
 want="cp $tmp/out/faults.json w:/var/lib/dra-voip/faults.json.tmp
 exec w mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json"
 check "put_faults renames faults.json into place" test "$(cat "$tmp/out/calls")" == "$want"
+
+# current ITEMS: a watch that saw u1 at version 2, and u2 come and go, ends with ITEMS.
+current() {
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  bash -c 'set -o errexit -o nounset -o pipefail; sleep() { :; }; . "$1"; watch_current "$2" echo "$3"' _ "$here/watchlib.sh" "$tmp/events" "{\"items\": [$1]}"
+}
+stale() { ! current "$1"; }
+object() { echo "{\"metadata\": {\"uid\": \"$1\", \"resourceVersion\": \"$2\"}}"; }
+for e in "ADDED u1 1" "MODIFIED u1 2" "ADDED u2 3" "DELETED u2 4"; do
+  read -r type uid rv <<<"$e"
+  echo "{\"type\": \"$type\", \"object\": $(object "$uid" "$rv")}"
+done >"$tmp/events"
+check "a watch with the last version is current" current "$(object u1 2)"
+check "a watch without the last version is not current" stale "$(object u1 5)"
+check "a watch without a new object is not current" stale "$(object u1 2), $(object u3 5)"
+check "a watch without a deletion is not current" stale ""
+truncate -s -5 "$tmp/events"
+check "a watch whose last event is cut is not current" stale "$(object u1 2)"
 
 if ((fails)); then
   echo "d03_test: $fails of $((fails + passes)) checks failed" >&2

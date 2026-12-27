@@ -35,6 +35,8 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 out=$(realpath -e "$1") stage=${STAGE:?}
 # shellcheck source=hack/lab/lib.sh
 . "$root/hack/lab/lib.sh"
+# shellcheck source=test/e2e/g3/watchlib.sh
+. "$root/test/e2e/g3/watchlib.sh"
 ns=voip-ns1
 
 ready() { k get -n "$ns" pod "$1" -o json | jq -e 'any(.status.conditions[]?; .type == "Ready" and .status == "True")' >/dev/null; }
@@ -95,8 +97,10 @@ k delete -n "$ns" pod/relay-1 --wait=false
 until_ready 600 relay-2
 # The block's last state reaches the slice within 10 s.
 sleep 15
-if kill -0 "${watcher[0]}" 2>/dev/null && kill -0 "${watcher[1]}" 2>/dev/null; then touch "$out/watch-whole"; fi
-if kill -0 "${watcher[2]}" 2>/dev/null; then touch "$out/node-watch-whole"; fi
+if kill -0 "${watcher[0]}" 2>/dev/null && kill -0 "${watcher[1]}" 2>/dev/null &&
+  watch_current "$out/slices-watch.json" k get resourceslices --field-selector spec.nodeName=worker-a -o json &&
+  watch_current "$out/pods-watch.json" k get pods -n "$ns" -o json; then touch "$out/watch-whole"; fi
+if kill -0 "${watcher[2]}" 2>/dev/null && watch_current "$out/node-watch.json" k get nodes worker-a -o json; then touch "$out/node-watch-whole"; fi
 kill "${watcher[@]}" 2>/dev/null || true
 watcher=()
 fault_hits >"$out/fault-hits.log"
