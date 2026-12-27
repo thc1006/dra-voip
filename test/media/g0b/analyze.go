@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -215,6 +216,12 @@ func AnalysisInput(dir string, it baseline.Item, o oracle.Params) (offline.Input
 	if in.NAT != nil && in.NAT.DropReturn.IsValid() {
 		in.HostPoints[offline.NATHost] = in.HostPoints[c.Caller]
 		in.HostPoints[c.Caller] = offline.NATPoints[1].ID
+	}
+	seen := slices.Collect(maps.Values(in.HostPoints))
+	for _, vm := range vms {
+		if !slices.Contains(seen, tapID(vm)) {
+			in.NoHost = append(in.NoHost, tapID(vm))
+		}
 	}
 	return in, nil
 }

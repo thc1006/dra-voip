@@ -284,7 +284,8 @@ func TestVoidUnseen(t *testing.T) {
 		for _, to := range tc.to {
 			seen = append(seen, rtp.Leg{Key: rtp.Key{Dst: to.RTP}})
 		}
-		s := sights{legs: map[string][]rtp.Leg{"tap-worker-b": seen}, hosts: map[string]string{"relay-2": "tap-worker-b", "relay-2-set-3": "tap-worker-b"}}
+		s := sights{legs: map[string][]rtp.Leg{"tap-worker-b": seen},
+			hosts: map[string]string{"relay-1": "tap-worker-a", "relay-2": "tap-worker-b", "relay-2-set-3": "tap-worker-b"}}
 		top := topology.Topology{Relays: append(relays{r1}, tc.here...)}
 		js := []judge.Judgment{{Direction: judge.Direction{CallID: "2"}, Kind: judge.Packets, Result: judge.Holds, Evidence: []string{"tap-worker-b"}}}
 		voidUnseen(tc.hs, js, top, s, "1", map[string]judge.Interval{"1": {From: at(0), To: at(1)}, "2": {From: at(1), To: at(2)}}, map[string]callLegs{"1": tc.first, "2": tc.call})
@@ -441,6 +442,121 @@ func answer(t *testing.T, in Input, n int, netem time.Duration) {
 	for i, p := range in.Points[1:3] {
 		slices.SortStableFunc(taps[i], func(a, b capture.UDP) int { return a.At.Compare(b.At) })
 		writePcap(t, in.Dir, p.Path, taps[i])
+	}
+}
+
+// The tap of a worker without a relay may be not ready only if it saw no
+// RTP, dropped nothing, and the call's SDPs name a relay elsewhere.
+func TestVoidUnseenNoHost(t *testing.T) {
+	leg := func(caller, callee string) callLegs {
+		at := func(s string) judge.Endpoint { return judge.Endpoint{RTP: netip.MustParseAddrPort(s)} }
+		return callLegs{Legs: judge.Legs{RelayForCaller: at(caller), RelayForCallee: at(callee)}}
+	}
+	by1 := leg("10.77.0.11:20000", "10.77.0.11:20002")
+	rtpSeen := []rtp.Leg{{Key: rtp.Key{Src: netip.MustParseAddrPort("10.77.0.21:4000"), Dst: netip.MustParseAddrPort("10.77.0.12:20000")}}}
+	for _, tc := range []struct {
+		name   string
+		noHost []string
+		drops  bool // the tap's drops are ok
+		call   callLegs
+		saw    []rtp.Leg
+		want   judge.Result
+	}{
+		{"no RTP", []string{"tap-worker-b"}, true, by1, nil, judge.Holds},
+		{"RTP", []string{"tap-worker-b"}, true, by1, rtpSeen, judge.Void},
+		{"dropped packets", []string{"tap-worker-b"}, false, by1, nil, judge.Void},
+		{"no SDP", []string{"tap-worker-b"}, true, callLegs{}, nil, judge.Void},
+		{"SDPs with an unknown relay for the caller", []string{"tap-worker-b"}, true, leg("10.77.0.13:20000", "10.77.0.11:20002"), nil, judge.Void},
+		{"SDPs with an unknown relay for the callee", []string{"tap-worker-b"}, true, leg("10.77.0.11:20000", "10.77.0.13:20002"), nil, judge.Void},
+		{"SDPs with another port of relay-1", []string{"tap-worker-b"}, true, leg("10.77.0.11:9", "10.77.0.11:20002"), nil, judge.Void},
+		{"SDPs with a relay whose tap is not known", []string{"tap-worker-b"}, true, leg("10.77.0.12:20000", "10.77.0.12:20002"), nil, judge.Void},
+		{"another tap", []string{"tap-worker-c"}, true, by1, nil, judge.Void},
+	} {
+		_, s, err := points(Input{NoHost: tc.noHost})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.legs["tap-worker-b"], s.hosts = tc.saw, map[string]string{"relay-1": "tap-worker-a"}
+		hs := []runjson.CaptureHealth{{Capture: "tap-worker-b", Drops: runjson.Drops{OK: tc.drops}}}
+		js := []judge.Judgment{{Direction: judge.Direction{CallID: "1"}, Kind: judge.Packets, Result: judge.Holds, Evidence: []string{"tap-worker-b"}}}
+		voidUnseen(hs, js, topology.G0b(), s, "1", map[string]judge.Interval{}, map[string]callLegs{"1": tc.call})
+		if js[0].Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, js[0].Result, js[0].Reasons, tc.want)
+		}
+	}
+}
+
+// TestAnalyzeNoHost judges a call by relay-1 with the tap of a worker that
+// has no relay and saw no packet. The checks there hold only if its capture
+// ran from before the INVITE until a second after the BYE and is whole.
+func TestAnalyzeNoHost(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(c *runjson.Capture, h *runjson.CaptureHealth, bye time.Time)
+		cut  int // bytes the file lacks at its end
+		bye  bool
+		want judge.Result
+	}{
+		{"whole", func(*runjson.Capture, *runjson.CaptureHealth, time.Time) {}, 0, true, judge.Holds},
+		{"started after the INVITE", func(_ *runjson.Capture, h *runjson.CaptureHealth, _ time.Time) {
+			h.Ready.ListeningAt = new(h.Ready.CallStartAt.Add(time.Millisecond))
+		}, 0, true, judge.Void},
+		{"no start", func(_ *runjson.Capture, h *runjson.CaptureHealth, _ time.Time) { h.Ready.ListeningAt = nil }, 0, true, judge.Void},
+		{"stopped under a second after the BYE", func(c *runjson.Capture, _ *runjson.CaptureHealth, bye time.Time) {
+			c.Stop.At = new(bye.Add(999 * time.Millisecond))
+		}, 0, true, judge.Void},
+		{"not stopped", func(c *runjson.Capture, _ *runjson.CaptureHealth, _ time.Time) {
+			c.Stop.Signal, c.Stop.At = "none", nil
+		}, 0, true, judge.Void},
+		{"failed", func(c *runjson.Capture, _ *runjson.CaptureHealth, _ time.Time) { c.Stop.ExitCode = 1 }, 0, true, judge.Void},
+		{"tail not complete", func(c *runjson.Capture, _ *runjson.CaptureHealth, _ time.Time) { c.TailComplete = false }, 0, true, judge.Void},
+		{"file cut in its last record", func(*runjson.Capture, *runjson.CaptureHealth, time.Time) {}, 5, true, judge.Void},
+		{"no BYE", func(*runjson.Capture, *runjson.CaptureHealth, time.Time) {}, 0, false, judge.Void},
+	} {
+		in := openCall(t, p, "ua-a", "")
+		in.Oracle, in.Item = p, baseline.Item{CaseID: "crosstalk"}
+		in.Topology.Relays = in.Topology.Relays[:1]
+		in.Points = append(slices.Clone(in.Points), Point{ID: "tap-worker-b", Path: "capture/worker-b.pcap"})
+		in.NoHost = []string{"tap-worker-b"}
+		r, _, pts, _, err := load(Input{Dir: in.Dir, Topology: in.Topology, Points: in.Points[:1]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, h := r.Captures[0], r.CaptureHealth[0]
+		c.ID, h.Capture = "tap-worker-b", "tap-worker-b"
+		h.Ready.CarriesSIP, h.Ready.InviteAndOK, h.Ready.RTPBothWays, h.Ready.OK = false, false, false, false
+		c.LastPacketAt, h.Stop.OK = &h.Ready.CallStartAt, false
+		sip, last := pts[0].udps, len(pts[0].udps)-1
+		tc.edit(&c, &h, sip[last].At)
+		if !tc.bye {
+			writePcap(t, in.Dir, in.Points[0].Path, sip[:last])
+		}
+		r.Captures, r.CaptureHealth = append(r.Captures, c), append(r.CaptureHealth, h)
+		g0a.AddIncomplete(&r, h.Capture)
+		// Kamailio's OPTIONS is all it saw.
+		writePcap(t, in.Dir, "capture/worker-b.pcap", []capture.UDP{{At: r.Start, Src: netip.MustParseAddrPort("10.77.0.10:5060"), Dst: netip.MustParseAddrPort("10.77.0.12:5060")}})
+		file := filepath.Join(in.Dir, "capture/worker-b.pcap")
+		st, err := os.Stat(file)
+		if err := errors.Join(err, os.Truncate(file, st.Size()-int64(tc.cut)), g0a.WriteRunJSON(in.Dir, r)); err != nil {
+			t.Fatal(err)
+		}
+		res, err := Analyze(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(res.Analysis.Judgments, func(j judge.Judgment) bool {
+			return j.Kind == judge.Packets && slices.Equal(j.Evidence, []string{"tap-worker-b"})
+		})
+		if i < 0 {
+			t.Fatalf("%s: no packets judgment at tap-worker-b", tc.name)
+		}
+		if j := res.Analysis.Judgments[i]; j.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, j.Result, j.Reasons, tc.want)
+		}
 	}
 }
 

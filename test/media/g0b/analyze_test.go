@@ -68,6 +68,9 @@ func TestAnalysisInput(t *testing.T) {
 	if !maps.Equal(in.HostPoints, hosts) {
 		t.Errorf("host points %v, want %v", in.HostPoints, hosts)
 	}
+	if in.NoHost != nil {
+		t.Errorf("points without a host %q, want none", in.NoHost)
+	}
 	if in.Dir != "run" || in.Item.CaseID != "selftest" {
 		t.Errorf("dir %q, item %+v", in.Dir, in.Item)
 	}
@@ -335,8 +338,9 @@ func TestRunTopology(t *testing.T) {
 		t.Error("AnalysisInput() of a G2 run without call.json: no error")
 	}
 	writeCall(t, dir)
-	if in := analysisInput(t, dir, baseline.Item{CaseID: "M01"}); in.NoPick != nil || !slices.Equal(in.Topology.Relays, g2.Relays) {
-		t.Errorf("AnalysisInput() relays %+v, want the run's %+v", in.Topology.Relays, g2.Relays)
+	if in := analysisInput(t, dir, baseline.Item{CaseID: "M01"}); in.NoPick != nil || !slices.Equal(in.Topology.Relays, g2.Relays) ||
+		!slices.Equal(in.NoHost, []string{"tap-lm-worker-a"}) {
+		t.Errorf("AnalysisInput() relays %+v, points without a host %q; want the run's %+v, and worker-a's", in.Topology.Relays, in.NoHost, g2.Relays)
 	}
 	writeFile(t, filepath.Join(dir, topologyFile), "{")
 	if _, ok, err := runTopology(dir); !ok || err == nil {
