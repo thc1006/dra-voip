@@ -67,12 +67,8 @@ out=$(realpath -e "$1") stage=${STAGE:?}
 # shellcheck source=hack/lab/lib.sh
 . "$root/hack/lab/lib.sh"
 variant=${D14_VARIANT:-} settle=${D14_SETTLE:-20} wait=${D14_BACK:-300} point=
-case $variant in
-disk | memory-call) ;;
-memory-after-witness | memory-after-base-read | memory-after-cas) point=prepare/${variant#memory-} ;;
-*) echo "d14lab.sh: D14_VARIANT is $variant, not disk, memory-after-witness, memory-after-base-read, memory-after-cas or memory-call" >&2 && exit 2 ;;
-esac
 ns=voip-ns1 release=/var/lib/dra-voip/d14-release
+faults="/var/lib/dra-voip/faults.json /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/fault-hits.log"
 
 # worker STEP runs labctl's STEP on snapshot d14 of worker-a under the lab lock.
 worker() { "$state/bin/current/labctl" "$1" -state "$state" -vm worker-a -name d14 -lock-fd 3 "${@:2}"; }
@@ -149,34 +145,71 @@ finish() {
   if ((${#watcher[@]})); then kill "${watcher[@]}" 2>/dev/null || true; fi
   if [[ -n ${nodes_pid:-} ]]; then kill "$nodes_pid" 2>/dev/null || true; fi
   # Without the release file a paused Prepare never goes on.
-  if [[ -n $armed ]]; then on "$a" "sudo touch $release; sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/fault-hits.log" || true; fi
+  if [[ -n $armed ]]; then on "$a" "sudo touch $release; sudo rm -f $faults" || true; fi
   if [[ -n $snapshot ]]; then worker worker-snapshot-delete >"$out/snapshot-delete.json" || true; fi
 }
-trap finish EXIT
-
-echo "$variant" >"$out/variant"
-log "the snapshot"
-if [[ $variant == memory-call ]]; then g2_relay "$ns" relay-1 worker-a; fi
-if [[ -n $point ]]; then
+# pause_prepare lists relay-1 and waits until its Prepare is paused at point.
+pause_prepare() {
   # Files left from before could log a hit, or end the pause and its wait.
-  on "$a" "sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/faults.json.tmp $release /var/lib/dra-voip/fault-hits.log"
+  on "$a" "sudo rm -f $faults $release"
   jq -n --arg p "$point" --arg f "$release" '[{point: $p, action: "pause", count: 1, file: $f}]' >"$out/faults.json"
   armed=1
   # dra-voip-node may read it at any time.
   on "$a" 'sudo tee /var/lib/dra-voip/faults.json.tmp >/dev/null && sudo mv /var/lib/dra-voip/faults.json.tmp /var/lib/dra-voip/faults.json' <"$out/faults.json"
   g2_relay "$ns" relay-1 worker-a nowait
   wait_for 120 'hits | grep -qx "$point pause"'
-fi
+}
+# release_reverted lets the Prepare of the reverted worker-a go on, whose
+# disk has no release file, on a new connection to the API server.
+release_reverted() {
+  on "$a" "sudo ss -HKtnp dport = :443 && sudo touch $release" >"$out/connections-closed.txt"
+  hits >"$out/fault-hits.log"
+  on "$a" 'chronyc tracking' >"$out/chrony-after-revert.txt" || true
+}
+# disarm removes the fault: a later run's Prepare is to pause again, and
+# its wait to see its own hit.
+disarm() { on "$a" "sudo rm -f $faults $release" && armed=; }
+# controller_nodes lists the nodes of voip-controller's Pods: one on
+# worker-a voids the run unless another check fails it.
+controller_nodes() {
+  k get pods -n dra-voip-system -l app.kubernetes.io/name=voip-controller \
+    -o 'jsonpath={range .items[*]}{.spec.nodeName}{"\n"}{end}' >"$out/controller-node.txt"
+  echo listed >>"$out/controller-node.txt"
+}
+# watch KIND FILE SELECTOR starts a watch of worker-a's objects of KIND into
+# FILE. Not k: $! must be kubectl's own PID.
+watch() {
+  kubectl --kubeconfig "$kc" get "$1" --field-selector "$3" --watch --output-watch-events -o json >"$out/$2" &
+  watcher+=("$!")
+  wait_for 30 '[[ -s $out/'"$2"' ]]'
+}
+# unwatch ends the watches, and marks them whole if each still ran.
+unwatch() {
+  local p
+  touch "$out/watch-whole"
+  for p in "${watcher[@]}"; do kill -0 "$p" 2>/dev/null || rm -f "$out/watch-whole"; done
+  kill "${watcher[@]}" 2>/dev/null || true
+  watcher=()
+}
+trap finish EXIT
+
+case $variant in
+disk | memory-call) ;;
+memory-after-witness | memory-after-base-read | memory-after-cas) point=prepare/${variant#memory-} ;;
+*) echo "d14lab.sh: D14_VARIANT is $variant, not disk, memory-after-witness, memory-after-base-read, memory-after-cas or memory-call" >&2 && exit 2 ;;
+esac
+
+echo "$variant" >"$out/variant"
+log "the snapshot"
+if [[ $variant == memory-call ]]; then g2_relay "$ns" relay-1 worker-a; fi
+if [[ -n $point ]]; then pause_prepare; fi
 if [[ $variant != disk ]]; then
   claim "$ns" relay-1 >"$out/relay-1-claim.json"
   node_log worker-a --all-containers >"$out/node-before-snapshot.log"
 fi
 eo >"$out/eo-copy.json"
 k get relayepochs -o json >"$out/relayepochs-copy.json"
-# A voip-controller on worker-a voids the run unless another check fails it.
-k get pods -n dra-voip-system -l app.kubernetes.io/name=voip-controller \
-  -o 'jsonpath={range .items[*]}{.spec.nodeName}{"\n"}{end}' >"$out/controller-node.txt"
-echo listed >>"$out/controller-node.txt"
+controller_nodes
 # A memory revert takes the guest clock back to the snapshot.
 b=$(boot) since=$(date +%s)
 snapshot=1
@@ -223,11 +256,7 @@ else
 fi
 
 log "the revert"
-# Not k: $! must be kubectl's own PID.
-kubectl --kubeconfig "$kc" get resourceslices --field-selector spec.nodeName=worker-a --watch --output-watch-events -o json \
-  >"$out/slices-watch.json" &
-watcher=("$!")
-wait_for 30 '[[ -s $out/slices-watch.json ]]'
+watch resourceslices slices-watch.json spec.nodeName=worker-a
 k get blockquarantines -o json >"$out/blockquarantines-before.json"
 b=$(boot)
 if [[ $variant == disk ]]; then
@@ -250,10 +279,7 @@ elif [[ $variant == memory-call ]]; then
   { date +%s.%N && on "$a" 'cut -d" " -f1 /proc/uptime && date +%s.%N' && date +%s.%N; } >"$out/clocks.txt" || true
   on "$a" 'sudo ss -Htnp dport = :443' >"$out/connections-after-revert.txt" || true
 else
-  # The reverted disk has no release file.
-  on "$a" "sudo ss -HKtnp dport = :443 && sudo touch $release" >"$out/connections-closed.txt"
-  hits >"$out/fault-hits.log"
-  on "$a" 'chronyc tracking' >"$out/chrony-after-revert.txt" || true
+  release_reverted
 fi
 
 # What follows is judged, so a wait that ends without it does not stop the run.
@@ -273,9 +299,7 @@ fi
 sleep "$settle"
 # List relay-1's containers only after the quarantine, which ends them.
 if [[ $variant == memory-call ]]; then containers || rm "$out/relay-1-crictl.txt"; fi
-if kill -0 "${watcher[0]}" 2>/dev/null; then touch "$out/watch-whole"; fi
-kill "${watcher[@]}" 2>/dev/null || true
-watcher=()
+unwatch
 k get -n "$ns" pod relay-1 -o json >"$out/relay-1-after.json"
 k get blockquarantines -o json >"$out/blockquarantines-after.json"
 eo >"$out/eo-after.json"
@@ -291,10 +315,6 @@ fi
 if [[ $variant != disk ]]; then
   on "$a" "sudo journalctl -u kubelet --no-pager --since @$since" >"$out/kubelet-worker-a.log" || true
 fi
-if [[ -n $point ]]; then
-  # A later run's Prepare is to pause again, and its wait to see its own hit.
-  on "$a" "sudo rm -f /var/lib/dra-voip/faults.json /var/lib/dra-voip/faults.json.tmp $release /var/lib/dra-voip/fault-hits.log"
-  armed=
-fi
+if [[ -n $point ]]; then disarm; fi
 if [[ $variant == memory-call ]]; then times || log "times.tsv is not whole"; fi
 log "done"
