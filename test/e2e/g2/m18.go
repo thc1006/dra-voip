@@ -295,7 +295,7 @@ func M18(dir string) ([]g1.Observation, error) {
 	}
 	switch filepath.Base(dir) {
 	case "keys":
-		k, err := readKeys(dir)
+		k, err := readKeys(dir, "keys")
 		if err != nil {
 			return nil, err
 		}
