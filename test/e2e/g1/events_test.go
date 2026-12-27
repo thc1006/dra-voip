@@ -18,10 +18,13 @@ package g1
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"math"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -210,11 +213,15 @@ dravoip-event {"seq":2,"bootID":"b","boottime":7,"realtime":8,"kind":"block-stat
 		{"another container's event after kubelet's error", log + unread + "dravoip-event {\"seq\":1}\n" + log, 4},
 		{"a cut event after kubelet's error", log + unread + "\n" + log + "dravoip-event {\n" + log, 4},
 		{"killed while it wrote an event", log + `dravoip-event {"seq":3,"bootID":"b","ki`, 2},
-		{"killed before it wrote the newline", log + `dravoip-event {"seq":3,"bootID":"b","kind":"stop"}`, 2},
+		{"killed before it wrote the newline", log + `dravoip-event {"seq":3,"bootID":"b","kind":"stop"}`, 3},
 	} {
 		if got, err := ReadEvents(strings.NewReader(tc.log)); err == nil || len(got) != tc.events {
 			t.Errorf("%s: ReadEvents: %d events, %v, want %d and an error", tc.name, len(got), err, tc.events)
 		}
+	}
+	failing := io.MultiReader(strings.NewReader(log), iotest.ErrReader(errors.New("input/output error")))
+	if got, err := ReadEvents(failing); err == nil || len(got) != 2 {
+		t.Errorf("a read error after two events: ReadEvents: %d events, %v, want 2 and an error", len(got), err)
 	}
 	// The observer's record after a hard reset of worker-a, as the lab
 	// left it on 2026-12-10.

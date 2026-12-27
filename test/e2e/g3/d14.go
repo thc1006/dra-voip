@@ -375,8 +375,7 @@ func nodeLog(dir, name string) (log []byte, record []events.Event, err error) {
 	if err != nil || len(log) == 0 {
 		return log, nil, cmp.Or(err, part)
 	}
-	// ReadEvents skips a last line without a newline, which may be a whole event.
-	record, err = g1.ReadEvents(strings.NewReader(string(log) + "\n"))
+	record, err = g1.ReadEvents(bytes.NewReader(log))
 	if err = cmp.Or(g1.LogCut(log), err); err != nil {
 		err = fmt.Errorf("%s: %w", name, err)
 	}
