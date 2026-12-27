@@ -142,18 +142,44 @@ func result(name string, err error) lab.Check {
 	return lab.Check{Name: name, OK: true}
 }
 
-// checkClocksource wants kvm-clock on the host and in every VM.
-func checkClocksource(_ context.Context, _ Env, rec *lab.BuildRecord) []lab.Check {
-	is := func(cs string, err error) error {
-		if err == nil && cs != "kvm-clock" {
-			err = fmt.Errorf("clocksource %s, want kvm-clock", cs)
-		}
-		return err
+// hostClocksource returns the clocksource the lab host should use:
+// kvm-clock in a VM, whose CPU has the hypervisor flag, else tsc.
+func hostClocksource() (string, error) {
+	b, err := fs.ReadFile(hostRoot, "proc/cpuinfo")
+	if err != nil {
+		return "", err
 	}
-	cs := []lab.Check{result("clocksource/"+lab.HostRole, is(clock.Clocksource(hostRoot)))}
+	for l := range strings.Lines(string(b)) {
+		k, v, _ := strings.Cut(l, ":")
+		if strings.TrimSpace(k) != "flags" {
+			continue
+		}
+		if slices.Contains(strings.Fields(v), "hypervisor") {
+			return "kvm-clock", nil
+		}
+		return "tsc", nil
+	}
+	return "", errors.New("/proc/cpuinfo has no flags")
+}
+
+// checkClocksource wants hostClocksource on the host and kvm-clock in
+// every VM.
+func checkClocksource(_ context.Context, _ Env, rec *lab.BuildRecord) []lab.Check {
+	is := func(cs, want string) error {
+		if cs != want {
+			return fmt.Errorf("clocksource %s, want %s", cs, want)
+		}
+		return nil
+	}
+	want, err := hostClocksource()
+	got, gotErr := clock.Clocksource(hostRoot)
+	if err = errors.Join(err, gotErr); err == nil {
+		err = is(got, want)
+	}
+	cs := []lab.Check{result("clocksource/"+lab.HostRole, err)}
 	for _, v := range rec.VMs {
 		if v.Clocksource != "" {
-			cs = append(cs, result("clocksource/"+v.Name, is(v.Clocksource, nil)))
+			cs = append(cs, result("clocksource/"+v.Name, is(v.Clocksource, "kvm-clock")))
 		}
 	}
 	return cs
