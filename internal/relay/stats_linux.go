@@ -87,11 +87,12 @@ func (s *statsReporter) report(ctx context.Context) {
 	}
 }
 
-// stats returns the totals of the gate's journal, read at the
+// stats returns the totals of the gate and its journal, read at the
 // serialization point.
 func (g *epochGate) stats() authority.Stats {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	s := g.journal.Stats()
-	return authority.Stats{Unknown: s.Unknown, Writes: s.Writes, WriteNs: uint64(s.WriteTime), Syncs: s.Syncs, SyncNs: uint64(s.SyncTime)}
+	return authority.Stats{Unknown: s.Unknown, Writes: s.Writes, WriteNs: uint64(s.WriteTime), Syncs: s.Syncs, SyncNs: uint64(s.SyncTime),
+		RTP: &authority.RTPStats{Packets: g.rtp.packets, Lost: g.rtp.lost, JitterMs: g.rtp.jitterMs, JitterReports: g.rtp.reports}}
 }

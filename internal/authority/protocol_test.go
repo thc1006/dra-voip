@@ -19,6 +19,7 @@ package authority
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -72,7 +73,8 @@ func (h *fakeHandler) ReportStats(_ context.Context, _ Caller, req Request) Repl
 }
 
 // testStats is a v 2 ReportStats.
-var testStats = Request{V: 2, Op: OpReportStats, Epoch: testEpoch, Stats: Stats{Unknown: 1, Writes: 2, WriteNs: 3, Syncs: 4, SyncNs: 5}}
+var testStats = Request{V: 2, Op: OpReportStats, Epoch: testEpoch, Stats: Stats{Unknown: 1, Writes: 2, WriteNs: 3, Syncs: 4, SyncNs: 5,
+	RTP: &RTPStats{Packets: 6, Lost: 7, JitterMs: 8, JitterReports: 9}}}
 
 func TestProtocolRoundTrip(t *testing.T) {
 	for _, req := range []Request{
@@ -85,10 +87,11 @@ func TestProtocolRoundTrip(t *testing.T) {
 		testDrainComplete,
 		testStats,
 		{V: 2, Op: OpReportStats, Epoch: testEpoch},
+		{V: 2, Op: OpReportStats, Epoch: testEpoch, Stats: Stats{RTP: &RTPStats{}}},
 	} {
 		b := EncodeRequest(req)
 		got, err := DecodeRequest(b[:len(b)-1])
-		if err != nil || got != req {
+		if err != nil || !reflect.DeepEqual(got, req) {
 			t.Errorf("DecodeRequest(%q) = %+v, %v", b, got, err)
 		}
 	}
@@ -135,6 +138,7 @@ func TestDecodeRequestStrict(t *testing.T) {
 		`{"v":1,"op":"ReportStats","epoch":"` + testEpoch + `"}`,
 		`{"v":2,"op":"ReportStats"}`,
 		`{"v":2,"op":"ReportStats","epoch":"` + testEpoch + `","stats":{"lost":1}}`,
+		`{"v":2,"op":"ReportStats","epoch":"` + testEpoch + `","stats":{"rtp":{"bytes":1}}}`,
 		`{"v":2,"op":"ReportStats","epoch":"` + testEpoch + `","stats":{"unknown":-1}}`,
 		`{"v":2,"op":"ReportStats","epoch":"` + testEpoch + `","seq":1}`,
 		`{"v":2,"op":"ReportDraining","epoch":"` + testEpoch + `","stats":{}}`,
@@ -214,7 +218,8 @@ func TestReplyEchoesOp(t *testing.T) {
 
 // A relay and a node of different releases read the same keys.
 func TestReportStatsKeys(t *testing.T) {
-	want := `{"v":2,"op":"ReportStats","epoch":"` + testEpoch + `","stats":{"unknown":1,"writes":2,"writeNs":3,"syncs":4,"syncNs":5}}` + "\n"
+	want := `{"v":2,"op":"ReportStats","epoch":"` + testEpoch + `","stats":{"unknown":1,"writes":2,"writeNs":3,"syncs":4,"syncNs":5,` +
+		`"rtp":{"packets":6,"lost":7,"jitterMs":8,"jitterReports":9}}}` + "\n"
 	if got := string(EncodeRequest(testStats)); got != want {
 		t.Errorf("EncodeRequest(%+v) = %q, want %q", testStats, got, want)
 	}
@@ -437,6 +442,7 @@ func FuzzDecodeRequest(f *testing.F) {
 		`{"v":1,"op":"ReportDraining","epoch":"` + testEpoch + `"}`,
 		`{"v":2,"op":"ReportDraining","epoch":"` + testEpoch + `"}`,
 		`{"v":2,"op":"Drain","epoch":"` + testEpoch + `"}`,
+		`{"v":2,"op":"ReportStats","epoch":"` + testEpoch + `","stats":{"rtp":{}}}`,
 		`{"v":2,"op":"ReportDraining","epoch":"` + testEpoch + `","detail":"` + strings.Repeat("x", MaxMessage) + `"}`,
 		`{"v":2,"op":"ReportDrainComplete","epoch":"` + testEpoch + `","seq":1,"digest":"` + strings.Repeat("ab", 32) + `","answer":"` + strings.Repeat("<", 700) + `"}`,
 	} {
@@ -449,7 +455,7 @@ func FuzzDecodeRequest(f *testing.F) {
 		}
 		// A request that decodes encodes to a line that decodes the same.
 		e := EncodeRequest(req)
-		if got, err := DecodeRequest(e[:len(e)-1]); err != nil || got != req {
+		if got, err := DecodeRequest(e[:len(e)-1]); err != nil || !reflect.DeepEqual(got, req) {
 			t.Errorf("%q: re-decoded %+v, %v", e, got, err)
 		}
 	})

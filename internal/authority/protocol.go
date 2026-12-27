@@ -108,13 +108,25 @@ type Request struct {
 }
 
 // Stats are the epoch's totals so far: the gate's requests whose outcome
-// was unknown, and its journal's writes and syncs with their time.
+// was unknown, and its journal's writes and syncs with their time. RTP
+// is nil from a relay that does not report it, not from one with no call.
 type Stats struct {
 	Unknown uint64 `json:"unknown,omitzero"`
 	Writes  uint64 `json:"writes,omitzero"`
 	WriteNs uint64 `json:"writeNs,omitzero"`
 	Syncs   uint64 `json:"syncs,omitzero"`
 	SyncNs  uint64 `json:"syncNs,omitzero"`
+
+	RTP *RTPStats `json:"rtp,omitzero"`
+}
+
+// RTPStats are the RTP figures of the epoch's ended calls. JitterMs is a
+// sum over JitterReports.
+type RTPStats struct {
+	Packets       uint64 `json:"packets,omitzero"`
+	Lost          uint64 `json:"lost,omitzero"`
+	JitterMs      uint64 `json:"jitterMs,omitzero"`
+	JitterReports uint64 `json:"jitterReports,omitzero"`
 }
 
 // Reply answers a Request with its op.
