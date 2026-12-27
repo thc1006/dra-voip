@@ -61,6 +61,11 @@ if ((rc != 2)) || ! grep -q 'M04_PURPOSE robustness is not check or formal' "$T/
   fail "purpose robustness: exit $rc, $(cat "$T/out")"
 fi
 
+M04_LOAD=1 M04_WORKERB=1 m04lab "$T/stage" "$T/run"
+if ((rc != 2)) || ! grep -q 'M04_LOAD and M04_WORKERB exclude each other' "$T/out" || [[ -e $T/run ]]; then
+  fail "both variants: exit $rc, $(cat "$T/out")"
+fi
+
 # A stage without the M04 tools: m04lab.sh names the first missing one.
 for b in m04 dra-voip-plan g0run; do
   m04lab "$T/stage" "$T/run"
@@ -242,6 +247,82 @@ PATH=$T/bin:$PATH M04_WORKERB=1 m04lab "$T/stage" "$T/relay-2"
 rm "$T/no-relay-2"
 jq -e '.why == "relay-2 did not come up" and .relay == "relay-2" and .claim == "uid-relay-2"' "$T/relay-2/stopped.json" >/dev/null ||
   fail "worker-b, no relay-2: exit $rc, $(cat "$T/relay-2/stopped.json" "$T/out")"
+
+# The load variant: SIPp calls from ua-1 to ua-2 through the addition.
+PATH=$T/bin:$PATH M04_LOAD=1 m04lab "$T/stage" "$T/load"
+if ((rc != 2)) || ! grep -q "has no load/ with SIPp's scenarios" "$T/out" || [[ -e $T/load ]]; then
+  fail "load, a stage without SIPp: exit $rc, $(cat "$T/out")"
+fi
+mkdir "$T/stage/load"
+echo uac >"$T/stage/load/uac.xml"
+cat >>"$T/stage/lib.sh" <<SH
+on() {
+  echo "\$1 \$2" | tee -a "$T/on"
+  [[ \$2 =~ load-(ua.) ]] || return 0
+  local name=\${BASH_REMATCH[1]}
+  case \$2 in
+  *"podman run"*)
+    [[ \$name != uac || ! -e $T/uac-fails ]] || return 1
+    rm -f "$T/ended-\$name"
+    until [[ -e $T/ended-\$name ]]; do sleep 0.1; done
+    ;;
+  *"podman kill"*)
+    if rm "$T/kill-fails-once" 2>/dev/null || [[ -e $T/kill-fails ]]; then return 1; fi
+    touch "$T/ended-\$name"
+    ;;
+  esac
+}
+put() { echo "put \$1 \${2##*/}" >>"$T/on"; }
+sipp_load() { echo "sipp_load \$1" >>"$T/on"; [[ ! -e $T/no-sipp ]] && echo sipp:1; }
+g2_manifests() { echo "\$media_ports" >"$T/media_ports"; }
+SH
+# shellcheck disable=SC2016 # the fake's own expansion
+printf '#!/bin/sh\n[ "$1" != plan ] || { echo "{\\"records\\": [{\\"blocks\\": [{\\"name\\": \\"b2\\"}]}]}"; echo plan >>"%s/on"; exit 0; }\necho "$@" >>"%s/judged"\necho INVALID\nexit 1\n' "$T" "$T" >"$T/stage/bin/m04"
+PATH=$T/bin:$PATH M04_LOAD=1 DEMO_SEED=7 m04lab "$T/stage" "$T/load"
+l=$T/load
+[[ $(jq -r .variant "$l/run.json") == load && $(cat "$l/variant.txt" "$l/load/prefix.txt" "$l/load/rc.txt") == $'load\n7-m04load-\nuac 0 uas 0' ]] || fail "load: exit $rc, $(cat "$l/run.json" "$T/out")"
+[[ $(cat "$T/media_ports") == 3072 && $(cat "$T/judged") == "judge -load $l" ]] || fail "load: ports $(cat "$T/media_ports"), judge $(cat "$T/judged")"
+# The UAS and the UAC start at once, in either order.
+sed -n 's/^\(10[^ ]*\) sudo podman run .* load-ua. .*sipp:1.*/\1 runs SIPp/p; /nft -f\|^plan\|^put\|^sipp_load\|podman kill\|stat.csv/p' "$T/on" |
+  sed '/runs SIPp/s/^[^ ]* //' >"$T/load-steps"
+diff - "$T/load-steps" <<'EOF' || fail "load: the steps"
+put 10.78.0.21 uac.xml
+put 10.78.0.21 uas.xml
+sipp_load 10.78.0.21
+put 10.78.0.22 uac.xml
+put 10.78.0.22 uas.xml
+sipp_load 10.78.0.22
+runs SIPp
+runs SIPp
+plan
+10.78.0.11 sudo nft -f -
+10.78.0.21 [ -e /tmp/load/uac.told ] || { sudo timeout -k 5 10 podman kill --signal USR1 load-uac && touch /tmp/load/uac.told; }
+10.78.0.22 [ -e /tmp/load/uas.told ] || { sudo timeout -k 5 10 podman kill --signal TERM load-uas && touch /tmp/load/uas.told; }
+10.78.0.21 cat /tmp/load/stat.csv
+EOF
+grep -q -- ' sipp -i 10.77.0.23 .* 10.77.0.10:5060 -key callee 10.77.0.24:5060 .* -cid_str 7-m04load-%u@%s .* -r 30 ' "$l/load/uac.out" || fail "load: the UAC: $(cat "$l/load/uac.out")"
+# A UA VM without the stage's SIPp ends the run before the block is added.
+touch "$T/no-sipp"
+: >"$T/on"
+PATH=$T/bin:$PATH M04_LOAD=1 m04lab "$T/stage" "$T/no-image"
+rm "$T/no-sipp"
+if ((rc != 1)) || grep -q '^plan\|podman run' "$T/on"; then fail "load, no SIPp on ua-1: exit $rc, $(cat "$T/on")"; fi
+touch "$T/uac-fails"
+PATH=$T/bin:$PATH M04_LOAD=1 m04lab "$T/stage" "$T/uac"
+rm "$T/uac-fails"
+[[ $(cat "$T/uac/load/rc.txt") == "uac 1 uas 0" && -s $T/uac/verdict.txt ]] || fail "load, a UAC that failed: exit $rc, $(cat "$T/out")"
+[[ $(grep -l -- ' -timeout 600 ' "$l"/load/ua[cs].out | wc -l) == 2 ]] || fail "load: a SIPp without -timeout"
+# The UAC's container is not up at the first signal.
+touch "$T/kill-fails-once"
+PATH=$T/bin:$PATH M04_LOAD=1 m04lab "$T/stage" "$T/uac-late"
+[[ $(cat "$T/uac-late/load/rc.txt") == "uac 0 uas 0" ]] || fail "load, a late container: exit $rc, $(cat "$T/out")"
+# No signal gets there: after M04_STOP_SECONDS both are removed.
+touch "$T/kill-fails"
+: >"$T/on"
+PATH=$T/bin:$PATH M04_LOAD=1 M04_STOP_SECONDS=2 m04lab "$T/stage" "$T/stuck"
+rm "$T/kill-fails"
+[[ $(cat "$T/stuck/load/rc.txt") =~ ^uac\ [1-9][0-9]*\ uas\ [1-9][0-9]*$ && -s $T/stuck/verdict.txt ]] || fail "load, no signal: exit $rc, $(cat "$T/out")"
+[[ $(grep -c 'podman rm -f -t 0 load-ua[cs]$' "$T/on") == 2 ]] || fail "load, no signal: $(cat "$T/on")"
 mv "$T/lib.sh" "$T/stage/lib.sh"
 
 # A g0run that ignores SIGTERM: after M04_STOP_SECONDS, finish kills it.
