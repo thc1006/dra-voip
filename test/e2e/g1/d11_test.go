@@ -317,6 +317,18 @@ func TestSameCDI(t *testing.T) {
 			r.Node, r.Containers, r.Container = append(r.Node, again...), 1, "e2"
 		}, "void"},
 		{"the containers before the reset not counted", true, func(r *Reset) { r.Node, r.Containers = append(r.Node, again...), -1 }, "void"},
+		{"the containers not counted, refused as Quarantined", true, func(r *Reset) {
+			r.Node, r.Containers = append(r.Node, again...), -1
+			r.Node[7].Data = []byte(`{"claim":"c1","error":"claim c1: block ep-1 is Quarantined"}`)
+		}, "void"},
+		{"the containers not counted, refused as revoked", true, func(r *Reset) {
+			r.Node, r.Containers = append(r.Node, again...), -1
+			r.Node[7].Data = []byte(`{"claim":"c1","error":"ClaimRevoked: claim c1 was unprepared"}`)
+		}, "fail"},
+		{"the containers not counted, another CDI ID", true, func(r *Reset) {
+			r.Node, r.Containers = append(r.Node, again...), -1
+			r.Node[7].Data = []byte(`{"claim":"c1","cdiID":"dra.voip/endpoint=claim-c0"}`)
+		}, "fail"},
 		{"another spec read back", false, func(r *Reset) { r.Files[d11Spec] = "s0" }, "fail"},
 		{"no read-back", false, func(r *Reset) { r.Node = r.Node[:3] }, "void"},
 		{"not in the checkpoint before", false, func(r *Reset) { r.Checkpoint[0] = "" }, "void"},

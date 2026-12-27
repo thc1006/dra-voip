@@ -277,7 +277,9 @@ func BootChanged(r Reset) Observation {
 // container reads the same endpoint.json. A checkpoint from before the
 // reset without the claim, or in prepared a relay with containers then,
 // voids it whatever else it sees. When either was not read, it is void
-// too, but the bytes and the Prepares are still judged.
+// too, but the bytes and the Prepares are still judged. A Prepare refused
+// because the block is Quarantined is void when the containers were not
+// counted: a relay that was Starting at the reset leaves it so.
 func SameCDI(r Reset, prepared bool) Observation {
 	c := check{kind: "d11-same-cdi"}
 	if r.UID == "" {
@@ -328,7 +330,11 @@ func SameCDI(r Reset, prepared bool) Observation {
 		c.voidf("observation-requirement", "kubelet did not prepare claim %s again in boot %s", r.UID, r.Boots[1])
 	}
 	for i, got := range again {
-		if got != want {
+		switch {
+		case got == want:
+		case r.Containers < 0 && strings.HasSuffix(got, " is Quarantined"):
+			c.voidf("observation-requirement", "Prepare %d of claim %s after the boot gave %s, as it would for a relay that was Starting at the reset", i+1, r.UID, got)
+		default:
 			c.fail("Prepare %d of claim %s after the boot gave %s, not %s", i+1, r.UID, got, want)
 		}
 	}
