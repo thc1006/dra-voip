@@ -16,6 +16,8 @@ limitations under the License.
 
 package anchors
 
+import "time"
+
 // tick is the bridge's 20 ms period in ns.
 const tick = 20_000_000
 
@@ -34,4 +36,20 @@ func Lag(r Result, a Anchor) int64 {
 	}
 	lag := a.At.End - seq(a)*tick - base
 	return (lag + tick - 1) / tick
+}
+
+// CatchUp bounds how much of its stops the recorder made up for after any
+// frame up to r's last anchor, 0 with fewer than two anchors. A frame can be
+// further behind than the anchor after it, by the time of the callbacks
+// since the anchor before.
+func CatchUp(r Result) time.Duration {
+	if len(r.Ordinary) < 2 {
+		return 0
+	}
+	var most, before int64
+	for _, a := range r.Ordinary {
+		most = max(most, Lag(r, a)+(a.Frames-before)/framesPerCallback)
+		before = a.Frames
+	}
+	return time.Duration(most * tick)
 }
