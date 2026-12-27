@@ -1,20 +1,12 @@
 {{- if eq (include "dra-voip.witnessSource" .) "kamailio" }}
 {{- $ns := include "dra-voip.kamailioNamespace" . }}
-{{- /* A values file gives a number as float64, which toString prints as 1e+06. */}}
-{{- $tout := .Values.kamailio.hashTableTout | default "" }}
-{{- if and (kindIs "float64" $tout) (eq $tout (float64 (int64 $tout))) }}
-{{- $tout = int64 $tout }}
-{{- end }}
-{{- $tout = toString $tout }}
+{{- $tout := include "dra-voip.wholeNumber" (list "kamailio.hashTableTout" (.Values.kamailio.hashTableTout | default 0) 0) }}
 {{- with .Values.kamailio }}
 {{- if not (regexMatch "^[0-9.]+:[0-9]{1,5}$" (toString .listen)) }}
 {{- fail (printf "kamailio.listen must be IPv4:port, not %q" .listen) }}
 {{- end }}
 {{- if not .uaList }}
 {{- fail "kamailio.uaList: list the UAs' addresses" }}
-{{- end }}
-{{- if not (regexMatch "^(0|[1-9][0-9]*)?$" $tout) }}
-{{- fail (printf "kamailio.hashTableTout must be a number of seconds, not %q" $tout) }}
 {{- end }}
 {{- range $k := list "strictSource" "rollback" "codecChange" "fork" "natAlias" "srtp" "dtls" "updateRefresh" "intermediaries" }}
 {{- include "dra-voip.checkBool" (list (print "kamailio." $k) (index $.Values.kamailio $k)) }}
@@ -234,7 +226,7 @@ spec:
             - -A
             - WITH_INTERMEDIARIES
             {{- end }}
-            {{- if not (has $tout (list "" "0")) }}
+            {{- if ne $tout "0" }}
             - -A
             - "HASH_TABLE_TOUT={{ $tout }}"
             {{- end }}
