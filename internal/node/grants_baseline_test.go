@@ -68,6 +68,8 @@ func TestBaselineRelease(t *testing.T) {
 			func(p *corev1.Pod) *corev1.Pod { return phase(p, corev1.PodFailed) }, false, "Cleaning"},
 		{"succeeded", func(p *corev1.Pod) []*corev1.Pod { return []*corev1.Pod{phase(p, corev1.PodSucceeded)} },
 			func(p *corev1.Pod) *corev1.Pod { return phase(p, corev1.PodSucceeded) }, false, "Cleaning"},
+		{"unknown", func(p *corev1.Pod) []*corev1.Pod { return []*corev1.Pod{phase(p, "Unknown")} },
+			func(p *corev1.Pod) *corev1.Pod { return phase(p, "Unknown") }, false, "Prepared"},
 		{"gone, the API server down", func(*corev1.Pod) []*corev1.Pod { return nil }, func(*corev1.Pod) *corev1.Pod { return nil }, true, "Prepared"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

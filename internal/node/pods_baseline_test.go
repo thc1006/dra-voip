@@ -187,6 +187,29 @@ func TestBaselineAdmitPodChanged(t *testing.T) {
 	}
 }
 
+// The gate stays when the record shows, after the grant, that the node's
+// state is stale (row 13): the Pod's block is Quarantined.
+func TestBaselineAdmitPodStale(t *testing.T) {
+	tn, block := baselineNode(t)
+	p := gatedPod(block)
+	if err := tn.preparePod(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	st := tn.api.eo.Status
+	st.Generation += 5
+	tn.api.put(st)
+	kube := fake.NewClientset(p)
+	if err := tn.admitPod(t.Context(), kube, p); err == nil || !strings.Contains(err.Error(), "is Quarantined") {
+		t.Errorf("admitPod = %v, want an error that the block is Quarantined", err)
+	}
+	if b, _ := tn.stored(t, block); b.State != "Quarantined" {
+		t.Errorf("block is %s, want Quarantined", b.State)
+	}
+	if n := gates(t, kube, p); n != 1 {
+		t.Errorf("%d gates, want the one left", n)
+	}
+}
+
 func TestBaselineGated(t *testing.T) {
 	now := metav1.Now()
 	for _, tc := range []struct {
