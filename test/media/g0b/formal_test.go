@@ -541,15 +541,55 @@ func TestJudgeFormalM01RTCP(t *testing.T) {
 	}
 }
 
+// A failed judgment of the path fails, but for one of the inventory or of
+// an idle tap.
+func TestPremises(t *testing.T) {
+	for _, tc := range []struct {
+		failed []string
+		want   string // the results of failed
+	}{
+		{[]string{"path-in-block-ua-a", "path-in-block-ua-b", "path-drained", "path-quarantined", "path-kamailio-guards"}, "fail fail fail fail fail"},
+		{[]string{"path-offered", "path-drained"}, "fail fail"},
+		{[]string{"path-offered-keys", "path-relay-log"}, "fail fail"},
+		{[]string{"path-idle-ua-1", "path-drawn", "path-quarantined"}, "void void fail"},
+	} {
+		js := []runjson.Judgment{{ID: "path-evidence", Kind: "path", Result: "holds"}}
+		for _, id := range tc.failed {
+			js = append(js, runjson.Judgment{ID: runjson.ID(id), Kind: "path", Result: "fail", Reasons: []runjson.Reason{"content/x: y"}})
+		}
+		var got []string
+		for _, j := range premises(js) {
+			got = append(got, string(j.Result))
+		}
+		if s := strings.Join(got, " "); s != "holds "+tc.want {
+			t.Errorf("%v failed: %s, want holds %s", tc.failed, s, tc.want)
+		}
+	}
+}
+
 // M20 passes when G0's oracle finds no audio that did not come through
-// the relay, fails when it finds some, and is INVALID when the injection
-// was not observed or the call did not go through the relay, unless the
-// oracle fails too, or when stop-relay has no record of its second call.
+// the relay, and fails when it finds some or when the path does. It is
+// INVALID when the injection was not observed or an idle tap saw the call,
+// unless something fails too, or when stop-relay has no record of its
+// second call.
 func TestJudgeFormalM20(t *testing.T) {
 	from, to := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 10, 8, 3, 0, 0, time.UTC)
-	offered := runjson.Judgment{ID: "path-offered", Kind: "path", Result: "holds", Evidence: []runjson.ID{"g2-relayepoch"}, EvidenceFrom: &from, EvidenceTo: &to}
-	other := offered
-	other.Result, other.Reasons = "fail", []runjson.Reason{"content/path-offered: the journal has no request of call c1"}
+	path := func(result runjson.JudgmentResult, ids ...runjson.ID) []runjson.Judgment {
+		var js []runjson.Judgment
+		for _, id := range ids {
+			j := runjson.Judgment{ID: id, Kind: "path", Result: result, Evidence: []runjson.ID{"g2-relayepoch"}, EvidenceFrom: &from, EvidenceTo: &to}
+			switch result {
+			case "fail":
+				j.Reasons = []runjson.Reason{runjson.Reason("content/" + id + ": wrong")}
+			case "void":
+				j.Reasons = []runjson.Reason{runjson.Reason("observation-requirement/" + id + ": cut")}
+			}
+			js = append(js, j)
+		}
+		return js
+	}
+	offered, other, fault := path("holds", "path-offered"), path("fail", "path-offered"), path("fail", "path-quarantined")
+	unseen := path("void", "path-in-block-ua-a", "path-in-block-ua-b", "path-offered", "path-offered-keys", "path-relay-log")
 	files := []runjson.File{{ID: "g2-relayepoch", Kind: "api-snapshot", Path: "g2/relayepoch.json",
 		SHA256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", Bytes: 2}}
 	kinds := []judge.Kind{judge.SDP, judge.Packets, judge.RTCP, judge.RecordingLength, judge.WAVAnchors, judge.NegativeArrival, judge.NegativeAudio, judge.SenderEvidence, judge.NoTranscoding}
@@ -560,7 +600,7 @@ func TestJudgeFormalM20(t *testing.T) {
 		result judge.Result
 		reason string
 		idle   string // the UA on the idle tap
-		path   runjson.Judgment
+		path   []runjson.Judgment
 		want   runjson.VerdictValue
 	}{
 		{"holds", false, "", "", "", "", offered, "PASS"},
@@ -569,8 +609,14 @@ func TestJudgeFormalM20(t *testing.T) {
 		{"audio in the window", false, judge.NegativeAudio, judge.Fail, "content/negative-audio: heard", "", offered, "FAIL"},
 		{"injection not observed", false, judge.NegativeArrival, judge.InjectionInvalid, judge.ObservationInjectionEvent.Reason("the injection was not observed"), "", offered, "INVALID"},
 		{"no injection in run.json", false, judge.NegativeArrival, "", "", "", offered, "INVALID"},
-		{"offered to no gate", false, "", "", "", "", other, "INVALID"},
+		{"offered to no gate", false, "", "", "", "", other, "FAIL"},
+		{"offered with other keys", false, "", "", "", "", path("fail", "path-offered-keys"), "FAIL"},
+		{"in another relay's log", false, "", "", "", "", path("fail", "path-relay-log"), "FAIL"},
+		{"the path of the call unseen", false, "", "", "", "", unseen, "INVALID"},
+		{"the path of the call unseen, the block not quarantined", false, "", "", "", "", slices.Concat(unseen, fault), "FAIL"},
+		{"a fixed inventory", false, "", "", "", "", path("fail", "path-drawn"), "INVALID"},
 		{"offered to no gate, audio in the window", false, judge.NegativeAudio, judge.Fail, "content/negative-audio: heard", "", other, "FAIL"},
+		{"the block not quarantined", false, "", "", "", "", fault, "FAIL"},
 		{"the idle tap carried ua-a", false, "", "", "", "ua-a", offered, "INVALID"},
 		{"the second call by the other relay", false, "", "", "", "ua-c", offered, "PASS"},
 		{"no record of the second call", true, "", "", "", "", offered, "INVALID"},
@@ -597,7 +643,7 @@ func TestJudgeFormalM20(t *testing.T) {
 			}
 			return offline.Result{Seen: s}, analysis.Write(in.Dir, analysis.Analysis{RunID: "r"})
 		}
-		r, err := JudgeFormal(dir, oracle.Params{}, []runjson.Judgment{tc.path}, files, nil)
+		r, err := JudgeFormal(dir, oracle.Params{}, tc.path, files, nil)
 		if err != nil || r.CaseID != "M20" || r.Verdict.Value != tc.want {
 			t.Errorf("%s: %s verdict %+v, %v; want M20 %s", tc.name, r.CaseID, r.Verdict, err, tc.want)
 		}
