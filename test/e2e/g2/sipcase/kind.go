@@ -167,6 +167,15 @@ func sipuaArgs(t topology.Topology, ua topology.UA, script bool) []string {
 // uri is ua at its address on this network.
 func uri(ua topology.UA) string { return "sip:" + ua.Name + "@" + ua.IP.String() }
 
+// sendTo has each invite step call to.
+func sendTo(steps []map[string]any, to string) {
+	for _, s := range steps {
+		if s["action"] == "invite" {
+			s["to"] = to
+		}
+	}
+}
+
 // readScript reads the script at path with each invite step calling to,
 // keeping the other fields.
 func readScript(path, to string) ([]byte, error) {
@@ -178,10 +187,6 @@ func readScript(path, to string) ([]byte, error) {
 	if err := json.Unmarshal(b, &steps); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	for _, s := range steps {
-		if s["action"] == "invite" {
-			s["to"] = to
-		}
-	}
+	sendTo(steps, to)
 	return json.Marshal(steps)
 }
