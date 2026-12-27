@@ -375,10 +375,12 @@ func TestMarks(t *testing.T) {
 	if err != nil || !m["node-delete"].Equal(time.Unix(1000, 5e8)) {
 		t.Errorf("marks() = %v, %v, want node-delete at 1000.5 s", m, err)
 	}
-	if err := os.WriteFile(file, []byte("node-delete 1000\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := marks(file); err == nil || !strings.Contains(err.Error(), "bad line") {
-		t.Errorf("marks() of a line without a tab = %v, want a bad line error", err)
+	for _, bad := range []string{"node-delete 1000\n", "node-delete\t1000.5\nnode-back\t20"} {
+		if err := os.WriteFile(file, []byte(bad), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := marks(file); err == nil || !strings.Contains(err.Error(), "bad line") {
+			t.Errorf("marks() of %q = %v, want a bad line error", bad, err)
+		}
 	}
 }
