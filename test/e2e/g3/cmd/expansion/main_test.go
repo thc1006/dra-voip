@@ -201,7 +201,8 @@ func TestProbes(t *testing.T) {
 		t.Fatal(err)
 	}
 	got.Reset()
-	if rc := run([]string{"-media", media, dir, "relay-3"}, &got, io.Discard); rc != 1 || got.String() != steps+"}\n" {
-		t.Errorf("run(-media) without a UA's exit-status = %d and wrote %s, want 1 and %s}", rc, got.String(), steps)
+	want = steps + `,"probes":[{"name":"1","start":"2026-12-22T01:00:04Z","unread":true}]}` + "\n"
+	if rc := run([]string{"-media", media, dir, "relay-3"}, &got, io.Discard); rc != 1 || got.String() != want {
+		t.Errorf("run(-media) without a UA's exit-status = %d and wrote %s, want 1 and %s", rc, got.String(), want)
 	}
 }

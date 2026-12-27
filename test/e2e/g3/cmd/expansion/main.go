@@ -19,8 +19,8 @@ limitations under the License.
 // With -kubevoip, NAME is a KubeVoIP MediaRelay and the step is adding
 // its replica REPLICA. With -media, the media address of the added relay,
 // it also gives the probe calls in DIR and when the first of them passed.
-// A probe call whose evidence is not whole is named on stderr, and the
-// exit status is 1. With -call, the directory in DIR of the call in
+// A probe call that could not be judged is marked "unread", its reason
+// goes to stderr, and the exit status is 1. With -call, the directory in DIR of the call in
 // progress between ua-a and ua-b, it also gives the longest gap in the
 // media of each direction from the request to the time in CALL/until.
 //

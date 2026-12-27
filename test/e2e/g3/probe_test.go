@@ -64,6 +64,7 @@ func writeFile(t *testing.T, file, s string) {
 func TestReadProbes(t *testing.T) {
 	const relay = "10.77.0.11:20512"
 	to := [2]netip.AddrPort{netip.MustParseAddrPort(relay), netip.MustParseAddrPort(relay)}
+	unread := []Probe{{Name: "1", Start: at(1), Unread: true}}
 	for _, tc := range []struct {
 		name string
 		edit func(dir string)
@@ -89,21 +90,26 @@ func TestReadProbes(t *testing.T) {
 		}, want: []Probe{{Name: "1", Start: at(1)}}},
 		{name: "a cut log", edit: func(dir string) {
 			writeFile(t, filepath.Join(dir, "ua-d/out/rtp-in.tsv"), strings.TrimSuffix(packets(at(3), 100, "10.77.0.24:4000", "c"), "\n"))
-		}, err: "probe 1: "},
+		}, want: unread, err: "probe 1: "},
 		{name: "a UA that did not end", edit: func(dir string) {
 			if err := os.Remove(filepath.Join(dir, "ua-c/out/exit-status")); err != nil {
 				t.Fatal(err)
 			}
-		}, err: "probe 1: "},
+		}, want: unread, err: "probe 1: "},
 		{name: "a UA whose log lacks a line", edit: func(dir string) {
 			writeFile(t, filepath.Join(dir, "ua-d/out/exit-status"), "3\n")
-		}, err: "probe 1: "},
+		}, want: unread, err: "probe 1: "},
 		{name: "a UA with an empty exit-status", edit: func(dir string) {
 			writeFile(t, filepath.Join(dir, "ua-d/out/exit-status"), "")
-		}, err: "probe 1: "},
+		}, want: unread, err: "probe 1: "},
 		{name: "a UA with a step not met", edit: func(dir string) {
 			writeFile(t, filepath.Join(dir, "ua-d/out/exit-status"), "1\n")
 		}, want: []Probe{{Name: "1", Start: at(1), Passed: at(3), To: to}}},
+		{name: "passed before it was placed", edit: func(dir string) { writeProbe(t, dir, relay, at(0.5), at(0.5), 100) }, want: unread, err: "before it was placed"},
+		{name: "a UA whose clock is behind", edit: func(dir string) {
+			writeFile(t, filepath.Join(dir, "ua-d/out/rtp-out.tsv"), packets(at(3), 100, relay, "d"))
+		}, want: unread, err: "clocks do not agree"},
+		{name: "a list of none", list: "none", err: "lists no call"},
 		{name: "a cut list", list: "1\t" + at(1).Format(time.RFC3339Nano) + "\n2\t" + at(2).Format(time.RFC3339Nano), err: "is not a name and a time",
 			want: []Probe{{Name: "1", Start: at(1), Passed: at(3), To: to}}},
 	} {
@@ -117,6 +123,9 @@ func TestReadProbes(t *testing.T) {
 			list := tc.list
 			if list == "" {
 				list = "1\t" + at(1).Format(time.RFC3339Nano) + "\n"
+			}
+			if list == "none" {
+				list = ""
 			}
 			writeFile(t, filepath.Join(dir, "probes.tsv"), list)
 			got, err := ReadProbes(dir)
@@ -177,6 +186,7 @@ func TestCallGaps(t *testing.T) {
 		{"ended early, a step not met", map[string]string{"ua-a/out/rtp-out.tsv": lines(outA, 0, 55), "ua-b/out/rtp-in.tsv": lines(in, 0, 55),
 			"ua-b/out/rtp-out.tsv": lines(outB, 0, 55), "ua-a/out/rtp-in.tsv": lines(inA, 0, 55), "ua-a/out/exit-status": "1\n"}, "ua-a 900 ua-b 900", ""},
 		{"a UA that ended early", map[string]string{"ua-a/out/rtp-out.tsv": lines(outA, 0, 55), "ua-b/out/rtp-in.tsv": lines(in, 0, 55)}, "ua-a 900 ua-b 20", ""},
+		{"ua-b's clock ahead", map[string]string{"ua-b/out/rtp-in.tsv": packets(at(2), 100, b, "a"), "ua-b/out/rtp-out.tsv": packets(at(2), 100, relay, "b")}, "", "clocks do not agree"},
 		{"a log cut in a line", map[string]string{"ua-b/out/rtp-in.tsv": strings.TrimSuffix(in, "\n")}, "ua-b 20", "the media from ua-a: "},
 		{"a log that lacks lines", map[string]string{"ua-b/out/rtp-in.tsv": lines(in, 0, 40), "ua-b/out/exit-status": "3\n"}, "", "the logs may lack lines"},
 		{"one UA silent at the request", map[string]string{"ua-a/out/rtp-out.tsv": lines(outA, 60, 100)}, "ua-b 20", "the media from ua-a: none had arrived"},
@@ -219,6 +229,7 @@ func TestAddProbes(t *testing.T) {
 		}
 		return p
 	}
+	unread := func(start float64) Probe { return Probe{Start: at(start), Unread: true} }
 	const added, end, old, over = "10.77.0.11:20512", "10.77.0.11:20767", "10.77.0.11:20511", "10.77.0.11:20768"
 	for _, tc := range []struct {
 		name          string
@@ -231,6 +242,9 @@ func TestAddProbes(t *testing.T) {
 		{"past the range", at(2), []Probe{probe(3, 4, over, over)}, at(4), time.Time{}},
 		{"one side on another relay", at(2), []Probe{probe(3, 4, added, old)}, at(4), time.Time{}},
 		{"on another node", at(2), []Probe{probe(3, 4, "10.77.0.12:20512", "10.77.0.12:20512")}, at(4), time.Time{}},
+		{"one unread before the first to pass", at(2), []Probe{unread(3), probe(4, 5, added, added)}, time.Time{}, time.Time{}},
+		{"one unread before the first through the new relay", at(2), []Probe{probe(3, 4, old, old), unread(5), probe(6, 7, added, added)}, at(4), time.Time{}},
+		{"one unread before the request", at(2), []Probe{unread(1), probe(3, 4, added, added)}, at(4), at(4)},
 		{"no request seen", time.Time{}, []Probe{probe(3, 4, added, added)}, time.Time{}, time.Time{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -244,7 +258,7 @@ func TestAddProbes(t *testing.T) {
 }
 
 func TestParseMedia(t *testing.T) {
-	for _, s := range []string{"", "10.77.0.11", "10.77.0.11:20512", "10.77.0.11:20512-", "10.77.0.11:20512-70000", "relay:1-2"} {
+	for _, s := range []string{"", "10.77.0.11", "10.77.0.11:20512", "10.77.0.11:20512-", "10.77.0.11:20512-70000", "10.77.0.11:20767-20512", "relay:1-2"} {
 		if m, err := ParseMedia(s); err == nil {
 			t.Errorf("ParseMedia(%q) = %+v, want an error", s, m)
 		}
