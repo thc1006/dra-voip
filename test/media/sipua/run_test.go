@@ -148,16 +148,17 @@ func TestAnswerCall(t *testing.T) {
 	hold.Body = offer("sendonly")
 	got = exchange(hold)
 	answer(got[0], 2, "recvonly")
-	// quiet checks that the callee stopped before its 200: every packet it
-	// logged came, then none.
+	// quiet reads packets until none comes for 100 ms.
 	quiet := func(hold string) {
 		t.Helper()
-		for read < lineCount(t, filepath.Join(out, "rtp-out.tsv")) {
-			packet()
-		}
-		_ = media.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-		if _, err := media.Read(buf); err == nil {
-			t.Errorf("RTP from the callee during %s", hold)
+		for end := time.Now().Add(10 * time.Second); ; read++ {
+			_ = media.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+			if _, err := media.Read(buf); err != nil {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatalf("RTP from the callee for 10 s during %s", hold)
+			}
 		}
 	}
 	quiet("the hold")
@@ -173,11 +174,11 @@ func TestAnswerCall(t *testing.T) {
 	}
 
 	// A hold of RFC 2543: address 0.0.0.0, no direction.
-	hold = d.request("INVITE", "z9hG4bKz")
-	hold.Body = strings.Replace(offer(""), "c=IN IP4 "+ip, "c=IN IP4 0.0.0.0", 1)
-	answer(exchange(hold)[0], 4, "inactive")
+	hold2543 := d.request("INVITE", "z9hG4bKz")
+	hold2543.Body = strings.Replace(offer(""), "c=IN IP4 "+ip, "c=IN IP4 0.0.0.0", 1)
+	answer(exchange(hold2543)[0], 4, "inactive")
 	quiet("the hold to 0.0.0.0")
-	ack(d, hold)
+	ack(d, hold2543)
 
 	// A re-INVITE older than the last one is out of order.
 	old := d.request("INVITE", "z9hG4bKold")
@@ -205,6 +206,29 @@ func TestAnswerCall(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the callee still runs 30 s after the BYE")
+	}
+	// logged returns the time of the first line of sip.log that contains what.
+	logged := func(what string) time.Time {
+		t.Helper()
+		for _, l := range fileLines(t, filepath.Join(out, "sip.log")) {
+			if strings.Contains(l, what) {
+				at, err := time.Parse(time.RFC3339Nano, strings.Fields(l)[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				return at
+			}
+		}
+		t.Fatalf("no %q in sip.log", what)
+		return time.Time{}
+	}
+	// The callee stops before its 200 to a hold.
+	held, resumed := logged("send SIP/2.0 200 OK ("+hold.Get("cseq")+")"), logged("("+resume.Get("cseq")+")")
+	held2543 := logged("send SIP/2.0 200 OK (" + hold2543.Get("cseq") + ")")
+	for _, at := range sentAt(t, out) {
+		if at.After(held) && at.Before(resumed) || at.After(held2543) {
+			t.Errorf("the callee sent RTP at %v, held from %v to %v and from %v", at, held, resumed, held2543)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(out, "recv.wav")); err != nil {
 		t.Error(err)
