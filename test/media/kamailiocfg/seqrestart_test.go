@@ -67,8 +67,8 @@ func executorLoop(t *testing.T, e *executor.Executor, rng *rand.Rand, limit time
 // a random time while the leader raises the term and the executor fences,
 // reopens and applies set 7. The new leader writes its state once it sees
 // its term's fenceAck from the new incarnation, and Kamailio ends open
-// with that state. Once the executor read the new term it does not write
-// the old state.
+// with that state. Once the executor read the new term it does not make
+// the old state a candidate; it may withdraw it.
 func TestSequenceKamailioRestart(t *testing.T) {
 	runs, seed := seqRuns(t)
 	b := newNGBackend(t, false)
@@ -122,7 +122,7 @@ func TestSequenceKamailioRestart(t *testing.T) {
 		opened := eventuallyWithin(30*time.Second, func() bool { return k.openWith(candKey(newest)) })
 		stop()
 		for _, w := range ctl.wrote {
-			if w.term == newest.Term && w.value == candKey(old) {
+			if old.Candidate && w.term == newest.Term && w.value == candKey(old) {
 				t.Errorf("seed %d run %d: the executor wrote %q of term %d after it read term %d", seed, run, w.value, old.Term, newest.Term)
 			}
 		}

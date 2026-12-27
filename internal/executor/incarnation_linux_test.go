@@ -98,8 +98,10 @@ func restarted(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
 	return e, ctl, api
 }
 
-// Reopen does not open Kamailio when a withdrawal fails.
-func TestReopenWaitsForWithdrawal(t *testing.T) {
+// reopening returns restarted's executor, fenced in Kamailio's new
+// incarnation, with set 7 pending and refused by Apply.
+func reopening(t *testing.T) (*Executor, *fakeCtl, *fakeAPI) {
+	t.Helper()
 	e, ctl, api := restarted(t)
 	if err := e.Fence(t.Context()); err != nil {
 		t.Fatal(err)
@@ -109,14 +111,87 @@ func TestReopenWaitsForWithdrawal(t *testing.T) {
 	ctl.hook = nil
 	delete(ctl.fail, "htable.get")
 	api.epochs[0].Status.Node.EvidenceRequest = nonce
+	if r, _ := e.Load(); !r.Closed || !r.Sets[7].Pending || ctl.tables["cand"]["sets"] != "7" {
+		t.Fatalf("record %+v, cand %q; want it closed and set 7 pending", r, ctl.tables["cand"])
+	}
+	return e, ctl, api
+}
+
+// checkReopened fails unless err is nil and Kamailio is open without set 7.
+func checkReopened(t *testing.T, ctl *fakeCtl, err error) {
+	t.Helper()
+	if c := ctl.tables["cand"]; err != nil || ctl.shv["auth_ready"] != 1 || c["sets"] != "" || strings.Contains(c["7"], ":1:") {
+		t.Errorf("Reopen: %v, auth_ready %d, cand %q; want it open without set 7", err, ctl.shv["auth_ready"], c)
+	}
+}
+
+// Reopen does not open Kamailio when a withdrawal fails.
+func TestReopenWaitsForWithdrawal(t *testing.T) {
+	for name, c := range map[string]func(*fakeCtl, *fakeAPI){
+		"refused candidate": func(*fakeCtl, *fakeAPI) {},
+		"not shown":         func(ctl *fakeCtl, _ *fakeAPI) { ctl.reply["rtpengine.show"] = nil },
+		"another term":      func(_ *fakeCtl, api *fakeAPI) { api.term.Spec.Term++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, ctl, api := reopening(t)
+			c(ctl, api)
+			if err := e.Fence(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			// The writes of the token go through.
+			ctl.hook = func() {
+				delete(ctl.fail, "htable.sets")
+				if strings.HasPrefix(ctl.calls[len(ctl.calls)-1], "htable.sets cand ") {
+					ctl.fail["htable.sets"] = errors.New("ctl: i/o timeout")
+				}
+			}
+			if err := e.Reopen(t.Context()); err == nil || ctl.shv["auth_ready"] != 0 {
+				t.Errorf("Reopen: %v, auth_ready %d; want an error and Kamailio closed", err, ctl.shv["auth_ready"])
+			}
+			ctl.hook = nil
+			delete(ctl.fail, "htable.sets")
+			checkReopened(t, ctl, e.Reopen(t.Context()))
+		})
+	}
+}
+
+// Reopen withdraws each pending set, with the revision of its record: 7,
+// which Apply refuses as a candidate, 8, whose SetAuthority is older, and
+// 9, which has none.
+func TestReopenWithdrawsEachSet(t *testing.T) {
+	e, ctl, _ := reopening(t)
+	r, err := e.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Sets[8], r.Sets[9] = r.Sets[7], r.Sets[7]
+	store(t, e, r)
+	cand := ctl.tables["cand"]
+	cand["8"], cand["9"], cand["sets"] = cand["7"], cand["7"], "7:8:9"
+	checkReopened(t, ctl, e.Reopen(t.Context()))
+	for _, id := range []string{"7", "8", "9"} {
+		if want := "4:0:claim-1:" + epoch; cand[id] != want {
+			t.Errorf("cand %s is %q, want %q", id, cand[id], want)
+		}
+	}
+}
+
+// A revision that is pending when Reopen opens Kamailio is applied in full
+// later, with the end of its calls.
+func TestReopenKeepsPending(t *testing.T) {
+	e, ctl, api := reopening(t)
+	s := &api.set.Spec
+	s.Revision, s.Candidate, s.Drained, s.EndCalls = 5, false, true, 1
 	ctl.fail["htable.sets"] = errors.New("ctl: i/o timeout")
-	if err := e.Reopen(t.Context()); err == nil || ctl.shv["auth_ready"] != 0 {
-		t.Errorf("Reopen: %v, auth_ready %d; want an error and Kamailio closed", err, ctl.shv["auth_ready"])
-	}
+	_ = e.Reopen(t.Context())
 	delete(ctl.fail, "htable.sets")
-	if err := e.Reopen(t.Context()); err != nil || ctl.shv["auth_ready"] != 1 || ctl.tables["cand"]["sets"] != "" {
-		t.Errorf("the next Reopen: %v, auth_ready %d, cand sets %q; want it open without set 7", err, ctl.shv["auth_ready"], ctl.tables["cand"]["sets"])
+	ctl.reply["rtpengine.show"] = nil
+	checkReopened(t, ctl, e.Reopen(t.Context()))
+	delete(ctl.reply, "rtpengine.show")
+	if err := e.Apply(t.Context(), 7); err != nil {
+		t.Fatal(err)
 	}
+	checkEnd(t, api, "Done", "")
 }
 
 func TestReopen(t *testing.T) {
@@ -457,10 +532,5 @@ func TestReopenRestartInApply(t *testing.T) {
 		t.Errorf("Fence without htable.flush: %v, tok %q; want its error and no boot", err, ctl.tables["tok"])
 	}
 	clear(ctl.fail)
-	if err := errors.Join(e.Fence(t.Context()), e.Reopen(t.Context())); err != nil {
-		t.Fatal(err)
-	}
-	if ctl.shv["auth_ready"] != 1 || len(ctl.tables["cand"]) != 0 {
-		t.Errorf("auth_ready %d, cand %q; want Kamailio open without a candidate", ctl.shv["auth_ready"], ctl.tables["cand"])
-	}
+	checkReopened(t, ctl, errors.Join(e.Fence(t.Context()), e.Reopen(t.Context())))
 }
