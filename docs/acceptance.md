@@ -51,6 +51,7 @@ three pass, FAIL when all three fail, and FLAKY when they disagree.
 In the environment column, `kind` is a kind cluster and `lab` is the cluster of libvirt
 virtual machines. G4 runs in the lab and on external hosts. Of its cases, N03 needs hosts
 outside the lab. N01's formal runs, and N02's runs behind a NAT, use a NAT inside the lab.
+X01's formal runs need the lab alone.
 The evidence column links the evidence bundle of the run that set the verdict.
 
 A failure that is a security problem is handled privately as [SECURITY.md](../SECURITY.md)
@@ -133,4 +134,4 @@ describes.
 | N03 | G4 | No | lab and external hosts | BLOCKED | | [#2969](https://github.com/thc1006/dra-voip/issues/2969) |
 | NG14 | G4 | No | lab and external hosts | PENDING | | |
 | NG15 | G4 | No | lab and external hosts | PENDING | | |
-| X01 | G4 | No | lab and external hosts | PENDING | | |
+| X01 | G4 | No | lab | PENDING | | |
