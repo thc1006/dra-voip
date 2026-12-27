@@ -118,9 +118,12 @@ func (n *Node) relayEpochSpec(tx *state.LocalTx, epoch ids.EpochID, e state.Epoc
 // RelayEpoch of a block's current claim that went away, as to an etcd
 // restore (design L567, L571). An object of that name with another spec
 // stays and is reported. Those of earlier claims are CollectEpochs's to
-// delete, and a released claim's keep no Pod UID to create one with.
+// delete, and a released claim's keep no Pod UID to create one with. One
+// that may have had a mark the node did not read is not created again once
+// its relay has ended: without it the block is not offered.
 func (n *Node) SyncRelayEpochs(ctx context.Context) error {
 	recorded := map[string]v1alpha1.RelayEpochSpec{}
+	unread := map[string]bool{}
 	err := n.Ledger.view(func(tx *ledgerTx) error {
 		blocks, err := tx.tx.Blocks(n.Record)
 		if err != nil {
@@ -138,6 +141,7 @@ func (n *Node) SyncRelayEpochs(ctx context.Context) error {
 				e, _, err := tx.tx.Epoch(n.Record, epoch)
 				if err == nil && e.RelayEpoch != "" {
 					recorded[e.RelayEpoch], err = n.relayEpochSpec(tx.tx, epoch, e, b.PodUID)
+					unread[e.RelayEpoch] = e.End != "" && e.ReadyToRegister && e.RegisteredToken == ""
 				}
 				if err != nil {
 					return err
@@ -160,6 +164,7 @@ func (n *Node) SyncRelayEpochs(ctx context.Context) error {
 			if s != spec {
 				slog.Warn("recorded RelayEpoch name holds another spec", "name", name, "epoch", spec.Epoch, "other", s.Epoch)
 			}
+		case apierrors.IsNotFound(err) && unread[name]:
 		case apierrors.IsNotFound(err):
 			if _, err = n.RelayEpochs.Create(ctx, &v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}); err == nil {
 				slog.Warn("RelayEpoch created again", "name", name, "block", spec.Block, "epoch", spec.Epoch)

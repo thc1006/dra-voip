@@ -255,6 +255,10 @@ and from Quarantined once its relay has ended. A Retired block is never publishe
 Its ports may go to a new block only when it was retired clean, from Available or
 Cooling. A cooled block whose relay was ready to register, but was not registered, stays
 Cooling while its RelayEpoch does not exist. Marked retired, it is then not retired clean.
+dra-voip-node does not create that RelayEpoch again once the relay has ended. A block
+still in Cleaning then goes to Quarantined with the reason `CleaningDeadline`, unless
+dra-voip-node has read there since its start that the relay ended with neither a
+registration nor a mark.
 
 1. Mark the block retired in its record, with the chart's `witness.source`, `kamailio` or
    `none`, as `<source>`. *Followed on kind with `none`.*
