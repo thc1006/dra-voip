@@ -112,15 +112,20 @@ func (p RelayPod) pod(ns, name string, nodes []string, admittedBy string) *corev
 		pod.Spec.TerminationGracePeriodSeconds = new(int64(relayGrace))
 	}
 	if len(nodes) > 0 {
-		// One term for each node: a field requirement takes one value.
-		terms := make([]corev1.NodeSelectorTerm, len(nodes))
-		for i, n := range nodes {
-			terms[i].MatchFields = []corev1.NodeSelectorRequirement{{Key: metav1.ObjectNameField, Operator: corev1.NodeSelectorOpIn, Values: []string{n}}}
-		}
-		pod.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
-			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: terms}}}
+		pod.Spec.Affinity = nodeAffinity(nodes)
 	}
 	return pod
+}
+
+// nodeAffinity keeps a Pod on one of nodes.
+func nodeAffinity(nodes []string) *corev1.Affinity {
+	// One term for each node: a field requirement takes one value.
+	terms := make([]corev1.NodeSelectorTerm, len(nodes))
+	for i, n := range nodes {
+		terms[i].MatchFields = []corev1.NodeSelectorRequirement{{Key: metav1.ObjectNameField, Operator: corev1.NodeSelectorOpIn, Values: []string{n}}}
+	}
+	return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: terms}}}
 }
 
 // claimTemplate asks for one device of the chart's DeviceClass, named after
