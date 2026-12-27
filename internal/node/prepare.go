@@ -199,6 +199,11 @@ func (n *Node) checkClaim(ctx context.Context, c *resourceapi.ResourceClaim) (st
 	case r.AdminAccess != nil || len(r.Tolerations) > 0:
 		return "", fmt.Errorf("claim %s: allocation with admin access or tolerations", uid)
 	}
+	return string(pod.UID), n.unused(ctx, uid)
+}
+
+// unused fails if uid was granted a block, revoked or retired before.
+func (n *Node) unused(ctx context.Context, uid string) error {
 	var granted, revoked, retired bool
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		var err error
@@ -213,15 +218,15 @@ func (n *Node) checkClaim(ctx context.Context, c *resourceapi.ResourceClaim) (st
 	})
 	switch {
 	case err != nil:
-		return "", err
+		return err
 	case revoked:
-		return "", fmt.Errorf("%s: claim %s was unprepared", ClaimRevoked, uid)
+		return fmt.Errorf("%s: claim %s was unprepared", ClaimRevoked, uid)
 	case granted:
-		return "", fmt.Errorf("claim %s was granted a block before", uid)
+		return fmt.Errorf("claim %s was granted a block before", uid)
 	case retired:
-		return "", fmt.Errorf("claim %s was retired with its block", uid)
+		return fmt.Errorf("claim %s was retired with its block", uid)
 	}
-	return string(pod.UID), nil
+	return nil
 }
 
 // recheck fails unless uid is not revoked and block is free: items 2 to
