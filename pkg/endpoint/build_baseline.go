@@ -20,3 +20,14 @@ package endpoint
 
 // BuildAuthority is the authority whose blocks the baseline build serves.
 const BuildAuthority = AuthorityBaseline
+
+// What the baseline build of voip-controller writes into a relay Pod in
+// place of a claim: the block it chose, the UUID of the grant it asks the
+// node for, the node, and the gate that the node removes once it has
+// granted the block.
+const (
+	BlockAnnotation = "dra.voip/block"
+	GrantAnnotation = "dra.voip/grant"
+	NodeLabel       = "dra.voip/baseline-node"
+	GrantGate       = "dra.voip/baseline-grant"
+)

@@ -31,6 +31,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // record is the EndpointOwnership of an IP that was old's and is node's.
@@ -45,7 +46,7 @@ func TestBaselineFreeBlock(t *testing.T) {
 	records := []v1alpha1.EndpointOwnership{record("worker-b", block("b1")), gone, {Spec: v1alpha1.EndpointOwnershipSpec{Blocks: []v1alpha1.BlockEntry{block("a0")}}},
 		record("worker-a", block("a2"), retired, v1alpha1.BlockEntry{Name: "a0", Authority: "dra"}, block("a1"))}
 	pod := func(block string, phase corev1.PodPhase) *corev1.Pod {
-		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{blockAnnotation: block}}, Status: corev1.PodStatus{Phase: phase}}
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{endpoint.BlockAnnotation: block}}, Status: corev1.PodStatus{Phase: phase}}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -80,7 +81,7 @@ func (i inventory) List(context.Context, metav1.ListOptions) (*v1alpha1.Endpoint
 // managed namespaces, and admits none without a block.
 func TestBaselineRelays(t *testing.T) {
 	block := func(name string) v1alpha1.BlockEntry { return v1alpha1.BlockEntry{Name: name, Authority: "baseline"} }
-	other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-9", Namespace: "voip-ns2", Annotations: map[string]string{blockAnnotation: "a1"}}}
+	other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-9", Namespace: "voip-ns2", Annotations: map[string]string{endpoint.BlockAnnotation: "a1"}}}
 	c := cluster(ledger(nil), other)
 	r := NewRelays(c, relaysOf(map[string]string{"relay-1": "worker-a", "relay-2": "worker-a,worker-b", "relay-3": "worker-a"}), images, new(events).warn, quiet)
 	r.Records = inventory{record("worker-a", block("a1"), block("a2")), record("worker-b", block("b1"))}
@@ -98,8 +99,8 @@ func TestBaselineRelays(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		grant := p.Annotations[grantAnnotation]
-		if got := (nodeBlock{p.Labels[nodeLabel], p.Annotations[blockAnnotation]}); got != want || files.ValidUID(grant) != nil || grants[grant] {
+		grant := p.Annotations[endpoint.GrantAnnotation]
+		if got := (nodeBlock{p.Labels[endpoint.NodeLabel], p.Annotations[endpoint.BlockAnnotation]}); got != want || files.ValidUID(grant) != nil || grants[grant] {
 			t.Errorf("%s has %v and grant %q, want %v and a UUID of its own", name, got, grant, want)
 		}
 		grants[grant] = true
@@ -107,7 +108,7 @@ func TestBaselineRelays(t *testing.T) {
 			t.Errorf("%s may run on %q, want %s", name, got, want.node)
 		}
 		relay := p.Spec.Containers[0]
-		if g := p.Spec.SchedulingGates; len(g) != 1 || g[0].Name != grantGate || p.Spec.ResourceClaims != nil || relay.Resources.Claims != nil {
+		if g := p.Spec.SchedulingGates; len(g) != 1 || g[0].Name != endpoint.GrantGate || p.Spec.ResourceClaims != nil || relay.Resources.Claims != nil {
 			t.Errorf("%s has gates %v and claims %v, %v, want one gate and no claim", name, g, p.Spec.ResourceClaims, relay.Resources.Claims)
 		}
 		// The relay gets the two directories that a claim's CDI spec mounts.

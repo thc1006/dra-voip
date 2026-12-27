@@ -32,17 +32,6 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// What the baseline build of voip-controller writes into a relay Pod in
-// place of a claim: the block it chose, the UUID of the grant it asks the
-// node for, the node, and the gate that the node removes once it has
-// granted the block.
-const (
-	blockAnnotation = "dra.voip/block"
-	grantAnnotation = "dra.voip/grant"
-	nodeLabel       = "dra.voip/baseline-node"
-	grantGate       = "dra.voip/baseline-grant"
-)
-
 // The directories of a grant on the node, and where the relay reads its
 // configuration: files.ClaimsDir, JournalDir and MountDir, which would link
 // CDI in here.
@@ -64,7 +53,7 @@ func freeBlock(records []v1alpha1.EndpointOwnership, pods []*corev1.Pod, nodes [
 	held := map[string]bool{}
 	for _, p := range pods {
 		if p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed {
-			held[p.Annotations[blockAnnotation]] = true
+			held[p.Annotations[endpoint.BlockAnnotation]] = true
 		}
 	}
 	var free []nodeBlock
@@ -126,9 +115,9 @@ func (r *Relays) place(ctx context.Context, ns string, nodes []string) (func(*co
 // ask makes pod ask b's node for grant of b's block instead of a claim. The
 // Pod waits at the gate until the node has made the grant's directories.
 func ask(pod *corev1.Pod, b nodeBlock, grant string) {
-	pod.Annotations[blockAnnotation], pod.Annotations[grantAnnotation] = b.block, grant
-	pod.Labels = map[string]string{nodeLabel: b.node}
-	pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: grantGate}}
+	pod.Annotations[endpoint.BlockAnnotation], pod.Annotations[endpoint.GrantAnnotation] = b.block, grant
+	pod.Labels = map[string]string{endpoint.NodeLabel: b.node}
+	pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: endpoint.GrantGate}}
 	pod.Spec.Affinity = nodeAffinity([]string{b.node})
 	pod.Spec.ResourceClaims = nil
 	relay := &pod.Spec.Containers[0]
