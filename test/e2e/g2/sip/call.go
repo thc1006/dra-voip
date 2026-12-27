@@ -232,6 +232,23 @@ func peerOf(lines []SIPLine) []SIPLine {
 	return lines
 }
 
+// answers returns ua-a's sip.log and, if that is not whole, after it the
+// final responses to INVITEs cs of call callID that it lacks and the
+// capture has.
+func (r Run) answers(callID string, cs []uint32) []SIPLine {
+	a := slices.Clone(r.A.SIP)
+	if r.cut(r.A) == nil {
+		return a
+	}
+	seen := r.onBridge(callID)
+	for _, c := range cs {
+		if got := final(seen, false, c); got.Status != 0 && final(a, false, c).Status == 0 {
+			a = append(a, got)
+		}
+	}
+	return a
+}
+
 // unread returns which of names r could not read, and why.
 func (r Run) unread(names ...string) []string {
 	var whys []string

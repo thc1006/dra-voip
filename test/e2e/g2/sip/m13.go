@@ -351,7 +351,7 @@ func M13(r Run, queries []Query) (obs []g1.Observation, notes []string) {
 			judge.Transcoding(judge.Direction{CallID: c.ID, From: r.B.Name, To: r.A.Name}, groups, "bridge", c.Legs.RelayForCallee.RTP, c.Legs.Caller.RTP, q, "bridge", "query"))
 	}
 	media, mediaVoids, mediaNotes := r.callMedia(c, t0, m13Length)
-	sip, lacksA, lacksB := m13SIP(r.A.SIP, r.B.SIP, t0, cs, r.Clock)
+	sip, lacksA, lacksB := m13SIP(r.answers(c.ID, cs), r.B.SIP, t0, cs, r.Clock)
 	sip, sipVoids := r.logged(sip, lacksA, lacksB)
 	for _, why := range []string{c.Refused, c.Early} {
 		if why != "" {
