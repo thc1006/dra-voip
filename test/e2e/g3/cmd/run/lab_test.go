@@ -1904,6 +1904,43 @@ func TestLabDryRunGateFaults(t *testing.T) {
 	}
 }
 
+// A file of x03lab.sh's cluster_state has its name only when each kubectl
+// that writes it succeeded, one that printed half of its answer not.
+func TestX03LabFilesWhole(t *testing.T) {
+	t.Parallel()
+	all := []string{"blockquarantines", "controller", "controlterms", "executor", "kamailio", "leases", "ledgers", "relayepochs", "relays",
+		"resourceclaims", "resourceslices", "setauthorities"}
+	for name, tc := range map[string]struct {
+		kubectl string
+		cut     []string
+	}{
+		"every kubectl fails":           {"echo half; exit 1", all},
+		"only Kamailio's sets fail":     {`echo half; case "$*" in *rtpengine.show*) exit 1 ;; esac`, []string{"kamailio"}},
+		"only its candidates fail":      {`echo half; case "$*" in *htable.dump*) exit 1 ;; esac`, []string{"kamailio"}},
+		"every kubectl answers in full": {"echo whole", nil},
+	} {
+		env, _ := labfake.Lab(t, tc.kubectl)
+		out := t.TempDir()
+		// Under || no failure ends cluster_state before its last file.
+		cmd := exec.Command("bash", "-c", `. "$1" "$2"; cluster_state before || true`, "x03lab",
+			filepath.Join("..", "..", "..", "..", "..", "test", "e2e", "g3", "x03lab.sh"), out)
+		cmd.Env = append(os.Environ(), append(env, "X03_VARIANT=sigterm")...)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, b)
+		}
+		var got []string
+		for _, f := range all {
+			ext := map[string]string{"executor": ".log", "kamailio": ".txt"}[f]
+			if _, err := os.Stat(filepath.Join(out, f+"-before"+cmp.Or(ext, ".json"))); errors.Is(err, fs.ErrNotExist) {
+				got = append(got, f)
+			}
+		}
+		if !slices.Equal(got, tc.cut) {
+			t.Errorf("%s: no file of %q, want none of %q", name, got, tc.cut)
+		}
+	}
+}
+
 // X03 runs on the lab on the G2 path, one block on each worker, with its
 // lab driver for each variant.
 func TestLabDryRunX03(t *testing.T) {

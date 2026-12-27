@@ -68,6 +68,7 @@ r=$tmp/root
 mkdir -p "$r"/hack/{demo,kind,lab} "$r/test/baselines" "$r/bin/v4.3.3" "$tmp/bin" "$tmp/out"
 cp "$src/hack/demo/demo.sh" "$r/hack/demo/"
 cp "$src/hack/lab/previous-logs.sh" "$r/hack/lab/"
+cp "$src/hack/keep.sh" "$r/hack/"
 cp -r "$src/deployments" "$r/"
 sed -e "s/^metallb_sha256=.*/metallb_sha256=$(sum "$manifest")/" -e "s/^kv_sha256=.*/kv_sha256=$(sum chart)/" \
   "$src/test/baselines/kubevoip.sh" >"$r/test/baselines/kubevoip.sh"

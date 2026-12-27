@@ -73,6 +73,8 @@ mkdir -p "$1"
 out=$(cd "$1" && pwd)
 kubectl=(kubectl --kubeconfig "$out/cluster/kubeconfig")
 export KIND_NODE_IMAGE_RECORD=${KIND_NODE_IMAGE_RECORD:-$root/_output/kind-node/node-image.json}
+# shellcheck source=hack/keep.sh
+source "$root/hack/keep.sh"
 
 step() {
   current=$1
@@ -82,12 +84,6 @@ step() {
 fail() {
   echo "demo: $*" | tee -a "$out/steps.txt" >&2
   exit 1
-}
-
-# keep FILE COMMAND... writes COMMAND's output to FILE once it succeeds, so
-# that a file with that name is whole.
-keep() {
-  "${@:2}" >"$1.tmp" && mv "$1.tmp" "$1"
 }
 
 # wait_for SECONDS WHAT COMMAND... runs COMMAND every 2 s until it succeeds.
