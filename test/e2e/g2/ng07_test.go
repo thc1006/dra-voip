@@ -18,6 +18,8 @@ package g2
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -42,7 +44,9 @@ func crashRun() Crash {
 			ContainerStatuses: []corev1.ContainerStatus{{Name: "relay"}}}}
 	failed := ready
 	failed.Status = corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{Name: "relay"}}}
-	r := numbered("block-state", `{"block":"b1","from":"Starting","to":"Serving"}`, "block-state", `{"block":"b1","from":"Serving","to":"Quarantined"}`)
+	r := numbered("block-state", `{"block":"b1","from":"Starting","to":"Serving"}`, "block-state", `{"block":"b1","from":"Serving","to":"Quarantined"}`,
+		"external-lock", `{}`)
+	r[2].Realtime = time.Unix(180, 0).UnixNano()
 	return Crash{Before: ready, Failed: failed, Last: failed,
 		Killed: Process{PID: 30, Ticks: 90, Comm: "voip-relay"}, KillTicks: 5000, Alive: true,
 		Kubelet: [2]string{"k1", "k2"}, CrictlStart: "FATA container is not in created state",
@@ -98,7 +102,13 @@ func TestCrash(t *testing.T) {
 		{"out of Quarantined after a gap", func(c *Crash) {
 			c.Record = append(c.Record, events.Event{Seq: 9, Kind: "block-state", Data: json.RawMessage(`{"block":"b1","from":"Quarantined","to":"Cleaning"}`)})
 		}, "holds", "fail", "holds"},
-		{"never quarantined", func(c *Crash) { c.Record = c.Record[:1] }, "holds", "fail", "holds"},
+		{"never quarantined", func(c *Crash) { c.Record[1].Data = json.RawMessage(`{"block":"b2","to":"Quarantined"}`) }, "holds", "fail", "holds"},
+		{"record ends before the window", func(c *Crash) { c.Record[2].Realtime-- }, "holds", "void", "holds"},
+		{"record ends before Quarantined", func(c *Crash) { c.Record = c.Record[:1] }, "holds", "void", "holds"},
+		{"prepared after the crash, record ends before the window", func(c *Crash) {
+			c.Record = c.Record[:2]
+			add(c, "prepare", `{"claims":["c1"]}`)
+		}, "holds", "fail", "holds"},
 		{"out of Quarantined", func(c *Crash) { add(c, "block-state", `{"block":"b1","from":"Quarantined","to":"Cleaning"}`) }, "holds", "fail", "holds"},
 		{"no BlockQuarantine", func(c *Crash) { c.Quarantines = nil }, "holds", "fail", "holds"},
 		{"authorized after the crash", func(c *Crash) { add(c, "authorize-result", `{"claim":"c1","result":"OK","epoch":"e2"}`) }, "holds", "fail", "holds"},
@@ -147,6 +157,8 @@ func TestCrash(t *testing.T) {
 // crashFiles returns the files ng07.sh leaves for c.
 func crashFiles(t *testing.T, c Crash) map[string]any {
 	t.Helper()
+	deleted := c.Before
+	deleted.DeletionTimestamp = &metav1.Time{Time: time.Unix(70, 0)}
 	files := map[string]any{"relay-1-before.json": c.Before, "relay-1-failed.json": c.Failed, "relay-1-last.json": c.Last,
 		"window.json":            map[string]int64{"end": c.WindowEnd.UnixNano()},
 		"crash.json":             map[string]any{"pid": c.Killed.PID, "startTicks": c.Killed.Ticks, "comm": c.Killed.Comm, "alive": c.Alive, "atTicks": c.KillTicks},
@@ -156,7 +168,7 @@ func crashFiles(t *testing.T, c Crash) map[string]any {
 		"pods-voip-ns1-before.json": corev1.PodList{Items: []corev1.Pod{c.Before}}, "ledger-voip-ns1.json": c.Ledger, "claim-relay-1.json": c.Claim,
 		"mark.json": c.Mark, "objects/blockquarantines.json": v1alpha1.BlockQuarantineList{Items: c.Quarantines},
 		"kubelet-invocation.txt": c.Kubelet[0] + "\n" + c.Kubelet[1] + "\n", "crictl-start.txt": c.CrictlStart,
-		"watch-pods-voip-ns1.json": watchFile(t, append([]corev1.Pod{c.Failed}, c.Added...)), "watch-slices.json": watchFile(t, c.Slices),
+		"watch-pods-voip-ns1.json": watchFile(t, append([]corev1.Pod{c.Failed, deleted}, c.Added...)), "watch-slices.json": watchFile(t, c.Slices),
 		"samples-relay-1.tsv": samplesFile(c.Samples, c.SampledUntil), "node-end.log": logFile(t, c.Record)}
 	if c.PodsWhole {
 		files["watch-pods-voip-ns1.whole"] = ""
@@ -250,5 +262,82 @@ func TestNG07MissingFile(t *testing.T) {
 	delete(files, "kubelet-invocation.txt")
 	if _, err := NG07(writeFiles(t, files)); err == nil || !strings.Contains(err.Error(), "kubelet-invocation.txt") {
 		t.Errorf("NG07() without kubelet-invocation.txt = %v, want an error naming it", err)
+	}
+}
+
+// A watch of the Pods that does not show relay-1 deleted missed events.
+func TestNG07PodWatchEndsEarly(t *testing.T) {
+	c := crashRun()
+	for name, watch := range map[string]string{"empty": "", "before the deletion": watchFile(t, []corev1.Pod{c.Failed})} {
+		files := crashFiles(t, c)
+		files["watch-pods-voip-ns1.json"] = watch
+		obs, err := NG07(writeFiles(t, files))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o := obs[2]; o.Result != "void" {
+			t.Errorf("%s: %s got %s, want void", name, o.Kind, o.Result)
+		}
+	}
+}
+
+// A file that is missing or cut voids only what is read from it.
+func TestNG07CutFile(t *testing.T) {
+	recreated := crashRun()
+	recreated.Added = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", UID: "p2"}}}
+	restarted := crashRun()
+	restarted.Samples = append(restarted.Samples, Process{50, restarted.KillTicks, "rtpengine"})
+	moved := crashRun()
+	moved.Record = append(moved.Record, events.Event{Seq: uint64(len(moved.Record) + 1), Kind: "block-state",
+		Data: json.RawMessage(`{"block":"b1","from":"Quarantined","to":"Cleaning"}`)})
+	early := crashRun()
+	early.Record = early.Record[:1]
+	const object = `{"type":"MOD`
+	for _, tc := range []struct {
+		name string
+		c    Crash
+		file string
+		cut  string // added to the file, which is removed if this is empty
+		want []string
+	}{
+		{"no record", crashRun(), "node-end.log", "", []string{"holds", "void", "holds"}},
+		{"cut record", crashRun(), "node-end.log", events.Prefix + `{"seq":`, []string{"holds", "void", "holds"}},
+		{"record cut before Quarantined", early, "node-end.log", events.Prefix + `{"seq":`, []string{"holds", "void", "holds"}},
+		{"no samples", crashRun(), "samples-relay-1.tsv", "", []string{"holds", "void", "holds"}},
+		{"cut samples", crashRun(), "samples-relay-1.tsv", "400 4", []string{"holds", "void", "holds"}},
+		{"no slices", crashRun(), "watch-slices.json", "", []string{"holds", "void", "holds"}},
+		{"cut slices", crashRun(), "watch-slices.json", object, []string{"holds", "void", "holds"}},
+		{"cut Pods", crashRun(), "watch-pods-voip-ns1.json", object, []string{"holds", "holds", "void"}},
+		{"relay-1 created again, no record", recreated, "node-end.log", "", []string{"holds", "void", "fail"}},
+		{"relay-1 created again, no samples", recreated, "samples-relay-1.tsv", "", []string{"holds", "void", "fail"}},
+		{"relay-1 created again, then the Pods cut", recreated, "watch-pods-voip-ns1.json", object, []string{"holds", "holds", "fail"}},
+		{"rtpengine started again, then the samples cut", restarted, "samples-relay-1.tsv", "400 4", []string{"holds", "fail", "holds"}},
+		{"out of Quarantined, then the record cut", moved, "node-end.log", events.Prefix + `{"seq":`, []string{"holds", "fail", "holds"}},
+		{"rtpengine started again, no Pods", restarted, "watch-pods-voip-ns1.json", "", []string{"holds", "fail", "void"}},
+		{"rtpengine started again, no slices", restarted, "watch-slices.json", "", []string{"holds", "fail", "holds"}},
+	} {
+		dir := writeFiles(t, crashFiles(t, tc.c))
+		file := filepath.Join(dir, tc.file)
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Remove(file); tc.cut != "" {
+			err = os.WriteFile(file, append(b, tc.cut...), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs, err := NG07(dir)
+		if err != nil {
+			t.Fatalf("%s: NG07() = %v", tc.name, err)
+		}
+		var got []string
+		for _, o := range obs {
+			got = append(got, string(o.Result))
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: NG07() = %v %v, want %v", tc.name, got, obs, tc.want)
+		}
 	}
 }

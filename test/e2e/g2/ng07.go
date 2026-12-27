@@ -40,13 +40,15 @@ import (
 // invocation Kubelet[0] to Kubelet[1], and crictl answered CrictlStart
 // to a start of the exited container. voip-controller's Pod went from
 // Controllers[0] to Controllers[1] and its ControlTerm's term from
-// Terms[0] to Terms[1]. Added are the Pods that a whole watch of
-// voip-ns1 (PodsWhole) saw added after the crash, and Ledger the relay
-// ledger of voip-ns1 at the end. Claim is relay-1's claim, Samples its
-// container's processes until SampledUntil, by the node's clock, while
-// the run watched until WindowEnd, Record dra-voip-node's record from
-// Mark, Quarantines the BlockQuarantines at the end, and Slices the
-// slice versions a watch saw, without a break if SlicesWhole.
+// Terms[0] to Terms[1]. Added are the Pods that a watch of voip-ns1 saw
+// added after the crash, PodsWhole says whether it ran to the end and
+// showed relay-1 deleted, and Ledger is the relay ledger of voip-ns1 at
+// the end. Claim is relay-1's claim, Samples its container's processes
+// until SampledUntil, by the node's clock, while the run watched until
+// WindowEnd, NoSamples why they are not whole, Record dra-voip-node's
+// record from Mark, Cut why that is not whole, Quarantines the
+// BlockQuarantines at the end, and Slices the slice versions a watch saw,
+// without a break if SlicesWhole.
 type Crash struct {
 	Before, Failed, Last    corev1.Pod
 	Killed                  Process
@@ -61,8 +63,10 @@ type Crash struct {
 	Ledger                  corev1.ConfigMap
 	Claim                   resourceapi.ResourceClaim
 	Samples                 []Process
+	NoSamples               string
 	SampledUntil, WindowEnd time.Time
 	Record                  []events.Event
+	Cut                     string
 	Mark                    events.Event
 	Quarantines             []v1alpha1.BlockQuarantine
 	Slices                  []resourceapi.ResourceSlice
@@ -111,9 +115,10 @@ func (c Crash) controllerRan() bool {
 // went to Quarantined, with a BlockQuarantine, and no later event moved
 // it; dra-voip-node neither prepared the claim again nor AuthorizeStart
 // answered OK for it; no RTPengine started after the crash; and the
-// slices kept the block tainted. A record with a gap, or samples that end
-// before the window, void it. Another claim cannot get the block without
-// it leaving Quarantined, which fails.
+// slices kept the block tainted. A record with a gap or a cut end, or
+// samples that are not whole, void it, and so do samples that end before
+// the window, or a record that ends more than 10 s before it. Another
+// claim cannot get the block without it leaving Quarantined, which fails.
 func StaysQuarantined(c Crash) g1.Observation {
 	var fails, voids []string
 	pool, block := claimDevice(c.Claim)
@@ -123,7 +128,13 @@ func StaysQuarantined(c Crash) g1.Observation {
 	}
 	quarantined, moved := stayedQuarantined(after, block)
 	fails = append(fails, moved...)
-	if ok && !quarantined {
+	switch end := lastEvent(c.Record); {
+	case c.Cut != "":
+		voids = append(voids, c.Cut)
+	// dra-voip-node records an event each round of 5 s; two may be missing.
+	case end.Before(c.WindowEnd.Add(-10 * time.Second)):
+		voids = append(voids, fmt.Sprintf("dra-voip-node's record ends at %s, before the window ends at %s", end, c.WindowEnd))
+	case ok && !quarantined:
 		fails = append(fails, fmt.Sprintf("dra-voip-node did not move %s to Quarantined", block))
 	}
 	if !slices.ContainsFunc(c.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Block == block }) {
@@ -145,7 +156,9 @@ func StaysQuarantined(c Crash) g1.Observation {
 			fails = append(fails, fmt.Sprintf("dra-voip-node prepared claim %s again in event %d", uid, e.Seq))
 		}
 	}
-	if c.SampledUntil.Before(c.WindowEnd) {
+	if c.NoSamples != "" {
+		voids = append(voids, c.NoSamples)
+	} else if c.SampledUntil.Before(c.WindowEnd) {
 		voids = append(voids, fmt.Sprintf("the samples end at %s, before the window ends at %s", c.SampledUntil, c.WindowEnd))
 	}
 	fails = append(fails, startedAfter(c.Samples, c.KillTicks, "crash")...)
@@ -153,15 +166,24 @@ func StaysQuarantined(c Crash) g1.Observation {
 	return g1.NewObservation("ng07-stays-quarantined", append(fails, f...), append(voids, v...))
 }
 
+// lastEvent returns the time of record's latest event.
+func lastEvent(record []events.Event) time.Time {
+	var last int64
+	for _, e := range record {
+		last = max(last, e.Realtime)
+	}
+	return time.Unix(0, last)
+}
+
 // NotRecreated judges ng07-not-recreated: no Pod was added to voip-ns1
 // after the crash, relay-1 was still its old Pod then and at the end,
 // whose relay container never restarted, the ledger still holds relay-1
 // with its old Pod's UID, and a new voip-controller that ran raised the
-// term. A Pod watch that broke voids it.
+// term. A Pod watch that broke or does not show relay-1 deleted voids it.
 func NotRecreated(c Crash) g1.Observation {
 	var fails, voids []string
 	if !c.PodsWhole {
-		voids = append(voids, "the watch of voip-ns1's Pods broke before the end")
+		voids = append(voids, "the watch of voip-ns1's Pods broke before the end or does not show relay-1 deleted")
 	}
 	if c.Terms[1] <= c.Terms[0] && c.controllerRan() {
 		fails = append(fails, fmt.Sprintf("the new voip-controller Pod %s did not raise the term from %d", c.Controllers[1].UID, c.Terms[0]))
@@ -228,26 +250,24 @@ func readCrash(dir string) (Crash, error) {
 		return c, err
 	}
 	c.CrictlStart = string(b)
-	watched, err := g1.Watched[corev1.Pod](filepath.Join(dir, "watch-pods-voip-ns1.json"))
-	if err != nil {
-		return c, err
-	}
+	watched, perr := g1.Watched[corev1.Pod](filepath.Join(dir, "watch-pods-voip-ns1.json"))
 	for _, p := range watched {
 		known := func(q corev1.Pod) bool { return q.UID == p.UID }
 		if !slices.ContainsFunc(before.Items, known) && !slices.ContainsFunc(c.Added, known) {
 			c.Added = append(c.Added, p)
 		}
 	}
+	// ng07.sh deletes relay-1 120 s before the window's end.
+	deleted := slices.ContainsFunc(watched, func(p corev1.Pod) bool { return p.UID == c.Before.UID && p.DeletionTimestamp != nil })
 	if c.Samples, c.SampledUntil, err = readSamples(filepath.Join(dir, "samples-relay-1.tsv")); err != nil {
-		return c, err
+		c.NoSamples = strings.ReplaceAll(err.Error(), dir+"/", "")
 	}
 	if c.Record, err = readRecord(dir, "node-end.log"); err != nil {
-		return c, err
+		c.Cut = "dra-voip-node's record: " + strings.ReplaceAll(err.Error(), dir+"/", "")
 	}
-	if c.Slices, err = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "watch-slices.json")); err != nil {
-		return c, err
-	}
-	c.PodsWhole, c.SlicesWhole = Whole(dir, "watch-pods-voip-ns1"), Whole(dir, "watch-slices")
+	var serr error
+	c.Slices, serr = g1.Watched[resourceapi.ResourceSlice](filepath.Join(dir, "watch-slices.json"))
+	c.PodsWhole, c.SlicesWhole = perr == nil && deleted && Whole(dir, "watch-pods-voip-ns1"), serr == nil && Whole(dir, "watch-slices")
 	return c, nil
 }
 
