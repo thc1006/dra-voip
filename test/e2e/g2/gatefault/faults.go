@@ -16,8 +16,8 @@ limitations under the License.
 
 // Package gatefault holds the faults.json and the judges of the gate's
 // fault cases: M10, M11, M16 and NG05, and NG09 and NG10 from the same runs.
-// It also holds the faults.json of M05 and NG11, whose judges are in their
-// own packages.
+// It also holds the faults.json of M05, M14 and NG11, whose judges are in
+// their own packages.
 package gatefault
 
 import (
@@ -62,6 +62,9 @@ var faults = map[string][]entry{
 	"NG05": {pause(fault.GateOfferAdmitted, "")},
 
 	"M17/before-child": {pause(fault.RelayBeforeChild, "")},
+	// Longer than T1, after which the caller sends the INVITE again, and
+	// shorter than Kamailio's rtpengine_tout_ms.
+	"M14": {{Point: fault.GateRequestRead, Command: "offer", Call: "m14h-", Action: "delay", Delay: "750ms", Count: 1}},
 	// The reply comes after the gate's deadline, so the gate owes a delete.
 	// Kamailio's delete would clear the tombstone too, so it is held as well.
 	"NG11/tombstone": {
