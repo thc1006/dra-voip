@@ -124,7 +124,6 @@ func TestReadRun(t *testing.T) {
 
 	for _, c := range []struct{ name, file, data, want string }{
 		{"no rtp-in.tsv of ua-b", "ua-b/out/rtp-in.tsv", "", "rtp-in.tsv"},
-		{"a broken capture", "capture/bridge.pcap", "x", "bridge.pcap: not a capture file"},
 		{"a broken topology", "topology.json", "{", "unexpected end of JSON input"},
 		{"a broken journal", "journals/relay-1.journal", "x", "relay-1's journal: journal: not a journal"},
 	} {
@@ -143,7 +142,7 @@ func TestReadRun(t *testing.T) {
 }
 
 func TestReadRunMissing(t *testing.T) {
-	names := []string{"topology.json", "relayepochs.json", "blockquarantines.json", "capture/bridge.pcap", "capture/bridge.stderr"}
+	names := []string{"topology.json", "relayepochs.json", "blockquarantines.json"}
 	for _, ua := range []string{"ua-a", "ua-b"} {
 		names = append(names, ua+"/out/exit-status", ua+"/out/sip.log", ua+"/out/recv.wav")
 	}
@@ -160,6 +159,29 @@ func TestReadRunMissing(t *testing.T) {
 			if r, err := readRun(dir, approved, "g0b"); err != nil || strings.Join(r.Voids, "; ") != name+" missing or empty" {
 				t.Errorf("readRun() with %s %s: voids %q (%v), want only it", name, c.state, r.Voids, err)
 			}
+		}
+	}
+}
+
+func TestReadRunCapture(t *testing.T) {
+	for _, c := range []struct{ name, file, data, want string }{
+		{"no capture", "bridge.pcap", "", "missing or empty"},
+		{"a broken capture", "bridge.pcap", "xxxxx", "/capture/bridge.pcap: "},
+		{"no statistics", "bridge.stderr", "", "missing or empty"},
+	} {
+		dir := writeRun(t)
+		if err := os.WriteFile(filepath.Join(dir, "capture", c.file), []byte(c.data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r, err := readRun(dir, approved, "g0b")
+		why := r.Unread["capture/"+c.file]
+		if err != nil || len(r.Voids) > 0 || !strings.Contains(why, c.want) || strings.Contains(why, dir) {
+			t.Errorf("readRun() with %s: %s %q, voids %q (%v); want %q and no path of the run", c.name, c.file, why, r.Voids, err, c.want)
+		}
+		var stdout strings.Builder
+		code := run(t.Context(), []string{"judge", "-oracle", approved, "-env", "g0b", "m13", dir}, &stdout, io.Discard)
+		if code != 1 || !strings.Contains(stdout.String(), "m13-sip: holds\n") || !strings.Contains(stdout.String(), "observation-requirement/m13-ng: capture/"+c.file+": ") {
+			t.Errorf("judge with %s: exit %d, %q; want 1, m13-sip judged and m13-ng void", c.name, code, stdout.String())
 		}
 	}
 }
