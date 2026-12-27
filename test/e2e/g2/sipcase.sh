@@ -50,6 +50,7 @@ set -o errexit -o nounset -o pipefail
 
 # shellcheck source=test/e2e/g2/siplib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/siplib.sh"
+[[ $kase != m19 ]] || { echo "sipcase.sh: m19-refuse runs on the lab only" >&2; exit 2; }
 DRAVOIP_DEMO_CLUSTER=${DRAVOIP_DEMO_CLUSTER:-dravoip-g1-g2-sipcase}
 # The cgroup mount; set before lib.sh, so that sipcase_test.sh's fake one
 # can move it.

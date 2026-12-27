@@ -34,6 +34,7 @@ func TestSIPCaseJudges(t *testing.T) {
 	for id, want := range map[string]string{
 		"M13":         "m13-sip m13-ng m13-media m13-query m13-block",
 		"M14":         "m14-precondition",
+		"M19":         "m19-sip m19-ng m19-media m19-query m19-block m19-gate m19-image",
 		"NG13":        "ng13-sip ng13-ng ng13-media ng13-block",
 		"NG14/cancel": "ng14-sip ng14-ng ng14-media ng14-query ng14-block",
 		"NG14/refuse": "m13-sip m13-ng m13-media m13-query m13-block",

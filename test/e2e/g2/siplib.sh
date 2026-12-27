@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The steps that the drivers of the cases M13, NG13 and NG14 share. A driver
+# The steps that the drivers of the cases M13, M19, NG13 and NG14 share. A driver
 # sources this file first, which sets kase and the UAs' scripts, script_a
 # and script_b, for SIPCASE_VARIANT. The driver then sets out and root;
 # relays, with the relay's namespace and name; bin, where sipcase is;
@@ -33,6 +33,7 @@
 script_b='' uas=2 limit=3m held=''
 case ${SIPCASE_VARIANT:-} in
 m13-refuse | m13-slow-refusal) kase=m13 script_a=m13-ua-a.json script_b=${SIPCASE_VARIANT}-ua-b.json ;;
+m19-refuse) kase=m19 script_a=m13-ua-a.json script_b=m13-refuse-ua-b.json ;;
 ng13-refused) kase=ng13 script_a=ng13-refused-ua-a.json ;;
 ng14-cancel) kase=ng14 script_a=ng14-cancel-ua-a.json script_b=ng14-cancel-ua-b.json ;;
 m08) kase=m08 script_a=bystander-ua-a.json uas=4 limit=6m ;;
@@ -42,7 +43,7 @@ m14-crossing-cancel-first) kase=m14 script_d=m14-cross-ua-b.json ;;
 m14-crossing-200-first) kase=m14 script_d=m14-answer-ua-b.json ;;
 m14-reinvite-cancel) kase=m14 script_d=m14-reinvite-cancel-ua-b.json ;;
 *)
-  echo "${0##*/}: SIPCASE_VARIANT is m13-refuse, m13-slow-refusal, ng13-refused, ng14-cancel, m08 or m14- and a variant of M14" >&2
+  echo "${0##*/}: SIPCASE_VARIANT is m13-refuse, m13-slow-refusal, m19-refuse, ng13-refused, ng14-cancel, m08 or m14- and a variant of M14" >&2
   exit 2
   ;;
 esac
@@ -169,11 +170,13 @@ m14_triggers() {
 
 # drive_call COMMAND... reads the Call-ID, creates the triggers of the
 # re-INVITEs 10 s and 20 s after t0, which the driver sets, and of the BYE
-# at 30 s, and for M13 and NG14 queries through COMMAND at 25 s. For M08 it runs
-# m08_calls and creates the trigger of the BYE after that, at 125 s or later:
-# the judge wants ua-a's call to last two minutes. For M14 it does so with
-# m14_call and at 45 s, as that judge wants 40 s.
+# at 30 s, and for M13, M19 and NG14 queries through COMMAND at 25 s. For
+# M19 it counts the relay's sockets before and after each re-INVITE. For M08
+# it runs m08_calls and creates the trigger of the BYE after that, at 125 s or
+# later: the judge wants ua-a's call to last two minutes. For M14 it does so
+# with m14_call and at 45 s, as that judge wants 40 s.
 drive_call() {
+  local t=${script_a%%-*}
   call=$(call_id "$steps")
   if [[ $kase == m08 ]]; then
     m08_calls "$@"
@@ -185,10 +188,44 @@ drive_call() {
     at 45 trigger bystander-bye
     return
   fi
-  at 10 trigger "$kase-reinvite-1"
-  at 20 trigger "$kase-reinvite-2"
+  [[ $kase != m19 ]] || at 8 sockets before
+  at 10 trigger "$t-reinvite-1"
+  [[ $kase != m19 ]] || at 15 sockets after-1
+  at 20 trigger "$t-reinvite-2"
   [[ $kase == ng13 ]] || at 25 query "$call" "$@"
-  at 30 trigger "$kase-bye"
+  [[ $kase != m19 ]] || at 26 sockets after-2
+  at 30 trigger "$t-bye"
+}
+
+# sockets WHEN keeps the UDP sockets of the relay's node in
+# OUT/sockets/WHEN.txt and notes how many have a port of its block's media.
+sockets() {
+  local node first last
+  mkdir -p "$out/sockets"
+  read -r node first last < <(jq -r '"\(.node) \(.block.mediaFirst) \(.block.mediaLast)"' "$out/relay.json")
+  if node_sh "$node" "ss -H -uan" >"$out/sockets/$1.txt"; then
+    awk -v w="$1" -v f="$first" -v l="$last" '{ n = $4; sub(/.*:/, "", n); if (n + 0 >= f && n + 0 <= l) c++ }
+      END { printf "media sockets of the relay %s: %d\n", w, c }' "$out/sockets/$1.txt" >>"$out/steps.txt"
+  else
+    echo "no sockets $1" >>"$out/steps.txt"
+  fi
+}
+
+# keep_relay keeps the relay's Pod and its container's log, which M19's
+# judge reads.
+keep_relay() {
+  local n p
+  read -r n p <<<"${relays[0]}"
+  if kc get -n "$n" pod "$p" -o json >"$out/relay-pod.json.part"; then
+    mv "$out/relay-pod.json.part" "$out/relay-pod.json"
+  else
+    echo "no Pod of $p" >>"$out/steps.txt"
+  fi
+  if kc logs -n "$n" "$p" -c relay >"$out/relay.log.part"; then
+    mv "$out/relay.log.part" "$out/relay.log"
+  else
+    echo "no log of $p" >>"$out/steps.txt"
+  fi
 }
 
 # deleted waits up to 10 s for Kamailio's delete of ua-a's call on its relay,
