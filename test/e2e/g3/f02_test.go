@@ -691,6 +691,22 @@ func TestF02DriverRecord(t *testing.T) {
 		c.Record = append(c.Record, event(t, 0, 26*time.Minute, "prepare-result", map[string]string{"claim": "ct", "cdiID": "dra.voip/block=b1"}))
 		numbered(c.Record)
 	}
+	// again has no grant, and the block Available again at 26m.
+	again := func(c *Cut) {
+		c.Record = append(slices.Delete(c.Record, grantAt, grantAt+1),
+			event(t, 0, 26*time.Minute, "block-state", map[string]string{"block": "b1", "from": "Cooling", "to": "Available"}))
+		numbered(c.Record)
+	}
+	// restarted has a second process write the last event of again. The first
+	// one's last event is of kind.
+	restarted := func(c *Cut, kind string) {
+		again(c)
+		last := len(c.Record) - 1
+		c.Record = slices.Insert(c.Record, last, event(t, 0, 25*time.Minute+30*time.Second, kind, nil))
+		numbered(c.Record)
+		c.Record[last+1].Process, c.Record[last+1].Seq = "second", 1
+		c.NodePods = append(c.NodePods, got(26*time.Minute, nodePod(-time.Hour, 25*time.Minute+40*time.Second)))
+	}
 	for _, tt := range []struct {
 		name   string
 		change func(*Cut)
@@ -704,7 +720,25 @@ func TestF02DriverRecord(t *testing.T) {
 			c.Record = append(slices.Delete(c.Record, grantAt, grantAt+1), event(t, 0, 27*time.Minute, "external-lock", nil))
 			numbered(c.Record)
 			c.Record[len(c.Record)-1].Seq++
+		}, "void"},
+		{"a gap once the block was Available again", func(c *Cut) {
+			again(c)
+			c.Record = append(c.Record, event(t, 0, 27*time.Minute, "external-lock", nil))
+			numbered(c.Record)
+			c.Record[len(c.Record)-1].Seq++
 		}, "holds"},
+		{"a gap before the block was Available again", func(c *Cut) {
+			again(c)
+			c.Record[len(c.Record)-1].Seq++
+		}, "void"},
+		{"a restart before the block was Available again, stopped", func(c *Cut) { restarted(c, "stop") }, "holds"},
+		{"a restart before the block was Available again, no stop", func(c *Cut) { restarted(c, "external-lock") }, "void"},
+		{"the last line cut after the window", func(c *Cut) {
+			c.Record, c.Torn = slices.Delete(c.Record, grantAt, grantAt+1), true
+			numbered(c.Record)
+		}, "void"},
+		{"the last line cut after a grant", func(c *Cut) { lateGrant(c); c.Torn = true }, "fail"},
+		{"a line not read once the block was Available again", func(c *Cut) { again(c); c.Unread = errUnread }, "holds"},
 		{"a line not read, a grant before it", func(c *Cut) { c.Unread = errUnread }, "fail"},
 		{"a line not read in the window", func(c *Cut) {
 			c.Record, c.Unread = slices.Delete(c.Record, grantAt, len(c.Record)), errUnread
