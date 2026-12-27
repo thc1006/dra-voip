@@ -234,6 +234,12 @@ func TestD14NotBack(t *testing.T) {
 	registered := func(boot string, second int, data string) string {
 		return fmt.Sprintf(`dravoip-event {"seq":1,"kind":"register-result","bootID":%q,"realtime":%d000000000,"data":%s}`+"\n", boot, second, data)
 	}
+	unregistered := func(seqs ...int) (log string) {
+		for _, seq := range seqs {
+			log += fmt.Sprintf(`dravoip-event {"seq":%d,"process":"p1","kind":"lock","bootID":"b2","realtime":1100000000000,"data":{}}`+"\n", seq)
+		}
+		return log
+	}
 	for _, tt := range []struct {
 		name, variant string
 		files         map[string]string // "" removes the file
@@ -277,6 +283,9 @@ func TestD14NotBack(t *testing.T) {
 			"boot-before.txt": "b"}, void: "not Ready in a boot after the revert"},
 		{name: "disk, its log cut", variant: "disk", files: map[string]string{"node-after.log": registered("b2", 1250, `{"attempt":1}`)[:40]}, void: "whether it registered is not known"},
 		{name: "disk, its log cut in the prefix", variant: "disk", files: map[string]string{"node-after.log": "dravoip-ev"}, void: "whether it registered is not known"},
+		{name: "disk, no registration in a whole record", variant: "disk", files: map[string]string{"node-after.log": unregistered(1, 2, 3)}},
+		{name: "disk, an event lost", variant: "disk", files: map[string]string{"node-after.log": unregistered(1, 3)}, void: "whether it registered is not known: process p1 lost the events before its event 3"},
+		{name: "disk, the first event lost", variant: "disk", files: map[string]string{"node-after.log": unregistered(2, 3)}, void: "process p1 lost the events before its event 2"},
 		{name: "disk, registered after the wait", variant: "disk", files: map[string]string{"node-after.log": registered("b2", 1251, `{"attempt":1}`)}},
 		{name: "disk, registered before the revert", variant: "disk", files: map[string]string{"node-after.log": registered("b1", 960, `{"attempt":1}`)}},
 		{name: "disk, registered before the snapshot", variant: "disk", files: map[string]string{"node-after.log": registered("b0", 600, `{"attempt":1}`)}},
@@ -371,6 +380,22 @@ func TestD14NotBackReleased(t *testing.T) {
 		if r.Judge(); r.Verdict.Value != "FAIL" || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), "b1 was Available again") {
 			t.Errorf("log ends in %q: D14() = %s %q, want FAIL for b1", end, r.Verdict.Value, r.Verdict.Reasons)
 		}
+	}
+}
+
+// It does so also when the record lacks an event, and then nothing says
+// that dra-voip-node did not start.
+func TestD14NotBackReleasedLostEvent(t *testing.T) {
+	obs, err := D14(writeNotBack(t, "disk", map[string]string{
+		"node-after.log":              `dravoip-event {"seq":2,"process":"p1","bootID":"b2","realtime":1100000000000,"kind":"block-state","data":{"block":"b1","from":"Quarantined","to":"Available"}}` + "\n",
+		"blockquarantines-after.json": `{"items":[{"metadata":{"name":"q1"},"spec":{"node":"w","block":"b1","reason":"LocalStateStale"}}]}`,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := g1.VariantRun{Observations: obs}
+	if r.Judge(); r.Verdict.Value != "FAIL" || !strings.Contains(fmt.Sprint(r.Verdict.Reasons), "b1 was Available again") || strings.Contains(fmt.Sprint(obs), "did not start again") {
+		t.Errorf("D14() = %v, %s, want FAIL for b1 alone", obs, r.Verdict.Value)
 	}
 }
 
