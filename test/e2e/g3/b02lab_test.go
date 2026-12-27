@@ -29,10 +29,10 @@ import (
 )
 
 // runB02Lab runs b02lab.sh on a fake lab whose relay-3 is Ready if ready
-// and then a candidate if candidate.
+// and then a candidate if candidate, with more in its environment.
 // The fake sipcase makes what the driver waits for, and ends the call
 // that runs once its trigger is there, or on TERM.
-func runB02Lab(t *testing.T, ready, candidate bool) (out, calls string, err error) {
+func runB02Lab(t *testing.T, ready, candidate bool, more ...string) (out, calls string, err error) {
 	t.Helper()
 	wait := "exit 0"
 	if !ready {
@@ -47,11 +47,15 @@ func runB02Lab(t *testing.T, ready, candidate bool) (out, calls string, err erro
     "status": {"allocation": {"devices": {"results": [{"device": "b3"}]}}}}}'
   echo '{"type": "DELETED", "object": {"metadata": {"name": "relay-3-c", "ownerReferences": [{"name": "relay-3"}]}}}'
   exec sleep 60 ;;
+*"get pods "*"--watch --output-watch-events"*) echo '{"type": "ADDED", "object": {"metadata": {"name": "relay-1", "annotations": {"dra.voip/block": "b1"}}}}'
+  echo '{"type": "ADDED", "object": {"metadata": {"name": "relay-3", "annotations": {"dra.voip/block": "b3"}}}}'
+  exec sleep 60 ;;
 *"--watch --output-watch-events"*) echo '{"type": "ADDED", "object": {"metadata": {"name": "relay-1"}}}'; exec sleep 60 ;;
 *"create -f -") cat >/dev/null ;;
 *"wait -n voip-ns1 --for=condition=Ready pod/relay-3"*) `+wait+` ;;
 *"pod relay-3 -o json") echo '{"status": {"conditions": [{"type": "Ready", "status": "`+map[bool]string{true: "True", false: "False"}[ready]+`"}]}}' ;;
 *resourceClaimStatuses*) echo claim-3 ;;
+*annotations.dra*voip/grant*) echo u3 ;;
 *"resourceclaim -o json claim-3") echo '{"metadata": {"uid": "u3"}}' ;;
 *setauthorities*) echo '{"items": [{"spec": {"claimUID": "u3", "candidate": `+strconv.FormatBool(candidate)+`, "revision": 1}, "status": {"revision": 1, "readBack": "Matched"}}]}' ;;
 *"get endpointownerships -o json") echo '{"items": [{"spec": {"blocks": [{"name": "b1", "advertisedIP": "10.77.0.11", "mediaFirst": 20000, "mediaLast": 20255},
@@ -76,6 +80,7 @@ until [ -e "$d/triggers/bye" ]; do sleep 0.1; done
 	out = t.TempDir()
 	cmd := exec.Command(filepath.Join("..", "..", "..", "test", "e2e", "g3", "b02lab.sh"), out)
 	cmd.Env = append(os.Environ(), append(env, "B02_BEFORE=2", "B02_PERIOD=1", "B02_AFTER=2", "candidate_s=2")...)
+	cmd.Env = append(cmd.Env, more...)
 	b, err := cmd.CombinedOutput()
 	t.Logf("b02lab.sh:\n%s", b)
 	c, _ := os.ReadFile(log)
@@ -146,5 +151,23 @@ func TestB02LabNoCandidate(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, "gave-up")); !os.IsNotExist(err) {
 		t.Errorf("gave-up: %v, want no such file", err)
+	}
+}
+
+// With B01_ARM=baseline the driver takes relay-3's grant and block from its
+// Pod and asks for no claim.
+func TestB01LabBaseline(t *testing.T) {
+	out, calls, err := runB02Lab(t, true, true, "B01_ARM=baseline")
+	if err != nil {
+		t.Fatalf("b02lab.sh: %v", err)
+	}
+	if want := "cmd/expansion -call call -baseline -media 10.77.0.11:20256-20511 " + out + " relay-3\n"; !strings.Contains(calls, want) || strings.Contains(calls, "resourceclaim") {
+		t.Errorf("b02lab.sh's calls lack %q or read a claim:\n%s", want, calls)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "plan.json")); err != nil || !strings.Contains(string(b), `"arm": "baseline"`) {
+		t.Errorf("plan.json is %q, %v, want the arm baseline", b, err)
+	}
+	if _, _, err := runB02Lab(t, true, true, "B01_ARM=other"); err == nil {
+		t.Error("b02lab.sh ran the arm other")
 	}
 }

@@ -58,6 +58,10 @@ import (
 // NG02, the gate fault cases M10, M11, M16, NG05 and NG11, M07's restart of
 // Kamailio and the SIP cases M13 and NG13.
 var cases = []g3.Case{
+	{ID: "B01", LabDriver: "test/e2e/g3/b02lab.sh", G2: true, Relays: true, Blocks: 2, MediaPorts: 256, Variants: []g3.Variant{
+		{Name: "dra", Env: []string{"B01_ARM=dra"}},
+		{Name: "baseline", Env: []string{"B01_ARM=baseline"}, Install: []string{"baseline"}},
+	}},
 	{ID: "B02", LabDriver: "test/e2e/g3/b02lab.sh", G2: true, Relays: true, Blocks: 2, MediaPorts: 256, Variants: []g3.Variant{{Name: "dra"}}},
 	{ID: "D03", Driver: "test/e2e/g3/d03.sh", LabDriver: "test/e2e/g3/d03lab.sh", HoldsRelay: true, Faults: true, Variants: d03Groups,
 		Lab: &g3.Case{HoldsRelay: true, Faults: true, Variants: slices.Concat(d03Groups, []g3.Variant{

@@ -2250,6 +2250,25 @@ func TestLabDryRunF04(t *testing.T) {
 	}
 }
 
+// B01 runs both arms with B02's driver and installs the baseline builds for
+// the arm baseline only.
+func TestLabDryRunB01(t *testing.T) {
+	ev := t.TempDir()
+	var out bytes.Buffer
+	args := []string{"-env=lab", "-evidence=" + ev, "-stage=/stage", "-lab-state=" + t.TempDir(), "-dry-run", "-seed=7", "B01"}
+	if got := run(t.Context(), args, &out, os.Stderr); got != 0 {
+		t.Fatalf("run(%q) = %d, want 0", args, got)
+	}
+	for arm, install := range map[string]string{"dra": "", "baseline": " baseline"} {
+		dir := filepath.Join(ev, "B01", arm)
+		for _, want := range []string{"hack/lab/g3.sh install /stage " + dir + " g2 relays media-ports=256 blocks=2" + install + " seed=7\n", "test/e2e/g3/b02lab.sh " + dir + "\n"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("dry run printed\n%s\nwithout %q", out.String(), want)
+			}
+		}
+	}
+}
+
 // B02 has two blocks of 256 media ports on each worker and starts with
 // two relays.
 func TestLabDryRunB02(t *testing.T) {
