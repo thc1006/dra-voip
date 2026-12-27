@@ -620,6 +620,53 @@ func TestApplyEarlierEpoch(t *testing.T) {
 	}
 }
 
+// Apply repeats a withdrawal until its write succeeds, and then no more,
+// also when it refuses the applied revision itself. That revision becomes a
+// candidate once nothing speaks against it.
+func TestApplyRepeatsWithdrawal(t *testing.T) {
+	for _, same := range []bool{false, true} {
+		e, ctl, api := applier(t)
+		api.set.Spec.Candidate = true
+		if same {
+			// The list is written but not read back, so revision 4 is pending.
+			onCall(ctl, "htable.sets cand sets", func() { ctl.fail["htable.get"] = errors.New("ctl: i/o timeout") })
+		}
+		if err := e.Apply(t.Context(), 7); (err != nil) != same {
+			t.Fatal(err)
+		}
+		ctl.hook = nil
+		delete(ctl.fail, "htable.get")
+		if same {
+			api.epochs[0].Status.Node.EvidenceRequest = nonce
+		} else {
+			// Claim 2 has no RelayEpoch yet.
+			api.set.Spec.Revision, api.set.Spec.ClaimUID = 5, "claim-2"
+		}
+		ctl.fail["htable.sets"] = errors.New("ctl: i/o timeout")
+		if err := e.Apply(t.Context(), 7); err == nil || errors.Is(err, errRefused) {
+			t.Errorf("same %t: Apply that cannot withdraw: %v, want another error than a refusal", same, err)
+		}
+		delete(ctl.fail, "htable.sets")
+		if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) {
+			t.Errorf("same %t: Apply: %v, want a refusal", same, err)
+		}
+		if k, l := ctl.tables["cand"]["7"], ctl.tables["cand"]["sets"]; k != "4:0:claim-1:"+epoch || l != "" {
+			t.Errorf("same %t: cand 7 %q, sets %q; want claim 1 at revision 4 out of the candidates", same, k, l)
+		}
+		ctl.calls = nil
+		if err := e.Apply(t.Context(), 7); !errors.Is(err, errRefused) || len(ctl.writes()) != 0 {
+			t.Errorf("same %t: the next Apply: %v, writes %q; want a refusal and no write", same, err, ctl.writes())
+		}
+		if !same {
+			continue
+		}
+		api.epochs[0].Status.Node.EvidenceRequest = ""
+		if err := e.Apply(t.Context(), 7); err != nil || ctl.tables["cand"]["7"] != "4:1:claim-1:"+epoch || ctl.tables["cand"]["sets"] != "7" {
+			t.Errorf("Apply once the epoch may register: %v, cand %q; want set 7 a candidate at revision 4", err, ctl.tables["cand"])
+		}
+	}
+}
+
 // The evidence counters of a candidate's tuple are created at 0 before its
 // key, b and r first, and kept when Kamailio has them.
 func TestApplyEvidence(t *testing.T) {
