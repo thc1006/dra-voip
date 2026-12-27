@@ -41,6 +41,7 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/capture/pcaptest"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -124,7 +125,7 @@ func TestM05Judge(t *testing.T) {
 	for _, o := range obs {
 		kinds = append(kinds, o.Kind)
 	}
-	if want := []string{"gatefault-precondition", "m05-captures-precondition", "m05-schedule-precondition", "m05-stall-precondition",
+	if want := []string{"gatefault-precondition", "m05-captures", "m05-schedule-precondition", "m05-stall-precondition",
 		"m05-placement-precondition", "m05-n1", "m05-c1-dialog", "m05-c2-answer", "m05-c3-refused",
 		"m05-barrier", "m05-c5-dropped", "m05-drain", "gatefault-image", "gatefault-leak"}; !slices.Equal(kinds, want) {
 		t.Errorf("kinds %q, want %q", kinds, want)
@@ -198,7 +199,8 @@ func passingRun() passing {
 			cookie+" "+dict("call-id", id, "command", command, "dra-request-id", rid))
 	}
 	p := passing{
-		bridge: []capture.UDP{sipDatagram(1, "INVITE", "m05c1-a", 0), sipDatagram(7, "INVITE", "m05c2-a", 0), sipDatagram(7, "INVITE", "m05c5-a", 0),
+		bridge: []capture.UDP{sipDatagram(1, "INVITE", "m05c1-a", 0), ng(1, "1_1", "offer", "m05c1-a", "r1"),
+			sipDatagram(7, "INVITE", "m05c2-a", 0), ng(7, "2_1", "offer", "m05c2-a", "r3"), sipDatagram(7, "INVITE", "m05c5-a", 0),
 			sipDatagram(8, "INVITE", "m05c2-a", 180), sipDatagram(26, "BYE", "m05c5-a", 0), sipDatagram(29, "INVITE", "m05c3-a", 0),
 			ngDatagram(29, "R2", "3_1", "offer", "m05c3-a"), sipDatagram(30, "INVITE", "m05c3-b", 0), ngDatagram(30, "R", "3_2", "offer", "m05c3-b"),
 			sipDatagram(43, "INVITE", "m05n1-a", 0), sipDatagram(45, "INVITE", "m05c2-a", 200), ng(45, "2_2", "answer", "m05c2-a", "r5"),
@@ -322,7 +324,9 @@ func verdictOf(t *testing.T, dir string) (*runjson.Verdict, []string) {
 
 // A run in which every M05 row holds is kept from PASS only by
 // gatefault-image, which the test binary voids. One change each makes a
-// row fail or void; a precondition that does not hold decides alone.
+// row fail or void; a precondition that does not hold decides alone. A
+// bridge capture without the last frame, c1's delete, keeps the same
+// verdict.
 func TestM05JudgeRun(t *testing.T) {
 	answered := dict("result", "ok")
 	refuse := func(p *passing, id string) {
@@ -408,18 +412,40 @@ func TestM05JudgeRun(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := passingRun()
 			tc.change(&p)
-			v, kinds := verdictOf(t, p.write(t))
+			dir := p.write(t)
+			v, kinds := verdictOf(t, dir)
 			reasons := fmt.Sprint(v.Reasons)
 			// The relay Pod ran the image in image/digest.
 			if v.Value != tc.verdict || !slices.Equal(kinds, tc.kinds) || !strings.Contains(reasons, tc.reason) || strings.Contains(reasons, "the relay Pod ran") {
 				t.Errorf("verdict %s by %q: %s; want %s by %q with %q", v.Value, kinds, reasons, tc.verdict, tc.kinds, tc.reason)
 			}
+			changeFile(t, filepath.Join(dir, "bridge.pcap"), pcaptest.SnapLast)
+			switch { // the refusal may be in what was lost
+			case strings.Contains(tc.reason, "refuse m05c3-b"):
+				tc.verdict, tc.kinds = "INVALID", []string{"m05-captures"}
+			case strings.Contains(tc.reason, "refusing m05c3-b"):
+				tc.kinds = tc.kinds[1:] // but R's log is whole
+			}
+			if v, kinds := verdictOf(t, dir); v.Value != tc.verdict || !slices.Contains(kinds, tc.kinds[0]) {
+				t.Errorf("last frame cut short: verdict %s by %q, want %s by %q", v.Value, kinds, tc.verdict, tc.kinds[0])
+			}
 		})
 	}
 }
 
-// A capture Judge cannot read whole voids the run alone, though the rows
-// that read it fail.
+// changeFile writes what change makes of file's content.
+func changeFile(t *testing.T, file string, change func([]byte) []byte) {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err == nil {
+		err = os.WriteFile(file, change(b), 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A capture Judge cannot read whole voids a run without a violation.
 func TestM05JudgeCaptures(t *testing.T) {
 	cut := func(b []byte) []byte { return b[:len(b)-5] }
 	garbage := func([]byte) []byte { return []byte("x") }
@@ -429,22 +455,16 @@ func TestM05JudgeCaptures(t *testing.T) {
 		want   string
 	}{
 		{"bridge.pcap", cut, "bridge.pcap ends inside a record"},
+		{"bridge.pcap", pcaptest.SnapLast, "bridge.pcap has 1 frames cut short"},
 		{"bridge.pcap", garbage, "captures: "},
 		{"backend.pcap", cut, "backend.pcap ends inside a record"},
 		{"backend.pcap", garbage, "captures: "},
 	} {
 		dir := passingRun().write(t)
-		name := filepath.Join(dir, tc.file)
-		b, err := os.ReadFile(name)
-		if err == nil {
-			err = os.WriteFile(name, tc.change(b), 0o600)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
+		changeFile(t, filepath.Join(dir, tc.file), tc.change)
 		v, kinds := verdictOf(t, dir)
-		if v.Value != "INVALID" || !slices.Equal(kinds, []string{"m05-captures-precondition"}) || !strings.Contains(fmt.Sprint(v.Reasons), tc.want) {
-			t.Errorf("%s changed: verdict %+v, want INVALID by m05-captures-precondition with %q", tc.file, v, tc.want)
+		if v.Value != "INVALID" || !slices.Contains(kinds, "m05-captures") || !strings.Contains(fmt.Sprint(v.Reasons), tc.want) {
+			t.Errorf("%s changed: verdict %+v, want INVALID by m05-captures with %q", tc.file, v, tc.want)
 		}
 	}
 }

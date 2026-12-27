@@ -114,8 +114,12 @@ func M10Held(l Late) g1.Observation {
 // call after the cutoff, and for that reason only, and X never reached
 // RTPengine or the journal. Without a whole capture of the gate's
 // traffic, a missing refusal is no failure: another row of the case,
-// m10-held in M10, voids the run. A journal that is not whole voids it.
+// m10-held in M10, voids the run. A journal that is not whole voids it,
+// and so does an unknown X.
 func Refused(kind string, l Late) g1.Observation {
+	if l.X == "" {
+		return g1.NewObservation(kind, nil, []string{"no new call reached the gate before the cutoff"})
+	}
 	var fails, voids []string
 	if l.JournalCut != nil {
 		voids = append(voids, l.JournalCut.Error())
@@ -182,19 +186,29 @@ func Barrier(kind string, l Late, calls ...string) g1.Observation {
 // sealedEarly reports whether journal j has a seal but not before it the
 // accepted reply to a delete of call that Kamailio sent through gate. The
 // journal does not name commands: the delete is found by its request ID.
-// When gate is not whole, no such reply at all is no sign of that.
+// When gate is not whole, no such reply is a sign of that only if gate
+// has each request of call that j accepted before the seal.
 func sealedEarly(gate []capture.UDP, whole bool, j []journal.Record, call string) bool {
-	var ids []any
+	var ids, others []any
 	for _, u := range gate {
-		if _, d, ok := datagram(u.Payload); ok && d["command"] == "delete" && d["call-id"] == call {
-			ids = append(ids, d["dra-request-id"])
+		if _, d, ok := datagram(u.Payload); ok && d["call-id"] == call {
+			if d["command"] == "delete" {
+				ids = append(ids, d["dra-request-id"])
+			} else {
+				others = append(others, d["dra-request-id"])
+			}
 		}
 	}
 	deleted := slices.IndexFunc(j, func(r journal.Record) bool {
 		return r.Kind == journal.Reply && r.Result == "ok" && !r.Warning && slices.Contains(ids, any(r.ID))
 	})
 	s := slices.IndexFunc(j, func(r journal.Record) bool { return r.Kind == journal.Seal })
-	return s >= 0 && (whole && deleted < 0 || deleted >= 0 && s < deleted)
+	if s < 0 || deleted >= 0 {
+		return s >= 0 && s < deleted
+	}
+	return whole || !slices.ContainsFunc(j[:s], func(r journal.Record) bool {
+		return r.Kind == journal.Reply && r.CallID == call && r.Result == "ok" && !r.Warning && !slices.Contains(others, any(r.ID))
+	})
 }
 
 // M10 judges an M10 run, of either variant, and NG09 from the same run,

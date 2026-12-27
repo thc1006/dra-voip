@@ -214,9 +214,9 @@ func TestM05Schedule(t *testing.T) {
 			steps = tc.change(steps, cs)
 		}
 		hold := []gatefault.HoldEvent{{At: sec(39), What: "hit gate/request-read"}, {At: sec(41), What: "released gate/request-read"}}
-		missed2, late2 := timeC2(cs["c2"], td)
-		missed3, late3 := timeC3(cs["c3"], hold, td)
-		missed5, late5 := timeC5(cs["c5"], td)
+		missed2, late2 := timeC2(cs["c2"], td, false)
+		missed3, late3 := timeC3(cs["c3"], hold, td, false)
+		missed5, late5 := timeC5(cs["c5"], td, false)
 		got := slices.Concat(missed2, late2, missed3, late3, missed5, late5)
 		for _, r := range schedule(steps).Reasons {
 			got = append(got, string(r))
@@ -248,7 +248,7 @@ func TestM05Timed(t *testing.T) {
 		want(t, tc.name, "m05-c2-answer", timed(tc.o, tc.missed, tc.late), tc.result, tc.reason)
 	}
 	// Without a BYE, RTPengine keeps c5 whatever R does.
-	if missed, late := timeC5(call{}, sec(40)); len(missed) != 1 || len(late) != 0 {
+	if missed, late := timeC5(call{}, sec(40), false); len(missed) != 1 || len(late) != 0 {
 		t.Errorf("timeC5() without a BYE = %q, %q; want one missed", missed, late)
 	}
 }
@@ -291,7 +291,7 @@ func TestM05Cutoff(t *testing.T) {
 		{"another point's hold", sec(21), []gatefault.HoldEvent{{At: sec(20), What: "hit gate/offer-admitted"}, hold[1]}, "not inside the hold"},
 	} {
 		_, cs, _ := scheduled()
-		missed, late := timeC3(cs["c3"], tc.hold, tc.td)
+		missed, late := timeC3(cs["c3"], tc.hold, tc.td, false)
 		want(t, tc.name, "m05-c3-refused", g1.NewObservation("m05-c3-refused", nil, slices.Concat(missed, late)), "void", tc.void)
 	}
 }
@@ -303,10 +303,10 @@ func TestM05Placement(t *testing.T) {
 		rid := string(rune('1' + i))
 		records = append(records, journal.Record{Kind: journal.Request, ID: rid, CallID: id}, journal.Record{Kind: journal.Reply, ID: rid, CallID: id, Result: "ok"})
 	}
-	want(t, "all offered", "m05-placement-precondition", placement(records, nil, cs), "void", "")
+	want(t, "all offered", "m05-placement-precondition", placement(records, nil, cs, false), "void", "")
 	refused := slices.Clone(records)
 	refused[3].Result = "error"
-	want(t, "c2 refused", "m05-placement-precondition", placement(refused, nil, cs), "void", "of c2")
-	want(t, "c1 not offered", "m05-placement-precondition", placement(records[2:], nil, cs), "void", "of c1")
-	want(t, "c5 not offered", "m05-placement-precondition", placement(records[:4], nil, cs), "void", "of c5")
+	want(t, "c2 refused", "m05-placement-precondition", placement(refused, nil, cs, false), "void", "of c2")
+	want(t, "c1 not offered", "m05-placement-precondition", placement(records[2:], nil, cs, false), "void", "of c1")
+	want(t, "c5 not offered", "m05-placement-precondition", placement(records[:4], nil, cs, false), "void", "of c5")
 }

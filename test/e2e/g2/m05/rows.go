@@ -17,7 +17,6 @@ limitations under the License.
 package m05
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -25,6 +24,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/journal"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
+	"github.com/thc1006/dra-voip/test/e2e/g2/gatefault"
 	"github.com/thc1006/dra-voip/test/media/ngstream"
 )
 
@@ -36,12 +36,13 @@ func unread(cut error) []string {
 	return []string{cut.Error()}
 }
 
-// reached returns an error unless Kamailio sent R at least one request of
-// command for c after td, and R accepted each in its journal records and
-// forwarded it once to RTPengine, of the messages backend. A reply that
-// cut, why records are not all, may have lost is no error.
-func reached(c call, command string, td time.Time, records []journal.Record, cut error, backend []ngstream.Message) error {
-	var errs []error
+// reached returns why c fails unless Kamailio sent R at least one request
+// of command for c after td, and R accepted each in its journal records
+// and forwarded it once to RTPengine, of l's messages for c. A request
+// that a capture of l may have lost is a void. A reply that R's journal
+// may have lost is no fail.
+func reached(c call, command string, td time.Time, l gatefault.Late) (fails, voids []string) {
+	backend := backendOf(l.Backend, c.ids)
 	n := 0
 	for _, r := range c.ng["R"] {
 		if r.Value["command"] != command || !r.At.After(td) {
@@ -49,33 +50,43 @@ func reached(c call, command string, td time.Time, records []journal.Record, cut
 		}
 		n++
 		id := r.Value["dra-request-id"]
-		accepted := slices.ContainsFunc(records, func(j journal.Record) bool {
+		accepted := slices.ContainsFunc(l.Journal, func(j journal.Record) bool {
 			return j.ID == id && j.Result == "ok" && !j.Warning
 		})
-		ended := g2.ReadToEnd(records, cut) || slices.ContainsFunc(records, func(j journal.Record) bool {
+		ended := g2.ReadToEnd(l.Journal, l.JournalCut) || slices.ContainsFunc(l.Journal, func(j journal.Record) bool {
 			return j.ID == id && (j.Kind == journal.Reply || j.Kind == journal.Unknown)
 		})
 		if !accepted && ended {
-			errs = append(errs, fmt.Errorf("no accepted reply to the %s under cookie %s in R's journal", command, r.Cookie))
+			fails = append(fails, fmt.Sprintf("no accepted reply to the %s under cookie %s in R's journal", command, r.Cookie))
 		}
-		if f := g2.Forwards(r, backend); len(f) != 1 {
-			errs = append(errs, fmt.Errorf("the %s under cookie %s reached R's RTPengine %d times, want once", command, r.Cookie, len(f)))
+		switch f := g2.Forwards(r, backend); {
+		case len(f) == 0 && l.BackendErr != nil:
+			voids = append(voids, fmt.Sprintf("the %s under cookie %s to R's RTPengine: %v", command, r.Cookie, l.BackendErr))
+		case len(f) != 1:
+			fails = append(fails, fmt.Sprintf("the %s under cookie %s reached R's RTPengine %d times, want once", command, r.Cookie, len(f)))
 		}
 	}
-	if n == 0 {
-		errs = append(errs, fmt.Errorf("no %s of Call-IDs %q from Kamailio to R after the cutoff", command, c.ids))
+	if n > 0 {
+		return fails, voids
 	}
-	return errors.Join(errs...)
+	none := fmt.Sprintf("no %s of Call-IDs %q from Kamailio to R after the cutoff", command, c.ids)
+	if l.GateErr != nil {
+		return fails, append(voids, fmt.Sprintf("%s: %v", none, l.GateErr))
+	}
+	return append(fails, none), voids
 }
 
 // answered judges m05-c2-answer: c2's answer after the cutoff td reached
-// R, as reached says. cut voids it.
-func answered(c2 call, td time.Time, records []journal.Record, cut error, backend []ngstream.Message) g1.Observation {
-	var fails []string
-	if err := reached(c2, "answer", td, records, cut, backend); err != nil {
-		fails = append(fails, "c2: "+err.Error())
+// R, as reached says, and c2 was not refused. The INVITE timer's 408 is
+// not R's. A journal that is not whole voids it.
+func answered(c2 call, td time.Time, l gatefault.Late) g1.Observation {
+	fails, voids := reached(c2, "answer", td, l)
+	if i := slices.IndexFunc(c2.sip, func(p sipPacket) bool {
+		return !p.m.IsRequest && p.m.CSeqMethod == "INVITE" && p.m.Status >= 200
+	}); i >= 0 && c2.sip[i].m.Status >= 300 && c2.sip[i].m.Status != 408 {
+		fails = append(fails, fmt.Sprintf("c2 was refused with %d", c2.sip[i].m.Status))
 	}
-	return g1.NewObservation("m05-c2-answer", fails, unread(cut))
+	return g1.NewObservation("m05-c2-answer", fails, append(voids, unread(l.JournalCut)...))
 }
 
 // refusedN1 judges m05-n1: n1 left no record in R's journal records and
@@ -97,16 +108,16 @@ func refusedN1(n1 call, records []journal.Record, cut error, dirs []ngstream.Dir
 
 // dialog judges m05-c1-dialog: c1's offers, answers and delete after the
 // cutoff td, those of its hold and resume and its end, reached R, as
-// reached says, and Kamailio sent R2 no request of c1. cut voids it.
-func dialog(c1 call, td time.Time, records []journal.Record, cut error, backend []ngstream.Message) g1.Observation {
-	var fails []string
+// reached says, and Kamailio sent R2 no request of c1. A
+// journal that is not whole voids it.
+func dialog(c1 call, td time.Time, l gatefault.Late) g1.Observation {
+	var fails, voids []string
 	for _, command := range []string{"offer", "answer", "delete"} {
-		if err := reached(c1, command, td, records, cut, backend); err != nil {
-			fails = append(fails, "c1: "+err.Error())
-		}
+		f, v := reached(c1, command, td, l)
+		fails, voids = append(fails, f...), append(voids, v...)
 	}
 	for _, r := range c1.ng["R2"] {
 		fails = append(fails, fmt.Sprintf("Kamailio sent R2 c1's %v under cookie %s", r.Value["command"], r.Cookie))
 	}
-	return g1.NewObservation("m05-c1-dialog", fails, unread(cut))
+	return g1.NewObservation("m05-c1-dialog", fails, append(voids, unread(l.JournalCut)...))
 }
