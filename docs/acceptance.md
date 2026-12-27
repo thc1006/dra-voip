@@ -111,7 +111,7 @@ describes.
 | D14 | G3 | Yes | lab | PENDING | | |
 | F01 | G3 | No | lab | PENDING | | |
 | F02 | G3 | Yes | lab | PENDING | | |
-| F03 | G3 | Yes | lab | PENDING | | |
+| [F03](cases/g3.md#f03) | G3 | Yes | lab | PASS | [G3 baseline](baselines/g3.md#f03) | |
 | F04 | G3 | No | lab | PENDING | | |
 | M07 | G3 | No | lab | PENDING | | |
 | B01 | G3 | No | lab | PENDING | | |
