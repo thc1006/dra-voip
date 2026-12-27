@@ -192,7 +192,7 @@ used by two Pods.
 
 [Mermaid source](docs/diagrams/block-states-quarantine-held.mmd)
 
-<img src="docs/diagrams/block-states-quarantine-unheld.svg" width="430" alt="A transfer or lost local state starts a block Quarantined; a Cleaning block is quarantined after 120 s, when a socket appears or its counter moves, or when Kamailio's evidence is distrusted, and a Cooling block when packets arrive, its counter resets or a socket appears. The caption lists the causes that hold in Available too.">
+<img src="docs/diagrams/block-states-quarantine-unheld.svg" width="480" alt="A transfer or lost local state starts a block Quarantined; a Cleaning block is quarantined after 120 s, when a socket appears or its counter moves, or when Kamailio's evidence is distrusted, and a Cooling block when packets arrive, its counter resets, a socket appears or Kamailio is distrusted. The caption lists the causes that hold in Available too.">
 
 Quarantine when no relay holds the block. A block starts as Quarantined after a
 transfer to this machine, or when the local state lost its record. A Cleaning
@@ -200,7 +200,8 @@ block is quarantined after 120 seconds, when a socket is found on its ports (a
 block never authorized may still have one on its gate port), when its media
 counter moves in the quiet window, or when Kamailio's cleaning evidence cannot
 be trusted. A Cooling block is quarantined when packets arrive, its counter
-resets or a socket is found on its ports. An Available block is quarantined when
+resets, a socket is found on its ports, or its relay's RelayEpoch has
+`status.kamailio.candidate`. An Available block is quarantined when
 the local state cannot be trusted (rows 9, 10 and 13 of the reconcile table) or
 a witness shows a Kamailio dialog that the state does not expect. So are
 Cleaning and Cooling blocks, which are also quarantined when one claim is used
@@ -218,9 +219,9 @@ block by the time the node completed the add.
 
 [Mermaid source](docs/diagrams/block-states-retirement.mmd)
 
-Drawn from main at ccfde0351. Each block moves on its own, and dra-voip-node
-takes every arrow. Each figure shows the causes that belong to its states, and
-the captions name the ones that hold in several. A block reaches Serving and
+Each block moves on its own, and dra-voip-node takes every arrow. Each figure
+shows the causes that belong to its states, and the captions name the ones that
+hold in several. A block reaches Serving and
 Draining through `ConfirmStart`, `ReportDraining` and `ReportDrainComplete`,
 which only a relay on protocol 2 sends (`voip-relay run --protocol=2`).
 voip-controller creates its relay Pods on protocol 1 unless it runs with

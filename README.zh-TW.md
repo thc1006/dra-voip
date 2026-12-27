@@ -56,9 +56,9 @@ relay 持有區塊時的 quarantine。啟動時重開機，會讓 Prepared 的�
 
 [Mermaid 原始檔](docs/diagrams/block-states-quarantine-held.zh-TW.mmd)
 
-<img src="docs/diagrams/block-states-quarantine-unheld.zh-TW.svg" width="442" alt="轉移或本機狀態遺失時，區塊一開始就是 Quarantined；Cleaning 的區塊在超過 120 秒、出現 socket（在 gate 埠上的要已授權才算）、計數器移動，或 Kamailio 的證據不可信時進入 quarantine，Cooling 的區塊則在收到封包、計數器重設或出現 socket 時進入。圖說列出 Available 也適用的原因。">
+<img src="docs/diagrams/block-states-quarantine-unheld.zh-TW.svg" width="491" alt="轉移或本機狀態遺失時，區塊一開始就是 Quarantined；Cleaning 的區塊在超過 120 秒、出現 socket（在 gate 埠上的要已授權才算）、計數器移動，或 Kamailio 的證據不可信時進入 quarantine，Cooling 的區塊則在收到封包、計數器重設、出現 socket，或 Kamailio 的證據不可信時進入。圖說列出 Available 也適用的原因。">
 
-沒有 relay 持有區塊時的 quarantine。轉移到這台機器之後，或本機狀態遺失了區塊的紀錄，區塊一開始就是 Quarantined。Cleaning 的區塊在超過 120 秒、埠上出現 socket（從未授權過的區塊，gate 埠上可以還有 socket）、靜止期間媒體計數器移動，或 Kamailio 的清理證據不可信時進入 quarantine。Cooling 的區塊在收到封包、計數器重設，或埠上出現 socket 時進入 quarantine。Available 的區塊在本機狀態不可信，或 witness 出現這個狀態沒預期的 Kamailio dialog 時進入 quarantine；Cleaning 和 Cooling 的區塊同樣如此，而且在同一個 claim 被兩個 Pod 使用時也會。
+沒有 relay 持有區塊時的 quarantine。轉移到這台機器之後，或本機狀態遺失了區塊的紀錄，區塊一開始就是 Quarantined。Cleaning 的區塊在超過 120 秒、埠上出現 socket（從未授權過的區塊，gate 埠上可以還有 socket）、靜止期間媒體計數器移動，或 Kamailio 的清理證據不可信時進入 quarantine。Cooling 的區塊在收到封包、計數器重設、埠上出現 socket，或它的 relay 的 RelayEpoch 有 `status.kamailio.candidate` 時進入 quarantine。Available 的區塊在本機狀態不可信，或 witness 出現這個狀態沒預期的 Kamailio dialog 時進入 quarantine；Cleaning 和 Cooling 的區塊同樣如此，而且在同一個 claim 被兩個 Pod 使用時也會。
 
 [Mermaid 原始檔](docs/diagrams/block-states-quarantine-unheld.zh-TW.mmd)
 
@@ -68,7 +68,7 @@ relay 持有區塊時的 quarantine。啟動時重開機，會讓 Prepared 的�
 
 [Mermaid 原始檔](docs/diagrams/block-states-retirement.zh-TW.mmd)
 
-依 main 的 ccfde0351 繪製。每個區塊各自轉換狀態，圖上每條箭頭都由 dra-voip-node 執行。每張圖只畫它的狀態各自的原因，好幾個狀態共有的原因寫在圖說裡。只有使用 protocol 2 的 relay（以 `voip-relay run --protocol=2` 啟動）才會送出 ConfirmStart、ReportDraining 和 ReportDrainComplete。voip-controller 建立的 relay Pod 預設使用 protocol 1，除非它以 `--relay-protocol=2` 執行；使用 protocol 1 的 relay，區塊會一直停在 Starting，直到 relay 結束。Retired 是唯一的終點狀態。
+每個區塊各自轉換狀態，圖上每條箭頭都由 dra-voip-node 執行。每張圖只畫它的狀態各自的原因，好幾個狀態共有的原因寫在圖說裡。只有使用 protocol 2 的 relay（以 `voip-relay run --protocol=2` 啟動）才會送出 ConfirmStart、ReportDraining 和 ReportDrainComplete。voip-controller 建立的 relay Pod 預設使用 protocol 1，除非它以 `--relay-protocol=2` 執行；使用 protocol 1 的 relay，區塊會一直停在 Starting，直到 relay 結束。Retired 是唯一的終點狀態。
 
 ## 範圍與前提
 
