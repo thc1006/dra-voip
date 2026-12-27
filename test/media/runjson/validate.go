@@ -623,6 +623,8 @@ var g0Items = []g0Item{
 	{"baseline", "N02", list("rewrite"), list("pass"), nil, list("g0a-podman")},
 	// G4's fork case runs in the lab only, also out of the suite.
 	{"baseline", "X01", list("first", "second"), list("pass"), nil, list("g0b")},
+	// So does G4's session timer case.
+	{"baseline", "M15-P2", list("update"), list("pass"), nil, list("g0b")},
 	{"calibration", "M01", nil, nil, nil, nil},
 	{"calibration", "M20", m20, nil, nil, nil},
 	{"calibration", "T2", nil, nil, nil, g0a},

@@ -317,6 +317,20 @@ func TestLabVariantX01(t *testing.T) {
 	}
 }
 
+// Nor is M15-P2.
+func TestLabVariantM15P2(t *testing.T) {
+	args := []string{"variant", "-case", "M15-P2", "-variant", "update", "-oracle", "f", "-state", "s", "-out", "o", "-purpose"}
+	a, err := parseLab(append(slices.Clone(args), "check", "-g2", "g"))
+	if err != nil || a.item == nil || a.item.CaseID != "M15-P2" || a.item.Declared != "pass" {
+		t.Errorf("parseLab() = %+v, %v; want M15-P2 update, declared pass", a.item, err)
+	}
+	for _, more := range [][]string{{"check"}, {"baseline", "-g2", "g"}, {"formal", "-g2", "g", "-plan", "f"}} {
+		if _, err := parseLab(append(slices.Clone(args), more...)); err == nil || !strings.Contains(err.Error(), "M15-P2 runs only with") {
+			t.Errorf("parseLab(-purpose %q) error %v, want M15-P2 refused", more, err)
+		}
+	}
+}
+
 // N01 runs in the lab only formally, on the G2 path.
 func TestLabVariantN01(t *testing.T) {
 	args := func(purpose string, more ...string) []string {

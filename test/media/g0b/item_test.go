@@ -296,6 +296,30 @@ func TestUARunsFork(t *testing.T) {
 	}
 }
 
+// M15-P2's UAs require session timers in a call of over 10 minutes, and
+// differ from M01's in nothing else.
+func TestUARunsTimers(t *testing.T) {
+	it := &Item{Item: baseline.Item{CaseID: "M15-P2", Variant: "update"}}
+	s, _ := runFakeItem(t, &fakeOps{g2: true}, it)
+	c, err := g0a.ReadCall(s.Dir)
+	if err != nil || c.Duration <= 10*time.Minute {
+		t.Fatalf("the call: %+v, %v; want over 10 minutes", c, err)
+	}
+	uas, err := uaRuns(topology.G0b(), RunContext{RunID: testRunID, Item: it}, c)
+	if err != nil || len(uas) != 2 {
+		t.Fatalf("%+v, %v; want two UAs", uas, err)
+	}
+	caller, callee, _ := uaArgs(topology.G0b(), c, setup{})
+	timer := []string{"--use-timer=2", "--timer-se=90", "--timer-min-se=90"}
+	for i, plain := range [][]string{callee, caller} {
+		j := slices.Index(plain, "--use-timer=0")
+		want := slices.Concat(plain[:j], timer, plain[j+1:])
+		if got := uas[i].spec.Args; !slices.Equal(got[max(0, len(got)-len(want)):], want) {
+			t.Errorf("%s: arguments %q, want %q at their end", uas[i].name, got, want)
+		}
+	}
+}
+
 func TestItemJudged(t *testing.T) {
 	for _, tc := range []struct {
 		it     *Item

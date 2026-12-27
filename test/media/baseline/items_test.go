@@ -76,7 +76,7 @@ func diffItems(items []Item, ref []runjson.G0Item) []string {
 }
 
 func TestItemsMatchRunjson(t *testing.T) {
-	if d := diffItems(slices.Concat(table, natTable, forkTable), runjson.G0Items()); d != nil {
+	if d := diffItems(slices.Concat(table, natTable, forkTable, timerTable), runjson.G0Items()); d != nil {
 		t.Errorf("the table and runjson differ:\n%s", strings.Join(d, "\n"))
 	}
 	// The comparison sees a row that differs.
@@ -109,6 +109,8 @@ func TestFind(t *testing.T) {
 		{"g0b", "X01", "second", true, "pass"},
 		{"g0a-podman", "X01", "second", false, ""},
 		{"g0b", "X01", "", false, ""},
+		{"g0b", "M15-P2", "update", true, "pass"},
+		{"g0a-podman", "M15-P2", "update", false, ""},
 	} {
 		it, ok := Find(tc.env, tc.caseID, tc.variant)
 		if ok != tc.ok || it.Declared != tc.declared || ok && (it.CaseID != tc.caseID || it.Variant != tc.variant) {
@@ -117,8 +119,8 @@ func TestFind(t *testing.T) {
 	}
 	// The G0 baseline does not run them.
 	for _, env := range g0Envs {
-		if slices.ContainsFunc(Items(env), func(it Item) bool { return slices.Contains([]string{"N01", "N02", "X01"}, it.CaseID) }) {
-			t.Errorf("Items(%s) has a NAT or fork item", env)
+		if slices.ContainsFunc(Items(env), func(it Item) bool { return slices.Contains([]string{"N01", "N02", "X01", "M15-P2"}, it.CaseID) }) {
+			t.Errorf("Items(%s) has an item of G4", env)
 		}
 	}
 }

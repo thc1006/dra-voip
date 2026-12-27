@@ -54,10 +54,10 @@ seven parts of the run's verdict to DIR/smoke.txt and stdout, and the
 run's record to DIR/run.json, which the evidence part holds to valid.
 It is a smoke check with the lab's gates, not a design 8.1 verdict. It
 takes the lab lock, or with -lock-fd the one its parent holds on fd N.
-lab variant runs the call as item C, variant V, of the G0b baseline or
-of X01, which needs -g2 and -purpose check or formal, or of N01, which
-runs only with -purpose formal, with FILE's sha256 and the seed N,
-random by default, and writes checks.txt in place of
+lab variant runs the call as item C, variant V, of the G0b baseline, X01,
+M15-P2 or N01, with FILE's sha256 and the seed N, random by default. X01
+needs -g2 and -purpose check or formal, M15-P2 -g2 and -purpose check,
+and N01 runs only with -purpose formal. It writes checks.txt in place of
 smoke.txt. g0run suite analyze judges the run; until then its outcome
 says it is not judged. A check run's outcome also says it counts toward
 no baseline.
@@ -137,6 +137,8 @@ func parseLab(args []string) (labArgs, error) {
 			return a, fmt.Errorf("no G0b item %q, variant %q", caseID, variant)
 		case caseID == "X01" && a.g2 == "":
 			return a, errors.New("lab variant -case X01 needs -g2: G0b's own Kamailio does not fork")
+		case caseID == "M15-P2" && (a.g2 == "" || purpose != "check"):
+			return a, errors.New("lab variant -case M15-P2 runs only with -g2 and -purpose check: it is in no G0b baseline")
 		case a.oracle == "":
 			return a, errors.New("lab variant needs -oracle")
 		case !slices.Contains([]string{"baseline", "check", "calibration", "robustness", "formal"}, purpose):

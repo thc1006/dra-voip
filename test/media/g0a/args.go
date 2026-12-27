@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"time"
 
@@ -105,6 +106,13 @@ func pjsuaArgs(t topology.Topology, ua topology.UA, d time.Duration) []string {
 		return args
 	}
 	return append(args, "--registrar=sip:"+t.Registrar.String(), "--realm="+t.Realm, "--username="+ua.Auth.User, maskedPassword)
+}
+
+// TimerArgs returns args, pjsua's arguments of a call, with session timers
+// (RFC 4028) required in place of off, at the shortest interval, 90 s.
+func TimerArgs(args []string) []string {
+	i := slices.Index(args, "--use-timer=0")
+	return slices.Replace(slices.Clone(args), i, i+1, "--use-timer=2", "--timer-se=90", "--timer-min-se=90")
 }
 
 // maskedPassword stands for a UA's password in its pjsua arguments, which
