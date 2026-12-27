@@ -116,16 +116,36 @@ wait "$!"
 [[ -e $out/n1-1/triggers/m05-n1-invite ]]`)
 }
 
-// calls_up places the calls and fires their steps in order, adds relay-2
-// before the BYE of c5, and logs the first four steps.
+// The schedule places and fires the calls in the order of its steps,
+// places c3's UAs before the try, waits for them, places c3 again after a
+// try that ended elsewhere, and logs the first five steps.
 func TestDriverSchedule(t *testing.T) {
 	out := t.TempDir()
 	driver(t, out, `log() { echo "$*" >>"$out/calls"; }
-place() { log place "$@"; }
+logged() { for _ in {1..300}; do grep -q "$1" "$out/calls" && return; command sleep 0.1; done; return 1; }
+place() {
+  log place "$@"
+  mkdir -p "$out/$1-$2/scripts" "$out/$1-$2/$3/out"
+  echo '[{"callid": "m05'"$1-$2"'-x"}]' >"$out/$1-$2/scripts/ua-a.json"
+  case $1-$2 in
+  c3-1) echo '{}' >"$out/c3-1/ua-g/out/steps.jsonl" ;;
+  c3-2) (logged 'place c3 3' || exit; command sleep 0.3; log up "$@"; : >"$out/c3-2/ua-e/out/steps.jsonl") & ;;
+  esac
+  case $1 in
+  c3 | n1) command sleep 30 & ;;
+  c5) (logged c5-bye || exit; command sleep 0.3; log end "$@") & ;;
+  *) command sleep 0.1 & ;;
+  esac
+  placed[$1-$2]=$!
+}
 fire() { log fire "$@"; }
 await() { :; }
 r2_add() { log r2_add; }
-calls_up`)
+round_at() { echo 7; }
+to_round() { log to_round "$@" "$caller"; }
+on_r() { [[ $1 == m05c3-2-x ]]; }
+calls_up
+c3_lands`)
 	b, err := os.ReadFile(filepath.Join(out, "calls"))
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +158,14 @@ fire c2-1 c2-invite
 fire c5-1 c5-invite
 r2_add
 fire c5-1 c5-bye
+end c5 1 ua-e ua-f
+place c3 2 ua-e ua-f
+to_round 7 ua-g
+fire c3-1 c3-invite
+place c3 3 ua-g ua-h
+up c3 2 ua-e ua-f
+to_round 7 ua-e
+fire c3-2 c3-invite
 `
 	if string(b) != want {
 		t.Errorf("driver calls:\n%s\nwant:\n%s", b, want)
@@ -146,7 +174,81 @@ fire c5-1 c5-bye
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := steps(log); len(s) != 4 {
-		t.Errorf("steps = %v, want four", s)
+	if s := steps(log); len(s) != 5 {
+		t.Errorf("steps = %v, want five", s)
 	}
+	if b, err := os.ReadFile(filepath.Join(out, "c3-call-id")); err != nil || string(b) != "m05c3-2-x\n" {
+		t.Errorf("c3-call-id = %q, %v; want the second try's", b, err)
+	}
+}
+
+// The round is the one of the last block that went to Draining.
+func TestRoundAt(t *testing.T) {
+	out := t.TempDir()
+	driver(t, out, `worker=w1
+node_log() {
+  [[ $* == "w1 --all-containers" ]] || return 1
+  cat <<'EOF'
+I1225 a line of the log
+dravoip-event {"kind":"block-state","realtime":100,"data":{"block":"b1","to":"Draining"}}
+dravoip-event {"kind":"block-state","realtime":200,"data":{"block":"b1","to":"Draining"}}
+dravoip-event {"kind":"block-state","realtime":300,"data":{"block":"b1","to":"Cleaning"}}
+dravoip-event {"kind":"epoch-status","realtime":400,"data":{"to":"Draining"}}
+EOF
+}
+[[ $(round_at) == 200 ]]
+node_log() { echo 'dravoip-event {"kind":"epoch-status","realtime":400,"data":{"to":"Draining"}}'; }
+got=$(round_at 2>&1) && exit 1
+[[ $got == *"dra-voip-node on w1 logged no block that went to Draining" ]]`)
+}
+
+// to_round sleeps to 1 s after a round of every 5 s, and not from 1 to
+// 1.5 s after one.
+func TestToRound(t *testing.T) {
+	for _, tc := range []struct{ now, sleep string }{
+		{"10000000000", "1.000000000"},
+		{"10250000000", "0.750000000"},
+		{"11000000000", "0.000000000"},
+		{"11400000000", ""},
+		{"11600000000", "4.400000000"},
+		{"14999999999", "1.000000001"},
+		{"70250000000", "0.750000000"},
+	} {
+		out := t.TempDir()
+		driver(t, out, `date() { echo `+tc.now+`; }
+sleep() { echo "$1" >"$out/slept"; }
+to_round 10000000000`)
+		b, err := os.ReadFile(filepath.Join(out, "slept"))
+		if got := strings.TrimSpace(string(b)); got != tc.sleep || tc.sleep != "" && err != nil {
+			t.Errorf("at %s: slept %q, %v; want %q", tc.now, got, err, tc.sleep)
+		}
+	}
+}
+
+// A try whose sipcase ended before the caller was up is not waited for.
+func TestDeadCaller(t *testing.T) {
+	driver(t, t.TempDir(), `place() { :; }
+true & placed[c5-1]=$! placed[c3-1]=$!
+round_at() { echo 7; }
+to_round() { :; }
+await() { :; }
+fire() { :; }
+call_id() { echo x; }
+on_r() { :; }
+sleep() { ((++n < 100)) || { echo "still waits"; exit 1; }; command sleep 0.05; }
+n=0
+c3_lands`)
+}
+
+// A drain by SIGTERM waits for no round.
+func TestSigtermNoRound(t *testing.T) {
+	driver(t, t.TempDir(), `GATEFAULT_VARIANT=sigterm
+place() { :; }
+true & placed[c5-1]=$!
+await() { :; }
+fire() { :; }
+call_id() { echo x; }
+on_r() { :; }
+to_round() { echo "to_round $*"; exit 1; }
+c3_lands`)
 }
