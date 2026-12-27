@@ -34,12 +34,16 @@ import (
 
 // Expansion is when a run's watches got each step of adding one relay:
 // the request, its ports given, its Service serving it (KubeVoIP only)
-// and its Pod Ready. A step not seen is the zero time.
+// and its Pod Ready, and when the UAs first heard each other in a probe
+// call: any call begun after the request, and the first through the new
+// relay. A step not seen is the zero time.
 type Expansion struct {
 	Accepted  time.Time `json:"accepted,omitzero"`
 	Allocated time.Time `json:"allocated,omitzero"`
 	Serving   time.Time `json:"serving,omitzero"`
 	Ready     time.Time `json:"ready,omitzero"`
+	Probe     time.Time `json:"probe,omitzero"`
+	First     time.Time `json:"first,omitzero"`
 }
 
 // ReadExpansion returns the Expansion of Relay name from the watch files
