@@ -37,6 +37,10 @@ var readyzListener = endpoint.NodeHostListeners("")[0]
 // ReadyzAddr is the loopback address of /readyz, for the kubelet's probe.
 var ReadyzAddr = netip.AddrPortFrom(readyzListener.BindIP, readyzListener.Port)
 
+// PodHeader names, in an answer of /readyz, the Pod that gives it: in a
+// handover two Pods of the node probe one address.
+const PodHeader = "Dra-Voip-Pod"
+
 // Plugin is the kubelet plugin helper as far as publishing goes.
 type Plugin interface {
 	PublishResources(ctx context.Context, r resourceslice.DriverResources) error

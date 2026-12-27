@@ -20,6 +20,7 @@ package node
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,6 +46,8 @@ type Handover struct {
 	PodUID string
 	Dir    string // the Pod's own directory, which outlives its container
 	Socket string // where the holder takes requests; only root may connect
+
+	ready time.Duration // handoverTimes.ready, or less in a test
 }
 
 // handoverTimes are the waits of a handover, shorter in tests. After a
@@ -55,8 +58,9 @@ var handoverTimes = struct {
 	poll    time.Duration // of any other
 	yielded time.Duration // before the first try, after a yield
 	failed  time.Duration // the same, if the last holding was never ready
+	ready   time.Duration // from a lock that was yielded to ready
 	answer  time.Duration // for one request
-}{200 * time.Millisecond, time.Second, 5 * time.Second, 15 * time.Second, 2 * time.Second}
+}{200 * time.Millisecond, time.Second, 5 * time.Second, 15 * time.Second, 5 * time.Minute, 2 * time.Second}
 
 // The phases of a Pod's handover record. "" is a Pod that never held the lock.
 const (
@@ -77,12 +81,14 @@ type handover struct {
 	Handover
 	mu    sync.Mutex // guards rec once the lock is held
 	rec   handoverRecord
-	asked bool // the lock may come from a yield: rec.Asked when it was taken
+	asked bool      // the lock may come from a yield: rec.Asked when it was taken
+	since time.Time // when it was taken
 }
 
 // openHandover reads the record of c's Pod. One that a crash cut counts as
 // that of a node that failed: it asks nobody and lets others go first.
 func openHandover(c Handover) (*handover, error) {
+	c.ready = cmp.Or(c.ready, handoverTimes.ready)
 	h := &handover{Handover: c}
 	b, err := os.ReadFile(h.path())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -249,5 +255,52 @@ func (h *handover) answer(c net.Conn) (pod string, ok bool) {
 	return pod, true
 }
 
+// ErrYielded is Run's error once it yielded the node to another Pod. The
+// caller runs it again in the same container, to wait for the lock.
+var ErrYielded = errors.New("yielded the node to another Pod")
+
+// endedBy returns the error of a Run that ends with err after the handover
+// ended it with handed, if not nil. What only the end cut off does not count.
+func endedBy(handed *error, err error) error {
+	if handed != nil && (err == nil || errors.Is(err, context.Canceled)) {
+		return *handed
+	}
+	return err
+}
+
 // errStoppedWaiting is lock's error once its ctx ends.
 var errStoppedWaiting = errors.New("stopped while waiting for the lock")
+
+// errNotReady ends a node that was not ready in time after another yielded
+// to it, so that the other one takes the lock back.
+var errNotReady = errors.New("not ready in time after a handover")
+
+// watch waits until unready returns "", and records that. If h asked for the
+// lock, it calls giveUp when that comes later than h.ready after h.since.
+func (h *handover) watch(ctx context.Context, unready func() string, giveUp func(error)) {
+	t := time.NewTicker(handoverTimes.ask)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		why := unready()
+		switch {
+		case why == "":
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if h.rec.Phase == phaseHolding {
+				slog.Info("serving the node")
+				if err := h.set(phaseReady); err != nil {
+					slog.Warn("handover", "err", err)
+				}
+			}
+			return
+		case h.asked && time.Since(h.since) > h.ready:
+			giveUp(fmt.Errorf("%w: %s", errNotReady, why))
+			return
+		}
+	}
+}

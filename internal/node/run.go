@@ -83,6 +83,9 @@ type Config struct {
 	PluginDir, RegistrarDir string
 	// Listen binds /readyz once Run holds the lock; Run closes it.
 	Listen func() (net.Listener, error)
+	// Handover, if set, has Run wait for a held lock and yield its own. /readyz
+	// names its Pod then.
+	Handover *Handover
 }
 
 // Run is dra-voip-node: it takes the node's locks, opens state.db once it
@@ -120,9 +123,35 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	if err := n.selfCheck(ctx); err != nil {
 		return err
 	}
-	lock, db, v, err := openState(ctx, cfg.StateDir, cfg.RunDir, func(path string) (*state.Lock, error) {
-		return state.AcquireLock(cfg.Socket, path)
-	}, cfg.MachineUUID, n.BootID)
+	acquire := func(path string) (*state.Lock, error) { return state.AcquireLock(cfg.Socket, path) }
+	var ho *handover
+	// The time of a Pod that asked for the lock runs while it checks state.db.
+	octx, stopOpen := context.WithCancel(ctx)
+	defer stopOpen()
+	if cfg.Handover != nil {
+		if ho, err = openHandover(*cfg.Handover); err != nil {
+			return err
+		}
+		take := acquire
+		acquire = func(path string) (*state.Lock, error) {
+			l, err := ho.lock(ctx, func() (*state.Lock, error) { return take(path) })
+			if ho.since = time.Now(); ho.asked {
+				time.AfterFunc(ho.ready, stopOpen)
+			}
+			return l, err
+		}
+	}
+	lock, db, v, err := openState(octx, cfg.StateDir, cfg.RunDir, acquire, cfg.MachineUUID, n.BootID)
+	if errors.Is(err, errStoppedWaiting) {
+		return nil
+	}
+	if err != nil && octx.Err() != nil && ctx.Err() == nil {
+		// A check that was cut off refuses nothing.
+		if re, ok := errors.AsType[*state.RefusalError](err); ok && re.Report.Verdict == state.Incomplete {
+			err = fmt.Errorf("the check of %s did not end: %s", re.Path, re.Report.Evidence)
+		}
+		err = fmt.Errorf("%w: %w", errNotReady, err)
+	}
 	n.reportVerified(ctx, v, err)
 	// The commit of a new state.db.
 	if ce, ok := errors.AsType[*state.CommitError](err); ok && ce.Unknown {
@@ -147,8 +176,10 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	n.lostCommit = v.lostCommit
 	ctx, cancel := context.WithCancel(ctx)
 	var unknown atomic.Pointer[state.CommitError]
+	var handed atomic.Pointer[error] // why the handover ended Run
 	defer func() {
 		cancel()
+		err = endedBy(handed.Load(), err)
 		if ce := unknown.Load(); ce != nil {
 			err = ce
 		}
@@ -320,6 +351,32 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 		concluded.Store(true)
 		return nil
 	}
+	unready := func() string { return notStarted(ctx, &concluded) }
+	if dra {
+		unready = pb.p.Unready
+	}
+	if ho != nil {
+		var handing sync.WaitGroup
+		handing.Go(func() {
+			if err := ho.serve(ctx, func(pod string) {
+				_ = n.Events.Record("yield", map[string]string{"pod": pod})
+				handed.Store(&ErrYielded)
+				cancel()
+			}); err != nil {
+				slog.Warn("no handover requests are taken", "err", err)
+			}
+		})
+		handing.Go(func() {
+			ho.watch(ctx, unready, func(err error) {
+				handed.Store(&err)
+				cancel()
+			})
+		})
+		defer func() {
+			cancel()
+			handing.Wait()
+		}()
+	}
 	if err := adopt(ctx); err != nil {
 		if !errors.Is(err, reconcile.ErrRetry) {
 			return err
@@ -343,12 +400,11 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	if !found {
 		watching.Go(func() { watchOwned(actx, cfg.Store, n.NodeName, wake) })
 	}
-	unready := func() string { return notStarted(ctx, &concluded) }
-	if dra {
-		unready = pb.p.Unready
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if ho != nil {
+			w.Header().Set(publish.PodHeader, ho.PodUID)
+		}
 		if why := unready(); why != "" {
 			http.Error(w, why, http.StatusServiceUnavailable)
 		}

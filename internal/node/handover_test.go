@@ -20,15 +20,23 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 func init() {
@@ -184,5 +192,292 @@ func TestHandoverLockEnds(t *testing.T) {
 	_, err := h.lock(ctx, func() (*state.Lock, error) { cancel(); return nil, syscall.EWOULDBLOCK })
 	if !errors.Is(err, errStoppedWaiting) || h.rec.Phase != "" {
 		t.Errorf("lock = %v with phase %q, want it stopped and no phase", err, h.rec.Phase)
+	}
+}
+
+// Only a node that another yielded to gives up, and only before it is ready.
+func TestHandoverWatch(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		asked   bool
+		readyAt time.Duration // never if 0
+		gaveUp  bool
+		phase   string
+	}{
+		{"ready in time", true, 4 * time.Minute, false, phaseReady},
+		{"not ready in time", true, 0, true, phaseHolding},
+		{"nobody yielded", false, time.Hour, false, phaseReady},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			hc := testHandover(t, "pod", "")
+			synctest.Test(t, func(t *testing.T) {
+				h := opened(t, hc)
+				h.asked, h.since = c.asked, time.Now()
+				if err := h.set(phaseHolding); err != nil {
+					t.Fatal(err)
+				}
+				start := time.Now()
+				var gaveUp error
+				h.watch(t.Context(), func() string {
+					if c.readyAt > 0 && time.Since(start) >= c.readyAt {
+						return ""
+					}
+					return "nothing published yet"
+				}, func(err error) { gaveUp = err })
+				if errors.Is(gaveUp, errNotReady) != c.gaveUp || h.rec.Phase != c.phase {
+					t.Errorf("gave up: %v, phase %q; want %v, %q", gaveUp, h.rec.Phase, c.gaveUp, c.phase)
+				}
+				if d := time.Since(start); c.gaveUp && (d < 5*time.Minute || d > 6*time.Minute) {
+					t.Errorf("gave up after %s, want 5 minutes", d)
+				}
+			})
+		})
+	}
+}
+
+// with sets the Handover of a Run that shares the records of api.
+func with(h Handover, api *fakeAPI) func(*Config) {
+	return func(c *Config) { c.Handover, c.Store = &h, api }
+}
+
+// ended waits for Run's end and returns its error.
+func (r *testRun) ended(t *testing.T) error {
+	t.Helper()
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		return err
+	case <-time.After(publishWait):
+		t.Fatal("Run did not end")
+		return nil
+	}
+}
+
+// eventAt returns when Run, which ended, last recorded an event of kind.
+func (r *testRun) eventAt(t *testing.T, kind string) time.Time {
+	t.Helper()
+	var at time.Time
+	for l := range strings.Lines(r.log.String()) {
+		var e events.Event
+		_, j, _ := strings.Cut(l, " ")
+		if json.Unmarshal([]byte(j), &e) == nil && e.Kind == kind {
+			at = r.epoch.Add(time.Duration(e.Boottime))
+		}
+	}
+	if at.IsZero() {
+		t.Fatalf("no %s event", kind)
+	}
+	return at
+}
+
+// A new Pod takes the node over once it asked, the old one's next Run
+// waits, and takes it back when the new one is gone.
+func TestRunHandover(t *testing.T) {
+	t.Parallel()
+	tn, dir, socket := newTestNode(t), t.TempDir(), handoverSocket(t)
+	tn.api.eo = testEO()
+	oldPod, newPod := with(testHandover(t, "old", socket), &tn.api), with(testHandover(t, "new", socket), &tn.api)
+	old := startRunIn(t, tn, dir, oldPod)
+	old.waitReadyz(t, http.StatusOK, publishWait)
+
+	next := startRunNow(t, newTestNode(t), dir, newPod)
+	if err := old.ended(t); !errors.Is(err, ErrYielded) {
+		t.Fatalf("the old Run = %v, want ErrYielded", err)
+	}
+	next.waitReadyz(t, http.StatusOK, publishWait)
+	resp, err := http.Get(next.readyz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got := resp.Header.Get(publish.PodHeader); got != "new" {
+		t.Errorf("/readyz names Pod %q, want new", got)
+	}
+
+	back := startRunNow(t, newTestNode(t), dir, oldPod)
+	time.Sleep(handoverTimes.yielded + 10*handoverTimes.poll)
+	if got := readyz(next.readyz); got != http.StatusOK || back.listens.Load() != 0 {
+		t.Fatalf("with the old Pod back: /readyz %d, %d listens of the old Pod; want 200, 0", got, back.listens.Load())
+	}
+	if err := next.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if unlock, lock := old.eventAt(t, "unlock"), next.eventAt(t, "lock"); !unlock.Before(lock) {
+		t.Errorf("new Pod's lock at %s, old Pod's unlock at %s", lock, unlock)
+	}
+	back.waitReadyz(t, http.StatusOK, publishWait)
+}
+
+// A release that takes the lock and then fails, or is never ready, gives
+// the node back to the old Pod and does not get it again.
+func TestRunHandoverToBadRelease(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		bad  func(*Config)
+		want string
+	}{
+		{"fails with the lock", func(c *Config) {
+			c.Listen = func() (net.Listener, error) { return nil, errors.New("bad release") }
+		}, "bad release"},
+		{"never ready", func(c *Config) {
+			c.Store = &fakeAPI{listErrs: 1 << 30}
+			c.Handover.ready = 300 * time.Millisecond
+		}, errNotReady.Error()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			tn, dir, socket := newTestNode(t), t.TempDir(), handoverSocket(t)
+			tn.api.eo = testEO()
+			oldPod, newPod := with(testHandover(t, "old", socket), &tn.api), with(testHandover(t, "new", socket), &tn.api)
+			old := startRunIn(t, tn, dir, oldPod)
+			old.waitReadyz(t, http.StatusOK, publishWait)
+
+			bad := startRunNow(t, newTestNode(t), dir, newPod, c.bad)
+			if err := old.ended(t); !errors.Is(err, ErrYielded) {
+				t.Fatalf("the old Run = %v, want ErrYielded", err)
+			}
+			back := startRunNow(t, newTestNode(t), dir, oldPod)
+			if err := bad.ended(t); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("the bad Run = %v, want %q", err, c.want)
+			}
+			again := startRunNow(t, newTestNode(t), dir, newPod, c.bad)
+			back.waitReadyz(t, http.StatusOK, publishWait)
+			time.Sleep(handoverTimes.failed + 10*handoverTimes.poll)
+			if got := readyz(back.readyz); got != http.StatusOK || again.listens.Load() != 0 {
+				t.Errorf("with the bad release back: /readyz %d, want 200", got)
+			}
+			if err := again.stop(); err != nil {
+				t.Errorf("the waiting Run = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// A bad release that is never ready ends in time also if it did not get the
+// answer to its request, or got it in an earlier container.
+func TestRunHandoverLimit(t *testing.T) {
+	for _, name := range []string{"answer lost", "asker restarted"} {
+		t.Run(name, func(t *testing.T) {
+			tn, dir, socket := newTestNode(t), t.TempDir(), handoverSocket(t)
+			tn.api.eo = testEO()
+			release := make(chan struct{})
+			setVar(t, &closeLock, func(l *state.Lock) error { <-release; return l.Close() })
+			oldHandover := testHandover(t, "old", socket)
+			oldPod, newPod := with(oldHandover, &tn.api), with(testHandover(t, "new", socket), &tn.api)
+			bad := func(c *Config) {
+				c.Store = &fakeAPI{listErrs: 1 << 30}
+				c.Handover.ready = 300 * time.Millisecond
+			}
+			old := startRunIn(t, tn, dir, oldPod)
+			old.waitReadyz(t, http.StatusOK, publishWait)
+			if name == "answer lost" {
+				for range 2 { // each keeps the holder from the next request for handoverTimes.answer
+					c, err := net.Dial("unix", socket)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = c.Close() }()
+				}
+			}
+			next := startRunNow(t, newTestNode(t), dir, newPod, bad)
+			for deadline := time.Now().Add(publishWait); opened(t, oldHandover).rec.Phase != phaseYielded; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("no yield")
+				}
+			}
+			if name == "asker restarted" {
+				if err := next.stop(); err != nil {
+					t.Fatal(err)
+				}
+				next = startRunNow(t, newTestNode(t), dir, newPod, bad)
+			}
+			close(release)
+			if err := old.ended(t); !errors.Is(err, ErrYielded) {
+				t.Fatalf("the old Run = %v, want ErrYielded", err)
+			}
+			if err := next.ended(t); !errors.Is(err, errNotReady) {
+				t.Errorf("the bad Run = %v, want errNotReady", err)
+			}
+		})
+	}
+}
+
+// The time runs from the lock: a check of state.db that hangs ends too.
+func TestRunHandoverOpenHangs(t *testing.T) {
+	dir, socket := t.TempDir(), handoverSocket(t)
+	first := startRunIn(t, newTestNode(t), dir)
+	first.waitReadyz(t, http.StatusOK, publishWait)
+	if err := first.stop(); err != nil {
+		t.Fatal(err)
+	}
+	c := testHandover(t, "new", socket)
+	c.ready = 300 * time.Millisecond
+	if err := os.WriteFile(filepath.Join(c.Dir, "handover.json"), []byte(`{"phase":"","asked":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setVar(t, &verifyDB, func(ctx context.Context, _, _ string, _ uint64) state.Report {
+		<-ctx.Done()
+		return state.Report{Verdict: state.Incomplete, Evidence: ctx.Err().Error()}
+	})
+	r := startRunNow(t, newTestNode(t), dir, func(cfg *Config) { cfg.Handover = &c })
+	err := r.ended(t)
+	if _, refused := errors.AsType[*state.RefusalError](err); refused || !errors.Is(err, errNotReady) {
+		t.Errorf("Run = %v, want errNotReady and no refusal", err)
+	}
+	if got := nodeEvents(t, r.kube, "StateRefused"); len(got) > 0 {
+		t.Errorf("StateRefused Events %q, want none", got)
+	}
+}
+
+// A yield releases the lock last too.
+func TestRunYieldReleasesLockLast(t *testing.T) {
+	h := testHandover(t, "old", handoverSocket(t))
+	releasesLockLast(t, func(r *testRun) error {
+		asker := &handover{Handover: Handover{PodUID: "new", Socket: h.Socket}}
+		if got := asker.ask(); got != "yield" {
+			return fmt.Errorf("answer %q, want yield", got)
+		}
+		if err := r.ended(t); !errors.Is(err, ErrYielded) {
+			return fmt.Errorf("Run = %v, want ErrYielded", err)
+		}
+		return nil
+	}, func(cfg *Config) { cfg.Handover = &h })
+}
+
+// A Run that yields in its first round, whose request to the API server
+// that cuts off, still says that it yielded.
+func TestRunYieldsInFirstRound(t *testing.T) {
+	tn, socket := newTestNode(t), handoverSocket(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	tn.api.onCAS = func() {
+		tn.api.onCAS = nil
+		asker := &handover{Handover: Handover{PodUID: "new", Socket: socket}}
+		if got := asker.ask(); got != "yield" {
+			t.Errorf("answer %q, want yield", got)
+		}
+		time.Sleep(200 * time.Millisecond) // the yield cancels the round
+	}
+	if err := startRunIn(t, tn, t.TempDir(), with(testHandover(t, "old", socket), &tn.api)).ended(t); !errors.Is(err, ErrYielded) {
+		t.Errorf("Run = %v, want ErrYielded", err)
+	}
+}
+
+func TestEndedBy(t *testing.T) {
+	failed := errors.New("failed")
+	for _, c := range []struct {
+		handed    *error
+		err, want error
+	}{
+		{nil, nil, nil},
+		{nil, context.Canceled, context.Canceled},
+		{&ErrYielded, nil, ErrYielded},
+		{&ErrYielded, fmt.Errorf("list: %w", context.Canceled), ErrYielded},
+		{&ErrYielded, failed, failed},
+	} {
+		if got := endedBy(c.handed, c.err); !errors.Is(got, c.want) || c.want == nil && got != nil {
+			t.Errorf("endedBy(%v, %v) = %v, want %v", c.handed, c.err, got, c.want)
+		}
 	}
 }
