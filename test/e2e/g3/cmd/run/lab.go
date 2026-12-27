@@ -207,8 +207,9 @@ func (l *labRun) setup(ctx context.Context, r *g1.VariantRun, dir string) error 
 
 // preflight refuses a formal attempt of c unless the checkout has no
 // changes, the stage's records are of images built from its HEAD, the
-// executor's too when c or a variant of it is on the G2 path, and
-// hack/lab/g3.sh preflight passes.
+// executor's too when c or a variant of it is on the G2 path, the baseline
+// builds' too when a variant installs them, and hack/lab/g3.sh preflight
+// passes.
 func (l *labRun) preflight(ctx context.Context, c g3.Case) error {
 	head, err := g1.CleanHead(l.root)
 	if err != nil {
@@ -217,6 +218,9 @@ func (l *labRun) preflight(ctx context.Context, c g3.Case) error {
 	names := g1.StageImages
 	if c.G2 || slices.ContainsFunc(c.Variants, func(v g3.Variant) bool { return slices.Contains(v.Install, "g2") }) {
 		names = append(slices.Clone(names), "voip-kamailio-executor.json")
+	}
+	if slices.ContainsFunc(c.Variants, func(v g3.Variant) bool { return slices.Contains(v.Install, "baseline") }) {
+		names = slices.Concat(names, []string{"images-baseline/dra-voip-node.buildinfo", "images-baseline/voip-controller.buildinfo", "images-baseline/voip-relay.buildinfo"})
 	}
 	records := map[string][]byte{}
 	for _, n := range names {
