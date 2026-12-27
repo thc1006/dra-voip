@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -85,6 +86,19 @@ func (c carrier) drained(dir, name string) error {
 	return errors.Join(err, Ordered(c.epoch, seal, log, c.record, watch), Drained(c.epoch, c.record, bqs.Items))
 }
 
+// readTime reads the time in ns that the driver wrote to dir's file name.
+func readTime(dir, name string) (time.Time, error) {
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return time.Time{}, err
+	}
+	ns, err := strconv.ParseInt(string(bytes.TrimSpace(b)), 10, 64)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%s: %w", name, err)
+	}
+	return time.Unix(0, ns).UTC(), nil
+}
+
 // SigtermCall is the call of drain-sigterm, during which its relay's Pod is
 // deleted.
 var SigtermCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 60 * time.Second}
@@ -109,4 +123,37 @@ func DrainSigterm(dir string) error {
 	bye, berr := SentAt(caller, d, "BYE")
 	return errors.Join(append(errs, berr, Only(c.journal, id), Steady(call, topology.G0a(), SigtermCall, d),
 		placed(filepath.Join(dir, name, "call-b"), d, bye, other.block, other.journal))...)
+}
+
+// LongCall is a call that ends only when something else ends it.
+var LongCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 5 * time.Minute}
+
+// EndCalls judges end-calls: the call went on through its relay's drain,
+// until at end-calls.txt dra-voip-plan end-calls was asked to end it; after
+// that both sides got a BYE that neither had sent, and the relay ended in
+// a planned drain.
+func EndCalls(dir string) error {
+	const name = "end-calls"
+	c, err := readCarrier(dir, name)
+	at, terr := readTime(dir, name+"/end-calls.txt")
+	if err := errors.Join(err, terr); err != nil {
+		return fmt.Errorf("setup: %w", err)
+	}
+	call := filepath.Join(dir, name, "call")
+	caller, callee, _, err := c.carried(call, LongCall)
+	errs := []error{err, c.drained(dir, name)}
+	if d, ok := wentTo(c.record, c.epoch, "Draining"); !ok || !d.Before(at) {
+		errs = append(errs, fmt.Errorf("setup: block %s went to Draining at %s, not before end-calls at %s", c.block.Name, d.Format(time.TimeOnly), at.Format(time.TimeOnly)))
+	} else {
+		errs = append(errs, Steady(call, topology.G0a(), LongCall, d))
+	}
+	for ua, log := range map[string][]byte{LongCall.Caller: caller, LongCall.Callee: callee} {
+		if sent, err := SentAt(log, at, "BYE"); err == nil {
+			errs = append(errs, fmt.Errorf("%s sent a BYE at %s", ua, sent.Format(time.TimeOnly)))
+		}
+		if got, err := GotAt(log, at, "BYE"); err != nil || got.Before(at) {
+			errs = append(errs, fmt.Errorf("%s got its BYE at %s, %v, want one after end-calls at %s", ua, got.Format(time.TimeOnly), err, at.Format(time.TimeOnly)))
+		}
+	}
+	return errors.Join(errs...)
 }
