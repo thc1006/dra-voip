@@ -17,6 +17,7 @@ limitations under the License.
 package g3
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,10 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/e2e/g1"
 	"github.com/thc1006/dra-voip/test/e2e/g2"
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
@@ -34,8 +39,11 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// f01Held are the calls through relay-a by their directories in the run's.
+// f01Held are the calls through relay-a and f01Other is the one through
+// relay-b, by their directories in the run's.
 var f01Held = []string{"held/calls/held-1", "held/calls/held-2"}
+
+const f01Other = "other/calls/call"
 
 // labKilled is what F01's run on the lab saw: Killed, whose kill mark is
 // by worker-a's clock, and the host's times around the kill and of the
@@ -46,6 +54,8 @@ type labKilled struct {
 	relays               []topology.Relay // relay-a and relay-b
 	alive                bool             // the kill hit a running RTPengine
 	held                 []labHeld
+	claimA               string           // the UID of relay-a's claim
+	lostA, lostB         string           // why the node's log may lack an event, or ""
 	unread               map[string]error // files by name
 }
 
@@ -146,6 +156,81 @@ func (k labKilled) mediaStopped() g1.Observation {
 	return g1.NewObservation(kind, fails, k.lost("capture"))
 }
 
+// otherCall judges f01-other-call: the call r through relay-b passes the
+// oracle until its caller hung up, and relay-b's block kept its state.
+func (k labKilled) otherCall(r sip.Run) g1.Observation {
+	voids := k.lost("marks.tsv", "claim-b.json", "node-worker-b.log")
+	var fails []string
+	if !k.hangup.IsZero() {
+		f, v, _ := sip.Steady(r, k.hangup)
+		fails, voids = append(fails, f...), append(voids, v...)
+	}
+	at := "" // the block's state at the kill
+	for _, m := range k.moves(k.BlockB) {
+		if k.kill.IsZero() || m.at.Before(k.kill) {
+			at = m.to
+		} else {
+			fails = append(fails, fmt.Sprintf("relay-b's block %s went from %s to %s after the kill", k.BlockB, m.from, m.to))
+		}
+	}
+	if k.lostB != "" {
+		voids = append(voids, "node-worker-b.log: "+k.lostB)
+	}
+	if at != "Serving" {
+		voids = append(voids, fmt.Sprintf("node-worker-b.log has relay-b's block %s in state %q at the kill, not Serving", k.BlockB, at))
+	}
+	return g1.NewObservation("f01-other-call", fails, voids)
+}
+
+// blockMove is a block's change of state by its node's clock.
+type blockMove struct {
+	at       time.Time
+	from, to string
+}
+
+// moves returns the moves of block.
+func (k labKilled) moves(block string) (ms []blockMove) {
+	for _, e := range k.Record {
+		var d struct{ Block, From, To string }
+		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == block {
+			ms = append(ms, blockMove{time.Unix(0, e.Realtime), d.From, d.To})
+		}
+	}
+	return ms
+}
+
+// movedOn reports whether relay-a's block has a move after the kill from
+// the state it had at the kill.
+func (k labKilled) movedOn() bool {
+	ms := k.moves(k.BlockA)
+	i := slices.IndexFunc(ms, func(m blockMove) bool { return !m.at.Before(k.Marks["kill"]) })
+	return i > 0 && ms[i].from == ms[i-1].to
+}
+
+// blockEnd is BlockEnd. A file that was not read leaves out only what it
+// would show.
+func (k labKilled) blockEnd() g1.Observation {
+	voids := k.lost("kill.json", "claim-a.json", "node-worker-a.log", "relayepochs.json", "blockquarantines.json")
+	if k.lostA != "" {
+		voids = append(voids, "node-worker-a.log: "+k.lostA)
+	}
+	whole := k.lostA == "" && k.unread["node-worker-a.log"] == nil
+	if k.lost("kill.json", "claim-a.json") != nil || !whole && !k.movedOn() {
+		return g1.NewObservation("f01-block-end", nil, voids)
+	}
+	if k.unread["relayepochs.json"] != nil {
+		k.EndReason = endOf["Serving"][1]
+	}
+	if k.unread["blockquarantines.json"] != nil {
+		k.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Block: k.BlockA, Reason: endOf["Serving"][1]}}}
+	}
+	o := BlockEnd(k.Killed)
+	if len(voids) > 0 && o.Result != "fail" {
+		return g1.NewObservation(o.Kind, nil, voids)
+	}
+	return o
+}
+
 // readF01Lab reads the run of test/e2e/g3/f01lab.sh in dir.
 func readF01Lab(dir string) labKilled {
 	k := labKilled{unread: map[string]error{}}
@@ -187,6 +272,53 @@ func readF01Lab(dir string) labKilled {
 		}
 		return err
 	})
+	read("claim-a.json", func(file string) (err error) {
+		k.claimA, k.BlockA, err = allocatedBlock(file)
+		return err
+	})
+	read("claim-b.json", func(file string) (err error) {
+		_, k.BlockB, err = allocatedBlock(file)
+		return err
+	})
+	for _, name := range []string{"node-worker-a.log", "node-worker-b.log"} {
+		read(name, func(file string) error {
+			b, err := os.ReadFile(file)
+			if err != nil {
+				return err
+			}
+			es, err := g1.ReadEvents(bytes.NewReader(b))
+			k.Record = append(k.Record, es...)
+			_, lost := g1.Whole(es)
+			if cut := g1.LogCut(b); lost == "" && cut != nil {
+				lost = cut.Error()
+			}
+			if name == "node-worker-a.log" {
+				k.lostA = lost
+			} else {
+				k.lostB = lost
+			}
+			return err
+		})
+	}
+	var epochs v1alpha1.RelayEpochList
+	read("relayepochs.json", into(&epochs))
+	if i := slices.IndexFunc(epochs.Items, func(e v1alpha1.RelayEpoch) bool { return e.Spec.ClaimUID == k.claimA }); i >= 0 {
+		k.EndReason = epochs.Items[i].Status.Node.EndReason
+	}
+	var quarantines v1alpha1.BlockQuarantineList
+	read("blockquarantines.json", into(&quarantines))
+	k.Quarantines = quarantines.Items
+	read("pods-watch.json", func(file string) error {
+		ps, err := seen[corev1.Pod](file)
+		for _, p := range ps {
+			if p.Object.Namespace == "voip-ns1" {
+				k.Pods = append(k.Pods, p.Object)
+			}
+		}
+		_, werr := os.Stat(filepath.Join(dir, "watch-whole"))
+		k.Whole = err == nil && werr == nil
+		return err
+	})
 	for _, name := range f01Held {
 		c := labHeld{name: name}
 		read(name, func(call string) (err error) {
@@ -203,6 +335,18 @@ func readF01Lab(dir string) labKilled {
 		k.held = append(k.held, c)
 	}
 	return k
+}
+
+// allocatedBlock returns the UID of the claim in file and its block.
+func allocatedBlock(file string) (uid, block string, err error) {
+	var c resourceapi.ResourceClaim
+	if err := readJSON(file, &c); err != nil {
+		return "", "", err
+	}
+	if c.Status.Allocation == nil || len(c.Status.Allocation.Devices.Results) != 1 {
+		return "", "", errors.New("not one allocated device")
+	}
+	return string(c.UID), c.Status.Allocation.Devices.Results[0].Device, nil
 }
 
 // labSteps reads the steps that the UA of directory dir ran in a call.
@@ -224,5 +368,9 @@ func labSteps(dir string) (steps []labStep, err error) {
 // f01Lab judges the run of test/e2e/g3/f01lab.sh in dir.
 func f01Lab(dir string) ([]g1.Observation, error) {
 	k := readF01Lab(dir)
-	return []g1.Observation{k.precondition(), k.inCalls(), k.oneRTPengine(), k.mediaStopped()}, nil
+	other, err := sip.ReadCall(dir, f01Other, "ua-c", "ua-d", oracleG0b, "g0b")
+	if err != nil {
+		return nil, err
+	}
+	return []g1.Observation{k.precondition(), k.inCalls(), k.oneRTPengine(), k.mediaStopped(), k.otherCall(other), RelayEnd(k.Killed), k.blockEnd()}, nil
 }
