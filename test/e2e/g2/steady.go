@@ -59,29 +59,80 @@ func Steady(dir string, t topology.Topology, c g0a.Call, d time.Time) error {
 	return errors.Join(errs...)
 }
 
-func steady(out string, t topology.Topology, peer string, d time.Time) error {
+// steadyUntil returns an error unless each UA of call c, laid out in dir as
+// Heard reads it, recorded the other's tone as Steady asks in the whole
+// seconds before end, and its recording and its log go on past end.
+func steadyUntil(dir string, t topology.Topology, c g0a.Call, end time.Time) error {
+	var errs []error
+	for _, p := range [][2]string{{c.Caller, c.Callee}, {c.Callee, c.Caller}} {
+		if err := trackUntil(filepath.Join(dir, p[0], "out"), t, p[1], end); err != nil {
+			errs = append(errs, fmt.Errorf("%s does not hear %s until %s: %w", p[0], p[1], end.Format(time.TimeOnly), err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func trackUntil(out string, t topology.Topology, peer string, end time.Time) error {
+	r, err := readTrack(out, t, peer, end)
+	if err != nil {
+		return err
+	}
+	n := int(end.Sub(r.w0) / time.Second)
+	switch last := r.end(); {
+	case r.logEnd.Before(end):
+		return fmt.Errorf("pjsua.log ends at %s", r.logEnd.Format(time.TimeOnly))
+	case last.Before(end):
+		return fmt.Errorf("the recording ends at %s", last.Format(time.TimeOnly))
+	case n < 3:
+		return fmt.Errorf("the recording starts at %s", r.w0.Format(time.TimeOnly))
+	}
+	return unbroken(r.s[:n*r.rate], r.rate, r.hz, r.w0)
+}
+
+// track is a UA's recording of its peer's tone hz, from w0, and the time of
+// the last line of its log.
+type track struct {
+	w0, logEnd time.Time
+	rate       int
+	s          []int16
+	hz         float64
+}
+
+// end is the end of the last whole second of r.
+func (r track) end() time.Time {
+	return r.w0.Add(time.Duration(len(r.s)/max(r.rate, 1)) * time.Second)
+}
+
+// readTrack reads the recording of peer in out, of a log written around ref.
+func readTrack(out string, t topology.Topology, peer string, ref time.Time) (track, error) {
 	p, err := t.UA(peer)
 	log, lerr := os.ReadFile(filepath.Join(out, "pjsua.log"))
 	info, s, rerr := wav.Read(filepath.Join(out, filepath.Base(g0a.RecFile)))
 	if err := errors.Join(err, lerr, rerr); err != nil {
-		return err
+		return track{}, err
 	}
-	d = d.UTC()
-	lines, err := pjlog.Parse(bytes.NewReader(log), d)
+	lines, err := pjlog.Parse(bytes.NewReader(log), ref.UTC())
 	if err != nil {
-		return err
+		return track{}, err
 	}
 	w0, ok := pjlog.W0(lines)
 	if !ok {
-		return errors.New("pjsua.log has no playback start")
+		return track{}, errors.New("pjsua.log has no playback start")
 	}
-	rate := int(info.SampleRate)
-	n := len(s) / max(rate, 1)
-	if end := w0.Add(time.Duration(n) * time.Second); d.Sub(w0) < around || end.Sub(d) < around {
+	return track{w0: w0, logEnd: lines[len(lines)-1].At, rate: int(info.SampleRate), s: s, hz: tone.Frequencies[p.Tone]}, nil
+}
+
+func steady(out string, t topology.Topology, peer string, d time.Time) error {
+	r, err := readTrack(out, t, peer, d)
+	if err != nil {
+		return err
+	}
+	d = d.UTC()
+	if end := r.end(); d.Sub(r.w0) < around || end.Sub(d) < around {
 		return fmt.Errorf("the drain at %s is not %v inside the recording from %s to %s",
-			d.Format(time.TimeOnly), around, w0.Format(time.TimeOnly), end.Format(time.TimeOnly))
+			d.Format(time.TimeOnly), around, r.w0.Format(time.TimeOnly), end.Format(time.TimeOnly))
 	}
-	return unbroken(s, rate, tone.Frequencies[p.Tone], w0)
+	return unbroken(r.s, r.rate, r.hz, r.w0)
 }
 
 // Throughout returns an error unless each UA of call c, laid out in dir as
