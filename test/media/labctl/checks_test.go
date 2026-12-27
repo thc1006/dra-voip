@@ -191,6 +191,10 @@ func TestChecksFail(t *testing.T) {
 		{"VM host on tsc", "clocksource/lab-host", func(h *vmHost) { setHostRoot(h.t, "tsc\n", vmFlags) }},
 		{"bare-metal host on acpi_pm", "clocksource/lab-host", func(h *vmHost) { setHostRoot(h.t, "acpi_pm\n", metalFlags) }},
 		{"host without cpuinfo", "clocksource/lab-host", func(h *vmHost) { delete(hostRoot.(fstest.MapFS), "proc/cpuinfo") }},
+		{"host without CPU flags", "clocksource/lab-host", func(h *vmHost) {
+			setHostRoot(h.t, "tsc\n", metalFlags)
+			setFile(hostRoot.(fstest.MapFS), "proc/cpuinfo", "processor\t: 0\n")
+		}},
 		{"VM clocksource", "clocksource/worker-a", func(h *vmHost) { h.vmFiles["worker-a "+clocksourcePath] = "hpet\n" }},
 		{"VM facts", "facts/ua-1", func(h *vmHost) { h.vmFail["ua-1 lsmod"] = &lab.ExitError{Code: 255} }},
 		{"no genid", "genid/ua-2", func(h *vmHost) {

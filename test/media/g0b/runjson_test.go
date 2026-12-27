@@ -112,6 +112,7 @@ func writeFile(t *testing.T, name, content string) {
 
 func TestEvidenceBuild(t *testing.T) {
 	s, d, rc := evidenceRun(t)
+	s.Gates.Host.BareMetal = true
 	r, err := Evidence(s, d, rc, evidenceCall)
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +124,7 @@ func TestEvidenceBuild(t *testing.T) {
 		t.Errorf("commits: %+v", r.Commits)
 	}
 	b := r.Build
-	if p := b.Platform; p == nil || *p != (runjson.Platform{Libvirt: "11.3.0", QEMU: "10.0.13", CPUModel: "AMD EPYC 7763 64-Core Processor"}) {
+	if p := b.Platform; p == nil || *p != (runjson.Platform{Libvirt: "11.3.0", QEMU: "10.0.13", CPUModel: "AMD EPYC 7763 64-Core Processor", BareMetal: true}) {
 		t.Errorf("platform: %+v", p)
 	}
 	if k := b.Kubernetes; k == nil || k.Version != "v1.38.0" || k.Containerd != "2.3.9" || k.CNIPlugins != "1.9.1" ||

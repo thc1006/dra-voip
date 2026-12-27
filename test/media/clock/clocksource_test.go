@@ -41,6 +41,25 @@ func TestClocksource(t *testing.T) {
 	}
 }
 
+func TestBareMetal(t *testing.T) {
+	for _, tc := range []struct {
+		cpuinfo   string
+		metal, ok bool
+	}{
+		{"model name\t: hypervisor\nflags\t\t: fpu tsc\n", true, true},
+		{"flags\t\t: fpu hypervisor tsc\n", false, true},
+		{"processor\t: 0\n", false, false},
+	} {
+		metal, err := clock.BareMetal(fstest.MapFS{"proc/cpuinfo": {Data: []byte(tc.cpuinfo)}})
+		if metal != tc.metal || (err == nil) != tc.ok {
+			t.Errorf("%q: got %v, %v, want %v, ok %v", tc.cpuinfo, metal, err, tc.metal, tc.ok)
+		}
+	}
+	if metal, err := clock.BareMetal(fstest.MapFS{}); metal || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("no cpuinfo: got %v, %v", metal, err)
+	}
+}
+
 func TestLocalClocksource(t *testing.T) {
 	got, err := clock.Clocksource(os.DirFS("/"))
 	// A container may not show the clocksource. Tests never skip in CI, which sets CI to "true".

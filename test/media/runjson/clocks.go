@@ -95,14 +95,17 @@ func (c *checker) clocks(r *Run) {
 	}
 	for i, s := range k.Clocksource {
 		names = append(names, s.Host)
-		want := KernelRole("vm")
+		role, source := KernelRole("vm"), "kvm-clock"
 		if s.Host == "lab-host" {
-			want = "lab-host"
+			role = "lab-host"
+			if p := r.Build.Platform; p != nil && p.BareMetal {
+				source = "tsc"
+			}
 		}
-		if s.Role != want {
-			c.add(join(index("clocks.clocksource", i), "role"), "is %s, want %s", s.Role, want)
+		if s.Role != role {
+			c.add(join(index("clocks.clocksource", i), "role"), "is %s, want %s", s.Role, role)
 		}
-		if s.Value != "kvm-clock" {
+		if s.Value != source {
 			need("precondition/clocksource", string(s.Host)+" uses "+s.Value)
 		}
 	}

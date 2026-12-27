@@ -19,6 +19,7 @@ package clock
 import (
 	"errors"
 	"io/fs"
+	"slices"
 	"strings"
 )
 
@@ -35,4 +36,20 @@ func Clocksource(fsys fs.FS) (string, error) {
 		return "", errors.New("current_clocksource is empty")
 	}
 	return name, nil
+}
+
+// BareMetal reports whether the machine whose / is fsys is no VM: its CPU
+// flags lack hypervisor.
+func BareMetal(fsys fs.FS) (bool, error) {
+	b, err := fs.ReadFile(fsys, "proc/cpuinfo")
+	if err != nil {
+		return false, err
+	}
+	for l := range strings.Lines(string(b)) {
+		k, v, _ := strings.Cut(l, ":")
+		if strings.TrimSpace(k) == "flags" {
+			return !slices.Contains(strings.Fields(v), "hypervisor"), nil
+		}
+	}
+	return false, errors.New("/proc/cpuinfo has no flags")
 }

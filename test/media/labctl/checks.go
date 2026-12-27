@@ -145,21 +145,11 @@ func result(name string, err error) lab.Check {
 // hostClocksource returns the clocksource the lab host should use:
 // kvm-clock in a VM, whose CPU has the hypervisor flag, else tsc.
 func hostClocksource() (string, error) {
-	b, err := fs.ReadFile(hostRoot, "proc/cpuinfo")
-	if err != nil {
-		return "", err
-	}
-	for l := range strings.Lines(string(b)) {
-		k, v, _ := strings.Cut(l, ":")
-		if strings.TrimSpace(k) != "flags" {
-			continue
-		}
-		if slices.Contains(strings.Fields(v), "hypervisor") {
-			return "kvm-clock", nil
-		}
+	metal, err := clock.BareMetal(hostRoot)
+	if metal {
 		return "tsc", nil
 	}
-	return "", errors.New("/proc/cpuinfo has no flags")
+	return "kvm-clock", err
 }
 
 // checkClocksource wants hostClocksource on the host and kvm-clock in

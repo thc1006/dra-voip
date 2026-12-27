@@ -70,6 +70,7 @@ func hostFiles() fstest.MapFS {
 		"proc/sys/kernel/random/boot_id": "host-boot", "proc/sys/net/ipv4/ip_forward": "1",
 		"proc/meminfo": "MemTotal: 49000000 kB\nMemAvailable: 40000000 kB\n",
 		"proc/stat":    "cpu  1 2 3 4 5 6 7 8 0 0\ncpu0 1 2 3 4 5 6 7 8 0 0",
+		"proc/cpuinfo": "flags\t\t: fpu constant_tsc",
 		"sys/devices/system/clocksource/clocksource0/current_clocksource": "tsc",
 	} {
 		f[name] = &fstest.MapFile{Data: []byte(v + "\n")}
