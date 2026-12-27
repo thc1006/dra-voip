@@ -140,10 +140,14 @@ func quietWindow(record []events.Event, block, epoch string) (from, to time.Time
 	return from, to
 }
 
-// leftCleaning returns the states that block took from the Cleaning of
-// epoch on, and when it left that Cleaning. That is the last Cleaning
-// before epoch's first quiet window or moved counter in record, which may
-// show only the state after it.
+// inUse are the states in which a relay has a block.
+var inUse = []string{"Prepared", "Starting", "Serving", "Draining"}
+
+// leftCleaning returns the states that block took after the Cleaning of
+// epoch, and when it took the first one after epoch's first quiet window
+// or moved counter in record. That Cleaning is the first since a relay
+// last had block before that window or counter. If record lacks it, the
+// state after it still shows it.
 func leftCleaning(record []events.Event, block, epoch string) (after []string, at time.Time) {
 	cleaned, quiet := false, false
 	for _, e := range record {
@@ -155,10 +159,12 @@ func leftCleaning(record []events.Event, block, epoch string) (after []string, a
 		case e.Kind == "quiet-window" || e.Kind == "quiet-moved":
 			quiet = quiet || d.Epoch == epoch
 		case e.Kind != "block-state":
-		case d.To == "Cleaning" && !quiet:
-			cleaned, after, at = true, nil, time.Time{}
+		case !quiet && (slices.Contains(inUse, d.From) || slices.Contains(inUse, d.To)):
+			cleaned, after = d.To == "Cleaning", nil
+		case !cleaned && d.To == "Cleaning":
+			cleaned = true
 		case cleaned || d.From == "Cleaning":
-			if cleaned = true; at.IsZero() {
+			if cleaned = true; quiet && at.IsZero() {
 				at = time.Unix(0, e.Realtime)
 			}
 			after = append(after, d.To)
