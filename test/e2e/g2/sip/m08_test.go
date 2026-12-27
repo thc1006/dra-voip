@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -462,6 +463,61 @@ func said(obs []g1.Observation) []string {
 	return out
 }
 
+// relayAhead moves the times of r's backend capture by d, which the run does
+// not show.
+func (r *BesideRun) relayAhead(d time.Duration) {
+	for _, dir := range r.Backend {
+		for i := range dir.Messages {
+			dir.Messages[i].At = dir.Messages[i].At.Add(d)
+		}
+	}
+	r.RelayClock, r.Unread = anyClock, maps.Clone(r.Unread)
+	if r.Unread == nil {
+		r.Unread = map[string]string{}
+	}
+	r.Unread[relayClock] = "missing or empty"
+}
+
+// TestBesideUnclocked: ua-a's clock, an hour ahead and not known to be, says
+// nothing of what the bridge capture shows alone.
+func TestBesideUnclocked(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		edit func(r *BesideRun)
+		want []string // the start of each row
+	}{
+		{"as it should", func(*BesideRun) {},
+			[]string{"m08-sip holds", "m08-delete holds", "m08-gone holds", "m08-others void: ua-a/relay-1/ua-b: ua-b/out/recv.wav: not judged; "}},
+		{"no 200 to the bystander captured", func(r *BesideRun) { r.Run = without(r.Run, "SIP/2.0 200 ") },
+			[]string{"m08-sip void: ringing: it is not known when the bystander's call stood", "m08-delete void", "m08-gone void", "m08-others void"}},
+	} {
+		r, _ := m08Run(t)
+		r.talking()
+		for _, name := range []string{clockRecords["ua-a"], clockRecords["ua-b"]} {
+			r.Run = lacking(r.Run, name)
+		}
+		r.Unread["ua-a/out/recv.wav"], r.Unread["ua-b/out/recv.wav"] = "not judged", "not judged"
+		r.Clock = 2 * anyClock
+		for i := range r.A.SIP {
+			r.A.SIP[i].At = r.A.SIP[i].At.Add(time.Hour)
+		}
+		for _, ps := range [][]Packet{r.A.Out, r.A.In} {
+			for i := range ps {
+				ps[i].At = ps[i].At.Add(time.Hour)
+			}
+		}
+		tc.edit(&r)
+		obs, _ := M08(r)
+		got := said(obs)
+		for i, want := range tc.want {
+			if !strings.HasPrefix(got[i], want) {
+				t.Errorf("%s: got %q, want %q", tc.name, got[i], want)
+			}
+		}
+	}
+}
+
 func TestM08Others(t *testing.T) {
 	t.Parallel()
 	a, _ := ng13Logs(t)
@@ -541,6 +597,22 @@ func TestM08Others(t *testing.T) {
 		{"the bystander not heard for a second", func(r *BesideRun, _ call) {
 			r.B.In = slices.DeleteFunc(r.B.In, func(p Packet) bool { return p.At.After(t0.Add(20*time.Second)) && p.At.Before(t0.Add(21*time.Second)) })
 		}, "m08-others fail: ua-a/relay-1/ua-b: no packet for"},
+		{"RTPengine's clock an hour ahead, and not known", func(r *BesideRun, _ call) { r.relayAhead(time.Hour) }, "m08-others holds"},
+		{"the same, the bystander's session gone", func(r *BesideRun, _ call) {
+			r.Backend[1].Messages[8].Value = map[string]any{"result": "error", "error-reason": "Unknown call-id"}
+			r.relayAhead(time.Hour)
+		}, "m08-others fail: RTPengine did not have the bystander's call at"},
+		{"the same after a delete", func(r *BesideRun, c call) {
+			q := slices.IndexFunc(r.Backend[0].Messages, func(m ngstream.Message) bool { return ngString(m, "call-id") == c.ID })
+			r.Backend[1].Messages[q].Value = map[string]any{"result": "error", "error-reason": "Unknown call-id"}
+			r.backend(t0.Add(70*time.Second), "delete", c.ID, "ok", "")
+			r.relayAhead(time.Hour)
+		}, "m08-others void: no query after the other calls' last request found the bystander's call; clock/probe-worker-a.txt: "},
+		{"the same after a delete, and the clock known", func(r *BesideRun, c call) {
+			q := slices.IndexFunc(r.Backend[0].Messages, func(m ngstream.Message) bool { return ngString(m, "call-id") == c.ID })
+			r.Backend[1].Messages[q].Value = map[string]any{"result": "error", "error-reason": "Unknown call-id"}
+			r.backend(t0.Add(70*time.Second), "delete", c.ID, "ok", "")
+		}, "m08-others fail: RTPengine did not have the bystander's call at"},
 		{"no RelayEpoch at the end", func(r *BesideRun, _ call) { r.Epochs = nil }, "m08-others fail: no RelayEpoch has"},
 	} {
 		r, c := m08Run(t)

@@ -23,8 +23,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/e2e/g2/sip"
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -77,6 +79,30 @@ func TestReadBeside(t *testing.T) {
 	if len(r.Backend) == 0 || r.BackendErr != nil || len(r.Gate) == 0 || r.GateErr != nil || len(r.Bridge) == 0 {
 		t.Errorf("ReadBeside() read %d backend directions (%v), %d gate datagrams (%v) and %d of the bridge, want some of each",
 			len(r.Backend), r.BackendErr, len(r.Gate), r.GateErr, len(r.Bridge))
+	}
+	const probe = "clock/probe-worker-a.txt"
+	if r.RelayClock < time.Hour || r.Unread[probe] == "" {
+		t.Errorf("ReadBeside() without a probe of the relay's clock: %v, unread %q; want no bound", r.RelayClock, r.Unread)
+	}
+	var times []int64
+	for _, d := range r.Backend {
+		for _, m := range d.Messages {
+			times = append(times, m.At.UnixNano()-1_000_000, m.At.UnixNano()+1_000_000)
+		}
+	}
+	slices.Sort(times)
+	probes := []byte("host boot-h 1 1\n")
+	for _, at := range slices.Compact(times) {
+		probes = fmt.Appendf(probes, "%d %d %d %d %d 0 0 boot-v 1 1\n", at, at-50_000, at, at, at+50_000)
+	}
+	if err := os.WriteFile(filepath.Join(dir, probe), probes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := sip.ReadBeside(dir, approved, "g0b"); err != nil || r.RelayClock <= 0 || r.RelayClock > 5*time.Millisecond || r.Unread[probe] != "" {
+		t.Errorf("ReadBeside() with one: %v, unread %q (%v); want under 5 ms", r.RelayClock, r.Unread, err)
+	}
+	if r, err := sip.ReadBeside(dir, approved, "g0a-podman"); err != nil || r.RelayClock != 0 {
+		t.Errorf("ReadBeside() on kind: %v (%v), want 0", r.RelayClock, err)
 	}
 	if busy := r.Calls[0]; busy.B.Stopped.IsZero() || !busy.A.Stopped.IsZero() {
 		t.Errorf("ReadBeside() has stops %v and %v in busy, want only ua-d's", busy.A.Stopped, busy.B.Stopped)

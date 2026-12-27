@@ -68,13 +68,13 @@ func TestClockOff(t *testing.T) {
 		{"over the limit", probes(20*time.Millisecond, t0, bye), sip, 20300 * time.Microsecond, "the clock may be off by 20.3ms, want at most 20ms"},
 		{"a broken record", "x\n", sip, anyClock, "line 2: "},
 		{"the probes end before the BYE", probes(0, t0), sip, anyClock, "at 04:00:30.000: "},
-		{"no logs", probes(0, t0, bye), UA{Name: "ua-a"}, anyClock, "no time in the logs of ua-a"},
+		{"no logs", probes(0, t0, bye), UA{Name: "ua-a"}, anyClock, "no time in its logs"},
 	} {
 		path := filepath.Join(t.TempDir(), "probe.txt")
 		if err := os.WriteFile(path, []byte("host boot-h 1 1\n"+tc.record), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		got, err := clockOff(path, tc.ua)
+		got, err := clockOff(path, tc.ua.times())
 		if got != tc.want || (err == nil) != (tc.err == "") || err != nil && !strings.HasPrefix(err.Error(), tc.err) {
 			t.Errorf("%s: clockOff() = %v, %v; want %v, %q", tc.name, got, err, tc.want, tc.err)
 		}

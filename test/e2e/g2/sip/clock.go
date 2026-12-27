@@ -36,16 +36,19 @@ const anyClock = 24 * time.Hour
 // clockRecords are the lab driver's probes of the clock of each UA's VM.
 var clockRecords = map[string]string{"ua-a": "clock/probe-ua-1.txt", "ua-b": "clock/probe-ua-2.txt"}
 
+// relayClock is the lab driver's probe of the clock of the relay's VM.
+const relayClock = "clock/probe-worker-a.txt"
+
 // unclocked returns why the times of r's UAs and of its bridge capture
 // cannot be compared, or nil.
 func (r Run) unclocked() []string {
 	return r.unread(clockRecords["ua-a"], clockRecords["ua-b"])
 }
 
-// clockOff returns how far the clock of ua's VM may be off the lab host's
-// at the times in ua's logs, by the record of probes at path. With an error
-// that is anyClock, or a bound over the lab's limit.
-func clockOff(path string, ua UA) (time.Duration, error) {
+// clockOff returns how far the clock of a VM may be off the lab host's at
+// the times at, by the record of probes at path. With an error that is
+// anyClock, or a bound over the lab's limit.
+func clockOff(path string, at []time.Time) (time.Duration, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return anyClock, err
@@ -54,15 +57,8 @@ func clockOff(path string, ua UA) (time.Duration, error) {
 	if err != nil {
 		return anyClock, err
 	}
-	var at []time.Time
-	for _, l := range ua.SIP {
-		at = append(at, l.At)
-	}
-	for _, p := range slices.Concat(ua.Out, ua.In) {
-		at = append(at, p.At)
-	}
 	if len(at) == 0 {
-		return anyClock, errors.New("no time in the logs of " + ua.Name + " to check")
+		return anyClock, errors.New("no time in its logs to check")
 	}
 	most := 0.0
 	for _, t := range at {
@@ -77,6 +73,17 @@ func clockOff(path string, ua UA) (time.Duration, error) {
 		return off, fmt.Errorf("the clock may be off by %v, want at most %v", off, lab.BuildEpsilonMax)
 	}
 	return off, nil
+}
+
+// times returns the times in u's logs.
+func (u UA) times() (at []time.Time) {
+	for _, l := range u.SIP {
+		at = append(at, l.At)
+	}
+	for _, p := range slices.Concat(u.Out, u.In) {
+		at = append(at, p.At)
+	}
+	return at
 }
 
 // window is the part of a call whose media is judged, by one clock. The
