@@ -388,11 +388,15 @@ func TestLabLookG2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	executorID, relayID, postgresID := strings.Repeat("e", 64), strings.Repeat("d", 64), strings.Repeat("f", 64)
 	for _, tc := range []struct {
 		name, script, want string
+		noRecord           bool
 	}{
 		{name: "the stage's g2.cfg"},
-		{name: "another g2.cfg", script: `echo 0000 >"$r/g2/stage-g2.cfg.sha256"`, want: "g2.cfg has SHA-256 9b556819"},
+		{name: "another g2.cfg", script: `echo 0000 >"$r/g2/stage-g2.cfg.sha256"`, want: "g2.cfg has SHA-256 9b556819", noRecord: true},
+		{name: "an image without an ID", script: `rm "$r/images-worker-b.json"`, want: ".id: is required"},
+		{name: "image IDs that are not JSON", script: `echo x >"$r/images-worker-b.json"`, want: "images-worker-b.json: invalid character"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, state, stage, dir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
@@ -401,6 +405,9 @@ func TestLabLookG2(t *testing.T) {
 cp "` + g2 + `/pods.json" "$r/pods.json"
 cp -R "` + g2 + `/record/g2" "$r/g2"
 cp -R "` + g2 + `/record/g2" "$r/g2-start"
+echo '{"images": [{"id": "sha256:` + executorID + `", "repoTags": ["localhost/dra-voip/voip-kamailio-executor:5f57207c0f0c"]},
+  {"id": "sha256:` + relayID + `", "repoTags": ["localhost/dra-voip/voip-relay:5f57207c0f0c"]}]}' >"$r/images-worker-a.json"
+echo '{"images": [{"id": "sha256:` + postgresID + `", "repoTags": ["localhost/dra-voip/postgres:17.12-alpine"]}]}' >"$r/images-worker-b.json"
 ` + tc.script + "\n"})
 			var r g1.VariantRun
 			t.Setenv("HOME", t.TempDir())
@@ -415,8 +422,8 @@ cp -R "` + g2 + `/record/g2" "$r/g2-start"
 			if len(r.Cluster) == 0 || len(r.CDI.Containerd) != 2 {
 				t.Errorf("cluster %s, containerd %v; want both workers' record", r.Cluster, r.CDI.Containerd)
 			}
-			if got := r.Kamailio != nil && r.G2 != nil; got != (tc.want == "") {
-				t.Errorf("kamailio %+v, g2 %+v; want them only when the record holds", r.Kamailio, r.G2)
+			if got := r.Kamailio != nil && r.G2 != nil; got == tc.noRecord {
+				t.Errorf("kamailio %+v, g2 %+v; want them unless g2.cfg is not the stage's", r.Kamailio, r.G2)
 			}
 			// The config ID in the build's record of the Kamailio it pulled.
 			if k := r.Kamailio; k != nil && k.Image != "sha256:2bf345ca641c467474ec150d7d7d6ee22490220b3c0ba453dce636f6bd58d436" {
@@ -558,7 +565,7 @@ esac
 	if err != nil || host.Platform.Libvirt != "11.3.0" || host.Platform.QEMU != "10.0.13" {
 		t.Errorf("lab host %+v (%v), want libvirt 11.3.0 and QEMU 10.0.13", host, err)
 	}
-	for f, want := range map[string]bool{"containerd-worker-a.txt": true, "containerd-worker-b.txt": false, "cluster.json": true, "g2": false} {
+	for f, want := range map[string]bool{"containerd-worker-a.txt": true, "containerd-worker-b.txt": false, "images-worker-a.json": true, "images-worker-b.json": false, "cluster.json": true, "g2": false} {
 		if _, err := os.Stat(filepath.Join(out, "record", f)); (err == nil) != want {
 			t.Errorf("record/%s: %v, want it there %v", f, err, want)
 		}

@@ -41,7 +41,7 @@
 # install keeps its words in OUT/install.txt.
 # record writes what the run ran on to OUT/record: the lab host's kernel
 # and platform, the cluster, the Pods, the logs of containers that ended
-# before a restart, and each worker's containerd CDI module and
+# before a restart, and each worker's containerd CDI module, image list and
 # dra-voip-node log, read from the VM at the Node's address; a node
 # whose VM does not answer is listed in skipped.txt and not read. After
 # an install with g2 it also writes lib.sh's g2_record to OUT/record/g2;
@@ -170,6 +170,7 @@ record() {
     if grep -q "^$w " "$out/skipped.txt" 2>/dev/null; then continue; fi
     ip=$(node_ip "$w")
     cdi_module "$ip" >"$out/containerd-$w.txt"
+    on "$ip" 'sudo crictl images -o json' </dev/null >"$out/images-$w.json"
     node_log "$w" --all-containers >"$out/dra-voip-node-$w.log"
   done
   [[ " $words " != *" g2 "* ]] || g2_record "$out/g2"

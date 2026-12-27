@@ -193,6 +193,26 @@ func (r *VariantRun) NoteFaults(node string, hits []byte) {
 	}
 }
 
+// CRIImages returns the ID of each image tag in b, crictl images -o json.
+func CRIImages(b []byte) ([]kind.ImageRecord, error) {
+	var cri struct {
+		Images []struct {
+			ID       string
+			RepoTags []string
+		}
+	}
+	if err := json.Unmarshal(b, &cri); err != nil {
+		return nil, err
+	}
+	var recs []kind.ImageRecord
+	for _, im := range cri.Images {
+		for _, tag := range im.RepoTags {
+			recs = append(recs, kind.ImageRecord{Image: tag, ImageID: strings.TrimPrefix(im.ID, "sha256:")})
+		}
+	}
+	return recs, nil
+}
+
 // NotePods adds to r what the Pods of an API snapshot ran: each image of
 // ours, the digest references the cluster loaded, that a container's
 // status names, and the --witness-source of each running dra-voip Pod.

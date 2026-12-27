@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime/debug"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -33,8 +34,9 @@ import (
 // notePods keeps b, an API snapshot of the cluster's Pods, in dir as
 // record/pods.json and adds to r the images and witness sources of ours,
 // with their build records recs, and g3-start-deadline when the case
-// holds a relay.
-func notePods(r *g1.VariantRun, dir string, b []byte, recs []kind.ImageRecord, holdsRelay bool) (corev1.PodList, error) {
+// holds a relay. loaded has the IDs of the images on the nodes, for those
+// that have no build record.
+func notePods(r *g1.VariantRun, dir string, b []byte, recs, loaded []kind.ImageRecord, holdsRelay bool) (corev1.PodList, error) {
 	var pods corev1.PodList
 	err := json.Unmarshal(b, &pods)
 	if err == nil {
@@ -44,7 +46,7 @@ func notePods(r *g1.VariantRun, dir string, b []byte, recs []kind.ImageRecord, h
 		return pods, err
 	}
 	ours, tests := images(pods, recs)
-	if err := r.NotePods(b, ours, tests, recs); err != nil {
+	if err := r.NotePods(b, ours, tests, slices.Concat(recs, loaded)); err != nil {
 		return pods, err
 	}
 	if holdsRelay {

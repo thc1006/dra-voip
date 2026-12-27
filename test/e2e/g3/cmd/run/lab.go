@@ -263,7 +263,27 @@ func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 	for _, im := range built {
 		recs = append(recs, kind.ImageRecord{Image: im.Ref, ImageID: strings.TrimPrefix(im.ConfigDigest, "sha256:")})
 	}
-	if _, err := notePods(r, dir, pods, recs, slices.Contains(l.install, "hold-relay")); err != nil {
+	var errs []error
+	var loaded []kind.ImageRecord
+	for _, w := range workers {
+		name := "images-" + w + ".json"
+		b, err := os.ReadFile(filepath.Join(rec, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // w is skipped; an image without an ID voids a G2 run
+		}
+		var ids []kind.ImageRecord
+		if err == nil {
+			ids, err = g1.CRIImages(b)
+		}
+		if err == nil {
+			err = r.Save(dir, runjson.ID("images-"+w), "harness-log", "record/"+name, b)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		}
+		loaded = append(loaded, ids...)
+	}
+	if _, err := notePods(r, dir, pods, recs, loaded, slices.Contains(l.install, "hold-relay")); err != nil {
 		return err
 	}
 	if err := faults(r, dir, "worker-a"); err != nil {
@@ -283,7 +303,7 @@ func (l *labRun) readRecord(r *g1.VariantRun, dir string) error {
 	if err == nil {
 		r.NoteLabHost(host)
 	}
-	errs := []error{err}
+	errs = append(errs, err)
 	for _, w := range workers {
 		// g3.sh skips a worker whose VM does not answer, as after a fence.
 		if strings.Contains("\n"+string(skipped), "\n"+w+" ") {
