@@ -261,7 +261,7 @@ func run(args []string, stderr io.Writer) int {
 			Terms: cl.terms, Term: *controlTerm, Log: log, Health: checks}
 		r := &controller.Registrar{Owners: cl.owners, Epochs: cl.epochs, Sets: cl.sets, Pods: cl.kc.CoreV1(), Nodes: cl.kc.CoreV1(),
 			Namespaces: managed, Log: log, WarnEpoch: cl.warnEpoch}
-		d := &controller.Drainer{Requests: cl.requests, Epochs: cl.epochs, Sets: cl.sets, Drains: cl.drains, Pods: cl.kc.CoreV1(),
+		d := &controller.Drainer{Requests: cl.requests, Owners: cl.owners, Epochs: cl.epochs, Sets: cl.sets, Drains: cl.drains, Pods: cl.kc.CoreV1(),
 			Nodes: cl.kc.CoreV1(), Namespaces: managed, Log: log, Note: cl.note}
 		// The leader registers sets and drains relays at once.
 		work := func(ctx context.Context, term int64) error {
