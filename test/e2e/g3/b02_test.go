@@ -203,6 +203,9 @@ func TestB02(t *testing.T) {
 			map[string]string{added: "void", first: "void", kept: "void"}},
 		{"30 probes, none through relay-3", []func(map[string]string){throughOld, probed(30)}, map[string]string{first: "fail"}},
 		{"29 probes, none through relay-3", []func(map[string]string){throughOld, probed(29)}, map[string]string{first: "void"}},
+		{"30 probes, one before Ready, none through relay-3", []func(map[string]string){throughOld, probed(30), func(f map[string]string) {
+			f["probes.tsv"] = strings.Replace(f["probes.tsv"], at(3.5).Format(time.RFC3339Nano), at(2.5).Format(time.RFC3339Nano), 1)
+		}}, map[string]string{first: "void"}},
 		{"few probes in 10 minutes, none through relay-3", []func(map[string]string){throughOld, lastAt(600)}, map[string]string{first: "fail"}},
 		{"few probes in less, none through relay-3", []func(map[string]string){throughOld, lastAt(599)}, map[string]string{first: "void"}},
 		{"30 probes, one through relay-3", []func(map[string]string){probed(30)}, nil},

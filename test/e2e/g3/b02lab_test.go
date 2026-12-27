@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -130,6 +131,9 @@ func TestB02LabNotReady(t *testing.T) {
 	if want := "cmd/expansion -media 10.77.0.11:20256-20511 -call call " + out + " relay-3\n"; !labfake.InOrder(calls, []string{"sipcase ended the call\n", want}) {
 		t.Errorf("b02lab.sh did not end with %q:\n%s", want, calls)
 	}
+	if n := strings.Count(calls, "cmd/expansion"); n != 1 {
+		t.Errorf("b02lab.sh ran expansion %d times, want once, without a wait for a probe through relay-3", n)
+	}
 	if b, err := os.ReadFile(filepath.Join(out, "added-media")); err != nil || string(b) != "10.77.0.11:20256-20511\n" {
 		t.Errorf("added-media is %q, %v", b, err)
 	}
@@ -142,23 +146,54 @@ func TestB02LabNotReady(t *testing.T) {
 	}
 }
 
-// Without a probe call through relay-3 the driver places B02_PROBES more,
-// or probes for B02_LIMIT seconds, and still leaves the evidence.
+// Without a probe call through relay-3 the driver places B02_PROBES more
+// once relay-3 is up, or probes for B02_LIMIT seconds, and still leaves the
+// evidence.
 func TestB02LabNoneThrough(t *testing.T) {
 	for _, limit := range []string{"B02_PROBES=12", "B02_LIMIT=8"} {
-		out, calls, err := runB02Lab(t, true, true, "B02_FIRST=99", limit)
+		out, calls, err := runB02Lab(t, true, true, "B02_FIRST=99", "B02_BEFORE=6", limit)
 		if err != nil {
 			t.Fatalf("b02lab.sh with %s: %v", limit, err)
 		}
-		n := strings.Count(calls, "-a-ua ua-c")
-		if limit == "B02_PROBES=12" && n < 12 || n >= 30 {
-			t.Errorf("b02lab.sh with %s placed %d probe calls", limit, n)
+		up, err := os.Stat(filepath.Join(out, "added-media"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := os.ReadFile(filepath.Join(out, "probes.tsv"))
+		n := 0 // since relay-3 is up
+		for l := range strings.Lines(string(list)) {
+			_, start, _ := strings.Cut(strings.TrimSpace(l), "\t")
+			if at, err := time.Parse(time.RFC3339Nano, start); err != nil {
+				t.Error(err)
+			} else if at.After(up.ModTime()) {
+				n++
+			}
+		}
+		if err != nil || limit == "B02_PROBES=12" && n < 12 || n >= 30 {
+			t.Errorf("b02lab.sh with %s placed %d probe calls once relay-3 was up, %v:\n%s", limit, n, err, calls)
 		}
 		if b, err := os.ReadFile(filepath.Join(out, "steps.txt")); err != nil || !strings.Contains(string(b), "no probe call has passed through the added relay") {
 			t.Errorf("steps.txt with %s is %q, %v, want it to say that none passed", limit, b, err)
 		}
 		if b, err := os.ReadFile(filepath.Join(out, "expansion.json")); err != nil || string(b) != "{}\n" {
 			t.Errorf("expansion.json with %s is %q, %v", limit, b, err)
+		}
+	}
+}
+
+// The limits that callslib.sh has by default give the judge enough probe
+// calls to fail a run.
+func TestB02LabLimits(t *testing.T) {
+	b, err := os.ReadFile("callslib.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, least := range map[string]int{"B02_PROBES": b02Probes, "B02_LIMIT": int(b02Probing.Seconds())} {
+		m := regexp.MustCompile(`\$\{` + name + `:-(\d+)\}`).FindSubmatch(b)
+		if m == nil {
+			t.Errorf("callslib.sh has no default for %s", name)
+		} else if n, err := strconv.Atoi(string(m[1])); err != nil || n < least {
+			t.Errorf("%s is %s by default, want at least %d", name, m[1], least)
 		}
 	}
 }
