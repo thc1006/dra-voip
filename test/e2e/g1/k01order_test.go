@@ -55,7 +55,8 @@ func round() []string {
 		"publish-resources", noTaint, "slice-seen", seenNoTaint, "prepare-result", held,
 		"block-state", `{"block":"b0","from":"Starting","to":"Cleaning"}`, "publish-resources", cleaning, "slice-seen", seenTaint,
 		"block-state", `{"block":"b0","from":"Cleaning","to":"Cooling"}`, "prepare-result", cooling,
-		"block-state", cooled, "publish-resources", noTaint, "slice-seen", seenNoTaint, "prepare-result", prepared}
+		"block-state", cooled, "publish-resources", noTaint, "slice-seen", seenNoTaint,
+		"prepare", `{"claims":["c3"]}`, "block-state", leave, "prepare-result", prepared}
 }
 
 func TestDelOrder(t *testing.T) {
@@ -80,6 +81,15 @@ func TestDelOrder(t *testing.T) {
 		{"Available at start is not the round's", record("block-state", cooled, "block-state", leave, "prepare-result", prepared,
 			"prepare-result", held, "block-state", `{"block":"b0","from":"Starting","to":"Cooling"}`, "register", `{}`, "block-state", cooled),
 			"fail", "acceptance-limit/k01-del-order: claim c3 was prepared in event 3, before b0 was Available again"},
+		{"prepared, block not seen leaving Available", record("prepare-result", held, "prepare-result", prepared, "block-state", cooled),
+			"void", "observation-requirement/k01-del-order: b0 never left Available"},
+		{"block not seen leaving Available, taken by the waiter", record("block-state", `{"block":"b0","from":"Prepared","to":"Cleaning"}`,
+			"block-state", cooled, "block-state", leave, "prepare-result", prepared),
+			"void", "observation-requirement/k01-del-order: b0 was Prepared in event 1, and the record does not show it leave Available"},
+		{"block not seen leaving Available, prepared while Cooling", record("block-state", `{"block":"b0","from":"Prepared","to":"Cleaning"}`,
+			"block-state", `{"block":"b0","from":"Cleaning","to":"Cooling"}`, "prepare", `{"claims":["c3"]}`,
+			"block-state", `{"block":"b0","from":"Cooling","to":"Prepared"}`, "prepare-result", prepared),
+			"fail", "acceptance-limit/k01-del-order: claim c3 was prepared in event 5, before b0 was Available again"},
 		{"refused for another reason", record("block-state", leave, "prepare-result", `{"claim":"c3","error":"claim c3 is not reserved for one Pod"}`),
 			"void", `observation-requirement/k01-del-order: claim c3 was refused in event 2 by none of items 3 and 4: "claim c3 is not reserved for one Pod"`},
 		{"never Available again", record("block-state", leave, "prepare-result", held),
